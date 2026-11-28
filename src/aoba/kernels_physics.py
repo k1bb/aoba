@@ -8228,7 +8228,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float p_camb = clamp((tau_l / tau_c - 0.22f) / 1.78f, 0.0f, 1.0f);
     float p_mort = clamp(1.0f - (1.0f - p_crown) * (1.0f - p_camb), 0.0f, 1.0f) * can_s;
 
-    float n_ig = 0.04f * cg_rate * fdi * dt;
+    float n_ig = 0.12f * cg_rate * fdi * dt;
     float rate_s = min(n_ig * a_fire * inv_dt, 1.50f / sec_yr) * can_s;
     float p_burn_cont = _aoba_neg_expm1_neg(clamp(rate_s * dt, 0.0f, 0.25f));
 

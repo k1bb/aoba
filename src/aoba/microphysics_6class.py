@@ -48,8 +48,8 @@ RHO_SNOW: float = 100.0
 RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
-# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (2350) -> 4 km CRM (2608).
-KK00_6C_SCALE_EXP: float = 0.15
+# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (7100) -> 4 km CRM (9700).
+KK00_6C_SCALE_EXP: float = 0.45
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:

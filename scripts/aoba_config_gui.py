@@ -3568,19 +3568,19 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       const tauI = 0.038 * iwp;
       const tau = tauL + tauI;
       // Physical two-stream cloud reflectance R = tau / (tau + 7.7) (Bohren 1987, g ~ 0.87),
-      // matching Himawari-8/9 TrueColor transparency over subtropical clear-sky oceans without
-      // low-tau gamma haze inflation while keeping frontal bands and convective cores crisp white.
+      // matching Himawari-8/9 TrueColor transparency over subtropical clear-sky oceans while
+      // capping peak cloud luminance below pure white so dayside lightning flashes stay clearly visible.
       const reflLin = tau / (tau + 7.7);
-      alphaCld = Math.min(0.96, reflLin * 1.05);
+      alphaCld = Math.min(0.84, reflLin * 0.92);
       cirrusFrac = tau > 0.05 ? (tauI / tau) : 0.0;
     } else if (irRaw !== null) {
       const olrV = 110.0 + (irRaw / 255.0) * 210.0;
-      alphaCld = Math.min(0.92, Math.max(0.0, (255.0 - olrV) / 115.0));
+      alphaCld = Math.min(0.80, Math.max(0.0, (255.0 - olrV) / 120.0));
       cirrusFrac = 0.35;
     }
-    const cldR = 0.97 - 0.04 * cirrusFrac;
-    const cldG = 0.97 - 0.01 * cirrusFrac;
-    const cldB = 0.99;
+    const cldR = 0.78 - 0.04 * cirrusFrac;
+    const cldG = 0.80 - 0.01 * cirrusFrac;
+    const cldB = 0.84;
 
     // Combine surface (+ glint attenuated by clouds) and clouds
     const oneMinusC = 1.0 - alphaCld;
@@ -3623,12 +3623,20 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
         // Subtle organic storm-core twinkle (deterministic hash of coarse grid cell + tick)
         const cellH = ((((row >> 1) * 73856093) ^ ((col >> 1) * 19349663) ^ (twinkleTick * 83492791)) >>> 0) & 255;
         const pulse = 0.62 + 0.72 * Math.pow(cellH / 255.0, 2.2);
-        const nightBoost = mu0 < 0.08 ? 1.25 : 0.72;
+        const nightBoost = mu0 < 0.08 ? 1.25 : 0.90;
         const amp = Math.min(1.0, ln * pulse * nightBoost);
-        // Electric cyan-white / warm gold lightning glow
-        r += amp * 235.0;
-        g += amp * 242.0;
-        b += amp * 255.0;
+        if (mu0 < 0.08) {
+          // Nightside: dazzling electric cyan-white flash
+          r += amp * 215.0;
+          g += amp * 242.0;
+          b += amp * 255.0;
+        } else {
+          // Dayside: high-contrast electric amber-gold blend so flashes stand out over silver-grey clouds
+          const dayMix = Math.min(0.92, amp * 0.95);
+          r = r * (1.0 - dayMix) + 255.0 * dayMix;
+          g = g * (1.0 - dayMix) + 225.0 * dayMix;
+          b = b * (1.0 - dayMix) + 55.0 * dayMix;
+        }
       }
     }
     if (spriteU8) {

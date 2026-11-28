@@ -69,7 +69,7 @@ from aoba.thermodynamics import diagnose_pressure_temperature
 # Physical constants for explicit bulk electrification & discharge
 EPSILON_0: float = 8.854187817e-12      # Vacuum permittivity [F m^-1]
 RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^-3]
-E_CRIT_SEA_LEVEL: float = 1.2e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
+E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
 Q_CHARGE_PER_FLASH_C: float = 15.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
