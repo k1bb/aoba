@@ -2391,7 +2391,7 @@ kernel void explicit_lightning_charge_col(
     const float RHO_CLOUD_ICE = 500.0f;
     const float DQ_MAX = 2.5e-14f;
     const float REBOUND_GI = 0.90f;
-    const float Q_CLAMP = 5.0e-8f;
+    const float Q_CLAMP = 3.0e-9f;
     const float TAU_ION = 600.0f;
     const float DX_CORE_REF = 500.0f;
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);

@@ -78,7 +78,7 @@ REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for grau
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 3500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
 RHO_CLOUD_ICE: float = 500.0            # Effective bulk crystal density for cloud ice diameter diagnostic [kg m^-3]
-Q_CHG_CLAMP_C_M3: float = 5.0e-8        # Physical upper bound on per-species space charge density (50 nC m^-3) [C m^-3]
+Q_CHG_CLAMP_C_M3: float = 3.0e-9        # Physical upper bound on per-species bulk space charge density (3 nC m^-3; Stolzenburg et al., 1998) [C m^-3]
 
 
 @dataclass
