@@ -7789,7 +7789,7 @@ kernel void crm_lightning_col(
             q_p_ice = q_g + q_s;
         } else {
             float f_ice_p = clamp((t0_p - temp) * inv_dt_p, 0.0f, 1.0f);
-            float f_graup = clamp((temp - t00_g) * inv_dt_g, 0.0f, 1.0f);
+            float f_graup = 0.25f * clamp((temp - t00_g) * inv_dt_g, 0.0f, 1.0f);
             q_p_ice = f_ice_p * max(q_p[idx], 0.0f);
             q_g = q_p_ice * f_graup;
         }
@@ -8212,9 +8212,9 @@ kernel void land_carbon_cn_fire_prep_tile(
     float ros_b = ros_f * exp(-0.012f * min(u_fwd_mmin, 500.0f));
     float e_u = 1.0f - exp(-0.03f * min(u_fwd, 30.0f));
     float l_b = (e_u > 0.0f) ? (1.0f + 8.729f * pow(e_u, 2.155f)) : 1.0f;
-    float t_fire_min = 241.0f / (1.0f + 240.0f * exp(-11.06f * fdi));
+    float t_fire_min = 720.0f / (1.0f + 240.0f * exp(-11.06f * fdi));
     float d_major = (ros_f + ros_b) * t_fire_min;
-    float a_fire = min((0.25f * 3.14159265359f / l_b) * (d_major * d_major), max(crm_dx * crm_dx, 2.5e7f));
+    float a_fire = min((0.25f * 3.14159265359f / l_b) * (d_major * d_major), max(crm_dx * crm_dx, 5.0e7f));
 
     float fc_dm = 2.0f * (0.80f * c_fuel_1h + 0.35f * eta_m_100h * c_fuel_100h);
     float i_byram = 18000.0f * fc_dm * (ros_f / 60.0f);
@@ -10155,6 +10155,7 @@ def run_land_carbon_cn_fire_metal(
     sec_per_yr: float,
     crm_dx_m: float,
     soil_porosity: float,
+    fire_accum_comp_io: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fused GPU terrestrial C/N + 5-layer permafrost + MAML SPITFIRE wildfire step."""
     M = int(surf_type_i32.shape[0])
@@ -10180,7 +10181,20 @@ def run_land_carbon_cn_fire_metal(
 
     if use_maml and maml_shape is not None:
         nc_m, ny_m, nx_m = maml_shape
-        acc_new = torch.where(is_land_b, aux_io[2] + p_burn_cont, torch.zeros_like(p_burn_cont))
+        if fire_accum_comp_io is not None:
+            # Neumaier/Kahan compensated accumulation eliminates float32 ULP stagnation on small burn rates
+            fa_prev = aux_io[2]
+            d_fa = p_burn_cont + fire_accum_comp_io
+            acc_raw = fa_prev + d_fa
+            comp_raw = torch.where(
+                fa_prev.abs() >= d_fa.abs(),
+                (fa_prev - acc_raw) + d_fa,
+                (d_fa - acc_raw) + fa_prev,
+            )
+            acc_new = torch.where(is_land_b, acc_raw, torch.zeros_like(p_burn_cont))
+        else:
+            acc_new = torch.where(is_land_b, aux_io[2] + p_burn_cont, torch.zeros_like(p_burn_cont))
+            comp_raw = None
         did_burn = (acc_new >= 1.0) & (can_s > 0.5)
         spread_reach = (d_major >= 0.40 * float(crm_dx_m)) & did_burn
         if ny_m > 1 or nx_m > 1:
@@ -10191,6 +10205,8 @@ def run_land_carbon_cn_fire_metal(
             dry_nb = nb_fire.reshape(-1) & (can_s > 0.5) & (fdi > 0.25) & (acc_new >= 0.50)
             did_burn = did_burn | dry_nb
         aux_io[2] = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 0.9999))
+        if fire_accum_comp_io is not None and comp_raw is not None:
+            fire_accum_comp_io.copy_(torch.where(did_burn | (~is_land_b), torch.zeros_like(comp_raw), comp_raw))
         f_burn = did_burn.to(dtype)
     else:
         f_burn = p_burn_cont

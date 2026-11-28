@@ -129,7 +129,7 @@ def compute_crm_lightning_and_lnox(
             q_p_ice = q_g + q_s
         else:
             f_ice_p = torch.clamp((T0_PRECIP - temp) / max(T0_PRECIP - T00_PRECIP, 1.0), 0.0, 1.0)
-            f_graup = torch.clamp((temp - T00_GRAUPEL) / max(T0_GRAUPEL - T00_GRAUPEL, 1.0), 0.0, 1.0)
+            f_graup = 0.25 * torch.clamp((temp - T00_GRAUPEL) / max(T0_GRAUPEL - T00_GRAUPEL, 1.0), 0.0, 1.0)
             q_p_pos = torch.clamp(q_p, min=0.0)
             q_p_ice = f_ice_p * q_p_pos
             q_g = q_p_ice * f_graup

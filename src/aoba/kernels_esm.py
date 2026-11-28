@@ -2441,7 +2441,7 @@ kernel void explicit_lightning_charge_col(
             qg_v = max(q_g_opt[idx], 0.0f);
         } else {
             float f_ice_p = clamp((t0_precip - temp) / max(t0_precip - t00_precip, 1.0f), 0.0f, 1.0f);
-            float f_graup = clamp((temp - t00_graupel) / max(t0_graupel - t00_graupel, 1.0f), 0.0f, 1.0f);
+            float f_graup = 0.25f * clamp((temp - t00_graupel) / max(t0_graupel - t00_graupel, 1.0f), 0.0f, 1.0f);
             float qp_p = max(q_p[idx], 0.0f);
             float qp_ice = f_ice_p * qp_p;
             qg_v = qp_ice * f_graup;
@@ -2531,7 +2531,7 @@ kernel void explicit_lightning_charge_col(
                             qs_v = has_qs ? max(q_s_opt[idx], 0.0f) : 0.0f;
                         } else {
                             float f_ice_p = clamp((t0_precip - temp) / max(t0_precip - t00_precip, 1.0f), 0.0f, 1.0f);
-                            float f_graup = clamp((temp - t00_graupel) / max(t0_graupel - t00_graupel, 1.0f), 0.0f, 1.0f);
+                            float f_graup = 0.25f * clamp((temp - t00_graupel) / max(t0_graupel - t00_graupel, 1.0f), 0.0f, 1.0f);
                             qs_v = f_ice_p * max(q_p[idx], 0.0f) * (1.0f - f_graup);
                         }
                         if (qs_v > 1.0e-7f) {
@@ -2659,7 +2659,7 @@ kernel void explicit_lightning_charge_col(
                 float qp_p = max(q_p[idx], 0.0f);
                 if (s == 1u) qm = (1.0f - f_ice_p) * qp_p;
                 else {
-                    float f_graup = clamp((temp - t00_graupel) / max(t0_graupel - t00_graupel, 1.0f), 0.0f, 1.0f);
+                    float f_graup = 0.25f * clamp((temp - t00_graupel) / max(t0_graupel - t00_graupel, 1.0f), 0.0f, 1.0f);
                     qm = (s == 4u) ? (f_ice_p * qp_p * f_graup) : (f_ice_p * qp_p * (1.0f - f_graup));
                 }
             }

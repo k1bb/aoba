@@ -102,7 +102,7 @@ FIRE_DI_MAX: float = 5000.0        # Nesterov dryness index saturation cap [K^2]
 FIRE_DI_K: float = 3.0e-4          # Fire danger index FDI = 1 - exp(-k * DI) [K^-2]
 FIRE_FUEL_MIN_KGC: float = 0.12    # Minimum litter fuel load required to sustain fire [kg C m^-2]
 FIRE_IGNIT_EFF: float = 0.04       # CG lightning ignition efficiency (Thonicke et al., 2010, Sec. 2.2) [-]
-FIRE_CG_EMA_DAYS: float = 2.0      # Synoptic dry-lightning / holdover ignition EMA timescale [days]
+FIRE_CG_EMA_DAYS: float = 7.0      # Multi-day smoldering holdover / dry-lightning ignition EMA timescale [days]
 FIRE_BG_CG_FLASH_M2S: float = 1.5e-14  # Fallback global mean CG flash density when lightning module disabled [fl m^-2 s^-1]
 FIRE_ROS_BASE_M_MIN: float = 3.5   # Baseline Rothermel dry-fuel spread velocity [m min^-1]
 FIRE_HEAT_CONTENT_KJ: float = 18000.0  # Low heat content of dry biomass fuel [kJ kg^-1] (Thonicke et al., 2010)
@@ -182,7 +182,8 @@ class LandCarbonState:
 
     # MAML discrete-patch fire hazard accumulator & physical SPITFIRE diagnostics
     fire_accum: torch.Tensor | None = None        # Staggered patch burn-hazard accumulator in [0, 1) [-]
-    fire_cg_ema: torch.Tensor | None = None       # 2-day synoptic CG lightning EMA for dt-invariant dry-lightning ignition [fl m^-2 s^-1]
+    fire_accum_comp: torch.Tensor | None = None   # Neumaier/Kahan compensation for float32 fire_accum [-]
+    fire_cg_ema: torch.Tensor | None = None       # Multi-day synoptic CG lightning EMA for dt-invariant dry-lightning ignition [fl m^-2 s^-1]
     fire_intensity_kw_m: torch.Tensor | None = None  # Byram fireline intensity I_B [kW m^-1]
     fire_scorch_m: torch.Tensor | None = None     # Van Wagner / SPITFIRE scorch height [m]
     fire_mort_frac: torch.Tensor | None = None    # Woody crown/cambial mortality fraction [-]
@@ -289,6 +290,7 @@ def init_land_carbon_state(
         n_denit_kgn_m2s=z1.clone(),
         n_fire_kgn_m2s=z1.clone(),
         fire_accum=fire_accum,
+        fire_accum_comp=z1.clone(),
         fire_cg_ema=z1.clone(),
         fire_intensity_kw_m=z1.clone(),
         fire_scorch_m=z1.clone(),
@@ -299,7 +301,7 @@ def init_land_carbon_state(
 
 def _ensure_nitrogen_fields(lc: LandCarbonState, is_land: torch.Tensor) -> None:
     """Lazily initialize nitrogen & fire-patch fields for backward compatibility with older checkpoints."""
-    if lc.n_leaf is not None and lc.fire_accum is not None and lc.fire_cg_ema is not None:
+    if lc.n_leaf is not None and lc.fire_accum is not None and lc.fire_accum_comp is not None and lc.fire_cg_ema is not None:
         return
     z1 = torch.zeros_like(lc.c_leaf)
     if lc.n_leaf is None:
@@ -331,6 +333,8 @@ def _ensure_nitrogen_fields(lc: LandCarbonState, is_land: torch.Tensor) -> None:
         lc.fire_scorch_m = z1.clone()
         lc.fire_mort_frac = z1.clone()
         lc.patch_burned_flag = z1.clone()
+    if lc.fire_accum_comp is None:
+        lc.fire_accum_comp = z1.clone()
     if lc.fire_cg_ema is None:
         lc.fire_cg_ema = z1.clone()
 
@@ -470,6 +474,11 @@ def step_land_carbon_and_fire(
             cg_eff = cg_rate
         f_in[12] = cg_eff
         aux_io = torch.stack([phi_in, lc.fire_di, fa_in, fr_in], dim=0).contiguous()
+        fa_comp_io = (
+            lc.fire_accum_comp.clone().contiguous()
+            if lc.fire_accum_comp is not None
+            else torch.zeros_like(lc.c_leaf)
+        )
 
         fire_out, n_diag_out, f_burn, fire_cn = dispatch_land_carbon_cn_fire_metal(
             surf_type_i32=surf_type.to(torch.int32).contiguous(),
@@ -491,6 +500,7 @@ def step_land_carbon_and_fire(
             sec_per_yr=float(SEC_PER_YEAR),
             crm_dx_m=float(crm_dx_m),
             soil_porosity=float(SOIL_POROSITY),
+            fire_accum_comp_io=fa_comp_io,
         )
 
         # Unpack updated pools & diagnostics
@@ -511,6 +521,7 @@ def step_land_carbon_and_fire(
         lc.fire_di = aux_io[1]
         if use_maml_patch:
             lc.fire_accum = aux_io[2]
+            lc.fire_accum_comp = fa_comp_io
             lc.patch_burned_flag = f_burn
         else:
             lc.patch_burned_flag = (f_burn > 1.0e-6).to(dtype)
@@ -884,11 +895,11 @@ def step_land_carbon_and_fire(
     ros_f = torch.clamp(ros_base * eta_m * (1.0 + phi_w + phi_s) * f_fuel, 0.0, 60.0)
     ros_b = ros_f * torch.exp(-0.012 * torch.clamp(u_fwd_mmin, max=500.0))
 
-    # Wind-dependent ellipse length-to-breadth ratio L_B & daily fire duration t_fire (Thonicke et al., 2010)
+    # Wind-dependent ellipse length-to-breadth ratio L_B & unsuppressed multi-day natural fire duration (Pfeiffer et al., 2013)
     l_b = 1.0 + 8.729 * torch.pow(1.0 - torch.exp(-0.03 * torch.clamp(u_fwd_ms, max=30.0)), 2.155)
-    t_fire_min = 241.0 / (1.0 + 240.0 * torch.exp(-11.06 * fdi))
+    t_fire_min = 720.0 / (1.0 + 240.0 * torch.exp(-11.06 * fdi))
     d_major_m = (ros_f + ros_b) * t_fire_min
-    a_fire_cap = max(crm_dx_m * crm_dx_m, 2.5e7)
+    a_fire_cap = max(crm_dx_m * crm_dx_m, 5.0e7)
     a_fire_m2 = torch.clamp((0.25 * math.pi / l_b) * (d_major_m * d_major_m), max=a_fire_cap)
 
     # Byram (1959) fireline intensity I_B [kW m^-1] & self-extinction threshold (50 kW m^-1)
@@ -941,7 +952,9 @@ def step_land_carbon_and_fire(
         assert maml_shape is not None
         nc_m, ny_m, nx_m = maml_shape
         assert lc.fire_accum is not None
-        acc_new = (lc.fire_accum + p_burn_cont) * is_land
+        fa_comp_prev = lc.fire_accum_comp if lc.fire_accum_comp is not None else torch.zeros_like(p_burn_cont)
+        acc_raw, fa_comp_raw = _kahan_add(lc.fire_accum, p_burn_cont, fa_comp_prev)
+        acc_new = acc_raw * is_land
         did_burn = (acc_new >= 1.0) & (can_sustain > 0.5)
         # 2D periodic CRM neighbor spread when forward spread reaches adjacent dry subcolumns
         spread_reach = (d_major_m >= 0.40 * crm_dx_m) & did_burn
@@ -954,6 +967,7 @@ def step_land_carbon_and_fire(
             did_burn = did_burn | dry_nb
         # Reset hazard accumulator on burnt patches (retain fractional remainder only when unburnt)
         lc.fire_accum = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 0.9999))
+        lc.fire_accum_comp = torch.where(did_burn | (is_land < 0.5), torch.zeros_like(fa_comp_raw), fa_comp_raw)
         f_burn = did_burn.to(dtype)
         lc.patch_burned_flag = f_burn
     else:

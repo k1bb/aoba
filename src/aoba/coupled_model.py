@@ -1038,6 +1038,7 @@ def init_aoba_model(
                 dx=float(cfg.crm_dx),
                 device=dev,
                 dtype=dtype,
+                microphysics_scheme=str(cfg.microphysics_scheme),
             )
     if bool(cfg.enable_rad_self_distill):
         from aoba.crm_self_distill import init_rad_self_distill_state

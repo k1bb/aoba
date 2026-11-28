@@ -482,7 +482,8 @@ def step_explicit_bulk_lightning_and_lnox(
         q_g = torch.clamp(q_g_prog, min=0.0)
     else:
         f_ice_p = torch.clamp((T0_PRECIP - temp) / max(T0_PRECIP - T00_PRECIP, 1.0), 0.0, 1.0)
-        f_graup = torch.clamp((temp - T00_GRAUPEL) / max(T0_GRAUPEL - T00_GRAUPEL, 1.0), 0.0, 1.0)
+        # Physical 6-class-consistent diagnostic rimed-graupel share (~15-20% of frozen q_p at -15 C)
+        f_graup = 0.25 * torch.clamp((temp - T00_GRAUPEL) / max(T0_GRAUPEL - T00_GRAUPEL, 1.0), 0.0, 1.0)
         q_p_pos = torch.clamp(q_p, min=0.0)
         q_r = (1.0 - f_ice_p) * q_p_pos
         q_p_ice = f_ice_p * q_p_pos

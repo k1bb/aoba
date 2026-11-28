@@ -3567,10 +3567,11 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       const tauL = 0.085 * lwp;
       const tauI = 0.038 * iwp;
       const tau = tauL + tauI;
-      // Two-stream reflectance with mild Himawari TrueColor sRGB gamma response so thin cirrus
-      // and marine cumulus (tau ~ 1-5) read realistically instead of overly transparent linear albedo.
-      const reflLin = tau / (tau + 6.0);
-      alphaCld = Math.min(0.96, Math.pow(reflLin, 0.72));
+      // Physical two-stream cloud reflectance R = tau / (tau + 7.7) (Bohren 1987, g ~ 0.87),
+      // matching Himawari-8/9 TrueColor transparency over subtropical clear-sky oceans without
+      // low-tau gamma haze inflation while keeping frontal bands and convective cores crisp white.
+      const reflLin = tau / (tau + 7.7);
+      alphaCld = Math.min(0.96, reflLin * 1.05);
       cirrusFrac = tau > 0.05 ? (tauI / tau) : 0.0;
     } else if (irRaw !== null) {
       const olrV = 110.0 + (irRaw / 255.0) * 210.0;

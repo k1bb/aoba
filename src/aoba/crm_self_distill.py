@@ -3550,6 +3550,7 @@ def init_sparse_crm_pool(
     dx: float,
     device: torch.device,
     dtype: torch.dtype = torch.float32,
+    microphysics_scheme: str = "one_moment",
 ) -> SparseCRMPool:
     """Allocate an empty teacher-only full-3D CRM pool (`~0.15 GB` for 65 x 16x64 @ nz=44)."""
     from aoba.crm import CRMState
@@ -3558,6 +3559,9 @@ def init_sparse_crm_pool(
     np_eff = max(int(n_pool), 1)
     sh4 = (int(nz), np_eff, int(ny_full), int(nx_full))
     shw = (int(nz) + 1, np_eff, int(ny_full), int(nx_full))
+    mp_s = str(microphysics_scheme)
+    use_2m = mp_s in ("two_moment", "six_class_2m")
+    use_6c = mp_s == "six_class_2m"
     crm_p = CRMState(
         rho_d=torch.ones(sh4, device=device, dtype=dtype),
         u=torch.zeros(sh4, device=device, dtype=dtype),
@@ -3573,6 +3577,14 @@ def init_sparse_crm_pool(
         dx=float(dx),
         dy=float(dx),
         f_coriolis=torch.zeros(np_eff, device=device, dtype=dtype),
+        n_c=torch.zeros(sh4, device=device, dtype=dtype) if use_2m else None,
+        n_i=torch.zeros(sh4, device=device, dtype=dtype) if use_2m else None,
+        q_r=torch.zeros(sh4, device=device, dtype=dtype) if use_6c else None,
+        q_s=torch.zeros(sh4, device=device, dtype=dtype) if use_6c else None,
+        q_g=torch.zeros(sh4, device=device, dtype=dtype) if use_6c else None,
+        n_r=torch.zeros(sh4, device=device, dtype=dtype) if use_6c else None,
+        n_s=torch.zeros(sh4, device=device, dtype=dtype) if use_6c else None,
+        n_g=torch.zeros(sh4, device=device, dtype=dtype) if use_6c else None,
     )
     return SparseCRMPool(
         crm=crm_p,
