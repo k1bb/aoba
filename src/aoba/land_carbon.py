@@ -102,6 +102,7 @@ FIRE_DI_MAX: float = 5000.0        # Nesterov dryness index saturation cap [K^2]
 FIRE_DI_K: float = 3.0e-4          # Fire danger index FDI = 1 - exp(-k * DI) [K^-2]
 FIRE_FUEL_MIN_KGC: float = 0.12    # Minimum litter fuel load required to sustain fire [kg C m^-2]
 FIRE_IGNIT_EFF: float = 0.04       # CG lightning ignition efficiency (Thonicke et al., 2010, Sec. 2.2) [-]
+FIRE_CG_EMA_DAYS: float = 2.0      # Synoptic dry-lightning / holdover ignition EMA timescale [days]
 FIRE_BG_CG_FLASH_M2S: float = 1.5e-14  # Fallback global mean CG flash density when lightning module disabled [fl m^-2 s^-1]
 FIRE_ROS_BASE_M_MIN: float = 3.5   # Baseline Rothermel dry-fuel spread velocity [m min^-1]
 FIRE_HEAT_CONTENT_KJ: float = 18000.0  # Low heat content of dry biomass fuel [kJ kg^-1] (Thonicke et al., 2010)
@@ -181,6 +182,7 @@ class LandCarbonState:
 
     # MAML discrete-patch fire hazard accumulator & physical SPITFIRE diagnostics
     fire_accum: torch.Tensor | None = None        # Staggered patch burn-hazard accumulator in [0, 1) [-]
+    fire_cg_ema: torch.Tensor | None = None       # 2-day synoptic CG lightning EMA for dt-invariant dry-lightning ignition [fl m^-2 s^-1]
     fire_intensity_kw_m: torch.Tensor | None = None  # Byram fireline intensity I_B [kW m^-1]
     fire_scorch_m: torch.Tensor | None = None     # Van Wagner / SPITFIRE scorch height [m]
     fire_mort_frac: torch.Tensor | None = None    # Woody crown/cambial mortality fraction [-]
@@ -287,6 +289,7 @@ def init_land_carbon_state(
         n_denit_kgn_m2s=z1.clone(),
         n_fire_kgn_m2s=z1.clone(),
         fire_accum=fire_accum,
+        fire_cg_ema=z1.clone(),
         fire_intensity_kw_m=z1.clone(),
         fire_scorch_m=z1.clone(),
         fire_mort_frac=z1.clone(),
@@ -296,7 +299,7 @@ def init_land_carbon_state(
 
 def _ensure_nitrogen_fields(lc: LandCarbonState, is_land: torch.Tensor) -> None:
     """Lazily initialize nitrogen & fire-patch fields for backward compatibility with older checkpoints."""
-    if lc.n_leaf is not None and lc.fire_accum is not None:
+    if lc.n_leaf is not None and lc.fire_accum is not None and lc.fire_cg_ema is not None:
         return
     z1 = torch.zeros_like(lc.c_leaf)
     if lc.n_leaf is None:
@@ -328,6 +331,8 @@ def _ensure_nitrogen_fields(lc: LandCarbonState, is_land: torch.Tensor) -> None:
         lc.fire_scorch_m = z1.clone()
         lc.fire_mort_frac = z1.clone()
         lc.patch_burned_flag = z1.clone()
+    if lc.fire_cg_ema is None:
+        lc.fire_cg_ema = z1.clone()
 
 
 def compute_bnf_carbon_cost(t_soil_c: torch.Tensor) -> torch.Tensor:
@@ -453,6 +458,17 @@ def step_land_carbon_and_fire(
         phi_in = lc.phi_n if lc.phi_n is not None else torch.ones_like(lc.c_leaf)
         fa_in = lc.fire_accum if lc.fire_accum is not None else torch.zeros_like(lc.c_leaf)
         fr_in = lc.f_root_alloc if lc.f_root_alloc is not None else torch.full_like(lc.c_leaf, 0.35)
+        # Update 2-day synoptic CG lightning EMA cleanly before fused SPITFIRE kernel (conserves E[cg_eff] == E[cg_rate],
+        # eliminating 12-min rain-shaft anti-correlation while keeping constant fallback unchanged for single-step tests).
+        if flash_cg_m2s is not None:
+            alpha_cg = -math.expm1(-dt / (FIRE_CG_EMA_DAYS * C.SECONDS_PER_DAY))
+            cg_ema_prev = lc.fire_cg_ema if lc.fire_cg_ema is not None else torch.zeros_like(lc.c_leaf)
+            cg_ema_new = ((1.0 - alpha_cg) * cg_ema_prev + alpha_cg * cg_rate) * is_land
+            lc.fire_cg_ema = cg_ema_new
+            cg_eff = 0.50 * cg_rate + 0.50 * cg_ema_new
+        else:
+            cg_eff = cg_rate
+        f_in[12] = cg_eff
         aux_io = torch.stack([phi_in, lc.fire_di, fa_in, fr_in], dim=0).contiguous()
 
         fire_out, n_diag_out, f_burn, fire_cn = dispatch_land_carbon_cn_fire_metal(
@@ -908,7 +924,15 @@ def step_land_carbon_and_fire(
         cg_rate = 0.50 * cg_raw + 0.50 * cg_cell_mean
     else:
         cg_rate = cg_raw
-    n_ig = FIRE_IGNIT_EFF * cg_rate * fdi * dt
+    if flash_cg_m2s is not None:
+        alpha_cg = -math.expm1(-dt / (FIRE_CG_EMA_DAYS * C.SECONDS_PER_DAY))
+        cg_ema_prev = lc.fire_cg_ema if lc.fire_cg_ema is not None else torch.zeros_like(fdi)
+        cg_ema_new = ((1.0 - alpha_cg) * cg_ema_prev + alpha_cg * cg_rate) * is_land
+        lc.fire_cg_ema = cg_ema_new
+        cg_eff = 0.50 * cg_rate + 0.50 * cg_ema_new
+    else:
+        cg_eff = cg_rate
+    n_ig = FIRE_IGNIT_EFF * cg_eff * fdi * dt
     rate_raw_s = torch.minimum(n_ig * a_fire_m2 * inv_dt, torch.full_like(fdi, FIRE_MAX_RATE_YR / SEC_PER_YEAR)) * can_sustain
     p_burn_cont = -torch.expm1(-torch.clamp(rate_raw_s * dt, min=0.0, max=0.25))
 

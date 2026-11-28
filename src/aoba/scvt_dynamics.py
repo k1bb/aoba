@@ -282,8 +282,8 @@ def apply_scvt_storm_smagorinsky(
     state: GlobalAtmosState,
     mesh: SCVTMesh,
     dt: float,
-    cs_scalar: float = 0.90,
-    cs_div: float = 1.25,
+    cs_scalar: float = 0.25,
+    cs_div: float = 0.35,
 ) -> None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
@@ -851,7 +851,9 @@ def _step_scvt_rk3_hevi_impl(
         setattr(mesh, "_dc_edge_min_m", dx_min)
     inv_dt = 1.0 / max(dt_dyn, 1.0)
     dx2 = dx_min * dx_min
-    c_div = 0.02 * inv_dt
+    # Weak 2nd-order divergence damping leaves synoptic baroclinic waves & Hadley/Ferrel circulation
+    # resolution-invariant from AG4 (480 km) to AG6+ (<=120 km), while 4th-order `c4_div` damps 2-dx noise.
+    c_div = 0.002 * inv_dt
     c4_u = 0.0002 * inv_dt
     c4_div = 0.0018 * inv_dt
     c4_s = 0.0010 * inv_dt

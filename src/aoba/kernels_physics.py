@@ -6290,8 +6290,7 @@ kernel void crm_distill_closure_col(
     float p_tot_fin = 0.0f;
     float fq_below = 0.0f;
     float hf_below = 0.0f;
-    float f_susp_rain = exp(-dt / 340.0f);
-    float f_susp_snow = exp(-dt / 600.0f);
+    float beta_sed_dt = exp(1.2f * tanh(0.30f * scal0)) * dt;
     float th_e_run2 = -1.0e9f;
 
     for (uint k = 0u; k < nz; ++k) {
@@ -6392,11 +6391,10 @@ kernel void crm_distill_closure_col(
             float q_in = q_cond_tot / f_cld_eff;
             float q_crit = om_eq * 6.5e-4f + (1.0f - om_eq) * 8.0e-5f;
             float r_c = clamp(q_in / q_crit, 0.0f, 5.0f);
-            float lam_auto = 4.0f * (1.0f - exp(-(r_c * r_c)));
-            float z_fall = 0.5f * scal0 + rp2_k;
-            float alpha_nn = exp(1.8f * tanh(0.30f * z_fall));
-            float lam_base = om_eq * 0.16f + (1.0f - om_eq) * 1.15f;
-            float lam_tot = alpha_nn * lam_base + sqrt(alpha_nn) * lam_auto;
+            float lam_auto = 1.2f * (1.0f - exp(-(r_c * r_c)));
+            float alpha_nn = exp(1.8f * tanh(0.30f * rp2_k));
+            float lam_base = om_eq * 0.16f + (1.0f - om_eq) * 0.85f;
+            float lam_tot = alpha_nn * (lam_base + lam_auto);
             float f_fall = 1.0f - exp(-(dt / 720.0f) * lam_tot);
             float q_out = f_fall * q_cond_tot;
             float q_cld = max(q_cond_tot - q_out, 0.0f);
@@ -6407,7 +6405,8 @@ kernel void crm_distill_closure_col(
             qn_n = qv_n + qc_n + qi_n;
 
             float qp_avail = q_out + qp0;
-            float f_susp = om_eq * f_susp_rain + (1.0f - om_eq) * f_susp_snow;
+            float rate_sed = om_eq * (1.0f / 1000.0f) + (1.0f - om_eq) * (1.0f / 2800.0f);
+            float f_susp = exp(-beta_sed_dt * rate_sed);
             qp_n = s_conv * f_susp * qp_avail;
             p_tot_fin += dm * max(qp_avail - qp_n, 0.0f);
 

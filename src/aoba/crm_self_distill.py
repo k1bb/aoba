@@ -75,7 +75,7 @@ from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed_val
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 4  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 5  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -540,11 +540,10 @@ def apply_exact_conservation_closure(
     q_in = q_cond_tot / f_cld_eff
     q_crit = om_eq * 6.5e-4 + (1.0 - om_eq) * 8.0e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
-    lam_auto = 4.0 * (-torch.expm1(-(r_c * r_c)))
-    z_fall = 0.5 * raw_scal[:, 0].unsqueeze(0) + f_qp_logit
-    alpha_nn = torch.exp(1.8 * torch.tanh(0.30 * z_fall))
-    lam_base = om_eq * 0.16 + (1.0 - om_eq) * 1.15
-    lam_tot = alpha_nn * lam_base + torch.sqrt(alpha_nn) * lam_auto
+    lam_auto = 1.2 * (-torch.expm1(-(r_c * r_c)))
+    alpha_nn = torch.exp(1.8 * torch.tanh(0.30 * f_qp_logit))
+    lam_base = om_eq * 0.16 + (1.0 - om_eq) * 0.85
+    lam_tot = alpha_nn * (lam_base + lam_auto)
     f_fall = conv_f * (-torch.expm1(-(dt / 720.0) * lam_tot))
     q_out = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
     q_cld = torch.clamp(q_cond_tot - q_out, min=0.0)
@@ -560,12 +559,13 @@ def apply_exact_conservation_closure(
     qn_new = torch.where(in_conv, qv_new + qc_new + qi_new, qn0)
 
     # Exact algebraic split of available precipitating mass (q_out + qp0) into suspended q_p and
-    # surface precipitation P_tot * dt >= 0 using physical dt-invariant sedimentation survival
-    # (tau_rain = 340 s, tau_snow = 600 s; decoupled from rp2_k so q_p loss never throttles f_fall).
+    # surface precipitation P_tot * dt >= 0 using physical dt-invariant hydrometeor sedimentation
+    # survival (warm rain tau0 = 1000 s, cold snow/graupel tau0 = 2800 s) modulated by strictly
+    # positive column sedimentation efficiency beta_sed in [0.30, 3.32] via raw_scal[:, 0].
     qp_avail = q_out + qp0
-    f_susp_rain = math.exp(-dt / 340.0)
-    f_susp_snow = math.exp(-dt / 600.0)
-    f_susp = om_eq * f_susp_rain + (1.0 - om_eq) * f_susp_snow
+    beta_sed = torch.exp(1.2 * torch.tanh(0.30 * raw_scal[:, 0])).unsqueeze(0)
+    rate_sed = om_eq * (1.0 / 1000.0) + (1.0 - om_eq) * (1.0 / 2800.0)
+    f_susp = torch.exp(-(beta_sed * dt) * rate_sed)
     qp_conv = s_conv * f_susp * qp_avail
     qp_new = torch.where(in_conv, qp_conv, qp0)
     p_tot_mass = (dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)).sum(dim=0)
@@ -1721,8 +1721,8 @@ def _compute_distill_loss(
     pr_mean_err = ((p_tot_p2 - p_tot_t2) * m_pr).sum() / torch.clamp(m_pr.sum(), min=1.0)
     loss = (
         loss
-        + 0.80 * F.smooth_l1_loss(p_tot_p2 * 0.1, p_tot_t2 * 0.1, beta=0.5)
-        + 0.40 * (pr_mean_err * 0.1).square()
+        + 1.20 * F.smooth_l1_loss(p_tot_p2 * 0.1, p_tot_t2 * 0.1, beta=1.5)
+        + 0.60 * (pr_mean_err * 0.1).square()
     )
 
     # Sharp per-step tendency & RH-normalized moisture supervision eliminates systematic PBL drying

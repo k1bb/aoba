@@ -376,6 +376,43 @@ def test_ogcm_zero_forcing_float32_conservation() -> None:
     assert ds_per_yr < 1.0e-5, f"Float32 OGCM salinity drift too large: {ds_per_yr:.3e} psu/yr"
 
 
+def test_ogcm_split_explicit_coriolis_acc_sign() -> None:
+    """Verify split-explicit baroclinic RK3 includes -g grad(eta) so SH westerlies drive positive ACC."""
+    from aoba.scvt_mesh import reconstruct_cell_winds
+
+    mesh = build_scvt_mesh(glevel=3, device="cpu")
+    mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    mesh.z_bed = torch.full((mesh.n_cells,), -4000.0)
+    sfc = init_surface_state(mesh.surf_type, t_init=285.0, h_ml_ocean=50.0)
+    ogcm = init_ogcm_state(sfc, mesh, nz_ocn=10)
+    lat = mesh.lat_cell
+    lat_deg = torch.rad2deg(lat)
+    # Realistic meridional thermal gradient + exact bottom-compensated steric SSH (zero bottom PGF)
+    t_sfc = 272.0 + 28.0 * torch.cos(lat).clamp(min=0.0).pow(1.4)
+    ogcm.temp = 274.5 + (t_sfc.unsqueeze(0) - 274.5) * torch.exp(-ogcm.z_c.unsqueeze(1) / 500.0)
+    drho = compute_seawater_density_anomaly(ogcm.temp, ogcm.sal, ogcm.z_c.unsqueeze(1))
+    eta_steric = -(drho * ogcm.h_c).sum(dim=0) / 1025.0
+    ogcm.eta = eta_steric - (eta_steric * mesh.area_cell).sum() / mesh.area_cell.sum()
+    sfc.t_ocean_ml = ogcm.temp[0].clone()
+
+    zeros = torch.zeros(mesh.n_cells)
+    # Atmospheric surface drag tau_x_sfc < 0 for SH westerlies (ocean stress tx_ocn = -tau_x_sfc > 0)
+    tau_x = -0.18 * torch.exp(-((lat_deg + 52.0) / 10.0) ** 2)
+    for _ in range(120):  # 3 days at dt = 2160 s
+        step_ogcm_voronoi(
+            ogcm, sfc, mesh, tau_x, zeros, zeros, zeros, zeros, zeros, zeros,
+            dt=2160.0, enable_seaice_drift=False,
+        )
+
+    u_zonal, _ = reconstruct_cell_winds(mesh, ogcm.u_baro.unsqueeze(0))
+    u_sfc, _ = reconstruct_cell_winds(mesh, ogcm.u_edge[0:1])
+    so_mask = (lat_deg >= -60.0) & (lat_deg <= -45.0)
+    u_so = float(u_zonal[0, so_mask].mean().item())
+    u_sfc_so = float(u_sfc[0, so_mask].mean().item())
+    assert u_so > 0.001, f"Southern Ocean barotropic ACC failed to stay eastward (u_so={u_so:+.4f} m/s)"
+    assert u_sfc_so > 0.01, f"Southern Ocean surface ACC too weak or reversed (u_sfc_so={u_sfc_so:+.4f} m/s)"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

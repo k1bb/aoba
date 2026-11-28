@@ -842,11 +842,14 @@ def _ogcm_barotropic_rk3_core(
     """Pure-tensor barotropic mode projection + 2D Wicker-Skamarock RK3 loop (CUDA-compilable)."""
     u_star = u_star_raw * wet_ef
     u_star_baro = (u_star * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
-    # Depth-averaged slow tendency plus implicit fast-fluctuation damping `-r_pert*(u_stage - u_prev_baro)`
-    # with `r_pert = 1/dt` (eliminates split-explicit boxcar-averaging resonance at w*dt ~ 3.5 while
-    # introducing identically zero drag on steady geostrophic currents; Shchepetkin & McWilliams, 2005).
+    # Depth-averaged slow tendency minus the barotropic PGF already integrated inside Step 4
+    # (`p_bt0 = rho_0 * g * eta_old` in `p_bern` eliminates the O(f*dt*g*grad(eta)) split-explicit
+    # Coriolis truncation error over ocean fronts & steep bathymetry; Shchepetkin & McWilliams, 2005;
+    # Ringler et al., 2013), plus implicit fast-fluctuation damping `-r_pert*(u_stage - u_prev_baro)`
+    # with `r_pert = 1/dt` (zero drag on steady geostrophic currents).
     r_bt_pert = 1.0 / max(dt, 1.0)
-    f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) + r_bt_pert * u_prev_baro
+    pgf_bt0 = g_inv_dc * (eta_old[c1] - eta_old[c0]) * ocn_e0f
+    f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) - pgf_bt0 + r_bt_pert * u_prev_baro
     u_bt = u_baro_prev * ocn_e0f
     eta_bt = eta_old
     u_bt_acc = torch.zeros_like(u_bt)
@@ -2099,6 +2102,11 @@ def _step_ogcm_voronoi_impl(
     dc2 = dc_min * dc_min
     a_h_nd = a_h / max(dc2, 1.0)
     nu_4_nd = nu_4 / max(dc2 * dc2, 1.0)
+    eta_old = ogcm.eta * is_ocn_f
+    # Include the known barotropic free-surface pressure `rho_0 * g * eta_old` inside Step 4's
+    # 3-stage RK3 Coriolis loop so geostrophic fronts satisfy `cor(u) + pgf_tot == 0` at every stage
+    # (preventing O(f*dt*g*grad(eta)) spurious cross-front splitting errors; subtracted cleanly from `f_baro` in Step 5).
+    p_bt0 = (C.RHO_SEAWATER * C.GRAVITY) * eta_old.unsqueeze(0)
 
     if use_gpu_ogcm:
         wet_vf = cache.get("wet_vf")
@@ -2133,8 +2141,8 @@ def _step_ogcm_voronoi_impl(
         lap4_u.mul_(dc2)
         w_vor_u2 = w_vor_edge.unsqueeze(0) * (u * u)
         ke_c = 0.5 * dispatch_scvt_weighted_edge_sum_metal(mesh, w_vor_u2, active_w_c) * wet_cf
-        # Fold `+a_div * grad(div u)` directly into Bernoulli potential `-inv_rho * grad(p_bern)`
-        p_bern = (p_baroc + C.RHO_SEAWATER * (ke_c - a_div * ws_bc["div_u"])) * wet_cf
+        # Fold `p_bt0` and `+a_div * grad(div u)` directly into Bernoulli potential `-inv_rho * grad(p_bern)`
+        p_bern = (p_baroc + p_bt0 + C.RHO_SEAWATER * (ke_c - a_div * ws_bc["div_u"])) * wet_cf
 
         # Fused GPU baroclinic RK3 + wet-skipping TRiSK Coriolis + register-assembled momentum Thomas solve
         f_fixed = dispatch_ogcm_baroclinic_f_fixed_metal(
@@ -2187,7 +2195,7 @@ def _step_ogcm_voronoi_impl(
             * cache["inv_area_c"].unsqueeze(0)
             * wet_cf
         )
-        p_bern = (p_baroc + C.RHO_SEAWATER * ke_c) * wet_cf
+        p_bern = (p_baroc + p_bt0 + C.RHO_SEAWATER * ke_c) * wet_cf
         bc_rk3_fn = maybe_cuda_compile(_ogcm_baroclinic_rk3_core, device=dev)
         u_star, a_m, b_m, d_m = bc_rk3_fn(
             u, visc_h_edge, p_bern, av_diag, tau_n_e,
@@ -2207,7 +2215,6 @@ def _step_ogcm_voronoi_impl(
     dt_bt = dt / float(n_bt)
 
     u_prev_baro = (u * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
-    eta_old = ogcm.eta * is_ocn_f
     g_inv_dc = -C.GRAVITY * inv_dc_edge
     eoc = mesh.edges_on_cell  # [nc, 6]
     div_w = cache["div_w"]
@@ -2227,7 +2234,8 @@ def _step_ogcm_voronoi_impl(
         u_star = u_star_raw * wet_ef
         u_star_baro = (u_star * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
         r_bt_pert = 1.0 / max(dt, 1.0)
-        f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) + r_bt_pert * u_prev_baro
+        pgf_bt0 = g_inv_dc * (eta_old[c1] - eta_old[c0]) * ocn_e0f
+        f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) - pgf_bt0 + r_bt_pert * u_prev_baro
         u_bt, u_bt_mean = dispatch_ogcm_barotropic_rk3_metal(
             u_bt_init=ogcm.u_baro * ocn_e0f,
             eta_init=eta_old,
