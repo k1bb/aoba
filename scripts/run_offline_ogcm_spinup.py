@@ -52,6 +52,7 @@ from aoba.surface import (
     _surface_ocean_pre_transfer_core,
     compute_ocean_albedo_briegleb,
 )
+from aoba.thermodynamics import esat_liquid
 from aoba.turbulence import compute_surface_transfer
 
 
@@ -67,7 +68,7 @@ def _load_self_forcing_climatology(
     req_2d = (
         "tau_x_sfc", "tau_y_sfc", "runoff_total", "runoff_glacier",
         "precip_mm_day", "precip_snow_mm_day", "sw1_dir_sfc", "sw1_dif_sfc",
-        "sw2_dir_sfc", "sw2_dif_sfc", "lw_dn_sfc",
+        "sw2_dir_sfc", "sw2_dif_sfc", "lw_dn_sfc", "t_ocean_ml",
     )
     req_3d_bot = ("temp", "pres", "q_v", "u_zonal", "v_merid")
 
@@ -121,6 +122,7 @@ def _step_offline_ocean_surface(
     mu0: torch.Tensor,
     z_ref_rel: torch.Tensor,
     dt_ocn: float,
+    coupled_air_feedback: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run AOBA's exact ocean + fractional-lead sea-ice energy balance using self-forcing climatology."""
     dev = sfc.t_ocean_ml.device
@@ -156,9 +158,15 @@ def _step_offline_ocean_surface(
     sw_abs_ocn = (1.0 - f_ice) * sw_abs
 
     # Lowest-level atmospheric state from AOBA Phase 1 climatology
-    temp_1 = torch.clamp(frc["temp_0"], min=180.0)
+    temp_clim = torch.clamp(frc["temp_0"], min=180.0)
+    temp_1 = temp_clim
     pres_1 = torch.clamp(frc["pres_0"], min=40000.0)
     qv_1 = torch.clamp(frc["q_v_0"], min=1.0e-7)
+    if coupled_air_feedback and "t_ocean_ml" in frc:
+        dt_sst = torch.where(is_ocean, torch.clamp(sfc.t_ocean_ml - frc["t_ocean_ml"], -12.0, 12.0), torch.zeros_like(sfc.t_ocean_ml))
+        temp_1 = torch.clamp(temp_clim + dt_sst, min=180.0)
+        qv_1 = torch.clamp(qv_1 * (esat_liquid(temp_1) / torch.clamp(esat_liquid(temp_clim), min=1.0)), min=1.0e-7)
+        lw_dn = torch.clamp(lw_dn + 4.0 * 0.78 * C.STEFAN_BOLTZMANN * (temp_clim ** 3) * dt_sst, min=50.0)
     u_1 = frc["u_zonal_0"]
     v_1 = frc["v_merid_0"]
     rho_sfc = pres_1 / (C.R_D * temp_1 * (1.0 + C.RV_OVER_RD * qv_1))
@@ -299,6 +307,7 @@ def main() -> None:
     parser.add_argument("--sync-tail-years", type=int, default=20, help="Final synchronous (1x) polish years after deep-accel convergence")
     parser.add_argument("--stop-deep-drift", type=float, default=0.01, help="Auto-stop when deep (>1500m) drift < value [K/deep-century]")
     parser.add_argument("--out-dir", type=str, required=True, help="Output directory for Phase-2 offline spin-up")
+    parser.add_argument("--coupled-air-feedback", action="store_true", help="Let MBL T/q and LW_dn adjust locally with SST anomaly")
     parser.add_argument("--device", type=str, default="")
     args = parser.parse_args()
     deep_accel_req = max(float(args.deep_accel), 1.0)
@@ -460,7 +469,8 @@ def main() -> None:
                 t_diurnal_sec=t_sec_yr, diurnal_cycle=False,
             )
             f_ice, evap_o, sw_abs_ocn, _, _ = _step_offline_ocean_surface(
-                ocn_sfc, ocn_mesh, frc, mu0, z_ref_rel, dt_step
+                ocn_sfc, ocn_mesh, frc, mu0, z_ref_rel, dt_step,
+                coupled_air_feedback=bool(args.coupled_air_feedback),
             )
             u10_o = torch.sqrt(frc["u_zonal_0"] ** 2 + frc["v_merid_0"] ** 2 + 1.0e-6)
             do_bgc_now = ((step_i + 1) % bgc_stride == 0) or (step_i + 1 == steps_per_year)

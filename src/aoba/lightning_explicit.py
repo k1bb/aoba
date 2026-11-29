@@ -72,7 +72,7 @@ RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^
 E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
-Q_CHARGE_PER_FLASH_C: float = 15.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
+Q_CHARGE_PER_FLASH_C: float = 25.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 2.5e-14     # Peak charge separated per rebounding graupel-ice collision (25 fC; Takahashi, 1978) [C]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
@@ -388,7 +388,7 @@ def step_explicit_bulk_lightning_and_lnox(
     # horizontal grid spacing dx > 500 m dilutes peak convective core LWC, bilinear <n_g n_i> riming
     # co-location (c_clump = dx_eff / 500 m, exact analog of subgrid KK00 variance), and resolved |E|.
     dx_eff = max(math.sqrt(dx_m * dy_m), 500.0)
-    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.75)
+    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35)
     lwc_scale = math.sqrt(dx_eff / 500.0)
     c_clump = dx_eff / 500.0
 
