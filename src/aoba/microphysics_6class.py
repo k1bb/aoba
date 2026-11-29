@@ -275,11 +275,17 @@ def step_microphysics_six_class_2m(
     nr_cur = nr_cur + (dq_s2r + dq_g2r) / 3.0e-7
     dtemp_lat = dtemp_lat - (C.L_F0 / C.CP_D) * (dq_s2r + dq_g2r)
 
-    # (e) Sub-cloud rain evaporation (over liquid) & snow/graupel sublimation (over ice!)
+    # (e) Sub-cloud rain evaporation (Klemp & Wilhelmson, 1978, Eq. 2.14a) & snow/graupel sublimation (over ice)
+    rho_safe = torch.clamp(rho_d, min=0.05)
     e_sat_w = 611.2 * torch.exp(torch.clamp(17.67 * (temp - C.T_FREEZE) / torch.clamp(temp - 29.65, min=20.0), min=-30.0, max=15.0))
     q_sat_w = torch.clamp(C.EPS_WATER * e_sat_w / torch.clamp(pres - e_sat_w, min=100.0), min=1.0e-6, max=0.15)
     subsat_w = torch.clamp(q_sat_w - qv, min=0.0)
-    k_evap = 0.004 * torch.pow(torch.clamp(qr * rho_d, min=0.0), 0.55)
+    sub_frac_w = subsat_w / q_sat_w
+    rho_qr = torch.clamp(qr * rho_d, min=0.0)
+    c_vent_r = 1.6 + 124.9 * torch.pow(rho_qr, 0.2046)
+    d_kw_w = 5.4e5 + 2.55e8 / torch.clamp(pres * q_sat_w, min=100.0)
+    evap_rate_r = (sub_frac_w * c_vent_r * torch.pow(rho_qr, 0.525)) / (rho_safe * d_kw_w)
+    k_evap = evap_rate_r / torch.clamp(qr, min=1.0e-12)
     dq_evap = torch.minimum(
         (-torch.expm1(-torch.clamp(k_evap * dt, max=5.0))) * qr,
         0.5 * subsat_w,
@@ -290,8 +296,13 @@ def step_microphysics_six_class_2m(
 
     e_sat_i = 611.2 * torch.exp(torch.clamp(21.875 * (temp - C.T_FREEZE) / torch.clamp(temp - 7.66, min=20.0), min=-35.0, max=15.0))
     q_sat_i = torch.clamp(C.EPS_WATER * e_sat_i / torch.clamp(pres - e_sat_i, min=100.0), min=1.0e-6, max=0.15)
-    sub_rem_i = 0.5 * torch.clamp(q_sat_i - qv, min=0.0)
-    k_sub_s = 0.003 * torch.pow(torch.clamp(qs * rho_d, min=0.0), 0.55)
+    subsat_i = torch.clamp(q_sat_i - qv, min=0.0)
+    sub_frac_i = subsat_i / q_sat_i
+    sub_rem_i = 0.5 * subsat_i
+    d_kw_i = 5.4e5 + 2.55e8 / torch.clamp(pres * q_sat_i, min=100.0)
+    rho_qs = torch.clamp(qs * rho_d, min=0.0)
+    c_vent_s = 1.6 + 124.9 * torch.pow(rho_qs, 0.2046)
+    k_sub_s = (0.65 * sub_frac_i * c_vent_s * torch.pow(rho_qs, 0.525)) / (rho_safe * d_kw_i * torch.clamp(qs, min=1.0e-12))
     dq_sub_s = torch.minimum(
         (-torch.expm1(-torch.clamp(k_sub_s * dt, max=5.0))) * qs,
         sub_rem_i,
@@ -300,7 +311,9 @@ def step_microphysics_six_class_2m(
     qv = qv + dq_sub_s
     sub_rem_i = torch.clamp(sub_rem_i - dq_sub_s, min=0.0)
 
-    k_sub_g = 0.002 * torch.pow(torch.clamp(qg * rho_d, min=0.0), 0.55)
+    rho_qg = torch.clamp(qg * rho_d, min=0.0)
+    c_vent_g = 1.6 + 124.9 * torch.pow(rho_qg, 0.2046)
+    k_sub_g = (0.45 * sub_frac_i * c_vent_g * torch.pow(rho_qg, 0.525)) / (rho_safe * d_kw_i * torch.clamp(qg, min=1.0e-12))
     dq_sub_g = torch.minimum(
         (-torch.expm1(-torch.clamp(k_sub_g * dt, max=5.0))) * qg,
         sub_rem_i,
@@ -317,7 +330,7 @@ def step_microphysics_six_class_2m(
 
     # 4. Class-specific terminal velocities [m s^-1] (air-density corrected sqrt(rho_0/rho))
     rho_fac = torch.sqrt(torch.clamp(1.2 / torch.clamp(rho_d, min=0.05), min=0.5, max=6.0))
-    v_ice = torch.clamp(0.38 + 0.55 * torch.pow(torch.clamp(qi / 1.0e-4, min=0.0), 0.25), min=0.34, max=1.10)
+    v_ice = torch.clamp(0.08 + 0.35 * torch.pow(torch.clamp(qi / 1.0e-4, min=0.0), 0.25), min=0.06, max=0.70)
     v_rain = torch.clamp(6.5 * torch.pow(torch.clamp(rho_d * qr * 1.0e3, min=1.0e-6), 0.14) * rho_fac, min=1.0, max=9.5)
     v_snow = torch.clamp(1.1 * torch.pow(torch.clamp(rho_d * qs * 1.0e3, min=1.0e-6), 0.10) * rho_fac, min=0.3, max=2.2)
     v_graup = torch.clamp(4.2 * torch.pow(torch.clamp(rho_d * qg * 1.0e3, min=1.0e-6), 0.18) * rho_fac, min=0.8, max=8.5)

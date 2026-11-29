@@ -1629,7 +1629,11 @@ kernel void microphysics_6class_col(
             float q_sat_w = clamp(EPS_W * e_sat_w / max(pres - e_sat_w, 100.0f), 1.0e-6f, 0.15f);
             float subsat_w = max(q_sat_w - qv, 0.0f);
             if (subsat_w > 0.0f) {
-                float k_evap = 0.004f * pow(max(qr * rd, 0.0f), 0.55f);
+                float sub_frac_w = subsat_w / max(q_sat_w, 1.0e-6f);
+                float rho_qr = max(qr * rd, 0.0f);
+                float c_vent_r = 1.6f + 124.9f * pow(rho_qr, 0.2046f);
+                float d_kw_w = 5.4e5f + 2.55e8f / max(pres * q_sat_w, 100.0f);
+                float k_evap = (sub_frac_w * c_vent_r * pow(rho_qr, 0.525f)) / (rd_safe * d_kw_w * max(qr, 1.0e-12f));
                 float dq_ev = min((-esm_expm1(-min(k_evap * dt, 5.0f))) * qr, 0.5f * subsat_w);
                 qr -= dq_ev;
                 qv += dq_ev;
@@ -1639,10 +1643,15 @@ kernel void microphysics_6class_col(
         if (qs > 0.0f || qg > 0.0f) {
             float e_sat_i = 611.2f * exp(clamp(21.875f * (temp - T_FREEZE) / max(temp - 7.66f, 20.0f), -35.0f, 15.0f));
             float q_sat_i = clamp(EPS_W * e_sat_i / max(pres - e_sat_i, 100.0f), 1.0e-6f, 0.15f);
-            float sub_rem_i = 0.5f * max(q_sat_i - qv, 0.0f);
+            float subsat_i = max(q_sat_i - qv, 0.0f);
+            float sub_rem_i = 0.5f * subsat_i;
             if (sub_rem_i > 0.0f) {
+                float sub_frac_i = subsat_i / max(q_sat_i, 1.0e-6f);
+                float d_kw_i = 5.4e5f + 2.55e8f / max(pres * q_sat_i, 100.0f);
                 if (qs > 0.0f) {
-                    float k_sub_s = 0.003f * pow(max(qs * rd, 0.0f), 0.55f);
+                    float rho_qs = max(qs * rd, 0.0f);
+                    float c_vent_s = 1.6f + 124.9f * pow(rho_qs, 0.2046f);
+                    float k_sub_s = (0.65f * sub_frac_i * c_vent_s * pow(rho_qs, 0.525f)) / (rd_safe * d_kw_i * max(qs, 1.0e-12f));
                     float dq_ss = min((-esm_expm1(-min(k_sub_s * dt, 5.0f))) * qs, sub_rem_i);
                     qs -= dq_ss;
                     qv += dq_ss;
@@ -1650,7 +1659,9 @@ kernel void microphysics_6class_col(
                     dtemp_lat -= ((L_V0 + L_F0) / CP_D) * dq_ss;
                 }
                 if (qg > 0.0f && sub_rem_i > 0.0f) {
-                    float k_sub_g = 0.002f * pow(max(qg * rd, 0.0f), 0.55f);
+                    float rho_qg = max(qg * rd, 0.0f);
+                    float c_vent_g = 1.6f + 124.9f * pow(rho_qg, 0.2046f);
+                    float k_sub_g = (0.45f * sub_frac_i * c_vent_g * pow(rho_qg, 0.525f)) / (rd_safe * d_kw_i * max(qg, 1.0e-12f));
                     float dq_sg = min((-esm_expm1(-min(k_sub_g * dt, 5.0f))) * qg, sub_rem_i);
                     qg -= dq_sg;
                     qv += dq_sg;
@@ -1661,7 +1672,7 @@ kernel void microphysics_6class_col(
 
         // 4. Class-specific terminal velocities & 5. Top-down implicit sedimentation
         float rho_fac = sqrt(clamp(1.2f / rd_safe, 0.5f, 6.0f));
-        float vi = clamp(0.38f + 0.55f * pow(max(qi / 1.0e-4f, 0.0f), 0.25f), 0.34f, 1.10f);
+        float vi = clamp(0.08f + 0.35f * pow(max(qi / 1.0e-4f, 0.0f), 0.25f), 0.06f, 0.70f);
         float vr = clamp(6.5f * pow(max(rd * qr * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f, 9.5f);
         float vs = clamp(1.1f * pow(max(rd * qs * 1.0e3f, 1.0e-6f), 0.10f) * rho_fac, 0.3f, 2.2f);
         float vg = clamp(4.2f * pow(max(rd * qg * 1.0e3f, 1.0e-6f), 0.18f) * rho_fac, 0.8f, 8.5f);
