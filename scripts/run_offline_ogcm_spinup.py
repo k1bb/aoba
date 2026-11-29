@@ -68,7 +68,7 @@ def _load_self_forcing_climatology(
     req_2d = (
         "tau_x_sfc", "tau_y_sfc", "runoff_total", "runoff_glacier",
         "precip_mm_day", "precip_snow_mm_day", "sw1_dir_sfc", "sw1_dif_sfc",
-        "sw2_dir_sfc", "sw2_dif_sfc", "lw_dn_sfc", "t_ocean_ml",
+        "sw2_dir_sfc", "sw2_dif_sfc", "lw_dn_sfc", "t_ocean_ml", "evap_mm_day",
     )
     req_3d_bot = ("temp", "pres", "q_v", "u_zonal", "v_merid")
 
@@ -161,14 +161,28 @@ def _step_offline_ocean_surface(
     temp_clim = torch.clamp(frc["temp_0"], min=180.0)
     temp_1 = temp_clim
     pres_1 = torch.clamp(frc["pres_0"], min=40000.0)
-    qv_1 = torch.clamp(frc["q_v_0"], min=1.0e-7)
-    if coupled_air_feedback and "t_ocean_ml" in frc:
-        dt_sst = torch.where(is_ocean, torch.clamp(sfc.t_ocean_ml - frc["t_ocean_ml"], -12.0, 12.0), torch.zeros_like(sfc.t_ocean_ml))
-        temp_1 = torch.clamp(temp_clim + dt_sst, min=180.0)
-        qv_1 = torch.clamp(qv_1 * (esat_liquid(temp_1) / torch.clamp(esat_liquid(temp_clim), min=1.0)), min=1.0e-7)
-        lw_dn = torch.clamp(lw_dn + 4.0 * 0.78 * C.STEFAN_BOLTZMANN * (temp_clim ** 3) * dt_sst, min=50.0)
+    qv_clim = torch.clamp(frc["q_v_0"], min=1.0e-7)
+    qv_1 = qv_clim
     u_1 = frc["u_zonal_0"]
     v_1 = frc["v_merid_0"]
+    if coupled_air_feedback and "t_ocean_ml" in frc:
+        # Recover scalar wind speed from coupled monthly evap_mm_day so storm-track LH is not damped
+        if "evap_mm_day" in frc:
+            rho_clim = pres_1 / (C.R_D * temp_clim * (1.0 + C.RV_OVER_RD * qv_clim))
+            pres_s_clim = pres_1 + C.GRAVITY * rho_clim * (1.0 + qv_clim) * z_ref_rel
+            es_clim = esat_liquid(torch.clamp(frc["t_ocean_ml"], min=271.35))
+            qs_clim = 0.98 * C.EPS_WATER * es_clim / torch.clamp(pres_s_clim - es_clim, min=0.1 * pres_s_clim)
+            dq_clim = qs_clim - qv_clim
+            evap_clim = torch.clamp(frc["evap_mm_day"], min=0.0) / C.SECONDS_PER_DAY
+            u_vec = torch.sqrt(u_1 * u_1 + v_1 * v_1)
+            u_scal = torch.clamp(evap_clim / (rho_clim * 1.2e-3 * torch.clamp(dq_clim, min=5.0e-4)), min=1.0, max=16.0)
+            u_eff_s = torch.where(is_ocean & (dq_clim > 1.5e-3), torch.maximum(u_vec, u_scal), u_vec)
+            u_1 = u_eff_s
+            v_1 = torch.zeros_like(v_1)
+        dt_sst = torch.where(is_ocean, torch.clamp(sfc.t_ocean_ml - frc["t_ocean_ml"], -12.0, 12.0), torch.zeros_like(sfc.t_ocean_ml))
+        temp_1 = torch.clamp(temp_clim + dt_sst, min=180.0)
+        qv_1 = torch.clamp(qv_clim * (esat_liquid(temp_1) / torch.clamp(esat_liquid(temp_clim), min=1.0)), min=1.0e-7)
+        lw_dn = torch.clamp(lw_dn + 4.0 * 0.78 * C.STEFAN_BOLTZMANN * (temp_clim ** 3) * dt_sst, min=50.0)
     rho_sfc = pres_1 / (C.R_D * temp_1 * (1.0 + C.RV_OVER_RD * qv_1))
     pres_sfc = pres_1 + C.GRAVITY * rho_sfc * (1.0 + qv_1) * z_ref_rel
     exner_1 = torch.pow(pres_1 / C.P_REF, C.KAPPA_D)
@@ -475,6 +489,14 @@ def main() -> None:
             u10_o = torch.sqrt(frc["u_zonal_0"] ** 2 + frc["v_merid_0"] ** 2 + 1.0e-6)
             do_bgc_now = ((step_i + 1) % bgc_stride == 0) or (step_i + 1 == steps_per_year)
             bgc_scale_now = float(bgc_stride) if ((step_i + 1) % bgc_stride == 0) else float((step_i + 1) % bgc_stride)
+            prec_cell_step = frc["precip_rain"] + frc["precip_snow"]
+            if args.coupled_air_feedback:
+                a_wet_o = ocn_mesh.area_cell.to(evap_o.dtype) * model.ogcm.wet_c[0].to(evap_o.dtype)
+                ev_sum = (evap_o * a_wet_o).sum()
+                ro_sum = ((frc["runoff_total"] + frc["runoff_glacier"]) * a_wet_o).sum()
+                pr_sum = torch.clamp((prec_cell_step * a_wet_o).sum(), min=1.0)
+                prec_scale = torch.clamp((ev_sum - ro_sum) / pr_sum, min=0.2, max=3.0)
+                prec_cell_step = prec_cell_step * prec_scale
             step_ogcm_voronoi(
                 ogcm=model.ogcm,
                 sfc=ocn_sfc,
@@ -483,7 +505,7 @@ def main() -> None:
                 tau_y_sfc=frc["tau_y_sfc"],
                 f_seaice=f_ice,
                 evap_cell=evap_o,
-                precip_cell=frc["precip_rain"] + frc["precip_snow"],
+                precip_cell=prec_cell_step,
                 runoff_total=frc["runoff_total"],
                 runoff_glacier=frc["runoff_glacier"],
                 dt=dt_step,
