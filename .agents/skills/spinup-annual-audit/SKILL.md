@@ -10,6 +10,8 @@ description: >-
 
 # AOBA Spin-Up Annual Audit Runbook
 
+> **Evaluation Baseline**: Always evaluate biases and equilibrium targets against **pre-industrial `piControl` (1850, $\mathrm{CO}_2 = 284.3\ \mathrm{ppmv}$, natural-only aerosols, zero ODS/CFC ozone depletion)** rather than present-day (2020s) observations (e.g., `Ts ~ 286.5–287.5 K`, natural `AOD ~ 0.03–0.06`, `spCO2 ~ 284 uatm`, `O3_TCO ~ 295–315 DU`).
+
 1. Run `PYTHONPATH=/S/data00/G5012/c0558/aoba/src /S/data00/G5012/c0558/miniforge3/envs/aoba_gpu/bin/python /S/data00/G5012/c0558/aoba/scripts/audit_spinup_year.py` on ES4 (or locally against a run directory) as soon as `year_NNNN/_COMPLETE` is present across active runs (`piControl`, `GreenSahara`, `Pangaea`).
 2. Verify all 7 checklist sections without omitting any item:
    - **1. Atmosphere, Radiation & Water Cycle**: `Ts`, `P`, `E`, `P-E`, `PRW`, `clt`, `LWP`, `IWP`, `ASR`, `OLR`, `NetTOA`, plus **latitudinal-band & land/ocean distribution** (`90S-60S`, `60S-30S`, `30S-10S`, `10S-10N`, `10N-30N`, `30N-60N`, `60N-90N` and global `Land` vs `Ocean`) of **Precipitation**, **OLR**, and **Lightning** (`flash_tot_rate`).
