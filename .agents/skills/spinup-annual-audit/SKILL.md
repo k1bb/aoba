@@ -12,7 +12,7 @@ description: >-
 
 1. Run `PYTHONPATH=/S/data00/G5012/c0558/aoba/src /S/data00/G5012/c0558/miniforge3/envs/aoba_gpu/bin/python /S/data00/G5012/c0558/aoba/scripts/audit_spinup_year.py` on ES4 (or locally against a run directory) as soon as `year_NNNN/_COMPLETE` is present across active runs (`piControl`, `GreenSahara`, `Pangaea`).
 2. Verify all 7 checklist sections without omitting any item:
-   - **1. Atmosphere, Radiation & Water Cycle**: `Ts`, `P`, `E`, `P-E`, `PRW`, `clt`, `LWP`, `IWP`, `ASR`, `OLR`, `NetTOA`.
+   - **1. Atmosphere, Radiation & Water Cycle**: `Ts`, `P`, `E`, `P-E`, `PRW`, `clt`, `LWP`, `IWP`, `ASR`, `OLR`, `NetTOA`, plus **latitudinal-band & land/ocean distribution** (`90S-60S`, `60S-30S`, `30S-10S`, `10S-10N`, `10N-30N`, `30N-60N`, `60N-90N` and global `Land` vs `Ocean`) of **Precipitation**, **OLR**, and **Lightning** (`flash_tot_rate`).
    - **2. OSSP Continual-Learning Stability**: `dTh`, `dOLR`, `dP`, `unc`, `rad_bias` from `distill_shadow.csv`, plus CRM & Rad student weight norms `||W||_2` (no runaway growth).
    - **3. Ocean Physics, Dynamics & Sea Ice**: `SST`, `SSS`, `HBL`, `AMOC`, `ACC`, `T_vol` (`dT/yr`), `S_vol` (`dS/yr`), NH/SH sea-ice area & mass, and progress toward >= 20 years total integration for first-mode baroclinic Rossby-wave Pacific adjustment.
    - **4. Land, Carbon & Geographic Vegetation Distribution**:

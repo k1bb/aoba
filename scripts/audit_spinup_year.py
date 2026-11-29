@@ -219,6 +219,37 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
     flash = gmean("flash_tot_rate")
     print(f"  [6. Chem/Aero]     O3={o3:.1f} DU | AOD={aod:.4f} | Dust={dust:.2f} g/m2 | Lightning={flash:.3e}")
 
+    # 1b. Latitudinal & Land-Sea Distribution of Precipitation, OLR, and Lightning
+    lat_deg = np.asarray(z["lat_cell"][:], dtype=np.float64)
+    pr_v = atm_mean("precip_mm_day")
+    olr_v = atm_mean("olr")
+    fl_v = atm_mean("flash_tot_rate")
+    if pr_v is not None and olr_v is not None and fl_v is not None:
+        ocn_m = surf == 0
+        land_m = ~ocn_m
+        # Convert flash_tot_rate [fl m^-2 s^-1] -> [fl km^-2 yr^-1] (x 1e6 * SEC_PER_YEAR)
+        fl_km2_yr = fl_v * 1.0e6 * SEC_PER_YEAR
+        def _wmean(arr: np.ndarray, mask: np.ndarray) -> float:
+            if mask.sum() == 0 or a_atm[mask].sum() <= 0:
+                return float("nan")
+            return float(np.sum(arr[mask] * a_atm[mask]) / a_atm[mask].sum())
+
+        print("  [1b. Lat/LS Dist]  Band         |  P[mm/d] | OLR[W/m2] | Flash[km-2 yr-1]")
+        for bname, mask in [
+            ("Global Land", land_m),
+            ("Global Ocean", ocn_m),
+            ("60N-90N", (lat_deg >= 60.0)),
+            ("30N-60N", (lat_deg >= 30.0) & (lat_deg < 60.0)),
+            ("10N-30N", (lat_deg >= 10.0) & (lat_deg < 30.0)),
+            ("10S-10N", (lat_deg >= -10.0) & (lat_deg < 10.0)),
+            ("30S-10S", (lat_deg >= -30.0) & (lat_deg < -10.0)),
+            ("60S-30S", (lat_deg >= -60.0) & (lat_deg < -30.0)),
+            ("90S-60S", (lat_deg < -60.0)),
+        ]:
+            print(
+                f"                     {bname:12s} | {_wmean(pr_v, mask):8.3f} | {_wmean(olr_v, mask):9.2f} | {_wmean(fl_km2_yr, mask):16.3f}"
+            )
+
     # 4b. Geographic Vegetation Breakdown (Tropical Forest Fidelity)
     if veg.sum() > 0:
         lat = np.asarray(z["lat_cell"][:], dtype=np.float64)
