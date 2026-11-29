@@ -10204,7 +10204,7 @@ def run_land_carbon_cn_fire_metal(
                 nb_fire = nb_fire | torch.roll(sr_3d, 1, dims=-2) | torch.roll(sr_3d, -1, dims=-2)
             dry_nb = nb_fire.reshape(-1) & (can_s > 0.5) & (fdi > 0.25) & (acc_new >= 0.50)
             did_burn = did_burn | dry_nb
-        aux_io[2] = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 0.9999))
+        aux_io[2] = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 1.0))
         if fire_accum_comp_io is not None and comp_raw is not None:
             fire_accum_comp_io.copy_(torch.where(did_burn | (~is_land_b), torch.zeros_like(comp_raw), comp_raw))
         f_burn = did_burn.to(dtype)

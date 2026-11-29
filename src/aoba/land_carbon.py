@@ -965,8 +965,8 @@ def step_land_carbon_and_fire(
                 nb_fire = nb_fire | torch.roll(sr_3d, 1, dims=-2) | torch.roll(sr_3d, -1, dims=-2)
             dry_nb = nb_fire.reshape(-1) & (can_sustain > 0.5) & (fdi > 0.25) & (acc_new >= 0.50)
             did_burn = did_burn | dry_nb
-        # Reset hazard accumulator on burnt patches (retain fractional remainder only when unburnt)
-        lc.fire_accum = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 0.9999))
+        # Reset hazard accumulator on burnt patches (cap at 1.0 when unburnt so dry afternoon can immediately ignite)
+        lc.fire_accum = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 1.0))
         lc.fire_accum_comp = torch.where(did_burn | (is_land < 0.5), torch.zeros_like(fa_comp_raw), fa_comp_raw)
         f_burn = did_burn.to(dtype)
         lc.patch_burned_flag = f_burn
