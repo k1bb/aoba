@@ -2,7 +2,7 @@
 
 > **Language**: English | [日本語 (roadmap_ja.md)](roadmap_ja.md)
 
-This roadmap outlines upcoming scientific benchmarks, multi-GPU scaling stages, and candidate physical extensions built upon AOBA's current coupled Earth System Model platform (unified SCVT nonhydrostatic dynamics, Online Surrogate Superparameterization `OSSP`, 101 single-source Metal/CUDA kernels, `RRTMGP + 3D-TICA`, 6-class 2-moment microphysics, prognostic 3D $\mathrm{O}_3$, independent fine 64-layer $z^*$ FCT `OG7` ocean, EVP-ITD sea ice, FlexPFT marine BGC + $\mathrm{O}_2$/OMZ, autonomous EEO biosphere + C/N/fire + MAML topo/lakes, natural aerosols, dust, water isotopes, and CMIP7 Zarr v3 output).
+This roadmap outlines upcoming scientific benchmarks, multi-GPU scaling stages, and candidate physical extensions built upon AOBA's current coupled Earth System Model platform (unified SCVT nonhydrostatic dynamics up to 90 km mesosphere, Online Surrogate Superparameterization `OSSP`, 122 single-source Metal/CUDA kernels, `RRTMGP + 3D-TICA`, 6-class 2-moment microphysics, prognostic 3D $\mathrm{O}_3$/$\mathrm{NO}_x$, independent fine 64-layer $z^*$ FCT `OG7` ocean, EVP-ITD sea ice, FlexPFT marine BGC + $\mathrm{O}_2$/OMZ, autonomous EEO biosphere + C/N/fire + MAML topo/lakes, natural aerosols, dust, water isotopes, and CMIP7 Zarr v3 output).
 
 ---
 
@@ -17,7 +17,7 @@ The immediate scientific milestone is completing and evaluating the full 17-comp
 
 ## 2. Unified-Grid Resolution Hierarchy & Multi-GPU Parallelization
 
-AOBA currently achieves single-GPU saturation across Apple Silicon (`mps`) and NVIDIA A100/H100 (`cuda`) via 101 fused kernels and CUDA Graphs (`~25.4 SYPD` for 3D `8×8` `OSSP + OG7` and `~10.0 SYPD` for full 17-component `AG4z64 + OG7z64 ALL-ESM` on 1 A100). Scaling further to eddy-resolving oceans (`OG8–OG9`) and direct global cloud-resolving (`1 × 1`, `G10–G11`) integrations motivates a two-stage multi-GPU architecture:
+AOBA currently achieves single-GPU saturation across Apple Silicon (`mps`) and NVIDIA A100/H100 (`cuda`) via 122 fused kernels and Super-Block CUDA Graphs (`~25.4 SYPD` for 3D `8×8` `OSSP + OG7` and `~10.0 SYPD` for full 17-component `AG4z64 + OG7z64 ALL-ESM` on 1 A100). Scaling further to eddy-resolving oceans (`OG8–OG9`) and direct global cloud-resolving (`1 × 1`, `G10–G11`) integrations motivates a two-stage multi-GPU architecture:
 
 | Grid Level | Global Cells | Spacing $\Delta x$ | Coupled / Ocean Regime | Target Parallelization |
 |---|---:|---:|---|---|
@@ -39,5 +39,5 @@ Extensions beyond the current 17-component ESM suite include:
 - **Terrestrial Phosphorus Cycle & Size-Structured Vegetation Demography**: Coupling inorganic/organic soil phosphorus cycling alongside the existing C–N cycle to constrain tropical forest productivity, plus height/age-structured demographic competition and hydraulic drought mortality.
 - **Modal Aerosol Microphysics**: Extending the current 4-species mass aerosols (`sea salt, sulfate, BC, OC/SOA`) and dust to internally mixed lognormal modes with explicit nucleation, coagulation, and sulfate-coated dust INP aging.
 - **Sub-Ice-Shelf Ocean Cavities & Interactive Iceberg Drift**: Coupling floating ice-shelf basal melting and Lagrangian/Eulerian iceberg drift to the existing dynamic SIA ice-sheet and 3D `z*` OGCM for transient Heinrich-event and Antarctic retreat simulations.
-- **Mesosphere-Extended High-Top (`z_top ~ 80–90 km`) & Coupled Stratospheric Chemistry–QBO**: Expanding vertical top height above `65 km` with interactive $\mathrm{H}_2\mathrm{O}$ methane oxidation and detailed halogen/tropospheric $\mathrm{VOC}-\mathrm{NO}_x-\mathrm{O}_3$ chemistry.
+- **Interactive Methane Oxidation & Detailed Halogen/Tropospheric $\mathrm{VOC}-\mathrm{NO}_x-\mathrm{O}_3$ Chemistry**: Extending the existing 90 km high-top mesosphere (`src/aoba/mesosphere.py`, non-LTE radiation, prognostic $\mathrm{NO}_x \leftrightarrow \mathrm{O}_3$, and NLCs) with interactive stratospheric $\mathrm{H}_2\mathrm{O}$ methane oxidation and detailed halogen/tropospheric $\mathrm{VOC}-\mathrm{NO}_x-\mathrm{O}_3$–QBO chemistry.
 - **Emission-Driven Multi-Millennial Paleoclimate & Glacial Cycles**: Long transient integrations combining the existing Milankovitch orbital module, silicate weathering, prognostic 3D $\mathrm{CO}_2/\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$, dynamic SIA ice sheets, and dynamic lakes across full 100 kyr glacial–interglacial transitions.
