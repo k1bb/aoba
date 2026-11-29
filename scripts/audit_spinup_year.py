@@ -30,6 +30,11 @@ DEFAULT_RUNS: list[tuple[str, str]] = [
     ("GreenSahara", "SPINUP_AG4z64_OG7z64_ALLESM_GREEN_SAHARA_6ka_30yr"),
     ("Pangaea", "SPINUP_AG4z64_OG7z64_ALLESM_PANGAEA_250Ma_30yr"),
 ]
+DEFAULT_RUNS_AG6: list[tuple[str, str]] = [
+    ("piControl", "SPINUP_AG6z64_OG7z64_ALLESM_30yr"),
+    ("GreenSahara", "SPINUP_AG6z64_OG7z64_ALLESM_GREEN_SAHARA_6ka_30yr"),
+    ("Pangaea", "SPINUP_AG6z64_OG7z64_ALLESM_PANGAEA_250Ma_30yr"),
+]
 
 VEG_REGIONS: list[tuple[str, tuple[float, float, float, float]]] = [
     ("Amazon", (-15.0, 5.0, -75.0, -48.0)),
@@ -344,10 +349,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AOBA spin-up standardized annual audit")
     parser.add_argument("--base-dir", default=DEFAULT_ES4_BASE)
     parser.add_argument("--year", type=int, default=None, help="Specific year to audit (default: latest _COMPLETE)")
+    parser.add_argument("--suite", choices=["auto", "ag4", "ag6"], default="auto", help="Resolution suite")
     parser.add_argument("--skip-ckpt", action="store_true", help="Skip loading restart.pt for fast Zarr-only check")
     args = parser.parse_args()
 
-    for label, sub in DEFAULT_RUNS:
+    runs = DEFAULT_RUNS_AG6 if args.suite == "ag6" else DEFAULT_RUNS
+    if args.suite == "auto":
+        ag6_yrs = [
+            _latest_complete_year(os.path.join(args.base_dir, sub)) or 0
+            for _, sub in DEFAULT_RUNS_AG6
+        ]
+        if any(y >= 16 for y in ag6_yrs):
+            runs = DEFAULT_RUNS_AG6
+
+    for label, sub in runs:
         run_dir = os.path.join(args.base_dir, sub)
         if os.path.isdir(run_dir):
             audit_run(label, run_dir, args.year, skip_ckpt=args.skip_ckpt)

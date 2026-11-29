@@ -328,6 +328,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     m_next = torch.clamp(ocn_sfc.m_seaice + m_freeze - m_melt, min=0.0)
     t_next = t_prov + (C.L_F0 * (m_freeze - m_melt)) / c_ml_ocn
 
+    t_next = torch.clamp(t_next, min=C.T_FREEZE_OCEAN, max=313.15)
     ocn_sfc.t_ocean_ml = torch.where(is_wet, t_next, ocn_sfc.t_ocean_ml)
     ocn_sfc.m_seaice = torch.where(is_wet, m_next, ocn_sfc.m_seaice)
     ocn_sfc.swe_seaice = torch.where(

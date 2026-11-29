@@ -1119,6 +1119,10 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             setattr(sub_target, bk, bv.to(device=device) if isinstance(bv, torch.Tensor) else bv)
                     continue
                 setattr(model.ogcm, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+            model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            wet0_mask = model.ogcm.wet_c[0] > 0.5
+            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
             print(
                 f"  [Ocean OGCM Remap] Remapping 3D OGCM (nc={ck_og_nc}, nz={ck_og_nz}) "
