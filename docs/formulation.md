@@ -1025,14 +1025,14 @@ $$
 \end{aligned} \tag{7.10}
 $$
 
-Under the coordination hypothesis ($A_c = A_j$), optimal acclimated capacities $(J_{\max,\mathrm{opt}}^{\mathrm{C3}}, V_{c\max,\mathrm{opt}}^{\mathrm{C3}})$ and $25^\circ\mathrm{C}$ nighttime respiration capacity $R_{25}$ ($b_{\mathrm{resp}} = 0.018$; Ren et al., 2025, Eq. 13) are (zero when $m \le 4c$):
+Under the coordination hypothesis ($A_c = A_j$), optimal acclimated capacities $(J_{\max,\mathrm{opt}}^{\mathrm{C3}}, V_{c\max,\mathrm{opt}}^{\mathrm{C3}})$ and $25^\circ\mathrm{C}$ dark-respiration capacity $R_{25}$ ($b_{\mathrm{resp}} = 0.018$; Wang et al., 2020, Eq. 3; Ren et al., 2025, Eq. 13), referenced to growth temperature $T_g$, are (zero when $m \le 4c$):
 
 $$
 \begin{aligned}
 J_{\max,\mathrm{opt}}^{\mathrm{C3}} &= \phi_{\mathrm{PSII}} I_{\mathrm{abs}}\,\omega_{\mathrm{C3}}, \\
 A_{j,\mathrm{opt}}^{\mathrm{C3}} &= \frac{\phi_{\mathrm{PSII}} I_{\mathrm{abs}}\,m_{\mathrm{C3}}\,\omega^*_{\mathrm{C3}}}{8\theta}, \\
 V_{c\max,\mathrm{opt}}^{\mathrm{C3}} &= A_{j,\mathrm{opt}}^{\mathrm{C3}}\,\frac{c_{i,\mathrm{C3}} + K_{m,\mathrm{C3}}}{c_{i,\mathrm{C3}} - \Gamma^*_{\mathrm{C3}}}, \\
-R_{25} &= \frac{b_{\mathrm{resp}}\,V_{c\max,\mathrm{opt}}}{f_r(T_{\mathrm{night}})}
+R_{25} &= \frac{b_{\mathrm{resp}}\,V_{c\max,\mathrm{opt}}}{f_r(T_g)}
 \end{aligned} \tag{7.11}
 $$
 
@@ -1102,10 +1102,11 @@ A_{\mathrm{C4}} &= \min\!\big(A_{c,\mathrm{C4}},\ A_{l,\mathrm{C4}},\ A_{p,\math
 \end{aligned} \tag{7.18}
 $$
 
-where $T_l$ is sunlit or shaded leaf temperature. Eqs. (7.17)–(7.18) recover an exact $1.000$ ratio between midday instantaneous assimilation and the acclimation coordination targets of Eqs. (7.11) and (7.13). Pathway-specific molar stomatal conductances and $F_4$-weighted mixing of gross assimilation $A_{\mathrm{mix}}$, leaf dark respiration $R_{d,\mathrm{mix}}$, and stomatal conductance $g_{sw,\mathrm{mol}}$ (with minimum cuticular floor $g_0 = 0.002\,\beta_{\mathrm{opt}}\ \mathrm{mol\ m^{-2}\ s^{-1}}$) are:
+where $T_l$ is sunlit or shaded leaf temperature. Eqs. (7.17)–(7.18) recover an exact $1.000$ ratio between midday instantaneous assimilation and the acclimation coordination targets of Eqs. (7.11) and (7.13). Leaf dark respiration incorporates daytime Kok light inhibition $f_{\mathrm{Kok}}(I_{\mathrm{PAR}})$ (up to $30\%$ suppression in daylight, half-saturation $20\ \mu\mathrm{mol\ m^{-2}\ s^{-1}}$; Heskel et al., 2013; Tcherkez et al., 2017; Mercado et al., 2018). Pathway-specific molar stomatal conductances and $F_4$-weighted mixing of gross assimilation $A_{\mathrm{mix}}$, leaf dark respiration $R_{d,\mathrm{mix}}$, and stomatal conductance $g_{sw,\mathrm{mol}}$ (with minimum cuticular floor $g_0 = 0.002\,\beta_{\mathrm{opt}}\ \mathrm{mol\ m^{-2}\ s^{-1}}$) are:
 
 $$
 \begin{aligned}
+f_{\mathrm{Kok}}(I_{\mathrm{PAR}}) &= 1 - 0.30\,\operatorname{clamp}\!\left(\frac{I_{\mathrm{PAR}}}{I_{\mathrm{PAR}} + 20},\ 0,\ 1\right), \qquad R_{d,k} = R_{25,k}\,f_r(T_l)\,f_{\mathrm{Kok}}(I_{\mathrm{PAR}}) \quad (k\in\{\mathrm{C3},\mathrm{C4}\}), \\
 g_{sw,3} &= \frac{1.6\,\max(A_{\mathrm{C3}} - R_{d,\mathrm{C3}},\ 0)\times 10^{-6}}{\max\!\big((c_s/p_{\mathrm{sfc}})(1 - \chi_{\mathrm{C3}}),\ 10^{-6}\big)}, \\
 g_{sw,4} &= \frac{1.6\,\max(A_{\mathrm{C4}} - R_{d,\mathrm{C4}},\ 0)\times 10^{-6}}{\max\!\big((c_s/p_{\mathrm{sfc}})(1 - \chi_{m,\mathrm{C4}}),\ 10^{-6}\big)}, \\
 A_{\mathrm{mix}} &= (1 - F_4) A_{\mathrm{C3}} + F_4 A_{\mathrm{C4}}, \\
@@ -1785,13 +1786,13 @@ When EVP is disabled, a fallback free-drift plus plastic-ridging sea-ice transpo
 
 ### 9.5 Independent Fine Ocean Grid Coupling (`ocean_glevel > glevel`) & Current-Relative Wind (`src/aoba/ocean_coupler.py`)
 
-For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`) and partitioned on each fine ocean cell $j$ at its local freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by an exact exponential linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 40\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to the inherited parent marine temperature $T_{\mathrm{atm},q(j)}$. When running 3D CRM or standalone GCRM with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
+For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 40\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$. When running 3D CRM or standalone GCRM with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
 
 $$
 \begin{aligned}
 \bar{\psi}_{\mathrm{atm},i} &= \frac{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}\,\psi_{\mathrm{ocn},j}}{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}}, \\
-\Delta E_{\mathrm{atm},q(j)} &= \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm},q(j)}\,\Delta T_{\mathrm{ml},q(j)} - L_{f0}\,\Delta m_{\mathrm{ice},q(j)}, \\
-T_{\mathrm{ocn},j}^{n+1} &= T_{\mathrm{ocn},j}^n + \frac{\Delta E_{\mathrm{rem},j}}{\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}} - \left[1 - \exp\!\left(-\frac{\lambda_{\mathrm{as}}\,\Delta t}{\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}}\right)\right]\big(T_{\mathrm{ocn},j}^n - T_{\mathrm{atm},q(j)}^n\big), \\
+\Delta E_{\mathrm{ocn},j} &= \Delta E_{\mathrm{atm},q(j)} + \delta E_{\mathrm{coast}}, \qquad \delta E_{\mathrm{coast}} = \frac{\sum_{i\in\Omega_{\mathrm{atm}}} A_{\mathrm{atm},i}\,\Delta E_{\mathrm{atm},i} - \sum_{j\in\Omega_{\mathrm{ocn}}} A_{\mathrm{ocn},j}\,\Delta E_{\mathrm{atm},q(j)}}{\sum_{j\in\Omega_{\mathrm{ocn}}} A_{\mathrm{ocn},j}}, \\
+\Delta E_{\mathrm{fb},j} &= -\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}\left[1 - \exp\!\left(-\frac{\lambda_{\mathrm{as}}\,\Delta t}{\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}}\right)\right]\big(T_{\mathrm{ocn},j}^n - \bar{T}_{\mathrm{ocn},p(j)}^n\big), \qquad \Delta E_{\mathrm{tot},j} = \Delta E_{\mathrm{ocn},j} + \big(\Delta E_{\mathrm{fb},j} - \overline{\Delta E}_{\mathrm{fb},p(j)}\big), \\
 \mathbf{U}_{\mathrm{rel}} &= \mathbf{u}_a(z_1) - \mathbf{u}_o(z=0)
 \end{aligned} \tag{9.8}
 $$

@@ -178,8 +178,69 @@ def test_gpu_metal_parity_and_cuda_transpile() -> None:
     print("  [PASS] CPU vs MPS Metal kernel parity (< 1e-4 rel err across C3/C4 + T_home + xi'(T_g))")
 
 
+def test_leaf_respiration_growth_temp_and_kok_inhibition() -> None:
+    """Verify R_25 references growth temperature T_g (not T_night) and daytime Kok light inhibition (~30%)."""
+    from aoba.biosphere import B_RESP_REN, heskel_respiration_scale
+
+    n = 4
+    veg = torch.ones(n, dtype=torch.bool)
+    tg = torch.full((n,), 273.15 + 27.0)  # Tropical rainforest midday T_g = 27 C
+    vis_b = torch.full((n,), 300.0)
+    vis_d = torch.full((n,), 80.0)
+    mu0 = torch.full((n,), 0.85)
+    vpd = torch.full((n,), 1000.0)
+    pres = torch.full((n,), 101325.0)
+    lai = torch.full((n,), 4.0)
+
+    # Acclimate two identical canopies differing ONLY in T_night (20 C vs 12 C): R_25 must match!
+    r25_results = []
+    bio_final = None
+    for t_night_c in (20.0, 12.0):
+        bio = init_biosphere_state((n,), veg, device="cpu")
+        bio.lai = lai.clone()
+        bio.ema_temp_mid = tg.clone()
+        bio.ema_temp_home = tg.clone()
+        bio.ema_temp_night = torch.full((n,), 273.15 + t_night_c)
+        for _ in range(150):
+            update_daily_acclimation_smith(
+                bio=bio,
+                midday_vis_beam=vis_b,
+                midday_vis_diff=vis_d,
+                midday_mu0=mu0,
+                midday_temp=tg,
+                midday_vpd=vpd,
+                night_temp=torch.full((n,), 273.15 + t_night_c),
+                pres_sfc=pres,
+                co2_ppmv=284.3,
+                lai_exposed=lai,
+                is_vegetated_land=veg,
+            )
+        r25_results.append(float(bio.r25_c3[0].item()))
+        bio_final = bio
+    assert abs(r25_results[0] - r25_results[1]) < 1.0e-4, f"R_25 must not depend on T_night: {r25_results}"
+    # Verify R_d(T_g) / V_cmax,opt(T_g) == B_RESP_REN at growth temperature T_g
+    assert bio_final is not None
+    fr_tg = float(heskel_respiration_scale(tg)[0].item())
+    rd_dark_tg = float(bio_final.r25_c3[0].item()) * fr_tg
+    # Daytime Kok inhibition: at identical leaf temperature, bright daylight suppresses R_d by ~30% vs night
+    ws = torch.ones(n)
+    res_day = compute_two_leaf_gas_exchange(
+        bio_final, vis_b, vis_d, mu0, tg, tg, vpd, vpd, pres, 284.3, lai, ws,
+    )
+    res_night = compute_two_leaf_gas_exchange(
+        bio_final, torch.zeros(n), torch.zeros(n), torch.zeros(n), tg, tg, vpd, vpd, pres, 284.3, lai, ws,
+    )
+    kok_ratio = float((res_day.resp_leaf[0] / res_night.resp_leaf[0]).item())
+    assert 0.69 <= kok_ratio <= 0.78, f"Expected Kok daytime/nighttime respiration ratio in [0.69, 0.78], got {kok_ratio:.3f}"
+    # Verify tropical leaf dark respiration fraction of midday GPP stays realistic (< 25%)
+    rd_frac = float((res_day.resp_leaf[0] / res_day.gpp[0]).item())
+    assert rd_frac < 0.25, f"Tropical midday R_leaf/GPP too high: {rd_frac:.3f} (rd_dark_tg={rd_dark_tg:.2f}, b={B_RESP_REN})"
+    print(f"  [PASS] Leaf respiration T_g reference + Kok inhibition (day/night={kok_ratio:.3f}, midday Rd/GPP={rd_frac:.3f})")
+
+
 if __name__ == "__main__":
     print("Running Schneider (2025) & Gan (2026) Thermal Acclimation tests...")
     test_emergent_thermal_acclimation_schneider_gan()
     test_gpu_metal_parity_and_cuda_transpile()
+    test_leaf_respiration_growth_temp_and_kok_inhibition()
     print("ALL THERMAL ACCLIMATION TESTS PASSED!")

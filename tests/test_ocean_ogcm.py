@@ -505,15 +505,20 @@ def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
     de_fb = torch.where(parent_is_ocn, de_raw - de_mean, torch.zeros_like(c_ml_o))
     fb_global_wm2 = float((de_fb.double() * c.ocn_wet_area.double()).sum() / (1800.0 * m.mesh.area_cell.double().sum()))
     assert abs(fb_global_wm2) < 1.0e-5, f"Non-conservative coupler subgrid feedback: {fb_global_wm2:+.3e} W/m^2"
-    # Also verify full call stays finite and near-conservative in float32
+    # Also verify full call stays strictly conservative across mismatched Earth coastlines
+    # with strongly latitudinal non-zero forcing (e.g. tropical warming + polar cooling)
     t0 = m.ocn_sfc.t_ocean_ml.double().clone()
     mi0 = m.ocn_sfc.m_seaice.double().clone()
+    dt_atm_forcing = 0.02 * torch.cos(2.0 * m.mesh.lat_cell)
+    c_ml_a = C.CP_SEAWATER * C.RHO_SEAWATER * m.sfc.h_ocean_ml.clamp(min=1.0)
+    e_atm_in = float((c_ml_a.double() * dt_atm_forcing.double() * c.atm_area.double() * c.atm_ocn_mask.double()).sum())
     apply_atm_surface_increments_to_ocn_sfc(
-        c, m.ocn_sfc, torch.zeros(c.n_atm), torch.zeros(c.n_atm), torch.zeros(c.n_atm),
+        c, m.ocn_sfc, dt_atm_forcing, torch.zeros(c.n_atm), torch.zeros(c.n_atm),
         t_ml_atm_ref=ocn_to_atm_mean(c, m.ocn_sfc.t_ocean_ml), h_ml_atm=m.sfc.h_ocean_ml, dt=1800.0,
     )
     de_f32 = (c_ml_o.double() * (m.ocn_sfc.t_ocean_ml.double() - t0) - C.L_F0 * (m.ocn_sfc.m_seaice.double() - mi0)) * c.ocn_wet_area.double()
-    assert abs(float(de_f32.sum() / (1800.0 * m.mesh.area_cell.double().sum()))) < 0.1
+    leak_wm2 = float((e_atm_in - de_f32.sum().item()) / (1800.0 * m.mesh.area_cell.double().sum().item()))
+    assert abs(leak_wm2) < 0.05, f"Coastal coupler global enthalpy leak too large: {leak_wm2:+.3f} W/m^2"
 
 
 if __name__ == "__main__":

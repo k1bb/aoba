@@ -285,6 +285,18 @@ def apply_atm_surface_increments_to_ocn_sfc(
         c_ml_atm = C.CP_SEAWATER * C.RHO_SEAWATER * torch.clamp(h_ml_atm, min=1.0)
         de_atm = c_ml_atm * dt_ml_atm - C.L_F0 * dm_ice_atm
         de_ocn = atm_to_ocn_intensive(coupler, de_atm)
+        # AOBA Formulation Eq. (9.8): Exact global enthalpy conservation across mismatched
+        # coarse-atm / fine-ocn coastlines. Redistribute any coastal area-weighting residual
+        # uniformly over wet fine ocean cells so global air-sea heat exchange closes identically.
+        acc_dtype = torch.float64 if de_atm.device.type != "mps" else de_atm.dtype
+        e_atm_sum = (
+            de_atm.to(acc_dtype)
+            * coupler.atm_area.to(acc_dtype)
+            * coupler.atm_ocn_mask.to(acc_dtype)
+        ).sum()
+        e_ocn_sum = (de_ocn.to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype)).sum()
+        wet_area_sum = torch.clamp(coupler.ocn_wet_area.to(acc_dtype).sum(), min=1.0)
+        de_ocn = de_ocn + ((e_atm_sum - e_ocn_sum) / wet_area_sum).to(de_ocn.dtype)
     else:
         dt_ocn = atm_to_ocn_intensive(coupler, dt_ml_atm)
         dm_ocn = atm_to_ocn_intensive(coupler, dm_ice_atm)

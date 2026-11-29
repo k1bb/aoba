@@ -2286,8 +2286,10 @@ kernel void two_leaf_gas_exchange_col(
         float jm3 = ws * jm25_3 * fj;
         float ip3 = phi_g * i_par;
         float b3 = ip3 + jm3;
+        // AOBA Formulation Eq. (7.19): Daytime Kok light inhibition (Heskel et al., 2013; Tcherkez et al., 2017)
+        float f_kok = 1.0f - 0.30f * clamp(i_par / (i_par + 20.0f), 0.0f, 1.0f);
         float j_3 = (b3 - sqrt(max(b3 * b3 - 4.0f * THETA_NRH * ip3 * jm3, 0.0f))) / (2.0f * THETA_NRH);
-        float rd3 = r25_3 * fr;
+        float rd3 = r25_3 * fr * f_kok;
 
         float kp4 = bio_arrhenius(KP25_UMOL_C4 * 1.0e-6f * 101325.0f, DHA_KP_C4, tl, R_GAS);
         float vc4 = ws * vc25_4 * fv;
@@ -2298,7 +2300,7 @@ kernel void two_leaf_gas_exchange_col(
         float sig4 = 1.0f / (1.0f + exp(-0.35f * ((tl - T_FREEZE) - 12.0f)));
         float al4 = 0.20f * (1.0f - PHI_LEAK_C4) * j_4 * sig4;
         float acj4 = min(vc4, al4);
-        float rd4 = r25_4 * fr;
+        float rd4 = r25_4 * fr * f_kok;
 
         float molar_vol = R_GAS * tl / p_s;
         float gbw_mol = 0.0f, gbc_mol = 0.0f;

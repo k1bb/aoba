@@ -92,8 +92,10 @@ HA_JMAX: float = 40710.0           # J_max activation energy [J mol^-1] (Kumarat
 HA_VPMAX: float = 55000.0          # V_pmax activation energy [J mol^-1] (Massad et al., 2007)
 HD_ENZYME: float = 200000.0        # High-temperature deactivation energy [J mol^-1]
 
-# Leaf dark respiration coupling (Heskel et al., 2016; Ren et al., 2024, 2025, Eq. 13)
-B_RESP_REN: float = 0.018          #Universal R_leaf(T_night) / V_cmax,opt ratio [-] (Ren et al., 2025, Eq. 13)
+# Leaf dark respiration coupling (Heskel et al., 2016; Wang et al., 2020; Ren et al., 2024, 2025, Eq. 13)
+B_RESP_REN: float = 0.018          # Universal R_dark(T_g) / V_cmax,opt(T_g) ratio [-] (Ren et al., 2025, Eq. 13)
+KOK_LIGHT_INHIB: float = 0.30      # Daytime Kok light inhibition of leaf dark respiration [-] (Heskel et al., 2013; Tcherkez et al., 2017)
+KOK_IPAR_HALF: float = 20.0        # Half-saturation absorbed PAR for Kok inhibition [umol m^-2 s^-1]
 
 # Canopy radiative transfer constants (McCree, 1972; de Pury & Farquhar, 1997; Dai et al., 2004)
 LEAF_SCAT_VIS: float = 0.15        # Leaf scattering coefficient in VIS/PAR (sigma = r_f + t_f) [-]
@@ -871,12 +873,15 @@ def update_daily_acclimation_smith(
     thome = bio.ema_temp_home if bio.ema_temp_home is not None else tg
     fv_c3 = torch.clamp(peaked_arrhenius(tg, tg, HA_VCMAX, is_jmax=False, t_home_k=thome), min=0.05)
     fj_c3 = torch.clamp(peaked_arrhenius(tg, tg, HA_JMAX, is_jmax=True, t_home_k=thome), min=0.05)
-    fr_night = torch.clamp(heskel_respiration_scale(bio.ema_temp_night), min=0.05)
+    # AOBA Formulation Eq. (7.11); Wang et al. (2020, Nature Plants, Eq. 3); Ren et al. (2025, Eq. 13):
+    # Reference dark-respiration capacity R_25 to growth temperature T_g matching V_cmax,opt(T_g)
+    # so R_dark(T_g) = b_resp * V_cmax,opt(T_g) without inflating R_25 by f_r(T_g)/f_r(T_night).
+    fr_mid = torch.clamp(heskel_respiration_scale(tg), min=0.05)
 
     lai_scale = torch.clamp(lai_exposed, min=1.0)
     vc25_c3_tgt = torch.minimum(torch.clamp(vcmax_opt_c3 / fv_c3, min=0.0), 300.0 * lai_scale)
     jm25_c3_tgt = torch.minimum(torch.clamp(jmax_opt_c3 / fj_c3, min=0.0), 700.0 * lai_scale)
-    r25_c3_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c3 / fr_night, min=0.0), 10.0 * lai_scale)
+    r25_c3_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c3 / fr_mid, min=0.0), 10.0 * lai_scale)
 
     # 4. C4 Non-Rectangular-Hyperbola Optimality (Scott & Smith, 2022, Eqs. 1-25; von Caemmerer & Furbank, 1999)
     gamma_c4 = _arrhenius(GAMMA_STAR25_C4, DHA_GAMMA, tg) * (pres_sfc / 101325.0)
@@ -911,7 +916,7 @@ def update_daily_acclimation_smith(
     vc25_c4_tgt = torch.minimum(torch.clamp(vcmax_opt_c4 / fv_c3, min=0.0), 300.0 * lai_scale)
     jm25_c4_tgt = torch.minimum(torch.clamp(jmax_opt_c4 / fj_c3, min=0.0), 700.0 * lai_scale)
     vp25_c4_tgt = torch.minimum(torch.clamp(vpmax_opt_c4 / fp_c4, min=0.0), 400.0 * lai_scale)
-    r25_c4_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c4 / fr_night, min=0.0), 10.0 * lai_scale)
+    r25_c4_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c4 / fr_mid, min=0.0), 10.0 * lai_scale)
 
     # Update capacity pools with EMA filter (Mengoli et al., 2022; Ren et al., 2025)
     bio.vcmax25_c3 = torch.where(veg, (1.0 - alpha_ema) * bio.vcmax25_c3 + alpha_ema * vc25_c3_tgt, torch.zeros_like(tg))
@@ -926,8 +931,8 @@ def update_daily_acclimation_smith(
     # 5. Autonomous C4 Dominance Fraction F_4 (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026)
     # C4 grasses outcompete C3 in warm, high-light open/semi-open canopies (f_open = exp(-0.5 * LAI))
     # whenever net C4 assimilation exceeds net C3 assimilation (Delta_A = A_n,C4 - A_n,C3 > 0).
-    an_c3_mid = aj_opt_c3 - B_RESP_REN * vcmax_opt_c3 * (heskel_respiration_scale(tg) / fr_night)
-    an_c4_mid = al_opt_c4 - B_RESP_REN * vcmax_opt_c4 * (heskel_respiration_scale(tg) / fr_night)
+    an_c3_mid = aj_opt_c3 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c3
+    an_c4_mid = al_opt_c4 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c4
     adv_c4 = (an_c4_mid - an_c3_mid) / torch.clamp(torch.abs(an_c3_mid) + 1.0, min=1.0)
     # Beer-Lambert canopy gap transmittance excluding C4 understory beneath closed forests (Luo et al., 2024; Still et al., 2003)
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0))
@@ -1278,8 +1283,11 @@ def compute_two_leaf_gas_exchange(
         xi3 = xi3_accl
         vc3 = ws * vc25_3 * fv
         jm3 = ws * jm25_3 * fj
+        # AOBA Formulation Eq. (7.19): Daytime Kok light inhibition of leaf dark respiration
+        # (Heskel et al., 2013; Tcherkez et al., 2017; Mercado et al., 2018): 1.0 at night -> 0.70 in daylight.
+        f_kok = 1.0 - KOK_LIGHT_INHIB * torch.clamp(i_par / (i_par + KOK_IPAR_HALF), 0.0, 1.0)
         j_3 = non_rectangular_hyperbola(phi_g * i_par, jm3, THETA_NRH)
-        rd3 = r25_3 * fr
+        rd3 = r25_3 * fr * f_kok
 
         kp4 = _arrhenius(KP25_UMOL_C4 * 1.0e-6 * 101325.0, DHA_KP_C4, tl)
         xi4 = xi4_accl
@@ -1290,7 +1298,7 @@ def compute_two_leaf_gas_exchange(
         al4 = 0.20 * (1.0 - PHI_LEAK_C4) * j_4 * torch.sigmoid(0.35 * ((tl - C.T_FREEZE) - 12.0))  # 5 mol e^- + BS leakage (von Caemmerer, 2000)
         ac4 = vc4  # Bundle-sheath CO2-saturated Rubisco limit
         acj4 = torch.minimum(ac4, al4)  # Exact Liebig minimum (no artificial coordination attenuation)
-        rd4 = r25_4 * fr
+        rd4 = r25_4 * fr * f_kok
 
         g0_mol = 0.002 * ws * (l_sun + l_sh > 0.01).to(tl.dtype)
         molar_vol = C.R_GAS_UNIVERSAL * tl / pres_sfc  # [m^3 mol^-1]
