@@ -666,12 +666,20 @@ def _remap_thermo_columns(
             p_new[k] = torch.where(bl_k, torch.clamp(p_hyd_dn, min=1.0e-3, max=1.15e5), p_new[k])
 
     # 2. Integrate hydrostatically UPWARD above z_top_old (or full-column discrete balance on horizontal grid change)
+    q_tot_new = qn_new + qp_new
     for k in range(1, nz_new):
         do_k = torch.ones_like(above[k]) if rebalance_hydrostatic else above[k]
         if do_k.any():
             dz_k = torch.clamp(zn[k] - zn[k - 1], min=1.0)
             tv_mid = 0.5 * (tv_new[k - 1] + tv_new[k])
             p_hyd = p_new[k - 1] * torch.exp(-C.GRAVITY * dz_k / (C.R_D * tv_mid))
+            if rebalance_hydrostatic:
+                # Exact discrete trapezoidal balance matching step_scvt_rk3_hevi (eliminates 5% top-layer shock)
+                rho_below = p_new[k - 1] / (C.R_D * t_new[k - 1] * (1.0 + C.RV_OVER_RD * qv_new[k - 1]))
+                rtot_below = rho_below * (1.0 + q_tot_new[k - 1])
+                fac_k = (1.0 + q_tot_new[k]) / (C.R_D * t_new[k] * (1.0 + C.RV_OVER_RD * qv_new[k]))
+                p_lin = (p_new[k - 1] - 0.5 * dz_k * C.GRAVITY * rtot_below) / (1.0 + 0.5 * dz_k * C.GRAVITY * fac_k)
+                p_hyd = torch.where(p_lin > 0.1 * p_new[k - 1], p_lin, p_hyd)
             p_new[k] = torch.where(do_k, torch.clamp(p_hyd, min=1.0e-3), p_new[k])
 
     rho_new = p_new / (C.R_D * t_new * (1.0 + C.RV_OVER_RD * qv_new))
