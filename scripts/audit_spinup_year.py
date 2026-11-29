@@ -65,7 +65,11 @@ def _last_shadow_metrics(run_dir: str) -> dict[str, str]:
     return last
 
 
-def _ocn_state_summary(ckpt: dict[str, Any], a_ocn_val: float) -> tuple[float, float, float, float, float, float]:
+def _ocn_state_summary(
+    ckpt: dict[str, Any],
+    a_ocn_val: float,
+    lat_ocn: np.ndarray | None = None,
+) -> tuple[float, float, float, float, float, float, float, float, float]:
     og = ckpt["ogcm"]
     zstar = 1.0 + og["eta"].double() / torch.clamp(og["h_col"].double(), min=1.0)
     h3 = og["h_c"].double() * zstar.unsqueeze(0) * og["wet_c"].double()
@@ -76,14 +80,13 @@ def _ocn_state_summary(ckpt: dict[str, Any], a_ocn_val: float) -> tuple[float, f
     t_mean = float((og["temp"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0) - 273.15
     m_si = ckpt["ocn_sfc"]["m_seaice"].double()
     wet0 = og["wet_c"][0]
-    lat_ocn = ckpt.get("ocn_lat", None)
-    nh_ice = 0.0
-    sh_ice = 0.0
-    if isinstance(lat_ocn, torch.Tensor):
-        nh_ice = float(((m_si > 1.0) & wet0 & (lat_ocn >= 0)).sum().item()) * a_ocn_val * 1e-12
-        sh_ice = float(((m_si > 1.0) & wet0 & (lat_ocn < 0)).sum().item()) * a_ocn_val * 1e-12
+    if lat_ocn is not None and len(lat_ocn) == len(m_si):
+        lat_t = torch.as_tensor(lat_ocn, dtype=torch.float64)
+        nh_ice = float(((m_si > 1.0) & wet0 & (lat_t >= 0)).sum().item()) * a_ocn_val * 1e-12
+        sh_ice = float(((m_si > 1.0) & wet0 & (lat_t < 0)).sum().item()) * a_ocn_val * 1e-12
     else:
         nh_ice = float(((m_si > 1.0) & wet0).sum().item()) * a_ocn_val * 1e-12
+        sh_ice = 0.0
     bgc = og.get("bgc", None)
     dic_m = alk_m = no3_m = float("nan")
     if isinstance(bgc, dict) and "dic" in bgc:
@@ -143,28 +146,32 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
         f"P={pr:.3f} E={ev:.3f} P-E={pr-ev:+.4f} mm/d | PRW={prw:.2f} clt={clt:.3f} LWP={lwp*1e3:.1f}g IWP={iwp*1e3:.1f}g"
     )
 
-    # 2. OSSP Stability
+    # 2. OSSP Stability (including signed Student - Teacher biases)
     sh = _last_shadow_metrics(run_dir)
     if sh:
         print(
-            f"  [2. OSSP Shadow]   day={sh.get('sim_days','?')} dTh={sh.get('atm_rmse_thm_k','?')}K "
-            f"dOLR={sh.get('rad_rmse_olr_wm2','?')}W/m2 (bias={sh.get('rad_bias_olr_wm2','?')}) "
-            f"dP={sh.get('atm_rmse_prec_mmd','?')}mm/d unc={sh.get('atm_unc_mean','?')}"
+            f"  [2. OSSP Shadow]   day={sh.get('sim_days','?')} dTh={sh.get('atm_rmse_thm_k','?')}K(b={sh.get('atm_bias_thm_k','?')}) "
+            f"qv_b={sh.get('atm_bias_qn_gkg','?')}g/kg dOLR={sh.get('rad_rmse_olr_wm2','?')}W/m2(b={sh.get('rad_bias_olr_wm2','?')}) "
+            f"dP={sh.get('atm_rmse_prec_mmd','?')}(b={sh.get('atm_bias_prec_mmd','?')}) unc={sh.get('atm_unc_mean','?')}"
         )
 
     # 3 & 7. Ocean Physics, Sea Ice & Exact Conservation Closure
     n_ocn = int(z["ocn_sss"].shape[1]) if "ocn_sss" in z else 0
     a_ocn_val = A_earth / max(n_ocn, 1)
+    lat_ocn = np.asarray(z["lat_cell_ocn"][:], dtype=np.float64) if "lat_cell_ocn" in z else None
+    lon_ocn = np.asarray(z["lon_cell_ocn"][:], dtype=np.float64) if "lon_cell_ocn" in z else None
+    if lon_ocn is not None:
+        lon_ocn = np.where(lon_ocn > 180.0, lon_ocn - 360.0, lon_ocn)
     bgc_inv_str = ""
     if not skip_ckpt:
         c_cur_p = os.path.join(yr_dir, "restart.pt")
         c_prv_p = os.path.join(run_dir, f"year_{yr-1:04d}", "restart.pt")
         if os.path.isfile(c_cur_p):
             c_cur = torch.load(c_cur_p, map_location="cpu", weights_only=False)
-            e3_1, ei_1, s1, t1, nh_i, sh_i, dic1, alk1, no31 = _ocn_state_summary(c_cur, a_ocn_val)
+            e3_1, ei_1, s1, t1, nh_i, sh_i, dic1, alk1, no31 = _ocn_state_summary(c_cur, a_ocn_val, lat_ocn=lat_ocn)
             if os.path.isfile(c_prv_p):
                 c_prv = torch.load(c_prv_p, map_location="cpu", weights_only=False)
-                e3_0, ei_0, s0, t0, _, _, dic0, alk0, no30 = _ocn_state_summary(c_prv, a_ocn_val)
+                e3_0, ei_0, s0, t0, _, _, dic0, alk0, no30 = _ocn_state_summary(c_prv, a_ocn_val, lat_ocn=lat_ocn)
                 d_ohc = (e3_1 - e3_0) / (SEC_PER_YEAR * A_earth)
                 d_ice = (ei_1 - ei_0) / (SEC_PER_YEAR * A_earth)
                 gap = net_toa - (d_ohc + d_ice)
@@ -249,6 +256,61 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
             print(
                 f"                     {bname:12s} | {_wmean(pr_v, mask):8.3f} | {_wmean(olr_v, mask):9.2f} | {_wmean(fl_km2_yr, mask):16.3f}"
             )
+
+    # 8. Extended Diagnostics (Eq. Pacific Cold Tongue, AMOC/ACC/HBL, Double-ITCZ, High-Top 90km T)
+    if lat_ocn is not None and lon_ocn is not None and "t_ocean_ml" in z:
+        sst_o = np.asarray(z["t_ocean_ml"][:], dtype=np.float64).mean(axis=0) - 273.15
+        sss_o = np.asarray(z["ocn_sss"][:], dtype=np.float64).mean(axis=0)
+        wet_o = np.isfinite(sss_o) & (sss_o > 1.0)
+        # Note: t_ocean_ml may be on n_atm or n_ocn
+        if len(sst_o) == len(lat_ocn):
+            wp = wet_o & (lat_ocn >= -5.0) & (lat_ocn <= 5.0) & (lon_ocn >= 120.0) & (lon_ocn <= 160.0)
+            n3 = wet_o & (lat_ocn >= -5.0) & (lat_ocn <= 5.0) & (lon_ocn >= -150.0) & (lon_ocn <= -90.0)
+            sst_wp = float(np.nanmean(sst_o[wp])) if wp.sum() > 0 else float("nan")
+            sst_n3 = float(np.nanmean(sst_o[n3])) if n3.sum() > 0 else float("nan")
+            hbl_m = float(np.nanmean(np.asarray(z["ocn_h_bl"][:], dtype=np.float64).mean(axis=0)[wet_o])) if "ocn_h_bl" in z else float("nan")
+        else:
+            lon_a = np.where(np.asarray(z["lon_cell"][:], dtype=np.float64) > 180.0, np.asarray(z["lon_cell"][:], dtype=np.float64) - 360.0, np.asarray(z["lon_cell"][:], dtype=np.float64))
+            ocn_a = surf == 0
+            wp = ocn_a & (lat_deg >= -5.0) & (lat_deg <= 5.0) & (lon_a >= 120.0) & (lon_a <= 160.0)
+            n3 = ocn_a & (lat_deg >= -5.0) & (lat_deg <= 5.0) & (lon_a >= -150.0) & (lon_a <= -90.0)
+            sst_wp = float(np.nanmean(sst_o[wp])) if wp.sum() > 0 else float("nan")
+            sst_n3 = float(np.nanmean(sst_o[n3])) if n3.sum() > 0 else float("nan")
+            hbl_m = float(np.nanmean(np.asarray(z["ocn_h_bl"][:], dtype=np.float64).mean(axis=0))) if "ocn_h_bl" in z else float("nan")
+        # Latest AMOC / ACC from spinup_monitor.csv
+        amoc_s = acc_s = "?"
+        mon_p = os.path.join(run_dir, "spinup_monitor.csv")
+        if os.path.isfile(mon_p):
+            with open(mon_p, newline="") as f:
+                for row in csv.DictReader(f):
+                    if row.get("year") == str(yr):
+                        amoc_s = row.get("amoc_max_sv", "?")
+                        acc_s = row.get("acc_sv", row.get("acc_drake_sv", "?"))
+        print(f"  [8a. EqPac/Circ]   WarmPool={sst_wp:.2f}C Nino3={sst_n3:.2f}C (WP-N3={sst_wp-sst_n3:+.2f}C) | HBL={hbl_m:.1f}m AMOC={amoc_s}Sv ACC={acc_s}Sv")
+
+    if pr_v is not None and olr_v is not None:
+        lon_a = np.where(np.asarray(z["lon_cell"][:], dtype=np.float64) > 180.0, np.asarray(z["lon_cell"][:], dtype=np.float64) - 360.0, np.asarray(z["lon_cell"][:], dtype=np.float64))
+        ep_n = (lat_deg >= 0.0) & (lat_deg <= 10.0) & (lon_a >= -150.0) & (lon_a <= -90.0)
+        ep_s = (lat_deg >= -10.0) & (lat_deg < 0.0) & (lon_a >= -150.0) & (lon_a <= -90.0)
+        pn = float(np.sum(pr_v[ep_n] * a_atm[ep_n]) / max(a_atm[ep_n].sum(), 1.0))
+        ps = float(np.sum(pr_v[ep_s] * a_atm[ep_s]) / max(a_atm[ep_s].sum(), 1.0))
+        olr_m = np.asarray(z["olr"][:], dtype=np.float64)  # [12, nc]
+        trop = (lat_deg >= -15.0) & (lat_deg <= 15.0)
+        deep_conv_frac = float(np.mean(olr_m[:, trop] < 220.0)) * 100.0 if trop.sum() > 0 else float("nan")
+        print(f"  [8b. TropConv]     EastPac P_0-10N={pn:.2f} vs P_0-10S={ps:.2f} (N/S={pn/max(ps,1e-3):.2f}) | Trop(15S-15N) OLR<220 frac={deep_conv_frac:.1f}%")
+
+    if "temp" in z and "pres" in z:
+        t_prof = np.asarray(z["temp"][:], dtype=np.float64).mean(axis=0)  # [nz, nc]
+        p_prof = np.asarray(z["pres"][:], dtype=np.float64).mean(axis=0)  # [nz, nc]
+        p_g = np.sum(p_prof * w_atm.reshape(1, -1), axis=1) / 100.0  # hPa
+        t_g = np.sum(t_prof * w_atm.reshape(1, -1), axis=1)
+        idx_100 = int(np.argmin(np.abs(p_g - 100.0)))
+        idx_1 = int(np.argmin(np.abs(p_g - 1.0)))
+        idx_top = len(p_g) - 1
+        print(
+            f"  [8c. HighTop T]    T({p_g[idx_100]:.0f}hPa)={t_g[idx_100]:.1f}K | "
+            f"T({p_g[idx_1]:.2f}hPa)={t_g[idx_1]:.1f}K | T_top({p_g[idx_top]:.3f}hPa)={t_g[idx_top]:.1f}K"
+        )
 
     # 4b. Geographic Vegetation Breakdown (Tropical Forest Fidelity)
     if veg.sum() > 0:
