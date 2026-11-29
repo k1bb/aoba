@@ -1737,6 +1737,12 @@ $$
 \rho'(T, S, z) = \rho_w\Big[-\big(\alpha_0 + \alpha_T\Delta T + \alpha_z z + \alpha_S\Delta S\big)\Delta T + \beta_0\Delta S\Big] \tag{9.3}
 $$
 
+Hydrostatic pressure gradients use in-situ $\rho'(T, S, z_k)$, whereas vertical static stability ($N^2$, convective adjustment, shear mixing, tidal mixing, and GM90/Redi neutral slopes) evaluates local potential density differences at the common interface midpoint $z_{k+1/2} = \frac{1}{2}(z_k + z_{k+1})$ (McDougall, 1987; Roquet et al., 2015) and KPP bulk buoyancy jump $\Delta b_k$ uses surface-referenced potential density at $z_0$:
+
+$$
+\left.\frac{\partial\rho}{\partial z}\right|_{\mathrm{local},\,k+1/2} = \frac{\rho'(T_{k+1}, S_{k+1}, z_{k+1/2}) - \rho'(T_k, S_k, z_{k+1/2})}{\Delta z_{k+1/2}}, \qquad \Delta b_k = \frac{g}{\rho_w}\Big[\rho'(T_k, S_k, z_0) - \rho'(T_0, S_0, z_0)\Big] \tag{9.3b}
+$$
+
 2. **Surface Virtual Salinity Flux & Jerlov Type I Shortwave Penetration**: Surface virtual salinity flux $\Delta S_0$ from evaporation $E$, precipitation $P$, river runoff $R$, and brine rejection ($S_{\mathrm{ice}} = 4\ \mathrm{psu}$), together with the Paulson & Simpson (1977) two-exponential shortwave penetration profile $I(z)$, are:
 
 $$

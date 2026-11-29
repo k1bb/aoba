@@ -4331,12 +4331,9 @@ kernel void ogcm_tracer_vdiff_freeze_col(
     float dt_st[64];
     float ds_st[64];
 
-    // Forward pass: EOS convective stability, flux-increment tridiagonal assembly & forward Thomas
+    // Forward pass: local potential-density convective stability, flux-increment tridiagonal assembly & forward Thomas
     float T_cur = T_in[c];
     float S_cur = S_in[c];
-    float dT_e = T_cur - t_ref_eos;
-    float dS_e = S_cur - s_ref_psu;
-    float rho_cur = rho_sw * (-(eos_a0 + eos_at * dT_e + eos_az * z_c[0] + eos_as * dS_e) * dT_e + eos_b0 * dS_e) * wet_cf[c];
 
     float c_dif_prev = 0.0f;
     float f_exp_t_prev = 0.0f;
@@ -4354,19 +4351,22 @@ kernel void ogcm_tracer_vdiff_freeze_col(
 
         float T_next = T_cur;
         float S_next = S_cur;
-        float rho_next = 0.0f;
         if (k + 1u < nzo) {
             uint nidx = (k + 1u) * nc + c;
             T_next = T_in[nidx];
             S_next = S_in[nidx];
-            float dTn = T_next - t_ref_eos;
-            float dSn = S_next - s_ref_psu;
-            rho_next = rho_sw * (-(eos_a0 + eos_at * dTn + eos_az * z_c[k + 1u] + eos_as * dSn) * dTn + eos_b0 * dSn) * wet_cf[nidx];
             float wic = wet_int_cf[idx];
             float kv_k = 0.0f;
             if (wic > 0.5f) {
                 float dz_i = dz_c_int[idx];
-                float drho_dz = (rho_next - rho_cur) / dz_i;
+                float z_mid = 0.5f * (z_c[k] + z_c[k + 1u]);
+                float dTc = T_cur - t_ref_eos;
+                float dSc = S_cur - s_ref_psu;
+                float dTn = T_next - t_ref_eos;
+                float dSn = S_next - s_ref_psu;
+                float rho_top_mid = rho_sw * (-(eos_a0 + eos_at * dTc + eos_az * z_mid + eos_as * dSc) * dTc + eos_b0 * dSc);
+                float rho_bot_mid = rho_sw * (-(eos_a0 + eos_at * dTn + eos_az * z_mid + eos_as * dSn) * dTn + eos_b0 * dSn);
+                float drho_dz = (rho_bot_mid - rho_top_mid) / dz_i;
                 kv_k = kv_diag[idx] + kv_redi[idx];
                 if (drho_dz < 0.0f) kv_k = max(kv_k, kappa_conv);
                 kv_k *= wic;
@@ -4396,7 +4396,6 @@ kernel void ogcm_tracer_vdiff_freeze_col(
         f_exp_s_prev = f_exp_s_k;
         T_cur = T_next;
         S_cur = S_next;
-        rho_cur = rho_next;
     }
 
     // Back-substitution in-place into dt_st[], ds_st[]
@@ -4476,7 +4475,7 @@ kernel void ogcm_tracer_vdiff_freeze_col(
 }
 
 kernel void ogcm_kpp_vdiff_col(
-    device const float* rho_anom    [[buffer(0)]],   // [nzo, nc]
+    device const float* T_in        [[buffer(0)]],   // [nzo, nc]
     device const float* u_cell      [[buffer(1)]],   // [nzo, nc]
     device const float* v_cell      [[buffer(2)]],   // [nzo, nc]
     device const float* u_star_o    [[buffer(3)]],   // [nc]
@@ -4502,7 +4501,10 @@ kernel void ogcm_kpp_vdiff_col(
     constant ulong4& u_dim          [[buffer(23)]],  // [nzo, nc, 0, 0]
     constant float4& f_p0           [[buffer(24)]],  // [gravity, rho_sw, von_karman, kpp_ri_crit]
     constant float4& f_p1           [[buffer(25)]],  // [kpp_kv_max, kpp_cs_nl, shear_ri_0, shear_nu_0]
-    constant float4& f_p2           [[buffer(26)]],  // [tidal_kv_max, kappa_v_conv, a_v_mom, 0]
+    constant float4& f_p2           [[buffer(26)]],  // [tidal_kv_max, kappa_v_conv, a_v_mom, t_ref_eos]
+    device const float* S_in        [[buffer(27)]],  // [nzo, nc]
+    constant float4& f_p3           [[buffer(28)]],  // [s_ref_psu, eos_a0, eos_at, eos_az]
+    constant float4& f_p4           [[buffer(29)]],  // [eos_as, eos_b0, 0, 0]
     uint c                          [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
@@ -4521,7 +4523,8 @@ kernel void ogcm_kpp_vdiff_col(
         return;
     }
 
-    float g_ov_rho = f_p0.x / f_p0.y;
+    float rho_sw = f_p0.y;
+    float g_ov_rho = f_p0.x / rho_sw;
     float vk = f_p0.z;
     float ri_crit = f_p0.w;
     float kv_max = f_p1.x;
@@ -4531,6 +4534,13 @@ kernel void ogcm_kpp_vdiff_col(
     float tide_max = f_p2.x;
     float kappa_conv = f_p2.y;
     float av_mom = f_p2.z;
+    float t_ref_eos = f_p2.w;
+    float s_ref_psu = f_p3.x;
+    float eos_a0 = f_p3.y;
+    float eos_at = f_p3.z;
+    float eos_az = f_p3.w;
+    float eos_as = f_p4.x;
+    float eos_b0 = f_p4.y;
 
     float ustar = u_star_o[c];
     float b0 = b0_sfc[c];
@@ -4540,33 +4550,48 @@ kernel void ogcm_kpp_vdiff_col(
     float w_star_est = pow(max(-b0, 0.0f) * h_col_kpp[c], 1.0f / 3.0f);
     float w_s0 = vk * pow(ustar3 + 2.0f * (w_star_est * w_star_est * w_star_est) + 1.0e-12f, 1.0f / 3.0f);
 
-    float rho0 = rho_anom[c];
+    float T0 = T_in[c];
+    float S0 = S_in[c];
+    float z0 = z_c[0];
+    float dT0 = T0 - t_ref_eos;
+    float dS0 = S0 - s_ref_psu;
+    float rho0_sfc = rho_sw * (-(eos_a0 + eos_at * dT0 + eos_az * z0 + eos_as * dS0) * dT0 + eos_b0 * dS0);
     float u0 = u_cell[c];
     float v0 = v_cell[c];
     float h0 = h_c[c];
 
-    // Pass 1: N^2 on interfaces + contiguous bulk-Ri mixed-layer depth h_bl
+    // Pass 1: Local potential-density N^2 on interfaces + surface-referenced bulk-Ri mixed-layer depth h_bl
     float n2_r[64];
     float s2_r[64];
     float drho_r[64];
-    float rho_prev = rho0;
+    float T_prev = T0;
+    float S_prev = S0;
     float u_prev = u0;
     float v_prev = v0;
     for (uint m = 0u; m < nzo - 1u; ++m) {
         uint midx = m * nc + c;
         uint nidx = (m + 1u) * nc + c;
         float wic = wet_int_cf[midx];
-        float rho_n = rho_anom[nidx];
+        float T_n = T_in[nidx];
+        float S_n = S_in[nidx];
         float u_n = u_cell[nidx];
         float v_n = v_cell[nidx];
         float inv_dz = 1.0f / dz_c_int[midx];
-        float dr = ((rho_n - rho_prev) * inv_dz) * wic;
+        float z_mid = 0.5f * (z_c[m] + z_c[m + 1u]);
+        float dTp = T_prev - t_ref_eos;
+        float dSp = S_prev - s_ref_psu;
+        float dTn = T_n - t_ref_eos;
+        float dSn = S_n - s_ref_psu;
+        float rho_top_mid = rho_sw * (-(eos_a0 + eos_at * dTp + eos_az * z_mid + eos_as * dSp) * dTp + eos_b0 * dSp);
+        float rho_bot_mid = rho_sw * (-(eos_a0 + eos_at * dTn + eos_az * z_mid + eos_as * dSn) * dTn + eos_b0 * dSn);
+        float dr = ((rho_bot_mid - rho_top_mid) * inv_dz) * wic;
         float du = (u_n - u_prev) * inv_dz;
         float dv = (v_n - v_prev) * inv_dz;
         drho_r[m] = dr;
         n2_r[m] = g_ov_rho * max(dr, 0.0f);
         s2_r[m] = (du * du + dv * dv) * wic;
-        rho_prev = rho_n;
+        T_prev = T_n;
+        S_prev = S_n;
         u_prev = u_n;
         v_prev = v_n;
     }
@@ -4580,7 +4605,10 @@ kernel void ogcm_kpp_vdiff_col(
             contig = false;
             break;
         }
-        float db_k = g_ov_rho * (rho_anom[idx] - rho0);
+        float dTk = T_in[idx] - t_ref_eos;
+        float dSk = S_in[idx] - s_ref_psu;
+        float rho_k_sfc = rho_sw * (-(eos_a0 + eos_at * dTk + eos_az * z0 + eos_as * dSk) * dTk + eos_b0 * dSk);
+        float db_k = g_ov_rho * (rho_k_sfc - rho0_sfc);
         float du_k = u_cell[idx] - u0;
         float dv_k = v_cell[idx] - v0;
         float dv2_k = du_k * du_k + dv_k * dv_k;
@@ -4808,6 +4836,9 @@ kernel void ogcm_gm_slope_psi_edge(
     device float* s2_edge_w_out     [[buffer(16)]],  // [nzo-1, ne] or [1]
     constant ulong4& u_dim          [[buffer(17)]],  // [nzo, nc, ne, flags]
     constant float4& f_p0           [[buffer(18)]],  // [kappa_gm, gm_slope_max, g_ov_rho, 0]
+    device const float* T_in        [[buffer(19)]],  // [nzo, nc]
+    device const float* z_c         [[buffer(20)]],  // [nzo]
+    constant float4& f_p1           [[buffer(21)]],  // [rho_sw * eos_az, t_ref_eos, 0, 0]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
@@ -4843,8 +4874,13 @@ kernel void ogcm_gm_slope_psi_edge(
 
     float drho_dx_cur  = ((rho_c1_k - rho_c0_k) * idc) * wet_ef[gid];
     float drho_dx_next = ((rho_c1_n - rho_c0_n) * idc) * wet_ef[gid + ne];
-    float dz0 = ((rho_c0_n - rho_c0_k) / dz_c_int[c0_k]) * wet_int_cf[c0_k];
-    float dz1 = ((rho_c1_n - rho_c1_k) / dz_c_int[c1_k]) * wet_int_cf[c1_k];
+    // Local potential density vertical gradient at z_mid = 0.5*(z_c[k]+z_c[k+1])
+    float rho_az_dz = f_p1.x * (z_c[k + 1u] - z_c[k]);
+    float t_ref = f_p1.y;
+    float tb0 = rho_az_dz * (0.5f * (T_in[c0_k] + T_in[c0_k + nc]) - t_ref);
+    float tb1 = rho_az_dz * (0.5f * (T_in[c1_k] + T_in[c1_k + nc]) - t_ref);
+    float dz0 = ((rho_c0_n - rho_c0_k + tb0) / dz_c_int[c0_k]) * wet_int_cf[c0_k];
+    float dz1 = ((rho_c1_n - rho_c1_k + tb1) / dz_c_int[c1_k]) * wet_int_cf[c1_k];
     float drho_dz_e = 0.5f * (dz0 + dz1);
     float drho_dx_int = 0.5f * (drho_dx_cur + drho_dx_next);
 
@@ -5853,7 +5889,8 @@ kernel void surface_ocean_seaice_post_col(
     float m_freeze = e_freeze / l_f0;
     float m_melt = min((e_basal_melt + q_rem_melt) / l_f0, m_si + m_freeze);
     float m_si_next = max(m_si + m_freeze - m_melt, 0.0f);
-    float dt_ml_lat = (l_f0 * m_freeze - l_f0 * min(e_basal_melt / l_f0, m_si)) / cw_ml;
+    // Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - l_f0 * (m_si_next - m_si) == q_rem_melt
+    float dt_ml_lat = (q_rem_melt + l_f0 * (m_freeze - m_melt)) / cw_ml;
     // Neumaier compensated summation #2
     float y2 = dt_ml_lat + comp1;
     float t_ml_next = t_ml_prov + y2;
@@ -10683,7 +10720,8 @@ def run_ogcm_tracer_vdiff_freeze_metal(
 
 def run_ogcm_kpp_vdiff_metal(
     lib: Any,
-    rho_anom: torch.Tensor,
+    T: torch.Tensor,
+    S: torch.Tensor,
     u_cell: torch.Tensor,
     v_cell: torch.Tensor,
     u_star_o: torch.Tensor,
@@ -10709,10 +10747,17 @@ def run_ogcm_kpp_vdiff_metal(
     tidal_kv_max: float,
     kappa_v_conv: float,
     a_v_mom: float,
+    t_ref_eos: float,
+    s_ref_psu: float,
+    eos_a0: float,
+    eos_at: float,
+    eos_az: float,
+    eos_as: float,
+    eos_b0: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    nzo, nc = rho_anom.shape
-    dev = rho_anom.device
-    dtype = rho_anom.dtype
+    nzo, nc = T.shape
+    dev = T.device
+    dtype = T.dtype
     kv_out = torch.empty((nzo - 1, nc), device=dev, dtype=dtype)
     av_out = torch.empty((nzo - 1, nc), device=dev, dtype=dtype)
     h_bl_out = torch.empty(nc, device=dev, dtype=dtype)
@@ -10720,7 +10765,7 @@ def run_ogcm_kpp_vdiff_metal(
     f_nl_s = torch.empty((nzo - 1, nc), device=dev, dtype=dtype)
 
     lib.ogcm_kpp_vdiff_col(
-        rho_anom.contiguous(), u_cell.contiguous(), v_cell.contiguous(),
+        T.contiguous(), u_cell.contiguous(), v_cell.contiguous(),
         u_star_o.contiguous(), b0_sfc.contiguous(), wt_sfc.contiguous(), ws_sfc.contiguous(),
         wet_cf.contiguous(), wet_int_cf.contiguous(), h_c.contiguous(), dz_c_int.contiguous(),
         z_c.reshape(-1).contiguous(), z_int_m.reshape(-1).contiguous(),
@@ -10730,7 +10775,10 @@ def run_ogcm_kpp_vdiff_metal(
         [nzo, nc, 0, 0],
         [float(C.GRAVITY), float(C.RHO_SEAWATER), float(C.VON_KARMAN), float(kpp_ri_crit)],
         [float(kpp_kv_max), float(kpp_cs_nl), float(shear_ri_0), float(shear_nu_0)],
-        [float(tidal_kv_max), float(kappa_v_conv), float(a_v_mom), 0.0],
+        [float(tidal_kv_max), float(kappa_v_conv), float(a_v_mom), float(t_ref_eos)],
+        S.contiguous(),
+        [float(s_ref_psu), float(eos_a0), float(eos_at), float(eos_az)],
+        [float(eos_as), float(eos_b0), 0.0, 0.0],
         threads=nc,
     )
     return kv_out, av_out, h_bl_out, f_nl_t, f_nl_s
@@ -10806,6 +10854,8 @@ def run_ogcm_gm_bolus_edge_metal(
     u_bt_mean: torch.Tensor,
     u_star_baro: torch.Tensor,
     rho_anom: torch.Tensor,
+    T: torch.Tensor,
+    z_c: torch.Tensor,
     dz_c_int: torch.Tensor,
     wet_int_cf: torch.Tensor,
     h_bl: torch.Tensor,
@@ -10818,6 +10868,8 @@ def run_ogcm_gm_bolus_edge_metal(
     fk_coef_e: torch.Tensor | None,
     kappa_gm: float,
     gm_slope_max: float,
+    eos_az: float,
+    t_ref_eos: float,
     enable_scale_aware_gm: bool,
     enable_submeso: bool,
     enable_full_redi: bool,
@@ -10855,6 +10907,8 @@ def run_ogcm_gm_bolus_edge_metal(
             sx_int, psi_int, s2_edge_w,
             [nzo, nc, ne, flags],
             [float(kappa_gm), float(gm_slope_max), float(C.GRAVITY / C.RHO_SEAWATER), 0.0],
+            T.contiguous(), z_c.reshape(-1).contiguous(),
+            [float(C.RHO_SEAWATER * eos_az), float(t_ref_eos), 0.0, 0.0],
             threads=(nzo - 1) * ne,
         )
     lib.ogcm_gm_apply_edge(

@@ -413,6 +413,109 @@ def test_ogcm_split_explicit_coriolis_acc_sign() -> None:
     assert u_sfc_so > 0.01, f"Southern Ocean surface ACC too weak or reversed (u_sfc_so={u_sfc_so:+.4f} m/s)"
 
 
+def test_ogcm_local_potential_density_stability_cpu_and_mps() -> None:
+    """Verify local potential density removes thermobaric bias in warm tropical & cold polar columns."""
+    devices = ["cpu"] + (["mps"] if torch.backends.mps.is_available() else [])
+    for dev_str in devices:
+        dev = torch.device(dev_str)
+        mesh = build_scvt_mesh(glevel=2, device=dev)
+        mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8, device=dev)
+        mesh.z_bed = torch.full((mesh.n_cells,), -4000.0, device=dev)
+        sfc = init_surface_state(mesh.surf_type, t_init=298.0, h_ml_ocean=2.0)
+        ogcm = init_ogcm_state(sfc, mesh, nz_ocn=64)
+        # Weakly stably stratified warm tropical profile (T = 300 K at z=0, dT/dz = -0.005 K/m)
+        ogcm.temp[:] = (300.0 - 0.005 * ogcm.z_c.unsqueeze(1)).clamp(min=275.0)
+        ogcm.sal[:] = 35.0
+        sfc.t_ocean_ml[:] = ogcm.temp[0]
+        z0 = torch.zeros(mesh.n_cells, device=dev)
+        step_ogcm_voronoi(
+            ogcm, sfc, mesh, z0, z0, z0, z0, z0, z0, z0,
+            dt=1800.0, enable_seaice_drift=False, enable_fct_zstar=True,
+        )
+        kv_max = float(ogcm.kv_last[:30].max().item())
+        hbl_mean = float(ogcm.h_bl.mean().item())
+        assert kv_max < 1.0e-3, f"Spurious tropical convective mixing on {dev_str}: kv_max={kv_max:.3e}"
+        assert hbl_mean < 10.0, f"Spurious tropical HBL deepening on {dev_str}: hbl_mean={hbl_mean:.2f} m"
+
+        # Cold polar column with mild surface cooling (271.5 K over 271.8 K at uniform salinity):
+        # must trigger convective adjustment without spurious thermobaric stabilization.
+        ogcm.temp[:] = 271.8
+        ogcm.temp[0] = 271.5
+        ogcm.sal[:] = 34.7
+        sfc.t_ocean_ml[:] = ogcm.temp[0]
+        step_ogcm_voronoi(
+            ogcm, sfc, mesh, z0, z0, z0, z0, z0, z0, z0,
+            dt=1800.0, enable_seaice_drift=False, enable_fct_zstar=True,
+        )
+        kv_top = float(ogcm.kv_last[0].mean().item())
+        assert kv_top > 0.5, f"Polar convective adjustment suppressed on {dev_str}: kv_top={kv_top:.3e}"
+
+
+def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
+    """Verify exact water+ice enthalpy conservation during thin sea-ice top melt and coupler relaxation."""
+    from aoba import constants as C
+    from aoba.coupled_model import AOBAConfig, init_aoba_model
+    from aoba.ocean_coupler import apply_atm_surface_increments_to_ocn_sfc, ocn_to_atm_mean
+    from aoba.surface import _ocean_seaice_post_core
+
+    # 1. Sea-ice top melt exceeding remaining ice mass must transfer excess energy to mixed-layer T
+    n = 4
+    dt = 1800.0
+    h_ml = torch.full((n,), 2.0)
+    t_ml0 = torch.full((n,), C.T_FREEZE_OCEAN + 0.10)
+    m_si0 = torch.full((n,), 2.0)  # Thin 2 kg/m^2 ice floe that melts out completely
+    t_si0 = torch.full((n,), C.T_FREEZE)
+    swe_si0 = torch.zeros(n)
+    f_ice = torch.full((n,), 0.5)
+    t_air = torch.full((n,), 278.0)
+    qv_1 = torch.full((n,), 4.0e-3)
+    rho_sfc = torch.full((n,), 1.25)
+    cp_air = torch.full((n,), C.CP_D)
+    ga = torch.full((n,), 1.0e-2)
+    qsat_ow = torch.full((n,), 3.5e-3)
+    qsat_si = torch.full((n,), 3.8e-3)
+    sw1 = torch.full((n,), 250.0)
+    sw2 = torch.full((n,), 200.0)
+    lw_dn = torch.full((n,), 320.0)
+    z0 = torch.zeros(n)
+    mu0 = torch.full((n,), 0.6)
+    t_ml1, _, m_si1, t_si1, _, shf_o, _, lhf_o, lw_emit_o = _ocean_seaice_post_core(
+        t_ml0, z0, h_ml, m_si0, t_si0, swe_si0, f_ice,
+        qsat_ow, qsat_si, ga, ga, rho_sfc, cp_air, t_air, qv_1,
+        z0, sw1, z0, sw2, z0, lw_dn, z0, mu0, dt,
+    )
+    assert float(m_si1.max().item()) == 0.0, "Thin ice should melt out completely under strong insolation"
+    assert float((t_ml1 - t_ml0).min().item()) > 0.0, "Excess top-melt energy must warm mixed layer"
+
+    # 2. Ocean coupler subgrid SST relaxation must conserve global water+ice enthalpy
+    cfg = AOBAConfig(
+        glevel=3, nz=16, ocean_mode="ogcm_3d", ocean_glevel=4, ocean_nz=18,
+        enable_superparam=False, dt_host=1800.0,
+    )
+    m = init_aoba_model(cfg, device="cpu")
+    c = m.ocn_coupler
+    # Check exact zero-sum of the subgrid feedback term in float64
+    is_wet = c.ocn_wet_mask
+    parent_is_ocn = c.atm_ocn_mask.index_select(0, c.ocn_to_atm_idx) & is_wet
+    c_ml_o = C.CP_SEAWATER * C.RHO_SEAWATER * m.ocn_sfc.h_ocean_ml.clamp(min=1.0)
+    t_pmean = ocn_to_atm_mean(c, m.ocn_sfc.t_ocean_ml).index_select(0, c.ocn_to_atm_idx)
+    r_fb = -torch.expm1(-(40.0 * 1800.0) / c_ml_o)
+    de_raw = torch.where(parent_is_ocn, -c_ml_o * r_fb * (m.ocn_sfc.t_ocean_ml - t_pmean), torch.zeros_like(c_ml_o))
+    de_mean = ocn_to_atm_mean(c, de_raw).index_select(0, c.ocn_to_atm_idx)
+    de_fb = torch.where(parent_is_ocn, de_raw - de_mean, torch.zeros_like(c_ml_o))
+    fb_global_wm2 = float((de_fb.double() * c.ocn_wet_area.double()).sum() / (1800.0 * m.mesh.area_cell.double().sum()))
+    assert abs(fb_global_wm2) < 1.0e-5, f"Non-conservative coupler subgrid feedback: {fb_global_wm2:+.3e} W/m^2"
+    # Also verify full call stays finite and near-conservative in float32
+    t0 = m.ocn_sfc.t_ocean_ml.double().clone()
+    mi0 = m.ocn_sfc.m_seaice.double().clone()
+    apply_atm_surface_increments_to_ocn_sfc(
+        c, m.ocn_sfc, torch.zeros(c.n_atm), torch.zeros(c.n_atm), torch.zeros(c.n_atm),
+        t_ml_atm_ref=ocn_to_atm_mean(c, m.ocn_sfc.t_ocean_ml), h_ml_atm=m.sfc.h_ocean_ml, dt=1800.0,
+    )
+    de_f32 = (c_ml_o.double() * (m.ocn_sfc.t_ocean_ml.double() - t0) - C.L_F0 * (m.ocn_sfc.m_seaice.double() - mi0)) * c.ocn_wet_area.double()
+    assert abs(float(de_f32.sum() / (1800.0 * m.mesh.area_cell.double().sum()))) < 0.1
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

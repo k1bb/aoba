@@ -1699,7 +1699,8 @@ def _ocean_seaice_post_core(
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum((e_basal_melt + q_rem_melt) / C.L_F0, m_seaice + m_freeze)
     m_si_next = torch.clamp(m_seaice + m_freeze - m_melt, min=0.0)
-    dt_ml_lat = (C.L_F0 * m_freeze - C.L_F0 * torch.minimum(e_basal_melt / C.L_F0, m_seaice)) / cw_ml
+    # Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - L_f0 * (m_si_next - m_seaice) == q_rem_melt
+    dt_ml_lat = (q_rem_melt + C.L_F0 * (m_freeze - m_melt)) / cw_ml
     t_ml_next, comp2 = _kahan_add(t_ml_prov, dt_ml_lat, comp1)
     comp_final = torch.where((e_freeze > 0.0) | (m_melt > 0.0), torch.zeros_like(comp2), comp2)
 

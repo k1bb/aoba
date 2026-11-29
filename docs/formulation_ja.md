@@ -1737,6 +1737,12 @@ $$
 \rho'(T, S, z) = \rho_w\Big[-\big(\alpha_0 + \alpha_T\Delta T + \alpha_z z + \alpha_S\Delta S\big)\Delta T + \beta_0\Delta S\Big] \tag{9.3}
 $$
 
+静水圧傾度には現場密度偏差 $\rho'(T, S, z_k)$ を用いる一方、鉛直静的安定度（$N^2$・対流調節・シアー混合・潮汐混合・GM90/Redi 中立面勾配）は共通の界面中点深度 $z_{k+1/2} = \frac{1}{2}(z_k + z_{k+1})$ における局所ポテンシャル密度差で評価し（McDougall, 1987; Roquet et al., 2015）、KPP バルク浮力差 $\Delta b_k$ は表層基準深度 $z_0$ のポテンシャル密度差で評価する：
+
+$$
+\left.\frac{\partial\rho}{\partial z}\right|_{\mathrm{local},\,k+1/2} = \frac{\rho'(T_{k+1}, S_{k+1}, z_{k+1/2}) - \rho'(T_k, S_k, z_{k+1/2})}{\Delta z_{k+1/2}}, \qquad \Delta b_k = \frac{g}{\rho_w}\Big[\rho'(T_k, S_k, z_0) - \rho'(T_0, S_0, z_0)\Big] \tag{9.3b}
+$$
+
 2. **表層仮想塩分フラックスおよび Jerlov Type I 短波透過**：蒸発 $E$・降水 $P$・河川流出 $R$・海氷成長に伴うブライン排出（海氷塩分 $S_{\mathrm{ice}} = 4\ \mathrm{psu}$）による仮想塩分フラックス $\Delta S_0$、および Paulson & Simpson (1977) の 2 指数短波透過関数 $I(z)$（全柱熱量を厳密保存しつつ亜表層へ再配分）は次式で与えられる：
 
 $$

@@ -97,7 +97,7 @@ S_SEAICE_PSU: float = 4.0           # Bulk salinity retained in sea ice [psu]
 T_REF_EOS_K: float = 283.15         # Reference potential temperature for EOS (10 degC) [K]
 # Roquet et al. (2015, Table 1) simplified TEOS-10 Boussinesq EOS coefficients
 EOS_ALPHA0: float = 1.67e-4         # Linear thermal expansion at 10 C [K^-1]
-EOS_ALPHA_T: float = 1.00e-5        # Quadratic cabbeling coefficient [K^-2]
+EOS_ALPHA_T: float = 5.00e-6        # Quadratic cabbeling density coefficient (0.5 * c_b, c_b = 1.0e-5 K^-2) [K^-2]
 EOS_ALPHA_Z: float = 1.60e-8        # Thermobaric depth-temperature coefficient [m^-1 K^-1]
 EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu^-1]
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
@@ -591,7 +591,7 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
 
 def _ogcm_kpp_mixing_core(
     T: torch.Tensor,
-    rho_anom: torch.Tensor,
+    S: torch.Tensor,
     u_cell: torch.Tensor,
     v_cell: torch.Tensor,
     u_star_o: torch.Tensor,
@@ -614,13 +614,21 @@ def _ogcm_kpp_mixing_core(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Pure-tensor KPP boundary layer, shear, tidal, and convective diffusivity diagnosis (CUDA-compilable)."""
     dtype = T.dtype
-    drho_dz = ((rho_anom[1:] - rho_anom[:-1]) / dz_c_int) * wet_int_cf
+    # Evaluate vertical static stability using local potential density at each interface midpoint
+    # z_mid = 0.5 * (z_k + z_{k+1}) (McDougall, 1987; Roquet et al., 2015, Eq. 5) so thermobaric
+    # compressibility (-rho_0 * alpha_z * z * dT) never biases drho/dz in warm tropical or cold polar water.
+    z_mid_2d = 0.5 * (z_c_2d[:-1] + z_c_2d[1:])
+    rho_top_mid = compute_seawater_density_anomaly(T[:-1], S[:-1], z_mid_2d)
+    rho_bot_mid = compute_seawater_density_anomaly(T[1:], S[1:], z_mid_2d)
+    drho_dz = ((rho_bot_mid - rho_top_mid) / dz_c_int) * wet_int_cf
     n2_int = (C.GRAVITY / C.RHO_SEAWATER) * torch.clamp(drho_dz, min=0.0)
     du_dz = (u_cell[1:] - u_cell[:-1]) / dz_c_int
     dv_dz = (v_cell[1:] - v_cell[:-1]) / dz_c_int
     s2_int = (du_dz * du_dz + dv_dz * dv_dz) * wet_int_cf
 
-    db_k = (C.GRAVITY / C.RHO_SEAWATER) * (rho_anom - rho_anom[0:1])
+    # KPP bulk buoyancy difference uses surface-referenced potential density at z_c[0] (Large et al., 1994, Eq. 21)
+    rho_sfc_ref = compute_seawater_density_anomaly(T, S, z_c_2d[0:1])
+    db_k = (C.GRAVITY / C.RHO_SEAWATER) * (rho_sfc_ref - rho_sfc_ref[0:1])
     dv2_k = (u_cell - u_cell[0:1]) ** 2 + (v_cell - v_cell[0:1]) ** 2
     n2_cell = torch.cat([n2_int[0:1], 0.5 * (n2_int[:-1] + n2_int[1:]), n2_int[-1:]], dim=0)
     w_star_est = torch.pow(torch.clamp(-b0_sfc, min=0.0) * h_col_kpp, 1.0 / 3.0)
@@ -876,6 +884,8 @@ def _ogcm_gm_and_w_core(
     u_bt_mean: torch.Tensor,
     u_star_baro: torch.Tensor,
     rho_anom: torch.Tensor,
+    T: torch.Tensor,
+    z_c_2d: torch.Tensor,
     h_bl: torch.Tensor,
     eta_old: torch.Tensor,
     h_e: torch.Tensor,
@@ -909,7 +919,11 @@ def _ogcm_gm_and_w_core(
     u_new = torch.clamp((u_star + (u_bt_mean - u_star_baro).unsqueeze(0)) * wet_ef, -4.0, 4.0)
 
     drho_dx = ((rho_anom[:, c1] - rho_anom[:, c0]) * inv_dc_edge.unsqueeze(0)) * wet_ef
-    drho_dz_c = ((rho_anom[1:] - rho_anom[:-1]) / dz_c_int) * wet_int_cf
+    # Local potential density vertical gradient at z_mid = 0.5 * (z_c[k] + z_c[k+1]) removes the
+    # spurious thermobaric compressibility derivative (-rho_0 * alpha_z * dz_z * (T_mid - T_ref)).
+    dz_z = z_c_2d[1:] - z_c_2d[:-1]
+    drho_local_c = (rho_anom[1:] - rho_anom[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (T[:-1] + T[1:]) - T_REF_EOS_K)
+    drho_dz_c = (drho_local_c / dz_c_int) * wet_int_cf
     drho_dz_e = 0.5 * (drho_dz_c[:, c0] + drho_dz_c[:, c1])
     drho_dx_int = 0.5 * (drho_dx[:-1] + drho_dx[1:])
     slope_raw = torch.clamp(-drho_dx_int / torch.clamp(drho_dz_e, min=1.0e-5), -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
@@ -980,10 +994,12 @@ def _ogcm_vdiff_prep_core(
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
 ]:
     """Pure-tensor post-advection stability check + conservative flux-increment tridiagonal assembly."""
-    rho_post = compute_seawater_density_anomaly(T, S, z_c_2d) * wet_cf
+    z_mid_2d = 0.5 * (z_c_2d[:-1] + z_c_2d[1:])
+    rho_top_mid = compute_seawater_density_anomaly(T[:-1], S[:-1], z_mid_2d)
+    rho_bot_mid = compute_seawater_density_anomaly(T[1:], S[1:], z_mid_2d)
     drho_dz_post = torch.where(
         wet_int_c,
-        (rho_post[1:] - rho_post[:-1]) / dz_c_int,
+        (rho_bot_mid - rho_top_mid) / dz_c_int,
         torch.ones_like(dz_c_int),
     )
     kv = kv_diag + kv_redi
@@ -1515,7 +1531,7 @@ def _diagnose_kpp_and_vertical_mixing(
         and not T.requires_grad
     ):
         return dispatch_ogcm_kpp_vdiff_metal(
-            rho_anom=rho_anom, u_cell=u_cell, v_cell=v_cell,
+            T=T, S=S, u_cell=u_cell, v_cell=v_cell,
             u_star_o=u_star_o, b0_sfc=b0_sfc, wt_sfc=wt_sfc, ws_sfc=ws_sfc,
             wet_cf=cache["wet_cf"], wet_int_cf=cache["wet_int_cf"],
             h_c=ogcm.h_c, dz_c_int=cache["dz_c_int"],
@@ -1525,10 +1541,13 @@ def _diagnose_kpp_and_vertical_mixing(
             kpp_ri_crit=KPP_RI_CRIT, kpp_kv_max=KPP_KV_MAX, kpp_cs_nl=KPP_CS_NONLOCAL,
             shear_ri_0=SHEAR_RI_0, shear_nu_0=SHEAR_NU_0,
             tidal_kv_max=TIDAL_KV_MAX, kappa_v_conv=KAPPA_V_CONV, a_v_mom=A_V_MOM,
+            t_ref_eos=T_REF_EOS_K, s_ref_psu=S_REF_PSU,
+            eos_a0=EOS_ALPHA0, eos_at=EOS_ALPHA_T, eos_az=EOS_ALPHA_Z, eos_as=EOS_ALPHA_S,
+            eos_b0=EOS_BETA0,
         )
     kpp_fn = maybe_cuda_compile(_ogcm_kpp_mixing_core, device=T.device)
     return kpp_fn(
-        T, rho_anom, u_cell, v_cell, u_star_o, b0_sfc, wt_sfc, ws_sfc,
+        T, S, u_cell, v_cell, u_star_o, b0_sfc, wt_sfc, ws_sfc,
         ogcm.wet_c, cache["wet_int_c"], cache["wet_int_cf"], ogcm.h_c,
         cache["dz_c_int"], ogcm.z_c.unsqueeze(1), ogcm.z_w[1:-1].unsqueeze(1),
         cache["is_ocn_f"], cache["h_col_kpp"], cache["h_col_safe"],
@@ -2272,12 +2291,13 @@ def _step_ogcm_voronoi_impl(
         u_new, sx_int, h_u_edge, s2_edge_w = dispatch_ogcm_gm_bolus_edge_metal(
             mesh,
             w_vor_edge=w_vor_edge, u_star=u_star, u_bt_mean=u_bt_mean, u_star_baro=u_star_baro,
-            rho_anom=rho_anom, dz_c_int=dz_c_int, wet_int_cf=wet_int_cf,
+            rho_anom=rho_anom, T=T, z_c=ogcm.z_c, dz_c_int=dz_c_int, wet_int_cf=wet_int_cf,
             h_bl=h_bl, h_e=h_e, h_e_safe=h_e_safe, z_int_m=ogcm.z_w[1:-1],
             wet_ef=wet_ef, wet_int_ef=wet_int_ef,
             gm_scale_e=cache["gm_scale_e"] if enable_scale_aware_gm else None,
             fk_coef_e=cache["fk_coef_e"] if enable_submeso else None,
             kappa_gm=KAPPA_GM, gm_slope_max=GM_SLOPE_MAX,
+            eos_az=EOS_ALPHA_Z, t_ref_eos=T_REF_EOS_K,
             enable_scale_aware_gm=enable_scale_aware_gm,
             enable_submeso=enable_submeso,
             enable_full_redi=bool(ENABLE_FULL_REDI),
@@ -2300,7 +2320,7 @@ def _step_ogcm_voronoi_impl(
     else:
         gm_w_fn = maybe_cuda_compile(_ogcm_gm_and_w_core, device=dev)
         u_new, sx_int, h_u_edge, w_vel, eta_new, h0_new, dh0_eff, kv_redi = gm_w_fn(
-            u_star, u_bt_mean, u_star_baro, rho_anom, h_bl, eta_old,
+            u_star, u_bt_mean, u_star_baro, rho_anom, T, z_c_2d, h_bl, eta_old,
             h_e, h_e_safe, h_c_safe, dz_c_int, z_int_m, inv_dc_edge,
             wet_cf, wet_ef, wet_int_cf, wet_int_ef, is_ocn_f,
             c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,

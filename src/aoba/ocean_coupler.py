@@ -293,9 +293,19 @@ def apply_atm_surface_increments_to_ocn_sfc(
 
     de_tot = de_ocn
     if t_ml_atm_ref is not None and dt > 0.0 and lambda_airsea_wm2k > 0.0:
-        t_ref_ocn = atm_to_ocn_intensive(coupler, t_ml_atm_ref)
+        # Strictly zero-sum per-coarse-cell subgrid SST relaxation: only damp fine wet cells
+        # sharing an ocean parent cell toward that parent cell's own area-weighted mean,
+        # subtracting any residual parent mean so net enthalpy creation is identically zero.
+        parent_is_ocn = coupler.atm_ocn_mask.index_select(0, coupler.ocn_to_atm_idx) & is_wet
+        t_parent_mean = ocn_to_atm_mean(coupler, ocn_sfc.t_ocean_ml).index_select(0, coupler.ocn_to_atm_idx)
         r_fb = -torch.expm1(-(float(lambda_airsea_wm2k) * float(dt)) / c_ml_ocn)
-        de_tot = de_tot - c_ml_ocn * r_fb * (ocn_sfc.t_ocean_ml - t_ref_ocn)
+        de_fb_raw = torch.where(
+            parent_is_ocn,
+            -c_ml_ocn * r_fb * (ocn_sfc.t_ocean_ml - t_parent_mean),
+            torch.zeros_like(de_ocn),
+        )
+        de_fb_mean = ocn_to_atm_mean(coupler, de_fb_raw).index_select(0, coupler.ocn_to_atm_idx)
+        de_tot = de_tot + torch.where(parent_is_ocn, de_fb_raw - de_fb_mean, torch.zeros_like(de_ocn))
 
     # Partition total enthalpy increment conservatively between fine-grid SST and sea ice
     t_prov = ocn_sfc.t_ocean_ml + de_tot / c_ml_ocn
