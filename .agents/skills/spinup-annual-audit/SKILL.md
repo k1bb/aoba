@@ -25,7 +25,7 @@ description: >-
 2. Verify all 7 checklist sections without omitting any item:
    - **1. Atmosphere, Radiation & Water Cycle**: `Ts`, `P`, `E`, `P-E`, `PRW`, `clt`, `LWP`, `IWP`, `ASR`, `OLR`, `NetTOA`, plus **latitudinal-band & land/ocean distribution** (`90S-60S`, `60S-30S`, `30S-10S`, `10S-10N`, `10N-30N`, `30N-60N`, `60N-90N` and global `Land` vs `Ocean`) of **Precipitation**, **OLR**, and **Lightning** (`flash_tot_rate`).
    - **2. OSSP Continual-Learning Stability**: `dTh`, `dOLR`, `dP`, `unc`, `rad_bias` from `distill_shadow.csv`, plus CRM & Rad student weight norms `||W||_2` (no runaway growth).
-   - **3. Ocean Physics, Dynamics & Sea Ice**: `SST`, `SSS`, `HBL`, `AMOC`, `ACC`, `T_vol` (`dT/yr`), `S_vol` (`dS/yr`), NH/SH sea-ice area & mass, and progress toward >= 20 years total integration for first-mode baroclinic Rossby-wave Pacific adjustment.
+   - **3. Ocean Physics, Dynamics & Sea Ice**: `SST`, `OGCM T_max` (verify no isolated shallow coastal/inland cell exceeds `40 °C`), `SSS`, `HBL`, `AMOC`, `ACC`, `T_vol` (`dT/yr`), `S_vol` (`dS/yr`), NH/SH sea-ice area & mass, and progress toward >= 20 years total integration for first-mode baroclinic Rossby-wave Pacific adjustment.
    - **4. Land, Carbon & Geographic Vegetation Distribution**:
      - Global `GPP`, `Ra`, `NPP`, `CUE`, `Rh`, `Fire`, `NBP`, `VegC`, `SoilC`.
      - Regional breakdown (`Amazon`, `Congo`, `SE_Asia/MC`, `Tropics_All`, `Sahara/Sahel`, `Savanna_Af`, `Temp_NH`, `Boreal_NH`): **`LAI`, `h_canopy`, `f_evg`, `f_c4`, `VegC`, `phi_N`, `GPP`, `NPP`, `CUE`, `P`**.

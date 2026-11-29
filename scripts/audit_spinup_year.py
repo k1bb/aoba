@@ -41,7 +41,8 @@ VEG_REGIONS: list[tuple[str, tuple[float, float, float, float]]] = [
     ("Congo", (-6.0, 6.0, 10.0, 30.0)),
     ("SE_Asia/MC", (-10.0, 10.0, 95.0, 145.0)),
     ("Tropics_All", (-20.0, 20.0, -180.0, 180.0)),
-    ("Sahara/Sahel", (10.0, 25.0, -15.0, 35.0)),
+    ("Sahara", (18.0, 30.0, -10.0, 30.0)),
+    ("Sahel", (10.0, 18.0, -15.0, 35.0)),
     ("Savanna_Af", (-15.0, 10.0, 15.0, 40.0)),
     ("Temp_NH", (30.0, 50.0, -130.0, 145.0)),
     ("Boreal_NH", (50.0, 68.0, -180.0, 180.0)),
@@ -174,6 +175,7 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
         if os.path.isfile(c_cur_p):
             c_cur = torch.load(c_cur_p, map_location="cpu", weights_only=False)
             e3_1, ei_1, s1, t1, nh_i, sh_i, dic1, alk1, no31 = _ocn_state_summary(c_cur, a_ocn_val, lat_ocn=lat_ocn)
+            og_t_max = float(c_cur["ogcm"]["temp"][c_cur["ogcm"]["wet_c"] > 0.5].max().item()) - 273.15
             if os.path.isfile(c_prv_p):
                 c_prv = torch.load(c_prv_p, map_location="cpu", weights_only=False)
                 e3_0, ei_0, s0, t0, _, _, dic0, alk0, no30 = _ocn_state_summary(c_prv, a_ocn_val, lat_ocn=lat_ocn)
@@ -181,7 +183,7 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
                 d_ice = (ei_1 - ei_0) / (SEC_PER_YEAR * A_earth)
                 gap = net_toa - (d_ohc + d_ice)
                 print(
-                    f"  [3. Ocean/Ice]     T_vol={t1:.3f}C ({t1-t0:+.4f}/yr) S_vol={s1:.5f}psu ({s1-s0:+.6f}/yr) "
+                    f"  [3. Ocean/Ice]     T_vol={t1:.3f}C ({t1-t0:+.4f}/yr) T_max={og_t_max:.1f}C S_vol={s1:.5f}psu ({s1-s0:+.6f}/yr) "
                     f"IceArea={nh_i:.2f}(+{sh_i:.2f}) Mkm2"
                 )
                 print(
@@ -311,10 +313,11 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
         t_g = np.sum(t_prof * w_atm.reshape(1, -1), axis=1)
         idx_100 = int(np.argmin(np.abs(p_g - 100.0)))
         idx_1 = int(np.argmin(np.abs(p_g - 1.0)))
+        idx_meso = 40 + int(np.argmin(t_g[40:]))
         idx_top = len(p_g) - 1
         print(
             f"  [8c. HighTop T]    T({p_g[idx_100]:.0f}hPa)={t_g[idx_100]:.1f}K | "
-            f"T({p_g[idx_1]:.2f}hPa)={t_g[idx_1]:.1f}K | T_top({p_g[idx_top]:.3f}hPa)={t_g[idx_top]:.1f}K"
+            f"T({p_g[idx_1]:.2f}hPa)={t_g[idx_1]:.1f}K | T_meso({p_g[idx_meso]:.3f}hPa)={t_g[idx_meso]:.1f}K | T_top({p_g[idx_top]:.3f}hPa)={t_g[idx_top]:.1f}K"
         )
 
     # 4b. Geographic Vegetation Breakdown (Tropical Forest Fidelity)
