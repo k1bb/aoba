@@ -1368,6 +1368,63 @@ class CRMSelfDistillState:
     # Per-cell spatial shadow divergence accumulators (reset monthly for Zarr maps, zero CPU sync)
     shadow_map_sum: torch.Tensor | None = None   # [5, n_cells]: atm_dthm, atm_dprec, atm_unc, land_dthm0, land_dprec
     shadow_map_cnt: torch.Tensor | None = None   # [2, n_cells]: atm_visits, land_visits
+    base_lr: float = 1.5e-3
+    _last_lr: float = 1.5e-3
+
+
+def _build_continual_adamw(
+    net: nn.Module,
+    lr: float,
+    device: torch.device,
+    *,
+    weight_decay: float = 1.0e-2,
+) -> torch.optim.AdamW:
+    """Construct continual-learning AdamW with selective 2D weight decay and CUDA-Graph-safe LR.
+
+    Strong decoupled weight decay on matrix weights (`ndim >= 2`, zero on biases and LayerNorm)
+    prevents unbounded weight-norm growth and plasticity loss over multi-year online training
+    (Lyle et al., 2023; Dohare et al., 2024). On CUDA (`capturable=True`), storing `lr` as a
+    0-D device tensor allows in-place adaptive LR updates without invalidating captured graphs.
+    """
+    decay_params: list[torch.nn.Parameter] = []
+    no_decay_params: list[torch.nn.Parameter] = []
+    for p in net.parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim >= 2:
+            decay_params.append(p)
+        else:
+            no_decay_params.append(p)
+    param_groups = [
+        {"params": decay_params, "weight_decay": float(weight_decay)},
+        {"params": no_decay_params, "weight_decay": 0.0},
+    ]
+    lr_arg: float | torch.Tensor = (
+        torch.tensor(float(lr), device=device, dtype=torch.float32)
+        if device.type == "cuda"
+        else float(lr)
+    )
+    return torch.optim.AdamW(
+        param_groups,
+        lr=lr_arg,
+        fused=(device.type == "cuda"),
+        capturable=(device.type == "cuda"),
+        foreach=(device.type == "mps"),
+    )
+
+
+def _set_optimizer_lr(optimizer: torch.optim.Optimizer, target_lr: float, last_lr: float) -> float:
+    """Update optimizer learning rate in-place only on regime transitions (zero CUDA-Graph churn)."""
+    t_lr = float(target_lr)
+    if abs(t_lr - float(last_lr)) <= 1.0e-12:
+        return float(last_lr)
+    for pg in optimizer.param_groups:
+        cur_lr = pg.get("lr")
+        if isinstance(cur_lr, torch.Tensor):
+            cur_lr.fill_(t_lr)
+        else:
+            pg["lr"] = t_lr
+    return t_lr
 
 
 def _ensure_convective_memory(state: CRMSelfDistillState, ref: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -1443,14 +1500,7 @@ def init_crm_self_distill_state(
     """Initialize online self-distilling 2D/3D CRM student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
     net = CRMSelfDistillNet(nz=nz, hidden_dim=hidden_dim).to(device=device, dtype=torch.float32)
-    opt = torch.optim.AdamW(
-        net.parameters(),
-        lr=lr,
-        weight_decay=1.0e-4,
-        fused=(device.type == "cuda"),
-        capturable=(device.type == "cuda"),
-        foreach=(device.type == "mps"),
-    )
+    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2)
     replay = GPUReplayBuffer(capacity=replay_size, nz=nz, device=device, ny=ny, nx=nx)
     # Quasi-uniform spatial cohort hash across all latitudes/longitudes (coprime Knuth multiplier)
     cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
@@ -1465,6 +1515,8 @@ def init_crm_self_distill_state(
         n_cells=int(n_cells),
         cohort_id=cohort_id,
         last_uncertainty=torch.zeros(n_cells, device=device, dtype=torch.float32),
+        base_lr=float(lr),
+        _last_lr=float(lr),
     )
 
 
@@ -1865,6 +1917,15 @@ def train_student_online(
         n_steps = max(n_steps, 4)
     if n_steps <= 0:
         return
+
+    # Adaptive continual-learning LR: high during warmup/OOD shifts, 5x lower in steady state
+    if state.steps_seen < state.warmup_steps + 24 or state.ema_val_rmse_thm > 1.2:
+        target_lr = state.base_lr
+    elif state.steps_seen < max(state.warmup_steps + 600, 600) or state.ema_val_rmse_thm > 0.8:
+        target_lr = 0.5 * state.base_lr
+    else:
+        target_lr = 0.2 * state.base_lr
+    state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     state.net.train()
     b_fresh = int(x_fresh.shape[0])
@@ -3140,6 +3201,8 @@ class RadSelfDistillState:
     # Per-cell spatial shadow divergence accumulators (reset monthly for Zarr maps, zero CPU sync)
     shadow_map_sum: torch.Tensor | None = None   # [4, n_cells]: rad_dolr_abs, rad_dolr_bias, land_dlwd_abs, land_dswd_abs
     shadow_map_cnt: torch.Tensor | None = None   # [2, n_cells]: rad_visits, land_visits
+    base_lr: float = 2.0e-3
+    _last_lr: float = 2.0e-3
 
 
 def init_rad_self_distill_state(
@@ -3157,14 +3220,7 @@ def init_rad_self_distill_state(
     """Initialize online ICA radiation student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
     net = RadSelfDistillNet(nz=nz, hidden_dim=hidden_dim).to(device=device, dtype=torch.float32)
-    opt = torch.optim.AdamW(
-        net.parameters(),
-        lr=lr,
-        weight_decay=1.0e-4,
-        fused=(device.type == "cuda"),
-        capturable=(device.type == "cuda"),
-        foreach=(device.type == "mps"),
-    )
+    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2)
     replay = GPURadReplayBuffer(capacity=replay_size, nz=nz, device=device)
     cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
     cohort_id = ((cell_ids * 2654435761) % st).to(torch.int64)
@@ -3178,6 +3234,8 @@ def init_rad_self_distill_state(
         n_cells=int(n_cells),
         cohort_id=cohort_id,
         last_uncertainty=torch.zeros(n_cells, device=device, dtype=torch.float32),
+        base_lr=float(lr),
+        _last_lr=float(lr),
     )
 
 
@@ -3335,6 +3393,15 @@ def train_rad_student_online(
         eff_batch = min(eff_batch, 256)
     elif state.steps_seen >= state.warmup_steps + 20 and state.ema_val_rmse_olr < 10.0 and state.ema_val_rmse_asr < 16.0:
         n_steps = min(n_steps, 2)
+
+    # Adaptive continual-learning LR: high during warmup/OOD shifts, 5x lower in steady state
+    if state.steps_seen < state.warmup_steps + 20 or state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0:
+        target_lr = state.base_lr
+    elif state.steps_seen < max(state.warmup_steps + 120, 120) or state.ema_val_rmse_olr > 8.0 or state.ema_val_rmse_asr > 14.0:
+        target_lr = 0.5 * state.base_lr
+    else:
+        target_lr = 0.2 * state.base_lr
+    state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     b_fresh = int(x_fresh.shape[0])
     half_b = min(eff_batch // 2, b_fresh)

@@ -817,7 +817,50 @@ def test_restart_grid_remap_ossp_reset() -> None:
     print("  [PASS] Restart grid-remap OSSP reset (same-grid preserve / h-remap re-warmup / v-remap full reset & q_p zero)")
 
 
+def test_continual_learning_adaptive_lr_and_weight_decay() -> None:
+    """Verify selective 2D weight decay and adaptive warmup/steady/OOD LR on CRM & Rad students."""
+    from aoba.crm_self_distill import (
+        init_crm_self_distill_state,
+        init_rad_self_distill_state,
+        _set_optimizer_lr,
+    )
+
+    devices = [torch.device("cpu")] + ([torch.device("mps")] if torch.backends.mps.is_available() else [])
+    for dev in devices:
+        crm_sd = init_crm_self_distill_state(n_cells=42, nz=16, device=dev, hidden_dim=32, replay_size=256)
+        rad_sd = init_rad_self_distill_state(n_cells=42, nz=16, device=dev, hidden_dim=32, replay_size=256)
+        for st in (crm_sd, rad_sd):
+            pgs = st.optimizer.param_groups
+            assert len(pgs) == 2
+            assert abs(pgs[0]["weight_decay"] - 1.0e-2) < 1.0e-9
+            assert pgs[1]["weight_decay"] == 0.0
+            assert all(p.ndim >= 2 for p in pgs[0]["params"])
+            assert all(p.ndim < 2 for p in pgs[1]["params"])
+            # Test in-place LR transition (warmup -> steady -> OOD boost)
+            st._last_lr = _set_optimizer_lr(st.optimizer, 0.2 * st.base_lr, st._last_lr)
+            cur0 = float(pgs[0]["lr"].item() if isinstance(pgs[0]["lr"], torch.Tensor) else pgs[0]["lr"])
+            assert abs(cur0 - 0.2 * st.base_lr) < 1.0e-9
+            st._last_lr = _set_optimizer_lr(st.optimizer, st.base_lr, st._last_lr)
+            cur1 = float(pgs[0]["lr"].item() if isinstance(pgs[0]["lr"], torch.Tensor) else pgs[0]["lr"])
+            assert abs(cur1 - st.base_lr) < 1.0e-9
+
+        # Verify weight decay shrinks bloated 2D weights under zero-gradient continual steps
+        with torch.no_grad():
+            for p in crm_sd.optimizer.param_groups[0]["params"]:
+                p.mul_(10.0)
+        w0 = sum(float(p.float().pow(2).sum().item()) for p in crm_sd.optimizer.param_groups[0]["params"]) ** 0.5
+        for _ in range(50):
+            crm_sd.optimizer.zero_grad()
+            for p in crm_sd.net.parameters():
+                p.grad = torch.zeros_like(p)
+            crm_sd.optimizer.step()
+        w1 = sum(float(p.float().pow(2).sum().item()) for p in crm_sd.optimizer.param_groups[0]["params"]) ** 0.5
+        assert w1 < w0 * 0.9995, f"2D weight decay failed to shrink bloated weights on {dev}: {w0:.3f} -> {w1:.3f}"
+    print("  [PASS] Continual-learning selective 2D weight decay & adaptive LR (CPU & MPS)")
+
+
 if __name__ == "__main__":
+    test_continual_learning_adaptive_lr_and_weight_decay()
     test_exact_column_conservation_closure()
     print("  [PASS] Exact column conservation closure (water, enthalpy, momentum, non-negativity)")
     test_2d_and_3d_spatial_clustering_descriptors()
