@@ -1,0 +1,254 @@
+"""Standardized annual audit script for AOBA coupled spin-up runs.
+
+Computes identical, reproducible diagnostics across atmosphere, OSSP, ocean physics,
+sea ice, regional vegetation structure (LAI, h_canopy, f_evg, f_c4, VegC, CUE, phi_N),
+ocean BGC, atmospheric chemistry/aerosols, and global conservation closures.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import os
+from typing import Any
+
+import numpy as np
+import torch
+import zarr
+
+SEC_PER_YEAR: float = 365.0 * 86400.0
+CP_SW: float = 3990.0
+RHO_SW: float = 1025.0
+L_F0: float = 3.337e5
+UMOL_TO_KGC: float = 12.011e-9
+MOLC_TO_PGC_YR: float = 12.011e-12 * SEC_PER_YEAR
+
+DEFAULT_ES4_BASE: str = "/S/data00/G5012/c0558/aoba_outputs"
+DEFAULT_RUNS: list[tuple[str, str]] = [
+    ("piControl", "SPINUP_AG4z64_OG7z64_ALLESM_30yr"),
+    ("GreenSahara", "SPINUP_AG4z64_OG7z64_ALLESM_GREEN_SAHARA_6ka_30yr"),
+    ("Pangaea", "SPINUP_AG4z64_OG7z64_ALLESM_PANGAEA_250Ma_30yr"),
+]
+
+VEG_REGIONS: list[tuple[str, tuple[float, float, float, float]]] = [
+    ("Amazon", (-15.0, 5.0, -75.0, -48.0)),
+    ("Congo", (-6.0, 6.0, 10.0, 30.0)),
+    ("SE_Asia/MC", (-10.0, 10.0, 95.0, 145.0)),
+    ("Tropics_All", (-20.0, 20.0, -180.0, 180.0)),
+    ("Sahara/Sahel", (10.0, 25.0, -15.0, 35.0)),
+    ("Savanna_Af", (-15.0, 10.0, 15.0, 40.0)),
+    ("Temp_NH", (30.0, 50.0, -130.0, 145.0)),
+    ("Boreal_NH", (50.0, 68.0, -180.0, 180.0)),
+]
+
+
+def _latest_complete_year(run_dir: str) -> int | None:
+    yrs: list[int] = []
+    for p in glob.glob(os.path.join(run_dir, "year_*")):
+        if os.path.isfile(os.path.join(p, "_COMPLETE")):
+            try:
+                yrs.append(int(os.path.basename(p).split("_")[1]))
+            except (IndexError, ValueError):
+                pass
+    return max(yrs) if yrs else None
+
+
+def _last_shadow_metrics(run_dir: str) -> dict[str, str]:
+    path = os.path.join(run_dir, "distill_shadow.csv")
+    if not os.path.isfile(path):
+        return {}
+    last: dict[str, str] = {}
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            last = row
+    return last
+
+
+def _ocn_state_summary(ckpt: dict[str, Any], a_ocn_val: float) -> tuple[float, float, float, float, float, float]:
+    og = ckpt["ogcm"]
+    zstar = 1.0 + og["eta"].double() / torch.clamp(og["h_col"].double(), min=1.0)
+    h3 = og["h_c"].double() * zstar.unsqueeze(0) * og["wet_c"].double()
+    e3 = float((RHO_SW * CP_SW * (og["temp"].double() - 271.35) * h3).sum().item()) * a_ocn_val
+    ei = float((-L_F0 * ckpt["ocn_sfc"]["m_seaice"].double() * og["wet_c"][0].double()).sum().item()) * a_ocn_val
+    vol = float(h3.sum().item()) * a_ocn_val
+    s_mean = float((og["sal"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0)
+    t_mean = float((og["temp"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0) - 273.15
+    m_si = ckpt["ocn_sfc"]["m_seaice"].double()
+    wet0 = og["wet_c"][0]
+    lat_ocn = ckpt.get("ocn_lat", None)
+    nh_ice = 0.0
+    sh_ice = 0.0
+    if isinstance(lat_ocn, torch.Tensor):
+        nh_ice = float(((m_si > 1.0) & wet0 & (lat_ocn >= 0)).sum().item()) * a_ocn_val * 1e-12
+        sh_ice = float(((m_si > 1.0) & wet0 & (lat_ocn < 0)).sum().item()) * a_ocn_val * 1e-12
+    else:
+        nh_ice = float(((m_si > 1.0) & wet0).sum().item()) * a_ocn_val * 1e-12
+    return e3, ei, s_mean, t_mean, nh_ice, sh_ice
+
+
+def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = False) -> None:
+    yr = year if year is not None else _latest_complete_year(run_dir)
+    if yr is None:
+        print(f"\n=== {label}: no completed year found in {run_dir} ===")
+        return
+
+    yr_dir = os.path.join(run_dir, f"year_{yr:04d}")
+    z = zarr.open_group(os.path.join(yr_dir, "monthly.zarr"), mode="r")
+    mz = zarr.open_group(os.path.join(run_dir, "mesh.zarr"), mode="r")
+    a_atm = np.asarray(mz["area_cell"][:], dtype=np.float64)
+    A_earth = float(a_atm.sum())
+    w_atm = a_atm / A_earth
+    surf = np.asarray(mz["surf_type"][:], dtype=np.int32)
+    veg = surf == 1
+
+    def atm_mean(key: str) -> np.ndarray | None:
+        if key not in z:
+            return None
+        return np.asarray(z[key][:], dtype=np.float64).mean(axis=0)
+
+    def gmean(key: str) -> float:
+        v = atm_mean(key)
+        return float(np.sum(v * w_atm)) if v is not None else float("nan")
+
+    # 1. Atmosphere, Radiation & Water
+    ts = gmean("t_sfc_k") if "t_sfc_k" in z else gmean("temp")
+    # Use daily_global.csv for exact annual mean Ts if available
+    dg_path = os.path.join(yr_dir, "daily_global.csv")
+    ts_dg = float("nan")
+    if os.path.isfile(dg_path):
+        with open(dg_path, newline="") as f:
+            vals = [float(r["ts_k"]) for r in csv.DictReader(f) if r.get("ts_k")]
+            if vals:
+                ts_dg = float(np.mean(vals))
+    asr = gmean("asr")
+    olr = gmean("olr")
+    net_toa = asr - olr
+    pr = gmean("precip_mm_day")
+    ev = gmean("evap_mm_day")
+    prw = gmean("prw")
+    clt = gmean("clt")
+    lwp = gmean("lwp")
+    iwp = gmean("iwp")
+
+    print(f"\n==================== {label} | Year {yr:04d} ====================")
+    print(
+        f"  [1. Atm/Rad/Water] Ts={ts_dg:.2f}K | ASR={asr:.2f} OLR={olr:.2f} NetTOA={net_toa:+.2f} W/m2 | "
+        f"P={pr:.3f} E={ev:.3f} P-E={pr-ev:+.4f} mm/d | PRW={prw:.2f} clt={clt:.3f} LWP={lwp*1e3:.1f}g IWP={iwp*1e3:.1f}g"
+    )
+
+    # 2. OSSP Stability
+    sh = _last_shadow_metrics(run_dir)
+    if sh:
+        print(
+            f"  [2. OSSP Shadow]   day={sh.get('sim_days','?')} dTh={sh.get('atm_dthm_k','?')}K "
+            f"dOLR={sh.get('rad_dolr_wm2','?')}W/m2 (bias={sh.get('rad_bias_olr_wm2','?')}) "
+            f"dP={sh.get('atm_dprec_mmd','?')}mm/d unc={sh.get('atm_unc','?')}"
+        )
+
+    # 3 & 7. Ocean Physics, Sea Ice & Exact Conservation Closure
+    n_ocn = int(z["ocn_sss"].shape[1]) if "ocn_sss" in z else 0
+    a_ocn_val = A_earth / max(n_ocn, 1)
+    if not skip_ckpt:
+        c_cur_p = os.path.join(yr_dir, "restart.pt")
+        c_prv_p = os.path.join(run_dir, f"year_{yr-1:04d}", "restart.pt")
+        if os.path.isfile(c_cur_p):
+            c_cur = torch.load(c_cur_p, map_location="cpu", weights_only=False)
+            e3_1, ei_1, s1, t1, nh_i, sh_i = _ocn_state_summary(c_cur, a_ocn_val)
+            if os.path.isfile(c_prv_p):
+                c_prv = torch.load(c_prv_p, map_location="cpu", weights_only=False)
+                e3_0, ei_0, s0, t0, _, _ = _ocn_state_summary(c_prv, a_ocn_val)
+                d_ohc = (e3_1 - e3_0) / (SEC_PER_YEAR * A_earth)
+                d_ice = (ei_1 - ei_0) / (SEC_PER_YEAR * A_earth)
+                gap = net_toa - (d_ohc + d_ice)
+                print(
+                    f"  [3. Ocean/Ice]     T_vol={t1:.3f}C ({t1-t0:+.4f}/yr) S_vol={s1:.5f}psu ({s1-s0:+.6f}/yr) "
+                    f"IceArea={nh_i:.2f}(+{sh_i:.2f}) Mkm2"
+                )
+                print(
+                    f"  [7. Energy Close]  NetTOA={net_toa:+.2f} vs dOHC({d_ohc:+.2f})+dIce({d_ice:+.2f})={d_ohc+d_ice:+.2f} W/m2 (gap={gap:+.2f})"
+                )
+            else:
+                print(f"  [3. Ocean/Ice]     T_vol={t1:.3f}C S_vol={s1:.5f}psu IceArea={nh_i:.2f} Mkm2")
+
+    # 4. Global Land Carbon
+    def pgc_yr(key: str, scale: float = 1.0) -> float:
+        v = atm_mean(key)
+        return float(np.sum(v * scale * a_atm) * SEC_PER_YEAR * 1e-12) if v is not None else float("nan")
+
+    gpp_tot = pgc_yr("gpp", UMOL_TO_KGC)
+    ra_tot = pgc_yr("ra_land")
+    npp_tot = pgc_yr("npp_land")
+    rh_tot = pgc_yr("rh_land")
+    fire_tot = pgc_yr("fire_c_flux")
+    nbp_tot = pgc_yr("nbp_land")
+    cveg_tot = float(np.sum(np.asarray(z["c_veg"][:], dtype=np.float64)[-1] * a_atm) * 1e-12)
+    csoil_tot = float(np.sum(np.asarray(z["c_soil"][:], dtype=np.float64)[-1] * a_atm) * 1e-12)
+    print(
+        f"  [4. Land Carbon]   GPP={gpp_tot:.1f} Ra={ra_tot:.1f} NPP={npp_tot:.1f} (CUE={npp_tot/max(gpp_tot,1e-6):.2f}) "
+        f"Rh={rh_tot:.1f} Fire={fire_tot:.2f} NBP={nbp_tot:+.2f} PgC/yr | VegC={cveg_tot:.1f} SoilC={csoil_tot:.1f} PgC"
+    )
+
+    # 5. Ocean BGC & 6. Atm Chemistry / Aerosols
+    if "ocn_intpp" in z:
+        intpp_v = np.nan_to_num(np.asarray(z["ocn_intpp"][:], dtype=np.float64).mean(axis=0))
+        epc_v = np.nan_to_num(np.asarray(z["ocn_epc100"][:], dtype=np.float64).mean(axis=0))
+        fg_v = np.nan_to_num(np.asarray(z["ocn_fgco2"][:], dtype=np.float64).mean(axis=0))
+        wet_z = np.isfinite(np.asarray(z["ocn_sss"][:], dtype=np.float64).mean(axis=0))
+        pp_pgc = float(np.sum(intpp_v[wet_z]) * a_ocn_val * MOLC_TO_PGC_YR)
+        ep_pgc = float(np.sum(epc_v[wet_z]) * a_ocn_val * MOLC_TO_PGC_YR)
+        fg_pgc = float(np.sum(fg_v[wet_z]) * a_ocn_val * MOLC_TO_PGC_YR)
+        spco2 = float(np.nanmean(np.asarray(z["ocn_spco2"][:], dtype=np.float64).mean(axis=0)[wet_z]))
+        print(
+            f"  [5. Ocean BGC]     intpp={pp_pgc:.2f} epc100={ep_pgc:.2f} fgCO2={fg_pgc:+.2f} PgC/yr | spCO2={spco2:.1f} uatm"
+        )
+
+    o3 = gmean("o3_tco_du")
+    aod = sum(gmean(f"aod_{k}") for k in ["bc", "oc", "so4", "ss"])
+    dust = gmean("dust_col_kgm2") * 1e3
+    flash = gmean("flash_tot_rate")
+    print(f"  [6. Chem/Aero]     O3={o3:.1f} DU | AOD={aod:.4f} | Dust={dust:.2f} g/m2 | Lightning={flash:.3e}")
+
+    # 4b. Geographic Vegetation Breakdown (Tropical Forest Fidelity)
+    if veg.sum() > 0:
+        lat = np.asarray(z["lat_cell"][:], dtype=np.float64)
+        lon = np.asarray(z["lon_cell"][:], dtype=np.float64)
+        lon = np.where(lon > 180.0, lon - 360.0, lon)
+        lai = atm_mean("lai")
+        hcan = atm_mean("h_canopy")
+        fevg = atm_mean("f_evg")
+        fc4 = atm_mean("f_c4")
+        phin = atm_mean("phi_n")
+        cveg_m = np.asarray(z["c_veg"][:], dtype=np.float64)[-1]
+        gpp_m = atm_mean("gpp") * UMOL_TO_KGC * SEC_PER_YEAR
+        npp_m = atm_mean("npp_land") * SEC_PER_YEAR
+        pr_m = atm_mean("precip_mm_day") * 365.0
+        print("  [4b. Regional Veg] Region       |  LAI  |   H   | f_evg | f_C4 |  VegC | phiN |  GPP |  NPP | CUE  | Precip")
+        for rname, (la0, la1, lo0, lo1) in VEG_REGIONS:
+            m = veg & (lat >= la0) & (lat <= la1) & (lon >= lo0) & (lon <= lo1)
+            if m.sum() == 0:
+                continue
+            gm = float(np.mean(gpp_m[m]))
+            nm = float(np.mean(npp_m[m]))
+            print(
+                f"                     {rname:12s} | {np.mean(lai[m]):4.2f} | {np.mean(hcan[m]):4.1f}m | "
+                f"{np.mean(fevg[m]):5.2f} | {np.mean(fc4[m]):4.2f} | {np.mean(cveg_m[m]):5.2f} | "
+                f"{np.mean(phin[m]):4.2f} | {gm:4.2f} | {nm:4.2f} | {nm/max(gm,1e-6):4.2f} | {np.mean(pr_m[m]):4.0f}mm"
+            )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="AOBA spin-up standardized annual audit")
+    parser.add_argument("--base-dir", default=DEFAULT_ES4_BASE)
+    parser.add_argument("--year", type=int, default=None, help="Specific year to audit (default: latest _COMPLETE)")
+    parser.add_argument("--skip-ckpt", action="store_true", help="Skip loading restart.pt for fast Zarr-only check")
+    args = parser.parse_args()
+
+    for label, sub in DEFAULT_RUNS:
+        run_dir = os.path.join(args.base_dir, sub)
+        if os.path.isdir(run_dir):
+            audit_run(label, run_dir, args.year, skip_ckpt=args.skip_ckpt)
+
+
+if __name__ == "__main__":
+    main()
