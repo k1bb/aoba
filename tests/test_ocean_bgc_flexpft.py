@@ -98,10 +98,12 @@ def test_3d_bgc_conservation_and_coupled_mps() -> None:
         )
     m1 = diagnose_ocean_bgc_metrics(bgc, ogcm, mesh)
     rel_n_err = abs(m1["ocean_tot_n_mmol"] - m0["ocean_tot_n_mmol"]) / max(abs(m0["ocean_tot_n_mmol"]), 1.0)
+    rel_c_err = abs(m1["ocean_tot_c_pgc"] - m0["ocean_tot_c_pgc"]) / max(abs(m0["ocean_tot_c_pgc"]), 1.0)
     assert rel_n_err < 1.0e-5, f"Total ocean N conservation drift too large: {rel_n_err:.3e}"
+    assert rel_c_err < 1.0e-5, f"Total ocean C conservation drift too large: {rel_c_err:.3e}"
     assert m1["ocean_npp_pgc_yr"] > 5.0 and m1["ocean_chl_sfc_mg_m3"] > 0.01
     print(
-        f"  [PASS] 5-day 3D FlexPFT on {dev}: N rel_err={rel_n_err:.2e}, "
+        f"  [PASS] 5-day 3D FlexPFT on {dev}: N rel_err={rel_n_err:.2e}, C rel_err={rel_c_err:.2e}, "
         f"NPP={m1['ocean_npp_pgc_yr']:.1f} PgC/yr, EPC100={m1['ocean_epc100_pgc_yr']:.1f} PgC/yr, "
         f"Chl={m1['ocean_chl_sfc_mg_m3']:.3f} mg/m3, pH={m1['ocean_ph_sfc']:.3f}, pCO2={m1['ocean_spco2_uatm']:.1f} uatm"
     )

@@ -3425,8 +3425,9 @@ kernel void ocean_bgc_column_col(
     device float* diag_2d           [[buffer(16)]], // [9, nc]: fgco2, spco2, ph, intpp, epc100, fgo2, denit, omz_frac, n2fix
     device float* o2_io             [[buffer(17)]], // [nzo, nc] (dummy [1] when has_o2==0)
     device float* o2_comp_io        [[buffer(18)]], // [nzo, nc] (dummy [1] when has_o2==0)
-    constant ulong4& u_dim          [[buffer(19)]], // [nzo, nc, has_o2, has_fe]
-    constant float4& f_p0           [[buffer(20)]], // [dt, co2_ppmv, rho_sw, 0]
+    device float* phy_c_io          [[buffer(19)]], // [nzo, nc] prognostic phytoplankton C
+    constant ulong4& u_dim          [[buffer(20)]], // [nzo, nc, has_o2, has_fe]
+    constant float4& f_p0           [[buffer(21)]], // [dt, co2_ppmv, rho_sw, 0]
     uint c                          [[thread_position_in_grid]])
 {
     uint nzo = uint(u_dim.x);
@@ -3531,6 +3532,7 @@ kernel void ocean_bgc_column_col(
 
         float no3_v = no3_io[idx];
         float phy_v = phy_io[idx];
+        float phyc_v = phy_c_io[idx];
         float zoo_v = zoo_io[idx];
         float dn_v  = det_n_io[idx];
         float dc_v  = det_c_io[idx];
@@ -3588,16 +3590,18 @@ kernel void ocean_bgc_column_col(
             // Exact dark-limit quota (v_light = 0 -> b_cost = 0.60)
             q_quota = clamp(0.0195f * (1.0f + sqrt(1.0f + 1.0f / (0.0195f * 0.60f))), 0.0195f * 1.05f, 0.25f);
         }
-        float c_to_n = 1.0f / q_quota;
+        float c_to_n_up = 1.0f / q_quota;
 
-        // 3. Strictly conservative NPZD + flexible carbon reactions
+        // 3. Strictly conservative NPZD + prognostic flexible carbon reactions
         float p_pos = max(phy_v, 0.0f);
+        float pc_pos = max(phyc_v, 0.0f);
+        float c_to_n = (p_pos > 1.0e-6f) ? clamp(pc_pos / max(p_pos, 1.0e-6f), 4.0f, 40.0f) : c_to_n_up;
         float z_pos = max(zoo_v, 0.0f);
         float dn_pos = max(dn_v, 0.0f);
         float dc_pos = max(dc_v, 0.0f);
 
         float dn_up = min(mu_fl * p_pos * dt_day, 0.5f * n_pos);
-        float dc_up = dn_up * c_to_n;
+        float dc_up = dn_up * c_to_n_up;
 
         float p2 = p_pos * p_pos;
         float g_rate = (1.0f * f_temp) * (p2 / (p2 + 0.25f)) * z_pos;
@@ -3627,6 +3631,7 @@ kernel void ocean_bgc_column_col(
         float dc_fecal = 0.30f * dn_graze * c_to_n;
         float dc_zresp = 0.70f * dn_graze * (c_to_n - r_cn_zoo) + dn_zexcr * r_cn_zoo;
         float dc_zmort = dn_zmort * r_cn_zoo;
+        float phyc_new = max(phyc_v + (dc_up - dc_pmort - dn_graze * c_to_n), 0.0f);
         float dc_mid = max(dc_v + (dc_pmort + dc_fecal + dc_zmort - dc_remin), 0.0f);
 
         float dc_caco3_p = 0.07f * (dc_pmort + dc_fecal);
@@ -3647,9 +3652,10 @@ kernel void ocean_bgc_column_col(
         if (is_bot) {
             float bn = f_out_n / hk;
             float bc = f_out_c / hk;
+            float b_caco3 = 0.07f * bc;
             d_no3 += bn;
-            d_dic += bc;
-            d_alk -= bn;
+            d_dic += bc + b_caco3;
+            d_alk += -bn + 2.0f * b_caco3;
             f_in_n = 0.0f;
             f_in_c = 0.0f;
         } else {
@@ -3721,6 +3727,7 @@ kernel void ocean_bgc_column_col(
         }
 
         phy_io[idx] = phy_new;
+        phy_c_io[idx] = phyc_new;
         zoo_io[idx] = zoo_new;
         det_n_io[idx] = dn_k;
         det_c_io[idx] = dc_k;
@@ -3743,7 +3750,7 @@ kernel void ocean_bgc_column_col(
 
         diag_3d[idx] = phy_new * (theta_hat / q_quota);
         diag_3d[nzo * nc + idx] = npp_k;
-        diag_3d[2u * nzo * nc + idx] = c_to_n;
+        diag_3d[2u * nzo * nc + idx] = (phy_new > 1.0e-6f) ? clamp(phyc_new / max(phy_new, 1.0e-6f), 4.0f, 40.0f) : c_to_n_up;
         intpp_acc += npp_k * hk;
     }
 
@@ -10024,6 +10031,7 @@ def run_ocean_bgc_column_metal(
     lib: Any,
     no3: torch.Tensor,
     phy: torch.Tensor,
+    phy_c: torch.Tensor,
     zoo: torch.Tensor,
     det_n: torch.Tensor,
     det_c: torch.Tensor,
@@ -10059,6 +10067,7 @@ def run_ocean_bgc_column_metal(
 
     no3_io = _prep(no3)
     phy_io = _prep(phy)
+    phy_c_io = _prep(phy_c)
     zoo_io = _prep(zoo)
     dn_io = _prep(det_n)
     dc_io = _prep(det_c)
@@ -10082,13 +10091,13 @@ def run_ocean_bgc_column_metal(
         no3_io, phy_io, zoo_io, dn_io, dc_io, dic_io, alk_io,
         no3_c, dic_c, alk_c,
         temp_k.contiguous(), sal_psu.contiguous(), h_c.contiguous(), wet_cf.contiguous(),
-        sfc_in, diag_3d, diag_2d, o2_io, o2_c,
+        sfc_in, diag_3d, diag_2d, o2_io, o2_c, phy_c_io,
         [nzo, nc, has_o2, has_fe],
         [float(dt), float(co2_ppmv), float(rho_sw), 0.0],
         threads=nc,
     )
     return (
-        no3_io, phy_io, zoo_io, dn_io, dc_io, dic_io, alk_io,
+        no3_io, phy_io, phy_c_io, zoo_io, dn_io, dc_io, dic_io, alk_io,
         no3_c, dic_c, alk_c,
         diag_3d[0], diag_3d[1], diag_3d[2],
         diag_2d[0], diag_2d[1], diag_2d[2], diag_2d[3], diag_2d[4],

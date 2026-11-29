@@ -18,7 +18,7 @@ description: >-
    - **4. Land, Carbon & Geographic Vegetation Distribution**:
      - Global `GPP`, `Ra`, `NPP`, `CUE`, `Rh`, `Fire`, `NBP`, `VegC`, `SoilC`.
      - Regional breakdown (`Amazon`, `Congo`, `SE_Asia/MC`, `Tropics_All`, `Sahara/Sahel`, `Savanna_Af`, `Temp_NH`, `Boreal_NH`): **`LAI`, `h_canopy`, `f_evg`, `f_c4`, `VegC`, `phi_N`, `GPP`, `NPP`, `CUE`, `P`**.
-   - **5. Ocean Biogeochemistry (BGC)**: `intpp`, `epc100`, `ocn_fgco2` (sign & units check), `spCO2`, `pH`, `Chl`, `OMZ`.
+   - **5. Ocean Biogeochemistry (BGC)**: `intpp`, `epc100`, `ocn_fgco2` (sign & units check), `spCO2` (wet-ocean only), `pH`, `Chl`, `OMZ`, plus global volume-mean `DIC`, `ALK`, `NO3` (`dDIC/yr`, `dALK/yr`, `dNO3/yr`) from `restart.pt`.
    - **6. Atmospheric Chemistry & Aerosols**: `O3_TCO`, `AOD` (`bc/oc/so4/ss`), `Dust`, `flash_tot_rate`.
    - **7. Global Conservation Closures**: `NetTOA` vs `dOHC + dE_ice` (`year_{N-1}` -> `year_N` `restart.pt` diff), `dS_vol`, NaN/Inf check.
 3. **Living Checklist Rule**: Whenever a new bug, bias, or drift mechanism is discovered during an audit, append the new diagnostic check to both this `SKILL.md` and `scripts/audit_spinup_year.py` before advancing to the next year.

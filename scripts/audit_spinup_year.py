@@ -84,7 +84,13 @@ def _ocn_state_summary(ckpt: dict[str, Any], a_ocn_val: float) -> tuple[float, f
         sh_ice = float(((m_si > 1.0) & wet0 & (lat_ocn < 0)).sum().item()) * a_ocn_val * 1e-12
     else:
         nh_ice = float(((m_si > 1.0) & wet0).sum().item()) * a_ocn_val * 1e-12
-    return e3, ei, s_mean, t_mean, nh_ice, sh_ice
+    bgc = og.get("bgc", None)
+    dic_m = alk_m = no3_m = float("nan")
+    if isinstance(bgc, dict) and "dic" in bgc:
+        dic_m = float((bgc["dic"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0)
+        alk_m = float((bgc["alk"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0)
+        no3_m = float((bgc["no3"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0)
+    return e3, ei, s_mean, t_mean, nh_ice, sh_ice, dic_m, alk_m, no3_m
 
 
 def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = False) -> None:
@@ -149,15 +155,16 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
     # 3 & 7. Ocean Physics, Sea Ice & Exact Conservation Closure
     n_ocn = int(z["ocn_sss"].shape[1]) if "ocn_sss" in z else 0
     a_ocn_val = A_earth / max(n_ocn, 1)
+    bgc_inv_str = ""
     if not skip_ckpt:
         c_cur_p = os.path.join(yr_dir, "restart.pt")
         c_prv_p = os.path.join(run_dir, f"year_{yr-1:04d}", "restart.pt")
         if os.path.isfile(c_cur_p):
             c_cur = torch.load(c_cur_p, map_location="cpu", weights_only=False)
-            e3_1, ei_1, s1, t1, nh_i, sh_i = _ocn_state_summary(c_cur, a_ocn_val)
+            e3_1, ei_1, s1, t1, nh_i, sh_i, dic1, alk1, no31 = _ocn_state_summary(c_cur, a_ocn_val)
             if os.path.isfile(c_prv_p):
                 c_prv = torch.load(c_prv_p, map_location="cpu", weights_only=False)
-                e3_0, ei_0, s0, t0, _, _ = _ocn_state_summary(c_prv, a_ocn_val)
+                e3_0, ei_0, s0, t0, _, _, dic0, alk0, no30 = _ocn_state_summary(c_prv, a_ocn_val)
                 d_ohc = (e3_1 - e3_0) / (SEC_PER_YEAR * A_earth)
                 d_ice = (ei_1 - ei_0) / (SEC_PER_YEAR * A_earth)
                 gap = net_toa - (d_ohc + d_ice)
@@ -168,8 +175,10 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
                 print(
                     f"  [7. Energy Close]  NetTOA={net_toa:+.2f} vs dOHC({d_ohc:+.2f})+dIce({d_ice:+.2f})={d_ohc+d_ice:+.2f} W/m2 (gap={gap:+.2f})"
                 )
+                bgc_inv_str = f" | glob DIC={dic1:.2f}({dic1-dic0:+.2f}) ALK={alk1:.2f}({alk1-alk0:+.2f}) NO3={no31:.3f}({no31-no30:+.3f})"
             else:
                 print(f"  [3. Ocean/Ice]     T_vol={t1:.3f}C S_vol={s1:.5f}psu IceArea={nh_i:.2f} Mkm2")
+                bgc_inv_str = f" | glob DIC={dic1:.2f} ALK={alk1:.2f} NO3={no31:.3f}"
 
     # 4. Global Land Carbon
     def pgc_yr(key: str, scale: float = 1.0) -> float:
@@ -201,7 +210,7 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
         fg_pgc = float(np.sum(fg_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
         spco2 = float(np.nanmean(np.asarray(z["ocn_spco2"][:], dtype=np.float64).mean(axis=0)[wet_z]))
         print(
-            f"  [5. Ocean BGC]     intpp={pp_pgc:.2f} epc100={ep_pgc:.2f} fgCO2={fg_pgc:+.2f} PgC/yr | spCO2={spco2:.1f} uatm"
+            f"  [5. Ocean BGC]     intpp={pp_pgc:.2f} epc100={ep_pgc:.2f} fgCO2={fg_pgc:+.2f} PgC/yr | spCO2={spco2:.1f} uatm{bgc_inv_str}"
         )
 
     o3 = gmean("o3_tco_du")
