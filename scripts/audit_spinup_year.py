@@ -22,7 +22,7 @@ CP_SW: float = 3990.0
 RHO_SW: float = 1025.0
 L_F0: float = 3.337e5
 UMOL_TO_KGC: float = 12.011e-9
-MOLC_TO_PGC_YR: float = 12.011e-12 * SEC_PER_YEAR
+MMOLC_TO_PGC_YR: float = 12.011e-15 * SEC_PER_YEAR
 
 DEFAULT_ES4_BASE: str = "/S/data00/G5012/c0558/aoba_outputs"
 DEFAULT_RUNS: list[tuple[str, str]] = [
@@ -141,9 +141,9 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
     sh = _last_shadow_metrics(run_dir)
     if sh:
         print(
-            f"  [2. OSSP Shadow]   day={sh.get('sim_days','?')} dTh={sh.get('atm_dthm_k','?')}K "
-            f"dOLR={sh.get('rad_dolr_wm2','?')}W/m2 (bias={sh.get('rad_bias_olr_wm2','?')}) "
-            f"dP={sh.get('atm_dprec_mmd','?')}mm/d unc={sh.get('atm_unc','?')}"
+            f"  [2. OSSP Shadow]   day={sh.get('sim_days','?')} dTh={sh.get('atm_rmse_thm_k','?')}K "
+            f"dOLR={sh.get('rad_rmse_olr_wm2','?')}W/m2 (bias={sh.get('rad_bias_olr_wm2','?')}) "
+            f"dP={sh.get('atm_rmse_prec_mmd','?')}mm/d unc={sh.get('atm_unc_mean','?')}"
         )
 
     # 3 & 7. Ocean Physics, Sea Ice & Exact Conservation Closure
@@ -194,10 +194,11 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
         intpp_v = np.nan_to_num(np.asarray(z["ocn_intpp"][:], dtype=np.float64).mean(axis=0))
         epc_v = np.nan_to_num(np.asarray(z["ocn_epc100"][:], dtype=np.float64).mean(axis=0))
         fg_v = np.nan_to_num(np.asarray(z["ocn_fgco2"][:], dtype=np.float64).mean(axis=0))
-        wet_z = np.isfinite(np.asarray(z["ocn_sss"][:], dtype=np.float64).mean(axis=0))
-        pp_pgc = float(np.sum(intpp_v[wet_z]) * a_ocn_val * MOLC_TO_PGC_YR)
-        ep_pgc = float(np.sum(epc_v[wet_z]) * a_ocn_val * MOLC_TO_PGC_YR)
-        fg_pgc = float(np.sum(fg_v[wet_z]) * a_ocn_val * MOLC_TO_PGC_YR)
+        sss_v = np.asarray(z["ocn_sss"][:], dtype=np.float64).mean(axis=0)
+        wet_z = np.isfinite(sss_v) & (sss_v > 1.0)
+        pp_pgc = float(np.sum(intpp_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
+        ep_pgc = float(np.sum(epc_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
+        fg_pgc = float(np.sum(fg_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
         spco2 = float(np.nanmean(np.asarray(z["ocn_spco2"][:], dtype=np.float64).mean(axis=0)[wet_z]))
         print(
             f"  [5. Ocean BGC]     intpp={pp_pgc:.2f} epc100={ep_pgc:.2f} fgCO2={fg_pgc:+.2f} PgC/yr | spCO2={spco2:.1f} uatm"
