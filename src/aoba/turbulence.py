@@ -521,22 +521,15 @@ def step_mynn_level25(
     )
 
     l_master = 1.0 / (1.0 / torch.clamp(l_surf, min=0.5) + 1.0 / l_t + inv_lb)
-    # Taper maximum mixing length from 300 m inside the PBL (z <= 3 km) to 30 m in the free
-    # troposphere aloft so MYNN does not act as a 1D deep-convection diffuser above the PBL.
-    l_cap = 30.0 + 270.0 * torch.exp(-torch.clamp((z_int - 3000.0) / 1500.0, min=0.0))
+    # Taper maximum mixing length from 150 m inside the sub-cloud PBL (z <= 1 km) to 30 m in the
+    # free troposphere aloft so 1D MYNN does not double-count explicit CRM shallow/deep convection.
+    l_cap = 30.0 + 120.0 * torch.exp(-torch.clamp((z_int - 1000.0) / 800.0, min=0.0))
     l_master = torch.minimum(torch.clamp(l_master, min=0.5), l_cap)
 
-    # Subgrid Gaussian condensation variance sigma_s & cloud fraction R (SCALE-RM Eqs. 8.122-8.126)
-    dq_li = dqn_dz - b_cond * dthl_dz
-    sigma_s = torch.clamp(0.5 * a_cond * l_master * math.sqrt(MYNN_B2 * 0.5) * torch.abs(dq_li), min=1.0e-7)
-    q1_norm = torch.clamp(a_cond * (qn_int - qsl) / (2.0 * sigma_s), -6.0, 6.0)
-    r_sub = 0.5 * (1.0 + torch.erf(q1_norm / math.sqrt(2.0)))
-    gauss_q1 = (1.0 / math.sqrt(2.0 * math.pi)) * torch.exp(-0.5 * q1_norm * q1_norm)
-    ql_sub = 2.0 * sigma_s * (r_sub * q1_norm + gauss_q1)
-    r_tilde = torch.clamp(r_sub - (ql_sub / (2.0 * sigma_s)) * gauss_q1, 0.0, 1.0)
-
-    beta_th = 1.0 + C.ZVIR * qn_int - (1.0 + C.ZVIR) * ql_sub - r_tilde * a_cond * b_cond * c_cond
-    beta_q = C.ZVIR * theta_int + r_tilde * a_cond * c_cond
+    # Dry-virtual buoyancy frequency N^2 (explicit CRM resolves moist cloud-layer buoyancy & CTEI;
+    # omitting 1D subgrid condensation r_tilde prevents runaway 2 km marine PBL deepening & MBL drying).
+    beta_th = 1.0 + C.ZVIR * qn_int
+    beta_q = C.ZVIR * theta_int
     n2 = (C.GRAVITY / theta_int) * (beta_th * dthl_dz + beta_q * dqn_dz)
 
     # Level-2 diagnostic equilibrium q_2, S_M2, S_H2 (SCALE-RM Eqs. 8.134-8.142)

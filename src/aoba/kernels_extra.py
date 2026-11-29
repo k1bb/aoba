@@ -1893,22 +1893,14 @@ kernel void crm_mynn_col(
                 inv_lb = 1.0f / max(lb, 1.0f);
             }
 
-            float l_cap = 30.0f + 270.0f * exp(-max((z_int - 3000.0f) / 1500.0f, 0.0f));
+            float l_cap = 30.0f + 120.0f * exp(-max((z_int - 1000.0f) / 800.0f, 0.0f));
             float l_master = clamp(1.0f / (1.0f / max(l_surf, 0.5f) + 1.0f / l_t_col + inv_lb), 0.5f, l_cap);
             if (i == 0u) l_c[0] = l_master;
             else         l_c[i] = 0.5f * (l_c[i] + l_master);
             l_c[k] = l_master;
 
-            float dq_li = dqn_dz - b_cond * dthl_dz;
-            float sigma_s = max(0.5f * a_cond * l_master * sqrt_b2_h * fabs(dq_li), 1.0e-7f);
-            float q1 = clamp(a_cond * (qn_int - qsl) / (2.0f * sigma_s), -6.0f, 6.0f);
-            float r_sub = 0.5f * (1.0f + mynn_erff(q1 * inv_sqrt2));
-            float gauss_q1 = inv_sqrt2pi * exp(-0.5f * q1 * q1);
-            float ql_sub = 2.0f * sigma_s * (r_sub * q1 + gauss_q1);
-            float r_tilde = clamp(r_sub - (ql_sub / (2.0f * sigma_s)) * gauss_q1, 0.0f, 1.0f);
-
-            float beta_th = 1.0f + zvir * qn_int - (1.0f + zvir) * ql_sub - r_tilde * a_cond * b_cond * c_cond;
-            float beta_q = zvir * theta_int + r_tilde * a_cond * c_cond;
+            float beta_th = 1.0f + zvir * qn_int;
+            float beta_q = zvir * theta_int;
             float n2 = (gravity / theta_int) * (beta_th * dthl_dz + beta_q * dqn_dz);
 
             float ri = clamp(n2 / shear2, -10.0f, 5.0f);
