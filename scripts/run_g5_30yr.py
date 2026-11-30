@@ -522,6 +522,11 @@ def _save_ossp_weights_snapshot(
         "crm_distill": (
             {
                 "net_state": {k: v.detach().cpu() for k, v in cd.net.state_dict().items()},
+                "ema_net_state": (
+                    {k: v.detach().cpu() for k, v in cd.ema_net.state_dict().items()}
+                    if getattr(cd, "ema_net", None) is not None
+                    else None
+                ),
                 "steps_seen": int(cd.steps_seen),
                 "grad_updates": int(cd.grad_updates),
                 "ema_loss": float(cd.ema_loss),
@@ -534,6 +539,11 @@ def _save_ossp_weights_snapshot(
         "rad_distill": (
             {
                 "net_state": {k: v.detach().cpu() for k, v in rd.net.state_dict().items()},
+                "ema_net_state": (
+                    {k: v.detach().cpu() for k, v in rd.ema_net.state_dict().items()}
+                    if getattr(rd, "ema_net", None) is not None
+                    else None
+                ),
                 "steps_seen": int(rd.steps_seen),
                 "grad_updates": int(rd.grad_updates),
                 "ema_loss": float(rd.ema_loss),
