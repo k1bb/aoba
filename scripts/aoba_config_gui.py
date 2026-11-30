@@ -1219,7 +1219,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans+JP:wght@400;500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous" onload="if (typeof CURRENT_DOC_BASE !== 'undefined' && document.getElementById('doc-viewer') && document.getElementById('doc-viewer').innerHTML) loadDoc(CURRENT_DOC_BASE);"></script>
-<title>AOBA Studio — 設定・実行・監視・3地球リアルタイム可視化</title>
+<title>AOBA Studio — 設定・実行・監視・リアルタイム地球可視化</title>
 <style>
   @font-face {
     font-family: "IBM Plex Math";
@@ -1453,14 +1453,14 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             style="width:46px;height:46px;border-radius:11px;display:block;cursor:pointer;flex-shrink:0;"></canvas>
     <div>
       <h1>AOBA Studio</h1>
-      <p data-i18n="brand_sub">設定 (TOML <span id="param-total">188</span>項目) → 実行 → 監視 → CPU リアルタイム 3地球可視化</p>
+      <p data-i18n="brand_sub">設定 (TOML <span id="param-total">329</span>項目) → 実行 → 監視 → リアルタイム 6地球可視化</p>
     </div>
   </div>
   <div class="header-actions">
     <span class="pill" id="mod-pill"><span data-i18n="mod_prefix">変更:</span> <strong id="mod-count">0</strong></span>
-    <span class="pill" id="run-badge" data-i18n="run_idle">実行監視待機中</span>
+    <span class="pill" id="run-badge" data-i18n="run_idle">待機中</span>
     <button id="lang-btn" onclick="toggleLang()">🌐 日本語 / EN</button>
-    <button onclick="resetAll()" data-i18n="btn_reset">デフォルトに戻す</button>
+    <button onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
     <button class="success" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
     <button class="primary" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
   </div>
@@ -1470,8 +1470,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <button class="tab-btn active" onclick="switchTab('grid', this)" data-i18n="tab_grid">1. 格子・Glevel可視化</button>
   <button class="tab-btn" onclick="switchTab('forcing', this)" data-i18n="tab_forcing">2. 惑星外力・動的氷床</button>
   <button class="tab-btn" onclick="switchTab('output', this)" data-i18n="tab_output">3. 出力ファイル・間隔</button>
-  <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全物理パラメタ (188)</button>
-  <button class="tab-btn" onclick="switchTab('monitor', this)" data-i18n="tab_monitor">5. 実行・監視＆3地球プレビュー 🌍</button>
+  <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全物理パラメタ (<span id="tab-param-total">329</span>)</button>
+  <button class="tab-btn" onclick="switchTab('monitor', this)" data-i18n="tab_monitor">5. 実行・監視＆6地球プレビュー 🌍</button>
   <button class="tab-btn" onclick="switchTab('toml', this)" data-i18n="tab_toml">6. TOML・CLI</button>
   <button class="tab-btn" onclick="switchTab('docs', this)" data-i18n="tab_docs">7. ドキュメント 📖</button>
 </div>
@@ -1495,19 +1495,19 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card">
         <h2 data-i18n="g_ctrl_title">水平解像度 (SCVT) &amp; 子領域 CRM 設定</h2>
         <div class="preset-bar">
-          <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;">🚀 現行フラグシップ (AG6z64+OG7z64 90km Full-ESM)</button>
-          <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;">🧪 軽量スピンアップ (AG4z64+OG7z64 90km)</button>
+          <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)</button>
+          <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">🧪 軽量スピンアップ (AG4z64+OG7z64 90km)</button>
           <button onclick="applyGridPreset(3, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g3">成層圏標準 (G3, 44層 48km)</button>
           <button onclick="applyGridPreset(4, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g4">成層圏気候 (G4, 44層 48km)</button>
           <button onclick="applyGridPreset(5, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g5">成層圏高解像 (G5, 44層 48km)</button>
-          <button onclick="applyGridPreset(5, 8, 1, 4000, 32, 720, 24000, 17500)">高速対流圏 (G5, 32層 24km)</button>
+          <button onclick="applyGridPreset(5, 8, 1, 4000, 32, 720, 24000, 17500)" data-i18n="pre_g5_fast">高速対流圏 (G5, 32層 24km)</button>
           <button onclick="applyGridPreset(4, 8, 8, 4000, 44, 600, 48000, 36000)" data-i18n="pre_3dcrm">3D CRM (G4, 8×8, 48km)</button>
-          <button onclick="autoTuneChunks()" style="border-color:var(--accent); color:var(--accent);">⚡ マシン最適チャンク (解像度維持)</button>
+          <button onclick="autoTuneChunks()" style="border-color:var(--accent); color:var(--accent);" data-i18n="btn_autotune">⚡ マシン最適チャンク</button>
           <span id="hw-badge" class="pill" style="font-size:11px;"></span>
         </div>
         <div class="field-row">
           <div>
-            <div class="field-label">glevel <span class="field-desc">(正20面体再帰分割レベル: 0〜6)</span></div>
+            <div class="field-label">glevel <span class="field-desc" data-i18n="glevel_desc">(正20面体再帰分割レベル: 0〜6)</span></div>
             <input type="range" id="rng-glevel" min="0" max="6" step="1" oninput="setKey('grid','glevel',parseInt(this.value))" />
           </div>
           <input type="number" id="inp-grid-glevel" min="0" max="7" step="1" onchange="setKey('grid','glevel',parseInt(this.value))" />
@@ -1520,16 +1520,16 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <!-- TAB 2: FORCING & DYNAMIC ICESHEET -->
   <div id="tab-forcing" class="tab-pane">
     <div class="preset-bar">
-      <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;">🚀 現行フラグシップ (AG6z64+OG7z64 90km Full-ESM)</button>
+      <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)</button>
       <button onclick="applyForcingPreset('present')" data-i18n="pre_present">現代気候 (400 ppmv, 1×Ω)</button>
-      <button onclick="applyForcingPreset('full_esm')" style="border-color:var(--accent); color:var(--accent);">🌍 Full-ESM + RRTMGP</button>
+      <button onclick="applyForcingPreset('full_esm')" style="border-color:var(--accent); color:var(--accent);" data-i18n="pre_full_esm">🌍 Full-ESM + RRTMGP</button>
       <button onclick="applyForcingPreset('half_omega')" data-i18n="pre_half_w">自転半減実験 (0.5×Ω)</button>
       <button onclick="applyForcingPreset('slow_rot')" data-i18n="pre_slow_w">超低速自転 (0.25×Ω)</button>
       <button onclick="applyForcingPreset('lgm')" data-i18n="pre_lgm">氷期実験 (185 ppmv + 動的氷床)</button>
       <button onclick="applyForcingPreset('4xco2')" data-i18n="pre_4co2">4×CO₂ 温暖化 + 動的氷床</button>
-      <button onclick="applyForcingPreset('aquaplanet')">💧 Aquaplanet</button>
-      <button onclick="applyForcingPreset('snowball')">❄️ Snowball Earth</button>
-      <button onclick="applyForcingPreset('trappist1e')">🪐 TRAPPIST-1e (潮汐固定)</button>
+      <button onclick="applyForcingPreset('aquaplanet')" data-i18n="pre_aqua">💧 水惑星 (Aquaplanet)</button>
+      <button onclick="applyForcingPreset('snowball')" data-i18n="pre_snowball">❄️ 全球凍結 (Snowball Earth)</button>
+      <button onclick="applyForcingPreset('trappist1e')" data-i18n="pre_trappist">🪐 TRAPPIST-1e (潮汐固定)</button>
     </div>
     <div class="grid-2">
       <div class="card">
@@ -1539,19 +1539,19 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div>
         <div class="card">
           <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:8px;">
-            <h2 style="margin:0;">大気 CO₂ 強制シナリオ ＆ 外部ソース更新</h2>
+            <h2 style="margin:0;" data-i18n="co2_card_title">大気 CO₂ 強制シナリオ ＆ 外部データ更新</h2>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="fetchLatestCO2(false)">🌐 NOAA最新取得</button>
-              <button class="btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="fetchLatestCO2(true)">🔄 全ソース再同期</button>
+              <button class="btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="fetchLatestCO2(false)" data-i18n="btn_noaa">🌐 NOAA最新取得</button>
+              <button class="btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="fetchLatestCO2(true)" data-i18n="btn_resync">🔄 全ソース再同期</button>
             </div>
           </div>
           <div id="co2-status-lbl" class="sub" style="margin-bottom:8px;">Loading CO2 catalog...</div>
           <canvas id="co2Canvas" width="600" height="180"></canvas>
           <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-top:10px; padding-top:8px; border-top:1px solid #1e293b;">
-            <span id="o3-status-lbl" class="sub" style="margin:0;">O₃ 外部境界: 未確認</span>
+            <span id="o3-status-lbl" class="sub" style="margin:0;">-</span>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn-secondary" style="padding:4px 9px; font-size:11px;" onclick="fetchOzoneData('CMIP6')">🌐 CMIP6 O₃取得</button>
-              <button class="btn-secondary" style="padding:4px 9px; font-size:11px;" onclick="fetchOzoneData('CMIP7')">🌐 CMIP7 O₃取得</button>
+              <button class="btn-secondary" style="padding:4px 9px; font-size:11px;" onclick="fetchOzoneData('CMIP6')" data-i18n="btn_cmip6_o3">🌐 CMIP6 O₃取得</button>
+              <button class="btn-secondary" style="padding:4px 9px; font-size:11px;" onclick="fetchOzoneData('CMIP7')" data-i18n="btn_cmip7_o3">🌐 CMIP7 O₃取得</button>
             </div>
           </div>
         </div>
@@ -1592,13 +1592,13 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <div id="tab-registry" class="tab-pane">
     <div class="card" style="padding:12px 16px; display:flex; flex-wrap:wrap; gap:12px; align-items:center;">
       <input type="text" id="search-box" placeholder="パラメタ名で検索 (例: v_cmax, albedo, sia, mynn...)" style="max-width:420px;" oninput="renderRegistrySection()" />
-      <label class="switch"><input type="checkbox" id="filter-mod" onchange="renderRegistrySection()" /> 変更された項目のみ表示</label>
+      <label class="switch"><input type="checkbox" id="filter-mod" onchange="renderRegistrySection()" /> <span data-i18n="lbl_filter_mod">変更された項目のみ表示</span></label>
     </div>
     <div class="registry-layout">
       <div class="card sec-list" id="sec-buttons"></div>
       <div class="card">
         <h2 id="reg-sec-title">-</h2>
-        <p class="sub">保存された TOML から起動時に各モジュール定数・Metal カーネル定数へ自動同期されます。</p>
+        <p class="sub" data-i18n="reg_sync_sub">保存された TOML から起動時に各モジュール定数・GPU カーネル定数へ自動同期されます。</p>
         <div id="reg-fields"></div>
       </div>
     </div>
@@ -1613,7 +1613,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <p class="sub" style="margin:2px 0 0;" data-i18n="mon_ctrl_sub">MPS GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。</p>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-          <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700; font-size:12px; padding:6px 11px;" title="AG6z64 + OG7z64 + 90km Full-ESM piControl の全設定を一括読込">🚀 フラグシップ設定読込</button>
+          <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700; font-size:12px; padding:6px 11px;" data-i18n="btn_load_flagship">🚀 高解像 Full-ESM 読込</button>
           <select id="launch-device" style="width:120px;">
             <option value="auto">Auto (GPU)</option>
             <option value="cuda">CUDA GPU</option>
@@ -1663,31 +1663,31 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card" style="margin-bottom:14px;">
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
         <div>
-          <h2 style="margin:0;">🛰️ ひまわり True-Color RGB エミュレータ</h2>
-          <p class="sub" style="margin:2px 0 0;">太陽入射角・レイリー散乱・トワイライト・波高サングリント＆白波・植生・積雪/海氷・LWP/IWP 雲の物理合成地球儀（クリックで全画面観賞）。</p>
+          <h2 style="margin:0;" data-i18n="hima_title">🛰️ ひまわり True-Color RGB エミュレータ</h2>
+          <p class="sub" style="margin:2px 0 0;" data-i18n="hima_sub">太陽入射角・レイリー散乱・薄明・海洋サングリント・植生・積雪/海氷・LWP/IWP 雲の物理合成地球儀（クリックで全画面表示）。</p>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-          <button onclick="openHimawariTheater()" style="font-size:12px; padding:5px 12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none;">⛶ 全画面観賞</button>
+          <button onclick="openHimawariTheater()" style="font-size:12px; padding:5px 12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none;" data-i18n="btn_fullscreen">⛶ 全画面表示</button>
         </div>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; justify-content:center;">
-        <div id="hero-globe-wrap" title="クリックで全画面観賞 / ドラッグで回転" style="position:relative; width:380px; height:380px; flex-shrink:0;">
+        <div id="hero-globe-wrap" style="position:relative; width:380px; height:380px; flex-shrink:0;">
           <canvas id="globeHimawari" class="globe-canvas" width="380" height="380" style="width:380px; height:380px; max-width:380px; cursor:grab;"></canvas>
         </div>
         <div style="flex:1; min-width:260px; max-width:460px; display:flex; flex-direction:column; gap:10px; font-size:12.5px;">
           <div style="display:flex; flex-wrap:wrap; gap:12px;">
-            <label class="switch"><input type="checkbox" id="hima-solar" checked onchange="markHeroDirty()" /> <span>☀️ 太陽入射角 (昼夜・トワイライト)</span></label>
-            <label class="switch"><input type="checkbox" id="hima-night-ir" checked onchange="markHeroDirty()" /> <span>🌙 夜間 GeoColor 赤外雲</span></label>
-            <label class="switch"><input type="checkbox" id="hima-glint" checked onchange="markHeroDirty()" /> <span>✨ 海洋サングリント＆白波</span></label>
-            <label class="switch"><input type="checkbox" id="hima-tle" checked onchange="markHeroDirty()" /> <span>⚡ 雷・スプライト (TLE)</span></label>
+            <label class="switch"><input type="checkbox" id="hima-solar" checked onchange="markHeroDirty()" /> <span data-i18n="hima_solar">☀️ 太陽入射角（昼夜・薄明）</span></label>
+            <label class="switch"><input type="checkbox" id="hima-night-ir" checked onchange="markHeroDirty()" /> <span data-i18n="hima_night_ir">🌙 夜間 GeoColor 赤外雲</span></label>
+            <label class="switch"><input type="checkbox" id="hima-glint" checked onchange="markHeroDirty()" /> <span data-i18n="hima_glint">✨ 海洋サングリント＆白波</span></label>
+            <label class="switch"><input type="checkbox" id="hima-tle" checked onchange="markHeroDirty()" /> <span data-i18n="hima_tle">⚡ 雷・スプライト (TLE)</span></label>
           </div>
           <div style="display:grid; grid-template-columns:130px 1fr 48px; gap:8px; align-items:center; color:var(--muted);">
-            <span>太陽経度オフセット</span>
+            <span data-i18n="hima_sun_off">太陽経度オフセット</span>
             <input type="range" id="hima-sun-offset" min="-180" max="180" value="0" oninput="document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" />
             <span id="hima-sun-off-val" style="text-align:right; color:var(--fg);">+0°</span>
           </div>
-          <div id="hima-sun-info" style="font-size:11.5px; color:#94a3b8; background:rgba(15,23,42,0.55); padding:8px 10px; border-radius:8px; border:1px solid var(--border);">
-            太陽直下点: 計算待機中...（ドラッグ回転は下の6地球儀と完全同期します）
+          <div id="hima-sun-info" style="font-size:11.5px; color:#94a3b8; background:rgba(15,23,42,0.55); padding:8px 10px; border-radius:8px; border:1px solid var(--border);" data-i18n="hima_sun_wait">
+            太陽直下点: 計算待機中...（ドラッグ回転は下の6地球儀と同期）
           </div>
         </div>
       </div>
@@ -1698,19 +1698,19 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div style="position:absolute; top:14px; left:20px; right:20px; display:flex; justify-content:space-between; align-items:center; pointer-events:none;">
         <div style="pointer-events:auto; background:rgba(7,12,24,0.72); border:1px solid rgba(56,189,248,0.3); padding:7px 14px; border-radius:10px; backdrop-filter:blur(8px);">
           <div style="font-size:14px; font-weight:700; color:#e0f2fe;">🛰️ AOBA Himawari True-Color Theater</div>
-          <div id="theater-meta" style="font-size:11.5px; color:#94a3b8;">ドラッグで地球を回転 / Esc で終了</div>
+          <div id="theater-meta" style="font-size:11.5px; color:#94a3b8;" data-i18n="theater_hint">ドラッグで回転 / Esc で終了</div>
         </div>
         <div style="pointer-events:auto; display:flex; gap:8px;">
-          <button onclick="toggleBrowserFullscreen()" style="background:rgba(15,23,42,0.82); color:#bae6fd; border:1px solid rgba(56,189,248,0.4); padding:6px 12px; font-size:12px;">🖥️ OS全画面切替</button>
-          <button onclick="closeHimawariTheater()" style="background:rgba(127,29,29,0.85); color:#fecaca; border:1px solid rgba(248,113,113,0.5); padding:6px 14px; font-size:12px;">✕ 閉じる (Esc)</button>
+          <button onclick="toggleBrowserFullscreen()" style="background:rgba(15,23,42,0.82); color:#bae6fd; border:1px solid rgba(56,189,248,0.4); padding:6px 12px; font-size:12px;" data-i18n="btn_os_fs">🖥️ ブラウザ全画面</button>
+          <button onclick="closeHimawariTheater()" style="background:rgba(127,29,29,0.85); color:#fecaca; border:1px solid rgba(248,113,113,0.5); padding:6px 14px; font-size:12px;" data-i18n="btn_close_esc">✕ 閉じる (Esc)</button>
         </div>
       </div>
       <div id="theater-stage" style="position:relative; width:min(84vh,84vw); height:min(84vh,84vw);">
         <canvas id="globeTheater" width="760" height="760" style="width:100%; height:100%; cursor:grab; background:transparent; border:none; border-radius:50%;"></canvas>
       </div>
       <div style="position:absolute; bottom:16px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:center; background:rgba(7,12,24,0.78); border:1px solid rgba(56,189,248,0.3); padding:8px 16px; border-radius:12px; backdrop-filter:blur(8px); font-size:12px; color:#cbd5e1;">
-        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-tle" checked onchange="document.getElementById('hima-tle').checked=this.checked; markHeroDirty();" /> ⚡ 雷・スプライト (TLE)</label>
-        <label style="display:flex; align-items:center; gap:5px;">太陽オフセット <input type="range" min="-180" max="180" value="0" style="width:140px;" oninput="document.getElementById('hima-sun-offset').value=this.value; document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" /></label>
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-tle" checked onchange="document.getElementById('hima-tle').checked=this.checked; markHeroDirty();" /> <span data-i18n="hima_tle">⚡ 雷・スプライト (TLE)</span></label>
+        <label style="display:flex; align-items:center; gap:5px;"><span data-i18n="hima_sun_off_short">太陽オフセット</span> <input type="range" min="-180" max="180" value="0" style="width:140px;" oninput="document.getElementById('hima-sun-offset').value=this.value; document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" /></label>
       </div>
     </div>
     <div class="card">
@@ -1721,7 +1721,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center;">
           <label class="switch" style="font-size:12.5px;"><input type="checkbox" id="globe-spin" checked /> <span data-i18n="lbl_spin">自動回転</span></label>
-          <label class="switch" style="font-size:12.5px;" title="太陽直下点（昼半球）に追従して1モデル日あたり1周します"><input type="checkbox" id="globe-sync-day" checked /> <span id="lbl-sync-day">昼半球同期</span></label>
+          <label class="switch" style="font-size:12.5px;"><input type="checkbox" id="globe-sync-day" checked /> <span id="lbl-sync-day" data-i18n="lbl_sync_day">昼半球同期</span></label>
           <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);">
             <span data-i18n="lbl_speed">速度</span>
             <input type="range" id="globe-speed" min="2" max="45" value="12" style="width:95px;" />
@@ -1738,47 +1738,42 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="globes-3">
         <div class="globe-card">
-          <h3 data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
-          <div class="g-sub">0.35 T<sub>sfc</sub> + 0.65 T<sub>a,z1</sub></div>
+          <h3 data-i18n="g_t2_title" style="margin-bottom:8px;">地表付近気温 T<sub>2</sub> [°C]</h3>
           <canvas id="globeT2" class="globe-canvas" width="300" height="300"></canvas>
           <div class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
           <div class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
         </div>
         <div class="globe-card">
-          <h3 data-i18n="g_ir_title">衛星赤外雲 OLR [W m⁻²]</h3>
-          <div class="g-sub" data-i18n="g_ir_sub">ひまわり赤外風（白＝背の高い冷たい雲頂・暗＝晴天域）</div>
+          <h3 data-i18n="g_ir_title" style="margin-bottom:8px;">衛星赤外雲 OLR [W m⁻²]</h3>
           <canvas id="globeIR" class="globe-canvas" width="300" height="300"></canvas>
           <div class="cbar" style="background:linear-gradient(90deg, #f8fafc, #cbd5e1, #64748b, #1e3a5f, #0b1120);"></div>
-          <div class="cbar-labels"><span>110 (深対流)</span><span>180</span><span>250</span><span>320 W/m²</span></div>
+          <div class="cbar-labels"><span>110</span><span>180</span><span>250</span><span>320 W/m²</span></div>
         </div>
         <div class="globe-card">
-          <h3 data-i18n="g_olr_title">降水量 Precip [mm d⁻¹]</h3>
-          <div class="g-sub" data-i18n="g_olr_sub">ITCZ・モンスーン・前線帯のトレーサ</div>
+          <h3 data-i18n="g_olr_title" style="margin-bottom:8px;">降水量 Precip [mm d⁻¹]</h3>
           <canvas id="globeOLR" class="globe-canvas" width="300" height="300"></canvas>
           <div class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
           <div class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
         </div>
         <div class="globe-card">
-          <h3 data-i18n="g_sst_title">海面水温 SST [°C] &amp; 海氷</h3>
-          <div id="g-sst-sub" class="g-sub" data-i18n="g_sst_sub">黒潮・湾流・中規模渦・極域海氷（白）</div>
+          <h3 data-i18n="g_sst_title" style="margin-bottom:8px;">海面水温 SST [°C] &amp; 海氷</h3>
           <canvas id="globeSST" class="globe-canvas" width="300" height="300"></canvas>
           <div class="cbar" style="background:linear-gradient(90deg, #172554, #1d4ed8, #06b6d4, #22c55e, #facc15, #f97316, #b91c1c);"></div>
           <div class="cbar-labels"><span>-2°C</span><span>+6°C</span><span>+15°C</span><span>+24°C</span><span>+32°C</span></div>
         </div>
         <div class="globe-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:2px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
             <h3 id="g-ocn-title" data-i18n="g_ocn_title" style="margin:0;">表層海流速 |u<sub>ocn</sub>|</h3>
             <div style="display:flex; align-items:center; gap:5px;">
               <select id="ocn-panel-mode" onchange="onOcnPanelModeChange()" style="font-size:11px; padding:2px 5px; width:auto;">
-                <option value="ocean" selected>🌊 海流</option>
-                <option value="wind">💨 10m風</option>
+                <option value="ocean" data-i18n="opt_ocn_cur" selected>🌊 海流</option>
+                <option value="wind" data-i18n="opt_ocn_wind">💨 10m風</option>
               </select>
-              <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;" title="earth.nullschool.net 風アニメーション流線を重畳">
-                <input type="checkbox" id="ocn-stream-mini" checked onchange="resetStreamParticles()" /> 🌀流線
+              <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;">
+                <input type="checkbox" id="ocn-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_stream">🌀流線</span>
               </label>
             </div>
           </div>
-          <div id="g-ocn-sub" class="g-sub" data-i18n="g_ocn_sub">黒潮・メキシコ湾流・南極周極流・渦構造</div>
           <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
             <canvas id="globeOCN" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;"></canvas>
             <canvas id="globeOCNStream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
@@ -1787,29 +1782,29 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <div id="g-ocn-cbar-labels" class="cbar-labels"><span>0.0</span><span>0.3</span><span>0.6</span><span>0.9</span><span>1.2+ m/s</span></div>
         </div>
         <div class="globe-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:2px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
             <h3 id="g-esm-title" data-i18n="g_lai_title" style="margin:0;">葉面積指数 LAI [m² m⁻²]</h3>
             <select id="esm-globe-field" onchange="fetchMonitorOnce()" style="font-size:11px; padding:2px 6px; width:auto; max-width:155px;">
-              <option value="lai">LAI (植生)</option>
-              <option value="h_canopy">樹高 H_c [m]</option>
-              <option value="f_evg">常緑率 f_evg</option>
-              <option value="f_c4">C₄草本率 f_c4</option>
-              <option value="o3_tco_du">全オゾン O₃ [DU]</option>
-              <option value="lightning_flash_rate">発雷頻度 [fl/km²/yr]</option>
-              <option value="sprite_rate">レッドスプライト・ハロー</option>
-              <option value="elves_rate">エルブス ELVES (EMPリング)</option>
-              <option value="blue_jet_rate">ブルージェット (成層圏)</option>
-              <option value="gigantic_jet_rate">巨大ジェット (電離圏橋)</option>
-              <option value="volc_aod">火山・エアロゾル AOD</option>
-              <option value="f_wetland">湿地・湖沼被覆率</option>
-              <option value="d18o_precip_permil">降水 δ¹⁸O [‰]</option>
-              <option value="co2_sfc_ppmv">地表 CO₂ [ppmv]</option>
-              <option value="ocn_chl_sfc">海洋 Chl [mg/m³]</option>
-              <option value="ocn_o2_sfc">海洋溶存 O₂ [mmol/m³]</option>
-              <option value="wave_hs_m">有義波高 H_s [m]</option>
+              <option value="lai" data-i18n="esm_lai">LAI (植生)</option>
+              <option value="h_canopy" data-i18n="esm_h_canopy">樹高 H_c [m]</option>
+              <option value="f_evg" data-i18n="esm_f_evg">常緑率 f_evg</option>
+              <option value="f_c4" data-i18n="esm_f_c4">C₄草本率 f_c4</option>
+              <option value="o3_tco_du" data-i18n="esm_o3">全オゾン O₃ [DU]</option>
+              <option value="lightning_flash_rate" data-i18n="esm_lgt">発雷頻度 [fl/km²/yr]</option>
+              <option value="sprite_rate" data-i18n="esm_sprite">レッドスプライト・ハロー</option>
+              <option value="elves_rate" data-i18n="esm_elves">エルブス ELVES</option>
+              <option value="blue_jet_rate" data-i18n="esm_bjet">ブルージェット</option>
+              <option value="gigantic_jet_rate" data-i18n="esm_gjet">巨大ジェット</option>
+              <option value="volc_aod" data-i18n="esm_aod">火山・エアロゾル AOD</option>
+              <option value="f_wetland" data-i18n="esm_wet">湿地・湖沼被覆率</option>
+              <option value="d18o_precip_permil" data-i18n="esm_d18o">降水 δ¹⁸O [‰]</option>
+              <option value="co2_sfc_ppmv" data-i18n="esm_co2">地表 CO₂ [ppmv]</option>
+              <option value="ocn_chl_sfc" data-i18n="esm_chl">海洋 Chl [mg/m³]</option>
+              <option value="ocn_o2_sfc" data-i18n="esm_o2">海洋溶存 O₂ [mmol/m³]</option>
+              <option value="wave_hs_m" data-i18n="esm_wave">有義波高 H_s [m]</option>
             </select>
           </div>
-          <div id="g-esm-sub" class="g-sub" data-i18n="g_lai_sub">自律 EEO バイオーム分布（海＝濃紺・氷床＝白）</div>
+          <div id="g-esm-sub" class="g-sub" style="display:none;"></div>
           <canvas id="globeLAI" class="globe-canvas" width="300" height="300"></canvas>
           <div id="g-esm-cbar" class="cbar" style="background:linear-gradient(90deg, #92704a, #a3a332, #4d9e38, #15803d, #064e3b);"></div>
           <div id="g-esm-cbar-labels" class="cbar-labels"><span>0</span><span>2</span><span>4</span><span>7 m²/m²</span></div>
@@ -1819,10 +1814,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 
     <div class="card" id="obs-benchmark-card" style="margin-bottom:14px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-        <h2 style="margin:0;">🛰️ 現代地球観測ベンチマーク比較 (ERA5 / CERES / GPCP / MODIS / NSIDC)</h2>
-        <span class="sub" style="margin:0;">直近最大365日平均との対照</span>
+        <h2 style="margin:0;" data-i18n="obs_bench_title">🛰️ 現代地球観測ベンチマーク比較 (ERA5 / CERES / GPCP / MODIS / NSIDC)</h2>
+        <span class="sub" style="margin:0;" data-i18n="obs_bench_sub">直近最大365日平均との対照</span>
       </div>
-      <div id="obs-benchmark-box" class="sub">日次統計 (daily_global.csv) 待機中...</div>
+      <div id="obs-benchmark-box" class="sub" data-i18n="obs_bench_wait">日次統計 (daily_global.csv) 待機中...</div>
     </div>
 
     <div class="grid-2">
@@ -1914,17 +1909,18 @@ let GRID_VIEW = { lon0: 138.0, lat0: 24.0, dragging: false, lastX: 0, lastY: 0, 
 
 const I18N = {
   ja: {
-    brand_sub: '設定 (TOML <span id="param-total">188</span>項目) → 実行 → 監視 → CPU リアルタイム 3地球可視化',
+    page_title: "AOBA Studio — 設定・実行・監視・リアルタイム地球可視化",
+    brand_sub: '設定 (TOML <span id="param-total">329</span>項目) → 実行 → 監視 → リアルタイム 6地球可視化',
     mod_prefix: "変更:",
-    run_idle: "実行監視待機中",
-    btn_reset: "デフォルトに戻す",
+    run_idle: "待機中",
+    btn_reset: "初期値に戻す",
     btn_save: "TOML保存",
     btn_launch: "▶ この設定で実行＆監視",
     tab_grid: "1. 格子・Glevel可視化",
     tab_forcing: "2. 惑星外力・動的氷床",
     tab_output: "3. 出力ファイル・間隔",
-    tab_registry: "4. 全物理パラメタ (188)",
-    tab_monitor: "5. 実行・監視＆3地球プレビュー 🌍",
+    tab_registry: '4. 全物理パラメタ (<span id="tab-param-total">329</span>)',
+    tab_monitor: "5. 実行・監視＆6地球プレビュー 🌍",
     tab_toml: "6. TOML・CLI",
     tab_docs: "7. ドキュメント 📖",
     g_canvas_title: "全球正20面体 SCVT 格子 & 埋め込み CRM スケール図",
@@ -1935,16 +1931,30 @@ const I18N = {
     kpi_subcols: "全球総サブカラム数",
     kpi_pts: "総3D格子点 (×nz)",
     g_ctrl_title: "水平解像度 (SCVT) & 子領域 CRM 設定",
-    pre_g3: "標準軽量 (G3, 8×1)",
-    pre_g4: "長期気候 (G4, 8×1)",
-    pre_g5: "高解像度 (G5, 8×1)",
-    pre_3dcrm: "3D CRM (G4, 8×8, 4km)",
+    pre_flagship: "🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)",
+    pre_spinup: "🧪 軽量スピンアップ (AG4z64+OG7z64 90km)",
+    pre_g3: "成層圏標準 (G3, 44層 48km)",
+    pre_g4: "成層圏気候 (G4, 44層 48km)",
+    pre_g5: "成層圏高解像 (G5, 44層 48km)",
+    pre_g5_fast: "高速対流圏 (G5, 32層 24km)",
+    pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
+    btn_autotune: "⚡ マシン最適チャンク",
+    glevel_desc: "(正20面体再帰分割レベル: 0〜6)",
     pre_present: "現代気候 (400 ppmv, 1×Ω)",
+    pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "自転半減実験 (0.5×Ω)",
     pre_slow_w: "超低速自転 (0.25×Ω)",
     pre_lgm: "氷期実験 (185 ppmv + 動的氷床)",
     pre_4co2: "4×CO₂ 温暖化 + 動的氷床",
+    pre_aqua: "💧 水惑星 (Aquaplanet)",
+    pre_snowball: "❄️ 全球凍結 (Snowball Earth)",
+    pre_trappist: "🪐 TRAPPIST-1e (潮汐固定)",
     f_title: "惑星・軌道・大気境界外力 (Forcing)",
+    co2_card_title: "大気 CO₂ 強制シナリオ ＆ 外部データ更新",
+    btn_noaa: "🌐 NOAA最新取得",
+    btn_resync: "🔄 全ソース再同期",
+    btn_cmip6_o3: "🌐 CMIP6 O₃取得",
+    btn_cmip7_o3: "🌐 CMIP7 O₃取得",
     ice_title: "平衡/加速 SIA 氷床モデル設定 (Dynamic Ice Sheet)",
     ice_chart_title: "氷床加速係数 & EMA 減衰曲線",
     out_title: "出力ファイル種類・時間平均 / 瞬時値・変数群",
@@ -1954,37 +1964,78 @@ const I18N = {
     est_rst: "リスタート / 回",
     est_tot: "合計 (全期間)",
     out_struct_lbl: "生成されるディレクトリ構造",
-    mon_ctrl_title: "実行コントロール ＆ CPU リアルタイム監視",
-    mon_ctrl_sub: "MPS GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
+    lbl_filter_mod: "変更された項目のみ表示",
+    reg_sync_sub: "保存された TOML から起動時に各モジュール定数・GPU カーネル定数へ自動同期されます。",
+    mon_ctrl_title: "実行コントロール ＆ リアルタイム監視",
+    mon_ctrl_sub: "GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
+    btn_load_flagship: "🚀 高解像 Full-ESM 読込",
     lbl_no_resume: "最初から (--no-resume)",
     btn_run_new: "▶ この設定で新規実行",
     btn_stop: "■ ジョブを停止",
-    lbl_watch_dir: "監視対象の出力ディレクトリ (既存実験を選択)",
+    lbl_watch_dir: "監視対象の出力ディレクトリ",
     lbl_watch_src: "表示ソース",
     opt_auto: "自動 (Live優先 / Zarr)",
-    opt_live: "Live Preview (日次)",
+    opt_live: "Live Preview (逐次)",
     opt_snap: "Snapshots Zarr (瞬時値)",
     opt_mon: "Monthly Zarr (月平均)",
     lbl_watch_frame: "履歴フレーム選択 (Zarr閲覧時)",
     btn_refresh: "⟳ 今すぐ更新",
-    lbl_autopoll: "2秒自動",
+    lbl_autopoll: "自動更新",
     mkpi_proc: "稼働プロセス",
     mkpi_time: "表示データ時刻",
     mkpi_src: "データソース",
     mkpi_cpu: "CPU 投影処理時間",
     mkpi_latest: "最新全球 T<sub>s</sub> / OLR / LAI",
+    hima_title: "🛰️ ひまわり True-Color RGB エミュレータ",
+    hima_sub: "太陽入射角・レイリー散乱・薄明・海洋サングリント・植生・積雪/海氷・LWP/IWP 雲の物理合成地球儀（クリックで全画面表示）。",
+    btn_fullscreen: "⛶ 全画面表示",
+    hima_solar: "☀️ 太陽入射角（昼夜・薄明）",
+    hima_night_ir: "🌙 夜間 GeoColor 赤外雲",
+    hima_glint: "✨ 海洋サングリント＆白波",
+    hima_tle: "⚡ 雷・スプライト (TLE)",
+    hima_sun_off: "太陽経度オフセット",
+    hima_sun_off_short: "太陽オフセット",
+    hima_sun_wait: "太陽直下点: 計算待機中...（ドラッグ回転は下の6地球儀と同期）",
+    theater_hint: "ドラッグで回転 / Esc で終了",
+    btn_os_fs: "🖥️ ブラウザ全画面",
+    btn_close_esc: "✕ 閉じる (Esc)",
     globes_title: "6地球 リアルタイム正射図法プレビュー (T<sub>2</sub> ・ 赤外雲 OLR ・ 降水 ・ SST ・ 海流 ・ LAI)",
     globes_sub: "ドラッグで任意の緯度経度へ傾け・回転できます。6つの地球儀が同期して自転します（SST・海流は高解像海洋格子を直接描画）。",
     lbl_spin: "自動回転",
+    lbl_sync_day: "昼半球同期",
     lbl_speed: "速度",
     lbl_grid: "経緯線",
     btn_reset_view: "視点リセット",
-    hover_hint: "地球儀の上にマウスを置くと、その地点の緯度経度・T₂・降水量・LAI が表示されます",
+    hover_hint: "地球儀の上にマウスを置くと、その地点の緯度経度・T₂・赤外雲 OLR・降水・SST・海流・LAI が表示されます",
     g_t2_title: "地表付近気温 T<sub>2</sub> [°C]",
+    g_ir_title: "衛星赤外雲 OLR [W m⁻²]",
     g_olr_title: "降水量 Precip [mm d⁻¹]",
-    g_olr_sub: "ITCZ・モンスーン・前線帯のトレーサ",
+    g_sst_title: "海面水温 SST [°C] & 海氷",
+    g_ocn_title: "表層海流速 |u<sub>ocn</sub>|",
     g_lai_title: "葉面積指数 LAI [m² m⁻²]",
-    g_lai_sub: "自律 EEO バイオーム分布（海＝濃紺・氷床＝白）",
+    opt_ocn_cur: "🌊 海流",
+    opt_ocn_wind: "💨 10m風",
+    lbl_stream: "🌀流線",
+    esm_lai: "LAI (植生)",
+    esm_h_canopy: "樹高 H_c [m]",
+    esm_f_evg: "常緑率 f_evg",
+    esm_f_c4: "C₄草本率 f_c4",
+    esm_o3: "全オゾン O₃ [DU]",
+    esm_lgt: "発雷頻度 [fl/km²/yr]",
+    esm_sprite: "レッドスプライト・ハロー",
+    esm_elves: "エルブス ELVES",
+    esm_bjet: "ブルージェット",
+    esm_gjet: "巨大ジェット",
+    esm_aod: "火山・エアロゾル AOD",
+    esm_wet: "湿地・湖沼被覆率",
+    esm_d18o: "降水 δ¹⁸O [‰]",
+    esm_co2: "地表 CO₂ [ppmv]",
+    esm_chl: "海洋 Chl [mg/m³]",
+    esm_o2: "海洋溶存 O₂ [mmol/m³]",
+    esm_wave: "有義波高 H_s [m]",
+    obs_bench_title: "🛰️ 現代地球観測ベンチマーク比較 (ERA5 / CERES / GPCP / MODIS / NSIDC)",
+    obs_bench_sub: "直近最大365日平均との対照",
+    obs_bench_wait: "日次統計 (daily_global.csv) 待機中...",
     ts_title: "全球平均時系列モニター (daily_global.csv)",
     log_title: "実行ログリアルタイム表示 (run.log)",
     shadow_atm_title: "OSSP 教師–学生シャドウ乖離：ホスト大気 (distill_shadow.csv)",
@@ -2003,17 +2054,18 @@ const I18N = {
     docs_toc_title: "目次 (クリックで移動)",
   },
   en: {
-    brand_sub: 'Config (TOML <span id="param-total">188</span> keys) → Launch → Monitor → CPU Real-Time 3-Globe Preview',
+    page_title: "AOBA Studio — Configure, Run, Monitor & Real-Time Globe Preview",
+    brand_sub: 'Config (TOML <span id="param-total">329</span> keys) → Launch → Monitor → Real-Time 6-Globe Preview',
     mod_prefix: "Modified:",
-    run_idle: "Monitor Idle",
+    run_idle: "Idle",
     btn_reset: "Reset Defaults",
     btn_save: "Save TOML",
     btn_launch: "▶ Launch & Monitor",
     tab_grid: "1. Grid & Glevel",
     tab_forcing: "2. Forcing & Ice Sheet",
     tab_output: "3. Output & Cadence",
-    tab_registry: "4. All Parameters (188)",
-    tab_monitor: "5. Run, Monitor & 3 Globes 🌍",
+    tab_registry: '4. All Parameters (<span id="tab-param-total">329</span>)',
+    tab_monitor: "5. Run, Monitor & 6 Globes 🌍",
     tab_toml: "6. TOML & CLI",
     tab_docs: "7. Documentation 📖",
     g_canvas_title: "Global Icosahedral SCVT Mesh & Embedded CRM Scale Diagram",
@@ -2024,16 +2076,30 @@ const I18N = {
     kpi_subcols: "Total Subcolumns",
     kpi_pts: "Total 3D Points (×nz)",
     g_ctrl_title: "Horizontal Resolution (SCVT) & Subgrid CRM Settings",
-    pre_g3: "Light Test (G3, 8×1)",
-    pre_g4: "Climate Run (G4, 8×1)",
-    pre_g5: "High-Res (G5, 8×1)",
-    pre_3dcrm: "3D CRM (G4, 8×8, 4km)",
+    pre_flagship: "🚀 High-Res Full-ESM (AG6z64+OG7z64 90km)",
+    pre_spinup: "🧪 Fast Spin-up (AG4z64+OG7z64 90km)",
+    pre_g3: "Stratosphere Std (G3, 44L 48km)",
+    pre_g4: "Stratosphere Clim (G4, 44L 48km)",
+    pre_g5: "Stratosphere HiRes (G5, 44L 48km)",
+    pre_g5_fast: "Fast Troposphere (G5, 32L 24km)",
+    pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
+    btn_autotune: "⚡ Auto-Tune Chunks",
+    glevel_desc: "(icosahedral recursion level: 0–6)",
     pre_present: "Present Day (400 ppmv, 1×Ω)",
+    pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "Half Rotation (0.5×Ω)",
     pre_slow_w: "Slow Rotation (0.25×Ω)",
     pre_lgm: "LGM (185 ppmv + Dynamic Ice)",
     pre_4co2: "4×CO₂ + Dynamic Ice Sheet",
+    pre_aqua: "💧 Aquaplanet",
+    pre_snowball: "❄️ Snowball Earth",
+    pre_trappist: "🪐 TRAPPIST-1e (Tidally Locked)",
     f_title: "Planetary, Orbital & Atmospheric Forcing",
+    co2_card_title: "Atmospheric CO₂ Forcing Scenarios & External Data",
+    btn_noaa: "🌐 Fetch Latest NOAA",
+    btn_resync: "🔄 Sync All Sources",
+    btn_cmip6_o3: "🌐 Fetch CMIP6 O₃",
+    btn_cmip7_o3: "🌐 Fetch CMIP7 O₃",
     ice_title: "Equilibrium / Accelerated SIA Ice Sheet (Dynamic Ice Sheet)",
     ice_chart_title: "Ice-Sheet Acceleration & EMA Weight Curve",
     out_title: "Output File Types, Averaging vs Instantaneous & Variable Groups",
@@ -2043,37 +2109,78 @@ const I18N = {
     est_rst: "Restart / checkpoint",
     est_tot: "Total Footprint",
     out_struct_lbl: "Generated Directory Structure",
-    mon_ctrl_title: "Run Control & Idle-CPU Live Monitor",
-    mon_ctrl_sub: "Spawns runs or attaches to existing active runs without disturbing MPS GPU compute; regrids 3-globe previews strictly on CPU.",
+    lbl_filter_mod: "Show modified keys only",
+    reg_sync_sub: "Saved TOML values synchronize automatically to module constants and GPU kernel parameters at startup.",
+    mon_ctrl_title: "Run Control & Live Monitor",
+    mon_ctrl_sub: "Spawns runs or attaches to active runs without disturbing GPU compute; regrids 6-globe previews strictly on CPU.",
+    btn_load_flagship: "🚀 Load High-Res Full-ESM",
     lbl_no_resume: "Fresh Start (--no-resume)",
     btn_run_new: "▶ Launch This Config",
     btn_stop: "■ Stop GUI Run",
-    lbl_watch_dir: "Target Output Directory (auto-discovered)",
+    lbl_watch_dir: "Target Output Directory",
     lbl_watch_src: "Data Source",
     opt_auto: "Auto (Live / Zarr)",
-    opt_live: "Live Preview (Daily)",
+    opt_live: "Live Preview (Streaming)",
     opt_snap: "Snapshots Zarr (Inst.)",
     opt_mon: "Monthly Zarr (Mean)",
     lbl_watch_frame: "History Frame (Zarr)",
     btn_refresh: "⟳ Refresh Now",
-    lbl_autopoll: "Auto 5s",
+    lbl_autopoll: "Auto",
     mkpi_proc: "Active Process",
     mkpi_time: "Simulated Time",
     mkpi_src: "Active Source",
     mkpi_cpu: "CPU Regrid Time",
     mkpi_latest: "Global Mean T<sub>s</sub> / OLR / LAI",
+    hima_title: "🛰️ Himawari True-Color RGB Emulator",
+    hima_sub: "Physical RGB globe combining solar incidence, Rayleigh scattering, twilight, ocean sunglint, EEO vegetation, snow/sea ice, and LWP/IWP clouds (click for fullscreen).",
+    btn_fullscreen: "⛶ Fullscreen",
+    hima_solar: "☀️ Solar Incidence (Day/Night & Twilight)",
+    hima_night_ir: "🌙 Night GeoColor IR Clouds",
+    hima_glint: "✨ Ocean Sunglint & Whitecaps",
+    hima_tle: "⚡ Lightning & Sprites (TLE)",
+    hima_sun_off: "Solar Lon Offset",
+    hima_sun_off_short: "Sun Offset",
+    hima_sun_wait: "Subsolar point: waiting for data... (drag syncs with the 6 globes below)",
+    theater_hint: "Drag to rotate / Esc to exit",
+    btn_os_fs: "🖥️ Browser Fullscreen",
+    btn_close_esc: "✕ Close (Esc)",
     globes_title: "Live 6-Globe Preview (T<sub>2</sub> · IR Clouds · Precip · SST · Ocean Currents · LAI)",
     globes_sub: "Drag any globe to tilt or spin synchronously; SST & currents render directly on the fine OGCM mesh.",
     lbl_spin: "Auto Spin",
+    lbl_sync_day: "Day-Side Sync",
     lbl_speed: "Speed",
     lbl_grid: "Graticule",
     btn_reset_view: "Reset View",
-    hover_hint: "Hover over any globe to inspect latitude, longitude, surface type, T₂, Precip, and LAI",
+    hover_hint: "Hover over any globe to inspect latitude, longitude, surface type, T₂, OLR, Precip, SST, Currents, and LAI",
     g_t2_title: "Surface Air Temperature T<sub>2</sub> [°C]",
+    g_ir_title: "Satellite IR Clouds OLR [W m⁻²]",
     g_olr_title: "Precipitation [mm d⁻¹]",
-    g_olr_sub: "ITCZ, monsoon & storm-track tracer",
+    g_sst_title: "Sea Surface Temp SST [°C] & Ice",
+    g_ocn_title: "Ocean Current |u<sub>ocn</sub>|",
     g_lai_title: "Leaf Area Index LAI [m² m⁻²]",
-    g_lai_sub: "Autonomous EEO biomes (Ocean=Navy, Ice=White)",
+    opt_ocn_cur: "🌊 Currents",
+    opt_ocn_wind: "💨 10m Wind",
+    lbl_stream: "🌀Lines",
+    esm_lai: "LAI (Vegetation)",
+    esm_h_canopy: "Canopy Height H_c [m]",
+    esm_f_evg: "Evergreen Frac f_evg",
+    esm_f_c4: "C₄ Grass Frac f_c4",
+    esm_o3: "Total Ozone O₃ [DU]",
+    esm_lgt: "Lightning [fl/km²/yr]",
+    esm_sprite: "Red Sprites & Halos",
+    esm_elves: "ELVES (EMP Rings)",
+    esm_bjet: "Blue Jets",
+    esm_gjet: "Gigantic Jets",
+    esm_aod: "Volcanic / Aero AOD",
+    esm_wet: "Wetland / Lake Frac",
+    esm_d18o: "Precip δ¹⁸O [‰]",
+    esm_co2: "Surface CO₂ [ppmv]",
+    esm_chl: "Ocean Chl [mg/m³]",
+    esm_o2: "Ocean O₂ [mmol/m³]",
+    esm_wave: "Wave Height H_s [m]",
+    obs_bench_title: "🛰️ Present-Day Earth Observational Benchmark (ERA5 / CERES / GPCP / MODIS / NSIDC)",
+    obs_bench_sub: "Compared against trailing mean (up to 365 days)",
+    obs_bench_wait: "Waiting for daily_global.csv...",
     ts_title: "Global-Mean Time Series (daily_global.csv)",
     log_title: "Live Run Log (run.log)",
     shadow_atm_title: "OSSP Teacher–Student Shadow Divergence: Host Atmosphere",
@@ -2156,15 +2263,26 @@ function tKey(k) { return I18N[LANG]?.[k] ?? I18N.ja[k] ?? k; }
 
 function applyLanguage() {
   document.documentElement.lang = LANG;
+  if (I18N[LANG]?.page_title) document.title = I18N[LANG].page_title;
   document.querySelectorAll("[data-i18n]").forEach(el => {
     const k = el.getAttribute("data-i18n");
     if (I18N[LANG]?.[k] !== undefined) el.innerHTML = I18N[LANG][k];
   });
   const totalEl = document.getElementById("param-total");
   if (totalEl && STATE.param_count) totalEl.textContent = STATE.param_count;
+  const tabTotalEl = document.getElementById("tab-param-total");
+  if (tabTotalEl && STATE.param_count) tabTotalEl.textContent = STATE.param_count;
   const sb = document.getElementById("search-box");
   if (sb) sb.placeholder = LANG === "ja" ? "パラメタ名で検索 (例: v_cmax, albedo, sia, mynn...)" : "Search parameter keys (e.g. v_cmax, albedo, sia, mynn...)";
+  updateCO2StatusLabel();
+  fetchOzoneStatus();
+  onOcnPanelModeChange(false);
   renderAll();
+  markHeroDirty();
+  if (document.getElementById("tab-monitor")?.classList.contains("active")) {
+    MON.lastMtime = 0;
+    fetchMonitorOnce();
+  }
   if (document.getElementById("tab-docs")?.classList.contains("active")) loadDoc(CURRENT_DOC_BASE);
 }
 
@@ -2201,9 +2319,14 @@ async function fetchOzoneStatus() {
     const el = document.getElementById("o3-status-lbl");
     if (el) {
       if (d.cache_exists && d.meta && d.meta.mip_era) {
-        el.textContent = `O₃ 外部境界: ${d.meta.mip_era} (${(d.meta.p_hpa_range||[]).map(x=>x.toFixed(2)).join("..")} hPa)`;
+        const rng = (d.meta.p_hpa_range || []).map(x => x.toFixed(2)).join("..");
+        el.textContent = LANG === "ja"
+          ? `O₃ 外部境界: ${d.meta.mip_era} (${rng} hPa)`
+          : `External O₃ climatology: ${d.meta.mip_era} (${rng} hPa)`;
       } else {
-        el.textContent = "O₃ 外部境界: 未取得 (rcemip / latitude_seasonal は不要)";
+        el.textContent = LANG === "ja"
+          ? "O₃ 外部境界: 未取得（rcemip / latitude_seasonal では不要）"
+          : "External O₃ climatology: not fetched (not needed for rcemip / latitude_seasonal)";
       }
     }
   } catch (e) { console.warn("O3 status failed:", e); }
@@ -2211,7 +2334,11 @@ async function fetchOzoneStatus() {
 
 async function fetchOzoneData(era) {
   const el = document.getElementById("o3-status-lbl");
-  if (el) el.textContent = `ESGF input4MIPs (${era}) から帯状平均 O₃ を取得中...`;
+  if (el) {
+    el.textContent = LANG === "ja"
+      ? `ESGF input4MIPs (${era}) から帯状平均 O₃ を取得中...`
+      : `Fetching zonal-mean O₃ from ESGF input4MIPs (${era})...`;
+  }
   try {
     const res = await fetch("/api/ozone_fetch", {
       method: "POST",
@@ -2220,13 +2347,13 @@ async function fetchOzoneData(era) {
     });
     const d = await res.json();
     if (d.ok) {
-      showToast(`${era} オゾン気候値を取得・キャッシュしました`);
+      showToast(LANG === "ja" ? `${era} オゾン気候値を取得・キャッシュしました` : `Fetched and cached ${era} ozone climatology`);
       fetchOzoneStatus();
     } else {
-      showToast("O₃ 取得エラー: " + (d.error || "unknown"));
+      showToast((LANG === "ja" ? "O₃ 取得エラー: " : "O₃ fetch error: ") + (d.error || "unknown"));
     }
   } catch (e) {
-    showToast("O₃ 取得に失敗しました: " + e);
+    showToast((LANG === "ja" ? "O₃ 取得に失敗しました: " : "Failed to fetch O₃: ") + e);
   }
 }
 
@@ -2246,22 +2373,33 @@ async function fetchLatestCO2(fullSync) {
       renderSectionContainer("forcing", "forcing-fields");
       drawCO2Canvas();
       const gl = data.status?.sources?.noaa_gml_global;
-      showToast(gl ? `最新CO₂更新完了: NOAA ${gl.latest_year}年 = ${gl.latest_ppmv} ppmv` : "CO₂データを更新しました");
+      showToast(
+        gl
+          ? (LANG === "ja" ? `最新CO₂更新完了: NOAA ${gl.latest_year}年 = ${gl.latest_ppmv} ppmv` : `CO₂ updated: NOAA ${gl.latest_year} = ${gl.latest_ppmv} ppmv`)
+          : (LANG === "ja" ? "CO₂データを更新しました" : "CO₂ data updated")
+      );
     } else {
-      showToast("CO₂取得エラー: " + (data.error || "unknown"));
+      showToast((LANG === "ja" ? "CO₂取得エラー: " : "CO₂ fetch error: ") + (data.error || "unknown"));
     }
   } catch (e) {
-    showToast("CO₂取得に失敗しました: " + e);
+    showToast((LANG === "ja" ? "CO₂取得に失敗しました: " : "Failed to fetch CO₂: ") + e);
   }
 }
 
 function updateCO2StatusLabel() {
   const lbl = document.getElementById("co2-status-lbl");
   if (!lbl) return;
-  const src = CO2_CATALOG.active_source === "local_cache" ? "ローカル最新キャッシュ (data/forcing/co2)" : "同梱ベースライン (src/aoba/assets)";
+  const nScn = (CO2_CATALOG.scenarios || []).length;
   const gl = CO2_CATALOG.status?.sources?.noaa_gml_global;
-  const obsTxt = gl ? ` | NOAA最新: ${gl.latest_year}年 = ${gl.latest_ppmv} ppmv` : "";
-  lbl.textContent = `ソース: ${src} (${(CO2_CATALOG.scenarios||[]).length} シナリオ)${obsTxt}`;
+  if (LANG === "ja") {
+    const src = CO2_CATALOG.active_source === "local_cache" ? "ローカル最新キャッシュ (data/forcing/co2)" : "同梱ベースライン (src/aoba/assets)";
+    const obsTxt = gl ? ` | NOAA最新: ${gl.latest_year}年 = ${gl.latest_ppmv} ppmv` : "";
+    lbl.textContent = `ソース: ${src} (${nScn} シナリオ)${obsTxt}`;
+  } else {
+    const src = CO2_CATALOG.active_source === "local_cache" ? "Local cache (data/forcing/co2)" : "Bundled baseline (src/aoba/assets)";
+    const obsTxt = gl ? ` | Latest NOAA: ${gl.latest_year} = ${gl.latest_ppmv} ppmv` : "";
+    lbl.textContent = `Source: ${src} (${nScn} scenarios)${obsTxt}`;
+  }
 }
 
 function drawCO2Canvas() {
@@ -2319,7 +2457,10 @@ function drawCO2Canvas() {
 async function fetchInitial() {
   const res = await fetch("/api/state");
   STATE = await res.json();
-  document.getElementById("param-total").textContent = STATE.param_count;
+  const ptEl = document.getElementById("param-total");
+  if (ptEl) ptEl.textContent = STATE.param_count;
+  const tptEl = document.getElementById("tab-param-total");
+  if (tptEl) tptEl.textContent = STATE.param_count;
   document.getElementById("toml-path-input").value = STATE.toml_path;
   if (STATE.hardware) {
     const h = STATE.hardware;
@@ -2348,8 +2489,13 @@ async function autoTuneChunks() {
     STATE.config.grid.crm_col_chunk = data.chunks.crm_col_chunk;
     STATE.config.grid.rad_col_chunk = data.chunks.rad_col_chunk;
     renderAll();
-    const passMsg = (data.chunks.crm_single_pass && data.chunks.rad_single_pass) ? "1パス最速処理" : "メモリ安全分割";
-    showToast(`最適チャンク適用 (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`);
+    const isSingle = data.chunks.crm_single_pass && data.chunks.rad_single_pass;
+    const passMsg = LANG === "ja" ? (isSingle ? "単一パス" : "分割処理") : (isSingle ? "Single-pass" : "Chunked");
+    showToast(
+      LANG === "ja"
+        ? `最適チャンク適用 (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`
+        : `Auto-tuned chunks (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`
+    );
   }
 }
 
@@ -2400,78 +2546,79 @@ function buildFieldRow(sec, key, skipKeys = []) {
   const pd = (STATE.param_docs && STATE.param_docs[key]) || PARAM_DOCS[key];
   const desc = pd ? (pd[LANG] || pd.ja || pd.en) : ("Default: " + String(def));
   const modLbl = LANG === "ja" ? "変更" : "MOD";
+  const ja = (LANG === "ja");
   let ctrl = "";
   if (key === "zarr_dir_partition") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="yearly" ${cur==="yearly"?"selected":""}>yearly (年別 year_XXXX/ 分割・推奨)</option>
-      <option value="single" ${cur==="single"?"selected":""}>single (単一 Zarr ストア)</option>
+      <option value="yearly" ${cur==="yearly"?"selected":""}>${ja?"yearly (年別 year_XXXX/ 分割・推奨)":"yearly (per-year year_XXXX/ subdirs, recommended)"}</option>
+      <option value="single" ${cur==="single"?"selected":""}>${ja?"single (単一 Zarr ストア)":"single (single Zarr store)"}</option>
     </select>`;
   } else if (key === "calendar_type") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="gregorian" ${cur==="gregorian"?"selected":""}>gregorian (グレゴリオ暦・閏年あり)</option>
-      <option value="noleap" ${cur==="noleap"?"selected":""}>noleap (365日固定・閏年なし)</option>
-      <option value="360_day" ${cur==="360_day"?"selected":""}>360_day (360日理想暦・毎月30日)</option>
+      <option value="gregorian" ${cur==="gregorian"?"selected":""}>${ja?"gregorian (グレゴリオ暦・閏年あり)":"gregorian (with leap years)"}</option>
+      <option value="noleap" ${cur==="noleap"?"selected":""}>${ja?"noleap (365日固定・閏年なし)":"noleap (fixed 365-day year)"}</option>
+      <option value="360_day" ${cur==="360_day"?"selected":""}>${ja?"360_day (360日理想暦・毎月30日)":"360_day (idealized 30-day months)"}</option>
     </select>`;
   } else if (key === "co2_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="constant" ${cur==="constant"?"selected":""}>constant (固定数値 ppmv)</option>
-      <option value="scenario" ${cur==="scenario"?"selected":""}>scenario (CMIP・NOAA観測・古気候補間)</option>
-      <option value="csv" ${cur==="csv"?"selected":""}>csv (独自 CSV ファイル)</option>
-      <option value="prognostic" ${cur==="prognostic"?"selected":""}>prognostic (排出駆動・完全双方向予報 CO₂)</option>
+      <option value="constant" ${cur==="constant"?"selected":""}>${ja?"constant (固定数値 ppmv)":"constant (fixed ppmv)"}</option>
+      <option value="scenario" ${cur==="scenario"?"selected":""}>${ja?"scenario (CMIP・NOAA観測・古気候補間)":"scenario (CMIP / NOAA / Paleo time series)"}</option>
+      <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
+      <option value="prognostic" ${cur==="prognostic"?"selected":""}>${ja?"prognostic (排出駆動・双方向予報 CO₂)":"prognostic (emission-driven interactive CO₂)"}</option>
     </select>`;
   } else if (key === "co2_scenario") {
     const scns = CO2_CATALOG.scenarios || [];
     if (scns.length > 0) {
-      const opts = scns.map(s => `<option value="${s.key}" ${cur===s.key?"selected":""}>[${s.group}] ${LANG==="ja"?s.label_ja:s.label_en}</option>`).join("");
+      const opts = scns.map(s => `<option value="${s.key}" ${cur===s.key?"selected":""}>[${s.group}] ${ja?s.label_ja:s.label_en}</option>`).join("");
       ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">${opts}</select>`;
     } else {
       ctrl = `<input type="text" value="${String(cur).replace(/"/g,'&quot;')}" onchange="setKey('${sec}','${key}',this.value)" />`;
     }
   } else if (key === "rad_scheme") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="four_band" ${cur==="four_band"?"selected":""}>four_band (高速4バンド解析的2ストリーム)</option>
-      <option value="ckd" ${cur==="ckd"?"selected":""}>ckd (標準16バンド 50g点 Correlated-k)</option>
-      <option value="ckd_hd" ${cur==="ckd_hd"?"selected":""}>ckd_hd (高精度29バンド 111g点 MSTRN11級)</option>
-      <option value="rrtmgp" ${cur==="rrtmgp"?"selected":""}>rrtmgp (公式 HITRAN / MT_CKD 4.1 240g点)</option>
+      <option value="four_band" ${cur==="four_band"?"selected":""}>${ja?"four_band (高速4バンド解析2ストリーム)":"four_band (fast 4-band analytical two-stream)"}</option>
+      <option value="ckd" ${cur==="ckd"?"selected":""}>${ja?"ckd (標準16バンド 50g点 Correlated-k)":"ckd (16-band 50 g-pt Correlated-k)"}</option>
+      <option value="ckd_hd" ${cur==="ckd_hd"?"selected":""}>${ja?"ckd_hd (高精細29バンド 111g点)":"ckd_hd (high-detail 29-band 111 g-pt)"}</option>
+      <option value="rrtmgp" ${cur==="rrtmgp"?"selected":""}>${ja?"rrtmgp (公式 HITRAN / MT_CKD 4.1 240g点)":"rrtmgp (HITRAN / MT_CKD 4.1 240 g-pt)"}</option>
     </select>`;
   } else if (key === "ocean_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>ogcm_3d (3次元多層OGCM: 海底地形・塩分・GM90・海氷移流)</option>
-      <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>ekman_sw (高速1.5層浅水・風成エクマン海洋)</option>
+      <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>${ja?"ogcm_3d (3次元多層OGCM: 海底地形・塩分・GM90・海氷移流)":"ogcm_3d (3D multi-layer OGCM: bathymetry, salinity, GM90, sea-ice drift)"}</option>
+      <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>${ja?"ekman_sw (高速1.5層浅水・風成エクマン海洋)":"ekman_sw (fast 1.5-layer shallow-water Ekman ocean)"}</option>
     </select>`;
   } else if (key === "microphysics_scheme") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="one_moment" ${cur==="one_moment"?"selected":""}>one_moment (SAM 1モーメント固定粒径)</option>
-      <option value="two_moment" ${cur==="two_moment"?"selected":""}>two_moment (標準2モーメント KK00 Nc/Ni・CCN/INP)</option>
-      <option value="six_class_2m" ${cur==="six_class_2m"?"selected":""}>six_class_2m (6種2モーメント Morrison 雨・雪・霰)</option>
+      <option value="one_moment" ${cur==="one_moment"?"selected":""}>${ja?"one_moment (SAM 1モーメント固定粒径)":"one_moment (SAM 1-moment bulk)"}</option>
+      <option value="two_moment" ${cur==="two_moment"?"selected":""}>${ja?"two_moment (標準2モーメント KK00 Nc/Ni・CCN/INP)":"two_moment (2-moment KK00 Nc/Ni & CCN/INP)"}</option>
+      <option value="six_class_2m" ${cur==="six_class_2m"?"selected":""}>${ja?"six_class_2m (6種2モーメント Morrison 雨・雪・霰)":"six_class_2m (6-class 2-moment Morrison rain/snow/graupel)"}</option>
     </select>`;
   } else if (key === "lightning_scheme") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="diagnostic" ${cur==="diagnostic"?"selected":""}>diagnostic (高速 CRM 霰フラックス＋寒冷雲厚診断 McCaul 2009)</option>
-      <option value="explicit_bulk" ${cur==="explicit_bulk"?"selected":""}>explicit_bulk (SCALE-LT 相当 5種電荷予報・Takahashi帯電・2D/3Dポアソン放電)</option>
+      <option value="diagnostic" ${cur==="diagnostic"?"selected":""}>${ja?"diagnostic (高速 CRM 霰フラックス＋寒冷雲厚診断 McCaul 2009)":"diagnostic (fast CRM graupel flux + cold-cloud depth, McCaul 2009)"}</option>
+      <option value="explicit_bulk" ${cur==="explicit_bulk"?"selected":""}>${ja?"explicit_bulk (SCALE-LT 相当 5種電荷予報・Takahashi帯電・ポアソン放電)":"explicit_bulk (5-species charge, Takahashi charging & Poisson discharge)"}</option>
     </select>`;
   } else if (key === "o3_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="rcemip" ${cur==="rcemip"?"selected":""}>rcemip (Wing 2018 1D一様)</option>
-      <option value="latitude_seasonal" ${cur==="latitude_seasonal"?"selected":""}>latitude_seasonal (解析的 2D 緯度×季節)</option>
-      <option value="climatology" ${cur==="climatology"?"selected":""}>climatology (外部 CMIP6/7 帯状平均)</option>
-      <option value="prognostic" ${cur==="prognostic"?"selected":""}>prognostic (地図不要 3D 光化学・PSC 予報オゾン)</option>
+      <option value="rcemip" ${cur==="rcemip"?"selected":""}>${ja?"rcemip (Wing 2018 1D一様)":"rcemip (Wing 2018 1D profile)"}</option>
+      <option value="latitude_seasonal" ${cur==="latitude_seasonal"?"selected":""}>${ja?"latitude_seasonal (解析的 2D 緯度×季節)":"latitude_seasonal (analytical 2D lat × season)"}</option>
+      <option value="climatology" ${cur==="climatology"?"selected":""}>${ja?"climatology (外部 CMIP6/7 帯状平均)":"climatology (external CMIP6/7 zonal mean)"}</option>
+      <option value="prognostic" ${cur==="prognostic"?"selected":""}>${ja?"prognostic (地図不要 3D 光化学・PSC 予報オゾン)":"prognostic (map-free 3D photochemical + PSC ozone)"}</option>
     </select>`;
   } else if (key === "planet_preset") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="earth" ${cur==="earth"?"selected":""}>earth (現代／古気候地球)</option>
-      <option value="aquaplanet" ${cur==="aquaplanet"?"selected":""}>aquaplanet (100% 全球海・地形なし)</option>
-      <option value="snowball_earth" ${cur==="snowball_earth"?"selected":""}>snowball_earth (全球凍結スノーボールアース)</option>
-      <option value="tidally_locked" ${cur==="tidally_locked"?"selected":""}>tidally_locked (同期潮汐固定惑星)</option>
-      <option value="trappist1e" ${cur==="trappist1e"?"selected":""}>trappist1e (TRAPPIST-1e 系外惑星)</option>
-      <option value="mars_like" ${cur==="mars_like"?"selected":""}>mars_like (乾燥寒冷・火星型惑星)</option>
-      <option value="pangaea" ${cur==="pangaea"?"selected":""}>pangaea (250 Ma パンゲア超大陸・テチス海)</option>
+      <option value="earth" ${cur==="earth"?"selected":""}>${ja?"earth (現代／古気候地球)":"earth (present / paleoclimate Earth)"}</option>
+      <option value="aquaplanet" ${cur==="aquaplanet"?"selected":""}>${ja?"aquaplanet (100% 全球海・地形なし)":"aquaplanet (100% global ocean, flat)"}</option>
+      <option value="snowball_earth" ${cur==="snowball_earth"?"selected":""}>${ja?"snowball_earth (全球凍結スノーボールアース)":"snowball_earth (Snowball Earth)"}</option>
+      <option value="tidally_locked" ${cur==="tidally_locked"?"selected":""}>${ja?"tidally_locked (同期潮汐固定惑星)":"tidally_locked (tidally locked planet)"}</option>
+      <option value="trappist1e" ${cur==="trappist1e"?"selected":""}>${ja?"trappist1e (TRAPPIST-1e 系外惑星)":"trappist1e (TRAPPIST-1e exoplanet)"}</option>
+      <option value="mars_like" ${cur==="mars_like"?"selected":""}>${ja?"mars_like (乾燥寒冷・火星型惑星)":"mars_like (arid cold Mars-like planet)"}</option>
+      <option value="pangaea" ${cur==="pangaea"?"selected":""}>${ja?"pangaea (250 Ma パンゲア超大陸・テチス海)":"pangaea (250 Ma Pangaea supercontinent)"}</option>
     </select>`;
   } else if (key === "insolation_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="seasonal" ${cur==="seasonal"?"selected":""}>seasonal (通常の年周季節変化)</option>
-      <option value="perpetual_date" ${cur==="perpetual_date"?"selected":""}>perpetual_date (日付固定日射実験)</option>
-      <option value="annual_mean" ${cur==="annual_mean"?"selected":""}>annual_mean (年平均固定日射)</option>
+      <option value="seasonal" ${cur==="seasonal"?"selected":""}>${ja?"seasonal (通常の年周季節変化)":"seasonal (standard annual cycle)"}</option>
+      <option value="perpetual_date" ${cur==="perpetual_date"?"selected":""}>${ja?"perpetual_date (日付固定日射実験)":"perpetual_date (fixed orbital date)"}</option>
+      <option value="annual_mean" ${cur==="annual_mean"?"selected":""}>${ja?"annual_mean (年平均固定日射)":"annual_mean (annual-mean insolation)"}</option>
     </select>`;
   } else if (key === "start_date" || key === "end_date" || key === "fixed_insolation_date") {
     ctrl = `<input type="date" value="${String(cur||"")}" onchange="setKey('${sec}','${key}',this.value)" />`;
@@ -2523,7 +2670,11 @@ function updateBadgesAndDiagrams() {
 function applyGridPreset(g, nx, ny, dx, nz, dt, ztop = 48000, zsp = 36000) {
   Object.assign(STATE.config.grid, { glevel: g, crm_nx: nx, crm_ny: ny, crm_dx: dx, nz: nz, dt_host: dt, z_top: ztop, z_sponge_base: zsp });
   renderAll();
-  showToast(`格子プリセット G${g} (${nx}×${ny}, dx=${dx}m, nz=${nz}, top=${ztop/1000}km) を適用`);
+  showToast(
+    LANG === "ja"
+      ? `格子プリセット G${g} (${nx}×${ny}, dx=${dx}m, nz=${nz}, top=${ztop/1000}km) を適用しました`
+      : `Applied grid preset G${g} (${nx}×${ny}, dx=${dx}m, nz=${nz}, top=${ztop/1000}km)`
+  );
 }
 
 async function applyFullPreset(name) {
@@ -2531,7 +2682,7 @@ async function applyFullPreset(name) {
     const res = await fetch("/api/preset/load?name=" + encodeURIComponent(name));
     const data = await res.json();
     if (!data.ok || !data.config) {
-      showToast("プリセット読込失敗: " + (data.error || "unknown"));
+      showToast((LANG === "ja" ? "プリセット読込失敗: " : "Failed to load preset: ") + (data.error || "unknown"));
       return;
     }
     STATE.config = data.config;
@@ -2542,9 +2693,9 @@ async function applyFullPreset(name) {
     }
     renderAll();
     refreshTomlPreview();
-    showToast(`🚀 プリセット適用: ${data.label || name}`);
+    showToast((LANG === "ja" ? "🚀 プリセット適用: " : "🚀 Loaded preset: ") + (data.label || name));
   } catch (e) {
-    showToast("プリセット読込通信エラー");
+    showToast(LANG === "ja" ? "プリセット読込通信エラー" : "Network error while loading preset");
   }
 }
 
@@ -2573,7 +2724,7 @@ function applyForcingPreset(kind) {
   else if (kind === "snowball") { f.planet_preset = "snowball_earth"; f.solar_constant = 1280.0; f.co2_ppmv = 100.0; }
   else if (kind === "trappist1e") { f.planet_preset = "trappist1e"; f.enable_tidal_lock = true; f.solar_constant = 900.0; f.omega = 1.19e-5; f.obliquity_deg = 0.0; f.eccentricity = 0.0; }
   renderAll();
-  showToast(`プリセット (${kind}) を適用しました`);
+  showToast(LANG === "ja" ? `プリセット (${kind}) を適用しました` : `Applied preset (${kind})`);
 }
 
 /* --- TAB 1 CANVAS: REAL SCVT VORONOI MESH + CRM + VERTICAL --- */
@@ -2761,7 +2912,7 @@ function drawGridCanvas() {
   ctx.fillStyle = "#e2e8f0"; ctx.font = "bold 13px sans-serif";
   ctx.fillText(LANG === "ja" ? `実 SCVT Voronoi 格子: Glevel-${g}` : `Real SCVT Voronoi Mesh: Glevel-${g}`, 18, 26);
   ctx.fillStyle = "#94a3b8"; ctx.font = "11.5px monospace";
-  ctx.fillText(`N_cell=${nCell.toLocaleString()} (Δx≈${dxHostKm.toFixed(0)}km) · ドラッグ回転可`, 18, 45);
+  ctx.fillText(`N_cell=${nCell.toLocaleString()} (Δx≈${dxHostKm.toFixed(0)}km) · ${LANG==="ja"?"ドラッグで回転":"drag to rotate"}`, 18, 45);
 
   // Connector to Zoomed Host Voronoi Cell + Nested CRM
   const zcx = 495, zcy = 205, zRad = 88;
@@ -2836,7 +2987,8 @@ function drawIceCanvas() {
   const padL = 48, padR = 20, padT = 28, padB = 34, cw = W - padL - padR, ch = H - padT - padB;
   ctx.strokeStyle = "#334155"; ctx.strokeRect(padL, padT, cw, ch);
   if (!enabled) {
-    ctx.fillStyle = "#64748b"; ctx.font = "bold 14px sans-serif"; ctx.fillText("現在: 動的氷床 OFF (固定 Earth2014 氷床)", padL+85, padT+ch/2);
+    ctx.fillStyle = "#64748b"; ctx.font = "bold 14px sans-serif";
+    ctx.fillText(LANG === "ja" ? "現在: 動的氷床 OFF（固定 Earth2014 氷床）" : "Dynamic Ice Sheet: OFF (fixed Earth2014 ice sheets)", padL+60, padT+ch/2);
     return;
   }
   const maxT = Math.max(30, tauSpin > 0 ? tauSpin*4 : 30);
@@ -2854,7 +3006,7 @@ function drawIceCanvas() {
   }
   ctx.stroke(); ctx.setLineDash([]);
   ctx.fillStyle = "#e2e8f0"; ctx.font = "12px monospace"; ctx.fillText(`α_eff(t): ×${alpha0} -> ×1 (τ_spin=${tauSpin} yr)`, padL+8, padT+18);
-  ctx.fillStyle = "#34d399"; ctx.fillText(`EMA SMB 重み (τ_EMA=${emaYr} yr)`, padL+8, padT+36);
+  ctx.fillStyle = "#34d399"; ctx.fillText(`${LANG==="ja"?"EMA SMB 重み":"EMA SMB weight"} (τ_EMA=${emaYr} yr)`, padL+8, padT+36);
 }
 
 function updateOutputEstimates() {
@@ -2870,7 +3022,9 @@ function updateOutputEstimates() {
   document.getElementById("est-rst-gb").textContent = (rstGb*1000).toFixed(1) + " MB";
   document.getElementById("est-total-gb").textContent = totGb.toFixed(2) + " GB";
   const root = o.out_dir ? o.out_dir : `~/aoba_outputs/glevel${g.glevel}_${yrs}yr`;
-  document.getElementById("output-tree").textContent = `${root}/\n├── live_preview.npz   (日次 T2 / OLR / LAI ライブプレビュー)\n├── mesh.zarr          (SCVT 格子・地形)\n└── ${o.zarr_dir_partition==="single"?"monthly.zarr & snapshots.zarr":"year_0001..year_"+String(yrs).padStart(4,"0")+"/{monthly.zarr, snapshots.zarr, daily_global.csv, restart.pt}"}`;
+  const liveDesc = LANG === "ja" ? "(逐次ライブプレビュー)" : "(streaming live preview)";
+  const meshDesc = LANG === "ja" ? "(SCVT 格子・地形)" : "(SCVT mesh & topography)";
+  document.getElementById("output-tree").textContent = `${root}/\n├── live_preview.npz   ${liveDesc}\n├── mesh.zarr          ${meshDesc}\n└── ${o.zarr_dir_partition==="single"?"monthly.zarr & snapshots.zarr":"year_0001..year_"+String(yrs).padStart(4,"0")+"/{monthly.zarr, snapshots.zarr, daily_global.csv, restart.pt}"}`;
 }
 
 function renderSectionButtons() {
@@ -2913,10 +3067,10 @@ async function refreshTomlPreview() {
 async function saveTomlDirect() {
   const res = await fetch("/api/save", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({config:STATE.config, save_path:getActiveTomlPath()}) });
   const data = await res.json();
-  if (data.ok) { STATE.toml_path = data.path; document.getElementById("toml-path-input").value = data.path; showToast(`保存しました: ${data.path}`); }
+  if (data.ok) { STATE.toml_path = data.path; document.getElementById("toml-path-input").value = data.path; showToast((LANG==="ja"?"保存しました: ":"Saved: ") + data.path); }
 }
 function saveTomlPrompt() {
-  const next = window.prompt("保存先の TOML パスを入力:", getActiveTomlPath());
+  const next = window.prompt(LANG==="ja" ? "保存先の TOML パスを入力:" : "Enter destination TOML path:", getActiveTomlPath());
   if (next && next.trim()) { document.getElementById("toml-path-input").value = next.trim(); saveTomlDirect(); }
 }
 async function downloadToml() {
@@ -2926,9 +3080,10 @@ async function downloadToml() {
 }
 async function resetAll() {
   const res = await fetch("/api/reset", { method:"POST" });
-  STATE.config = (await res.json()).config; renderAll(); refreshTomlPreview(); showToast("全パラメタを工場出荷デフォルトに戻しました");
+  STATE.config = (await res.json()).config; renderAll(); refreshTomlPreview();
+  showToast(LANG==="ja" ? "全パラメタを初期値に戻しました" : "Reset all parameters to defaults");
 }
-function copyRunCmd() { navigator.clipboard.writeText(document.getElementById("run-cmd-box").textContent); showToast("コマンドをコピーしました"); }
+function copyRunCmd() { navigator.clipboard.writeText(document.getElementById("run-cmd-box").textContent); showToast(LANG==="ja" ? "コマンドをコピーしました" : "Copied command to clipboard"); }
 
 /* --- EXECUTION & LIVE MONITORING --- */
 async function launchFromStudio() {
@@ -2939,18 +3094,18 @@ async function launchFromStudio() {
     body: JSON.stringify({ config: STATE.config, device: dev, no_resume: noRes }),
   });
   const data = await res.json();
-  if (!data.ok) { alert("実行エラー: " + data.error); return; }
+  if (!data.ok) { alert((LANG==="ja"?"実行エラー: ":"Launch error: ") + data.error); return; }
   MON.outDir = data.out_dir;
-  showToast(`ジョブを開始しました (PID ${data.pid}) -> ${data.out_dir}`);
+  showToast(LANG==="ja" ? `ジョブを開始しました (PID ${data.pid}) -> ${data.out_dir}` : `Started job (PID ${data.pid}) -> ${data.out_dir}`);
   const monBtn = document.querySelectorAll(".tab-btn")[4];
   switchTab("monitor", monBtn);
 }
 
 async function stopManagedRun() {
-  if (!confirm("この GUI から起動したジョブを停止しますか？")) return;
+  if (!confirm(LANG==="ja" ? "この GUI から起動したジョブを停止しますか？" : "Stop the job launched from this GUI?")) return;
   const res = await fetch("/api/run/stop", { method: "POST" });
   const data = await res.json();
-  if (data.ok) showToast(`PID ${data.pid} を停止しました`);
+  if (data.ok) showToast(LANG==="ja" ? `PID ${data.pid} を停止しました` : `Stopped PID ${data.pid}`);
   fetchMonitorOnce();
 }
 
@@ -2960,7 +3115,7 @@ function onWatchDirSelect(v) {
   MON.lastFrameKey = "";
   MON.frameQueue = [];
   MON.lastSwapTs = 0;
-  document.getElementById("watch-frame").innerHTML = `<option value="-1">最新フレーム</option>`;
+  document.getElementById("watch-frame").innerHTML = `<option value="-1">${LANG==="ja"?"最新フレーム":"Latest frame"}</option>`;
   fetchMonitorOnce();
 }
 
@@ -3098,7 +3253,7 @@ async function fetchMonitorOnce() {
     if (MON.outDir && !dirs.includes(MON.outDir)) dirs.unshift(MON.outDir);
     dirSel.innerHTML = dirs.length
       ? dirs.map(d => `<option value="${d}" ${d===MON.outDir?"selected":""}>${d}</option>`).join("")
-      : `<option value="">(出力ディレクトリ未検出)</option>`;
+      : `<option value="">${LANG==="ja"?"(出力ディレクトリ未検出)":"(No output directory found)"}</option>`;
 
     // Active process badge
     const mg = data.managed_run || {}, aps = data.active_processes || [];
@@ -3108,14 +3263,14 @@ async function fetchMonitorOnce() {
     if (btnStart) btnStart.style.display = mg.running ? "none" : "inline-block";
     btnStop.style.display = mg.running ? "inline-block" : "none";
     if (mg.running) {
-      document.getElementById("mon-proc").textContent = `GUI起動 PID ${mg.pid}`;
-      runBadge.textContent = `稼働中 PID ${mg.pid}`; runBadge.className = "pill live";
+      document.getElementById("mon-proc").textContent = LANG==="ja" ? `GUI起動 PID ${mg.pid}` : `GUI Run PID ${mg.pid}`;
+      runBadge.textContent = LANG==="ja" ? `稼働中 PID ${mg.pid}` : `Running PID ${mg.pid}`; runBadge.className = "pill live";
     } else if (aps.length > 0) {
-      document.getElementById("mon-proc").textContent = `外部稼働 PID ${aps[0].pid} (${aps[0].cpu_pct}%)`;
-      runBadge.textContent = `外部監視中 PID ${aps[0].pid}`; runBadge.className = "pill live";
+      document.getElementById("mon-proc").textContent = LANG==="ja" ? `外部稼働 PID ${aps[0].pid} (${aps[0].cpu_pct}%)` : `External PID ${aps[0].pid} (${aps[0].cpu_pct}%)`;
+      runBadge.textContent = LANG==="ja" ? `外部監視中 PID ${aps[0].pid}` : `Monitoring PID ${aps[0].pid}`; runBadge.className = "pill live";
     } else {
-      document.getElementById("mon-proc").textContent = "待機中 (静止閲覧)";
-      runBadge.textContent = "監視待機中"; runBadge.className = "pill";
+      document.getElementById("mon-proc").textContent = LANG==="ja" ? "待機中" : "Idle";
+      runBadge.textContent = LANG==="ja" ? "待機中" : "Idle"; runBadge.className = "pill";
     }
 
     // Update frames selector
@@ -3123,11 +3278,12 @@ async function fetchMonitorOnce() {
     const frames = data.frames || [];
     if (frames.length > 0) {
       const curVal = frmSel.value;
-      frmSel.innerHTML = `<option value="-1">最新 (${frames[frames.length-1].label})</option>` +
+      const latestLbl = LANG==="ja" ? "最新" : "Latest";
+      frmSel.innerHTML = `<option value="-1">${latestLbl} (${frames[frames.length-1].label})</option>` +
         frames.map(f => `<option value="${f.global_idx}">${f.label}</option>`).join("");
       if (Array.from(frmSel.options).some(o => o.value === curVal)) frmSel.value = curVal;
     } else {
-      frmSel.innerHTML = `<option value="-1">Live / 最新</option>`;
+      frmSel.innerHTML = `<option value="-1">${LANG==="ja"?"Live / 最新":"Live / Latest"}</option>`;
     }
 
     // Metadata & KPIs
@@ -3138,12 +3294,16 @@ async function fetchMonitorOnce() {
     if (!MON.raster) document.getElementById("mon-time").textContent = timeLabel;
     const syncLbl = document.getElementById("lbl-sync-day");
     if (syncLbl) {
-      syncLbl.textContent = MON.wallSPerDay > 0 ? `昼半球同期 (${MON.wallSPerDay.toFixed(1)}s/日)` : "昼半球同期";
+      if (LANG === "ja") {
+        syncLbl.textContent = MON.wallSPerDay > 0 ? `昼半球同期 (${MON.wallSPerDay.toFixed(1)}s/日)` : "昼半球同期";
+      } else {
+        syncLbl.textContent = MON.wallSPerDay > 0 ? `Day-Side Sync (${MON.wallSPerDay.toFixed(1)}s/d)` : "Day-Side Sync";
+      }
     }
     document.getElementById("mon-cpums").textContent = data.raster ? `${data.raster.cpu_regrid_ms} ms (CPU)` : "-";
 
     // Update log & CSV chart
-    document.getElementById("run-log-box").textContent = data.log_tail || "ログファイルはまだありません。";
+    document.getElementById("run-log-box").textContent = data.log_tail || (LANG==="ja" ? "ログファイルはまだありません。" : "No run.log yet.");
     const logEl = document.getElementById("run-log-box"); logEl.scrollTop = logEl.scrollHeight;
     drawTimeSeries(data.csv || {});
     drawShadowCharts(data.shadow || {});
@@ -3221,10 +3381,6 @@ async function fetchMonitorOnce() {
           _applyMonitorFrame(fr);
         }
       }
-      const sstSub = document.getElementById("g-sst-sub");
-      if (sstSub && data.raster.ocn_res_lbl) {
-        sstSub.textContent = (LANG === "ja" ? "黒潮・湾流・海氷（白） — " : "Western boundary currents & sea ice — ") + data.raster.ocn_res_lbl;
-      }
       onOcnPanelModeChange(false);
       const tEl = document.getElementById("g-esm-title");
       const sEl = document.getElementById("g-esm-sub");
@@ -3234,15 +3390,14 @@ async function fetchMonitorOnce() {
       if (tEl) tEl.textContent = MON.esmLabel || "LAI [m² m⁻²]";
       if (sEl) {
         if (MON.esmMissing) {
+          sEl.style.display = "block";
           sEl.textContent = LANG === "ja"
-            ? `⚠️ 現在のデータ (${meta.source || "-"}) には ${MON.esmField} が未出力（次回起動または Zarr 出力後に表示）`
-            : `⚠️ ${MON.esmField} not present in ${meta.source || "-"} (available on new runs / Zarr)`;
+            ? `⚠️ ${MON.esmField} は現在のデータに未出力`
+            : `⚠️ ${MON.esmField} not present in current output`;
           sEl.style.color = "#f59e0b";
         } else {
-          sEl.style.color = "";
-          sEl.textContent = MON.esmField === "lai"
-            ? (LANG === "ja" ? "自律 EEO バイオーム分布（海＝濃紺・氷床＝白）" : "Emergent EEO biome LAI (ocean=navy, ice=white)")
-            : `ESM 2D Field (${MON.esmField}) — ${meta.source || ""}`;
+          sEl.style.display = "none";
+          sEl.textContent = "";
         }
       }
       if (cEl) {
@@ -3377,7 +3532,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
     g.addColorStop(0, "#12325c"); g.addColorStop(1, "#050b18");
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R, 0, Math.PI*2); ctx.fill();
     ctx.fillStyle = "#bae6fd"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
-    ctx.fillText("ライブ出力待機中 (Himawari RGB / Streamlines)", geo.cx, geo.cy + 4);
+    ctx.fillText(LANG === "ja" ? "ライブ出力待機中 (Himawari RGB)" : "Waiting for live output (Himawari RGB)", geo.cx, geo.cy + 4);
     ctx.textAlign = "left";
     return;
   }
@@ -3425,9 +3580,15 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
   if (sunInfo) {
     const hasVec = (MON.rawWindU && MON.rawWindV) || (MON.rawOcnU && MON.rawOcnV);
     const hasTLE = !!(MON.rawLight || MON.rawSprite);
-    const tleMsg = hasTLE ? "・⚡雷/スプライト実測連動" : "・⚡雷/スプライト待機(次起動/Zarr)";
-    sunInfo.textContent = `太陽直下点: lat ${declDeg>=0?"+":""}${declDeg.toFixed(1)}°, lon ${subLonDeg>=0?"+":""}${subLonDeg.toFixed(1)}° | ` +
-      (hasVec ? "物理雲(LWP/IWP)・波高・風/海流" : "旧プレビュー互換") + tleMsg;
+    if (LANG === "ja") {
+      const tleMsg = hasTLE ? "・⚡雷/スプライト連動" : "・⚡雷/スプライト待機";
+      sunInfo.textContent = `太陽直下点: lat ${declDeg>=0?"+":""}${declDeg.toFixed(1)}°, lon ${subLonDeg>=0?"+":""}${subLonDeg.toFixed(1)}° | ` +
+        (hasVec ? "物理雲(LWP/IWP)・波高・風/海流" : "旧プレビュー互換") + tleMsg;
+    } else {
+      const tleMsg = hasTLE ? " · ⚡TLE active" : " · ⚡TLE standby";
+      sunInfo.textContent = `Subsolar: lat ${declDeg>=0?"+":""}${declDeg.toFixed(1)}°, lon ${subLonDeg>=0?"+":""}${subLonDeg.toFixed(1)}° | ` +
+        (hasVec ? "LWP/IWP clouds · waves · wind/currents" : "legacy preview") + tleMsg;
+    }
   }
 
   const rH = MON.raster.height || 360, rW = MON.raster.width || 720;
@@ -3859,16 +4020,13 @@ function onOcnPanelModeChange(doReset = true) {
   }
   const mode = document.getElementById("ocn-panel-mode")?.value || "ocean";
   const ocnT = document.getElementById("g-ocn-title");
-  const ocnS = document.getElementById("g-ocn-sub");
   const ocnL = document.getElementById("g-ocn-cbar-labels");
   const showWind = (mode === "wind") || (MON.raster && MON.raster.ocn_is_wind);
   if (showWind) {
     if (ocnT) ocnT.innerHTML = LANG === "ja" ? "地表10m風速 |u<sub>10</sub>|" : "Surface Wind |u<sub>10</sub>|";
-    if (ocnS) ocnS.textContent = LANG === "ja" ? "貿易風・偏西風・低気圧の風速＋流線" : "Trades, westerlies & storm streamlines";
     if (ocnL) ocnL.innerHTML = "<span>0</span><span>6</span><span>12</span><span>18</span><span>25+ m/s</span>";
   } else {
     if (ocnT) ocnT.innerHTML = LANG === "ja" ? "表層海流速 |u<sub>ocn</sub>|" : "Ocean Current |u<sub>ocn</sub>|";
-    if (ocnS) ocnS.textContent = (LANG === "ja" ? "黒潮・湾流・ACC・中規模渦 — " : "Kuroshio, Gulf Stream, ACC — ") + ((MON.raster && MON.raster.ocn_res_lbl) || "");
     if (ocnL) ocnL.innerHTML = "<span>0.0</span><span>0.3</span><span>0.6</span><span>0.9</span><span>1.2+ m/s</span>";
   }
 }
@@ -4246,7 +4404,7 @@ function animateGlobes(ts) {
         renderHimawariGlobe(getTheaterGeo(), "globeTheater");
         const tm = document.getElementById("theater-meta");
         const tTxt = document.getElementById("mon-time")?.textContent || "";
-        if (tm) tm.textContent = `${tTxt} | Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}° | ドラッグ回転 / Esc 終了`;
+        if (tm) tm.textContent = `${tTxt} | Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}° | ${LANG==="ja"?"ドラッグ回転 / Esc 終了":"Drag to rotate / Esc to exit"}`;
       }
     } else {
       if (needHero) {
