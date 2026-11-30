@@ -1565,6 +1565,198 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     return ckpt
 
 
+_OCEAN_SFC_KEYS: tuple[str, ...] = (
+    "t_ocean_ml", "m_seaice", "t_seaice", "h_snow_ice", "f_seaice", "t_ice_sfc", "albedo_ice",
+)
+
+
+def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: torch.device) -> dict[str, Any]:
+    """Restore ONLY ocean (3D OGCM + BGC + 1.5L Ekman-SW) & sea-ice states with universal grid remap.
+
+    Leaves atmosphere, CRM, land, biosphere, dust, ozone, and ice-sheet states at fresh initial conditions.
+    """
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    model.sim_time_sec = float(ckpt.get("sim_time_sec", 0.0))
+    model.step_count = int(ckpt.get("step_count", 0))
+
+    mesh_coords = ckpt.get("mesh_coords") or {}
+    ck_atmos = ckpt.get("atmos")
+    nc_old = int(ck_atmos.rho_d.shape[1]) if ck_atmos is not None else int(ckpt["sfc"]["t_ocean_ml"].shape[-1])
+    nc_new = int(model.mesh.n_cells)
+    needs_hremap = nc_old != nc_new
+
+    old_atm_xyz: torch.Tensor | None = mesh_coords.get("atm_xyz")
+    old_atm_st: torch.Tensor | None = mesh_coords.get("atm_st")
+    if old_atm_st is None and isinstance(ckpt.get("sfc"), dict):
+        old_atm_st = ckpt["sfc"].get("surf_type")
+    atm_h_idx: torch.Tensor | None = None
+    if needs_hremap:
+        if old_atm_xyz is None or int(old_atm_xyz.shape[0]) != nc_old:
+            from aoba.scvt_mesh import build_scvt_mesh
+
+            old_atm_xyz = build_scvt_mesh(_infer_glevel_from_ncells(nc_old), use_earth2014=False, device=torch.device("cpu")).xyz_cell.cpu()
+        atm_h_idx = _build_surface_aware_remap_idx(
+            old_atm_xyz, old_atm_st, model.mesh.xyz_cell.cpu(), model.mesh.surf_type.cpu()
+        )
+
+    def _copy_ocean_sfc_fields(dst_sfc, src_dict: dict[str, Any], h_idx: torch.Tensor | None, n_src: int, n_sub_new: int = 1) -> None:
+        for k in _OCEAN_SFC_KEYS:
+            if k not in src_dict or not hasattr(dst_sfc, k):
+                continue
+            v = src_dict[k]
+            if not isinstance(v, torch.Tensor):
+                continue
+            if h_idx is not None or n_sub_new != 1:
+                rem = _remap_horizontal_tensor(v.cpu(), h_idx, n_src, 1, n_sub_new).to(device=device)
+            else:
+                rem = v.to(device=device)
+            tgt = getattr(dst_sfc, k)
+            if isinstance(tgt, torch.Tensor) and tgt.shape == rem.shape:
+                setattr(dst_sfc, k, rem)
+
+    ocn_mesh_act = model.ocn_mesh if model.ocn_mesh is not None else model.mesh
+    ocn_sfc_act = model.ocn_sfc if model.ocn_sfc is not None else model.sfc
+    ocn_nc_new = int(ocn_mesh_act.n_cells)
+    ck_ocn_sfc = ckpt.get("ocn_sfc")
+    src_ocn_sfc = ck_ocn_sfc if ck_ocn_sfc is not None else ckpt.get("sfc", {})
+
+    # 1. Ocean surface & sea-ice fields on active ocean mesh
+    if src_ocn_sfc and "t_ocean_ml" in src_ocn_sfc:
+        src_n_ocn = int(src_ocn_sfc["t_ocean_ml"].shape[-1])
+        if src_n_ocn == ocn_nc_new:
+            _copy_ocean_sfc_fields(ocn_sfc_act, src_ocn_sfc, None, src_n_ocn)
+        else:
+            src_xyz = mesh_coords.get("ocn_xyz") if ck_ocn_sfc is not None else old_atm_xyz
+            if src_xyz is None or int(src_xyz.shape[0]) != src_n_ocn:
+                from aoba.scvt_mesh import build_scvt_mesh
+
+                src_xyz = build_scvt_mesh(_infer_glevel_from_ncells(src_n_ocn), use_earth2014=False, device=torch.device("cpu")).xyz_cell.cpu()
+            ocn_sfc_h_idx = _build_surface_aware_remap_idx(
+                src_xyz, src_ocn_sfc.get("surf_type"), ocn_mesh_act.xyz_cell.cpu(), ocn_mesh_act.surf_type.cpu()
+            )
+            _copy_ocean_sfc_fields(ocn_sfc_act, src_ocn_sfc, ocn_sfc_h_idx, src_n_ocn)
+
+    # 2. 1.5-layer Ekman-SW ocean state (`model.ocn`)
+    if ckpt.get("ocn") is not None and model.ocn is not None:
+        if not needs_hremap:
+            for k, v in ckpt["ocn"].items():
+                setattr(model.ocn, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+        else:
+            for k, v in ckpt["ocn"].items():
+                if not isinstance(v, torch.Tensor):
+                    setattr(model.ocn, k, v)
+                elif v.ndim >= 1 and int(v.shape[-1]) == nc_old:
+                    setattr(model.ocn, k, _remap_horizontal_tensor(v.cpu(), atm_h_idx, nc_old).to(device=device))
+                elif k == "u_sw_edge" and hasattr(model.ocn, k) and isinstance(getattr(model.ocn, k), torch.Tensor):
+                    setattr(model.ocn, k, torch.zeros_like(getattr(model.ocn, k)))
+
+    # 3. 3D OGCM (+ BGC + EVP-ITD sea ice) with universal (ocean_glevel, ocean_nz) remapping
+    if model.ogcm is not None:
+        ck_og = ckpt.get("ogcm")
+        ck_og_nc = int(ck_og["eta"].shape[0]) if (ck_og is not None and "eta" in ck_og and isinstance(ck_og["eta"], torch.Tensor)) else -1
+        ck_og_nz = int(ck_og.get("nz_ocn", -1)) if ck_og is not None else -1
+        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new:
+            for k, v in ck_og.items():
+                if k == "_static_cache":
+                    continue
+                if k in ("bgc", "seaice_evp"):
+                    sub_target = getattr(model.ogcm, k, None)
+                    if v is not None and sub_target is not None:
+                        sub_items = v.items() if isinstance(v, dict) else v.__dict__.items()
+                        for bk, bv in sub_items:
+                            setattr(sub_target, bk, bv.to(device=device) if isinstance(bv, torch.Tensor) else bv)
+                    continue
+                setattr(model.ogcm, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+            model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            wet0_mask = model.ogcm.wet_c[0] > 0.5
+            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            print(f"  [Ocean-Only Restart] Restored 3D OGCM (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}) + sea ice; atmosphere/land kept fresh.", flush=True)
+        elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
+            print(
+                f"  [Ocean-Only Remap] Remapping 3D OGCM (nc={ck_og_nc}, nz={ck_og_nz}) "
+                f"-> active grid (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}); atmosphere/land kept fresh...",
+                flush=True,
+            )
+            ocn_xyz_old = mesh_coords.get("ocn_xyz")
+            if ocn_xyz_old is None or int(ocn_xyz_old.shape[0]) != ck_og_nc:
+                from aoba.scvt_mesh import build_scvt_mesh
+
+                ocn_xyz_old = build_scvt_mesh(_infer_glevel_from_ncells(ck_og_nc), use_earth2014=False, device=torch.device("cpu")).xyz_cell.cpu()
+            wet_old = ck_og.get("wet_c")
+            if wet_old is None:
+                wet_old = torch.ones_like(ck_og["temp"])
+            wet0_old = mesh_coords.get("ocn_wet0")
+            if wet0_old is None:
+                wet0_old = wet_old[0]
+            og_h_idx = (
+                _build_wet_ocean_remap_idx(ocn_xyz_old, wet0_old, ocn_mesh_act.xyz_cell.cpu())
+                if ck_og_nc != ocn_nc_new
+                else None
+            )
+            z_old_ocn = ck_og.get("z_c")
+            if z_old_ocn is None:
+                z_old_ocn = mesh_coords.get("ocn_z_c")
+            if z_old_ocn is None:
+                z_old_ocn = torch.linspace(10.0, 4500.0, ck_og_nz)
+            z_new_ocn = model.ogcm.z_c.cpu()
+
+            model.ogcm.temp = _remap_ocean_3d_field(
+                ck_og["temp"], wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=271.15, vmax=315.0
+            ).to(device=device)
+            model.ogcm.sal = _remap_ocean_3d_field(
+                ck_og["sal"], wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=5.0, vmax=45.0
+            ).to(device=device)
+            model.ogcm.u_edge.zero_()
+            model.ogcm.u_baro.zero_()
+            model.ogcm.eta.zero_()
+            model.ogcm.w_vel.zero_()
+            model.ogcm.t_comp.zero_()
+            model.ogcm.s_comp.zero_()
+            if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
+                model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
+            wet0_mask = model.ogcm.wet_c[0] > 0.5
+            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ck_bgc = ck_og.get("bgc")
+            if ck_bgc is not None and model.ogcm.bgc is not None:
+                bgc_items = ck_bgc.items() if isinstance(ck_bgc, dict) else ck_bgc.__dict__.items()
+                for bk, bv in bgc_items:
+                    if not isinstance(bv, torch.Tensor) or not hasattr(model.ogcm.bgc, bk):
+                        continue
+                    tgt = getattr(model.ogcm.bgc, bk)
+                    if bk.endswith("_comp") and isinstance(tgt, torch.Tensor):
+                        tgt.zero_()
+                    elif bv.ndim == 2 and int(bv.shape[0]) == ck_og_nz and int(bv.shape[1]) == ck_og_nc:
+                        rm_bgc = _remap_ocean_3d_field(
+                            bv, wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=0.0
+                        )
+                        setattr(model.ogcm.bgc, bk, rm_bgc.to(device=device))
+                    elif bv.ndim == 1 and int(bv.shape[0]) == ck_og_nc:
+                        rm_1d = bv.cpu().index_select(0, og_h_idx) if og_h_idx is not None else bv.cpu()
+                        setattr(model.ogcm.bgc, bk, (rm_1d * wet0_mask.cpu().to(rm_1d.dtype)).to(device=device))
+            if bool(model.cfg.enable_seaice_evp_itd):
+                from aoba.seaice_evp import init_seaice_evp_state
+
+                model.ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc_act, ocn_mesh_act)
+
+    # 4. Sync restarted SST / sea-ice onto host surface (`model.sfc` & `model.sfc_sub`) for step-0 coupling
+    if model.ocn_sfc is not None and model.ocn_coupler is not None:
+        from aoba.ocean_coupler import ocn_to_atm_mean
+
+        for k in ("t_ocean_ml", "m_seaice", "t_seaice", "h_snow_ice"):
+            if hasattr(model.ocn_sfc, k) and hasattr(model.sfc, k):
+                v_ocn = getattr(model.ocn_sfc, k)
+                if isinstance(v_ocn, torch.Tensor):
+                    setattr(model.sfc, k, ocn_to_atm_mean(model.ocn_coupler, v_ocn))
+    if model.sfc_sub is not None:
+        from aoba.coupled_model import resolve_crm_sfc_tiles
+
+        n_sfc_new = resolve_crm_sfc_tiles(model.cfg)
+        host_ocean_dict = {k: getattr(model.sfc, k) for k in _OCEAN_SFC_KEYS if hasattr(model.sfc, k) and isinstance(getattr(model.sfc, k), torch.Tensor)}
+        _copy_ocean_sfc_fields(model.sfc_sub, host_ocean_dict, None, nc_new, n_sub_new=n_sfc_new)
+    return ckpt
+
+
 _SUBGRID_2D_UNITS: dict[str, str] = {
     "lwp_sub": "kg m-2", "iwp_sub": "kg m-2", "w_max_sub": "m s-1",
     "precip_mm_day_sub": "mm day-1", "sw1_dir_sub": "W m-2", "sw1_dif_sub": "W m-2",
@@ -2358,7 +2550,17 @@ def main() -> None:
         "--init-from-restart",
         type=str,
         default="",
-        help="Optional external restart.pt / restart_mid.pt to warm-start from (supports vertical grid remap)",
+        help="Optional external restart.pt / restart_mid.pt to warm-start from (supports universal grid remap)",
+    )
+    parser.add_argument(
+        "--init-ocean-only",
+        action="store_true",
+        help="When used with --init-from-restart, restore only ocean/OGCM/sea-ice state and start atmosphere/land fresh",
+    )
+    parser.add_argument(
+        "--reset-clock",
+        action="store_true",
+        help="When used with --init-from-restart, reset simulation clock to Year 1 / start_date",
     )
     parser.add_argument("--dynamic-icesheet", action="store_true", default=None, help="Enable SIA + EMA-accelerated ice-sheet coupling")
     parser.add_argument("--icesheet-ema-years", type=float, default=None)
@@ -2502,17 +2704,31 @@ def main() -> None:
         init_pt = Path(args.init_from_restart).expanduser()
         if not init_pt.exists():
             raise FileNotFoundError(f"--init-from-restart file not found: {init_pt}")
-        print(f"Warm-starting from external restart checkpoint: {init_pt}...", flush=True)
-        ckpt_ext = _load_restart_into_model(model, init_pt, dev)
+        if args.init_ocean_only:
+            print(f"Warm-starting OCEAN-ONLY from external restart checkpoint: {init_pt}...", flush=True)
+            ckpt_ext = _load_ocean_only_restart_into_model(model, init_pt, dev)
+        else:
+            print(f"Warm-starting from external restart checkpoint: {init_pt}...", flush=True)
+            ckpt_ext = _load_restart_into_model(model, init_pt, dev)
         loaded_ckpt_path = str(init_pt)
         loaded_ckpt_cfg = ckpt_ext.get("applied_config", None)
-        elapsed_yr = int(math.floor(model.sim_time_sec / (C.SECONDS_PER_DAY * days_per_year) + 1.0e-6))
-        start_year = max(1, min(years, elapsed_yr + 1))
-        print(
-            f"  Continuing at date {model.calendar.date_at(model.sim_time_sec).iso_datetime} "
-            f"(start_year={start_year:04d}/{years:04d})",
-            flush=True,
-        )
+        if args.reset_clock:
+            model.sim_time_sec = 0.0
+            model.step_count = 0
+            start_year = 1
+            print(
+                f"  [--reset-clock] Reset simulation clock to {model.calendar.date_at(0.0).iso_datetime} "
+                f"(start_year=0001/{years:04d})",
+                flush=True,
+            )
+        else:
+            elapsed_yr = int(math.floor(model.sim_time_sec / (C.SECONDS_PER_DAY * days_per_year) + 1.0e-6))
+            start_year = max(1, min(years, elapsed_yr + 1))
+            print(
+                f"  Continuing at date {model.calendar.date_at(model.sim_time_sec).iso_datetime} "
+                f"(start_year={start_year:04d}/{years:04d})",
+                flush=True,
+            )
 
     if args.reset_ossp:
         if getattr(model, "crm_distill", None) is not None:
