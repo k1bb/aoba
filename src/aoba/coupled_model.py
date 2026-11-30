@@ -4028,19 +4028,24 @@ def step_aoba_model(
                     if sub_maps_all_sd is not None
                     else (None, None)
                 )
-            # Exclude newly rotated OOD teacher slots during their first 4 steps (48 min) of CRM spin-up
+            # Exclude newly rotated teacher slots during their first 4 steps (48 min) of CRM spin-up
             # so immature zero-precip reset states do not kick online training or distill_shadow.csv.
+            # When all slots rotate simultaneously (e.g. every 480 steps = 4 days at anchor boundary),
+            # skip shadow eval & online training for those 4 spin-up steps while EMA inference continues.
             _m_loc: torch.Tensor | None = None
+            _skip_immature_all = False
             if (
                 has_pool
                 and model.crm_distill.steps_seen >= model.crm_distill.warmup_steps
                 and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
             ):
                 _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
-                if 16 <= len(_m_list) < n_pool_act:
+                if len(_m_list) < min(16, n_pool_act):
+                    _skip_immature_all = True
+                elif len(_m_list) < n_pool_act:
                     _m_loc = torch.tensor(_m_list, device=t_idx.device, dtype=torch.int64)
 
-            if bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
+            if not _skip_immature_all and bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
                 wind0_t_tile = _crm3d_to_tile3d(
                     torch.hypot(sub_crm_t.u[0], sub_crm_t.v[0]), from_full=has_pool
                 )
@@ -4099,7 +4104,9 @@ def step_aoba_model(
                 n_cgrad = 1
             else:
                 n_cgrad = 2
-            if _m_loc is not None:
+            if _skip_immature_all:
+                pass
+            elif _m_loc is not None:
                 _tr_t = t_idx.index_select(0, _m_loc)
                 train_student_online(
                     model.crm_distill,
