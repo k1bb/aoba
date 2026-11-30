@@ -817,6 +817,55 @@ def _discover_output_dirs(extra_dir: str = "") -> list[str]:
     return [str(p) for p in candidates[:25]]
 
 
+def _scan_restart_checkpoints(dir_path: str) -> list[dict[str, Any]]:
+    """Scan an experiment directory for all available `restart.pt`, `restart_mid.pt`, and top-level `restart*.pt` files."""
+    if not dir_path or not str(dir_path).strip():
+        return []
+    root = Path(dir_path).expanduser()
+    if not root.exists() or not root.is_dir():
+        return []
+    found: list[dict[str, Any]] = []
+    # 1. Year directories (year_XXXX/restart.pt & year_XXXX/restart_mid.pt)
+    for y_dir in sorted(root.glob("year_*"), reverse=True):
+        if not y_dir.is_dir():
+            continue
+        m_yr = re.match(r"^year_(\d+)$", y_dir.name)
+        yr_num = int(m_yr.group(1)) if m_yr else None
+        is_complete = (y_dir / "_COMPLETE").exists()
+        for fname, kind, sub_rank in (("restart_mid.pt", "mid_year", 2), ("restart.pt", "year_end", 1)):
+            pt = y_dir / fname
+            if pt.is_file():
+                st = pt.stat()
+                found.append({
+                    "abs_path": str(pt),
+                    "rel_path": f"{y_dir.name}/{fname}",
+                    "year": yr_num,
+                    "kind": kind,
+                    "complete": is_complete if kind == "year_end" else False,
+                    "size_mb": round(st.st_size / (1024.0 * 1024.0), 1),
+                    "mtime": st.st_mtime,
+                    "_sort": (yr_num or 0, sub_rank, st.st_mtime),
+                })
+    # 2. Top-level restart*.pt (e.g. restart_phase3_init.pt)
+    for pt in sorted(root.glob("restart*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+        if pt.is_file():
+            st = pt.stat()
+            found.append({
+                "abs_path": str(pt),
+                "rel_path": pt.name,
+                "year": None,
+                "kind": "custom",
+                "complete": True,
+                "size_mb": round(st.st_size / (1024.0 * 1024.0), 1),
+                "mtime": st.st_mtime,
+                "_sort": (-1, 0, st.st_mtime),
+            })
+    found.sort(key=lambda item: item["_sort"], reverse=True)
+    for item in found:
+        item.pop("_sort", None)
+    return found
+
+
 # =============================================================================
 # Managed Process Controller (Launch & Safe Stop for GUI-spawned Runs Only)
 # =============================================================================
@@ -851,16 +900,44 @@ class RunManager:
         cfg_dict: dict[str, dict[str, Any]],
         device: str = "auto",
         no_resume: bool = False,
+        restart_opts: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self.proc is not None and self.proc.poll() is None:
                 return {"ok": False, "error": f"GUI から起動したジョブ (PID {self.proc.pid}) が既に稼働中です。"}
 
+            ro = restart_opts or {}
+            rst_mode = str(ro.get("mode", "fresh" if no_resume else "auto")).strip().lower()
+            rst_ckpt = str(ro.get("init_from_restart", "")).strip()
+            rst_scope = str(ro.get("scope", "full")).strip().lower()
+            rst_reset_clock = bool(ro.get("reset_clock", False))
+            rst_reset_ossp = bool(ro.get("reset_ossp", False))
+            dir_policy = str(ro.get("dir_policy", "current")).strip().lower()
+            custom_out_dir = str(ro.get("custom_out_dir", "")).strip()
+
             clean_cfg = sanitize_config_dict(cfg_dict)
             g = int(clean_cfg["grid"]["glevel"])
             yrs = int(clean_cfg["output"]["years"])
             out_dir_raw = str(clean_cfg["output"].get("out_dir", "")).strip()
-            out_dir = Path(out_dir_raw).expanduser() if out_dir_raw else get_output_dir(f"glevel{g}_{yrs}yr")
+            base_out_dir = Path(out_dir_raw).expanduser() if out_dir_raw else get_output_dir(f"glevel{g}_{yrs}yr")
+
+            if dir_policy == "new_custom" and custom_out_dir:
+                cand = Path(custom_out_dir).expanduser()
+                out_dir = cand if cand.is_absolute() else (get_output_dir(None) / cand)
+            elif dir_policy == "new_auto":
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                tag = "ocn" if (rst_mode == "from_run" and rst_scope == "ocean_only") else ("branch" if rst_mode == "from_run" else "fresh")
+                out_dir = base_out_dir.parent / f"{base_out_dir.name}_{tag}_{stamp}"
+            else:
+                out_dir = base_out_dir
+
+            if rst_mode == "from_run":
+                if not rst_ckpt:
+                    return {"ok": False, "error": "リスタート元のチェックポイント (.pt) が選択されていません。"}
+                ckpt_p = Path(rst_ckpt).expanduser()
+                if not ckpt_p.is_file():
+                    return {"ok": False, "error": f"指定されたリスタートファイルが見つかりません: {ckpt_p}"}
+
             out_dir.mkdir(parents=True, exist_ok=True)
             clean_cfg["output"]["out_dir"] = str(out_dir)
 
@@ -871,8 +948,17 @@ class RunManager:
             cmd = [sys.executable, "-u", str(_REPO_ROOT / "scripts" / "run_g5_30yr.py"), "--config", str(run_toml)]
             if device and device != "auto":
                 cmd.extend(["--device", device])
-            if no_resume:
+            if rst_mode == "fresh" or no_resume:
                 cmd.append("--no-resume")
+            elif rst_mode == "from_run" and rst_ckpt:
+                cmd.append("--no-resume")
+                cmd.extend(["--init-from-restart", str(Path(rst_ckpt).expanduser())])
+                if rst_scope == "ocean_only":
+                    cmd.append("--init-ocean-only")
+                if rst_reset_clock:
+                    cmd.append("--reset-clock")
+            if rst_reset_ossp:
+                cmd.append("--reset-ossp")
 
             env = os.environ.copy()
             env["PYTHONPATH"] = str(_SRC_DIR)
@@ -1339,6 +1425,13 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .globe-card .g-sub { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }
   .globe-canvas { width: 100%; max-width: 310px; aspect-ratio: 1 / 1; margin: 0 auto; cursor: grab; border-radius: 10px; }
   .globe-canvas:active { cursor: grabbing; }
+  .globe-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .globe-head h3 { margin: 0; font-size: 13.5px; text-align: left; }
+  .globe-fs-btn { padding: 2px 7px; font-size: 12px; line-height: 1.25; border-radius: 6px; background: rgba(15, 23, 42, 0.72); border: 1px solid #334155; color: #94a3b8; cursor: pointer; flex-shrink: 0; }
+  .globe-fs-btn:hover { color: #e0f2fe; border-color: var(--accent); background: rgba(14, 165, 233, 0.18); }
+  .theater-tab { padding: 4px 10px; font-size: 11.5px; border-radius: 999px; background: rgba(15, 23, 42, 0.75); border: 1px solid #334155; color: #cbd5e1; cursor: pointer; }
+  .theater-tab:hover { border-color: var(--accent); color: #f8fafc; }
+  .theater-tab.active { background: rgba(14, 165, 233, 0.25); border-color: #38bdf8; color: #e0f2fe; font-weight: 700; }
   .cbar {
     height: 10px; border-radius: 5px; margin: 10px 16px 4px; border: 1px solid #334155;
   }
@@ -1442,6 +1535,29 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .doc-fig { margin: 16px 0; text-align: center; }
   .doc-fig img { max-width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); box-shadow: 0 4px 18px rgba(0,0,0,0.35); background: #f8fafc; }
   .doc-fig figcaption { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .rst-badge { display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+  .rst-badge.fresh { background: rgba(251, 191, 36, 0.16); color: var(--warn); border-color: rgba(251, 191, 36, 0.35); }
+  .rst-badge.from-run { background: rgba(52, 211, 153, 0.16); color: var(--accent-2); border-color: rgba(52, 211, 153, 0.35); }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(5, 10, 18, 0.78); backdrop-filter: blur(5px); z-index: 200; display: none; align-items: center; justify-content: center; padding: 18px; }
+  .modal-backdrop.open { display: flex; }
+  .modal-card { width: 100%; max-width: 680px; max-height: 90vh; overflow-y: auto; background: var(--panel); border: 1px solid #334155; border-radius: 14px; box-shadow: 0 20px 56px rgba(0, 0, 0, 0.6); padding: 20px 22px; }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .modal-head h2 { margin: 0; font-size: 16px; color: #f8fafc; }
+  .rst-section { margin-bottom: 14px; }
+  .rst-section-title { font-size: 12px; font-weight: 700; color: var(--accent); letter-spacing: 0.03em; margin-bottom: 8px; }
+  .rst-radio-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 640px) { .rst-radio-grid { grid-template-columns: 1fr; } }
+  .rst-radio-card { display: flex; flex-direction: column; gap: 4px; padding: 10px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+  .rst-radio-card:hover { border-color: #475569; }
+  .rst-radio-card.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.10); }
+  .rst-radio-card .r-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: #f1f5f9; }
+  .rst-radio-card .r-desc { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .rst-subbox { background: #0d1420; border: 1px solid #26344a; border-radius: 10px; padding: 12px 14px; margin-top: 10px; }
+  .rst-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+  @media (max-width: 640px) { .rst-row { grid-template-columns: 1fr; } }
+  .rst-hint { font-size: 11.5px; color: #93c5fd; background: rgba(56, 189, 248, 0.09); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 7px; padding: 7px 10px; margin-top: 8px; line-height: 1.45; }
+  .rst-preview { background: #080d14; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-family: var(--mono); font-size: 11.5px; color: #a5f3fc; word-break: break-all; line-height: 1.5; white-space: pre-wrap; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 </style>
 </head>
 <body>
@@ -1462,6 +1578,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <button id="lang-btn" onclick="toggleLang()">🌐 日本語 / EN</button>
     <button onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
     <button class="success" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
+    <button id="btn-restart-cfg" onclick="openRestartModal()">🔄 <span data-i18n="btn_restart_cfg">リスタート設定</span><span class="rst-badge" id="restart-mode-badge">自動再開</span></button>
     <button class="primary" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
     <button class="danger" id="btn-stop-run" onclick="stopManagedRun()" style="display:none;" data-i18n="btn_stop">■ ジョブを停止</button>
   </div>
@@ -1620,7 +1737,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <option value="mps">MPS GPU</option>
             <option value="cpu">CPU</option>
           </select>
-          <label class="switch" style="font-size:12px;"><input type="checkbox" id="launch-no-resume" /> <span data-i18n="lbl_no_resume">最初から (--no-resume)</span></label>
         </div>
       </div>
 
@@ -1665,12 +1781,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <p class="sub" style="margin:2px 0 0;" data-i18n="hima_sub">太陽入射角・レイリー散乱・薄明・海洋サングリント・植生・積雪/海氷・LWP/IWP 雲の物理合成地球儀（クリックで全画面表示）。</p>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-          <button onclick="openHimawariTheater()" style="font-size:12px; padding:5px 12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none;" data-i18n="btn_fullscreen">⛶ 全画面表示</button>
+          <button onclick="openGlobeTheater('himawari')" style="font-size:12px; padding:5px 12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none;" data-i18n="btn_fullscreen">⛶ 全画面表示</button>
         </div>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; justify-content:center;">
         <div id="hero-globe-wrap" style="position:relative; width:380px; height:380px; flex-shrink:0;">
-          <canvas id="globeHimawari" class="globe-canvas" width="380" height="380" style="width:380px; height:380px; max-width:380px; cursor:grab;"></canvas>
+          <canvas id="globeHimawari" class="globe-canvas" width="380" height="380" style="width:380px; height:380px; max-width:380px; cursor:grab;" ondblclick="openGlobeTheater('himawari')"></canvas>
         </div>
         <div style="flex:1; min-width:260px; max-width:460px; display:flex; flex-direction:column; gap:10px; font-size:12.5px;">
           <div style="display:flex; flex-wrap:wrap; gap:12px;">
@@ -1691,11 +1807,11 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <!-- FULLSCREEN THEATER MODAL FOR HIMAWARI RGB -->
+    <!-- 4K HIGH-RES FULLSCREEN THEATER MODAL FOR ALL 7 GLOBES -->
     <div id="hima-theater" style="display:none; position:fixed; inset:0; z-index:9999; background:radial-gradient(ellipse at center, #060d1c 0%, #02040a 72%, #000 100%); flex-direction:column; align-items:center; justify-content:center; user-select:none;">
-      <div style="position:absolute; top:14px; left:20px; right:20px; display:flex; justify-content:space-between; align-items:center; pointer-events:none;">
-        <div style="pointer-events:auto; background:rgba(7,12,24,0.72); border:1px solid rgba(56,189,248,0.3); padding:7px 14px; border-radius:10px; backdrop-filter:blur(8px);">
-          <div style="font-size:14px; font-weight:700; color:#e0f2fe;">🛰️ AOBA Himawari True-Color Theater</div>
+      <div style="position:absolute; top:14px; left:20px; right:20px; display:flex; justify-content:space-between; align-items:center; pointer-events:none; gap:10px;">
+        <div style="pointer-events:auto; background:rgba(7,12,24,0.76); border:1px solid rgba(56,189,248,0.3); padding:7px 14px; border-radius:10px; backdrop-filter:blur(8px);">
+          <div id="theater-title" style="font-size:14px; font-weight:700; color:#e0f2fe;">🛰️ AOBA Himawari True-Color Theater</div>
           <div id="theater-meta" style="font-size:11.5px; color:#94a3b8;" data-i18n="theater_hint">ドラッグで回転 / Esc で終了</div>
         </div>
         <div style="pointer-events:auto; display:flex; gap:8px;">
@@ -1703,12 +1819,33 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <button onclick="closeHimawariTheater()" style="background:rgba(127,29,29,0.85); color:#fecaca; border:1px solid rgba(248,113,113,0.5); padding:6px 14px; font-size:12px;" data-i18n="btn_close_esc">✕ 閉じる (Esc)</button>
         </div>
       </div>
-      <div id="theater-stage" style="position:relative; width:min(84vh,84vw); height:min(84vh,84vw);">
-        <canvas id="globeTheater" width="760" height="760" style="width:100%; height:100%; cursor:grab; background:transparent; border:none; border-radius:50%;"></canvas>
+      <div id="theater-stage" style="position:relative; width:min(80vh,80vw); height:min(80vh,80vw);">
+        <canvas id="globeTheater" width="1536" height="1536" style="width:100%; height:100%; cursor:grab; background:transparent; border:none; border-radius:50%;"></canvas>
+        <canvas id="globeTheaterStream" width="1536" height="1536" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none; border-radius:50%;"></canvas>
       </div>
-      <div style="position:absolute; bottom:16px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:center; background:rgba(7,12,24,0.78); border:1px solid rgba(56,189,248,0.3); padding:8px 16px; border-radius:12px; backdrop-filter:blur(8px); font-size:12px; color:#cbd5e1;">
-        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-tle" checked onchange="document.getElementById('hima-tle').checked=this.checked; markHeroDirty();" /> <span data-i18n="hima_tle">⚡ 雷・スプライト (TLE)</span></label>
-        <label style="display:flex; align-items:center; gap:5px;"><span data-i18n="hima_sun_off_short">太陽オフセット</span> <input type="range" min="-180" max="180" value="0" style="width:140px;" oninput="document.getElementById('hima-sun-offset').value=this.value; document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" /></label>
+      <div style="position:absolute; bottom:14px; display:flex; flex-direction:column; gap:7px; align-items:center; max-width:94vw;">
+        <div id="theater-cbar-wrap" style="display:none; width:min(420px, 84vw); background:rgba(7,12,24,0.78); border:1px solid rgba(56,189,248,0.25); padding:6px 12px; border-radius:10px; backdrop-filter:blur(8px);">
+          <div id="theater-cbar" class="cbar" style="margin:2px 4px 4px;"></div>
+          <div id="theater-cbar-labels" class="cbar-labels" style="padding:0 4px;"></div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:center; background:rgba(7,12,24,0.82); border:1px solid rgba(56,189,248,0.3); padding:7px 14px; border-radius:12px; backdrop-filter:blur(8px); font-size:12px; color:#cbd5e1;">
+          <div id="theater-switcher" style="display:flex; flex-wrap:wrap; gap:4px; align-items:center;">
+            <button class="theater-tab active" data-panel="himawari" onclick="switchTheaterPanel('himawari')">🛰️ RGB</button>
+            <button class="theater-tab" data-panel="t2" onclick="switchTheaterPanel('t2')">🌡️ T₂</button>
+            <button class="theater-tab" data-panel="ir" onclick="switchTheaterPanel('ir')">☁️ OLR</button>
+            <button class="theater-tab" data-panel="olr" onclick="switchTheaterPanel('olr')">🌧️ Precip</button>
+            <button class="theater-tab" data-panel="sst" onclick="switchTheaterPanel('sst')">🌊 SST</button>
+            <button class="theater-tab" data-panel="ocn" onclick="switchTheaterPanel('ocn')">🌀 Flow</button>
+            <button class="theater-tab" data-panel="lai" onclick="switchTheaterPanel('lai')">🌿 ESM</button>
+          </div>
+          <div id="theater-hima-ctrls" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; border-left:1px solid #334155; padding-left:10px;">
+            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-tle" checked onchange="document.getElementById('hima-tle').checked=this.checked; markHeroDirty();" /> <span data-i18n="hima_tle">⚡ 雷・スプライト (TLE)</span></label>
+            <label style="display:flex; align-items:center; gap:5px;"><span data-i18n="hima_sun_off_short">太陽オフセット</span> <input type="range" min="-180" max="180" value="0" style="width:120px;" oninput="document.getElementById('hima-sun-offset').value=this.value; document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" /></label>
+          </div>
+          <div id="theater-ocn-ctrls" style="display:none; flex-wrap:wrap; gap:8px; align-items:center; border-left:1px solid #334155; padding-left:10px;">
+            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-stream-chk" checked onchange="document.getElementById('ocn-stream-mini').checked=this.checked; resetStreamParticles();" /> <span data-i18n="lbl_stream">🌀流線</span></label>
+          </div>
+        </div>
       </div>
     </div>
     <div class="card">
@@ -1738,32 +1875,44 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="globes-3">
         <div class="globe-card">
-          <h3 data-i18n="g_t2_title" style="margin-bottom:8px;">地表付近気温 T<sub>2</sub> [°C]</h3>
-          <canvas id="globeT2" class="globe-canvas" width="300" height="300"></canvas>
-          <div class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
-          <div class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
+          <div class="globe-head">
+            <h3 id="g-t2-title" data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
+            <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
+          </div>
+          <canvas id="globeT2" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('t2')"></canvas>
+          <div id="g-t2-cbar" class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
+          <div id="g-t2-cbar-labels" class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
         </div>
         <div class="globe-card">
-          <h3 data-i18n="g_ir_title" style="margin-bottom:8px;">衛星赤外雲 OLR [W m⁻²]</h3>
-          <canvas id="globeIR" class="globe-canvas" width="300" height="300"></canvas>
-          <div class="cbar" style="background:linear-gradient(90deg, #f8fafc, #cbd5e1, #64748b, #1e3a5f, #0b1120);"></div>
-          <div class="cbar-labels"><span>110</span><span>180</span><span>250</span><span>320 W/m²</span></div>
+          <div class="globe-head">
+            <h3 id="g-ir-title" data-i18n="g_ir_title">衛星赤外雲 OLR [W m⁻²]</h3>
+            <button class="globe-fs-btn" onclick="openGlobeTheater('ir')" title="全画面表示 / Fullscreen">⛶</button>
+          </div>
+          <canvas id="globeIR" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('ir')"></canvas>
+          <div id="g-ir-cbar" class="cbar" style="background:linear-gradient(90deg, #f8fafc, #cbd5e1, #64748b, #1e3a5f, #0b1120);"></div>
+          <div id="g-ir-cbar-labels" class="cbar-labels"><span>110</span><span>180</span><span>250</span><span>320 W/m²</span></div>
         </div>
         <div class="globe-card">
-          <h3 data-i18n="g_olr_title" style="margin-bottom:8px;">降水量 Precip [mm d⁻¹]</h3>
-          <canvas id="globeOLR" class="globe-canvas" width="300" height="300"></canvas>
-          <div class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
-          <div class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
+          <div class="globe-head">
+            <h3 id="g-olr-title" data-i18n="g_olr_title">降水量 Precip [mm d⁻¹]</h3>
+            <button class="globe-fs-btn" onclick="openGlobeTheater('olr')" title="全画面表示 / Fullscreen">⛶</button>
+          </div>
+          <canvas id="globeOLR" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('olr')"></canvas>
+          <div id="g-olr-cbar" class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
+          <div id="g-olr-cbar-labels" class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
         </div>
         <div class="globe-card">
-          <h3 data-i18n="g_sst_title" style="margin-bottom:8px;">海面水温 SST [°C] &amp; 海氷</h3>
-          <canvas id="globeSST" class="globe-canvas" width="300" height="300"></canvas>
-          <div class="cbar" style="background:linear-gradient(90deg, #172554, #1d4ed8, #06b6d4, #22c55e, #facc15, #f97316, #b91c1c);"></div>
-          <div class="cbar-labels"><span>-2°C</span><span>+6°C</span><span>+15°C</span><span>+24°C</span><span>+32°C</span></div>
+          <div class="globe-head">
+            <h3 id="g-sst-title" data-i18n="g_sst_title">海面水温 SST [°C] &amp; 海氷</h3>
+            <button class="globe-fs-btn" onclick="openGlobeTheater('sst')" title="全画面表示 / Fullscreen">⛶</button>
+          </div>
+          <canvas id="globeSST" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('sst')"></canvas>
+          <div id="g-sst-cbar" class="cbar" style="background:linear-gradient(90deg, #172554, #1d4ed8, #06b6d4, #22c55e, #facc15, #f97316, #b91c1c);"></div>
+          <div id="g-sst-cbar-labels" class="cbar-labels"><span>-2°C</span><span>+6°C</span><span>+15°C</span><span>+24°C</span><span>+32°C</span></div>
         </div>
         <div class="globe-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
-            <h3 id="g-ocn-title" data-i18n="g_ocn_title" style="margin:0;">表層海流速 |u<sub>ocn</sub>|</h3>
+          <div class="globe-head">
+            <h3 id="g-ocn-title" data-i18n="g_ocn_title">表層海流速 |u<sub>ocn</sub>|</h3>
             <div style="display:flex; align-items:center; gap:5px;">
               <select id="ocn-panel-mode" onchange="onOcnPanelModeChange()" style="font-size:11px; padding:2px 5px; width:auto;">
                 <option value="ocean" data-i18n="opt_ocn_cur" selected>🌊 海流</option>
@@ -1772,40 +1921,44 @@ _HTML_PAGE = r"""<!DOCTYPE html>
               <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;">
                 <input type="checkbox" id="ocn-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_stream">🌀流線</span>
               </label>
+              <button class="globe-fs-btn" onclick="openGlobeTheater('ocn')" title="全画面表示 / Fullscreen">⛶</button>
             </div>
           </div>
           <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
-            <canvas id="globeOCN" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;"></canvas>
+            <canvas id="globeOCN" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;" ondblclick="openGlobeTheater('ocn')"></canvas>
             <canvas id="globeOCNStream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
           </div>
-          <div class="cbar" style="background:linear-gradient(90deg, #040d1c, #0c2d5c, #0284c7, #22d3ee, #fde047, #f97316);"></div>
+          <div id="g-ocn-cbar" class="cbar" style="background:linear-gradient(90deg, #040d1c, #0c2d5c, #0284c7, #22d3ee, #fde047, #f97316);"></div>
           <div id="g-ocn-cbar-labels" class="cbar-labels"><span>0.0</span><span>0.3</span><span>0.6</span><span>0.9</span><span>1.2+ m/s</span></div>
         </div>
         <div class="globe-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
-            <h3 id="g-esm-title" data-i18n="g_lai_title" style="margin:0;">葉面積指数 LAI [m² m⁻²]</h3>
-            <select id="esm-globe-field" onchange="fetchMonitorOnce()" style="font-size:11px; padding:2px 6px; width:auto; max-width:155px;">
-              <option value="lai" data-i18n="esm_lai">LAI (植生)</option>
-              <option value="h_canopy" data-i18n="esm_h_canopy">樹高 H_c [m]</option>
-              <option value="f_evg" data-i18n="esm_f_evg">常緑率 f_evg</option>
-              <option value="f_c4" data-i18n="esm_f_c4">C₄草本率 f_c4</option>
-              <option value="o3_tco_du" data-i18n="esm_o3">全オゾン O₃ [DU]</option>
-              <option value="lightning_flash_rate" data-i18n="esm_lgt">発雷頻度 [fl/km²/yr]</option>
-              <option value="sprite_rate" data-i18n="esm_sprite">レッドスプライト・ハロー</option>
-              <option value="elves_rate" data-i18n="esm_elves">エルブス ELVES</option>
-              <option value="blue_jet_rate" data-i18n="esm_bjet">ブルージェット</option>
-              <option value="gigantic_jet_rate" data-i18n="esm_gjet">巨大ジェット</option>
-              <option value="volc_aod" data-i18n="esm_aod">火山・エアロゾル AOD</option>
-              <option value="f_wetland" data-i18n="esm_wet">湿地・湖沼被覆率</option>
-              <option value="d18o_precip_permil" data-i18n="esm_d18o">降水 δ¹⁸O [‰]</option>
-              <option value="co2_sfc_ppmv" data-i18n="esm_co2">地表 CO₂ [ppmv]</option>
-              <option value="ocn_chl_sfc" data-i18n="esm_chl">海洋 Chl [mg/m³]</option>
-              <option value="ocn_o2_sfc" data-i18n="esm_o2">海洋溶存 O₂ [mmol/m³]</option>
-              <option value="wave_hs_m" data-i18n="esm_wave">有義波高 H_s [m]</option>
-            </select>
+          <div class="globe-head">
+            <h3 id="g-esm-title" data-i18n="g_lai_title">葉面積指数 LAI [m² m⁻²]</h3>
+            <div style="display:flex; align-items:center; gap:5px;">
+              <select id="esm-globe-field" onchange="fetchMonitorOnce()" style="font-size:11px; padding:2px 6px; width:auto; max-width:140px;">
+                <option value="lai" data-i18n="esm_lai">LAI (植生)</option>
+                <option value="h_canopy" data-i18n="esm_h_canopy">樹高 H_c [m]</option>
+                <option value="f_evg" data-i18n="esm_f_evg">常緑率 f_evg</option>
+                <option value="f_c4" data-i18n="esm_f_c4">C₄草本率 f_c4</option>
+                <option value="o3_tco_du" data-i18n="esm_o3">全オゾン O₃ [DU]</option>
+                <option value="lightning_flash_rate" data-i18n="esm_lgt">発雷頻度 [fl/km²/yr]</option>
+                <option value="sprite_rate" data-i18n="esm_sprite">レッドスプライト・ハロー</option>
+                <option value="elves_rate" data-i18n="esm_elves">エルブス ELVES</option>
+                <option value="blue_jet_rate" data-i18n="esm_bjet">ブルージェット</option>
+                <option value="gigantic_jet_rate" data-i18n="esm_gjet">巨大ジェット</option>
+                <option value="volc_aod" data-i18n="esm_aod">火山・エアロゾル AOD</option>
+                <option value="f_wetland" data-i18n="esm_wet">湿地・湖沼被覆率</option>
+                <option value="d18o_precip_permil" data-i18n="esm_d18o">降水 δ¹⁸O [‰]</option>
+                <option value="co2_sfc_ppmv" data-i18n="esm_co2">地表 CO₂ [ppmv]</option>
+                <option value="ocn_chl_sfc" data-i18n="esm_chl">海洋 Chl [mg/m³]</option>
+                <option value="ocn_o2_sfc" data-i18n="esm_o2">海洋溶存 O₂ [mmol/m³]</option>
+                <option value="wave_hs_m" data-i18n="esm_wave">有義波高 H_s [m]</option>
+              </select>
+              <button class="globe-fs-btn" onclick="openGlobeTheater('lai')" title="全画面表示 / Fullscreen">⛶</button>
+            </div>
           </div>
           <div id="g-esm-sub" class="g-sub" style="display:none;"></div>
-          <canvas id="globeLAI" class="globe-canvas" width="300" height="300"></canvas>
+          <canvas id="globeLAI" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('lai')"></canvas>
           <div id="g-esm-cbar" class="cbar" style="background:linear-gradient(90deg, #92704a, #a3a332, #4d9e38, #15803d, #064e3b);"></div>
           <div id="g-esm-cbar-labels" class="cbar-labels"><span>0</span><span>2</span><span>4</span><span>7 m²/m²</span></div>
         </div>
@@ -1886,6 +2039,93 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     </div>
   </div>
 </main>
+
+<!-- START / RESTART CONFIGURATION MODAL -->
+<div class="modal-backdrop" id="restart-modal" onclick="if(event.target===this) closeRestartModal();">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rst-modal-title">
+    <div class="modal-head">
+      <h2 id="rst-modal-title" data-i18n="rst_modal_title">🔄 開始・リスタート設定</h2>
+      <button onclick="closeRestartModal()" style="padding:4px 10px; font-size:12px;">✕</button>
+    </div>
+
+    <div class="rst-section">
+      <div class="rst-section-title" data-i18n="rst_sec_mode">1. 開始モード</div>
+      <div class="rst-radio-grid">
+        <label class="rst-radio-card active" id="rst-card-auto" onclick="onRestartModeChange('auto')">
+          <div class="r-head"><input type="radio" name="rst-mode" value="auto" checked /> <span data-i18n="rst_mode_auto">自動再開 / 初期値</span></div>
+          <div class="r-desc" data-i18n="rst_mode_auto_desc">出力先にチェックポイントがあれば続きから、なければ初期値から開始</div>
+        </label>
+        <label class="rst-radio-card" id="rst-card-fresh" onclick="onRestartModeChange('fresh')">
+          <div class="r-head"><input type="radio" name="rst-mode" value="fresh" /> <span data-i18n="rst_mode_fresh">初期値から新規開始</span></div>
+          <div class="r-desc" data-i18n="rst_mode_fresh_desc">既存チェックポイントを無視し、初期条件から開始 (--no-resume)</div>
+        </label>
+        <label class="rst-radio-card" id="rst-card-from_run" onclick="onRestartModeChange('from_run')">
+          <div class="r-head"><input type="radio" name="rst-mode" value="from_run" /> <span data-i18n="rst_mode_from_run">既存実験から引き継ぎ</span></div>
+          <div class="r-desc" data-i18n="rst_mode_from_run_desc">任意の実験の最終年または任意の年から開始（異解像度も自動補間）</div>
+        </label>
+      </div>
+
+      <div class="rst-subbox" id="rst-from-run-box" style="display:none;">
+        <div class="rst-row">
+          <div>
+            <label style="font-size:11.5px; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="rst_lbl_src_dir">引き継ぎ元の実験ディレクトリ</label>
+            <select id="rst-src-dir" onchange="onRestartSrcDirChange(this.value)"></select>
+          </div>
+          <div>
+            <label style="font-size:11.5px; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="rst_lbl_ckpt">チェックポイント（最新 / 任意の年）</label>
+            <select id="rst-ckpt-select" onchange="updateRestartPreview()"></select>
+          </div>
+        </div>
+        <div class="rst-row" style="margin-bottom:6px;">
+          <div>
+            <label style="font-size:11.5px; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="rst_lbl_scope">引き継ぎ範囲</label>
+            <select id="rst-scope" onchange="onRestartScopeChange(this.value)">
+              <option value="full" data-i18n="rst_scope_full">全コンポーネント（大気・CRM・海洋・海氷・陸面）</option>
+              <option value="ocean_only" data-i18n="rst_scope_ocean">海洋のみ（3D OGCM・BGC・海氷のみ / 大気・陸面は初期値）</option>
+            </select>
+          </div>
+          <div style="display:flex; flex-direction:column; justify-content:center; gap:6px; padding-top:14px;">
+            <label class="switch" style="font-size:12px;"><input type="checkbox" id="rst-reset-clock" onchange="updateRestartPreview()" /> <span data-i18n="rst_lbl_reset_clock">時刻を Year 1 (start_date) にリセット</span></label>
+            <label class="switch" style="font-size:12px;"><input type="checkbox" id="rst-reset-ossp" onchange="updateRestartPreview()" /> <span data-i18n="rst_lbl_reset_ossp">OSSP 蒸留ウェイトをリセット (--reset-ossp)</span></label>
+          </div>
+        </div>
+        <div class="rst-hint" data-i18n="rst_remap_hint">💡 Universal Grid Remap 対応: glevel・nz・z_top・CRM数・海洋解像度が元実験と異なっていても、自動的に球面・鉛直補間して接続します。</div>
+      </div>
+    </div>
+
+    <div class="rst-section">
+      <div class="rst-section-title" data-i18n="rst_sec_dir">2. 出力ディレクトリの扱い</div>
+      <div class="rst-radio-grid">
+        <label class="rst-radio-card active" id="rst-dir-current" onclick="onRestartDirPolicyChange('current')">
+          <div class="r-head"><input type="radio" name="rst-dir-policy" value="current" checked /> <span data-i18n="rst_dir_current">現在の設定先を使う</span></div>
+          <div class="r-desc" data-i18n="rst_dir_current_desc">output.out_dir にそのまま出力（継続／上書き）</div>
+        </label>
+        <label class="rst-radio-card" id="rst-dir-new_auto" onclick="onRestartDirPolicyChange('new_auto')">
+          <div class="r-head"><input type="radio" name="rst-dir-policy" value="new_auto" /> <span data-i18n="rst_dir_new_auto">新規ディレクトリを自動作成</span></div>
+          <div class="r-desc" data-i18n="rst_dir_new_auto_desc">タイムスタンプ付きの別ディレクトリを自動生成して分離</div>
+        </label>
+        <label class="rst-radio-card" id="rst-dir-new_custom" onclick="onRestartDirPolicyChange('new_custom')">
+          <div class="r-head"><input type="radio" name="rst-dir-policy" value="new_custom" /> <span data-i18n="rst_dir_new_custom">新しいディレクトリ名を指定</span></div>
+          <div class="r-desc" data-i18n="rst_dir_new_custom_desc">任意の実験名または絶対パスを新規作成して分離</div>
+        </label>
+      </div>
+      <div id="rst-custom-dir-wrap" style="display:none; margin-top:8px;">
+        <input type="text" id="rst-custom-dir" placeholder="例: exp_pinatubo_branch または /Users/.../my_run" oninput="updateRestartPreview()" />
+      </div>
+    </div>
+
+    <div class="rst-section" style="margin-bottom:0;">
+      <div class="rst-section-title" data-i18n="rst_sec_preview">3. 実行プレビュー</div>
+      <div class="rst-preview" id="rst-preview-box">-</div>
+    </div>
+
+    <div class="modal-foot">
+      <button onclick="closeRestartModal()" data-i18n="rst_btn_cancel">キャンセル</button>
+      <button class="success" onclick="applyRestartModal()" data-i18n="rst_btn_apply">設定を反映</button>
+      <button class="primary" onclick="applyRestartModal(); launchFromStudio();" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
+    </div>
+  </div>
+</div>
 
 <div class="toast" id="toast"></div>
 
@@ -1969,7 +2209,33 @@ const I18N = {
     mon_ctrl_title: "実行コントロール ＆ リアルタイム監視",
     mon_ctrl_sub: "GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
     btn_load_flagship: "🚀 高解像 Full-ESM 読込",
-    lbl_no_resume: "最初から (--no-resume)",
+    btn_restart_cfg: "リスタート設定",
+    rst_modal_title: "🔄 開始・リスタート設定",
+    rst_sec_mode: "1. 開始モード",
+    rst_mode_auto: "自動再開 / 初期値",
+    rst_mode_auto_desc: "出力先にチェックポイントがあれば続きから、なければ初期値から開始",
+    rst_mode_fresh: "初期値から新規開始",
+    rst_mode_fresh_desc: "既存チェックポイントを無視し、初期条件から開始 (--no-resume)",
+    rst_mode_from_run: "既存実験から引き継ぎ",
+    rst_mode_from_run_desc: "任意の実験の最終年または任意の年から開始（異解像度も自動補間）",
+    rst_lbl_src_dir: "引き継ぎ元の実験ディレクトリ",
+    rst_lbl_ckpt: "チェックポイント（最新 / 任意の年）",
+    rst_lbl_scope: "引き継ぎ範囲",
+    rst_scope_full: "全コンポーネント（大気・CRM・海洋・海氷・陸面）",
+    rst_scope_ocean: "海洋のみ（3D OGCM・BGC・海氷のみ / 大気・陸面は初期値）",
+    rst_lbl_reset_clock: "時刻を Year 1 (start_date) にリセット",
+    rst_lbl_reset_ossp: "OSSP 蒸留ウェイトをリセット (--reset-ossp)",
+    rst_remap_hint: "💡 Universal Grid Remap 対応: glevel・nz・z_top・CRM数・海洋解像度が元実験と異なっていても、自動的に球面・鉛直補間して接続します。",
+    rst_sec_dir: "2. 出力ディレクトリの扱い",
+    rst_dir_current: "現在の設定先を使う",
+    rst_dir_current_desc: "output.out_dir にそのまま出力（継続／上書き）",
+    rst_dir_new_auto: "新規ディレクトリを自動作成",
+    rst_dir_new_auto_desc: "タイムスタンプ付きの別ディレクトリを自動生成して分離",
+    rst_dir_new_custom: "新しいディレクトリ名を指定",
+    rst_dir_new_custom_desc: "任意の実験名または絶対パスを新規作成して分離",
+    rst_sec_preview: "3. 実行プレビュー",
+    rst_btn_cancel: "キャンセル",
+    rst_btn_apply: "設定を反映",
     btn_stop: "■ ジョブを停止",
     lbl_watch_dir: "監視対象の出力ディレクトリ",
     lbl_watch_src: "表示ソース",
@@ -2111,7 +2377,33 @@ const I18N = {
     mon_ctrl_title: "Run Control & Live Monitor",
     mon_ctrl_sub: "Spawns runs or attaches to active runs without disturbing GPU compute; regrids 6-globe previews strictly on CPU.",
     btn_load_flagship: "🚀 Load High-Res Full-ESM",
-    lbl_no_resume: "Fresh Start (--no-resume)",
+    btn_restart_cfg: "Restart",
+    rst_modal_title: "🔄 Start & Restart Options",
+    rst_sec_mode: "1. Start Mode",
+    rst_mode_auto: "Auto Resume / Fresh",
+    rst_mode_auto_desc: "Resume if a checkpoint exists in output dir, otherwise start from initial conditions",
+    rst_mode_fresh: "Fresh Initial Start",
+    rst_mode_fresh_desc: "Ignore existing checkpoints and start cleanly from scratch (--no-resume)",
+    rst_mode_from_run: "Branch from Existing Run",
+    rst_mode_from_run_desc: "Start from the end or any specific year of another run (cross-resolution auto-remapped)",
+    rst_lbl_src_dir: "Source Experiment Directory",
+    rst_lbl_ckpt: "Checkpoint (Latest / Specific Year)",
+    rst_lbl_scope: "Components to Restore",
+    rst_scope_full: "Full Coupled State (Atmosphere, CRM, Ocean, Sea Ice, Land)",
+    rst_scope_ocean: "Ocean Only (3D OGCM, BGC, Sea Ice; fresh Atmosphere & Land)",
+    rst_lbl_reset_clock: "Reset simulation clock to Year 1 (start_date)",
+    rst_lbl_reset_ossp: "Reset OSSP student weights (--reset-ossp)",
+    rst_remap_hint: "💡 Universal Grid Remap: Different glevel, nz, z_top, CRM count, or ocean resolution is automatically remapped across spherical and vertical grids.",
+    rst_sec_dir: "2. Output Directory",
+    rst_dir_current: "Use Current Output Dir",
+    rst_dir_current_desc: "Write directly into output.out_dir (continue / overwrite)",
+    rst_dir_new_auto: "Create New Auto Dir",
+    rst_dir_new_auto_desc: "Auto-create a separate timestamped branch directory",
+    rst_dir_new_custom: "Specify New Dir Name",
+    rst_dir_new_custom_desc: "Create a separate directory using a custom name or path",
+    rst_sec_preview: "3. Launch Preview",
+    rst_btn_cancel: "Cancel",
+    rst_btn_apply: "Apply Settings",
     btn_stop: "■ Stop GUI Run",
     lbl_watch_dir: "Target Output Directory",
     lbl_watch_src: "Data Source",
@@ -2288,6 +2580,7 @@ function applyLanguage() {
 function toggleLang() {
   LANG = LANG === "ja" ? "en" : "ja";
   applyLanguage();
+  updateRestartBadge();
   showToast(LANG === "ja" ? "表示言語を日本語に切り替えました" : "Switched UI language to English");
 }
 
@@ -3113,13 +3406,229 @@ async function resetAll() {
 }
 function copyRunCmd() { navigator.clipboard.writeText(document.getElementById("run-cmd-box").textContent); showToast(LANG==="ja" ? "コマンドをコピーしました" : "Copied command to clipboard"); }
 
+/* --- START / RESTART CONFIGURATION MODAL --- */
+const RESTART_CFG = {
+  mode: "auto",          // "auto" | "fresh" | "from_run"
+  src_dir: "",
+  init_from_restart: "",
+  ckpt_label: "",
+  scope: "full",         // "full" | "ocean_only"
+  reset_clock: false,
+  reset_ossp: false,
+  dir_policy: "current", // "current" | "new_auto" | "new_custom"
+  custom_out_dir: "",
+};
+let _RST_CKPTS = [];
+
+function updateRestartBadge() {
+  const b = document.getElementById("restart-mode-badge");
+  if (!b) return;
+  const ja = LANG === "ja";
+  b.classList.remove("fresh", "from-run");
+  if (RESTART_CFG.mode === "fresh") {
+    b.classList.add("fresh");
+    b.textContent = ja ? "初期値" : "Fresh";
+  } else if (RESTART_CFG.mode === "from_run") {
+    b.classList.add("from-run");
+    const sc = RESTART_CFG.scope === "ocean_only" ? (ja ? "海洋のみ" : "Ocean") : (ja ? "引継" : "Branch");
+    const yr = RESTART_CFG.ckpt_label ? ` ${RESTART_CFG.ckpt_label}` : "";
+    b.textContent = `${sc}${yr}`;
+  } else {
+    b.textContent = ja ? "自動再開" : "Auto";
+  }
+}
+
+async function openRestartModal() {
+  const modal = document.getElementById("restart-modal");
+  modal.classList.add("open");
+  const srcSel = document.getElementById("rst-src-dir");
+  try {
+    const r = await fetch("/api/runs/discover");
+    const d = await r.json();
+    const dirs = d.discovered_dirs || [];
+    srcSel.innerHTML = "";
+    if (dirs.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = LANG === "ja" ? "(既存実験が見つかりません)" : "(No existing runs found)";
+      srcSel.appendChild(opt);
+    } else {
+      for (const dir of dirs) {
+        const opt = document.createElement("option");
+        opt.value = dir;
+        opt.textContent = dir.split("/").slice(-2).join("/");
+        opt.title = dir;
+        srcSel.appendChild(opt);
+      }
+    }
+    if (RESTART_CFG.src_dir && dirs.includes(RESTART_CFG.src_dir)) {
+      srcSel.value = RESTART_CFG.src_dir;
+    } else if (dirs.length > 0) {
+      srcSel.value = dirs[0];
+    }
+  } catch (_) {}
+  onRestartModeChange(RESTART_CFG.mode);
+  document.getElementById("rst-scope").value = RESTART_CFG.scope;
+  document.getElementById("rst-reset-clock").checked = !!RESTART_CFG.reset_clock;
+  document.getElementById("rst-reset-ossp").checked = !!RESTART_CFG.reset_ossp;
+  document.getElementById("rst-custom-dir").value = RESTART_CFG.custom_out_dir || "";
+  onRestartDirPolicyChange(RESTART_CFG.dir_policy);
+  if (srcSel.value) {
+    await onRestartSrcDirChange(srcSel.value);
+  } else {
+    updateRestartPreview();
+  }
+}
+
+function closeRestartModal() {
+  document.getElementById("restart-modal").classList.remove("open");
+}
+
+function onRestartModeChange(mode) {
+  for (const m of ["auto", "fresh", "from_run"]) {
+    const card = document.getElementById(`rst-card-${m}`);
+    if (card) card.classList.toggle("active", m === mode);
+    const inp = card ? card.querySelector("input[type=radio]") : null;
+    if (inp) inp.checked = (m === mode);
+  }
+  document.getElementById("rst-from-run-box").style.display = (mode === "from_run") ? "block" : "none";
+  if (mode === "from_run" && document.querySelector("input[name='rst-dir-policy']:checked")?.value === "current") {
+    onRestartDirPolicyChange("new_auto");
+  }
+  updateRestartPreview();
+}
+
+async function onRestartSrcDirChange(dirPath) {
+  const sel = document.getElementById("rst-ckpt-select");
+  sel.innerHTML = `<option value="">${LANG==="ja"?"読み込み中...":"Loading..."}</option>`;
+  _RST_CKPTS = [];
+  if (!dirPath) { updateRestartPreview(); return; }
+  try {
+    const r = await fetch(`/api/runs/restarts?dir=${encodeURIComponent(dirPath)}`);
+    const d = await r.json();
+    _RST_CKPTS = d.checkpoints || [];
+  } catch (_) { _RST_CKPTS = []; }
+  sel.innerHTML = "";
+  if (_RST_CKPTS.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = LANG === "ja" ? "(restart.pt が見つかりません)" : "(No restart.pt found)";
+    sel.appendChild(opt);
+  } else {
+    _RST_CKPTS.forEach((ck, i) => {
+      const opt = document.createElement("option");
+      opt.value = ck.abs_path;
+      const prefix = i === 0 ? (LANG === "ja" ? "★ 最新: " : "★ Latest: ") : "";
+      const yrTxt = ck.year != null
+        ? (ck.kind === "mid_year" ? `Year ${String(ck.year).padStart(4, "0")} (${LANG==="ja"?"途中":"mid"})` : `Year ${String(ck.year).padStart(4, "0")} (${LANG==="ja"?"年末":"end"})`)
+        : ck.rel_path;
+      opt.textContent = `${prefix}${yrTxt} [${ck.size_mb} MB]`;
+      opt.dataset.shortLabel = ck.year != null ? `Y${ck.year}` : ck.rel_path;
+      sel.appendChild(opt);
+    });
+    if (RESTART_CFG.init_from_restart && _RST_CKPTS.some(c => c.abs_path === RESTART_CFG.init_from_restart)) {
+      sel.value = RESTART_CFG.init_from_restart;
+    }
+  }
+  updateRestartPreview();
+}
+
+function onRestartScopeChange(scope) {
+  if (scope === "ocean_only") {
+    document.getElementById("rst-reset-clock").checked = true;
+  }
+  updateRestartPreview();
+}
+
+function onRestartDirPolicyChange(policy) {
+  for (const p of ["current", "new_auto", "new_custom"]) {
+    const card = document.getElementById(`rst-dir-${p}`);
+    if (card) card.classList.toggle("active", p === policy);
+    const inp = card ? card.querySelector("input[type=radio]") : null;
+    if (inp) inp.checked = (p === policy);
+  }
+  document.getElementById("rst-custom-dir-wrap").style.display = (policy === "new_custom") ? "block" : "none";
+  updateRestartPreview();
+}
+
+function _readRestartModalValues() {
+  const mode = document.querySelector("input[name='rst-mode']:checked")?.value || "auto";
+  const dir_policy = document.querySelector("input[name='rst-dir-policy']:checked")?.value || "current";
+  const ckptSel = document.getElementById("rst-ckpt-select");
+  const selOpt = ckptSel && ckptSel.selectedIndex >= 0 ? ckptSel.options[ckptSel.selectedIndex] : null;
+  return {
+    mode,
+    src_dir: document.getElementById("rst-src-dir")?.value || "",
+    init_from_restart: ckptSel?.value || "",
+    ckpt_label: selOpt?.dataset?.shortLabel || "",
+    scope: document.getElementById("rst-scope")?.value || "full",
+    reset_clock: !!document.getElementById("rst-reset-clock")?.checked,
+    reset_ossp: !!document.getElementById("rst-reset-ossp")?.checked,
+    dir_policy,
+    custom_out_dir: (document.getElementById("rst-custom-dir")?.value || "").trim(),
+  };
+}
+
+function updateRestartPreview() {
+  const box = document.getElementById("rst-preview-box");
+  if (!box) return;
+  const v = _readRestartModalValues();
+  const ja = LANG === "ja";
+  const outCfg = (STATE.config && STATE.config.output) || {};
+  const g = (STATE.config && STATE.config.grid && STATE.config.grid.glevel) || 5;
+  const yrs = outCfg.years || 30;
+  const baseDir = (outCfg.out_dir || "").trim() || `aoba_outputs/glevel${g}_${yrs}yr`;
+  let targetDir = baseDir;
+  if (v.dir_policy === "new_auto") {
+    const tag = (v.mode === "from_run" && v.scope === "ocean_only") ? "ocn" : (v.mode === "from_run" ? "branch" : "fresh");
+    targetDir = `${baseDir}_${tag}_YYYYMMDD_HHMMSS`;
+  } else if (v.dir_policy === "new_custom") {
+    targetDir = v.custom_out_dir || (ja ? "(ディレクトリ名を入力してください)" : "(enter directory name)");
+  }
+  const flags = [];
+  if (v.mode === "fresh") {
+    flags.push("--no-resume");
+  } else if (v.mode === "from_run") {
+    flags.push("--no-resume");
+    flags.push(`--init-from-restart "${v.init_from_restart || (ja ? '(未選択)' : '(none)')}"`);
+    if (v.scope === "ocean_only") flags.push("--init-ocean-only");
+    if (v.reset_clock) flags.push("--reset-clock");
+  }
+  if (v.reset_ossp) flags.push("--reset-ossp");
+  box.textContent = `out_dir: ${targetDir}\nCLI: run_g5_30yr.py --config run_config.toml ${flags.join(" ")}`;
+}
+
+function applyRestartModal() {
+  const v = _readRestartModalValues();
+  Object.assign(RESTART_CFG, v);
+  updateRestartBadge();
+  closeRestartModal();
+  showToast(LANG === "ja" ? "開始・リスタート設定を反映しました" : "Updated start & restart settings");
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.getElementById("restart-modal")?.classList.contains("open")) {
+    closeRestartModal();
+  }
+});
+
 /* --- EXECUTION & LIVE MONITORING --- */
 async function launchFromStudio() {
-  const dev = document.getElementById("launch-device").value;
-  const noRes = document.getElementById("launch-no-resume").checked;
+  const devEl = document.getElementById("launch-device");
+  const dev = devEl ? devEl.value : "auto";
+  if (RESTART_CFG.mode === "from_run" && !RESTART_CFG.init_from_restart) {
+    openRestartModal();
+    showToast(LANG === "ja" ? "リスタート元のチェックポイントを選択してください" : "Please select a source restart checkpoint");
+    return;
+  }
   const res = await fetch("/api/run/start", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ config: STATE.config, device: dev, no_resume: noRes }),
+    body: JSON.stringify({
+      config: STATE.config,
+      device: dev,
+      no_resume: RESTART_CFG.mode === "fresh",
+      restart_opts: RESTART_CFG,
+    }),
   });
   const data = await res.json();
   if (!data.ok) { alert((LANG==="ja"?"実行エラー: ":"Launch error: ") + data.error); return; }
@@ -3499,28 +4008,116 @@ function getHeroGeo() {
   return GLOBE_VIEW.heroGeoCache;
 }
 
+function _computeTheaterPixelSize() {
+  const stage = document.getElementById("theater-stage");
+  const cssPx = (stage && stage.clientWidth > 100)
+    ? Math.max(stage.clientWidth, stage.clientHeight)
+    : Math.min(window.innerHeight, window.innerWidth) * 0.80;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  // Snap to 64px multiples, capped at 2048px for razor-sharp 4K/Retina CPU Canvas2D rendering
+  return Math.max(1088, Math.min(2048, Math.round((cssPx * dpr) / 64) * 64));
+}
+
+function _syncTheaterCanvasResolution(targetSize) {
+  const cv = document.getElementById("globeTheater");
+  const st = document.getElementById("globeTheaterStream");
+  if (cv && (cv.width !== targetSize || cv.height !== targetSize)) {
+    cv.width = targetSize; cv.height = targetSize;
+  }
+  if (st && (st.width !== targetSize || st.height !== targetSize)) {
+    st.width = targetSize; st.height = targetSize;
+  }
+}
+
 function getTheaterGeo() {
-  if (GLOBE_VIEW.theaterGeoCache && Math.abs(GLOBE_VIEW.theaterGeoCacheLat - GLOBE_VIEW.lat0) < 0.05) return GLOBE_VIEW.theaterGeoCache;
+  const sz = _computeTheaterPixelSize();
+  _syncTheaterCanvasResolution(sz);
+  if (
+    GLOBE_VIEW.theaterGeoCache &&
+    GLOBE_VIEW.theaterGeoCache.size === sz &&
+    Math.abs(GLOBE_VIEW.theaterGeoCacheLat - GLOBE_VIEW.lat0) < 0.05
+  ) {
+    return GLOBE_VIEW.theaterGeoCache;
+  }
   GLOBE_VIEW.theaterGeoCacheLat = GLOBE_VIEW.lat0;
-  GLOBE_VIEW.theaterGeoCache = buildOrthographicCache(GLOBE_VIEW.lat0, 760, 344);
+  GLOBE_VIEW.theaterGeoCache = buildOrthographicCache(GLOBE_VIEW.lat0, sz, Math.round(sz * 0.453));
   return GLOBE_VIEW.theaterGeoCache;
 }
 
 let _theaterOpen = false;
-function openHimawariTheater() {
+let _theaterPanel = "himawari"; // "himawari" | "t2" | "ir" | "olr" | "sst" | "ocn" | "lai"
+
+function _syncTheaterHUD() {
+  const p = _theaterPanel;
+  const titleEl = document.getElementById("theater-title");
+  const himaCtrls = document.getElementById("theater-hima-ctrls");
+  const ocnCtrls = document.getElementById("theater-ocn-ctrls");
+  const cbarWrap = document.getElementById("theater-cbar-wrap");
+  const cbarEl = document.getElementById("theater-cbar");
+  const cbarLbl = document.getElementById("theater-cbar-labels");
+  document.querySelectorAll("#theater-switcher .theater-tab").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.panel === p);
+  });
+  if (himaCtrls) himaCtrls.style.display = (p === "himawari") ? "flex" : "none";
+  if (ocnCtrls) ocnCtrls.style.display = (p === "ocn") ? "flex" : "none";
+  const stChk = document.getElementById("theater-stream-chk");
+  if (stChk) stChk.checked = document.getElementById("ocn-stream-mini")?.checked ?? true;
+
+  if (p === "himawari") {
+    if (titleEl) titleEl.textContent = "🛰️ AOBA Himawari True-Color Theater (4K)";
+    if (cbarWrap) cbarWrap.style.display = "none";
+  } else {
+    const map = {
+      t2:  { titleId: "g-t2-title",  cbarId: "g-t2-cbar",  lblId: "g-t2-cbar-labels",  icon: "🌡️" },
+      ir:  { titleId: "g-ir-title",  cbarId: "g-ir-cbar",  lblId: "g-ir-cbar-labels",  icon: "☁️" },
+      olr: { titleId: "g-olr-title", cbarId: "g-olr-cbar", lblId: "g-olr-cbar-labels", icon: "🌧️" },
+      sst: { titleId: "g-sst-title", cbarId: "g-sst-cbar", lblId: "g-sst-cbar-labels", icon: "🌊" },
+      ocn: { titleId: "g-ocn-title", cbarId: "g-ocn-cbar", lblId: "g-ocn-cbar-labels", icon: "🌀" },
+      lai: { titleId: "g-esm-title", cbarId: "g-esm-cbar", lblId: "g-esm-cbar-labels", icon: "🌿" },
+    };
+    const m = map[p];
+    const srcTitle = m ? (document.getElementById(m.titleId)?.textContent || p.toUpperCase()) : p.toUpperCase();
+    if (titleEl) titleEl.textContent = `${m ? m.icon : "🌍"} ${srcTitle}`;
+    if (cbarWrap && m) {
+      const srcCbar = document.getElementById(m.cbarId);
+      const srcLbl = document.getElementById(m.lblId);
+      if (cbarEl && srcCbar) cbarEl.style.background = srcCbar.style.background;
+      if (cbarLbl && srcLbl) cbarLbl.innerHTML = srcLbl.innerHTML;
+      cbarWrap.style.display = "block";
+    }
+  }
+  const ts = document.getElementById("globeTheaterStream");
+  if (ts && p !== "ocn") ts.getContext("2d").clearRect(0, 0, ts.width, ts.height);
+}
+
+function switchTheaterPanel(panel) {
+  _theaterPanel = panel || "himawari";
+  _syncTheaterHUD();
+  markHeroDirty();
+  _lastRenderKey = "";
+  _lastHeroKey = "";
+}
+
+function openGlobeTheater(panel = "himawari") {
   const el = document.getElementById("hima-theater");
   if (!el) return;
+  _theaterPanel = panel || "himawari";
   el.style.display = "flex";
   _theaterOpen = true;
+  _syncTheaterHUD();
   markHeroDirty();
+  _lastRenderKey = "";
+  _lastHeroKey = "";
   resetStreamParticles();
   const ts = document.getElementById("globeTheaterStream");
   if (ts) ts.getContext("2d").clearRect(0, 0, ts.width, ts.height);
 }
+function openHimawariTheater() { openGlobeTheater("himawari"); }
 function closeHimawariTheater() {
   const el = document.getElementById("hima-theater");
   if (el) el.style.display = "none";
   _theaterOpen = false;
+  _lastRenderKey = "";
   if (document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
   }
@@ -3537,6 +4134,12 @@ function toggleBrowserFullscreen() {
 window.addEventListener("keydown", e => {
   if (e.key === "Escape" && _theaterOpen) closeHimawariTheater();
 });
+window.addEventListener("resize", () => {
+  if (_theaterOpen) { markHeroDirty(); _lastRenderKey = ""; _lastHeroKey = ""; }
+});
+document.addEventListener("fullscreenchange", () => {
+  if (_theaterOpen) { markHeroDirty(); _lastRenderKey = ""; _lastHeroKey = ""; }
+});
 
 let _heroDirty = true;
 function markHeroDirty() { _heroDirty = true; }
@@ -3551,12 +4154,12 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
     const g = ctx.createRadialGradient(geo.cx, geo.cy, geo.R*0.2, geo.cx, geo.cy, geo.R);
     g.addColorStop(0, "#12325c"); g.addColorStop(1, "#050b18");
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R, 0, Math.PI*2); ctx.fill();
-    ctx.fillStyle = "#bae6fd"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
+    ctx.fillStyle = "#bae6fd"; ctx.font = `${Math.max(13, Math.round(W * 0.028))}px sans-serif`; ctx.textAlign = "center";
     ctx.fillText(LANG === "ja" ? "ライブ出力待機中 (Himawari RGB)" : "Waiting for live output (Himawari RGB)", geo.cx, geo.cy + 4);
     ctx.textAlign = "left";
     return;
   }
-  if (!canvas._offCv) {
+  if (!canvas._offCv || canvas._offCv.width !== W || canvas._offCv.height !== W) {
     canvas._offCv = document.createElement("canvas");
     canvas._offCv.width = W; canvas._offCv.height = W;
     canvas._imgData = canvas._offCv.getContext("2d").createImageData(W, W);
@@ -4204,7 +4807,7 @@ function renderIdleGlobe(canvasId, kind, geo) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const W = geo.size;
-  if (!canvas._offCv) {
+  if (!canvas._offCv || canvas._offCv.width !== W || canvas._offCv.height !== W) {
     canvas._offCv = document.createElement("canvas");
     canvas._offCv.width = W; canvas._offCv.height = W;
     canvas._imgData = canvas._offCv.getContext("2d").createImageData(W, W);
@@ -4254,7 +4857,7 @@ function renderOneGlobe(canvasId, kind, geo) {
   if (!MON.raster) { renderIdleGlobe(canvasId, kind, geo); return; }
   const ctx = canvas.getContext("2d");
   const W = geo.size;
-  if (!canvas._offCv) {
+  if (!canvas._offCv || canvas._offCv.width !== W || canvas._offCv.height !== W) {
     canvas._offCv = document.createElement("canvas");
     canvas._offCv.width = W; canvas._offCv.height = W;
     canvas._imgData = canvas._offCv.getContext("2d").createImageData(W, W);
@@ -4418,13 +5021,20 @@ function animateGlobes(ts) {
   if (needAll || needHero) {
     _heroDirty = false;
     if (_theaterOpen) {
-      if (needHero) {
+      const needTheaterDraw = (_theaterPanel === "himawari") ? needHero : (needAll || needHero);
+      if (needTheaterDraw) {
         _lastHeroKey = hKey;
+        _lastRenderKey = rKey;
         _lastHeroDrawTs = ts;
-        renderHimawariGlobe(getTheaterGeo(), "globeTheater");
+        const tGeo = getTheaterGeo();
+        if (_theaterPanel === "himawari") {
+          renderHimawariGlobe(tGeo, "globeTheater");
+        } else {
+          renderOneGlobe("globeTheater", _theaterPanel, tGeo);
+        }
         const tm = document.getElementById("theater-meta");
         const tTxt = document.getElementById("mon-time")?.textContent || "";
-        if (tm) tm.textContent = `${tTxt} | Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}° | ${LANG==="ja"?"ドラッグ回転 / Esc 終了":"Drag to rotate / Esc to exit"}`;
+        if (tm) tm.textContent = `${tTxt} | ${tGeo.size}×${tGeo.size}px | Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}° | ${LANG==="ja"?"ドラッグ回転 / Esc 終了":"Drag to rotate / Esc to exit"}`;
       }
     } else {
       if (needHero) {
@@ -4449,18 +5059,22 @@ function animateGlobes(ts) {
     }
   }
 
-  // Smooth 60 FPS Nullschool particle streamline advection on Globe #5 (Ocean Current / 10m Wind)
-  if (MON.raster && !_theaterOpen) {
+  // Smooth 60 FPS Nullschool particle streamline advection (Globe #5 and Fullscreen Ocean Theater)
+  if (MON.raster && (!_theaterOpen || _theaterPanel === "ocn")) {
     const miniOn = document.getElementById("ocn-stream-mini")?.checked ?? true;
     const ocnMode = document.getElementById("ocn-panel-mode")?.value || "ocean";
     const isOcnM = (ocnMode === "ocean") && !MON.raster.ocn_is_wind && !!(MON.rawOcnU && MON.rawOcnV);
     const uArr = isOcnM ? MON.rawOcnU : MON.rawWindU;
     const vArr = isOcnM ? MON.rawOcnV : MON.rawWindV;
+    const targetStreamId = (_theaterOpen && _theaterPanel === "ocn") ? "globeTheaterStream" : "globeOCNStream";
     if (miniOn && uArr && vArr) {
       if (STREAM_STATE.mini.length === 0) resetStreamParticles();
-      _stepStreamCanvas("globeOCNStream", STREAM_STATE.mini, uArr, vArr, isOcnM ? 1.2 : 25.0, isOcnM, 300, 132, dt);
+      const tGeo = (_theaterOpen && _theaterPanel === "ocn") ? getTheaterGeo() : null;
+      const sSize = tGeo ? tGeo.size : 300;
+      const sR = tGeo ? tGeo.R : 132;
+      _stepStreamCanvas(targetStreamId, STREAM_STATE.mini, uArr, vArr, isOcnM ? 1.2 : 25.0, isOcnM, sSize, sR, dt);
     } else {
-      const c = document.getElementById("globeOCNStream");
+      const c = document.getElementById(targetStreamId);
       if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
     }
   }
@@ -5508,6 +6122,16 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if parsed.path == "/api/runs/restarts":
+            qs = parse_qs(parsed.query)
+            target_dir = qs.get("dir", [""])[0]
+            self._send_json({
+                "ok": True,
+                "dir": target_dir,
+                "checkpoints": _scan_restart_checkpoints(target_dir),
+            })
+            return
+
         if parsed.path == "/api/monitor/snapshot":
             qs = parse_qs(parsed.query)
             out_dir = qs.get("out_dir", [""])[0]
@@ -5747,7 +6371,8 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             self.server.current_config = cfg  # type: ignore[attr-defined]
             device = str(payload.get("device", "auto"))
             no_resume = bool(payload.get("no_resume", False))
-            res = rm.start_run(cfg, device=device, no_resume=no_resume)
+            restart_opts = payload.get("restart_opts") if isinstance(payload.get("restart_opts"), dict) else None
+            res = rm.start_run(cfg, device=device, no_resume=no_resume, restart_opts=restart_opts)
             self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT)
             return
 
