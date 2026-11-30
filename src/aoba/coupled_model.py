@@ -134,8 +134,10 @@ class AOBAConfig:
     co2_anthro_pgc_yr: float = 0.0           # Prescribed anthropogenic CO2 emission rate [Pg C yr^-1] (co2_mode="prognostic")
     enable_ocean_o2_omz: bool = False        # Prognostic 3D dissolved O2, OMZ hypoxia, & marine anaerobic denitrification
     enable_volcanic_aerosols: bool = False   # Stratospheric SO2 -> H2SO4 volcanic/SAI aerosols coupled to radiation & O3
+    volcanic_mode: str = "pulse"             # "pulse" (single eruption), "cmip7_historical" (CMIP7 v2.2.1 1750-2023), or "csv"
+    volcanic_csv_path: str = ""              # Custom volcanic eruption CSV path when volcanic_mode="csv"
     volcanic_eruption_year: float = -1.0     # Simulation year to trigger discrete eruption pulse (< 0 disables pulse)
-    volcanic_so2_tg: float = 0.0             # Discrete eruption SO2 mass [Tg SO2] (e.g. 17.0 for Mt. Pinatubo)
+    volcanic_so2_tg: float = 0.0             # Discrete eruption SO2 mass [Tg SO2] (e.g. 15.0 for Mt. Pinatubo)
     volcanic_eruption_lat_deg: float = 15.0  # Eruption latitude [deg N]
     volcanic_eruption_width_deg: float = 15.0 # Initial meridional plume Gaussian width [deg]
     sai_so2_tg_yr: float = 0.0               # Continuous stratospheric SO2 injection rate [Tg SO2 yr^-1] (geoengineering)
@@ -276,6 +278,7 @@ class AOBAState:
     calendar: AobaCalendar = field(default_factory=AobaCalendar)
     co2_series: CO2ForcingSeries | None = None
     o3_provider: OzoneForcingProvider | None = None
+    volcanic_catalog: object | None = None
     q_conv_diag: torch.Tensor | None = None  # Previous-step 1:1 CRM convective heating [Nz, N_cells] [K s^-1]
     last_sfc_diag_sub: SurfaceFluxDiagnostics | None = None  # Zero-copy ref for optional CMIP7 diagnostics
     last_s_toa: torch.Tensor | None = None                   # Zero-copy ref for TOA incident SW (`rsdt`)
@@ -5880,8 +5883,17 @@ def step_aoba_model(
         # 8b-6. Stratospheric Volcanic / SAI Aerosols (SO2 -> H2SO4)
         volc_sad_3d = None
         if bool(cfg.enable_volcanic_aerosols) and model.volcanic_solar is not None:
-            from aoba.volcanic_solar import compute_volcanic_rad_optics_and_sad, step_volcanic_aerosols
+            from aoba.volcanic_solar import (
+                compute_volcanic_rad_optics_and_sad,
+                resolve_volcanic_catalog,
+                step_volcanic_aerosols,
+            )
 
+            _vmode = str(cfg.volcanic_mode or "pulse").strip().lower()
+            if model.volcanic_catalog is None and _vmode in ("cmip7_historical", "cmip7", "historical", "csv"):
+                model.volcanic_catalog = resolve_volcanic_catalog(_vmode, cfg.volcanic_csv_path)
+            _prev_dec_yr = model.calendar.decimal_year_at(model.sim_time_sec)
+            _curr_dec_yr = model.calendar.decimal_year_at(model.sim_time_sec + dt)
             step_volcanic_aerosols(
                 vs=model.volcanic_solar,
                 mesh=mesh,
@@ -5893,6 +5905,10 @@ def step_aoba_model(
                 eruption_width_deg=cfg.volcanic_eruption_width_deg,
                 sai_so2_tg_yr=cfg.sai_so2_tg_yr,
                 sai_lat_band_deg=cfg.sai_lat_band_deg,
+                volcanic_mode=_vmode,
+                volcanic_catalog=model.volcanic_catalog,
+                prev_decimal_year=_prev_dec_yr,
+                curr_decimal_year=_curr_dec_yr,
             )
             pres_host_vs, _ = _get_host_pt_end()
             _, volc_sad_3d = compute_volcanic_rad_optics_and_sad(model.volcanic_solar, pres_host_vs, atmos.dz_c)

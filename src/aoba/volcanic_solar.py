@@ -26,8 +26,11 @@ AOBA Formulation Reference: Sec. 10.5, Eq. (10.5) (2-Stage Bateman Volcanic SO2-
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from bisect import bisect_left
+import csv
+from dataclasses import dataclass, field
 import math
+from pathlib import Path
 import torch
 
 from aoba import constants as C
@@ -44,6 +47,156 @@ K_ABS_LW_M2_KG: float = 135.0                      # Broadband LW IR absorption 
 # Surface area density conversion: ~1.8e4 um^2 cm^-3 per (kg H2SO4 m^-3) -> Pinatubo peak ~30-40 um^2/cm^3
 SAD_PER_KG_M3: float = 1.8e9
 
+VOLCANIC_MODES: tuple[str, ...] = ("pulse", "cmip7_historical", "csv")
+
+
+@dataclass(frozen=True)
+class VolcanicEruptionEvent:
+    """Single stratospheric volcanic SO2 eruption record (CMIP7 v2.2.1 / custom CSV)."""
+
+    year: int
+    month: int
+    day: int
+    decimal_year: float
+    volcano_name: str
+    lat_deg: float
+    lon_deg: float | None
+    so2_tg: float
+    inj_height_km: float = 20.0
+    inj_sigma_km: float = 1.5
+    vei: int | None = None
+    source_dataset: str = ""
+
+
+@dataclass(frozen=True)
+class VolcanicEruptionCatalog:
+    """Chronologically sorted catalog of historical stratospheric volcanic SO2 eruptions."""
+
+    source: str
+    events: tuple[VolcanicEruptionEvent, ...]
+    _decimal_years: tuple[float, ...] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_decimal_years", tuple(ev.decimal_year for ev in self.events))
+
+    def __len__(self) -> int:
+        return len(self.events)
+
+    def events_in_window(
+        self,
+        start_decimal_year: float,
+        end_decimal_year: float,
+        fired_indices: set[int] | None = None,
+    ) -> list[tuple[int, VolcanicEruptionEvent]]:
+        """Return unfired `(index, event)` pairs with `start_decimal_year <= decimal_year < end_decimal_year`."""
+        lo = bisect_left(self._decimal_years, float(start_decimal_year))
+        hi = bisect_left(self._decimal_years, float(end_decimal_year))
+        out: list[tuple[int, VolcanicEruptionEvent]] = []
+        for idx in range(lo, hi):
+            if fired_indices is not None and idx in fired_indices:
+                continue
+            out.append((idx, self.events[idx]))
+        return out
+
+
+def bundled_volcanic_table_path() -> Path:
+    """Return path to the bundled CMIP7 v2.2.1 (1750-2023) volcanic SO2 eruption CSV.
+
+    Data source: Aubry et al. (2026), Geosci. Model Dev., 19, 10155-10184
+    (CMIP7 Stratospheric Aerosol Forcing v2.2.1; Zenodo DOI: 10.5281/zenodo.18412288).
+    """
+    return Path(__file__).resolve().parent / "assets" / "volcanic_eruptions_cmip7.csv"
+
+
+def _parse_optional_float(val: str | None) -> float | None:
+    if val is None:
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    return float(s)
+
+
+def _parse_optional_int(val: str | None) -> int | None:
+    if val is None:
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    return int(float(s))
+
+
+def load_volcanic_eruption_catalog(
+    csv_path: str | Path | None = None,
+    *,
+    min_so2_tg: float = 0.0,
+) -> VolcanicEruptionCatalog:
+    """Load a volcanic SO2 eruption catalog from the bundled CMIP7 CSV or a custom CSV."""
+    path = Path(csv_path) if (csv_path is not None and str(csv_path).strip()) else bundled_volcanic_table_path()
+    if not path.exists():
+        raise FileNotFoundError(f"Volcanic eruption catalog CSV not found: {path}")
+
+    events: list[VolcanicEruptionEvent] = []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        if reader.fieldnames is None:
+            raise ValueError(f"Volcanic eruption CSV has no header row: {path}")
+        for row in reader:
+            so2_val = _parse_optional_float(row.get("so2_tg"))
+            if so2_val is None or so2_val <= float(min_so2_tg):
+                continue
+            lat_val = _parse_optional_float(row.get("lat_deg"))
+            if lat_val is None:
+                continue
+            yr = _parse_optional_int(row.get("year"))
+            mo = _parse_optional_int(row.get("month")) or 1
+            dy = _parse_optional_int(row.get("day")) or 1
+            dec_yr = _parse_optional_float(row.get("decimal_year"))
+            if dec_yr is None:
+                if yr is None:
+                    continue
+                dec_yr = float(yr) + (float(max(1, mo) - 1) * 30.4375 + float(max(1, dy) - 1)) / 365.25
+            if yr is None:
+                yr = int(math.floor(dec_yr))
+            inj_z = _parse_optional_float(row.get("inj_height_km"))
+            inj_sig = _parse_optional_float(row.get("inj_sigma_km"))
+            events.append(
+                VolcanicEruptionEvent(
+                    year=yr,
+                    month=mo,
+                    day=dy,
+                    decimal_year=dec_yr,
+                    volcano_name=(row.get("volcano_name") or "Unknown").strip() or "Unknown",
+                    lat_deg=lat_val,
+                    lon_deg=_parse_optional_float(row.get("lon_deg")),
+                    so2_tg=so2_val,
+                    inj_height_km=20.0 if inj_z is None else inj_z,
+                    inj_sigma_km=1.5 if inj_sig is None else inj_sig,
+                    vei=_parse_optional_int(row.get("vei")),
+                    source_dataset=(row.get("source_dataset") or "").strip(),
+                )
+            )
+    events.sort(key=lambda e: e.decimal_year)
+    src = "cmip7_v2.2.1" if path.resolve() == bundled_volcanic_table_path().resolve() else f"csv:{path}"
+    return VolcanicEruptionCatalog(source=src, events=tuple(events))
+
+
+def resolve_volcanic_catalog(
+    volcanic_mode: str = "pulse",
+    volcanic_csv_path: str = "",
+) -> VolcanicEruptionCatalog | None:
+    """Resolve the active volcanic eruption catalog from `AOBAConfig` settings."""
+    mode = str(volcanic_mode or "pulse").strip().lower()
+    if mode in ("pulse", "", "none"):
+        return None
+    if mode in ("cmip7_historical", "cmip7", "historical"):
+        return load_volcanic_eruption_catalog(bundled_volcanic_table_path())
+    if mode == "csv":
+        if not str(volcanic_csv_path).strip():
+            raise ValueError("volcanic_mode='csv' requires a non-empty volcanic_csv_path")
+        return load_volcanic_eruption_catalog(volcanic_csv_path)
+    raise ValueError(f"Unsupported volcanic_mode={volcanic_mode!r}; expected one of {VOLCANIC_MODES}")
+
 
 @dataclass
 class VolcanicSolarState:
@@ -52,12 +205,16 @@ class VolcanicSolarState:
     so2_strat_kgm2: torch.Tensor       # [N_cells] stratospheric SO2 mass column [kg SO2 m^-2]
     h2so4_strat_kgm2: torch.Tensor     # [N_cells] stratospheric H2SO4 aerosol column [kg H2SO4 m^-2]
     eruption_fired: bool = False       # Ensures configured single eruption pulse fires exactly once
+    fired_event_indices: set[int] = field(default_factory=set)  # Catalog eruption indices already injected
     # Diagnostics
     aod_volc_mean: float = 0.0         # Global-mean stratospheric volcanic 550 nm AOD [-]
     burden_so2_tg: float = 0.0         # Global stratospheric SO2 burden [Tg SO2]
     burden_h2so4_tg: float = 0.0       # Global stratospheric H2SO4 burden [Tg H2SO4]
     tsi_delta_wm2: float = 0.0         # Instantaneous solar-cycle TSI anomaly [W m^-2]
     uv_j_o2_scale: float = 1.0         # Instantaneous UV photolysis scaling factor for ozone [-]
+    last_eruption_name: str = ""       # Name of most recently injected catalog eruption
+    last_eruption_so2_tg: float = 0.0  # SO2 mass [Tg] of most recently injected catalog eruption
+    n_eruptions_fired: int = 0         # Cumulative number of catalog eruptions injected
 
 
 def init_volcanic_solar_state(
@@ -100,24 +257,61 @@ def step_volcanic_aerosols(
     eruption_width_deg: float = 15.0,
     sai_so2_tg_yr: float = 0.0,
     sai_lat_band_deg: float = 20.0,
+    volcanic_mode: str = "pulse",
+    volcanic_catalog: VolcanicEruptionCatalog | None = None,
+    prev_decimal_year: float | None = None,
+    curr_decimal_year: float | None = None,
 ) -> None:
     """Advance stratospheric SO2 -> H2SO4 oxidation, settling, and horizontal Brewer-Dobson spreading.
 
     Uses exact 2-stage Bateman analytical exponential integration (zero Forward Euler!).
+    Supports single eruption pulses (`volcanic_mode="pulse"`), the bundled CMIP7 v2.2.1
+    historical eruption inventory (`volcanic_mode="cmip7_historical"`), custom CSV catalogs
+    (`volcanic_mode="csv"`), and continuous SAI injection (`sai_so2_tg_yr > 0`).
     """
     dev = vs.so2_strat_kgm2.device
     dtype = vs.so2_strat_kgm2.dtype
     lat_deg = torch.rad2deg(mesh.lat_cell.to(device=dev, dtype=dtype))
     area = mesh.area_cell.to(device=dev, dtype=dtype)
+    width_deg = max(float(eruption_width_deg), 5.0)
 
-    # 1. Optional discrete volcanic eruption pulse (e.g. Pinatubo: 17 Tg SO2 at 15 deg N)
-    sim_yr = float(sim_time_days) / C.DAYS_PER_YEAR
-    if (not vs.eruption_fired) and float(eruption_year) >= 0.0 and float(eruption_so2_tg) > 0.0 and sim_yr >= float(eruption_year):
-        w_lat = torch.exp(-0.5 * ((lat_deg - float(eruption_lat_deg)) / max(float(eruption_width_deg), 5.0)) ** 2)
-        denom = torch.clamp((w_lat * area).sum(), min=1.0)
-        # 1 Tg = 1e9 kg SO2
-        vs.so2_strat_kgm2 = vs.so2_strat_kgm2 + (float(eruption_so2_tg) * 1.0e9 / denom) * w_lat
-        vs.eruption_fired = True
+    # 1. Explosive volcanic eruption injection (CMIP7/CSV multi-eruption catalog OR single pulse)
+    mode = str(volcanic_mode or "pulse").strip().lower()
+    if mode in ("cmip7_historical", "cmip7", "historical", "csv"):
+        if (
+            volcanic_catalog is not None
+            and prev_decimal_year is not None
+            and curr_decimal_year is not None
+            and float(curr_decimal_year) > float(prev_decimal_year)
+        ):
+            due_events = volcanic_catalog.events_in_window(
+                float(prev_decimal_year),
+                float(curr_decimal_year),
+                vs.fired_event_indices,
+            )
+            for idx, ev in due_events:
+                w_lat = torch.exp(-0.5 * ((lat_deg - float(ev.lat_deg)) / width_deg) ** 2)
+                denom = torch.clamp((w_lat * area).sum(), min=1.0)
+                # 1 Tg = 1e9 kg SO2
+                vs.so2_strat_kgm2 = vs.so2_strat_kgm2 + (float(ev.so2_tg) * 1.0e9 / denom) * w_lat
+                vs.fired_event_indices.add(idx)
+                vs.n_eruptions_fired += 1
+                vs.last_eruption_name = ev.volcano_name
+                vs.last_eruption_so2_tg = float(ev.so2_tg)
+    else:
+        # Backward-compatible single discrete volcanic eruption pulse (e.g. Pinatubo: 15 Tg SO2 at 15 deg N)
+        sim_yr = float(sim_time_days) / C.DAYS_PER_YEAR
+        if (
+            (not vs.eruption_fired)
+            and float(eruption_year) >= 0.0
+            and float(eruption_so2_tg) > 0.0
+            and sim_yr >= float(eruption_year)
+        ):
+            w_lat = torch.exp(-0.5 * ((lat_deg - float(eruption_lat_deg)) / width_deg) ** 2)
+            denom = torch.clamp((w_lat * area).sum(), min=1.0)
+            # 1 Tg = 1e9 kg SO2
+            vs.so2_strat_kgm2 = vs.so2_strat_kgm2 + (float(eruption_so2_tg) * 1.0e9 / denom) * w_lat
+            vs.eruption_fired = True
 
     # 2. Optional continuous stratospheric aerosol injection (SAI geoengineering / persistent volcanism)
     if float(sai_so2_tg_yr) > 0.0:

@@ -354,6 +354,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "成層圏火山性エアロゾル（SO₂ → H₂SO₄ 酸化・拡散・沈降）の放射・オゾン不均一破壊結合を有効化。",
         "en": "Enable stratospheric volcanic SO₂ → H₂SO₄ aerosol life cycle coupled to SW/LW radiation and heterogeneous O₃ loss.",
     },
+    "volcanic_mode": {
+        "ja": "火山噴火強制モード（pulse: 単発噴火パルス / cmip7_historical: CMIP7 v2.2.1 歴史噴火カタログ 1750–2023 / csv: 独自CSV）。",
+        "en": "Volcanic eruption forcing mode (pulse: single pulse / cmip7_historical: bundled CMIP7 v2.2.1 1750-2023 catalog / csv: custom CSV).",
+    },
+    "volcanic_csv_path": {
+        "ja": "独自火山噴火カタログ CSV パス（decimal_year または year/month/day, lat_deg, so2_tg 列; volcanic_mode='csv' 時）。",
+        "en": "Custom volcanic eruption catalog CSV path (decimal_year or year/month/day, lat_deg, so2_tg; used when volcanic_mode='csv').",
+    },
     "volcanic_eruption_year": {
         "ja": "離散的大規模火山噴火パルスを発火するシミュレーション年 [yr]（負値で無効）。",
         "en": "Simulation year [yr] at which to inject a discrete explosive volcanic SO₂ pulse (< 0 disables).",

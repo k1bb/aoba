@@ -2211,6 +2211,8 @@ const PARAM_DOCS = {
   co2_mode: { ja: "CO₂ 強制モード (constant: 固定値 / scenario: CMIP・観測・古気候 / csv: 独自CSV)", en: "CO2 forcing mode (constant / scenario / csv)" },
   co2_scenario: { ja: "CO₂ シナリオ名 (NOAA観測 / CMIP5 RCP / CMIP6 SSP / 80万年氷床コア)", en: "CO2 scenario key (NOAA Obs / CMIP5 RCP / CMIP6 SSP / 800ka Ice Core)" },
   co2_csv_path: { ja: "独自 CO₂ 時系列 CSV パス (year, co2_ppmv 列; co2_mode='csv' 時)", en: "Custom (year, co2_ppmv) CSV path when co2_mode='csv'" },
+  volcanic_mode: { ja: "火山噴火モード (pulse: 単発パルス / cmip7_historical: CMIP7 v2.2.1 歴史噴火 1750-2023 / csv: 独自CSV)", en: "Volcanic forcing mode (pulse / cmip7_historical CMIP7 v2.2.1 1750-2023 / csv)" },
+  volcanic_csv_path: { ja: "独自火山噴火カタログ CSV パス (volcanic_mode='csv' 時)", en: "Custom volcanic eruption CSV path when volcanic_mode='csv'" },
   ch4_ppmv: { ja: "大気 CH₄ 濃度 [ppmv] (1850 piControl: 0.80825, 現代: 1.803)", en: "Atmospheric CH4 concentration [ppmv] (1850 piControl: 0.80825)" },
   n2o_ppmv: { ja: "大気 N₂O 濃度 [ppmv] (1850 piControl: 0.27302, 現代: 0.332)", en: "Atmospheric N2O concentration [ppmv] (1850 piControl: 0.27302)" },
   rad_scheme: { ja: "放射伝達スキーム (ckd: 16バンド50g点 Correlated-k / four_band: 旧4バンド)", en: "Radiative transfer scheme (ckd 16-band 50 g-pt / four_band legacy)" },
@@ -2583,6 +2585,12 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="scenario" ${cur==="scenario"?"selected":""}>${ja?"scenario (CMIP・NOAA観測・古気候補間)":"scenario (CMIP / NOAA / Paleo time series)"}</option>
       <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
       <option value="prognostic" ${cur==="prognostic"?"selected":""}>${ja?"prognostic (排出駆動・双方向予報 CO₂)":"prognostic (emission-driven interactive CO₂)"}</option>
+    </select>`;
+  } else if (key === "volcanic_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="pulse" ${cur==="pulse"?"selected":""}>${ja?"pulse (単発噴火パルス)":"pulse (single eruption pulse)"}</option>
+      <option value="cmip7_historical" ${cur==="cmip7_historical"?"selected":""}>${ja?"cmip7_historical (CMIP7 v2.2.1 歴史噴火 1750-2023)":"cmip7_historical (CMIP7 v2.2.1 1750-2023 catalog)"}</option>
+      <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
     </select>`;
   } else if (key === "co2_scenario") {
     const scns = CO2_CATALOG.scenarios || [];
