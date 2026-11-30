@@ -60,7 +60,7 @@ from aoba.kernels import (
 # ---------------------------------------------------------------------------
 THETA_NRH: float = 0.85            # Non-rectangular hyperbola curvature theta [-] (Smith et al., 2019, Eq. 9)
 COST_C_SMITH: float = 0.05336251   # Marginal cost of J_max investment c [-] (Smith et al., 2019, Eq. 11)
-PHI_PSII_REF_C3: float = 0.150     # Realized canopy-scale PSII quantum yield at 20 degC [mol e^- mol^-1 photon] (Stocker et al., 2020)
+PHI_PSII_REF_C3: float = 0.185     # Realized canopy-scale PSII quantum yield at 20 degC [mol e^- mol^-1 photon] (Stocker et al., 2020)
 
 BETA_C3: float = 146.0             # Carboxylation/transpiration cost ratio for C3 [-] (Smith et al., 2019, Eq. 2)
 BETA_C4: float = 166.0             # Carboxylation/transpiration cost ratio for C4 [-] (Scott & Smith, 2022, Eq. 2)
@@ -104,7 +104,7 @@ KD_PRIME_PAR: float = 0.719        # Diffuse PAR attenuation coefficient k_d' [-
 RHO_CD_PAR: float = 0.036          # Diffuse canopy-top PAR reflectance rho_cd [-] (de Pury & Farquhar, 1997)
 
 # Prognostic EEO LAI constants (Cai et al., 2025, Eq. 12; Zhou et al., 2025, Eqs. 6, 10, 15-20)
-Z_FOLIAGE_COST: float = 7.15       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
+Z_FOLIAGE_COST: float = 8.80       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
 K_BEER_LAI: float = 0.50           # Canopy extinction coefficient k [-] (Cai et al., 2025; Zhou et al., 2025)
 SIGMA_ZHOU: float = 0.771          # Seasonal LAI-GPP shape factor sigma [-] (Zhou et al., 2025, Eq. 20)
 ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory) [-] (Mengoli et al., 2022; Zhou et al., 2025)
@@ -116,9 +116,9 @@ EVG_COST_RATIO_COLD: float = 0.55  # Additional frost-hardening LMA construction
 EVG_COLD_EFF_PENALTY: float = 0.14 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 25.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
-EVG_OFFSEASON_RESP25: float = 18.7 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
+EVG_OFFSEASON_RESP25: float = 23.0 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 233.15   # Deep supercooling winter frost-damage threshold (-40 degC) [K]
-EVG_FROST_COST: float = 10.5       # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
+EVG_FROST_COST: float = 13.0       # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 
 
 # ---------------------------------------------------------------------------
@@ -1566,7 +1566,7 @@ def update_daily_lai_root_height(
     # Extreme continental winter frost-damage penalty (Sakai & Larcher, 1987; Givnish, 2002; Larix belt)
     # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
-    tundra_pen = 10.5 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (55.5 - a0_yr))
+    tundra_pen = 13.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)

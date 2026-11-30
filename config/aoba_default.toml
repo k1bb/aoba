@@ -285,7 +285,7 @@ alb_seaice_nir = 0.42
 [biosphere]
 theta_nrh = 0.85
 cost_c_smith = 0.05336251
-phi_psii_ref_c3 = 0.150
+phi_psii_ref_c3 = 0.185
 beta_c3 = 146.0
 beta_c4 = 166.0
 gamma_star25_c3 = 4.332
@@ -312,7 +312,7 @@ leaf_scat_vis = 0.15
 leaf_scat_nir = 0.8
 kd_prime_par = 0.719
 rho_cd_par = 0.036
-z_foliage_cost = 7.15
+z_foliage_cost = 8.80
 k_beer_lai = 0.5
 sigma_zhou = 0.771
 alpha_ema_acclim = 0.067
@@ -321,9 +321,9 @@ evg_cost_ratio_cold = 0.55
 evg_cold_eff_penalty = 0.14
 leaf_aging_b_yr = 15.0
 decid_flush_days = 25.0
-evg_offseason_resp25 = 18.7
+evg_offseason_resp25 = 23.0
 evg_frost_crit_k = 233.15
-evg_frost_cost = 10.5
+evg_frost_cost = 13.0
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
 [ocean_ekman]

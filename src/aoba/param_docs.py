@@ -867,7 +867,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # =========================================================================
     "theta_nrh": {"ja": "非直角双曲線光合成曲線の曲率パラメータ θ [-]（0.85）。Rubisco 律速と電子伝達律速の滑らかな遷移を表す。", "en": "Non-rectangular hyperbola curvature θ [-] (0.85) blending Rubisco- and electron-transport-limited photosynthesis."},
     "cost_c_smith": {"ja": "Smith et al. (2019) 電子伝達維持コスト係数 c* [-]（0.05336251）。最適 Jmax:Vcmax 比を決定。", "en": "Smith et al. (2019) unit electron-transport maintenance cost c* [-] (0.05336251)."},
-    "phi_psii_ref_c3": {"ja": "C₃ 光合成の基準群落スケール光化学系 II 量子収率 φ₀ [-]（0.150）。", "en": "Reference canopy-scale C₃ photosystem-II quantum yield φ₀ [-] (0.150)."},
+    "phi_psii_ref_c3": {"ja": "C₃ 光合成の基準群落スケール光化学系 II 量子収率 φ₀ [-]（0.185）。", "en": "Reference canopy-scale C₃ photosystem-II quantum yield φ₀ [-] (0.185)."},
     "beta_c3": {"ja": "C₃ 植物の蒸散コスト対カルボキシル化コスト比 β_C3 [-]（146.0）。最適気孔比 χ を決定。", "en": "C₃ ratio of transpiration-to-carboxylation unit costs β_C3 [-] (146.0) setting optimal χ = ci/ca."},
     "beta_c4": {"ja": "C₄ 植物のコスト比 β_C4 [-]（166.0）。C₄ の高い水利用効率を支配。", "en": "C₄ cost ratio β_C4 [-] (166.0) governing higher C₄ water-use efficiency."},
     "gamma_star25_c3": {"ja": "25 °C における C₃ 光呼吸 CO₂ 補償点 Γ*₂₅ [Pa]（4.332 Pa）。", "en": "C₃ photorespiratory CO₂ compensation point at 25 °C Γ*₂₅ [Pa] (4.332 Pa)."},
@@ -895,8 +895,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "kd_prime_par": {"ja": "散乱を考慮した散乱光 PAR の樹冠消散係数 k'_d [-]（0.719）。", "en": "Diffuse PAR canopy extinction coefficient k'_d [-] including leaf scattering (0.719)."},
     "rho_cd_par": {"ja": "厚い樹冠での散乱光 PAR 反射率 ρ_cd [-]（0.036）。", "en": "Deep-canopy diffuse PAR reflectance ρ_cd [-] (0.036)."},
     "z_foliage_cost": {
-        "ja": "単位 LAI 建設・維持コスト z [mol C m⁻² yr⁻¹]（7.15）。Lambert-W₀ 解による最適 LAI の上限を決定。",
-        "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (7.15) setting optimal LAI.",
+        "ja": "単位 LAI 建設・維持コスト z [mol C m⁻² yr⁻¹]（8.80）。Lambert-W₀ 解による最適 LAI の上限を決定。",
+        "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (8.80) setting optimal LAI.",
     },
     "k_beer_lai": {"ja": "Beer–Lambert 法則の標準樹冠光消散係数 k [-]（0.50、球面葉群分布）。", "en": "Beer–Lambert canopy light extinction coefficient k [-] (0.50, spherical leaf angle)."},
     "sigma_zhou": {"ja": "Zhou et al. 最適 LAI における水制限指数 σ [-]（0.771）。乾燥域の植生限界を決定。", "en": "Zhou et al. moisture-limitation scaling exponent σ [-] (0.771) governing arid-zone LAI."},
@@ -909,9 +909,9 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "evg_cold_eff_penalty": {"ja": "低温下での常緑葉光合成効率ペナルティ係数 [-]（0.14）。", "en": "Cold-season photosynthetic efficiency penalty [-] for evergreen foliage (0.14)."},
     "leaf_aging_b_yr": {"ja": "葉齢進行に伴う光合成能力低下スケール [yr]（15.0）。", "en": "Leaf-aging photosynthetic decline timescale [yr] (15.0)."},
     "decid_flush_days": {"ja": "落葉樹が春に展葉・展開完了するまでの日数 [日]（25.0 日）。", "en": "Spring leaf-flush duration [days] for deciduous phenology (25.0 days)."},
-    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（18.7）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (18.7)."},
+    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（23.0）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (23.0)."},
     "evg_frost_crit_k": {"ja": "常緑樹が深刻な凍害コストを受ける臨界最低気温 [K]（233.15 K = -40 °C）。シベリア落葉針葉樹帯の境界。", "en": "Critical extreme-frost threshold [K] (233.15 K = -40 °C) favoring cold-deciduous taiga over evergreens."},
-    "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（10.5）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (10.5)."},
+    "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（13.0）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (13.0)."},
 
     # =========================================================================
     # [ocean_ekman] (18)
