@@ -2055,6 +2055,40 @@ kernel void crm_mynn_col(
             u_out[k * M + m] = xu;
             v_out[k * M + m] = xv;
         }
+        // Pass 4b: exact discrete kinetic-energy frictional dissipation heating [K] stored in
+        // dead `invp_a[k]` (0 extra stack arrays; Boville & Bretherton, 2003, Eq. 5).
+        float rd_f = rho_d[m];
+        float zc_f = z_c[col_dz];
+        float u_f = u_out[m];
+        float v_f = v_out[m];
+        float tx_eff = rem_u - r_u * u_f;
+        float ty_eff = rem_v - r_v * v_f;
+        float de_dn_half = max(-dt * (tx_eff * u_f + ty_eff * v_f), 0.0f);
+        for (uint k = 0u; k < nz; ++k) {
+            uint idx = k * M + m;
+            float mass_k = rd_f * dz_c[k * dz_cols + col_dz];
+            float du_s = u_f - u_in[idx];
+            float dv_s = v_f - v_in[idx];
+            float de_k = 0.5f * mass_k * (du_s * du_s + dv_s * dv_s) + de_dn_half;
+            float de_up_half = 0.0f;
+            if (k < n_int) {
+                float rd_n = rho_d[(k + 1u) * M + m];
+                float zc_n = z_c[(k + 1u) * dz_cols + col_dz];
+                float u_n = u_out[(k + 1u) * M + m];
+                float v_n = v_out[(k + 1u) * M + m];
+                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_a[k] / max(zc_n - zc_f, 1.0f);
+                float du_i = u_n - u_f;
+                float dv_i = v_n - v_f;
+                de_up_half = 0.5f * fc_m * (du_i * du_i + dv_i * dv_i);
+                de_k += de_up_half;
+                rd_f = rd_n;
+                zc_f = zc_n;
+                u_f = u_n;
+                v_f = v_n;
+            }
+            invp_a[k] = clamp(de_k / (cp_d * mass_k), 0.0f, 2.0f);
+            de_dn_half = de_up_half;
+        }
     }
 
     // Pass 5: single-factorization fused scalar (theta / q) streaming tridiagonal solve
@@ -2126,8 +2160,9 @@ kernel void crm_mynn_col(
             }
             float exn_k = prod_c[k];
             float qn_new = max(x_qn, 0.0f);
+            float thl_f = x_thl + invp_a[k] / max(exn_k, 0.005f);
             float t_new, qv_new, qc_new, qi_new, qsat_u;
-            mp_sat_adj(x_thl * exn_k, l_c[k], qn_new, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
+            mp_sat_adj(thl_f * exn_k, l_c[k], qn_new, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
             qn_out[idx]  = qn_new;
             qv_out[idx]  = qv_new;
             qc_out[idx]  = qc_new;
@@ -2154,8 +2189,13 @@ kernel void crm_mynn_col(
             cp_prev = du_k * inv_p;
             cp_a[k] = cp_prev;
 
+            float thm_k = thm_in[idx];
+            float arg_k = max(rd_cur * thm_k * inv_pref_rd, 1.0e-8f);
+            float exn_k = exp2(gk * log2(arg_k));
+            invp_a[k] = invp_a[k] / max(exn_k, 0.005f);  // Convert dT_fric [K] -> dtheta_fric [K]
+
             float qv_raw = max(qv_in[idx], 0.0f);
-            float th_k = thm_in[idx] / (1.0f + rv_ov_rd * qv_raw);
+            float th_k = thm_k / (1.0f + rv_ov_rd * qv_raw);
             float qn_k = max(qn_in[idx], 0.0f);
             float qc_k = max(qc_in[idx], 0.0f);
             float qi_k = max(qi_in[idx], 0.0f);
@@ -2205,7 +2245,7 @@ kernel void crm_mynn_col(
             qc_out[idx]  = qc_new;
             qi_out[idx]  = qi_new;
             qn_out[idx]  = qv_new + qc_new + qi_new;
-            thm_out[idx] = x_th * (1.0f + rv_ov_rd * qv_new);
+            thm_out[idx] = (x_th + invp_a[k]) * (1.0f + rv_ov_rd * qv_new);
         }
     }
 }

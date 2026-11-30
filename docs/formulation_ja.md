@@ -901,10 +901,13 @@ $$
 \frac{\partial q^2}{\partial t} = 2\left(K_M S^2 - K_H N^2\right) + \frac{1}{\rho_d}\frac{\partial}{\partial z}\left(3\rho_d K_M \frac{\partial q^2}{\partial z}\right) - \frac{2 q^3}{B_1 L} \tag{6.9}
 $$
 
-水平風 $(u, v)$ の陰的鉛直拡散では地表応力が風に逆らう場合（$\tau_{\mathrm{sfc}}\cdot u_0 < 0$）に最下層対角項へ陰的レイリー抗力 $r_{\mathrm{drag}}$ を組み込み、大時間刻みでの逆転振動を防ぐ。その後 $(\theta_l, q_n)$ を $K_H$ で陰的拡散して飽和調節を実行し $\theta_m$ を再構成する（OSSP で使用する保存純混合モード `do_sat_adj = false` では飽和調節をスキップする）：
+水平風 $(u, v)$ の陰的鉛直拡散では地表応力が風に逆らう場合（$\tau_{\mathrm{sfc}}\cdot u_0 < 0$）に最下層対角項へ陰的レイリー抗力 $r_{\mathrm{drag}}$ を組み込んで大時間刻みでの逆転振動を防ぐとともに、地表抗力・内部鉛直シアーおよび陰的運動量減衰に伴う厳密な離散運動エネルギー散逸（Boville & Bretherton, 2003, Eq. 5; Shaw & Shepherd, 2007）を局所非負の摩擦散逸加熱 $\Delta T_{\mathrm{fric},k}$ として $\theta_l$（`do_sat_adj = false` 時は $\theta$）へ戻し、山岳・非山岳重力波抵抗についても同様に $\Delta T_{\mathrm{gwd},k} = \max(\frac{1}{2}(|\mathbf{u}_0|^2 - |\mathbf{u}_1|^2), 0)/c_{pd}$ を加算する：
 
 $$
-r_{\mathrm{drag}} = \frac{|\tau_{\mathrm{sfc}}|}{\max(|u_0|,\ 0.10)} \tag{6.10}
+\begin{aligned}
+r_{\mathrm{drag}} &= \frac{|\tau_{\mathrm{sfc}}|}{\max(|u_0|,\ 0.10)}, \\
+\Delta E_{\mathrm{fric},k} &= \frac{m_k}{2}|\mathbf{u}^{n+1}_k - \mathbf{u}^n_k|^2 + \delta_{k,0}\max\!\big(-\Delta t\,\boldsymbol{\tau}_{\mathrm{eff}}\cdot\mathbf{u}^{n+1}_0,\ 0\big) + \frac{1}{2}\big(D_{k-1/2} + D_{k+1/2}\big), \qquad \Delta T_{\mathrm{fric},k} = \frac{\Delta E_{\mathrm{fric},k}}{c_{pd}\,m_k}
+\end{aligned} \tag{6.10}
 $$
 
 ### 6.4 異方性 3D Smagorinsky–Lilly SGS クロージャ (`compute_smagorinsky_lilly_3d`)
@@ -997,7 +1000,7 @@ $$
 $$
 \begin{aligned}
 \eta^*(T) &= \frac{\exp\!\left(-3.719 + \dfrac{580}{T - 138}\right)}{\exp\!\left(-3.719 + \dfrac{580}{298.15 - 138}\right)}, \\
-\phi_{\mathrm{PSII}}(T) &= 0.257\,\frac{\max(0.352 + 0.022 T_C - 3.4\times 10^{-4} T_C^2,\ 0.02)}{0.656}, \\
+\phi_{\mathrm{PSII}}(T) &= 0.150\,\frac{\max(0.352 + 0.022 T_C - 3.4\times 10^{-4} T_C^2,\ 0.02)}{0.656}, \\
 f_r(T) &= \exp\!\big(0.1012\,T_C - 0.0005\,T_C^2 - 2.2175\big)
 \end{aligned} \tag{7.7}
 $$
@@ -1184,7 +1187,7 @@ $$
 
 ここで $u = k\mu \le 1$ のとき $W_0(-u e^{-u}) = -u$ となって $L_s \equiv 0$（群落が自己維持できない休眠・乾燥状態）、$u > 1$ のとき $W_0(-u e^{-u}) \in (-1, 0) > -u$ となって正の定常葉面積 $L_s > 0$ が滑らかに立ち上がる。
 
-**3. 自律常緑・落葉葉習性 $f_{\mathrm{evg}}$ と窒素・低温結合実効コスト $z_{\mathrm{eff}}$（Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023）**：落葉コスト $c_{\mathrm{dec}} = 12.227\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$ に対し、年最低気温 $T_{\min,\mathrm{yr}}$ における耐寒強化因子 $f_{\mathrm{cold}}$、常緑葉建設コスト $c_{\mathrm{evg}}$、針葉光合成効率 $\eta_{\mathrm{evg}}$ および $-40^\circ\mathrm{C}$ 以下の極寒凍害ペナルティ $\mathrm{frost}_{\mathrm{pen}}$ を次式で定める：
+**3. 自律常緑・落葉葉習性 $f_{\mathrm{evg}}$ と窒素・低温結合実効コスト $z_{\mathrm{eff}}$（Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023）**：落葉コスト $c_{\mathrm{dec}} = 7.15\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$ に対し、年最低気温 $T_{\min,\mathrm{yr}}$ における耐寒強化因子 $f_{\mathrm{cold}}$、常緑葉建設コスト $c_{\mathrm{evg}}$、針葉光合成効率 $\eta_{\mathrm{evg}}$ および $-40^\circ\mathrm{C}$ 以下の極寒凍害ペナルティ $\mathrm{frost}_{\mathrm{pen}}$ を次式で定める：
 
 $$
 \begin{aligned}
@@ -1620,9 +1623,9 @@ $$
 
 ### 8.7 オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP; `src/aoba/crm_self_distill.py`）
 
-`enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、空間層化ローテーションと高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`）のみで本物の 2D/3D CRM と厳密 ICA / 3D-TICA 放射伝達を実行し、残りのセルを GPU リング・リザーバ再生バッファ付き 2 ヘッド残差 MLP（`CRMSelfDistillNet` と `RadSelfDistillNet`）でオンライン推論する。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
+`enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、空間層化ローテーションと高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`）のみで本物の 2D/3D CRM と厳密 ICA / 3D-TICA 放射伝達を実行し、残りのセルを GPU リング・リザーバ再生バッファ付き 2 ヘッド残差 MLP（`CRMSelfDistillNet` と `RadSelfDistillNet`）でオンライン推論する。教師セル選定は雲の有無（晴天マスク）で CRM を停止する仕組みではなく、晴天セルも空間層化ローテーションに含まれて乾燥境界層サーマルおよび雲発生過程をカバーし（`enable_crm_self_distill = false` の標準 SP では全セルで CRM を実行）、OOD 不確実性枠が対流活発域へ追加の CRM 計算を自動集中させる。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
 
-すべての代理推論カラムには演算子分割ベースラインと **構造保存クロージャ v5**（`CRM_DISTILL_CLOSURE_VERSION = 5`）を適用する。まず硬い 1 次元鉛直境界層拡散および地表面フラックス注入 $(\mathrm{SHF}, E, \tau_x, \tau_y)$ を全親格子列に対して融合 MYNN レベル 2.5 三重対角ソルバ（第 6 節）の純保存混合モード（`do_sat_adj = false`：親格子 FCT 移流で $q_n, q_p, q_c, q_i$ を同時輸送し $q_v + q_c + q_i = q_n$ を厳密同期したうえで、格子平均飽和調節を行わずにサブグリッド雲水・雲氷 $q_c, q_i$ を保存拡散）で解析的に進める。自己回帰的な凝結物フィードバックと教師・学生間の共変量シフトを排除するため、代理ネットワークの入力には保存湿潤熱力学プロファイル $(T_{li}, \theta_l, q_n, q_n / q_{\mathrm{sat}}(T_{li}))$・大規模強制・教師学生共通の地表面タイル不均一性不変量のみを用いる。融合 GPU カーネル（`crm_distill_closure_col`, `rad_distill_closure_col`）では、気圧テーパ付き対流包絡関数 $s_{\mathrm{conv}}(\Pi)$ が対流圏全域（$p \ge 210\ \mathrm{hPa}$）で $1$ をとり $90\ \mathrm{hPa}$ 圏界面コールドポイント（$\Pi \le 0.50$）以高で滑らかに $0$ へ減衰するとともに、地形追従型境界層ゲート $g_{\mathrm{pbl}}(\Pi) = \operatorname{clamp}(1 - (\Pi_0 - \Pi)/(0.08\,\Pi_0), 0, 1)$ および CAPE / 中立浮力高度（LNB）浮力ゲート $b_{k+1/2} = \operatorname{clamp}((\theta_{e,\max,k} - \theta_{es,k+1} + 1.0)/6.0, 0, 1)$ を用いて、乾燥上層大気を不変に保ちながら局所不安定層へ対流輸送を限定する。水分・顕熱の鉛直再配分は界面上の伸縮型（テレスコーピング）フラックス $(M_{k+1/2}, H_{k+1/2})$ で構造的に厳密保存し、保存温度 $T_{li}^*$ からべき等 2 反復 Clausius–Clapeyron 飽和調節により $(q_v, q_c, q_i)$ を一意に再構成したのち、非線形 Sundqvist/Morrison 雲内自動変換とフル重力 TTL 沈降落下を適用して、余剰凝結物を厳密質量保存で降水へ変換する：
+すべての代理推論カラムには演算子分割ベースラインと **構造保存クロージャ v5**（`CRM_DISTILL_CLOSURE_VERSION = 5`）を適用する。まず硬い 1 次元鉛直境界層拡散および地表面フラックス注入 $(\mathrm{SHF}, E, \tau_x, \tau_y)$ を全親格子列に対して融合 MYNN レベル 2.5 三重対角ソルバ（第 6 節）の純保存混合モード（`do_sat_adj = false`：親格子 FCT 移流で $q_n, q_p, q_c, q_i$ を同時輸送し $q_v + q_c + q_i = q_n$ を厳密同期したうえで、格子平均飽和調節を行わずにサブグリッド雲水・雲氷 $q_c, q_i$ を保存拡散）で解析的に進める。自己回帰的な凝結物フィードバックと教師・学生間の共変量シフトを排除するため、代理ネットワークの入力には保存湿潤熱力学プロファイル $(T_{li}, \theta_l, q_n, q_n / q_{\mathrm{sat}}(T_{li}))$・大規模強制・教師学生共通の地表面タイル不均一性不変量のみを用いる。融合 GPU カーネル（`crm_distill_closure_col`, `rad_distill_closure_col`）では、気圧テーパ付き対流包絡関数 $s_{\mathrm{conv}}(\Pi)$ が対流圏全域（$p \ge 210\ \mathrm{hPa}$）で $1$ をとり $90\ \mathrm{hPa}$ 圏界面コールドポイント（$\Pi \le 0.50$）以高で滑らかに $0$ へ減衰する。学生代理クロージャ内部では、地形追従型境界層ゲート $g_{\mathrm{pbl}}(\Pi) = \operatorname{clamp}(1 - (\Pi_0 - \Pi)/(0.08\,\Pi_0), 0, 1)$、カラム湿潤活動ゲート $g_{\mathrm{col}}$（$\max_k \mathrm{RH}_k > 0.72$）、および CAPE / 中立浮力高度（LNB）浮力ゲート $b_{k+1/2} = \operatorname{clamp}((\theta_{e,\max,k} - \theta_{es,k+1} + 1.0)/6.0, 0, 1)$ によって湿潤対流の鉛直水分フラックス $M_{k+1/2}$ のみを湿潤・条件付き不安定層へ限定し、乾燥または安定成層した自由対流圏での偽の湿潤対流混合を防ぎつつ、全学生セルで 1 次元 MYNN 境界層混合・顕熱輸送 $H_{k+1/2}$・飽和調節を継続実行する。水分・顕熱の鉛直再配分は界面上の伸縮型（テレスコーピング）フラックス $(M_{k+1/2}, H_{k+1/2})$ で構造的に厳密保存し、保存温度 $T_{li}^*$ からべき等 2 反復 Clausius–Clapeyron 飽和調節により $(q_v, q_c, q_i)$ を一意に再構成したのち、非線形 Sundqvist/Morrison 雲内自動変換とフル重力 TTL 沈降落下を適用して、余剰凝結物を厳密質量保存で降水へ変換する：
 
 $$
 \begin{aligned}

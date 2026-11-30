@@ -2878,6 +2878,17 @@ def step_aoba_model(
 
         thm_pre = at_s.theta_m.clone()
         qn_pre = at_s.q_n.clone()
+        # Exact discrete kinetic-energy frictional dissipation heating from OGWD + NGWD
+        # (Boville & Bretherton, 2003, J. Climate, 16, 3877-3887, Eq. 5; Shaw & Shepherd, 2007):
+        u_gwd_post = u_c + dt * du_tot
+        v_gwd_post = v_c + dt * dv_tot
+        de_gwd = torch.clamp(
+            0.5 * ((u_c * u_c + v_c * v_c) - (u_gwd_post * u_gwd_post + v_gwd_post * v_gwd_post)),
+            min=0.0,
+        )
+        dt_gwd = torch.clamp(de_gwd / C.CP_D, max=2.0)
+        _, ex_gwd, _ = diagnose_pressure_temperature(at_s.rho_d, at_s.theta_m, at_s.q_v)
+        at_s.theta_m = at_s.theta_m + dt_gwd * (1.0 + C.RV_OVER_RD * at_s.q_v) / torch.clamp(ex_gwd, min=0.005)
         m_old_h = (at_s.rho_d * at_s.dz_c).clone()
         uh_acc = torch.zeros_like(at_s.u_edge)
         om_acc = torch.zeros_like(at_s.w)

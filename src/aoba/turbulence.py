@@ -619,7 +619,9 @@ def step_mynn_level25(
         rhs[0] = rhs[0] + dt * sfc_flux / mass_c[0]
         return solve_tridiagonal_batched(dl, diag, du, rhs)
 
-    def _diffuse_momentum_implicit(vel: torch.Tensor, k_diff: torch.Tensor, tau_sfc: torch.Tensor) -> torch.Tensor:
+    def _diffuse_momentum_implicit(
+        vel: torch.Tensor, k_diff: torch.Tensor, tau_sfc: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Implicit PBL momentum diffusion with unconditionally stable implicit surface drag on diag[0]."""
         fc = dt * rho_int * k_diff / dz_int
         dl = torch.zeros_like(vel)
@@ -640,16 +642,32 @@ def step_mynn_level25(
         )
         diag[0] = diag[0] + dt * r_drag / mass_c[0]
         rhs[0] = rhs[0] + dt * explicit_rem / mass_c[0]
-        return solve_tridiagonal_batched(dl, diag, du, rhs)
+        vel_new = solve_tridiagonal_batched(dl, diag, du, rhs)
+        tau_eff = explicit_rem - r_drag * vel_new[0]
+        return vel_new, fc, tau_eff
 
-    u_new = _diffuse_momentum_implicit(u, k_m_int, tau_x_sfc)
-    v_new = _diffuse_momentum_implicit(v, k_m_int, tau_y_sfc)
+    u_new, fc_m, tau_x_eff = _diffuse_momentum_implicit(u, k_m_int, tau_x_sfc)
+    v_new, _, tau_y_eff = _diffuse_momentum_implicit(v, k_m_int, tau_y_sfc)
+
+    # Exact discrete kinetic-energy frictional dissipation heating (Boville & Bretherton, 2003,
+    # J. Climate, 16, 3877-3887, Eq. 5; Shaw & Shepherd, 2007): every term is locally non-negative
+    # and sums across the column to the exact discrete KE loss 0.5 * sum(m_k * (|u_0|^2 - |u_1|^2)).
+    du_step = u_new - u
+    dv_step = v_new - v
+    de_fric = 0.5 * mass_c * (du_step * du_step + dv_step * dv_step)
+    de_sfc = torch.clamp(-dt * (tau_x_eff * u_new[0] + tau_y_eff * v_new[0]), min=0.0)
+    de_fric[0] = de_fric[0] + de_sfc
+    de_int = fc_m * ((u_new[1:] - u_new[:-1]) ** 2 + (v_new[1:] - v_new[:-1]) ** 2)
+    de_fric[:-1] = de_fric[:-1] + 0.5 * de_int
+    de_fric[1:] = de_fric[1:] + 0.5 * de_int
+    dt_fric = torch.clamp(de_fric / (C.CP_D * mass_c), min=0.0, max=2.0)
+    dth_fric = dt_fric / torch.clamp(exner, min=0.005)
 
     # Convert upward sensible heat flux [W m^-2] to kinematic rho_d * w'theta' flux [kg m^-2 K s^-1]
     cp_eff_0 = C.CP_D + C.CP_V * q_v[0]
     thl_flux_sfc = shf_sfc / (cp_eff_0 * exner[0])
     if do_sat_adj:
-        theta_l_new = _diffuse_implicit(theta_l, k_h_int, thl_flux_sfc)
+        theta_l_new = _diffuse_implicit(theta_l, k_h_int, thl_flux_sfc) + dth_fric
         q_n_new = torch.clamp(_diffuse_implicit(q_n, k_h_int, evap_sfc), min=0.0)
         # Reconstruct updated moist potential temperature theta_m_c from diffused (theta_l_new, q_n_new)
         t_li_new = theta_l_new * exner
@@ -667,7 +685,7 @@ def step_mynn_level25(
         qc_in = qc_in * sc_in
         qi_in = qi_in * sc_in
         qv_in = torch.clamp(qn_pos - qc_in - qi_in, min=0.0)
-        theta_new = _diffuse_implicit(theta, k_h_int, thl_flux_sfc)
+        theta_new = _diffuse_implicit(theta, k_h_int, thl_flux_sfc) + dth_fric
         qv_new = torch.clamp(_diffuse_implicit(qv_in, k_h_int, evap_sfc), min=0.0)
         qc_new = torch.clamp(_diffuse_implicit(qc_in, k_h_int, zero_sfc), min=0.0)
         qi_new = torch.clamp(_diffuse_implicit(qi_in, k_h_int, zero_sfc), min=0.0)
