@@ -1462,7 +1462,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <button id="lang-btn" onclick="toggleLang()">🌐 日本語 / EN</button>
     <button onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
     <button class="success" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
-    <button class="primary" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
+    <button class="primary" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
+    <button class="danger" id="btn-stop-run" onclick="stopManagedRun()" style="display:none;" data-i18n="btn_stop">■ ジョブを停止</button>
   </div>
 </header>
 
@@ -1502,7 +1503,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <button onclick="applyGridPreset(5, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g5">成層圏高解像 (G5, 44層 48km)</button>
           <button onclick="applyGridPreset(5, 8, 1, 4000, 32, 720, 24000, 17500)" data-i18n="pre_g5_fast">高速対流圏 (G5, 32層 24km)</button>
           <button onclick="applyGridPreset(4, 8, 8, 4000, 44, 600, 48000, 36000)" data-i18n="pre_3dcrm">3D CRM (G4, 8×8, 48km)</button>
-          <button onclick="autoTuneChunks()" style="border-color:var(--accent); color:var(--accent);" data-i18n="btn_autotune">⚡ マシン最適チャンク</button>
           <span id="hw-badge" class="pill" style="font-size:11px;"></span>
         </div>
         <div class="field-row">
@@ -1621,8 +1621,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <option value="cpu">CPU</option>
           </select>
           <label class="switch" style="font-size:12px;"><input type="checkbox" id="launch-no-resume" /> <span data-i18n="lbl_no_resume">最初から (--no-resume)</span></label>
-          <button class="primary" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_run_new">▶ この設定で新規実行</button>
-          <button class="danger" id="btn-stop-run" onclick="stopManagedRun()" style="display:none;" data-i18n="btn_stop">■ ジョブを停止</button>
         </div>
       </div>
 
@@ -1719,12 +1717,14 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <h2 style="margin:0;" data-i18n="globes_title">6地球 リアルタイム正射図法プレビュー (T<sub>2</sub> ・ 赤外雲 OLR ・ 降水 ・ SST ・ 海流 ・ LAI)</h2>
           <p class="sub" style="margin:2px 0 0;" data-i18n="globes_sub">ドラッグで任意の緯度経度へ傾け・回転できます。6つの地球儀が同期して自転します（SST・海流は高解像海洋格子を直接描画）。</p>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center;">
-          <label class="switch" style="font-size:12.5px;"><input type="checkbox" id="globe-spin" checked /> <span data-i18n="lbl_spin">自動回転</span></label>
-          <label class="switch" style="font-size:12.5px;"><input type="checkbox" id="globe-sync-day" checked /> <span id="lbl-sync-day" data-i18n="lbl_sync_day">昼半球同期</span></label>
-          <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);">
-            <span data-i18n="lbl_speed">速度</span>
-            <input type="range" id="globe-speed" min="2" max="45" value="12" style="width:95px;" />
+        <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+          <div style="display:inline-flex; align-items:center; gap:8px; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:4px 10px;">
+            <button id="btn-rot-day" onclick="toggleDaySideRot()" style="padding:3px 9px; font-size:12px; border-radius:6px; background:rgba(14,165,233,0.22); border-color:#38bdf8; color:#e0f2fe;"><span id="lbl-sync-day" data-i18n="lbl_rot_day">☀️ 昼半球</span></button>
+            <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);">
+              <span id="lbl-rot-still" data-i18n="lbl_rot_still" onclick="setGlobeRotMode('still', 0)" style="cursor:pointer; font-size:11.5px;">静止</span>
+              <input type="range" id="globe-speed" min="0" max="45" step="1" value="0" style="width:96px; opacity:0.55;" oninput="onGlobeSpeedInput(this.value)" onmousedown="if(GLOBE_VIEW.rotMode==='day' && Number(this.value)===0) setGlobeRotMode('still', 0)" />
+              <span id="lbl-rot-const" style="min-width:64px; font-family:var(--mono); font-size:11.5px; color:var(--muted);">一定</span>
+            </div>
           </div>
           <label class="switch" style="font-size:12.5px;"><input type="checkbox" id="globe-grid" checked /> <span data-i18n="lbl_grid">経緯線</span></label>
           <button onclick="resetGlobeView()" style="padding:5px 10px; font-size:12px;" data-i18n="btn_reset_view">視点リセット</button>
@@ -1902,7 +1902,8 @@ let MON = {
 };
 let GLOBE_VIEW = {
   lat0: 18.0, lon0: 140.0, dragging: false, lastX: 0, lastY: 0,
-  geoCacheLat: null, geoCache: null, manualOverride: false,
+  geoCacheLat: null, geoCache: null,
+  rotMode: "day", spinSpeed: 0,
   subsolarLon: null, displaySubsolarLon: null, subsolarRateDegPerSec: 0.0, lastSubsolarTs: 0
 };
 let GRID_VIEW = { lon0: 138.0, lat0: 24.0, dragging: false, lastX: 0, lastY: 0, cache: {}, inflight: {} };
@@ -1938,7 +1939,6 @@ const I18N = {
     pre_g5: "成層圏高解像 (G5, 44層 48km)",
     pre_g5_fast: "高速対流圏 (G5, 32層 24km)",
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
-    btn_autotune: "⚡ マシン最適チャンク",
     glevel_desc: "(正20面体再帰分割レベル: 0〜6)",
     pre_present: "現代気候 (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
@@ -1970,7 +1970,6 @@ const I18N = {
     mon_ctrl_sub: "GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
     btn_load_flagship: "🚀 高解像 Full-ESM 読込",
     lbl_no_resume: "最初から (--no-resume)",
-    btn_run_new: "▶ この設定で新規実行",
     btn_stop: "■ ジョブを停止",
     lbl_watch_dir: "監視対象の出力ディレクトリ",
     lbl_watch_src: "表示ソース",
@@ -2001,9 +2000,8 @@ const I18N = {
     btn_close_esc: "✕ 閉じる (Esc)",
     globes_title: "6地球 リアルタイム正射図法プレビュー (T<sub>2</sub> ・ 赤外雲 OLR ・ 降水 ・ SST ・ 海流 ・ LAI)",
     globes_sub: "ドラッグで任意の緯度経度へ傾け・回転できます。6つの地球儀が同期して自転します（SST・海流は高解像海洋格子を直接描画）。",
-    lbl_spin: "自動回転",
-    lbl_sync_day: "昼半球同期",
-    lbl_speed: "速度",
+    lbl_rot_day: "☀️ 昼半球",
+    lbl_rot_still: "静止",
     lbl_grid: "経緯線",
     btn_reset_view: "視点リセット",
     hover_hint: "地球儀の上にマウスを置くと、その地点の緯度経度・T₂・赤外雲 OLR・降水・SST・海流・LAI が表示されます",
@@ -2083,7 +2081,6 @@ const I18N = {
     pre_g5: "Stratosphere HiRes (G5, 44L 48km)",
     pre_g5_fast: "Fast Troposphere (G5, 32L 24km)",
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
-    btn_autotune: "⚡ Auto-Tune Chunks",
     glevel_desc: "(icosahedral recursion level: 0–6)",
     pre_present: "Present Day (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
@@ -2115,7 +2112,6 @@ const I18N = {
     mon_ctrl_sub: "Spawns runs or attaches to active runs without disturbing GPU compute; regrids 6-globe previews strictly on CPU.",
     btn_load_flagship: "🚀 Load High-Res Full-ESM",
     lbl_no_resume: "Fresh Start (--no-resume)",
-    btn_run_new: "▶ Launch This Config",
     btn_stop: "■ Stop GUI Run",
     lbl_watch_dir: "Target Output Directory",
     lbl_watch_src: "Data Source",
@@ -2146,9 +2142,8 @@ const I18N = {
     btn_close_esc: "✕ Close (Esc)",
     globes_title: "Live 6-Globe Preview (T<sub>2</sub> · IR Clouds · Precip · SST · Ocean Currents · LAI)",
     globes_sub: "Drag any globe to tilt or spin synchronously; SST & currents render directly on the fine OGCM mesh.",
-    lbl_spin: "Auto Spin",
-    lbl_sync_day: "Day-Side Sync",
-    lbl_speed: "Speed",
+    lbl_rot_day: "☀️ Day-Side",
+    lbl_rot_still: "Still",
     lbl_grid: "Graticule",
     btn_reset_view: "Reset View",
     hover_hint: "Hover over any globe to inspect latitude, longitude, surface type, T₂, OLR, Precip, SST, Currents, and LAI",
@@ -2277,6 +2272,8 @@ function applyLanguage() {
   updateCO2StatusLabel();
   fetchOzoneStatus();
   onOcnPanelModeChange(false);
+  updateGlobeRotUI();
+  updateHwBadge();
   renderAll();
   markHeroDirty();
   if (document.getElementById("tab-monitor")?.classList.contains("active")) {
@@ -2454,6 +2451,15 @@ function drawCO2Canvas() {
   ctx.fillText(xMax.toFixed(0), W - padR - 36, H - 8);
 }
 
+function updateHwBadge() {
+  if (!STATE.hardware) return;
+  const h = STATE.hardware;
+  const gpuTxt = h.gpu_cores > 0 ? `${h.gpu_cores} GPUc` : h.backend.toUpperCase();
+  const autoTxt = LANG === "ja" ? "チャンク自動最適" : "Auto-chunk";
+  const el = document.getElementById("hw-badge");
+  if (el) el.textContent = `${h.chip_name} · ${gpuTxt} · ${h.total_ram_gb} GB · ${h.perf_cores} P-cores · ${autoTxt}`;
+}
+
 async function fetchInitial() {
   const res = await fetch("/api/state");
   STATE = await res.json();
@@ -2462,13 +2468,9 @@ async function fetchInitial() {
   const tptEl = document.getElementById("tab-param-total");
   if (tptEl) tptEl.textContent = STATE.param_count;
   document.getElementById("toml-path-input").value = STATE.toml_path;
-  if (STATE.hardware) {
-    const h = STATE.hardware;
-    const gpuTxt = h.gpu_cores > 0 ? `${h.gpu_cores} GPUc` : h.backend.toUpperCase();
-    const el = document.getElementById("hw-badge");
-    if (el) el.textContent = `${h.chip_name} · ${gpuTxt} · ${h.total_ram_gb} GB · ${h.perf_cores} P-cores`;
-  }
+  updateHwBadge();
   renderAll();
+  await autoTuneChunks(true);
   fetchCO2Catalog();
   const urlTab = new URLSearchParams(window.location.search).get("tab") || window.location.hash.replace(/^#/, "");
   if (urlTab && document.getElementById("tab-" + urlTab)) {
@@ -2478,25 +2480,38 @@ async function fetchInitial() {
   fetchMonitorOnce();
 }
 
-async function autoTuneChunks() {
+let _tuneSeq = 0;
+async function autoTuneChunks(silent = true) {
   const g = STATE.config.grid || {};
+  const seq = ++_tuneSeq;
   const qs = new URLSearchParams({
     glevel: g.glevel ?? 3, nz: g.nz ?? 32, crm_nx: g.crm_nx ?? 8, crm_ny: g.crm_ny ?? 1,
   });
-  const res = await fetch("/api/hardware/tune?" + qs.toString());
-  const data = await res.json();
-  if (data.ok && data.chunks) {
-    STATE.config.grid.crm_col_chunk = data.chunks.crm_col_chunk;
-    STATE.config.grid.rad_col_chunk = data.chunks.rad_col_chunk;
-    renderAll();
-    const isSingle = data.chunks.crm_single_pass && data.chunks.rad_single_pass;
-    const passMsg = LANG === "ja" ? (isSingle ? "単一パス" : "分割処理") : (isSingle ? "Single-pass" : "Chunked");
-    showToast(
-      LANG === "ja"
-        ? `最適チャンク適用 (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`
-        : `Auto-tuned chunks (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`
-    );
-  }
+  try {
+    const res = await fetch("/api/hardware/tune?" + qs.toString());
+    const data = await res.json();
+    if (seq !== _tuneSeq) return;
+    if (data.ok && data.chunks) {
+      const changed =
+        STATE.config.grid.crm_col_chunk !== data.chunks.crm_col_chunk ||
+        STATE.config.grid.rad_col_chunk !== data.chunks.rad_col_chunk;
+      STATE.config.grid.crm_col_chunk = data.chunks.crm_col_chunk;
+      STATE.config.grid.rad_col_chunk = data.chunks.rad_col_chunk;
+      if (changed) {
+        renderAll();
+        if (document.getElementById("tab-toml")?.classList.contains("active")) refreshTomlPreview();
+      }
+      if (!silent) {
+        const isSingle = data.chunks.crm_single_pass && data.chunks.rad_single_pass;
+        const passMsg = LANG === "ja" ? (isSingle ? "単一パス" : "分割処理") : (isSingle ? "Single-pass" : "Chunked");
+        showToast(
+          LANG === "ja"
+            ? `最適チャンク適用 (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`
+            : `Auto-tuned chunks (${passMsg}): CRM=${data.chunks.crm_col_chunk}, RAD=${data.chunks.rad_col_chunk}`
+        );
+      }
+    }
+  } catch (e) { /* keep current chunk settings on transient error */ }
 }
 
 function switchTab(id, btn) {
@@ -2536,6 +2551,9 @@ function setKey(sec, key, val) {
   }
   STATE.config[sec][key] = val;
   updateBadgesAndDiagrams();
+  if (sec === "grid" && ["glevel", "nz", "crm_nx", "crm_ny"].includes(key)) {
+    autoTuneChunks(true);
+  }
 }
 
 function buildFieldRow(sec, key, skipKeys = []) {
@@ -2670,6 +2688,7 @@ function updateBadgesAndDiagrams() {
 function applyGridPreset(g, nx, ny, dx, nz, dt, ztop = 48000, zsp = 36000) {
   Object.assign(STATE.config.grid, { glevel: g, crm_nx: nx, crm_ny: ny, crm_dx: dx, nz: nz, dt_host: dt, z_top: ztop, z_sponge_base: zsp });
   renderAll();
+  autoTuneChunks(true);
   showToast(
     LANG === "ja"
       ? `格子プリセット G${g} (${nx}×${ny}, dx=${dx}m, nz=${nz}, top=${ztop/1000}km) を適用しました`
@@ -2692,6 +2711,7 @@ async function applyFullPreset(name) {
       if (tp) tp.value = data.path;
     }
     renderAll();
+    await autoTuneChunks(true);
     refreshTomlPreview();
     showToast((LANG === "ja" ? "🚀 プリセット適用: " : "🚀 Loaded preset: ") + (data.label || name));
   } catch (e) {
@@ -3080,7 +3100,7 @@ async function downloadToml() {
 }
 async function resetAll() {
   const res = await fetch("/api/reset", { method:"POST" });
-  STATE.config = (await res.json()).config; renderAll(); refreshTomlPreview();
+  STATE.config = (await res.json()).config; renderAll(); await autoTuneChunks(true); refreshTomlPreview();
   showToast(LANG==="ja" ? "全パラメタを初期値に戻しました" : "Reset all parameters to defaults");
 }
 function copyRunCmd() { navigator.clipboard.writeText(document.getElementById("run-cmd-box").textContent); showToast(LANG==="ja" ? "コマンドをコピーしました" : "Copied command to clipboard"); }
@@ -3175,8 +3195,7 @@ function _applyMonitorFrame(fr) {
       GLOBE_VIEW.subsolarRateDegPerSec = 0.0;
     }
   }
-  const syncDayNow = document.getElementById("globe-sync-day")?.checked ?? true;
-  if (!GLOBE_VIEW.manualOverride && syncDayNow && !GLOBE_VIEW.dragging && !fr.isLive) {
+  if (GLOBE_VIEW.rotMode === "day" && !GLOBE_VIEW.dragging && !fr.isLive) {
     GLOBE_VIEW.lon0 = GLOBE_VIEW.displaySubsolarLon;
   }
   const timeEl = document.getElementById("mon-time");
@@ -3292,14 +3311,7 @@ async function fetchMonitorOnce() {
     document.getElementById("mon-src").textContent = meta.source || "-";
     const timeLabel = meta.date_str ? String(meta.date_str) : (meta.sim_days !== undefined ? `Day ${meta.sim_days}` : "-");
     if (!MON.raster) document.getElementById("mon-time").textContent = timeLabel;
-    const syncLbl = document.getElementById("lbl-sync-day");
-    if (syncLbl) {
-      if (LANG === "ja") {
-        syncLbl.textContent = MON.wallSPerDay > 0 ? `昼半球同期 (${MON.wallSPerDay.toFixed(1)}s/日)` : "昼半球同期";
-      } else {
-        syncLbl.textContent = MON.wallSPerDay > 0 ? `Day-Side Sync (${MON.wallSPerDay.toFixed(1)}s/d)` : "Day-Side Sync";
-      }
-    }
+    updateGlobeRotUI();
     document.getElementById("mon-cpums").textContent = data.raster ? `${data.raster.cpu_regrid_ms} ms (CPU)` : "-";
 
     // Update log & CSV chart
@@ -4375,15 +4387,15 @@ function animateGlobes(ts) {
     }
   }
 
-  const syncDay = document.getElementById("globe-sync-day")?.checked ?? true;
-  if (syncDay && !GLOBE_VIEW.manualOverride && !GLOBE_VIEW.dragging && GLOBE_VIEW.displaySubsolarLon !== null) {
-    const lonErr = wrapLonDeg(GLOBE_VIEW.displaySubsolarLon - GLOBE_VIEW.lon0);
-    if (Math.abs(lonErr) > 0.005) {
-      GLOBE_VIEW.lon0 = wrapLonDeg(GLOBE_VIEW.lon0 + lonErr * (1.0 - Math.exp(-dt * 5.0)));
+  if (!GLOBE_VIEW.dragging) {
+    if (GLOBE_VIEW.rotMode === "day" && GLOBE_VIEW.displaySubsolarLon !== null) {
+      const lonErr = wrapLonDeg(GLOBE_VIEW.displaySubsolarLon - GLOBE_VIEW.lon0);
+      if (Math.abs(lonErr) > 0.005) {
+        GLOBE_VIEW.lon0 = wrapLonDeg(GLOBE_VIEW.lon0 + lonErr * (1.0 - Math.exp(-dt * 5.0)));
+      }
+    } else if (GLOBE_VIEW.rotMode === "const" && GLOBE_VIEW.spinSpeed > 0) {
+      GLOBE_VIEW.lon0 = wrapLonDeg(GLOBE_VIEW.lon0 + GLOBE_VIEW.spinSpeed * dt);
     }
-  } else if (!syncDay && (document.getElementById("globe-spin")?.checked ?? true) && !GLOBE_VIEW.dragging) {
-    const spd = Number(document.getElementById("globe-speed")?.value ?? 12);
-    GLOBE_VIEW.lon0 = wrapLonDeg(GLOBE_VIEW.lon0 + spd * dt);
   }
   const drawGrid = document.getElementById("globe-grid")?.checked ?? true;
   const useTLE = document.getElementById("hima-tle")?.checked ?? true;
@@ -4446,10 +4458,80 @@ function animateGlobes(ts) {
   }
 }
 
+function updateGlobeRotUI() {
+  const mode = GLOBE_VIEW.rotMode;
+  const btnDay = document.getElementById("btn-rot-day");
+  const dayLbl = document.getElementById("lbl-sync-day");
+  const stillLbl = document.getElementById("lbl-rot-still");
+  const constLbl = document.getElementById("lbl-rot-const");
+  const slider = document.getElementById("globe-speed");
+  if (dayLbl) {
+    const rate = MON.wallSPerDay > 0 ? ` (${MON.wallSPerDay.toFixed(1)}${LANG === "ja" ? "s/日" : "s/d"})` : "";
+    dayLbl.textContent = (LANG === "ja" ? "☀️ 昼半球" : "☀️ Day-Side") + rate;
+  }
+  if (btnDay) {
+    if (mode === "day") {
+      btnDay.style.background = "rgba(14,165,233,0.22)";
+      btnDay.style.borderColor = "#38bdf8";
+      btnDay.style.color = "#e0f2fe";
+    } else {
+      btnDay.style.background = "transparent";
+      btnDay.style.borderColor = "var(--border)";
+      btnDay.style.color = "var(--muted)";
+    }
+  }
+  if (slider) {
+    slider.value = mode === "const" ? String(GLOBE_VIEW.spinSpeed) : "0";
+    slider.style.opacity = mode === "day" ? "0.55" : "1.0";
+  }
+  if (stillLbl) {
+    stillLbl.style.color = mode === "still" ? "#e2e8f0" : "var(--muted)";
+    stillLbl.style.fontWeight = mode === "still" ? "700" : "400";
+  }
+  if (constLbl) {
+    if (mode === "const") {
+      constLbl.textContent = LANG === "ja" ? `一定 ${GLOBE_VIEW.spinSpeed}°/s` : `Const ${GLOBE_VIEW.spinSpeed}°/s`;
+      constLbl.style.color = "#38bdf8";
+      constLbl.style.fontWeight = "700";
+    } else {
+      constLbl.textContent = LANG === "ja" ? "一定" : "Const";
+      constLbl.style.color = "var(--muted)";
+      constLbl.style.fontWeight = "400";
+    }
+  }
+}
+
+function setGlobeRotMode(mode, speed = null) {
+  if (mode === "const") {
+    const spd = Math.max(1, Math.min(45, Math.round(Number(speed ?? GLOBE_VIEW.spinSpeed) || 12)));
+    GLOBE_VIEW.rotMode = "const";
+    GLOBE_VIEW.spinSpeed = spd;
+  } else if (mode === "day") {
+    GLOBE_VIEW.rotMode = "day";
+    GLOBE_VIEW.spinSpeed = 0;
+  } else {
+    GLOBE_VIEW.rotMode = "still";
+    GLOBE_VIEW.spinSpeed = 0;
+  }
+  updateGlobeRotUI();
+}
+
+function toggleDaySideRot() {
+  setGlobeRotMode(GLOBE_VIEW.rotMode === "day" ? "still" : "day");
+}
+
+function onGlobeSpeedInput(val) {
+  const v = Math.round(Number(val) || 0);
+  if (v <= 0) setGlobeRotMode("still", 0);
+  else setGlobeRotMode("const", v);
+}
+
 function resetGlobeView() {
   GLOBE_VIEW.lat0 = 18.0;
-  GLOBE_VIEW.manualOverride = false;
-  GLOBE_VIEW.lon0 = GLOBE_VIEW.subsolarLon !== null ? GLOBE_VIEW.subsolarLon : 140.0;
+  GLOBE_VIEW.lon0 = GLOBE_VIEW.displaySubsolarLon !== null
+    ? GLOBE_VIEW.displaySubsolarLon
+    : (GLOBE_VIEW.subsolarLon !== null ? GLOBE_VIEW.subsolarLon : 140.0);
+  setGlobeRotMode("day");
 }
 
 function bindGlobeInteractions() {
@@ -4457,7 +4539,7 @@ function bindGlobeInteractions() {
     const cv = document.getElementById(id);
     if (!cv) return;
     let downX = 0, downY = 0;
-    cv.addEventListener("mousedown", e => { downX = e.clientX; downY = e.clientY; GLOBE_VIEW.dragging = true; GLOBE_VIEW.manualOverride = true; GLOBE_VIEW.lastX = e.clientX; GLOBE_VIEW.lastY = e.clientY; });
+    cv.addEventListener("mousedown", e => { downX = e.clientX; downY = e.clientY; GLOBE_VIEW.dragging = true; GLOBE_VIEW.lastX = e.clientX; GLOBE_VIEW.lastY = e.clientY; });
     if (id === "globeHimawari") {
       cv.addEventListener("click", e => {
         if (Math.hypot(e.clientX - downX, e.clientY - downY) < 6) openHimawariTheater();
@@ -4466,6 +4548,9 @@ function bindGlobeInteractions() {
     cv.addEventListener("mousemove", e => {
       if (GLOBE_VIEW.dragging) {
         const dx = e.clientX - GLOBE_VIEW.lastX, dy = e.clientY - GLOBE_VIEW.lastY;
+        if (GLOBE_VIEW.rotMode !== "still" && Math.hypot(e.clientX - downX, e.clientY - downY) >= 2) {
+          setGlobeRotMode("still", 0);
+        }
         GLOBE_VIEW.lastX = e.clientX; GLOBE_VIEW.lastY = e.clientY;
         GLOBE_VIEW.lon0 = ((GLOBE_VIEW.lon0 - dx * 0.55 + 180) % 360) - 180;
         GLOBE_VIEW.lat0 = Math.max(-80, Math.min(80, GLOBE_VIEW.lat0 + dy * 0.55));
