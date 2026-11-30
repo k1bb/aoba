@@ -4028,29 +4028,67 @@ def step_aoba_model(
                     if sub_maps_all_sd is not None
                     else (None, None)
                 )
+            # Exclude newly rotated OOD teacher slots during their first 4 steps (48 min) of CRM spin-up
+            # so immature zero-precip reset states do not kick online training or distill_shadow.csv.
+            _m_loc: torch.Tensor | None = None
+            if (
+                has_pool
+                and model.crm_distill.steps_seen >= model.crm_distill.warmup_steps
+                and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
+            ):
+                _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
+                if 16 <= len(_m_list) < n_pool_act:
+                    _m_loc = torch.tensor(_m_list, device=t_idx.device, dtype=torch.int64)
+
             if bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
                 wind0_t_tile = _crm3d_to_tile3d(
                     torch.hypot(sub_crm_t.u[0], sub_crm_t.v[0]), from_full=has_pool
                 )
                 land_mask_t_tile = (sfc_sub.surf_type.reshape(nc, ny_t, nx_t)[t_idx] == SURF_LAND)
-                evaluate_crm_shadow_on_teachers(
-                    model.crm_distill, x_train_t,
-                    rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
-                    thm_ctx_t, qn_ctx_t, qp_ctx_t,
-                    qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t,
-                    zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx],
-                    dt,
-                    thm_t_post=thm_t_post, qn_t_post=qn_t_post, qc_t_post=qc_t_post, qi_t_post=qi_t_post,
-                    u_t_post=u_t_post, v_t_post=v_t_post,
-                    rain_t_cell=sp_t.precip_rain, snow_t_cell=sp_t.precip_snow, f_cld_t=f_cld_t,
-                    sub_maps_t=(sub_maps_all_sd.index_select(0, t_idx) if sub_maps_all_sd is not None else None),
-                    rain_t_tile=rain_t_tile, snow_t_tile=snow_t_tile,
-                    thm0_t_tile=thm0_t_tile, qv0_t_tile=qv0_t_tile, wind0_t_tile=wind0_t_tile,
-                    land_mask_tile=land_mask_t_tile,
-                    shf_tile=sfc_diag_tile["shf"].index_select(0, t_idx), evap_tile=sfc_diag_tile["evap"].index_select(0, t_idx),
-                    t_cell_idx=t_idx,
-                    step_count=model.step_count,
-                )
+                if _m_loc is not None:
+                    _sh_t = t_idx.index_select(0, _m_loc)
+                    evaluate_crm_shadow_on_teachers(
+                        model.crm_distill, x_train_t.index_select(0, _m_loc),
+                        rho_ctx_t.index_select(1, _m_loc), atmos.dz_c[:, _sh_t],
+                        ex_ctx_t.index_select(1, _m_loc), t0_ctx_t.index_select(0, _m_loc),
+                        thm_ctx_t.index_select(1, _m_loc), qn_ctx_t.index_select(1, _m_loc), qp_ctx_t.index_select(1, _m_loc),
+                        qc_ctx_t.index_select(1, _m_loc), qi_ctx_t.index_select(1, _m_loc),
+                        u_ctx_t.index_select(1, _m_loc), v_ctx_t.index_select(1, _m_loc),
+                        zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t],
+                        dt,
+                        thm_t_post=thm_t_post.index_select(1, _m_loc), qn_t_post=qn_t_post.index_select(1, _m_loc),
+                        qc_t_post=qc_t_post.index_select(1, _m_loc), qi_t_post=qi_t_post.index_select(1, _m_loc),
+                        u_t_post=u_t_post.index_select(1, _m_loc), v_t_post=v_t_post.index_select(1, _m_loc),
+                        rain_t_cell=sp_t.precip_rain.index_select(0, _m_loc), snow_t_cell=sp_t.precip_snow.index_select(0, _m_loc),
+                        f_cld_t=f_cld_t.index_select(1, _m_loc),
+                        sub_maps_t=(sub_maps_all_sd.index_select(0, _sh_t) if sub_maps_all_sd is not None else None),
+                        rain_t_tile=rain_t_tile.index_select(0, _m_loc), snow_t_tile=snow_t_tile.index_select(0, _m_loc),
+                        thm0_t_tile=thm0_t_tile.index_select(0, _m_loc), qv0_t_tile=qv0_t_tile.index_select(0, _m_loc),
+                        wind0_t_tile=wind0_t_tile.index_select(0, _m_loc),
+                        land_mask_tile=land_mask_t_tile.index_select(0, _m_loc),
+                        shf_tile=sfc_diag_tile["shf"].index_select(0, _sh_t), evap_tile=sfc_diag_tile["evap"].index_select(0, _sh_t),
+                        t_cell_idx=_sh_t,
+                        step_count=model.step_count,
+                    )
+                else:
+                    evaluate_crm_shadow_on_teachers(
+                        model.crm_distill, x_train_t,
+                        rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
+                        thm_ctx_t, qn_ctx_t, qp_ctx_t,
+                        qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t,
+                        zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx],
+                        dt,
+                        thm_t_post=thm_t_post, qn_t_post=qn_t_post, qc_t_post=qc_t_post, qi_t_post=qi_t_post,
+                        u_t_post=u_t_post, v_t_post=v_t_post,
+                        rain_t_cell=sp_t.precip_rain, snow_t_cell=sp_t.precip_snow, f_cld_t=f_cld_t,
+                        sub_maps_t=(sub_maps_all_sd.index_select(0, t_idx) if sub_maps_all_sd is not None else None),
+                        rain_t_tile=rain_t_tile, snow_t_tile=snow_t_tile,
+                        thm0_t_tile=thm0_t_tile, qv0_t_tile=qv0_t_tile, wind0_t_tile=wind0_t_tile,
+                        land_mask_tile=land_mask_t_tile,
+                        shf_tile=sfc_diag_tile["shf"].index_select(0, t_idx), evap_tile=sfc_diag_tile["evap"].index_select(0, t_idx),
+                        t_cell_idx=t_idx,
+                        step_count=model.step_count,
+                    )
             if (has_pool or sparse_warmup_crm) and model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
                 n_cgrad = 4
             elif model.crm_distill.steps_seen >= max(model.crm_distill.warmup_steps + 600, 600) and model.crm_distill.ema_val_rmse_thm < 0.8:
@@ -4061,13 +4099,29 @@ def step_aoba_model(
                 n_cgrad = 1
             else:
                 n_cgrad = 2
-            train_student_online(
-                model.crm_distill, x_train_t, ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t, dt,
-                n_grad_steps=n_cgrad,
-                sub_maps_fresh=(sub_maps_all_sd.index_select(0, t_idx) if sub_maps_all_sd is not None else None),
-                tgt_maps_fresh=tgt_maps_t,
-                tgt_has_map_fresh=has_map_t,
-            )
+            if _m_loc is not None:
+                _tr_t = t_idx.index_select(0, _m_loc)
+                train_student_online(
+                    model.crm_distill,
+                    x_train_t.index_select(0, _m_loc),
+                    ctx_p_t.index_select(0, _m_loc),
+                    ctx_s_t.index_select(0, _m_loc),
+                    tgt_p_t.index_select(0, _m_loc),
+                    tgt_s_t.index_select(0, _m_loc),
+                    dt,
+                    n_grad_steps=n_cgrad,
+                    sub_maps_fresh=(sub_maps_all_sd.index_select(0, _tr_t) if sub_maps_all_sd is not None else None),
+                    tgt_maps_fresh=(tgt_maps_t.index_select(0, _m_loc) if tgt_maps_t is not None else None),
+                    tgt_has_map_fresh=(has_map_t.index_select(0, _m_loc) if has_map_t is not None else None),
+                )
+            else:
+                train_student_online(
+                    model.crm_distill, x_train_t, ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t, dt,
+                    n_grad_steps=n_cgrad,
+                    sub_maps_fresh=(sub_maps_all_sd.index_select(0, t_idx) if sub_maps_all_sd is not None else None),
+                    tgt_maps_fresh=tgt_maps_t,
+                    tgt_has_map_fresh=has_map_t,
+                )
 
             # 7a-iii. Conservation-constrained student inference & tile update.
             in_sparse_warmup = use_contig_stu and (model.crm_distill.steps_seen < model.crm_distill.warmup_steps)

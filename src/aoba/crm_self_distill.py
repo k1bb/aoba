@@ -44,6 +44,7 @@ References
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import math
 from typing import Any
@@ -1370,6 +1371,25 @@ class CRMSelfDistillState:
     shadow_map_cnt: torch.Tensor | None = None   # [2, n_cells]: atm_visits, land_visits
     base_lr: float = 1.5e-3
     _last_lr: float = 1.5e-3
+    ema_net: CRMSelfDistillNet | None = None
+    ema_decay: float = 0.94
+
+
+@torch.no_grad()
+def _update_ema_weights(ema_net: nn.Module | None, live_net: nn.Module, decay: float) -> None:
+    """Update inference EMA (Polyak) weights in-place (`decay <= 0` performs an exact hard copy)."""
+    if ema_net is None:
+        return
+    d = float(decay)
+    if d <= 0.0:
+        for p_e, p_l in zip(ema_net.parameters(), live_net.parameters()):
+            p_e.copy_(p_l)
+    else:
+        one_m_d = 1.0 - d
+        for p_e, p_l in zip(ema_net.parameters(), live_net.parameters()):
+            p_e.mul_(d).add_(p_l, alpha=one_m_d)
+    for b_e, b_l in zip(ema_net.buffers(), live_net.buffers()):
+        b_e.copy_(b_l)
 
 
 def _build_continual_adamw(
@@ -1378,13 +1398,16 @@ def _build_continual_adamw(
     device: torch.device,
     *,
     weight_decay: float = 1.0e-2,
+    betas: tuple[float, float] = (0.5, 0.99),
 ) -> torch.optim.AdamW:
     """Construct continual-learning AdamW with selective 2D weight decay and CUDA-Graph-safe LR.
 
     Strong decoupled weight decay on matrix weights (`ndim >= 2`, zero on biases and LayerNorm)
     prevents unbounded weight-norm growth and plasticity loss over multi-year online training
-    (Lyle et al., 2023; Dohare et al., 2024). On CUDA (`capturable=True`), storing `lr` as a
-    0-D device tensor allows in-place adaptive LR updates without invalidating captured graphs.
+    (Lyle et al., 2023; Dohare et al., 2024). Lower first-moment momentum (`beta1 = 0.5`)
+    eliminates multi-hour global-mean overshoot ringing under online mini-batch updates.
+    On CUDA (`capturable=True`), storing `lr` as a 0-D device tensor allows in-place adaptive
+    LR updates without invalidating captured graphs.
     """
     decay_params: list[torch.nn.Parameter] = []
     no_decay_params: list[torch.nn.Parameter] = []
@@ -1407,6 +1430,7 @@ def _build_continual_adamw(
     return torch.optim.AdamW(
         param_groups,
         lr=lr_arg,
+        betas=betas,
         fused=(device.type == "cuda"),
         capturable=(device.type == "cuda"),
         foreach=(device.type == "mps"),
@@ -1500,7 +1524,11 @@ def init_crm_self_distill_state(
     """Initialize online self-distilling 2D/3D CRM student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
     net = CRMSelfDistillNet(nz=nz, hidden_dim=hidden_dim).to(device=device, dtype=torch.float32)
-    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2)
+    ema_net = copy.deepcopy(net).to(device=device, dtype=torch.float32)
+    for p in ema_net.parameters():
+        p.requires_grad_(False)
+    ema_net.eval()
+    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2, betas=(0.5, 0.99))
     replay = GPUReplayBuffer(capacity=replay_size, nz=nz, device=device, ny=ny, nx=nx)
     # Quasi-uniform spatial cohort hash across all latitudes/longitudes (coprime Knuth multiplier)
     cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
@@ -1517,6 +1545,8 @@ def init_crm_self_distill_state(
         last_uncertainty=torch.zeros(n_cells, device=device, dtype=torch.float32),
         base_lr=float(lr),
         _last_lr=float(lr),
+        ema_net=ema_net,
+        ema_decay=0.94,
     )
 
 
@@ -2100,6 +2130,15 @@ def train_student_online(
         state.grad_updates += 1
         last_loss, last_rthm, last_rqn = loss, r_thm, r_qn
 
+    if last_loss is not None and state.ema_net is not None:
+        if state.steps_seen < state.warmup_steps:
+            ema_d = 0.0
+        elif state.ema_val_rmse_thm > 0.6:
+            ema_d = 0.5
+        else:
+            ema_d = float(state.ema_decay)
+        _update_ema_weights(state.ema_net, state.net, ema_d)
+
     # Update scalar telemetry only every 16 steps via single batched GPU->CPU transfer!
     if last_loss is not None and (state.steps_seen % 16 == 0 or state.steps_seen == state.warmup_steps - 1):
         lv, rt, rq = torch.stack([last_loss.detach(), last_rthm.detach(), last_rqn.detach()]).cpu().tolist()
@@ -2135,7 +2174,8 @@ def predict_student_columns(
     chunk_size: int = 16384,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched student inference with exact conservation closure, spatial scores, and epistemic uncertainty."""
-    state.net.eval()
+    infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
+    infer_net.eval()
     n_s = int(x_stu.shape[0])
     nz = int(rho_d.shape[0])
     dev = x_stu.device
@@ -2175,18 +2215,18 @@ def predict_student_columns(
             i1 = min(i0 + chunk_size, n_s)
             if use_cuda_amp:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    pa, sa, pb, sb, h_lat = state.net.forward_with_latent(x_i[i0:i1])
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                     if want_sp and sm_i is not None:
-                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = state.net.spatial_head(h_lat, sm_i[i0:i1])
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
             elif use_mps_amp:
                 with torch.amp.autocast("mps", dtype=torch.float16):
-                    pa, sa, pb, sb, h_lat = state.net.forward_with_latent(x_i[i0:i1])
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                     if want_sp and sm_i is not None:
-                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = state.net.spatial_head(h_lat, sm_i[i0:i1])
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
             else:
-                pa, sa, pb, sb, h_lat = state.net.forward_with_latent(x_i[i0:i1])
+                pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                 if want_sp and sm_i is not None:
-                    sc_c, sp_c, dtc_c, dqc_c, ugc_c = state.net.spatial_head(h_lat, sm_i[i0:i1])
+                    sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
             if use_fused_ens:
                 assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
                 dispatch_crm_ens_mean_unc_transpose_metal(
@@ -2245,7 +2285,7 @@ def predict_student_columns(
     if can_use_cuda_graph(dev):
         g_key = (
             "crm_ml_predict",
-            id(state.net),
+            id(infer_net),
             n_s,
             nz,
             int(x_stu.shape[1]),
@@ -3203,6 +3243,8 @@ class RadSelfDistillState:
     shadow_map_cnt: torch.Tensor | None = None   # [2, n_cells]: rad_visits, land_visits
     base_lr: float = 2.0e-3
     _last_lr: float = 2.0e-3
+    ema_net: RadSelfDistillNet | None = None
+    ema_decay: float = 0.92
 
 
 def init_rad_self_distill_state(
@@ -3220,7 +3262,11 @@ def init_rad_self_distill_state(
     """Initialize online ICA radiation student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
     net = RadSelfDistillNet(nz=nz, hidden_dim=hidden_dim).to(device=device, dtype=torch.float32)
-    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2)
+    ema_net = copy.deepcopy(net).to(device=device, dtype=torch.float32)
+    for p in ema_net.parameters():
+        p.requires_grad_(False)
+    ema_net.eval()
+    opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2, betas=(0.5, 0.99))
     replay = GPURadReplayBuffer(capacity=replay_size, nz=nz, device=device)
     cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
     cohort_id = ((cell_ids * 2654435761) % st).to(torch.int64)
@@ -3236,6 +3282,8 @@ def init_rad_self_distill_state(
         last_uncertainty=torch.zeros(n_cells, device=device, dtype=torch.float32),
         base_lr=float(lr),
         _last_lr=float(lr),
+        ema_net=ema_net,
+        ema_decay=0.92,
     )
 
 
@@ -3394,17 +3442,24 @@ def train_rad_student_online(
     elif state.steps_seen >= state.warmup_steps + 20 and state.ema_val_rmse_olr < 10.0 and state.ema_val_rmse_asr < 16.0:
         n_steps = min(n_steps, 2)
 
-    # Adaptive continual-learning LR: high during warmup/OOD shifts, 5x lower in steady state
+    # Adaptive continual-learning LR: high during warmup/OOD shifts, 10x lower in steady state
+    is_rad_steady = (
+        state.steps_seen >= max(state.warmup_steps + 40, 40)
+        and state.ema_val_rmse_olr < 8.0
+        and state.ema_val_rmse_asr < 14.0
+    )
     if state.steps_seen < state.warmup_steps + 20 or state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0:
         target_lr = state.base_lr
-    elif state.steps_seen < max(state.warmup_steps + 120, 120) or state.ema_val_rmse_olr > 8.0 or state.ema_val_rmse_asr > 14.0:
-        target_lr = 0.5 * state.base_lr
+    elif state.steps_seen < max(state.warmup_steps + 120, 120) or not is_rad_steady:
+        target_lr = 0.35 * state.base_lr
     else:
-        target_lr = 0.2 * state.base_lr
+        target_lr = 0.10 * state.base_lr
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     b_fresh = int(x_fresh.shape[0])
-    half_b = min(eff_batch // 2, b_fresh)
+    # Use 25% fresh / 75% replay in steady state so a single hour's teacher cohort cannot yank global radiation
+    fresh_target = max(eff_batch // 4, 1) if is_rad_steady else (eff_batch // 2)
+    half_b = min(fresh_target, b_fresh)
     use_bf16_rad = (x_fresh.device.type == "cuda") and torch.cuda.is_bf16_supported()
 
     def _one_rad_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -3463,6 +3518,15 @@ def train_rad_student_online(
         state.grad_updates += 1
         last_loss, last_olr, last_asr = loss, r_olr, r_asr
 
+    if last_loss is not None and state.ema_net is not None:
+        if state.steps_seen < state.warmup_steps:
+            rad_ema_d = 0.0
+        elif state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0:
+            rad_ema_d = 0.5
+        else:
+            rad_ema_d = float(state.ema_decay)
+        _update_ema_weights(state.ema_net, state.net, rad_ema_d)
+
     if last_loss is not None and (state.steps_seen % 16 == 0 or state.steps_seen == state.warmup_steps - 1):
         lv, ro, ra = torch.stack([last_loss.detach(), last_olr.detach(), last_asr.detach()]).cpu().tolist()
         if math.isfinite(lv) and math.isfinite(ro) and math.isfinite(ra):
@@ -3487,7 +3551,8 @@ def predict_rad_student_columns(
     chunk_size: int = 32768,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched FP16/BF16 radiation student inference with exact per-subcolumn energy closure."""
-    state.net.eval()
+    infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
+    infer_net.eval()
     m_s = int(x_stu.shape[0])
     nz = int(cp_layer.shape[0])
     dev = x_stu.device
@@ -3505,12 +3570,12 @@ def predict_rad_student_columns(
             i1 = min(i0 + chunk_size, m_s)
             if use_cuda_amp:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    qa, sa, qb, sb = state.net(x_i[i0:i1])
+                    qa, sa, qb, sb = infer_net(x_i[i0:i1])
             elif use_mps_amp:
                 with torch.amp.autocast("mps", dtype=torch.float16):
-                    qa, sa, qb, sb = state.net(x_i[i0:i1])
+                    qa, sa, qb, sb = infer_net(x_i[i0:i1])
             else:
-                qa, sa, qb, sb = state.net(x_i[i0:i1])
+                qa, sa, qb, sb = infer_net(x_i[i0:i1])
             qa_all[i0:i1] = qa.float()
             sa_all[i0:i1] = sa.float()
             qb_all[i0:i1] = qb.float()
@@ -3529,7 +3594,7 @@ def predict_rad_student_columns(
 
     live_in = [x_stu, cp_layer, s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc]
     if can_use_cuda_graph(dev):
-        g_key = ("rad_ml_predict", id(state.net), m_s, nz, int(x_stu.shape[1]))
+        g_key = ("rad_ml_predict", id(infer_net), m_s, nz, int(x_stu.shape[1]))
         res_t = run_cuda_graph_cached(g_key, live_in, _rad_pred_core, warmup_calls=2, clone_outputs=True)
     else:
         res_t = _rad_pred_core(live_in)
@@ -3605,6 +3670,7 @@ class SparseCRMPool:
     nx_tile: int
     n_pool: int
     q_rad_valid: bool = False
+    slot_age_cpu: list[int] = field(default_factory=list)
 
 
 def init_sparse_crm_pool(
@@ -3663,6 +3729,7 @@ def init_sparse_crm_pool(
         nx_tile=int(nx_tile),
         n_pool=np_eff,
         q_rad_valid=False,
+        slot_age_cpu=[0] * np_eff,
     )
 
 
@@ -3687,12 +3754,16 @@ def sync_sparse_crm_pool(
     tiny zero-mean `+-0.10 K` lowest-2 km thermal perturbation to break block symmetry.
     """
     dev = pool.slot_cell_ids.device
+    if len(pool.slot_age_cpu) != pool.n_pool:
+        pool.slot_age_cpu = [0] * pool.n_pool
     # Zero-CPU-sync fast path when the exact cached `t_idx` tensor object has not rotated
     if (
         getattr(pool, "_sync_cache_ref", None) is t_idx
         and getattr(pool, "_sync_cache_slots_ptr", None) == int(pool.slot_cell_ids.data_ptr())
     ):
         n_act = int(getattr(pool, "_sync_cache_n", min(int(t_idx.numel()), pool.n_pool)))
+        for s in range(n_act):
+            pool.slot_age_cpu[s] += 1
         return pool.slot_cell_ids[:n_act], n_act
 
     req_list = [int(c) for c in t_idx.detach().cpu().tolist()]
@@ -3770,13 +3841,23 @@ def sync_sparse_crm_pool(
         if tile_q_rad_4d is not None:
             pool.q_rad[:, new_slots] = _exp4(tile_q_rad_4d)
 
+        vac_set = set(vacated_slots)
+        for s in range(n_t):
+            if s in vac_set:
+                pool.slot_age_cpu[s] = 0
+            else:
+                pool.slot_age_cpu[s] += 1
         for s, cid in zip(vacated_slots, entering_cells):
             cur_list[s] = cid
         if n_t < pool.n_pool:
             for s in range(n_t, pool.n_pool):
                 cur_list[s] = -1
+                pool.slot_age_cpu[s] = 0
         pool.slot_cell_ids = torch.tensor(cur_list, device=dev, dtype=torch.int64)
         pool.crm.f_coriolis = f_cell[torch.clamp(pool.slot_cell_ids, min=0)]
+    else:
+        for s in range(n_t):
+            pool.slot_age_cpu[s] += 1
 
     pool._cur_ids_cpu = cur_list  # type: ignore[attr-defined]
     pool._cur_ids_ptr = int(pool.slot_cell_ids.data_ptr())  # type: ignore[attr-defined]

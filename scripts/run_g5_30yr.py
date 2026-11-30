@@ -380,6 +380,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             {
                 "closure_version": int(getattr(__import__("aoba.crm_self_distill", fromlist=["CRM_DISTILL_CLOSURE_VERSION"]), "CRM_DISTILL_CLOSURE_VERSION", 3)),
                 "net_state": {k: v.detach().cpu() for k, v in model.crm_distill.net.state_dict().items()},
+                "ema_net_state": (
+                    {k: v.detach().cpu() for k, v in model.crm_distill.ema_net.state_dict().items()}
+                    if getattr(model.crm_distill, "ema_net", None) is not None
+                    else None
+                ),
                 "steps_seen": int(model.crm_distill.steps_seen),
                 "grad_updates": int(model.crm_distill.grad_updates),
                 "ema_loss": float(model.crm_distill.ema_loss),
@@ -392,6 +397,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         "rad_distill": (
             {
                 "net_state": {k: v.detach().cpu() for k, v in model.rad_distill.net.state_dict().items()},
+                "ema_net_state": (
+                    {k: v.detach().cpu() for k, v in model.rad_distill.ema_net.state_dict().items()}
+                    if getattr(model.rad_distill, "ema_net", None) is not None
+                    else None
+                ),
                 "steps_seen": int(model.rad_distill.steps_seen),
                 "grad_updates": int(model.rad_distill.grad_updates),
                 "ema_loss": float(model.rad_distill.ema_loss),
@@ -1454,6 +1464,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.crm_distill.net.load_state_dict(
                         {k: v.to(device=device) for k, v in ck_cd["net_state"].items()}, strict=True
                     )
+                    if getattr(model.crm_distill, "ema_net", None) is not None:
+                        _ema_src_c = ck_cd.get("ema_net_state") or ck_cd["net_state"]
+                        model.crm_distill.ema_net.load_state_dict(
+                            {k: v.to(device=device) for k, v in _ema_src_c.items()}, strict=True
+                        )
                     if needs_hremap or needs_subremap:
                         # Same vertical grid, new horizontal/CRM resolution: keep warm weights
                         # but reset schedule & EMA RMSE so full warmup + fast adaptation runs.
@@ -1477,6 +1492,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.rad_distill.net.load_state_dict(
                     {k: v.to(device=device) for k, v in ck_rd["net_state"].items()}, strict=True
                 )
+                if getattr(model.rad_distill, "ema_net", None) is not None:
+                    _ema_src_r = ck_rd.get("ema_net_state") or ck_rd["net_state"]
+                    model.rad_distill.ema_net.load_state_dict(
+                        {k: v.to(device=device) for k, v in _ema_src_r.items()}, strict=True
+                    )
                 if needs_hremap or needs_subremap:
                     model.rad_distill.steps_seen = 0
                     model.rad_distill.grad_updates = 0
