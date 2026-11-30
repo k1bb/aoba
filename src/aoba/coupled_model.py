@@ -1403,6 +1403,7 @@ def step_aoba_model(
         t_pool_idx, n_pool_act = sync_sparse_crm_pool(
             pool, t_raw_pool, crm, atmos.rho_d, mesh.f_cell,
             tile_q_rad_4d=prev_qrad_4d, step_seed=model.step_count,
+            n_base=getattr(model.crm_distill, "last_n_base", None),
         )
 
     # 1. Orbital solar geometry & zero-sync GPU local solar noon detection
@@ -4030,10 +4031,13 @@ def step_aoba_model(
                 )
             # Exclude newly rotated teacher slots during their first 4 steps (48 min) of CRM spin-up
             # so immature zero-precip reset states do not kick online training or distill_shadow.csv.
-            # When all slots rotate simultaneously (e.g. every 480 steps = 4 days at anchor boundary),
-            # skip shadow eval & online training for those 4 spin-up steps while EMA inference continues.
+            # Online training uses all mature slots (including active-learning OOD outliers), whereas
+            # prequential shadow diagnostics evaluate strictly on mature spatially stratified slots
+            # (unbiased global RMSE, eliminating the 2.4-hr OOD rotation sampling sawtooth).
             _m_loc: torch.Tensor | None = None
+            _sh_loc: torch.Tensor | None = None
             _skip_immature_all = False
+            _skip_shadow_immature = False
             if (
                 has_pool
                 and model.crm_distill.steps_seen >= model.crm_distill.warmup_steps
@@ -4044,33 +4048,43 @@ def step_aoba_model(
                     _skip_immature_all = True
                 elif len(_m_list) < n_pool_act:
                     _m_loc = torch.tensor(_m_list, device=t_idx.device, dtype=torch.int64)
+                _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
+                if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
+                    _sh_list = [i for i in _m_list if _strat_flags[i]]
+                    if len(_sh_list) < min(16, n_pool_act):
+                        _skip_shadow_immature = True
+                    elif len(_sh_list) < n_pool_act:
+                        _sh_loc = torch.tensor(_sh_list, device=t_idx.device, dtype=torch.int64)
+                else:
+                    _sh_loc = _m_loc
+                    _skip_shadow_immature = _skip_immature_all
 
-            if not _skip_immature_all and bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
+            if not _skip_shadow_immature and bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
                 wind0_t_tile = _crm3d_to_tile3d(
                     torch.hypot(sub_crm_t.u[0], sub_crm_t.v[0]), from_full=has_pool
                 )
                 land_mask_t_tile = (sfc_sub.surf_type.reshape(nc, ny_t, nx_t)[t_idx] == SURF_LAND)
-                if _m_loc is not None:
-                    _sh_t = t_idx.index_select(0, _m_loc)
+                if _sh_loc is not None:
+                    _sh_t = t_idx.index_select(0, _sh_loc)
                     evaluate_crm_shadow_on_teachers(
-                        model.crm_distill, x_train_t.index_select(0, _m_loc),
-                        rho_ctx_t.index_select(1, _m_loc), atmos.dz_c[:, _sh_t],
-                        ex_ctx_t.index_select(1, _m_loc), t0_ctx_t.index_select(0, _m_loc),
-                        thm_ctx_t.index_select(1, _m_loc), qn_ctx_t.index_select(1, _m_loc), qp_ctx_t.index_select(1, _m_loc),
-                        qc_ctx_t.index_select(1, _m_loc), qi_ctx_t.index_select(1, _m_loc),
-                        u_ctx_t.index_select(1, _m_loc), v_ctx_t.index_select(1, _m_loc),
+                        model.crm_distill, x_train_t.index_select(0, _sh_loc),
+                        rho_ctx_t.index_select(1, _sh_loc), atmos.dz_c[:, _sh_t],
+                        ex_ctx_t.index_select(1, _sh_loc), t0_ctx_t.index_select(0, _sh_loc),
+                        thm_ctx_t.index_select(1, _sh_loc), qn_ctx_t.index_select(1, _sh_loc), qp_ctx_t.index_select(1, _sh_loc),
+                        qc_ctx_t.index_select(1, _sh_loc), qi_ctx_t.index_select(1, _sh_loc),
+                        u_ctx_t.index_select(1, _sh_loc), v_ctx_t.index_select(1, _sh_loc),
                         zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t], zero_sfc_sd[_sh_t],
                         dt,
-                        thm_t_post=thm_t_post.index_select(1, _m_loc), qn_t_post=qn_t_post.index_select(1, _m_loc),
-                        qc_t_post=qc_t_post.index_select(1, _m_loc), qi_t_post=qi_t_post.index_select(1, _m_loc),
-                        u_t_post=u_t_post.index_select(1, _m_loc), v_t_post=v_t_post.index_select(1, _m_loc),
-                        rain_t_cell=sp_t.precip_rain.index_select(0, _m_loc), snow_t_cell=sp_t.precip_snow.index_select(0, _m_loc),
-                        f_cld_t=f_cld_t.index_select(1, _m_loc),
+                        thm_t_post=thm_t_post.index_select(1, _sh_loc), qn_t_post=qn_t_post.index_select(1, _sh_loc),
+                        qc_t_post=qc_t_post.index_select(1, _sh_loc), qi_t_post=qi_t_post.index_select(1, _sh_loc),
+                        u_t_post=u_t_post.index_select(1, _sh_loc), v_t_post=v_t_post.index_select(1, _sh_loc),
+                        rain_t_cell=sp_t.precip_rain.index_select(0, _sh_loc), snow_t_cell=sp_t.precip_snow.index_select(0, _sh_loc),
+                        f_cld_t=f_cld_t.index_select(1, _sh_loc),
                         sub_maps_t=(sub_maps_all_sd.index_select(0, _sh_t) if sub_maps_all_sd is not None else None),
-                        rain_t_tile=rain_t_tile.index_select(0, _m_loc), snow_t_tile=snow_t_tile.index_select(0, _m_loc),
-                        thm0_t_tile=thm0_t_tile.index_select(0, _m_loc), qv0_t_tile=qv0_t_tile.index_select(0, _m_loc),
-                        wind0_t_tile=wind0_t_tile.index_select(0, _m_loc),
-                        land_mask_tile=land_mask_t_tile.index_select(0, _m_loc),
+                        rain_t_tile=rain_t_tile.index_select(0, _sh_loc), snow_t_tile=snow_t_tile.index_select(0, _sh_loc),
+                        thm0_t_tile=thm0_t_tile.index_select(0, _sh_loc), qv0_t_tile=qv0_t_tile.index_select(0, _sh_loc),
+                        wind0_t_tile=wind0_t_tile.index_select(0, _sh_loc),
+                        land_mask_tile=land_mask_t_tile.index_select(0, _sh_loc),
                         shf_tile=sfc_diag_tile["shf"].index_select(0, _sh_t), evap_tile=sfc_diag_tile["evap"].index_select(0, _sh_t),
                         t_cell_idx=_sh_t,
                         step_count=model.step_count,

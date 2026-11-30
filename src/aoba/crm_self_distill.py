@@ -1770,6 +1770,10 @@ def select_teacher_indices(
         allow_sparse_warmup=allow_sparse_warmup,
         cohort_members=members,
     )
+    if res is not None:
+        n_t_sel = int(res[0].numel())
+        n_ood_sel = max(1, n_t_sel // 6) if (n_t_sel >= 12 and not in_warmup) else 0
+        state.last_n_base = max(n_t_sel - n_ood_sel, 1)  # type: ignore[attr-defined]
     state._sel_cache = (bucket, res)  # type: ignore[attr-defined]
     return res
 
@@ -3800,6 +3804,7 @@ class SparseCRMPool:
     n_pool: int
     q_rad_valid: bool = False
     slot_age_cpu: list[int] = field(default_factory=list)
+    slot_is_strat_cpu: list[bool] = field(default_factory=list)
 
 
 def init_sparse_crm_pool(
@@ -3859,6 +3864,7 @@ def init_sparse_crm_pool(
         n_pool=np_eff,
         q_rad_valid=False,
         slot_age_cpu=[0] * np_eff,
+        slot_is_strat_cpu=[True] * np_eff,
     )
 
 
@@ -3872,6 +3878,7 @@ def sync_sparse_crm_pool(
     *,
     tile_q_rad_4d: torch.Tensor | None = None,  # optional `[nz, nc, ny_tile, nx_tile]` cached rad heating
     step_seed: int = 0,
+    n_base: int | None = None,                  # leading count of spatially stratified teachers (excluding OOD)
 ) -> tuple[torch.Tensor, int]:
     """Synchronize teacher slots in-place without disturbing staying cells' 3D convective memory.
 
@@ -3988,6 +3995,8 @@ def sync_sparse_crm_pool(
         for s in range(n_t):
             pool.slot_age_cpu[s] += 1
 
+    base_set = set(req_list[:n_base]) if (n_base is not None and 0 < int(n_base) < n_t) else req_set
+    pool.slot_is_strat_cpu = [(cur_list[s] in base_set) for s in range(n_t)] + [False] * (pool.n_pool - n_t)
     pool._cur_ids_cpu = cur_list  # type: ignore[attr-defined]
     pool._cur_ids_ptr = int(pool.slot_cell_ids.data_ptr())  # type: ignore[attr-defined]
     pool._sync_cache_ref = t_idx  # type: ignore[attr-defined]
