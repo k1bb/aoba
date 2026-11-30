@@ -672,11 +672,17 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$), latent-heating updates reconstruct exact moist potential temperature $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$. Species-specific terminal fall speeds $(v_i, v_r, v_s, v_g)$ with air-density scaling $f_\rho$ drive top-down implicit upwind sedimentation:
+Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
+
+$$
+c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
+$$
+
+latent-heating updates reconstruct exact moist potential temperature $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$. Species-specific terminal fall speeds $(v_i, v_r, v_s, v_g)$ with air-density scaling $f_\rho$ drive top-down implicit upwind sedimentation:
 
 $$
 \begin{aligned}
-f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad v_i = \operatorname{clamp}\!\left(0.38 + 0.55\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.34,\ 1.10\right), \\
+f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad v_i = \operatorname{clamp}\!\left(0.08 + 0.35\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.06,\ 0.70\right), \\
 v_r &= 6.5\,(10^3\rho_d q_r)^{0.14} f_\rho, \qquad v_s = 1.1\,(10^3\rho_d q_s)^{0.10} f_\rho, \qquad v_g = 4.2\,(10^3\rho_d q_g)^{0.18} f_\rho
 \end{aligned} \tag{5.14}
 $$
@@ -757,7 +763,7 @@ Per-species volumetric space-charge density is capped at the physical thundersto
 
 $$
 \begin{aligned}
-E_{\mathrm{crit}} &= E_{\mathrm{crit},0}\left(\frac{\Delta x_{\mathrm{ref}}}{\Delta x_{\mathrm{eff}}}\right)^{0.75}\max\!\left(\frac{\rho_d}{\rho_0},\ 0.05\right), \\
+E_{\mathrm{crit}} &= E_{\mathrm{crit},0}\left(\frac{\Delta x_{\mathrm{ref}}}{\Delta x_{\mathrm{eff}}}\right)^{0.35}\max\!\left(\frac{\rho_d}{\rho_0},\ 0.05\right), \\
 \Delta\rho_{q,s}^{\mathrm{neut}} &= -f_{\mathrm{neut}}\,\rho_{q,s} - \mathbf{1}_{\mathrm{IC}}\,\frac{|\rho_{q,s}|}{\sum_{s'}|\rho_{q,s'}|}\,\overline{\Delta\rho_q^{\mathrm{raw}}}_{\mathrm{chan}}
 \end{aligned} \tag{5.22}
 $$
@@ -853,13 +859,13 @@ $$
 \psi_i^*(\zeta, \chi) = \Phi_i\!\left(\left(1 + \frac{\nu_{\mathrm{RSL}}}{\mu_i\chi}\right)\zeta\right)\frac{1}{\lambda_{\mathrm{RSL}}}\ln\!\left(1 + \frac{\lambda_{\mathrm{RSL}}}{\mu_i\chi}\right)e^{-\mu_i\chi}, \qquad i\in\{M, H\} \tag{6.4}
 $$
 
-Given effective gust-floored wind $U_{\mathrm{eff}}$ and bulk Richardson number $\mathrm{Ri}_b$, four fixed-point iterations converge stability $\zeta$ and profile functions $f_i$, yielding bulk transfer coefficients $(C_M, C_H, C_Q)$ and friction velocity $u_*$:
+Given effective gust-floored wind $U_{\mathrm{eff}}$ and bulk Richardson number $\mathrm{Ri}_b$ (clamped to $[-5.0, 1.5]$), four fixed-point iterations converge stability $\zeta$ and profile functions $f_i$, yielding bulk transfer coefficients $(C_M, C_H, C_Q)$ and friction velocity $u_*$:
 
 $$
 \begin{aligned}
 U_{\mathrm{eff}} &= \sqrt{u_1^2 + v_1^2 + 0.25}, \\
 f_i &= \max\!\left(\ln\frac{z}{z_{0i}} - \Psi_i(\zeta) + \Psi_i(\zeta_{0i}) - \big[\psi_i^*(\zeta_{0i}, \chi_{0i}) - \psi_i^*(\zeta, \chi)\big],\ 0.8\right), \\
-\zeta &\leftarrow \operatorname{clamp}\!\left(\mathrm{Ri}_b\frac{f_M^2}{f_H},\ -5,\ 2\right)
+\zeta &\leftarrow \operatorname{clamp}\!\left(\operatorname{clamp}(\mathrm{Ri}_b,\ -5.0,\ 1.5)\frac{f_M^2}{f_H},\ -5,\ 2\right)
 \end{aligned} \tag{6.5}
 $$
 
@@ -869,7 +875,7 @@ $$
 
 ### 6.3 Implicit MYNN Level 2.5 PBL Closure (`step_mynn_level25`)
 
-Implements Nakanishi & Niino (2009) and SCALE-RM v5.5.5 (Sec. 8.2.1, Eqs. 8.96–8.176) with closure constants $B_1 = 24.0, B_2 = 15.0, C_2 = 0.75, C_3 = 0.352, C_5 = 0.20, \gamma_1 = 0.235, \mathrm{Pr}_N = 0.74$ (derived $A_1 = 1.180, A_2 = 0.6645, C_1 = 0.1371, \gamma_2 = 0.5525, R_{f1} = 0.3737, R_{f2} = 0.3131, R_{fc} = 0.2984$). Liquid–ice potential temperature $\theta_l$ serves as the conserved thermodynamic variable. The turbulent integral scale $L_T$ weights excess turbulent velocity $q_{\mathrm{exc}} = \max(q - \sqrt{2\,\mathrm{TKE}_{\min}}, 0)$ over the boundary-layer depth envelope ($z_{\mathrm{rel}} \le 4\ \mathrm{km}$, bounded to $[20, 500]\ \mathrm{m}$), and the master mixing length $L$ harmonically combines surface-layer ($L_S$), integral ($L_T$), and buoyancy ($L_B$) length scales subject to an altitude-tapered upper envelope $L_{\max}(z) = 30 + 270\exp(-\max(z - 3\ \mathrm{km}, 0)/1.5\ \mathrm{km})\ \mathrm{m}$:
+Implements Nakanishi & Niino (2009) and SCALE-RM v5.5.5 (Sec. 8.2.1, Eqs. 8.96–8.176) with closure constants $B_1 = 24.0, B_2 = 15.0, C_2 = 0.75, C_3 = 0.352, C_5 = 0.20, \gamma_1 = 0.235, \mathrm{Pr}_N = 0.74$ (derived $A_1 = 1.180, A_2 = 0.6645, C_1 = 0.1371, \gamma_2 = 0.5525, R_{f1} = 0.3737, R_{f2} = 0.3131, R_{fc} = 0.2984$). Liquid–ice potential temperature $\theta_l$ serves as the conserved thermodynamic variable. The turbulent integral scale $L_T$ weights excess turbulent velocity $q_{\mathrm{exc}} = \max(q - \sqrt{2\,\mathrm{TKE}_{\min}}, 0)$ over the boundary-layer depth envelope ($z_{\mathrm{rel}} \le 4\ \mathrm{km}$, bounded to $[20, 500]\ \mathrm{m}$), and the master mixing length $L$ harmonically combines surface-layer ($L_S$), integral ($L_T$), and buoyancy ($L_B$) length scales subject to an altitude-tapered upper envelope $L_{\max}(z) = 30 + 120\exp(-\max(z - 1\ \mathrm{km}, 0)/800\ \mathrm{m})\ \mathrm{m}$ ($150\ \mathrm{m}$ cap below $1\ \mathrm{km}$, $800\ \mathrm{m}$ scale height, tapering to $30\ \mathrm{m}$):
 
 $$
 \begin{aligned}
@@ -879,11 +885,10 @@ L &= \big(L_S^{-1} + L_T^{-1} + L_B^{-1}\big)^{-1}
 \end{aligned} \tag{6.7}
 $$
 
-A Gaussian subgrid partial-condensation closure ($\sigma_s$, normalized supersaturation $Q_1$, cloud fraction $R$, effective cloud fraction $\tilde{R}$) evaluates moist buoyancy frequency $N^2$, while Level-2 equilibrium $q_2^2$ and ratio $\alpha_c$ determine Level-2.5 stability functions $(S_M, S_H)$ and eddy diffusivities $(K_M, K_H)$ (realizability-bounded to $[0, 500]\ \mathrm{m^2\ s^{-1}}$):
+Buoyancy frequency $N^2$ is evaluated using dry-virtual thermodynamic coefficients $\beta_\theta = 1 + \delta_v q_n$ and $\beta_q = \delta_v\theta$ (with only a grid-scale cloud indicator $q_c > 10^{-6}$ used in $N^2_{\mathrm{init}}$ for $L_B$), while Level-2 equilibrium $q_2^2$ and ratio $\alpha_c$ determine Level-2.5 stability functions $(S_M, S_H)$ and eddy diffusivities $(K_M, K_H)$ (realizability-bounded to $[0, 500]\ \mathrm{m^2\ s^{-1}}$):
 
 $$
 \begin{aligned}
-\sigma_s &= \frac{1}{2}\,a L\sqrt{\frac{B_2}{2}}\left|\frac{\partial q_n}{\partial z} - b\frac{\partial \theta_l}{\partial z}\right|, \qquad Q_1 = \frac{a(q_n - q_{sl})}{2\sigma_s}, \\
 N^2 &= \frac{g}{\theta}\left(\beta_\theta\frac{\partial \theta_l}{\partial z} + \beta_q\frac{\partial q_n}{\partial z}\right), \\
 q_2^2 &= B_1 L^2 S_{M2}(1 - R_f) S^2, \qquad \alpha_c = \min\!\left(\frac{q}{q_2},\ 1\right), \\
 K_M &= \min(L q S_M,\ 500), \qquad K_H = \min(L q S_H,\ 500)
@@ -896,7 +901,7 @@ $$
 \frac{\partial q^2}{\partial t} = 2\left(K_M S^2 - K_H N^2\right) + \frac{1}{\rho_d}\frac{\partial}{\partial z}\left(3\rho_d K_M \frac{\partial q^2}{\partial z}\right) - \frac{2 q^3}{B_1 L} \tag{6.9}
 $$
 
-Implicit horizontal momentum diffusion folds opposing surface drag ($\tau_{\mathrm{sfc}}\cdot u_0 < 0$) into the lowest-layer diagonal coefficient $r_{\mathrm{drag}}$ to prevent large-step overshoot, after which $(\theta_l, q_n)$ diffuse implicitly via $K_H$ and undergo saturation adjustment to recover $\theta_m$:
+Implicit horizontal momentum diffusion folds opposing surface drag ($\tau_{\mathrm{sfc}}\cdot u_0 < 0$) into the lowest-layer diagonal coefficient $r_{\mathrm{drag}}$ to prevent large-step overshoot, after which $(\theta_l, q_n)$ diffuse implicitly via $K_H$ and undergo saturation adjustment to recover $\theta_m$ (or skip saturation adjustment in the conservative pure-mixing mode `do_sat_adj = false` used by OSSP):
 
 $$
 r_{\mathrm{drag}} = \frac{|\tau_{\mathrm{sfc}}|}{\max(|u_0|,\ 0.10)} \tag{6.10}
@@ -904,7 +909,7 @@ $$
 
 ### 6.4 Anisotropic 3D Smagorinsky–Lilly SGS Closure (`compute_smagorinsky_lilly_3d`)
 
-Horizontal subgrid-scale mixing in the CRM applies Lilly (1962) with the Scotti, Meneveau & Lilly (1993) grid-aspect-ratio correction $f(a)$ (SCALE-RM Eqs. 8.25–8.40; $C_S = 0.18$, $\mathrm{Pr}_N = 0.70$, $\mathrm{Ri}_c = 0.25$, $g_c = (1 - \mathrm{Pr}_N)/\mathrm{Ri}_c = 1.2$):
+Horizontal subgrid-scale mixing in the CRM applies Lilly (1962) with the Scotti, Meneveau & Lilly (1993) grid-aspect-ratio correction $f(a)$ (SCALE-RM Eqs. 8.25–8.40; $C_S = 0.18$, $\mathrm{Pr}_N = 0.70$, $\mathrm{Ri}_c = 0.25$, $g_c = (1 - \mathrm{Pr}_N)/\mathrm{Ri}_c = 1.2$), with the GPU kernel `crm_sgs_eddy_uv` adding a background numerical viscosity $\nu_{\mathrm{bg}} = 0.004\,\Delta x\Delta y / 10$:
 
 $$
 \begin{aligned}
@@ -1246,7 +1251,7 @@ d_{\mathrm{frac}} &= \operatorname{clamp}\!\big(180\sqrt{C_{\mathrm{BC}}} + 3.5\
 \end{aligned} \tag{7.33}
 $$
 
-**CLM5 Canopy Interception, Dry Surface Layer (DSL) Resistance & $3\times 3$ Newton Energy Balance**: Canopy interception $f_{\mathrm{int}}$, maximum canopy water storage $W_{c,\max}$, wetted leaf fraction $f_{\mathrm{wet}}$ (CLM5 Eqs. 7.4, 7.12, 7.23), Kelvin soil-pore humidity $h_{\mathrm{soil}}$, and Swenson & Lawrence (2014; CLM5 Eqs. 5.72–5.81) DSL soil resistance $r_{\mathrm{soil}}$ ($d_{\mathrm{sl}} \le 15\ \mathrm{mm}$, tortuosity $\tau_{\mathrm{soil}}$, vapor diffusivity $D_{\mathrm{vap}}(T)$) are:
+**CLM5 Canopy Interception, Dry Surface Layer (DSL) Resistance & $3\times 3$ Newton Energy Balance**: Canopy interception $f_{\mathrm{int}}$, maximum canopy water storage $W_{c,\max}$, wetted leaf fraction $f_{\mathrm{wet}}$ (CLM5 Eqs. 7.4, 7.12, 7.23), Kelvin soil-pore humidity $h_{\mathrm{soil}}$, and Swenson & Lawrence (2014; CLM5 Eqs. 5.72–5.81) DSL soil resistance $r_{\mathrm{soil}}$ ($d_{\mathrm{sl}} = 0.015\,\operatorname{clamp}(\dots, 0, 13)\ \mathrm{m} \le 195\ \mathrm{mm}$, tortuosity $\tau_{\mathrm{soil}}$, vapor diffusivity $D_{\mathrm{vap}}(T)$) are:
 
 $$
 \begin{aligned}
@@ -1267,7 +1272,7 @@ $$
 To eliminate $2\Delta t$ explicit surface–atmosphere sensible-heat oscillations over tall forest canopies coupled to a thin lowest atmospheric layer ($\Delta z_1 = 60\ \mathrm{m}$), the aerodynamic bulk transfer coefficient $C_x$ ($x \in \{h, m\}$) passes through a $C^\infty$-smooth quadratic Kalnay–Kanamitsu (1988) implicit lowest-layer conductance limiter (`_implicit_coupled_transfer`, $\alpha_{\max} = 1.50$):
 
 $$
-\alpha = \frac{C_x\,\Delta t}{\Delta z_1}, \qquad C_{x,\mathrm{eff}} = \frac{C_x}{\sqrt{1 + (\alpha / \alpha_{\max})^2}} \tag{7.35b}
+\alpha = \frac{C_x\,U_{\mathrm{eff}}\,\Delta t}{2\max(z_{\mathrm{ref,rel}},\ 5\ \mathrm{m})}, \qquad C_{x,\mathrm{eff}} = \frac{C_x}{\sqrt{1 + (\alpha / \alpha_{\max})^2}} \tag{7.35b}
 $$
 
 The canopy heat storage $S_{\mathrm{can}} = c_{\mathrm{sun}}(T_{\mathrm{sun}}^{n+1} - T_{\mathrm{sun}}^n) + c_{\mathrm{sh}}(T_{\mathrm{sh}}^{n+1} - T_{\mathrm{sh}}^n)$ is subtracted from the net surface energy residual when forming the soil heat flux $G_{\mathrm{soil}} = \mathrm{SW}_{\mathrm{abs}} + \mathrm{LW}_\downarrow - \mathrm{LW}_\uparrow - \mathrm{SHF} - \mathrm{LHF} - Q_{\mathrm{melt}} - S_{\mathrm{can}}$, ensuring exact land–canopy–soil energy conservation. During snowmelt, $T_{\mathrm{gnd}}$ is clamped at $273.15\ \mathrm{K}$ with excess energy routed conservatively to melt; snowpack exceeding $S_{\max} = 1000\ \mathrm{kg\ m^{-2}}$ calves as glacial runoff while recording climatic surface mass balance $\mathrm{SMB}$.
@@ -1786,7 +1791,7 @@ When EVP is disabled, a fallback free-drift plus plastic-ridging sea-ice transpo
 
 ### 9.5 Independent Fine Ocean Grid Coupling (`ocean_glevel > glevel`) & Current-Relative Wind (`src/aoba/ocean_coupler.py`)
 
-For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 40\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$. When running 3D CRM or standalone GCRM with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
+For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 40\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$, with physical seawater SST $T_{\mathrm{next}}$ clamped to $[T_{f,\mathrm{ocn}}, 313.15\ \mathrm{K}]$. When running 3D CRM or standalone GCRM with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
 
 $$
 \begin{aligned}
@@ -1847,7 +1852,7 @@ All 11 sea-ice fields ($a_{0..4}, v_{0..4}, \mathrm{SWE}_{\mathrm{ice}}$) are ad
 
 ### 9.8 FlexPFT Marine Biogeochemistry, OMIP/mocsy 2.0 Carbonate System & $\mathrm{O}_2$ / OMZ Denitrification (`src/aoba/ocean_bgc.py`)
 
-When `enable_ocean_bgc = true`, seven (or eight with $\mathrm{O}_2$) 3D tracers ($\mathrm{NO}_3, P, Z, D_N, D_C, \mathrm{DIC}, \mathrm{Alk}, \mathrm{O}_2$) share the OGCM batched anomaly-form advection, rotated Redi diffusion, and increment implicit vertical mixing. Surface dissolved iron $\mathrm{Fe}_{\mathrm{sfc}}\ [\mathrm{nM}]$ is prognosed by relaxing mineral dust deposition ($3.5\%$ Fe content, $2\%$ solubility), pyrogenic wildfire black-carbon deposition ($4\%$ Fe/BC mass, $15\%$ solubility; Ito et al., 2019), and coastal riverine bioavailable iron delivery (Eq. 7.46b) against a 90-day scavenging timescale ($\tau_{\mathrm{Fe}} = 90\ \mathrm{d}$, background $\mathrm{Fe}_{\mathrm{bg}} = 0.25\ \mathrm{nM}$), coupling iron limitation $\mathrm{Fe}_{\mathrm{sfc}}/(\mathrm{Fe}_{\mathrm{sfc}}+0.20)$ into underwater PAR, while atmospheric $\mathrm{LNO}_x$, wildfire-volatilized nitrogen, and riverine nitrogen, carbon, and alkalinity enter surface $\mathrm{NO}_3$, $\mathrm{DIC}$, and $\mathrm{Alk}$ via Kahan summation:
+When `enable_ocean_bgc = true`, eight (or nine with $\mathrm{O}_2$) 3D tracers ($\mathrm{NO}_3, P, P_C, Z, D_N, D_C, \mathrm{DIC}, \mathrm{Alk}, \mathrm{O}_2$) share the OGCM batched anomaly-form advection, rotated Redi diffusion, and increment implicit vertical mixing, including prognostic phytoplankton carbon biomass $P_C$ (`phy_c`) for exact phytoplankton C:N conservation. Surface dissolved iron $\mathrm{Fe}_{\mathrm{sfc}}\ [\mathrm{nM}]$ is prognosed by relaxing mineral dust deposition ($3.5\%$ Fe content, $2\%$ solubility), pyrogenic wildfire black-carbon deposition ($4\%$ Fe/BC mass, $15\%$ solubility; Ito et al., 2019), and coastal riverine bioavailable iron delivery (Eq. 7.46b) against a 90-day scavenging timescale ($\tau_{\mathrm{Fe}} = 90\ \mathrm{d}$, background $\mathrm{Fe}_{\mathrm{bg}} = 0.25\ \mathrm{nM}$), coupling iron limitation $\mathrm{Fe}_{\mathrm{sfc}}/(\mathrm{Fe}_{\mathrm{sfc}}+0.20)$ into underwater PAR, while atmospheric $\mathrm{LNO}_x$, wildfire-volatilized nitrogen, and riverine nitrogen, carbon, and alkalinity enter surface $\mathrm{NO}_3$, $\mathrm{DIC}$, and $\mathrm{Alk}$ via Kahan summation:
 
 $$
 \begin{aligned}
@@ -1866,7 +1871,7 @@ Q &= Q_s\left(1 + \sqrt{1 + \frac{1}{Q_s(V_L/\hat{V}^N + \zeta^N)}}\right), \\
 \end{aligned} \tag{9.13}
 $$
 
-Holling Type III zooplankton grazing, linear and quadratic mortality, $\mathrm{CaCO}_3$ rain ratio $r_{\mathrm{CaCO_3}} = 0.07$ ($-2\ \mathrm{eq/mol\ CaCO_3}$ alkalinity), exponential detritus remineralization, and unconditionally stable implicit sinking ($w_s = 15\ \mathrm{m\ d^{-1}}$, instantaneous benthic remineralization for exact mass conservation) are integrated in a fused GPU kernel.
+Holling Type III zooplankton grazing, linear and quadratic mortality, $\mathrm{CaCO}_3$ rain ratio $r_{\mathrm{CaCO_3}} = 0.07$ ($-2\ \mathrm{eq/mol\ CaCO_3}$ alkalinity), exponential detritus remineralization, and unconditionally stable implicit sinking ($w_s = 15\ \mathrm{m\ d^{-1}}$, with instantaneous benthic remineralization including seafloor $\mathrm{CaCO}_3$ dissolution `benth_caco3 = r_CaCO3 * benth_c` restoring `+benth_caco3` to $\mathrm{DIC}$ and `+2 * benth_caco3` to $\mathrm{Alk}$ for exact mass conservation) are integrated in a fused GPU kernel.
 
 2. **OMIP / mocsy 2.0 Surface Carbonate Equilibrium & Wanninkhof (2014) Air–Sea $\mathrm{CO}_2$ Exchange (Orr & Epitalon, 2015; Orr et al., 2017)**: Using Lueker et al. (2000) $K_1, K_2$, Dickson (1990) $K_B$, Uppström (1974) total boron $B_T$, and Millero (1995) $K_W$, seven bounded Newton–Raphson iterations solve $A_T(x) = A_{\mathrm{obs}}$ for the scaled variable $x = [\mathrm{H}^+]\times 10^8$ to avoid `float32` underflow, combined with Weiss (1974) / Weiss & Price (1980) solubility and Wanninkhof (2014) gas-transfer velocity $k_w$:
 
