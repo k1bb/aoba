@@ -84,6 +84,20 @@ aoba/
 
 ## クイックスタート
 
+### Python 未導入環境からの最速起動（`uv` 自動環境構築・macOS / Linux 推奨）
+
+Python や PyTorch が入っていない Mac でも、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（単一バイナリ、Homebrew の場合は `brew install uv`）だけ導入すれば、リポジトリ内で以下を実行するだけで **Python 3.12 本体・隔離仮想環境 `.venv`・PyTorch ほか全依存ライブラリ・Earth2014 地形データ** が自動構築され、ブラウザで `AOBA Studio` が立ち上がります（初回のみ 1〜2 分、2 回目以降は即起動）。
+
+```bash
+# 初回のみ: Earth2014 地形データの取得と環境確認（テスト省略）
+uv run --python 3.12 setup_aoba.py --skip-tests --skip-smoke
+
+# 日英対話型 Web ワークベンチ（AOBA Studio）の起動（ブラウザが自動で開きます）
+uv run --python 3.12 scripts/aoba_config_gui.py --toml config/presets/mac_g5_quickstart.toml
+```
+
+### 既存の Python 環境から実行する場合
+
 ```bash
 # 1. 一括セットアップ（依存確認・Earth2014 地形データ取得・基本テスト）
 python setup_aoba.py
