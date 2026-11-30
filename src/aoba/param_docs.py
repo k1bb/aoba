@@ -895,8 +895,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "kd_prime_par": {"ja": "散乱を考慮した散乱光 PAR の樹冠消散係数 k'_d [-]（0.719）。", "en": "Diffuse PAR canopy extinction coefficient k'_d [-] including leaf scattering (0.719)."},
     "rho_cd_par": {"ja": "厚い樹冠での散乱光 PAR 反射率 ρ_cd [-]（0.036）。", "en": "Deep-canopy diffuse PAR reflectance ρ_cd [-] (0.036)."},
     "z_foliage_cost": {
-        "ja": "単位 LAI 建設・維持コスト z [mol C m⁻² yr⁻¹]（8.80）。Lambert-W₀ 解による最適 LAI の上限を決定。",
-        "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (8.80) setting optimal LAI.",
+        "ja": "単位 LAI 建設・維持コスト z [mol C m⁻² yr⁻¹]（6.80）。Lambert-W₀ 解による最適 LAI の上限を決定。",
+        "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (6.80) setting optimal LAI.",
     },
     "k_beer_lai": {"ja": "Beer–Lambert 法則の標準樹冠光消散係数 k [-]（0.50、球面葉群分布）。", "en": "Beer–Lambert canopy light extinction coefficient k [-] (0.50, spherical leaf angle)."},
     "sigma_zhou": {"ja": "Zhou et al. 最適 LAI における水制限指数 σ [-]（0.771）。乾燥域の植生限界を決定。", "en": "Zhou et al. moisture-limitation scaling exponent σ [-] (0.771) governing arid-zone LAI."},
@@ -909,9 +909,9 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "evg_cold_eff_penalty": {"ja": "低温下での常緑葉光合成効率ペナルティ係数 [-]（0.14）。", "en": "Cold-season photosynthetic efficiency penalty [-] for evergreen foliage (0.14)."},
     "leaf_aging_b_yr": {"ja": "葉齢進行に伴う光合成能力低下スケール [yr]（15.0）。", "en": "Leaf-aging photosynthetic decline timescale [yr] (15.0)."},
     "decid_flush_days": {"ja": "落葉樹が春に展葉・展開完了するまでの日数 [日]（25.0 日）。", "en": "Spring leaf-flush duration [days] for deciduous phenology (25.0 days)."},
-    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（23.0）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (23.0)."},
+    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（18.0）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (18.0)."},
     "evg_frost_crit_k": {"ja": "常緑樹が深刻な凍害コストを受ける臨界最低気温 [K]（233.15 K = -40 °C）。シベリア落葉針葉樹帯の境界。", "en": "Critical extreme-frost threshold [K] (233.15 K = -40 °C) favoring cold-deciduous taiga over evergreens."},
-    "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（13.0）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (13.0)."},
+    "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（10.0）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (10.0)."},
 
     # =========================================================================
     # [ocean_ekman] (18)

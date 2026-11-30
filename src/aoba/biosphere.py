@@ -104,7 +104,7 @@ KD_PRIME_PAR: float = 0.719        # Diffuse PAR attenuation coefficient k_d' [-
 RHO_CD_PAR: float = 0.036          # Diffuse canopy-top PAR reflectance rho_cd [-] (de Pury & Farquhar, 1997)
 
 # Prognostic EEO LAI constants (Cai et al., 2025, Eq. 12; Zhou et al., 2025, Eqs. 6, 10, 15-20)
-Z_FOLIAGE_COST: float = 8.80       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
+Z_FOLIAGE_COST: float = 6.80       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
 K_BEER_LAI: float = 0.50           # Canopy extinction coefficient k [-] (Cai et al., 2025; Zhou et al., 2025)
 SIGMA_ZHOU: float = 0.771          # Seasonal LAI-GPP shape factor sigma [-] (Zhou et al., 2025, Eq. 20)
 ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory) [-] (Mengoli et al., 2022; Zhou et al., 2025)
@@ -116,9 +116,9 @@ EVG_COST_RATIO_COLD: float = 0.55  # Additional frost-hardening LMA construction
 EVG_COLD_EFF_PENALTY: float = 0.14 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 25.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
-EVG_OFFSEASON_RESP25: float = 23.0 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
+EVG_OFFSEASON_RESP25: float = 18.0 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 233.15   # Deep supercooling winter frost-damage threshold (-40 degC) [K]
-EVG_FROST_COST: float = 13.0       # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
+EVG_FROST_COST: float = 10.0       # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 
 
 # ---------------------------------------------------------------------------
@@ -931,12 +931,14 @@ def update_daily_acclimation_smith(
     # 5. Autonomous C4 Dominance Fraction F_4 (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026)
     # C4 grasses outcompete C3 in warm, high-light open/semi-open canopies (f_open = exp(-0.5 * LAI))
     # whenever net C4 assimilation exceeds net C3 assimilation (Delta_A = A_n,C4 - A_n,C3 > 0).
+    # Multiplicative chilling gate `chill_c4` (Collatz et al., 1998; Still et al., 2003; Sage & Kubien, 2007)
+    # prevents dormant cold-season zeros (an_c3 ~ an_c4 ~ 0 -> sigmoid(0) = 0.5) from seeding spurious C4 in boreal/temperate zones.
     an_c3_mid = aj_opt_c3 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c3
     an_c4_mid = al_opt_c4 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c4
     adv_c4 = (an_c4_mid - an_c3_mid) / torch.clamp(torch.abs(an_c3_mid) + 1.0, min=1.0)
     # Beer-Lambert canopy gap transmittance excluding C4 understory beneath closed forests (Luo et al., 2024; Still et al., 2003)
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0))
-    f4_target = herb_openness * torch.sigmoid(8.0 * adv_c4)
+    f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.04))
     # Slow ecological turnover (~60-day smoothing)
     alpha_f4 = 0.25 * alpha_ema
     bio.f_c4 = torch.where(veg, (1.0 - alpha_f4) * bio.f_c4 + alpha_f4 * f4_target, torch.zeros_like(tg))
@@ -1566,7 +1568,7 @@ def update_daily_lai_root_height(
     # Extreme continental winter frost-damage penalty (Sakai & Larcher, 1987; Givnish, 2002; Larix belt)
     # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
-    tundra_pen = 13.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
+    tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)
@@ -1646,9 +1648,9 @@ def update_daily_lai_root_height(
     #    thermal xylogenesis treeline (Körner, 2012, Ch. 3; Paulsen & Körner, 2014: A_0 >= ~112 mol C m^-2 yr^-1).
     #    AOBA Formulation Eq. (7.31).
     moisture_idx = torch.clamp(bio.ema_ann_precip / torch.clamp(bio.ema_ann_pet, min=50.0), 0.0, 1.30)
-    prod_idx = torch.clamp(a0_yr / 280.0, 0.0, 1.35)
+    prod_idx = torch.clamp(a0_yr / 202.0, 0.0, 1.35)
     woody_fac = torch.clamp(1.0 - 0.85 * bio.f_c4, 0.12, 1.0)
-    treeline_th = torch.sigmoid(0.12 * (a0_yr - 102.0))
+    treeline_th = torch.sigmoid(0.167 * (a0_yr - 73.5))
     hc_target = torch.clamp(
         38.0
         * torch.pow(moisture_idx / 1.25, 0.75)
