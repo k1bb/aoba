@@ -385,6 +385,10 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                     if getattr(model.crm_distill, "ema_net", None) is not None
                     else None
                 ),
+                "replay_state": model.crm_distill.replay.state_dict(),
+                "mem_prec_fast": (model.crm_distill.mem_prec_fast.detach().cpu() if model.crm_distill.mem_prec_fast is not None else None),
+                "mem_prec_slow": (model.crm_distill.mem_prec_slow.detach().cpu() if model.crm_distill.mem_prec_slow is not None else None),
+                "mem_buoy_slow": (model.crm_distill.mem_buoy_slow.detach().cpu() if model.crm_distill.mem_buoy_slow is not None else None),
                 "steps_seen": int(model.crm_distill.steps_seen),
                 "grad_updates": int(model.crm_distill.grad_updates),
                 "ema_loss": float(model.crm_distill.ema_loss),
@@ -402,6 +406,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                     if getattr(model.rad_distill, "ema_net", None) is not None
                     else None
                 ),
+                "replay_state": model.rad_distill.replay.state_dict(),
                 "steps_seen": int(model.rad_distill.steps_seen),
                 "grad_updates": int(model.rad_distill.grad_updates),
                 "ema_loss": float(model.rad_distill.ema_loss),
@@ -1493,6 +1498,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.crm_distill.ema_loss = float(ck_cd.get("ema_loss", 1.0))
                         model.crm_distill.ema_val_rmse_thm = float(ck_cd.get("ema_val_rmse_thm", 1.0))
                         model.crm_distill.ema_val_rmse_qn = float(ck_cd.get("ema_val_rmse_qn", 1.0e-3))
+                        if ck_cd.get("replay_state") is not None:
+                            model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
+                        for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
+                            _mv = ck_cd.get(_mk)
+                            if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
+                                setattr(model.crm_distill, _mk, _mv.to(device=device))
                 except Exception:
                     # Architecture width changed: start student fresh with warmup automatically
                     pass
@@ -1519,6 +1530,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.rad_distill.ema_loss = float(ck_rd.get("ema_loss", 1.0))
                     model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 5.0))
                     model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 5.0))
+                    if ck_rd.get("replay_state") is not None:
+                        model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
             except Exception:
                 pass
     if getattr(model, "sparse_crm_pool", None) is not None:

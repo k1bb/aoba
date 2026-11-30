@@ -1191,6 +1191,82 @@ class GPUReplayBuffer:
         return self.ring_size + self.res_size
 
     @torch.no_grad()
+    def state_dict(self) -> dict[str, Any]:
+        """Serialize populated ring + reservoir slices to CPU for exact restart persistence."""
+        r0, r1 = int(self.ring_size), int(self.res_size)
+        rc = int(self.ring_cap)
+        out: dict[str, Any] = {
+            "capacity": int(self.capacity),
+            "nz": int(self.nz),
+            "d_in": int(self.d_in),
+            "ny_b": int(self.ny_b),
+            "nx_b": int(self.nx_b),
+            "has_spatial": bool(self.has_spatial),
+            "ring_size": r0,
+            "res_size": r1,
+            "write_ptr": int(self.write_ptr),
+            "total_seen": int(self.total_seen),
+            "x_ring": self.x[:r0].detach().cpu(),
+            "x_res": self.x[rc : rc + r1].detach().cpu(),
+            "ctx_p_ring": self.ctx_p[:r0].detach().cpu(),
+            "ctx_p_res": self.ctx_p[rc : rc + r1].detach().cpu(),
+            "ctx_s_ring": self.ctx_s[:r0].detach().cpu(),
+            "ctx_s_res": self.ctx_s[rc : rc + r1].detach().cpu(),
+            "tgt_p_ring": self.tgt_p[:r0].detach().cpu(),
+            "tgt_p_res": self.tgt_p[rc : rc + r1].detach().cpu(),
+            "tgt_s_ring": self.tgt_s[:r0].detach().cpu(),
+            "tgt_s_res": self.tgt_s[rc : rc + r1].detach().cpu(),
+        }
+        if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
+            out["sub_maps_ring"] = self.sub_maps[:r0].detach().cpu()
+            out["sub_maps_res"] = self.sub_maps[rc : rc + r1].detach().cpu()
+            out["tgt_maps_ring"] = self.tgt_maps[:r0].detach().cpu()
+            out["tgt_maps_res"] = self.tgt_maps[rc : rc + r1].detach().cpu()
+            out["tgt_has_map_ring"] = self.tgt_has_map[:r0].detach().cpu()
+            out["tgt_has_map_res"] = self.tgt_has_map[rc : rc + r1].detach().cpu()
+        return out
+
+    @torch.no_grad()
+    def load_state_dict(self, sd: dict[str, Any] | None) -> bool:
+        """Restore ring + reservoir slices if shapes match; return True on success."""
+        if not isinstance(sd, dict):
+            return False
+        if int(sd.get("nz", -1)) != self.nz or int(sd.get("d_in", -1)) != self.d_in:
+            return False
+        if bool(sd.get("has_spatial", False)) != self.has_spatial:
+            return False
+        if self.has_spatial and (int(sd.get("ny_b", -1)) != self.ny_b or int(sd.get("nx_b", -1)) != self.nx_b):
+            return False
+        r0 = min(int(sd.get("ring_size", 0)), self.ring_cap, int(sd["x_ring"].shape[0]))
+        r1 = min(int(sd.get("res_size", 0)), self.res_cap, int(sd["x_res"].shape[0]))
+        rc = self.ring_cap
+        if r0 > 0:
+            self.x[:r0].copy_(sd["x_ring"][:r0].to(device=self.device, dtype=self.x.dtype))
+            self.ctx_p[:r0].copy_(sd["ctx_p_ring"][:r0].to(device=self.device, dtype=self.ctx_p.dtype))
+            self.ctx_s[:r0].copy_(sd["ctx_s_ring"][:r0].to(device=self.device, dtype=self.ctx_s.dtype))
+            self.tgt_p[:r0].copy_(sd["tgt_p_ring"][:r0].to(device=self.device, dtype=self.tgt_p.dtype))
+            self.tgt_s[:r0].copy_(sd["tgt_s_ring"][:r0].to(device=self.device, dtype=self.tgt_s.dtype))
+            if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
+                self.sub_maps[:r0].copy_(sd["sub_maps_ring"][:r0].to(device=self.device, dtype=self.sub_maps.dtype))
+                self.tgt_maps[:r0].copy_(sd["tgt_maps_ring"][:r0].to(device=self.device, dtype=self.tgt_maps.dtype))
+                self.tgt_has_map[:r0].copy_(sd["tgt_has_map_ring"][:r0].to(device=self.device, dtype=self.tgt_has_map.dtype))
+        if r1 > 0:
+            self.x[rc : rc + r1].copy_(sd["x_res"][:r1].to(device=self.device, dtype=self.x.dtype))
+            self.ctx_p[rc : rc + r1].copy_(sd["ctx_p_res"][:r1].to(device=self.device, dtype=self.ctx_p.dtype))
+            self.ctx_s[rc : rc + r1].copy_(sd["ctx_s_res"][:r1].to(device=self.device, dtype=self.ctx_s.dtype))
+            self.tgt_p[rc : rc + r1].copy_(sd["tgt_p_res"][:r1].to(device=self.device, dtype=self.tgt_p.dtype))
+            self.tgt_s[rc : rc + r1].copy_(sd["tgt_s_res"][:r1].to(device=self.device, dtype=self.tgt_s.dtype))
+            if self.has_spatial and self.sub_maps is not None and self.tgt_maps is not None and self.tgt_has_map is not None:
+                self.sub_maps[rc : rc + r1].copy_(sd["sub_maps_res"][:r1].to(device=self.device, dtype=self.sub_maps.dtype))
+                self.tgt_maps[rc : rc + r1].copy_(sd["tgt_maps_res"][:r1].to(device=self.device, dtype=self.tgt_maps.dtype))
+                self.tgt_has_map[rc : rc + r1].copy_(sd["tgt_has_map_res"][:r1].to(device=self.device, dtype=self.tgt_has_map.dtype))
+        self.ring_size = r0
+        self.res_size = r1
+        self.write_ptr = int(sd.get("write_ptr", r0)) % max(self.ring_cap, 1)
+        self.total_seen = int(sd.get("total_seen", r0 + r1))
+        return True
+
+    @torch.no_grad()
     def push(
         self,
         x: torch.Tensor,          # [B, d_in]
@@ -3133,6 +3209,59 @@ class GPURadReplayBuffer:
         return self.ring_size + self.res_size
 
     @torch.no_grad()
+    def state_dict(self) -> dict[str, Any]:
+        """Serialize populated ring + reservoir slices to CPU for exact restart persistence."""
+        r0, r1 = int(self.ring_size), int(self.res_size)
+        rc = int(self.ring_cap)
+        return {
+            "capacity": int(self.capacity),
+            "nz": int(self.nz),
+            "d_in": int(self.d_in),
+            "ring_size": r0,
+            "res_size": r1,
+            "write_ptr": int(self.write_ptr),
+            "total_seen": int(self.total_seen),
+            "x_ring": self.x[:r0].detach().cpu(),
+            "x_res": self.x[rc : rc + r1].detach().cpu(),
+            "cp_ring": self.cp_layer[:r0].detach().cpu(),
+            "cp_res": self.cp_layer[rc : rc + r1].detach().cpu(),
+            "ctx_s_ring": self.ctx_s[:r0].detach().cpu(),
+            "ctx_s_res": self.ctx_s[rc : rc + r1].detach().cpu(),
+            "tgt_qrad_ring": self.tgt_qrad[:r0].detach().cpu(),
+            "tgt_qrad_res": self.tgt_qrad[rc : rc + r1].detach().cpu(),
+            "tgt_s_ring": self.tgt_s[:r0].detach().cpu(),
+            "tgt_s_res": self.tgt_s[rc : rc + r1].detach().cpu(),
+        }
+
+    @torch.no_grad()
+    def load_state_dict(self, sd: dict[str, Any] | None) -> bool:
+        """Restore ring + reservoir slices if shapes match; return True on success."""
+        if not isinstance(sd, dict):
+            return False
+        if int(sd.get("nz", -1)) != self.nz or int(sd.get("d_in", -1)) != self.d_in:
+            return False
+        r0 = min(int(sd.get("ring_size", 0)), self.ring_cap, int(sd["x_ring"].shape[0]))
+        r1 = min(int(sd.get("res_size", 0)), self.res_cap, int(sd["x_res"].shape[0]))
+        rc = self.ring_cap
+        if r0 > 0:
+            self.x[:r0].copy_(sd["x_ring"][:r0].to(device=self.device, dtype=self.x.dtype))
+            self.cp_layer[:r0].copy_(sd["cp_ring"][:r0].to(device=self.device, dtype=self.cp_layer.dtype))
+            self.ctx_s[:r0].copy_(sd["ctx_s_ring"][:r0].to(device=self.device, dtype=self.ctx_s.dtype))
+            self.tgt_qrad[:r0].copy_(sd["tgt_qrad_ring"][:r0].to(device=self.device, dtype=self.tgt_qrad.dtype))
+            self.tgt_s[:r0].copy_(sd["tgt_s_ring"][:r0].to(device=self.device, dtype=self.tgt_s.dtype))
+        if r1 > 0:
+            self.x[rc : rc + r1].copy_(sd["x_res"][:r1].to(device=self.device, dtype=self.x.dtype))
+            self.cp_layer[rc : rc + r1].copy_(sd["cp_res"][:r1].to(device=self.device, dtype=self.cp_layer.dtype))
+            self.ctx_s[rc : rc + r1].copy_(sd["ctx_s_res"][:r1].to(device=self.device, dtype=self.ctx_s.dtype))
+            self.tgt_qrad[rc : rc + r1].copy_(sd["tgt_qrad_res"][:r1].to(device=self.device, dtype=self.tgt_qrad.dtype))
+            self.tgt_s[rc : rc + r1].copy_(sd["tgt_s_res"][:r1].to(device=self.device, dtype=self.tgt_s.dtype))
+        self.ring_size = r0
+        self.res_size = r1
+        self.write_ptr = int(sd.get("write_ptr", r0)) % max(self.ring_cap, 1)
+        self.total_seen = int(sd.get("total_seen", r0 + r1))
+        return True
+
+    @torch.no_grad()
     def push(
         self,
         x: torch.Tensor,          # [B, d_in]
@@ -3527,7 +3656,7 @@ def train_rad_student_online(
             rad_ema_d = float(state.ema_decay)
         _update_ema_weights(state.ema_net, state.net, rad_ema_d)
 
-    if last_loss is not None and (state.steps_seen % 16 == 0 or state.steps_seen == state.warmup_steps - 1):
+    if last_loss is not None and (state.steps_seen % 4 == 0 or state.steps_seen == state.warmup_steps - 1):
         lv, ro, ra = torch.stack([last_loss.detach(), last_olr.detach(), last_asr.detach()]).cpu().tolist()
         if math.isfinite(lv) and math.isfinite(ro) and math.isfinite(ra):
             alpha = 0.2
