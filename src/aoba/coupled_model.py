@@ -3393,9 +3393,10 @@ def step_aoba_model(
                 rain_sub: torch.Tensor | None,
                 snow_sub: torch.Tensor | None,
             ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-                """Zero-sync GPU finiteness guard preventing any non-finite teacher slot from poisoning pool or NN."""
+                """Zero-sync GPU finiteness & physical-bounds guard preventing any blown-up teacher slot from poisoning pool or NN."""
                 ok_1d = (
                     torch.isfinite(sub_crm.theta_m).all(dim=(0, 2, 3))
+                    & ((sub_crm.theta_m > 100.0) & (sub_crm.theta_m < 4000.0)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_n).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_c).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_i).all(dim=(0, 2, 3))
