@@ -895,11 +895,11 @@ _EDU_SSP_GUIDES: dict[str, dict[str, Any]] = {
 }
 
 
-def _find_edu_historical_bundle() -> dict[str, Any]:
-    """Locate pre-baked or previously computed Education Mode historical (1850-2025) run."""
+def _find_edu_bundle(rel_name: str, out_name: str) -> dict[str, Any]:
+    """Locate pre-baked or previously computed Education Mode bundle (`picontrol_g4` or `historical_g4`)."""
     candidates = [
-        _REPO_ROOT / "data" / "education" / "historical_g4",
-        get_output_dir("education_historical_g4"),
+        _REPO_ROOT / "data" / "education" / rel_name,
+        get_output_dir(out_name),
     ]
     for cand in candidates:
         if cand.is_dir():
@@ -918,10 +918,18 @@ def _find_edu_historical_bundle() -> dict[str, Any]:
     return {
         "ready": False,
         "has_history_data": False,
-        "dir": str(get_output_dir("education_historical_g4")),
+        "dir": str(get_output_dir(out_name)),
         "restart_path": "",
         "years_completed": 0,
     }
+
+
+def _find_edu_picontrol_bundle() -> dict[str, Any]:
+    return _find_edu_bundle("picontrol_g4", "education_picontrol_g4")
+
+
+def _find_edu_historical_bundle() -> dict[str, Any]:
+    return _find_edu_bundle("historical_g4", "education_historical_g4")
 
 
 def _build_education_config(
@@ -930,7 +938,7 @@ def _build_education_config(
     out_dir: str = "",
     emissions_csv_path: str = "",
 ) -> dict[str, dict[str, Any]]:
-    """Build fixed lightweight G4/16L Education Mode config (BGC ON, Lightning ON, Sprites OFF, CMIP7 Volcanoes ON)."""
+    """Build fixed lightweight G4/16L + Ocean G4/10L Education Mode config (BGC ON, Lightning ON, Sprites OFF)."""
     cfg = default_config_dict()
     g = cfg["grid"]
     g["glevel"] = 4
@@ -962,27 +970,36 @@ def _build_education_config(
     f["enable_fire_veg_feedback"] = True
     f["enable_lightning"] = True
     f["enable_red_sprites"] = False
-    f["enable_volcanic_aerosols"] = True
-    f["volcanic_mode"] = "cmip7_historical"
     f["enable_solar_cycle"] = True
     f["enable_ogcm_submeso"] = False
-    if kind == "historical":
+    if kind == "picontrol":
+        f["co2_mode"] = "constant"
+        f["co2_ppmv"] = 284.3
+        f["co2_emissions_csv_path"] = ""
+        f["enable_volcanic_aerosols"] = False
+        f["volcanic_mode"] = "pulse"
+        f["start_date"] = "1850-01-01"
+    elif kind == "historical":
         f["co2_mode"] = "scenario"
         f["co2_scenario"] = "obs_historical_noaa"
         f["co2_ppmv"] = 284.3
         f["co2_emissions_csv_path"] = ""
+        f["enable_volcanic_aerosols"] = True
+        f["volcanic_mode"] = "cmip7_historical"
         f["start_date"] = "1850-01-01"
     else:
         f["co2_mode"] = "prognostic"
         f["co2_ppmv"] = 425.0
         f["co2_anthro_pgc_yr"] = 10.9
         f["co2_emissions_csv_path"] = str(emissions_csv_path)
+        f["enable_volcanic_aerosols"] = True
+        f["volcanic_mode"] = "cmip7_historical"
         f["start_date"] = "2025-01-01"
 
     cfg["icesheet"]["enable_dynamic_icesheet"] = False
     o = cfg["output"]
     o["out_dir"] = str(out_dir)
-    o["years"] = 175 if kind == "historical" else 75
+    o["years"] = 30 if kind == "picontrol" else (175 if kind == "historical" else 75)
     o["daily_csv_enabled"] = True
     o["monthly_mean_enabled"] = True
     o["monthly_mean_include_2d"] = True
@@ -993,7 +1010,8 @@ def _build_education_config(
     o["restart_interval_years"] = 5
     o["restart_monthly"] = False
     o["live_preview_enabled"] = True
-    o["live_preview_interval_steps"] = 4
+    # 96 steps * 900s = exact 1.0 model day per preview frame -> locks local solar time & eliminates diurnal strobe!
+    o["live_preview_interval_steps"] = 96
     o["cmip7_output_enabled"] = False
     o["highfreq_enabled"] = False
     return sanitize_config_dict(cfg)
@@ -1010,10 +1028,11 @@ def _nearest_cell_index(lat_deg_arr: np.ndarray, lon_deg_arr: np.ndarray, lat_q:
 
 
 def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, default_start_year: float = 2025.0) -> dict[str, Any]:
-    """Extract annual/monthly global-mean AND nearest-point (lat_q, lon_q) T2 [degC] & Precip [mm/d] series."""
+    """Extract monthly/annual global-mean AND nearest-point (lat_q, lon_q) T2 [degC] & Precip [mm/d] series (NaN-safe)."""
     out: dict[str, Any] = {
         "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
         "point_years": [], "point_t2_c": [], "point_precip": [],
+        "live_global": None,
         "live_point": None,
     }
     if not run_dir.exists() or not run_dir.is_dir():
@@ -1022,30 +1041,52 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
     csv_p = run_dir / "spinup_monitor.csv"
     if csv_p.is_file():
         try:
-            by_yr: dict[int, list[tuple[float, float, float]]] = {}
+            monthly_pts: list[tuple[float, int, float, float, float | None]] = []
             with csv_p.open("r", encoding="utf-8", newline="") as fh:
                 for row in csv.DictReader(fh):
-                    d_str = (row.get("date") or "").strip()
-                    yr_val = None
-                    if len(d_str) >= 4 and d_str[:4].isdigit():
-                        yr_val = int(d_str[:4])
-                    elif (row.get("year") or "").strip():
-                        yr_val = int(round(default_start_year + float(row["year"]) - 1.0))
-                    if yr_val is None:
-                        continue
                     ts_s = (row.get("ts_k") or "").strip()
                     pr_s = (row.get("precip_mm_d") or "").strip()
-                    c2_s = (row.get("co2_ppmv") or "").strip()
                     if not ts_s or not pr_s:
                         continue
-                    by_yr.setdefault(yr_val, []).append((float(ts_s) - 273.15, float(pr_s), float(c2_s) if c2_s else float("nan")))
-            for yr_k in sorted(by_yr.keys()):
-                vals = by_yr[yr_k]
-                out["years"].append(yr_k)
-                out["global_t2_c"].append(round(sum(v[0] for v in vals) / len(vals), 3))
-                out["global_precip"].append(round(sum(v[1] for v in vals) / len(vals), 3))
-                c2s = [v[2] for v in vals if not math.isnan(v[2])]
-                out["co2_ppmv"].append(round(sum(c2s) / len(c2s), 2) if c2s else None)
+                    ts_v = float(ts_s) - 273.15
+                    pr_v = float(pr_s)
+                    if not (math.isfinite(ts_v) and math.isfinite(pr_v)):
+                        continue
+                    c2_s = (row.get("co2_ppmv") or "").strip()
+                    c2_v = float(c2_s) if c2_s else float("nan")
+                    c2_opt = round(c2_v, 2) if math.isfinite(c2_v) else None
+                    d_str = (row.get("date") or "").strip()
+                    yr_int = None
+                    dec_yr = None
+                    if len(d_str) >= 7 and d_str[:4].isdigit() and d_str[5:7].isdigit():
+                        yr_int = int(d_str[:4])
+                        mo_int = max(1, min(12, int(d_str[5:7])))
+                        dec_yr = round(yr_int + (mo_int - 0.5) / 12.0, 3)
+                    elif (row.get("year") or "").strip():
+                        yr_int = int(round(default_start_year + float(row["year"]) - 1.0))
+                        mo_s = (row.get("month") or "").strip()
+                        mo_int = max(1, min(12, int(float(mo_s)))) if mo_s else 6
+                        dec_yr = round(yr_int + (mo_int - 0.5) / 12.0, 3)
+                    if yr_int is None or dec_yr is None:
+                        continue
+                    monthly_pts.append((dec_yr, yr_int, ts_v, pr_v, c2_opt))
+            if len(monthly_pts) <= 360:
+                for dec_yr, _, ts_v, pr_v, c2_opt in monthly_pts:
+                    out["years"].append(dec_yr)
+                    out["global_t2_c"].append(round(ts_v, 3))
+                    out["global_precip"].append(round(pr_v, 3))
+                    out["co2_ppmv"].append(c2_opt)
+            else:
+                by_yr: dict[int, list[tuple[float, float, float | None]]] = {}
+                for _, yr_int, ts_v, pr_v, c2_opt in monthly_pts:
+                    by_yr.setdefault(yr_int, []).append((ts_v, pr_v, c2_opt))
+                for yr_k in sorted(by_yr.keys()):
+                    vals = by_yr[yr_k]
+                    out["years"].append(yr_k)
+                    out["global_t2_c"].append(round(sum(v[0] for v in vals) / len(vals), 3))
+                    out["global_precip"].append(round(sum(v[1] for v in vals) / len(vals), 3))
+                    c2s = [v[2] for v in vals if v[2] is not None]
+                    out["co2_ppmv"].append(round(sum(c2s) / len(c2s), 2) if c2s else None)
         except Exception:
             pass
 
@@ -1059,13 +1100,21 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                     lat_arr = np.asarray(npz["lat_deg"], dtype=np.float64)
                     lon_arr = np.asarray(npz["lon_deg"], dtype=np.float64)
                     idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
-                    t2_k = float(npz["t_2m_k"][idx_p]) if "t_2m_k" in npz else None
-                    pr_v = float(npz["precip_mm_day"][idx_p]) if "precip_mm_day" in npz else None
+                    t2_arr = np.asarray(npz["t_2m_k"], dtype=np.float64) if "t_2m_k" in npz else None
+                    pr_arr = np.asarray(npz["precip_mm_day"], dtype=np.float64) if "precip_mm_day" in npz else None
                     sim_d = float(npz["sim_days"]) if "sim_days" in npz else 0.0
+                    yr_now = round(default_start_year + sim_d / 365.2425, 3)
+                    if t2_arr is not None and pr_arr is not None:
+                        gt_v = float(np.nanmean(t2_arr)) - 273.15
+                        gp_v = float(np.nanmean(pr_arr))
+                        if math.isfinite(gt_v) and math.isfinite(gp_v):
+                            out["live_global"] = {"year": yr_now, "t2_c": round(gt_v, 2), "precip": round(gp_v, 2)}
+                    t2_k = float(t2_arr[idx_p]) if t2_arr is not None else float("nan")
+                    pr_v = float(pr_arr[idx_p]) if pr_arr is not None else float("nan")
                     out["live_point"] = {
-                        "year": round(default_start_year + sim_d / 365.2425, 2),
-                        "t2_c": round(t2_k - 273.15, 2) if t2_k is not None else None,
-                        "precip": round(pr_v, 2) if pr_v is not None else None,
+                        "year": yr_now,
+                        "t2_c": round(t2_k - 273.15, 2) if math.isfinite(t2_k) else None,
+                        "precip": round(pr_v, 2) if math.isfinite(pr_v) else None,
                         "cell_lat": round(float(lat_arr[idx_p]), 2),
                         "cell_lon": round(float(lon_arr[idx_p]), 2),
                     }
@@ -1828,10 +1877,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <div class="header-actions">
     <span class="pill research-only" id="mod-pill"><span data-i18n="mod_prefix">変更:</span> <strong id="mod-count">0</strong></span>
     <span class="pill" id="run-badge" data-i18n="run_idle">待機中</span>
-    <button id="btn-edu-toggle" onclick="toggleEducationMode()" style="background:linear-gradient(135deg,#059669,#0d9488); color:#fff; border:none; font-weight:700;" data-i18n="btn_edu_mode">🎓 教育モード</button>
+    <button id="btn-edu-toggle" onclick="toggleEducationMode()" data-i18n="btn_edu_mode">🎓 教育モード</button>
     <button id="lang-btn" onclick="toggleLang()">🌐 日本語 / EN</button>
     <button class="research-only" onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
-    <button class="success research-only" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
+    <button class="research-only" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
     <button class="research-only" id="btn-restart-cfg" onclick="openRestartModal()">🔄 <span data-i18n="btn_restart_cfg">リスタート設定</span><span class="rst-badge" id="restart-mode-badge">自動再開</span></button>
     <button class="primary research-only" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
     <button class="danger" id="btn-stop-run" onclick="stopManagedRun()" style="display:none;" data-i18n="btn_stop">■ ジョブを停止</button>
@@ -2319,13 +2368,13 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
       <div>
         <h2 style="margin:0 0 6px;" data-i18n="edu_ctrl_title">🌍 地球シミュレータ実行 (教育モード)</h2>
-        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: G4 / 16層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON ・ スプライト OFF</div>
-        <div id="edu-hist-box" style="font-size:12px; color:#cbd5e1; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:10px;">
-          <span id="edu-hist-status">ヒストリカル (1850–2025) 状態を確認中...</span>
+        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 10層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON</div>
+        <div id="edu-hist-box" style="font-size:12px; color:#cbd5e1; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:10px; line-height:1.5;">
+          <span id="edu-hist-status">piControl / ヒストリカル (1850–2025) 状態を確認中...</span>
         </div>
         <div style="display:flex; flex-direction:column; gap:8px;">
           <button class="primary" id="edu-btn-launch-future" onclick="launchEducationRun('future')" style="padding:10px 14px; font-size:13.5px; font-weight:700;" data-i18n="edu_btn_future">▶ この排出シナリオで未来を実行 (2025–2100)</button>
-          <button id="edu-btn-launch-hist" onclick="launchEducationRun('historical')" style="padding:7px 12px; font-size:12px;" data-i18n="edu_btn_hist">📜 ヒストリカル基準ラン (1850–2025) を計算</button>
+          <button id="edu-btn-launch-hist" onclick="launchEducationRun('historical')" style="padding:7px 12px; font-size:12px;" data-i18n="edu_btn_hist">📜 piControl → ヒストリカル (1850–2025) を計算</button>
         </div>
       </div>
       <div class="kpi-strip" style="margin-top:10px;">
@@ -2566,9 +2615,9 @@ const I18N = {
     edu_ssp585: "🔥 高排出 (SSP5-8.5)",
     edu_emis_hint: "点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)",
     edu_ctrl_title: "🌍 地球シミュレータ実行 (教育モード)",
-    edu_spec_bar: "固定設定: G4 / 16層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON ・ スプライト OFF",
+    edu_spec_bar: "固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 10層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON",
     edu_btn_future: "▶ この排出シナリオで未来を実行 (2025–2100)",
-    edu_btn_hist: "📜 ヒストリカル基準ラン (1850–2025) を計算",
+    edu_btn_hist: "📜 piControl → ヒストリカル (1850–2025) を計算",
     edu_kpi_year: "現在年",
     edu_kpi_gt: "全球気温",
     edu_kpi_pt: "選択地点気温",
@@ -2754,9 +2803,9 @@ const I18N = {
     edu_ssp585: "🔥 High Emissions (SSP5-8.5)",
     edu_emis_hint: "Dashed: IPCC SSP guides / Negative = Carbon Removal (CDR)",
     edu_ctrl_title: "🌍 Interactive Earth Simulator (Education)",
-    edu_spec_bar: "Fixed preset: G4 / 16L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON · Sprites OFF",
+    edu_spec_bar: "Fixed preset: Atmos G4 / 16L · Ocean 3D OGCM G4 / 10L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON",
     edu_btn_future: "▶ Run Future Climate Scenario (2025–2100)",
-    edu_btn_hist: "📜 Compute Historical Baseline (1850–2025)",
+    edu_btn_hist: "📜 Run piControl → Historical (1850–2025)",
     edu_kpi_year: "Sim Year",
     edu_kpi_gt: "Global T₂",
     edu_kpi_pt: "Pinned Point T₂",
@@ -5561,11 +5610,15 @@ function updateEduModeButton() {
   const btn = document.getElementById("btn-edu-toggle");
   if (!btn) return;
   if (EDU.active) {
-    btn.textContent = LANG === "ja" ? "🔬 研究モードへ戻る" : "🔬 Research Mode";
-    btn.style.background = "linear-gradient(135deg,#334155,#1e293b)";
+    btn.textContent = LANG === "ja" ? "🎓 教育モード (ON) → 研究モードへ" : "🎓 Education (ON) → Research";
+    btn.style.background = "rgba(16,185,129,0.22)";
+    btn.style.borderColor = "#34d399";
+    btn.style.color = "#d1fae5";
   } else {
     btn.textContent = LANG === "ja" ? "🎓 教育モード" : "🎓 Education Mode";
-    btn.style.background = "linear-gradient(135deg,#059669,#0d9488)";
+    btn.style.background = "";
+    btn.style.borderColor = "";
+    btn.style.color = "";
   }
 }
 
@@ -5576,15 +5629,21 @@ function setEducationMode(on) {
   document.body.classList.toggle("edu-mode", EDU.active);
   updateEduModeButton();
   if (EDU.active) {
+    // Keep globes stationary in Education Mode so fast G4 multi-year runs never strobe or jump
+    if (GLOBE_VIEW.rotMode !== "still") setGlobeRotMode("still", 0);
     _bindEduInteractions();
     updateEduPinBadge();
     drawEduEmisEditor();
     fetchEduStatusAndSeries();
     markHeroDirty(); _lastRenderKey = ""; _lastHeroKey = "";
     if (!EDU.pollTimer) {
+      let tick = 0;
       EDU.pollTimer = setInterval(() => {
-        if (EDU.active) { fetchMonitorOnce(); fetchEduTimeseries(); }
-      }, 3000);
+        if (!EDU.active) return;
+        tick++;
+        fetchMonitorOnce();
+        if (tick % 2 === 0) fetchEduTimeseries();
+      }, 1500);
     }
   } else {
     if (EDU.pollTimer) { clearInterval(EDU.pollTimer); EDU.pollTimer = null; }
@@ -5805,16 +5864,19 @@ async function fetchEduStatusAndSeries() {
     const d = await r.json();
     if (d.ok) {
       EDU.historical = d.historical;
+      EDU.picontrol = d.picontrol;
       const stEl = document.getElementById("edu-hist-status");
       if (stEl) {
-        if (d.historical && d.historical.ready) {
-          stEl.innerHTML = LANG === "ja"
-            ? `✅ <strong>ヒストリカル基準 (1850–2025) 準備済み</strong>（${d.historical.years_completed}年分・2025年から即座に未来実験を開始できます）`
-            : `✅ <strong>Historical Baseline (1850–2025) Ready</strong> (${d.historical.years_completed} yrs · Future runs start immediately from 2025)`;
+        const piOk = !!(d.picontrol && d.picontrol.ready);
+        const hiOk = !!(d.historical && d.historical.ready);
+        if (LANG === "ja") {
+          const s1 = piOk ? `✅ ① piControl (${d.picontrol.years_completed}年)` : "⏳ ① piControl (未完了・自動実行)";
+          const s2 = hiOk ? `✅ ② ヒストリカル (${d.historical.years_completed}年)` : "⏳ ② ヒストリカル (1850–2025)";
+          stEl.innerHTML = `${s1} → ${s2}<br><span style="color:var(--muted); font-size:11px;">${hiOk ? "2025年リスタート準備済み：そのまま未来シナリオを実行できます。" : "下のボタンで piControl(30年) → ヒストリカルを自動連続実行します（未来のみ直接実行も可）。"}</span>`;
         } else {
-          stEl.innerHTML = LANG === "ja"
-            ? `ℹ️ ヒストリカル事前出力は未作成です。下のボタンで 1850–2025 を計算するか、そのまま 2025 年から未来実験を開始できます。`
-            : `ℹ️ No pre-baked historical bundle yet. Run 1850–2025 below, or launch a 2025–2100 future run directly.`;
+          const s1 = piOk ? `✅ ① piControl (${d.picontrol.years_completed}y)` : "⏳ ① piControl (auto-runs first)";
+          const s2 = hiOk ? `✅ ② Historical (${d.historical.years_completed}y)` : "⏳ ② Historical (1850–2025)";
+          stEl.innerHTML = `${s1} → ${s2}<br><span style="color:var(--muted); font-size:11px;">${hiOk ? "2025 restart ready: launch any future scenario immediately." : "Click below to auto-run piControl (30 yr) → Historical, or launch 2025–2100 directly."}</span>`;
         }
       }
     }
@@ -5830,13 +5892,12 @@ async function fetchEduTimeseries() {
     if (!d.ok) return;
     EDU.tsData = d;
     drawEduClimateCharts();
-    // Update KPI cards
     const fut = d.future || {}, hist = d.historical || {};
-    const lastYr = (fut.years && fut.years.length) ? fut.years[fut.years.length - 1] : ((hist.years && hist.years.length) ? hist.years[hist.years.length - 1] : (fut.live_point ? fut.live_point.year : "-"));
+    const lastYr = (fut.years && fut.years.length) ? fut.years[fut.years.length - 1] : (fut.live_global ? fut.live_global.year : ((hist.years && hist.years.length) ? hist.years[hist.years.length - 1] : (hist.live_global ? hist.live_global.year : "-")));
     const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-");
-    const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : null);
-    const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : null));
-    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? String(lastYr) : "-";
+    const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : (fut.live_global ? fut.live_global.t2_c : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : (hist.live_global ? hist.live_global.t2_c : null)));
+    const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : (hist.live_point ? hist.live_point.t2_c : null)));
+    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? String(Math.floor(Number(lastYr))) : "-";
     document.getElementById("edu-kpi-co2").textContent = (lastCo2 !== "-" && lastCo2 != null) ? Number(lastCo2).toFixed(1) : "-";
     document.getElementById("edu-kpi-gt").textContent = lastGT != null ? `${Number(lastGT).toFixed(1)}°C` : "-";
     document.getElementById("edu-kpi-pt").textContent = lastPT != null ? `${Number(lastPT).toFixed(1)}°C` : "-";
@@ -5853,21 +5914,36 @@ function _drawEduLineChart(canvasId, seriesList, unitLabel) {
   ctx.fillStyle = "#070b12"; ctx.fillRect(0, 0, W, H);
 
   const allX = [], allY = [];
-  seriesList.forEach(s => { s.xs.forEach(x => allX.push(x)); s.ys.forEach(y => { if (y != null && isFinite(y)) allY.push(y); }); });
-  const xMin = allX.length ? Math.min(1850, Math.min(...allX)) : 1850;
-  const xMax = allX.length ? Math.max(2100, Math.max(...allX)) : 2100;
+  seriesList.forEach(s => {
+    for (let i = 0; i < s.xs.length; i++) {
+      if (s.xs[i] != null && s.ys[i] != null && isFinite(s.xs[i]) && isFinite(s.ys[i])) {
+        allX.push(s.xs[i]); allY.push(s.ys[i]);
+      }
+    }
+  });
+  let xMin = 1850, xMax = 2100;
+  if (allX.length) {
+    const dMin = Math.min(...allX), dMax = Math.max(...allX);
+    if ((dMax - dMin) < 12) {
+      xMin = Math.floor(dMin);
+      xMax = Math.max(xMin + 5, Math.ceil(dMax + 1));
+    } else {
+      xMin = Math.min(1850, Math.floor(dMin));
+      xMax = Math.max(2100, Math.ceil(dMax));
+    }
+  }
   let yMin = allY.length ? Math.min(...allY) : 0, yMax = allY.length ? Math.max(...allY) : 20;
-  if (Math.abs(yMax - yMin) < 1e-3) { yMin -= 2; yMax += 2; }
-  const yPad = (yMax - yMin) * 0.14; yMin -= yPad; yMax += yPad;
-  const toX = x => padL + ((x - xMin) / Math.max(1, xMax - xMin)) * pw;
+  if (Math.abs(yMax - yMin) < 0.5) { yMin -= 2; yMax += 2; }
+  const yPad = (yMax - yMin) * 0.16; yMin -= yPad; yMax += yPad;
+  const toX = x => padL + ((x - xMin) / Math.max(0.1, xMax - xMin)) * pw;
   const toY = y => padT + (1.0 - (y - yMin) / Math.max(1e-6, yMax - yMin)) * ph;
 
-  // 2025 vertical divider (Historical | Future)
-  const x2025 = toX(2025);
-  ctx.strokeStyle = "rgba(250,204,21,0.35)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
-  ctx.beginPath(); ctx.moveTo(x2025, padT); ctx.lineTo(x2025, H - padB); ctx.stroke(); ctx.setLineDash([]);
+  if (2025 >= xMin && 2025 <= xMax) {
+    const x2025 = toX(2025);
+    ctx.strokeStyle = "rgba(250,204,21,0.35)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(x2025, padT); ctx.lineTo(x2025, H - padB); ctx.stroke(); ctx.setLineDash([]);
+  }
 
-  // Y grid
   ctx.font = "10.5px monospace"; ctx.textAlign = "right";
   for (let i = 0; i <= 4; i++) {
     const v = yMin + (i / 4) * (yMax - yMin), y = toY(v);
@@ -5875,13 +5951,15 @@ function _drawEduLineChart(canvasId, seriesList, unitLabel) {
     ctx.fillStyle = "#94a3b8"; ctx.fillText(v.toFixed(1), padL - 6, y + 4);
   }
   ctx.textAlign = "center";
-  for (const yr of [1850, 1900, 1950, 2000, 2025, 2050, 2075, 2100]) {
+  const xTicks = (xMax - xMin) <= 15
+    ? Array.from({ length: Math.min(8, Math.round(xMax - xMin) + 1) }, (_, i) => Math.round(xMin + i * (xMax - xMin) / Math.max(1, Math.min(7, Math.round(xMax - xMin)))))
+    : [1850, 1900, 1950, 2000, 2025, 2050, 2075, 2100];
+  for (const yr of xTicks) {
     if (yr < xMin || yr > xMax) continue;
     const x = toX(yr);
     ctx.fillStyle = yr === 2025 ? "#fde047" : "#94a3b8"; ctx.fillText(String(yr), x, H - 9);
   }
 
-  // Legend
   let lx = padL + 4;
   ctx.font = "11px sans-serif"; ctx.textAlign = "left";
   seriesList.forEach(s => {
@@ -5897,19 +5975,19 @@ function _drawEduLineChart(canvasId, seriesList, unitLabel) {
   }
 
   seriesList.forEach(s => {
-    if (!s.xs.length) return;
+    const pts = [];
+    for (let i = 0; i < s.xs.length; i++) {
+      if (s.xs[i] != null && s.ys[i] != null && isFinite(s.xs[i]) && isFinite(s.ys[i])) pts.push([s.xs[i], s.ys[i]]);
+    }
+    if (!pts.length) return;
     ctx.save(); ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2.2;
     if (s.dashed) ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < s.xs.length; i++) {
-      if (s.ys[i] == null || !isFinite(s.ys[i])) continue;
-      const x = toX(s.xs[i]), y = toY(s.ys[i]);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-    }
+    pts.forEach(([x, y], idx) => { const px = toX(x), py = toY(y); idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py); });
     ctx.stroke();
-    if (s.xs.length === 1 && s.ys[0] != null) {
-      ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(toX(s.xs[0]), toY(s.ys[0]), 4, 0, Math.PI * 2); ctx.fill();
+    if (pts.length <= 3) {
+      ctx.fillStyle = s.color;
+      pts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(toX(x), toY(y), 3.8, 0, Math.PI * 2); ctx.fill(); });
     }
     ctx.restore();
   });
@@ -5923,10 +6001,19 @@ function drawEduClimateCharts() {
   const gYears = [...(h.years || []), ...(f.years || [])];
   const gT2    = [...(h.global_t2_c || []), ...(f.global_t2_c || [])];
   const gPr    = [...(h.global_precip || []), ...(f.global_precip || [])];
+  if (h.live_global && !(h.years && h.years.length) && h.live_global.t2_c != null) {
+    gYears.push(h.live_global.year); gT2.push(h.live_global.t2_c); gPr.push(h.live_global.precip);
+  }
+  if (f.live_global && f.live_global.t2_c != null && (!gYears.length || f.live_global.year > gYears[gYears.length - 1])) {
+    gYears.push(f.live_global.year); gT2.push(f.live_global.t2_c); gPr.push(f.live_global.precip);
+  }
   const pYears = [...(h.point_years || []), ...(f.point_years || [])];
   const pT2    = [...(h.point_t2_c || []), ...(f.point_t2_c || [])];
   const pPr    = [...(h.point_precip || []), ...(f.point_precip || [])];
-  if (f.live_point && f.live_point.t2_c != null) {
+  if (h.live_point && h.live_point.t2_c != null && !(h.point_years && h.point_years.length)) {
+    pYears.push(h.live_point.year); pT2.push(h.live_point.t2_c); pPr.push(h.live_point.precip);
+  }
+  if (f.live_point && f.live_point.t2_c != null && (!pYears.length || f.live_point.year > pYears[pYears.length - 1])) {
     pYears.push(f.live_point.year); pT2.push(f.live_point.t2_c); pPr.push(f.live_point.precip);
   }
   _drawEduLineChart("eduTempChart", [
@@ -6949,9 +7036,11 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/edu/status":
             rm: RunManager = self.server.run_manager  # type: ignore[attr-defined]
             hist = _find_edu_historical_bundle()
+            pi = _find_edu_picontrol_bundle()
             self._send_json({
                 "ok": True,
                 "default_education_mode": bool(getattr(self.server, "default_education_mode", False)),
+                "picontrol": pi,
                 "historical": hist,
                 "ssp_guides": _EDU_SSP_GUIDES,
                 "decadal_years": _EDU_DECADAL_YEARS,
@@ -6972,14 +7061,18 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             if not future_dir_str:
                 future_dir_str = rm.proc_out_dir or rm.last_watch_dir
             hist = _find_edu_historical_bundle()
-            hist_ts = _extract_edu_dir_timeseries(Path(hist["dir"]), lat_q, lon_q, default_start_year=1850.0) if hist["has_history_data"] else {
+            empty_ts = {
                 "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
-                "point_years": [], "point_t2_c": [], "point_precip": [], "live_point": None,
+                "point_years": [], "point_t2_c": [], "point_precip": [], "live_global": None, "live_point": None,
             }
-            fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=2025.0) if future_dir_str else {
-                "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
-                "point_years": [], "point_t2_c": [], "point_precip": [], "live_point": None,
-            }
+            hist_ts = _extract_edu_dir_timeseries(Path(hist["dir"]), lat_q, lon_q, default_start_year=1850.0) if hist["has_history_data"] else empty_ts
+            same_as_hist = False
+            if future_dir_str and hist["dir"]:
+                try:
+                    same_as_hist = Path(future_dir_str).expanduser().resolve() == Path(hist["dir"]).expanduser().resolve()
+                except OSError:
+                    same_as_hist = False
+            fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=2025.0) if (future_dir_str and not same_as_hist) else empty_ts
             self._send_json({
                 "ok": True,
                 "lat": lat_q,
@@ -7267,11 +7360,54 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             points = payload.get("points") or []
             use_hist = bool(payload.get("start_from_historical", True))
             hist = _find_edu_historical_bundle()
+            pi = _find_edu_picontrol_bundle()
             if kind == "historical":
-                out_dir = get_output_dir("education_historical_g4")
-                out_dir.mkdir(parents=True, exist_ok=True)
-                edu_cfg = _build_education_config("historical", out_dir=str(out_dir))
-                res = rm.start_run(edu_cfg, device=device, no_resume=False)
+                hist_dir = get_output_dir("education_historical_g4")
+                hist_dir.mkdir(parents=True, exist_ok=True)
+                hist_cfg = _build_education_config("historical", out_dir=str(hist_dir))
+                if pi["ready"] and pi["restart_path"]:
+                    rst_pi = {
+                        "mode": "from_run",
+                        "init_from_restart": pi["restart_path"],
+                        "scope": "full",
+                        "reset_clock": True,
+                        "dir_policy": "current",
+                    }
+                    res = rm.start_run(hist_cfg, device=device, no_resume=False, restart_opts=rst_pi)
+                else:
+                    pi_dir = get_output_dir("education_picontrol_g4")
+                    pi_dir.mkdir(parents=True, exist_ok=True)
+                    pi_cfg = _build_education_config("picontrol", out_dir=str(pi_dir))
+                    pi_toml = pi_dir / "run_config.toml"
+                    hist_toml = hist_dir / "run_config.toml"
+                    save_aoba_toml(pi_cfg, pi_toml)
+                    save_aoba_toml(hist_cfg, hist_toml)
+                    dev_flags = ["--device", device] if (device and device != "auto") else []
+                    runner_py = str(_REPO_ROOT / "scripts" / "run_g5_30yr.py")
+                    chain_code = (
+                        "import subprocess, sys; from pathlib import Path; "
+                        f"r1 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(pi_toml)!r}] + {dev_flags!r}); "
+                        "sys.exit(r1.returncode) if r1.returncode != 0 else None; "
+                        f"pts = sorted(Path({str(pi_dir)!r}).glob('year_*/restart.pt')); "
+                        "init_args = ['--init-from-restart', str(pts[-1]), '--reset-clock'] if pts else []; "
+                        f"r2 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(hist_toml)!r}] + init_args + {dev_flags!r}); "
+                        "sys.exit(r2.returncode)"
+                    )
+                    with rm._lock:
+                        if rm.proc is not None and rm.proc.poll() is None:
+                            res = {"ok": False, "error": f"GUI から起動したジョブ (PID {rm.proc.pid}) が既に稼働中です。"}
+                        else:
+                            env = os.environ.copy()
+                            env["PYTHONPATH"] = str(_SRC_DIR)
+                            log_path = pi_dir / "run.log"
+                            lf = open(log_path, "a", encoding="utf-8")
+                            rm.proc = subprocess.Popen([sys.executable, "-u", "-c", chain_code], cwd=str(_REPO_ROOT), stdout=lf, stderr=subprocess.STDOUT, env=env)
+                            lf.close()
+                            rm.proc_out_dir = str(pi_dir)
+                            rm.proc_log_path = str(log_path)
+                            rm.proc_toml_path = str(pi_toml)
+                            rm.last_watch_dir = str(pi_dir)
+                            res = {"ok": True, "pid": rm.proc.pid, "out_dir": str(pi_dir), "chained_historical": True}
             else:
                 stamp = time.strftime("%Y%m%d_%H%M%S")
                 out_dir = get_output_dir(f"edu_future_{stamp}")
