@@ -2473,7 +2473,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="kpi-strip" style="margin-top:10px;">
-        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_year">現在年</div><div class="k-val" id="edu-kpi-year">-</div></div>
+        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_year">年月日</div><div class="k-val" id="edu-kpi-year" style="font-size:13.5px;">-</div></div>
         <div class="kpi"><div class="k-title">CO₂ [ppmv]</div><div class="k-val" id="edu-kpi-co2">-</div></div>
         <div class="kpi"><div class="k-title" data-i18n="edu_kpi_gt">全球気温</div><div class="k-val" id="edu-kpi-gt">-</div></div>
         <div class="kpi"><div class="k-title" data-i18n="edu_kpi_pt">選択地点気温</div><div class="k-val" id="edu-kpi-pt">-</div></div>
@@ -2501,10 +2501,13 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="globe-card">
         <div class="globe-head">
-          <h3 data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
+          <h3 data-i18n="edu_g_t2_wind">🌡️ 地表気温 T<sub>2</sub> [°C] ＆ 10m風</h3>
           <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
         </div>
-        <canvas id="eduGlobeT2" class="globe-canvas" width="300" height="300"></canvas>
+        <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
+          <canvas id="eduGlobeT2" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;"></canvas>
+          <canvas id="eduGlobeT2Stream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
+        </div>
         <div class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
         <div class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
       </div>
@@ -2734,12 +2737,13 @@ const I18N = {
     edu_btn_skip: "⏭ 再生をスキップしてすぐ未来を実行",
     edu_admin_summary: "🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)",
     edu_btn_hist: "📜 piControl (850–1850) → Historical (1850–今年) を準備実行",
-    edu_kpi_year: "現在年",
+    edu_kpi_year: "年月日",
     edu_kpi_gt: "全球気温",
     edu_kpi_pt: "選択地点気温",
     edu_globes_title: "🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）",
     edu_btn_tokyo: "📍 東京に戻す",
     edu_g_rgb: "🛰️ ひまわり True-Color RGB",
+    edu_g_t2_wind: "🌡️ 地表気温 T₂ [°C] ＆ 10m風",
     edu_g_sst_flow: "🌊 海面水温 SST [°C] ＆ 海流",
     edu_chart_t2_title: "🌡️ 気温の推移（全球平均 vs 選択地点）[°C]",
     edu_chart_pr_title: "🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]",
@@ -2932,12 +2936,13 @@ const I18N = {
     edu_btn_skip: "⏭ Skip Replay & Start Future Now",
     edu_admin_summary: "🔧 Maintainer Prep: piControl (850–1850) → Historical (1850–Present)",
     edu_btn_hist: "📜 Run Prep: piControl (850–1850) → Historical (1850–Present)",
-    edu_kpi_year: "Sim Year",
+    edu_kpi_year: "Sim Date",
     edu_kpi_gt: "Global T₂",
     edu_kpi_pt: "Pinned Point T₂",
     edu_globes_title: "🌏 Live Earth Globes (Drag to rotate · Click anywhere to pin location)",
     edu_btn_tokyo: "📍 Reset to Tokyo",
     edu_g_rgb: "🛰️ Himawari True-Color RGB",
+    edu_g_t2_wind: "🌡️ Surface Temp T₂ & 10m Wind",
     edu_g_sst_flow: "🌊 Sea Surface Temp & Currents",
     edu_chart_t2_title: "🌡️ Temperature History (Global Mean vs Pinned Point) [°C]",
     edu_chart_pr_title: "🌧️ Precipitation History (Global Mean vs Pinned Point) [mm d⁻¹]",
@@ -5225,7 +5230,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
 }
 
 /* --- EARTH.NULLSCHOOL.NET LONG SILKY SPHERICAL RIBBON STREAMLINES --- */
-const STREAM_STATE = { mini: [] };
+const STREAM_STATE = { mini: [], wind: [] };
 const _TRAIL_LEN = 52;
 
 function _spawnParticle(isOcean) {
@@ -5269,9 +5274,13 @@ function resetStreamParticles() {
   const ocnMode = document.getElementById("ocn-panel-mode")?.value || "ocean";
   const isOcnM = (ocnMode === "ocean") && !(MON.raster && MON.raster.ocn_is_wind);
   STREAM_STATE.mini = [];
+  STREAM_STATE.wind = [];
   for (let i = 0; i < 680; i++) STREAM_STATE.mini.push(_spawnParticle(isOcnM));
-  const c = document.getElementById("globeOCNStream");
-  if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 520; i++) STREAM_STATE.wind.push(_spawnParticle(false));
+  for (const cid of ["globeOCNStream", "eduGlobeSSTStream", "eduGlobeT2Stream"]) {
+    const c = document.getElementById(cid);
+    if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  }
 }
 
 function _sampleVec(lat, lon, uArr, vArr, vMax) {
@@ -5707,6 +5716,11 @@ function animateGlobes(ts) {
       const c = document.getElementById(targetStreamId);
       if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
     }
+  }
+  // Smooth 60 FPS 10m wind streamlines overlaid on Education Mode Surface Temperature (T2) globe
+  if (MON.raster && eduOn && !_theaterOpen && MON.rawWindU && MON.rawWindV) {
+    if (STREAM_STATE.wind.length === 0) resetStreamParticles();
+    _stepStreamCanvas("eduGlobeT2Stream", STREAM_STATE.wind, MON.rawWindU, MON.rawWindV, 25.0, false, 300, 132, dt);
   }
 }
 
@@ -6145,6 +6159,19 @@ async function fetchEduStatusAndSeries() {
   await fetchEduTimeseries();
 }
 
+function _decimalYearToIsoDate(decYr) {
+  if (decYr == null || !isFinite(decYr)) return "-";
+  const yr = Math.floor(decYr);
+  const frac = Math.max(0, decYr - yr);
+  const isLeap = (yr % 4 === 0 && (yr % 100 !== 0 || yr % 400 === 0));
+  const mdays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  let doy = Math.floor(frac * (isLeap ? 366 : 365));
+  let mo = 0;
+  while (mo < 11 && doy >= mdays[mo]) { doy -= mdays[mo]; mo++; }
+  const dy = Math.max(1, Math.min(mdays[mo], doy + 1));
+  return `${String(yr).padStart(4, "0")}-${String(mo + 1).padStart(2, "0")}-${String(dy).padStart(2, "0")}`;
+}
+
 async function fetchEduTimeseries() {
   try {
     const { source, custom_dir } = _getEduHistSourceParams();
@@ -6161,7 +6188,7 @@ async function fetchEduTimeseries() {
     const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-");
     const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : (fut.live_global ? fut.live_global.t2_c : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : (hist.live_global ? hist.live_global.t2_c : null)));
     const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : (hist.live_point ? hist.live_point.t2_c : null)));
-    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? String(Math.floor(Number(lastYr))) : "-";
+    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? _decimalYearToIsoDate(Number(lastYr)) : "-";
     document.getElementById("edu-kpi-co2").textContent = (lastCo2 !== "-" && lastCo2 != null) ? Number(lastCo2).toFixed(1) : "-";
     document.getElementById("edu-kpi-gt").textContent = lastGT != null ? `${Number(lastGT).toFixed(1)}°C` : "-";
     document.getElementById("edu-kpi-pt").textContent = lastPT != null ? `${Number(lastPT).toFixed(1)}°C` : "-";
@@ -6322,7 +6349,7 @@ async function runEducationReplayThenFuture() {
             _applyMonitorFrame(df);
             const simY = 1850.0 + (Number(df.raster.sim_days || 0) / 365.2425);
             EDU.currentSimYear = simY;
-            document.getElementById("edu-kpi-year").textContent = String(Math.floor(simY));
+            document.getElementById("edu-kpi-year").textContent = _decimalYearToIsoDate(simY);
             drawEduEmisEditor();
           }
           await new Promise(res => setTimeout(res, 220));
