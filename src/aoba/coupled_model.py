@@ -5713,7 +5713,15 @@ def step_aoba_model(
                     )
                 cal_a = model.calendar.date_at(model.sim_time_sec)
                 dec_yr_a = float(cal_a.year) + (float(cal_a.doy) - 0.5) / max(float(cal_a.days_in_year), 1.0)
-                co2_e_now = float(model.current_co2_anthro_pgc_yr(model.sim_time_sec))
+                if model.co2_emissions_series is not None:
+                    co2_e_now = float(model.co2_emissions_series.evaluate(dec_yr_a))
+                elif str(cfg.co2_emissions_csv_path or "").strip():
+                    from aoba.prognostic_co2 import load_co2_emissions_csv
+
+                    model.co2_emissions_series = load_co2_emissions_csv(cfg.co2_emissions_csv_path)
+                    co2_e_now = float(model.co2_emissions_series.evaluate(dec_yr_a))
+                else:
+                    co2_e_now = float(cfg.co2_anthro_pgc_yr)
                 anthro_so4_cell, anthro_bc_cell, anthro_oc_cell = eval_anthro_aerosol_fluxes(
                     model.anthro_aerosols,
                     decimal_year=dec_yr_a,

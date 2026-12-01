@@ -8059,7 +8059,12 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                 hist_dir = get_output_dir("education_historical_g4")
                 hist_dir.mkdir(parents=True, exist_ok=True)
                 hist_cfg = _build_education_config("historical", out_dir=str(hist_dir))
-                if (not is_fresh) and pi["ready"] and pi["restart_path"]:
+                pi_done = bool(
+                    pi["ready"]
+                    and pi["restart_path"]
+                    and (pi.get("source") == "bundled" or int(pi.get("years_completed", 0)) >= 1000)
+                )
+                if (not is_fresh) and pi_done:
                     rst_pi = {
                         "mode": "from_run",
                         "init_from_restart": pi["restart_path"],
