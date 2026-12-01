@@ -636,7 +636,10 @@ def _ogcm_kpp_mixing_core(
     n2_cell = torch.cat([n2_int[0:1], 0.5 * (n2_int[:-1] + n2_int[1:]), n2_int[-1:]], dim=0)
     w_star_est = torch.pow(torch.clamp(-b0_sfc, min=0.0) * h_col_kpp, 1.0 / 3.0)
     w_s0 = C.VON_KARMAN * torch.pow(u_star_o ** 3 + 2.0 * (w_star_est ** 3) + 1.0e-12, 1.0 / 3.0)
-    vt2_k = 0.08 * torch.sqrt(torch.clamp(n2_cell, min=0.0)) * z_c_2d * w_s0.unsqueeze(0)
+    # Large et al. (1994, Eq. 23) unresolved turbulent shear term V_t^2(z) = C_vt * N * z * w_s
+    # (C_vt = C_v * (-beta_T)^0.5 / (Ri_c * kappa^2 * (c_s * eps)^0.5) ~ 2.5-5.3; using 2.5 prevents
+    # wind-driven summer mixed layers in the Southern Ocean and mid-latitudes from collapsing to 4-6 m).
+    vt2_k = 2.5 * torch.sqrt(torch.clamp(n2_cell, min=0.0)) * z_c_2d * w_s0.unsqueeze(0)
     ri_b = (db_k * z_c_2d) / (dv2_k + vt2_k + 1.0e-6)
 
     in_bl = wet_c & ((ri_b < KPP_RI_CRIT) | (db_k <= 0.0))
