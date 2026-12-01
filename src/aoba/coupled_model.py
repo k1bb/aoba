@@ -3394,9 +3394,12 @@ def step_aoba_model(
                 snow_sub: torch.Tensor | None,
             ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
                 """Zero-sync GPU finiteness & physical-bounds guard preventing any blown-up teacher slot from poisoning pool or NN."""
+                # Note: at z_top = 90 km (p ~ 0.1 Pa, T ~ 300 K), physical potential temperature
+                # theta_m = T * (p0/p)^(R/cp) naturally reaches ~15,000-30,000 K, so the upper
+                # blow-up bound must be 1.0e5 K (not 4000 K, which rejected 100% of 64L teachers).
                 ok_1d = (
                     torch.isfinite(sub_crm.theta_m).all(dim=(0, 2, 3))
-                    & ((sub_crm.theta_m > 100.0) & (sub_crm.theta_m < 4000.0)).all(dim=(0, 2, 3))
+                    & ((sub_crm.theta_m > 100.0) & (sub_crm.theta_m < 1.0e5)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_n).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_c).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_i).all(dim=(0, 2, 3))
