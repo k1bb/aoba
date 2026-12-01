@@ -297,13 +297,14 @@ def init_ogcm_state(
     # Smooth map-free initial thermocline & asymmetric polar halocline:
     # T(z, lat) decays from SST toward WOA23-scale abyss T_abyss = 274.5 K (+1.35 C) with
     # realistic pycnocline e-folding depth (460 m tropics -> 200 m poles, matching WOA23 global
-    # mean T ~ 3.5 C), while a WOA23-scale polar halocline (-2.0 psu Arctic, -0.60 psu Southern
-    # Ocean via sin^8(lat) poleward of ~65 deg, globally normalized to exact S_REF_PSU = 34.7 psu)
-    # insulates sea ice from +1.35 C abyssal water and prevents spurious 5000 m polar overturning
-    # without reversing the Southern Ocean ACC density front.
+    # mean T ~ 3.5 C), while a WOA23-scale polar halocline (-2.0 psu * sin^8(lat) Arctic,
+    # -1.15 psu * sin^6(lat) Southern Ocean -> ~0.64-0.93 psu across 65-75S, globally normalized
+    # to exact S_REF_PSU = 34.7 psu) insulates sea ice from +1.35 C abyssal water and prevents
+    # spurious 2000-5000 m Weddell/Southern Ocean open-ocean deep-convection polynyas.
     lat_c = mesh.lat_cell.to(device=dev, dtype=dtype)
     cos2_lat = torch.cos(lat_c) ** 2
     sin2_lat = torch.sin(lat_c) ** 2
+    sin6_lat = sin2_lat * sin2_lat * sin2_lat
     sin8_lat = (sin2_lat * sin2_lat) * (sin2_lat * sin2_lat)
     d_therm = 200.0 + 260.0 * cos2_lat  # [nc] realistic WOA23-scale pycnocline depth
     sst = sfc.t_ocean_ml.clone()
@@ -313,8 +314,8 @@ def init_ogcm_state(
     t_init[0] = sst
     t_init = torch.where(wet_c, torch.clamp(t_init, min=C.T_FREEZE_OCEAN), torch.full_like(t_init, t_abyss_k))
 
-    ds_polar = torch.where(lat_c >= 0.0, torch.full_like(lat_c, 2.0), torch.full_like(lat_c, 0.60))
-    sal_raw = S_REF_PSU - (ds_polar * sin8_lat).unsqueeze(0) * torch.exp(-z_rel / 200.0)
+    ds_lat = torch.where(lat_c >= 0.0, 2.0 * sin8_lat, 1.15 * sin6_lat)
+    sal_raw = S_REF_PSU - ds_lat.unsqueeze(0) * torch.exp(-z_rel / 200.0)
     vol_init = h_c * mesh.area_cell.to(device=dev, dtype=dtype).unsqueeze(0)
     v_sum = torch.clamp(vol_init.sum(), min=1.0)
     sal_shift = S_REF_PSU - (vol_init * sal_raw).sum() / v_sum
