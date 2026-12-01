@@ -1278,19 +1278,27 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                 yr_idx = int(m_yr.group(1)) if m_yr else None
                 try:
                     ds = xr.open_zarr(mz, consolidated=False)
+                    def _sel_cell(da):
+                        for dim in ("n_cell", "cell", "ncell"):
+                            if dim in da.dims:
+                                return np.asarray(da.isel({dim: idx_p}).values, dtype=np.float64)
+                        return np.asarray(da.values[..., idx_p], dtype=np.float64)
+
+                    t2_v = None
                     if "t2_k" in ds:
-                        t2_v = ds["t2_k"].isel(cell=idx_p).values
+                        t2_v = _sel_cell(ds["t2_k"])
                     elif "t_2m_k" in ds:
-                        t2_v = ds["t_2m_k"].isel(cell=idx_p).values
-                    elif is_ocean_cell and "t_ocean_ml" in ds:
-                        t2_v = ds["t_ocean_ml"].isel(cell=idx_p).values
-                    elif "t_canopy" in ds:
-                        t2_v = ds["t_canopy"].isel(cell=idx_p).values
-                    elif "t_ocean_ml" in ds:
-                        t2_v = ds["t_ocean_ml"].isel(cell=idx_p).values
+                        t2_v = _sel_cell(ds["t_2m_k"])
                     else:
-                        t2_v = None
-                    pr_v = ds["precip_mm_day"].isel(cell=idx_p).values if "precip_mm_day" in ds else None
+                        tc_v = _sel_cell(ds["t_canopy"]) if "t_canopy" in ds else None
+                        to_v = _sel_cell(ds["t_ocean_ml"]) if "t_ocean_ml" in ds else None
+                        if tc_v is not None and to_v is not None:
+                            t2_v = np.where(np.isfinite(to_v), to_v, tc_v) if is_ocean_cell else np.where(np.isfinite(tc_v), tc_v, to_v)
+                        elif tc_v is not None:
+                            t2_v = tc_v
+                        elif to_v is not None:
+                            t2_v = to_v
+                    pr_v = _sel_cell(ds["precip_mm_day"]) if "precip_mm_day" in ds else None
                     ds.close()
                     if t2_v is not None and pr_v is not None and len(t2_v) > 0:
                         cal_yr = (default_start_year + (yr_idx - 1)) if yr_idx is not None else default_start_year
@@ -2633,6 +2641,36 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <canvas id="eduPrecipChart" width="820" height="225" style="width:100%; height:215px;"></canvas>
     </div>
   </div>
+
+  <details class="card" id="edu-teacher-guide" style="margin-top:12px;">
+    <summary style="cursor:pointer; font-weight:700; font-size:13.5px; color:#e2e8f0; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+      <span data-i18n="edu_guide_title">📘 先生・大人向け解説：このシミュレーションの中で「何が本物で、何が作り物（簡略化）か」</span>
+      <span style="font-size:11.5px; color:var(--muted); font-weight:500;" data-i18n="edu_guide_toggle">クリックして開く / 閉じる ▾</span>
+    </summary>
+    <div style="margin-top:12px; display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; font-size:12.5px; line-height:1.68; color:#cbd5e1;">
+      <div style="background:rgba(16,185,129,0.07); border:1px solid rgba(16,185,129,0.28); border-radius:10px; padding:12px 14px;">
+        <div style="font-weight:700; color:#6ee7b7; margin-bottom:6px; font-size:13px;" data-i18n="edu_guide_real_h">✅ 物理・生態の法則から「本物」として計算していること</div>
+        <div data-i18n="edu_guide_real_body"></div>
+      </div>
+      <div style="background:rgba(56,189,248,0.07); border:1px solid rgba(56,189,248,0.28); border-radius:10px; padding:12px 14px;">
+        <div style="font-weight:700; color:#7dd3fc; margin-bottom:6px; font-size:13px;" data-i18n="edu_guide_bio_h">🌱 植物の分類と CO₂ の出し入れはどう決まっているか？</div>
+        <div data-i18n="edu_guide_bio_body"></div>
+      </div>
+      <div style="background:rgba(245,158,11,0.07); border:1px solid rgba(245,158,11,0.28); border-radius:10px; padding:12px 14px;">
+        <div style="font-weight:700; color:#fcd34d; margin-bottom:6px; font-size:13px;" data-i18n="edu_guide_approx_h">🟡 外部データで与えている・近似していること（「作り物」の部分）</div>
+        <div data-i18n="edu_guide_approx_body"></div>
+      </div>
+      <div style="background:rgba(244,63,94,0.07); border:1px solid rgba(244,63,94,0.28); border-radius:10px; padding:12px 14px;">
+        <div style="font-weight:700; color:#fda4af; margin-bottom:6px; font-size:13px;" data-i18n="edu_guide_excl_h">❌ このモデルに入っていない過程（再現されないこと）</div>
+        <div data-i18n="edu_guide_excl_body"></div>
+      </div>
+    </div>
+    <div style="margin-top:12px; background:rgba(139,92,246,0.07); border:1px solid rgba(139,92,246,0.28); border-radius:10px; padding:12px 14px; font-size:12px; line-height:1.6; color:#cbd5e1;">
+      <div style="font-weight:700; color:#c4b5fd; margin-bottom:8px; font-size:13px;" data-i18n="edu_guide_phenom_h">🗺️ 天気図や海流でお馴染みの現象はどこまで見える？（G4 教育モード vs G5 標準研究モード）</div>
+      <div data-i18n="edu_guide_phenom_body"></div>
+    </div>
+    <div style="margin-top:10px; padding:10px 14px; border-radius:8px; background:rgba(148,163,184,0.08); border:1px solid rgba(148,163,184,0.22); font-size:12px; line-height:1.65; color:#cbd5e1;" data-i18n="edu_guide_tips"></div>
+  </details>
 </section>
 
 <!-- START / RESTART CONFIGURATION MODAL -->
@@ -2828,6 +2866,21 @@ const I18N = {
     edu_kpi_year: "年月日",
     edu_kpi_gt: "全球気温",
     edu_kpi_pt: "選択地点気温",
+    edu_guide_title: "📘 先生・大人向け解説：このシミュレーションの中で「何が本物で、何が作り物（簡略化）か」",
+    edu_guide_toggle: "クリックして開く / 閉じる ▾",
+    edu_guide_real_h: "✅ 物理・生態の法則から「本物」として計算していること",
+    edu_guide_real_body: `<ul style="margin:0; padding-left:18px;"><li><b>大気・雲・雨・風</b>：地球全体を約500 km格子（16層）に分け、地表10m風・上空250 hPa風、太陽と赤外線のエネルギー収支（16バンド放射）、雲と降水（格子内に小さな雲モデルを埋め込む方式）を毎ステップ計算しています。未来の気温変化はあらかじめ用意した動画やグラフの再生ではありません。</li><li><b>3次元の海と海氷</b>：深さ10層の海流・湧昇・熱輸送と、風や海流で動く海氷（氷の厚さ分布を含む）を解いています。氷が融けると暗い海面が広がり太陽熱をさらに吸収する「アイスアルベドフィードバック」も自然に起きます。</li><li><b>雷と自然エアロゾル</b>：積乱雲の発達に応じた雷や、海しぶき・砂塵・森林由来の自然エアロゾルも物理から計算しています。</li></ul>`,
+    edu_guide_bio_h: "🌱 植物の分類と CO₂ の出し入れはどう決まっているか？",
+    edu_guide_bio_body: `<ul style="margin:0; padding-left:18px;"><li><b>植物の決まり方（植生地図は使っていません）</b>：「ここは熱帯雨林・ここは砂漠」といった地図は与えていません。気温・日差し・降水量・土壌水分・窒素に応じて、<b>「光合成で得る利益」と「葉や根を維持するコスト」の採算</b>が合うように、葉の量（LAI）、C3植物（多くの木や草）とC4植物（高温・乾燥に強い草）の割合、常緑樹／落葉樹、樹高までが環境から自発的に決まります。</li><li><b>CO₂ を出す過程</b>：① グラフで指定した<b>人間活動の排出</b>、② 植物や土壌微生物の<b>呼吸・分解</b>、③ 乾燥・高温で起きる<b>森林火災</b>、④ 暖かい海からの<b>放出</b>、⑤ 火山からのごくわずかな地質放出。</li><li><b>CO₂ を吸う過程</b>：① 陸の植物の<b>光合成</b>（木と土壌に貯蔵）、② 冷たい海への<b>溶解と炭酸塩化学平衡</b>、③ 海の<b>植物プランクトンの光合成</b>（死骸が深海へ沈む「生物ポンプ」）。未来モードではこれらの差引で大気 CO₂ 濃度が自動変化します。</li></ul>`,
+    edu_guide_approx_h: "🟡 外部データで与えている・近似していること（「作り物」の部分）",
+    edu_guide_approx_body: `<ul style="margin:0; padding-left:18px;"><li><b>AI（自己蒸留）による高速化</b>：雲と放射の計算の多くを、実行中に本物の物理計算（教師）から学び続ける軽量AI（生徒）で高速近似しています。一部の格子では常に本物の物理を解き続けて精度を監視しています。</li><li><b>空間の粗さ（約500 km 格子）</b>：気候帯・季節風・偏西風・温暖化傾向は再現しますが、台風・線状降水帯・都市ヒートアイランド・細かい地形による局地豪雨までは解像しません。東京などの選択地点は「約500 km 四方の平均的な気候」です。</li><li><b>外から与えているデータ</b>：大陸の地形と海底の深さ、過去の CO₂ 濃度（1850〜現在の観測値）、歴史的な大火山噴火（CMIP7 記録）、11年太陽周期、オゾン層の季節分布。</li><li><b>表示上の演出</b>：RGB 地球儀の雲・緑・雪・氷・昼夜は物理出力から描画していますが、噴火時の<b>赤い点滅マーカー</b>は場所をわかりやすく示す視覚演出です。</li></ul>`,
+    edu_guide_excl_h: "❌ このモデルに入っていない過程（再現されないこと）",
+    edu_guide_excl_body: `<ul style="margin:0; padding-left:18px;"><li><b>南極・グリーンランド氷床の流動と海面上昇</b>：氷床が海へ流れ落ちて海面が上がる過程はオフです（海氷と陸上の積雪は入っています）。</li><li><b>CO₂ 以外の温室効果ガスの変化</b>：メタン（CH₄）・一酸化二窒素（N₂O）・フロン類は産業革命前の一定値に固定しています。永久凍土の融解によるメタン放出も含みません。</li><li><b>工場・車からの大気汚染（人為的エアロゾル）と大気化学</b>：PM2.5 などの将来変化や、オゾンホール・光化学スモッグの化学反応は非対象です。</li><li><b>人間社会の自動変化</b>：政策や経済による排出削減は自動では起きず、左上のグラフで人間が手動で設定します。</li><li><b>その他の専門機能</b>：湖の面積変化、海洋波浪、水同位体、超高層雷（レッドスプライト）、数万年規模の軌道変化・岩石風化は教育モードではオフです。</li></ul>`,
+    edu_guide_phenom_h: "🗺️ 天気図や海流でお馴染みの現象はどこまで見える？（G4 教育モード vs G5 標準研究モード）",
+    edu_guide_phenom_body: `<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:12px;"><thead><tr style="border-bottom:1px solid rgba(148,163,184,0.25); color:#e2e8f0; text-align:left;"><th style="padding:6px 8px;">現象</th><th style="padding:6px 8px;">G4（約500 km・教育モード）</th><th style="padding:6px 8px;">G5（約250 km・標準研究モード）</th></tr></thead><tbody><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">偏西風・貿易風・季節風（モンスーン）</td><td style="padding:6px 8px;">◎ 大気大循環と季節変化をしっかり再現</td><td style="padding:6px 8px;">◎ より鮮明に再現（日本の夏冬の季節風も明瞭）</td></tr><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">温帯低気圧・移動性高気圧・雨帯</td><td style="padding:6px 8px;">△ 大きなうねりの骨格はあるが、前線の構造はなだらか</td><td style="padding:6px 8px;">○ 西から東へ進む低気圧・高気圧とまとまった雨帯が見える</td></tr><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">台風・線状降水帯・局地豪雨</td><td style="padding:6px 8px;">✕ 解像できない（熱帯の大きな雲の塊としてのみ表現）</td><td style="padding:6px 8px;">△ 弱い熱帯低気圧の渦は出るが、台風の目や線状降水帯には数十 km 以下（G7〜G8）が必要</td></tr><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">黒潮・メキシコ湾流などの海流</td><td style="padding:6px 8px;">△ 北太平洋の時計回りの大きな循環はあるが、幅の狭い強い黒潮はぼやける</td><td style="padding:6px 8px;">○〜△ 日本の南を北東へ流れる暖流の帯と熱輸送は表現（黒潮大蛇行や渦には海洋 G6〜G8 が必要）</td></tr><tr><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">エルニーニョ・ラニーニャ（ENSO）</td><td style="padding:6px 8px;">△ 赤道太平洋の西暖水プール・東冷舌の骨格はあるが、振動は粗く弱め</td><td style="padding:6px 8px;">○ 貿易風と赤道湧昇・赤道波の結合で、数年周期の ENSO 的な変動が自発的に発生しうる</td></tr></tbody></table></div>`,
+    edu_guide_tips: "💡 <b>授業・観察のポイント</b>：① 植生地図を入れていないのに、赤道に密林・亜熱帯に砂漠・中緯度に森林帯が物理と生態の計算だけで現れます。② 排出を急にゼロにしても、海と大気の熱の慣性ですぐには気温が下がりきらない様子や、極域の海氷減少にともなう高緯度の強い温暖化（極域増幅）、大火山噴火後の一時的な寒冷化を観察できます。",
+
+
     edu_globes_title: "🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）",
     edu_btn_tokyo: "📍 東京に戻す",
     edu_g_rgb: "🛰️ ひまわり True-Color RGB",
@@ -3028,6 +3081,21 @@ const I18N = {
     edu_kpi_year: "Sim Date",
     edu_kpi_gt: "Global T₂",
     edu_kpi_pt: "Pinned Point T₂",
+    edu_guide_title: "📘 Guide for Teachers & Adults: What Is Real vs. Simplified in This Simulation",
+    edu_guide_toggle: "Click to expand / collapse ▾",
+    edu_guide_real_h: "✅ Genuinely Computed from Physics & Ecology",
+    edu_guide_real_body: `<ul style="margin:0; padding-left:18px;"><li><b>Atmosphere, Clouds, Rain &amp; Wind</b>: The globe is divided into ~500 km cells (16 layers) solving 3D winds (10 m &amp; 250 hPa), 16-band solar/infrared radiation, and clouds/rain via embedded mini cloud-resolving models. Future warming is computed live—not replayed from a pre-recorded curve.</li><li><b>3D Ocean &amp; Sea Ice</b>: A 10-layer 3D ocean solves currents, upwelling, and heat transport alongside dynamic sea ice (drift, ridging, and thickness categories). Ice-albedo feedback emerges naturally as melting ice exposes darker ocean water.</li><li><b>Lightning &amp; Natural Aerosols</b>: Convective lightning, sea salt, desert dust, and forest-emitted natural aerosols are computed interactively.</li></ul>`,
+    edu_guide_bio_h: "🌱 How Are Plant Types &amp; CO₂ Fluxes Decided?",
+    edu_guide_bio_body: `<ul style="margin:0; padding-left:18px;"><li><b>No Land-Cover Map!</b> This model is never told where rainforests or deserts belong. Based on local temperature, sunlight, rain, soil water, and nitrogen, plants optimize carbon gain vs. maintenance cost—so leaf cover (LAI), C3 vs. C4 grasses/trees, evergreen vs. deciduous share, and canopy height emerge spontaneously.</li><li><b>CO₂ Sources (Emissions)</b>: (1) <b>Human emissions</b> drawn on the editor, (2) plant &amp; soil microbial <b>respiration</b>, (3) climate-driven <b>wildfires</b>, (4) warm-ocean <b>outgassing</b>, and (5) tiny background volcanic CO₂.</li><li><b>CO₂ Sinks (Uptake)</b>: (1) Land plant <b>photosynthesis</b> (wood &amp; soil storage), (2) <b>dissolution &amp; carbonate chemistry</b> in cooler oceans, and (3) marine <b>phytoplankton photosynthesis</b> (the biological pump). In Future mode, atmospheric CO₂ evolves from the net balance.</li></ul>`,
+    edu_guide_approx_h: "🟡 Prescribed Data &amp; Approximations (The 'Simplified' Parts)",
+    edu_guide_approx_body: `<ul style="margin:0; padding-left:18px;"><li><b>Self-Distilling AI Acceleration (OSSP)</b>: Most cloud and radiation columns are accelerated by lightweight neural networks that continuously learn online from genuine physics 'teacher' columns running every step.</li><li><b>Coarse Grid (~500 km)</b>: Captures climate zones, monsoons, jet streams, and global warming trends, but cannot resolve typhoons, localized flash floods, or urban heat islands. A pinned city (e.g. Tokyo) represents a ~500 km regional average.</li><li><b>Prescribed External Inputs</b>: Continents/bathymetry, historical CO₂ (1850–present NOAA record), historical major eruptions (CMIP7), 11-year solar cycle, and seasonal ozone climatology.</li><li><b>Visual Aid</b>: RGB clouds, vegetation, snow, sea ice, and day/night lighting come directly from physics, whereas pulsing red volcano dots are visual markers.</li></ul>`,
+    edu_guide_excl_h: "❌ Processes NOT Included in Education Mode",
+    edu_guide_excl_body: `<ul style="margin:0; padding-left:18px;"><li><b>Ice-Sheet Flow &amp; Sea-Level Rise</b>: Dynamic Greenland/Antarctic ice-sheet flow and sea-level rise are turned off (sea ice and seasonal snow are included).</li><li><b>Non-CO₂ Greenhouse Gas Changes</b>: Methane (CH₄), nitrous oxide (N₂O), and CFCs stay fixed at pre-industrial values; permafrost methane release is not included.</li><li><b>Human Air Pollution &amp; Atmospheric Chemistry</b>: Future anthropogenic aerosol scenarios (PM2.5/sulfates), ozone-hole chemistry, and urban smog are excluded.</li><li><b>Automatic Human Policy</b>: Socio-economic responses are not simulated—the user chooses the emission pathway directly.</li><li><b>Other Research Modules</b>: Dynamic lakes, ocean waves, water isotopes, upper-atmospheric sprites, stratospheric QBO gravity waves, and multi-millennial orbital/weathering cycles are turned off here.</li></ul>`,
+    edu_guide_phenom_h: "🗺️ Familiar Weather-Map & Ocean Phenomena: G4 (Education) vs. G5 (Standard Research)",
+    edu_guide_phenom_body: `<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:12px;"><thead><tr style="border-bottom:1px solid rgba(148,163,184,0.25); color:#e2e8f0; text-align:left;"><th style="padding:6px 8px;">Phenomenon</th><th style="padding:6px 8px;">G4 (~500 km · Education Mode)</th><th style="padding:6px 8px;">G5 (~250 km · Standard Research)</th></tr></thead><tbody><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">Jet Streams, Trade Winds &amp; Monsoons</td><td style="padding:6px 8px;">◎ Well captured with seasonal shifts</td><td style="padding:6px 8px;">◎ Sharper jets and distinct regional monsoons</td></tr><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">Mid-Latitude Cyclones, Highs &amp; Rain Bands</td><td style="padding:6px 8px;">△ Broad planetary waves appear, but fronts are smoothed</td><td style="padding:6px 8px;">○ Traveling highs/lows and organized storm-track rain bands emerge</td></tr><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">Typhoons, Mesoscale Rainbands &amp; Local Downpours</td><td style="padding:6px 8px;">✕ Not resolved (seen only as broad tropical rain clusters)</td><td style="padding:6px 8px;">△ Weak tropical vortices form, but typhoon eyes &amp; flash-flood bands need G7–G8 (&lt;50 km)</td></tr><tr style="border-bottom:1px solid rgba(148,163,184,0.12);"><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">Kuroshio &amp; Gulf Stream Currents</td><td style="padding:6px 8px;">△ Basin-scale subtropical gyre exists, but narrow western boundary jets are smeared</td><td style="padding:6px 8px;">○–△ Warm poleward western boundary flow &amp; heat transport appear (meanders/eddies need Ocean G6–G8)</td></tr><tr><td style="padding:6px 8px; font-weight:600; color:#e2e8f0;">El Niño / La Niña (ENSO)</td><td style="padding:6px 8px;">△ Warm-pool / cold-tongue structure exists, but equatorial waves are coarse &amp; weak</td><td style="padding:6px 8px;">○ Coupled trade winds, equatorial upwelling &amp; ocean waves can drive multi-year ENSO-like variability</td></tr></tbody></table></div>`,
+    edu_guide_tips: "💡 <b>Classroom Highlights</b>: (1) Watch tropical rainforests, subtropical deserts, and mid-latitude forests emerge without any vegetation map. (2) Notice thermal inertia (cutting emissions to zero does not cool the planet overnight), Arctic amplification as sea ice retreats, and brief global cooling after major volcanic eruptions.",
+
+
     edu_globes_title: "🌏 Live Earth Globes (Drag to rotate · Click anywhere to pin location)",
     edu_btn_tokyo: "📍 Reset to Tokyo",
     edu_g_rgb: "🛰️ Himawari True-Color RGB",
