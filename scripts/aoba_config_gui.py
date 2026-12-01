@@ -895,41 +895,67 @@ _EDU_SSP_GUIDES: dict[str, dict[str, Any]] = {
 }
 
 
-def _find_edu_bundle(rel_name: str, out_name: str) -> dict[str, Any]:
-    """Locate pre-baked or previously computed Education Mode bundle (`picontrol_g4` or `historical_g4`)."""
-    candidates = [
-        _REPO_ROOT / "data" / "education" / rel_name,
-        get_output_dir(out_name),
-    ]
-    for cand in candidates:
-        if cand.is_dir():
-            ckpts = _scan_restart_checkpoints(str(cand))
-            has_csv = (cand / "spinup_monitor.csv").is_file() or (cand / "daily_summary.csv").is_file()
-            if ckpts or has_csv:
-                latest_pt = ckpts[0]["abs_path"] if ckpts else ""
-                max_yr = max((int(c["year"]) for c in ckpts if c.get("year") is not None), default=0)
-                return {
-                    "ready": bool(latest_pt),
-                    "has_history_data": bool(has_csv or ckpts),
-                    "dir": str(cand),
-                    "restart_path": latest_pt,
-                    "years_completed": max_yr,
-                }
+def _edu_present_year() -> int:
+    return max(2025, min(2090, time.localtime().tm_year))
+
+
+def _inspect_edu_dir(cand: Path, source_tag: str) -> dict[str, Any]:
+    """Inspect an Education Mode bundle directory for restart checkpoints, CSV history, and Zarr monthly frames."""
+    if cand.is_dir():
+        ckpts = _scan_restart_checkpoints(str(cand))
+        has_csv = (cand / "spinup_monitor.csv").is_file() or (cand / "daily_summary.csv").is_file()
+        n_monthly_dirs = sum(1 for yd in cand.glob("year_*") if (yd / "monthly_mean.zarr").is_dir())
+        if ckpts or has_csv or n_monthly_dirs > 0:
+            latest_pt = ckpts[0]["abs_path"] if ckpts else ""
+            max_yr = max((int(c["year"]) for c in ckpts if c.get("year") is not None), default=n_monthly_dirs)
+            return {
+                "ready": bool(latest_pt),
+                "has_history_data": bool(has_csv or ckpts or n_monthly_dirs > 0),
+                "has_replay_frames": bool(n_monthly_dirs > 0),
+                "monthly_years": n_monthly_dirs,
+                "source": source_tag,
+                "dir": str(cand),
+                "restart_path": latest_pt,
+                "years_completed": max_yr,
+            }
     return {
         "ready": False,
         "has_history_data": False,
-        "dir": str(get_output_dir(out_name)),
+        "has_replay_frames": False,
+        "monthly_years": 0,
+        "source": source_tag,
+        "dir": str(cand),
         "restart_path": "",
         "years_completed": 0,
     }
 
 
 def _find_edu_picontrol_bundle() -> dict[str, Any]:
-    return _find_edu_bundle("picontrol_g4", "education_picontrol_g4")
+    for tag, cand in (
+        ("bundled", _REPO_ROOT / "data" / "education" / "picontrol_g4"),
+        ("local", get_output_dir("education_picontrol_g4")),
+    ):
+        info = _inspect_edu_dir(cand, tag)
+        if info["has_history_data"]:
+            return info
+    return _inspect_edu_dir(get_output_dir("education_picontrol_g4"), "local")
 
 
-def _find_edu_historical_bundle() -> dict[str, Any]:
-    return _find_edu_bundle("historical_g4", "education_historical_g4")
+def _find_edu_historical_bundle(source: str = "auto", custom_dir: str = "") -> dict[str, Any]:
+    src = str(source or "auto").strip().lower()
+    bundled_p = _REPO_ROOT / "data" / "education" / "historical_g4"
+    local_p = get_output_dir("education_historical_g4")
+    if src == "bundled":
+        return _inspect_edu_dir(bundled_p, "bundled")
+    if src == "local":
+        return _inspect_edu_dir(local_p, "local")
+    if src == "custom":
+        cp = Path(custom_dir).expanduser() if str(custom_dir).strip() else local_p
+        return _inspect_edu_dir(cp, "custom")
+    b_info = _inspect_edu_dir(bundled_p, "bundled")
+    if b_info["has_history_data"]:
+        return b_info
+    return _inspect_edu_dir(local_p, "local")
 
 
 def _build_education_config(
@@ -939,6 +965,7 @@ def _build_education_config(
     emissions_csv_path: str = "",
 ) -> dict[str, dict[str, Any]]:
     """Build fixed lightweight G4/16L + Ocean G4/10L Education Mode config (BGC ON, Lightning ON, Sprites OFF)."""
+    present_yr = _edu_present_year()
     cfg = default_config_dict()
     g = cfg["grid"]
     g["glevel"] = 4
@@ -994,12 +1021,12 @@ def _build_education_config(
         f["co2_emissions_csv_path"] = str(emissions_csv_path)
         f["enable_volcanic_aerosols"] = True
         f["volcanic_mode"] = "cmip7_historical"
-        f["start_date"] = "2025-01-01"
+        f["start_date"] = f"{present_yr}-01-01"
 
     cfg["icesheet"]["enable_dynamic_icesheet"] = False
     o = cfg["output"]
     o["out_dir"] = str(out_dir)
-    o["years"] = 30 if kind == "picontrol" else (175 if kind == "historical" else 75)
+    o["years"] = 1000 if kind == "picontrol" else ((present_yr - 1850) if kind == "historical" else max(1, 2100 - present_yr))
     o["daily_csv_enabled"] = True
     o["monthly_mean_enabled"] = True
     o["monthly_mean_include_2d"] = True
@@ -2373,12 +2400,31 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div>
         <h2 style="margin:0 0 6px;" data-i18n="edu_ctrl_title">🌍 地球シミュレータ実行 (教育モード)</h2>
         <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 10層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON</div>
-        <div id="edu-hist-box" style="font-size:12px; color:#cbd5e1; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:10px; line-height:1.5;">
-          <span id="edu-hist-status">piControl / ヒストリカル (1850–2025) 状態を確認中...</span>
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:8px;">
+          <label style="font-size:11.5px; color:var(--muted); white-space:nowrap;" data-i18n="edu_lbl_src">既存データ:</label>
+          <select id="edu-hist-source" onchange="onEduSourceChange()" style="font-size:12px; padding:4px 7px;">
+            <option value="auto" data-i18n="edu_src_auto">自動（配布同梱 → ローカル）</option>
+            <option value="bundled" data-i18n="edu_src_bundled">配布同梱データ (data/education)</option>
+            <option value="local" data-i18n="edu_src_local">ローカル出力 (aoba_outputs)</option>
+            <option value="custom" data-i18n="edu_src_custom">任意のフォルダを指定</option>
+          </select>
         </div>
-        <div style="display:flex; flex-direction:column; gap:8px;">
-          <button class="primary" id="edu-btn-launch-future" onclick="launchEducationRun('future')" style="padding:10px 14px; font-size:13.5px; font-weight:700;" data-i18n="edu_btn_future">▶ この排出シナリオで未来を実行 (2025–2100)</button>
-          <button id="edu-btn-launch-hist" onclick="launchEducationRun('historical')" style="padding:7px 12px; font-size:12px;" data-i18n="edu_btn_hist">📜 piControl → ヒストリカル (1850–2025) を計算</button>
+        <div id="edu-hist-custom-wrap" style="display:none; margin-bottom:8px;">
+          <input type="text" id="edu-hist-custom-dir" placeholder="/path/to/education_historical_g4" onchange="onEduSourceChange()" style="font-size:11.5px; padding:4px 8px;" />
+        </div>
+        <div id="edu-hist-box" style="font-size:12px; color:#cbd5e1; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:10px; line-height:1.5;">
+          <span id="edu-hist-status">既存ヒストリカルデータの状態を確認中...</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:7px;">
+          <button class="primary" id="edu-btn-launch-future" onclick="runEducationReplayThenFuture()" style="padding:10px 14px; font-size:13.5px; font-weight:700;" data-i18n="edu_btn_future">▶ 過去アニメ再生 → 未来シナリオを実行</button>
+          <button id="edu-btn-skip-replay" onclick="skipEduReplayToFuture()" style="display:none; padding:6px 12px; font-size:12px; border-color:#38bdf8; color:#bae6fd;" data-i18n="edu_btn_skip">⏭ 再生をスキップしてすぐ未来を実行</button>
+          <details style="margin-top:2px; background:rgba(15,23,42,0.55); border:1px solid var(--border); border-radius:8px; padding:6px 10px;">
+            <summary style="cursor:pointer; font-size:11.5px; color:var(--muted); user-select:none;" data-i18n="edu_admin_summary">🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)</summary>
+            <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+              <div id="edu-admin-status" style="font-size:11px; color:var(--muted);">-</div>
+              <button id="edu-btn-launch-hist" onclick="launchEducationRun('historical')" style="padding:6px 10px; font-size:11.5px;" data-i18n="edu_btn_hist">📜 piControl (850–1850) → Historical (1850–今年) を準備実行</button>
+            </div>
+          </details>
         </div>
       </div>
       <div class="kpi-strip" style="margin-top:10px;">
@@ -2622,8 +2668,15 @@ const I18N = {
     edu_emis_hint: "点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)",
     edu_ctrl_title: "🌍 地球シミュレータ実行 (教育モード)",
     edu_spec_bar: "固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 10層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON",
-    edu_btn_future: "▶ この排出シナリオで未来を実行 (2025–2100)",
-    edu_btn_hist: "📜 piControl → ヒストリカル (1850–2025) を計算",
+    edu_lbl_src: "既存データ:",
+    edu_src_auto: "自動（配布同梱 → ローカル）",
+    edu_src_bundled: "配布同梱データ (data/education)",
+    edu_src_local: "ローカル出力 (aoba_outputs)",
+    edu_src_custom: "任意のフォルダを指定",
+    edu_btn_future: "▶ 過去アニメ再生 → 未来シナリオを実行",
+    edu_btn_skip: "⏭ 再生をスキップしてすぐ未来を実行",
+    edu_admin_summary: "🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)",
+    edu_btn_hist: "📜 piControl (850–1850) → Historical (1850–今年) を準備実行",
     edu_kpi_year: "現在年",
     edu_kpi_gt: "全球気温",
     edu_kpi_pt: "選択地点気温",
@@ -2812,8 +2865,15 @@ const I18N = {
     edu_emis_hint: "Dashed: IPCC SSP guides / Negative = Carbon Removal (CDR)",
     edu_ctrl_title: "🌍 Interactive Earth Simulator (Education)",
     edu_spec_bar: "Fixed preset: Atmos G4 / 16L · Ocean 3D OGCM G4 / 10L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON",
-    edu_btn_future: "▶ Run Future Climate Scenario (2025–2100)",
-    edu_btn_hist: "📜 Run piControl → Historical (1850–2025)",
+    edu_lbl_src: "Historical Source:",
+    edu_src_auto: "Auto (Bundled → Local)",
+    edu_src_bundled: "Bundled Official (data/education)",
+    edu_src_local: "Local Output (aoba_outputs)",
+    edu_src_custom: "Custom Local Folder",
+    edu_btn_future: "▶ Replay Historical → Run Future Scenario",
+    edu_btn_skip: "⏭ Skip Replay & Start Future Now",
+    edu_admin_summary: "🔧 Maintainer Prep: piControl (850–1850) → Historical (1850–Present)",
+    edu_btn_hist: "📜 Run Prep: piControl (850–1850) → Historical (1850–Present)",
     edu_kpi_year: "Sim Year",
     edu_kpi_gt: "Global T₂",
     edu_kpi_pt: "Pinned Point T₂",
@@ -5934,26 +5994,48 @@ function _bindEduInteractions() {
   }
 }
 
+function _getEduHistSourceParams() {
+  const src = document.getElementById("edu-hist-source")?.value || "auto";
+  const cdir = (document.getElementById("edu-hist-custom-dir")?.value || "").trim();
+  return { source: src, custom_dir: cdir };
+}
+
+function onEduSourceChange() {
+  const { source } = _getEduHistSourceParams();
+  const wrap = document.getElementById("edu-hist-custom-wrap");
+  if (wrap) wrap.style.display = (source === "custom") ? "block" : "none";
+  fetchEduStatusAndSeries();
+}
+
 async function fetchEduStatusAndSeries() {
   try {
-    const r = await fetch("/api/edu/status");
+    const { source, custom_dir } = _getEduHistSourceParams();
+    const qs = new URLSearchParams({ source, custom_dir });
+    const r = await fetch(`/api/edu/status?${qs.toString()}`);
     const d = await r.json();
     if (d.ok) {
       EDU.historical = d.historical;
       EDU.picontrol = d.picontrol;
+      EDU.presentYear = d.present_year || 2026;
       const stEl = document.getElementById("edu-hist-status");
+      const admEl = document.getElementById("edu-admin-status");
+      const hi = d.historical || {}, pi = d.picontrol || {};
       if (stEl) {
-        const piOk = !!(d.picontrol && d.picontrol.ready);
-        const hiOk = !!(d.historical && d.historical.ready);
-        if (LANG === "ja") {
-          const s1 = piOk ? `✅ ① piControl (${d.picontrol.years_completed}年)` : "⏳ ① piControl (未完了・自動実行)";
-          const s2 = hiOk ? `✅ ② ヒストリカル (${d.historical.years_completed}年)` : "⏳ ② ヒストリカル (1850–2025)";
-          stEl.innerHTML = `${s1} → ${s2}<br><span style="color:var(--muted); font-size:11px;">${hiOk ? "2025年リスタート準備済み：そのまま未来シナリオを実行できます。" : "下のボタンで piControl(30年) → ヒストリカルを自動連続実行します（未来のみ直接実行も可）。"}</span>`;
+        const srcTag = hi.source === "bundled" ? (LANG==="ja"?"配布同梱":"Bundled") : (hi.source === "custom" ? (LANG==="ja"?"指定フォルダ":"Custom") : (LANG==="ja"?"ローカル":"Local"));
+        if (hi.ready) {
+          stEl.innerHTML = LANG === "ja"
+            ? `✅ <strong>ヒストリカル準備済み</strong> [${srcTag}]（${hi.years_completed}年分・Zarr ${hi.monthly_years||0}年）<br><span style="color:var(--muted); font-size:11px;">過去アニメーション再生のあと、そのまま ${EDU.presentYear}→2100 の未来シナリオを実行します。</span>`
+            : `✅ <strong>Historical Ready</strong> [${srcTag}] (${hi.years_completed} yrs · Zarr ${hi.monthly_years||0} yrs)<br><span style="color:var(--muted); font-size:11px;">Replays historical animation, then launches live ${EDU.presentYear}→2100 future run.</span>`;
         } else {
-          const s1 = piOk ? `✅ ① piControl (${d.picontrol.years_completed}y)` : "⏳ ① piControl (auto-runs first)";
-          const s2 = hiOk ? `✅ ② Historical (${d.historical.years_completed}y)` : "⏳ ② Historical (1850–2025)";
-          stEl.innerHTML = `${s1} → ${s2}<br><span style="color:var(--muted); font-size:11px;">${hiOk ? "2025 restart ready: launch any future scenario immediately." : "Click below to auto-run piControl (30 yr) → Historical, or launch 2025–2100 directly."}</span>`;
+          stEl.innerHTML = LANG === "ja"
+            ? `ℹ️ 選択中のソース [${srcTag}] にヒストリカルデータがありません。<br><span style="color:var(--muted); font-size:11px;">そのまま未来シナリオ（${EDU.presentYear}→2100）を直接実行するか、下の業務用メニューから基準データを準備してください。</span>`
+            : `ℹ️ No historical dataset found in [${srcTag}].<br><span style="color:var(--muted); font-size:11px;">Launch ${EDU.presentYear}→2100 directly, or prepare baseline data in the Maintainer panel below.</span>`;
         }
+      }
+      if (admEl) {
+        const s1 = pi.ready ? `✅ piControl (${pi.years_completed}/1000y)` : `⏳ piControl (850–1850, 1000y)`;
+        const s2 = hi.ready ? `✅ Historical (${hi.years_completed}y)` : `⏳ Historical (1850–${EDU.presentYear})`;
+        admEl.textContent = `${s1} → ${s2}`;
       }
     }
   } catch (_) {}
@@ -5962,7 +6044,8 @@ async function fetchEduStatusAndSeries() {
 
 async function fetchEduTimeseries() {
   try {
-    const qs = new URLSearchParams({ lat: String(EDU.pinLat), lon: String(EDU.pinLon), future_dir: EDU.futureDir || MON.outDir || "" });
+    const { source, custom_dir } = _getEduHistSourceParams();
+    const qs = new URLSearchParams({ lat: String(EDU.pinLat), lon: String(EDU.pinLon), future_dir: EDU.futureDir || MON.outDir || "", source, custom_dir });
     const r = await fetch(`/api/edu/timeseries?${qs.toString()}`);
     const d = await r.json();
     if (!d.ok) return;
@@ -6104,13 +6187,52 @@ function drawEduClimateCharts() {
   ], "mm/d");
 }
 
+let _eduReplayAbort = false;
+
+function skipEduReplayToFuture() {
+  _eduReplayAbort = true;
+}
+
+async function runEducationReplayThenFuture() {
+  const hi = EDU.historical;
+  if (hi && hi.has_replay_frames && hi.dir) {
+    _eduReplayAbort = false;
+    const skipBtn = document.getElementById("edu-btn-skip-replay");
+    if (skipBtn) skipBtn.style.display = "block";
+    showToast(LANG === "ja" ? "ヒストリカル (1850→現在) を再生中..." : "Replaying Historical (1850→Present)...");
+    try {
+      const r0 = await fetch(`/api/monitor/snapshot?out_dir=${encodeURIComponent(hi.dir)}&source=monthly&frame=0`);
+      const d0 = await r0.json();
+      const nFrames = (d0 && d0.frame_count) ? Number(d0.frame_count) : 0;
+      if (nFrames > 0) {
+        const step = Math.max(1, Math.floor(nFrames / 28));
+        for (let fi = 0; fi < nFrames && !_eduReplayAbort; fi += step) {
+          const rf = await fetch(`/api/monitor/snapshot?out_dir=${encodeURIComponent(hi.dir)}&source=monthly&frame=${fi}`);
+          const df = await rf.json();
+          if (df && df.raster) {
+            _applyMonitorFrame(df);
+            const simY = 1850.0 + (Number(df.raster.sim_days || 0) / 365.2425);
+            EDU.currentSimYear = simY;
+            document.getElementById("edu-kpi-year").textContent = String(Math.floor(simY));
+            drawEduEmisEditor();
+          }
+          await new Promise(res => setTimeout(res, 220));
+        }
+      }
+    } catch (_) {}
+    if (skipBtn) skipBtn.style.display = "none";
+  }
+  await launchEducationRun("future");
+}
+
 async function launchEducationRun(kind) {
   const devEl = document.getElementById("launch-device");
   const dev = devEl ? devEl.value : "auto";
+  const { source, custom_dir } = _getEduHistSourceParams();
   const points = EDU.years.map((yr, i) => ({ year: yr, gtco2: EDU.gtco2[i] }));
   const res = await fetch("/api/edu/launch", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ kind, points, device: dev, start_from_historical: true }),
+    body: JSON.stringify({ kind, points, device: dev, start_from_historical: true, source, custom_dir }),
   });
   const data = await res.json();
   if (!data.ok) { alert((LANG === "ja" ? "実行エラー: " : "Launch error: ") + data.error); return; }
@@ -7113,12 +7235,16 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/edu/status":
+            qs = parse_qs(parsed.query)
+            src_req = qs.get("source", ["auto"])[0]
+            cdir_req = qs.get("custom_dir", [""])[0]
             rm: RunManager = self.server.run_manager  # type: ignore[attr-defined]
-            hist = _find_edu_historical_bundle()
+            hist = _find_edu_historical_bundle(src_req, cdir_req)
             pi = _find_edu_picontrol_bundle()
             self._send_json({
                 "ok": True,
                 "default_education_mode": bool(getattr(self.server, "default_education_mode", False)),
+                "present_year": _edu_present_year(),
                 "picontrol": pi,
                 "historical": hist,
                 "ssp_guides": _EDU_SSP_GUIDES,
@@ -7136,10 +7262,12 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             except ValueError:
                 lat_q, lon_q = 35.68, 139.77
             future_dir_str = qs.get("future_dir", [""])[0]
+            src_req = qs.get("source", ["auto"])[0]
+            cdir_req = qs.get("custom_dir", [""])[0]
             rm: RunManager = self.server.run_manager  # type: ignore[attr-defined]
             if not future_dir_str:
                 future_dir_str = rm.proc_out_dir or rm.last_watch_dir
-            hist = _find_edu_historical_bundle()
+            hist = _find_edu_historical_bundle(src_req, cdir_req)
             empty_ts = {
                 "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
                 "point_years": [], "point_t2_c": [], "point_precip": [], "live_global": None, "live_point": None,
@@ -7438,7 +7566,9 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             device = str(payload.get("device", "auto"))
             points = payload.get("points") or []
             use_hist = bool(payload.get("start_from_historical", True))
-            hist = _find_edu_historical_bundle()
+            src_req = str(payload.get("source", "auto"))
+            cdir_req = str(payload.get("custom_dir", ""))
+            hist = _find_edu_historical_bundle(src_req, cdir_req)
             pi = _find_edu_picontrol_bundle()
             if kind == "historical":
                 hist_dir = get_output_dir("education_historical_g4")
