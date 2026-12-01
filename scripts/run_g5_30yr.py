@@ -2943,6 +2943,13 @@ def main() -> None:
 
         day_accum = {"ts": 0.0, "olr": 0.0, "asr": 0.0, "p": 0.0, "gpp": 0.0, "lai": 0.0, "ice": 0.0}
         day_cnt = 0
+        daily_2d_bin = y_dir / "daily_2d_t2pr.bin"
+        daily_2d_enabled = bool(out_cfg.daily_csv_enabled) and (model.mesh.n_cells <= 12000)
+        if daily_2d_enabled and not (is_mid_resume and daily_2d_bin.exists()) and daily_2d_bin.exists():
+            daily_2d_bin.unlink(missing_ok=True)
+        day_t2_2d_sum: torch.Tensor | None = None
+        day_pr_2d_sum: torch.Tensor | None = None
+        day_2d_cnt = 0
         mon_accum = (
             dict(resume_mon_accum)
             if (is_mid_resume and resume_mon_accum is not None)
@@ -3150,6 +3157,14 @@ def main() -> None:
                 hr_t2_sum += t2_inst
                 hr_precip_sum += precip_inst
                 hr_olr_sum += olr_inst
+            if daily_2d_enabled:
+                if day_t2_2d_sum is None:
+                    day_t2_2d_sum = t2_inst.detach().clone()
+                    day_pr_2d_sum = precip_inst.detach().clone()
+                else:
+                    day_t2_2d_sum += t2_inst.detach()
+                    day_pr_2d_sum += precip_inst.detach()
+                day_2d_cnt += 1
             if getattr(model, "last_lightning", None) is not None:
                 _lgt_inst = model.last_lightning.flash_tot_cell
                 hr_lgt_sum = _lgt_inst.clone() if hr_lgt_sum is None else (hr_lgt_sum + _lgt_inst)
@@ -3481,6 +3496,19 @@ def main() -> None:
                             f"{day_accum['p'] * inv_d:.3f}", f"{day_accum['gpp'] * inv_d:.3f}",
                             f"{day_accum['lai'] * inv_d:.3f}", f"{day_accum['ice'] * inv_d:.3f}", f"{wall_day:.2f}",
                         ])
+                if daily_2d_enabled and day_t2_2d_sum is not None and day_2d_cnt > 0:
+                    inv_2d = 1.0 / float(day_2d_cnt)
+                    t2_c_np = (day_t2_2d_sum * inv_2d - 273.15).detach().cpu().numpy()
+                    pr_np = (day_pr_2d_sum * inv_2d).detach().cpu().numpy()
+                    t2_q = np.clip(np.rint(np.nan_to_num(t2_c_np, nan=0.0) * 100.0), -32767, 32767).astype("<i2")
+                    pr_q = np.clip(np.rint(np.nan_to_num(pr_np, nan=0.0) * 100.0), 0, 65535).astype("<u2")
+                    with open(daily_2d_bin, "ab") as f_bin:
+                        f_bin.write(np.array([float(diag.sim_time_days)], dtype="<f8").tobytes())
+                        f_bin.write(t2_q.tobytes())
+                        f_bin.write(pr_q.tobytes())
+                    day_t2_2d_sum = None
+                    day_pr_2d_sum = None
+                    day_2d_cnt = 0
                 if int(round(day_num)) % 10 == 0 or step_in_yr == steps_per_year:
                     print(
                         f"[{diag.date_str} | Y{year:02d} D{day_num:5.1f}] Ts={ts_m:6.2f} K | NetTOA={asr_m - olr_m:+5.2f} | "

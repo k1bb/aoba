@@ -1275,50 +1275,83 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
             ds_m.close()
         if lat_arr is not None and lon_arr is not None:
             idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
-            is_ocean_cell = bool(surf_arr is not None and idx_p < len(surf_arr) and int(surf_arr[idx_p]) == 0)
+            nc_bin = int(lat_arr.shape[0])
+            # 1. Prefer exact daily 2D binary log (daily_2d_t2pr.bin) matching daily_global.csv cadence!
+            daily_pt_rows: list[tuple[float, float, float]] = []
+            rec_dt = np.dtype([("sim_days", "<f8"), ("t2_q", "<i2", (nc_bin,)), ("pr_q", "<u2", (nc_bin,))])
             for y_dir in sorted(run_dir.glob("year_*")):
-                mz = y_dir / "monthly.zarr"
-                if not mz.is_dir():
-                    mz = y_dir / "monthly_mean.zarr"
-                if not mz.is_dir():
+                bp = y_dir / "daily_2d_t2pr.bin"
+                if not bp.is_file() or bp.stat().st_size < rec_dt.itemsize:
                     continue
-                m_yr = re.match(r"^year_(\d+)$", y_dir.name)
-                yr_idx = int(m_yr.group(1)) if m_yr else None
                 try:
-                    ds = xr.open_zarr(mz, consolidated=False)
-                    def _sel_cell(da):
-                        for dim in ("n_cell", "cell", "ncell"):
-                            if dim in da.dims:
-                                return np.asarray(da.isel({dim: idx_p}).values, dtype=np.float64)
-                        return np.asarray(da.values[..., idx_p], dtype=np.float64)
-
-                    t2_v = None
-                    if "t2_k" in ds:
-                        t2_v = _sel_cell(ds["t2_k"])
-                    elif "t_2m_k" in ds:
-                        t2_v = _sel_cell(ds["t_2m_k"])
-                    else:
-                        tc_v = _sel_cell(ds["t_canopy"]) if "t_canopy" in ds else None
-                        to_v = _sel_cell(ds["t_ocean_ml"]) if "t_ocean_ml" in ds else None
-                        if tc_v is not None and to_v is not None:
-                            t2_v = np.where(np.isfinite(to_v), to_v, tc_v) if is_ocean_cell else np.where(np.isfinite(tc_v), tc_v, to_v)
-                        elif tc_v is not None:
-                            t2_v = tc_v
-                        elif to_v is not None:
-                            t2_v = to_v
-                    pr_v = _sel_cell(ds["precip_mm_day"]) if "precip_mm_day" in ds else None
-                    ds.close()
-                    if t2_v is not None and pr_v is not None and len(t2_v) > 0:
-                        cal_yr = (default_start_year + (yr_idx - 1)) if yr_idx is not None else default_start_year
-                        for mi in range(len(t2_v)):
-                            tv = float(t2_v[mi]) - 273.15
-                            pv = float(pr_v[mi])
-                            if math.isfinite(tv) and math.isfinite(pv):
-                                out["point_years"].append(round(cal_yr + (mi + 0.5) / 12.0, 3))
-                                out["point_t2_c"].append(round(tv, 3))
-                                out["point_precip"].append(round(pv, 3))
+                    n_rec = bp.stat().st_size // rec_dt.itemsize
+                    if n_rec <= 0:
+                        continue
+                    arr_b = np.fromfile(bp, dtype=rec_dt, count=n_rec)
+                    sds = arr_b["sim_days"]
+                    t2s = arr_b["t2_q"][:, idx_p].astype(np.float64) * 0.01
+                    prs = arr_b["pr_q"][:, idx_p].astype(np.float64) * 0.01
+                    for k_i in range(n_rec):
+                        sd_v, tv, pv = float(sds[k_i]), float(t2s[k_i]), float(prs[k_i])
+                        if math.isfinite(sd_v) and math.isfinite(tv) and math.isfinite(pv):
+                            daily_pt_rows.append((round(default_start_year + sd_v / 365.2425, 4), tv, pv))
                 except Exception:
                     continue
+            if daily_pt_rows:
+                step_p = max(1, len(daily_pt_rows) // 800) if len(daily_pt_rows) > 1500 else 1
+                sampled_p = daily_pt_rows[::step_p]
+                if sampled_p[-1] != daily_pt_rows[-1]:
+                    sampled_p.append(daily_pt_rows[-1])
+                for dec_yr, tv, pv in sampled_p:
+                    out["point_years"].append(dec_yr)
+                    out["point_t2_c"].append(round(tv, 3))
+                    out["point_precip"].append(round(pv, 3))
+            else:
+                # 2. Fallback to monthly.zarr for runs created before daily_2d_t2pr.bin existed
+                is_ocean_cell = bool(surf_arr is not None and idx_p < len(surf_arr) and int(surf_arr[idx_p]) == 0)
+                for y_dir in sorted(run_dir.glob("year_*")):
+                    mz = y_dir / "monthly.zarr"
+                    if not mz.is_dir():
+                        mz = y_dir / "monthly_mean.zarr"
+                    if not mz.is_dir():
+                        continue
+                    m_yr = re.match(r"^year_(\d+)$", y_dir.name)
+                    yr_idx = int(m_yr.group(1)) if m_yr else None
+                    try:
+                        ds = xr.open_zarr(mz, consolidated=False)
+                        def _sel_cell(da):
+                            for dim in ("n_cell", "cell", "ncell"):
+                                if dim in da.dims:
+                                    return np.asarray(da.isel({dim: idx_p}).values, dtype=np.float64)
+                            return np.asarray(da.values[..., idx_p], dtype=np.float64)
+
+                        t2_v = None
+                        if "t2_k" in ds:
+                            t2_v = _sel_cell(ds["t2_k"])
+                        elif "t_2m_k" in ds:
+                            t2_v = _sel_cell(ds["t_2m_k"])
+                        else:
+                            tc_v = _sel_cell(ds["t_canopy"]) if "t_canopy" in ds else None
+                            to_v = _sel_cell(ds["t_ocean_ml"]) if "t_ocean_ml" in ds else None
+                            if tc_v is not None and to_v is not None:
+                                t2_v = np.where(np.isfinite(to_v), to_v, tc_v) if is_ocean_cell else np.where(np.isfinite(tc_v), tc_v, to_v)
+                            elif tc_v is not None:
+                                t2_v = tc_v
+                            elif to_v is not None:
+                                t2_v = to_v
+                        pr_v = _sel_cell(ds["precip_mm_day"]) if "precip_mm_day" in ds else None
+                        ds.close()
+                        if t2_v is not None and pr_v is not None and len(t2_v) > 0:
+                            cal_yr = (default_start_year + (yr_idx - 1)) if yr_idx is not None else default_start_year
+                            for mi in range(len(t2_v)):
+                                tv = float(t2_v[mi]) - 273.15
+                                pv = float(pr_v[mi])
+                                if math.isfinite(tv) and math.isfinite(pv):
+                                    out["point_years"].append(round(cal_yr + (mi + 0.5) / 12.0, 3))
+                                    out["point_t2_c"].append(round(tv, 3))
+                                    out["point_precip"].append(round(pv, 3))
+                    except Exception:
+                        continue
     except Exception:
         pass
     return out
@@ -2568,6 +2601,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <summary style="cursor:pointer; font-size:11.5px; color:var(--muted); user-select:none;" data-i18n="edu_admin_summary">🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)</summary>
             <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
               <div id="edu-admin-status" style="font-size:11px; color:var(--muted);">-</div>
+              <div style="display:flex; align-items:center; gap:12px; font-size:11.5px; color:#cbd5e1; padding:2px 0;">
+                <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer;"><input type="radio" name="edu-admin-mode" value="resume" checked /> <span data-i18n="edu_admin_resume">🔄 リスタートから</span></label>
+                <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer;"><input type="radio" name="edu-admin-mode" value="fresh" /> <span data-i18n="edu_admin_fresh">🆕 初めから</span></label>
+              </div>
               <button id="edu-btn-launch-hist" onclick="launchEducationRun('historical')" style="padding:6px 10px; font-size:11.5px;" data-i18n="edu_btn_hist">📜 piControl (850–1850) → Historical (1850–今年) を準備実行</button>
             </div>
           </details>
@@ -2870,6 +2907,8 @@ const I18N = {
     edu_btn_future: "▶ 過去アニメ再生 → 未来シナリオを実行",
     edu_btn_skip: "⏭ 再生をスキップしてすぐ未来を実行",
     edu_admin_summary: "🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)",
+    edu_admin_resume: "🔄 リスタートから",
+    edu_admin_fresh: "🆕 初めから",
     edu_btn_hist: "📜 piControl (850–1850) → Historical (1850–今年) を準備実行",
     edu_kpi_year: "年月日",
     edu_kpi_gt: "全球気温",
@@ -3085,6 +3124,8 @@ const I18N = {
     edu_btn_future: "▶ Replay Historical → Run Future Scenario",
     edu_btn_skip: "⏭ Skip Replay & Start Future Now",
     edu_admin_summary: "🔧 Maintainer Prep: piControl (850–1850) → Historical (1850–Present)",
+    edu_admin_resume: "🔄 From Restart",
+    edu_admin_fresh: "🆕 From Scratch",
     edu_btn_hist: "📜 Run Prep: piControl (850–1850) → Historical (1850–Present)",
     edu_kpi_year: "Sim Date",
     edu_kpi_gt: "Global T₂",
@@ -6530,13 +6571,14 @@ function drawEduClimateCharts() {
   if (f.live_point && f.live_point.t2_c != null && (!pYears.length || f.live_point.year > pYears[pYears.length - 1])) {
     pYears.push(f.live_point.year); pT2.push(f.live_point.t2_c); pPr.push(f.live_point.precip);
   }
+  // Draw noisy local pinned-location series BEHIND the global mean curve
   _drawEduLineChart("eduTempChart", [
-    { label: ja ? "全球平均" : "Global Mean", color: "#38bdf8", xs: gYears, ys: gT2 },
-    { label: ptName, color: "#fb923c", xs: pYears, ys: pT2 },
+    { label: ptName, color: "rgba(251,146,60,0.52)", width: 1.35, xs: pYears, ys: pT2 },
+    { label: ja ? "全球平均" : "Global Mean", color: "#38bdf8", width: 2.5, xs: gYears, ys: gT2 },
   ], "°C");
   _drawEduLineChart("eduPrecipChart", [
-    { label: ja ? "全球平均" : "Global Mean", color: "#38bdf8", xs: gYears, ys: gPr },
-    { label: ptName, color: "#34d399", xs: pYears, ys: pPr },
+    { label: ptName, color: "rgba(52,211,153,0.52)", width: 1.35, xs: pYears, ys: pPr },
+    { label: ja ? "全球平均" : "Global Mean", color: "#38bdf8", width: 2.5, xs: gYears, ys: gPr },
   ], "mm/d");
 }
 
@@ -6582,10 +6624,12 @@ async function launchEducationRun(kind) {
   const devEl = document.getElementById("launch-device");
   const dev = devEl ? devEl.value : "auto";
   const { source, custom_dir } = _getEduHistSourceParams();
+  const modeEl = document.querySelector("input[name='edu-admin-mode']:checked");
+  const admin_start_mode = modeEl ? modeEl.value : "resume";
   const points = EDU.years.map((yr, i) => ({ year: yr, gtco2: EDU.gtco2[i] }));
   const res = await fetch("/api/edu/launch", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ kind, points, device: dev, start_from_historical: true, source, custom_dir }),
+    body: JSON.stringify({ kind, points, device: dev, start_from_historical: true, source, custom_dir, admin_start_mode }),
   });
   const data = await res.json();
   if (!data.ok) { alert((LANG === "ja" ? "実行エラー: " : "Launch error: ") + data.error); return; }
@@ -7952,13 +7996,15 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             use_hist = bool(payload.get("start_from_historical", True))
             src_req = str(payload.get("source", "auto"))
             cdir_req = str(payload.get("custom_dir", ""))
+            admin_start_mode = str(payload.get("admin_start_mode", "resume")).strip().lower()
+            is_fresh = admin_start_mode == "fresh"
             hist = _find_edu_historical_bundle(src_req, cdir_req)
             pi = _find_edu_picontrol_bundle()
             if kind == "historical":
                 hist_dir = get_output_dir("education_historical_g4")
                 hist_dir.mkdir(parents=True, exist_ok=True)
                 hist_cfg = _build_education_config("historical", out_dir=str(hist_dir))
-                if pi["ready"] and pi["restart_path"]:
+                if (not is_fresh) and pi["ready"] and pi["restart_path"]:
                     rst_pi = {
                         "mode": "from_run",
                         "init_from_restart": pi["restart_path"],
@@ -7976,14 +8022,15 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                     save_aoba_toml(pi_cfg, pi_toml)
                     save_aoba_toml(hist_cfg, hist_toml)
                     dev_flags = ["--device", device] if (device and device != "auto") else []
+                    fresh_flags = ["--no-resume"] if is_fresh else []
                     runner_py = str(_REPO_ROOT / "scripts" / "run_g5_30yr.py")
                     chain_code = (
                         "import subprocess, sys; from pathlib import Path; "
-                        f"r1 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(pi_toml)!r}] + {dev_flags!r}); "
+                        f"r1 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(pi_toml)!r}] + {fresh_flags!r} + {dev_flags!r}); "
                         "sys.exit(r1.returncode) if r1.returncode != 0 else None; "
                         f"pts = sorted(Path({str(pi_dir)!r}).glob('year_*/restart.pt')); "
                         "init_args = ['--init-from-restart', str(pts[-1]), '--reset-clock'] if pts else []; "
-                        f"r2 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(hist_toml)!r}] + init_args + {dev_flags!r}); "
+                        f"r2 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(hist_toml)!r}] + init_args + {fresh_flags!r} + {dev_flags!r}); "
                         "sys.exit(r2.returncode)"
                     )
                     with rm._lock:
