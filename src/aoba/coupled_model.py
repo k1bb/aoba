@@ -153,6 +153,10 @@ class AOBAConfig:
     solar_cycle_phase_yr: float = 0.0        # Solar cycle reference phase year [yr]
     enable_maml_subgrid_topo: bool = False   # MAML subgrid elevation lapse-rate & slope microclimate downscaling
     enable_maml_wetlands_lakes: bool = False # Dynamic MAML inundated wetlands/floodplains/lakes -> CH4 & evaporation
+    enable_lulcc: bool = False               # Anthropogenic LULCC (cropland, pasture, irrigation, N fertilizer) via MAML water-filling
+    lulcc_scenario: str = "historical"       # "historical", "ssp119", "ssp245", "ssp585", "constant_1850", or "constant_2020"
+    lulcc_path: str = ""                     # Optional custom regional CSV or gridded lat-lon LUH2/LUH3 NPZ boundary file
+    enable_lulcc_irrigation: bool = True     # Mass-conserving river-channel irrigation withdrawal onto irrigated cropland tiles
     enable_dynamic_lakes: bool = False       # Map-free dynamic lakes (Earth2014/Priority-Flood basins + 2-layer FLake + ice)
     lake_init_fill_frac: float = 0.50        # Uniform initial topographic basin fill fraction in [0, 1] [-]
     lake_max_frac: float = 0.85              # Maximum lake area fraction of a land Voronoi cell [-]
@@ -286,6 +290,7 @@ class AOBAState:
     volcanic_catalog: object | None = None
     co2_emissions_series: object | None = None
     anthro_aerosols: object | None = None
+    lulcc_inventory: object | None = None
     q_conv_diag: torch.Tensor | None = None  # Previous-step 1:1 CRM convective heating [Nz, N_cells] [K s^-1]
     last_sfc_diag_sub: SurfaceFluxDiagnostics | None = None  # Zero-copy ref for optional CMIP7 diagnostics
     last_s_toa: torch.Tensor | None = None                   # Zero-copy ref for TOA incident SW (`rsdt`)
@@ -2483,11 +2488,39 @@ def step_aoba_model(
     pres_sfc_in = pres_sfc_sub
     sw1_dir_in = sw1_dir_sub
     sw2_dir_in = sw2_dir_sub
-    if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes):
-        from aoba.maml_land_subgrid import downscale_maml_microclimate, init_maml_subgrid_land_state
+    if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes) or bool(cfg.enable_lulcc):
+        from aoba.maml_land_subgrid import (
+            distribute_lulcc_to_maml_tiles,
+            downscale_maml_microclimate,
+            init_maml_subgrid_land_state,
+        )
 
         if model.maml_land is None:
             model.maml_land = init_maml_subgrid_land_state(sfc_sub.surf_type, sfc_sub.sigma_topo, nc, n_sub)
+        if bool(cfg.enable_lulcc):
+            from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
+
+            if model.lulcc_inventory is None:
+                model.lulcc_inventory = init_lulcc_inventory(
+                    mesh,
+                    scenario=str(cfg.lulcc_scenario),
+                    custom_path=str(cfg.lulcc_path),
+                    sigma_topo_cell=mesh.sigma_topo,
+                    device=temp_sub_0.device,
+                    dtype=temp_sub_0.dtype,
+                )
+            _dec_yr_lulcc = model.calendar.decimal_year_at(model.sim_time_sec)
+            _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
+                model.lulcc_inventory,
+                decimal_year=_dec_yr_lulcc,
+                device=temp_sub_0.device,
+                dtype=temp_sub_0.dtype,
+            )
+            distribute_lulcc_to_maml_tiles(
+                model.maml_land,
+                _fc_c, _fp_c, _fi_c, _nf_c,
+                sfc_sub.surf_type, nc, n_sub,
+            )
         if bool(cfg.enable_maml_subgrid_topo):
             temp_sfc_in, pres_sfc_in, sw1_dir_in = downscale_maml_microclimate(
                 model.maml_land, temp_sub_0, pres_sfc_sub, sw1_dir_sub
@@ -2710,6 +2743,25 @@ def step_aoba_model(
                 dt,
                 lake_state=model.lakes if bool(cfg.enable_dynamic_lakes) else None,
             )
+            if (
+                bool(cfg.enable_lulcc)
+                and bool(cfg.enable_lulcc_irrigation)
+                and model.maml_land is not None
+                and getattr(model.maml_land, "f_irrig", None) is not None
+            ):
+                from aoba.river_routing import apply_irrigation_withdrawal
+
+                apply_irrigation_withdrawal(
+                    model.river,
+                    sfc_sub.w_liq_soil,
+                    sfc_sub.t_soil[0],
+                    sfc_sub.w_root,
+                    sfc_sub.bio.s_root_cap,
+                    model.maml_land.f_irrig,
+                    sfc_sub.surf_type,
+                    mesh.area_cell,
+                    nc, n_sub, dt,
+                )
 
         tau_x_ocn = _sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub)
         tau_y_ocn = _sub_to_cell(sfc_diag_sub.tau_y, nc, n_sub)
@@ -2872,6 +2924,25 @@ def step_aoba_model(
                 dt,
                 lake_state=model.lakes,
             )
+            if (
+                bool(cfg.enable_lulcc)
+                and bool(cfg.enable_lulcc_irrigation)
+                and model.maml_land is not None
+                and getattr(model.maml_land, "f_irrig", None) is not None
+            ):
+                from aoba.river_routing import apply_irrigation_withdrawal
+
+                apply_irrigation_withdrawal(
+                    model.river,
+                    sfc_sub.w_liq_soil,
+                    sfc_sub.t_soil[0],
+                    sfc_sub.w_root,
+                    sfc_sub.bio.s_root_cap,
+                    model.maml_land.f_irrig,
+                    sfc_sub.surf_type,
+                    mesh.area_cell,
+                    nc, n_sub, dt,
+                )
         step_ekman_ocean_voronoi(
             ocn=model.ocn,
             sfc=sfc,
@@ -4934,6 +5005,7 @@ def step_aoba_model(
         and model.step_count >= 1
         and (not bool(cfg.enable_silicate_weathering))
         and (not bool(cfg.enable_volcanic_aerosols))
+        and (not bool(cfg.enable_lulcc))
         and (str(cfg.co2_mode).strip().lower() != "prognostic")
         and (_noon_buf_pre is not None and _noon_seen_pre is not None)
         and ((not _do_dust) or (atmos.q_dust_fine is not None and atmos.q_dust_coarse is not None))
@@ -5114,6 +5186,15 @@ def step_aoba_model(
                 rl_s = resp_s_i if resp_s_i is not None else torch.zeros_like(gpp_s_i)
                 f4_s = torch.clamp(bio_cp.f_c4, 0.0, 1.0)
                 vc25_s = (1.0 - f4_s) * bio_cp.vcmax25_c3 + f4_s * bio_cp.vcmax25_c4
+                _ndep_lc_s = _c2s(lgt_ndep_s.reshape(m_crm)) if lgt_ndep_s is not None else None
+                _fcg_lc_s = _c2s(lgt_fcg_s.reshape(m_crm)) if lgt_fcg_s is not None else None
+                _has_lulcc_s = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                if _has_lulcc_s:
+                    _nf_l = model.maml_land.n_fert_kgn_m2s
+                    if _nf_l is not None:
+                        _ndep_lc_s = (_ndep_lc_s + _nf_l) if _ndep_lc_s is not None else _nf_l
+                    if _fcg_lc_s is not None:
+                        _fcg_lc_s = _fcg_lc_s * (1.0 - 0.85 * model.maml_land.f_crop)
                 step_land_carbon_and_fire(
                     lc=lc_cp, surf_type=sfc_sub.surf_type, gpp_umol=gpp_s_i, resp_leaf_umol=rl_s,
                     lai=bio_cp.lai, h_canopy=bio_cp.h_canopy, t_soil=tsoil_s_i,
@@ -5123,11 +5204,20 @@ def step_aoba_model(
                     f_evg=bio_cp.f_evg, f_c4=f4_s,
                     slope_tan=torch.clamp(_cell_to_sub(mesh.sigma_topo, nc, n_sub) / 2000.0, 0.0, 0.75),
                     transp_kgm2s=torch.clamp(evap_s_i, min=0.0),
-                    n_dep_kgn_m2s=_c2s(lgt_ndep_s.reshape(m_crm)) if lgt_ndep_s is not None else None,
-                    flash_cg_m2s=_c2s(lgt_fcg_s.reshape(m_crm)) if lgt_fcg_s is not None else None,
+                    n_dep_kgn_m2s=_ndep_lc_s,
+                    flash_cg_m2s=_fcg_lc_s,
                     bio=bio_cp, enable_fire_veg_feedback=bool(cfg.enable_fire_veg_feedback),
                     maml_shape=(nc, ny_t, nx_t), crm_dx_m=float(cfg.crm_dx) * math.sqrt(float(by_full * bx_full)),
                 )
+                if _has_lulcc_s:
+                    from aoba.land_carbon import apply_lulcc_carbon_fluxes
+
+                    apply_lulcc_carbon_fluxes(
+                        lc=lc_cp, surf_type=sfc_sub.surf_type,
+                        f_crop=model.maml_land.f_crop, f_pasture=model.maml_land.f_pasture,
+                        f_crop_prev=model.maml_land.f_crop_prev, f_pasture_prev=model.maml_land.f_pasture_prev,
+                        dt=dt, n_fert_kgn_m2s=model.maml_land.n_fert_kgn_m2s,
+                    )
                 lai_h = _sub_to_cell(bio_cp.lai, nc, n_sub)
                 hc_h = _sub_to_cell(bio_cp.h_canopy, nc, n_sub)
                 laie_h = _sub_to_cell(bio_cp.lai_evg, nc, n_sub) if bio_cp.lai_evg is not None else lai_h
@@ -5631,6 +5721,15 @@ def step_aoba_model(
                 )
                 f4_sub = torch.clamp(sfc_sub.bio.f_c4, 0.0, 1.0)
                 vc25_eff_sub = (1.0 - f4_sub) * sfc_sub.bio.vcmax25_c3 + f4_sub * sfc_sub.bio.vcmax25_c4
+                _ndep_sub = _c2s(light_diag.n_dep_lnox_sub.reshape(m_crm)) if light_diag is not None else None
+                _fcg_sub = _c2s(light_diag.flash_cg_sub.reshape(m_crm)) if light_diag is not None else None
+                _has_lulcc_sub = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                if _has_lulcc_sub:
+                    _nf_sub = model.maml_land.n_fert_kgn_m2s
+                    if _nf_sub is not None:
+                        _ndep_sub = (_ndep_sub + _nf_sub) if _ndep_sub is not None else _nf_sub
+                    if _fcg_sub is not None:
+                        _fcg_sub = _fcg_sub * (1.0 - 0.85 * model.maml_land.f_crop)
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc_sub.surf_type,
@@ -5653,13 +5752,26 @@ def step_aoba_model(
                     f_c4=f4_sub,
                     slope_tan=torch.clamp(_cell_to_sub(mesh.sigma_topo, nc, n_sub) / 2000.0, 0.0, 0.75),
                     transp_kgm2s=torch.clamp(sfc_diag_sub.evap, min=0.0),
-                    n_dep_kgn_m2s=_c2s(light_diag.n_dep_lnox_sub.reshape(m_crm)) if light_diag is not None else None,
-                    flash_cg_m2s=_c2s(light_diag.flash_cg_sub.reshape(m_crm)) if light_diag is not None else None,
+                    n_dep_kgn_m2s=_ndep_sub,
+                    flash_cg_m2s=_fcg_sub,
                     bio=sfc_sub.bio,
                     enable_fire_veg_feedback=bool(cfg.enable_fire_veg_feedback),
                     maml_shape=(nc, ny_t, nx_t),
                     crm_dx_m=float(cfg.crm_dx) * math.sqrt(float(by_full * bx_full)),
                 )
+                if _has_lulcc_sub:
+                    from aoba.land_carbon import apply_lulcc_carbon_fluxes
+
+                    apply_lulcc_carbon_fluxes(
+                        lc=model.land_carbon,
+                        surf_type=sfc_sub.surf_type,
+                        f_crop=model.maml_land.f_crop,
+                        f_pasture=model.maml_land.f_pasture,
+                        f_crop_prev=model.maml_land.f_crop_prev,
+                        f_pasture_prev=model.maml_land.f_pasture_prev,
+                        dt=dt,
+                        n_fert_kgn_m2s=model.maml_land.n_fert_kgn_m2s,
+                    )
                 # Mirror updated MAML LAI / canopy height / N availability back to host summary
                 sfc.bio.lai = _sub_to_cell(sfc_sub.bio.lai, nc, n_sub)
                 sfc.bio.h_canopy = _sub_to_cell(sfc_sub.bio.h_canopy, nc, n_sub)
@@ -5679,6 +5791,19 @@ def step_aoba_model(
                 )
                 f4_c = torch.clamp(_sub_to_cell(sfc_sub.bio.f_c4, nc, n_sub), 0.0, 1.0)
                 vc25_eff_c = (1.0 - f4_c) * _sub_to_cell(sfc_sub.bio.vcmax25_c3, nc, n_sub) + f4_c * _sub_to_cell(sfc_sub.bio.vcmax25_c4, nc, n_sub)
+                _ndep_c = light_diag.n_dep_lnox_cell if light_diag is not None else None
+                _fcg_c = light_diag.flash_cg_cell if light_diag is not None else None
+                _has_lulcc_c = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                if _has_lulcc_c:
+                    _fc_cell_l = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
+                    _fp_cell_l = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
+                    _fc_prev_c = _sub_to_cell(model.maml_land.f_crop_prev, nc, n_sub)
+                    _fp_prev_c = _sub_to_cell(model.maml_land.f_pasture_prev, nc, n_sub)
+                    _nf_cell_l = _sub_to_cell(model.maml_land.n_fert_kgn_m2s, nc, n_sub) if model.maml_land.n_fert_kgn_m2s is not None else None
+                    if _nf_cell_l is not None:
+                        _ndep_c = (_ndep_c + _nf_cell_l) if _ndep_c is not None else _nf_cell_l
+                    if _fcg_c is not None:
+                        _fcg_c = _fcg_c * (1.0 - 0.85 * _fc_cell_l)
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc.surf_type,
@@ -5701,13 +5826,26 @@ def step_aoba_model(
                     f_c4=f4_c,
                     slope_tan=torch.clamp(mesh.sigma_topo / 2000.0, 0.0, 0.75),
                     transp_kgm2s=torch.clamp(evap_cell, min=0.0),
-                    n_dep_kgn_m2s=light_diag.n_dep_lnox_cell if light_diag is not None else None,
-                    flash_cg_m2s=light_diag.flash_cg_cell if light_diag is not None else None,
+                    n_dep_kgn_m2s=_ndep_c,
+                    flash_cg_m2s=_fcg_c,
                     bio=None,
                     enable_fire_veg_feedback=False,
                     maml_shape=None,
                     crm_dx_m=float(cfg.crm_dx),
                 )
+                if _has_lulcc_c:
+                    from aoba.land_carbon import apply_lulcc_carbon_fluxes
+
+                    apply_lulcc_carbon_fluxes(
+                        lc=model.land_carbon,
+                        surf_type=sfc.surf_type,
+                        f_crop=_fc_cell_l,
+                        f_pasture=_fp_cell_l,
+                        f_crop_prev=_fc_prev_c,
+                        f_pasture_prev=_fp_prev_c,
+                        dt=dt,
+                        n_fert_kgn_m2s=_nf_cell_l,
+                    )
         # Lazily cached end-of-step host (P, T, RH) shared across aerosols, volcanics, ozone & water isotopes
         pres_host_end: torch.Tensor | None = None
         temp_host_end: torch.Tensor | None = None
@@ -6258,6 +6396,8 @@ def step_aoba_model(
             water_stress_beta=ws_beta_sub,
             is_vegetated_land=(sfc_sub.surf_type == SURF_LAND),
             daily_t_min_k=daily_t_min_sub,
+            f_crop=model.maml_land.f_crop if (bool(cfg.enable_lulcc) and model.maml_land is not None) else None,
+            f_pasture=model.maml_land.f_pasture if (bool(cfg.enable_lulcc) and model.maml_land is not None) else None,
         )
         clim_sub.day_precip_mm.zero_()
         clim_sub.day_pet_mm.zero_()

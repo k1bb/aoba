@@ -330,6 +330,22 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "独自の人為エアロゾル排出境界ファイル（地域別 CSV または 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7/CEDS データベースを使用。",
         "en": "Optional custom anthropogenic aerosol boundary file (regional CSV or 2D lat-lon gridded NPZ); blank uses bundled CMIP7/CEDS inventory.",
     },
+    "enable_lulcc": {
+        "ja": "人為的土地利用・土地被覆変化（LULCC：耕作地・牧草地・灌漑・窒素施肥）を MAML 低標高優先タイル配分で有効化。",
+        "en": "Enable anthropogenic Land-Use & Land-Cover Change (LULCC: cropland, pasture, irrigation, N fertilizer) via low-elevation MAML tile water-filling.",
+    },
+    "lulcc_scenario": {
+        "ja": "LULCC シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
+        "en": "LULCC scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'constant_1850', or 'constant_2020').",
+    },
+    "lulcc_path": {
+        "ja": "独自の LULCC 境界ファイル（地域別 CSV または LUH2/LUH3 由来の 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7 データベースを使用。",
+        "en": "Optional custom LULCC boundary file (regional CSV or LUH2/LUH3 2D lat-lon gridded NPZ); blank uses bundled CMIP7 database.",
+    },
+    "enable_lulcc_irrigation": {
+        "ja": "LULCC 有効時に灌漑耕作地（f_irrig）への河川貯留からの質量保存型取水・土壌水分補給を有効化。",
+        "en": "Enable mass-conserving river-channel irrigation water withdrawal onto irrigated cropland tiles when LULCC is enabled.",
+    },
     "enable_aerosol_rad_forcing": {
         "ja": "予報エアロゾル（ダスト・海塩・硫酸塩・BC・OC/SOA）の直接放射強制（短波散乱・吸収）を放射へ結合。",
         "en": "Couple prognostic 5-species aerosols into shortwave/longwave direct radiative transfer.",

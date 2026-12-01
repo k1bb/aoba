@@ -1438,6 +1438,8 @@ def update_daily_lai_root_height(
     water_stress_beta: torch.Tensor | None = None,
     is_vegetated_land: torch.Tensor | None = None,
     daily_t_min_k: torch.Tensor | None = None,
+    f_crop: torch.Tensor | None = None,
+    f_pasture: torch.Tensor | None = None,
 ) -> None:
     """Update prognostic EEO LAI, evergreen/deciduous habit `f_evg`, `S_R`, and canopy height `h_c` once per day.
 
@@ -1581,8 +1583,19 @@ def update_daily_lai_root_height(
         - tundra_pen
     )
     f_evg_target = torch.sigmoid(4.0 * (g_evg - g_dec) / max(c_dec, 1.0))
+    f_crop_eff = torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else None
+    f_past_eff = torch.clamp(f_pasture, 0.0, 1.0) if f_pasture is not None else None
+    if f_crop_eff is not None or f_past_eff is not None:
+        fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(f_evg_target)
+        fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(f_evg_target)
+        f_managed = torch.clamp(fc_0 + fp_0, 0.0, 1.0)
+        f_evg_target = f_evg_target * (1.0 - f_managed)
+        alpha_evg_lulcc = torch.where(f_managed > 1.0e-3, torch.full_like(f_evg_target, max(alpha_yr, 0.05)), torch.full_like(f_evg_target, alpha_yr))
+    else:
+        f_managed = None
+        alpha_evg_lulcc = alpha_yr
     f_evg_prev = bio.f_evg if bio.f_evg is not None else (0.5 * veg.to(daily_temp_k.dtype))
-    f_evg_new = torch.where(veg, (1.0 - alpha_yr) * f_evg_prev + alpha_yr * f_evg_target, torch.zeros_like(f_evg_target))
+    f_evg_new = torch.where(veg, (1.0 - alpha_evg_lulcc) * f_evg_prev + alpha_evg_lulcc * f_evg_target, torch.zeros_like(f_evg_target))
     bio.f_evg = torch.clamp(f_evg_new, 0.0, 1.0)
 
     # Effective amortized annual foliage cost z_eff lowers carbon barrier for long-lived evergreen canopies,
@@ -1635,6 +1648,11 @@ def update_daily_lai_root_height(
     daily_demand = fapar_max * daily_pet_mm
     bio.cum_deficit = torch.clamp(bio.cum_deficit + (daily_demand - daily_precip_mm), 0.0, 800.0)
     sr_target = torch.clamp(50.0 + 1.35 * bio.cum_deficit, 50.0, 650.0)
+    if f_managed is not None:
+        fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(sr_target)
+        fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(sr_target)
+        f_nat = torch.clamp(1.0 - fc_0 - fp_0, 0.0, 1.0)
+        sr_target = f_nat * sr_target + fc_0 * torch.clamp(sr_target, max=120.0) + fp_0 * torch.clamp(sr_target, max=100.0)
     # Slow structural root adaptation (~1-year memory; rapid upward ratchet during dry spells)
     alpha_sr = torch.where(sr_target > bio.s_root_cap, 10.0 * alpha_yr, alpha_yr)
     bio.s_root_cap = torch.where(
@@ -1661,8 +1679,20 @@ def update_daily_lai_root_height(
         0.05,
         40.0,
     )
+    if f_managed is not None:
+        fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(hc_target)
+        fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(hc_target)
+        f_nat = torch.clamp(1.0 - fc_0 - fp_0, 0.0, 1.0)
+        hc_target = f_nat * hc_target + fc_0 * torch.clamp(hc_target, max=1.2) + fp_0 * torch.clamp(hc_target, max=0.5)
+        alpha_hc = torch.where(
+            (f_managed > 1.0e-3) & (hc_target < bio.h_canopy),
+            torch.full_like(hc_target, max(alpha_yr, 0.05)),
+            torch.full_like(hc_target, alpha_yr),
+        )
+    else:
+        alpha_hc = alpha_yr
     bio.h_canopy = torch.where(
         veg,
-        (1.0 - alpha_yr) * bio.h_canopy + alpha_yr * hc_target,
+        (1.0 - alpha_hc) * bio.h_canopy + alpha_hc * hc_target,
         torch.zeros_like(hc_target),
     )

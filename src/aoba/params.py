@@ -300,6 +300,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "sai_lat_band_deg", "enable_solar_cycle", "solar_cycle_amp_wm2",
     "solar_cycle_period_yr", "solar_cycle_phase_yr", "volcanic_co2_pgc_yr",
     "enable_maml_subgrid_topo", "enable_maml_wetlands_lakes",
+    "enable_lulcc", "lulcc_scenario", "lulcc_path", "enable_lulcc_irrigation",
     "enable_dynamic_lakes", "lake_init_fill_frac", "lake_max_frac", "lake_max_depth_m", "lake_extinction_m1",
     "enable_wave_coupling",
     "enable_water_isotopes", "planet_preset", "enable_tidal_lock", "substellar_lon_deg",

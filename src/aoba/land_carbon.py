@@ -189,6 +189,13 @@ class LandCarbonState:
     fire_mort_frac: torch.Tensor | None = None    # Woody crown/cambial mortality fraction [-]
     patch_burned_flag: torch.Tensor | None = None # 1.0 on patches that burned during the last step, else 0.0
 
+    # Anthropogenic LULCC wood-product pool & fluxes (deforestation clearing + annual crop harvest)
+    c_wood_prod: torch.Tensor | None = None         # Harvested wood-product pool [kg C m^-2] (tau = 15 yr)
+    c_wood_prod_comp: torch.Tensor | None = None    # Neumaier/Kahan compensation for c_wood_prod [kg C m^-2]
+    lulcc_c_kgc_m2s: torch.Tensor | None = None     # Net LULCC C emission to atmosphere [kg C m^-2 s^-1]
+    lulcc_harv_kgc_m2s: torch.Tensor | None = None  # Annual crop harvest export C flux [kg C m^-2 s^-1]
+    n_fert_kgn_m2s: torch.Tensor | None = None      # Applied synthetic N fertilizer flux [kg N m^-2 s^-1]
+
 
 def init_land_carbon_state(
     surf_type: torch.Tensor,
@@ -1168,4 +1175,109 @@ def diagnose_land_carbon_metrics(
             wl_sum = max(float(w_l.sum().item()), 1.0)
             out["phi_n_mean"] = float((lc.phi_n.detach().cpu().to(torch.float64) * w_l).sum().item()) / wl_sum
             out["f_root_mean"] = float((lc.f_root_alloc.detach().cpu().to(torch.float64) * w_l).sum().item()) / wl_sum
+    if lc.c_wood_prod is not None:
+        out["c_wood_prod_pgc"] = float((lc.c_wood_prod.detach().cpu().to(torch.float64) * area).sum().item() * kg_to_pg)
+    if lc.lulcc_c_kgc_m2s is not None:
+        out["lulcc_c_pgc_yr"] = float((lc.lulcc_c_kgc_m2s.detach().cpu().to(torch.float64) * area).sum().item() * kg_to_pg * SEC_PER_YEAR)
     return out
+
+
+# Anthropogenic LULCC carbon-cycle constants (Houghton et al., 2012; Lawrence et al., 2016 LUMIP)
+LULCC_CLEAR_IMMED_FRAC: float = 0.35   # Immediate clearing/slash-burn release to atmosphere [-]
+LULCC_CLEAR_PROD_FRAC: float = 0.45    # Transferred to wood-product pool (tau = 15 yr) [-]
+LULCC_CLEAR_LITTER_FRAC: float = 0.20  # Left on site as coarse woody slash litter [-]
+LULCC_WOOD_PROD_TAU_YR: float = 15.0   # Wood-product pool decay e-folding time [yr]
+LULCC_CROP_HARV_RATE_YR: float = 0.65  # Annualized crop harvest removal rate from c_leaf [yr^-1]
+
+
+def apply_lulcc_carbon_fluxes(
+    lc: LandCarbonState,
+    surf_type: torch.Tensor,
+    f_crop: torch.Tensor,
+    f_pasture: torch.Tensor,
+    f_crop_prev: torch.Tensor,
+    f_pasture_prev: torch.Tensor,
+    dt: float,
+    *,
+    n_fert_kgn_m2s: torch.Tensor | None = None,
+) -> None:
+    """Apply mass-conserving LULCC deforestation clearing, wood-product decay, & crop harvest fluxes.
+
+    Runs identically on CPU, MPS, and CUDA after `step_land_carbon_and_fire`, updating:
+    - Deforestation/clearing when `f_managed = f_crop + f_pasture` expands: moves woody biomass
+      into immediate atmospheric emission (35%), wood-product pool (45%, tau = 15 yr), and coarse
+      slash litter (20%), with matching woody-N conservation.
+    - Annual crop harvest export from `c_leaf` proportional to `f_crop`, respired within ~1 yr.
+    - Deducts `lulcc_c_kgc_m2s` from `lc.nbp_kgc_m2s` so `prognostic_co2` sees exact LULCC emissions.
+    """
+    dtype = lc.c_leaf.dtype
+    dev = lc.c_leaf.device
+    is_land = (surf_type == SURF_LAND).to(dtype)
+    dt_yr = float(dt) / SEC_PER_YEAR
+    inv_dt = 1.0 / max(float(dt), 1.0)
+
+    if lc.c_wood_prod is None:
+        lc.c_wood_prod = torch.zeros_like(lc.c_wood)
+        lc.c_wood_prod_comp = torch.zeros_like(lc.c_wood)
+    assert lc.c_wood_prod_comp is not None
+
+    fc = torch.clamp(f_crop, 0.0, 1.0) * is_land
+    fp = torch.clamp(f_pasture, 0.0, 1.0) * is_land
+    f_man_now = torch.clamp(fc + fp, 0.0, 1.0)
+    f_man_prev = torch.clamp(f_crop_prev + f_pasture_prev, 0.0, 1.0) * is_land
+
+    # 1. Deforestation / land-clearing woody biomass removal on newly converted fraction
+    df_expand = torch.clamp(f_man_now - f_man_prev, min=0.0)
+    f_clear = torch.clamp(df_expand / torch.clamp(1.0 - f_man_prev, min=0.05), 0.0, 1.0)
+    c_wood_pos = torch.clamp(lc.c_wood, min=0.0)
+    c_cleared = c_wood_pos * f_clear * is_land
+
+    # Also gently clear residual woody biomass above a managed herbaceous cap (0.5 kg C m^-2 on pure crop/pasture)
+    c_wood_cap = (1.0 - f_man_now) * 1.0e6 + f_man_now * 0.5
+    c_wood_excess = torch.clamp(c_wood_pos - c_cleared - c_wood_cap, min=0.0)
+    k_clear_rem = -math.expm1(-dt_yr / 2.0)  # 2-yr clearing timescale for residual stumps/wood
+    c_cleared = c_cleared + c_wood_excess * k_clear_rem * is_land
+
+    c_clear_immed = LULCC_CLEAR_IMMED_FRAC * c_cleared
+    c_clear_prod = LULCC_CLEAR_PROD_FRAC * c_cleared
+    c_clear_lit = c_cleared - c_clear_immed - c_clear_prod
+
+    lc.c_wood, lc.c_wood_comp = _kahan_add(lc.c_wood, -c_cleared, lc.c_wood_comp)
+    lc.c_wood = torch.clamp(lc.c_wood, min=0.0) * is_land
+    lc.c_lit_slow, lc.c_lit_slow_comp = _kahan_add(lc.c_lit_slow, c_clear_lit, lc.c_lit_slow_comp)
+    lc.c_lit_slow = torch.clamp(lc.c_lit_slow, min=0.0) * is_land
+
+    # Conserve woody nitrogen proportionally on clearing (litter + mineral N ash return)
+    if lc.n_wood is not None and lc.n_wood_comp is not None and lc.n_lit_slow is not None and lc.n_lit_slow_comp is not None:
+        f_w_rem = torch.where(c_wood_pos > 1.0e-6, torch.clamp(c_cleared / torch.clamp(c_wood_pos, min=1.0e-6), 0.0, 1.0), torch.zeros_like(c_cleared))
+        n_w_rem = torch.clamp(lc.n_wood, min=0.0) * f_w_rem * is_land
+        lc.n_wood, lc.n_wood_comp = _kahan_add(lc.n_wood, -n_w_rem, lc.n_wood_comp)
+        lc.n_wood = torch.clamp(lc.n_wood, min=0.0) * is_land
+        # 50% of cleared woody N returns to coarse litter, 50% exported/volatilized
+        lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, 0.50 * n_w_rem, lc.n_lit_slow_comp)
+
+    # 2. Wood-product pool accumulation & exponential decay (tau = 15 yr)
+    wp_mid, wp_comp = _kahan_add(lc.c_wood_prod, c_clear_prod, lc.c_wood_prod_comp)
+    k_wp = -math.expm1(-dt_yr / LULCC_WOOD_PROD_TAU_YR)
+    c_wp_decay = torch.clamp(wp_mid, min=0.0) * k_wp * is_land
+    lc.c_wood_prod, lc.c_wood_prod_comp = _kahan_add(wp_mid, -c_wp_decay, wp_comp)
+    lc.c_wood_prod = torch.clamp(lc.c_wood_prod, min=0.0) * is_land
+
+    # 3. Annualized crop harvest export from c_leaf (food/fodder respired within ~1 yr)
+    k_harv = -torch.expm1(-torch.clamp(LULCC_CROP_HARV_RATE_YR * fc * dt_yr, max=5.0))
+    c_leaf_pos = torch.clamp(lc.c_leaf, min=0.0)
+    c_harv = c_leaf_pos * k_harv * is_land
+    lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, -c_harv, lc.c_leaf_comp)
+    lc.c_leaf = torch.clamp(lc.c_leaf, min=0.0) * is_land
+    if lc.n_leaf is not None and lc.n_leaf_comp is not None:
+        n_harv = torch.clamp(lc.n_leaf, min=0.0) * k_harv * is_land
+        lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, -n_harv, lc.n_leaf_comp)
+        lc.n_leaf = torch.clamp(lc.n_leaf, min=0.0) * is_land
+
+    # 4. Update LULCC carbon diagnostics & deduct net LULCC emission from NBP
+    lulcc_c_flux = (c_clear_immed + c_wp_decay + c_harv) * inv_dt
+    lc.lulcc_c_kgc_m2s = lulcc_c_flux
+    lc.lulcc_harv_kgc_m2s = c_harv * inv_dt
+    lc.nbp_kgc_m2s = lc.nbp_kgc_m2s - lulcc_c_flux
+    if n_fert_kgn_m2s is not None:
+        lc.n_fert_kgn_m2s = torch.clamp(n_fert_kgn_m2s, min=0.0) * is_land
