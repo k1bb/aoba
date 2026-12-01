@@ -52,8 +52,10 @@ L_V0: float = 2.501e6                  # Latent heat of vaporization at 0 degC [
 L_F0: float = 3.337e5                  # Latent heat of fusion at 0 degC [J kg^-1] (Wing et al., 2018, Table 1)
 L_S0: float = 2.8347e6                 # Latent heat of sublimation L_v0 + L_f0 [J kg^-1]
 
-# Mixed-phase cloud condensate temperature ramp (Khairoutdinov & Randall, 2003, Eq. A13 & App. B)
-T_ICE_ALL: float = 253.15              # Temperature T_00n below which condensate is 100% ice [K]
+# Mixed-phase cloud condensate temperature ramp (CALIPSO / Tan et al., 2016; Kay et al., 2016)
+# Lowering T_ICE_ALL from KR03 253.15 K (-20 C) to 240.15 K (-33 C) preserves supercooled liquid
+# clouds in cold boundary layers (especially the Southern Ocean), improving both LWP lifetime and SW albedo.
+T_ICE_ALL: float = 240.15              # Temperature T_00n below which condensate is 100% ice [K]
 T_LIQ_ALL: float = 273.16              # Temperature T_0n above which condensate is 100% liquid [K]
 
 # ---------------------------------------------------------------------------

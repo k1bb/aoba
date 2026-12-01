@@ -575,13 +575,14 @@ def _compute_four_band_radiation_chunked(
 
         # Dust-INP-dependent supercooled liquid cloud phase partitioning (DeMott et al., 2010;
         # Tan et al., 2016, Science; Kay et al., 2016): in dust-poor air (e.g. Southern Ocean),
-        # supercooled liquid droplets persist down to ~238.15 K (-35 C), brightening SW cloud
-        # reflection, while dusty continental air glaciates near C.T_ICE_ALL (253.15 K / -20 C).
+        # supercooled liquid droplets persist down to ~236.15 K (-37 C), brightening SW cloud
+        # reflection, while dusty continental air glaciates warmer near 250.15 K (-23 C).
         if qd is not None:
             dust_ug_m3 = torch.clamp(rh * torch.clamp(qd, min=0.0) * 1.0e9, min=0.0)
             f_inp = torch.clamp(torch.pow(dust_ug_m3 / 5.0, 0.35), 0.0, 1.0)
-            t_ice_clean = min(float(C.T_ICE_ALL) - 15.0, 238.15)
-            t_ice_eff = t_ice_clean + f_inp * (float(C.T_ICE_ALL) - t_ice_clean)
+            t_ice_clean = min(float(C.T_ICE_ALL), 236.15)
+            t_ice_dust = max(float(C.T_ICE_ALL), 250.15)
+            t_ice_eff = t_ice_clean + f_inp * (t_ice_dust - t_ice_clean)
             omega_inp = torch.clamp(
                 (tc - t_ice_eff) / torch.clamp(float(C.T_LIQ_ALL) - t_ice_eff, min=1.0),
                 0.0,

@@ -96,8 +96,9 @@ def test_moist_thermodynamics_and_saturation_adjustment():
     pres, exner, temp = diagnose_pressure_temperature(rho_d, theta_m, qv)
     assert torch.allclose(temp, exner * theta, atol=1.0e-4)
 
-    # Mixed-phase ramp bounds (Khairoutdinov & Randall, 2003, Eq. A13)
-    temps_test = torch.tensor([240.0, 253.15, 263.155, 273.16, 290.0])
+    # Mixed-phase ramp bounds (C.T_ICE_ALL .. C.T_LIQ_ALL)
+    t_mid = 0.5 * (C.T_ICE_ALL + C.T_LIQ_ALL)
+    temps_test = torch.tensor([C.T_ICE_ALL - 10.0, C.T_ICE_ALL, t_mid, C.T_LIQ_ALL, 290.0])
     omega = liquid_fraction_condensate(temps_test)
     assert float(omega[0].item()) == 0.0
     assert float(omega[1].item()) == 0.0
