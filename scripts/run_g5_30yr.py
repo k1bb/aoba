@@ -2176,6 +2176,11 @@ def _write_live_preview_atomic(
     u10_u = u10_u_t[0]
     u10_v = u10_v_t[0]
     u10_ms = torch.sqrt(torch.clamp(u10_u * u10_u + u10_v * u10_v, min=0.0))
+    # Upper-tropospheric jet stream / westerlies (~250 hPa / ~10 km)
+    k_jet = int(torch.argmin(torch.abs(model.vgrid.zeta_c - 10000.0)).item())
+    u250_u_t, u250_v_t = reconstruct_cell_winds(mesh, model.atmos.u_edge[k_jet : k_jet + 1])
+    u250_u = u250_u_t[0]
+    u250_v = u250_v_t[0]
     if getattr(model, "ocean_waves", None) is not None and getattr(model.ocean_waves, "hs", None) is not None:
         hs_raw = model.ocean_waves.hs
         if hs_raw.shape[0] == mesh.n_cells:
@@ -2213,6 +2218,8 @@ def _write_live_preview_atomic(
         "u10_ms": u10_ms.detach().cpu().numpy().astype(np.float32),
         "u10_u": u10_u.detach().cpu().numpy().astype(np.float32),
         "u10_v": u10_v.detach().cpu().numpy().astype(np.float32),
+        "u250_u": u250_u.detach().cpu().numpy().astype(np.float32),
+        "u250_v": u250_v.detach().cpu().numpy().astype(np.float32),
         "lwp_gm2": lwp_gm2.detach().cpu().numpy().astype(np.float32),
         "iwp_gm2": iwp_gm2.detach().cpu().numpy().astype(np.float32),
         "swe_land": swe_land.detach().cpu().numpy().astype(np.float32),
@@ -2859,7 +2866,9 @@ def main() -> None:
 
     sample_stride = max(int(round(out_cfg.monthly_mean_sample_hours * 3600.0 / cfg.dt_host)), 1)
     csv_stride_steps = max(int(out_cfg.daily_csv_interval_days) * steps_per_day, 1)
-    preview_stride_steps = max(int(round(3600.0 / cfg.dt_host)), 1)
+    preview_enabled = bool(getattr(out_cfg, "live_preview_enabled", True))
+    cfg_preview_stride = int(getattr(out_cfg, "live_preview_interval_steps", 0) or 0)
+    preview_stride_steps = max(cfg_preview_stride, 1) if cfg_preview_stride > 0 else max(int(round(3600.0 / cfg.dt_host)), 1)
     hf_enabled = bool(getattr(out_cfg, "highfreq_enabled", False))
     hf_stride_steps = max(int(round(float(getattr(out_cfg, "highfreq_interval_hours", 1.0)) * 3600.0 / cfg.dt_host)), 1)
     hf_include_upper = bool(getattr(out_cfg, "highfreq_include_upper_air", True))
@@ -2997,7 +3006,7 @@ def main() -> None:
 
         day_accum_gpu = torch.zeros(7, device=dev, dtype=torch.float64 if dev.type == "cuda" else torch.float32) if bool(out_cfg.daily_csv_enabled) else None
         for step_in_yr in range(step_start, steps_per_year + 1):
-            is_preview_step = (step_in_yr % preview_stride_steps == 0)
+            is_preview_step = preview_enabled and (step_in_yr % preview_stride_steps == 0)
             is_monthly_end = (
                 out_cfg.monthly_mean_enabled
                 and m_idx + 1 < len(mean_bounds)
@@ -3200,7 +3209,7 @@ def main() -> None:
                     if len(hf_times) >= 120:
                         _flush_highfreq_buffers()
 
-            if step_in_yr % preview_stride_steps == 0 and hr_cnt > 0:
+            if preview_enabled and step_in_yr % preview_stride_steps == 0 and hr_cnt > 0:
                 wall_hr = time.perf_counter() - t_hr0
                 t_hr0 = time.perf_counter()
                 _write_live_preview_atomic(
@@ -3209,7 +3218,7 @@ def main() -> None:
                     year,
                     float(step_in_yr) / float(steps_per_day),
                     model.sim_time_sec / C.SECONDS_PER_DAY,
-                    wall_hr * 24.0,
+                    wall_hr * (float(steps_per_day) / float(preview_stride_steps)),
                     t2_k_override=hr_t2_sum / float(hr_cnt),
                     precip_mm_day_override=hr_precip_sum / float(hr_cnt),
                     olr_override=hr_olr_sum / float(hr_cnt),

@@ -197,6 +197,8 @@ class CPUGlobePreviewEngine:
         wave_hs_m: np.ndarray | None = None,
         u10_u: np.ndarray | None = None,
         u10_v: np.ndarray | None = None,
+        u250_u: np.ndarray | None = None,
+        u250_v: np.ndarray | None = None,
         ocn_u_ms: np.ndarray | None = None,
         ocn_v_ms: np.ndarray | None = None,
         ocn_depth_m: np.ndarray | None = None,
@@ -325,6 +327,11 @@ class CPUGlobePreviewEngine:
             extra_b64["wind_u_b64"] = self._quantize_u8(wu_g, -25.0, 25.0)
             extra_b64["wind_v_b64"] = self._quantize_u8(wv_g, -25.0, 25.0)
             extra_b64["wind_spd_b64"] = self._quantize_u8(wspd_g, 0.0, 25.0)
+        if u250_u is not None and u250_v is not None and u250_u.shape[0] == lat_deg.shape[0]:
+            ju_g = (u250_u[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
+            jv_g = (u250_v[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
+            extra_b64["jet_u_b64"] = self._quantize_u8(ju_g, -70.0, 70.0)
+            extra_b64["jet_v_b64"] = self._quantize_u8(jv_g, -70.0, 70.0)
         if ocn_u_ms is not None and ocn_v_ms is not None:
             if has_native_ocn and o_idxs is not None and ocn_u_ms.shape[0] == ocn_lat_deg.shape[0]:
                 ou_g = (ocn_u_ms[o_idxs] * o_w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
@@ -904,7 +911,7 @@ def _inspect_edu_dir(cand: Path, source_tag: str) -> dict[str, Any]:
     if cand.is_dir():
         ckpts = _scan_restart_checkpoints(str(cand))
         has_csv = (cand / "spinup_monitor.csv").is_file() or (cand / "daily_summary.csv").is_file()
-        n_monthly_dirs = sum(1 for yd in cand.glob("year_*") if (yd / "monthly_mean.zarr").is_dir())
+        n_monthly_dirs = sum(1 for yd in cand.glob("year_*") if ((yd / "monthly.zarr").is_dir() or (yd / "monthly_mean.zarr").is_dir()))
         if ckpts or has_csv or n_monthly_dirs > 0:
             latest_pt = ckpts[0]["abs_path"] if ckpts else ""
             max_yr = max((int(c["year"]) for c in ckpts if c.get("year") is not None), default=n_monthly_dirs)
@@ -1006,7 +1013,7 @@ def _build_education_config(
     g["crm_nx"] = 4
     g["crm_ny"] = 1
     g["dt_host"] = 900.0
-    g["rad_stride"] = 6
+    g["rad_stride"] = 8
     try:
         hw = detect_hardware_profile()
         chunks = compute_optimal_chunks(4, 16, 4, 1, hw=hw)
@@ -1019,7 +1026,15 @@ def _build_education_config(
     f["ocean_mode"] = "ogcm_3d"
     f["ocean_glevel"] = 4
     f["ocean_nz"] = 10
-    f["ocean_bgc_stride"] = 2
+    f["ocean_stride"] = 4
+    f["ocean_bgc_stride"] = 4
+    f["enable_seaice_drift"] = True
+    f["enable_seaice_evp_itd"] = False
+    f["enable_ogcm_fct_zstar"] = False
+    f["enable_nonoro_gwd"] = False
+    f["enable_crm_self_distill"] = True
+    f["enable_rad_self_distill"] = True
+    f["enable_distill_shadow_diag"] = True
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True
@@ -1067,8 +1082,8 @@ def _build_education_config(
     o["restart_interval_years"] = 5
     o["restart_monthly"] = False
     o["live_preview_enabled"] = True
-    # 8 steps * 900s = 2 model hours (~0.33s wall time at G4/16L -> smooth ~3 FPS live preview!)
-    o["live_preview_interval_steps"] = 8
+    # 12 steps * 900s = 3 model hours (cuts GPU->CPU sync & disk write overhead 3x while staying smooth)
+    o["live_preview_interval_steps"] = 12
     o["cmip7_output_enabled"] = False
     o["highfreq_enabled"] = False
     return sanitize_config_dict(cfg)
@@ -1089,7 +1104,7 @@ def _read_run_start_year(run_dir: Path, fallback: float) -> float:
     toml_p = run_dir / "run_config.toml"
     if toml_p.is_file():
         try:
-            m = re.search(r'start_date\s*=\s*"(\d{4})-', toml_p.read_text(encoding="utf-8", errors="ignore"))
+            m = re.search(r'start_date\s*=\s*"(\d{1,4})-', toml_p.read_text(encoding="utf-8", errors="ignore"))
             if m:
                 return float(int(m.group(1)))
         except OSError:
@@ -1097,8 +1112,21 @@ def _read_run_start_year(run_dir: Path, fallback: float) -> float:
     return float(fallback)
 
 
+def _read_run_co2_fallback(run_dir: Path) -> float | None:
+    """Read configured `co2_ppmv` from `run_config.toml` as fallback when CSV has no co2 column yet."""
+    toml_p = run_dir / "run_config.toml"
+    if toml_p.is_file():
+        try:
+            m = re.search(r'^co2_ppmv\s*=\s*([0-9.]+)', toml_p.read_text(encoding="utf-8", errors="ignore"), re.M)
+            if m:
+                return round(float(m.group(1)), 1)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, default_start_year: float = 2026.0) -> dict[str, Any]:
-    """Extract monthly/annual global-mean AND nearest-point (lat_q, lon_q) T2 [degC] & Precip [mm/d] series (NaN-safe)."""
+    """Extract daily/monthly global-mean AND nearest-point (lat_q, lon_q) T2 [degC] & Precip [mm/d] series (NaN-safe)."""
     out: dict[str, Any] = {
         "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
         "point_years": [], "point_t2_c": [], "point_precip": [],
@@ -1109,6 +1137,42 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
         return out
     default_start_year = _read_run_start_year(run_dir, default_start_year)
 
+    # 1. Prefer high-cadence daily_global.csv across year_* directories for instant daily updates!
+    daily_pts: list[tuple[float, float, float]] = []
+    for y_dir in sorted(run_dir.glob("year_*")):
+        d_csv = y_dir / "daily_global.csv"
+        if not d_csv.is_file():
+            continue
+        try:
+            with d_csv.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    ts_s = (row.get("ts_k") or "").strip()
+                    pr_s = (row.get("precip_mm_d") or "").strip()
+                    sd_s = (row.get("sim_days") or "").strip()
+                    if not (ts_s and pr_s and sd_s):
+                        continue
+                    ts_v = float(ts_s) - 273.15
+                    pr_v = float(pr_s)
+                    sd_v = float(sd_s)
+                    if not (math.isfinite(ts_v) and math.isfinite(pr_v) and math.isfinite(sd_v)):
+                        continue
+                    dec_yr = round(default_start_year + sd_v / 365.2425, 4)
+                    daily_pts.append((dec_yr, ts_v, pr_v))
+        except Exception:
+            continue
+
+    if daily_pts:
+        step_d = max(1, len(daily_pts) // 800) if len(daily_pts) > 1500 else 1
+        sampled = daily_pts[::step_d]
+        if sampled[-1] != daily_pts[-1]:
+            sampled.append(daily_pts[-1])
+        for dec_yr, ts_v, pr_v in sampled:
+            out["years"].append(dec_yr)
+            out["global_t2_c"].append(round(ts_v, 3))
+            out["global_precip"].append(round(pr_v, 3))
+            out["co2_ppmv"].append(None)
+
+    # 2. Read spinup_monitor.csv (for CO2 trajectory and as fallback when daily_global.csv is absent)
     csv_p = run_dir / "spinup_monitor.csv"
     if csv_p.is_file():
         try:
@@ -1129,9 +1193,10 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                     d_str = (row.get("date") or "").strip()
                     yr_int = None
                     dec_yr = None
-                    if len(d_str) >= 7 and d_str[:4].isdigit() and d_str[5:7].isdigit():
-                        yr_int = int(d_str[:4])
-                        mo_int = max(1, min(12, int(d_str[5:7])))
+                    m_d = re.match(r'^(\d{1,4})-(\d{1,2})', d_str)
+                    if m_d:
+                        yr_int = int(m_d.group(1))
+                        mo_int = max(1, min(12, int(m_d.group(2))))
                         dec_yr = round(yr_int + (mo_int - 0.5) / 12.0, 3)
                     elif (row.get("year") or "").strip():
                         yr_int = int(round(default_start_year + float(row["year"]) - 1.0))
@@ -1141,23 +1206,16 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                     if yr_int is None or dec_yr is None:
                         continue
                     monthly_pts.append((dec_yr, yr_int, ts_v, pr_v, c2_opt))
-            if len(monthly_pts) <= 360:
+            if not out["years"] and monthly_pts:
                 for dec_yr, _, ts_v, pr_v, c2_opt in monthly_pts:
                     out["years"].append(dec_yr)
                     out["global_t2_c"].append(round(ts_v, 3))
                     out["global_precip"].append(round(pr_v, 3))
                     out["co2_ppmv"].append(c2_opt)
-            else:
-                by_yr: dict[int, list[tuple[float, float, float | None]]] = {}
-                for _, yr_int, ts_v, pr_v, c2_opt in monthly_pts:
-                    by_yr.setdefault(yr_int, []).append((ts_v, pr_v, c2_opt))
-                for yr_k in sorted(by_yr.keys()):
-                    vals = by_yr[yr_k]
-                    out["years"].append(yr_k)
-                    out["global_t2_c"].append(round(sum(v[0] for v in vals) / len(vals), 3))
-                    out["global_precip"].append(round(sum(v[1] for v in vals) / len(vals), 3))
-                    c2s = [v[2] for v in vals if v[2] is not None]
-                    out["co2_ppmv"].append(round(sum(c2s) / len(c2s), 2) if c2s else None)
+            elif monthly_pts:
+                c2_vals = [p[4] for p in monthly_pts if p[4] is not None]
+                if c2_vals and out["co2_ppmv"]:
+                    out["co2_ppmv"][-1] = c2_vals[-1]
         except Exception:
             pass
 
@@ -1174,7 +1232,7 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                     t2_arr = np.asarray(npz["t_2m_k"], dtype=np.float64) if "t_2m_k" in npz else None
                     pr_arr = np.asarray(npz["precip_mm_day"], dtype=np.float64) if "precip_mm_day" in npz else None
                     sim_d = float(npz["sim_days"]) if "sim_days" in npz else 0.0
-                    yr_now = round(default_start_year + sim_d / 365.2425, 3)
+                    yr_now = round(default_start_year + sim_d / 365.2425, 4)
                     if t2_arr is not None and pr_arr is not None:
                         gt_v = float(np.nanmean(t2_arr)) - 273.15
                         gp_v = float(np.nanmean(pr_arr))
@@ -1204,7 +1262,9 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
         if lat_arr is not None and lon_arr is not None:
             idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
             for y_dir in sorted(run_dir.glob("year_*")):
-                mz = y_dir / "monthly_mean.zarr"
+                mz = y_dir / "monthly.zarr"
+                if not mz.is_dir():
+                    mz = y_dir / "monthly_mean.zarr"
                 if not mz.is_dir():
                     continue
                 m_yr = re.match(r"^year_(\d+)$", y_dir.name)
@@ -1215,10 +1275,14 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                     pr_v = ds["precip_mm_day"].isel(cell=idx_p).values if "precip_mm_day" in ds else None
                     ds.close()
                     if t2_v is not None and pr_v is not None and len(t2_v) > 0:
-                        cal_yr = int(round(default_start_year + (yr_idx - 1))) if yr_idx is not None else int(round(default_start_year))
-                        out["point_years"].append(cal_yr)
-                        out["point_t2_c"].append(round(float(np.nanmean(t2_v)) - 273.15, 3))
-                        out["point_precip"].append(round(float(np.nanmean(pr_v)), 3))
+                        cal_yr = (default_start_year + (yr_idx - 1)) if yr_idx is not None else default_start_year
+                        for mi in range(len(t2_v)):
+                            tv = float(t2_v[mi]) - 273.15
+                            pv = float(pr_v[mi])
+                            if math.isfinite(tv) and math.isfinite(pv):
+                                out["point_years"].append(round(cal_yr + (mi + 0.5) / 12.0, 3))
+                                out["point_t2_c"].append(round(tv, 3))
+                                out["point_precip"].append(round(pv, 3))
                 except Exception:
                     continue
     except Exception:
@@ -1468,6 +1532,8 @@ class RunManager:
                         wave_hs_m = np.asarray(zf["wave_hs_m"], dtype=np.float32) if "wave_hs_m" in zfiles else None
                         u10_u = np.asarray(zf["u10_u"], dtype=np.float32) if "u10_u" in zfiles else None
                         u10_v = np.asarray(zf["u10_v"], dtype=np.float32) if "u10_v" in zfiles else None
+                        u250_u = np.asarray(zf["u250_u"], dtype=np.float32) if "u250_u" in zfiles else None
+                        u250_v = np.asarray(zf["u250_v"], dtype=np.float32) if "u250_v" in zfiles else None
                         lgt_km2yr = (
                             np.asarray(zf["lightning_flash_rate"], dtype=np.float32) * _FL_M2S_TO_KM2YR
                             if "lightning_flash_rate" in zfiles
@@ -1559,6 +1625,7 @@ class RunManager:
                         ocn_is_wind=ocn_is_wind,
                         lwp_gm2=lwp_gm2, iwp_gm2=iwp_gm2, swe_land=swe_land, z_topo=z_topo,
                         wave_hs_m=wave_hs_m, u10_u=u10_u, u10_v=u10_v,
+                        u250_u=u250_u, u250_v=u250_v,
                         ocn_u_ms=ocn_u_ms, ocn_v_ms=ocn_v_ms, ocn_depth_m=ocn_depth_m,
                         lightning_km2yr=lgt_km2yr, sprite_km2yr=spr_km2yr,
                         elves_km2yr=elv_km2yr, blue_jet_km2yr=bj_km2yr, gigantic_jet_km2yr=gj_km2yr,
@@ -2473,7 +2540,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="kpi-strip" style="margin-top:10px;">
-        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_year">現在年</div><div class="k-val" id="edu-kpi-year">-</div></div>
+        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_year">年月日</div><div class="k-val" id="edu-kpi-year" style="font-size:13.5px;">-</div></div>
         <div class="kpi"><div class="k-title">CO₂ [ppmv]</div><div class="k-val" id="edu-kpi-co2">-</div></div>
         <div class="kpi"><div class="k-title" data-i18n="edu_kpi_gt">全球気温</div><div class="k-val" id="edu-kpi-gt">-</div></div>
         <div class="kpi"><div class="k-title" data-i18n="edu_kpi_pt">選択地点気温</div><div class="k-val" id="edu-kpi-pt">-</div></div>
@@ -2501,19 +2568,25 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="globe-card">
         <div class="globe-head">
-          <h3 data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
+          <h3 data-i18n="edu_g_t2_wind">🌡️ 地表気温 T<sub>2</sub> [°C] ＆ 10m風</h3>
           <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
         </div>
-        <canvas id="eduGlobeT2" class="globe-canvas" width="300" height="300"></canvas>
+        <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
+          <canvas id="eduGlobeT2" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;"></canvas>
+          <canvas id="eduGlobeT2Stream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
+        </div>
         <div class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
         <div class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
       </div>
       <div class="globe-card">
         <div class="globe-head">
-          <h3 data-i18n="g_olr_title">降水量 Precip [mm d⁻¹]</h3>
+          <h3 data-i18n="edu_g_precip_jet">🌧️ 降水量 ＆ 偏西風 (250hPa)</h3>
           <button class="globe-fs-btn" onclick="openGlobeTheater('olr')" title="全画面表示 / Fullscreen">⛶</button>
         </div>
-        <canvas id="eduGlobePrecip" class="globe-canvas" width="300" height="300"></canvas>
+        <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
+          <canvas id="eduGlobePrecip" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;"></canvas>
+          <canvas id="eduGlobePrecipStream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
+        </div>
         <div class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
         <div class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
       </div>
@@ -2734,12 +2807,14 @@ const I18N = {
     edu_btn_skip: "⏭ 再生をスキップしてすぐ未来を実行",
     edu_admin_summary: "🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)",
     edu_btn_hist: "📜 piControl (850–1850) → Historical (1850–今年) を準備実行",
-    edu_kpi_year: "現在年",
+    edu_kpi_year: "年月日",
     edu_kpi_gt: "全球気温",
     edu_kpi_pt: "選択地点気温",
     edu_globes_title: "🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）",
     edu_btn_tokyo: "📍 東京に戻す",
     edu_g_rgb: "🛰️ ひまわり True-Color RGB",
+    edu_g_t2_wind: "🌡️ 地表気温 T₂ [°C] ＆ 10m風",
+    edu_g_precip_jet: "🌧️ 降水量 ＆ 偏西風 (250hPa)",
     edu_g_sst_flow: "🌊 海面水温 SST [°C] ＆ 海流",
     edu_chart_t2_title: "🌡️ 気温の推移（全球平均 vs 選択地点）[°C]",
     edu_chart_pr_title: "🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]",
@@ -2932,12 +3007,14 @@ const I18N = {
     edu_btn_skip: "⏭ Skip Replay & Start Future Now",
     edu_admin_summary: "🔧 Maintainer Prep: piControl (850–1850) → Historical (1850–Present)",
     edu_btn_hist: "📜 Run Prep: piControl (850–1850) → Historical (1850–Present)",
-    edu_kpi_year: "Sim Year",
+    edu_kpi_year: "Sim Date",
     edu_kpi_gt: "Global T₂",
     edu_kpi_pt: "Pinned Point T₂",
     edu_globes_title: "🌏 Live Earth Globes (Drag to rotate · Click anywhere to pin location)",
     edu_btn_tokyo: "📍 Reset to Tokyo",
     edu_g_rgb: "🛰️ Himawari True-Color RGB",
+    edu_g_t2_wind: "🌡️ Surface Temp T₂ & 10m Wind",
+    edu_g_precip_jet: "🌧️ Precip & Jet Stream (250 hPa)",
     edu_g_sst_flow: "🌊 Sea Surface Temp & Currents",
     edu_chart_t2_title: "🌡️ Temperature History (Global Mean vs Pinned Point) [°C]",
     edu_chart_pr_title: "🌧️ Precipitation History (Global Mean vs Pinned Point) [mm d⁻¹]",
@@ -4237,6 +4314,8 @@ function _applyMonitorFrame(fr) {
   MON.rawDepth = fr.depth;
   MON.rawWindU = fr.windU;
   MON.rawWindV = fr.windV;
+  MON.rawJetU = fr.jetU;
+  MON.rawJetV = fr.jetV;
   MON.rawOcnU = fr.ocnU;
   MON.rawOcnV = fr.ocnV;
   MON.rawSST = fr.sst;
@@ -4457,6 +4536,8 @@ async function fetchMonitorOnce() {
           depth: data.raster.depth_b64 ? b64ToUint8(data.raster.depth_b64) : null,
           windU: data.raster.wind_u_b64 ? b64ToUint8(data.raster.wind_u_b64) : null,
           windV: data.raster.wind_v_b64 ? b64ToUint8(data.raster.wind_v_b64) : null,
+          jetU: data.raster.jet_u_b64 ? b64ToUint8(data.raster.jet_u_b64) : null,
+          jetV: data.raster.jet_v_b64 ? b64ToUint8(data.raster.jet_v_b64) : null,
           ocnU: data.raster.ocn_u_b64 ? b64ToUint8(data.raster.ocn_u_b64) : null,
           ocnV: data.raster.ocn_v_b64 ? b64ToUint8(data.raster.ocn_v_b64) : null,
           subLon,
@@ -5225,7 +5306,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
 }
 
 /* --- EARTH.NULLSCHOOL.NET LONG SILKY SPHERICAL RIBBON STREAMLINES --- */
-const STREAM_STATE = { mini: [] };
+const STREAM_STATE = { mini: [], wind: [], jet: [] };
 const _TRAIL_LEN = 52;
 
 function _spawnParticle(isOcean) {
@@ -5269,9 +5350,15 @@ function resetStreamParticles() {
   const ocnMode = document.getElementById("ocn-panel-mode")?.value || "ocean";
   const isOcnM = (ocnMode === "ocean") && !(MON.raster && MON.raster.ocn_is_wind);
   STREAM_STATE.mini = [];
+  STREAM_STATE.wind = [];
+  STREAM_STATE.jet = [];
   for (let i = 0; i < 680; i++) STREAM_STATE.mini.push(_spawnParticle(isOcnM));
-  const c = document.getElementById("globeOCNStream");
-  if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 520; i++) STREAM_STATE.wind.push(_spawnParticle(false));
+  for (let i = 0; i < 480; i++) STREAM_STATE.jet.push(_spawnParticle(false));
+  for (const cid of ["globeOCNStream", "eduGlobeSSTStream", "eduGlobeT2Stream", "eduGlobePrecipStream"]) {
+    const c = document.getElementById(cid);
+    if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  }
 }
 
 function _sampleVec(lat, lon, uArr, vArr, vMax) {
@@ -5286,7 +5373,7 @@ function _sampleVec(lat, lon, uArr, vArr, vMax) {
   return [(u8 / 255.0 * 2.0 - 1.0) * vMax, (v8 / 255.0 * 2.0 - 1.0) * vMax];
 }
 
-function _stepStreamCanvas(canvasId, particles, uArr, vArr, vMax, isOcean, size, R, dt) {
+function _stepStreamCanvas(canvasId, particles, uArr, vArr, vMax, isOcean, size, R, dt, styleMode = "default") {
   const cv = document.getElementById(canvasId);
   if (!cv || !MON.raster) return;
   const ctx = cv.getContext("2d");
@@ -5299,9 +5386,10 @@ function _stepStreamCanvas(canvasId, particles, uArr, vArr, vMax, isOcean, size,
   const sinL0 = Math.sin(lat0), cosL0 = Math.cos(lat0);
   const deg2rad = Math.PI / 180;
   // Sweeping earth.nullschool.net RK2 spherical ribbons (long graceful tails, zero popping!)
+  const isJet = (styleMode === "jet");
   const dtClamped = Math.min(dt, 0.045);
-  const baseScale = (isOcean ? 38.0 : 1.85) * dtClamped;
-  const refSpd = isOcean ? 0.35 : 9.0;
+  const baseScale = (isOcean ? 38.0 : (isJet ? 0.85 : 1.85)) * dtClamped;
+  const refSpd = isOcean ? 0.35 : (isJet ? 28.0 : 9.0);
   const rH = MON.raster.height || 360, rW = MON.raster.width || 720;
 
   ctx.save();
@@ -5309,7 +5397,13 @@ function _stepStreamCanvas(canvasId, particles, uArr, vArr, vMax, isOcean, size,
   ctx.lineCap = "round";
 
   // 5 smooth tapered opacity & width layers from wispy tail to luminous head
-  const layers = [
+  const layers = isJet ? [
+    { style: "rgba(254,240,138,0.12)", lw: 0.95, segs: [] },
+    { style: "rgba(254,240,138,0.28)", lw: 1.15, segs: [] },
+    { style: "rgba(254,249,195,0.50)", lw: 1.35, segs: [] },
+    { style: "rgba(255,251,235,0.78)", lw: 1.55, segs: [] },
+    { style: "rgba(255,255,255,0.96)", lw: 1.75, segs: [] },
+  ] : [
     { style: "rgba(186,230,253,0.11)", lw: 0.90, segs: [] },
     { style: "rgba(186,230,253,0.25)", lw: 1.05, segs: [] },
     { style: "rgba(224,242,254,0.45)", lw: 1.20, segs: [] },
@@ -5333,7 +5427,7 @@ function _stepStreamCanvas(canvasId, particles, uArr, vArr, vMax, isOcean, size,
     } else {
       const [u1, v1] = _sampleVec(p.lat, p.lon, uArr, vArr, vMax);
       const spd1 = Math.hypot(u1, v1);
-      if (spd1 < (isOcean ? 0.004 : 0.15)) {
+      if (spd1 < (isOcean ? 0.004 : (isJet ? 3.0 : 0.15))) {
         p.dying = true;
       } else {
         // Gentle sublinear speed boost so slow gyres also draw long readable curves
@@ -5708,6 +5802,16 @@ function animateGlobes(ts) {
       if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
     }
   }
+  // Smooth 60 FPS 10m wind streamlines overlaid on Education Mode Surface Temperature (T2) globe
+  if (MON.raster && eduOn && !_theaterOpen && MON.rawWindU && MON.rawWindV) {
+    if (STREAM_STATE.wind.length === 0) resetStreamParticles();
+    _stepStreamCanvas("eduGlobeT2Stream", STREAM_STATE.wind, MON.rawWindU, MON.rawWindV, 25.0, false, 300, 132, dt);
+  }
+  // Smooth 60 FPS 250 hPa (~10 km) jet stream / westerlies overlaid on Education Mode Precip globe
+  if (MON.raster && eduOn && !_theaterOpen && MON.rawJetU && MON.rawJetV) {
+    if (STREAM_STATE.jet.length === 0) resetStreamParticles();
+    _stepStreamCanvas("eduGlobePrecipStream", STREAM_STATE.jet, MON.rawJetU, MON.rawJetV, 70.0, false, 300, 132, dt, "jet");
+  }
 }
 
 function updateGlobeRotUI() {
@@ -5899,15 +6003,24 @@ function drawEduEmisEditor() {
   ctx.clearRect(0, 0, L.W, L.H);
   ctx.fillStyle = "#070b12"; ctx.fillRect(0, 0, L.W, L.H);
 
-  // Shaded read-only historical region (1850-2025) when Past + Future view is active
+  // Shaded read-only historical region + bright 'イマココ (Now)' vertical marker when Past + Future view is active
   if (EDU.emisShowHistory) {
-    const x2025 = toX(2025);
+    const nowYr = EDU.presentYear || 2026;
+    const xNow = toX(Math.min(L.xMax, Math.max(L.xMin, nowYr)));
     ctx.fillStyle = "rgba(51, 65, 85, 0.22)";
-    ctx.fillRect(L.padL, L.padT, Math.max(0, x2025 - L.padL), ph);
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.45)"; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(x2025, L.padT); ctx.lineTo(x2025, L.H - L.padB); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillRect(L.padL, L.padT, Math.max(0, xNow - L.padL), ph);
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.85)"; ctx.setLineDash([5, 3]); ctx.lineWidth = 2.0;
+    ctx.beginPath(); ctx.moveTo(xNow, L.padT); ctx.lineTo(xNow, L.H - L.padB); ctx.stroke(); ctx.setLineDash([]);
+    const nowLbl = LANG === "ja" ? `📍 イマココ (${nowYr})` : `📍 NOW (${nowYr})`;
+    ctx.font = "bold 10.5px sans-serif";
+    const ntw = ctx.measureText(nowLbl).width + 10;
+    const nbx = Math.max(L.padL, Math.min(L.W - L.padR - ntw, xNow - ntw * 0.5));
+    ctx.fillStyle = "rgba(180, 83, 9, 0.90)";
+    ctx.fillRect(nbx, L.padT + 2, ntw, 16);
+    ctx.fillStyle = "#fef3c7"; ctx.textAlign = "center";
+    ctx.fillText(nowLbl, nbx + ntw * 0.5, L.padT + 13.5);
     ctx.fillStyle = "#94a3b8"; ctx.font = "10.5px sans-serif"; ctx.textAlign = "left";
-    ctx.fillText(LANG === "ja" ? "🔒 過去 (1850–2025 変更不可)" : "🔒 Historical (1850–2025 locked)", L.padL + 8, L.padT + 14);
+    ctx.fillText(LANG === "ja" ? "🔒 過去 (変更不可)" : "🔒 Historical (locked)", L.padL + 8, L.padT + 14);
   }
 
   // Grid & Zero line
@@ -6145,6 +6258,19 @@ async function fetchEduStatusAndSeries() {
   await fetchEduTimeseries();
 }
 
+function _decimalYearToIsoDate(decYr) {
+  if (decYr == null || !isFinite(decYr)) return "-";
+  const yr = Math.floor(decYr);
+  const frac = Math.max(0, decYr - yr);
+  const isLeap = (yr % 4 === 0 && (yr % 100 !== 0 || yr % 400 === 0));
+  const mdays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  let doy = Math.floor(frac * (isLeap ? 366 : 365));
+  let mo = 0;
+  while (mo < 11 && doy >= mdays[mo]) { doy -= mdays[mo]; mo++; }
+  const dy = Math.max(1, Math.min(mdays[mo], doy + 1));
+  return `${String(yr).padStart(4, "0")}-${String(mo + 1).padStart(2, "0")}-${String(dy).padStart(2, "0")}`;
+}
+
 async function fetchEduTimeseries() {
   try {
     const { source, custom_dir } = _getEduHistSourceParams();
@@ -6158,10 +6284,10 @@ async function fetchEduTimeseries() {
     const lastYr = (fut.live_global ? fut.live_global.year : ((fut.years && fut.years.length) ? fut.years[fut.years.length - 1] : (hist.live_global ? hist.live_global.year : ((hist.years && hist.years.length) ? hist.years[hist.years.length - 1] : "-"))));
     EDU.currentSimYear = (lastYr !== "-" && isFinite(Number(lastYr))) ? Number(lastYr) : null;
     drawEduEmisEditor();
-    const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-");
+    const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length && fut.co2_ppmv[fut.co2_ppmv.length - 1] != null) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : (d.active_co2_fallback != null ? d.active_co2_fallback : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-"));
     const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : (fut.live_global ? fut.live_global.t2_c : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : (hist.live_global ? hist.live_global.t2_c : null)));
     const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : (hist.live_point ? hist.live_point.t2_c : null)));
-    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? String(Math.floor(Number(lastYr))) : "-";
+    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? _decimalYearToIsoDate(Number(lastYr)) : "-";
     document.getElementById("edu-kpi-co2").textContent = (lastCo2 !== "-" && lastCo2 != null) ? Number(lastCo2).toFixed(1) : "-";
     document.getElementById("edu-kpi-gt").textContent = lastGT != null ? `${Number(lastGT).toFixed(1)}°C` : "-";
     document.getElementById("edu-kpi-pt").textContent = lastPT != null ? `${Number(lastPT).toFixed(1)}°C` : "-";
@@ -6322,7 +6448,7 @@ async function runEducationReplayThenFuture() {
             _applyMonitorFrame(df);
             const simY = 1850.0 + (Number(df.raster.sim_days || 0) / 365.2425);
             EDU.currentSimYear = simY;
-            document.getElementById("edu-kpi-year").textContent = String(Math.floor(simY));
+            document.getElementById("edu-kpi-year").textContent = _decimalYearToIsoDate(simY);
             drawEduEmisEditor();
           }
           await new Promise(res => setTimeout(res, 220));
@@ -7375,10 +7501,25 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             src_req = qs.get("source", ["auto"])[0]
             cdir_req = qs.get("custom_dir", [""])[0]
             rm: RunManager = self.server.run_manager  # type: ignore[attr-defined]
-            if not future_dir_str:
-                future_dir_str = rm.proc_out_dir or rm.last_watch_dir
+            managed = rm.get_managed_status()
+            if managed.get("running") and managed.get("out_dir"):
+                future_dir_str = managed["out_dir"]
+            elif not future_dir_str:
+                for pr in _discover_active_processes():
+                    if pr.get("out_dir"):
+                        future_dir_str = str(pr["out_dir"])
+                        break
+                if not future_dir_str:
+                    future_dir_str = rm.proc_out_dir or rm.last_watch_dir
             hist = _find_edu_historical_bundle(src_req, cdir_req)
             pi = _find_edu_picontrol_bundle()
+            if not future_dir_str and pi["has_history_data"]:
+                pi_live = Path(pi["dir"]) / "live_preview.npz"
+                hi_live = Path(hist["dir"]) / "live_preview.npz"
+                pi_m = pi_live.stat().st_mtime if pi_live.is_file() else 0.0
+                hi_m = hi_live.stat().st_mtime if hi_live.is_file() else 0.0
+                if pi_m > hi_m:
+                    future_dir_str = pi["dir"]
             empty_ts = {
                 "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
                 "point_years": [], "point_t2_c": [], "point_precip": [], "live_global": None, "live_point": None,
@@ -7389,8 +7530,10 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                     active_is_pi = Path(future_dir_str).expanduser().resolve() == Path(pi["dir"]).expanduser().resolve()
                 except OSError:
                     active_is_pi = "picontrol" in future_dir_str.lower()
+            elif future_dir_str:
+                active_is_pi = "picontrol" in future_dir_str.lower()
+            active_co2_fb = _read_run_co2_fallback(Path(future_dir_str).expanduser()) if future_dir_str else None
             if active_is_pi:
-                # When piControl (0850-1850) is running, plot ONLY piControl so chart starts cleanly at 850 (not mixed with 1850!)
                 hist_ts = empty_ts
                 fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=850.0)
             else:
@@ -7409,6 +7552,7 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                 "historical": hist_ts,
                 "future": fut_ts,
                 "future_dir": future_dir_str,
+                "active_co2_fallback": active_co2_fb,
             })
             return
 
