@@ -593,16 +593,19 @@ def canopy_two_stream_albedo_dai(
         p1 = b + mu_bar * h
         p2 = b - mu_bar * h
 
-        # Diffuse stream uses clumped diffuse optical depth lc_dif
+        # Diffuse stream uses clumped diffuse optical depth lc_dif (overflow-free scaled form)
+        q1 = 1.0 - alb_g * p1 / c
+        q2 = 1.0 - alb_g * p2 / c
         s1_d = torch.exp(-torch.clamp(h * lc_dif, max=40.0))
-        d1 = p1 * (1.0 - alb_g * p2 / c) / s1_d - p2 * (1.0 - alb_g * p1 / c) * s1_d
-        d1_safe = torch.where(torch.abs(d1) < 1.0e-7, torch.full_like(d1, 1.0e-7), d1)
-        h7 = c * (1.0 - alb_g * p2 / c) / (d1_safe * s1_d)
-        h8 = -c * (1.0 - alb_g * p1 / c) * s1_d / d1_safe
-        alb_dif = torch.clamp(h7 + h8, 0.0, 1.0)
-        trans_dif = torch.clamp((h7 * p1 / c) * s1_d + (h8 * p2 / c) / s1_d, 0.0, 1.0)
+        d1_sc = p1 * q2 - p2 * q1 * (s1_d * s1_d)
+        d1_safe = torch.where(torch.abs(d1_sc) < 1.0e-7, torch.full_like(d1_sc, 1.0e-7), d1_sc)
+        h7 = c * q2 / d1_safe
+        h8_over_s1 = -c * q1 * s1_d / d1_safe
+        alb_dif = torch.clamp(h7 + s1_d * h8_over_s1, 0.0, 1.0)
+        trans_dif = torch.clamp((h7 * p1 * s1_d + h8_over_s1 * p2) / c, 0.0, 1.0)
 
-        # Direct-beam stream uses clumped direct optical depth lc_dir
+        # Direct-beam stream uses clumped direct optical depth lc_dir (exact Sellers 1985 / Dai et al. 2004
+        # 2x2 Cramer solution in overflow-free s1-scaled form; strictly satisfies alb_dir(0)=alb_g, tr(0)=1)
         s1 = torch.exp(-torch.clamp(h * lc_dir, max=40.0))
         s2 = torch.exp(-torch.clamp(k_opt * lc_dir, max=40.0))
         sigma_raw = (mu_bar * k_opt) ** 2 - (b * b - c * c)
@@ -611,28 +614,19 @@ def canopy_two_stream_albedo_dai(
 
         d_coef = omega * mu_bar * k_reg * beta_0
         f_coef = omega * mu_bar * k_reg * (1.0 - beta_0)
-        u1 = b - c / torch.clamp(alb_g, min=1.0e-4)
-        u2 = b - c * alb_g
-
         h1 = -d_coef * (b - mu_bar * k_reg) - c * f_coef
         h4 = -f_coef * (b + mu_bar * k_reg) - c * d_coef
 
-        d2 = (u1 + mu_bar * h) / s1 - (u1 - mu_bar * h) * s1
-        d2_safe = torch.where(torch.abs(d2) < 1.0e-7, torch.full_like(d2, 1.0e-7), d2)
+        d2_sc = p1 * q2 - p2 * q1 * (s1 * s1)
+        d2_safe = torch.where(torch.abs(d2_sc) < 1.0e-7, torch.full_like(d2_sc, 1.0e-7), d2_sc)
+        r1 = -c * h4 / sigma
+        r2 = (alb_g * (1.0 + h4 / sigma) - h1 / sigma) * s2
+        h2 = (r1 * q2 - p2 * r2 * s1) / d2_safe
+        h3_over_s1 = (p1 * r2 - r1 * q1 * s1) / d2_safe
 
-        h2 = (
-            (d_coef - h1 * (b + mu_bar * k_reg) / sigma) * (u1 - mu_bar * h) * s1
-            - p2 * (d_coef - c - (h1 / sigma) * (u1 + mu_bar * k_reg)) * s2
-        ) / d2_safe
-        h3 = (
-            -(d_coef - h1 * (b + mu_bar * k_reg) / sigma) * (u1 + mu_bar * h) / s1
-            + p1 * (d_coef - c - (h1 / sigma) * (u1 + mu_bar * k_reg)) * s2
-        ) / d2_safe
-
-        alb_dir = torch.clamp(h1 / sigma + h2 + h3, 0.0, 1.0)
+        alb_dir = torch.clamp(h1 / sigma + h2 + s1 * h3_over_s1, 0.0, 1.0)
         trans_dir = torch.clamp(
-            s2 + (h4 / sigma) * s2
-            + ((h2 * (u2 + mu_bar * h)) * s1 + (h3 * (u2 - mu_bar * h)) / s1) / c,
+            s2 * (1.0 + h4 / sigma) + (h2 * p1 * s1 + h3_over_s1 * p2) / c,
             0.0,
             1.0,
         )

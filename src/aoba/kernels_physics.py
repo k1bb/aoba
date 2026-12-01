@@ -1834,29 +1834,33 @@ inline float2 sfc_dai_band(float lc, float mu_s, float omega, float alb_g_dir, f
     float s1 = exp(-min(h * lc, 40.0f));
     float s2 = exp(-min(k_opt * lc, 40.0f));
 
-    // Diffuse
-    float d1 = p1 * (1.0f - alb_g_dif * p2 / c) / s1 - p2 * (1.0f - alb_g_dif * p1 / c) * s1;
-    float d1_safe = (fabs(d1) < 1.0e-7f) ? 1.0e-7f : d1;
-    float h7 = c * (1.0f - alb_g_dif * p2 / c) / (d1_safe * s1);
-    float h8 = -c * (1.0f - alb_g_dif * p1 / c) * s1 / d1_safe;
-    float alb_dif = clamp(h7 + h8, 0.0f, 1.0f);
+    // Diffuse (overflow-free s1-scaled Sellers 1985 / Dai et al. 2004 solution)
+    float q1_dif = 1.0f - alb_g_dif * p1 / c;
+    float q2_dif = 1.0f - alb_g_dif * p2 / c;
+    float d1_sc = p1 * q2_dif - p2 * q1_dif * (s1 * s1);
+    float d1_safe = (fabs(d1_sc) < 1.0e-7f) ? 1.0e-7f : d1_sc;
+    float h7 = c * q2_dif / d1_safe;
+    float h8_over_s1 = -c * q1_dif * s1 / d1_safe;
+    float alb_dif = clamp(h7 + s1 * h8_over_s1, 0.0f, 1.0f);
 
-    // Direct
+    // Direct (exact 2x2 Cramer solution in overflow-free s1-scaled form)
     float sigma_raw = k_opt * k_opt - (b * b - c * c);
     float k_reg = (fabs(sigma_raw) < 1.0e-4f) ? (k_opt + 2.0e-4f) : k_opt;
     float sigma = k_reg * k_reg - (b * b - c * c);
     float d_coef = omega * k_reg * beta_0;
     float f_coef = omega * k_reg * (1.0f - beta_0);
-    float u1 = b - c / max(alb_g_dir, 1.0e-4f);
     float h1 = -d_coef * (b - k_reg) - c * f_coef;
-    float d2 = (u1 + h) / s1 - (u1 - h) * s1;
-    float d2_safe = (fabs(d2) < 1.0e-7f) ? 1.0e-7f : d2;
+    float h4 = -f_coef * (b + k_reg) - c * d_coef;
 
-    float t_b = d_coef - h1 * (b + k_reg) / sigma;
-    float t_c = d_coef - c - (h1 / sigma) * (u1 + k_reg);
-    float h2 = (t_b * (u1 - h) * s1 - p2 * t_c * s2) / d2_safe;
-    float h3 = (-t_b * (u1 + h) / s1 + p1 * t_c * s2) / d2_safe;
-    float alb_dir = clamp(h1 / sigma + h2 + h3, 0.0f, 1.0f);
+    float q1_dir = 1.0f - alb_g_dir * p1 / c;
+    float q2_dir = 1.0f - alb_g_dir * p2 / c;
+    float d2_sc = p1 * q2_dir - p2 * q1_dir * (s1 * s1);
+    float d2_safe = (fabs(d2_sc) < 1.0e-7f) ? 1.0e-7f : d2_sc;
+    float r1 = -c * h4 / sigma;
+    float r2 = (alb_g_dir * (1.0f + h4 / sigma) - h1 / sigma) * s2;
+    float h2 = (r1 * q2_dir - p2 * r2 * s1) / d2_safe;
+    float h3_over_s1 = (p1 * r2 - r1 * q1_dir * s1) / d2_safe;
+    float alb_dir = clamp(h1 / sigma + h2 + s1 * h3_over_s1, 0.0f, 1.0f);
     return float2(alb_dir, alb_dif);
 }
 
