@@ -4622,7 +4622,7 @@ kernel void ogcm_kpp_vdiff_col(
         float dv_k = v_cell[idx] - v0;
         float dv2_k = du_k * du_k + dv_k * dv_k;
         float n2_c = (k + 1u < nzo) ? (0.5f * (n2_r[k - 1u] + n2_r[k])) : n2_r[nzo - 2u];
-        float vt2_k = 2.5f * sqrt(max(n2_c, 0.0f)) * z_c[k] * w_s0;
+        float vt2_k = 2.5f * sqrt(max(n2_c, 0.0f)) * z_c[k] * w_s0 + 40.0f * ustar * ustar;
         float ri_b = (db_k * z_c[k]) / (dv2_k + vt2_k + 1.0e-6f);
         if (ri_b < ri_crit || db_k <= 0.0f) {
             h_bl_ri += h_c[idx];

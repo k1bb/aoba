@@ -620,25 +620,13 @@ def _compute_four_band_radiation_chunked(
             qc = omega_inp * q_cond
             qi = (1.0 - omega_inp) * q_cond
 
-        # Regime-dependent cloud horizontal inhomogeneity (Klein & Hartmann, 1993; Oreopoulos & Cahalan, 2005;
-        # Shonk et al., 2010): combine lower-tropospheric stability LTS = theta(0.7*p_sfc) - theta_0 with
-        # column precipitable water PW = sum(rho_d * dz * q_v). Stable or dry mid/high-latitude stratiform
-        # & subtropical marine stratocumulus decks (high LTS or low PW) stay horizontally uniform (chi_rel -> 1.45),
-        # while moist, conditionally unstable tropical convective columns (low LTS and high PW) are broken
-        # (chi_rel -> 0.72). Avoids misclassifying hot summer mid-latitude land as tropical convection.
-        kappa_rad = C.R_D / C.CP_D
-        p_safe = torch.clamp(pc, min=100.0)
-        theta_c = tc * torch.pow(C.P_REF / p_safe, kappa_rad)
-        p_700 = torch.clamp(0.70 * pw[0:1], min=30000.0)
-        w_700 = torch.exp(-torch.square(torch.log(p_safe / p_700) / 0.14))
-        w_700 = w_700 / torch.clamp(w_700.sum(dim=0, keepdim=True), min=1.0e-12)
-        theta_700 = (w_700 * theta_c).sum(dim=0)
-        lts_k = theta_700 - theta_c[0]
+        # Regime-dependent cloud horizontal inhomogeneity (Oreopoulos & Cahalan, 2005; Shonk et al., 2010):
+        # use column precipitable water PW = sum(rho_d * dz * q_v) rather than daytime-land-sensitive LTS
+        # so cold baroclinic/polar & dry continental stratiform clouds stay horizontally uniform (chi_rel -> 1.30)
+        # while warm moist tropical/subtropical marine cumulus & convection stay broken (chi_rel -> 0.72).
         pw_kg_m2 = (rh * dz * torch.clamp(qv, min=0.0)).sum(dim=0)
-        f_unstable = torch.clamp((20.0 - lts_k) / 6.0, 0.0, 1.0)
-        f_moist = torch.clamp((pw_kg_m2 - 14.0) / 10.0, 0.0, 1.0)
-        f_conv = f_unstable * f_moist
-        chi_rel = (1.55 * (1.0 - f_conv) + 0.64 * f_conv).unsqueeze(0)
+        f_conv = torch.clamp((pw_kg_m2 - 14.0) / 14.0, 0.0, 1.0)
+        chi_rel = (1.30 * (1.0 - f_conv) + 0.72 * f_conv).unsqueeze(0)
         if isinstance(rel, torch.Tensor):
             rel = torch.clamp(rel / chi_rel, min=3.0, max=40.0)
         else:
