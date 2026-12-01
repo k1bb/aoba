@@ -91,8 +91,8 @@ E_GI: float = 0.1                  # Collection efficiency of graupel for cloud 
 QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water q_co [kg kg^-1] (used if N_d <= 0)
 QI_AGGREG_THRESH: float = 1.0e-4   # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
-RATE_ICE_AGGREG: float = 1.0e-3    # Ice aggregation rate beta [s^-1]
-VT_CLOUD_ICE: float = 0.75         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
+RATE_ICE_AGGREG: float = 5.0e-4    # Ice aggregation rate beta [s^-1]
+VT_CLOUD_ICE: float = 0.22         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Donner, 1990)
 CLOUD_DROPLET_CONC_CM3: float = 60.0 # Cloud droplet number conc. N_d [cm^-3] (Tomita 2008 / Berry 1968; <=0 -> KR03)
 
 # Precipitating phase-partition temperature thresholds (KR03 Appendix B, p. 624)
@@ -794,7 +794,7 @@ def step_microphysics_two_moment(
 
     # Size-aware cloud-ice terminal velocity: larger crystals (smaller n_i/q_i) fall faster!
     _, re_i_um = diagnose_cloud_effective_radii(rho_d, q_c, q_i, nc_mid, ni_mid)
-    vt_ice_eff = torch.clamp(VT_CLOUD_ICE * (re_i_um / 48.0), min=0.10, max=1.20)
+    vt_ice_eff = torch.clamp(VT_CLOUD_ICE * (re_i_um / 48.0), min=0.04, max=0.35)
     rate_qi = rho_d * vt_ice_eff
     du_qi = torch.zeros_like(q_i)
     du_qi[:-1] = -dt * rate_qi[1:] / mass_air[:-1]

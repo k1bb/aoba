@@ -513,6 +513,32 @@ def broadcast_host_surface_to_subgrid(model: AOBAState) -> None:
             setattr(model.sfc_sub.bio, attr, _cell_to_sub(val, nc, n_sub).clone())
 
 
+def _combine_ice_snow_for_radiation(
+    qi: torch.Tensor,
+    qs: torch.Tensor | None,
+    re_i: float | torch.Tensor,
+    re_snow_um: float = 150.0,
+) -> tuple[torch.Tensor, float | torch.Tensor]:
+    """Combine cloud ice (`q_i, r_e,i`) and prognostic snow (`q_s, r_e,s`) preserving total optical cross-section.
+
+    Follows Waliser et al. (2011) & Li et al. (2014) (CESM2/CAM6 snow radiative effect) so tropical
+    deep-convective anvil snow traps LW radiation realistically instead of being radiatively invisible.
+    """
+    if qs is None:
+        return qi, re_i
+    qi_pos = torch.clamp(qi, min=0.0)
+    qs_pos = torch.clamp(qs, min=0.0)
+    qi_tot = qi_pos + qs_pos
+    re_i_t = re_i if isinstance(re_i, torch.Tensor) else torch.full_like(qi_tot, float(re_i))
+    inv_re_eff = (qi_pos / torch.clamp(re_i_t, min=10.0) + qs_pos / float(re_snow_um)) / torch.clamp(qi_tot, min=1.0e-12)
+    re_eff = torch.where(
+        qi_tot > 1.0e-9,
+        torch.clamp(1.0 / torch.clamp(inv_re_eff, min=1.0 / float(re_snow_um)), min=10.0, max=float(re_snow_um)),
+        re_i_t,
+    )
+    return qi_tot, re_eff
+
+
 def _compute_four_band_radiation_chunked(
     pres_c: torch.Tensor,
     pres_w: torch.Tensor,
@@ -608,9 +634,9 @@ def _compute_four_band_radiation_chunked(
         lts_k = theta_700 - theta_c[0]
         pw_kg_m2 = (rh * dz * torch.clamp(qv, min=0.0)).sum(dim=0)
         f_unstable = torch.clamp((19.0 - lts_k) / 7.0, 0.0, 1.0)
-        f_moist = torch.clamp((pw_kg_m2 - 22.0) / 20.0, 0.0, 1.0)
+        f_moist = torch.clamp((pw_kg_m2 - 12.0) / 14.0, 0.0, 1.0)
         f_conv = f_unstable * f_moist
-        chi_rel = (1.45 * (1.0 - f_conv) + 0.72 * f_conv).unsqueeze(0)
+        chi_rel = (1.45 * (1.0 - f_conv) + 0.65 * f_conv).unsqueeze(0)
         if isinstance(rel, torch.Tensor):
             rel = torch.clamp(rel / chi_rel, min=3.0, max=40.0)
         else:
@@ -1710,6 +1736,8 @@ def step_aoba_model(
                 )
             else:
                 re_l_t, re_i_t = cfg.re_liq_um, cfg.re_ice_um
+            qs_t_rad = pool.crm.q_s[:, :n_tr].reshape(nz, m_tp) if getattr(pool.crm, "q_s", None) is not None else None
+            qi_t, re_i_t = _combine_ice_snow_for_radiation(qi_t, qs_t_rad, re_i_t)
 
             t_rad_t = _s2f(t_rad_in[t_sfc], n_tr)
             emiss_t = _s2f(emiss_in[t_sfc], n_tr)
@@ -2030,6 +2058,8 @@ def step_aoba_model(
                 )
             else:
                 re_l_t, re_i_t = cfg.re_liq_um, cfg.re_ice_um
+            qs_t_rad = crm.q_s[:, t_ridx].reshape(nz, n_tr * n_crm) if getattr(crm, "q_s", None) is not None else None
+            qi_t, re_i_t = _combine_ice_snow_for_radiation(qi_t, qs_t_rad, re_i_t)
 
             t_rad_t = _s2c(t_rad_in[t_sfc], n_tr)
             emiss_t = _s2c(emiss_in[t_sfc], n_tr)
@@ -2271,6 +2301,8 @@ def step_aoba_model(
                 )
             else:
                 re_liq_rad, re_ice_rad = cfg.re_liq_um, cfg.re_ice_um
+            qs_rad = crm.q_s.reshape(nz, m_crm) if getattr(crm, "q_s", None) is not None else None
+            qi_rad, re_ice_rad = _combine_ice_snow_for_radiation(qi_rad, qs_rad, re_ice_rad)
 
             t_rad_crm = _s2c(t_rad_in)
             emiss_crm = _s2c(emiss_in)

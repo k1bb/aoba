@@ -1006,17 +1006,17 @@ def _build_education_config(
     cfg = default_config_dict()
     g = cfg["grid"]
     g["glevel"] = 4
-    g["nz"] = 16
-    g["z_top"] = 36000.0
-    g["dz_min"] = 90.0
-    g["z_sponge_base"] = 26000.0
+    g["nz"] = 24
+    g["z_top"] = 24000.0
+    g["dz_min"] = 75.0
+    g["z_sponge_base"] = 17500.0
     g["crm_nx"] = 4
     g["crm_ny"] = 1
     g["dt_host"] = 900.0
     g["rad_stride"] = 6
     try:
         hw = detect_hardware_profile()
-        chunks = compute_optimal_chunks(4, 16, 4, 1, hw=hw)
+        chunks = compute_optimal_chunks(4, 24, 4, 1, hw=hw)
         g["crm_col_chunk"] = int(chunks.get("crm_col_chunk", 8192))
         g["rad_col_chunk"] = int(chunks.get("rad_col_chunk", 16384))
     except Exception:
@@ -1036,8 +1036,9 @@ def _build_education_config(
     f["enable_crm_self_distill"] = True
     f["enable_rad_self_distill"] = True
     f["enable_distill_shadow_diag"] = True
-    # G4/16L with Dust-INP supercooled cloud phase + LTS/PW chi_SW: 0.70 balances global NetTOA ~ 0
-    f["cloud_sw_inhomog"] = 0.70
+    # G4/24L (24 km low-top) + six_class_2m + snow-rad coupling restores mid/high-lat clouds & tropical anvil LW
+    f["microphysics_scheme"] = "six_class_2m"
+    f["cloud_sw_inhomog"] = 0.58
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True
@@ -2579,7 +2580,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
       <div>
         <h2 style="margin:0 0 6px;" data-i18n="edu_ctrl_title">🌍 地球シミュレータ実行 (教育モード)</h2>
-        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 12層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON</div>
+        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: 大気 G4 / 24層 ・ 海洋 3D OGCM G4 / 12層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON</div>
         <div style="display:flex; gap:6px; align-items:center; margin-bottom:8px;">
           <label style="font-size:11.5px; color:var(--muted); white-space:nowrap;" data-i18n="edu_lbl_src">既存データ:</label>
           <select id="edu-hist-source" onchange="onEduSourceChange()" style="font-size:12px; padding:4px 7px;">
@@ -2887,7 +2888,7 @@ const I18N = {
     edu_ssp585: "🔥 高排出 (SSP5-8.5)",
     edu_emis_hint: "点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)",
     edu_ctrl_title: "🌍 地球シミュレータ実行 (教育モード)",
-    edu_spec_bar: "固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 12層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON",
+    edu_spec_bar: "固定設定: 大気 G4 / 24層 ・ 海洋 3D OGCM G4 / 12層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON",
     edu_lbl_src: "既存データ:",
     edu_src_auto: "自動（配布同梱 → ローカル）",
     edu_src_bundled: "配布同梱データ (data/education)",
@@ -3099,7 +3100,7 @@ const I18N = {
     edu_ssp585: "🔥 High Emissions (SSP5-8.5)",
     edu_emis_hint: "Dashed: IPCC SSP guides / Negative = Carbon Removal (CDR)",
     edu_ctrl_title: "🌍 Interactive Earth Simulator (Education)",
-    edu_spec_bar: "Fixed preset: Atmos G4 / 16L · Ocean 3D OGCM G4 / 12L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON",
+    edu_spec_bar: "Fixed preset: Atmos G4 / 24L · Ocean 3D OGCM G4 / 12L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON",
     edu_lbl_src: "Historical Source:",
     edu_src_auto: "Auto (Bundled → Local)",
     edu_src_bundled: "Bundled Official (data/education)",
