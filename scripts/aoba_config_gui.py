@@ -1039,7 +1039,7 @@ def _build_education_config(
     f["enable_distill_shadow_diag"] = True
     # G4/24L (24 km low-top) + six_class_2m + snow-rad coupling restores mid/high-lat clouds & tropical anvil LW
     f["microphysics_scheme"] = "six_class_2m"
-    f["cloud_sw_inhomog"] = 0.44
+    f["cloud_sw_inhomog"] = 0.58
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True
