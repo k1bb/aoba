@@ -1013,7 +1013,7 @@ def _build_education_config(
     g["crm_nx"] = 4
     g["crm_ny"] = 1
     g["dt_host"] = 900.0
-    g["rad_stride"] = 8
+    g["rad_stride"] = 6
     try:
         hw = detect_hardware_profile()
         chunks = compute_optimal_chunks(4, 16, 4, 1, hw=hw)
@@ -1029,8 +1029,8 @@ def _build_education_config(
     f["ocean_stride"] = 4
     f["ocean_bgc_stride"] = 4
     f["enable_seaice_drift"] = True
-    f["enable_seaice_evp_itd"] = False
-    f["enable_ogcm_fct_zstar"] = False
+    f["enable_seaice_evp_itd"] = True
+    f["enable_ogcm_fct_zstar"] = True
     f["enable_nonoro_gwd"] = False
     f["enable_crm_self_distill"] = True
     f["enable_rad_self_distill"] = True
@@ -1221,6 +1221,7 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
 
     lat_arr = None
     lon_arr = None
+    surf_arr = None
     live_p = run_dir / "live_preview.npz"
     if live_p.is_file():
         try:
@@ -1228,8 +1229,11 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                 if "lat_deg" in npz and "lon_deg" in npz:
                     lat_arr = np.asarray(npz["lat_deg"], dtype=np.float64)
                     lon_arr = np.asarray(npz["lon_deg"], dtype=np.float64)
+                    if "surf_type" in npz:
+                        surf_arr = np.asarray(npz["surf_type"], dtype=np.int8)
                     idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
-                    t2_arr = np.asarray(npz["t_2m_k"], dtype=np.float64) if "t_2m_k" in npz else None
+                    t2_key = "t2_k" if "t2_k" in npz else ("t_2m_k" if "t_2m_k" in npz else None)
+                    t2_arr = np.asarray(npz[t2_key], dtype=np.float64) if t2_key else None
                     pr_arr = np.asarray(npz["precip_mm_day"], dtype=np.float64) if "precip_mm_day" in npz else None
                     sim_d = float(npz["sim_days"]) if "sim_days" in npz else 0.0
                     yr_now = round(default_start_year + sim_d / 365.2425, 4)
@@ -1258,9 +1262,12 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
             if "lat_cell" in ds_m and "lon_cell" in ds_m:
                 lat_arr = np.rad2deg(np.asarray(ds_m["lat_cell"].values, dtype=np.float64))
                 lon_arr = np.rad2deg(np.asarray(ds_m["lon_cell"].values, dtype=np.float64))
+            if "surf_type" in ds_m:
+                surf_arr = np.asarray(ds_m["surf_type"].values, dtype=np.int8)
             ds_m.close()
         if lat_arr is not None and lon_arr is not None:
             idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
+            is_ocean_cell = bool(surf_arr is not None and idx_p < len(surf_arr) and int(surf_arr[idx_p]) == 0)
             for y_dir in sorted(run_dir.glob("year_*")):
                 mz = y_dir / "monthly.zarr"
                 if not mz.is_dir():
@@ -1271,7 +1278,18 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
                 yr_idx = int(m_yr.group(1)) if m_yr else None
                 try:
                     ds = xr.open_zarr(mz, consolidated=False)
-                    t2_v = ds["t_2m_k"].isel(cell=idx_p).values if "t_2m_k" in ds else None
+                    if "t2_k" in ds:
+                        t2_v = ds["t2_k"].isel(cell=idx_p).values
+                    elif "t_2m_k" in ds:
+                        t2_v = ds["t_2m_k"].isel(cell=idx_p).values
+                    elif is_ocean_cell and "t_ocean_ml" in ds:
+                        t2_v = ds["t_ocean_ml"].isel(cell=idx_p).values
+                    elif "t_canopy" in ds:
+                        t2_v = ds["t_canopy"].isel(cell=idx_p).values
+                    elif "t_ocean_ml" in ds:
+                        t2_v = ds["t_ocean_ml"].isel(cell=idx_p).values
+                    else:
+                        t2_v = None
                     pr_v = ds["precip_mm_day"].isel(cell=idx_p).values if "precip_mm_day" in ds else None
                     ds.close()
                     if t2_v is not None and pr_v is not None and len(t2_v) > 0:
@@ -2580,7 +2598,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="globe-card">
         <div class="globe-head">
-          <h3 data-i18n="edu_g_precip_jet">🌧️ 降水量 ＆ 偏西風 (250hPa)</h3>
+          <h3 data-i18n="edu_g_precip_jet">🌧️ 降水量 ＆ 250 hPa風</h3>
           <button class="globe-fs-btn" onclick="openGlobeTheater('olr')" title="全画面表示 / Fullscreen">⛶</button>
         </div>
         <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
@@ -2814,7 +2832,7 @@ const I18N = {
     edu_btn_tokyo: "📍 東京に戻す",
     edu_g_rgb: "🛰️ ひまわり True-Color RGB",
     edu_g_t2_wind: "🌡️ 地表気温 T₂ [°C] ＆ 10m風",
-    edu_g_precip_jet: "🌧️ 降水量 ＆ 偏西風 (250hPa)",
+    edu_g_precip_jet: "🌧️ 降水量 ＆ 250 hPa風",
     edu_g_sst_flow: "🌊 海面水温 SST [°C] ＆ 海流",
     edu_chart_t2_title: "🌡️ 気温の推移（全球平均 vs 選択地点）[°C]",
     edu_chart_pr_title: "🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]",
@@ -3014,7 +3032,7 @@ const I18N = {
     edu_btn_tokyo: "📍 Reset to Tokyo",
     edu_g_rgb: "🛰️ Himawari True-Color RGB",
     edu_g_t2_wind: "🌡️ Surface Temp T₂ & 10m Wind",
-    edu_g_precip_jet: "🌧️ Precip & Jet Stream (250 hPa)",
+    edu_g_precip_jet: "🌧️ Precip & 250 hPa Wind",
     edu_g_sst_flow: "🌊 Sea Surface Temp & Currents",
     edu_chart_t2_title: "🌡️ Temperature History (Global Mean vs Pinned Point) [°C]",
     edu_chart_pr_title: "🌧️ Precipitation History (Global Mean vs Pinned Point) [mm d⁻¹]",
@@ -6003,24 +6021,48 @@ function drawEduEmisEditor() {
   ctx.clearRect(0, 0, L.W, L.H);
   ctx.fillStyle = "#070b12"; ctx.fillRect(0, 0, L.W, L.H);
 
-  // Shaded read-only historical region + bright 'イマココ (Now)' vertical marker when Past + Future view is active
+  // Shaded read-only historical region (1850..presentYear) when Past + Future view is active
   if (EDU.emisShowHistory) {
-    const nowYr = EDU.presentYear || 2026;
-    const xNow = toX(Math.min(L.xMax, Math.max(L.xMin, nowYr)));
+    const splitYr = EDU.presentYear || 2026;
+    const xSplit = toX(Math.min(L.xMax, Math.max(L.xMin, splitYr)));
     ctx.fillStyle = "rgba(51, 65, 85, 0.22)";
-    ctx.fillRect(L.padL, L.padT, Math.max(0, xNow - L.padL), ph);
-    ctx.strokeStyle = "rgba(251, 191, 36, 0.85)"; ctx.setLineDash([5, 3]); ctx.lineWidth = 2.0;
-    ctx.beginPath(); ctx.moveTo(xNow, L.padT); ctx.lineTo(xNow, L.H - L.padB); ctx.stroke(); ctx.setLineDash([]);
-    const nowLbl = LANG === "ja" ? `📍 イマココ (${nowYr})` : `📍 NOW (${nowYr})`;
-    ctx.font = "bold 10.5px sans-serif";
-    const ntw = ctx.measureText(nowLbl).width + 10;
-    const nbx = Math.max(L.padL, Math.min(L.W - L.padR - ntw, xNow - ntw * 0.5));
-    ctx.fillStyle = "rgba(180, 83, 9, 0.90)";
-    ctx.fillRect(nbx, L.padT + 2, ntw, 16);
-    ctx.fillStyle = "#fef3c7"; ctx.textAlign = "center";
-    ctx.fillText(nowLbl, nbx + ntw * 0.5, L.padT + 13.5);
+    ctx.fillRect(L.padL, L.padT, Math.max(0, xSplit - L.padL), ph);
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.45)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(xSplit, L.padT); ctx.lineTo(xSplit, L.H - L.padB); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "#94a3b8"; ctx.font = "10.5px sans-serif"; ctx.textAlign = "left";
     ctx.fillText(LANG === "ja" ? "🔒 過去 (変更不可)" : "🔒 Historical (locked)", L.padL + 8, L.padT + 14);
+  }
+  // Bright 'イマココ' vertical marker at the CURRENT SIMULATION POSITION (not fixed 2026)
+  if (EDU.currentSimYear != null && isFinite(EDU.currentSimYear)) {
+    const simYr = Number(EDU.currentSimYear);
+    const simIso = _decimalYearToIsoDate(simYr);
+    const simShort = simIso.slice(0, 7);
+    if (simYr >= L.xMin && simYr <= L.xMax) {
+      const xSim = toX(simYr);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.92)"; ctx.setLineDash([5, 3]); ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.moveTo(xSim, L.padT); ctx.lineTo(xSim, L.H - L.padB); ctx.stroke(); ctx.setLineDash([]);
+      const simLbl = LANG === "ja" ? `📍 イマココ (${simShort})` : `📍 SIM (${simShort})`;
+      ctx.font = "bold 10.5px sans-serif";
+      const ntw = ctx.measureText(simLbl).width + 10;
+      const nbx = Math.max(L.padL, Math.min(L.W - L.padR - ntw, xSim - ntw * 0.5));
+      ctx.fillStyle = "rgba(180, 83, 9, 0.92)";
+      ctx.fillRect(nbx, L.padT + 2, ntw, 16);
+      ctx.fillStyle = "#fef3c7"; ctx.textAlign = "center";
+      ctx.fillText(simLbl, nbx + ntw * 0.5, L.padT + 13.5);
+    } else {
+      const isBefore = simYr < L.xMin;
+      const simLbl = LANG === "ja"
+        ? (isBefore ? `◀ 📍 イマココ: ${simIso} (スピンアップ)` : `📍 イマココ: ${simIso} ▶`)
+        : (isBefore ? `◀ 📍 SIM: ${simIso} (Spinup)` : `📍 SIM: ${simIso} ▶`);
+      ctx.font = "bold 10.5px sans-serif";
+      const ntw = ctx.measureText(simLbl).width + 12;
+      const nbx = isBefore ? (L.padL + 6) : (L.W - L.padR - ntw - 6);
+      const nby = EDU.emisShowHistory && isBefore ? (L.padT + 20) : (L.padT + 4);
+      ctx.fillStyle = "rgba(180, 83, 9, 0.90)";
+      ctx.fillRect(nbx, nby, ntw, 17);
+      ctx.fillStyle = "#fef3c7"; ctx.textAlign = "left";
+      ctx.fillText(simLbl, nbx + 6, nby + 12);
+    }
   }
 
   // Grid & Zero line
@@ -6286,7 +6328,7 @@ async function fetchEduTimeseries() {
     drawEduEmisEditor();
     const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length && fut.co2_ppmv[fut.co2_ppmv.length - 1] != null) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : (d.active_co2_fallback != null ? d.active_co2_fallback : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-"));
     const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : (fut.live_global ? fut.live_global.t2_c : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : (hist.live_global ? hist.live_global.t2_c : null)));
-    const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : (hist.live_point ? hist.live_point.t2_c : null)));
+    const lastPT = (fut.live_point && fut.live_point.t2_c != null) ? fut.live_point.t2_c : ((fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : ((hist.live_point && hist.live_point.t2_c != null) ? hist.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : null)));
     document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? _decimalYearToIsoDate(Number(lastYr)) : "-";
     document.getElementById("edu-kpi-co2").textContent = (lastCo2 !== "-" && lastCo2 != null) ? Number(lastCo2).toFixed(1) : "-";
     document.getElementById("edu-kpi-gt").textContent = lastGT != null ? `${Number(lastGT).toFixed(1)}°C` : "-";
