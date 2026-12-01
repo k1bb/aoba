@@ -1031,12 +1031,13 @@ def _build_education_config(
     f["enable_seaice_drift"] = True
     f["enable_seaice_evp_itd"] = True
     f["enable_ogcm_fct_zstar"] = True
+    f["enable_ogcm_scale_aware_redi"] = True
     f["enable_nonoro_gwd"] = False
     f["enable_crm_self_distill"] = True
     f["enable_rad_self_distill"] = True
     f["enable_distill_shadow_diag"] = True
-    # G4/16L coarse vertical grid under-resolves thin MBL stratocumulus vs 64L (0.44); raise chi_SW to balance ASR
-    f["cloud_sw_inhomog"] = 0.72
+    # G4/16L with Dust-INP supercooled cloud phase: 0.62 balances tropical warm pool & polar sea ice
+    f["cloud_sw_inhomog"] = 0.62
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True
