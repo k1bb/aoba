@@ -644,10 +644,13 @@ def _ogcm_kpp_mixing_core(
     in_bl_contig = torch.cat([wet_c[0:1].to(torch.int32), in_bl_contig[1:]], dim=0)
     h_bl_ri = (h_c * in_bl_contig.to(dtype)).sum(dim=0)
 
+    # Large et al. (1994, Sec. 4) & Danabasoglu et al. (2006) KPP stable boundary layer:
+    # cap h_bl by the Ekman depth h_ek under stabilizing buoyancy forcing (b0 > 0), without
+    # hard-capping by single-scale Monin-Obukhov length h_mo (which collapses summer polar
+    # and tropical mixed layers to 2-7 m under solar heating or sea-ice melt; bulk Ri_b
+    # already encodes surface buoyancy stratification self-consistently).
     h_ek = 0.7 * u_star_o / f_abs
-    h_mo = (u_star_o ** 3) / (C.VON_KARMAN * torch.clamp(b0_sfc, min=1.0e-12))
-    h_stab_cap = torch.minimum(h_ek, h_mo)
-    h_bl = torch.where(b0_sfc > 1.0e-11, torch.minimum(h_bl_ri, torch.maximum(h_stab_cap, h_c[0])), h_bl_ri)
+    h_bl = torch.where(b0_sfc > 1.0e-11, torch.minimum(h_bl_ri, torch.maximum(h_ek, h_c[0])), h_bl_ri)
     h_bl = torch.clamp(h_bl, min=h_c[0], max=h_col_safe) * is_ocn_f
 
     sigma = z_int_m / torch.clamp(h_bl.unsqueeze(0), min=1.0)

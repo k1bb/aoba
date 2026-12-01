@@ -635,10 +635,10 @@ def _compute_four_band_radiation_chunked(
         theta_700 = (w_700 * theta_c).sum(dim=0)
         lts_k = theta_700 - theta_c[0]
         pw_kg_m2 = (rh * dz * torch.clamp(qv, min=0.0)).sum(dim=0)
-        f_unstable = torch.clamp((19.0 - lts_k) / 7.0, 0.0, 1.0)
-        f_moist = torch.clamp((pw_kg_m2 - 12.0) / 14.0, 0.0, 1.0)
+        f_unstable = torch.clamp((20.5 - lts_k) / 5.5, 0.0, 1.0)
+        f_moist = torch.clamp((pw_kg_m2 - 9.0) / 9.0, 0.0, 1.0)
         f_conv = f_unstable * f_moist
-        chi_rel = (1.45 * (1.0 - f_conv) + 0.65 * f_conv).unsqueeze(0)
+        chi_rel = (1.50 * (1.0 - f_conv) + 0.58 * f_conv).unsqueeze(0)
         if isinstance(rel, torch.Tensor):
             rel = torch.clamp(rel / chi_rel, min=3.0, max=40.0)
         else:

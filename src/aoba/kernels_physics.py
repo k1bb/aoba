@@ -4634,9 +4634,7 @@ kernel void ogcm_kpp_vdiff_col(
     float h_bl = h_bl_ri;
     if (b0 > 1.0e-11f) {
         float h_ek = 0.7f * ustar / f_abs[c];
-        float h_mo = ustar3 / (vk * max(b0, 1.0e-12f));
-        float h_stab_cap = min(h_ek, h_mo);
-        h_bl = min(h_bl_ri, max(h_stab_cap, h0));
+        h_bl = min(h_bl_ri, max(h_ek, h0));
     }
     h_bl = clamp(h_bl, h0, h_col_safe[c]);
     h_bl_out[c] = h_bl;
