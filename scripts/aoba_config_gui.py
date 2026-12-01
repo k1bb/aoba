@@ -941,6 +941,36 @@ def _find_edu_picontrol_bundle() -> dict[str, Any]:
     return _inspect_edu_dir(get_output_dir("education_picontrol_g4"), "local")
 
 
+def _load_edu_volcano_markers(min_so2_tg: float = 0.5) -> list[dict[str, Any]]:
+    """Load major historical volcanic eruptions (CMIP7 v2.2.1) with valid lat/lon for RGB globe red markers."""
+    csv_p = _SRC_DIR / "aoba" / "assets" / "volcanic_eruptions_cmip7.csv"
+    if not csv_p.is_file():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        with csv_p.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                so2_s = (row.get("so2_tg") or "").strip()
+                lat_s = (row.get("lat_deg") or "").strip()
+                lon_s = (row.get("lon_deg") or "").strip()
+                dy_s = (row.get("decimal_year") or "").strip()
+                if not (so2_s and lat_s and lon_s and dy_s):
+                    continue
+                so2_v = float(so2_s)
+                if so2_v < float(min_so2_tg):
+                    continue
+                out.append({
+                    "year": round(float(dy_s), 3),
+                    "name": (row.get("volcano_name") or "Volcano").strip(),
+                    "lat": round(float(lat_s), 2),
+                    "lon": round(float(lon_s), 2),
+                    "so2": round(so2_v, 2),
+                })
+    except Exception:
+        pass
+    return out
+
+
 def _find_edu_historical_bundle(source: str = "auto", custom_dir: str = "") -> dict[str, Any]:
     src = str(source or "auto").strip().lower()
     bundled_p = _REPO_ROOT / "data" / "education" / "historical_g4"
@@ -1054,7 +1084,20 @@ def _nearest_cell_index(lat_deg_arr: np.ndarray, lon_deg_arr: np.ndarray, lat_q:
     return int(np.argmax(dot))
 
 
-def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, default_start_year: float = 2025.0) -> dict[str, Any]:
+def _read_run_start_year(run_dir: Path, fallback: float) -> float:
+    """Read `start_date = "YYYY-..."` from `run_config.toml` if present, else return fallback."""
+    toml_p = run_dir / "run_config.toml"
+    if toml_p.is_file():
+        try:
+            m = re.search(r'start_date\s*=\s*"(\d{4})-', toml_p.read_text(encoding="utf-8", errors="ignore"))
+            if m:
+                return float(int(m.group(1)))
+        except OSError:
+            pass
+    return float(fallback)
+
+
+def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, default_start_year: float = 2026.0) -> dict[str, Any]:
     """Extract monthly/annual global-mean AND nearest-point (lat_q, lon_q) T2 [degC] & Precip [mm/d] series (NaN-safe)."""
     out: dict[str, Any] = {
         "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
@@ -1064,6 +1107,7 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
     }
     if not run_dir.exists() or not run_dir.is_dir():
         return out
+    default_start_year = _read_run_start_year(run_dir, default_start_year)
 
     csv_p = run_dir / "spinup_monitor.csv"
     if csv_p.is_file():
@@ -1875,13 +1919,14 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .rst-preview { background: #080d14; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-family: var(--mono); font-size: 11.5px; color: #a5f3fc; word-break: break-all; line-height: 1.5; white-space: pre-wrap; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
   body.edu-mode .research-only { display: none !important; }
-  #edu-root { display: none; max-width: 1460px; margin: 0 auto; padding: 16px 20px 36px; }
+  #edu-root { display: none; max-width: 1860px; margin: 0 auto; padding: 10px 18px 24px; }
   body.edu-mode #edu-root { display: block; }
-  .edu-top-grid { display: grid; grid-template-columns: 1.65fr 1fr; gap: 14px; margin-bottom: 14px; }
-  @media (max-width: 1020px) { .edu-top-grid { grid-template-columns: 1fr; } }
-  .edu-globes-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 14px; }
-  @media (max-width: 960px) { .edu-globes-3 { grid-template-columns: 1fr; } }
-  .edu-charts-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .edu-top-grid { display: grid; grid-template-columns: 1.75fr 1fr; gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 1080px) { .edu-top-grid { grid-template-columns: 1fr; } }
+  .edu-globes-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 4px; }
+  @media (max-width: 1200px) { .edu-globes-4 { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 680px) { .edu-globes-4 { grid-template-columns: 1fr; } }
+  .edu-charts-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   @media (max-width: 960px) { .edu-charts-2 { grid-template-columns: 1fr; } }
   .edu-preset-btn { padding: 4px 10px; font-size: 11.5px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); cursor: pointer; }
   .edu-preset-btn:hover { border-color: var(--accent); color: #fff; }
@@ -2381,15 +2426,15 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
           <div style="display:inline-flex; border:1px solid var(--border); border-radius:999px; overflow:hidden; background:var(--panel-2);">
-            <button id="edu-emis-span-fut" class="edu-preset-btn" style="border:none; border-radius:0; background:rgba(14,165,233,0.25); color:#e0f2fe; font-weight:700;" onclick="setEduEmisSpan(false)" data-i18n="edu_span_fut">未来のみ</button>
             <button id="edu-emis-span-all" class="edu-preset-btn" style="border:none; border-radius:0;" onclick="setEduEmisSpan(true)" data-i18n="edu_span_all">過去＋未来</button>
+            <button id="edu-emis-span-fut" class="edu-preset-btn" style="border:none; border-radius:0; background:rgba(14,165,233,0.25); color:#e0f2fe; font-weight:700;" onclick="setEduEmisSpan(false)" data-i18n="edu_span_fut">未来のみ</button>
           </div>
           <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp119')" data-i18n="edu_ssp119">🌿 脱炭素 (SSP1-1.9)</button>
           <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp245')" data-i18n="edu_ssp245">⚖️ 中庸 (SSP2-4.5)</button>
           <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp585')" data-i18n="edu_ssp585">🔥 高排出 (SSP5-8.5)</button>
         </div>
       </div>
-      <canvas id="eduEmisCanvas" width="820" height="250" style="width:100%; height:240px; cursor:ns-resize;"></canvas>
+      <canvas id="eduEmisCanvas" width="1040" height="220" style="width:100%; height:210px; cursor:ns-resize;"></canvas>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; font-size:12px; color:var(--muted);">
         <span id="edu-emis-budget">2025–2100 累計排出量: - Gt CO₂</span>
         <span data-i18n="edu_emis_hint">点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)</span>
@@ -2446,7 +2491,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <button onclick="resetEduPinTokyo()" style="padding:3px 9px; font-size:11.5px;" data-i18n="edu_btn_tokyo">📍 東京に戻す</button>
       </div>
     </div>
-    <div class="edu-globes-3">
+    <div class="edu-globes-4">
       <div class="globe-card">
         <div class="globe-head">
           <h3 data-i18n="edu_g_rgb">🛰️ ひまわり True-Color RGB</h3>
@@ -2472,17 +2517,29 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
         <div class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
       </div>
+      <div class="globe-card">
+        <div class="globe-head">
+          <h3 data-i18n="edu_g_sst_flow">🌊 海面水温 SST [°C] ＆ 海流</h3>
+          <button class="globe-fs-btn" onclick="openGlobeTheater('sst')" title="全画面表示 / Fullscreen">⛶</button>
+        </div>
+        <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
+          <canvas id="eduGlobeSST" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;"></canvas>
+          <canvas id="eduGlobeSSTStream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
+        </div>
+        <div class="cbar" style="background:linear-gradient(90deg, #172554, #1d4ed8, #06b6d4, #22c55e, #facc15, #f97316, #b91c1c);"></div>
+        <div class="cbar-labels"><span>-2°C</span><span>+6°C</span><span>+15°C</span><span>+24°C</span><span>+32°C</span></div>
+      </div>
     </div>
   </div>
 
   <div class="edu-charts-2">
     <div class="card">
       <h2 style="margin:0 0 6px;" data-i18n="edu_chart_t2_title">🌡️ 気温の推移（全球平均 vs 選択地点）[°C]</h2>
-      <canvas id="eduTempChart" width="640" height="260" style="width:100%; height:250px;"></canvas>
+      <canvas id="eduTempChart" width="820" height="225" style="width:100%; height:215px;"></canvas>
     </div>
     <div class="card">
       <h2 style="margin:0 0 6px;" data-i18n="edu_chart_pr_title">🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]</h2>
-      <canvas id="eduPrecipChart" width="640" height="260" style="width:100%; height:250px;"></canvas>
+      <canvas id="eduPrecipChart" width="820" height="225" style="width:100%; height:215px;"></canvas>
     </div>
   </div>
 </section>
@@ -2683,6 +2740,7 @@ const I18N = {
     edu_globes_title: "🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）",
     edu_btn_tokyo: "📍 東京に戻す",
     edu_g_rgb: "🛰️ ひまわり True-Color RGB",
+    edu_g_sst_flow: "🌊 海面水温 SST [°C] ＆ 海流",
     edu_chart_t2_title: "🌡️ 気温の推移（全球平均 vs 選択地点）[°C]",
     edu_chart_pr_title: "🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]",
     btn_restart_cfg: "リスタート設定",
@@ -2880,6 +2938,7 @@ const I18N = {
     edu_globes_title: "🌏 Live Earth Globes (Drag to rotate · Click anywhere to pin location)",
     edu_btn_tokyo: "📍 Reset to Tokyo",
     edu_g_rgb: "🛰️ Himawari True-Color RGB",
+    edu_g_sst_flow: "🌊 Sea Surface Temp & Currents",
     edu_chart_t2_title: "🌡️ Temperature History (Global Mean vs Pinned Point) [°C]",
     edu_chart_pr_title: "🌧️ Precipitation History (Global Mean vs Pinned Point) [mm d⁻¹]",
     btn_restart_cfg: "Restart",
@@ -4966,6 +5025,46 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
   ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R*1.09, 0, Math.PI*2); ctx.fill();
   ctx.drawImage(canvas._offCv, 0, 0);
 
+  // Red glowing volcanic eruption markers on RGB globe for active CMIP7 historical eruptions
+  if (typeof EDU !== "undefined" && EDU.volcanoes && EDU.volcanoes.length && EDU.currentSimYear != null) {
+    const sy = EDU.currentSimYear;
+    const sinL0v = Math.sin(lat0Rad), cosL0v = Math.cos(lat0Rad);
+    const scV = geo.R / 150.0;
+    ctx.save();
+    for (const v of EDU.volcanoes) {
+      const age = sy - v.year;
+      if (age < -0.05 || age > 1.6) continue;
+      const phi = v.lat * deg2rad, dl = (v.lon - lon0) * deg2rad;
+      const z = sinL0v * Math.sin(phi) + cosL0v * Math.cos(phi) * Math.cos(dl);
+      if (z <= 0.03) continue;
+      const px = geo.cx + geo.R * Math.cos(phi) * Math.sin(dl);
+      const py = geo.cy - geo.R * (cosL0v * Math.sin(phi) - sinL0v * Math.cos(phi) * Math.cos(dl));
+      const fade = Math.max(0.15, 1.0 - Math.max(0, age) / 1.6);
+      const pulse = 0.85 + 0.25 * Math.sin(performance.now() / 180);
+      const mag = Math.min(2.2, 0.7 + 0.55 * Math.log10(1.0 + v.so2));
+      const rGlow = scV * 11.0 * mag * pulse;
+      const rg = ctx.createRadialGradient(px, py, 0, px, py, rGlow);
+      rg.addColorStop(0, `rgba(255, 55, 55, ${(0.95 * fade).toFixed(2)})`);
+      rg.addColorStop(0.45, `rgba(239, 68, 68, ${(0.55 * fade).toFixed(2)})`);
+      rg.addColorStop(1, "rgba(220, 38, 38, 0)");
+      ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(px, py, rGlow, 0, Math.PI * 2); ctx.fill();
+      const tri = scV * 4.8 * mag;
+      ctx.fillStyle = `rgba(255, 45, 45, ${fade.toFixed(2)})`;
+      ctx.strokeStyle = `rgba(255, 235, 200, ${(0.9 * fade).toFixed(2)})`;
+      ctx.lineWidth = Math.max(1.0, scV * 1.0);
+      ctx.beginPath();
+      ctx.moveTo(px, py - tri); ctx.lineTo(px + tri * 0.9, py + tri * 0.75); ctx.lineTo(px - tri * 0.9, py + tri * 0.75); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      if (W >= 280) {
+        ctx.font = `bold ${Math.max(10, Math.round(scV * 10))}px sans-serif`;
+        ctx.fillStyle = `rgba(254, 202, 202, ${fade.toFixed(2)})`;
+        ctx.textAlign = "center";
+        ctx.fillText(`🌋 ${v.name}`, px, py - tri - 4);
+      }
+    }
+    ctx.restore();
+  }
+
   // Crisp 2D additive overlay for bright lightning cores, red sprites, ELVES EMP rings, Blue Jets & Gigantic Jets
   if (useTLE && (lightU8 || spriteU8 || elvesU8 || bjetU8 || gjetU8)) {
     const sinL0 = Math.sin(lat0Rad), cosL0 = Math.cos(lat0Rad);
@@ -5561,8 +5660,10 @@ function animateGlobes(ts) {
         _lastRenderKey = rKey;
         renderOneGlobe("eduGlobeT2", "t2", geo);
         renderOneGlobe("eduGlobePrecip", "olr", geo);
+        renderOneGlobe("eduGlobeSST", "sst", geo);
         drawEduPinOverlay("eduGlobeT2", geo);
         drawEduPinOverlay("eduGlobePrecip", geo);
+        drawEduPinOverlay("eduGlobeSST", geo);
       }
     } else {
       if (needHero) {
@@ -5587,14 +5688,15 @@ function animateGlobes(ts) {
     }
   }
 
-  // Smooth 60 FPS Nullschool particle streamline advection (Globe #5 and Fullscreen Ocean Theater)
+  // Smooth 60 FPS Nullschool particle streamline advection (Globe #5, Fullscreen Ocean Theater, and Education SST+Currents Globe)
   if (MON.raster && (!_theaterOpen || _theaterPanel === "ocn")) {
-    const miniOn = document.getElementById("ocn-stream-mini")?.checked ?? true;
-    const ocnMode = document.getElementById("ocn-panel-mode")?.value || "ocean";
+    const useEduStream = eduOn && !_theaterOpen;
+    const miniOn = useEduStream ? true : (document.getElementById("ocn-stream-mini")?.checked ?? true);
+    const ocnMode = useEduStream ? "ocean" : (document.getElementById("ocn-panel-mode")?.value || "ocean");
     const isOcnM = (ocnMode === "ocean") && !MON.raster.ocn_is_wind && !!(MON.rawOcnU && MON.rawOcnV);
     const uArr = isOcnM ? MON.rawOcnU : MON.rawWindU;
     const vArr = isOcnM ? MON.rawOcnV : MON.rawWindV;
-    const targetStreamId = (_theaterOpen && _theaterPanel === "ocn") ? "globeTheaterStream" : "globeOCNStream";
+    const targetStreamId = (_theaterOpen && _theaterPanel === "ocn") ? "globeTheaterStream" : (useEduStream ? "eduGlobeSSTStream" : "globeOCNStream");
     if (miniOn && uArr && vArr) {
       if (STREAM_STATE.mini.length === 0) resetStreamParticles();
       const tGeo = (_theaterOpen && _theaterPanel === "ocn") ? getTheaterGeo() : null;
@@ -5944,7 +6046,7 @@ function _bindEduInteractions() {
     cv.addEventListener("pointerup", () => { EDU.dragIdx = -1; drawEduEmisEditor(); });
   }
   // 2. Drag-rotate & Click-to-pin on all 3 Education Globes
-  for (const cid of ["eduGlobeHima", "eduGlobeT2", "eduGlobePrecip"]) {
+  for (const cid of ["eduGlobeHima", "eduGlobeT2", "eduGlobePrecip", "eduGlobeSST"]) {
     const gc = document.getElementById(cid);
     if (!gc) continue;
     let downX = 0, downY = 0, moved = false;
@@ -6017,6 +6119,7 @@ async function fetchEduStatusAndSeries() {
       EDU.historical = d.historical;
       EDU.picontrol = d.picontrol;
       EDU.presentYear = d.present_year || 2026;
+      EDU.volcanoes = d.volcanoes || [];
       const stEl = document.getElementById("edu-hist-status");
       const admEl = document.getElementById("edu-admin-status");
       const hi = d.historical || {}, pi = d.picontrol || {};
@@ -6082,14 +6185,18 @@ function _drawEduLineChart(canvasId, seriesList, unitLabel) {
       }
     }
   });
-  let xMin = 1850, xMax = 2100;
+  const presYr = EDU.presentYear || 2026;
+  let xMin = EDU.emisShowHistory ? 1850 : presYr, xMax = 2100;
   if (allX.length) {
     const dMin = Math.min(...allX), dMax = Math.max(...allX);
     if ((dMax - dMin) < 12) {
       xMin = Math.floor(dMin);
       xMax = Math.max(xMin + 5, Math.ceil(dMax + 1));
+    } else if (dMin < 1800) {
+      xMin = Math.floor(dMin);
+      xMax = Math.ceil(dMax + 5);
     } else {
-      xMin = Math.min(1850, Math.floor(dMin));
+      xMin = Math.floor(dMin);
       xMax = Math.max(2100, Math.ceil(dMax));
     }
   }
@@ -6099,10 +6206,10 @@ function _drawEduLineChart(canvasId, seriesList, unitLabel) {
   const toX = x => padL + ((x - xMin) / Math.max(0.1, xMax - xMin)) * pw;
   const toY = y => padT + (1.0 - (y - yMin) / Math.max(1e-6, yMax - yMin)) * ph;
 
-  if (2025 >= xMin && 2025 <= xMax) {
-    const x2025 = toX(2025);
+  if (presYr > xMin && presYr < xMax) {
+    const xPres = toX(presYr);
     ctx.strokeStyle = "rgba(250,204,21,0.35)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(x2025, padT); ctx.lineTo(x2025, H - padB); ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(xPres, padT); ctx.lineTo(xPres, H - padB); ctx.stroke(); ctx.setLineDash([]);
   }
 
   ctx.font = "10.5px monospace"; ctx.textAlign = "right";
@@ -6112,9 +6219,11 @@ function _drawEduLineChart(canvasId, seriesList, unitLabel) {
     ctx.fillStyle = "#94a3b8"; ctx.fillText(v.toFixed(1), padL - 6, y + 4);
   }
   ctx.textAlign = "center";
-  const xTicks = (xMax - xMin) <= 15
-    ? Array.from({ length: Math.min(8, Math.round(xMax - xMin) + 1) }, (_, i) => Math.round(xMin + i * (xMax - xMin) / Math.max(1, Math.min(7, Math.round(xMax - xMin)))))
-    : [1850, 1900, 1950, 2000, 2025, 2050, 2075, 2100];
+  const xSpan = xMax - xMin;
+  const nTicks = Math.min(7, Math.max(2, Math.round(xSpan)));
+  const xTicks = (xSpan <= 40 || xMin < 1800 || xMin >= 2020)
+    ? Array.from({ length: nTicks + 1 }, (_, i) => Math.round(xMin + (i * xSpan) / nTicks))
+    : [1850, 1900, 1950, 2000, presYr, 2050, 2075, 2100];
   for (const yr of xTicks) {
     if (yr < xMin || yr > xMax) continue;
     const x = toX(yr);
@@ -7247,6 +7356,7 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                 "present_year": _edu_present_year(),
                 "picontrol": pi,
                 "historical": hist,
+                "volcanoes": _load_edu_volcano_markers(0.5),
                 "ssp_guides": _EDU_SSP_GUIDES,
                 "decadal_years": _EDU_DECADAL_YEARS,
                 "managed_run": rm.get_managed_status(),
@@ -7268,18 +7378,30 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             if not future_dir_str:
                 future_dir_str = rm.proc_out_dir or rm.last_watch_dir
             hist = _find_edu_historical_bundle(src_req, cdir_req)
+            pi = _find_edu_picontrol_bundle()
             empty_ts = {
                 "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
                 "point_years": [], "point_t2_c": [], "point_precip": [], "live_global": None, "live_point": None,
             }
-            hist_ts = _extract_edu_dir_timeseries(Path(hist["dir"]), lat_q, lon_q, default_start_year=1850.0) if hist["has_history_data"] else empty_ts
-            same_as_hist = False
-            if future_dir_str and hist["dir"]:
+            active_is_pi = False
+            if future_dir_str and pi["dir"]:
                 try:
-                    same_as_hist = Path(future_dir_str).expanduser().resolve() == Path(hist["dir"]).expanduser().resolve()
+                    active_is_pi = Path(future_dir_str).expanduser().resolve() == Path(pi["dir"]).expanduser().resolve()
                 except OSError:
-                    same_as_hist = False
-            fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=2025.0) if (future_dir_str and not same_as_hist) else empty_ts
+                    active_is_pi = "picontrol" in future_dir_str.lower()
+            if active_is_pi:
+                # When piControl (0850-1850) is running, plot ONLY piControl so chart starts cleanly at 850 (not mixed with 1850!)
+                hist_ts = empty_ts
+                fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=850.0)
+            else:
+                hist_ts = _extract_edu_dir_timeseries(Path(hist["dir"]), lat_q, lon_q, default_start_year=1850.0) if hist["has_history_data"] else empty_ts
+                same_as_hist = False
+                if future_dir_str and hist["dir"]:
+                    try:
+                        same_as_hist = Path(future_dir_str).expanduser().resolve() == Path(hist["dir"]).expanduser().resolve()
+                    except OSError:
+                        same_as_hist = False
+                fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=float(_edu_present_year())) if (future_dir_str and not same_as_hist) else empty_ts
             self._send_json({
                 "ok": True,
                 "lat": lat_q,
