@@ -1036,8 +1036,8 @@ def _build_education_config(
     f["enable_crm_self_distill"] = True
     f["enable_rad_self_distill"] = True
     f["enable_distill_shadow_diag"] = True
-    # G4/16L with Dust-INP supercooled cloud phase: 0.62 balances tropical warm pool & polar sea ice
-    f["cloud_sw_inhomog"] = 0.62
+    # G4/16L with Dust-INP supercooled cloud phase + LTS/PW chi_SW: 0.70 balances global NetTOA ~ 0
+    f["cloud_sw_inhomog"] = 0.70
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True
