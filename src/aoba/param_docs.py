@@ -318,6 +318,18 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "自然起源エアロゾル（海塩・海洋 DMS 硫酸塩・山火事 BC/OC）の 3D 放出・輸送・乾湿沈着を有効化。",
         "en": "Enable 3D prognostic natural aerosols (sea salt, marine DMS sulfate, wildfire BC/OC) with dry/wet deposition.",
     },
+    "enable_anthro_aerosols": {
+        "ja": "人為起源エアロゾル（SO₂→硫酸塩・黒色炭素 BC・有機炭素 OC）の境界条件排出を有効化（直接放射・CCN・積雪BC暗化へ自動結合）。",
+        "en": "Enable anthropogenic aerosol boundary emissions (SO2->SO4, BC, OC), automatically coupled to direct radiation, CCN, and snow BC darkening.",
+    },
+    "anthro_aerosol_scenario": {
+        "ja": "人為エアロゾル排出シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'co2_coupled' / 'constant_2020'）。",
+        "en": "Anthropogenic aerosol emission scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'co2_coupled', or 'constant_2020').",
+    },
+    "anthro_aerosol_path": {
+        "ja": "独自の人為エアロゾル排出境界ファイル（地域別 CSV または 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7/CEDS データベースを使用。",
+        "en": "Optional custom anthropogenic aerosol boundary file (regional CSV or 2D lat-lon gridded NPZ); blank uses bundled CMIP7/CEDS inventory.",
+    },
     "enable_aerosol_rad_forcing": {
         "ja": "予報エアロゾル（ダスト・海塩・硫酸塩・BC・OC/SOA）の直接放射強制（短波散乱・吸収）を放射へ結合。",
         "en": "Couple prognostic 5-species aerosols into shortwave/longwave direct radiative transfer.",

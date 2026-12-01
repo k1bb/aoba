@@ -375,12 +375,18 @@ def step_natural_aerosols_column(
     u_star_cell: torch.Tensor | None = None,
     fire_intensity_kw_m: torch.Tensor | None = None,
     rh_3d: torch.Tensor | None = None,
+    anthro_so4_kg_m2s: torch.Tensor | None = None,
+    anthro_bc_kg_m2s: torch.Tensor | None = None,
+    anthro_oc_kg_m2s: torch.Tensor | None = None,
 ) -> None:
-    """Advance natural aerosol columns (emission, buoyant fire plume, PBL mixing, settling, washout) & AOD/CCN."""
+    """Advance natural + optional anthropogenic aerosol columns (emission, plume, PBL mixing, settling, washout) & AOD/CCN."""
     emis_ss, emis_so4 = compute_seasalt_and_dms_emissions(
         surf_type, sst_k, u10_ms, f_seaice, chl_sfc_mg_m3=chl_sfc_mg_m3
     )
-    emis_bc = torch.clamp(fire_bc_kg_m2s, min=0.0) if fire_bc_kg_m2s is not None else torch.zeros_like(emis_ss)
+    if anthro_so4_kg_m2s is not None:
+        emis_so4 = emis_so4 + torch.clamp(anthro_so4_kg_m2s, min=0.0)
+    emis_bc_fire = torch.clamp(fire_bc_kg_m2s, min=0.0) if fire_bc_kg_m2s is not None else torch.zeros_like(emis_ss)
+    emis_bc = emis_bc_fire + (torch.clamp(anthro_bc_kg_m2s, min=0.0) if anthro_bc_kg_m2s is not None else 0.0)
     emis_oc_fire = torch.clamp(fire_oc_kg_m2s, min=0.0) if fire_oc_kg_m2s is not None else torch.zeros_like(emis_ss)
     if soa_oc_kg_m2s is not None:
         soa_pos = torch.clamp(soa_oc_kg_m2s, min=0.0)
@@ -389,6 +395,8 @@ def step_natural_aerosols_column(
     else:
         emis_oc = emis_oc_fire
         aero.emis_soa_kgm2s = torch.zeros_like(emis_ss)
+    if anthro_oc_kg_m2s is not None:
+        emis_oc = emis_oc + torch.clamp(anthro_oc_kg_m2s, min=0.0)
 
     plume_top_m = (
         compute_fire_plume_top_m(fire_intensity_kw_m)

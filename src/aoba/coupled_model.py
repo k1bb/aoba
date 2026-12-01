@@ -125,6 +125,9 @@ class AOBAConfig:
     enable_ogcm_tidal_mixing: bool = True    # St. Laurent et al. (2002) bathymetric roughness internal tidal mixing
     enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active when 3D CRM or SP off)
     enable_natural_aerosols: bool = True     # Map-free sea-salt, marine DMS sulfate, & wildfire BC/OC aerosols
+    enable_anthro_aerosols: bool = False     # Anthropogenic SO2->SO4, BC, & OC boundary emissions (CEDS/CMIP7 or custom)
+    anthro_aerosol_scenario: str = "ssp245"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", or "constant_2020"
+    anthro_aerosol_path: str = ""            # Optional custom regional CSV or gridded lat-lon NPZ boundary file
     enable_aerosol_rad_forcing: bool = True  # Direct SW+LW radiative forcing of BC/OC/SO4/sea-salt aerosols
     enable_snow_bc_darkening: bool = True    # SNICAR snow & sea-ice visible albedo darkening by BC & dust deposition
     enable_bgc_fe_lnox_coupling: bool = True # Dust Fe ocean fertilization & LNOx marine NO3 deposition into FlexPFT
@@ -282,6 +285,7 @@ class AOBAState:
     o3_provider: OzoneForcingProvider | None = None
     volcanic_catalog: object | None = None
     co2_emissions_series: object | None = None
+    anthro_aerosols: object | None = None
     q_conv_diag: torch.Tensor | None = None  # Previous-step 1:1 CRM convective heating [Nz, N_cells] [K s^-1]
     last_sfc_diag_sub: SurfaceFluxDiagnostics | None = None  # Zero-copy ref for optional CMIP7 diagnostics
     last_s_toa: torch.Tensor | None = None                   # Zero-copy ref for TOA incident SW (`rsdt`)
@@ -780,17 +784,21 @@ def init_aoba_model(
         mesh.surf_type, z_topo=mesh.z_topo, t_init=293.15, sigma_topo=mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
     )
     t_ocn_raw_h = 301.0 - 34.0 * (torch.sin(mesh.lat_cell) ** 2)
+    polar_cold = (mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_h < C.T_FREEZE_OCEAN)
     sfc.t_ocean_ml = torch.where(
-        mesh.surf_type == SURF_OCEAN,
-        torch.clamp(t_ocn_raw_h, min=C.T_FREEZE_OCEAN + 0.2),
-        sfc.t_ocean_ml,
+        polar_cold,
+        torch.full_like(t_ocn_raw_h, C.T_FREEZE_OCEAN),
+        torch.where(
+            mesh.surf_type == SURF_OCEAN,
+            torch.clamp(t_ocn_raw_h, min=C.T_FREEZE_OCEAN + 0.2),
+            sfc.t_ocean_ml,
+        ),
     )
     sfc.t_canopy = t_sfc_lat.clone()
     sfc.t_soil = t_sfc_lat.unsqueeze(0).expand_as(sfc.t_soil).clone()
-    polar_cold = (mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_h < C.T_FREEZE_OCEAN)
     sfc.m_seaice = torch.where(
         polar_cold,
-        torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_h) * 450.0, min=200.0, max=1400.0),
+        torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_h) * 650.0, min=350.0, max=2200.0),
         torch.zeros_like(t_ocn_raw_h),
     )
     if str(cfg.planet_preset).strip().lower() != "earth":
@@ -832,15 +840,19 @@ def init_aoba_model(
             sigma_topo=ocn_mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
         )
         t_ocn_raw_f = 301.0 - 34.0 * (torch.sin(ocn_mesh.lat_cell) ** 2)
-        ocn_sfc.t_ocean_ml = torch.where(
-            ocn_mesh.surf_type == SURF_OCEAN,
-            torch.clamp(t_ocn_raw_f, min=C.T_FREEZE_OCEAN + 0.2),
-            ocn_sfc.t_ocean_ml,
-        )
         polar_ocn = (ocn_mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_f < C.T_FREEZE_OCEAN)
+        ocn_sfc.t_ocean_ml = torch.where(
+            polar_ocn,
+            torch.full_like(t_ocn_raw_f, C.T_FREEZE_OCEAN),
+            torch.where(
+                ocn_mesh.surf_type == SURF_OCEAN,
+                torch.clamp(t_ocn_raw_f, min=C.T_FREEZE_OCEAN + 0.2),
+                ocn_sfc.t_ocean_ml,
+            ),
+        )
         ocn_sfc.m_seaice = torch.where(
             polar_ocn,
-            torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_f) * 450.0, min=200.0, max=1400.0),
+            torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_f) * 650.0, min=350.0, max=2200.0),
             torch.zeros_like(t_ocn_raw_f),
         )
         if str(cfg.planet_preset).strip().lower() != "earth":
@@ -5626,7 +5638,7 @@ def step_aoba_model(
                 pres_host_end, _, temp_host_end = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
             return pres_host_end, temp_host_end
 
-        if bool(cfg.enable_natural_aerosols):
+        if bool(cfg.enable_natural_aerosols) or bool(cfg.enable_anthro_aerosols):
             from aoba.aerosols import init_natural_aerosol_state, step_natural_aerosols_column
 
             if model.aerosols is None:
@@ -5668,6 +5680,28 @@ def step_aoba_model(
                     + model.rad_cache.get("sw1_dif", torch.zeros_like(t_air))
                 )
                 soa_oc_cell = compute_bvoc_soa_emission(sfc.surf_type, sfc.bio.lai, sfc.t_canopy, sw_par_cell)
+            anthro_so4_cell = anthro_bc_cell = anthro_oc_cell = None
+            if bool(cfg.enable_anthro_aerosols):
+                from aoba.anthro_aerosols import eval_anthro_aerosol_fluxes, init_anthro_aerosol_inventory
+
+                if model.anthro_aerosols is None:
+                    model.anthro_aerosols = init_anthro_aerosol_inventory(
+                        mesh=mesh,
+                        scenario=str(cfg.anthro_aerosol_scenario),
+                        custom_path=str(cfg.anthro_aerosol_path),
+                        device=atmos.q_n.device,
+                        dtype=atmos.q_n.dtype,
+                    )
+                cal_a = model.calendar.date_at(model.sim_time_sec)
+                dec_yr_a = float(cal_a.year) + (float(cal_a.doy) - 0.5) / max(float(cal_a.days_in_year), 1.0)
+                co2_e_now = float(model.current_co2_anthro_pgc_yr(model.sim_time_sec))
+                anthro_so4_cell, anthro_bc_cell, anthro_oc_cell = eval_anthro_aerosol_fluxes(
+                    model.anthro_aerosols,
+                    decimal_year=dec_yr_a,
+                    device=atmos.q_n.device,
+                    dtype=atmos.q_n.dtype,
+                    co2_anthro_pgc_yr=co2_e_now,
+                )
             p_end, t_end = _get_host_pt_end()
             rh_host_end = torch.clamp(atmos.q_v / torch.clamp(qsat_mixed(t_end, p_end)[0], min=1.0e-7), 0.0, 0.99)
             step_natural_aerosols_column(
@@ -5687,6 +5721,9 @@ def step_aoba_model(
                 u_star_cell=u_star_cell,
                 fire_intensity_kw_m=fire_ib,
                 rh_3d=torch.clamp(rh_host_end, max=0.95),
+                anthro_so4_kg_m2s=anthro_so4_cell,
+                anthro_bc_kg_m2s=anthro_bc_cell,
+                anthro_oc_kg_m2s=anthro_oc_cell,
             )
         # 8b-2. SNICAR Snow/Sea-Ice BC + Dust Albedo Darkening (Flanner et al., 2007, 2009)
         if bool(cfg.enable_snow_bc_darkening):
