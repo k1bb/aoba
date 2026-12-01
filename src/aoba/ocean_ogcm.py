@@ -104,16 +104,16 @@ EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
 KAPPA_GM: float = 800.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 1000.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
-GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
+KAPPA_REDI_HORIZ: float = 500.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
+GM_SLOPE_MAX: float = 5.0e-3        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
 # Vertical mixing: KPP (Large et al., 1994) + Shear + Simmons (2004) Internal Tide + Background
 KPP_RI_CRIT: float = 0.30           # KPP critical bulk Richardson number (Large et al., 1994) [-]
 KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coefficient C_s [-]
-KPP_KV_MAX: float = 0.50            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
-SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]
-SHEAR_NU_0: float = 5.0e-3          # Peak interior shear diffusivity/viscosity at Ri -> 0 [m^2 s^-1]
+KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
+SHEAR_RI_0: float = 0.35            # Critical gradient Ri for interior shear mixing (near Ri_c=0.25) [-]
+SHEAR_NU_0: float = 1.0e-3          # Peak interior shear diffusivity/viscosity at Ri -> 0 [m^2 s^-1]
 TIDAL_E0_WM2: float = 8.0e-3        # Reference internal-tide energy flux over ridge slope (Simmons 2004) [W m^-2]
 TIDAL_SLOPE_REF: float = 4.0e-3     # Reference topographic slope |grad H| for tidal drag [-]
 TIDAL_ZETA_M: float = 500.0         # Vertical e-folding decay scale above seafloor [m]
