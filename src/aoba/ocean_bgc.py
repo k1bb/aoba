@@ -599,6 +599,7 @@ def _bgc_ecosystem_core(
     is_deepest_c: torch.Tensor,
     co2_ppmv: float,
     dt: float,
+    k_epc100: int = 1,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -725,6 +726,7 @@ def _bgc_ecosystem_core(
     benth_c_list: list[torch.Tensor] = []
     epc_100 = torch.zeros_like(det_c_mid[0])
 
+    k_epc_eff = min(max(int(k_epc100), 0), max(nzo - 1, 0))
     for k in range(nzo):
         wk = wet_cf[k]
         hk = h_eff[k]
@@ -736,8 +738,8 @@ def _bgc_ecosystem_core(
         f_out_n = (w_dt * dn_k) * wk
         f_out_c = (w_dt * dc_k) * wk
 
-        # Record sinking POC flux leaving Layer 1 (~100 m depth) for CMIP7 `epc100` [mol C m^-2 s^-1]
-        if k == 1:
+        # Record sinking POC flux leaving the ~100 m interface (`k_epc100`) for CMIP7 `epc100` [mol C m^-2 s^-1]
+        if k == k_epc_eff:
             epc_100 = (f_out_c * 1.0e-3) * inv_dt
 
         # If this is the deepest wet cell, remineralize bottom sinking flux directly in-place
@@ -1029,7 +1031,16 @@ def step_ocean_bgc_flexpft(
         fe_lim = torch.clamp((bgc.fe_sfc / (bgc.fe_sfc + 0.20)) / 0.75, min=0.25, max=1.35)
         sw_par_eff = sw_par_sfc * fe_lim
 
-    if on_gpu_f32:
+    k_epc100 = cache.get("k_epc100")
+    if k_epc100 is None:
+        if getattr(ogcm, "z_w", None) is not None and len(ogcm.z_w) > 1:
+            z_bot = ogcm.z_w[1:].detach().cpu().abs()
+        else:
+            z_bot = torch.cumsum(h_c_safe.max(dim=1).values.detach().cpu(), dim=0)
+        k_epc100 = int(torch.argmin((z_bot - 100.0).abs()).item())
+        cache["k_epc100"] = k_epc100
+
+    if on_gpu_f32 and 2 <= nzo <= 64:
         (
             bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
             bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
@@ -1044,6 +1055,7 @@ def step_ocean_bgc_flexpft(
             o2=bgc.o2 if use_o2 else None,
             o2_comp=bgc.o2_comp if use_o2 else None,
             fe_sfc=bgc.fe_sfc,
+            k_epc100=k_epc100,
             in_place=True,
         )
         if use_o2:
@@ -1074,7 +1086,7 @@ def step_ocean_bgc_flexpft(
         bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
         ogcm.temp, ogcm.sal, sw_par_eff, u10_ocn, f_seaice,
         ogcm.h_c, h_c_safe, h0_new, wet_c, wet_cf, is_deepest_c,
-        float(co2_ppmv), float(dt),
+        float(co2_ppmv), float(dt), int(k_epc100),
     )
     if use_o2:
         _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt)

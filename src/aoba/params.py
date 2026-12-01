@@ -393,6 +393,16 @@ def dump_aoba_toml(cfg_dict: dict[str, dict[str, Any]]) -> str:
         "orography": "Lott & Miller (1997) Subgrid Orographic Drag Parameters",
         "gravity_wave": "Map-Free Flow-Dependent Non-Orographic GWD (Beres 2004; Charron & Manzini 2002; Richter 2010)",
         "icesheet_physics": "Glen Flow Law & Lithospheric Isostasy Physics Constants",
+        "dust": "Marticorena & Bergametti (1995) Mineral Dust Emission & Radiative Parameters",
+        "aerosols": "Interactive Natural Sea-Salt, DMS-SO4, BC/OC & BVOC-SOA Parameters",
+        "land_carbon": "Coupled Terrestrial C-N Pools & SPITFIRE Wildfire Parameters",
+        "ocean_bgc": "3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters",
+        "ozone_chemistry": "Autonomous Chapman-NOx-HOx-ClOx Stratospheric & Tropospheric Ozone Parameters",
+        "lakes": "2-Layer FLake Dynamic Freshwater Lakes & Basin Ice Parameters",
+        "lightning": "Explicit & CAPE-Proxy Lightning NOx Emissions & Red Sprites Parameters",
+        "mesosphere": "Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters",
+        "water_isotopes": "Prognostic Stable Water Isotopologues (H2_18O, HDO) Fractionation Parameters",
+        "ossp": "Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters",
     }
     lines = [
         "# =============================================================================",

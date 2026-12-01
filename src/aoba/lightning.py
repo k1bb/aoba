@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import torch
 
 from aoba import constants as C
-from aoba.microphysics import T0_GRAUPEL, T00_GRAUPEL, T0_PRECIP, T00_PRECIP
+from aoba import microphysics as _mp
 from aoba.thermodynamics import diagnose_pressure_temperature
 
 
@@ -111,10 +111,10 @@ def compute_crm_lightning_and_lnox(
             cal_factor=c_scale,
             q_g_prog=q_g_prog,
             q_s_prog=q_s_prog,
-            t0_precip=float(T0_PRECIP),
-            t00_precip=float(T00_PRECIP),
-            t0_graupel=float(T0_GRAUPEL),
-            t00_graupel=float(T00_GRAUPEL),
+            t0_precip=float(_mp.T0_PRECIP),
+            t00_precip=float(_mp.T00_PRECIP),
+            t0_graupel=float(_mp.T0_GRAUPEL),
+            t00_graupel=float(_mp.T00_GRAUPEL),
         )
     else:
         _, _, temp = diagnose_pressure_temperature(rho_d, theta_m, q_v)
@@ -128,8 +128,8 @@ def compute_crm_lightning_and_lnox(
             q_s = torch.clamp(q_s_prog, min=0.0) if q_s_prog is not None else torch.zeros_like(q_g)
             q_p_ice = q_g + q_s
         else:
-            f_ice_p = torch.clamp((T0_PRECIP - temp) / max(T0_PRECIP - T00_PRECIP, 1.0), 0.0, 1.0)
-            f_graup = 0.25 * torch.clamp((temp - T00_GRAUPEL) / max(T0_GRAUPEL - T00_GRAUPEL, 1.0), 0.0, 1.0)
+            f_ice_p = torch.clamp((_mp.T0_PRECIP - temp) / max(_mp.T0_PRECIP - _mp.T00_PRECIP, 1.0), 0.0, 1.0)
+            f_graup = 0.25 * torch.clamp((temp - _mp.T00_GRAUPEL) / max(_mp.T0_GRAUPEL - _mp.T00_GRAUPEL, 1.0), 0.0, 1.0)
             q_p_pos = torch.clamp(q_p, min=0.0)
             q_p_ice = f_ice_p * q_p_pos
             q_g = q_p_ice * f_graup

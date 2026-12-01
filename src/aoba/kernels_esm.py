@@ -1535,7 +1535,6 @@ kernel void microphysics_6class_col(
         float pi_ex = pow(arg, R_OVER_CV);
         float pres = P_REF * arg * pi_ex;
         float temp = pi_ex * (thm / (1.0f + RV_OVER_RD * max(qv_in, 0.0f)));
-        float pi_safe = max(pi_ex, 0.005f);
 
         // 1. Aerosol-aware droplet & ice activation
         float ccn_cm3 = ccn_col_base;
@@ -1746,7 +1745,9 @@ kernel void ozone_chem_col(
     device float* diag_out         [[buffer(12)]], // [4, nc]: tco_du, sfc_ppbv, drydep, chem_net
     constant ulong4& u_dim         [[buffer(13)]], // [nz, nc, flags, surf_land]
     constant float4& f_p0          [[buffer(14)]], // [dt, n2o_ppmv, ch4_ppmv, ecl_ppbv]
-    constant float4& f_p1          [[buffer(15)]], // [gravity, surf_ocean_f, 0, 0]
+    constant float4& f_p1          [[buffer(15)]], // [gravity, surf_ocean_f, vd_o3_canopy_stom, 0]
+    constant float4& f_p2          [[buffer(16)]], // [o2_vmr, psc_temp_k, trop_bg_prod_s, lnox_o3_prod_eff]
+    constant float4& f_p3          [[buffer(17)]], // [fire_o3_prod_eff, vd_o3_ocean, vd_o3_bare_snow, vd_o3_canopy_cutic]
     uint col                       [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1764,12 +1765,20 @@ kernel void ozone_chem_col(
     float ch4_ppmv = f_p0.z;
     float ecl_ppbv = f_p0.w;
     float GRAVITY  = f_p1.x;
+    float VD_STOM  = f_p1.z;
 
     // Physical constants matching src/aoba/ozone_chemistry.py
     float K_BOLTZ = 1.380649e-23f;
     float M_AIR_M = 28.9647e-3f / 6.02214076e23f;
     float M_O3_AIR = 48.0f / 28.9647f;
-    float O2_VMR = 0.20946f;
+    float O2_VMR = f_p2.x;
+    float PSC_T_K = f_p2.y;
+    float TROP_PROD = f_p2.z;
+    float LNOX_EFF = f_p2.w;
+    float FIRE_EFF = f_p3.x;
+    float VD_OCN = f_p3.y;
+    float VD_BARE = f_p3.z;
+    float VD_CUTIC = f_p3.w;
     float DU_CONV = 2.6867e16f;
 
     float mu0 = clamp(mu0_arr[col], 0.0f, 1.0f);
@@ -1782,10 +1791,10 @@ kernel void ozone_chem_col(
     float is_ocn  = (st == SURF_OCEAN_ID) ? 1.0f : 0.0f;
     float f_veg = 1.0f - exp(-0.5f * max(lai_arr[col], 0.0f));
     float f_snw = clamp(fsnow_arr[col], 0.0f, 1.0f);
-    float vd_land = f_snw * 0.0008f + (1.0f - f_snw) * (
-        (1.0f - f_veg) * 0.0008f + f_veg * (0.0018f + 0.0042f * mu0)
+    float vd_land = f_snw * VD_BARE + (1.0f - f_snw) * (
+        (1.0f - f_veg) * VD_BARE + f_veg * (VD_CUTIC + VD_STOM * mu0)
     );
-    float vd_sfc = is_land * vd_land + is_ocn * 0.0005f + (1.0f - is_land - is_ocn) * 0.0008f;
+    float vd_sfc = is_land * vd_land + is_ocn * VD_OCN + (1.0f - is_land - is_ocn) * VD_BARE;
     float k_dep_0 = vd_sfc / max(dz_c[col], 10.0f);
 
     float n2o_fac = max(n2o_ppmv, 0.01f) / 0.273f;
@@ -1882,19 +1891,19 @@ kernel void ozone_chem_col(
         float l1_hox = 2.0f * (3.0e-11f * exp(200.0f / tk)) * (ho2_vmr * m_cm3) * o_over_o3;
 
         float psc_p = esm_sigmoid((220.0f - ph) / 20.0f) * esm_sigmoid((ph - 8.0f) / 3.0f);
-        float psc_t = esm_sigmoid((195.0f - tk) / 2.0f);
+        float psc_t = esm_sigmoid((PSC_T_K - tk) / 2.0f);
         float l1_psc = psc_coef * psc_p * psc_t;
 
-        float p_trop = f_trop * 1.8e-14f * ch4_fac * mu0;
+        float p_trop = f_trop * TROP_PROD * ch4_fac * mu0;
         float mol_air = max(dm / 0.0289647f, 1.0e-3f);
         if (has_lnox && lnox_val > 0.0f) {
             float d = (ph - 350.0f) / 180.0f;
             float wn = (exp(-d * d) * f_trop * dm) * inv_lnox_sum;
-            p_trop += (10.0f * ((lnox_val / 0.014007f) * wn) / mol_air) * (0.25f + 0.75f * is_day);
+            p_trop += (LNOX_EFF * ((lnox_val / 0.014007f) * wn) / mol_air) * (0.25f + 0.75f * is_day);
         }
         if (has_fire && fire_val > 0.0f) {
             float wn = (esm_sigmoid((ph - 650.0f) / 80.0f) * f_trop * dm) * inv_fire_sum;
-            p_trop += (0.04f * ((fire_val / 0.012011f) * wn) / mol_air) * is_day;
+            p_trop += (FIRE_EFF * ((fire_val / 0.012011f) * wn) / mol_air) * is_day;
         }
 
         float f_o1d = (7.0f * h2o_vmr) / (1.0f + 7.0f * h2o_vmr);
@@ -3012,7 +3021,11 @@ kernel void explicit_lightning_discharge_grp(
 
 def _pack_rrtmgp_gpu_tables(tabs: Any, device: torch.device) -> dict[str, Any]:
     """Pre-pack official RRTMGP LW & SW tables into flat contiguous GPU buffers with CSR minors."""
-    key = ("rrtmgp_gpu", str(device), id(tabs))
+    c_sig = (
+        float(C.CP_D), float(C.O3_G1), float(C.O3_G2), float(C.O3_G3),
+        float(C.O2_MIXING_RATIO),
+    )
+    key = ("rrtmgp_gpu", str(device), id(tabs), c_sig)
     cached = _ESM_TABLE_CACHE.get(key)
     if cached is not None:
         return cached
@@ -3298,7 +3311,12 @@ def run_rad_rrtmgp_metal(
 
 def _pack_ckd_hd_table(device: torch.device) -> torch.Tensor:
     """Pack 111-g-point CKD-HD (72 LW + 39 SW) constants + Chou scattering into 1631 floats."""
-    key = ("ckd_hd_tbl", str(device))
+    c_sig = (
+        float(C.STEFAN_BOLTZMANN), float(C.O3_G1), float(C.O3_G2), float(C.O3_G3),
+        float(C.CP_D), float(C.CP_V), float(C.EPS_WATER), float(C.P_REF),
+        float(C.GRAVITY), float(C.O2_MIXING_RATIO),
+    )
+    key = ("ckd_hd_tbl", str(device), c_sig)
     cached = _ESM_TABLE_CACHE.get(key)
     if cached is not None:
         return cached
@@ -3685,6 +3703,8 @@ def run_ozone_chem_metal(
     else:
         fire_b = dummy
 
+    from aoba import ozone_chemistry as _oz
+
     diag_out = torch.empty((4, nc), dtype=torch.float32, device=dev)
     lib.ozone_chem_col(
         o3_out,
@@ -3702,7 +3722,19 @@ def run_ozone_chem_metal(
         diag_out,
         [int(nz), int(nc), int(flags), int(surf_land_id)],
         [float(dt), float(n2o_ppmv), float(ch4_ppmv), float(ecl_ppbv)],
-        [float(C.GRAVITY), float(surf_ocean_id), 0.0, 0.0],
+        [float(C.GRAVITY), float(surf_ocean_id), float(_oz.VD_O3_CANOPY_STOM), 0.0],
+        [
+            float(C.O2_MIXING_RATIO),
+            float(_oz.PSC_TEMP_K),
+            float(_oz.TROP_BG_PROD_S),
+            float(_oz.LNOX_O3_PROD_EFF),
+        ],
+        [
+            float(_oz.FIRE_O3_PROD_EFF),
+            float(_oz.VD_O3_OCEAN),
+            float(_oz.VD_O3_BARE_SNOW),
+            float(_oz.VD_O3_CANOPY_CUTIC),
+        ],
         threads=nc,
     )
     return o3_out, diag_out[0], diag_out[1], diag_out[2], diag_out[3]

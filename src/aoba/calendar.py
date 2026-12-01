@@ -184,10 +184,16 @@ class AobaCalendar:
 
     def days_for_years(self, years: int) -> int:
         """Return exact number of calendar days for ``years`` starting from ``start_date``."""
-        total = 0
         y0 = self.start_year
-        for k in range(max(int(years), 1)):
-            total += days_in_year(y0 + k, self.calendar_type)
+        n_yr = max(int(years), 1)
+        y1 = y0 + n_yr
+        d1 = min(self.start_day, days_in_month(y1, self.start_month, self.calendar_type))
+        total = days_in_year(y0, self.calendar_type) - _day_of_year_0based(
+            y0, self.start_month, self.start_day, self.calendar_type
+        )
+        for y in range(y0 + 1, y1):
+            total += days_in_year(y, self.calendar_type)
+        total += _day_of_year_0based(y1, self.start_month, d1, self.calendar_type)
         return total
 
     def days_until(self, end_date_str: str) -> int | None:
@@ -217,7 +223,7 @@ class AobaCalendar:
     def _year_fraction_from_vernal_equinox(self, year: int, doy_1based: int, frac_day: float) -> float:
         diy = float(days_in_year(year, self.calendar_type))
         if self.calendar_type == "360_day":
-            ve_doy0 = 80.0
+            ve_doy0 = 79.0  # March 20 in 30-day-month 360_day calendar (2*30 + 19)
         elif is_leap_year(year, self.calendar_type):
             ve_doy0 = 79.0  # March 20 in leap year (0-based)
         else:
@@ -227,13 +233,16 @@ class AobaCalendar:
     def orbital_times_sec(self, sim_time_sec: float, tropical_year_sec: float) -> tuple[float, float]:
         """Return ``(t_season_sec, t_diurnal_sec)`` relative to Vernal Equinox ``00:00 UTC``."""
         spd = max(float(self.seconds_per_day), 1.0)
-        frac_day = (float(sim_time_sec) % spd) / spd
+        t_clamped = max(float(sim_time_sec), 0.0)
+        day_idx = int(math.floor(t_clamped / spd))
+        sec_in_day = t_clamped - day_idx * spd
+        frac_day = sec_in_day / spd
         if self.insolation_mode == "perpetual_date":
             doy_fix = _day_of_year_0based(self.fixed_year, self.fixed_month, self.fixed_day, self.calendar_type) + 1
             frac_yr = self._year_fraction_from_vernal_equinox(self.fixed_year, doy_fix, 0.5)
         else:
-            cd = self.date_at(sim_time_sec)
-            frac_yr = self._year_fraction_from_vernal_equinox(cd.year, cd.doy, frac_day)
+            y, _, _, doy = _add_days(self.start_year, self.start_month, self.start_day, day_idx, self.calendar_type)
+            frac_yr = self._year_fraction_from_vernal_equinox(y, doy, frac_day)
         t_season = frac_yr * float(tropical_year_sec)
         t_diurnal = frac_day * spd
         return t_season, t_diurnal

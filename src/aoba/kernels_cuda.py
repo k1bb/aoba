@@ -263,8 +263,10 @@ AOBA_DEVICE float acos(float x) { return acosf(x); }
 AOBA_DEVICE float atan(float x) { return atanf(x); }
 AOBA_DEVICE float atan2(float y, float x) { return atan2f(y, x); }
 AOBA_DEVICE float fma(float a, float b, float c) { return fmaf(a, b, c); }
+AOBA_DEVICE bool isnan(float x) { return ::isnan(x); }
+AOBA_DEVICE bool isinf(float x) { return ::isinf(x); }
 
-#define AOBA_GRID_GID() (blockIdx.x * blockDim.x + threadIdx.x)
+#define AOBA_GRID_GID() (static_cast<unsigned long long>(blockIdx.x) * static_cast<unsigned long long>(blockDim.x) + static_cast<unsigned long long>(threadIdx.x))
 #define AOBA_LOCAL_LID() (threadIdx.x)
 #define AOBA_GROUP_ID() (blockIdx.x)
 #define AOBA_SIMD_LANE() (threadIdx.x & 31u)
@@ -738,11 +740,11 @@ struct SpinBarrier {
 };
 
 struct BlockCtx {
-    uint32_t block_idx;
+    uint64_t block_idx;
     uint32_t block_dim;
     SpinBarrier* block_barrier;
-    SpinBarrier* warp_barriers[2];
-    float warp_buf[2][32];
+    SpinBarrier* warp_barriers[8];
+    float warp_buf[8][32];
 };
 
 thread_local uint32_t tl_tid = 0;
@@ -760,7 +762,7 @@ def build_host_cpp_verification_source(msl_src: str) -> tuple[str, list[KernelSp
     """Build a standalone C++17 source file that compiles & executes ALL transpiled CUDA kernels on CPU.
 
     This executes the exact same transpiled kernel bodies produced by `transpile_metal_to_cuda`
-    (with genuine 32-lane warp shuffle emulation and 64-thread block barrier emulation) so every
+    (with genuine 32-lane warp shuffle emulation and multi-warp block barrier emulation) so every
     syntax rule, type, indexing offset, warp shuffle, and physics formula can be verified on macOS
     with `clang++ -std=c++17 -O2 -Wall -Wextra -Werror` before deploying to NVIDIA GPUs.
     """
@@ -773,6 +775,7 @@ def build_host_cpp_verification_source(msl_src: str) -> tuple[str, list[KernelSp
 #define AOBA_DEVICE inline
 #define AOBA_SHARED static
 #define AOBA_SYNCTHREADS() aoba_sim::tl_ctx->block_barrier->wait()
+#define AOBA_SYNCWARP() aoba_sim::tl_ctx->warp_barriers[aoba_sim::tl_tid >> 5u]->wait()
 
 AOBA_DEVICE float2 aoba_float2(float x, float y) { return make_float2(x, y); }
 AOBA_DEVICE float2 aoba_float2(float v) { return make_float2(v, v); }
@@ -807,10 +810,13 @@ AOBA_DEVICE float clamp(float x, float lo, float hi) { return std::fmin(std::fma
 AOBA_DEVICE int clamp(int x, int lo, int hi) { return x < lo ? lo : (x > hi ? hi : x); }
 AOBA_DEVICE uint clamp(uint x, uint lo, uint hi) { return x < lo ? lo : (x > hi ? hi : x); }
 AOBA_DEVICE float fabs(float x) { return std::fabs(x); }
+AOBA_DEVICE float floor(float x) { return std::floor(x); }
 AOBA_DEVICE float exp(float x) { return std::exp(x); }
 AOBA_DEVICE float exp2(float x) { return std::exp2(x); }
+AOBA_DEVICE float expm1(float x) { return std::expm1(x); }
 AOBA_DEVICE float log(float x) { return std::log(x); }
 AOBA_DEVICE float log2(float x) { return std::log2(x); }
+AOBA_DEVICE float log1p(float x) { return std::log1p(x); }
 AOBA_DEVICE float pow(float a, float b) { return std::pow(a, b); }
 AOBA_DEVICE float sqrt(float x) { return std::sqrt(x); }
 AOBA_DEVICE float rsqrt(float x) { return 1.0f / std::sqrt(x); }
@@ -821,10 +827,12 @@ AOBA_DEVICE float acos(float x) { return std::acos(x); }
 AOBA_DEVICE float atan(float x) { return std::atan(x); }
 AOBA_DEVICE float atan2(float y, float x) { return std::atan2(y, x); }
 AOBA_DEVICE float fma(float a, float b, float c) { return std::fma(a, b, c); }
+AOBA_DEVICE bool isnan(float x) { return std::isnan(x); }
+AOBA_DEVICE bool isinf(float x) { return std::isinf(x); }
 
-#define AOBA_GRID_GID() (aoba_sim::tl_ctx->block_idx * aoba_sim::tl_ctx->block_dim + aoba_sim::tl_tid)
+#define AOBA_GRID_GID() (aoba_sim::tl_ctx->block_idx * static_cast<uint64_t>(aoba_sim::tl_ctx->block_dim) + static_cast<uint64_t>(aoba_sim::tl_tid))
 #define AOBA_LOCAL_LID() (aoba_sim::tl_tid)
-#define AOBA_GROUP_ID() (aoba_sim::tl_ctx->block_idx)
+#define AOBA_GROUP_ID() (static_cast<uint32_t>(aoba_sim::tl_ctx->block_idx))
 #define AOBA_SIMD_LANE() (aoba_sim::tl_tid & 31u)
 #endif
 """
@@ -885,13 +893,19 @@ AOBA_DEVICE float fma(float a, float b, float c) { return std::fma(a, b, c); }
             c_wrappers.append(
                 f"""
 void host_run_{spec.name}({c_sig}) {{
-    const uint32_t bdim = (group_size > 0) ? static_cast<uint32_t>(group_size) : 64u;
-    const uint32_t n_blocks = static_cast<uint32_t>((total_threads + bdim - 1) / bdim);
-    for (uint32_t blk = 0u; blk < n_blocks; ++blk) {{
+    const uint32_t bdim = std::min<uint32_t>(256u, (group_size > 0) ? static_cast<uint32_t>(group_size) : 64u);
+    const uint64_t n_blocks = static_cast<uint64_t>((total_threads + static_cast<int64_t>(bdim) - 1) / static_cast<int64_t>(bdim));
+    for (uint64_t blk = 0u; blk < n_blocks; ++blk) {{
         aoba_sim::SpinBarrier b_bar(static_cast<int>(bdim));
-        aoba_sim::SpinBarrier w_bar0(std::min<int>(32, static_cast<int>(bdim)));
-        aoba_sim::SpinBarrier w_bar1(std::max<int>(1, static_cast<int>(bdim) - 32));
-        aoba_sim::BlockCtx ctx{{blk, bdim, &b_bar, {{&w_bar0, &w_bar1}}, {{}}}};
+        aoba_sim::SpinBarrier w_bar0(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 0)));
+        aoba_sim::SpinBarrier w_bar1(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 32)));
+        aoba_sim::SpinBarrier w_bar2(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 64)));
+        aoba_sim::SpinBarrier w_bar3(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 96)));
+        aoba_sim::SpinBarrier w_bar4(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 128)));
+        aoba_sim::SpinBarrier w_bar5(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 160)));
+        aoba_sim::SpinBarrier w_bar6(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 192)));
+        aoba_sim::SpinBarrier w_bar7(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 224)));
+        aoba_sim::BlockCtx ctx{{blk, bdim, &b_bar, {{&w_bar0, &w_bar1, &w_bar2, &w_bar3, &w_bar4, &w_bar5, &w_bar6, &w_bar7}}, {{}}}};
         std::vector<std::thread> workers;
         workers.reserve(bdim);
         for (uint32_t tid = 0u; tid < bdim; ++tid) {{
@@ -913,10 +927,10 @@ void host_run_{spec.name}({c_sig}) {{
     (void)group_size;
     // Deliberately round up to block=128 just like CUDA to test every kernel's gid bounds guard!
     const uint32_t bdim = 128u;
-    const uint32_t n_blocks = static_cast<uint32_t>((total_threads + bdim - 1) / bdim);
-    aoba_sim::BlockCtx ctx{{0u, bdim, nullptr, {{nullptr, nullptr}}, {{}}}};
+    const uint64_t n_blocks = static_cast<uint64_t>((total_threads + static_cast<int64_t>(bdim) - 1) / static_cast<int64_t>(bdim));
+    aoba_sim::BlockCtx ctx{{0u, bdim, nullptr, {{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}}, {{}}}};
     aoba_sim::tl_ctx = &ctx;
-    for (uint32_t blk = 0u; blk < n_blocks; ++blk) {{
+    for (uint64_t blk = 0u; blk < n_blocks; ++blk) {{
         ctx.block_idx = blk;
         for (uint32_t tid = 0u; tid < bdim; ++tid) {{
             aoba_sim::tl_tid = tid;

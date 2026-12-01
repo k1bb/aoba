@@ -48,20 +48,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from aoba import constants as C
+from aoba import microphysics as _mp
 from aoba.kernels import solve_tridiagonal_batched
 from aoba.lightning import (
     LNOX_KG_N_PER_FLASH,
     LNOX_LOCAL_DEP_FRAC,
     LightningDiagnostics,
-)
-from aoba.microphysics import (
-    RHO_GRAUPEL,
-    RHO_RAIN,
-    RHO_SNOW,
-    T0_GRAUPEL,
-    T00_GRAUPEL,
-    T0_PRECIP,
-    T00_PRECIP,
 )
 from aoba.thermodynamics import diagnose_pressure_temperature
 
@@ -392,11 +384,11 @@ def step_explicit_bulk_lightning_and_lnox(
     lwc_scale = math.sqrt(dx_eff / 500.0)
     c_clump = dx_eff / 500.0
 
-    # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, nz <= 128, zero mid-step sync)
+    # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
         dev.type in ("mps", "cuda")
         and dtype == torch.float32
-        and nz <= 128
+        and 2 <= nz <= 64
         and not rho_d.requires_grad
     ):
         from aoba.kernels import _get_gpu_lib
@@ -428,13 +420,13 @@ def step_explicit_bulk_lightning_and_lnox(
                     n_i_prog=n_i_prog,
                     n_s_prog=n_s_prog,
                     n_g_prog=n_g_prog,
-                    rho_rain=RHO_RAIN,
-                    rho_snow=RHO_SNOW,
-                    rho_graupel=RHO_GRAUPEL,
-                    t0_precip=T0_PRECIP,
-                    t00_precip=T00_PRECIP,
-                    t0_graupel=T0_GRAUPEL,
-                    t00_graupel=T00_GRAUPEL,
+                    rho_rain=_mp.RHO_RAIN,
+                    rho_snow=_mp.RHO_SNOW,
+                    rho_graupel=_mp.RHO_GRAUPEL,
+                    t0_precip=_mp.T0_PRECIP,
+                    t00_precip=_mp.T00_PRECIP,
+                    t0_graupel=_mp.T0_GRAUPEL,
+                    t00_graupel=_mp.T00_GRAUPEL,
                     eps0=EPSILON_0,
                     e_crit_sl=e_crit_sl_eff,
                     extent_frac=E_DISCHARGE_EXTENT_FRAC,
@@ -481,9 +473,9 @@ def step_explicit_bulk_lightning_and_lnox(
         q_s = torch.clamp(q_s_prog, min=0.0) if q_s_prog is not None else torch.zeros_like(q_c_pos)
         q_g = torch.clamp(q_g_prog, min=0.0)
     else:
-        f_ice_p = torch.clamp((T0_PRECIP - temp) / max(T0_PRECIP - T00_PRECIP, 1.0), 0.0, 1.0)
+        f_ice_p = torch.clamp((_mp.T0_PRECIP - temp) / max(_mp.T0_PRECIP - _mp.T00_PRECIP, 1.0), 0.0, 1.0)
         # Physical 6-class-consistent diagnostic rimed-graupel share (~15-20% of frozen q_p at -15 C)
-        f_graup = 0.25 * torch.clamp((temp - T00_GRAUPEL) / max(T0_GRAUPEL - T00_GRAUPEL, 1.0), 0.0, 1.0)
+        f_graup = 0.25 * torch.clamp((temp - _mp.T00_GRAUPEL) / max(_mp.T0_GRAUPEL - _mp.T00_GRAUPEL, 1.0), 0.0, 1.0)
         q_p_pos = torch.clamp(q_p, min=0.0)
         q_r = (1.0 - f_ice_p) * q_p_pos
         q_p_ice = f_ice_p * q_p_pos

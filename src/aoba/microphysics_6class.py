@@ -31,15 +31,8 @@ import math
 import torch
 
 from aoba import constants as C
+from aoba import microphysics as _mp
 from aoba.kernels import can_use_crm_metal, dispatch_microphysics_6class_metal
-from aoba.microphysics import (
-    CCN_DUST_SCALE_CM3,
-    CCN_LAND_BASE_CM3,
-    CCN_OCEAN_BASE_CM3,
-    INP_DUST_ENHANCE,
-    KK00_AUTO_COEF_LES,
-    KK00_DX_LES_M,
-)
 from aoba.thermodynamics import diagnose_pressure_temperature
 
 # Physical constants for 6-class 2-moment hydrometeors (Morrison et al., 2005, Table 1)
@@ -59,9 +52,9 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
     Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`~25000` at 4 km).
     AOBA Formulation Eq. (5.13).
     """
-    dx_eff = max(float(dx_m), KK00_DX_LES_M)
-    c_raw = KK00_AUTO_COEF_LES * ((dx_eff / KK00_DX_LES_M) ** KK00_6C_SCALE_EXP)
-    return min(max(c_raw, KK00_AUTO_COEF_LES), 60000.0)
+    dx_eff = max(float(dx_m), _mp.KK00_DX_LES_M)
+    c_raw = _mp.KK00_AUTO_COEF_LES * ((dx_eff / _mp.KK00_DX_LES_M) ** KK00_6C_SCALE_EXP)
+    return min(max(c_raw, _mp.KK00_AUTO_COEF_LES), 60000.0)
 
 
 def init_six_class_hydrometeors(crm) -> None:
@@ -165,10 +158,10 @@ def step_microphysics_six_class_2m(
             u_sfc_sub=u_sfc_sub,
             q_dust_sub=q_dust_sub,
             ccn_aero_sub=ccn_aero_sub,
-            ccn_ocean_cm3=CCN_OCEAN_BASE_CM3,
-            ccn_land_cm3=CCN_LAND_BASE_CM3,
-            ccn_dust_scale_cm3=CCN_DUST_SCALE_CM3,
-            inp_dust_enhance=INP_DUST_ENHANCE,
+            ccn_ocean_cm3=_mp.CCN_OCEAN_BASE_CM3,
+            ccn_land_cm3=_mp.CCN_LAND_BASE_CM3,
+            ccn_dust_scale_cm3=_mp.CCN_DUST_SCALE_CM3,
+            inp_dust_enhance=_mp.INP_DUST_ENHANCE,
             kk00_auto_coef=kk00_coef,
         )
 
@@ -189,11 +182,11 @@ def step_microphysics_six_class_2m(
         is_ocn = is_ocean_sub.view(1, nc, ny, nx).to(dtype)
     else:
         is_ocn = torch.full((1, nc, ny, nx), 0.7, device=rho_d.device, dtype=dtype)
-    ccn_base_cm3 = is_ocn * CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * CCN_LAND_BASE_CM3
+    ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
     if u_sfc_sub is not None:
         ccn_base_cm3 = ccn_base_cm3 + is_ocn * 18.0 * torch.clamp(u_sfc_sub.view(1, nc, ny, nx) / 10.0, 0.0, 2.5)
     if q_dust_sub is not None:
-        ccn_base_cm3 = ccn_base_cm3 + CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
+        ccn_base_cm3 = ccn_base_cm3 + _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
     if ccn_aero_sub is not None:
         ccn_base_cm3 = ccn_base_cm3 + torch.clamp(ccn_aero_sub.view(1, nc, ny, nx) * 1.0e-6, 0.0, 250.0)
     ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
@@ -203,7 +196,7 @@ def step_microphysics_six_class_2m(
 
     # Cooper (1986) temperature-dependent ice nucleation enhanced by dust INP
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
-    inp_fac = 1.0 + (INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
+    inp_fac = 1.0 + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     ni_target = torch.where(
         qi > 1.0e-8,
         torch.clamp(5.0 * torch.exp(0.304 * t_sub) * inp_fac / torch.clamp(rho_d, min=0.05), min=1.0e2, max=5.0e6),

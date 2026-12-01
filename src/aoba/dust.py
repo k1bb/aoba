@@ -26,9 +26,9 @@ import math
 import torch
 
 from aoba import constants as C
+from aoba import surface as _sfc
 from aoba.kernels import can_use_crm_metal, dispatch_dust_column_metal
 from aoba.runtime import maybe_cuda_compile
-from aoba.surface import SOIL_POROSITY, SURF_LAND
 
 
 # CLM5 / DEAD mobilization constants (Lawrence et al., 2020, Ch. 31; Zender et al., 2003)
@@ -113,7 +113,7 @@ def _compute_dust_emission_sub_core(
     dust_emis_factor: float,
 ) -> torch.Tensor:
     dtype = u_star.dtype
-    is_land = (surf_type == SURF_LAND).to(dtype)
+    is_land = (surf_type == _sfc.SURF_LAND).to(dtype)
 
     # Mobilizable bare fraction f_m = (1 - f_sno)(1 - f_v) * liquid fraction (Eqs. 31.2-31.3; no lakes in AOBA)
     f_v = torch.clamp(torch.clamp(lai, min=0.0) / DUST_VAI_MBL_THR, 0.0, 1.0)
@@ -123,8 +123,8 @@ def _compute_dust_emission_sub_core(
     f_m = is_land * torch.clamp(1.0 - f_snow, 0.0, 1.0) * (1.0 - f_v) * liq_frac
 
     # Moisture-dependent threshold friction speed (Eqs. 31.6-31.9; Oleson et al., 2013 Eqs. 24.6-24.9).
-    rho_bulk = (1.0 - SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
-    w_grav = (w_liq + w_ice) * 1000.0 / rho_bulk
+    rho_bulk = (1.0 - _sfc.SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
+    w_grav = (w_liq + 0.917 * w_ice) * 1000.0 / rho_bulk
     w_thr = 0.17 + 0.14 * DUST_CLAY_FRAC
     f_w = torch.where(
         w_grav > w_thr,
@@ -132,7 +132,7 @@ def _compute_dust_emission_sub_core(
         torch.ones_like(w_grav),
     )
     rho = torch.clamp(rho_atm, min=0.1)
-    u_thr = _DRY_THRESHOLD_COEF / torch.sqrt(rho) * f_w
+    u_thr = _dry_threshold_coefficient() / torch.sqrt(rho) * f_w
 
     # Owen (1964) effect on the saltation friction speed using the log-law 10-m wind (Eqs. 31.12-31.13)
     u_st = torch.clamp(u_star, min=1.0e-3)

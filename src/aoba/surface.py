@@ -245,6 +245,7 @@ class SurfaceFluxDiagnostics:
     resp_leaf: torch.Tensor | None = None     # Canopy leaf dark respiration R_d [umol CO2 m^-2 s^-1]
     an_net: torch.Tensor | None = None        # Canopy net CO2 assimilation (GPP - R_d) [umol CO2 m^-2 s^-1]
     transp: torch.Tensor | None = None        # Canopy transpiration water flux [kg m^-2 s^-1]
+    runoff_sfc: torch.Tensor | None = None    # Overland surface liquid runoff [kg m^-2 s^-1]
 
 
 def init_surface_state(
@@ -2043,7 +2044,7 @@ def _step_surface_compacted(
                 diag_v.u_star, diag_v.buoy_flux, diag_v.t_rad_sfc, diag_v.emiss_sfc,
                 diag_v.d_disp, diag_v.z0m, diag_v.runoff_total, diag_v.runoff_ice,
                 diag_v.gpp, diag_v.f_snow_land, diag_v.smb_ice_flux,
-                diag_v.resp_leaf, diag_v.an_net, diag_v.transp,
+                diag_v.resp_leaf, diag_v.an_net, diag_v.transp, diag_v.runoff_sfc,
             ]
 
         out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
@@ -2090,6 +2091,7 @@ def _step_surface_compacted(
             resp_leaf=out[34].clone(),
             an_net=out[35].clone(),
             transp=out[36].clone(),
+            runoff_sfc=out[37].clone(),
         )
 
     return _step_surface_compacted_impl(
@@ -2596,6 +2598,7 @@ def _step_surface_compacted_impl(
         resp_leaf=_scatter_t(torch.where(is_land_t, two_leaf.resp_leaf, z_t)),
         an_net=_scatter_t(torch.where(is_land_t, two_leaf.an_net, z_t)),
         transp=_scatter_t(torch.where(is_land_t, e_trans, z_t)),
+        runoff_sfc=_scatter_t(sfc_runoff_t),
     )
 
 
@@ -2880,4 +2883,5 @@ def step_surface(
         resp_leaf=resp_out,
         an_net=an_out,
         transp=transp_out,
+        runoff_sfc=torch.where(is_terrestrial, sfc_runoff, torch.zeros_like(sfc_runoff)),
     )

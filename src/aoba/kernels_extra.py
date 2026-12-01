@@ -755,7 +755,7 @@ kernel void crm_microphysics_col(
     uint stride_c = uint(u_dim.z);
     uint dz_cols = uint(u_dim.w);
     uint M = n_col * stride_c;
-    if (m >= M) return;
+    if (m >= M || nz > 64u) return;
 
     uint col = m / stride_c;
     uint col_dz = (dz_cols > 1u) ? col : 0u;
@@ -1067,7 +1067,6 @@ kernel void crm_microphysics_2m_col(
     float rv_ov_rd  = mp[6];
     float eps_w     = mp[7];
     float lv0       = mp[8];
-    float lf0       = mp[9];
     float ls0       = mp[10];
     float e_tr      = mp[11];
     float t_frz     = mp[12];
@@ -1372,7 +1371,7 @@ kernel void scvt_slope_top_cell(
     uint nz = uint(u_p.x);
     uint n_cells = uint(u_p.y);
     uint n_edges = uint(u_p.z);
-    if (c >= n_cells) return;
+    if (c >= n_cells || nz < 2u || nz > 64u) return;
 
     uint e_id[6];
     uint active_d = 0u;
@@ -1476,7 +1475,7 @@ kernel void scvt_fast_cell_hevi(
     uint flags = uint(u_p.w);
     uint accum = flags & 1u;
     bool write_p = ((flags >> 1u) != 0u);
-    if (c >= n_cells) return;
+    if (c >= n_cells || nz < 2u || nz > 64u) return;
 
     uint n_int = nz - 1u;
     float dt_ac = f_p.x;
@@ -1803,9 +1802,6 @@ kernel void crm_mynn_col(
     float q_conv = (sfc_buoy > 0.0f) ? exp2((1.0f / 3.0f) * log2(sfc_buoy * l_t_col)) : 0.0f;
     float af_ratio = (A1 * F1) / (A2 * F2);
     float inv_af_ratio = 1.0f / af_ratio;
-    float inv_sqrt2 = 0.70710678f;
-    float inv_sqrt2pi = 0.39894228f;
-    float sqrt_b2_h = sqrt(B2 * 0.5f);
 
     // Compact 8x[64] stack (2,048 B vs 36x[64] = 9,216 B): eliminates register spills!
     float km_a[64], kh_a[64], prod_c[64], l_c[64];
@@ -2290,8 +2286,8 @@ kernel void crm_2d_fast_hevi_loop(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 16u;
+    uint dz_cols = uint(u_p0.w >> 16u);
+    uint pk = uint(u_p0.w & 0xFFFFu);
     uint n_ac = (pk >> 1u) & 0x7FFFu;
     uint accum = pk & 1u;
 
@@ -2492,8 +2488,8 @@ kernel void crm_2d_fast_hevi_loop_64(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 16u;
+    uint dz_cols = uint(u_p0.w >> 16u);
+    uint pk = uint(u_p0.w & 0xFFFFu);
     uint n_ac = (pk >> 1u) & 0x7FFFu;
     uint accum = pk & 1u;
 
@@ -2700,8 +2696,8 @@ kernel void crm_2d_fast_hevi_loop_tg128(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 16u;
+    uint dz_cols = uint(u_p0.w >> 16u);
+    uint pk = uint(u_p0.w & 0xFFFFu);
     uint n_ac = (pk >> 1u) & 0x7FFFu;
     uint accum = pk & 1u;
 
@@ -3141,8 +3137,8 @@ kernel void crm_2d_fast_hevi_simd(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 16u;
+    uint dz_cols = uint(u_p0.w >> 16u);
+    uint pk = uint(u_p0.w & 0xFFFFu);
     uint n_ac = (pk >> 1u) & 0x7FFFu;
     uint accum = pk & 1u;
 
@@ -3346,7 +3342,6 @@ kernel void crm_2d_rk3_stage_fused_simd(
     constant ulong4& u_p0          [[buffer(28)]],  // [nz, n_col, nx, (dz_cols<<18)|(n_ac0<<12)|(n_ac1<<6)|n_ac2]
     constant float4& f_p0          [[buffer(29)]],  // [p_ref, r_d, gamma_d, dx]
     constant float4& f_p1          [[buffer(30)]],  // [dt_dyn, beta_hevi, gravity, n_sub_grp_f]
-    uint gid                       [[thread_position_in_grid]],
     uint lid                       [[thread_position_in_threadgroup]],
     uint tg_id                     [[threadgroup_position_in_grid]],
     uint simd_lane                 [[thread_index_in_simdgroup]])
@@ -3356,8 +3351,8 @@ kernel void crm_2d_rk3_stage_fused_simd(
     uint nx_pk = uint(u_p0.z);
     uint nx = nx_pk & 0xFFFFu;
     uint n_workers_in = nx_pk >> 16u;
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 18u;
+    uint dz_cols = uint(u_p0.w >> 18u);
+    uint pk = uint(u_p0.w & 0x3FFFFu);
     uint n_sub_grp = uint(f_p1.w + 0.5f);
 
     uint M = n_col * nx;
@@ -3437,9 +3432,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
             uint accum    = (stg == 2u) ? 1u : 0u;
             bool write_out_stage = (stg == 2u);
 
-            device const float* u_in   = (stg == 0u) ? u_base : u_dst;
             device const float* v_in   = (stg == 0u) ? v_base : v_dst;
-            device const float* w_in   = (stg == 0u) ? w_base : w_dst;
 
             // ---- Pass 0 fused with ac == 0 Forward (zero stage_buf reads on ac == 0!) ----
             float r_cur = (stg == 0u) ? r_base[tid] : r_loc[0];
@@ -3908,7 +3901,6 @@ kernel void crm_2d_rk3_smem_simd(
     constant ulong4& u_p0          [[buffer(28)]],
     constant float4& f_p0          [[buffer(29)]],
     constant float4& f_p1          [[buffer(30)]],
-    uint gid                       [[thread_position_in_grid]],
     uint lid                       [[thread_position_in_threadgroup]],
     uint tg_id                     [[threadgroup_position_in_grid]],
     uint simd_lane                 [[thread_index_in_simdgroup]])
@@ -3918,8 +3910,8 @@ kernel void crm_2d_rk3_smem_simd(
     uint nx_pk = uint(u_p0.z);
     uint nx = nx_pk & 0xFFFFu;
     uint n_workers_in = nx_pk >> 16u;
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 18u;
+    uint dz_cols = uint(u_p0.w >> 18u);
+    uint pk = uint(u_p0.w & 0x3FFFFu);
     uint n_sub_grp = uint(f_p1.w + 0.5f);
 
     uint M = n_col * nx;
@@ -4586,9 +4578,8 @@ kernel void crm_2d_fct_simd_pair(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 16u;
-    uint n_tg = pk & 0xFFFFu;
+    uint dz_cols = uint(u_p0.w >> 16u);
+    uint n_tg = uint(u_p0.w & 0xFFFFu);
 
     uint b = tg_id / n_tg;
     uint tg_loc = tg_id - b * n_tg;
@@ -4768,9 +4759,8 @@ kernel void crm_2d_fct_simd_quad(
     uint nz = uint(u_p0.x);
     uint n_col = uint(u_p0.y);
     uint nx = uint(u_p0.z);
-    uint pk = uint(u_p0.w);
-    uint dz_cols = pk >> 16u;
-    uint n_tr = pk & 0xFFFFu;
+    uint dz_cols = uint(u_p0.w >> 16u);
+    uint n_tr = uint(u_p0.w & 0xFFFFu);
 
     uint tg_loc = tg_id / n_tr;
     uint b = tg_id - tg_loc * n_tr;
@@ -6998,7 +6988,7 @@ def run_crm_fct_advect_metal(
     dz_2d = dz_c.view(nz, -1).contiguous()
     dz_cols = dz_2d.shape[1]
 
-    if ny == 1 and 1 < nx <= 32 and nz >= 1 and (32 % nx == 0) and B in (1, 2, 3, 4):
+    if ny == 1 and 1 < nx <= 32 and 1 <= nz <= 64 and (32 % nx == 0) and B in (1, 2, 3, 4):
         q_out = torch.empty_like(q_batch)
         q0_in = q_batch[0].contiguous()
         q1_in = q_batch[1].contiguous() if B >= 2 else q0_in
@@ -7078,7 +7068,7 @@ def run_crm_fct_pair_metal(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Zero-stack L2-coherent 2-tracer Zalesak FCT on GPU for `(q_n, q_p)`."""
     nz, n_col, ny, nx = q0.shape
-    if ny == 1 and 1 < nx <= 32 and nz >= 1 and (32 % nx == 0):
+    if ny == 1 and 1 < nx <= 32 and 1 <= nz <= 64 and (32 % nx == 0):
         dz_2d = dz_c.view(nz, -1).contiguous()
         dz_cols = dz_2d.shape[1]
         q0_c = q0.contiguous()
@@ -7126,7 +7116,7 @@ def run_crm_fct_quad_metal(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Zero-stack L2-coherent 4-tracer Zalesak FCT on GPU for `(q_n, q_p, n_c, n_i)`."""
     nz, n_col, ny, nx = q0.shape
-    if ny == 1 and 1 < nx <= 32 and nz >= 1 and (32 % nx == 0):
+    if ny == 1 and 1 < nx <= 32 and 1 <= nz <= 64 and (32 % nx == 0):
         dz_2d = dz_c.view(nz, -1).contiguous()
         dz_cols = dz_2d.shape[1]
         if clone_out:

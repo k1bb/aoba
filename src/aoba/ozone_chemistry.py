@@ -211,7 +211,8 @@ def step_prognostic_ozone(
     dn_air = (dm / M_AIR_KG_MOLEC) * 1.0e-4
 
     # Overhead vertical columns of O2 and prognostic O3 [molec cm^-2] (self-shielding!)
-    n_o2_above = O2_VMR * (p_pa / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4
+    o2_vmr = float(C.O2_MIXING_RATIO)
+    n_o2_above = o2_vmr * (p_pa / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4
     dn_o3 = chi0 * dn_air
     dn_o3_rev = torch.flip(dn_o3, dims=[0])
     n_o3_top = chi0[-1:] * (p_pa[-1:] / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4 * 0.5
@@ -239,8 +240,8 @@ def step_prognostic_ozone(
     # 2. JPL Arrhenius Chapman kinetics
     k2 = 6.0e-34 * torch.pow(300.0 / t_k, 2.4)
     k3 = 8.0e-12 * torch.exp(-2060.0 / t_k)
-    o_over_o3 = j_o3 / torch.clamp(k2 * (O2_VMR * m_cm3) * m_cm3, min=1.0e-30)
-    p_chap = 2.0 * j_o2 * O2_VMR
+    o_over_o3 = j_o3 / torch.clamp(k2 * (o2_vmr * m_cm3) * m_cm3, min=1.0e-30)
+    p_chap = 2.0 * j_o2 * o2_vmr
     l2_chap = 2.0 * k3 * o_over_o3 * m_cm3
 
     # 3. Stratospheric catalytic NOx (N2O) & HOx (prognostic H2O) + PSC heterogeneous loss
@@ -419,7 +420,7 @@ def _apply_volcanic_solar_ozone_pert(
         k_no2_o = 5.1e-12 * torch.exp(210.0 / t_k)
         # Effective atomic-O / O3 ratio (active in sunlit stratosphere/mesosphere; small twilight/night residual >65 km)
         j_o3_eff = is_day * (J_O3_HT_0 * torch.exp(-torch.clamp(p_hpa / 2.5, max=20.0)) + J_O3_CH_0)
-        o_over_o3_n = torch.clamp(j_o3_eff / torch.clamp(k2 * (O2_VMR * m_cm3) * m_cm3, min=1.0e-30), max=50.0)
+        o_over_o3_n = torch.clamp(j_o3_eff / torch.clamp(k2 * (float(C.O2_MIXING_RATIO) * m_cm3) * m_cm3, min=1.0e-30), max=50.0)
         # Nighttime mesospheric NO + O3 -> NO2 + O2 direct titration active above 55 km even during darkness
         k_no_o3_night = 3.0e-12 * torch.exp(-1500.0 / t_k) * (1.0 - is_day) * torch.sigmoid((0.6 - p_hpa) / 0.2)
         l_nox_cat = f_strat_n * (
