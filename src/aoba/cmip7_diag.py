@@ -150,6 +150,10 @@ CMIP7_META: dict[str, tuple[str, str, str, str, str]] = {
     "rh": ("heterotrophic_respiration_carbon_flux", "Heterotrophic Respiration Carbon Flux", "kg m-2 s-1", "up", "land"),
     "nbp": ("surface_net_downward_mass_flux_of_carbon_dioxide_expressed_as_carbon_due_to_all_land_processes", "Net Biome Productivity", "kg m-2 s-1", "down", "land"),
     "fFire": ("surface_upward_mass_flux_of_carbon_dioxide_expressed_as_carbon_due_to_emission_from_fires_excluding_anthropogenic_land_use_change", "Wildfire Carbon Emission Flux", "kg m-2 s-1", "up", "land"),
+    "cropFrac": ("area_fraction_of_cropland", "Cropland Area Fraction", "1", "", "land"),
+    "pastureFrac": ("area_fraction_of_pasture", "Managed Pasture Area Fraction", "1", "", "land"),
+    "fLuc": ("surface_net_upward_mass_flux_of_carbon_dioxide_expressed_as_carbon_due_to_anthropogenic_land_use_change", "Net Land-Use Change Carbon Emission Flux", "kg m-2 s-1", "up", "land"),
+    "cProduct": ("carbon_mass_in_products_of_land_use_change", "Carbon Mass in Harvested Wood Products", "kg m-2", "", "land"),
     # Ocean Overturning Streamfunction & Poleward Heat Transport
     "msftmz_atl": ("ocean_meridional_overturning_volume_streamfunction", "Atlantic Meridional Overturning Streamfunction (AMOC)", "Sv", "", "ocean"),
     "msftmz_glob": ("ocean_meridional_overturning_volume_streamfunction", "Global Meridional Overturning Streamfunction", "Sv", "", "ocean"),
@@ -268,6 +272,11 @@ def export_cmip7_fx_xarray(model: "AOBAState") -> xr.Dataset:
         attrs={
             "Conventions": "CF-1.11 UGRID-1.0",
             "cmip7_dreq": "v1.2 ESM-BCV fx",
+            "source_id": "AOBA-1-0",
+            "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
+            "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
+            "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
+            "branch_time_in_parent": float(getattr(model.cfg, "cmip_branch_time_in_parent", 0.0)),
             "glevel": model.cfg.glevel,
             "ocean_glevel": model.cfg.ocean_glevel if model.cfg.ocean_glevel > 0 else model.cfg.glevel,
         },
@@ -590,6 +599,17 @@ def sample_cmip7_fields(
         fields["fFire"] = _lc2c(lc.fire_c_kgc_m2s) * is_land_f
         for k in ("cVeg", "cSoil", "npp", "ra", "rh", "nbp", "fFire"):
             valid_masks[k] = is_land_f
+        if getattr(lc, "lulcc_c_kgc_m2s", None) is not None:
+            fields["fLuc"] = _lc2c(lc.lulcc_c_kgc_m2s) * is_land_f
+            valid_masks["fLuc"] = is_land_f
+        if getattr(lc, "c_wood_prod", None) is not None:
+            fields["cProduct"] = _lc2c(lc.c_wood_prod) * is_land_f
+            valid_masks["cProduct"] = is_land_f
+    if getattr(model, "maml_land", None) is not None and getattr(model.maml_land, "f_crop", None) is not None:
+        fields["cropFrac"] = _s2c(model.maml_land.f_crop) * is_land_f
+        fields["pastureFrac"] = _s2c(model.maml_land.f_pasture) * is_land_f
+        valid_masks["cropFrac"] = is_land_f
+        valid_masks["pastureFrac"] = is_land_f
 
     for k in ("snc", "snw", "mrso", "mrsos", "mrro", "mrros"):
         valid_masks[k] = is_terr_f
@@ -768,10 +788,19 @@ class CMIP7MonthlyAccumulator:
             attrs={
                 "Conventions": "CF-1.11 UGRID-1.0",
                 "cmip7_dreq": "v1.2 ESM-BCV",
+                "source_id": "AOBA-1-0",
                 "model": "AOBA (Autonomous Optimality Biosphere-Atmosphere)",
+                "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
+                "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
+                "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
+                "branch_time_in_parent": float(getattr(model.cfg, "cmip_branch_time_in_parent", 0.0)),
                 "glevel": model.cfg.glevel,
                 "ocean_glevel": model.cfg.ocean_glevel if model.cfg.ocean_glevel > 0 else model.cfg.glevel,
                 "co2_ppmv": float(model.current_co2_ppmv()),
+                "ch4_ppmv": float(model.current_ch4_ppmv()),
+                "n2o_ppmv": float(model.current_n2o_ppmv()),
+                "cfc12eq_ppbv": float(model.current_cfc12eq_ppbv()) if hasattr(model, "current_cfc12eq_ppbv") else 0.0,
+                "o3_ecl_ppbv": float(model.current_o3_ecl_ppbv()) if hasattr(model, "current_o3_ecl_ppbv") else float(model.cfg.o3_ecl_ppbv),
             },
         )
 

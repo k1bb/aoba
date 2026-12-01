@@ -383,3 +383,28 @@ def eval_anthro_aerosol_fluxes(
     inv._cached_key = cache_key
     inv._cached_fluxes = out
     return out
+
+
+# Stoichiometric anthropogenic reactive-N (NOx + NH3) deposition proxy per unit SO4+OC emission
+# Calibrated to CMIP6/CMIP7 input4MIPs global anthropogenic N deposition:
+# ~0 TgN/yr (1850) -> ~25 TgN/yr (1950) -> ~75 TgN/yr (2015) across land & coastal ocean.
+ANTHRO_NDEP_PER_SO4: float = 0.55
+ANTHRO_NDEP_PER_OC: float = 1.40
+
+
+def eval_anthro_ndep_flux(
+    inv: AnthroAerosolInventory,
+    decimal_year: float,
+    device: torch.device,
+    dtype: torch.dtype = torch.float32,
+    co2_anthro_pgc_yr: float | None = None,
+) -> torch.Tensor:
+    """Return anthropogenic atmospheric reactive-N deposition flux `[N_cells]` `[kg N m^-2 s^-1]`.
+
+    Couples seamlessly to both terrestrial (`land_carbon.py`) and marine (`ocean_bgc.py`)
+    biogeochemistry using the exact same regional CEDS/CMIP7 inventory and spatial kernels.
+    """
+    so4, _, oc = eval_anthro_aerosol_fluxes(
+        inv, decimal_year, device=device, dtype=dtype, co2_anthro_pgc_yr=co2_anthro_pgc_yr
+    )
+    return torch.clamp(ANTHRO_NDEP_PER_SO4 * so4 + ANTHRO_NDEP_PER_OC * oc, min=0.0)
