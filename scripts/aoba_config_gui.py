@@ -1092,8 +1092,8 @@ def _build_education_config(
     o["restart_interval_years"] = 1
     o["restart_monthly"] = True
     o["live_preview_enabled"] = True
-    # 12 steps * 900s = 3 model hours (cuts GPU->CPU sync & disk write overhead 3x while staying smooth)
-    o["live_preview_interval_steps"] = 12
+    # 4 steps * 900s = 1 model hour (hourly live preview; server meta-cache keeps updates smooth)
+    o["live_preview_interval_steps"] = 4
     o["cmip7_output_enabled"] = False
     o["highfreq_enabled"] = False
     return sanitize_config_dict(cfg)
@@ -1373,6 +1373,7 @@ class RunManager:
         self.proc_log_path: str = ""
         self.proc_toml_path: str = ""
         self.last_watch_dir: str = ""
+        self._meta_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
     def get_managed_status(self) -> dict[str, Any]:
         with self._lock:
@@ -1509,11 +1510,23 @@ class RunManager:
             except OSError:
                 pass
 
-        active_procs = _discover_active_processes()
         managed = self.get_managed_status()
-        discovered = _discover_output_dirs(self.last_watch_dir)
-
         chosen_str = out_dir_str.strip()
+        is_live_poll = bool(chosen_str) and source in ("auto", "live") and frame_req < 0
+        now_mono = time.monotonic()
+        meta_entry = None
+        if is_live_poll:
+            cached_meta = self._meta_cache.get(chosen_str)
+            if cached_meta is not None and (now_mono - cached_meta[0]) < 3.0:
+                meta_entry = cached_meta[1]
+
+        if meta_entry is not None:
+            active_procs = meta_entry["active_procs"]
+            discovered = meta_entry["discovered"]
+        else:
+            active_procs = _discover_active_processes()
+            discovered = _discover_output_dirs(self.last_watch_dir)
+
         if not chosen_str:
             if managed.get("out_dir"):
                 chosen_str = managed["out_dir"]
@@ -1544,13 +1557,33 @@ class RunManager:
             payload["meta"] = {"status": "waiting_for_dir"}
             return payload
 
-        payload["csv"] = _read_csv_series(out_root)
-        payload["shadow"] = _read_shadow_csv_series(out_root)
-        payload["log_tail"] = _tail_log_lines(out_root / "run.log", n_lines=80)
+        if meta_entry is not None:
+            payload["csv"] = meta_entry["csv"]
+            payload["shadow"] = meta_entry["shadow"]
+            payload["log_tail"] = meta_entry["log_tail"]
+            snap_frames = meta_entry["snap_frames"]
+            mon_frames = meta_entry["mon_frames"]
+        else:
+            payload["csv"] = _read_csv_series(out_root)
+            payload["shadow"] = _read_shadow_csv_series(out_root)
+            payload["log_tail"] = _tail_log_lines(out_root / "run.log", n_lines=80)
+            snap_frames = _find_zarr_frames(out_root, "snapshots")
+            mon_frames = _find_zarr_frames(out_root, "monthly")
+            if is_live_poll:
+                self._meta_cache[chosen_str] = (
+                    now_mono,
+                    {
+                        "active_procs": active_procs,
+                        "discovered": discovered,
+                        "csv": payload["csv"],
+                        "shadow": payload["shadow"],
+                        "log_tail": payload["log_tail"],
+                        "snap_frames": snap_frames,
+                        "mon_frames": mon_frames,
+                    },
+                )
 
         live_npz = out_root / "live_preview.npz"
-        snap_frames = _find_zarr_frames(out_root, "snapshots")
-        mon_frames = _find_zarr_frames(out_root, "monthly")
 
         chosen_mode = source
         if source == "auto":
@@ -4467,12 +4500,12 @@ function _applyMonitorFrame(fr) {
   } else if (prevTarget !== null && prevTs > 0) {
     const dtSec = (nowTs - prevTs) / 1000.0;
     const dLon = wrapLonDeg(fr.subLon - prevTarget);
-    if (dtSec >= 0.12 && dtSec <= 25.0 && Math.abs(dLon) > 0.2 && Math.abs(dLon) < 90.0) {
-      const instRate = Math.max(-60.0, Math.min(60.0, dLon / dtSec));
+    if (dtSec >= 0.05 && dtSec <= 25.0 && Math.abs(dLon) > 0.2 && Math.abs(dLon) < 120.0) {
+      const instRate = Math.max(-240.0, Math.min(240.0, dLon / dtSec));
       GLOBE_VIEW.subsolarRateDegPerSec = GLOBE_VIEW.subsolarRateDegPerSec === 0.0
         ? instRate
         : (GLOBE_VIEW.subsolarRateDegPerSec * 0.65 + instRate * 0.35);
-    } else if (Math.abs(dLon) >= 90.0) {
+    } else if (Math.abs(dLon) >= 120.0) {
       GLOBE_VIEW.displaySubsolarLon = fr.subLon;
       GLOBE_VIEW.subsolarRateDegPerSec = 0.0;
     }
@@ -5795,7 +5828,7 @@ function animateGlobes(ts) {
   // Metronome-steady FIFO pacer: deliver 100% raw model frames at rock-steady tempo (zero blending, zero jitter!)
   if (MON.frameQueue.length > 0) {
     const qLen = MON.frameQueue.length;
-    const basePace = Math.max(80, Math.min(2500, MON.paceMs || 350));
+    const basePace = Math.max(50, Math.min(2500, MON.paceMs || 350));
     const effPace = qLen === 1 ? basePace * 1.05 : (qLen === 2 ? basePace : basePace * 0.88);
     if (MON.lastSwapTs === 0 || (ts - MON.lastSwapTs) >= effPace) {
       MON.lastSwapTs = ts;
@@ -5808,7 +5841,7 @@ function animateGlobes(ts) {
   // Smooth 60 FPS continuous terminator sweep (eliminates discrete 15° hourly jumps!)
   if (GLOBE_VIEW.subsolarLon !== null && GLOBE_VIEW.displaySubsolarLon !== null) {
     const elapsedSec = GLOBE_VIEW.lastSubsolarTs > 0 ? Math.max(0.0, (ts - GLOBE_VIEW.lastSubsolarTs) / 1000.0) : 0.0;
-    const expectedStepSec = Math.max(0.5, Math.min(18.0, (MON.paceMs || 1500) / 1000.0));
+    const expectedStepSec = Math.max(0.12, Math.min(18.0, (MON.paceMs || 1500) / 1000.0));
     // Smoothly extrapolate across the inter-frame interval, tapering gently if paused
     const leadSec = Math.min(elapsedSec, expectedStepSec * 1.15);
     const predLon = wrapLonDeg(GLOBE_VIEW.subsolarLon + GLOBE_VIEW.subsolarRateDegPerSec * leadSec);
