@@ -80,6 +80,7 @@ enable_fire_veg_feedback = true
 enable_seaice_evp_itd = true
 enable_ogcm_fct_zstar = true
 enable_ogcm_scale_aware_gm = true
+enable_ogcm_scale_aware_redi = false
 enable_ogcm_submeso = true
 enable_ogcm_tidal_mixing = true
 enable_current_rel_wind = true

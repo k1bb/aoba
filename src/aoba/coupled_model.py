@@ -120,6 +120,7 @@ class AOBAConfig:
     enable_seaice_evp_itd: bool = True       # MPAS-Seaice Voronoi EVP rheology + 5-category ITD
     enable_ogcm_fct_zstar: bool = True       # FESOM2-style 3D Zalesak FCT advection + exact z* coordinate
     enable_ogcm_scale_aware_gm: bool = True  # Hallberg (2013) resolution-aware GM eddy scale function
+    enable_ogcm_scale_aware_redi: bool = False  # Apply the same Hallberg factor to the Redi isopycnal diffusivity
     enable_ogcm_submeso: bool = True         # Fox-Kemper et al. (2008) mixed-layer submesoscale eddy restratification
     enable_ogcm_tidal_mixing: bool = True    # St. Laurent et al. (2002) bathymetric roughness internal tidal mixing
     enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active when 3D CRM or SP off)
@@ -2747,6 +2748,7 @@ def step_aoba_model(
                 river_mouth_flux=river_mouth_ocn,
                 enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
                 enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
+                enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
                 enable_submeso=bool(cfg.enable_ogcm_submeso),
                 enable_tidal_mixing=bool(cfg.enable_ogcm_tidal_mixing),
                 enable_o2_omz=bool(cfg.enable_ocean_o2_omz),

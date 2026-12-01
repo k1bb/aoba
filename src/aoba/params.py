@@ -288,7 +288,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "h_ml_ocean", "ocean_mode", "ocean_glevel", "ocean_nz", "ocean_stride", "ocean_bgc_stride", "enable_seaice_drift", "enable_ocean_bgc",
     "enable_river_routing", "enable_land_carbon", "enable_land_nitrogen", "enable_lightning", "lightning_scheme", "enable_red_sprites",
     "enable_fire_veg_feedback", "enable_seaice_evp_itd", "enable_ogcm_fct_zstar",
-    "enable_ogcm_scale_aware_gm", "enable_ogcm_submeso", "enable_ogcm_tidal_mixing",
+    "enable_ogcm_scale_aware_gm", "enable_ogcm_scale_aware_redi", "enable_ogcm_submeso", "enable_ogcm_tidal_mixing",
     "enable_current_rel_wind", "enable_natural_aerosols", "enable_aerosol_rad_forcing",
     "enable_snow_bc_darkening", "enable_bgc_fe_lnox_coupling", "enable_bvoc_soa",
     "enable_prognostic_ch4_n2o", "enable_silicate_weathering",

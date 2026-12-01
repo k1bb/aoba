@@ -521,6 +521,42 @@ def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
     assert abs(leak_wm2) < 0.05, f"Coastal coupler global enthalpy leak too large: {leak_wm2:+.3f} W/m^2"
 
 
+def test_scale_aware_redi_edge_fields_and_conservation() -> None:
+    """Hallberg-scaled Redi: edge-field algebra, equatorial reduction, and heat/salt conservation."""
+    from aoba.ocean_ogcm import redi_edge_fields
+
+    # 1. Pure algebra of the edge fields (h_e and w_vor_edge carry K_Redi * R(L_d / dx))
+    r_e = torch.tensor([1.0, 0.5, 0.25, 0.1, 0.07])
+    cache = {"w_vor_edge": torch.arange(1.0, 6.0), "gm_scale_e": r_e, "redi_scale_on": False}
+    h_e = torch.full((3, 5), 2.0)
+    h_off, w_off = redi_edge_fields(cache, h_e)
+    assert h_off is h_e and torch.equal(w_off, cache["w_vor_edge"])
+    cache["redi_scale_on"] = True
+    h_on, w_on = redi_edge_fields(cache, h_e)
+    assert torch.allclose(h_on, h_e * r_e.unsqueeze(0)) and torch.allclose(w_on, cache["w_vor_edge"] * r_e)
+
+    # 2. Equatorial edges shrink relative to mid-latitude edges on an eddy-permitting-like mesh
+    mesh = build_scvt_mesh(glevel=4, device="cpu")
+    mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    mesh.z_bed = torch.full((mesh.n_cells,), -4000.0)
+    sfc = init_surface_state(mesh.surf_type, t_init=285.0)
+    ogcm = init_ogcm_state(sfc, mesh, nz_ocn=10)
+    zeros = torch.zeros(mesh.n_cells)
+    h_init, s_init = _total_heat_and_salt(ogcm, mesh)
+    for _ in range(4):
+        step_ogcm_voronoi(ogcm, sfc, mesh, zeros, zeros, zeros, zeros, zeros, zeros, zeros,
+                          dt=1800.0, enable_seaice_drift=False, enable_scale_aware_redi=True)
+    h_end, s_end = _total_heat_and_salt(ogcm, mesh)
+    assert abs(h_end - h_init) / abs(h_init) < 2.0e-5 and abs(s_end - s_init) / abs(s_init) < 2.0e-5
+    cache_live = ogcm._static_cache
+    assert bool(cache_live["redi_scale_on"])
+    lat_e = 0.5 * (mesh.lat_cell[mesh.cells_on_edge[:, 0]] + mesh.lat_cell[mesh.cells_on_edge[:, 1]])
+    r_live = cache_live["gm_scale_e"]
+    r_eq = float(r_live[lat_e.abs() < 0.10].mean())
+    r_mid = float(r_live[(lat_e.abs() > 0.70) & (lat_e.abs() < 0.90)].mean())
+    assert r_eq < r_mid - 0.05, f"Equatorial Redi factor not reduced: eq={r_eq:.3f}, mid={r_mid:.3f}"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

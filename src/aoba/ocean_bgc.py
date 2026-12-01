@@ -839,7 +839,7 @@ def step_ocean_bgc_flexpft(
     use_gpu_ogcm: bool = False,
 ) -> None:
     """Advance 3D FlexPFT marine BGC tracers by `dt` [s]: transport + vertical mixing + FlexPFT + CO2 (+ O2/OMZ)."""
-    from aoba.ocean_ogcm import KAPPA_REDI_HORIZ, _ogcm_advect_redi_batch
+    from aoba.ocean_ogcm import KAPPA_REDI_HORIZ, _ogcm_advect_redi_batch, redi_edge_fields
     from aoba.kernels import dispatch_ogcm_fct_zstar_metal, dispatch_ogcm_multi_vdiff_metal
 
     dev = bgc.dic.device
@@ -853,12 +853,11 @@ def step_ocean_bgc_flexpft(
     wet_ef = cache["wet_ef"]
     wet_int_cf = cache["wet_int_cf"]
     wet_int_ef = cache["wet_int_ef"]
-    h_e = ogcm.h_e
+    h_e, w_vor_edge = redi_edge_fields(cache, ogcm.h_e)  # BGC tracers share the physical-tracer Redi closure
     h_c_safe = cache["h_c_safe"]
     dz_c_int = cache["dz_c_int"]
     inv_dc_edge = cache["inv_dc_edge"]
     div_w = cache["div_w"]
-    w_vor_edge = cache["w_vor_edge"]
     active_eoc = cache["active_eoc"]
     inv_area_c = cache["inv_area_c"]
 

@@ -976,6 +976,28 @@ def _ogcm_gm_and_w_core(
     return u_new, sx_int, h_u_edge, w_vel, eta_new, h0_new, dh0_eff, kv_redi
 
 
+def redi_edge_fields(cache: dict, h_e: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Edge fields carrying the (optionally resolution-aware) Redi isopycnal diffusivity.
+
+    The Redi tensor enters every tracer step through ``K_redi * h_e`` (horizontal flux),
+    ``K_redi * w_vor_edge`` (vertical cross flux) and ``K_redi * S^2 * w_vor_edge`` (``kv_redi``).
+    Multiplying ``h_e`` and ``w_vor_edge`` by the Hallberg (2013) factor
+    ``R(L_d/dx) = 1 / (1 + (L_d/dx)^2)`` therefore rescales ``K_redi`` edge by edge without touching
+    the fused kernels. AOBA Formulation Eq. (9.7).
+
+    Returns ``(h_e_redi [nzo, ne], w_vor_edge_redi [ne])``; both are the unscaled fields when
+    ``cache["redi_scale_on"]`` is false.
+    """
+    if not cache.get("redi_scale_on", False) or "gm_scale_e" not in cache:
+        return h_e, cache["w_vor_edge"]
+    r_e = cache["gm_scale_e"]
+    w_redi = cache.get("w_vor_edge_redi")
+    if w_redi is None:
+        w_redi = (cache["w_vor_edge"] * r_e).contiguous()
+        cache["w_vor_edge_redi"] = w_redi
+    return (h_e * r_e.unsqueeze(0)).contiguous(), w_redi
+
+
 def _ogcm_vdiff_prep_core(
     T: torch.Tensor,
     S: torch.Tensor,
@@ -1575,6 +1597,7 @@ def step_ogcm_voronoi(
     river_mouth_flux: torch.Tensor | None = None,
     enable_fct_zstar: bool = False,
     enable_scale_aware_gm: bool = True,
+    enable_scale_aware_redi: bool = False,
     enable_submeso: bool = True,
     enable_tidal_mixing: bool = True,
     enable_o2_omz: bool = False,
@@ -1738,7 +1761,7 @@ def step_ogcm_voronoi(
             bool(enable_seaice_drift), bool(has_evp),
             bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2),
             bool(has_sw), bool(has_par), bool(has_u10), bool(has_riv), bool(has_lang),
-            bool(enable_fct_zstar), bool(enable_scale_aware_gm),
+            bool(enable_fct_zstar), bool(enable_scale_aware_gm), bool(enable_scale_aware_redi),
             bool(enable_submeso), bool(enable_tidal_mixing), bool(enable_o2_omz),
             round(float(dt), 6), round(float(deep_tracer_accel), 4),
             round(float(dt_bgc_scale), 4) if has_bgc else 0.0,
@@ -1827,6 +1850,7 @@ def step_ogcm_voronoi(
                 river_mouth_flux=riv_i,
                 enable_fct_zstar=enable_fct_zstar,
                 enable_scale_aware_gm=enable_scale_aware_gm,
+                enable_scale_aware_redi=enable_scale_aware_redi,
                 enable_submeso=enable_submeso,
                 enable_tidal_mixing=enable_tidal_mixing,
                 enable_o2_omz=enable_o2_omz,
@@ -1943,6 +1967,7 @@ def step_ogcm_voronoi(
         river_mouth_flux=river_mouth_flux,
         enable_fct_zstar=enable_fct_zstar,
         enable_scale_aware_gm=enable_scale_aware_gm,
+        enable_scale_aware_redi=enable_scale_aware_redi,
         enable_submeso=enable_submeso,
         enable_tidal_mixing=enable_tidal_mixing,
         enable_o2_omz=enable_o2_omz,
@@ -1983,6 +2008,7 @@ def _step_ogcm_voronoi_impl(
     river_mouth_flux: torch.Tensor | None = None,
     enable_fct_zstar: bool = False,
     enable_scale_aware_gm: bool = True,
+    enable_scale_aware_redi: bool = False,
     enable_submeso: bool = True,
     enable_tidal_mixing: bool = True,
     enable_o2_omz: bool = False,
@@ -2280,7 +2306,11 @@ def _step_ogcm_voronoi_impl(
     ogcm.u_baro = u_bt_mean
 
     # 6-7. GM90 Eddy Bolus, Mass-Conserving Vertical Velocity `w`, Free Surface `eta` & Redi Kv
-    w_vor_edge = cache["w_vor_edge"]
+    # Resolution-aware Redi (optional): the isopycnal tracer diffusivity follows the same Hallberg (2013)
+    # eddy-resolution factor R(L_d/dx) as the GM bolus so both eddy closures vanish together where the
+    # first baroclinic deformation radius is resolved (AOBA Formulation Eq. (9.7)).
+    cache["redi_scale_on"] = bool(enable_scale_aware_redi)
+    h_e_redi, w_vor_edge = redi_edge_fields(cache, h_e)
     active_eoc = cache["active_eoc"]
     inv_area_c = cache["inv_area_c"]
     active_w_c = cache.get("active_w_c")
@@ -2381,7 +2411,7 @@ def _step_ogcm_voronoi_impl(
                 h_u_edge=h_u_edge,
                 sx_int=sx_int,
                 w_star=w_star,
-                h_e=h_e,
+                h_e=h_e_redi,
                 h_old_z=h_old_z,
                 h_new_z=h_new_z,
                 dz_c_int=dz_c_int,
@@ -2408,7 +2438,7 @@ def _step_ogcm_voronoi_impl(
                 torch.stack([T, S], dim=0),
                 torch.stack([t_comp, s_comp], dim=0),
                 torch.stack([f_nl_t, f_nl_s], dim=0),
-                h_u_edge, sx_int, w_star, h_e, h_old_z, h_new_z,
+                h_u_edge, sx_int, w_star, h_e_redi, h_old_z, h_new_z,
                 dz_c_int, inv_dc_edge, wet_cf, wet_ef, wet_int_cf, wet_int_ef,
                 c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
                 ts_ref, dt, bool(ENABLE_FULL_REDI),
@@ -2425,7 +2455,7 @@ def _step_ogcm_voronoi_impl(
             torch.stack([T, S], dim=0),
             torch.stack([t_comp, s_comp], dim=0),
             torch.stack([f_nl_t, f_nl_s], dim=0),
-            h_u_edge, sx_int, w_vel, h_e, h_c_safe, h0_new, dh0_eff,
+            h_u_edge, sx_int, w_vel, h_e_redi, h_c_safe, h0_new, dh0_eff,
             dz_c_int, inv_dc_edge, wet_cf, wet_ef, wet_int_cf, wet_int_ef,
             c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
             ts_ref, dt, bool(ENABLE_FULL_REDI),

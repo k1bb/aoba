@@ -298,6 +298,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "第一傾圧ロスビー変形半径に応じ中規模渦拡散 κ_GM を自動減衰する解像度適応 GM90 (Hallberg, 2013) を有効化。",
         "en": "Enable Hallberg (2013) scale-aware tapering of Gent–McWilliams eddy diffusivity for eddy-permitting ocean grids.",
     },
+    "enable_ogcm_scale_aware_redi": {
+        "ja": "Redi 等密度面トレーサ拡散係数 K_Redi に GM と同じ Hallberg (2013) 解像度因子 R(L_d/Δx) を乗じ、変形半径が解像される赤道・中緯度で K_Redi を自動縮小する（無効時は全域一定の K_Redi）。",
+        "en": "Apply the same Hallberg (2013) resolution factor R(L_d/dx) used by GM to the Redi isopycnal diffusivity so K_Redi shrinks automatically where the deformation radius is resolved (equator, mid-latitudes); when off, K_Redi is uniform.",
+    },
     "enable_ogcm_submeso": {
         "ja": "海洋混合層内の前線サブメソスケール再成層パラメタリゼーション (Fox-Kemper et al., 2008) を有効化。",
         "en": "Enable Fox-Kemper et al. (2008) mixed-layer submesoscale eddy restratification in the OGCM.",
