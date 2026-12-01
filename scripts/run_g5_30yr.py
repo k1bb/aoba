@@ -1132,7 +1132,13 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_og = ckpt.get("ogcm")
         ck_og_nc = int(ck_og["eta"].shape[0]) if (ck_og is not None and "eta" in ck_og and isinstance(ck_og["eta"], torch.Tensor)) else -1
         ck_og_nz = int(ck_og.get("nz_ocn", -1)) if ck_og is not None else -1
-        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new:
+        ck_og_zc = ck_og.get("z_c") if ck_og is not None else None
+        ck_og_z_same = (
+            isinstance(ck_og_zc, torch.Tensor)
+            and int(ck_og_zc.numel()) == model.ogcm.nz_ocn
+            and float(torch.abs(ck_og_zc.cpu() - model.ogcm.z_c.cpu()).max().item()) < 0.5
+        )
+        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new and ck_og_z_same:
             for k, v in ck_og.items():
                 if k == "_static_cache":
                     continue
@@ -1149,9 +1155,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
+            _h0_old = float(ck_og["z_c"][0].item()) * 2.0 if (isinstance(ck_og.get("z_c"), torch.Tensor) and ck_og["z_c"].numel() > 0) else -1.0
+            _h0_new = float(model.ogcm.z_c[0].item()) * 2.0
             print(
-                f"  [Ocean OGCM Remap] Remapping 3D OGCM (nc={ck_og_nc}, nz={ck_og_nz}) "
-                f"-> active grid (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn})...",
+                f"  [Ocean OGCM Remap] Remapping 3D OGCM (nc={ck_og_nc}, nz={ck_og_nz}, h0={_h0_old:.1f}m) "
+                f"-> active grid (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}, h0={_h0_new:.1f}m)...",
                 flush=True,
             )
             ocn_xyz_old = mesh_coords.get("ocn_xyz")
@@ -1192,9 +1200,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.ogcm.s_comp.zero_()
             if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
                 model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
-            # Keep surface ocean mixed-layer temperature synchronized with remapped top OGCM layer
+            # Keep surface ocean mixed-layer temperature & depth synchronized with remapped top OGCM layer
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.h_ocean_ml = torch.where(wet0_mask, model.ogcm.h_c[0], ocn_sfc_act.h_ocean_ml)
+            if model.ocn_sfc is None:
+                model.sfc.h_ocean_ml = ocn_sfc_act.h_ocean_ml.clone()
+                if model.sfc_sub is not None:
+                    n_sub_ocn = int(model.sfc_sub.h_ocean_ml.numel()) // max(int(model.mesh.n_cells), 1)
+                    model.sfc_sub.h_ocean_ml = model.sfc.h_ocean_ml.unsqueeze(-1).expand(-1, n_sub_ocn).reshape(-1).clone()
 
             # Remap 3D Ocean BGC tracers when present in both checkpoint and active model
             ck_bgc = ck_og.get("bgc")
