@@ -20,7 +20,10 @@ AOBA Formulation Reference: Sec. 10.6, Eq. (10.6) (Emissions-Driven Prognostic C
 
 from __future__ import annotations
 
+from bisect import bisect_right
+import csv
 from dataclasses import dataclass
+from pathlib import Path
 import torch
 
 from aoba import constants as C
@@ -30,6 +33,74 @@ SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 PGC_PER_PPMV: float = 2.124
 KG_C_PER_MOL: float = 0.012011
 M_AIR_KG_MOL: float = 0.0289647
+# Exact molar-mass conversion: 1 Pg C = 3.6641 Gt CO2
+GTCO2_PER_PGC: float = 44.0095 / 12.011
+
+
+@dataclass(frozen=True)
+class CO2EmissionsSeries:
+    """Piecewise-linear time-varying anthropogenic CO2 emissions [Pg C yr^-1]."""
+
+    years: tuple[float, ...]
+    pgc_yr: tuple[float, ...]
+    source: str = ""
+
+    def evaluate(self, decimal_year: float) -> float:
+        """Evaluate emission rate [Pg C yr^-1] at `decimal_year` with linear interpolation and endpoint clamping."""
+        if not self.years:
+            return 0.0
+        y = float(decimal_year)
+        if y <= self.years[0]:
+            return float(self.pgc_yr[0])
+        if y >= self.years[-1]:
+            return float(self.pgc_yr[-1])
+        idx = bisect_right(self.years, y)
+        y0, y1 = self.years[idx - 1], self.years[idx]
+        v0, v1 = self.pgc_yr[idx - 1], self.pgc_yr[idx]
+        if y1 <= y0:
+            return float(v1)
+        frac = (y - y0) / (y1 - y0)
+        return float(v0 + frac * (v1 - v0))
+
+
+def load_co2_emissions_csv(csv_path: str | Path) -> CO2EmissionsSeries:
+    """Load time-varying anthropogenic CO2 emissions from CSV (`year, pgc_yr` or `year, gtco2_yr`)."""
+    path = Path(csv_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"CO2 emissions CSV not found: {path}")
+    pts: list[tuple[float, float]] = []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        if reader.fieldnames is None:
+            raise ValueError(f"CO2 emissions CSV has no header row: {path}")
+        cols = {c.strip().lower(): c for c in reader.fieldnames if c}
+        yr_col = cols.get("year") or cols.get("decimal_year")
+        pgc_col = cols.get("pgc_yr") or cols.get("co2_anthro_pgc_yr")
+        gt_col = cols.get("gtco2_yr") or cols.get("co2_gt_yr") or cols.get("emissions_gtco2_yr")
+        if not yr_col or (not pgc_col and not gt_col):
+            raise ValueError(
+                f"CO2 emissions CSV must contain 'year' and either 'pgc_yr' or 'gtco2_yr': {path}"
+            )
+        for row in reader:
+            y_s = (row.get(yr_col) or "").strip()
+            if not y_s:
+                continue
+            yr = float(y_s)
+            if pgc_col and (row.get(pgc_col) or "").strip():
+                val_pgc = float(row[pgc_col])
+            elif gt_col and (row.get(gt_col) or "").strip():
+                val_pgc = float(row[gt_col]) / GTCO2_PER_PGC
+            else:
+                continue
+            pts.append((yr, val_pgc))
+    if not pts:
+        raise ValueError(f"CO2 emissions CSV contained no valid rows: {path}")
+    pts.sort(key=lambda p: p[0])
+    return CO2EmissionsSeries(
+        years=tuple(p[0] for p in pts),
+        pgc_yr=tuple(p[1] for p in pts),
+        source=str(path),
+    )
 
 
 @dataclass
