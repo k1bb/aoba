@@ -1035,6 +1035,8 @@ def _build_education_config(
     f["enable_crm_self_distill"] = True
     f["enable_rad_self_distill"] = True
     f["enable_distill_shadow_diag"] = True
+    # G4/16L coarse vertical grid under-resolves thin MBL stratocumulus vs 64L (0.44); raise chi_SW to balance ASR
+    f["cloud_sw_inhomog"] = 0.80
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True
