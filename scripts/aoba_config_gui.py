@@ -1026,6 +1026,7 @@ def _build_education_config(
     f["ocean_mode"] = "ogcm_3d"
     f["ocean_glevel"] = 4
     f["ocean_nz"] = 12
+    f["h_ml_ocean"] = 15.0
     f["ocean_stride"] = 4
     f["ocean_bgc_stride"] = 4
     f["enable_seaice_drift"] = True
@@ -1038,7 +1039,7 @@ def _build_education_config(
     f["enable_distill_shadow_diag"] = True
     # G4/24L (24 km low-top) + six_class_2m + snow-rad coupling restores mid/high-lat clouds & tropical anvil LW
     f["microphysics_scheme"] = "six_class_2m"
-    f["cloud_sw_inhomog"] = 0.58
+    f["cloud_sw_inhomog"] = 0.44
     f["enable_ocean_bgc"] = True
     f["enable_land_carbon"] = True
     f["enable_land_nitrogen"] = True

@@ -1672,7 +1672,7 @@ kernel void microphysics_6class_col(
 
         // 4. Class-specific terminal velocities & 5. Top-down implicit sedimentation
         float rho_fac = sqrt(clamp(1.2f / rd_safe, 0.5f, 6.0f));
-        float vi = clamp(0.05f + 0.14f * pow(max(qi / 1.0e-4f, 0.0f), 0.25f), 0.04f, 0.28f);
+        float vi = clamp(0.08f + 0.24f * pow(max(qi / 1.0e-4f, 0.0f), 0.25f), 0.06f, 0.45f);
         float vr = clamp(6.5f * pow(max(rd * qr * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f, 9.5f);
         float vs = clamp(1.1f * pow(max(rd * qs * 1.0e3f, 1.0e-6f), 0.10f) * rho_fac, 0.3f, 2.2f);
         float vg = clamp(4.2f * pow(max(rd * qg * 1.0e3f, 1.0e-6f), 0.18f) * rho_fac, 0.8f, 8.5f);

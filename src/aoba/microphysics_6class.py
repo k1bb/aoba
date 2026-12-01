@@ -48,15 +48,15 @@ RHO_SNOW: float = 100.0
 RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
-# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (9370) -> 4 km CRM (13500).
-KK00_6C_SCALE_EXP: float = 0.525365
+# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (15730) -> 4 km CRM (24950).
+KK00_6C_SCALE_EXP: float = 0.6656
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
     """Resolution-aware KK00 autoconversion prefactor for 6-class 2-moment microphysics.
 
     Scales smoothly from raw Khairoutdinov & Kogan (2000, Eq. 29) at 50 m LES (`1350`) to
-    Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`13500` at 4 km).
+    Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`~25000` at 4 km).
     AOBA Formulation Eq. (5.13).
     """
     dx_eff = max(float(dx_m), KK00_DX_LES_M)
@@ -330,8 +330,8 @@ def step_microphysics_six_class_2m(
 
     # 4. Class-specific terminal velocities [m s^-1] (air-density corrected sqrt(rho_0/rho))
     rho_fac = torch.sqrt(torch.clamp(1.2 / torch.clamp(rho_d, min=0.05), min=0.5, max=6.0))
-    # Heymsfield & Donner (1990) cirrus/anvil cloud-ice terminal velocity (0.05-0.28 m/s)
-    v_ice = torch.clamp(0.05 + 0.14 * torch.pow(torch.clamp(qi / 1.0e-4, min=0.0), 0.25), min=0.04, max=0.28)
+    # Heymsfield & Donner (1990) cirrus/anvil cloud-ice terminal velocity (0.06-0.45 m/s)
+    v_ice = torch.clamp(0.08 + 0.24 * torch.pow(torch.clamp(qi / 1.0e-4, min=0.0), 0.25), min=0.06, max=0.45)
     v_rain = torch.clamp(6.5 * torch.pow(torch.clamp(rho_d * qr * 1.0e3, min=1.0e-6), 0.14) * rho_fac, min=1.0, max=9.5)
     v_snow = torch.clamp(1.1 * torch.pow(torch.clamp(rho_d * qs * 1.0e3, min=1.0e-6), 0.10) * rho_fac, min=0.3, max=2.2)
     v_graup = torch.clamp(4.2 * torch.pow(torch.clamp(rho_d * qg * 1.0e3, min=1.0e-6), 0.18) * rho_fac, min=0.8, max=8.5)
