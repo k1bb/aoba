@@ -978,7 +978,7 @@ def _build_education_config(
         f["co2_emissions_csv_path"] = ""
         f["enable_volcanic_aerosols"] = False
         f["volcanic_mode"] = "pulse"
-        f["start_date"] = "1850-01-01"
+        f["start_date"] = "0850-01-01"
     elif kind == "historical":
         f["co2_mode"] = "scenario"
         f["co2_scenario"] = "obs_historical_noaa"
@@ -1010,8 +1010,8 @@ def _build_education_config(
     o["restart_interval_years"] = 5
     o["restart_monthly"] = False
     o["live_preview_enabled"] = True
-    # 96 steps * 900s = exact 1.0 model day per preview frame -> locks local solar time & eliminates diurnal strobe!
-    o["live_preview_interval_steps"] = 96
+    # 8 steps * 900s = 2 model hours (~0.33s wall time at G4/16L -> smooth ~3 FPS live preview!)
+    o["live_preview_interval_steps"] = 8
     o["cmip7_output_enabled"] = False
     o["highfreq_enabled"] = False
     return sanitize_config_dict(cfg)
@@ -2352,7 +2352,11 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <h2 style="margin:0;" data-i18n="edu_emis_title">🎛️ 未来の CO₂ 排出シナリオを描く (2025–2100)</h2>
           <p class="sub" style="margin:2px 0 0;" data-i18n="edu_emis_sub">10年ごとの丸いハンドルを上下にドラッグして、世界の CO₂ 排出量 [Gt CO₂/yr] を自由に選べます。</p>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:6px;">
+        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+          <div style="display:inline-flex; border:1px solid var(--border); border-radius:999px; overflow:hidden; background:var(--panel-2);">
+            <button id="edu-emis-span-fut" class="edu-preset-btn" style="border:none; border-radius:0; background:rgba(14,165,233,0.25); color:#e0f2fe; font-weight:700;" onclick="setEduEmisSpan(false)" data-i18n="edu_span_fut">未来のみ</button>
+            <button id="edu-emis-span-all" class="edu-preset-btn" style="border:none; border-radius:0;" onclick="setEduEmisSpan(true)" data-i18n="edu_span_all">過去＋未来</button>
+          </div>
           <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp119')" data-i18n="edu_ssp119">🌿 脱炭素 (SSP1-1.9)</button>
           <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp245')" data-i18n="edu_ssp245">⚖️ 中庸 (SSP2-4.5)</button>
           <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp585')" data-i18n="edu_ssp585">🔥 高排出 (SSP5-8.5)</button>
@@ -2610,6 +2614,8 @@ const I18N = {
     btn_research_mode: "🔬 研究モードへ戻る",
     edu_emis_title: "🎛️ 未来の CO₂ 排出シナリオを描く (2025–2100)",
     edu_emis_sub: "10年ごとの丸いハンドルを上下にドラッグして、世界の CO₂ 排出量 [Gt CO₂/yr] を自由に選べます。",
+    edu_span_fut: "未来のみ",
+    edu_span_all: "過去＋未来",
     edu_ssp119: "🌿 脱炭素 (SSP1-1.9)",
     edu_ssp245: "⚖️ 中庸 (SSP2-4.5)",
     edu_ssp585: "🔥 高排出 (SSP5-8.5)",
@@ -2798,6 +2804,8 @@ const I18N = {
     btn_research_mode: "🔬 Research Mode",
     edu_emis_title: "🎛️ Design Future CO₂ Emissions (2025–2100)",
     edu_emis_sub: "Drag the decadal handles up or down to choose global CO₂ emissions [Gt CO₂/yr].",
+    edu_span_fut: "Future Only",
+    edu_span_all: "Past + Future",
     edu_ssp119: "🌿 Net-Zero (SSP1-1.9)",
     edu_ssp245: "⚖️ Middle Road (SSP2-4.5)",
     edu_ssp585: "🔥 High Emissions (SSP5-8.5)",
@@ -5419,7 +5427,7 @@ function animateGlobes(ts) {
   // Metronome-steady FIFO pacer: deliver 100% raw model frames at rock-steady tempo (zero blending, zero jitter!)
   if (MON.frameQueue.length > 0) {
     const qLen = MON.frameQueue.length;
-    const basePace = Math.max(150, Math.min(2500, MON.paceMs || 760));
+    const basePace = Math.max(80, Math.min(2500, MON.paceMs || 350));
     const effPace = qLen === 1 ? basePace * 1.05 : (qLen === 2 ? basePace : basePace * 0.88);
     if (MON.lastSwapTs === 0 || (ts - MON.lastSwapTs) >= effPace) {
       MON.lastSwapTs = ts;
@@ -5599,12 +5607,33 @@ const EDU = {
   pinLat: 35.68,
   pinLon: 139.77,
   pinIsTokyo: true,
+  emisShowHistory: false,
+  histEmisYears: [1850, 1870, 1890, 1910, 1930, 1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020, 2025],
+  histEmisGtco2: [0.2,  0.5,  1.3,  3.0,  3.9,  6.0,  9.4,  14.9, 19.5, 22.7, 25.5, 33.4, 35.0, 40.5],
+  currentSimYear: null,
   historical: null,
   tsData: null,
   futureDir: "",
   pollTimer: null,
   bound: false,
 };
+
+function setEduEmisSpan(showHist) {
+  EDU.emisShowHistory = !!showHist;
+  const bF = document.getElementById("edu-emis-span-fut");
+  const bA = document.getElementById("edu-emis-span-all");
+  if (bF) {
+    bF.style.background = !EDU.emisShowHistory ? "rgba(14,165,233,0.25)" : "transparent";
+    bF.style.color = !EDU.emisShowHistory ? "#e0f2fe" : "var(--muted)";
+    bF.style.fontWeight = !EDU.emisShowHistory ? "700" : "400";
+  }
+  if (bA) {
+    bA.style.background = EDU.emisShowHistory ? "rgba(14,165,233,0.25)" : "transparent";
+    bA.style.color = EDU.emisShowHistory ? "#e0f2fe" : "var(--muted)";
+    bA.style.fontWeight = EDU.emisShowHistory ? "700" : "400";
+  }
+  drawEduEmisEditor();
+}
 
 function updateEduModeButton() {
   const btn = document.getElementById("btn-edu-toggle");
@@ -5636,14 +5665,11 @@ function setEducationMode(on) {
     drawEduEmisEditor();
     fetchEduStatusAndSeries();
     markHeroDirty(); _lastRenderKey = ""; _lastHeroKey = "";
+    // Globe live preview is driven by the shared 120ms high-speed poll loop; refresh timeseries every 2s
     if (!EDU.pollTimer) {
-      let tick = 0;
       EDU.pollTimer = setInterval(() => {
-        if (!EDU.active) return;
-        tick++;
-        fetchMonitorOnce();
-        if (tick % 2 === 0) fetchEduTimeseries();
-      }, 1500);
+        if (EDU.active) fetchEduTimeseries();
+      }, 2000);
     }
   } else {
     if (EDU.pollTimer) { clearInterval(EDU.pollTimer); EDU.pollTimer = null; }
@@ -5697,7 +5723,7 @@ function drawEduPinOverlay(canvasId, geo) {
 }
 
 function _eduEmisLayout(cv) {
-  return { padL: 52, padR: 22, padT: 18, padB: 28, W: cv.width, H: cv.height, yMin: -15, yMax: 140, xMin: 2025, xMax: 2100 };
+  return { padL: 52, padR: 22, padT: 22, padB: 28, W: cv.width, H: cv.height, yMin: -15, yMax: 140, xMin: EDU.emisShowHistory ? 1850 : 2025, xMax: 2100 };
 }
 
 function drawEduEmisEditor() {
@@ -5711,6 +5737,17 @@ function drawEduEmisEditor() {
   ctx.clearRect(0, 0, L.W, L.H);
   ctx.fillStyle = "#070b12"; ctx.fillRect(0, 0, L.W, L.H);
 
+  // Shaded read-only historical region (1850-2025) when Past + Future view is active
+  if (EDU.emisShowHistory) {
+    const x2025 = toX(2025);
+    ctx.fillStyle = "rgba(51, 65, 85, 0.22)";
+    ctx.fillRect(L.padL, L.padT, Math.max(0, x2025 - L.padL), ph);
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.45)"; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(x2025, L.padT); ctx.lineTo(x2025, L.H - L.padB); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#94a3b8"; ctx.font = "10.5px sans-serif"; ctx.textAlign = "left";
+    ctx.fillText(LANG === "ja" ? "🔒 過去 (1850–2025 変更不可)" : "🔒 Historical (1850–2025 locked)", L.padL + 8, L.padT + 14);
+  }
+
   // Grid & Zero line
   ctx.font = "11px monospace"; ctx.textAlign = "right";
   for (const v of [0, 25, 50, 75, 100, 125]) {
@@ -5721,14 +5758,26 @@ function drawEduEmisEditor() {
     ctx.fillStyle = "#94a3b8"; ctx.fillText(`${v}`, L.padL - 7, y + 4);
   }
   ctx.textAlign = "center";
-  for (const yr of EDU.years) {
+  const xGridYears = EDU.emisShowHistory
+    ? [1850, 1875, 1900, 1925, 1950, 1975, 2000, 2025, 2050, 2075, 2100]
+    : EDU.years;
+  for (const yr of xGridYears) {
     const x = toX(yr);
     ctx.strokeStyle = "rgba(148,163,184,0.10)"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, L.padT); ctx.lineTo(x, L.H - L.padB); ctx.stroke();
-    ctx.fillStyle = "#94a3b8"; ctx.fillText(String(yr), x, L.H - 9);
+    ctx.fillStyle = yr === 2025 ? "#38bdf8" : "#94a3b8"; ctx.fillText(String(yr), x, L.H - 9);
   }
 
-  // Faint SSP reference curves
+  // Read-only Historical emissions curve (1850-2025)
+  if (EDU.emisShowHistory) {
+    ctx.save();
+    ctx.beginPath();
+    EDU.histEmisYears.forEach((yr, i) => { const x = toX(yr), y = toY(EDU.histEmisGtco2[i]); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); });
+    ctx.strokeStyle = "#60a5fa"; ctx.lineWidth = 2.6; ctx.stroke();
+    ctx.restore();
+  }
+
+  // Faint SSP reference curves (2025-2100)
   ctx.save(); ctx.setLineDash([5, 5]); ctx.lineWidth = 1.4;
   for (const key of ["ssp119", "ssp245", "ssp585"]) {
     const g = EDU.sspGuides[key];
@@ -5739,20 +5788,47 @@ function drawEduEmisEditor() {
   }
   ctx.restore();
 
-  // User editable curve fill + stroke
+  // User editable curve (2025-2100)
   ctx.beginPath();
   EDU.years.forEach((yr, i) => { const x = toX(yr), y = toY(EDU.gtco2[i]); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); });
   ctx.strokeStyle = "#facc15"; ctx.lineWidth = 3; ctx.stroke();
 
-  // Draggable handles
+  // Draggable handles (2025 anchored, 2030-2100 editable)
   EDU.years.forEach((yr, i) => {
     const x = toX(yr), y = toY(EDU.gtco2[i]);
-    ctx.beginPath(); ctx.arc(x, y, i === EDU.dragIdx ? 9 : 7, 0, Math.PI * 2);
+    const rad = EDU.emisShowHistory ? (i === EDU.dragIdx ? 7.5 : 5.5) : (i === EDU.dragIdx ? 9 : 7);
+    ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2);
     ctx.fillStyle = i === 0 ? "#38bdf8" : "#facc15"; ctx.fill();
-    ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = "#f8fafc"; ctx.font = "10.5px monospace"; ctx.textAlign = "center";
-    ctx.fillText(EDU.gtco2[i].toFixed(0), x, y - 11);
+    ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 1.8; ctx.stroke();
+    if (!EDU.emisShowHistory || i % 2 === 0 || i === EDU.dragIdx) {
+      ctx.fillStyle = "#f8fafc"; ctx.font = "10px monospace"; ctx.textAlign = "center";
+      ctx.fillText(EDU.gtco2[i].toFixed(0), x, y - 10);
+    }
   });
+
+  // Live Simulation Progress Bar & Playhead Marker
+  if (EDU.currentSimYear != null && isFinite(EDU.currentSimYear)) {
+    const sy = EDU.currentSimYear;
+    const clampedX = toX(Math.max(L.xMin, Math.min(L.xMax, sy)));
+    ctx.fillStyle = "rgba(56, 189, 248, 0.18)";
+    ctx.fillRect(L.padL, L.H - L.padB - 4, pw, 4);
+    ctx.fillStyle = "#22d3ee";
+    ctx.fillRect(L.padL, L.H - L.padB - 4, Math.max(0, clampedX - L.padL), 4);
+    if (sy >= L.xMin && sy <= L.xMax) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.90)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(clampedX, L.padT); ctx.lineTo(clampedX, L.H - L.padB); ctx.stroke();
+      const lbl = `▼ ${sy.toFixed(1)}`;
+      ctx.font = "bold 10.5px monospace";
+      const tw = ctx.measureText(lbl).width + 10;
+      const bx = Math.max(L.padL, Math.min(L.W - L.padR - tw, clampedX - tw * 0.5));
+      ctx.fillStyle = "rgba(8, 145, 178, 0.92)";
+      ctx.fillRect(bx, 3, tw, 16);
+      ctx.fillStyle = "#f0f9ff"; ctx.textAlign = "center";
+      ctx.fillText(lbl, bx + tw * 0.5, 14.5);
+      ctx.restore();
+    }
+  }
 
   // Cumulative 2025-2100 CO2 budget (trapezoidal integration)
   let cum = 0;
@@ -5893,7 +5969,9 @@ async function fetchEduTimeseries() {
     EDU.tsData = d;
     drawEduClimateCharts();
     const fut = d.future || {}, hist = d.historical || {};
-    const lastYr = (fut.years && fut.years.length) ? fut.years[fut.years.length - 1] : (fut.live_global ? fut.live_global.year : ((hist.years && hist.years.length) ? hist.years[hist.years.length - 1] : (hist.live_global ? hist.live_global.year : "-")));
+    const lastYr = (fut.live_global ? fut.live_global.year : ((fut.years && fut.years.length) ? fut.years[fut.years.length - 1] : (hist.live_global ? hist.live_global.year : ((hist.years && hist.years.length) ? hist.years[hist.years.length - 1] : "-"))));
+    EDU.currentSimYear = (lastYr !== "-" && isFinite(Number(lastYr))) ? Number(lastYr) : null;
+    drawEduEmisEditor();
     const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-");
     const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : (fut.live_global ? fut.live_global.t2_c : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : (hist.live_global ? hist.live_global.t2_c : null)));
     const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : (hist.live_point ? hist.live_point.t2_c : null)));
@@ -6691,8 +6769,9 @@ function drawShadowCharts(sh) {
 
 let _pollBusy = false;
 setInterval(async () => {
-  const auto = document.getElementById("auto-poll")?.checked;
-  const active = document.getElementById("tab-monitor")?.classList.contains("active");
+  const eduOn = (typeof EDU !== "undefined" && EDU.active);
+  const auto = eduOn || document.getElementById("auto-poll")?.checked;
+  const active = eduOn || document.getElementById("tab-monitor")?.classList.contains("active");
   if (auto && active && !_pollBusy) {
     _pollBusy = true;
     try { await fetchMonitorOnce(); } finally { _pollBusy = false; }
