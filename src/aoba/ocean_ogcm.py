@@ -298,7 +298,7 @@ def init_ogcm_state(
     # T(z, lat) decays from SST toward WOA23-scale abyss T_abyss = 274.5 K (+1.35 C) with
     # realistic pycnocline e-folding depth (460 m tropics -> 200 m poles, matching WOA23 global
     # mean T ~ 3.5 C), while a WOA23-scale polar halocline (-2.0 psu * sin^8(lat) Arctic,
-    # -1.15 psu * sin^6(lat) Southern Ocean -> ~0.64-0.93 psu across 65-75S, globally normalized
+    # -1.60 psu * sin^6(lat) Southern Ocean -> ~0.9-1.3 psu across 65-75S, globally normalized
     # to exact S_REF_PSU = 34.7 psu) insulates sea ice from +1.35 C abyssal water and prevents
     # spurious 2000-5000 m Weddell/Southern Ocean open-ocean deep-convection polynyas.
     lat_c = mesh.lat_cell.to(device=dev, dtype=dtype)
@@ -314,7 +314,7 @@ def init_ogcm_state(
     t_init[0] = sst
     t_init = torch.where(wet_c, torch.clamp(t_init, min=C.T_FREEZE_OCEAN), torch.full_like(t_init, t_abyss_k))
 
-    ds_lat = torch.where(lat_c >= 0.0, 2.0 * sin8_lat, 1.15 * sin6_lat)
+    ds_lat = torch.where(lat_c >= 0.0, 2.0 * sin8_lat, 1.60 * sin6_lat)
     sal_raw = S_REF_PSU - ds_lat.unsqueeze(0) * torch.exp(-z_rel / 200.0)
     vol_init = h_c * mesh.area_cell.to(device=dev, dtype=dtype).unsqueeze(0)
     v_sum = torch.clamp(vol_init.sum(), min=1.0)
@@ -651,13 +651,14 @@ def _ogcm_kpp_mixing_core(
     h_bl_ri = (h_c * in_bl_contig.to(dtype)).sum(dim=0)
 
     # Large et al. (1994, Sec. 4) & Danabasoglu et al. (2006) KPP boundary layer:
-    # cap h_bl by Ekman depth h_ek under stabilizing buoyancy forcing (b0 > 0), and enforce
-    # a wind-driven Ekman/wave-breaking floor h_wind_min = min(0.35 * u_* / max(|f|, 5e-5), 40 m)
-    # so 2 m surface skin heating in stormy Southern Ocean / mid-latitude summers cannot lock h_bl at 5 m.
+    # under stabilizing buoyancy forcing (b0 > 0), cap h_bl by Ekman depth h_ek and enforce
+    # a summer wind-driven wave-breaking floor h_wind_min = min(0.25 * u_* / max(|f|, 7e-5), 20 m)
+    # so 2 m solar skin heating cannot lock summer h_bl at 5 m without eroding winter polar
+    # haloclines (b0 <= 0) or over-deepening the equatorial thermocline.
     h_ek = 0.7 * u_star_o / f_abs
-    h_bl = torch.where(b0_sfc > 1.0e-11, torch.minimum(h_bl_ri, torch.maximum(h_ek, h_c[0])), h_bl_ri)
-    h_wind_min = torch.clamp(0.35 * u_star_o / torch.clamp(f_abs, min=5.0e-5), min=0.0, max=40.0)
-    h_bl = torch.maximum(h_bl, h_wind_min)
+    h_wind_min = torch.clamp(0.25 * u_star_o / torch.clamp(f_abs, min=7.0e-5), min=0.0, max=20.0)
+    h_bl_stab = torch.maximum(torch.minimum(h_bl_ri, torch.maximum(h_ek, h_c[0])), h_wind_min)
+    h_bl = torch.where(b0_sfc > 1.0e-11, h_bl_stab, h_bl_ri)
     h_bl = torch.clamp(h_bl, min=h_c[0], max=h_col_safe) * is_ocn_f
 
     sigma = z_int_m / torch.clamp(h_bl.unsqueeze(0), min=1.0)
