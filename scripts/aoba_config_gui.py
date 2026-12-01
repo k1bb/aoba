@@ -1025,7 +1025,7 @@ def _build_education_config(
     f = cfg["forcing"]
     f["ocean_mode"] = "ogcm_3d"
     f["ocean_glevel"] = 4
-    f["ocean_nz"] = 10
+    f["ocean_nz"] = 12
     f["ocean_stride"] = 4
     f["ocean_bgc_stride"] = 4
     f["enable_seaice_drift"] = True
@@ -1046,7 +1046,7 @@ def _build_education_config(
     f["enable_lightning"] = True
     f["enable_red_sprites"] = False
     f["enable_solar_cycle"] = True
-    f["enable_ogcm_submeso"] = False
+    f["enable_ogcm_submeso"] = True
     if kind == "picontrol":
         f["co2_mode"] = "constant"
         f["co2_ppmv"] = 284.3
@@ -2579,7 +2579,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
       <div>
         <h2 style="margin:0 0 6px;" data-i18n="edu_ctrl_title">🌍 地球シミュレータ実行 (教育モード)</h2>
-        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 10層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON</div>
+        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 12層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON</div>
         <div style="display:flex; gap:6px; align-items:center; margin-bottom:8px;">
           <label style="font-size:11.5px; color:var(--muted); white-space:nowrap;" data-i18n="edu_lbl_src">既存データ:</label>
           <select id="edu-hist-source" onchange="onEduSourceChange()" style="font-size:12px; padding:4px 7px;">
@@ -2887,7 +2887,7 @@ const I18N = {
     edu_ssp585: "🔥 高排出 (SSP5-8.5)",
     edu_emis_hint: "点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)",
     edu_ctrl_title: "🌍 地球シミュレータ実行 (教育モード)",
-    edu_spec_bar: "固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 10層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON",
+    edu_spec_bar: "固定設定: 大気 G4 / 16層 ・ 海洋 3D OGCM G4 / 12層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON",
     edu_lbl_src: "既存データ:",
     edu_src_auto: "自動（配布同梱 → ローカル）",
     edu_src_bundled: "配布同梱データ (data/education)",
@@ -3099,7 +3099,7 @@ const I18N = {
     edu_ssp585: "🔥 High Emissions (SSP5-8.5)",
     edu_emis_hint: "Dashed: IPCC SSP guides / Negative = Carbon Removal (CDR)",
     edu_ctrl_title: "🌍 Interactive Earth Simulator (Education)",
-    edu_spec_bar: "Fixed preset: Atmos G4 / 16L · Ocean 3D OGCM G4 / 10L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON",
+    edu_spec_bar: "Fixed preset: Atmos G4 / 16L · Ocean 3D OGCM G4 / 12L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON",
     edu_lbl_src: "Historical Source:",
     edu_src_auto: "Auto (Bundled → Local)",
     edu_src_bundled: "Bundled Official (data/education)",

@@ -123,7 +123,7 @@ class AOBAConfig:
     enable_ogcm_scale_aware_redi: bool = False  # Apply the same Hallberg factor to the Redi isopycnal diffusivity
     enable_ogcm_submeso: bool = True         # Fox-Kemper et al. (2008) mixed-layer submesoscale eddy restratification
     enable_ogcm_tidal_mixing: bool = True    # St. Laurent et al. (2002) bathymetric roughness internal tidal mixing
-    enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active when 3D CRM or SP off)
+    enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active whenever 3D OGCM is enabled)
     enable_natural_aerosols: bool = True     # Map-free sea-salt, marine DMS sulfate, & wildfire BC/OC aerosols
     enable_anthro_aerosols: bool = False     # Anthropogenic SO2->SO4, BC, & OC boundary emissions (CEDS/CMIP7 or custom)
     anthro_aerosol_scenario: str = "ssp245"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", or "constant_2020"
@@ -2415,12 +2415,8 @@ def step_aoba_model(
         swe_ice_pre_sfc = _sub_to_cell(sfc_sub.swe_seaice, nc, n_sub)
 
     # Ocean-current relative air-sea wind (Renault et al., 2016, 2019; Pacanowski, 1987):
-    # Strictly active ONLY when CRM is 3D (crm_ny > 1 and crm_nx > 1) OR superparameterization is disabled!
-    use_rel_wind = (
-        bool(cfg.enable_current_rel_wind)
-        and model.ogcm is not None
-        and ((not bool(cfg.enable_superparam)) or (ny_full > 1 and nx_full > 1))
-    )
+    # Active whenever 3D OGCM is coupled (including 2D and 3D SP-CRM) to prevent excessive equatorial wind stress.
+    use_rel_wind = bool(cfg.enable_current_rel_wind) and model.ogcm is not None
     u_ocn_sub = torch.zeros_like(u_sub_0)
     v_ocn_sub = torch.zeros_like(v_sub_0)
     if use_rel_wind:
