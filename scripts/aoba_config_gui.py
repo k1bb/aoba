@@ -867,6 +867,246 @@ def _scan_restart_checkpoints(dir_path: str) -> list[dict[str, Any]]:
 
 
 # =============================================================================
+# Education Mode Helpers (G4/16L Preset, Pre-baked Historical & Point Timeseries)
+# =============================================================================
+_EDU_DECADAL_YEARS: list[int] = [2025, 2030, 2040, 2050, 2060, 2070, 2080, 2090, 2100]
+_EDU_SSP_GUIDES: dict[str, dict[str, Any]] = {
+    "ssp119": {
+        "label_ja": "脱炭素 (SSP1-1.9)",
+        "label_en": "Net-Zero (SSP1-1.9)",
+        "color": "#34d399",
+        "years": _EDU_DECADAL_YEARS,
+        "gtco2": [40.5, 22.0, 6.0, -1.0, -4.0, -6.0, -7.0, -8.0, -8.5],
+    },
+    "ssp245": {
+        "label_ja": "中庸 (SSP2-4.5)",
+        "label_en": "Middle Road (SSP2-4.5)",
+        "color": "#38bdf8",
+        "years": _EDU_DECADAL_YEARS,
+        "gtco2": [40.5, 43.0, 44.0, 42.0, 35.0, 26.0, 17.0, 11.0, 9.0],
+    },
+    "ssp585": {
+        "label_ja": "高排出 (SSP5-8.5)",
+        "label_en": "High Emissions (SSP5-8.5)",
+        "color": "#f87171",
+        "years": _EDU_DECADAL_YEARS,
+        "gtco2": [40.5, 52.0, 66.0, 82.0, 98.0, 114.0, 126.0, 129.0, 126.0],
+    },
+}
+
+
+def _find_edu_historical_bundle() -> dict[str, Any]:
+    """Locate pre-baked or previously computed Education Mode historical (1850-2025) run."""
+    candidates = [
+        _REPO_ROOT / "data" / "education" / "historical_g4",
+        get_output_dir("education_historical_g4"),
+    ]
+    for cand in candidates:
+        if cand.is_dir():
+            ckpts = _scan_restart_checkpoints(str(cand))
+            has_csv = (cand / "spinup_monitor.csv").is_file() or (cand / "daily_summary.csv").is_file()
+            if ckpts or has_csv:
+                latest_pt = ckpts[0]["abs_path"] if ckpts else ""
+                max_yr = max((int(c["year"]) for c in ckpts if c.get("year") is not None), default=0)
+                return {
+                    "ready": bool(latest_pt),
+                    "has_history_data": bool(has_csv or ckpts),
+                    "dir": str(cand),
+                    "restart_path": latest_pt,
+                    "years_completed": max_yr,
+                }
+    return {
+        "ready": False,
+        "has_history_data": False,
+        "dir": str(get_output_dir("education_historical_g4")),
+        "restart_path": "",
+        "years_completed": 0,
+    }
+
+
+def _build_education_config(
+    kind: str = "future",
+    *,
+    out_dir: str = "",
+    emissions_csv_path: str = "",
+) -> dict[str, dict[str, Any]]:
+    """Build fixed lightweight G4/16L Education Mode config (BGC ON, Lightning ON, Sprites OFF, CMIP7 Volcanoes ON)."""
+    cfg = default_config_dict()
+    g = cfg["grid"]
+    g["glevel"] = 4
+    g["nz"] = 16
+    g["z_top"] = 36000.0
+    g["dz_min"] = 90.0
+    g["z_sponge_base"] = 26000.0
+    g["crm_nx"] = 4
+    g["crm_ny"] = 1
+    g["dt_host"] = 900.0
+    g["rad_stride"] = 6
+    try:
+        hw = detect_hardware_profile()
+        chunks = compute_optimal_chunks(4, 16, 4, 1, hw=hw)
+        g["crm_col_chunk"] = int(chunks.get("crm_col_chunk", 8192))
+        g["rad_col_chunk"] = int(chunks.get("rad_col_chunk", 16384))
+    except Exception:
+        pass
+
+    f = cfg["forcing"]
+    f["ocean_mode"] = "ogcm_3d"
+    f["ocean_glevel"] = 4
+    f["ocean_nz"] = 10
+    f["ocean_bgc_stride"] = 2
+    f["enable_ocean_bgc"] = True
+    f["enable_land_carbon"] = True
+    f["enable_land_nitrogen"] = True
+    f["enable_river_routing"] = True
+    f["enable_fire_veg_feedback"] = True
+    f["enable_lightning"] = True
+    f["enable_red_sprites"] = False
+    f["enable_volcanic_aerosols"] = True
+    f["volcanic_mode"] = "cmip7_historical"
+    f["enable_solar_cycle"] = True
+    f["enable_ogcm_submeso"] = False
+    if kind == "historical":
+        f["co2_mode"] = "scenario"
+        f["co2_scenario"] = "obs_historical_noaa"
+        f["co2_ppmv"] = 284.3
+        f["co2_emissions_csv_path"] = ""
+        f["start_date"] = "1850-01-01"
+    else:
+        f["co2_mode"] = "prognostic"
+        f["co2_ppmv"] = 425.0
+        f["co2_anthro_pgc_yr"] = 10.9
+        f["co2_emissions_csv_path"] = str(emissions_csv_path)
+        f["start_date"] = "2025-01-01"
+
+    cfg["icesheet"]["enable_dynamic_icesheet"] = False
+    o = cfg["output"]
+    o["out_dir"] = str(out_dir)
+    o["years"] = 175 if kind == "historical" else 75
+    o["daily_csv_enabled"] = True
+    o["monthly_mean_enabled"] = True
+    o["monthly_mean_include_2d"] = True
+    o["monthly_mean_include_3d"] = False
+    o["monthly_mean_include_subgrid_2d"] = False
+    o["snapshots_enabled"] = False
+    o["restart_enabled"] = True
+    o["restart_interval_years"] = 5
+    o["restart_monthly"] = False
+    o["live_preview_enabled"] = True
+    o["live_preview_interval_steps"] = 4
+    o["cmip7_output_enabled"] = False
+    o["highfreq_enabled"] = False
+    return sanitize_config_dict(cfg)
+
+
+def _nearest_cell_index(lat_deg_arr: np.ndarray, lon_deg_arr: np.ndarray, lat_q: float, lon_q: float) -> int:
+    """Return index of nearest spherical grid cell to `(lat_q, lon_q)` [deg]."""
+    la = np.deg2rad(lat_deg_arr.astype(np.float64))
+    lo = np.deg2rad(lon_deg_arr.astype(np.float64))
+    lq = math.radians(float(lat_q))
+    oq = math.radians(float(lon_q))
+    dot = np.sin(la) * math.sin(lq) + np.cos(la) * math.cos(lq) * np.cos(lo - oq)
+    return int(np.argmax(dot))
+
+
+def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, default_start_year: float = 2025.0) -> dict[str, Any]:
+    """Extract annual/monthly global-mean AND nearest-point (lat_q, lon_q) T2 [degC] & Precip [mm/d] series."""
+    out: dict[str, Any] = {
+        "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
+        "point_years": [], "point_t2_c": [], "point_precip": [],
+        "live_point": None,
+    }
+    if not run_dir.exists() or not run_dir.is_dir():
+        return out
+
+    csv_p = run_dir / "spinup_monitor.csv"
+    if csv_p.is_file():
+        try:
+            by_yr: dict[int, list[tuple[float, float, float]]] = {}
+            with csv_p.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    d_str = (row.get("date") or "").strip()
+                    yr_val = None
+                    if len(d_str) >= 4 and d_str[:4].isdigit():
+                        yr_val = int(d_str[:4])
+                    elif (row.get("year") or "").strip():
+                        yr_val = int(round(default_start_year + float(row["year"]) - 1.0))
+                    if yr_val is None:
+                        continue
+                    ts_s = (row.get("ts_k") or "").strip()
+                    pr_s = (row.get("precip_mm_d") or "").strip()
+                    c2_s = (row.get("co2_ppmv") or "").strip()
+                    if not ts_s or not pr_s:
+                        continue
+                    by_yr.setdefault(yr_val, []).append((float(ts_s) - 273.15, float(pr_s), float(c2_s) if c2_s else float("nan")))
+            for yr_k in sorted(by_yr.keys()):
+                vals = by_yr[yr_k]
+                out["years"].append(yr_k)
+                out["global_t2_c"].append(round(sum(v[0] for v in vals) / len(vals), 3))
+                out["global_precip"].append(round(sum(v[1] for v in vals) / len(vals), 3))
+                c2s = [v[2] for v in vals if not math.isnan(v[2])]
+                out["co2_ppmv"].append(round(sum(c2s) / len(c2s), 2) if c2s else None)
+        except Exception:
+            pass
+
+    lat_arr = None
+    lon_arr = None
+    live_p = run_dir / "live_preview.npz"
+    if live_p.is_file():
+        try:
+            with np.load(live_p) as npz:
+                if "lat_deg" in npz and "lon_deg" in npz:
+                    lat_arr = np.asarray(npz["lat_deg"], dtype=np.float64)
+                    lon_arr = np.asarray(npz["lon_deg"], dtype=np.float64)
+                    idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
+                    t2_k = float(npz["t_2m_k"][idx_p]) if "t_2m_k" in npz else None
+                    pr_v = float(npz["precip_mm_day"][idx_p]) if "precip_mm_day" in npz else None
+                    sim_d = float(npz["sim_days"]) if "sim_days" in npz else 0.0
+                    out["live_point"] = {
+                        "year": round(default_start_year + sim_d / 365.2425, 2),
+                        "t2_c": round(t2_k - 273.15, 2) if t2_k is not None else None,
+                        "precip": round(pr_v, 2) if pr_v is not None else None,
+                        "cell_lat": round(float(lat_arr[idx_p]), 2),
+                        "cell_lon": round(float(lon_arr[idx_p]), 2),
+                    }
+        except Exception:
+            pass
+
+    try:
+        import xarray as xr
+
+        if lat_arr is None and (run_dir / "mesh.zarr").is_dir():
+            ds_m = xr.open_zarr(run_dir / "mesh.zarr", consolidated=False)
+            if "lat_cell" in ds_m and "lon_cell" in ds_m:
+                lat_arr = np.rad2deg(np.asarray(ds_m["lat_cell"].values, dtype=np.float64))
+                lon_arr = np.rad2deg(np.asarray(ds_m["lon_cell"].values, dtype=np.float64))
+            ds_m.close()
+        if lat_arr is not None and lon_arr is not None:
+            idx_p = _nearest_cell_index(lat_arr, lon_arr, lat_q, lon_q)
+            for y_dir in sorted(run_dir.glob("year_*")):
+                mz = y_dir / "monthly_mean.zarr"
+                if not mz.is_dir():
+                    continue
+                m_yr = re.match(r"^year_(\d+)$", y_dir.name)
+                yr_idx = int(m_yr.group(1)) if m_yr else None
+                try:
+                    ds = xr.open_zarr(mz, consolidated=False)
+                    t2_v = ds["t_2m_k"].isel(cell=idx_p).values if "t_2m_k" in ds else None
+                    pr_v = ds["precip_mm_day"].isel(cell=idx_p).values if "precip_mm_day" in ds else None
+                    ds.close()
+                    if t2_v is not None and pr_v is not None and len(t2_v) > 0:
+                        cal_yr = int(round(default_start_year + (yr_idx - 1))) if yr_idx is not None else int(round(default_start_year))
+                        out["point_years"].append(cal_yr)
+                        out["point_t2_c"].append(round(float(np.nanmean(t2_v)) - 273.15, 3))
+                        out["point_precip"].append(round(float(np.nanmean(pr_v)), 3))
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return out
+
+
+# =============================================================================
 # Managed Process Controller (Launch & Safe Stop for GUI-spawned Runs Only)
 # =============================================================================
 class RunManager:
@@ -1558,6 +1798,19 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .rst-hint { font-size: 11.5px; color: #93c5fd; background: rgba(56, 189, 248, 0.09); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 7px; padding: 7px 10px; margin-top: 8px; line-height: 1.45; }
   .rst-preview { background: #080d14; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-family: var(--mono); font-size: 11.5px; color: #a5f3fc; word-break: break-all; line-height: 1.5; white-space: pre-wrap; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+  body.edu-mode .research-only { display: none !important; }
+  #edu-root { display: none; max-width: 1460px; margin: 0 auto; padding: 16px 20px 36px; }
+  body.edu-mode #edu-root { display: block; }
+  .edu-top-grid { display: grid; grid-template-columns: 1.65fr 1fr; gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 1020px) { .edu-top-grid { grid-template-columns: 1fr; } }
+  .edu-globes-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 960px) { .edu-globes-3 { grid-template-columns: 1fr; } }
+  .edu-charts-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 960px) { .edu-charts-2 { grid-template-columns: 1fr; } }
+  .edu-preset-btn { padding: 4px 10px; font-size: 11.5px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); cursor: pointer; }
+  .edu-preset-btn:hover { border-color: var(--accent); color: #fff; }
+  .edu-spec-bar { font-size: 11.5px; color: #a5f3fc; background: rgba(14, 165, 233, 0.10); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 8px; padding: 7px 10px; margin-bottom: 10px; line-height: 1.45; }
+  .edu-pin-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12.5px; color: #cbd5e1; }
 </style>
 </head>
 <body>
@@ -1569,22 +1822,23 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             style="width:46px;height:46px;border-radius:11px;display:block;cursor:pointer;flex-shrink:0;"></canvas>
     <div>
       <h1>AOBA Studio</h1>
-      <p data-i18n="brand_sub">設定 (TOML <span id="param-total">329</span>項目) → 実行 → 監視 → リアルタイム 6地球可視化</p>
+      <p id="brand-sub-p" data-i18n="brand_sub">設定 (TOML <span id="param-total">329</span>項目) → 実行 → 監視 → リアルタイム 6地球可視化</p>
     </div>
   </div>
   <div class="header-actions">
-    <span class="pill" id="mod-pill"><span data-i18n="mod_prefix">変更:</span> <strong id="mod-count">0</strong></span>
+    <span class="pill research-only" id="mod-pill"><span data-i18n="mod_prefix">変更:</span> <strong id="mod-count">0</strong></span>
     <span class="pill" id="run-badge" data-i18n="run_idle">待機中</span>
+    <button id="btn-edu-toggle" onclick="toggleEducationMode()" style="background:linear-gradient(135deg,#059669,#0d9488); color:#fff; border:none; font-weight:700;" data-i18n="btn_edu_mode">🎓 教育モード</button>
     <button id="lang-btn" onclick="toggleLang()">🌐 日本語 / EN</button>
-    <button onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
-    <button class="success" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
-    <button id="btn-restart-cfg" onclick="openRestartModal()">🔄 <span data-i18n="btn_restart_cfg">リスタート設定</span><span class="rst-badge" id="restart-mode-badge">自動再開</span></button>
-    <button class="primary" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
+    <button class="research-only" onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
+    <button class="success research-only" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
+    <button class="research-only" id="btn-restart-cfg" onclick="openRestartModal()">🔄 <span data-i18n="btn_restart_cfg">リスタート設定</span><span class="rst-badge" id="restart-mode-badge">自動再開</span></button>
+    <button class="primary research-only" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
     <button class="danger" id="btn-stop-run" onclick="stopManagedRun()" style="display:none;" data-i18n="btn_stop">■ ジョブを停止</button>
   </div>
 </header>
 
-<div class="tabs">
+<div class="tabs research-only">
   <button class="tab-btn active" onclick="switchTab('grid', this)" data-i18n="tab_grid">1. 格子・Glevel可視化</button>
   <button class="tab-btn" onclick="switchTab('forcing', this)" data-i18n="tab_forcing">2. 惑星外力・動的氷床</button>
   <button class="tab-btn" onclick="switchTab('output', this)" data-i18n="tab_output">3. 出力ファイル・間隔</button>
@@ -1594,7 +1848,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <button class="tab-btn" onclick="switchTab('docs', this)" data-i18n="tab_docs">7. ドキュメント 📖</button>
 </div>
 
-<main>
+<main class="research-only">
   <!-- TAB 1: GRID & VISUAL DIAGRAM -->
   <div id="tab-grid" class="tab-pane active">
     <div class="grid-2">
@@ -2040,6 +2294,100 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 </main>
 
+<!-- EDUCATION MODE SINGLE-SCREEN WORKSPACE -->
+<section id="edu-root">
+  <div class="edu-top-grid">
+    <div class="card">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+        <div>
+          <h2 style="margin:0;" data-i18n="edu_emis_title">🎛️ 未来の CO₂ 排出シナリオを描く (2025–2100)</h2>
+          <p class="sub" style="margin:2px 0 0;" data-i18n="edu_emis_sub">10年ごとの丸いハンドルを上下にドラッグして、世界の CO₂ 排出量 [Gt CO₂/yr] を自由に選べます。</p>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:6px;">
+          <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp119')" data-i18n="edu_ssp119">🌿 脱炭素 (SSP1-1.9)</button>
+          <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp245')" data-i18n="edu_ssp245">⚖️ 中庸 (SSP2-4.5)</button>
+          <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp585')" data-i18n="edu_ssp585">🔥 高排出 (SSP5-8.5)</button>
+        </div>
+      </div>
+      <canvas id="eduEmisCanvas" width="820" height="250" style="width:100%; height:240px; cursor:ns-resize;"></canvas>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; font-size:12px; color:var(--muted);">
+        <span id="edu-emis-budget">2025–2100 累計排出量: - Gt CO₂</span>
+        <span data-i18n="edu_emis_hint">点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)</span>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+      <div>
+        <h2 style="margin:0 0 6px;" data-i18n="edu_ctrl_title">🌍 地球シミュレータ実行 (教育モード)</h2>
+        <div class="edu-spec-bar" data-i18n="edu_spec_bar">固定設定: G4 / 16層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON ・ スプライト OFF</div>
+        <div id="edu-hist-box" style="font-size:12px; color:#cbd5e1; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:10px;">
+          <span id="edu-hist-status">ヒストリカル (1850–2025) 状態を確認中...</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button class="primary" id="edu-btn-launch-future" onclick="launchEducationRun('future')" style="padding:10px 14px; font-size:13.5px; font-weight:700;" data-i18n="edu_btn_future">▶ この排出シナリオで未来を実行 (2025–2100)</button>
+          <button id="edu-btn-launch-hist" onclick="launchEducationRun('historical')" style="padding:7px 12px; font-size:12px;" data-i18n="edu_btn_hist">📜 ヒストリカル基準ラン (1850–2025) を計算</button>
+        </div>
+      </div>
+      <div class="kpi-strip" style="margin-top:10px;">
+        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_year">現在年</div><div class="k-val" id="edu-kpi-year">-</div></div>
+        <div class="kpi"><div class="k-title">CO₂ [ppmv]</div><div class="k-val" id="edu-kpi-co2">-</div></div>
+        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_gt">全球気温</div><div class="k-val" id="edu-kpi-gt">-</div></div>
+        <div class="kpi"><div class="k-title" data-i18n="edu_kpi_pt">選択地点気温</div><div class="k-val" id="edu-kpi-pt">-</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px;">
+    <div class="edu-pin-bar">
+      <div>
+        <strong style="color:#e0f2fe;" data-i18n="edu_globes_title">🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）</strong>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+        <span class="pill" id="edu-pin-badge" style="color:#fde047; border-color:rgba(250,204,21,0.4);">📍 東京 (35.7°N, 139.8°E)</span>
+        <button onclick="resetEduPinTokyo()" style="padding:3px 9px; font-size:11.5px;" data-i18n="edu_btn_tokyo">📍 東京に戻す</button>
+      </div>
+    </div>
+    <div class="edu-globes-3">
+      <div class="globe-card">
+        <div class="globe-head">
+          <h3 data-i18n="edu_g_rgb">🛰️ ひまわり True-Color RGB</h3>
+          <button class="globe-fs-btn" onclick="openGlobeTheater('himawari')" title="全画面表示 / Fullscreen">⛶</button>
+        </div>
+        <canvas id="eduGlobeHima" class="globe-canvas" width="300" height="300"></canvas>
+      </div>
+      <div class="globe-card">
+        <div class="globe-head">
+          <h3 data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
+          <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
+        </div>
+        <canvas id="eduGlobeT2" class="globe-canvas" width="300" height="300"></canvas>
+        <div class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
+        <div class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
+      </div>
+      <div class="globe-card">
+        <div class="globe-head">
+          <h3 data-i18n="g_olr_title">降水量 Precip [mm d⁻¹]</h3>
+          <button class="globe-fs-btn" onclick="openGlobeTheater('olr')" title="全画面表示 / Fullscreen">⛶</button>
+        </div>
+        <canvas id="eduGlobePrecip" class="globe-canvas" width="300" height="300"></canvas>
+        <div class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
+        <div class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="edu-charts-2">
+    <div class="card">
+      <h2 style="margin:0 0 6px;" data-i18n="edu_chart_t2_title">🌡️ 気温の推移（全球平均 vs 選択地点）[°C]</h2>
+      <canvas id="eduTempChart" width="640" height="260" style="width:100%; height:250px;"></canvas>
+    </div>
+    <div class="card">
+      <h2 style="margin:0 0 6px;" data-i18n="edu_chart_pr_title">🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]</h2>
+      <canvas id="eduPrecipChart" width="640" height="260" style="width:100%; height:250px;"></canvas>
+    </div>
+  </div>
+</section>
+
 <!-- START / RESTART CONFIGURATION MODAL -->
 <div class="modal-backdrop" id="restart-modal" onclick="if(event.target===this) closeRestartModal();">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rst-modal-title">
@@ -2209,6 +2557,26 @@ const I18N = {
     mon_ctrl_title: "実行コントロール ＆ リアルタイム監視",
     mon_ctrl_sub: "GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
     btn_load_flagship: "🚀 高解像 Full-ESM 読込",
+    btn_edu_mode: "🎓 教育モード",
+    btn_research_mode: "🔬 研究モードへ戻る",
+    edu_emis_title: "🎛️ 未来の CO₂ 排出シナリオを描く (2025–2100)",
+    edu_emis_sub: "10年ごとの丸いハンドルを上下にドラッグして、世界の CO₂ 排出量 [Gt CO₂/yr] を自由に選べます。",
+    edu_ssp119: "🌿 脱炭素 (SSP1-1.9)",
+    edu_ssp245: "⚖️ 中庸 (SSP2-4.5)",
+    edu_ssp585: "🔥 高排出 (SSP5-8.5)",
+    edu_emis_hint: "点線: IPCC SSP 参照カーブ / 負値 = 炭素回収 (CDR)",
+    edu_ctrl_title: "🌍 地球シミュレータ実行 (教育モード)",
+    edu_spec_bar: "固定設定: G4 / 16層 ・ 生物化学 (海洋BGC+陸域炭素+植生) ON ・ 雷 ON ・ CMIP7 歴史火山 ON ・ スプライト OFF",
+    edu_btn_future: "▶ この排出シナリオで未来を実行 (2025–2100)",
+    edu_btn_hist: "📜 ヒストリカル基準ラン (1850–2025) を計算",
+    edu_kpi_year: "現在年",
+    edu_kpi_gt: "全球気温",
+    edu_kpi_pt: "選択地点気温",
+    edu_globes_title: "🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）",
+    edu_btn_tokyo: "📍 東京に戻す",
+    edu_g_rgb: "🛰️ ひまわり True-Color RGB",
+    edu_chart_t2_title: "🌡️ 気温の推移（全球平均 vs 選択地点）[°C]",
+    edu_chart_pr_title: "🌧️ 降水量の推移（全球平均 vs 選択地点）[mm d⁻¹]",
     btn_restart_cfg: "リスタート設定",
     rst_modal_title: "🔄 開始・リスタート設定",
     rst_sec_mode: "1. 開始モード",
@@ -2377,6 +2745,26 @@ const I18N = {
     mon_ctrl_title: "Run Control & Live Monitor",
     mon_ctrl_sub: "Spawns runs or attaches to active runs without disturbing GPU compute; regrids 6-globe previews strictly on CPU.",
     btn_load_flagship: "🚀 Load High-Res Full-ESM",
+    btn_edu_mode: "🎓 Education Mode",
+    btn_research_mode: "🔬 Research Mode",
+    edu_emis_title: "🎛️ Design Future CO₂ Emissions (2025–2100)",
+    edu_emis_sub: "Drag the decadal handles up or down to choose global CO₂ emissions [Gt CO₂/yr].",
+    edu_ssp119: "🌿 Net-Zero (SSP1-1.9)",
+    edu_ssp245: "⚖️ Middle Road (SSP2-4.5)",
+    edu_ssp585: "🔥 High Emissions (SSP5-8.5)",
+    edu_emis_hint: "Dashed: IPCC SSP guides / Negative = Carbon Removal (CDR)",
+    edu_ctrl_title: "🌍 Interactive Earth Simulator (Education)",
+    edu_spec_bar: "Fixed preset: G4 / 16L · Full BGC ON · Lightning ON · CMIP7 Volcanoes ON · Sprites OFF",
+    edu_btn_future: "▶ Run Future Climate Scenario (2025–2100)",
+    edu_btn_hist: "📜 Compute Historical Baseline (1850–2025)",
+    edu_kpi_year: "Sim Year",
+    edu_kpi_gt: "Global T₂",
+    edu_kpi_pt: "Pinned Point T₂",
+    edu_globes_title: "🌏 Live Earth Globes (Drag to rotate · Click anywhere to pin location)",
+    edu_btn_tokyo: "📍 Reset to Tokyo",
+    edu_g_rgb: "🛰️ Himawari True-Color RGB",
+    edu_chart_t2_title: "🌡️ Temperature History (Global Mean vs Pinned Point) [°C]",
+    edu_chart_pr_title: "🌧️ Precipitation History (Global Mean vs Pinned Point) [mm d⁻¹]",
     btn_restart_cfg: "Restart",
     rst_modal_title: "🔄 Start & Restart Options",
     rst_sec_mode: "1. Start Mode",
@@ -2581,6 +2969,10 @@ function toggleLang() {
   LANG = LANG === "ja" ? "en" : "ja";
   applyLanguage();
   updateRestartBadge();
+  if (typeof EDU !== "undefined") {
+    updateEduModeButton();
+    if (EDU.active) { updateEduPinBadge(); drawEduEmisEditor(); drawEduClimateCharts(); }
+  }
   showToast(LANG === "ja" ? "表示言語を日本語に切り替えました" : "Switched UI language to English");
 }
 
@@ -2767,8 +3159,11 @@ async function fetchInitial() {
   renderAll();
   await autoTuneChunks(true);
   fetchCO2Catalog();
-  const urlTab = new URLSearchParams(window.location.search).get("tab") || window.location.hash.replace(/^#/, "");
-  if (urlTab && document.getElementById("tab-" + urlTab)) {
+  const qsInit = new URLSearchParams(window.location.search);
+  const urlTab = qsInit.get("tab") || window.location.hash.replace(/^#/, "");
+  if (STATE.default_education_mode || qsInit.get("mode") === "edu" || urlTab === "edu") {
+    setEducationMode(true);
+  } else if (urlTab && document.getElementById("tab-" + urlTab)) {
     const tabBtn = document.querySelector(`.tab-btn[onclick*="'${urlTab}'"]`);
     switchTab(urlTab, tabBtn);
   }
@@ -4967,7 +5362,8 @@ let _lastHeroDrawTs = 0;
 function animateGlobes(ts) {
   requestAnimationFrame(animateGlobes);
   const monPane = document.getElementById("tab-monitor");
-  if (!monPane || !monPane.classList.contains("active")) { _lastAnimTs = ts; return; }
+  const eduOn = (typeof EDU !== "undefined" && EDU.active);
+  if (!eduOn && (!monPane || !monPane.classList.contains("active"))) { _lastAnimTs = ts; return; }
   const dt = Math.min((ts - (_lastAnimTs || ts)) / 1000.0, 0.1);
   _lastAnimTs = ts;
 
@@ -5036,6 +5432,21 @@ function animateGlobes(ts) {
         const tTxt = document.getElementById("mon-time")?.textContent || "";
         if (tm) tm.textContent = `${tTxt} | ${tGeo.size}×${tGeo.size}px | Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}° | ${LANG==="ja"?"ドラッグ回転 / Esc 終了":"Drag to rotate / Esc to exit"}`;
       }
+    } else if (eduOn) {
+      const geo = getOrthoGeo();
+      if (needHero) {
+        _lastHeroKey = hKey;
+        _lastHeroDrawTs = ts;
+        renderHimawariGlobe(geo, "eduGlobeHima");
+        drawEduPinOverlay("eduGlobeHima", geo);
+      }
+      if (needAll) {
+        _lastRenderKey = rKey;
+        renderOneGlobe("eduGlobeT2", "t2", geo);
+        renderOneGlobe("eduGlobePrecip", "olr", geo);
+        drawEduPinOverlay("eduGlobeT2", geo);
+        drawEduPinOverlay("eduGlobePrecip", geo);
+      }
     } else {
       if (needHero) {
         _lastHeroKey = hKey;
@@ -5054,8 +5465,8 @@ function animateGlobes(ts) {
       }
     }
     if (needAll) {
-      document.getElementById("view-angles").textContent =
-        `Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}°`;
+      const va = document.getElementById("view-angles");
+      if (va) va.textContent = `Center: lat ${GLOBE_VIEW.lat0>=0?"+":""}${GLOBE_VIEW.lat0.toFixed(1)}°, lon ${GLOBE_VIEW.lon0>=0?"+":""}${GLOBE_VIEW.lon0.toFixed(1)}°`;
     }
   }
 
@@ -5121,6 +5532,428 @@ function updateGlobeRotUI() {
       constLbl.style.fontWeight = "400";
     }
   }
+}
+
+/* =========================================================================
+ * EDUCATION MODE CONTROLLER (Decadal CO2 Editor, 3 Globes + Click Pin, Charts)
+ * ========================================================================= */
+const EDU = {
+  active: false,
+  years: [2025, 2030, 2040, 2050, 2060, 2070, 2080, 2090, 2100],
+  gtco2: [40.5, 43.0, 44.0, 42.0, 35.0, 26.0, 17.0, 11.0, 9.0],
+  sspGuides: {
+    ssp119: { color: "#34d399", gtco2: [40.5, 22.0, 6.0, -1.0, -4.0, -6.0, -7.0, -8.0, -8.5] },
+    ssp245: { color: "#38bdf8", gtco2: [40.5, 43.0, 44.0, 42.0, 35.0, 26.0, 17.0, 11.0, 9.0] },
+    ssp585: { color: "#f87171", gtco2: [40.5, 52.0, 66.0, 82.0, 98.0, 114.0, 126.0, 129.0, 126.0] },
+  },
+  dragIdx: -1,
+  pinLat: 35.68,
+  pinLon: 139.77,
+  pinIsTokyo: true,
+  historical: null,
+  tsData: null,
+  futureDir: "",
+  pollTimer: null,
+  bound: false,
+};
+
+function updateEduModeButton() {
+  const btn = document.getElementById("btn-edu-toggle");
+  if (!btn) return;
+  if (EDU.active) {
+    btn.textContent = LANG === "ja" ? "🔬 研究モードへ戻る" : "🔬 Research Mode";
+    btn.style.background = "linear-gradient(135deg,#334155,#1e293b)";
+  } else {
+    btn.textContent = LANG === "ja" ? "🎓 教育モード" : "🎓 Education Mode";
+    btn.style.background = "linear-gradient(135deg,#059669,#0d9488)";
+  }
+}
+
+function toggleEducationMode() { setEducationMode(!EDU.active); }
+
+function setEducationMode(on) {
+  EDU.active = !!on;
+  document.body.classList.toggle("edu-mode", EDU.active);
+  updateEduModeButton();
+  if (EDU.active) {
+    _bindEduInteractions();
+    updateEduPinBadge();
+    drawEduEmisEditor();
+    fetchEduStatusAndSeries();
+    markHeroDirty(); _lastRenderKey = ""; _lastHeroKey = "";
+    if (!EDU.pollTimer) {
+      EDU.pollTimer = setInterval(() => {
+        if (EDU.active) { fetchMonitorOnce(); fetchEduTimeseries(); }
+      }, 3000);
+    }
+  } else {
+    if (EDU.pollTimer) { clearInterval(EDU.pollTimer); EDU.pollTimer = null; }
+    markHeroDirty(); _lastRenderKey = ""; _lastHeroKey = "";
+  }
+}
+
+function applyEduSspPreset(key) {
+  const g = EDU.sspGuides[key];
+  if (!g) return;
+  EDU.gtco2 = g.gtco2.slice();
+  drawEduEmisEditor();
+}
+
+function resetEduPinTokyo() {
+  EDU.pinLat = 35.68; EDU.pinLon = 139.77; EDU.pinIsTokyo = true;
+  updateEduPinBadge();
+  markHeroDirty(); _lastRenderKey = "";
+  fetchEduTimeseries();
+}
+
+function updateEduPinBadge() {
+  const el = document.getElementById("edu-pin-badge");
+  if (!el) return;
+  const latS = `${Math.abs(EDU.pinLat).toFixed(1)}°${EDU.pinLat >= 0 ? "N" : "S"}`;
+  const lonS = `${Math.abs(EDU.pinLon).toFixed(1)}°${EDU.pinLon >= 0 ? "E" : "W"}`;
+  if (EDU.pinIsTokyo) {
+    el.textContent = LANG === "ja" ? `📍 東京 (${latS}, ${lonS})` : `📍 Tokyo (${latS}, ${lonS})`;
+  } else {
+    el.textContent = LANG === "ja" ? `📍 選択地点 (${latS}, ${lonS})` : `📍 Pinned (${latS}, ${lonS})`;
+  }
+}
+
+function drawEduPinOverlay(canvasId, geo) {
+  const cv = document.getElementById(canvasId);
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  const deg2rad = Math.PI / 180.0;
+  const lat0 = GLOBE_VIEW.lat0 * deg2rad, lon0 = GLOBE_VIEW.lon0 * deg2rad;
+  const phi = EDU.pinLat * deg2rad, dl = EDU.pinLon * deg2rad - lon0;
+  const z = Math.sin(lat0) * Math.sin(phi) + Math.cos(lat0) * Math.cos(phi) * Math.cos(dl);
+  if (z <= 0.02) return;
+  const px = geo.cx + geo.R * Math.cos(phi) * Math.sin(dl);
+  const py = geo.cy - geo.R * (Math.cos(lat0) * Math.sin(phi) - Math.sin(lat0) * Math.cos(phi) * Math.cos(dl));
+  ctx.save();
+  ctx.beginPath(); ctx.arc(px, py, 7.5, 0, Math.PI * 2);
+  ctx.strokeStyle = "#facc15"; ctx.lineWidth = 2.2; ctx.stroke();
+  ctx.beginPath(); ctx.arc(px, py, 2.8, 0, Math.PI * 2);
+  ctx.fillStyle = "#ef4444"; ctx.fill();
+  ctx.restore();
+}
+
+function _eduEmisLayout(cv) {
+  return { padL: 52, padR: 22, padT: 18, padB: 28, W: cv.width, H: cv.height, yMin: -15, yMax: 140, xMin: 2025, xMax: 2100 };
+}
+
+function drawEduEmisEditor() {
+  const cv = document.getElementById("eduEmisCanvas");
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  const L = _eduEmisLayout(cv);
+  const pw = L.W - L.padL - L.padR, ph = L.H - L.padT - L.padB;
+  const toX = yr => L.padL + ((yr - L.xMin) / (L.xMax - L.xMin)) * pw;
+  const toY = v  => L.padT + (1.0 - (v - L.yMin) / (L.yMax - L.yMin)) * ph;
+  ctx.clearRect(0, 0, L.W, L.H);
+  ctx.fillStyle = "#070b12"; ctx.fillRect(0, 0, L.W, L.H);
+
+  // Grid & Zero line
+  ctx.font = "11px monospace"; ctx.textAlign = "right";
+  for (const v of [0, 25, 50, 75, 100, 125]) {
+    const y = toY(v);
+    ctx.strokeStyle = v === 0 ? "rgba(248,250,252,0.45)" : "rgba(148,163,184,0.14)";
+    ctx.lineWidth = v === 0 ? 1.4 : 1;
+    ctx.beginPath(); ctx.moveTo(L.padL, y); ctx.lineTo(L.W - L.padR, y); ctx.stroke();
+    ctx.fillStyle = "#94a3b8"; ctx.fillText(`${v}`, L.padL - 7, y + 4);
+  }
+  ctx.textAlign = "center";
+  for (const yr of EDU.years) {
+    const x = toX(yr);
+    ctx.strokeStyle = "rgba(148,163,184,0.10)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, L.padT); ctx.lineTo(x, L.H - L.padB); ctx.stroke();
+    ctx.fillStyle = "#94a3b8"; ctx.fillText(String(yr), x, L.H - 9);
+  }
+
+  // Faint SSP reference curves
+  ctx.save(); ctx.setLineDash([5, 5]); ctx.lineWidth = 1.4;
+  for (const key of ["ssp119", "ssp245", "ssp585"]) {
+    const g = EDU.sspGuides[key];
+    ctx.strokeStyle = g.color + "88";
+    ctx.beginPath();
+    EDU.years.forEach((yr, i) => { const x = toX(yr), y = toY(g.gtco2[i]); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); });
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // User editable curve fill + stroke
+  ctx.beginPath();
+  EDU.years.forEach((yr, i) => { const x = toX(yr), y = toY(EDU.gtco2[i]); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); });
+  ctx.strokeStyle = "#facc15"; ctx.lineWidth = 3; ctx.stroke();
+
+  // Draggable handles
+  EDU.years.forEach((yr, i) => {
+    const x = toX(yr), y = toY(EDU.gtco2[i]);
+    ctx.beginPath(); ctx.arc(x, y, i === EDU.dragIdx ? 9 : 7, 0, Math.PI * 2);
+    ctx.fillStyle = i === 0 ? "#38bdf8" : "#facc15"; ctx.fill();
+    ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#f8fafc"; ctx.font = "10.5px monospace"; ctx.textAlign = "center";
+    ctx.fillText(EDU.gtco2[i].toFixed(0), x, y - 11);
+  });
+
+  // Cumulative 2025-2100 CO2 budget (trapezoidal integration)
+  let cum = 0;
+  for (let i = 0; i < EDU.years.length - 1; i++) {
+    cum += 0.5 * (EDU.gtco2[i] + EDU.gtco2[i + 1]) * (EDU.years[i + 1] - EDU.years[i]);
+  }
+  const bEl = document.getElementById("edu-emis-budget");
+  if (bEl) {
+    bEl.textContent = LANG === "ja"
+      ? `2025–2100 累計排出量: ${Math.round(cum).toLocaleString()} Gt CO₂`
+      : `2025–2100 Cumulative Emissions: ${Math.round(cum).toLocaleString()} Gt CO₂`;
+  }
+}
+
+function _bindEduInteractions() {
+  if (EDU.bound) return;
+  EDU.bound = true;
+  // 1. Draggable decadal emission handles
+  const cv = document.getElementById("eduEmisCanvas");
+  if (cv) {
+    const pickHandle = (ev) => {
+      const rect = cv.getBoundingClientRect();
+      const mx = (ev.clientX - rect.left) * (cv.width / rect.width);
+      const my = (ev.clientY - rect.top) * (cv.height / rect.height);
+      const L = _eduEmisLayout(cv);
+      const pw = L.W - L.padL - L.padR, ph = L.H - L.padT - L.padB;
+      const toX = yr => L.padL + ((yr - L.xMin) / (L.xMax - L.xMin)) * pw;
+      const toY = v  => L.padT + (1.0 - (v - L.yMin) / (L.yMax - L.yMin)) * ph;
+      let best = -1, bestD = 26;
+      EDU.years.forEach((yr, i) => {
+        if (i === 0) return; // Keep 2025 anchored at present-day 40.5 GtCO2/yr
+        const d = Math.hypot(mx - toX(yr), my - toY(EDU.gtco2[i]));
+        if (d < bestD) { bestD = d; best = i; }
+      });
+      return best;
+    };
+    const updateDrag = (ev) => {
+      if (EDU.dragIdx < 1) return;
+      const rect = cv.getBoundingClientRect();
+      const my = (ev.clientY - rect.top) * (cv.height / rect.height);
+      const L = _eduEmisLayout(cv);
+      const ph = L.H - L.padT - L.padB;
+      const frac = 1.0 - (my - L.padT) / ph;
+      const val = Math.max(L.yMin, Math.min(L.yMax, Math.round((L.yMin + frac * (L.yMax - L.yMin)) * 2) / 2));
+      EDU.gtco2[EDU.dragIdx] = val;
+      drawEduEmisEditor();
+    };
+    cv.addEventListener("pointerdown", (ev) => {
+      const idx = pickHandle(ev);
+      if (idx >= 1) { EDU.dragIdx = idx; cv.setPointerCapture(ev.pointerId); updateDrag(ev); }
+    });
+    cv.addEventListener("pointermove", updateDrag);
+    cv.addEventListener("pointerup", () => { EDU.dragIdx = -1; drawEduEmisEditor(); });
+  }
+  // 2. Drag-rotate & Click-to-pin on all 3 Education Globes
+  for (const cid of ["eduGlobeHima", "eduGlobeT2", "eduGlobePrecip"]) {
+    const gc = document.getElementById(cid);
+    if (!gc) continue;
+    let downX = 0, downY = 0, moved = false;
+    gc.addEventListener("pointerdown", (ev) => {
+      downX = ev.clientX; downY = ev.clientY; moved = false;
+      GLOBE_VIEW.dragging = true;
+      GLOBE_VIEW.lastX = ev.clientX; GLOBE_VIEW.lastY = ev.clientY;
+      gc.setPointerCapture(ev.pointerId);
+    });
+    gc.addEventListener("pointermove", (ev) => {
+      if (!GLOBE_VIEW.dragging) return;
+      const dx = ev.clientX - GLOBE_VIEW.lastX, dy = ev.clientY - GLOBE_VIEW.lastY;
+      if (Math.hypot(ev.clientX - downX, ev.clientY - downY) >= 3) {
+        moved = true;
+        if (GLOBE_VIEW.rotMode !== "still") setGlobeRotMode("still", 0);
+        GLOBE_VIEW.lon0 = wrapLonDeg(GLOBE_VIEW.lon0 - dx * 0.45);
+        GLOBE_VIEW.lat0 = Math.max(-85, Math.min(85, GLOBE_VIEW.lat0 + dy * 0.45));
+        GLOBE_VIEW.lastX = ev.clientX; GLOBE_VIEW.lastY = ev.clientY;
+        markHeroDirty();
+      }
+    });
+    gc.addEventListener("pointerup", (ev) => {
+      GLOBE_VIEW.dragging = false;
+      if (!moved) {
+        // Inverse orthographic projection: click pixel -> (lat, lon)
+        const rect = gc.getBoundingClientRect();
+        const geo = getOrthoGeo();
+        const px = (ev.clientX - rect.left) * (geo.size / rect.width);
+        const py = (ev.clientY - rect.top) * (geo.size / rect.height);
+        const X = (px - geo.cx) / geo.R, Y = (geo.cy - py) / geo.R;
+        const r2 = X * X + Y * Y;
+        if (r2 <= 1.0) {
+          const Z = Math.sqrt(Math.max(0, 1.0 - r2));
+          const lat0 = GLOBE_VIEW.lat0 * Math.PI / 180;
+          const sinLat = Math.max(-1, Math.min(1, Z * Math.sin(lat0) + Y * Math.cos(lat0)));
+          const lat = Math.asin(sinLat) * (180 / Math.PI);
+          const dlon = Math.atan2(X, Z * Math.cos(lat0) - Y * Math.sin(lat0)) * (180 / Math.PI);
+          EDU.pinLat = Math.round(lat * 10) / 10;
+          EDU.pinLon = Math.round(wrapLonDeg(GLOBE_VIEW.lon0 + dlon) * 10) / 10;
+          EDU.pinIsTokyo = false;
+          updateEduPinBadge();
+          markHeroDirty(); _lastRenderKey = "";
+          fetchEduTimeseries();
+        }
+      }
+    });
+  }
+}
+
+async function fetchEduStatusAndSeries() {
+  try {
+    const r = await fetch("/api/edu/status");
+    const d = await r.json();
+    if (d.ok) {
+      EDU.historical = d.historical;
+      const stEl = document.getElementById("edu-hist-status");
+      if (stEl) {
+        if (d.historical && d.historical.ready) {
+          stEl.innerHTML = LANG === "ja"
+            ? `✅ <strong>ヒストリカル基準 (1850–2025) 準備済み</strong>（${d.historical.years_completed}年分・2025年から即座に未来実験を開始できます）`
+            : `✅ <strong>Historical Baseline (1850–2025) Ready</strong> (${d.historical.years_completed} yrs · Future runs start immediately from 2025)`;
+        } else {
+          stEl.innerHTML = LANG === "ja"
+            ? `ℹ️ ヒストリカル事前出力は未作成です。下のボタンで 1850–2025 を計算するか、そのまま 2025 年から未来実験を開始できます。`
+            : `ℹ️ No pre-baked historical bundle yet. Run 1850–2025 below, or launch a 2025–2100 future run directly.`;
+        }
+      }
+    }
+  } catch (_) {}
+  await fetchEduTimeseries();
+}
+
+async function fetchEduTimeseries() {
+  try {
+    const qs = new URLSearchParams({ lat: String(EDU.pinLat), lon: String(EDU.pinLon), future_dir: EDU.futureDir || MON.outDir || "" });
+    const r = await fetch(`/api/edu/timeseries?${qs.toString()}`);
+    const d = await r.json();
+    if (!d.ok) return;
+    EDU.tsData = d;
+    drawEduClimateCharts();
+    // Update KPI cards
+    const fut = d.future || {}, hist = d.historical || {};
+    const lastYr = (fut.years && fut.years.length) ? fut.years[fut.years.length - 1] : ((hist.years && hist.years.length) ? hist.years[hist.years.length - 1] : (fut.live_point ? fut.live_point.year : "-"));
+    const lastCo2 = (fut.co2_ppmv && fut.co2_ppmv.length) ? fut.co2_ppmv[fut.co2_ppmv.length - 1] : ((hist.co2_ppmv && hist.co2_ppmv.length) ? hist.co2_ppmv[hist.co2_ppmv.length - 1] : "-");
+    const lastGT = (fut.global_t2_c && fut.global_t2_c.length) ? fut.global_t2_c[fut.global_t2_c.length - 1] : ((hist.global_t2_c && hist.global_t2_c.length) ? hist.global_t2_c[hist.global_t2_c.length - 1] : null);
+    const lastPT = (fut.point_t2_c && fut.point_t2_c.length) ? fut.point_t2_c[fut.point_t2_c.length - 1] : (fut.live_point ? fut.live_point.t2_c : ((hist.point_t2_c && hist.point_t2_c.length) ? hist.point_t2_c[hist.point_t2_c.length - 1] : null));
+    document.getElementById("edu-kpi-year").textContent = lastYr !== "-" ? String(lastYr) : "-";
+    document.getElementById("edu-kpi-co2").textContent = (lastCo2 !== "-" && lastCo2 != null) ? Number(lastCo2).toFixed(1) : "-";
+    document.getElementById("edu-kpi-gt").textContent = lastGT != null ? `${Number(lastGT).toFixed(1)}°C` : "-";
+    document.getElementById("edu-kpi-pt").textContent = lastPT != null ? `${Number(lastPT).toFixed(1)}°C` : "-";
+  } catch (_) {}
+}
+
+function _drawEduLineChart(canvasId, seriesList, unitLabel) {
+  const cv = document.getElementById(canvasId);
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height, padL = 48, padR = 16, padT = 24, padB = 28;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#070b12"; ctx.fillRect(0, 0, W, H);
+
+  const allX = [], allY = [];
+  seriesList.forEach(s => { s.xs.forEach(x => allX.push(x)); s.ys.forEach(y => { if (y != null && isFinite(y)) allY.push(y); }); });
+  const xMin = allX.length ? Math.min(1850, Math.min(...allX)) : 1850;
+  const xMax = allX.length ? Math.max(2100, Math.max(...allX)) : 2100;
+  let yMin = allY.length ? Math.min(...allY) : 0, yMax = allY.length ? Math.max(...allY) : 20;
+  if (Math.abs(yMax - yMin) < 1e-3) { yMin -= 2; yMax += 2; }
+  const yPad = (yMax - yMin) * 0.14; yMin -= yPad; yMax += yPad;
+  const toX = x => padL + ((x - xMin) / Math.max(1, xMax - xMin)) * pw;
+  const toY = y => padT + (1.0 - (y - yMin) / Math.max(1e-6, yMax - yMin)) * ph;
+
+  // 2025 vertical divider (Historical | Future)
+  const x2025 = toX(2025);
+  ctx.strokeStyle = "rgba(250,204,21,0.35)"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(x2025, padT); ctx.lineTo(x2025, H - padB); ctx.stroke(); ctx.setLineDash([]);
+
+  // Y grid
+  ctx.font = "10.5px monospace"; ctx.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const v = yMin + (i / 4) * (yMax - yMin), y = toY(v);
+    ctx.strokeStyle = "rgba(148,163,184,0.14)"; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillStyle = "#94a3b8"; ctx.fillText(v.toFixed(1), padL - 6, y + 4);
+  }
+  ctx.textAlign = "center";
+  for (const yr of [1850, 1900, 1950, 2000, 2025, 2050, 2075, 2100]) {
+    if (yr < xMin || yr > xMax) continue;
+    const x = toX(yr);
+    ctx.fillStyle = yr === 2025 ? "#fde047" : "#94a3b8"; ctx.fillText(String(yr), x, H - 9);
+  }
+
+  // Legend
+  let lx = padL + 4;
+  ctx.font = "11px sans-serif"; ctx.textAlign = "left";
+  seriesList.forEach(s => {
+    ctx.fillStyle = s.color; ctx.fillRect(lx, 8, 12, 3);
+    ctx.fillStyle = "#cbd5e1"; ctx.fillText(s.label, lx + 16, 13);
+    lx += ctx.measureText(s.label).width + 32;
+  });
+
+  if (allY.length === 0) {
+    ctx.fillStyle = "#64748b"; ctx.font = "12px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(LANG === "ja" ? "シミュレーションを実行すると時系列が表示されます" : "Run a scenario to plot live time series", padL + pw * 0.5, padT + ph * 0.5);
+    return;
+  }
+
+  seriesList.forEach(s => {
+    if (!s.xs.length) return;
+    ctx.save(); ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2.2;
+    if (s.dashed) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < s.xs.length; i++) {
+      if (s.ys[i] == null || !isFinite(s.ys[i])) continue;
+      const x = toX(s.xs[i]), y = toY(s.ys[i]);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    if (s.xs.length === 1 && s.ys[0] != null) {
+      ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(toX(s.xs[0]), toY(s.ys[0]), 4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+function drawEduClimateCharts() {
+  const d = EDU.tsData || { historical: {}, future: {} };
+  const h = d.historical || {}, f = d.future || {};
+  const ja = LANG === "ja";
+  const ptName = EDU.pinIsTokyo ? (ja ? "東京" : "Tokyo") : (ja ? "選択地点" : "Pinned");
+  const gYears = [...(h.years || []), ...(f.years || [])];
+  const gT2    = [...(h.global_t2_c || []), ...(f.global_t2_c || [])];
+  const gPr    = [...(h.global_precip || []), ...(f.global_precip || [])];
+  const pYears = [...(h.point_years || []), ...(f.point_years || [])];
+  const pT2    = [...(h.point_t2_c || []), ...(f.point_t2_c || [])];
+  const pPr    = [...(h.point_precip || []), ...(f.point_precip || [])];
+  if (f.live_point && f.live_point.t2_c != null) {
+    pYears.push(f.live_point.year); pT2.push(f.live_point.t2_c); pPr.push(f.live_point.precip);
+  }
+  _drawEduLineChart("eduTempChart", [
+    { label: ja ? "全球平均" : "Global Mean", color: "#38bdf8", xs: gYears, ys: gT2 },
+    { label: ptName, color: "#fb923c", xs: pYears, ys: pT2 },
+  ], "°C");
+  _drawEduLineChart("eduPrecipChart", [
+    { label: ja ? "全球平均" : "Global Mean", color: "#38bdf8", xs: gYears, ys: gPr },
+    { label: ptName, color: "#34d399", xs: pYears, ys: pPr },
+  ], "mm/d");
+}
+
+async function launchEducationRun(kind) {
+  const devEl = document.getElementById("launch-device");
+  const dev = devEl ? devEl.value : "auto";
+  const points = EDU.years.map((yr, i) => ({ year: yr, gtco2: EDU.gtco2[i] }));
+  const res = await fetch("/api/edu/launch", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, points, device: dev, start_from_historical: true }),
+  });
+  const data = await res.json();
+  if (!data.ok) { alert((LANG === "ja" ? "実行エラー: " : "Launch error: ") + data.error); return; }
+  MON.outDir = data.out_dir;
+  if (kind === "future") EDU.futureDir = data.out_dir;
+  showToast(LANG === "ja" ? `教育モード実行を開始しました (PID ${data.pid})` : `Started Education Mode run (PID ${data.pid})`);
+  fetchMonitorOnce();
+  fetchEduStatusAndSeries();
 }
 
 function setGlobeRotMode(mode, speed = null) {
@@ -6109,6 +6942,51 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                 "toml_path": str(self.server.toml_path),  # type: ignore[attr-defined]
                 "param_count": sum(len(v) for v in defaults.values()),
                 "hardware": detect_hardware_profile().to_dict(),
+                "default_education_mode": bool(getattr(self.server, "default_education_mode", False)),
+            })
+            return
+
+        if parsed.path == "/api/edu/status":
+            rm: RunManager = self.server.run_manager  # type: ignore[attr-defined]
+            hist = _find_edu_historical_bundle()
+            self._send_json({
+                "ok": True,
+                "default_education_mode": bool(getattr(self.server, "default_education_mode", False)),
+                "historical": hist,
+                "ssp_guides": _EDU_SSP_GUIDES,
+                "decadal_years": _EDU_DECADAL_YEARS,
+                "managed_run": rm.get_managed_status(),
+                "last_watch_dir": rm.last_watch_dir,
+            })
+            return
+
+        if parsed.path == "/api/edu/timeseries":
+            qs = parse_qs(parsed.query)
+            try:
+                lat_q = float(qs.get("lat", ["35.68"])[0])
+                lon_q = float(qs.get("lon", ["139.77"])[0])
+            except ValueError:
+                lat_q, lon_q = 35.68, 139.77
+            future_dir_str = qs.get("future_dir", [""])[0]
+            rm: RunManager = self.server.run_manager  # type: ignore[attr-defined]
+            if not future_dir_str:
+                future_dir_str = rm.proc_out_dir or rm.last_watch_dir
+            hist = _find_edu_historical_bundle()
+            hist_ts = _extract_edu_dir_timeseries(Path(hist["dir"]), lat_q, lon_q, default_start_year=1850.0) if hist["has_history_data"] else {
+                "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
+                "point_years": [], "point_t2_c": [], "point_precip": [], "live_point": None,
+            }
+            fut_ts = _extract_edu_dir_timeseries(Path(future_dir_str).expanduser(), lat_q, lon_q, default_start_year=2025.0) if future_dir_str else {
+                "years": [], "global_t2_c": [], "global_precip": [], "co2_ppmv": [],
+                "point_years": [], "point_t2_c": [], "point_precip": [], "live_point": None,
+            }
+            self._send_json({
+                "ok": True,
+                "lat": lat_q,
+                "lon": lon_q,
+                "historical": hist_ts,
+                "future": fut_ts,
+                "future_dir": future_dir_str,
             })
             return
 
@@ -6382,6 +7260,49 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
             return
 
+        if parsed.path == "/api/edu/launch":
+            rm = self.server.run_manager  # type: ignore[attr-defined]
+            kind = str(payload.get("kind", "future")).strip().lower()
+            device = str(payload.get("device", "auto"))
+            points = payload.get("points") or []
+            use_hist = bool(payload.get("start_from_historical", True))
+            hist = _find_edu_historical_bundle()
+            if kind == "historical":
+                out_dir = get_output_dir("education_historical_g4")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                edu_cfg = _build_education_config("historical", out_dir=str(out_dir))
+                res = rm.start_run(edu_cfg, device=device, no_resume=False)
+            else:
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                out_dir = get_output_dir(f"edu_future_{stamp}")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                emis_csv = out_dir / "edu_emissions.csv"
+                with emis_csv.open("w", encoding="utf-8", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(["year", "gtco2_yr"])
+                    if points:
+                        for pt in points:
+                            w.writerow([float(pt["year"]), float(pt["gtco2"])])
+                    else:
+                        for y, v in zip(_EDU_DECADAL_YEARS, _EDU_SSP_GUIDES["ssp245"]["gtco2"]):
+                            w.writerow([float(y), float(v)])
+                edu_cfg = _build_education_config("future", out_dir=str(out_dir), emissions_csv_path=str(emis_csv))
+                rst_opts = None
+                if use_hist and hist["ready"] and hist["restart_path"]:
+                    rst_opts = {
+                        "mode": "from_run",
+                        "init_from_restart": hist["restart_path"],
+                        "scope": "full",
+                        "reset_clock": True,
+                        "dir_policy": "current",
+                    }
+                res = rm.start_run(edu_cfg, device=device, no_resume=True, restart_opts=rst_opts)
+                if res.get("ok"):
+                    res["used_historical_restart"] = bool(rst_opts is not None)
+                    res["emissions_csv"] = str(emis_csv)
+            self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT)
+            return
+
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
 
@@ -6389,6 +7310,7 @@ def create_gui_server(
     toml_path: str | Path | None = None,
     host: str = "127.0.0.1",
     port: int = 8765,
+    education_mode: bool = False,
 ) -> ThreadingHTTPServer:
     """Create and bind an interactive AOBA Studio HTTP server."""
     target = Path(toml_path).expanduser() if toml_path else default_toml_path()
@@ -6400,6 +7322,7 @@ def create_gui_server(
     server.current_config = cfg  # type: ignore[attr-defined]
     server.preview_engine = CPUGlobePreviewEngine()  # type: ignore[attr-defined]
     server.run_manager = RunManager(server.preview_engine)  # type: ignore[attr-defined]
+    server.default_education_mode = bool(education_mode)  # type: ignore[attr-defined]
     init_out_dir = str((cfg.get("output") or {}).get("out_dir", "")).strip()
     if init_out_dir:
         server.run_manager.last_watch_dir = str(Path(init_out_dir).expanduser())  # type: ignore[attr-defined]
@@ -6407,14 +7330,15 @@ def create_gui_server(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Launch AOBA Studio Web GUI (Config, Run, Monitor, Live 3-Globe Preview).")
+    parser = argparse.ArgumentParser(description="Launch AOBA Studio Web GUI (Config, Run, Monitor, Live Globe Preview & Education Mode).")
     parser.add_argument("--toml", type=str, default=str(default_toml_path()), help="TOML configuration file path")
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--education", action="store_true", help="Launch directly into simplified Education Mode (G4/16L)")
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open a web browser")
     args = parser.parse_args()
 
-    server = create_gui_server(args.toml, host=args.host, port=args.port)
+    server = create_gui_server(args.toml, host=args.host, port=args.port, education_mode=bool(args.education))
     url = f"http://{server.server_address[0]}:{server.server_address[1]}/"
     print(f"AOBA Studio running at {url}", flush=True)
     print(f"Loaded TOML: {server.toml_path}", flush=True)  # type: ignore[attr-defined]

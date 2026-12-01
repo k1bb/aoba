@@ -133,6 +133,7 @@ class AOBAConfig:
     enable_silicate_weathering: bool = False # Carbonate-silicate weathering CO2 thermostat & riverine alkalinity
     enable_co2_3d_transport: bool = False    # 3D SCVT FCT CO2 transport (Keeling Curve) when co2_mode="prognostic"
     co2_anthro_pgc_yr: float = 0.0           # Prescribed anthropogenic CO2 emission rate [Pg C yr^-1] (co2_mode="prognostic")
+    co2_emissions_csv_path: str = ""         # Optional time-varying emissions CSV (year, pgc_yr or gtco2_yr) for prognostic CO2
     enable_ocean_o2_omz: bool = False        # Prognostic 3D dissolved O2, OMZ hypoxia, & marine anaerobic denitrification
     enable_volcanic_aerosols: bool = False   # Stratospheric SO2 -> H2SO4 volcanic/SAI aerosols coupled to radiation & O3
     volcanic_mode: str = "pulse"             # "pulse" (single eruption), "cmip7_historical" (CMIP7 v2.2.1 1750-2023), or "csv"
@@ -280,6 +281,7 @@ class AOBAState:
     co2_series: CO2ForcingSeries | None = None
     o3_provider: OzoneForcingProvider | None = None
     volcanic_catalog: object | None = None
+    co2_emissions_series: object | None = None
     q_conv_diag: torch.Tensor | None = None  # Previous-step 1:1 CRM convective heating [Nz, N_cells] [K s^-1]
     last_sfc_diag_sub: SurfaceFluxDiagnostics | None = None  # Zero-copy ref for optional CMIP7 diagnostics
     last_s_toa: torch.Tensor | None = None                   # Zero-copy ref for TOA incident SW (`rsdt`)
@@ -5916,7 +5918,7 @@ def step_aoba_model(
             _, volc_sad_3d = compute_volcanic_rad_optics_and_sad(model.volcanic_solar, pres_host_vs, atmos.dz_c)
         # 8b-7. Emissions-Driven Interactive Prognostic Atmospheric CO2 (Closed Land+Ocean+Weath+Anthro Budget)
         if str(cfg.co2_mode).strip().lower() == "prognostic":
-            from aoba.prognostic_co2 import init_prognostic_co2_state, step_prognostic_co2
+            from aoba.prognostic_co2 import init_prognostic_co2_state, load_co2_emissions_csv, step_prognostic_co2
 
             if model.prognostic_co2 is None:
                 model.prognostic_co2 = init_prognostic_co2_state(
@@ -5927,6 +5929,11 @@ def step_aoba_model(
                     device=atmos.rho_d.device,
                     dtype=atmos.rho_d.dtype,
                 )
+            _anthro_rate = float(cfg.co2_anthro_pgc_yr)
+            if str(cfg.co2_emissions_csv_path or "").strip():
+                if model.co2_emissions_series is None:
+                    model.co2_emissions_series = load_co2_emissions_csv(cfg.co2_emissions_csv_path)
+                _anthro_rate = model.co2_emissions_series.evaluate(model.calendar.decimal_year_at(model.sim_time_sec))
             ocn_m_c = model.ocn_mesh if has_indep_ocn else mesh
             fg_ocn_c = model.ogcm.bgc.fgco2 if (model.ogcm is not None and model.ogcm.bgc is not None) else None
             fg_host_c = None
@@ -5944,7 +5951,7 @@ def step_aoba_model(
                 ocean_fgco2_molc_m2s=fg_ocn_c,
                 ocean_area_cell=ocn_m_c.area_cell if ocn_m_c is not None else None,
                 ocean_fgco2_host_molc_m2s=fg_host_c,
-                anthro_pgc_yr=float(cfg.co2_anthro_pgc_yr),
+                anthro_pgc_yr=_anthro_rate,
                 volcanic_pgc_yr=volc_src,
                 weathering_pgc_yr=weath_sink,
                 rho_d=atmos.rho_d,

@@ -350,6 +350,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "人為的 CO₂ 排出速度 [Pg C yr⁻¹]（co2_mode='prognostic' 時に大気炭素収支へ直接加算。現代 ~10 PgC/yr）。",
         "en": "Prescribed anthropogenic CO₂ emission rate [Pg C yr⁻¹] for prognostic CO₂ experiments (~10 PgC/yr modern).",
     },
+    "co2_emissions_csv_path": {
+        "ja": "時系列人為的 CO₂ 排出量 CSV パス（year, gtco2_yr または pgc_yr 列; co2_mode='prognostic' 時に co2_anthro_pgc_yr を上書き）。",
+        "en": "Time-varying anthropogenic CO₂ emissions CSV path (year, gtco2_yr or pgc_yr; overrides co2_anthro_pgc_yr when co2_mode='prognostic').",
+    },
     "enable_ocean_o2_omz": {
         "ja": "海洋 3D 溶存酸素 (O₂)・貧酸素水塊 (OMZ)・嫌気的脱窒および海洋 N₂O 放出の予報を有効化。",
         "en": "Enable 3D marine dissolved O₂, oxygen minimum zones (OMZ), anaerobic denitrification, and marine N₂O fluxes.",
