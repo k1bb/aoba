@@ -412,6 +412,9 @@ def evaluate_run(
                 print(f"  {rname:12s} | {la_ann:4.2f}({la_jja:4.2f}/{la_djf:4.2f}) | {hv:4.1f}m | {ev:5.2f} | {c4:4.2f} | {gv:5.2f} | {pv:5.0f}mm")
 
     hcan_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(hcan_m, axis=0), lat_gpcp, lon_gpcp) if hcan_m is not None else np.full_like(pr_obs_ann, np.nan)
+    fevg_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fevg_m, axis=0), lat_gpcp, lon_gpcp) if fevg_m is not None else np.full_like(pr_obs_ann, np.nan)
+    fc4_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fc4_m, axis=0), lat_gpcp, lon_gpcp) if fc4_m is not None else np.full_like(pr_obs_ann, np.nan)
+    lai_reg_gpcp = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_gpcp, lon_gpcp) if lai_m is not None else np.full_like(pr_obs_ann, np.nan)
     bundle = dict(
         label=label, year=year,
         lon_ersst=lon_ersst, lat_ersst=lat_ersst, sst_mod_ann=sst_mod_ann, sst_obs_ann=sst_obs_ann,
@@ -429,6 +432,9 @@ def evaluate_run(
         gpp_mod_ann=gpp_mod_ann if gpp_mod_ann is not None else np.full_like(pr_obs_ann, np.nan),
         gpp_obs_ann=gpp_obs_ann if gpp_obs_ann is not None else np.full_like(pr_obs_ann, np.nan),
         hcan_reg=hcan_reg,
+        fevg_reg=fevg_reg,
+        fc4_reg=fc4_reg,
+        lai_reg_gpcp=lai_reg_gpcp,
     )
     if out_npz:
         Path(out_npz).parent.mkdir(parents=True, exist_ok=True)
@@ -446,7 +452,7 @@ def plot_bundle(b: dict, out_png: str) -> None:
 
     label = str(b["label"])
     year = int(b["year"])
-    fig, axes = plt.subplots(3, 3, figsize=(18, 12), constrained_layout=True)
+    fig, axes = plt.subplots(4, 3, figsize=(18, 16), constrained_layout=True)
 
     # Row 1: SST Bias, SST Abs, Sea-Ice Seasonal Cycle
     ax = axes[0, 0]
@@ -503,6 +509,26 @@ def plot_bundle(b: dict, out_png: str) -> None:
     hc = b["hcan_reg"]
     im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], np.where(hc > 0.2, hc, np.nan), cmap="YlGn", vmin=0, vmax=35, shading="auto")
     ax.set_title("Annual Mean Canopy Height [m]")
+    plt.colorbar(im, ax=ax, shrink=0.8)
+
+    # Row 4: Annual Mean LAI, C4 Fraction (f_C4), Evergreen Fraction (f_evg)
+    land_mask = b.get("lai_reg_gpcp", hc) > 0.02
+    ax = axes[3, 0]
+    lai_abs = b.get("lai_reg_gpcp", np.full_like(hc, np.nan))
+    im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], np.where(land_mask, lai_abs, np.nan), cmap="YlGn", vmin=0, vmax=6, shading="auto")
+    ax.set_title("Annual Mean LAI [m2/m2]")
+    plt.colorbar(im, ax=ax, shrink=0.8)
+
+    ax = axes[3, 1]
+    fc4 = b.get("fc4_reg", np.full_like(hc, np.nan))
+    im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], np.where(land_mask, fc4, np.nan), cmap="YlOrRd", vmin=0, vmax=1, shading="auto")
+    ax.set_title("C4 Fraction (f_C4) [0-1]")
+    plt.colorbar(im, ax=ax, shrink=0.8)
+
+    ax = axes[3, 2]
+    fevg = b.get("fevg_reg", np.full_like(hc, np.nan))
+    im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], np.where(land_mask, fevg, np.nan), cmap="viridis", vmin=0, vmax=1, shading="auto")
+    ax.set_title("Evergreen Fraction (f_evg) [0-1]")
     plt.colorbar(im, ax=ax, shrink=0.8)
 
     Path(out_png).parent.mkdir(parents=True, exist_ok=True)
