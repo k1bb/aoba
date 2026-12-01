@@ -626,7 +626,7 @@ def _compute_four_band_radiation_chunked(
         # while warm moist tropical/subtropical marine cumulus & convection stay broken (chi_rel -> 0.72).
         pw_kg_m2 = (rh * dz * torch.clamp(qv, min=0.0)).sum(dim=0)
         f_conv = torch.clamp((pw_kg_m2 - 14.0) / 14.0, 0.0, 1.0)
-        chi_rel = (1.30 * (1.0 - f_conv) + 0.72 * f_conv).unsqueeze(0)
+        chi_rel = (1.65 * (1.0 - f_conv) + 0.65 * f_conv).unsqueeze(0)
         if isinstance(rel, torch.Tensor):
             rel = torch.clamp(rel / chi_rel, min=3.0, max=40.0)
         else:
