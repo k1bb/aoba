@@ -1375,6 +1375,36 @@ class RunManager:
         self.proc_toml_path: str = ""
         self.last_watch_dir: str = ""
         self._meta_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._meta_refreshing: set[str] = set()
+
+    def _refresh_meta_async(self, chosen_str: str) -> None:
+        with self._lock:
+            if chosen_str in self._meta_refreshing:
+                return
+            self._meta_refreshing.add(chosen_str)
+
+        def _worker() -> None:
+            try:
+                out_root = Path(chosen_str).expanduser()
+                if not out_root.exists():
+                    return
+                entry = {
+                    "active_procs": _discover_active_processes(),
+                    "discovered": _discover_output_dirs(self.last_watch_dir),
+                    "csv": _read_csv_series(out_root),
+                    "shadow": _read_shadow_csv_series(out_root),
+                    "log_tail": _tail_log_lines(out_root / "run.log", n_lines=80),
+                    "snap_frames": _find_zarr_frames(out_root, "snapshots"),
+                    "mon_frames": _find_zarr_frames(out_root, "monthly"),
+                }
+                self._meta_cache[chosen_str] = (time.monotonic(), entry)
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._meta_refreshing.discard(chosen_str)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def get_managed_status(self) -> dict[str, Any]:
         with self._lock:
@@ -1518,8 +1548,10 @@ class RunManager:
         meta_entry = None
         if is_live_poll:
             cached_meta = self._meta_cache.get(chosen_str)
-            if cached_meta is not None and (now_mono - cached_meta[0]) < 3.0:
+            if cached_meta is not None:
                 meta_entry = cached_meta[1]
+                if (now_mono - cached_meta[0]) >= 4.0:
+                    self._refresh_meta_async(chosen_str)
 
         if meta_entry is not None:
             active_procs = meta_entry["active_procs"]
@@ -4501,12 +4533,12 @@ function _applyMonitorFrame(fr) {
   } else if (prevTarget !== null && prevTs > 0) {
     const dtSec = (nowTs - prevTs) / 1000.0;
     const dLon = wrapLonDeg(fr.subLon - prevTarget);
-    if (dtSec >= 0.05 && dtSec <= 25.0 && Math.abs(dLon) > 0.2 && Math.abs(dLon) < 120.0) {
+    if (dtSec >= 0.05 && dtSec <= 25.0 && Math.abs(dLon) > 0.2 && Math.abs(dLon) < 165.0) {
       const instRate = Math.max(-240.0, Math.min(240.0, dLon / dtSec));
       GLOBE_VIEW.subsolarRateDegPerSec = GLOBE_VIEW.subsolarRateDegPerSec === 0.0
         ? instRate
-        : (GLOBE_VIEW.subsolarRateDegPerSec * 0.65 + instRate * 0.35);
-    } else if (Math.abs(dLon) >= 120.0) {
+        : (GLOBE_VIEW.subsolarRateDegPerSec * 0.82 + instRate * 0.18);
+    } else if (Math.abs(dLon) >= 165.0) {
       GLOBE_VIEW.displaySubsolarLon = fr.subLon;
       GLOBE_VIEW.subsolarRateDegPerSec = 0.0;
     }
@@ -4697,13 +4729,13 @@ async function fetchMonitorOnce() {
           // Track true model cadence EMA and enqueue raw frame for metronome-steady pacing
           if (MON.lastArrivalTs > 0) {
             const dtArr = nowTs - MON.lastArrivalTs;
-            if (dtArr >= 120 && dtArr <= 12000) {
+            if (dtArr >= 50 && dtArr <= 12000) {
               MON.paceMs = MON.paceMs * 0.80 + dtArr * 0.20;
             }
           }
           MON.lastArrivalTs = nowTs;
           MON.frameQueue.push(fr);
-          while (MON.frameQueue.length > 4) MON.frameQueue.shift();
+          while (MON.frameQueue.length > 6) MON.frameQueue.shift();
         } else {
           MON.lastArrivalTs = nowTs;
           MON.lastSwapTs = nowTs;
@@ -7374,7 +7406,7 @@ setInterval(async () => {
     _pollBusy = true;
     try { await fetchMonitorOnce(); } finally { _pollBusy = false; }
   }
-}, 120);
+}, 60);
 
 /* --- HEADER OTHELLO VORONOI 'A' ICON ANIMATION --- */
 let OTHELLO_CELLS = null;
