@@ -592,6 +592,21 @@ def _compute_four_band_radiation_chunked(
             qc = omega_inp * q_cond
             qi = (1.0 - omega_inp) * q_cond
 
+        # Regime-dependent cloud horizontal inhomogeneity (Oreopoulos & Cahalan, 2005; Shonk et al., 2010):
+        # Cool mid/high-latitude marine stratiform decks (t_sfc <= 282 K) are horizontally uniform (higher
+        # effective chi_SW, chi_rel -> 1.45), whereas warm tropical convective columns (t_sfc >= 296 K) are
+        # strongly inhomogeneous/broken (chi_rel -> 0.72). Steepens Equator-to-Pole SST gradient map-free.
+        f_conv = torch.clamp((ts - 282.0) / 14.0, 0.0, 1.0)
+        chi_rel = (1.45 * (1.0 - f_conv) + 0.72 * f_conv).unsqueeze(0)
+        if isinstance(rel, torch.Tensor):
+            rel = torch.clamp(rel / chi_rel, min=3.0, max=40.0)
+        else:
+            rel = torch.clamp(torch.full_like(tc, float(rel)) / chi_rel, min=3.0, max=40.0)
+        if isinstance(rei, torch.Tensor):
+            rei = torch.clamp(rei / chi_rel, min=10.0, max=150.0)
+        else:
+            rei = torch.clamp(torch.full_like(tc, float(rei)) / chi_rel, min=10.0, max=150.0)
+
         if use_rrtmgp:
             from aoba.radiation_rrtmgp import compute_rrtmgp_radiation
 
