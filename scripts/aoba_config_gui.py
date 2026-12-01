@@ -1088,8 +1088,8 @@ def _build_education_config(
     o["monthly_mean_include_subgrid_2d"] = False
     o["snapshots_enabled"] = False
     o["restart_enabled"] = True
-    o["restart_interval_years"] = 5
-    o["restart_monthly"] = False
+    o["restart_interval_years"] = 1
+    o["restart_monthly"] = True
     o["live_preview_enabled"] = True
     # 12 steps * 900s = 3 model hours (cuts GPU->CPU sync & disk write overhead 3x while staying smooth)
     o["live_preview_interval_steps"] = 12
