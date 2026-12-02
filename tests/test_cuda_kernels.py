@@ -11,6 +11,7 @@ When executed on an NVIDIA CUDA host, also runs end-to-end native CUDA parity ch
 from __future__ import annotations
 
 import ctypes
+import os
 import shutil
 import subprocess
 import sysconfig
@@ -125,7 +126,7 @@ class _HostCUDASimLib:
 
 @pytest.fixture(scope="module")
 def host_cuda_sim() -> tuple[_HostCUDASimLib, list[KernelSpec]]:
-    compiler = shutil.which("clang++") or shutil.which("g++")
+    compiler = os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++")
     if compiler is None:
         pytest.skip("No C++17 host compiler available")
 
@@ -184,7 +185,7 @@ def test_transpiler_and_pytorch_cpp_binding_syntax(host_cuda_sim: tuple[_HostCUD
         assert required in names
 
     # Also syntax-check the PyTorch C++ pybind11 wrapper source against real Torch headers
-    compiler = shutil.which("clang++") or shutil.which("g++")
+    compiler = os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++")
     assert compiler is not None
     cpp_src, cuda_src, _ = build_cuda_extension_sources(_all_shader_src())
     assert "PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)" in cpp_src

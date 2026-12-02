@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+import shutil
 import subprocess
 
 import numpy as np
@@ -695,12 +696,14 @@ def test_phase4_hygiene_packaging_and_local_overlay(tmp_path: Path, monkeypatch)
     overlaid = load_aoba_toml_overlay(user_toml)
     assert overlaid["grid"]["glevel"] == 6
 
-    ls_agents = subprocess.check_output(["git", "ls-files", ".agents"], cwd=_REPO_ROOT, text=True).strip()
-    assert ls_agents == "", f".agents still tracked: {ls_agents}"
-    hits = subprocess.run(
-        ["git", "grep", "-nE", "Users/andrew|k1bridgebook", "--", "src/", "scripts/"],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        text=True,
-    )
-    assert hits.returncode != 0, f"Personal paths found:\n{hits.stdout}"
+    assert ".agents/" in (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    if shutil.which("git") is not None:
+        ls_agents = subprocess.check_output(["git", "ls-files", ".agents"], cwd=_REPO_ROOT, text=True).strip()
+        assert ls_agents == "", f".agents still tracked: {ls_agents}"
+        hits = subprocess.run(
+            ["git", "grep", "-nE", "Users/andrew|k1bridgebook", "--", "src/", "scripts/"],
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert hits.returncode != 0, f"Personal paths found:\n{hits.stdout}"
