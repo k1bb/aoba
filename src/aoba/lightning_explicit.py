@@ -50,6 +50,7 @@ import torch.nn.functional as F
 from aoba import constants as C
 from aoba import microphysics as _mp
 from aoba.kernels import solve_tridiagonal_batched
+from aoba.runtime import global_sum
 from aoba.lightning import (
     LNOX_KG_N_PER_FLASH,
     LNOX_LOCAL_DEP_FRAC,
@@ -459,8 +460,8 @@ def step_explicit_bulk_lightning_and_lnox(
             lnox_local_sub = LNOX_KG_N_PER_FLASH * flash_tot_sub
             lnox_cell = lnox_local_sub.reshape(nc, -1).mean(dim=-1)
             area_w = area_cell.to(device=dev, dtype=dtype)
-            area_sum = torch.clamp(area_w.sum(), min=1.0)
-            lnox_global_mean = (lnox_cell * area_w).sum() / area_sum
+            area_sum = torch.clamp(global_sum(area_w.sum()), min=1.0)
+            lnox_global_mean = global_sum((lnox_cell * area_w).sum()) / area_sum
             n_dep_lnox_sub = (
                 LNOX_LOCAL_DEP_FRAC * lnox_local_sub + (1.0 - LNOX_LOCAL_DEP_FRAC) * lnox_global_mean
             )
@@ -692,8 +693,8 @@ def step_explicit_bulk_lightning_and_lnox(
     lnox_local_sub = LNOX_KG_N_PER_FLASH * flash_tot_sub
     lnox_cell = lnox_local_sub.reshape(nc, -1).mean(dim=-1)
     area_w = area_cell.to(device=dev, dtype=dtype)
-    area_sum = torch.clamp(area_w.sum(), min=1.0)
-    lnox_global_mean = (lnox_cell * area_w).sum() / area_sum
+    area_sum = torch.clamp(global_sum(area_w.sum()), min=1.0)
+    lnox_global_mean = global_sum((lnox_cell * area_w).sum()) / area_sum
 
     n_dep_lnox_sub = (
         LNOX_LOCAL_DEP_FRAC * lnox_local_sub + (1.0 - LNOX_LOCAL_DEP_FRAC) * lnox_global_mean
@@ -1334,8 +1335,8 @@ def step_ossp_distilled_lightning(
     lnox_local_sub = LNOX_KG_N_PER_FLASH * flash_tot_sub
     lnox_cell = lnox_local_sub.reshape(nc, -1).mean(dim=-1)
     area_w = area_cell.to(device=dev, dtype=dtype)
-    area_sum = torch.clamp(area_w.sum(), min=1.0)
-    lnox_global_mean = (lnox_cell * area_w).sum() / area_sum
+    area_sum = torch.clamp(global_sum(area_w.sum()), min=1.0)
+    lnox_global_mean = global_sum((lnox_cell * area_w).sum()) / area_sum
 
     n_dep_lnox_sub = (
         LNOX_LOCAL_DEP_FRAC * lnox_local_sub + (1.0 - LNOX_LOCAL_DEP_FRAC) * lnox_global_mean

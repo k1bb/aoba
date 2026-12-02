@@ -36,7 +36,7 @@ import torch
 from types import SimpleNamespace
 
 from aoba import constants as C
-from aoba.runtime import can_use_cuda_graph, run_cuda_graph_cached
+from aoba.runtime import can_use_cuda_graph, resolve_device_index, run_cuda_graph_cached
 
 _CRM_PBL_WZ_CACHE: dict[tuple[int, str, int, torch.dtype], torch.Tensor] = {}
 from aoba.biosphere import (
@@ -926,7 +926,7 @@ _CRM_LID_VGRID_CACHE: dict[tuple[int, int, str, int], VerticalGrid] = {}
 def _get_crm_lid_vgrid(vgrid: VerticalGrid, k_lid: int) -> VerticalGrid:
     """Build and cache a lower-atmosphere VerticalGrid `[0 : k_lid]` with smooth upper sponge."""
     dev = vgrid.zeta_c.device
-    key = (id(vgrid), int(k_lid), dev.type, dev.index or 0)
+    key = (id(vgrid), int(k_lid), dev.type, resolve_device_index(dev))
     cached = _CRM_LID_VGRID_CACHE.get(key)
     if cached is not None:
         return cached
@@ -1147,7 +1147,8 @@ def step_crm_physics_and_dynamics(
             crm.q_s[kl:].copy_(torch.where(need_up_sync, torch.where(has_up_p, torch.clamp(crm.q_s[kl:], min=0.0) * sc_up_p, qp_up_tgt * (1.0 - warm_up_p)), crm.q_s[kl:]))
             crm.q_g[kl:].copy_(torch.where(need_up_sync, torch.where(has_up_p, torch.clamp(crm.q_g[kl:], min=0.0) * sc_up_p, torch.zeros_like(qp_up_tgt)), crm.q_g[kl:]))
 
-        # Resolved internal gravity-wave Reynolds momentum flux (-rho u'w', -rho v'w') below the SP lid
+        # Resolved internal gravity-wave upward pseudomomentum flux (+rho u'w', +rho v'w') below the SP lid
+        # (AOBA Formulation Eq. 8.12b; Alexander & Dunkerton, 1999: d_t u_bar = -1/rho * d_z(rho u'w'))
         gw_tx = gw_ty = None
         if (nx * ny) > 1 and kl >= 6:
             k0_gw = max(kl - 4, 1)
@@ -1159,8 +1160,8 @@ def step_crm_physics_and_dynamics(
             u_gp = u_gs - mean_2d(u_gs, keepdim=True)
             v_gp = v_gs - mean_2d(v_gs, keepdim=True)
             w_gp = w_gs - mean_2d(w_gs, keepdim=True)
-            gw_tx = torch.clamp((-mean_2d(rho_gs * u_gp * w_gp)).mean(dim=0), min=-0.25, max=0.25)
-            gw_ty = torch.clamp((-mean_2d(rho_gs * v_gp * w_gp)).mean(dim=0), min=-0.25, max=0.25)
+            gw_tx = torch.clamp(mean_2d(rho_gs * u_gp * w_gp).mean(dim=0), min=-0.25, max=0.25)
+            gw_ty = torch.clamp(mean_2d(rho_gs * v_gp * w_gp).mean(dim=0), min=-0.25, max=0.25)
 
         inv_dt = 1.0 / max(dt_crm, 1.0e-6)
         return SPTendencies(
@@ -1211,7 +1212,7 @@ def step_crm_physics_and_dynamics(
             cur_std = crm.theta_m[0:1].std(dim=(-2, -1), keepdim=True, unbiased=False)
             sigma_th = torch.clamp(target_std - cur_std, min=0.0)
             k_pbl = min(3, nz)
-            wz_key = (k_pbl, crm.theta_m.device.type, crm.theta_m.device.index or 0, crm.theta_m.dtype)
+            wz_key = (k_pbl, crm.theta_m.device.type, resolve_device_index(crm.theta_m.device), crm.theta_m.dtype)
             w_z = _CRM_PBL_WZ_CACHE.get(wz_key)
             if w_z is None:
                 w_z_vals = (1.0, 0.65, 0.35)[:k_pbl]
@@ -1802,6 +1803,7 @@ def _step_crm_physics_and_dynamics_impl(
             q_dust_sub=q_dust_sub,
             ccn_aero_sub=ccn_aero_sub,
             inp_bc_sub=inp_bc_sub,
+            w_eff=torch.clamp(0.5 * (crm.w[:-1] + crm.w[1:]), min=0.0) + 0.7 * torch.sqrt(0.5 * torch.clamp(crm.qke, min=0.0)),
             dx_m=float(crm.dx),
         )
         crm.q_n = crm.q_v + crm.q_c + crm.q_i
@@ -1938,7 +1940,7 @@ def step_coupled_crm_rce(
     v0_sub = (0.5 * (crm.v[0] + torch.roll(crm.v[0], 1, dims=-2))).reshape(m_sub)
 
     pres_sub, _, temp_sub = diagnose_pressure_temperature(rho_sub, thm_sub, qv_sub)
-    dz_0 = float((vgrid.zeta_c[0] - vgrid.zeta_w[0]).item())
+    dz_0 = (vgrid.zeta_c[0] - vgrid.zeta_w[0]).to(dtype=rho_sub.dtype)
     pres_sfc_sub = pres_sub[0] + C.GRAVITY * rho_sub[0] * (1.0 + qv_sub[0]) * dz_0
     mu0_sub = _expand_col(cos_zenith)
     mu0_sfc = mu0_sub if is_subgrid_sfc else cos_zenith
@@ -2064,7 +2066,12 @@ def step_coupled_crm_rce(
 
     # 5. Daily EEO acclimation & LAI update once per simulated solar day
     steps_per_day = max(int(round(C.SECONDS_PER_DAY / dt_crm)), 1)
-    if (step_idx + 1) % steps_per_day == 0 and (sfc.surf_type == 1).any():
+    has_veg_rce = cached_rad_cache.get("_has_veg_bool") if cached_rad_cache is not None else None
+    if has_veg_rce is None:
+        has_veg_rce = bool((sfc.surf_type == 1).any().item())
+        if cached_rad_cache is not None:
+            cached_rad_cache["_has_veg_bool"] = has_veg_rce  # type: ignore[assignment]
+    if (step_idx + 1) % steps_per_day == 0 and has_veg_rce:
         is_veg = sfc.surf_type == 1
         es_1 = 611.2 * torch.exp(17.67 * (temp1_in - C.T_FREEZE) / torch.clamp(temp1_in - 29.65, min=10.0))
         e_1 = qv1_in * pres1_in / (C.EPS_WATER + (1.0 - C.EPS_WATER) * qv1_in)

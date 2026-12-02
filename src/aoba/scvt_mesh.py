@@ -582,6 +582,37 @@ def _aggregate_earth2014_to_scvt(
         if np.any(non_ocn):
             np.minimum.at(z_min_land, cid[non_ocn], h_c[non_ocn])
 
+    # Guard high-resolution meshes (e.g. Glevel >= 9) where an SCVT cell receives zero Earth2014 pixels:
+    # directly sample the nearest pixel by (lat, lon) so no empty cell defaults to 0 m land.
+    empty = w_tot <= 0.0
+    if np.any(empty):
+        e_idx = np.flatnonzero(empty)
+        lat_e = np.arcsin(np.clip(xyz_cell[e_idx, 2], -1.0, 1.0))
+        lon_e = np.arctan2(xyz_cell[e_idx, 1], xyz_cell[e_idx, 0])
+        j_e = np.clip(np.rint((lat_e + 0.5 * math.pi) / dlat_rad - 0.5).astype(np.int64), 0, ny - 1)
+        i_e = np.mod(np.rint((lon_e + math.pi) / dlon_rad - 0.5).astype(np.int64), nx)
+        h_e = sur_full[j_e, i_e].astype(np.float64)
+        hx_e = dh_dx[j_e, i_e].astype(np.float64)
+        hy_e = dh_dy[j_e, i_e].astype(np.float64)
+        ocn_e = is_ocean_px[j_e, i_e].astype(np.float64)
+        ice_e = is_ice_px[j_e, i_e].astype(np.float64)
+        ice_h_e = ice_e * np.maximum(ice_full[j_e, i_e].astype(np.float64), 0.0)
+        bed_e = bed_full[j_e, i_e].astype(np.float64)
+        db_e = d_bath_px[j_e, i_e].astype(np.float64)
+        w_tot[e_idx] = 1.0
+        sum_ocn[e_idx] = ocn_e
+        sum_ice[e_idx] = ice_e
+        sum_ice_h[e_idx] = ice_h_e
+        sum_bed[e_idx] = bed_e
+        sum_h[e_idx] = h_e
+        sum_h2[e_idx] = h_e * h_e
+        sum_hx2[e_idx] = hx_e * hx_e
+        sum_hy2[e_idx] = hy_e * hy_e
+        sum_hxy[e_idx] = hx_e * hy_e
+        sum_bath_frac[e_idx] = (db_e > 0.5).astype(np.float64)
+        sum_bath_vol[e_idx] = db_e
+        z_min_land[e_idx] = np.where(ocn_e == 0.0, h_e, z_min_land[e_idx])
+
     w_safe = np.maximum(w_tot, 1.0e-12)
     ocean_frac = np.clip(sum_ocn / w_safe, 0.0, 1.0)
     icesheet_frac = np.clip(sum_ice / w_safe, 0.0, 1.0)
@@ -729,10 +760,11 @@ def _save_scvt_mesh_cache_zarr(
     """Atomically write SCVT topology & boundary arrays to a CF/UGRID Zarr v3 store."""
     import os
     import shutil
+    import uuid
     import zarr
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_path.parent / f".{cache_path.name}.tmp_{os.getpid()}"
+    tmp_path = cache_path.parent / f".{cache_path.name}.tmp_{os.getpid()}_{uuid.uuid4().hex[:8]}"
     try:
         if tmp_path.exists():
             shutil.rmtree(tmp_path, ignore_errors=True)
@@ -747,14 +779,17 @@ def _save_scvt_mesh_cache_zarr(
             "radius_m": float(radius),
             "schema_version": _SCVT_CACHE_SCHEMA_VERSION,
         })
+        def _zarr_chunks(shape: tuple[int, ...]) -> tuple[int, ...]:
+            return (min(shape[0], 1_048_576), *shape[1:]) if len(shape) >= 1 and shape[0] > 0 else shape
+
         for k in _SCVT_TOPO_KEYS:
             arr = topo[k]
             arr_store = arr.astype(np.float64) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int64)
-            grp.create_array(k, data=arr_store)
+            grp.create_array(k, data=arr_store, chunks=_zarr_chunks(arr_store.shape))
         for k in _SCVT_BNDRY_KEYS:
             arr = bndry[k]
             arr_store = arr.astype(np.float64) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int64)
-            grp.create_array(k, data=arr_store)
+            grp.create_array(k, data=arr_store, chunks=_zarr_chunks(arr_store.shape))
         if not cache_path.exists():
             try:
                 os.replace(tmp_path, cache_path)
@@ -796,12 +831,18 @@ def build_scvt_mesh(
         e_dir = Path(earth2014_dir)
     has_e14 = bool(use_e14_eff and (e_dir / "Earth2014.SUR2014.5min.geod.bin").exists())
 
+    n_cells_est = 10 * (4 ** int(glevel)) + 2
+    mean_dx_est = math.sqrt(4.0 * math.pi * (radius ** 2) / max(n_cells_est, 1))
+    stride_eff = max(int(earth2014_stride), 1)
+    if has_e14 and stride_eff > 1 and mean_dx_est < 2.5 * float(stride_eff) * 9260.0:
+        stride_eff = 1
+
     enable_cache = (glevel >= 4) if use_cache is None else bool(use_cache)
     if os.environ.get("AOBA_DISABLE_MESH_CACHE", "0") == "1":
         enable_cache = False
 
     cache_path = (
-        _scvt_mesh_cache_path(glevel, n_lloyd_iter, radius, has_e14, earth2014_stride, planet_preset=p_key)
+        _scvt_mesh_cache_path(glevel, n_lloyd_iter, radius, has_e14, stride_eff, planet_preset=p_key)
         if enable_cache
         else None
     )
@@ -839,7 +880,7 @@ def build_scvt_mesh(
                 topo["n_edges_on_cell"],
                 topo["cells_on_edge"],
                 e_dir,
-                stride=max(earth2014_stride, 1),
+                stride=stride_eff,
             )
         else:
             # Idealized aquaplanet / Held-Suarez flat boundary fallback
@@ -875,7 +916,7 @@ def build_scvt_mesh(
     lat_edge_t = _tf(topo["lat_edge"])
     lat_vert_t = _tf(topo["lat_vert"])
 
-    return SCVTMesh(
+    mesh_out = SCVTMesh(
         glevel=glevel,
         n_cells=n_cells,
         n_edges=n_edges,
@@ -920,6 +961,9 @@ def build_scvt_mesh(
         lake_basin_frac_bed=_tf(bndry["lake_basin_frac_bed"]),
         lake_basin_vol_bed=_tf(bndry["lake_basin_vol_bed"]),
     )
+    mesh_out._dc_edge_min_m = float(topo["dc_edge"].min())
+    mesh_out._dc_edge_mean_m = float(topo["dc_edge"].mean())
+    return mesh_out
 
 
 # ---------------------------------------------------------------------------

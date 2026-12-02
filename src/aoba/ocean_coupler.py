@@ -195,6 +195,8 @@ def _limited_linear_child_delta(
     coupler: OceanAtmosCoupler,
     field_atm: torch.Tensor,
     parent_active: torch.Tensor,
+    *,
+    non_negative: bool = False,
 ) -> torch.Tensor:
     """Zero-mean monotonic linear-gradient sub-cell correction per coarse Voronoi parent cell."""
     if coupler.atm_nb_idx is None or coupler.atm_grad_w is None or coupler.ocn_offset_xyz is None:
@@ -225,7 +227,20 @@ def _limited_linear_child_delta(
     sum_df = torch.zeros(coupler.n_atm, device=field_atm.device, dtype=dtype)
     sum_df.scatter_add_(0, p_idx, df_lim * coupler.ocn_wet_area.to(dtype))
     mean_df = sum_df / torch.clamp(coupler.atm_wet_area_sum.to(dtype), min=1.0)
-    return torch.where(valid_child, df_lim - mean_df[p_idx], torch.zeros_like(df_lim))
+    delta_c = torch.where(valid_child, df_lim - mean_df[p_idx], torch.zeros_like(df_lim))
+    if non_negative:
+        # Uniform per-parent damping alpha_p in [0, 1] preserves zero parent mean while preventing
+        # (f_p + alpha_p * delta_c) < 0 on steep coastal gradients after mean_df subtraction.
+        f_pos = torch.clamp(f_p, min=0.0)
+        req_scale = torch.where(
+            valid_child & (delta_c < -1.0e-30),
+            f_pos / torch.clamp(-delta_c, min=1.0e-30),
+            torch.ones_like(delta_c),
+        )
+        alpha_p = torch.ones(coupler.n_atm, device=field_atm.device, dtype=dtype)
+        alpha_p.scatter_reduce_(0, p_idx, torch.clamp(req_scale, 0.0, 1.0), reduce="amin", include_self=True)
+        delta_c = alpha_p[p_idx] * delta_c
+    return delta_c
 
 
 def atm_to_ocn_intensive(
@@ -260,6 +275,7 @@ def atm_to_ocn_conservative_flux(
     flux_atm: torch.Tensor,
     *,
     ocean_only_source: bool = False,
+    non_negative: bool = False,
 ) -> torch.Tensor:
     """Conservatively map a per-area flux `[N_atm]` (e.g. runoff/freshwater) onto fine wet ocean cells `[N_ocn]`.
 
@@ -277,12 +293,16 @@ def atm_to_ocn_conservative_flux(
         torch.zeros(coupler.n_ocn, device=flux_atm.device, dtype=flux_atm.dtype),
     )
     f_src = flux_atm * src_mask_f
-    df_lin = _limited_linear_child_delta(coupler, f_src, src_mask & coupler.has_wet_children)
+    df_lin = _limited_linear_child_delta(
+        coupler, f_src, src_mask & coupler.has_wet_children, non_negative=non_negative,
+    )
     raw_ocn = (
         (f_src.index_select(0, p_idx) + df_lin)
         * local_scale
         * coupler.ocn_wet_mask.to(flux_atm.dtype)
     )
+    if non_negative:
+        raw_ocn = torch.clamp(raw_ocn, min=0.0)
     has_orphan = coupler.has_orphan_ocn if ocean_only_source else coupler.has_orphan_all
     if has_orphan:
         orphan_mask = src_mask & (~coupler.has_wet_children)
@@ -304,7 +324,8 @@ def atm_to_ocn_conservative_flux(
         (res_mass * (raw_ocn.abs().to(acc_dtype) / torch.clamp(abs_sum, min=1.0e-20))),
         (res_mass / tot_wet_area).expand_as(raw_ocn),
     )
-    return raw_ocn + local_corr.to(flux_atm.dtype) * coupler.ocn_wet_mask.to(flux_atm.dtype)
+    out_ocn = raw_ocn + local_corr.to(flux_atm.dtype) * coupler.ocn_wet_mask.to(flux_atm.dtype)
+    return torch.clamp(out_ocn, min=0.0) if non_negative else out_ocn
 
 
 # AOBA Formulation Eq. (9.8)

@@ -8,6 +8,7 @@ References
 
 from __future__ import annotations
 
+import fcntl
 import os
 import platform
 import re
@@ -16,13 +17,45 @@ from functools import lru_cache
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import urllib.request
+import uuid
 import torch
 
 
 EARTH2014_BASE_URL = "https://ddfe.curtin.edu.au/models/Earth2014/data_5min/topo_grids"
 EARTH2014_5MIN_BYTES = 2160 * 4320 * 2  # 18,662,400 bytes (>i2 global 5-arc-min grid)
 EARTH2014_REQUIRED_LAYERS = ("SUR2014", "ICE2014", "TBI2014", "BED2014")
+
+
+def resolve_device_index(device: torch.device | torch.Tensor | str | int | None = None) -> int:
+    """Resolve explicit device index (or current CUDA device index when unindexed)."""
+    if device is None:
+        return int(torch.cuda.current_device()) if torch.cuda.is_available() else 0
+    if isinstance(device, int):
+        return int(device)
+    if isinstance(device, torch.Tensor):
+        device = device.device
+    elif isinstance(device, str):
+        device = torch.device(device)
+    if device.index is not None:
+        return int(device.index)
+    if device.type == "cuda" and torch.cuda.is_available():
+        return int(torch.cuda.current_device())
+    return 0
+
+
+def global_sum(tensor: torch.Tensor) -> torch.Tensor:
+    """Reduce `tensor` across ranks via `torch.distributed.all_reduce` when initialized (no-op otherwise)."""
+    if (
+        hasattr(torch, "distributed")
+        and torch.distributed.is_available()
+        and torch.distributed.is_initialized()
+    ):
+        out = tensor.clone()
+        torch.distributed.all_reduce(out, op=torch.distributed.ReduceOp.SUM)
+        return out
+    return tensor
 
 
 def get_device(preferred: str | None = None) -> torch.device:
@@ -84,35 +117,39 @@ def resolve_earth2014_dir(earth2014_dir: str | Path | None = None) -> Path:
 
 
 def _download_file(url: str, dst: Path, *, prefer_wget: bool = False) -> None:
-    """Download `url` to `dst` atomically via `.part` temp file (`wget`, `curl`, or `urllib`)."""
+    """Download `url` to `dst` atomically via process-unique `.part` file + `fcntl.flock` lock."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.part")
-    if tmp.exists():
-        tmp.unlink()
-
-    if prefer_wget and shutil.which("wget"):
-        subprocess.run(["wget", "-q", "--show-progress", "-O", str(tmp), url], check=True)
-    else:
+    lock_path = dst.with_name(f".{dst.name}.lock")
+    with open(lock_path, "w", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        if dst.exists() and dst.stat().st_size == EARTH2014_5MIN_BYTES:
+            return
+        tmp = dst.with_name(f".{dst.name}.part.{os.getpid()}.{uuid.uuid4().hex[:8]}")
         try:
-            with urllib.request.urlopen(url, timeout=60.0) as resp, open(tmp, "wb") as f:
-                while True:
-                    chunk = resp.read(1024 * 256)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-        except Exception:
-            if shutil.which("wget"):
-                subprocess.run(["wget", "-q", "-O", str(tmp), url], check=True)
-            elif shutil.which("curl"):
-                subprocess.run(["curl", "-fsSL", "-o", str(tmp), url], check=True)
+            if prefer_wget and shutil.which("wget"):
+                subprocess.run(["wget", "-q", "--show-progress", "-O", str(tmp), url], check=True)
             else:
-                raise
+                try:
+                    with urllib.request.urlopen(url, timeout=60.0) as resp, open(tmp, "wb") as f:
+                        while True:
+                            chunk = resp.read(1024 * 256)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                except Exception:
+                    if shutil.which("wget"):
+                        subprocess.run(["wget", "-q", "-O", str(tmp), url], check=True)
+                    elif shutil.which("curl"):
+                        subprocess.run(["curl", "-fsSL", "-o", str(tmp), url], check=True)
+                    else:
+                        raise
 
-    if tmp.stat().st_size != EARTH2014_5MIN_BYTES:
-        got = tmp.stat().st_size
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Downloaded size mismatch for {dst.name}: got {got} bytes, expected {EARTH2014_5MIN_BYTES}")
-    os.replace(tmp, dst)
+            if tmp.stat().st_size != EARTH2014_5MIN_BYTES:
+                got = tmp.stat().st_size
+                raise RuntimeError(f"Downloaded size mismatch for {dst.name}: got {got} bytes, expected {EARTH2014_5MIN_BYTES}")
+            os.replace(tmp, dst)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def ensure_earth2014_data(
@@ -197,9 +234,9 @@ def _detect_apple_gpu_cores() -> tuple[str, int]:
         return "", 0
 
 
-@lru_cache(maxsize=1)
-def detect_hardware_profile() -> HardwareProfile:
-    """Detect CPU, GPU, and memory capacity on macOS (Apple Silicon), CUDA, or generic CPU."""
+@lru_cache(maxsize=32)
+def _detect_hardware_profile_for_index(cuda_idx: int) -> HardwareProfile:
+    """Detect CPU, GPU, and memory capacity on macOS (Apple Silicon), specific CUDA index, or CPU."""
     total_cores = os.cpu_count() or 1
     perf_cores = total_cores
     total_ram_gb = 8.0
@@ -233,7 +270,8 @@ def detect_hardware_profile() -> HardwareProfile:
 
     if torch.cuda.is_available():
         backend = "cuda"
-        props = torch.cuda.get_device_properties(0)
+        idx = max(0, min(int(cuda_idx), torch.cuda.device_count() - 1))
+        props = torch.cuda.get_device_properties(idx)
         chip_name = props.name
         gpu_cores = int(props.multi_processor_count)
         device_mem_gb = props.total_memory / (1024.0 ** 3)
@@ -257,6 +295,12 @@ def detect_hardware_profile() -> HardwareProfile:
         total_ram_gb=round(total_ram_gb, 1),
         device_mem_gb=round(device_mem_gb, 1),
     )
+
+
+def detect_hardware_profile(device: torch.device | str | int | None = None) -> HardwareProfile:
+    """Detect hardware profile for `device` (per CUDA device index when running multi-GPU)."""
+    idx = resolve_device_index(device)
+    return _detect_hardware_profile_for_index(idx)
 
 
 def compute_optimal_chunks(
@@ -317,9 +361,13 @@ from collections import OrderedDict
 _CUDA_COMPILED_FN_CACHE: dict[int, object] = {}
 _CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
 _CUDA_GRAPH_MAX_ENTRIES: int = 64
-_CUDA_GRAPH_POOL: object | None = None
-_CUDA_GRAPH_TRAIN_POOL: object | None = None
-_OUTER_CUDA_GRAPH_DEPTH: int = 0
+_CUDA_GRAPH_POOL_BY_DEV: dict[int, object] = {}
+_CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
+_OUTER_CG_TLS = threading.local()
+
+
+def _cg_outer_depth() -> int:
+    return int(getattr(_OUTER_CG_TLS, "depth", 0))
 
 
 def _cg_cache_get(key: tuple) -> dict[str, object] | None:
@@ -334,7 +382,14 @@ def _cg_cache_put(key: tuple, slot: dict[str, object]) -> None:
         _CUDA_GRAPH_CACHE.move_to_end(key)
     else:
         while len(_CUDA_GRAPH_CACHE) >= _CUDA_GRAPH_MAX_ENTRIES:
-            _CUDA_GRAPH_CACHE.popitem(last=False)
+            _, ev = _CUDA_GRAPH_CACHE.popitem(last=False)
+            if ev.get("graph") is not None and torch.cuda.is_available():
+                try:
+                    ev_dev = ev.get("dev_idx")
+                    if isinstance(ev_dev, int):
+                        torch.cuda.synchronize(ev_dev)
+                except Exception:
+                    pass
     _CUDA_GRAPH_CACHE[key] = slot
 
 
@@ -342,27 +397,34 @@ class outer_cuda_graph_region:
     """Suppress nested inner CUDA Graph capture/replay while capturing a parent super-graph."""
 
     def __enter__(self) -> None:
-        global _OUTER_CUDA_GRAPH_DEPTH
-        _OUTER_CUDA_GRAPH_DEPTH += 1
+        _OUTER_CG_TLS.depth = _cg_outer_depth() + 1
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        global _OUTER_CUDA_GRAPH_DEPTH
-        _OUTER_CUDA_GRAPH_DEPTH = max(_OUTER_CUDA_GRAPH_DEPTH - 1, 0)
+        _OUTER_CG_TLS.depth = max(_cg_outer_depth() - 1, 0)
 
 
-def clear_cuda_graph_cache() -> None:
-    """Release all captured CUDA Graphs and reset the shared memory pool handles safely."""
-    global _CUDA_GRAPH_POOL, _CUDA_GRAPH_TRAIN_POOL
-    _CUDA_GRAPH_CACHE.clear()
-    _CUDA_GRAPH_POOL = None
-    _CUDA_GRAPH_TRAIN_POOL = None
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
+def clear_cuda_graph_cache(device_index: int | None = None) -> None:
+    """Release captured CUDA Graphs and reset per-device memory pool handles safely."""
+    if device_index is None:
+        _CUDA_GRAPH_CACHE.clear()
+        _CUDA_GRAPH_POOL_BY_DEV.clear()
+        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.clear()
+        if torch.cuda.is_available():
+            for idx in range(torch.cuda.device_count()):
+                torch.cuda.synchronize(idx)
+    else:
+        idx = int(device_index)
+        for k in [k for k, v in _CUDA_GRAPH_CACHE.items() if v.get("dev_idx") == idx or (k and k[0] == idx)]:
+            _CUDA_GRAPH_CACHE.pop(k, None)
+        _CUDA_GRAPH_POOL_BY_DEV.pop(idx, None)
+        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(idx, None)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize(idx)
 
 
 def can_use_cuda_graph(device: torch.device | torch.Tensor | str | None) -> bool:
     """Return True when PyTorch CUDA Graph capture/replay is safe and enabled."""
-    if _OUTER_CUDA_GRAPH_DEPTH > 0:
+    if _cg_outer_depth() > 0:
         return False
     if os.environ.get("AOBA_DISABLE_CUDA_GRAPH", "0").strip().lower() in ("1", "true", "yes"):
         return False
@@ -383,7 +445,7 @@ def run_cuda_graph_cached(
     clone_outputs: bool = True,
     suppress_inner_graphs: bool = False,
 ) -> list[torch.Tensor]:
-    """Execute `body_fn(inputs) -> list[Tensor]` via a lazily captured static CUDA Graph.
+    """Execute `body_fn(inputs) -> list[Tensor]` via a lazily captured device-scoped CUDA Graph.
 
     Runs `warmup_calls` eager invocations first so all `torch.compile` Inductor kernels,
     workspace caches, and cuBLAS handles are fully populated prior to stream capture.
@@ -391,58 +453,61 @@ def run_cuda_graph_cached(
     are flattened directly into this outer super-graph. Falls back transparently to eager
     execution if capture is unsupported for the inputs.
     """
-    global _CUDA_GRAPH_POOL
     if any(t.requires_grad for t in live_inputs):
         return body_fn(live_inputs)
-    slot = _cg_cache_get(key)
+    dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
+    scoped_key = (dev_idx,) + key
+    slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
         return body_fn(live_inputs)
 
     if slot is None:
-        slot = {"seen": 0, "graph": None, "failed": False}
-        _cg_cache_put(key, slot)
+        slot = {"seen": 0, "graph": None, "failed": False, "dev_idx": dev_idx}
+        _cg_cache_put(scoped_key, slot)
 
     if slot["graph"] is None:
         seen = int(slot["seen"])
         if seen < warmup_calls:
             slot["seen"] = seen + 1
-            if suppress_inner_graphs:
-                with outer_cuda_graph_region():
-                    return body_fn(live_inputs)
-            return body_fn(live_inputs)
-        # Capture on a dedicated side stream using static cloned input buffers
+            with torch.cuda.device(dev_idx):
+                if suppress_inner_graphs:
+                    with outer_cuda_graph_region():
+                        return body_fn(live_inputs)
+                return body_fn(live_inputs)
+        # Capture on a dedicated device-local side stream using static cloned input buffers
         try:
-            if _CUDA_GRAPH_POOL is None:
-                _CUDA_GRAPH_POOL = torch.cuda.graphs.graph_pool_handle()
-            with torch.no_grad():
-                static_in = [t.detach().clone() for t in live_inputs]
-                torch.cuda.synchronize()
-                cap_stream = torch.cuda.Stream()
-                cap_stream.wait_stream(torch.cuda.current_stream())
-                with torch.cuda.stream(cap_stream):
-                    if suppress_inner_graphs:
-                        with outer_cuda_graph_region():
-                            # One stream-local warmup on cloned tensors so static_in stays pristine
+            with torch.cuda.device(dev_idx):
+                pool = _CUDA_GRAPH_POOL_BY_DEV.get(dev_idx)
+                if pool is None:
+                    pool = torch.cuda.graphs.graph_pool_handle()
+                    _CUDA_GRAPH_POOL_BY_DEV[dev_idx] = pool
+                with torch.no_grad():
+                    static_in = [t.detach().clone() for t in live_inputs]
+                    torch.cuda.synchronize(dev_idx)
+                    cap_stream = torch.cuda.Stream(device=dev_idx)
+                    cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
+                    with torch.cuda.stream(cap_stream):
+                        if suppress_inner_graphs:
+                            with outer_cuda_graph_region():
+                                _tmp_in = [t.clone() for t in static_in]
+                                _ = body_fn(_tmp_in)
+                                del _tmp_in
+                                g = torch.cuda.CUDAGraph()
+                                with torch.cuda.graph(g, pool=pool):
+                                    static_out = body_fn(static_in)
+                        else:
                             _tmp_in = [t.clone() for t in static_in]
                             _ = body_fn(_tmp_in)
                             del _tmp_in
                             g = torch.cuda.CUDAGraph()
-                            with torch.cuda.graph(g, pool=_CUDA_GRAPH_POOL):
+                            with torch.cuda.graph(g, pool=pool):
                                 static_out = body_fn(static_in)
-                    else:
-                        _tmp_in = [t.clone() for t in static_in]
-                        _ = body_fn(_tmp_in)
-                        del _tmp_in
-                        g = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(g, pool=_CUDA_GRAPH_POOL):
-                            static_out = body_fn(static_in)
-                torch.cuda.current_stream().wait_stream(cap_stream)
-                slot["graph"] = g
-                slot["static_in"] = static_in
-                slot["static_out"] = static_out
-                # Capture only records the graph; replay once to produce call outputs for live_inputs
-                g.replay()
-                return [t.clone() for t in static_out] if clone_outputs else list(static_out)
+                    torch.cuda.current_stream(device=dev_idx).wait_stream(cap_stream)
+                    slot["graph"] = g
+                    slot["static_in"] = static_in
+                    slot["static_out"] = static_out
+                    g.replay()
+                    return [t.clone() for t in static_out] if clone_outputs else list(static_out)
         except Exception as exc:
             print(f"[AOBA CUDA Graph] Capture fallback for {key[0]}: {type(exc).__name__}: {exc}", flush=True)
             slot["failed"] = True
@@ -450,7 +515,7 @@ def run_cuda_graph_cached(
 
     static_in = slot["static_in"]
     static_out = slot["static_out"]
-    with torch.no_grad():
+    with torch.cuda.device(dev_idx), torch.no_grad():
         for dst, src in zip(static_in, live_inputs):
             if dst.data_ptr() != src.data_ptr():
                 dst.copy_(src)
@@ -465,51 +530,61 @@ def run_cuda_graph_train_step(
     *,
     warmup_calls: int = 3,
 ) -> list[torch.Tensor]:
-    """Execute one autograd + optimizer training step via a lazily captured static CUDA Graph.
+    """Execute one autograd + optimizer training step via a lazily captured device-scoped CUDA Graph.
 
     Runs `warmup_calls` real eager training steps first so fused AdamW state buffers and cuDNN
     convolution heuristics are fully initialized on GPU before stream capture. Because CUDA Graph
     capture only records kernels without executing them, calling `g.replay()` immediately after
     capture applies the exact single gradient update for the capture step with zero extra steps.
     """
-    global _CUDA_GRAPH_TRAIN_POOL
-    slot = _cg_cache_get(key)
+    dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
+    scoped_key = (dev_idx,) + key
+    slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
         return train_body_fn(live_inputs)
 
     if slot is None:
-        slot = {"seen": 0, "graph": None, "failed": False, "stream": torch.cuda.Stream()}
-        _cg_cache_put(key, slot)
+        slot = {
+            "seen": 0,
+            "graph": None,
+            "failed": False,
+            "dev_idx": dev_idx,
+            "stream": torch.cuda.Stream(device=dev_idx),
+        }
+        _cg_cache_put(scoped_key, slot)
 
     if slot["graph"] is None:
         seen = int(slot["seen"])
         cap_stream = slot["stream"]
         if seen < warmup_calls:
-            if seen == 0:
-                torch.backends.cudnn.benchmark = True
-            slot["seen"] = seen + 1
-            # Run warmup on the dedicated side stream so AccumulateGrad nodes bind to cap_stream
-            cap_stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(cap_stream):
-                out_w = train_body_fn(live_inputs)
-            torch.cuda.current_stream().wait_stream(cap_stream)
-            return out_w
+            with torch.cuda.device(dev_idx):
+                if seen == 0:
+                    torch.backends.cudnn.benchmark = True
+                slot["seen"] = seen + 1
+                cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
+                with torch.cuda.stream(cap_stream):
+                    out_w = train_body_fn(live_inputs)
+                torch.cuda.current_stream(device=dev_idx).wait_stream(cap_stream)
+                return out_w
         try:
-            if _CUDA_GRAPH_TRAIN_POOL is None:
-                _CUDA_GRAPH_TRAIN_POOL = torch.cuda.graphs.graph_pool_handle()
-            static_in = [t.detach().clone() for t in live_inputs]
-            torch.cuda.synchronize()
-            cap_stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(cap_stream):
-                g = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(g, pool=_CUDA_GRAPH_TRAIN_POOL):
-                    static_out = train_body_fn(static_in)
-            torch.cuda.current_stream().wait_stream(cap_stream)
-            slot["graph"] = g
-            slot["static_in"] = static_in
-            slot["static_out"] = static_out
-            g.replay()
-            return list(static_out)
+            with torch.cuda.device(dev_idx):
+                pool = _CUDA_GRAPH_TRAIN_POOL_BY_DEV.get(dev_idx)
+                if pool is None:
+                    pool = torch.cuda.graphs.graph_pool_handle()
+                    _CUDA_GRAPH_TRAIN_POOL_BY_DEV[dev_idx] = pool
+                static_in = [t.detach().clone() for t in live_inputs]
+                torch.cuda.synchronize(dev_idx)
+                cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
+                with torch.cuda.stream(cap_stream):
+                    g = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(g, pool=pool):
+                        static_out = train_body_fn(static_in)
+                torch.cuda.current_stream(device=dev_idx).wait_stream(cap_stream)
+                slot["graph"] = g
+                slot["static_in"] = static_in
+                slot["static_out"] = static_out
+                g.replay()
+                return list(static_out)
         except Exception as exc:
             print(f"[AOBA CUDA Graph] Train capture fallback for {key[0]}: {type(exc).__name__}: {exc}", flush=True)
             slot["failed"] = True
@@ -517,12 +592,13 @@ def run_cuda_graph_train_step(
 
     static_in = slot["static_in"]
     static_out = slot["static_out"]
-    with torch.no_grad():
-        for dst, src in zip(static_in, live_inputs):
-            if dst.data_ptr() != src.data_ptr():
-                dst.copy_(src)
-    slot["graph"].replay()
-    return list(static_out)
+    with torch.cuda.device(dev_idx):
+        with torch.no_grad():
+            for dst, src in zip(static_in, live_inputs):
+                if dst.data_ptr() != src.data_ptr():
+                    dst.copy_(src)
+        slot["graph"].replay()
+        return list(static_out)
 
 
 def maybe_cuda_compile(fn, *, device: torch.device | str | None = None):
@@ -550,8 +626,11 @@ def maybe_cuda_compile(fn, *, device: torch.device | str | None = None):
 
 
 def apply_runtime_tuning(device: torch.device | str | None = None) -> HardwareProfile:
-    """Apply thread-count and backend tuning matched to the host hardware."""
-    hw = detect_hardware_profile()
+    """Apply thread-count and backend tuning matched to the host hardware and active device."""
+    dev = torch.device(device) if device is not None else None
+    if dev is not None and dev.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.set_device(resolve_device_index(dev))
+    hw = detect_hardware_profile(dev)
     # Pin CPU intra-op threads to performance cores (avoids E-core straggler slowdown on Apple Silicon)
     try:
         torch.set_num_threads(max(hw.perf_cores, 1))

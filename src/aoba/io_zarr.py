@@ -9,11 +9,34 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+import math
 import numpy as np
 import xarray as xr
 
 if TYPE_CHECKING:
     from aoba.coupled_model import AOBAState
+
+
+def _build_zarr_encoding(ds: xr.Dataset, max_chunk_bytes: int = 64 * 1024 * 1024) -> dict[str, dict[str, tuple[int, ...]]]:
+    """Compute per-variable Zarr v3 chunk shapes bounded strictly below `max_chunk_bytes` (and Blosc's 2 GiB limit)."""
+    enc: dict[str, dict[str, tuple[int, ...]]] = {}
+    for name in list(ds.data_vars) + list(ds.coords):
+        var = ds[name]
+        if var.ndim == 0 or int(var.size) == 0:
+            continue
+        itemsize = max(int(var.dtype.itemsize), 1)
+        shape = tuple(int(s) for s in var.shape)
+        chunks = list(shape)
+        if "time" in var.dims:
+            chunks[var.dims.index("time")] = 1
+        # Split largest spatial dimension until total chunk bytes <= max_chunk_bytes
+        split_dim = next((i for i, d in enumerate(var.dims) if d in ("n_cell", "n_cell_ocn", "n_edge", "n_vert")), var.ndim - 1)
+        other_bytes = itemsize * max(1, math.prod(c for i, c in enumerate(chunks) if i != split_dim))
+        max_len = max(1, int(max_chunk_bytes // other_bytes))
+        if chunks[split_dim] > max_len:
+            chunks[split_dim] = max_len
+        enc[name] = {"chunks": tuple(chunks)}
+    return enc
 
 
 def save_zarr(dataset: xr.Dataset, store_path: str | Path, overwrite: bool = True) -> Path:
@@ -23,7 +46,8 @@ def save_zarr(dataset: xr.Dataset, store_path: str | Path, overwrite: bool = Tru
     mode = "w" if overwrite else "w-"
     ds = dataset.copy(deep=False)
     ds.attrs.setdefault("Conventions", "CF-1.11 UGRID-1.0")
-    ds.to_zarr(path, mode=mode, zarr_format=3, consolidated=False)
+    enc = _build_zarr_encoding(ds)
+    ds.to_zarr(path, mode=mode, encoding=enc if enc else None, zarr_format=3, consolidated=False)
     return path
 
 

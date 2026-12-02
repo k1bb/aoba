@@ -131,6 +131,7 @@ def step_microphysics_six_class_2m(
     q_dust_sub: torch.Tensor | None = None,
     ccn_aero_sub: torch.Tensor | None = None,
     inp_bc_sub: torch.Tensor | None = None,
+    w_eff: torch.Tensor | None = None,
     dx_m: float = 4000.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -143,7 +144,7 @@ def step_microphysics_six_class_2m(
     Returns `(theta_m, q_v, q_c, q_i, q_r, q_s, q_g, n_c, n_i, n_r, n_s, n_g, precip_rain, precip_snow)`.
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
-    if can_use_crm_metal(rho_d) and rho_d.numel() > 0:
+    if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
         return dispatch_microphysics_6class_metal(
             rho_d=rho_d,
             theta_m=theta_m,
@@ -165,6 +166,7 @@ def step_microphysics_six_class_2m(
             q_dust_sub=q_dust_sub,
             ccn_aero_sub=ccn_aero_sub,
             inp_bc_sub=inp_bc_sub,
+            w_eff=w_eff,
             ccn_ocean_cm3=_mp.CCN_OCEAN_BASE_CM3,
             ccn_land_cm3=_mp.CCN_LAND_BASE_CM3,
             ccn_dust_scale_cm3=_mp.CCN_DUST_SCALE_CM3,
@@ -190,16 +192,23 @@ def step_microphysics_six_class_2m(
         is_ocn = is_ocean_sub.view(1, nc, ny, nx).to(dtype)
     else:
         is_ocn = torch.full((1, nc, ny, nx), 0.7, device=rho_d.device, dtype=dtype)
+    if w_eff is not None:
+        w_t = torch.clamp(w_eff, min=0.05, max=20.0)
+        while w_t.ndim < rho_d.ndim:
+            w_t = w_t.unsqueeze(0)
+        w_mod = torch.clamp(torch.pow(w_t / 0.4, 0.25), min=0.5, max=2.0)
+    else:
+        w_mod = 1.0
     if ccn_aero_sub is not None:
         ccn_v = ccn_aero_sub.view(nz, nc, ny, nx) if ccn_aero_sub.ndim == 4 else ccn_aero_sub.view(1, nc, ny, nx)
-        ccn_m3 = torch.clamp(ccn_v, min=1.5e7, max=6.0e8)
+        ccn_m3 = torch.clamp(ccn_v * w_mod, min=1.5e7, max=6.0e8)
     else:
         ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
         if u_sfc_sub is not None:
             ccn_base_cm3 = ccn_base_cm3 + is_ocn * 18.0 * torch.clamp(u_sfc_sub.view(1, nc, ny, nx) / 10.0, 0.0, 2.5)
         if q_dust_sub is not None:
             ccn_base_cm3 = ccn_base_cm3 + _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
-        ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
+        ccn_m3 = torch.clamp(ccn_base_cm3 * w_mod * 1.0e6, min=1.5e7, max=6.0e8)
     rho_safe = torch.clamp(rho_d, min=0.05)
     inv_rho_safe = 1.0 / rho_safe
     nc_min = 5.0e6 * inv_rho_safe

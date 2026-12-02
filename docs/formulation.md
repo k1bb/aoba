@@ -622,13 +622,13 @@ A final saturation adjustment updates $(T, q_v, q_c, q_i)$ and $\theta_m$.
 
 ### 5.4 Option 2: `microphysics_scheme = "two_moment"` (Aerosol-Aware 2-Moment KK00)
 
-Adds prognostic cloud-droplet and cloud-ice number mixing ratios $(n_c, n_i)\ [\mathrm{kg^{-1}}]$. Shared across both `two_moment` and `six_class_2m`, local 3D CCN activation $N_{\mathrm{act}}(z)$ uses multimodal Köhler supersaturation competition following Abdul-Razzak & Ghan (2000) across prognostic sea salt, sulfate, hydrophilic black carbon, organic carbon, and fine mineral dust modes ($S_{\max}$ diagnosed from resolved vertical velocity $w_+$), plus local mineral dust mass concentration $D_{\mu\mathrm{g}} = 10^9\rho_d q_{\mathrm{dust}}\ [\mu\mathrm{g\ m^{-3}}]$; when prognostic 3D aerosol tracers are inactive, wind-driven marine sea salt ($30 e^{0.055 U_{10}}$) and continental background ($95\ \mathrm{cm^{-3}}$) serve as fallback baselines:
+Adds prognostic cloud-droplet and cloud-ice number mixing ratios $(n_c, n_i)\ [\mathrm{kg^{-1}}]$. Shared across both `two_moment` and `six_class_2m`, local 3D CCN activation $N_{\mathrm{act}}(z)$ uses multimodal Köhler supersaturation competition following Abdul-Razzak & Ghan (2000) across prognostic sea salt, sulfate, hydrophilic organic carbon, hydrophilic black carbon, and optional mineral dust ($M \in \{4, 5\}$) evaluated at reference updraft $w_{\mathrm{ref}} = 0.4\ \mathrm{m\ s^{-1}}$, then modulated by the resolved local updraft velocity $w_+$; when prognostic 3D aerosol tracers are inactive, wind-driven marine sea salt ($30 e^{0.055 U_{10}}$), continental background ($95\ \mathrm{cm^{-3}}$), and mineral dust concentration $D_{\mu\mathrm{g}} = 10^9\rho_d q_{\mathrm{dust}}\ [\mu\mathrm{g\ m^{-3}}]$ provide the fallback CCN baseline:
 
 $$
 \begin{aligned}
-\frac{1}{S_{\max}^2} &= \sum_{m=1}^{4}\frac{1}{S_{\mathrm{crit},m}^2}\left[f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{\mathrm{crit},m}^2}{\eta_m + 3\zeta}\right)^{3/4}\right], \qquad f_{\mathrm{act},m} = \frac{1}{2}\operatorname{erfc}\!\left(-\frac{\ln(S_{\max}/S_{\mathrm{crit},m})}{\sqrt{2}\ln\sigma_m}\right), \\
-N_{\mathrm{CCN,aero}}(z, w_+) &= \sum_{m=1}^{4} N_m(z)\,f_{\mathrm{act},m}(S_{\max}), \\
-N_{\mathrm{act}} &= 10^6\,\operatorname{clamp}\!\left(N_{\mathrm{CCN,aero}}(z, w_+)\left[1 + 0.15\,\min\!\left(\frac{D_{\mu\mathrm{g}}}{10},\ 1\right)\right],\ 15,\ 450\right)\ [\mathrm{m^{-3}}]
+\frac{1}{S_{\max}^2} &= \sum_{m=1}^{M}\frac{1}{S_{\mathrm{crit},m}^2}\left[f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{\mathrm{crit},m}^2}{\eta_m + 3\zeta}\right)^{3/4}\right], \qquad f_{\mathrm{act},m} = \frac{1}{2}\operatorname{erfc}\!\left(\frac{2\ln(S_{\mathrm{crit},m}/S_{\max})}{3\sqrt{2}\ln\sigma_m}\right), \\
+N_{\mathrm{CCN,aero}}(z) &= \sum_{m=1}^{M} N_m(z)\,f_{\mathrm{act},m}(S_{\max}), \qquad \phi_w = \operatorname{clamp}\!\left(\left(\frac{w_+}{0.4\ \mathrm{m\ s^{-1}}}\right)^{0.25},\ 0.5,\ 2.0\right), \\
+N_{\mathrm{act}} &= 10^6\,\operatorname{clamp}\!\Big(10^{-6}N_{\mathrm{CCN,aero}}(z)\,\phi_w,\ 15,\ 600\Big)\ [\mathrm{m^{-3}}]
 \end{aligned} \tag{5.9}
 $$
 
@@ -1621,18 +1621,18 @@ r_{\mathrm{blk}} &= C_d\frac{\sigma}{2\mu}D_{\mathrm{dir}}\sqrt{\frac{Z_b - z_{\
 \end{aligned} \tag{8.8}
 $$
 
-The residual effective ridge height $h_{\mathrm{wave}} = \max(2\mu - Z_b, 0)$ launches mountain-wave momentum flux $\tau_{\mathrm{launch}}$ upward subject to Lindzen saturation $\tau_{\mathrm{sat},k}$ and zero top flux $\tau_{N_z} = 0$:
+The residual effective ridge height $h_{\mathrm{wave}} = \max(2\mu - Z_b, 0)$ launches mountain-wave momentum flux $\tau_{\mathrm{launch}}$ attenuated in the orographic gray zone by $f_{\mathrm{gz,og}}(\Delta x) = (\Delta x / L_{0,\mathrm{og}})^2 / [1 + (\Delta x / L_{0,\mathrm{og}})^2]$ ($L_{0,\mathrm{og}} = 25\ \mathrm{km}$, controlled by `enable_oro_gwd`) upward subject to Lindzen saturation $\tau_{\mathrm{sat},k}$ and zero top flux $\tau_{N_z} = 0$:
 
 $$
 \begin{aligned}
-k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = \rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
+k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = f_{\mathrm{gz,og}}(\Delta x)\,\rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
 \tau_{\mathrm{sat},k} &= H_{nc}^2\,\frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
 \end{aligned} \tag{8.9}
 $$
 
 ### 8.5 Map-Free Non-Orographic Gravity-Wave Drag (`src/aoba/gravity_wave.py`)
 
-When `enable_nonoro_gwd = true`, a $N_{\mathrm{bins}} = 17$ phase-speed spectrum ($c_m \in [-80, +80]\ \mathrm{m\ s^{-1}}$, horizontal wavelength $\lambda_h = 200\ \mathrm{km}$) is launched from two purely physical sources without latitude-tuned source tables (Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010):
+When `enable_nonoro_gwd = true`, a $N_{\mathrm{bins}} = 17$ phase-speed spectrum ($c_m \in [-80, +80]\ \mathrm{m\ s^{-1}}$, horizontal wavelength $\lambda_h = 200\ \mathrm{km}$) is launched with gray-zone scaling $f_{\mathrm{gz,ng}}(\Delta x) = (\Delta x / L_{0,\mathrm{ng}})^2 / [1 + (\Delta x / L_{0,\mathrm{ng}})^2]$ ($L_{0,\mathrm{ng}} = 50\ \mathrm{km}$) from two purely physical sources without latitude-tuned source tables (Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010):
 
 1. **Frontal and isotropic background source (near $600\ \mathrm{hPa}$)**: Evaluates the 2D Hoskins (1982) frontogenesis function $F$ via Gauss–Green gradients, launching a directional frontal Gaussian spectrum (width $c_w = 30\ \mathrm{m\ s^{-1}}$) with amplitude $A_{\mathrm{fr}}$ where $F > 0.5 F_{\mathrm{th}}$ ($F_{\mathrm{th}} = 1.25\times 10^{-15}\ \mathrm{K^2\ m^{-2}\ s^{-1}}$) alongside a spatially uniform, map-free isotropic 4-azimuth background spectrum ($\tau_{0,\mathrm{bg}} = \tau_{0,\mathrm{front}}$ along zonal and meridional axes, $\mathrm{eff}_{\mathrm{bg}} = 1.0$; Scinocca, 2003; Orr et al., 2010):
 
@@ -1661,10 +1661,10 @@ $$
 \end{aligned} \tag{8.12}
 $$
 
-3. **Resolved SP-CRM lid wave-flux handoff (`k > k_top,CRM`)**: When an embedded CRM runs with a truncated lid (`crm_z_top < z_top`), resolved nonhydrostatic vertical momentum fluxes $(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = -\overline{\rho u' w'}$ beneath the sponge base propagate conservatively upward above $k_{\mathrm{top,CRM}}$ using Lindzen wave-breaking saturation:
+3. **Resolved SP-CRM lid wave-flux handoff (`k > k_top,CRM`)**: When an embedded CRM runs with a truncated lid (`crm_z_top < z_top`), resolved nonhydrostatic upward pseudomomentum fluxes $(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = +\overline{\rho_d(\mathbf{u}' w')}$ beneath the sponge base propagate conservatively upward above $k_{\mathrm{top,CRM}}$ ($\partial_t\bar{\mathbf{u}} = -\rho_d^{-1}\partial_z\boldsymbol{\tau}$) using Lindzen wave-breaking saturation:
 
 $$
-(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = -\overline{\rho_d(\mathbf{u}' w')}\big|_{k_{\mathrm{lid}}}, \qquad \tau_{\mathrm{sat,lid},k} = \frac{\rho_{w,k}}{N_{w,k}}\,|c_{\mathrm{lid}} - u_{w,k}|^3 \tag{8.12b}
+(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = +\overline{\rho_d(\mathbf{u}' w')}\big|_{k_{\mathrm{lid}}}, \qquad \tau_{\mathrm{sat,lid},k} = \frac{k_h}{2}\,\frac{\rho_{w,k}}{N_{w,k}}\,|c_{\mathrm{lid}} - u_{w,k}|^3 \tag{8.12b}
 $$
 
 ### 8.6 Superparameterization Coupling & Standalone Global CRM Mode (`src/aoba/coupled_model.py`)
@@ -1887,11 +1887,11 @@ where $T_{\mathrm{SST}}(t)$ is the interpolated sea-surface temperature and $\ma
 
 ### 9.5 Independent Fine Ocean Grid Coupling (`ocean_glevel > glevel`) & Current-Relative Wind (`src/aoba/ocean_coupler.py`)
 
-For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), remapped onto each fine ocean cell via a Barth–Jespersen limited least-squares tangent-plane linear gradient $\Delta E_{\mathrm{atm},p(j)} + \phi_i(\nabla_t \Delta E_{\mathrm{atm}})_{p(j)}\cdot(\mathbf{x}_j - \mathbf{x}_{p(j)})$, globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local salinity-dependent freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 15\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$, with physical seawater SST $T_{\mathrm{next}}$ clamped to $[T_{f}(S_j), 313.15\ \mathrm{K}]$. When 3D OGCM is coupled with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
+For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river/BGC fluxes apply Barth–Jespersen linear reconstruction with uniform per-parent slope attenuation $\alpha_p \in [0, 1]$ ensuring child non-negativity ($\delta F_j = \alpha_{p(j)} \delta c_j$ with $\sum_{j:p(j)=i} A_{\mathrm{ocn},j}\delta c_j = 0$) alongside global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), remapped onto each fine ocean cell via a Barth–Jespersen limited least-squares tangent-plane linear gradient $\Delta E_{\mathrm{atm},p(j)} + \phi_i(\nabla_t \Delta E_{\mathrm{atm}})_{p(j)}\cdot(\mathbf{x}_j - \mathbf{x}_{p(j)})$, globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local salinity-dependent freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 15\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$, with physical seawater SST $T_{\mathrm{next}}$ clamped to $[T_{f}(S_j), 313.15\ \mathrm{K}]$. When 3D OGCM is coupled with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
 
 $$
 \begin{aligned}
-\bar{\psi}_{\mathrm{atm},i} &= \frac{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}\,\psi_{\mathrm{ocn},j}}{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}}, \\
+\bar{\psi}_{\mathrm{atm},i} &= \frac{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}\,\psi_{\mathrm{ocn},j}}{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}}, \qquad \alpha_i = \min_{j:\,p(j)=i}\,\operatorname{clamp}\!\left(\frac{\max(F_i, 0)}{\max(-\delta c_j,\,10^{-30})},\ 0,\ 1\right), \\
 \Delta E_{\mathrm{ocn},j} &= \Delta E_{\mathrm{atm},q(j)} + \delta E_{\mathrm{coast}}, \qquad \delta E_{\mathrm{coast}} = \frac{\sum_{i\in\Omega_{\mathrm{atm}}} A_{\mathrm{atm},i}\,\Delta E_{\mathrm{atm},i} - \sum_{j\in\Omega_{\mathrm{ocn}}} A_{\mathrm{ocn},j}\,\Delta E_{\mathrm{atm},q(j)}}{\sum_{j\in\Omega_{\mathrm{ocn}}} A_{\mathrm{ocn},j}}, \\
 \Delta E_{\mathrm{fb},j} &= -\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}\left[1 - \exp\!\left(-\frac{\lambda_{\mathrm{as}}\,\Delta t}{\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}}\right)\right]\big(T_{\mathrm{ocn},j}^n - \bar{T}_{\mathrm{ocn},p(j)}^n\big), \qquad \Delta E_{\mathrm{tot},j} = \Delta E_{\mathrm{ocn},j} + \big(\Delta E_{\mathrm{fb},j} - \overline{\Delta E}_{\mathrm{fb},p(j)}\big), \\
 \mathbf{U}_{\mathrm{rel}} &= \mathbf{u}_a(z_1) - \mathbf{u}_o(z=0)
@@ -2042,12 +2042,13 @@ $$
 
 Pair-conservative implicit vertical PBL mixing over the lowest six layers ($h_{\mathrm{PBL}} = 1500\ \mathrm{m}$) and exponential stratospheric heterogeneous loss from volcanic sulfate surface-area density $\mathrm{SAD}$ (Solomon et al., 1996) follow immediately.
 
-When `enable_strat_ch4_h2o = true`, atmospheric water vapor includes sunlit stratospheric methane oxidation ($\mathrm{CH}_4 + 2\,\mathrm{O}_2 \to \mathrm{CO}_2 + 2\,\mathrm{H}_2\mathrm{O}$ restricted above the tropical cold-point to $p < 65\ \mathrm{hPa}$, weighted by daytime zenith gate $f_{\mathrm{sun}}(\mu_0)$ and applied solely as a dry-air hydration source $\max(q_{v,\mathrm{eq}}^{\mathrm{strat}} - q_v, 0)$ to preserve the stratospheric tape-recorder amplitude; $\tau_{\mathrm{ox}} = 180\ \mathrm{d}$) and upper-mesospheric Lyman-$\alpha$ photolysis ($p < 20\ \mathrm{Pa}$, $\tau_{\mathrm{phot}} = 30\ \mathrm{d}$; Brasseur & Solomon, 2005; Remsberg et al., 2018), applied via temperature-preserving moist potential temperature scaling into both the host atmosphere and embedded CRM ($M_v/M_d = 18.01528/28.9647$):
+When `enable_strat_ch4_h2o = true`, atmospheric water vapor includes sunlit stratospheric methane oxidation ($\mathrm{CH}_4 + 2\,\mathrm{O}_2 \to \mathrm{CO}_2 + 2\,\mathrm{H}_2\mathrm{O}$ restricted above the tropical cold-point to $p < 65\ \mathrm{hPa}$, weighted by daytime zenith gate $f_{\mathrm{sun}}(\mu_0) = \operatorname{clamp}(2\mu_0, 0, 1)$ and applied solely as a dry-air hydration source $\max(q_{v,\mathrm{eq}}^{\mathrm{strat}} - q_v, 0)$ to preserve the stratospheric tape-recorder amplitude; $\tau_{\mathrm{ox}} = 180\ \mathrm{d}$, effective molar yield $1.6$) and upper-mesospheric Lyman-$\alpha$ photolysis ($p < 20\ \mathrm{Pa}$, $\tau_{\mathrm{phot}} = 30\ \mathrm{d}$; Brasseur & Solomon, 2005; Remsberg et al., 2018), applied via isothermal constant-$\rho_d$ moist potential temperature scaling into both the host atmosphere and embedded CRM ($M_v/M_d = 18.01528/28.9647$):
 
 $$
 \begin{aligned}
-q_{v,\mathrm{eq}}^{\mathrm{strat}} &= \frac{M_v}{M_d}\!\left[3.5\times 10^{-6} + 2\,\chi_{\mathrm{CH_4}}\!\left(1 - \operatorname{clamp}\!\left(\frac{p}{10^4\ \mathrm{Pa}},\ 0,\ 1\right)^{0.55}\right)\right], \qquad q_{v,\mathrm{eq}}^{\mathrm{meso}} = \frac{M_v}{M_d}\cdot 10^{-6}, \\
-w_{\mathrm{strat}} &= \sigma\!\left(\frac{10^4 - p}{1500}\right), \qquad w_{\mathrm{meso}} = \sigma\!\left(\frac{20 - p}{5}\right), \qquad \theta_m^{n+1} = \theta_m^n\,\frac{1 + (R_v/R_d)\,q_v^{n+1}}{1 + (R_v/R_d)\,q_v^n}
+q_{v,\mathrm{eq}}^{\mathrm{strat}} &= \frac{M_v}{M_d}\!\left[3.5\times 10^{-6} + 1.6\,\chi_{\mathrm{CH_4}}\!\left(1 - \operatorname{clamp}\!\left(\frac{p}{7000\ \mathrm{Pa}},\ 0,\ 1\right)^{0.70}\right)\right], \qquad q_{v,\mathrm{eq}}^{\mathrm{meso}} = \frac{M_v}{M_d}\cdot 10^{-6}, \\
+w_{\mathrm{strat}} &= \sigma\!\left(\frac{6000 - p}{1000}\right)f_{\mathrm{sun}}, \qquad w_{\mathrm{meso}} = \sigma\!\left(\frac{20 - p}{5}\right)f_{\mathrm{sun}}, \\
+\theta_m^{n+1} &= \theta_m^n\,\exp\!\left(\frac{1}{\gamma_d}\ln\!\frac{1 + (R_v/R_d)\,q_v^{n+1}}{1 + (R_v/R_d)\,q_v^n}\right)
 \end{aligned} \tag{10.2e}
 $$
 

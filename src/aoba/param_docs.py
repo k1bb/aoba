@@ -126,6 +126,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "成層圏メタン酸化（CH₄ → 2 H₂O）および中間圏ライマンα光解離による水蒸気シンクの有効化。CH₄増加に伴う成層圏水蒸気・HOxオゾン結合・赤外放射フィードバックを再現する。",
         "en": "Enable stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha photolysis sink for CH4-driven stratospheric H2O and HOx-O3 coupling.",
     },
+    "enable_oro_gwd": {
+        "ja": "Earth2014 地形統計量に基づく Lott & Miller (1997) 亜格子山岳ブロッキング・地形性重力波抵抗（GWD）の有効化。GCRM 高解像度域では解像度減衰因子を自動適用。",
+        "en": "Enable Lott & Miller (1997) subgrid orographic blocking and mountain-wave drag from Earth2014 terrain statistics (with automatic scale-aware attenuation).",
+    },
     "enable_nonoro_gwd": {
         "ja": "地図不要・流れ依存の非地形性重力波抵抗（前線・対流起源）の有効化。成層圏ジェットや QBO の駆動に重要。",
         "en": "Enable map-free flow-dependent non-orographic gravity wave drag (frontal & convective sources).",
@@ -615,8 +619,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Optional explicit calendar end date (YYYY-MM-DD); overrides 'years' when non-empty.",
     },
     "days_per_year": {
-        "ja": "1 年の公転日数 [days yr⁻¹]（現代地球グレゴリオ平均 365.2425 日）。",
-        "en": "Orbital year length [days yr⁻¹] (default 365.2425 days for Gregorian Earth).",
+        "ja": "1 年の公転日数 [days yr⁻¹]（現代地球グレゴリオ平均 365.2425 日。`[output]` で 0.0 を指定すると `[constants]` の値と連動する）。",
+        "en": "Orbital year length [days yr⁻¹] (default 365.2425 days for Gregorian Earth; setting 0.0 in `[output]` inherits `[constants] days_per_year`).",
     },
     "zarr_dir_partition": {
         "ja": "Zarr 出力分割方式: yearly(年別 year_XXXX/ フォルダへ分割・推奨) / single(単一ストアへ追記)。",

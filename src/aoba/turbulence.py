@@ -426,7 +426,7 @@ def step_mynn_level25(
     - Nishizawa et al. (2025, SCALE-RM v5.5.5, Sec. 8.2.1 Eqs. 8.96-8.176).
     """
     nz = rho_d.shape[0]
-    if can_use_crm_metal(rho_d) and rho_d.ndim == 2:
+    if can_use_crm_metal(rho_d, max_nz=128) and rho_d.ndim == 2:
         res = dispatch_crm_mynn_metal(
             rho_d=rho_d, u=u, v=v, theta_m_c=theta_m_c,
             q_n=q_n, q_v=q_v, q_c=q_c, q_i=q_i, qke=qke,

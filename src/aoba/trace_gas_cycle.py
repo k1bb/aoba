@@ -64,6 +64,7 @@ class TraceGasCycleState:
     ch4_emis_wetland_tgyr: float = 0.0
     ch4_emis_fire_tgyr: float = 0.0
     ch4_sink_oh_tgyr: float = 0.0
+    ch4_net_co2_pgc_yr: float = 0.0
     n2o_emis_land_tgn_yr: float = 0.0
     n2o_emis_ocean_tgn_yr: float = 0.0
     n2o_sink_strat_tgn_yr: float = 0.0
@@ -107,6 +108,7 @@ def step_trace_gas_cycle(
     ocean_denit_moln_m2s: torch.Tensor | None = None,
     ocean_area_cell: torch.Tensor | None = None,
     f_wetland_sub: torch.Tensor | None = None,
+    f_org_soil_top: torch.Tensor | None = None,
     mean_tco_du: float = 300.0,
 ) -> None:
     """Advance global prognostic CH4 & N2O mixing ratios via exact exponential integration."""
@@ -142,7 +144,12 @@ def step_trace_gas_cycle(
     if rh_kgc_m2s is not None:
         rh_r = torch.clamp(rh_kgc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
         a_lc = _area_for(rh_r)
-        sat = torch.clamp(w_liq_soil_top.to(device=dev, dtype=red_dtype) / SOIL_POROSITY, 0.0, 1.0)
+        if f_org_soil_top is not None:
+            fo = torch.clamp(f_org_soil_top.to(device=dev, dtype=red_dtype), 0.0, 0.85)
+            por_top = (1.0 - fo) * SOIL_POROSITY + fo * 0.90
+        else:
+            por_top = SOIL_POROSITY
+        sat = torch.clamp(w_liq_soil_top.to(device=dev, dtype=red_dtype) / por_top, 0.0, 1.0)
         if sat.shape[0] > rh_r.shape[0] and (sat.shape[0] % rh_r.shape[0] == 0):
             sat = sat.reshape(rh_r.shape[0], sat.shape[0] // rh_r.shape[0]).mean(dim=1)
         elif sat.shape[0] < rh_r.shape[0] and (rh_r.shape[0] % sat.shape[0] == 0):
@@ -214,6 +221,8 @@ def step_trace_gas_cycle(
     tg.ch4_emis_wetland_tgyr = emis_wet_tg
     tg.ch4_emis_fire_tgyr = emis_fire_tg
     tg.ch4_sink_oh_tgyr = k_ch4_oh * tg.ch4_ppmv * tg_ch4_per_ppmv
+    # Net CH4 -> CO2 atmospheric carbon transfer [Pg C yr^-1] reconciling land_carbon C accounting
+    tg.ch4_net_co2_pgc_yr = (tg.ch4_sink_oh_tgyr - (emis_wet_tg + emis_fire_tg)) * (12.011 / 16.0425) * 1.0e-3
 
     # 2. N2O Budget
     e_n2o_tot = emis_n2o_land + emis_n2o_ocn

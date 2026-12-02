@@ -67,6 +67,7 @@ from aoba.kernels import (
 )
 from aoba.runtime import (
     can_use_cuda_graph,
+    resolve_device_index,
     run_cuda_graph_cached,
     run_cuda_graph_train_step,
 )
@@ -1639,6 +1640,7 @@ def init_crm_self_distill_state(
     lr: float = 1.5e-3,
     ny: int = 1,
     nx: int = 8,
+    global_cell_ids: torch.Tensor | None = None,
 ) -> CRMSelfDistillState:
     """Initialize online self-distilling 2D/3D CRM student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
@@ -1650,7 +1652,10 @@ def init_crm_self_distill_state(
     opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2, betas=(0.5, 0.99))
     replay = GPUReplayBuffer(capacity=replay_size, nz=nz, device=device, ny=ny, nx=nx)
     # Quasi-uniform spatial cohort hash across all latitudes/longitudes (coprime Knuth multiplier)
-    cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
+    if global_cell_ids is not None:
+        cell_ids = global_cell_ids.to(device=device, dtype=torch.int64).reshape(-1)
+    else:
+        cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
     cohort_id = ((cell_ids * 2654435761) % st).to(torch.int64)
     return CRMSelfDistillState(
         net=net,
@@ -1831,7 +1836,7 @@ def _cached_loss_weights(
     device: torch.device,
     dtype: torch.dtype,
 ) -> torch.Tensor:
-    key = (tag, device.type, device.index or 0, dtype)
+    key = (tag, device.type, resolve_device_index(device), dtype)
     w = _DISTILL_LOSS_W_CACHE.get(key)
     if w is None:
         w = torch.tensor(vals, device=device, dtype=dtype).view(shape)
@@ -3477,6 +3482,7 @@ def init_rad_self_distill_state(
     hidden_dim: int = 128,
     replay_size: int = 65536,
     lr: float = 2.0e-3,
+    global_cell_ids: torch.Tensor | None = None,
 ) -> RadSelfDistillState:
     """Initialize online ICA radiation student network, optimizer, and GPU replay buffer."""
     st = max(int(stride), 2)
@@ -3487,7 +3493,10 @@ def init_rad_self_distill_state(
     ema_net.eval()
     opt = _build_continual_adamw(net, lr=lr, device=device, weight_decay=1.0e-2, betas=(0.5, 0.99))
     replay = GPURadReplayBuffer(capacity=replay_size, nz=nz, device=device)
-    cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
+    if global_cell_ids is not None:
+        cell_ids = global_cell_ids.to(device=device, dtype=torch.int64).reshape(-1)
+    else:
+        cell_ids = torch.arange(n_cells, device=device, dtype=torch.int64)
     cohort_id = ((cell_ids * 2654435761) % st).to(torch.int64)
     return RadSelfDistillState(
         net=net,
@@ -4042,7 +4051,8 @@ def sync_sparse_crm_pool(
 
         thm_exp = _exp4(tile_crm.theta_m).contiguous()
         k_pbl = min(nz, max(nz // 5, 4))
-        gen = torch.Generator(device="cpu").manual_seed(104729 + int(step_seed) * 97 + len(entering_cells))
+        cell_hash = sum(int(c) * 7919 for c in entering_cells) % 1000003
+        gen = torch.Generator(device="cpu").manual_seed(104729 + int(step_seed) * 97 + cell_hash)
         noise = (torch.rand((k_pbl, len(entering_cells), ny_f, nx_f), generator=gen, dtype=torch.float32) * 2.0 - 1.0) * 0.10
         noise = (noise - mean_2d(noise, keepdim=True)).to(device=dev, dtype=thm_exp.dtype)
         thm_exp[:k_pbl] = thm_exp[:k_pbl] + noise

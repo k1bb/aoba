@@ -961,11 +961,11 @@ def _bgc_ecosystem_core(
     )
     phi0_mol_m3_atm = 1000.0 * torch.exp(ln_phi0)
     p_atm_scale = max(float(C.P_REF) / 1.0e5, 1.0e-4)
-    co2_v = (
-        co2_ppmv.reshape(1).to(device=phi0_mol_m3_atm.device, dtype=phi0_mol_m3_atm.dtype)
-        if isinstance(co2_ppmv, torch.Tensor)
-        else float(co2_ppmv)
-    )
+    if isinstance(co2_ppmv, torch.Tensor):
+        co2_t = co2_ppmv.to(device=phi0_mol_m3_atm.device, dtype=phi0_mol_m3_atm.dtype)
+        co2_v = co2_t.reshape(1) if co2_t.numel() == 1 else co2_t.reshape(-1)
+    else:
+        co2_v = float(co2_ppmv)
     co2_sat_mol_m3 = phi0_mol_m3_atm * (co2_v * 1.0e-6) * p_atm_scale  # Adjusted for surface pressure
 
     # Wanninkhof (2014) CO2 Schmidt number & gas-transfer velocity k_w [m s^-1] (Orr et al., 2017, Eq. 11)

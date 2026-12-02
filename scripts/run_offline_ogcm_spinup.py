@@ -40,13 +40,9 @@ from aoba.ocean_ogcm import (
     diagnose_ocean_spinup_metrics,
     step_ogcm_voronoi,
 )
+from aoba import surface as _sfc
 from aoba.runtime import apply_runtime_tuning, get_device, maybe_cuda_compile, synchronize_device
 from aoba.surface import (
-    ALB_SEAICE_NIR,
-    ALB_SEAICE_VIS,
-    ALB_SNOW_VIS_NEW,
-    ALB_SNOW_NIR_NEW,
-    MC_SEAICE_CRIT,
     SURF_OCEAN,
     _ocean_seaice_post_core,
     _surface_ocean_pre_transfer_core,
@@ -133,22 +129,21 @@ def _step_offline_ocean_surface(
     if seaice_evp is not None and getattr(seaice_evp, "a_cat", None) is not None:
         f_ice_raw = torch.clamp(seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
     else:
-        f_ice_raw = torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
+        f_ice_raw = torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / _sfc.MC_SEAICE_CRIT), 0.0, 1.0)
     f_ice = torch.where(
         is_ocean,
         f_ice_raw,
         torch.zeros_like(mu0),
     )
-    from aoba.surface import ALB_POND_NIR, ALB_POND_VIS
 
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
     swe_on_ice = torch.clamp(sfc.swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
     f_sn_ice = torch.tanh(swe_on_ice / 15.0)
     fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.65) if getattr(sfc, "f_pond", None) is not None and sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
-    bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
-    bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
-    ice_vis = (1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW
-    ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * ALB_SNOW_NIR_NEW
+    bare_vis = (1.0 - fp_ice) * _sfc.ALB_SEAICE_VIS + fp_ice * _sfc.ALB_POND_VIS
+    bare_nir = (1.0 - fp_ice) * _sfc.ALB_SEAICE_NIR + fp_ice * _sfc.ALB_POND_NIR
+    ice_vis = (1.0 - f_sn_ice) * bare_vis + f_sn_ice * _sfc.ALB_SNOW_VIS_NEW
+    ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * _sfc.ALB_SNOW_NIR_NEW
     alb_vd = (1.0 - f_ice) * ocn_dir + f_ice * ice_vis
     alb_vf = (1.0 - f_ice) * ocn_dif + f_ice * ice_vis
     alb_nd = (1.0 - f_ice) * ocn_dir + f_ice * ice_nir
@@ -367,6 +362,8 @@ def main() -> None:
         base_restart = cands[-1]
 
     dev = torch.device(args.device) if args.device else get_device()
+    if dev.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.set_device(dev)
     hw = apply_runtime_tuning(dev)
     print(f"=== AOBA Phase-2 Self-Forced Offline 3D OGCM Spin-Up on {dev} [{hw.chip_name}] ===", flush=True)
     print(f"  Base restart : {base_restart}", flush=True)

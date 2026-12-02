@@ -622,13 +622,13 @@ $$
 
 ### 5.4 選択肢 2：`microphysics_scheme = "two_moment"`（エアロゾル結合 2 モーメント KK00）
 
-雲水数混合比 $n_c\ [\mathrm{kg^{-1}}]$ および雲氷数混合比 $n_i\ [\mathrm{kg^{-1}}]$ を予報変数に追加する。`two_moment` と `six_class_2m` で共通する局所 3 次元 CCN 活性化数濃度 $N_{\mathrm{act}}(z)$ は、海塩・硫酸塩・親水性黒色炭素・有機炭素・微細鉱物ダストの各モード間の過飽和度競合を解く Abdul-Razzak & Ghan (2000) の多モード Köhler 活性化法（鉛直上昇流 $w_+$ から最大過飽和度 $S_{\max}$ を診断）および局所鉱物ダスト質量濃度 $D_{\mu\mathrm{g}} = 10^9\rho_d q_{\mathrm{dust}}\ [\mu\mathrm{g\ m^{-3}}]$ から算出する（3 次元エアロゾルトレーサ無効時は海上風速依存海塩 $30 e^{0.055 U_{10}}$・陸上背景 $95\ \mathrm{cm^{-3}}$ を用いる）：
+雲水数混合比 $n_c\ [\mathrm{kg^{-1}}]$ および雲氷数混合比 $n_i\ [\mathrm{kg^{-1}}]$ を予報変数に追加する。`two_moment` と `six_class_2m` で共通する局所 3 次元 CCN 活性化数濃度 $N_{\mathrm{act}}(z)$ は、海塩・硫酸塩・親水性有機炭素・親水性黒色炭素・任意の鉱物ダストの各モード（$M \in \{4, 5\}$）間の過飽和度競合を解く Abdul-Razzak & Ghan (2000) の多モード Köhler 活性化法を基準上昇流 $w_{\mathrm{ref}} = 0.4\ \mathrm{m\ s^{-1}}$ で評価したのち局所上昇流速度 $w_+$ で変調して算出する（3 次元エアロゾルトレーサ無効時は海上風速依存海塩 $30 e^{0.055 U_{10}}$・陸上背景 $95\ \mathrm{cm^{-3}}$・鉱物ダスト濃度 $D_{\mu\mathrm{g}} = 10^9\rho_d q_{\mathrm{dust}}\ [\mu\mathrm{g\ m^{-3}}]$ を既定値として用いる）：
 
 $$
 \begin{aligned}
-\frac{1}{S_{\max}^2} &= \sum_{m=1}^{4}\frac{1}{S_{\mathrm{crit},m}^2}\left[f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{\mathrm{crit},m}^2}{\eta_m + 3\zeta}\right)^{3/4}\right], \qquad f_{\mathrm{act},m} = \frac{1}{2}\operatorname{erfc}\!\left(-\frac{\ln(S_{\max}/S_{\mathrm{crit},m})}{\sqrt{2}\ln\sigma_m}\right), \\
-N_{\mathrm{CCN,aero}}(z, w_+) &= \sum_{m=1}^{4} N_m(z)\,f_{\mathrm{act},m}(S_{\max}), \\
-N_{\mathrm{act}} &= 10^6\,\operatorname{clamp}\!\left(N_{\mathrm{CCN,aero}}(z, w_+)\left[1 + 0.15\,\min\!\left(\frac{D_{\mu\mathrm{g}}}{10},\ 1\right)\right],\ 15,\ 450\right)\ [\mathrm{m^{-3}}]
+\frac{1}{S_{\max}^2} &= \sum_{m=1}^{M}\frac{1}{S_{\mathrm{crit},m}^2}\left[f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{\mathrm{crit},m}^2}{\eta_m + 3\zeta}\right)^{3/4}\right], \qquad f_{\mathrm{act},m} = \frac{1}{2}\operatorname{erfc}\!\left(\frac{2\ln(S_{\mathrm{crit},m}/S_{\max})}{3\sqrt{2}\ln\sigma_m}\right), \\
+N_{\mathrm{CCN,aero}}(z) &= \sum_{m=1}^{M} N_m(z)\,f_{\mathrm{act},m}(S_{\max}), \qquad \phi_w = \operatorname{clamp}\!\left(\left(\frac{w_+}{0.4\ \mathrm{m\ s^{-1}}}\right)^{0.25},\ 0.5,\ 2.0\right), \\
+N_{\mathrm{act}} &= 10^6\,\operatorname{clamp}\!\Big(10^{-6}N_{\mathrm{CCN,aero}}(z)\,\phi_w,\ 15,\ 600\Big)\ [\mathrm{m^{-3}}]
 \end{aligned} \tag{5.9}
 $$
 
@@ -1621,18 +1621,18 @@ r_{\mathrm{blk}} &= C_d\frac{\sigma}{2\mu}D_{\mathrm{dir}}\sqrt{\frac{Z_b - z_{\
 \end{aligned} \tag{8.8}
 $$
 
-残余の有効山岳高さ $h_{\mathrm{wave}} = \max(2\mu - Z_b, 0)$ から発射される山岳重力波運動量フラックス $\tau_{\mathrm{launch}}$ を上方へ伝播させ、Lindzen 飽和限界 $\tau_{\mathrm{sat},k}$ および上端条件 $\tau_{N_z} = 0$ により減速傾向を与える：
+残余の有効山岳高さ $h_{\mathrm{wave}} = \max(2\mu - Z_b, 0)$ からグレーゾーン減衰係数 $f_{\mathrm{gz,og}}(\Delta x) = (\Delta x / L_{0,\mathrm{og}})^2 / [1 + (\Delta x / L_{0,\mathrm{og}})^2]$（$L_{0,\mathrm{og}} = 25\ \mathrm{km}$、`enable_oro_gwd` で制御）を乗じた山岳重力波運動量フラックス $\tau_{\mathrm{launch}}$ を上方へ伝播させ、Lindzen 飽和限界 $\tau_{\mathrm{sat},k}$ および上端条件 $\tau_{N_z} = 0$ により減速傾向を与える：
 
 $$
 \begin{aligned}
-k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = \rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
+k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = f_{\mathrm{gz,og}}(\Delta x)\,\rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
 \tau_{\mathrm{sat},k} &= H_{nc}^2\,\frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
 \end{aligned} \tag{8.9}
 $$
 
 ### 8.5 地図不要の非地形性重力波抵抗 (`src/aoba/gravity_wave.py`)
 
-`enable_nonoro_gwd = true` 時、緯度依存テーブルを一切用いず 2 種の物理波源（Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010）から $N_{\mathrm{bins}} = 17$ 位相速度ビン（$c_m \in [-80, +80]\ \mathrm{m\ s^{-1}}$、水平波長 $\lambda_h = 200\ \mathrm{km}$）の重力波スペクトルを発射する：
+`enable_nonoro_gwd = true` 時、グレーゾーン減衰係数 $f_{\mathrm{gz,ng}}(\Delta x) = (\Delta x / L_{0,\mathrm{ng}})^2 / [1 + (\Delta x / L_{0,\mathrm{ng}})^2]$（$L_{0,\mathrm{ng}} = 50\ \mathrm{km}$）を適用し、緯度依存テーブルを一切用いず 2 種の物理波源（Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010）から $N_{\mathrm{bins}} = 17$ 位相速度ビン（$c_m \in [-80, +80]\ \mathrm{m\ s^{-1}}$、水平波長 $\lambda_h = 200\ \mathrm{km}$）の重力波スペクトルを発射する：
 
 1. **前線・等方背景起源（$600\ \mathrm{hPa}$ 付近）**：Gauss–Green 勾配から 2D 前線生成関数 $F$（Hoskins, 1982）を評価し、$F > 0.5 F_{\mathrm{th}}$（$F_{\mathrm{th}} = 1.25\times 10^{-15}\ \mathrm{K^2\ m^{-2}\ s^{-1}}$）の前線域で流向沿いのガウススペクトル（幅 $c_w = 30\ \mathrm{m\ s^{-1}}$、振幅 $A_{\mathrm{fr}}$）を発射するとともに、緯度・地理マップを一切用いない全球一様な等方 4 方位背景スペクトル（東西・南北両軸に $\tau_{0,\mathrm{bg}} = \tau_{0,\mathrm{front}}$, $\mathrm{eff}_{\mathrm{bg}} = 1.0$; Scinocca, 2003; Orr et al., 2010）を重畳する：
 
@@ -1661,10 +1661,10 @@ $$
 \end{aligned} \tag{8.12}
 $$
 
-3. **SP-CRM 上端の重力波運動量フラックス接続（$k > k_{\mathrm{top,CRM}}$）**：埋め込み CRM の上端が親格子より低い場合（`crm_z_top < z_top`）、スポンジ層下端で解像された非静水圧鉛直運動量フラックス $(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = -\overline{\rho u' w'}$ を親格子上層 $k > k_{\mathrm{top,CRM}}$ へ Lindzen 砕波飽和則に基づき保存伝播・減衰沈着させる：
+3. **SP-CRM 上端の重力波運動量フラックス接続（$k > k_{\mathrm{top,CRM}}$）**：埋め込み CRM の上端が親格子より低い場合（`crm_z_top < z_top`）、スポンジ層下端で解像された非静水圧上向き擬運動量フラックス $(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = +\overline{\rho_d(\mathbf{u}' w')}$ を親格子上層 $k > k_{\mathrm{top,CRM}}$ へ（$\partial_t\bar{\mathbf{u}} = -\rho_d^{-1}\partial_z\boldsymbol{\tau}$）Lindzen 砕波飽和則に基づき保存伝播・減衰沈着させる：
 
 $$
-(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = -\overline{\rho_d(\mathbf{u}' w')}\big|_{k_{\mathrm{lid}}}, \qquad \tau_{\mathrm{sat,lid},k} = \frac{\rho_{w,k}}{N_{w,k}}\,|c_{\mathrm{lid}} - u_{w,k}|^3 \tag{8.12b}
+(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = +\overline{\rho_d(\mathbf{u}' w')}\big|_{k_{\mathrm{lid}}}, \qquad \tau_{\mathrm{sat,lid},k} = \frac{k_h}{2}\,\frac{\rho_{w,k}}{N_{w,k}}\,|c_{\mathrm{lid}} - u_{w,k}|^3 \tag{8.12b}
 $$
 
 ### 8.6 超パラメタリゼーション結合と単独全球 CRM 切替 (`src/aoba/coupled_model.py`)
@@ -1888,11 +1888,11 @@ $$
 
 ### 9.5 独立高解像度海洋グリッド結合 (`ocean_glevel > glevel`) と海流相対風速 (`src/aoba/ocean_coupler.py`)
 
-細密海洋セル $j$ を包含する親大気セル $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$ に対し、海洋 $\to$ 大気は厳密湿潤面積加重平均、大気 $\to$ 海洋の示強量は直接参照、流出・河川などの示量フラックスは全球総量保存スケーリングでマッピングする。粗い大気ステップからの表層加熱と海氷質量変化は、水＋海氷の厳密総エンタルピー増分 $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$（`apply_atm_surface_increments_to_ocn_sfc`）として統合され、Barth–Jespersen 制限付き最小二乗接平面線形勾配 $\Delta E_{\mathrm{atm},p(j)} + \phi_i(\nabla_t \Delta E_{\mathrm{atm}})_{p(j)}\cdot(\mathbf{x}_j - \mathbf{x}_{p(j)})$ で細密海洋セルへ再補間されたのち、粗大気と細密海洋の海岸線不整合による面積差を一様オフセット $\delta E_{\mathrm{coast}}$ で全球厳密保存補正し、各細密海洋セル $j$ の塩分依存結氷点 $T_f(S_j)$ に応じて分配されるため、単一の粗大気セル下に開水面と海氷域が混在しても偽の海氷増殖ラチェットを生じず全球・局所双方で総熱量を厳密保存する。さらに各親海洋セル内の面積加重平均温度 $\bar{T}_{\mathrm{ocn},p(j)}$ に対する厳密ゼロ和の線形化バルク海気熱負フィードバック（$\lambda_{\mathrm{as}} = 15\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016）を併用し、物理海水温 $T_{\mathrm{next}}$ は $[T_{f}(S_j), 313.15\ \mathrm{K}]$ にクランプされる。また 3D OGCM 結合かつ `enable_current_rel_wind = true` 時、海面フラックスは海流相対風速 $\mathbf{U}_{\mathrm{rel}}$（Renault et al., 2016）を用いる：
+細密海洋セル $j$ を包含する親大気セル $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$ に対し、海洋 $\to$ 大気は厳密湿潤面積加重平均、大気 $\to$ 海洋の示強量は直接参照、流出・河川・海洋 BGC などの非負示量フラックスはゼロ和残差に対する親セル一様勾配減衰 $\alpha_p \in [0, 1]$（$\delta F_j = \alpha_{p(j)}\delta c_j$, $\sum_{j:p(j)=i} A_{\mathrm{ocn},j}\delta c_j = 0$）で非負性を保ちつつ全球総量保存スケーリングでマッピングする。粗い大気ステップからの表層加熱と海氷質量変化は、水＋海氷の厳密総エンタルピー増分 $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$（`apply_atm_surface_increments_to_ocn_sfc`）として統合され、Barth–Jespersen 制限付き最小二乗接平面線形勾配 $\Delta E_{\mathrm{atm},p(j)} + \phi_i(\nabla_t \Delta E_{\mathrm{atm}})_{p(j)}\cdot(\mathbf{x}_j - \mathbf{x}_{p(j)})$ で細密海洋セルへ再補間されたのち、粗大気と細密海洋の海岸線不整合による面積差を一様オフセット $\delta E_{\mathrm{coast}}$ で全球厳密保存補正し、各細密海洋セル $j$ の塩分依存結氷点 $T_f(S_j)$ に応じて分配されるため、単一の粗大気セル下に開水面と海氷域が混在しても偽の海氷増殖ラチェットを生じず全球・局所双方で総熱量を厳密保存する。さらに各親海洋セル内の面積加重平均温度 $\bar{T}_{\mathrm{ocn},p(j)}$ に対する厳密ゼロ和の線形化バルク海気熱負フィードバック（$\lambda_{\mathrm{as}} = 15\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016）を併用し、物理海水温 $T_{\mathrm{next}}$ は $[T_{f}(S_j), 313.15\ \mathrm{K}]$ にクランプされる。また 3D OGCM 結合かつ `enable_current_rel_wind = true` 時、海面フラックスは海流相対風速 $\mathbf{U}_{\mathrm{rel}}$（Renault et al., 2016）を用いる：
 
 $$
 \begin{aligned}
-\bar{\psi}_{\mathrm{atm},i} &= \frac{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}\,\psi_{\mathrm{ocn},j}}{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}}, \\
+\bar{\psi}_{\mathrm{atm},i} &= \frac{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}\,\psi_{\mathrm{ocn},j}}{\sum_{j:\,p(j)=i} A_{\mathrm{ocn},j}\,w_{\mathrm{wet},j}}, \qquad \alpha_i = \min_{j:\,p(j)=i}\,\operatorname{clamp}\!\left(\frac{\max(F_i, 0)}{\max(-\delta c_j,\,10^{-30})},\ 0,\ 1\right), \\
 \Delta E_{\mathrm{ocn},j} &= \Delta E_{\mathrm{atm},q(j)} + \delta E_{\mathrm{coast}}, \qquad \delta E_{\mathrm{coast}} = \frac{\sum_{i\in\Omega_{\mathrm{atm}}} A_{\mathrm{atm},i}\,\Delta E_{\mathrm{atm},i} - \sum_{j\in\Omega_{\mathrm{ocn}}} A_{\mathrm{ocn},j}\,\Delta E_{\mathrm{atm},q(j)}}{\sum_{j\in\Omega_{\mathrm{ocn}}} A_{\mathrm{ocn},j}}, \\
 \Delta E_{\mathrm{fb},j} &= -\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}\left[1 - \exp\!\left(-\frac{\lambda_{\mathrm{as}}\,\Delta t}{\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml},j}}\right)\right]\big(T_{\mathrm{ocn},j}^n - \bar{T}_{\mathrm{ocn},p(j)}^n\big), \qquad \Delta E_{\mathrm{tot},j} = \Delta E_{\mathrm{ocn},j} + \big(\Delta E_{\mathrm{fb},j} - \overline{\Delta E}_{\mathrm{fb},p(j)}\big), \\
 \mathbf{U}_{\mathrm{rel}} &= \mathbf{u}_a(z_1) - \mathbf{u}_o(z=0)
@@ -2043,12 +2043,13 @@ $$
 
 その後、境界層最下 6 層の対保存陰的鉛直混合（$h_{\mathrm{PBL}} = 1500\ \mathrm{m}$）、および成層圏火山硫酸表面積密度 $\mathrm{SAD}$（Solomon et al., 1996）による不均一反応損失を適用する。
 
-`enable_strat_ch4_h2o = true` 時、熱帯圏界面コールドポイント上方の成層圏（$p < 65\ \mathrm{hPa}$）に限定した昼間日射重み $f_{\mathrm{sun}}(\mu_0)$ 付きの生成専用（$\max(q_{v,\mathrm{eq}}^{\mathrm{strat}} - q_v, 0)$ として成層圏水蒸気テープレコーダの季節振幅を保存）メタン酸化（$\mathrm{CH}_4 + 2\,\mathrm{O}_2 \to \mathrm{CO}_2 + 2\,\mathrm{H}_2\mathrm{O}$、時定数 $\tau_{\mathrm{ox}} = 180\ \mathrm{d}$）および上部中間圏 Lyman-$\alpha$ 光解離（$p < 20\ \mathrm{Pa}$、時定数 $\tau_{\mathrm{phot}} = 30\ \mathrm{d}$；Brasseur & Solomon, 2005; Remsberg et al., 2018）を親大気・埋め込み CRM 双方へ厳密指数緩和で作用させ、気温を保つ仮温位スケーリング（$M_v/M_d = 18.01528/28.9647$）で `o3_mode = "prognostic"` の $\mathrm{HO}_x$ 触媒連鎖へ結合する：
+`enable_strat_ch4_h2o = true` 時、熱帯圏界面コールドポイント上方の成層圏（$p < 65\ \mathrm{hPa}$）に限定した昼間日射重み $f_{\mathrm{sun}}(\mu_0) = \operatorname{clamp}(2\mu_0, 0, 1)$ 付きの生成専用（$\max(q_{v,\mathrm{eq}}^{\mathrm{strat}} - q_v, 0)$ として成層圏水蒸気テープレコーダの季節振幅を保存）メタン酸化（$\mathrm{CH}_4 + 2\,\mathrm{O}_2 \to \mathrm{CO}_2 + 2\,\mathrm{H}_2\mathrm{O}$、時定数 $\tau_{\mathrm{ox}} = 180\ \mathrm{d}$、有効収率 $1.6$）および上部中間圏 Lyman-$\alpha$ 光解離（$p < 20\ \mathrm{Pa}$、時定数 $\tau_{\mathrm{phot}} = 30\ \mathrm{d}$；Brasseur & Solomon, 2005; Remsberg et al., 2018）を親大気・埋め込み CRM 双方へ厳密指数緩和で作用させ、等温定 $\rho_d$ の仮温位スケーリング（$M_v/M_d = 18.01528/28.9647$）で `o3_mode = "prognostic"` の $\mathrm{HO}_x$ 触媒連鎖へ結合する：
 
 $$
 \begin{aligned}
-q_{v,\mathrm{eq}}^{\mathrm{strat}} &= \frac{M_v}{M_d}\!\left[3.5\times 10^{-6} + 2\,\chi_{\mathrm{CH_4}}\!\left(1 - \operatorname{clamp}\!\left(\frac{p}{10^4\ \mathrm{Pa}},\ 0,\ 1\right)^{0.55}\right)\right], \qquad q_{v,\mathrm{eq}}^{\mathrm{meso}} = \frac{M_v}{M_d}\cdot 10^{-6}, \\
-w_{\mathrm{strat}} &= \sigma\!\left(\frac{10^4 - p}{1500}\right), \qquad w_{\mathrm{meso}} = \sigma\!\left(\frac{20 - p}{5}\right), \qquad \theta_m^{n+1} = \theta_m^n\,\frac{1 + (R_v/R_d)\,q_v^{n+1}}{1 + (R_v/R_d)\,q_v^n}
+q_{v,\mathrm{eq}}^{\mathrm{strat}} &= \frac{M_v}{M_d}\!\left[3.5\times 10^{-6} + 1.6\,\chi_{\mathrm{CH_4}}\!\left(1 - \operatorname{clamp}\!\left(\frac{p}{7000\ \mathrm{Pa}},\ 0,\ 1\right)^{0.70}\right)\right], \qquad q_{v,\mathrm{eq}}^{\mathrm{meso}} = \frac{M_v}{M_d}\cdot 10^{-6}, \\
+w_{\mathrm{strat}} &= \sigma\!\left(\frac{6000 - p}{1000}\right)f_{\mathrm{sun}}, \qquad w_{\mathrm{meso}} = \sigma\!\left(\frac{20 - p}{5}\right)f_{\mathrm{sun}}, \\
+\theta_m^{n+1} &= \theta_m^n\,\exp\!\left(\frac{1}{\gamma_d}\ln\!\frac{1 + (R_v/R_d)\,q_v^{n+1}}{1 + (R_v/R_d)\,q_v^n}\right)
 \end{aligned} \tag{10.2e}
 $$
 

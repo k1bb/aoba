@@ -166,11 +166,9 @@ def _restore_surface(
     if "t_soil_deep" not in payload or getattr(sfc_target, "t_soil_deep", None) is None:
         sfc_target.t_soil_deep = sfc_target.t_soil[-1].clone()
     if "w_aquifer_mm" not in payload or getattr(sfc_target, "w_aquifer_mm", None) is None:
-        from aoba.surface import SURF_LAND
-        sfc_target.w_aquifer_mm = torch.where(
-            sfc_target.surf_type == SURF_LAND,
-            torch.full_like(sfc_target.w_canopy, 400.0),
-            torch.zeros_like(sfc_target.w_canopy),
+        from aoba.surface import _default_aquifer_mm
+        sfc_target.w_aquifer_mm = _default_aquifer_mm(
+            sfc_target.surf_type, sfc_target.w_liq_soil, sfc_target.w_ice_soil, sfc_target.t_soil,
         )
     if "f_org_soil" not in payload or getattr(sfc_target, "f_org_soil", None) is None:
         sfc_target.f_org_soil = torch.zeros_like(sfc_target.t_soil)
@@ -1378,6 +1376,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.ogcm.sal = _remap_ocean_3d_field(
                 ck_og["sal"], wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=5.0, vmax=45.0
             ).to(device=device)
+            if isinstance(ck_og.get("sal_init"), torch.Tensor):
+                model.ogcm.sal_init = _remap_ocean_3d_field(
+                    ck_og["sal_init"], wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=5.0, vmax=45.0
+                ).to(device=device)
+            else:
+                model.ogcm.sal_init = model.ogcm.sal.clone()
             # Zero currents, SSH, and Kahan residuals for clean geostrophic spinup on the new bathymetry
             model.ogcm.u_edge.zero_()
             model.ogcm.u_baro.zero_()
@@ -1394,6 +1398,21 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.ogcm.swe_seaice_prev = ocn_sfc_act.swe_seaice.clone()
             if ck_og.get("rho_mean_init", 0.0):
                 model.ogcm.rho_mean_init = float(ck_og["rho_mean_init"])
+            if ck_og.get("rho_anom_thermo_init_mean", 0.0):
+                model.ogcm.rho_anom_thermo_init_mean = float(ck_og["rho_anom_thermo_init_mean"])
+            else:
+                from aoba import constants as _C_og
+                from aoba.ocean_ogcm import compute_seawater_density_anomaly
+
+                _sal_r = model.ogcm.sal_init if model.ogcm.sal_init is not None else model.ogcm.sal
+                _v64 = (model.ogcm.h_c * model.ogcm.wet_c.to(model.ogcm.h_c.dtype)).detach().cpu().to(torch.float64) * ocn_mesh_act.area_cell.detach().cpu().to(torch.float64).unsqueeze(0)
+                _ra64 = compute_seawater_density_anomaly(
+                    model.ogcm.temp.detach().cpu().to(torch.float64),
+                    _sal_r.detach().cpu().to(torch.float64),
+                    model.ogcm.z_c.detach().cpu().to(torch.float64).unsqueeze(1),
+                )
+                model.ogcm.rho_anom_thermo_init_mean = float((_v64 * _ra64).sum().item()) / max(float(_v64.sum().item()), 1.0)
+                model.ogcm.rho_mean_init = float(_C_og.RHO_SEAWATER) + model.ogcm.rho_anom_thermo_init_mean
             # Keep surface ocean mixed-layer temperature & depth synchronized with remapped top OGCM layer
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
@@ -2191,6 +2210,12 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             model.ogcm.sal = _remap_ocean_3d_field(
                 ck_og["sal"], wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=5.0, vmax=45.0
             ).to(device=device)
+            if isinstance(ck_og.get("sal_init"), torch.Tensor):
+                model.ogcm.sal_init = _remap_ocean_3d_field(
+                    ck_og["sal_init"], wet_old, z_old_ocn, z_new_ocn, og_h_idx, model.ogcm.wet_c, vmin=5.0, vmax=45.0
+                ).to(device=device)
+            else:
+                model.ogcm.sal_init = model.ogcm.sal.clone()
             model.ogcm.u_edge.zero_()
             model.ogcm.u_baro.zero_()
             model.ogcm.eta.zero_()
@@ -2206,6 +2231,21 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             model.ogcm.swe_seaice_prev = ocn_sfc_act.swe_seaice.clone()
             if ck_og.get("rho_mean_init", 0.0):
                 model.ogcm.rho_mean_init = float(ck_og["rho_mean_init"])
+            if ck_og.get("rho_anom_thermo_init_mean", 0.0):
+                model.ogcm.rho_anom_thermo_init_mean = float(ck_og["rho_anom_thermo_init_mean"])
+            else:
+                from aoba import constants as _C_og
+                from aoba.ocean_ogcm import compute_seawater_density_anomaly
+
+                _sal_r = model.ogcm.sal_init if model.ogcm.sal_init is not None else model.ogcm.sal
+                _v64 = (model.ogcm.h_c * model.ogcm.wet_c.to(model.ogcm.h_c.dtype)).detach().cpu().to(torch.float64) * ocn_mesh_act.area_cell.detach().cpu().to(torch.float64).unsqueeze(0)
+                _ra64 = compute_seawater_density_anomaly(
+                    model.ogcm.temp.detach().cpu().to(torch.float64),
+                    _sal_r.detach().cpu().to(torch.float64),
+                    model.ogcm.z_c.detach().cpu().to(torch.float64).unsqueeze(1),
+                )
+                model.ogcm.rho_anom_thermo_init_mean = float((_v64 * _ra64).sum().item()) / max(float(_v64.sum().item()), 1.0)
+                model.ogcm.rho_mean_init = float(_C_og.RHO_SEAWATER) + model.ogcm.rho_anom_thermo_init_mean
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             if getattr(ocn_sfc_act, "s_ocean_ml", None) is not None and ocn_sfc_act.s_ocean_ml is not None:
@@ -3178,10 +3218,13 @@ def main() -> None:
         cfg.enable_ocean_bgc = bool(args.enable_ocean_bgc)
 
     years = args.years if args.years is not None else out_cfg.years
-    days_per_year = args.days_per_year if args.days_per_year is not None else out_cfg.days_per_year
+    out_dpy = float(out_cfg.days_per_year) if float(out_cfg.days_per_year) > 0.0 else float(C.DAYS_PER_YEAR)
+    days_per_year = float(args.days_per_year) if args.days_per_year is not None else out_dpy
     out_dir_str = args.out_dir if args.out_dir else out_cfg.out_dir
 
     dev = torch.device(args.device) if args.device else get_device()
+    if dev.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.set_device(dev)
     hw = apply_runtime_tuning(dev)
     opt = compute_optimal_chunks(cfg.glevel, cfg.nz, cfg.crm_nx, cfg.crm_ny, hw=hw)
     # Respect explicit positive user/preset chunk sizes; only auto-fill when <= 0 or cap downward if VRAM tight
@@ -3476,7 +3519,7 @@ def main() -> None:
         cal_yr_days = days_in_year(model.calendar.start_year + year - 1, model.calendar.calendar_type)
         if args.days_per_year is not None:
             eff_days_per_year = float(args.days_per_year)
-        elif abs(float(out_cfg.days_per_year) - C.DAYS_PER_YEAR) > 1.0e-3:
+        elif float(out_cfg.days_per_year) > 0.0 and abs(float(out_cfg.days_per_year) - C.DAYS_PER_YEAR) > 1.0e-3:
             eff_days_per_year = float(out_cfg.days_per_year)
         else:
             eff_days_per_year = float(cal_yr_days)

@@ -49,6 +49,7 @@ import torch
 
 from aoba import constants as C
 from aoba.biosphere import BiosphereState
+from aoba.runtime import resolve_device_index
 from aoba.surface import N_SOIL_LAYERS, SOIL_LAYER_DEPTHS, SOIL_POROSITY, SURF_LAND, _kahan_add
 
 # Unit conversion: 1 umol CO2 m^-2 s^-1 -> kg C m^-2 s^-1 (12.011e-9 kg C / umol)
@@ -740,7 +741,7 @@ def step_land_carbon_and_fire(
     f_turn_w = -math.expm1(-dt_yr / TAU_WOOD_YR)
 
     # Compute topsoil environment once for soil C/N decomposition and N uptake/BNF
-    dz_key = (dev.type, dev.index or 0, dtype)
+    dz_key = (dev.type, resolve_device_index(dev), dtype)
     dz = _LC_SOIL_DZ_CACHE.get(dz_key)
     if dz is None:
         dz = torch.tensor(SOIL_LAYER_DEPTHS, device=dev, dtype=dtype).unsqueeze(1)  # [5, 1]

@@ -44,7 +44,7 @@ from aoba.kernels import (
     dispatch_ngwd_full_metal,
     dispatch_ngwd_propagate_metal,
 )
-from aoba.runtime import can_use_cuda_graph, run_cuda_graph_cached
+from aoba.runtime import can_use_cuda_graph, resolve_device_index, run_cuda_graph_cached
 from aoba.scvt_mesh import SCVTMesh
 
 _NGWD_EFF_CACHE: dict[tuple[str, int, torch.dtype, tuple[float, ...]], torch.Tensor] = {}
@@ -276,7 +276,8 @@ def _deposit_sp_lid_gw_flux(
     u_proj = u_cell * ex.unsqueeze(0) + v_cell * ey.unsqueeze(0)
     u_lid = u_proj[kl : kl + 1]
     c_rel = torch.clamp(24.0 - (u_proj[kl:] - u_lid), min=0.0)
-    tau_sat = (rho_d[kl:] * (c_rel ** 3)) / (2.0 * max(float(k_h), 1.0e-6) * n_up)
+    # Lindzen (1981) saturation flux 0.5 * rho * k_h * c_rel^3 / N (AOBA Formulation Eq. 8.12b)
+    tau_sat = 0.5 * max(float(k_h), 1.0e-6) * rho_d[kl:] * (c_rel ** 3) / n_up
 
     tau_env = torch.minimum(tau_0.unsqueeze(0).expand_as(tau_sat), tau_sat)
     tau_int = torch.cummin(tau_env, dim=0).values
@@ -313,6 +314,7 @@ def compute_nonorographic_gwd(
     sp_gw_tau_x: torch.Tensor | None = None,
     sp_gw_tau_y: torch.Tensor | None = None,
     k_sp_lid: int | None = None,
+    sp_gw_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute total map-free non-orographic GWD acceleration ``(du_ngwd, dv_ngwd)`` ``[Nz, N_cells]``.
 
@@ -336,6 +338,7 @@ def compute_nonorographic_gwd(
         has_qv = q_v is not None
         has_qci = has_qv and (q_c is not None) and (q_i is not None)
         has_sp_gw = (sp_gw_tau_x is not None) and (sp_gw_tau_y is not None) and (k_sp_lid is not None)
+        has_sp_mask = has_sp_gw and (sp_gw_mask is not None)
         live_in = [rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c]
         if has_q:
             assert q_conv_c is not None
@@ -349,6 +352,9 @@ def compute_nonorographic_gwd(
         if has_sp_gw:
             assert sp_gw_tau_x is not None and sp_gw_tau_y is not None
             live_in.extend([sp_gw_tau_x, sp_gw_tau_y])
+            if has_sp_mask:
+                assert sp_gw_mask is not None
+                live_in.append(sp_gw_mask)
         g_key = (
             "nonoro_gwd",
             nz,
@@ -360,6 +366,7 @@ def compute_nonorographic_gwd(
             bool(has_qv),
             bool(has_qci),
             bool(has_sp_gw),
+            bool(has_sp_mask),
             int(k_sp_lid) if k_sp_lid is not None else -1,
             int(n_phase_bins),
             round(float(dt), 6),
@@ -379,10 +386,11 @@ def compute_nonorographic_gwd(
                 idx += 2
             gw_tx = inp[idx] if has_sp_gw else None
             gw_ty = inp[idx + 1] if has_sp_gw else None
+            gw_mask = inp[idx + 2] if has_sp_mask else None
             du_o, dv_o = _compute_nonorographic_gwd_impl(
                 mesh, inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6],
                 qc_in, dt, n_phase_bins, q_v=qv_in, q_c=q_liq, q_i=q_ice,
-                sp_gw_tau_x=gw_tx, sp_gw_tau_y=gw_ty, k_sp_lid=k_sp_lid,
+                sp_gw_tau_x=gw_tx, sp_gw_tau_y=gw_ty, k_sp_lid=k_sp_lid, sp_gw_mask=gw_mask,
             )
             return [du_o, dv_o]
 
@@ -392,7 +400,7 @@ def compute_nonorographic_gwd(
     return _compute_nonorographic_gwd_impl(
         mesh, rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c, q_conv_c, dt, n_phase_bins,
         q_v=q_v, q_c=q_c, q_i=q_i,
-        sp_gw_tau_x=sp_gw_tau_x, sp_gw_tau_y=sp_gw_tau_y, k_sp_lid=k_sp_lid,
+        sp_gw_tau_x=sp_gw_tau_x, sp_gw_tau_y=sp_gw_tau_y, k_sp_lid=k_sp_lid, sp_gw_mask=sp_gw_mask,
     )
 
 
@@ -414,6 +422,7 @@ def _compute_nonorographic_gwd_impl(
     sp_gw_tau_x: torch.Tensor | None = None,
     sp_gw_tau_y: torch.Tensor | None = None,
     k_sp_lid: int | None = None,
+    sp_gw_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     nz, n_cells = rho_d.shape
     dtype = rho_d.dtype
@@ -431,12 +440,40 @@ def _compute_nonorographic_gwd_impl(
     dc = float((2.0 * NGWD_CMAX) / max(n_bins - 1, 1))
     k_h = 2.0 * math.pi / max(NGWD_WAVELENGTH_M, 1.0e4)
     use_front = NGWD_FRONT_TAU0 > 0.0 and NGWD_FRONT_EFF > 0.0
-    use_conv = q_conv_c is not None and NGWD_CONV_TAU0 > 0.0 and NGWD_CONV_EFF > 0.0
+    use_conv_cfg = q_conv_c is not None and NGWD_CONV_TAU0 > 0.0 and NGWD_CONV_EFF > 0.0
     use_sp_lid = (sp_gw_tau_x is not None) and (sp_gw_tau_y is not None) and (k_sp_lid is not None)
+    if use_sp_lid:
+        if sp_gw_mask is None:
+            use_conv = False
+        else:
+            use_conv = use_conv_cfg
+            lid_active = sp_gw_mask > 0.5
+            assert sp_gw_tau_x is not None and sp_gw_tau_y is not None
+            sp_gw_tau_x = torch.where(lid_active, sp_gw_tau_x, torch.zeros_like(sp_gw_tau_x))
+            sp_gw_tau_y = torch.where(lid_active, sp_gw_tau_y, torch.zeros_like(sp_gw_tau_y))
+            if use_conv:
+                assert q_conv_c is not None
+                q_conv_c = torch.where(
+                    lid_active.unsqueeze(0),
+                    torch.zeros_like(q_conv_c),
+                    q_conv_c,
+                )
+    else:
+        use_conv = use_conv_cfg
 
     if not use_front and not use_conv and not use_sp_lid:
         z = torch.zeros_like(u_cell)
         return z, z
+
+    # Scale-aware gray-zone attenuation as resolved mesh approaches 50 km
+    dx_mean = getattr(mesh, "_dc_edge_mean_m", None)
+    if dx_mean is None:
+        dx_mean = float(mesh.dc_edge.mean().item())
+        setattr(mesh, "_dc_edge_mean_m", dx_mean)
+    r_ng = max(float(dx_mean), 1.0) / 50000.0
+    f_gw_ng = (r_ng * r_ng) / (1.0 + r_ng * r_ng)
+    front_tau0_eff = NGWD_FRONT_TAU0 * f_gw_ng
+    conv_tau0_eff = NGWD_CONV_TAU0 * f_gw_ng
 
     if can_use_crm_metal(rho_d) and nz <= 64 and n_bins <= 32 and (use_front or use_conv):
         k_fr_idx = u_fr = v_fr = fr_active = None
@@ -454,8 +491,8 @@ def _compute_nonorographic_gwd_impl(
             fr_active=fr_active, k_fr_idx=k_fr_idx, u_fr=u_fr, v_fr=v_fr,
             c_bins=c_bins, use_front=use_front, use_conv=use_conv,
             k_h=k_h, dt=dt, tend_max=NGWD_TEND_MAX,
-            front_tau0=NGWD_FRONT_TAU0, front_cw=NGWD_FRONT_CW, front_eff=NGWD_FRONT_EFF, dc=dc,
-            conv_tau0=NGWD_CONV_TAU0, conv_qref=NGWD_CONV_QREF, conv_eff=NGWD_CONV_EFF,
+            front_tau0=front_tau0_eff, front_cw=NGWD_FRONT_CW, front_eff=NGWD_FRONT_EFF, dc=dc,
+            conv_tau0=conv_tau0_eff, conv_qref=NGWD_CONV_QREF, conv_eff=NGWD_CONV_EFF,
         )
         if use_sp_lid:
             assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
@@ -501,7 +538,7 @@ def _compute_nonorographic_gwd_impl(
         gauss = torch.exp(-((c_rel / cw) ** 2))
         gauss = torch.where(torch.abs(c_rel) > 2.0, gauss, torch.zeros_like(gauss))
         norm_g = torch.clamp(gauss.sum(dim=0, keepdim=True), min=1.0e-6)
-        tau_fr_m = (NGWD_FRONT_TAU0 * fr_active).unsqueeze(0) * (gauss / norm_g)
+        tau_fr_m = (front_tau0_eff * fr_active).unsqueeze(0) * (gauss / norm_g)
 
         u_proj_list.append(u_proj_fr)
         tau_list.append(tau_fr_m)
@@ -517,7 +554,7 @@ def _compute_nonorographic_gwd_impl(
             g_bg = torch.exp(-((c_rel_bg / cw) ** 2))
             g_bg = torch.where(torch.abs(c_rel_bg) > 2.0, g_bg, torch.zeros_like(g_bg))
             norm_bg = torch.clamp(g_bg.sum(dim=0, keepdim=True), min=1.0e-6)
-            tau_bg_m = NGWD_FRONT_TAU0 * (g_bg / norm_bg)
+            tau_bg_m = front_tau0_eff * (g_bg / norm_bg)
 
             u_proj_list.append(axis_bg)
             tau_list.append(tau_bg_m)
@@ -525,7 +562,6 @@ def _compute_nonorographic_gwd_impl(
             u_src_list.append(u_bg_src)
             eff_list.append(1.0)
 
-    use_conv = q_conv_c is not None and NGWD_CONV_TAU0 > 0.0 and NGWD_CONV_EFF > 0.0
     if use_conv:
         assert q_conv_c is not None
         q_pos = torch.clamp(q_conv_c, min=0.0)
@@ -548,7 +584,7 @@ def _compute_nonorographic_gwd_impl(
 
         sigma_c = torch.clamp(n_h * h_depth / math.pi, min=10.0, max=60.0)
         q_amp = torch.clamp(q_max / max(NGWD_CONV_QREF, 1.0e-8), max=4.0) ** 2
-        tau_scale = torch.where(has_conv, NGWD_CONV_TAU0 * q_amp, torch.zeros_like(q_max))
+        tau_scale = torch.where(has_conv, conv_tau0_eff * q_amp, torch.zeros_like(q_max))
 
         for axis_u, u_src_ax in ((u_cell, u_h), (v_cell, v_h)):
             c_rel_c = c_bins.unsqueeze(1) - u_src_ax.unsqueeze(0)
@@ -565,10 +601,15 @@ def _compute_nonorographic_gwd_impl(
             eff_list.append(NGWD_CONV_EFF)
 
     if not u_proj_list:
+        if use_sp_lid:
+            assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
+            return _deposit_sp_lid_gw_flux(
+                rho_d, theta_v, u_cell, v_cell, z_rel_c, dz_c, sp_gw_tau_x, sp_gw_tau_y, int(k_sp_lid), k_h,
+            )
         z = torch.zeros_like(u_cell)
         return z, z
 
-    eff_key = (device.type, device.index or 0, dtype, tuple(float(v) for v in eff_list))
+    eff_key = (device.type, resolve_device_index(device), dtype, tuple(float(v) for v in eff_list))
     eff_t = _NGWD_EFF_CACHE.get(eff_key)
     if eff_t is None:
         eff_t = torch.tensor(eff_list, device=device, dtype=dtype)

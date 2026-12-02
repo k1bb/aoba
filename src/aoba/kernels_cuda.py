@@ -39,8 +39,10 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "crm_microphysics_col",
     "crm_microphysics_2m_col",
     "crm_mynn_col",
+    "crm_mynn_col_128",
     "crm_fast_hevi_col",
     "scvt_fast_cell_hevi",
+    "scvt_fast_cell_hevi_128",
     "oro_gwd_col",
     "ngwd_propagate_col",
     "dust_column_col",
@@ -242,9 +244,12 @@ AOBA_DEVICE int max(int a, int b) { return a > b ? a : b; }
 AOBA_DEVICE int min(int a, int b) { return a < b ? a : b; }
 AOBA_DEVICE uint max(uint a, uint b) { return a > b ? a : b; }
 AOBA_DEVICE uint min(uint a, uint b) { return a < b ? a : b; }
+AOBA_DEVICE ulong max(ulong a, ulong b) { return a > b ? a : b; }
+AOBA_DEVICE ulong min(ulong a, ulong b) { return a < b ? a : b; }
 AOBA_DEVICE float clamp(float x, float lo, float hi) { return fminf(fmaxf(x, lo), hi); }
 AOBA_DEVICE int clamp(int x, int lo, int hi) { return x < lo ? lo : (x > hi ? hi : x); }
 AOBA_DEVICE uint clamp(uint x, uint lo, uint hi) { return x < lo ? lo : (x > hi ? hi : x); }
+AOBA_DEVICE ulong clamp(ulong x, ulong lo, ulong hi) { return x < lo ? lo : (x > hi ? hi : x); }
 AOBA_DEVICE float fabs(float x) { return fabsf(x); }
 AOBA_DEVICE float floor(float x) { return floorf(x); }
 AOBA_DEVICE float exp(float x) { return expf(x); }
@@ -340,8 +345,7 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
                     raise ValueError(f"Kernel {kname} unexpected thread-id param: {item!r}")
                 vname = var_m.group(1)
                 if attr == "thread_position_in_grid":
-                    is_u64 = bool(re.match(r"^(?:const\s+)?ulong\b", decl_no_attr))
-                    id_inits.append(f"    const {'ulong' if is_u64 else 'uint'} {vname} = AOBA_GRID_GID();")
+                    id_inits.append(f"    const ulong {vname} = AOBA_GRID_GID();")
                 elif attr == "thread_position_in_threadgroup":
                     id_inits.append(f"    const uint {vname} = AOBA_LOCAL_LID();")
                 elif attr == "threadgroup_position_in_grid":
@@ -452,6 +456,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
 
     cuda_launchers: list[str] = [
         "#include <array>\n",
+        "#include <atomic>\n",
         "#include <ATen/cuda/CUDAContext.h>\n",
         "#include <c10/cuda/CUDAGuard.h>\n",
         "#include <c10/cuda/CUDAException.h>\n",
@@ -503,10 +508,11 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
         carveout_code = ""
         if spec.uses_shared:
             carveout_code = (
-                f"\n    static bool _smem_cfg_{spec.name} = false;"
-                f"\n    if (!_smem_cfg_{spec.name}) {{"
+                f"\n    static std::atomic<bool> _smem_cfg_{spec.name}[32]{{}};"
+                f"\n    const int _dev_id = static_cast<int>(device_guard.current_device());"
+                f"\n    if (_dev_id >= 0 && _dev_id < 32 && !_smem_cfg_{spec.name}[_dev_id].load(std::memory_order_acquire)) {{"
                 f"\n        cudaFuncSetAttribute(aoba_k::{spec.name}, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);"
-                f"\n        _smem_cfg_{spec.name} = true;"
+                f"\n        _smem_cfg_{spec.name}[_dev_id].store(true, std::memory_order_release);"
                 f"\n    }}"
             )
         launch_body = f"""{carveout_code}
@@ -640,15 +646,19 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
 _CUDA_BACKEND_REV = "v3_restrict_l1"
 
 
-def get_cuda_lib(msl_src: str) -> _CUDALibProxy | None:
+def get_cuda_lib(msl_src: str, device: torch.device | int | str | None = None) -> _CUDALibProxy | None:
     """Compile (or load cached) AOBA CUDA kernel extension when running on NVIDIA CUDA."""
     if not torch.cuda.is_available():
         return None
     if os.environ.get("AOBA_DISABLE_CUDA_KERNELS") == "1":
         return None
 
+    import fcntl
+    from aoba.runtime import resolve_device_index
+
+    dev_idx = resolve_device_index(device)
     fast_math = os.environ.get("AOBA_CUDA_FAST_MATH") == "1"
-    cc_major, cc_minor = torch.cuda.get_device_capability(0)
+    cc_major, cc_minor = torch.cuda.get_device_capability(dev_idx)
     hasher = hashlib.sha256()
     hasher.update(msl_src.encode("utf-8"))
     hasher.update(
@@ -673,27 +683,31 @@ def get_cuda_lib(msl_src: str) -> _CUDALibProxy | None:
         if fast_math:
             extra_cuda.append("--use_fast_math")
         verbose = os.environ.get("AOBA_CUDA_VERBOSE") == "1"
-        if verbose or not any(build_dir.glob(f"{mod_name}*.so")):
-            print(
-                f"[AOBA CUDA] Compiling {len(specs)} fused CUDA kernels for "
-                f"{torch.cuda.get_device_name(0)} (sm_{cc_major}{cc_minor}) into {build_dir} ...",
-                flush=True,
+        with open(build_dir / ".build.lock", "w", encoding="utf-8") as _lock_f:
+            fcntl.flock(_lock_f, fcntl.LOCK_EX)
+            if verbose or not any(build_dir.glob(f"{mod_name}*.so")):
+                print(
+                    f"[AOBA CUDA] Compiling {len(specs)} fused CUDA kernels for "
+                    f"{torch.cuda.get_device_name(dev_idx)} (sm_{cc_major}{cc_minor}) into {build_dir} ...",
+                    flush=True,
+                )
+            ext = load_inline(
+                name=mod_name,
+                cpp_sources=cpp_src,
+                cuda_sources=cuda_src,
+                functions=None,
+                extra_cflags=["-O3"],
+                extra_cuda_cflags=extra_cuda,
+                build_directory=str(build_dir),
+                verbose=verbose,
+                with_cuda=True,
             )
-        ext = load_inline(
-            name=mod_name,
-            cpp_sources=cpp_src,
-            cuda_sources=cuda_src,
-            functions=None,
-            extra_cflags=["-O3"],
-            extra_cuda_cflags=extra_cuda,
-            build_directory=str(build_dir),
-            verbose=verbose,
-            with_cuda=True,
-        )
         proxy = _CUDALibProxy(ext, specs)
         _CUDA_LIB_CACHE[key] = proxy
         return proxy
     except Exception as exc:
+        if os.environ.get("AOBA_REQUIRE_CUDA_KERNELS") == "1":
+            raise
         _CUDA_LIB_FAILED.add(key)
         warnings.warn(
             f"AOBA CUDA fused kernel compilation unavailable ({exc}); falling back to PyTorch CUDA ops.",
