@@ -527,15 +527,14 @@ def _step_dynamic_lakes_py(
     swe_next_post = lake.swe_ice
     active2 = (lake.f_lake > 1.0e-6) & (lake.h_lake >= H_LAKE_MIN_ACTIVE) & lake.is_basin
     dry_snow_mask = (~active2) & active & (swe_next > 0.0)
-    if bool(dry_snow_mask.any()):
-        dv_dry_snow = torch.where(dry_snow_mask, (swe_next * area_lake) / RHO_W_FRESH, torch.zeros_like(swe_next))
-        v_new2, v_comp2 = _kahan_add(lake.v_lake_m3, dv_dry_snow, lake.v_lake_comp)
-        lake.v_lake_m3 = torch.where(lake.is_basin, torch.clamp(v_new2, min=0.0), torch.zeros_like(v_new2))
-        lake.v_lake_comp = torch.where(lake.is_basin, v_comp2, torch.zeros_like(v_comp2))
-        update_lake_hypsometry(lake, area_cell)
-        active2 = (lake.f_lake > 1.0e-6) & (lake.h_lake >= H_LAKE_MIN_ACTIVE) & lake.is_basin
-        h_ice_next = torch.where(dry_snow_mask, torch.zeros_like(h_ice_next), lake.h_ice)
-        swe_next_post = torch.where(dry_snow_mask, torch.zeros_like(swe_next_post), lake.swe_ice)
+    dv_dry_snow = torch.where(dry_snow_mask, (swe_next * area_lake) / RHO_W_FRESH, torch.zeros_like(swe_next))
+    v_new2, v_comp2 = _kahan_add(lake.v_lake_m3, dv_dry_snow, lake.v_lake_comp)
+    lake.v_lake_m3 = torch.where(lake.is_basin & dry_snow_mask, torch.clamp(v_new2, min=0.0), torch.where(lake.is_basin, lake.v_lake_m3, torch.zeros_like(v_new2)))
+    lake.v_lake_comp = torch.where(lake.is_basin & dry_snow_mask, v_comp2, torch.where(lake.is_basin, lake.v_lake_comp, torch.zeros_like(v_comp2)))
+    update_lake_hypsometry(lake, area_cell)
+    active2 = (lake.f_lake > 1.0e-6) & (lake.h_lake >= H_LAKE_MIN_ACTIVE) & lake.is_basin
+    h_ice_next = torch.where(dry_snow_mask, torch.zeros_like(h_ice_next), lake.h_ice)
+    swe_next_post = torch.where(dry_snow_mask, torch.zeros_like(swe_next_post), lake.swe_ice)
     swe_next = swe_next_post
     # Clean desiccation: if lake contracted below active threshold, zero out residual thin ice/snow cleanly
     h_ice_next = torch.where(active2, torch.minimum(h_ice_next, (RHO_W_FRESH / RHO_ICE_LAKE) * lake.h_lake), torch.zeros_like(h_ice_next))

@@ -1380,14 +1380,17 @@ def _step_crm_physics_and_dynamics_impl(
     ):
         qp_tgt0 = torch.clamp(crm.q_p, min=0.0)
         qp_sum0 = torch.clamp(crm.q_r, min=0.0) + torch.clamp(crm.q_s, min=0.0) + torch.clamp(crm.q_g, min=0.0)
-        if bool((torch.abs(qp_tgt0 - qp_sum0) > 1.0e-9).any()):
-            has_p0 = qp_sum0 > 1.0e-10
-            sc_p0 = torch.where(has_p0, qp_tgt0 / torch.clamp(qp_sum0, min=1.0e-10), torch.zeros_like(qp_tgt0))
-            _, _, t_sync0 = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
-            warm_p0 = (t_sync0 > C.T_FREEZE).to(qp_tgt0.dtype)
-            crm.q_r = torch.where(has_p0, torch.clamp(crm.q_r, min=0.0) * sc_p0, qp_tgt0 * warm_p0)
-            crm.q_s = torch.where(has_p0, torch.clamp(crm.q_s, min=0.0) * sc_p0, qp_tgt0 * (1.0 - warm_p0))
-            crm.q_g = torch.where(has_p0, torch.clamp(crm.q_g, min=0.0) * sc_p0, torch.zeros_like(qp_tgt0))
+        need_sync0 = torch.abs(qp_tgt0 - qp_sum0) > 1.0e-9
+        has_p0 = qp_sum0 > 1.0e-10
+        sc_p0 = torch.where(has_p0, qp_tgt0 / torch.clamp(qp_sum0, min=1.0e-10), torch.zeros_like(qp_tgt0))
+        _, _, t_sync0 = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
+        warm_p0 = (t_sync0 > C.T_FREEZE).to(qp_tgt0.dtype)
+        qr_sync0 = torch.where(has_p0, torch.clamp(crm.q_r, min=0.0) * sc_p0, qp_tgt0 * warm_p0)
+        qs_sync0 = torch.where(has_p0, torch.clamp(crm.q_s, min=0.0) * sc_p0, qp_tgt0 * (1.0 - warm_p0))
+        qg_sync0 = torch.where(has_p0, torch.clamp(crm.q_g, min=0.0) * sc_p0, torch.zeros_like(qp_tgt0))
+        crm.q_r = torch.where(need_sync0, qr_sync0, crm.q_r)
+        crm.q_s = torch.where(need_sync0, qs_sync0, crm.q_s)
+        crm.q_g = torch.where(need_sync0, qg_sync0, crm.q_g)
     if rad_heating_k_s is not None:
         # Convert dT/dt [K s^-1] to d(theta_m)/dt via (1 + RV_OVER_RD * q_v) / Exner
         _, exner_rad, _ = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
