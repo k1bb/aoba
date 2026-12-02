@@ -1607,9 +1607,9 @@ def _step_crm_physics_and_dynamics_impl(
                                 fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
                             )
                             crm.n_g = dispatch_crm_fct_advect_metal(
-                                crm.n_g, rho_start, crm.rho_d,
+                                crm.n_g.unsqueeze(0), rho_start, crm.rho_d,
                                 fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            )
+                            )[0]
                         crm.q_p = crm.q_r + crm.q_s + crm.q_g
                     else:
                         crm.q_n, crm.q_p, crm.q_c, crm.q_i = dispatch_crm_fct_quad_metal(

@@ -380,3 +380,36 @@ def test_v10_coupled_cfc12eq_and_standalone_anthro_aerosols() -> None:
     assert float(m.aerosols.q_bc.max()) > 0.0
     assert float(m.aerosols.q_oc.max()) > 0.0
     assert "q_rad_sub" in m.rad_cache and torch.isfinite(m.rad_cache["q_rad_sub"]).all()
+
+
+def test_v10_six_class_2m_crm_fct_advection_gpu_and_cpu() -> None:
+    """six_class_2m CRM FCT advection handles n_r, n_s, and 5D-batched n_g on active GPU and CPU."""
+    devs = ["cpu"]
+    if torch.cuda.is_available():
+        devs.append("cuda")
+    elif torch.backends.mps.is_available():
+        devs.append("mps")
+    for dev in devs:
+        cfg = AOBAConfig(
+            glevel=1,
+            nz=32,
+            crm_ny=1,
+            crm_nx=8,
+            rad_scheme="four_band",
+            microphysics_scheme="six_class_2m",
+            ocean_mode="ekman_sw",
+        )
+        m = init_aoba_model(cfg, device=dev)
+        _ = step_aoba_model(m)
+        assert m.crm.q_r is not None and m.crm.q_s is not None and m.crm.q_g is not None
+        assert m.crm.n_r is not None and m.crm.n_s is not None and m.crm.n_g is not None
+        m.crm.q_r[2].fill_(1.0e-4)
+        m.crm.q_s[6].fill_(8.0e-5)
+        m.crm.q_g[5].fill_(5.0e-5)
+        m.crm.n_r[2].fill_(5.0e4)
+        m.crm.n_s[6].fill_(3.0e4)
+        m.crm.n_g[5].fill_(2.0e4)
+        diag = step_aoba_model(m)
+        assert math.isfinite(diag.global_mean_olr_wm2)
+        for arr in (m.crm.q_r, m.crm.q_s, m.crm.q_g, m.crm.n_r, m.crm.n_s, m.crm.n_g):
+            assert torch.isfinite(arr).all() and float(arr.min()) >= 0.0
