@@ -331,18 +331,29 @@ def step_river_solute_routing(
     c_export_kgc_m2s: torch.Tensor | None = None,
     alk_src_mol_m2s: torch.Tensor | None = None,
     t_sfc_k: torch.Tensor | None = None,
+    lake_state: object | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Route terrestrial leached N, fluvial C, weathering Alk, and coastal Fe down the Voronoi river graph.
 
     Uses the exact same exponential linear-reservoir outflow `f_out = -expm1(-(v/L)*dt)` and
-    Kahan compensated summation as water routing, guaranteeing strict solute mass conservation
-    along the land -> river -> coastal ocean continuum.
+    Kahan compensated summation as water routing, retaining solutes inside closed endorheic
+    sinks and non-spilling lake basins along the land -> river -> coastal ocean continuum.
     """
     dev = river.storage_kg.device
     dtype = river.storage_kg.dtype
     nc = int(river.storage_kg.shape[0])
     is_land_f = river.is_land_river.to(dtype)
     is_ocn_f = 1.0 - is_land_f
+
+    cell_idx = torch.arange(nc, device=dev, dtype=river.downstream_idx.dtype)
+    not_self_sink = (river.downstream_idx != cell_idx).to(dtype)
+    if lake_state is not None:
+        v_cap_m3 = getattr(lake_state, "v_cap_m3")
+        q_spill = getattr(lake_state, "q_spill_m3s")
+        closed_basin = (v_cap_m3 > 0.0) & (q_spill <= 0.0)
+        can_flush = not_self_sink * (~closed_basin).to(dtype)
+    else:
+        can_flush = not_self_sink
 
     if river.storage_n_kg is None:
         z = torch.zeros((nc,), device=dev, dtype=dtype)
@@ -380,7 +391,7 @@ def step_river_solute_routing(
         s_pos = torch.clamp(s_mid, min=0.0) * is_land_f
         loss_inst = (s_pos * f_loss) if f_loss is not None else torch.zeros_like(s_pos)
         s_avail = torch.clamp(s_pos - loss_inst, min=0.0)
-        out_m = (s_avail * f_out) * is_land_f
+        out_m = (s_avail * f_out) * is_land_f * can_flush
         in_up = torch.zeros_like(out_m)
         in_up.scatter_add_(0, river.downstream_idx, out_m)
         net_d = (in_up * is_land_f) - out_m - loss_inst

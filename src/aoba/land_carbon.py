@@ -418,12 +418,13 @@ def step_land_carbon_and_fire(
         slope_in = torch.clamp(slope_tan, 0.0, 0.75) if slope_tan is not None else torch.zeros_like(lc.c_leaf)
         transp_in = transp_kgm2s if transp_kgm2s is not None else torch.zeros_like(lc.c_leaf)
         n_dep_in = n_dep_kgn_m2s if n_dep_kgn_m2s is not None else torch.zeros_like(lc.c_leaf)
+        lai_in = torch.clamp(lai, min=0.25)
 
         f_in = torch.stack(
             [
                 gpp_umol, resp_leaf_umol, h_canopy, f_snow, t_sfc_k, vpd_pa,
                 u10_ms, precip_kgm2s, vc25_in, fevg_in, transp_in, n_dep_in, cg_rate,
-                fc4_in, slope_in,
+                fc4_in, slope_in, lai_in,
             ],
             dim=0,
         ).contiguous()
@@ -574,12 +575,27 @@ def step_land_carbon_and_fire(
                 bio.lai = torch.where(is_land_b, torch.clamp(bio.lai * (1.0 - lai_drop), 0.0, 8.0), bio.lai)
             bio.h_canopy = torch.where(is_land_b, torch.clamp(bio.h_canopy * (1.0 - hc_drop), min=0.10), bio.h_canopy)
 
+        c_mask_loss = (
+            torch.clamp(lc.c_leaf, min=0.0)
+            + torch.clamp(lc.c_wood, min=0.0)
+            + torch.clamp(lc.c_root, min=0.0)
+            + torch.clamp(lc.c_lit_fast, min=0.0)
+            + torch.clamp(lc.c_lit_slow, min=0.0)
+            + torch.clamp(lc.c_soil, min=0.0).sum(dim=0)
+        ) * (1.0 - is_land) * inv_dt
+        lc.c_leaf = lc.c_leaf * is_land
+        lc.c_wood = lc.c_wood * is_land
+        lc.c_root = lc.c_root * is_land
+        lc.c_lit_fast = lc.c_lit_fast * is_land
+        lc.c_lit_slow = lc.c_lit_slow * is_land
+        lc.c_soil = lc.c_soil * is_land.unsqueeze(0)
+
         lc.gpp_kgc_m2s = gpp
         lc.ra_kgc_m2s = ra_eff
         lc.npp_kgc_m2s = npp_eff
         lc.rh_kgc_m2s = rh_flux
         lc.fire_c_kgc_m2s = fire_c_flux
-        lc.nbp_kgc_m2s = npp_eff - rh_flux - fire_c_flux
+        lc.nbp_kgc_m2s = npp_eff - rh_flux - fire_c_flux - c_mask_loss
         lc.fire_bc_kg_m2s = FIRE_EF_BC * fire_c_flux
         lc.fire_oc_kg_m2s = FIRE_EF_OC * fire_c_flux
         lc.burned_frac_s = f_burn * inv_dt
@@ -664,7 +680,8 @@ def step_land_carbon_and_fire(
         fevg_v = torch.clamp(f_evg, 0.0, 1.0) if f_evg is not None else torch.full_like(hc_pos, 0.5)
         f_cold_n = torch.sigmoid((-t0_c) / 5.0)
         lma_kgc = 0.045 + 0.055 * fevg_v + 0.025 * f_cold_n + 0.035 * (1.0 - phi_prev)
-        vc25 = torch.clamp(vcmax25_eff, min=5.0, max=200.0) if vcmax25_eff is not None else torch.full_like(hc_pos, 45.0)
+        vc25_tot = torch.clamp(vcmax25_eff, min=5.0, max=400.0) if vcmax25_eff is not None else torch.full_like(hc_pos, 45.0)
+        vc25 = torch.clamp(vc25_tot / torch.clamp(lai, min=0.25), min=5.0, max=200.0)
         n_area_opt = N_RUBISCO_SLOPE * vc25 + N_STRUCT_SLOPE * lma_kgc
         cn_leaf_opt = torch.clamp(lma_kgc / torch.clamp(n_area_opt, min=1.0e-4), CN_LEAF_MIN, CN_LEAF_MAX)
 
@@ -739,6 +756,22 @@ def step_land_carbon_and_fire(
         pos_in = torch.clamp(pos_in - c_bnf_spent, min=0.0)
         ra_eff = ra_eff + c_bnf_spent * inv_dt
 
+        # Enforce maximum physiological tissue C:N stoichiometry via overflow respiration
+        stoich_min_r = f_leaf / CN_LEAF_MAX + f_root / (1.5 * CN_ROOT_TARGET) + f_wood / (1.5 * CN_WOOD_TARGET)
+        c_max_stoich = n_supply_tot / torch.clamp(stoich_min_r, min=1.0e-8)
+        r_excess = torch.clamp(pos_in - c_max_stoich, min=0.0)
+        pos_in = torch.clamp(pos_in - r_excess, min=0.0)
+        ra_eff = ra_eff + r_excess * inv_dt
+
+        neg_pos = neg_capped > 0.0
+        draw_l = torch.where(neg_pos, torch.clamp(neg_capped * (lc.c_leaf / live_tot) / torch.clamp(lc.c_leaf, min=1.0e-8), max=1.0), torch.zeros_like(neg_capped))
+        draw_r = torch.where(neg_pos, torch.clamp(neg_capped * (lc.c_root / live_tot) / torch.clamp(lc.c_root, min=1.0e-8), max=1.0), torch.zeros_like(neg_capped))
+        draw_w = torch.where(neg_pos, torch.clamp(neg_capped * (lc.c_wood / live_tot) / torch.clamp(lc.c_wood, min=1.0e-8), max=1.0), torch.zeros_like(neg_capped))
+        n_minz_l = torch.clamp(lc.n_leaf, min=0.0) * draw_l
+        n_minz_r = torch.clamp(lc.n_root, min=0.0) * draw_r
+        n_minz_w = torch.clamp(lc.n_wood, min=0.0) * draw_w
+        n_minz_tot = n_minz_l + n_minz_r + n_minz_w
+
     npp_eff = gpp - ra_eff
     in_leaf = f_leaf * pos_in - neg_capped * (lc.c_leaf / live_tot)
     in_wood = f_wood * pos_in - neg_capped * (lc.c_wood / live_tot)
@@ -795,9 +828,9 @@ def step_land_carbon_and_fire(
 
     # Advance soil & litter Nitrogen pools in lockstep (exact conservation!)
     if enable_nitrogen:
-        n_leaf_1, nl_comp = _kahan_add(lc.n_leaf, n_in_leaf - nturn_l_tot, lc.n_leaf_comp)
-        n_root_1, nr_comp = _kahan_add(lc.n_root, n_in_root - nturn_r_tot, lc.n_root_comp)
-        n_wood_1, nw_comp = _kahan_add(lc.n_wood, n_in_wood - nturn_w_tot, lc.n_wood_comp)
+        n_leaf_1, nl_comp = _kahan_add(lc.n_leaf, n_in_leaf - n_minz_l - nturn_l_tot, lc.n_leaf_comp)
+        n_root_1, nr_comp = _kahan_add(lc.n_root, n_in_root - n_minz_r - nturn_r_tot, lc.n_root_comp)
+        n_wood_1, nw_comp = _kahan_add(lc.n_wood, n_in_wood - n_minz_w - nturn_w_tot, lc.n_wood_comp)
 
         n_lf_m, nlf_comp = _kahan_add(lc.n_lit_fast, nturn_l_lit + nturn_r_lit, lc.n_lit_fast_comp)
         n_ls_m, nls_comp = _kahan_add(lc.n_lit_slow, nturn_w_tot, lc.n_lit_slow_comp)
@@ -835,7 +868,7 @@ def step_land_carbon_and_fire(
 
         # Atmospheric LNOx deposition + asymbiotic BNF + mineralization - uptake -> mineral N pool
         n_dep_in = (torch.clamp(n_dep_kgn_m2s, min=0.0) * dt * is_land) if n_dep_kgn_m2s is not None else torch.zeros_like(pos_in)
-        dn_min_bio = n_dep_in + bnf_asym + n_min_from_lit + n_min_from_soil - u_soil
+        dn_min_bio = n_dep_in + bnf_asym + n_min_from_lit + n_min_from_soil + n_minz_tot - u_soil
         n_min_1, nmin_comp = _kahan_add(lc.n_min, dn_min_bio, lc.n_min_comp)
 
         # Leaching (wet soil drainage) & anaerobic denitrification (waterlogged warm soils)
@@ -876,7 +909,7 @@ def step_land_carbon_and_fire(
     fuel_tot = c_fuel_1h + c_fuel_100h
     w_1h = c_fuel_1h / torch.clamp(fuel_tot, min=1.0e-6)
     fuel_surf = c_fuel_1h + 0.65 * c_fuel_100h
-    f_fuel = torch.clamp((fuel_surf - 0.08) / 0.38, 0.0, 1.0)
+    f_fuel = torch.clamp((fuel_surf - FIRE_FUEL_MIN_KGC) / 0.38, 0.0, 1.0)
 
     # Differential Rothermel (1972) fuel moisture damping (1h fine/grass dries faster than 100h woody litter)
     r_m_1h = torch.clamp(1.0 - fdi * (1.0 - 0.30 * sat_frac[0]), 0.04, 1.0)
@@ -885,9 +918,9 @@ def step_land_carbon_and_fire(
     eta_m = torch.clamp(1.0 - 2.59 * r_moist + 5.11 * (r_moist ** 2) - 3.52 * (r_moist ** 3), 0.0, 1.0)
     eta_m_100h = torch.clamp(1.0 - 2.59 * r_m_100h + 5.11 * (r_m_100h ** 2) - 3.52 * (r_m_100h ** 3), 0.0, 1.0)
 
-    # Fuel-bed baseline ROS (fast cured savanna grass ~8.5 m/min vs. forest litter ~3.2 m/min), wind & slope (Rothermel Eq. 51)
+    # Fuel-bed baseline ROS (fast cured savanna grass ~8.5 m/min vs. forest litter ~3.5 m/min), wind & slope (Rothermel Eq. 51)
     grass_ros_w = torch.clamp(0.65 * fc4_pos + 0.35 * w_1h * (1.0 - torch.tanh(hc_pos / 4.0)), 0.0, 1.0)
-    ros_base = 3.2 + 5.3 * grass_ros_w
+    ros_base = FIRE_ROS_BASE_M_MIN + 5.0 * grass_ros_w
     u_fwd_ms = torch.clamp(u10_ms, min=0.0) * (1.0 - 0.45 * torch.tanh(hc_pos / 8.0))
     u_fwd_mmin = u_fwd_ms * 60.0
     phi_w = 0.05 * torch.pow(torch.clamp(u_fwd_mmin, max=1200.0), 0.85)
@@ -947,7 +980,7 @@ def step_land_carbon_and_fire(
     rate_raw_s = torch.minimum(n_ig * a_fire_m2 * inv_dt, torch.full_like(fdi, FIRE_MAX_RATE_YR / SEC_PER_YEAR)) * can_sustain
     p_burn_cont = -torch.expm1(-torch.clamp(rate_raw_s * dt, min=0.0, max=0.25))
 
-    # Discrete MAML patch burning + 2D neighbor fire spread when running on subcolumns (nc, ny, nx)
+    # Discrete MAML patch burning + conservative ember spotting to unburnt neighbors
     if use_maml_patch:
         assert maml_shape is not None
         nc_m, ny_m, nx_m = maml_shape
@@ -956,15 +989,21 @@ def step_land_carbon_and_fire(
         acc_raw, fa_comp_raw = _kahan_add(lc.fire_accum, p_burn_cont, fa_comp_prev)
         acc_new = acc_raw * is_land
         did_burn = (acc_new >= 1.0) & (can_sustain > 0.5)
-        # 2D periodic CRM neighbor spread when forward spread reaches adjacent dry subcolumns
         spread_reach = (d_major_m >= 0.40 * crm_dx_m) & did_burn
         if ny_m > 1 or nx_m > 1:
             sr_3d = spread_reach.view(nc_m, ny_m, nx_m)
-            nb_fire = torch.roll(sr_3d, 1, dims=-1) | torch.roll(sr_3d, -1, dims=-1)
+            nb_fire = torch.zeros_like(sr_3d)
+            if nx_m > 1:
+                nb_fire = nb_fire | torch.roll(sr_3d, 1, dims=-1) | torch.roll(sr_3d, -1, dims=-1)
             if ny_m > 1:
                 nb_fire = nb_fire | torch.roll(sr_3d, 1, dims=-2) | torch.roll(sr_3d, -1, dims=-2)
-            dry_nb = nb_fire.reshape(-1) & (can_sustain > 0.5) & (fdi > 0.25) & (acc_new >= 0.50)
-            did_burn = did_burn | dry_nb
+            ember_boost = torch.where(
+                (~did_burn) & nb_fire.reshape(-1) & (can_sustain > 0.5) & (fdi > 0.25),
+                torch.full_like(acc_new, 0.25),
+                torch.zeros_like(acc_new),
+            )
+            acc_new = torch.where(is_land > 0.5, torch.clamp(acc_new + ember_boost, 0.0, 1.0), acc_new)
+            did_burn = did_burn | ((acc_new >= 1.0) & (can_sustain > 0.5))
         # Reset hazard accumulator on burnt patches (cap at 1.0 when unburnt so dry afternoon can immediately ignite)
         lc.fire_accum = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 1.0))
         lc.fire_accum_comp = torch.where(did_burn | (is_land < 0.5), torch.zeros_like(fa_comp_raw), fa_comp_raw)
@@ -981,8 +1020,8 @@ def step_land_carbon_and_fire(
     # Combust fine (1h) litter, coarse (100h) litter, foliage, and mortality-weighted wood (exact C & N conservation!)
     wood_comb_eff = FIRE_COMBUST_WOOD * (0.25 + 0.75 * p_mort)
     leaf_comb_eff = FIRE_COMBUST_LEAF * (0.30 + 0.70 * p_mort)
-    burn_lf = (f_burn * 0.75) * torch.clamp(c_lit_fast_1, min=0.0)
-    burn_ls = (f_burn * 0.40) * torch.clamp(c_lit_slow_1, min=0.0)
+    burn_lf = (f_burn * FIRE_COMBUST_LIT) * torch.clamp(c_lit_fast_1, min=0.0)
+    burn_ls = (f_burn * (0.57 * FIRE_COMBUST_LIT)) * torch.clamp(c_lit_slow_1, min=0.0)
     burn_leaf = (f_burn * leaf_comb_eff) * torch.clamp(c_leaf_1, min=0.0)
     burn_wood = (f_burn * wood_comb_eff) * torch.clamp(c_wood_1, min=0.0)
 
@@ -1052,6 +1091,14 @@ def step_land_carbon_and_fire(
         lc.n_denit_kgn_m2s = n_denit * inv_dt
         lc.n_fire_kgn_m2s = n_fire_vol * inv_dt
 
+    c_mask_loss = (
+        torch.clamp(lc.c_leaf, min=0.0)
+        + torch.clamp(lc.c_wood, min=0.0)
+        + torch.clamp(lc.c_root, min=0.0)
+        + torch.clamp(lc.c_lit_fast, min=0.0)
+        + torch.clamp(lc.c_lit_slow, min=0.0)
+        + torch.clamp(lc.c_soil, min=0.0).sum(dim=0)
+    ) * (1.0 - is_land) * inv_dt
     # Commit updated carbon state & diagnostics
     lc.c_leaf = c_leaf_new * is_land
     lc.c_wood = c_wood_new * is_land
@@ -1071,7 +1118,7 @@ def step_land_carbon_and_fire(
     lc.npp_kgc_m2s = npp_eff
     lc.rh_kgc_m2s = rh_flux
     lc.fire_c_kgc_m2s = fire_c_flux
-    lc.nbp_kgc_m2s = npp_eff - rh_flux - fire_c_flux
+    lc.nbp_kgc_m2s = npp_eff - rh_flux - fire_c_flux - c_mask_loss
     lc.fire_bc_kg_m2s = FIRE_EF_BC * fire_c_flux
     lc.fire_oc_kg_m2s = FIRE_EF_OC * fire_c_flux
     lc.burned_frac_s = f_burn * inv_dt

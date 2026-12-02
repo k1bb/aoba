@@ -1051,29 +1051,6 @@ def prepare_two_leaf_allocation(
     sun_frac = torch.clamp(torch.where(has_light, sun_frac_opt, sun_frac_area), max=1.0)
     zero = torch.zeros_like(bio.vcmax25_c3)
 
-    if can_use_elem_metal(lai_exposed):
-        # On MPS Metal, two_leaf_gas_exchange_col partitions from bio.* and sun_frac in registers,
-        # avoiding 14 full-grid multiply/clamp/where launches here.
-        return TwoLeafAllocation(
-            inst_rad=inst_rad,
-            vc25_c3_sun=zero,
-            vc25_c3_sh=zero,
-            jm25_c3_sun=zero,
-            jm25_c3_sh=zero,
-            r25_c3_sun=zero,
-            r25_c3_sh=zero,
-            vc25_c4_sun=zero,
-            vc25_c4_sh=zero,
-            jm25_c4_sun=zero,
-            jm25_c4_sh=zero,
-            vp25_c4_sun=zero,
-            vp25_c4_sh=zero,
-            r25_c4_sun=zero,
-            r25_c4_sh=zero,
-            sun_frac=sun_frac,
-            bio=bio,
-        )
-
     def _split(x_tot: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         x_s = torch.where(has_veg, x_tot * sun_frac, zero)
         x_h = torch.where(has_veg, torch.clamp(x_tot - x_s, min=1.0e-6), zero)
@@ -1292,11 +1269,9 @@ def compute_two_leaf_gas_exchange(
         vp4 = ws * vp25_4 * fp
         j_4 = non_rectangular_hyperbola(phi_g * i_par, jm4, THETA_NRH)
         al4 = 0.20 * (1.0 - PHI_LEAK_C4) * j_4 * torch.sigmoid(0.35 * ((tl - C.T_FREEZE) - 12.0))  # 5 mol e^- + BS leakage (von Caemmerer, 2000)
-        ac4 = vc4  # Bundle-sheath CO2-saturated Rubisco limit
-        acj4 = torch.minimum(ac4, al4)  # Exact Liebig minimum (no artificial coordination attenuation)
         rd4 = r25_4 * fr * f_kok
 
-        g0_mol = 0.002 * ws * (l_sun + l_sh > 0.01).to(tl.dtype)
+        g0_mol = 0.002 * ws * torch.clamp(lai_exposed, 0.0, 1.0) * (l_sun + l_sh > 0.01).to(tl.dtype)
         molar_vol = C.R_GAS_UNIVERSAL * tl / pres_sfc  # [m^3 mol^-1]
         if gbw_ms is not None:
             gbw_mol = torch.clamp(gbw_ms / molar_vol, min=1.0e-4)
@@ -1328,8 +1303,11 @@ def compute_two_leaf_gas_exchange(
             # --- C4 leaf fraction at leaf surface (c_s, D_s) ---
             chi4 = torch.clamp(xi4 / (xi4 + torch.sqrt(d_s)), 0.05, 0.92)
             cm4 = chi4 * cs_pa
+            cbs4 = 10.0 * cm4
+            gamma4 = 0.1 * gamma3
+            ac4_lim = vc4 * torch.clamp((cbs4 - gamma4) / torch.clamp(cbs4 + km3, min=1.0), min=0.0)
             ap4 = (1.0 - PHI_LEAK_C4) * vp4 * cm4 / torch.clamp(cm4 + kp4, min=0.5)
-            gpp4 = torch.minimum(acj4, ap4)
+            gpp4 = torch.minimum(torch.minimum(ac4_lim, al4), ap4)
             an4_pos = torch.clamp(gpp4 - rd4, min=0.0)
             gsw4_mol = 1.6 * (an4_pos * 1.0e-6) / torch.clamp(cs_mol * (1.0 - chi4), min=1.0e-6)
 
@@ -1534,7 +1512,24 @@ def update_daily_lai_root_height(
         mp = torch.minimum(x, y)
         return mp - (1.0 / k_lse) * torch.log(torch.exp(-k_lse * (x - mp)) + torch.exp(-k_lse * (y - mp)))
 
-    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi3) / torch.clamp(1.6 * d_s * a0_yr, min=1.0)
+    t_home_ann = bio.ema_temp_home
+    d_s_prev = getattr(bio, "_ema_vpd_day", None)
+    if d_s_prev is None or d_s_prev.shape != d_s.shape or d_s_prev.device != d_s.device:
+        d_s_ann = d_s.clone()
+    else:
+        d_s_ann = (1.0 - ALPHA_EMA_ACCLIM) * d_s_prev + ALPHA_EMA_ACCLIM * d_s
+    bio._ema_vpd_day = d_s_ann  # type: ignore[attr-defined]
+    gamma3_ann = _arrhenius(GAMMA_STAR25_C3, DHA_GAMMA, t_home_ann) * (pres_sfc / 101325.0)
+    km3_ann = _arrhenius(KC25_C3, DHA_KC_C3, t_home_ann) * (
+        1.0 + oi_pa / _arrhenius(KO25_C3, DHA_KO_C3, t_home_ann)
+    )
+    xi3_ann = torch.sqrt(BETA_C3 * (km3_ann + gamma3_ann) / (1.6 * water_viscosity_rel(t_home_ann)))
+    chi3_ann = torch.clamp(
+        gamma3_ann / ca_pa + (1.0 - gamma3_ann / ca_pa) * (xi3_ann / (xi3_ann + torch.sqrt(d_s_ann))),
+        0.05,
+        0.95,
+    )
+    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi3_ann) / torch.clamp(1.6 * d_s_ann * a0_yr, min=1.0)
     fapar_c0 = 1.0 - Z_FOLIAGE_COST / (K_BEER_LAI * a0_yr)
     fapar_max0 = torch.clamp(_lse_min(fapar_w, fapar_c0), 0.0, 0.96)
     lai_max0 = -torch.log(1.0 - fapar_max0) / K_BEER_LAI
@@ -1627,7 +1622,7 @@ def update_daily_lai_root_height(
 
     # 4. Optimal drought-bridging root-zone storage S_R [kg m^-2] (Gao et al., 2014)
     daily_demand = fapar_max * daily_pet_mm
-    bio.cum_deficit = torch.clamp(bio.cum_deficit + (daily_demand - daily_precip_mm), 0.0, 800.0)
+    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - 0.5 * alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 800.0)
     sr_target = torch.clamp(50.0 + 1.35 * bio.cum_deficit, 50.0, 650.0)
     # Slow structural root adaptation (~1-year memory; rapid upward ratchet during dry spells)
     alpha_sr = torch.where(sr_target > bio.s_root_cap, 10.0 * alpha_yr, alpha_yr)

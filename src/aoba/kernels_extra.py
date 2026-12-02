@@ -6337,15 +6337,19 @@ kernel void surface_land_pre_newton_elem(
     device const float* t_soil0_in    [[buffer(17)]],
     device const float* w_can_in      [[buffer(18)]],
     device const float* swe_in        [[buffer(19)]],
-    device const float* c_buf         [[buffer(20)]],  // [32] physical constants
-    device float* out30               [[buffer(21)]],  // [30, N]
-    constant ulong4& u_dim            [[buffer(22)]],  // [N, has_chi, 0, 0]
-    constant float4& f_p0             [[buffer(23)]],  // [inv_dt_s, 0, 0, 0]
+    device const float* is_ice_in     [[buffer(20)]],
+    device const float* bc_snow_in    [[buffer(21)]],
+    device const float* dust_snow_in  [[buffer(22)]],
+    device const float* c_buf         [[buffer(23)]],  // [34] physical constants
+    device float* out30               [[buffer(24)]],  // [30, N]
+    constant ulong4& u_dim            [[buffer(25)]],  // [N, has_chi, has_imp, 0]
+    constant float4& f_p0             [[buffer(26)]],  // [inv_dt_s, 0, 0, 0]
     uint i [[thread_position_in_grid]])
 {
     uint n = uint(u_dim.x);
     if (i >= n) return;
     bool has_chi = (uint(u_dim.y) != 0u);
+    bool has_imp = (uint(u_dim.z) != 0u);
     float inv_dt_s = f_p0.x;
 
     float sw1d = sw_alb_8[0u * n + i];
@@ -6446,18 +6450,34 @@ kernel void surface_land_pre_newton_elem(
     float f_sun_area = has_veg ? clamp(l_sun / lai_pos, 0.0f, 1.0f) : 0.0f;
     float f_sh_area  = has_veg ? (1.0f - f_sun_area) : 0.0f;
 
-    // Snow + bare soil ground albedos
-    float f_alb = clamp(sn_age / (1.0f + max(sn_age, 0.0f)), 0.0f, 0.999f);
-    float vis0 = alb_sn_vn + f_alb * (alb_sn_vo - alb_sn_vn);
-    float nir0 = alb_sn_nn + f_alb * (alb_sn_no - alb_sn_nn);
-    float om_mu = 1.0f - clamp(mu0, 0.0f, 1.0f);
-    float om2 = om_mu * om_mu;
-    float zen_dir = 0.4f * (om2 * om2 * om_mu);
-    float zen_dif = 0.002325107f; // 0.4 * (1 - cos(50 deg))^5
-    float sn_vd = clamp(vis0 + (1.0f - vis0) * zen_dir, 0.05f, 0.98f);
-    float sn_vf = clamp(vis0 + (1.0f - vis0) * zen_dif, 0.05f, 0.98f);
-    float sn_nd = clamp(nir0 + (1.0f - nir0) * zen_dir, 0.05f, 0.95f);
-    float sn_nf = clamp(nir0 + (1.0f - nir0) * zen_dif, 0.05f, 0.95f);
+    bool is_ice_l = (is_ice_in[i] > 0.5f);
+    float d_frac_imp = 0.0f;
+    if (has_imp) {
+        float bc_m = max(bc_snow_in[i], 0.0f);
+        float du_m = max(dust_snow_in[i], 0.0f);
+        d_frac_imp = clamp(180.0f * sqrt(bc_m) + 3.5f * sqrt(du_m), 0.0f, 0.45f);
+    }
+
+    // Snow + bare glacier ice + bare soil ground albedos
+    float sn_vd, sn_vf, sn_nd, sn_nf;
+    if (is_ice_l && (swe <= 1.0e-2f)) {
+        sn_vd = 0.55f * (1.0f - d_frac_imp);
+        sn_vf = 0.55f * (1.0f - d_frac_imp);
+        sn_nd = 0.35f;
+        sn_nf = 0.35f;
+    } else {
+        float f_alb = clamp(sn_age / (1.0f + max(sn_age, 0.0f)), 0.0f, 0.999f);
+        float vis0 = alb_sn_vn + f_alb * (alb_sn_vo - alb_sn_vn);
+        float nir0 = alb_sn_nn + f_alb * (alb_sn_no - alb_sn_nn);
+        float om_mu = 1.0f - clamp(mu0, 0.0f, 1.0f);
+        float om2 = om_mu * om_mu;
+        float zen_dir = 0.4f * (om2 * om2 * om_mu);
+        float zen_dif = 0.002325107f; // 0.4 * (1 - cos(50 deg))^5
+        sn_vd = clamp(vis0 + (1.0f - vis0) * zen_dir, 0.05f, 0.98f) * (1.0f - d_frac_imp);
+        sn_vf = clamp(vis0 + (1.0f - vis0) * zen_dif, 0.05f, 0.98f) * (1.0f - d_frac_imp);
+        sn_nd = clamp(nir0 + (1.0f - nir0) * zen_dir, 0.05f, 0.95f);
+        sn_nf = clamp(nir0 + (1.0f - nir0) * zen_dif, 0.05f, 0.95f);
+    }
 
     float wet = clamp(wl0 / soil_por, 0.0f, 1.0f);
     float dry15 = pow(1.0f - wet, 1.5f);
@@ -6518,7 +6538,7 @@ kernel void surface_land_pre_newton_elem(
     float d_vap = 2.12e-5f * pow(ts0 / t_frz, 1.75f);
     float r_soil = d_sl / (d_vap * tau_soil);
 
-    float k_top = kappa_dry * (1.0f + 5.5f * tanh((wl0 + wi0) * 4.0f));
+    float k_top = kappa_dry * (1.0f + 5.5f * tanh((wl0 + wi0) * 4.0f)) + 0.8f * wi0;
     float r_sn_th = a_sn * (0.5f * min(swe / rho_snow, 1.0f) / k_therm_sn);
     float g_cond_coeff = 1.0f / (dz_top_half / k_top + r_sn_th);
 
@@ -6533,7 +6553,7 @@ kernel void surface_land_pre_newton_elem(
     float c_sun_dt = has_sun ? (f_sun_area * c_can_tot * inv_dt_s) : 0.0f;
     float c_sh_dt  = has_sh  ? (f_sh_area  * c_can_tot * inv_dt_s) : 0.0f;
     float flags_pb = (has_veg ? 1.0f : 0.0f) + (has_sun ? 2.0f : 0.0f) + (has_sh ? 4.0f : 0.0f);
-    float flags_jc = flags_pb + (has_snow ? 8.0f : 0.0f);
+    float flags_jc = flags_pb + (has_snow ? 8.0f : 0.0f) + (is_ice_l ? 16.0f : 0.0f);
 
     out30[0u * n + i]  = sw_abs;
     out30[1u * n + i]  = exner_s;
@@ -6586,9 +6606,9 @@ kernel void surface_land_post_newton_elem(
     device const float* w_liq0_in     [[buffer(14)]],
     device const float* pr_in         [[buffer(15)]],
     device const float* ps_in         [[buffer(16)]],
-    device const float* flags_ti_in   [[buffer(17)]],  // is_terr + 2 * is_ice
+    device const float* flags_ti_in   [[buffer(17)]],  // is_terr + 2 * is_ice + 4 * dynamic_icesheet_active
     device const float* c_buf         [[buffer(18)]],  // [12] constants
-    device float* out18               [[buffer(19)]],  // [18, N]
+    device float* out19               [[buffer(19)]],  // [19, N]
     constant ulong4& u_dim            [[buffer(20)]],  // [N, 0, 0, 0]
     constant float4& f_p0             [[buffer(21)]],  // [dt, 0, 0, 0]
     uint i [[thread_position_in_grid]])
@@ -6673,6 +6693,7 @@ kernel void surface_land_post_newton_elem(
     int ti_flg    = int(flags_ti_in[i] + 0.5f);
     bool is_terr  = (ti_flg & 1) != 0;
     bool is_ice   = (ti_flg & 2) != 0;
+    bool dyn_ice  = (ti_flg & 4) != 0;
 
     float t_sun_fin = has_sun ? t_sun_new : (has_sh ? t_sh_new : t_gnd_fin);
     float t_sh_fin  = has_sh  ? t_sh_new  : (has_sun ? t_sun_new : t_gnd_fin);
@@ -6704,11 +6725,20 @@ kernel void surface_land_post_newton_elem(
     float e_sn_pos = max(e_sn_raw, 0.0f);
     float dew_leaf_neg = min(e_in_raw, 0.0f) + min(e_tr_raw, 0.0f);
     float dew_gnd_neg  = min(e_so_raw, 0.0f) + min(e_sn_raw, 0.0f);
-    float dew_neg = max(dew_leaf_neg + dew_gnd_neg, -rho_sfc * ga_land * qv_1);
+    float dew_raw_tot  = dew_leaf_neg + dew_gnd_neg;
+    float dew_cap      = -rho_sfc * ga_land * qv_1;
+    float dew_scale    = (dew_raw_tot < dew_cap - 1.0e-12f) ? (dew_cap / min(dew_raw_tot, -1.0e-12f)) : 1.0f;
+    float dew_leaf_act = dew_leaf_neg * dew_scale;
+    float dew_gnd_act  = dew_gnd_neg  * dew_scale;
+    float dew_neg      = dew_leaf_act + dew_gnd_act;
 
-    float l_vap = ((a_sn > 0.5f) || (t_gnd_fin < t_frz)) ? l_s0 : l_v0;
+    bool is_frost_gnd  = has_snow || (t_gnd_fin <= t_frz) || is_ice;
+    float dew_frost_g  = is_frost_gnd ? (-dew_gnd_act) : 0.0f;
+    float dew_liq_g    = is_frost_gnd ? 0.0f : (-dew_gnd_act);
+
+    float l_vap_inter = (t_sun_fin < t_frz) ? l_s0 : l_v0;
     float e_inter = is_terr ? min(e_in_pos, w_can * inv_dt) : e_in_pos;
-    shf_l += l_vap * (e_in_pos - e_inter);
+    shf_l += l_vap_inter * (e_in_pos - e_inter);
 
     float sw_max_rate = (1.05f / 3600.0f) * wstress_in[i] * (s_root_in[i] * (1.0f / 150.0f));
     float e_trans = min(e_tr_pos, sw_max_rate);
@@ -6720,7 +6750,7 @@ kernel void surface_land_post_newton_elem(
     float e_soil = is_terr ? min(e_so_pos, max_soil_e) : e_so_pos;
 
     float evap_l = e_inter + e_trans + e_snow + e_soil + dew_neg;
-    float lhf_l = l_vap * evap_l;
+    float lhf_l = l_v0 * (e_inter + e_trans + e_soil + dew_leaf_act - dew_liq_g) + l_s0 * (e_snow - dew_frost_g);
 
     float tg2 = t_gnd_fin * t_gnd_fin; float tg4 = tg2 * tg2;
     float ts2 = t_sun_fin * t_sun_fin; float ts4 = ts2 * ts2;
@@ -6728,31 +6758,32 @@ kernel void surface_land_post_newton_elem(
     float lw_emit = (1.0f - f_veg_rad) * eps_g * sig * tg4
         + f_veg_rad * lw_refl_c * sig * (f_sun_area * ts4 + f_sh_area * th4);
     float om_fv = 1.0f - f_veg_rad;
-    float lw_up_l = (om_fv * om_fv) * (1.0f - eps_g) * lw_down + lw_emit;
-    float t_skin_fin = pow(max(lw_emit / (eps_g * sig), 1.0e4f), 0.25f);
+    float emiss_eff = 1.0f - (om_fv * om_fv) * (1.0f - eps_g);
+    float lw_up_l = (1.0f - emiss_eff) * lw_down + lw_emit;
+    float t_skin_fin = pow(max(lw_emit / (emiss_eff * sig), 1.0e4f), 0.25f);
     float s_can = has_veg ? (c_sun_dt * (t_sun_fin - t_sun_t0) + c_sh_dt * (t_sh_fin - t_sh_t0)) : 0.0f;
-    float g_into_soil = sw_abs_in[i] + lw_down - lw_up_l - shf_l - lhf_l - q_melt_av - s_can;
 
     float pr = pr_in[i];
     float ps = ps_in[i];
     float f_int = clamp(alpha_int * tanh(lai_exp_in[i]), 0.0f, 1.0f);
-    float wc_mid = w_can + dt * (f_int * pr - e_inter - dew_leaf_neg);
+    float wc_mid = w_can + dt * (f_int * pr - e_inter - dew_leaf_act);
     float drip = max(wc_mid - wc_cap_in[i], 0.0f) * inv_dt;
     float wc_next = max(wc_mid - drip * dt, 0.0f);
     float rain_thru = (1.0f - f_int) * pr + drip;
     float snow_thru = ps;
 
-    float swe_mid = max(swe_v + dt * (snow_thru - e_snow), 0.0f);
+    float swe_mid = max(swe_v + dt * (snow_thru + dew_frost_g - e_snow), 0.0f);
     float melt_rate = min(q_melt_av / l_f0, swe_mid * inv_dt);
-    float warm_melt = ((t_soil0 > t_frz + 1.0f) && (swe_mid < 2.0f)) ? (swe_mid * inv_dt) : 0.0f;
+    float warm_melt = ((!is_ice) && (t_soil0 > t_frz + 1.0f) && (swe_mid < 2.0f)) ? (swe_mid * inv_dt) : 0.0f;
     float melt_tot = min(melt_rate + warm_melt, swe_mid * inv_dt);
-    g_into_soil -= l_f0 * (melt_tot - melt_rate);
+    float q_after_snow_melt = max(q_melt_av - l_f0 * melt_rate, 0.0f);
+    float bare_melt_pot = is_ice ? (q_after_snow_melt / l_f0) : 0.0f;
+    float g_into_soil = sw_abs_in[i] + lw_down - lw_up_l - shf_l - lhf_l - l_f0 * (melt_tot + bare_melt_pot) - s_can;
     float swe_after = max(swe_mid - melt_tot * dt, 0.0f);
 
-    float glac_runoff = max(swe_after - swe_glac, 0.0f) * inv_dt;
-    float swe_next = swe_after - glac_runoff * dt;
-    float bare_melt_pot = ((!has_snow) && (t_gnd_new > t_frz)) ? ((t_gnd_new - t_frz) * j22_s / l_f0) : 0.0f;
-    float smb_ice = is_terr ? (snow_thru - e_snow - melt_tot - bare_melt_pot) : 0.0f;
+    float glac_runoff = (is_ice && dyn_ice) ? 0.0f : (max(swe_after - swe_glac, 0.0f) * inv_dt);
+    float swe_next = (is_ice && dyn_ice) ? swe_after : (swe_after - glac_runoff * dt);
+    float smb_ice = is_terr ? (snow_thru + dew_frost_g - e_snow - melt_tot - bare_melt_pot) : 0.0f;
 
     float swe_max_next = (swe_next <= 1.0e-2f) ? 0.0f : max(swe_max_in[i], swe_next);
     float t_sn = min(t_skin_fin, t_frz);
@@ -6762,26 +6793,29 @@ kernel void surface_land_post_newton_elem(
     float age_inc = (f_age + f10 + r_dirt) * (dt / tau_sn_age);
     float fresh_ref = clamp(snow_thru * dt * 0.1f, 0.0f, 1.0f);
     float sn_age_next = (swe_next <= 1.0e-3f) ? 0.0f : ((1.0f - fresh_ref) * (sn_age_in[i] + age_inc));
-    float dew_ground = -dew_gnd_neg;
+    float dew_ground = dew_liq_g;
+    (void)t_gnd_new;
+    (void)j22_s;
 
-    out18[0u * n + i]  = t_sun_fin;
-    out18[1u * n + i]  = t_sh_fin;
-    out18[2u * n + i]  = t_skin_fin;
-    out18[3u * n + i]  = shf_l;
-    out18[4u * n + i]  = lhf_l;
-    out18[5u * n + i]  = evap_l;
-    out18[6u * n + i]  = e_soil;
-    out18[7u * n + i]  = e_trans;
-    out18[8u * n + i]  = g_into_soil;
-    out18[9u * n + i]  = wc_next;
-    out18[10u * n + i] = rain_thru;
-    out18[11u * n + i] = melt_tot;
-    out18[12u * n + i] = dew_ground;
-    out18[13u * n + i] = glac_runoff;
-    out18[14u * n + i] = swe_next;
-    out18[15u * n + i] = smb_ice;
-    out18[16u * n + i] = swe_max_next;
-    out18[17u * n + i] = sn_age_next;
+    out19[0u * n + i]  = t_sun_fin;
+    out19[1u * n + i]  = t_sh_fin;
+    out19[2u * n + i]  = t_skin_fin;
+    out19[3u * n + i]  = shf_l;
+    out19[4u * n + i]  = lhf_l;
+    out19[5u * n + i]  = evap_l;
+    out19[6u * n + i]  = e_soil;
+    out19[7u * n + i]  = e_trans;
+    out19[8u * n + i]  = g_into_soil;
+    out19[9u * n + i]  = wc_next;
+    out19[10u * n + i] = rain_thru;
+    out19[11u * n + i] = melt_tot;
+    out19[12u * n + i] = dew_ground;
+    out19[13u * n + i] = glac_runoff;
+    out19[14u * n + i] = swe_next;
+    out19[15u * n + i] = smb_ice;
+    out19[16u * n + i] = swe_max_next;
+    out19[17u * n + i] = sn_age_next;
+    out19[18u * n + i] = emiss_eff;
 }
 
 // 8. Fused 5-Layer Root-Zone Plant-Available Water & Uptake Weights (`compute_root_zone_weights_and_water`)
@@ -6930,30 +6964,30 @@ kernel void soil_hydro_5layer_col(
     float q_infil = is_ice ? 0.0f : min((1.0f - f_sat) * q_liq_in, q_infil_cap);
     float sfc_runoff_0 = is_ice ? q_liq_in : (q_liq_in - q_infil);
 
-    // Inline root-zone uptake weights
+    float e_soil_req_ms = is_ice ? 0.0f : (max(e_soil_in[i], 0.0f) / rho_w);
+    float cap_soil_0 = max((wl[0] * dz[0] + q_infil * dt / rho_w) * inv_dt, 0.0f);
+    float e_soil_ms = min(e_soil_req_ms, cap_soil_0);
+
+    // Inline root-zone uptake weights (reserve e_soil from layer 0 so soil+root never underflow layer 0)
     float z_root = clamp(max(s_root_in[i], 20.0f) / (rho_w * dtheta_paw), 0.15f, z_tot);
     float avail[5];
-    float rdw[5];
     float w_avail = 0.0f;
-    float rdw_sum = 0.0f;
     for (uint k = 0u; k < 5u; ++k) {
         float ak = clamp((z_root - z_top[k]) / dz[k], 0.0f, 1.0f);
-        avail[k] = rho_w * dz[k] * ak * max(wl[k] - theta_wp, 0.0f);
-        rdw[k] = ak * dz[k];
-        w_avail += avail[k];
-        rdw_sum += rdw[k];
+        float av_k = rho_w * dz[k] * ak * max(wl[k] - theta_wp, 0.0f);
+        if (k == 0u) av_k = max(av_k - e_soil_ms * rho_w * dt, 0.0f);
+        avail[k] = av_k;
+        w_avail += av_k;
     }
-    float e_tr_ms = is_ice ? 0.0f : (max(e_trans_in[i], 0.0f) / rho_w);
+    float e_tr_cap = is_ice ? 0.0f : min(max(e_trans_in[i], 0.0f), w_avail * inv_dt);
+    float e_tr_ms = e_tr_cap / rho_w;
     float s_trans[5];
     float inv_av = 1.0f / max(w_avail, 1.0e-6f);
-    float inv_rdw = 1.0f / max(rdw_sum, 1.0e-6f);
     bool use_av = (w_avail > 1.0e-6f);
     for (uint k = 0u; k < 5u; ++k) {
-        float w_up_k = use_av ? (avail[k] * inv_av) : (rdw[k] * inv_rdw);
+        float w_up_k = use_av ? (avail[k] * inv_av) : 0.0f;
         s_trans[k] = e_tr_ms * w_up_k;
     }
-
-    float e_soil_ms = is_ice ? 0.0f : (max(e_soil_in[i], 0.0f) / rho_w);
     float dl[5], diag[5], du[5], rhs[5];
     dl[0] = 0.0f;      du[0] = -c_int[0]; diag[0] = dz[0] * inv_dt + a_int[0];
     dl[1] = -a_int[0]; du[1] = -c_int[1]; diag[1] = dz[1] * inv_dt + a_int[1] + c_int[0];
@@ -7081,28 +7115,32 @@ kernel void soil_thermo_5layer_col(
         cond_int[k] = dt * k_mid / dz_mid;
     }
 
-    float dl[5], du[5], diag[5];
+    float dl[5], du[5], diag[5], rhs_th[5];
     for (uint k = 0u; k < 5u; ++k) {
         dl[k] = (k > 0u) ? (-cond_int[k - 1u] / cap[k]) : 0.0f;
         du[k] = (k < 4u) ? (-cond_int[k] / cap[k]) : 0.0f;
         diag[k] = 1.0f - dl[k] - du[k];
+        // Increment-form RHS: -L(dt_mid) eliminates ULP stagnation when |cond/cap| << 1
+        float f_above = (k > 0u) ? (dl[k] * (dt_mid[k] - dt_mid[k - 1u])) : 0.0f;
+        float f_below = (k < 4u) ? (du[k] * (dt_mid[k] - dt_mid[k + 1u])) : 0.0f;
+        rhs_th[k] = f_above + f_below;
     }
 
-    float cs[5], ds[5], x[5];
+    float cs[5], ds[5], d_dt[5];
     float inv0 = 1.0f / diag[0];
     cs[0] = du[0] * inv0;
-    ds[0] = dt_mid[0] * inv0;
+    ds[0] = rhs_th[0] * inv0;
     for (uint k = 1u; k < 5u; ++k) {
         float invk = 1.0f / (diag[k] - dl[k] * cs[k - 1u]);
         cs[k] = (k < 4u) ? (du[k] * invk) : 0.0f;
-        ds[k] = (dt_mid[k] - dl[k] * ds[k - 1u]) * invk;
+        ds[k] = (rhs_th[k] - dl[k] * ds[k - 1u]) * invk;
     }
-    x[4] = ds[4];
+    d_dt[4] = ds[4];
     for (int k = 3; k >= 0; --k) {
-        x[k] = ds[k] - cs[k] * x[k + 1];
+        d_dt[k] = ds[k] - cs[k] * d_dt[k + 1];
     }
     for (uint k = 0u; k < 5u; ++k) {
-        t_final_out[k * n + i] = t0 + x[k];
+        t_final_out[k * n + i] = t0 + dt_mid[k] + d_dt[k];
     }
 }
 
@@ -8324,12 +8362,20 @@ def run_surface_land_pre_newton_metal(
     swe_land: torch.Tensor,
     consts: list[float],
     inv_dt_s: float,
+    is_ice: torch.Tensor | None = None,
+    bc_snow: torch.Tensor | None = None,
+    dust_snow: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Execute terrestrial pre-Newton meteorology, roughness, 3-source SW, DSL & flags in 1 GPU kernel."""
     n = int(h_exp.numel())
     dev = h_exp.device
     has_chi = 1 if chi_leaf is not None else 0
     chi_buf = chi_leaf.contiguous() if chi_leaf is not None else h_exp.contiguous()
+    ice_buf = is_ice.to(torch.float32).contiguous() if is_ice is not None else torch.zeros_like(h_exp)
+    has_imp = 1 if (bc_snow is not None or dust_snow is not None) else 0
+    z_imp = torch.zeros_like(h_exp) if has_imp else h_exp.contiguous()
+    bc_buf = bc_snow.contiguous() if bc_snow is not None else z_imp
+    du_buf = dust_snow.contiguous() if dust_snow is not None else z_imp
     sw_alb_8 = torch.stack([
         sw1_dir_down, sw1_dif_down, sw2_dir_down, sw2_dif_down,
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif,
@@ -8344,7 +8390,8 @@ def run_surface_land_pre_newton_metal(
         kd_par_inst.contiguous(), chi_buf, snow_age.contiguous(),
         w_liq_soil0.contiguous(), w_ice_soil0.contiguous(), t_soil0.contiguous(),
         w_canopy.contiguous(), swe_land.contiguous(),
-        c_buf, out30, [n, has_chi, 0, 0], [float(inv_dt_s), 0.0, 0.0, 0.0],
+        ice_buf, bc_buf, du_buf,
+        c_buf, out30, [n, has_chi, has_imp, 0], [float(inv_dt_s), 0.0, 0.0, 0.0],
         threads=n,
     )
     return out30.unbind(dim=0)
@@ -8377,7 +8424,7 @@ def run_surface_land_post_newton_metal(
     n = int(t_sun_cur.numel())
     dev = t_sun_cur.device
     c_buf = _get_const_buf(dev, "sfc_lpost", consts)
-    out18 = torch.empty((18, n), device=dev, dtype=torch.float32)
+    out19 = torch.empty((19, n), device=dev, dtype=torch.float32)
     lib.surface_land_post_newton_elem(
         pb_out.contiguous(), jac_out.contiguous(), jac_const.contiguous(),
         t_sun_cur.contiguous(), t_sh_cur.contiguous(), sw_abs.contiguous(),
@@ -8385,10 +8432,10 @@ def run_surface_land_post_newton_metal(
         s_root_cap.contiguous(), water_stress.contiguous(), swe_land.contiguous(),
         swe_max_season.contiguous(), snow_age.contiguous(), w_liq_soil0.contiguous(),
         precip_rain.contiguous(), precip_snow.contiguous(), flags_ti.contiguous(),
-        c_buf, out18, [n, 0, 0, 0], [float(dt), 0.0, 0.0, 0.0],
+        c_buf, out19, [n, 0, 0, 0], [float(dt), 0.0, 0.0, 0.0],
         threads=n,
     )
-    return out18.unbind(dim=0)
+    return out19.unbind(dim=0)
 
 
 def run_root_zone_water_5layer_metal(

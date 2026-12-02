@@ -242,8 +242,11 @@ class ClimateAccumulator:
     # 12-month climatology accumulators [12, N_cells]
     month_temp_sum_c: torch.Tensor = field(default_factory=lambda: torch.empty(0))
     month_precip_mm: torch.Tensor = field(default_factory=lambda: torch.empty(0))
+    month_temp_comp: torch.Tensor = field(default_factory=lambda: torch.empty(0))
+    month_precip_comp: torch.Tensor = field(default_factory=lambda: torch.empty(0))
     month_steps: torch.Tensor = field(default_factory=lambda: torch.empty(0))
     month_days_accum: torch.Tensor = field(default_factory=lambda: torch.empty(0))
+    last_month_idx: int = -1
 
 
 @dataclass
@@ -1146,8 +1149,11 @@ def init_aoba_model(
                 day_steps=0,
                 month_temp_sum_c=torch.zeros((12, n_pts), device=dev, dtype=dtype),
                 month_precip_mm=torch.zeros((12, n_pts), device=dev, dtype=dtype),
+                month_temp_comp=torch.zeros((12, n_pts), device=dev, dtype=dtype),
+                month_precip_comp=torch.zeros((12, n_pts), device=dev, dtype=dtype),
                 month_steps=torch.zeros((12, 1), device=dev, dtype=dtype),
                 month_days_accum=torch.zeros((12, 1), device=dev, dtype=dtype),
+                last_month_idx=-1,
             )
         return ClimateAccumulator(
             day_precip_mm=z.clone(),
@@ -1335,10 +1341,14 @@ def _apply_dynamic_icesheet_update(model: AOBAState) -> None:
     sfc_sub.surf_type = new_surf_sub
     sfc_sub.z_topo = _cell_to_sub(mesh.z_topo, nc, n_sub)
 
+    calved_mass = ice_diag.get("calved_mass_kgm2")
+    if isinstance(calved_mass, torch.Tensor):
+        model.rad_cache["_ice_calve_kgm2s"] = (calved_mass * is_ocean.to(calved_mass.dtype)) / (
+            C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
+        )
+
     if newly_glaciated_cell.any():
         gl_sub = _cell_to_sub(newly_glaciated_cell, nc, n_sub)
-        sfc_sub.swe_land = torch.where(gl_sub, torch.full_like(sfc_sub.swe_land, SWE_GLACIER_MAX), sfc_sub.swe_land)
-        sfc_sub.swe_max_season = torch.where(gl_sub, torch.full_like(sfc_sub.swe_max_season, SWE_GLACIER_MAX), sfc_sub.swe_max_season)
         sfc_sub.bio.lai = torch.where(gl_sub, torch.zeros_like(sfc_sub.bio.lai), sfc_sub.bio.lai)
         if sfc_sub.bio.lai_evg is not None:
             sfc_sub.bio.lai_evg = torch.where(gl_sub, torch.zeros_like(sfc_sub.bio.lai_evg), sfc_sub.bio.lai_evg)
@@ -1365,12 +1375,6 @@ def _apply_dynamic_icesheet_update(model: AOBAState) -> None:
         if sfc_sub.bio.f_evg is not None:
             sfc_sub.bio.f_evg = torch.where(dg_sub, torch.full_like(sfc_sub.bio.f_evg, 0.5), sfc_sub.bio.f_evg)
         sfc_sub.bio.h_canopy = torch.where(dg_sub, torch.full_like(sfc_sub.bio.h_canopy, 0.5), sfc_sub.bio.h_canopy)
-
-    # Keep active ice-sheet cells replenished to glacier cap since net mass change was transferred to ice.h_ice
-    is_ice_sub = new_surf_sub == SURF_ICESHEET
-    if is_ice_sub.any():
-        sfc_sub.swe_land = torch.where(is_ice_sub, torch.full_like(sfc_sub.swe_land, SWE_GLACIER_MAX), sfc_sub.swe_land)
-        sfc_sub.swe_max_season = torch.where(is_ice_sub, torch.full_like(sfc_sub.swe_max_season, SWE_GLACIER_MAX), sfc_sub.swe_max_season)
 
     remap_atmosphere_and_crm_vertical(model.atmos, model.crm, mesh, model.vgrid, mesh.z_topo_smooth)
     # Recompute Priority-Flood drainage & topographic lake basins after ice-sheet/isostasy topography shift
@@ -1417,7 +1421,7 @@ class GlobalStepDiagnostics:
 _ACCLIM_BIO_ATTRS: tuple[str, ...] = (
     "ema_vis_beam", "ema_vis_diff", "ema_mu0_mid", "ema_temp_mid",
     "ema_vpd_mid", "ema_temp_night", "ema_temp_home", "vcmax25_c3", "jmax25_c3", "r25_c3",
-    "vcmax25_c4", "jmax25_c4", "vpmax25_c4", "r25_c4", "f_c4",
+    "vcmax25_c4", "jmax25_c4", "vpmax25_c4", "r25_c4", "f_c4", "chi_leaf",
 )
 
 
@@ -2603,6 +2607,7 @@ def step_aoba_model(
     temp_sfc_in = temp_sub_0
     pres_1_in = pres_sub_0
     pres_sfc_in = pres_sfc_sub
+    qv_sfc_in = qv_sub_0
     sw1_dir_in = sw1_dir_sub
     sw2_dir_in = sw2_dir_sub
     if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes):
@@ -2611,8 +2616,8 @@ def step_aoba_model(
         if model.maml_land is None:
             model.maml_land = init_maml_subgrid_land_state(sfc_sub.surf_type, sfc_sub.sigma_topo, nc, n_sub)
         if bool(cfg.enable_maml_subgrid_topo):
-            temp_sfc_in, pres_sfc_in, sw1_dir_in = downscale_maml_microclimate(
-                model.maml_land, temp_sub_0, pres_sfc_sub, sw1_dir_sub
+            temp_sfc_in, pres_sfc_in, sw1_dir_in, qv_sfc_in = downscale_maml_microclimate(
+                model.maml_land, temp_sub_0, pres_sfc_sub, sw1_dir_sub, qv_sub=qv_sub_0
             )
             # Scale lowest-layer mid-level pressure by the exact same barometric ratio so
             # Exner ratio (pres_sfc / pres_1)^kappa stays hydrostatically consistent on steep slopes.
@@ -2625,7 +2630,7 @@ def step_aoba_model(
         u_1=u_sub_0 - u_ocn_sub,
         v_1=v_sub_0 - v_ocn_sub,
         temp_1=temp_sfc_in,
-        qv_1=qv_sub_0,
+        qv_1=qv_sfc_in,
         pres_1=pres_1_in,
         pres_sfc=pres_sfc_in,
         z_ref_rel=z_ref_rel_sub,
@@ -2640,6 +2645,7 @@ def step_aoba_model(
         co2_ppmv=model.current_co2_ppmv(),
         dt=dt,
         precomputed_albedos=_pre_alb_sub,
+        dynamic_icesheet_active=bool(cfg.enable_dynamic_icesheet),
     )
 
     # Optional dynamic MAML wetland/floodplain/lake evaporation boost & coupled wave/sea-spray fluxes
@@ -2690,6 +2696,15 @@ def step_aoba_model(
         sfc_diag_sub.evap = omf_l * sfc_diag_sub.evap + f_lake_pre_sub * _cell_to_sub(model.lakes.evap, nc, n_sub)
         sfc_diag_sub.tau_x = omf_l * sfc_diag_sub.tau_x + f_lake_pre_sub * _cell_to_sub(model.lakes.tau_x, nc, n_sub)
         sfc_diag_sub.tau_y = omf_l * sfc_diag_sub.tau_y + f_lake_pre_sub * _cell_to_sub(model.lakes.tau_y, nc, n_sub)
+        rho_sfc_cell = torch.clamp(_sub_to_cell(pres_sfc_sub / (C.R_D * temp_sub_0 * (1.0 + C.ZVIR * qv_sub_0)), nc, n_sub), min=0.1)
+        tau_mag_lk = torch.sqrt(model.lakes.tau_x * model.lakes.tau_x + model.lakes.tau_y * model.lakes.tau_y)
+        ustar_lk = torch.sqrt(tau_mag_lk / rho_sfc_cell)
+        sfc_diag_sub.u_star = omf_l * sfc_diag_sub.u_star + f_lake_pre_sub * _cell_to_sub(ustar_lk, nc, n_sub)
+        t_v1_cell = _sub_to_cell(temp_sub_0 * (1.0 + C.ZVIR * qv_sub_0), nc, n_sub)
+        buoy_lk = (C.GRAVITY / torch.clamp(t_v1_cell, min=180.0)) * (
+            model.lakes.shf / (rho_sfc_cell * C.CP_D) + C.ZVIR * t_v1_cell * (model.lakes.evap / rho_sfc_cell)
+        )
+        sfc_diag_sub.buoy_flux = omf_l * sfc_diag_sub.buoy_flux + f_lake_pre_sub * _cell_to_sub(buoy_lk, nc, n_sub)
         sfc_diag_sub.t_rad_sfc = (
             omf_l * (torch.clamp(sfc_diag_sub.t_rad_sfc, min=150.0) ** 4)
             + f_lake_pre_sub * (torch.clamp(_cell_to_sub(model.lakes.t_rad, nc, n_sub), min=150.0) ** 4)
@@ -2818,6 +2833,10 @@ def step_aoba_model(
         )
         runoff_tot_cell = _sub_to_cell(sfc_diag_sub.runoff_total, nc, n_sub)
         runoff_ice_cell = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
+        ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
+        if isinstance(ice_calve, torch.Tensor):
+            runoff_tot_cell = runoff_tot_cell + ice_calve
+            runoff_ice_cell = runoff_ice_cell + ice_calve
         river_mouth_flux = None
         if bool(cfg.enable_river_routing):
             from aoba.river_routing import init_river_routing_state, step_river_routing_voronoi
@@ -2980,20 +2999,25 @@ def step_aoba_model(
                 atm_4 = ocn_to_atm_mean_batch(model.ocn_coupler, ocn_4, fallback_atm=fb_4)
                 sfc.t_ocean_ml, sfc.m_seaice, sfc.swe_seaice, sfc.h_ocean_ml = atm_4[0], atm_4[1], atm_4[2], atm_4[3]
     else:
-        if bool(cfg.enable_river_routing) and bool(cfg.enable_dynamic_lakes) and model.lakes is not None:
+        if bool(cfg.enable_river_routing):
             from aoba.river_routing import init_river_routing_state, step_river_routing_voronoi
 
             runoff_tot_cell = _sub_to_cell(sfc_diag_sub.runoff_total, nc, n_sub)
             runoff_ice_cell = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
             if model.river is None:
                 model.river = init_river_routing_state(mesh, device=runoff_tot_cell.device)
+            lake_arg = model.lakes if (bool(cfg.enable_dynamic_lakes) and model.lakes is not None) else None
             step_river_routing_voronoi(
                 model.river,
                 torch.clamp(runoff_tot_cell - runoff_ice_cell, min=0.0),
                 mesh.area_cell,
                 dt,
-                lake_state=model.lakes,
+                lake_state=lake_arg,
             )
+        ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
+        runoff_ice_ekman = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
+        if isinstance(ice_calve, torch.Tensor):
+            runoff_ice_ekman = runoff_ice_ekman + ice_calve
         step_ekman_ocean_voronoi(
             ocn=model.ocn,
             sfc=sfc,
@@ -3001,7 +3025,7 @@ def step_aoba_model(
             tau_x_sfc=_sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub),
             tau_y_sfc=_sub_to_cell(sfc_diag_sub.tau_y, nc, n_sub),
             f_seaice=_sub_to_cell(sfc_diag_sub.f_seaice, nc, n_sub),
-            runoff_glacier=_sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub),
+            runoff_glacier=runoff_ice_ekman,
             dt=dt,
         )
     dt1_sub = _cell_to_sub(sfc.t_ocean_ml - t1_cell_before, nc, n_sub)
@@ -5565,6 +5589,7 @@ def step_aoba_model(
                 riv_n_bgc, riv_c_bgc, alk_bgc, riv_fe_bgc = step_river_solute_routing(
                     model.river, mesh.area_cell, dt,
                     n_leach_kgn_m2s=n_leach_c, c_export_kgc_m2s=c_exp_c, alk_src_mol_m2s=alk_src_riv, t_sfc_k=t_air,
+                    lake_state=model.lakes if bool(cfg.enable_dynamic_lakes) else None,
                 )
             dep_stride = max(int(cfg.ocean_stride), 1) if has_indep_ocn else 1
             dep_dt = dt
@@ -6075,6 +6100,7 @@ def step_aoba_model(
                     c_export_kgc_m2s=c_exp_c,
                     alk_src_mol_m2s=alk_src_riv,
                     t_sfc_k=t_air,
+                    lake_state=model.lakes if bool(cfg.enable_dynamic_lakes) else None,
                 )
 
             # Accumulate coarse atmospheric/river BGC deposition fluxes across ocean_stride for exact mass-conserving OG7 transfer
@@ -6372,8 +6398,29 @@ def step_aoba_model(
                 lai_cell=sfc.bio.lai,
             )
     month_idx = model.calendar.date_at(model.sim_time_sec).month - 1
-    clim.month_temp_sum_c[month_idx] += (t_air - C.T_FREEZE)
-    clim.month_precip_mm[month_idx] += precip_tot * dt
+    if month_idx == 0 and clim.last_month_idx == 11:
+        decay = 0.80
+        clim.month_temp_sum_c.mul_(decay)
+        clim.month_precip_mm.mul_(decay)
+        if clim.month_temp_comp.numel() == clim.month_temp_sum_c.numel():
+            clim.month_temp_comp.mul_(decay)
+        if clim.month_precip_comp.numel() == clim.month_precip_mm.numel():
+            clim.month_precip_comp.mul_(decay)
+        clim.month_steps.mul_(decay)
+        clim.month_days_accum.mul_(decay)
+    clim.last_month_idx = month_idx
+
+    if clim.month_temp_comp.numel() == clim.month_temp_sum_c.numel():
+        from aoba.surface import _kahan_add
+        ts_m, tc_m = _kahan_add(clim.month_temp_sum_c[month_idx], t_air - C.T_FREEZE, clim.month_temp_comp[month_idx])
+        clim.month_temp_sum_c[month_idx] = ts_m
+        clim.month_temp_comp[month_idx] = tc_m
+        ps_m, pc_m = _kahan_add(clim.month_precip_mm[month_idx], precip_tot * dt, clim.month_precip_comp[month_idx])
+        clim.month_precip_mm[month_idx] = ps_m
+        clim.month_precip_comp[month_idx] = pc_m
+    else:
+        clim.month_temp_sum_c[month_idx] += (t_air - C.T_FREEZE)
+        clim.month_precip_mm[month_idx] += precip_tot * dt
     clim.month_steps[month_idx] += 1.0
     clim.month_days_accum[month_idx] += dt / C.SECONDS_PER_DAY
 
@@ -6517,7 +6564,7 @@ def diagnose_model_koppen_geiger(model: AOBAState) -> tuple[torch.Tensor, torch.
     """Diagnose emergent 30-class & 5-major-group Köppen-Geiger maps from accumulated monthly means."""
     clim = model.clim
     steps_safe = torch.clamp(clim.month_steps, min=1.0)
-    days_safe = torch.clamp(clim.month_days_accum, min=1.0e-3)
+    days_safe = torch.clamp(clim.month_days_accum, min=1.0)
     t_mon_c = clim.month_temp_sum_c / steps_safe
     # Normalize accumulated precipitation to standard 30.437-day month equivalent [mm month^-1]
     p_mon_mm = clim.month_precip_mm * ((C.DAYS_PER_YEAR / 12.0) / days_safe)

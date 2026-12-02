@@ -1848,39 +1848,46 @@ kernel void rad_ckd_col(
     }
 }
 
-inline float2 sfc_dai_band(float lc, float mu_s, float omega, float alb_g_dir, float alb_g_dif) {
-    float k_opt = 0.5f / mu_s;
-    float tmp_as = 0.5f * omega * (0.5f / (0.5f + mu_s)) * (
-        1.0f - (mu_s / (0.5f + mu_s)) * log((0.5f + mu_s) / mu_s)
-    );
-    float beta_0 = clamp(((1.0f + k_opt) * tmp_as) / (omega * k_opt), 0.05f, 0.95f);
+inline float2 sfc_dai_band(
+    float lc_dir, float lc_dif, float mu_s, float omega,
+    float g_mu, float mu_bar, float phi1, float phi2,
+    float alb_g_dir, float alb_g_dif
+) {
+    float k_opt = g_mu / mu_s;
+    float beta = 0.5f;
+    float b_ss = max(g_mu + mu_s * phi2, 1.0e-4f);
+    float a_ss = max(mu_s * phi1, 1.0e-5f);
+    float tmp_as = 0.5f * omega * (g_mu / b_ss) * (1.0f - (a_ss / b_ss) * aoba_log1p_f(b_ss / a_ss));
+    float beta_0 = clamp(((1.0f + mu_bar * k_opt) * tmp_as) / max(omega * mu_bar * k_opt, 1.0e-5f), 0.05f, 0.95f);
 
-    float b = 1.0f - 0.5f * omega;
-    float c = 0.5f * omega;
-    float h = sqrt(b * b - c * c);
-    float p1 = b + h;
-    float p2 = b - h;
-
-    float s1 = exp(-min(h * lc, 40.0f));
-    float s2 = exp(-min(k_opt * lc, 40.0f));
+    float b = 1.0f - (1.0f - beta) * omega;
+    float c = omega * beta;
+    float h = sqrt(b * b - c * c) / mu_bar;
+    float p1 = b + mu_bar * h;
+    float p2 = b - mu_bar * h;
 
     // Diffuse (overflow-free s1-scaled Sellers 1985 / Dai et al. 2004 solution)
     float q1_dif = 1.0f - alb_g_dif * p1 / c;
     float q2_dif = 1.0f - alb_g_dif * p2 / c;
-    float d1_sc = p1 * q2_dif - p2 * q1_dif * (s1 * s1);
+    float s1_d = exp(-min(h * lc_dif, 40.0f));
+    float d1_sc = p1 * q2_dif - p2 * q1_dif * (s1_d * s1_d);
     float d1_safe = (fabs(d1_sc) < 1.0e-7f) ? 1.0e-7f : d1_sc;
     float h7 = c * q2_dif / d1_safe;
-    float h8_over_s1 = -c * q1_dif * s1 / d1_safe;
-    float alb_dif = clamp(h7 + s1 * h8_over_s1, 0.0f, 1.0f);
+    float h8_over_s1 = -c * q1_dif * s1_d / d1_safe;
+    float alb_dif = clamp(h7 + s1_d * h8_over_s1, 0.0f, 1.0f);
 
     // Direct (exact 2x2 Cramer solution in overflow-free s1-scaled form)
-    float sigma_raw = k_opt * k_opt - (b * b - c * c);
+    float s1 = exp(-min(h * lc_dir, 40.0f));
+    float s2 = exp(-min(k_opt * lc_dir, 40.0f));
+    float mk = mu_bar * k_opt;
+    float sigma_raw = mk * mk - (b * b - c * c);
     float k_reg = (fabs(sigma_raw) < 1.0e-4f) ? (k_opt + 2.0e-4f) : k_opt;
-    float sigma = k_reg * k_reg - (b * b - c * c);
-    float d_coef = omega * k_reg * beta_0;
-    float f_coef = omega * k_reg * (1.0f - beta_0);
-    float h1 = -d_coef * (b - k_reg) - c * f_coef;
-    float h4 = -f_coef * (b + k_reg) - c * d_coef;
+    float mk_reg = mu_bar * k_reg;
+    float sigma = mk_reg * mk_reg - (b * b - c * c);
+    float d_coef = omega * mk_reg * beta_0;
+    float f_coef = omega * mk_reg * (1.0f - beta_0);
+    float h1 = -d_coef * (b - mk_reg) - c * f_coef;
+    float h4 = -f_coef * (b + mk_reg) - c * d_coef;
 
     float q1_dir = 1.0f - alb_g_dir * p1 / c;
     float q2_dir = 1.0f - alb_g_dir * p2 / c;
@@ -1906,24 +1913,33 @@ kernel void surface_albedos_col(
     device const float* m_seaice     [[buffer(8)]],
     device const float* swe_seaice   [[buffer(9)]],
     device const float* mu0          [[buffer(10)]],
-    device float* out_8              [[buffer(11)]],
-    device const float* sfc_consts   [[buffer(12)]],
-    constant uint& M                 [[buffer(13)]],
+    device const float* chi_leaf_in  [[buffer(11)]],
+    device const float* bc_snow_in   [[buffer(12)]],
+    device const float* dust_snow_in [[buffer(13)]],
+    device float* out_8              [[buffer(14)]],
+    device const float* sfc_consts   [[buffer(15)]],
+    constant ulong4& u_dim           [[buffer(16)]],  // [M, has_chi, has_imp, 0]
     uint col                         [[thread_position_in_grid]]
 ) {
+    uint M = uint(u_dim.x);
     if (col >= M) return;
+    bool has_chi = (uint(u_dim.y) != 0u);
+    bool has_imp = (uint(u_dim.z) != 0u);
 
-    float ALB_SN_VN = sfc_consts[0];
-    float ALB_SN_NN = sfc_consts[1];
-    float ALB_SN_VO = sfc_consts[2];
-    float ALB_SN_NO = sfc_consts[3];
-    float RHO_SNOW  = sfc_consts[4];
-    float SOIL_POR  = sfc_consts[5];
-    float MC_ICE_CR = sfc_consts[6];
-    float ALB_SI_V  = sfc_consts[7];
-    float ALB_SI_N  = sfc_consts[8];
-    float L_SCAT_V  = sfc_consts[9];
-    float L_SCAT_N  = sfc_consts[10];
+    float ALB_SN_VN   = sfc_consts[0];
+    float ALB_SN_NN   = sfc_consts[1];
+    float ALB_SN_VO   = sfc_consts[2];
+    float ALB_SN_NO   = sfc_consts[3];
+    float RHO_SNOW    = sfc_consts[4];
+    float SOIL_POR    = sfc_consts[5];
+    float MC_ICE_CR   = sfc_consts[6];
+    float ALB_SI_V    = sfc_consts[7];
+    float ALB_SI_N    = sfc_consts[8];
+    float L_SCAT_V    = sfc_consts[9];
+    float L_SCAT_N    = sfc_consts[10];
+    float L_CROWN_MIN = sfc_consts[11];
+    float CHI_MIN     = sfc_consts[12];
+    float CHI_MAX     = sfc_consts[13];
 
     int st = surf_type[col];
     bool is_ocean = (st == 0);
@@ -1948,6 +1964,13 @@ kernel void surface_albedos_col(
     float h_exp = (1.0f - a_sn) * h0 + a_sn * h_buried;
     float lai_exp = (1.0f - a_sn) * lai_0 + a_sn * lai_buried;
 
+    float d_frac = 0.0f;
+    if (has_imp) {
+        float bc_m = max(bc_snow_in[col], 0.0f);
+        float du_m = max(dust_snow_in[col], 0.0f);
+        d_frac = clamp(180.0f * sqrt(bc_m) + 3.5f * sqrt(du_m), 0.0f, 0.45f);
+    }
+
     float alb_vd, alb_vf, alb_nd, alb_nf, f_ice;
     if (is_ocean) {
         f_ice = clamp(sqrt(max(m_seaice[col], 0.0f) / MC_ICE_CR), 0.0f, 1.0f);
@@ -1955,7 +1978,7 @@ kernel void surface_albedos_col(
         float ocn_dir = clamp(0.026f / (pow(mu, 1.7f) + 0.065f) + 0.15f * (mu - 0.1f) * (mu - 0.5f) * (mu - 1.0f), 0.02f, 0.40f);
         float ocn_dif = 0.06f;
         float f_sn_ice = tanh(max(swe_seaice[col], 0.0f) / 15.0f);
-        float ice_vis = (1.0f - f_sn_ice) * ALB_SI_V + f_sn_ice * ALB_SN_VN;
+        float ice_vis = ((1.0f - f_sn_ice) * ALB_SI_V + f_sn_ice * ALB_SN_VN) * (1.0f - d_frac);
         float ice_nir = (1.0f - f_sn_ice) * ALB_SI_N + f_sn_ice * ALB_SN_NN;
         alb_vd = (1.0f - f_ice) * ocn_dir + f_ice * ice_vis;
         alb_vf = (1.0f - f_ice) * ocn_dif + f_ice * ice_vis;
@@ -1963,19 +1986,27 @@ kernel void surface_albedos_col(
         alb_nf = (1.0f - f_ice) * ocn_dif + f_ice * ice_nir;
     } else {
         f_ice = 0.0f;
-        float sage = snow_age[col];
-        float f_alb = clamp(sage / (1.0f + max(sage, 0.0f)), 0.0f, 0.999f);
-        float vis0 = ALB_SN_VN + f_alb * (ALB_SN_VO - ALB_SN_VN);
-        float nir0 = ALB_SN_NN + f_alb * (ALB_SN_NO - ALB_SN_NN);
-        float mu_c = clamp(mu_in, 0.0f, 1.0f);
-        float om_mu = 1.0f - mu_c;
-        float om_mu2 = om_mu * om_mu;
-        float zen_dir = 0.4f * om_mu2 * om_mu2 * om_mu;
-        float zen_dif = 0.4f * 0.0058176653f;  // (1 - cos(50 deg))^5
-        float sn_vd = clamp(vis0 + (1.0f - vis0) * zen_dir, 0.05f, 0.98f);
-        float sn_vf = clamp(vis0 + (1.0f - vis0) * zen_dif, 0.05f, 0.98f);
-        float sn_nd = clamp(nir0 + (1.0f - nir0) * zen_dir, 0.05f, 0.95f);
-        float sn_nf = clamp(nir0 + (1.0f - nir0) * zen_dif, 0.05f, 0.95f);
+        float sn_vd, sn_vf, sn_nd, sn_nf;
+        if (is_ice && (sn <= 1.0e-2f)) {
+            sn_vd = 0.55f * (1.0f - d_frac);
+            sn_vf = 0.55f * (1.0f - d_frac);
+            sn_nd = 0.35f;
+            sn_nf = 0.35f;
+        } else {
+            float sage = snow_age[col];
+            float f_alb = clamp(sage / (1.0f + max(sage, 0.0f)), 0.0f, 0.999f);
+            float vis0 = ALB_SN_VN + f_alb * (ALB_SN_VO - ALB_SN_VN);
+            float nir0 = ALB_SN_NN + f_alb * (ALB_SN_NO - ALB_SN_NN);
+            float mu_c = clamp(mu_in, 0.0f, 1.0f);
+            float om_mu = 1.0f - mu_c;
+            float om_mu2 = om_mu * om_mu;
+            float zen_dir = 0.4f * om_mu2 * om_mu2 * om_mu;
+            float zen_dif = 0.4f * 0.0058176653f;  // (1 - cos(50 deg))^5
+            sn_vd = clamp(vis0 + (1.0f - vis0) * zen_dir, 0.05f, 0.98f) * (1.0f - d_frac);
+            sn_vf = clamp(vis0 + (1.0f - vis0) * zen_dif, 0.05f, 0.98f) * (1.0f - d_frac);
+            sn_nd = clamp(nir0 + (1.0f - nir0) * zen_dir, 0.05f, 0.95f);
+            sn_nf = clamp(nir0 + (1.0f - nir0) * zen_dif, 0.05f, 0.95f);
+        }
 
         float wet = clamp(w_liq_top[col] / SOIL_POR, 0.0f, 1.0f);
         float dry_pow = (1.0f - wet) * sqrt(max(1.0f - wet, 0.0f));
@@ -1991,9 +2022,21 @@ kernel void surface_albedos_col(
         if (lc < 1.0e-3f) {
             alb_vd = gv_dir; alb_vf = gv_dif; alb_nd = gn_dir; alb_nf = gn_dif;
         } else {
-            float mu_s = max(mu_in, 0.02f);
-            float2 v = sfc_dai_band(lc, mu_s, L_SCAT_V, gv_dir, gv_dif);
-            float2 n = sfc_dai_band(lc, mu_s, L_SCAT_N, gn_dir, gn_dif);
+            float mu_s = clamp(mu_in, 0.02f, 1.0f);
+            float chi_v = has_chi ? clamp(chi_leaf_in[col], CHI_MIN, CHI_MAX) : 0.0f;
+            float phi1 = has_chi ? clamp(0.5f - 0.633f * chi_v - 0.330f * chi_v * chi_v, 0.05f, 0.95f) : 0.5f;
+            float phi2 = has_chi ? (0.877f * (1.0f - 2.0f * phi1)) : 0.0f;
+            float g_mu = aoba_rg_g_mu_f(mu_s, chi_v, has_chi, CHI_MIN, CHI_MAX);
+            float mu_bar = aoba_rg_mu_bar_f(chi_v, has_chi, CHI_MIN, CHI_MAX);
+            float k_db0 = g_mu / mu_s;
+            float om_b = aoba_omega_clump_f(lc, k_db0, mu_s, g_mu, L_CROWN_MIN);
+            float mu_d = clamp(0.55f * mu_bar, 0.25f, 0.90f);
+            float k_d0 = 1.0f / mu_bar;
+            float om_d = aoba_omega_clump_f(lc, k_d0, mu_d, k_d0 * mu_d, L_CROWN_MIN);
+            float lc_dir = om_b * lc;
+            float lc_dif = om_d * lc;
+            float2 v = sfc_dai_band(lc_dir, lc_dif, mu_s, L_SCAT_V, g_mu, mu_bar, phi1, phi2, gv_dir, gv_dif);
+            float2 n = sfc_dai_band(lc_dir, lc_dif, mu_s, L_SCAT_N, g_mu, mu_bar, phi1, phi2, gn_dir, gn_dif);
             alb_vd = v.x; alb_vf = v.y; alb_nd = n.x; alb_nf = n.y;
         }
     }
@@ -2257,7 +2300,7 @@ kernel void two_leaf_gas_exchange_col(
 
     float ls_sun = l_sun[col];
     float ls_sh = l_sh[col];
-    float g0_mol = (ls_sun + ls_sh > 0.01f) ? (0.002f * ws) : 0.0f;
+    float g0_mol = (ls_sun + ls_sh > 0.01f) ? (0.002f * ws * clamp(lc, 0.0f, 1.0f)) : 0.0f;
     float eta_25 = exp(-3.719f + 580.0f / (298.15f - 138.0f));
     float phi_20 = 0.656f;
 
@@ -2333,7 +2376,6 @@ kernel void two_leaf_gas_exchange_col(
         float j_4 = (b4 - sqrt(max(b4 * b4 - 4.0f * THETA_NRH * ip3 * jm4, 0.0f))) / (2.0f * THETA_NRH);
         float sig4 = 1.0f / (1.0f + exp(-0.35f * ((tl - T_FREEZE) - 12.0f)));
         float al4 = 0.20f * (1.0f - PHI_LEAK_C4) * j_4 * sig4;
-        float acj4 = min(vc4, al4);
         float rd4 = r25_4 * fr * f_kok;
 
         float molar_vol = R_GAS * tl / p_s;
@@ -2366,8 +2408,11 @@ kernel void two_leaf_gas_exchange_col(
 
             float chi4 = clamp(xi4 / (xi4 + sqrt_ds), 0.05f, 0.92f);
             float cm4 = chi4 * cs_pa;
+            float cbs4 = 10.0f * cm4;
+            float gamma4 = 0.1f * gamma3;
+            float ac4_lim = vc4 * max((cbs4 - gamma4) / (cbs4 + km3), 0.0f);
             float ap4 = (1.0f - PHI_LEAK_C4) * vp4 * cm4 / max(cm4 + kp4, 0.5f);
-            float gpp4 = min(acj4, ap4);
+            float gpp4 = min(min(ac4_lim, al4), ap4);
             float an4_pos = max(gpp4 - rd4, 0.0f);
             float gsw4_mol = 1.6f * (an4_pos * 1.0e-6f) / max(cs_mol * (1.0f - chi4), 1.0e-6f);
 
@@ -5663,6 +5708,7 @@ kernel void surface_land_newton_jac_col(
     bool has_sun  = (flags & 2u) != 0u;
     bool has_sh   = (flags & 4u) != 0u;
     bool has_snow = (flags & 8u) != 0u;
+    bool is_ice   = (flags & 16u) != 0u;
 
     float ga_land  = pb_out[i];
     float gb_sun   = pb_out[N + i];
@@ -5808,7 +5854,7 @@ kernel void surface_land_newton_jac_col(
     float t_sh_new  = clamp(t_sh  + dt1, 150.0f, 370.0f);
     float t_gnd_new = clamp(t_gnd + dt2, 150.0f, 370.0f);
 
-    float melt_excess_t = (has_snow && t_gnd_new > t_freeze) ? (t_gnd_new - t_freeze) : 0.0f;
+    float melt_excess_t = ((has_snow || is_ice) && t_gnd_new > t_freeze) ? (t_gnd_new - t_freeze) : 0.0f;
     float t_gnd_final = t_gnd_new - melt_excess_t;
 
     jac_out[i]           = t_sun_new;
@@ -5871,16 +5917,20 @@ kernel void surface_ocean_seaice_post_col(
     device const float* lw_down_in      [[buffer(19)]],
     device const float* precip_snow_in  [[buffer(20)]],
     device const float* mu0_in          [[buffer(21)]],
-    device float* ocn_out               [[buffer(22)]],  // [9, N]
-    constant uint& n_tot                [[buffer(23)]],
-    constant float4& f_p0               [[buffer(24)]],  // [dt, emiss_ocn, sig, t_freeze]
-    constant float4& f_p1               [[buffer(25)]],  // [t_freeze_ocn, l_v0, l_s0, l_f0]
-    constant float4& f_p2               [[buffer(26)]],  // [rho_sw, cp_sw, rho_si, k_si]
-    constant float4& f_p3               [[buffer(27)]],  // [rho_snow, k_snow, alb_si_v, alb_si_n]
-    constant float4& f_p4               [[buffer(28)]],  // [alb_sn_v, alb_sn_n, 0, 0]
+    device const float* bc_snow_in      [[buffer(22)]],
+    device const float* dust_snow_in    [[buffer(23)]],
+    device float* ocn_out               [[buffer(24)]],  // [9, N]
+    constant ulong4& u_dim              [[buffer(25)]],  // [n_tot, has_imp, 0, 0]
+    constant float4& f_p0               [[buffer(26)]],  // [dt, emiss_ocn, sig, t_freeze]
+    constant float4& f_p1               [[buffer(27)]],  // [t_freeze_ocn, l_v0, l_s0, l_f0]
+    constant float4& f_p2               [[buffer(28)]],  // [rho_sw, cp_sw, rho_si, k_si]
+    constant float4& f_p3               [[buffer(29)]],  // [rho_snow, k_snow, alb_si_v, alb_si_n]
+    constant float4& f_p4               [[buffer(30)]],  // [alb_sn_v, alb_sn_n, 0, 0]
     uint i                              [[thread_position_in_grid]])
 {
+    uint n_tot = uint(u_dim.x);
     if (i >= n_tot) return;
+    bool has_imp = (uint(u_dim.y) != 0u);
     uint N = n_tot;
     float dt        = f_p0.x;
     float emiss_ocn = f_p0.y;
@@ -5959,8 +6009,14 @@ kernel void surface_ocean_seaice_post_col(
     float dqsi_dT = qsat_si * (21.8745584f * (t_frz - 7.66f)) / (d_ti * d_ti);
     float denom_si = rho_cp_ga + l_s0 * rho_sfc * ga_q * dqsi_dT + cond_ice + 4.0f * emiss_ocn * sig * t_si_3;
 
+    float d_frac_imp = 0.0f;
+    if (has_imp) {
+        float bc_m = max(bc_snow_in[i], 0.0f);
+        float du_m = max(dust_snow_in[i], 0.0f);
+        d_frac_imp = clamp(180.0f * sqrt(bc_m) + 3.5f * sqrt(du_m), 0.0f, 0.45f);
+    }
     float f_sn_ice = tanh(max(swe_si, 0.0f) / 15.0f);
-    float ice_vis = (1.0f - f_sn_ice) * alb_si_v + f_sn_ice * alb_sn_v;
+    float ice_vis = ((1.0f - f_sn_ice) * alb_si_v + f_sn_ice * alb_sn_v) * (1.0f - d_frac_imp);
     float ice_nir = (1.0f - f_sn_ice) * alb_si_n + f_sn_ice * alb_sn_n;
     float sw_abs_si = (sw1_d + sw1_f) * (1.0f - ice_vis) + (sw2_d + sw2_f) * (1.0f - ice_nir);
 
@@ -5971,11 +6027,16 @@ kernel void surface_ocean_seaice_post_col(
     float dt_si = t_si_new - t_si;
 
     float shf_si = shf_si0 + rho_cp_ga * dt_si;
-    float subl_si = subl_si0 + rho_sfc * ga_q * dqsi_dT * dt_si;
+    float subl_si_raw = subl_si0 + rho_sfc * ga_q * dqsi_dT * dt_si;
+    float subl_si_cap = (swe_si + m_si) / max(f_ice * dt, 1.0f) + p_sn;
+    float subl_si = (f_ice > 1.0e-4f) ? min(subl_si_raw, subl_si_cap) : subl_si_raw;
     float lhf_si = l_s0 * subl_si;
     float g_oi_up = cond_ice * (t_frz_ocn - t_si_new);
 
-    float swe_si_mid = max(swe_si + f_ice * dt * (p_sn - max(subl_si, 0.0f)), 0.0f);
+    float swe_si_raw = swe_si + f_ice * dt * (p_sn - subl_si);
+    float dm_si_subl_ex = max(-swe_si_raw, 0.0f);
+    float swe_si_mid = max(swe_si_raw, 0.0f);
+    float m_si_avail = max(m_si - dm_si_subl_ex, 0.0f);
     float q_top_melt = f_ice * si_melt_ex * denom_si;
     float sn_si_melt = min(q_top_melt * dt / l_f0, swe_si_mid);
     float swe_si_next = swe_si_mid - sn_si_melt;
@@ -5992,8 +6053,8 @@ kernel void surface_ocean_seaice_post_col(
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
     float e_basal_melt = cw_ml * max(t_ml_prov - t_frz_ocn, 0.0f);
     float m_freeze = e_freeze / l_f0;
-    float m_melt = min((e_basal_melt + q_rem_melt) / l_f0, m_si + m_freeze);
-    float m_si_next = max(m_si + m_freeze - m_melt, 0.0f);
+    float m_melt = min((e_basal_melt + q_rem_melt) / l_f0, m_si_avail + m_freeze);
+    float m_si_next = max(m_si_avail + m_freeze - m_melt, 0.0f);
     // Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - l_f0 * (m_si_next - m_si) == q_rem_melt
     float dt_ml_lat = (q_rem_melt + l_f0 * (m_freeze - m_melt)) / cw_ml;
     // Neumaier compensated summation #2
@@ -8049,7 +8110,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float dt_yr = dt / sec_yr;
     float inv_dt = 1.0f / max(dt, 1.0f);
 
-    // Unpack forcing [15, M]
+    // Unpack forcing [16, M]
     float gpp_umol = f_in[i];
     float rleaf_umol = f_in[M + i];
     float h_canopy = max(f_in[2u * M + i], 0.0f);
@@ -8065,6 +8126,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float cg_rate = max(f_in[12u * M + i], 0.0f);
     float fc4_in = clamp(f_in[13u * M + i], 0.0f, 1.0f);
     float slope_tan = clamp(f_in[14u * M + i], 0.0f, 0.75f);
+    float lai_in = max(f_in[15u * M + i], 0.25f);
 
     float c_leaf = c_1d_io[i];
     float c_root = c_1d_io[M + i];
@@ -8142,6 +8204,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float nturn_l_tot = 0.0f, nturn_r_tot = 0.0f, nturn_w_tot = 0.0f;
     float nturn_l_lit = 0.0f, nturn_r_lit = 0.0f;
     float n_in_l = 0.0f, n_in_r = 0.0f, n_in_w = 0.0f;
+    float n_minz_l = 0.0f, n_minz_r = 0.0f, n_minz_w = 0.0f, n_minz_tot = 0.0f;
     float u_soil = 0.0f, bnf_sym = 0.0f, bnf_asym = 0.0f;
     if (enable_n) {
         float nl = n_1d_io[i];
@@ -8151,7 +8214,7 @@ kernel void land_carbon_cn_fire_prep_tile(
 
         float f_cold_n = 1.0f / (1.0f + exp(t0_c * 0.2f));
         float lma_kgc = 0.045f + 0.055f * clamp(fevg_in, 0.0f, 1.0f) + 0.025f * f_cold_n + 0.035f * (1.0f - phi_prev);
-        float vc25 = clamp(vc25_in, 5.0f, 200.0f);
+        float vc25 = clamp(vc25_in / lai_in, 5.0f, 200.0f);
         float n_area_opt = 1.76e-5f * vc25 + 0.016f * lma_kgc;
         float cn_leaf_opt = clamp(lma_kgc / max(n_area_opt, 1.0e-4f), 15.0f, 65.0f);
 
@@ -8181,7 +8244,7 @@ kernel void land_carbon_cn_fire_prep_tile(
         float d_n_rem = max(d_n_net - u_soil, 0.0f);
         float tc_bnf = clamp(t0_c, -15.0f, 45.0f);
         float ex_b = clamp(-3.62f + 0.27f * tc_bnf * (1.0f - 0.5f * tc_bnf / 25.15f), -6.0f, 4.0f);
-        float cost_fix = clamp(5.0f * (exp(-ex_b) - 1.0f) + 5.0f, 4.0f, 200.0f);
+        float cost_fix = clamp(5.0f * (exp(-ex_b) - 1.0f) + 5.0f, 4.0f, 5000.0f);
         float c_bnf_cap = 0.022f * pos_in;
         bnf_sym = min(d_n_rem, c_bnf_cap / cost_fix);
         float c_bnf_spent = bnf_sym * cost_fix;
@@ -8200,6 +8263,23 @@ kernel void land_carbon_cn_fire_prep_tile(
 
         pos_in = max(pos_in - c_bnf_spent, 0.0f);
         ra_eff += c_bnf_spent * inv_dt;
+
+        // Enforce maximum physiological tissue C:N stoichiometry via overflow respiration
+        float stoich_min_r = f_leaf * (1.0f / 65.0f) + f_root * (1.0f / 67.5f) + f_wood * (1.0f / 375.0f);
+        float c_max_stoich = n_sup / max(stoich_min_r, 1.0e-8f);
+        float r_excess = max(pos_in - c_max_stoich, 0.0f);
+        pos_in = max(pos_in - r_excess, 0.0f);
+        ra_eff += r_excess * inv_dt;
+
+        if (neg_cap > 0.0f) {
+            float draw_l = min(neg_cap * (c_leaf / live_tot) / max(c_leaf, 1.0e-8f), 1.0f);
+            float draw_r = min(neg_cap * (c_root / live_tot) / max(c_root, 1.0e-8f), 1.0f);
+            float draw_w = min(neg_cap * (c_wood / live_tot) / max(c_wood, 1.0e-8f), 1.0f);
+            n_minz_l = max(nl, 0.0f) * draw_l;
+            n_minz_r = max(nr, 0.0f) * draw_r;
+            n_minz_w = max(nw, 0.0f) * draw_w;
+            n_minz_tot = n_minz_l + n_minz_r + n_minz_w;
+        }
     }
 
     // Carbon growth + turnover (Neumaier/Kahan)
@@ -8277,9 +8357,9 @@ kernel void land_carbon_cn_fire_prep_tile(
         float nlc = n_1d_io[6u * M + i], nrc = n_1d_io[7u * M + i], nwc = n_1d_io[8u * M + i];
         float nlfc = n_1d_io[9u * M + i], nlsc = n_1d_io[10u * M + i], nminc = n_1d_io[11u * M + i];
 
-        { float d=(n_in_l-nturn_l_tot)+nlc; float t=nl+d; nlc=(fabs(nl)>=fabs(d))?((nl-t)+d):((d-t)+nl); nl=t; }
-        { float d=(n_in_r-nturn_r_tot)+nrc; float t=nr+d; nrc=(fabs(nr)>=fabs(d))?((nr-t)+d):((d-t)+nr); nr=t; }
-        { float d=(n_in_w-nturn_w_tot)+nwc; float t=nw+d; nwc=(fabs(nw)>=fabs(d))?((nw-t)+d):((d-t)+nw); nw=t; }
+        { float d=(n_in_l-nturn_l_tot-n_minz_l)+nlc; float t=nl+d; nlc=(fabs(nl)>=fabs(d))?((nl-t)+d):((d-t)+nl); nl=t; }
+        { float d=(n_in_r-nturn_r_tot-n_minz_r)+nrc; float t=nr+d; nrc=(fabs(nr)>=fabs(d))?((nr-t)+d):((d-t)+nr); nr=t; }
+        { float d=(n_in_w-nturn_w_tot-n_minz_w)+nwc; float t=nw+d; nwc=(fabs(nw)>=fabs(d))?((nw-t)+d):((d-t)+nw); nw=t; }
         { float d=(nturn_l_lit+nturn_r_lit)+nlfc; float t=nlf+d; nlfc=(fabs(nlf)>=fabs(d))?((nlf-t)+d):((d-t)+nlf); nlf=t; }
         { float d=nturn_w_tot+nlsc; float t=nls+d; nlsc=(fabs(nls)>=fabs(d))?((nls-t)+d):((d-t)+nls); nls=t; }
 
@@ -8326,7 +8406,7 @@ kernel void land_carbon_cn_fire_prep_tile(
         }
 
         float n_dep_in = n_dep_s * dt;
-        float dn_bio = n_dep_in + bnf_asym + n_min_lit + n_min_soil - u_soil;
+        float dn_bio = n_dep_in + bnf_asym + n_min_lit + n_min_soil + n_minz_tot - u_soil;
         { float d=dn_bio+nminc; float t=nmin+d; nminc=(fabs(nmin)>=fabs(d))?((nmin-t)+d):((d-t)+nmin); nmin=t; }
 
         float nmin_pos = max(nmin, 0.0f);
@@ -8367,14 +8447,14 @@ kernel void land_carbon_cn_fire_prep_tile(
     float c_fuel_100h = max(c_ls, 0.0f);
     float w_1h = c_fuel_1h / max(c_fuel_1h + c_fuel_100h, 1.0e-6f);
     float fuel_surf = c_fuel_1h + 0.65f * c_fuel_100h;
-    float f_fuel = clamp((fuel_surf - 0.08f) / 0.38f, 0.0f, 1.0f);
+    float f_fuel = clamp((fuel_surf - 0.12f) / 0.38f, 0.0f, 1.0f);
     float r_m_1h = clamp(1.0f - fdi * (1.0f - 0.30f * sat_0), 0.04f, 1.0f);
     float r_m_100h = clamp(1.0f - 0.72f * fdi * (1.0f - 0.55f * sat_0), 0.08f, 1.0f);
     float r_m = w_1h * r_m_1h + (1.0f - w_1h) * r_m_100h;
     float eta_m = clamp(1.0f + r_m * (-2.59f + r_m * (5.11f - 3.52f * r_m)), 0.0f, 1.0f);
     float eta_m_100h = clamp(1.0f + r_m_100h * (-2.59f + r_m_100h * (5.11f - 3.52f * r_m_100h)), 0.0f, 1.0f);
     float grass_ros_w = clamp(0.65f * fc4_in + 0.35f * w_1h * (1.0f - tanh(h_canopy * 0.25f)), 0.0f, 1.0f);
-    float ros_base = 3.2f + 5.3f * grass_ros_w;
+    float ros_base = 3.5f + 5.0f * grass_ros_w;
     float u_fwd = max(u10_ms, 0.0f) * (1.0f - 0.45f * tanh(h_canopy * 0.125f));
     float u_fwd_mmin = u_fwd * 60.0f;
     float u_fwd_cap = min(u_fwd_mmin, 1200.0f);
@@ -8448,10 +8528,11 @@ kernel void land_carbon_fire_commit_tile(
     float l_eff = f_p1.y * (0.30f + 0.70f * pm);
     float f_n_vol = f_p1.z;
 
+    float f_comb_lit = f_p1.w;
     float cl = c_1d_io[i], cw = c_1d_io[2u * M + i], clf = c_1d_io[3u * M + i], cls = c_1d_io[4u * M + i];
     float clc = c_1d_io[5u * M + i], cwc = c_1d_io[7u * M + i], clfc = c_1d_io[8u * M + i], clsc = c_1d_io[9u * M + i];
-    float b_lf = (fb * 0.75f) * max(clf, 0.0f);
-    float b_ls = (fb * 0.40f) * max(cls, 0.0f);
+    float b_lf = (fb * f_comb_lit) * max(clf, 0.0f);
+    float b_ls = (fb * 0.57f * f_comb_lit) * max(cls, 0.0f);
     float b_l  = (fb * l_eff) * max(cl, 0.0f);
     float b_w  = (fb * w_eff) * max(cw, 0.0f);
     { float d=-b_l+clc; float t=cl+d; clc=(fabs(cl)>=fabs(d))?((cl-t)+d):((d-t)+cl); cl=t; }
@@ -8465,8 +8546,8 @@ kernel void land_carbon_fire_commit_tile(
     if (enable_n) {
         float nl = n_1d_io[i], nw = n_1d_io[2u * M + i], nlf = n_1d_io[3u * M + i], nls = n_1d_io[4u * M + i], nmin = n_1d_io[5u * M + i];
         float nlc = n_1d_io[6u * M + i], nwc = n_1d_io[8u * M + i], nlfc = n_1d_io[9u * M + i], nlsc = n_1d_io[10u * M + i], nminc = n_1d_io[11u * M + i];
-        float bn_lf = (fb * 0.75f) * max(nlf, 0.0f);
-        float bn_ls = (fb * 0.40f) * max(nls, 0.0f);
+        float bn_lf = (fb * f_comb_lit) * max(nlf, 0.0f);
+        float bn_ls = (fb * 0.57f * f_comb_lit) * max(nls, 0.0f);
         float bn_l  = (fb * l_eff) * max(nl, 0.0f);
         float bn_w  = (fb * w_eff) * max(nw, 0.0f);
         { float d=-bn_l+nlc; float t=nl+d; nlc=(fabs(nl)>=fabs(d))?((nl-t)+d):((d-t)+nl); nl=t; }
@@ -9197,6 +9278,9 @@ def run_surface_albedos_metal(
     swe_seaice: torch.Tensor,
     mu0: torch.Tensor,
     consts: tuple[float, ...],
+    chi_leaf: torch.Tensor | None = None,
+    bc_snow: torch.Tensor | None = None,
+    dust_snow: torch.Tensor | None = None,
 ) -> torch.Tensor:
     shape = mu0.shape
     M = mu0.numel()
@@ -9206,6 +9290,13 @@ def run_surface_albedos_metal(
     if c_buf is None:
         c_buf = torch.tensor(consts, dtype=torch.float32, device=dev)
         _SFC_CONST_CACHE[c_key] = c_buf
+    mu_flat = mu0.view(M).contiguous()
+    has_chi = 1 if chi_leaf is not None else 0
+    chi_buf = chi_leaf.view(M).contiguous() if chi_leaf is not None else mu_flat
+    has_imp = 1 if (bc_snow is not None or dust_snow is not None) else 0
+    z_imp = torch.zeros_like(mu_flat) if has_imp else mu_flat
+    bc_buf = bc_snow.view(M).contiguous() if bc_snow is not None else z_imp
+    du_buf = dust_snow.view(M).contiguous() if dust_snow is not None else z_imp
     out_8 = torch.empty((8, M), dtype=torch.float32, device=dev)
     lib.surface_albedos_col(
         surf_type_i32.view(M).contiguous(),
@@ -9218,10 +9309,13 @@ def run_surface_albedos_metal(
         lai.view(M).contiguous(),
         m_seaice.view(M).contiguous(),
         swe_seaice.view(M).contiguous(),
-        mu0.view(M).contiguous(),
+        mu_flat,
+        chi_buf,
+        bc_buf,
+        du_buf,
         out_8,
         c_buf,
-        int(M),
+        [int(M), int(has_chi), int(has_imp), 0],
         threads=M,
     )
     return out_8.view((8,) + shape)
@@ -10420,11 +10514,16 @@ def run_land_carbon_cn_fire_metal(
         spread_reach = (d_major >= 0.40 * float(crm_dx_m)) & did_burn
         if ny_m > 1 or nx_m > 1:
             sr_3d = spread_reach.view(nc_m, ny_m, nx_m)
-            nb_fire = torch.roll(sr_3d, 1, dims=-1) | torch.roll(sr_3d, -1, dims=-1)
+            nb_fire = (torch.roll(sr_3d, 1, dims=-1) | torch.roll(sr_3d, -1, dims=-1)) if nx_m > 1 else torch.zeros_like(sr_3d)
             if ny_m > 1:
                 nb_fire = nb_fire | torch.roll(sr_3d, 1, dims=-2) | torch.roll(sr_3d, -1, dims=-2)
-            dry_nb = nb_fire.reshape(-1) & (can_s > 0.5) & (fdi > 0.25) & (acc_new >= 0.50)
-            did_burn = did_burn | dry_nb
+            ember_boost = torch.where(
+                nb_fire.reshape(-1) & (~did_burn) & (can_s > 0.5) & (fdi > 0.25),
+                torch.full_like(acc_new, 0.25),
+                torch.zeros_like(acc_new),
+            )
+            acc_new = acc_new + ember_boost
+            did_burn = did_burn | ((acc_new >= 1.0) & (can_s > 0.5))
         aux_io[2] = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 1.0))
         if fire_accum_comp_io is not None and comp_raw is not None:
             fire_accum_comp_io.copy_(torch.where(did_burn | (~is_land_b), torch.zeros_like(comp_raw), comp_raw))
@@ -10439,7 +10538,7 @@ def run_land_carbon_cn_fire_metal(
         c_1d_io, n_1d_io, fire_cn,
         [M, 1 if enable_n else 0, 0, 0],
         [float(inv_dt), 0.0, 0.0, 0.0],
-        [float(_lc.FIRE_COMBUST_WOOD), float(_lc.FIRE_COMBUST_LEAF), float(_lc.FIRE_N_VOL_FRAC), 0.0],
+        [float(_lc.FIRE_COMBUST_WOOD), float(_lc.FIRE_COMBUST_LEAF), float(_lc.FIRE_N_VOL_FRAC), float(_lc.FIRE_COMBUST_LIT)],
         threads=M,
     )
     return fire_out, n_diag_out, f_burn, fire_cn
@@ -11284,10 +11383,16 @@ def run_surface_ocean_seaice_post_metal(
     alb_si_n: float,
     alb_sn_v: float,
     alb_sn_n: float,
+    bc_snow: torch.Tensor | None = None,
+    dust_snow: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     orig_shape = t_ocean_ml.shape
     n_tot = int(t_ocean_ml.numel())
     ocn_out = torch.empty((9, n_tot), device=t_ocean_ml.device, dtype=t_ocean_ml.dtype)
+    has_imp = 1 if (bc_snow is not None or dust_snow is not None) else 0
+    z_imp = torch.zeros_like(t_ocean_ml.view(n_tot)) if has_imp else t_ocean_ml.view(n_tot)
+    bc_buf = bc_snow.contiguous() if bc_snow is not None else z_imp
+    du_buf = dust_snow.contiguous() if dust_snow is not None else z_imp
     lib.surface_ocean_seaice_post_col(
         t_ocean_ml.contiguous(), t_ocean_ml_comp.contiguous(), h_ocean_ml.contiguous(),
         m_seaice.contiguous(), t_seaice.contiguous(), swe_seaice.contiguous(),
@@ -11297,7 +11402,8 @@ def run_surface_ocean_seaice_post_metal(
         sw1_dir_down.contiguous(), sw1_dif_down.contiguous(),
         sw2_dir_down.contiguous(), sw2_dif_down.contiguous(),
         lw_down.contiguous(), precip_snow.contiguous(), mu0.contiguous(),
-        ocn_out, n_tot,
+        bc_buf, du_buf,
+        ocn_out, [n_tot, has_imp, 0, 0],
         [float(dt), float(emiss_ocn), float(C.STEFAN_BOLTZMANN), float(C.T_FREEZE)],
         [float(C.T_FREEZE_OCEAN), float(C.L_V0), float(C.L_S0), float(C.L_F0)],
         [float(C.RHO_SEAWATER), float(C.CP_SEAWATER), float(C.RHO_SEAICE), float(C.K_THERM_SEAICE)],

@@ -2295,8 +2295,9 @@ kernel void dynamic_lake_step_col(
     float ln_z = log(zr / z0);
     float cd_neut = (KAPPA / ln_z) * (KAPPA / ln_z);
     float u_eff = sqrt(u1 * u1 + v1 * v1 + 0.25f);
+    float t_air_sfc = temp1 + (GRAVITY / CP_D) * zr;
     float t_skin0 = is_frozen ? t_ice : t_ml;
-    float ri_b = GRAVITY * zr * (temp1 - t_skin0) / (max(temp1, 180.0f) * u_eff * u_eff);
+    float ri_b = GRAVITY * zr * (t_air_sfc - t_skin0) / (max(t_air_sfc, 180.0f) * u_eff * u_eff);
     float stab = (ri_b >= 0.0f) ? (1.0f / (1.0f + 5.0f * min(ri_b, 2.0f))) : min(1.0f - 2.0f * max(ri_b, -2.0f), 2.0f);
     float cd = clamp(cd_neut * stab, 2.0e-4f, 5.0e-3f);
     float ga = max(rho1, 0.1f) * cd * u_eff;
@@ -2320,12 +2321,12 @@ kernel void dynamic_lake_step_col(
 
         float t0 = t_ml;
         float t03 = t0 * t0 * t0;
-        float f_net0 = sw_ml + EMISS * lw_dn - EMISS * SIGMA_SB * t03 * t0 - CP_D * ga * (t0 - temp1) - L_V0 * ga * (qs_w - qv1) - L_F0 * pr_snow;
+        float f_net0 = sw_ml + EMISS * lw_dn - EMISS * SIGMA_SB * t03 * t0 - CP_D * ga * (t0 - t_air_sfc) - L_V0 * ga * (qs_w - qv1) - L_F0 * pr_snow;
         float df_dt = 4.0f * EMISS * SIGMA_SB * t03 + CP_D * ga + L_V0 * ga * dqs_w;
         float dt_ml = (f_net0 * dt) / (c_ml + dt * df_dt);
         float t_ml_star = t0 + dt_ml;
 
-        shf_out = CP_D * ga * (t_ml_star - temp1);
+        shf_out = CP_D * ga * (t_ml_star - t_air_sfc);
         float evap_raw = ga * (qs_w + dqs_w * dt_ml - qv1);
         float evap_max = (RHO_W * h_lake) / max(dt, 1.0f) + pr_rain + pr_snow;
         evap_out = min(evap_raw, evap_max);
@@ -2347,14 +2348,14 @@ kernel void dynamic_lake_step_col(
         float qs_i, dqs_i;
         esm_qsat_lake(t0, pres_sfc, true, T_FREEZE, EPS_W, L_S0, R_V, qs_i, dqs_i);
         float t03 = t0 * t0 * t0;
-        float f_net0 = sw_abs + EMISS * lw_dn - EMISS * SIGMA_SB * t03 * t0 - CP_D * ga * (t0 - temp1) - L_S0 * ga * (qs_i - qv1) + k_eff * (T_FREEZE - t0);
+        float f_net0 = sw_abs + EMISS * lw_dn - EMISS * SIGMA_SB * t03 * t0 - CP_D * ga * (t0 - t_air_sfc) - L_S0 * ga * (qs_i - qv1) + k_eff * (T_FREEZE - t0);
         float df_dt = 4.0f * EMISS * SIGMA_SB * t03 + CP_D * ga + L_S0 * ga * dqs_i + k_eff;
         float c_skin = RHO_ICE * CP_ICE * clamp(h_ice_n, 0.01f, 0.10f);
         float t_star = t0 + (f_net0 * dt) / (c_skin + dt * df_dt);
 
         float e_melt = max(t_star - T_FREEZE, 0.0f) * (c_skin + dt * df_dt);
         t_ice_n = clamp(t_star, 180.0f, T_FREEZE);
-        shf_out = CP_D * ga * (t_ice_n - temp1);
+        shf_out = CP_D * ga * (t_ice_n - t_air_sfc);
         float evap_raw = ga * (qs_i + dqs_i * (t_ice_n - t0) - qv1);
         float avail_si = swe_n + RHO_ICE * h_ice_n;
         evap_out = min(evap_raw, avail_si / max(dt, 1.0f));
@@ -2371,6 +2372,7 @@ kernel void dynamic_lake_step_col(
         swe_n = max(swe_n - dm_sn_mlt, 0.0f);
         float e_rem = max(e_melt - dm_sn_mlt * L_F0, 0.0f);
         float dh_ic_mlt = min(h_ice_n, e_rem / (RHO_ICE * L_F0));
+        float e_excess_ml = max(e_rem - dh_ic_mlt * RHO_ICE * L_F0, 0.0f);
         h_ice_n = max(h_ice_n - dh_ic_mlt, 0.0f);
 
         float f_cond_b = k_eff * (T_FREEZE - t_ice_n);
@@ -2388,6 +2390,7 @@ kernel void dynamic_lake_step_col(
             dm_sn_dump = swe_n;
             swe_n = 0.0f;
             h_ice_n = 0.0f;
+            t_ml_n = max(t_ml_n + (e_excess_ml - L_F0 * dm_sn_dump) / c_ml, T_FREEZE);
         }
         dv_m3 = ((pr_rain * dt + dm_sn_mlt + dm_sn_dump - dh_ic_sub * RHO_ICE) * area_lake) / RHO_W;
     }
@@ -2411,7 +2414,9 @@ kernel void dynamic_lake_step_col(
         h_ice_n = 0.0f;
         swe_n = 0.0f;
     } else {
-        h_ice_n = min(h_ice_n, (RHO_W / RHO_ICE) * h_lake2);
+        float scale_a = (f_lake > 1.0e-6f) ? (f_lake / max(f_lake2, 1.0e-6f)) : 1.0f;
+        h_ice_n = min(h_ice_n * scale_a, (RHO_W / RHO_ICE) * h_lake2);
+        swe_n = swe_n * scale_a;
     }
 
     float h_liq2 = max(h_lake2 - (RHO_ICE / RHO_W) * h_ice_n, 0.0f);
