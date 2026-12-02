@@ -6488,6 +6488,25 @@ inline float aoba_softplus(float x) {
     return (x > 20.0f) ? x : aoba_log1p(exp(x));
 }
 
+inline float aoba_th_l_from_post_ls(
+    float thm, float ex, float qn_raw, float qc_raw, float qi_raw,
+    float rv_rd, float l_v0, float l_f0, float cp_d
+) {
+    float qn0 = max(qn_raw, 0.0f);
+    float qc0 = max(qc_raw, 0.0f);
+    float qi0 = max(qi_raw, 0.0f);
+    float qci0 = qc0 + qi0;
+    if (qci0 > qn0) {
+        float sc = qn0 / max(qci0, 1.0e-12f);
+        qc0 *= sc;
+        qi0 *= sc;
+    }
+    float qv0 = max(qn0 - qc0 - qi0, 0.0f);
+    float t_post = (thm * ex) / (1.0f + rv_rd * qv0);
+    float t_li0 = t_post - (l_v0 * (qc0 + qi0) + l_f0 * qi0) / cp_d;
+    return t_li0 / max(ex, 0.005f);
+}
+
 kernel void crm_distill_extract_col(
     device const float* rho_d     [[buffer(0)]],   // [nz, N]
     device const float* theta_m   [[buffer(1)]],   // [nz, N]
@@ -6844,19 +6863,23 @@ kernel void crm_distill_closure_col(
         }
     }
 
-    // Pass 1c: buoyancy-gated CFL convective mass-exchange F_q[k], zero-sum sensible flux H[k], momentum integrals
-    // Note: qp_p_col[k] holds buoy_int[k] on entry; we save buoy_layer[k] into a local and overwrite qp_p_col[k] with H[k].
+    // Pass 1c: non-local entraining convective plume F_q[k], compensating + NN enthalpy flux H[k], momentum integrals
+    // Note: qp_p_col[k] holds buoy_int[k] on entry; overwrite rp1_s[k] with F_q[k] and qp_p_col[k] with H[k].
     float inv_pbl_g = 1.0f / (0.08f * ex0);
     float denom_h_w = 0.0f;
     float dm_sum_u = 0.0f;
     float buoy_prev = 1.0f;
+    float m_prev = 0.0f;
+    float q_u = 0.0f;
+    float th_u = 0.0f;
     for (uint k = 0u; k < nz_c; ++k) {
+        ulong idx = ulong(k) * N_u + c_u;
         float sc_k = sconv_col[k];
         float buoy_int_k = qp_p_col[k];
         float buoy_lay_k = (k == 0u) ? 1.0f : buoy_prev;
         buoy_prev = buoy_int_k;
         if (sc_k > 0.0f) {
-            float ex_k = exner[ulong(k) * N_u + c_u];
+            float ex_k = exner[idx];
             float pbl_g = clamp(1.0f - (ex0 - ex_k) * inv_pbl_g, 0.0f, 1.0f);
             float l_gate = max(col_rh_gate, pbl_g);
             float f_trop = max(pbl_g, clamp(qsat_col[k] / 5.0e-5f, 0.0f, 1.0f));
@@ -6869,19 +6892,37 @@ kernel void crm_distill_closure_col(
             du_imp += dm_c_col[k] * du_r;
             dv_imp += dm_c_col[k] * dv_r;
             if (k + 1u < nz_c && sconv_col[k + 1u] > 0.0f) {
+                ulong idx1 = ulong(k + 1u) * N_u + c_u;
+                float ex_k1 = exner[idx1];
                 float dm_min = min(dm_c_col[k], dm_c_col[k + 1u]);
-                float rho_int = 0.5f * (max(rho_d[ulong(k) * N_u + c_u], 1.0e-6f) + max(rho_d[ulong(k + 1u) * N_u + c_u], 1.0e-6f));
+                float rho_int = 0.5f * (max(rho_d[idx], 1.0e-6f) + max(rho_d[idx1], 1.0e-6f));
                 float m_max = min(0.45f * dm_min, rho_int * (1.0f * dt));
-                float m_exch = m_max * sc_k * col_rh_gate * buoy_int_k * aoba_sigmoid(rp1_s[k] - 2.5f);
-                rp1_s[k] = m_exch * (qnb_col[k] - qnb_col[k + 1u]);
-                qp_p_col[k] = (cp_d * dm_min * 1.0f) * wh_k * tanh(rp0_s[k] * 0.25f);
+                float m_up = m_max * sc_k * col_rh_gate * buoy_int_k * aoba_sigmoid(rp1_s[k] - 2.5f);
+                float alpha_ent_k = _aoba_neg_expm1_neg(3.0e-4f * dz_c[idx]);
+                float m_ret = (1.0f - alpha_ent_k) * min(m_prev, m_up);
+                float w_keep = (m_up > 1.0e-12f) ? clamp(m_ret / max(m_up, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
+                float th_l_k = aoba_th_l_from_post_ls(
+                    thm_post_ls[idx], ex_k, qn_post_ls[idx], qc_pre[idx], qi_pre[idx], rv_rd, l_v0, l_f0, cp_d
+                );
+                float th_l_k1 = aoba_th_l_from_post_ls(
+                    thm_post_ls[idx1], ex_k1, qn_post_ls[idx1], qc_pre[idx1], qi_pre[idx1], rv_rd, l_v0, l_f0, cp_d
+                );
+                q_u = w_keep * q_u + (1.0f - w_keep) * qnb_col[k];
+                th_u = w_keep * th_u + (1.0f - w_keep) * th_l_k;
+                rp1_s[k] = m_up * (q_u - qnb_col[k + 1u]);
+                float h_plume = cp_d * (0.5f * (ex_k + ex_k1)) * m_up * clamp(th_u - th_l_k1, -15.0f, 15.0f);
+                float h_nn = (cp_d * dm_min * 1.0f) * wh_k * tanh(rp0_s[k] * 0.25f);
+                qp_p_col[k] = h_plume + h_nn;
+                m_prev = m_up;
             } else {
                 rp1_s[k] = 0.0f;
                 qp_p_col[k] = 0.0f;
+                m_prev = 0.0f;
             }
         } else {
             rp1_s[k] = 0.0f;
             qp_p_col[k] = 0.0f;
+            m_prev = 0.0f;
         }
         // Preserve buoy_lay_k in sign-free packed form? Recompute cleanly in Pass 3?
         // Actually we can store wh_k in qnb_col[k] after Pass 2 uses qnb_col[k]!
@@ -6977,9 +7018,9 @@ kernel void crm_distill_closure_col(
             float gam_eq = 1.0f + (le_eq / cp_d) * ((le_eq * qs_eq) / (r_v_g * t_eq * t_eq));
 
             float rh_tr = qn_tr / max(qs0, 1.0e-7f);
-            float rh_lin = clamp((rh_tr - 0.65f) / 0.35f, 0.0f, 1.0f);
+            float rh_lin = clamp((rh_tr - 0.80f) / 0.20f, 0.0f, 1.0f);
             float rh_gate = rh_lin * rh_lin;
-            float conv_rh_lin = clamp((rh_tr - 0.55f) / 0.35f, 0.0f, 1.0f);
+            float conv_rh_lin = clamp((rh_tr - 0.65f) / 0.35f, 0.0f, 1.0f);
             float conv_cond_gate = col_rh_gate * buoy_lay2 * (conv_rh_lin * conv_rh_lin);
             float cond_gate = max(rh_gate, conv_cond_gate);
             float q_sub_max = min(max(qn_tr - q_eq, 0.0f), (0.15f * qs_eq) / gam_eq);
@@ -6993,9 +7034,11 @@ kernel void crm_distill_closure_col(
             float q_in = q_cond_tot / f_cld_eff;
             float q_crit = om_eq * 6.5e-4f + (1.0f - om_eq) * 8.0e-5f;
             float r_c = clamp(q_in / q_crit, 0.0f, 5.0f);
-            float lam_auto = 1.2f * (1.0f - exp(-(r_c * r_c)));
+            float lam_auto_liq = 1.2f * _aoba_neg_expm1_neg(r_c * r_c * r_c);
+            float lam_auto_ice = 1.2f * _aoba_neg_expm1_neg(r_c * r_c);
+            float lam_auto = om_eq * lam_auto_liq + (1.0f - om_eq) * lam_auto_ice;
             float alpha_nn = exp(1.8f * tanh(0.30f * rp2_k));
-            float lam_base = om_eq * 0.16f + (1.0f - om_eq) * 0.85f;
+            float lam_base = om_eq * 0.004f + (1.0f - om_eq) * 0.35f;
             float lam_tot = alpha_nn * (lam_base + lam_auto);
             float f_fall = 1.0f - exp(-(dt / 720.0f) * lam_tot);
             float q_out = f_fall * q_cond_tot;
@@ -7167,7 +7210,7 @@ kernel void rad_distill_extract_col(
     device const float* q_dust_c   [[buffer(8)]],   // [nz, M] or [nz, M/cell_sub] or [1]
     device const float* tau_aero_c [[buffer(9)]],   // [nz, M] or [nz, M/cell_sub] or [1]
     device const float* sfc_8      [[buffer(10)]],  // [8, M]: t_sfc, alb_vd, alb_vf, alb_nd, alb_nf, emiss, mu0, s_toa
-    device float* x_out            [[buffer(11)]],  // [M, 9*nz + 14]
+    device float* x_out            [[buffer(11)]],  // [M, 9*nz + 16]
     device float* cp_layer_out     [[buffer(12)]],  // [nz, M]
     device float* s_inc_out        [[buffer(13)]],  // [M]
     constant ulong4& u_pack        [[buffer(14)]],  // [nz, M, d_in, (cell_sub<<8)|(aero_c<<6)|(dust_c<<5)|(o3_c<<4)|(dz_c<<3)|(has_aero<<2)|(has_dust<<1)|has_o3]
@@ -7356,11 +7399,14 @@ kernel void rad_distill_extract_col(
         sm_t[row_s + 9u]  = f_p0.z;
         sm_t[row_s + 10u] = f_p0.w;
         sm_t[row_s + 11u] = f_p1.x;
+        float inv_mu = (mu0 > 1.0e-4f) ? clamp(1.0f / max(mu0, 0.05f), 0.0f, 20.0f) : 0.0f;
         sm_t[row_s + 12u] = aoba_log1p(max(cwp_tot, 0.0f) * 10.0f);
         sm_t[row_s + 13u] = f_p1.y;
+        sm_t[row_s + 14u] = inv_mu * 0.1f;
+        sm_t[row_s + 15u] = aoba_log1p(max(cwp_tot, 0.0f) * inv_mu * 10.0f);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (lane < 14u) {
+    if (lane < 16u) {
         ulong fcol = 9ul * nz_u + ulong(lane);
         for (uint r = 0u; r < n_valid; ++r) x_out[(c0_u + ulong(r)) * d_in_u + fcol] = sm_t[r * 33u + lane];
     }
@@ -7370,7 +7416,7 @@ kernel void rad_distill_closure_col(
     device const float* raw_qrad  [[buffer(0)]],   // [M, nz]
     device const float* raw_scal  [[buffer(1)]],   // [M, 7]
     device const float* cp_layer  [[buffer(2)]],   // [nz, M]
-    device const float* ctx_7     [[buffer(3)]],   // [7, M]: s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc
+    device const float* ctx_8     [[buffer(3)]],   // [8, M]: s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, mu0
     device float* q_rad_out       [[buffer(4)]],   // [nz, M]
     device float* scal_out        [[buffer(5)]],   // [7, M]: sw1_dir, sw1_dif, sw2_dir, sw2_dif, lw_dn, olr, asr
     constant ulong4& u_pack       [[buffer(6)]],   // [nz, M, 0, 0]
@@ -7388,17 +7434,21 @@ kernel void rad_distill_closure_col(
     ulong rs = c_u * 7ul;
     ulong rq = c_u * ulong(nz);
 
-    float s_inc   = ctx_7[0ul * M_u + c_u];
-    float alb_vd  = ctx_7[1ul * M_u + c_u];
-    float alb_vf  = ctx_7[2ul * M_u + c_u];
-    float alb_nd  = ctx_7[3ul * M_u + c_u];
-    float alb_nf  = ctx_7[4ul * M_u + c_u];
-    float emiss   = ctx_7[5ul * M_u + c_u];
-    float t_sfc   = ctx_7[6ul * M_u + c_u];
+    float s_inc   = ctx_8[0ul * M_u + c_u];
+    float alb_vd  = ctx_8[1ul * M_u + c_u];
+    float alb_vf  = ctx_8[2ul * M_u + c_u];
+    float alb_nd  = ctx_8[3ul * M_u + c_u];
+    float alb_nf  = ctx_8[4ul * M_u + c_u];
+    float emiss   = ctx_8[5ul * M_u + c_u];
+    float t_sfc   = ctx_8[6ul * M_u + c_u];
+    float mu0_c   = ctx_8[7ul * M_u + c_u];
 
-    float s1d_f = aoba_sigmoid(raw_scal[rs + 0u] - 1.5f);
+    float inv_mu_bl = 1.0f / max(mu0_c, 0.05f);
+    float tau_1d = aoba_softplus(raw_scal[rs + 0u] - 1.0f);
+    float tau_2d = aoba_softplus(raw_scal[rs + 2u] - 1.0f);
+    float s1d_f = 0.60f * exp(-min(tau_1d * inv_mu_bl, 30.0f));
     float s1f_f = aoba_sigmoid(raw_scal[rs + 1u] - 2.0f);
-    float s2d_f = aoba_sigmoid(raw_scal[rs + 2u] - 1.5f);
+    float s2d_f = 0.60f * exp(-min(tau_2d * inv_mu_bl, 30.0f));
     float s2f_f = aoba_sigmoid(raw_scal[rs + 3u] - 2.0f);
     float s_sum = s1d_f + s1f_f + s2d_f + s2f_f;
     float s_sum_safe = max(s_sum, 1.0e-8f);
@@ -12138,7 +12188,7 @@ def run_rad_distill_extract_metal(
     nz, m_col = pres_c.shape
     dev = pres_c.device
     dtype = pres_c.dtype
-    d_in = 9 * nz + 14
+    d_in = 9 * nz + 16
     dummy1 = torch.zeros(1, device=dev, dtype=dtype)
     cs = max(int(cell_sub), 1)
     has_o3 = 1 if o3_vmr_c is not None else 0
@@ -12191,15 +12241,17 @@ def run_rad_distill_closure_metal(
     alb_nf: torch.Tensor,
     emiss_sfc: torch.Tensor,
     t_sfc: torch.Tensor,
+    mu0: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     nz, m_col = cp_layer.shape
     dev = cp_layer.device
     dtype = cp_layer.dtype
-    ctx_7 = torch.stack([s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc], dim=0).contiguous()
+    mu0_eff = mu0 if mu0 is not None else torch.ones_like(s_inc)
+    ctx_8 = torch.stack([s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, mu0_eff], dim=0).contiguous()
     q_rad_out = torch.empty((nz, m_col), device=dev, dtype=dtype)
     scal_out = torch.empty((7, m_col), device=dev, dtype=dtype)
     lib.rad_distill_closure_col(
-        raw_qrad.contiguous(), raw_scal.contiguous(), cp_layer.contiguous(), ctx_7,
+        raw_qrad.contiguous(), raw_scal.contiguous(), cp_layer.contiguous(), ctx_8,
         q_rad_out, scal_out,
         [nz, m_col, 0, 0],
         [float(C.STEFAN_BOLTZMANN), float(120.0 / C.SECONDS_PER_DAY), 0.0, 0.0],

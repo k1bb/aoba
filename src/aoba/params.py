@@ -53,7 +53,7 @@ class OutputConfig:
     daily_csv_interval_days: float = 1.0
     monthly_mean_enabled: bool = True
     monthly_mean_periods_per_year: int = 12     # 12 -> monthly means; 24 -> semi-monthly, etc.
-    monthly_mean_sample_hours: float = 6.0      # Sampling cadence within each averaging window
+    monthly_mean_sample_hours: float = 5.0      # Sampling cadence within each averaging window (coprime to 24 h to avoid diurnal aliasing)
     monthly_mean_include_2d: bool = True
     monthly_mean_include_3d: bool = True
     monthly_mean_include_subgrid_2d: bool = True
@@ -381,6 +381,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "solar_constant", "omega", "obliquity_deg", "eccentricity", "perihelion_deg",
     "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "diurnal_cycle",
     "use_earth2014", "earth2014_dir", "earth2014_stride", "enable_superparam", "crm_sfc_tiles",
+    "enable_2d_crm_cmt",
     "enable_crm_self_distill", "enable_rad_self_distill", "enable_distill_shadow_diag",
     "crm_distill_stride", "crm_distill_warmup_steps",
     "crm_distill_dwell_steps", "crm_distill_hidden_dim", "crm_distill_replay_size",

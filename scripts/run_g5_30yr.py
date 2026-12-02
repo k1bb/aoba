@@ -2010,14 +2010,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.rad_distill.steps_seen = 0
                     model.rad_distill.grad_updates = 0
                     model.rad_distill.ema_loss = 1.0
-                    model.rad_distill.ema_val_rmse_olr = 15.0
-                    model.rad_distill.ema_val_rmse_asr = 25.0
+                    model.rad_distill.ema_val_rmse_olr = 99.0
+                    model.rad_distill.ema_val_rmse_asr = 99.0
                 else:
                     model.rad_distill.steps_seen = int(ck_rd.get("steps_seen", model.rad_distill.warmup_steps))
                     model.rad_distill.grad_updates = int(ck_rd.get("grad_updates", 0))
                     model.rad_distill.ema_loss = float(ck_rd.get("ema_loss", 1.0))
-                    model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 5.0))
-                    model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 5.0))
+                    model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 99.0))
+                    model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
                     if ck_rd.get("replay_state") is not None:
                         model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
                     _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)

@@ -228,6 +228,7 @@ class AOBAConfig:
     earth2014_stride: int = 2
     enable_superparam: bool = True           # 1:1 embedded 3D CRM in every SCVT cell
     crm_sfc_tiles: int = 0                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; e.g. 8 for RCE_large)
+    enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
     enable_crm_self_distill: bool = False    # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = False    # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
@@ -2201,24 +2202,31 @@ def step_aoba_model(
                         land_mask_sub=land_mask_rt,
                         t_cell_idx_sub=t_cell_sub_rt,
                         step_count=model.step_count,
+                        mu0=mu0_t[tr_s],
                     )
                 cp_rt, cs_rt, tqr_rt, ts_rt = pack_rad_teacher_context_and_targets(
                     cp_rt_raw, s_inc_rt,
                     alb_vd_t[tr_s], alb_vf_t[tr_s], alb_nd_t[tr_s], alb_nf_t[tr_s], emiss_t[tr_s], t_rad_t[tr_s],
                     q_rad_t[:, tr_s], sw1d_t[tr_s], sw1f_t[tr_s], sw2d_t[tr_s], sw2f_t[tr_s],
                     lwd_t[tr_s], olr_t[tr_s], asr_t[tr_s],
+                    mu0=mu0_t[tr_s],
                 )
                 _r_steady = (
                     model.rad_distill.steps_seen >= max(model.rad_distill.warmup_steps + 40, 40)
                     and model.rad_distill.ema_val_rmse_olr < 8.0
                     and model.rad_distill.ema_val_rmse_asr < 14.0
                 )
-                n_rgrad = 4 if model.rad_distill.steps_seen < model.rad_distill.warmup_steps else (1 if _r_steady else 2)
+                _r_ready = (
+                    model.rad_distill.steps_seen >= model.rad_distill.warmup_steps
+                    and model.rad_distill.ema_val_rmse_olr < 8.0
+                    and model.rad_distill.ema_val_rmse_asr < 14.0
+                )
+                n_rgrad = 4 if not _r_ready else (1 if _r_steady else 2)
                 train_rad_student_online(
                     model.rad_distill, x_rt, cp_rt, cs_rt, tqr_rt, ts_rt, n_grad_steps=n_rgrad
                 )
 
-                if model.rad_distill.steps_seen >= model.rad_distill.warmup_steps:
+                if _r_ready:
                     # Chunked zero-gather student inference over contiguous cell slices (<=32,768 subcols/chunk):
                     # eliminates >2 GB of one-shot full-grid temporary tensors & gathers/scatters while
                     # keeping host radiation spatially smooth across all cells (no 1-cell teacher jumps).
@@ -2260,7 +2268,7 @@ def step_aoba_model(
                         rad_stu_out, rad_stu_unc = predict_rad_student_columns(
                             model.rad_distill, x_rc, cp_rc, s_inc_rc,
                             alb_vd[s0:s1], alb_vf[s0:s1], alb_nd[s0:s1], alb_nf[s0:s1],
-                            emiss_in[s0:s1], t_rad_in[s0:s1],
+                            emiss_in[s0:s1], t_rad_in[s0:s1], mu0=mu0_sub[s0:s1],
                         )
                         q_rad_sub[:, s0:s1] = rad_stu_out["q_rad"]
                         sw1_dir_sub[s0:s1] = rad_stu_out["sw1_dir"]
@@ -2488,7 +2496,7 @@ def step_aoba_model(
                 cp_rt_raw, s_inc_rt,
                 alb_vd_t[tr_s], alb_vf_t[tr_s], alb_nd_t[tr_s], alb_nf_t[tr_s], emiss_t[tr_s], t_rad_t[tr_s],
                 q_rad_t[:, tr_s], sw1d_t[tr_s], sw1f_t[tr_s], sw2d_t[tr_s], sw2f_t[tr_s],
-                lwd_t[tr_s], olr_t[tr_s], asr_t[tr_s],
+                lwd_t[tr_s], olr_t[tr_s], asr_t[tr_s], mu0=mu0_t[tr_s],
             )
             if bool(cfg.enable_distill_shadow_diag):
                 land_mask_rt = _s2c((sfc_sub.surf_type[t_sfc] == SURF_LAND).to(t_rad_t.dtype), n_tr)[tr_s]
@@ -2503,13 +2511,19 @@ def step_aoba_model(
                     land_mask_sub=land_mask_rt,
                     t_cell_idx_sub=t_cell_sub_rt,
                     step_count=model.step_count,
+                    mu0=mu0_t[tr_s],
                 )
             _r_steady_d = (
                 model.rad_distill.steps_seen >= max(model.rad_distill.warmup_steps + 40, 40)
                 and model.rad_distill.ema_val_rmse_olr < 8.0
                 and model.rad_distill.ema_val_rmse_asr < 14.0
             )
-            n_rgrad_d = 4 if model.rad_distill.steps_seen < model.rad_distill.warmup_steps else (1 if _r_steady_d else 2)
+            _r_ready_d = (
+                model.rad_distill.steps_seen >= model.rad_distill.warmup_steps
+                and model.rad_distill.ema_val_rmse_olr < 8.0
+                and model.rad_distill.ema_val_rmse_asr < 14.0
+            )
+            n_rgrad_d = 4 if not _r_ready_d else (1 if _r_steady_d else 2)
             train_rad_student_online(
                 model.rad_distill, x_rt, cp_rt, cs_rt, tqr_rt, ts_rt, n_grad_steps=n_rgrad_d
             )
@@ -2563,7 +2577,7 @@ def step_aoba_model(
                     rad_stu_out, rad_stu_unc = predict_rad_student_columns(
                         model.rad_distill, x_rc, cp_rc, s_inc_rc,
                         alb_vd[s0:s1], alb_vf[s0:s1], alb_nd[s0:s1], alb_nf[s0:s1],
-                        emiss_in[s0:s1], t_rad_in[s0:s1],
+                        emiss_in[s0:s1], t_rad_in[s0:s1], mu0=mu0_sub[s0:s1],
                     )
                     q_rad_sub[:, s0:s1] = rad_stu_out["q_rad"]
                     sw1_dir_sub[s0:s1] = rad_stu_out["sw1_dir"]
@@ -2615,6 +2629,7 @@ def step_aoba_model(
                 rad_stu_out, rad_stu_unc = predict_rad_student_columns(
                     model.rad_distill, x_rs, cp_rs, s_inc_rs,
                     alb_vd[s_sfc], alb_vf[s_sfc], alb_nd[s_sfc], alb_nf[s_sfc], emiss_in[s_sfc], t_rad_in[s_sfc],
+                    mu0=mu0_sub[s_sfc],
                 )
 
                 q_rad_sub = torch.empty((nz, m_crm), device=dev_r, dtype=rho_crm_flat.dtype)
@@ -2729,6 +2744,7 @@ def step_aoba_model(
                     emiss_crm[rw_idx], t_rad_crm[rw_idx],
                     q_rad_sub[:, rw_idx], sw1d_c[rw_idx], sw1f_c[rw_idx],
                     sw2d_c[rw_idx], sw2f_c[rw_idx], lwd_c[rw_idx], olr_c[rw_idx], asr_c[rw_idx],
+                    mu0=mu0_crm[rw_idx],
                 )
                 if bool(cfg.enable_distill_shadow_diag):
                     land_mask_rw = _s2c((sfc_sub.surf_type == SURF_LAND).to(t_rad_crm.dtype))[rw_idx]
@@ -2743,6 +2759,7 @@ def step_aoba_model(
                         land_mask_sub=land_mask_rw,
                         t_cell_idx_sub=t_cell_sub_rw,
                         step_count=model.step_count,
+                        mu0=mu0_crm[rw_idx],
                     )
                 train_rad_student_online(model.rad_distill, x_rw, cp_rw, cs_rw, tqr_rw, ts_rw)
                 model.rad_distill.teacher_frac_last = 1.0
@@ -4462,6 +4479,7 @@ def step_aoba_model(
                         is_ocean_sub=_tile3d_to_crm3d(is_ocn_t_cg.index_select(0, t_idx_i), to_full=True),
                         u_sfc_sub=_tile3d_to_crm3d(usfc_t_i.index_select(0, t_idx_i), to_full=True),
                         q_dust_sub=qd_tin, k_top_crm=k_top_crm_sp, ccn_aero_sub=ccn_tin, inp_bc_sub=inp_bc_tin,
+                        enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                     )
                     gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                     gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
@@ -4835,6 +4853,7 @@ def step_aoba_model(
                             if inp_bc_3d is not None
                             else None
                         ),
+                        enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                     )
                     if shadow_pool:
                         sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub = (
@@ -4927,6 +4946,7 @@ def step_aoba_model(
                             else (_tile3d_to_crm3d(ccn_aero_tile[t_idx]) if ccn_aero_tile is not None else None)
                         ),
                         inp_bc_sub=inp_bc_4d[:, t_idx] if inp_bc_4d is not None else None,
+                        enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                     )
                     for opt_attr in ("n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g"):
                         src_f = getattr(sub_crm_t, opt_attr, None)
@@ -5187,8 +5207,13 @@ def step_aoba_model(
                 atmos.q_v = stu_out["q_v"]
                 atmos.q_c = stu_out["q_c"]
                 atmos.q_i = stu_out["q_i"]
-                du_crm_c = (stu_out["u"] - u_host_new) / dt
-                dv_crm_c = (stu_out["v"] - v_host_new) / dt
+                _suppress_2d_cmt = (
+                    int(cfg.crm_ny) == 1 and int(cfg.crm_nx) > 1 and not bool(cfg.enable_2d_crm_cmt)
+                )
+                u_stu_mean = u_mynn_sd if _suppress_2d_cmt else stu_out["u"]
+                v_stu_mean = v_mynn_sd if _suppress_2d_cmt else stu_out["v"]
+                du_crm_c = (u_stu_mean - u_host_new) / dt
+                dv_crm_c = (v_stu_mean - v_host_new) / dt
 
                 if (
                     can_use_elem_metal(atmos.rho_d)
@@ -5286,11 +5311,11 @@ def step_aoba_model(
                     crm.q_v = _tile4d_to_crm4d(qv_4s)
                     crm.q_c = _tile4d_to_crm4d(qc_4s)
                     crm.q_i = _tile4d_to_crm4d(qi_4s)
-                    crm.u = stu_out["u"].unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm.u - mean_2d(crm.u, keepdim=True))
-                    crm.v = stu_out["v"].unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm.v - mean_2d(crm.v, keepdim=True))
+                    crm.u = u_stu_mean.unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm.u - mean_2d(crm.u, keepdim=True))
+                    crm.v = v_stu_mean.unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm.v - mean_2d(crm.v, keepdim=True))
                     if stu_out.get("dthm_cp") is not None and stu_out.get("u_gust") is not None:
                         u0_cp, v0_cp = apply_subgrid_coldpool_outflow(
-                            stu_out["u"][0], stu_out["v"][0],
+                            u_stu_mean[0], v_stu_mean[0],
                             stu_out["dthm_cp"], stu_out["u_gust"],
                             all_ids, step_count=model.step_count,
                         )
@@ -5321,8 +5346,13 @@ def step_aoba_model(
                 atmos.q_v.index_copy_(1, s_idx, stu_out["q_v"])
                 atmos.q_c.index_copy_(1, s_idx, stu_out["q_c"])
                 atmos.q_i.index_copy_(1, s_idx, stu_out["q_i"])
-                du_crm_c.index_copy_(1, s_idx, (stu_out["u"] - u_host_new.index_select(1, s_idx)) / dt)
-                dv_crm_c.index_copy_(1, s_idx, (stu_out["v"] - v_host_new.index_select(1, s_idx)) / dt)
+                _suppress_2d_cmt_s = (
+                    int(cfg.crm_ny) == 1 and int(cfg.crm_nx) > 1 and not bool(cfg.enable_2d_crm_cmt)
+                )
+                u_stu_s = u_mynn_sd.index_select(1, s_idx) if _suppress_2d_cmt_s else stu_out["u"]
+                v_stu_s = v_mynn_sd.index_select(1, s_idx) if _suppress_2d_cmt_s else stu_out["v"]
+                du_crm_c.index_copy_(1, s_idx, (u_stu_s - u_host_new.index_select(1, s_idx)) / dt)
+                dv_crm_c.index_copy_(1, s_idx, (v_stu_s - v_host_new.index_select(1, s_idx)) / dt)
 
                 qn_4s, qp_4s, qv_4s, qc_4s, qi_4s, rain_3s, snow_3s = reconstruct_subgrid_heterogeneity(
                     stu_out["q_v"], stu_out["q_c"], stu_out["q_i"], stu_out["q_p"], stu_out["f_cld"],
@@ -5360,11 +5390,11 @@ def step_aoba_model(
                 crm.q_i.index_copy_(1, s_idx, _tile4d_to_crm4d(qi_4s).contiguous())
                 crm_u_s = crm.u.index_select(1, s_idx)
                 crm_v_s = crm.v.index_select(1, s_idx)
-                crm_u_upd = stu_out["u"].unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm_u_s - mean_2d(crm_u_s, keepdim=True))
-                crm_v_upd = stu_out["v"].unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm_v_s - mean_2d(crm_v_s, keepdim=True))
+                crm_u_upd = u_stu_s.unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm_u_s - mean_2d(crm_u_s, keepdim=True))
+                crm_v_upd = v_stu_s.unsqueeze(-1).unsqueeze(-1) + 0.85 * (crm_v_s - mean_2d(crm_v_s, keepdim=True))
                 if stu_out.get("dthm_cp") is not None and stu_out.get("u_gust") is not None:
                     u0_cp, v0_cp = apply_subgrid_coldpool_outflow(
-                        stu_out["u"][0], stu_out["v"][0],
+                        u_stu_s[0], v_stu_s[0],
                         stu_out["dthm_cp"], stu_out["u_gust"],
                         s_idx, step_count=model.step_count,
                     )
@@ -5510,6 +5540,7 @@ def step_aoba_model(
                 dq_p_ls_dt=dqp_ls,
                 ccn_aero_sub=ccn_aero_4d if ccn_aero_4d is not None else ccn_aero_tile,
                 inp_bc_sub=inp_bc_4d,
+                enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
             )
             rho_crm_mean = mean_2d(crm.rho_d)
             inv_rho_crm = 1.0 / torch.clamp(rho_crm_mean, min=1.0e-8)
@@ -5595,6 +5626,7 @@ def step_aoba_model(
                         else (_tile3d_to_crm3d(ccn_aero_tile[sl]) if ccn_aero_tile is not None else None)
                     ),
                     inp_bc_sub=inp_bc_4d[:, sl] if inp_bc_4d is not None else None,
+                    enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
                 )
                 crm.rho_d[:, sl] = sub_crm.rho_d
                 crm.u[:, sl] = sub_crm.u

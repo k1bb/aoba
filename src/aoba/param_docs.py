@@ -194,6 +194,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "大規模ドメイン CRM（例：RCE_large, crm_nx=64〜128）使用時の 1 セルあたり独立陸面・海氷タイル数 [-]。0 は CRM サブカラムと 1:1 結合（既定）。8 等を指定すると連続ブロック単位で結合し、陸面計算量とメモリを抑えつつパッチ不均一性を維持する。",
         "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for large-domain CRMs (e.g. RCE_large with crm_nx=64-128). 0 couples 1:1 with crm_ny*crm_nx (default); setting e.g. 8 tiles contiguous CRM blocks to keep land cost bounded while preserving patch heterogeneity.",
     },
+    "enable_2d_crm_cmt": {
+        "ja": "2D カーテン CRM（crm_ny = 1）におけるドメイン平均対流運動量輸送 (CMT) の有効化（既定 false）。false のときは異方性 2D 非静水圧・回転結合による過大な反勾配運動量輸送を抑制し、MYNN 境界層抵抗・渦擾乱・CRM 上端重力波フラックスはそのまま維持する（3D CRM では常に有効）。",
+        "en": "Enable domain-mean convective momentum transport (CMT) in 2D curtain CRMs (crm_ny = 1; default false). When false, suppresses spurious anisotropic 2D upgradient momentum transport prior to MYNN PBL mixing while retaining MYNN surface stress drag, internal eddy perturbations, and lid gravity-wave fluxes (always active in full 3D CRMs).",
+    },
     "enable_crm_self_distill": {
         "ja": "オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP）の 2D/3D CRM 代理加速の有効化（既定 false）。一部の教師列のみ本物 CRM を連続実行し、残りを厳密保存則クロージャ付き密行列積 MLP＋周期 2D 空間ヘッド（地表面不均一性の空間配置・植生風・森林ロック対応）でオンライン推論・同時学習する。",
         "en": "Enable 2D/3D CRM emulation for Online Surrogate Superparameterization (OSSP; default false). Executes the genuine CRM on a rotating + high-uncertainty teacher subset while a conservation-constrained dense-GEMM MLP and periodic 2D spatial head (resolving surface patch clustering, vegetation breezes, and forest-locking) emulate the remaining columns and train online.",
