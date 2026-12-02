@@ -627,7 +627,7 @@ kernel void oro_gwd_col(
                 float uw = 0.5f * (uk + uk1);
                 float vw = 0.5f * (vk + vk1);
                 float u_proj = max(uw * ux_hat + vw * uy_hat, 0.0f);
-                float tau_sat = rw * k_wave * (u_proj * u_proj * u_proj) / (n_int_k * (hn_crit * hn_crit));
+                float tau_sat = (hn_crit * hn_crit) * rw * k_wave * (u_proj * u_proj * u_proj) / n_int_k;
                 tau_above = min(tau_cur, tau_sat);
             }
         }
@@ -4047,6 +4047,60 @@ kernel void scvt_rk3_prep_cell(
     hevi_b4[(nz - 2u) * nc + c] = float4(inv_piv_prev, 0.0f, thm_w_prev, inv_rdw_prev);
 }
 
+kernel void scvt_w_adv_cell(
+    device const int* eoc           [[buffer(0)]],   // [nc * 6]
+    device const float* esgn        [[buffer(1)]],   // [nc * 6]
+    device const int* c0_e          [[buffer(2)]],   // [ne]
+    device const int* c1_e          [[buffer(3)]],   // [ne]
+    device const float* dv_edge     [[buffer(4)]],   // [ne]
+    device const float* area_cell   [[buffer(5)]],   // [nc]
+    device const float* u_s         [[buffer(6)]],   // [nz, ne]
+    device const float* w_s         [[buffer(7)]],   // [nz+1, nc]
+    device const float* dz_c        [[buffer(8)]],   // [nz, nc]
+    device const float* u_dot_gradz [[buffer(9)]],   // [nz-1, nc]
+    device float* tend_w_slow       [[buffer(10)]],  // [nz-1, nc]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nz, nc, ne, 0]
+    constant float& dtau_v          [[buffer(12)]],
+    uint gid                        [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    uint n_int = nz - 1u;
+    if (gid >= n_int * nc) return;
+    uint m = gid / nc;
+    uint c = gid - m * nc;
+    uint c6 = c * 6u;
+    float w_c = w_s[(m + 1u) * nc + c];
+
+    float sum_dw = 0.0f;
+    for (uint d = 0u; d < 6u; ++d) {
+        float sgn = esgn[c6 + d];
+        if (sgn == 0.0f) continue;
+        uint eid = uint(eoc[c6 + d]);
+        uint c0v = uint(c0_e[eid]);
+        uint c1v = uint(c1_e[eid]);
+        uint nb = (c0v == c) ? c1v : c0v;
+        float w_nb = w_s[(m + 1u) * nc + nb];
+        float u_int = 0.5f * (u_s[m * ne + eid] + u_s[(m + 1u) * ne + eid]);
+        float sgn_u = (u_int > 0.0f) ? 1.0f : ((u_int < 0.0f) ? -1.0f : 0.0f);
+        sum_dw += sgn * dv_edge[eid] * u_int * (0.5f - 0.125f * sgn * sgn_u) * (w_nb - w_c);
+    }
+    float adv_w_h = -sum_dw / area_cell[c];
+
+    float dz_dn = dz_c[m * nc + c];
+    float dz_up = dz_c[(m + 1u) * nc + c];
+    float dw_dz_dn = (w_c - w_s[m * nc + c]) / dz_dn;
+    float dw_dz_up = (w_s[(m + 2u) * nc + c] - w_c) / dz_up;
+    float wt = w_c - u_dot_gradz[gid];
+    float wp = max(wt, 0.0f);
+    float wn = min(wt, 0.0f);
+    float wp_eff = wp / max(wp * (dtau_v / 0.45f) / dz_dn, 1.0f);
+    float wn_eff = wn / max((-wn) * (dtau_v / 0.45f) / dz_up, 1.0f);
+    float adv_w_v = -(wp_eff * dw_dz_dn + wn_eff * dw_dz_up);
+    tend_w_slow[gid] = adv_w_h + adv_w_v;
+}
+
 kernel void scvt_rk3_prep_edge(
     device const int* c0            [[buffer(0)]],   // [ne]
     device const int* c1            [[buffer(1)]],   // [ne]
@@ -7369,7 +7423,7 @@ kernel void ngwd_full_col(
         float sigma_c = clamp(n_h * h_depth * (1.0f / 3.14159265359f), 10.0f, 60.0f);
         float inv_sig = 1.0f / sigma_c;
         float q_amp = min(q_max / max(f_p2.y, 1.0e-8f), 4.0f);
-        float tau_scale = 0.5f * f_p2.x * (q_amp * q_amp) * (10.0f / max(f_p1.w, 1.0f));
+        float tau_scale = 0.5f * f_p2.x * (q_amp * q_amp);
         float sat_prefac = 0.5f * k_h / float(max(int(M) - 1, 1));
         float eff_cv = f_p2.z;
         float inv_cds = 1.0f / 22.0f;
@@ -10388,6 +10442,7 @@ def run_scvt_rk3_prep_metal(
             "k_slope_ptr": -1,
             "edge_c4": torch.empty((nz, ne, 4), device=dev, dtype=dtype),
             "tend_u_slow": torch.empty((nz, ne), device=dev, dtype=dtype),
+            "tend_w_slow": torch.empty((nz - 1, nc), device=dev, dtype=dtype),
         }
         _SCVT_PREP_WS_CACHE[ws_key] = ws
 
@@ -10429,6 +10484,7 @@ def run_scvt_rk3_prep_metal(
 
     edge_c4 = ws["edge_c4"]
     tend_u_slow = ws["tend_u_slow"]
+    tend_w_slow = ws["tend_w_slow"]
 
     dtau_v = float(dtau_stage) if float(dtau_stage) > 0.0 else float(dt_ac)
     lib.scvt_rk3_prep_edge(
@@ -10440,8 +10496,13 @@ def run_scvt_rk3_prep_metal(
         u_dim, [float(C.GRAVITY), dtau_v, 0.0, 0.0],
         threads=nz * ne,
     )
+    lib.scvt_w_adv_cell(
+        mc["eoc"], mc["esgn"], mc["c0"], mc["c1"], mc["dv_edge"], mc["area_cell"],
+        u_s.contiguous(), w_s.contiguous(), dz_c.contiguous(), u_dot_gradz_s,
+        tend_w_slow, u_dim, float(dtau_v), threads=(nz - 1) * nc,
+    )
     return (
-        edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_slow,
+        edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_slow, tend_w_slow,
     )
 
 

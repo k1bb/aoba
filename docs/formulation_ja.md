@@ -294,7 +294,7 @@ $$
 e_{sw}(T) = 611.2\exp\!\left(\frac{17.67(T - 273.15)}{T - 29.65}\right), \qquad e_{si}(T) = 611.2\exp\!\left(\frac{21.8745584(T - 273.15)}{T - 7.66}\right) \tag{3.4}
 $$
 
-$T_{00n} = 253.15\ \mathrm{K}$ から $T_{0n} = 273.16\ \mathrm{K}$ の混合相域では区分線形液相割合 $\omega_n(T)$ により混合相飽和混合比 $q_{\mathrm{sat}}(T, p)$ および厳密な温度微分 $\partial q_{\mathrm{sat}}/\partial T$ を与える（Khairoutdinov & Randall, 2003, Eqs. A8–A14）：
+$T_{00n} = 240.15\ \mathrm{K}$ から $T_{0n} = 273.16\ \mathrm{K}$ の混合相域では区分線形液相割合 $\omega_n(T)$ により混合相飽和混合比 $q_{\mathrm{sat}}(T, p)$ および厳密な温度微分 $\partial q_{\mathrm{sat}}/\partial T$ を与える（Khairoutdinov & Randall, 2003, Eqs. A8–A14）：
 
 $$
 \omega_n(T) = \operatorname{clamp}\!\left(\frac{T - T_{00n}}{T_{0n} - T_{00n}},\ 0,\ 1\right), \qquad q_{sx}(T, p) = \frac{\varepsilon_w e_{sx}(T)}{\max(p - e_{sx}(T),\ 0.05 p)}, \qquad q_{\mathrm{sat}} = \omega_n q_{sw} + (1 - \omega_n) q_{si} \tag{3.5}
@@ -885,10 +885,11 @@ L &= \big(L_S^{-1} + L_T^{-1} + L_B^{-1}\big)^{-1}
 \end{aligned} \tag{6.7}
 $$
 
-浮力振動数 $N^2$ は乾燥仮温位係数 $\beta_\theta = 1 + \delta_v q_n$ および $\beta_q = \delta_v\theta$ を用いて評価し（$L_B$ 用の $N^2_{\mathrm{init}}$ のみ格子スケール雲指標 $q_c > 10^{-6}$ を参照）、Level-2 平衡強度 $q_2^2$ との比 $\alpha_c$ から Level-2.5 安定度関数 $(S_M, S_H)$ および渦拡散係数 $(K_M, K_H)$（$[0, 500]\ \mathrm{m^2\ s^{-1}}$ に有界化）を求める：
+浮力振動数 $N^2$ は、不飽和層では凝結物荷重を含む仮温位係数、雲層（$r_{\mathrm{grid}} = \mathbb{I}(q_c + q_i > 10^{-6})$）では飽和水蒸気調節係数 $(a_{\mathrm{cond}}, b_{\mathrm{cond}}, c_{\mathrm{cond}})$ を含む $\beta_\theta, \beta_q$ により評価し、Level-2 平衡強度 $q_2^2$ との比 $\alpha_c$ から Level-2.5 安定度関数 $(S_M, S_H)$ および渦拡散係数 $(K_M, K_H)$（$[0, 500]\ \mathrm{m^2\ s^{-1}}$ に有界化）を求める：
 
 $$
 \begin{aligned}
+\beta_\theta &= 1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i) - \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, b_{\mathrm{cond}}\, c_{\mathrm{cond}}, \qquad \beta_q = \delta_v\theta + \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, c_{\mathrm{cond}}, \\
 N^2 &= \frac{g}{\theta}\left(\beta_\theta\frac{\partial \theta_l}{\partial z} + \beta_q\frac{\partial q_n}{\partial z}\right), \\
 q_2^2 &= B_1 L^2 S_{M2}(1 - R_f) S^2, \qquad \alpha_c = \min\!\left(\frac{q}{q_2},\ 1\right), \\
 K_M &= \min(L q S_M,\ 500), \qquad K_H = \min(L q S_H,\ 500)
@@ -1568,7 +1569,7 @@ $$
 $$
 \begin{aligned}
 k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = \rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
-\tau_{\mathrm{sat},k} &= \frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k H_{nc}^2}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
+\tau_{\mathrm{sat},k} &= H_{nc}^2\,\frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
 \end{aligned} \tag{8.9}
 $$
 

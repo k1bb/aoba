@@ -294,7 +294,7 @@ $$
 e_{sw}(T) = 611.2\exp\!\left(\frac{17.67(T - 273.15)}{T - 29.65}\right), \qquad e_{si}(T) = 611.2\exp\!\left(\frac{21.8745584(T - 273.15)}{T - 7.66}\right) \tag{3.4}
 $$
 
-Across the mixed-phase transition zone ($T_{00n} = 253.15\ \mathrm{K}$ to $T_{0n} = 273.16\ \mathrm{K}$), a piecewise-linear liquid fraction $\omega_n(T)$ defines the mixed-phase saturation mixing ratio $q_{\mathrm{sat}}(T, p)$ and exact derivative $\partial q_{\mathrm{sat}}/\partial T$ (Khairoutdinov & Randall, 2003, Eqs. A8–A14):
+Across the mixed-phase transition zone ($T_{00n} = 240.15\ \mathrm{K}$ to $T_{0n} = 273.16\ \mathrm{K}$), a piecewise-linear liquid fraction $\omega_n(T)$ defines the mixed-phase saturation mixing ratio $q_{\mathrm{sat}}(T, p)$ and exact derivative $\partial q_{\mathrm{sat}}/\partial T$ (Khairoutdinov & Randall, 2003, Eqs. A8–A14):
 
 $$
 \omega_n(T) = \operatorname{clamp}\!\left(\frac{T - T_{00n}}{T_{0n} - T_{00n}},\ 0,\ 1\right), \qquad q_{sx}(T, p) = \frac{\varepsilon_w e_{sx}(T)}{\max(p - e_{sx}(T),\ 0.05 p)}, \qquad q_{\mathrm{sat}} = \omega_n q_{sw} + (1 - \omega_n) q_{si} \tag{3.5}
@@ -885,10 +885,11 @@ L &= \big(L_S^{-1} + L_T^{-1} + L_B^{-1}\big)^{-1}
 \end{aligned} \tag{6.7}
 $$
 
-Buoyancy frequency $N^2$ is evaluated using dry-virtual thermodynamic coefficients $\beta_\theta = 1 + \delta_v q_n$ and $\beta_q = \delta_v\theta$ (with only a grid-scale cloud indicator $q_c > 10^{-6}$ used in $N^2_{\mathrm{init}}$ for $L_B$), while Level-2 equilibrium $q_2^2$ and ratio $\alpha_c$ determine Level-2.5 stability functions $(S_M, S_H)$ and eddy diffusivities $(K_M, K_H)$ (realizability-bounded to $[0, 500]\ \mathrm{m^2\ s^{-1}}$):
+Buoyancy frequency $N^2$ incorporates virtual potential temperature with condensate loading in unsaturated layers and resolved-cloud saturation adjustment ($r_{\mathrm{grid}} = \mathbb{I}(q_c + q_i > 10^{-6})$ with thermodynamic factors $a_{\mathrm{cond}}, b_{\mathrm{cond}}, c_{\mathrm{cond}}$) in cloudy layers, while Level-2 equilibrium $q_2^2$ and ratio $\alpha_c$ determine Level-2.5 stability functions $(S_M, S_H)$ and eddy diffusivities $(K_M, K_H)$ (realizability-bounded to $[0, 500]\ \mathrm{m^2\ s^{-1}}$):
 
 $$
 \begin{aligned}
+\beta_\theta &= 1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i) - \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, b_{\mathrm{cond}}\, c_{\mathrm{cond}}, \qquad \beta_q = \delta_v\theta + \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, c_{\mathrm{cond}}, \\
 N^2 &= \frac{g}{\theta}\left(\beta_\theta\frac{\partial \theta_l}{\partial z} + \beta_q\frac{\partial q_n}{\partial z}\right), \\
 q_2^2 &= B_1 L^2 S_{M2}(1 - R_f) S^2, \qquad \alpha_c = \min\!\left(\frac{q}{q_2},\ 1\right), \\
 K_M &= \min(L q S_M,\ 500), \qquad K_H = \min(L q S_H,\ 500)
@@ -1568,7 +1569,7 @@ The residual effective ridge height $h_{\mathrm{wave}} = \max(2\mu - Z_b, 0)$ la
 $$
 \begin{aligned}
 k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = \rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
-\tau_{\mathrm{sat},k} &= \frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k H_{nc}^2}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
+\tau_{\mathrm{sat},k} &= H_{nc}^2\,\frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
 \end{aligned} \tag{8.9}
 $$
 

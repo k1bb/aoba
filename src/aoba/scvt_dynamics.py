@@ -352,16 +352,38 @@ def fct_advect_scvt_batch(
     dt: float,
 ) -> torch.Tensor:
     """Batched positive-definite SCVT Zalesak FCT over `[B, Nz, N_cells]`."""
+    dx_min = getattr(mesh, "_dc_edge_min_m", None)
+    if dx_min is None:
+        dx_min = float(mesh.dc_edge.min().item())
+        setattr(mesh, "_dc_edge_min_m", dx_min)
+    n_sub = max(1, int(math.ceil(dt * 150.0 / (0.85 * max(dx_min, 1.0)))))
     if q_batch.ndim == 3 and can_use_crm_metal(q_batch[0]):
-        return dispatch_scvt_fct_advect_metal(
-            mesh=mesh,
-            q_batch=q_batch,
-            mass_old=mass_old,
-            mass_new=mass_new,
-            uh_edge=uh_edge,
-            omega_z=omega_z,
-            dt=dt,
-        )
+        if n_sub == 1:
+            return dispatch_scvt_fct_advect_metal(
+                mesh=mesh,
+                q_batch=q_batch,
+                mass_old=mass_old,
+                mass_new=mass_new,
+                uh_edge=uh_edge,
+                omega_z=omega_z,
+                dt=dt,
+            )
+        cur = q_batch
+        dm = mass_new - mass_old
+        dt_sub = dt / float(n_sub)
+        for s in range(n_sub):
+            m0_s = mass_old + (float(s) / float(n_sub)) * dm
+            m1_s = mass_old + (float(s + 1) / float(n_sub)) * dm
+            cur = dispatch_scvt_fct_advect_metal(
+                mesh=mesh,
+                q_batch=cur,
+                mass_old=m0_s,
+                mass_new=m1_s,
+                uh_edge=uh_edge,
+                omega_z=omega_z,
+                dt=dt_sub,
+            )
+        return cur
     return torch.stack(
         [
             fct_advect_scvt(mesh, q_batch[b], mass_old, mass_new, uh_edge, omega_z, dt)
@@ -371,7 +393,7 @@ def fct_advect_scvt_batch(
     )
 
 
-def fct_advect_scvt(
+def _fct_advect_scvt_single(
     mesh: SCVTMesh,
     q: torch.Tensor,
     mass_old: torch.Tensor,
@@ -380,28 +402,6 @@ def fct_advect_scvt(
     omega_z: torch.Tensor,
     dt: float,
 ) -> torch.Tensor:
-    """Advect non-negative scalar `q` `[Nz, N_cells]` with exact mass conservation & positivity.
-
-    Parameters
-    ----------
-    mass_old, mass_new : torch.Tensor
-        Coupled dry-air layer mass `rho_d * dz_c` `[Nz, N_cells]` [kg m^-2], satisfying
-        `mass_new == mass_old - dt * (div_scvt(uh_edge) + (omega_z[1:] - omega_z[:-1]))`.
-    uh_edge : torch.Tensor
-        Horizontal layer dry-mass flux `[Nz, N_edges]` [kg m^-1 s^-1] (normal `c0 -> c1`).
-    omega_z : torch.Tensor
-        Contravariant vertical dry-mass flux `[Nz+1, N_cells]` [kg m^-2 s^-1].
-    """
-    if q.ndim == 2 and can_use_crm_metal(q):
-        return dispatch_scvt_fct_advect_metal(
-            mesh=mesh,
-            q_batch=q.unsqueeze(0),
-            mass_old=mass_old,
-            mass_new=mass_new,
-            uh_edge=uh_edge,
-            omega_z=omega_z,
-            dt=dt,
-        ).squeeze(0)
     nz, n_cells = q.shape
     c0 = mesh.cells_on_edge[:, 0]
     c1 = mesh.cells_on_edge[:, 1]
@@ -496,6 +496,52 @@ def fct_advect_scvt(
     return torch.clamp(q_td - (dt / m_safe) * div_anti, min=0.0)
 
 
+def fct_advect_scvt(
+    mesh: SCVTMesh,
+    q: torch.Tensor,
+    mass_old: torch.Tensor,
+    mass_new: torch.Tensor,
+    uh_edge: torch.Tensor,
+    omega_z: torch.Tensor,
+    dt: float,
+) -> torch.Tensor:
+    """Advect non-negative scalar `q` `[Nz, N_cells]` with exact mass conservation & positivity.
+
+    Parameters
+    ----------
+    mass_old, mass_new : torch.Tensor
+        Coupled dry-air layer mass `rho_d * dz_c` `[Nz, N_cells]` [kg m^-2], satisfying
+        `mass_new == mass_old - dt * (div_scvt(uh_edge) + (omega_z[1:] - omega_z[:-1]))`.
+    uh_edge : torch.Tensor
+        Horizontal layer dry-mass flux `[Nz, N_edges]` [kg m^-1 s^-1] (normal `c0 -> c1`).
+    omega_z : torch.Tensor
+        Contravariant vertical dry-mass flux `[Nz+1, N_cells]` [kg m^-2 s^-1].
+    """
+    if q.ndim == 2 and can_use_crm_metal(q):
+        return fct_advect_scvt_batch(
+            mesh=mesh,
+            q_batch=q.unsqueeze(0),
+            mass_old=mass_old,
+            mass_new=mass_new,
+            uh_edge=uh_edge,
+            omega_z=omega_z,
+            dt=dt,
+        ).squeeze(0)
+    out_fl = torch.clamp((uh_edge * mesh.dv_edge)[:, mesh.edges_on_cell] * mesh.edge_sign_on_cell, min=0.0).sum(dim=-1) / mesh.area_cell
+    cfl_h_max = float((dt * out_fl / torch.clamp(mass_old, min=1.0e-4)).max().item())
+    n_sub = max(1, int(math.ceil(cfl_h_max / 0.85)))
+    if n_sub == 1:
+        return _fct_advect_scvt_single(mesh, q, mass_old, mass_new, uh_edge, omega_z, dt)
+    cur = q
+    dm = mass_new - mass_old
+    dt_sub = dt / float(n_sub)
+    for s in range(n_sub):
+        m0_s = mass_old + (float(s) / float(n_sub)) * dm
+        m1_s = mass_old + (float(s + 1) / float(n_sub)) * dm
+        cur = _fct_advect_scvt_single(mesh, cur, m0_s, m1_s, uh_edge, omega_z, dt_sub)
+    return cur
+
+
 # ---------------------------------------------------------------------------
 # 4. Global Nonhydrostatic RK3-HEVI Step on SCVT Voronoi C-Grid
 # ---------------------------------------------------------------------------
@@ -519,10 +565,12 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
     dc_e: torch.Tensor,
     tend_u_slow: torch.Tensor,
     tend_Thm_slow: torch.Tensor,
+    tend_w_slow: torch.Tensor,
     sponge_c: torch.Tensor,
     sponge_w: torch.Tensor,
     area_e: torch.Tensor,
     zw_slope_e: torch.Tensor,
+    z0_slope_e: torch.Tensor,
     valid_ce: torch.Tensor,
     area_c: torch.Tensor,
     m_edge: torch.Tensor,
@@ -601,7 +649,7 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
         fz_phys_k = rho_dw * w_k[1:-1]
         rhs_om = (
             -rho_dw * (udotz_next - udotz_k)
-            + dt_ac * (-(rho_dw / rtot_w) * nh_imbal - sponge_w * fz_phys_k)
+            + dt_ac * (rho_dw * tend_w_slow - (rho_dw / rtot_w) * nh_imbal - sponge_w * fz_phys_k)
         )
         # Inlined batched Thomas tridiagonal solve along dim=0
         K_tri = diag.shape[0]
@@ -638,6 +686,8 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
         Thm_next = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
 
         w_next = torch.zeros_like(w_k)
+        w0_edge = area_e * u_next[0:1] * z0_slope_e
+        w_next[0] = ((w0_edge[:, edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]
         w_next[1:-1] = udotz_next + om_new[1:-1] / rho_dw_safe
 
         if accum_fluxes:
@@ -671,6 +721,9 @@ def _scvt_rk3_stage_prep_core(
     edges_on_cell: torch.Tensor,
     c0: torch.Tensor,
     c1: torch.Tensor,
+    dv_edge: torch.Tensor,
+    edge_sign_on_cell: torch.Tensor,
+    area_cell: torch.Tensor,
     rot_acc: torch.Tensor,
     visc_u: torch.Tensor,
     du_ext: torch.Tensor,
@@ -725,6 +778,22 @@ def _scvt_rk3_stage_prep_core(
 
     tend_u_slow = rot_acc - grad_ke + vadv_u + visc_u + du_ext
 
+    # Horizontal & vertical w-momentum advection (MPAS-A Skamarock et al., 2012, Eq. 9)
+    w_int_s = w_s[1:-1]
+    w_c0 = w_int_s[:, c0]
+    w_c1 = w_int_s[:, c1]
+    w_e = 0.5 * (w_c0 + w_c1) - 0.125 * torch.sign(u_int_e) * (w_c1 - w_c0)
+    div_uw = (((u_int_e * w_e * dv_edge)[:, edges_on_cell]) * edge_sign_on_cell).sum(dim=-1) / area_cell
+    div_u_w = (((u_int_e * dv_edge)[:, edges_on_cell]) * edge_sign_on_cell).sum(dim=-1) / area_cell
+    adv_w_h = -div_uw + w_int_s * div_u_w
+    dw_dz_dn = (w_int_s - w_s[:-2]) / dz_c[:-1]
+    dw_dz_up = (w_s[2:] - w_int_s) / dz_c[1:]
+    wp_w = torch.clamp(w_tilde_s, min=0.0)
+    wn_w = torch.clamp(w_tilde_s, max=0.0)
+    wp_w_eff = wp_w / torch.clamp(wp_w * (dtau_v / 0.45) / dz_c[:-1], min=1.0)
+    wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau_v / 0.45) / dz_c[1:], min=1.0)
+    tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
+
     rho_dw = 0.5 * (rho_s[:-1] + rho_s[1:])
     rtot_w = torch.clamp(0.5 * (rtot_s[:-1] + rtot_s[1:]), min=1.0e-8)
     thm_w = 0.5 * (thm_s[:-1] + thm_s[1:])
@@ -746,7 +815,7 @@ def _scvt_rk3_stage_prep_core(
     du = torch.cat([-fac_p[:-1] * c_up[:-1] * thm_w[1:] - fac_g[:-1] * (q_load[1:-1] / dz_c[1:-1]), z_row_w], dim=0)
     return (
         pres_s, dp_dThm_s, m_edge, thm_e, rtot_e, fac_z0, fac_z1,
-        u_dot_gradz_s, tend_u_slow, rho_dw, rtot_w, thm_w, dl, diag, du,
+        u_dot_gradz_s, tend_u_slow, tend_w_slow, rho_dw, rtot_w, thm_w, dl, diag, du,
     )
 
 
@@ -831,10 +900,11 @@ def _step_scvt_rk3_hevi_impl(
         _dz_w_int = (state.z_c[1:] - state.z_c[:-1]).contiguous()
         _dz_w_e = (0.5 * (_dz_w_int[:, c0] + _dz_w_int[:, c1])).contiguous()
         _zw_slope_e = ((state.z_w[1:-1, c1] - state.z_w[1:-1, c0]) / dc_e).contiguous()
+        _z0_slope_e = ((state.z_w[0:1, c1] - state.z_w[0:1, c0]) / dc_e).contiguous()
         _valid_ce = (mesh.edge_sign_on_cell != 0.0).to(u0_dtype).contiguous()
-        _st_cache = (_st_key, _dz_w_int, _dz_w_e, _zw_slope_e, _valid_ce)
+        _st_cache = (_st_key, _dz_w_int, _dz_w_e, _zw_slope_e, _z0_slope_e, _valid_ce)
         setattr(mesh, "_scvt_metric_cache", _st_cache)
-    _, dz_w_int, dz_w_e, zw_slope_e, valid_ce = _st_cache
+    _, dz_w_int, dz_w_e, zw_slope_e, z0_slope_e, valid_ce = _st_cache
 
     sponge_w = vgrid.sponge_w[1:-1].unsqueeze(1)
     sponge_c = vgrid.sponge_c.unsqueeze(1)
@@ -926,13 +996,13 @@ def _step_scvt_rk3_hevi_impl(
 
         n_ac = max(1, int(math.ceil(dtau / dt_ac_max)))
         dt_ac = dtau / float(n_ac)
-        edge_c4 = cell_c4 = hevi_a4 = hevi_b4 = p_cell_pre = k_slope_top_pre = None
+        edge_c4 = cell_c4 = hevi_a4 = hevi_b4 = p_cell_pre = k_slope_top_pre = tend_w_slow = None
         pres_s = dp_dThm_s = m_edge = thm_e = rtot_e = fac_z0 = fac_z1 = None
         rho_dw = rtot_w = thm_w = dl = diag = du = None
         if can_use_crm_metal(m_s):
             (
                 edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell_pre, k_slope_top_pre,
-                u_dot_gradz_s, tend_u_slow,
+                u_dot_gradz_s, tend_u_slow, tend_w_slow,
             ) = dispatch_scvt_rk3_prep_metal(
                 mesh,
                 m_s=m_s, Thm_s=Thm_s, Thm0=Thm0, u_s=u_s, w_s=w_s,
@@ -945,11 +1015,12 @@ def _step_scvt_rk3_hevi_impl(
         else:
             (
                 pres_s, dp_dThm_s, m_edge, thm_e, rtot_e, fac_z0, fac_z1,
-                u_dot_gradz_s, tend_u_slow, rho_dw, rtot_w, thm_w, dl, diag, du,
+                u_dot_gradz_s, tend_u_slow, tend_w_slow, rho_dw, rtot_w, thm_w, dl, diag, du,
             ) = prep_fn(
                 m_s, Thm_s, u_s, w_s, dz_c, dz_w_int, dz_w_e, state.z_c,
                 q_load, dc_e, area_e, area_c, zw_slope_e, valid_ce,
-                mesh.edges_on_cell, c0, c1, rot_acc, visc_u, du_ext,
+                mesh.edges_on_cell, c0, c1, mesh.dv_edge, mesh.edge_sign_on_cell, mesh.area_cell,
+                rot_acc, visc_u, du_ext,
                 sponge_w, dt_ac, beta_hevi, dtau,
             )
 
@@ -978,10 +1049,12 @@ def _step_scvt_rk3_hevi_impl(
                 dc_e=dc_e,
                 tend_u_slow=tend_u_slow,
                 tend_Thm_slow=tend_Thm_slow,
+                tend_w_slow=tend_w_slow,
                 sponge_c=sponge_c,
                 sponge_w=sponge_w,
                 area_e=area_e,
                 zw_slope_e=zw_slope_e,
+                z0_slope_e=z0_slope_e,
                 valid_ce=valid_ce,
                 area_c=area_c,
                 m_edge=m_edge,
@@ -1028,6 +1101,8 @@ def _step_scvt_rk3_hevi_impl(
                 zw_slope_e=zw_slope_e,
                 Thm_ref=Thm_s,
                 mesh=mesh,
+                z0_slope_e=z0_slope_e,
+                tend_w_slow=tend_w_slow,
             )
         else:
             m_k = m0
@@ -1082,7 +1157,7 @@ def _step_scvt_rk3_hevi_impl(
                 fz_phys_k = rho_dw * w_k[1:-1]
                 rhs_om = (
                     -rho_dw * (udotz_next - udotz_k)
-                    + dt_ac * (-(rho_dw / rtot_w) * nh_imbal - sponge_w * fz_phys_k)
+                    + dt_ac * (rho_dw * tend_w_slow - (rho_dw / rtot_w) * nh_imbal - sponge_w * fz_phys_k)
                 )
                 dom = solve_tridiagonal_batched(dl, diag, du, rhs_om)
 
@@ -1098,6 +1173,7 @@ def _step_scvt_rk3_hevi_impl(
                 Thm_next = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
 
                 w_next = torch.zeros_like(w_k)
+                w_next[0] = (((area_e * u_next[0:1] * z0_slope_e)[:, mesh.edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]
                 w_next[1:-1] = udotz_next + om_new[1:-1] / torch.clamp(rho_dw, min=1.0e-8)
 
                 if stage_idx == 2:
@@ -1143,7 +1219,7 @@ def compute_held_suarez_forcing(
     """Compute Held & Suarez (1994, BAMS, 75, Eqs. 1-4) `(du_edge_dt, dtheta_m_dt)`."""
     pres, exner, temp = diagnose_pressure_temperature(state.rho_d, state.theta_m, state.q_v)
     dz0 = state.z_c[0] - state.z_w[0]
-    p_sfc = pres[0] + C.GRAVITY * state.rho_d[0] * dz0
+    p_sfc = pres[0] + C.GRAVITY * state.rho_d[0] * (1.0 + state.q_v[0]) * dz0
     sigma = torch.clamp(pres / p_sfc.unsqueeze(0), 0.0, 1.0)
 
     # Boundary-layer Rayleigh drag below sigma_b = 0.7 (k_f = 1 day^-1)
@@ -1167,7 +1243,7 @@ def compute_held_suarez_forcing(
     p_norm = torch.clamp(pres / C.P_REF, min=1.0e-8)
     theta_eq_raw = 315.0 - 60.0 * sin2 - 10.0 * torch.log(p_norm) * cos2
     t_eq = torch.clamp(theta_eq_raw * exner, min=200.0)
-    theta_eq = t_eq / exner
+    theta_eq = (t_eq / exner) * (1.0 + C.RV_OVER_RD * state.q_v)
 
     dtheta_hs = -kt * (state.theta_m - theta_eq)
     return du_hs, dtheta_hs

@@ -662,7 +662,7 @@ def _aggregate_earth2014_to_scvt(
     }
 
 
-_SCVT_CACHE_SCHEMA_VERSION = 2
+_SCVT_CACHE_SCHEMA_VERSION = 3
 
 _SCVT_TOPO_KEYS: tuple[str, ...] = (
     "lat_cell", "lon_cell", "xyz_cell", "area_cell",
@@ -749,11 +749,11 @@ def _save_scvt_mesh_cache_zarr(
         })
         for k in _SCVT_TOPO_KEYS:
             arr = topo[k]
-            arr_store = arr.astype(np.float32) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int64)
+            arr_store = arr.astype(np.float64) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int64)
             grp.create_array(k, data=arr_store)
         for k in _SCVT_BNDRY_KEYS:
             arr = bndry[k]
-            arr_store = arr.astype(np.float32) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int64)
+            arr_store = arr.astype(np.float64) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int64)
             grp.create_array(k, data=arr_store)
         if not cache_path.exists():
             try:
@@ -863,7 +863,8 @@ def build_scvt_mesh(
 
     dev = torch.device(device)
     def _tf(arr: np.ndarray) -> torch.Tensor:
-        return torch.from_numpy(arr.astype(np.float32)).to(device=dev, dtype=dtype)
+        np_dt = np.float64 if dtype == torch.float64 else np.float32
+        return torch.from_numpy(arr.astype(np_dt)).to(device=dev, dtype=dtype)
 
     def _ti(arr: np.ndarray) -> torch.Tensor:
         return torch.from_numpy(arr.astype(np.int64)).to(device=dev)

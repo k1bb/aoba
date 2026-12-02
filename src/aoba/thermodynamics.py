@@ -8,7 +8,7 @@ References
 - Seidel & Yang (2024, J. Climate, 37) & Gassmann (2013, Q. J. R. Meteorol. Soc., 139):
   Exact condensate loading and vapor-buoyancy density rho = rho_d * (1 + q_n + q_p).
 - Khairoutdinov & Randall (2003, J. Atmos. Sci., 60, 607-623, Eqs. A8-A14):
-  Diagnostic liquid/ice condensate ramp omega_n(T) over [253.15, 273.16] K and
+  Diagnostic liquid/ice condensate ramp omega_n(T) over [240.15, 273.16] K and
   Newton-Raphson all-or-nothing saturation adjustment conserving moist enthalpy.
 - Bolton (1980, Mon. Wea. Rev., 108, 1046-1053) & Murphy & Koop (2005, QJRMS, 131):
   Saturation vapor pressure over liquid water e_sat,w(T) and hexagonal ice e_sat,i(T).
@@ -30,7 +30,7 @@ def liquid_fraction_condensate(temp: torch.Tensor) -> torch.Tensor:
 
     Reference: Khairoutdinov & Randall (2003, J. Atmos. Sci., 60, Eq. A13):
         omega_n(T) = clip((T - T_00n) / (T_0n - T_00n), 0, 1)
-    with T_00n = 253.15 K and T_0n = 273.16 K.
+    with T_00n = 240.15 K and T_0n = 273.16 K.
     """
     return torch.clamp(
         (temp - C.T_ICE_ALL) / (C.T_LIQ_ALL - C.T_ICE_ALL),

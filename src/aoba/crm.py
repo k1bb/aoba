@@ -389,6 +389,7 @@ def _compute_3d_sgs_tendencies(
     dz_c: torch.Tensor,
     dz_w: torch.Tensor,
     dt_sub: float = 0.0,
+    q_n: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute anisotropic 3D Smagorinsky-Lilly SGS momentum & heat tendencies (SCALE-RM Sec. 8.1.2)."""
     nz, _, ny, _ = rho_d.shape
@@ -397,7 +398,7 @@ def _compute_3d_sgs_tendencies(
     if can_use_crm_metal(rho_d):
         dz_w_int = dz_w if dz_w.shape[0] == nz - 1 else dz_w[1:-1]
         return dispatch_crm_sgs_metal(
-            rho_d, u, v, w, theta_m, dx, dy, dz_c, dz_w_int, C.GRAVITY, 0.18, nu_max=nu_max
+            rho_d, u, v, w, theta_m, dx, dy, dz_c, dz_w_int, C.GRAVITY, 0.18, nu_max=nu_max, q_n=q_n
         )
     dz = dz_c.view(nz, -1, 1, 1)
     dz_int = dz_w.view(nz - 1, -1, 1, 1) if dz_w.shape[0] == nz - 1 else dz_w[1:-1].view(nz - 1, -1, 1, 1)
@@ -429,8 +430,9 @@ def _compute_3d_sgs_tendencies(
     )
     strain_mag = torch.sqrt(torch.clamp(s2, min=1.0e-12))
 
-    dth_dz_int = (theta_m[1:] - theta_m[:-1]) / dz_int
-    n2_int = (C.GRAVITY / torch.clamp(0.5 * (theta_m[1:] + theta_m[:-1]), min=200.0)) * dth_dz_int
+    theta_v = theta_m / torch.clamp(1.0 + q_n, min=1.0) if q_n is not None else theta_m
+    dth_dz_int = (theta_v[1:] - theta_v[:-1]) / dz_int
+    n2_int = (C.GRAVITY / torch.clamp(0.5 * (theta_v[1:] + theta_v[:-1]), min=200.0)) * dth_dz_int
     n2 = torch.zeros_like(theta_m)
     n2[:-1] += 0.5 * n2_int
     n2[1:] += 0.5 * n2_int
@@ -733,7 +735,7 @@ def step_crm_rk3_hevi(
     else:
         thm_for_sgs = (Thm0 / torch.clamp(rho0, min=1.0e-8)) if (Thm_in is not None and not update_theta_m) else crm.theta_m
         du_sgs, dv_sgs, dw_sgs, dThm_sgs = _compute_3d_sgs_tendencies(
-            rho0, u0, v0, w0, thm_for_sgs, dx, dy, dz_c, dz_w_int
+            rho0, u0, v0, w0, thm_for_sgs, dx, dy, dz_c, dz_w_int, q_n=crm.q_n
         )
 
     # Dimension-aware Coriolis handling for embedded periodic CRMs (Khairoutdinov et al., 2005; Yamazaki & Miura, 2024):
@@ -741,12 +743,6 @@ def step_crm_rk3_hevi(
     # - 3D (nx>1 and ny>1): perturbation-only Coriolis on u' = u - u_mean evaluated inside each RK3 stage.
     use_3d_pert_cor = (nx > 1) and (ny > 1) and (crm.f_coriolis is not None)
     f_col_3d = crm.f_coriolis.view(1, -1, 1, 1) if use_3d_pert_cor else None
-    if use_3d_pert_cor and can_use_crm_metal(rho0):
-        # Metal fast path uses stage-frozen slow tendency; perturbation Coriolis has |f*dt_sub| < 0.008 with SGS damping
-        u_pert0 = u0 - mean_2d(u0, keepdim=True)
-        v_pert0 = v0 - mean_2d(v0, keepdim=True)
-        du_sgs = du_sgs + f_col_3d * v_pert0
-        dv_sgs = dv_sgs - f_col_3d * u_pert0
 
     is_2d_crm = (ny == 1) ^ (nx == 1)
     cfl_ac = 0.85 if is_2d_crm else 0.45
@@ -757,7 +753,8 @@ def step_crm_rk3_hevi(
             C.P_REF, C.R_D, C.GAMMA_D, C.GRAVITY, dx, dy,
             rho0, Thm0, u0, v0, w0, None,
             du_sgs, dv_sgs, dw_sgs, dThm_sgs,
-            dz_c, dz_w_int, sponge_c, sponge_w, None,
+            dz_c, dz_w_int, sponge_c, sponge_w,
+            f_col_3d.view(-1) if f_col_3d is not None else None,
             q_n=crm.q_n, q_p=crm.q_p,
             clone_out=clone_out,
             n_sub_grp=n_sub_grp,
@@ -1074,9 +1071,8 @@ def step_crm_physics_and_dynamics(
             rad_up = rad_heating_k_s[kl:].view(nz - kl, n_col, 1, 1) if rad_heating_k_s.ndim == 2 else rad_heating_k_s[kl:]
             thm_up = thm_up + dt_crm * rad_up * (1.0 + C.RV_OVER_RD * qv_up) / exner_up
         if u_host_target is not None and v_host_target is not None:
-            alpha_m = -math.expm1(-dt_crm / max(tau_sp_mom, 1.0e-6))
-            u_up = u_up + alpha_m * (u_host_target[kl:].view(nz - kl, n_col, 1, 1) - mean_2d(u_up, keepdim=True))
-            v_up = v_up + alpha_m * (v_host_target[kl:].view(nz - kl, n_col, 1, 1) - mean_2d(v_up, keepdim=True))
+            u_up = u_host_target[kl:].view(nz - kl, n_col, 1, 1).expand_as(u_up)
+            v_up = v_host_target[kl:].view(nz - kl, n_col, 1, 1).expand_as(v_up)
 
         # Write updated lower CRM + upper quiescent lid back onto crm in-place
         crm.rho_d[:kl].copy_(sub_crm.rho_d)
@@ -1110,8 +1106,8 @@ def step_crm_physics_and_dynamics(
             dtheta_m_dt=torch.cat([sp_low.dtheta_m_dt, (mean_2d(thm_up) - thm_up0) * inv_dt], dim=0),
             dq_n_dt=torch.cat([sp_low.dq_n_dt, (mean_2d(qn_up) - qn_up0) * inv_dt], dim=0),
             dq_p_dt=torch.cat([sp_low.dq_p_dt, (mean_2d(crm.q_p[kl:]) - qp_up0) * inv_dt], dim=0),
-            du_dt=torch.cat([sp_low.du_dt, (mean_2d(u_up) - u_up0) * inv_dt], dim=0),
-            dv_dt=torch.cat([sp_low.dv_dt, (mean_2d(v_up) - v_up0) * inv_dt], dim=0),
+            du_dt=torch.cat([sp_low.du_dt, torch.zeros_like(u_up0)], dim=0),
+            dv_dt=torch.cat([sp_low.dv_dt, torch.zeros_like(v_up0)], dim=0),
             precip_rain=sp_low.precip_rain,
             precip_snow=sp_low.precip_snow,
             precip_rain_sub=sp_low.precip_rain_sub,
@@ -1336,12 +1332,16 @@ def _step_crm_physics_and_dynamics_impl(
         crm.theta_m = crm.theta_m + dt_crm * rad_3d * q_fac / exner_rad
 
     # Relax horizontal-mean CRM momentum toward host velocity if coupled in SP mode
+    du_relax_col = torch.zeros_like(u_mean_0)
+    dv_relax_col = torch.zeros_like(v_mean_0)
     if u_host_target is not None and v_host_target is not None:
         alpha_m = min(dt_crm / max(tau_sp_mom, dt_crm), 1.0)
         du_relax = alpha_m * (u_host_target.view(nz, n_col, 1, 1) - mean_2d(crm.u, keepdim=True))
         dv_relax = alpha_m * (v_host_target.view(nz, n_col, 1, 1) - mean_2d(crm.v, keepdim=True))
         crm.u = crm.u + du_relax
         crm.v = crm.v + dv_relax
+        du_relax_col = mean_2d(du_relax)
+        dv_relax_col = mean_2d(dv_relax)
 
     # 2. Acoustic/nonhydrostatic RK3-HEVI + Flux-Averaged Zalesak 3D FCT (Skamarock et al., 2012, Sec. 3c)
     # Note: When ny == 1 and nx == 1 (1D column spinup mode), horizontal acoustic waves vanish identically!
@@ -1352,7 +1352,7 @@ def _step_crm_physics_and_dynamics_impl(
         # Split-explicit outer RK3-WS3 & donor-cell FCT obey the half-span jet + convective CFL
         # (after Galilean midpoint shift, high-top mesospheric jets can span >160 m/s so z_top >= 68 km
         # uses u_ref_cfl = 110 m/s and dt_cfl_cap = 17.5 s, keeping Zalesak FCT <= 1.0 up to ~225 m/s span).
-        cfl_adv = 0.96 if is_2d_crm else 0.45
+        cfl_adv = 0.85 if is_2d_crm else 0.425
         _zw_key = (id(vgrid.zeta_w), int(vgrid.zeta_w.numel()))
         _zw_cpu = _ZETA_W_CPU_CACHE.get(_zw_key)
         if _zw_cpu is None:
@@ -1360,8 +1360,8 @@ def _step_crm_physics_and_dynamics_impl(
             _ZETA_W_CPU_CACHE[_zw_key] = _zw_cpu
         z_crm_top = float(_zw_cpu[nz]) if nz < len(_zw_cpu) else float(vgrid.z_top)
         is_meso_top = z_crm_top >= 68000.0
-        u_ref_cfl = 110.0 if is_meso_top else 80.0
-        dt_cfl_cap_2d = 17.5 if is_meso_top else 24.0
+        u_ref_cfl = 110.0 if is_meso_top else 90.0
+        dt_cfl_cap_2d = min(17.5 if is_meso_top else 25.0, cfl_adv * min(crm.dx, crm.dy) / u_ref_cfl)
         dt_cfl_max = min(dt_cfl_cap_2d if is_2d_crm else 45.0, cfl_adv * min(crm.dx, crm.dy) / u_ref_cfl)
         n_sub_min = max(n_dyn_substeps, int(math.ceil(dt_crm / max(dt_cfl_max, 0.1))))
         # Universal acoustic-aligned substep snapping: searching a small window n >= n_sub_min
@@ -1392,7 +1392,10 @@ def _step_crm_physics_and_dynamics_impl(
         _zw_cpu_adv = vgrid.zeta_w.detach().cpu().tolist()
         _ZETA_W_CPU_CACHE[_zw_key_adv] = _zw_cpu_adv
     z_crm_top_adv = float(_zw_cpu_adv[nz]) if nz < len(_zw_cpu_adv) else float(vgrid.z_top)
-    dt_adv_cap_2d = 17.5 if z_crm_top_adv >= 68000.0 else 25.0
+    dt_adv_cap_2d = min(
+        17.5 if z_crm_top_adv >= 68000.0 else 25.0,
+        (0.85 if is_2d_crm else 0.425) * min(crm.dx, crm.dy) / (110.0 if z_crm_top_adv >= 68000.0 else 90.0),
+    )
     adv_group = max(1, min(n_sub, int(math.floor(dt_adv_cap_2d / max(dt_sub, 1.0e-3))))) if is_2d_crm else 1
     sgs_stride = max(1, int(math.floor(120.0 / max(dt_sub, 1.0e-3)))) if is_2d_crm else 1
     if is_2d_crm and adv_group > 1 and sgs_stride >= adv_group:
@@ -1449,7 +1452,7 @@ def _step_crm_physics_and_dynamics_impl(
                     thm_sgs = crm.theta_m if s_idx == 0 else (Thm_cur / torch.clamp(crm.rho_d, min=1.0e-8))
                     sgs_cached = _compute_3d_sgs_tendencies(
                         crm.rho_d, crm.u, crm.v, crm.w, thm_sgs, crm.dx, crm.dy, dz_c_sgs, dz_w_sgs,
-                        dt_sub=dt_sub,
+                        dt_sub=dt_sub, q_n=crm.q_n,
                     )
                 fx_mean, fy_mean, fz_mean = step_crm_rk3_hevi(
                     crm, vgrid, dt_sub, z_c_col=z_c_col, dz_c_col=dz_c_col,
@@ -1468,7 +1471,7 @@ def _step_crm_physics_and_dynamics_impl(
                         thm_sgs = crm.theta_m if cur_s == 0 else (Thm_cur / torch.clamp(crm.rho_d, min=1.0e-8))
                         sgs_cached = _compute_3d_sgs_tendencies(
                             crm.rho_d, crm.u, crm.v, crm.w, thm_sgs, crm.dx, crm.dy, dz_c_sgs, dz_w_sgs,
-                            dt_sub=dt_sub,
+                            dt_sub=dt_sub, q_n=crm.q_n,
                         )
                     fx, fy, fz = step_crm_rk3_hevi(
                         crm, vgrid, dt_sub, z_c_col=z_c_col, dz_c_col=dz_c_col,
@@ -1716,8 +1719,8 @@ def _step_crm_physics_and_dynamics_impl(
     dthm_crm = (mean_2d(crm.theta_m) - thm_mean_0) / dt_crm - thm_ls
     dqn_crm = (mean_2d(crm.q_n) - qn_mean_0) / dt_crm - qn_ls
     dqp_crm = (mean_2d(crm.q_p) - qp_mean_0) / dt_crm
-    du_crm = (mean_2d(crm.u) - u_mean_0) / dt_crm
-    dv_crm = (mean_2d(crm.v) - v_mean_0) / dt_crm
+    du_crm = (mean_2d(crm.u) - u_mean_0 - du_relax_col) / dt_crm
+    dv_crm = (mean_2d(crm.v) - v_mean_0 - dv_relax_col) / dt_crm
 
     return SPTendencies(
         dtheta_m_dt=dthm_crm,

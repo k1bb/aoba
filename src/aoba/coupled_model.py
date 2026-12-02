@@ -2946,12 +2946,14 @@ def step_aoba_model(
             rho_d=at_s.rho_d, u_cell=u_c, v_cell=v_c, theta_m=at_s.theta_m,
             z_rel_c=z_rel_cg, dz_c=at_s.dz_c, sigma_topo=mesh.sigma_topo,
             slope_topo=mesh.slope_topo, aniso_topo=mesh.aniso_topo, angle_topo=mesh.angle_topo, dt=dt,
+            q_v=at_s.q_v, q_c=at_s.q_c, q_i=at_s.q_i,
         )
         if cfg.enable_nonoro_gwd:
             p_gwd, _, _ = diagnose_pressure_temperature(at_s.rho_d, at_s.theta_m, at_s.q_v)
             du_ng, dv_ng = compute_nonorographic_gwd(
                 mesh=mesh, rho_d=at_s.rho_d, pres_c=p_gwd, u_cell=u_c, v_cell=v_c,
                 theta_m=at_s.theta_m, z_rel_c=z_rel_cg, dz_c=at_s.dz_c, q_conv_c=q_conv_i, dt=dt,
+                q_v=at_s.q_v, q_c=at_s.q_c, q_i=at_s.q_i,
             )
             du_tot = du_og + du_ng
             dv_tot = dv_og + dv_ng
