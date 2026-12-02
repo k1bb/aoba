@@ -131,8 +131,15 @@ def load_earth2014_mask_tree(stride: int = 3) -> tuple[cKDTree | None, np.ndarra
 
 
 def build_preview_archive(out_path: Path | None = None, max_glevel: int = 6) -> Path:
-    """Build and save compressed `config/scvt_preview_meshes.npz` covering `G0..G{max_glevel}`."""
-    target = out_path or (_REPO_ROOT / "config" / "scvt_preview_meshes.npz")
+    """Build and save compressed `scvt_preview_meshes.npz` in AOBA cache dir covering `G0..G{max_glevel}`."""
+    if out_path is not None:
+        target = out_path
+    else:
+        if str(_SRC_DIR) not in sys.path:
+            sys.path.insert(0, str(_SRC_DIR))
+        from aoba.runtime import get_cache_dir
+
+        target = get_cache_dir() / "scvt_preview_meshes.npz"
     target.parent.mkdir(parents=True, exist_ok=True)
 
     # Load Earth2014 at stride=3 (15-arc-min = 720x1440 = 1.03M pts, ultra-fast <0.1s per level)

@@ -107,7 +107,9 @@ def fetch_earth2014(*, prefer_wget: bool = False, include_ret: bool = False) -> 
         fp = target_dir / f"Earth2014.{layer}.5min.geod.bin"
         print(f"  [OK] {fp.name} ({fp.stat().st_size:,} bytes)", flush=True)
 
-    scvt_cache = _REPO_ROOT / "config" / "scvt_preview_meshes.npz"
+    from aoba.runtime import get_cache_dir
+
+    scvt_cache = get_cache_dir() / "scvt_preview_meshes.npz"
     if not scvt_cache.exists():
         scripts_dir = _REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

@@ -51,10 +51,12 @@ from aoba.params import (  # noqa: E402
     default_toml_path,
     dump_aoba_toml,
     load_aoba_toml,
+    load_aoba_toml_overlay,
+    local_user_toml_path,
     merge_config_dicts,
     save_aoba_toml,
 )
-from aoba.runtime import compute_optimal_chunks, detect_hardware_profile, get_output_dir  # noqa: E402
+from aoba.runtime import compute_optimal_chunks, detect_hardware_profile, get_cache_dir, get_output_dir  # noqa: E402
 
 
 def _coerce_like_default(val: Any, default_val: Any) -> Any:
@@ -7610,7 +7612,9 @@ requestAnimationFrame(animateHeaderIcon);
 
 
 _SCVT_PREVIEW_MEM: dict[int, dict[str, Any]] = {}
-_SCVT_NPZ_PATH = _REPO_ROOT / "config" / "scvt_preview_meshes.npz"
+_SCVT_NPZ_CACHE_PATH = get_cache_dir() / "scvt_preview_meshes.npz"
+_SCVT_NPZ_LEGACY_PATH = _REPO_ROOT / "config" / "scvt_preview_meshes.npz"
+_SCVT_NPZ_PATH = _SCVT_NPZ_CACHE_PATH if _SCVT_NPZ_CACHE_PATH.exists() else _SCVT_NPZ_LEGACY_PATH
 _OTHELLO_ICON_MEM: dict[str, Any] | None = None
 
 
@@ -8071,6 +8075,8 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             save_path = Path(str(payload.get("save_path", self.server.toml_path))).expanduser()  # type: ignore[attr-defined]
             if not save_path.is_absolute():
                 save_path = _REPO_ROOT / save_path
+            if save_path.resolve() == default_toml_path().resolve():
+                save_path = local_user_toml_path()
             saved = save_aoba_toml(cfg, save_path)
             self.server.current_config = cfg  # type: ignore[attr-defined]
             self.server.toml_path = saved  # type: ignore[attr-defined]
@@ -8247,12 +8253,21 @@ def create_gui_server(
     education_mode: bool = False,
 ) -> ThreadingHTTPServer:
     """Create and bind an interactive AOBA Studio HTTP server."""
-    target = Path(toml_path).expanduser() if toml_path else default_toml_path()
-    if not target.is_absolute():
-        target = _REPO_ROOT / target
-    cfg = load_aoba_toml(target) if target.exists() else default_config_dict()
+    if toml_path:
+        target = Path(toml_path).expanduser()
+        if not target.is_absolute():
+            target = _REPO_ROOT / target
+        if target.resolve() == default_toml_path().resolve():
+            cfg = load_aoba_toml_overlay(target, local_user_toml_path())
+            save_target = local_user_toml_path()
+        else:
+            cfg = load_aoba_toml(target) if target.exists() else default_config_dict()
+            save_target = target
+    else:
+        cfg = load_aoba_toml_overlay(default_toml_path(), local_user_toml_path())
+        save_target = local_user_toml_path()
     server = ThreadingHTTPServer((host, port), ConfigGUIHandler)
-    server.toml_path = target  # type: ignore[attr-defined]
+    server.toml_path = save_target  # type: ignore[attr-defined]
     server.current_config = cfg  # type: ignore[attr-defined]
     server.preview_engine = CPUGlobePreviewEngine()  # type: ignore[attr-defined]
     server.run_manager = RunManager(server.preview_engine)  # type: ignore[attr-defined]

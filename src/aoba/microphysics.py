@@ -577,6 +577,7 @@ def compute_natural_ccn_inp(
     u_sfc: torch.Tensor | None = None,
     q_dust: torch.Tensor | None = None,
     ccn_aero: torch.Tensor | None = None,
+    inp_bc: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Diagnose map-free natural activated droplet `N_act` [m^-3] and ice `N_inp` [m^-3].
 
@@ -621,10 +622,11 @@ def compute_natural_ccn_inp(
         act_fac = 0.85
     n_act_m3 = torch.clamp(n_ccn_cm3 * act_fac, min=15.0, max=450.0) * 1.0e6  # [m^-3]
 
-    # Cooper (1986) heterogeneous INP + DeMott et al. (2010) dust enhancement + secondary ice floor
+    # Cooper (1986) heterogeneous INP + DeMott et al. (2010) dust/BC enhancement + secondary ice floor
     dt_super = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
     n_cooper = 5.0 * torch.exp(0.304 * dt_super)  # [m^-3]
-    dust_inp_fac = 1.0 + INP_DUST_ENHANCE * torch.pow(dust_ug_m3 / 10.0, 0.4)
+    bc_inp_fac = torch.clamp(inp_bc, min=0.0, max=2.0) if inp_bc is not None else 0.0
+    dust_inp_fac = 1.0 + INP_DUST_ENHANCE * torch.pow(dust_ug_m3 / 10.0, 0.4) + bc_inp_fac
     n_het = torch.clamp(n_cooper * dust_inp_fac, min=INP_MIN_HET_M3, max=5.0e5)
     # Smooth transition to homogeneous cirrus freezing (~2e5 m^-3) below 235 K
     hom_frac = torch.clamp((238.0 - temp) / 6.0, 0.0, 1.0)
@@ -655,6 +657,7 @@ def step_microphysics_two_moment(
     q_dust: torch.Tensor | None = None,
     dx_m: float = 4000.0,
     ccn_aero: torch.Tensor | None = None,
+    inp_bc: torch.Tensor | None = None,
 ) -> MicrophysicsResult:
     """Advance 2-moment mixed-phase cloud microphysics `(q_n, q_p, n_c, n_i)` by `dt` [s].
 
@@ -673,6 +676,7 @@ def step_microphysics_two_moment(
                 w_eff=w_eff, is_ocean=is_ocean, u_sfc=u_sfc, q_dust=q_dust,
                 mp_consts=_get_mp2m_metal_consts(kk00_coef),
                 ccn_aero=ccn_aero,
+                inp_bc=inp_bc,
             )
         )
         return MicrophysicsResult(
@@ -697,7 +701,7 @@ def step_microphysics_two_moment(
 
     # 2. Natural CCN / INP activation (nucleation where condensate is present)
     n_act_m3, n_inp_m3 = compute_natural_ccn_inp(
-        rho_d, temp, w_eff=w_eff, is_ocean=is_ocean, u_sfc=u_sfc, q_dust=q_dust, ccn_aero=ccn_aero,
+        rho_d, temp, w_eff=w_eff, is_ocean=is_ocean, u_sfc=u_sfc, q_dust=q_dust, ccn_aero=ccn_aero, inp_bc=inp_bc,
     )
     rho_safe = torch.clamp(rho_d, min=1.0e-3)
     nc_target = n_act_m3 / rho_safe

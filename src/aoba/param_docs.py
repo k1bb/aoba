@@ -122,6 +122,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "成層圏等価有効塩素量 EESC [ppbv]。極域成層圏雲 (PSC) によるオゾンホール破壊率を制御（現代~3.5、1850年~0.55）。",
         "en": "Stratospheric equivalent effective chlorine EESC [ppbv] controlling polar PSC ozone loss (~0.55 PI, ~3.5 modern).",
     },
+    "enable_strat_ch4_h2o": {
+        "ja": "成層圏メタン酸化（CH₄ → 2 H₂O）および中間圏ライマンα光解離による水蒸気シンクの有効化。CH₄増加に伴う成層圏水蒸気・HOxオゾン結合・赤外放射フィードバックを再現する。",
+        "en": "Enable stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha photolysis sink for CH4-driven stratospheric H2O and HOx-O3 coupling.",
+    },
     "enable_nonoro_gwd": {
         "ja": "地図不要・流れ依存の非地形性重力波抵抗（前線・対流起源）の有効化。成層圏ジェットや QBO の駆動に重要。",
         "en": "Enable map-free flow-dependent non-orographic gravity wave drag (frontal & convective sources).",
@@ -1057,4 +1061,114 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "a_glen_per_year": {"ja": "Glen 流動則 (n=3) の氷軟化係数 A [Pa⁻³ yr⁻¹]（1×10⁻¹⁶）。大きいほど氷床が速く薄く広がる。", "en": "Glen flow-law (n=3) rate factor A [Pa⁻³ yr⁻¹] (1e-16) controlling ice-sheet fluidity."},
     "h_ice_threshold_m": {"ja": "陸地と氷床セルのマスク切替を行う臨界氷厚 [m]（5.0 m）。", "en": "Ice thickness threshold [m] (5.0 m) triggering dynamic Land <-> IceSheet mask transitions."},
     "h_ice_max_m": {"ja": "氷床厚の数値的上限キャップ [m]（6000.0 m）。", "en": "Numerical upper cap on continental ice-sheet thickness [m] (6000.0 m)."},
+
+    # =========================================================================
+    # [dust] (13)
+    # =========================================================================
+    "dust_vai_mbl_thr": {"ja": "鉱物ダスト放出が完全に抑制される植生面積指数 (LAI+SAI) 上限閾値 [-]（0.3）。", "en": "Leaf+stem area index threshold [-] (0.3) above which mineral dust mobilization stops."},
+    "dust_clay_frac": {"ja": "汎用ローム土壌に仮定する粘土質量分率 [-]（0.20）。砂粒塩跳躍から細粒ダスト放出効率を決定。", "en": "Universal loam clay mass fraction [-] (0.20) scaling sandblasting dust emission efficiency."},
+    "v_settle_dust_fine": {"ja": "細粒鉱物ダスト (0.1–2.5 µm) の重力落下速度 [m s⁻¹]（5×10⁻⁴）。長距離輸送寿命を決定。", "en": "Gravitational settling velocity [m s⁻¹] (5e-4) for fine mineral dust (0.1–2.5 µm)."},
+    "v_settle_dust_coarse": {"ja": "粗粒鉱物ダスト (2.5–10 µm) の重力落下速度 [m s⁻¹]（8×10⁻³）。発生源近傍での急速沈着を制御。", "en": "Gravitational settling velocity [m s⁻¹] (8e-3) for coarse mineral dust (2.5–10 µm)."},
+    "alpha_wet_scav_fine": {"ja": "細粒ダストの降水湿性除去係数 [m² kg⁻¹]（0.40）。", "en": "Precipitation wet-scavenging coefficient [m² kg⁻¹] (0.40) for fine mineral dust."},
+    "alpha_wet_scav_coarse": {"ja": "粗粒ダストの降水衝突洗浄係数 [m² kg⁻¹]（0.65）。", "en": "Precipitation impaction wet-scavenging coefficient [m² kg⁻¹] (0.65) for coarse dust."},
+    "dust_k_ext_sw1_fine": {"ja": "細粒ダストの可視域 (SW1) 質量消散効率 [m² kg⁻¹]（1100.0）。", "en": "Visible (SW1) mass extinction efficiency [m² kg⁻¹] (1100.0) for fine mineral dust."},
+    "dust_k_ext_sw1_coarse": {"ja": "粗粒ダストの可視域 (SW1) 質量消散効率 [m² kg⁻¹]（450.0）。", "en": "Visible (SW1) mass extinction efficiency [m² kg⁻¹] (450.0) for coarse mineral dust."},
+    "dust_k_ext_sw2": {"ja": "鉱物ダストの近赤外域 (SW2) 質量消散効率 [m² kg⁻¹]（400.0）。", "en": "Near-infrared (SW2) mass extinction efficiency [m² kg⁻¹] (400.0) for mineral dust."},
+    "dust_ssa_sw1": {"ja": "鉱物ダストの可視域 (SW1) 単一散乱アルベド [-]（0.92）。小さいほど日射吸収・大気加熱が増加。", "en": "Visible (SW1) single-scattering albedo [-] (0.92) of mineral dust (lower = stronger SW absorption)."},
+    "dust_ssa_sw2": {"ja": "鉱物ダストの近赤外域 (SW2) 単一散乱アルベド [-]（0.95）。", "en": "Near-infrared (SW2) single-scattering albedo [-] (0.95) of mineral dust."},
+    "dust_k_abs_lw1": {"ja": "鉱物ダストの長波非窓領域 (LW1) 質量吸収効率 [m² kg⁻¹]（100.0）。", "en": "Non-window longwave (LW1) mass absorption efficiency [m² kg⁻¹] (100.0) for mineral dust."},
+    "dust_k_abs_lw2": {"ja": "鉱物ダストの大気窓領域 (LW2) 質量吸収効率 [m² kg⁻¹]（150.0）。", "en": "Atmospheric-window longwave (LW2) mass absorption efficiency [m² kg⁻¹] (150.0) for dust."},
+
+    # =========================================================================
+    # [aerosols] (10)
+    # =========================================================================
+    "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（2.5×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (2.5e-13)."},
+    "dms_to_so4_yield": {"ja": "海洋 DMS 酸化から非海塩硫酸塩 (nss-SO₄) へのモル変換収率 [-]（0.75）。", "en": "Molar conversion yield [-] (0.75) from marine DMS oxidation to nss-sulfate aerosol."},
+    "mee_ss_550": {"ja": "乾燥海塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（1500.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (1500.0) for sea-salt aerosol."},
+    "mee_so4_550": {"ja": "乾燥硫酸塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（3800.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3800.0) for sulfate aerosol."},
+    "mee_bc_550": {"ja": "黒色炭素 (BC) エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（10000.0）。", "en": "550 nm mass extinction efficiency [m² kg⁻¹] (10000.0) for black carbon aerosol."},
+    "mee_oc_550": {"ja": "乾燥有機炭素 (OC / SOA) の 550 nm 質量消散効率 [m² kg⁻¹]（3200.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3200.0) for organic carbon and SOA."},
+    "seasalt_wet_scav": {"ja": "海塩エアロゾルの雲下降水洗浄係数 [m² kg⁻¹]（0.80）。", "en": "Wet scavenging coefficient [m² kg⁻¹] (0.80) for sea-salt aerosol."},
+    "so4_wet_scav": {"ja": "硫酸塩エアロゾルの吸湿性降水除去係数 [m² kg⁻¹]（0.60）。", "en": "Precipitation wet scavenging coefficient [m² kg⁻¹] (0.60) for sulfate aerosol."},
+    "bc_wet_scav": {"ja": "黒色炭素 (BC) エアロゾルの湿性沈着係数 [m² kg⁻¹]（0.30）。", "en": "Wet scavenging coefficient [m² kg⁻¹] (0.30) for black carbon aerosol."},
+    "oc_wet_scav": {"ja": "有機炭素 (OC) エアロゾルの湿性沈着係数 [m² kg⁻¹]（0.50）。", "en": "Wet scavenging coefficient [m² kg⁻¹] (0.50) for organic carbon aerosol."},
+
+    # =========================================================================
+    # [land_carbon] (8)
+    # =========================================================================
+    "tau_leaf_yr": {"ja": "葉炭素プールの平均代謝回転時定数 τ_leaf [yr]（1.5 年）。", "en": "Mean turnover timescale τ_leaf [yr] (1.5) of the terrestrial foliar carbon pool."},
+    "tau_root_yr": {"ja": "細根炭素プールの平均代謝回転時定数 τ_root [yr]（2.0 年）。", "en": "Mean turnover timescale τ_root [yr] (2.0) of the fine-root carbon pool."},
+    "tau_wood_yr": {"ja": "木部・粗根炭素プールの平均代謝回転時定数 τ_wood [yr]（40.0 年）。", "en": "Mean turnover timescale τ_wood [yr] (40.0) of the woody stem/coarse-root pool."},
+    "tau_soil_base_yr": {"ja": "基準温度 25 °C・地表面付近での土壌有機炭素分解時定数 τ_soil [yr]（35.0 年）。", "en": "Baseline surface soil organic carbon turnover timescale τ_soil [yr] (35.0) at 25 °C."},
+    "soil_q10": {"ja": "土壌微生物従属栄養呼吸 R_h の温度感度係数 Q₁₀ [-]（2.0）。高いほど温暖化で土壌炭素放出が増加。", "en": "Temperature sensitivity factor Q₁₀ [-] (2.0) for soil heterotrophic respiration R_h."},
+    "soil_frozen_suppress": {"ja": "完全凍結永久凍土層における有機物分解抑制倍率 [-]（0.05）。高緯度凍土炭素蓄積を制御。", "en": "Decomposition rate multiplier [-] (0.05) in fully frozen permafrost soil layers."},
+    "fire_ignit_eff": {"ja": "SPITFIRE 対地落雷 (CG) あたりの乾燥燃料自然着火効率 [-]（0.12）。", "en": "Natural dry-fuel ignition efficiency [-] (0.12) per cloud-to-ground lightning flash in SPITFIRE."},
+    "fire_max_rate_yr": {"ja": "1セル・パッチあたりの年間最大許容燃焼率上限 [yr⁻¹]（1.0）。", "en": "Maximum allowed annual fractional burned-area cap [yr⁻¹] (1.0) per tile."},
+
+    # =========================================================================
+    # [ocean_bgc] (9)
+    # =========================================================================
+    "flexpft_mu_max_d": {"ja": "海洋植物プランクトン群集の基準温度最大潜在成長速度 μ_max [d⁻¹]（1.4）。", "en": "Community potential maximum phytoplankton growth rate μ_max [d⁻¹] (1.4) in FlexPFT."},
+    "det_remin_d": {"ja": "沈降有機物デトリタスの基準水温再無機化速度 [d⁻¹]（0.12）。栄養塩鉛直勾配を決定。", "en": "Particulate organic detritus remineralization rate [d⁻¹] (0.12) at T_ref."},
+    "det_w_sink_m_d": {"ja": "沈降性デトリタスの重力沈降速度 w_sink [m d⁻¹]（15.0）。深海生物炭素ポンプ輸送深度を支配。", "en": "Gravitational sinking speed [m d⁻¹] (15.0) of marine organic detritus controlling export depth."},
+    "rain_ratio_caco3": {"ja": "有光層底 (100 m) における有機炭素輸出に対する炭酸カルシウム CaCO₃ 降雨比 [-]（0.07）。", "en": "CaCO₃-to-POC export rain ratio [-] (0.07) across the 100 m export horizon."},
+    "o2_suboxic_mmol": {"ja": "酸素極小層 (OMZ) 脱窒が立ち上がる貧酸素閾値 [mmol O₂ m⁻³]（20.0）。", "en": "Hypoxic oxygen threshold [mmol O₂ m⁻³] (20.0) initiating water-column denitrification."},
+    "n2fix_max_mmol_m3_d": {"ja": "高温・低硝酸域における表層海洋窒素固定菌の最大固定速度 [mmol N m⁻³ d⁻¹]（0.012）。", "en": "Maximum warm-oligotrophic marine diazotroph N₂ fixation rate [mmol N m⁻³ d⁻¹] (0.012)."},
+    "no3_global_mean": {"ja": "海洋 BGC 初期場における全球平均溶存硝酸塩濃度 [mmol N m⁻³]（30.5）。", "en": "Initial global mean oceanic dissolved nitrate concentration [mmol N m⁻³] (30.5)."},
+    "dic_global_mean": {"ja": "海洋 BGC 初期場における全球平均溶存無機炭素 (DIC) 濃度 [mmol C m⁻³]（2255.0）。", "en": "Initial global mean oceanic dissolved inorganic carbon (DIC) [mmol C m⁻³] (2255.0)."},
+    "alk_global_mean": {"ja": "海洋 BGC 初期場における全球平均全アルカリ度 (Alk) 濃度 [mmol eq m⁻³]（2365.0）。", "en": "Initial global mean oceanic total alkalinity (Alk) [mmol eq m⁻³] (2365.0)."},
+
+    # =========================================================================
+    # [ozone_chemistry] (7)
+    # =========================================================================
+    "psc_temp_k": {"ja": "極成層圏雲 (PSC) による不均一塩素活性化・オゾンホール破壊の臨界気温 [K]（195.0 K）。", "en": "Critical polar stratospheric cloud (PSC) threshold temperature [K] (195.0 K) for ozone destruction."},
+    "trop_bg_prod_s": {"ja": "清浄対流圏における光化学オゾン背景生成率 [VMR s⁻¹]（1.8×10⁻¹⁴）。", "en": "Background clean tropospheric photochemical ozone production scale [VMR s⁻¹] (1.8e-14)."},
+    "trop_ho2_sink_s": {"ja": "対流圏における HO₂/HOₓ 系オゾン光化学消失率 [s⁻¹]（3.5×10⁻⁷）。", "en": "Background tropospheric HO₂ photochemical ozone sink rate [s⁻¹] (3.5e-7)."},
+    "lnox_o3_prod_eff": {"ja": "自由対流圏における雷起源 LNOₓ 窒素 1 分子あたりの正味オゾン生成効率 [-]（10.0）。", "en": "Net tropospheric ozone production efficiency [-] (10.0 mol O₃ / mol N) per LNOₓ molecule."},
+    "fire_o3_prod_eff": {"ja": "森林火災起源 CO/NOₓ/VOC からの炭素 1 モルあたりオゾン生成効率 [-]（0.04）。", "en": "Net tropospheric ozone yield [-] (0.04 mol O₃ / mol C) from wildfire precursor emissions."},
+    "vd_o3_ocean": {"ja": "外洋および海氷面における地表面オゾン乾性沈着速度 [m s⁻¹]（0.0005）。", "en": "Surface ozone dry deposition velocity [m s⁻¹] (0.0005) over open ocean and sea ice."},
+    "vd_o3_canopy_stom": {"ja": "日中植生気孔における最大オゾン乾性沈着速度スケール [m s⁻¹]（0.0042）。", "en": "Daytime stomatal canopy ozone uptake velocity scale [m s⁻¹] (0.0042)."},
+
+    # =========================================================================
+    # [lakes] (6)
+    # =========================================================================
+    "emiss_lake": {"ja": "動的淡水湖沼および湖氷面の長波射出率 [-]（0.985）。", "en": "Broadband longwave surface emissivity [-] (0.985) for freshwater lakes and lake ice."},
+    "z0_lake_open": {"ja": "開水状態の動的湖沼表面の運動量粗度長 z₀m [m]（1×10⁻⁴ m）。", "en": "Aerodynamic momentum roughness length z₀m [m] (1e-4) over open lake water."},
+    "z0_lake_ice": {"ja": "凍結湖氷面の運動量粗度長 z₀m [m]（1×10⁻³ m）。", "en": "Aerodynamic momentum roughness length z₀m [m] (1e-3) over frozen lake ice."},
+    "h_ml_min_lake": {"ja": "湖沼混合層厚の最小維持下限値 [m]（1.0 m、全水深が十分ある場合）。", "en": "Minimum freshwater lake mixed-layer thickness [m] (1.0 m) when total lake depth permits."},
+    "kz_thermocline_lake": {"ja": "湖沼躍層（上層混合層—深層間）の鉛直渦拡散係数 [m² s⁻¹]（2×10⁻⁵）。", "en": "Vertical eddy diffusivity [m² s⁻¹] (2e-5) across the 2-layer lake thermocline."},
+    "gamma_w_ice_lake": {"ja": "湖氷下面における氷—湖水間乱流熱伝達速度 [m s⁻¹]（5×10⁻⁵）。", "en": "Under-ice turbulent heat transfer velocity [m s⁻¹] (5e-5) in frozen lakes."},
+
+    # =========================================================================
+    # [lightning] (5)
+    # =========================================================================
+    "lightning_cal_factor": {"ja": "CRM McCaul 型氷粒フラックス発雷頻度の全球校正乗数 [-]（3.6、目標全球平均 ~44 flashes s⁻¹）。", "en": "Global calibration multiplier [-] (3.6) tuning CRM McCaul lightning to ~44 flashes s⁻¹."},
+    "lightning_t_charge_k": {"ja": "非誘導あられ着氷荷電層の中央温度 [K]（258.15 K = -15 °C）。", "en": "Center temperature [K] (258.15 K = -15 °C) of the non-inductive graupel-ice charging zone."},
+    "lightning_t_sigma_k": {"ja": "混相荷電層の温度ガウス分布半値幅 σ_T [K]（7.0 K）。", "en": "Gaussian temperature half-width σ_T [K] (7.0 K) of the convective charging zone."},
+    "lnox_kg_n_per_flash": {"ja": "1 回の発雷あたり生成される窒素酸化物 LNOₓ 質量 [kg N flash⁻¹]（3.5 ≈ 250 mol N/flash）。", "en": "Nitrogen mass produced per lightning flash [kg N flash⁻¹] (3.5 ≈ 250 mol N/flash)."},
+    "lnox_local_dep_frac": {"ja": "生成 LNOₓ のうち局地対流性湿性沈着で即時地表へ降下する割合 [-]（0.50）。", "en": "Fraction [-] (0.50) of produced LNOₓ removed locally via convective wet scavenging."},
+
+    # =========================================================================
+    # [mesosphere] (5)
+    # =========================================================================
+    "q_co2_nlte_scale_ks": {"ja": "成層圏界面〜中間圏 (55–85 km) における CO₂ 15 µm NLTE 放射冷却係数 [K s⁻¹]（5×10⁻³）。", "en": "Calibration prefactor [K s⁻¹] (5e-3) for CO₂ 15 µm non-LTE cooling across 55–85 km."},
+    "q_uv_o3_hartley_ks": {"ja": "成層圏界面付近のオゾン Hartley 帯太陽紫外加熱スケール係数 [K s⁻¹]（1.3×10⁻⁴）。", "en": "Hartley-band O₃ solar UV heating scale [K s⁻¹] (1.3e-4) near the stratopause."},
+    "q_uv_o2_sr_ks": {"ja": "上部中間圏 (80–90 km) における O₂ Schumann–Runge/Ly-α 紫外加熱スケール [K s⁻¹]（4.5×10⁻⁵）。", "en": "Upper-mesospheric (80–90 km) O₂ Schumann–Runge UV heating scale [K s⁻¹] (4.5e-5)."},
+    "j_no_phot_max_s": {"ja": "上部中間圏における昼間 NO 光解離および共食い消失率の上限 [s⁻¹]（4.5×10⁻⁶）。", "en": "Maximum sunlit NO photolysis + cannibalistic loss rate [s⁻¹] (4.5e-6) in the mesosphere."},
+    "epp_nox_polar_mol_m2s": {"ja": "磁気極域 (>76 km) への高エネルギー粒子降り込み (EPP) NOₓ 生成フラックス [molec m⁻² s⁻¹]（1.2×10¹²）。", "en": "Polar-cap (>76 km) energetic particle precipitation NOₓ source [molec m⁻² s⁻¹] (1.2e12)."},
+
+    # =========================================================================
+    # [water_isotopes] (6)
+    # =========================================================================
+    "k_kin_18o_smooth": {"ja": "滑面海洋蒸発時 (U₁₀ < U_switch) における H₂¹⁸O の速度論的分別係数 [-]（0.0060）。", "en": "Kinetic fractionation factor [-] (0.0060) for H₂¹⁸O during smooth ocean evaporation."},
+    "k_kin_hdo": {"ja": "滑面海洋蒸発時における HDO の速度論的分別係数 [-]（0.00528）。", "en": "Kinetic fractionation factor [-] (0.00528) for HDO during smooth ocean evaporation."},
+    "u10_rough_switch_ms": {"ja": "海面空気力学状態が滑面から粗面 (波しぶき混合) へ遷移する風速閾値 [m s⁻¹]（7.0）。", "en": "10 m wind-speed threshold [m s⁻¹] (7.0) switching ocean kinetic fractionation from smooth to rough."},
+    "k_kin_18o_soil": {"ja": "裸地土壌境界層拡散における H₂¹⁸O 速度論的分別係数 [-]（0.0120）。", "en": "Soil diffusive boundary-layer kinetic fractionation factor [-] (0.0120) for H₂¹⁸O."},
+    "diff_ratio_18o": {"ja": "軽水 H₂¹⁶O に対する H₂¹⁸O の空気中分子拡散係数比 D/D' [-]（1.0285）。", "en": "Molecular diffusivity ratio D(H₂¹⁶O)/D(H₂¹⁸O) [-] (1.0285) in air."},
+    "diff_ratio_hdo": {"ja": "軽水 H₂¹⁶O に対する HDO の空気中分子拡散係数比 D/D' [-]（1.0251）。", "en": "Molecular diffusivity ratio D(H₂¹⁶O)/D(HDO) [-] (1.0251) in air."},
+
+    # =========================================================================
+    # [ossp] (1)
+    # =========================================================================
+    "crm_distill_closure_version": {"ja": "OSSP CRM 学習チェックポイント互換性を管理するクロージャ仕様バージョン番号 [-]。", "en": "Closure specification version integer [-] ensuring OSSP checkpoint semantic compatibility."},
 }

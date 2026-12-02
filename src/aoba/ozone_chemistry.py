@@ -493,3 +493,82 @@ def diagnose_ozone_metrics(
         "o3_sfc_ppbv": sfc_glob,
         "o3_drydep_tg_yr": dep_tg_yr,
     }
+
+
+def step_stratospheric_ch4_oxidation(
+    atmos: object,
+    crm: object | None,
+    ch4_ppmv: float,
+    dt: float,
+    sparse_crm_pool: object | None = None,
+) -> None:
+    """Advance stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha H2O photolysis.
+
+    Uses exact exponential relaxation on `atmos.q_v` and `atmos.q_n`, preserves temperature by
+    scaling `theta_m` with `(1 + RV_OVER_RD * qv_new) / (1 + RV_OVER_RD * qv_old)`, and
+    propagates cell-level increments uniformly to `crm` and `sparse_crm_pool`.
+    (Brasseur & Solomon, 2005, Sec. 5.4; Remsberg et al., 2018; AOBA Formulation Sec. 10.2).
+    """
+    from aoba.thermodynamics import diagnose_pressure_temperature
+
+    rho_d = getattr(atmos, "rho_d")
+    theta_m = getattr(atmos, "theta_m")
+    q_v = getattr(atmos, "q_v")
+    q_n = getattr(atmos, "q_n")
+    dtype = q_v.dtype
+    dt_f = max(float(dt), 0.0)
+    if dt_f <= 0.0:
+        return
+
+    p_pa, _, _ = diagnose_pressure_temperature(rho_d, theta_m, q_v)
+    m_ratio = 18.01528 / 28.9647
+
+    # Stratospheric methane oxidation (p < 100 hPa; CH4 + 2 O2 -> CO2 + 2 H2O, tau ~ 180 d)
+    ch4_vmr = max(float(ch4_ppmv), 0.0) * 1.0e-6
+    w_strat = torch.sigmoid((10000.0 - p_pa) / 1500.0)
+    p_frac = torch.clamp(p_pa / 10000.0, 0.0, 1.0)
+    qv_eq_strat = m_ratio * (3.5e-6 + 2.0 * ch4_vmr * (1.0 - torch.pow(p_frac, 0.55)))
+    tau_ox_s = 180.0 * C.SECONDS_PER_DAY
+    alpha_strat = -torch.expm1(-torch.clamp(w_strat * (dt_f / tau_ox_s), 0.0, 5.0))
+    dq_strat = alpha_strat * (qv_eq_strat - q_v)
+
+    # Upper-mesospheric Lyman-alpha H2O photolysis sink (p < 20 Pa, tau ~ 30 d)
+    w_meso = torch.sigmoid((20.0 - p_pa) / 5.0)
+    qv_eq_meso = m_ratio * 1.0e-6
+    tau_phot_s = 30.0 * C.SECONDS_PER_DAY
+    alpha_meso = -torch.expm1(-torch.clamp(w_meso * (dt_f / tau_phot_s), 0.0, 5.0))
+    dq_meso = alpha_meso * (qv_eq_meso - (q_v + dq_strat))
+
+    qv_old = torch.clamp(q_v, min=0.0)
+    qv_new = torch.clamp(qv_old + dq_strat + dq_meso, min=1.0e-10)
+    dq_v = qv_new - q_v
+    qn_new = torch.clamp(q_n + dq_v, min=0.0)
+    t_pres_scale = (1.0 + float(C.RV_OVER_RD) * qv_new) / (1.0 + float(C.RV_OVER_RD) * qv_old)
+    thm_new = theta_m * t_pres_scale
+    d_thm = thm_new - theta_m
+
+    atmos.q_v = qv_new
+    atmos.q_n = qn_new
+    atmos.theta_m = thm_new
+
+    if crm is not None and getattr(crm, "q_v", None) is not None:
+        dq_4d = dq_v.unsqueeze(-1).unsqueeze(-1)
+        dth_4d = d_thm.unsqueeze(-1).unsqueeze(-1)
+        crm_qv_new = torch.clamp(crm.q_v + dq_4d, min=1.0e-10)
+        crm_dq = crm_qv_new - crm.q_v
+        crm.q_v = crm_qv_new
+        crm.q_n = torch.clamp(crm.q_n + crm_dq, min=0.0)
+        crm.theta_m = crm.theta_m + dth_4d
+
+    if sparse_crm_pool is not None and getattr(sparse_crm_pool, "crm", None) is not None:
+        pool_crm = sparse_crm_pool.crm
+        slot_c = sparse_crm_pool.slot_cell_ids
+        slot_safe = torch.clamp(slot_c, min=0)
+        mask_s = (slot_c >= 0).to(dtype).view(1, -1, 1, 1)
+        dq_p = mask_s * dq_v[:, slot_safe].unsqueeze(-1).unsqueeze(-1)
+        dth_p = mask_s * d_thm[:, slot_safe].unsqueeze(-1).unsqueeze(-1)
+        pqv_new = torch.clamp(pool_crm.q_v + dq_p, min=1.0e-10)
+        pdq = pqv_new - pool_crm.q_v
+        pool_crm.q_v = pqv_new
+        pool_crm.q_n = torch.clamp(pool_crm.q_n + pdq, min=0.0)
+        pool_crm.theta_m = pool_crm.theta_m + dth_p

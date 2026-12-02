@@ -123,7 +123,7 @@ def test_thunderstorm_dipole_and_breakdown(dev: torch.device) -> None:
     z_km = z_c[:, 0] * 1.0e-3
     core_z = torch.exp(-((z_km - 7.5) / 2.5) ** 2).view(nz, 1, 1, 1)
 
-    q_c = (2.0e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2).view(nz, 1, 1, 1) * core_x).contiguous()
+    q_c = (0.8e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2).view(nz, 1, 1, 1) * core_x).contiguous()
     q_g = (4.0e-3 * core_z * core_x).contiguous()
     q_s = (2.0e-3 * torch.exp(-((z_km - 8.5) / 2.2) ** 2).view(nz, 1, 1, 1) * core_x).contiguous()
     q_i = (1.0e-3 * torch.exp(-((z_km - 9.5) / 2.2) ** 2).view(nz, 1, 1, 1) * core_x).contiguous()

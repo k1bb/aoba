@@ -130,6 +130,7 @@ def step_microphysics_six_class_2m(
     u_sfc_sub: torch.Tensor | None = None,
     q_dust_sub: torch.Tensor | None = None,
     ccn_aero_sub: torch.Tensor | None = None,
+    inp_bc_sub: torch.Tensor | None = None,
     dx_m: float = 4000.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -163,6 +164,7 @@ def step_microphysics_six_class_2m(
             u_sfc_sub=u_sfc_sub,
             q_dust_sub=q_dust_sub,
             ccn_aero_sub=ccn_aero_sub,
+            inp_bc_sub=inp_bc_sub,
             ccn_ocean_cm3=_mp.CCN_OCEAN_BASE_CM3,
             ccn_land_cm3=_mp.CCN_LAND_BASE_CM3,
             ccn_dust_scale_cm3=_mp.CCN_DUST_SCALE_CM3,
@@ -194,7 +196,8 @@ def step_microphysics_six_class_2m(
     if q_dust_sub is not None:
         ccn_base_cm3 = ccn_base_cm3 + _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
     if ccn_aero_sub is not None:
-        ccn_base_cm3 = ccn_base_cm3 + torch.clamp(ccn_aero_sub.view(1, nc, ny, nx) * 1.0e-6, 0.0, 250.0)
+        ccn_v = ccn_aero_sub.view(nz, nc, ny, nx) if ccn_aero_sub.ndim == 4 else ccn_aero_sub.view(1, nc, ny, nx)
+        ccn_base_cm3 = ccn_base_cm3 + torch.clamp(ccn_v * 1.0e-6, 0.0, 250.0)
     ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
     rho_safe = torch.clamp(rho_d, min=0.05)
     inv_rho_safe = 1.0 / rho_safe
@@ -207,6 +210,8 @@ def step_microphysics_six_class_2m(
 
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
     inp_fac = 1.0 + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
+    if inp_bc_sub is not None:
+        inp_fac = inp_fac + torch.clamp(inp_bc_sub, 0.0, 2.0)
     ni_target = torch.where(
         qi > 1.0e-8,
         torch.clamp(5.0 * torch.exp(0.304 * t_sub) * inp_fac * inv_rho_safe, min=ni_min, max=ni_max),

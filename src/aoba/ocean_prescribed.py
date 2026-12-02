@@ -266,10 +266,24 @@ def step_prescribed_ocean(
         state._cached_sic = sic_t
 
     is_ocn = state.is_ocean.to(device=dev)
+    m_ice_prev = sfc.m_seaice
     sfc.t_ocean_ml = torch.where(is_ocn, sst_t, sfc.t_ocean_ml)
     sfc.t_ocean_ml_comp = torch.where(is_ocn, torch.zeros_like(sfc.t_ocean_ml_comp), sfc.t_ocean_ml_comp)
-    # Match AOBA's exact sea-ice fraction relation f_ice = sqrt(m_seaice / MC_SEAICE_CRIT)
+    # Match AOBA's exact sea-ice fraction relation f_ice = sqrt(m_seaice / MC_SEAICE_CRIT).
+    # Preserve existing prognostic sea-ice skin/layer temperatures so winter ice cools realistically;
+    # only initialize to T_FREEZE_OCEAN on ice-free or newly frozen cells.
     m_ice_presc = float(MC_SEAICE_CRIT) * (torch.clamp(sic_t, 0.0, 1.0) ** 2)
+    keep_ice = is_ocn & (m_ice_prev > 1.0e-3) & (m_ice_presc > 1.0e-3)
     sfc.m_seaice = torch.where(is_ocn, m_ice_presc, sfc.m_seaice)
-    sfc.t_seaice = torch.where(is_ocn, torch.full_like(sfc.t_seaice, float(C.T_FREEZE_OCEAN)), sfc.t_seaice)
+    sfc.t_seaice = torch.where(
+        is_ocn & (~keep_ice),
+        torch.full_like(sfc.t_seaice, float(C.T_FREEZE_OCEAN)),
+        sfc.t_seaice,
+    )
+    if getattr(sfc, "t_seaice_layers", None) is not None and sfc.t_seaice_layers is not None:
+        sfc.t_seaice_layers = torch.where(
+            (is_ocn & (~keep_ice)).unsqueeze(0),
+            torch.full_like(sfc.t_seaice_layers, float(C.T_FREEZE_OCEAN)),
+            sfc.t_seaice_layers,
+        )
     sfc.swe_seaice = torch.where(is_ocn, 25.0 * torch.clamp(sic_t, 0.0, 1.0), sfc.swe_seaice)

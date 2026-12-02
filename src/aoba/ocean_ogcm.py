@@ -218,6 +218,8 @@ class OceanOGCMState:
     kv_last: torch.Tensor | None = None       # Last diagnosed vertical tracer diffusivity [N_zo-1, N_cells] [m^2 s^-1]
     bgc: object | None = None                 # Optional FlexPFT OceanBGCState (when enable_ocean_bgc=True)
     seaice_evp: object | None = None          # SeaIceEVPState (when enable_seaice_evp_itd=True)
+    eta_eustatic_m_t: torch.Tensor | None = None     # Global mean eustatic sea-level accumulator [1] [m]
+    eta_eustatic_comp_t: torch.Tensor | None = None  # Kahan compensation for eustatic sea level [1] [m]
 
 
 def _compute_bathymetric_slope(h_col: torch.Tensor, wet_c0: torch.Tensor, mesh: SCVTMesh) -> torch.Tensor:
@@ -346,6 +348,8 @@ def init_ogcm_state(
         bathym_slope=bathym_slope,
         h_bl=torch.where(is_ocean, h_c[0], torch.zeros(nc, device=dev, dtype=dtype)),
         kv_last=torch.zeros((nzo - 1, nc), device=dev, dtype=dtype),
+        eta_eustatic_m_t=torch.zeros((1,), device=dev, dtype=dtype),
+        eta_eustatic_comp_t=torch.zeros((1,), device=dev, dtype=dtype),
     )
 
 
@@ -1795,9 +1799,14 @@ def step_ogcm_voronoi(
                 assert b0.fgo2 is not None and b0.denit_moln_m2s is not None
                 assert b0.omz_col_frac is not None and b0.n2fix_moln_m2s is not None
                 live_in.extend([b0.o2, b0.o2_comp, b0.fgo2, b0.denit_moln_m2s, b0.omz_col_frac, b0.n2fix_moln_m2s])
+        if ogcm.eta_eustatic_m_t is None:
+            ogcm.eta_eustatic_m_t = torch.zeros((1,), device=dev, dtype=dtype)
+        if ogcm.eta_eustatic_comp_t is None:
+            ogcm.eta_eustatic_comp_t = torch.zeros((1,), device=dev, dtype=dtype)
         if has_bgc_acc_in:
             assert bgc_acc_in is not None
             live_in.extend(bgc_acc_in)
+        live_in.extend([ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t])
 
         g_key = (
             "ogcm_voronoi",
@@ -1882,6 +1891,8 @@ def step_ogcm_voronoi(
             ogcm_d["m_seaice_prev"] = inp[7]
             ogcm_d["seaice_evp"] = evp_v
             ogcm_d["bgc"] = bgc_v
+            ogcm_d["eta_eustatic_m_t"] = inp[-2].clone()
+            ogcm_d["eta_eustatic_comp_t"] = inp[-1].clone()
             ogcm_v = OceanOGCMState(**{k: v for k, v in ogcm_d.items() if k in OceanOGCMState.__dataclass_fields__})
             ogcm_v._static_cache = getattr(ogcm, "_static_cache", None)  # type: ignore[attr-defined]
 
@@ -1942,6 +1953,8 @@ def step_ogcm_voronoi(
                     ])
             if ret_bgc_acc and acc_out_cg is not None:
                 res.extend(acc_out_cg)
+            assert ogcm_v.eta_eustatic_m_t is not None and ogcm_v.eta_eustatic_comp_t is not None
+            res.extend([ogcm_v.eta_eustatic_m_t, ogcm_v.eta_eustatic_comp_t])
             return res
 
         out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
@@ -2013,6 +2026,8 @@ def step_ogcm_voronoi(
         if ret_bgc_acc and acc_store is not None:
             for _ai in range(9):
                 acc_store[_ai].copy_(out[o_idx + _ai])
+        ogcm.eta_eustatic_m_t.copy_(out[-2])
+        ogcm.eta_eustatic_comp_t.copy_(out[-1])
         if bgc_active_any and bgc_stride_k > 1:
             setattr(ogcm, "_bgc_stride_phase", 0 if do_bgc_now else (phase + 1))
         return
@@ -2460,6 +2475,38 @@ def _step_ogcm_voronoi_impl(
             cache["fk_coef_e"] if enable_submeso else None,
             bool(enable_submeso),
         )
+    # P-5: Enforce zero wet-ocean area-weighted mean on dynamical free-surface eta (Boussinesq gauge)
+    # and integrate global net freshwater/calving into eustatic sea-level accumulator `eta_eustatic_m_t`
+    # purely on-device (normalized float32 on MPS, float64 on CUDA/CPU; zero .item() host sync).
+    a_wet = cache.get("a_wet_norm")
+    a_wet_sum = cache.get("a_wet_norm_sum")
+    if a_wet is None or a_wet_sum is None:
+        a_raw = mesh.area_cell.to(device=dev, dtype=dtype)
+        a_mean_sc = torch.clamp(a_raw.mean(), min=1.0)
+        a_wet = ((a_raw / a_mean_sc) * is_ocn_f).contiguous()
+        a_wet_sum = torch.clamp(a_wet.sum(), min=1.0e-12)
+        cache["a_wet_norm"] = a_wet
+        cache["a_wet_norm_sum"] = a_wet_sum
+    if dev.type == "mps":
+        eta_mean = (eta_new * a_wet).sum() / a_wet_sum
+    else:
+        a_w64 = a_wet.to(torch.float64)
+        eta_mean = ((eta_new.to(torch.float64) * a_w64).sum() / torch.clamp(a_w64.sum(), min=1.0e-12)).to(dtype)
+    eta_new = torch.clamp((eta_new - eta_mean) * is_ocn_f, -5.0, 5.0)
+    h0_min = 0.5 * h_c_safe[0]
+    h0_new = torch.maximum(h_c_safe[0] + eta_new, h0_min)
+    dh0_eff = h0_new - torch.maximum(h_c_safe[0] + eta_old, h0_min)
+
+    fw_net_m_s = (r_coast + precip_cell - evap_cell) / C.RHO_SEAWATER
+    if dev.type == "mps":
+        d_eust = ((fw_net_m_s * a_wet).sum() / a_wet_sum) * float(dt)
+    else:
+        a_w64 = a_wet.to(torch.float64)
+        d_eust = (((fw_net_m_s.to(torch.float64) * a_w64).sum() / torch.clamp(a_w64.sum(), min=1.0e-12)) * float(dt)).to(dtype)
+    eust_prev = ogcm.eta_eustatic_m_t if ogcm.eta_eustatic_m_t is not None else torch.zeros((1,), device=dev, dtype=dtype)
+    eust_comp_prev = ogcm.eta_eustatic_comp_t if ogcm.eta_eustatic_comp_t is not None else torch.zeros((1,), device=dev, dtype=dtype)
+    ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t = _kahan_add(eust_prev, d_eust.reshape(1), eust_comp_prev)
+
     ogcm.u_edge = u_new
     ogcm.eta = eta_new
     ogcm.w_vel = w_vel

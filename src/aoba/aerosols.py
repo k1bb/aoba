@@ -119,6 +119,8 @@ class NaturalAerosolState:
     emis_ss_kgm2s: torch.Tensor    # Sea-salt emission flux [kg m^-2 s^-1]
     emis_so4_kgm2s: torch.Tensor   # DMS-derived SO4 source flux [kg m^-2 s^-1]
     ccn_aero_m3: torch.Tensor      # Lowest-layer hygroscopic CCN proxy from SS + SO4 + OC [m^-3]
+    ccn_aero_3d_m3: torch.Tensor | None = None  # 3D hygroscopic CCN proxy [Nz, N_cells] [m^-3]
+    inp_bc_3d: torch.Tensor | None = None       # 3D black-carbon INP enhancement factor [Nz, N_cells] [-]
     emis_soa_kgm2s: torch.Tensor | None = None  # Biogenic forest BVOC -> SOA mass flux [kg m^-2 s^-1]
     dep_bc_kgm2s: torch.Tensor | None = None    # Total BC wet+dry deposition flux to surface [kg m^-2 s^-1]
 
@@ -144,6 +146,8 @@ def init_natural_aerosol_state(
         emis_ss_kgm2s=z2.clone(),
         emis_so4_kgm2s=z2.clone(),
         ccn_aero_m3=z2.clone(),
+        ccn_aero_3d_m3=z3.clone(),
+        inp_bc_3d=z3.clone(),
         emis_soa_kgm2s=z2.clone(),
         dep_bc_kgm2s=z2.clone(),
     )
@@ -478,12 +482,15 @@ def step_natural_aerosols_column(
     bc_col_after = (mass_c_pre * torch.clamp(aero.q_bc, min=0.0)).sum(dim=0)
     aero.dep_bc_kgm2s = torch.clamp((bc_col_before + float(dt) * emis_bc - bc_col_after) / max(float(dt), 1.0), min=0.0)
 
-    # Convert lowest-layer mass concentration [kg m^-3] -> CCN number [m^-3] (typical modal particle masses)
-    c_ss_0 = rho_d[0] * aero.q_ss[0]
-    c_so4_0 = rho_d[0] * aero.q_so4[0]
-    c_oc_0 = rho_d[0] * aero.q_oc[0]
-    aero.ccn_aero_m3 = torch.clamp(
-        c_ss_0 / 5.0e-15 + c_so4_0 / 2.0e-17 + 0.5 * c_oc_0 / 3.0e-17,
+    # Convert 3D aerosol mass concentrations [kg m^-3] -> local CCN [m^-3] and BC INP enhancement [-]
+    c_ss_3d = rho_d * torch.clamp(aero.q_ss, min=0.0)
+    c_so4_3d = rho_d * torch.clamp(aero.q_so4, min=0.0)
+    c_oc_3d = rho_d * torch.clamp(aero.q_oc, min=0.0)
+    ccn_3d = torch.clamp(
+        c_ss_3d / 5.0e-15 + c_so4_3d / 2.0e-17 + 0.5 * c_oc_3d / 3.0e-17,
         min=0.0,
         max=5.0e9,
     )
+    aero.ccn_aero_3d_m3 = ccn_3d
+    aero.ccn_aero_m3 = ccn_3d[0]
+    aero.inp_bc_3d = torch.clamp(aero.q_bc * 5.0e8, min=0.0, max=2.0)

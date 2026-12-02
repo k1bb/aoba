@@ -23,11 +23,13 @@ env/
 .DS_Store
 Icon?
 
-# Private reference papers, literature, and local datasets (NEVER upload to GitHub)
+# Private reference papers, literature, local datasets, and manuscript drafts (NEVER upload to GitHub)
 /references/
 references/
 /data/
 data/
+/manuscript/
+manuscript/
 
 # Simulation outputs and checkpoints (keep out of Git & Google Drive sync)
 outputs/
@@ -42,5 +44,11 @@ checkpoints/
 *.bin
 *.tif
 
-# Local agent workspace rules
+# Local agent workspace rules & skills
 GEMINI.md
+.agents/
+.claude/
+.cursor/
+
+# Local user GUI config overrides
+config/local/

@@ -372,7 +372,7 @@ def remap_atmosphere_and_crm_vertical(
             sparse_crm_pool.q_rad_valid = False
 
     if aerosols is not None:
-        for _ak in ("q_ss", "q_so4", "q_bc", "q_oc"):
+        for _ak in ("q_ss", "q_so4", "q_bc", "q_oc", "ccn_aero_3d_m3", "inp_bc_3d"):
             _av = getattr(aerosols, _ak, None)
             if isinstance(_av, torch.Tensor) and _av.ndim == 2 and _av.shape[0] == z_c_old.shape[0]:
                 setattr(aerosols, _ak, torch.clamp(_interp_vertical_1d(z_c_old, _av, z_c_new), min=0.0))

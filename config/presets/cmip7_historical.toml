@@ -1,6 +1,6 @@
 # =============================================================================
-# AOBA Coupled Earth System Model — Unified Configuration & Parameter Registry
-# Generated / edited via AOBA unified TOML & GUI configurator.
+# AOBA Coupled Earth System Model — CMIP7 Historical Preset (`experiment_id = "historical"`)
+# Note: Historical is part of the CMIP7 ScenarioMIP/Historical baseline alongside `cmip7_deck_*`.
 # =============================================================================
 
 # --- Horizontal, Vertical & Subgrid CRM Mesh Settings ---
@@ -126,7 +126,7 @@ re_ice_um = 48.0
 cloud_sw_inhomog = 0.56
 microphysics_scheme = "six_class_2m"
 
-# --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
+# --- CMIP7 Transient Forcing & Experiment Metadata ---
 ghg_mode = "scenario"
 ghg_scenario = "historical"
 solar_mode = "cmip7_historical"
@@ -141,6 +141,8 @@ cmip_experiment_id = "historical"
 cmip_variant_label = "r1i1p1f1"
 cmip_parent_experiment_id = "piControl"
 cmip_branch_time_in_parent = 0.0
+
+# --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
 [icesheet]
 enable_dynamic_icesheet = false
 icesheet_ema_years = 5.0

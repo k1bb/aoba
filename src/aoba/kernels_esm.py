@@ -100,6 +100,7 @@ kernel void rad_rrtmgp_lw_grp(
     constant ulong4& u_p1           [[buffer(23)]], // [n_temp, n_press, n_eta, n_contrib_tot]
     constant float4& f_p0           [[buffer(24)]], // [co2_vmr, ch4_vmr, n2o_vmr, o2_vmr]
     constant float4& f_p1           [[buffer(25)]], // [re_l_sc, re_i_sc, co_vmr, n2_vmr]
+    constant float4& f_p2           [[buffer(26)]], // [cfc12_vmr, 0, 0, 0]
     uint g                          [[thread_position_in_threadgroup]],
     uint col                        [[threadgroup_position_in_grid]],
     uint lane                       [[thread_index_in_simdgroup]]
@@ -166,8 +167,9 @@ kernel void rad_rrtmgp_lw_grp(
     float o2_vmr  = f_p0.w;
     float re_l_sc = f_p1.x;
     float re_i_sc = f_p1.y;
-    float co_vmr  = f_p1.z;
-    float n2_vmr  = f_p1.w;
+    float co_vmr    = f_p1.z;
+    float n2_vmr    = f_p1.w;
+    float cfc12_vmr = f_p2.x;
 
     float ts_c      = max(sfc_in[0u * M + col], 100.0f);
     float emiss_sfc = clamp(sfc_in[7u * M + col], 0.0f, 1.0f);
@@ -214,7 +216,8 @@ kernel void rad_rrtmgp_lw_grp(
             o3v = o3_g1 * pow(ph, o3_g2) * exp(-ph / o3_g3) * 1.0e-6f;
         }
         float strat_fall = pow(min(pk / 8000.0f, 1.0f), 0.38f);
-        float vmr[9];
+        float cfc12_fall = pow(min(pk / 8000.0f, 1.0f), 0.65f);
+        float vmr[12];
         vmr[0] = 1.0f;
         vmr[1] = max(qvk * (28.9647f / 18.01528f), 1.0e-7f);
         vmr[2] = co2_vmr;
@@ -224,6 +227,9 @@ kernel void rad_rrtmgp_lw_grp(
         vmr[6] = ch4_vmr * strat_fall;
         vmr[7] = o2_vmr;
         vmr[8] = n2_vmr;
+        vmr[9] = 0.0f;
+        vmr[10] = 0.0f;
+        vmr[11] = cfc12_vmr * cfc12_fall;
 
         float t_pos = (tk - tr_0) / tr_d;
         int jt0_i = clamp(int(floor(t_pos)), 0, int(n_temp) - 2);
@@ -490,9 +496,9 @@ kernel void rad_rrtmgp_sw_grp(
     float o2_vmr  = f_p0.w;
     float re_l_sc = f_p1.x;
     float re_i_sc = f_p1.y;
-    float co_vmr  = f_p1.z;
-    float n2_vmr  = f_p1.w;
-    float chi_sw  = f_p2.x;
+    float co_vmr    = f_p1.z;
+    float n2_vmr    = f_p1.w;
+    float chi_sw    = f_p2.x;
 
     float alb_vis_d = clamp(sfc_in[1u * M + col], 0.0f, 1.0f);
     float alb_nir_d = clamp(sfc_in[2u * M + col], 0.0f, 1.0f);
@@ -1549,11 +1555,12 @@ kernel void microphysics_6class_col(
     device const float* ccn_a_s  [[buffer(17)]],
     device float* pr_rain_out    [[buffer(18)]],
     device float* pr_snow_out    [[buffer(19)]],
-    constant ulong4& u_dim       [[buffer(20)]], // [nz, M, sub_per_cell, flags]
-    constant float4& f_p0        [[buffer(21)]], // [dt, R_D, R_OVER_CV, P_REF]
-    constant float4& f_p1        [[buffer(22)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
-    constant float4& f_p2        [[buffer(23)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
-    constant float4& f_p3        [[buffer(24)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, 0]
+    device const float* inp_bc_s [[buffer(20)]],
+    constant ulong4& u_dim       [[buffer(21)]], // [nz, M, sub_per_cell, flags]
+    constant float4& f_p0        [[buffer(22)]], // [dt, R_D, R_OVER_CV, P_REF]
+    constant float4& f_p1        [[buffer(23)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
+    constant float4& f_p2        [[buffer(24)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
+    constant float4& f_p3        [[buffer(25)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, 0]
     uint col                     [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1567,6 +1574,8 @@ kernel void microphysics_6class_col(
     bool has_dust = (flags & 4u) != 0u;
     bool has_ccn  = (flags & 8u) != 0u;
     bool dz_is_2d = (flags & 16u) != 0u;
+    bool ccn_is_3d = (flags & 32u) != 0u;
+    bool has_inp_bc = (flags & 64u) != 0u;
 
     uint dz_stride = dz_is_2d ? (M / max(sub_per_cell, 1u)) : 1u;
     uint dz_col    = dz_is_2d ? (col / max(sub_per_cell, 1u)) : 0u;
@@ -1595,7 +1604,7 @@ kernel void microphysics_6class_col(
     if (has_usfc) {
         ccn_col_base += is_ocn * 18.0f * clamp(u_sfc_s[col] / 10.0f, 0.0f, 2.5f);
     }
-    if (has_ccn) {
+    if (has_ccn && !ccn_is_3d) {
         ccn_col_base += clamp(ccn_a_s[col] * 1.0e-6f, 0.0f, 250.0f);
     }
 
@@ -1631,6 +1640,9 @@ kernel void microphysics_6class_col(
 
         // 1. Aerosol-aware droplet & ice activation
         float ccn_cm3 = ccn_col_base;
+        if (has_ccn && ccn_is_3d) {
+            ccn_cm3 += clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 250.0f);
+        }
         float dust_fac = 0.0f;
         if (has_dust) {
             dust_fac = clamp(q_dust_s[idx] * 1.0e7f, 0.0f, 5.0f);
@@ -1650,7 +1662,7 @@ kernel void microphysics_6class_col(
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
             float t_sub = clamp(T_FREEZE - temp, 0.0f, 40.0f);
-            float inp_fac = 1.0f + (has_dust ? (INP_DUST * dust_fac) : 0.0f);
+            float inp_fac = 1.0f + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
             float ni_tgt = clamp(5.0f * exp(0.304f * t_sub) * inp_fac * inv_rd_safe, ni_min, ni_max);
             ni_cur = clamp(0.5f * max(n_i[idx], 0.0f) + 0.5f * ni_tgt, ni_min, ni_max);
         }
@@ -3385,6 +3397,7 @@ def run_rad_rrtmgp_metal(
     do_sw: bool = True,
     do_lw: bool = True,
     pres_w: torch.Tensor | None = None,
+    cfc12eq_ppbv: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute fused Metal/CUDA RRTMGP (128 LW + 112 SW g-points) kernels."""
     nz = pres_c.shape[0]
@@ -3487,6 +3500,7 @@ def run_rad_rrtmgp_metal(
         float(C.O2_MIXING_RATIO),
     ]
     f_p1 = [float(re_l_sc), float(re_i_sc), 1.0e-7, 0.78084]
+    f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, 0.0, 0.0, 0.0]
 
     if do_lw:
         lib.rad_rrtmgp_lw_grp(
@@ -3495,7 +3509,7 @@ def run_rad_rrtmgp_metal(
             lw_up, lw_dn, q_lw,
             pk["kmajor_lw"], pk["plank_lw"], pk["kminor_lw"],
             pk["tbl_f_lw"], pk["tbl_i_lw"],
-            u_p0, list(pk["lw_dims"]), f_p0, f_p1,
+            u_p0, list(pk["lw_dims"]), f_p0, f_p1, f_p2,
             threads=(M * 128,),
             group_size=(128,),
         )
@@ -3803,6 +3817,7 @@ def run_microphysics_6class_metal(
     u_sfc_sub: torch.Tensor | None = None,
     q_dust_sub: torch.Tensor | None = None,
     ccn_aero_sub: torch.Tensor | None = None,
+    inp_bc_sub: torch.Tensor | None = None,
     ccn_ocean_cm3: float = 45.0,
     ccn_land_cm3: float = 160.0,
     ccn_dust_scale_cm3: float = 20.0,
@@ -3853,9 +3868,18 @@ def run_microphysics_6class_metal(
         dust_b = dummy
     if ccn_aero_sub is not None:
         flags |= 8
-        ccn_b = ccn_aero_sub.reshape(M).contiguous()
+        if ccn_aero_sub.ndim == 4 or (ccn_aero_sub.ndim == 2 and ccn_aero_sub.shape[0] == nz and ccn_aero_sub.numel() == nz * M):
+            flags |= 32
+            ccn_b = ccn_aero_sub.reshape(nz, M).contiguous()
+        else:
+            ccn_b = ccn_aero_sub.reshape(M).contiguous()
     else:
         ccn_b = dummy
+    if inp_bc_sub is not None:
+        flags |= 64
+        inp_b = inp_bc_sub.reshape(nz, M).contiguous()
+    else:
+        inp_b = dummy
     if dz_c.ndim == 2:
         flags |= 16
         dz_b = dz_c.reshape(nz, nc).contiguous()
@@ -3869,7 +3893,7 @@ def run_microphysics_6class_metal(
         th_o, qv_o, qc_o, qi_o, qr_o, qs_o, qg_o,
         nc_o, ni_o, nr_o, ns_o, ng_o,
         rd_f, dz_b, ocn_b, usfc_b, dust_b, ccn_b,
-        pr_rain, pr_snow,
+        pr_rain, pr_snow, inp_b,
         [int(nz), int(M), int(sub_per_cell), int(flags)],
         [float(dt), float(C.R_D), float(C.R_D / C.CV_D), float(C.P_REF)],
         [float(C.RV_OVER_RD), float(C.T_FREEZE), float(C.L_F0), float(C.L_V0)],

@@ -105,7 +105,7 @@ def load_co2_emissions_csv(csv_path: str | Path) -> CO2EmissionsSeries:
 
 @dataclass
 class PrognosticCO2State:
-    """Interactive emissions-driven atmospheric CO2 state (float64 global + optional 3D VMR)."""
+    """Interactive emissions-driven atmospheric CO2 state (on-device scalar buffers + optional 3D VMR)."""
 
     co2_ppmv_glob: float
     # Optional 3D atmospheric CO2 VMR [Nz, N_cells] [mol mol^-1]
@@ -118,6 +118,11 @@ class PrognosticCO2State:
     weathering_pgc_yr: float = 0.0
     # Surface interhemispheric gradient (NH - SH) [ppmv] when 3D transport is active
     ih_grad_ppmv: float = 0.0
+    # On-device 1-element scalar buffers (updated without CPU-GPU sync during GPU stepping)
+    co2_ppmv_glob_t: torch.Tensor | None = None
+    nbp_land_pgc_yr_t: torch.Tensor | None = None
+    fgco2_ocean_pgc_yr_t: torch.Tensor | None = None
+    ih_grad_ppmv_t: torch.Tensor | None = None
 
 
 def init_prognostic_co2_state(
@@ -134,7 +139,28 @@ def init_prognostic_co2_state(
     vmr = None
     if enable_3d and nz > 0 and n_cells > 0:
         vmr = torch.full((nz, n_cells), c0 * 1.0e-6, device=device, dtype=dtype)
-    return PrognosticCO2State(co2_ppmv_glob=c0, co2_vmr=vmr)
+    dev_t = device if device is not None else torch.device("cpu")
+    s_dtype = torch.float32 if dev_t.type == "mps" else torch.float64
+    return PrognosticCO2State(
+        co2_ppmv_glob=c0,
+        co2_vmr=vmr,
+        co2_ppmv_glob_t=torch.tensor([c0], device=dev_t, dtype=s_dtype),
+        nbp_land_pgc_yr_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
+        fgco2_ocean_pgc_yr_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
+        ih_grad_ppmv_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
+    )
+
+
+def sync_prognostic_co2_scalars(state: PrognosticCO2State) -> None:
+    """Copy on-device scalar CO2 buffers to Python float attributes (no-op when already absent)."""
+    if state.co2_ppmv_glob_t is not None:
+        state.co2_ppmv_glob = float(state.co2_ppmv_glob_t.item())
+    if state.nbp_land_pgc_yr_t is not None:
+        state.nbp_land_pgc_yr = float(state.nbp_land_pgc_yr_t.item())
+    if state.fgco2_ocean_pgc_yr_t is not None:
+        state.fgco2_ocean_pgc_yr = float(state.fgco2_ocean_pgc_yr_t.item())
+    if state.ih_grad_ppmv_t is not None:
+        state.ih_grad_ppmv = float(state.ih_grad_ppmv_t.item())
 
 
 # AOBA Formulation Eq. (10.6)
@@ -153,57 +179,82 @@ def step_prognostic_co2(
     rho_d: torch.Tensor | None = None,
     dz_c: torch.Tensor | None = None,
     lat_cell: torch.Tensor | None = None,
+    sync_scalars: bool = True,
 ) -> None:
     """Advance closed global (and optional 3D) atmospheric CO2 budget by `dt` [s].
 
-    Sign conventions:
-    - `land_nbp_kgc_m2s > 0` = net carbon uptake by land (removes CO2 from atmosphere).
-    - `ocean_fgco2_molc_m2s > 0` = net air-sea carbon uptake by ocean (removes CO2 from atmosphere).
-    - `anthro_pgc_yr > 0`, `volcanic_pgc_yr > 0` = carbon emissions into atmosphere.
-    - `weathering_pgc_yr > 0` = geological CO2 drawdown.
+    All area/mass reductions execute strictly on the active tensor device without hot-path CPU
+    transfers; `sync_scalars=False` keeps scalar diagnostics GPU-resident until needed for I/O or radiation.
     """
-    a_host = area_cell.detach().cpu().to(torch.float64)
-    a_tot = max(float(a_host.sum().item()), 1.0)
-    nc = a_host.shape[0]
+    dev = area_cell.device
+    is_mps = dev.type == "mps"
+    red_dtype = torch.float32 if is_mps else torch.float64
+    nc = int(area_cell.shape[0])
+
+    if state.co2_ppmv_glob_t is None or state.co2_ppmv_glob_t.device != dev:
+        state.co2_ppmv_glob_t = torch.tensor([float(state.co2_ppmv_glob)], device=dev, dtype=red_dtype)
+    if state.nbp_land_pgc_yr_t is None or state.nbp_land_pgc_yr_t.device != dev:
+        state.nbp_land_pgc_yr_t = torch.tensor([float(state.nbp_land_pgc_yr)], device=dev, dtype=red_dtype)
+    if state.fgco2_ocean_pgc_yr_t is None or state.fgco2_ocean_pgc_yr_t.device != dev:
+        state.fgco2_ocean_pgc_yr_t = torch.tensor([float(state.fgco2_ocean_pgc_yr)], device=dev, dtype=red_dtype)
+    if state.ih_grad_ppmv_t is None or state.ih_grad_ppmv_t.device != dev:
+        state.ih_grad_ppmv_t = torch.tensor([float(state.ih_grad_ppmv)], device=dev, dtype=red_dtype)
+
+    if is_mps:
+        a_mean = torch.clamp(area_cell.to(torch.float32).mean(), min=1.0)
+        a_host_norm = area_cell.to(torch.float32) / a_mean
+        a_tot_t = torch.clamp(a_host_norm.sum() * a_mean, min=1.0)
+    else:
+        a_host = area_cell.to(torch.float64)
+        a_tot_t = torch.clamp(a_host.sum(), min=1.0)
 
     # 1. Global land NBP [Pg C yr^-1] (supports both host [nc] and MAML subgrid [nc*n_sub])
-    nbp_pgc_yr = 0.0
     nbp_host_kgc_m2s = None
     if land_nbp_kgc_m2s is not None:
-        m = land_nbp_kgc_m2s.shape[0]
+        m = int(land_nbp_kgc_m2s.shape[0])
         if m != nc and (m % nc == 0):
             ns = m // nc
             nbp_host_kgc_m2s = land_nbp_kgc_m2s.reshape(nc, ns).mean(dim=1)
         else:
             nbp_host_kgc_m2s = land_nbp_kgc_m2s
-        nbp64 = nbp_host_kgc_m2s.detach().cpu().to(torch.float64)
-        # kg C s^-1 -> Pg C yr^-1 (1 Pg = 1e12 kg)
-        nbp_pgc_yr = float((nbp64 * a_host).sum().item() * SEC_PER_YEAR * 1.0e-12)
+        if is_mps:
+            # Multiply first by O(1e-12*SEC_PER_YEAR) ~ O(3e-5) * a_mean ~ O(1e6) so product fits float32 cleanly
+            scale_l = float(SEC_PER_YEAR * 1.0e-12) * a_mean
+            nbp_t = ((nbp_host_kgc_m2s.to(torch.float32) * a_host_norm).sum() * scale_l).reshape(1)
+        else:
+            nbp_t = ((nbp_host_kgc_m2s.to(torch.float64) * a_host).sum() * (SEC_PER_YEAR * 1.0e-12)).reshape(1)
+    else:
+        nbp_t = torch.zeros(1, device=dev, dtype=red_dtype)
 
     # 2. Global ocean air-sea CO2 uptake [Pg C yr^-1]
-    fgco2_pgc_yr = 0.0
     if ocean_fgco2_molc_m2s is not None:
-        a_ocn = (
-            ocean_area_cell.detach().cpu().to(torch.float64)
-            if ocean_area_cell is not None
-            else a_host
-        )
-        fg64 = ocean_fgco2_molc_m2s.detach().cpu().to(torch.float64)
-        fgco2_pgc_yr = float((fg64 * a_ocn).sum().item() * KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12)
+        if is_mps:
+            if ocean_area_cell is not None:
+                ao_raw = ocean_area_cell.to(device=dev, dtype=torch.float32)
+                ao_mean = torch.clamp(ao_raw.mean(), min=1.0)
+                ao_norm = ao_raw / ao_mean
+            else:
+                ao_mean = a_mean
+                ao_norm = a_host_norm
+            scale_o = float(KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12) * ao_mean
+            fgco2_t = ((ocean_fgco2_molc_m2s.to(torch.float32) * ao_norm).sum() * scale_o).reshape(1)
+        else:
+            a_ocn = ocean_area_cell.to(device=dev, dtype=torch.float64) if ocean_area_cell is not None else a_host
+            fgco2_t = (
+                (ocean_fgco2_molc_m2s.to(torch.float64) * a_ocn).sum() * (KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12)
+            ).reshape(1)
+    else:
+        fgco2_t = torch.zeros(1, device=dev, dtype=red_dtype)
 
-    # 3. Exact float64 global atmospheric CO2 mass update [ppmv]
+    # 3. On-device global atmospheric CO2 mass update [ppmv]
     dt_yr = float(dt) / SEC_PER_YEAR
-    net_emit_pgc_yr = (
-        float(anthro_pgc_yr)
-        + float(volcanic_pgc_yr)
-        - nbp_pgc_yr
-        - fgco2_pgc_yr
-        - float(weathering_pgc_yr)
-    )
-    d_ppmv = (net_emit_pgc_yr * dt_yr) / PGC_PER_PPMV
-    state.co2_ppmv_glob = max(10.0, min(50000.0, state.co2_ppmv_glob + d_ppmv))
-    state.nbp_land_pgc_yr = nbp_pgc_yr
-    state.fgco2_ocean_pgc_yr = fgco2_pgc_yr
+    ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr)
+    net_emit_t = ext_pgc_yr - nbp_t - fgco2_t
+    d_ppmv_t = (net_emit_t * dt_yr) / PGC_PER_PPMV
+    co2_next_t = torch.clamp(state.co2_ppmv_glob_t + d_ppmv_t, min=10.0, max=50000.0)
+    state.co2_ppmv_glob_t = co2_next_t
+    state.nbp_land_pgc_yr_t = nbp_t
+    state.fgco2_ocean_pgc_yr_t = fgco2_t
     state.anthro_pgc_yr = float(anthro_pgc_yr)
     state.volcanic_pgc_yr = float(volcanic_pgc_yr)
     state.weathering_pgc_yr = float(weathering_pgc_yr)
@@ -211,25 +262,20 @@ def step_prognostic_co2(
     # 4. Optional 3D prognostic CO2 VMR surface injection, PBL mixing, & exact global mass lock
     if state.co2_vmr is not None and rho_d is not None and dz_c is not None:
         vmr = state.co2_vmr
-        nz = vmr.shape[0]
-        dev = vmr.device
-        dtype = vmr.dtype
+        nz = int(vmr.shape[0])
+        v_dtype = vmr.dtype
         dm = torch.clamp(rho_d * dz_c, min=1.0e-5)  # [nz, nc] kg dry air m^-2
 
         # Net surface carbon flux into atmosphere [kg C m^-2 s^-1]
-        f_sfc = torch.full(
-            (nc,),
-            (float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr)) * 1.0e12 / (SEC_PER_YEAR * a_tot),
-            device=dev,
-            dtype=dtype,
-        )
+        ext_kgc_s = ext_pgc_yr * (1.0e12 / SEC_PER_YEAR)
+        f_sfc = (ext_kgc_s / a_tot_t).to(v_dtype).expand(nc)
         if nbp_host_kgc_m2s is not None:
-            f_sfc = f_sfc - nbp_host_kgc_m2s.to(device=dev, dtype=dtype)
+            f_sfc = f_sfc - nbp_host_kgc_m2s.to(device=dev, dtype=v_dtype)
         fg_host = ocean_fgco2_host_molc_m2s if ocean_fgco2_host_molc_m2s is not None else (
-            ocean_fgco2_molc_m2s if (ocean_fgco2_molc_m2s is not None and ocean_fgco2_molc_m2s.shape[0] == nc) else None
+            ocean_fgco2_molc_m2s if (ocean_fgco2_molc_m2s is not None and int(ocean_fgco2_molc_m2s.shape[0]) == nc) else None
         )
         if fg_host is not None:
-            f_sfc = f_sfc - fg_host.to(device=dev, dtype=dtype) * KG_C_PER_MOL
+            f_sfc = f_sfc - fg_host.to(device=dev, dtype=v_dtype) * KG_C_PER_MOL
 
         # Convert kg C m^-2 s^-1 -> d(VMR) in lowest layer k=0: (f_sfc / KG_C_PER_MOL) / (dm[0] / M_AIR_KG_MOL) * dt
         d_vmr_0 = (f_sfc * (M_AIR_KG_MOL / KG_C_PER_MOL) * float(dt)) / dm[0]
@@ -257,21 +303,28 @@ def step_prognostic_co2(
                 vmr[k] = vmr[k] - dflux / dm[k]
                 vmr[k + 1] = vmr[k + 1] + dflux / dm[k + 1]
 
-        # Reconcile mass-weighted global mean of 3D VMR exactly to float64 co2_ppmv_glob
-        if dev.type == "mps":
-            dm_a64 = dm.detach().to(device="cpu", dtype=torch.float64) * area_cell.detach().to(device="cpu", dtype=torch.float64).unsqueeze(0)
-            mean_vmr = float(((vmr.detach().to(device="cpu", dtype=torch.float64) * dm_a64).sum() / torch.clamp(dm_a64.sum(), min=1.0)).item())
+        # Reconcile mass-weighted global mean of 3D VMR strictly on-device against co2_next_t
+        target_vmr_t = (co2_next_t * 1.0e-6).to(red_dtype)
+        if is_mps:
+            dm_a_norm = dm.to(torch.float32) * a_host_norm.unsqueeze(0)
+            dm_a_sum = torch.clamp(dm_a_norm.sum(), min=1.0e-12)
+            # Anomaly form relative to target_vmr suppresses float32 cancellation
+            dv_mean = ((vmr.to(torch.float32) - target_vmr_t) * dm_a_norm).sum() / dm_a_sum
+            vmr = torch.clamp(vmr - dv_mean.to(v_dtype), min=1.0e-5, max=0.05)
         else:
-            dm_a64 = dm.to(torch.float64) * area_cell.to(device=dev, dtype=torch.float64).unsqueeze(0)
-            mean_vmr = float(((vmr.to(torch.float64) * dm_a64).sum() / torch.clamp(dm_a64.sum(), min=1.0)).item())
-        target_vmr = state.co2_ppmv_glob * 1.0e-6
-        vmr = torch.clamp(vmr + (target_vmr - mean_vmr), min=1.0e-5, max=0.05)
+            dm_a64 = dm.to(torch.float64) * a_host.unsqueeze(0)
+            mean_vmr_t = (vmr.to(torch.float64) * dm_a64).sum() / torch.clamp(dm_a64.sum(), min=1.0)
+            vmr = torch.clamp(vmr + (target_vmr_t - mean_vmr_t).to(v_dtype), min=1.0e-5, max=0.05)
         state.co2_vmr = vmr
 
         if lat_cell is not None:
-            nh = (lat_cell >= 0.0).to(dtype)
+            nh = (lat_cell >= 0.0).to(v_dtype)
             sh = 1.0 - nh
-            a_dev = area_cell.to(device=dev, dtype=dtype)
-            nh_mean = (vmr[0] * a_dev * nh).sum() / torch.clamp((a_dev * nh).sum(), min=1.0)
-            sh_mean = (vmr[0] * a_dev * sh).sum() / torch.clamp((a_dev * sh).sum(), min=1.0)
-            state.ih_grad_ppmv = float((nh_mean - sh_mean).item() * 1.0e6)
+            a_dev = area_cell.to(device=dev, dtype=v_dtype)
+            a_dev_norm = a_dev / torch.clamp(a_dev.mean(), min=1.0)
+            nh_mean = (vmr[0] * a_dev_norm * nh).sum() / torch.clamp((a_dev_norm * nh).sum(), min=1.0e-12)
+            sh_mean = (vmr[0] * a_dev_norm * sh).sum() / torch.clamp((a_dev_norm * sh).sum(), min=1.0e-12)
+            state.ih_grad_ppmv_t = ((nh_mean - sh_mean) * 1.0e6).to(red_dtype).reshape(1)
+
+    if sync_scalars or dev.type == "cpu":
+        sync_prognostic_co2_scalars(state)

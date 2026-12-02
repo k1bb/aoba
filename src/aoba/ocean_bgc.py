@@ -351,18 +351,16 @@ def apply_atmospheric_bgc_deposition(
         if balance_caco3_burial:
             dev = h0.device
             if dev.type == "mps":
-                h0_c = h0.detach().to(device="cpu", dtype=torch.float64)
-                wet0_c = wet0.detach().to(device="cpu", dtype=torch.float64)
-                dalk_c = dalk.detach().to(device="cpu", dtype=torch.float64)
-                a64 = (
-                    area_cell.detach().to(device="cpu", dtype=torch.float64)
-                    if area_cell is not None
-                    else torch.ones_like(h0_c, dtype=torch.float64)
-                )
-                w_bur = (torch.clamp(bgc.epc100.detach().to(device="cpu", dtype=torch.float64), min=0.0) + 1.0e-12) * wet0_c * a64
-                tot_dalk_mol = (dalk_c * h0_c * a64).sum()
-                f_bur = w_bur / torch.clamp(w_bur.sum(), min=1.0)
-                dbur_alk = ((tot_dalk_mol * f_bur) / (h0_c * torch.clamp(a64, min=1.0))).to(device=dev, dtype=dalk.dtype) * wet0
+                # Keep reduction strictly on MPS GPU (zero CPU transfer/sync); normalize area to O(1) for float32 safety
+                if area_cell is not None:
+                    a_raw = area_cell.to(device=dev, dtype=dalk.dtype)
+                    a_norm = a_raw / torch.clamp(a_raw.mean(), min=1.0)
+                else:
+                    a_norm = torch.ones_like(h0)
+                w_bur = (torch.clamp(bgc.epc100, min=0.0) + 1.0e-12) * wet0 * a_norm
+                tot_dalk_scaled = (dalk * h0 * a_norm).sum()
+                f_bur = w_bur / torch.clamp(w_bur.sum(), min=1.0e-12)
+                dbur_alk = ((tot_dalk_scaled * f_bur) / (h0 * torch.clamp(a_norm, min=1.0e-12))) * wet0
             else:
                 a64 = (
                     area_cell.to(device=dev, dtype=torch.float64)

@@ -1053,9 +1053,11 @@ kernel void crm_microphysics_2m_col(
     device float* ni_out           [[buffer(19)]],
     device float* rain_out         [[buffer(20)]],
     device float* snow_out         [[buffer(21)]],
-    constant ulong4& u_dim         [[buffer(22)]],  // [nz, M, dz_cols, flags]
-    constant float& dt             [[buffer(23)]],
-    device const float* mp         [[buffer(24)]],  // 61 constants
+    device const float* ccn_3d_in  [[buffer(22)]],  // optional [nz, M] 3D CCN [m^-3]
+    device const float* inp_bc_in  [[buffer(23)]],  // optional [nz, M] 3D BC INP factor [-]
+    constant ulong4& u_dim         [[buffer(24)]],  // [nz, M, dz_cols, flags]
+    constant float& dt             [[buffer(25)]],
+    device const float* mp         [[buffer(26)]],  // 61 constants
     uint m [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -1068,6 +1070,8 @@ kernel void crm_microphysics_2m_col(
     bool has_sfc  = (flags & 2u) != 0u;
     bool has_dust = (flags & 4u) != 0u;
     bool has_ccn_aero = (flags & 8u) != 0u;
+    bool has_ccn_3d   = (flags & 16u) != 0u;
+    bool has_inp_bc   = (flags & 32u) != 0u;
     uint col_dz = (dz_cols > 1u) ? m : 0u;
 
     float p_ref     = mp[0];
@@ -1204,7 +1208,11 @@ kernel void crm_microphysics_2m_col(
 
         // Natural CCN & INP activation
         float dust_ug = has_dust ? max(rd * q_dust_in[idx] * 1.0e9f, 0.0f) : 0.0f;
-        float n_ccn_cm3 = ccn_base_col + (has_dust ? (ccn_dust * sqrt(dust_ug / 10.0f + 1.0e-6f)) : 0.0f);
+        float n_ccn_cm3 = (
+            ccn_base_col
+            + (has_ccn_3d ? clamp(ccn_3d_in[idx] * 1.0e-6f, 0.0f, 250.0f) : 0.0f)
+            + (has_dust ? (ccn_dust * sqrt(dust_ug / 10.0f + 1.0e-6f)) : 0.0f)
+        );
         float act_fac = 0.85f;
         if (has_weff) {
             float wp = clamp(w_eff_in[idx], 0.05f, 20.0f);
@@ -1213,7 +1221,8 @@ kernel void crm_microphysics_2m_col(
         float n_act_m3 = clamp(n_ccn_cm3 * act_fac, 15.0f, 450.0f) * 1.0e6f;
 
         float dt_sup = clamp(t_frz - temp, 0.0f, 40.0f);
-        float n_het = clamp(5.0f * exp(0.304f * dt_sup) * (1.0f + inp_dust * pow(dust_ug / 10.0f, 0.4f)), inp_min, 5.0e5f);
+        float inp_enh = 1.0f + (has_dust ? (inp_dust * pow(dust_ug / 10.0f, 0.4f)) : 0.0f) + (has_inp_bc ? clamp(inp_bc_in[idx], 0.0f, 2.0f) : 0.0f);
+        float n_het = clamp(5.0f * exp(0.304f * dt_sup) * inp_enh, inp_min, 5.0e5f);
         float hom_f = clamp((238.0f - temp) / 6.0f, 0.0f, 1.0f);
         float n_inp_m3 = clamp((1.0f - hom_f) * n_het + hom_f * 2.0e5f, inp_min, 5.0e5f);
 
@@ -7052,7 +7061,17 @@ kernel void soil_hydro_5layer_col(
     }
 
     float q_drain_mass = rho_w * q_drain * dt;
-    q_drain_mass -= min(deficit_mass, q_drain_mass);
+    float reduce_drain = min(deficit_mass, q_drain_mass);
+    q_drain_mass -= reduce_drain;
+    float rem_def = max(deficit_mass - reduce_drain, 0.0f);
+    for (int k = 4; k >= 0; --k) {
+        float rdz = rho_w * dz[k];
+        float layer_cap = max(th[k], 0.0f) * rdz;
+        float borrow_k = min(rem_def, layer_cap);
+        th[k] -= borrow_k / rdz;
+        rem_def -= borrow_k;
+    }
+    sfc_runoff_out[i] = max(sfc_runoff_out[i] - rem_def * inv_dt, 0.0f);
     sub_runoff_out[i] = is_ice ? 0.0f : (q_drain_mass * inv_dt);
     for (uint k = 0u; k < 5u; ++k) {
         w_liq_out[k * n + i] = is_ice ? wl_orig[k] : th[k];
@@ -7610,6 +7629,7 @@ def run_crm_microphysics_2m_metal(
     q_dust: torch.Tensor | None,
     mp_consts: list[float],
     ccn_aero: torch.Tensor | None = None,
+    inp_bc: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Execute fused 2-moment mixed-phase microphysics + sedimentation in 1 Metal kernel."""
     orig_shape = rho_d.shape
@@ -7627,7 +7647,8 @@ def run_crm_microphysics_2m_metal(
         weff_buf = w_eff.reshape(nz, M).contiguous()
     else:
         weff_buf = dummy
-    if is_ocean is not None or ccn_aero is not None:
+    ccn_is_3d = (ccn_aero is not None) and (ccn_aero.ndim == rho_d.ndim)
+    if is_ocean is not None or (ccn_aero is not None and not ccn_is_3d):
         if is_ocean is not None:
             flags |= 2
             is_o_f = is_ocean.reshape(M).to(dtype=torch.float32)
@@ -7635,7 +7656,7 @@ def run_crm_microphysics_2m_metal(
         else:
             is_o_f = torch.zeros((M,), dtype=torch.float32, device=dev)
             u_s_f = torch.zeros_like(is_o_f)
-        if ccn_aero is not None:
+        if ccn_aero is not None and not ccn_is_3d:
             flags |= 8
             ccn_a_f = ccn_aero.reshape(M).to(dtype=torch.float32)
         else:
@@ -7643,6 +7664,16 @@ def run_crm_microphysics_2m_metal(
         sfc_2m = torch.stack([is_o_f, u_s_f, ccn_a_f], dim=0).contiguous()
     else:
         sfc_2m = dummy
+    if ccn_is_3d and ccn_aero is not None:
+        flags |= 16
+        ccn_3d_buf = ccn_aero.reshape(nz, M).to(dtype=torch.float32).contiguous()
+    else:
+        ccn_3d_buf = dummy
+    if inp_bc is not None:
+        flags |= 32
+        inp_bc_buf = inp_bc.reshape(nz, M).to(dtype=torch.float32).contiguous()
+    else:
+        inp_bc_buf = dummy
     if q_dust is not None:
         flags |= 4
         dust_buf = q_dust.reshape(nz, M).contiguous()
@@ -7674,6 +7705,7 @@ def run_crm_microphysics_2m_metal(
     lib.crm_microphysics_2m_col(
         r_c, th_c, qn_c, qp_c, qv_c, nc_c, ni_c, dz_2d, weff_buf, dust_buf, sfc_2m,
         thm_out, qn_out, qp_out, temp_out, qv_out, qc_out, qi_out, nc_out, ni_out, rain_out, snow_out,
+        ccn_3d_buf, inp_bc_buf,
         [int(nz), int(M), int(dz_cols), int(flags)], float(dt), mp_buf, threads=M,
     )
     return (

@@ -147,7 +147,7 @@ def test_universal_all_on_and_current_rel_wind_gating() -> None:
             f"CH4/N2O + Weathering + Milankovitch + G2 Ocean + RelWind | Ts={diag.global_mean_t_sfc_k:.2f} K"
         )
 
-    # Verify current-relative wind gating: affects 3D CRM (ny=2, nx=2), does NOT affect 2D SP (ny=1, nx=4)!
+    # Verify current-relative wind applies across both 3D CRM (ny=2, nx=2) and 2D SP (ny=1, nx=4) when OGCM is active.
     def _run_tau_diff(ny: int, nx: int) -> float:
         base_kw = dict(
             glevel=1, nz=10, z_top=20000.0, z_sponge_base=15000.0, ocean_nz=4,
@@ -169,8 +169,8 @@ def test_universal_all_on_and_current_rel_wind_gating() -> None:
     diff_3d = _run_tau_diff(ny=2, nx=2)
     diff_2d = _run_tau_diff(ny=1, nx=4)
     assert diff_3d > 1.0e-4, f"Expected relative-wind effect in 3D CRM, got {diff_3d}"
-    assert diff_2d == 0.0, f"Relative-wind must stay OFF in 2D SP (ny=1), got {diff_2d}"
-    print(f"[PASS] Ocean-current relative wind gating: 3D CRM max|d_tau|={diff_3d:.4f} N/m^2, 2D SP={diff_2d:.4f}")
+    assert diff_2d > 1.0e-4, f"Expected relative-wind effect in 2D SP when OGCM is active, got {diff_2d}"
+    print(f"[PASS] Ocean-current relative wind coupling: 3D CRM max|d_tau|={diff_3d:.4f} N/m^2, 2D SP={diff_2d:.4f}")
 
 
 if __name__ == "__main__":

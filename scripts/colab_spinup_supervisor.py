@@ -30,8 +30,8 @@ import tarfile
 import tempfile
 import time
 
-COLAB_BIN = Path("/Users/andrew/.local/bin/colab")
-PYTHON_BIN = Path("/Users/andrew/miniforge/envs/myenv/bin/python")
+COLAB_BIN = Path(os.environ.get("AOBA_COLAB_BIN", shutil.which("colab") or "colab"))
+PYTHON_BIN = Path(os.environ.get("AOBA_PYTHON_BIN", sys.executable))
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLOT_SCRIPT = REPO_ROOT / "scripts" / "plot_spinup_monitor.py"
 EARTH2014_DIR = REPO_ROOT / "data" / "boundary" / "earth2014_5min"
@@ -645,7 +645,7 @@ def main() -> None:
     parser.add_argument(
         "--out-dir",
         type=str,
-        default="/Users/andrew/Library/CloudStorage/GoogleDrive-k1bridgebook@gmail.com/マイドライブ/aoba_colab/outputs/glevel5_picontrol_100yr",
+        default=str(Path(os.environ.get("AOBA_COLAB_OUT_DIR", str(Path.home() / "aoba_outputs" / "glevel5_picontrol_100yr")))),
     )
     parser.add_argument("--poll-sec", type=int, default=900, help="Sync & monitor interval in seconds (default 15 min)")
     parser.add_argument("--max-session-hours", type=float, default=21.5, help="Graceful VM rotation threshold [hours]")

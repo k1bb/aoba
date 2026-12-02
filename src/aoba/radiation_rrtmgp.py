@@ -44,8 +44,10 @@ _TABLE_CACHE: dict[tuple[str, str], "_RRTMGPTables"] = {}
 
 
 def default_rrtmgp_dir() -> Path:
-    """Return local cache directory `data/forcing/rrtmgp`."""
-    return Path(__file__).resolve().parents[2] / "data" / "forcing" / "rrtmgp"
+    """Return local cache directory for RRTMGP gas-optics tables (`<data_dir>/forcing/rrtmgp`)."""
+    from aoba.runtime import get_data_dir
+
+    return get_data_dir() / "forcing" / "rrtmgp"
 
 
 def ensure_rrtmgp_tables(cache_dir: str | Path | None = None) -> tuple[Path, Path]:
@@ -151,8 +153,8 @@ def _parse_minor_specs(
     for i, g_id in enumerate(gases):
         base_name = minor_alias.get(g_id, g_id)
         g_idx = name_to_idx.get(base_name, -1)
-        # Keep only gases AOBA represents (h2o, co2, o3, n2o, co, ch4, o2, n2 -> 1..8)
-        if g_idx < 1 or g_idx > 8:
+        # Keep AOBA core gases (h2o..n2 -> 1..8) plus CFC-12 equivalent halocarbon (cfc12 -> 11)
+        if (g_idx < 1 or g_idx > 8) and g_idx != 11:
             continue
         s_name = sgases[i]
         s_idx = name_to_idx.get(s_name, 0) if s_name else 0
@@ -473,6 +475,7 @@ def compute_rrtmgp_radiation(
     col_batch: int = 512,
     do_sw: bool = True,
     do_lw: bool = True,
+    cfc12eq_ppbv: float = 0.0,
 ) -> RadiationOutput:
     """Evaluate official HITRAN/MT_CKD-4.1 RRTMGP (128 LW + 112 SW g-points) two-stream radiation.
 
@@ -518,6 +521,7 @@ def compute_rrtmgp_radiation(
             do_sw=do_sw,
             do_lw=do_lw,
             pres_w=pres_w,
+            cfc12eq_ppbv=cfc12eq_ppbv,
         )
         sfc_par = sfc_out[4]
         return RadiationOutput(
@@ -619,9 +623,11 @@ def compute_rrtmgp_radiation(
         iwp_gm2 = 1000.0 * qi * dm_dry
         dm_dust = (qd_all[:, sl] * dm_dry) if qd_all is not None else None
 
-        # Assemble 9-species VMR tensor [9, N, M]: 0=1.0(dry), 1=h2o, 2=co2, 3=o3, 4=n2o, 5=co, 6=ch4, 7=o2, 8=n2
+        # Assemble 12-species VMR tensor [12, N, M]: 0=1.0(dry), 1=h2o, 2=co2, 3=o3, 4=n2o, 5=co, 6=ch4, 7=o2, 8=n2, 11=cfc12eq
         h2o_vmr = torch.clamp(qv * (28.9647 / 18.01528), min=1.0e-7)
         strat_fall = torch.pow(torch.clamp(p_c / 8000.0, max=1.0), 0.38)
+        cfc12_fall = torch.pow(torch.clamp(p_c / 8000.0, max=1.0), 0.65)
+        z_vmr = torch.zeros_like(p_c)
         vmrs = torch.stack([
             torch.ones_like(p_c),
             h2o_vmr,
@@ -632,6 +638,9 @@ def compute_rrtmgp_radiation(
             torch.full_like(p_c, max(float(ch4_ppmv), 0.0) * 1.0e-6) * strat_fall,
             torch.full_like(p_c, C.O2_MIXING_RATIO),
             torch.full_like(p_c, N2_VMR),
+            z_vmr,
+            z_vmr,
+            torch.full_like(p_c, max(float(cfc12eq_ppbv), 0.0) * 1.0e-9) * cfc12_fall,
         ], dim=0)
 
         # ---- A. Longwave 128-g-point Official RRTMGP ----

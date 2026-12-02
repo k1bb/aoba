@@ -195,6 +195,7 @@ class LandCarbonState:
     lulcc_c_kgc_m2s: torch.Tensor | None = None     # Net LULCC C emission to atmosphere [kg C m^-2 s^-1]
     lulcc_harv_kgc_m2s: torch.Tensor | None = None  # Annual crop harvest export C flux [kg C m^-2 s^-1]
     n_fert_kgn_m2s: torch.Tensor | None = None      # Applied synthetic N fertilizer flux [kg N m^-2 s^-1]
+    c_leach_kgc_m2s: torch.Tensor | None = None     # Fluvial DOC+DIC C leached from Rh to rivers [kg C m^-2 s^-1]
 
 
 def init_land_carbon_state(
@@ -269,6 +270,7 @@ def init_land_carbon_state(
         ra_kgc_m2s=z1.clone(),
         npp_kgc_m2s=z1.clone(),
         rh_kgc_m2s=z1.clone(),
+        c_leach_kgc_m2s=z1.clone(),
         fire_c_kgc_m2s=z1.clone(),
         nbp_kgc_m2s=z1.clone(),
         fire_bc_kg_m2s=z1.clone(),
@@ -387,6 +389,8 @@ def step_land_carbon_and_fire(
     enable_fire_veg_feedback: bool = True,
     maml_shape: tuple[int, int, int] | None = None,
     crm_dx_m: float = 4000.0,
+    fluvial_c_leach_frac: float = 0.0,
+    f_crop: torch.Tensor | None = None,
 ) -> None:
     """Advance terrestrial C-N pools, 5-layer soil/permafrost C & N, & MAML SPITFIRE wildfire by `dt` [s]."""
     dtype = lc.c_leaf.dtype
@@ -425,13 +429,14 @@ def step_land_carbon_and_fire(
         slope_in = torch.clamp(slope_tan, 0.0, 0.75) if slope_tan is not None else torch.zeros_like(lc.c_leaf)
         transp_in = transp_kgm2s if transp_kgm2s is not None else torch.zeros_like(lc.c_leaf)
         n_dep_in = n_dep_kgn_m2s if n_dep_kgn_m2s is not None else torch.zeros_like(lc.c_leaf)
+        fcrop_in = torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else torch.zeros_like(lc.c_leaf)
         lai_in = torch.clamp(lai, min=0.25)
 
         f_in = torch.stack(
             [
                 gpp_umol, resp_leaf_umol, h_canopy, f_snow, t_sfc_k, vpd_pa,
                 u10_ms, precip_kgm2s, vc25_in, fevg_in, transp_in, n_dep_in, cg_rate,
-                fc4_in, slope_in, lai_in,
+                fc4_in, slope_in, lai_in, fcrop_in,
             ],
             dim=0,
         ).contiguous()
@@ -597,12 +602,16 @@ def step_land_carbon_and_fire(
         lc.c_lit_slow = lc.c_lit_slow * is_land
         lc.c_soil = lc.c_soil * is_land.unsqueeze(0)
 
+        fluv_f = min(max(float(fluvial_c_leach_frac), 0.0), 1.0)
+        c_leach = fluv_f * torch.clamp(rh_flux, min=0.0)
+        rh_atm = rh_flux - c_leach
         lc.gpp_kgc_m2s = gpp
         lc.ra_kgc_m2s = ra_eff
         lc.npp_kgc_m2s = npp_eff
-        lc.rh_kgc_m2s = rh_flux
+        lc.rh_kgc_m2s = rh_atm
+        lc.c_leach_kgc_m2s = c_leach
         lc.fire_c_kgc_m2s = fire_c_flux
-        lc.nbp_kgc_m2s = npp_eff - rh_flux - fire_c_flux - c_mask_loss
+        lc.nbp_kgc_m2s = npp_eff - rh_atm - fire_c_flux - c_mask_loss
         lc.fire_bc_kg_m2s = FIRE_EF_BC * fire_c_flux
         lc.fire_oc_kg_m2s = FIRE_EF_OC * fire_c_flux
         lc.burned_frac_s = f_burn * inv_dt
@@ -932,7 +941,8 @@ def step_land_carbon_and_fire(
     u_fwd_mmin = u_fwd_ms * 60.0
     phi_w = 0.05 * torch.pow(torch.clamp(u_fwd_mmin, max=1200.0), 0.85)
     phi_s = 3.5 * (slope_pos * slope_pos)
-    ros_f = torch.clamp(ros_base * eta_m * (1.0 + phi_w + phi_s) * f_fuel, 0.0, 60.0)
+    crop_fire_sup = 1.0 - 0.80 * (torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else 0.0)
+    ros_f = torch.clamp(ros_base * eta_m * (1.0 + phi_w + phi_s) * f_fuel * crop_fire_sup, 0.0, 60.0)
     ros_b = ros_f * torch.exp(-0.012 * torch.clamp(u_fwd_mmin, max=500.0))
 
     # Wind-dependent ellipse length-to-breadth ratio L_B & unsuppressed multi-day natural fire duration (Pfeiffer et al., 2013)
@@ -984,7 +994,7 @@ def step_land_carbon_and_fire(
     else:
         cg_eff = cg_rate
     n_ig = FIRE_IGNIT_EFF * cg_eff * fdi * dt
-    rate_raw_s = torch.minimum(n_ig * a_fire_m2 * inv_dt, torch.full_like(fdi, FIRE_MAX_RATE_YR / SEC_PER_YEAR)) * can_sustain
+    rate_raw_s = torch.minimum(n_ig * a_fire_m2 * inv_dt * crop_fire_sup, torch.full_like(fdi, FIRE_MAX_RATE_YR / SEC_PER_YEAR)) * can_sustain
     p_burn_cont = -torch.expm1(-torch.clamp(rate_raw_s * dt, min=0.0, max=0.25))
 
     # Discrete MAML patch burning + conservative ember spotting to unburnt neighbors
@@ -1120,12 +1130,16 @@ def step_land_carbon_and_fire(
     lc.c_lit_slow_comp = ls_comp * is_land
     lc.c_soil_comp = soil_comp * is_land.unsqueeze(0)
 
+    fluv_f = min(max(float(fluvial_c_leach_frac), 0.0), 1.0)
+    c_leach = fluv_f * torch.clamp(rh_flux, min=0.0)
+    rh_atm = rh_flux - c_leach
     lc.gpp_kgc_m2s = gpp
     lc.ra_kgc_m2s = ra_eff
     lc.npp_kgc_m2s = npp_eff
-    lc.rh_kgc_m2s = rh_flux
+    lc.rh_kgc_m2s = rh_atm
+    lc.c_leach_kgc_m2s = c_leach
     lc.fire_c_kgc_m2s = fire_c_flux
-    lc.nbp_kgc_m2s = npp_eff - rh_flux - fire_c_flux - c_mask_loss
+    lc.nbp_kgc_m2s = npp_eff - rh_atm - fire_c_flux - c_mask_loss
     lc.fire_bc_kg_m2s = FIRE_EF_BC * fire_c_flux
     lc.fire_oc_kg_m2s = FIRE_EF_OC * fire_c_flux
     lc.burned_frac_s = f_burn * inv_dt

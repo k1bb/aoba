@@ -167,7 +167,7 @@ def apply_planet_constants(preset: str) -> None:
     sync_annual_time_constants()
 
 
-def resolve_planet_preset_config(cfg: Any) -> Any:
+def resolve_planet_preset_config(cfg: Any, explicit_keys: set[str] | frozenset[str] | None = None) -> Any:
     """Return a copy of `AOBAConfig` with `planet_preset` defaults applied for non-overridden fields."""
     key = str(getattr(cfg, "planet_preset", "earth") or "earth").strip().lower()
     if key not in VALID_PLANET_PRESETS:
@@ -175,11 +175,14 @@ def resolve_planet_preset_config(cfg: Any) -> Any:
     if key == "earth":
         return cfg
     base_cfg = type(cfg)()
+    eff_explicit = set(getattr(cfg, "_explicit_keys", ()))
+    if explicit_keys:
+        eff_explicit |= set(explicit_keys)
     spec = PLANET_PRESET_SPECS[key]
     updates = {
         k: v
         for k, v in spec.items()
-        if hasattr(cfg, k) and getattr(cfg, k) == getattr(base_cfg, k)
+        if hasattr(cfg, k) and (k not in eff_explicit) and getattr(cfg, k) == getattr(base_cfg, k)
     }
     return replace(cfg, **updates) if updates else cfg
 

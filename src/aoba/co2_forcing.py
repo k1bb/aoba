@@ -262,8 +262,10 @@ def bundled_co2_table_path() -> Path:
 
 
 def local_co2_cache_dir() -> Path:
-    """Return path to the local CO2 forcing directory ``data/forcing/co2``."""
-    return Path(__file__).resolve().parents[2] / "data" / "forcing" / "co2"
+    """Return path to the local CO2 forcing directory (`<data_dir>/forcing/co2`)."""
+    from aoba.runtime import get_data_dir
+
+    return get_data_dir() / "forcing" / "co2"
 
 
 def local_co2_cache_path() -> Path:

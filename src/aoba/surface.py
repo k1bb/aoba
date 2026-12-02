@@ -182,6 +182,11 @@ class SurfaceState:
     # Optional SNICAR snow/sea-ice surface light-absorbing impurities (Flanner et al., 2007, 2009)
     bc_snow: torch.Tensor | None = None          # Top-2cm snow/ice black carbon load [kg BC m^-2]
     dust_snow: torch.Tensor | None = None        # Top-2cm snow/ice mineral dust load [kg dust m^-2]
+    # 3-layer Bitz & Lipscomb (1999) interior sea-ice temperatures [3, ...] [K]
+    t_seaice_layers: torch.Tensor | None = None
+    # Optional LULCC cropland/pasture fractions mirrored from maml_land [-]
+    f_crop: torch.Tensor | None = None
+    f_pasture: torch.Tensor | None = None
 
 
 def step_snow_impurity_darkening(
@@ -308,6 +313,7 @@ def init_surface_state(
         t_leaf_sun=t_land0.clone(),
         t_leaf_sh=t_land0.clone(),
         t_gnd_skin=t_land0.clone(),
+        t_seaice_layers=torch.full((3,) + shape, C.T_FREEZE_OCEAN, device=dev, dtype=f_dtype),
     )
 
 
@@ -462,6 +468,8 @@ def compute_surface_albedos(
             chi_leaf=sfc.bio.chi_leaf,
             bc_snow=sfc.bc_snow,
             dust_snow=sfc.dust_snow,
+            f_crop=sfc.f_crop,
+            f_pasture=sfc.f_pasture,
             consts=(
                 float(ALB_SNOW_VIS_NEW),
                 float(ALB_SNOW_NIR_NEW),
@@ -525,6 +533,25 @@ def compute_surface_albedos(
     chi_leaf = sfc.bio.chi_leaf
     l_vis_dir, _, l_nir_dir, _, _, _ = canopy_two_stream_albedo_dai(lai_exp, mu0, gnd_vis_dir, gnd_nir_dir, chi_leaf=chi_leaf)
     _, l_vis_dif, _, l_nir_dif, _, _ = canopy_two_stream_albedo_dai(lai_exp, mu0, gnd_vis_dif, gnd_nir_dif, chi_leaf=chi_leaf)
+    if sfc.f_crop is not None or sfc.f_pasture is not None:
+        fc_a = torch.clamp(sfc.f_crop, 0.0, 1.0) if sfc.f_crop is not None else torch.zeros_like(lai_exp)
+        fp_a = torch.clamp(sfc.f_pasture, 0.0, 1.0) if sfc.f_pasture is not None else torch.zeros_like(lai_exp)
+        fp_a = torch.minimum(fp_a, torch.clamp(1.0 - fc_a, min=0.0))
+        fnat_a = torch.clamp(1.0 - fc_a - fp_a, min=0.0)
+        fv_m = 1.0 - torch.exp(-torch.clamp(lai_exp, min=0.0))
+        c_vd = (1.0 - fv_m) * gnd_vis_dir + fv_m * 0.14
+        c_vf = (1.0 - fv_m) * gnd_vis_dif + fv_m * 0.14
+        c_nd = (1.0 - fv_m) * gnd_nir_dir + fv_m * 0.42
+        c_nf = (1.0 - fv_m) * gnd_nir_dif + fv_m * 0.42
+        p_vd = (1.0 - fv_m) * gnd_vis_dir + fv_m * 0.12
+        p_vf = (1.0 - fv_m) * gnd_vis_dif + fv_m * 0.12
+        p_nd = (1.0 - fv_m) * gnd_nir_dir + fv_m * 0.38
+        p_nf = (1.0 - fv_m) * gnd_nir_dif + fv_m * 0.38
+        has_crop_veg = (~is_ice) & (lai_exp >= 1.0e-3)
+        l_vis_dir = torch.where(has_crop_veg, fnat_a * l_vis_dir + fc_a * c_vd + fp_a * p_vd, l_vis_dir)
+        l_vis_dif = torch.where(has_crop_veg, fnat_a * l_vis_dif + fc_a * c_vf + fp_a * p_vf, l_vis_dif)
+        l_nir_dir = torch.where(has_crop_veg, fnat_a * l_nir_dir + fc_a * c_nd + fp_a * p_nd, l_nir_dir)
+        l_nir_dif = torch.where(has_crop_veg, fnat_a * l_nir_dif + fc_a * c_nf + fp_a * p_nf, l_nir_dif)
 
     # 2. Ocean + fractional-lead sea ice (SCALE-RM Eq. 8.342; Briegleb et al., 1986)
     f_ice = torch.where(
@@ -1688,12 +1715,14 @@ def _ocean_seaice_post_core(
     dt: float,
     bc_snow: torch.Tensor | None = None,
     dust_snow: torch.Tensor | None = None,
+    t_seaice_layers: torch.Tensor | None = None,
 ):
-    """Pure-tensor open-water, sea-ice skin, and Kahan mixed-layer update (CUDA-compilable).
+    """Pure-tensor open-water, 3-layer brine-enthalpy sea ice, Archimedes flooding, and mixed-layer update.
 
-    Uses exact energy-conserving semi-implicit open-water ocean-atmosphere flux coupling
-    (AOBA Formulation Eq. 9.1b; Polcher et al., 1998; Best et al., 2004) so thin surface
-    layers (e.g. h_ml = 2 m) remain unconditionally free of 2*dt explicit oscillations.
+    Solves Bitz & Lipscomb (1999) 3-layer implicit sea-ice heat conduction with brine-pocket
+    effective heat capacity and Leppäranta (1983) / Bitz & Lipscomb (1999) Archimedes snow-ice
+    flooding alongside Kahan-compensated slab ocean mixed-layer enthalpy updates
+    (AOBA Formulation Sec. 9.2 Eq. (9.1)).
     """
     dshf_dT = rho_sfc * cp_air * ga_h_o
     shf_ow0 = dshf_dT * (t_ocean_ml - t_air_sfc)
@@ -1717,24 +1746,36 @@ def _ocean_seaice_post_core(
     dlw_dT = 4.0 * EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * t_ml_3
     lambda_ow = dshf_dT + C.L_V0 * devap_dT + dlw_dT
 
+    # 3-layer Bitz & Lipscomb (1999) brine-enthalpy sea ice
+    if t_seaice_layers is not None:
+        tl0 = t_seaice_layers[0]
+        tl1 = t_seaice_layers[1]
+        tl2 = t_seaice_layers[2]
+    else:
+        tl0 = t_seaice
+        tl1 = t_seaice
+        tl2 = t_seaice
+
     h_ice_eff = torch.clamp(m_seaice / (C.RHO_SEAICE * torch.clamp(f_ice, min=0.05)), min=0.05)
+    h_lay = h_ice_eff / 3.0
     h_sn_ice = swe_seaice / RHO_SNOWPACK
-    cond_ice = 1.0 / (0.5 * h_ice_eff / C.K_THERM_SEAICE + h_sn_ice / C.K_THERM_SNOW)
+    k_top = 1.0 / (0.5 * h_lay / C.K_THERM_SEAICE + h_sn_ice / C.K_THERM_SNOW)
+    k_int = C.K_THERM_SEAICE / h_lay
+    k_bot = C.K_THERM_SEAICE / (0.5 * h_lay)
 
     shf_si0 = rho_sfc * cp_air * ga_h_o * (t_seaice - t_air_sfc)
     subl_si0 = rho_sfc * ga_q_o * (qsat_si - qv_1)
     t_si_3 = t_seaice * t_seaice * t_seaice
     lw_up_si0 = EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * (t_si_3 * t_seaice) + (1.0 - EMISSIVITY_OCEAN) * lw_down
-    g_cond_si0 = cond_ice * (t_seaice - C.T_FREEZE_OCEAN)
     dqsi_dT = qsat_si * (21.8745584 * (C.T_FREEZE - 7.66)) / (torch.clamp(t_seaice, min=180.0) - 7.66) ** 2
-    denom_si = (
+    lambda_atm = torch.clamp(
         rho_sfc * cp_air * ga_h_o
         + C.L_S0 * rho_sfc * ga_q_o * dqsi_dT
-        + cond_ice
-        + 4.0 * EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * t_si_3
+        + 4.0 * EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * t_si_3,
+        min=1.0e-3,
     )
-    # Exact sea-ice tile absorbed SW using snow-covered sea-ice VIS/NIR albedos (matches compute_surface_albedos
-    # so (1 - f_ice) * sw_abs_ow + f_ice * sw_abs_si == sw_abs and open-water SW never heats sea-ice floes!)
+    denom_si = lambda_atm + k_top
+
     f_sn_ice = torch.tanh(torch.clamp(swe_seaice, min=0.0) / 15.0)
     if bc_snow is not None or dust_snow is not None:
         bc_m = torch.clamp(bc_snow, min=0.0) if bc_snow is not None else torch.zeros_like(mu0)
@@ -1746,18 +1787,54 @@ def _ocean_seaice_post_core(
     ice_nir = (1.0 - f_sn_ice) * ALB_SEAICE_NIR + f_sn_ice * ALB_SNOW_NIR_NEW
     sw_abs_si = (sw1_dir_down + sw1_dif_down) * (1.0 - ice_vis) + (sw2_dir_down + sw2_dif_down) * (1.0 - ice_nir)
 
-    res_si = sw_abs_si + lw_down - lw_up_si0 - shf_si0 - C.L_S0 * subl_si0 - g_cond_si0
-    t_si_raw = torch.clamp(t_seaice + torch.clamp(res_si / denom_si, -10.0, 10.0), min=170.0, max=310.0)
+    res_atm = sw_abs_si + lw_down - lw_up_si0 - shf_si0 - C.L_S0 * subl_si0
+    k_sfc0 = (lambda_atm * k_top) / denom_si
+    t_eq0 = torch.clamp(t_seaice + torch.clamp(res_atm / lambda_atm, -30.0, 30.0), min=140.0, max=320.0)
+
+    inv_dt = 1.0 / max(float(dt), 1.0)
+    mu_s_lf = 0.054 * 4.0 * C.L_F0
+    db0 = torch.clamp(C.T_FREEZE - torch.minimum(tl0, torch.full_like(tl0, C.T_FREEZE - 0.5)), min=0.5)
+    db1 = torch.clamp(C.T_FREEZE - torch.minimum(tl1, torch.full_like(tl1, C.T_FREEZE - 0.5)), min=0.5)
+    db2 = torch.clamp(C.T_FREEZE - torch.minimum(tl2, torch.full_like(tl2, C.T_FREEZE - 0.5)), min=0.5)
+    c0_e = (h_lay * inv_dt) * C.RHO_SEAICE * (CP_ICE_SOLID + mu_s_lf / (db0 * db0))
+    c1_e = (h_lay * inv_dt) * C.RHO_SEAICE * (CP_ICE_SOLID + mu_s_lf / (db1 * db1))
+    c2_e = (h_lay * inv_dt) * C.RHO_SEAICE * (CP_ICE_SOLID + mu_s_lf / (db2 * db2))
+
+    a0 = c0_e + k_sfc0 + k_int
+    b0 = -k_int
+    r0 = c0_e * tl0 + k_sfc0 * t_eq0
+    a1 = c1_e + 2.0 * k_int
+    r1 = c1_e * tl1
+    a2 = c2_e + k_int + k_bot
+    r2 = c2_e * tl2 + k_bot * C.T_FREEZE_OCEAN
+
+    w1 = (-k_int) / a0
+    a1p = a1 - w1 * b0
+    r1p = r1 - w1 * r0
+    w2 = (-k_int) / a1p
+    a2p = a2 - w2 * (-k_int)
+    r2p = r2 - w2 * r1p
+
+    tl2_raw = r2p / a2p
+    tl1_raw = (r1p - (-k_int) * tl2_raw) / a1p
+    tl0_raw = (r0 - b0 * tl1_raw) / a0
+
+    t_si_raw = torch.clamp((res_atm + lambda_atm * t_seaice + k_top * tl0_raw) / denom_si, min=170.0, max=310.0)
     si_melt_excess = torch.clamp(t_si_raw - C.T_FREEZE, min=0.0)
-    t_si_new = torch.where(f_ice > 1.0e-4, t_si_raw - si_melt_excess, torch.full_like(t_si_raw, C.T_FREEZE_OCEAN))
+    has_ice_mask = f_ice > 1.0e-4
+    t_si_new = torch.where(has_ice_mask, t_si_raw - si_melt_excess, torch.full_like(t_si_raw, C.T_FREEZE_OCEAN))
+    tl0_new = torch.where(has_ice_mask, torch.clamp(tl0_raw, min=170.0, max=C.T_FREEZE), torch.full_like(tl0_raw, C.T_FREEZE_OCEAN))
+    tl1_new = torch.where(has_ice_mask, torch.clamp(tl1_raw, min=170.0, max=C.T_FREEZE), torch.full_like(tl1_raw, C.T_FREEZE_OCEAN))
+    tl2_new = torch.where(has_ice_mask, torch.clamp(tl2_raw, min=170.0, max=C.T_FREEZE), torch.full_like(tl2_raw, C.T_FREEZE_OCEAN))
+    t_si_layers_new = torch.stack([tl0_new, tl1_new, tl2_new], dim=0)
     dt_si = t_si_new - t_seaice
 
     shf_si = shf_si0 + rho_sfc * cp_air * ga_h_o * dt_si
     subl_si_raw = subl_si0 + rho_sfc * ga_q_o * dqsi_dT * dt_si
     subl_si_cap = (swe_seaice + m_seaice) / torch.clamp(f_ice * dt, min=1.0) + precip_snow
-    subl_si = torch.where(f_ice > 1.0e-4, torch.minimum(subl_si_raw, subl_si_cap), subl_si_raw)
+    subl_si = torch.where(has_ice_mask, torch.minimum(subl_si_raw, subl_si_cap), subl_si_raw)
     lhf_si = C.L_S0 * subl_si
-    g_oi_up = cond_ice * (C.T_FREEZE_OCEAN - t_si_new)
+    g_oi_up = torch.where(has_ice_mask, k_bot * (C.T_FREEZE_OCEAN - tl2_new), torch.zeros_like(tl2_new))
 
     swe_si_raw = swe_seaice + f_ice * dt * (precip_snow - subl_si)
     dm_si_subl_ex = torch.clamp(-swe_si_raw, min=0.0)
@@ -1780,8 +1857,21 @@ def _ocean_seaice_post_core(
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum((e_basal_melt + q_rem_melt) / C.L_F0, m_si_avail + m_freeze)
     m_si_next = torch.clamp(m_si_avail + m_freeze - m_melt, min=0.0)
+
+    # Archimedes snow-ice flooding (Leppäranta, 1983; Bitz & Lipscomb, 1999)
+    rho_sn_fl = 330.0
+    excess_sn = torch.where(
+        has_ice_mask,
+        torch.clamp(swe_si_next - ((C.RHO_SEAWATER - C.RHO_SEAICE) / C.RHO_SEAICE) * m_si_next, min=0.0),
+        torch.zeros_like(swe_si_next),
+    )
+    dm_sn_fl = torch.minimum(swe_si_next, (rho_sn_fl / (C.RHO_SEAWATER - C.RHO_SEAICE + rho_sn_fl)) * excess_sn)
+    dm_sw_fl = ((C.RHO_SEAICE - rho_sn_fl) / rho_sn_fl) * dm_sn_fl
+    swe_si_next = torch.clamp(swe_si_next - dm_sn_fl, min=0.0)
+    m_si_next = m_si_next + dm_sn_fl + dm_sw_fl
+
     # Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - L_f0 * (m_si_next - m_seaice) == q_rem_melt
-    dt_ml_lat = (q_rem_melt + C.L_F0 * (m_freeze - m_melt)) / cw_ml
+    dt_ml_lat = (q_rem_melt + C.L_F0 * (m_freeze + dm_sw_fl - m_melt)) / cw_ml
     t_ml_next, comp2 = _kahan_add(t_ml_prov, dt_ml_lat, comp1)
     comp_final = torch.where((e_freeze > 0.0) | (m_melt > 0.0), torch.zeros_like(comp2), comp2)
 
@@ -1797,7 +1887,7 @@ def _ocean_seaice_post_core(
     lw_emit_o = (1.0 - f_ice) * lw_emit_ow + f_ice * (
         EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * ((t_si_new * t_si_new) ** 2)
     )
-    return t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o
+    return t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new
 
 
 # ---------------------------------------------------------------------------
@@ -1865,6 +1955,8 @@ def _surface_part_c_merge_core(
     e_trans: torch.Tensor,
     a_sn: torch.Tensor,
     emiss_l: torch.Tensor,
+    t_si_layers_new: torch.Tensor,
+    sfc_t_seaice_layers: torch.Tensor,
 ) -> tuple[torch.Tensor, ...]:
     """Pure-tensor Part C state commit & merged flux diagnostics (CUDA-compilable)."""
     terr_2d = is_terrestrial.unsqueeze(0)
@@ -1887,6 +1979,7 @@ def _surface_part_c_merge_core(
     ustar_o_out = torch.where(is_ocean, ustar_ocn, sfc_u_star_ocean)
     m_si_out = torch.where(is_ocean, m_si_next, z0)
     t_si_out = torch.where(is_ocean, t_si_new, sfc_t_seaice)
+    t_si_layers_out = torch.where(is_ocean.unsqueeze(0), t_si_layers_new, sfc_t_seaice_layers)
     swe_si_out = torch.where(is_ocean, swe_si_next, z0)
 
     shf = torch.where(is_ocean, shf_o, shf_l)
@@ -1923,6 +2016,7 @@ def _surface_part_c_merge_core(
         t_ml_out, comp_out, ustar_o_out, m_si_out, t_si_out, swe_si_out,
         shf, lhf, evap, tau_x, tau_y, ustar_all, buoy_flux, emiss, t_rad,
         d_out, z0m_out, runoff_tot, runoff_glac, gpp_out, resp_out, an_out, transp_out, f_snow_land,
+        t_si_layers_out,
     )
 
 
@@ -2019,7 +2113,7 @@ def _step_surface_compacted(
     precip_rain: torch.Tensor,
     precip_snow: torch.Tensor,
     mu0: torch.Tensor,
-    co2_ppmv: float,
+    co2_ppmv: float | torch.Tensor,
     dt: float,
     alb_vis_dir: torch.Tensor,
     alb_vis_dif: torch.Tensor,
@@ -2045,6 +2139,8 @@ def _step_surface_compacted(
         sfc.t_gnd_skin = sfc.t_soil[0].clone()
     if sfc.t_ocean_ml_comp is None:
         sfc.t_ocean_ml_comp = torch.zeros_like(sfc.t_ocean_ml)
+    if sfc.t_seaice_layers is None:
+        sfc.t_seaice_layers = sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
 
     if can_use_cuda_graph(dev):
         bio_dict0 = sfc.bio.__dict__
@@ -2077,8 +2173,21 @@ def _step_surface_compacted(
             imp_tensors.append(sfc.bc_snow)
         if sfc.dust_snow is not None:
             imp_tensors.append(sfc.dust_snow)
-        live_in = sfc_state_in + forcing_in + bio_tensors + imp_tensors
-        co2_cg = round(float(co2_ppmv), 1)
+        lulcc_keys: tuple[bool, bool] = (sfc.f_crop is not None, sfc.f_pasture is not None)
+        lulcc_tensors: list[torch.Tensor] = []
+        if sfc.f_crop is not None:
+            lulcc_tensors.append(sfc.f_crop)
+        if sfc.f_pasture is not None:
+            lulcc_tensors.append(sfc.f_pasture)
+        co2_buf = getattr(sfc, "_co2_ppmv_buf", None)
+        if not (isinstance(co2_buf, torch.Tensor) and co2_buf.device == dev and co2_buf.dtype == dtype and int(co2_buf.numel()) == 1):
+            co2_buf = torch.empty((1,), device=dev, dtype=dtype)
+            sfc._co2_ppmv_buf = co2_buf  # type: ignore[attr-defined]
+        if isinstance(co2_ppmv, torch.Tensor):
+            co2_buf.copy_(co2_ppmv.reshape(1).to(device=dev, dtype=dtype))
+        else:
+            co2_buf.fill_(float(co2_ppmv))
+        live_in = sfc_state_in + forcing_in + bio_tensors + imp_tensors + [sfc.t_seaice_layers] + lulcc_tensors + [co2_buf]
         g_key = (
             "surface_compacted",
             n_tot,
@@ -2088,8 +2197,8 @@ def _step_surface_compacted(
             str(dtype),
             tuple(bio_keys),
             imp_keys,
+            lulcc_keys,
             bool(dynamic_icesheet_active),
-            co2_cg,
             round(float(dt), 6),
         )
 
@@ -2113,13 +2222,23 @@ def _step_surface_compacted(
                 imp_idx += 1
             if imp_keys[1]:
                 s_d["dust_snow"] = inp[imp_idx]
+                imp_idx += 1
+            s_d["t_seaice_layers"] = inp[imp_idx]
+            imp_idx += 1
+            if lulcc_keys[0]:
+                s_d["f_crop"] = inp[imp_idx]
+                imp_idx += 1
+            if lulcc_keys[1]:
+                s_d["f_pasture"] = inp[imp_idx]
+                imp_idx += 1
+            co2_in_t = inp[imp_idx]
             # Shallow clone mutable state tensors so graph replay starts cleanly from `inp`
             for mk in (
                 "t_soil", "w_liq_soil", "w_ice_soil", "w_root", "w_canopy",
                 "t_canopy", "t_leaf_sun", "t_leaf_sh", "t_gnd_skin",
                 "swe_land", "swe_max_season", "snow_age",
                 "t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean",
-                "m_seaice", "t_seaice", "swe_seaice",
+                "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers",
             ):
                 s_d[mk] = s_d[mk].clone()
             sfc_v = SurfaceState(**{k: v for k, v in s_d.items() if k in SurfaceState.__dataclass_fields__})
@@ -2127,7 +2246,7 @@ def _step_surface_compacted(
                 sfc_v, terr_idx, ocn_idx, is_land_t, is_ice_t, is_terr_t,
                 inp[19], inp[20], inp[21], inp[22], inp[23], inp[24], inp[25],
                 inp[26], inp[27], inp[28], inp[29], inp[30],
-                inp[31], inp[32], inp[33], co2_cg, dt,
+                inp[31], inp[32], inp[33], co2_in_t, dt,
                 inp[34], inp[35], inp[36], inp[37],
                 inp[38], inp[39], inp[40], inp[41],
                 dynamic_icesheet_active=dynamic_icesheet_active,
@@ -2143,6 +2262,7 @@ def _step_surface_compacted(
                 diag_v.d_disp, diag_v.z0m, diag_v.runoff_total, diag_v.runoff_ice,
                 diag_v.gpp, diag_v.f_snow_land, diag_v.smb_ice_flux,
                 diag_v.resp_leaf, diag_v.an_net, diag_v.transp, diag_v.runoff_sfc,
+                sfc_v.t_seaice_layers,
             ]
 
         out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
@@ -2164,6 +2284,7 @@ def _step_surface_compacted(
         sfc.m_seaice.copy_(out[15])
         sfc.t_seaice.copy_(out[16])
         sfc.swe_seaice.copy_(out[17])
+        sfc.t_seaice_layers.copy_(out[38])
         return SurfaceFluxDiagnostics(
             shf=out[18].clone(),
             lhf=out[19].clone(),
@@ -2225,7 +2346,7 @@ def _step_surface_compacted_impl(
     precip_rain: torch.Tensor,
     precip_snow: torch.Tensor,
     mu0: torch.Tensor,
-    co2_ppmv: float,
+    co2_ppmv: float | torch.Tensor,
     dt: float,
     alb_vis_dir: torch.Tensor,
     alb_vis_dif: torch.Tensor,
@@ -2366,6 +2487,19 @@ def _step_surface_compacted_impl(
         c_can_tot_t = torch.where(has_veg_t, 4200.0 * lai_exp_t + 5500.0 * h_exp_t, torch.zeros_like(lai_exp_t))
         c_sun_dt_t = torch.where(has_sun_t, f_sun_area_t * c_can_tot_t * inv_dt_s, torch.zeros_like(c_can_tot_t))
         c_sh_dt_t = torch.where(has_sh_t, f_sh_area_t * c_can_tot_t * inv_dt_s, torch.zeros_like(c_can_tot_t))
+
+    if sfc.f_crop is not None or sfc.f_pasture is not None:
+        fc_t = torch.clamp(sfc.f_crop.index_select(0, terr_idx), 0.0, 1.0) if sfc.f_crop is not None else torch.zeros_like(z0m_terr_t)
+        fp_t = torch.clamp(sfc.f_pasture.index_select(0, terr_idx), 0.0, 1.0) if sfc.f_pasture is not None else torch.zeros_like(z0m_terr_t)
+        fp_t = torch.minimum(fp_t, torch.clamp(1.0 - fc_t, min=0.0))
+        fnat_t = torch.clamp(1.0 - fc_t - fp_t, min=0.0)
+        z0m_man_t = fnat_t * z0m_terr_t + fc_t * torch.clamp(z0m_terr_t, max=0.12) + fp_t * torch.clamp(z0m_terr_t, max=0.06)
+        z0m_terr_t = torch.where(is_land_t, z0m_man_t, z0m_terr_t)
+        z0h_terr_t = torch.where(
+            has_veg_t,
+            (1.0 - f_veg_rad_t) * (0.135335 * z0m_terr_t) + f_veg_rad_t * z0m_terr_t,
+            0.135335 * z0m_terr_t,
+        )
 
     t_gnd_cur = torch.where(has_veg_t, t_gnd_t0, t_can_t)
     t_sun_cur = t_sun_t0
@@ -2561,6 +2695,11 @@ def _step_surface_compacted_impl(
     u_star_o0 = sfc.u_star_ocean.index_select(0, ocn_idx)
     m_si_o = sfc.m_seaice.index_select(0, ocn_idx)
     t_si_o = sfc.t_seaice.index_select(0, ocn_idx)
+    t_si_layers_o = (
+        sfc.t_seaice_layers.index_select(1, ocn_idx)
+        if sfc.t_seaice_layers is not None
+        else t_si_o.unsqueeze(0).expand(3, -1)
+    )
     swe_si_o = sfc.swe_seaice.index_select(0, ocn_idx)
 
     use_gpu_ocn = can_use_elem_metal(t_ml_o)
@@ -2599,7 +2738,7 @@ def _step_surface_compacted_impl(
     bc_snow_o = sfc.bc_snow.index_select(0, ocn_idx) if sfc.bc_snow is not None else None
     dust_snow_o = sfc.dust_snow.index_select(0, ocn_idx) if sfc.dust_snow is not None else None
     if use_gpu_ocn:
-        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o = (
+        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new_o = (
             dispatch_surface_ocean_seaice_post_metal(
                 t_ocean_ml=t_ml_o, t_ocean_ml_comp=comp0_o, h_ocean_ml=h_ml_o,
                 m_seaice=m_si_o, t_seaice=t_si_o, swe_seaice=swe_si_o,
@@ -2613,6 +2752,7 @@ def _step_surface_compacted_impl(
                 alb_si_v=ALB_SEAICE_VIS, alb_si_n=ALB_SEAICE_NIR,
                 alb_sn_v=ALB_SNOW_VIS_NEW, alb_sn_n=ALB_SNOW_NIR_NEW,
                 bc_snow=bc_snow_o, dust_snow=dust_snow_o,
+                t_seaice_layers=t_si_layers_o,
             )
         )
     else:
@@ -2623,11 +2763,12 @@ def _step_surface_compacted_impl(
             + sw2f_o * (1.0 - alb_nir_dif.index_select(0, ocn_idx))
         )
         ocn_post_fn = maybe_cuda_compile(_ocean_seaice_post_core, device=dev)
-        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o = ocn_post_fn(
+        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new_o = ocn_post_fn(
             t_ml_o, comp0_o, h_ml_o, m_si_o, t_si_o, swe_si_o,
             f_ice_o, qsat_ow_o, qsat_si_o, ga_h_o, ga_q_o, rho_sfc_o, cp_air_o, t_air_sfc_o, qv_1_o,
             sw_abs_o, sw1d_o, sw1f_o, sw2d_o, sw2f_o, lwd_o, ps_o, mu0_o, dt,
             bc_snow=bc_snow_o, dust_snow=dust_snow_o,
+            t_seaice_layers=t_si_layers_o,
         )
 
     # =========================================================================
@@ -2655,6 +2796,9 @@ def _step_surface_compacted_impl(
     sfc.u_star_ocean.index_copy_(0, ocn_idx, tr_ocn.u_star)
     sfc.m_seaice.index_copy_(0, ocn_idx, m_si_next_o)
     sfc.t_seaice.index_copy_(0, ocn_idx, t_si_new_o)
+    if sfc.t_seaice_layers is None:
+        sfc.t_seaice_layers = sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
+    sfc.t_seaice_layers.index_copy_(1, ocn_idx, t_si_layers_new_o)
     sfc.swe_seaice.index_copy_(0, ocn_idx, swe_si_next_o)
 
     # Derived fluxes computed on disjoint compacted slices before scatter
@@ -2734,7 +2878,7 @@ def step_surface(
     precip_rain: torch.Tensor,
     precip_snow: torch.Tensor,
     mu0: torch.Tensor,
-    co2_ppmv: float,
+    co2_ppmv: float | torch.Tensor,
     dt: float,
     precomputed_albedos: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     dynamic_icesheet_active: bool = False,
@@ -2804,6 +2948,18 @@ def step_surface(
         sfc.w_ice_soil[0], t_soil0, sfc.w_canopy, sfc.swe_land,
         is_ice=is_ice, bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
     )
+    if sfc.f_crop is not None or sfc.f_pasture is not None:
+        fc_l = torch.clamp(sfc.f_crop, 0.0, 1.0) if sfc.f_crop is not None else torch.zeros_like(z0m_terr)
+        fp_l = torch.clamp(sfc.f_pasture, 0.0, 1.0) if sfc.f_pasture is not None else torch.zeros_like(z0m_terr)
+        fp_l = torch.minimum(fp_l, torch.clamp(1.0 - fc_l, min=0.0))
+        fnat_l = torch.clamp(1.0 - fc_l - fp_l, min=0.0)
+        z0m_man_l = fnat_l * z0m_terr + fc_l * torch.clamp(z0m_terr, max=0.12) + fp_l * torch.clamp(z0m_terr, max=0.06)
+        z0m_terr = torch.where(is_land, z0m_man_l, z0m_terr)
+        z0h_terr = torch.where(
+            has_veg,
+            (1.0 - f_veg_rad) * (0.135335 * z0m_terr) + f_veg_rad * z0m_terr,
+            0.135335 * z0m_terr,
+        )
 
     # Warm-start sunlit leaf, shaded leaf, and ground skin temperatures (backward-compatible with older restarts)
     t_gnd_cur = sfc.t_gnd_skin.clone() if sfc.t_gnd_skin is not None else t_soil0.clone()
@@ -2940,13 +3096,19 @@ def step_surface(
     ga_q_o = _implicit_coupled_transfer(tr_ocn.c_q, tr_ocn.wind_eff, z_ref_rel, dt) * tr_ocn.wind_eff
 
     comp0 = sfc.t_ocean_ml_comp if sfc.t_ocean_ml_comp is not None else torch.zeros_like(sfc.t_ocean_ml)
+    t_si_layers0 = (
+        sfc.t_seaice_layers
+        if sfc.t_seaice_layers is not None
+        else sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
+    )
     ocn_post_fn = maybe_cuda_compile(_ocean_seaice_post_core, device=u_1.device)
-    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o = ocn_post_fn(
+    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new = ocn_post_fn(
         sfc.t_ocean_ml, comp0, sfc.h_ocean_ml, sfc.m_seaice, sfc.t_seaice, sfc.swe_seaice,
         f_ice, qsat_ow, qsat_si, ga_h_o, ga_q_o, rho_sfc, cp_air, t_air_sfc, qv_1,
         sw_abs, sw1_dir_down, sw1_dif_down, sw2_dir_down, sw2_dif_down, lw_down,
         precip_snow, mu0, dt,
         bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
+        t_seaice_layers=t_si_layers0,
     )
 
     # =========================================================================
@@ -2961,6 +3123,7 @@ def step_surface(
         sfc.m_seaice, sfc.t_seaice, sfc.swe_seaice,
         shf, lhf, evap, tau_x, tau_y, ustar_all, buoy_flux, emiss, t_rad,
         d_out, z0m_out, runoff_tot, runoff_glac, gpp_out, resp_out, an_out, transp_out, f_snow_land,
+        sfc.t_seaice_layers,
     ) = merge_fn(
         is_terrestrial, is_land, is_ocean,
         t_soil_new, w_liq_new, w_ice_new, w_root_next, wc_next,
@@ -2977,6 +3140,7 @@ def step_surface(
         rho_sfc, cp_air, exner_s, theta_1, theta_v1, qv_1, u_1, v_1,
         d_land, z0m_sea, z0m_terr, liq_runoff, glacier_runoff,
         two_leaf.gpp, two_leaf.resp_leaf, two_leaf.an_net, e_trans, a_sn, emiss_l,
+        t_si_layers_new, t_si_layers0,
     )
 
     return SurfaceFluxDiagnostics(

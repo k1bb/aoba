@@ -126,11 +126,13 @@ re_ice_um = 48.0
 cloud_sw_inhomog = 0.56
 microphysics_scheme = "six_class_2m"
 
-# --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
+# --- CMIP7 Transient Forcing & Experiment Metadata ---
 cmip_experiment_id = "1pctCO2"
 cmip_variant_label = "r1i1p1f1"
 cmip_parent_experiment_id = "piControl"
 cmip_branch_time_in_parent = 0.0
+
+# --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
 [icesheet]
 enable_dynamic_icesheet = false
 icesheet_ema_years = 5.0

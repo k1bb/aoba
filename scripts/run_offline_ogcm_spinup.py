@@ -583,12 +583,20 @@ def main() -> None:
 
         if yr % 25 == 0 or converged_now or reached_max_accel or (in_sync_tail and sync_tail_rem <= 1):
             tmp_ck = off_ckpt_path.with_suffix(".pt.tmp")
+            sfc_snap = {k: getattr(ocn_sfc, k).detach().cpu() for k in ocn_keys if getattr(ocn_sfc, k, None) is not None}
             torch.save(
                 {
                     "year": yr,
                     "deep_eq_yr": deep_eq_yr,
                     "ogcm": _serialize_ogcm(model.ogcm),
-                    "sfc": {k: getattr(ocn_sfc, k).detach().cpu() for k in ocn_keys if getattr(ocn_sfc, k, None) is not None},
+                    "sfc": sfc_snap,
+                    "ocn_sfc": sfc_snap,
+                    "mesh_coords": {
+                        "ocn_xyz": ocn_mesh.xyz_cell.detach().cpu(),
+                        "ocn_st": ocn_mesh.surf_type.detach().cpu(),
+                        "ocn_wet0": model.ogcm.wet_c[0].detach().cpu(),
+                        "ocn_z_c": model.ogcm.z_c.detach().cpu(),
+                    },
                 },
                 tmp_ck,
             )

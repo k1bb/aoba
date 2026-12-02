@@ -7,9 +7,9 @@ Downloads latest observations and historical/paleo records into ``data/forcing/c
 - RCMIP v5.1.0 (CMIP5 RCPs & CMIP6 Historical/SSPs, 1750-2500)
 
 Usage:
-    /Users/andrew/miniforge/envs/myenv/bin/python scripts/fetch_co2_data.py
-    /Users/andrew/miniforge/envs/myenv/bin/python scripts/fetch_co2_data.py --noaa-only
-    /Users/andrew/miniforge/envs/myenv/bin/python scripts/fetch_co2_data.py --list
+    python scripts/fetch_co2_data.py
+    python scripts/fetch_co2_data.py --noaa-only
+    python scripts/fetch_co2_data.py --list
 """
 
 from __future__ import annotations

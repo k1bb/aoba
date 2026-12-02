@@ -12,16 +12,26 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
+from aoba import aerosols as _aero
 from aoba import biosphere as _bio
 from aoba import constants as C
+from aoba import crm_self_distill as _ossp
+from aoba import dust as _dust
 from aoba import gravity_wave as _gwd
 from aoba import icesheet as _ice
+from aoba import lakes as _lake
+from aoba import land_carbon as _lc
+from aoba import lightning as _lgt
+from aoba import mesosphere as _meso
 from aoba import microphysics as _mp
+from aoba import ocean_bgc as _obgc
 from aoba import ocean_ekman as _ocn
 from aoba import ocean_ogcm as _ogcm
 from aoba import orography as _oro
+from aoba import ozone_chemistry as _o3chem
 from aoba import surface as _sfc
 from aoba import turbulence as _turb
+from aoba import water_isotopes as _iso
 from aoba.coupled_model import AOBAConfig
 
 
@@ -266,6 +276,96 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
         "h_ice_threshold_m": (_ice, "H_ICE_THRESHOLD_M"),
         "h_ice_max_m": (_ice, "H_ICE_MAX_M"),
     },
+    "dust": {
+        "dust_vai_mbl_thr": (_dust, "DUST_VAI_MBL_THR"),
+        "dust_clay_frac": (_dust, "DUST_CLAY_FRAC"),
+        "v_settle_dust_fine": (_dust, "V_SETTLE_DUST_FINE"),
+        "v_settle_dust_coarse": (_dust, "V_SETTLE_DUST_COARSE"),
+        "alpha_wet_scav_fine": (_dust, "ALPHA_WET_SCAV_FINE"),
+        "alpha_wet_scav_coarse": (_dust, "ALPHA_WET_SCAV_COARSE"),
+        "dust_k_ext_sw1_fine": (_dust, "DUST_K_EXT_SW1_FINE"),
+        "dust_k_ext_sw1_coarse": (_dust, "DUST_K_EXT_SW1_COARSE"),
+        "dust_k_ext_sw2": (_dust, "DUST_K_EXT_SW2"),
+        "dust_ssa_sw1": (_dust, "DUST_SSA_SW1"),
+        "dust_ssa_sw2": (_dust, "DUST_SSA_SW2"),
+        "dust_k_abs_lw1": (_dust, "DUST_K_ABS_LW1"),
+        "dust_k_abs_lw2": (_dust, "DUST_K_ABS_LW2"),
+    },
+    "aerosols": {
+        "seasalt_c0": (_aero, "SEASALT_C0"),
+        "dms_to_so4_yield": (_aero, "DMS_TO_SO4_YIELD"),
+        "mee_ss_550": (_aero, "MEE_SS_550"),
+        "mee_so4_550": (_aero, "MEE_SO4_550"),
+        "mee_bc_550": (_aero, "MEE_BC_550"),
+        "mee_oc_550": (_aero, "MEE_OC_550"),
+        "seasalt_wet_scav": (_aero, "SEASALT_WET_SCAV"),
+        "so4_wet_scav": (_aero, "SO4_WET_SCAV"),
+        "bc_wet_scav": (_aero, "BC_WET_SCAV"),
+        "oc_wet_scav": (_aero, "OC_WET_SCAV"),
+    },
+    "land_carbon": {
+        "tau_leaf_yr": (_lc, "TAU_LEAF_YR"),
+        "tau_root_yr": (_lc, "TAU_ROOT_YR"),
+        "tau_wood_yr": (_lc, "TAU_WOOD_YR"),
+        "tau_soil_base_yr": (_lc, "TAU_SOIL_BASE_YR"),
+        "soil_q10": (_lc, "SOIL_Q10"),
+        "soil_frozen_suppress": (_lc, "SOIL_FROZEN_SUPPRESS"),
+        "fire_ignit_eff": (_lc, "FIRE_IGNIT_EFF"),
+        "fire_max_rate_yr": (_lc, "FIRE_MAX_RATE_YR"),
+    },
+    "ocean_bgc": {
+        "flexpft_mu_max_d": (_obgc, "FLEXPFT_MU_MAX_D"),
+        "det_remin_d": (_obgc, "DET_REMIN_D"),
+        "det_w_sink_m_d": (_obgc, "DET_W_SINK_M_D"),
+        "rain_ratio_caco3": (_obgc, "RAIN_RATIO_CACO3"),
+        "o2_suboxic_mmol": (_obgc, "O2_SUBOXIC_MMOL"),
+        "n2fix_max_mmol_m3_d": (_obgc, "N2FIX_MAX_MMOL_M3_D"),
+        "no3_global_mean": (_obgc, "NO3_GLOBAL_MEAN"),
+        "dic_global_mean": (_obgc, "DIC_GLOBAL_MEAN"),
+        "alk_global_mean": (_obgc, "ALK_GLOBAL_MEAN"),
+    },
+    "ozone_chemistry": {
+        "psc_temp_k": (_o3chem, "PSC_TEMP_K"),
+        "trop_bg_prod_s": (_o3chem, "TROP_BG_PROD_S"),
+        "trop_ho2_sink_s": (_o3chem, "TROP_HO2_SINK_S"),
+        "lnox_o3_prod_eff": (_o3chem, "LNOX_O3_PROD_EFF"),
+        "fire_o3_prod_eff": (_o3chem, "FIRE_O3_PROD_EFF"),
+        "vd_o3_ocean": (_o3chem, "VD_O3_OCEAN"),
+        "vd_o3_canopy_stom": (_o3chem, "VD_O3_CANOPY_STOM"),
+    },
+    "lakes": {
+        "emiss_lake": (_lake, "EMISS_LAKE"),
+        "z0_lake_open": (_lake, "Z0_LAKE_OPEN"),
+        "z0_lake_ice": (_lake, "Z0_LAKE_ICE"),
+        "h_ml_min_lake": (_lake, "H_ML_MIN"),
+        "kz_thermocline_lake": (_lake, "KZ_THERMOCLINE"),
+        "gamma_w_ice_lake": (_lake, "GAMMA_W_ICE"),
+    },
+    "lightning": {
+        "lightning_cal_factor": (_lgt, "LIGHTNING_CAL_FACTOR"),
+        "lightning_t_charge_k": (_lgt, "LIGHTNING_T_CHARGE_K"),
+        "lightning_t_sigma_k": (_lgt, "LIGHTNING_T_SIGMA_K"),
+        "lnox_kg_n_per_flash": (_lgt, "LNOX_KG_N_PER_FLASH"),
+        "lnox_local_dep_frac": (_lgt, "LNOX_LOCAL_DEP_FRAC"),
+    },
+    "mesosphere": {
+        "q_co2_nlte_scale_ks": (_meso, "Q_CO2_NLTE_SCALE_KS"),
+        "q_uv_o3_hartley_ks": (_meso, "Q_UV_O3_HARTLEY_KS"),
+        "q_uv_o2_sr_ks": (_meso, "Q_UV_O2_SR_KS"),
+        "j_no_phot_max_s": (_meso, "J_NO_PHOT_MAX_S"),
+        "epp_nox_polar_mol_m2s": (_meso, "EPP_NOX_POLAR_MOL_M2S"),
+    },
+    "water_isotopes": {
+        "k_kin_18o_smooth": (_iso, "K_KIN_18O_SMOOTH"),
+        "k_kin_hdo": (_iso, "K_KIN_HDO"),
+        "u10_rough_switch_ms": (_iso, "U10_ROUGH_SWITCH_MS"),
+        "k_kin_18o_soil": (_iso, "K_KIN_18O_SOIL"),
+        "diff_ratio_18o": (_iso, "DIFF_RATIO_18O"),
+        "diff_ratio_hdo": (_iso, "DIFF_RATIO_HDO"),
+    },
+    "ossp": {
+        "crm_distill_closure_version": (_ossp, "CRM_DISTILL_CLOSURE_VERSION"),
+    },
 }
 
 # Exact section keys mapping to `AOBAConfig` and `OutputConfig`
@@ -277,7 +377,7 @@ _GRID_KEYS: tuple[str, ...] = (
 _FORCING_KEYS: tuple[str, ...] = (
     "co2_ppmv", "co2_mode", "co2_scenario", "co2_csv_path",
     "ch4_ppmv", "n2o_ppmv", "cfc12eq_ppbv", "ghg_mode", "ghg_scenario", "ghg_csv_path", "rad_scheme", "enable_rad_3d_tica",
-    "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_nonoro_gwd",
+    "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_strat_ch4_h2o", "enable_nonoro_gwd",
     "solar_constant", "omega", "obliquity_deg", "eccentricity", "perihelion_deg",
     "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "diurnal_cycle",
     "use_earth2014", "earth2014_dir", "earth2014_stride", "enable_superparam", "crm_sfc_tiles",
@@ -342,22 +442,58 @@ def default_config_dict() -> dict[str, dict[str, Any]]:
     return {sec: dict(vals) for sec, vals in _INITIAL_DEFAULTS.items()}
 
 
-def merge_config_dicts(base: dict[str, dict[str, Any]], override: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Deep-merge `override` sections into a copy of `base`."""
-    merged = {sec: dict(vals) for sec, vals in base.items()}
+class LoadedConfigDict(dict):
+    """Dict subclass carrying the set of flat parameter keys explicitly set in a TOML file."""
+
+    def __init__(self, *args: Any, explicit_keys: frozenset[str] = frozenset(), **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.explicit_keys: frozenset[str] = frozenset(explicit_keys)
+
+
+def merge_config_dicts(base: dict[str, dict[str, Any]], override: dict[str, Any]) -> LoadedConfigDict:
+    """Deep-merge `override` sections into a copy of `base`, preserving explicit override keys."""
+    prev_exp = set(getattr(base, "explicit_keys", ()))
+    merged = LoadedConfigDict(
+        {sec: dict(vals) for sec, vals in base.items()},
+        explicit_keys=frozenset(prev_exp),
+    )
+    new_exp = set(prev_exp)
     for sec, sec_vals in override.items():
         if isinstance(sec_vals, dict):
             if sec not in merged:
                 merged[sec] = {}
             for k, v in sec_vals.items():
                 merged[sec][k] = v
+                new_exp.add(k)
+    merged.explicit_keys = frozenset(new_exp)
     return merged
 
 
-def load_aoba_toml(path: str | Path) -> dict[str, dict[str, Any]]:
+def local_user_toml_path() -> Path:
+    """Return the untracked user-local GUI overlay TOML path (`config/local/aoba_user.toml`)."""
+    return Path(__file__).resolve().parents[2] / "config" / "local" / "aoba_user.toml"
+
+
+def load_aoba_toml(path: str | Path) -> LoadedConfigDict:
     """Load an AOBA TOML configuration file merged cleanly over baseline defaults."""
     raw = tomllib.loads(Path(path).expanduser().read_text(encoding="utf-8"))
     return merge_config_dicts(default_config_dict(), raw)
+
+
+def load_aoba_toml_overlay(
+    base_path: str | Path | None = None,
+    overlay_path: str | Path | None = None,
+) -> LoadedConfigDict:
+    """Load base TOML (defaulting to `default_toml_path()`) plus optional local overlay TOML."""
+    base_p = Path(base_path).expanduser() if base_path is not None else default_toml_path()
+    base_cfg: dict[str, dict[str, Any]] = load_aoba_toml(base_p) if base_p.exists() else default_config_dict()
+    ov_p = Path(overlay_path).expanduser() if overlay_path is not None else local_user_toml_path()
+    if ov_p.exists():
+        raw_ov = tomllib.loads(ov_p.read_text(encoding="utf-8"))
+        return merge_config_dicts(base_cfg, raw_ov)
+    if isinstance(base_cfg, LoadedConfigDict):
+        return base_cfg
+    return LoadedConfigDict(base_cfg)
 
 
 def _format_toml_value(val: Any) -> str:
@@ -478,7 +614,8 @@ def build_configs_from_dict(cfg_dict: dict[str, dict[str, Any]], apply_modules: 
     f = cfg_dict.get("forcing", {})
     ic = cfg_dict.get("icesheet", {})
     o = cfg_dict.get("output", {})
-    ac = AOBAConfig(**{**{k: g[k] for k in _GRID_KEYS if k in g}, **{k: f[k] for k in _FORCING_KEYS if k in f}, **{k: ic[k] for k in _ICESHEET_CFG_KEYS if k in ic}})
+    exp_keys = tuple(sorted(getattr(cfg_dict, "explicit_keys", ())))
+    ac = AOBAConfig(**{**{k: g[k] for k in _GRID_KEYS if k in g}, **{k: f[k] for k in _FORCING_KEYS if k in f}, **{k: ic[k] for k in _ICESHEET_CFG_KEYS if k in ic}, "_explicit_keys": exp_keys})
     oc = OutputConfig(**{k: o[k] for k in _OUTPUT_KEYS if k in o})
     return ac, oc
 

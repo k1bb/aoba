@@ -57,7 +57,18 @@ def get_data_dir() -> Path:
     """Return path to local boundary and validation datasets."""
     if "AOBA_DATA_DIR" in os.environ:
         return Path(os.environ["AOBA_DATA_DIR"]).expanduser()
-    return Path(__file__).resolve().parents[2] / "data"
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").is_file() or (repo_root / "data").is_dir():
+        return repo_root / "data"
+    return Path.home() / ".cache" / "aoba" / "data"
+
+
+def get_cache_dir(subdir: str | None = None) -> Path:
+    """Return user-writable cache directory (override via `AOBA_CACHE_DIR`)."""
+    base = Path(os.environ.get("AOBA_CACHE_DIR", Path.home() / ".cache" / "aoba")).expanduser()
+    target = base / subdir if subdir else base
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def resolve_earth2014_dir(earth2014_dir: str | Path | None = None) -> Path:

@@ -24,6 +24,7 @@ import math
 import numpy as np
 import torch
 
+from aoba import constants as C
 from aoba.surface import SURF_OCEAN, _kahan_add
 
 # Kinematic river velocity parameters (Miller et al., 1994; Mizukami et al., 2016)
@@ -355,15 +356,21 @@ def step_river_solute_routing(
     else:
         can_flush = not_self_sink
 
-    if river.storage_n_kg is None:
-        z = torch.zeros((nc,), device=dev, dtype=dtype)
-        river.storage_n_kg = z.clone()
-        river.storage_n_comp = z.clone()
-        river.storage_c_kg = z.clone()
-        river.storage_c_comp = z.clone()
-        river.storage_alk_mol = z.clone()
-        river.storage_alk_comp = z.clone()
-    assert river.storage_n_comp is not None and river.storage_c_kg is not None and river.storage_c_comp is not None
+    z: torch.Tensor | None = None
+    for _sol_attr in (
+        "storage_n_kg",
+        "storage_n_comp",
+        "storage_c_kg",
+        "storage_c_comp",
+        "storage_alk_mol",
+        "storage_alk_comp",
+    ):
+        if getattr(river, _sol_attr) is None:
+            if z is None:
+                z = torch.zeros((nc,), device=dev, dtype=dtype)
+            setattr(river, _sol_attr, z.clone())
+    assert river.storage_n_kg is not None and river.storage_n_comp is not None
+    assert river.storage_c_kg is not None and river.storage_c_comp is not None
     assert river.storage_alk_mol is not None and river.storage_alk_comp is not None
 
     k_rate = river.flow_vel_ms / torch.clamp(river.reach_len_m, min=1.0)
@@ -439,15 +446,18 @@ def apply_irrigation_withdrawal(
     n_sub: int,
     dt: float,
     w_ice_soil: torch.Tensor | None = None,
+    t_soil: torch.Tensor | None = None,
+    t_irrig_k: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Withdraw irrigation water from local river channel storage into irrigated MAML land tiles.
 
     Strictly conserves total liquid water mass via Kahan-compensated subtraction of actual
-    infiltrated mass from `river.storage_kg` and volumetric addition to top-2 soil layers
-    (`dz = 0.05, 0.15 m`, accounting for pore space occupied by frozen soil ice) and `w_root`.
+    infiltrated mass from `river.storage_kg`, volumetric addition to top-2 soil layers
+    (`dz = 0.05, 0.15 m`, accounting for pore space occupied by frozen soil ice) and `w_root`,
+    and conservative thermal enthalpy mixing into `t_soil[0:2]` when `t_soil` is provided.
     Returns cell-mean applied irrigation flux `[N_cells]` `[kg m^-2 s^-1]`.
     """
-    from aoba.surface import RHO_WATER, SOIL_LAYER_DEPTHS, SOIL_POROSITY, SURF_LAND
+    from aoba.surface import CS_DRY_SOIL, RHO_WATER, SOIL_LAYER_DEPTHS, SOIL_POROSITY, SURF_LAND
 
     dtype = w_liq_soil.dtype
     is_land = (surf_type_sub == SURF_LAND).to(dtype)
@@ -492,6 +502,18 @@ def apply_irrigation_withdrawal(
     zero_r = river.storage_kg <= 0.0
     river.storage_kg = torch.clamp(river.storage_kg, min=0.0) * river.is_land_river.to(dtype)
     river.storage_comp = torch.where(zero_r, torch.zeros_like(river.storage_comp), river.storage_comp) * river.is_land_river.to(dtype)
+
+    # Mix irrigation water enthalpy conservatively with top-2 soil layers before updating liquid moisture
+    if t_soil is not None:
+        cp_liq = 4186.0
+        cp_ice = 2108.0
+        rho_ice = 917.0
+        t_irr = torch.clamp(t_irrig_k if t_irrig_k is not None else t_soil_top, min=float(C.T_FREEZE), max=303.15)
+        for k_s, dz_s, add_s in ((0, dz0, add0_kgm2), (1, dz1, add1_kgm2)):
+            wi_k = w_ice_soil[k_s] if w_ice_soil is not None else 0.0
+            c_old_k = (float(CS_DRY_SOIL) + cp_liq * float(RHO_WATER) * torch.clamp(w_liq_soil[k_s], min=0.0) + cp_ice * rho_ice * torch.clamp(wi_k, min=0.0)) * dz_s
+            c_add_k = cp_liq * add_s
+            t_soil[k_s] = (c_old_k * t_soil[k_s] + c_add_k * t_irr) / torch.clamp(c_old_k + c_add_k, min=1.0)
 
     w_liq_soil[0] = w_liq_soil[0] + add0_kgm2 / (float(RHO_WATER) * dz0)
     w_liq_soil[1] = w_liq_soil[1] + add1_kgm2 / (float(RHO_WATER) * dz1)

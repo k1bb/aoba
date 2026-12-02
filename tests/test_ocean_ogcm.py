@@ -479,7 +479,7 @@ def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
     lw_dn = torch.full((n,), 320.0)
     z0 = torch.zeros(n)
     mu0 = torch.full((n,), 0.6)
-    t_ml1, _, m_si1, t_si1, _, shf_o, _, lhf_o, lw_emit_o = _ocean_seaice_post_core(
+    t_ml1, _, m_si1, t_si1, _, shf_o, _, lhf_o, lw_emit_o, _t_si_layers1 = _ocean_seaice_post_core(
         t_ml0, z0, h_ml, m_si0, t_si0, swe_si0, f_ice,
         qsat_ow, qsat_si, ga, ga, rho_sfc, cp_air, t_air, qv_1,
         z0, sw1, z0, sw2, z0, lw_dn, z0, mu0, dt,

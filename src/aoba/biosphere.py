@@ -1110,7 +1110,7 @@ def compute_two_leaf_gas_exchange(
     vpd_sun: torch.Tensor,
     vpd_sh: torch.Tensor,
     pres_sfc: torch.Tensor,
-    co2_ppmv: float,
+    co2_ppmv: float | torch.Tensor,
     lai_exposed: torch.Tensor,
     water_stress_beta: torch.Tensor,
     gbw_sun: torch.Tensor | None = None,
@@ -1214,7 +1214,8 @@ def compute_two_leaf_gas_exchange(
 
     has_veg = lai_exposed >= 0.01
 
-    ca_pa = (co2_ppmv * 1.0e-6) * pres_sfc
+    co2_val = co2_ppmv.to(device=pres_sfc.device, dtype=pres_sfc.dtype) if isinstance(co2_ppmv, torch.Tensor) else co2_ppmv
+    ca_pa = (co2_val * 1.0e-6) * pres_sfc
     oi_pa = C.O2_MIXING_RATIO * pres_sfc
     tg = bio.ema_temp_mid
     ws = torch.clamp(water_stress_beta, 0.0, 1.0)
@@ -1601,6 +1602,15 @@ def update_daily_lai_root_height(
     fapar_c = 1.0 - z_eff / (K_BEER_LAI * a0_yr)
     fapar_max = torch.clamp(_lse_min(fapar_w, fapar_c), 0.0, 0.96)
     lai_max = -torch.log(1.0 - fapar_max) / K_BEER_LAI
+    if f_managed is not None:
+        fc_l = f_crop_eff if f_crop_eff is not None else torch.zeros_like(lai_max)
+        fp_l = f_past_eff if f_past_eff is not None else torch.zeros_like(lai_max)
+        f_nat_l = torch.clamp(1.0 - fc_l - fp_l, 0.0, 1.0)
+        lai_max = (
+            f_nat_l * lai_max
+            + fc_l * torch.clamp(lai_max, max=4.5)
+            + fp_l * torch.clamp(lai_max, max=3.5)
+        )
 
     # 3. Dual-timescale prognostic LAI: evergreen persistence + Zhou et al. (2025) deciduous phenology
     gsl_days = torch.clamp(f_gsl * 365.2425, min=15.0)
