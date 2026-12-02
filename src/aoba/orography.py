@@ -42,18 +42,26 @@ def compute_orographic_drag_lott_miller(
     aniso_topo: torch.Tensor,
     angle_topo: torch.Tensor,
     dt: float,
+    q_v: torch.Tensor | None = None,
+    q_c: torch.Tensor | None = None,
+    q_i: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute cell-centered zonal & meridional accelerations `(du_oro_dt, dv_oro_dt)` `[Nz, N_cells]`.
 
     Uses implicit limiting on both low-level wake drag and wave-breaking tendencies so large
     host time steps (`dt <= 600 s`) remain unconditionally stable over steep mountain ranges.
     """
+    theta_v = theta_m
+    if q_v is not None:
+        qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
+        qi_t = q_i if q_i is not None else torch.zeros_like(q_v)
+        theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_t - qi_t) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
     if can_use_crm_metal(rho_d) and rho_d.ndim == 2:
         return dispatch_oro_gwd_metal(
             rho_d=rho_d,
             u_cell=u_cell,
             v_cell=v_cell,
-            theta_m=theta_m,
+            theta_m=theta_v,
             z_rel_c=z_rel_c,
             dz_c=dz_c,
             sigma_topo=sigma_topo,
@@ -75,10 +83,10 @@ def compute_orographic_drag_lott_miller(
     psi = angle_topo                           # [N_cells]
     h_eff_peak = 2.0 * mu                      # Effective peak height 2*mu [m]
 
-    # 1. Brunt-Vaisala frequency N [s^-1] at cell centers & interfaces
+    # 1. Brunt-Vaisala frequency N [s^-1] at cell centers & interfaces using virtual theta_v
     dz_int = torch.clamp(z_rel_c[1:] - z_rel_c[:-1], min=10.0)
-    thm_int = torch.clamp(0.5 * (theta_m[1:] + theta_m[:-1]), min=200.0)
-    n2_int = torch.clamp((C.GRAVITY / thm_int) * (theta_m[1:] - theta_m[:-1]) / dz_int, 2.5e-5, 1.0e-3)
+    thv_int = torch.clamp(0.5 * (theta_v[1:] + theta_v[:-1]), min=200.0)
+    n2_int = torch.clamp((C.GRAVITY / thv_int) * (theta_v[1:] - theta_v[:-1]) / dz_int, 2.5e-5, 1.0e-3)
     n_int = torch.sqrt(n2_int)  # [Nz - 1, N_cells]
 
     n_c = torch.empty_like(theta_m)
@@ -159,8 +167,8 @@ def compute_orographic_drag_lott_miller(
         u_w = 0.5 * (u_cell[k - 1] + u_cell[k])
         v_w = 0.5 * (v_cell[k - 1] + v_cell[k])
         z_w_approx = 0.5 * (z_rel_c[k - 1] + z_rel_c[k])
-        u_proj = torch.clamp(u_w * ux_hat + v_w * vy_hat if False else u_w * ux_hat + v_w * uy_hat, min=0.0)
-        tau_sat = rho_w * k_wave * (u_proj ** 3) / (n_int[k - 1] * (HN_CRIT ** 2))
+        u_proj = torch.clamp(u_w * ux_hat + v_w * uy_hat, min=0.0)
+        tau_sat = (HN_CRIT ** 2) * rho_w * k_wave * (u_proj ** 3) / n_int[k - 1]
         # Below Z_b keep launch stress; above Z_b apply Lindzen saturation min(tau_cur, tau_sat)
         tau_cur = torch.where(z_w_approx <= z_block, tau_cur, torch.minimum(tau_cur, tau_sat))
         tau_gw[k] = tau_cur

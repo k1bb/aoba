@@ -25,13 +25,17 @@ import torch
 import xarray as xr
 
 from aoba import constants as C
+from aoba.biosphere import compute_discrete_crown_clumping
 from aoba.scvt_mesh import reconstruct_cell_winds
+from aoba import surface as _sfc
 from aoba.surface import (
-    RHO_SNOWPACK,
+    EMISSIVITY_OCEAN,
+    MC_SEAICE_CRIT,
     SOIL_LAYER_DEPTHS,
     SURF_ICESHEET,
     SURF_LAND,
     SURF_OCEAN,
+    compute_ocean_albedo_briegleb,
 )
 from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed
 
@@ -150,6 +154,15 @@ CMIP7_META: dict[str, tuple[str, str, str, str, str]] = {
     "rh": ("heterotrophic_respiration_carbon_flux", "Heterotrophic Respiration Carbon Flux", "kg m-2 s-1", "up", "land"),
     "nbp": ("surface_net_downward_mass_flux_of_carbon_dioxide_expressed_as_carbon_due_to_all_land_processes", "Net Biome Productivity", "kg m-2 s-1", "down", "land"),
     "fFire": ("surface_upward_mass_flux_of_carbon_dioxide_expressed_as_carbon_due_to_emission_from_fires_excluding_anthropogenic_land_use_change", "Wildfire Carbon Emission Flux", "kg m-2 s-1", "up", "land"),
+    # Ocean BGC (when enable_ocean_bgc=true)
+    "fgco2": ("surface_downward_mass_flux_of_carbon_dioxide_expressed_as_carbon", "Surface Downward Mass Flux of Carbon as CO2", "kg m-2 s-1", "down", "ocnBgchem"),
+    "spco2": ("surface_partial_pressure_of_carbon_dioxide_in_sea_water", "Surface Aqueous Partial Pressure of CO2", "Pa", "", "ocnBgchem"),
+    "ph": ("sea_water_ph_reported_on_total_scale", "Surface Sea Water pH (Total Scale)", "1", "", "ocnBgchem"),
+    "intpp": ("net_primary_mole_productivity_of_biomass_expressed_as_carbon_by_phytoplankton", "Primary Organic Carbon Production by Phytoplankton", "mol m-2 s-1", "", "ocnBgchem"),
+    "epc100": ("sinking_mole_flux_of_particulate_organic_matter_expressed_as_carbon_in_sea_water", "Downward Flux of Particulate Organic Carbon at 100 m", "mol m-2 s-1", "down", "ocnBgchem"),
+    "chl": ("mass_concentration_of_phytoplankton_expressed_as_chlorophyll_in_sea_water", "Mass Concentration of Total Phytoplankton Expressed as Chlorophyll", "kg m-3", "", "ocnBgchem"),
+    "no3": ("mole_concentration_of_dissolved_inorganic_nitrogen_in_sea_water", "Dissolved Nitrate Concentration", "mol m-3", "", "ocnBgchem"),
+    "o2": ("mole_concentration_of_dissolved_molecular_oxygen_in_sea_water", "Dissolved Oxygen Concentration", "mol m-3", "", "ocnBgchem"),
     # Ocean Overturning Streamfunction & Poleward Heat Transport
     "msftmz_atl": ("ocean_meridional_overturning_volume_streamfunction", "Atlantic Meridional Overturning Streamfunction (AMOC)", "Sv", "", "ocean"),
     "msftmz_glob": ("ocean_meridional_overturning_volume_streamfunction", "Global Meridional Overturning Streamfunction", "Sv", "", "ocean"),
@@ -169,8 +182,11 @@ CMIP7_META: dict[str, tuple[str, str, str, str, str]] = {
 }
 
 CMIP7_PLEV19_VARS: tuple[str, ...] = ("ta", "ua", "va", "wap", "zg", "hus", "hur", "cl")
-CMIP7_OCEAN_2D_VARS: tuple[str, ...] = ("tos", "sos", "zos", "mlotst", "siconc", "sithick", "sivol", "sisnthick")
-CMIP7_OCEAN_3D_VARS: tuple[str, ...] = ("thetao", "so", "uo", "vo", "wo")
+CMIP7_OCEAN_2D_VARS: tuple[str, ...] = (
+    "tos", "sos", "zos", "mlotst", "siconc", "sithick", "sivol", "sisnthick",
+    "fgco2", "spco2", "ph", "intpp", "epc100",
+)
+CMIP7_OCEAN_3D_VARS: tuple[str, ...] = ("thetao", "so", "uo", "vo", "wo", "chl", "no3", "o2")
 CMIP7_SOIL_3D_VARS: tuple[str, ...] = ("tsl",)
 
 
@@ -206,8 +222,8 @@ def interp_model_to_plev19(
     p_tgt = torch.tensor(plev_pa, device=dev, dtype=dtype)  # [np]
     n_p = p_tgt.shape[0]
 
-    # Sort ascending in -ln(p) (model k=0 is surface high p -> low -ln(p); k=nz-1 is top -> high -ln(p))
-    x_src = -torch.log(torch.clamp(pres_c, min=1.0)).transpose(0, 1).contiguous()  # [nc, nz]
+    # Enforce monotonic -ln(p) ordering across columns for searchsorted safety
+    x_src = torch.cummax(-torch.log(torch.clamp(pres_c, min=1.0)).transpose(0, 1).contiguous(), dim=1).values
     f_src = field_3d.transpose(0, 1).contiguous()  # [nc, nz]
     x_tgt = -torch.log(torch.clamp(p_tgt, min=1.0)).unsqueeze(0).expand(nc, n_p).contiguous()  # [nc, np]
 
@@ -222,7 +238,7 @@ def interp_model_to_plev19(
 
     p_col = p_tgt.unsqueeze(1)  # [np, 1]
     valid = (p_col <= p_sfc.unsqueeze(0)) & (p_col >= pres_c[-1:].expand(n_p, nc))
-    return torch.where(valid, f_interp, torch.zeros_like(f_interp)), valid
+    return torch.where(valid, f_interp, torch.full_like(f_interp, float("nan"))), valid
 
 
 def export_cmip7_fx_xarray(model: "AOBAState") -> xr.Dataset:
@@ -281,7 +297,13 @@ def _diagnose_tas_cell(model: "AOBAState") -> torch.Tensor:
     _, _, temp0 = diagnose_pressure_temperature(
         model.atmos.rho_d[0:1], model.atmos.theta_m[0:1], model.atmos.q_v[0:1]
     )
-    if model.sfc_sub is not None:
+    sd = getattr(model, "last_sfc_diag_sub", None)
+    if sd is not None and getattr(sd, "t_rad_sfc", None) is not None:
+        t_skin = torch.pow(
+            torch.clamp(sd.t_rad_sfc, min=100.0).pow(4).reshape(model.mesh.n_cells, -1).mean(dim=-1),
+            0.25,
+        )
+    elif model.sfc_sub is not None:
         ss = model.sfc_sub
         n_sub = resolve_crm_sfc_tiles(model.cfg)
         t_skin = torch.where(ss.surf_type == SURF_OCEAN, ss.t_ocean_ml, ss.t_canopy).reshape(model.mesh.n_cells, n_sub).mean(dim=-1)
@@ -325,7 +347,14 @@ def sample_cmip7_fields(
     # WMO hypsometric sea-level pressure reduction
     psl = p_sfc * torch.exp((C.GRAVITY * atmos.z_w[0]) / (C.R_D * torch.clamp(tv0 + 0.5 * 0.0065 * atmos.z_w[0], min=180.0)))
 
-    t_skin = torch.where(mesh.surf_type == SURF_OCEAN, sfc.t_ocean_ml, sfc.t_canopy)
+    sd = model.last_sfc_diag_sub
+    if sd is not None and getattr(sd, "t_rad_sfc", None) is not None:
+        t_skin = torch.pow(
+            torch.clamp(sd.t_rad_sfc, min=100.0).pow(4).reshape(nc, -1).mean(dim=-1),
+            0.25,
+        )
+    else:
+        t_skin = torch.where(mesh.surf_type == SURF_OCEAN, sfc.t_ocean_ml, sfc.t_canopy)
     tas = 0.35 * t_skin + 0.65 * temp_c[0]
     qsat0 = torch.clamp(qsat_mixed(temp_c[0], pres_c[0])[0], min=1.0e-9)
     hurs = torch.clamp(100.0 * atmos.q_v[0] / qsat0, 0.0, 100.0)
@@ -368,7 +397,6 @@ def sample_cmip7_fields(
     rsds = sw1_dir + sw1_dif + sw2_dir + sw2_dif
     rlds = rc.get("lw_dn", torch.zeros_like(tas))
 
-    sd = model.last_sfc_diag_sub
     if sd is not None:
         hfls = _s2c(sd.lhf)
         # AOBA tau_x/tau_y is drag acting on atmosphere; CMIP7 tauu/tauv is downward stress onto surface
@@ -390,7 +418,7 @@ def sample_cmip7_fields(
         f_ice = _s2c(sd.f_seaice)
         f_snow = _s2c(sd.f_snow_land)
         mrro = _s2c(sd.runoff_total)
-        mrros = _s2c(sd.runoff_ice)
+        mrros = _s2c(sd.runoff_sfc if sd.runoff_sfc is not None else torch.clamp(sd.runoff_total - sd.runoff_ice, min=0.0))
         gpp_c = _s2c(sd.gpp) * 12.011e-9  # umol CO2 m^-2 s^-1 -> kg C m^-2 s^-1
         rleaf_c = (_s2c(sd.resp_leaf) * 12.011e-9) if sd.resp_leaf is not None else torch.zeros_like(tas)
         an_net_c = (_s2c(sd.an_net) * 12.011e-9) if sd.an_net is not None else (gpp_c - rleaf_c)
@@ -478,10 +506,53 @@ def sample_cmip7_fields(
         fields["zos"] = og.eta * wet0_f
         fields["mlotst"] = (og.h_bl if og.h_bl is not None else og.h_c[0]) * wet0_f
         hfds_raw = (rsds - rsus) + (rlds - rlus) - hfss - hfls
-        fields["hfds"] = hfds_raw * is_ocn_f
+        q_calve_c = C.L_F0 * (_s2c(sd.runoff_ice) if sd is not None else torch.zeros_like(tas))
+        q_sn_ow = C.L_F0 * snow * torch.clamp(1.0 - f_ice, 0.0, 1.0)
+        if torch.any(f_ice[is_ocn] > 1.0e-3):
+            if model.ocn_coupler is not None:
+                from aoba.ocean_coupler import ocn_to_atm_mean
+
+                ocn_to_atm = lambda arr: ocn_to_atm_mean(model.ocn_coupler, arr)
+                t_ml_a = ocn_to_atm(ocn_sfc.t_ocean_ml)
+                t_si_a = ocn_to_atm(ocn_sfc.t_seaice)
+                m_si_a = ocn_to_atm(ocn_sfc.m_seaice)
+                swe_si_a = ocn_to_atm(ocn_sfc.swe_seaice)
+            else:
+                t_ml_a = sfc.t_ocean_ml
+                t_si_a = sfc.t_seaice
+                m_si_a = sfc.m_seaice
+                swe_si_a = sfc.swe_seaice
+            mu0_est = torch.clamp(rsdt / 1361.0, 0.0, 1.0)
+            alb_ow_dir = compute_ocean_albedo_briegleb(mu0_est)[0]
+            sw_ow = (sw1_dir + sw2_dir) * (1.0 - alb_ow_dir) + (sw1_dif + sw2_dif) * 0.94
+            lw_net_ow = EMISSIVITY_OCEAN * (rlds - C.STEFAN_BOLTZMANN * (torch.clamp(t_ml_a, min=200.0) ** 4))
+            rho_s = pres_c[0] / (C.R_D * temp_c[0] * (1.0 + C.ZVIR * atmos.q_v[0]))
+            wind_s = torch.clamp(torch.hypot(u_c[0], v_c[0]), min=1.0)
+            ce_u = 1.2e-3 * wind_s
+            shf_ow = rho_s * (C.CP_D + C.CP_V * atmos.q_v[0]) * ce_u * (t_ml_a - temp_c[0])
+            lhf_ow = C.L_V0 * rho_s * ce_u * (qsat_mixed(t_ml_a, p_sfc)[0] - atmos.q_v[0])
+            q_ow = sw_ow + lw_net_ow - shf_ow - lhf_ow
+            h_ice_e = torch.clamp(m_si_a / (C.RHO_SEAICE * torch.clamp(f_ice, min=0.05)), min=0.05)
+            h_sn_i = torch.clamp(swe_si_a, min=0.0) / _sfc.RHO_SNOWPACK
+            cond_ice = 1.0 / (0.5 * h_ice_e / C.K_THERM_SEAICE + h_sn_i / C.K_THERM_SNOW)
+            q_ice_ocn = cond_ice * (t_si_a - C.T_FREEZE_OCEAN)
+            hfds_ice = (1.0 - f_ice) * q_ow + f_ice * q_ice_ocn
+            hfds_sea = torch.where(f_ice > 1.0e-3, hfds_ice, hfds_raw) - q_sn_ow - q_calve_c
+        else:
+            hfds_sea = hfds_raw - q_sn_ow - q_calve_c
+        fields["hfds"] = hfds_sea * is_ocn_f
         for k in ("tos", "sos", "zos", "mlotst"):
             valid_masks[k] = wet0_f
         valid_masks["hfds"] = is_ocn_f
+        if og.bgc is not None:
+            bgc = og.bgc
+            fields["fgco2"] = (bgc.fgco2 * 0.012011) * wet0_f
+            fields["spco2"] = (bgc.spco2_uatm * 0.101325) * wet0_f
+            fields["ph"] = bgc.ph_sfc * wet0_f
+            fields["intpp"] = bgc.intpp * wet0_f
+            fields["epc100"] = bgc.epc100 * wet0_f
+            for k in ("fgco2", "spco2", "ph", "intpp", "epc100"):
+                valid_masks[k] = wet0_f
         if include_ocean_3d:
             wet_cf = og.wet_c.to(tas.dtype)
             uo_c, vo_c = reconstruct_cell_winds(ocn_mesh, og.u_edge * og.wet_e.to(og.u_edge.dtype))
@@ -491,21 +562,28 @@ def sample_cmip7_fields(
             fields["uo"] = uo_c * wet_cf
             fields["vo"] = vo_c * wet_cf
             fields["wo"] = wo_c * wet_cf
-            for k in CMIP7_OCEAN_3D_VARS:
+            for k in ("thetao", "so", "uo", "vo", "wo"):
                 valid_masks[k] = wet_cf
+            if og.bgc is not None:
+                bgc = og.bgc
+                fields["chl"] = (bgc.chl * 1.0e-6) * wet_cf
+                fields["no3"] = (bgc.no3 * 1.0e-3) * wet_cf
+                valid_masks["chl"] = wet_cf
+                valid_masks["no3"] = wet_cf
+                if bgc.o2 is not None:
+                    fields["o2"] = (bgc.o2 * 1.0e-3) * wet_cf
+                    valid_masks["o2"] = wet_cf
     else:
         fields["tos"] = (ocn_sfc.t_ocean_ml - C.T_FREEZE) * is_ocn_of
         valid_masks["tos"] = is_ocn_of
 
     # Sea Ice (evaluated on native ocean mesh `ocn_sfc` when fine ocean is active)
-    from aoba.surface import MC_SEAICE_CRIT
-
     f_ice_o = torch.clamp(torch.sqrt(torch.clamp(ocn_sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
     sivol = (torch.clamp(ocn_sfc.m_seaice, min=0.0) / C.RHO_SEAICE) * is_ocn_of
     siconc = f_ice_o * 100.0 * is_ocn_of
     has_ice = is_ocn_o & (f_ice_o > 1.0e-3)
     sithick = torch.where(has_ice, sivol / torch.clamp(f_ice_o, min=1.0e-3), torch.zeros_like(sivol))
-    sisnthick = torch.where(has_ice, (torch.clamp(ocn_sfc.swe_seaice, min=0.0) / RHO_SNOWPACK) / torch.clamp(f_ice_o, min=1.0e-3), torch.zeros_like(sivol))
+    sisnthick = torch.where(has_ice, (torch.clamp(ocn_sfc.swe_seaice, min=0.0) / _sfc.RHO_SNOWPACK) / torch.clamp(f_ice_o, min=1.0e-3), torch.zeros_like(sivol))
     fields["siconc"] = siconc
     fields["sivol"] = sivol
     fields["sithick"] = sithick
@@ -561,7 +639,10 @@ def sample_cmip7_fields(
     fields["jmax25_c4"] = bio.jmax25_c4 * is_land_f
     fields["vpmax25_c4"] = bio.vpmax25_c4 * is_land_f
     fields["r25_leaf"] = r25_eff * is_land_f
-    fields["fapar"] = (1.0 - torch.exp(-0.5 * torch.clamp(bio.lai, min=0.0))) * is_land_f
+    lc_pos = torch.clamp(bio.lai, min=0.0)
+    omega_d_diag = compute_discrete_crown_clumping(torch.full_like(lc_pos, 0.5), lc_pos, bio.chi_leaf)[1]
+    lai_clumped = omega_d_diag * lc_pos
+    fields["fapar"] = (1.0 - torch.exp(-0.5 * lai_clumped)) * is_land_f
     fields["chi_leaf"] = (bio.chi_leaf if bio.chi_leaf is not None else torch.zeros_like(bio.lai)) * is_land_f
     fields["n_avail_fac"] = (bio.n_avail_fac if bio.n_avail_fac is not None else torch.ones_like(bio.lai)) * is_land_f
     fields["t_home"] = (bio.ema_temp_home if bio.ema_temp_home is not None else bio.ema_temp_mid) * is_land_f
@@ -653,14 +734,18 @@ class CMIP7MonthlyAccumulator:
             include_ocean_3d=self.include_ocean_3d,
         )
         if self.sample_count == 0:
-            self.sums = {k: v.clone() for k, v in fields.items()}
+            self.sums = {
+                k: (torch.nan_to_num(v, nan=0.0) * masks[k] if k in masks else v.clone())
+                for k, v in fields.items()
+            }
             self.counts = {k: m.clone() for k, m in masks.items()}
         else:
             for k, v in fields.items():
+                v_clean = torch.nan_to_num(v, nan=0.0) * masks[k] if k in masks else v
                 if k in self.sums:
-                    self.sums[k] += v
+                    self.sums[k] += v_clean
                 else:
-                    self.sums[k] = v.clone()
+                    self.sums[k] = v_clean.clone()
             for k, m in masks.items():
                 if k in self.counts:
                     self.counts[k] += m
@@ -738,8 +823,11 @@ class CMIP7MonthlyAccumulator:
                 if sk in CMIP7_META:
                     data_vars[sk] = (("time", "n_cell"), sv.detach().cpu().numpy().astype(np.float32)[None, :], _var_attrs(sk))
 
+        cal = getattr(model, "calendar", None)
+        start_date = getattr(cal, "start_date", "2000-03-20") if cal is not None else "2000-03-20"
+        cal_type = getattr(cal, "calendar_type", "noleap") if cal is not None else "noleap"
         coords: dict[str, Any] = {
-            "time": ("time", t_days, {"units": "days since 2000-03-20 00:00:00"}),
+            "time": ("time", t_days, {"units": f"days since {start_date} 00:00:00", "calendar": str(cal_type)}),
             "lat_cell": ("n_cell", np.rad2deg(mesh.lat_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_north"}),
             "lon_cell": ("n_cell", np.rad2deg(mesh.lon_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_east"}),
             "depth_soil": ("depth_soil", np.cumsum(SOIL_LAYER_DEPTHS, dtype=np.float32) - 0.5 * np.array(SOIL_LAYER_DEPTHS, dtype=np.float32), {"units": "m", "positive": "down"}),

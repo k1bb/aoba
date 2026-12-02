@@ -309,29 +309,29 @@ def toon_two_stream_sw(
     gamma3 = 0.5 * (1.0 - sqrt3 * g * mu0_3d)
     gamma4 = 1.0 - gamma3
 
-    lam = torch.sqrt(torch.clamp(gamma1 * gamma1 - gamma2 * gamma2, min=1.0e-12))
-    big_gamma = gamma2 / (gamma1 + lam)
+    lam_raw = torch.sqrt(torch.clamp(gamma1 * gamma1 - gamma2 * gamma2, min=1.0e-12))
+    # Shift lam and update gamma1 consistently near secular resonance lam == 1/mu0
+    inv_mu0 = 1.0 / mu0_3d
+    eps_res = 2.0e-3 * torch.clamp(inv_mu0, min=1.0)
+    diff_res = lam_raw - inv_mu0
+    sgn_res = torch.where(diff_res >= 0.0, 1.0, -1.0)
+    lam = torch.where(torch.abs(diff_res) < eps_res, inv_mu0 + sgn_res * eps_res, lam_raw)
+    gamma1_s = torch.sqrt(lam * lam + gamma2 * gamma2)
+    big_gamma = gamma2 / (gamma1_s + lam)
 
     # Cumulative optical depth tau_c above each layer [N + 1, ...]
     tau_cum = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
     tau_cum[1:] = torch.cumsum(tau, dim=0)
 
-    # Avoid resonance lam == 1 / mu0 (Toon et al., 1989, p. 16290)
-    inv_mu0 = 1.0 / mu0_3d
-    denom_res = lam * lam - inv_mu0 * inv_mu0
-    denom_res = torch.where(
-        torch.abs(denom_res) < 1.0e-5,
-        torch.where(denom_res >= 0, torch.full_like(denom_res, 1.0e-5), torch.full_like(denom_res, -1.0e-5)),
-        denom_res,
-    )
+    denom_res = (lam - inv_mu0) * (lam + inv_mu0)
 
     # Direct solar beam attenuation at top (tau=0) and bottom (tau=tau_n) of each layer
     att_top = torch.exp(-torch.clamp(tau_cum[:-1] * inv_mu0, max=60.0))
     att_bot = torch.exp(-torch.clamp(tau_cum[1:] * inv_mu0, max=60.0))
     fs_3d = f_beam0.unsqueeze(0)
 
-    c_plus_coef = w * fs_3d * ((gamma1 - inv_mu0) * gamma3 + gamma4 * gamma2) / denom_res
-    c_minus_coef = w * fs_3d * ((gamma1 + inv_mu0) * gamma4 + gamma2 * gamma3) / denom_res
+    c_plus_coef = w * fs_3d * ((gamma1_s - inv_mu0) * gamma3 + gamma4 * gamma2) / denom_res
+    c_minus_coef = w * fs_3d * ((gamma1_s + inv_mu0) * gamma4 + gamma2 * gamma3) / denom_res
 
     cp_0 = c_plus_coef * att_top
     cp_t = c_plus_coef * att_bot
@@ -432,7 +432,7 @@ def toon_two_stream_lw(
     dtype = tau_in.dtype
     device = tau_in.device
 
-    tau = torch.clamp(tau_in, min=1.0e-6)
+    tau = torch.clamp(tau_in, min=0.0)
     # Exact analytical decoupling of Toon et al. (1989) Hemispheric Mean (omega_0 = 0):
     # Gamma = 0 => e1 = e2 = 1, e3 = -e4 = exp(-2*tau). Upward & downward streams decouple
     # cleanly except via the surface boundary U_N = emiss * fb_sfc + (1 - emiss) * D_N.
@@ -500,6 +500,8 @@ def compute_four_band_radiation(
     q_dust_c: torch.Tensor | None = None,
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = False,
+    do_sw: bool = True,
+    do_lw: bool = True,
 ) -> RadiationOutput:
     """Evaluate 4-band (SW1, SW2, LW1, LW2) radiative fluxes and heating rates.
 
@@ -558,8 +560,8 @@ def compute_four_band_radiation(
             t_sfc=t_sfc,
             albedo_vis=albedo_vis,
             albedo_nir=albedo_nir,
-            mu0=mu0,
-            s_toa=s_toa,
+            mu0=mu0 if do_sw else torch.zeros_like(mu0),
+            s_toa=s_toa if do_sw else torch.zeros_like(s_toa),
             co2_ppmv=co2_ppmv,
             emiss_sfc=emiss_sfc,
             re_liq_um=re_liq_um,
@@ -571,6 +573,7 @@ def compute_four_band_radiation(
             o3_vmr_c=o3_vmr_c,
             o3_lw_coupling=o3_lw_coupling,
             consts=consts,
+            do_lw=do_lw,
         )
         sfc_par_wm2 = sfc_out[4]
         return RadiationOutput(
@@ -628,9 +631,13 @@ def compute_four_band_radiation(
     o3_vmr = torch.clamp(torch.flip(o3_vmr_c, dims=[0]), min=0.0) if o3_vmr_c is not None else background_ozone_vmr(p_c)
     o3_mass_kgm2 = o3_vmr * (48.0 / 28.964) * dm_dry
     du_o3_cm = o3_mass_kgm2 / 2.1415e-2
-    # Analytic overhead O3 column above model top (p in [0, p_top]) assuming O3 ~ p^g2
+    # Analytic overhead O3 column above model top (p in [0, p_top]) assuming O3 ~ p^g2 * exp(-p/g3)
     # Prevents spurious Hartley-band UV heating spikes in the top layer of high-top runs
-    u_o3_above = (o3_vmr[0:1] * (48.0 / 28.964) * (p_w[0:1] / C.GRAVITY)) / ((C.O3_G2 + 1.0) * 2.1415e-2)
+    p_top_hpa = torch.clamp(p_w[0:1] * 0.01, min=0.0)
+    o3_top_corr = 1.0 + torch.clamp(p_top_hpa / (C.O3_G3 * (C.O3_G2 + 2.0)), max=0.8)
+    u_o3_above = (
+        o3_vmr[0:1] * (48.0 / 28.964) * (p_w[0:1] / C.GRAVITY) * o3_top_corr
+    ) / ((C.O3_G2 + 1.0) * 2.1415e-2)
     u_o3_cum = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
     u_o3_cum[0:1] = u_o3_above
     u_o3_cum[1:] = u_o3_above + torch.cumsum(du_o3_cm, dim=0)
@@ -696,57 +703,66 @@ def compute_four_band_radiation(
     om_sw2 = scat_sw2 / torch.clamp(tau_sw2, min=1.0e-8)
     g_sw2 = asym_scat_sw2 / torch.clamp(scat_sw2, min=1.0e-8)
 
-    sw1_up, sw1_dn, sfc_sw1_dir, sfc_sw1_dif = toon_two_stream_sw(
-        tau_sw1,
-        om_sw1,
-        g_sw1,
-        mu0,
-        C.SOLAR_FRAC_SW1 * s_toa,
-        albedo_vis,
-        albedo_sfc_dif=albedo_vis_dif,
-        return_sfc_split=True,
-    )
-    sw2_up, sw2_dn, sfc_sw2_dir, sfc_sw2_dif = toon_two_stream_sw(
-        tau_sw2,
-        om_sw2,
-        g_sw2,
-        mu0,
-        C.SOLAR_FRAC_SW2 * s_toa,
-        albedo_nir,
-        albedo_sfc_dif=albedo_nir_dif,
-        return_sfc_split=True,
-    )
-
-    sw_up_td = sw1_up + sw2_up
-    sw_dn_td = sw1_dn + sw2_dn
+    if do_sw:
+        sw1_up, sw1_dn, sfc_sw1_dir, sfc_sw1_dif = toon_two_stream_sw(
+            tau_sw1,
+            om_sw1,
+            g_sw1,
+            mu0,
+            C.SOLAR_FRAC_SW1 * s_toa,
+            albedo_vis,
+            albedo_sfc_dif=albedo_vis_dif,
+            return_sfc_split=True,
+        )
+        sw2_up, sw2_dn, sfc_sw2_dir, sfc_sw2_dif = toon_two_stream_sw(
+            tau_sw2,
+            om_sw2,
+            g_sw2,
+            mu0,
+            C.SOLAR_FRAC_SW2 * s_toa,
+            albedo_nir,
+            albedo_sfc_dif=albedo_nir_dif,
+            return_sfc_split=True,
+        )
+        sw_up_td = sw1_up + sw2_up
+        sw_dn_td = sw1_dn + sw2_dn
+    else:
+        z_flux = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
+        z_sfc = torch.zeros(col_shape, dtype=dtype, device=device)
+        sw_up_td, sw_dn_td, sw1_dn = z_flux, z_flux, z_flux
+        sfc_sw1_dir = sfc_sw1_dif = sfc_sw2_dir = sfc_sw2_dif = z_sfc
 
     # ------------------------------------------------------------------
     # B. Longwave Band 1 (H2O + CO2) & Band 2 (8-12.5 um Window)
     # ------------------------------------------------------------------
     # Reference: Weaver & Ramanathan (1995), Koll & Cronin (2018), Sherwood et al. (2020).
     # Note: Toon Hemispheric Mean multiplies zenith tau by 2.0 along diffusive streams.
-    co2_ratio = max(co2_ppmv, 1.0) / C.CO2_PREIND_PPMV
-    ln_co2 = math.log(co2_ratio)
     dp2_norm = torch.clamp(p_w[1:] ** 2 - p_w[:-1] ** 2, min=0.0) / (C.P_REF ** 2)
 
     # LW1: Voigt/Lorentz pressure-scaled H2O rotational/vibrational bands ((p/p0)^0.55;
     # Goody, 1964; Weaver & Ramanathan, 1995) + CO2 15-um tropospheric & stratospheric
     # Voigt/Doppler core cooling (Dickinson, 1973; Andrews et al., 1987, Sec. 2.5; Sherwood et al., 2020)
     dtau_wv_lw1 = 0.30 * torch.pow(torch.clamp(p_c / C.P_REF, min=1.0e-4), 0.55) * qv * dm_dry
-    strat_co2_core = (
-        0.22
-        * max(0.20, 1.0 + 0.35 * ln_co2)
-        * torch.exp(-p_c / 10000.0)
-        * torch.pow(torch.clamp(10000.0 / torch.clamp(p_c, min=50.0), min=1.0), 0.50)
-    )
-    dtau_co2_lw1 = max(0.02, 0.85 + 0.22 * ln_co2) * dp2_norm + (0.020 + strat_co2_core) * (dp_pa / C.P_REF)
+    if co2_ppmv > 0.0:
+        co2_ratio = max(co2_ppmv, 1.0) / C.CO2_PREIND_PPMV
+        ln_co2 = math.log(co2_ratio)
+        strat_co2_core = (
+            0.22
+            * max(0.20, 1.0 + 0.35 * ln_co2)
+            * torch.exp(-p_c / 10000.0)
+            * torch.pow(torch.clamp(10000.0 / torch.clamp(p_c, min=50.0), min=1.0), 0.50)
+        )
+        dtau_co2_lw1 = max(0.02, 0.85 + 0.22 * ln_co2) * dp2_norm + (0.020 + strat_co2_core) * (dp_pa / C.P_REF)
+        dtau_co2_lw2 = max(0.0, 0.015 + 0.024 * ln_co2) * dp2_norm
+    else:
+        dtau_co2_lw1 = torch.zeros_like(dp2_norm)
+        dtau_co2_lw2 = torch.zeros_like(dp2_norm)
 
     # LW2: 8-12.5 um atmospheric window: H2O e-type self-continuum (Roberts et al., 1976;
     # Koll & Cronin, 2018) + weak foreign continuum + CO2 15-um wing / 10-um band overlap
     e_vap = (qv * p_c) / (C.EPS_WATER + qv)
     t_cont_fac = torch.exp(torch.clamp(1800.0 * (1.0 / torch.clamp(t_c, min=190.0) - 1.0 / 296.0), max=8.0))
     dtau_wv_lw2 = (0.45 * (e_vap / C.P_REF) * t_cont_fac + 0.0025 * (p_c / C.P_REF)) * qv * dm_dry
-    dtau_co2_lw2 = max(0.0, 0.015 + 0.024 * ln_co2) * dp2_norm
 
     tau_cld_lw1, tau_cld_lw2 = cloud_optical_lw(lwp_gm2, iwp_gm2, re_ice_um=re_ice_um)
 
@@ -765,15 +781,18 @@ def compute_four_band_radiation(
     eb_int = C.STEFAN_BOLTZMANN * (torch.clamp(t_w, min=100.0) ** 4)
     eb_sfc = C.STEFAN_BOLTZMANN * (torch.clamp(t_sfc, min=100.0) ** 4)
 
-    lw1_up, lw1_dn = toon_two_stream_lw(
-        tau_lw1, C.LW_NONWIN_FRAC * eb_int, C.LW_NONWIN_FRAC * eb_sfc, emiss_sfc=emiss_sfc
-    )
-    lw2_up, lw2_dn = toon_two_stream_lw(
-        tau_lw2, C.LW_WINDOW_FRAC * eb_int, C.LW_WINDOW_FRAC * eb_sfc, emiss_sfc=emiss_sfc
-    )
-
-    lw_up_td = lw1_up + lw2_up
-    lw_dn_td = lw1_dn + lw2_dn
+    if do_lw:
+        lw1_up, lw1_dn = toon_two_stream_lw(
+            tau_lw1, C.LW_NONWIN_FRAC * eb_int, C.LW_NONWIN_FRAC * eb_sfc, emiss_sfc=emiss_sfc
+        )
+        lw2_up, lw2_dn = toon_two_stream_lw(
+            tau_lw2, C.LW_WINDOW_FRAC * eb_int, C.LW_WINDOW_FRAC * eb_sfc, emiss_sfc=emiss_sfc
+        )
+        lw_up_td = lw1_up + lw2_up
+        lw_dn_td = lw1_dn + lw2_dn
+    else:
+        lw_up_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
+        lw_dn_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
 
     # ------------------------------------------------------------------
     # C. Flip back to AOBA bottom-up indexing (k = 0 at surface, nz at TOA)
@@ -784,8 +803,8 @@ def compute_four_band_radiation(
     lw_up = torch.flip(lw_up_td, dims=[0])
     lw_dn = torch.flip(lw_dn_td, dims=[0])
 
-    # Moist air heat capacity per unit area of layer k: C_layer = (c_pd + c_pv * q_v) * dm_dry [J m^-2 K^-1]
-    cp_layer = (C.CP_D + C.CP_V * torch.clamp(qv_c, min=0.0)) * (rho_d_c * dz_c)
+    # Dry-air column heat capacity: consistent with AOBA enthalpy closure in crm/coupled_model [J m^-2 K^-1]
+    cp_layer = C.CP_D * torch.clamp(rho_d_c * dz_c, min=1.0e-5)
 
     # Net upward flux F_net_up = F_up - F_dn; convergence into layer k is -(F_net_up[k+1] - F_net_up[k])
     fnet_sw_up = sw_up - sw_dn

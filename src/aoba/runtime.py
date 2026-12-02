@@ -487,8 +487,9 @@ def run_cuda_graph_train_step(
 
     static_in = slot["static_in"]
     static_out = slot["static_out"]
-    for dst, src in zip(static_in, live_inputs):
-        dst.copy_(src)
+    with torch.no_grad():
+        for dst, src in zip(static_in, live_inputs):
+            dst.copy_(src)
     slot["graph"].replay()
     return list(static_out)
 
@@ -525,6 +526,6 @@ def apply_runtime_tuning(device: torch.device | str | None = None) -> HardwarePr
         torch.set_num_threads(max(hw.perf_cores, 1))
     except Exception:
         pass
-    if str(device or hw.backend) == "cuda" and torch.cuda.is_available():
+    if str(device or hw.backend).startswith("cuda") and torch.cuda.is_available():
         torch.backends.cudnn.benchmark = True
     return hw

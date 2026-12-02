@@ -144,6 +144,7 @@ def step_sia_icesheet_scvt(
     dt_ice_sec = dt_ice_yr * SECONDS_PER_YEAR
 
     calved_vol_m3 = torch.zeros((), device=ice.h_ice.device, dtype=ice.h_ice.dtype)
+    calved_mass_kgm2 = torch.zeros_like(ice.h_ice)
     if dt_ice_sec > 0.0:
         c0 = mesh.cells_on_edge[:, 0]
         c1 = mesh.cells_on_edge[:, 1]
@@ -171,7 +172,9 @@ def step_sia_icesheet_scvt(
             flux_e = -d_e * ds_dx
             dh_dyn_dt = -compute_scvt_divergence(mesh, flux_e)
             h_next = torch.clamp(h + dt_sub * (dh_dyn_dt + b_ice), 0.0, H_ICE_MAX_M)
-            calved_vol_m3 = calved_vol_m3 + (mesh.area_cell * torch.where(is_ocean, h_next, torch.zeros_like(h_next))).sum()
+            calve_sub = torch.where(is_ocean, h_next, torch.zeros_like(h_next))
+            calved_mass_kgm2 = calved_mass_kgm2 + RHO_ICE * calve_sub
+            calved_vol_m3 = calved_vol_m3 + (mesh.area_cell * calve_sub).sum()
             h = torch.where(is_ocean, torch.zeros_like(h_next), h_next)
 
         ice.h_ice = h
@@ -196,6 +199,7 @@ def step_sia_icesheet_scvt(
         "z_topo_new": z_topo_new,
         "z_topo_smooth_new": z_smooth_new,
         "calved_vol_m3": float(calved_vol_m3.item()),
+        "calved_mass_kgm2": calved_mass_kgm2,
         "ice_area_mkm2": ice_area_mkm2,
         "ice_vol_1e6km3": float(((mesh.area_cell * ice.h_ice).sum() * 1.0e-15).item()),
     }
@@ -207,10 +211,8 @@ def _interp_vertical_1d(z_src: torch.Tensor, vals: torch.Tensor, z_dst: torch.Te
     nz_d = z_dst.shape[0]
     trailing = vals.shape[2:]
     flat_v = vals.reshape(nz_s, nc, -1)
-    n_tr = flat_v.shape[-1]
 
     zq = torch.clamp(z_dst, min=z_src[0:1], max=z_src[-1:])
-    # Count source interfaces <= zq to locate lower bracket j in [0, nz_s - 2]
     idx_lo = torch.clamp((z_src.unsqueeze(0) <= zq.unsqueeze(1)).to(torch.int64).sum(dim=1) - 1, 0, nz_s - 2)
     idx_hi = idx_lo + 1
 
@@ -219,10 +221,18 @@ def _interp_vertical_1d(z_src: torch.Tensor, vals: torch.Tensor, z_dst: torch.Te
     z1 = z_src[idx_hi, col_idx]
     w = torch.clamp((zq - z0) / torch.clamp(z1 - z0, min=1.0e-6), 0.0, 1.0).unsqueeze(-1)
 
-    v0 = flat_v[idx_lo, col_idx]  # [nz_d, nc, n_tr]
+    v0 = flat_v[idx_lo, col_idx]
     v1 = flat_v[idx_hi, col_idx]
     out = (1.0 - w) * v0 + w * v1
     return out.reshape((nz_d, nc) + trailing)
+
+
+def _interfaces_from_centers(z_c: torch.Tensor) -> torch.Tensor:
+    """Reconstruct monotone `[nz + 1, nc]` layer interface heights from centers."""
+    z_int = 0.5 * (z_c[:-1] + z_c[1:])
+    z_bot = z_c[0:1] - 0.5 * (z_c[1:2] - z_c[0:1])
+    z_top = z_c[-1:] + 0.5 * (z_c[-1:] - z_c[-2:-1])
+    return torch.cat([z_bot, z_int, z_top], dim=0)
 
 
 def _remap_thermo_state(
@@ -235,33 +245,57 @@ def _remap_thermo_state(
     q_v: torch.Tensor,
     q_c: torch.Tensor,
     q_i: torch.Tensor,
+    z_w_old: torch.Tensor | None = None,
+    z_w_new: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
-    """Interpolate thermo/moisture fields onto `z_c_new` with barometric below-surface continuity."""
+    """Conservative finite-volume column integral remapping with barometric below-surface continuity."""
+    zw0 = z_w_old if z_w_old is not None else _interfaces_from_centers(z_c_old)
+    zw1 = z_w_new if z_w_new is not None else _interfaces_from_centers(z_c_new)
+    nz_s, nc = z_c_old.shape
+    nz_d = z_c_new.shape[0]
+    trailing = rho_d.shape[2:]
+    extra_dims = (1,) * len(trailing)
+
+    # Exact piecewise-constant cell-overlap matrix [nz_d, nz_s, nc]
+    a_j = zw1[:-1].unsqueeze(1)   # [nz_d, 1, nc]
+    b_j = zw1[1:].unsqueeze(1)    # [nz_d, 1, nc]
+    l_k = zw0[:-1].unsqueeze(0)   # [1, nz_s, nc]
+    r_k = zw0[1:].unsqueeze(0)    # [1, nz_s, nc]
+    ov = torch.clamp(torch.minimum(b_j, r_k) - torch.maximum(a_j, l_k), min=0.0)
+    dz_dst = torch.clamp(zw1[1:] - zw1[:-1], min=1.0e-3)
+    ov_sum = ov.sum(dim=1)        # [nz_d, nc]
+    has_ov = ov_sum > 1.0e-5
+    w_ov = (ov / torch.clamp(ov_sum.unsqueeze(1), min=1.0e-5)).view((nz_d, nz_s, nc) + extra_dims)
+
+    def _fv_mass_avg(field: torch.Tensor) -> torch.Tensor:
+        rho_f = (rho_d * field).unsqueeze(0)  # [1, nz_s, nc, ...]
+        num = (w_ov * rho_f).sum(dim=1)
+        den = torch.clamp((w_ov * rho_d.unsqueeze(0)).sum(dim=1), min=1.0e-8)
+        fv = num / den
+        # Below old surface: barometric extension retains surface mixing ratios
+        f0 = field[0:1].expand_as(fv)
+        return torch.where(has_ov.view((nz_d, nc) + extra_dims), fv, f0)
+
     pres_old, _, _ = diagnose_pressure_temperature(rho_d, theta_m, q_v)
-    lnp_new = _interp_vertical_1d(z_c_old, torch.log(torch.clamp(pres_old, min=1.0)), z_c_new)
-    thm_new = _interp_vertical_1d(z_c_old, theta_m, z_c_new)
-    qn_new = torch.clamp(_interp_vertical_1d(z_c_old, q_n, z_c_new), min=0.0)
-    qp_new = torch.clamp(_interp_vertical_1d(z_c_old, q_p, z_c_new), min=0.0)
-    qv_new = torch.clamp(_interp_vertical_1d(z_c_old, q_v, z_c_new), min=0.0)
-    qc_new = torch.clamp(_interp_vertical_1d(z_c_old, q_c, z_c_new), min=0.0)
-    qi_new = torch.clamp(_interp_vertical_1d(z_c_old, q_i, z_c_new), min=0.0)
+    thm_new = _fv_mass_avg(theta_m)
+    qn_new = torch.clamp(_fv_mass_avg(q_n), min=0.0)
+    qp_new = torch.clamp(_fv_mass_avg(q_p), min=0.0)
+    qv_new = torch.clamp(_fv_mass_avg(q_v), min=0.0)
+    qc_new = torch.clamp(_fv_mass_avg(q_c), min=0.0)
+    qi_new = torch.clamp(_fv_mass_avg(q_i), min=0.0)
 
-    below_old = z_c_new < z_c_old[0:1]
-    if below_old.any():
-        extra_dims = (1,) * (pres_old.ndim - below_old.ndim)
-        below_mask = below_old.view(below_old.shape + extra_dims)
-        dz_raw = (z_c_new - z_c_old[0:1]).view(below_old.shape + extra_dims)
-        exner0 = torch.pow(pres_old[0:1] / C.P_REF, C.KAPPA_D)
-        p_extrap = pres_old[0:1] * torch.pow(
-            torch.clamp(1.0 - (C.GRAVITY * dz_raw) / (C.CP_D * theta_m[0:1] * exner0), min=0.2, max=2.5),
-            1.0 / C.KAPPA_D,
-        )
-        pres_new = torch.where(below_mask, p_extrap, torch.exp(lnp_new))
-    else:
-        pres_new = torch.exp(lnp_new)
-
-    exner_new = torch.pow(pres_new / C.P_REF, C.KAPPA_D)
-    rho_new = torch.clamp(pres_new / (C.R_D * thm_new * exner_new), min=1.0e-5)
+    # Conservative dry-air density inside overlap + hydrostatic barometric extension below old surface
+    rho_fv = (w_ov * rho_d.unsqueeze(0)).sum(dim=1)
+    # Scale overlap dry density by covered thickness fraction vs full dz_dst only where partially uncovered
+    frac_cov = torch.clamp(ov_sum / dz_dst, 0.0, 1.0).view((nz_d, nc) + extra_dims)
+    exner0 = torch.pow(pres_old[0:1] / C.P_REF, C.KAPPA_D)
+    dz_raw = (z_c_new - z_c_old[0:1]).view((nz_d, nc) + extra_dims)
+    p_extrap = pres_old[0:1] * torch.pow(
+        torch.clamp(1.0 - (C.GRAVITY * dz_raw) / (C.CP_D * theta_m[0:1] * exner0), min=0.2, max=2.5),
+        1.0 / C.KAPPA_D,
+    )
+    rho_extrap = p_extrap / (C.R_D * thm_new * torch.pow(p_extrap / C.P_REF, C.KAPPA_D))
+    rho_new = torch.clamp(frac_cov * rho_fv + (1.0 - frac_cov) * rho_extrap, min=1.0e-5)
     return rho_new, thm_new, qn_new, qp_new, qv_new, qc_new, qi_new
 
 
@@ -273,17 +307,21 @@ def remap_atmosphere_and_crm_vertical(
     vgrid: VerticalGrid,
     z_topo_smooth_new: torch.Tensor,
 ) -> bool:
-    """Update Klemp STF vertical grid to `z_topo_smooth_new` and barometrically remap `atmos` & `crm`."""
+    """Update Klemp STF vertical grid to `z_topo_smooth_new` and conservatively remap `atmos` & `crm`."""
     dz_surf = torch.abs(z_topo_smooth_new - atmos.z_w[0]).max()
     if float(dz_surf.item()) < 0.05:
         return False
 
     z_w_new, z_c_new, dz_c_new = compute_stf_heights(vgrid, z_topo_smooth_new)
+    z_w_old = atmos.z_w
     z_c_old = atmos.z_c
 
     (
         atmos.rho_d, atmos.theta_m, atmos.q_n, atmos.q_p, atmos.q_v, atmos.q_c, atmos.q_i,
-    ) = _remap_thermo_state(z_c_old, z_c_new, atmos.rho_d, atmos.theta_m, atmos.q_n, atmos.q_p, atmos.q_v, atmos.q_c, atmos.q_i)
+    ) = _remap_thermo_state(
+        z_c_old, z_c_new, atmos.rho_d, atmos.theta_m, atmos.q_n, atmos.q_p, atmos.q_v, atmos.q_c, atmos.q_i,
+        z_w_old=z_w_old, z_w_new=z_w_new,
+    )
 
     c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
     atmos.u_edge = _interp_vertical_1d(0.5 * (z_c_old[:, c0] + z_c_old[:, c1]), atmos.u_edge, 0.5 * (z_c_new[:, c0] + z_c_new[:, c1]))
@@ -295,7 +333,10 @@ def remap_atmosphere_and_crm_vertical(
     if crm is not None:
         (
             crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i,
-        ) = _remap_thermo_state(z_c_old, z_c_new, crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i)
+        ) = _remap_thermo_state(
+            z_c_old, z_c_new, crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i,
+            z_w_old=z_w_old, z_w_new=z_w_new,
+        )
         crm.u = _interp_vertical_1d(z_c_old, crm.u, z_c_new)
         crm.v = _interp_vertical_1d(z_c_old, crm.v, z_c_new)
         crm.qke = torch.clamp(_interp_vertical_1d(z_c_old, crm.qke, z_c_new), min=1.0e-6)

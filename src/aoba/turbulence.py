@@ -442,7 +442,7 @@ def step_mynn_level25(
     q_vel = torch.sqrt(q2)
 
     pres, exner, temp = diagnose_pressure_temperature(rho_d, theta_m_c, q_v)
-    theta = temp / exner
+    theta = theta_m_c / (1.0 + C.RV_OVER_RD * torch.clamp(q_v, min=0.0))
     # Liquid-ice water potential temperature theta_l (SCALE-RM Eq. 8.98)
     theta_l = theta - (C.L_V0 * q_c + C.L_S0 * q_i) / (C.CP_D * exner)
 
@@ -526,10 +526,9 @@ def step_mynn_level25(
     l_cap = 30.0 + 120.0 * torch.exp(-torch.clamp((z_int - 1000.0) / 800.0, min=0.0))
     l_master = torch.minimum(torch.clamp(l_master, min=0.5), l_cap)
 
-    # Dry-virtual buoyancy frequency N^2 (explicit CRM resolves moist cloud-layer buoyancy & CTEI;
-    # omitting 1D subgrid condensation r_tilde prevents runaway 2 km marine PBL deepening & MBL drying).
-    beta_th = 1.0 + C.ZVIR * qn_int
-    beta_q = C.ZVIR * theta_int
+    # Moist/virtual buoyancy frequency N^2 (unsaturated virtual loading + resolved cloud saturation factor)
+    beta_th = beta_th0
+    beta_q = beta_q0
     n2 = (C.GRAVITY / theta_int) * (beta_th * dthl_dz + beta_q * dqn_dz)
 
     # Level-2 diagnostic equilibrium q_2, S_M2, S_H2 (SCALE-RM Eqs. 8.134-8.142)
@@ -608,6 +607,8 @@ def step_mynn_level25(
     qke_new = torch.clamp(solve_tridiagonal_batched(dl_tke, d_tke, du_tke, rhs_tke), min=2.0 * TKE_MIN, max=100.0)
 
     # Implicit batched Thomas solve for u, v, theta_l, q_n (SCALE-RM Eqs. 8.172-8.176)
+    # Uses increment form (I + L) dq = -L q + F_sfc and telescoping flux reconstruction so tiny
+    # diffusivities in float32 never violate column conservation when 1 + c == 1.
     def _diffuse_implicit(field: torch.Tensor, k_diff: torch.Tensor, sfc_flux: torch.Tensor) -> torch.Tensor:
         fc = dt * rho_int * k_diff / dz_int
         dl = torch.zeros_like(field)
@@ -615,21 +616,29 @@ def step_mynn_level25(
         dl[1:] = -fc / mass_c[1:]
         du[:-1] = -fc / mass_c[:-1]
         diag = 1.0 - dl - du
-        rhs = field.clone()
-        rhs[0] = rhs[0] + dt * sfc_flux / mass_c[0]
-        return solve_tridiagonal_batched(dl, diag, du, rhs)
+        flux_0 = fc * (field[1:] - field[:-1])
+        rhs_num = torch.zeros_like(field)
+        rhs_num[:-1] = rhs_num[:-1] + flux_0
+        rhs_num[1:] = rhs_num[1:] - flux_0
+        rhs_num[0] = rhs_num[0] + dt * sfc_flux
+        dq = solve_tridiagonal_batched(dl, diag, du, rhs_num / mass_c)
+        f_imp = fc * ((field[1:] - field[:-1]) + (dq[1:] - dq[:-1]))
+        out = field.clone()
+        out[:-1] = out[:-1] + f_imp / mass_c[:-1]
+        out[1:] = out[1:] - f_imp / mass_c[1:]
+        out[0] = out[0] + dt * sfc_flux / mass_c[0]
+        return out
 
     def _diffuse_momentum_implicit(
         vel: torch.Tensor, k_diff: torch.Tensor, tau_sfc: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Implicit PBL momentum diffusion with unconditionally stable implicit surface drag on diag[0]."""
+        """Implicit PBL momentum diffusion in increment form with implicit surface drag on diag[0]."""
         fc = dt * rho_int * k_diff / dz_int
         dl = torch.zeros_like(vel)
         du = torch.zeros_like(vel)
         dl[1:] = -fc / mass_c[1:]
         du[:-1] = -fc / mass_c[:-1]
         diag = 1.0 - dl - du
-        rhs = vel.clone()
 
         # Decompose surface stress into implicit Rayleigh drag when opposing flow (tau_sfc * vel[0] < 0)
         opposing = (tau_sfc * vel[0]) < 0.0
@@ -641,9 +650,18 @@ def step_mynn_level25(
             torch.clamp(tau_sfc, -0.5 * mass_c[0] / max(dt, 1.0), 0.5 * mass_c[0] / max(dt, 1.0)),
         )
         diag[0] = diag[0] + dt * r_drag / mass_c[0]
-        rhs[0] = rhs[0] + dt * explicit_rem / mass_c[0]
-        vel_new = solve_tridiagonal_batched(dl, diag, du, rhs)
-        tau_eff = explicit_rem - r_drag * vel_new[0]
+        flux_0 = fc * (vel[1:] - vel[:-1])
+        rhs_num = torch.zeros_like(vel)
+        rhs_num[:-1] = rhs_num[:-1] + flux_0
+        rhs_num[1:] = rhs_num[1:] - flux_0
+        rhs_num[0] = rhs_num[0] + dt * (explicit_rem - r_drag * vel[0])
+        dvel = solve_tridiagonal_batched(dl, diag, du, rhs_num / mass_c)
+        tau_eff = explicit_rem - r_drag * (vel[0] + dvel[0])
+        f_imp = fc * ((vel[1:] - vel[:-1]) + (dvel[1:] - dvel[:-1]))
+        vel_new = vel.clone()
+        vel_new[:-1] = vel_new[:-1] + f_imp / mass_c[:-1]
+        vel_new[1:] = vel_new[1:] - f_imp / mass_c[1:]
+        vel_new[0] = vel_new[0] + dt * tau_eff / mass_c[0]
         return vel_new, fc, tau_eff
 
     u_new, fc_m, tau_x_eff = _diffuse_momentum_implicit(u, k_m_int, tau_x_sfc)

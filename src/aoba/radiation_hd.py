@@ -31,7 +31,7 @@ import torch
 
 from aoba import constants as C
 from aoba.kernels import can_use_crm_metal, dispatch_rad_ckd_hd_metal
-from aoba.radiation import RadiationOutput, background_ozone_vmr, toon_two_stream_sw
+from aoba.radiation import RadiationOutput, background_ozone_vmr, toon_two_stream_lw, toon_two_stream_sw
 from aoba.radiation_ckd import (
     CH4_PREIND_PPMV,
     LW_BAND_EDGES_CM,
@@ -76,6 +76,57 @@ from aoba.radiation_ckd import (
 
 
 # AOBA Formulation Eqs. (4.18), (4.20)
+def _compute_tica_src_indices(
+    z_rel_c: torch.Tensor,
+    mu0_cell: torch.Tensor,
+    hour_angle_cell: torch.Tensor,
+    nc: int,
+    ny: int,
+    nx: int,
+    crm_dx: float,
+    *,
+    lat_cell: torch.Tensor | None = None,
+    sin_dec: float = 0.0,
+    cos_dec: float = 1.0,
+    inverse: bool = False,
+) -> torch.Tensor:
+    """Compute bijective TICA horizontal permutation gather indices `[nz, nc, ny * nx]`."""
+    nz = z_rel_c.shape[0]
+    dev = z_rel_c.device
+
+    mu_safe = torch.clamp(mu0_cell, min=0.15, max=1.0)
+    tan_th = torch.where(
+        mu0_cell > 0.08,
+        torch.clamp(torch.sqrt(torch.clamp(1.0 - mu_safe * mu_safe, min=0.0)) / mu_safe, 0.0, 2.5),
+        torch.zeros_like(mu0_cell),
+    )
+    # Shadow casts opposite to Sun vector (East: +cos(dec)*sin(h), North: sin(phi)*cos(dec)*cos(h) - cos(phi)*sin(dec))
+    h_rad = hour_angle_cell
+    sh_x = float(cos_dec) * torch.sin(h_rad)
+    if lat_cell is not None:
+        sh_y = torch.sin(lat_cell) * (float(cos_dec) * torch.cos(h_rad)) - torch.cos(lat_cell) * float(sin_dec)
+    else:
+        sh_y = torch.zeros_like(sh_x)
+    norm_xy = torch.clamp(torch.hypot(sh_x, sh_y), min=1.0e-5)
+    ux = sh_x / norm_xy
+    uy = sh_y / norm_xy
+
+    z_2d = z_rel_c if z_rel_c.ndim == 2 else z_rel_c.unsqueeze(1)
+    k_amp = torch.clamp(z_2d * tan_th.unsqueeze(0) / max(float(crm_dx), 100.0), 0.0, 3.0)
+    sgn_inv = -1.0 if inverse else 1.0
+    sx = torch.round(sgn_inv * k_amp * ux.unsqueeze(0)).to(torch.long).view(nz, nc, 1, 1)
+    ix = torch.arange(nx, device=dev, dtype=torch.long).view(1, 1, 1, nx)
+    src_x = torch.remainder(ix - sx, nx)
+    if ny > 1:
+        sy = torch.round(sgn_inv * k_amp * uy.unsqueeze(0)).to(torch.long).view(nz, nc, 1, 1)
+        iy = torch.arange(ny, device=dev, dtype=torch.long).view(1, 1, ny, 1)
+        src_y = torch.remainder(iy - sy, ny)
+    else:
+        src_y = torch.zeros((nz, nc, 1, nx), device=dev, dtype=torch.long)
+
+    return (src_y * nx + src_x).reshape(nz, nc, ny * nx)
+
+
 def apply_3d_tica_cloud_shift(
     qc_sub: torch.Tensor,
     qi_sub: torch.Tensor,
@@ -86,41 +137,53 @@ def apply_3d_tica_cloud_shift(
     ny: int,
     nx: int,
     crm_dx: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Shift 3D CRM clouds horizontally along the local solar slant beam (Várnai & Davies, 1999 TICA).
-
-    Strictly conserves parent-cell cloud mass (`sum_{y,x}`) via a bijective periodic permutation
-    gather across `(ny, nx)` using each column's local `tan(theta_z)` with ZERO CPU-GPU syncs.
-    """
+    *,
+    lat_cell: torch.Tensor | None = None,
+    sin_dec: float = 0.0,
+    cos_dec: float = 1.0,
+    extra_fields: tuple[torch.Tensor, ...] = (),
+    inverse: bool = False,
+) -> tuple[torch.Tensor, ...]:
+    """Shift 3D CRM SW cloud fields horizontally along the solar slant beam (Várnai & Davies, 1999 TICA)."""
     if ny * nx <= 1:
-        return qc_sub, qi_sub
+        return (qc_sub, qi_sub) + extra_fields
     nz = qc_sub.shape[0]
-    dev = qc_sub.device
-
-    mu_safe = torch.clamp(mu0_cell, min=0.15, max=1.0)
-    tan_th = torch.where(
-        mu0_cell > 0.08,
-        torch.clamp(torch.sqrt(torch.clamp(1.0 - mu_safe * mu_safe, min=0.0)) / mu_safe, 0.0, 2.5),
-        torch.zeros_like(mu0_cell),
+    src_flat = _compute_tica_src_indices(
+        z_rel_c, mu0_cell, hour_angle_cell, nc, ny, nx, crm_dx,
+        lat_cell=lat_cell, sin_dec=sin_dec, cos_dec=cos_dec, inverse=inverse,
     )
-    dir_sign = torch.where(hour_angle_cell >= 0.0, torch.ones_like(hour_angle_cell, dtype=torch.long), -torch.ones_like(hour_angle_cell, dtype=torch.long))
-    z_2d = z_rel_c if z_rel_c.ndim == 2 else z_rel_c.unsqueeze(1)
-    k_shift = torch.clamp(torch.round(z_2d * tan_th.unsqueeze(0) / max(float(crm_dx), 100.0)).to(torch.long), 0, 3)
+    def _g(t: torch.Tensor) -> torch.Tensor:
+        return torch.gather(t.reshape(nz, nc, ny * nx), 2, src_flat).reshape(nz, nc * ny * nx)
 
-    sx = (dir_sign.unsqueeze(0) * k_shift).view(nz, nc, 1, 1)
-    ix = torch.arange(nx, device=dev, dtype=torch.long).view(1, 1, 1, nx)
-    src_x = torch.remainder(ix - sx, nx)
-    if ny > 1:
-        sy = (dir_sign.unsqueeze(0) * torch.div(k_shift, 2, rounding_mode="floor")).view(nz, nc, 1, 1)
-        iy = torch.arange(ny, device=dev, dtype=torch.long).view(1, 1, ny, 1)
-        src_y = torch.remainder(iy - sy, ny)
-    else:
-        src_y = torch.zeros((nz, nc, 1, nx), device=dev, dtype=torch.long)
+    outs = [_g(qc_sub), _g(qi_sub)]
+    for fld in extra_fields:
+        outs.append(_g(fld))
+    return tuple(outs)
 
-    src_flat = (src_y * nx + src_x).reshape(nz, nc, ny * nx)
-    qc_out = torch.gather(qc_sub.reshape(nz, nc, ny * nx), 2, src_flat).reshape(nz, nc * ny * nx)
-    qi_out = torch.gather(qi_sub.reshape(nz, nc, ny * nx), 2, src_flat).reshape(nz, nc * ny * nx)
-    return qc_out, qi_out
+
+def apply_3d_tica_sw_heating_inverse(
+    q_rad_sw: torch.Tensor,
+    z_rel_c: torch.Tensor,
+    mu0_cell: torch.Tensor,
+    hour_angle_cell: torch.Tensor,
+    nc: int,
+    ny: int,
+    nx: int,
+    crm_dx: float,
+    *,
+    lat_cell: torch.Tensor | None = None,
+    sin_dec: float = 0.0,
+    cos_dec: float = 1.0,
+) -> torch.Tensor:
+    """Inverse-shift daytime SW cloud absorption heating back onto the physical cloud parcel."""
+    if ny * nx <= 1:
+        return q_rad_sw
+    nz = q_rad_sw.shape[0]
+    src_inv = _compute_tica_src_indices(
+        z_rel_c, mu0_cell, hour_angle_cell, nc, ny, nx, crm_dx,
+        lat_cell=lat_cell, sin_dec=sin_dec, cos_dec=cos_dec, inverse=True,
+    )
+    return torch.gather(q_rad_sw.reshape(nz, nc, ny * nx), 2, src_inv).reshape(nz, nc * ny * nx)
 
 
 def apply_aerosol_rad_delta(
@@ -137,66 +200,80 @@ def apply_aerosol_rad_delta(
     s_toa: torch.Tensor,
     aero_opt: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
     emiss_sfc: float | torch.Tensor = 0.98,
+    albedo_nir: torch.Tensor | None = None,
+    albedo_nir_dif: torch.Tensor | None = None,
 ) -> RadiationOutput:
-    """Apply exact 2-stream SW+LW direct radiative forcing delta from 5-species natural aerosols (BC/OC/SO4/SS).
-
-    Preserves the Metal/CUDA fused CKD/4-band baseline speed while capturing BC solar absorption
-    (semi-direct warming) and SO4/sea-salt/SOA cooling + IR absorption accurately.
-    """
+    """Apply energy-conserving 2-stream SW+LW direct radiative forcing delta from 5-species natural aerosols."""
     tau_a_sw_bu, scat_a_sw_bu, asym_a_sw_bu, tau_a_lw_bu = aero_opt
     tau_a = torch.clamp(torch.flip(tau_a_sw_bu, dims=[0]), min=0.0)
     scat_a = torch.clamp(torch.flip(scat_a_sw_bu, dims=[0]), min=0.0)
     asym_a = torch.flip(asym_a_sw_bu, dims=[0])
     tau_lw_a = torch.clamp(torch.flip(tau_a_lw_bu, dims=[0]), min=0.0)
-    dm_dry = torch.clamp(torch.flip(rho_d_c * dz_c, dims=[0]), min=1.0e-5)
+    dm_bu = torch.clamp(rho_d_c * dz_c, min=1.0e-5)
 
     # Background minimal Rayleigh layer so no-aerosol reference is well-conditioned
     tau_ref = torch.full_like(tau_a, 1.0e-4)
     om_ref = torch.full_like(tau_a, 0.999)
     g_ref = torch.zeros_like(tau_a)
 
-    tau_tot = tau_ref + tau_a
-    scat_tot = tau_ref * om_ref + scat_a
-    om_tot = torch.clamp(scat_tot / torch.clamp(tau_tot, min=1.0e-8), 0.0, 0.999999)
-    g_tot = torch.clamp(asym_a / torch.clamp(scat_tot, min=1.0e-8), -0.95, 0.95)
+    # VIS band (~0.46 solar) + NIR band (~0.34 active aerosol overlap, Angstrom-attenuated)
+    tau_v = tau_ref + tau_a
+    scat_v = tau_ref * om_ref + scat_a
+    om_v = torch.clamp(scat_v / torch.clamp(tau_v, min=1.0e-8), 0.0, 0.999999)
+    g_v = torch.clamp(asym_a / torch.clamp(scat_v, min=1.0e-8), -0.95, 0.95)
 
-    r_dif = albedo_vis if albedo_vis_dif is None else albedo_vis_dif
-    # Visible + near-IR band weight (~0.75 of total insolation interacts strongly with fine aerosols)
-    s_eff = 0.75 * s_toa
-    u0, d0, s0_dir, s0_dif = toon_two_stream_sw(tau_ref, om_ref, g_ref, mu0, s_eff, albedo_vis, albedo_sfc_dif=r_dif, return_sfc_split=True)
-    u1, d1, s1_dir, s1_dif = toon_two_stream_sw(tau_tot, om_tot, g_tot, mu0, s_eff, albedo_vis, albedo_sfc_dif=r_dif, return_sfc_split=True)
+    tau_n = tau_ref + 0.45 * tau_a
+    scat_n = tau_ref * om_ref + 0.45 * scat_a
+    om_n = torch.clamp(scat_n / torch.clamp(tau_n, min=1.0e-8), 0.0, 0.999999)
+    g_n = torch.clamp((0.45 * asym_a) / torch.clamp(scat_n, min=1.0e-8), -0.95, 0.95)
 
-    d_sw_up = torch.flip(u1 - u0, dims=[0])
-    d_sw_dn = torch.flip(d1 - d0, dims=[0])
-    # Layer SW absorption heating delta [K s^-1] (bottom-up)
-    net_sw_delta = d_sw_dn - d_sw_up
-    dm_bu = torch.flip(dm_dry, dims=[0])
-    dq_sw = (net_sw_delta[1:] - net_sw_delta[:-1]) / (C.CP_D * dm_bu)
+    r_vdif = albedo_vis if albedo_vis_dif is None else albedo_vis_dif
+    an = albedo_vis if albedo_nir is None else albedo_nir
+    r_ndif = an if albedo_nir_dif is None else albedo_nir_dif
 
-    # Fast broadband LW aerosol absorption delta (window fraction ~0.32)
-    eb_c = 0.32 * C.STEFAN_BOLTZMANN * (torch.clamp(torch.flip(temp_c, dims=[0]), min=120.0) ** 4)
-    eb_s = 0.32 * C.STEFAN_BOLTZMANN * (torch.clamp(t_sfc, min=120.0) ** 4)
-    eps_a = -torch.expm1(-torch.clamp(LW_DIFFUSIVITY * tau_lw_a, max=20.0))
-    # Approximate net LW flux convergence in each layer (upwelling surface emission absorbed - local emission)
-    d_olr = -(eps_a * (eb_s.unsqueeze(0) - eb_c)).sum(dim=0)
-    d_lw_dn_sfc = (eps_a * eb_c).sum(dim=0)
-    dq_lw_td = (eps_a * (eb_s.unsqueeze(0) - 2.0 * eb_c)) / (C.CP_D * dm_dry)
-    dq_lw = torch.flip(dq_lw_td, dims=[0])
+    uv0, dv0, sv0_dir, sv0_dif = toon_two_stream_sw(
+        tau_ref, om_ref, g_ref, mu0, 0.46 * s_toa, albedo_vis, albedo_sfc_dif=r_vdif, return_sfc_split=True
+    )
+    uv1, dv1, sv1_dir, sv1_dif = toon_two_stream_sw(
+        tau_v, om_v, g_v, mu0, 0.46 * s_toa, albedo_vis, albedo_sfc_dif=r_vdif, return_sfc_split=True
+    )
+    un0, dn0, sn0_dir, sn0_dif = toon_two_stream_sw(
+        tau_ref, om_ref, g_ref, mu0, 0.34 * s_toa, an, albedo_sfc_dif=r_ndif, return_sfc_split=True
+    )
+    un1, dn1, sn1_dir, sn1_dif = toon_two_stream_sw(
+        tau_n, om_n, g_n, mu0, 0.34 * s_toa, an, albedo_sfc_dif=r_ndif, return_sfc_split=True
+    )
 
+    d_sw_up = torch.flip((uv1 - uv0) + (un1 - un0), dims=[0])
+    d_sw_dn = torch.flip((dv1 - dv0) + (dn1 - dn0), dims=[0])
     sw_up_new = torch.clamp(base_out.sw_flux_up + d_sw_up, min=0.0)
     sw_dn_new = torch.clamp(base_out.sw_flux_dn + d_sw_dn, min=0.0)
-    lw_up_new = base_out.lw_flux_up.clone()
-    lw_dn_new = base_out.lw_flux_dn.clone()
-    lw_up_new[-1] = torch.clamp(lw_up_new[-1] + d_olr, min=0.0)
-    lw_dn_new[0] = torch.clamp(lw_dn_new[0] + d_lw_dn_sfc, min=0.0)
+    d_net_sw = (sw_dn_new - sw_up_new) - (base_out.sw_flux_dn - base_out.sw_flux_up)
+    dq_sw = (d_net_sw[1:] - d_net_sw[:-1]) / (C.CP_D * dm_bu)
 
-    d_s_dir = s1_dir - s0_dir
-    d_s_dif = s1_dif - s0_dif
-    sfc_sw1_dir = torch.clamp(base_out.sfc_sw1_dir_dn + 0.65 * d_s_dir, min=0.0)
-    sfc_sw1_dif = torch.clamp(base_out.sfc_sw1_dif_dn + 0.65 * d_s_dif, min=0.0)
-    sfc_sw2_dir = torch.clamp(base_out.sfc_sw2_dir_dn + 0.35 * d_s_dir, min=0.0)
-    sfc_sw2_dif = torch.clamp(base_out.sfc_sw2_dif_dn + 0.35 * d_s_dif, min=0.0)
-    sfc_par = torch.clamp(base_out.sfc_par_wm2 + 0.55 * (d_s_dir + d_s_dif), min=0.0)
+    # Full 2-stream LW aerosol delta across window fraction (~0.32) with exact (1 - emiss_sfc) coupling
+    t_w_td = torch.flip(temp_w, dims=[0])
+    eb_int = 0.32 * C.STEFAN_BOLTZMANN * (torch.clamp(t_w_td, min=100.0) ** 4)
+    eb_sfc = 0.32 * C.STEFAN_BOLTZMANN * (torch.clamp(t_sfc, min=100.0) ** 4)
+    em_val = emiss_sfc if isinstance(emiss_sfc, torch.Tensor) else torch.full_like(t_sfc, float(emiss_sfc))
+    em_c = torch.clamp(em_val, 0.0, 1.0)
+    tau_lw_bg = torch.zeros_like(tau_lw_a)
+    lw0_u, lw0_d = toon_two_stream_lw(tau_lw_bg, eb_int, eb_sfc, emiss_sfc=em_c)
+    lw1_u, lw1_d = toon_two_stream_lw((LW_DIFFUSIVITY / 2.0) * tau_lw_a, eb_int, eb_sfc, emiss_sfc=em_c)
+    lw_up_new = torch.clamp(base_out.lw_flux_up + torch.flip(lw1_u - lw0_u, dims=[0]), min=0.0)
+    lw_dn_new = torch.clamp(base_out.lw_flux_dn + torch.flip(lw1_d - lw0_d, dims=[0]), min=0.0)
+    d_net_lw = (lw_dn_new - lw_up_new) - (base_out.lw_flux_dn - base_out.lw_flux_up)
+    dq_lw = (d_net_lw[1:] - d_net_lw[:-1]) / (C.CP_D * dm_bu)
+
+    d_v_dir = sv1_dir - sv0_dir
+    d_v_dif = sv1_dif - sv0_dif
+    d_n_dir = sn1_dir - sn0_dir
+    d_n_dif = sn1_dif - sn0_dif
+    sfc_sw1_dir = torch.clamp(base_out.sfc_sw1_dir_dn + d_v_dir, min=0.0)
+    sfc_sw1_dif = torch.clamp(base_out.sfc_sw1_dif_dn + d_v_dif, min=0.0)
+    sfc_sw2_dir = torch.clamp(base_out.sfc_sw2_dir_dn + d_n_dir, min=0.0)
+    sfc_sw2_dif = torch.clamp(base_out.sfc_sw2_dif_dn + d_n_dif, min=0.0)
+    sfc_par = torch.clamp(base_out.sfc_par_wm2 + SW1_PAR_FRAC * (d_v_dir + d_v_dif), min=0.0)
 
     return RadiationOutput(
         sw_flux_up=sw_up_new,
@@ -263,7 +340,19 @@ def _build_hd_29band_tables() -> tuple[list[tuple[float, ...]], list[tuple[float
             sw_extra -= 1
         else:
             sw_final.append(row)
-    return lw_final, sw_final
+    # Re-normalize quadrature weights per band to exact 1.0000
+    def _renorm(rows: list[tuple[float, ...]], n_bands: int) -> list[tuple[float, ...]]:
+        sums = [0.0] * n_bands
+        for r in rows:
+            sums[int(r[0])] += r[1]
+        out: list[tuple[float, ...]] = []
+        for r in rows:
+            s = sums[int(r[0])]
+            inv = 1.0 / s if s > 0.0 else 1.0
+            out.append((r[0], r[1] * inv) + r[2:])
+        return out
+
+    return _renorm(lw_final, 10), _renorm(sw_final, 6)
 
 
 LW_GPTS_HD, SW_GPTS_HD = _build_hd_29band_tables()
@@ -299,6 +388,8 @@ def compute_ckd_hd_radiation(
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = True,
     aero_opt: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    do_sw: bool = True,
+    do_lw: bool = True,
 ) -> RadiationOutput:
     """Evaluate 111-g-point (72 LW + 39 SW) MSTRN11-class CKD solver with LW cloud scattering & full aerosols."""
     if can_use_crm_metal(pres_c) and t_sfc.numel() > 0:
@@ -315,8 +406,8 @@ def compute_ckd_hd_radiation(
             t_sfc=t_sfc,
             albedo_vis=albedo_vis,
             albedo_nir=albedo_nir,
-            mu0=mu0,
-            s_toa=s_toa,
+            mu0=mu0 if do_sw else torch.zeros_like(mu0),
+            s_toa=s_toa if do_sw else torch.zeros_like(s_toa),
             co2_ppmv=co2_ppmv,
             ch4_ppmv=ch4_ppmv,
             n2o_ppmv=n2o_ppmv,
@@ -330,6 +421,7 @@ def compute_ckd_hd_radiation(
             o3_vmr_c=o3_vmr_c,
             o3_lw_coupling=o3_lw_coupling,
             aero_opt=aero_opt,
+            do_lw=do_lw,
         )
         sfc_par = sfc_out[4]
         return RadiationOutput(
@@ -393,7 +485,9 @@ def compute_ckd_hd_radiation(
     u_ch4 = (max(float(ch4_ppmv), 0.0) * 1.0e-6 * (M_CH4_G / M_AIR_G)) * strat_falloff * dm_dry
     u_n2o = (max(float(n2o_ppmv), 0.0) * 1.0e-6 * (M_N2O_G / M_AIR_G)) * strat_falloff * dm_dry
     u_o2 = (C.O2_MIXING_RATIO * (M_O2_G / M_AIR_G)) * dm_dry
-    u_o3_above = (o3_vmr[0] * (M_O3_G / M_AIR_G) * (p_w[0] / C.GRAVITY)) / (C.O3_G2 + 1.0)
+    p_top_hpa = torch.clamp(p_w[0] * 0.01, min=0.0)
+    o3_top_corr = 1.0 + torch.clamp(p_top_hpa / (C.O3_G3 * (C.O3_G2 + 2.0)), max=0.8)
+    u_o3_above = (o3_vmr[0] * (M_O3_G / M_AIR_G) * (p_w[0] / C.GRAVITY) * o3_top_corr) / (C.O3_G2 + 1.0)
 
     # A. Shortwave 39-g-point Delta-Quadrature Two-Stream with full 5-species aerosols
     sw_up_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
@@ -440,7 +534,7 @@ def compute_ckd_hd_radiation(
     p_ch4_norm_sw = torch.clamp((p_c + 100.0) / C.P_REF, min=1.0e-4)
     p_o2_norm = torch.pow(torch.clamp(p_c / C.P_REF, min=1.0e-4), 0.85)
 
-    for row in SW_GPTS_HD:
+    for row in SW_GPTS_HD if do_sw else ():
         b = int(row[0])
         w_g, ko, kh, gh, kc, gc, km, gm, ko2 = row[1:]
         tau_base, scat_base, asym_base = sw_band_props[b]
@@ -488,8 +582,8 @@ def compute_ckd_hd_radiation(
     b_int = [planck_band_fraction(nu1, nu2, t_w) * eb_int for (nu1, nu2) in LW_BAND_EDGES_CM]
     b_sfc = [planck_band_fraction(nu1, nu2, t_sfc) * eb_sfc for (nu1, nu2) in LW_BAND_EDGES_CM]
 
-    # Chou et al. (1999) LW cloud scattering adjustment (window bands B5-B7 have strongest cloud backscatter)
-    _LW_SCAT_FAC = (0.97, 0.96, 0.95, 0.95, 0.94, 0.91, 0.91, 0.92, 0.94, 0.95)
+    # Chou et al. (1999) LW cloud backscatter absorption enhancement factor (> 1.0)
+    _LW_SCAT_FAC = (1.03, 1.04, 1.05, 1.05, 1.06, 1.08, 1.08, 1.07, 1.05, 1.04)
     tau_lw_base: list[torch.Tensor] = []
     for b in range(10):
         k_liq = (LW_CLD_LIQ_A[b] + LW_CLD_LIQ_B[b] / re_l) * _LW_SCAT_FAC[b]
@@ -506,7 +600,7 @@ def compute_ckd_hd_radiation(
     lw_up_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
     lw_dn_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
 
-    for row in LW_GPTS_HD:
+    for row in LW_GPTS_HD if do_lw else ():
         b = int(row[0])
         w_g, kh, gh, kc, gc, pvc, btc, ko, go, km, gm, kn, gn = row[1:]
         tau = tau_lw_base[b]
@@ -519,11 +613,11 @@ def compute_ckd_hd_radiation(
             else:
                 tau = tau + (kc * p_co2_f) * u_co2
         if o3_lw_coupling and ko > 0.0:
-            tau = tau + (ko * torch.pow(torch.clamp((p_c + 50.0) / C.P_REF, min=1.0e-4), go)) * u_o3
+            tau = tau + (ko * torch.pow(torch.clamp((p_c + 120.0) / C.P_REF, min=1.0e-4), go)) * u_o3
         if km > 0.0:
-            tau = tau + (km * torch.pow(torch.clamp((p_c + 80.0) / C.P_REF, min=1.0e-4), gm)) * u_ch4
+            tau = tau + (km * torch.pow(torch.clamp((p_c + 100.0) / C.P_REF, min=1.0e-4), gm)) * u_ch4
         if kn > 0.0:
-            tau = tau + (kn * torch.pow(torch.clamp((p_c + 80.0) / C.P_REF, min=1.0e-4), gn)) * u_n2o
+            tau = tau + (kn * torch.pow(torch.clamp((p_c + 100.0) / C.P_REF, min=1.0e-4), gn)) * u_n2o
 
         dtau = torch.clamp(LW_DIFFUSIVITY * tau, min=0.0, max=50.0)
         trans = torch.exp(-dtau)

@@ -91,8 +91,8 @@ E_GI: float = 0.1                  # Collection efficiency of graupel for cloud 
 QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water q_co [kg kg^-1] (used if N_d <= 0)
 QI_AGGREG_THRESH: float = 1.0e-4   # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
-RATE_ICE_AGGREG: float = 1.0e-3    # Ice aggregation rate beta [s^-1]
-VT_CLOUD_ICE: float = 0.75         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
+RATE_ICE_AGGREG: float = 5.0e-4    # Ice aggregation rate beta [s^-1]
+VT_CLOUD_ICE: float = 0.22         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Donner, 1990)
 CLOUD_DROPLET_CONC_CM3: float = 60.0 # Cloud droplet number conc. N_d [cm^-3] (Tomita 2008 / Berry 1968; <=0 -> KR03)
 
 # Precipitating phase-partition temperature thresholds (KR03 Appendix B, p. 624)
@@ -390,7 +390,11 @@ def step_microphysics(
     subl_rate_s = (2.0 * math.pi * SHAPE_SNOW * N0_SNOW / (rho_d * ab_ice)) * vent_s * subsat
     subl_rate_g = (2.0 * math.pi * SHAPE_GRAUPEL * N0_GRAUPEL / (rho_d * ab_ice)) * vent_g * subsat
 
-    max_evap = torch.minimum(qp_mid, torch.clamp(qsat_mix - qn_mid, min=0.0))
+    l_eff_wb = omega_p_old * C.L_V0 + (1.0 - omega_p_old) * C.L_S0
+    dq_wb = torch.clamp(qsat_mix - q_v, min=0.0) / (
+        1.0 + (l_eff_wb * l_eff_wb * qsat_mix) / (C.CP_D * C.R_V * (torch.clamp(temp, min=150.0) ** 2))
+    )
+    max_evap = torch.minimum(qp_mid, dq_wb)
     evap_delta = torch.minimum((evap_rate_r + subl_rate_s + subl_rate_g) * dt, max_evap)
 
     qn_after = qn_mid + evap_delta
@@ -441,6 +445,14 @@ def step_microphysics(
     diag_p = 1.0 + dt * rate_p / mass_air
     qp_sed = torch.clamp(solve_tridiagonal_batched(dl_sed, diag_p, du_p, qp_after), min=0.0)
 
+    # Latent cooling/heating when frozen/liquid precipitation flux crosses phase boundary into layer k
+    flux_in_p = torch.zeros_like(qp_sed)
+    flux_in_p[:-1] = rate_p[1:] * qp_sed[1:]
+    omega_in_p = omega_p_s.clone()
+    omega_in_p[:-1] = omega_p_s[1:]
+    dq_melt_sed = (omega_p_s - omega_in_p) * (dt * flux_in_p / mass_air)
+    t_li_after = t_li_after - (C.L_F0 / C.CP_D) * dq_melt_sed
+
     p_sfc_tot = rate_p[0] * qp_sed[0]  # Exact surface precipitation rate [kg m^-2 s^-1]
     rain_rate = omega_p_s[0] * p_sfc_tot
     snow_rate = (1.0 - omega_p_s[0]) * p_sfc_tot
@@ -455,7 +467,10 @@ def step_microphysics(
     dqn_sed = qi_sed - q_i
     qn_final = torch.clamp(qn_after + dqn_sed, min=0.0)
     t_li_after = t_li_after - (C.L_S0 / C.CP_D) * dqn_sed
-    snow_rate = snow_rate + rate_qi[0] * qi_sed[0]
+    flux_qi_0 = rate_qi[0] * qi_sed[0]
+    rain_rate = rain_rate + omega_p_s[0] * flux_qi_0
+    snow_rate = snow_rate + (1.0 - omega_p_s[0]) * flux_qi_0
+    t_li_after[0] = t_li_after[0] - (C.L_F0 / C.CP_D) * (omega_p_s[0] * dt * flux_qi_0 / mass_air[0])
 
     # 6. Final saturation adjustment & exact moist potential temperature reconstruction
     temp_new, qv_new, qc_new, qi_new = saturation_adjustment(t_li_after, pres, qn_final)
@@ -750,7 +765,11 @@ def step_microphysics_two_moment(
     subl_g = (2.0 * math.pi * SHAPE_GRAUPEL * N0_GRAUPEL / (rho_safe * ab_ice)) * subsat * (
         _AEM_G * torch.sqrt(rg_q) + _BEM_G * rho_m025 * (torch.pow(rg_q + eps_small, ev_exp_g) - eps_small ** ev_exp_g)
     )
-    max_evap = torch.minimum(qp_mid, torch.clamp(qsat_mix - q_v, min=0.0))
+    l_eff_wb = omega_p_old * C.L_V0 + (1.0 - omega_p_old) * C.L_S0
+    dq_wb = torch.clamp(qsat_mix - q_v, min=0.0) / (
+        1.0 + (l_eff_wb * l_eff_wb * qsat_mix) / (C.CP_D * C.R_V * (torch.clamp(temp, min=150.0) ** 2))
+    )
+    max_evap = torch.minimum(qp_mid, dq_wb)
     evap_delta = torch.minimum((evap_r + subl_s + subl_g) * dt, max_evap)
 
     qn_after = qn_mid + evap_delta
@@ -788,13 +807,20 @@ def step_microphysics_two_moment(
     diag_p = 1.0 + dt * rate_p / mass_air
     qp_sed = torch.clamp(solve_tridiagonal_batched(dl_sed, diag_p, du_p, qp_after), min=0.0)
 
+    flux_in_p = torch.zeros_like(qp_sed)
+    flux_in_p[:-1] = rate_p[1:] * qp_sed[1:]
+    omega_in_p = omega_p_s.clone()
+    omega_in_p[:-1] = omega_p_s[1:]
+    dq_melt_sed = (omega_p_s - omega_in_p) * (dt * flux_in_p / mass_air)
+    t_li_after = t_li_after - (C.L_F0 / C.CP_D) * dq_melt_sed
+
     p_sfc_tot = rate_p[0] * qp_sed[0]
     rain_rate = omega_p_s[0] * p_sfc_tot
     snow_rate = (1.0 - omega_p_s[0]) * p_sfc_tot
 
     # Size-aware cloud-ice terminal velocity: larger crystals (smaller n_i/q_i) fall faster!
     _, re_i_um = diagnose_cloud_effective_radii(rho_d, q_c, q_i, nc_mid, ni_mid)
-    vt_ice_eff = torch.clamp(VT_CLOUD_ICE * (re_i_um / 48.0), min=0.10, max=1.20)
+    vt_ice_eff = torch.clamp(VT_CLOUD_ICE * (re_i_um / 48.0), min=0.04, max=0.35)
     rate_qi = rho_d * vt_ice_eff
     du_qi = torch.zeros_like(q_i)
     du_qi[:-1] = -dt * rate_qi[1:] / mass_air[:-1]
@@ -805,7 +831,10 @@ def step_microphysics_two_moment(
     dqn_sed = qi_sed - q_i
     qn_final = torch.clamp(qn_after + dqn_sed, min=0.0)
     t_li_after = t_li_after - (C.L_S0 / C.CP_D) * dqn_sed
-    snow_rate = snow_rate + rate_qi[0] * qi_sed[0]
+    flux_qi_0 = rate_qi[0] * qi_sed[0]
+    rain_rate = rain_rate + omega_p_s[0] * flux_qi_0
+    snow_rate = snow_rate + (1.0 - omega_p_s[0]) * flux_qi_0
+    t_li_after[0] = t_li_after[0] - (C.L_F0 / C.CP_D) * (omega_p_s[0] * dt * flux_qi_0 / mass_air[0])
 
     # 7. Final saturation adjustment & consistent number concentration cleanup
     temp_new, qv_new, qc_new, qi_new = saturation_adjustment(t_li_after, pres, qn_final)

@@ -77,16 +77,27 @@ def init_maml_subgrid_land_state(
     q = q / torch.clamp(torch.sqrt((q * q).mean()), min=1.0e-6)
     # Cap extreme elevation excursion at +/- 1.65 sigma_topo (clipped to +/- 1800 m for stability)
     q_sub = q.unsqueeze(0).expand(nc, n_sub).reshape(m_sub)
-    dz_sub = torch.clamp(q_sub * torch.clamp(sigma_topo_sub, min=0.0, max=1200.0), min=-1800.0, max=1800.0) * is_land
-    # Enforce exact zero parent-cell mean even on mixed land/coast cells
-    dz_2d = dz_sub.reshape(nc, n_sub)
-    dz_sub = (dz_2d - dz_2d.mean(dim=1, keepdim=True)).reshape(m_sub) * is_land
+    is_land_2d = (surf_type_sub == SURF_LAND).reshape(nc, n_sub).to(dtype)
+    land_cnt = torch.clamp(is_land_2d.sum(dim=1, keepdim=True), min=1.0)
+    dz_raw = torch.clamp(q_sub * torch.clamp(sigma_topo_sub, min=0.0, max=1200.0), min=-1800.0, max=1800.0) * is_land
+    dz_2d = dz_raw.reshape(nc, n_sub)
+    dz_mean_land = (dz_2d * is_land_2d).sum(dim=1, keepdim=True) / land_cnt
+    dz_sub = ((dz_2d - dz_mean_land) * is_land_2d).reshape(m_sub)
 
-    # Alternating sunlit/shaded ridge aspect modulation (max +/- 12% on steep terrain, exact mean 1.0)
+    # Alternating sunlit/shaded ridge aspect modulation normalized strictly over land tiles (exact mean 1.0)
     alt = torch.tensor([1.0 if (i % 2 == 0) else -1.0 for i in range(n_sub)], device=dev, dtype=dtype)
-    alt = alt - alt.mean()
+    alt_2d = alt.unsqueeze(0).expand(nc, n_sub) * is_land_2d
+    alt_mean_land = alt_2d.sum(dim=1, keepdim=True) / land_cnt
+    alt_land = ((alt_2d - alt_mean_land) * is_land_2d).reshape(m_sub)
     steep = torch.clamp(sigma_topo_sub / 400.0, 0.0, 1.0) * is_land
-    slope_fac = 1.0 + 0.12 * steep * alt.unsqueeze(0).expand(nc, n_sub).reshape(m_sub)
+    slope_raw = torch.clamp(1.0 + 0.12 * steep * alt_land, min=0.0)
+    slope_2d = slope_raw.reshape(nc, n_sub)
+    slope_mean = (slope_2d * is_land_2d).sum(dim=1, keepdim=True) / land_cnt
+    slope_fac = torch.where(
+        is_land_2d > 0.5,
+        slope_2d / torch.clamp(slope_mean, min=1.0e-6),
+        torch.ones_like(slope_2d),
+    ).reshape(m_sub)
 
     # Valley tiles (dz < 0) pool runoff & groundwater first; ridges (dz > 0) drain fast
     valley_w = torch.clamp(1.0 - 0.55 * q_sub, min=0.4, max=1.8)
@@ -117,12 +128,22 @@ def downscale_maml_microclimate(
     t_air_sub: torch.Tensor,
     pres_sfc_sub: torch.Tensor,
     sw_dir_sub: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Apply environmental lapse-rate & barometric microclimate downscaling across MAML land tiles."""
+    qv_sub: torch.Tensor | None = None,
+):
+    """Apply environmental lapse-rate, barometric, & RH-conserving microclimate downscaling across MAML land tiles."""
     from aoba.runtime import maybe_cuda_compile
 
     fn = maybe_cuda_compile(_downscale_maml_microclimate_core, device=t_air_sub.device)
-    return fn(ml.dz_sub_m, ml.slope_sw_fac, t_air_sub, pres_sfc_sub, sw_dir_sub)
+    t_down, p_down, sw_down = fn(ml.dz_sub_m, ml.slope_sw_fac, t_air_sub, pres_sfc_sub, sw_dir_sub)
+    if qv_sub is None:
+        return t_down, p_down, sw_down
+    from aoba.surface import qsat_mixed
+
+    qs_parent, _ = qsat_mixed(t_air_sub, pres_sfc_sub)
+    rh = torch.clamp(qv_sub / torch.clamp(qs_parent, min=1.0e-8), 0.0, 1.0)
+    qs_tile, _ = qsat_mixed(t_down, p_down)
+    qv_down = torch.clamp(rh * qs_tile, min=1.0e-8)
+    return t_down, p_down, sw_down, qv_down
 
 
 def _step_maml_wetlands_core(

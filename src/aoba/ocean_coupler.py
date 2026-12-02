@@ -37,7 +37,7 @@ import torch
 
 from aoba import constants as C
 from aoba.scvt_mesh import SCVTMesh
-from aoba.surface import SURF_OCEAN
+from aoba.surface import SURF_OCEAN, _kahan_add
 
 
 @dataclass
@@ -195,25 +195,42 @@ def atm_to_ocn_conservative_flux(
         sum(flux_ocn * ocn_wet_area) == sum(flux_atm * src_area)
     """
     src_mask = coupler.atm_ocn_mask if ocean_only_source else torch.ones_like(coupler.atm_ocn_mask)
-    total_mass_atm = (flux_atm * coupler.atm_area * src_mask.to(flux_atm.dtype)).sum()
+    src_mask_f = src_mask.to(flux_atm.dtype)
+    acc_dtype = torch.float64 if flux_atm.device.type != "mps" else flux_atm.dtype
+    total_mass_atm = (flux_atm.to(acc_dtype) * coupler.atm_area.to(acc_dtype) * src_mask.to(acc_dtype)).sum()
 
-    # Map via parent cell; for coarse cells with no wet children (coastal mismatch), deposit to nearest wet cell
-    raw_ocn = flux_atm.index_select(0, coupler.ocn_to_atm_idx) * coupler.ocn_wet_mask.to(flux_atm.dtype)
+    # Scale each parent cell flux locally by atm_area / atm_wet_area_sum so partial-wet coastal
+    # coarse cells preserve exact local integral over their wet ocean children without skewing
+    # open-ocean cells, and route orphan coarse cells to their nearest wet ocean cell.
+    p_idx = coupler.ocn_to_atm_idx
+    parent_has_wet = coupler.has_wet_children.index_select(0, p_idx)
+    local_scale = torch.where(
+        parent_has_wet,
+        coupler.atm_area.index_select(0, p_idx).to(flux_atm.dtype)
+        / torch.clamp(coupler.atm_wet_area_sum.index_select(0, p_idx).to(flux_atm.dtype), min=1.0),
+        torch.zeros(coupler.n_ocn, device=flux_atm.device, dtype=flux_atm.dtype),
+    )
+    raw_ocn = (
+        (flux_atm * src_mask_f).index_select(0, p_idx)
+        * local_scale
+        * coupler.ocn_wet_mask.to(flux_atm.dtype)
+    )
     has_orphan = coupler.has_orphan_ocn if ocean_only_source else coupler.has_orphan_all
     if has_orphan:
         orphan_mask = src_mask & (~coupler.has_wet_children)
         orphan_mass = torch.where(orphan_mask, flux_atm * coupler.atm_area, torch.zeros_like(flux_atm))
         extra_mass = torch.zeros(coupler.n_ocn, device=flux_atm.device, dtype=flux_atm.dtype)
         extra_mass.scatter_add_(0, coupler.coastal_ocn_nearest, orphan_mass)
-        raw_ocn = raw_ocn + extra_mass / torch.clamp(coupler.ocn_area, min=1.0)
+        raw_ocn = raw_ocn + extra_mass / torch.clamp(coupler.ocn_wet_area.to(flux_atm.dtype), min=1.0) * coupler.ocn_wet_mask.to(flux_atm.dtype)
 
-    total_mass_ocn = (raw_ocn * coupler.ocn_wet_area).sum()
-    # Exact global conservation factor (safeguarded against zero flux)
+    total_mass_ocn = (raw_ocn.to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype)).sum()
+    # Exact global conservation factor (safeguarded against near-zero net flux)
+    nz_ocn = total_mass_ocn.abs() > 1.0e-20
     scale = torch.where(
-        total_mass_ocn.abs() > 1.0e-20,
-        total_mass_atm / torch.where(total_mass_ocn.abs() > 1.0e-20, total_mass_ocn, torch.ones_like(total_mass_ocn)),
+        nz_ocn,
+        total_mass_atm / torch.where(nz_ocn, total_mass_ocn, torch.ones_like(total_mass_ocn)),
         torch.ones_like(total_mass_ocn),
-    )
+    ).to(flux_atm.dtype)
     return raw_ocn * torch.clamp(scale, min=0.0, max=10.0)
 
 
@@ -301,7 +318,6 @@ def apply_atm_surface_increments_to_ocn_sfc(
         dt_ocn = atm_to_ocn_intensive(coupler, dt_ml_atm)
         dm_ocn = atm_to_ocn_intensive(coupler, dm_ice_atm)
         de_ocn = c_ml_ocn * dt_ocn - C.L_F0 * dm_ocn
-    dswe_ocn = atm_to_ocn_intensive(coupler, dswe_ice_atm)
 
     de_tot = de_ocn
     if t_ml_atm_ref is not None and dt > 0.0 and lambda_airsea_wm2k > 0.0:
@@ -319,20 +335,81 @@ def apply_atm_surface_increments_to_ocn_sfc(
         de_fb_mean = ocn_to_atm_mean(coupler, de_fb_raw).index_select(0, coupler.ocn_to_atm_idx)
         de_tot = de_tot + torch.where(parent_is_ocn, de_fb_raw - de_fb_mean, torch.zeros_like(de_ocn))
 
-    # Partition total enthalpy increment conservatively between fine-grid SST and sea ice
-    t_prov = ocn_sfc.t_ocean_ml + de_tot / c_ml_ocn
-    e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(C.T_FREEZE_OCEAN - t_prov, min=0.0), torch.zeros_like(t_prov))
-    e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_prov - C.T_FREEZE_OCEAN, min=0.0), torch.zeros_like(t_prov))
-    m_freeze = e_freeze / C.L_F0
-    m_melt = torch.minimum(e_excess / C.L_F0, torch.clamp(ocn_sfc.m_seaice, min=0.0))
-    m_next = torch.clamp(ocn_sfc.m_seaice + m_freeze - m_melt, min=0.0)
-    t_next = t_prov + (C.L_F0 * (m_freeze - m_melt)) / c_ml_ocn
-
-    t_next = torch.clamp(t_next, min=C.T_FREEZE_OCEAN, max=313.15)
-    ocn_sfc.t_ocean_ml = torch.where(is_wet, t_next, ocn_sfc.t_ocean_ml)
-    ocn_sfc.m_seaice = torch.where(is_wet, m_next, ocn_sfc.m_seaice)
-    ocn_sfc.swe_seaice = torch.where(
-        is_wet,
-        torch.clamp(ocn_sfc.swe_seaice + dswe_ocn, min=0.0),
-        ocn_sfc.swe_seaice,
+    # Partition total enthalpy increment conservatively between fine-grid SST and sea ice with Kahan summation
+    comp0 = (
+        ocn_sfc.t_ocean_ml_comp
+        if getattr(ocn_sfc, "t_ocean_ml_comp", None) is not None
+        else torch.zeros_like(ocn_sfc.t_ocean_ml)
     )
+    t_prov, comp_k = _kahan_add(ocn_sfc.t_ocean_ml, de_tot / c_ml_ocn, comp0)
+    # Use compensated temperature departure t_eff = (t_prov - T_f) + comp_k so small float32 fluxes
+    # (< 1 ULP at ~271 K) are not lost to ULP stagnation before partitioning between melt and SST.
+    t_eff = (t_prov - C.T_FREEZE_OCEAN) + comp_k
+    e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
+    e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0), torch.zeros_like(t_prov))
+    m_freeze = e_freeze / C.L_F0
+    m_ice_old = torch.clamp(ocn_sfc.m_seaice, min=0.0)
+    m_melt = torch.minimum(e_excess / C.L_F0, m_ice_old)
+    m_next = torch.clamp(m_ice_old + m_freeze - m_melt, min=0.0)
+
+    # Apply melt latent cooling with Kahan summation; only zero comp_k when pinning at freezing (freeze
+    # or incomplete basal melt with remaining ice) or upper SST cap 313.15 K.
+    melt_only = is_wet & (m_melt > 0.0) & (m_freeze == 0.0)
+    partial_melt = melt_only & (m_next > 1.0e-12)
+    t_melt, comp_melt = _kahan_add(t_prov, -(C.L_F0 * m_melt) / c_ml_ocn, comp_k)
+    pin_freeze = (m_freeze > 0.0) | partial_melt
+    t_raw = torch.where(
+        pin_freeze,
+        torch.full_like(t_prov, C.T_FREEZE_OCEAN),
+        torch.where(melt_only, t_melt, t_prov),
+    )
+    comp_raw = torch.where(
+        pin_freeze,
+        torch.zeros_like(comp_k),
+        torch.where(melt_only, comp_melt, comp_k),
+    )
+    t_raw_eff = t_raw + comp_raw
+    pin_low = is_wet & (t_raw_eff < C.T_FREEZE_OCEAN)
+    pin_high = is_wet & (t_raw_eff >= 313.15)
+    t_next = torch.where(pin_low, torch.full_like(t_raw, C.T_FREEZE_OCEAN), torch.where(pin_high, torch.full_like(t_raw, 313.15), torch.clamp(t_raw, min=C.T_FREEZE_OCEAN, max=313.15)))
+    comp_next = torch.where(is_wet & (~pin_low) & (~pin_high), comp_raw, torch.zeros_like(comp_raw))
+
+    # Map snow-on-sea-ice accumulation/melt conservatively onto sea-ice-covered fine cells
+    # without creating spurious snow or melt ratchets over ice-free or snow-free cells.
+    p_idx = coupler.ocn_to_atm_idx
+    ocn_wet_a = coupler.ocn_wet_area.to(dswe_ice_atm.dtype)
+    has_ice_fine = is_wet & (m_next > 1.0e-6)
+    ice_area_parent = torch.zeros(coupler.n_atm, device=dswe_ice_atm.device, dtype=dswe_ice_atm.dtype)
+    ice_area_parent.scatter_add_(0, p_idx, torch.where(has_ice_fine, ocn_wet_a, torch.zeros_like(ocn_wet_a)))
+    swe_old = torch.clamp(ocn_sfc.swe_seaice, min=0.0)
+    swe_mass_parent = torch.zeros(coupler.n_atm, device=dswe_ice_atm.device, dtype=dswe_ice_atm.dtype)
+    swe_mass_parent.scatter_add_(0, p_idx, torch.where(is_wet, swe_old * ocn_wet_a, torch.zeros_like(ocn_wet_a)))
+
+    src_mask_f = coupler.atm_ocn_mask.to(dswe_ice_atm.dtype)
+    atm_area_f = coupler.atm_area.to(dswe_ice_atm.dtype)
+    dswe_pos_mass = torch.clamp(dswe_ice_atm, min=0.0) * atm_area_f * src_mask_f
+    dswe_neg_mass = torch.clamp(dswe_ice_atm, max=0.0) * atm_area_f * src_mask_f
+
+    ice_sum_c = ice_area_parent.index_select(0, p_idx)
+    swe_sum_c = swe_mass_parent.index_select(0, p_idx)
+    dswe_pos_ocn = torch.where(
+        has_ice_fine & (ice_sum_c > 1.0),
+        dswe_pos_mass.index_select(0, p_idx) / torch.clamp(ice_sum_c, min=1.0),
+        torch.zeros_like(swe_old),
+    )
+    dswe_neg_ocn = torch.where(
+        is_wet & (swe_sum_c > 1.0e-12),
+        dswe_neg_mass.index_select(0, p_idx) * (swe_old / torch.clamp(swe_sum_c, min=1.0e-12)),
+        torch.zeros_like(swe_old),
+    )
+    swe_next = torch.where(
+        has_ice_fine,
+        torch.clamp(swe_old + dswe_pos_ocn + dswe_neg_ocn, min=0.0),
+        torch.zeros_like(swe_old),
+    )
+
+    ocn_sfc.t_ocean_ml = torch.where(is_wet, t_next, ocn_sfc.t_ocean_ml)
+    if hasattr(ocn_sfc, "t_ocean_ml_comp"):
+        ocn_sfc.t_ocean_ml_comp = comp_next
+    ocn_sfc.m_seaice = torch.where(is_wet, m_next, ocn_sfc.m_seaice)
+    ocn_sfc.swe_seaice = torch.where(is_wet, swe_next, ocn_sfc.swe_seaice)

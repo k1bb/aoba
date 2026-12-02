@@ -116,8 +116,10 @@ class _GasOpticsTable:
     rayl_lower: torch.Tensor | None = None       # [n_temp, n_eta, n_gpt] float32
     rayl_upper: torch.Tensor | None = None       # [n_temp, n_eta, n_gpt] float32
     solar_frac_gpt: torch.Tensor | None = None   # [n_gpt] float32 (sums to 1.0)
-    is_vis_gpt: torch.Tensor | None = None       # [n_gpt] bool (nu >= 14285 cm^-1 <-> lambda <= 0.7 um)
-    is_par_gpt: torch.Tensor | None = None       # [n_gpt] bool (14285 <= nu <= 25000 cm^-1 <-> 0.4-0.7 um)
+    is_vis_gpt: torch.Tensor | None = None       # [n_gpt] bool (band midpoint nu >= 14285 cm^-1)
+    is_par_gpt: torch.Tensor | None = None       # [n_gpt] bool (14285 <= nu_mid <= 25000 cm^-1)
+    vis_frac_gpt: torch.Tensor | None = None     # [n_gpt] float32 exact band overlap with <= 0.70 um VIS/UV
+    par_frac_gpt: torch.Tensor | None = None     # [n_gpt] float32 exact band overlap with 0.40-0.70 um PAR
 
 
 @dataclass
@@ -243,6 +245,14 @@ def _load_one_table(path: Path, is_lw: bool, device: torch.device) -> _GasOptics
             wn_gpt = wn_mid[gpt_to_bnd_np]
             tab.is_vis_gpt = torch.tensor(wn_gpt >= 14285.0, dtype=torch.bool, device=device)
             tab.is_par_gpt = torch.tensor((wn_gpt >= 14285.0) & (wn_gpt <= 25000.0), dtype=torch.bool, device=device)
+            # Continuous wavenumber-interval overlap fractions for VIS/UV (>= 14285.7 cm^-1) and PAR (14285.7..25000 cm^-1)
+            wn_lo_b = wn[:, 0]
+            wn_hi_b = wn[:, 1]
+            bw_b = np.maximum(wn_hi_b - wn_lo_b, 1.0)
+            vis_bnd = np.clip((wn_hi_b - np.maximum(wn_lo_b, 14285.714)) / bw_b, 0.0, 1.0)
+            par_bnd = np.clip((np.minimum(wn_hi_b, 25000.0) - np.maximum(wn_lo_b, 14285.714)) / bw_b, 0.0, 1.0)
+            tab.vis_frac_gpt = torch.tensor(vis_bnd[gpt_to_bnd_np], dtype=torch.float32, device=device)
+            tab.par_frac_gpt = torch.tensor(par_bnd[gpt_to_bnd_np], dtype=torch.float32, device=device)
         return tab
     finally:
         ds.close()
@@ -420,14 +430,16 @@ def _eval_gas_optics(
 
 def _interp_totplnk(totplnk: torch.Tensor, temp_k: torch.Tensor) -> torch.Tensor:
     """Interpolate official RRTMGP Planck radiance table `totplnk [16, 196]` -> flux `[..., 16]` [W m^-2]."""
-    # Grid is 160..355 K at 1 K resolution; returns pi * totplnk [W m^-2]
-    t_pos = torch.clamp(temp_k - 160.0, 0.0, 194.999)
+    # Grid spans 160..355 K at 1 K resolution; smoothly extrapolate below 160 K via T^4 down to 100 K
+    t_c = torch.clamp(temp_k, min=100.0)
+    t_pos = torch.clamp(t_c - 160.0, 0.0, 194.999)
     i0 = torch.floor(t_pos).to(torch.long)
     w = (t_pos - i0.to(temp_k.dtype)).unsqueeze(-1)
     # totplnk.T: [196, 16]
     tp_t = totplnk.transpose(0, 1)
     rad = (1.0 - w) * tp_t[i0] + w * tp_t[i0 + 1]
-    return math.pi * rad
+    cold_scale = torch.pow(torch.clamp(t_c / 160.0, max=1.0), 4).unsqueeze(-1)
+    return math.pi * rad * cold_scale
 
 
 def compute_rrtmgp_radiation(
@@ -459,6 +471,8 @@ def compute_rrtmgp_radiation(
     o3_lw_coupling: bool = True,
     aero_opt: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     col_batch: int = 512,
+    do_sw: bool = True,
+    do_lw: bool = True,
 ) -> RadiationOutput:
     """Evaluate official HITRAN/MT_CKD-4.1 RRTMGP (128 LW + 112 SW g-points) two-stream radiation.
 
@@ -486,8 +500,8 @@ def compute_rrtmgp_radiation(
             t_sfc=t_sfc,
             albedo_vis=albedo_vis,
             albedo_nir=albedo_nir,
-            mu0=mu0,
-            s_toa=s_toa,
+            mu0=mu0 if do_sw else torch.zeros_like(mu0),
+            s_toa=s_toa if do_sw else torch.zeros_like(s_toa),
             co2_ppmv=co2_ppmv,
             ch4_ppmv=ch4_ppmv,
             n2o_ppmv=n2o_ppmv,
@@ -501,6 +515,9 @@ def compute_rrtmgp_radiation(
             o3_vmr_c=o3_vmr_c,
             o3_lw_coupling=o3_lw_coupling,
             aero_opt=aero_opt,
+            do_sw=do_sw,
+            do_lw=do_lw,
+            pres_w=pres_w,
         )
         sfc_par = sfc_out[4]
         return RadiationOutput(
@@ -526,6 +543,7 @@ def compute_rrtmgp_radiation(
 
     # Flatten column dimensions to [N, M_tot] and flip to top-down [0 = TOA, N-1 = surface]
     p_c_all = torch.flip(pres_c.reshape(N, M_tot), dims=[0])
+    p_w_all = torch.flip(pres_w.reshape(N + 1, M_tot), dims=[0])
     t_c_all = torch.flip(temp_c.reshape(N, M_tot), dims=[0])
     t_w_all = torch.flip(temp_w.reshape(N + 1, M_tot), dims=[0])
     dz_all = torch.flip(dz_c.reshape(N, M_tot), dims=[0])
@@ -573,10 +591,11 @@ def compute_rrtmgp_radiation(
     # Band-level SW wavelength [um] for 14 RRTMGP SW bands -> Slingo liquid & Ebert-Curry ice + Angstrom aerosol
     sw_lam_um = 1.0e4 / torch.clamp(tabs.sw.bnd_wavenum_mid, min=500.0)  # [14]
     sw_aero_sc = torch.clamp((0.55 / sw_lam_um) ** 1.05, 0.15, 2.0).view(1, 1, 14)
-    sw_dust_kext_b = (1200.0 * torch.clamp((0.55 / sw_lam_um) ** 0.25, 0.5, 1.3)).view(1, 1, 14)
+    sw_dust_kext_b = (600.0 * torch.clamp((0.55 / sw_lam_um) ** 0.8, 0.25, 1.8)).view(1, 1, 14)
     sw_dust_ssa_b = torch.clamp(0.92 - 0.12 * torch.exp(-((sw_lam_um - 0.40) / 0.18) ** 2), 0.78, 0.96).view(1, 1, 14)
-    sw_cld_om_l = torch.clamp(1.0 - 0.0015 * (sw_lam_um ** 2.2), 0.88, 0.9999).view(1, 1, 14)
-    sw_cld_om_i = torch.clamp(1.0 - 0.0025 * (sw_lam_um ** 2.1), 0.85, 0.9999).view(1, 1, 14)
+    sw_lam_v = sw_lam_um.view(1, 1, 14)
+    sw_nir_co_base_l = torch.where(sw_lam_v > 0.70, 0.0015 * torch.pow(sw_lam_v, 2.2), 1.0e-5)
+    sw_nir_co_base_i = torch.where(sw_lam_v > 0.70, 0.0025 * torch.pow(sw_lam_v, 2.1), 1.0e-5)
 
     for i0 in range(0, M_tot, max(col_batch, 1)):
         i1 = min(i0 + max(col_batch, 1), M_tot)
@@ -616,57 +635,83 @@ def compute_rrtmgp_radiation(
         ], dim=0)
 
         # ---- A. Longwave 128-g-point Official RRTMGP ----
-        tau_lw_gas, pfrac, _ = _eval_gas_optics(tabs.lw, p_c, t_c, col_dry_e20, vmrs, want_planck=True)
-        assert pfrac is not None and tabs.lw.totplnk is not None and tabs.lw.diff_angle_bnd is not None
-        # Add cloud + dust + aerosol LW optical depth mapped to 128 g-points
-        tau_lw_cld_b = (k_liq_lw_b + k_liq_lw_r / rel.unsqueeze(-1)) * lwp_gm2.unsqueeze(-1) + (k_ice_lw_b + k_ice_lw_r / rei.unsqueeze(-1)) * iwp_gm2.unsqueeze(-1)
-        if dm_dust is not None:
-            tau_lw_cld_b = tau_lw_cld_b + k_dust_lw_b * dm_dust.unsqueeze(-1)
-        if ao_td is not None:
-            tau_lw_cld_b = tau_lw_cld_b + torch.clamp(ao_td[3][:, sl], min=0.0).unsqueeze(-1)
-        g2b_lw = tabs.lw.gpt_to_bnd
-        tau_lw_tot = tau_lw_gas + tau_lw_cld_b[:, :, g2b_lw]
-        diff_g = tabs.lw.diff_angle_bnd[g2b_lw].view(1, 1, 128)
-        dtau_lw = torch.clamp(diff_g * tau_lw_tot, min=0.0, max=50.0)
-        trans_lw = torch.exp(-dtau_lw)
-        em_lw = -torch.expm1(-dtau_lw)
+        if do_lw:
+            tau_lw_gas, pfrac, _ = _eval_gas_optics(tabs.lw, p_c, t_c, col_dry_e20, vmrs, want_planck=True)
+            assert pfrac is not None and tabs.lw.totplnk is not None and tabs.lw.diff_angle_bnd is not None
+            # Add cloud + dust + aerosol LW optical depth mapped to 128 g-points
+            tau_lw_cld_b = (k_liq_lw_b + k_liq_lw_r / rel.unsqueeze(-1)) * lwp_gm2.unsqueeze(-1) + (k_ice_lw_b + k_ice_lw_r / rei.unsqueeze(-1)) * iwp_gm2.unsqueeze(-1)
+            if dm_dust is not None:
+                tau_lw_cld_b = tau_lw_cld_b + k_dust_lw_b * dm_dust.unsqueeze(-1)
+            if ao_td is not None:
+                tau_lw_cld_b = tau_lw_cld_b + torch.clamp(ao_td[3][:, sl], min=0.0).unsqueeze(-1)
+            g2b_lw = tabs.lw.gpt_to_bnd
+            tau_lw_tot = tau_lw_gas + tau_lw_cld_b[:, :, g2b_lw]
+            diff_g = tabs.lw.diff_angle_bnd[g2b_lw].view(1, 1, 128)
+            dtau_lw = torch.clamp(diff_g * tau_lw_tot, min=0.0, max=50.0)
+            trans_lw = torch.exp(-dtau_lw)
+            em_lw = -torch.expm1(-dtau_lw)
 
-        # Exact Planck source per g-point from official totplnk [16, 196] * plank_fraction [N, M, 128]
-        b_lev_bnd = _interp_totplnk(tabs.lw.totplnk, t_w)  # [N+1, M, 16]
-        b_sfc_bnd = _interp_totplnk(tabs.lw.totplnk, ts_all[sl])  # [M, 16]
-        b_top_g = b_lev_bnd[:-1][:, :, g2b_lw] * pfrac
-        b_bot_g = b_lev_bnd[1:][:, :, g2b_lw] * pfrac
-        b_sfc_g = b_sfc_bnd[:, g2b_lw] * pfrac[-1]
+            # Exact Planck source per g-point from official totplnk [16, 196] * plank_fraction [N, M, 128]
+            b_lev_bnd = _interp_totplnk(tabs.lw.totplnk, t_w)  # [N+1, M, 16]
+            b_sfc_bnd = _interp_totplnk(tabs.lw.totplnk, ts_all[sl])  # [M, 16]
+            b_top_g = b_lev_bnd[:-1][:, :, g2b_lw] * pfrac
+            b_bot_g = b_lev_bnd[1:][:, :, g2b_lw] * pfrac
+            b_sfc_g = b_sfc_bnd[:, g2b_lw] * pfrac[-1]
 
-        w_lin = torch.where(dtau_lw > 1.0e-3, (1.0 / torch.clamp(dtau_lw, min=1.0e-3)) - trans_lw / torch.clamp(em_lw, min=1.0e-6), 0.5 - dtau_lw / 12.0)
-        s_dn = em_lw * ((1.0 - w_lin) * b_bot_g + w_lin * b_top_g)
-        s_up = em_lw * ((1.0 - w_lin) * b_top_g + w_lin * b_bot_g)
+            w_lin = torch.where(dtau_lw > 1.0e-3, (1.0 / torch.clamp(dtau_lw, min=1.0e-3)) - trans_lw / torch.clamp(em_lw, min=1.0e-6), 0.5 - dtau_lw / 12.0)
+            s_dn = em_lw * ((1.0 - w_lin) * b_bot_g + w_lin * b_top_g)
+            s_up = em_lw * ((1.0 - w_lin) * b_top_g + w_lin * b_bot_g)
 
-        f_dn_list = [torch.zeros((M, 128), device=dev, dtype=dtype)]
-        for k in range(N):
-            f_dn_list.append(f_dn_list[-1] * trans_lw[k] + s_dn[k])
-        em_s = em_all[sl].unsqueeze(-1)
-        f_up_rev = [em_s * b_sfc_g + (1.0 - em_s) * f_dn_list[-1]]
-        for k in range(N - 1, -1, -1):
-            f_up_rev.append(f_up_rev[-1] * trans_lw[k] + s_up[k])
-        f_up_rev.reverse()
-        lw_dn_td[:, sl] = torch.stack(f_dn_list, dim=0).sum(dim=-1)
-        lw_up_td[:, sl] = torch.stack(f_up_rev, dim=0).sum(dim=-1)
+            f_dn_list = [torch.zeros((M, 128), device=dev, dtype=dtype)]
+            for k in range(N):
+                f_dn_list.append(f_dn_list[-1] * trans_lw[k] + s_dn[k])
+            em_s = em_all[sl].unsqueeze(-1)
+            f_up_rev = [em_s * b_sfc_g + (1.0 - em_s) * f_dn_list[-1]]
+            for k in range(N - 1, -1, -1):
+                f_up_rev.append(f_up_rev[-1] * trans_lw[k] + s_up[k])
+            f_up_rev.reverse()
+            lw_dn_td[:, sl] = torch.stack(f_dn_list, dim=0).sum(dim=-1)
+            lw_up_td[:, sl] = torch.stack(f_up_rev, dim=0).sum(dim=-1)
+        else:
+            lw_dn_td[:, sl] = 0.0
+            lw_up_td[:, sl] = 0.0
 
         # ---- B. Shortwave 112-g-point Official RRTMGP + Batched Toon 2-Stream ----
+        if not do_sw:
+            sw_up_td[:, sl] = 0.0
+            sw_dn_td[:, sl] = 0.0
+            s1_dir_all[sl] = 0.0
+            s1_dif_all[sl] = 0.0
+            s2_dir_all[sl] = 0.0
+            s2_dif_all[sl] = 0.0
+            par_all[sl] = 0.0
+            continue
         # Always include true O3 in SW even if o3_lw_coupling is False
         vmrs[3] = o3
         tau_sw_gas, _, tau_rayl = _eval_gas_optics(tabs.sw, p_c, t_c, col_dry_e20, vmrs, want_rayl=True)
         assert tau_rayl is not None and tabs.sw.solar_frac_gpt is not None
-        assert tabs.sw.is_vis_gpt is not None and tabs.sw.is_par_gpt is not None
+        assert tabs.sw.vis_frac_gpt is not None and tabs.sw.par_frac_gpt is not None
         g2b_sw = tabs.sw.gpt_to_bnd
 
+        # Overhead O3 / O2 attenuation above p_w[0]
+        p_top_ovh = torch.clamp(0.5 * p_w_all[0:1, sl], min=0.5)
+        p_top_hpa = torch.clamp(2.0 * p_top_ovh * 0.01, min=0.0)
+        o3_top_corr = 1.0 + torch.clamp(p_top_hpa / (C.O3_G3 * (C.O3_G2 + 2.0)), max=0.8)
+        col_dry_ovh = ((torch.clamp(2.0 * p_top_ovh, min=0.0) / C.GRAVITY) / M_AIR_KG_MOLEC) * 1.0e-24
+        vmrs_ovh = vmrs[:, 0:1, :].clone()
+        vmrs_ovh[3] = o3[0:1] * (o3_top_corr / (C.O3_G2 + 1.0))
+        tau_sw_ovh, _, _ = _eval_gas_optics(tabs.sw, p_top_ovh, t_c[0:1], col_dry_ovh, vmrs_ovh, want_rayl=False)
+        mu0_safe_b = torch.clamp(mu0_all[sl], min=1.0e-3).unsqueeze(-1)
+        ovh_att = torch.exp(-torch.clamp(tau_sw_ovh[0] / mu0_safe_b, max=40.0))
+
         # Band-level cloud + dust + 5-species aerosol SW optics [N, M, 14]
-        tau_l_b = (chi * lwp_gm2 * (0.0028 + 1.50 / rel)).unsqueeze(-1).expand(N, M, 14)
+        tau_l_b = (chi * lwp_gm2 * (0.0282 + 1.50 / rel)).unsqueeze(-1).expand(N, M, 14)
         tau_i_b = (chi * iwp_gm2 * (0.0034 + 2.40 / rei)).unsqueeze(-1).expand(N, M, 14)
+        om_l_b = torch.clamp(1.0 - sw_nir_co_base_l * (rel.unsqueeze(-1) / 10.0), 0.80, 0.999999)
+        om_i_b = torch.clamp(1.0 - sw_nir_co_base_i * (rei.unsqueeze(-1) / 48.0), 0.75, 0.999999)
         tau_ext_b = tau_l_b + tau_i_b
-        scat_b = tau_l_b * sw_cld_om_l + tau_i_b * sw_cld_om_i
-        asym_b = tau_l_b * sw_cld_om_l * 0.85 + tau_i_b * sw_cld_om_i * 0.80
+        scat_b = tau_l_b * om_l_b + tau_i_b * om_i_b
+        asym_b = tau_l_b * om_l_b * 0.85 + tau_i_b * om_i_b * 0.80
         if dm_dust is not None:
             td = sw_dust_kext_b * dm_dust.unsqueeze(-1)
             tau_ext_b = tau_ext_b + td
@@ -685,10 +730,11 @@ def compute_rrtmgp_radiation(
         # Batched Toon 2-stream across all M * 112 (col, g-point) columns simultaneously!
         M112 = M * 112
         mu0_b = mu0_all[sl].unsqueeze(-1).expand(M, 112).reshape(M112)
-        f_toa_b = (stoa_all[sl].unsqueeze(-1) * tabs.sw.solar_frac_gpt.unsqueeze(0)).reshape(M112)
-        vis_m = tabs.sw.is_vis_gpt.unsqueeze(0)
-        alb_dir_b = torch.where(vis_m, av_all[sl].unsqueeze(-1), an_all[sl].unsqueeze(-1)).reshape(M112)
-        alb_dif_b = torch.where(vis_m, avf_all[sl].unsqueeze(-1), anf_all[sl].unsqueeze(-1)).reshape(M112)
+        f_toa_b = (stoa_all[sl].unsqueeze(-1) * tabs.sw.solar_frac_gpt.unsqueeze(0) * ovh_att).reshape(M112)
+        vis_f = tabs.sw.vis_frac_gpt.to(dtype).unsqueeze(0)
+        par_f = tabs.sw.par_frac_gpt.to(dtype).unsqueeze(0)
+        alb_dir_b = (vis_f * av_all[sl].unsqueeze(-1) + (1.0 - vis_f) * an_all[sl].unsqueeze(-1)).reshape(M112)
+        alb_dif_b = (vis_f * avf_all[sl].unsqueeze(-1) + (1.0 - vis_f) * anf_all[sl].unsqueeze(-1)).reshape(M112)
 
         u_sw, d_sw, s_dir, s_dif = toon_two_stream_sw(
             tau_sw_tot.reshape(N, M112),
@@ -704,8 +750,6 @@ def compute_rrtmgp_radiation(
         sw_dn_td[:, sl] = d_sw.reshape(N + 1, M, 112).sum(dim=-1)
         s_dir_g = s_dir.reshape(M, 112)
         s_dif_g = s_dif.reshape(M, 112)
-        vis_f = tabs.sw.is_vis_gpt.to(dtype).unsqueeze(0)
-        par_f = tabs.sw.is_par_gpt.to(dtype).unsqueeze(0)
         s1_dir_all[sl] = (s_dir_g * vis_f).sum(dim=-1)
         s1_dif_all[sl] = (s_dif_g * vis_f).sum(dim=-1)
         s2_dir_all[sl] = (s_dir_g * (1.0 - vis_f)).sum(dim=-1)

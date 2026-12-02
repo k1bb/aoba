@@ -8,7 +8,7 @@ Standalone NetCDF4 conversion is provided out-of-core in `scripts/zarr_to_netcdf
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import numpy as np
 import xarray as xr
 
@@ -259,8 +259,10 @@ def export_aoba_snapshot_xarray(
         for k, (val, unit) in diagnose_subgrid_2d_fields(model).items():
             data_vars[k] = (("time", "n_cell", "crm_y", "crm_x"), _c3(val), {"units": unit})
 
+    cal_units = f"days since {model.calendar.start_date} 00:00:00"
+    cal_attr = str(model.calendar.calendar_type)
     coords: dict[str, Any] = {
-        "time": ("time", t_days, {"units": "days since 2000-03-20 00:00:00"}),
+        "time": ("time", t_days, {"units": cal_units, "calendar": cal_attr}),
         "lat_cell": ("n_cell", lat_deg, {"units": "degrees_north", "standard_name": "latitude"}),
         "lon_cell": ("n_cell", lon_deg, {"units": "degrees_east", "standard_name": "longitude"}),
     }
@@ -282,7 +284,7 @@ def export_aoba_snapshot_xarray(
             "Conventions": "CF-1.11 UGRID-1.0",
             "model": "AOBA (Autonomous Optimality Biosphere-Atmosphere)",
             "glevel": model.cfg.glevel,
-            "co2_ppmv": model.cfg.co2_ppmv,
+            "co2_ppmv": float(model.current_co2_ppmv()),
         },
     )
     return ds

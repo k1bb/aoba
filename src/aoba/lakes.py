@@ -148,7 +148,8 @@ def _derive_basin_capacities(
 
 
 def update_lake_hypsometry(lake: DynamicLakeState, area_cell: torch.Tensor) -> None:
-    """Update active lake fraction `f_lake` and mean depth `h_lake` from prognostic volume `v_lake_m3`."""
+    """Update active lake fraction `f_lake` and mean depth `h_lake` conserving lake-ice & snow mass."""
+    f_old = lake.f_lake
     v_cap_safe = torch.clamp(lake.v_cap_m3, min=1.0)
     phi = torch.where(lake.is_basin, torch.clamp(lake.v_lake_m3 / v_cap_safe, 0.0, 1.0), torch.zeros_like(lake.v_lake_m3))
     # Bowl hypsometry: f_lake = f_cap * phi^(2/3), h_lake = h_cap * phi^(1/3) -> f_lake * A * h_lake == V exactly
@@ -156,8 +157,17 @@ def update_lake_hypsometry(lake: DynamicLakeState, area_cell: torch.Tensor) -> N
     f_raw = lake.f_cap * (phi_13 * phi_13)
     h_raw = lake.h_cap * phi_13
     active = lake.is_basin & (h_raw >= H_LAKE_MIN_ACTIVE) & (f_raw > 1.0e-6)
-    lake.f_lake = torch.where(active, f_raw, torch.zeros_like(f_raw))
-    lake.h_lake = torch.where(active, h_raw, torch.zeros_like(h_raw))
+    f_new = torch.where(active, f_raw, torch.zeros_like(f_raw))
+    h_new = torch.where(active, h_raw, torch.zeros_like(h_raw))
+    scale_area = torch.where(active & (f_old > 1.0e-6), f_old / torch.clamp(f_new, min=1.0e-6), torch.ones_like(f_new))
+    lake.h_ice = torch.where(
+        active,
+        torch.minimum(lake.h_ice * scale_area, (RHO_W_FRESH / RHO_ICE_LAKE) * h_new),
+        torch.zeros_like(lake.h_ice),
+    )
+    lake.swe_ice = torch.where(active, lake.swe_ice * scale_area, torch.zeros_like(lake.swe_ice))
+    lake.f_lake = f_new
+    lake.h_lake = h_new
     lake.f_ice = torch.where(active & (lake.h_ice > 1.0e-4), torch.ones_like(f_raw), torch.zeros_like(f_raw))
 
 
@@ -349,8 +359,9 @@ def _step_dynamic_lakes_py(
     z_r = torch.clamp(z_ref_rel, min=2.0)
     cd_neut = (C.VON_KARMAN / torch.log(z_r / z0)) ** 2
     u_eff = torch.sqrt(u_1 * u_1 + v_1 * v_1 + 0.25)
+    t_air_sfc = temp_1 + (C.GRAVITY / C.CP_D) * z_r
     t_skin_prev = torch.where(is_frozen, lake.t_ice, lake.t_ml)
-    ri_b = C.GRAVITY * z_r * (temp_1 - t_skin_prev) / (torch.clamp(temp_1, min=180.0) * u_eff * u_eff)
+    ri_b = C.GRAVITY * z_r * (t_air_sfc - t_skin_prev) / (torch.clamp(t_air_sfc, min=180.0) * u_eff * u_eff)
     stab = torch.where(
         ri_b >= 0.0,
         1.0 / (1.0 + 5.0 * torch.clamp(ri_b, max=2.0)),
@@ -375,7 +386,7 @@ def _step_dynamic_lakes_py(
 
     t0_w = lake.t_ml
     f_lw_up_w = EMISS_LAKE * C.STEFAN_BOLTZMANN * (t0_w ** 4)
-    f_sh_w0 = C.CP_D * ga * (t0_w - temp_1)
+    f_sh_w0 = C.CP_D * ga * (t0_w - t_air_sfc)
     f_lh_w0 = C.L_V0 * ga * (qs_w - qv_1)
     # Snow falling onto open water melts immediately, absorbing latent heat of fusion
     f_net_w0 = sw_ml + EMISS_LAKE * lw_dn - f_lw_up_w - f_sh_w0 - f_lh_w0 - C.L_F0 * torch.clamp(precip_snow, min=0.0)
@@ -384,7 +395,7 @@ def _step_dynamic_lakes_py(
     dt_ml_w = (f_net_w0 * dt) / (c_ml + dt * df_dt_w)
     t_ml_w = t0_w + dt_ml_w
 
-    shf_w = C.CP_D * ga * (t_ml_w - temp_1)
+    shf_w = C.CP_D * ga * (t_ml_w - t_air_sfc)
     evap_w_raw = ga * (qs_w + dqs_w * dt_ml_w - qv_1)
     # Strictly cap evaporation at available water so basin volume never becomes negative
     evap_w_max = (RHO_W_FRESH * h_lake) / max(dt, 1.0) + torch.clamp(precip_rain + precip_snow, min=0.0)
@@ -417,7 +428,7 @@ def _step_dynamic_lakes_py(
         sw_abs
         + EMISS_LAKE * lw_dn
         - EMISS_LAKE * C.STEFAN_BOLTZMANN * (t0_i ** 4)
-        - C.CP_D * ga * (t0_i - temp_1)
+        - C.CP_D * ga * (t0_i - t_air_sfc)
         - C.L_S0 * ga * (qs_i - qv_1)
         + k_eff * (C.T_FREEZE - t0_i)
     )
@@ -430,7 +441,7 @@ def _step_dynamic_lakes_py(
     e_melt_sfc = torch.clamp(t_ice_star - C.T_FREEZE, min=0.0) * (c_skin_i + dt * df_dt_i)
     t_ice_new = torch.clamp(t_ice_star, min=180.0, max=C.T_FREEZE)
 
-    shf_i = C.CP_D * ga * (t_ice_new - temp_1)
+    shf_i = C.CP_D * ga * (t_ice_new - t_air_sfc)
     evap_i_raw = ga * (qs_i + dqs_i * (t_ice_new - t0_i) - qv_1)
     # Clamp sublimation to available snow + ice mass (deposition when evap_i_raw < 0 adds to snow)
     avail_si_kgm2 = swe_i + RHO_ICE_LAKE * h_ice_i
@@ -450,6 +461,7 @@ def _step_dynamic_lakes_py(
     swe_i = torch.clamp(swe_i - dm_snow_melt, min=0.0)
     e_rem = torch.clamp(e_melt_sfc - dm_snow_melt * C.L_F0, min=0.0)
     dh_ice_melt_sfc = torch.minimum(h_ice_i, e_rem / (RHO_ICE_LAKE * C.L_F0))
+    e_excess_ml = torch.clamp(e_rem - dh_ice_melt_sfc * RHO_ICE_LAKE * C.L_F0, min=0.0)
     h_ice_i = torch.clamp(h_ice_i - dh_ice_melt_sfc, min=0.0)
 
     # Basal conductive freezing minus under-ice warm water melting (exact exponential cooling of T_ml -> T_f)
@@ -463,9 +475,13 @@ def _step_dynamic_lakes_py(
     max_ice_h = (RHO_W_FRESH / RHO_ICE_LAKE) * h_lake
     h_ice_i = torch.minimum(torch.clamp(h_ice_i + dh_ice_base, min=0.0), max_ice_h)
 
-    # If all lake ice melted, dump any residual snow on ice into liquid lake volume cleanly
+    # If all lake ice melted, dump residual snow into water and apply latent/excess heat to t_ml_i
     all_melted = h_ice_i <= 1.0e-4
     dm_snow_dump = torch.where(all_melted, swe_i, torch.zeros_like(swe_i))
+    t_ml_i = torch.clamp(
+        t_ml_i + (torch.where(all_melted, e_excess_ml, torch.zeros_like(e_excess_ml)) - C.L_F0 * dm_snow_dump) / c_ml,
+        min=C.T_FREEZE,
+    )
     swe_i = torch.where(all_melted, torch.zeros_like(swe_i), swe_i)
     h_ice_i = torch.where(all_melted, torch.zeros_like(h_ice_i), h_ice_i)
 
@@ -491,7 +507,11 @@ def _step_dynamic_lakes_py(
     lake.tau_y = tau_y
 
     # 5. Exact 2-layer vertical thermodynamics: 4 C freshwater convective overturning + entrainment + diffusion
+    lake.h_ice = h_ice_next
+    lake.swe_ice = swe_next
     update_lake_hypsometry(lake, area_cell)
+    h_ice_next = lake.h_ice
+    swe_next = lake.swe_ice
     active2 = (lake.f_lake > 1.0e-6) & (lake.h_lake >= H_LAKE_MIN_ACTIVE) & lake.is_basin
     # Clean desiccation: if lake contracted below active threshold, zero out ice/snow cleanly
     h_ice_next = torch.where(active2, torch.minimum(h_ice_next, (RHO_W_FRESH / RHO_ICE_LAKE) * lake.h_lake), torch.zeros_like(h_ice_next))

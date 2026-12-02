@@ -1132,7 +1132,13 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_og = ckpt.get("ogcm")
         ck_og_nc = int(ck_og["eta"].shape[0]) if (ck_og is not None and "eta" in ck_og and isinstance(ck_og["eta"], torch.Tensor)) else -1
         ck_og_nz = int(ck_og.get("nz_ocn", -1)) if ck_og is not None else -1
-        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new:
+        ck_og_zc = ck_og.get("z_c") if ck_og is not None else None
+        ck_og_z_same = (
+            isinstance(ck_og_zc, torch.Tensor)
+            and int(ck_og_zc.numel()) == model.ogcm.nz_ocn
+            and float(torch.abs(ck_og_zc.cpu() - model.ogcm.z_c.cpu()).max().item()) < 0.5
+        )
+        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new and ck_og_z_same:
             for k, v in ck_og.items():
                 if k == "_static_cache":
                     continue
@@ -1149,9 +1155,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
+            _h0_old = float(ck_og["z_c"][0].item()) * 2.0 if (isinstance(ck_og.get("z_c"), torch.Tensor) and ck_og["z_c"].numel() > 0) else -1.0
+            _h0_new = float(model.ogcm.z_c[0].item()) * 2.0
             print(
-                f"  [Ocean OGCM Remap] Remapping 3D OGCM (nc={ck_og_nc}, nz={ck_og_nz}) "
-                f"-> active grid (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn})...",
+                f"  [Ocean OGCM Remap] Remapping 3D OGCM (nc={ck_og_nc}, nz={ck_og_nz}, h0={_h0_old:.1f}m) "
+                f"-> active grid (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}, h0={_h0_new:.1f}m)...",
                 flush=True,
             )
             ocn_xyz_old = mesh_coords.get("ocn_xyz")
@@ -1192,9 +1200,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.ogcm.s_comp.zero_()
             if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
                 model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
-            # Keep surface ocean mixed-layer temperature synchronized with remapped top OGCM layer
+            # Keep surface ocean mixed-layer temperature & depth synchronized with remapped top OGCM layer
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.h_ocean_ml = torch.where(wet0_mask, model.ogcm.h_c[0], ocn_sfc_act.h_ocean_ml)
+            if model.ocn_sfc is None:
+                model.sfc.h_ocean_ml = ocn_sfc_act.h_ocean_ml.clone()
+                if model.sfc_sub is not None:
+                    n_sub_ocn = int(model.sfc_sub.h_ocean_ml.numel()) // max(int(model.mesh.n_cells), 1)
+                    model.sfc_sub.h_ocean_ml = model.sfc.h_ocean_ml.unsqueeze(-1).expand(-1, n_sub_ocn).reshape(-1).clone()
 
             # Remap 3D Ocean BGC tracers when present in both checkpoint and active model
             ck_bgc = ck_og.get("bgc")
@@ -2176,6 +2190,11 @@ def _write_live_preview_atomic(
     u10_u = u10_u_t[0]
     u10_v = u10_v_t[0]
     u10_ms = torch.sqrt(torch.clamp(u10_u * u10_u + u10_v * u10_v, min=0.0))
+    # Upper-tropospheric jet stream / westerlies (~250 hPa / ~10 km)
+    k_jet = int(torch.argmin(torch.abs(model.vgrid.zeta_c - 10000.0)).item())
+    u250_u_t, u250_v_t = reconstruct_cell_winds(mesh, model.atmos.u_edge[k_jet : k_jet + 1])
+    u250_u = u250_u_t[0]
+    u250_v = u250_v_t[0]
     if getattr(model, "ocean_waves", None) is not None and getattr(model.ocean_waves, "hs", None) is not None:
         hs_raw = model.ocean_waves.hs
         if hs_raw.shape[0] == mesh.n_cells:
@@ -2213,6 +2232,8 @@ def _write_live_preview_atomic(
         "u10_ms": u10_ms.detach().cpu().numpy().astype(np.float32),
         "u10_u": u10_u.detach().cpu().numpy().astype(np.float32),
         "u10_v": u10_v.detach().cpu().numpy().astype(np.float32),
+        "u250_u": u250_u.detach().cpu().numpy().astype(np.float32),
+        "u250_v": u250_v.detach().cpu().numpy().astype(np.float32),
         "lwp_gm2": lwp_gm2.detach().cpu().numpy().astype(np.float32),
         "iwp_gm2": iwp_gm2.detach().cpu().numpy().astype(np.float32),
         "swe_land": swe_land.detach().cpu().numpy().astype(np.float32),
@@ -2859,7 +2880,9 @@ def main() -> None:
 
     sample_stride = max(int(round(out_cfg.monthly_mean_sample_hours * 3600.0 / cfg.dt_host)), 1)
     csv_stride_steps = max(int(out_cfg.daily_csv_interval_days) * steps_per_day, 1)
-    preview_stride_steps = max(int(round(3600.0 / cfg.dt_host)), 1)
+    preview_enabled = bool(getattr(out_cfg, "live_preview_enabled", True))
+    cfg_preview_stride = int(getattr(out_cfg, "live_preview_interval_steps", 0) or 0)
+    preview_stride_steps = max(cfg_preview_stride, 1) if cfg_preview_stride > 0 else max(int(round(3600.0 / cfg.dt_host)), 1)
     hf_enabled = bool(getattr(out_cfg, "highfreq_enabled", False))
     hf_stride_steps = max(int(round(float(getattr(out_cfg, "highfreq_interval_hours", 1.0)) * 3600.0 / cfg.dt_host)), 1)
     hf_include_upper = bool(getattr(out_cfg, "highfreq_include_upper_air", True))
@@ -2934,6 +2957,13 @@ def main() -> None:
 
         day_accum = {"ts": 0.0, "olr": 0.0, "asr": 0.0, "p": 0.0, "gpp": 0.0, "lai": 0.0, "ice": 0.0}
         day_cnt = 0
+        daily_2d_bin = y_dir / "daily_2d_t2pr.bin"
+        daily_2d_enabled = bool(out_cfg.daily_csv_enabled) and (model.mesh.n_cells <= 12000)
+        if daily_2d_enabled and not (is_mid_resume and daily_2d_bin.exists()) and daily_2d_bin.exists():
+            daily_2d_bin.unlink(missing_ok=True)
+        day_t2_2d_sum: torch.Tensor | None = None
+        day_pr_2d_sum: torch.Tensor | None = None
+        day_2d_cnt = 0
         mon_accum = (
             dict(resume_mon_accum)
             if (is_mid_resume and resume_mon_accum is not None)
@@ -2997,7 +3027,7 @@ def main() -> None:
 
         day_accum_gpu = torch.zeros(7, device=dev, dtype=torch.float64 if dev.type == "cuda" else torch.float32) if bool(out_cfg.daily_csv_enabled) else None
         for step_in_yr in range(step_start, steps_per_year + 1):
-            is_preview_step = (step_in_yr % preview_stride_steps == 0)
+            is_preview_step = preview_enabled and (step_in_yr % preview_stride_steps == 0)
             is_monthly_end = (
                 out_cfg.monthly_mean_enabled
                 and m_idx + 1 < len(mean_bounds)
@@ -3141,6 +3171,14 @@ def main() -> None:
                 hr_t2_sum += t2_inst
                 hr_precip_sum += precip_inst
                 hr_olr_sum += olr_inst
+            if daily_2d_enabled:
+                if day_t2_2d_sum is None:
+                    day_t2_2d_sum = t2_inst.detach().clone()
+                    day_pr_2d_sum = precip_inst.detach().clone()
+                else:
+                    day_t2_2d_sum += t2_inst.detach()
+                    day_pr_2d_sum += precip_inst.detach()
+                day_2d_cnt += 1
             if getattr(model, "last_lightning", None) is not None:
                 _lgt_inst = model.last_lightning.flash_tot_cell
                 hr_lgt_sum = _lgt_inst.clone() if hr_lgt_sum is None else (hr_lgt_sum + _lgt_inst)
@@ -3200,7 +3238,7 @@ def main() -> None:
                     if len(hf_times) >= 120:
                         _flush_highfreq_buffers()
 
-            if step_in_yr % preview_stride_steps == 0 and hr_cnt > 0:
+            if preview_enabled and step_in_yr % preview_stride_steps == 0 and hr_cnt > 0:
                 wall_hr = time.perf_counter() - t_hr0
                 t_hr0 = time.perf_counter()
                 _write_live_preview_atomic(
@@ -3209,7 +3247,7 @@ def main() -> None:
                     year,
                     float(step_in_yr) / float(steps_per_day),
                     model.sim_time_sec / C.SECONDS_PER_DAY,
-                    wall_hr * 24.0,
+                    wall_hr * (float(steps_per_day) / float(preview_stride_steps)),
                     t2_k_override=hr_t2_sum / float(hr_cnt),
                     precip_mm_day_override=hr_precip_sum / float(hr_cnt),
                     olr_override=hr_olr_sum / float(hr_cnt),
@@ -3472,6 +3510,19 @@ def main() -> None:
                             f"{day_accum['p'] * inv_d:.3f}", f"{day_accum['gpp'] * inv_d:.3f}",
                             f"{day_accum['lai'] * inv_d:.3f}", f"{day_accum['ice'] * inv_d:.3f}", f"{wall_day:.2f}",
                         ])
+                if daily_2d_enabled and day_t2_2d_sum is not None and day_2d_cnt > 0:
+                    inv_2d = 1.0 / float(day_2d_cnt)
+                    t2_c_np = (day_t2_2d_sum * inv_2d - 273.15).detach().cpu().numpy()
+                    pr_np = (day_pr_2d_sum * inv_2d).detach().cpu().numpy()
+                    t2_q = np.clip(np.rint(np.nan_to_num(t2_c_np, nan=0.0) * 100.0), -32767, 32767).astype("<i2")
+                    pr_q = np.clip(np.rint(np.nan_to_num(pr_np, nan=0.0) * 100.0), 0, 65535).astype("<u2")
+                    with open(daily_2d_bin, "ab") as f_bin:
+                        f_bin.write(np.array([float(diag.sim_time_days)], dtype="<f8").tobytes())
+                        f_bin.write(t2_q.tobytes())
+                        f_bin.write(pr_q.tobytes())
+                    day_t2_2d_sum = None
+                    day_pr_2d_sum = None
+                    day_2d_cnt = 0
                 if int(round(day_num)) % 10 == 0 or step_in_yr == steps_per_year:
                     print(
                         f"[{diag.date_str} | Y{year:02d} D{day_num:5.1f}] Ts={ts_m:6.2f} K | NetTOA={asr_m - olr_m:+5.2f} | "

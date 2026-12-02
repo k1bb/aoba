@@ -95,7 +95,7 @@ $$
 
 ### 1.4 軌道日射幾何と太陽天頂角 (`src/aoba/radiation.py`, `src/aoba/coupled_model.py`)
 
-Berger (1978) および Davis et al. (2017) に基づき、春分点（真近点角 $\nu_0 = -\varpi$）における離心近点角 $E_0$ を起点として、季節端数 $f_{\mathrm{yr}}$ における平均近点角 $M$、離心率 $e$ に関する 3 次中心差展開による真近点角 $\nu$ および真太陽黄経 $\lambda_s$ を求める：
+Berger (1978) および Davis et al. (2017) に基づき、春分点（真近点角 $\nu_0 = -\varpi$）における離心近点角 $E_0$ を起点として、季節端数 $f_{\mathrm{yr}}$ における平均近点角 $M$、ケプラー方程式 $E - e\sin E = M$ の 3 反復 Newton–Raphson 解による離心近点角 $E$、真近点角 $\nu$ および真太陽黄経 $\lambda_s$ を求める：
 
 $$
 \begin{aligned}
@@ -106,8 +106,8 @@ $$
 
 $$
 \begin{aligned}
-\nu &= M + \left(2e - \frac{1}{4}e^3\right)\sin M + \frac{5}{4}e^2\sin(2M) + \frac{13}{12}e^3\sin(3M), \\
-\lambda_s &= \nu + \varpi
+E_{n+1} &= E_n - \frac{E_n - e\sin E_n - M}{1 - e\cos E_n}, \\
+\nu &= 2\operatorname{atan2}\!\left(\sqrt{1 + e}\sin\frac{E}{2},\ \sqrt{1 - e}\cos\frac{E}{2}\right), \qquad \lambda_s = \nu + \varpi
 \end{aligned} \tag{1.7}
 $$
 
@@ -294,7 +294,7 @@ $$
 e_{sw}(T) = 611.2\exp\!\left(\frac{17.67(T - 273.15)}{T - 29.65}\right), \qquad e_{si}(T) = 611.2\exp\!\left(\frac{21.8745584(T - 273.15)}{T - 7.66}\right) \tag{3.4}
 $$
 
-$T_{00n} = 253.15\ \mathrm{K}$ から $T_{0n} = 273.16\ \mathrm{K}$ の混合相域では区分線形液相割合 $\omega_n(T)$ により混合相飽和混合比 $q_{\mathrm{sat}}(T, p)$ および厳密な温度微分 $\partial q_{\mathrm{sat}}/\partial T$ を与える（Khairoutdinov & Randall, 2003, Eqs. A8–A14）：
+$T_{00n} = 240.15\ \mathrm{K}$ から $T_{0n} = 273.16\ \mathrm{K}$ の混合相域では区分線形液相割合 $\omega_n(T)$ により混合相飽和混合比 $q_{\mathrm{sat}}(T, p)$ および厳密な温度微分 $\partial q_{\mathrm{sat}}/\partial T$ を与える（Khairoutdinov & Randall, 2003, Eqs. A8–A14）：
 
 $$
 \omega_n(T) = \operatorname{clamp}\!\left(\frac{T - T_{00n}}{T_{0n} - T_{00n}},\ 0,\ 1\right), \qquad q_{sx}(T, p) = \frac{\varepsilon_w e_{sx}(T)}{\max(p - e_{sx}(T),\ 0.05 p)}, \qquad q_{\mathrm{sat}} = \omega_n q_{sw} + (1 - \omega_n) q_{si} \tag{3.5}
@@ -885,10 +885,11 @@ L &= \big(L_S^{-1} + L_T^{-1} + L_B^{-1}\big)^{-1}
 \end{aligned} \tag{6.7}
 $$
 
-浮力振動数 $N^2$ は乾燥仮温位係数 $\beta_\theta = 1 + \delta_v q_n$ および $\beta_q = \delta_v\theta$ を用いて評価し（$L_B$ 用の $N^2_{\mathrm{init}}$ のみ格子スケール雲指標 $q_c > 10^{-6}$ を参照）、Level-2 平衡強度 $q_2^2$ との比 $\alpha_c$ から Level-2.5 安定度関数 $(S_M, S_H)$ および渦拡散係数 $(K_M, K_H)$（$[0, 500]\ \mathrm{m^2\ s^{-1}}$ に有界化）を求める：
+浮力振動数 $N^2$ は、不飽和層では凝結物荷重を含む仮温位係数、雲層（$r_{\mathrm{grid}} = \mathbb{I}(q_c + q_i > 10^{-6})$）では飽和水蒸気調節係数 $(a_{\mathrm{cond}}, b_{\mathrm{cond}}, c_{\mathrm{cond}})$ を含む $\beta_\theta, \beta_q$ により評価し、Level-2 平衡強度 $q_2^2$ との比 $\alpha_c$ から Level-2.5 安定度関数 $(S_M, S_H)$ および渦拡散係数 $(K_M, K_H)$（$[0, 500]\ \mathrm{m^2\ s^{-1}}$ に有界化）を求める：
 
 $$
 \begin{aligned}
+\beta_\theta &= 1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i) - \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, b_{\mathrm{cond}}\, c_{\mathrm{cond}}, \qquad \beta_q = \delta_v\theta + \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, c_{\mathrm{cond}}, \\
 N^2 &= \frac{g}{\theta}\left(\beta_\theta\frac{\partial \theta_l}{\partial z} + \beta_q\frac{\partial q_n}{\partial z}\right), \\
 q_2^2 &= B_1 L^2 S_{M2}(1 - R_f) S^2, \qquad \alpha_c = \min\!\left(\frac{q}{q_2},\ 1\right), \\
 K_M &= \min(L q S_M,\ 500), \qquad K_H = \min(L q S_H,\ 500)
@@ -1568,7 +1569,7 @@ $$
 $$
 \begin{aligned}
 k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = \rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
-\tau_{\mathrm{sat},k} &= \frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k H_{nc}^2}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
+\tau_{\mathrm{sat},k} &= H_{nc}^2\,\frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
 \end{aligned} \tag{8.9}
 $$
 
@@ -1614,7 +1615,7 @@ Q_{\mathrm{conv}} &= \max\!\left(\frac{\theta_m^{\mathrm{post}} - \theta_m^{\mat
 \end{aligned} \tag{8.13}
 $$
 
-`enable_superparam = false` とすると埋め込み CRM をバイパスし、全球 SCVT 非静力学格子単独で雲解像シミュレーションを実行する。
+`enable_superparam = false` とすると埋め込み CRM をバイパスし、親格子柱上で放射加熱・1 次元 MYNN レベル 2.5 鉛直乱流混合および指定雲微物理スキームを直接積分して整合的な地表面・運動量傾向を結合する単独全球 SCVT 非静力学クラウド解像シミュレーションを実行する。
 
 | 結合モード (`enable_superparam`) | 構造 | 利点 | 制約・留意点 |
 | :--- | :--- | :--- | :--- |
@@ -1781,11 +1782,11 @@ $$
 
 ここで解像度適応型発散減衰項 $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ は追加カーネルなしで Bernoulli ポテンシャル $p_{\mathrm{hyd}}/\rho_0 + K$ に統合されており、非発散の地衡流・中規模渦を一切減衰させずに C-grid Hollingsworth–Bernoulli 発散不安定を抑止する。
 
-5. **解像度適応 GM90・Fox-Kemper サブメソ再成層・FCT-$z^*$ 移流・回転 Redi 拡散・増分陰的鉛直拡散**：中立面勾配 $S_x$（$|S_x| \le 10^{-2}$、境界層内線形テーパ）に対し、Hallberg (2013) のロスビー変形半径 $L_d$ 適応 GM90 流れ関数 $\Psi_{\mathrm{GM}}$（$\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$）と Fox-Kemper et al. (2008, Eq. 5; 2011) の混合層サブメソ渦流れ関数 $\Psi_{\mathrm{MLE}}$ の和からボーラス速度 $u_{\mathrm{GM},k}$ を得る。トレーサ輸送は $z^*$ 座標（層厚 $h^*_k$・相対鉛直流 $w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017）上の偏差形式 Zalesak FCT 移流および完全回転 Redi 等密度面拡散（$\kappa_{\mathrm{Redi}} = 1000\ \mathrm{m^2\ s^{-1}}$、対角鉛直項 $K_{v,\mathrm{Redi}} \propto S_x^2$ は陰解法へ組込）で積分し、鉛直拡散は float32 桁落ちドリフトを完全排除する増分形式＋厳密テレスコーピングフラックス再構成＋Neumaier/Kahan 加算で解く：
+5. **解像度適応 GM90・Fox-Kemper サブメソ再成層・FCT-$z^*$ 移流・回転 Redi 拡散・増分陰的鉛直拡散**：中立面勾配 $S_x$（$|S_x| \le 10^{-2}$、境界層内線形テーパ）に対し、Hallberg (2013) のロスビー変形半径 $L_d$ 適応 GM90 流れ関数 $\Psi_{\mathrm{GM}}$（$\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$）と Fox-Kemper et al. (2008, Eq. 5; 2011) の混合層サブメソ渦流れ関数 $\Psi_{\mathrm{MLE}}$ の和からボーラス速度 $u_{\mathrm{GM},k}$ を得る。トレーサ輸送は $z^*$ 座標（層厚 $h^*_k$・相対鉛直流 $w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017）上の偏差形式 Zalesak FCT 移流および完全回転 Redi 等密度面拡散（$\kappa_{\mathrm{Redi}} = 1000\ \mathrm{m^2\ s^{-1}}$、既定は全域一定、`enable_ogcm_scale_aware_redi = true` 時は GM90 と同じ Hallberg 因子を乗算；対角鉛直項 $K_{v,\mathrm{Redi}} \propto S_x^2$ は陰解法へ組込）で積分し、鉛直拡散は float32 桁落ちドリフトを完全排除する増分形式＋厳密テレスコーピングフラックス再構成＋Neumaier/Kahan 加算で解く：
 
 $$
 \begin{aligned}
-\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \\
+\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad K_{\mathrm{Redi},e} = \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \\
 \Psi_{\mathrm{MLE}} &= C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
 u_{\mathrm{GM},k} &= -\frac{\Psi_{k+1/2} - \Psi_{k-1/2}}{h_{e,k}}, \qquad h^*_k = h_{c,k}\left(1 + \frac{\eta}{H}\right), \qquad (I + L)\Delta q = -L q
 \end{aligned} \tag{9.7}
@@ -1839,7 +1840,7 @@ $$
 
 ### 9.7 5 カテゴリ ITD・EVP 力学海氷 (`src/aoba/seaice_evp.py`)
 
-`enable_seaice_evp_itd = true` 時、海氷面積・体積 $(a_n, v_n)$ を 5 氷厚カテゴリ（境界 $0, 0.6, 1.4, 2.4, 3.6, \infty\ \mathrm{m}$）で予報する。熱力学質量変化の同期後にカテゴリ再配分（rebinning）および総被覆率 $A = \sum_n a_n > 1$ 時の機械的リジング（カテゴリ $n\to n+1$ へ厚さを 2 倍化して体積保存移動）を実行し、Hibler (1979) 圧縮強度 $P$（$P^* = 2.75\times 10^4\ \mathrm{N\ m^{-2}}$, $C^* = 20$, 楕円軸比 $e = 2$）のもとで $N_{\mathrm{EVP}} = 24$ サブサイクルの EVP 内部応力緩和（$T_{\mathrm{damp}} = 0.36\Delta t$, Hunke & Dukowicz, 1997, Eqs. 16–17）と 2 段半陰的中点法による海氷運動量方程式を融合 GPU カーネルで解く：
+`enable_seaice_evp_itd = true` 時、海氷面積・体積 $(a_n, v_n)$ を 5 氷厚カテゴリ（境界 $0, 0.6, 1.4, 2.4, 3.6, \infty\ \mathrm{m}$）で予報する。熱力学質量変化の同期（側方結氷の開水面・薄氷面積への Hibler (1979) 配分を含む）後にカテゴリ再配分（rebinning）および総被覆率 $A = \sum_n a_n > 1$ 時の機械的リジング（カテゴリ $n\to n+1$ へ厚さを 2 倍化して体積保存移動）を実行し、Kreyscher et al. (2000) 面積重み付き降伏圧力および球面 Voronoi 歪み速度テンソル $\dot{\varepsilon}$ と Hibler (1979) 圧縮強度 $P$（$P^* = 2.75\times 10^4\ \mathrm{N\ m^{-2}}$, $C^* = 20$, 楕円軸比 $e = 2$）のもとで $N_{\mathrm{EVP}} = 24$ サブサイクルの EVP 内部応力緩和（$T_{\mathrm{damp}} = 0.36\Delta t$, Hunke & Dukowicz, 1997, Eqs. 16–17）と 2 段半陰的中点法による海氷運動量方程式を融合 GPU カーネルで解く：
 
 $$
 \begin{aligned}
@@ -1875,7 +1876,7 @@ Q &= Q_s\left(1 + \sqrt{1 + \frac{1}{Q_s(V_L/\hat{V}^N + \zeta^N)}}\right), \\
 \end{aligned} \tag{9.13}
 $$
 
-Holling Type III 動物プランクトン摂食、1 次・2 次枯死、$\mathrm{CaCO}_3$ レイン比 $r_{\mathrm{CaCO_3}} = 0.07$（アルカリ度 $-2\ \mathrm{eq/mol\ CaCO_3}$）、指数デトリタス再無機化、および無条件安定陰的沈降（$w_s = 15\ \mathrm{m\ d^{-1}}$、海底到達分は底層で海底 $\mathrm{CaCO}_3$ 溶解 `benth_caco3 = r_CaCO3 * benth_c` を含めて即時再無機化し、`+benth_caco3` を $\mathrm{DIC}$ へ、`+2 * benth_caco3` を $\mathrm{Alk}$ へ還元して完全保存）を融合 GPU カーネルで積分する。
+Holling Type III 動物プランクトン摂食、1 次・2 次枯死、$\mathrm{CaCO}_3$ レイン比 $r_{\mathrm{CaCO_3}} = 0.07$（アルカリ度 $-2\ \mathrm{eq/mol\ CaCO_3}$）、指数デトリタス再無機化、および無条件安定陰的沈降（$w_s = 15\ \mathrm{m\ d^{-1}}$、海底到達分は底層で海底 $\mathrm{CaCO}_3$ 溶解 `benth_caco3 = r_CaCO3 * benth_c` を含めて即時再無機化し、`+benth_caco3` を $\mathrm{DIC}$ へ、`+2 * benth_caco3` を $\mathrm{Alk}$ へ還元して完全保存）を融合 GPU カーネルで積分する。また大気・河川由来の硝酸態窒素流入には $-\Delta\mathrm{NO}_3$ のアルカリ度化学量論を適用し、ケイ酸塩風化無効時には河川重炭酸流入と輸出生産重み付き沿岸・遠洋 $\mathrm{CaCO}_3$ 埋没を全球収支で釣合わせる。
 
 2. **OMIP / mocsy 2.0 表層炭酸平衡と Wanninkhof (2014) 大気海洋 $\mathrm{CO}_2$ 交換（Orr & Epitalon, 2015; Orr et al., 2017）**：Lueker et al. (2000) の $K_1, K_2$、Dickson (1990) の $K_B$、Uppström (1974) の全ホウ素 $B_T$、Millero (1995) の $K_W$ を用い、float32 アンダーフローを回避するスケール変数 $x = [\mathrm{H}^+]\times 10^8$ の 7 回有界 Newton–Raphson 反復で $A_T(x) = A_{\mathrm{obs}}$ を解き、Weiss (1974) / Weiss & Price (1980) 溶解度と Wanninkhof (2014) ガス交換速度 $k_w$ から正味吸収フラックス $f_{g\mathrm{CO_2}}$ を算出する：
 
@@ -1933,7 +1934,7 @@ f_{\mathrm{seas}}(\phi, \mathrm{DOY}) &= 1 + 0.16\sin\phi\cos\!\left(\frac{2\pi(
 \end{aligned} \tag{10.1}
 $$
 
-`o3_mode = "prognostic"`（融合 GPU カーネル `ozone_chem_col`）では、球殻空気質量因子 $\mathrm{AMF} = 35/\sqrt{1224\mu_0^2 + 1}$ 上の累積路程 $(S_{\mathrm{O_2}}, S_{\mathrm{O_3}})$ から Herzberg・Schumann–Runge・Hartley・Chappuis・UV-B の各光解離係数 $(J_{\mathrm{O_2}}, J_{\mathrm{O_3}}, J_{\mathrm{O(^1D)}})$ を算出し、JPL 評価 19（Burkholder et al., 2019）の Chapman 反応速度 $(k_2, k_3)$、成層圏 $\mathrm{NO}_x$（$\mathrm{N}_2\mathrm{O}$ 連動）・$\mathrm{HO}_x$（$q_v$ 連動）・極域成層圏雲 PSC（$T < 195\ \mathrm{K}$, $(\mathrm{eCl}/3.5)^2$ 依存）、対流圏 $\mathrm{CH}_4/\mathrm{LNO}_x/\text{山火事}/\text{BVOC}$ 前駆体生成（生物起源 VOC 放出を $F_{\mathrm{prec}} = F_{\mathrm{fire,C}} + 0.5\,F_{\mathrm{SOA}}$ として結合）と $\mathrm{O}(^1D)+\mathrm{H}_2\mathrm{O}$ 消滅、および Wesely (1989) 乾性沈着（海面 $0.0005$・裸地 $0.0008$・クチクラ $0.0018$・気孔 $0.0042\,\mu_0\ \mathrm{m\ s^{-1}}$）を合わせた奇酸素 Riccati 方程式を、桁落ちのない正平衡根 $\chi_{\mathrm{eq}}$ と厳密指数緩和で積分する：
+`o3_mode = "prognostic"`（融合 GPU カーネル `ozone_chem_col`）では、球殻空気質量因子 $\mathrm{AMF} = 35/\sqrt{1224\mu_0^2 + 1}$ 上の累積路程 $(S_{\mathrm{O_2}}, S_{\mathrm{O_3}})$ から Herzberg・Schumann–Runge・Hartley・Chappuis・UV-B の各光解離係数 $(J_{\mathrm{O_2}}, J_{\mathrm{O_3}}, J_{\mathrm{O(^1D)}})$ を算出し、11 年太陽 UV 倍率 $s_{\mathrm{UV}}$ を $J_{\mathrm{O_2}}$ へ直接乗じる。これに JPL 評価 19（Burkholder et al., 2019）の Chapman 反応速度 $(k_2, k_3)$、成層圏 $\mathrm{NO}_x$（$\mathrm{N}_2\mathrm{O}$ 連動）・$\mathrm{HO}_x$（$q_v$ 連動）・極域成層圏雲 PSC 不均一反応（$p \le 90\ \mathrm{hPa}$, $|\phi| > 48^\circ$, $T < 195\ \mathrm{K}$, $(\mathrm{eCl}/3.5)^2$ 依存）、対流圏 $\mathrm{CH}_4/\mathrm{LNO}_x/\text{山火事}/\text{BVOC}$ 前駆体生成（生物起源 VOC 放出を $F_{\mathrm{prec}} = F_{\mathrm{fire,C}} + 0.5\,F_{\mathrm{SOA}}$ として結合）と $\mathrm{O}(^1D)+\mathrm{H}_2\mathrm{O}$ 消滅、および Wesely (1989) 乾性沈着（海面 $0.0005$・裸地 $0.0008$・クチクラ $0.0018$・気孔 $0.0042\,\mu_0\ \mathrm{m\ s^{-1}}$）を合わせた奇酸素 Riccati 方程式を、桁落ちのない正平衡根 $\chi_{\mathrm{eq}}$ と厳密指数緩和で積分する：
 
 $$
 \begin{aligned}
@@ -1942,7 +1943,7 @@ $$
 \end{aligned} \tag{10.2}
 $$
 
-その後、境界層最下 6 層の対保存陰的鉛直混合（$h_{\mathrm{PBL}} = 1500\ \mathrm{m}$）、および成層圏火山硫酸表面積密度 $\mathrm{SAD}$（Solomon et al., 1996）と 11 年太陽 UV 倍率 $s_{\mathrm{UV}}$ の指数摂動を適用する。
+その後、境界層最下 6 層の対保存陰的鉛直混合（$h_{\mathrm{PBL}} = 1500\ \mathrm{m}$）、および成層圏火山硫酸表面積密度 $\mathrm{SAD}$（Solomon et al., 1996）による不均一反応損失を適用する。
 
 #### 10.2.1 ハイトップ中間圏・非 LTE 放射・予報 $\mathrm{NO}_x \leftrightarrow \mathrm{O}_3$ 双方向結合・夜光雲 (`src/aoba/mesosphere.py`)
 
@@ -1987,7 +1988,7 @@ F_{\mathrm{dust}} &= T_{\mathrm{emis}}\,f_m\,\alpha\,Q_s\sum M_{i,j}
 \end{aligned} \tag{10.3}
 $$
 
-大気柱内では、CLM5 3 対数正規発生源分布（Table 31.1）に基づき全放出量 $F_{\mathrm{dust}}$ を独立に SCVT FCT 移流される 2 粒径モード、すなわち長距離輸送を担う微細モード $q_{\mathrm{dust,fine}}$（$0.1\text{–}2.5\ \mathrm{\mu m}$、放出比 $f_{\mathrm{fine}} = 0.208$）と発生源近傍で速やかに沈降する粗大モード $q_{\mathrm{dust,coarse}}$（$2.5\text{–}10\ \mathrm{\mu m}$、放出比 $f_{\mathrm{coarse}} = 0.792$）へ分離し、全ダスト質量比 $q_{\mathrm{dust}} = q_{\mathrm{dust,fine}} + q_{\mathrm{dust,coarse}}$ を保持する。各モードに対し最下層注入・対保存陰的 PBL 混合（$h_{\mathrm{PBL}} = 1200\ \mathrm{m}$）・トップダウン陰的重力沈降および乾性沈着・厳密指数湿性洗浄を融合 GPU カーネルで積分する：
+大気柱内では、CLM5 3 対数正規発生源分布（Table 31.1）に基づき全放出量 $F_{\mathrm{dust}}$ を独立に SCVT FCT 移流される 2 粒径モード、すなわち長距離輸送を担う微細モード $q_{\mathrm{dust,fine}}$（$0.1\text{–}2.5\ \mathrm{\mu m}$、放出比 $f_{\mathrm{fine}} = 0.208$）と発生源近傍で速やかに沈降する粗大モード $q_{\mathrm{dust,coarse}}$（$2.5\text{–}10\ \mathrm{\mu m}$、放出比 $f_{\mathrm{coarse}} = 0.792$）へ分離し、全ダスト質量比 $q_{\mathrm{dust}} = q_{\mathrm{dust,fine}} + q_{\mathrm{dust,coarse}}$ を保持する。各モードに対し最下層注入・対保存陰的 PBL 混合（$h_{\mathrm{PBL}} = 1200\ \mathrm{m}$）・トップダウン陰的重力沈降および地表面乾性沈着・対流圏（$z < 14\ \mathrm{km}$）限定の厳密指数湿性洗浄を融合 GPU カーネルで積分する：
 
 $$
 \begin{aligned}
@@ -2096,7 +2097,7 @@ R_{\mathrm{evap,ocn},x} &= \frac{\alpha_{\ell,\mathrm{sfc},x}^{-1} - h R_{0,x}}{
 \end{aligned} \tag{10.10}
 $$
 
-海面蒸発には Craig & Gordon (1965) および Merlivat & Jouzel (1979) の風速依存動的分別（滑面域 $U_{10} < 7\ \mathrm{m\ s^{-1}}$ で $k_{18}=0.0060$、粗面域 $U_{10} \ge 7\ \mathrm{m\ s^{-1}}$ で $k_{18}=\operatorname{clamp}(0.000285\,U_{10}+0.00082, 0.0028, 0.012)$、$k_{\mathrm{D}} = 0.88\,k_{18}$）を適用し、陸面蒸発散は非分別蒸散（$1 - f_{\mathrm{bare}}$）と Craig–Gordon 分別を伴う裸地土壌蒸発（$f_{\mathrm{bare}} = \exp(-0.5\,\mathrm{LAI})$, $k_{18,\mathrm{soil}} = 0.0120$）に分離する。凝結除去による同位体枯渇は厳密 Rayleigh 蒸留解析解で更新し、降雪 $\delta^{18}\mathrm{O}_{\mathrm{snow}}, \delta\mathrm{D}_{\mathrm{snow}}$ を氷床コア比較用診断場へ質量加重積算する：
+海面蒸発には Craig & Gordon (1965) および Merlivat & Jouzel (1979) の風速依存動的分別（滑面域 $U_{10} < 7\ \mathrm{m\ s^{-1}}$ で $k_{18}=0.0060$、粗面域 $U_{10} \ge 7\ \mathrm{m\ s^{-1}}$ で $k_{18}=\operatorname{clamp}(0.000285\,U_{10}+0.00082, 0.0028, 0.012)$、$k_{\mathrm{D}} = 0.88\,k_{18}$）を適用し、陸面蒸発散は非分別蒸散（$1 - f_{\mathrm{bare}}$）と Craig–Gordon 分別を伴う裸地土壌蒸発（$f_{\mathrm{bare}} = \exp(-0.5\,\mathrm{LAI})$, $k_{18,\mathrm{soil}} = 0.0120$）に分離する。対流圏（$z < 14\ \mathrm{km}$）の凝結除去による同位体枯渇は、凝結前比湿比に対する層別残存比 $f_{\mathrm{rem},k} = q_{v,k}^{\mathrm{new}}/q_{v,k}^{\mathrm{old}}$（または気柱降水消費量近似）に基づく厳密 Rayleigh 蒸留解析解で更新し、降雪 $\delta^{18}\mathrm{O}_{\mathrm{snow}}, \delta\mathrm{D}_{\mathrm{snow}}$ を氷床コア比較用診断場へ上限 $\mathrm{SWE}_{\max} = 1000\ \mathrm{kg\ m^{-2}}$ で質量加重積算する：
 
 $$
 \begin{aligned}
@@ -2105,13 +2106,13 @@ R_{k,x}^{n+1} &= R_{k,x}^n\,f_{\mathrm{rem}}^{\alpha_{\mathrm{eff},k,x} - 1}
 \end{aligned} \tag{10.11}
 $$
 
-未飽和な雲底下大気中を落下する液相雨滴には Stewart (1975) / Risi et al. (2008) の部分再蒸発・拡散交換（$f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$）と最下層水蒸気への質量保存還元を適用し、熱帯雨量効果および乾燥域での降水重水素過剰低下を再現する：
+未飽和な雲底下大気中を落下する液相雨滴には Stewart (1975) / Risi et al. (2008) の部分再蒸発・拡散交換（$f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$）、最下層水蒸気平衡比 $\alpha_{\ell,0,x} R_{0,x}$ への同位体拡散平衡混合 $f_{\mathrm{eq}}$、および最下層水蒸気への質量保存還元を適用し、熱帯雨量効果および乾燥域での降水重水素過剰低下を再現する：
 
 $$
 \begin{aligned}
 f_{\mathrm{reevap}} &= \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\,\operatorname{clamp}\!\left(\frac{0.35(1 - h_{\mathrm{sub}})}{1 + P_{\mathrm{rain}}/P_{\mathrm{ref}}},\ 0,\ 0.45\right), \\
 \gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \qquad \beta_x = \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \\
-R_{\mathrm{drop},x} &= \gamma_x R_{0,x} + (R_{\mathrm{cond},x} - \gamma_x R_{0,x})\,f_{\mathrm{drop}}^{\beta_x}
+R_{\mathrm{drop},x} &= (1 - f_{\mathrm{eq}})\Big[\gamma_x R_{0,x} + (R_{\mathrm{cond},x} - \gamma_x R_{0,x})\,f_{\mathrm{drop}}^{\beta_x}\Big] + f_{\mathrm{eq}}\,\alpha_{\ell,0,x} R_{0,x}
 \end{aligned} \tag{10.12}
 $$
 
@@ -2150,13 +2151,13 @@ $$
 
 ### 11.2 解析的ミランコビッチ軌道進化 (`src/aoba/planetary_geochem.py`)
 
-`enable_milankovitch_orbit = true` 時、J2000 基準経過時間 $t\ [\mathrm{kyr}]$（開始時期 `milankovitch_start_kyr`, 例 LGM `-21.0`）に対し Berger (1978) / Laskar et al. (2004) の 5 項三角級数により離心率 $e(t)$（周期 $405.0, 94.9, 123.8, 98.9, 131.2\ \mathrm{kyr}$）、黄道傾斜角 $\varepsilon(t)$（周期 $41.00, 39.73, 53.62, 40.52, 28.91\ \mathrm{kyr}$）および近日点黄経 $\varpi(t)$（周期 $21.74\ \mathrm{kyr}$）を連続更新する：
+`enable_milankovitch_orbit = true` 時、J2000 基準経過時間 $t_{\mathrm{kyr}}\ [\mathrm{kyr}]$（1950.0 CE 基準年 $t_{1950} = 1000\,t_{\mathrm{kyr}} + 50\ \mathrm{yr}$、開始時期 `milankovitch_start_kyr`, 例 LGM `-21.0`）に対し Berger (1978, Tables 2 & 4) の 19 項離心率級数および 15 項黄道傾斜角級数により離心率 $e(t)$、黄道傾斜角 $\varepsilon(t)$ および近日点黄経 $\varpi(t)$ を連続更新する：
 
 $$
 \begin{aligned}
-e(t) &= 0.0278 + \sum_{j=1}^5 A_{e,j}\cos\!\left(\frac{2\pi t}{P_{e,j}} + \phi_{e,j}\right), \\
-\varepsilon(t) &= 23.320^\circ + \sum_{j=1}^5 A_{\varepsilon,j}\cos\!\left(\frac{2\pi t}{P_{\varepsilon,j}} + \phi_{\varepsilon,j}\right), \\
-\varpi(t) &= \left(283.0^\circ + 360^\circ\frac{t}{21.74}\right)\bmod 360^\circ
+(e\sin\tilde{\omega},\ e\cos\tilde{\omega}) &= \sum_{j=1}^{19} M_j\big(\sin(g_j t_{1950} + \beta_j),\ \cos(g_j t_{1950} + \beta_j)\big), \qquad e(t) = \sqrt{(e\sin\tilde{\omega})^2 + (e\cos\tilde{\omega})^2}, \\
+\varepsilon(t) &= 23.320556^\circ + \sum_{j=1}^{15} A_j\cos(f_j t_{1950} + \delta_j), \\
+\varpi(t) &= \left(\operatorname{atan2}(e\sin\tilde{\omega},\ e\cos\tilde{\omega}) + \psi_0 t_{1950} + \zeta + 180^\circ\right)\bmod 360^\circ
 \end{aligned} \tag{11.4}
 $$
 
@@ -2171,7 +2172,7 @@ $$
 | `"snowball_earth"` | $S_0=1280$, $\mathrm{CO}_2=200\ \mathrm{ppmv}$, 風化・SNICAR 有効 | 海洋 $m_{\mathrm{ice}}=2750\ \mathrm{kg\ m^{-2}}$ ($\sim 3\ \mathrm{m}$), $T_{\mathrm{ice}}=245\ \mathrm{K}$; 陸 $\mathrm{SWE}=120$ | Pierrehumbert et al. (2011) |
 | `"tidally_locked"` | `enable_tidal_lock=true`, $P_{\mathrm{rot}}=10\ \mathrm{d}$, $\varepsilon=e=0$, 日周無効 | 100% 海洋・平坦 | Yang et al. (2013) |
 | `"trappist1e"` | `enable_tidal_lock=true`, $S_0=900$, $P_{\mathrm{rot}}=6.101\ \mathrm{d}$, $\mathrm{CO}_2=1000\ \mathrm{ppmv}$ | 100% 海洋・平坦 | Turbet et al. (2018); Fauchez et al. (2020) |
-| `"mars_like"` | $S_0=589$, $\Omega=7.0882\times 10^{-5}$, $\varepsilon=25.19^\circ$, $e=0.0934$, $\mathrm{CO}_2=4\%$ | 100% 乾燥裸地 ($\sigma_{\mathrm{topo}}=150\ \mathrm{m}, T=218\ \mathrm{K}, w_\ell=0.005, \mathrm{LAI}=0$) | — |
+| `"mars_like"` | $S_0=589$, $g=3.711\ \mathrm{m\ s^{-2}}$, $R_p=3389.5\ \mathrm{km}$, $p_{\mathrm{ref}}=610\ \mathrm{Pa}$, $\Omega=7.0882\times 10^{-5}$, $\varepsilon=25.19^\circ$, $e=0.0934$, $X_{\mathrm{O_2}}=0.0013$, $\mathrm{CO}_2=4\%$ | 100% 乾燥裸地 ($\sigma_{\mathrm{topo}}=150\ \mathrm{m}, T=218\ \mathrm{K}, w_\ell=0.005, \mathrm{LAI}=0$) | — |
 | `"pangaea"` | `use_earth2014=false`, $S_0=1333$, $\mathrm{CO}_2=1137.2\ \mathrm{ppmv}$ | 6分解像度 250 Ma ペルム–三畳紀境界実復元 PaleoDEM（陸面積比 28.6%・テチス/パンサラッサ海底地形・Lott–Miller サブグリッド地形統計）・一様初期陸面 | Scotese & Wright (2018) |
 
 `enable_tidal_lock = true` 時、太陽天頂角余弦は太陽直下経度 $\lambda_{\mathrm{sub}}$（`substellar_lon_deg`）に対し定常分布となる：

@@ -117,13 +117,17 @@ def step_trace_gas_cycle(
         rh64 = torch.clamp(rh_kgc_m2s.detach().cpu().to(torch.float64), min=0.0)
         a_lc = _area_for(rh64)
         sat = torch.clamp(w_liq_soil_top.detach().cpu().to(torch.float64) / SOIL_POROSITY, 0.0, 1.0)
-        if sat.shape[0] != rh64.shape[0]:
-            sat = sat.unsqueeze(1).expand(a_host.shape[0], rh64.shape[0] // a_host.shape[0]).reshape(-1)
+        if sat.shape[0] > rh64.shape[0] and (sat.shape[0] % rh64.shape[0] == 0):
+            sat = sat.reshape(rh64.shape[0], sat.shape[0] // rh64.shape[0]).mean(dim=1)
+        elif sat.shape[0] < rh64.shape[0] and (rh64.shape[0] % sat.shape[0] == 0):
+            sat = sat.unsqueeze(1).expand(sat.shape[0], rh64.shape[0] // sat.shape[0]).reshape(-1)
         anoxic = torch.clamp((sat - 0.65) / 0.35, 0.0, 1.0) ** 2
         if f_wetland_sub is not None:
             fw64 = torch.clamp(f_wetland_sub.detach().cpu().to(torch.float64), 0.0, 1.0)
-            if fw64.shape[0] != rh64.shape[0]:
-                fw64 = fw64.unsqueeze(1).expand(a_host.shape[0], rh64.shape[0] // a_host.shape[0]).reshape(-1)
+            if fw64.shape[0] > rh64.shape[0] and (fw64.shape[0] % rh64.shape[0] == 0):
+                fw64 = fw64.reshape(rh64.shape[0], fw64.shape[0] // rh64.shape[0]).mean(dim=1)
+            elif fw64.shape[0] < rh64.shape[0] and (rh64.shape[0] % fw64.shape[0] == 0):
+                fw64 = fw64.unsqueeze(1).expand(fw64.shape[0], rh64.shape[0] // fw64.shape[0]).reshape(-1)
             anoxic = torch.clamp(0.5 * anoxic + 0.5 * fw64, 0.0, 1.0)
         # Convert kg C m^-2 s^-1 -> Tg CH4 yr^-1 (16.0425 / 12.011 = 1.3356)
         emis_wet_tg = float((rh64 * anoxic * a_lc).sum().item() * SEC_PER_YEAR * 1.0e-9 * CH4_WETLAND_FRAC * 1.3356)

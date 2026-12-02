@@ -221,9 +221,9 @@ def test_richardson_shear_and_topographic_tidal_mixing() -> None:
     # Build two identical oceans: one with strong vertical shear, one at rest
     ogcm_rest = init_ogcm_state(sfc, mesh, nz_ocn=12)
     ogcm_shear = init_ogcm_state(sfc, mesh, nz_ocn=12)
-    # Inject strong upper-thermocline vertical velocity shear (equatorial undercurrent style)
-    ogcm_shear.u_edge[2] = 0.60 * ogcm_shear.wet_e[2].to(torch.float32)
-    ogcm_shear.u_edge[3] = -0.60 * ogcm_shear.wet_e[3].to(torch.float32)
+    # Inject strong upper-thermocline zonal velocity shear (equatorial undercurrent style)
+    ogcm_shear.u_edge[2] = 0.85 * mesh.east_normal_edge * ogcm_shear.wet_e[2].to(torch.float32)
+    ogcm_shear.u_edge[3] = -0.85 * mesh.east_normal_edge * ogcm_shear.wet_e[3].to(torch.float32)
 
     zeros = torch.zeros(mesh.n_cells)
     sfc_rest = init_surface_state(mesh.surf_type, t_init=290.0)
@@ -519,6 +519,42 @@ def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
     de_f32 = (c_ml_o.double() * (m.ocn_sfc.t_ocean_ml.double() - t0) - C.L_F0 * (m.ocn_sfc.m_seaice.double() - mi0)) * c.ocn_wet_area.double()
     leak_wm2 = float((e_atm_in - de_f32.sum().item()) / (1800.0 * m.mesh.area_cell.double().sum().item()))
     assert abs(leak_wm2) < 0.05, f"Coastal coupler global enthalpy leak too large: {leak_wm2:+.3f} W/m^2"
+
+
+def test_scale_aware_redi_edge_fields_and_conservation() -> None:
+    """Hallberg-scaled Redi: edge-field algebra, equatorial reduction, and heat/salt conservation."""
+    from aoba.ocean_ogcm import redi_edge_fields
+
+    # 1. Pure algebra of the edge fields (h_e and w_vor_edge carry K_Redi * R(L_d / dx))
+    r_e = torch.tensor([1.0, 0.5, 0.25, 0.1, 0.07])
+    cache = {"w_vor_edge": torch.arange(1.0, 6.0), "gm_scale_e": r_e, "redi_scale_on": False}
+    h_e = torch.full((3, 5), 2.0)
+    h_off, w_off = redi_edge_fields(cache, h_e)
+    assert h_off is h_e and torch.equal(w_off, cache["w_vor_edge"])
+    cache["redi_scale_on"] = True
+    h_on, w_on = redi_edge_fields(cache, h_e)
+    assert torch.allclose(h_on, h_e * r_e.unsqueeze(0)) and torch.allclose(w_on, cache["w_vor_edge"] * r_e)
+
+    # 2. Equatorial edges shrink relative to mid-latitude edges on an eddy-permitting-like mesh
+    mesh = build_scvt_mesh(glevel=4, device="cpu")
+    mesh.surf_type = torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int8)
+    mesh.z_bed = torch.full((mesh.n_cells,), -4000.0)
+    sfc = init_surface_state(mesh.surf_type, t_init=285.0)
+    ogcm = init_ogcm_state(sfc, mesh, nz_ocn=10)
+    zeros = torch.zeros(mesh.n_cells)
+    h_init, s_init = _total_heat_and_salt(ogcm, mesh)
+    for _ in range(4):
+        step_ogcm_voronoi(ogcm, sfc, mesh, zeros, zeros, zeros, zeros, zeros, zeros, zeros,
+                          dt=1800.0, enable_seaice_drift=False, enable_scale_aware_redi=True)
+    h_end, s_end = _total_heat_and_salt(ogcm, mesh)
+    assert abs(h_end - h_init) / abs(h_init) < 2.0e-5 and abs(s_end - s_init) / abs(s_init) < 2.0e-5
+    cache_live = ogcm._static_cache
+    assert bool(cache_live["redi_scale_on"])
+    lat_e = 0.5 * (mesh.lat_cell[mesh.cells_on_edge[:, 0]] + mesh.lat_cell[mesh.cells_on_edge[:, 1]])
+    r_live = cache_live["gm_scale_e"]
+    r_eq = float(r_live[lat_e.abs() < 0.10].mean())
+    r_mid = float(r_live[(lat_e.abs() > 0.70) & (lat_e.abs() < 0.90)].mean())
+    assert r_eq < r_mid - 0.05, f"Equatorial Redi factor not reduced: eq={r_eq:.3f}, mid={r_mid:.3f}"
 
 
 if __name__ == "__main__":

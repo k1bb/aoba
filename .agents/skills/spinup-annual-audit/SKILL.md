@@ -34,3 +34,36 @@ description: >-
    - **7. Global Conservation Closures**: `NetTOA` vs `dOHC + dE_ice` (`year_{N-1}` -> `year_N` `restart.pt` diff), `dS_vol`, NaN/Inf check.
 3. **Living Checklist Rule**: Whenever a new bug, bias, or drift mechanism is discovered during an audit, append the new diagnostic check to both this `SKILL.md` and `scripts/audit_spinup_year.py` before advancing to the next year.
 4. **Resolution Transition Gate**: Once all issues are resolved at `AG4z64 + OG7z64`, upgrade the atmosphere to production resolution `AG6z64 + OG7z64` (without an offline ocean-only phase) and continue annual audits for several more years until >= 20 total years and clean equilibrium/adjustment are confirmed.
+
+## Mandatory 5-Domain Audit Protocol (Zero-Omission Rule)
+
+Every annual audit and tuning report MUST explicitly evaluate and report **all five domains** using global means, key regional means, spatial RMSE against observations (`/S/data00/G5012/c0558/aoba_data/`), seasonality (JJA/DJF or 12-month cycle), and visual map inspection (`scripts/eval_picontrol_obs.py` 12-panel figure). **Never omit a domain or dismiss an anomaly as "still spinning up" without diagnosing its physical driver.**
+
+1. **SST & Ocean Dynamics (vs ERSSTv5 1854–1900)**:
+   - Global mean, bias, spatial RMSE; Warm Pool (`5S–5N, 120–165E`), Niño3 (`210–270E`), SouthOcn (`50–70S`), AntShelf (`65–78S`), and North Pacific (`30–50N`).
+   - Equatorial `0–300 m` thermocline `dT(1–200 m)`, meridional `2S–2N` jet (`u0`, `u_EUC`, `w_50m`), `WP |tau_x|`, and Walker `EP u250`.
+   - **Ocean Wet-Mask Invariant**: Always mask ocean diagnostics strictly on active wet cells (`ocn_h_bl > 0.1` or `wet_c`); never use `T > -5 °C`, which includes dry-cell `t_abyss = +1.35 °C`.
+
+2. **Sea Ice & Polar Stratification (vs HadISST1 ICE 1870–1900)**:
+   - Monthly NH and SH sea-ice area seasonal cycle (max, min, phase), thickness, and spatial extent.
+   - Southern Ocean (`50–78S`) DJF vs JAS `HBL`, `SST`, `SIC`, and `65–78S` halocline `S(1000 m) - S(1 m)` to guard against permanent Weddell polynya or summer `HBL < 15 m` collapse.
+
+3. **Precipitation & Water Cycle (vs GPCP v2.3)**:
+   - Global mean (`P`, `E`, `P-E`), Ann / JJA / DJF spatial RMSE, ITCZ/SPCZ structure, West Pacific Warm Pool, Amazon, Congo, Sahara arid-belt dryness (`< 300 mm/yr`), and monsoon seasonal shift.
+
+4. **Radiation & Clouds (vs CERES-EBAF Ed4.2.1)**:
+   - Global `ASR`, `OLR`, `NetTOA`, `CLT` (bias & spatial RMSE), `LWP`, `IWP`, `PRW`.
+   - Explicit **Land vs Ocean** and **Equator-to-Pole** ASR/OLR balance (check for `+30 W/m²` land/SO overheating or `−40 W/m²` tropical dark-cloud dipoles).
+
+5. **Terrestrial Vegetation & Carbon (Mandatory 5-Metric Gate — Zero Omission)**:
+   - **LAI** (vs CMIP6 piControl Ann/JJA/DJF RMSE + regional `Amazon`, `Congo`, `SE_Asia/MC`, `Sahara`, `Sahel`, `Savanna_Af`, `Temp_NH`, `Boreal_NH`, including JJA/DJF seasonality).
+   - **GPP & Carbon Use Efficiency** (vs FLUXCOM-X Ann/JJA/DJF RMSE + global `PgC/yr` + regional `CUE = NPP/GPP` and `Tcan` to catch tropical respiration blow-up).
+   - **Canopy Height (`h_canopy`)**: Verify both absolute magnitude (`Amazon/Congo 25–35 m`, `Boreal 14–22 m`, `Sahara < 3 m`) and biome ordering (**never allow `Boreal > Tropical Forest` inversion to pass unflagged**).
+   - **C3/C4 Balance (`f_c4`)**: Regional table + spatial map check (tropical rainforests `< 0.15`, savanna/Sahel `0.40–0.70`, temperate `< 0.15`, boreal `< 0.03`).
+   - **Evergreen/Deciduous Distribution (`f_evg`)**: Regional table + spatial map check (tropical rainforests `0.80–0.95`, temperate deciduous/mixed `0.35–0.55`, boreal evergreen conifer `0.60–0.80`, arid/savanna low).
+   - **Year-1 Spin-Up Non-Excuse Rule**: Even in Year 1, always diagnose `CUE`, `Tcan`, `w/S_root`, `phi_N`, direction of drift from initial state (`LAI=2.0, H=10 m`), and spatial pattern anomalies.
+
+## Automated Red-Flag & Pre-Launch Guards
+- **OSSP Shadow Gate**: Immediately halt and debug if `r < 0.80`, `dP > 10 mm/d`, `dU0 == 0.00 m/s`, or `dTh > 1.0 K` (e.g., high-top `theta_m` guard mis-rejecting teachers).
+- **Chem / Aerosol / Lightning Gate**: Flag `Dust == 0.00 g/m²` (arid-zone over-greening), `Fire > 5 PgC/yr`, or order-of-magnitude `Flash` jumps across `glevel`.
+- **TOML–Code Sync Guard**: Before launching any run after modifying physics defaults in `src/aoba/`, grep the active TOML for overridden keys (`t_ice_all`, `kappa_redi_horiz`, `shear_nu_0`, `cloud_sw_inhomog`, `enable_ogcm_scale_aware_redi`, etc.).

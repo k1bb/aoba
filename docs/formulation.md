@@ -95,7 +95,7 @@ where $Y$ is calendar year, $\mathrm{doy}$ is 1-based day of year, $N_{\mathrm{d
 
 ### 1.4 Orbital Solar Geometry and Zenith Angle (`src/aoba/radiation.py`, `src/aoba/coupled_model.py`)
 
-Following Berger (1978) and Davis et al. (2017), starting from the eccentric anomaly $E_0$ at vernal equinox ($\nu_0 = -\varpi$), the mean anomaly $M$, third-order equation-of-center true anomaly $\nu$, and true solar longitude $\lambda_s$ are evaluated as:
+Following Berger (1978) and Davis et al. (2017), starting from the eccentric anomaly $E_0$ at vernal equinox ($\nu_0 = -\varpi$), the mean anomaly $M$, eccentric anomaly $E$ solved via three-iteration Newton–Raphson solution of Kepler's equation $E - e\sin E = M$, true anomaly $\nu$, and true solar longitude $\lambda_s$ are evaluated as:
 
 $$
 \begin{aligned}
@@ -106,8 +106,8 @@ $$
 
 $$
 \begin{aligned}
-\nu &= M + \left(2e - \frac{1}{4}e^3\right)\sin M + \frac{5}{4}e^2\sin(2M) + \frac{13}{12}e^3\sin(3M), \\
-\lambda_s &= \nu + \varpi
+E_{n+1} &= E_n - \frac{E_n - e\sin E_n - M}{1 - e\cos E_n}, \\
+\nu &= 2\operatorname{atan2}\!\left(\sqrt{1 + e}\sin\frac{E}{2},\ \sqrt{1 - e}\cos\frac{E}{2}\right), \qquad \lambda_s = \nu + \varpi
 \end{aligned} \tag{1.7}
 $$
 
@@ -294,7 +294,7 @@ $$
 e_{sw}(T) = 611.2\exp\!\left(\frac{17.67(T - 273.15)}{T - 29.65}\right), \qquad e_{si}(T) = 611.2\exp\!\left(\frac{21.8745584(T - 273.15)}{T - 7.66}\right) \tag{3.4}
 $$
 
-Across the mixed-phase transition zone ($T_{00n} = 253.15\ \mathrm{K}$ to $T_{0n} = 273.16\ \mathrm{K}$), a piecewise-linear liquid fraction $\omega_n(T)$ defines the mixed-phase saturation mixing ratio $q_{\mathrm{sat}}(T, p)$ and exact derivative $\partial q_{\mathrm{sat}}/\partial T$ (Khairoutdinov & Randall, 2003, Eqs. A8–A14):
+Across the mixed-phase transition zone ($T_{00n} = 240.15\ \mathrm{K}$ to $T_{0n} = 273.16\ \mathrm{K}$), a piecewise-linear liquid fraction $\omega_n(T)$ defines the mixed-phase saturation mixing ratio $q_{\mathrm{sat}}(T, p)$ and exact derivative $\partial q_{\mathrm{sat}}/\partial T$ (Khairoutdinov & Randall, 2003, Eqs. A8–A14):
 
 $$
 \omega_n(T) = \operatorname{clamp}\!\left(\frac{T - T_{00n}}{T_{0n} - T_{00n}},\ 0,\ 1\right), \qquad q_{sx}(T, p) = \frac{\varepsilon_w e_{sx}(T)}{\max(p - e_{sx}(T),\ 0.05 p)}, \qquad q_{\mathrm{sat}} = \omega_n q_{sw} + (1 - \omega_n) q_{si} \tag{3.5}
@@ -885,10 +885,11 @@ L &= \big(L_S^{-1} + L_T^{-1} + L_B^{-1}\big)^{-1}
 \end{aligned} \tag{6.7}
 $$
 
-Buoyancy frequency $N^2$ is evaluated using dry-virtual thermodynamic coefficients $\beta_\theta = 1 + \delta_v q_n$ and $\beta_q = \delta_v\theta$ (with only a grid-scale cloud indicator $q_c > 10^{-6}$ used in $N^2_{\mathrm{init}}$ for $L_B$), while Level-2 equilibrium $q_2^2$ and ratio $\alpha_c$ determine Level-2.5 stability functions $(S_M, S_H)$ and eddy diffusivities $(K_M, K_H)$ (realizability-bounded to $[0, 500]\ \mathrm{m^2\ s^{-1}}$):
+Buoyancy frequency $N^2$ incorporates virtual potential temperature with condensate loading in unsaturated layers and resolved-cloud saturation adjustment ($r_{\mathrm{grid}} = \mathbb{I}(q_c + q_i > 10^{-6})$ with thermodynamic factors $a_{\mathrm{cond}}, b_{\mathrm{cond}}, c_{\mathrm{cond}}$) in cloudy layers, while Level-2 equilibrium $q_2^2$ and ratio $\alpha_c$ determine Level-2.5 stability functions $(S_M, S_H)$ and eddy diffusivities $(K_M, K_H)$ (realizability-bounded to $[0, 500]\ \mathrm{m^2\ s^{-1}}$):
 
 $$
 \begin{aligned}
+\beta_\theta &= 1 + \delta_v q_n - (1 + \delta_v)(q_c + q_i) - \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, b_{\mathrm{cond}}\, c_{\mathrm{cond}}, \qquad \beta_q = \delta_v\theta + \frac{1}{2} r_{\mathrm{grid}}\, a_{\mathrm{cond}}\, c_{\mathrm{cond}}, \\
 N^2 &= \frac{g}{\theta}\left(\beta_\theta\frac{\partial \theta_l}{\partial z} + \beta_q\frac{\partial q_n}{\partial z}\right), \\
 q_2^2 &= B_1 L^2 S_{M2}(1 - R_f) S^2, \qquad \alpha_c = \min\!\left(\frac{q}{q_2},\ 1\right), \\
 K_M &= \min(L q S_M,\ 500), \qquad K_H = \min(L q S_H,\ 500)
@@ -1568,7 +1569,7 @@ The residual effective ridge height $h_{\mathrm{wave}} = \max(2\mu - Z_b, 0)$ la
 $$
 \begin{aligned}
 k_{\mathrm{wave}} &= G\,\frac{\sigma}{4\mu}\,D_{\mathrm{dir}}, \qquad \tau_{\mathrm{launch}} = \rho_{\mathrm{low}}\,k_{\mathrm{wave}}\,N_{\mathrm{low}}\,U_{\mathrm{low}}\,h_{\mathrm{wave}}^2, \\
-\tau_{\mathrm{sat},k} &= \frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k H_{nc}^2}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
+\tau_{\mathrm{sat},k} &= H_{nc}^2\,\frac{\bar{\rho}_k\,k_{\mathrm{wave}}\,u_{\mathrm{proj}}^3}{N_k}, \qquad \left(\frac{\partial\mathbf{u}}{\partial t}\right)_{\mathrm{wave},k} = -\frac{\tau_k - \tau_{k+1}}{\rho_{d,k}\Delta z_k}\,\hat{\mathbf{u}}
 \end{aligned} \tag{8.9}
 $$
 
@@ -1614,7 +1615,7 @@ Q_{\mathrm{conv}} &= \max\!\left(\frac{\theta_m^{\mathrm{post}} - \theta_m^{\mat
 \end{aligned} \tag{8.13}
 $$
 
-Setting `enable_superparam = false` bypasses the embedded CRM and executes a unified standalone global cloud-resolving model (GCRM) on the SCVT nonhydrostatic mesh.
+Setting `enable_superparam = false` bypasses the embedded CRM and executes a unified standalone global cloud-resolving model (GCRM) on the SCVT nonhydrostatic mesh, advancing radiative heating, single-column MYNN Level 2.5 vertical turbulent diffusion, and the configured microphysics scheme directly on the host columns with consistent surface-flux and wind tendencies.
 
 | Coupling Mode (`enable_superparam`) | Architecture | Advantages | Limitations & Considerations |
 | :--- | :--- | :--- | :--- |
@@ -1780,11 +1781,11 @@ $$
 
 Here the resolution-scaled divergence damping term $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ is folded directly into the Bernoulli potential $p_{\mathrm{hyd}}/\rho_0 + K$ at zero extra kernel cost, suppressing the C-grid Hollingsworth–Bernoulli divergent monopole instability while leaving non-divergent geostrophic currents and eddies untouched.
 
-5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 1000\ \mathrm{m^2\ s^{-1}}$, diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ folded into the implicit solve), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
+5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 1000\ \mathrm{m^2\ s^{-1}}$, uniform by default or multiplied by the same Hallberg factor as GM90 when `enable_ogcm_scale_aware_redi = true`; diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ folded into the implicit solve), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
 
 $$
 \begin{aligned}
-\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \\
+\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad K_{\mathrm{Redi},e} = \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \\
 \Psi_{\mathrm{MLE}} &= C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
 u_{\mathrm{GM},k} &= -\frac{\Psi_{k+1/2} - \Psi_{k-1/2}}{h_{e,k}}, \qquad h^*_k = h_{c,k}\left(1 + \frac{\eta}{H}\right), \qquad (I + L)\Delta q = -L q
 \end{aligned} \tag{9.7}
@@ -1838,7 +1839,7 @@ $$
 
 ### 9.7 Five-Category ITD & EVP Dynamical Sea Ice (`src/aoba/seaice_evp.py`)
 
-When `enable_seaice_evp_itd = true`, sea-ice area and volume $(a_n, v_n)$ are prognosed across five thickness categories (boundaries $0, 0.6, 1.4, 2.4, 3.6, \infty\ \mathrm{m}$). After synchronizing thermodynamic mass changes, category rebinning and volume-conserving mechanical ridging ($A = \sum_n a_n > 1$, doubling thickness from category $n\to n+1$) are applied. Under Hibler (1979) compressive strength $P$ ($P^* = 2.75\times 10^4\ \mathrm{N\ m^{-2}}$, $C^* = 20$, yield-curve ratio $e = 2$), a fused GPU kernel runs $N_{\mathrm{EVP}} = 24$ elastic–viscous–plastic sub-cycles ($T_{\mathrm{damp}} = 0.36\Delta t$; Hunke & Dukowicz, 1997, Eqs. 16–17) coupled to a two-stage semi-implicit midpoint momentum solver:
+When `enable_seaice_evp_itd = true`, sea-ice area and volume $(a_n, v_n)$ are prognosed across five thickness categories (boundaries $0, 0.6, 1.4, 2.4, 3.6, \infty\ \mathrm{m}$). After synchronizing thermodynamic mass changes—with lateral freezing transferred upward across open-water/thin-ice area following Hibler (1979)—category rebinning and volume-conserving mechanical ridging ($A = \sum_n a_n > 1$, doubling thickness from category $n\to n+1$) are applied. Under Hibler (1979) compressive strength $P$ ($P^* = 2.75\times 10^4\ \mathrm{N\ m^{-2}}$, $C^* = 20$, yield-curve ratio $e = 2$) with Kreyscher et al. (2000) area-weighted yield pressure and spherical Voronoi strain-rate tensor $\dot{\varepsilon}$, a fused GPU kernel runs $N_{\mathrm{EVP}} = 24$ elastic–viscous–plastic sub-cycles ($T_{\mathrm{damp}} = 0.36\Delta t$; Hunke & Dukowicz, 1997, Eqs. 16–17) coupled to a two-stage semi-implicit midpoint momentum solver:
 
 $$
 \begin{aligned}
@@ -1874,7 +1875,7 @@ Q &= Q_s\left(1 + \sqrt{1 + \frac{1}{Q_s(V_L/\hat{V}^N + \zeta^N)}}\right), \\
 \end{aligned} \tag{9.13}
 $$
 
-Holling Type III zooplankton grazing, linear and quadratic mortality, $\mathrm{CaCO}_3$ rain ratio $r_{\mathrm{CaCO_3}} = 0.07$ ($-2\ \mathrm{eq/mol\ CaCO_3}$ alkalinity), exponential detritus remineralization, and unconditionally stable implicit sinking ($w_s = 15\ \mathrm{m\ d^{-1}}$, with instantaneous benthic remineralization including seafloor $\mathrm{CaCO}_3$ dissolution `benth_caco3 = r_CaCO3 * benth_c` restoring `+benth_caco3` to $\mathrm{DIC}$ and `+2 * benth_caco3` to $\mathrm{Alk}$ for exact mass conservation) are integrated in a fused GPU kernel.
+Holling Type III zooplankton grazing, linear and quadratic mortality, $\mathrm{CaCO}_3$ rain ratio $r_{\mathrm{CaCO_3}} = 0.07$ ($-2\ \mathrm{eq/mol\ CaCO_3}$ alkalinity), exponential detritus remineralization, and unconditionally stable implicit sinking ($w_s = 15\ \mathrm{m\ d^{-1}}$, with instantaneous benthic remineralization including seafloor $\mathrm{CaCO}_3$ dissolution `benth_caco3 = r_CaCO3 * benth_c` restoring `+benth_caco3` to $\mathrm{DIC}$ and `+2 * benth_caco3` to $\mathrm{Alk}$ for exact mass conservation) are integrated in a fused GPU kernel. Surface atmospheric and riverine nitrate inputs adjust $\mathrm{Alk}$ by $-\Delta\mathrm{NO}_3$; when silicate weathering is inactive, riverine bicarbonate supply is balanced globally against export-weighted shelf/pelagic $\mathrm{CaCO}_3$ burial.
 
 2. **OMIP / mocsy 2.0 Surface Carbonate Equilibrium & Wanninkhof (2014) Air–Sea $\mathrm{CO}_2$ Exchange (Orr & Epitalon, 2015; Orr et al., 2017)**: Using Lueker et al. (2000) $K_1, K_2$, Dickson (1990) $K_B$, Uppström (1974) total boron $B_T$, and Millero (1995) $K_W$, seven bounded Newton–Raphson iterations solve $A_T(x) = A_{\mathrm{obs}}$ for the scaled variable $x = [\mathrm{H}^+]\times 10^8$ to avoid `float32` underflow, combined with Weiss (1974) / Weiss & Price (1980) solubility and Wanninkhof (2014) gas-transfer velocity $k_w$:
 
@@ -1932,7 +1933,7 @@ f_{\mathrm{seas}}(\phi, \mathrm{DOY}) &= 1 + 0.16\sin\phi\cos\!\left(\frac{2\pi(
 \end{aligned} \tag{10.1}
 $$
 
-In `o3_mode = "prognostic"` (fused GPU kernel `ozone_chem_col`), slant-column paths $(S_{\mathrm{O_2}}, S_{\mathrm{O_3}})$ along spherical air-mass factor $\mathrm{AMF} = 35/\sqrt{1224\mu_0^2 + 1}$ yield Herzberg, Schumann–Runge, Hartley, Chappuis, and UV-B photolysis rates $(J_{\mathrm{O_2}}, J_{\mathrm{O_3}}, J_{\mathrm{O(^1D)}})$. Combined with JPL Evaluation 19 (Burkholder et al., 2019) Chapman kinetics $(k_2, k_3)$, stratospheric $\mathrm{NO}_x$ (coupled to $\mathrm{N}_2\mathrm{O}$), $\mathrm{HO}_x$ (coupled to $q_v$), polar stratospheric cloud (PSC) loss ($T < 195\ \mathrm{K}$, scaling as $(\mathrm{eCl}/3.5)^2$), tropospheric $\mathrm{CH}_4/\mathrm{LNO}_x/\text{fire}/\text{BVOC}$ precursor production (coupling biogenic VOC emissions via $F_{\mathrm{prec}} = F_{\mathrm{fire,C}} + 0.5\,F_{\mathrm{SOA}}$) and $\mathrm{O}(^1D)+\mathrm{H}_2\mathrm{O}$ loss, and Wesely (1989) dry deposition ($0.0005$ ocean, $0.0008$ bare soil, $0.0018$ cuticle, $0.0042\,\mu_0\ \mathrm{m\ s^{-1}}$ stomatal), the odd-oxygen Riccati equation is integrated via its cancellation-free positive root $\chi_{\mathrm{eq}}$ and exact exponential relaxation:
+In `o3_mode = "prognostic"` (fused GPU kernel `ozone_chem_col`), slant-column paths $(S_{\mathrm{O_2}}, S_{\mathrm{O_3}})$ along spherical air-mass factor $\mathrm{AMF} = 35/\sqrt{1224\mu_0^2 + 1}$ yield Herzberg, Schumann–Runge, Hartley, Chappuis, and UV-B photolysis rates $(J_{\mathrm{O_2}}, J_{\mathrm{O_3}}, J_{\mathrm{O(^1D)}})$ with direct 11-year solar-UV scaling $s_{\mathrm{UV}}$ applied to $J_{\mathrm{O_2}}$. Combined with JPL Evaluation 19 (Burkholder et al., 2019) Chapman kinetics $(k_2, k_3)$, stratospheric $\mathrm{NO}_x$ (coupled to $\mathrm{N}_2\mathrm{O}$), $\mathrm{HO}_x$ (coupled to $q_v$), extratropical polar stratospheric cloud (PSC) heterogeneous activation ($p \le 90\ \mathrm{hPa}$, $|\phi| > 48^\circ$, $T < 195\ \mathrm{K}$, scaling as $(\mathrm{eCl}/3.5)^2$), tropospheric $\mathrm{CH}_4/\mathrm{LNO}_x/\text{fire}/\text{BVOC}$ precursor production (coupling biogenic VOC emissions via $F_{\mathrm{prec}} = F_{\mathrm{fire,C}} + 0.5\,F_{\mathrm{SOA}}$) and $\mathrm{O}(^1D)+\mathrm{H}_2\mathrm{O}$ loss, and Wesely (1989) dry deposition ($0.0005$ ocean, $0.0008$ bare soil, $0.0018$ cuticle, $0.0042\,\mu_0\ \mathrm{m\ s^{-1}}$ stomatal), the odd-oxygen Riccati equation is integrated via its cancellation-free positive root $\chi_{\mathrm{eq}}$ and exact exponential relaxation:
 
 $$
 \begin{aligned}
@@ -1941,7 +1942,7 @@ $$
 \end{aligned} \tag{10.2}
 $$
 
-Pair-conservative implicit vertical PBL mixing over the lowest six layers ($h_{\mathrm{PBL}} = 1500\ \mathrm{m}$) and exponential stratospheric perturbations from volcanic sulfate surface-area density $\mathrm{SAD}$ (Solomon et al., 1996) and the 11-year solar UV multiplier $s_{\mathrm{UV}}$ follow immediately.
+Pair-conservative implicit vertical PBL mixing over the lowest six layers ($h_{\mathrm{PBL}} = 1500\ \mathrm{m}$) and exponential stratospheric heterogeneous loss from volcanic sulfate surface-area density $\mathrm{SAD}$ (Solomon et al., 1996) follow immediately.
 
 #### 10.2.1 High-Top Mesosphere, Non-LTE Radiation, Prognostic $\mathrm{NO}_x \leftrightarrow \mathrm{O}_3$ Coupling & Noctilucent Clouds (`src/aoba/mesosphere.py`)
 
@@ -1986,7 +1987,7 @@ F_{\mathrm{dust}} &= T_{\mathrm{emis}}\,f_m\,\alpha\,Q_s\sum M_{i,j}
 \end{aligned} \tag{10.3}
 $$
 
-In the atmospheric column, total mobilized dust $F_{\mathrm{dust}}$ is partitioned using the CLM5 three-lognormal source distribution (Table 31.1) into two independently advected SCVT FCT size modes: a long-range fine mode $q_{\mathrm{dust,fine}}$ ($0.1\text{–}2.5\ \mathrm{\mu m}$, emission share $f_{\mathrm{fine}} = 0.208$) and a rapidly settling coarse mode $q_{\mathrm{dust,coarse}}$ ($2.5\text{–}10\ \mathrm{\mu m}$, emission share $f_{\mathrm{coarse}} = 0.792$), with total dust mass $q_{\mathrm{dust}} = q_{\mathrm{dust,fine}} + q_{\mathrm{dust,coarse}}$. Each mode is integrated by the fused column GPU kernel for lowest-layer injection, pair-conservative implicit PBL mixing ($h_{\mathrm{PBL}} = 1200\ \mathrm{m}$), top-down implicit gravitational settling and dry deposition, and exact exponential wet scavenging:
+In the atmospheric column, total mobilized dust $F_{\mathrm{dust}}$ is partitioned using the CLM5 three-lognormal source distribution (Table 31.1) into two independently advected SCVT FCT size modes: a long-range fine mode $q_{\mathrm{dust,fine}}$ ($0.1\text{–}2.5\ \mathrm{\mu m}$, emission share $f_{\mathrm{fine}} = 0.208$) and a rapidly settling coarse mode $q_{\mathrm{dust,coarse}}$ ($2.5\text{–}10\ \mathrm{\mu m}$, emission share $f_{\mathrm{coarse}} = 0.792$), with total dust mass $q_{\mathrm{dust}} = q_{\mathrm{dust,fine}} + q_{\mathrm{dust,coarse}}$. Each mode is integrated by the fused column GPU kernel for lowest-layer injection, pair-conservative implicit PBL mixing ($h_{\mathrm{PBL}} = 1200\ \mathrm{m}$), top-down implicit gravitational settling plus surface dry deposition, and troposphere-restricted ($z < 14\ \mathrm{km}$) exponential wet scavenging:
 
 $$
 \begin{aligned}
@@ -2095,7 +2096,7 @@ R_{\mathrm{evap,ocn},x} &= \frac{\alpha_{\ell,\mathrm{sfc},x}^{-1} - h R_{0,x}}{
 \end{aligned} \tag{10.10}
 $$
 
-Ocean evaporation applies Craig & Gordon (1965) and Merlivat & Jouzel (1979) wind-speed-dependent kinetic fractionation switching from the smooth regime ($k_{18}=0.0060$ for $U_{10} < 7\ \mathrm{m\ s^{-1}}$) to the rough regime ($k_{18}=\operatorname{clamp}(0.000285\,U_{10}+0.00082, 0.0028, 0.012)$ for $U_{10} \ge 7\ \mathrm{m\ s^{-1}}$) with $k_{\mathrm{D}} = 0.88\,k_{18}$. Terrestrial evapotranspiration partitions into non-fractionating transpiration ($1 - f_{\mathrm{bare}}$) and Craig–Gordon fractionating bare-soil evaporation ($f_{\mathrm{bare}} = \exp(-0.5\,\mathrm{LAI})$, $k_{18,\mathrm{soil}} = 0.0120$). Condensation depletion uses the exact analytic Rayleigh distillation update, and snowfall $\delta^{18}\mathrm{O}_{\mathrm{snow}}, \delta\mathrm{D}_{\mathrm{snow}}$ is accumulated mass-weighted for ice-core comparison:
+Ocean evaporation applies Craig & Gordon (1965) and Merlivat & Jouzel (1979) wind-speed-dependent kinetic fractionation switching from the smooth regime ($k_{18}=0.0060$ for $U_{10} < 7\ \mathrm{m\ s^{-1}}$) to the rough regime ($k_{18}=\operatorname{clamp}(0.000285\,U_{10}+0.00082, 0.0028, 0.012)$ for $U_{10} \ge 7\ \mathrm{m\ s^{-1}}$) with $k_{\mathrm{D}} = 0.88\,k_{18}$. Terrestrial evapotranspiration partitions into non-fractionating transpiration ($1 - f_{\mathrm{bare}}$) and Craig–Gordon fractionating bare-soil evaporation ($f_{\mathrm{bare}} = \exp(-0.5\,\mathrm{LAI})$, $k_{18,\mathrm{soil}} = 0.0120$). Tropospheric ($z < 14\ \mathrm{km}$) condensation depletion uses exact Rayleigh distillation from pre-condensation vapor ratios with layer-wise removal fraction $f_{\mathrm{rem},k} = q_{v,k}^{\mathrm{new}}/q_{v,k}^{\mathrm{old}}$ (or column-vapor drawdown fallback when no pre-CRM state is passed), and snowfall $\delta^{18}\mathrm{O}_{\mathrm{snow}}, \delta\mathrm{D}_{\mathrm{snow}}$ is accumulated mass-weighted up to $\mathrm{SWE}_{\max} = 1000\ \mathrm{kg\ m^{-2}}$:
 
 $$
 \begin{aligned}
@@ -2104,13 +2105,13 @@ R_{k,x}^{n+1} &= R_{k,x}^n\,f_{\mathrm{rem}}^{\alpha_{\mathrm{eff},k,x} - 1}
 \end{aligned} \tag{10.11}
 $$
 
-Liquid rain falling through unsaturated sub-cloud air undergoes Stewart (1975) / Risi et al. (2008) partial re-evaporation ($f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$) and mass-conserving return of depleted vapor to the lowest layer, reproducing the tropical amount effect and sub-cloud deuterium-excess reduction:
+Liquid rain falling through unsaturated sub-cloud air undergoes Stewart (1975) / Risi et al. (2008) partial re-evaporation ($f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$), diffusive isotopic equilibration $f_{\mathrm{eq}}$ toward surface-vapor equilibrium $\alpha_{\ell,0,x} R_{0,x}$, and mass-conserving return of depleted vapor to the lowest layer:
 
 $$
 \begin{aligned}
 f_{\mathrm{reevap}} &= \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\,\operatorname{clamp}\!\left(\frac{0.35(1 - h_{\mathrm{sub}})}{1 + P_{\mathrm{rain}}/P_{\mathrm{ref}}},\ 0,\ 0.45\right), \\
 \gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \qquad \beta_x = \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \\
-R_{\mathrm{drop},x} &= \gamma_x R_{0,x} + (R_{\mathrm{cond},x} - \gamma_x R_{0,x})\,f_{\mathrm{drop}}^{\beta_x}
+R_{\mathrm{drop},x} &= (1 - f_{\mathrm{eq}})\Big[\gamma_x R_{0,x} + (R_{\mathrm{cond},x} - \gamma_x R_{0,x})\,f_{\mathrm{drop}}^{\beta_x}\Big] + f_{\mathrm{eq}}\,\alpha_{\ell,0,x} R_{0,x}
 \end{aligned} \tag{10.12}
 $$
 
@@ -2149,13 +2150,13 @@ $$
 
 ### 11.2 Analytic Milankovitch Orbital Evolution (`src/aoba/planetary_geochem.py`)
 
-When `enable_milankovitch_orbit = true`, eccentricity $e(t)$ (periods $405.0, 94.9, 123.8, 98.9, 131.2\ \mathrm{kyr}$), obliquity $\varepsilon(t)$ (periods $41.00, 39.73, 53.62, 40.52, 28.91\ \mathrm{kyr}$), and longitude of perihelion $\varpi(t)$ (period $21.74\ \mathrm{kyr}$) evolve continuously from J2000 time $t\ [\mathrm{kyr}]$ (starting at `milankovitch_start_kyr`, e.g., `-21.0` for LGM) via Berger (1978) / Laskar et al. (2004) five-term trigonometric series:
+When `enable_milankovitch_orbit = true`, eccentricity $e(t)$, obliquity $\varepsilon(t)$, and longitude of perihelion $\varpi(t)$ evolve continuously from J2000 time $t_{\mathrm{kyr}}\ [\mathrm{kyr}]$ (with $t_{1950} = 1000\,t_{\mathrm{kyr}} + 50\ \mathrm{yr}$ relative to 1950.0 CE; starting at `milankovitch_start_kyr`, e.g., `-21.0` for LGM) via the calibrated 19-term eccentricity and 15-term obliquity harmonic series of Berger (1978, Tables 2 and 4):
 
 $$
 \begin{aligned}
-e(t) &= 0.0278 + \sum_{j=1}^5 A_{e,j}\cos\!\left(\frac{2\pi t}{P_{e,j}} + \phi_{e,j}\right), \\
-\varepsilon(t) &= 23.320^\circ + \sum_{j=1}^5 A_{\varepsilon,j}\cos\!\left(\frac{2\pi t}{P_{\varepsilon,j}} + \phi_{\varepsilon,j}\right), \\
-\varpi(t) &= \left(283.0^\circ + 360^\circ\frac{t}{21.74}\right)\bmod 360^\circ
+(e\sin\tilde{\omega},\ e\cos\tilde{\omega}) &= \sum_{j=1}^{19} M_j\big(\sin(g_j t_{1950} + \beta_j),\ \cos(g_j t_{1950} + \beta_j)\big), \qquad e(t) = \sqrt{(e\sin\tilde{\omega})^2 + (e\cos\tilde{\omega})^2}, \\
+\varepsilon(t) &= 23.320556^\circ + \sum_{j=1}^{15} A_j\cos(f_j t_{1950} + \delta_j), \\
+\varpi(t) &= \left(\operatorname{atan2}(e\sin\tilde{\omega},\ e\cos\tilde{\omega}) + \psi_0 t_{1950} + \zeta + 180^\circ\right)\bmod 360^\circ
 \end{aligned} \tag{11.4}
 $$
 
@@ -2170,7 +2171,7 @@ $$
 | `"snowball_earth"` | $S_0=1280$, $\mathrm{CO}_2=200\ \mathrm{ppmv}$, weathering & SNICAR enabled | Ocean $m_{\mathrm{ice}}=2750\ \mathrm{kg\ m^{-2}}$ ($\sim 3\ \mathrm{m}$), $T_{\mathrm{ice}}=245\ \mathrm{K}$; land $\mathrm{SWE}=120$ | Pierrehumbert et al. (2011) |
 | `"tidally_locked"` | `enable_tidal_lock=true`, $P_{\mathrm{rot}}=10\ \mathrm{d}$, $\varepsilon=e=0$, diurnal off | 100% flat ocean | Yang et al. (2013) |
 | `"trappist1e"` | `enable_tidal_lock=true`, $S_0=900$, $P_{\mathrm{rot}}=6.101\ \mathrm{d}$, $\mathrm{CO}_2=1000\ \mathrm{ppmv}$ | 100% flat ocean | Turbet et al. (2018); Fauchez et al. (2020) |
-| `"mars_like"` | $S_0=589$, $\Omega=7.0882\times 10^{-5}$, $\varepsilon=25.19^\circ$, $e=0.0934$, $\mathrm{CO}_2=4\%$ | 100% dry bare land ($\sigma_{\mathrm{topo}}=150\ \mathrm{m}, T=218\ \mathrm{K}, w_\ell=0.005, \mathrm{LAI}=0$) | — |
+| `"mars_like"` | $S_0=589$, $g=3.711\ \mathrm{m\ s^{-2}}$, $R_p=3389.5\ \mathrm{km}$, $p_{\mathrm{ref}}=610\ \mathrm{Pa}$, $\Omega=7.0882\times 10^{-5}$, $\varepsilon=25.19^\circ$, $e=0.0934$, $X_{\mathrm{O_2}}=0.0013$, $\mathrm{CO}_2=4\%$ | 100% dry bare land ($\sigma_{\mathrm{topo}}=150\ \mathrm{m}, T=218\ \mathrm{K}, w_\ell=0.005, \mathrm{LAI}=0$) | — |
 | `"pangaea"` | `use_earth2014=false`, $S_0=1333$, $\mathrm{CO}_2=1137.2\ \mathrm{ppmv}$ | 6-arc-min 250 Ma Permo-Triassic PaleoDEM (28.6% land, Tethys & Panthalassa bathymetry, Lott–Miller subgrid orography), uniform pioneer land | Scotese & Wright (2018) |
 
 When `enable_tidal_lock = true`, the solar zenith cosine takes a stationary distribution centered at substellar longitude $\lambda_{\mathrm{sub}}$ (`substellar_lon_deg`):

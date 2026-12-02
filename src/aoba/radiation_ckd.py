@@ -350,6 +350,8 @@ def compute_ckd_radiation(
     q_dust_c: torch.Tensor | None = None,
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = True,
+    do_sw: bool = True,
+    do_lw: bool = True,
 ) -> RadiationOutput:
     """Evaluate 16-band (32 LW + 18 SW g-point) correlated-k fluxes & heating rates.
 
@@ -369,8 +371,8 @@ def compute_ckd_radiation(
             t_sfc=t_sfc,
             albedo_vis=albedo_vis,
             albedo_nir=albedo_nir,
-            mu0=mu0,
-            s_toa=s_toa,
+            mu0=mu0 if do_sw else torch.zeros_like(mu0),
+            s_toa=s_toa if do_sw else torch.zeros_like(s_toa),
             co2_ppmv=co2_ppmv,
             ch4_ppmv=ch4_ppmv,
             n2o_ppmv=n2o_ppmv,
@@ -384,6 +386,7 @@ def compute_ckd_radiation(
             o3_vmr_c=o3_vmr_c,
             o3_lw_coupling=o3_lw_coupling,
             ckd_tables=pack_ckd_tables_flat(),
+            do_lw=do_lw,
         )
         sfc_par_wm2 = sfc_out[4]
         return RadiationOutput(
@@ -453,7 +456,9 @@ def compute_ckd_radiation(
     u_n2o = (max(float(n2o_ppmv), 0.0) * 1.0e-6 * (M_N2O_G / M_AIR_G)) * strat_falloff * dm_dry
     u_o2 = (C.O2_MIXING_RATIO * (M_O2_G / M_AIR_G)) * dm_dry
     # Analytic overhead O3 mass above model top (prevents top-layer Hartley UV spikes)
-    u_o3_above = (o3_vmr[0] * (M_O3_G / M_AIR_G) * (p_w[0] / C.GRAVITY)) / (C.O3_G2 + 1.0)
+    p_top_hpa = torch.clamp(p_w[0] * 0.01, min=0.0)
+    o3_top_corr = 1.0 + torch.clamp(p_top_hpa / (C.O3_G3 * (C.O3_G2 + 2.0)), max=0.8)
+    u_o3_above = (o3_vmr[0] * (M_O3_G / M_AIR_G) * (p_w[0] / C.GRAVITY) * o3_top_corr) / (C.O3_G2 + 1.0)
 
     # ------------------------------------------------------------------
     # A. Shortwave 6-Band (18 g-point) Delta-Quadrature Two-Stream
@@ -498,7 +503,7 @@ def compute_ckd_radiation(
     p_ch4_norm_sw = torch.clamp((p_c + 100.0) / C.P_REF, min=1.0e-4)
     p_o2_norm = torch.pow(torch.clamp(p_c / C.P_REF, min=1.0e-4), 0.85)
 
-    for row in SW_GPTS:
+    for row in SW_GPTS if do_sw else ():
         b = int(row[0])
         w_g, ko, kh, gh, kc, gc, km, gm, ko2 = row[1:]
         tau_base, scat_base, asym_base = sw_band_props[b]
@@ -572,7 +577,7 @@ def compute_ckd_radiation(
     lw_up_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
     lw_dn_td = torch.zeros((N + 1,) + col_shape, dtype=dtype, device=device)
 
-    for row in LW_GPTS:
+    for row in LW_GPTS if do_lw else ():
         b = int(row[0])
         w_g, kh, gh, kc, gc, pvc, btc, ko, go, km, gm, kn, gn = row[1:]
         tau = tau_lw_base[b]
@@ -592,7 +597,7 @@ def compute_ckd_radiation(
         if kn > 0.0:
             tau = tau + (kn * torch.pow(p_ch4_norm_sw, gn)) * u_n2o
 
-        dtau = torch.clamp(LW_DIFFUSIVITY * tau, min=1.0e-6, max=50.0)
+        dtau = torch.clamp(LW_DIFFUSIVITY * tau, min=0.0, max=50.0)
         exp_lt = torch.exp(-dtau)
         one_minus_e = -torch.expm1(-dtau)
         alpha = torch.where(
@@ -627,7 +632,7 @@ def compute_ckd_radiation(
     lw_up = torch.flip(lw_up_td, dims=[0])
     lw_dn = torch.flip(lw_dn_td, dims=[0])
 
-    cp_layer = (C.CP_D + C.CP_V * torch.clamp(qv_c, min=0.0)) * (rho_d_c * dz_c)
+    cp_layer = C.CP_D * torch.clamp(rho_d_c * dz_c, min=1.0e-5)
     fnet_sw_up = sw_up - sw_dn
     fnet_lw_up = lw_up - lw_dn
     q_rad_sw = -(fnet_sw_up[1:] - fnet_sw_up[:-1]) / cp_layer

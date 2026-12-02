@@ -135,6 +135,7 @@ def _step_water_isotopes_core(
     rh_sfc: torch.Tensor | None,
     u10_cell: torch.Tensor | None,
     lai_cell: torch.Tensor | None,
+    qv_old: torch.Tensor | None = None,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -142,10 +143,11 @@ def _step_water_isotopes_core(
     """Pure-tensor water isotope update (fuses into Triton kernels via `maybe_cuda_compile` on CUDA)."""
     dtype = q_v.dtype
     qv_pos = torch.clamp(q_v, min=1.0e-8)
+    qv_prev = torch.clamp(qv_old, min=1.0e-8) if qv_old is not None else qv_pos
     dm = torch.clamp(rho_d * dz_c, min=1.0e-4)
 
-    r18 = torch.clamp(q_v_18o / qv_pos, min=0.90, max=1.03)
-    rd = torch.clamp(q_v_hdo / qv_pos, min=0.35, max=1.15)
+    r18 = torch.clamp(q_v_18o / qv_prev, min=0.90, max=1.03)
+    rd = torch.clamp(q_v_hdo / qv_prev, min=0.35, max=1.15)
 
     a18_eff, ad_eff, a18_l, ad_l = equilibrium_fractionation_factors(temp_c)
 
@@ -190,18 +192,33 @@ def _step_water_isotopes_core(
     r18 = torch.cat([r18_0.unsqueeze(0), r18[1:]], dim=0)
     rd = torch.cat([rd_0.unsqueeze(0), rd[1:]], dim=0)
 
-    # 2. Exact Rayleigh condensation distillation across precipitating columns
+    # 2. Rayleigh condensation distillation restricted to tropospheric column (< 14 km)
+    z_mid = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
+    is_trop = z_mid < 14000.0
+    is_trop_f = is_trop.to(dtype)
+
     rain_pos = torch.clamp(rain_cell, min=0.0)
     snow_pos = torch.clamp(snow_cell, min=0.0)
     precip_tot = rain_pos + snow_pos
-    cwv = torch.clamp((qv_pos * dm).sum(dim=0), min=1.0e-3)
-    f_rem = torch.exp(-torch.clamp((precip_tot * float(dt)) / cwv, min=0.0, max=2.0))
+    cwv_trop = torch.clamp((qv_pos * dm * is_trop_f).sum(dim=0), min=1.0e-3)
+    f_rem_p = torch.exp(-torch.clamp((precip_tot * float(dt)) / cwv_trop, min=0.0, max=2.0))
+    w_cond_p = (qv_pos * dm * is_trop_f) / cwv_trop.unsqueeze(0)
 
-    w_cond = (qv_pos * dm) / cwv.unsqueeze(0)
+    if qv_old is not None:
+        dq_cond = torch.clamp(qv_prev - qv_pos, min=0.0) * is_trop_f
+        cond_mass = (dq_cond * dm).sum(dim=0)
+        has_cond = (cond_mass > 1.0e-6).unsqueeze(0)
+        w_cond_c = (dq_cond * dm) / torch.clamp(cond_mass, min=1.0e-6).unsqueeze(0)
+        w_cond = torch.where(has_cond, w_cond_c, w_cond_p)
+        f_rem_k = torch.where(has_cond, torch.clamp(qv_pos / qv_prev, min=0.05, max=1.0), f_rem_p.unsqueeze(0))
+        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_k, min=0.05, max=1.0)), torch.zeros_like(q_v))
+    else:
+        w_cond = w_cond_p
+        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_p, min=0.05, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
+
     r18_cond_col = (w_cond * r18 * a18_eff).sum(dim=0)
     rd_cond_col = (w_cond * rd * ad_eff).sum(dim=0)
 
-    ln_f = torch.log(torch.clamp(f_rem, min=0.05, max=1.0)).unsqueeze(0)
     r18 = torch.clamp(r18 * torch.exp((a18_eff - 1.0) * ln_f), min=0.90, max=1.03)
     rd = torch.clamp(rd * torch.exp((ad_eff - 1.0) * ln_f), min=0.35, max=1.15)
 
@@ -226,17 +243,26 @@ def _step_water_isotopes_core(
 
     pow18 = torch.exp(torch.clamp(beta18 * ln_fdrop, min=-10.0, max=0.0))
     powd = torch.exp(torch.clamp(betad * ln_fdrop, min=-10.0, max=0.0))
-    r18_drop = torch.clamp(gamma18 * r18[0] + (r18_cond_col - gamma18 * r18[0]) * pow18, min=0.90, max=1.03)
-    rd_drop = torch.clamp(gammad * rd[0] + (rd_cond_col - gammad * rd[0]) * powd, min=0.35, max=1.15)
+    r18_drop_ev = torch.clamp(gamma18 * r18[0] + (r18_cond_col - gamma18 * r18[0]) * pow18, min=0.90, max=1.03)
+    rd_drop_ev = torch.clamp(gammad * rd[0] + (rd_cond_col - gammad * rd[0]) * powd, min=0.35, max=1.15)
+    f_eq = f_rain_share * torch.clamp(rain_pos / (rain_pos + RAIN_REEVAP_PREF_KGM2S), min=0.0, max=0.85) * h_sub
+    r18_drop = torch.clamp(
+        (1.0 - f_eq) * r18_drop_ev + f_eq * torch.clamp(a18_l[0] * r18[0], min=0.90, max=1.03),
+        min=0.90, max=1.03,
+    )
+    rd_drop = torch.clamp(
+        (1.0 - f_eq) * rd_drop_ev + f_eq * torch.clamp(ad_l[0] * rd[0], min=0.35, max=1.15),
+        min=0.35, max=1.15,
+    )
 
     r18_re = torch.where(
         f_reevap > 1.0e-5,
-        torch.clamp((r18_cond_col - f_drop * r18_drop) / torch.clamp(f_reevap, min=1.0e-5), min=0.90, max=1.03),
+        torch.clamp((r18_cond_col - f_drop * r18_drop_ev) / torch.clamp(f_reevap, min=1.0e-5), min=0.90, max=1.03),
         r18[0],
     )
     rd_re = torch.where(
         f_reevap > 1.0e-5,
-        torch.clamp((rd_cond_col - f_drop * rd_drop) / torch.clamp(f_reevap, min=1.0e-5), min=0.35, max=1.15),
+        torch.clamp((rd_cond_col - f_drop * rd_drop_ev) / torch.clamp(f_reevap, min=1.0e-5), min=0.35, max=1.15),
         rd[0],
     )
     dq_re = (f_reevap * rain_pos * float(dt)) / dm[0]
@@ -259,12 +285,12 @@ def _step_water_isotopes_core(
     d18_sn_now = (r18_cond_col - 1.0) * 1000.0
     dd_sn_now = (rd_cond_col - 1.0) * 1000.0
     dsnow = snow_pos * float(dt)
-    w_old = torch.clamp(snow_iso_weight, min=0.0, max=500.0)
+    w_old = torch.clamp(snow_iso_weight, min=0.0, max=1000.0)
     w_new = w_old + dsnow
     alpha_sn = torch.where(w_new > 1.0e-9, dsnow / torch.clamp(w_new, min=1.0e-9), torch.zeros_like(dsnow))
     d18o_snow_new = d18o_snow + (d18_sn_now - d18o_snow) * alpha_sn
     dd_snow_new = dd_snow + (dd_sn_now - dd_snow) * alpha_sn
-    snow_w_new = torch.clamp(w_new, max=500.0)
+    snow_w_new = torch.clamp(w_new, max=1000.0)
 
     return (
         r18 * qv_pos,
@@ -295,6 +321,7 @@ def step_water_isotopes(
     rh_sfc: torch.Tensor | None = None,
     u10_cell: torch.Tensor | None = None,
     lai_cell: torch.Tensor | None = None,
+    qv_old: torch.Tensor | None = None,
 ) -> None:
     """Advance isotopic fractionation (Craig-Gordon wind-regime + bare-soil + Rayleigh + Stewart raindrop re-evap).
 
@@ -325,6 +352,7 @@ def step_water_isotopes(
             surf_ocean_id=int(SURF_OCEAN),
             kappa_drop_18o=float(KAPPA_DROP_18O),
             kappa_drop_hdo=float(KAPPA_DROP_HDO),
+            qv_old=qv_old,
         )
         return
     fn = maybe_cuda_compile(_step_water_isotopes_core, device=q_v.device)
@@ -341,5 +369,5 @@ def step_water_isotopes(
         iso.q_v_18o, iso.q_v_hdo, iso.d18o_precip_permil, iso.dd_precip_permil,
         iso.d18o_snow_permil, iso.dd_snow_permil, iso.snow_iso_weight,
         q_v, temp_c, rho_d, dz_c, surf_type, t_sfc, evap_cell, rain_cell, snow_cell,
-        float(dt), rh_sfc, u10_cell, lai_cell,
+        float(dt), rh_sfc, u10_cell, lai_cell, qv_old,
     )

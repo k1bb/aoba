@@ -175,7 +175,7 @@ kernel void crm_fast_uv_flux(
     device const float* rho_y        [[buffer(1)]],
     device const float* rtot_x_inv   [[buffer(2)]],
     device const float* rtot_y_inv   [[buffer(3)]],
-    device const float* a_p_s        [[buffer(4)]],   // pres_s - dp_dThm_s * Thm_ref
+    device const float* a_p_s        [[buffer(4)]],   // stage pressure p_s
     device const float* dp_dThm_s    [[buffer(5)]],
     device const float* tend_u_slow  [[buffer(6)]],
     device const float* tend_v_slow  [[buffer(7)]],
@@ -191,6 +191,7 @@ kernel void crm_fast_uv_flux(
     constant ulong4& u_dim           [[buffer(17)]],  // [nz, n_col, ny, nx]
     constant uint& accum             [[buffer(18)]],
     constant float4& f_p             [[buffer(19)]],  // [dt_ac, dx, dy, 0]
+    device const float* Thm_ref      [[buffer(20)]],  // stage linearization Thm_s
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -213,9 +214,9 @@ kernel void crm_fast_uv_flux(
     uint idx_xp = k * M + col * stride_c + iy * nx + ix_p1;
     uint idx_yp = k * M + col * stride_c + iy_p1 * nx + ix;
 
-    float p_self = fma(dp_dThm_s[gid],    Thm_cur[gid],    a_p_s[gid]);
-    float p_xp   = fma(dp_dThm_s[idx_xp], Thm_cur[idx_xp], a_p_s[idx_xp]);
-    float p_yp   = fma(dp_dThm_s[idx_yp], Thm_cur[idx_yp], a_p_s[idx_yp]);
+    float p_self = fma(dp_dThm_s[gid],    Thm_cur[gid]    - Thm_ref[gid],    a_p_s[gid]);
+    float p_xp   = fma(dp_dThm_s[idx_xp], Thm_cur[idx_xp] - Thm_ref[idx_xp], a_p_s[idx_xp]);
+    float p_yp   = fma(dp_dThm_s[idx_yp], Thm_cur[idx_yp] - Thm_ref[idx_yp], a_p_s[idx_yp]);
 
     float dt_ac = f_p.x;
     float inv_dx = 1.0f / f_p.y;
@@ -277,6 +278,7 @@ kernel void crm_fast_hevi_col(
     constant ulong4& u_flg            [[buffer(26)]],  // [dz_cols, accum (0=off,1=init,2=add), 0, 0]
     constant float4& f_p0             [[buffer(27)]],  // [dt_ac, beta, gravity, dx]
     constant float4& f_p1             [[buffer(28)]],  // [dy, inv_nac, 0, 0]
+    device const float* Thm_ref       [[buffer(29)]],  // stage linearization Thm_s
     uint tid [[thread_position_in_grid]])
 {
     uint K = uint(u_dim.x);
@@ -362,7 +364,7 @@ kernel void crm_fast_hevi_col(
         float ap = a_p_s[idx];
         float dp = dp_dThm_s[idx];
         float T_blend = (1.0f - beta) * T_cur + beta * T_dag;
-        float p_blend = fma(dp, T_blend, ap);
+        float p_blend = fma(dp, T_blend - Thm_ref[idx], ap);
         float rtot_blend = ((1.0f - beta) * r_cur + beta * r_dag) * q_load[idx];
 
         if (k >= 1u) {
@@ -449,6 +451,7 @@ kernel void crm_3d_fast_hevi_loop(
     constant ulong4& u_pack           [[buffer(13)]],  // [nz, n_col, (ny<<16)|nx, (dz_cols<<16)|(n_ac<<1)|accum]
     constant float4& f_p0             [[buffer(14)]],  // [dt_ac, beta, gravity, dx]
     constant float4& f_p1             [[buffer(15)]],  // [dy, inv_nac, 0, 0]
+    device const float* Thm_ref       [[buffer(16)]],  // stage linearization Thm_s
     uint col [[threadgroup_position_in_grid]],
     uint ltid [[thread_position_in_threadgroup]])
 {
@@ -530,9 +533,9 @@ kernel void crm_3d_fast_hevi_loop(
             uint idx_xp = kM + tid_xp;
             uint idx_yp = kM + tid_yp;
 
-            float p_self = fma(dp_dThm_s[idx],    Thm_a[idx],    a_p_s[idx]);
-            float p_xp   = fma(dp_dThm_s[idx_xp], Thm_a[idx_xp], a_p_s[idx_xp]);
-            float p_yp   = fma(dp_dThm_s[idx_yp], Thm_a[idx_yp], a_p_s[idx_yp]);
+            float p_self = fma(dp_dThm_s[idx],    Thm_a[idx]    - Thm_ref[idx],    a_p_s[idx]);
+            float p_xp   = fma(dp_dThm_s[idx_xp], Thm_a[idx_xp] - Thm_ref[idx_xp], a_p_s[idx_xp]);
+            float p_yp   = fma(dp_dThm_s[idx_yp], Thm_a[idx_yp] - Thm_ref[idx_yp], a_p_s[idx_yp]);
 
             float pgf_u = -(p_xp - p_self) * inv_dx * rtot_x_inv[idx];
             float pgf_v = -(p_yp - p_self) * inv_dy * rtot_y_inv[idx];
@@ -589,7 +592,7 @@ kernel void crm_3d_fast_hevi_loop(
                 float thm_km = sm_dstar[(k - 1u) * stride_c + rem];
                 float sgn_dn = (w_dn > 0.0f) ? 1.0f : ((w_dn < 0.0f) ? -1.0f : 0.0f);
                 float dz_wd = dz_w_int[(k - 1u) * dz_cols + col_dz];
-                float beta_dn = min(1.0f, 0.25f + 1.5f * fabs(w_dn) * (dt_ac / max(dz_wd, 1.0f)));
+                float beta_dn = clamp((fabs(w_dn) * (dt_ac / max(dz_wd, 1.0f)) - 0.15f) * 4.0f, 0.0f, 1.0f);
                 thm_w_below = 0.5f * (thm_km + thm_k) - 0.5f * beta_dn * sgn_dn * (thm_k - thm_km);
             }
             float fz_old_above = 0.0f;
@@ -600,7 +603,7 @@ kernel void crm_3d_fast_hevi_loop(
                 float thm_kp = sm_dstar[(k + 1u) * stride_c + rem];
                 float sgn_up = (w_up > 0.0f) ? 1.0f : ((w_up < 0.0f) ? -1.0f : 0.0f);
                 float dz_wu = dz_w_int[k * dz_cols + col_dz];
-                float beta_up = min(1.0f, 0.25f + 1.5f * fabs(w_up) * (dt_ac / max(dz_wu, 1.0f)));
+                float beta_up = clamp((fabs(w_up) * (dt_ac / max(dz_wu, 1.0f)) - 0.15f) * 4.0f, 0.0f, 1.0f);
                 thm_w_above = 0.5f * (thm_k + thm_kp) - 0.5f * beta_up * sgn_up * (thm_kp - thm_k);
             }
 
@@ -617,7 +620,7 @@ kernel void crm_3d_fast_hevi_loop(
             Thm_a[idx] = T_dag;
 
             float T_blend = (1.0f - beta) * T_cur + beta * T_dag;
-            p_blend_buf[idx]    = fma(dp_dThm_s[idx], T_blend, a_p_s[idx]);
+            p_blend_buf[idx]    = fma(dp_dThm_s[idx], T_blend - Thm_ref[idx], a_p_s[idx]);
             rtot_blend_buf[idx] = ((1.0f - beta) * r_cur + beta * r_dag) * q_load[idx];
         }
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -754,11 +757,12 @@ kernel void crm_stage_thermo(
     device const float* Thm_s     [[buffer(1)]],
     device const float* q_load    [[buffer(2)]],
     device float* thm_s           [[buffer(3)]],
-    device float* a_p_s           [[buffer(4)]],   // pres_s - dp_dThm_s * Thm_s
+    device float* a_p_s           [[buffer(4)]],   // stage pressure p_s
     device float* dp_dThm_s       [[buffer(5)]],
     device float* rho_tot_s       [[buffer(6)]],
     constant uint& total_pts      [[buffer(7)]],
     constant float4& f_p          [[buffer(8)]],   // [p_ref, r_d, gamma_d, 0]
+    device float* Thm_ref         [[buffer(9)]],   // stage linearization Thm_s
     uint gid [[thread_position_in_grid]])
 {
     if (gid >= total_pts) return;
@@ -773,7 +777,8 @@ kernel void crm_stage_thermo(
     float p = p_ref * pow(arg, gamma_d);
     float dp = gamma_d * p / max(T, 1.0e-6f);
     dp_dThm_s[gid] = dp;
-    a_p_s[gid] = p - dp * T;
+    a_p_s[gid] = p;
+    Thm_ref[gid] = T;
     rho_tot_s[gid] = r * q_load[gid];
 }
 
@@ -1343,10 +1348,11 @@ def dispatch_crm_sgs_metal(
     gravity: float,
     c_s: float = 0.18,
     nu_max: float = 0.0,
+    q_n: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     lib = _get_gpu_lib(rho_d.device)
     assert lib is not None
-    return run_crm_sgs_metal(lib, rho_d, u, v, w, theta_m, dx, dy, dz_c, dz_w_int, gravity, c_s, nu_max=nu_max)
+    return run_crm_sgs_metal(lib, rho_d, u, v, w, theta_m, dx, dy, dz_c, dz_w_int, gravity, c_s, nu_max=nu_max, q_n=q_n)
 
 
 def dispatch_crm_microphysics_metal(
@@ -1587,7 +1593,7 @@ def dispatch_seaice_itd_sync_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.T
     return run_seaice_itd_sync_metal(lib, **kwargs)
 
 
-def dispatch_seaice_evp_subcycle_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def dispatch_seaice_evp_subcycle_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_seaice_evp_subcycle_metal(lib, **kwargs)
@@ -2074,8 +2080,12 @@ def run_crm_rk3_hevi_metal(
                 n_waves = (n_tg32 + n_workers - 1) // n_workers
                 n_workers = (n_tg32 + n_waves - 1) // n_waves
             grid_32 = (n_workers * 32,)
-            if "stage_buf_bc32" not in ws or ws["stage_buf_bc32"].shape[0] != n_workers:
-                ws["stage_buf_bc32"] = torch.empty((n_workers, nz, 4, 32, 4), device=dev, dtype=torch.float32)
+            if (
+                "stage_buf_bc32" not in ws
+                or ws["stage_buf_bc32"].shape[0] != n_workers
+                or ws["stage_buf_bc32"].shape[2] != 5
+            ):
+                ws["stage_buf_bc32"] = torch.empty((n_workers, nz, 5, 32, 4), device=dev, dtype=torch.float32)
             stage_buf = ws["stage_buf_bc32"]
             dz_ptr = dzc_c.data_ptr()
             if ws.get("inv_dz_ptr") != dz_ptr or ws.get("inv_dz_ver") != getattr(dzc_c, "_version", 0):
@@ -2108,6 +2118,7 @@ def run_crm_rk3_hevi_metal(
         stage_c0, stage_c1, stage_w0, stage_w1 = (
             ws["stage_c0"], ws["stage_c1"], ws["stage_w0"], ws["stage_w1"]
         )
+        Thm_ref_simd = ws.setdefault("Thm_ref", torch.empty_like(rho0_c))
         u_prep = [nz, n_col, nx, dz_cols]
         rho_s, Thm_s, u_s, v_s, w_s = rho0_c, Thm0_c, u0_c, v0_c, w0_c
         for stage_idx, dtau in enumerate(rk_taus):
@@ -2118,7 +2129,7 @@ def run_crm_rk3_hevi_metal(
                 rho_s, Thm_s, u_s, v_s, w_s,
                 qn_c, qp_c, du_s_c, dv_s_c, dw_s_c, dzc_c, dzw_c, spc_c, spw_c,
                 stage_c0, stage_c1, stage_w0, stage_w1,
-                u_prep, f_prep0, f_prep1,
+                u_prep, f_prep0, f_prep1, Thm_ref_simd,
                 threads=grid_64, group_size=(64,),
             )
             accum_i = 1 if stage_idx == 2 else 0
@@ -2129,7 +2140,7 @@ def run_crm_rk3_hevi_metal(
                 rho_out, Thm_out, u_out, v_out, w_out,
                 stage_c0, stage_c1, stage_w0, stage_w1,
                 tTh_c, dzc_c, dzw_c, spw_c,
-                fx_acc, fz_acc, u_fast, f_fast,
+                fx_acc, fz_acc, u_fast, f_fast, Thm_ref_simd,
                 threads=grid_64, group_size=(64,),
             )
             rho_s, Thm_s, u_s, v_s, w_s = rho_out, Thm_out, u_out, v_out, w_out
@@ -2156,6 +2167,7 @@ def run_crm_rk3_hevi_metal(
     thm_s, a_p_s, dp_dThm_s, rho_tot_s = (
         ws["thm_s"], ws["a_p_s"], ws["dp_dThm_s"], ws["rho_tot_s"]
     )
+    Thm_ref = ws.setdefault("Thm_ref", torch.empty_like(rho0_c))
     rho_x, rho_y, rtot_x_inv, rtot_y_inv = ws["rho_x"], ws["rho_y"], ws["rtot_x_inv"], ws["rtot_y_inv"]
     thm_x_eff, thm_y_eff, tend_u_slow, tend_v_slow = (
         ws["thm_x_eff"], ws["thm_y_eff"], ws["tend_u_slow"], ws["tend_v_slow"]
@@ -2190,7 +2202,7 @@ def run_crm_rk3_hevi_metal(
         dt_ac = dtau / float(n_ac)
         inv_nac = 1.0 / float(n_ac)
 
-        lib.crm_stage_thermo(rho_s, Thm_s, ql_c, thm_s, a_p_s, dp_dThm_s, rho_tot_s, total_pts, f_th4, threads=total_pts)
+        lib.crm_stage_thermo(rho_s, Thm_s, ql_c, thm_s, a_p_s, dp_dThm_s, rho_tot_s, total_pts, f_th4, Thm_ref, threads=total_pts)
         if k_sp0 < nz:
             u_mean = mean_2d(u_s[k_sp0:]).contiguous()
             v_mean = mean_2d(v_s[k_sp0:]).contiguous()
@@ -2229,7 +2241,7 @@ def run_crm_rk3_hevi_metal(
                 st4_pp0, pp0[4], ws["fxy_buf"],
                 ws["prep_c0"], ws["prep_c1"], ws["prep_w"],
                 ql_c, tTh_c, dzc_c, dzw_c, spw_c,
-                ws["fxy_acc"], fz_acc, u_pack, f_hevi4, f_p1,
+                ws["fxy_acc"], fz_acc, u_pack, f_hevi4, f_p1, Thm_ref,
                 threads=(n_col * grp * 4,), group_size=(grp * 4,),
             )
             rho_s, Thm_s, u_s, v_s, w_s = pp0
@@ -2259,7 +2271,7 @@ def run_crm_rk3_hevi_metal(
                 rho_x, rtot_x_inv, thm_x_eff, a_p_s, dp_dThm_s, ql_c,
                 tend_u_slow, tend_v_slow, tend_w_slow, tTh_c,
                 rho_dw, rho_tot_w, thm_w, dl, diag, du, dzc_c, dzw_c, spw_c,
-                fx_acc, fy_acc, fz_acc, u_2d4, f_2d4,
+                fx_acc, fy_acc, fz_acc, u_2d4, f_2d4, Thm_ref,
                 threads=(n_tg * grp,), group_size=(grp,),
             )
             rho_s, Thm_s, u_s, v_s, w_s = pp0
@@ -2289,14 +2301,14 @@ def run_crm_rk3_hevi_metal(
                     rho_x, rho_y, rtot_x_inv, rtot_y_inv, a_p_s, dp_dThm_s,
                     tend_u_slow, tend_v_slow, Thm_c, u_c, v_c,
                     u_n, v_n, fx_buf, fy_buf, fx_out, fy_out,
-                    u_dim4, acc_mode, f_uv4, threads=total_pts,
+                    u_dim4, acc_mode, f_uv4, Thm_ref, threads=total_pts,
                 )
                 lib.crm_fast_hevi_col(
                     rho_c, Thm_c, w_c, fx_buf, fy_buf, thm_x_eff, thm_y_eff,
                     a_p_s, dp_dThm_s, ql_c, tend_w_slow, tTh_c,
                     rho_dw, rho_tot_w, thm_w, dl, diag, du, dzc_c, dzw_c, spw_c,
                     rho_n, Thm_n, w_n, fz_out,
-                    u_dim4, u_flg4, f_hevi4, f_hevi_p1, threads=M,
+                    u_dim4, u_flg4, f_hevi4, f_hevi_p1, Thm_ref, threads=M,
                 )
                 if ac_i == 0:
                     cur, nxt = pp0, pp1

@@ -95,6 +95,27 @@ def compute_scvt_horizontal_gradient(
     return df_dx, df_dy
 
 
+def _get_scvt_tangent_basis(mesh: SCVTMesh) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Cached local orthonormal tangent vectors ``(east_c, north_c)`` and Gauss-Green weights."""
+    basis = getattr(mesh, "_fronto_tangent_basis", None)
+    if basis is None:
+        sin_lat = torch.sin(mesh.lat_cell)
+        cos_lat = torch.cos(mesh.lat_cell)
+        sin_lon = torch.sin(mesh.lon_cell)
+        cos_lon = torch.cos(mesh.lon_cell)
+        zero = torch.zeros_like(sin_lat)
+        east_c = torch.stack((-sin_lon, cos_lon, zero), dim=-1)               # [N_cells, 3]
+        north_c = torch.stack((-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat), dim=-1)
+        e_idx = mesh.edges_on_cell
+        w_base = mesh.edge_sign_on_cell * mesh.dv_edge[e_idx]
+        inv_a = 1.0 / torch.clamp(mesh.area_cell, min=1.0).unsqueeze(-1)
+        wx = w_base * mesh.east_normal_edge[e_idx] * inv_a
+        wy = w_base * mesh.north_normal_edge[e_idx] * inv_a
+        basis = (east_c, north_c, wx, wy)
+        setattr(mesh, "_fronto_tangent_basis", basis)
+    return basis
+
+
 def compute_frontogenesis_2d(
     mesh: SCVTMesh,
     theta_lvl: torch.Tensor,
@@ -103,13 +124,27 @@ def compute_frontogenesis_2d(
 ) -> torch.Tensor:
     """2D kinematic frontogenesis function ``F = 0.5 * D/Dt |grad_h theta|^2`` [K^2 m^-2 s^-1].
 
+    Projects neighbor edge velocity vectors onto each cell's local tangent-plane basis
+    ``(east_i, north_i)`` in 3D Cartesian space so metric twist near the poles introduces
+    zero spurious deformation under solid-body rotation.
+
     Reference: Hoskins (1982); Charron & Manzini (2002, Eq. 1); Richter et al. (2010, Eq. 1):
         F = -(dtheta/dx)^2 * (du/dx) - (dtheta/dy)^2 * (dv/dy)
             - (dtheta/dx)*(dtheta/dy)*(dv/dx + du/dy)
     """
     dth_dx, dth_dy = compute_scvt_horizontal_gradient(mesh, theta_lvl)
-    du_dx, du_dy = compute_scvt_horizontal_gradient(mesh, u_lvl)
-    dv_dx, dv_dy = compute_scvt_horizontal_gradient(mesh, v_lvl)
+    east_c, north_c, wx, wy = _get_scvt_tangent_basis(mesh)
+    vel_3d = u_lvl.unsqueeze(-1) * east_c + v_lvl.unsqueeze(-1) * north_c  # [..., N_cells, 3]
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    vel_edge = 0.5 * (vel_3d[..., c0, :] + vel_3d[..., c1, :])             # [..., N_edges, 3]
+    dvel_loc = vel_edge[..., mesh.edges_on_cell, :] - vel_3d.unsqueeze(-2) # [..., N_cells, 6, 3]
+    du_loc = (dvel_loc * east_c.unsqueeze(-2)).sum(dim=-1)
+    dv_loc = (dvel_loc * north_c.unsqueeze(-2)).sum(dim=-1)
+    du_dx = (du_loc * wx).sum(dim=-1)
+    du_dy = (du_loc * wy).sum(dim=-1)
+    dv_dx = (dv_loc * wx).sum(dim=-1)
+    dv_dy = (dv_loc * wy).sum(dim=-1)
     return -(dth_dx * dth_dx) * du_dx - (dth_dy * dth_dy) * dv_dy - (dth_dx * dth_dy) * (dv_dx + du_dy)
 
 
@@ -222,6 +257,9 @@ def compute_nonorographic_gwd(
     q_conv_c: torch.Tensor | None,
     dt: float,
     n_phase_bins: int = 17,
+    q_v: torch.Tensor | None = None,
+    q_c: torch.Tensor | None = None,
+    q_i: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute total map-free non-orographic GWD acceleration ``(du_ngwd, dv_ngwd)`` ``[Nz, N_cells]``.
 
@@ -241,10 +279,18 @@ def compute_nonorographic_gwd(
 
     if can_use_cuda_graph(device):
         has_q = q_conv_c is not None
+        has_qv = q_v is not None
+        has_qci = has_qv and (q_c is not None) and (q_i is not None)
         live_in = [rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c]
         if has_q:
             assert q_conv_c is not None
             live_in.append(q_conv_c)
+        if has_qv:
+            assert q_v is not None
+            live_in.append(q_v)
+        if has_qci:
+            assert q_c is not None and q_i is not None
+            live_in.extend([q_c, q_i])
         g_key = (
             "nonoro_gwd",
             nz,
@@ -253,14 +299,25 @@ def compute_nonorographic_gwd(
             str(device),
             str(dtype),
             bool(has_q),
+            bool(has_qv),
+            bool(has_qci),
             int(n_phase_bins),
             round(float(dt), 6),
         )
 
         def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
+            idx = 7
+            qc_in = inp[idx] if has_q else None
+            if has_q:
+                idx += 1
+            qv_in = inp[idx] if has_qv else None
+            if has_qv:
+                idx += 1
+            q_liq = inp[idx] if has_qci else None
+            q_ice = inp[idx + 1] if has_qci else None
             du_o, dv_o = _compute_nonorographic_gwd_impl(
                 mesh, inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6],
-                inp[7] if has_q else None, dt, n_phase_bins,
+                qc_in, dt, n_phase_bins, q_v=qv_in, q_c=q_liq, q_i=q_ice,
             )
             return [du_o, dv_o]
 
@@ -268,7 +325,8 @@ def compute_nonorographic_gwd(
         return out[0], out[1]
 
     return _compute_nonorographic_gwd_impl(
-        mesh, rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c, q_conv_c, dt, n_phase_bins
+        mesh, rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c, q_conv_c, dt, n_phase_bins,
+        q_v=q_v, q_c=q_c, q_i=q_i,
     )
 
 
@@ -284,10 +342,19 @@ def _compute_nonorographic_gwd_impl(
     q_conv_c: torch.Tensor | None,
     dt: float,
     n_phase_bins: int = 17,
+    q_v: torch.Tensor | None = None,
+    q_c: torch.Tensor | None = None,
+    q_i: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     nz, n_cells = rho_d.shape
     dtype = rho_d.dtype
     device = rho_d.device
+
+    theta_v = theta_m
+    if q_v is not None:
+        qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
+        qi_t = q_i if q_i is not None else torch.zeros_like(q_v)
+        theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_t - qi_t) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
 
     # Discrete ground-based phase-speed spectrum [-c_max, ..., +c_max]
     n_bins = max(int(n_phase_bins), 5)
@@ -305,7 +372,7 @@ def _compute_nonorographic_gwd_impl(
         k_fr_idx = u_fr = v_fr = fr_active = None
         if use_front:
             k_fr_idx, th_fr, u_fr, v_fr = dispatch_ngwd_front_extract_metal(
-                pres_c=pres_c, theta_m=theta_m, u_cell=u_cell, v_cell=v_cell,
+                pres_c=pres_c, theta_m=theta_v, u_cell=u_cell, v_cell=v_cell,
                 p_target_pa=NGWD_FRONT_LAUNCH_HPA * 100.0,
             )
             ff = compute_frontogenesis_2d(mesh, th_fr, u_fr, v_fr)
@@ -313,7 +380,7 @@ def _compute_nonorographic_gwd_impl(
             fr_active = torch.sigmoid(2.5 * ff_ratio) * (ff > 0.5 * NGWD_FRONT_THRESH).to(dtype)
         return dispatch_ngwd_full_metal(
             rho_d=rho_d, pres_c=pres_c, u_cell=u_cell, v_cell=v_cell,
-            theta_m=theta_m, z_rel_c=z_rel_c, dz_c=dz_c, q_conv_c=q_conv_c,
+            theta_m=theta_v, z_rel_c=z_rel_c, dz_c=dz_c, q_conv_c=q_conv_c,
             fr_active=fr_active, k_fr_idx=k_fr_idx, u_fr=u_fr, v_fr=v_fr,
             c_bins=c_bins, use_front=use_front, use_conv=use_conv,
             k_h=k_h, dt=dt, tend_max=NGWD_TEND_MAX,
@@ -321,10 +388,10 @@ def _compute_nonorographic_gwd_impl(
             conv_tau0=NGWD_CONV_TAU0, conv_qref=NGWD_CONV_QREF, conv_eff=NGWD_CONV_EFF,
         )
 
-    # 1. Brunt-Vaisala frequency N at internal interfaces [Nz - 1, N_cells]
+    # 1. Brunt-Vaisala frequency N at internal interfaces [Nz - 1, N_cells] using virtual theta_v
     dz_int = torch.clamp(z_rel_c[1:] - z_rel_c[:-1], min=10.0)
-    thm_int = torch.clamp(0.5 * (theta_m[1:] + theta_m[:-1]), min=180.0)
-    n2_int = torch.clamp((C.GRAVITY / thm_int) * (theta_m[1:] - theta_m[:-1]) / dz_int, 2.5e-5, 1.6e-3)
+    thv_int = torch.clamp(0.5 * (theta_v[1:] + theta_v[:-1]), min=180.0)
+    n2_int = torch.clamp((C.GRAVITY / thv_int) * (theta_v[1:] - theta_v[:-1]) / dz_int, 2.5e-5, 1.6e-3)
     n_int = torch.sqrt(n2_int)
 
     u_proj_list: list[torch.Tensor] = []
@@ -338,7 +405,7 @@ def _compute_nonorographic_gwd_impl(
         k_fr_idx = torch.clamp(torch.argmin(torch.abs(pres_c - p_target_pa), dim=0), min=1, max=nz - 2)
         c_ar = torch.arange(n_cells, device=device)
 
-        th_fr = theta_m[k_fr_idx, c_ar]
+        th_fr = theta_v[k_fr_idx, c_ar]
         u_fr = u_cell[k_fr_idx, c_ar]
         v_fr = v_cell[k_fr_idx, c_ar]
 
@@ -411,7 +478,7 @@ def _compute_nonorographic_gwd_impl(
             spec = x_m * torch.exp(-0.5 * x_m * x_m)
             spec = torch.where(torch.abs(c_rel_c) > 2.0, spec, torch.zeros_like(spec))
             norm_s = torch.clamp(spec.sum(dim=0, keepdim=True), min=1.0e-6)
-            tau_conv_m = (0.5 * tau_scale).unsqueeze(0) * (spec / norm_s) * (10.0 / max(dc, 1.0))
+            tau_conv_m = (0.5 * tau_scale).unsqueeze(0) * (spec / norm_s)
 
             u_proj_list.append(axis_u)
             tau_list.append(tau_conv_m)
