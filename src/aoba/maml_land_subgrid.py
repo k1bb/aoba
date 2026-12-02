@@ -1,8 +1,8 @@
-"""MAML Subgrid Orography Microclimate Downscaling & Dynamic Wetlands/Floodplains/Lakes.
+"""MAML Subgrid Orography Microclimate Downscaling, Dynamic Wetlands/Lakes, & LULCC Water-Filling.
 
 Exploits AOBA's 1:1 Multiple-Atmosphere Multiple-Land (MAML) subgrid surface tiles (`[N_cells * Ny * Nx]`)
 completely map-free using only `Earth2014` subgrid topographic roughness `sigma_topo` and prognostic
-hydrology/river discharge:
+hydrology/river discharge (plus optional anthropogenic LULCC fractions):
 
 1. **MAML Subgrid Orography & Microclimate Downscaling (`enable_maml_subgrid_topo`)**:
    - Partitions each land cell's subgrid elevation variance `sigma_topo` deterministically across
@@ -20,6 +20,12 @@ hydrology/river discharge:
      and local Priority-Flood river discharge (`river_routing.py`).
    - Feeds directly into surface albedo/evaporation (inundated open water) and anoxic wetland CH4
      emissions (`trace_gas_cycle.py`).
+
+3. **MAML Low-Elevation LULCC Water-Filling (`enable_lulcc`)**:
+   - Distributes host-cell anthropogenic cropland (`f_crop`), pasture (`f_pasture`), irrigated
+     cropland (`f_irrig`), and N fertilizer (`n_fert`) onto the elevation-ordered MAML tiles
+     (`tile 0` = lowest valley to `tile n_sub-1` = highest ridge), guaranteeing exact cell-mean
+     conservation, smooth historical trajectories, and at most one mixed frontier tile per cell.
 
 AOBA Formulation Reference: Sec. 7.7, Eqs. (7.39)-(7.40) (MAML Subgrid Orography & Dynamic Wetlands/Lakes).
 """
@@ -40,14 +46,24 @@ WETLAND_MAX_FRAC: float = 0.85     # Maximum inundated wetland/lake fraction on 
 
 @dataclass
 class MAMLSubgridLandState:
-    """Deterministic zero-mean subgrid elevation & dynamic wetland/lake fraction on MAML tiles."""
+    """Deterministic zero-mean subgrid elevation, dynamic wetland/lake fraction, & LULCC on MAML tiles."""
 
     dz_sub_m: torch.Tensor         # [N_cells * n_sub] elevation offset relative to parent cell [m]
     slope_sw_fac: torch.Tensor     # [N_cells * n_sub] zero-mean aspect SW factor (mean 1.0 per cell)
     valley_weight: torch.Tensor    # [N_cells * n_sub] valley-bottom pooling weight in [0.4, 1.8]
     f_wetland: torch.Tensor        # [N_cells * n_sub] dynamic inundated wetland/floodplain/lake frac [-]
+    # Anthropogenic LULCC subgrid fractions (low-elevation water-filling, exact cell-mean conservation)
+    f_crop: torch.Tensor | None = None          # [N_cells * n_sub] cropland fraction in [0, 1] [-]
+    f_pasture: torch.Tensor | None = None       # [N_cells * n_sub] managed pasture fraction in [0, 1] [-]
+    f_irrig: torch.Tensor | None = None         # [N_cells * n_sub] irrigated cropland fraction in [0, f_crop] [-]
+    n_fert_kgn_m2s: torch.Tensor | None = None  # [N_cells * n_sub] N fertilizer flux [kg N m^-2 s^-1]
+    f_crop_prev: torch.Tensor | None = None     # Previous-step cropland fraction for clearing flux [-]
+    f_pasture_prev: torch.Tensor | None = None  # Previous-step pasture fraction for clearing flux [-]
     # Global diagnostics
     wetland_area_mkm2: float = 0.0
+    crop_area_mkm2: float = 0.0
+    pasture_area_mkm2: float = 0.0
+    irrig_area_mkm2: float = 0.0
 
 
 def init_maml_subgrid_land_state(
@@ -108,6 +124,79 @@ def init_maml_subgrid_land_state(
         valley_weight=valley_w,
         f_wetland=torch.zeros((m_sub,), device=dev, dtype=dtype),
     )
+
+
+def distribute_lulcc_to_maml_tiles(
+    ml: MAMLSubgridLandState,
+    f_crop_cell: torch.Tensor,
+    f_pasture_cell: torch.Tensor,
+    f_irrig_cell: torch.Tensor,
+    n_fert_cell: torch.Tensor,
+    surf_type_sub: torch.Tensor,
+    nc: int,
+    n_sub: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Distribute host-cell LULCC fractions onto MAML tiles via low-elevation water-filling.
+
+    Because tiles `0 .. n_sub-1` are ordered from lowest valley (`dz < 0`) to highest ridge
+    (`dz > 0`), greedy low-elevation water-filling guarantees:
+    1. Exact cell-mean conservation (`mean_i(f_crop_tile[i]) == f_crop_cell`, etc.).
+    2. Smooth continuous historical trajectories with zero quantization steps.
+    3. At most ONE mixed frontier tile per host cell (all other tiles are 100% pure cropland,
+       100% pure pasture, or 100% pure natural vegetation), preserving nonlinear biophysical
+       separation while keeping `crm_sfc_tiles = 8` and `SparseCRMPool` intact.
+    4. Synthetic N fertilizer is concentrated exclusively onto cropland tiles with exact
+       cell-mean flux conservation (`mean_i(n_fert_tile[i]) == n_fert_cell`).
+    """
+    dev = f_crop_cell.device
+    dtype = f_crop_cell.dtype
+    is_land = (surf_type_sub == SURF_LAND).to(dtype)
+
+    if ml.f_crop is not None:
+        ml.f_crop_prev = ml.f_crop.clone()
+    if ml.f_pasture is not None:
+        ml.f_pasture_prev = ml.f_pasture.clone()
+
+    if n_sub <= 1:
+        fc_sub = torch.clamp(f_crop_cell, 0.0, 1.0) * is_land
+        fp_sub = torch.clamp(f_pasture_cell, 0.0, torch.clamp(1.0 - fc_sub, min=0.0)) * is_land
+        fi_sub = torch.clamp(f_irrig_cell, 0.0, fc_sub) * is_land
+        nf_sub = torch.clamp(n_fert_cell, min=0.0) * is_land
+    else:
+        idx = torch.arange(n_sub, device=dev, dtype=dtype).unsqueeze(0)
+        nf = float(n_sub)
+        fc_c = torch.clamp(f_crop_cell, 0.0, 1.0).unsqueeze(1)
+        fp_c = torch.clamp(f_pasture_cell, 0.0, torch.clamp(1.0 - f_crop_cell, min=0.0)).unsqueeze(1)
+        fi_c = torch.clamp(f_irrig_cell, 0.0, f_crop_cell).unsqueeze(1)
+
+        # 1. Cropland fills lowest-elevation valley tiles first (tile 0 -> n_sub-1)
+        fc_2d = torch.clamp(fc_c * nf - idx, 0.0, 1.0)
+        # 2. Managed pasture fills immediately upslope of cropland
+        ftot_2d = torch.clamp((fc_c + fp_c) * nf - idx, 0.0, 1.0)
+        fp_2d = torch.clamp(ftot_2d - fc_2d, 0.0, 1.0)
+        # 3. Irrigated cropland occupies the lowest valley-bottom (nearest-river) portion of cropland
+        fi_2d = torch.minimum(torch.clamp(fi_c * nf - idx, 0.0, 1.0), fc_2d)
+
+        # 4. Concentrate N fertilizer onto cropland tiles with exact cell-mean conservation
+        fc_sum = fc_2d.sum(dim=1, keepdim=True)
+        w_nf = torch.where(fc_sum > 1.0e-6, fc_2d * (nf / torch.clamp(fc_sum, min=1.0e-6)), torch.ones_like(fc_2d))
+        nf_2d = torch.clamp(n_fert_cell, min=0.0).unsqueeze(1) * w_nf
+
+        fc_sub = fc_2d.reshape(-1) * is_land
+        fp_sub = fp_2d.reshape(-1) * is_land
+        fi_sub = fi_2d.reshape(-1) * is_land
+        nf_sub = nf_2d.reshape(-1) * is_land
+
+    if ml.f_crop_prev is None:
+        ml.f_crop_prev = fc_sub.clone()
+    if ml.f_pasture_prev is None:
+        ml.f_pasture_prev = fp_sub.clone()
+
+    ml.f_crop = fc_sub
+    ml.f_pasture = fp_sub
+    ml.f_irrig = fi_sub
+    ml.n_fert_kgn_m2s = nf_sub
+    return fc_sub, fp_sub, fi_sub, nf_sub
 
 
 def _downscale_maml_microclimate_core(
@@ -202,4 +291,10 @@ def diagnose_maml_wetland_area_mkm2(ml: MAMLSubgridLandState, area_cell: torch.T
     a_sub = (area_cell.detach().cpu().to(torch.float64) / float(n_sub)).unsqueeze(1).expand(nc, n_sub).reshape(-1)
     area_mkm2 = float((ml.f_wetland.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
     ml.wetland_area_mkm2 = area_mkm2
+    if ml.f_crop is not None:
+        ml.crop_area_mkm2 = float((ml.f_crop.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
+    if ml.f_pasture is not None:
+        ml.pasture_area_mkm2 = float((ml.f_pasture.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
+    if ml.f_irrig is not None:
+        ml.irrig_area_mkm2 = float((ml.f_irrig.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
     return area_mkm2

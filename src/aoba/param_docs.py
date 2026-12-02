@@ -330,6 +330,70 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "独自の人為エアロゾル排出境界ファイル（地域別 CSV または 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7/CEDS データベースを使用。",
         "en": "Optional custom anthropogenic aerosol boundary file (regional CSV or 2D lat-lon gridded NPZ); blank uses bundled CMIP7/CEDS inventory.",
     },
+    "enable_lulcc": {
+        "ja": "人為的土地利用・土地被覆変化（LULCC：耕作地・牧草地・灌漑・窒素施肥）を MAML 低標高優先タイル配分で有効化。",
+        "en": "Enable anthropogenic Land-Use & Land-Cover Change (LULCC: cropland, pasture, irrigation, N fertilizer) via low-elevation MAML tile water-filling.",
+    },
+    "lulcc_scenario": {
+        "ja": "LULCC シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
+        "en": "LULCC scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'constant_1850', or 'constant_2020').",
+    },
+    "lulcc_path": {
+        "ja": "独自の LULCC 境界ファイル（地域別 CSV または LUH2/LUH3 由来の 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7 データベースを使用。",
+        "en": "Optional custom LULCC boundary file (regional CSV or LUH2/LUH3 2D lat-lon gridded NPZ); blank uses bundled CMIP7 database.",
+    },
+    "enable_lulcc_irrigation": {
+        "ja": "LULCC 有効時に灌漑耕作地（f_irrig）への河川貯留からの質量保存型取水・土壌水分補給を有効化。",
+        "en": "Enable mass-conserving river-channel irrigation water withdrawal onto irrigated cropland tiles when LULCC is enabled.",
+    },
+    "cfc12eq_ppbv": {
+        "ja": "ハロカーボン CFC-12 等価濃度 [ppbv]（既定 0.0、2000年ピーク ≈ 1.12 ppbv で約 +0.36 W m⁻² の長波放射強制）。",
+        "en": "Aggregated halocarbon CFC-12 equivalent mole fraction [ppbv] (default 0.0; ~1.12 ppbv at 2000 peak gives ~+0.36 W m⁻² LW forcing).",
+    },
+    "ghg_mode": {
+        "ja": "非 CO₂ 温室効果ガス（CH₄・N₂O・CFC-12eq）および成層圏 EESC の強制モード（'constant' / 'scenario' / 'csv'）。",
+        "en": "Well-mixed non-CO2 GHG (CH4, N2O, CFC-12eq) and stratospheric EESC forcing mode ('constant', 'scenario', or 'csv').",
+    },
+    "ghg_scenario": {
+        "ja": "ghg_mode='scenario' 時のシナリオ名（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
+        "en": "Scenario name when ghg_mode='scenario' ('historical', 'ssp119', 'ssp245', 'ssp585', 'constant_1850', or 'constant_2020').",
+    },
+    "ghg_csv_path": {
+        "ja": "ghg_mode='csv' 時に読み込む独自 (year, ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv) CSV パス。",
+        "en": "Optional custom CSV path for (year, ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv) when ghg_mode='csv'.",
+    },
+    "solar_mode": {
+        "ja": "太陽放射照度（TSI）・UV 変動モード（'analytic': 11年正弦波 / 'cmip7_historical': 同梱 SOLARIS-HEPPA 時系列 / 'csv': 独自CSV）。",
+        "en": "Solar irradiance/UV modulation mode ('analytic' 11-yr sine, 'cmip7_historical' bundled SOLARIS-HEPPA table, or 'csv').",
+    },
+    "solar_csv_path": {
+        "ja": "solar_mode='csv' 時に読み込む独自 (year, tsi_wm2, uv_scale) CSV パス。",
+        "en": "Optional custom (year, tsi_wm2, uv_scale) CSV path when solar_mode='csv'.",
+    },
+    "amip_sst_path": {
+        "ja": "ocean_mode='prescribed_sst'（AMIP モード）時に読み込む HadISST1 ディレクトリまたは月別 SST/海氷 NPZ パス。",
+        "en": "HadISST1 directory or monthly gridded SST/SIC NPZ path used when ocean_mode='prescribed_sst' (AMIP mode).",
+    },
+    "enable_anthro_ndep": {
+        "ja": "人為起源大気窒素沈着（NOₓ + NH₃）を陸域炭素窒素循環および海洋 BGC へ供給する。",
+        "en": "Enable anthropogenic atmospheric reactive-N (NOx + NH3) deposition into terrestrial C-N and marine BGC cycles.",
+    },
+    "cmip_experiment_id": {
+        "ja": "CMIP7 CV 準拠の実験識別子（'piControl' / 'historical' / '1pctCO2' / 'abrupt-4xCO2' / 'amip' 等）。",
+        "en": "CMIP7 Controlled Vocabulary experiment_id metadata ('piControl', 'historical', '1pctCO2', 'abrupt-4xCO2', 'amip', etc.).",
+    },
+    "cmip_variant_label": {
+        "ja": "CMIP7 アンサンブル識別子 variant_label（既定 'r1i1p1f1'）。",
+        "en": "CMIP7 ensemble variant_label metadata (default 'r1i1p1f1').",
+    },
+    "cmip_parent_experiment_id": {
+        "ja": "親実験の experiment_id（既定 'piControl'、AMIP 等は 'no parent'）。",
+        "en": "Parent experiment_id metadata (default 'piControl'; 'no parent' for AMIP).",
+    },
+    "cmip_branch_time_in_parent": {
+        "ja": "親実験からの分岐時刻 branch_time_in_parent [days]（既定 0.0）。",
+        "en": "Branch time in parent experiment [days] for CMIP7 metadata (default 0.0).",
+    },
     "enable_aerosol_rad_forcing": {
         "ja": "予報エアロゾル（ダスト・海塩・硫酸塩・BC・OC/SOA）の直接放射強制（短波散乱・吸収）を放射へ結合。",
         "en": "Couple prognostic 5-species aerosols into shortwave/longwave direct radiative transfer.",

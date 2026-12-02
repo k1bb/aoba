@@ -128,6 +128,7 @@ class AOBAConfig:
     enable_anthro_aerosols: bool = False     # Anthropogenic SO2->SO4, BC, & OC boundary emissions (CEDS/CMIP7 or custom)
     anthro_aerosol_scenario: str = "ssp245"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", or "constant_2020"
     anthro_aerosol_path: str = ""            # Optional custom regional CSV or gridded lat-lon NPZ boundary file
+    enable_anthro_ndep: bool = False         # Anthropogenic atmospheric reactive-N (NOx+NH3) deposition to land & ocean BGC
     enable_aerosol_rad_forcing: bool = True  # Direct SW+LW radiative forcing of BC/OC/SO4/sea-salt aerosols
     enable_snow_bc_darkening: bool = True    # SNICAR snow & sea-ice visible albedo darkening by BC & dust deposition
     enable_bgc_fe_lnox_coupling: bool = True # Dust Fe ocean fertilization & LNOx marine NO3 deposition into FlexPFT
@@ -147,12 +148,18 @@ class AOBAConfig:
     volcanic_eruption_width_deg: float = 15.0 # Initial meridional plume Gaussian width [deg]
     sai_so2_tg_yr: float = 0.0               # Continuous stratospheric SO2 injection rate [Tg SO2 yr^-1] (geoengineering)
     sai_lat_band_deg: float = 20.0           # Meridional band width for continuous SAI injection [deg]
-    enable_solar_cycle: bool = False         # 11-year Schwabe solar cycle modulating TSI & stratospheric UV photolysis
+    enable_solar_cycle: bool = False         # 11-year Schwabe solar cycle or CMIP7 SOLARIS-HEPPA TSI/UV modulation
+    solar_mode: str = "analytic"             # "analytic" (11-yr sine), "cmip7_historical" (bundled table), or "csv"
+    solar_csv_path: str = ""                 # Optional custom (year, tsi_wm2, uv_scale) CSV path when solar_mode="csv"
     solar_cycle_amp_wm2: float = 1.0         # Peak-to-trough TSI solar cycle amplitude [W m^-2] (Lean et al., 2005)
     solar_cycle_period_yr: float = 11.0      # Solar cycle period [yr]
     solar_cycle_phase_yr: float = 0.0        # Solar cycle reference phase year [yr]
     enable_maml_subgrid_topo: bool = False   # MAML subgrid elevation lapse-rate & slope microclimate downscaling
     enable_maml_wetlands_lakes: bool = False # Dynamic MAML inundated wetlands/floodplains/lakes -> CH4 & evaporation
+    enable_lulcc: bool = False               # Anthropogenic LULCC (cropland, pasture, irrigation, N fertilizer) via MAML water-filling
+    lulcc_scenario: str = "historical"       # "historical", "ssp119", "ssp245", "ssp585", "constant_1850", or "constant_2020"
+    lulcc_path: str = ""                     # Optional custom regional CSV or gridded lat-lon LUH2/LUH3 NPZ boundary file
+    enable_lulcc_irrigation: bool = True     # Mass-conserving river-channel irrigation withdrawal onto irrigated cropland tiles
     enable_dynamic_lakes: bool = False       # Map-free dynamic lakes (Earth2014/Priority-Flood basins + 2-layer FLake + ice)
     lake_init_fill_frac: float = 0.50        # Uniform initial topographic basin fill fraction in [0, 1] [-]
     lake_max_frac: float = 0.85              # Maximum lake area fraction of a land Voronoi cell [-]
@@ -187,6 +194,15 @@ class AOBAConfig:
     co2_csv_path: str = ""                   # Custom (year, co2_ppmv) CSV path when co2_mode="csv"
     ch4_ppmv: float = CH4_PREIND_PPMV        # Well-mixed atmospheric CH4 [ppmv] (1850 piControl = 0.80825)
     n2o_ppmv: float = N2O_PREIND_PPMV        # Well-mixed atmospheric N2O [ppmv] (1850 piControl = 0.27302)
+    cfc12eq_ppbv: float = 0.0                # Aggregated halocarbon CFC-12 equivalent concentration [ppbv] (0.0=1850, 1.12=2000)
+    ghg_mode: str = "constant"               # Non-CO2 WMGHG & EESC mode: "constant", "scenario" (bundled CMIP7 CSV), or "csv"
+    ghg_scenario: str = "historical"         # Scenario when ghg_mode="scenario" (historical/ssp119/ssp245/ssp585/constant_1850/constant_2020)
+    ghg_csv_path: str = ""                   # Optional custom (year, ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv) CSV path
+    amip_sst_path: str = ""                  # HadISST1 dir or monthly gridded NPZ path when ocean_mode="prescribed_sst" (AMIP)
+    cmip_experiment_id: str = "piControl"    # CMIP7 CV experiment_id metadata (piControl/historical/1pctCO2/abrupt-4xCO2/amip)
+    cmip_variant_label: str = "r1i1p1f1"     # CMIP7 CV ensemble variant_label metadata
+    cmip_parent_experiment_id: str = "piControl"  # CMIP7 CV parent_experiment_id metadata
+    cmip_branch_time_in_parent: float = 0.0  # CMIP7 CV branch_time_in_parent [days]
     rad_scheme: str = "ckd"                  # "ckd" (16b), "ckd_hd" (29b/111g), "rrtmgp" (HITRAN 240g), or "four_band"
     enable_rad_3d_tica: bool = False         # 3D CRM tilted solar beam cloud shift (Várnai & Davies, 1999 TICA)
     o3_mode: str = "latitude_seasonal"       # "rcemip", "latitude_seasonal", "climatology", or "prognostic" (3D map-free O3)
@@ -289,6 +305,10 @@ class AOBAState:
     volcanic_catalog: object | None = None
     co2_emissions_series: object | None = None
     anthro_aerosols: object | None = None
+    lulcc_inventory: object | None = None
+    wmghg_series: object | None = None
+    solar_tsi_series: object | None = None
+    prescribed_ocean: object | None = None
     q_conv_diag: torch.Tensor | None = None  # Previous-step 1:1 CRM convective heating [Nz, N_cells] [K s^-1]
     last_sfc_diag_sub: SurfaceFluxDiagnostics | None = None  # Zero-copy ref for optional CMIP7 diagnostics
     last_s_toa: torch.Tensor | None = None                   # Zero-copy ref for TOA incident SW (`rsdt`)
@@ -304,26 +324,62 @@ class AOBAState:
 
     def current_co2_ppmv(self, sim_time_sec: float | None = None) -> float:
         """Return active atmospheric CO2 [ppmv] at ``sim_time_sec`` (or ``self.sim_time_sec``)."""
-        if str(self.cfg.co2_mode).strip().lower() == "prognostic" and self.prognostic_co2 is not None:
+        t_sec = self.sim_time_sec if sim_time_sec is None else float(sim_time_sec)
+        c_mode = str(self.cfg.co2_mode).strip().lower()
+        if c_mode == "1pct_co2":
+            t_yr = max(t_sec / (C.DAYS_PER_YEAR * C.SECONDS_PER_DAY), 0.0)
+            return float(self.cfg.co2_ppmv) * (1.01 ** t_yr)
+        if c_mode == "prognostic" and self.prognostic_co2 is not None:
             return float(self.prognostic_co2.co2_ppmv_glob)
         if bool(self.cfg.enable_silicate_weathering) and self.weathering is not None:
             return float(self.weathering.co2_ppmv)
         if self.co2_series is None or not self.co2_series.is_time_varying:
             return float(self.cfg.co2_ppmv)
-        t_sec = self.sim_time_sec if sim_time_sec is None else float(sim_time_sec)
         return self.co2_series.evaluate(self.calendar.decimal_year_at(t_sec))
 
+    def _eval_wmghg_eesc(self) -> tuple[float, float, float, float]:
+        """Evaluate active `(ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv)` from WMGHG series."""
+        g_mode = str(getattr(self.cfg, "ghg_mode", "constant") or "constant").strip().lower()
+        if g_mode == "constant":
+            return (
+                float(self.cfg.ch4_ppmv),
+                float(self.cfg.n2o_ppmv),
+                float(getattr(self.cfg, "cfc12eq_ppbv", 0.0)),
+                float(self.cfg.o3_ecl_ppbv),
+            )
+        if self.wmghg_series is None:
+            from aoba.ghg_forcing import init_wmghg_series
+
+            self.wmghg_series = init_wmghg_series(
+                mode=g_mode,
+                scenario=str(getattr(self.cfg, "ghg_scenario", "historical")),
+                csv_path=str(getattr(self.cfg, "ghg_csv_path", "")),
+                ch4_const=float(self.cfg.ch4_ppmv),
+                n2o_const=float(self.cfg.n2o_ppmv),
+                cfc12eq_const=float(getattr(self.cfg, "cfc12eq_ppbv", 0.0)),
+                eesc_const=float(self.cfg.o3_ecl_ppbv),
+            )
+        return self.wmghg_series.evaluate(self.calendar.decimal_year_at(self.sim_time_sec))
+
     def current_ch4_ppmv(self) -> float:
-        """Return active atmospheric CH4 [ppmv] (prognostic if enabled, else configured constant)."""
+        """Return active atmospheric CH4 [ppmv] (prognostic if enabled, else WMGHG series or constant)."""
         if bool(self.cfg.enable_prognostic_ch4_n2o) and self.trace_gas is not None:
             return float(self.trace_gas.ch4_ppmv)
-        return float(self.cfg.ch4_ppmv)
+        return float(self._eval_wmghg_eesc()[0])
 
     def current_n2o_ppmv(self) -> float:
-        """Return active atmospheric N2O [ppmv] (prognostic if enabled, else configured constant)."""
+        """Return active atmospheric N2O [ppmv] (prognostic if enabled, else WMGHG series or constant)."""
         if bool(self.cfg.enable_prognostic_ch4_n2o) and self.trace_gas is not None:
             return float(self.trace_gas.n2o_ppmv)
-        return float(self.cfg.n2o_ppmv)
+        return float(self._eval_wmghg_eesc()[1])
+
+    def current_cfc12eq_ppbv(self) -> float:
+        """Return active halocarbon CFC-12 equivalent concentration [ppbv]."""
+        return float(self._eval_wmghg_eesc()[2])
+
+    def current_o3_ecl_ppbv(self) -> float:
+        """Return active stratospheric EESC [ppbv] for polar PSC ozone chemistry."""
+        return float(self._eval_wmghg_eesc()[3])
 
 
 def resolve_crm_sfc_tile_grid(ny: int, nx: int, req: int) -> tuple[int, int]:
@@ -1685,12 +1741,31 @@ def step_aoba_model(
         if model.volcanic_solar is None:
             model.volcanic_solar = init_volcanic_solar_state(nc, atmos.rho_d.device, atmos.rho_d.dtype)
         if bool(cfg.enable_solar_cycle):
-            tsi_d, uv_j_o2_scale = compute_solar_cycle_modulation(
-                model.sim_time_sec / C.SECONDS_PER_DAY,
-                amp_wm2=cfg.solar_cycle_amp_wm2,
-                period_yr=cfg.solar_cycle_period_yr,
-                phase_yr=cfg.solar_cycle_phase_yr,
-            )
+            _smode = str(getattr(cfg, "solar_mode", "analytic") or "analytic").strip().lower()
+            if _smode not in ("", "analytic", "sine", "schwabe"):
+                if model.solar_tsi_series is None:
+                    from aoba.volcanic_solar import resolve_solar_tsi_series
+
+                    model.solar_tsi_series = resolve_solar_tsi_series(_smode, str(getattr(cfg, "solar_csv_path", "")))
+                if model.solar_tsi_series is not None:
+                    tsi_d, uv_j_o2_scale = model.solar_tsi_series.evaluate(
+                        model.calendar.decimal_year_at(model.sim_time_sec),
+                        base_solar_constant=float(cfg.solar_constant),
+                    )
+                else:
+                    tsi_d, uv_j_o2_scale = compute_solar_cycle_modulation(
+                        model.sim_time_sec / C.SECONDS_PER_DAY,
+                        amp_wm2=cfg.solar_cycle_amp_wm2,
+                        period_yr=cfg.solar_cycle_period_yr,
+                        phase_yr=cfg.solar_cycle_phase_yr,
+                    )
+            else:
+                tsi_d, uv_j_o2_scale = compute_solar_cycle_modulation(
+                    model.sim_time_sec / C.SECONDS_PER_DAY,
+                    amp_wm2=cfg.solar_cycle_amp_wm2,
+                    period_yr=cfg.solar_cycle_period_yr,
+                    phase_yr=cfg.solar_cycle_phase_yr,
+                )
             model.volcanic_solar.tsi_delta_wm2 = tsi_d
             model.volcanic_solar.uv_j_o2_scale = uv_j_o2_scale
             s0_eff = max(100.0, s0_eff + tsi_d)
@@ -2595,6 +2670,13 @@ def step_aoba_model(
     sw2_dif_sub = model.rad_cache["sw2_dif_sub"]
     lw_dn_sub = model.rad_cache["lw_dn_sub"]
     olr = model.rad_cache["olr"]
+    _cfc12_now = model.current_cfc12eq_ppbv()
+    if _cfc12_now > 1.0e-6:
+        from aoba.ghg_forcing import CFC12EQ_SFC_LW_FRAC, cfc12eq_lw_forcing_wm2
+
+        _df_cfc = cfc12eq_lw_forcing_wm2(_cfc12_now)
+        lw_dn_sub = lw_dn_sub + (CFC12EQ_SFC_LW_FRAC * _df_cfc)
+        olr = torch.clamp(olr - _df_cfc, min=10.0)
     asr = model.rad_cache["asr"]
 
     rain_prev_sub = model.rad_cache.get("rain_sub", torch.zeros_like(pres_sfc_sub))
@@ -2643,11 +2725,39 @@ def step_aoba_model(
     qv_sfc_in = qv_sub_0
     sw1_dir_in = sw1_dir_sub
     sw2_dir_in = sw2_dir_sub
-    if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes):
-        from aoba.maml_land_subgrid import downscale_maml_microclimate, init_maml_subgrid_land_state
+    if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes) or bool(cfg.enable_lulcc):
+        from aoba.maml_land_subgrid import (
+            distribute_lulcc_to_maml_tiles,
+            downscale_maml_microclimate,
+            init_maml_subgrid_land_state,
+        )
 
         if model.maml_land is None:
             model.maml_land = init_maml_subgrid_land_state(sfc_sub.surf_type, sfc_sub.sigma_topo, nc, n_sub)
+        if bool(cfg.enable_lulcc):
+            from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
+
+            if model.lulcc_inventory is None:
+                model.lulcc_inventory = init_lulcc_inventory(
+                    mesh,
+                    scenario=str(cfg.lulcc_scenario),
+                    custom_path=str(cfg.lulcc_path),
+                    sigma_topo_cell=mesh.sigma_topo,
+                    device=temp_sub_0.device,
+                    dtype=temp_sub_0.dtype,
+                )
+            _dec_yr_lulcc = model.calendar.decimal_year_at(model.sim_time_sec)
+            _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
+                model.lulcc_inventory,
+                decimal_year=_dec_yr_lulcc,
+                device=temp_sub_0.device,
+                dtype=temp_sub_0.dtype,
+            )
+            distribute_lulcc_to_maml_tiles(
+                model.maml_land,
+                _fc_c, _fp_c, _fi_c, _nf_c,
+                sfc_sub.surf_type, nc, n_sub,
+            )
         if bool(cfg.enable_maml_subgrid_topo):
             temp_sfc_in, pres_sfc_in, sw1_dir_in, qv_sfc_in = downscale_maml_microclimate(
                 model.maml_land, temp_sub_0, pres_sfc_sub, sw1_dir_sub, qv_sub=qv_sub_0
@@ -2907,6 +3017,25 @@ def step_aoba_model(
                 dt,
                 lake_state=model.lakes if bool(cfg.enable_dynamic_lakes) else None,
             )
+            if (
+                bool(cfg.enable_lulcc)
+                and bool(cfg.enable_lulcc_irrigation)
+                and model.maml_land is not None
+                and getattr(model.maml_land, "f_irrig", None) is not None
+            ):
+                from aoba.river_routing import apply_irrigation_withdrawal
+
+                apply_irrigation_withdrawal(
+                    model.river,
+                    sfc_sub.w_liq_soil,
+                    sfc_sub.t_soil[0],
+                    sfc_sub.w_root,
+                    sfc_sub.bio.s_root_cap,
+                    model.maml_land.f_irrig,
+                    sfc_sub.surf_type,
+                    mesh.area_cell,
+                    nc, n_sub, dt,
+                )
 
         tau_x_ocn = _sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub)
         tau_y_ocn = _sub_to_cell(sfc_diag_sub.tau_y, nc, n_sub)
@@ -3070,20 +3199,54 @@ def step_aoba_model(
                 dt,
                 lake_state=lake_arg,
             )
-        ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
-        runoff_ice_ekman = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
-        if isinstance(ice_calve, torch.Tensor):
-            runoff_ice_ekman = runoff_ice_ekman + ice_calve
-        step_ekman_ocean_voronoi(
-            ocn=model.ocn,
-            sfc=sfc,
-            mesh=mesh,
-            tau_x_sfc=_sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub),
-            tau_y_sfc=_sub_to_cell(sfc_diag_sub.tau_y, nc, n_sub),
-            f_seaice=_sub_to_cell(sfc_diag_sub.f_seaice, nc, n_sub),
-            runoff_glacier=runoff_ice_ekman,
-            dt=dt,
-        )
+            if (
+                bool(cfg.enable_lulcc)
+                and bool(cfg.enable_lulcc_irrigation)
+                and model.maml_land is not None
+                and getattr(model.maml_land, "f_irrig", None) is not None
+            ):
+                from aoba.river_routing import apply_irrigation_withdrawal
+
+                apply_irrigation_withdrawal(
+                    model.river,
+                    sfc_sub.w_liq_soil,
+                    sfc_sub.t_soil[0],
+                    sfc_sub.w_root,
+                    sfc_sub.bio.s_root_cap,
+                    model.maml_land.f_irrig,
+                    sfc_sub.surf_type,
+                    mesh.area_cell,
+                    nc, n_sub, dt,
+                )
+        if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
+            from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
+
+            if model.prescribed_ocean is None:
+                model.prescribed_ocean = init_prescribed_ocean_state(
+                    mesh,
+                    amip_sst_path=str(getattr(cfg, "amip_sst_path", "")),
+                    device=sfc.t_ocean_ml.device,
+                )
+            step_prescribed_ocean(
+                model.prescribed_ocean,
+                sfc,
+                decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+            )
+        else:
+            ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
+            runoff_ice_ekman = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
+            if isinstance(ice_calve, torch.Tensor):
+                runoff_ice_ekman = runoff_ice_ekman + ice_calve
+            step_ekman_ocean_voronoi(
+                ocn=model.ocn,
+                sfc=sfc,
+                mesh=mesh,
+                tau_x_sfc=_sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub),
+                tau_y_sfc=_sub_to_cell(sfc_diag_sub.tau_y, nc, n_sub),
+                f_seaice=_sub_to_cell(sfc_diag_sub.f_seaice, nc, n_sub),
+                runoff_glacier=runoff_ice_ekman,
+                dt=dt,
+            )
     dt1_sub = _cell_to_sub(sfc.t_ocean_ml - t1_cell_before, nc, n_sub)
     dm_ice_cell = sfc.m_seaice - m_ice_cell_before
     dswe_ice_cell = sfc.swe_seaice - swe_ice_cell_before
@@ -5349,6 +5512,8 @@ def step_aoba_model(
         and (not bool(cfg.enable_volcanic_aerosols))
         and (not bool(cfg.enable_prognostic_ch4_n2o))
         and (not bool(cfg.enable_solar_cycle))
+        and (not bool(cfg.enable_lulcc))
+        and (not bool(getattr(cfg, "enable_anthro_ndep", False)))
         and (str(cfg.co2_mode).strip().lower() != "prognostic")
         and (_noon_buf_pre is not None and _noon_seen_pre is not None)
         and ((not _do_dust) or (atmos.q_dust_fine is not None and atmos.q_dust_coarse is not None))
@@ -5566,6 +5731,15 @@ def step_aoba_model(
                 rl_s = resp_s_i if resp_s_i is not None else torch.zeros_like(gpp_s_i)
                 f4_s = torch.clamp(bio_cp.f_c4, 0.0, 1.0)
                 vc25_s = (1.0 - f4_s) * bio_cp.vcmax25_c3 + f4_s * bio_cp.vcmax25_c4
+                _ndep_lc_s = _c2s(lgt_ndep_s.reshape(m_crm)) if lgt_ndep_s is not None else None
+                _fcg_lc_s = _c2s(lgt_fcg_s.reshape(m_crm)) if lgt_fcg_s is not None else None
+                _has_lulcc_s = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                if _has_lulcc_s:
+                    _nf_l = model.maml_land.n_fert_kgn_m2s
+                    if _nf_l is not None:
+                        _ndep_lc_s = (_ndep_lc_s + _nf_l) if _ndep_lc_s is not None else _nf_l
+                    if _fcg_lc_s is not None:
+                        _fcg_lc_s = _fcg_lc_s * (1.0 - 0.85 * model.maml_land.f_crop)
                 step_land_carbon_and_fire(
                     lc=lc_cp, surf_type=sfc_sub.surf_type, gpp_umol=gpp_s_i, resp_leaf_umol=rl_s,
                     lai=bio_cp.lai, h_canopy=bio_cp.h_canopy, t_soil=tsoil_s_i,
@@ -5575,11 +5749,20 @@ def step_aoba_model(
                     f_evg=bio_cp.f_evg, f_c4=f4_s,
                     slope_tan=torch.clamp(_cell_to_sub(mesh.sigma_topo, nc, n_sub) / 2000.0, 0.0, 0.75),
                     transp_kgm2s=torch.clamp(transp_s_i if transp_s_i is not None else evap_s_i, min=0.0),
-                    n_dep_kgn_m2s=_c2s(lgt_ndep_s.reshape(m_crm)) if lgt_ndep_s is not None else None,
-                    flash_cg_m2s=_c2s(lgt_fcg_s.reshape(m_crm)) if lgt_fcg_s is not None else None,
+                    n_dep_kgn_m2s=_ndep_lc_s,
+                    flash_cg_m2s=_fcg_lc_s,
                     bio=bio_cp, enable_fire_veg_feedback=bool(cfg.enable_fire_veg_feedback),
                     maml_shape=(nc, ny_t, nx_t), crm_dx_m=float(cfg.crm_dx) * math.sqrt(float(by_full * bx_full)),
                 )
+                if _has_lulcc_s:
+                    from aoba.land_carbon import apply_lulcc_carbon_fluxes
+
+                    apply_lulcc_carbon_fluxes(
+                        lc=lc_cp, surf_type=sfc_sub.surf_type,
+                        f_crop=model.maml_land.f_crop, f_pasture=model.maml_land.f_pasture,
+                        f_crop_prev=model.maml_land.f_crop_prev, f_pasture_prev=model.maml_land.f_pasture_prev,
+                        dt=dt, n_fert_kgn_m2s=model.maml_land.n_fert_kgn_m2s,
+                    )
                 lai_h = _sub_to_cell(bio_cp.lai, nc, n_sub)
                 hc_h = _sub_to_cell(bio_cp.h_canopy, nc, n_sub)
                 laie_h = _sub_to_cell(bio_cp.lai_evg, nc, n_sub) if bio_cp.lai_evg is not None else lai_h
@@ -5656,7 +5839,7 @@ def step_aoba_model(
                     oz=oz_cp, pres_c=p_end, temp_c=t_end, rho_d=arho_i, dz_c=atmos.dz_c, q_v=aqv_i,
                     mu0=mu0_i, surf_type=sfc.surf_type, lai_cell=lai_h, f_snow_cell=fsnow_c,
                     f_seaice_cell=fice_c, dt=dt, n2o_ppmv=_n2o_cg, ch4_ppmv=_ch4_cg,
-                    ecl_ppbv=cfg.o3_ecl_ppbv, lnox_cell_kgn_m2s=lnox_oz, fire_c_cell_kgc_m2s=fc_oz,
+                    ecl_ppbv=model.current_o3_ecl_ppbv(), lnox_cell_kgn_m2s=lnox_oz, fire_c_cell_kgc_m2s=fc_oz,
                     uv_j_o2_scale=_uv_cg, volc_sad_um2_cm3=None,
                     nox_vmr_3d=(nox_cp.q_nox if nox_cp is not None else None),
                     z_c=(atmos.z_c if float(cfg.z_top) >= 68000.0 else None),
@@ -6109,6 +6292,36 @@ def step_aoba_model(
                 )
                 f4_sub = torch.clamp(sfc_sub.bio.f_c4, 0.0, 1.0)
                 vc25_eff_sub = (1.0 - f4_sub) * sfc_sub.bio.vcmax25_c3 + f4_sub * sfc_sub.bio.vcmax25_c4
+                _ndep_sub = _c2s(light_diag.n_dep_lnox_sub.reshape(m_crm)) if light_diag is not None else None
+                if bool(getattr(cfg, "enable_anthro_ndep", False)):
+                    from aoba.anthro_aerosols import eval_anthro_ndep_flux, init_anthro_aerosol_inventory
+
+                    if model.anthro_aerosols is None:
+                        model.anthro_aerosols = init_anthro_aerosol_inventory(
+                            mesh=mesh,
+                            scenario=str(cfg.anthro_aerosol_scenario),
+                            custom_path=str(cfg.anthro_aerosol_path),
+                            device=sfc_sub.bio.lai.device,
+                            dtype=sfc_sub.bio.lai.dtype,
+                        )
+                    _ndep_ant_sub = _cell_to_sub(
+                        eval_anthro_ndep_flux(
+                            model.anthro_aerosols,
+                            decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+                            device=sfc_sub.bio.lai.device,
+                            dtype=sfc_sub.bio.lai.dtype,
+                        ),
+                        nc, n_sub,
+                    )
+                    _ndep_sub = (_ndep_sub + _ndep_ant_sub) if _ndep_sub is not None else _ndep_ant_sub
+                _fcg_sub = _c2s(light_diag.flash_cg_sub.reshape(m_crm)) if light_diag is not None else None
+                _has_lulcc_sub = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                if _has_lulcc_sub:
+                    _nf_sub = model.maml_land.n_fert_kgn_m2s
+                    if _nf_sub is not None:
+                        _ndep_sub = (_ndep_sub + _nf_sub) if _ndep_sub is not None else _nf_sub
+                    if _fcg_sub is not None:
+                        _fcg_sub = _fcg_sub * (1.0 - 0.85 * model.maml_land.f_crop)
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc_sub.surf_type,
@@ -6133,13 +6346,26 @@ def step_aoba_model(
                     transp_kgm2s=torch.clamp(
                         sfc_diag_sub.transp if sfc_diag_sub.transp is not None else sfc_diag_sub.evap, min=0.0
                     ),
-                    n_dep_kgn_m2s=_c2s(light_diag.n_dep_lnox_sub.reshape(m_crm)) if light_diag is not None else None,
-                    flash_cg_m2s=_c2s(light_diag.flash_cg_sub.reshape(m_crm)) if light_diag is not None else None,
+                    n_dep_kgn_m2s=_ndep_sub,
+                    flash_cg_m2s=_fcg_sub,
                     bio=sfc_sub.bio,
                     enable_fire_veg_feedback=bool(cfg.enable_fire_veg_feedback),
                     maml_shape=(nc, ny_t, nx_t),
                     crm_dx_m=float(cfg.crm_dx) * math.sqrt(float(by_full * bx_full)),
                 )
+                if _has_lulcc_sub:
+                    from aoba.land_carbon import apply_lulcc_carbon_fluxes
+
+                    apply_lulcc_carbon_fluxes(
+                        lc=model.land_carbon,
+                        surf_type=sfc_sub.surf_type,
+                        f_crop=model.maml_land.f_crop,
+                        f_pasture=model.maml_land.f_pasture,
+                        f_crop_prev=model.maml_land.f_crop_prev,
+                        f_pasture_prev=model.maml_land.f_pasture_prev,
+                        dt=dt,
+                        n_fert_kgn_m2s=model.maml_land.n_fert_kgn_m2s,
+                    )
                 # Mirror updated MAML LAI / canopy height / N availability back to host summary
                 sfc.bio.lai = _sub_to_cell(sfc_sub.bio.lai, nc, n_sub)
                 sfc.bio.h_canopy = _sub_to_cell(sfc_sub.bio.h_canopy, nc, n_sub)
@@ -6159,6 +6385,19 @@ def step_aoba_model(
                 )
                 f4_c = torch.clamp(_sub_to_cell(sfc_sub.bio.f_c4, nc, n_sub), 0.0, 1.0)
                 vc25_eff_c = (1.0 - f4_c) * _sub_to_cell(sfc_sub.bio.vcmax25_c3, nc, n_sub) + f4_c * _sub_to_cell(sfc_sub.bio.vcmax25_c4, nc, n_sub)
+                _ndep_c = light_diag.n_dep_lnox_cell if light_diag is not None else None
+                _fcg_c = light_diag.flash_cg_cell if light_diag is not None else None
+                _has_lulcc_c = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                if _has_lulcc_c:
+                    _fc_cell_l = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
+                    _fp_cell_l = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
+                    _fc_prev_c = _sub_to_cell(model.maml_land.f_crop_prev, nc, n_sub)
+                    _fp_prev_c = _sub_to_cell(model.maml_land.f_pasture_prev, nc, n_sub)
+                    _nf_cell_l = _sub_to_cell(model.maml_land.n_fert_kgn_m2s, nc, n_sub) if model.maml_land.n_fert_kgn_m2s is not None else None
+                    if _nf_cell_l is not None:
+                        _ndep_c = (_ndep_c + _nf_cell_l) if _ndep_c is not None else _nf_cell_l
+                    if _fcg_c is not None:
+                        _fcg_c = _fcg_c * (1.0 - 0.85 * _fc_cell_l)
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc.surf_type,
@@ -6186,13 +6425,26 @@ def step_aoba_model(
                         else evap_cell,
                         min=0.0,
                     ),
-                    n_dep_kgn_m2s=light_diag.n_dep_lnox_cell if light_diag is not None else None,
-                    flash_cg_m2s=light_diag.flash_cg_cell if light_diag is not None else None,
+                    n_dep_kgn_m2s=_ndep_c,
+                    flash_cg_m2s=_fcg_c,
                     bio=None,
                     enable_fire_veg_feedback=False,
                     maml_shape=None,
                     crm_dx_m=float(cfg.crm_dx),
                 )
+                if _has_lulcc_c:
+                    from aoba.land_carbon import apply_lulcc_carbon_fluxes
+
+                    apply_lulcc_carbon_fluxes(
+                        lc=model.land_carbon,
+                        surf_type=sfc.surf_type,
+                        f_crop=_fc_cell_l,
+                        f_pasture=_fp_cell_l,
+                        f_crop_prev=_fc_prev_c,
+                        f_pasture_prev=_fp_prev_c,
+                        dt=dt,
+                        n_fert_kgn_m2s=_nf_cell_l,
+                    )
         # Lazily cached end-of-step host (P, T, RH) shared across aerosols, volcanics, ozone & water isotopes
         pres_host_end: torch.Tensor | None = None
         temp_host_end: torch.Tensor | None = None
@@ -6348,6 +6600,24 @@ def step_aoba_model(
                 else None
             )
             ln_bgc = (light_diag.n_dep_lnox_cell if light_diag is not None else None) if bool(cfg.enable_bgc_fe_lnox_coupling) else None
+            if bool(getattr(cfg, "enable_anthro_ndep", False)):
+                from aoba.anthro_aerosols import eval_anthro_ndep_flux, init_anthro_aerosol_inventory
+
+                if model.anthro_aerosols is None:
+                    model.anthro_aerosols = init_anthro_aerosol_inventory(
+                        mesh=mesh,
+                        scenario=str(cfg.anthro_aerosol_scenario),
+                        custom_path=str(cfg.anthro_aerosol_path),
+                        device=atmos.q_n.device,
+                        dtype=atmos.q_n.dtype,
+                    )
+                _ndep_ant_c = eval_anthro_ndep_flux(
+                    model.anthro_aerosols,
+                    decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+                    device=atmos.q_n.device,
+                    dtype=atmos.q_n.dtype,
+                )
+                ln_bgc = (_ndep_ant_c + ln_bgc) if ln_bgc is not None else _ndep_ant_c
             # Wildfire volatilized N -> 50% local + 50% global well-mixed atmospheric N deposition
             fire_n_bgc = None
             if bool(cfg.enable_bgc_fe_lnox_coupling) and model.land_carbon is not None and getattr(model.land_carbon, "n_fire_kgn_m2s", None) is not None:
@@ -6655,7 +6925,7 @@ def step_aoba_model(
                 dt=dt,
                 n2o_ppmv=model.current_n2o_ppmv(),
                 ch4_ppmv=model.current_ch4_ppmv(),
-                ecl_ppbv=cfg.o3_ecl_ppbv,
+                ecl_ppbv=model.current_o3_ecl_ppbv(),
                 lnox_cell_kgn_m2s=lnox_prod_cell,
                 fire_c_cell_kgc_m2s=fire_c_cell,
                 uv_j_o2_scale=uv_j_o2_scale,
@@ -6777,6 +7047,8 @@ def step_aoba_model(
             water_stress_beta=ws_beta_sub,
             is_vegetated_land=(sfc_sub.surf_type == SURF_LAND),
             daily_t_min_k=daily_t_min_sub,
+            f_crop=model.maml_land.f_crop if (bool(cfg.enable_lulcc) and model.maml_land is not None) else None,
+            f_pasture=model.maml_land.f_pasture if (bool(cfg.enable_lulcc) and model.maml_land is not None) else None,
         )
         clim_sub.day_precip_mm.zero_()
         clim_sub.day_pet_mm.zero_()

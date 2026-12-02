@@ -244,6 +244,64 @@ def compute_solar_cycle_modulation(
     return tsi_delta, uv_scale
 
 
+DEFAULT_SOLAR_TSI_CSV: Path = Path(__file__).resolve().parent / "assets" / "solar_tsi_cmip7.csv"
+
+
+@dataclass
+class SolarTSISeries:
+    """Historical/CMIP7 SOLARIS-HEPPA annual TSI & UV modulation time series."""
+
+    years: list[float]
+    tsi_wm2: list[float]
+    uv_scale: list[float]
+
+    def evaluate(self, decimal_year: float, base_solar_constant: float = 1361.0) -> tuple[float, float]:
+        """Return `(tsi_delta_wm2, uv_j_o2_scale)` linearly interpolated at `decimal_year`."""
+        if not self.years:
+            return 0.0, 1.0
+        yr = float(decimal_year)
+        if yr <= self.years[0]:
+            return self.tsi_wm2[0] - float(base_solar_constant), self.uv_scale[0]
+        if yr >= self.years[-1]:
+            return self.tsi_wm2[-1] - float(base_solar_constant), self.uv_scale[-1]
+        i = bisect_left(self.years, yr)
+        y0, y1 = self.years[i - 1], self.years[i]
+        w = (yr - y0) / max(y1 - y0, 1.0e-9)
+        tsi = (1.0 - w) * self.tsi_wm2[i - 1] + w * self.tsi_wm2[i]
+        uv = (1.0 - w) * self.uv_scale[i - 1] + w * self.uv_scale[i]
+        return tsi - float(base_solar_constant), max(0.85, min(1.15, uv))
+
+
+def resolve_solar_tsi_series(solar_mode: str = "analytic", solar_csv_path: str = "") -> SolarTSISeries | None:
+    """Load bundled CMIP7 historical TSI CSV or user CSV when `solar_mode` is not 'analytic'."""
+    m = str(solar_mode or "analytic").strip().lower()
+    if m in ("", "analytic", "sine", "schwabe"):
+        return None
+    cp = Path(str(solar_csv_path).strip()).expanduser() if str(solar_csv_path or "").strip() else None
+    path = cp if (cp is not None and cp.is_file()) else DEFAULT_SOLAR_TSI_CSV
+    if not path.is_file():
+        return None
+    yrs: list[float] = []
+    tsis: list[float] = []
+    uvs: list[float] = []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            try:
+                yrs.append(float(row["year"]))
+                tsi_v = float(row["tsi_wm2"])
+                tsis.append(tsi_v)
+                uv_v = float(row.get("uv_scale", 1.0 + 0.03 * (tsi_v - 1361.0)) or (1.0 + 0.03 * (tsi_v - 1361.0)))
+                uvs.append(uv_v)
+            except (KeyError, ValueError, TypeError):
+                continue
+    order = sorted(range(len(yrs)), key=lambda k: yrs[k])
+    return SolarTSISeries(
+        years=[yrs[k] for k in order],
+        tsi_wm2=[tsis[k] for k in order],
+        uv_scale=[uvs[k] for k in order],
+    )
+
+
 # AOBA Formulation Eq. (10.5)
 def step_volcanic_aerosols(
     vs: VolcanicSolarState,

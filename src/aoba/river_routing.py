@@ -417,3 +417,76 @@ def step_river_solute_routing(
     river.mouth_alk_mol_m2s = mouth_alk
     river.mouth_fe_mol_m2s = mouth_fe
     return mouth_n, mouth_c, mouth_alk, mouth_fe
+
+
+# Irrigation withdrawal constants (Ozdogan et al., 2010; Thiery et al., 2017)
+IRRIG_TARGET_SAT_FRAC: float = 0.72    # Target top-soil saturation fraction on irrigated cropland [-]
+IRRIG_MAX_RATE_MM_DAY: float = 12.0    # Maximum irrigation application rate [mm d^-1]
+IRRIG_MAX_RIVER_FRAC: float = 0.50     # Max fraction of local river channel storage withdrawable per step [-]
+IRRIG_MIN_SOIL_TEMP_K: float = 278.15  # Minimum growing-season top-soil temperature for irrigation (+5 C) [K]
+
+
+def apply_irrigation_withdrawal(
+    river: RiverRoutingState,
+    w_liq_soil: torch.Tensor,
+    t_soil_top: torch.Tensor,
+    w_root: torch.Tensor,
+    s_root_cap: torch.Tensor,
+    f_irrig_sub: torch.Tensor,
+    surf_type_sub: torch.Tensor,
+    area_cell: torch.Tensor,
+    nc: int,
+    n_sub: int,
+    dt: float,
+) -> torch.Tensor:
+    """Withdraw irrigation water from local river channel storage into irrigated MAML land tiles.
+
+    Strictly conserves total liquid water mass via Kahan-compensated subtraction from
+    `river.storage_kg` and exact volumetric addition to top-2 soil layers (`dz = 0.05, 0.15 m`)
+    and `w_root`. Returns cell-mean applied irrigation flux `[N_cells]` `[kg m^-2 s^-1]`.
+    """
+    from aoba.surface import RHO_WATER, SOIL_LAYER_DEPTHS, SOIL_POROSITY, SURF_LAND
+
+    dtype = w_liq_soil.dtype
+    is_land = (surf_type_sub == SURF_LAND).to(dtype)
+    fi = torch.clamp(f_irrig_sub, 0.0, 1.0) * is_land
+    grow_mask = (t_soil_top > IRRIG_MIN_SOIL_TEMP_K).to(dtype)
+
+    # Volumetric soil-moisture deficit in top 2 layers (0.05 m + 0.15 m = 0.20 m root zone)
+    dz0 = float(SOIL_LAYER_DEPTHS[0])
+    dz1 = float(SOIL_LAYER_DEPTHS[1])
+    w_tgt = IRRIG_TARGET_SAT_FRAC * float(SOIL_POROSITY)
+    def0_kgm2 = torch.clamp(w_tgt - w_liq_soil[0], min=0.0) * float(RHO_WATER) * dz0
+    def1_kgm2 = torch.clamp(w_tgt - w_liq_soil[1], min=0.0) * float(RHO_WATER) * dz1
+    max_step_kgm2 = IRRIG_MAX_RATE_MM_DAY * (float(dt) / 86400.0)
+    dem_sub_kgm2 = torch.clamp(def0_kgm2 + def1_kgm2, min=0.0, max=max_step_kgm2) * fi * grow_mask
+
+    # Aggregate tile demand to host cells [kg] and cap by available river channel storage
+    a_tile = (area_cell / float(max(n_sub, 1))).unsqueeze(1).expand(nc, n_sub).reshape(-1)
+    dem_cell_kg = (dem_sub_kgm2 * a_tile).reshape(nc, n_sub).sum(dim=1)
+    avail_cell_kg = torch.clamp(river.storage_kg, min=0.0) * IRRIG_MAX_RIVER_FRAC * river.is_land_river.to(dtype)
+    scale_cell = torch.where(
+        dem_cell_kg > 1.0e-6,
+        torch.clamp(avail_cell_kg / torch.clamp(dem_cell_kg, min=1.0e-6), 0.0, 1.0),
+        torch.zeros_like(dem_cell_kg),
+    )
+
+    applied_sub_kgm2 = dem_sub_kgm2 * scale_cell.unsqueeze(1).expand(nc, n_sub).reshape(-1)
+    withdrawn_cell_kg = (applied_sub_kgm2 * a_tile).reshape(nc, n_sub).sum(dim=1)
+
+    # Exact Kahan-compensated deduction from river storage
+    river.storage_kg, river.storage_comp = _kahan_add(river.storage_kg, -withdrawn_cell_kg, river.storage_comp)
+    river.storage_kg = torch.clamp(river.storage_kg, min=0.0) * river.is_land_river.to(dtype)
+
+    # Apply water into soil layers 0 and 1 (respecting porosity cap) and update w_root
+    cap0_kgm2 = torch.clamp(float(SOIL_POROSITY) - w_liq_soil[0], min=0.0) * float(RHO_WATER) * dz0
+    add0_kgm2 = torch.minimum(applied_sub_kgm2, cap0_kgm2)
+    rem_kgm2 = torch.clamp(applied_sub_kgm2 - add0_kgm2, min=0.0)
+    cap1_kgm2 = torch.clamp(float(SOIL_POROSITY) - w_liq_soil[1], min=0.0) * float(RHO_WATER) * dz1
+    add1_kgm2 = torch.minimum(rem_kgm2, cap1_kgm2)
+
+    w_liq_soil[0] = w_liq_soil[0] + add0_kgm2 / (float(RHO_WATER) * dz0)
+    w_liq_soil[1] = w_liq_soil[1] + add1_kgm2 / (float(RHO_WATER) * dz1)
+    w_root.copy_(torch.minimum(w_root + add0_kgm2 + add1_kgm2, torch.clamp(s_root_cap, min=20.0)))
+
+    return withdrawn_cell_kg / torch.clamp(area_cell * float(dt), min=1.0)
