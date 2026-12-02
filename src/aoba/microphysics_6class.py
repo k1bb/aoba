@@ -46,20 +46,20 @@ RHO_SNOW: float = 100.0
 RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
-# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (15730) -> 4 km CRM (24950).
-KK00_6C_SCALE_EXP: float = 0.6656
+# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (24380) -> 4 km CRM (42000).
+KK00_6C_SCALE_EXP: float = 0.784486
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
     """Resolution-aware KK00 autoconversion prefactor for 6-class 2-moment microphysics.
 
     Scales smoothly from raw Khairoutdinov & Kogan (2000, Eq. 29) at 50 m LES (`1350`) to
-    Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`~25000` at 4 km).
+    Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`42000` at 4 km).
     AOBA Formulation Eq. (5.13).
     """
     dx_eff = max(float(dx_m), _mp.KK00_DX_LES_M)
     c_raw = _mp.KK00_AUTO_COEF_LES * ((dx_eff / _mp.KK00_DX_LES_M) ** KK00_6C_SCALE_EXP)
-    return min(max(c_raw, _mp.KK00_AUTO_COEF_LES), 60000.0)
+    return min(max(c_raw, _mp.KK00_AUTO_COEF_LES), 120000.0)
 
 
 def init_six_class_hydrometeors(crm) -> None:
