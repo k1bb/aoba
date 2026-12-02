@@ -571,6 +571,11 @@ def _compute_four_band_radiation_chunked(
     ch4_ppmv: float = CH4_PREIND_PPMV,
     n2o_ppmv: float = N2O_PREIND_PPMV,
     aero_opt: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    qc_sw_c: torch.Tensor | None = None,
+    qi_sw_c: torch.Tensor | None = None,
+    re_liq_sw_um: float | torch.Tensor | None = None,
+    re_ice_sw_um: float | torch.Tensor | None = None,
+    tica_sw_inv_fn: Any = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Evaluate 1D ICA radiative transfer across `[nz, m_sub]`, chunking when `m_sub > col_chunk`."""
     nz, m_sub = pres_c.shape
@@ -580,25 +585,33 @@ def _compute_four_band_radiation_chunked(
     use_ckd_hd = rkey == "ckd_hd"
     use_ckd = rkey == "ckd"
 
-    def _eval_slice(sl: slice | None):
+    def _run_one_pass(
+        sl: slice | None,
+        qc_src: torch.Tensor,
+        qi_src: torch.Tensor,
+        re_l_src: float | torch.Tensor,
+        re_i_src: float | torch.Tensor,
+        do_sw: bool,
+        do_lw: bool,
+    ):
         if sl is None:
             pc, pw, tc, tw, dz, rh = pres_c, pres_w, temp_c, temp_w, dz_c, rho_d_c
-            qv, qc, qi, ts = qv_c, qc_c, qi_c, t_sfc
+            qv, qc, qi, ts = qv_c, qc_src, qi_src, t_sfc
             av, an, m0, st, em = albedo_vis, albedo_nir, mu0, s_toa, emiss_sfc
             avf, anf = albedo_vis_dif, albedo_nir_dif
             qd, o3 = q_dust_c, o3_vmr_c
-            rel = re_liq_um
-            rei = re_ice_um
+            rel = re_l_src
+            rei = re_i_src
             ao = aero_opt
         else:
             pc, pw, tc, tw, dz, rh = pres_c[:, sl], pres_w[:, sl], temp_c[:, sl], temp_w[:, sl], dz_c[:, sl], rho_d_c[:, sl]
-            qv, qc, qi, ts = qv_c[:, sl], qc_c[:, sl], qi_c[:, sl], t_sfc[sl]
+            qv, qc, qi, ts = qv_c[:, sl], qc_src[:, sl], qi_src[:, sl], t_sfc[sl]
             av, an, m0, st, em = albedo_vis[sl], albedo_nir[sl], mu0[sl], s_toa[sl], emiss_sfc[sl]
             avf, anf = albedo_vis_dif[sl], albedo_nir_dif[sl]
             qd = q_dust_c[:, sl] if q_dust_c is not None else None
             o3 = o3_vmr_c[:, sl] if o3_vmr_c is not None else None
-            rel = re_liq_um[:, sl] if isinstance(re_liq_um, torch.Tensor) else re_liq_um
-            rei = re_ice_um[:, sl] if isinstance(re_ice_um, torch.Tensor) else re_ice_um
+            rel = re_l_src[:, sl] if isinstance(re_l_src, torch.Tensor) else re_l_src
+            rei = re_i_src[:, sl] if isinstance(re_i_src, torch.Tensor) else re_i_src
             ao = tuple(t[:, sl] for t in aero_opt) if aero_opt is not None else None
 
         # Dust-INP-dependent supercooled liquid cloud phase partitioning (DeMott et al., 2010;
@@ -645,7 +658,7 @@ def _compute_four_band_radiation_chunked(
                 mu0=m0, s_toa=st, co2_ppmv=co2_ppmv, ch4_ppmv=ch4_ppmv, n2o_ppmv=n2o_ppmv,
                 emiss_sfc=em, re_liq_um=rel, re_ice_um=rei, cloud_sw_inhomog=cloud_sw_inhomog,
                 albedo_vis_dif=avf, albedo_nir_dif=anf, q_dust_c=qd, o3_vmr_c=o3,
-                o3_lw_coupling=o3_lw_coupling, aero_opt=ao,
+                o3_lw_coupling=o3_lw_coupling, aero_opt=ao, do_sw=do_sw, do_lw=do_lw,
             )
         if use_ckd_hd:
             from aoba.radiation_hd import compute_ckd_hd_radiation
@@ -656,18 +669,22 @@ def _compute_four_band_radiation_chunked(
                 mu0=m0, s_toa=st, co2_ppmv=co2_ppmv, ch4_ppmv=ch4_ppmv, n2o_ppmv=n2o_ppmv,
                 emiss_sfc=em, re_liq_um=rel, re_ice_um=rei, cloud_sw_inhomog=cloud_sw_inhomog,
                 albedo_vis_dif=avf, albedo_nir_dif=anf, q_dust_c=qd, o3_vmr_c=o3,
-                o3_lw_coupling=o3_lw_coupling, aero_opt=ao,
+                o3_lw_coupling=o3_lw_coupling, aero_opt=ao, do_sw=do_sw, do_lw=do_lw,
             )
         if use_ckd:
+            from aoba.radiation_ckd import compute_ckd_radiation
+
             base = compute_ckd_radiation(
                 pres_c=pc, pres_w=pw, temp_c=tc, temp_w=tw, dz_c=dz, rho_d_c=rh,
                 qv_c=qv, qc_c=qc, qi_c=qi, t_sfc=ts, albedo_vis=av, albedo_nir=an,
                 mu0=m0, s_toa=st, co2_ppmv=co2_ppmv, ch4_ppmv=ch4_ppmv, n2o_ppmv=n2o_ppmv,
                 emiss_sfc=em, re_liq_um=rel, re_ice_um=rei, cloud_sw_inhomog=cloud_sw_inhomog,
                 albedo_vis_dif=avf, albedo_nir_dif=anf, q_dust_c=qd, o3_vmr_c=o3,
-                o3_lw_coupling=o3_lw_coupling,
+                o3_lw_coupling=o3_lw_coupling, do_sw=do_sw, do_lw=do_lw,
             )
         else:
+            from aoba.radiation import compute_four_band_radiation
+
             rel_f = float(rel.mean().item()) if isinstance(rel, torch.Tensor) else float(rel)
             rei_f = float(rei.mean().item()) if isinstance(rei, torch.Tensor) else float(rei)
             base = compute_four_band_radiation(
@@ -676,18 +693,20 @@ def _compute_four_band_radiation_chunked(
                 mu0=m0, s_toa=st, co2_ppmv=co2_ppmv, emiss_sfc=em,
                 re_liq_um=rel_f, re_ice_um=rei_f, cloud_sw_inhomog=cloud_sw_inhomog,
                 albedo_vis_dif=avf, albedo_nir_dif=anf, q_dust_c=qd, o3_vmr_c=o3,
-                o3_lw_coupling=o3_lw_coupling,
+                o3_lw_coupling=o3_lw_coupling, do_sw=do_sw, do_lw=do_lw,
             )
         if ao is not None:
             from aoba.radiation_hd import apply_aerosol_rad_delta
 
             return apply_aerosol_rad_delta(
-                base, pc, tc, tw, dz, rh, ts, av, avf, m0, st, ao, emiss_sfc=em
+                base, pc, tc, tw, dz, rh, ts, av, avf, m0 if do_sw else torch.zeros_like(m0),
+                st if do_sw else torch.zeros_like(st), ao, emiss_sfc=em, albedo_nir=an, albedo_nir_dif=anf,
             )
         return base
 
-    if chunk >= m_sub:
-        rad = _eval_slice(None)
+    tica_split = qc_sw_c is not None and qi_sw_c is not None
+    if chunk >= m_sub and not tica_split:
+        rad = _run_one_pass(None, qc_c, qi_c, re_liq_um, re_ice_um, True, True)
         return (
             rad.q_rad_net,
             rad.sfc_sw1_dir_dn,
@@ -700,6 +719,7 @@ def _compute_four_band_radiation_chunked(
         )
 
     dev, dt = pres_c.device, pres_c.dtype
+    q_rad_sw_buf = torch.empty((nz, m_sub), device=dev, dtype=dt) if tica_split else None
     q_rad = torch.empty((nz, m_sub), device=dev, dtype=dt)
     sw1_dir = torch.empty(m_sub, device=dev, dtype=dt)
     sw1_dif = torch.empty(m_sub, device=dev, dtype=dt)
@@ -709,25 +729,152 @@ def _compute_four_band_radiation_chunked(
     olr = torch.empty(m_sub, device=dev, dtype=dt)
     asr = torch.empty(m_sub, device=dev, dtype=dt)
 
+    rel_sw = re_liq_um if re_liq_sw_um is None else re_liq_sw_um
+    rei_sw = re_ice_um if re_ice_sw_um is None else re_ice_sw_um
+
     for i0 in range(0, m_sub, chunk):
         i1 = min(i0 + chunk, m_sub)
         sl = slice(i0, i1)
-        rad = _eval_slice(sl)
-        q_rad[:, sl] = rad.q_rad_net
-        sw1_dir[sl] = rad.sfc_sw1_dir_dn
-        sw1_dif[sl] = rad.sfc_sw1_dif_dn
-        sw2_dir[sl] = rad.sfc_sw2_dir_dn
-        sw2_dif[sl] = rad.sfc_sw2_dif_dn
-        lw_dn[sl] = rad.lw_flux_dn[0]
-        olr[sl] = rad.toa_olr
-        asr[sl] = rad.toa_asr
+        if tica_split:
+            rad_lw = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, False, True)
+            rad_sw = _run_one_pass(sl, qc_sw_c, qi_sw_c, rel_sw, rei_sw, True, False)  # type: ignore[arg-type]
+            assert q_rad_sw_buf is not None
+            q_rad[:, sl] = rad_lw.q_rad_lw
+            q_rad_sw_buf[:, sl] = rad_sw.q_rad_sw
+            sw1_dir[sl] = rad_sw.sfc_sw1_dir_dn
+            sw1_dif[sl] = rad_sw.sfc_sw1_dif_dn
+            sw2_dir[sl] = rad_sw.sfc_sw2_dir_dn
+            sw2_dif[sl] = rad_sw.sfc_sw2_dif_dn
+            lw_dn[sl] = rad_lw.lw_flux_dn[0]
+            olr[sl] = rad_lw.toa_olr
+            asr[sl] = rad_sw.toa_asr
+        else:
+            rad = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, True, True)
+            q_rad[:, sl] = rad.q_rad_net
+            sw1_dir[sl] = rad.sfc_sw1_dir_dn
+            sw1_dif[sl] = rad.sfc_sw1_dif_dn
+            sw2_dir[sl] = rad.sfc_sw2_dir_dn
+            sw2_dif[sl] = rad.sfc_sw2_dif_dn
+            lw_dn[sl] = rad.lw_flux_dn[0]
+            olr[sl] = rad.toa_olr
+            asr[sl] = rad.toa_asr
+
+    if tica_split and q_rad_sw_buf is not None:
+        if tica_sw_inv_fn is not None:
+            q_rad_sw_buf = tica_sw_inv_fn(q_rad_sw_buf)
+        q_rad = q_rad + q_rad_sw_buf
 
     return q_rad, sw1_dir, sw1_dif, sw2_dir, sw2_dif, lw_dn, olr, asr
+
+
+def _prepare_tica_sw_rad_args(
+    enabled: bool,
+    rho_rad: torch.Tensor,
+    qc_unsh: torch.Tensor,
+    qi_unsh: torch.Tensor,
+    nc_rad: torch.Tensor | None,
+    ni_rad: torch.Tensor | None,
+    qs_rad: torch.Tensor | None,
+    use_2m_re: bool,
+    re_liq_fb: float,
+    re_ice_fb: float,
+    z_rel_c: torch.Tensor,
+    mu0_cell: torch.Tensor,
+    hour_angle_cell: torch.Tensor,
+    lat_cell: torch.Tensor,
+    sin_dec: float,
+    cos_dec: float,
+    n_cells: int,
+    ny: int,
+    nx: int,
+    crm_dx: float,
+    combine_snow_fn: Any,
+    diag_re_fn: Any,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor | None,
+    float | torch.Tensor,
+    float | torch.Tensor,
+    torch.Tensor | None,
+    float | torch.Tensor | None,
+    float | torch.Tensor | None,
+    Any,
+]:
+    """Compute unshifted LW and optional SW-only TICA shifted cloud inputs plus inverse SW heating transform."""
+    if use_2m_re and nc_rad is not None and ni_rad is not None:
+        re_l_lw, re_i_lw = diag_re_fn(rho_rad, qc_unsh, qi_unsh, nc_rad, ni_rad, re_liq_fallback=re_liq_fb, re_ice_fallback=re_ice_fb)
+    else:
+        re_l_lw, re_i_lw = re_liq_fb, re_ice_fb
+    qi_lw, re_i_lw = combine_snow_fn(qi_unsh, qs_rad, re_i_lw)
+
+    if not enabled or ny * nx <= 1:
+        return qi_lw, None, re_l_lw, re_i_lw, None, None, None, None
+
+    from aoba.radiation_hd import apply_3d_tica_cloud_shift, apply_3d_tica_sw_heating_inverse
+
+    extras: list[torch.Tensor] = []
+    idx_nc = idx_ni = idx_qs = -1
+    if use_2m_re and nc_rad is not None and ni_rad is not None:
+        idx_nc = len(extras)
+        extras.append(nc_rad)
+        idx_ni = len(extras)
+        extras.append(ni_rad)
+    if qs_rad is not None:
+        idx_qs = len(extras)
+        extras.append(qs_rad)
+
+    shifted = apply_3d_tica_cloud_shift(
+        qc_unsh, qi_unsh, z_rel_c, mu0_cell, hour_angle_cell, n_cells, ny, nx, crm_dx,
+        lat_cell=lat_cell, sin_dec=sin_dec, cos_dec=cos_dec, extra_fields=tuple(extras),
+    )
+    qc_sw, qi_sw_raw = shifted[0], shifted[1]
+    if use_2m_re and idx_nc >= 0 and idx_ni >= 0:
+        re_l_sw, re_i_sw = diag_re_fn(
+            rho_rad, qc_sw, qi_sw_raw, shifted[2 + idx_nc], shifted[2 + idx_ni],
+            re_liq_fallback=re_liq_fb, re_ice_fallback=re_ice_fb,
+        )
+    else:
+        re_l_sw, re_i_sw = re_liq_fb, re_ice_fb
+    qs_sw = shifted[2 + idx_qs] if idx_qs >= 0 else None
+    qi_sw, re_i_sw = combine_snow_fn(qi_sw_raw, qs_sw, re_i_sw)
+
+    def _inv_sw(q_sw: torch.Tensor) -> torch.Tensor:
+        return apply_3d_tica_sw_heating_inverse(
+            q_sw, z_rel_c, mu0_cell, hour_angle_cell, n_cells, ny, nx, crm_dx,
+            lat_cell=lat_cell, sin_dec=sin_dec, cos_dec=cos_dec,
+        )
+
+    return qi_lw, qc_sw, re_l_lw, re_i_lw, qi_sw, re_l_sw, re_i_sw, _inv_sw
 
 
 # ---------------------------------------------------------------------------
 # 1. Orbital Solar Geometry (Berger, 1978; Davis et al., 2017, Eqs. 2-9)
 # ---------------------------------------------------------------------------
+def _compute_solar_declination_sincos(
+    t_sec: float,
+    obliquity_deg: float = C.OBLIQUITY_DEG,
+    eccentricity: float = C.ECCENTRICITY,
+    perihelion_deg: float = C.PERIHELION_LON_DEG,
+) -> tuple[float, float]:
+    """Return instantaneous `(sin_declination, cos_declination)` from orbital elements."""
+    yr_sec = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
+    frac_yr = (t_sec % yr_sec) / yr_sec
+    eps_rad = math.radians(obliquity_deg)
+    omega_rad = math.radians(perihelion_deg)
+    e = eccentricity
+    nu0 = -omega_rad
+    e_anom0 = 2.0 * math.atan(math.sqrt((1.0 - e) / (1.0 + e)) * math.tan(0.5 * nu0))
+    m_anom = e_anom0 - e * math.sin(e_anom0) + 2.0 * math.pi * frac_yr
+    # Exact Newton Kepler solver E - e sin(E) = M
+    e_anom = m_anom + e * math.sin(m_anom)
+    for _ in range(3):
+        e_anom = e_anom - (e_anom - e * math.sin(e_anom) - m_anom) / max(1.0 - e * math.cos(e_anom), 1.0e-8)
+    nu = 2.0 * math.atan2(math.sqrt(1.0 + e) * math.sin(0.5 * e_anom), math.sqrt(1.0 - e) * math.cos(0.5 * e_anom))
+    sin_dec = math.sin(eps_rad) * math.sin(nu + omega_rad)
+    cos_dec = math.sqrt(max(1.0 - sin_dec * sin_dec, 0.0))
+    return sin_dec, cos_dec
+
+
 def compute_orbital_insolation(
     t_sec: float,
     lat_rad: torch.Tensor,
@@ -1530,11 +1677,15 @@ def step_aoba_model(
         mu0, s_toa, hour_angle_cell = compute_tidally_locked_insolation(
             mesh.lat_cell, mesh.lon_cell, s0_eff, cfg.substellar_lon_deg
         )
+        sin_dec_rad, cos_dec_rad = 0.0, 1.0
     else:
         mu0, s_toa, hour_angle_cell = compute_orbital_insolation(
             t_seas_next, mesh.lat_cell, mesh.lon_cell,
             s0_eff, obl_now, ecc_now, peri_now,
             t_diurnal_sec=t_diur_next, diurnal_cycle=cfg.diurnal_cycle,
+        )
+        sin_dec_rad, cos_dec_rad = _compute_solar_declination_sincos(
+            t_seas_next, obl_now, ecc_now, peri_now
         )
     mu0_sub = _cell_to_sub(mu0, nc, n_sub)
     s_toa_sub = _cell_to_sub(s_toa, nc, n_sub)
@@ -1705,29 +1856,21 @@ def step_aoba_model(
             temp_w_t[1:-1] = 0.5 * (temp_t[:-1] + temp_t[1:])
             temp_w_t[-1] = temp_t[-1]
 
-            if bool(cfg.enable_rad_3d_tica) and n_crm_full > 1:
-                from aoba.radiation_hd import apply_3d_tica_cloud_shift
-
-                qc_t, qi_t = apply_3d_tica_cloud_shift(
-                    qc_t, qi_t, z_rel_c[:, t_pool_idx], mu0[t_pool_idx], hour_angle_cell[t_pool_idx],
-                    n_tr, ny_full, nx_full, float(cfg.crm_dx),
-                )
             use_2m_re_p = (
                 str(cfg.microphysics_scheme).strip().lower() in ("two_moment", "six_class_2m")
                 and getattr(pool.crm, "n_c", None) is not None
                 and getattr(pool.crm, "n_i", None) is not None
             )
-            if use_2m_re_p:
-                re_l_t, re_i_t = diagnose_cloud_effective_radii(
-                    rho_t, qc_t, qi_t,
-                    pool.crm.n_c[:, :n_tr].reshape(nz, m_tp),
-                    pool.crm.n_i[:, :n_tr].reshape(nz, m_tp),
-                    re_liq_fallback=cfg.re_liq_um, re_ice_fallback=cfg.re_ice_um,
-                )
-            else:
-                re_l_t, re_i_t = cfg.re_liq_um, cfg.re_ice_um
+            nc_t = pool.crm.n_c[:, :n_tr].reshape(nz, m_tp) if use_2m_re_p else None
+            ni_t = pool.crm.n_i[:, :n_tr].reshape(nz, m_tp) if use_2m_re_p else None
             qs_t_rad = pool.crm.q_s[:, :n_tr].reshape(nz, m_tp) if getattr(pool.crm, "q_s", None) is not None else None
-            qi_t, re_i_t = _combine_ice_snow_for_radiation(qi_t, qs_t_rad, re_i_t)
+            qi_lw_t, qc_sw_t, re_l_t, re_i_t, qi_sw_t, re_l_sw_t, re_i_sw_t, tica_inv_t = _prepare_tica_sw_rad_args(
+                bool(cfg.enable_rad_3d_tica) and n_crm_full > 1,
+                rho_t, qc_t, qi_t, nc_t, ni_t, qs_t_rad, use_2m_re_p, cfg.re_liq_um, cfg.re_ice_um,
+                z_rel_c[:, t_pool_idx], mu0[t_pool_idx], hour_angle_cell[t_pool_idx], mesh.lat_cell[t_pool_idx],
+                sin_dec_rad, cos_dec_rad, n_tr, ny_full, nx_full, float(cfg.crm_dx),
+                _combine_ice_snow_for_radiation, diagnose_cloud_effective_radii,
+            )
 
             t_rad_t = _s2f(t_rad_in[t_sfc], n_tr)
             emiss_t = _s2f(emiss_in[t_sfc], n_tr)
@@ -1751,13 +1894,15 @@ def step_aoba_model(
             q_rad_t, sw1d_t, sw1f_t, sw2d_t, sw2f_t, lwd_t, olr_t, asr_t = (
                 _compute_four_band_radiation_chunked(
                     pres_c=pres_t, pres_w=pres_w_t, temp_c=temp_t, temp_w=temp_w_t,
-                    dz_c=dz_t, rho_d_c=rho_t, qv_c=qv_t, qc_c=qc_t, qi_c=qi_t,
+                    dz_c=dz_t, rho_d_c=rho_t, qv_c=qv_t, qc_c=qc_t, qi_c=qi_lw_t,
                     t_sfc=t_rad_t, albedo_vis=alb_vd_t, albedo_nir=alb_nd_t,
                     mu0=mu0_t, s_toa=s_toa_t, co2_ppmv=co2_rad_now, emiss_sfc=emiss_t,
                     albedo_vis_dif=alb_vf_t, albedo_nir_dif=alb_nf_t, col_chunk=cfg.rad_col_chunk,
                     re_liq_um=re_l_t, re_ice_um=re_i_t, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                     q_dust_c=qd_t, o3_vmr_c=o3_t, o3_lw_coupling=cfg.o3_lw_coupling,
                     rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, aero_opt=ao_t,
+                    qc_sw_c=qc_sw_t, qi_sw_c=qi_sw_t, re_liq_sw_um=re_l_sw_t, re_ice_sw_um=re_i_sw_t,
+                    tica_sw_inv_fn=tica_inv_t,
                 )
             )
             pool.q_rad[:, :n_tr] = q_rad_t.reshape(nz, n_tr, ny_full, nx_full)
@@ -2032,24 +2177,16 @@ def step_aoba_model(
             temp_w_t[1:-1] = 0.5 * (temp_t[:-1] + temp_t[1:])
             temp_w_t[-1] = temp_t[-1]
 
-            if bool(cfg.enable_rad_3d_tica) and n_crm > 1:
-                from aoba.radiation_hd import apply_3d_tica_cloud_shift
-
-                qc_t, qi_t = apply_3d_tica_cloud_shift(
-                    qc_t, qi_t, z_rel_c[:, t_ridx], mu0[t_ridx], hour_angle_cell[t_ridx],
-                    n_tr, ny, nx, float(cfg.crm_dx),
-                )
-            if use_2m_re:
-                re_l_t, re_i_t = diagnose_cloud_effective_radii(
-                    rho_t, qc_t, qi_t,
-                    crm.n_c[:, t_ridx].reshape(nz, n_tr * n_crm),
-                    crm.n_i[:, t_ridx].reshape(nz, n_tr * n_crm),
-                    re_liq_fallback=cfg.re_liq_um, re_ice_fallback=cfg.re_ice_um,
-                )
-            else:
-                re_l_t, re_i_t = cfg.re_liq_um, cfg.re_ice_um
+            nc_t = crm.n_c[:, t_ridx].reshape(nz, n_tr * n_crm) if use_2m_re else None
+            ni_t = crm.n_i[:, t_ridx].reshape(nz, n_tr * n_crm) if use_2m_re else None
             qs_t_rad = crm.q_s[:, t_ridx].reshape(nz, n_tr * n_crm) if getattr(crm, "q_s", None) is not None else None
-            qi_t, re_i_t = _combine_ice_snow_for_radiation(qi_t, qs_t_rad, re_i_t)
+            qi_lw_t, qc_sw_t, re_l_t, re_i_t, qi_sw_t, re_l_sw_t, re_i_sw_t, tica_inv_t = _prepare_tica_sw_rad_args(
+                bool(cfg.enable_rad_3d_tica) and n_crm > 1,
+                rho_t, qc_t, qi_t, nc_t, ni_t, qs_t_rad, use_2m_re, cfg.re_liq_um, cfg.re_ice_um,
+                z_rel_c[:, t_ridx], mu0[t_ridx], hour_angle_cell[t_ridx], mesh.lat_cell[t_ridx],
+                sin_dec_rad, cos_dec_rad, n_tr, ny, nx, float(cfg.crm_dx),
+                _combine_ice_snow_for_radiation, diagnose_cloud_effective_radii,
+            )
 
             t_rad_t = _s2c(t_rad_in[t_sfc], n_tr)
             emiss_t = _s2c(emiss_in[t_sfc], n_tr)
@@ -2073,13 +2210,15 @@ def step_aoba_model(
             q_rad_t, sw1d_t, sw1f_t, sw2d_t, sw2f_t, lwd_t, olr_t, asr_t = (
                 _compute_four_band_radiation_chunked(
                     pres_c=pres_t, pres_w=pres_w_t, temp_c=temp_t, temp_w=temp_w_t,
-                    dz_c=dz_t, rho_d_c=rho_t, qv_c=qv_t, qc_c=qc_t, qi_c=qi_t,
+                    dz_c=dz_t, rho_d_c=rho_t, qv_c=qv_t, qc_c=qc_t, qi_c=qi_lw_t,
                     t_sfc=t_rad_t, albedo_vis=alb_vd_t, albedo_nir=alb_nd_t,
                     mu0=mu0_t, s_toa=s_toa_t, co2_ppmv=co2_rad_now, emiss_sfc=emiss_t,
                     albedo_vis_dif=alb_vf_t, albedo_nir_dif=alb_nf_t, col_chunk=cfg.rad_col_chunk,
                     re_liq_um=re_l_t, re_ice_um=re_i_t, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                     q_dust_c=qd_t, o3_vmr_c=o3_t, o3_lw_coupling=cfg.o3_lw_coupling,
                     rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, aero_opt=ao_t,
+                    qc_sw_c=qc_sw_t, qi_sw_c=qi_sw_t, re_liq_sw_um=re_l_sw_t, re_ice_sw_um=re_i_sw_t,
+                    tica_sw_inv_fn=tica_inv_t,
                 )
             )
             # Train radiation student online from stratified teacher subcolumns (capped at 6144 for speed)
@@ -2276,23 +2415,16 @@ def step_aoba_model(
             temp_w_crm[1:-1] = 0.5 * (temp_crm[:-1] + temp_crm[1:])
             temp_w_crm[-1] = temp_crm[-1]
 
-            qc_rad, qi_rad = qc_crm_flat, qi_crm_flat
-            if bool(cfg.enable_rad_3d_tica) and n_crm > 1:
-                from aoba.radiation_hd import apply_3d_tica_cloud_shift
-
-                qc_rad, qi_rad = apply_3d_tica_cloud_shift(
-                    qc_crm_flat, qi_crm_flat, z_rel_c, mu0, hour_angle_cell, nc, ny, nx, float(cfg.crm_dx)
-                )
-            if use_2m_re:
-                re_liq_rad, re_ice_rad = diagnose_cloud_effective_radii(
-                    rho_crm_flat, qc_crm_flat, qi_crm_flat,
-                    crm.n_c.reshape(nz, m_crm), crm.n_i.reshape(nz, m_crm),
-                    re_liq_fallback=cfg.re_liq_um, re_ice_fallback=cfg.re_ice_um,
-                )
-            else:
-                re_liq_rad, re_ice_rad = cfg.re_liq_um, cfg.re_ice_um
+            nc_crm_f = crm.n_c.reshape(nz, m_crm) if use_2m_re else None
+            ni_crm_f = crm.n_i.reshape(nz, m_crm) if use_2m_re else None
             qs_rad = crm.q_s.reshape(nz, m_crm) if getattr(crm, "q_s", None) is not None else None
-            qi_rad, re_ice_rad = _combine_ice_snow_for_radiation(qi_rad, qs_rad, re_ice_rad)
+            qi_rad, qc_sw_crm, re_liq_rad, re_ice_rad, qi_sw_crm, re_liq_sw_rad, re_ice_sw_rad, tica_inv_crm = _prepare_tica_sw_rad_args(
+                bool(cfg.enable_rad_3d_tica) and n_crm > 1,
+                rho_crm_flat, qc_crm_flat, qi_crm_flat, nc_crm_f, ni_crm_f, qs_rad, use_2m_re, cfg.re_liq_um, cfg.re_ice_um,
+                z_rel_c, mu0, hour_angle_cell, mesh.lat_cell,
+                sin_dec_rad, cos_dec_rad, nc, ny, nx, float(cfg.crm_dx),
+                _combine_ice_snow_for_radiation, diagnose_cloud_effective_radii,
+            )
 
             t_rad_crm = _s2c(t_rad_in)
             emiss_crm = _s2c(emiss_in)
@@ -2316,13 +2448,15 @@ def step_aoba_model(
             q_rad_sub, sw1d_c, sw1f_c, sw2d_c, sw2f_c, lwd_c, olr_c, asr_c = (
                 _compute_four_band_radiation_chunked(
                     pres_c=pres_crm, pres_w=pres_w_crm, temp_c=temp_crm, temp_w=temp_w_crm,
-                    dz_c=dz_rad_crm, rho_d_c=rho_crm_flat, qv_c=qv_crm_flat, qc_c=qc_rad, qi_c=qi_rad,
+                    dz_c=dz_rad_crm, rho_d_c=rho_crm_flat, qv_c=qv_crm_flat, qc_c=qc_crm_flat, qi_c=qi_rad,
                     t_sfc=t_rad_crm, albedo_vis=alb_vd_crm, albedo_nir=alb_nd_crm,
                     mu0=mu0_crm, s_toa=s_toa_crm, co2_ppmv=co2_rad_now, emiss_sfc=emiss_crm,
                     albedo_vis_dif=alb_vf_crm, albedo_nir_dif=alb_nf_crm, col_chunk=cfg.rad_col_chunk,
                     re_liq_um=re_liq_rad, re_ice_um=re_ice_rad, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                     q_dust_c=q_dust_rad, o3_vmr_c=o3_vmr_rad, o3_lw_coupling=cfg.o3_lw_coupling,
                     rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, aero_opt=aero_opt_rad,
+                    qc_sw_c=qc_sw_crm, qi_sw_c=qi_sw_crm, re_liq_sw_um=re_liq_sw_rad, re_ice_sw_um=re_ice_sw_rad,
+                    tica_sw_inv_fn=tica_inv_crm,
                 )
             )
             if use_rad_distill and model.rad_distill is not None:
@@ -2334,7 +2468,7 @@ def step_aoba_model(
                 )
                 x_rw, cp_rw_raw, s_inc_rw = extract_rad_distill_features(
                     pres_crm[:, rw_idx], temp_crm[:, rw_idx], dz_rad_crm[:, rw_idx], rho_crm_flat[:, rw_idx],
-                    qv_crm_flat[:, rw_idx], qc_rad[:, rw_idx], qi_rad[:, rw_idx],
+                    qv_crm_flat[:, rw_idx], qc_crm_flat[:, rw_idx], qi_crm_flat[:, rw_idx],
                     t_rad_crm[rw_idx], alb_vd_crm[rw_idx], alb_vf_crm[rw_idx], alb_nd_crm[rw_idx], alb_nf_crm[rw_idx],
                     emiss_crm[rw_idx], mu0_crm[rw_idx], s_toa_crm[rw_idx],
                     co2_ppmv=co2_rad_now, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now,
@@ -4489,6 +4623,46 @@ def step_aoba_model(
                 model.crm_distill.last_uncertainty.zero_()
                 model.crm_distill.last_uncertainty.index_copy_(0, s_idx, stu_unc)
 
+            # Diagnostically relax 2-moment droplet/ice number concentrations on student CRM columns
+            # toward activated CCN and Cooper/DeMott INP equilibria so radiation effective radii
+            # remain consistent with student-emulated cloud condensate.
+            if getattr(crm, "n_c", None) is not None and getattr(crm, "n_i", None) is not None:
+                from aoba.microphysics import compute_natural_ccn_inp
+
+                temp_sd_n = (
+                    exner_mynn_sd * atmos.theta_m / (1.0 + C.RV_OVER_RD * torch.clamp(atmos.q_v, min=0.0))
+                )
+                u_sfc_sd = torch.hypot(u_host_new[0], v_host_new[0])
+                q_dust_sd_n = atmos.q_dust if (cfg.enable_dust and atmos.q_dust is not None) else None
+                n_act_n, n_inp_n = compute_natural_ccn_inp(
+                    atmos.rho_d,
+                    temp_sd_n,
+                    is_ocean=(sfc.surf_type == SURF_OCEAN),
+                    u_sfc=u_sfc_sd,
+                    q_dust=q_dust_sd_n,
+                )
+                alpha_n_sd = float(-math.expm1(-dt / 1800.0))
+                nc_tgt = torch.where(
+                    crm.q_c > 1.0e-7,
+                    n_act_n.unsqueeze(-1).unsqueeze(-1).expand_as(crm.q_c),
+                    torch.zeros_like(crm.q_c),
+                )
+                ni_tgt = torch.where(
+                    crm.q_i > 1.0e-8,
+                    n_inp_n.unsqueeze(-1).unsqueeze(-1).expand_as(crm.q_i),
+                    torch.zeros_like(crm.q_i),
+                )
+                crm.n_c = torch.clamp(
+                    torch.maximum(crm.n_c + alpha_n_sd * (nc_tgt - crm.n_c), crm.q_c / 4.2e-12),
+                    min=0.0,
+                    max=1.0e10,
+                )
+                crm.n_i = torch.clamp(
+                    torch.maximum(crm.n_i + alpha_n_sd * (ni_tgt - crm.n_i), crm.q_i / 1.6e-10),
+                    min=0.0,
+                    max=1.0e9,
+                )
+
             # Commit exact genuine teacher state onto active `t_idx` columns only when NOT in
             # shadow-coupled SparseCRMPool mode (in shadow mode, all host cells evolve homogeneously
             # via the distilled conservation closure to eliminate single-cell CISK chimneys & halos).
@@ -4515,6 +4689,10 @@ def step_aoba_model(
                     crm.q_c.index_copy_(1, t_idx, _crm4d_to_tile4d(sub_crm_t.q_c, from_full=True))
                     crm.q_i.index_copy_(1, t_idx, _crm4d_to_tile4d(sub_crm_t.q_i, from_full=True))
                     crm.qke.index_copy_(1, t_idx, _crm4d_to_tile4d(sub_crm_t.qke, from_full=True))
+                    if getattr(crm, "n_c", None) is not None and getattr(sub_crm_t, "n_c", None) is not None:
+                        crm.n_c.index_copy_(1, t_idx, _crm4d_to_tile4d(sub_crm_t.n_c, from_full=True))
+                    if getattr(crm, "n_i", None) is not None and getattr(sub_crm_t, "n_i", None) is not None:
+                        crm.n_i.index_copy_(1, t_idx, _crm4d_to_tile4d(sub_crm_t.n_i, from_full=True))
                 else:
                     crm.rho_d.index_copy_(1, t_idx, sub_crm_t.rho_d)
                     crm.u.index_copy_(1, t_idx, sub_crm_t.u)
@@ -4527,6 +4705,10 @@ def step_aoba_model(
                     crm.q_c.index_copy_(1, t_idx, sub_crm_t.q_c)
                     crm.q_i.index_copy_(1, t_idx, sub_crm_t.q_i)
                     crm.qke.index_copy_(1, t_idx, sub_crm_t.qke)
+                    if getattr(crm, "n_c", None) is not None and getattr(sub_crm_t, "n_c", None) is not None:
+                        crm.n_c.index_copy_(1, t_idx, sub_crm_t.n_c)
+                    if getattr(crm, "n_i", None) is not None and getattr(sub_crm_t, "n_i", None) is not None:
+                        crm.n_i.index_copy_(1, t_idx, sub_crm_t.n_i)
             rain_new_sub = rain_3d.reshape(m_sub)
             snow_new_sub = snow_3d.reshape(m_sub)
 

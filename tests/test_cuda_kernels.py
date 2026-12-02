@@ -47,12 +47,19 @@ from aoba.runtime import synchronize_device
 class _HostCUDACallable:
     """ctypes wrapper invoking a compiled C++17 host-emulated transpiled CUDA kernel."""
 
+    _PTR_KINDS = (
+        "f32_const_ptr", "f32_ptr",
+        "f32x2_const_ptr", "f32x2_ptr",
+        "f32x4_const_ptr", "f32x4_ptr",
+        "i32_const_ptr", "u32_const_ptr",
+    )
+
     def __init__(self, c_fn: Any, spec: KernelSpec) -> None:
         self._fn = c_fn
         self._spec = spec
         argtypes: list[Any] = []
         for p in spec.params:
-            if p.kind in ("f32_const_ptr", "f32_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr"):
+            if p.kind in self._PTR_KINDS:
                 argtypes.append(ctypes.c_void_p)
             elif p.kind in ("uint", "ulong"):
                 argtypes.append(ctypes.c_uint64)
@@ -62,6 +69,8 @@ class _HostCUDACallable:
                 argtypes.append(ctypes.POINTER(ctypes.c_uint64))
             elif p.kind == "float4":
                 argtypes.append(ctypes.POINTER(ctypes.c_float))
+            else:
+                raise ValueError(f"Unsupported KernelParam kind: {p.kind}")
         argtypes.extend([ctypes.c_int64, ctypes.c_int64])
         self._fn.argtypes = argtypes
         self._fn.restype = None
@@ -77,9 +86,12 @@ class _HostCUDACallable:
         keepalive: list[Any] = []
         c_args: list[Any] = []
         for a, p in zip(args, self._spec.params):
-            if p.kind in ("f32_const_ptr", "f32_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr"):
+            if p.kind in self._PTR_KINDS:
                 t: torch.Tensor = a
                 if not t.is_contiguous():
+                    assert p.kind not in ("f32_ptr", "f32x2_ptr", "f32x4_ptr"), (
+                        f"Non-contiguous output buffer {p.name} ({p.kind}) in {self._spec.name}"
+                    )
                     t = t.contiguous()
                     keepalive.append(t)
                 c_args.append(ctypes.c_void_p(t.data_ptr()))
@@ -95,6 +107,8 @@ class _HostCUDACallable:
                 arr = (ctypes.c_float * 4)(float(a[0]), float(a[1]), float(a[2]), float(a[3]))
                 keepalive.append(arr)
                 c_args.append(arr)
+            else:
+                raise ValueError(f"Unsupported KernelParam kind: {p.kind}")
         self._fn(*c_args, ctypes.c_int64(n_threads), ctypes.c_int64(grp))
 
 

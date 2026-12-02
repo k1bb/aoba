@@ -1521,11 +1521,20 @@ def _step_crm_physics_and_dynamics_impl(
                         fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
                         clone_out=not no_clone_pp,
                     )
+                    if crm.n_c is not None and crm.n_i is not None:
+                        crm.n_c, crm.n_i = dispatch_crm_fct_pair_metal(
+                            crm.n_c, crm.n_i, rho_start, crm.rho_d,
+                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                        )
                 else:
                     crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                     crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                     crm.q_c = fct_advect_3d(crm.q_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                     crm.q_i = fct_advect_3d(crm.q_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                    if crm.n_c is not None:
+                        crm.n_c = fct_advect_3d(crm.n_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                    if crm.n_i is not None:
+                        crm.n_i = fct_advect_3d(crm.n_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
             elif use_metal_crm:
                 crm.q_n, crm.q_p = dispatch_crm_fct_pair_metal(
                     crm.q_n, crm.q_p, rho_start, crm.rho_d,

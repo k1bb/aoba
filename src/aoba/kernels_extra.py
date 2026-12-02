@@ -847,6 +847,7 @@ kernel void crm_microphysics_col(
     float mass_a[64];
     float ratep_a[64];
     float rho_a[64];
+    float omp_a[64];
     uchar unchanged_a[64];
     float omega_p_s0 = 0.0f;
 
@@ -927,7 +928,10 @@ kernel void crm_microphysics_col(
             float subl_s = (2.0f * 3.14159265f * c_s * n0_s / (rd * ab_ice)) * vent_s * subsat;
             float subl_g = (2.0f * 3.14159265f * c_g * n0_g / (rd * ab_ice)) * vent_g * subsat;
 
-            float max_evap = min(qp_mid, max(qsat_mix - qn_mid, 0.0f));
+            float l_wb = om_p_old * lv0 + (1.0f - om_p_old) * ls0;
+            float t_wb = max(temp, 150.0f);
+            float wb_den = 1.0f + (l_wb * l_wb * qsat_mix) / (cp_d * r_v * t_wb * t_wb);
+            float max_evap = min(qp_mid, max(qsat_mix - qv, 0.0f) / wb_den);
             evap_delta = min((evap_r + subl_s + subl_g) * dt, max_evap);
         }
 
@@ -963,22 +967,27 @@ kernel void crm_microphysics_col(
         mass_a[k] = max(rd * dz_c[k * dz_cols + col_dz], 1.0e-4f);
         ratep_a[k] = rate_p;
         rho_a[k] = rd;
+        omp_a[k] = om_p_old;
     }
 
     float qp_above = 0.0f;
     float qi_above = 0.0f;
     float ratep_above = 0.0f;
     float rateqi_above = 0.0f;
+    float omp_above = 1.0f;
 
     for (int k_i = int(nz) - 1; k_i >= 0; --k_i) {
         uint k = uint(k_i);
         float inv_mass = 1.0f / mass_a[k];
 
         float diag_p = 1.0f + dt * ratep_a[k] * inv_mass;
-        float du_qp = (k + 1u < nz) ? (-dt * ratep_above * inv_mass) * qp_above : 0.0f;
+        float flux_in_p = (k + 1u < nz) ? (ratep_above * qp_above) : 0.0f;
+        float du_qp = -dt * inv_mass * flux_in_p;
         float qp_sed = max((qp_a[k] - du_qp) / diag_p, 0.0f);
+        float dq_melt_sed = (k + 1u < nz) ? ((omp_a[k] - omp_above) * (dt * flux_in_p * inv_mass)) : 0.0f;
         qp_above = qp_sed;
         ratep_above = ratep_a[k];
+        omp_above = omp_a[k];
 
         float rate_qi = rho_a[k] * vt_ci;
         float diag_qi = 1.0f + dt * rate_qi * inv_mass;
@@ -989,21 +998,23 @@ kernel void crm_microphysics_col(
 
         if (k == 0u) {
             float p_sfc_tot = ratep_a[0] * qp_sed;
-            rain_out[m] = omega_p_s0 * p_sfc_tot;
-            snow_out[m] = (1.0f - omega_p_s0) * p_sfc_tot + rate_qi * qi_sed;
+            float flux_qi0 = rate_qi * qi_sed;
+            rain_out[m] = omega_p_s0 * (p_sfc_tot + flux_qi0);
+            snow_out[m] = (1.0f - omega_p_s0) * (p_sfc_tot + flux_qi0);
+            dq_melt_sed += omega_p_s0 * (dt * flux_qi0 * inv_mass);
         }
 
         float dqn_sed = qi_sed - qi_a[k];
         float qn_final = max(qn_a[k] + dqn_sed, 0.0f);
 
         float t_new, qv_new, qc_new, qi_new;
-        if (unchanged_a[k] != 0u && dqn_sed == 0.0f) {
+        if (unchanged_a[k] != 0u && dqn_sed == 0.0f && dq_melt_sed == 0.0f) {
             t_new = temp0_a[k];
             qv_new = qv_a[k];
             qc_new = qc_a[k];
             qi_new = qi_a[k];
         } else {
-            float t_li_final = tli_a[k] - (ls0 / cp_d) * dqn_sed;
+            float t_li_final = tli_a[k] - (ls0 / cp_d) * dqn_sed - ((lv0 - ls0) * (-1.0f) / cp_d) * dq_melt_sed;
             float qsat_u;
             mp_sat_adj(t_li_final, pres_a[k], qn_final, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
         }
@@ -1159,6 +1170,7 @@ kernel void crm_microphysics_2m_col(
     float ratep_a[64];
     float rateqi_a[64];
     float rho_a[64];
+    float omp_a[64];
     float omega_p_s0 = 0.0f;
 
     for (uint k = 0u; k < nz; ++k) {
@@ -1260,7 +1272,10 @@ kernel void crm_microphysics_2m_col(
             float subl_s = (2.0f * 3.14159265f * c_s * n0_s / (rd_safe * ab_ice)) * vent_s * subsat;
             float subl_g = (2.0f * 3.14159265f * c_g * n0_g / (rd_safe * ab_ice)) * vent_g * subsat;
 
-            float max_evap = min(qp_mid, max(qsat_mix - qv, 0.0f));
+            float l_wb = om_p_old * lv0 + (1.0f - om_p_old) * ls0;
+            float t_wb = max(temp, 150.0f);
+            float wb_den = 1.0f + (l_wb * l_wb * qsat_mix) / (cp_d * r_v * t_wb * t_wb);
+            float max_evap = min(qp_mid, max(qsat_mix - qv, 0.0f) / wb_den);
             evap_delta = min((evap_r + subl_s + subl_g) * dt, max_evap);
         }
 
@@ -1287,7 +1302,7 @@ kernel void crm_microphysics_2m_col(
             float den_i = (4.1887902f * rho_ci) * ni_mid;
             re_i = clamp(0.85f * pow(qi / den_i, 0.33333334f) * 1.0e6f, rei_min, rei_max);
         }
-        float vt_ice_eff = clamp(vt_ci * (re_i / 48.0f), 0.10f, 1.20f);
+        float vt_ice_eff = clamp(vt_ci * (re_i / 48.0f), 0.04f, 0.35f);
 
         if (k == 0u) omega_p_s0 = om_p_old;
         tli_a[k] = t_li_after;
@@ -1302,6 +1317,7 @@ kernel void crm_microphysics_2m_col(
         ratep_a[k] = rate_p;
         rateqi_a[k] = rd * vt_ice_eff;
         rho_a[k] = rd_safe;
+        omp_a[k] = om_p_old;
     }
 
     float qp_above = 0.0f;
@@ -1309,16 +1325,20 @@ kernel void crm_microphysics_2m_col(
     float ni_above = 0.0f;
     float ratep_above = 0.0f;
     float rateqi_above = 0.0f;
+    float omp_above = 1.0f;
 
     for (int k_i = int(nz) - 1; k_i >= 0; --k_i) {
         uint k = uint(k_i);
         float inv_mass = 1.0f / mass_a[k];
 
         float diag_p = 1.0f + dt * ratep_a[k] * inv_mass;
-        float du_qp = (k + 1u < nz) ? (-dt * ratep_above * inv_mass) * qp_above : 0.0f;
+        float flux_in_p = (k + 1u < nz) ? (ratep_above * qp_above) : 0.0f;
+        float du_qp = -dt * inv_mass * flux_in_p;
         float qp_sed = max((qp_a[k] - du_qp) / diag_p, 0.0f);
+        float dq_melt_sed = (k + 1u < nz) ? ((omp_a[k] - omp_above) * (dt * flux_in_p * inv_mass)) : 0.0f;
         qp_above = qp_sed;
         ratep_above = ratep_a[k];
+        omp_above = omp_a[k];
 
         float rqi = rateqi_a[k];
         float diag_qi = 1.0f + dt * rqi * inv_mass;
@@ -1332,13 +1352,15 @@ kernel void crm_microphysics_2m_col(
 
         if (k == 0u) {
             float p_sfc_tot = ratep_a[0] * qp_sed;
-            rain_out[m] = omega_p_s0 * p_sfc_tot;
-            snow_out[m] = (1.0f - omega_p_s0) * p_sfc_tot + rqi * qi_sed;
+            float flux_qi0 = rqi * qi_sed;
+            rain_out[m] = omega_p_s0 * (p_sfc_tot + flux_qi0);
+            snow_out[m] = (1.0f - omega_p_s0) * (p_sfc_tot + flux_qi0);
+            dq_melt_sed += omega_p_s0 * (dt * flux_qi0 * inv_mass);
         }
 
         float dqn_sed = qi_sed - qi_a[k];
         float qn_final = max(qn_a[k] + dqn_sed, 0.0f);
-        float t_li_final = tli_a[k] - (ls0 / cp_d) * dqn_sed;
+        float t_li_final = tli_a[k] - (ls0 / cp_d) * dqn_sed - ((ls0 - lv0) / cp_d) * dq_melt_sed;
         float t_new, qv_new, qc_new, qi_new, qsat_u;
         mp_sat_adj(t_li_final, pres_a[k], qn_final, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
 

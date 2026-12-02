@@ -171,7 +171,7 @@ def test_four_band_radiation_benchmarks_and_energy_conservation():
     )
 
     # 1. Column radiative energy conservation: vertically integrated Q_rad == (TOA_net - SFC_net)
-    cp_layer = (C.CP_D + C.CP_V * snd["qv_c"]) * (snd["rho_d_c"] * dz_c)
+    cp_layer = C.CP_D * torch.clamp(snd["rho_d_c"] * dz_c, min=1.0e-5)
     col_heating_wm2 = (rad_1x.q_rad_net * cp_layer).sum(dim=0)
     toa_net_in = rad_1x.toa_asr - rad_1x.toa_olr
     sfc_net_in = rad_1x.sfc_sw_net + rad_1x.sfc_lw_net

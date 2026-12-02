@@ -512,7 +512,7 @@ def sample_cmip7_fields(
             if model.ocn_coupler is not None:
                 from aoba.ocean_coupler import ocn_to_atm_mean
 
-                ocn_to_atm = lambda arr: ocn_to_atm_mean(model.ocn_coupler, arr, ocean_only_source=True)
+                ocn_to_atm = lambda arr: ocn_to_atm_mean(model.ocn_coupler, arr)
                 t_ml_a = ocn_to_atm(ocn_sfc.t_ocean_ml)
                 t_si_a = ocn_to_atm(ocn_sfc.t_seaice)
                 m_si_a = ocn_to_atm(ocn_sfc.m_seaice)
@@ -639,7 +639,9 @@ def sample_cmip7_fields(
     fields["jmax25_c4"] = bio.jmax25_c4 * is_land_f
     fields["vpmax25_c4"] = bio.vpmax25_c4 * is_land_f
     fields["r25_leaf"] = r25_eff * is_land_f
-    lai_clumped = compute_discrete_crown_clumping(torch.clamp(bio.lai, min=0.0))[0]
+    lc_pos = torch.clamp(bio.lai, min=0.0)
+    omega_d_diag = compute_discrete_crown_clumping(torch.full_like(lc_pos, 0.5), lc_pos, bio.chi_leaf)[1]
+    lai_clumped = omega_d_diag * lc_pos
     fields["fapar"] = (1.0 - torch.exp(-0.5 * lai_clumped)) * is_land_f
     fields["chi_leaf"] = (bio.chi_leaf if bio.chi_leaf is not None else torch.zeros_like(bio.lai)) * is_land_f
     fields["n_avail_fac"] = (bio.n_avail_fac if bio.n_avail_fac is not None else torch.ones_like(bio.lai)) * is_land_f

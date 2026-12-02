@@ -737,6 +737,13 @@ kernel void ngwd_propagate_col(
 
 #define RAD_MAX_NZ 64
 
+inline float _rad_neg_expm1_neg(float x) {
+    if (x < 1.0e-4f) {
+        return x * (1.0f - x * (0.5f - x * (1.0f / 6.0f)));
+    }
+    return 1.0f - exp(-x);
+}
+
 inline float rad_lacis_o3(float x_in) {
     float x = max(x_in, 0.0f);
     float a_vis = (0.02118f * x) / (1.0f + 0.042f * x + 0.000323f * x * x);
@@ -792,6 +799,7 @@ kernel void rad_four_band_col(
     bool has_o3 = (flags & 2u) != 0u;
     bool o3_lw_cpl = (flags & 4u) != 0u;
     bool has_emiss_buf = (flags & 8u) != 0u;
+    bool do_lw = (flags & 64u) == 0u;
 
     uint dz_col = (dz_cols == 1u) ? 0u : col;
 
@@ -806,7 +814,7 @@ kernel void rad_four_band_col(
     float CO2_PREIND      = rad_consts[8];
     float PAR_FRAC_SW1    = rad_consts[9];
     float CP_D            = rad_consts[10];
-    float CP_V            = rad_consts[11];
+    (void)rad_consts[11]; // CP_V unused (dry-air enthalpy unification)
     float EPS_WATER       = rad_consts[12];
     float P_REF           = rad_consts[13];
     float T_FREEZE        = rad_consts[14];
@@ -908,7 +916,9 @@ kernel void rad_four_band_col(
                     o3_top = O3_G1 * pow(p_hpa, O3_G2) * exp(-p_hpa / O3_G3) * 1.0e-6f;
                 }
                 float p_top_w = pres_w[N * M + col];
-                gas_cum = (o3_top * (48.0f / 28.964f) * (p_top_w / GRAVITY)) / ((O3_G2 + 1.0f) * 2.1415e-2f);
+                float p_top_hpa = max(p_top_w * 0.01f, 0.0f);
+                float o3_corr = 1.0f + min(p_top_hpa / (O3_G3 * (O3_G2 + 2.0f)), 0.8f);
+                gas_cum = (o3_top * (48.0f / 28.964f) * (p_top_w / GRAVITY) * o3_corr) / ((O3_G2 + 1.0f) * 2.1415e-2f);
                 gas_a_prev = min(rad_lacis_o3(gas_cum * mag_o3) / SOLAR_FRAC_SW1, 0.999f);
             }
 
@@ -995,18 +1005,21 @@ kernel void rad_four_band_col(
                 float gamma3 = 0.5f * (1.0f - sqrt3 * g * mu0_ts);
                 float gamma4 = 1.0f - gamma3;
 
-                float lam = sqrt(max(gamma1 * gamma1 - gamma2 * gamma2, 1.0e-12f));
-                float big_gamma = gamma2 / (gamma1 + lam);
+                float lam_raw = sqrt(max(gamma1 * gamma1 - gamma2 * gamma2, 1.0e-12f));
+                float eps_res = 2.0e-3f * max(inv_mu0, 1.0f);
+                float diff_res = lam_raw - inv_mu0;
+                float lam = (fabs(diff_res) < eps_res)
+                    ? (inv_mu0 + ((diff_res >= 0.0f) ? eps_res : -eps_res))
+                    : lam_raw;
+                float gamma1_s = sqrt(lam * lam + gamma2 * gamma2);
+                float big_gamma = gamma2 / (gamma1_s + lam);
 
                 tau_cum += tau;
-                float denom_res = lam * lam - inv_mu0 * inv_mu0;
-                if (fabs(denom_res) < 1.0e-5f) {
-                    denom_res = (denom_res >= 0.0f) ? 1.0e-5f : -1.0e-5f;
-                }
+                float denom_res = (lam - inv_mu0) * (lam + inv_mu0);
 
                 float att_bot = exp(-min(tau_cum * inv_mu0, 60.0f));
-                float cp_c = w * f_beam0 * ((gamma1 - inv_mu0) * gamma3 + gamma4 * gamma2) / denom_res;
-                float cm_c = w * f_beam0 * ((gamma1 + inv_mu0) * gamma4 + gamma2 * gamma3) / denom_res;
+                float cp_c = w * f_beam0 * ((gamma1_s - inv_mu0) * gamma3 + gamma4 * gamma2) / denom_res;
+                float cm_c = w * f_beam0 * ((gamma1_s + inv_mu0) * gamma4 + gamma2 * gamma3) / denom_res;
                 float cp_0 = cp_c * att_prev;
                 float cp_t = cp_c * att_bot;
                 float cm_0 = cm_c * att_prev;
@@ -1128,11 +1141,20 @@ kernel void rad_four_band_col(
     // ------------------------------------------------------------------
     // B. Longwave Band 1 + Band 2 (Exact decoupled 1-pass exponential)
     // ------------------------------------------------------------------
+    if (!do_lw) {
+        for (uint k = 0u; k <= N; ++k) {
+            lw_up_out[k * M + col] = 0.0f;
+            lw_dn_out[k * M + col] = 0.0f;
+        }
+    } else {
+    float has_co2_val = 0.0f;
+    bool has_co2 = (co2_ppmv > 0.0f);
+    (void)has_co2_val;
     float co2_ratio = max(co2_ppmv, 1.0f) / CO2_PREIND;
     float ln_co2 = log(co2_ratio);
-    float co2_w1 = max(0.02f, 0.85f + 0.22f * ln_co2);
-    float co2_strat = 0.22f * max(0.20f, 1.0f + 0.35f * ln_co2);
-    float co2_w2 = max(0.0f, 0.015f + 0.024f * ln_co2);
+    float co2_w1 = has_co2 ? max(0.02f, 0.85f + 0.22f * ln_co2) : 0.0f;
+    float co2_strat = has_co2 ? (0.22f * max(0.20f, 1.0f + 0.35f * ln_co2)) : 0.0f;
+    float co2_w2 = has_co2 ? max(0.0f, 0.015f + 0.024f * ln_co2) : 0.0f;
     float p_ref2 = P_REF * P_REF;
 
     float k_ice_nw = 0.83f * (0.00324f + 1.033f / re_ice_um);
@@ -1165,7 +1187,7 @@ kernel void rad_four_band_col(
         float pr = pk / P_REF;
         float dtau_wv1 = 0.30f * pow(max(pr, 1.0e-4f), 0.55f) * qvk * dm_dry;
         float strat_core = co2_strat * exp(-pk / 10000.0f) * sqrt(max(10000.0f / max(pk, 50.0f), 1.0f));
-        float dtau_co2_1 = co2_w1 * dp2_norm + (0.020f + strat_core) * (dp_pa / P_REF);
+        float dtau_co2_1 = has_co2 ? (co2_w1 * dp2_norm + (0.020f + strat_core) * (dp_pa / P_REF)) : 0.0f;
 
         float e_vap = (qvk * pk) / (EPS_WATER + qvk);
         float t_cont = exp(min(1800.0f * (1.0f / max(tk, 190.0f) - 1.0f / 296.0f), 8.0f));
@@ -1198,9 +1220,10 @@ kernel void rad_four_band_col(
         float eb_bot = STEFAN_B * (tb2 * tb2);
 
         // Band 1
-        float two_t1 = min(2.0f * max(tau_lw1, 1.0e-6f), 50.0f);
+        float two_t1 = min(2.0f * max(tau_lw1, 0.0f), 50.0f);
         float e1 = exp(-two_t1);
-        float alpha1 = (two_t1 > 1.0e-3f) ? ((1.0f - e1) / two_t1) : (1.0f - 0.5f * two_t1 + (1.0f / 6.0f) * two_t1 * two_t1);
+        float om_e1 = _rad_neg_expm1_neg(two_t1);
+        float alpha1 = (two_t1 > 1.0e-3f) ? (om_e1 / two_t1) : (1.0f - 0.5f * two_t1 + (1.0f / 6.0f) * two_t1 * two_t1);
         float w1_1 = 1.0f - alpha1;
         float w2_1 = max(alpha1 - e1, 0.0f);
         float f0_1 = LW_NONWIN_FRAC * eb_top;
@@ -1208,9 +1231,10 @@ kernel void rad_four_band_col(
         dn1 = dn1 * e1 + w2_1 * f0_1 + w1_1 * fb_1;
 
         // Band 2
-        float two_t2 = min(2.0f * max(tau_lw2, 1.0e-6f), 50.0f);
+        float two_t2 = min(2.0f * max(tau_lw2, 0.0f), 50.0f);
         float e2 = exp(-two_t2);
-        float alpha2 = (two_t2 > 1.0e-3f) ? ((1.0f - e2) / two_t2) : (1.0f - 0.5f * two_t2 + (1.0f / 6.0f) * two_t2 * two_t2);
+        float om_e2 = _rad_neg_expm1_neg(two_t2);
+        float alpha2 = (two_t2 > 1.0e-3f) ? (om_e2 / two_t2) : (1.0f - 0.5f * two_t2 + (1.0f / 6.0f) * two_t2 * two_t2);
         float w1_2 = 1.0f - alpha2;
         float w2_2 = max(alpha2 - e2, 0.0f);
         float f0_2 = LW_WINDOW_FRAC * eb_top;
@@ -1242,6 +1266,7 @@ kernel void rad_four_band_col(
         uint k_top = N - n;
         lw_up_out[k_top * M + col] = max(up1, 0.0f) + max(up2, 0.0f);
     }
+    } // end do_lw
 
     // ------------------------------------------------------------------
     // C. Bottom-up Radiative Heating Rates [3, nz, M]
@@ -1256,7 +1281,7 @@ kernel void rad_four_band_col(
         float fnet_sw_cur = sw_up_out[up_idx] - sw_dn_out[up_idx];
         float fnet_lw_cur = lw_up_out[up_idx] - lw_dn_out[up_idx];
         float dzk = dz_c[k * dz_cols + dz_col];
-        float cp_lay = (CP_D + CP_V * max(qv_c[idx], 0.0f)) * (rho_d_c[idx] * dzk);
+        float cp_lay = CP_D * max(rho_d_c[idx] * dzk, 1.0e-5f);
         float qsw = -(fnet_sw_cur - fnet_sw_prev) / cp_lay;
         float qlw = -(fnet_lw_cur - fnet_lw_prev) / cp_lay;
         q_rad_3d[idx] = qsw;
@@ -1334,7 +1359,7 @@ kernel void rad_ckd_col(
     float O3_G2      = tbl[822];
     float O3_G3      = tbl[823];
     float CP_D       = tbl[824];
-    float CP_V       = tbl[825];
+    (void)tbl[825]; // CP_V unused (dry-air enthalpy unification)
     float EPS_WATER  = tbl[826];
     float P_REF      = tbl[827];
     float GRAVITY    = tbl[828];
@@ -1403,7 +1428,10 @@ kernel void rad_ckd_col(
             float ph = max(pres_c[idx_toa] * 0.01f, 1.0e-3f);
             o3_top = O3_G1 * pow(ph, O3_G2) * exp(-ph / O3_G3) * 1.0e-6f;
         }
-        float u_o3_above = (o3_top * R_O3 * (pres_w[N * M + col] / GRAVITY)) / (O3_G2 + 1.0f);
+        float p_top_w = pres_w[N * M + col];
+        float p_top_hpa = max(p_top_w * 0.01f, 0.0f);
+        float o3_corr = 1.0f + min(p_top_hpa / (O3_G3 * (O3_G2 + 2.0f)), 0.8f);
+        float u_o3_above = (o3_top * R_O3 * (p_top_w / GRAVITY) * o3_corr) / (O3_G2 + 1.0f);
 
         for (uint g_idx = 0u; g_idx < 18u; ++g_idx) {
             uint goff = 640u + 10u * g_idx;
@@ -1519,18 +1547,21 @@ kernel void rad_ckd_col(
                 float gamma3 = 0.5f * (1.0f - sqrt3 * g * mu0_ts);
                 float gamma4 = 1.0f - gamma3;
 
-                float lam = sqrt(max(gamma1 * gamma1 - gamma2 * gamma2, 1.0e-12f));
-                float big_gamma = gamma2 / (gamma1 + lam);
+                float lam_raw = sqrt(max(gamma1 * gamma1 - gamma2 * gamma2, 1.0e-12f));
+                float eps_res = 2.0e-3f * max(inv_mu0, 1.0f);
+                float diff_res = lam_raw - inv_mu0;
+                float lam = (fabs(diff_res) < eps_res)
+                    ? (inv_mu0 + ((diff_res >= 0.0f) ? eps_res : -eps_res))
+                    : lam_raw;
+                float gamma1_s = sqrt(lam * lam + gamma2 * gamma2);
+                float big_gamma = gamma2 / (gamma1_s + lam);
 
                 tau_cum += tau;
-                float denom_res = lam * lam - inv_mu0 * inv_mu0;
-                if (fabs(denom_res) < 1.0e-5f) {
-                    denom_res = (denom_res >= 0.0f) ? 1.0e-5f : -1.0e-5f;
-                }
+                float denom_res = (lam - inv_mu0) * (lam + inv_mu0);
 
                 float att_bot = exp(-min(tau_cum * inv_mu0, 60.0f));
-                float cp_c = w * f_beam0 * ((gamma1 - inv_mu0) * gamma3 + gamma4 * gamma2) / denom_res;
-                float cm_c = w * f_beam0 * ((gamma1 + inv_mu0) * gamma4 + gamma2 * gamma3) / denom_res;
+                float cp_c = w * f_beam0 * ((gamma1_s - inv_mu0) * gamma3 + gamma4 * gamma2) / denom_res;
+                float cm_c = w * f_beam0 * ((gamma1_s + inv_mu0) * gamma4 + gamma2 * gamma3) / denom_res;
                 float cp_0 = cp_c * att_prev;
                 float cp_t = cp_c * att_bot;
                 float cm_0 = cm_c * att_prev;
@@ -1651,6 +1682,7 @@ kernel void rad_ckd_col(
         lw_up_out[k * M + col] = 0.0f;
         lw_dn_out[k * M + col] = 0.0f;
     }
+    if ((flags & 64u) == 0u) {
 
     float ts2 = ts_c * ts_c;
     float eb_sfc = STEFAN_B * (ts2 * ts2);
@@ -1765,9 +1797,10 @@ kernel void rad_ckd_col(
                     if (kn > 0.0f) tau += kn * pow(pn, gn) * (n2o_mass_f * sf * dm_dry);
                 }
 
-                float dtau = clamp(LW_DIFF * tau, 1.0e-6f, 50.0f);
+                float dtau = clamp(LW_DIFF * tau, 0.0f, 50.0f);
                 float exp_lt = exp(-dtau);
-                float alpha = (dtau > 1.0e-3f) ? ((1.0f - exp_lt) / dtau) : (1.0f - 0.5f * dtau + (1.0f / 6.0f) * dtau * dtau);
+                float om_e = _rad_neg_expm1_neg(dtau);
+                float alpha = (dtau > 1.0e-3f) ? (om_e / dtau) : (1.0f - 0.5f * dtau + (1.0f / 6.0f) * dtau * dtau);
                 float w1 = 1.0f - alpha;
                 float w2 = max(alpha - exp_lt, 0.0f);
 
@@ -1789,6 +1822,7 @@ kernel void rad_ckd_col(
             }
         }
     }
+    } // end do_lw
 
     // ------------------------------------------------------------------
     // C. Bottom-up Radiative Heating Rates [3, nz, M]
@@ -1803,7 +1837,7 @@ kernel void rad_ckd_col(
         float fnet_sw_cur = sw_up_out[up_idx] - sw_dn_out[up_idx];
         float fnet_lw_cur = lw_up_out[up_idx] - lw_dn_out[up_idx];
         float dzk = dz_c[k * dz_cols + dz_col];
-        float cp_lay = (CP_D + CP_V * max(qv_c[idx], 0.0f)) * (rho_d_c[idx] * dzk);
+        float cp_lay = CP_D * max(rho_d_c[idx] * dzk, 1.0e-5f);
         float qsw = -(fnet_sw_cur - fnet_sw_prev) / cp_lay;
         float qlw = -(fnet_lw_cur - fnet_lw_prev) / cp_lay;
         q_rad_3d[idx] = qsw;
@@ -6715,7 +6749,7 @@ kernel void rad_distill_extract_col(
     const uint s_str = 32u * 33u;
 
     float cp_d = f_p0.x;
-    float cp_v = f_p0.y;
+    (void)f_p0.y; // cp_v unused (dry-air enthalpy unification)
     float cwp_tot = 0.0f;
 
     for (uint k0 = 0u; k0 < nz; k0 += 32u) {
@@ -6750,7 +6784,7 @@ kernel void rad_distill_extract_col(
                 uint dz_idx = dz_cell ? (k * M_cell + c_cell) : idx;
                 float qv = max(qv_c[idx], 0.0f);
                 float dm = max(rho_d_c[idx] * dz_c[dz_idx], 1.0e-6f);
-                cp_layer_out[idx] = (cp_d + cp_v * qv) * dm;
+                cp_layer_out[idx] = cp_d * dm;
                 uint s_off = lane * 33u + dk;
                 sm_t[0u * s_str + s_off] = aoba_log1p(qv * 1.0e3f);
                 sm_t[1u * s_str + s_off] = aoba_log1p(dm * 1.0e-3f);
@@ -6905,16 +6939,29 @@ kernel void rad_distill_closure_col(
     float s1f_f = aoba_sigmoid(raw_scal[rs + 1u] - 2.0f);
     float s2d_f = aoba_sigmoid(raw_scal[rs + 2u] - 1.5f);
     float s2f_f = aoba_sigmoid(raw_scal[rs + 3u] - 2.0f);
-    float s_norm = 1.0f / max(s1d_f + s1f_f + s2d_f + s2f_f, 1.0f);
+    float s_sum = s1d_f + s1f_f + s2d_f + s2f_f;
+    float s_sum_safe = max(s_sum, 1.0e-8f);
+    float alb_bar = (alb_vd * s1d_f + alb_vf * s1f_f + alb_nd * s2d_f + alb_nf * s2f_f) / s_sum_safe;
+    float mult_max = 1.0f + 0.35f * clamp(alb_bar, 0.0f, 1.0f);
+    float s_norm = min(1.0f, mult_max / s_sum_safe);
 
     float sw1_dir = s_inc * (s1d_f * s_norm);
     float sw1_dif = s_inc * (s1f_f * s_norm);
     float sw2_dir = s_inc * (s2d_f * s_norm);
     float sw2_dif = s_inc * (s2f_f * s_norm);
 
-    float f_sw_sfc_net =
+    float f_sw_sfc_net_raw =
         (1.0f - alb_vd) * sw1_dir + (1.0f - alb_vf) * sw1_dif
         + (1.0f - alb_nd) * sw2_dir + (1.0f - alb_nf) * sw2_dif;
+    float f_sw_sfc_net = f_sw_sfc_net_raw;
+    if (f_sw_sfc_net_raw > s_inc) {
+        float cap_sfc = s_inc / max(f_sw_sfc_net_raw, 1.0e-12f);
+        sw1_dir *= cap_sfc;
+        sw1_dif *= cap_sfc;
+        sw2_dir *= cap_sfc;
+        sw2_dif *= cap_sfc;
+        f_sw_sfc_net = s_inc;
+    }
     float f_atm_sw = aoba_sigmoid(raw_scal[rs + 4u] - 1.5f);
     float asr = f_sw_sfc_net + f_atm_sw * max(s_inc - f_sw_sfc_net, 0.0f);
 
@@ -7490,7 +7537,7 @@ kernel void ngwd_full_col(
 kernel void crm_spatial_head_eval(
     device const float* sub_maps    [[buffer(0)]],   // [B, c_in, ny, nx]
     device const float* gb          [[buffer(1)]],   // [B, 32]
-    device const float* w1          [[buffer(2)]],   // [16, 6, kh, 3] (kh=1 if ny==1 else 3)
+    device const float* w1          [[buffer(2)]],   // [16, c_in, kh, 3] (kh=1 if ny==1 else 3, c_in<=8)
     device const float* b1          [[buffer(3)]],   // [16]
     device const float* w2          [[buffer(4)]],   // [16, 16, kh, 3]
     device const float* b2          [[buffer(5)]],   // [16]
@@ -7508,6 +7555,7 @@ kernel void crm_spatial_head_eval(
 {
     uint B = uint(u_dim.x);
     uint c_in = uint(u_dim.y);
+    uint c_loop = min(c_in, 8u);
     uint ny = uint(u_dim.z);
     uint nx = uint(u_dim.w);
     uint n_sub = ny * nx;
@@ -7523,9 +7571,9 @@ kernel void crm_spatial_head_eval(
     uint ixm = (ix > 0u) ? (ix - 1u) : (nx - 1u);
     uint ixp = (ix + 1u < nx) ? (ix + 1u) : 0u;
 
-    float x_in[6];
-    for (uint ci = 0u; ci < 6u; ++ci) {
-        x_in[ci] = (ci < c_in) ? sub_maps[((b_s * c_in + ci) * ny + iy) * nx + ix] : 0.0f;
+    float x_in[8];
+    for (uint ci = 0u; ci < 8u; ++ci) {
+        x_in[ci] = (ci < c_loop) ? sub_maps[((b_s * c_in + ci) * ny + iy) * nx + ix] : 0.0f;
     }
 
     float s_act[16];
@@ -7534,13 +7582,13 @@ kernel void crm_spatial_head_eval(
     if (ny == 1u) {
         ushort lx0 = ushort(lane_base + ixm);
         ushort lx2 = ushort(lane_base + ixp);
-        for (uint ci = 0u; ci < 6u; ++ci) {
+        for (uint ci = 0u; ci < c_loop; ++ci) {
             float xv = x_in[ci];
             float v0 = simd_shuffle(xv, lx0);
             float v1 = xv;
             float v2 = simd_shuffle(xv, lx2);
             for (uint co = 0u; co < 16u; ++co) {
-                uint wb = (co * 6u + ci) * 3u;
+                uint wb = (co * c_loop + ci) * 3u;
                 s_act[co] = fma(w1[wb], v0, fma(w1[wb + 1u], v1, fma(w1[wb + 2u], v2, s_act[co])));
             }
         }
@@ -7549,7 +7597,7 @@ kernel void crm_spatial_head_eval(
         uint iyp = (iy + 1u < ny) ? (iy + 1u) : 0u;
         uint ys[3] = {iym, iy, iyp};
         uint xs[3] = {ixm, ix, ixp};
-        for (uint ci = 0u; ci < 6u; ++ci) {
+        for (uint ci = 0u; ci < c_loop; ++ci) {
             float xv = x_in[ci];
             for (uint dy = 0u; dy < 3u; ++dy) {
                 uint ynb = ys[dy] * nx;
@@ -7557,7 +7605,7 @@ kernel void crm_spatial_head_eval(
                     float vn = simd_shuffle(xv, ushort(lane_base + ynb + xs[dx]));
                     uint tap = dy * 3u + dx;
                     for (uint co = 0u; co < 16u; ++co) {
-                        s_act[co] = fma(w1[(co * 6u + ci) * 9u + tap], vn, s_act[co]);
+                        s_act[co] = fma(w1[(co * c_loop + ci) * 9u + tap], vn, s_act[co]);
                     }
                 }
             }
@@ -9333,6 +9381,7 @@ def run_rad_four_band_metal(
     o3_vmr_c: torch.Tensor | None,
     o3_lw_coupling: bool,
     consts: tuple[float, ...],
+    do_lw: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     nz = pres_c.shape[0]
     col_shape = t_sfc.shape
@@ -9361,6 +9410,8 @@ def run_rad_four_band_metal(
         o3_buf = dummy
     if o3_lw_coupling:
         flags |= 4
+    if not do_lw:
+        flags |= 64
     if isinstance(emiss_sfc, torch.Tensor):
         flags |= 8
         emiss_buf = emiss_sfc.view(M).contiguous()
@@ -9450,6 +9501,7 @@ def run_rad_ckd_metal(
     o3_vmr_c: torch.Tensor | None,
     o3_lw_coupling: bool,
     ckd_tables: tuple[float, ...],
+    do_lw: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     nz = pres_c.shape[0]
     col_shape = t_sfc.shape
@@ -9478,6 +9530,8 @@ def run_rad_ckd_metal(
         o3_buf = dummy
     if o3_lw_coupling:
         flags |= 4
+    if not do_lw:
+        flags |= 64
     if isinstance(re_liq_um, torch.Tensor):
         flags |= 8
         re_l_buf = re_liq_um.view(nz, M).contiguous()
@@ -10705,9 +10759,11 @@ def run_crm_spatial_head_metal(
     bo: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     B, c_in, ny, nx = sub_maps.shape
+    c_eff = min(int(c_in), int(w1.shape[1]), 8)
     n_sub = int(ny * nx)
     dev = sub_maps.device
-    w1_use = w1.sum(dim=2).contiguous() if ny == 1 else w1.contiguous()
+    w1_slice = w1[:, :c_eff] if c_eff != int(w1.shape[1]) else w1
+    w1_use = w1_slice.sum(dim=2).contiguous() if ny == 1 else w1_slice.contiguous()
     w2_use = w2.sum(dim=2).contiguous() if ny == 1 else w2.contiguous()
     sc = torch.empty((B, ny, nx), device=dev, dtype=torch.float32)
     sp = torch.empty((B, ny, nx), device=dev, dtype=torch.float32)

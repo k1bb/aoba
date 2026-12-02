@@ -73,6 +73,29 @@ from aoba.runtime import (
 from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed_val
 
 
+def _pick_coprime_stride(mod_n: int) -> int:
+    """Return an odd prime stride strictly coprime to `mod_n` for duplicate-free reservoir indexing."""
+    m = max(int(mod_n), 1)
+    if m <= 1:
+        return 1
+    for p in (2654435761, 1000003, 999983, 65537, 131, 97, 31, 13, 3):
+        if math.gcd(p, m) == 1:
+            return p
+    return 1
+
+
+def _replay_stride_indices(ptr: int, stride: int, count: int, mod_n: int, device: torch.device) -> torch.Tensor:
+    """Generate `count <= mod_n` strictly unique modulo-`mod_n` slot indices on `device`."""
+    return (int(ptr) + torch.arange(int(count), device=device, dtype=torch.int64) * int(stride)) % max(int(mod_n), 1)
+
+
+def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, accept: torch.Tensor) -> None:
+    """Blend candidate rows into strictly unique reservoir slots without CPU-GPU sync."""
+    view_shape = (int(accept.shape[0]),) + (1,) * (buf.ndim - 1)
+    old = buf.index_select(0, idx)
+    buf.index_copy_(0, idx, torch.where(accept.view(view_shape), cand, old))
+
+
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
@@ -942,6 +965,7 @@ class SubgridSpatialHead(nn.Module):
             and (32 % n_sub_m == 0)
             and int(sub_maps.shape[1]) <= _N_SPATIAL_IN
             and sub_maps.device.type in ("mps", "cuda")
+            and can_use_elem_metal(sub_maps)
             and can_use_elem_metal(self.conv1.weight)
         ):
             gb = self.film(h_col)
@@ -1159,6 +1183,8 @@ class GPUReplayBuffer:
         self.ring_size = 0
         self.res_size = 0
         self.write_ptr = 0
+        self.res_ptr = 0
+        self.res_stride = _pick_coprime_stride(self.res_cap)
         self.total_seen = 0
 
         # Compact float16 flat features + float32 conservation budgets/targets (~1.3 KB/col)
@@ -1205,6 +1231,7 @@ class GPUReplayBuffer:
             "ring_size": r0,
             "res_size": r1,
             "write_ptr": int(self.write_ptr),
+            "res_ptr": int(self.res_ptr),
             "total_seen": int(self.total_seen),
             "x_ring": self.x[:r0].detach().cpu(),
             "x_res": self.x[rc : rc + r1].detach().cpu(),
@@ -1263,6 +1290,7 @@ class GPUReplayBuffer:
         self.ring_size = r0
         self.res_size = r1
         self.write_ptr = int(sd.get("write_ptr", r0)) % max(self.ring_cap, 1)
+        self.res_ptr = int(sd.get("res_ptr", r1)) % max(self.res_cap, 1)
         self.total_seen = int(sd.get("total_seen", r0 + r1))
         return True
 
@@ -1286,7 +1314,9 @@ class GPUReplayBuffer:
         # teachers/step) retain a multi-day recency ring (~4+ days across 8+ cohort rotations)
         # instead of overwriting the ring every ~20 hours.
         if b > 128 and self.ring_size >= 4096:
-            sub_idx = torch.randint(0, b, (128,), device=x.device)
+            sub_stride = _pick_coprime_stride(b)
+            sub_off = int(self.total_seen % b)
+            sub_idx = _replay_stride_indices(sub_off, sub_stride, 128, b, x.device)
             x = x[sub_idx]
             ctx_p = ctx_p[sub_idx]
             ctx_s = ctx_s[sub_idx]
@@ -1348,7 +1378,7 @@ class GPUReplayBuffer:
         self.ring_size = min(self.ring_cap, self.ring_size + n_ring)
 
         # 2. Insert 25% into long-horizon uniform reservoir [ring_cap, capacity)
-        n_res = b - n_ring
+        n_res = min(b - n_ring, self.res_cap)
         if n_res > 0 and self.res_cap > 0:
             if self.res_size < self.res_cap:
                 take = min(n_res, self.res_cap - self.res_size)
@@ -1365,16 +1395,22 @@ class GPUReplayBuffer:
                     self.tgt_has_map[r0:r1].copy_(tgt_has_map[n_ring : n_ring + take])
                 self.res_size += take
             else:
-                idx_r = torch.randint(self.ring_cap, self.capacity, (n_res,), device=self.device)
-                self.x.index_copy_(0, idx_r, x_f16[n_ring:])
-                self.ctx_p.index_copy_(0, idx_r, ctx_p[n_ring:])
-                self.ctx_s.index_copy_(0, idx_r, ctx_s[n_ring:])
-                self.tgt_p.index_copy_(0, idx_r, tgt_p[n_ring:])
-                self.tgt_s.index_copy_(0, idx_r, tgt_s[n_ring:])
+                # Duplicate-free coprime modulo sweep + zero-sync Vitter acceptance p_acc = res_cap / total_seen
+                idx_r = self.ring_cap + _replay_stride_indices(
+                    self.res_ptr, self.res_stride, n_res, self.res_cap, self.device
+                )
+                self.res_ptr = (self.res_ptr + n_res * self.res_stride) % self.res_cap
+                p_acc = min(1.0, float(self.res_cap) / float(max(self.total_seen + b, 1)))
+                accept = torch.rand((n_res,), device=self.device) < p_acc
+                _reservoir_blend(self.x, idx_r, x_f16[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.ctx_p, idx_r, ctx_p[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.ctx_s, idx_r, ctx_s[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.tgt_p, idx_r, tgt_p[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.tgt_s, idx_r, tgt_s[n_ring : n_ring + n_res], accept)
                 if use_sp:
-                    self.sub_maps.index_copy_(0, idx_r, sm_f16[n_ring:])
-                    self.tgt_maps.index_copy_(0, idx_r, tm_f16[n_ring:])
-                    self.tgt_has_map.index_copy_(0, idx_r, tgt_has_map[n_ring:])
+                    _reservoir_blend(self.sub_maps, idx_r, sm_f16[n_ring : n_ring + n_res], accept)
+                    _reservoir_blend(self.tgt_maps, idx_r, tm_f16[n_ring : n_ring + n_res], accept)
+                    _reservoir_blend(self.tgt_has_map, idx_r, tgt_has_map[n_ring : n_ring + n_res], accept)
 
         self.total_seen += b
 
@@ -2299,10 +2335,12 @@ def predict_student_columns(
                     if want_sp and sm_i is not None:
                         sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
             elif use_mps_amp:
+                x_mps = torch.clamp(x_i[i0:i1], -1.0e4, 1.0e4)
                 with torch.amp.autocast("mps", dtype=torch.float16):
-                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_mps)
                     if want_sp and sm_i is not None:
-                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                        sm_mps = torch.clamp(sm_i[i0:i1], -1.0e4, 1.0e4)
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_mps)
             else:
                 pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                 if want_sp and sm_i is not None:
@@ -2688,7 +2726,7 @@ def evaluate_crm_shadow_on_teachers(
             qv0_stu_tile = torch.where(qcm > 1.0e-10, qv_cand * (qv0_base / torch.clamp(qcm, min=1.0e-10)), qv0_base.expand_as(qv_cand))
             u_gust = stu_out.get("u_gust")
             w0_base = torch.hypot(stu_out["u"][0], stu_out["v"][0]).view(n_t, 1, 1)
-            wind0_stu_tile = w0_base + (torch.clamp(u_gust, min=0.0) if u_gust is not None else 0.0)
+            wind0_stu_tile = torch.hypot(w0_base, torch.clamp(u_gust, min=0.0)) if u_gust is not None else w0_base
         else:
             p_stu_tile = p_stu_c.view(n_t, 1, 1)
             thm0_stu_tile = stu_out["theta_m"][0].view(n_t, 1, 1)
@@ -2872,7 +2910,7 @@ def evaluate_rad_shadow_on_teachers(
     sfc_rad_rmse_swdn = torch.sqrt(torch.clamp((w_l * d_swdn * d_swdn).sum(), min=0.0))
     sfc_rad_bias_swdn = (w_l * d_swdn).sum()
 
-    d_par = (out_s["sw1_dir"] + out_s["sw1_dif"]) - (sw1d_t + sw1f_t)
+    d_par = C.PAR_FRAC_OF_SW1 * ((out_s["sw1_dir"] + out_s["sw1_dif"]) - (sw1d_t + sw1f_t))
     sfc_rad_rmse_par = torch.sqrt(torch.clamp((w_l * d_par * d_par).sum(), min=0.0))
 
     d_lwd = out_s["lw_dn"] - lwd_t
@@ -3029,7 +3067,7 @@ def extract_rad_distill_features(
         tau_aero_sw_c = _maybe_exp(tau_aero_sw_c)
 
     dm_dry = torch.clamp(rho_d_c * dz_c, min=1.0e-6)
-    cp_layer = (C.CP_D + C.CP_V * torch.clamp(qv_c, min=0.0)) * dm_dry  # [nz, M] J m^-2 K^-1
+    cp_layer = C.CP_D * dm_dry  # [nz, M] J m^-2 K^-1
     s_inc = torch.clamp(mu0, min=0.0, max=1.0) * torch.clamp(s_toa, min=0.0)  # [M] W m^-2
     cwp_tot = ((torch.clamp(qc_c, min=0.0) + torch.clamp(qi_c, min=0.0)) * dm_dry).sum(dim=0)  # [M] kg m^-2
 
@@ -3101,25 +3139,39 @@ def apply_exact_rad_conservation_closure(
             alb_nf=alb_nf, emiss_sfc=emiss_sfc, t_sfc=t_sfc,
         )
 
-    # Bounded SW surface transmittance fractions
+    # Bounded SW surface transmittance fractions (allowing up to 1.35 * s_inc under
+    # high-albedo multiple cloud-snow scattering while strictly bounding surface net <= s_inc)
     s1d_f = torch.sigmoid(raw_scal[:, 0] - 1.5)
     s1f_f = torch.sigmoid(raw_scal[:, 1] - 2.0)
     s2d_f = torch.sigmoid(raw_scal[:, 2] - 1.5)
     s2f_f = torch.sigmoid(raw_scal[:, 3] - 2.0)
     s_sum = s1d_f + s1f_f + s2d_f + s2f_f
-    s_norm = 1.0 / torch.clamp(s_sum, min=1.0)
+    s_sum_safe = torch.clamp(s_sum, min=1.0e-8)
+    alb_bar = (alb_vd * s1d_f + alb_vf * s1f_f + alb_nd * s2d_f + alb_nf * s2f_f) / s_sum_safe
+    mult_max = 1.0 + 0.35 * torch.clamp(alb_bar, 0.0, 1.0)
+    s_norm = torch.clamp(mult_max / s_sum_safe, max=1.0)
 
     sw1_dir = s_inc * (s1d_f * s_norm)
     sw1_dif = s_inc * (s1f_f * s_norm)
     sw2_dir = s_inc * (s2d_f * s_norm)
     sw2_dif = s_inc * (s2f_f * s_norm)
 
-    f_sw_sfc_net = (
+    f_sw_sfc_net_raw = (
         (1.0 - alb_vd) * sw1_dir
         + (1.0 - alb_vf) * sw1_dif
         + (1.0 - alb_nd) * sw2_dir
         + (1.0 - alb_nf) * sw2_dif
     )
+    cap_sfc = torch.where(
+        f_sw_sfc_net_raw > s_inc,
+        s_inc / torch.clamp(f_sw_sfc_net_raw, min=1.0e-12),
+        torch.ones_like(f_sw_sfc_net_raw),
+    )
+    sw1_dir = sw1_dir * cap_sfc
+    sw1_dif = sw1_dif * cap_sfc
+    sw2_dir = sw2_dir * cap_sfc
+    sw2_dif = sw2_dif * cap_sfc
+    f_sw_sfc_net = f_sw_sfc_net_raw * cap_sfc
     f_atm_sw = torch.sigmoid(raw_scal[:, 4] - 1.5)
     asr = f_sw_sfc_net + f_atm_sw * torch.clamp(s_inc - f_sw_sfc_net, min=0.0)
 
@@ -3198,6 +3250,8 @@ class GPURadReplayBuffer:
         self.ring_size = 0
         self.res_size = 0
         self.write_ptr = 0
+        self.res_ptr = 0
+        self.res_stride = _pick_coprime_stride(self.res_cap)
         self.total_seen = 0
 
         self.x = torch.zeros((self.capacity, self.d_in), device=device, dtype=torch.float16)
@@ -3224,6 +3278,7 @@ class GPURadReplayBuffer:
             "ring_size": r0,
             "res_size": r1,
             "write_ptr": int(self.write_ptr),
+            "res_ptr": int(self.res_ptr),
             "total_seen": int(self.total_seen),
             "x_ring": self.x[:r0].detach().cpu(),
             "x_res": self.x[rc : rc + r1].detach().cpu(),
@@ -3262,6 +3317,7 @@ class GPURadReplayBuffer:
         self.ring_size = r0
         self.res_size = r1
         self.write_ptr = int(sd.get("write_ptr", r0)) % max(self.ring_cap, 1)
+        self.res_ptr = int(sd.get("res_ptr", r1)) % max(self.res_cap, 1)
         self.total_seen = int(sd.get("total_seen", r0 + r1))
         return True
 
@@ -3282,7 +3338,9 @@ class GPURadReplayBuffer:
         # teachers/step) retain a multi-day recency ring (~4+ days across 8+ cohort rotations)
         # instead of overwriting the ring every ~20 hours.
         if b > 128 and self.ring_size >= 4096:
-            sub_idx = torch.randint(0, b, (128,), device=x.device)
+            sub_stride = _pick_coprime_stride(b)
+            sub_off = int(self.total_seen % b)
+            sub_idx = _replay_stride_indices(sub_off, sub_stride, 128, b, x.device)
             x = x[sub_idx]
             cp_layer = cp_layer[sub_idx]
             ctx_s = ctx_s[sub_idx]
@@ -3305,7 +3363,7 @@ class GPURadReplayBuffer:
         self.write_ptr = (self.write_ptr + n_ring) % self.ring_cap
         self.ring_size = min(self.ring_cap, self.ring_size + n_ring)
 
-        n_res = b - n_ring
+        n_res = min(b - n_ring, self.res_cap)
         if n_res > 0 and self.res_cap > 0:
             if self.res_size < self.res_cap:
                 take = min(n_res, self.res_cap - self.res_size)
@@ -3317,12 +3375,17 @@ class GPURadReplayBuffer:
                 self.tgt_s[idx_r] = tgt_s[n_ring : n_ring + take]
                 self.res_size += take
             else:
-                idx_r = torch.randint(self.ring_cap, self.capacity, (n_res,), device=self.device)
-                self.x[idx_r] = x_f16[n_ring:]
-                self.cp_layer[idx_r] = cp_layer[n_ring:]
-                self.ctx_s[idx_r] = ctx_s[n_ring:]
-                self.tgt_qrad[idx_r] = tgt_qrad[n_ring:]
-                self.tgt_s[idx_r] = tgt_s[n_ring:]
+                idx_r = self.ring_cap + _replay_stride_indices(
+                    self.res_ptr, self.res_stride, n_res, self.res_cap, self.device
+                )
+                self.res_ptr = (self.res_ptr + n_res * self.res_stride) % self.res_cap
+                p_acc = min(1.0, float(self.res_cap) / float(max(self.total_seen + b, 1)))
+                accept = torch.rand((n_res,), device=self.device) < p_acc
+                _reservoir_blend(self.x, idx_r, x_f16[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.cp_layer, idx_r, cp_layer[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.ctx_s, idx_r, ctx_s[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.tgt_qrad, idx_r, tgt_qrad[n_ring : n_ring + n_res], accept)
+                _reservoir_blend(self.tgt_s, idx_r, tgt_s[n_ring : n_ring + n_res], accept)
 
         self.total_seen += b
 
@@ -3705,8 +3768,9 @@ def predict_rad_student_columns(
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                     qa, sa, qb, sb = infer_net(x_i[i0:i1])
             elif use_mps_amp:
+                x_mps = torch.clamp(x_i[i0:i1], -1.0e4, 1.0e4)
                 with torch.amp.autocast("mps", dtype=torch.float16):
-                    qa, sa, qb, sb = infer_net(x_i[i0:i1])
+                    qa, sa, qb, sb = infer_net(x_mps)
             else:
                 qa, sa, qb, sb = infer_net(x_i[i0:i1])
             qa_all[i0:i1] = qa.float()

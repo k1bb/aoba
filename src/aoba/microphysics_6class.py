@@ -33,7 +33,12 @@ import torch
 from aoba import constants as C
 from aoba import microphysics as _mp
 from aoba.kernels import can_use_crm_metal, dispatch_microphysics_6class_metal
-from aoba.thermodynamics import diagnose_pressure_temperature
+from aoba.thermodynamics import (
+    diagnose_pressure_temperature,
+    liquid_fraction_condensate,
+    qsat_mixed_val,
+    saturation_adjustment,
+)
 
 # Physical constants for 6-class 2-moment hydrometeors (Morrison et al., 2005, Table 1)
 RHO_WATER: float = 1000.0
@@ -175,7 +180,8 @@ def step_microphysics_six_class_2m(
     qr = torch.clamp(q_r, min=0.0)
     qs = torch.clamp(q_s, min=0.0)
     qg = torch.clamp(q_g, min=0.0)
-    qv = torch.clamp(q_v, min=1.0e-7)
+    qv_pos0 = torch.clamp(q_v, min=0.0)
+    qv = qv_pos0.clone()
 
     # 1. Aerosol-aware cloud droplet & ice crystal number activation (Morrison et al., 2005)
     if is_ocean_sub is not None:
@@ -191,10 +197,8 @@ def step_microphysics_six_class_2m(
         ccn_base_cm3 = ccn_base_cm3 + torch.clamp(ccn_aero_sub.view(1, nc, ny, nx) * 1.0e-6, 0.0, 250.0)
     ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
     nc_target = torch.where(qc > 1.0e-7, ccn_m3 / torch.clamp(rho_d, min=0.05), torch.zeros_like(qc))
-    # Smooth relaxation of n_c toward activated CCN when cloud liquid present
     nc_cur = torch.where(qc > 1.0e-7, torch.clamp(0.5 * torch.clamp(n_c, min=0.0) + 0.5 * nc_target, min=5.0e6, max=1.0e9), torch.zeros_like(qc))
 
-    # Cooper (1986) temperature-dependent ice nucleation enhanced by dust INP
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
     inp_fac = 1.0 + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     ni_target = torch.where(
@@ -208,27 +212,28 @@ def step_microphysics_six_class_2m(
     ns_cur = torch.clamp(n_s, min=0.0)
     ng_cur = torch.clamp(n_g, min=0.0)
 
-    # 2. Scale-aware warm-rain KK00 autoconversion & accretion (q_c -> q_r; AOBA Formulation Eq. 5.13)
+    # 2. Scale-aware warm-rain KK00 autoconversion & accretion (only autoconversion creates new raindrops)
     nc_cm3 = torch.clamp(nc_cur * rho_d * 1.0e-6, min=10.0, max=800.0)
     k_auto = kk00_coef * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
     k_accr = 67.0 * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
+    dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))
+    nc_cur = torch.where(qc > 1.0e-9, nc_cur * torch.clamp(1.0 - dq_c2r / torch.clamp(qc, min=1.0e-12), 0.0, 1.0), torch.zeros_like(nc_cur))
     qc = qc - dq_c2r
     qr = qr + dq_c2r
-    nr_cur = nr_cur + dq_c2r / 2.5e-7  # Mean new raindrop mass ~2.5e-7 kg (r ~ 400 um)
+    nr_cur = nr_cur + dq_auto_only / 2.5e-7
 
-    # 3. Cold-cloud pathways:
-    # (a) Ice crystal aggregation (q_i -> q_s): excess above qi_thresh = 1.0e-4 kg/kg
-    #     preserves tropical upper-tropospheric cirrus/anvil decks while converting dense cores to snow (Morrison et al., 2005).
+    # 3a. Ice crystal aggregation (q_i -> q_s)
     k_agg = 5.0e-4 * torch.exp(torch.clamp(0.025 * (temp - C.T_FREEZE), min=-3.0, max=0.0))
     qi_exc = torch.clamp(qi - 1.0e-4, min=0.0)
     dq_i2s = (-torch.expm1(-torch.clamp(k_agg * dt, max=5.0))) * qi_exc
+    ni_cur = torch.where(qi > 1.0e-9, ni_cur * torch.clamp(1.0 - dq_i2s / torch.clamp(qi, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ni_cur))
     qi = qi - dq_i2s
     qs = qs + dq_i2s
     ns_cur = ns_cur + dq_i2s / 4.0e-8
 
-    # (b) Riming of supercooled droplets onto snow/graupel -> GRAUPEL (Morrison et al., 2005)
+    # 3b. Riming of supercooled droplets onto snow/graupel -> GRAUPEL
     is_supercooled = (temp < C.T_FREEZE).to(dtype)
     k_rime_s = is_supercooled * 0.6 * torch.pow(torch.clamp(qs, min=0.0), 0.80)
     k_rime_g = is_supercooled * 1.2 * torch.pow(torch.clamp(qg, min=0.0), 0.80)
@@ -237,52 +242,59 @@ def step_microphysics_six_class_2m(
         (-torch.expm1(-torch.clamp((k_rime_s + k_rime_g) * dt, max=8.0))) * qc,
         torch.zeros_like(qc),
     )
-    # Heavy riming converts snow mass into graupel
     dq_s2g = torch.where(
         (qc > 2.0e-4) & (qs > 1.0e-5) & (temp < C.T_FREEZE),
         (-torch.expm1(-torch.clamp(2.5 * qc * dt * 100.0, max=5.0))) * qs,
         torch.zeros_like(qs),
     )
+    nc_cur = torch.where(qc > 1.0e-9, nc_cur * torch.clamp(1.0 - dq_c2g / torch.clamp(qc, min=1.0e-12), 0.0, 1.0), torch.zeros_like(nc_cur))
+    ns_cur = torch.where(qs > 1.0e-9, ns_cur * torch.clamp(1.0 - dq_s2g / torch.clamp(qs, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ns_cur))
     qc = qc - dq_c2g
     qs = qs - dq_s2g
     qg = qg + dq_c2g + dq_s2g
     ng_cur = ng_cur + (dq_c2g + dq_s2g) / 2.0e-7
 
-    # (c) Freezing of supercooled rain -> graupel (T < 268.15 K) with latent heat of fusion
+    # 3c. Freezing of supercooled rain -> graupel (T < 268.15 K)
     f_frz_rate = torch.where(temp < 268.15, 0.015 * torch.exp(torch.clamp(0.25 * (268.15 - temp), max=6.0)), torch.zeros_like(temp))
     dq_r2g = (-torch.expm1(-torch.clamp(f_frz_rate * dt, max=10.0))) * qr
+    nr_cur = torch.where(qr > 1.0e-9, nr_cur * torch.clamp(1.0 - dq_r2g / torch.clamp(qr, min=1.0e-12), 0.0, 1.0), torch.zeros_like(nr_cur))
     qr = qr - dq_r2g
     qg = qg + dq_r2g
     ng_cur = ng_cur + dq_r2g / 2.5e-7
     dtemp_lat = (C.L_F0 / C.CP_D) * (dq_c2g + dq_r2g)
 
-    # (d) Melting of snow & graupel -> rain (T > 273.15 K) with latent cooling
+    # 3d. Local melting of snow & graupel -> rain (T > 273.15 K)
     t_above = torch.clamp(temp - C.T_FREEZE, min=0.0)
     f_melt_s = -torch.expm1(-torch.clamp(0.008 * t_above * dt, max=10.0))
     f_melt_g = -torch.expm1(-torch.clamp(0.004 * t_above * dt, max=10.0))
     dq_s2r = f_melt_s * qs
     dq_g2r = f_melt_g * qg
+    ns_mlt_loss = torch.where(qs > 1.0e-9, ns_cur * torch.clamp(dq_s2r / torch.clamp(qs, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ns_cur))
+    ng_mlt_loss = torch.where(qg > 1.0e-9, ng_cur * torch.clamp(dq_g2r / torch.clamp(qg, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ng_cur))
+    ns_cur = torch.clamp(ns_cur - ns_mlt_loss, min=0.0)
+    ng_cur = torch.clamp(ng_cur - ng_mlt_loss, min=0.0)
     qs = qs - dq_s2r
     qg = qg - dq_g2r
     qr = qr + dq_s2r + dq_g2r
-    nr_cur = nr_cur + (dq_s2r + dq_g2r) / 3.0e-7
+    nr_cur = nr_cur + ns_mlt_loss + ng_mlt_loss
     dtemp_lat = dtemp_lat - (C.L_F0 / C.CP_D) * (dq_s2r + dq_g2r)
 
-    # (e) Sub-cloud rain evaporation (Klemp & Wilhelmson, 1978, Eq. 2.14a) & snow/graupel sublimation (over ice)
+    # 3e. Sub-cloud rain evaporation & snow/graupel sublimation (Klemp & Wilhelmson, 1978, Eq. 2.14a CGS units)
     rho_safe = torch.clamp(rho_d, min=0.05)
+    rho_cgs = 1.0e-3 * rho_safe
+    t_wb_safe = torch.clamp(temp, min=150.0)
     e_sat_w = 611.2 * torch.exp(torch.clamp(17.67 * (temp - C.T_FREEZE) / torch.clamp(temp - 29.65, min=20.0), min=-30.0, max=15.0))
     q_sat_w = torch.clamp(C.EPS_WATER * e_sat_w / torch.clamp(pres - e_sat_w, min=100.0), min=1.0e-6, max=0.15)
     subsat_w = torch.clamp(q_sat_w - qv, min=0.0)
     sub_frac_w = subsat_w / q_sat_w
-    rho_qr = torch.clamp(qr * rho_d, min=0.0)
-    c_vent_r = 1.6 + 124.9 * torch.pow(rho_qr, 0.2046)
+    dq_wb_w = subsat_w / (1.0 + (C.L_V0 * C.L_V0 * q_sat_w) / (C.CP_D * C.R_V * (t_wb_safe * t_wb_safe)))
+    rho_qr_cgs = torch.clamp(qr * (1.0e-3 * rho_d), min=0.0)
+    c_vent_r = 1.6 + 124.9 * torch.pow(rho_qr_cgs, 0.2046)
     d_kw_w = 5.4e5 + 2.55e8 / torch.clamp(pres * q_sat_w, min=100.0)
-    evap_rate_r = (sub_frac_w * c_vent_r * torch.pow(rho_qr, 0.525)) / (rho_safe * d_kw_w)
+    evap_rate_r = (sub_frac_w * c_vent_r * torch.pow(rho_qr_cgs, 0.525)) / (rho_cgs * d_kw_w)
     k_evap = evap_rate_r / torch.clamp(qr, min=1.0e-12)
-    dq_evap = torch.minimum(
-        (-torch.expm1(-torch.clamp(k_evap * dt, max=5.0))) * qr,
-        0.5 * subsat_w,
-    )
+    dq_evap = torch.minimum((-torch.expm1(-torch.clamp(k_evap * dt, max=5.0))) * qr, dq_wb_w)
+    nr_cur = torch.where(qr > 1.0e-9, nr_cur * torch.clamp(1.0 - dq_evap / torch.clamp(qr, min=1.0e-12), 0.0, 1.0), torch.zeros_like(nr_cur))
     qr = qr - dq_evap
     qv = qv + dq_evap
     dtemp_lat = dtemp_lat - (C.L_V0 / C.CP_D) * dq_evap
@@ -291,51 +303,193 @@ def step_microphysics_six_class_2m(
     q_sat_i = torch.clamp(C.EPS_WATER * e_sat_i / torch.clamp(pres - e_sat_i, min=100.0), min=1.0e-6, max=0.15)
     subsat_i = torch.clamp(q_sat_i - qv, min=0.0)
     sub_frac_i = subsat_i / q_sat_i
-    sub_rem_i = 0.5 * subsat_i
+    dq_wb_i = subsat_i / (1.0 + (C.L_S0 * C.L_S0 * q_sat_i) / (C.CP_D * C.R_V * (t_wb_safe * t_wb_safe)))
+    sub_rem_i = dq_wb_i
     d_kw_i = 5.4e5 + 2.55e8 / torch.clamp(pres * q_sat_i, min=100.0)
-    rho_qs = torch.clamp(qs * rho_d, min=0.0)
-    c_vent_s = 1.6 + 124.9 * torch.pow(rho_qs, 0.2046)
-    k_sub_s = (0.65 * sub_frac_i * c_vent_s * torch.pow(rho_qs, 0.525)) / (rho_safe * d_kw_i * torch.clamp(qs, min=1.0e-12))
-    dq_sub_s = torch.minimum(
-        (-torch.expm1(-torch.clamp(k_sub_s * dt, max=5.0))) * qs,
-        sub_rem_i,
-    )
+    rho_qs_cgs = torch.clamp(qs * (1.0e-3 * rho_d), min=0.0)
+    c_vent_s = 1.6 + 124.9 * torch.pow(rho_qs_cgs, 0.2046)
+    k_sub_s = (0.65 * sub_frac_i * c_vent_s * torch.pow(rho_qs_cgs, 0.525)) / (rho_cgs * d_kw_i * torch.clamp(qs, min=1.0e-12))
+    dq_sub_s = torch.minimum((-torch.expm1(-torch.clamp(k_sub_s * dt, max=5.0))) * qs, sub_rem_i)
+    ns_cur = torch.where(qs > 1.0e-9, ns_cur * torch.clamp(1.0 - dq_sub_s / torch.clamp(qs, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ns_cur))
     qs = qs - dq_sub_s
     qv = qv + dq_sub_s
     sub_rem_i = torch.clamp(sub_rem_i - dq_sub_s, min=0.0)
 
-    rho_qg = torch.clamp(qg * rho_d, min=0.0)
-    c_vent_g = 1.6 + 124.9 * torch.pow(rho_qg, 0.2046)
-    k_sub_g = (0.45 * sub_frac_i * c_vent_g * torch.pow(rho_qg, 0.525)) / (rho_safe * d_kw_i * torch.clamp(qg, min=1.0e-12))
-    dq_sub_g = torch.minimum(
-        (-torch.expm1(-torch.clamp(k_sub_g * dt, max=5.0))) * qg,
-        sub_rem_i,
-    )
+    rho_qg_cgs = torch.clamp(qg * (1.0e-3 * rho_d), min=0.0)
+    c_vent_g = 1.6 + 124.9 * torch.pow(rho_qg_cgs, 0.2046)
+    k_sub_g = (0.45 * sub_frac_i * c_vent_g * torch.pow(rho_qg_cgs, 0.525)) / (rho_cgs * d_kw_i * torch.clamp(qg, min=1.0e-12))
+    dq_sub_g = torch.minimum((-torch.expm1(-torch.clamp(k_sub_g * dt, max=5.0))) * qg, sub_rem_i)
+    ng_cur = torch.where(qg > 1.0e-9, ng_cur * torch.clamp(1.0 - dq_sub_g / torch.clamp(qg, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ng_cur))
     qg = qg - dq_sub_g
     qv = qv + dq_sub_g
-    dtemp_lat = dtemp_lat - ((C.L_V0 + C.L_F0) / C.CP_D) * (dq_sub_s + dq_sub_g)
+    dtemp_lat = dtemp_lat - (C.L_S0 / C.CP_D) * (dq_sub_s + dq_sub_g)
 
-    # Exact compressible moist-potential-temperature update preserving cp*T + L_v*q_v - L_f*q_ice
-    # Leave dry cloud-free stratospheric/mesospheric levels bitwise unmodified when dtemp_lat == 0.
-    temp_new = torch.clamp(temp + dtemp_lat, min=120.0, max=500.0)
+    # 3f. Wegener-Bergeron-Findeisen (WBF) vapor deposition onto cloud ice (T < T_FREEZE, q_v > q_sat,i)
+    sup_i = torch.clamp(qv - q_sat_i, min=0.0)
+    wb_dep_den = 1.0 + (C.L_S0 * C.L_S0 * q_sat_i) / (C.CP_D * C.R_V * (t_wb_safe * t_wb_safe))
+    k_wbf = torch.where(
+        (temp < C.T_FREEZE) & (qi > 1.0e-8) & (sup_i > 0.0),
+        0.008 * torch.pow(torch.clamp(qi, min=1.0e-8), 0.33333334) * (sup_i / q_sat_i),
+        torch.zeros_like(qi),
+    )
+    dq_wbf = (-torch.expm1(-torch.clamp(k_wbf * dt, max=5.0))) * (sup_i / wb_dep_den)
+    qv = qv - dq_wbf
+    qi = qi + dq_wbf
+    dtemp_lat = dtemp_lat + (C.L_S0 / C.CP_D) * dq_wbf
+
+    temp_mid = torch.clamp(temp + dtemp_lat, min=120.0, max=500.0)
+
+    # 4 & 5. Top-down implicit sedimentation with warm-layer (T > T_FREEZE) melting & enthalpy conservation
+    rho_fac = torch.sqrt(torch.clamp(1.2 / rho_safe, min=0.5, max=6.0))
+    m_k = torch.clamp(rho_d * dz_4d, min=1.0e-4)
+    qi_out = torch.empty_like(qi)
+    qr_out = torch.empty_like(qr)
+    qs_out = torch.empty_like(qs)
+    qg_out = torch.empty_like(qg)
+    ni_out = torch.empty_like(ni_cur)
+    nr_out = torch.empty_like(nr_cur)
+    ns_out = torch.empty_like(ns_cur)
+    ng_out = torch.empty_like(ng_cur)
+
+    fq_i = torch.zeros_like(qi[0])
+    fn_i = torch.zeros_like(ni_cur[0])
+    fq_r = torch.zeros_like(qr[0])
+    fn_r = torch.zeros_like(nr_cur[0])
+    fq_s = torch.zeros_like(qs[0])
+    fn_s = torch.zeros_like(ns_cur[0])
+    fq_g = torch.zeros_like(qg[0])
+    fn_g = torch.zeros_like(ng_cur[0])
+
+    for k in range(nz - 1, -1, -1):
+        rd_k = rho_d[k]
+        rd_sk = rho_safe[k]
+        dz_k = dz_4d[k]
+        mk_k = m_k[k]
+        rf_k = rho_fac[k]
+
+        qi_k = qi[k]
+        qr_k = qr[k]
+        qs_k = qs[k]
+        qg_k = qg[k]
+        ni_k = ni_cur[k]
+        nr_k = nr_cur[k]
+        ns_k = ns_cur[k]
+        ng_k = ng_cur[k]
+
+        qi_eff = torch.maximum(qi_k, fq_i / (rd_sk * 0.2))
+        qr_eff = torch.maximum(qr_k, fq_r / (rd_sk * 3.0))
+        qs_eff = torch.maximum(qs_k, fq_s / (rd_sk * 1.0))
+        qg_eff = torch.maximum(qg_k, fq_g / (rd_sk * 3.0))
+
+        vi_k = torch.clamp(0.08 + 0.24 * torch.pow(torch.clamp(qi_eff / 1.0e-4, min=0.0), 0.25), min=0.06, max=0.45)
+        vr_k = torch.clamp(6.5 * torch.pow(torch.clamp(rd_k * qr_eff * 1.0e3, min=1.0e-6), 0.14) * rf_k, min=1.0, max=9.5)
+        vs_k = torch.clamp(1.1 * torch.pow(torch.clamp(rd_k * qs_eff * 1.0e3, min=1.0e-6), 0.10) * rf_k, min=0.3, max=2.2)
+        vg_k = torch.clamp(4.2 * torch.pow(torch.clamp(rd_k * qg_eff * 1.0e3, min=1.0e-6), 0.18) * rf_k, min=0.8, max=8.5)
+
+        t_k = temp_mid[k]
+        t_abv_k = torch.clamp(t_k - C.T_FREEZE, min=0.0)
+        is_mlt_k = t_k > C.T_FREEZE
+        tau_ms = torch.maximum(torch.full_like(vs_k, dt), dz_k / vs_k)
+        tau_mg = torch.maximum(torch.full_like(vg_k, dt), dz_k / vg_k)
+        tau_mi = torch.maximum(torch.full_like(vi_k, dt), dz_k / vi_k)
+        f_ms = torch.where(is_mlt_k, -torch.expm1(-torch.clamp(0.025 * t_abv_k * tau_ms, max=10.0)), torch.zeros_like(t_k))
+        f_mg = torch.where(is_mlt_k, -torch.expm1(-torch.clamp(0.012 * t_abv_k * tau_mg, max=10.0)), torch.zeros_like(t_k))
+        f_mi = torch.where(is_mlt_k, -torch.expm1(-torch.clamp(0.050 * t_abv_k * tau_mi, max=10.0)), torch.zeros_like(t_k))
+
+        dt_over_mk = dt / mk_k
+        dq_mlt_raw = (
+            f_ms * (qs_k + dt_over_mk * fq_s)
+            + f_mg * (qg_k + dt_over_mk * fq_g)
+            + f_mi * (qi_k + dt_over_mk * fq_i)
+        )
+        dq_mlt_cap = torch.clamp((t_k - C.T_FREEZE) * (C.CP_D / C.L_F0), min=0.0)
+        m_scale = torch.clamp(dq_mlt_cap / torch.clamp(dq_mlt_raw, min=1.0e-18), max=1.0)
+        f_ms = f_ms * m_scale
+        f_mg = f_mg * m_scale
+        f_mi = f_mi * m_scale
+
+        dq_mlt_real = (
+            f_ms * (qs_k + dt_over_mk * fq_s)
+            + f_mg * (qg_k + dt_over_mk * fq_g)
+            + f_mi * (qi_k + dt_over_mk * fq_i)
+        )
+        temp_mid[k] = t_k - (C.L_F0 / C.CP_D) * dq_mlt_real
+
+        # Transfer melted fraction from in-cell frozen + incoming frozen flux to rain/flux before implicit solve
+        qr_in_k = qr_k + f_ms * qs_k + f_mg * qg_k + f_mi * qi_k
+        nr_in_k = nr_k + f_ms * ns_k + f_mg * ng_k + f_mi * ni_k
+        qi_in_k = qi_k * (1.0 - f_mi)
+        ni_in_k = ni_k * (1.0 - f_mi)
+        qs_in_k = qs_k * (1.0 - f_ms)
+        ns_in_k = ns_k * (1.0 - f_ms)
+        qg_in_k = qg_k * (1.0 - f_mg)
+        ng_in_k = ng_k * (1.0 - f_mg)
+
+        fq_r_in = fq_r + f_ms * fq_s + f_mg * fq_g + f_mi * fq_i
+        fn_r_in = fn_r + f_ms * fn_s + f_mg * fn_g + f_mi * fn_i
+        fq_i_in = fq_i * (1.0 - f_mi)
+        fn_i_in = fn_i * (1.0 - f_mi)
+        fq_s_in = fq_s * (1.0 - f_ms)
+        fn_s_in = fn_s * (1.0 - f_ms)
+        fq_g_in = fq_g * (1.0 - f_mg)
+        fn_g_in = fn_g * (1.0 - f_mg)
+
+        den_i = mk_k + dt * rd_k * vi_k
+        qi_new = (mk_k * qi_in_k + dt * fq_i_in) / den_i
+        ni_new = (mk_k * ni_in_k + dt * fn_i_in) / den_i
+        fq_i = rd_k * vi_k * qi_new
+        fn_i = rd_k * vi_k * ni_new
+
+        den_r = mk_k + dt * rd_k * vr_k
+        qr_new = (mk_k * qr_in_k + dt * fq_r_in) / den_r
+        nr_new = (mk_k * nr_in_k + dt * fn_r_in) / den_r
+        fq_r = rd_k * vr_k * qr_new
+        fn_r = rd_k * vr_k * nr_new
+
+        den_s = mk_k + dt * rd_k * vs_k
+        qs_new = (mk_k * qs_in_k + dt * fq_s_in) / den_s
+        ns_new = (mk_k * ns_in_k + dt * fn_s_in) / den_s
+        fq_s = rd_k * vs_k * qs_new
+        fn_s = rd_k * vs_k * ns_new
+
+        den_g = mk_k + dt * rd_k * vg_k
+        qg_new = (mk_k * qg_in_k + dt * fq_g_in) / den_g
+        ng_new = (mk_k * ng_in_k + dt * fn_g_in) / den_g
+        fq_g = rd_k * vg_k * qg_new
+        fn_g = rd_k * vg_k * ng_new
+
+        qi_out[k] = qi_new
+        qr_out[k] = qr_new
+        qs_out[k] = qs_new
+        qg_out[k] = qg_new
+        ni_out[k] = ni_new
+        nr_out[k] = nr_new
+        ns_out[k] = ns_new
+        ng_out[k] = ng_new
+
+    qi, qr, qs, qg = qi_out, qr_out, qs_out, qg_out
+    ni_cur, nr_cur, ns_cur, ng_cur = ni_out, nr_out, ns_out, ng_out
+    pr_rain = fq_r
+    pr_snow_only = fq_s
+    pr_graup = fq_g
+    pr_ice = fq_i
+
+    # 6. Final mixed-phase saturation adjustment (preserving clear-air levels bitwise)
+    t_li_final = temp_mid - (C.L_V0 * qc + C.L_S0 * qi) / C.CP_D
+    qn_final = torch.clamp(qv + qc + qi, min=0.0)
+    qsat_chk = qsat_mixed_val(temp_mid, pres)
+    need_adj = (qc > 0.0) | (qi > 0.0) | (qv > qsat_chk) | ((temp_mid - temp).abs() > 0.0) | ((qv - qv_pos0).abs() > 1.0e-12)
+    temp_sa, qv_sa, qc_sa, qi_sa = saturation_adjustment(t_li_final, pres, qn_final)
+    temp_new = torch.clamp(torch.where(need_adj, temp_sa, temp_mid), min=120.0, max=500.0)
+    qv = torch.where(need_adj, qv_sa, qv)
+    qc = torch.where(need_adj, qc_sa, qc)
+    qi = torch.where(need_adj, qi_sa, qi)
+
     theta_upd = torch.clamp((temp_new / torch.clamp(pi_ex, min=0.005)) * (1.0 + C.RV_OVER_RD * qv), min=150.0, max=50000.0)
-    theta_new = torch.where((dtemp_lat.abs() > 0.0) | ((qv - torch.clamp(q_v, min=1.0e-7)).abs() > 1.0e-12), theta_upd, theta_m)
-
-    # 4. Class-specific terminal velocities [m s^-1] (air-density corrected sqrt(rho_0/rho))
-    rho_fac = torch.sqrt(torch.clamp(1.2 / torch.clamp(rho_d, min=0.05), min=0.5, max=6.0))
-    # Heymsfield & Donner (1990) cirrus/anvil cloud-ice terminal velocity (0.06-0.45 m/s)
-    v_ice = torch.clamp(0.08 + 0.24 * torch.pow(torch.clamp(qi / 1.0e-4, min=0.0), 0.25), min=0.06, max=0.45)
-    v_rain = torch.clamp(6.5 * torch.pow(torch.clamp(rho_d * qr * 1.0e3, min=1.0e-6), 0.14) * rho_fac, min=1.0, max=9.5)
-    v_snow = torch.clamp(1.1 * torch.pow(torch.clamp(rho_d * qs * 1.0e3, min=1.0e-6), 0.10) * rho_fac, min=0.3, max=2.2)
-    v_graup = torch.clamp(4.2 * torch.pow(torch.clamp(rho_d * qg * 1.0e3, min=1.0e-6), 0.18) * rho_fac, min=0.8, max=8.5)
-
-    # 5. Unconditionally stable implicit sedimentation for Cloud Ice, Rain, Snow, & Graupel
-    qi, ni_cur, pr_ice = _implicit_sediment_column(qi, ni_cur, rho_d, dz_4d, v_ice, dt)
-    qr, nr_cur, pr_rain = _implicit_sediment_column(qr, nr_cur, rho_d, dz_4d, v_rain, dt)
-    qs, ns_cur, pr_snow_only = _implicit_sediment_column(qs, ns_cur, rho_d, dz_4d, v_snow, dt)
-    qg, ng_cur, pr_graup = _implicit_sediment_column(qg, ng_cur, rho_d, dz_4d, v_graup, dt)
+    theta_new = torch.where(need_adj, theta_upd, theta_m)
 
     # Enforce consistent physical bounds on number concentrations
+    nc_cur = torch.where(qc > 1.0e-7, torch.clamp(nc_cur, min=5.0e6, max=1.0e9), torch.zeros_like(nc_cur))
     ni_cur = torch.where(qi > 1.0e-10, torch.clamp(ni_cur, min=1.0e2, max=5.0e6), torch.zeros_like(ni_cur))
     nr_cur = torch.where(qr > 1.0e-10, torch.clamp(nr_cur, min=1.0, max=1.0e6), torch.zeros_like(nr_cur))
     ns_cur = torch.where(qs > 1.0e-10, torch.clamp(ns_cur, min=1.0, max=1.0e6), torch.zeros_like(ns_cur))
