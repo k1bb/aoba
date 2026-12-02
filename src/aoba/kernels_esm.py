@@ -1471,13 +1471,14 @@ inline void esm_qsat_mix(
     float T, float pres, float t_frz, float t_ice, float eps_w,
     thread float& qsat_out, thread float& dqsat_out
 ) {
+    float t_liq = t_frz + 0.01f;
     float ew = 611.2f * exp(clamp(17.67f * (T - t_frz) / max(T - 29.65f, 20.0f), -30.0f, 15.0f));
-    float ei = 611.2f * exp(clamp(21.875f * (T - t_frz) / max(T - 7.66f, 20.0f), -35.0f, 15.0f));
-    float den_w = max(pres - ew, 100.0f);
-    float den_i = max(pres - ei, 100.0f);
+    float ei = 611.2f * exp(clamp(21.8745584f * (T - t_frz) / max(T - 7.66f, 20.0f), -35.0f, 15.0f));
+    float den_w = max(pres - ew, 0.05f * pres);
+    float den_i = max(pres - ei, 0.05f * pres);
     float qsw = eps_w * ew / den_w;
     float qsi = eps_w * ei / den_i;
-    float om = clamp((T - t_ice) / max(t_frz - t_ice, 1.0f), 0.0f, 1.0f);
+    float om = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
     qsat_out = om * qsw + (1.0f - om) * qsi;
     float t_w = max(T, 160.0f);
     float t_i = max(T, 120.0f);
@@ -1485,7 +1486,7 @@ inline void esm_qsat_mix(
     float dei = ei * (21.8745584f * (t_frz - 7.66f)) / ((t_i - 7.66f) * (t_i - 7.66f));
     float dqsw = eps_w * pres * dew / (den_w * den_w);
     float dqsi = eps_w * pres * dei / (den_i * den_i);
-    float dom = (T > t_ice && T < t_frz) ? (1.0f / max(t_frz - t_ice, 1.0f)) : 0.0f;
+    float dom = (T > t_ice && T < t_liq) ? (1.0f / max(t_liq - t_ice, 1.0f)) : 0.0f;
     dqsat_out = om * dqsw + (1.0f - om) * dqsi + dom * (qsw - qsi);
 }
 
@@ -1502,6 +1503,7 @@ inline void esm_sat_adj(
         qi_out = 0.0f;
         return;
     }
+    float t_liq = t_frz + 0.01f;
     float T = t_li;
     float t_hi = t_li + (ls0 / cpd) * qn;
     for (int it = 0; it < 4; ++it) {
@@ -1509,17 +1511,17 @@ inline void esm_sat_adj(
         esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat, dqsat);
         bool sat_it = qn > qsat;
         float qc_tmp = sat_it ? (qn - qsat) : 0.0f;
-        float om = clamp((T - t_ice) / max(t_frz - t_ice, 1.0f), 0.0f, 1.0f);
+        float om = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
         float leff = om * lv0 + (1.0f - om) * ls0;
         float res = T - t_li - (leff / cpd) * qc_tmp;
-        float dl = (T > t_ice && T < t_frz) ? ((lv0 - ls0) / max(t_frz - t_ice, 1.0f)) : 0.0f;
+        float dl = (T > t_ice && T < t_liq) ? ((lv0 - ls0) / max(t_liq - t_ice, 1.0f)) : 0.0f;
         float df = sat_it ? max(1.0f + (leff / cpd) * dqsat - (dl / cpd) * qc_tmp, 1.0f) : 1.0f;
         T = clamp(T - clamp(res / df, -40.0f, 40.0f), t_li, t_hi);
     }
     float qsat_f, dqf;
     esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat_f, dqf);
     float qcond = max(qn - qsat_f, 0.0f);
-    float om_f = clamp((T - t_ice) / max(t_frz - t_ice, 1.0f), 0.0f, 1.0f);
+    float om_f = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
     T_out = T;
     qv_out = qn - qcond;
     qc_out = om_f * qcond;

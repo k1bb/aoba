@@ -3733,6 +3733,37 @@ function buildFieldRow(sec, key, skipKeys = []) {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>${ja?"ogcm_3d (3次元多層OGCM: 海底地形・塩分・GM90・海氷移流)":"ogcm_3d (3D multi-layer OGCM: bathymetry, salinity, GM90, sea-ice drift)"}</option>
       <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>${ja?"ekman_sw (高速1.5層浅水・風成エクマン海洋)":"ekman_sw (fast 1.5-layer shallow-water Ekman ocean)"}</option>
+      <option value="prescribed_sst" ${cur==="prescribed_sst"?"selected":""}>${ja?"prescribed_sst (AMIP 規定海面水温・海氷)":"prescribed_sst (AMIP prescribed SST / sea ice)"}</option>
+    </select>`;
+  } else if (key === "ghg_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="constant" ${cur==="constant"?"selected":""}>${ja?"constant (固定値)":"constant (fixed values)"}</option>
+      <option value="scenario" ${cur==="scenario"?"selected":""}>${ja?"scenario (CMIP7 シナリオ)":"scenario (CMIP7 scenario)"}</option>
+      <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
+    </select>`;
+  } else if (key === "ghg_scenario" || key === "lulcc_scenario") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="historical" ${cur==="historical"?"selected":""}>historical</option>
+      <option value="ssp119" ${cur==="ssp119"?"selected":""}>ssp119</option>
+      <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245</option>
+      <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585</option>
+      <option value="constant_1850" ${cur==="constant_1850"?"selected":""}>constant_1850</option>
+      <option value="constant_2020" ${cur==="constant_2020"?"selected":""}>constant_2020</option>
+    </select>`;
+  } else if (key === "anthro_aerosol_scenario") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="historical" ${cur==="historical"?"selected":""}>historical</option>
+      <option value="ssp119" ${cur==="ssp119"?"selected":""}>ssp119</option>
+      <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245</option>
+      <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585</option>
+      <option value="co2_coupled" ${cur==="co2_coupled"?"selected":""}>co2_coupled</option>
+      <option value="constant_2020" ${cur==="constant_2020"?"selected":""}>constant_2020</option>
+    </select>`;
+  } else if (key === "solar_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="analytic" ${cur==="analytic"?"selected":""}>${ja?"analytic (11年正弦波サイクル)":"analytic (11-yr Schwabe sine)"}</option>
+      <option value="cmip7_historical" ${cur==="cmip7_historical"?"selected":""}>${ja?"cmip7_historical (SOLARIS-HEPPA 歴史時系列)":"cmip7_historical (SOLARIS-HEPPA table)"}</option>
+      <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
     </select>`;
   } else if (key === "microphysics_scheme") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">

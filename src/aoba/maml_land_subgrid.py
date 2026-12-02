@@ -159,15 +159,15 @@ def distribute_lulcc_to_maml_tiles(
 
     if n_sub <= 1:
         fc_sub = torch.clamp(f_crop_cell, 0.0, 1.0) * is_land
-        fp_sub = torch.clamp(f_pasture_cell, 0.0, torch.clamp(1.0 - fc_sub, min=0.0)) * is_land
-        fi_sub = torch.clamp(f_irrig_cell, 0.0, fc_sub) * is_land
+        fp_sub = torch.minimum(torch.clamp(f_pasture_cell, min=0.0), torch.clamp(1.0 - fc_sub, min=0.0)) * is_land
+        fi_sub = torch.minimum(torch.clamp(f_irrig_cell, min=0.0), fc_sub) * is_land
         nf_sub = torch.clamp(n_fert_cell, min=0.0) * is_land
     else:
         idx = torch.arange(n_sub, device=dev, dtype=dtype).unsqueeze(0)
         nf = float(n_sub)
         fc_c = torch.clamp(f_crop_cell, 0.0, 1.0).unsqueeze(1)
-        fp_c = torch.clamp(f_pasture_cell, 0.0, torch.clamp(1.0 - f_crop_cell, min=0.0)).unsqueeze(1)
-        fi_c = torch.clamp(f_irrig_cell, 0.0, f_crop_cell).unsqueeze(1)
+        fp_c = torch.minimum(torch.clamp(f_pasture_cell, min=0.0), torch.clamp(1.0 - f_crop_cell, min=0.0)).unsqueeze(1)
+        fi_c = torch.minimum(torch.clamp(f_irrig_cell, min=0.0), torch.clamp(f_crop_cell, min=0.0)).unsqueeze(1)
 
         # 1. Cropland fills lowest-elevation valley tiles first (tile 0 -> n_sub-1)
         fc_2d = torch.clamp(fc_c * nf - idx, 0.0, 1.0)

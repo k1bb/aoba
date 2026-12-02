@@ -379,8 +379,8 @@ def eval_lulcc_fields(
     v_nfert = torch.as_tensor(nfert_kgs, device=device, dtype=dtype)
 
     f_crop = torch.clamp(torch.matmul(v_crop, w_mat), 0.0, LULCC_MAX_TOTAL_FRAC) * land_m
-    f_past = torch.clamp(torch.matmul(v_past, w_mat), 0.0, torch.clamp(LULCC_MAX_TOTAL_FRAC - f_crop, min=0.0)) * land_m
-    f_irrig = torch.clamp(torch.matmul(v_irrig, w_mat), 0.0, f_crop) * land_m
+    f_past = torch.minimum(torch.clamp(torch.matmul(v_past, w_mat), min=0.0), torch.clamp(LULCC_MAX_TOTAL_FRAC - f_crop, min=0.0)) * land_m
+    f_irrig = torch.minimum(torch.clamp(torch.matmul(v_irrig, w_mat), min=0.0), f_crop) * land_m
     n_fert = torch.clamp(torch.matmul(v_nfert, w_mat), min=0.0) * land_m
 
     out = (f_crop, f_past, f_irrig, n_fert)
