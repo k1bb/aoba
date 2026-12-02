@@ -7009,7 +7009,7 @@ def step_aoba_model(
                     "jmax25_c3", "jmax25_c4", "lai", "r25_c3", "r25_c4",
                     "vcmax25_c3", "vcmax25_c4", "vpmax25_c4",
                 )
-                bio_d = dict(sfc_sub.bio.__dict__)
+                bio_d = {k: getattr(sfc_sub.bio, k) for k in BiosphereState.__dataclass_fields__}
                 for attr in _acclim_read_attrs:
                     val = bio_d.get(attr)
                     if isinstance(val, torch.Tensor):

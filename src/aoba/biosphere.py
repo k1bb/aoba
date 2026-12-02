@@ -682,6 +682,7 @@ class BiosphereState:
     ann_max_dry_days: torch.Tensor | None = None  # Running annual maximum drydown duration [days]
     ema_dmax_days: torch.Tensor | None = None     # Climatological growing-season D_max (Holtzman et al., 2024) [days]
     ema_pet_day: torch.Tensor | None = None       # 15-day EMA daily potential ET [mm d^-1]
+    ema_vpd_day: torch.Tensor | None = None       # Running annual EMA daily VPD [Pa]
     # Evergreen vs. deciduous leaf-habit optimality state (Kikuzawa, 1991; Givnish, 2002; Wang et al., 2023)
     f_evg: torch.Tensor | None = None             # Autonomous evergreen foliage fraction in [0, 1] [-]
     lai_evg: torch.Tensor | None = None           # Evergreen physical leaf area component [m^2 m^-2]
@@ -1515,12 +1516,12 @@ def update_daily_lai_root_height(
         return mp - (1.0 / k_lse) * torch.log(torch.exp(-k_lse * (x - mp)) + torch.exp(-k_lse * (y - mp)))
 
     t_home_ann = bio.ema_temp_home
-    d_s_prev = getattr(bio, "_ema_vpd_day", None)
+    d_s_prev = bio.ema_vpd_day
     if d_s_prev is None or d_s_prev.shape != d_s.shape or d_s_prev.device != d_s.device:
         d_s_ann = d_s.clone()
     else:
         d_s_ann = (1.0 - ALPHA_EMA_ACCLIM) * d_s_prev + ALPHA_EMA_ACCLIM * d_s
-    bio._ema_vpd_day = d_s_ann  # type: ignore[attr-defined]
+    bio.ema_vpd_day = d_s_ann
     gamma3_ann = _arrhenius(GAMMA_STAR25_C3, DHA_GAMMA, t_home_ann) * (pres_sfc / 101325.0)
     km3_ann = _arrhenius(KC25_C3, DHA_KC_C3, t_home_ann) * (
         1.0 + oi_pa / _arrhenius(KO25_C3, DHA_KO_C3, t_home_ann)
