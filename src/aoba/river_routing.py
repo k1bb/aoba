@@ -351,8 +351,17 @@ def step_river_solute_routing(
     if lake_state is not None:
         v_cap_m3 = getattr(lake_state, "v_cap_m3")
         q_spill = getattr(lake_state, "q_spill_m3s")
-        closed_basin = (v_cap_m3 > 0.0) & (q_spill <= 0.0)
-        can_flush = not_self_sink * (~closed_basin).to(dtype)
+        q_inflow = getattr(lake_state, "q_inflow_m3s", None)
+        has_basin = v_cap_m3 > 0.0
+        if q_inflow is not None:
+            spill_frac = torch.where(
+                has_basin,
+                torch.clamp(q_spill / torch.clamp(q_inflow, min=1.0e-12), 0.0, 1.0),
+                torch.ones_like(q_spill),
+            )
+        else:
+            spill_frac = torch.where(has_basin & (q_spill <= 0.0), torch.zeros_like(q_spill), torch.ones_like(q_spill))
+        can_flush = not_self_sink * spill_frac.to(dtype)
     else:
         can_flush = not_self_sink
 
@@ -448,6 +457,7 @@ def apply_irrigation_withdrawal(
     w_ice_soil: torch.Tensor | None = None,
     t_soil: torch.Tensor | None = None,
     t_irrig_k: torch.Tensor | None = None,
+    land_carbon: object | None = None,
 ) -> torch.Tensor:
     """Withdraw irrigation water from local river channel storage into irrigated MAML land tiles.
 
@@ -497,11 +507,61 @@ def apply_irrigation_withdrawal(
     actual_sub_kgm2 = add0_kgm2 + add1_kgm2
     withdrawn_cell_kg = (actual_sub_kgm2 * a_tile).reshape(nc, n_sub).sum(dim=1)
 
-    # Exact Kahan-compensated deduction of actually applied irrigation mass from river storage
+    # Exact Kahan-compensated deduction of actually applied irrigation mass + proportional solutes from river storage
+    stor_pre_w = torch.clamp(river.storage_kg, min=1.0)
+    frac_sol_w = torch.clamp(withdrawn_cell_kg / stor_pre_w, 0.0, 1.0) * river.is_land_river.to(dtype)
     river.storage_kg, river.storage_comp = _kahan_add(river.storage_kg, -withdrawn_cell_kg, river.storage_comp)
     zero_r = river.storage_kg <= 0.0
     river.storage_kg = torch.clamp(river.storage_kg, min=0.0) * river.is_land_river.to(dtype)
     river.storage_comp = torch.where(zero_r, torch.zeros_like(river.storage_comp), river.storage_comp) * river.is_land_river.to(dtype)
+
+    dn_irr_cell: torch.Tensor | None = None
+    if river.storage_n_kg is not None and river.storage_n_comp is not None:
+        dn_irr = torch.clamp(river.storage_n_kg, min=0.0) * frac_sol_w
+        rn_pre = river.storage_n_kg
+        rn_new, rn_cmp = _kahan_add(rn_pre, -dn_irr, river.storage_n_comp)
+        z_rn = rn_new <= 0.0
+        river.storage_n_kg = torch.clamp(rn_new, min=0.0) * river.is_land_river.to(dtype)
+        river.storage_n_comp = torch.where(z_rn, torch.zeros_like(rn_cmp), rn_cmp) * river.is_land_river.to(dtype)
+        dn_irr_cell = torch.clamp(rn_pre - river.storage_n_kg, min=0.0) * river.is_land_river.to(dtype)
+    if river.storage_c_kg is not None and river.storage_c_comp is not None:
+        dc_irr = torch.clamp(river.storage_c_kg, min=0.0) * frac_sol_w
+        rc_new, rc_cmp = _kahan_add(river.storage_c_kg, -dc_irr, river.storage_c_comp)
+        z_rc = rc_new <= 0.0
+        river.storage_c_kg = torch.clamp(rc_new, min=0.0) * river.is_land_river.to(dtype)
+        river.storage_c_comp = torch.where(z_rc, torch.zeros_like(rc_cmp), rc_cmp) * river.is_land_river.to(dtype)
+    if river.storage_alk_mol is not None and river.storage_alk_comp is not None:
+        dalk_irr = torch.clamp(river.storage_alk_mol, min=0.0) * frac_sol_w
+        ra_new, ra_cmp = _kahan_add(river.storage_alk_mol, -dalk_irr, river.storage_alk_comp)
+        z_ra = ra_new <= 0.0
+        river.storage_alk_mol = torch.clamp(ra_new, min=0.0) * river.is_land_river.to(dtype)
+        river.storage_alk_comp = torch.where(z_ra, torch.zeros_like(ra_cmp), ra_cmp) * river.is_land_river.to(dtype)
+
+    if dn_irr_cell is not None and land_carbon is not None:
+        n_min_t = getattr(land_carbon, "n_min", None)
+        n_min_cmp_t = getattr(land_carbon, "n_min_comp", None)
+        if isinstance(n_min_t, torch.Tensor):
+            if int(n_min_t.shape[0]) == nc * n_sub:
+                c_n_irr = torch.where(
+                    withdrawn_cell_kg > 1.0e-6,
+                    dn_irr_cell / torch.clamp(withdrawn_cell_kg, min=1.0e-6),
+                    torch.zeros_like(dn_irr_cell),
+                )
+                dn_tile = c_n_irr.unsqueeze(1).expand(nc, n_sub).reshape(-1) * actual_sub_kgm2 * is_land
+                if isinstance(n_min_cmp_t, torch.Tensor):
+                    nm_new, nm_cmp = _kahan_add(n_min_t, dn_tile, n_min_cmp_t)
+                    land_carbon.n_min = nm_new
+                    land_carbon.n_min_comp = nm_cmp
+                else:
+                    land_carbon.n_min = n_min_t + dn_tile
+            elif int(n_min_t.shape[0]) == nc:
+                dn_cell_m2 = dn_irr_cell / torch.clamp(area_cell, min=1.0)
+                if isinstance(n_min_cmp_t, torch.Tensor):
+                    nm_new, nm_cmp = _kahan_add(n_min_t, dn_cell_m2, n_min_cmp_t)
+                    land_carbon.n_min = nm_new
+                    land_carbon.n_min_comp = nm_cmp
+                else:
+                    land_carbon.n_min = n_min_t + dn_cell_m2
 
     # Mix irrigation water enthalpy conservatively with top-2 soil layers before updating liquid moisture
     if t_soil is not None:

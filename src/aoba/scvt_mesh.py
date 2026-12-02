@@ -772,8 +772,8 @@ def build_scvt_mesh(
     use_earth2014: bool = True,
     earth2014_dir: str | Path = "data/boundary/earth2014_5min",
     earth2014_stride: int = 2,
-    omega: float = C.OMEGA_EARTH,
-    radius: float = C.EARTH_RADIUS,
+    omega: float | None = None,
+    radius: float | None = None,
     device: torch.device | str = "cpu",
     dtype: torch.dtype = torch.float32,
     use_cache: bool | None = None,
@@ -782,6 +782,8 @@ def build_scvt_mesh(
     """Build complete SCVT Voronoi C-grid mesh (`glevel = 0..8`) on `device` with Zarr v3 disk cache."""
     import os
 
+    omega = float(C.OMEGA_EARTH if omega is None else omega)
+    radius = float(C.EARTH_RADIUS if radius is None else radius)
     p_key = str(planet_preset or "earth").strip().lower()
     use_e14_eff = bool(use_earth2014 and p_key != "pangaea")
     if use_e14_eff:

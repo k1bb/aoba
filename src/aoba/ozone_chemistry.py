@@ -152,6 +152,7 @@ def step_prognostic_ozone(
     nox_vmr_3d: torch.Tensor | None = None,
     z_c: torch.Tensor | None = None,
     lat_cell: torch.Tensor | None = None,
+    forcing_4: torch.Tensor | None = None,
 ) -> None:
     """Advance 3D prognostic ozone chemistry & dry deposition by one host timestep `dt` [s].
 
@@ -185,6 +186,7 @@ def step_prognostic_ozone(
             surf_ocean_id=int(SURF_OCEAN),
             uv_j_o2_scale=float(uv_j_o2_scale),
             lat_cell=lat_cell,
+            forcing_4=forcing_4,
         )
         oz.o3_vmr = o3_new
         oz.o3_drydep_kgm2s = drydep
@@ -192,7 +194,7 @@ def step_prognostic_ozone(
         if need_pert:
             _apply_volcanic_solar_ozone_pert(
                 oz, pres_c, temp_c, rho_d, dz_c, mu0, dt, ecl_ppbv, uv_j_o2_scale, volc_sad_um2_cm3,
-                n2o_ppmv=n2o_ppmv, nox_vmr_3d=nox_vmr_3d, z_c=z_c,
+                n2o_ppmv=n2o_ppmv, nox_vmr_3d=nox_vmr_3d, z_c=z_c, forcing_4=forcing_4,
             )
         else:
             oz.tco_du = tco_du
@@ -201,6 +203,17 @@ def step_prognostic_ozone(
 
     nz, nc = pres_c.shape
     dtype = pres_c.dtype
+    if forcing_4 is not None:
+        f4 = forcing_4.to(device=pres_c.device, dtype=dtype).reshape(4)
+        n2o_val: float | torch.Tensor = f4[0]
+        ch4_val: float | torch.Tensor = f4[1]
+        ecl_val: float | torch.Tensor = f4[2]
+        uv_val: float | torch.Tensor = f4[3]
+    else:
+        n2o_val = float(n2o_ppmv)
+        ch4_val = float(ch4_ppmv)
+        ecl_val = float(ecl_ppbv)
+        uv_val = float(uv_j_o2_scale)
 
     chi0 = torch.clamp(oz.o3_vmr, min=1.0e-10, max=4.0e-5)
     p_pa = torch.clamp(pres_c, min=1.0)
@@ -228,7 +241,7 @@ def step_prognostic_ozone(
     s_o3 = n_o3_above * amf
 
     # 1. Chapman O2 & O3 photolysis rates [s^-1]
-    j_o2 = float(uv_j_o2_scale) * is_day * (
+    j_o2 = uv_val * is_day * (
         J_O2_HZ_0 * torch.exp(-torch.clamp(SIGMA_O2_HZ * s_o2 + SIGMA_O3_HZ * s_o3, max=60.0))
         + J_O2_SR_0 * torch.exp(-torch.clamp(SIGMA_O2_SR * s_o2 + SIGMA_O3_SR * s_o3, max=60.0))
     )
@@ -249,7 +262,7 @@ def step_prognostic_ozone(
     # 3. Stratospheric catalytic NOx (N2O) & HOx (prognostic H2O) + PSC heterogeneous loss
     f_strat = torch.sigmoid((130.0 - p_hpa) / 25.0)
     f_trop = 1.0 - f_strat
-    n2o_fac = max(float(n2o_ppmv), 0.01) / N2O_PI_PPMV
+    n2o_fac = (torch.clamp(n2o_val, min=0.01) / N2O_PI_PPMV) if isinstance(n2o_val, torch.Tensor) else (max(float(n2o_val), 0.01) / N2O_PI_PPMV)
     noy_vmr = 12.0e-9 * n2o_fac * torch.exp(-((torch.log(torch.clamp(p_hpa, min=0.3) / 6.0)) / 1.65) ** 2) * f_strat
     k_no2_o = 5.1e-12 * torch.exp(210.0 / t_k)
     l1_nox = 2.0 * k_no2_o * (0.45 * noy_vmr * m_cm3) * o_over_o3
@@ -261,7 +274,7 @@ def step_prognostic_ozone(
     l1_hox = 2.0 * k_ho2_o * (ho2_vmr * m_cm3) * o_over_o3
 
     # Polar Stratospheric Cloud (PSC) heterogeneous halocarbon loss (polar vortex p <= 90 hPa, T < 195 K, sunlit)
-    ecl_ratio = max(float(ecl_ppbv), 0.0) / ECL_REF_PPBV
+    ecl_ratio = (torch.clamp(ecl_val, min=0.0) / ECL_REF_PPBV) if isinstance(ecl_val, torch.Tensor) else (max(float(ecl_val), 0.0) / ECL_REF_PPBV)
     psc_p_win = torch.sigmoid((90.0 - p_hpa) / 10.0) * torch.sigmoid((p_hpa - 8.0) / 3.0)
     psc_t_win = torch.sigmoid((PSC_TEMP_K - t_k) / 2.0)
     if lat_cell is not None:
@@ -271,7 +284,7 @@ def step_prognostic_ozone(
     l1_psc = PSC_LOSS_RATE_S * (ecl_ratio * ecl_ratio) * is_day * psc_p_win * psc_t_win * psc_lat_win
 
     # 4. Tropospheric chemistry: CH4 background + CRM LNOx + wildfire precursors vs O(1D)+H2O & HO2 sink
-    ch4_fac = math.sqrt(max(float(ch4_ppmv), 0.05) / CH4_PI_PPMV)
+    ch4_fac = torch.sqrt(torch.clamp(ch4_val, min=0.05) / CH4_PI_PPMV) if isinstance(ch4_val, torch.Tensor) else math.sqrt(max(float(ch4_val), 0.05) / CH4_PI_PPMV)
     p_trop = f_trop * TROP_BG_PROD_S * ch4_fac * mu0_pos
 
     # Couple CRM lightning LNOx into mid/upper-tropospheric O3 production (200-700 hPa anvil profile)
@@ -358,7 +371,7 @@ def step_prognostic_ozone(
     if need_pert:
         _apply_volcanic_solar_ozone_pert(
             oz, pres_c, temp_c, rho_d, dz_c, mu0, dt, ecl_ppbv, uv_j_o2_scale, volc_sad_um2_cm3,
-            n2o_ppmv=n2o_ppmv, nox_vmr_3d=nox_vmr_3d, z_c=z_c,
+            n2o_ppmv=n2o_ppmv, nox_vmr_3d=nox_vmr_3d, z_c=z_c, forcing_4=forcing_4,
         )
     else:
         oz.tco_du = tco_du
@@ -380,6 +393,7 @@ def _apply_volcanic_solar_ozone_pert(
     n2o_ppmv: float = N2O_PI_PPMV,
     nox_vmr_3d: torch.Tensor | None = None,
     z_c: torch.Tensor | None = None,
+    forcing_4: torch.Tensor | None = None,
 ) -> None:
     """Apply volcanic sulfate, solar UV, prognostic sprite/EPP NOx catalytic loss, & mesospheric O3 (exact exp)."""
     if can_use_crm_metal(pres_c) and pres_c.numel() > 0:
@@ -389,7 +403,7 @@ def _apply_volcanic_solar_ozone_pert(
             o3_vmr=oz.o3_vmr, pres_c=pres_c, temp_c=temp_c, rho_d=rho_d, dz_c=dz_c,
             mu0=mu0, dt=dt, ecl_ppbv=ecl_ppbv, uv_j_o2_scale=uv_j_o2_scale,
             volc_sad_um2_cm3=volc_sad_um2_cm3, n2o_ppmv=n2o_ppmv,
-            nox_vmr_3d=nox_vmr_3d, z_c=z_c,
+            nox_vmr_3d=nox_vmr_3d, z_c=z_c, forcing_4=forcing_4,
         )
         return
     p_pa = torch.clamp(pres_c, min=0.05)
@@ -400,7 +414,10 @@ def _apply_volcanic_solar_ozone_pert(
     if volc_sad_um2_cm3 is not None:
         # Volcanic sulfate heterogeneous halogen activation (Solomon et al., 1996, JGR):
         # Accelerates ClOx/BrOx destruction on sunlit cold stratospheric sulfate surfaces (10-150 hPa).
-        ecl_fac = max(float(ecl_ppbv), 0.1) / ECL_REF_PPBV
+        if forcing_4 is not None:
+            ecl_fac = torch.clamp(forcing_4.to(device=pres_c.device, dtype=pres_c.dtype).reshape(4)[2], min=0.1) / ECL_REF_PPBV
+        else:
+            ecl_fac = max(float(ecl_ppbv), 0.1) / ECL_REF_PPBV
         p_win = torch.sigmoid((180.0 - p_hpa) / 20.0) * torch.sigmoid((p_hpa - 8.0) / 3.0)
         t_cold = torch.sigmoid((215.0 - t_k) / 6.0)
         k_volc = (1.0 / (60.0 * C.SECONDS_PER_DAY)) * (ecl_fac * ecl_fac) * torch.clamp(volc_sad_um2_cm3 / 20.0, 0.0, 6.0) * is_day * p_win * t_cold
@@ -410,7 +427,10 @@ def _apply_volcanic_solar_ozone_pert(
         # Arnone et al., 2014; Brasseur & Solomon, 2005, Sec. 5.3):
         # Computes excess prognostic NOx above baseline stratospheric N2O-derived NOx equilibrium and
         # applies exact exponential catalytic loss (2 * k_{NO2+O} * [NO2] * [O]/[O3]) across 18-88 km.
-        n2o_fac = max(float(n2o_ppmv), 0.01) / N2O_PI_PPMV
+        if forcing_4 is not None:
+            n2o_fac = torch.clamp(forcing_4.to(device=pres_c.device, dtype=pres_c.dtype).reshape(4)[0], min=0.01) / N2O_PI_PPMV
+        else:
+            n2o_fac = max(float(n2o_ppmv), 0.01) / N2O_PI_PPMV
         f_strat_n = torch.sigmoid((130.0 - p_hpa) / 25.0)
         nox_bg = (
             5.4e-9 * n2o_fac * torch.exp(-((torch.log(torch.clamp(p_hpa, min=0.05) / 6.0)) / 1.65) ** 2) * f_strat_n

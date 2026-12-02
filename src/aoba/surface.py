@@ -188,6 +188,13 @@ class SurfaceState:
     f_crop: torch.Tensor | None = None
     f_pasture: torch.Tensor | None = None
 
+    def invalidate_surface_type_caches(self) -> None:
+        """Invalidate cached int32 surface-type device buffers & CUDA Graph epoch after ice-sheet/topography changes."""
+        self._surf_type_version = int(getattr(self, "_surf_type_version", 0)) + 1
+        for attr in ("_surf_type_i32", "_surf_type_i32_src"):
+            if hasattr(self, attr):
+                delattr(self, attr)
+
 
 def step_snow_impurity_darkening(
     sfc: SurfaceState,
@@ -1869,11 +1876,14 @@ def _ocean_seaice_post_core(
     dm_sw_fl = ((C.RHO_SEAICE - rho_sn_fl) / rho_sn_fl) * dm_sn_fl
     swe_si_next = torch.clamp(swe_si_next - dm_sn_fl, min=0.0)
     m_si_next = m_si_next + dm_sn_fl + dm_sw_fl
+    need_swe_ow_melt = (m_si_next <= 1.0e-6) & (swe_si_next > 0.0)
+    swe_melt_ow = torch.where(need_swe_ow_melt, swe_si_next, torch.zeros_like(swe_si_next))
+    swe_si_next = torch.where(need_swe_ow_melt, torch.zeros_like(swe_si_next), swe_si_next)
 
-    # Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - L_f0 * (m_si_next - m_seaice) == q_rem_melt
-    dt_ml_lat = (q_rem_melt + C.L_F0 * (m_freeze + dm_sw_fl - m_melt)) / cw_ml
+    # Exact water+ice enthalpy closure: cw_ml * dt_ml_lat - L_f0 * (m_si_next + swe_si_next - m_seaice - swe_seaice) == q_rem_melt
+    dt_ml_lat = (q_rem_melt + C.L_F0 * (m_freeze + dm_sw_fl - m_melt - swe_melt_ow)) / cw_ml
     t_ml_next, comp2 = _kahan_add(t_ml_prov, dt_ml_lat, comp1)
-    comp_final = torch.where((e_freeze > 0.0) | (m_melt > 0.0), torch.zeros_like(comp2), comp2)
+    comp_final = torch.where((e_freeze > 0.0) | (m_melt > 0.0) | (swe_melt_ow > 0.0), torch.zeros_like(comp2), comp2)
 
     # Update open-water fluxes consistently with dt_ml_flux for exact atmosphere-ocean energy conservation
     shf_ow = shf_ow0 + dshf_dT * dt_ml_flux
@@ -2061,7 +2071,8 @@ def _get_surface_partition_cache(
     n_tot = int(st.numel())
     if n_tot < 1024:
         return None
-    key = (int(st.data_ptr()), n_tot, str(st.device))
+    st_ver = int(getattr(sfc, "_surf_type_version", 0))
+    key = (int(st.data_ptr()), st_ver, n_tot, str(st.device))
     cached = getattr(sfc, "_part_cache", None)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -2191,6 +2202,7 @@ def _step_surface_compacted(
         g_key = (
             "surface_compacted",
             n_tot,
+            int(getattr(sfc, "_surf_type_version", 0)),
             int(terr_idx.data_ptr()),
             int(ocn_idx.data_ptr()),
             str(dev),

@@ -13,7 +13,7 @@
 9. [Ocean Circulation (`ocean_mode`), Independent Fine Ocean, Surface Waves, EVP–ITD Sea Ice & FlexPFT Marine BGC](#9-ocean-circulation-ocean_mode-independent-fine-ocean-surface-waves-evpitd-sea-ice--flexpft-marine-bgc)
 10. [Atmospheric Chemistry (`o3_mode`), Natural/Volcanic Aerosols, Carbon & Trace-Gas Cycles (`co2_mode`) & Water Isotopes](#10-atmospheric-chemistry-o3_mode-naturalvolcanic-aerosols-carbon--trace-gas-cycles-co2_mode--water-isotopes)
 11. [Dynamic Ice-Sheet Model, Milankovitch Orbital Evolution & General Planetary Presets](#11-dynamic-ice-sheet-model-milankovitch-orbital-evolution--general-planetary-presets)
-12. [Centralized 329-Parameter TOML Registry, Diagnostics (Köppen–Geiger / CMIP7), Zarr v3 & AOBA Studio](#12-centralized-329-parameter-toml-registry-diagnostics-köppengeiger--cmip7-zarr-v3--aoba-studio)
+12. [Centralized 422-Parameter TOML Registry, Diagnostics (Köppen–Geiger / CMIP7), Zarr v3 & AOBA Studio](#12-centralized-422-parameter-toml-registry-diagnostics-köppengeiger--cmip7-zarr-v3--aoba-studio)
 
 ---
 
@@ -1400,6 +1400,19 @@ $$
 
 Cloud-to-ground lightning (blended 50/50 with parent-cell mean and a 7-day synoptic dry-lightning holdover EMA, with natural ignition efficiency $\eta_{\mathrm{ig}} = 0.12$) advances Neumaier/Kahan-compensated discrete MAML patch burn-hazard accumulators (clamped at $1.0$ when unburnt) with 2D neighbor fire spread, emitting pyrogenic C, BC/OC smoke, and volatilized N ($85\%$ volatilized, $15\%$ returned to $N_{\min}$ as ash) while directly resetting burnt-patch $\mathrm{LAI}$ and $h_c$.
 
+When anthropogenic land-use and land-cover change is active (`enable_lulcc = true`, `src/aoba/lulcc_forcing.py`), regional LUH2/LUH3 boundaries projected with topographic flatness weights yield cell fractions for cropland $f_{\mathrm{crop}}$, pasture $f_{\mathrm{past}}$, irrigated cropland $f_{\mathrm{irrig}} \le f_{\mathrm{crop}}$, and synthetic nitrogen fertilizer input $N_{\mathrm{fert}}$. Cropland expansion removes woody biomass carbon $C_{\mathrm{wood}}$ on the newly converted fraction $f_{\mathrm{clear}}$ and above a residual herbaceous cap $C_{\mathrm{cap}}$, partitioning cleared carbon among immediate atmospheric release ($f_{\mathrm{imm}} = 0.35$), a decaying wood-product pool ($f_{\mathrm{prod}} = 0.45$, decay timescale $\tau_{\mathrm{wp}} = 15\ \mathrm{yr}$), and slow surface litter ($f_{\mathrm{lit}} = 0.20$), while crop harvest removes foliar carbon at annualized rate $r_{\mathrm{harv}} = 0.65\ \mathrm{yr}^{-1}$ and synthetic fertilizer plus anthropogenic reactive nitrogen deposition $D_{N,\mathrm{anthro}}$ (`enable_anthro_ndep = true`) enter $N_{\min}$:
+
+$$
+\begin{aligned}
+f_{\mathrm{man}} &= \operatorname{clamp}(f_{\mathrm{crop}} + f_{\mathrm{past}},\ 0,\ 0.95), \qquad f_{\mathrm{clear}} = \operatorname{clamp}\!\left(\frac{\max(f_{\mathrm{man}} - f_{\mathrm{man}}^{n-1},\ 0)}{\max(1 - f_{\mathrm{man}}^{n-1},\ 0.05)},\ 0,\ 1\right), \\
+\Delta C_{\mathrm{clear}} &= C_{\mathrm{wood}}\,f_{\mathrm{clear}} + \max(C_{\mathrm{wood}}(1 - f_{\mathrm{clear}}) - C_{\mathrm{cap}},\ 0)\big[-\operatorname{expm1}(-\Delta t_{\mathrm{yr}} / 2)\big], \\
+\Delta C_{\mathrm{wp}} &= 0.45\,\Delta C_{\mathrm{clear}} - \big(C_{\mathrm{wp}} + 0.45\,\Delta C_{\mathrm{clear}}\big)\big[-\operatorname{expm1}(-\Delta t_{\mathrm{yr}} / \tau_{\mathrm{wp}})\big], \\
+C_{\mathrm{harv}} &= C_{\mathrm{leaf}}\big[-\operatorname{expm1}(-r_{\mathrm{harv}}\,f_{\mathrm{crop}}\,\Delta t_{\mathrm{yr}})\big], \qquad D_{N,\mathrm{anthro}} = 0.55\,E_{\mathrm{SO_4}} + 1.40\,E_{\mathrm{OC}}
+\end{aligned} \tag{7.45b}
+$$
+
+where $E_{\mathrm{SO_4}}$ and $E_{\mathrm{OC}}$ are anthropogenic sulfate and organic carbon emission fluxes in $\mathrm{kg\ m^{-2}\ s^{-1}}$. When `enable_lulcc_irrigation = true` alongside river routing, irrigated cropland withdraws water from local river channel storage $S_{\mathrm{riv},i}$ up to available unfrozen topsoil pore volume $\max(w_{\mathrm{sat},0} - w_{\mathrm{ice},0} - w_{\mathrm{liq},0},\ 0)$, withdrawing riverine dissolved nitrogen, carbon, and alkalinity in the exact fraction removed from $S_{\mathrm{riv},i}$ and returning withdrawn nitrogen to $N_{\min}$ while adding crop soil-evaporation demand.
+
 ### 7.9 Priority-Flood SCVT Voronoi River Routing (`src/aoba/river_routing.py`)
 
 Derives a globally acyclic Voronoi river network directly from `Earth2014` elevations via the Barnes, Lehman & Mulla (2014) Priority-Flood algorithm without prescribed river-direction maps. Slope-dependent kinematic velocity $v_{\mathrm{riv},i}$ (Miller et al., 1994; Mizukami et al., 2016) routes terrestrial runoff conservatively to coastal ocean cells via exact exponential linear-reservoir outflow and Kahan accumulation:
@@ -1699,12 +1712,13 @@ where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mat
 
 ### 9.1 Selectable Ocean Dynamical Modes (`ocean_mode`)
 
-`[forcing] ocean_mode` selects between two dynamical ocean cores; setting `ocean_glevel > glevel` additionally couples an independent higher-resolution Voronoi ocean mesh.
+`[forcing] ocean_mode` selects among three ocean treatments; in dynamical 3D mode, setting `ocean_glevel > glevel` couples an independent higher-resolution Voronoi ocean mesh.
 
 | `ocean_mode` | Vertical Structure | Advantages | Limitations & Considerations |
 | :--- | :--- | :--- | :--- |
 | `"ekman_sw"` | 1.5-layer (mixed layer + reduced-gravity thermocline) | Reproduces equatorial upwelling, Rossby/Kelvin waves, and subtropical gyres without prescribed $Q$-fluxes at minimal cost, equilibrating within a few years. | Cannot represent salinity, deep-water formation, thermohaline circulation (AMOC), deep-ocean heat uptake, or 3D marine biogeochemistry. |
 | `"ogcm_3d"` *(default)* | 3D multi-layer (default 18 layers / $6000\ \mathrm{m}$) | Self-consistently simulates temperature, salinity, sea-surface height, AMOC/ACC, KPP/tidal mixing, GM90/submesoscale eddies, and 3D marine BGC over real bathymetry, with optional `ocean_glevel > glevel` refinement. | Deep-ocean thermohaline equilibrium requires centuries to millennia of spin-up, and barotropic sub-cycling plus 3D advection–diffusion increases computational cost. |
+| `"prescribed_sst"` | Atmospheric boundary condition (monthly HadISST1, gridded NPZ, or analytic climatology) | Isolates atmospheric, cloud, radiation, aerosol, and land-surface responses under observed SST and sea-ice evolution (CMIP7 DECK AMIP). | Ocean heat uptake and ocean–atmosphere dynamical feedbacks are suppressed by prescribed surface boundary conditions. |
 
 ![Figure 9.1: Selectable Ocean Modes, Surface Waves, EVP-ITD Sea Ice & FlexPFT Marine Biogeochemistry](assets/fig_06_ocean_ice_bgc.svg)
 
@@ -1820,6 +1834,19 @@ $$
 $$
 
 When EVP is disabled, a fallback free-drift plus plastic-ridging sea-ice transport (`step_seaice_drift_voronoi`) is available.
+
+#### Option 3: `ocean_mode = "prescribed_sst"` (AMIP Sea-Surface Boundary, `src/aoba/ocean_prescribed.py`)
+
+When `ocean_mode = "prescribed_sst"` is selected for AMIP atmosphere-only simulations, mixed-layer ocean temperature $T_{\mathrm{ml}}$, sea-ice mass $m_{\mathrm{ice}}$, and sea-ice snowpack $\mathrm{SWE}_{\mathrm{ice}}$ are updated at each step from daily-binned linear time interpolation of HadISST1 monthly $1^\circ\times 1^\circ$ ASCII archives, custom gridded NPZ files, or an analytic seasonal SST climatology fallback ($T_{c,\mathrm{clim}} = -1.8 + 29.8\cos^2\phi + 4.5\sin(2\phi)\sin[2\pi(f_{\mathrm{yr}} - 0.30)]$). Existing sea-ice skin and internal three-layer temperatures $T_i, T_{k}$ are retained when ice persists across consecutive steps and initialized to the freezing point $T_{f,\mathrm{ocn}}$ only over ice-free or newly frozen cells:
+
+$$
+\begin{aligned}
+T_{\mathrm{ml}} &= \operatorname{clamp}\!\big(T_{\mathrm{SST}}(t),\ T_{f,\mathrm{ocn}},\ 315\ \mathrm{K}\big), \qquad m_{\mathrm{ice}} = 450\,\big[\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)\big]^2, \\
+\mathrm{SWE}_{\mathrm{ice}} &= 25\,\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)
+\end{aligned} \tag{9.7c}
+$$
+
+where $T_{\mathrm{SST}}(t)$ is the interpolated sea-surface temperature and $\mathrm{SIC}(t)$ is the prescribed sea-ice area fraction, inverting Eq. (9.1) consistently while disabling subgrid supercooling ice growth so prescribed ice extent is preserved without oceanic accumulation drift.
 
 ### 9.5 Independent Fine Ocean Grid Coupling (`ocean_glevel > glevel`) & Current-Relative Wind (`src/aoba/ocean_coupler.py`)
 
@@ -2077,27 +2104,54 @@ $$
 
 Local 3D hygroscopic concentrations (sea salt, sulfate, and organic carbon) diagnose vertical profiles of aerosol CCN $N_{\mathrm{CCN,aero}}(z)$ (Eq. 5.9), local 3D black-carbon mixing ratio diagnoses INP enhancement $f_{\mathrm{BC,INP}}(z)$ (Eq. 5.10) across both `two_moment` and `six_class_2m` microphysics, and exact column mass-budget closure yields the BC surface deposition flux $D_{\mathrm{BC}}$ for SNICAR snow darkening.
 
-### 10.5 Stratospheric Volcanic Aerosols, SAI & 11-Year Solar Cycle (`src/aoba/volcanic_solar.py`)
+When `enable_anthro_aerosols = true` (`src/aoba/anthro_aerosols.py`), historical and future CEDS/CMIP7 emissions across eight industrial and shipping regions (with area-normalized Voronoi spatial kernels guaranteeing resolution-independent regional integrals in $\mathrm{Tg\ yr^{-1}}$) or custom gridded `.npz`/`.csv` inventories inject anthropogenic $\mathrm{SO}_4$ (using effective tropospheric conversion $\eta_{\mathrm{SO_2}\to\mathrm{SO_4}} = 0.65 \times (96.06/64.06)$), BC, and OC into the lowest model layer of the identical 3D aerosol tracers, with an optional emission-coupled future air-quality trajectory `co2_coupled`:
 
-When `enable_volcanic_aerosols = true`, discrete eruption pulses (Gaussian latitude distribution) or continuous SAI injections of stratospheric $\mathrm{SO}_2$ ($\tau_{\mathrm{ox}} = k_1^{-1} = 35\ \mathrm{d}$) and sulfuric-acid aerosol $\mathrm{H}_2\mathrm{SO}_4$ ($\tau_{\mathrm{set}} = k_2^{-1} = 1.10\ \mathrm{yr}$, mass ratio $\alpha_m = 98.08/64.066$) are integrated by the exact two-stage Bateman analytic solution, followed by Brewer–Dobson horizontal diffusion ($K_h \le 6\times 10^5\ \mathrm{m^2\ s^{-1}}$) and log-pressure vertical distribution centered at $40\ \mathrm{hPa}$ to produce optical properties ($\mathrm{MEE}_{\mathrm{SW}} = 3400$, $\omega = 0.998$, $g = 0.72$, $k_{\mathrm{LW}} = 135$) and surface-area density $\mathrm{SAD}$. When `enable_solar_cycle = true`, the 11-year Schwabe cycle (Lean et al., 2005; default amplitude $A_{\mathrm{TSI}} = 1.0\ \mathrm{W\ m^{-2}}$) modulates irradiance $\Delta\mathrm{TSI}$ and stratospheric UV photolysis $s_{\mathrm{UV}}$:
+$$
+E_{\mathrm{SO_4},r} = \eta_{\mathrm{SO_2}\to\mathrm{SO_4}}\,E_{\mathrm{SO_2},r}^{\mathrm{raw}}\,s_{\mathrm{pre}}\,s_{\mathrm{fut}}, \qquad s_{\mathrm{fut}} = \max\!\left(0.06,\ \operatorname{clamp}\!\left(\frac{E_{\mathrm{CO_2}}}{10.9},\ 0.08,\ 1.80\right)\Big[0.25 + 0.75\,e^{-\max(t_{\mathrm{yr}}-2025,0)/65}\Big]\right) \tag{10.4c}
+$$
+
+where $s_{\mathrm{pre}} = \operatorname{clamp}((t_{\mathrm{yr}} - 1750)/100, 0, 1)$ smoothly ramps pre-1850 spin-up emissions and $E_{\mathrm{CO_2}}$ is global anthropogenic $\mathrm{CO}_2$ emission in $\mathrm{Pg\ C\ yr^{-1}}$. Anthropogenic aerosols share the exact 3D transport, optical extinction, CCN activation, and snow-darkening deposition pathways and operate even when natural aerosol sources (`enable_natural_aerosols = false`) are switched off.
+
+### 10.5 Stratospheric Volcanic Aerosols, SAI & Solar Cycle Forcing (`src/aoba/volcanic_solar.py`)
+
+When `enable_volcanic_aerosols = true`, volcanic $\mathrm{SO}_2$ injection supports single discrete eruption pulses (`volcanic_mode = "pulse"`), the bundled CMIP7 v2.2.1 historical eruption catalog 1750–2023 (`volcanic_mode = "cmip7_historical"`, distributing each catalog event of mass $M_{\mathrm{SO_2},k}$ across Gaussian latitude weight $w_{\mathrm{lat},k} = \exp[-0.5((\phi - \phi_k)/\sigma_\phi)^2]$), custom CSV eruption catalogs (`volcanic_mode = "csv"`), and continuous SAI (`sai_so2_tg_yr > 0`). Stratospheric $\mathrm{SO}_2$ ($\tau_{\mathrm{ox}} = k_1^{-1} = 35\ \mathrm{d}$) and sulfuric-acid aerosol $\mathrm{H}_2\mathrm{SO}_4$ ($\tau_{\mathrm{set}} = k_2^{-1} = 1.10\ \mathrm{yr}$, mass ratio $\alpha_m = 98.08/64.066$) advance via the exact two-stage Bateman analytic solution, followed by Brewer–Dobson horizontal diffusion ($K_h \le 6\times 10^5\ \mathrm{m^2\ s^{-1}}$) and log-pressure vertical distribution centered at $40\ \mathrm{hPa}$ to produce optical properties ($\mathrm{MEE}_{\mathrm{SW}} = 3400$, $\omega = 0.998$, $g = 0.72$, $k_{\mathrm{LW}} = 135$) and surface-area density $\mathrm{SAD}$. When `enable_solar_cycle = true`, `solar_mode = "analytic"` applies the 11-year Schwabe cycle (Lean et al., 2005; default amplitude $A_{\mathrm{TSI}} = 1.0\ \mathrm{W\ m^{-2}}$), whereas `solar_mode = "cmip7_historical"` (SOLARIS-HEPPA 1850–2100) and `solar_mode = "csv"` linearly interpolate tabulated total solar irradiance $\mathrm{TSI}(t)$ and stratospheric UV photolysis scaling $s_{\mathrm{UV}}(t)$:
 
 $$
 \begin{aligned}
 S^{n+1} &= S^n e^{-k_1\Delta t}, \qquad A^{n+1} = A^n e^{-k_2\Delta t} + S^n\,\alpha_m\frac{k_1}{k_1 - k_2}\left(e^{-k_2\Delta t} - e^{-k_1\Delta t}\right), \\
-\Delta\mathrm{TSI} &= 0.5\,A_{\mathrm{TSI}}\sin\varphi, \qquad s_{\mathrm{UV}} = 1 + 0.015\,A_{\mathrm{TSI}}\sin\varphi
+\Delta\mathrm{TSI}_{\mathrm{ana}} &= 0.5\,A_{\mathrm{TSI}}\sin\varphi, \qquad s_{\mathrm{UV,ana}} = 1 + 0.015\,A_{\mathrm{TSI}}\sin\varphi, \\
+\Delta\mathrm{TSI}_{\mathrm{tab}}(t) &= \mathrm{TSI}(t) - S_{0,\mathrm{base}}, \qquad s_{\mathrm{UV,tab}}(t) = \operatorname{clamp}\!\big(s_{\mathrm{UV}}(t),\ 0.85,\ 1.15\big)
 \end{aligned} \tag{10.5}
 $$
 
-### 10.6 Atmospheric $\mathrm{CO}_2$ (`co2_mode`), Prognostic $\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$ & Silicate Weathering (`co2_forcing.py`, `prognostic_co2.py`, `trace_gas_cycle.py`, `planetary_geochem.py`)
+### 10.6 Atmospheric $\mathrm{CO}_2$ (`co2_mode`), Non-$\mathrm{CO}_2$ GHGs (`ghg_mode`), Prognostic $\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$ & Silicate Weathering (`co2_forcing.py`, `ghg_forcing.py`, `prognostic_co2.py`, `trace_gas_cycle.py`, `planetary_geochem.py`)
 
-`[forcing] co2_mode` selects among four atmospheric $\mathrm{CO}_2$ treatments.
+`[forcing] co2_mode` selects among five atmospheric $\mathrm{CO}_2$ treatments.
 
 | `co2_mode` | Behavior | Advantages | Limitations & Considerations |
 | :--- | :--- | :--- | :--- |
 | `"constant"` *(default)* | Fixed mixing ratio `co2_ppmv` | Holds radiative forcing strictly constant; suited for equilibrium climate sensitivity and pre-industrial spin-ups. | Carbon-cycle fluxes do not feed back onto atmospheric $\mathrm{CO}_2$. |
 | `"scenario"` | `float64` linear interpolation of 25 built-in scenarios (NOAA, CMIP5 RCP, CMIP6 SSP, 800 kyr Antarctic ice-core records) | Enables immediate concentration-driven CMIP, historical, and glacial-cycle experiments. | Concentrations remain externally prescribed without interactive carbon-cycle feedback. |
+| `"1pct_co2"` | Analytic 1% $\mathrm{yr}^{-1}$ compound ramp starting from initial `co2_ppmv` | Standard CMIP DECK transient climate response experiment doubling $\mathrm{CO}_2$ at year 70 and quadrupling near year 140 without external tables. | Concentration trajectory ignores land/ocean carbon feedbacks. |
 | `"csv"` | Linear interpolation of a user-supplied `(year, co2_ppmv)` CSV table | Supports custom paleoclimate trajectories and step/pulse concentration protocols. | Requires the user to provide a valid CSV file. |
 | `"prognostic"` | Emissions-driven closed-loop global carbon budget (optionally coupled to 3D FCT transport) | Captures full carbon–climate feedbacks (C4MIP) among terrestrial $\mathrm{NBP}$, ocean $f_{g\mathrm{CO_2}}$, silicate weathering, and volcanic/anthropogenic emissions. | Unspun-up land or ocean carbon pools induce initial $\mathrm{CO}_2$ drift, requiring prior equilibrium spin-up. |
+
+In `co2_mode = "1pct_co2"`, atmospheric $\mathrm{CO}_2$ advances analytically with elapsed simulation time $t_{\mathrm{yr}}$ from baseline $[\mathrm{CO}_2]_0$:
+
+$$
+[\mathrm{CO}_2](t_{\mathrm{yr}}) = [\mathrm{CO}_2]_0 \, (1.01)^{\max(t_{\mathrm{yr}},\,0)} \tag{10.6b}
+$$
+
+When `ghg_mode = "scenario"` or `"csv"` (`src/aoba/ghg_forcing.py`), calendar-interpolated time series for methane $[\mathrm{CH}_4]$, nitrous oxide $[\mathrm{N}_2\mathrm{O}]$, CFC-12-equivalent halocarbons $[\mathrm{CFC\text{-}12}_{\mathrm{eq}}]$ in $\mathrm{ppbv}$, and equivalent effective stratospheric chlorine $\mathrm{EESC}$ drive both radiation (`ch4_ppmv`, `n2o_ppmv`, `cfc12eq_ppbv`) and polar stratospheric ozone chemistry (`eesc_ppbv`). When `rad_scheme != "rrtmgp"`, halocarbon longwave window forcing $\Delta F_{\mathrm{CFC}} = 0.32\,\max([\mathrm{CFC\text{-}12}_{\mathrm{eq}}], 0)$ ($\mathrm{W\ m^{-2}}$; Hodnebrog et al., 2020) reduces outgoing longwave radiation and redistributes energy conservatively between downward surface longwave flux ($f_{\mathrm{sfc}} = 0.65$) and pressure-weighted tropospheric radiative heating:
+
+$$
+\begin{aligned}
+\Delta F_{\mathrm{TOA}} &= \mathrm{OLR}_0 - \max(\mathrm{OLR}_0 - \Delta F_{\mathrm{CFC}},\ 10), \qquad \Delta F_{\mathrm{sfc}} = \min\!\left(0.65\,\Delta F_{\mathrm{CFC}},\ \frac{\Delta F_{\mathrm{TOA}}}{\max(\varepsilon_s, 0.1)}\right), \\
+\Delta Q_{\mathrm{rad},k} &= \frac{(\Delta F_{\mathrm{TOA}} - \varepsilon_s\Delta F_{\mathrm{sfc}})\,w_{\mathrm{trop},k}}{\rho_{d,k}\Delta z_k c_{pd}\sum_m w_{\mathrm{trop},m}}, \qquad w_{\mathrm{trop},k} = \rho_{d,k}\Delta z_k\,\sigma\!\left(\frac{p_k - 20000}{5000}\right)
+\end{aligned} \tag{10.6c}
+$$
+
+where $\varepsilon_s$ is surface emissivity and $\sigma(\cdot)$ is the logistic sigmoid confining residual halocarbon trapping to the troposphere ($p \gtrsim 200\ \mathrm{hPa}$) so column energy conservation holds identically across all substeps.
 
 In `co2_mode = "prognostic"`, the global carbon budget (conversion mass $M_{\mathrm{ppmv}} = 2.124\ \mathrm{Pg\ C\ ppmv^{-1}}$) is integrated conservatively in `float64`; the optional 3D $\mathrm{CO}_2$ tracer applies surface flux injection, implicit PBL mixing, and a global mass-locking correction:
 
@@ -2225,16 +2279,16 @@ $$
 
 ---
 
-## 12. Centralized 329-Parameter TOML Registry, Diagnostics (Köppen–Geiger / CMIP7), Zarr v3 & AOBA Studio
+## 12. Centralized 422-Parameter TOML Registry, Diagnostics (Köppen–Geiger / CMIP7), Zarr v3 & AOBA Studio
 
 ### 12.1 Single TOML Registry, Fused GPU Kernels & Native Zarr v3 I/O
 
-All 14 sections and 329 tunable global parameters are centralized in [`config/aoba_default.toml`](../config/aoba_default.toml) (`src/aoba/params.py`), with 100% bilingual physical documentation across all 329 unique keys maintained in [`src/aoba/param_docs.py`](../src/aoba/param_docs.py) and 13 ready-to-run experiment presets in `config/presets/`. Hardware-portable `float32` execution (`cuda` $\to$ `mps` $\to$ `cpu` via `src/aoba/runtime.py`) compiles 122 single-source fused Metal kernels (`kernels.py`, `kernels_physics.py`, `kernels_extra.py`, `kernels_esm.py`) automatically to native CUDA C++17 via `kernels_cuda.py` alongside automatic Super-Block CUDA Graph capture/replay, executing vertical tridiagonal sweeps, settling/sinking, radiation, microphysics, explicit bulk lightning, CRM sub-cycles, EVP sea ice, barotropic ocean sub-cycles, and OSSP ML feature/closure/spatial-head operations with zero mid-step CPU–GPU synchronizations. All native model outputs (`src/aoba/io_zarr.py`) use CF-1.11 / UGRID-1.0 Zarr v3 (`mesh.zarr`, `monthly.zarr`, `snapshots.zarr`, and optionally `cmip7_monthly.zarr` / `cmip7_fx.zarr`), alongside `daily_global.csv` and atomic checkpoints `restart.pt` / `restart_mid.pt` (supporting universal cross-grid spherical and hydrostatic vertical remapping plus `--reset-ossp`).
+All 24 sections and 422 unique global parameters (423 section entries including `days_per_year`) are centralized in [`config/aoba_default.toml`](../config/aoba_default.toml) (`src/aoba/params.py`), with 100% bilingual physical documentation across all 422 unique keys maintained in [`src/aoba/param_docs.py`](../src/aoba/param_docs.py) and 17 ready-to-run experiment presets in `config/presets/` spanning 62 Python modules in `src/aoba/`. Hardware-portable `float32` execution (`cuda` $\to$ `mps` $\to$ `cpu` via `src/aoba/runtime.py`) compiles 124 single-source fused Metal kernels (`kernels.py`, `kernels_physics.py`, `kernels_extra.py`, `kernels_esm.py`) automatically to native CUDA C++17 via `kernels_cuda.py` alongside automatic Super-Block CUDA Graph capture/replay, executing vertical tridiagonal sweeps, settling/sinking, radiation, microphysics, explicit bulk lightning, CRM sub-cycles, EVP sea ice, barotropic ocean sub-cycles, and OSSP ML feature/closure/spatial-head operations with zero mid-step CPU–GPU synchronizations. All native model outputs (`src/aoba/io_zarr.py`) use CF-1.11 / UGRID-1.0 Zarr v3 (`mesh.zarr`, `monthly.zarr`, `snapshots.zarr`, and optionally `cmip7_monthly.zarr` / `cmip7_fx.zarr`), alongside `daily_global.csv` and atomic checkpoints `restart.pt` / `restart_mid.pt` (supporting universal cross-grid spherical and hydrostatic vertical remapping plus `--reset-ossp`).
 
 | TOML Section | Keys | Scope |
 | :--- | ---: | :--- |
 | `[grid]` | 16 | SCVT `glevel`, vertical `nz`/`z_top`, CRM `(nx, ny, dx)`, time steps, chunking |
-| `[forcing]` | 101 | All selectable schemes (`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `planet_preset`), OSSP distillation & shadow diagnostics, orbit, calendar, ESM switches (including optional `enable_red_sprites`) |
+| `[forcing]` | 125 | All selectable schemes (`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `ghg_mode`, `solar_mode`, `volcanic_mode`, `planet_preset`), LULCC/anthropogenic forcing, OSSP distillation, orbit, calendar, ESM switches |
 | `[icesheet]` | 5 | Dynamic SIA ice-sheet switch, EMA timescale, acceleration factor, isostasy timescale |
 | `[output]` | 27 | Zarr v3 cadence/splitting, CSV, mid-run checkpoints, CMIP7 output |
 | `[constants]` | 26 | Planetary radius, gravity, gas constants, latent heats, ocean/ice constants |
@@ -2247,6 +2301,16 @@ All 14 sections and 329 tunable global parameters are centralized in [`config/ao
 | `[orography]` | 3 | Lott–Miller blocking height, wake drag, and mountain-wave amplitude coefficients |
 | `[gravity_wave]` | 11 | Frontal and convective non-orographic gravity-wave spectrum constants |
 | `[icesheet_physics]` | 5 | Ice/mantle densities, Glen $A$, mask threshold, maximum ice thickness |
+| `[dust]` | 13 | Mineral dust threshold friction velocities, emission scaling, optical/scavenging constants |
+| `[aerosols]` | 10 | Sea-salt, sulfate, BC/OC settling, dry deposition, and optical coefficients |
+| `[land_carbon]` | 8 | Terrestrial allocation, turnover rates, and wildfire fuel constants |
+| `[ocean_bgc]` | 9 | FlexPFT marine BGC growth, $\mathrm{O}_2$ suboxic threshold, nitrogen fixation, calcification |
+| `[ozone_chemistry]` | 7 | Photochemical $\mathrm{O}_3$ production/loss scales and tropospheric $\mathrm{HO}_2$ sink |
+| `[lakes]` | 6 | Dynamic lake FLake thermodynamics, depth/area caps, and snow/ice thermal constants |
+| `[lightning]` | 5 | Non-inductive charging and $\mathrm{LNO}_x$ yield constants |
+| `[mesosphere]` | 5 | High-top non-LTE $\mathrm{CO}_2$, UV heating, and molecular diffusion thresholds |
+| `[water_isotopes]` | 6 | Heavy water isotopologue equilibrium/kinetic fractionation parameters |
+| `[ossp]` | 1 | Online surrogate superparameterization closure/training tuning parameter |
 
 ### 12.2 30-Class Köppen–Geiger Climate Classification & CMIP7 ESM-BCV Diagnostics (`src/aoba/koppen.py`, `src/aoba/cmip7_diag.py`)
 
@@ -2255,4 +2319,4 @@ All 14 sections and 329 tunable global parameters are centralized in [`config/ao
 
 ### 12.3 AOBA Studio Workbench (`scripts/aoba_config_gui.py`)
 
-The local web application (`python scripts/aoba_config_gui.py --port 8765`) provides bilingual editing and dropdown selection for all 329 parameters, experiment presets, three synchronized rotating globes (`T₂`, `Precip`, and 10 ESM diagnostics) compared against observational reference ranges (ERA5, CERES EBAF, GPCP, MODIS, NSIDC), and an embedded documentation viewer with KaTeX mathematical typesetting (automatically falling back to the built-in recursive-descent renderer offline) and inline SVG schematic diagrams.
+The local web application (`python scripts/aoba_config_gui.py --port 8765`) provides bilingual editing and dropdown selection for all 422 unique parameters, all 17 experiment presets, three synchronized rotating globes (`T₂`, `Precip`, and 10 ESM diagnostics) compared against observational reference ranges (ERA5, CERES EBAF, GPCP, MODIS, NSIDC), and an embedded documentation viewer with KaTeX mathematical typesetting (automatically falling back to the built-in recursive-descent renderer offline) and inline SVG schematic diagrams.

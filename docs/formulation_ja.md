@@ -13,7 +13,7 @@
 9. [海洋循環 (`ocean_mode`)・独立高解像海洋・波浪・EVP–ITD 海氷・FlexPFT 海洋 BGC](#9-海洋循環-ocean_mode独立高解像海洋波浪evpitd-海氷flexpft-海洋-bgc)
 10. [大気化学 (`o3_mode`)・自然/火山エアロゾル・炭素/微量気体循環 (`co2_mode`)・水安定同位体](#10-大気化学-o3_mode自然火山エアロゾル炭素微量気体循環-co2_mode水安定同位体)
 11. [動的氷床モデル・ミランコビッチ軌道進化・汎用惑星プリセット](#11-動的氷床モデルミランコビッチ軌道進化汎用惑星プリセット)
-12. [一元 329 パラメータ TOML レジストリ・診断（Köppen–Geiger / CMIP7）・Zarr v3・AOBA Studio](#12-一元-329-パラメータ-toml-レジストリ診断köppengeiger--cmip7zarr-v3aoba-studio)
+12. [一元 422 パラメータ TOML レジストリ・診断（Köppen–Geiger / CMIP7）・Zarr v3・AOBA Studio](#12-一元-422-パラメータ-toml-レジストリ診断köppengeiger--cmip7zarr-v3aoba-studio)
 
 ---
 
@@ -1400,6 +1400,19 @@ $$
 
 CRM 対地落雷（親セル平均 50/50 ブレンドに 7 日間の総観乾燥雷 EMA `FIRE_CG_EMA_DAYS = 7.0` と自然着火効率 `0.12` を組み合わせた乾燥雷着火）から Neumaier/Kahan 補償付き離散 MAML パッチ累積ハザード `fire_accum`（未燃焼時は `1.0` 上限）および 2D 隣接乾燥パッチ延焼を判定し、燃焼パッチの $\mathrm{LAI}$・$h_c$ を直接低下させて森林–サバンナ双安定モザイクを創発させるとともに、燃焼炭素・BC/OC 煙および燃焼窒素（$85\%$ 揮散、$15\%$ 灰分として $N_{\min}$ 還元）を厳密保存計算する。
 
+人為的土地利用・土地被覆変化（`enable_lulcc = true`, `src/aoba/lulcc_forcing.py`）有効時には、地形平坦度重みで投影した LUH2/LUH3 地域境界から各セルの農地率 $f_{\mathrm{crop}}$、牧草地率 $f_{\mathrm{past}}$、灌漑農地率 $f_{\mathrm{irrig}} \le f_{\mathrm{crop}}$、および合成窒素肥料投入量 $N_{\mathrm{fert}}$ を与える。農地・牧草地の拡大分 $f_{\mathrm{clear}}$ および残余木質上限 $C_{\mathrm{cap}}$ 超過分から木部炭素 $C_{\mathrm{wood}}$ を伐採除去し、即時大気放出（$f_{\mathrm{imm}} = 0.35$）・木材製品プール（$f_{\mathrm{prod}} = 0.45$, 減衰時定数 $\tau_{\mathrm{wp}} = 15\ \mathrm{yr}$）・粗大リター（$f_{\mathrm{lit}} = 0.20$）へ厳密分配するとともに、年率 $r_{\mathrm{harv}} = 0.65\ \mathrm{yr}^{-1}$ で作物収穫炭素を除去し、化学肥料および人為的反応性窒素沈着 $D_{N,\mathrm{anthro}}$（`enable_anthro_ndep = true`）を $N_{\min}$ へ供給する：
+
+$$
+\begin{aligned}
+f_{\mathrm{man}} &= \operatorname{clamp}(f_{\mathrm{crop}} + f_{\mathrm{past}},\ 0,\ 0.95), \qquad f_{\mathrm{clear}} = \operatorname{clamp}\!\left(\frac{\max(f_{\mathrm{man}} - f_{\mathrm{man}}^{n-1},\ 0)}{\max(1 - f_{\mathrm{man}}^{n-1},\ 0.05)},\ 0,\ 1\right), \\
+\Delta C_{\mathrm{clear}} &= C_{\mathrm{wood}}\,f_{\mathrm{clear}} + \max(C_{\mathrm{wood}}(1 - f_{\mathrm{clear}}) - C_{\mathrm{cap}},\ 0)\big[-\operatorname{expm1}(-\Delta t_{\mathrm{yr}} / 2)\big], \\
+\Delta C_{\mathrm{wp}} &= 0.45\,\Delta C_{\mathrm{clear}} - \big(C_{\mathrm{wp}} + 0.45\,\Delta C_{\mathrm{clear}}\big)\big[-\operatorname{expm1}(-\Delta t_{\mathrm{yr}} / \tau_{\mathrm{wp}})\big], \\
+C_{\mathrm{harv}} &= C_{\mathrm{leaf}}\big[-\operatorname{expm1}(-r_{\mathrm{harv}}\,f_{\mathrm{crop}}\,\Delta t_{\mathrm{yr}})\big], \qquad D_{N,\mathrm{anthro}} = 0.55\,E_{\mathrm{SO_4}} + 1.40\,E_{\mathrm{OC}}
+\end{aligned} \tag{7.45b}
+$$
+
+ここで $E_{\mathrm{SO_4}}$ と $E_{\mathrm{OC}}$ は人為起源硫酸塩および有機炭素の放出フラックス（$\mathrm{kg\ m^{-2}\ s^{-1}}$）である。さらに `enable_lulcc_irrigation = true` と河川ルーティングを併用すると、灌漑農地は河川貯留 $S_{\mathrm{riv},i}$ から表土非凍結空隙容量 $\max(w_{\mathrm{sat},0} - w_{\mathrm{ice},0} - w_{\mathrm{liq},0},\ 0)$ を上限として取水し、実取水割合に一致する溶存窒素・炭素・アルカリ度を河川から引き去ったうえで窒素を陸域 $N_{\min}$ へ還元し土壌蒸発を促進する。
+
 ### 7.9 Priority-Flood SCVT ボロノイ河川流路網 (`src/aoba/river_routing.py`)
 
 外部河川方向マップを用いず、`Earth2014` 標高から Barnes, Lehman & Mulla (2014) の最小ヒープ Priority-Flood アルゴリズムにより全海洋セルから内陸へ無閉路・内陸盆地ゼロのボロノイ河川網を自動構築する。各セルの流路勾配 $S_i \in [10^{-4}, 10^{-1}]$ から運動学的流速 $v_{\mathrm{riv},i}$（Miller et al., 1994; Mizukami et al., 2016）を定め、厳密指数線形貯水池流出と Kahan 補償加算により陸域液体流出を沿岸海洋セルへ保存的に輸送する：
@@ -1700,12 +1713,13 @@ $$
 
 ### 9.1 選択制海洋モード (`ocean_mode`)
 
-`[forcing] ocean_mode` により 2 つの海洋力学コアから選択でき、さらに `ocean_glevel > glevel` により独立した高解像度海洋ボロノイ格子を結合できる。
+`[forcing] ocean_mode` により 3 つの海洋表現モードから選択でき、3 次元力学海洋モードでは `ocean_glevel > glevel` により独立した高解像度海洋ボロノイ格子を結合できる。
 
 | `ocean_mode` | 鉛直構造 | 利点 | 制約・留意点 |
 | :--- | :--- | :--- | :--- |
 | `"ekman_sw"` | 1.5 層（混合層＋還元重力躍層） | 処方 $Q$ フラックスなしで赤道湧昇・ロスビー/ケルビン波・亜熱帯還流を極めて高速に再現でき、数年で平衡に達する。 | 塩分・深層水形成・熱塩循環 (AMOC)・深海熱吸収および 3D 海洋生物地球化学を表現できない。 |
 | `"ogcm_3d"` *(既定)* | 3 次元多層（既定 18 層 / $6000\ \mathrm{m}$） | 実海底地形上の水温・塩分・海面高度・AMOC/ACC・KPP/潮汐混合・GM90/サブメソ・海洋 BGC を一貫して再現でき、`ocean_glevel > glevel` で高解像化も可能。 | 深海熱塩平衡には数百年〜千年規模のスピンアップを要し、順圧サブサイクルおよび 3D 移流拡散に伴う計算負荷が大きい。 |
+| `"prescribed_sst"` | 大気下部境界処方（月別 HadISST1・格子 NPZ・解析気候値） | 観測海面水温・海氷被覆のもとで大気・雲・放射・エアロゾル・陸面応答を純粋に分離評価できる（CMIP7 DECK AMIP）。 | 境界水温・海氷が固定されるため海洋熱吸収および海洋–大気双方向フィードバックは作用しない。 |
 
 ![図 9.1: 選択制海洋モデル・波浪・EVP-ITD 海氷・FlexPFT 海洋生物地球化学](assets/fig_06_ocean_ice_bgc.svg)
 
@@ -1821,6 +1835,19 @@ $$
 $$
 
 EVP 無効時のフォールバックとして自由漂流＋塑性リジング海氷輸送（`step_seaice_drift_voronoi`）も備える。
+
+#### 選択肢 3：`ocean_mode = "prescribed_sst"`（AMIP 規定海面境界、`src/aoba/ocean_prescribed.py`）
+
+AMIP 大気単独実験向けに `ocean_mode = "prescribed_sst"` を選択した場合、混合層水温 $T_{\mathrm{ml}}$、海氷質量 $m_{\mathrm{ice}}$、および海氷上積雪 $\mathrm{SWE}_{\mathrm{ice}}$ は HadISST1 月別 $1^\circ\times 1^\circ$ ASCII アーカイブ、外部格子 NPZ ファイル、または解析的季節海面水温気候値（$T_{c,\mathrm{clim}} = -1.8 + 29.8\cos^2\phi + 4.5\sin(2\phi)\sin[2\pi(f_{\mathrm{yr}} - 0.30)]$）を日別線形時間補間して毎ステップ更新される。海氷表面温度 $T_i$ および内部 3 層温度 $T_k$ は連続して氷が存在するセルでは予報温度をそのまま保持し、開水面または新規結氷セルでのみ海水結氷点 $T_{f,\mathrm{ocn}}$ に初期化する：
+
+$$
+\begin{aligned}
+T_{\mathrm{ml}} &= \operatorname{clamp}\!\big(T_{\mathrm{SST}}(t),\ T_{f,\mathrm{ocn}},\ 315\ \mathrm{K}\big), \qquad m_{\mathrm{ice}} = 450\,\big[\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)\big]^2, \\
+\mathrm{SWE}_{\mathrm{ice}} &= 25\,\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)
+\end{aligned} \tag{9.7c}
+$$
+
+ここで $T_{\mathrm{SST}}(t)$ は補間海面水温、$\mathrm{SIC}(t)$ は規定海氷密接度であり、式 (9.1) の海氷被覆率関係と整合的に逆変換するとともに、サブグリッド過冷却結氷加算を無効化して規定海氷域を厳密維持する。
 
 ### 9.5 独立高解像度海洋グリッド結合 (`ocean_glevel > glevel`) と海流相対風速 (`src/aoba/ocean_coupler.py`)
 
@@ -2078,27 +2105,54 @@ $$
 
 3 次元吸湿性エアロゾル濃度（海塩・硫酸塩・有機炭素）から局所鉛直プロファイル $N_{\mathrm{CCN,aero}}(z)$（式 5.9）を、3 次元黒色炭素混合比から INP 強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）を算出して `two_moment` および `six_class_2m` 雲微物理の双方へ結合するとともに、柱質量収支から厳密保存 BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗化入力）を算出する。
 
-### 10.5 成層圏火山性エアロゾル・SAI・11 年太陽活動周期 (`src/aoba/volcanic_solar.py`)
+`enable_anthro_aerosols = true`（`src/aoba/anthro_aerosols.py`）有効時には、8 大工業・海運地域の CEDS/CMIP7 歴史・将来排出量（領域総量 Tg/yr を解像度不変に保存する面積正規化ボロノイ核による投影）または外部格子 `.npz`/`.csv` インベントリが人為起源 $\mathrm{SO}_4$（対流圏酸化換算係数 $\eta_{\mathrm{SO_2}\to\mathrm{SO_4}} = 0.65 \times (96.06/64.06)$）、BC、および OC を同一の 3D エアロゾルトレーサ最下層へ注入する。教育向け連動シナリオ `co2_coupled` では人為 $\mathrm{CO}_2$ 排出 $E_{\mathrm{CO_2}}$（$\mathrm{Pg\ C\ yr^{-1}}$）と大気浄化減衰を組み合わせて将来スケーリングを行う：
 
-`enable_volcanic_aerosols = true` 時、離散噴火パルス（ガウス緯度分布）または連続 SAI 注入の成層圏 $\mathrm{SO}_2$（酸化時定数 $\tau_{\mathrm{ox}} = k_1^{-1} = 35$ 日）および硫酸エアロゾル $\mathrm{H}_2\mathrm{SO}_4$（沈降時定数 $\tau_{\mathrm{set}} = k_2^{-1} = 1.10$ 年, 分子量比 $\alpha_m = 98.08/64.066$）を厳密な 2 段 Bateman 解析解で積分し、Brewer–Dobson 水平拡散（$K_h \le 6\times 10^5\ \mathrm{m^2\ s^{-1}}$）と $40\ \mathrm{hPa}$ 中心対数気圧鉛直プルームへ展開して光学厚（$\mathrm{MEE}_{\mathrm{SW}} = 3400, \omega=0.998, g=0.72, k_{\mathrm{LW}} = 135$）および表面積密度 $\mathrm{SAD}$ を求める。また `enable_solar_cycle = true` 時は 11 年シュワーベ周期（Lean et al., 2005; 既定振幅 $A_{\mathrm{TSI}} = 1.0\ \mathrm{W\ m^{-2}}$）で太陽定数摂動 $\Delta\mathrm{TSI}$ および成層圏 UV 倍率 $s_{\mathrm{UV}}$ を変調する：
+$$
+E_{\mathrm{SO_4},r} = \eta_{\mathrm{SO_2}\to\mathrm{SO_4}}\,E_{\mathrm{SO_2},r}^{\mathrm{raw}}\,s_{\mathrm{pre}}\,s_{\mathrm{fut}}, \qquad s_{\mathrm{fut}} = \max\!\left(0.06,\ \operatorname{clamp}\!\left(\frac{E_{\mathrm{CO_2}}}{10.9},\ 0.08,\ 1.80\right)\Big[0.25 + 0.75\,e^{-\max(t_{\mathrm{yr}}-2025,0)/65}\Big]\right) \tag{10.4c}
+$$
+
+ここで $s_{\mathrm{pre}} = \operatorname{clamp}((t_{\mathrm{yr}} - 1750)/100, 0, 1)$ は 1850 年以前のスピンアップ立ち上げ重みである。人為起源エアロゾルは自然起源エアロゾルと同じ 3D 移流・光学消散・CCN 活性化・積雪暗色化経路を共有し、`enable_natural_aerosols = false` の単独構成でも独立して動作する。
+
+### 10.5 成層圏火山性エアロゾル・SAI・太陽活動周期強制 (`src/aoba/volcanic_solar.py`)
+
+`enable_volcanic_aerosols = true` 時、成層圏 $\mathrm{SO}_2$ 注入は単発パルス（`volcanic_mode = "pulse"`）、内蔵 CMIP7 v2.2.1 歴史噴火カタログ 1750–2023（`volcanic_mode = "cmip7_historical"`、各噴火質量 $M_{\mathrm{SO_2},k}$ をガウス緯度重み $w_{\mathrm{lat},k} = \exp[-0.5((\phi - \phi_k)/\sigma_\phi)^2]$ で空間配分）、外部 CSV カタログ（`volcanic_mode = "csv"`）、および連続 SAI 注入（`sai_so2_tg_yr > 0`）に対応する。酸化時定数 $\tau_{\mathrm{ox}} = k_1^{-1} = 35$ 日の成層圏 $\mathrm{SO}_2$ と沈降時定数 $\tau_{\mathrm{set}} = k_2^{-1} = 1.10$ 年・分子量比 $\alpha_m = 98.08/64.066$ の硫酸エアロゾル $\mathrm{H}_2\mathrm{SO}_4$ を厳密 2 段 Bateman 解析解で積分し、Brewer–Dobson 水平拡散（$K_h \le 6\times 10^5\ \mathrm{m^2\ s^{-1}}$）および $40\ \mathrm{hPa}$ 中心対数気圧鉛直プルームから光学特性（$\mathrm{MEE}_{\mathrm{SW}} = 3400, \omega=0.998, g=0.72, k_{\mathrm{LW}} = 135$）と表面積密度 $\mathrm{SAD}$ を求める。太陽周期（`enable_solar_cycle = true`）では、`solar_mode = "analytic"` が 11 年シュワーベ正弦波（Lean et al., 2005; 既定振幅 $A_{\mathrm{TSI}} = 1.0\ \mathrm{W\ m^{-2}}$）を適用し、`solar_mode = "cmip7_historical"`（SOLARIS-HEPPA 1850–2100）および `"csv"` が表値 $\mathrm{TSI}(t)$ と成層圏 UV 光解離倍率 $s_{\mathrm{UV}}(t)$ を線形補間する：
 
 $$
 \begin{aligned}
 S^{n+1} &= S^n e^{-k_1\Delta t}, \qquad A^{n+1} = A^n e^{-k_2\Delta t} + S^n\,\alpha_m\frac{k_1}{k_1 - k_2}\left(e^{-k_2\Delta t} - e^{-k_1\Delta t}\right), \\
-\Delta\mathrm{TSI} &= 0.5\,A_{\mathrm{TSI}}\sin\varphi, \qquad s_{\mathrm{UV}} = 1 + 0.015\,A_{\mathrm{TSI}}\sin\varphi
+\Delta\mathrm{TSI}_{\mathrm{ana}} &= 0.5\,A_{\mathrm{TSI}}\sin\varphi, \qquad s_{\mathrm{UV,ana}} = 1 + 0.015\,A_{\mathrm{TSI}}\sin\varphi, \\
+\Delta\mathrm{TSI}_{\mathrm{tab}}(t) &= \mathrm{TSI}(t) - S_{0,\mathrm{base}}, \qquad s_{\mathrm{UV,tab}}(t) = \operatorname{clamp}\!\big(s_{\mathrm{UV}}(t),\ 0.85,\ 1.15\big)
 \end{aligned} \tag{10.5}
 $$
 
-### 10.6 大気 $\mathrm{CO}_2$ (`co2_mode`)・予報 $\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$・ケイ酸塩風化 (`co2_forcing.py`, `prognostic_co2.py`, `trace_gas_cycle.py`, `planetary_geochem.py`)
+### 10.6 大気 $\mathrm{CO}_2$ (`co2_mode`)・非 $\mathrm{CO}_2$ 温室効果ガス (`ghg_mode`)・予報 $\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$・ケイ酸塩風化 (`co2_forcing.py`, `ghg_forcing.py`, `prognostic_co2.py`, `trace_gas_cycle.py`, `planetary_geochem.py`)
 
-`[forcing] co2_mode` により以下の 4 モードから選択できる。
+`[forcing] co2_mode` により以下の 5 モードから選択できる。
 
 | `co2_mode` | 動作仕様 | 利点 | 制約・留意点 |
 | :--- | :--- | :--- | :--- |
 | `"constant"` *(既定)* | 固定値 `co2_ppmv` | 放射強制力を厳密一定に保て、平衡気候感度・産業革命前スピンアップに適する。 | 炭素循環から大気 $\mathrm{CO}_2$ への双方向フィードバックは閉じない。 |
 | `"scenario"` | NOAA・CMIP5 RCP・CMIP6 SSP・80 万年南極氷床コアなど 25 種シナリオを `float64` 線形補間 | CMIP 濃度駆動実験・歴史再現・氷期サイクル強制を即座に実行できる。 | 濃度は外部処方であり、陸域・海洋炭素吸収の応答は大気濃度へ帰還しない。 |
+| `"1pct_co2"` | 初期値 `co2_ppmv` から年率 $1\%$ 複利漸増する解析ランプ | 外部データ表なしで 70 年倍増・140 年 4 倍増の標準 CMIP DECK 過渡気候応答実験を実行できる。 | 濃度推移は外部規定であり炭素循環の帰還を受けない。 |
 | `"csv"` | 外部指定 `(year, co2_ppmv)` CSV ファイルを補間 | 独自の古気候時系列やステップ/パルス濃度実験を柔軟に構築できる。 | ユーザが CSV ファイルを用意する必要がある。 |
 | `"prognostic"` | 排出駆動の閉ループ全球炭素収支（任意で 3D FCT 移流を結合） | 陸域 $\mathrm{NBP}$・海洋 $f_{g\mathrm{CO_2}}$・ケイ酸塩風化・火山/人為排出の完全な炭素–気候フィードバック（C4MIP）を再現できる。 | 陸域・海洋炭素プールが未平衡のまま開始すると初期ドリフトが大気 $\mathrm{CO}_2$ 濃度へ伝播するため事前スピンアップを要する。 |
+
+`co2_mode = "1pct_co2"` では基準濃度 $[\mathrm{CO}_2]_0$ から経過年数 $t_{\mathrm{yr}}$ に応じて次式で更新される：
+
+$$
+[\mathrm{CO}_2](t_{\mathrm{yr}}) = [\mathrm{CO}_2]_0 \, (1.01)^{\max(t_{\mathrm{yr}},\,0)} \tag{10.6b}
+$$
+
+また `ghg_mode = "scenario"` または `"csv"`（`src/aoba/ghg_forcing.py`）では、カレンダー補間されたメタン $[\mathrm{CH}_4]$、一酸化二窒素 $[\mathrm{N}_2\mathrm{O}]$、CFC-12 等価ハロカーボン $[\mathrm{CFC\text{-}12}_{\mathrm{eq}}]$（$\mathrm{ppbv}$）、および等価有効成層圏塩素 $\mathrm{EESC}$ が放射伝達（`ch4_ppmv`, `n2o_ppmv`, `cfc12eq_ppbv`）と極域成層圏オゾン光化学（`eesc_ppbv`）を同時駆動する。`rad_scheme != "rrtmgp"` 選択時、ハロカーボン長波窓領域放射強制 $\Delta F_{\mathrm{CFC}} = 0.32\,\max([\mathrm{CFC\text{-}12}_{\mathrm{eq}}], 0)$（$\mathrm{W\ m^{-2}}$; Hodnebrog et al., 2020）は上向き長波放射 $\mathrm{OLR}$ を低減するとともに、下向き地表面長波フラックス（$f_{\mathrm{sfc}} = 0.65$）と気圧加重対流圏放射加熱率へエネルギー厳密保存的に配分される：
+
+$$
+\begin{aligned}
+\Delta F_{\mathrm{TOA}} &= \mathrm{OLR}_0 - \max(\mathrm{OLR}_0 - \Delta F_{\mathrm{CFC}},\ 10), \qquad \Delta F_{\mathrm{sfc}} = \min\!\left(0.65\,\Delta F_{\mathrm{CFC}},\ \frac{\Delta F_{\mathrm{TOA}}}{\max(\varepsilon_s, 0.1)}\right), \\
+\Delta Q_{\mathrm{rad},k} &= \frac{(\Delta F_{\mathrm{TOA}} - \varepsilon_s\Delta F_{\mathrm{sfc}})\,w_{\mathrm{trop},k}}{\rho_{d,k}\Delta z_k c_{pd}\sum_m w_{\mathrm{trop},m}}, \qquad w_{\mathrm{trop},k} = \rho_{d,k}\Delta z_k\,\sigma\!\left(\frac{p_k - 20000}{5000}\right)
+\end{aligned} \tag{10.6c}
+$$
+
+ここで $\varepsilon_s$ は地表面射出率、$\sigma(\cdot)$ は成層圏と切り分けて対流圏（$p \gtrsim 200\ \mathrm{hPa}$）へ残余エネルギー捕捉を配分するロジスティック関数であり、すべての時間刻みで気柱エネルギー収支が厳密に閉じる。
 
 `co2_mode = "prognostic"` では全球炭素収支（換算質量 $M_{\mathrm{ppmv}} = 2.124\ \mathrm{Pg\ C\ ppmv^{-1}}$）を `float64` で厳密保存積分し、任意 3D $\mathrm{CO}_2$ 移流場は地表フラックス注入・陰的 PBL 混合ののち全球質量ロック補正を行う：
 
@@ -2226,16 +2280,16 @@ $$
 
 ---
 
-## 12. 一元 329 パラメータ TOML レジストリ・診断（Köppen–Geiger / CMIP7）・Zarr v3・AOBA Studio
+## 12. 一元 422 パラメータ TOML レジストリ・診断（Köppen–Geiger / CMIP7）・Zarr v3・AOBA Studio
 
 ### 12.1 単一 TOML 設定管理・融合 GPU カーネル・ネイティブ Zarr v3 出力
 
-全 14 セクション・329 パラメータが [`config/aoba_default.toml`](../config/aoba_default.toml)（`src/aoba/params.py`）に集約され、全 329 ユニークキーの日英物理解説が [`src/aoba/param_docs.py`](../src/aoba/param_docs.py) で、13 本の即実行プリセットが `config/presets/` で管理されている。ハードウェア可搬 `float32` 実行（`src/aoba/runtime.py` による `cuda` $\to$ `mps` $\to$ `cpu` 自動切替）では、全 122 本の単一ソース融合 Metal カーネル（`kernels.py`, `kernels_physics.py`, `kernels_extra.py`, `kernels_esm.py`）を `kernels_cuda.py` でネイティブ CUDA C++17 へ自動変換し、自動 Super-Block CUDA Graph 記録・再生と合わせて鉛直三重対角解法・沈降・放射・微物理・陽的バルク発雷・CRM サブサイクル・EVP 海氷・順圧海洋サブサイクルおよび OSSP ML 特徴抽出・保存クロージャ・空間ヘッドをステップ途中 CPU–GPU 同期ゼロで実行する。モデルコアの全履歴出力（`src/aoba/io_zarr.py`）は CF-1.11 / UGRID-1.0 準拠の Zarr v3（`mesh.zarr`, `monthly.zarr`, `snapshots.zarr`, 選択時 `cmip7_monthly.zarr` / `cmip7_fx.zarr`）、日別全球診断 `daily_global.csv` および原子的チェックポイント `restart.pt` / `restart_mid.pt`（水平・鉛直解像度間の汎用球面・静水圧再補間対応、`scripts/run_g5_30yr.py --reset-ossp` による OSSP 代理重みのクリーン初期化対応）を使用する。
+全 24 セクション・422 ユニークパラメータ（重複項目 `days_per_year` を含む延べ 423 エントリ）が [`config/aoba_default.toml`](../config/aoba_default.toml)（`src/aoba/params.py`）に集約され、全 422 キーの日英物理解説が [`src/aoba/param_docs.py`](../src/aoba/param_docs.py) で、17 本の即実行プリセットが `config/presets/`（`src/aoba/` 内全 62 モジュール）で管理されている。ハードウェア可搬 `float32` 実行（`src/aoba/runtime.py` による `cuda` $\to$ `mps` $\to$ `cpu` 自動切替）では、全 124 本の単一ソース融合 Metal カーネル（`kernels.py`, `kernels_physics.py`, `kernels_extra.py`, `kernels_esm.py`）を `kernels_cuda.py` でネイティブ CUDA C++17 へ自動変換し、自動 Super-Block CUDA Graph 記録・再生と合わせて鉛直三重対角解法・沈降・放射・微物理・陽的バルク発雷・CRM サブサイクル・EVP 海氷・順圧海洋サブサイクルおよび OSSP ML 特徴抽出・保存クロージャ・空間ヘッドをステップ途中 CPU–GPU 同期ゼロで実行する。モデルコアの全履歴出力（`src/aoba/io_zarr.py`）は CF-1.11 / UGRID-1.0 準拠の Zarr v3（`mesh.zarr`, `monthly.zarr`, `snapshots.zarr`, 選択時 `cmip7_monthly.zarr` / `cmip7_fx.zarr`）、日別全球診断 `daily_global.csv` および原子的チェックポイント `restart.pt` / `restart_mid.pt`（水平・鉛直解像度間の汎用球面・静水圧再補間対応、`scripts/run_g5_30yr.py --reset-ossp` による OSSP 代理重みのクリーン初期化対応）を使用する。
 
 | TOML セクション | 項目数 | 管轄領域 |
 | :--- | ---: | :--- |
 | `[grid]` | 16 | SCVT `glevel`、鉛直層 `nz`/`z_top`、CRM `(nx, ny, dx)`、時間刻み、チャンク設定 |
-| `[forcing]` | 101 | 全選択制スキーム（`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `planet_preset`）、OSSP 自己蒸留・シャドウ診断、軌道・暦法、ESM スイッチ（任意 `enable_red_sprites` 含む） |
+| `[forcing]` | 125 | 全選択制スキーム（`rad_scheme`, `microphysics_scheme`, `lightning_scheme`, `ocean_mode`, `o3_mode`, `co2_mode`, `ghg_mode`, `solar_mode`, `volcanic_mode`, `planet_preset`）、LULCC/人為強制、OSSP 自己蒸留、軌道・暦法、ESM スイッチ |
 | `[icesheet]` | 5 | 動的 SIA 氷床有効化、EMA 時定数、加速倍率、アイソスタシー時定数 |
 | `[output]` | 27 | Zarr v3 出力間隔・分割方式、CSV、月末リスタート、CMIP7 出力 |
 | `[constants]` | 26 | 惑星半径・重力・気体定数・潜熱・海水/海氷基礎定数 |
@@ -2248,6 +2302,16 @@ $$
 | `[orography]` | 3 | Lott–Miller ブロッキング臨界高度・抗力係数・山岳波振幅係数 |
 | `[gravity_wave]` | 11 | 前線・対流起源非地形性重力波スペクトル定数 |
 | `[icesheet_physics]` | 5 | 氷・マントル密度、Glen 係数 $A$、マスク切替閾値、氷厚上限 |
+| `[dust]` | 13 | 鉱物ダスト摩擦速度閾値・放出スケーリング・光学/洗浄定数 |
+| `[aerosols]` | 10 | 海塩・硫酸塩・BC/OC 沈降・乾性沈着・光学特性定数 |
+| `[land_carbon]` | 8 | 陸域炭素配分・回転率・山火事燃料定数 |
+| `[ocean_bgc]` | 9 | FlexPFT 海洋生物地球化学成長率・亜酸素閾値・窒素固定・石灰化定数 |
+| `[ozone_chemistry]` | 7 | オゾン光化学生成/消失係数および対流圏 $\mathrm{HO}_2$ 消失時定数 |
+| `[lakes]` | 6 | 動的湖沼 FLake 熱力学・深さ/面積上限・湖氷積雪熱定数 |
+| `[lightning]` | 5 | 非誘導帯電および $\mathrm{LNO}_x$ 生成収率定数 |
+| `[mesosphere]` | 5 | 高トップ非 LTE $\mathrm{CO}_2$・UV 加熱・分子拡散閾値高度定数 |
+| `[water_isotopes]` | 6 | 水安定同位体平衡・動的分別定数 |
+| `[ossp]` | 1 | オンライン代理スーパーパラメタリゼーション閉合/学習調整定数 |
 
 ### 12.2 30 区分 Köppen–Geiger 気候分類と CMIP7 ESM-BCV 診断 (`src/aoba/koppen.py`, `src/aoba/cmip7_diag.py`)
 
@@ -2256,4 +2320,4 @@ $$
 
 ### 12.3 AOBA Studio ワークベンチ (`scripts/aoba_config_gui.py`)
 
-ローカル Web アプリケーション（`python scripts/aoba_config_gui.py --port 8765`）により、全 329 パラメータの日英解説・列挙型ドロップダウン編集・実験プリセット適用、同期回転 3 地球儀（`T₂`, `Precip`, 10 種 ESM 診断場）と観測基準範囲（ERA5, CERES EBAF, GPCP, MODIS, NSIDC）対比、および KaTeX 数式組版（オフライン時は内蔵再帰下降レンダラへ自動フォールバック）＋SVG 概念図付き内蔵ドキュメントビューアを提供する。
+ローカル Web アプリケーション（`python scripts/aoba_config_gui.py --port 8765`）により、全 422 パラメータの日英解説・列挙型ドロップダウン編集・全 17 実験プリセット適用、同期回転 3 地球儀（`T₂`, `Precip`, 10 種 ESM 診断場）と観測基準範囲（ERA5, CERES EBAF, GPCP, MODIS, NSIDC）対比、および KaTeX 数式組版（オフライン時は内蔵再帰下降レンダラへ自動フォールバック）＋SVG 概念図付き内蔵ドキュメントビューアを提供する。

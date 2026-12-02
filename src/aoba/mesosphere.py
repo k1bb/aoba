@@ -144,21 +144,35 @@ def compute_mesospheric_nlte_radiation(
     mu0: torch.Tensor,               # [M] cosine of solar zenith angle [-]
     co2_ppmv: float = CO2_REF_PPMV,
     uv_solar_scale: float = 1.0,
-) -> torch.Tensor:
+    *,
+    k_start: int = 0,
+    return_fluxes: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Blend Fomichev (1998) non-LTE CO2 15 um cooling & Strobel (1978) UV heating above ~60 km.
 
     Uses a smooth log-pressure blend `w_nlte = sigmoid((log10(0.5 hPa) - log10(p_hPa)) / 0.35)`
     which is `< 0.005` below ~45 km (`p > 1.5 hPa`, preserving tropospheric and stratospheric
     radiative balance untouched) and approaches `1.0` above ~68 km (`p < 0.08 hPa`).
+    When `return_fluxes=True`, also returns `(dF_sw, dF_lw)` [W m^-2] TOA energy-balance increments
+    matching the integrated heating change `sum(rho_d * dz_c * cp_d * (q_out - q_rad_lte))`.
     """
-    p_pa = torch.clamp(pres_c, min=0.05)
+    nz_full = int(q_rad_lte.shape[0])
+    ks = max(0, min(int(k_start), max(nz_full - 1, 0)))
+    q_lte_s = q_rad_lte[ks:]
+    pres_s = pres_c[ks:]
+    temp_s = temp_c[ks:]
+    rho_s = rho_d[ks:]
+    dz_s = dz_c[ks:]
+    o3_s = o3_vmr[ks:]
+
+    p_pa = torch.clamp(pres_s, min=0.05)
     p_hpa = p_pa * 0.01
     # Smooth log-pressure blend centered at 0.35 hPa (~57 km): strictly < 1e-4 below 40 km (> 3 hPa),
     # > 0.97 above 67 km (< 0.08 hPa), keeping troposphere & stratosphere LTE radiation untouched.
     log10_p = torch.log10(torch.clamp(p_hpa, min=1.0e-4))
     w_nlte = torch.sigmoid((-0.45593 - log10_p) / 0.18) * torch.sigmoid((2.5 - p_hpa) / 0.35)
 
-    t_k = torch.clamp(temp_c, min=110.0, max=330.0)
+    t_k = torch.clamp(temp_s, min=110.0, max=330.0)
     m_cm3 = (p_pa / (K_BOLTZMANN * t_k)) * 1.0e-6  # [molec cm^-3]
 
     # 1. Fomichev et al. (1998) Non-LTE CO2 15 um Cooling [K s^-1]
@@ -188,14 +202,14 @@ def compute_mesospheric_nlte_radiation(
     is_day = (mu0_pos > 1.0e-4).to(pres_c.dtype)
     amf = 35.0 / torch.sqrt(1224.0 * mu0_pos * mu0_pos + 1.0)
 
-    dm = torch.clamp(rho_d * dz_c, min=1.0e-7)
+    dm = torch.clamp(rho_s * dz_s, min=1.0e-7)
     dn_air = (dm / M_AIR_KG_MOLEC) * 1.0e-4
     n_o2_above = O2_VMR * (p_pa / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4
     # Daytime odd-oxygen photochemical partitioning O/O3 = J_O3 / (k2 * [O2] * [M]^2) (Brasseur & Solomon 2005, Eq. 5.10)
     # In the sunlit upper mesosphere (>62 km), photolysis rapidly converts O3 into atomic O, sharply lowering daytime O3 heating.
     k2_rec = 6.0e-34 * torch.pow(300.0 / t_k, 2.4)
     o_over_o3_day = 8.5e-3 / torch.clamp(k2_rec * (O2_VMR * m_cm3) * m_cm3, min=1.0e-30)
-    o3_day = torch.clamp(o3_vmr, min=0.0, max=2.5e-5) / (1.0 + o_over_o3_day)
+    o3_day = torch.clamp(o3_s, min=0.0, max=2.5e-5) / (1.0 + o_over_o3_day)
     dn_o3 = torch.clamp(o3_day, min=1.0e-10) * dn_air
     dn_o3_rev = torch.flip(dn_o3, dims=[0])
     n_o3_top = torch.clamp(o3_day[-1:], min=1.0e-10) * (p_pa[-1:] / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4 * 0.5
@@ -217,7 +231,27 @@ def compute_mesospheric_nlte_radiation(
     )
 
     q_rad_meso = torch.clamp(q_co2_cool + q_uv_o3 + q_uv_o2, min=-6.0e-4, max=6.0e-4)  # +-52 K/day physical ceiling
-    return (1.0 - w_nlte) * q_rad_lte + w_nlte * q_rad_meso
+    q_nlte_s = (1.0 - w_nlte) * q_lte_s + w_nlte * q_rad_meso
+    if ks == 0:
+        q_out = q_nlte_s
+    else:
+        q_out = q_rad_lte.clone()
+        q_out[ks:] = q_nlte_s
+    if not return_fluxes:
+        return q_out
+    dq_tot = q_nlte_s - q_lte_s
+    q_uv_tot = q_uv_o3 + q_uv_o2
+    q_raw_tot = q_co2_cool + q_uv_tot
+    clamp_scale = torch.where(
+        q_raw_tot.abs() > 1.0e-12,
+        torch.clamp(q_rad_meso / torch.where(q_raw_tot >= 0.0, torch.clamp(q_raw_tot, min=1.0e-12), torch.clamp(q_raw_tot, max=-1.0e-12)), 0.0, 1.0),
+        torch.ones_like(q_raw_tot),
+    )
+    dq_sw = w_nlte * (q_uv_tot * clamp_scale)
+    dq_lw = dq_tot - dq_sw
+    df_sw = (dm * dq_sw * C.CP_D).sum(dim=0)
+    df_lw = -(dm * dq_lw * C.CP_D).sum(dim=0)
+    return q_out, df_sw, df_lw
 
 
 # AOBA Formulation Eq. (10.2b)
@@ -233,81 +267,115 @@ def apply_mesospheric_molecular_diffusion(
     dt: float,
     *,
     k_start: int = 0,
+    edges_on_cell: torch.Tensor | None = None,
+    area_e: torch.Tensor | None = None,
+    area_c: torch.Tensor | None = None,
+    edge_sign_on_cell: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Implicit conservation-preserving molecular viscosity & thermal diffusion in upper mesosphere (>60 km).
 
     Uses Sutherland's law `mu(T) = 1.458e-6 * T^1.5 / (T + 110.4)` and solves the increment-form
     implicit tridiagonal system `(I + L) dq = -L q` on both cell-centered `theta_m` (mass-weighted)
     and edge-centered `u_edge` (unconditionally stable, zero Forward Euler, float32-safe).
+    When mesh edge geometry `(edges_on_cell, area_e, area_c)` is provided, converts dissipated
+    kinetic energy conservatively into local thermal heating so total `KE + cp*T` is preserved.
     """
     nz, nc = rho_d.shape
     if nz < 3:
         return theta_m, u_edge
     ks = max(0, min(int(k_start), nz - 3))
     if can_use_crm_metal(rho_d) and (nz - ks) <= 64 and rho_d.numel() > 0:
-        return dispatch_meso_mol_diff_metal(
+        thm_out, ue_out = dispatch_meso_mol_diff_metal(
             rho_d=rho_d, theta_m=theta_m, u_edge=u_edge,
             z_c=z_c, dz_c=dz_c, temp_c=temp_c, c0=c0, c1=c1,
             dt=dt, k_start=ks, prandtl_mol=PRANDTL_MOL,
         )
-    rho_s = rho_d[ks:]
-    thm_s = theta_m[ks:]
-    ue_s = u_edge[ks:]
-    z_s = z_c[ks:]
-    dz_s = dz_c[ks:]
-    t_s = temp_c[ks:]
+    else:
+        rho_s = rho_d[ks:]
+        thm_s = theta_m[ks:]
+        ue_s = u_edge[ks:]
+        z_s = z_c[ks:]
+        dz_s = dz_c[ks:]
+        t_s = temp_c[ks:]
 
-    # Sutherland dynamic viscosity [Pa s] & density-scaled kinematic viscosity nu_mol = mu / rho [m^2 s^-1]
-    t_safe = torch.clamp(t_s, min=110.0, max=350.0)
-    mu_dyn = 1.458e-6 * torch.pow(t_safe, 1.5) / (t_safe + 110.4)
-    # Smoothly activate above 60 km so lower atmosphere relies purely on MYNN/Smagorinsky turbulence
-    w_mol_c = torch.sigmoid((z_s * 1.0e-3 - 62.0) / 4.0)
-    # Cap nu_mol at 40 m^2 s^-1 (physical at ~90 km) for clean numerical conditioning
-    nu_c = torch.clamp(mu_dyn / torch.clamp(rho_s, min=1.0e-7), max=40.0) * w_mol_c
-    kappa_c = nu_c / PRANDTL_MOL
+        # Sutherland dynamic viscosity [Pa s] & density-scaled kinematic viscosity nu_mol = mu / rho [m^2 s^-1]
+        t_safe = torch.clamp(t_s, min=110.0, max=350.0)
+        mu_dyn = 1.458e-6 * torch.pow(t_safe, 1.5) / (t_safe + 110.4)
+        # Smoothly activate above 60 km so lower atmosphere relies purely on MYNN/Smagorinsky turbulence
+        w_mol_c = torch.sigmoid((z_s * 1.0e-3 - 62.0) / 4.0)
+        # Cap nu_mol at 40 m^2 s^-1 (physical at ~90 km) for clean numerical conditioning
+        nu_c = torch.clamp(mu_dyn / torch.clamp(rho_s, min=1.0e-7), max=40.0) * w_mol_c
+        kappa_c = nu_c / PRANDTL_MOL
 
-    def _implicit_vdiff_increment(q: torch.Tensor, rho: torch.Tensor, dz: torch.Tensor, k_diff: torch.Tensor) -> torch.Tensor:
-        dm = torch.clamp(rho * dz, min=1.0e-7)
-        rho_int = 0.5 * (rho[:-1] + rho[1:])
-        k_int = 0.5 * (k_diff[:-1] + k_diff[1:])
-        dz_int = torch.clamp(0.5 * (dz[:-1] + dz[1:]), min=10.0)
-        c_int = float(dt) * (rho_int * k_int / dz_int)  # [Nz_s-1, N] [kg m^-2]
+        def _implicit_vdiff_increment(q: torch.Tensor, rho: torch.Tensor, dz: torch.Tensor, k_diff: torch.Tensor) -> torch.Tensor:
+            dm = torch.clamp(rho * dz, min=1.0e-7)
+            rho_int = 0.5 * (rho[:-1] + rho[1:])
+            k_int = 0.5 * (k_diff[:-1] + k_diff[1:])
+            dz_int = torch.clamp(0.5 * (dz[:-1] + dz[1:]), min=10.0)
+            c_int = float(dt) * (rho_int * k_int / dz_int)  # [Nz_s-1, N] [kg m^-2]
 
-        # Increment form: (I + L) dq = -L q, guaranteeing zero ULP conservation drift where c_int/dm << 1e-7
-        inv_dm = 1.0 / dm
-        dl = torch.zeros_like(q)
-        du = torch.zeros_like(q)
-        diag = torch.ones_like(q)
-        rhs = torch.zeros_like(q)
+            # Increment form: (I + L) dq = -L q, guaranteeing zero ULP conservation drift where c_int/dm << 1e-7
+            inv_dm = 1.0 / dm
+            dl = torch.zeros_like(q)
+            du = torch.zeros_like(q)
+            diag = torch.ones_like(q)
+            rhs = torch.zeros_like(q)
 
-        flux0 = c_int * (q[1:] - q[:-1])  # [Nz_s-1, N]
-        dl[1:] = -c_int * inv_dm[1:]
-        du[:-1] = -c_int * inv_dm[:-1]
-        diag[:-1] = diag[:-1] + c_int * inv_dm[:-1]
-        diag[1:] = diag[1:] + c_int * inv_dm[1:]
-        rhs[:-1] = rhs[:-1] + flux0 * inv_dm[:-1]
-        rhs[1:] = rhs[1:] - flux0 * inv_dm[1:]
+            flux0 = c_int * (q[1:] - q[:-1])  # [Nz_s-1, N]
+            dl[1:] = -c_int * inv_dm[1:]
+            du[:-1] = -c_int * inv_dm[:-1]
+            diag[:-1] = diag[:-1] + c_int * inv_dm[:-1]
+            diag[1:] = diag[1:] + c_int * inv_dm[1:]
+            rhs[:-1] = rhs[:-1] + flux0 * inv_dm[:-1]
+            rhs[1:] = rhs[1:] - flux0 * inv_dm[1:]
 
-        dq = solve_tridiagonal_batched(dl, diag, du, rhs)
-        return q + dq
+            dq = solve_tridiagonal_batched(dl, diag, du, rhs)
+            return q + dq
 
-    # Banks & Kockarts (1973): Fourier-law molecular thermal conduction acts on sensible temperature T
-    # (conserving column enthalpy sum(rho * dz * cp * T) with zero spurious downward pumping in an
-    # isothermal stratified mesosphere where theta_m grows exponentially with height).
-    t_new = _implicit_vdiff_increment(t_safe, rho_s, dz_s, kappa_c)
-    dt_mol = t_new - t_safe
-    thm_top = torch.clamp(thm_s + dt_mol * (thm_s / t_safe), min=150.0, max=50000.0)
+        # Banks & Kockarts (1973): Fourier-law molecular thermal conduction acts on sensible temperature T
+        # (conserving column enthalpy sum(rho * dz * cp * T) with zero spurious downward pumping in an
+        # isothermal stratified mesosphere where theta_m grows exponentially with height).
+        t_new = _implicit_vdiff_increment(t_safe, rho_s, dz_s, kappa_c)
+        dt_mol = t_new - t_safe
+        thm_top = torch.clamp(thm_s + dt_mol * (thm_s / t_safe), min=150.0, max=50000.0)
 
-    # Edge-averaged rho, dz, and nu for horizontal momentum molecular viscosity
-    rho_e = 0.5 * (rho_s[:, c0] + rho_s[:, c1])
-    dz_e = 0.5 * (dz_s[:, c0] + dz_s[:, c1])
-    nu_e = 0.5 * (nu_c[:, c0] + nu_c[:, c1])
-    ue_top = _implicit_vdiff_increment(ue_s, rho_e, dz_e, nu_e)
-    if ks == 0:
-        return thm_top, ue_top
-    thm_new = torch.cat([theta_m[:ks], thm_top], dim=0)
-    u_edge_new = torch.cat([u_edge[:ks], ue_top], dim=0)
-    return thm_new, u_edge_new
+        # Edge-averaged rho, dz, and nu for horizontal momentum molecular viscosity
+        rho_e = 0.5 * (rho_s[:, c0] + rho_s[:, c1])
+        dz_e = 0.5 * (dz_s[:, c0] + dz_s[:, c1])
+        nu_e = 0.5 * (nu_c[:, c0] + nu_c[:, c1])
+        ue_top = _implicit_vdiff_increment(ue_s, rho_e, dz_e, nu_e)
+        if ks == 0:
+            thm_out, ue_out = thm_top, ue_top
+        else:
+            thm_out = torch.cat([theta_m[:ks], thm_top], dim=0)
+            ue_out = torch.cat([u_edge[:ks], ue_top], dim=0)
+
+    if edges_on_cell is not None and area_e is not None and area_c is not None:
+        rho_s = rho_d[ks:]
+        dz_s = dz_c[ks:]
+        t_s = torch.clamp(temp_c[ks:], min=110.0, max=350.0)
+        dm_e = 0.5 * (rho_s[:, c0] + rho_s[:, c1]) * 0.5 * (dz_s[:, c0] + dz_s[:, c1])
+        u_old_s = u_edge[ks:]
+        u_new_s = ue_out[ks:]
+        du2_e = dm_e * (u_old_s * u_old_s - u_new_s * u_new_s)  # [nz_s, n_edges]
+        if edge_sign_on_cell is not None:
+            valid_ce = (edge_sign_on_cell != 0.0).to(dtype=rho_d.dtype)
+        else:
+            slot_id = torch.arange(edges_on_cell.shape[1], device=edges_on_cell.device).unsqueeze(0)
+            valid_ce = ((slot_id < 5) | (edges_on_cell != 0)).to(dtype=rho_d.dtype)
+        w_ce = 0.25 * valid_ce * (area_e[edges_on_cell] / torch.clamp(area_c.unsqueeze(1), min=1.0))  # [nc, 6]
+        dke_cell = torch.clamp((du2_e[:, edges_on_cell] * w_ce.unsqueeze(0)).sum(dim=-1), min=0.0)
+        dm_c = torch.clamp(rho_s * dz_s, min=1.0e-7)
+        dt_ke = dke_cell / (dm_c * C.CP_D)
+        thm_s_cur = thm_out[ks:]
+        thm_ke = torch.clamp(thm_s_cur + dt_ke * (theta_m[ks:] / t_s), min=150.0, max=50000.0)
+        if ks == 0:
+            thm_out = thm_ke
+        else:
+            thm_out = thm_out.clone()
+            thm_out[ks:] = thm_ke
+
+    return thm_out, ue_out
 
 
 # AOBA Formulation Eq. (10.2c)
@@ -331,6 +399,7 @@ def step_prognostic_nox(
     sprite_z_stop_km: torch.Tensor | None = None,
     solar_uv_scale: float = 1.0,
     k_meso_start: int = 0,
+    forcing_4: torch.Tensor | None = None,
 ) -> None:
     """Advance prognostic 3D `q_nox` [mol mol^-1] and diagnose Noctilucent Clouds (NLC / PMC).
 
@@ -348,6 +417,7 @@ def step_prognostic_nox(
             sprite_z_stop_km=sprite_z_stop_km,
             solar_uv_scale=solar_uv_scale,
             k_meso_start=k_meso_start,
+            forcing_4=forcing_4,
         )
         nox.q_nox = q_new
         nox.nox_meso_ppbv = nox_ppbv
@@ -372,7 +442,19 @@ def step_prognostic_nox(
     p_nox = torch.zeros_like(q0)
 
     # 1a. Stratospheric N2O + O(1D) -> 2 NO production balancing ~15-day strat relaxation to bg profile
-    nox_bg = _background_nox_profile_vmr(pres_c, n2o_ppmv=n2o_ppmv)
+    if forcing_4 is not None:
+        f4_t = forcing_4.to(device=pres_c.device, dtype=pres_c.dtype).reshape(4)
+        n2o_eff: float | torch.Tensor = f4_t[0]
+        uv_eff: float | torch.Tensor = f4_t[3]
+        n2o_scale = torch.clamp(n2o_eff, min=0.01) / N2O_PI_PPMV
+        p_hpa_s = torch.clamp(p_hpa, min=0.05)
+        nox_bg = (
+            5.4e-9 * n2o_scale * torch.exp(-((torch.log(p_hpa_s / 6.0)) / 1.65) ** 2) * f_strat
+            + 6.0e-10 * torch.sigmoid((0.5 - p_hpa_s) / 0.25)
+        )
+    else:
+        uv_eff = float(solar_uv_scale)
+        nox_bg = _background_nox_profile_vmr(pres_c, n2o_ppmv=n2o_ppmv)
     k_strat_relax = (1.0 / (20.0 * C.SECONDS_PER_DAY)) * f_strat * (1.0 - f_meso)
     p_nox = p_nox + k_strat_relax * nox_bg
 
@@ -412,7 +494,7 @@ def step_prognostic_nox(
     has_upper = (z_km[-1:] > 70.0).to(q0.dtype)
     w_epp_norm = has_upper * w_epp_m / torch.clamp(w_epp_m.sum(dim=0, keepdim=True), min=1.0e-6)
     polar_cap = torch.pow(torch.abs(torch.sin(lat_cell)), 4.0).unsqueeze(0)
-    mol_epp = (EPP_NOX_POLAR_MOL_M2S / AVOGADRO) * float(solar_uv_scale) * (0.05 + 0.95 * polar_cap)
+    mol_epp = (EPP_NOX_POLAR_MOL_M2S / AVOGADRO) * uv_eff * (0.05 + 0.95 * polar_cap)
     p_nox = p_nox + (mol_epp * w_epp_norm) / torch.clamp(mol_air_col, min=1.0e-6)
 
     # 2. Loss rates L_nox [s^-1]

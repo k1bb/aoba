@@ -2097,7 +2097,7 @@ def train_student_online(
         sm_fresh_b = None
         tm_fresh_b = None
 
-    use_cuda_bf16 = x_fresh.device.type == "cuda"
+    use_cuda_bf16 = (x_fresh.device.type == "cuda") and torch.cuda.is_bf16_supported()
 
     def _one_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tpb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
@@ -2325,8 +2325,8 @@ def predict_student_columns(
         else:
             sc_all = sp_all = dt_cp_all = dq_cp_all = ug_all = None
 
-        use_cuda_amp = (dev.type == "cuda")
-        use_mps_amp = (dev.type == "mps")
+        use_cuda_amp = (dev.type == "cuda") and torch.cuda.is_bf16_supported()
+        use_mps_amp = False
         for i0 in range(0, n_s, chunk_size):
             i1 = min(i0 + chunk_size, n_s)
             if use_cuda_amp:
@@ -2334,13 +2334,6 @@ def predict_student_columns(
                     pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                     if want_sp and sm_i is not None:
                         sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
-            elif use_mps_amp:
-                x_mps = torch.clamp(x_i[i0:i1], -1.0e4, 1.0e4)
-                with torch.amp.autocast("mps", dtype=torch.float16):
-                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_mps)
-                    if want_sp and sm_i is not None:
-                        sm_mps = torch.clamp(sm_i[i0:i1], -1.0e4, 1.0e4)
-                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_mps)
             else:
                 pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                 if want_sp and sm_i is not None:
@@ -3008,7 +3001,7 @@ def read_distill_shadow_metrics(
 # 5. Paired Online Per-Subcolumn ICA Radiation Self-Distillation
 # ---------------------------------------------------------------------------
 _N_RAD_PROF_IN = 9    # (temp, ln_p, qv, qc, qi, dm_dry, o3, q_dust, tau_aero_sw)
-_N_RAD_SCAL_IN = 13   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot)
+_N_RAD_SCAL_IN = 14   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot, cfc12)
 _N_RAD_SCAL_OUT = 7   # (sw1_dir_f, sw1_dif_f, sw2_dir_f, sw2_dif_f, sw_atm_f, lw_dn_raw, olr_raw)
 
 
@@ -3032,22 +3025,24 @@ def extract_rad_distill_features(
     ch4_ppmv: float = 0.80825,
     n2o_ppmv: float = 0.27302,
     *,
+    cfc12eq_ppbv: float = 0.0,
     o3_vmr_c: torch.Tensor | None = None,
     q_dust_c: torch.Tensor | None = None,
     tau_aero_sw_c: torch.Tensor | None = None,
     cell_sub: int = 1,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build flat dimensionless per-subcolumn ICA radiation features `[M, 9*nz + 13]` plus `(cp_layer, s_inc)`."""
+    """Build flat dimensionless per-subcolumn ICA radiation features `[M, 9*nz + 14]` plus `(cp_layer, s_inc)`."""
     co2_f = math.log(max(float(co2_ppmv), 1.0) / 284.317)
     ch4_f = math.log(max(float(ch4_ppmv), 0.01) / 0.80825)
     n2o_f = math.log(max(float(n2o_ppmv), 0.01) / 0.27302)
+    cfc12_f = math.log1p(max(float(cfc12eq_ppbv), 0.0) / 0.5)
     if can_use_elem_metal(pres_c):
         return dispatch_rad_distill_extract_metal(
             pres_c=pres_c, temp_c=temp_c, dz_c=dz_c, rho_d_c=rho_d_c,
             qv_c=qv_c, qc_c=qc_c, qi_c=qi_c, t_sfc=t_sfc,
             alb_vd=alb_vd, alb_vf=alb_vf, alb_nd=alb_nd, alb_nf=alb_nf,
             emiss_sfc=emiss_sfc, mu0=mu0, s_toa=s_toa,
-            co2_f=co2_f, ch4_f=ch4_f, n2o_f=n2o_f,
+            co2_f=co2_f, ch4_f=ch4_f, n2o_f=n2o_f, cfc12_f=cfc12_f,
             o3_vmr_c=o3_vmr_c, q_dust_c=q_dust_c, tau_aero_sw_c=tau_aero_sw_c,
             cell_sub=cell_sub,
         )
@@ -3103,7 +3098,8 @@ def extract_rad_distill_features(
         torch.full((m_col,), ch4_f, device=dev, dtype=dtype),
         torch.full((m_col,), n2o_f, device=dev, dtype=dtype),
         torch.log1p(torch.clamp(cwp_tot, min=0.0) * 10.0),
-    ], dim=1)  # [M, 13]
+        torch.full((m_col,), cfc12_f, device=dev, dtype=dtype),
+    ], dim=1)  # [M, 14]
 
     prof_flat = prof.permute(2, 0, 1).reshape(m_col, _N_RAD_PROF_IN * nz)
     x = torch.cat([prof_flat, scal], dim=1).contiguous()
@@ -3755,38 +3751,47 @@ def predict_rad_student_columns(
 
     def _rad_pred_core(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         x_i, cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i = inp
-        qa_all = torch.empty((m_s, nz), device=dev, dtype=torch.float32)
-        sa_all = torch.empty((m_s, _N_RAD_SCAL_OUT), device=dev, dtype=torch.float32)
-        qb_all = torch.empty((m_s, nz), device=dev, dtype=torch.float32)
-        sb_all = torch.empty((m_s, _N_RAD_SCAL_OUT), device=dev, dtype=torch.float32)
+        q_rad_out = torch.empty((nz, m_s), device=dev, dtype=torch.float32)
+        sw1d_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        sw1f_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        sw2d_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        sw2f_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        lwd_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        olr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        asr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
+        unc_v = torch.empty((m_s,), device=dev, dtype=torch.float32)
 
-        use_cuda_amp = (dev.type == "cuda")
-        use_mps_amp = (dev.type == "mps")
+        use_cuda_amp = (dev.type == "cuda") and torch.cuda.is_bf16_supported()
         for i0 in range(0, m_s, chunk_size):
             i1 = min(i0 + chunk_size, m_s)
             if use_cuda_amp:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                     qa, sa, qb, sb = infer_net(x_i[i0:i1])
-            elif use_mps_amp:
-                x_mps = torch.clamp(x_i[i0:i1], -1.0e4, 1.0e4)
-                with torch.amp.autocast("mps", dtype=torch.float16):
-                    qa, sa, qb, sb = infer_net(x_mps)
             else:
                 qa, sa, qb, sb = infer_net(x_i[i0:i1])
-            qa_all[i0:i1] = qa.float()
-            sa_all[i0:i1] = sa.float()
-            qb_all[i0:i1] = qb.float()
-            sb_all[i0:i1] = sb.float()
+            qa_f, sa_f = qa.float(), sa.float()
+            qb_f, sb_f = qb.float(), sb.float()
+            q_mean_c = 0.5 * (qa_f + qb_f)
+            s_mean_c = 0.5 * (sa_f + sb_f)
+            out_c = apply_exact_rad_conservation_closure(
+                q_mean_c, s_mean_c,
+                cp_i[:, i0:i1], si_i[i0:i1],
+                avd_i[i0:i1], avf_i[i0:i1], and_i[i0:i1], anf_i[i0:i1],
+                em_i[i0:i1], ts_i[i0:i1],
+            )
+            q_rad_out[:, i0:i1] = out_c["q_rad"]
+            sw1d_out[i0:i1] = out_c["sw1_dir"]
+            sw1f_out[i0:i1] = out_c["sw1_dif"]
+            sw2d_out[i0:i1] = out_c["sw2_dir"]
+            sw2f_out[i0:i1] = out_c["sw2_dif"]
+            lwd_out[i0:i1] = out_c["lw_dn"]
+            olr_out[i0:i1] = out_c["olr"]
+            asr_out[i0:i1] = out_c["asr"]
+            unc_v[i0:i1] = (qa_f - qb_f).abs().mean(dim=1) + (sa_f - sb_f).abs().mean(dim=1)
 
-        q_mean = 0.5 * (qa_all + qb_all)
-        s_mean = 0.5 * (sa_all + sb_all)
-        out_d = apply_exact_rad_conservation_closure(
-            q_mean, s_mean, cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i
-        )
-        unc_v = (qa_all - qb_all).abs().mean(dim=1) + (sa_all - sb_all).abs().mean(dim=1)
         return [
-            out_d["q_rad"], out_d["sw1_dir"], out_d["sw1_dif"], out_d["sw2_dir"],
-            out_d["sw2_dif"], out_d["lw_dn"], out_d["olr"], out_d["asr"], unc_v,
+            q_rad_out, sw1d_out, sw1f_out, sw2d_out,
+            sw2f_out, lwd_out, olr_out, asr_out, unc_v,
         ]
 
     live_in = [x_stu, cp_layer, s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc]

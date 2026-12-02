@@ -300,6 +300,61 @@ def _abort_if_nonfinite(
     sys.exit(2)
 
 
+_STATEFUL_RAD_CACHE_KEYS: tuple[str, ...] = (
+    "_ice_calve_kgm2s",
+    "_wave_acc_n",
+    "_wave_u10_sum",
+    "_wave_fice_sum",
+    "_wave_drag_c",
+    "_bgc_dep_acc",
+)
+
+
+def _tensor_tree_to_cpu(obj: Any) -> Any:
+    if isinstance(obj, torch.Tensor):
+        return obj.detach().cpu()
+    if isinstance(obj, dict):
+        return {k: _tensor_tree_to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        t = [_tensor_tree_to_cpu(v) for v in obj]
+        return tuple(t) if isinstance(obj, tuple) else t
+    return obj
+
+
+def _tensor_tree_to_device(obj: Any, device: torch.device) -> Any:
+    if isinstance(obj, torch.Tensor):
+        return obj.to(device=device)
+    if isinstance(obj, dict):
+        return {k: _tensor_tree_to_device(v, device) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        t = [_tensor_tree_to_device(v, device) for v in obj]
+        return tuple(t) if isinstance(obj, tuple) else t
+    return obj
+
+
+def _opt_state_to_cpu(opt: torch.optim.Optimizer | None) -> dict[str, Any] | None:
+    if opt is None:
+        return None
+    sd = opt.state_dict()
+    return {
+        "state": {k: _tensor_tree_to_cpu(v) for k, v in sd.get("state", {}).items()},
+        "param_groups": sd.get("param_groups", []),
+    }
+
+
+def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, Any] | None, device: torch.device) -> None:
+    if opt is None or not isinstance(ck_opt, dict):
+        return
+    try:
+        sd = {
+            "state": {k: _tensor_tree_to_device(v, device) for k, v in ck_opt.get("state", {}).items()},
+            "param_groups": ck_opt.get("param_groups", []),
+        }
+        opt.load_state_dict(sd)
+    except Exception:
+        pass
+
+
 def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] | None = None) -> None:
     """Save complete prognostic `AOBAState` (including subgrid `sfc_sub`) via atomic temp file + rename."""
     bad = _inspect_nonfinite_state(model)
@@ -360,6 +415,17 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         "lightning_distill": (
             {
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
+                "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
+                "slot_cell_ids": (
+                    model.lightning_distill.slot_cell_ids.detach().cpu()
+                    if getattr(model.lightning_distill, "slot_cell_ids", None) is not None
+                    else None
+                ),
+                "slot_dwell_age": (
+                    model.lightning_distill.slot_dwell_age.detach().cpu()
+                    if getattr(model.lightning_distill, "slot_dwell_age", None) is not None
+                    else None
+                ),
                 "steps_seen": int(model.lightning_distill.steps_seen),
                 "grad_updates": int(model.lightning_distill.grad_updates),
                 "ema_loss": float(model.lightning_distill.ema_loss),
@@ -387,6 +453,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                     if getattr(model.crm_distill, "ema_net", None) is not None
                     else None
                 ),
+                "opt_state": _opt_state_to_cpu(getattr(model.crm_distill, "optimizer", None)),
+                "cohort_id": (model.crm_distill.cohort_id.detach().cpu() if getattr(model.crm_distill, "cohort_id", None) is not None else None),
+                "last_uncertainty": (model.crm_distill.last_uncertainty.detach().cpu() if getattr(model.crm_distill, "last_uncertainty", None) is not None else None),
+                "shadow_map_sum": (model.crm_distill.shadow_map_sum.detach().cpu() if getattr(model.crm_distill, "shadow_map_sum", None) is not None else None),
+                "shadow_map_cnt": (model.crm_distill.shadow_map_cnt.detach().cpu() if getattr(model.crm_distill, "shadow_map_cnt", None) is not None else None),
                 "replay_state": model.crm_distill.replay.state_dict(),
                 "mem_prec_fast": (model.crm_distill.mem_prec_fast.detach().cpu() if model.crm_distill.mem_prec_fast is not None else None),
                 "mem_prec_slow": (model.crm_distill.mem_prec_slow.detach().cpu() if model.crm_distill.mem_prec_slow is not None else None),
@@ -408,6 +479,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                     if getattr(model.rad_distill, "ema_net", None) is not None
                     else None
                 ),
+                "opt_state": _opt_state_to_cpu(getattr(model.rad_distill, "optimizer", None)),
+                "cohort_id": (model.rad_distill.cohort_id.detach().cpu() if getattr(model.rad_distill, "cohort_id", None) is not None else None),
+                "last_uncertainty": (model.rad_distill.last_uncertainty.detach().cpu() if getattr(model.rad_distill, "last_uncertainty", None) is not None else None),
+                "shadow_map_sum": (model.rad_distill.shadow_map_sum.detach().cpu() if getattr(model.rad_distill, "shadow_map_sum", None) is not None else None),
+                "shadow_map_cnt": (model.rad_distill.shadow_map_cnt.detach().cpu() if getattr(model.rad_distill, "shadow_map_cnt", None) is not None else None),
                 "replay_state": model.rad_distill.replay.state_dict(),
                 "steps_seen": int(model.rad_distill.steps_seen),
                 "grad_updates": int(model.rad_distill.grad_updates),
@@ -520,10 +596,22 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             }
         )(*__import__("aoba.scvt_mesh", fromlist=["reconstruct_cell_winds"]).reconstruct_cell_winds(model.mesh, model.atmos.u_edge)),
         "rad_cache": {
-            k: v.detach().cpu()
-            for k, v in model.rad_cache.items()
-            if isinstance(v, torch.Tensor) and not k.startswith("_")
+            **{
+                k: v.detach().cpu()
+                for k, v in model.rad_cache.items()
+                if isinstance(v, torch.Tensor) and not k.startswith("_")
+            },
+            **{
+                k: _tensor_tree_to_cpu(model.rad_cache[k])
+                for k in _STATEFUL_RAD_CACHE_KEYS
+                if k in model.rad_cache and model.rad_cache[k] is not None
+            },
         },
+        "ocn_flux_accum": (
+            _tensor_tree_to_cpu(model.ocn_flux_accum)
+            if getattr(model, "ocn_flux_accum", None)
+            else None
+        ),
     }
     if extra:
         payload.update(extra)
@@ -909,10 +997,22 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         for k, v in ck_crm.__dict__.items():
             setattr(model.crm, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
         model.rad_cache = {
-            k: v.to(device=device)
-            for k, v in ckpt["rad_cache"].items()
-            if isinstance(v, torch.Tensor) and not k.startswith("_")
+            **{
+                k: v.to(device=device)
+                for k, v in ckpt["rad_cache"].items()
+                if isinstance(v, torch.Tensor) and not k.startswith("_")
+            },
+            **{
+                k: _tensor_tree_to_device(ckpt["rad_cache"][k], device)
+                for k in _STATEFUL_RAD_CACHE_KEYS
+                if k in ckpt["rad_cache"] and ckpt["rad_cache"][k] is not None
+            },
         }
+        if ckpt.get("ocn_flux_accum") is not None and not needs_hremap:
+            model.ocn_flux_accum = _tensor_tree_to_device(ckpt["ocn_flux_accum"], device)
+        else:
+            model.ocn_flux_accum.clear()
+            model.ocn_flux_accum["count"] = 0
     else:
         print(
             f"  [Universal Grid Remap] Seamlessly connecting restart "
@@ -1244,6 +1344,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.ogcm.eta_eustatic_comp_t.copy_(ck_og["eta_eustatic_comp_t"].reshape(1).to(device=device, dtype=model.ogcm.eta_eustatic_comp_t.dtype))
             if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
                 model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
+            model.ogcm.swe_seaice_prev = ocn_sfc_act.swe_seaice.clone()
             # Keep surface ocean mixed-layer temperature & depth synchronized with remapped top OGCM layer
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
@@ -1338,13 +1439,40 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         update_lake_hypsometry(model.lakes, model.mesh.area_cell)
 
     # 7b. Explicit bulk lightning charge state & optional OSSP lightning distillation head
-    if ckpt.get("explicit_lightning") is not None and getattr(model, "explicit_lightning", None) is not None:
+    if (
+        ckpt.get("explicit_lightning") is not None
+        and bool(getattr(model.cfg, "enable_lightning", False))
+        and str(getattr(model.cfg, "lightning_scheme", "diagnostic")).strip().lower() == "explicit_bulk"
+        and not needs_hremap
+        and not needs_vremap
+    ):
         ck_lt = ckpt["explicit_lightning"]
         q_old = ck_lt.get("q_chg")
-        if isinstance(q_old, torch.Tensor) and tuple(q_old.shape) == tuple(model.explicit_lightning.q_chg.shape):
-            for k, v in ck_lt.items():
-                if hasattr(model.explicit_lightning, k):
-                    setattr(model.explicit_lightning, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+        if isinstance(q_old, torch.Tensor) and q_old.ndim == 5:
+            if getattr(model, "explicit_lightning", None) is None:
+                from aoba.lightning_explicit import init_explicit_lightning_state
+
+                pool_chk = getattr(model, "sparse_crm_pool", None)
+                exp_nc = (
+                    int(pool_chk.n_pool)
+                    if (pool_chk is not None and int(q_old.shape[2]) == int(pool_chk.n_pool))
+                    else int(model.mesh.n_cells)
+                )
+                exp_ny = int(q_old.shape[3])
+                exp_nx = int(q_old.shape[4])
+                if tuple(q_old.shape) == (5, int(model.atmos.rho_d.shape[0]), exp_nc, exp_ny, exp_nx):
+                    model.explicit_lightning = init_explicit_lightning_state(
+                        nz=int(q_old.shape[1]),
+                        n_cells=exp_nc,
+                        ny=exp_ny,
+                        nx=exp_nx,
+                        device=device,
+                        dtype=model.atmos.rho_d.dtype,
+                    )
+            if getattr(model, "explicit_lightning", None) is not None and tuple(q_old.shape) == tuple(model.explicit_lightning.q_chg.shape):
+                for k, v in ck_lt.items():
+                    if hasattr(model.explicit_lightning, k):
+                        setattr(model.explicit_lightning, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
     if (
         ckpt.get("lightning_distill") is not None
         and bool(getattr(model.cfg, "enable_lightning", False))
@@ -1361,6 +1489,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.lightning_distill.net.load_state_dict(
                 {k: v.to(device=device) for k, v in ck_ld["net_state"].items()}, strict=False
             )
+        _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
+        for _lk in ("slot_cell_ids", "slot_dwell_age"):
+            _lv = ck_ld.get(_lk)
+            if isinstance(_lv, torch.Tensor):
+                setattr(model.lightning_distill, _lk, _lv.to(device=device))
         model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
         model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
         model.lightning_distill.ema_loss = float(ck_ld.get("ema_loss", 0.0))
@@ -1703,6 +1836,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.crm_distill.ema_val_rmse_qn = float(ck_cd.get("ema_val_rmse_qn", 1.0e-3))
                         if ck_cd.get("replay_state") is not None:
                             model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
+                        _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
+                        for _ck_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
+                            _cv = ck_cd.get(_ck_arr)
+                            _cur_v = getattr(model.crm_distill, _ck_arr, None)
+                            if isinstance(_cv, torch.Tensor) and (_cur_v is None or tuple(_cv.shape) == tuple(_cur_v.shape)):
+                                setattr(model.crm_distill, _ck_arr, _cv.to(device=device))
                         for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
                             _mv = ck_cd.get(_mk)
                             if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
@@ -1735,6 +1874,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 5.0))
                     if ck_rd.get("replay_state") is not None:
                         model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
+                    _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
+                    for _rk_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
+                        _rv = ck_rd.get(_rk_arr)
+                        _cur_r = getattr(model.rad_distill, _rk_arr, None)
+                        if isinstance(_rv, torch.Tensor) and (_cur_r is None or tuple(_rv.shape) == tuple(_cur_r.shape)):
+                            setattr(model.rad_distill, _rk_arr, _rv.to(device=device))
             except Exception:
                 pass
     if getattr(model, "sparse_crm_pool", None) is not None:
@@ -1930,6 +2075,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
                 model.ogcm.eta_eustatic_comp_t.copy_(ck_og["eta_eustatic_comp_t"].reshape(1).to(device=device, dtype=model.ogcm.eta_eustatic_comp_t.dtype))
             if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
                 model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
+            model.ogcm.swe_seaice_prev = ocn_sfc_act.swe_seaice.clone()
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ck_bgc = ck_og.get("bgc")
@@ -2840,14 +2986,14 @@ def main() -> None:
     dev = torch.device(args.device) if args.device else get_device()
     hw = apply_runtime_tuning(dev)
     opt = compute_optimal_chunks(cfg.glevel, cfg.nz, cfg.crm_nx, cfg.crm_ny, hw=hw)
-    # Use at least the hardware-optimal single-pass chunk, and cap if host memory is tighter
-    if opt["crm_single_pass"]:
-        cfg.crm_col_chunk = max(cfg.crm_col_chunk, int(opt["crm_col_chunk"]))
-    else:
+    # Respect explicit positive user/preset chunk sizes; only auto-fill when <= 0 or cap downward if VRAM tight
+    if cfg.crm_col_chunk <= 0:
+        cfg.crm_col_chunk = int(opt["crm_col_chunk"])
+    elif not opt["crm_single_pass"]:
         cfg.crm_col_chunk = min(cfg.crm_col_chunk, int(opt["crm_col_chunk"]))
-    if opt["rad_single_pass"]:
-        cfg.rad_col_chunk = max(cfg.rad_col_chunk, int(opt["rad_col_chunk"]))
-    else:
+    if cfg.rad_col_chunk <= 0:
+        cfg.rad_col_chunk = int(opt["rad_col_chunk"])
+    elif not opt["rad_single_pass"]:
         cfg.rad_col_chunk = min(cfg.rad_col_chunk, int(opt["rad_col_chunk"]))
 
     out_root = Path(out_dir_str).expanduser() if out_dir_str else get_output_dir(f"glevel{cfg.glevel}_{years}yr")

@@ -207,7 +207,10 @@ def solve_electric_potential_poisson(
             phi_e = run_explicit_lightning_poisson_metal(lib, rhs_phys.contiguous(), dz2, dx_m, dy_m)
 
     if lib is None:
-        rhs_hat = torch.fft.rfft2(rhs_phys, dim=(-2, -1))  # complex64
+        if ny == 1:
+            rhs_hat = torch.fft.rfft(rhs_phys, dim=-1)  # complex64 [nz, nc, 1, n_kx]
+        else:
+            rhs_hat = torch.fft.rfft2(rhs_phys, dim=(-2, -1))  # complex64
 
         # Pack real and imaginary parts into one batched real tridiagonal solve [Nz, 2 * nc * m_k]
         rhs_ri = torch.stack([rhs_hat.real, rhs_hat.imag], dim=1).reshape(nz, 2 * nc * m_k)
@@ -226,7 +229,10 @@ def solve_electric_potential_poisson(
 
         phi_ri = solve_tridiagonal_batched(a_tri, b_tri, d_tri, rhs_ri.contiguous()).view(nz, 2, nc, ny, n_kx)
         phi_hat = torch.complex(phi_ri[:, 0], phi_ri[:, 1])
-        phi_e = torch.fft.irfft2(phi_hat, s=(ny, nx), dim=(-2, -1)).to(dtype)
+        if ny == 1:
+            phi_e = torch.fft.irfft(phi_hat, n=nx, dim=-1).to(dtype)
+        else:
+            phi_e = torch.fft.irfft2(phi_hat, s=(ny, nx), dim=(-2, -1)).to(dtype)
 
     # 3D Electric Field E = -nabla Phi
     if nx > 1:
@@ -263,29 +269,35 @@ def _advect_horizontal_charges(
     dy: float,
     dt: float,
 ) -> torch.Tensor:
-    """Simultaneous conservative periodic horizontal donor-cell advection of 5 hydrometeor charges."""
+    """Subcycled conservative periodic horizontal donor-cell advection of 5 hydrometeor charges."""
+    import math as _math
+
     _, _, _, ny, nx = q_chg.shape
     has_u = u_stag is not None and nx > 1
     has_v = v_stag is not None and ny > 1
     if not (has_u or has_v):
         return q_chg.clone()
     cfl_lim = 0.225 if (has_u and has_v) else 0.45
-    q_out = q_chg.clone()
-    if has_u:
-        u_face = u_stag.unsqueeze(0)
-        c_max_x = cfl_lim * dx / max(dt, 1.0e-3)
-        u_eff = torch.clamp(u_face, -c_max_x, c_max_x)
-        q_xp1 = torch.roll(q_chg, shifts=-1, dims=-1)
-        fx = torch.clamp(u_eff, min=0.0) * q_chg + torch.clamp(u_eff, max=0.0) * q_xp1
-        q_out = q_out - (dt / dx) * (fx - torch.roll(fx, shifts=1, dims=-1))
-    if has_v:
-        v_face = v_stag.unsqueeze(0)
-        c_max_y = cfl_lim * dy / max(dt, 1.0e-3)
-        v_eff = torch.clamp(v_face, -c_max_y, c_max_y)
-        q_yp1 = torch.roll(q_chg, shifts=-1, dims=-2)
-        fy = torch.clamp(v_eff, min=0.0) * q_chg + torch.clamp(v_eff, max=0.0) * q_yp1
-        q_out = q_out - (dt / dy) * (fy - torch.roll(fy, shifts=1, dims=-2))
-    return q_out
+    dx_min = min(dx, dy) if (has_u and has_v) else (dx if has_u else dy)
+    n_sub = max(1, min(32, _math.ceil(dt * 45.0 / max(cfl_lim * dx_min, 1.0))))
+    dt_sub = dt / float(n_sub)
+    q_cur = q_chg.clone()
+    c_max_x = cfl_lim * dx / max(dt_sub, 1.0e-3)
+    c_max_y = cfl_lim * dy / max(dt_sub, 1.0e-3)
+    u_eff = torch.clamp(u_stag.unsqueeze(0), -c_max_x, c_max_x) if has_u else None
+    v_eff = torch.clamp(v_stag.unsqueeze(0), -c_max_y, c_max_y) if has_v else None
+    for _ in range(n_sub):
+        q_out = q_cur
+        if has_u and u_eff is not None:
+            q_xp1 = torch.roll(q_cur, shifts=-1, dims=-1)
+            fx = torch.clamp(u_eff, min=0.0) * q_cur + torch.clamp(u_eff, max=0.0) * q_xp1
+            q_out = q_out - (dt_sub / dx) * (fx - torch.roll(fx, shifts=1, dims=-1))
+        if has_v and v_eff is not None:
+            q_yp1 = torch.roll(q_cur, shifts=-1, dims=-2)
+            fy = torch.clamp(v_eff, min=0.0) * q_cur + torch.clamp(v_eff, max=0.0) * q_yp1
+            q_out = q_out - (dt_sub / dy) * (fy - torch.roll(fy, shifts=1, dims=-2))
+        q_cur = q_out
+    return q_cur
 
 
 def _sediment_vertical_charges(
@@ -965,18 +977,30 @@ def step_ossp_distilled_lightning(
     n_t = int(t_idx.numel())
     _, _, ny_full, nx_full = teacher_crm.rho_d.shape
 
-    # 1. Track teacher slot continuity; reset explicit charge to neutral strictly on newly rotated cells
-    if distill_state.slot_cell_ids is None or int(distill_state.slot_cell_ids.numel()) != n_t:
+    # 1. Zero-sync GPU cell-to-slot continuity: preserve charge across slot reordering, reset new cells
+    prev_ids = distill_state.slot_cell_ids
+    if prev_ids is None or int(prev_ids.numel()) != n_t or distill_state.slot_dwell_age is None:
         distill_state.slot_cell_ids = t_idx.detach().clone()
         distill_state.slot_dwell_age = torch.ones((n_t,), device=dev, dtype=torch.int32)
-        swapped = torch.ones((n_t,), device=dev, dtype=torch.bool)
+        kept = torch.zeros((n_t,), device=dev, dtype=torch.bool)
+        src_slot = torch.arange(n_t, device=dev, dtype=torch.int64)
     else:
-        same_slot = distill_state.slot_cell_ids == t_idx
-        swapped = ~same_slot
+        cell_to_slot = torch.full((nc,), -1, device=dev, dtype=torch.int64)
+        valid_prev = prev_ids >= 0
+        slot_ar = torch.where(
+            valid_prev,
+            torch.arange(n_t, device=dev, dtype=torch.int64),
+            torch.full((n_t,), -1, device=dev, dtype=torch.int64),
+        )
+        cell_to_slot.scatter_(0, torch.clamp(prev_ids, min=0, max=max(nc - 1, 0)), slot_ar)
+        mapped_slot = cell_to_slot[torch.clamp(t_idx, min=0, max=max(nc - 1, 0))]
+        kept = (mapped_slot >= 0) & (t_idx >= 0) & (t_idx < nc)
+        src_slot = torch.clamp(mapped_slot, min=0)
+        prev_age = distill_state.slot_dwell_age[src_slot]
         distill_state.slot_cell_ids = t_idx.detach().clone()
         distill_state.slot_dwell_age = torch.where(
-            same_slot,
-            distill_state.slot_dwell_age + 1,
+            kept,
+            prev_age + 1,
             torch.ones_like(distill_state.slot_dwell_age),
         )
 
@@ -988,9 +1012,9 @@ def step_ossp_distilled_lightning(
                 nz=nz, n_cells=n_t, ny=ny_full, nx=nx_full, device=dev, dtype=dtype,
             )
         else:
-            # Zero-sync unconditional slot mask: swapped teacher cells reset to neutral; dwelling cells keep charge
-            keep_mask = (~swapped).to(dtype).view(1, 1, n_t, 1, 1)
-            explicit_state.q_chg.mul_(keep_mask)
+            # Zero-sync unconditional slot gather + mask: shifted dwelling cells follow their host cell ID
+            keep_mask = kept.to(dtype).view(1, 1, n_t, 1, 1)
+            explicit_state.q_chg = explicit_state.q_chg.index_select(2, src_slot) * keep_mask
 
         z_c_t = z_c_host.index_select(1, t_idx)
         dz_c_t = dz_c_host.index_select(1, t_idx)
@@ -1206,6 +1230,7 @@ def step_ossp_distilled_lightning(
             log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=11.0)
             f_cg_s = torch.sigmoid(out_s[:, 2])
             ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
+            warmup_alpha = min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
             if distill_state.grad_updates >= 20:
                 has_seen_storm = (distill_state.act_valid[: distill_state.act_size].sum() >= 3.0).to(dtype)
                 raw_flash_s = has_seen_storm * gate_s * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
@@ -1243,7 +1268,8 @@ def step_ossp_distilled_lightning(
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )
-                flash_cell_s = raw_flash_s * jensen_gain
+                jensen_gain_smooth = 1.0 + warmup_alpha * (jensen_gain - 1.0)
+                flash_cell_s = raw_flash_s * warmup_alpha * jensen_gain_smooth
             else:
                 flash_cell_s = torch.zeros_like(gate_s)
             cg_cell_s = flash_cell_s * f_cg_s

@@ -1543,9 +1543,9 @@ kernel void scvt_fast_cell_hevi(
     float T_p1  = (nz > 1u) ? Thm_c[n_cells + c] : T_0;
     float m_p2  = (nz > 2u) ? m_c[2u * n_cells + c] : m_p1;
     float T_p2  = (nz > 2u) ? Thm_c[2u * n_cells + c] : T_p1;
-    float th_0  = T_0 / max(m_0, 1.0e-4f);
-    float th_p1 = T_p1 / max(m_p1, 1.0e-4f);
-    float th_p2 = T_p2 / max(m_p2, 1.0e-4f);
+    float th_0  = T_0 / max(m_0, 1.0e-5f);
+    float th_p1 = T_p1 / max(m_p1, 1.0e-5f);
+    float th_p2 = T_p2 / max(m_p2, 1.0e-5f);
     float th_m1 = th_0;
 
     float om_dn = 0.0f;
@@ -1661,7 +1661,7 @@ kernel void scvt_fast_cell_hevi(
             uint idx3 = (k + 3u) * n_cells + c;
             m_p2 = m_c[idx3];
             T_p2 = Thm_c[idx3];
-            th_p2 = T_p2 / max(m_p2, 1.0e-4f);
+            th_p2 = T_p2 / max(m_p2, 1.0e-5f);
         }
     }
 
@@ -7486,7 +7486,7 @@ def run_crm_sgs_metal(
     dy: float,
     dz_c: torch.Tensor,
     dz_w_int: torch.Tensor,
-    gravity: float = C.GRAVITY,
+    gravity: float | None = None,
     c_s: float = 0.18,
     nu_max: float = 0.0,
     q_n: torch.Tensor | None = None,
@@ -7525,8 +7525,9 @@ def run_crm_sgs_metal(
         ws["dz_ref"] = dz_c
         ws["dz_ver"] = dz_ver
 
+    grav_eff = float(C.GRAVITY if gravity is None else gravity)
     u_p0 = [nz, n_col, ny, nx]
-    f_p = [float(dx), float(dy), float(gravity), float(nu_max)]
+    f_p = [float(dx), float(dy), grav_eff, float(nu_max)]
 
     r_c = rho_d.contiguous()
     u_c = u.contiguous()

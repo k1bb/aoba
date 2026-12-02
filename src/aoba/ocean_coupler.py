@@ -224,14 +224,15 @@ def atm_to_ocn_conservative_flux(
         raw_ocn = raw_ocn + extra_mass / torch.clamp(coupler.ocn_wet_area.to(flux_atm.dtype), min=1.0) * coupler.ocn_wet_mask.to(flux_atm.dtype)
 
     total_mass_ocn = (raw_ocn.to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype)).sum()
-    # Exact global conservation factor (safeguarded against near-zero net flux)
+    # Exact global conservation closure: multiplicative scaling for well-conditioned single-sign integrals,
+    # area-weighted additive residual distribution for near-zero or mixed-sign cancelling integrals.
     nz_ocn = total_mass_ocn.abs() > 1.0e-20
-    scale = torch.where(
-        nz_ocn,
-        total_mass_atm / torch.where(nz_ocn, total_mass_ocn, torch.ones_like(total_mass_ocn)),
-        torch.ones_like(total_mass_ocn),
-    ).to(flux_atm.dtype)
-    return raw_ocn * torch.clamp(scale, min=0.0, max=10.0)
+    same_sign = (total_mass_atm * total_mass_ocn) > 0.0
+    raw_scale = total_mass_atm / torch.where(nz_ocn, total_mass_ocn, torch.ones_like(total_mass_ocn))
+    use_mult = nz_ocn & same_sign & (raw_scale >= 0.1) & (raw_scale <= 10.0)
+    tot_wet_area = torch.clamp(coupler.ocn_wet_area.to(acc_dtype).sum(), min=1.0)
+    add_corr = ((total_mass_atm - total_mass_ocn) / tot_wet_area).to(flux_atm.dtype) * coupler.ocn_wet_mask.to(flux_atm.dtype)
+    return torch.where(use_mult, raw_ocn * raw_scale.to(flux_atm.dtype), raw_ocn + add_corr)
 
 
 # AOBA Formulation Eq. (9.8)

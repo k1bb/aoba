@@ -2194,6 +2194,26 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div class="preset-bar">
           <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)</button>
           <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">🧪 軽量スピンアップ (AG4z64+OG7z64 90km)</button>
+          <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:290px;">
+            <option value="">-- All 17 TOML Presets --</option>
+            <option value="flagship_ag6">Flagship ALL-ESM (AG6z64+OG7z64)</option>
+            <option value="spinup_ag4">Spin-up ALL-ESM (AG4z64+OG7z64)</option>
+            <option value="cmip7_historical">CMIP7 Historical (1850-2023)</option>
+            <option value="cmip7_deck_1pctco2">CMIP7 DECK 1pctCO2</option>
+            <option value="cmip7_deck_abrupt4xco2">CMIP7 DECK abrupt-4xCO2</option>
+            <option value="cmip7_deck_amip">CMIP7 DECK AMIP (prescribed_sst)</option>
+            <option value="earth_full_esm">Earth Full-ESM (G4 2km CRM)</option>
+            <option value="earth_g6g7_rrtmgp_o3">Earth G6+G7 RRTMGP + O3</option>
+            <option value="earth_g5_phase1_picontrol">Earth G5 Phase-1 piControl</option>
+            <option value="earth_g5_3d_8x8_g7ocn">Earth G5 3D 8x8 CRM + OG7</option>
+            <option value="earth_g5_3d_rcelarge_g7ocn">Earth G5 3D RCE-Large + OG7</option>
+            <option value="earth_g5_rcelarge_g7ocn">Earth G5 RCE-Large + OG7</option>
+            <option value="mac_g5">Mac Quickstart (AG5 + OGCM)</option>
+            <option value="green_sahara">Mid-Holocene 6ka Green Sahara</option>
+            <option value="paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup">6ka Green Sahara ALL-ESM Spin-up</option>
+            <option value="pangaea_g4z64_g7z64_all_esm_spinup">250Ma Pangaea ALL-ESM Spin-up</option>
+            <option value="aquaplanet_jet_emergence">Aquaplanet Jet Emergence</option>
+          </select>
           <button onclick="applyGridPreset(3, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g3">成層圏標準 (G3, 44層 48km)</button>
           <button onclick="applyGridPreset(4, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g4">成層圏気候 (G4, 44層 48km)</button>
           <button onclick="applyGridPreset(5, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g5">成層圏高解像 (G5, 44層 48km)</button>
@@ -3324,15 +3344,15 @@ const PARAM_DOCS = {
   crm_dx: { ja: "CRM の水平格子間隔 [m]", en: "CRM horizontal grid spacing [m]" },
   dt_host: { ja: "ホスト大気・結合ステップの時間刻み [s]", en: "Host coupling time step [s]" },
   co2_ppmv: { ja: "大気 CO₂ 濃度 [ppmv] (co2_mode='constant' 時)", en: "Atmospheric CO2 concentration [ppmv] (used when co2_mode='constant')" },
-  co2_mode: { ja: "CO₂ 強制モード (constant: 固定値 / scenario: CMIP・観測・古気候 / csv: 独自CSV)", en: "CO2 forcing mode (constant / scenario / csv)" },
+  co2_mode: { ja: "CO₂ 強制モード (constant: 固定 / scenario: CMIP・観測・古気候 / 1pct_co2: 年率1%増 / csv: 独自CSV / prognostic: 排出駆動予報)", en: "CO2 forcing mode (constant / scenario / 1pct_co2 / csv / prognostic)" },
   co2_scenario: { ja: "CO₂ シナリオ名 (NOAA観測 / CMIP5 RCP / CMIP6 SSP / 80万年氷床コア)", en: "CO2 scenario key (NOAA Obs / CMIP5 RCP / CMIP6 SSP / 800ka Ice Core)" },
   co2_csv_path: { ja: "独自 CO₂ 時系列 CSV パス (year, co2_ppmv 列; co2_mode='csv' 時)", en: "Custom (year, co2_ppmv) CSV path when co2_mode='csv'" },
   volcanic_mode: { ja: "火山噴火モード (pulse: 単発パルス / cmip7_historical: CMIP7 v2.2.1 歴史噴火 1750-2023 / csv: 独自CSV)", en: "Volcanic forcing mode (pulse / cmip7_historical CMIP7 v2.2.1 1750-2023 / csv)" },
   volcanic_csv_path: { ja: "独自火山噴火カタログ CSV パス (volcanic_mode='csv' 時)", en: "Custom volcanic eruption CSV path when volcanic_mode='csv'" },
   ch4_ppmv: { ja: "大気 CH₄ 濃度 [ppmv] (1850 piControl: 0.80825, 現代: 1.803)", en: "Atmospheric CH4 concentration [ppmv] (1850 piControl: 0.80825)" },
   n2o_ppmv: { ja: "大気 N₂O 濃度 [ppmv] (1850 piControl: 0.27302, 現代: 0.332)", en: "Atmospheric N2O concentration [ppmv] (1850 piControl: 0.27302)" },
-  rad_scheme: { ja: "放射伝達スキーム (ckd: 16バンド50g点 Correlated-k / four_band: 旧4バンド)", en: "Radiative transfer scheme (ckd 16-band 50 g-pt / four_band legacy)" },
-  ocean_mode: { ja: "海洋モデル選択 (ogcm_3d: 3次元多層OGCM+塩分+海氷移流 / ekman_sw: 1.5層浅水エクマン)", en: "Ocean model mode (ogcm_3d 3D multi-layer OGCM / ekman_sw 1.5-layer shallow water)" },
+  rad_scheme: { ja: "放射伝達スキーム (four_band: 4バンド / ckd: 16バンド50g点 / ckd_hd: 29バンド111g点 / rrtmgp: HITRAN 240g点)", en: "Radiative transfer scheme (four_band / ckd / ckd_hd / rrtmgp)" },
+  ocean_mode: { ja: "海洋モデル選択 (ogcm_3d: 3次元多層OGCM / ekman_sw: 1.5層浅水エクマン / prescribed_sst: AMIP規定SST・海氷)", en: "Ocean model mode (ogcm_3d 3D multi-layer OGCM / ekman_sw 1.5-layer shallow water / prescribed_sst AMIP)" },
   ocean_nz: { ja: "3D OGCM の鉛直層数 (ocean_mode='ogcm_3d' 時; 既定18層 0〜6000 m)", en: "Number of 3D OGCM vertical z-levels (default 18 covering 0-6000 m)" },
   enable_seaice_drift: { ja: "3D OGCM 時の風・海流による海氷の力学的移流 (Hibler 1979 準拠)", en: "Enable dynamic wind/current sea-ice drift in 3D OGCM mode" },
   enable_ocean_bgc: { ja: "FlexPFT 最適性海洋生態系＋OMIP/mocsy 2.0 炭酸塩化学・大気海洋CO₂交換を有効化 (既定 false)", en: "Enable FlexPFT optimality marine BGC & OMIP/mocsy 2.0 carbonate chemistry (default false)" },
@@ -3341,8 +3361,8 @@ const PARAM_DOCS = {
   enable_seaice_evp_itd: { ja: "MPAS-Seaice 準拠の海氷 EVP レオロジー＋5区分氷厚分布 (ITD)・機械的リッジングを有効化 (既定 false)", en: "Enable MPAS-Seaice Voronoi EVP sea-ice rheology & 5-category ITD with mechanical ridging (default false)" },
   enable_ogcm_fct_zstar: { ja: "FESOM2 準拠の 3D OGCM 高次 Zalesak FCT トレーサー移流＋厳密 z* 体積保存座標を有効化 (既定 false)", en: "Enable FESOM2-style 3D OGCM Zalesak FCT tracer advection & exact z* vertical coordinate (default false)" },
   enable_natural_aerosols: { ja: "マップフリー自然エアロゾル（海塩・海洋 DMS 硫酸塩・森林火災 BC/OC）を有効化 (既定 false)", en: "Enable map-free natural aerosols (sea salt, marine DMS sulfate, wildfire BC/OC) (default false)" },
-  microphysics_scheme: { ja: "雲微物理スキーム (two_moment: 2モーメント数濃度+粒径依存放射 / one_moment: 旧SAM 1M)", en: "Cloud microphysics scheme (two_moment prognostic Nc,Ni,re / one_moment legacy KR03)" },
-  o3_mode: { ja: "オゾン分布モード (rcemip: 1D一様 / latitude_seasonal: 解析的2D緯度季節 / climatology: 外部帯状平均)", en: "Ozone mode (rcemip 1D / latitude_seasonal 2D / climatology external)" },
+  microphysics_scheme: { ja: "雲微物理スキーム (one_moment: 1M / two_moment: 2M KK00 / six_class_2m: 6種2M雨・雪・霰)", en: "Cloud microphysics scheme (one_moment / two_moment / six_class_2m)" },
+  o3_mode: { ja: "オゾン分布モード (rcemip: 1D / latitude_seasonal: 2D解析 / climatology: 外部気候値 / prognostic: 3D予報化学)", en: "Ozone mode (rcemip / latitude_seasonal / climatology / prognostic)" },
   o3_file_path: { ja: "外部オゾン気候値ファイル (.npz / .nc; 空欄時は data/boundary/ozone を参照)", en: "External ozone climatology path (.npz/.nc; blank uses data/boundary/ozone)" },
   o3_lw_coupling: { ja: "長波 9.6 μm 窓領域オゾン吸収を有効化", en: "Enable 9.6 um longwave O3 absorption in LW2 window" },
   enable_nonoro_gwd: { ja: "マップ不要・流れ依存の非地形性重力波 (対流 Beres 2004 + 前線 Charron & Manzini 2002)", en: "Map-free flow-dependent non-orographic GWD (convective + frontal sources)" },
@@ -3707,6 +3727,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="constant" ${cur==="constant"?"selected":""}>${ja?"constant (固定数値 ppmv)":"constant (fixed ppmv)"}</option>
       <option value="scenario" ${cur==="scenario"?"selected":""}>${ja?"scenario (CMIP・NOAA観測・古気候補間)":"scenario (CMIP / NOAA / Paleo time series)"}</option>
+      <option value="1pct_co2" ${cur==="1pct_co2"?"selected":""}>${ja?"1pct_co2 (CMIP7 年率 1% 複利漸増)":"1pct_co2 (CMIP7 1%/yr compound increase)"}</option>
       <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
       <option value="prognostic" ${cur==="prognostic"?"selected":""}>${ja?"prognostic (排出駆動・双方向予報 CO₂)":"prognostic (emission-driven interactive CO₂)"}</option>
     </select>`;
@@ -7726,6 +7747,58 @@ _PRESET_FILES: dict[str, tuple[str, Path]] = {
     "green_sahara": (
         "古気候 緑のサハラ (6ka)",
         _REPO_ROOT / "config" / "presets" / "paleo_green_sahara_6ka.toml",
+    ),
+    "cmip7_deck_1pctco2": (
+        "CMIP7 DECK 1pctCO2 (1%/yr CO₂ increase)",
+        _REPO_ROOT / "config" / "presets" / "cmip7_deck_1pctco2.toml",
+    ),
+    "cmip7_deck_abrupt4xco2": (
+        "CMIP7 DECK abrupt-4xCO2",
+        _REPO_ROOT / "config" / "presets" / "cmip7_deck_abrupt4xco2.toml",
+    ),
+    "cmip7_deck_amip": (
+        "CMIP7 DECK AMIP (prescribed_sst)",
+        _REPO_ROOT / "config" / "presets" / "cmip7_deck_amip.toml",
+    ),
+    "cmip7_historical": (
+        "CMIP7 Historical (1850-2023)",
+        _REPO_ROOT / "config" / "presets" / "cmip7_historical.toml",
+    ),
+    "aquaplanet_jet_emergence": (
+        "水惑星ジェット創発 (Aquaplanet Jet Emergence)",
+        _REPO_ROOT / "config" / "presets" / "aquaplanet_jet_emergence.toml",
+    ),
+    "earth_full_esm": (
+        "地球 Full-ESM (AG4z64 + OG4, 2km CRM)",
+        _REPO_ROOT / "config" / "presets" / "earth_full_esm.toml",
+    ),
+    "earth_g5_3d_8x8_g7ocn": (
+        "地球 G5 3D 8x8 CRM + OG7 海洋",
+        _REPO_ROOT / "config" / "presets" / "earth_g5_3d_8x8_g7ocn.toml",
+    ),
+    "earth_g5_3d_rcelarge_g7ocn": (
+        "地球 G5 3D RCE-Large CRM + OG7 海洋",
+        _REPO_ROOT / "config" / "presets" / "earth_g5_3d_rcelarge_g7ocn.toml",
+    ),
+    "earth_g5_phase1_picontrol": (
+        "地球 G5 Phase-1 piControl",
+        _REPO_ROOT / "config" / "presets" / "earth_g5_phase1_picontrol.toml",
+    ),
+    "earth_g5_rcelarge_g7ocn": (
+        "地球 G5 RCE-Large CRM + OG7 海洋",
+        _REPO_ROOT / "config" / "presets" / "earth_g5_rcelarge_g7ocn.toml",
+    ),
+    "earth_g6g7_rrtmgp_o3": (
+        "地球 G6+G7 RRTMGP + 予報オゾン",
+        _REPO_ROOT / "config" / "presets" / "earth_g6g7_rrtmgp_o3.toml",
+    ),
+    "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup": (
+        "完新世中期 6ka 緑のサハラ ALL-ESM スピンアップ",
+        _REPO_ROOT / "config" / "presets" / "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup.toml",
+    ),
+    "pangaea_g4z64_g7z64_all_esm_spinup": (
+        "250Ma パンゲア ALL-ESM スピンアップ",
+        _REPO_ROOT / "config" / "presets" / "pangaea_g4z64_g7z64_all_esm_spinup.toml",
     ),
 }
 

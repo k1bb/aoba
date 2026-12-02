@@ -70,7 +70,7 @@ from aoba.crm import CRMState
 from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray
 from aoba.runtime import get_output_dir
 from aoba.scvt_mesh import reconstruct_cell_winds
-from aoba.surface import SURF_LAND, SURF_OCEAN, compute_surface_albedos
+from aoba.surface import MC_SEAICE_CRIT, SURF_LAND, SURF_OCEAN, compute_surface_albedos
 from aoba.thermodynamics import diagnose_pressure_temperature
 from aoba.turbulence import TKE_MIN
 
@@ -286,9 +286,21 @@ def main() -> None:
                     t_sfc_map = torch.where(
                         model.sfc.surf_type == SURF_OCEAN, model.sfc.t_ocean_ml, model.sfc.t_canopy
                     )
+                    if getattr(model, "ogcm", None) is not None and getattr(model.ogcm, "seaice_evp", None) is not None:
+                        f_ice_raw = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
+                        if getattr(model, "ocn_coupler", None) is not None:
+                            from aoba.ocean_coupler import ocn_to_atm_mean
+
+                            f_ice_raw = ocn_to_atm_mean(model.ocn_coupler, f_ice_raw)
+                    else:
+                        f_ice_raw = torch.clamp(
+                            torch.sqrt(torch.clamp(model.sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT),
+                            0.0,
+                            1.0,
+                        )
                     f_ice = torch.where(
                         model.sfc.surf_type == SURF_OCEAN,
-                        torch.clamp(model.sfc.m_seaice / 300.0, 0.0, 0.995),
+                        f_ice_raw,
                         torch.zeros_like(t_sfc_map),
                     )
                     alb_vd, alb_vf, alb_nd, alb_nf, _, _, _, _ = compute_surface_albedos(

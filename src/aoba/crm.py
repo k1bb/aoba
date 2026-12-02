@@ -1372,6 +1372,22 @@ def _step_crm_physics_and_dynamics_impl(
         crm.q_v = torch.clamp(crm.q_n - crm.q_c - crm.q_i, min=0.0)
     if dq_p_ls_dt is not None:
         crm.q_p = torch.clamp(crm.q_p + dt_crm * dq_p_ls_dt.view(nz, n_col, 1, 1), min=0.0)
+    if (
+        str(microphysics_scheme).strip().lower() == "six_class_2m"
+        and crm.q_r is not None
+        and crm.q_s is not None
+        and crm.q_g is not None
+    ):
+        qp_tgt0 = torch.clamp(crm.q_p, min=0.0)
+        qp_sum0 = torch.clamp(crm.q_r, min=0.0) + torch.clamp(crm.q_s, min=0.0) + torch.clamp(crm.q_g, min=0.0)
+        if bool((torch.abs(qp_tgt0 - qp_sum0) > 1.0e-9).any()):
+            has_p0 = qp_sum0 > 1.0e-10
+            sc_p0 = torch.where(has_p0, qp_tgt0 / torch.clamp(qp_sum0, min=1.0e-10), torch.zeros_like(qp_tgt0))
+            _, _, t_sync0 = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
+            warm_p0 = (t_sync0 > C.T_FREEZE).to(qp_tgt0.dtype)
+            crm.q_r = torch.where(has_p0, torch.clamp(crm.q_r, min=0.0) * sc_p0, qp_tgt0 * warm_p0)
+            crm.q_s = torch.where(has_p0, torch.clamp(crm.q_s, min=0.0) * sc_p0, qp_tgt0 * (1.0 - warm_p0))
+            crm.q_g = torch.where(has_p0, torch.clamp(crm.q_g, min=0.0) * sc_p0, torch.zeros_like(qp_tgt0))
     if rad_heating_k_s is not None:
         # Convert dT/dt [K s^-1] to d(theta_m)/dt via (1 + RV_OVER_RD * q_v) / Exner
         _, exner_rad, _ = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
@@ -1492,6 +1508,7 @@ def _step_crm_physics_and_dynamics_impl(
                 and 1 < nx <= 32
                 and nz <= 64
                 and (32 % nx == 0)
+                and crm.f_coriolis is None
                 and ((s_idx // sgs_stride) == ((s_idx + k_cnt - 1) // sgs_stride))
             )
             rho_start = crm.rho_d if ((k_cnt == 1 or can_fuse_sub) and no_clone_pp) else crm.rho_d.clone()
@@ -1564,25 +1581,62 @@ def _step_crm_physics_and_dynamics_impl(
                     crm.n_i = fct_advect_3d(crm.n_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
             elif use_6c_mp:
                 if use_metal_crm:
-                    crm.q_n, crm.q_p, crm.q_c, crm.q_i = dispatch_crm_fct_quad_metal(
-                        crm.q_n, crm.q_p, crm.q_c, crm.q_i, rho_start, crm.rho_d,
-                        fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                        clone_out=not no_clone_pp,
-                    )
-                    if crm.n_c is not None and crm.n_i is not None:
-                        crm.n_c, crm.n_i = dispatch_crm_fct_pair_metal(
-                            crm.n_c, crm.n_i, rho_start, crm.rho_d,
+                    has_rsg_q = (crm.q_r is not None and crm.q_s is not None and crm.q_g is not None)
+                    has_ci_n = (crm.n_c is not None and crm.n_i is not None)
+                    has_rsg_n = (crm.n_r is not None and crm.n_s is not None and crm.n_g is not None)
+                    if has_rsg_q:
+                        crm.q_n, crm.q_c, crm.q_i, crm.q_r = dispatch_crm_fct_quad_metal(
+                            crm.q_n, crm.q_c, crm.q_i, crm.q_r, rho_start, crm.rho_d,
                             fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            clone_out=True,
                         )
+                        if has_ci_n:
+                            crm.q_s, crm.q_g, crm.n_c, crm.n_i = dispatch_crm_fct_quad_metal(
+                                crm.q_s, crm.q_g, crm.n_c, crm.n_i, rho_start, crm.rho_d,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                                clone_out=not no_clone_pp,
+                            )
+                        else:
+                            crm.q_s, crm.q_g = dispatch_crm_fct_pair_metal(
+                                crm.q_s, crm.q_g, rho_start, crm.rho_d,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            )
+                        if has_rsg_n:
+                            crm.n_r, crm.n_s = dispatch_crm_fct_pair_metal(
+                                crm.n_r, crm.n_s, rho_start, crm.rho_d,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            )
+                            crm.n_g = dispatch_crm_fct_advect_metal(
+                                crm.n_g, rho_start, crm.rho_d,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            )
+                        crm.q_p = crm.q_r + crm.q_s + crm.q_g
+                    else:
+                        crm.q_n, crm.q_p, crm.q_c, crm.q_i = dispatch_crm_fct_quad_metal(
+                            crm.q_n, crm.q_p, crm.q_c, crm.q_i, rho_start, crm.rho_d,
+                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            clone_out=not no_clone_pp,
+                        )
+                        if has_ci_n:
+                            crm.n_c, crm.n_i = dispatch_crm_fct_pair_metal(
+                                crm.n_c, crm.n_i, rho_start, crm.rho_d,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            )
                 else:
                     crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                     crm.q_c = fct_advect_3d(crm.q_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                     crm.q_i = fct_advect_3d(crm.q_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    if crm.n_c is not None:
-                        crm.n_c = fct_advect_3d(crm.n_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    if crm.n_i is not None:
-                        crm.n_i = fct_advect_3d(crm.n_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                    if crm.q_r is not None and crm.q_s is not None and crm.q_g is not None:
+                        crm.q_r = fct_advect_3d(crm.q_r, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                        crm.q_s = fct_advect_3d(crm.q_s, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                        crm.q_g = fct_advect_3d(crm.q_g, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                        crm.q_p = crm.q_r + crm.q_s + crm.q_g
+                    else:
+                        crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                    for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
+                        _nv = getattr(crm, _na, None)
+                        if _nv is not None:
+                            setattr(crm, _na, fct_advect_3d(_nv, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv))
             elif use_metal_crm:
                 crm.q_n, crm.q_p = dispatch_crm_fct_pair_metal(
                     crm.q_n, crm.q_p, rho_start, crm.rho_d,
@@ -1610,6 +1664,10 @@ def _step_crm_physics_and_dynamics_impl(
                 crm.q_p = crm.q_p.clone()
                 crm.q_c = crm.q_c.clone()
                 crm.q_i = crm.q_i.clone()
+                for _c6_attr in ("q_r", "q_s", "q_g", "n_c", "n_i", "n_r", "n_s", "n_g"):
+                    _c6_v = getattr(crm, _c6_attr, None)
+                    if _c6_v is not None:
+                        setattr(crm, _c6_attr, _c6_v.clone())
         if u_gal_shift is not None:
             crm.u = crm.u + u_gal_shift
         if v_gal_shift is not None:
@@ -1680,18 +1738,6 @@ def _step_crm_physics_and_dynamics_impl(
     # 4. Mixed-phase microphysics (6-class 2M Morrison, 2-moment KK00, or 1-moment SAM KR03) & sedimentation
     if use_6c_mp and crm.q_r is not None and crm.q_s is not None and crm.q_g is not None:
         from aoba.microphysics_6class import step_microphysics_six_class_2m
-
-        # Conservatively synchronize (q_r, q_s, q_g) to advected & host-coupled q_p before
-        # 6-class microphysics so FCT transport and student->teacher handoffs conserve total water exactly.
-        qp_tgt = torch.clamp(crm.q_p, min=0.0)
-        qp_sum = torch.clamp(crm.q_r, min=0.0) + torch.clamp(crm.q_s, min=0.0) + torch.clamp(crm.q_g, min=0.0)
-        has_part = qp_sum > 1.0e-10
-        scale_p = torch.where(has_part, qp_tgt / torch.clamp(qp_sum, min=1.0e-10), torch.zeros_like(qp_tgt))
-        _, _, temp_sync = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
-        is_warm_p = (temp_sync > C.T_FREEZE).to(qp_tgt.dtype)
-        crm.q_r = torch.where(has_part, torch.clamp(crm.q_r, min=0.0) * scale_p, qp_tgt * is_warm_p)
-        crm.q_s = torch.where(has_part, torch.clamp(crm.q_s, min=0.0) * scale_p, qp_tgt * (1.0 - is_warm_p))
-        crm.q_g = torch.where(has_part, torch.clamp(crm.q_g, min=0.0) * scale_p, torch.zeros_like(qp_tgt))
 
         (
             crm.theta_m, crm.q_v, crm.q_c, crm.q_i,

@@ -111,16 +111,18 @@ def _compute_dust_emission_sub_core(
     z0m: torch.Tensor,
     d_disp: torch.Tensor | None,
     dust_emis_factor: float,
+    f_water_sub: torch.Tensor | None = None,
 ) -> torch.Tensor:
     dtype = u_star.dtype
     is_land = (surf_type == _sfc.SURF_LAND).to(dtype)
 
-    # Mobilizable bare fraction f_m = (1 - f_sno)(1 - f_v) * liquid fraction (Eqs. 31.2-31.3; no lakes in AOBA)
+    # Mobilizable bare fraction f_m = (1 - f_sno)(1 - f_v)(1 - f_water) * liquid fraction (Eqs. 31.2-31.3)
     f_v = torch.clamp(torch.clamp(lai, min=0.0) / DUST_VAI_MBL_THR, 0.0, 1.0)
+    f_w_mask = (1.0 - torch.clamp(f_water_sub, 0.0, 1.0)) if f_water_sub is not None else 1.0
     w_liq = torch.clamp(w_liq_soil_top, min=0.0)
     w_ice = torch.clamp(w_ice_soil_top, min=0.0)
     liq_frac = torch.where(w_liq + w_ice > 1.0e-6, w_liq / torch.clamp(w_liq + w_ice, min=1.0e-6), torch.ones_like(w_liq))
-    f_m = is_land * torch.clamp(1.0 - f_snow, 0.0, 1.0) * (1.0 - f_v) * liq_frac
+    f_m = is_land * torch.clamp(1.0 - f_snow, 0.0, 1.0) * (1.0 - f_v) * f_w_mask * liq_frac
 
     # Moisture-dependent threshold friction speed (Eqs. 31.6-31.9; Oleson et al., 2013 Eqs. 24.6-24.9).
     rho_bulk = (1.0 - _sfc.SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
@@ -165,12 +167,13 @@ def compute_dust_emission_sub(
     z0m: torch.Tensor,
     d_disp: torch.Tensor | None = None,
     dust_emis_factor: float = 2.5e-6,
+    f_water_sub: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute subcolumn mineral dust vertical emission flux `[kg m^-2 s^-1]` (CLM5 Eq. 31.1)."""
     fn = maybe_cuda_compile(_compute_dust_emission_sub_core, device=u_star.device)
     return fn(
         surf_type, lai, f_snow, w_liq_soil_top, w_ice_soil_top,
-        u_star, rho_atm, z0m, d_disp, float(dust_emis_factor),
+        u_star, rho_atm, z0m, d_disp, float(dust_emis_factor), f_water_sub,
     )
 
 

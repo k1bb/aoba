@@ -171,8 +171,10 @@ def step_sia_icesheet_scvt(
             d_e = torch.clamp(GAMMA_SIA * (h_up ** 5) * (ds_dx * ds_dx), max=d_cap)
             flux_e = -d_e * ds_dx
             dh_dyn_dt = -compute_scvt_divergence(mesh, flux_e)
-            h_next = torch.clamp(h + dt_sub * (dh_dyn_dt + b_ice), 0.0, H_ICE_MAX_M)
-            calve_sub = torch.where(is_ocean, h_next, torch.zeros_like(h_next))
+            h_unc = torch.clamp(h + dt_sub * (dh_dyn_dt + b_ice), min=0.0)
+            over_cap = torch.where(~is_ocean, torch.clamp(h_unc - H_ICE_MAX_M, min=0.0), torch.zeros_like(h_unc))
+            h_next = torch.clamp(h_unc, max=H_ICE_MAX_M)
+            calve_sub = torch.where(is_ocean, h_next, over_cap)
             calved_mass_kgm2 = calved_mass_kgm2 + RHO_ICE * calve_sub
             calved_vol_m3 = calved_vol_m3 + (mesh.area_cell * calve_sub).sum()
             h = torch.where(is_ocean, torch.zeros_like(h_next), h_next)
@@ -313,6 +315,8 @@ def remap_atmosphere_and_crm_vertical(
     meso_nox=None,
     prognostic_co2=None,
     water_isotopes=None,
+    explicit_lightning=None,
+    explicit_t_idx: torch.Tensor | None = None,
 ) -> bool:
     """Update Klemp STF vertical grid to `z_topo_smooth_new` and conservatively remap `atmos`, `crm`, and 3D tracers."""
     dz_surf = torch.abs(z_topo_smooth_new - atmos.z_w[0]).max()
@@ -391,5 +395,20 @@ def remap_atmosphere_and_crm_vertical(
             _iv = getattr(water_isotopes, _ik, None)
             if isinstance(_iv, torch.Tensor) and _iv.ndim == 2 and _iv.shape[0] == z_c_old.shape[0]:
                 setattr(water_isotopes, _ik, torch.clamp(_interp_vertical_1d(z_c_old, _iv, z_c_new), min=0.0))
+
+    if explicit_lightning is not None and getattr(explicit_lightning, "q_chg", None) is not None:
+        q_c_t = explicit_lightning.q_chg  # [5, nz, n_cols_lt, ny, nx]
+        n_lt_c = int(q_c_t.shape[2])
+        if n_lt_c == int(z_c_old.shape[1]):
+            z_o_lt, z_n_lt = z_c_old, z_c_new
+        elif explicit_t_idx is not None and int(explicit_t_idx.numel()) == n_lt_c:
+            z_o_lt, z_n_lt = z_c_old[:, explicit_t_idx], z_c_new[:, explicit_t_idx]
+        else:
+            z_o_lt = z_n_lt = None
+        if z_o_lt is not None and z_n_lt is not None and int(q_c_t.shape[1]) == int(z_c_old.shape[0]):
+            # Preserve per-species charge sign/magnitude along moved terrain columns
+            q_perm = q_c_t.permute(1, 2, 0, 3, 4).contiguous()
+            q_remapped = _interp_vertical_1d(z_o_lt, q_perm, z_n_lt).permute(2, 0, 1, 3, 4).contiguous()
+            explicit_lightning.q_chg = q_remapped
 
     return True

@@ -1950,6 +1950,8 @@ def run_crm_rk3_hevi_metal(
 
     ws_key = (dev.type, dev.index or 0, nz, n_col, ny, nx, dz_cols)
     ws = _CRM_WS_CACHE.get(ws_key)
+    sp_ptr = int(spc_c.data_ptr())
+    sp_ver = int(getattr(spc_c, "_version", 0))
     if ws is None:
         if len(_CRM_WS_CACHE) >= 8:
             _CRM_WS_CACHE.pop(next(iter(_CRM_WS_CACHE)))
@@ -2014,8 +2016,15 @@ def run_crm_rk3_hevi_metal(
             "diag": prep_w[5],
             "du": prep_w[6],
             "k_sp0": k_sp0,
+            "sp_ptr": sp_ptr,
+            "sp_ver": sp_ver,
         }
         _CRM_WS_CACHE[ws_key] = ws
+    elif ws.get("sp_ptr") != sp_ptr or ws.get("sp_ver") != sp_ver:
+        sp_nz = (spc_c > 0.0).nonzero(as_tuple=False)
+        ws["k_sp0"] = int(sp_nz[0].item()) if sp_nz.numel() > 0 else nz
+        ws["sp_ptr"] = sp_ptr
+        ws["sp_ver"] = sp_ver
 
     rho_a, Thm_a, u_a, v_a, w_a = ws["rho_a"], ws["Thm_a"], ws["u_a"], ws["v_a"], ws["w_a"]
     rho_b, Thm_b, u_b, v_b, w_b = ws["rho_b"], ws["Thm_b"], ws["u_b"], ws["v_b"], ws["w_b"]
@@ -2120,31 +2129,56 @@ def run_crm_rk3_hevi_metal(
         )
         Thm_ref_simd = ws.setdefault("Thm_ref", torch.empty_like(rho0_c))
         u_prep = [nz, n_col, nx, dz_cols]
-        rho_s, Thm_s, u_s, v_s, w_s = rho0_c, Thm0_c, u0_c, v0_c, w0_c
-        for stage_idx, dtau in enumerate(rk_taus):
-            n_ac = max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
-            dt_ac = dtau / float(n_ac)
-            f_prep1 = [float(dt_ac), float(beta_hevi), float(gravity), float(dtau)]
-            lib.crm_2d_stage_prep_simd(
-                rho_s, Thm_s, u_s, v_s, w_s,
-                qn_c, qp_c, du_s_c, dv_s_c, dw_s_c, dzc_c, dzw_c, spc_c, spw_c,
-                stage_c0, stage_c1, stage_w0, stage_w1,
-                u_prep, f_prep0, f_prep1, Thm_ref_simd,
-                threads=grid_64, group_size=(64,),
-            )
-            accum_i = 1 if stage_idx == 2 else 0
-            u_fast = [nz, n_col, nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i]
-            f_fast = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
-            lib.crm_2d_fast_hevi_simd(
-                rho0_c, Thm0_c, u0_c, v0_c, w0_c,
-                rho_out, Thm_out, u_out, v_out, w_out,
-                stage_c0, stage_c1, stage_w0, stage_w1,
-                tTh_c, dzc_c, dzw_c, spw_c,
-                fx_acc, fz_acc, u_fast, f_fast, Thm_ref_simd,
-                threads=grid_64, group_size=(64,),
-            )
-            rho_s, Thm_s, u_s, v_s, w_s = rho_out, Thm_out, u_out, v_out, w_out
-        return rho_s, Thm_s, u_s, v_s, w_s, fx_acc, ws["fy_zero"], fz_acc
+        n_grp = max(int(n_sub_grp), 1)
+        cur_in = (rho0_c, Thm0_c, u0_c, v0_c, w0_c)
+        dst_a = (rho_out, Thm_out, u_out, v_out, w_out)
+        dst_b = (rho_b2, Thm_b2, u_b2, v_b2, w_b2)
+        use_grp_sum = n_grp > 1
+        if use_grp_sum:
+            fx_grp = ws.setdefault("fx_grp_sum", torch.empty_like(fx_acc))
+            fz_grp = ws.setdefault("fz_grp_sum", torch.empty_like(fz_acc))
+        for sub_i in range(n_grp):
+            dst = dst_a if (sub_i % 2 == 0) else dst_b
+            rho_in_sub, Thm_in_sub, u_in_sub, v_in_sub, w_in_sub = cur_in
+            rho_dst, Thm_dst, u_dst, v_dst, w_dst = dst
+            rho_s, Thm_s, u_s, v_s, w_s = rho_in_sub, Thm_in_sub, u_in_sub, v_in_sub, w_in_sub
+            for stage_idx, dtau in enumerate(rk_taus):
+                n_ac = max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
+                dt_ac = dtau / float(n_ac)
+                f_prep1 = [float(dt_ac), float(beta_hevi), float(gravity), float(dtau)]
+                lib.crm_2d_stage_prep_simd(
+                    rho_s, Thm_s, u_s, v_s, w_s,
+                    qn_c, qp_c, du_s_c, dv_s_c, dw_s_c, dzc_c, dzw_c, spc_c, spw_c,
+                    stage_c0, stage_c1, stage_w0, stage_w1,
+                    u_prep, f_prep0, f_prep1, Thm_ref_simd,
+                    threads=grid_64, group_size=(64,),
+                )
+                accum_i = 1 if stage_idx == 2 else 0
+                u_fast = [nz, n_col, nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i]
+                f_fast = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
+                lib.crm_2d_fast_hevi_simd(
+                    rho_in_sub, Thm_in_sub, u_in_sub, v_in_sub, w_in_sub,
+                    rho_dst, Thm_dst, u_dst, v_dst, w_dst,
+                    stage_c0, stage_c1, stage_w0, stage_w1,
+                    tTh_c, dzc_c, dzw_c, spw_c,
+                    fx_acc, fz_acc, u_fast, f_fast, Thm_ref_simd,
+                    threads=grid_64, group_size=(64,),
+                )
+                rho_s, Thm_s, u_s, v_s, w_s = dst
+            if use_grp_sum:
+                if sub_i == 0:
+                    fx_grp.copy_(fx_acc)
+                    fz_grp.copy_(fz_acc)
+                else:
+                    fx_grp.add_(fx_acc)
+                    fz_grp.add_(fz_acc)
+            cur_in = dst
+        if use_grp_sum:
+            inv_grp = 1.0 / float(n_grp)
+            fx_grp.mul_(inv_grp)
+            fz_grp.mul_(inv_grp)
+            return cur_in[0], cur_in[1], cur_in[2], cur_in[3], cur_in[4], fx_grp, ws["fy_zero"], fz_grp
+        return cur_in[0], cur_in[1], cur_in[2], cur_in[3], cur_in[4], fx_acc, ws["fy_zero"], fz_acc
 
     ql_c = q_load.contiguous() if q_load is not None else (1.0 + q_n + q_p).contiguous()
 

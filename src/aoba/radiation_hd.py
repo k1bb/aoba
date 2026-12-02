@@ -216,7 +216,7 @@ def apply_aerosol_rad_delta(
     om_ref = torch.full_like(tau_a, 0.999)
     g_ref = torch.zeros_like(tau_a)
 
-    # VIS band (~0.46 solar) + NIR band (~0.34 active aerosol overlap, Angstrom-attenuated)
+    # VIS band (C.SOLAR_FRAC_SW1) + NIR band (C.SOLAR_FRAC_SW2, Angstrom-attenuated aerosol optics)
     tau_v = tau_ref + tau_a
     scat_v = tau_ref * om_ref + scat_a
     om_v = torch.clamp(scat_v / torch.clamp(tau_v, min=1.0e-8), 0.0, 0.999999)
@@ -231,23 +231,32 @@ def apply_aerosol_rad_delta(
     an = albedo_vis if albedo_nir is None else albedo_nir
     r_ndif = an if albedo_nir_dif is None else albedo_nir_dif
 
+    sw1_toa = C.SOLAR_FRAC_SW1 * s_toa
+    sw2_toa = C.SOLAR_FRAC_SW2 * s_toa
     uv0, dv0, sv0_dir, sv0_dif = toon_two_stream_sw(
-        tau_ref, om_ref, g_ref, mu0, 0.46 * s_toa, albedo_vis, albedo_sfc_dif=r_vdif, return_sfc_split=True
+        tau_ref, om_ref, g_ref, mu0, sw1_toa, albedo_vis, albedo_sfc_dif=r_vdif, return_sfc_split=True
     )
     uv1, dv1, sv1_dir, sv1_dif = toon_two_stream_sw(
-        tau_v, om_v, g_v, mu0, 0.46 * s_toa, albedo_vis, albedo_sfc_dif=r_vdif, return_sfc_split=True
+        tau_v, om_v, g_v, mu0, sw1_toa, albedo_vis, albedo_sfc_dif=r_vdif, return_sfc_split=True
     )
     un0, dn0, sn0_dir, sn0_dif = toon_two_stream_sw(
-        tau_ref, om_ref, g_ref, mu0, 0.34 * s_toa, an, albedo_sfc_dif=r_ndif, return_sfc_split=True
+        tau_ref, om_ref, g_ref, mu0, sw2_toa, an, albedo_sfc_dif=r_ndif, return_sfc_split=True
     )
     un1, dn1, sn1_dir, sn1_dif = toon_two_stream_sw(
-        tau_n, om_n, g_n, mu0, 0.34 * s_toa, an, albedo_sfc_dif=r_ndif, return_sfc_split=True
+        tau_n, om_n, g_n, mu0, sw2_toa, an, albedo_sfc_dif=r_ndif, return_sfc_split=True
     )
 
-    d_sw_up = torch.flip((uv1 - uv0) + (un1 - un0), dims=[0])
-    d_sw_dn = torch.flip((dv1 - dv0) + (dn1 - dn0), dims=[0])
-    sw_up_new = torch.clamp(base_out.sw_flux_up + d_sw_up, min=0.0)
-    sw_dn_new = torch.clamp(base_out.sw_flux_dn + d_sw_dn, min=0.0)
+    # Multiplicative SW clear-sky aerosol transmittance preserves positivity under thick overcast clouds
+    dn0_tot_bu = torch.flip(dv0 + dn0, dims=[0])
+    dn1_tot_bu = torch.flip(dv1 + dn1, dims=[0])
+    t_dn_ratio = torch.clamp(dn1_tot_bu / torch.clamp(dn0_tot_bu, min=1.0e-3), 0.0, 1.5)
+    t_dn_ratio = torch.where(dn0_tot_bu > 1.0e-3, t_dn_ratio, torch.ones_like(t_dn_ratio))
+    sw_dn_new = torch.clamp(base_out.sw_flux_dn * t_dn_ratio, min=0.0)
+    sw_dn_delta = torch.where(dn0_tot_bu > 1.0e-3, sw_dn_new - base_out.sw_flux_dn, torch.flip((dv1 - dv0) + (dn1 - dn0), dims=[0]))
+    d_sw_up_clear = torch.flip((uv1 - uv0) + (un1 - un0), dims=[0])
+    # Modulate aerosol upward scattering addition by underlying diffuse/direct flux availability
+    sw_up_new = torch.clamp(base_out.sw_flux_up + t_dn_ratio * d_sw_up_clear, min=0.0)
+    sw_dn_new = torch.clamp(base_out.sw_flux_dn + sw_dn_delta, min=0.0)
     d_net_sw = (sw_dn_new - sw_up_new) - (base_out.sw_flux_dn - base_out.sw_flux_up)
     dq_sw = (d_net_sw[1:] - d_net_sw[:-1]) / (C.CP_D * dm_bu)
 
@@ -265,15 +274,16 @@ def apply_aerosol_rad_delta(
     d_net_lw = (lw_dn_new - lw_up_new) - (base_out.lw_flux_dn - base_out.lw_flux_up)
     dq_lw = (d_net_lw[1:] - d_net_lw[:-1]) / (C.CP_D * dm_bu)
 
-    d_v_dir = sv1_dir - sv0_dir
-    d_v_dif = sv1_dif - sv0_dif
-    d_n_dir = sn1_dir - sn0_dir
-    d_n_dif = sn1_dif - sn0_dif
-    sfc_sw1_dir = torch.clamp(base_out.sfc_sw1_dir_dn + d_v_dir, min=0.0)
-    sfc_sw1_dif = torch.clamp(base_out.sfc_sw1_dif_dn + d_v_dif, min=0.0)
-    sfc_sw2_dir = torch.clamp(base_out.sfc_sw2_dir_dn + d_n_dir, min=0.0)
-    sfc_sw2_dif = torch.clamp(base_out.sfc_sw2_dif_dn + d_n_dif, min=0.0)
-    sfc_par = torch.clamp(base_out.sfc_par_wm2 + SW1_PAR_FRAC * (d_v_dir + d_v_dif), min=0.0)
+    def _mult_sfc(base_s: torch.Tensor, s0: torch.Tensor, s1: torch.Tensor) -> torch.Tensor:
+        tr = torch.clamp(s1 / torch.clamp(s0, min=1.0e-3), 0.0, 2.0)
+        return torch.where(s0 > 1.0e-3, torch.clamp(base_s * tr, min=0.0), base_s)
+
+    sfc_sw1_dir = _mult_sfc(base_out.sfc_sw1_dir_dn, sv0_dir, sv1_dir)
+    sfc_sw1_dif = _mult_sfc(base_out.sfc_sw1_dif_dn, sv0_dif, sv1_dif)
+    sfc_sw2_dir = _mult_sfc(base_out.sfc_sw2_dir_dn, sn0_dir, sn1_dir)
+    sfc_sw2_dif = _mult_sfc(base_out.sfc_sw2_dif_dn, sn0_dif, sn1_dif)
+    d_vis_sfc = (sfc_sw1_dir + sfc_sw1_dif) - (base_out.sfc_sw1_dir_dn + base_out.sfc_sw1_dif_dn)
+    sfc_par = torch.clamp(base_out.sfc_par_wm2 + SW1_PAR_FRAC * d_vis_sfc, min=0.0)
 
     return RadiationOutput(
         sw_flux_up=sw_up_new,

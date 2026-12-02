@@ -172,8 +172,8 @@ def compute_orographic_drag_lott_miller(
         # Below Z_b keep launch stress; above Z_b apply Lindzen saturation min(tau_cur, tau_sat)
         tau_cur = torch.where(z_w_approx <= z_block, tau_cur, torch.minimum(tau_cur, tau_sat))
         tau_gw[k] = tau_cur
-    # Deposit any remaining wave flux inside top layer (tau_gw[nz] = 0 -> exact column momentum conservation)
-    tau_gw[nz] = 0.0
+    # Open radiative top boundary condition: wave stress reaching z_top radiates freely out of the domain
+    tau_gw[nz] = tau_cur
 
     # Stress vector is (-tau_gw * ux_hat, -tau_gw * uy_hat); acceleration = -d(stress)/dz / rho_d
     dtau_dz = (tau_gw[:-1] - tau_gw[1:]) / (rho_d * dz_c)  # >= 0 deceleration along u_hat_low

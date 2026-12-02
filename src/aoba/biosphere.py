@@ -789,6 +789,7 @@ def update_daily_acclimation_smith(
     lai_exposed: torch.Tensor,
     is_vegetated_land: torch.Tensor,
     alpha_ema: float = ALPHA_EMA_ACCLIM,
+    active_mask: torch.Tensor | None = None,
 ) -> None:
     """Update EMA forcing & Smith et al. (2019) / Scott & Smith (2022) acclimated capacities in-place.
 
@@ -796,22 +797,38 @@ def update_daily_acclimation_smith(
     1. Smooth midday incident downward shortwave `(VIS_b, VIS_d)` and `mu_0` via EMA.
     2. Run `canopy_light_absorption_depury` on the EMA-smoothed incident radiation at
        current `lai_exposed` to obtain `tilde_I_c` for non-rectangular-hyperbola optimality.
+    When `active_mask` is provided, only vegetated cells where `active_mask` is True are updated;
+    remaining vegetated cells keep their prior acclimated pools with zero host synchronization.
     """
     veg = is_vegetated_land
+    upd = (veg & active_mask) if active_mask is not None else veg
+    upd_ema = upd if active_mask is not None else torch.ones_like(veg)
 
     # 1. Update EMA of midday downward shortwave, solar geometry, midday T/VPD, and night T
-    bio.ema_vis_beam = (1.0 - alpha_ema) * bio.ema_vis_beam + alpha_ema * torch.clamp(midday_vis_beam, min=0.0)
-    bio.ema_vis_diff = (1.0 - alpha_ema) * bio.ema_vis_diff + alpha_ema * torch.clamp(midday_vis_diff, min=0.0)
-    bio.ema_mu0_mid = (1.0 - alpha_ema) * bio.ema_mu0_mid + alpha_ema * torch.clamp(midday_mu0, min=0.05)
-    bio.ema_temp_mid = (1.0 - alpha_ema) * bio.ema_temp_mid + alpha_ema * midday_temp
-    bio.ema_vpd_mid = (1.0 - alpha_ema) * bio.ema_vpd_mid + alpha_ema * torch.clamp(midday_vpd, min=50.0)
-    bio.ema_temp_night = (1.0 - alpha_ema) * bio.ema_temp_night + alpha_ema * night_temp
+    bio.ema_vis_beam = torch.where(
+        upd_ema, (1.0 - alpha_ema) * bio.ema_vis_beam + alpha_ema * torch.clamp(midday_vis_beam, min=0.0), bio.ema_vis_beam
+    )
+    bio.ema_vis_diff = torch.where(
+        upd_ema, (1.0 - alpha_ema) * bio.ema_vis_diff + alpha_ema * torch.clamp(midday_vis_diff, min=0.0), bio.ema_vis_diff
+    )
+    bio.ema_mu0_mid = torch.where(
+        upd_ema, (1.0 - alpha_ema) * bio.ema_mu0_mid + alpha_ema * torch.clamp(midday_mu0, min=0.05), bio.ema_mu0_mid
+    )
+    bio.ema_temp_mid = torch.where(
+        upd_ema, (1.0 - alpha_ema) * bio.ema_temp_mid + alpha_ema * midday_temp, bio.ema_temp_mid
+    )
+    bio.ema_vpd_mid = torch.where(
+        upd_ema, (1.0 - alpha_ema) * bio.ema_vpd_mid + alpha_ema * torch.clamp(midday_vpd, min=50.0), bio.ema_vpd_mid
+    )
+    bio.ema_temp_night = torch.where(
+        upd_ema, (1.0 - alpha_ema) * bio.ema_temp_night + alpha_ema * night_temp, bio.ema_temp_night
+    )
     # Multi-year map-free climatological thermal-home adaptation T_home (Kumarathunge et al., 2019; Schneider et al., 2025)
     alpha_home = 1.0 / (3.0 * 365.2425)
     thome_prev = bio.ema_temp_home if bio.ema_temp_home is not None else bio.ema_temp_mid.clone()
     is_warm_grow = midday_temp > C.T_FREEZE
     bio.ema_temp_home = torch.where(
-        veg & is_warm_grow,
+        upd & is_warm_grow,
         (1.0 - alpha_home) * thome_prev + alpha_home * midday_temp,
         thome_prev,
     )
@@ -829,7 +846,11 @@ def update_daily_acclimation_smith(
     chi_target = torch.clamp(chi_light + chi_stress, CHI_LEAF_MIN, CHI_LEAF_MAX)
     chi_prev = bio.chi_leaf if bio.chi_leaf is not None else torch.zeros_like(chi_target)
     alpha_chi = 0.5 * alpha_ema  # ~30-day leaf-orientation acclimation timescale
-    bio.chi_leaf = torch.where(veg, (1.0 - alpha_chi) * chi_prev + alpha_chi * chi_target, torch.zeros_like(chi_target))
+    bio.chi_leaf = torch.where(
+        upd,
+        (1.0 - alpha_chi) * chi_prev + alpha_chi * chi_target,
+        torch.where(veg, chi_prev, torch.zeros_like(chi_target)),
+    )
 
     # 2. Compute acclimation canopy light absorption from EMA downward SW at current exposed LAI
     acclim_rad = canopy_light_absorption_depury(
@@ -914,14 +935,21 @@ def update_daily_acclimation_smith(
     r25_c4_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c4 / fr_mid, min=0.0), 10.0 * lai_scale)
 
     # Update capacity pools with EMA filter (Mengoli et al., 2022; Ren et al., 2025)
-    bio.vcmax25_c3 = torch.where(veg, (1.0 - alpha_ema) * bio.vcmax25_c3 + alpha_ema * vc25_c3_tgt, torch.zeros_like(tg))
-    bio.jmax25_c3 = torch.where(veg, (1.0 - alpha_ema) * bio.jmax25_c3 + alpha_ema * jm25_c3_tgt, torch.zeros_like(tg))
-    bio.r25_c3 = torch.where(veg, (1.0 - alpha_ema) * bio.r25_c3 + alpha_ema * r25_c3_tgt, torch.zeros_like(tg))
+    def _upd_pool(cur: torch.Tensor, tgt: torch.Tensor, rate: float = alpha_ema) -> torch.Tensor:
+        return torch.where(
+            upd,
+            (1.0 - rate) * cur + rate * tgt,
+            torch.where(veg, cur, torch.zeros_like(tg)),
+        )
 
-    bio.vcmax25_c4 = torch.where(veg, (1.0 - alpha_ema) * bio.vcmax25_c4 + alpha_ema * vc25_c4_tgt, torch.zeros_like(tg))
-    bio.jmax25_c4 = torch.where(veg, (1.0 - alpha_ema) * bio.jmax25_c4 + alpha_ema * jm25_c4_tgt, torch.zeros_like(tg))
-    bio.vpmax25_c4 = torch.where(veg, (1.0 - alpha_ema) * bio.vpmax25_c4 + alpha_ema * vp25_c4_tgt, torch.zeros_like(tg))
-    bio.r25_c4 = torch.where(veg, (1.0 - alpha_ema) * bio.r25_c4 + alpha_ema * r25_c4_tgt, torch.zeros_like(tg))
+    bio.vcmax25_c3 = _upd_pool(bio.vcmax25_c3, vc25_c3_tgt)
+    bio.jmax25_c3 = _upd_pool(bio.jmax25_c3, jm25_c3_tgt)
+    bio.r25_c3 = _upd_pool(bio.r25_c3, r25_c3_tgt)
+
+    bio.vcmax25_c4 = _upd_pool(bio.vcmax25_c4, vc25_c4_tgt)
+    bio.jmax25_c4 = _upd_pool(bio.jmax25_c4, jm25_c4_tgt)
+    bio.vpmax25_c4 = _upd_pool(bio.vpmax25_c4, vp25_c4_tgt)
+    bio.r25_c4 = _upd_pool(bio.r25_c4, r25_c4_tgt)
 
     # 5. Autonomous C4 Dominance Fraction F_4 (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026)
     # C4 grasses outcompete C3 in warm, high-light open/semi-open canopies (f_open = exp(-0.5 * LAI))
@@ -936,7 +964,7 @@ def update_daily_acclimation_smith(
     f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.04))
     # Slow ecological turnover (~60-day smoothing)
     alpha_f4 = 0.25 * alpha_ema
-    bio.f_c4 = torch.where(veg, (1.0 - alpha_f4) * bio.f_c4 + alpha_f4 * f4_target, torch.zeros_like(tg))
+    bio.f_c4 = _upd_pool(bio.f_c4, f4_target, rate=alpha_f4)
 
 
 @dataclass

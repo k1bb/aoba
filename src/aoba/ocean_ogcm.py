@@ -213,6 +213,7 @@ class OceanOGCMState:
     t_comp: torch.Tensor         # Kahan compensation for 3D temp [N_zo, N_cells] [K]
     s_comp: torch.Tensor         # Kahan compensation for 3D sal [N_zo, N_cells] [psu]
     m_seaice_prev: torch.Tensor  # Previous-step cell-mean sea-ice mass for brine/melt salt closure [N_cells] [kg m^-2]
+    swe_seaice_prev: torch.Tensor | None = None  # Previous-step sea-ice snow SWE for melt/snowfall salt closure [N_cells] [kg m^-2]
     bathym_slope: torch.Tensor | None = None  # Bathymetric slope `|grad H|` for internal-tide mixing [N_cells] [-]
     h_bl: torch.Tensor | None = None          # Diagnosed KPP surface boundary-layer depth [N_cells] [m]
     kv_last: torch.Tensor | None = None       # Last diagnosed vertical tracer diffusivity [N_zo-1, N_cells] [m^2 s^-1]
@@ -345,6 +346,7 @@ def init_ogcm_state(
         t_comp=torch.zeros((nzo, nc), device=dev, dtype=dtype),
         s_comp=torch.zeros((nzo, nc), device=dev, dtype=dtype),
         m_seaice_prev=sfc.m_seaice.clone(),
+        swe_seaice_prev=sfc.swe_seaice.clone(),
         bathym_slope=bathym_slope,
         h_bl=torch.where(is_ocean, h_c[0], torch.zeros(nc, device=dev, dtype=dtype)),
         kv_last=torch.zeros((nzo - 1, nc), device=dev, dtype=dtype),
@@ -377,7 +379,7 @@ def _ogcm_seaice_drift_core(
     tx_i = -tau_x_sfc
     ty_i = -tau_y_sfc
     tau_mag = torch.sqrt(tx_i * tx_i + ty_i * ty_i + 1.0e-12)
-    u_scale = torch.sqrt(tau_mag / 5.5)
+    u_scale = torch.sqrt(tau_mag / max(float(C.RHO_SEAWATER) * 5.5e-3, 0.1))
     ux_w = (tx_i / tau_mag) * u_scale
     uy_w = (ty_i / tau_mag) * u_scale
 
@@ -724,6 +726,7 @@ def _ogcm_pre_kpp_core(
     north_normal_edge: torch.Tensor,
     dt: float,
     apply_sw: bool,
+    dm_swe_thermo: torch.Tensor | None = None,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -740,9 +743,10 @@ def _ogcm_pre_kpp_core(
     tc0_cur = torch.where(is_ocean, tc0_calv, ogcm_t_comp[0])
 
     dm_ice_thermo = sfc_m_seaice - ogcm_m_seaice_prev
+    dm_swe = dm_swe_thermo if dm_swe_thermo is not None else 0.0
     fw_evap_minus_p = evap_cell - precip_cell - r_coast
     ds_sfc = (
-        (S_REF_PSU * (fw_evap_minus_p * dt) + (S_REF_PSU - S_SEAICE_PSU) * dm_ice_thermo)
+        (S_REF_PSU * (fw_evap_minus_p * dt + dm_swe) + (S_REF_PSU - S_SEAICE_PSU) * dm_ice_thermo)
         / (C.RHO_SEAWATER * h_c_safe[0])
     ) * is_ocn_f
     s0_next, sc0_next = _kahan_add(s0_prev, ds_sfc, ogcm_s_comp[0])
@@ -1745,6 +1749,8 @@ def step_ogcm_voronoi(
 
         has_bgc_fe = has_bgc and (ogcm.bgc is not None) and (ogcm.bgc.fe_sfc is not None)
         has_bgc_o2 = has_bgc and (ogcm.bgc is not None) and bool(enable_o2_omz) and (ogcm.bgc.o2 is not None)
+        if ogcm.swe_seaice_prev is None:
+            ogcm.swe_seaice_prev = sfc.swe_seaice.clone()
 
         live_in: list[torch.Tensor] = [
             ogcm.temp, ogcm.sal, ogcm.t_comp, ogcm.s_comp,
@@ -1806,7 +1812,7 @@ def step_ogcm_voronoi(
         if has_bgc_acc_in:
             assert bgc_acc_in is not None
             live_in.extend(bgc_acc_in)
-        live_in.extend([ogcm.w_vel, ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t])
+        live_in.extend([ogcm.w_vel, ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t, ogcm.swe_seaice_prev])
 
         g_key = (
             "ogcm_voronoi",
@@ -1889,11 +1895,12 @@ def step_ogcm_voronoi(
             ogcm_d["u_baro"] = inp[5]
             ogcm_d["eta"] = inp[6]
             ogcm_d["m_seaice_prev"] = inp[7]
-            ogcm_d["w_vel"] = inp[-3]
+            ogcm_d["w_vel"] = inp[-4]
             ogcm_d["seaice_evp"] = evp_v
             ogcm_d["bgc"] = bgc_v
-            ogcm_d["eta_eustatic_m_t"] = inp[-2].clone()
-            ogcm_d["eta_eustatic_comp_t"] = inp[-1].clone()
+            ogcm_d["eta_eustatic_m_t"] = inp[-3].clone()
+            ogcm_d["eta_eustatic_comp_t"] = inp[-2].clone()
+            ogcm_d["swe_seaice_prev"] = inp[-1]
             ogcm_v = OceanOGCMState(**{k: v for k, v in ogcm_d.items() if k in OceanOGCMState.__dataclass_fields__})
             ogcm_v._static_cache = getattr(ogcm, "_static_cache", None)  # type: ignore[attr-defined]
 
@@ -1955,7 +1962,8 @@ def step_ogcm_voronoi(
             if ret_bgc_acc and acc_out_cg is not None:
                 res.extend(acc_out_cg)
             assert ogcm_v.eta_eustatic_m_t is not None and ogcm_v.eta_eustatic_comp_t is not None
-            res.extend([ogcm_v.eta_eustatic_m_t, ogcm_v.eta_eustatic_comp_t])
+            assert ogcm_v.swe_seaice_prev is not None
+            res.extend([ogcm_v.eta_eustatic_m_t, ogcm_v.eta_eustatic_comp_t, ogcm_v.swe_seaice_prev])
             return res
 
         out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
@@ -2036,8 +2044,9 @@ def step_ogcm_voronoi(
         if ret_bgc_acc and acc_store is not None:
             for _ai in range(9):
                 acc_store[_ai].copy_(out[o_idx + _ai])
-        ogcm.eta_eustatic_m_t.copy_(out[-2])
-        ogcm.eta_eustatic_comp_t.copy_(out[-1])
+        ogcm.eta_eustatic_m_t.copy_(out[-3])
+        ogcm.eta_eustatic_comp_t.copy_(out[-2])
+        ogcm.swe_seaice_prev.copy_(out[-1])
         if bgc_active_any and bgc_stride_k > 1:
             setattr(ogcm, "_bgc_stride_phase", 0 if do_bgc_now else (phase + 1))
         return
@@ -2156,6 +2165,8 @@ def _step_ogcm_voronoi_impl(
     use_gpu_ogcm = get_active_gpu_backend(dev) in ("mps", "cuda") and ogcm.temp.dtype == torch.float32
     h0_old_eff = torch.maximum(h_c_safe[0] + (ogcm.eta * is_ocn_f), 0.5 * h_c_safe[0])
     h_c_safe_pre = torch.cat([h0_old_eff.unsqueeze(0), h_c_safe[1:]], dim=0)
+    swe_prev_eff = ogcm.swe_seaice_prev if ogcm.swe_seaice_prev is not None else sfc.swe_seaice
+    dm_swe_thermo = sfc.swe_seaice - swe_prev_eff
     if use_gpu_ogcm:
         T, S, t_comp, s_comp, wt_sfc, ws_sfc, b0_sfc, rho_anom, p_baroc = dispatch_ogcm_pre_kpp_metal(
             T=ogcm.temp, S=ogcm.sal, t_comp=ogcm.t_comp, s_comp=ogcm.s_comp,
@@ -2167,6 +2178,7 @@ def _step_ogcm_voronoi_impl(
             t_ref_eos=T_REF_EOS_K, s_ref_psu=S_REF_PSU, s_seaice_psu=S_SEAICE_PSU,
             eos_a0=EOS_ALPHA0, eos_at=EOS_ALPHA_T, eos_az=EOS_ALPHA_Z, eos_as=EOS_ALPHA_S,
             eos_b0=EOS_BETA0,
+            dm_swe_ice=dm_swe_thermo,
         )
         ice_atten = 1.0 - 0.5 * torch.clamp(f_seaice, 0.0, 1.0)
         tx_ocn = -ice_atten * tau_x_sfc
@@ -2188,6 +2200,7 @@ def _step_ogcm_voronoi_impl(
             is_ocean, is_ocn_f, wet_cf, wet_ef, h_c, h_c_safe_pre, ogcm.dz_nom.unsqueeze(1), z_c_2d,
             cache["frac_out_0"], cache["frac_sub"], c0, c1,
             mesh.east_normal_edge, mesh.north_normal_edge, dt, apply_sw,
+            dm_swe_thermo=dm_swe_thermo,
         )
 
     if ogcm.seaice_evp is not None and enable_seaice_drift:
@@ -2832,6 +2845,7 @@ def _step_ogcm_voronoi_impl(
             step_seaice_drift_voronoi(sfc, mesh, tau_x_sfc, tau_y_sfc, u_new[0], dt, cache=cache)
 
     ogcm.m_seaice_prev = sfc.m_seaice.clone()
+    ogcm.swe_seaice_prev = sfc.swe_seaice.clone()
     return bgc_acc_out
 
 

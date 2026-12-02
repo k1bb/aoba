@@ -246,11 +246,21 @@ def step_prognostic_co2(
     else:
         fgco2_t = torch.zeros(1, device=dev, dtype=red_dtype)
 
-    # 3. On-device global atmospheric CO2 mass update [ppmv]
+    # 3. On-device global atmospheric CO2 mass update [ppmv] (dynamically scaled by atmospheric dry-air moles)
+    m_air_now = float(C.R_GAS_UNIVERSAL) / max(float(C.R_D), 1.0)
+    m_air_earth = float(C.R_GAS_UNIVERSAL) / 287.04
+    air_mol_scale = max(
+        (float(C.P_REF) / 1.0e5)
+        * (9.79764 / max(float(C.GRAVITY), 0.1))
+        * ((float(C.EARTH_RADIUS) / 6.371e6) ** 2)
+        * (m_air_earth / m_air_now),
+        1.0e-6,
+    )
+    pgc_per_ppmv_eff = PGC_PER_PPMV * air_mol_scale
     dt_yr = float(dt) / SEC_PER_YEAR
     ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr)
     net_emit_t = ext_pgc_yr - nbp_t - fgco2_t
-    d_ppmv_t = (net_emit_t * dt_yr) / PGC_PER_PPMV
+    d_ppmv_t = (net_emit_t * dt_yr) / pgc_per_ppmv_eff
     co2_next_t = torch.clamp(state.co2_ppmv_glob_t + d_ppmv_t, min=10.0, max=50000.0)
     state.co2_ppmv_glob_t = co2_next_t
     state.nbp_land_pgc_yr_t = nbp_t
@@ -277,8 +287,8 @@ def step_prognostic_co2(
         if fg_host is not None:
             f_sfc = f_sfc - fg_host.to(device=dev, dtype=v_dtype) * KG_C_PER_MOL
 
-        # Convert kg C m^-2 s^-1 -> d(VMR) in lowest layer k=0: (f_sfc / KG_C_PER_MOL) / (dm[0] / M_AIR_KG_MOL) * dt
-        d_vmr_0 = (f_sfc * (M_AIR_KG_MOL / KG_C_PER_MOL) * float(dt)) / dm[0]
+        # Convert kg C m^-2 s^-1 -> d(VMR) in lowest layer k=0: (f_sfc / KG_C_PER_MOL) / (dm[0] / m_air_now) * dt
+        d_vmr_0 = (f_sfc * (m_air_now / KG_C_PER_MOL) * float(dt)) / dm[0]
         vmr = vmr.clone()
         vmr[0] = torch.clamp(vmr[0] + d_vmr_0, min=1.0e-5, max=0.05)
 

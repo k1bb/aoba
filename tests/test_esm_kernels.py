@@ -39,6 +39,7 @@ def test_cuda_transpilation() -> None:
         "ocean_bgc_column_col",
         "crm_lightning_col",
         "explicit_lightning_charge_col",
+        "explicit_lightning_hadv_step",
         "explicit_lightning_poisson_thomas",
         "explicit_lightning_discharge_grp",
         "land_carbon_cn_fire_prep_tile",

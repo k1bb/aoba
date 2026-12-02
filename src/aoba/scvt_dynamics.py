@@ -414,7 +414,7 @@ def _fct_advect_scvt_single(
     fl_h = torch.clamp(uh_edge, min=0.0) * q_c0 + torch.clamp(uh_edge, max=0.0) * q_c1
     div_fl_h = compute_scvt_divergence(mesh, fl_h)
     rhs_m = torch.clamp(mass_old * q - dt * div_fl_h, min=0.0)
-    m_safe = torch.clamp(mass_new, min=1.0e-4)
+    m_safe = torch.clamp(mass_new, min=1.0e-5)
     om_int = omega_z[1:-1]
     om_pos = torch.clamp(om_int, min=0.0)
     om_neg = torch.clamp(om_int, max=0.0)
@@ -623,7 +623,7 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
         m_dag = m_k - dt_ac * (div_h_m + (om_old[1:] - om_old[:-1]))
         # Flux-form MPAS-A 3rd-order upwind-biased vertical theta_m advection (Skamarock & Gassmann, 2011,
         # Eq. 5; Skamarock et al., 2012, Eq. 20; beta_v = 0.25) damps Lorenz 2*dz modes without static diffusion.
-        th_k = Thm_k / torch.clamp(m_k, min=1.0e-4)
+        th_k = Thm_k / torch.clamp(m_k, min=1.0e-5)
         thw_adv = 0.5 * (th_k[:-1] + th_k[1:])
         if int(th_k.shape[0]) >= 4:
             om_mid = om_old[2:-2]
@@ -679,7 +679,7 @@ def _scvt_fast_acoustic_hevi_cpu_gpu(
 
         m_next = torch.clamp(
             m_dag - beta_hevi * dt_ac * (om_new[1:] - om_old[1:] - (om_new[:-1] - om_old[:-1])),
-            min=1.0e-3,
+            min=1.0e-5,
         )
         dfTh_z = torch.zeros_like(w_k)
         dfTh_z[1:-1] = thm_w * dom
@@ -1131,7 +1131,7 @@ def _step_scvt_rk3_hevi_impl(
                 om_old[1:-1] = rho_dw * (w_k[1:-1] - udotz_k)
 
                 m_dag = m_k - dt_ac * (div_h_m + (om_old[1:] - om_old[:-1]))
-                th_k = Thm_k / torch.clamp(m_k, min=1.0e-4)
+                th_k = Thm_k / torch.clamp(m_k, min=1.0e-5)
                 thw_adv = 0.5 * (th_k[:-1] + th_k[1:])
                 if int(th_k.shape[0]) >= 4:
                     om_mid = om_old[2:-2]

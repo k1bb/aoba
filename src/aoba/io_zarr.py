@@ -65,7 +65,17 @@ def diagnose_subgrid_2d_fields(model: "AOBAState") -> dict[str, tuple]:
     dz_4 = model.atmos.dz_c[:, :, None, None]
 
     def _rsub(t):
-        return t.reshape(nc, ny, nx)
+        n_t = int(t.numel()) // max(nc, 1)
+        if n_t == ny * nx:
+            return t.reshape(nc, ny, nx)
+        if n_t > ny * nx and (n_t % max(ny * nx, 1) == 0):
+            return t.reshape(nc, ny, nx, n_t // (ny * nx)).mean(dim=-1)
+        if n_t > 0 and ((ny * nx) % n_t == 0):
+            from aoba.coupled_model import _sfc_tile_to_crm, resolve_crm_sfc_tile_grid
+
+            ny_t, nx_t = resolve_crm_sfc_tile_grid(ny, nx, n_t)
+            return _sfc_tile_to_crm(t, nc, ny_t * nx_t, ny * nx, ny=ny, nx=nx, ny_t=ny_t, nx_t=nx_t).reshape(nc, ny, nx)
+        return t.reshape(nc, -1).mean(dim=-1, keepdim=True).unsqueeze(-1).expand(nc, ny, nx)
 
     rc = model.rad_cache
     z_sub = _rsub(crm.rho_d[0].new_zeros(m_sub))
@@ -96,7 +106,7 @@ def diagnose_subgrid_2d_fields(model: "AOBAState") -> dict[str, tuple]:
         "gpp_sub": (gpp_s, "umol m-2 s-1"),
     }
 
-    if model.sfc_sub is not None and model.sfc_sub.t_canopy.numel() == m_sub:
+    if model.sfc_sub is not None:
         ss = model.sfc_sub
         t_sfc_s = _rsub(ss.t_ocean_ml.where(ss.surf_type == SURF_OCEAN, ss.t_canopy))
         fields["t_sfc_sub"] = (t_sfc_s, "K")

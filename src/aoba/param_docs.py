@@ -79,8 +79,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Atmospheric CO₂ mole fraction [ppmv] (fixed value in 'constant' mode or initial value in 'prognostic' mode).",
     },
     "co2_mode": {
-        "ja": "大気 CO₂ モード選択: constant(固定) / scenario(CMIP・古気候補間) / csv(独自表) / prognostic(排出駆動双方向予報)。",
-        "en": "CO₂ mode selector: 'constant', 'scenario' (CMIP/paleo/NOAA), 'csv' (custom), or 'prognostic' (emissions-driven).",
+        "ja": "大気 CO₂ モード選択: constant(固定) / scenario(CMIP・古気候補間) / 1pct_co2(年率1%漸増) / csv(独自表) / prognostic(排出駆動双方向予報)。",
+        "en": "CO₂ mode selector: 'constant', 'scenario' (CMIP/paleo/NOAA), '1pct_co2' (1%/yr compound increase), 'csv' (custom), or 'prognostic' (emissions-driven).",
     },
     "co2_scenario": {
         "ja": "co2_mode='scenario' 時に参照する CO₂ 推移シナリオ名（NOAA 観測・SSP・RCP・氷床コア 80 万年等）。",
@@ -235,8 +235,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Ocean mixed-layer depth [m] used in the 1.5-layer Ekman ocean mode ('ekman_sw'; default 50 m).",
     },
     "ocean_mode": {
-        "ja": "海洋モデル選択: ogcm_3d(3次元多層OGCM・海底地形・塩分・GM90) / ekman_sw(高速1.5層浅水エクマン海洋)。",
-        "en": "Ocean model selector: 'ogcm_3d' (3D multi-layer SCVT OGCM) or 'ekman_sw' (fast 1.5-layer shallow-water Ekman).",
+        "ja": "海洋モデル選択: ogcm_3d(3次元多層OGCM・海底地形・塩分・GM90) / ekman_sw(高速1.5層浅水エクマン海洋) / prescribed_sst(AMIP 規定海面水温・海氷境界)。",
+        "en": "Ocean model selector: 'ogcm_3d' (3D multi-layer SCVT OGCM), 'ekman_sw' (fast 1.5-layer shallow-water Ekman), or 'prescribed_sst' (AMIP prescribed SST and sea ice).",
     },
     "ocean_glevel": {
         "ja": "独立高解像度海洋グリッドの分割レベル [-]。0 で大気と同一格子、>0（例: 6〜7）で細密海洋格子を結合。",

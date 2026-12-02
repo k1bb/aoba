@@ -80,6 +80,18 @@ def init_trace_gas_cycle_state(
     )
 
 
+def _air_mol_scale() -> float:
+    """Dimensionless ratio of planetary dry-air total moles to Earth PI reference (1.7728e20 mol)."""
+    m_air = float(C.R_GAS_UNIVERSAL) / max(float(C.R_D), 1.0)
+    m_air_earth = float(C.R_GAS_UNIVERSAL) / 287.04
+    return (
+        (float(C.P_REF) / 1.0e5)
+        * (9.79764 / max(float(C.GRAVITY), 0.1))
+        * ((float(C.EARTH_RADIUS) / 6.371e6) ** 2)
+        * (m_air_earth / m_air)
+    )
+
+
 def step_trace_gas_cycle(
     tg: TraceGasCycleState,
     area_cell: torch.Tensor,
@@ -97,48 +109,93 @@ def step_trace_gas_cycle(
     f_wetland_sub: torch.Tensor | None = None,
     mean_tco_du: float = 300.0,
 ) -> None:
-    """Advance global prognostic CH4 & N2O mixing ratios via exact exponential integration (float64)."""
-    dt_yr = float(dt) / SEC_PER_YEAR
-    a_host = area_cell.detach().cpu().to(torch.float64)
-    a_tot = max(float(a_host.sum().item()), 1.0)
-    t_glob = float((t_sfc_k.detach().cpu().to(torch.float64) * a_host).sum().item() / a_tot)
+    """Advance global prognostic CH4 & N2O mixing ratios via exact exponential integration."""
+    sec_yr = float(C.DAYS_PER_YEAR * C.SECONDS_PER_DAY)
+    dt_yr = float(dt) / sec_yr
+    air_sc = max(_air_mol_scale(), 1.0e-6)
+    tg_ch4_per_ppmv = TG_CH4_PER_PPMV * air_sc
+    tg_n2o_n_per_ppmv = TG_N2O_N_PER_PPMV * air_sc
+
+    dev = area_cell.device
+    is_mps = dev.type == "mps"
+    red_dtype = torch.float32 if is_mps else torch.float64
+    a_dev = area_cell.to(dtype=red_dtype)
+    a_mean = torch.clamp(a_dev.mean(), min=1.0) if is_mps else torch.ones(1, device=dev, dtype=red_dtype).squeeze(0)
+    a_norm = a_dev / a_mean
+    a_norm_sum = torch.clamp(a_norm.sum(), min=1.0e-12)
+    t_glob_t = (t_sfc_k.to(device=dev, dtype=red_dtype) * a_norm).sum() / a_norm_sum
+
+    nc = int(area_cell.shape[0])
 
     def _area_for(t: torch.Tensor) -> torch.Tensor:
-        nc = a_host.shape[0]
-        m = t.shape[0]
+        m = int(t.shape[0])
         if m != nc and (m % nc == 0):
             ns = m // nc
-            return (a_host / float(ns)).unsqueeze(1).expand(nc, ns).reshape(m)
-        return a_host
+            return (a_norm / float(ns)).unsqueeze(1).expand(nc, ns).reshape(m)
+        return a_norm
 
-    # 1. CH4 Emissions [Tg CH4 yr^-1]
-    emis_wet_tg = 0.0
+    z0_t = torch.zeros((), device=dev, dtype=red_dtype)
+
+    # 1. CH4 Emissions [Tg CH4 yr^-1] (computed on-device; 1 single sync at end)
+    wet_scale = sec_yr * 1.0e-9 * CH4_WETLAND_FRAC * 1.3356
+    emis_wet_t: torch.Tensor | None = None
     if rh_kgc_m2s is not None:
-        rh64 = torch.clamp(rh_kgc_m2s.detach().cpu().to(torch.float64), min=0.0)
-        a_lc = _area_for(rh64)
-        sat = torch.clamp(w_liq_soil_top.detach().cpu().to(torch.float64) / SOIL_POROSITY, 0.0, 1.0)
-        if sat.shape[0] > rh64.shape[0] and (sat.shape[0] % rh64.shape[0] == 0):
-            sat = sat.reshape(rh64.shape[0], sat.shape[0] // rh64.shape[0]).mean(dim=1)
-        elif sat.shape[0] < rh64.shape[0] and (rh64.shape[0] % sat.shape[0] == 0):
-            sat = sat.unsqueeze(1).expand(sat.shape[0], rh64.shape[0] // sat.shape[0]).reshape(-1)
+        rh_r = torch.clamp(rh_kgc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+        a_lc = _area_for(rh_r)
+        sat = torch.clamp(w_liq_soil_top.to(device=dev, dtype=red_dtype) / SOIL_POROSITY, 0.0, 1.0)
+        if sat.shape[0] > rh_r.shape[0] and (sat.shape[0] % rh_r.shape[0] == 0):
+            sat = sat.reshape(rh_r.shape[0], sat.shape[0] // rh_r.shape[0]).mean(dim=1)
+        elif sat.shape[0] < rh_r.shape[0] and (rh_r.shape[0] % sat.shape[0] == 0):
+            sat = sat.unsqueeze(1).expand(sat.shape[0], rh_r.shape[0] // sat.shape[0]).reshape(-1)
         anoxic = torch.clamp((sat - 0.65) / 0.35, 0.0, 1.0) ** 2
         if f_wetland_sub is not None:
-            fw64 = torch.clamp(f_wetland_sub.detach().cpu().to(torch.float64), 0.0, 1.0)
-            if fw64.shape[0] > rh64.shape[0] and (fw64.shape[0] % rh64.shape[0] == 0):
-                fw64 = fw64.reshape(rh64.shape[0], fw64.shape[0] // rh64.shape[0]).mean(dim=1)
-            elif fw64.shape[0] < rh64.shape[0] and (rh64.shape[0] % fw64.shape[0] == 0):
-                fw64 = fw64.unsqueeze(1).expand(fw64.shape[0], rh64.shape[0] // fw64.shape[0]).reshape(-1)
-            anoxic = torch.clamp(0.5 * anoxic + 0.5 * fw64, 0.0, 1.0)
-        # Convert kg C m^-2 s^-1 -> Tg CH4 yr^-1 (16.0425 / 12.011 = 1.3356)
-        emis_wet_tg = float((rh64 * anoxic * a_lc).sum().item() * SEC_PER_YEAR * 1.0e-9 * CH4_WETLAND_FRAC * 1.3356)
-    else:
-        # Fallback temperature-sensitive natural wetland emission (~175 Tg CH4/yr at 287 K)
-        emis_wet_tg = 175.0 * math.exp(0.06 * max(-15.0, min(15.0, t_glob - 287.0)))
+            fw_r = torch.clamp(f_wetland_sub.to(device=dev, dtype=red_dtype), 0.0, 1.0)
+            if fw_r.shape[0] > rh_r.shape[0] and (fw_r.shape[0] % rh_r.shape[0] == 0):
+                fw_r = fw_r.reshape(rh_r.shape[0], fw_r.shape[0] // rh_r.shape[0]).mean(dim=1)
+            elif fw_r.shape[0] < rh_r.shape[0] and (rh_r.shape[0] % fw_r.shape[0] == 0):
+                fw_r = fw_r.unsqueeze(1).expand(fw_r.shape[0], rh_r.shape[0] // fw_r.shape[0]).reshape(-1)
+            anoxic = torch.clamp(0.5 * anoxic + 0.5 * fw_r, 0.0, 1.0)
+        emis_wet_t = (rh_r * anoxic * a_lc).sum() * (a_mean * wet_scale)
 
-    emis_fire_tg = 0.0
+    emis_fire_t = z0_t
     if fire_c_kgc_m2s is not None:
-        fc64 = torch.clamp(fire_c_kgc_m2s.detach().cpu().to(torch.float64), min=0.0)
-        emis_fire_tg = float((fc64 * _area_for(fc64)).sum().item() * SEC_PER_YEAR * 1.0e-9 * CH4_FIRE_EF)
+        fc_r = torch.clamp(fire_c_kgc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+        emis_fire_t = (fc_r * _area_for(fc_r)).sum() * (a_mean * sec_yr * 1.0e-9 * CH4_FIRE_EF)
+
+    emis_n2o_land_t: torch.Tensor | None = None
+    if n_denit_kgn_m2s is not None or rh_kgc_m2s is not None:
+        emis_n2o_land_t = z0_t
+        if n_denit_kgn_m2s is not None:
+            dn_r = torch.clamp(n_denit_kgn_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+            emis_n2o_land_t = emis_n2o_land_t + (dn_r * _area_for(dn_r)).sum() * (a_mean * sec_yr * 1.0e-9 * N2O_DENIT_YIELD)
+        if rh_kgc_m2s is not None:
+            rh_n = torch.clamp(rh_kgc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+            emis_n2o_land_t = emis_n2o_land_t + (rh_n * _area_for(rh_n)).sum() * (a_mean * sec_yr * 1.0e-9 * N2O_RH_NITRIF_YIELD)
+
+    emis_n2o_ocn_t: torch.Tensor | None = None
+    if ocean_epc100_molc_m2s is not None and ocean_area_cell is not None:
+        ao_r = ocean_area_cell.to(device=dev, dtype=red_dtype)
+        ao_mean = torch.clamp(ao_r.mean(), min=1.0) if is_mps else torch.ones(1, device=dev, dtype=red_dtype).squeeze(0)
+        ao_norm = ao_r / ao_mean
+        epc_r = torch.clamp(ocean_epc100_molc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+        emis_n2o_ocn_t = (epc_r * ao_norm).sum() * (ao_mean * 0.012011 * sec_yr * 1.0e-9 * N2O_OCEAN_EXPORT_YIELD)
+        if ocean_denit_moln_m2s is not None:
+            od_r = torch.clamp(ocean_denit_moln_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+            emis_n2o_ocn_t = emis_n2o_ocn_t + (od_r * ao_norm).sum() * (ao_mean * 0.014007 * sec_yr * 1.0e-9 * 0.030)
+
+    # Single batched host readout of reduced scalars
+    vec_vals = torch.stack([
+        t_glob_t,
+        emis_wet_t if emis_wet_t is not None else z0_t,
+        emis_fire_t,
+        emis_n2o_land_t if emis_n2o_land_t is not None else z0_t,
+        emis_n2o_ocn_t if emis_n2o_ocn_t is not None else z0_t,
+    ]).detach().cpu().tolist()
+    t_glob = float(vec_vals[0])
+    emis_wet_tg = float(vec_vals[1]) if emis_wet_t is not None else 175.0 * math.exp(0.06 * max(-15.0, min(15.0, t_glob - 287.0)))
+    emis_fire_tg = float(vec_vals[2])
+    emis_n2o_land = float(vec_vals[3]) if emis_n2o_land_t is not None else 6.5 * math.exp(0.04 * max(-15.0, min(15.0, t_glob - 287.0)))
+    emis_n2o_ocn = float(vec_vals[4]) if emis_n2o_ocn_t is not None else 3.8
 
     e_ch4_tot = emis_wet_tg + emis_fire_tg + CH4_BG_GEO_TGYR
 
@@ -150,45 +207,22 @@ def step_trace_gas_cycle(
     k_ch4_tot = k_ch4_oh + CH4_SOIL_SINK_YR
 
     # Exact exponential update for d(C)/dt = E/M - k*C
-    p_ch4 = e_ch4_tot / TG_CH4_PER_PPMV
+    p_ch4 = e_ch4_tot / tg_ch4_per_ppmv
     c_eq = p_ch4 / max(k_ch4_tot, 1.0e-9)
     ch4_new = tg.ch4_ppmv + (c_eq - tg.ch4_ppmv) * (-math.expm1(-k_ch4_tot * dt_yr))
     tg.ch4_ppmv = max(0.05, min(25.0, ch4_new))
     tg.ch4_emis_wetland_tgyr = emis_wet_tg
     tg.ch4_emis_fire_tgyr = emis_fire_tg
-    tg.ch4_sink_oh_tgyr = k_ch4_oh * tg.ch4_ppmv * TG_CH4_PER_PPMV
+    tg.ch4_sink_oh_tgyr = k_ch4_oh * tg.ch4_ppmv * tg_ch4_per_ppmv
 
-    # 2. N2O Emissions [Tg N yr^-1]
-    emis_n2o_land = 0.0
-    if n_denit_kgn_m2s is not None:
-        dn64 = torch.clamp(n_denit_kgn_m2s.detach().cpu().to(torch.float64), min=0.0)
-        emis_n2o_land += float((dn64 * _area_for(dn64)).sum().item() * SEC_PER_YEAR * 1.0e-9 * N2O_DENIT_YIELD)
-    if rh_kgc_m2s is not None:
-        rh64 = torch.clamp(rh_kgc_m2s.detach().cpu().to(torch.float64), min=0.0)
-        emis_n2o_land += float((rh64 * _area_for(rh64)).sum().item() * SEC_PER_YEAR * 1.0e-9 * N2O_RH_NITRIF_YIELD)
-    if n_denit_kgn_m2s is None and rh_kgc_m2s is None:
-        emis_n2o_land = 6.5 * math.exp(0.04 * max(-15.0, min(15.0, t_glob - 287.0)))
-
-    emis_n2o_ocn = 0.0
-    if ocean_epc100_molc_m2s is not None and ocean_area_cell is not None:
-        epc64 = torch.clamp(ocean_epc100_molc_m2s.detach().cpu().to(torch.float64), min=0.0)
-        ao64 = ocean_area_cell.detach().cpu().to(torch.float64)
-        # mol C m^-2 s^-1 * 0.012011 kg C / mol -> Tg C/yr * yield -> Tg N/yr
-        emis_n2o_ocn = float((epc64 * ao64).sum().item() * 0.012011 * SEC_PER_YEAR * 1.0e-9 * N2O_OCEAN_EXPORT_YIELD)
-        if ocean_denit_moln_m2s is not None:
-            # OMZ anaerobic denitrification N2O hotspot (~3% N2O yield; Battaglia & Joos, 2018)
-            od64 = torch.clamp(ocean_denit_moln_m2s.detach().cpu().to(torch.float64), min=0.0)
-            emis_n2o_ocn += float((od64 * ao64).sum().item() * 0.014007 * SEC_PER_YEAR * 1.0e-9 * 0.030)
-    else:
-        emis_n2o_ocn = 3.8
-
+    # 2. N2O Budget
     e_n2o_tot = emis_n2o_land + emis_n2o_ocn
     uv_n2o_fac = (300.0 / max(float(mean_tco_du), 120.0)) ** 0.25
     k_n2o = (1.0 / N2O_TAU_STRAT_REF_YR) * uv_n2o_fac
-    p_n2o = e_n2o_tot / TG_N2O_N_PER_PPMV
+    p_n2o = e_n2o_tot / tg_n2o_n_per_ppmv
     n2o_eq = p_n2o / max(k_n2o, 1.0e-9)
     n2o_new = tg.n2o_ppmv + (n2o_eq - tg.n2o_ppmv) * (-math.expm1(-k_n2o * dt_yr))
     tg.n2o_ppmv = max(0.05, min(2.0, n2o_new))
     tg.n2o_emis_land_tgn_yr = emis_n2o_land
     tg.n2o_emis_ocean_tgn_yr = emis_n2o_ocn
-    tg.n2o_sink_strat_tgn_yr = k_n2o * tg.n2o_ppmv * TG_N2O_N_PER_PPMV
+    tg.n2o_sink_strat_tgn_yr = k_n2o * tg.n2o_ppmv * tg_n2o_n_per_ppmv

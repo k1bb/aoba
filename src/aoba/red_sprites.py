@@ -445,6 +445,7 @@ def compute_red_sprites(
     dz_c_host: torch.Tensor,              # [Nz, N_cells] layer thickness [m]
     area_cell: torch.Tensor,              # [N_cells] Voronoi cell area [m^2]
     explicit_state: object | None = None, # Optional ExplicitLightningState for direct charge-height diagnostics
+    explicit_t_idx: torch.Tensor | None = None, # Optional [N_t] host indices for sparse OSSP teacher pool
 ) -> RedSpriteDiagnostics:
     """Compute global map-free mesospheric red sprite, sprite-halo, optical, & NOx diagnostics."""
     from aoba.thermodynamics import diagnose_pressure_temperature
@@ -458,7 +459,8 @@ def compute_red_sprites(
     f_pos_cg_explicit = torch.full_like(z_q_km, -1.0)
     if explicit_state is not None and hasattr(explicit_state, "q_chg"):
         q_chg_t = explicit_state.q_chg  # [5, Nz, N_cols_lt, Ny, Nx]
-        if int(q_chg_t.shape[2]) == nc and int(q_chg_t.shape[1]) == nz:
+        n_lt_cols = int(q_chg_t.shape[2])
+        if int(q_chg_t.shape[1]) == nz and n_lt_cols == nc:
             rho_q_col = q_chg_t.sum(dim=0).mean(dim=(-2, -1))
             q_abs = rho_q_col.abs() * dz_c_host
             q_abs_sum = q_abs.sum(dim=0)
@@ -469,6 +471,26 @@ def compute_red_sprites(
             q_up = (rho_q_col * dz_c_host * is_up).sum(dim=0)
             pos_pol = torch.sigmoid(q_up / torch.clamp(0.15 * q_abs_sum, min=1.0e-12))
             f_pos_cg_explicit = torch.where(has_chg, torch.clamp(0.05 + 0.80 * pos_pol, 0.05, 0.85), f_pos_cg_explicit)
+        elif (
+            explicit_t_idx is not None
+            and int(q_chg_t.shape[1]) == nz
+            and n_lt_cols == int(explicit_t_idx.numel())
+            and n_lt_cols > 0
+        ):
+            z_t = z_c_host[:, explicit_t_idx]
+            dz_t = dz_c_host[:, explicit_t_idx]
+            rho_q_t = q_chg_t.sum(dim=0).mean(dim=(-2, -1))
+            q_abs_t = rho_q_t.abs() * dz_t
+            q_abs_sum_t = q_abs_t.sum(dim=0)
+            has_chg_t = q_abs_sum_t > 1.0e-8
+            z_q_exp_t = (q_abs_t * (z_t * 1.0e-3)).sum(dim=0) / torch.clamp(q_abs_sum_t, min=1.0e-12)
+            z_q_t = torch.where(has_chg_t, torch.clamp(z_q_exp_t, 4.5, 12.5), z_q_km[explicit_t_idx])
+            is_up_t = (z_t * 1.0e-3 >= 7.0).to(rho_q_t.dtype)
+            q_up_t = (rho_q_t * dz_t * is_up_t).sum(dim=0)
+            pos_pol_t = torch.sigmoid(q_up_t / torch.clamp(0.15 * q_abs_sum_t, min=1.0e-12))
+            f_pos_t = torch.where(has_chg_t, torch.clamp(0.05 + 0.80 * pos_pol_t, 0.05, 0.85), f_pos_cg_explicit[explicit_t_idx])
+            z_q_km = z_q_km.index_copy(0, explicit_t_idx, z_q_t)
+            f_pos_cg_explicit = f_pos_cg_explicit.index_copy(0, explicit_t_idx, f_pos_t)
 
     from aoba.kernels import can_use_elem_metal, dispatch_red_sprites_metal
 

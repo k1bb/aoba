@@ -239,17 +239,20 @@ def _step_ocean_o2_omz_column(
     denit_rate = R_DENIT_N_PER_O2 * o2_dem_rate * (1.0 - f_ox) * omz_gate  # mmol N m^-3 s^-1
     k_denit = denit_rate / torch.clamp(no3_pos, min=1.0e-4)
     dno3_denit = no3_pos * (-torch.expm1(-torch.clamp(k_denit * float(dt), min=0.0, max=10.0)))
-    no3_new, no3_comp_new = _kahan_add(bgc.no3, -dno3_denit * wet_cf, bgc.no3_comp)
+    no3_pre_den = bgc.no3
+    no3_new, no3_comp_new = _kahan_add(no3_pre_den, -dno3_denit * wet_cf, bgc.no3_comp)
+    no3_in_b = (no3_new >= 0.0) & (wet_cf > 0.5)
     bgc.no3 = torch.clamp(no3_new, min=0.0) * wet_cf
-    bgc.no3_comp = no3_comp_new * wet_cf
-    alk_d, alk_dc = _kahan_add(bgc.alk, dno3_denit * wet_cf, bgc.alk_comp)
+    bgc.no3_comp = torch.where(no3_in_b, no3_comp_new, torch.zeros_like(no3_comp_new)) * wet_cf
+    dno3_act = torch.clamp(no3_pre_den - bgc.no3, min=0.0) * wet_cf
+    alk_d, alk_dc = _kahan_add(bgc.alk, dno3_act, bgc.alk_comp)
     bgc.alk = alk_d * wet_cf
     bgc.alk_comp = alk_dc * wet_cf
 
     h_eff = ogcm.h_c.clone()
     h_eff[0] = h0_safe * wet0
     # Column-integrated marine denitrification [mol N m^-2 s^-1]
-    bgc.denit_moln_m2s = ((dno3_denit * h_eff).sum(dim=0) * 1.0e-3) / max(float(dt), 1.0)
+    bgc.denit_moln_m2s = ((dno3_act * h_eff).sum(dim=0) * 1.0e-3) / max(float(dt), 1.0)
     h_tot = torch.clamp((h_eff * wet_cf).sum(dim=0), min=1.0)
     bgc.omz_col_frac = ((bgc.o2 < O2_SUBOXIC_MMOL).to(bgc.o2.dtype) * h_eff * wet_cf).sum(dim=0) / h_tot
 
@@ -649,23 +652,26 @@ def _bgc_ecosystem_core(
     co2_ppmv: float,
     dt: float,
     k_epc100: int = 1,
+    chl_prev: torch.Tensor | None = None,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor,
 ]:
     """Pure-tensor FlexPFT biological reactions, implicit sinking, and air-sea CO2 exchange."""
     nzo = no3.shape[0]
     dt_day = dt / C.SECONDS_PER_DAY
     inv_dt = 1.0 / max(dt, 1.0)
+    h_eff = torch.cat([torch.clamp(h0_new, min=1.0).unsqueeze(0), h_c_safe[1:]], dim=0)
 
-    # 1. Underwater PAR profile with chlorophyll self-shading (previous Chl estimate from phy)
-    #    Use conservative initial Chl estimate for self-shading, then compute exact FlexPFT Chl.
-    chl_est = torch.clamp(phy * 1.59, min=0.0, max=30.0) * wet_cf
+    # 1. Underwater PAR profile with chlorophyll self-shading (previous prognostic Chl if available, else phy * 1.59)
+    chl_raw = torch.where(chl_prev > 0.0, chl_prev, phy * 1.59) if chl_prev is not None else (phy * 1.59)
+    chl_est = torch.clamp(chl_raw, min=0.0, max=30.0) * wet_cf
     kd = (K_PAR_WATER + K_PAR_CHL * chl_est) * wet_cf
-    tau_par = kd * h_c
+    tau_par = kd * h_eff
     tau_top = torch.cumsum(tau_par, dim=0) - tau_par
     i_sfc = torch.clamp(sw_par_sfc, min=0.0) * (1.0 - torch.clamp(f_seaice, 0.0, 1.0)) * wet_cf[0]
     i_top = i_sfc.unsqueeze(0) * torch.exp(-torch.clamp(tau_top, max=40.0))
@@ -764,7 +770,6 @@ def _bgc_ecosystem_core(
     #    Flux reaching seafloor (bottom wet layer) remineralizes immediately into bottom NO3/DIC/Alk
     #    so zero nitrogen, carbon, or alkalinity ever leaks out the seafloor.
     w_sink_ms = DET_W_SINK_M_D / C.SECONDS_PER_DAY
-    h_eff = torch.cat([h0_new.unsqueeze(0), h_c_safe[1:]], dim=0)
     w_dt = w_sink_ms * dt
 
     dn_list: list[torch.Tensor] = []
@@ -823,7 +828,8 @@ def _bgc_ecosystem_core(
         + s0 * (WEISS_B1 + WEISS_B2 * t100 + WEISS_B3 * t100 * t100)
     )
     phi0_mol_m3_atm = 1000.0 * torch.exp(ln_phi0)
-    co2_sat_mol_m3 = phi0_mol_m3_atm * (co2_ppmv * 1.0e-6)  # At Pa = 1 atm
+    p_atm_scale = max(float(C.P_REF) / 1.0e5, 1.0e-4)
+    co2_sat_mol_m3 = phi0_mol_m3_atm * (co2_ppmv * 1.0e-6) * p_atm_scale  # Adjusted for surface pressure
 
     # Wanninkhof (2014) CO2 Schmidt number & gas-transfer velocity k_w [m s^-1] (Orr et al., 2017, Eq. 11)
     tc_c = torch.clamp(t0_c, min=-2.0, max=40.0)
@@ -1092,6 +1098,7 @@ def step_ocean_bgc_flexpft(
         cache["k_epc100"] = k_epc100
 
     if on_gpu_f32 and 2 <= nzo <= 64:
+        p_atm_scale = max(float(C.P_REF) / 1.0e5, 1.0e-4)
         (
             bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
             bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
@@ -1102,12 +1109,13 @@ def step_ocean_bgc_flexpft(
             no3_comp=bgc.no3_comp, dic_comp=bgc.dic_comp, alk_comp=bgc.alk_comp,
             temp_k=ogcm.temp, sal_psu=ogcm.sal, h_c=ogcm.h_c, wet_cf=wet_cf,
             h0_new=h0_new, sw_par_sfc=sw_par_eff, u10_ocn=u10_ocn, f_seaice=f_seaice,
-            co2_ppmv=float(co2_ppmv), dt=float(dt), rho_sw=float(C.RHO_SEAWATER),
+            co2_ppmv=float(co2_ppmv) * p_atm_scale, dt=float(dt), rho_sw=float(C.RHO_SEAWATER),
             o2=bgc.o2 if use_o2 else None,
             o2_comp=bgc.o2_comp if use_o2 else None,
             fe_sfc=bgc.fe_sfc,
             k_epc100=k_epc100,
             in_place=True,
+            chl=bgc.chl,
         )
         if use_o2:
             bgc.o2 = o2_out
@@ -1138,7 +1146,7 @@ def step_ocean_bgc_flexpft(
         bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
         ogcm.temp, ogcm.sal, sw_par_eff, u10_ocn, f_seaice,
         ogcm.h_c, h_c_safe, h0_new, wet_c, wet_cf, is_deepest_c,
-        float(co2_ppmv), float(dt), int(k_epc100),
+        float(co2_ppmv), float(dt), int(k_epc100), bgc.chl,
     )
     if use_o2:
         _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt, o2_c_sink_3d=o2_c_sink_3d)

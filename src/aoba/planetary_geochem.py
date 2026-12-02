@@ -130,17 +130,34 @@ def step_silicate_weathering(
     # Local CO2 C drawdown [kg C m^-2 s^-1]
     f_w_cell = is_icefree_land * WEATH_K_BASE_KGC_M2S * f_t * f_q * f_co2
 
-    a64 = area_cell.detach().cpu().to(torch.float64)
-    w_pgc_yr = float((f_w_cell.detach().cpu().to(torch.float64) * a64).sum().item() * SEC_PER_YEAR * 1.0e-12)
+    is_mps = dev.type == "mps"
+    red_dt = torch.float32 if is_mps else torch.float64
+    a_r = area_cell.to(dtype=red_dt)
+    if is_mps:
+        a_m = torch.clamp(a_r.mean(), min=1.0)
+        w_pgc_yr = float(((f_w_cell.to(dtype=red_dt) * (a_r / a_m)).sum() * (a_m * SEC_PER_YEAR * 1.0e-12)).item())
+    else:
+        w_pgc_yr = float((f_w_cell.to(dtype=red_dt) * a_r).sum().item() * SEC_PER_YEAR * 1.0e-12)
     ws.weath_co2_pgc_yr = w_pgc_yr
     ws.volc_co2_pgc_yr = float(volcanic_co2_pgc_yr)
+
+    m_air = float(C.R_GAS_UNIVERSAL) / max(float(C.R_D), 1.0)
+    m_air_earth = float(C.R_GAS_UNIVERSAL) / 287.04
+    air_sc = max(
+        (float(C.P_REF) / 1.0e5)
+        * (9.79764 / max(float(C.GRAVITY), 0.1))
+        * ((float(C.EARTH_RADIUS) / 6.371e6) ** 2)
+        * (m_air_earth / m_air),
+        1.0e-6,
+    )
+    pgc_per_ppmv_eff = PGC_PER_PPMV_CO2 * air_sc
 
     # Implicitly stabilized update for geological CO2 [ppmv] (safe even at high accel_factor!)
     dt_eff_yr = (float(dt) / SEC_PER_YEAR) * max(float(accel_factor), 1.0)
     # Linearize negative weathering feedback around current CO2: dW/dC = 0.30 * W / C
     c_cur = max(ws.co2_ppmv, 10.0)
-    k_fb = (0.30 * w_pgc_yr) / (PGC_PER_PPMV_CO2 * c_cur)
-    net_rate_ppmv_yr = (ws.volc_co2_pgc_yr - w_pgc_yr) / PGC_PER_PPMV_CO2
+    k_fb = (0.30 * w_pgc_yr) / (pgc_per_ppmv_eff * c_cur)
+    net_rate_ppmv_yr = (ws.volc_co2_pgc_yr - w_pgc_yr) / pgc_per_ppmv_eff
     if k_fb * dt_eff_yr > 1.0e-6:
         dc = (net_rate_ppmv_yr / k_fb) * (-math.expm1(-min(k_fb * dt_eff_yr, 20.0)))
     else:

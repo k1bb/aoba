@@ -123,15 +123,20 @@ def _step_offline_ocean_surface(
     z_ref_rel: torch.Tensor,
     dt_ocn: float,
     coupled_air_feedback: bool = False,
+    seaice_evp=None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run AOBA's exact ocean + fractional-lead sea-ice energy balance using self-forcing climatology."""
     dev = sfc.t_ocean_ml.device
     is_ocean = sfc.surf_type == SURF_OCEAN
 
     # Ocean + sea-ice surface albedos (exact equations from `compute_surface_albedos`)
+    if seaice_evp is not None and getattr(seaice_evp, "a_cat", None) is not None:
+        f_ice_raw = torch.clamp(seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
+    else:
+        f_ice_raw = torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
     f_ice = torch.where(
         is_ocean,
-        torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0),
+        f_ice_raw,
         torch.zeros_like(mu0),
     )
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
@@ -204,12 +209,14 @@ def _step_offline_ocean_surface(
     ga_q_o = tr_ocn.c_q * tr_ocn.wind_eff
 
     comp0 = sfc.t_ocean_ml_comp if sfc.t_ocean_ml_comp is not None else torch.zeros_like(sfc.t_ocean_ml)
+    if getattr(sfc, "t_seaice_layers", None) is None:
+        sfc.t_seaice_layers = sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
     ocn_post_fn = maybe_cuda_compile(_ocean_seaice_post_core, device=dev)
-    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o = ocn_post_fn(
+    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new = ocn_post_fn(
         sfc.t_ocean_ml, comp0, sfc.h_ocean_ml, sfc.m_seaice, sfc.t_seaice, sfc.swe_seaice,
         f_ice, qsat_ow, qsat_si, ga_h_o, ga_q_o, rho_sfc, cp_air, t_air_sfc, qv_1,
         sw_abs, sw1_dir, sw1_dif, sw2_dir, sw2_dif, lw_dn,
-        frc["precip_snow"], mu0, dt_ocn,
+        frc["precip_snow"], mu0, dt_ocn, t_seaice_layers=sfc.t_seaice_layers,
     )
 
     sfc.t_ocean_ml = torch.where(is_ocean, t_ml_next, sfc.t_ocean_ml)
@@ -218,6 +225,7 @@ def _step_offline_ocean_surface(
     sfc.m_seaice = torch.where(is_ocean, m_si_next, torch.zeros_like(m_si_next))
     sfc.t_seaice = torch.where(is_ocean, t_si_new, sfc.t_seaice)
     sfc.swe_seaice = torch.where(is_ocean, swe_si_next, torch.zeros_like(swe_si_next))
+    sfc.t_seaice_layers = torch.where(is_ocean.unsqueeze(0), t_si_layers_new, sfc.t_seaice_layers)
 
     # Net surface heat flux into ocean+ice [W m^-2] for monitoring
     q_net_o = sw_abs + (lw_dn - lw_emit_o) - shf_o - lhf_o
@@ -263,21 +271,25 @@ def inject_offline_ocean_into_restart(
     ckpt = torch.load(base_restart_path, map_location="cpu", weights_only=False)
     ckpt["ogcm"] = _serialize_ogcm(ogcm_state)
 
-    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice")
+    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers")
     if ocn_coupler is not None and ckpt.get("ocn_sfc") is not None:
         # Independent fine-ocean grid: update `ocn_sfc` directly and project conservatively onto host `sfc`
         for k in ocn_keys:
             val = getattr(ocn_sfc_state, k, None)
             if val is not None:
                 ckpt["ocn_sfc"][k] = val.detach().cpu()
-        from aoba.ocean_coupler import ocn_to_atm_mean
+        from aoba.ocean_coupler import ocn_to_atm_mean, ocn_to_atm_mean_batch
 
         is_ocn_host = (ckpt["sfc"]["surf_type"].detach().cpu() == SURF_OCEAN)
         for k in ocn_keys:
             val = getattr(ocn_sfc_state, k, None)
             if val is not None and k in ckpt["sfc"]:
-                proj = ocn_to_atm_mean(ocn_coupler, val).detach().cpu()
-                ckpt["sfc"][k] = torch.where(is_ocn_host, proj, ckpt["sfc"][k])
+                if val.ndim == 2:
+                    proj = ocn_to_atm_mean_batch(ocn_coupler, val).detach().cpu()
+                    ckpt["sfc"][k] = torch.where(is_ocn_host.unsqueeze(0), proj, ckpt["sfc"][k])
+                else:
+                    proj = ocn_to_atm_mean(ocn_coupler, val).detach().cpu()
+                    ckpt["sfc"][k] = torch.where(is_ocn_host, proj, ckpt["sfc"][k])
         host_src = ckpt["sfc"]
     else:
         is_ocn_host = (ocn_sfc_state.surf_type.detach().cpu() == SURF_OCEAN)
@@ -296,8 +308,13 @@ def inject_offline_ocean_into_restart(
         for k in ocn_keys:
             val = host_src.get(k)
             if val is not None and k in ckpt["sfc_sub"]:
-                bcast = val.detach().cpu().unsqueeze(1).expand(nc, n_sub).reshape(m_sub)
-                ckpt["sfc_sub"][k] = torch.where(is_ocn_sub, bcast, ckpt["sfc_sub"][k])
+                val_c = val.detach().cpu()
+                if val_c.ndim == 2:
+                    bcast = val_c.unsqueeze(2).expand(-1, nc, n_sub).reshape(val_c.shape[0], m_sub)
+                    ckpt["sfc_sub"][k] = torch.where(is_ocn_sub.unsqueeze(0), bcast, ckpt["sfc_sub"][k])
+                else:
+                    bcast = val_c.unsqueeze(1).expand(nc, n_sub).reshape(m_sub)
+                    ckpt["sfc_sub"][k] = torch.where(is_ocn_sub, bcast, ckpt["sfc_sub"][k])
 
     # Clear cached OHC reference so Phase 3 starts a fresh dOHC/dt baseline
     ckpt.pop("prev_ohc_j", None)
@@ -359,7 +376,7 @@ def main() -> None:
     ocn_sfc = model.ocn_sfc if model.ocn_sfc is not None else model.sfc
     ocn_coupler = model.ocn_coupler
     has_fine_ocn = ocn_coupler is not None
-    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice")
+    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers")
 
     # Restore ocean & surface state from Phase-1 restart (or resume Phase-2 checkpoint if present)
     off_ckpt_path = out_dir / "offline_ogcm_checkpoint.pt"
@@ -485,6 +502,7 @@ def main() -> None:
             f_ice, evap_o, sw_abs_ocn, _, _ = _step_offline_ocean_surface(
                 ocn_sfc, ocn_mesh, frc, mu0, z_ref_rel, dt_step,
                 coupled_air_feedback=bool(args.coupled_air_feedback),
+                seaice_evp=model.ogcm.seaice_evp,
             )
             u10_o = torch.sqrt(frc["u_zonal_0"] ** 2 + frc["v_merid_0"] ** 2 + 1.0e-6)
             do_bgc_now = ((step_i + 1) % bgc_stride == 0) or (step_i + 1 == steps_per_year)

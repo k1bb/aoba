@@ -1560,7 +1560,9 @@ kernel void microphysics_6class_col(
     constant float4& f_p0        [[buffer(22)]], // [dt, R_D, R_OVER_CV, P_REF]
     constant float4& f_p1        [[buffer(23)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
     constant float4& f_p2        [[buffer(24)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
-    constant float4& f_p3        [[buffer(25)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, 0]
+    constant float4& f_p3        [[buffer(25)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, T_ICE_ALL]
+    constant float4& f_p4        [[buffer(26)]], // [QI_AGGREG_THRESH, RATE_ICE_AGGREG, E_RC, E_SC]
+    constant float4& f_p5        [[buffer(27)]], // [E_GC, VT_CLOUD_ICE, 0, 0]
     uint col                     [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1596,6 +1598,12 @@ kernel void microphysics_6class_col(
     float INP_DUST = f_p3.y;
     float KK00_AUTO = (f_p3.z > 0.0f) ? f_p3.z : 13500.0f;
     float T_ICE_ALL = (f_p3.w > 100.0f) ? f_p3.w : 240.15f;
+    float QI_AGG_TH = f_p4.x;
+    float RATE_AGG  = f_p4.y;
+    float E_RC_VAL  = f_p4.z;
+    float E_SC_VAL  = f_p4.w;
+    float E_GC_VAL  = f_p5.x;
+    float VI_SCALE  = max(f_p5.y / 0.22f, 0.1f);
     float R_V = R_D / EPS_W;
     float L_S0 = L_V0 + L_F0;
 
@@ -1674,7 +1682,7 @@ kernel void microphysics_6class_col(
         if (qc > 1.0e-6f) {
             float nc_cm3 = clamp(nc_cur * rd * 1.0e-6f, 10.0f, 800.0f);
             float k_auto = KK00_AUTO * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
-            float k_accr = 67.0f * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
+            float k_accr = (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
             float dq_c2r = (-esm_expm1(-min((k_auto + k_accr) * dt, 10.0f))) * qc;
             float dq_auto_only = dq_c2r * (k_auto / max(k_auto + k_accr, 1.0e-12f));
             nc_cur *= clamp(1.0f - dq_c2r / max(qc, 1.0e-12f), 0.0f, 1.0f);
@@ -1684,9 +1692,9 @@ kernel void microphysics_6class_col(
         }
 
         // 3a. Ice crystal aggregation (q_i -> q_s)
-        if (qi > 1.0e-4f) {
-            float k_agg = 5.0e-4f * exp(clamp(0.025f * (temp - T_FREEZE), -3.0f, 0.0f));
-            float dq_i2s = (-esm_expm1(-min(k_agg * dt, 5.0f))) * (qi - 1.0e-4f);
+        if (qi > QI_AGG_TH) {
+            float k_agg = RATE_AGG * exp(clamp(0.025f * (temp - T_FREEZE), -3.0f, 0.0f));
+            float dq_i2s = (-esm_expm1(-min(k_agg * dt, 5.0f))) * (qi - QI_AGG_TH);
             ni_cur *= clamp(1.0f - dq_i2s / max(qi, 1.0e-12f), 0.0f, 1.0f);
             qi -= dq_i2s;
             qs += dq_i2s;
@@ -1698,7 +1706,7 @@ kernel void microphysics_6class_col(
         if (temp < T_FREEZE) {
             float qc_pre = qc;
             if (qc > 1.0e-5f && (qs + qg) > 1.0e-6f) {
-                float k_rm = 0.6f * pow(qs, 0.80f) + 1.2f * pow(qg, 0.80f);
+                float k_rm = (E_SC_VAL * 0.6f) * pow(qs, 0.80f) + (E_GC_VAL * 1.2f) * pow(qg, 0.80f);
                 dq_c2g = (-esm_expm1(-min(k_rm * dt, 8.0f))) * qc;
                 nc_cur *= clamp(1.0f - dq_c2g / max(qc, 1.0e-12f), 0.0f, 1.0f);
                 qc -= dq_c2g;
@@ -1814,7 +1822,7 @@ kernel void microphysics_6class_col(
         float qg_eff = max(qg, fq_g / (rd_safe * 3.0f));
 
         float rho_fac = sqrt(clamp(1.2f / rd_safe, 0.5f, 6.0f));
-        float vi = clamp(0.08f + 0.24f * pow(max(qi_eff / 1.0e-4f, 0.0f), 0.25f), 0.06f, 0.45f);
+        float vi = clamp((0.08f + 0.24f * pow(max(qi_eff / 1.0e-4f, 0.0f), 0.25f)) * VI_SCALE, 0.06f * VI_SCALE, 0.45f * VI_SCALE);
         float vr = clamp(6.5f * pow(max(rd * qr_eff * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f, 9.5f);
         float vs = clamp(1.1f * pow(max(rd * qs_eff * 1.0e3f, 1.0e-6f), 0.10f) * rho_fac, 0.3f, 2.2f);
         float vg = clamp(4.2f * pow(max(rd * qg_eff * 1.0e3f, 1.0e-6f), 0.18f) * rho_fac, 0.8f, 8.5f);
@@ -1939,6 +1947,8 @@ kernel void ozone_chem_col(
     constant float4& f_p1          [[buffer(16)]], // [gravity, surf_ocean_f, vd_o3_canopy_stom, uv_j_o2_scale]
     constant float4& f_p2          [[buffer(17)]], // [o2_vmr, psc_temp_k, trop_bg_prod_s, lnox_o3_prod_eff]
     constant float4& f_p3          [[buffer(18)]], // [fire_o3_prod_eff, vd_o3_ocean, vd_o3_bare_snow, vd_o3_canopy_cutic]
+    device const float* forcing_4  [[buffer(19)]], // optional [4]: [n2o_ppmv, ch4_ppmv, ecl_ppbv, uv_j_o2_scale]
+    constant float4& f_p4          [[buffer(20)]], // [trop_ho2_sink_s, 0, 0, 0]
     uint col                       [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1950,15 +1960,19 @@ kernel void ozone_chem_col(
     bool has_lnox = (flags & 1u) != 0u;
     bool has_fire = (flags & 2u) != 0u;
     bool has_lat  = (flags & 4u) != 0u;
+    bool dz_is_2d = (flags & 8u) != 0u;
+    bool has_f4   = (flags & 16u) != 0u;
+    uint dz_stride = dz_is_2d ? nc : 1u;
+    uint dz_col    = dz_is_2d ? col : 0u;
     int SURF_OCEAN_ID = int(f_p1.y + 0.5f);
 
     float dt = f_p0.x;
-    float n2o_ppmv = f_p0.y;
-    float ch4_ppmv = f_p0.z;
-    float ecl_ppbv = f_p0.w;
+    float n2o_ppmv = has_f4 ? forcing_4[0] : f_p0.y;
+    float ch4_ppmv = has_f4 ? forcing_4[1] : f_p0.z;
+    float ecl_ppbv = has_f4 ? forcing_4[2] : f_p0.w;
     float GRAVITY  = f_p1.x;
     float VD_STOM  = f_p1.z;
-    float UV_SCALE = f_p1.w;
+    float UV_SCALE = has_f4 ? forcing_4[3] : f_p1.w;
     float psc_lat_win = has_lat ? esm_sigmoid((fabs(lat_arr[col] * 57.2957795f) - 48.0f) / 4.0f) : 1.0f;
 
     // Physical constants matching src/aoba/ozone_chemistry.py
@@ -1973,6 +1987,7 @@ kernel void ozone_chem_col(
     float VD_OCN = f_p3.y;
     float VD_BARE = f_p3.z;
     float VD_CUTIC = f_p3.w;
+    float TROP_HO2 = (f_p4.x > 0.0f) ? f_p4.x : 3.5e-7f;
     float DU_CONV = 2.6867e16f;
 
     float mu0 = clamp(mu0_arr[col], 0.0f, 1.0f);
@@ -1989,7 +2004,7 @@ kernel void ozone_chem_col(
         (1.0f - f_veg) * VD_BARE + f_veg * (VD_CUTIC + VD_STOM * mu0)
     );
     float vd_sfc = is_land * vd_land + is_ocn * VD_OCN + (1.0f - is_land - is_ocn) * VD_BARE;
-    float k_dep_0 = vd_sfc / max(dz_c[col], 10.0f);
+    float k_dep_0 = vd_sfc / max(dz_c[dz_col], 10.0f);
 
     float n2o_fac = max(n2o_ppmv, 0.01f) / 0.273f;
     float ch4_fac = sqrt(max(ch4_ppmv, 0.05f) / 0.808f);
@@ -2014,7 +2029,7 @@ kernel void ozone_chem_col(
         uint idx = k * nc + col;
         float c0 = clamp(o3_vmr[idx], 1.0e-10f, 4.0e-5f);
         float pk = max(pres_c[idx], 1.0f);
-        float dm = max(rho_d[idx] * dz_c[idx], 1.0e-5f);
+        float dm = max(rho_d[idx] * dz_c[k * dz_stride + dz_col], 1.0e-5f);
         float dna = (dm / M_AIR_M) * 1.0e-4f;
         float dno3 = c0 * dna;
         if (k == nz - 1u) {
@@ -2101,7 +2116,7 @@ kernel void ozone_chem_col(
         }
 
         float f_o1d = (7.0f * h2o_vmr) / (1.0f + 7.0f * h2o_vmr);
-        float l1_trop = f_trop * (j_o1d * f_o1d + 3.5e-7f * (0.3f + 0.7f * mu0));
+        float l1_trop = f_trop * (j_o1d * f_o1d + TROP_HO2 * (0.3f + 0.7f * mu0));
 
         float p_tot = p_chap + p_trop;
         float l1_tot = l1_nox + l1_hox + l1_psc + l1_trop + ((k == 0u) ? k_dep_0 : 0.0f);
@@ -2121,7 +2136,7 @@ kernel void ozone_chem_col(
         float z_rel[8];
         float dz_loc[8];
         for (uint k = 0u; k <= n_mix; ++k) {
-            dz_loc[k] = dz_c[k * nc + col];
+            dz_loc[k] = dz_c[k * dz_stride + dz_col];
         }
         z_rel[0] = 0.5f * dz_loc[0];
         for (uint k = 1u; k <= n_mix; ++k) {
@@ -2191,6 +2206,8 @@ kernel void dynamic_lake_step_col(
     constant float4& f_p0           [[buffer(5)]], // [dt, k_ext_m1, T_FREEZE, SIGMA_SB]
     constant float4& f_p1           [[buffer(6)]], // [CP_D, L_V0, L_S0, L_F0]
     constant float4& f_p2           [[buffer(7)]], // [GRAVITY, KAPPA, EPS_WATER, R_V]
+    constant float4& f_p3           [[buffer(8)]], // [EMISS_LAKE, Z0_LAKE_OPEN, Z0_LAKE_ICE, H_ML_MIN]
+    constant float4& f_p4           [[buffer(9)]], // [KZ_THERMOCLINE, GAMMA_W_ICE, 0, 0]
     uint col                        [[thread_position_in_grid]]
 ) {
     const uint nc = uint(u_p0.x);
@@ -2216,13 +2233,15 @@ kernel void dynamic_lake_step_col(
     const float K_ICE = 2.2f;
     const float K_SNOW = 0.25f;
     const float RHO_SNOW = 300.0f;
-    const float EMISS = 0.985f;
+    const float EMISS = f_p3.x;
     const float T_MD = 277.13f;
     const float ALPHA_RHO = 6.8e-6f;
     const float H_MIN_ACT = 0.05f;
-    const float H_ML_MIN = 1.0f;
-    const float KZ_TH = 2.0e-5f;
-    const float GAMMA_W = 5.0e-5f;
+    const float Z0_OPEN = f_p3.y;
+    const float Z0_ICE = f_p3.z;
+    const float H_ML_MIN = f_p3.w;
+    const float KZ_TH = f_p4.x;
+    const float GAMMA_W = f_p4.y;
 
     float f_cap = geom_in[0u * nc + col];
     float h_cap = geom_in[1u * nc + col];
@@ -2314,7 +2333,7 @@ kernel void dynamic_lake_step_col(
     );
 
     // 3. Bulk aerodynamic transfer
-    float z0 = is_frozen ? 1.0e-3f : 1.0e-4f;
+    float z0 = is_frozen ? Z0_ICE : Z0_OPEN;
     float zr = max(z_ref, 2.0f);
     float ln_z = log(zr / z0);
     float cd_neut = (KAPPA / ln_z) * (KAPPA / ln_z);
@@ -2435,6 +2454,21 @@ kernel void dynamic_lake_step_col(
     float h_lake2 = act2 ? h_raw2 : 0.0f;
 
     if (!act2) {
+        if (active && swe_n > 0.0f) {
+            // Preserve snow-on-ice water mass inside basin storage when lake shrinks below active threshold
+            float dv_ds = (swe_n * area_lake) / RHO_W;
+            float y_k2 = dv_ds + c_k;
+            float t_k2 = v_new + y_k2;
+            c_k = (fabs(v_new) >= fabs(y_k2)) ? ((v_new - t_k2) + y_k2) : ((y_k2 - t_k2) + v_new);
+            v_new = max(t_k2, 0.0f);
+            phi2 = clamp(v_new / max(v_cap, 1.0f), 0.0f, 1.0f);
+            phi2_13 = (phi2 > 0.0f) ? pow(phi2, 1.0f / 3.0f) : 0.0f;
+            f_raw2 = f_cap * phi2_13 * phi2_13;
+            h_raw2 = h_cap * phi2_13;
+            act2 = (h_raw2 >= H_MIN_ACT) && (f_raw2 > 1.0e-6f);
+            f_lake2 = act2 ? f_raw2 : 0.0f;
+            h_lake2 = act2 ? h_raw2 : 0.0f;
+        }
         h_ice_n = 0.0f;
         swe_n = 0.0f;
     } else {
@@ -2521,12 +2555,92 @@ kernel void dynamic_lake_step_col(
 }
 
 // -------------------------------------------------------------------------
-// 20e. SCALE-LT Explicit Bulk Lightning: Fused Charging, 3D Advection,
-//      Implicit Sedimentation, Melting, & Ionic Relaxation (1 thread / subcol)
+// 20e-0. SCALE-LT Explicit Bulk Lightning: CFL-Subcycled Periodic Horizontal
+//        Donor-Cell Advection Step (1 thread per (species, k, c, iy, ix))
+// -------------------------------------------------------------------------
+kernel void explicit_lightning_hadv_step(
+    device const float* q_chg_in  [[buffer(0)]], // [5, nz, nc, ny, nx]
+    device float* q_chg_out       [[buffer(1)]], // [5, nz, nc, ny, nx]
+    device const float* u_opt     [[buffer(2)]], // [nz, nc, ny, nx] or dummy
+    device const float* v_opt     [[buffer(3)]], // [nz, nc, ny, nx] or dummy
+    constant ulong4& u_p0         [[buffer(4)]], // [nz, nc, ny, nx]
+    constant ulong4& u_p1         [[buffer(5)]], // [flags, 0, 0, 0]
+    constant float4& f_p0         [[buffer(6)]], // [dt_sub, c_max_x, c_max_y, inv_dx]
+    constant float4& f_p1         [[buffer(7)]], // [inv_dy, 0, 0, 0]
+    uint tid                      [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_p0.x);
+    uint nc = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    uint M = nc * ny * nx;
+    uint nz_M = nz * M;
+    uint tot = 5u * nz_M;
+    if (tid >= tot || nz == 0u || M == 0u) return;
+
+    uint flags = uint(u_p1.x);
+    bool has_u = ((flags & 1u) != 0u) && (nx > 1u);
+    bool has_v = ((flags & 2u) != 0u) && (ny > 1u);
+
+    uint rem0 = tid % nz_M;
+    uint s = tid / nz_M;
+    uint k = rem0 / M;
+    uint col = rem0 % M;
+
+    uint ix = col % nx;
+    uint rem = col / nx;
+    uint iy = rem % ny;
+    uint c = rem / ny;
+
+    uint ix_p = (ix + 1u < nx) ? (ix + 1u) : 0u;
+    uint ix_m = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
+    uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+
+    uint col_xp = (c * ny + iy) * nx + ix_p;
+    uint col_xm = (c * ny + iy) * nx + ix_m;
+    uint col_yp = (c * ny + iy_p) * nx + ix;
+    uint col_ym = (c * ny + iy_m) * nx + ix;
+
+    uint k_off = k * M;
+    uint s_k_off = s * nz_M + k_off;
+    float q_orig = q_chg_in[tid];
+    float q_val = q_orig;
+
+    float dt_sub = f_p0.x;
+    float c_max_x = f_p0.y;
+    float c_max_y = f_p0.z;
+    float inv_dx = f_p0.w;
+    float inv_dy = f_p1.x;
+
+    if (has_u) {
+        float u_r = clamp(u_opt[k_off + col], -c_max_x, c_max_x);
+        float u_l = clamp(u_opt[k_off + col_xm], -c_max_x, c_max_x);
+        float q_xp = q_chg_in[s_k_off + col_xp];
+        float q_xm = q_chg_in[s_k_off + col_xm];
+        float fx_r = max(u_r, 0.0f) * q_orig + min(u_r, 0.0f) * q_xp;
+        float fx_l = max(u_l, 0.0f) * q_xm + min(u_l, 0.0f) * q_orig;
+        q_val -= (dt_sub * inv_dx) * (fx_r - fx_l);
+    }
+    if (has_v) {
+        float v_u = clamp(v_opt[k_off + col], -c_max_y, c_max_y);
+        float v_d = clamp(v_opt[k_off + col_ym], -c_max_y, c_max_y);
+        float q_yp = q_chg_in[s_k_off + col_yp];
+        float q_ym = q_chg_in[s_k_off + col_ym];
+        float fy_u = max(v_u, 0.0f) * q_orig + min(v_u, 0.0f) * q_yp;
+        float fy_d = max(v_d, 0.0f) * q_ym + min(v_d, 0.0f) * q_orig;
+        q_val -= (dt_sub * inv_dy) * (fy_u - fy_d);
+    }
+    q_chg_out[tid] = q_val;
+}
+
+// -------------------------------------------------------------------------
+// 20e. SCALE-LT Explicit Bulk Lightning: Fused Charging, Implicit
+//      Sedimentation, Melting, Ionic Relaxation, & Poisson RHS (1 thread / subcol)
 //      AOBA Formulation Eqs. (5.19)-(5.20)
 // -------------------------------------------------------------------------
 kernel void explicit_lightning_charge_col(
-    device const float* q_chg_in    [[buffer(0)]],  // [5, nz, nc, ny, nx]
+    device const float* q_chg_in    [[buffer(0)]],  // [5, nz, nc, ny, nx] (post-hadv)
     device float* q_chg_out         [[buffer(1)]],  // [5, nz, nc, ny, nx]
     device float* rhs_phys_out      [[buffer(2)]],  // [nz, nc, ny, nx] = rho_q_tot * dz / eps0
     device float* ccd_km_out        [[buffer(3)]],  // [nc, ny, nx]
@@ -2542,17 +2656,15 @@ kernel void explicit_lightning_charge_col(
     device const float* n_i_opt     [[buffer(13)]], // [nz, nc, ny, nx] or dummy
     device const float* n_s_opt     [[buffer(14)]], // [nz, nc, ny, nx] or dummy
     device const float* n_g_opt     [[buffer(15)]], // [nz, nc, ny, nx] or dummy
-    device const float* u_opt       [[buffer(16)]], // [nz, nc, ny, nx] or dummy
-    device const float* v_opt       [[buffer(17)]], // [nz, nc, ny, nx] or dummy
-    device const float* w_stag      [[buffer(18)]], // [nz+1, nc, ny, nx]
-    device const float* z_c         [[buffer(19)]], // [nz, z_cols]
-    device const float* dz_c        [[buffer(20)]], // [nz, z_cols]
-    constant ulong4& u_p0           [[buffer(21)]], // [nz, nc, ny, nx]
-    constant ulong4& u_p1           [[buffer(22)]], // [flags, z_cols, 0, 0]
-    constant float4& f_p0           [[buffer(23)]], // [dx, dy, dt, rd_over_cv]
-    constant float4& f_p1           [[buffer(24)]], // [p_ref, r_d, rv_over_rd, t_freeze]
-    constant float4& f_p2           [[buffer(25)]], // [rho_rain, rho_snow, rho_graupel, t0_precip]
-    constant float4& f_p3           [[buffer(26)]], // [t00_precip, t0_graupel, t00_graupel, inv_eps0]
+    device const float* w_stag      [[buffer(16)]], // [nz+1, nc, ny, nx]
+    device const float* z_c         [[buffer(17)]], // [nz, z_cols]
+    device const float* dz_c        [[buffer(18)]], // [nz, z_cols]
+    constant ulong4& u_p0           [[buffer(19)]], // [nz, nc, ny, nx]
+    constant ulong4& u_p1           [[buffer(20)]], // [flags, z_cols, 0, 0]
+    constant float4& f_p0           [[buffer(21)]], // [dx, dy, dt, rd_over_cv]
+    constant float4& f_p1           [[buffer(22)]], // [p_ref, r_d, rv_over_rd, t_freeze]
+    constant float4& f_p2           [[buffer(23)]], // [rho_rain, rho_snow, rho_graupel, t0_precip]
+    constant float4& f_p3           [[buffer(24)]], // [t00_precip, t0_graupel, t00_graupel, inv_eps0]
     uint col                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_p0.x);
@@ -2570,8 +2682,6 @@ kernel void explicit_lightning_charge_col(
     bool has_ni  = (flags & 8u) != 0u;
     bool has_ns  = (flags & 16u) != 0u;
     bool has_ng  = (flags & 32u) != 0u;
-    bool has_u   = ((flags & 64u) != 0u) && (nx > 1u);
-    bool has_v   = ((flags & 128u) != 0u) && (ny > 1u);
 
     float dx = f_p0.x;
     float dy = f_p0.y;
@@ -2590,21 +2700,9 @@ kernel void explicit_lightning_charge_col(
     float t00_graupel = f_p3.z;
     float inv_eps0 = f_p3.w;
 
-    uint ix = col % nx;
     uint rem = col / nx;
-    uint iy = rem % ny;
     uint c = rem / ny;
     uint zc_col = (z_cols > 1u) ? c : 0u;
-
-    uint ix_p = (ix + 1u < nx) ? (ix + 1u) : 0u;
-    uint ix_m = (ix > 0u) ? (ix - 1u) : (nx - 1u);
-    uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
-    uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
-
-    uint col_xp = (c * ny + iy) * nx + ix_p;
-    uint col_xm = (c * ny + iy) * nx + ix_m;
-    uint col_yp = (c * ny + iy_p) * nx + ix;
-    uint col_ym = (c * ny + iy_m) * nx + ix;
 
     const float PI_F = 3.141592653589793f;
     const float RHO_AIR_REF = 1.225f;
@@ -2621,11 +2719,6 @@ kernel void explicit_lightning_charge_col(
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
     float decay_dry = exp(-dt / 300.0f);
     float melt_time_fac = 1.0f - exp(-dt / 180.0f);
-    float cfl_lim = (has_u && has_v) ? 0.225f : 0.45f;
-    float c_max_x = cfl_lim * dx / max(dt, 1.0e-3f);
-    float c_max_y = cfl_lim * dy / max(dt, 1.0e-3f);
-    float dt_over_dx = dt / dx;
-    float dt_over_dy = dt / dy;
 
     float temp_arr[RAD_MAX_NZ];
     float dq_i_arr[RAD_MAX_NZ];
@@ -2790,7 +2883,7 @@ kernel void explicit_lightning_charge_col(
             }
         }
 
-        // Forward Thomas sweep combining horizontal donor-cell advection, non-inductive sep, & vertical implicit transport
+        // Forward Thomas sweep combining non-inductive sep & vertical implicit transport
         float w_pos_prev = 0.0f;
         float w_neg_prev = 0.0f;
         float v_bot = max(vt_k[0], 0.0f);
@@ -2798,28 +2891,7 @@ kernel void explicit_lightning_charge_col(
         for (uint k = 0u; k < nz; ++k) {
             uint k_off = k * M;
             uint q_idx = s_off + k_off + col;
-            float q_orig = q_chg_in[q_idx];
-            float q_val = q_orig;
-
-            // Simultaneous conservative periodic horizontal donor-cell advection
-            if (has_u) {
-                float u_r = clamp(u_opt[k_off + col], -c_max_x, c_max_x);
-                float u_l = clamp(u_opt[k_off + col_xm], -c_max_x, c_max_x);
-                float q_xp = q_chg_in[s_off + k_off + col_xp];
-                float q_xm = q_chg_in[s_off + k_off + col_xm];
-                float fx_r = max(u_r, 0.0f) * q_orig + min(u_r, 0.0f) * q_xp;
-                float fx_l = max(u_l, 0.0f) * q_xm + min(u_l, 0.0f) * q_orig;
-                q_val -= dt_over_dx * (fx_r - fx_l);
-            }
-            if (has_v) {
-                float v_u = clamp(v_opt[k_off + col], -c_max_y, c_max_y);
-                float v_d = clamp(v_opt[k_off + col_ym], -c_max_y, c_max_y);
-                float q_yp = q_chg_in[s_off + k_off + col_yp];
-                float q_ym = q_chg_in[s_off + k_off + col_ym];
-                float fy_u = max(v_u, 0.0f) * q_orig + min(v_u, 0.0f) * q_yp;
-                float fy_d = max(v_d, 0.0f) * q_ym + min(v_d, 0.0f) * q_orig;
-                q_val -= dt_over_dy * (fy_u - fy_d);
-            }
+            float q_val = q_chg_in[q_idx];
 
             // Exact exponential decay on pre-existing charge + continuous integrated non-inductive separation
             q_val *= decay_ion;
@@ -3886,6 +3958,8 @@ def run_microphysics_6class_metal(
     else:
         dz_b = dz_c.reshape(nz, 1).contiguous()
 
+    from aoba import microphysics as _mp
+
     pr_rain = torch.empty((M,), dtype=torch.float32, device=dev)
     pr_snow = torch.empty((M,), dtype=torch.float32, device=dev)
 
@@ -3899,6 +3973,8 @@ def run_microphysics_6class_metal(
         [float(C.RV_OVER_RD), float(C.T_FREEZE), float(C.L_F0), float(C.L_V0)],
         [float(C.CP_D), float(C.EPS_WATER), float(ccn_ocean_cm3), float(ccn_land_cm3)],
         [float(ccn_dust_scale_cm3), float(inp_dust_enhance), float(kk00_auto_coef), float(C.T_ICE_ALL)],
+        [float(_mp.QI_AGGREG_THRESH), float(_mp.RATE_ICE_AGGREG), float(_mp.E_RC), float(_mp.E_SC)],
+        [float(_mp.E_GC), float(_mp.VT_CLOUD_ICE), 0.0, 0.0],
         threads=M,
     )
     sh4 = (nz, nc, ny, nx)
@@ -3934,6 +4010,7 @@ def run_ozone_chem_metal(
     surf_ocean_id: int,
     uv_j_o2_scale: float = 1.0,
     lat_cell: torch.Tensor | None = None,
+    forcing_4: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute fused 3D prognostic ozone photochemistry, dry deposition, and PBL mixing kernel."""
     nz, nc = pres_c.shape
@@ -3957,6 +4034,16 @@ def run_ozone_chem_metal(
         lat_b = lat_cell.reshape(nc).contiguous()
     else:
         lat_b = dummy
+    if dz_c.ndim == 2 and int(dz_c.shape[1]) == nc:
+        flags |= 8
+        dz_b = dz_c.reshape(nz, nc).contiguous()
+    else:
+        dz_b = dz_c.reshape(nz, 1).contiguous()
+    if forcing_4 is not None:
+        flags |= 16
+        f4_b = forcing_4.to(device=dev, dtype=torch.float32).reshape(4).contiguous()
+    else:
+        f4_b = dummy
 
     from aoba import ozone_chemistry as _oz
 
@@ -3966,7 +4053,7 @@ def run_ozone_chem_metal(
         pres_c.contiguous(),
         temp_c.contiguous(),
         rho_d.contiguous(),
-        dz_c.contiguous(),
+        dz_b,
         q_v.contiguous(),
         mu0.reshape(nc).contiguous(),
         surf_type.to(dtype=torch.int32).reshape(nc).contiguous(),
@@ -3991,6 +4078,8 @@ def run_ozone_chem_metal(
             float(_oz.VD_O3_BARE_SNOW),
             float(_oz.VD_O3_CANOPY_CUTIC),
         ],
+        f4_b,
+        [float(_oz.TROP_HO2_SINK_S), 0.0, 0.0, 0.0],
         threads=nc,
     )
     return o3_out, diag_out[0], diag_out[1], diag_out[2], diag_out[3]
@@ -4041,6 +4130,8 @@ def run_dynamic_lake_step_metal(
     ).contiguous()
     diag_out = torch.empty((13, nc), dtype=torch.float32, device=dev)
 
+    from aoba import lakes as _lk
+
     lib.dynamic_lake_step_col(
         geom_in,
         force_in,
@@ -4050,6 +4141,8 @@ def run_dynamic_lake_step_metal(
         [float(dt), float(k_ext_m1), float(C.T_FREEZE), float(C.STEFAN_BOLTZMANN)],
         [float(C.CP_D), float(C.L_V0), float(C.L_S0), float(C.L_F0)],
         [float(C.GRAVITY), float(C.VON_KARMAN), float(C.EPS_WATER), float(C.R_V)],
+        [float(_lk.EMISS_LAKE), float(_lk.Z0_LAKE_OPEN), float(_lk.Z0_LAKE_ICE), float(_lk.H_ML_MIN)],
+        [float(_lk.KZ_THERMOCLINE), float(_lk.GAMMA_W_ICE), 0.0, 0.0],
         threads=nc,
     )
 
@@ -4084,10 +4177,13 @@ def run_explicit_lightning_poisson_metal(
     dx: float,
     dy: float,
 ) -> torch.Tensor:
-    """Solve 2D/3D periodic-horizontal Dirichlet-vertical Poisson via rfft2 + fused Thomas + irfft2."""
+    """Solve 2D/3D periodic-horizontal Dirichlet-vertical Poisson via rfft(2) + fused Thomas + irfft(2)."""
     nz, nc, ny, nx = rhs_phys.shape
     dev = rhs_phys.device
-    rhs_hat = torch.fft.rfft2(rhs_phys, dim=(-2, -1))
+    if ny == 1:
+        rhs_hat = torch.fft.rfft(rhs_phys, dim=-1)
+    else:
+        rhs_hat = torch.fft.rfft2(rhs_phys, dim=(-2, -1))
     n_kx = int(rhs_hat.shape[-1])
     rhs_ri = torch.view_as_real(rhs_hat).contiguous()
     phi_ri = torch.empty_like(rhs_ri)
@@ -4110,6 +4206,8 @@ def run_explicit_lightning_poisson_metal(
         threads=m_tot,
     )
     phi_hat = torch.view_as_complex(phi_ri)
+    if ny == 1:
+        return torch.fft.irfft(phi_hat, n=nx, dim=-1).to(torch.float32).contiguous()
     return torch.fft.irfft2(phi_hat, s=(ny, nx), dim=(-2, -1)).to(torch.float32).contiguous()
 
 
@@ -4213,13 +4311,14 @@ def run_explicit_bulk_lightning_metal(
     else:
         ng_b = qc_b
 
+    hadv_flags = 0
     if u_stag is not None and nx > 1:
-        flags |= 64
+        hadv_flags |= 1
         u_b = u_stag.contiguous()
     else:
         u_b = qc_b
     if v_stag is not None and ny > 1:
-        flags |= 128
+        hadv_flags |= 2
         v_b = v_stag.contiguous()
     else:
         v_b = qc_b
@@ -4233,9 +4332,36 @@ def run_explicit_bulk_lightning_metal(
         dz_b = dz_c.to(device=dev, dtype=torch.float32).view(nz, 1).contiguous()
         z_cols = 1
 
-    # Kernel 1: Fused horizontal advection + Takahashi charging + vertical implicit Thomas + melting + decay
+    # Kernel 0: CFL-subcycled periodic horizontal donor-cell advection (no velocity clipping at typical winds)
+    q_charge_in = q_in
+    if hadv_flags != 0:
+        cfl_lim = 0.225 if hadv_flags == 3 else 0.45
+        dx_min = min(dx, dy) if hadv_flags == 3 else (dx if (hadv_flags & 1) else dy)
+        n_sub = max(1, min(32, math.ceil(dt * 45.0 / max(cfl_lim * dx_min, 1.0))))
+        dt_sub = dt / float(n_sub)
+        c_max_x = cfl_lim * dx / max(dt_sub, 1.0e-3)
+        c_max_y = cfl_lim * dy / max(dt_sub, 1.0e-3)
+        q_ping = q_in
+        q_pong = torch.empty_like(q_in)
+        tot_h = 5 * nz * m_sub
+        for _ in range(n_sub):
+            lib.explicit_lightning_hadv_step(
+                q_ping,
+                q_pong,
+                u_b,
+                v_b,
+                [int(nz), int(nc), int(ny), int(nx)],
+                [int(hadv_flags), 0, 0, 0],
+                [float(dt_sub), float(c_max_x), float(c_max_y), 1.0 / max(dx, 1.0)],
+                [1.0 / max(dy, 1.0), 0.0, 0.0, 0.0],
+                threads=tot_h,
+            )
+            q_ping, q_pong = q_pong, q_ping
+        q_charge_in = q_ping
+
+    # Kernel 1: Takahashi charging + vertical implicit Thomas + melting + decay + Poisson RHS
     lib.explicit_lightning_charge_col(
-        q_in,
+        q_charge_in,
         q_out,
         rhs_phys,
         ccd_km,
@@ -4251,8 +4377,6 @@ def run_explicit_bulk_lightning_metal(
         ni_b,
         ns_b,
         ng_b,
-        u_b,
-        v_b,
         w_b,
         zc_b,
         dz_b,

@@ -226,7 +226,7 @@ def step_microphysics_six_class_2m(
     # 2. Scale-aware warm-rain KK00 autoconversion & accretion (only autoconversion creates new raindrops)
     nc_cm3 = torch.clamp(nc_cur * rho_d * 1.0e-6, min=10.0, max=800.0)
     k_auto = kk00_coef * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
-    k_accr = 67.0 * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
+    k_accr = (_mp.E_RC * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
     dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))
@@ -236,8 +236,8 @@ def step_microphysics_six_class_2m(
     nr_cur = nr_cur + dq_auto_only / 2.5e-7
 
     # 3a. Ice crystal aggregation (q_i -> q_s)
-    k_agg = 5.0e-4 * torch.exp(torch.clamp(0.025 * (temp - C.T_FREEZE), min=-3.0, max=0.0))
-    qi_exc = torch.clamp(qi - 1.0e-4, min=0.0)
+    k_agg = _mp.RATE_ICE_AGGREG * torch.exp(torch.clamp(0.025 * (temp - C.T_FREEZE), min=-3.0, max=0.0))
+    qi_exc = torch.clamp(qi - _mp.QI_AGGREG_THRESH, min=0.0)
     dq_i2s = (-torch.expm1(-torch.clamp(k_agg * dt, max=5.0))) * qi_exc
     ni_cur = torch.where(qi > 1.0e-9, ni_cur * torch.clamp(1.0 - dq_i2s / torch.clamp(qi, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ni_cur))
     qi = qi - dq_i2s
@@ -246,8 +246,8 @@ def step_microphysics_six_class_2m(
 
     # 3b. Riming of supercooled droplets onto snow/graupel -> GRAUPEL
     is_supercooled = (temp < C.T_FREEZE).to(dtype)
-    k_rime_s = is_supercooled * 0.6 * torch.pow(torch.clamp(qs, min=0.0), 0.80)
-    k_rime_g = is_supercooled * 1.2 * torch.pow(torch.clamp(qg, min=0.0), 0.80)
+    k_rime_s = is_supercooled * (_mp.E_SC * 0.6) * torch.pow(torch.clamp(qs, min=0.0), 0.80)
+    k_rime_g = is_supercooled * (_mp.E_GC * 1.2) * torch.pow(torch.clamp(qg, min=0.0), 0.80)
     dq_c2g = torch.where(
         (qc > 1.0e-5) & ((qs + qg) > 1.0e-6) & (temp < C.T_FREEZE),
         (-torch.expm1(-torch.clamp((k_rime_s + k_rime_g) * dt, max=8.0))) * qc,
@@ -392,7 +392,8 @@ def step_microphysics_six_class_2m(
         qs_eff = torch.maximum(qs_k, fq_s / (rd_sk * 1.0))
         qg_eff = torch.maximum(qg_k, fq_g / (rd_sk * 3.0))
 
-        vi_k = torch.clamp(0.08 + 0.24 * torch.pow(torch.clamp(qi_eff / 1.0e-4, min=0.0), 0.25), min=0.06, max=0.45)
+        vi_scale = max(float(_mp.VT_CLOUD_ICE) / 0.22, 0.1)
+        vi_k = torch.clamp((0.08 + 0.24 * torch.pow(torch.clamp(qi_eff / 1.0e-4, min=0.0), 0.25)) * vi_scale, min=0.06 * vi_scale, max=0.45 * vi_scale)
         vr_k = torch.clamp(6.5 * torch.pow(torch.clamp(rd_k * qr_eff * 1.0e3, min=1.0e-6), 0.14) * rf_k, min=1.0, max=9.5)
         vs_k = torch.clamp(1.1 * torch.pow(torch.clamp(rd_k * qs_eff * 1.0e3, min=1.0e-6), 0.10) * rf_k, min=0.3, max=2.2)
         vg_k = torch.clamp(4.2 * torch.pow(torch.clamp(rd_k * qg_eff * 1.0e3, min=1.0e-6), 0.18) * rf_k, min=0.8, max=8.5)

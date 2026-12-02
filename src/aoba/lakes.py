@@ -245,18 +245,30 @@ def rebuild_lake_basins_from_topography(
     """Recompute topographic basins after dynamic ice-sheet / isostasy updates; return spilled volume [m^3]."""
     dev = lake.v_lake_m3.device
     dtype = lake.v_lake_m3.dtype
+    area_c = mesh.area_cell.to(device=dev, dtype=dtype)
     f_cap, h_cap, v_cap, d_pf, is_basin = _derive_basin_capacities(
         mesh, max_frac=max_frac, max_depth_m=max_depth_m, device=dev, dtype=dtype
     )
     spill_m3 = torch.clamp(lake.v_lake_m3 - v_cap, min=0.0)
+    # Preserve overlying snow water when a basin shrinks below H_LAKE_MIN_ACTIVE or becomes non-basin
+    v_rem = torch.minimum(torch.clamp(lake.v_lake_m3, min=0.0), v_cap)
+    phi_new = torch.where(is_basin, torch.clamp(v_rem / torch.clamp(v_cap, min=1.0), 0.0, 1.0), torch.zeros_like(v_rem))
+    phi13_new = torch.pow(torch.clamp(phi_new, min=0.0), 1.0 / 3.0)
+    active_after = is_basin & ((h_cap * phi13_new) >= H_LAKE_MIN_ACTIVE) & ((f_cap * phi13_new * phi13_new) > 1.0e-6)
+    swe_lost_m3 = torch.where(
+        (~active_after) & (lake.f_lake > 1.0e-6) & (lake.swe_ice > 0.0),
+        (lake.swe_ice * lake.f_lake * area_c) / RHO_W_FRESH,
+        torch.zeros_like(spill_m3),
+    )
+    spill_m3 = spill_m3 + swe_lost_m3
     lake.f_cap = f_cap
     lake.h_cap = h_cap
     lake.v_cap_m3 = v_cap
     lake.d_pf_m = d_pf
     lake.is_basin = is_basin
-    lake.v_lake_m3 = torch.minimum(torch.clamp(lake.v_lake_m3, min=0.0), v_cap)
+    lake.v_lake_m3 = v_rem
     lake.v_lake_comp = torch.where(is_basin, lake.v_lake_comp, torch.zeros_like(lake.v_lake_comp))
-    update_lake_hypsometry(lake, mesh.area_cell.to(device=dev, dtype=dtype))
+    update_lake_hypsometry(lake, area_c)
     return spill_m3
 
 
@@ -507,13 +519,25 @@ def _step_dynamic_lakes_py(
     lake.tau_y = tau_y
 
     # 5. Exact 2-layer vertical thermodynamics: 4 C freshwater convective overturning + entrainment + diffusion
+    # If a shrinking frozen lake drops below H_LAKE_MIN_ACTIVE, fold any unmelted swe_ice into basin volume first.
     lake.h_ice = h_ice_next
     lake.swe_ice = swe_next
     update_lake_hypsometry(lake, area_cell)
     h_ice_next = lake.h_ice
-    swe_next = lake.swe_ice
+    swe_next_post = lake.swe_ice
     active2 = (lake.f_lake > 1.0e-6) & (lake.h_lake >= H_LAKE_MIN_ACTIVE) & lake.is_basin
-    # Clean desiccation: if lake contracted below active threshold, zero out ice/snow cleanly
+    dry_snow_mask = (~active2) & active & (swe_next > 0.0)
+    if bool(dry_snow_mask.any()):
+        dv_dry_snow = torch.where(dry_snow_mask, (swe_next * area_lake) / RHO_W_FRESH, torch.zeros_like(swe_next))
+        v_new2, v_comp2 = _kahan_add(lake.v_lake_m3, dv_dry_snow, lake.v_lake_comp)
+        lake.v_lake_m3 = torch.where(lake.is_basin, torch.clamp(v_new2, min=0.0), torch.zeros_like(v_new2))
+        lake.v_lake_comp = torch.where(lake.is_basin, v_comp2, torch.zeros_like(v_comp2))
+        update_lake_hypsometry(lake, area_cell)
+        active2 = (lake.f_lake > 1.0e-6) & (lake.h_lake >= H_LAKE_MIN_ACTIVE) & lake.is_basin
+        h_ice_next = torch.where(dry_snow_mask, torch.zeros_like(h_ice_next), lake.h_ice)
+        swe_next_post = torch.where(dry_snow_mask, torch.zeros_like(swe_next_post), lake.swe_ice)
+    swe_next = swe_next_post
+    # Clean desiccation: if lake contracted below active threshold, zero out residual thin ice/snow cleanly
     h_ice_next = torch.where(active2, torch.minimum(h_ice_next, (RHO_W_FRESH / RHO_ICE_LAKE) * lake.h_lake), torch.zeros_like(h_ice_next))
     swe_next = torch.where(active2, swe_next, torch.zeros_like(swe_next))
 

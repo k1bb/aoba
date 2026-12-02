@@ -144,7 +144,7 @@ def sync_annual_time_constants() -> None:
 
 def apply_planet_constants(preset: str) -> None:
     """Apply planetary physical constants on `aoba.constants`, restoring pre-override values for Earth."""
-    from aoba import icesheet as _ice
+    from aoba import icesheet as _ice, microphysics as _mp, ocean_ekman as _ocn, turbulence as _turb
 
     key = str(preset or "earth").strip().lower()
     overrides = PLANET_CONSTANT_OVERRIDES.get(key)
@@ -163,6 +163,9 @@ def apply_planet_constants(preset: str) -> None:
         _PRE_PLANET_CONSTANTS.clear()
         setattr(C, "_PLANET_OVERRIDDEN", False)
     C.recompute_derived_constants()
+    _mp.recompute_derived_constants()
+    _turb.recompute_derived_constants()
+    _ocn.recompute_derived_constants()
     _ice.recompute_derived_constants()
     sync_annual_time_constants()
 
@@ -220,16 +223,34 @@ def apply_planet_initial_surface(sfc: Any, preset: str) -> None:
         sfc.t_ocean_ml = torch.where(is_ocn, torch.full_like(sfc.t_ocean_ml, C.T_FREEZE_OCEAN), sfc.t_ocean_ml)
         sfc.m_seaice = torch.where(is_ocn, torch.full_like(sfc.m_seaice, 2750.0), sfc.m_seaice)
         sfc.t_seaice = torch.where(is_ocn, torch.full_like(sfc.t_seaice, 245.0), sfc.t_seaice)
+        if getattr(sfc, "t_seaice_layers", None) is not None:
+            sfc.t_seaice_layers = torch.where(
+                is_ocn.unsqueeze(0),
+                torch.full_like(sfc.t_seaice_layers, 245.0),
+                torch.full_like(sfc.t_seaice_layers, C.T_FREEZE_OCEAN),
+            )
         sfc.swe_seaice = torch.where(is_ocn, torch.full_like(sfc.swe_seaice, 80.0), sfc.swe_seaice)
         sfc.swe_land = torch.where(~is_ocn, torch.full_like(sfc.swe_land, 120.0), sfc.swe_land)
         sfc.t_soil.fill_(245.0)
         sfc.t_canopy.fill_(245.0)
+        if getattr(sfc, "t_leaf_sun", None) is not None:
+            sfc.t_leaf_sun.fill_(245.0)
+        if getattr(sfc, "t_leaf_sh", None) is not None:
+            sfc.t_leaf_sh.fill_(245.0)
+        if getattr(sfc, "t_gnd_skin", None) is not None:
+            sfc.t_gnd_skin.fill_(245.0)
     elif key == "mars_like":
         sfc.surf_type.fill_(SURF_LAND)
         sfc.z_topo.zero_()
         sfc.sigma_topo.fill_(150.0)
         sfc.t_soil.fill_(218.0)
         sfc.t_canopy.fill_(218.0)
+        if getattr(sfc, "t_leaf_sun", None) is not None:
+            sfc.t_leaf_sun.fill_(218.0)
+        if getattr(sfc, "t_leaf_sh", None) is not None:
+            sfc.t_leaf_sh.fill_(218.0)
+        if getattr(sfc, "t_gnd_skin", None) is not None:
+            sfc.t_gnd_skin.fill_(218.0)
         sfc.w_liq_soil.fill_(0.005)
         sfc.w_ice_soil.zero_()
         sfc.w_root.fill_(1.0)

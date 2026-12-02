@@ -383,12 +383,16 @@ def sample_cmip7_fields(
     pr = rain + snow
     if "rain_sub" in rc and "snow_sub" in rc:
         p_sub = (rc["rain_sub"] + rc["snow_sub"]).reshape(nc, -1)
+        r_sub = rc["rain_sub"].reshape(nc, -1)
         w_max_sub = crm.w.max(dim=0).values.reshape(nc, -1)
         if w_max_sub.shape[1] != p_sub.shape[1] and (w_max_sub.shape[1] % p_sub.shape[1] == 0):
             w_max_sub = w_max_sub.reshape(nc, p_sub.shape[1], -1).max(dim=-1).values
         elif w_max_sub.shape[1] != p_sub.shape[1]:
             w_max_sub = w_max_sub.max(dim=-1, keepdim=True).values.expand_as(p_sub)
-        prc = (p_sub * (w_max_sub > 0.5).to(tas.dtype)).mean(dim=-1)
+        has_crm_w = (w_max_sub.amax(dim=-1, keepdim=True) > 1.0e-4)
+        prc_crm = p_sub * (w_max_sub > 0.5).to(tas.dtype)
+        prc_stu = r_sub * torch.sigmoid((p_sub * C.SECONDS_PER_DAY - 8.0) / 4.0)
+        prc = torch.where(has_crm_w, prc_crm, prc_stu).mean(dim=-1)
     else:
         prc = torch.zeros_like(pr)
 
@@ -531,7 +535,8 @@ def sample_cmip7_fields(
                 t_si_a = sfc.t_seaice
                 m_si_a = sfc.m_seaice
                 swe_si_a = sfc.swe_seaice
-            mu0_est = torch.clamp(rsdt / 1361.0, 0.0, 1.0)
+            s0_eff = max(float(getattr(model.cfg, "solar_constant", C.SOLAR_CONSTANT)), 1.0)
+            mu0_est = torch.clamp(rsdt / s0_eff, 0.0, 1.0)
             alb_ow_dir = compute_ocean_albedo_briegleb(mu0_est)[0]
             sw_ow = (sw1_dir + sw2_dir) * (1.0 - alb_ow_dir) + (sw1_dif + sw2_dif) * 0.94
             lw_net_ow = EMISSIVITY_OCEAN * (rlds - C.STEFAN_BOLTZMANN * (torch.clamp(t_ml_a, min=200.0) ** 4))
@@ -587,7 +592,10 @@ def sample_cmip7_fields(
         valid_masks["tos"] = is_ocn_of
 
     # Sea Ice (evaluated on native ocean mesh `ocn_sfc` when fine ocean is active)
-    f_ice_o = torch.clamp(torch.sqrt(torch.clamp(ocn_sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
+    if model.ogcm is not None and getattr(model.ogcm, "seaice_evp", None) is not None:
+        f_ice_o = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
+    else:
+        f_ice_o = torch.clamp(torch.sqrt(torch.clamp(ocn_sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
     sivol = (torch.clamp(ocn_sfc.m_seaice, min=0.0) / C.RHO_SEAICE) * is_ocn_of
     siconc = f_ice_o * 100.0 * is_ocn_of
     has_ice = is_ocn_o & (f_ice_o > 1.0e-3)
@@ -773,7 +781,7 @@ class CMIP7MonthlyAccumulator:
                     self.counts[k] = m.clone()
         self.sample_count += 1
 
-    def to_xarray(self, model: "AOBAState") -> xr.Dataset:
+    def to_xarray(self, model: "AOBAState", *, reset_shadow_maps: bool = False) -> xr.Dataset:
         """Finalize the current monthly window into a CF-1.11 / UGRID-1.0 / CMIP7 `xarray.Dataset`."""
         mesh = model.mesh
         t_days = np.array([model.sim_time_sec / C.SECONDS_PER_DAY], dtype=np.float64)
@@ -837,7 +845,7 @@ class CMIP7MonthlyAccumulator:
             s_maps = consume_distill_shadow_maps(
                 getattr(model, "crm_distill", None),
                 getattr(model, "rad_distill", None),
-                reset=False,
+                reset=bool(reset_shadow_maps),
             )
             for sk, sv in s_maps.items():
                 if sk in CMIP7_META:
