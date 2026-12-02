@@ -1550,7 +1550,7 @@ kernel void microphysics_6class_col(
     device float* pr_rain_out    [[buffer(18)]],
     device float* pr_snow_out    [[buffer(19)]],
     constant ulong4& u_dim       [[buffer(20)]], // [nz, M, sub_per_cell, flags]
-    constant float4& f_p0        [[buffer(21)]], // [dt, R_D, CV_D, P_REF]
+    constant float4& f_p0        [[buffer(21)]], // [dt, R_D, R_OVER_CV, P_REF]
     constant float4& f_p1        [[buffer(22)]], // [RV_OVER_RD, T_FREEZE, L_F0, L_V0]
     constant float4& f_p2        [[buffer(23)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
     constant float4& f_p3        [[buffer(24)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, 0]
@@ -1573,7 +1573,7 @@ kernel void microphysics_6class_col(
 
     float dt = f_p0.x;
     float R_D = f_p0.y;
-    float R_OVER_CV = f_p0.y / f_p0.z;
+    float R_OVER_CV = f_p0.z;
     float P_REF = f_p0.w;
     float RV_OVER_RD = f_p1.x;
     float T_FREEZE = f_p1.y;
@@ -3866,7 +3866,7 @@ def run_microphysics_6class_metal(
         rd_f, dz_b, ocn_b, usfc_b, dust_b, ccn_b,
         pr_rain, pr_snow,
         [int(nz), int(M), int(sub_per_cell), int(flags)],
-        [float(dt), float(C.R_D), float(C.CV_D), float(C.P_REF)],
+        [float(dt), float(C.R_D), float(C.R_D / C.CV_D), float(C.P_REF)],
         [float(C.RV_OVER_RD), float(C.T_FREEZE), float(C.L_F0), float(C.L_V0)],
         [float(C.CP_D), float(C.EPS_WATER), float(ccn_ocean_cm3), float(ccn_land_cm3)],
         [float(ccn_dust_scale_cm3), float(inp_dust_enhance), float(kk00_auto_coef), float(C.T_ICE_ALL)],
