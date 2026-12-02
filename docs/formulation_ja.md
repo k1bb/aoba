@@ -730,18 +730,18 @@ $$
 
 #### 5.6.2 陽的バルク帯電・放電スキーム (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}})$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Sato et al. (2019) 極性反転則で与え（$\delta q_{\max} = 2.5\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
+`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR})$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、半飽和係数 $\mathrm{RAR}_0 = 1.5\ \mathrm{g\ m^{-2}\ s^{-1}}$ により弱い層状性降雪の帯電を抑えつつ強い対流コアを維持）則で与え（$\delta q_{\max} = 1.5\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
 
 $$
 \begin{aligned}
 T_{\mathrm{rev}}(\mathrm{LWC}_{\mathrm{core}}) &= -10.0 - 10.0\,\tanh\!\big(0.65(\mathrm{LWC}_{\mathrm{core}} - 0.55)\big), \\
-\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
+\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
 N_{i,\mathrm{eff}} &= \max\!\left(N_i,\ 0.65\,N_{i,\mathrm{MP}},\ 4.0\times 10^4\,\max\!\left(1 - \frac{|T_C + 5.5|}{3.5},\ 0\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.10}\right), \\
 N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x\in\{s, g\}
 \end{aligned} \tag{5.19}
 $$
 
-ここで $\sigma(x) = (1 + e^{-x})^{-1}$ はロジスティックゲート関数である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ には上昇流コア共存補正係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$（$\Delta x \le 500\ \mathrm{m}$ の LES で $C_{\mathrm{clump}} = 1$ に帰着）と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を導入し、厳密ゼロ和の電荷分離（$\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$）を晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密連続指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で与え、全 5 種の電荷密度に対し保存的周期水平ドナーセル移流、終端落下速度 $v_{t,s}$ を含む無条件安定な陰的鉛直移流・沈降、$0^\circ\mathrm{C}$ 以上での霰・雪から雨への融解電荷移行、および無水物質層での乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）を結合する：
+ここで $\sigma(x) = (1 + e^{-x})^{-1}$ はロジスティックゲート関数である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ には上昇流コア共存補正係数 $C_{\mathrm{clump}} = \sqrt{\Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}}$（$\Delta x \le 500\ \mathrm{m}$ の LES で $C_{\mathrm{clump}} = 1$ に帰着）と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を導入し、厳密ゼロ和の電荷分離（$\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$）を晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密連続指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で与え、全 5 種の電荷密度に対し保存的周期水平ドナーセル移流、終端落下速度 $v_{t,s}$ を含む無条件安定な陰的鉛直移流・沈降、$0^\circ\mathrm{C}$ 以上での霰・雪から雨への融解電荷移行、および無水物質層での乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）を結合する：
 
 $$
 \begin{aligned}
@@ -759,12 +759,16 @@ $$
 \end{aligned} \tag{5.21}
 $$
 
-各種電荷密度は観測上限 $|\rho_{q,s}| \le 3.0\ \mathrm{nC\ m^{-3}}$（Stolzenburg et al., 1998）でクランプされる。CRM コラム内の最大電場強度 $|\mathbf{E}|$ が空気密度および格子解像度でスケーリングされた絶縁破壊閾値 $E_{\mathrm{crit}}$（$\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ で $E_{\mathrm{crit},0} = 260\ \mathrm{kV\ m^{-1}}$; Dwyer, 2003; Sato et al., 2019）を超過すると、$|\mathbf{E}| \ge 0.30\,E_{\mathrm{crit}}$ を満たす放電路（Fierro et al., 2013）内で局所電荷の割合 $f_{\mathrm{neut}} = \min(0.30\min(\max(|\mathbf{E}|/E_{\mathrm{crit}}), 3), 0.80)$ を中和する。純粋な雲内放電（IC）では放電路体積平均の電荷不均衡を $|\rho_{q,s}|$ 比例で差し引き、総空間電荷保存を厳密に保つ：
+各種電荷密度は観測上限 $|\rho_{q,s}| \le 3.0\ \mathrm{nC\ m^{-3}}$（Stolzenburg et al., 1998）でクランプされる。CRM コラム内の最大電場強度 $|\mathbf{E}|$ が空気密度および格子解像度でスケーリングされた絶縁破壊閾値 $E_{\mathrm{crit}}$（$\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ で $E_{\mathrm{crit},0} = 260\ \mathrm{kV\ m^{-1}}$; Dwyer, 2003; Sato et al., 2019）を超過すると、$|\mathbf{E}| \ge 0.30\,E_{\mathrm{crit}}$ を満たす放電路（Fierro et al., 2013）内で局所電荷を中和率 $f_{\mathrm{neut}} = \min(0.30\min(\max(|\mathbf{E}|/E_{\mathrm{crit}}), 3), 0.80)$ で中和する。純粋な雲内放電（IC）では放電路内の正負双極子電荷積分（$Q_+ = \int_{\mathrm{chan}} \rho_q^+\,dV$, $Q_- = \int_{\mathrm{chan}} (-\rho_q)^+\,dV$, $Q_{\mathrm{pair}} = \min(Q_+, Q_-)$）を等量化し、極性反転を起こさずに総空間電荷保存を厳密に保つ：
 
 $$
 \begin{aligned}
-E_{\mathrm{crit}} &= E_{\mathrm{crit},0}\left(\frac{\Delta x_{\mathrm{ref}}}{\Delta x_{\mathrm{eff}}}\right)^{0.35}\max\!\left(\frac{\rho_d}{\rho_0},\ 0.05\right), \\
-\Delta\rho_{q,s}^{\mathrm{neut}} &= -f_{\mathrm{neut}}\,\rho_{q,s} - \mathbf{1}_{\mathrm{IC}}\,\frac{|\rho_{q,s}|}{\sum_{s'}|\rho_{q,s'}|}\,\overline{\Delta\rho_q^{\mathrm{raw}}}_{\mathrm{chan}}
+E_{\mathrm{crit}} &= E_{\mathrm{crit},0}\left(\frac{\Delta x_{\mathrm{ref}}}{\Delta x_{\mathrm{eff}}}\right)^{0.20}\max\!\left(\frac{\rho_d}{\rho_0},\ 0.05\right), \\
+\Delta\rho_{q,s}^{\mathrm{neut}} &= -f_{\mathrm{vox}}\,\rho_{q,s}, \qquad f_{\mathrm{vox}} = \begin{cases}
+f_{\mathrm{neut}}, & \text{対地放電 (CG)}, \\
+f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_+}, & \text{雲内放電 (IC) かつ }\rho_q > 0, \\
+f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) かつ }\rho_q < 0
+\end{cases}
 \end{aligned} \tag{5.22}
 $$
 

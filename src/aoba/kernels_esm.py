@@ -2716,14 +2716,14 @@ kernel void explicit_lightning_charge_col(
     const float PI_F = 3.141592653589793f;
     const float RHO_AIR_REF = 1.225f;
     const float RHO_CLOUD_ICE = 500.0f;
-    const float DQ_MAX = 2.5e-14f;
+    const float DQ_MAX = 1.5e-14f;
     const float REBOUND_GI = 0.90f;
     const float Q_CLAMP = 3.0e-9f;
     const float TAU_ION = 600.0f;
     const float DX_CORE_REF = 500.0f;
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
-    float c_clump = dx_eff / DX_CORE_REF;
+    float c_clump = sqrt(dx_eff / DX_CORE_REF);
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
     float decay_dry = exp(-dt / 300.0f);
@@ -2798,9 +2798,11 @@ kernel void explicit_lightning_charge_col(
             float pol = tanh((t_c - t_rev) * 0.25f);
             float lwc_f = lwc / (lwc + 0.15f);
             float t_gate = esm_sigmoid((t_c + 40.0f) / 3.0f) * esm_sigmoid(-t_c / 1.5f);
+            float rar = lwc * vtg;
+            float rar_g = (rar * rar) / (rar * rar + 2.25f);
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
-            float dq_coll = DQ_MAX * pol * lwc_f * t_gate;
+            float dq_coll = DQ_MAX * pol * lwc_f * t_gate * rar_g;
             if (qi_p > 1.0e-7f) {
                 float mi = rho_pos * qi_p;
                 float ni_mp = max(1.0e5f * sqrt(max(mi * 1.0e3f, 0.0f)), 1.0f);
@@ -3202,15 +3204,15 @@ kernel void explicit_lightning_discharge_grp(
         return;
     }
 
-    // Pass 2a (triggered domains): detect CG connection and IC channel-volume charge imbalance
+    // Pass 2a (triggered domains): detect CG connection and symmetric bipolar IC charge integrals
     float neut_eff = min(neut_frac * clamp(dom_max_ratio, 1.0f, 3.0f), 0.80f);
     float z0 = z_c[0u * z_cols + zc_col];
     float dz0 = max(dz_c[0u * z_cols + zc_col], 1.0f);
     float area_sub = dx * dy;
 
     float loc_any_cg = 0.0f;
-    float loc_dq_vol = 0.0f;
-    float loc_chan_vol = 0.0f;
+    float loc_q_pos = 0.0f;
+    float loc_q_neg = 0.0f;
 
     for (uint sub = ltid; sub < n_sub; sub += 64u) {
         ulong col = ulong(c) * n_sub_u + ulong(sub);
@@ -3228,10 +3230,12 @@ kernel void explicit_lightning_discharge_grp(
                 if (z_agl <= z_cg_max) loc_any_cg = 1.0f;
 
                 float qsum = 0.0f;
-                for (uint s = 0u; s < 5u; ++s) qsum += q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col];
+                for (uint s = 0u; s < 5u; ++s) {
+                    qsum += q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col];
+                }
                 float cvol = dz_k * area_sub;
-                loc_dq_vol += (-neut_eff * qsum) * cvol;
-                loc_chan_vol += cvol;
+                if (qsum > 0.0f) loc_q_pos += qsum * cvol;
+                else if (qsum < 0.0f) loc_q_neg += (-qsum) * cvol;
             }
         }
     }
@@ -3244,8 +3248,8 @@ kernel void explicit_lightning_discharge_grp(
     }
     bool is_cg_dom = (sh_a[0] > 0.5f);
 
-    sh_a[ltid] = loc_dq_vol;
-    sh_b[ltid] = loc_chan_vol;
+    sh_a[ltid] = loc_q_pos;
+    sh_b[ltid] = loc_q_neg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint off = 32u; off > 0u; off >>= 1u) {
         if (ltid < off) {
@@ -3254,10 +3258,14 @@ kernel void explicit_lightning_discharge_grp(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    bool ic_only = (!is_cg_dom) && (sh_b[0] > 1.0f);
-    float imbal_mean = ic_only ? (sh_a[0] / max(sh_b[0], 1.0f)) : 0.0f;
+    bool ic_only = (!is_cg_dom);
+    float q_pos_chan = sh_a[0];
+    float q_neg_chan = sh_b[0];
+    float q_pair = min(q_pos_chan, q_neg_chan);
+    float f_pos_ic = (q_pos_chan > 1.0e-30f) ? (neut_eff * q_pair / q_pos_chan) : 0.0f;
+    float f_neg_ic = (q_neg_chan > 1.0e-30f) ? (neut_eff * q_pair / q_neg_chan) : 0.0f;
 
-    // Pass 2b: Apply in-place charge neutralization (+ exact IC zero-sum) and compute flash rates
+    // Pass 2b: Apply in-place charge neutralization (+ exact symmetric bipolar IC) and compute flash rates
     for (uint sub = ltid; sub < n_sub; sub += 64u) {
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
@@ -3281,17 +3289,18 @@ kernel void explicit_lightning_discharge_grp(
                 if (z_agl <= z_cg_max) is_cg_sub = true;
 
                 float qv5[5];
-                float abs_sum = 0.0f;
+                float qsum = 0.0f;
                 for (uint s = 0u; s < 5u; ++s) {
                     float qv = q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col];
                     qv5[s] = qv;
-                    abs_sum += fabs(qv);
+                    qsum += qv;
                 }
-                float inv_abs = 1.0f / max(abs_sum, 1.0e-18f);
+                float f_vox = ic_only
+                    ? ((qsum > 0.0f) ? f_pos_ic : ((qsum < 0.0f) ? f_neg_ic : 0.0f))
+                    : neut_eff;
                 float dq_tot = 0.0f;
                 for (uint s = 0u; s < 5u; ++s) {
-                    float dq = -neut_eff * qv5[s];
-                    if (ic_only) dq -= (fabs(qv5[s]) * inv_abs) * imbal_mean;
+                    float dq = -f_vox * qv5[s];
                     q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col] = qv5[s] + dq;
                     dq_tot += dq;
                 }

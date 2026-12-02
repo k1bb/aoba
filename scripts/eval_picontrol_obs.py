@@ -199,10 +199,16 @@ def load_cmip6_veg(obs_dir: str) -> tuple[np.ndarray, np.ndarray, dict[str, np.n
     lat = np.asarray(gz["lat"][:], dtype=np.float64)
     lon = np.mod(np.asarray(gz["lon"][:], dtype=np.float64), 360.0)
     out = {}
-    for k in ["lai_ann_mean", "lai_jja_mean", "lai_djf_mean", "gpp_ann_mean"]:
+    for k in [
+        "lai_ann_mean", "lai_jja_mean", "lai_djf_mean", "gpp_ann_mean",
+        "tas_ann_mean", "tas_jja_mean", "tas_djf_mean",
+    ]:
         if k in gz:
             arr = np.asarray(gz[k][:], dtype=np.float64)
-            arr = np.where(arr > 0.01, arr, np.nan)
+            if k.startswith("tas_"):
+                arr = np.where(np.isfinite(arr) & (arr > 150.0), arr - 273.15, np.nan)
+            else:
+                arr = np.where(arr > 0.01, arr, np.nan)
             out[k] = arr
     return lat, lon, out
 
@@ -252,13 +258,20 @@ def evaluate_run(
         sic_m = sic_m * 0.01
     taux_m = np.asarray(g["tau_x_sfc"][:])[cal_idx]
 
-    # Vegetation arrays (Jan..Dec aligned)
+    # Vegetation, lightning & carbon/aerosol arrays (Jan..Dec aligned)
+    tas_m = (T_atm[cal_idx, 0, :] - 273.15)
     lai_m = np.asarray(g["lai"][:])[cal_idx] if "lai" in g else None
     gpp_m = np.asarray(g["gpp"][:])[cal_idx] * 1.03775 if "gpp" in g else None  # umol m-2 s-1 -> gC m-2 d-1
+    npp_m = np.asarray(g["npp_land"][:])[cal_idx] * 86400.0 * 1000.0 if "npp_land" in g else None
     hcan_m = np.asarray(g["h_canopy"][:])[cal_idx] if "h_canopy" in g else None
     fevg_m = np.asarray(g["f_evg"][:])[cal_idx] if "f_evg" in g else None
     fc4_m = np.asarray(g["f_c4"][:])[cal_idx] if "f_c4" in g else None
     cveg_m = np.asarray(g["c_veg"][:])[cal_idx] if "c_veg" in g else None
+    csoil_m = np.asarray(g["c_soil"][:])[cal_idx] if "c_soil" in g else None
+    fire_m = np.asarray(g["fire_c_flux"][:])[cal_idx] if "fire_c_flux" in g else None
+    dust_m = np.asarray(g["dust_col_kgm2"][:])[cal_idx] * 1000.0 if "dust_col_kgm2" in g else None
+    fl_raw_m = np.asarray(g["flash_tot_rate"][:])[cal_idx] if "flash_tot_rate" in g else None
+    fl_m = fl_raw_m * 3.1536e13 if fl_raw_m is not None else None  # flashes m-2 s-1 -> km-2 yr-1
     land_a = (np.nanmax(lai_m, axis=0) > 1e-4) if lai_m is not None else np.zeros(len(lat_a), dtype=bool)
 
     # Load observations
@@ -323,24 +336,59 @@ def evaluate_run(
         gpp_pgc = float((np.nanmean(gpp_m, axis=0) * area_a).sum() * 365.2425 / 1e15)
         print(f"  {'Global Land GPP':28s}: MOD={gpp_pgc:7.1f} PgC/yr (obs ~120-145)")
 
-    lai_mod_cmip = lai_obs_cmip = lat_cm = lon_cm = None
-    if cmip_res is not None and lai_m is not None:
+    lai_mod_cmip = lai_obs_cmip = tas_mod_cmip = tas_obs_cmip = lat_cm = lon_cm = None
+    if cmip_res is not None:
         lat_cm, lon_cm, cm_d = cmip_res
-        if "lai_ann_mean" in cm_d:
+        if "tas_ann_mean" in cm_d:
+            tas_obs_cmip = cm_d["tas_ann_mean"]
+            tas_mod_cmip = _regrid_to_regular(lat_a, lon_a, np.nanmean(tas_m, axis=0), lat_cm, lon_cm)
+            tas_mod_cmip = np.where(np.isfinite(tas_obs_cmip), tas_mod_cmip, np.nan)
+            mm, om, bias, rmse = _area_weighted_stats(tas_mod_cmip, tas_obs_cmip, lat_cm)
+            print(f"  {'tas_ann (CMIP6 piControl)':28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} C")
+        for sname, sk, midx in [("tas_JJA (CMIP6)", "tas_jja_mean", [5, 6, 7]), ("tas_DJF (CMIP6)", "tas_djf_mean", [11, 0, 1])]:
+            if sk in cm_d:
+                m2 = _regrid_to_regular(lat_a, lon_a, np.nanmean(tas_m[midx], axis=0), lat_cm, lon_cm)
+                mm, om, bias, rmse = _area_weighted_stats(np.where(np.isfinite(cm_d[sk]), m2, np.nan), cm_d[sk], lat_cm)
+                print(f"  {sname:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} C")
+        if lai_m is not None and "lai_ann_mean" in cm_d:
             lai_obs_cmip = cm_d["lai_ann_mean"]
             lai_mod_cmip = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_cm, lon_cm)
             lai_mod_cmip = np.where(np.isfinite(lai_obs_cmip), lai_mod_cmip, np.nan)
             mm, om, bias, rmse = _area_weighted_stats(lai_mod_cmip, lai_obs_cmip, lat_cm)
             print(f"  {'LAI_ann (CMIP6 piControl)':28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} m2/m2")
-        for sname, sk, midx in [("LAI_JJA (CMIP6)", "lai_jja_mean", [5, 6, 7]), ("LAI_DJF (CMIP6)", "lai_djf_mean", [11, 0, 1])]:
-            if sk in cm_d:
-                m2 = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m[midx], axis=0), lat_cm, lon_cm)
-                mm, om, bias, rmse = _area_weighted_stats(np.where(np.isfinite(cm_d[sk]), m2, np.nan), cm_d[sk], lat_cm)
-                print(f"  {sname:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} m2/m2")
+        if lai_m is not None:
+            for sname, sk, midx in [("LAI_JJA (CMIP6)", "lai_jja_mean", [5, 6, 7]), ("LAI_DJF (CMIP6)", "lai_djf_mean", [11, 0, 1])]:
+                if sk in cm_d:
+                    m2 = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m[midx], axis=0), lat_cm, lon_cm)
+                    mm, om, bias, rmse = _area_weighted_stats(np.where(np.isfinite(cm_d[sk]), m2, np.nan), cm_d[sk], lat_cm)
+                    print(f"  {sname:28s}: MOD={mm:7.2f}  OBS={om:7.2f}  bias={bias:+6.2f}  RMSE={rmse:6.2f} m2/m2")
 
+    net_toa = float(np.nanmean(asr_m - olr_m))
+    print(f"  {'Global NetTOA (ASR-OLR)':28s}: MOD={net_toa:+7.2f} W/m2 (tgt -> 0.0)")
     print(f"  {'Global LWP / IWP / PRW':28s}: LWP={np.nanmean(lwp_m):6.1f} g/m2 (tgt 50-70) | IWP={np.nanmean(iwp_m):5.1f} g/m2 (tgt 20-25) | PRW={np.nanmean(prw_m):5.2f} kg/m2 (tgt 22-25)")
     print(f"  {'NH Sea Ice (HadISST 1870-00)':28s}: MOD max={nh_ice_mod.max():5.2f} min={nh_ice_mod.min():5.2f} | OBS max={nh_ice_obs.max():5.2f} min={nh_ice_obs.min():5.2f} Mkm2")
     print(f"  {'SH Sea Ice (HadISST 1870-00)':28s}: MOD max={sh_ice_mod.max():5.2f} min={sh_ice_mod.min():5.2f} | OBS max={sh_ice_obs.max():5.2f} min={sh_ice_obs.min():5.2f} Mkm2")
+
+    # Lightning spatial, latitudinal, & seasonal diagnostics
+    if fl_m is not None and fl_raw_m is not None:
+        tot_fl_s = float(np.nanmean((np.nan_to_num(fl_raw_m) * area_a).sum(axis=1)))
+        fl_ann = np.nanmean(fl_m, axis=0)
+        fl_glob = float(np.nanmean(fl_ann))
+        fl_land = float(np.nanmean(fl_ann[land_a])) if land_a.any() else float("nan")
+        fl_ocn = float(np.nanmean(fl_ann[~land_a])) if (~land_a).any() else float("nan")
+        fl_nh_jja = float(np.nanmean(fl_m[5:8][:, lat_a > 0]))
+        fl_nh_djf = float(np.nanmean(fl_m[[11, 0, 1]][:, lat_a > 0]))
+        fl_sh_jja = float(np.nanmean(fl_m[5:8][:, lat_a < 0]))
+        fl_sh_djf = float(np.nanmean(fl_m[[11, 0, 1]][:, lat_a < 0]))
+        print("\n--- Lightning Distribution (LIS/OTD ~44 fl/s; Land ~8-10, Ocean ~0.8-1.2 fl/km2/yr) ---")
+        print(f"  Global total={tot_fl_s:6.1f} fl/s | Glob={fl_glob:5.2f} | Land={fl_land:5.2f} | Ocean={fl_ocn:5.2f} | L/O={fl_land / max(fl_ocn, 1e-6):5.2f}x")
+        print(f"  Seasonality (fl/km2/yr) : NH JJA={fl_nh_jja:5.2f} vs DJF={fl_nh_djf:5.2f} | SH JJA={fl_sh_jja:5.2f} vs DJF={fl_sh_djf:5.2f}")
+        band_parts = []
+        for bname, la0, la1 in [("90S-60S", -90, -60), ("60S-30S", -60, -30), ("30S-10S", -30, -10), ("10S-10N", -10, 10), ("10N-30N", 10, 30), ("30N-60N", 30, 60), ("60N-90N", 60, 90)]:
+            bm = (lat_a >= la0) & (lat_a < la1)
+            if bm.any():
+                band_parts.append(f"{bname}={np.nanmean(fl_ann[bm]):5.2f}")
+        print("  Lat bands (fl/km2/yr)   : " + " | ".join(band_parts))
 
     # Regional SST & Ocean diagnostics
     def _reg_sst(lat_lo, lat_hi, lon_lo, lon_hi):
@@ -381,10 +429,22 @@ def evaluate_run(
     so_asr_obs = float(np.nanmean(cer_obs["asr"][:, (lat_cer >= -70) & (lat_cer <= -50), :]))
     print(f"  SO (50-70S) ASR             : MOD={np.nanmean(asr_m[:, so_a]):6.2f}  OBS={so_asr_obs:6.2f} W/m2 | AntShelf HBL_JAS={np.nanmean(hbl_m[6:9, so_o]):5.1f} m | HBL_DJF={np.nanmean(hbl_m[[11,0,1]][:, so_o]):5.1f} m")
 
-    # Regional Vegetation summary (including JJA/DJF seasonality & GPP)
+    # Regional Vegetation summary (including JJA/DJF seasonality, GPP, CUE, Dust) & Carbon Pools
     if lai_m is not None:
-        print("\n--- Regional Vegetation (Ann / JJA / DJF LAI, H, f_evg, f_C4, GPP, Precip) ---")
-        print("  Region       | LAI(JJA/DJF)  |   H   | f_evg | f_C4 |  GPP  | Precip")
+        if cveg_m is not None or csoil_m is not None or fire_m is not None:
+            vegc_pgc = float((np.nanmean(cveg_m, axis=0) * area_a).sum() / 1e12) if cveg_m is not None else float("nan")
+            if csoil_m is not None:
+                cs_tot = np.nanmean(csoil_m, axis=0)
+                if cs_tot.ndim == 2:
+                    cs_tot = cs_tot.sum(axis=0)
+                soilc_pgc = float((cs_tot * area_a).sum() / 1e12)
+            else:
+                soilc_pgc = float("nan")
+            fire_pgc = float((np.nanmean(fire_m, axis=0) * area_a).sum() * 86400.0 * 365.2425 / 1e12) if fire_m is not None else float("nan")
+            npp_pgc = float((np.nanmean(npp_m, axis=0) * area_a).sum() * 365.2425 / 1e15) if npp_m is not None else float("nan")
+            print(f"\n--- Global Land Carbon: NPP={npp_pgc:.1f} PgC/yr | VegC={vegc_pgc:.1f} PgC | SoilC={soilc_pgc:.1f} PgC | Fire={fire_pgc:.2f} PgC/yr ---")
+        print("\n--- Regional Vegetation (Ann / JJA / DJF LAI, H, f_evg, f_C4, GPP, CUE, Precip, Dust) ---")
+        print("  Region       | LAI(JJA/DJF)  |   H   | f_evg | f_C4 |  GPP  |  CUE | Precip | Dust")
         for rname, la0, la1, lo0, lo1 in [
             ("Amazon",      -10,  5, 285, 310),
             ("Congo",        -5,  5,  10,  30),
@@ -408,13 +468,55 @@ def evaluate_run(
                 ev = float(np.nanmean(fevg_m[:, m])) if fevg_m is not None else float("nan")
                 c4 = float(np.nanmean(fc4_m[:, m])) if fc4_m is not None else float("nan")
                 gv = float(np.nanmean(gpp_m[:, m])) if gpp_m is not None else float("nan")
+                nv = float(np.nanmean(npp_m[:, m])) if npp_m is not None else float("nan")
+                cue = nv / gv if np.isfinite(nv) and gv > 1e-4 else float("nan")
                 pv = float(np.nanmean(pr_m[:, m]) * 365.2425)
-                print(f"  {rname:12s} | {la_ann:4.2f}({la_jja:4.2f}/{la_djf:4.2f}) | {hv:4.1f}m | {ev:5.2f} | {c4:4.2f} | {gv:5.2f} | {pv:5.0f}mm")
+                dv = float(np.nanmean(dust_m[:, m])) if dust_m is not None else float("nan")
+                print(f"  {rname:12s} | {la_ann:4.2f}({la_jja:4.2f}/{la_djf:4.2f}) | {hv:4.1f}m | {ev:5.2f} | {c4:4.2f} | {gv:5.2f} | {cue:4.2f} | {pv:5.0f}mm | {dv:6.3f}")
+
+    # OSSP Shadow Divergence Check
+    sh_keys = [
+        ("shadow_atm_dthm_k", "atm_dThm[K]"),
+        ("shadow_atm_dprec_mmd", "atm_dP[mm/d]"),
+        ("shadow_rad_dolr_wm2", "rad_dOLR[W/m2]"),
+        ("shadow_rad_bias_olr_wm2", "rad_biasOLR"),
+        ("shadow_land_dthm0_k", "lnd_dTh0[K]"),
+        ("shadow_land_dlwd_wm2", "lnd_dLWd"),
+    ]
+    sh_parts = []
+    for sk, sname in sh_keys:
+        if sk in g:
+            arr = np.asarray(g[sk][:])
+            sh_parts.append(f"{sname}={np.nanmean(arr):.3f}(M12:{np.nanmean(arr[-1]):.3f})")
+    csv_path = os.path.join(run_dir, "distill_shadow.csv")
+    if sh_parts or os.path.exists(csv_path):
+        print("\n--- OSSP Shadow Divergence (Gate: r>=0.80, dThm<0.20K, rad_dOLR<6W/m2, atm_dP<2.5mm/d) ---")
+        if sh_parts:
+            print("  monthly.zarr: " + " | ".join(sh_parts))
+        if os.path.exists(csv_path):
+            try:
+                import csv
+                with open(csv_path, "r") as cf:
+                    rows = list(csv.DictReader(cf))
+                tail_rows = [r for r in rows if int(float(r.get("year", year))) == year][-200:]
+                if tail_rows:
+                    def _cm(col):
+                        vals = [float(r[col]) for r in tail_rows if col in r and r[col] not in ("", "nan")]
+                        return float(np.mean(vals)) if vals else float("nan")
+                    print(
+                        f"  shadow_csv (last {len(tail_rows)}): atm_rmse_thm={_cm('atm_rmse_thm_k'):.4f}K "
+                        f"atm_corr_p={_cm('atm_corr_prec'):.3f} rad_rmse_olr={_cm('rad_rmse_olr_wm2'):.2f} "
+                        f"rad_bias_olr={_cm('rad_bias_olr_wm2'):+.2f} lnd_rmse_thm0={_cm('sfc_rmse_thm0_k'):.3f}K"
+                    )
+            except Exception as exc:
+                print(f"  [warn] failed to parse distill_shadow.csv: {exc}")
 
     hcan_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(hcan_m, axis=0), lat_gpcp, lon_gpcp) if hcan_m is not None else np.full_like(pr_obs_ann, np.nan)
     fevg_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fevg_m, axis=0), lat_gpcp, lon_gpcp) if fevg_m is not None else np.full_like(pr_obs_ann, np.nan)
     fc4_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fc4_m, axis=0), lat_gpcp, lon_gpcp) if fc4_m is not None else np.full_like(pr_obs_ann, np.nan)
     lai_reg_gpcp = _regrid_to_regular(lat_a, lon_a, np.nanmean(lai_m, axis=0), lat_gpcp, lon_gpcp) if lai_m is not None else np.full_like(pr_obs_ann, np.nan)
+    flash_reg = _regrid_to_regular(lat_a, lon_a, np.nanmean(fl_m, axis=0), lat_gpcp, lon_gpcp) if fl_m is not None else np.full_like(pr_obs_ann, np.nan)
+    clt_obs_ann = np.nanmean(cer_obs["clt"], axis=0)
     bundle = dict(
         label=label, year=year,
         lon_ersst=lon_ersst, lat_ersst=lat_ersst, sst_mod_ann=sst_mod_ann, sst_obs_ann=sst_obs_ann,
@@ -422,9 +524,12 @@ def evaluate_run(
         lon_cer=lon_cer, lat_cer=lat_cer,
         asr_mod_ann=asr_mod_ann, asr_obs_ann=np.nanmean(cer_obs["asr"], axis=0),
         olr_mod_ann=olr_mod_ann, olr_obs_ann=np.nanmean(cer_obs["olr"], axis=0),
+        clt_mod_ann=clt_mod_ann, clt_obs_ann=clt_obs_ann,
         nh_ice_mod=nh_ice_mod, nh_ice_obs=nh_ice_obs, sh_ice_mod=sh_ice_mod, sh_ice_obs=sh_ice_obs,
         lon_cm=lon_cm if lon_cm is not None else lon_gpcp,
         lat_cm=lat_cm if lat_cm is not None else lat_gpcp,
+        tas_mod_cmip=tas_mod_cmip if tas_mod_cmip is not None else np.full_like(pr_obs_ann, np.nan),
+        tas_obs_cmip=tas_obs_cmip if tas_obs_cmip is not None else np.full_like(pr_obs_ann, np.nan),
         lai_mod_cmip=lai_mod_cmip if lai_mod_cmip is not None else np.full_like(pr_obs_ann, np.nan),
         lai_obs_cmip=lai_obs_cmip if lai_obs_cmip is not None else np.full_like(pr_obs_ann, np.nan),
         lon_flx=lon_flx if lon_flx is not None else lon_gpcp,
@@ -435,6 +540,7 @@ def evaluate_run(
         fevg_reg=fevg_reg,
         fc4_reg=fc4_reg,
         lai_reg_gpcp=lai_reg_gpcp,
+        flash_reg=flash_reg,
     )
     if out_npz:
         Path(out_npz).parent.mkdir(parents=True, exist_ok=True)
@@ -449,20 +555,22 @@ def plot_bundle(b: dict, out_png: str) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.colors import PowerNorm
 
     label = str(b["label"])
     year = int(b["year"])
-    fig, axes = plt.subplots(4, 3, figsize=(18, 16), constrained_layout=True)
+    fig, axes = plt.subplots(4, 4, figsize=(22, 16), constrained_layout=True)
 
-    # Row 1: SST Bias, SST Abs, Sea-Ice Seasonal Cycle
+    # Row 0: SST Bias, tas Bias, Sea-Ice Seasonal Cycle, Lightning Flash Density
     ax = axes[0, 0]
     im = ax.pcolormesh(b["lon_ersst"], b["lat_ersst"], b["sst_mod_ann"] - b["sst_obs_ann"], cmap="RdBu_r", vmin=-6, vmax=6, shading="auto")
     ax.set_title(f"{label} Y{year} SST Bias vs ERSST [C]")
     plt.colorbar(im, ax=ax, shrink=0.8)
 
     ax = axes[0, 1]
-    im = ax.pcolormesh(b["lon_ersst"], b["lat_ersst"], b["sst_mod_ann"], cmap="turbo", vmin=-2, vmax=30, shading="auto")
-    ax.set_title(f"{label} Y{year} Annual Mean SST [C]")
+    tas_diff = b.get("tas_mod_cmip", np.full_like(b["lai_mod_cmip"], np.nan)) - b.get("tas_obs_cmip", np.full_like(b["lai_obs_cmip"], np.nan))
+    im = ax.pcolormesh(b["lon_cm"], b["lat_cm"], tas_diff, cmap="RdBu_r", vmin=-8, vmax=8, shading="auto")
+    ax.set_title("tas Bias vs CMIP6 piControl [C]")
     plt.colorbar(im, ax=ax, shrink=0.8)
 
     ax = axes[0, 2]
@@ -474,11 +582,17 @@ def plot_bundle(b: dict, out_png: str) -> None:
     ax.set_xticks(months)
     ax.set_xlabel("Calendar Month")
     ax.set_ylabel("Sea-Ice Area [Mkm2]")
-    ax.set_title("Sea-Ice Seasonal Cycle (vs HadISST 1870-1900)")
+    ax.set_title("Sea-Ice Seasonal Cycle (vs HadISST)")
     ax.legend(ncol=2, fontsize=8)
     ax.grid(alpha=0.3)
 
-    # Row 2: Precip Bias, ASR Bias, OLR Bias
+    ax = axes[0, 3]
+    fl_reg = np.clip(b.get("flash_reg", np.full_like(b["pr_obs_ann"], np.nan)), 0.0, None)
+    im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], fl_reg, cmap="inferno_r", norm=PowerNorm(gamma=0.45, vmin=0.0, vmax=max(float(np.nanpercentile(fl_reg, 99)) if np.isfinite(fl_reg).any() else 40.0, 10.0)), shading="auto")
+    ax.set_title("Lightning Flash Density [fl/km2/yr]")
+    plt.colorbar(im, ax=ax, shrink=0.8)
+
+    # Row 1: Precip Bias, ASR Bias, OLR Bias, CLT Bias
     ax = axes[1, 0]
     im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], b["pr_mod_ann"] - b["pr_obs_ann"], cmap="BrBG", vmin=-5, vmax=5, shading="auto")
     ax.set_title("Precip Bias vs GPCP [mm/d]")
@@ -494,7 +608,13 @@ def plot_bundle(b: dict, out_png: str) -> None:
     ax.set_title("OLR Bias vs CERES [W/m2]")
     plt.colorbar(im, ax=ax, shrink=0.8)
 
-    # Row 3: LAI Bias vs CMIP6, GPP Bias vs FLUXCOM-X, Canopy Height
+    ax = axes[1, 3]
+    clt_diff = b.get("clt_mod_ann", np.full_like(b["olr_obs_ann"], np.nan)) - b.get("clt_obs_ann", np.full_like(b["olr_obs_ann"], np.nan))
+    im = ax.pcolormesh(b["lon_cer"], b["lat_cer"], clt_diff, cmap="RdBu_r", vmin=-35, vmax=35, shading="auto")
+    ax.set_title("CLT Bias vs CERES [%]")
+    plt.colorbar(im, ax=ax, shrink=0.8)
+
+    # Row 2: LAI Bias, GPP Bias, Canopy Height, Annual Mean SST
     ax = axes[2, 0]
     im = ax.pcolormesh(b["lon_cm"], b["lat_cm"], b["lai_mod_cmip"] - b["lai_obs_cmip"], cmap="BrBG", vmin=-3, vmax=3, shading="auto")
     ax.set_title("LAI Bias vs CMIP6 piControl [m2/m2]")
@@ -511,7 +631,12 @@ def plot_bundle(b: dict, out_png: str) -> None:
     ax.set_title("Annual Mean Canopy Height [m]")
     plt.colorbar(im, ax=ax, shrink=0.8)
 
-    # Row 4: Annual Mean LAI, C4 Fraction (f_C4), Evergreen Fraction (f_evg)
+    ax = axes[2, 3]
+    im = ax.pcolormesh(b["lon_ersst"], b["lat_ersst"], b["sst_mod_ann"], cmap="turbo", vmin=-2, vmax=30, shading="auto")
+    ax.set_title("Annual Mean SST [C]")
+    plt.colorbar(im, ax=ax, shrink=0.8)
+
+    # Row 3: Annual Mean LAI, C4 Fraction, Evergreen Fraction, Zonal Mean Precip & OLR
     land_mask = b.get("lai_reg_gpcp", hc) > 0.02
     ax = axes[3, 0]
     lai_abs = b.get("lai_reg_gpcp", np.full_like(hc, np.nan))
@@ -530,6 +655,25 @@ def plot_bundle(b: dict, out_png: str) -> None:
     im = ax.pcolormesh(b["lon_gpcp"], b["lat_gpcp"], np.where(land_mask, fevg, np.nan), cmap="viridis", vmin=0, vmax=1, shading="auto")
     ax.set_title("Evergreen Fraction (f_evg) [0-1]")
     plt.colorbar(im, ax=ax, shrink=0.8)
+
+    ax = axes[3, 3]
+    pr_z_mod = np.nanmean(b["pr_mod_ann"], axis=1)
+    pr_z_obs = np.nanmean(b["pr_obs_ann"], axis=1)
+    olr_z_mod = np.nanmean(b["olr_mod_ann"], axis=1)
+    olr_z_obs = np.nanmean(b["olr_obs_ann"], axis=1)
+    l1 = ax.plot(b["lat_gpcp"], pr_z_mod, "b-", label="Precip MOD")
+    l2 = ax.plot(b["lat_gpcp"], pr_z_obs, "b--", label="Precip OBS")
+    ax.set_xlim(-90, 90)
+    ax.set_xlabel("Latitude [deg]")
+    ax.set_ylabel("Precip [mm/d]", color="b")
+    ax.set_title("Zonal Mean Precip & OLR (MOD vs OBS)")
+    ax.grid(alpha=0.3)
+    ax2 = ax.twinx()
+    l3 = ax2.plot(b["lat_cer"], olr_z_mod, "r-", label="OLR MOD")
+    l4 = ax2.plot(b["lat_cer"], olr_z_obs, "r--", label="OLR OBS")
+    ax2.set_ylabel("OLR [W/m2]", color="r")
+    lines = l1 + l2 + l3 + l4
+    ax.legend(lines, [ln.get_label() for ln in lines], fontsize=7, ncol=2, loc="lower center")
 
     Path(out_png).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=140)

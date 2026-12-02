@@ -65,7 +65,8 @@ E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) brea
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
 Q_CHARGE_PER_FLASH_C: float = 25.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
-DQ_MAX_TAKAHASHI_C: float = 2.5e-14     # Peak charge separated per rebounding graupel-ice collision (25 fC; Takahashi, 1978) [C]
+DQ_MAX_TAKAHASHI_C: float = 1.5e-14     # Peak charge separated per rebounding graupel-ice collision (15 fC; Takahashi, 1978; Mansell et al., 2005) [C]
+RAR_HALF_G_M2S: float = 1.5             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 3500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -392,9 +393,9 @@ def step_explicit_bulk_lightning_and_lnox(
     # horizontal grid spacing dx > 500 m dilutes peak convective core LWC, bilinear <n_g n_i> riming
     # co-location (c_clump = dx_eff / 500 m, exact analog of subgrid KK00 variance), and resolved |E|.
     dx_eff = max(math.sqrt(dx_m * dy_m), 500.0)
-    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35)
+    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.20)
     lwc_scale = math.sqrt(dx_eff / 500.0)
-    c_clump = dx_eff / 500.0
+    c_clump = math.sqrt(dx_eff / 500.0)
 
     # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
@@ -541,9 +542,11 @@ def step_explicit_bulk_lightning_and_lnox(
     vt_r = torch.where(q_r > 1.0e-7, torch.clamp(842.0 * 2.9888 * torch.pow(d_r, 0.8) * rho_fac, 0.5, 10.0), torch.zeros_like(q_r))
     vt_c = torch.zeros_like(q_c_pos)
 
-    # 3. Non-inductive riming electrification (Takahashi, 1978; Sato et al., 2019, Sec. 2.1)
+    # 3. Non-inductive riming electrification (Takahashi, 1978; Saunders & Peck, 1998; Sato et al., 2019)
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
-    dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3)  # [C per collision]
+    rar = lwc_g_m3 * vt_g
+    rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
+    dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate  # [C per collision]
 
     active_g = (q_g > 1.0e-6).to(dtype)
     active_i = (q_i_pos > 1.0e-7).to(dtype)
@@ -617,26 +620,34 @@ def step_explicit_bulk_lightning_and_lnox(
     is_cg_sub = (low_channel.any(dim=0)) | (triggered.squeeze(0) & (sfc_ez_ratio >= 0.25))  # [nc, ny, nx]
     is_cg_dom = is_cg_sub.any(dim=(-2, -1)).view(1, nc, 1, 1)
 
-    # Neutralize fraction DISCHARGE_NEUT_FRAC of space charge inside discharge channel
-    # Excess scaling increases smoothly with over-threshold ratio so severe storms discharge multiple flashes/step
+    # Neutralize fraction f_neut inside discharge channel; for pure IC discharges (not grounded),
+    # equalize positive and negative bipolar charge integrals (Q_pair = min(Q_+, Q_-)) so net
+    # IC space-charge transfer is strictly zero-sum, polarity-preserving, and shrinkage-only.
     neut_eff = torch.clamp(DISCHARGE_NEUT_FRAC * torch.clamp(domain_max_ratio, min=1.0, max=3.0).view(1, nc, 1, 1), max=0.80)
     chan_f = in_channel.to(dtype)
-    dq_neut_5 = -neut_eff.unsqueeze(0) * chan_f.unsqueeze(0) * q_chg  # [5, nz, nc, ny, nx]
-
-    # For pure IC discharges (not grounded), remove channel-volume-mean charge imbalance so IC strictly conserves sum(rho_q) == 0
+    q_tot_vox = q_chg.sum(dim=0)  # [nz, nc, ny, nx]
     cell_vol = dz_4d * (dx_m * dy_m)
-    dq_neut_tot = dq_neut_5.sum(dim=0)  # [nz, nc, ny, nx]
-    chan_vol = (chan_f * cell_vol).sum(dim=(0, 2, 3), keepdim=True)  # [1, nc, 1, 1]
-    ic_only = triggered & (~is_cg_dom) & (chan_vol > 1.0)
-    imbal_mean = (dq_neut_tot * cell_vol).sum(dim=(0, 2, 3), keepdim=True) / torch.clamp(chan_vol, min=1.0)
-    # Distribute exact zero-sum balancing adjustment proportionally to |q_chg| across active channel species
-    abs_q_sum = torch.clamp(q_chg.abs().sum(dim=0, keepdim=True), min=1.0e-18)
-    w_spec = q_chg.abs() / abs_q_sum
-    dq_neut_5 = torch.where(
-        ic_only.unsqueeze(0) & in_channel.unsqueeze(0),
-        dq_neut_5 - w_spec * imbal_mean.unsqueeze(0),
-        dq_neut_5,
+    q_pos_chan = (torch.clamp(q_tot_vox, min=0.0) * chan_f * cell_vol).sum(dim=(0, 2, 3), keepdim=True)
+    q_neg_chan = (torch.clamp(-q_tot_vox, min=0.0) * chan_f * cell_vol).sum(dim=(0, 2, 3), keepdim=True)
+    q_pair = torch.minimum(q_pos_chan, q_neg_chan)
+    ic_only = triggered & (~is_cg_dom)
+    f_pos_ic = torch.where(
+        q_pos_chan > 1.0e-30,
+        neut_eff * (q_pair / torch.clamp(q_pos_chan, min=1.0e-30)),
+        torch.zeros_like(q_pos_chan),
     )
+    f_neg_ic = torch.where(
+        q_neg_chan > 1.0e-30,
+        neut_eff * (q_pair / torch.clamp(q_neg_chan, min=1.0e-30)),
+        torch.zeros_like(q_neg_chan),
+    )
+    f_ic_vox = torch.where(
+        q_tot_vox > 0.0,
+        f_pos_ic,
+        torch.where(q_tot_vox < 0.0, f_neg_ic, torch.zeros_like(q_tot_vox)),
+    )
+    f_eff_vox = torch.where(ic_only, f_ic_vox, neut_eff)
+    dq_neut_5 = -f_eff_vox.unsqueeze(0) * chan_f.unsqueeze(0) * q_chg  # [5, nz, nc, ny, nx]
     q_chg = q_chg + dq_neut_5
 
     # Diagnose subcolumn flash-rate density [flashes m^-2 s^-1] from neutralized charge dipole magnitude
