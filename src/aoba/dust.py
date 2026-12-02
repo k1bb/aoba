@@ -230,18 +230,20 @@ def step_dust_column(
         q_cur[k + 1] = q_cur[k + 1] + dq_flux / m_k[k + 1]
 
     # 3. Unconditionally stable top-down implicit gravitational settling + surface dry deposition
+    z_rel_col = torch.clamp(z_c - z_c[0:1] + 0.5 * dz_c[0:1], min=10.0)
+    is_trop = z_rel_col < 14000.0
     q_out = torch.empty_like(q_cur)
     flux_above = torch.zeros_like(q_cur[0])
     for k in range(nz - 1, -1, -1):
-        v_fall = v_dep if k == 0 else v_settle
+        v_fall = (v_settle + v_dep) if k == 0 else v_settle
         sink = dt * rho_d[k] * v_fall
         q_k = (m_k[k] * q_cur[k] + dt * flux_above) / (m_k[k] + sink)
         q_out[k] = q_k
         flux_above = rho_d[k] * v_fall * q_k
 
-    # 4. Precipitation wet scavenging (washout)
-    wash = torch.exp(-alpha_scav * torch.clamp(precip_rate, min=0.0) * dt)
-    q_out = q_out * wash.unsqueeze(0)
+    # 4. Precipitation wet scavenging restricted to tropospheric column (< 14 km)
+    wash = torch.exp(-alpha_scav * torch.clamp(precip_rate, min=0.0) * dt).unsqueeze(0)
+    q_out = torch.where(is_trop, q_out * wash, q_out)
     return torch.clamp(q_out, min=0.0, max=1.0e-3)
 
 

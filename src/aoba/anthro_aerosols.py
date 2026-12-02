@@ -307,8 +307,9 @@ def eval_anthro_aerosol_fluxes(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return `(emis_so4, emis_bc, emis_oc)` surface mass fluxes `[N_cells]` [kg m^-2 s^-1]."""
     yr_eff = 2020.0 if inv.scenario in ("constant_2020", "const_2020") else float(decimal_year)
-    # Quantize cache key to ~monthly resolution (1/12 yr) + CO2 emission bin (0.1 PgC/yr)
-    yr_bin = int(round(yr_eff * 12.0))
+    # Quantize cache key to monthly bins and evaluate at bin midpoint (yr_bin + 0.5) / 12
+    yr_bin = int(math.floor(yr_eff * 12.0))
+    yr_eval = 2020.0 if inv.scenario in ("constant_2020", "const_2020") else (float(yr_bin) + 0.5) / 12.0
     co2_bin = int(round(float(co2_anthro_pgc_yr) * 10.0)) if (inv.scenario == "co2_coupled" and co2_anthro_pgc_yr is not None) else -9999
     cache_key = (yr_bin, co2_bin, 0)
     if inv._cached_key == cache_key and inv._cached_fluxes is not None:
@@ -318,14 +319,14 @@ def eval_anthro_aerosol_fluxes(
 
     if inv.grid_years is not None and inv.grid_so4_kgm2s is not None:
         yrs = inv.grid_years
-        if yr_eff <= yrs[0]:
+        if yr_eval <= yrs[0]:
             s4, bc, oc = inv.grid_so4_kgm2s[0], inv.grid_bc_kgm2s[0], inv.grid_oc_kgm2s[0]
-        elif yr_eff >= yrs[-1]:
+        elif yr_eval >= yrs[-1]:
             s4, bc, oc = inv.grid_so4_kgm2s[-1], inv.grid_bc_kgm2s[-1], inv.grid_oc_kgm2s[-1]
         else:
-            idx = int(np.searchsorted(yrs, yr_eff, side="right")) - 1
+            idx = int(np.searchsorted(yrs, yr_eval, side="right")) - 1
             idx = max(0, min(len(yrs) - 2, idx))
-            w = float((yr_eff - yrs[idx]) / max(yrs[idx + 1] - yrs[idx], 1.0e-9))
+            w = float((yr_eval - yrs[idx]) / max(yrs[idx + 1] - yrs[idx], 1.0e-9))
             s4 = (1.0 - w) * inv.grid_so4_kgm2s[idx] + w * inv.grid_so4_kgm2s[idx + 1]
             bc = (1.0 - w) * inv.grid_bc_kgm2s[idx] + w * inv.grid_bc_kgm2s[idx + 1]
             oc = (1.0 - w) * inv.grid_oc_kgm2s[idx] + w * inv.grid_oc_kgm2s[idx + 1]
@@ -345,20 +346,20 @@ def eval_anthro_aerosol_fluxes(
     oc_kg_s = np.zeros(n_reg, dtype=np.float64)
 
     # Pre-1850 spin-up: smoothly taper to zero (clean pre-industrial atmosphere)
-    if yr_eff < 1850.0:
-        scale_pre = max(0.0, (yr_eff - 1750.0) / 100.0) if yr_eff > 1750.0 else 0.0
+    if yr_eval < 1850.0:
+        scale_pre = max(0.0, (yr_eval - 1750.0) / 100.0) if yr_eval > 1750.0 else 0.0
     else:
         scale_pre = 1.0
 
     # Future co2_coupled scaling (Education Mode): track user CO2 emissions + gradual air-quality cleanup
     fut_scale = 1.0
-    yr_lookup = yr_eff
-    if inv.scenario == "co2_coupled" and yr_eff > 2025.0:
+    yr_lookup = yr_eval
+    if inv.scenario == "co2_coupled" and yr_eval > 2025.0:
         yr_lookup = 2025.0
         co2_now = max(float(co2_anthro_pgc_yr) if co2_anthro_pgc_yr is not None else 10.9, 0.0)
         # Scale proportionally to fossil CO2 (floor 0.08 for residual non-energy sources) * clean-air tech decay
         rel_co2 = max(0.08, min(1.80, co2_now / 10.9))
-        tech_clean = math.exp(-max(0.0, yr_eff - 2025.0) / 65.0)
+        tech_clean = math.exp(-max(0.0, yr_eval - 2025.0) / 65.0)
         fut_scale = max(0.06, rel_co2 * (0.25 + 0.75 * tech_clean))
 
     mult = scale_pre * fut_scale * TG_YR_TO_KG_S

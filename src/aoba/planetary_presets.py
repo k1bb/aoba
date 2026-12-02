@@ -102,6 +102,37 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
+_DEFAULT_EARTH_CONSTANTS: dict[str, float] = {
+    "GRAVITY": 9.79764,
+    "EARTH_RADIUS": 6371000.0,
+    "P_REF": 100000.0,
+    "O2_MIXING_RATIO": 0.20946,
+}
+
+PLANET_CONSTANT_OVERRIDES: dict[str, dict[str, float]] = {
+    "mars_like": {
+        "GRAVITY": 3.711,
+        "EARTH_RADIUS": 3.3895e6,
+        "P_REF": 610.0,
+        "O2_MIXING_RATIO": 0.0013,
+    },
+}
+
+
+def apply_planet_constants(preset: str) -> None:
+    """Apply planetary physical constants on `aoba.constants` (restoring Earth defaults for other presets)."""
+    key = str(preset or "earth").strip().lower()
+    overrides = PLANET_CONSTANT_OVERRIDES.get(key)
+    if overrides is not None:
+        for attr, val in overrides.items():
+            setattr(C, attr, float(val))
+        setattr(C, "_PLANET_OVERRIDDEN", True)
+    elif getattr(C, "_PLANET_OVERRIDDEN", False):
+        for attr, val in _DEFAULT_EARTH_CONSTANTS.items():
+            setattr(C, attr, float(val))
+        setattr(C, "_PLANET_OVERRIDDEN", False)
+
+
 def resolve_planet_preset_config(cfg: Any) -> Any:
     """Return a copy of `AOBAConfig` with `planet_preset` physical defaults applied (no-op for `'earth'`)."""
     key = str(getattr(cfg, "planet_preset", "earth") or "earth").strip().lower()

@@ -517,6 +517,7 @@ def compute_rrtmgp_radiation(
             aero_opt=aero_opt,
             do_sw=do_sw,
             do_lw=do_lw,
+            pres_w=pres_w,
         )
         sfc_par = sfc_out[4]
         return RadiationOutput(

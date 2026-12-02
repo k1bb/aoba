@@ -151,6 +151,7 @@ def step_prognostic_ozone(
     volc_sad_um2_cm3: torch.Tensor | None = None,
     nox_vmr_3d: torch.Tensor | None = None,
     z_c: torch.Tensor | None = None,
+    lat_cell: torch.Tensor | None = None,
 ) -> None:
     """Advance 3D prognostic ozone chemistry & dry deposition by one host timestep `dt` [s].
 
@@ -159,7 +160,6 @@ def step_prognostic_ozone(
     """
     need_pert = (
         volc_sad_um2_cm3 is not None
-        or abs(float(uv_j_o2_scale) - 1.0) > 1.0e-5
         or nox_vmr_3d is not None
         or (z_c is not None and float(z_c.shape[0]) > 0)
     )
@@ -183,6 +183,8 @@ def step_prognostic_ozone(
             fire_c_cell_kgc_m2s=fire_c_cell_kgc_m2s,
             surf_land_id=int(SURF_LAND),
             surf_ocean_id=int(SURF_OCEAN),
+            uv_j_o2_scale=float(uv_j_o2_scale),
+            lat_cell=lat_cell,
         )
         oz.o3_vmr = o3_new
         oz.o3_drydep_kgm2s = drydep
@@ -226,7 +228,7 @@ def step_prognostic_ozone(
     s_o3 = n_o3_above * amf
 
     # 1. Chapman O2 & O3 photolysis rates [s^-1]
-    j_o2 = is_day * (
+    j_o2 = float(uv_j_o2_scale) * is_day * (
         J_O2_HZ_0 * torch.exp(-torch.clamp(SIGMA_O2_HZ * s_o2 + SIGMA_O3_HZ * s_o3, max=60.0))
         + J_O2_SR_0 * torch.exp(-torch.clamp(SIGMA_O2_SR * s_o2 + SIGMA_O3_SR * s_o3, max=60.0))
     )
@@ -258,11 +260,15 @@ def step_prognostic_ozone(
     ho2_vmr = 2.5e-10 * torch.sqrt(torch.clamp((h2o_strat / 5.0e-6) * (j_o1d_ht / 1.0e-4), min=0.0)) * f_strat
     l1_hox = 2.0 * k_ho2_o * (ho2_vmr * m_cm3) * o_over_o3
 
-    # Polar Stratospheric Cloud (PSC) heterogeneous halocarbon loss (T < 195 K, sunlit, 10-200 hPa)
+    # Polar Stratospheric Cloud (PSC) heterogeneous halocarbon loss (polar vortex p <= 90 hPa, T < 195 K, sunlit)
     ecl_ratio = max(float(ecl_ppbv), 0.0) / ECL_REF_PPBV
-    psc_p_win = torch.sigmoid((220.0 - p_hpa) / 20.0) * torch.sigmoid((p_hpa - 8.0) / 3.0)
+    psc_p_win = torch.sigmoid((90.0 - p_hpa) / 10.0) * torch.sigmoid((p_hpa - 8.0) / 3.0)
     psc_t_win = torch.sigmoid((PSC_TEMP_K - t_k) / 2.0)
-    l1_psc = PSC_LOSS_RATE_S * (ecl_ratio * ecl_ratio) * is_day * psc_p_win * psc_t_win
+    if lat_cell is not None:
+        psc_lat_win = torch.sigmoid((torch.rad2deg(lat_cell).abs() - 48.0) / 4.0).unsqueeze(0)
+    else:
+        psc_lat_win = torch.ones_like(is_day)
+    l1_psc = PSC_LOSS_RATE_S * (ecl_ratio * ecl_ratio) * is_day * psc_p_win * psc_t_win * psc_lat_win
 
     # 4. Tropospheric chemistry: CH4 background + CRM LNOx + wildfire precursors vs O(1D)+H2O & HO2 sink
     ch4_fac = math.sqrt(max(float(ch4_ppmv), 0.05) / CH4_PI_PPMV)
@@ -315,6 +321,9 @@ def step_prognostic_ozone(
     l_eff = l1_with_dep + l2_tot * (chi0 + chi_eq)
     relax = -torch.expm1(-torch.clamp(l_eff * dt, min=0.0, max=50.0))
     chi_new = torch.clamp(chi0 + (chi_eq - chi0) * relax, min=1.0e-10, max=4.0e-5)
+    # Record pre-PBL dry deposition sink from the exact chemical step at k = 0
+    chi_mid_0 = 0.5 * (chi0[0] + chi_new[0])
+    drydep_kgm2s = (chi_mid_0 * M_O3_OVER_AIR * dm[0]) * k_dep_0
 
     # 7. Mass-conserving PBL turbulent vertical mixing across lowest ~1.5 km (replenishes k=0 dry dep!)
     n_mix = min(6, nz - 1)
@@ -341,8 +350,6 @@ def step_prognostic_ozone(
 
     # Diagnostics: column O3 [DU], surface O3 [ppbv], dry deposition & net chem [kg O3 m^-2 s^-1]
     tco_du = (chi_new * dn_air).sum(dim=0) / DU_MOLEC_CM2
-    chi_mid_0 = 0.5 * (chi0[0] + chi_new[0])
-    drydep_kgm2s = (chi_mid_0 * M_O3_OVER_AIR * dm[0]) * k_dep_0
     chem_net_kgm2s = ((chi_new - chi0) * M_O3_OVER_AIR * dm).sum(dim=0) / max(dt, 1.0)
 
     oz.o3_vmr = chi_new
@@ -398,11 +405,6 @@ def _apply_volcanic_solar_ozone_pert(
         t_cold = torch.sigmoid((215.0 - t_k) / 6.0)
         k_volc = (1.0 / (60.0 * C.SECONDS_PER_DAY)) * (ecl_fac * ecl_fac) * torch.clamp(volc_sad_um2_cm3 / 20.0, 0.0, 6.0) * is_day * p_win * t_cold
         chi = chi * torch.exp(-torch.clamp(k_volc * float(dt), min=0.0, max=5.0))
-    if abs(float(uv_j_o2_scale) - 1.0) > 1.0e-5:
-        # 11-yr Schwabe UV modulation of upper-stratospheric Chapman O2 photolysis (1-30 hPa)
-        p_uv = torch.sigmoid((40.0 - p_hpa) / 8.0) * torch.sigmoid((p_hpa - 0.5) / 0.5)
-        k_uv = (float(uv_j_o2_scale) - 1.0) * (1.0 / (15.0 * C.SECONDS_PER_DAY)) * is_day * p_uv
-        chi = chi * torch.exp(torch.clamp(k_uv * float(dt), min=-0.2, max=0.2))
     if nox_vmr_3d is not None:
         # Bidirectional Sprite-NOx & Polar-Vortex EPP-NOx catalytic O3 destruction (Sentman et al., 2008;
         # Arnone et al., 2014; Brasseur & Solomon, 2005, Sec. 5.3):
@@ -440,7 +442,8 @@ def _apply_volcanic_solar_ozone_pert(
             if nox_vmr_3d is not None
             else torch.ones_like(chi)
         )
-        chi_meso_target = (0.25e-6 * is_day + 3.5e-6 * (1.0 - is_day) * nox_mod)
+        o2_meso_scale = max(float(C.O2_MIXING_RATIO) / 0.20946, 0.0)
+        chi_meso_target = (0.25e-6 * is_day + 3.5e-6 * (1.0 - is_day) * nox_mod) * o2_meso_scale
         tau_meso_s = 1200.0 * is_day + 2400.0 * (1.0 - is_day)
         relax_m = -torch.expm1(-torch.clamp(w_sec * float(dt) / tau_meso_s, min=0.0, max=10.0))
         chi = chi + (chi_meso_target - chi) * relax_m

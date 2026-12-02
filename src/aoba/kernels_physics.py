@@ -463,11 +463,13 @@ kernel void dust_column_col(
     float flux_above = 0.0f;
     for (int ki = int(nz) - 1; ki >= 0; --ki) {
         uint k = uint(ki);
-        float v_fall = (k == 0u) ? v_dep : v_settle;
+        float zr_k = max(zc[k] + z0_off, 10.0f);
+        float wash_k = (zr_k < 14000.0f) ? wash : 1.0f;
+        float v_fall = (k == 0u) ? (v_settle + v_dep) : v_settle;
         float sink = dt * rd[k] * v_fall;
         float qk = (mk[k] * qc[k] + dt * flux_above) / (mk[k] + sink);
         flux_above = rd[k] * v_fall * qk;
-        q_out[k * nc + c] = clamp(qk * wash, 0.0f, 1.0e-3f);
+        q_out[k * nc + c] = clamp(qk * wash_k, 0.0f, 1.0e-3f);
     }
 }
 
@@ -2638,9 +2640,14 @@ kernel void natural_aerosol_4sp_col(
     }
 
     // 2. Top-down implicit gravitational settling + surface dry deposition + wet scavenging + RH-aware AOD
+    float z_col_tot = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        z_col_tot += dz_c[k * dz_cols + col_dz];
+    }
     float flux_above = 0.0f;
     float col_mass = 0.0f;
     float z_top_dn = z_acc;
+    float z_wash_dn = z_col_tot;
 
     for (int ki = int(nz) - 1; ki >= 0; --ki) {
         uint k = uint(ki);
@@ -2648,6 +2655,9 @@ kernel void natural_aerosol_4sp_col(
         uint idx3 = sp_base + idx2;
         float rd = rho_d[idx2];
         float dz = dz_c[k * dz_cols + col_dz];
+        float z_mid_k = z_wash_dn - 0.5f * dz;
+        z_wash_dn -= dz;
+        float wash_k = (z_mid_k < 14000.0f) ? wash : 1.0f;
         float mk_raw = rd * dz;
         float mk = max(mk_raw, 1.0e-5f);
         float q_cur = (k <= n_mix) ? q_pbl[k] : max(q_in[idx3], 0.0f);
@@ -2665,7 +2675,7 @@ kernel void natural_aerosol_4sp_col(
         float sink = dt * rd * v_bot;
         float q_k = (mk * q_cur + dt * flux_above) / (mk + sink);
         flux_above = rd * v_bot * q_k;
-        float q_fin = clamp(q_k * wash, 0.0f, 1.0e-3f);
+        float q_fin = clamp(q_k * wash_k, 0.0f, 1.0e-3f);
         q_out[idx3] = q_fin;
         float f_rh = 1.0f;
         if (has_rh && hg > 0.0f) {
@@ -8694,13 +8704,11 @@ kernel void ozone_pert_col(
     if (c >= nc) return;
 
     bool has_volc = (flags & 1u) != 0u;
-    bool has_uv   = (flags & 2u) != 0u;
     bool has_nox  = (flags & 4u) != 0u;
     bool has_zc   = (flags & 8u) != 0u;
 
     float dt = f_p0.x;
     float ecl_fac2 = f_p0.y * f_p0.y;
-    float uv_m1 = f_p0.z;
     float n2o_fac = f_p0.w;
     float o2_vmr = f_p1.x;
     float k_boltz = f_p1.y;
@@ -8709,7 +8717,6 @@ kernel void ozone_pert_col(
     float is_day = (mu0[c] > 1.0e-4f) ? 1.0f : 0.0f;
 
     float inv_60d = 1.0f / (60.0f * 86400.0f);
-    float inv_15d = 1.0f / (15.0f * 86400.0f);
     float inv_m_air_e4 = 1.0e-4f / m_air_molec;
     float inv_du = 1.0f / du_conv;
     float tco_acc = 0.0f;
@@ -8728,11 +8735,6 @@ kernel void ozone_pert_col(
             float sad_sc = clamp(volc_sad[idx] * 0.05f, 0.0f, 6.0f);
             float k_volc = inv_60d * ecl_fac2 * sad_sc * is_day * p_win * t_cold;
             chi *= exp(-clamp(k_volc * dt, 0.0f, 5.0f));
-        }
-        if (has_uv) {
-            float p_uv = aoba_sigmoid((40.0f - p_hpa) * 0.125f) * aoba_sigmoid((p_hpa - 0.5f) * 2.0f);
-            float k_uv = uv_m1 * inv_15d * is_day * p_uv;
-            chi *= exp(clamp(k_uv * dt, -0.2f, 0.2f));
         }
         float nox_k = has_nox ? nox_3d[idx] : 0.0f;
         if (has_nox) {
@@ -8760,7 +8762,8 @@ kernel void ozone_pert_col(
             float w_sec = aoba_sigmoid((z_km - 72.0f) * (1.0f / 3.0f)) * aoba_sigmoid((90.0f - z_km) * (1.0f / 3.0f));
             if (w_sec > 1.0e-7f) {
                 float nox_mod = has_nox ? (1.0f / (1.0f + clamp(nox_k * 1.0e9f * 0.04f, 0.0f, 4.0f))) : 1.0f;
-                float chi_tgt = 0.25e-6f * is_day + 3.5e-6f * (1.0f - is_day) * nox_mod;
+                float o2_meso = max(o2_vmr / 0.20946f, 0.0f);
+                float chi_tgt = (0.25e-6f * is_day + 3.5e-6f * (1.0f - is_day) * nox_mod) * o2_meso;
                 float tau_s = 1200.0f * is_day + 2400.0f * (1.0f - is_day);
                 float rel_m = _aoba_neg_expm1_neg(clamp(w_sec * dt / tau_s, 0.0f, 10.0f));
                 chi = chi + (chi_tgt - chi) * rel_m;
@@ -8947,7 +8950,7 @@ kernel void meso_nox_nlc_col(
                 float t_k = clamp(t_s, 110.0f, 273.15f);
                 float ln_es = 9.550426f - 5723.265f / t_k + 3.53068f * log(t_k) - 0.00728332f * t_k;
                 float es_pa = exp(clamp(ln_es, -45.0f, 10.0f));
-                float h2o_vmr = clamp(q_v[idx] * (28.9647f / 18.01528f), 2.5e-6f, 1.0e-4f);
+                float h2o_vmr = clamp(q_v[idx] * (28.9647f / 18.01528f), 0.0f, 1.0e-4f);
                 float s_ice = (h2o_vmr * p_pa) / max(es_pa, 1.0e-20f);
                 float q_ex = max(h2o_vmr * (1.0f - 1.0f / max(s_ice, 1.0f)), 0.0f) * (18.01528f / 28.9647f);
                 nlc_iwc_peak = max(nlc_iwc_peak, q_ex * rho_k * 1.0e6f);
@@ -9111,7 +9114,7 @@ kernel void meso_mol_diff_edge_col(
     }
 }
 
-inline void _iso_eq_factors(float temp_k, thread float& a18_eff, thread float& ad_eff, thread float& a18_l, thread float& ad_l) {
+inline void _iso_eq_factors(float temp_k, float t_ice_all, thread float& a18_eff, thread float& ad_eff, thread float& a18_l, thread float& ad_l) {
     float t = clamp(temp_k, 190.0f, 330.0f);
     float inv_t = 1.0f / t;
     float inv_t2 = inv_t * inv_t;
@@ -9122,7 +9125,7 @@ inline void _iso_eq_factors(float temp_k, thread float& a18_eff, thread float& a
     float s_ice = 1.0f + 0.003f * clamp(273.15f - t, 0.0f, 60.0f);
     float a_i18 = a_i18_eq * (s_ice / (1.0f + a_i18_eq * (s_ice - 1.0f) * 1.0285f));
     float a_id  = a_id_eq  * (s_ice / (1.0f + a_id_eq  * (s_ice - 1.0f) * 1.0251f));
-    float f_liq = clamp((t - 253.15f) * 0.05f, 0.0f, 1.0f);
+    float f_liq = clamp((t - t_ice_all) / max(273.15f - t_ice_all, 1.0f), 0.0f, 1.0f);
     a18_eff = f_liq * a18_l + (1.0f - f_liq) * a_i18;
     ad_eff  = f_liq * ad_l  + (1.0f - f_liq) * a_id;
 }
@@ -9136,8 +9139,9 @@ kernel void water_isotopes_col(
     device const float* rho_d      [[buffer(5)]],   // [nz, nc]
     device const float* dz_c       [[buffer(6)]],   // [nz, nc]
     device const float* sfc_in     [[buffer(7)]],   // [8, nc]: is_ocn, t_sfc, evap, rain, snow, rh_sfc, u10, lai
-    constant ulong4& u_dim         [[buffer(8)]],   // [nz, nc, flags (bit0=rh, bit1=u10, bit2=lai), 0]
-    constant float4& f_p0          [[buffer(9)]],   // [dt, kappa_drop_18, kappa_drop_d, 0]
+    device const float* qv_old_in  [[buffer(8)]],   // [nz, nc] or dummy
+    constant ulong4& u_dim         [[buffer(9)]],   // [nz, nc, flags (bit0=rh, bit1=u10, bit2=lai, bit3=qv_old), 0]
+    constant float4& f_p0          [[buffer(10)]],  // [dt, kappa_drop_18, kappa_drop_d, t_ice_all]
     uint c [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -9145,12 +9149,14 @@ kernel void water_isotopes_col(
     uint flags = uint(u_dim.z);
     if (c >= nc) return;
 
-    bool has_rh  = (flags & 1u) != 0u;
-    bool has_u10 = (flags & 2u) != 0u;
-    bool has_lai = (flags & 4u) != 0u;
+    bool has_rh     = (flags & 1u) != 0u;
+    bool has_u10    = (flags & 2u) != 0u;
+    bool has_lai    = (flags & 4u) != 0u;
+    bool has_qv_old = (flags & 8u) != 0u;
     float dt = f_p0.x;
-    float k_drop18 = f_p0.y;
-    float k_dropd  = f_p0.z;
+    float k_drop18  = f_p0.y;
+    float k_dropd   = f_p0.z;
+    float t_ice_all = f_p0.w;
 
     float is_ocn   = sfc_in[c];
     float t_sfc    = sfc_in[nc + c];
@@ -9169,7 +9175,7 @@ kernel void water_isotopes_col(
 
     // 1. Surface evaporation Craig-Gordon update at k = 0
     float a18_e_s, ad_e_s, a18_sfc, ad_sfc;
-    _iso_eq_factors(t_sfc, a18_e_s, ad_e_s, a18_sfc, ad_sfc);
+    _iso_eq_factors(t_sfc, t_ice_all, a18_e_s, ad_e_s, a18_sfc, ad_sfc);
     float h_rel = clamp(rh_raw, 0.25f, 0.94f);
     float k18_ocn = 0.0060f;
     if (has_u10) {
@@ -9180,9 +9186,10 @@ kernel void water_isotopes_col(
     float one_m_h = max(1.0f - h_rel, 0.06f);
 
     float qv0 = max(q_v[c], 1.0e-8f);
+    float qv0_prev = has_qv_old ? max(qv_old_in[c], 1.0e-8f) : qv0;
     float dm0 = max(rho_d[c] * dz_c[c], 1.0e-4f);
-    float r18_0_in = clamp(q18_io[c] / qv0, 0.90f, 1.03f);
-    float rd_0_in  = clamp(qd_io[c]  / qv0, 0.35f, 1.15f);
+    float r18_0_in = clamp(q18_io[c] / qv0_prev, 0.90f, 1.03f);
+    float rd_0_in  = clamp(qd_io[c]  / qv0_prev, 0.35f, 1.15f);
 
     float r18_ev_ocn = clamp(((1.0f / a18_sfc - h_rel * r18_0_in) / one_m_h) * (1.0f - k18_ocn), 0.94f, 1.01f);
     float rd_ev_ocn  = clamp(((1.0f / ad_sfc  - h_rel * rd_0_in)  / one_m_h) * (1.0f - kd_ocn),  0.72f, 1.05f);
@@ -9204,47 +9211,72 @@ kernel void water_isotopes_col(
     float r18_0 = r18_0_in + (r18_ev - r18_0_in) * f_ev;
     float rd_0  = rd_0_in  + (rd_ev  - rd_0_in)  * f_ev;
 
-    // Pass 1: column vapor integral & condensation-weighted isotopic ratios
-    float cwv = 0.0f;
+    // Pass 1: tropospheric column (< 14 km) vapor / condensation-weighted isotopic ratios
+    float cwv_trop = 0.0f;
+    float cond_mass = 0.0f;
     float r18_num = 0.0f;
     float rd_num = 0.0f;
+    float r18_cond_num = 0.0f;
+    float rd_cond_num = 0.0f;
     float a18_l0 = 1.0f;
     float ad_l0 = 1.0f;
+    float z_acc = 0.0f;
     for (uint k = 0u; k < nz; ++k) {
         uint idx = k * nc + c;
         float qvk = max(q_v[idx], 1.0e-8f);
-        float dmk = max(rho_d[idx] * dz_c[idx], 1.0e-4f);
-        float qm = qvk * dmk;
+        float qv_pk = has_qv_old ? max(qv_old_in[idx], 1.0e-8f) : qvk;
+        float dzk = dz_c[idx];
+        float z_mid = z_acc + 0.5f * dzk;
+        z_acc += dzk;
+        float dmk = max(rho_d[idx] * dzk, 1.0e-4f);
         float a18_e, ad_e, a18_l, ad_l;
-        _iso_eq_factors(temp_c[idx], a18_e, ad_e, a18_l, ad_l);
+        _iso_eq_factors(temp_c[idx], t_ice_all, a18_e, ad_e, a18_l, ad_l);
         if (k == 0u) { a18_l0 = a18_l; ad_l0 = ad_l; }
-        float r18k = (k == 0u) ? r18_0 : clamp(q18_io[idx] / qvk, 0.90f, 1.03f);
-        float rdk  = (k == 0u) ? rd_0  : clamp(qd_io[idx]  / qvk, 0.35f, 1.15f);
-        cwv += qm;
-        r18_num += qm * r18k * a18_e;
-        rd_num  += qm * rdk  * ad_e;
+        if (z_mid < 14000.0f) {
+            float qm = qvk * dmk;
+            float r18k = (k == 0u) ? r18_0 : clamp(q18_io[idx] / qv_pk, 0.90f, 1.03f);
+            float rdk  = (k == 0u) ? rd_0  : clamp(qd_io[idx]  / qv_pk, 0.35f, 1.15f);
+            cwv_trop += qm;
+            r18_num += qm * r18k * a18_e;
+            rd_num  += qm * rdk  * ad_e;
+            if (has_qv_old) {
+                float dqc = max(qv_pk - qvk, 0.0f) * dmk;
+                cond_mass += dqc;
+                r18_cond_num += dqc * r18k * a18_e;
+                rd_cond_num  += dqc * rdk  * ad_e;
+            }
+        }
     }
-    float cwv_safe = max(cwv, 1.0e-3f);
+    float cwv_safe = max(cwv_trop, 1.0e-3f);
     float inv_cwv = 1.0f / cwv_safe;
-    float r18_cond = r18_num * inv_cwv;
-    float rd_cond  = rd_num  * inv_cwv;
+    bool use_cond = has_qv_old && (cond_mass > 1.0e-6f);
+    float r18_cond = use_cond ? (r18_cond_num / cond_mass) : (r18_num * inv_cwv);
+    float rd_cond  = use_cond ? (rd_cond_num  / cond_mass) : (rd_num  * inv_cwv);
 
     float precip_tot = rain_pos + snow_pos;
     float f_rem = exp(-clamp((precip_tot * dt) * inv_cwv, 0.0f, 2.0f));
-    float ln_f = log(clamp(f_rem, 0.05f, 1.0f));
+    float ln_f_p = log(clamp(f_rem, 0.05f, 1.0f));
 
-    // Pass 2: Rayleigh distillation on all levels + Stewart raindrop re-evap at k = 0
+    // Pass 2: tropospheric Rayleigh distillation + Stewart raindrop re-evap & diffusive equilibration at k = 0
     float r18_0_post = r18_0;
     float rd_0_post  = rd_0;
+    float z_acc2 = 0.0f;
     for (uint k = 0u; k < nz; ++k) {
         uint idx = k * nc + c;
         float qvk = max(q_v[idx], 1.0e-8f);
+        float qv_pk = has_qv_old ? max(qv_old_in[idx], 1.0e-8f) : qvk;
+        float dzk = dz_c[idx];
+        float z_mid = z_acc2 + 0.5f * dzk;
+        z_acc2 += dzk;
         float a18_e, ad_e, a18_l, ad_l;
-        _iso_eq_factors(temp_c[idx], a18_e, ad_e, a18_l, ad_l);
-        float r18k = (k == 0u) ? r18_0 : clamp(q18_io[idx] / qvk, 0.90f, 1.03f);
-        float rdk  = (k == 0u) ? rd_0  : clamp(qd_io[idx]  / qvk, 0.35f, 1.15f);
-        r18k = clamp(r18k * exp((a18_e - 1.0f) * ln_f), 0.90f, 1.03f);
-        rdk  = clamp(rdk  * exp((ad_e  - 1.0f) * ln_f), 0.35f, 1.15f);
+        _iso_eq_factors(temp_c[idx], t_ice_all, a18_e, ad_e, a18_l, ad_l);
+        float r18k = (k == 0u) ? r18_0 : clamp(q18_io[idx] / qv_pk, 0.90f, 1.03f);
+        float rdk  = (k == 0u) ? rd_0  : clamp(qd_io[idx]  / qv_pk, 0.35f, 1.15f);
+        if (z_mid < 14000.0f) {
+            float ln_fk = use_cond ? log(clamp(qvk / qv_pk, 0.05f, 1.0f)) : ln_f_p;
+            r18k = clamp(r18k * exp((a18_e - 1.0f) * ln_fk), 0.90f, 1.03f);
+            rdk  = clamp(rdk  * exp((ad_e  - 1.0f) * ln_fk), 0.35f, 1.15f);
+        }
         if (k == 0u) {
             r18_0_post = r18k;
             rd_0_post = rdk;
@@ -9272,10 +9304,13 @@ kernel void water_isotopes_col(
     float p18 = exp(clamp(b18 * ln_fdrop, -10.0f, 0.0f));
     float pd  = exp(clamp(bd  * ln_fdrop, -10.0f, 0.0f));
 
-    float r18_drop = clamp(g18 * r18_0_post + (r18_cond - g18 * r18_0_post) * p18, 0.90f, 1.03f);
-    float rd_drop  = clamp(gd  * rd_0_post  + (rd_cond  - gd  * rd_0_post)  * pd,  0.35f, 1.15f);
-    float r18_re = (f_reevap > 1.0e-5f) ? clamp((r18_cond - f_drop * r18_drop) / f_reevap, 0.90f, 1.03f) : r18_0_post;
-    float rd_re  = (f_reevap > 1.0e-5f) ? clamp((rd_cond  - f_drop * rd_drop)  / f_reevap, 0.35f, 1.15f) : rd_0_post;
+    float r18_drop_ev = clamp(g18 * r18_0_post + (r18_cond - g18 * r18_0_post) * p18, 0.90f, 1.03f);
+    float rd_drop_ev  = clamp(gd  * rd_0_post  + (rd_cond  - gd  * rd_0_post)  * pd,  0.35f, 1.15f);
+    float f_eq = f_rain_share * clamp(rain_pos / (rain_pos + 1.5e-4f), 0.0f, 0.85f) * h_sub;
+    float r18_drop = clamp((1.0f - f_eq) * r18_drop_ev + f_eq * clamp(a18_l0 * r18_0_post, 0.90f, 1.03f), 0.90f, 1.03f);
+    float rd_drop  = clamp((1.0f - f_eq) * rd_drop_ev  + f_eq * clamp(ad_l0  * rd_0_post,  0.35f, 1.15f), 0.35f, 1.15f);
+    float r18_re = (f_reevap > 1.0e-5f) ? clamp((r18_cond - f_drop * r18_drop_ev) / f_reevap, 0.90f, 1.03f) : r18_0_post;
+    float rd_re  = (f_reevap > 1.0e-5f) ? clamp((rd_cond  - f_drop * rd_drop_ev)  / f_reevap, 0.35f, 1.15f) : rd_0_post;
 
     float dq_re = (f_reevap * rain_pos * dt) / dm0;
     float f_mix = dq_re / (qv0 + dq_re);
@@ -9290,7 +9325,7 @@ kernel void water_isotopes_col(
     float dex_new   = dd_p_new - 8.0f * d18_p_new;
 
     float dsnow = snow_pos * dt;
-    float w_old = clamp(sw_old, 0.0f, 500.0f);
+    float w_old = clamp(sw_old, 0.0f, 1000.0f);
     float w_new = w_old + dsnow;
     float a_sn = (w_new > 1.0e-9f) ? (dsnow / w_new) : 0.0f;
     float d18_s_new = d18_s_old + (((r18_cond - 1.0f) * 1000.0f) - d18_s_old) * a_sn;
@@ -9301,7 +9336,7 @@ kernel void water_isotopes_col(
     sfc_io[2u * nc + c]= dex_new;
     sfc_io[3u * nc + c]= d18_s_new;
     sfc_io[4u * nc + c]= dd_s_new;
-    sfc_io[5u * nc + c]= min(w_new, 500.0f);
+    sfc_io[5u * nc + c]= min(w_new, 1000.0f);
 }
 """
 
@@ -11776,8 +11811,6 @@ def run_ozone_pert_metal(
     flags = 0
     if volc_sad_um2_cm3 is not None:
         flags |= 1
-    if abs(float(uv_j_o2_scale) - 1.0) > 1.0e-5:
-        flags |= 2
     if nox_vmr_3d is not None:
         flags |= 4
     if z_c is not None:
@@ -11916,6 +11949,7 @@ def run_water_isotopes_metal(
     surf_ocean_id: int,
     kappa_drop_18o: float,
     kappa_drop_hdo: float,
+    qv_old: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     nz, nc = q_v.shape
     dev = q_v.device
@@ -11931,6 +11965,9 @@ def run_water_isotopes_metal(
         flags |= 2
     if lai_cell is not None:
         flags |= 4
+    if qv_old is not None:
+        flags |= 8
+    qv_old_b = qv_old.contiguous() if qv_old is not None else q_v.contiguous()
     sfc_in = torch.stack([
         is_ocn, t_sfc, evap_cell, rain_cell, snow_cell,
         rh_sfc if rh_sfc is not None else z0,
@@ -11940,9 +11977,9 @@ def run_water_isotopes_metal(
     lib.water_isotopes_col(
         q18_io, qd_io, sfc_io,
         q_v.contiguous(), temp_c.contiguous(), rho_d.contiguous(), dz_c.contiguous(),
-        sfc_in,
+        sfc_in, qv_old_b,
         [nz, nc, flags, 0],
-        [float(dt), float(kappa_drop_18o), float(kappa_drop_hdo), 0.0],
+        [float(dt), float(kappa_drop_18o), float(kappa_drop_hdo), float(C.T_ICE_ALL)],
         threads=nc,
     )
     return q18_io, qd_io, sfc_io[0], sfc_io[1], sfc_io[2], sfc_io[3], sfc_io[4], sfc_io[5]

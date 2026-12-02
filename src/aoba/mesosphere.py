@@ -481,8 +481,8 @@ def diagnose_noctilucent_clouds(
     ln_es_ice = 9.550426 - 5723.265 / t_k + 3.53068 * torch.log(t_k) - 0.00728332 * t_k
     es_ice_pa = torch.exp(torch.clamp(ln_es_ice, min=-45.0, max=10.0))
 
-    # Mesospheric H2O partial pressure (with realistic 3 ppmv lower floor if upper levels are dry)
-    h2o_vmr = torch.clamp(qv_s * (28.9647 / 18.01528), min=2.5e-6, max=1.0e-4)
+    # Mesospheric H2O partial pressure (derived directly from transported specific humidity)
+    h2o_vmr = torch.clamp(qv_s * (28.9647 / 18.01528), min=0.0, max=1.0e-4)
     e_h2o_pa = h2o_vmr * torch.clamp(p_s, min=0.05)
     s_ice = e_h2o_pa / torch.clamp(es_ice_pa, min=1.0e-20)
 

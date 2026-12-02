@@ -370,9 +370,9 @@ def _compute_red_sprites_core(
     z_init_km = torch.where(has_active, z_meso_km[k_init_delay, 0], torch.zeros_like(cmc_med))
 
     e_peak_99 = e_peak_unit * cmc_99.unsqueeze(0)
-    e_st_pos = E_ST_POS_STP * n_ratio
+    e_st_mix = (f_pos_cg * E_ST_POS_STP + (1.0 - f_pos_cg) * E_ST_NEG_STP).unsqueeze(0) * n_ratio
     below_init = z_meso_km <= z_init_km.unsqueeze(0)
-    in_streamer = has_active.unsqueeze(0) & below_init & (e_peak_99 >= e_st_pos)
+    in_streamer = has_active.unsqueeze(0) & below_init & (e_peak_99 >= e_st_mix)
     z_stop_km = torch.where(
         in_streamer.any(dim=0),
         torch.where(in_streamer, z_meso_km, torch.full_like(e_peak_99, 100.0)).amin(dim=0),
@@ -465,9 +465,10 @@ def compute_red_sprites(
             has_chg = q_abs_sum > 1.0e-8
             z_q_exp = (q_abs * (z_c_host * 1.0e-3)).sum(dim=0) / torch.clamp(q_abs_sum, min=1.0e-12)
             z_q_km = torch.where(has_chg, torch.clamp(z_q_exp, 4.5, 12.5), z_q_km)
-            q_pos_sum = (torch.clamp(rho_q_col, min=0.0) * dz_c_host).sum(dim=0)
-            pos_frac_3d = torch.clamp(q_pos_sum / torch.clamp(q_abs_sum, min=1.0e-12), 0.05, 0.50)
-            f_pos_cg_explicit = torch.where(has_chg, 0.5 * pos_frac_3d, f_pos_cg_explicit)
+            is_up = (z_c_host * 1.0e-3 >= 7.0).to(rho_q_col.dtype)
+            q_up = (rho_q_col * dz_c_host * is_up).sum(dim=0)
+            pos_pol = torch.sigmoid(q_up / torch.clamp(0.15 * q_abs_sum, min=1.0e-12))
+            f_pos_cg_explicit = torch.where(has_chg, torch.clamp(0.05 + 0.80 * pos_pol, 0.05, 0.85), f_pos_cg_explicit)
 
     from aoba.kernels import can_use_elem_metal, dispatch_red_sprites_metal
 

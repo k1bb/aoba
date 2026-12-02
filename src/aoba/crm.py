@@ -985,6 +985,7 @@ def step_crm_physics_and_dynamics(
     u_sfc_sub: torch.Tensor | None = None,
     q_dust_sub: torch.Tensor | None = None,
     k_top_crm: int | None = None,
+    dq_p_ls_dt: torch.Tensor | None = None,
 ) -> SPTendencies:
     """Advance 3D CRM by `dt_crm` [s] (RK3-HEVI + Zalesak FCT + MYNN 2.5 + SAM Microphysics).
 
@@ -1051,10 +1052,12 @@ def step_crm_physics_and_dynamics(
             u_sfc_sub=u_sfc_sub,
             q_dust_sub=q_dust_sub[:kl].contiguous() if q_dust_sub is not None else None,
             k_top_crm=None,
+            dq_p_ls_dt=dq_p_ls_dt[:kl].contiguous() if dq_p_ls_dt is not None else None,
         )
         # Advance quiescent upper stratosphere/mesosphere [kl:nz] with exact radiative & host forcing
         thm_up = crm.theta_m[kl:]
         qn_up = crm.q_n[kl:]
+        qp_up = crm.q_p[kl:]
         qv_up = crm.q_v[kl:]
         qc_up = crm.q_c[kl:]
         qi_up = crm.q_i[kl:]
@@ -1063,9 +1066,19 @@ def step_crm_physics_and_dynamics(
         if dtheta_m_ls_dt is not None:
             thm_up = thm_up + dt_crm * dtheta_m_ls_dt[kl:].view(nz - kl, n_col, 1, 1)
         if dq_n_ls_dt is not None:
-            qn_up = torch.clamp(qn_up + dt_crm * dq_n_ls_dt[kl:].view(nz - kl, n_col, 1, 1), min=0.0)
-            q_cond_up = torch.minimum(qc_up + qi_up, qn_up)
-            qv_up = torch.clamp(qn_up - q_cond_up, min=0.0)
+            dq_u = dt_crm * dq_n_ls_dt[kl:].view(nz - kl, n_col, 1, 1)
+            qn_tgt = torch.clamp(mean_2d(qn_up, keepdim=True) + dq_u, min=0.0)
+            qn_raw = torch.clamp(qn_up + dq_u, min=0.0)
+            qn_pos = mean_2d(qn_raw, keepdim=True)
+            sc_qn = torch.where(qn_pos > 1.0e-12, qn_tgt / torch.clamp(qn_pos, min=1.0e-12), torch.zeros_like(qn_pos))
+            qn_up = torch.where(qn_pos > 1.0e-12, qn_raw * sc_qn, qn_tgt.expand_as(qn_raw))
+            qci_u = qc_up + qi_up
+            sc_ci = torch.where(qci_u > qn_up, qn_up / torch.clamp(qci_u, min=1.0e-12), torch.ones_like(qci_u))
+            qc_up = qc_up * sc_ci
+            qi_up = qi_up * sc_ci
+            qv_up = torch.clamp(qn_up - qc_up - qi_up, min=0.0)
+        if dq_p_ls_dt is not None:
+            qp_up = torch.clamp(qp_up + dt_crm * dq_p_ls_dt[kl:].view(nz - kl, n_col, 1, 1), min=0.0)
         if rad_heating_k_s is not None:
             _, exner_up, _ = diagnose_pressure_temperature(crm.rho_d[kl:], thm_up, qv_up)
             rad_up = rad_heating_k_s[kl:].view(nz - kl, n_col, 1, 1) if rad_heating_k_s.ndim == 2 else rad_heating_k_s[kl:]
@@ -1087,10 +1100,13 @@ def step_crm_physics_and_dynamics(
         crm.q_n[:kl].copy_(sub_crm.q_n)
         crm.q_n[kl:].copy_(qn_up)
         crm.q_p[:kl].copy_(sub_crm.q_p)
+        crm.q_p[kl:].copy_(qp_up)
         crm.q_v[:kl].copy_(sub_crm.q_v)
         crm.q_v[kl:].copy_(qv_up)
         crm.q_c[:kl].copy_(sub_crm.q_c)
+        crm.q_c[kl:].copy_(qc_up)
         crm.q_i[:kl].copy_(sub_crm.q_i)
+        crm.q_i[kl:].copy_(qi_up)
         crm.qke[:kl].copy_(sub_crm.qke)
         for _oa in ("n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g"):
             _sf = getattr(sub_crm, _oa, None)
@@ -1170,6 +1186,7 @@ def step_crm_physics_and_dynamics(
             ("v_host_target", v_host_target),
             ("dtheta_m_ls_dt", dtheta_m_ls_dt),
             ("dq_n_ls_dt", dq_n_ls_dt),
+            ("dq_p_ls_dt", dq_p_ls_dt),
             ("rad_heating_k_s", rad_heating_k_s),
             ("z_c_col", z_c_col),
             ("z_w_col", z_w_col),
@@ -1238,6 +1255,7 @@ def step_crm_physics_and_dynamics(
                 microphysics_scheme=microphysics_scheme,
                 is_ocean_sub=a_map["is_ocean_sub"], u_sfc_sub=a_map["u_sfc_sub"],
                 q_dust_sub=a_map["q_dust_sub"],
+                dq_p_ls_dt=a_map["dq_p_ls_dt"],
             )
             out_list: list[torch.Tensor] = [getattr(tmp_crm, k) for k in _core_crm_names]
             out_list.extend(getattr(tmp_crm, k) for k in _opt_crm_present if k != "f_coriolis")
@@ -1277,7 +1295,7 @@ def step_crm_physics_and_dynamics(
         dtheta_m_ls_dt=dtheta_m_ls_dt, dq_n_ls_dt=dq_n_ls_dt, sfc_fluxes=sfc_fluxes,
         rad_heating_k_s=rad_heating_k_s, z_c_col=z_c_col, z_w_col=z_w_col, dz_c_col=dz_c_col,
         microphysics_scheme=microphysics_scheme, is_ocean_sub=is_ocean_sub,
-        u_sfc_sub=u_sfc_sub, q_dust_sub=q_dust_sub,
+        u_sfc_sub=u_sfc_sub, q_dust_sub=q_dust_sub, dq_p_ls_dt=dq_p_ls_dt,
     )
 
 
@@ -1303,6 +1321,7 @@ def _step_crm_physics_and_dynamics_impl(
     is_ocean_sub: torch.Tensor | None = None,
     u_sfc_sub: torch.Tensor | None = None,
     q_dust_sub: torch.Tensor | None = None,
+    dq_p_ls_dt: torch.Tensor | None = None,
 ) -> SPTendencies:
     nz, n_col, ny, nx = crm.rho_d.shape
     m_sub = n_col * ny * nx
@@ -1321,9 +1340,19 @@ def _step_crm_physics_and_dynamics_impl(
     if dtheta_m_ls_dt is not None:
         crm.theta_m = crm.theta_m + dt_crm * dtheta_m_ls_dt.view(nz, n_col, 1, 1)
     if dq_n_ls_dt is not None:
-        crm.q_n = torch.clamp(crm.q_n + dt_crm * dq_n_ls_dt.view(nz, n_col, 1, 1), min=0.0)
-        q_cond_ls = torch.minimum(crm.q_c + crm.q_i, crm.q_n)
-        crm.q_v = torch.clamp(crm.q_n - q_cond_ls, min=0.0)
+        dq_n_v = dt_crm * dq_n_ls_dt.view(nz, n_col, 1, 1)
+        qn_tgt = torch.clamp(mean_2d(crm.q_n, keepdim=True) + dq_n_v, min=0.0)
+        qn_raw = torch.clamp(crm.q_n + dq_n_v, min=0.0)
+        qn_pos = mean_2d(qn_raw, keepdim=True)
+        sc_qn = torch.where(qn_pos > 1.0e-12, qn_tgt / torch.clamp(qn_pos, min=1.0e-12), torch.zeros_like(qn_pos))
+        crm.q_n = torch.where(qn_pos > 1.0e-12, qn_raw * sc_qn, qn_tgt.expand_as(qn_raw))
+        q_ci = crm.q_c + crm.q_i
+        sc_ci = torch.where(q_ci > crm.q_n, crm.q_n / torch.clamp(q_ci, min=1.0e-12), torch.ones_like(q_ci))
+        crm.q_c = crm.q_c * sc_ci
+        crm.q_i = crm.q_i * sc_ci
+        crm.q_v = torch.clamp(crm.q_n - crm.q_c - crm.q_i, min=0.0)
+    if dq_p_ls_dt is not None:
+        crm.q_p = torch.clamp(crm.q_p + dt_crm * dq_p_ls_dt.view(nz, n_col, 1, 1), min=0.0)
     if rad_heating_k_s is not None:
         # Convert dT/dt [K s^-1] to d(theta_m)/dt via (1 + RV_OVER_RD * q_v) / Exner
         _, exner_rad, _ = diagnose_pressure_temperature(crm.rho_d, crm.theta_m, crm.q_v)
@@ -1724,10 +1753,11 @@ def _step_crm_physics_and_dynamics_impl(
     # Diagnose net CRM physics/convective tendencies relative to pre-step + LS forcing
     thm_ls = dtheta_m_ls_dt if dtheta_m_ls_dt is not None else torch.zeros_like(thm_mean_0)
     qn_ls = dq_n_ls_dt if dq_n_ls_dt is not None else torch.zeros_like(qn_mean_0)
+    qp_ls = dq_p_ls_dt if dq_p_ls_dt is not None else torch.zeros_like(qp_mean_0)
 
     dthm_crm = (mean_2d(crm.theta_m) - thm_mean_0) / dt_crm - thm_ls
     dqn_crm = (mean_2d(crm.q_n) - qn_mean_0) / dt_crm - qn_ls
-    dqp_crm = (mean_2d(crm.q_p) - qp_mean_0) / dt_crm
+    dqp_crm = (mean_2d(crm.q_p) - qp_mean_0) / dt_crm - qp_ls
     du_crm = (mean_2d(crm.u) - u_mean_0 - du_relax_col) / dt_crm
     dv_crm = (mean_2d(crm.v) - v_mean_0 - dv_relax_col) / dt_crm
 

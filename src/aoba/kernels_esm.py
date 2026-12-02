@@ -588,7 +588,7 @@ kernel void rad_rrtmgp_sw_grp(
                 o3v = o3_g1 * pow(ph, o3_g2) * exp(-ph / o3_g3) * 1.0e-6f;
             }
             if (is_ovh) {
-                float p_top_w = pres_c[idx] * exp(-0.5f * grav * dzk / (r_d * max(tk, 120.0f)));
+                float p_top_w = max(sfc_in[8u * M + col], 0.0f);
                 pk = max(0.5f * p_top_w, 0.5f);
                 dm_dry = max(p_top_w / grav, 0.0f);
                 float p_top_hpa = max(p_top_w * 0.01f, 0.0f);
@@ -1913,12 +1913,13 @@ kernel void ozone_chem_col(
     device const float* fsnow_arr  [[buffer(9)]],
     device const float* lnox_arr   [[buffer(10)]],
     device const float* fire_arr   [[buffer(11)]],
-    device float* diag_out         [[buffer(12)]], // [4, nc]: tco_du, sfc_ppbv, drydep, chem_net
-    constant ulong4& u_dim         [[buffer(13)]], // [nz, nc, flags, surf_land]
-    constant float4& f_p0          [[buffer(14)]], // [dt, n2o_ppmv, ch4_ppmv, ecl_ppbv]
-    constant float4& f_p1          [[buffer(15)]], // [gravity, surf_ocean_f, vd_o3_canopy_stom, 0]
-    constant float4& f_p2          [[buffer(16)]], // [o2_vmr, psc_temp_k, trop_bg_prod_s, lnox_o3_prod_eff]
-    constant float4& f_p3          [[buffer(17)]], // [fire_o3_prod_eff, vd_o3_ocean, vd_o3_bare_snow, vd_o3_canopy_cutic]
+    device const float* lat_arr    [[buffer(12)]],
+    device float* diag_out         [[buffer(13)]], // [4, nc]: tco_du, sfc_ppbv, drydep, chem_net
+    constant ulong4& u_dim         [[buffer(14)]], // [nz, nc, flags, surf_land]
+    constant float4& f_p0          [[buffer(15)]], // [dt, n2o_ppmv, ch4_ppmv, ecl_ppbv]
+    constant float4& f_p1          [[buffer(16)]], // [gravity, surf_ocean_f, vd_o3_canopy_stom, uv_j_o2_scale]
+    constant float4& f_p2          [[buffer(17)]], // [o2_vmr, psc_temp_k, trop_bg_prod_s, lnox_o3_prod_eff]
+    constant float4& f_p3          [[buffer(18)]], // [fire_o3_prod_eff, vd_o3_ocean, vd_o3_bare_snow, vd_o3_canopy_cutic]
     uint col                       [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1929,6 +1930,7 @@ kernel void ozone_chem_col(
 
     bool has_lnox = (flags & 1u) != 0u;
     bool has_fire = (flags & 2u) != 0u;
+    bool has_lat  = (flags & 4u) != 0u;
     int SURF_OCEAN_ID = int(f_p1.y + 0.5f);
 
     float dt = f_p0.x;
@@ -1937,6 +1939,8 @@ kernel void ozone_chem_col(
     float ecl_ppbv = f_p0.w;
     float GRAVITY  = f_p1.x;
     float VD_STOM  = f_p1.z;
+    float UV_SCALE = f_p1.w;
+    float psc_lat_win = has_lat ? esm_sigmoid((fabs(lat_arr[col]) - 48.0f) / 4.0f) : 1.0f;
 
     // Physical constants matching src/aoba/ozone_chemistry.py
     float K_BOLTZ = 1.380649e-23f;
@@ -2031,7 +2035,7 @@ kernel void ozone_chem_col(
         float s_o2 = n_o2_above * amf;
         float s_o3 = n_o3_abv[k] * amf;
 
-        float j_o2 = is_day * (
+        float j_o2 = UV_SCALE * is_day * (
             1.55e-9f * exp(-min(5.0e-24f * s_o2 + 7.5e-19f * s_o3, 60.0f))
           + 4.2e-10f * exp(-min(2.5e-22f * s_o2 + 4.5e-19f * s_o3, 60.0f))
         );
@@ -2061,9 +2065,9 @@ kernel void ozone_chem_col(
         float ho2_vmr = 2.5e-10f * sqrt(max((h2o_st / 5.0e-6f) * (j_o1d_ht / 1.0e-4f), 0.0f)) * f_strat;
         float l1_hox = 2.0f * (3.0e-11f * exp(200.0f / tk)) * (ho2_vmr * m_cm3) * o_over_o3;
 
-        float psc_p = esm_sigmoid((220.0f - ph) / 20.0f) * esm_sigmoid((ph - 8.0f) / 3.0f);
+        float psc_p = esm_sigmoid((90.0f - ph) / 10.0f) * esm_sigmoid((ph - 8.0f) / 3.0f);
         float psc_t = esm_sigmoid((PSC_T_K - tk) / 2.0f);
-        float l1_psc = psc_coef * psc_p * psc_t;
+        float l1_psc = psc_coef * psc_p * psc_t * psc_lat_win;
 
         float p_trop = f_trop * TROP_PROD * ch4_fac * mu0;
         float mol_air = max(dm / 0.0289647f, 1.0e-3f);
@@ -2090,6 +2094,7 @@ kernel void ozone_chem_col(
         float relax = -esm_expm1(-clamp(l_eff * dt, 0.0f, 50.0f));
         chi_arr[k] = clamp(c0 + (chi_eq - c0) * relax, 1.0e-10f, 4.0e-5f);
     }
+    float chi_post_chem_0 = chi_arr[0];
 
     // Pass 3: 6-layer mass-conserving PBL vertical turbulent mixing
     uint n_mix = (nz > 1u) ? min(6u, nz - 1u) : 0u;
@@ -2133,7 +2138,7 @@ kernel void ozone_chem_col(
         chem_sum += (cn - chi0_arr[k]) * M_O3_AIR * dm_arr[k];
         if (k == 0u) {
             chi_new_0 = cn;
-            float chi_mid_0 = 0.5f * (chi0_arr[0] + cn);
+            float chi_mid_0 = 0.5f * (chi0_arr[0] + chi_post_chem_0);
             drydep_0 = (chi_mid_0 * M_O3_AIR * dm_arr[0]) * k_dep_0;
         }
     }
@@ -2672,6 +2677,8 @@ kernel void explicit_lightning_charge_col(
             float pol = tanh((t_c - t_rev) * 0.25f);
             float lwc_f = lwc / (lwc + 0.15f);
             float t_gate = esm_sigmoid((t_c + 40.0f) / 3.0f) * esm_sigmoid(-t_c / 1.5f);
+            float dq_i_raw = 0.0f;
+            float dq_s_raw = 0.0f;
             float dq_coll = DQ_MAX * pol * lwc_f * t_gate;
             if (qi_p > 1.0e-7f) {
                 float mi = rho_pos * qi_p;
@@ -2685,7 +2692,7 @@ kernel void explicit_lightning_charge_col(
                 float vti = clamp(0.45f * rho_fac, 0.05f, 1.5f);
                 float dgi = dg + di;
                 float r_gi = c_clump * REBOUND_GI * (0.25f * PI_F) * (dgi * dgi) * fabs(vtg - vti) * ng_v * ni_v;
-                dq_i = clamp(-dt_chg * r_gi * dq_coll, -Q_CLAMP, Q_CLAMP);
+                dq_i_raw = -dt_chg * r_gi * dq_coll;
             }
             if (qs_v > 1.0e-6f) {
                 float ms = rho_pos * qs_v;
@@ -2695,8 +2702,13 @@ kernel void explicit_lightning_charge_col(
                 float vts = clamp(4.84f * sqrt(sqrt(ds)) * rho_fac, 0.2f, 3.0f);
                 float dgs = dg + ds;
                 float r_gs = c_clump * REBOUND_GI * (0.25f * PI_F) * (dgs * dgs) * fabs(vtg - vts) * ng_v * ns_v;
-                dq_s = clamp(-dt_chg * r_gs * dq_coll, -Q_CLAMP, Q_CLAMP);
+                dq_s_raw = -dt_chg * r_gs * dq_coll;
             }
+            float dq_g_raw = -(dq_i_raw + dq_s_raw);
+            float peak_q = max(fabs(dq_i_raw), max(fabs(dq_s_raw), fabs(dq_g_raw)));
+            float sc_q = min(1.0f, Q_CLAMP / max(peak_q, 1.0e-30f));
+            dq_i = dq_i_raw * sc_q;
+            dq_s = dq_s_raw * sc_q;
         }
         dq_i_arr[k] = dq_i;
         dq_s_arr[k] = dq_s;
@@ -2750,7 +2762,7 @@ kernel void explicit_lightning_charge_col(
                         if (qr_v > 1.0e-7f) {
                             float mr = rho_pos * qr_v;
                             float dr = clamp(sqrt(sqrt(mr / (PI_F * rho_rain * 8.0e6f) + 1.0e-24f)), 1.0e-4f, 5.0e-3f);
-                            vt_k[k] = clamp(842.0f * pow(dr, 0.8f) * rho_fac, 0.5f, 10.0f);
+                            vt_k[k] = clamp(842.0f * 2.9888f * pow(dr, 0.8f) * rho_fac, 0.5f, 10.0f);
                         } else {
                             vt_k[k] = 0.0f;
                         }
@@ -3365,6 +3377,7 @@ def run_rad_rrtmgp_metal(
     aero_opt: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None,
     do_sw: bool = True,
     do_lw: bool = True,
+    pres_w: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute fused Metal/CUDA RRTMGP (128 LW + 112 SW g-points) kernels."""
     nz = pres_c.shape[0]
@@ -3421,6 +3434,21 @@ def run_rad_rrtmgp_metal(
         if isinstance(emiss_sfc, torch.Tensor)
         else torch.full((M,), float(emiss_sfc), dtype=torch.float32, device=dev)
     )
+    pc_f = pres_c.reshape(nz, M).contiguous()
+    tc_f = temp_c.reshape(nz, M).contiguous()
+    tw_f = temp_w.reshape(nz + 1, M).contiguous()
+    rd_f = rho_d_c.reshape(nz, M).contiguous()
+    qv_f = qv_c.reshape(nz, M).contiguous()
+    qc_f = qc_c.reshape(nz, M).contiguous()
+    qi_f = qi_c.reshape(nz, M).contiguous()
+
+    if pres_w is not None:
+        p_top_w = pres_w.reshape(nz + 1, M)[-1]
+    else:
+        p_top_w = pc_f[-1] * torch.exp(
+            -0.5 * float(C.GRAVITY) * dz_2d[-1] / (float(C.R_D) * torch.clamp(tc_f[-1], min=120.0))
+        )
+
     sfc_in = torch.stack(
         [
             t_sfc.reshape(M),
@@ -3431,17 +3459,10 @@ def run_rad_rrtmgp_metal(
             mu0.reshape(M),
             s_toa.reshape(M),
             emiss_vec,
+            p_top_w.reshape(M),
         ],
         dim=0,
     ).contiguous()
-
-    pc_f = pres_c.reshape(nz, M).contiguous()
-    tc_f = temp_c.reshape(nz, M).contiguous()
-    tw_f = temp_w.reshape(nz + 1, M).contiguous()
-    rd_f = rho_d_c.reshape(nz, M).contiguous()
-    qv_f = qv_c.reshape(nz, M).contiguous()
-    qc_f = qc_c.reshape(nz, M).contiguous()
-    qi_f = qi_c.reshape(nz, M).contiguous()
 
     lw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
     lw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
@@ -3880,6 +3901,8 @@ def run_ozone_chem_metal(
     fire_c_cell_kgc_m2s: torch.Tensor | None,
     surf_land_id: int,
     surf_ocean_id: int,
+    uv_j_o2_scale: float = 1.0,
+    lat_cell: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute fused 3D prognostic ozone photochemistry, dry deposition, and PBL mixing kernel."""
     nz, nc = pres_c.shape
@@ -3898,6 +3921,11 @@ def run_ozone_chem_metal(
         fire_b = fire_c_cell_kgc_m2s.reshape(nc).contiguous()
     else:
         fire_b = dummy
+    if lat_cell is not None:
+        flags |= 4
+        lat_b = lat_cell.reshape(nc).contiguous()
+    else:
+        lat_b = dummy
 
     from aoba import ozone_chemistry as _oz
 
@@ -3915,10 +3943,11 @@ def run_ozone_chem_metal(
         f_snow_cell.reshape(nc).contiguous(),
         lnox_b,
         fire_b,
+        lat_b,
         diag_out,
         [int(nz), int(nc), int(flags), int(surf_land_id)],
         [float(dt), float(n2o_ppmv), float(ch4_ppmv), float(ecl_ppbv)],
-        [float(C.GRAVITY), float(surf_ocean_id), float(_oz.VD_O3_CANOPY_STOM), 0.0],
+        [float(C.GRAVITY), float(surf_ocean_id), float(_oz.VD_O3_CANOPY_STOM), float(uv_j_o2_scale)],
         [
             float(C.O2_MIXING_RATIO),
             float(_oz.PSC_TEMP_K),

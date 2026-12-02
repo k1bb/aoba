@@ -353,9 +353,11 @@ def _step_single_aerosol_column(
         out_layers[k] = q_k
     q_post = torch.stack(out_layers, dim=0)
 
-    # 4. Exponential precipitation wet scavenging
-    wash = torch.exp(-torch.clamp(alpha_wet * torch.clamp(precip_rate, min=0.0) * dt, max=20.0))
-    return torch.clamp(q_post * wash.unsqueeze(0), min=0.0, max=1.0e-3)
+    # 4. Exponential precipitation wet scavenging restricted to tropospheric column (< 14 km)
+    z_rel_k = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
+    wash = torch.exp(-torch.clamp(alpha_wet * torch.clamp(precip_rate, min=0.0) * dt, max=20.0)).unsqueeze(0)
+    q_post = torch.where(z_rel_k < 14000.0, q_post * wash, q_post)
+    return torch.clamp(q_post, min=0.0, max=1.0e-3)
 
 
 def step_natural_aerosols_column(

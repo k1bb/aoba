@@ -289,6 +289,8 @@ def apply_atmospheric_bgc_deposition(
     river_c_kgc_m2s: torch.Tensor | None = None,
     river_fe_mol_m2s: torch.Tensor | None = None,
     h0_new: torch.Tensor | None = None,
+    balance_caco3_burial: bool = False,
+    area_cell: torch.Tensor | None = None,
 ) -> None:
     """Couple atmospheric (dust + pyrogenic BC Fe, lightning + wildfire N) and riverine (N, C, Alk, Fe)
     inputs into surface ocean FlexPFT BGC via Kahan compensated summation.
@@ -332,6 +334,8 @@ def apply_atmospheric_bgc_deposition(
     if n_tot_kgn is not None:
         dno3 = ((n_tot_kgn * float(dt) / 0.014007) * 1.0e3 / h0) * wet0
         bgc.no3[0], bgc.no3_comp[0] = _kahan_add(bgc.no3[0], dno3, bgc.no3_comp[0])
+        # Nitrogen input as NO3- decreases total alkalinity by 1 eq / mol N (Wolf-Gladrow et al., 2007)
+        bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], -dno3, bgc.alk_comp[0])
 
     # 3. Riverine fluvial carbon (DIC+DOC) delivery -> surface DIC [mmol C m^-3] via Kahan summation
     if river_c_kgc_m2s is not None:
@@ -341,7 +345,21 @@ def apply_atmospheric_bgc_deposition(
     # 4. Riverine / silicate-weathering alkalinity -> surface Alk [mmol eq m^-3] via Kahan summation
     if alk_weath_mol_m2s is not None:
         dalk = ((torch.clamp(alk_weath_mol_m2s, min=0.0) * float(dt)) * 1.0e3 / h0) * wet0
-        bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], dalk, bgc.alk_comp[0])
+        if balance_caco3_burial:
+            a64 = (
+                area_cell.to(device=h0.device, dtype=torch.float64)
+                if area_cell is not None
+                else torch.ones_like(h0, dtype=torch.float64)
+            )
+            w_bur = (torch.clamp(bgc.epc100.to(torch.float64), min=0.0) + 1.0e-12) * wet0.to(torch.float64) * a64
+            tot_dalk_mol = (dalk.to(torch.float64) * h0.to(torch.float64) * a64).sum()
+            f_bur = w_bur / torch.clamp(w_bur.sum(), min=1.0)
+            dbur_alk = ((tot_dalk_mol * f_bur) / (h0.to(torch.float64) * torch.clamp(a64, min=1.0))).to(dalk.dtype) * wet0
+            net_alk = dalk - dbur_alk
+            bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], net_alk, bgc.alk_comp[0])
+            bgc.dic[0], bgc.dic_comp[0] = _kahan_add(bgc.dic[0], 0.5 * net_alk, bgc.dic_comp[0])
+        else:
+            bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], dalk, bgc.alk_comp[0])
 
 
 def init_ocean_bgc_state(

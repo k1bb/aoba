@@ -5662,6 +5662,7 @@ kernel void red_sprites_col(
     float red_max = 0.0f;
     float blue_max = 0.0f;
 
+    float e_st_stp_mix = f_pos * 4.4e5f + (1.0f - f_pos) * 1.25e6f;
     for (uint m = 0u; m < 26u; ++m) {
         float zm_km = 38.0f + 2.0f * float(m);
         float ep99 = e_peak_u[m] * cmc_99;
@@ -5670,7 +5671,7 @@ kernel void red_sprites_col(
         float eok = ep99 / max(e_k, 1.0e-6f);
         if (eok > e_over_ek_max) e_over_ek_max = eok;
 
-        float e_st = 4.4e5f * (n_air * (1.0f / 2.688e25f));
+        float e_st = e_st_stp_mix * (n_air * (1.0f / 2.688e25f));
         bool in_str = has_act && (zm_km <= z_init) && (ep99 >= e_st);
         if (in_str) {
             any_str = true;
@@ -6108,7 +6109,7 @@ kernel void post_crm_accum_elem(
     float t_den = max(t_air - 29.65f, 10.0f);
     float es = 611.2f * exp(17.67f * (t_air - t_frz) / t_den);
     float e_v = q0 * p0 / (eps_w + (1.0f - eps_w) * q0);
-    float vpd = max(es - e_v, 50.0f);
+    float vpd = max(es - e_v, 0.0f);
 
     float s1d = sw1d[i], s1f = sw1f[i];
     float sw_net = (1.0f - albvd[i]) * s1d + (1.0f - albvf[i]) * s1f

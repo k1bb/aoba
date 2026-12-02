@@ -299,13 +299,14 @@ def step_volcanic_aerosols(
                 vs.last_eruption_name = ev.volcano_name
                 vs.last_eruption_so2_tg = float(ev.so2_tg)
     else:
-        # Backward-compatible single discrete volcanic eruption pulse (e.g. Pinatubo: 15 Tg SO2 at 15 deg N)
-        sim_yr = float(sim_time_days) / C.DAYS_PER_YEAR
+        # Single discrete volcanic eruption pulse (supports both relative years < 1000 and calendar years >= 1000)
+        use_calendar = float(eruption_year) >= 1000.0 and curr_decimal_year is not None
+        yr_cmp = float(curr_decimal_year) if use_calendar else (float(sim_time_days) / C.DAYS_PER_YEAR)
         if (
             (not vs.eruption_fired)
             and float(eruption_year) >= 0.0
             and float(eruption_so2_tg) > 0.0
-            and sim_yr >= float(eruption_year)
+            and yr_cmp >= float(eruption_year)
         ):
             w_lat = torch.exp(-0.5 * ((lat_deg - float(eruption_lat_deg)) / width_deg) ** 2)
             denom = torch.clamp((w_lat * area).sum(), min=1.0)
@@ -333,17 +334,23 @@ def step_volcanic_aerosols(
     bateman = M_H2SO4_OVER_SO2 * (k1 / (k1 - k2)) * (e2 - e1)
     a_new = a0 * e2 + s0 * bateman
 
-    # 4. Meridional Brewer-Dobson horizontal eddy diffusion (K_h ~ 6e5 m^2/s, stability-bounded)
-    dx_mean = getattr(mesh, "_volc_dx_mean", None)
-    if dx_mean is None:
-        dx_mean = float(mesh.dc_edge.mean().item())
-        mesh._volc_dx_mean = dx_mean
-    k_h = min(6.0e5, 0.08 * dx_mean * dx_mean / max(float(dt), 1.0))
+    # 4. Meridional Brewer-Dobson horizontal eddy diffusion of both SO2 and H2SO4 (stability-bounded by min dc_edge)
+    dx_min = getattr(mesh, "_volc_dx_min", None)
+    if dx_min is None:
+        dx_min = float(mesh.dc_edge.min().item())
+        mesh._volc_dx_min = dx_min
+    k_h = min(6.0e5, 0.15 * dx_min * dx_min / max(float(dt), 1.0))
     if k_h > 0.0:
         from aoba.scvt_dynamics import compute_scalar_laplacian_cell
 
-        lap_a = compute_scalar_laplacian_cell(mesh, a_new.unsqueeze(0)).squeeze(0)
-        a_new = torch.clamp(a_new + (k_h * float(dt)) * lap_a, min=0.0)
+        dt_f = float(dt)
+        n_sub = max(1, int(math.ceil((4.0 * k_h * dt_f) / max(0.25 * dx_min * dx_min, 1.0))))
+        dt_sub = dt_f / float(n_sub)
+        for _ in range(n_sub):
+            lap_s = compute_scalar_laplacian_cell(mesh, s_new.unsqueeze(0)).squeeze(0)
+            lap_a = compute_scalar_laplacian_cell(mesh, a_new.unsqueeze(0)).squeeze(0)
+            s_new = torch.clamp(s_new + (k_h * dt_sub) * lap_s, min=0.0)
+            a_new = torch.clamp(a_new + (k_h * dt_sub) * lap_a, min=0.0)
 
     vs.so2_strat_kgm2 = s_new
     vs.h2so4_strat_kgm2 = a_new

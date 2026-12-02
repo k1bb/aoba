@@ -39,25 +39,47 @@ WEATH_RUNOFF_REF: float = 1.0e-5       # Reference runoff (~315 mm/yr) [kg m^-2 
 WEATH_CO2_REF_PPMV: float = 284.3      # Pre-industrial reference pCO2 [ppmv]
 WEATH_K_BASE_KGC_M2S: float = 6.5e-12  # Base silicate weathering C drawdown on bare wet land (~0.03 Pg C/yr global)
 
-# Dominant Berger (1978, Tables 1-4) & Laskar (2004) quasi-periodic orbital terms
-# Eccentricity terms: (amplitude, period_kyr, phase_rad at J2000)
-_ECC_TERMS: tuple[tuple[float, float, float], ...] = (
-    (0.0110, 405.0, 0.25),
-    (0.0087, 94.9, 1.85),
-    (0.0070, 123.8, 4.10),
-    (0.0053, 98.9, 0.90),
-    (0.0041, 131.2, 2.75),
+# Exact Berger (1978, JAS 35, 2362-2367, Table 4 & Table 2) orbital series (epoch 1950.0 CE)
+# e*sin(pi_tilde), e*cos(pi_tilde): (M_i, g_i [arcsec yr^-1], beta_i [deg at 1950.0])
+_BERGER78_ECC: tuple[tuple[float, float, float], ...] = (
+    (0.01860798, 4.2072050, 28.620089),
+    (0.01627522, 7.3460910, 193.788772),
+    (-0.01300660, 17.8572630, 308.307024),
+    (0.00988829, 17.2205460, 320.199637),
+    (-0.00336700, 16.8469330, 279.376984),
+    (0.00333077, 5.1990790, 87.195000),
+    (-0.00235400, 18.2308760, 349.129677),
+    (0.00140015, 26.2167580, 128.443387),
+    (0.00100700, 6.3591690, 154.143880),
+    (0.00085700, 16.2100160, 291.579597),
+    (0.00064990, 3.0651810, 114.512741),
+    (0.00059900, 16.5838290, 332.092251),
+    (0.00037800, 18.4939800, 296.414411),
+    (-0.00033700, 17.2098590, 145.769910),
+    (0.00027600, 18.8675930, 337.237063),
+    (0.00018200, 17.4255670, 152.092288),
+    (-0.00017400, 6.1860010, 126.839891),
+    (-0.00012400, 18.0173610, 210.667249),
+    (0.00001250, 0.6678630, 72.108838),
 )
-# Obliquity terms [deg]: (amplitude_deg, period_kyr, phase_rad)
-_OBL_TERMS: tuple[tuple[float, float, float], ...] = (
-    (0.684, 41.00, 4.40),
-    (0.186, 39.73, 1.25),
-    (0.145, 53.62, 5.10),
-    (0.118, 40.52, 2.10),
-    (0.088, 28.91, 3.60),
+# Obliquity terms [arcsec]: (A_i [arcsec], f_i [arcsec yr^-1], delta_i [deg at 1950.0])
+_BERGER78_OBL: tuple[tuple[float, float, float], ...] = (
+    (-2462.2214466, 31.609974, 251.9025),
+    (-857.3232075, 32.620504, 280.8325),
+    (-629.3231835, 24.172203, 128.3057),
+    (-414.2804924, 31.983787, 292.7252),
+    (-311.7632587, 44.828336, 15.3747),
+    (308.9408604, 30.973257, 263.7951),
+    (-162.5533601, 43.668246, 308.4258),
+    (-116.1077911, 32.246691, 240.0099),
+    (101.1189923, 30.599444, 222.9725),
+    (-67.6856209, 42.681324, 268.7809),
+    (24.9079067, 43.836462, 316.7998),
+    (22.5811241, 47.439436, 319.6024),
+    (-21.1648355, 63.219948, 143.8050),
+    (-15.6549876, 64.230478, 172.7351),
+    (15.3936813, 1.010530, 28.9300),
 )
-# Climatic precession periods [kyr] (dominant 23.7, 22.4, 19.0 kyr)
-_PREC_PERIOD_KYR: float = 21.74
 
 
 @dataclass
@@ -89,8 +111,11 @@ def step_silicate_weathering(
     *,
     volcanic_co2_pgc_yr: float = 0.03,
     accel_factor: float = 1.0,
+    co2_ppmv_override: float | None = None,
 ) -> float:
     """Advance silicate-weathering thermostat & return updated global atmospheric CO2 [ppmv]."""
+    if co2_ppmv_override is not None:
+        ws.co2_ppmv = max(float(co2_ppmv_override), 10.0)
     dev = area_cell.device
     dtype = area_cell.dtype
     is_icefree_land = (surf_type == SURF_LAND).to(dtype) * (1.0 - torch.clamp(f_snow_land, 0.0, 1.0))
@@ -142,15 +167,16 @@ def compute_milankovitch_orbital_params(t_kyr_from_j2000: float) -> tuple[float,
         Orbital eccentricity `e in [0.0005, 0.065]`, axial tilt `eps in [22.0, 24.6]` deg,
         and longitude of perihelion `varpi in [0, 360)` deg.
     """
-    t = float(t_kyr_from_j2000)
-    # Eccentricity centered on 0.028 with realistic J2000 value ~0.0167
-    e_raw = 0.0278 + sum(amp * math.cos(2.0 * math.pi * t / per + ph) for amp, per, ph in _ECC_TERMS)
-    ecc = max(0.0005, min(0.065, e_raw))
+    t = float(t_kyr_from_j2000) * 1000.0 + 50.0  # years relative to Berger (1978) 1950.0 CE epoch
+    es = sum(m * math.sin(math.radians(g * t / 3600.0 + b)) for m, g, b in _BERGER78_ECC)
+    ec = sum(m * math.cos(math.radians(g * t / 3600.0 + b)) for m, g, b in _BERGER78_ECC)
+    ecc = max(0.0005, min(0.065, math.hypot(es, ec)))
 
-    # Obliquity centered on 23.32 deg with realistic J2000 value ~23.44 deg
-    obl_raw = 23.320 + sum(amp * math.cos(2.0 * math.pi * t / per + ph) for amp, per, ph in _OBL_TERMS)
+    obl_raw = 23.320556 + sum(
+        (a / 3600.0) * math.cos(math.radians(f * t / 3600.0 + d)) for a, f, d in _BERGER78_OBL
+    )
     obl_deg = max(21.8, min(24.8, obl_raw))
 
-    # Longitude of perihelion advancing by 360 deg per ~21.74 kyr (J2000 ~ 283.0 deg)
-    varpi_deg = (283.0 + 360.0 * (t / _PREC_PERIOD_KYR)) % 360.0
+    psi_deg = (50.439273 * t) / 3600.0 + 3.392506
+    varpi_deg = (math.degrees(math.atan2(es, ec)) + psi_deg + 180.0) % 360.0
     return ecc, obl_deg, varpi_deg

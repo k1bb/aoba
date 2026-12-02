@@ -507,26 +507,26 @@ def step_explicit_bulk_lightning_and_lnox(
     vt_i = torch.where(q_i_pos > 1.0e-7, torch.clamp(0.45 * rho_fac, 0.05, 1.5), torch.zeros_like(q_i_pos))
 
     # Snow
-    n_s_mp = torch.clamp(3.0e6 * torch.pow(torch.clamp(m_s / (math.pi * RHO_SNOW * 3.0e6) + 1.0e-24, min=1.0e-24), 0.25), min=1.0)
+    n_s_mp = torch.clamp(3.0e6 * torch.pow(torch.clamp(m_s / (math.pi * _mp.RHO_SNOW * 3.0e6) + 1.0e-24, min=1.0e-24), 0.25), min=1.0)
     if n_s_prog is not None:
         n_s_v = torch.maximum(torch.clamp(rho_pos * n_s_prog, min=1.0), 0.65 * n_s_mp)
     else:
         n_s_v = n_s_mp
-    d_s = torch.clamp(torch.pow(6.0 * m_s / (math.pi * RHO_SNOW * n_s_v) + 1.0e-20, 1.0 / 3.0), 1.0e-4, 6.0e-3)
+    d_s = torch.clamp(torch.pow(6.0 * m_s / (math.pi * _mp.RHO_SNOW * n_s_v) + 1.0e-20, 1.0 / 3.0), 1.0e-4, 6.0e-3)
     vt_s = torch.where(q_s > 1.0e-7, torch.clamp(4.84 * torch.pow(d_s, 0.25) * rho_fac, 0.2, 3.0), torch.zeros_like(q_s))
 
     # Graupel
-    n_g_mp = torch.clamp(4.0e6 * torch.pow(torch.clamp(m_g / (math.pi * RHO_GRAUPEL * 4.0e6) + 1.0e-24, min=1.0e-24), 0.25), min=1.0)
+    n_g_mp = torch.clamp(4.0e6 * torch.pow(torch.clamp(m_g / (math.pi * _mp.RHO_GRAUPEL * 4.0e6) + 1.0e-24, min=1.0e-24), 0.25), min=1.0)
     if n_g_prog is not None:
         n_g_v = torch.maximum(torch.clamp(rho_pos * n_g_prog, min=1.0), 0.65 * n_g_mp)
     else:
         n_g_v = n_g_mp
-    d_g = torch.clamp(torch.pow(6.0 * m_g / (math.pi * RHO_GRAUPEL * n_g_v) + 1.0e-20, 1.0 / 3.0), 2.0e-4, 1.5e-2)
+    d_g = torch.clamp(torch.pow(6.0 * m_g / (math.pi * _mp.RHO_GRAUPEL * n_g_v) + 1.0e-20, 1.0 / 3.0), 2.0e-4, 1.5e-2)
     vt_g = torch.where(q_g > 1.0e-7, torch.clamp(94.5 * torch.pow(d_g, 0.5) * rho_fac, 0.5, 12.0), torch.zeros_like(q_g))
 
-    # Rain
-    d_r = torch.clamp(torch.pow(m_r / (math.pi * RHO_RAIN * 8.0e6) + 1.0e-24, 0.25), 1.0e-4, 5.0e-3)
-    vt_r = torch.where(q_r > 1.0e-7, torch.clamp(842.0 * torch.pow(d_r, 0.8) * rho_fac, 0.5, 10.0), torch.zeros_like(q_r))
+    # Rain (mass-weighted fall speed with Gamma(4.8)/6 = 2.9888)
+    d_r = torch.clamp(torch.pow(m_r / (math.pi * _mp.RHO_RAIN * 8.0e6) + 1.0e-24, 0.25), 1.0e-4, 5.0e-3)
+    vt_r = torch.where(q_r > 1.0e-7, torch.clamp(842.0 * 2.9888 * torch.pow(d_r, 0.8) * rho_fac, 0.5, 10.0), torch.zeros_like(q_r))
     vt_c = torch.zeros_like(q_c_pos)
 
     # 3. Non-inductive riming electrification (Takahashi, 1978; Sato et al., 2019, Sec. 2.1)
@@ -546,8 +546,13 @@ def step_explicit_bulk_lightning_and_lnox(
     r_gi = c_clump * REBOUND_FRAC_GI * (0.25 * math.pi) * ((d_g + d_i) ** 2) * torch.abs(vt_g - vt_i) * n_g_v * n_i_v * active_g * active_i
     r_gs = c_clump * REBOUND_FRAC_GI * (0.25 * math.pi) * ((d_g + d_s) ** 2) * torch.abs(vt_g - vt_s) * n_g_v * n_s_v * active_g * active_s
 
-    dq_i_sep = torch.clamp(-dt_chg * r_gi * dq_coll, -Q_CHG_CLAMP_C_M3, Q_CHG_CLAMP_C_M3)
-    dq_s_sep = torch.clamp(-dt_chg * r_gs * dq_coll, -Q_CHG_CLAMP_C_M3, Q_CHG_CLAMP_C_M3)
+    dq_i_raw = -dt_chg * r_gi * dq_coll
+    dq_s_raw = -dt_chg * r_gs * dq_coll
+    dq_g_raw = -(dq_i_raw + dq_s_raw)
+    peak_q = torch.maximum(torch.abs(dq_i_raw), torch.maximum(torch.abs(dq_s_raw), torch.abs(dq_g_raw)))
+    sc_q = torch.clamp(Q_CHG_CLAMP_C_M3 / torch.clamp(peak_q, min=1.0e-30), max=1.0)
+    dq_i_sep = dq_i_raw * sc_q
+    dq_s_sep = dq_s_raw * sc_q
     dq_g_sep = -(dq_i_sep + dq_s_sep)  # exact conservation of zero net charge creation!
 
     # 3b. Simultaneous conservative periodic horizontal donor-cell advection before charging + vertical sweep
