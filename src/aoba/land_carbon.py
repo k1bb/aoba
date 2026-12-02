@@ -214,7 +214,7 @@ def init_land_carbon_state(
     hc = torch.clamp(h_canopy_init.to(dev, dtype=dtype), min=0.0) * is_land
 
     # Map-free allometric initialization (no biome/PFT maps)
-    c_leaf = (0.06 * lai) * is_land
+    c_leaf = (0.085 * lai) * is_land
     c_root = (0.08 * lai + 0.05 * hc) * is_land
     c_wood = (0.45 * torch.pow(hc, 1.3)) * is_land
     c_lit_fast = (0.25 * lai) * is_land
@@ -377,9 +377,25 @@ def _sync_lai_and_shed_excess_leaf(
     lma_eff = 0.045 + 0.055 * fevg_c
     relax_lc = -math.expm1(-float(dt) / (15.0 * 86400.0))
 
-    # Shed excess leaf C into fast litter when EEO LAI drops (e.g., autumn senescence or drought)
+    # NSC root-reserve remobilization during spring/wet-season leaf flush (strict C & N conservation)
     c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
-    d_c_shed = relax_lc * torch.clamp(c_leaf_cur - lma_eff * torch.clamp(bio.lai, min=0.0), min=0.0) * is_land_f
+    c_target_bio = lma_eff * torch.clamp(bio.lai, min=0.0)
+    relax_day = -math.expm1(-float(dt) / 86400.0)
+    d_c_flush = torch.minimum(
+        relax_lc * torch.clamp(c_target_bio - c_leaf_cur, min=0.0),
+        0.025 * relax_day * torch.clamp(lc.c_root, min=0.0),
+    ) * is_land_f
+    lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, d_c_flush, lc.c_leaf_comp)
+    lc.c_root, lc.c_root_comp = _kahan_add(lc.c_root, -d_c_flush, lc.c_root_comp)
+    if enable_nitrogen and lc.n_leaf is not None and lc.n_root is not None:
+        assert lc.n_leaf_comp is not None and lc.n_root_comp is not None
+        d_n_flush = torch.minimum(d_c_flush / 30.0, 0.50 * torch.clamp(lc.n_root, min=0.0)) * is_land_f
+        lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, d_n_flush, lc.n_leaf_comp)
+        lc.n_root, lc.n_root_comp = _kahan_add(lc.n_root, -d_n_flush, lc.n_root_comp)
+    c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
+
+    # Shed excess leaf C into fast litter when EEO LAI drops (e.g., autumn senescence or drought)
+    d_c_shed = relax_lc * torch.clamp(c_leaf_cur - 1.10 * c_target_bio, min=0.0) * is_land_f
     if enable_nitrogen and lc.n_leaf is not None and lc.n_lit_fast is not None and lc.n_root is not None:
         n_leaf_cur = torch.clamp(lc.n_leaf, min=0.0)
         d_n_shed = torch.where(

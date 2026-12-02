@@ -119,6 +119,7 @@ DECID_FLUSH_DAYS: float = 25.0     # Deciduous seasonal canopy-flush photosynthe
 EVG_OFFSEASON_RESP25: float = 18.0 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 233.15   # Deep supercooling winter frost-damage threshold (-40 degC) [K]
 EVG_FROST_COST: float = 10.0       # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
+EVG_DROUGHT_COST: float = 14.0     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
 
 # ---------------------------------------------------------------------------
@@ -1590,6 +1591,7 @@ def update_daily_lai_root_height(
     # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
+    drought_pen = EVG_DROUGHT_COST * torch.sigmoid(5.0 * (ai - 2.0)) * (1.0 - f_gsl)
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)
@@ -1600,6 +1602,7 @@ def update_daily_lai_root_height(
         - EVG_OFFSEASON_RESP25 * f_resp_off * (1.0 - f_gsl)
         - frost_pen
         - tundra_pen
+        - drought_pen
     )
     f_evg_target = torch.sigmoid(4.0 * (g_evg - g_dec) / max(c_dec, 1.0))
     f_crop_eff = torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else None

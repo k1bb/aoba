@@ -46,7 +46,7 @@ DMS_SC_C: float = 6.0438
 DMS_SC_D: float = -0.11645
 DMS_SC_E: float = 0.00094743
 DMS_KW_COEFF: float = 6.97e-7      # Wanninkhof (2014) transfer prefactor [m s^-1 / (m/s)^2]
-DMS_TO_SO4_YIELD: float = 0.75     # Molar yield of nss-SO4 from oxidized DMS [-]
+DMS_TO_SO4_YIELD: float = 0.35     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
 SO4_V_DRY: float = 0.0015          # Sulfate dry deposition velocity [m s^-1]
@@ -100,8 +100,8 @@ LW_K_ABS_SO4: float = 120.0
 LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
-# Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Tunved et al., 2006)
-BVOC_SOA_BASE_KGM2S: float = 4.5e-11  # Base SOA mass source at 30 C, full canopy, bright PAR (~50-75 Tg SOA/yr)
+# Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
+BVOC_SOA_BASE_KGM2S: float = 1.1e-10  # Base SOA mass source at 30 C, full canopy, bright PAR (~100-130 Tg SOA/yr)
 
 
 @dataclass
@@ -221,8 +221,8 @@ def compute_arg00_ccn_m3(
     c_bc = rho_d * torch.clamp(q_bc, min=0.0) * f_phil
     modes: list[tuple[torch.Tensor, float, float, float, float]] = [
         (c_ss, 1.10, 5.0e-7, 2.0, 2165.0),
-        (c_so4, 0.65, 5.0e-8, 1.8, 1770.0),
-        (c_oc, 0.14, 5.5e-8, 1.8, 1400.0),
+        (c_so4, 0.65, 7.0e-8, 1.8, 1770.0),
+        (c_oc, 0.16, 4.5e-8, 1.8, 1400.0),
         (c_bc, 0.10, 4.0e-8, 1.8, 1800.0),
     ]
     if q_dust is not None:
@@ -652,15 +652,15 @@ def step_natural_aerosols_column(
         pres_3d=pres_3d,
         w_eff=w_eff,
     )
-    # Represent subgrid convective cloud-base CCN lofting above the host-grid PBL (5 km scale height;
+    # Represent subgrid convective cloud-base CCN lofting above the host-grid PBL (6.5 km scale height;
     # Twomey 1959; Andreae 2009) plus free-tropospheric new-particle background nucleation floor.
     z_rel = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
     if z_rel.ndim == 1:
         z_rel = z_rel.unsqueeze(1)
     pbl_w = (z_rel <= 1200.0).to(ccn_3d.dtype)
     ccn_pbl = (ccn_3d * pbl_w).sum(dim=0, keepdim=True) / torch.clamp(pbl_w.sum(dim=0, keepdim=True), min=1.0)
-    ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 5000.0, min=0.0, max=20.0))
-    ccn_3d_eff = torch.clamp(torch.maximum(ccn_3d, ccn_loft) + 1.5e7, min=2.0e7, max=5.0e9)
+    ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 6500.0, min=0.0, max=20.0))
+    ccn_3d_eff = torch.clamp(torch.maximum(ccn_3d, ccn_loft) + 1.0e7, min=1.5e7, max=5.0e9)
     aero.ccn_aero_3d_m3 = ccn_3d_eff
     aero.ccn_aero_m3 = ccn_pbl.squeeze(0)
     aero.inp_bc_3d = torch.clamp(aero.q_bc * 5.0e8, min=0.0, max=2.0)

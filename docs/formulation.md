@@ -665,7 +665,7 @@ Independently prognoses all 6 classes (11 variables) including rain $(q_r, n_r)$
 
 $$
 \begin{aligned}
-C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(1350\left(\frac{\max(\Delta x,\,50)}{50}\right)^{0.5254},\ 1350,\ 6\times 10^4\right), \\
+C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(1350\left(\frac{\max(\Delta x,\,50)}{50}\right)^{0.815},\ 1350,\ 1.2\times 10^5\right), \\
 k_{\mathrm{auto}} &= C_{\mathrm{KK00,6c}}(\Delta x)\,q_c^{1.47}\,N_c^{-1.79}, \qquad k_{\mathrm{accr}} = 67\,q_r^{1.15}\,q_c^{0.15}, \\
 k_{\mathrm{rime}} &= 0.6\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \\
 k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
@@ -730,7 +730,7 @@ $$
 
 #### 5.6.2 Explicit Bulk Cloud Electrification & Discharge Scheme (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 3.0\times 10^{-14}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(2.0\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.8,\ 4.0)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform drizzle charging while isolating vigorous convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
+In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 4.5\times 10^{-14}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 0.6\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(1.0\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.5,\ 3.0)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform drizzle charging while isolating vigorous convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
 
 $$
 \begin{aligned}
@@ -763,7 +763,7 @@ Per-species volumetric space-charge density is capped at the physical thundersto
 
 $$
 \begin{aligned}
-E_{\mathrm{crit}} &= E_{\mathrm{crit},0}\left(\frac{\Delta x_{\mathrm{ref}}}{\Delta x_{\mathrm{eff}}}\right)^{0.20}\max\!\left(\frac{\rho_d}{\rho_0},\ 0.05\right), \\
+E_{\mathrm{crit}} &= E_{\mathrm{crit},0}\left(\frac{\Delta x_{\mathrm{ref}}}{\Delta x_{\mathrm{eff}}}\right)^{0.25}\max\!\left(\frac{\rho_d}{\rho_0},\ 0.05\right), \\
 \Delta\rho_{q,s}^{\mathrm{neut}} &= -f_{\mathrm{vox}}\,\rho_{q,s}, \qquad f_{\mathrm{vox}} = \begin{cases}
 f_{\mathrm{neut}}, & \text{CG discharge}, \\
 f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_+}, & \text{IC and }\rho_q > 0, \\
@@ -1202,12 +1202,12 @@ c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c
 \end{aligned} \tag{7.27}
 $$
 
-Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), and 25-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$:
+Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), arid dry-season hydraulic-embolism maintenance penalty ($C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$ rising smoothly above aridity index $\mathrm{AI} = 2.0$; Choat et al., 2012), and 25-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$:
 
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 32\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 18\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(95 - A_{0,\mathrm{yr}})\big), \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 18\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
 g_{\mathrm{dec}} &= \left(1 - \frac{25}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)
 \end{aligned} \tag{7.28}
@@ -1403,12 +1403,14 @@ $$
 \end{aligned} \tag{7.44}
 $$
 
-The 15-day EMA nitrogen sufficiency $\phi_N$ feeds back into both Eq. (7.42) ($f_{\mathrm{root}}$) and Eq. (7.29) ($z_{\mathrm{eff}}$). When phenological senescence lowers EEO leaf area index $L$ below the carbon-equivalent canopy $C_l / \mathrm{LMA}_{\mathrm{eff}}$ ($\mathrm{LMA}_{\mathrm{eff}} = 0.045 + 0.055\,f_{\mathrm{evg}}$), excess leaf carbon sheds into fast litter $C_{lf}$ over $\tau_{\mathrm{shed}} = 15\ \mathrm{d}$ with proportional foliar nitrogen resorption ($f_{\mathrm{ret},l} = 0.50$ into root nitrogen $N_r$ and $1 - f_{\mathrm{ret},l}$ into $N_{lf}$), while prognostic leaf carbon imposes a downward-only cap on $L$:
+The 15-day EMA nitrogen sufficiency $\phi_N$ feeds back into both Eq. (7.42) ($f_{\mathrm{root}}$) and Eq. (7.29) ($z_{\mathrm{eff}}$). During spring or wet-season leaf flush ($C_l < \mathrm{LMA}_{\mathrm{eff}}\,L$, with $\mathrm{LMA}_{\mathrm{eff}} = 0.045 + 0.055\,f_{\mathrm{evg}}$), non-structural carbohydrates and nitrogen remobilize conservatively from fine-root storage ($C_r \to C_l$, $N_r \to N_l$) at daily rate bounded by $0.025(1 - e^{-\Delta t / 1\ \mathrm{d}})C_r$. Conversely, when phenological senescence lowers $L$ such that $C_l > 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L$, excess leaf carbon sheds into fast litter $C_{lf}$ over $\tau_{\mathrm{shed}} = 15\ \mathrm{d}$ with proportional foliar nitrogen resorption ($f_{\mathrm{ret},l} = 0.50$ into root nitrogen $N_r$ and $1 - f_{\mathrm{ret},l}$ into $N_{lf}$), while prognostic leaf carbon imposes a downward-only cap on $L$:
 
 $$
 \begin{aligned}
-\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l - \mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \\
-\Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l}N_l, \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
+\Delta C_{\mathrm{flush}} &= \min\!\Big[\big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(\mathrm{LMA}_{\mathrm{eff}}\,L - C_l,\ 0\big),\ 0.025\big(1 - e^{-\Delta t / 1\ \mathrm{d}}\big)C_r\Big], \\
+\Delta N_{\mathrm{flush}} &= \min\!\left(\frac{\Delta C_{\mathrm{flush}}}{30.0},\ 0.50\,N_r\right), \qquad C_l' = C_l + \Delta C_{\mathrm{flush}}, \\
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \\
+\Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l'}N_l', \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l' - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
 \end{aligned} \tag{7.44b}
 $$
 
@@ -2108,13 +2110,13 @@ $$
 
 ### 10.4 Four Natural Aerosols: Sea Salt, DMS Sulfate, Wildfire BC/OC & BVOC SOA (`src/aoba/aerosols.py`)
 
-Four 3D aerosol tracers ($q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$) advance via SCVT FCT transport and a fused 4-species column GPU kernel. Sea-salt emission $F_{\mathrm{ss}}$ (Jaeglé et al., 2011; Gong, 2003), marine DMS-derived non-sea-salt sulfate $F_{\mathrm{SO_4}}$ (Kloster et al., 2006; Wanninkhof, 2014; diagnosing $[\mathrm{DMS}]_w$ from FlexPFT chlorophyll with oxidation yield $Y_{\mathrm{SO_4}} = 0.75$), and forest BVOC-derived secondary organic aerosol $F_{\mathrm{SOA}}$ (Guenther et al., 2012 MEGAN; added to OC) are given below, while wildfire BC and OC are injected directly from SPITFIRE:
+Four 3D aerosol tracers ($q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$) advance via SCVT FCT transport and a fused 4-species column GPU kernel. Sea-salt emission $F_{\mathrm{ss}}$ (Jaeglé et al., 2011; Gong, 2003), marine DMS-derived non-sea-salt sulfate $F_{\mathrm{SO_4}}$ (Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; diagnosing $[\mathrm{DMS}]_w$ from FlexPFT chlorophyll with particle-forming yield $Y_{\mathrm{SO_4}} = 0.35$), and forest BVOC-derived secondary organic aerosol $F_{\mathrm{SOA}}$ (Guenther et al., 2012 MEGAN; Hallquist et al., 2009; added to OC) are given below, while wildfire BC and OC are injected directly from SPITFIRE:
 
 $$
 \begin{aligned}
 f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \\
 F_{\mathrm{ss}} &= f_{\mathrm{open}}\cdot 2.5\times 10^{-13}\,f_{\mathrm{SST}}(T_c)\,u_{10}^{3.41}, \\
-F_{\mathrm{SOA}} &= \mathbb{I}_{\mathrm{land}}\cdot 4.5\times 10^{-11}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
+F_{\mathrm{SOA}} &= \mathbb{I}_{\mathrm{land}}\cdot 1.1\times 10^{-10}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
 \end{aligned} \tag{10.4}
 $$
 
@@ -2140,12 +2142,12 @@ $$
 z_{\mathrm{plume}} = \begin{cases} 0, & I_B \le 10\ \mathrm{kW\ m^{-1}}, \\ \operatorname{clamp}\!\left(300 + 220\sqrt{I_B / 100},\ 300,\ 3500\right)\ \mathrm{m}, & I_B > 10\ \mathrm{kW\ m^{-1}} \end{cases} \tag{10.4b}
 $$
 
-Local 3D hygroscopic concentrations (sea salt with mass-median modal radius $r_{g,\mathrm{ss}} = 0.50\ \mu\mathrm{m}$ representing total film-plus-jet sea-salt mass, sulfate, organic carbon, and optional mineral dust) diagnose raw boundary-layer and free-tropospheric ARG00 CCN $N_{\mathrm{CCN,raw}}(z)$. To represent unresolved subgrid CRM convective updraft lofting of sub-cloud aerosols above the host-grid planetary boundary layer ($z_{\mathrm{PBL}} = 1200\ \mathrm{m}$), PBL-mean CCN $N_{\mathrm{CCN,PBL}}$ is lofted upward with vertical scale height $H_{\mathrm{loft}} = 5000\ \mathrm{m}$ alongside a background free-tropospheric new-particle nucleation floor $N_{\mathrm{CCN,bg}} = 15\ \mathrm{cm^{-3}}$, feeding Eq. (5.9) across both `two_moment` and `six_class_2m` microphysics while local 3D black-carbon mixing ratio diagnoses INP enhancement $f_{\mathrm{BC,INP}}(z)$ (Eq. 5.10) and exact column mass-budget closure yields the BC surface deposition flux $D_{\mathrm{BC}}$ for SNICAR snow darkening:
+Local 3D hygroscopic concentrations (sea salt with mass-median modal radius $r_{g,\mathrm{ss}} = 0.50\ \mu\mathrm{m}$ representing total film-plus-jet sea-salt mass, accumulation-mode sulfate with $r_{g,\mathrm{SO_4}} = 70\ \mathrm{nm}$ and $\kappa_{\mathrm{SO_4}} = 0.65$, oxygenated biogenic/fire organic carbon with $r_{g,\mathrm{OC}} = 45\ \mathrm{nm}$ and $\kappa_{\mathrm{OC}} = 0.16$, aged hydrophilic BC, and optional mineral dust) diagnose raw boundary-layer and free-tropospheric ARG00 CCN $N_{\mathrm{CCN,raw}}(z)$. To represent unresolved subgrid CRM convective updraft lofting of sub-cloud aerosols above the host-grid planetary boundary layer ($z_{\mathrm{PBL}} = 1200\ \mathrm{m}$), PBL-mean CCN $N_{\mathrm{CCN,PBL}}$ is lofted upward with vertical scale height $H_{\mathrm{loft}} = 6500\ \mathrm{m}$ alongside a background free-tropospheric new-particle nucleation floor $N_{\mathrm{CCN,bg}} = 10\ \mathrm{cm^{-3}}$, feeding Eq. (5.9) across both `two_moment` and `six_class_2m` microphysics while local 3D black-carbon mixing ratio diagnoses INP enhancement $f_{\mathrm{BC,INP}}(z)$ (Eq. 5.10) and exact column mass-budget closure yields the BC surface deposition flux $D_{\mathrm{BC}}$ for SNICAR snow darkening:
 
 $$
 \begin{aligned}
 N_{\mathrm{CCN,PBL}} &= \frac{\sum_{z_k \le 1200\ \mathrm{m}} N_{\mathrm{CCN,raw}}(z_k)}{\max\!\big(\sum_{z_k \le 1200\ \mathrm{m}} 1,\ 1\big)}, \\
-N_{\mathrm{CCN,eff}}(z) &= \operatorname{clamp}\!\left(\max\!\Big(N_{\mathrm{CCN,raw}}(z),\ N_{\mathrm{CCN,PBL}}\,e^{-z / H_{\mathrm{loft}}}\Big) + N_{\mathrm{CCN,bg}},\ 2\times 10^7,\ 5\times 10^9\right)\ [\mathrm{m^{-3}}]
+N_{\mathrm{CCN,eff}}(z) &= \operatorname{clamp}\!\left(\max\!\Big(N_{\mathrm{CCN,raw}}(z),\ N_{\mathrm{CCN,PBL}}\,e^{-z / H_{\mathrm{loft}}}\Big) + N_{\mathrm{CCN,bg}},\ 1.5\times 10^7,\ 5\times 10^9\right)\ [\mathrm{m^{-3}}]
 \end{aligned} \tag{10.4d}
 $$
 
