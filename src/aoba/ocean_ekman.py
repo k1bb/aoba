@@ -169,7 +169,12 @@ def step_ekman_ocean_voronoi(
             cor_sw = (w_trisk * eta_pair * u_cur[ep_idx]).sum(dim=-1)
 
             h_e = torch.clamp(0.5 * (h_cur[c0] + h_cur[c1]), min=20.0)
-            pgf_sw = -G_PRIME_OCN * ((h_cur[c1] - h_cur[c0]) / mesh.dc_edge)
+            area_e_sw = 0.5 * mesh.dc_edge * mesh.dv_edge
+            ke_edge = area_e_sw * (u_cur * u_cur)
+            valid_ce = (mesh.edge_sign_on_cell != 0.0).to(u_cur.dtype)
+            ke_cell = (0.5 * (ke_edge[mesh.edges_on_cell] * valid_ce).sum(dim=-1) / mesh.area_cell) * is_ocean_f
+            grad_ke = (ke_cell[c1] - ke_cell[c0]) / mesh.dc_edge
+            pgf_sw = -grad_ke - G_PRIME_OCN * ((h_cur[c1] - h_cur[c0]) / mesh.dc_edge)
             wind_acc = tau_n_e / (C.RHO_SEAWATER * h_e)
             lap_u_sw, _ = compute_vector_laplacian_edge(mesh, u_cur)
 
@@ -217,22 +222,25 @@ def step_ekman_ocean_voronoi(
     w_ek = compute_scvt_divergence(mesh, m1_edge) * is_ocean_f
     ocn.w_ekman = w_ek
 
-    # 2. Flux-form upwind heat transport for Layer 1 (+m1_edge) and variable-thickness Layer 2 (+m2_edge)
+    # 2. Anomaly-form flux-form upwind heat transport for Layer 1 and variable-thickness Layer 2
     t1 = sfc.t_ocean_ml
     t2 = ocn.t_sub_ml
+    t_ref = C.T_FREEZE
+    t1_a = t1 - t_ref
+    t2_a = t2 - t_ref
 
-    f1_adv = torch.clamp(m1_edge, min=0.0) * t1[c0] + torch.clamp(m1_edge, max=0.0) * t1[c1]
-    f2_adv = torch.clamp(m2_edge, min=0.0) * t2[c0] + torch.clamp(m2_edge, max=0.0) * t2[c1]
+    f1_adv = torch.clamp(m1_edge, min=0.0) * t1_a[c0] + torch.clamp(m1_edge, max=0.0) * t1_a[c1]
+    f2_adv = torch.clamp(m2_edge, min=0.0) * t2_a[c0] + torch.clamp(m2_edge, max=0.0) * t2_a[c1]
 
-    # Vertical upwind temperature across base of mixed layer: T_2 if upwelling (W_E > 0), T_1 if downwelling
-    t_vert = torch.where(w_ek >= 0.0, t2, t1)
+    # Vertical upwind temperature anomaly across base of mixed layer: T_2' if upwelling, T_1' if downwelling
+    t_vert_a = torch.where(w_ek >= 0.0, t2_a, t1_a)
 
     # 3. Horizontal mesoscale eddy diffusion with zero-flux coastal Neumann boundary condition
     f1_diff = -C.RHO_SEAWATER * h1_e * KAPPA_OCN_HORIZ * ((t1[c1] - t1[c0]) / mesh.dc_edge) * mask_edge
     f2_diff = -C.RHO_SEAWATER * h2_edge * KAPPA_OCN_HORIZ * ((t2[c1] - t2[c0]) / mesh.dc_edge) * mask_edge
 
-    div_q1 = C.CP_SEAWATER * (compute_scvt_divergence(mesh, f1_adv + f1_diff) - w_ek * t_vert)
-    div_q2 = C.CP_SEAWATER * (compute_scvt_divergence(mesh, f2_adv + f2_diff) + w_ek * t_vert)
+    div_q1 = C.CP_SEAWATER * (compute_scvt_divergence(mesh, f1_adv + f1_diff) - w_ek * t_vert_a)
+    div_q2 = C.CP_SEAWATER * (compute_scvt_divergence(mesh, f2_adv + f2_diff) + w_ek * t_vert_a)
 
     # Weak vertical diapycnal mixing between Layer 1 and Layer 2
     q_diap = C.CP_SEAWATER * C.RHO_SEAWATER * KAPPA_OCN_VERT * (t2 - t1)
@@ -253,19 +261,20 @@ def step_ekman_ocean_voronoi(
         ocn.t2_comp = torch.zeros_like(t2)
 
     dt1 = (dt / c1_cap) * (-div_q1 + q_diap - q_calve)
-    # Variable-thickness Layer-2 enthalpy update: h2_new * T2_new = h2_old * T2_old + dt * RHS_2 / (rho_w * c_p)
-    dt2 = ((h2_old - h2_new) * t2 + (dt / (C.CP_SEAWATER * C.RHO_SEAWATER)) * (-div_q2 - q_diap)) / h2_new
+    # Variable-thickness Layer-2 anomaly enthalpy update matching total layer-2 volume change
+    dt2 = ((h2_old - h2_new) * t2_a + (dt / (C.CP_SEAWATER * C.RHO_SEAWATER)) * (-div_q2 - q_diap)) / h2_new
     t1_next, comp1 = _kahan_add(t1, dt1, ocn.t1_comp)
     t2_next, comp2 = _kahan_add(t2, dt2, ocn.t2_comp)
 
-    # If dynamic advection cools mixed layer below seawater freezing point, form sea ice conservatively!
-    freeze_excess = torch.where(is_ocean, torch.clamp(C.T_FREEZE_OCEAN - t1_next, min=0.0), torch.zeros_like(t1))
-    dm_ice = (c1_cap * freeze_excess) / C.L_F0
-    t1_final = t1_next + freeze_excess
-    t2_final = torch.clamp(t2_next, min=C.T_FREEZE_OCEAN)
+    # If dynamic advection cools Layer 1 or Layer 2 below freezing, form sea ice conservatively!
+    freeze1_excess = torch.where(is_ocean, torch.clamp(C.T_FREEZE_OCEAN - t1_next, min=0.0), torch.zeros_like(t1))
+    freeze2_excess = torch.where(is_ocean, torch.clamp(C.T_FREEZE_OCEAN - t2_next, min=0.0), torch.zeros_like(t2))
+    dm_ice = (c1_cap * freeze1_excess + c2_cap_new * freeze2_excess) / C.L_F0
+    t1_final = t1_next + freeze1_excess
+    t2_final = t2_next + freeze2_excess
 
-    ocn.t1_comp = torch.where(is_ocean & (freeze_excess == 0.0), comp1, torch.zeros_like(comp1))
-    ocn.t2_comp = torch.where(is_ocean & (t2_next >= C.T_FREEZE_OCEAN), comp2, torch.zeros_like(comp2))
+    ocn.t1_comp = torch.where(is_ocean & (freeze1_excess == 0.0), comp1, torch.zeros_like(comp1))
+    ocn.t2_comp = torch.where(is_ocean & (freeze2_excess == 0.0), comp2, torch.zeros_like(comp2))
     sfc.t_ocean_ml = torch.where(is_ocean, t1_final, sfc.t_ocean_ml)
     sfc.m_seaice = torch.where(is_ocean, sfc.m_seaice + dm_ice, sfc.m_seaice)
     ocn.t_sub_ml = torch.where(is_ocean, t2_final, ocn.t_sub_ml)

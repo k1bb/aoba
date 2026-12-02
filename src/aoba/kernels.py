@@ -1593,7 +1593,7 @@ def dispatch_seaice_itd_sync_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.T
     return run_seaice_itd_sync_metal(lib, **kwargs)
 
 
-def dispatch_seaice_evp_subcycle_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def dispatch_seaice_evp_subcycle_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_seaice_evp_subcycle_metal(lib, **kwargs)

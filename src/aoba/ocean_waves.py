@@ -111,27 +111,45 @@ def step_ocean_waves(
         k_sw_e = 0.5 * cg_e * torch.clamp(dc_e, min=SWELL_MFP_M)
         g_raw = w_open_e * k_sw_e * (dv_e / dc_e)  # [m^2 s^-1]
 
-        # Strict cell-wise CFL cap (sum_e dt*G_eff/A_i <= 0.45) guarantees positivity & exact energy conservation
-        # with zero Python loops and zero CPU-GPU syncs across all ocean glevels (G1..G8).
-        s_cell = torch.zeros_like(e_w)
+        # Subcycle swell diffusion against the mesh geometric CFL limit so wave energy propagates at
+        # physical group velocity c_g while preserving strict positivity and global conservation.
+        s_rate_max = getattr(mesh, "_swell_cfl_rate_max", None)
+        if s_rate_max is None:
+            cg_max = (C.GRAVITY * 22.0) / (4.0 * PI)
+            g_bound = (0.5 * cg_max * torch.clamp(dc_e, min=SWELL_MFP_M)) * (dv_e / dc_e)
+            s_bound = torch.zeros_like(e_w)
+            s_bound.scatter_add_(0, c0, g_bound / area_c[c0])
+            s_bound.scatter_add_(0, c1, g_bound / area_c[c1])
+            s_rate_max = float(s_bound.max().item())
+            setattr(mesh, "_swell_cfl_rate_max", s_rate_max)
+
         dt_f = float(dt)
-        s_cell.scatter_add_(0, c0, dt_f * g_raw / area_c[c0])
-        s_cell.scatter_add_(0, c1, dt_f * g_raw / area_c[c1])
+        n_sub = min(max(int(math.ceil((dt_f * s_rate_max) / 0.40)), 1), 32)
+        dt_sub = dt_f / float(n_sub)
+
+        s_cell = torch.zeros_like(e_w)
+        s_cell.scatter_add_(0, c0, dt_sub * g_raw / area_c[c0])
+        s_cell.scatter_add_(0, c1, dt_sub * g_raw / area_c[c1])
         s_edge_max = torch.maximum(s_cell[c0], s_cell[c1])
-        g_eff = g_raw / (1.0 + 2.2 * s_edge_max)
+        g_eff = torch.where(s_edge_max > 0.42, g_raw * (0.42 / torch.clamp(s_edge_max, min=0.42)), g_raw)
+        coeff_e = dt_sub * g_eff
 
-        flux_e = dt_f * g_eff * (e_w[c0] - e_w[c1])
-        flux_p = dt_f * g_eff * (p_w[c0] - p_w[c1])
+        e_cur = e_w
+        p_cur = p_w
+        for _ in range(n_sub):
+            flux_e = coeff_e * (e_cur[c0] - e_cur[c1])
+            flux_p = coeff_e * (p_cur[c0] - p_cur[c1])
+            de_c = torch.zeros_like(e_cur)
+            dp_c = torch.zeros_like(p_cur)
+            de_c.scatter_add_(0, c0, -flux_e / area_c[c0])
+            de_c.scatter_add_(0, c1, flux_e / area_c[c1])
+            dp_c.scatter_add_(0, c0, -flux_p / area_c[c0])
+            dp_c.scatter_add_(0, c1, flux_p / area_c[c1])
+            e_cur = (e_cur + de_c) * open_f
+            p_cur = (p_cur + dp_c) * open_f
 
-        de_c = torch.zeros_like(e_w)
-        dp_c = torch.zeros_like(p_w)
-        de_c.scatter_add_(0, c0, -flux_e / area_c[c0])
-        de_c.scatter_add_(0, c1, flux_e / area_c[c1])
-        dp_c.scatter_add_(0, c0, -flux_p / area_c[c0])
-        dp_c.scatter_add_(0, c1, flux_p / area_c[c1])
-
-        e_new = torch.clamp(e_w + de_c, min=0.0, max=400.0) * open_f
-        p_new = torch.clamp(p_w + dp_c, min=0.0) * open_f
+        e_new = torch.clamp(e_cur, min=0.0, max=400.0) * open_f
+        p_new = torch.clamp(p_cur, min=0.0) * open_f
         waves.hs_m = torch.sqrt(e_new)
         waves.tp_s = torch.where(
             e_new > 1.0e-4,

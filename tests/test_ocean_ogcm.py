@@ -221,9 +221,9 @@ def test_richardson_shear_and_topographic_tidal_mixing() -> None:
     # Build two identical oceans: one with strong vertical shear, one at rest
     ogcm_rest = init_ogcm_state(sfc, mesh, nz_ocn=12)
     ogcm_shear = init_ogcm_state(sfc, mesh, nz_ocn=12)
-    # Inject strong upper-thermocline vertical velocity shear (equatorial undercurrent style)
-    ogcm_shear.u_edge[2] = 0.60 * ogcm_shear.wet_e[2].to(torch.float32)
-    ogcm_shear.u_edge[3] = -0.60 * ogcm_shear.wet_e[3].to(torch.float32)
+    # Inject strong upper-thermocline zonal velocity shear (equatorial undercurrent style)
+    ogcm_shear.u_edge[2] = 0.85 * mesh.east_normal_edge * ogcm_shear.wet_e[2].to(torch.float32)
+    ogcm_shear.u_edge[3] = -0.85 * mesh.east_normal_edge * ogcm_shear.wet_e[3].to(torch.float32)
 
     zeros = torch.zeros(mesh.n_cells)
     sfc_rest = init_surface_state(mesh.surf_type, t_init=290.0)

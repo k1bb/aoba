@@ -2727,23 +2727,32 @@ kernel void seaice_itd_sync_col(
     float inv_vc = 1.0f / max(v_cur, 1.0e-6f);
     float dv_pos = max(dv, 0.0f);
     float dv_neg = min(dv, 0.0f);
+    // Hibler (1979) partitioning between open-water lateral frazil growth in Cat 0 (h0 = 0.25 m)
+    // and basal/congelation thickening across existing ice categories
+    float f_open = clamp(1.0f - a_tot_c, 0.0f, 1.0f);
+    float dv_lat = has_ice ? (dv_pos * f_open) : dv_pos;
+    float dv_cong = dv_pos - dv_lat;
 
     float a_n[5];
     float v_n[5];
     for (uint n = 0u; n < 5u; ++n) {
-        float wg = has_ice ? (a_c[n] * inv_at) : ((n == 0u) ? 1.0f : 0.0f);
+        float wg = has_ice ? (a_c[n] * inv_at) : 0.0f;
         float wm = has_ice ? (v_c[n] * inv_vc) : 0.0f;
-        float vn = max(v_c[n] + dv_pos * wg + dv_neg * wm, 0.0f);
+        float add_lat = (n == 0u) ? dv_lat : 0.0f;
+        float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
-        if (n == 0u && (!has_ice) && (v_target > 1.0e-6f)) {
-            an = clamp(vn / 0.25f, 0.0f, 1.0f);
+        if (n == 0u && dv_lat > 1.0e-9f) {
+            float da0 = min(dv_lat / 0.25f, has_ice ? f_open : 1.0f);
+            an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
             float mr = (v_c[n] > 1.0e-7f) ? clamp(vn / max(v_c[n], 1.0e-7f), 0.0f, 1.0f) : 1.0f;
             an *= mr;
         }
-        if (vn <= 1.0e-8f) {
+        if (vn <= 1.0e-12f) {
             an = 0.0f;
+        } else if (an <= 1.0e-11f) {
+            an = clamp(vn / 0.25f, 1.0e-12f, 1.0f);
         }
         a_n[n] = an;
         v_n[n] = vn;
@@ -2753,8 +2762,8 @@ kernel void seaice_itd_sync_col(
     float ao[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     float vo[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     for (uint n = 0u; n < 5u; ++n) {
-        if (a_n[n] > 1.0e-7f) {
-            float hn = v_n[n] / max(a_n[n], 1.0e-6f);
+        if (v_n[n] > 1.0e-12f) {
+            float hn = v_n[n] / max(a_n[n], 1.0e-12f);
             uint tgt = 0u;
             if (hn >= 0.60f) tgt = 1u;
             if (hn >= 1.40f) tgt = 2u;
@@ -2786,7 +2795,7 @@ kernel void seaice_itd_sync_col(
     }
 
     float v_sum = vo[0] + vo[1] + vo[2] + vo[3] + vo[4];
-    float sv = (v_sum > 1.0e-8f) ? (v_target / max(v_sum, 1.0e-8f)) : 1.0f;
+    float sv = (v_sum > 1.0e-12f) ? (v_target / max(v_sum, 1.0e-12f)) : 1.0f;
     for (uint n = 0u; n < 5u; ++n) {
         a_out[n * nc + c] = clamp(ao[n], 0.0f, 1.0f);
         v_out[n * nc + c] = vo[n] * sv;
@@ -2798,12 +2807,15 @@ kernel void seaice_evp_stress_cell(
     device const float* p_strength  [[buffer(1)]],  // [nc]
     device const float* is_ocn_f    [[buffer(2)]],  // [nc]
     device const int* eoc           [[buffer(3)]],  // [nc, max_eoc]
-    device const float* div_w       [[buffer(4)]],  // [nc, max_eoc]
-    device const float* inv_dc_e    [[buffer(5)]],  // [ne]
-    device float* s1_io             [[buffer(6)]],  // [nc]
-    device float* ss_io             [[buffer(7)]],  // [nc]
-    constant ulong4& u_dim          [[buffer(8)]],  // [nc, max_eoc, 0, 0]
-    constant float4& f_p0           [[buffer(9)]],  // [alpha_e, inv_1pa, e2_inv, delta_min]
+    device const float* w11         [[buffer(4)]],  // [nc, max_eoc]
+    device const float* w22         [[buffer(5)]],  // [nc, max_eoc]
+    device const float* w12         [[buffer(6)]],  // [nc, max_eoc]
+    device float* s1_io             [[buffer(7)]],  // [nc]
+    device float* s2_io             [[buffer(8)]],  // [nc]
+    device float* s12_io            [[buffer(9)]],  // [nc]
+    device float* ss_io             [[buffer(10)]], // [nc]
+    constant ulong4& u_dim          [[buffer(11)]], // [nc, max_eoc, 0, 0]
+    constant float4& f_p0           [[buffer(12)]], // [alpha_e, inv_1pa, e2_inv, delta_min]
     uint c                          [[thread_position_in_grid]])
 {
     uint nc = uint(u_dim.x);
@@ -2813,67 +2825,82 @@ kernel void seaice_evp_stress_cell(
     float ocn = is_ocn_f[c];
     if (ocn < 0.5f) {
         s1_io[c] = 0.0f;
+        s2_io[c] = 0.0f;
+        s12_io[c] = 0.0f;
         ss_io[c] = 0.0f;
         return;
     }
 
     uint base = c * max_eoc;
-    float div_u = 0.0f;
-    float u_abs[8];
-    float sum_u = 0.0f;
-    float sum_inv_dc = 0.0f;
+    float e11 = 0.0f;
+    float e22 = 0.0f;
+    float e12 = 0.0f;
     uint m_lim = min(max_eoc, 8u);
     for (uint m = 0u; m < m_lim; ++m) {
         uint e = uint(eoc[base + m]);
         float ue = u_cur[e];
-        div_u = fma(ue, div_w[base + m], div_u);
-        float ua = fabs(ue);
-        u_abs[m] = ua;
-        sum_u += ua;
-        sum_inv_dc += inv_dc_e[e];
+        e11 = fma(ue, w11[base + m], e11);
+        e22 = fma(ue, w22[base + m], e22);
+        e12 = fma(ue, w12[base + m], e12);
     }
-    float inv_m = 1.0f / float(m_lim);
-    float u_mean = sum_u * inv_m;
-    float dev_sum = 0.0f;
-    for (uint m = 0u; m < m_lim; ++m) {
-        dev_sum += fabs(u_abs[m] - u_mean);
-    }
-    float shear_est = (dev_sum * inv_m) * (sum_inv_dc * inv_m);
+
+    float eps_I = e11 + e22;
+    float eps_D = e11 - e22;
+    float eps_II = sqrt(eps_D * eps_D + 4.0f * e12 * e12);
 
     float alpha_e = f_p0.x;
     float inv_1pa = f_p0.y;
     float e2_inv = f_p0.z;
     float dmin = f_p0.w;
-    float delta = sqrt(div_u * div_u + e2_inv * shear_est * shear_est + dmin * dmin);
+    float delta_kin = sqrt(eps_I * eps_I + e2_inv * eps_II * eps_II);
+    float delta = delta_kin + dmin;
 
     float pstr = p_strength[c];
     float zeta = pstr / (2.0f * delta);
     float eta_v = zeta * e2_inv;
+    // Kreyscher (2000) pressure replacement P0 = P * delta_kin / (delta_kin + delta_min)
+    float s1_tgt = 2.0f * zeta * (eps_I - delta_kin);
+    float s2_tgt = 2.0f * eta_v * eps_D;
+    float s12_tgt = 2.0f * eta_v * e12;
 
-    float s1_raw = (s1_io[c] + alpha_e * (zeta * (div_u - delta))) * inv_1pa;
-    float ss_raw = (ss_io[c] + alpha_e * (eta_v * shear_est)) * inv_1pa;
-    s1_io[c] = min(max(s1_raw, -2.0f * pstr - 1.0f), 0.0f);
-    ss_io[c] = max(min(ss_raw, pstr + 1.0f), 0.0f);
+    float s1_raw = (s1_io[c] + alpha_e * s1_tgt) * inv_1pa;
+    float s2_raw = (s2_io[c] + alpha_e * s2_tgt) * inv_1pa;
+    float s12_raw = (s12_io[c] + alpha_e * s12_tgt) * inv_1pa;
+
+    float s1_c = min(max(s1_raw, -2.0f * pstr - 1.0f), 0.0f);
+    float ss_mag = sqrt(s2_raw * s2_raw + 4.0f * s12_raw * s12_raw);
+    float ss_cap = pstr + 1.0f;
+    float ss_scale = (ss_mag > ss_cap) ? (ss_cap / max(ss_mag, 1.0e-12f)) : 1.0f;
+    float s2_c = s2_raw * ss_scale;
+    float s12_c = s12_raw * ss_scale;
+
+    s1_io[c] = s1_c;
+    s2_io[c] = s2_c;
+    s12_io[c] = s12_c;
+    ss_io[c] = min(ss_mag, ss_cap);
 }
 
 kernel void seaice_evp_vel_s1_edge(
     device const float* u_cur       [[buffer(0)]],  // [ne]
     device const float* s1          [[buffer(1)]],  // [nc]
-    device const float* m_ice_e     [[buffer(2)]],  // [ne]
-    device const float* a_ice_e     [[buffer(3)]],  // [ne]
-    device const float* tau_air_e   [[buffer(4)]],  // [ne]
-    device const float* u_ocn_e     [[buffer(5)]],  // [ne]
-    device const float* grad_eta_e  [[buffer(6)]],  // [ne]
-    device const float* has_ice_e   [[buffer(7)]],  // [ne]
-    device const float* inv_dc_e    [[buffer(8)]],  // [ne]
-    device const int* c0            [[buffer(9)]],  // [ne]
-    device const int* c1            [[buffer(10)]], // [ne]
-    device const int* ep_idx        [[buffer(11)]], // [ne, max_trisk]
-    device const float* cor_w       [[buffer(12)]], // [ne, max_trisk]
-    device float* u_half_out        [[buffer(13)]], // [ne]
-    device float* f_ext_out         [[buffer(14)]], // [ne]
-    constant ulong4& u_dim          [[buffer(15)]], // [ne, max_trisk, 0, 0]
-    constant float4& f_p0           [[buffer(16)]], // [dt_e, u_cap, rho_sw_cw, gravity]
+    device const float* s2          [[buffer(2)]],  // [nc]
+    device const float* s12         [[buffer(3)]],  // [nc]
+    device const float* m_ice_e     [[buffer(4)]],  // [ne]
+    device const float* a_ice_e     [[buffer(5)]],  // [ne]
+    device const float* tau_air_e   [[buffer(6)]],  // [ne]
+    device const float* u_ocn_e     [[buffer(7)]],  // [ne]
+    device const float* grad_eta_e  [[buffer(8)]],  // [ne]
+    device const float* has_ice_e   [[buffer(9)]],  // [ne]
+    device const float* dw_c0       [[buffer(10)]], // [ne, 3]
+    device const float* dw_c1       [[buffer(11)]], // [ne, 3]
+    device const int* c0            [[buffer(12)]], // [ne]
+    device const int* c1            [[buffer(13)]], // [ne]
+    device const int* ep_idx        [[buffer(14)]], // [ne, max_trisk]
+    device const float* cor_w       [[buffer(15)]], // [ne, max_trisk]
+    device float* u_half_out        [[buffer(16)]], // [ne]
+    device float* f_ext_out         [[buffer(17)]], // [ne]
+    constant ulong4& u_dim          [[buffer(18)]], // [ne, max_trisk, 0, 0]
+    constant float4& f_p0           [[buffer(19)]], // [dt_e, u_cap, rho_sw_cw, gravity]
     uint e                          [[thread_position_in_grid]])
 {
     uint ne = uint(u_dim.x);
@@ -2898,7 +2925,13 @@ kernel void seaice_evp_vel_s1_edge(
     float uo = u_ocn_e[e];
     float uc = u_cur[e];
 
-    float f_int = 0.5f * ((s1[uint(c1[e])] - s1[uint(c0[e])]) * inv_dc_e[e]);
+    uint ic0 = uint(c0[e]);
+    uint ic1 = uint(c1[e]);
+    uint b3 = e * 3u;
+    float f_int = (
+        dw_c0[b3 + 0u] * s1[ic0] + dw_c0[b3 + 1u] * s2[ic0] + dw_c0[b3 + 2u] * s12[ic0]
+        + dw_c1[b3 + 0u] * s1[ic1] + dw_c1[b3 + 1u] * s2[ic1] + dw_c1[b3 + 2u] * s12[ic1]
+    );
     float f_ext = ai * tau_air_e[e] + f_int - mi * grav * grad_eta_e[e];
     f_ext_out[e] = f_ext;
 
@@ -3078,10 +3111,12 @@ kernel void ogcm_fct_edge(
     float q1_cur = qp[q_b + c1];
     float dq_dx_cur = (q1_cur - q0_cur) * inv_dc_e;
     float sx_dqdz_lo = 0.0f;
+    bool has_int_lo = false;
 
     for (uint k = 0u; k < nzo; ++k) {
         uint ke = k * ne + e;
         float sx_dqdz_hi = 0.0f;
+        bool has_int_hi = false;
         float q0_next = 0.0f;
         float q1_next = 0.0f;
         float dq_dx_next = 0.0f;
@@ -3099,6 +3134,7 @@ kernel void ogcm_fct_edge(
             if (full_redi) {
                 float wie_hi = wet_int_ef[ke];
                 if (wie_hi > 0.5f) {
+                    has_int_hi = true;
                     uint wc_int = k * nc;
                     float inv_dz0_hi = wet_int_cf[wc_int + c0] / dz_c_int[wc_int + c0];
                     float inv_dz1_hi = wet_int_cf[wc_int + c1] / dz_c_int[wc_int + c1];
@@ -3113,7 +3149,9 @@ kernel void ogcm_fct_edge(
             }
         }
 
-        float grad_eff = full_redi ? (dq_dx_cur + 0.5f * (sx_dqdz_hi + sx_dqdz_lo)) : dq_dx_cur;
+        // Zero boundary half-triad cross-term at k=0 (mixed layer) and partial-step bottom walls
+        float sx_lay = (full_redi && has_int_lo && has_int_hi) ? (0.5f * (sx_dqdz_hi + sx_dqdz_lo)) : 0.0f;
+        float grad_eff = dq_dx_cur + sx_lay;
         f_dif_out[f_b + ke] = (neg_kappa * h_e[ke]) * grad_eff;
 
         if (!has_next) break;
@@ -3121,6 +3159,7 @@ kernel void ogcm_fct_edge(
         q1_cur = q1_next;
         dq_dx_cur = dq_dx_next;
         sx_dqdz_lo = sx_dqdz_hi;
+        has_int_lo = has_int_hi;
     }
 }
 
@@ -3722,7 +3761,7 @@ kernel void ocean_bgc_column_col(
         float phyc_new = max(phyc_v + (dc_up - dc_pmort - dn_graze * c_to_n), 0.0f);
         float dc_mid = max(dc_v + (dc_pmort + dc_fecal + dc_zmort - dc_remin), 0.0f);
 
-        float dc_caco3_p = rain_ratio_caco3 * (dc_pmort + dc_fecal);
+        float dc_caco3_p = rain_ratio_caco3 * (dc_pmort + dc_fecal + dc_zmort);
         float dc_caco3_d = rain_ratio_caco3 * dc_remin;
         float d_dic = -dc_up + dc_zresp + dc_remin - dc_caco3_p + dc_caco3_d;
         float d_alk = -d_no3 - 2.0f * (dc_caco3_p - dc_caco3_d);
@@ -3737,9 +3776,11 @@ kernel void ocean_bgc_column_col(
         if (k == k_epc100) {
             epc_100 = (f_out_c * 1.0e-3f) * inv_dt;
         }
+        float bc_o2_step = 0.0f;
         if (is_bot) {
             float bn = f_out_n / hk;
             float bc = f_out_c / hk;
+            bc_o2_step = max(bc, 0.0f);
             float b_caco3 = rain_ratio_caco3 * bc;
             d_no3 += bn;
             d_dic += bc + b_caco3;
@@ -3779,9 +3820,7 @@ kernel void ocean_bgc_column_col(
             float o2_c = o2_comp_io[idx];
             float o2_cur = max(o2_v, 0.0f);
             float o2_prod = r_o2_c * max(npp_k, 0.0f) * dt;
-            float tc_k = clamp(t_raw - 273.15f, -2.0f, 40.0f);
-            float f_t_rem = exp(clamp(0.0693f * (tc_k - 20.0f), -2.0f, 2.0f));
-            float rem_c_k = (0.06f / 86400.0f) * f_t_rem * max(dc_k, 0.0f);
+            float rem_c_k = (max(dc_zresp, 0.0f) + max(dc_remin, 0.0f) + bc_o2_step) * inv_dt;
             float o2_dem_r = r_o2_c * rem_c_k;
             float f_ox = o2_cur / (o2_cur + 5.0f);
             float k_o2_loss = (o2_dem_r * f_ox) / max(o2_cur, 1.0e-4f);
@@ -3790,23 +3829,32 @@ kernel void ocean_bgc_column_col(
             {
                 float d_eff = do2_tot + o2_c;
                 float t = o2_v + d_eff;
-                o2_c = (fabs(o2_v) >= fabs(d_eff)) ? ((o2_v - t) + d_eff) : ((d_eff - t) + o2_v);
+                bool keep_cmp = (t >= 0.0f && t <= 500.0f);
+                o2_c = keep_cmp ? ((fabs(o2_v) >= fabs(d_eff)) ? ((o2_v - t) + d_eff) : ((d_eff - t) + o2_v)) : 0.0f;
                 o2_v = clamp(t, 0.0f, 500.0f);
             }
             o2_io[idx] = o2_v;
             o2_comp_io[idx] = o2_c;
 
-            // OMZ anaerobic denitrification (O2 < 20 mmol m^-3)
+            // OMZ anaerobic denitrification (O2 < 20 mmol m^-3): consumes NO3-, produces +1 eq Alk
             float omz_gate = clamp((20.0f - o2_v) / 20.0f, 0.0f, 1.0f);
             float no3_p2 = max(no3_v, 0.0f);
             float denit_r = 0.8f * o2_dem_r * (1.0f - f_ox) * omz_gate;
             float k_den = denit_r / max(no3_p2, 1.0e-4f);
             float dno3_den = no3_p2 * _aoba_neg_expm1_neg(clamp(k_den * dt, 0.0f, 10.0f));
             if (dno3_den > 0.0f) {
-                float d_eff = -dno3_den + no3_c;
-                float t = no3_v + d_eff;
-                no3_c = (fabs(no3_v) >= fabs(d_eff)) ? ((no3_v - t) + d_eff) : ((d_eff - t) + no3_v);
-                no3_v = max(t, 0.0f);
+                {
+                    float d_eff = -dno3_den + no3_c;
+                    float t = no3_v + d_eff;
+                    no3_c = (fabs(no3_v) >= fabs(d_eff)) ? ((no3_v - t) + d_eff) : ((d_eff - t) + no3_v);
+                    no3_v = max(t, 0.0f);
+                }
+                {
+                    float d_eff = dno3_den + alk_c;
+                    float t = alk_v + d_eff;
+                    alk_c = (fabs(alk_v) >= fabs(d_eff)) ? ((alk_v - t) + d_eff) : ((d_eff - t) + alk_v);
+                    alk_v = t;
+                }
             }
             float h_o2 = (k == 0u) ? max(h0_new, 10.0f) : hc_k;
             denit_acc += dno3_den * h_o2;
@@ -3900,7 +3948,7 @@ kernel void ocean_bgc_column_col(
     float k12s = k1s * k2s;
 
     float x = 0.794328f;
-    for (int it = 0; it < 7; ++it) {
+    for (int it = 0; it < 12; ++it) {
         float denom_c = x * x + k1s * x + k12s;
         float inv_dc = 1.0f / max(denom_c, 1.0e-12f);
         float carb_alk = ct * (k1s * x + 2.0f * k12s) * inv_dc;
@@ -3914,7 +3962,7 @@ kernel void ocean_bgc_column_col(
         float dwat = (-kws / (x * x) - 1.0f) * 1.0e-8f;
         float df_dx = min(dcarb + dbor + dwat, -1.0e-12f);
 
-        float st = clamp(f_val / df_dx, -0.5f * x, 0.5f * x);
+        float st = clamp(f_val / df_dx, -0.75f * x, 0.75f * x);
         x = clamp(x - st, 1.0e-3f, 1.0e4f);
     }
 
@@ -3926,7 +3974,7 @@ kernel void ocean_bgc_column_col(
     float ln_k0 = -60.2409f + 93.4517f / t100 + 23.3585f * log(t100)
         + s * (0.023517f - 0.023656f * t100 + 0.0047036f * t100 * t100);
     float k0 = max(exp(ln_k0), 1.0e-6f);
-    float pco2 = clamp((co2_star_kg / k0) * 1.0e6f, 20.0f, 4000.0f);
+    float pco2 = clamp((co2_star_kg / k0) * 1.0e6f, 20.0f, 50000.0f);
     float ph_tot = 8.0f - log(x) * 0.4342944819032518f;
 
     float ln_phi0 = -160.7333f + 215.4152f / t100 + 89.8920f * log(t100) - 1.47759f * t100 * t100
@@ -4296,13 +4344,18 @@ kernel void ogcm_baroclinic_f_fixed(
     device const float* h_e0_safe   [[buffer(7)]],   // [ne]
     device const float* wet_ef      [[buffer(8)]],   // [nzo, ne]
     device float* f_fixed           [[buffer(9)]],   // [nzo, ne]
-    constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nc, ne, 0]
-    constant float4& f_p            [[buffer(11)]],  // [inv_rho_sw, a_h, nu_4, 0]
+    device const float* u_cur       [[buffer(10)]],  // [nzo, ne]
+    device const float* w_vel       [[buffer(11)]],  // [nzo+1, nc]
+    device const float* dz_int_e    [[buffer(12)]],  // [nzo-1, ne]
+    device const float* wet_int_ef  [[buffer(13)]],  // [nzo-1, ne]
+    constant ulong4& u_dim          [[buffer(14)]],  // [nzo, nc, ne, has_vadv]
+    constant float4& f_p            [[buffer(15)]],  // [inv_rho_sw, a_h, nu_4, dt]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nc = uint(u_dim.y);
     uint ne = uint(u_dim.z);
+    bool has_vadv = (uint(u_dim.w) != 0u);
     if (gid >= nzo * ne) return;
     float w = wet_ef[gid];
     if (w <= 0.0f) {
@@ -4311,10 +4364,39 @@ kernel void ogcm_baroclinic_f_fixed(
     }
     uint k = gid / ne;
     uint e = gid - k * ne;
+    uint ic0 = uint(c0[e]);
+    uint ic1 = uint(c1[e]);
     float inv_rho = f_p.x;
-    float pgf = -inv_rho * (p_baroc[k * nc + uint(c1[e])] - p_baroc[k * nc + uint(c0[e])]) * inv_dc[e];
+    float pgf = -inv_rho * (p_baroc[k * nc + ic1] - p_baroc[k * nc + ic0]) * inv_dc[e];
     float visc = f_p.y * lap2_u[gid] - f_p.z * lap4_u[gid];
-    float ff = (pgf + visc) * w;
+    float vadv = 0.0f;
+    if (has_vadv && nzo > 1u) {
+        float dt_s = max(f_p.w, 1.0f);
+        float uk = u_cur[gid];
+        if (k + 1u < nzo) {
+            uint mid = k * ne + e;
+            if (wet_int_ef[mid] > 0.5f) {
+                float dz_dn = dz_int_e[mid];
+                float w_cap = 0.40f * dz_dn / dt_s;
+                float w_dn = clamp(0.5f * (w_vel[(k + 1u) * nc + ic0] + w_vel[(k + 1u) * nc + ic1]), -w_cap, w_cap);
+                if (w_dn > 0.0f) {
+                    vadv += w_dn * ((u_cur[(k + 1u) * ne + e] - uk) / dz_dn);
+                }
+            }
+        }
+        if (k > 0u) {
+            uint mid = (k - 1u) * ne + e;
+            if (wet_int_ef[mid] > 0.5f) {
+                float dz_up = dz_int_e[mid];
+                float w_cap = 0.40f * dz_up / dt_s;
+                float w_up = clamp(0.5f * (w_vel[k * nc + ic0] + w_vel[k * nc + ic1]), -w_cap, w_cap);
+                if (w_up < 0.0f) {
+                    vadv += w_up * ((uk - u_cur[(k - 1u) * ne + e]) / dz_up);
+                }
+            }
+        }
+    }
+    float ff = (pgf + visc + vadv) * w;
     if (k == 0u) {
         ff += (tau_n_e[e] * inv_rho / h_e0_safe[e]) * w;
     }
@@ -4594,18 +4676,28 @@ kernel void ogcm_tracer_vdiff_freeze_col(
         float ds_eff = ds_cons + sc_old;
         float S_new = Sk + ds_eff;
         float sc_new = (fabs(Sk) >= fabs(ds_eff)) ? ((Sk - S_new) + ds_eff) : ((ds_eff - S_new) + Sk);
-        if (wcf > 0.5f) S_new = clamp(S_new, 5.0f, 45.0f);
+        if (wcf > 0.5f && (S_new < 0.0f || S_new > 60.0f)) {
+            S_new = clamp(S_new, 0.0f, 60.0f);
+            sc_new = 0.0f;
+        }
 
         if (k == 0u) {
             float freeze_exc = max(t_frz_ocn - T_new, 0.0f);
             float h0_s = h0_frz[c];
             float dm_freeze = (cp_sw * rho_sw * h0_s * freeze_exc) / l_f0;
             T_new = T_new + freeze_exc;
+            if (freeze_exc > 0.0f) {
+                tc_new = 0.0f;
+            }
             float ds_brine = ((s_ref_psu - s_seaice) * dm_freeze) / (rho_sw * h0_s);
             float dsb_eff = ds_brine + sc_new;
             float S_br = S_new + dsb_eff;
             sc_new = (fabs(S_new) >= fabs(dsb_eff)) ? ((S_new - S_br) + dsb_eff) : ((dsb_eff - S_br) + S_new);
-            S_new = clamp(S_br, 5.0f, 45.0f);
+            if (S_br < 0.0f || S_br > 60.0f) {
+                S_br = clamp(S_br, 0.0f, 60.0f);
+                sc_new = 0.0f;
+            }
+            S_new = S_br;
 
             float T0_cl = max(T_new, t_frz_ocn);
             T_out[c] = T0_cl;
@@ -4916,7 +5008,10 @@ kernel void ogcm_pre_kpp_col(
     float d_eff_s = ds_sfc + sc0;
     float s0_cur = s0_prev + d_eff_s;
     sc0 = (fabs(s0_prev) >= fabs(d_eff_s)) ? ((s0_prev - s0_cur) + d_eff_s) : ((d_eff_s - s0_cur) + s0_prev);
-    s0_cur = clamp(s0_cur, 5.0f, 45.0f);
+    if (s0_cur < 0.0f || s0_cur > 60.0f) {
+        s0_cur = clamp(s0_cur, 0.0f, 60.0f);
+        sc0 = 0.0f;
+    }
 
     float q_to_dt = (apply_sw != 0u) ? ((dt / (cp_sw * rho_sw)) * max(sw_net_ocn[c], 0.0f)) : 0.0f;
     float p_cum = 0.0f;
@@ -7179,15 +7274,17 @@ kernel void ogcm_eta_edge_wet(
     device const float* zeta_v      [[buffer(2)]],   // [nzo, nv]
     device const float* f_vert      [[buffer(3)]],   // [nv]
     device const float* u_e         [[buffer(4)]],   // [nzo, ne]
-    device const float* wet_ef      [[buffer(5)]],   // [nzo, ne]
-    device float2* eta_u            [[buffer(6)]],   // [nzo, ne]: float2(eta_e, u_e)
-    constant ulong4& u_dim          [[buffer(7)]],   // [nzo, nv, ne, pre_zeroed]
+    device const float* h_e_safe    [[buffer(5)]],   // [nzo, ne]
+    device const float* wet_ef      [[buffer(6)]],   // [nzo, ne]
+    device float2* eta_u            [[buffer(7)]],   // [nzo, ne]: float2(eta_e, h_e * u_e)
+    constant ulong4& u_dim          [[buffer(8)]],   // [nzo, nv, ne, packed_flags]
     uint e                          [[thread_position_in_grid]])
 {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    bool pre_zeroed = (u_dim.w != 0u);
+    bool pre_zeroed = ((uint(u_dim.w) & 1u) != 0u);
+    bool use_h_wt = ((uint(u_dim.w) & 2u) != 0u);
     if (e >= ne) return;
     if (wet_ef[e] < 0.5f) {
         if (!pre_zeroed) {
@@ -7207,22 +7304,25 @@ kernel void ogcm_eta_edge_wet(
         }
         uint vb = k * nv;
         float eta = 0.5f * (zeta_v[vb + i0] + zeta_v[vb + i1] + f_sum);
-        eta_u[idx] = float2(eta, u_e[idx]);
+        float hu = use_h_wt ? (h_e_safe[idx] * u_e[idx]) : u_e[idx];
+        eta_u[idx] = float2(eta, hu);
     }
 }
 
 kernel void ogcm_trisk_rot_edge_wet(
     device const int* ep            [[buffer(0)]],   // [ne, 10]
     device const float* w_trisk     [[buffer(1)]],   // [ne, 10]
-    device const float2* eta_u      [[buffer(2)]],   // [nzo, ne]: float2(eta_e, u_e)
-    device const float* wet_ef      [[buffer(3)]],   // [nzo, ne]
-    device float* rot_out           [[buffer(4)]],   // [nzo, ne]
-    constant ulong4& u_dim          [[buffer(5)]],   // [nzo, nv, ne, pre_zeroed]
+    device const float2* eta_u      [[buffer(2)]],   // [nzo, ne]: float2(eta_e, h_e * u_e)
+    device const float* h_e_safe    [[buffer(3)]],   // [nzo, ne]
+    device const float* wet_ef      [[buffer(4)]],   // [nzo, ne]
+    device float* rot_out           [[buffer(5)]],   // [nzo, ne]
+    constant ulong4& u_dim          [[buffer(6)]],   // [nzo, nv, ne, packed_flags]
     uint e                          [[thread_position_in_grid]])
 {
     uint nzo = uint(u_dim.x);
     uint ne = uint(u_dim.z);
-    bool pre_zeroed = (u_dim.w != 0u);
+    bool pre_zeroed = ((uint(u_dim.w) & 1u) != 0u);
+    bool use_h_wt = ((uint(u_dim.w) & 2u) != 0u);
     if (e >= ne) return;
     if (wet_ef[e] < 0.5f) {
         if (!pre_zeroed) {
@@ -7256,7 +7356,7 @@ kernel void ogcm_trisk_rot_edge_wet(
                 }
             }
         }
-        rot_out[idx] = acc;
+        rot_out[idx] = use_h_wt ? (acc / max(h_e_safe[idx], 0.5f)) : acc;
     }
 }
 
@@ -9952,6 +10052,8 @@ def run_seaice_evp_subcycle_metal(
     lib: Any,
     u_ice_e: torch.Tensor,
     sigma_1: torch.Tensor,
+    sigma_2: torch.Tensor,
+    sigma_12: torch.Tensor,
     sigma_s: torch.Tensor,
     p_strength: torch.Tensor,
     m_ice_e: torch.Tensor,
@@ -9964,8 +10066,11 @@ def run_seaice_evp_subcycle_metal(
     c0_i32: torch.Tensor,
     c1_i32: torch.Tensor,
     eoc_i32: torch.Tensor,
-    div_w: torch.Tensor,
-    inv_dc_edge: torch.Tensor,
+    w11: torch.Tensor,
+    w22: torch.Tensor,
+    w12: torch.Tensor,
+    dw_c0: torch.Tensor,
+    dw_c1: torch.Tensor,
     has_ice_e: torch.Tensor,
     is_ocn_f: torch.Tensor,
     alpha_e: float,
@@ -9977,7 +10082,7 @@ def run_seaice_evp_subcycle_metal(
     rho_sw_cw: float,
     gravity: float,
     n_sub: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     dev = u_ice_e.device
     nc = sigma_1.shape[0]
     ne = u_ice_e.shape[0]
@@ -9986,6 +10091,8 @@ def run_seaice_evp_subcycle_metal(
 
     u_cur = (u_ice_e * has_ice_e).contiguous()
     s1 = sigma_1.contiguous().clone()
+    s2 = sigma_2.contiguous().clone()
+    s12 = sigma_12.contiguous().clone()
     ss = sigma_s.contiguous().clone()
 
     key = (dev.type, dev.index or 0, ne)
@@ -10000,8 +10107,11 @@ def run_seaice_evp_subcycle_metal(
 
     p_str_c = p_strength.contiguous()
     is_ocn_c = is_ocn_f.contiguous()
-    div_w_c = div_w.contiguous()
-    inv_dc_c = inv_dc_edge.contiguous()
+    w11_c = w11.contiguous()
+    w22_c = w22.contiguous()
+    w12_c = w12.contiguous()
+    dw0_c = dw_c0.contiguous()
+    dw1_c = dw_c1.contiguous()
     m_e_c = m_ice_e.contiguous()
     a_e_c = a_ice_e.contiguous()
     tau_c = tau_air_e.contiguous()
@@ -10018,19 +10128,19 @@ def run_seaice_evp_subcycle_metal(
 
     for _ in range(n_sub):
         lib.seaice_evp_stress_cell(
-            u_cur, p_str_c, is_ocn_c, eoc_i32, div_w_c, inv_dc_c,
-            s1, ss, u_cell_dim, f_cell_p, threads=nc,
+            u_cur, p_str_c, is_ocn_c, eoc_i32, w11_c, w22_c, w12_c,
+            s1, s2, s12, ss, u_cell_dim, f_cell_p, threads=nc,
         )
         lib.seaice_evp_vel_s1_edge(
-            u_cur, s1, m_e_c, a_e_c, tau_c, uo_c, geta_c, hi_c, inv_dc_c,
-            c0_i32, c1_i32, ep_idx_i32, cor_c, u_half, f_ext,
+            u_cur, s1, s2, s12, m_e_c, a_e_c, tau_c, uo_c, geta_c, hi_c,
+            dw0_c, dw1_c, c0_i32, c1_i32, ep_idx_i32, cor_c, u_half, f_ext,
             u_edge_dim, f_s1_p, threads=ne,
         )
         lib.seaice_evp_vel_s2_edge(
             u_cur, u_half, f_ext, m_e_c, a_e_c, uo_c, hi_c,
             ep_idx_i32, cor_c, u_edge_dim, f_s2_p, threads=ne,
         )
-    return u_cur, s1, ss
+    return u_cur, s1, s2, s12, ss
 
 
 def run_ogcm_barotropic_rk3_metal(
@@ -10671,17 +10781,27 @@ def run_ogcm_baroclinic_f_fixed_metal(
     a_h: float,
     nu_4: float = 0.0,
     out: torch.Tensor | None = None,
+    u_cur: torch.Tensor | None = None,
+    w_vel: torch.Tensor | None = None,
+    dz_int_e: torch.Tensor | None = None,
+    wet_int_ef: torch.Tensor | None = None,
+    dt: float = 0.0,
 ) -> torch.Tensor:
     nzo, ne = lap2_u.shape
     nc = int(p_baroc.shape[1])
     f_fixed = out if out is not None else torch.empty_like(lap2_u)
+    has_vadv = int(u_cur is not None and w_vel is not None and dz_int_e is not None and wet_int_ef is not None and dt > 0.0 and nzo > 1)
+    u_in = u_cur.contiguous() if u_cur is not None else lap2_u.contiguous()
+    w_in = w_vel.contiguous() if w_vel is not None else p_baroc.contiguous()
+    dzi_in = dz_int_e.contiguous() if dz_int_e is not None else lap2_u.contiguous()
+    wie_in = wet_int_ef.contiguous() if wet_int_ef is not None else wet_ef.contiguous()
     lib.ogcm_baroclinic_f_fixed(
         mc["c0"], mc["c1"], mc["inv_dc"],
         p_baroc.contiguous(), lap2_u.contiguous(), lap4_u.contiguous(),
         tau_n_e.contiguous(), h_e0_safe.contiguous(), wet_ef.contiguous(),
-        f_fixed,
-        [nzo, nc, ne, 0],
-        [float(1.0 / C.RHO_SEAWATER), float(a_h), float(nu_4), 0.0],
+        f_fixed, u_in, w_in, dzi_in, wie_in,
+        [nzo, nc, ne, has_vadv],
+        [float(1.0 / C.RHO_SEAWATER), float(a_h), float(nu_4), float(dt)],
         threads=nzo * ne,
     )
     return f_fixed
@@ -10749,6 +10869,7 @@ def run_ogcm_trisk_coriolis_wet_metal(
     eta_buf: torch.Tensor | None = None,
     rot_out: torch.Tensor | None = None,
     pre_zeroed: bool = False,
+    h_e_safe: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Coalesced wet-skipping vorticity/eta + hoisted seafloor-skipping TRiSK Coriolis."""
     nzo, ne = u_edge.shape
@@ -10764,9 +10885,12 @@ def run_ogcm_trisk_coriolis_wet_metal(
     u_c = u_edge.contiguous()
     we_c = wet_ef.contiguous()
     pz = 1 if (pre_zeroed and eta_buf is not None and eta_buf.ndim == 3 and eta_buf.shape[-1] == 2 and rot_out is not None) else 0
+    use_h = 1 if h_e_safe is not None else 0
+    he_c = h_e_safe.contiguous() if h_e_safe is not None else we_c
+    flags = pz | (use_h << 1)
     lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=nzo * nv)
-    lib.ogcm_eta_edge_wet(mc["v0"], mc["v1"], zeta_v, mc["f_vert"], u_c, we_c, eta_u, [nzo, nv, ne, pz], threads=ne)
-    lib.ogcm_trisk_rot_edge_wet(mc["ep"], mc["w_trisk"], eta_u, we_c, rot, [nzo, nv, ne, pz], threads=ne)
+    lib.ogcm_eta_edge_wet(mc["v0"], mc["v1"], zeta_v, mc["f_vert"], u_c, he_c, we_c, eta_u, [nzo, nv, ne, flags], threads=ne)
+    lib.ogcm_trisk_rot_edge_wet(mc["ep"], mc["w_trisk"], eta_u, he_c, we_c, rot, [nzo, nv, ne, flags], threads=ne)
     return rot
 
 

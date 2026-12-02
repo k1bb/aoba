@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import numpy as np
 import torch
 
 from aoba import constants as C
@@ -33,7 +34,7 @@ from aoba.kernels import (
     get_active_gpu_backend,
 )
 from aoba.runtime import maybe_cuda_compile
-from aoba.surface import MC_SEAICE_CRIT, SURF_OCEAN, SurfaceState
+from aoba.surface import MC_SEAICE_CRIT, SURF_OCEAN, SurfaceState, _kahan_add
 
 # 5-category ITD lower thickness bounds [m] (CICE / MPAS-Seaice standard; Turner et al., 2022)
 N_ITD_CAT: int = 5
@@ -59,8 +60,139 @@ class SeaIceEVPState:
     v_cat: torch.Tensor          # [5, N_cells] Ice volume per unit cell area per category [m]
     u_ice_e: torch.Tensor        # [N_edges] Edge-normal sea-ice velocity [m s^-1]
     sigma_1: torch.Tensor        # [N_cells] Isotropic compressive internal stress (s11 + s22) [N m^-1]
-    sigma_s: torch.Tensor        # [N_cells] Deviatoric shear stress scalar invariant [N m^-1]
+    sigma_s: torch.Tensor        # [N_cells] Deviatoric shear stress scalar invariant sqrt((s11-s22)^2 + 4*s12^2) [N m^-1]
     m_seaice_sync: torch.Tensor  # [N_cells] Last synced total ice mass [kg m^-2] for thermo delta
+    sigma_2: torch.Tensor | None = None   # [N_cells] Deviatoric normal stress (s11 - s22) [N m^-1]
+    sigma_12: torch.Tensor | None = None  # [N_cells] Deviatoric shear stress s12 [N m^-1]
+    v_cat_comp: torch.Tensor | None = None  # [5, N_cells] Neumaier/Kahan float32 rounding compensation for v_cat [m]
+
+
+def _get_evp_geom_cache(
+    mesh: object,
+    dtype: torch.dtype,
+    dev: torch.device,
+    cache: dict | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute or retrieve Galilean-invariant strain-rate reconstruction and skew-adjoint stress divergence weights."""
+    if cache is not None and "evp_w11" in cache:
+        return (
+            cache["evp_w11"],
+            cache["evp_w22"],
+            cache["evp_w12"],
+            cache["evp_dw_c0"],
+            cache["evp_dw_c1"],
+        )
+    cached = getattr(mesh, "_evp_geom_cache", None)
+    if cached is not None and cached[0].device == dev and cached[0].dtype == dtype:
+        if cache is not None:
+            cache["evp_w11"], cache["evp_w22"], cache["evp_w12"], cache["evp_dw_c0"], cache["evp_dw_c1"] = cached
+        return cached
+
+    xyz_c = mesh.xyz_cell.detach().cpu().numpy().astype(np.float64)
+    c0_np = mesh.cells_on_edge[:, 0].detach().cpu().numpy()
+    c1_np = mesh.cells_on_edge[:, 1].detach().cpu().numpy()
+    eoc_np = mesh.edges_on_cell.detach().cpu().numpy()
+    esgn_np = mesh.edge_sign_on_cell.detach().cpu().numpy()
+    dc_np = mesh.dc_edge.detach().cpu().numpy().astype(np.float64)
+    dv_np = mesh.dv_edge.detach().cpu().numpy().astype(np.float64)
+    area_np = mesh.area_cell.detach().cpu().numpy().astype(np.float64)
+
+    nc, max_eoc = eoc_np.shape
+    ne = c0_np.shape[0]
+    r_eff = math.sqrt(max(float(area_np.sum()), 1.0) / (4.0 * math.pi))
+
+    # Edge midpoints and unit normal vectors pointing c0 -> c1 in 3D Cartesian space
+    r0 = xyz_c[c0_np]
+    r1 = xyz_c[c1_np]
+    re = r0 + r1
+    re_norm = np.maximum(np.linalg.norm(re, axis=-1, keepdims=True), 1.0e-15)
+    re /= re_norm
+    n_raw = r1 - r0
+    n_raw -= np.sum(n_raw * re, axis=-1, keepdims=True) * re
+    n_e = n_raw / np.maximum(np.linalg.norm(n_raw, axis=-1, keepdims=True), 1.0e-15)
+    area_e = np.maximum(0.5 * dc_np * dv_np, 1.0)
+
+    w11_np = np.zeros((nc, max_eoc), dtype=np.float64)
+    w22_np = np.zeros((nc, max_eoc), dtype=np.float64)
+    w12_np = np.zeros((nc, max_eoc), dtype=np.float64)
+    dw_c0_np = np.zeros((ne, 3), dtype=np.float64)
+    dw_c1_np = np.zeros((ne, 3), dtype=np.float64)
+
+    # Track slot index m of edge e in c0 and c1 for skew-adjoint pairing
+    slot_c0 = np.full(ne, -1, dtype=np.int64)
+    slot_c1 = np.full(ne, -1, dtype=np.int64)
+
+    for c in range(nc):
+        rc = xyz_c[c]
+        xy_n = math.hypot(rc[0], rc[1])
+        if xy_n > 1.0e-6:
+            e1 = np.array([-rc[1] / xy_n, rc[0] / xy_n, 0.0], dtype=np.float64)
+        else:
+            e1 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        e2 = np.cross(rc, e1)
+        e2 /= max(float(np.linalg.norm(e2)), 1.0e-15)
+
+        l_c = math.sqrt(max(area_np[c], 1.0))
+        mat = np.zeros((max_eoc, 5), dtype=np.float64)
+        w_sqrt = np.zeros(max_eoc, dtype=np.float64)
+        for m in range(max_eoc):
+            if esgn_np[c, m] == 0.0:
+                continue
+            e = int(eoc_np[c, m])
+            if c0_np[e] == c:
+                slot_c0[e] = m
+            elif c1_np[e] == c:
+                slot_c1[e] = m
+            nx = float(np.dot(n_e[e], e1))
+            ny = float(np.dot(n_e[e], e2))
+            diff = re[e] - rc
+            dx_s = (r_eff * float(np.dot(diff, e1))) / l_c
+            dy_s = (r_eff * float(np.dot(diff, e2))) / l_c
+            mat[m, 0] = nx
+            mat[m, 1] = ny
+            mat[m, 2] = nx * dx_s
+            mat[m, 3] = ny * dy_s
+            mat[m, 4] = nx * dy_s + ny * dx_s
+            w_sqrt[m] = math.sqrt(max(dv_np[e] / max(dc_np[e], 1.0), 1.0e-6))
+
+        pinv_w = np.linalg.pinv(mat * w_sqrt[:, None], rcond=1.0e-12) * w_sqrt[None, :]
+        w11_np[c] = pinv_w[2] / l_c
+        w22_np[c] = pinv_w[3] / l_c
+        w12_np[c] = pinv_w[4] / l_c
+
+    for e in range(ne):
+        ic0 = int(c0_np[e])
+        ic1 = int(c1_np[e])
+        m0 = int(slot_c0[e])
+        m1 = int(slot_c1[e])
+        if m0 >= 0:
+            fac0 = -(area_np[ic0] / area_e[e])
+            g11 = fac0 * w11_np[ic0, m0]
+            g22 = fac0 * w22_np[ic0, m0]
+            g12 = fac0 * 2.0 * w12_np[ic0, m0]
+            dw_c0_np[e, 0] = 0.5 * (g11 + g22)
+            dw_c0_np[e, 1] = 0.5 * (g11 - g22)
+            dw_c0_np[e, 2] = g12
+        if m1 >= 0:
+            fac1 = -(area_np[ic1] / area_e[e])
+            g11 = fac1 * w11_np[ic1, m1]
+            g22 = fac1 * w22_np[ic1, m1]
+            g12 = fac1 * 2.0 * w12_np[ic1, m1]
+            dw_c1_np[e, 0] = 0.5 * (g11 + g22)
+            dw_c1_np[e, 1] = 0.5 * (g11 - g22)
+            dw_c1_np[e, 2] = g12
+
+    res = (
+        torch.tensor(w11_np, device=dev, dtype=dtype).contiguous(),
+        torch.tensor(w22_np, device=dev, dtype=dtype).contiguous(),
+        torch.tensor(w12_np, device=dev, dtype=dtype).contiguous(),
+        torch.tensor(dw_c0_np, device=dev, dtype=dtype).contiguous(),
+        torch.tensor(dw_c1_np, device=dev, dtype=dtype).contiguous(),
+    )
+    setattr(mesh, "_evp_geom_cache", res)
+    if cache is not None:
+        cache["evp_w11"], cache["evp_w22"], cache["evp_w12"], cache["evp_dw_c0"], cache["evp_dw_c1"] = res
+    return res
 
 
 def _sync_itd_from_total_mass(
@@ -91,29 +223,36 @@ def _sync_itd_from_total_mass(
     a_tot = torch.clamp(a_cat.sum(dim=0), min=0.0, max=1.0)
     has_ice = v_cur > 1.0e-6
 
-    # Growth into existing categories weighted by area; brand-new frazil ice enters Category 0 (0..0.6 m)
-    w_grow = torch.where(
+    # Hibler (1979) lateral frazil growth into open-water leads in Cat 0 (h0 = 0.25 m) +
+    # basal/congelation thickening weighted by existing category area fractions
+    f_open = torch.clamp(1.0 - a_tot, min=0.0, max=1.0)
+    dv_pos_scalar = torch.clamp(dv, min=0.0)
+    dv_lat = torch.where(has_ice, dv_pos_scalar * f_open, dv_pos_scalar) * is_ocn_f
+    dv_cong = dv_pos_scalar - dv_lat
+
+    w_cong = torch.where(
         has_ice.unsqueeze(0),
         a_cat / torch.clamp(a_tot.unsqueeze(0), min=1.0e-6),
-        torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0], device=dev, dtype=dtype).unsqueeze(1),
+        torch.zeros_like(a_cat),
     )
     w_melt = torch.where(
         has_ice.unsqueeze(0),
         v_cat / torch.clamp(v_cur.unsqueeze(0), min=1.0e-6),
         torch.zeros_like(v_cat),
     )
-    dv_pos = torch.clamp(dv, min=0.0).unsqueeze(0) * w_grow
+    dv_pos = dv_cong.unsqueeze(0) * w_cong
+    dv_pos[0] = dv_pos[0] + dv_lat
     dv_neg = torch.clamp(dv, max=0.0).unsqueeze(0) * w_melt
     v_new = torch.clamp(v_cat + dv_pos + dv_neg, min=0.0) * is_ocn_f.unsqueeze(0)
 
-    # Update area for brand-new frazil ice in Cat 0 (h_new = 0.25 m) and complete meltout
+    # Expand Cat 0 area from lateral frazil ice growth and shrink proportionally on basal/lateral melt
     a_new = a_cat.clone()
-    new_frazil = (~has_ice) & (v_target > 1.0e-6) & is_ocean
-    a_new[0] = torch.where(new_frazil, torch.clamp(v_new[0] / 0.25, 0.0, 1.0), a_new[0])
-    # Shrink area proportionally if category volume shrinks toward zero
+    da0_lat = torch.minimum(dv_lat / 0.25, torch.where(has_ice, f_open, torch.ones_like(f_open)))
+    a_new[0] = torch.clamp(a_new[0] + da0_lat, 0.0, 1.0) * is_ocn_f
     melt_ratio = torch.where(v_cat > 1.0e-7, torch.clamp(v_new / torch.clamp(v_cat, min=1.0e-7), 0.0, 1.0), torch.ones_like(v_cat))
     a_new = torch.where(dv.unsqueeze(0) < 0.0, a_new * melt_ratio, a_new)
-    a_new = torch.where(v_new > 1.0e-8, a_new, torch.zeros_like(a_new))
+    a_new = torch.where(v_new > 1.0e-12, a_new, torch.zeros_like(a_new))
+    a_new = torch.where((v_new > 1.0e-12) & (a_new <= 1.0e-11), torch.clamp(v_new / 0.25, 1.0e-12, 1.0), a_new)
 
     # Exact category rebinning whenever thickness h_n = v_n / a_n crosses ITD_BOUNDS_M
     a_out = torch.zeros_like(a_new)
@@ -122,8 +261,8 @@ def _sync_itd_from_total_mass(
     for n in range(N_ITD_CAT):
         an = a_new[n]
         vn = v_new[n]
-        hn = vn / torch.clamp(an, min=1.0e-6)
-        active = an > 1.0e-7
+        hn = vn / torch.clamp(an, min=1.0e-12)
+        active = vn > 1.0e-12
         # Determine target category index for each cell's category-n ice
         tgt = torch.zeros_like(an, dtype=torch.int64)
         for c in range(1, N_ITD_CAT):
@@ -155,7 +294,7 @@ def _sync_itd_from_total_mass(
 
     # Exact volume rescaling check (guard against float32 sub-ULP drift)
     v_sum_out = v_out.sum(dim=0)
-    scale_v = torch.where(v_sum_out > 1.0e-8, v_target / torch.clamp(v_sum_out, min=1.0e-8), torch.ones_like(v_target))
+    scale_v = torch.where(v_sum_out > 1.0e-12, v_target / torch.clamp(v_sum_out, min=1.0e-12), torch.ones_like(v_target))
     v_out = v_out * scale_v.unsqueeze(0) * is_ocn_f.unsqueeze(0)
     a_out = torch.clamp(a_out, 0.0, 1.0) * is_ocn_f.unsqueeze(0)
     return a_out, v_out
@@ -191,12 +330,17 @@ def init_seaice_evp_state(sfc: SurfaceState, mesh) -> SeaIceEVPState:
         sigma_1=torch.zeros(nc, device=dev, dtype=dtype),
         sigma_s=torch.zeros(nc, device=dev, dtype=dtype),
         m_seaice_sync=sfc.m_seaice.clone(),
+        sigma_2=torch.zeros(nc, device=dev, dtype=dtype),
+        sigma_12=torch.zeros(nc, device=dev, dtype=dtype),
+        v_cat_comp=torch.zeros((N_ITD_CAT, nc), device=dev, dtype=dtype),
     )
 
 
 def _evp_subcycle_core(
     u_ice_e: torch.Tensor,
     sigma_1: torch.Tensor,
+    sigma_2: torch.Tensor,
+    sigma_12: torch.Tensor,
     sigma_s: torch.Tensor,
     p_strength: torch.Tensor,
     m_ice_e: torch.Tensor,
@@ -212,15 +356,18 @@ def _evp_subcycle_core(
     c0: torch.Tensor,
     c1: torch.Tensor,
     eoc: torch.Tensor,
-    div_w: torch.Tensor,
-    inv_dc_edge: torch.Tensor,
+    w11: torch.Tensor,
+    w22: torch.Tensor,
+    w12: torch.Tensor,
+    dw_c0: torch.Tensor,
+    dw_c1: torch.Tensor,
     mask_e: torch.Tensor,
     is_ocn_f: torch.Tensor,
     u_cap: float,
     dt: float,
     n_sub: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure-tensor MPAS-Seaice EVP elastic subcycling on Voronoi C-grid (CUDA/MPS compilable)."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pure-tensor Galilean-invariant MPAS-Seaice EVP elastic subcycling on Voronoi C-grid."""
     dt_e = dt / float(n_sub)
     t_damp = 0.36 * dt  # Hunke & Dukowicz (1997) elastic damping timescale T = 0.36 * dt
     e2_inv = 1.0 / (EVP_ECCENT * EVP_ECCENT)
@@ -237,31 +384,50 @@ def _evp_subcycle_core(
     has_ice_e = (m_ice_e > 1.0).to(u_ice_e.dtype) * mask_e
     u_cur = u_ice_e * has_ice_e
     s1 = sigma_1
+    s2 = sigma_2
+    s12 = sigma_12
     ss = sigma_s
 
-    for _ in range(n_sub):
-        # 1. Cell-centered divergence & shear strain-rate invariant on Voronoi cells
-        div_u = (u_cur[eoc] * div_w).sum(dim=-1) * is_ocn_f
-        # Estimate edge-difference shear rate magnitude |du/dn|
-        du_e = (u_cur[c1.clamp(max=u_cur.shape[0] - 1)] * 0.0)  # placeholder avoided below
-        # Isotropic velocity gradient norm on cell from neighboring edges
-        u_mean_c = (u_cur[eoc].abs()).mean(dim=-1)
-        shear_est = ((u_cur[eoc].abs() - u_mean_c.unsqueeze(-1)).abs()).mean(dim=-1) * (inv_dc_edge[eoc].mean(dim=-1))
-        delta = torch.sqrt(div_u * div_u + e2_inv * shear_est * shear_est + EVP_DELTA_MIN * EVP_DELTA_MIN)
+    dw0_s1, dw0_s2, dw0_s12 = dw_c0[:, 0], dw_c0[:, 1], dw_c0[:, 2]
+    dw1_s1, dw1_s2, dw1_s12 = dw_c1[:, 0], dw_c1[:, 1], dw_c1[:, 2]
 
+    for _ in range(n_sub):
+        # 1. Galilean-invariant least-squares symmetric strain-rate tensor on Voronoi cells
+        u_eoc = u_cur[eoc]
+        e11 = (u_eoc * w11).sum(dim=-1) * is_ocn_f
+        e22 = (u_eoc * w22).sum(dim=-1) * is_ocn_f
+        e12 = (u_eoc * w12).sum(dim=-1) * is_ocn_f
+
+        eps_i = e11 + e22
+        eps_d = e11 - e22
+        eps_ii = torch.sqrt(eps_d * eps_d + 4.0 * e12 * e12)
+        delta_kin = torch.sqrt(eps_i * eps_i + e2_inv * eps_ii * eps_ii)
+        delta = delta_kin + EVP_DELTA_MIN
+
+        # Hunke & Dukowicz (1997) viscous-plastic moduli + Kreyscher (2000) pressure replacement
         zeta = p_strength / (2.0 * delta)
         eta_v = zeta * e2_inv
+        s1_target = 2.0 * zeta * (eps_i - delta_kin)
+        s2_target = 2.0 * eta_v * eps_d
+        s12_target = 2.0 * eta_v * e12
 
-        # Implicit elastic-plastic stress update (Hunke & Dukowicz, 1997, Eqs. 16-17)
-        s1_target = zeta * (div_u - delta)
-        ss_target = eta_v * shear_est
         s1_raw = (s1 + alpha_e * s1_target) * inv_1pa
-        s1 = torch.clamp(torch.maximum(s1_raw, -2.0 * p_strength - 1.0), max=0.0) * is_ocn_f
-        ss_raw = (ss + alpha_e * ss_target) * inv_1pa
-        ss = torch.clamp(torch.minimum(ss_raw, p_strength + 1.0), min=0.0) * is_ocn_f
+        s2_raw = (s2 + alpha_e * s2_target) * inv_1pa
+        s12_raw = (s12 + alpha_e * s12_target) * inv_1pa
 
-        # 2. Internal stress divergence along edge normal: (1/2) * d(s1)/dx + viscous shear damping
-        f_int_e = 0.5 * ((s1[c1] - s1[c0]) * inv_dc_edge) * has_ice_e
+        s1 = torch.clamp(torch.maximum(s1_raw, -2.0 * p_strength - 1.0), max=0.0) * is_ocn_f
+        ss_mag = torch.sqrt(s2_raw * s2_raw + 4.0 * s12_raw * s12_raw)
+        ss_cap = p_strength + 1.0
+        ss_scale = torch.where(ss_mag > ss_cap, ss_cap / torch.clamp(ss_mag, min=1.0e-12), torch.ones_like(ss_mag))
+        s2 = (s2_raw * ss_scale) * is_ocn_f
+        s12 = (s12_raw * ss_scale) * is_ocn_f
+        ss = torch.minimum(ss_mag, ss_cap) * is_ocn_f
+
+        # 2. Skew-adjoint full stress tensor divergence projected along edge normal
+        f_int_e = (
+            dw0_s1 * s1[c0] + dw0_s2 * s2[c0] + dw0_s12 * s12[c0]
+            + dw1_s1 * s1[c1] + dw1_s2 * s2[c1] + dw1_s12 * s12[c1]
+        ) * has_ice_e
 
         # 3. 2-stage semi-implicit midpoint momentum update with implicit ocean drag
         #    for inertial stability at high latitudes.
@@ -281,7 +447,7 @@ def _evp_subcycle_core(
         rhs_u = m_safe * u_cur + dt_e * (f_ext_e + cor_half + c_drag_h * u_ocn_e)
         u_cur = torch.clamp((rhs_u / (m_safe + dt_e * c_drag_h)) * has_ice_e, -u_cap, u_cap)
 
-    return u_cur, s1, ss
+    return u_cur, s1, s2, s12, ss
 
 
 def step_seaice_evp_itd_voronoi(
@@ -338,6 +504,12 @@ def step_seaice_evp_itd_voronoi(
 
     # 3. Subcycled EVP momentum & internal stress solver
     dev = sfc.m_seaice.device
+    if evp.sigma_2 is None:
+        evp.sigma_2 = torch.zeros_like(evp.sigma_1)
+    if evp.sigma_12 is None:
+        evp.sigma_12 = torch.zeros_like(evp.sigma_1)
+    w11, w22, w12, dw_c0, dw_c1 = _get_evp_geom_cache(mesh, dtype, dev, cache)
+
     if get_active_gpu_backend(dev) in ("mps", "cuda"):
         evp_c = cache if cache is not None else {}
         c0_i32 = evp_c.get("c0_i32")
@@ -369,9 +541,11 @@ def step_seaice_evp_itd_voronoi(
         inv_1pa = 1.0 / (1.0 + alpha_e)
         e2_inv = 1.0 / (EVP_ECCENT * EVP_ECCENT)
         has_ice_e = (m_ice_e > 1.0).to(dtype) * mask_e
-        evp.u_ice_e, evp.sigma_1, evp.sigma_s = dispatch_seaice_evp_subcycle_metal(
+        evp.u_ice_e, evp.sigma_1, evp.sigma_2, evp.sigma_12, evp.sigma_s = dispatch_seaice_evp_subcycle_metal(
             u_ice_e=evp.u_ice_e,
             sigma_1=evp.sigma_1,
+            sigma_2=evp.sigma_2,
+            sigma_12=evp.sigma_12,
             sigma_s=evp.sigma_s,
             p_strength=p_strength,
             m_ice_e=m_ice_e,
@@ -384,8 +558,11 @@ def step_seaice_evp_itd_voronoi(
             c0_i32=c0_i32,
             c1_i32=c1_i32,
             eoc_i32=eoc_i32,
-            div_w=div_w,
-            inv_dc_edge=inv_dc_edge,
+            w11=w11,
+            w22=w22,
+            w12=w12,
+            dw_c0=dw_c0,
+            dw_c1=dw_c1,
             has_ice_e=has_ice_e,
             is_ocn_f=is_ocn_f,
             alpha_e=alpha_e,
@@ -400,11 +577,11 @@ def step_seaice_evp_itd_voronoi(
         )
     else:
         evp_fn = maybe_cuda_compile(_evp_subcycle_core, device=dev)
-        evp.u_ice_e, evp.sigma_1, evp.sigma_s = evp_fn(
-            evp.u_ice_e, evp.sigma_1, evp.sigma_s, p_strength, m_ice_e, a_ice_e,
+        evp.u_ice_e, evp.sigma_1, evp.sigma_2, evp.sigma_12, evp.sigma_s = evp_fn(
+            evp.u_ice_e, evp.sigma_1, evp.sigma_2, evp.sigma_12, evp.sigma_s, p_strength, m_ice_e, a_ice_e,
             tau_air_e, u_ocn_e, grad_eta_e, mesh.f_vert,
             mesh.verts_on_edge[:, 0], mesh.verts_on_edge[:, 1], mesh.trisk_edges, mesh.trisk_weights,
-            c0, c1, eoc, div_w, inv_dc_edge, mask_e, is_ocn_f, u_cap, float(dt), EVP_N_SUBCYCLES,
+            c0, c1, eoc, w11, w22, w12, dw_c0, dw_c1, mask_e, is_ocn_f, u_cap, float(dt), EVP_N_SUBCYCLES,
         )
 
     # 4. Batched strictly conservative 2-stage SSP-RK2 (Heun) Voronoi advection of [a_cat(5), v_cat(5), swe(1)]
@@ -421,11 +598,20 @@ def step_seaice_evp_itd_voronoi(
         )
         return -(f_q[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * is_ocn_f.unsqueeze(0)
 
-    q_1 = torch.clamp(q_all + dt * _tend_b(q_all), min=0.0) * is_ocn_f.unsqueeze(0)
-    q_2 = torch.clamp(0.5 * q_all + 0.5 * (q_1 + dt * _tend_b(q_1)), min=0.0) * is_ocn_f.unsqueeze(0)
-    evp.a_cat = q_2[:N_ITD_CAT]
-    evp.v_cat = q_2[N_ITD_CAT:2 * N_ITD_CAT]
-    sfc.swe_seaice = torch.where(is_ocean, q_2[2 * N_ITD_CAT], sfc.swe_seaice)
+    t0 = _tend_b(q_all)
+    q_1 = torch.clamp(q_all + dt * t0, min=0.0) * is_ocn_f.unsqueeze(0)
+    t1 = _tend_b(q_1)
+    dq_rk2 = (0.5 * dt) * (t0 + t1)
+
+    if evp.v_cat_comp is None:
+        evp.v_cat_comp = torch.zeros_like(evp.v_cat)
+    evp.a_cat = torch.clamp(q_all[:N_ITD_CAT] + dq_rk2[:N_ITD_CAT], min=0.0, max=1.0) * is_ocn_f.unsqueeze(0)
+    v_adv, v_comp = _kahan_add(evp.v_cat, dq_rk2[N_ITD_CAT : 2 * N_ITD_CAT], evp.v_cat_comp)
+    v_clamped = v_adv < 0.0
+    evp.v_cat = torch.clamp(v_adv, min=0.0) * is_ocn_f.unsqueeze(0)
+    evp.v_cat_comp = torch.where(v_clamped, torch.zeros_like(v_comp), v_comp) * is_ocn_f.unsqueeze(0)
+    swe_next = torch.clamp(q_all[2 * N_ITD_CAT] + dq_rk2[2 * N_ITD_CAT], min=0.0) * is_ocn_f
+    sfc.swe_seaice = torch.where(is_ocean, swe_next, sfc.swe_seaice)
 
     # 5. Mechanical ridging & exact ITD rebinning -> write conserved total mass back to sfc.m_seaice
     m_adv = evp.v_cat.sum(dim=0) * C.RHO_SEAICE

@@ -188,6 +188,7 @@ def _step_ocean_o2_omz_column(
     h0_new: torch.Tensor,
     wet_cf: torch.Tensor,
     dt: float,
+    o2_c_sink_3d: torch.Tensor | None = None,
 ) -> None:
     """Advance 3D dissolved O2 air-sea exchange, O2 photosynthesis/remineralization, & OMZ denitrification."""
     assert bgc.o2 is not None and bgc.o2_comp is not None
@@ -210,9 +211,13 @@ def _step_ocean_o2_omz_column(
     o2_cur = torch.clamp(bgc.o2, min=0.0)
     o2_prod = (R_O2_TO_C * torch.clamp(bgc.npp_c, min=0.0)) * float(dt) * wet_cf
 
-    # Temperature-dependent detrital remineralization rate [s^-1] matching FlexPFT (0.06 d^-1 at 20 C, Q10 ~ 2)
-    f_t_rem = torch.exp(torch.clamp(0.0693 * (t_c - 20.0), min=-2.0, max=2.0))
-    rem_c = (0.06 / C.SECONDS_PER_DAY) * f_t_rem * torch.clamp(bgc.det_c, min=0.0) * wet_cf  # mmol C m^-3 s^-1
+    # Match total organic carbon oxidation (zooplankton respiration + water-column detrital
+    # remineralization + seafloor benthic remineralization) with FlexPFT using DET_REMIN_D.
+    if o2_c_sink_3d is not None:
+        rem_c = (torch.clamp(o2_c_sink_3d, min=0.0) / max(float(dt), 1.0)) * wet_cf
+    else:
+        f_t_rem = torch.exp(torch.clamp(0.0693 * (t_c - 20.0), min=-2.0, max=2.0))
+        rem_c = (DET_REMIN_D / C.SECONDS_PER_DAY) * f_t_rem * torch.clamp(bgc.det_c, min=0.0) * wet_cf
     o2_dem_rate = R_O2_TO_C * rem_c  # mmol O2 m^-3 s^-1
 
     # Smooth Monod transition from aerobic respiration to anaerobic denitrification below ~20 mmol m^-3
@@ -224,10 +229,11 @@ def _step_ocean_o2_omz_column(
     do2_tot = o2_prod - do2_cons
     do2_tot[0] = do2_tot[0] + do2_sfc
     o2_new, o2_comp_new = _kahan_add(bgc.o2, do2_tot * wet_cf, bgc.o2_comp)
+    o2_unclamped = (o2_new >= 0.0) & (o2_new <= 500.0) & (wet_cf > 0.5)
     bgc.o2 = torch.clamp(o2_new, min=0.0, max=500.0) * wet_cf
-    bgc.o2_comp = o2_comp_new * wet_cf
+    bgc.o2_comp = torch.where(o2_unclamped, o2_comp_new, torch.zeros_like(o2_comp_new)) * wet_cf
 
-    # Anaerobic denitrification in suboxic OMZs (O2 < 20 mmol m^-3): consumes NO3-, produces N2O!
+    # Anaerobic denitrification in suboxic OMZs (O2 < 20 mmol m^-3): consumes NO3-, adds +1 eq Alk
     omz_gate = torch.clamp((O2_SUBOXIC_MMOL - bgc.o2) / O2_SUBOXIC_MMOL, 0.0, 1.0) * wet_cf
     no3_pos = torch.clamp(bgc.no3, min=0.0)
     denit_rate = R_DENIT_N_PER_O2 * o2_dem_rate * (1.0 - f_ox) * omz_gate  # mmol N m^-3 s^-1
@@ -236,6 +242,9 @@ def _step_ocean_o2_omz_column(
     no3_new, no3_comp_new = _kahan_add(bgc.no3, -dno3_denit * wet_cf, bgc.no3_comp)
     bgc.no3 = torch.clamp(no3_new, min=0.0) * wet_cf
     bgc.no3_comp = no3_comp_new * wet_cf
+    alk_d, alk_dc = _kahan_add(bgc.alk, dno3_denit * wet_cf, bgc.alk_comp)
+    bgc.alk = alk_d * wet_cf
+    bgc.alk_comp = alk_dc * wet_cf
 
     h_eff = ogcm.h_c.clone()
     h_eff[0] = h0_safe * wet0
@@ -279,6 +288,7 @@ def apply_atmospheric_bgc_deposition(
     river_n_kgn_m2s: torch.Tensor | None = None,
     river_c_kgc_m2s: torch.Tensor | None = None,
     river_fe_mol_m2s: torch.Tensor | None = None,
+    h0_new: torch.Tensor | None = None,
 ) -> None:
     """Couple atmospheric (dust + pyrogenic BC Fe, lightning + wildfire N) and riverine (N, C, Alk, Fe)
     inputs into surface ocean FlexPFT BGC via Kahan compensated summation.
@@ -287,7 +297,12 @@ def apply_atmospheric_bgc_deposition(
     Seitzinger et al. (2002), Regnier et al. (2013), Raiswell & Canfield (2012).
     """
     wet0 = ogcm.wet_c[0].to(bgc.no3.dtype)
-    h0 = torch.clamp(ogcm.h_c[0], min=10.0)
+    if h0_new is not None:
+        h0 = torch.clamp(h0_new, min=10.0)
+    else:
+        eta = getattr(ogcm, "eta", None)
+        h0_raw = (ogcm.h_c[0] + eta) if eta is not None else ogcm.h_c[0]
+        h0 = torch.clamp(h0_raw, min=10.0)
     if bgc.fe_sfc is None:
         bgc.fe_sfc = torch.where(ogcm.wet_c[0], torch.full_like(h0, 0.35), torch.zeros_like(h0))
     # 1. Surface dissolved Fe [nM = umol m^-3]: mineral dust + pyrogenic BC soluble Fe + coastal river Fe
@@ -539,7 +554,7 @@ def solve_surface_carbonate_mocsy(
     # Initial guess pH = 8.1 -> x = 0.7943
     x = torch.full_like(ct, 0.794328)
     k12s = k1s * k2s
-    for _ in range(7):
+    for _ in range(12):
         denom_c = x * x + k1s * x + k12s
         inv_dc = 1.0 / torch.clamp(denom_c, min=1.0e-12)
         carb_alk = ct * (k1s * x + 2.0 * k12s) * inv_dc
@@ -553,7 +568,7 @@ def solve_surface_carbonate_mocsy(
         dwat_dx = (-kws / (x * x) - 1.0) * 1.0e-8
         df_dx = torch.clamp(dcarb_dx + dbor_dx + dwat_dx, max=-1.0e-12)
 
-        step = torch.clamp(f_val / df_dx, min=-0.5 * x, max=0.5 * x)
+        step = torch.clamp(f_val / df_dx, min=-0.75 * x, max=0.75 * x)
         x = torch.clamp(x - step, min=1.0e-3, max=1.0e4)
 
     # Dissolved [CO2*] [mol kg^-1] -> [mol m^-3]
@@ -569,7 +584,7 @@ def solve_surface_carbonate_mocsy(
     )
     k0_mol_kg_atm = torch.exp(ln_k0)
 
-    pco2_uatm = torch.clamp((co2_star_mol_kg / torch.clamp(k0_mol_kg_atm, min=1.0e-6)) * 1.0e6, 20.0, 4000.0) * wet0_f
+    pco2_uatm = torch.clamp((co2_star_mol_kg / torch.clamp(k0_mol_kg_atm, min=1.0e-6)) * 1.0e6, 20.0, 50000.0) * wet0_f
     ph_total = (8.0 - torch.log10(x)) * wet0_f
     return pco2_uatm, ph_total, co2_star_mol_m3 * wet0_f
 
@@ -694,7 +709,7 @@ def _bgc_ecosystem_core(
     d_det_c = (dc_pmort + dc_fecal + dc_zmort - dc_remin) * wet_cf
     # Net DIC reaction balances organic production vs respiration + remineralization
     # (plus net CaCO3 precipitation coupled to POC export and dissolution coupled to remineralization)
-    dc_caco3_prod = RAIN_RATIO_CACO3 * (dc_pmort + dc_fecal)
+    dc_caco3_prod = RAIN_RATIO_CACO3 * (dc_pmort + dc_fecal + dc_zmort)
     dc_caco3_diss = RAIN_RATIO_CACO3 * dc_remin
     d_dic = (-dc_up + dc_zoo_resp + dc_remin - dc_caco3_prod + dc_caco3_diss) * wet_cf
     # Alkalinity: +1 eq per mol NO3 assimilated, -1 eq per mol NO3 remineralized/excreted, -2 eq per mol CaCO3
@@ -799,11 +814,13 @@ def _bgc_ecosystem_core(
         torch.clamp(phy_c_new / torch.clamp(phy_new, min=1.0e-6), min=4.0, max=40.0),
         c_to_n_up,
     )
+    o2_c_sink_3d = (torch.clamp(dc_zoo_resp, min=0.0) + torch.clamp(dc_remin, min=0.0) + torch.clamp(benth_c, min=0.0)) * wet_cf
 
     return (
         no3_new, phy_new, phy_c_new, zoo_new, det_n_new, det_c_new, dic_new, alk_new,
         no3_c, dic_c, alk_c,
         chl_diag, npp_c_diag, c_to_n_diag * wet_cf, fgco2, spco2_uatm, ph_sfc, intpp_diag, epc_100,
+        o2_c_sink_3d,
     )
 
 
@@ -1081,6 +1098,7 @@ def step_ocean_bgc_flexpft(
         bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
         bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
         bgc.chl, bgc.npp_c, bgc.c_to_n_phy, bgc.fgco2, bgc.spco2_uatm, bgc.ph_sfc, bgc.intpp, bgc.epc100,
+        o2_c_sink_3d,
     ) = eco_fn(
         bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
         bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
@@ -1089,7 +1107,7 @@ def step_ocean_bgc_flexpft(
         float(co2_ppmv), float(dt), int(k_epc100),
     )
     if use_o2:
-        _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt)
+        _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt, o2_c_sink_3d=o2_c_sink_3d)
 
 
 def diagnose_ocean_bgc_metrics(bgc: OceanBGCState, ogcm, mesh) -> dict[str, float]:
