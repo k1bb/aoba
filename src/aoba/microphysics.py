@@ -576,6 +576,7 @@ def compute_natural_ccn_inp(
     is_ocean: torch.Tensor | None = None,
     u_sfc: torch.Tensor | None = None,
     q_dust: torch.Tensor | None = None,
+    ccn_aero: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Diagnose map-free natural activated droplet `N_act` [m^-3] and ice `N_inp` [m^-3].
 
@@ -599,6 +600,12 @@ def compute_natural_ccn_inp(
         n_ccn_cm3 = torch.where(ocn_b, n_ccn_ocn, n_ccn_land)
     else:
         n_ccn_cm3 = torch.full_like(rho_d, CLOUD_DROPLET_CONC_CM3)
+
+    if ccn_aero is not None:
+        ccn_a = torch.clamp(ccn_aero * 1.0e-6, min=0.0, max=250.0)
+        while ccn_a.ndim < n_ccn_cm3.ndim:
+            ccn_a = ccn_a.unsqueeze(0)
+        n_ccn_cm3 = n_ccn_cm3 + ccn_a
 
     if q_dust is not None:
         dust_ug_m3 = torch.clamp(rho_d * q_dust * 1.0e9, min=0.0)  # [ug m^-3]
@@ -647,6 +654,7 @@ def step_microphysics_two_moment(
     u_sfc: torch.Tensor | None = None,
     q_dust: torch.Tensor | None = None,
     dx_m: float = 4000.0,
+    ccn_aero: torch.Tensor | None = None,
 ) -> MicrophysicsResult:
     """Advance 2-moment mixed-phase cloud microphysics `(q_n, q_p, n_c, n_i)` by `dt` [s].
 
@@ -664,6 +672,7 @@ def step_microphysics_two_moment(
                 n_c_in=n_c_in, n_i_in=n_i_in, dz_c=dz_c, dt=dt,
                 w_eff=w_eff, is_ocean=is_ocean, u_sfc=u_sfc, q_dust=q_dust,
                 mp_consts=_get_mp2m_metal_consts(kk00_coef),
+                ccn_aero=ccn_aero,
             )
         )
         return MicrophysicsResult(
@@ -687,7 +696,9 @@ def step_microphysics_two_moment(
     q_r, q_s, q_g, omega_p_old = partition_precipitating_hydrometeors(temp, qp)
 
     # 2. Natural CCN / INP activation (nucleation where condensate is present)
-    n_act_m3, n_inp_m3 = compute_natural_ccn_inp(rho_d, temp, w_eff=w_eff, is_ocean=is_ocean, u_sfc=u_sfc, q_dust=q_dust)
+    n_act_m3, n_inp_m3 = compute_natural_ccn_inp(
+        rho_d, temp, w_eff=w_eff, is_ocean=is_ocean, u_sfc=u_sfc, q_dust=q_dust, ccn_aero=ccn_aero,
+    )
     rho_safe = torch.clamp(rho_d, min=1.0e-3)
     nc_target = n_act_m3 / rho_safe
     ni_target = n_inp_m3 / rho_safe

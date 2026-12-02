@@ -258,8 +258,12 @@ def step_prognostic_co2(
                 vmr[k + 1] = vmr[k + 1] + dflux / dm[k + 1]
 
         # Reconcile mass-weighted global mean of 3D VMR exactly to float64 co2_ppmv_glob
-        dm_a64 = dm.to(torch.float64) * area_cell.to(device=dev, dtype=torch.float64).unsqueeze(0)
-        mean_vmr = float(((vmr.to(torch.float64) * dm_a64).sum() / torch.clamp(dm_a64.sum(), min=1.0)).item())
+        if dev.type == "mps":
+            dm_a64 = dm.detach().to(device="cpu", dtype=torch.float64) * area_cell.detach().to(device="cpu", dtype=torch.float64).unsqueeze(0)
+            mean_vmr = float(((vmr.detach().to(device="cpu", dtype=torch.float64) * dm_a64).sum() / torch.clamp(dm_a64.sum(), min=1.0)).item())
+        else:
+            dm_a64 = dm.to(torch.float64) * area_cell.to(device=dev, dtype=torch.float64).unsqueeze(0)
+            mean_vmr = float(((vmr.to(torch.float64) * dm_a64).sum() / torch.clamp(dm_a64.sum(), min=1.0)).item())
         target_vmr = state.co2_ppmv_glob * 1.0e-6
         vmr = torch.clamp(vmr + (target_vmr - mean_vmr), min=1.0e-5, max=0.05)
         state.co2_vmr = vmr

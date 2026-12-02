@@ -986,6 +986,7 @@ def step_crm_physics_and_dynamics(
     q_dust_sub: torch.Tensor | None = None,
     k_top_crm: int | None = None,
     dq_p_ls_dt: torch.Tensor | None = None,
+    ccn_aero_sub: torch.Tensor | None = None,
 ) -> SPTendencies:
     """Advance 3D CRM by `dt_crm` [s] (RK3-HEVI + Zalesak FCT + MYNN 2.5 + SAM Microphysics).
 
@@ -1053,6 +1054,7 @@ def step_crm_physics_and_dynamics(
             q_dust_sub=q_dust_sub[:kl].contiguous() if q_dust_sub is not None else None,
             k_top_crm=None,
             dq_p_ls_dt=dq_p_ls_dt[:kl].contiguous() if dq_p_ls_dt is not None else None,
+            ccn_aero_sub=ccn_aero_sub,
         )
         # Advance quiescent upper stratosphere/mesosphere [kl:nz] with exact radiative & host forcing
         thm_up = crm.theta_m[kl:]
@@ -1194,6 +1196,7 @@ def step_crm_physics_and_dynamics(
             ("is_ocean_sub", is_ocean_sub),
             ("u_sfc_sub", u_sfc_sub),
             ("q_dust_sub", q_dust_sub),
+            ("ccn_aero_sub", ccn_aero_sub),
         )
         _opt_arg_present = tuple(k for k, v in _opt_arg_pairs if v is not None)
         has_sfc = sfc_fluxes is not None
@@ -1256,6 +1259,7 @@ def step_crm_physics_and_dynamics(
                 is_ocean_sub=a_map["is_ocean_sub"], u_sfc_sub=a_map["u_sfc_sub"],
                 q_dust_sub=a_map["q_dust_sub"],
                 dq_p_ls_dt=a_map["dq_p_ls_dt"],
+                ccn_aero_sub=a_map["ccn_aero_sub"],
             )
             out_list: list[torch.Tensor] = [getattr(tmp_crm, k) for k in _core_crm_names]
             out_list.extend(getattr(tmp_crm, k) for k in _opt_crm_present if k != "f_coriolis")
@@ -1296,6 +1300,7 @@ def step_crm_physics_and_dynamics(
         rad_heating_k_s=rad_heating_k_s, z_c_col=z_c_col, z_w_col=z_w_col, dz_c_col=dz_c_col,
         microphysics_scheme=microphysics_scheme, is_ocean_sub=is_ocean_sub,
         u_sfc_sub=u_sfc_sub, q_dust_sub=q_dust_sub, dq_p_ls_dt=dq_p_ls_dt,
+        ccn_aero_sub=ccn_aero_sub,
     )
 
 
@@ -1322,6 +1327,7 @@ def _step_crm_physics_and_dynamics_impl(
     u_sfc_sub: torch.Tensor | None = None,
     q_dust_sub: torch.Tensor | None = None,
     dq_p_ls_dt: torch.Tensor | None = None,
+    ccn_aero_sub: torch.Tensor | None = None,
 ) -> SPTendencies:
     nz, n_col, ny, nx = crm.rho_d.shape
     m_sub = n_col * ny * nx
@@ -1698,6 +1704,7 @@ def _step_crm_physics_and_dynamics_impl(
             is_ocean_sub=is_ocean_sub,
             u_sfc_sub=u_sfc_sub,
             q_dust_sub=q_dust_sub,
+            ccn_aero_sub=ccn_aero_sub,
             dx_m=float(crm.dx),
         )
         crm.q_n = crm.q_v + crm.q_c + crm.q_i
@@ -1723,6 +1730,7 @@ def _step_crm_physics_and_dynamics_impl(
                 u_sfc=u_sfc_sub.reshape(m_sub) if u_sfc_sub is not None else None,
                 q_dust=q_dust_sub.reshape(nz, m_sub) if q_dust_sub is not None else None,
                 dx_m=float(crm.dx),
+                ccn_aero=ccn_aero_sub.reshape(m_sub) if ccn_aero_sub is not None else None,
             )
             if mp.n_c is not None:
                 crm.n_c = mp.n_c.reshape(nz, n_col, ny, nx)

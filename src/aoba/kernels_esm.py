@@ -1637,17 +1637,22 @@ kernel void microphysics_6class_col(
             ccn_cm3 += CCN_DUST * dust_fac;
         }
         float ccn_m3 = clamp(ccn_cm3 * 1.0e6f, 1.5e7f, 6.0e8f);
+        float inv_rd_safe = 1.0f / rd_safe;
+        float nc_min = 5.0e6f * inv_rd_safe;
+        float nc_max = 1.0e9f * inv_rd_safe;
+        float ni_min = 1.0e2f * inv_rd_safe;
+        float ni_max = 5.0e6f * inv_rd_safe;
         float nc_cur = 0.0f;
         if (qc > 1.0e-7f) {
-            float nc_tgt = ccn_m3 / rd_safe;
-            nc_cur = clamp(0.5f * max(n_c[idx], 0.0f) + 0.5f * nc_tgt, 5.0e6f, 1.0e9f);
+            float nc_tgt = ccn_m3 * inv_rd_safe;
+            nc_cur = clamp(0.5f * max(n_c[idx], 0.0f) + 0.5f * nc_tgt, nc_min, nc_max);
         }
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
             float t_sub = clamp(T_FREEZE - temp, 0.0f, 40.0f);
             float inp_fac = 1.0f + (has_dust ? (INP_DUST * dust_fac) : 0.0f);
-            float ni_tgt = clamp(5.0f * exp(0.304f * t_sub) * inp_fac / rd_safe, 1.0e2f, 5.0e6f);
-            ni_cur = clamp(0.5f * max(n_i[idx], 0.0f) + 0.5f * ni_tgt, 1.0e2f, 5.0e6f);
+            float ni_tgt = clamp(5.0f * exp(0.304f * t_sub) * inp_fac * inv_rd_safe, ni_min, ni_max);
+            ni_cur = clamp(0.5f * max(n_i[idx], 0.0f) + 0.5f * ni_tgt, ni_min, ni_max);
         }
         float nr_cur = max(n_r[idx], 0.0f);
         float ns_cur = max(n_s[idx], 0.0f);
@@ -1876,8 +1881,8 @@ kernel void microphysics_6class_col(
             theta_m[idx] = clamp((temp_new / max(pi_ex, 0.005f)) * (1.0f + RV_OVER_RD * qv_out_v), 150.0f, 50000.0f);
         }
 
-        nc_cur = (qc_out_v > 1.0e-7f) ? clamp(nc_cur, 5.0e6f, 1.0e9f) : 0.0f;
-        ni_new = (qi_out_v > 1.0e-10f) ? clamp(ni_new, 1.0e2f, 5.0e6f) : 0.0f;
+        nc_cur = (qc_out_v > 1.0e-7f) ? clamp(nc_cur, nc_min, nc_max) : 0.0f;
+        ni_new = (qi_out_v > 1.0e-10f) ? clamp(ni_new, ni_min, ni_max) : 0.0f;
         nr_new = (qr_new > 1.0e-10f) ? clamp(nr_new, 1.0f, 1.0e6f) : 0.0f;
         ns_new = (qs_new > 1.0e-10f) ? clamp(ns_new, 1.0f, 1.0e6f) : 0.0f;
         ng_new = (qg_new > 1.0e-10f) ? clamp(ng_new, 1.0f, 1.0e5f) : 0.0f;
@@ -1942,7 +1947,7 @@ kernel void ozone_chem_col(
     float GRAVITY  = f_p1.x;
     float VD_STOM  = f_p1.z;
     float UV_SCALE = f_p1.w;
-    float psc_lat_win = has_lat ? esm_sigmoid((fabs(lat_arr[col]) - 48.0f) / 4.0f) : 1.0f;
+    float psc_lat_win = has_lat ? esm_sigmoid((fabs(lat_arr[col] * 57.2957795f) - 48.0f) / 4.0f) : 1.0f;
 
     // Physical constants matching src/aoba/ozone_chemistry.py
     float K_BOLTZ = 1.380649e-23f;

@@ -118,31 +118,70 @@ PLANET_CONSTANT_OVERRIDES: dict[str, dict[str, float]] = {
     },
 }
 
+_PRE_PLANET_CONSTANTS: dict[str, float] = {}
+
+
+def sync_annual_time_constants() -> None:
+    """Synchronize module-level `SEC_PER_YEAR` constants with current `C.DAYS_PER_YEAR * C.SECONDS_PER_DAY`."""
+    from aoba import (
+        land_carbon as _lc,
+        ozone_chemistry as _o3,
+        planetary_geochem as _geo,
+        prognostic_co2 as _pco2,
+        trace_gas_cycle as _tg,
+        volcanic_solar as _vs,
+    )
+
+    sec_yr = float(C.DAYS_PER_YEAR * C.SECONDS_PER_DAY)
+    for _mod in (_lc, _o3, _geo, _pco2, _tg, _vs):
+        if hasattr(_mod, "SEC_PER_YEAR"):
+            setattr(_mod, "SEC_PER_YEAR", sec_yr)
+    if hasattr(_vs, "TAU_H2SO4_SET_S"):
+        _vs.TAU_H2SO4_SET_S = 1.10 * sec_yr
+    if hasattr(_vs, "TAU_SO2_OX_S"):
+        _vs.TAU_SO2_OX_S = 35.0 * float(C.SECONDS_PER_DAY)
+
 
 def apply_planet_constants(preset: str) -> None:
-    """Apply planetary physical constants on `aoba.constants` (restoring Earth defaults for other presets)."""
+    """Apply planetary physical constants on `aoba.constants`, restoring pre-override values for Earth."""
+    from aoba import icesheet as _ice
+
     key = str(preset or "earth").strip().lower()
     overrides = PLANET_CONSTANT_OVERRIDES.get(key)
     if overrides is not None:
+        if not getattr(C, "_PLANET_OVERRIDDEN", False):
+            _PRE_PLANET_CONSTANTS.clear()
+            for attr in overrides:
+                _PRE_PLANET_CONSTANTS[attr] = float(getattr(C, attr))
         for attr, val in overrides.items():
             setattr(C, attr, float(val))
         setattr(C, "_PLANET_OVERRIDDEN", True)
     elif getattr(C, "_PLANET_OVERRIDDEN", False):
-        for attr, val in _DEFAULT_EARTH_CONSTANTS.items():
+        restore_map = _PRE_PLANET_CONSTANTS if _PRE_PLANET_CONSTANTS else _DEFAULT_EARTH_CONSTANTS
+        for attr, val in restore_map.items():
             setattr(C, attr, float(val))
+        _PRE_PLANET_CONSTANTS.clear()
         setattr(C, "_PLANET_OVERRIDDEN", False)
+    C.recompute_derived_constants()
+    _ice.recompute_derived_constants()
+    sync_annual_time_constants()
 
 
 def resolve_planet_preset_config(cfg: Any) -> Any:
-    """Return a copy of `AOBAConfig` with `planet_preset` physical defaults applied (no-op for `'earth'`)."""
+    """Return a copy of `AOBAConfig` with `planet_preset` defaults applied for non-overridden fields."""
     key = str(getattr(cfg, "planet_preset", "earth") or "earth").strip().lower()
     if key not in VALID_PLANET_PRESETS:
         raise ValueError(f"Unknown planet_preset '{key}'; expected one of {VALID_PLANET_PRESETS}")
     if key == "earth":
         return cfg
+    base_cfg = type(cfg)()
     spec = PLANET_PRESET_SPECS[key]
-    updates = {k: v for k, v in spec.items() if hasattr(cfg, k)}
-    return replace(cfg, **updates)
+    updates = {
+        k: v
+        for k, v in spec.items()
+        if hasattr(cfg, k) and getattr(cfg, k) == getattr(base_cfg, k)
+    }
+    return replace(cfg, **updates) if updates else cfg
 
 
 # AOBA Formulation Eq. (11.5)

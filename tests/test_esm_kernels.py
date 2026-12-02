@@ -140,16 +140,19 @@ def test_gpu_parity() -> None:
     assert max_rel < 5.0e-5, f"6-class microphysics mismatch: max_rel={max_rel}"
     print(f"[PASS] 6-Class 2M CPU vs {dev.type} parity: max_rel={max_rel:.2e} across all 14 outputs")
 
-    # 4. Prognostic Ozone Chemistry
+    # 4. Prognostic Ozone Chemistry (including cold polar vortex PSC lat_cell window)
     st_c = torch.randint(0, 3, (M,))
     lai_c = torch.linspace(0.0, 5.0, M)
     fs_c = torch.linspace(0.0, 0.8, M)
     lnx_c = torch.full((M,), 1e-12)
     fir_c = torch.full((M,), 1e-10)
+    lat_c = torch.linspace(-1.35, 1.35, M)
+    temp_psc = temp_c.clone()
+    temp_psc[-4:] = 188.0
     oz_c = init_prognostic_ozone_state(pres_c, rho_d, dz_c)
     oz_g = init_prognostic_ozone_state(pres_c.to(dev), rho_d.to(dev), dz_c.to(dev))
-    step_prognostic_ozone(oz_c, pres_c, temp_c, rho_d, dz_c, qv, mu0, st_c, lai_c, fs_c, fs_c, 720.0, lnox_cell_kgn_m2s=lnx_c, fire_c_cell_kgc_m2s=fir_c)
-    step_prognostic_ozone(oz_g, pres_c.to(dev), temp_c.to(dev), rho_d.to(dev), dz_c.to(dev), qv.to(dev), mu0.to(dev), st_c.to(dev), lai_c.to(dev), fs_c.to(dev), fs_c.to(dev), 720.0, lnox_cell_kgn_m2s=lnx_c.to(dev), fire_c_cell_kgc_m2s=fir_c.to(dev))
+    step_prognostic_ozone(oz_c, pres_c, temp_psc, rho_d, dz_c, qv, mu0, st_c, lai_c, fs_c, fs_c, 720.0, ecl_ppbv=3.5, lnox_cell_kgn_m2s=lnx_c, fire_c_cell_kgc_m2s=fir_c, lat_cell=lat_c)
+    step_prognostic_ozone(oz_g, pres_c.to(dev), temp_psc.to(dev), rho_d.to(dev), dz_c.to(dev), qv.to(dev), mu0.to(dev), st_c.to(dev), lai_c.to(dev), fs_c.to(dev), fs_c.to(dev), 720.0, ecl_ppbv=3.5, lnox_cell_kgn_m2s=lnx_c.to(dev), fire_c_cell_kgc_m2s=fir_c.to(dev), lat_cell=lat_c.to(dev))
     d_tco = float((oz_c.tco_du - oz_g.tco_du.cpu()).abs().max())
     d_sfc = float((oz_c.o3_sfc_ppbv - oz_g.o3_sfc_ppbv.cpu()).abs().max())
     assert d_tco < 1.0e-3 and d_sfc < 1.0e-3

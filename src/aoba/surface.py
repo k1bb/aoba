@@ -885,10 +885,17 @@ def _soil_hydro_core(
         th_layers[k] = th_k + under
         deficit_mass = under * (RHO_WATER * SOIL_LAYER_DEPTHS[k])
 
-    theta_new = torch.stack(th_layers, dim=0)
     q_drain_mass = RHO_WATER * q_drain * dt
     reduce_drain = torch.minimum(deficit_mass, q_drain_mass)
     q_drain_mass = q_drain_mass - reduce_drain
+    rem_def = torch.clamp(deficit_mass - reduce_drain, min=0.0)
+    for k in range(N_SOIL_LAYERS - 1, -1, -1):
+        layer_cap = torch.clamp(th_layers[k], min=0.0) * (RHO_WATER * SOIL_LAYER_DEPTHS[k])
+        borrow_k = torch.minimum(rem_def, layer_cap)
+        th_layers[k] = th_layers[k] - borrow_k / (RHO_WATER * SOIL_LAYER_DEPTHS[k])
+        rem_def = rem_def - borrow_k
+    sfc_runoff = torch.clamp(sfc_runoff - rem_def / dt, min=0.0)
+    theta_new = torch.stack(th_layers, dim=0)
     sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass / dt)
     w_liq_next = torch.where(is_ice.unsqueeze(0), w_liq, theta_new)
     return w_liq_next, sfc_runoff, sub_runoff
@@ -2071,6 +2078,7 @@ def _step_surface_compacted(
         if sfc.dust_snow is not None:
             imp_tensors.append(sfc.dust_snow)
         live_in = sfc_state_in + forcing_in + bio_tensors + imp_tensors
+        co2_cg = round(float(co2_ppmv), 1)
         g_key = (
             "surface_compacted",
             n_tot,
@@ -2081,7 +2089,7 @@ def _step_surface_compacted(
             tuple(bio_keys),
             imp_keys,
             bool(dynamic_icesheet_active),
-            round(float(co2_ppmv), 4),
+            co2_cg,
             round(float(dt), 6),
         )
 
@@ -2119,7 +2127,7 @@ def _step_surface_compacted(
                 sfc_v, terr_idx, ocn_idx, is_land_t, is_ice_t, is_terr_t,
                 inp[19], inp[20], inp[21], inp[22], inp[23], inp[24], inp[25],
                 inp[26], inp[27], inp[28], inp[29], inp[30],
-                inp[31], inp[32], inp[33], co2_ppmv, dt,
+                inp[31], inp[32], inp[33], co2_cg, dt,
                 inp[34], inp[35], inp[36], inp[37],
                 inp[38], inp[39], inp[40], inp[41],
                 dynamic_icesheet_active=dynamic_icesheet_active,

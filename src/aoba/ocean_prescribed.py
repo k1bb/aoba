@@ -267,7 +267,9 @@ def step_prescribed_ocean(
 
     is_ocn = state.is_ocean.to(device=dev)
     sfc.t_ocean_ml = torch.where(is_ocn, sst_t, sfc.t_ocean_ml)
+    sfc.t_ocean_ml_comp = torch.where(is_ocn, torch.zeros_like(sfc.t_ocean_ml_comp), sfc.t_ocean_ml_comp)
     # Match AOBA's exact sea-ice fraction relation f_ice = sqrt(m_seaice / MC_SEAICE_CRIT)
     m_ice_presc = float(MC_SEAICE_CRIT) * (torch.clamp(sic_t, 0.0, 1.0) ** 2)
     sfc.m_seaice = torch.where(is_ocn, m_ice_presc, sfc.m_seaice)
+    sfc.t_seaice = torch.where(is_ocn, torch.full_like(sfc.t_seaice, float(C.T_FREEZE_OCEAN)), sfc.t_seaice)
     sfc.swe_seaice = torch.where(is_ocn, 25.0 * torch.clamp(sic_t, 0.0, 1.0), sfc.swe_seaice)

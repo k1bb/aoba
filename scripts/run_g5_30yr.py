@@ -462,6 +462,31 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             if model.weathering is not None
             else None
         ),
+        "prognostic_co2": (
+            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.prognostic_co2.__dict__.items()}
+            if getattr(model, "prognostic_co2", None) is not None
+            else None
+        ),
+        "volcanic_solar": (
+            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.volcanic_solar.__dict__.items()}
+            if getattr(model, "volcanic_solar", None) is not None
+            else None
+        ),
+        "water_isotopes": (
+            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.water_isotopes.__dict__.items()}
+            if getattr(model, "water_isotopes", None) is not None
+            else None
+        ),
+        "ocean_waves": (
+            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.ocean_waves.__dict__.items()}
+            if getattr(model, "ocean_waves", None) is not None
+            else None
+        ),
+        "maml_land": (
+            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.maml_land.__dict__.items()}
+            if getattr(model, "maml_land", None) is not None
+            else None
+        ),
         "clim": {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.clim.__dict__.items()},
         "clim_sub": (
             {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.clim_sub.__dict__.items()}
@@ -1429,6 +1454,119 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             if hasattr(model.weathering, k):
                 setattr(model.weathering, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
 
+    if ckpt.get("prognostic_co2") is not None and str(model.cfg.co2_mode).strip().lower() == "prognostic":
+        from aoba.prognostic_co2 import init_prognostic_co2_state
+
+        if model.prognostic_co2 is None:
+            model.prognostic_co2 = init_prognostic_co2_state(
+                co2_ppmv_init=float(model.cfg.co2_ppmv),
+                nz=nz_new,
+                n_cells=nc_new,
+                enable_3d=bool(getattr(model.cfg, "enable_co2_3d_transport", True)),
+                device=device,
+                dtype=model.atmos.q_n.dtype,
+            )
+        z_oc_p = z_old_c_h if needs_atm_remap else ck_atmos.z_c.cpu()
+        z_nc_p = model.atmos.z_c.cpu()
+        for k, v in ckpt["prognostic_co2"].items():
+            if not hasattr(model.prognostic_co2, k):
+                continue
+            if not isinstance(v, torch.Tensor):
+                setattr(model.prognostic_co2, k, v)
+            elif v.ndim == 2 and int(v.shape[0]) == nz_old and int(v.shape[1]) == nc_old:
+                vh = v.cpu().index_select(1, atm_h_idx) if atm_h_idx is not None else v.cpu()
+                if needs_hremap or needs_vremap:
+                    remapped = torch.clamp(_interp_vertical_batch(z_oc_p, vh, z_nc_p), min=1.0e-7)
+                    setattr(model.prognostic_co2, k, remapped.to(device=device))
+                else:
+                    setattr(model.prognostic_co2, k, vh.to(device=device))
+            elif v.ndim == 1 and int(v.shape[0]) == nc_old:
+                vh = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v.cpu()
+                setattr(model.prognostic_co2, k, vh.to(device=device))
+
+    if ckpt.get("volcanic_solar") is not None and (
+        bool(getattr(model.cfg, "enable_volcanic_aerosols", False))
+        or bool(getattr(model.cfg, "enable_solar_cycle", False))
+    ):
+        from aoba.volcanic_solar import init_volcanic_solar_state
+
+        if getattr(model, "volcanic_solar", None) is None:
+            model.volcanic_solar = init_volcanic_solar_state(
+                n_cells=nc_new,
+                device=device,
+                dtype=model.atmos.q_n.dtype,
+            )
+        for k, v in ckpt["volcanic_solar"].items():
+            if not hasattr(model.volcanic_solar, k):
+                continue
+            if not isinstance(v, torch.Tensor):
+                setattr(model.volcanic_solar, k, v)
+            elif v.ndim == 1 and int(v.shape[0]) == nc_old:
+                vh = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v.cpu()
+                setattr(model.volcanic_solar, k, vh.to(device=device))
+
+    if ckpt.get("water_isotopes") is not None and bool(getattr(model.cfg, "enable_water_isotopes", False)):
+        from aoba.water_isotopes import init_water_isotope_state
+
+        if getattr(model, "water_isotopes", None) is None:
+            model.water_isotopes = init_water_isotope_state(model.atmos.q_v)
+        z_oc_w = z_old_c_h if needs_atm_remap else ck_atmos.z_c.cpu()
+        z_nc_w = model.atmos.z_c.cpu()
+        for k, v in ckpt["water_isotopes"].items():
+            if not hasattr(model.water_isotopes, k):
+                continue
+            if not isinstance(v, torch.Tensor):
+                setattr(model.water_isotopes, k, v)
+            elif v.ndim == 2 and int(v.shape[0]) == nz_old and int(v.shape[1]) == nc_old:
+                vh = v.cpu().index_select(1, atm_h_idx) if atm_h_idx is not None else v.cpu()
+                if needs_hremap or needs_vremap:
+                    remapped = torch.clamp(_interp_vertical_batch(z_oc_w, vh, z_nc_w), min=0.0)
+                    setattr(model.water_isotopes, k, remapped.to(device=device))
+                else:
+                    setattr(model.water_isotopes, k, vh.to(device=device))
+            elif v.ndim == 1 and int(v.shape[0]) == nc_old:
+                vh = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v.cpu()
+                setattr(model.water_isotopes, k, vh.to(device=device))
+
+    if ckpt.get("ocean_waves") is not None and bool(getattr(model.cfg, "enable_wave_coupling", False)):
+        from aoba.ocean_waves import init_ocean_wave_state
+
+        w_mesh_act = model.ocn_mesh if model.ocn_mesh is not None else model.mesh
+        if getattr(model, "ocean_waves", None) is None:
+            model.ocean_waves = init_ocean_wave_state(w_mesh_act.n_cells, device=device, dtype=model.atmos.q_n.dtype)
+        ck_ow = ckpt["ocean_waves"]
+        ck_ow_nc = int(ck_ow["hs_m"].shape[0]) if isinstance(ck_ow.get("hs_m"), torch.Tensor) else -1
+        if ck_ow_nc == int(w_mesh_act.n_cells):
+            for k, v in ck_ow.items():
+                if hasattr(model.ocean_waves, k):
+                    setattr(model.ocean_waves, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+
+    if ckpt.get("maml_land") is not None and (
+        bool(getattr(model.cfg, "enable_maml_subgrid_topo", False))
+        or bool(getattr(model.cfg, "enable_maml_wetlands_lakes", False))
+        or bool(getattr(model.cfg, "enable_lulcc", False))
+    ):
+        from aoba.maml_land_subgrid import init_maml_subgrid_land_state
+
+        if getattr(model, "maml_land", None) is None:
+            model.maml_land = init_maml_subgrid_land_state(
+                model.sfc_sub.surf_type, model.sfc_sub.sigma_topo, nc_new, n_sfc_new
+            )
+        _MAML_STATIC = {"dz_sub_m", "slope_sw_fac", "valley_weight"}
+        for k, v in ckpt["maml_land"].items():
+            if not hasattr(model.maml_land, k):
+                continue
+            if (needs_hremap or needs_sfc_remap) and k in _MAML_STATIC:
+                continue
+            if not isinstance(v, torch.Tensor):
+                setattr(model.maml_land, k, v)
+            elif v.ndim == 1 and int(v.shape[0]) == nc_old * n_sfc_old:
+                rm = _remap_horizontal_tensor(v.cpu(), atm_h_idx, nc_old, n_sfc_old, n_sfc_new) if (needs_hremap or needs_sfc_remap) else v
+                setattr(model.maml_land, k, rm.to(device=device))
+            elif v.ndim == 1 and int(v.shape[0]) == nc_old:
+                rm = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v
+                setattr(model.maml_land, k, rm.to(device=device))
+
     # 10. Climate accumulators (`clim`, `clim_sub`)
     for k, v in ckpt["clim"].items():
         if not isinstance(v, torch.Tensor):
@@ -1580,7 +1718,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
 
 
 _OCEAN_SFC_KEYS: tuple[str, ...] = (
-    "t_ocean_ml", "m_seaice", "t_seaice", "h_snow_ice", "f_seaice", "t_ice_sfc", "albedo_ice",
+    "t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice",
 )
 
 
@@ -1757,7 +1895,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
     if model.ocn_sfc is not None and model.ocn_coupler is not None:
         from aoba.ocean_coupler import ocn_to_atm_mean
 
-        for k in ("t_ocean_ml", "m_seaice", "t_seaice", "h_snow_ice"):
+        for k in ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice"):
             if hasattr(model.ocn_sfc, k) and hasattr(model.sfc, k):
                 v_ocn = getattr(model.ocn_sfc, k)
                 if isinstance(v_ocn, torch.Tensor):
@@ -1933,8 +2071,9 @@ def _build_monthly_mean_xarray(
 
     _, _, ny, nx = model.crm.rho_d.shape
 
+    t_origin_m = f"days since {getattr(model.cfg, 'start_date', '2000-03-20') or '2000-03-20'} 00:00:00"
     coords: dict[str, Any] = {
-        "time": ("time", t_days, {"units": "days since 2000-03-20 00:00:00"}),
+        "time": ("time", t_days, {"units": t_origin_m}),
         "lat_cell": ("n_cell", lat_deg, {"units": "degrees_north"}),
         "lon_cell": ("n_cell", lon_deg, {"units": "degrees_east"}),
     }
@@ -2195,8 +2334,8 @@ def _write_live_preview_atomic(
     u250_u_t, u250_v_t = reconstruct_cell_winds(mesh, model.atmos.u_edge[k_jet : k_jet + 1])
     u250_u = u250_u_t[0]
     u250_v = u250_v_t[0]
-    if getattr(model, "ocean_waves", None) is not None and getattr(model.ocean_waves, "hs", None) is not None:
-        hs_raw = model.ocean_waves.hs
+    if getattr(model, "ocean_waves", None) is not None and getattr(model.ocean_waves, "hs_m", None) is not None:
+        hs_raw = model.ocean_waves.hs_m
         if hs_raw.shape[0] == mesh.n_cells:
             wave_hs_m = torch.clamp(hs_raw, min=0.0, max=15.0)
         else:
@@ -2680,6 +2819,8 @@ def main() -> None:
     resume_m_sums: dict[str, torch.Tensor] = {}
     resume_mon_accum: dict[str, float] | None = None
     resume_mon_cnt = 0
+    resume_mon_esm_sums: dict[str, torch.Tensor] = {}
+    resume_mon_esm_cnt = 0
     prev_ohc_j: float | None = None
     prev_ohc_time_sec: float | None = None
     resumed_existing = False
@@ -2717,6 +2858,9 @@ def main() -> None:
                     resume_m_sums = {k: v.to(device=dev) for k, v in raw_msums.items()}
                     resume_mon_accum = ckpt_mid.get("resume_mon_accum", None)
                     resume_mon_cnt = int(ckpt_mid.get("resume_mon_cnt", 0))
+                    raw_mesm = ckpt_mid.get("resume_mon_esm_sums", {}) or {}
+                    resume_mon_esm_sums = {k: v.to(device=dev) for k, v in raw_mesm.items()}
+                    resume_mon_esm_cnt = int(ckpt_mid.get("resume_mon_esm_cnt", 0))
                     if cmip7_acc is not None and ckpt_mid.get("resume_cmip7_state") is not None:
                         cmip7_acc.load_state_dict(ckpt_mid["resume_cmip7_state"], dev)
                 break
@@ -2970,8 +3114,8 @@ def main() -> None:
             else {"ts": 0.0, "olr": 0.0, "asr": 0.0, "p": 0.0, "gpp": 0.0, "lai": 0.0, "ice": 0.0}
         )
         mon_cnt = resume_mon_cnt if is_mid_resume else 0
-        mon_esm_sums: dict[str, torch.Tensor] = {}
-        mon_esm_cnt = 0
+        mon_esm_sums: dict[str, torch.Tensor] = dict(resume_mon_esm_sums) if is_mid_resume else {}
+        mon_esm_cnt = resume_mon_esm_cnt if is_mid_resume else 0
         hr_t2_sum: torch.Tensor | None = None
         hr_precip_sum: torch.Tensor | None = None
         hr_olr_sum: torch.Tensor | None = None
@@ -3935,6 +4079,8 @@ def main() -> None:
                         "resume_m_sums": {k: v.detach().cpu() for k, v in m_sums.items()},
                         "resume_mon_accum": dict(mon_accum),
                         "resume_mon_cnt": mon_cnt,
+                        "resume_mon_esm_sums": {k: v.detach().cpu() for k, v in mon_esm_sums.items()},
+                        "resume_mon_esm_cnt": mon_esm_cnt,
                         "prev_ohc_j": prev_ohc_j,
                         "prev_ohc_time_sec": prev_ohc_time_sec,
                         "resume_cmip7_state": cmip7_acc.state_dict_cpu() if cmip7_acc is not None else None,

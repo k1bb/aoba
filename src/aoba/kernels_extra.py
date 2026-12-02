@@ -1067,6 +1067,7 @@ kernel void crm_microphysics_2m_col(
     bool has_weff = (flags & 1u) != 0u;
     bool has_sfc  = (flags & 2u) != 0u;
     bool has_dust = (flags & 4u) != 0u;
+    bool has_ccn_aero = (flags & 8u) != 0u;
     uint col_dz = (dz_cols > 1u) ? m : 0u;
 
     float p_ref     = mp[0];
@@ -1156,6 +1157,9 @@ kernel void crm_microphysics_2m_col(
         float u10 = clamp(sfc_2m[M + m], 0.0f, 35.0f);
         float c_ocn = clamp(ccn_ocn0 * exp(0.055f * u10), 30.0f, 140.0f);
         ccn_base_col = (is_o > 0.5f) ? c_ocn : ccn_lnd0;
+    }
+    if (has_ccn_aero) {
+        ccn_base_col += clamp(sfc_2m[2u * M + m] * 1.0e-6f, 0.0f, 250.0f);
     }
 
     float tli_a[64];
@@ -7605,6 +7609,7 @@ def run_crm_microphysics_2m_metal(
     u_sfc: torch.Tensor | None,
     q_dust: torch.Tensor | None,
     mp_consts: list[float],
+    ccn_aero: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Execute fused 2-moment mixed-phase microphysics + sedimentation in 1 Metal kernel."""
     orig_shape = rho_d.shape
@@ -7622,11 +7627,20 @@ def run_crm_microphysics_2m_metal(
         weff_buf = w_eff.reshape(nz, M).contiguous()
     else:
         weff_buf = dummy
-    if is_ocean is not None:
-        flags |= 2
-        is_o_f = is_ocean.reshape(M).to(dtype=torch.float32)
-        u_s_f = u_sfc.reshape(M).to(dtype=torch.float32) if u_sfc is not None else torch.zeros_like(is_o_f)
-        sfc_2m = torch.stack([is_o_f, u_s_f], dim=0).contiguous()
+    if is_ocean is not None or ccn_aero is not None:
+        if is_ocean is not None:
+            flags |= 2
+            is_o_f = is_ocean.reshape(M).to(dtype=torch.float32)
+            u_s_f = u_sfc.reshape(M).to(dtype=torch.float32) if u_sfc is not None else torch.zeros_like(is_o_f)
+        else:
+            is_o_f = torch.zeros((M,), dtype=torch.float32, device=dev)
+            u_s_f = torch.zeros_like(is_o_f)
+        if ccn_aero is not None:
+            flags |= 8
+            ccn_a_f = ccn_aero.reshape(M).to(dtype=torch.float32)
+        else:
+            ccn_a_f = torch.zeros_like(is_o_f)
+        sfc_2m = torch.stack([is_o_f, u_s_f, ccn_a_f], dim=0).contiguous()
     else:
         sfc_2m = dummy
     if q_dust is not None:

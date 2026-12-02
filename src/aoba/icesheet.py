@@ -306,8 +306,15 @@ def remap_atmosphere_and_crm_vertical(
     mesh: SCVTMesh,
     vgrid: VerticalGrid,
     z_topo_smooth_new: torch.Tensor,
+    *,
+    sparse_crm_pool=None,
+    aerosols=None,
+    ozone=None,
+    meso_nox=None,
+    prognostic_co2=None,
+    water_isotopes=None,
 ) -> bool:
-    """Update Klemp STF vertical grid to `z_topo_smooth_new` and conservatively remap `atmos` & `crm`."""
+    """Update Klemp STF vertical grid to `z_topo_smooth_new` and conservatively remap `atmos`, `crm`, and 3D tracers."""
     dz_surf = torch.abs(z_topo_smooth_new - atmos.z_w[0]).max()
     if float(dz_surf.item()) < 0.05:
         return False
@@ -322,6 +329,10 @@ def remap_atmosphere_and_crm_vertical(
         z_c_old, z_c_new, atmos.rho_d, atmos.theta_m, atmos.q_n, atmos.q_p, atmos.q_v, atmos.q_c, atmos.q_i,
         z_w_old=z_w_old, z_w_new=z_w_new,
     )
+    for _df_attr in ("q_dust", "q_dust_fine", "q_dust_coarse"):
+        _df_val = getattr(atmos, _df_attr, None)
+        if _df_val is not None and _df_val.ndim == 2:
+            setattr(atmos, _df_attr, torch.clamp(_interp_vertical_1d(z_c_old, _df_val, z_c_new), min=0.0))
 
     c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
     atmos.u_edge = _interp_vertical_1d(0.5 * (z_c_old[:, c0] + z_c_old[:, c1]), atmos.u_edge, 0.5 * (z_c_new[:, c0] + z_c_new[:, c1]))
@@ -330,16 +341,55 @@ def remap_atmosphere_and_crm_vertical(
     atmos.z_c = z_c_new
     atmos.dz_c = dz_c_new
 
-    if crm is not None:
+    def _remap_crm_obj(c_obj, z_o: torch.Tensor, z_n: torch.Tensor, zw_o: torch.Tensor, zw_n: torch.Tensor) -> None:
         (
-            crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i,
+            c_obj.rho_d, c_obj.theta_m, c_obj.q_n, c_obj.q_p, c_obj.q_v, c_obj.q_c, c_obj.q_i,
         ) = _remap_thermo_state(
-            z_c_old, z_c_new, crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i,
-            z_w_old=z_w_old, z_w_new=z_w_new,
+            z_o, z_n, c_obj.rho_d, c_obj.theta_m, c_obj.q_n, c_obj.q_p, c_obj.q_v, c_obj.q_c, c_obj.q_i,
+            z_w_old=zw_o, z_w_new=zw_n,
         )
-        crm.u = _interp_vertical_1d(z_c_old, crm.u, z_c_new)
-        crm.v = _interp_vertical_1d(z_c_old, crm.v, z_c_new)
-        crm.qke = torch.clamp(_interp_vertical_1d(z_c_old, crm.qke, z_c_new), min=1.0e-6)
-        crm.w = torch.zeros_like(crm.w)
+        c_obj.u = _interp_vertical_1d(z_o, c_obj.u, z_n)
+        c_obj.v = _interp_vertical_1d(z_o, c_obj.v, z_n)
+        c_obj.qke = torch.clamp(_interp_vertical_1d(z_o, c_obj.qke, z_n), min=1.0e-6)
+        c_obj.w = torch.zeros_like(c_obj.w)
+        for _mp_attr in ("q_r", "q_s", "q_g", "n_c", "n_i", "n_r", "n_s", "n_g"):
+            _mp_val = getattr(c_obj, _mp_attr, None)
+            if _mp_val is not None:
+                setattr(c_obj, _mp_attr, torch.clamp(_interp_vertical_1d(z_o, _mp_val, z_n), min=0.0))
+
+    if crm is not None:
+        _remap_crm_obj(crm, z_c_old, z_c_new, z_w_old, z_w_new)
+
+    if sparse_crm_pool is not None and getattr(sparse_crm_pool, "crm", None) is not None:
+        s_ids = getattr(sparse_crm_pool, "slot_cell_ids", None)
+        if s_ids is not None:
+            s_safe = torch.clamp(s_ids, min=0, max=max(int(z_c_old.shape[1]) - 1, 0))
+            _remap_crm_obj(
+                sparse_crm_pool.crm,
+                z_c_old[:, s_safe], z_c_new[:, s_safe], z_w_old[:, s_safe], z_w_new[:, s_safe],
+            )
+        if getattr(sparse_crm_pool, "q_rad", None) is not None:
+            sparse_crm_pool.q_rad_valid = False
+
+    if aerosols is not None:
+        for _ak in ("q_ss", "q_so4", "q_bc", "q_oc"):
+            _av = getattr(aerosols, _ak, None)
+            if isinstance(_av, torch.Tensor) and _av.ndim == 2 and _av.shape[0] == z_c_old.shape[0]:
+                setattr(aerosols, _ak, torch.clamp(_interp_vertical_1d(z_c_old, _av, z_c_new), min=0.0))
+
+    if ozone is not None and getattr(ozone, "o3_vmr", None) is not None:
+        ozone.o3_vmr = torch.clamp(_interp_vertical_1d(z_c_old, ozone.o3_vmr, z_c_new), min=1.0e-10)
+
+    if meso_nox is not None and getattr(meso_nox, "q_nox", None) is not None:
+        meso_nox.q_nox = torch.clamp(_interp_vertical_1d(z_c_old, meso_nox.q_nox, z_c_new), min=1.0e-12, max=2.0e-6)
+
+    if prognostic_co2 is not None and getattr(prognostic_co2, "co2_vmr", None) is not None:
+        prognostic_co2.co2_vmr = torch.clamp(_interp_vertical_1d(z_c_old, prognostic_co2.co2_vmr, z_c_new), min=1.0e-7)
+
+    if water_isotopes is not None:
+        for _ik in ("q_v_18o", "q_v_hdo"):
+            _iv = getattr(water_isotopes, _ik, None)
+            if isinstance(_iv, torch.Tensor) and _iv.ndim == 2 and _iv.shape[0] == z_c_old.shape[0]:
+                setattr(water_isotopes, _ik, torch.clamp(_interp_vertical_1d(z_c_old, _iv, z_c_new), min=0.0))
 
     return True

@@ -1016,7 +1016,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "tau_sw_drag_days": {"ja": "1.5層浅水海洋の地衡流運動量減衰時定数 [日]（180.0 日）。", "en": "Linear drag timescale [days] (180.0 days) damping geostrophic currents in 1.5-layer ocean."},
     "enable_shallow_water_ocn": {"ja": "1.5層エクマン海洋で浅水波動力学（傾圧ロスビー・ケルビン波）を有効化する。", "en": "Enable 1.5-layer shallow-water baroclinic wave dynamics in 'ekman_sw' ocean mode."},
     "kappa_gm": {"ja": "3D OGCM の Gent–McWilliams (1990) 等密度面平坦化渦輸送係数 κ_GM [m² s⁻¹]（既定 800）。", "en": "Gent–McWilliams (1990) isopycnal thickness diffusivity κ_GM [m² s⁻¹] (default 800) in 3D OGCM."},
-    "kappa_redi_horiz": {"ja": "3D OGCM の Redi (1982) 等密度面トレーサ拡散係数 κ_Redi [m² s⁻¹]（既定 1000）。", "en": "Redi (1982) along-isopycnal tracer diffusivity κ_Redi [m² s⁻¹] (default 1000) in 3D OGCM."},
+    "kappa_redi_horiz": {"ja": "3D OGCM の Redi (1982) 等密度面トレーサ拡散係数 κ_Redi [m² s⁻¹]（既定 500）。", "en": "Redi (1982) along-isopycnal tracer diffusivity κ_Redi [m² s⁻¹] (default 500) in 3D OGCM."},
     "enable_full_redi": {"ja": "完全な等密度面回転拡散テンソル (Redi) を有効化する（false で水平拡散近似）。", "en": "Enable full rotated isopycnal Redi diffusion tensor in 3D OGCM (false = horizontal fallback)."},
     "kpp_ri_crit": {"ja": "KPP 海洋境界層深さ (MLD) を決める臨界バルクリチャードソン数 Ri_c [-]（既定 0.30）。", "en": "Critical bulk Richardson number Ri_c [-] (0.30) determining KPP ocean mixed-layer depth."},
     "kpp_cs_nonlocal": {"ja": "KPP 不安定成層時の非局所対流輸送係数 c_s [-]（6.33; Large et al., 1994）。", "en": "KPP convective non-local transport coefficient c_s [-] (6.33; Large et al., 1994)."},

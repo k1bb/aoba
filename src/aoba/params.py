@@ -453,6 +453,9 @@ def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
     _turb.recompute_derived_constants()
     _ocn.recompute_derived_constants()
     _ice.recompute_derived_constants()
+    from aoba.planetary_presets import sync_annual_time_constants
+
+    sync_annual_time_constants()
 
     # Keep direct imports inside coupled_model synchronized as well
     _cm.EMISSIVITY_LAND = _sfc.EMISSIVITY_LAND
@@ -496,4 +499,14 @@ SECTION_META: dict[str, dict[str, str]] = {
     "orography": {"ja": "山岳重力波ドラッグ", "en": "Orographic Drag"},
     "gravity_wave": {"ja": "非地形性重力波 (対流・前線)", "en": "Non-Orographic GWD"},
     "icesheet_physics": {"ja": "SIA 氷床物理定数", "en": "SIA Ice-Sheet Physics"},
+    "dust": {"ja": "鉱物ダスト", "en": "Mineral Dust"},
+    "aerosols": {"ja": "自然・人為起源エアロゾル", "en": "Natural & Anthro Aerosols"},
+    "land_carbon": {"ja": "陸域炭素・窒素・山火事", "en": "Land Carbon & Wildfire"},
+    "ocean_bgc": {"ja": "3D 海洋生態系・炭酸系", "en": "3D Ocean BGC"},
+    "ozone_chemistry": {"ja": "予報オゾン化学", "en": "Prognostic Ozone Chemistry"},
+    "lakes": {"ja": "動的湖沼 (FLake)", "en": "Dynamic Lakes (FLake)"},
+    "lightning": {"ja": "発雷・LNOx・スプライト", "en": "Lightning & Red Sprites"},
+    "mesosphere": {"ja": "中間圏分子拡散・NOx", "en": "Mesosphere Diffusion & NOx"},
+    "water_isotopes": {"ja": "水安定同位体", "en": "Stable Water Isotopes"},
+    "ossp": {"ja": "オンライン自己蒸留 (OSSP)", "en": "OSSP Self-Distillation"},
 }

@@ -2311,10 +2311,27 @@ def _step_ogcm_voronoi_impl(
             b_m = 1.0 - a_m - d_m
             u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
     else:
-        lap2_u, grad_div_u = compute_vector_laplacian_edge(mesh, u)
-        lap2_u_nd = (dc2 * lap2_u) * wet_ef
-        lap4_u_nd = dc2 * compute_vector_laplacian_edge(mesh, lap2_u_nd)[0]
-        visc_h_edge = (a_h_nd * lap2_u_nd + a_div * grad_div_u - nu_4_nd * lap4_u_nd) * wet_ef
+        wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype)
+        inv_dv_safe = 1.0 / torch.clamp(mesh.dv_edge, min=100.0)
+        div_u_wet = compute_scvt_divergence(mesh, u) * wet_cf
+        zeta_v_wet = compute_scvt_vorticity(mesh, u) * wet_vf_c
+        lap2_u_nd = (
+            dc2
+            * (
+                (div_u_wet[:, c1] - div_u_wet[:, c0]) / mesh.dc_edge
+                - (zeta_v_wet[:, v1_e] - zeta_v_wet[:, v0_e]) * inv_dv_safe
+            )
+        ) * wet_ef
+        div4_wet = compute_scvt_divergence(mesh, lap2_u_nd) * wet_cf
+        zeta4_wet = compute_scvt_vorticity(mesh, lap2_u_nd) * wet_vf_c
+        lap4_u_nd = (
+            dc2
+            * (
+                (div4_wet[:, c1] - div4_wet[:, c0]) / mesh.dc_edge
+                - (zeta4_wet[:, v1_e] - zeta4_wet[:, v0_e]) * inv_dv_safe
+            )
+        ) * wet_ef
+        visc_h_edge = (a_h_nd * lap2_u_nd - nu_4_nd * lap4_u_nd) * wet_ef
         w_vor_u2 = w_vor_edge.unsqueeze(0) * (u * u)
         ke_c = (
             0.5
@@ -2322,7 +2339,8 @@ def _step_ogcm_voronoi_impl(
             * cache["inv_area_c"].unsqueeze(0)
             * wet_cf
         )
-        p_bern = (p_baroc + p_bt0 + C.RHO_SEAWATER * ke_c) * wet_cf
+        # Match GPU Bernoulli potential with wet-masked divergence damping (-a_div * div_u_wet)
+        p_bern = (p_baroc + p_bt0 + C.RHO_SEAWATER * (ke_c - a_div * div_u_wet)) * wet_cf
         bc_rk3_fn = maybe_cuda_compile(_ogcm_baroclinic_rk3_core, device=dev)
         u_star, a_m, b_m, d_m = bc_rk3_fn(
             u, visc_h_edge, p_bern, av_diag, tau_n_e,

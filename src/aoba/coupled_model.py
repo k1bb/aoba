@@ -1299,6 +1299,19 @@ def init_aoba_model(
             o3_file_path=cfg.o3_file_path,
         ),
     )
+    if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
+        from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
+
+        model.prescribed_ocean = init_prescribed_ocean_state(
+            mesh,
+            amip_sst_path=str(getattr(cfg, "amip_sst_path", "")),
+            device=dev,
+        )
+        step_prescribed_ocean(
+            model.prescribed_ocean,
+            sfc,
+            decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+        )
     broadcast_host_surface_to_subgrid(model)
     if bool(cfg.enable_land_carbon):
         from aoba.land_carbon import init_land_carbon_state
@@ -1442,7 +1455,19 @@ def _apply_dynamic_icesheet_update(model: AOBAState) -> None:
             sfc_sub.bio.f_evg = torch.where(dg_sub, torch.full_like(sfc_sub.bio.f_evg, 0.5), sfc_sub.bio.f_evg)
         sfc_sub.bio.h_canopy = torch.where(dg_sub, torch.full_like(sfc_sub.bio.h_canopy, 0.5), sfc_sub.bio.h_canopy)
 
-    remap_atmosphere_and_crm_vertical(model.atmos, model.crm, mesh, model.vgrid, mesh.z_topo_smooth)
+    remap_atmosphere_and_crm_vertical(
+        model.atmos,
+        model.crm,
+        mesh,
+        model.vgrid,
+        mesh.z_topo_smooth,
+        sparse_crm_pool=model.sparse_crm_pool,
+        aerosols=model.aerosols,
+        ozone=model.ozone,
+        meso_nox=model.meso_nox,
+        prognostic_co2=model.prognostic_co2,
+        water_isotopes=model.water_isotopes,
+    )
     # Recompute Priority-Flood drainage & topographic lake basins after ice-sheet/isostasy topography shift
     if model.river is not None:
         from aoba.river_routing import init_river_routing_state
@@ -2646,6 +2671,25 @@ def step_aoba_model(
                 uv_solar_scale=uv_j_o2_scale,
             )
             q_rad_sub = q_rad_sub + _cell_to_sub(q_rad_cell_nlte - q_rad_cell_lte, nc, n_rad_sub)
+        _cfc12_now = model.current_cfc12eq_ppbv()
+        if _cfc12_now > 1.0e-6:
+            from aoba.ghg_forcing import CFC12EQ_SFC_LW_FRAC, cfc12eq_lw_forcing_wm2
+
+            _df_cfc = float(cfc12eq_lw_forcing_wm2(_cfc12_now))
+            _olr_pre_cfc = olr_sub
+            olr_sub = torch.clamp(_olr_pre_cfc - _df_cfc, min=10.0)
+            _df_toa = torch.clamp(_olr_pre_cfc - olr_sub, min=0.0)
+            _df_sfc = CFC12EQ_SFC_LW_FRAC * _df_cfc
+            lw_dn_sub = lw_dn_sub + _df_sfc
+            # Conserve column energy budget: net TOA trapping minus surface LW absorption heats the troposphere
+            _df_atm_sub = torch.clamp(_df_toa - emiss_in * _df_sfc, min=0.0)
+            _df_atm_crm = _s2c(_df_atm_sub) if int(q_rad_sub.shape[-1]) != int(_df_atm_sub.shape[-1]) else _df_atm_sub
+            _dz_cfc = _cell_to_sub(atmos.dz_c, nc, n_crm)
+            _dm_cfc = torch.clamp(rho_crm_flat * _dz_cfc, min=1.0e-3)
+            _p_cfc, _, _ = diagnose_pressure_temperature(rho_crm_flat, thm_crm_flat, qv_crm_flat)
+            _w_trop = _dm_cfc * torch.sigmoid((_p_cfc - 20000.0) / 5000.0)
+            _w_norm = _w_trop / torch.clamp(_w_trop.sum(dim=0, keepdim=True), min=1.0)
+            q_rad_sub = q_rad_sub + (_df_atm_crm.unsqueeze(0) * _w_norm) / (_dm_cfc * C.CP_D)
         model.rad_cache["q_rad_sub"] = q_rad_sub
         model.rad_cache["sw1_dir_sub"] = sw1_dir_sub
         model.rad_cache["sw1_dif_sub"] = sw1_dif_sub
@@ -2670,13 +2714,6 @@ def step_aoba_model(
     sw2_dif_sub = model.rad_cache["sw2_dif_sub"]
     lw_dn_sub = model.rad_cache["lw_dn_sub"]
     olr = model.rad_cache["olr"]
-    _cfc12_now = model.current_cfc12eq_ppbv()
-    if _cfc12_now > 1.0e-6:
-        from aoba.ghg_forcing import CFC12EQ_SFC_LW_FRAC, cfc12eq_lw_forcing_wm2
-
-        _df_cfc = cfc12eq_lw_forcing_wm2(_cfc12_now)
-        lw_dn_sub = lw_dn_sub + (CFC12EQ_SFC_LW_FRAC * _df_cfc)
-        olr = torch.clamp(olr - _df_cfc, min=10.0)
     asr = model.rad_cache["asr"]
 
     rain_prev_sub = model.rad_cache.get("rain_sub", torch.zeros_like(pres_sfc_sub))
@@ -2997,8 +3034,16 @@ def step_aoba_model(
             if model.ogcm.bgc is not None
             else None
         )
-        runoff_tot_cell = _sub_to_cell(sfc_diag_sub.runoff_total, nc, n_sub)
-        runoff_ice_cell = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
+        runoff_tot_raw = _sub_to_cell(sfc_diag_sub.runoff_total, nc, n_sub)
+        runoff_ice_raw = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
+        runoff_liq_cell = torch.clamp(runoff_tot_raw - runoff_ice_raw, min=0.0)
+        if bool(cfg.enable_dynamic_lakes) and model.lakes is not None:
+            omf_lake_c = torch.clamp(1.0 - model.lakes.f_lake, min=0.0, max=1.0)
+            runoff_ice_cell = runoff_ice_raw * omf_lake_c
+            runoff_tot_cell = runoff_liq_cell * omf_lake_c + runoff_ice_cell
+        else:
+            runoff_tot_cell = runoff_tot_raw
+            runoff_ice_cell = runoff_ice_raw
         ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
         if isinstance(ice_calve, torch.Tensor):
             runoff_tot_cell = runoff_tot_cell + ice_calve
@@ -3009,7 +3054,6 @@ def step_aoba_model(
 
             if model.river is None:
                 model.river = init_river_routing_state(mesh, device=runoff_tot_cell.device)
-            runoff_liq_cell = torch.clamp(runoff_tot_cell - runoff_ice_cell, min=0.0)
             river_mouth_flux = step_river_routing_voronoi(
                 model.river,
                 runoff_liq_cell,
@@ -3035,6 +3079,7 @@ def step_aoba_model(
                     sfc_sub.surf_type,
                     mesh.area_cell,
                     nc, n_sub, dt,
+                    w_ice_soil=sfc_sub.w_ice_soil,
                 )
 
         tau_x_ocn = _sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub)
@@ -3217,6 +3262,7 @@ def step_aoba_model(
                     sfc_sub.surf_type,
                     mesh.area_cell,
                     nc, n_sub, dt,
+                    w_ice_soil=sfc_sub.w_ice_soil,
                 )
         if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
             from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
@@ -3235,6 +3281,8 @@ def step_aoba_model(
         else:
             ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
             runoff_ice_ekman = _sub_to_cell(sfc_diag_sub.runoff_ice, nc, n_sub)
+            if bool(cfg.enable_dynamic_lakes) and model.lakes is not None:
+                runoff_ice_ekman = runoff_ice_ekman * torch.clamp(1.0 - model.lakes.f_lake, min=0.0, max=1.0)
             if isinstance(ice_calve, torch.Tensor):
                 runoff_ice_ekman = runoff_ice_ekman + ice_calve
             step_ekman_ocean_voronoi(
@@ -3247,43 +3295,50 @@ def step_aoba_model(
                 runoff_glacier=runoff_ice_ekman,
                 dt=dt,
             )
-    dt1_sub = _cell_to_sub(sfc.t_ocean_ml - t1_cell_before, nc, n_sub)
-    dm_ice_cell = sfc.m_seaice - m_ice_cell_before
-    dswe_ice_cell = sfc.swe_seaice - swe_ice_cell_before
-    dm_ice_sub = _cell_to_sub(dm_ice_cell, nc, n_sub)
-    dswe_ice_sub = _cell_to_sub(dswe_ice_cell, nc, n_sub)
-    m_ice_mean_safe = _cell_to_sub(m_ice_cell_before, nc, n_sub)
-    swe_mean_safe = _cell_to_sub(swe_ice_cell_before, nc, n_sub)
-    dm_ice_melt_sub = _cell_to_sub(torch.clamp(dm_ice_cell, max=0.0), nc, n_sub) * (
-        sfc_sub.m_seaice / torch.clamp(m_ice_mean_safe, min=1.0e-12)
-    )
-    dswe_ice_melt_sub = _cell_to_sub(torch.clamp(dswe_ice_cell, max=0.0), nc, n_sub) * (
-        sfc_sub.swe_seaice / torch.clamp(swe_mean_safe, min=1.0e-12)
-    )
-    dm_ice_eff = torch.where(
-        dm_ice_sub < 0.0,
-        torch.where(m_ice_mean_safe > 1.0e-11, dm_ice_melt_sub, torch.zeros_like(dm_ice_sub)),
-        dm_ice_sub,
-    )
-    dswe_ice_eff = torch.where(
-        dswe_ice_sub < 0.0,
-        torch.where(swe_mean_safe > 1.0e-11, dswe_ice_melt_sub, torch.zeros_like(dswe_ice_sub)),
-        dswe_ice_sub,
-    )
-    t1_sub_next = sfc_sub.t_ocean_ml + dt1_sub
-    freeze_def = torch.where(is_ocn_sub, torch.clamp(C.T_FREEZE_OCEAN - t1_sub_next, min=0.0), torch.zeros_like(t1_sub_next))
-    c1_sub = C.CP_SEAWATER * C.RHO_SEAWATER * sfc_sub.h_ocean_ml
-    sfc_sub.t_ocean_ml = torch.where(is_ocn_sub, t1_sub_next + freeze_def, sfc_sub.t_ocean_ml)
-    sfc_sub.m_seaice = torch.where(
-        is_ocn_sub,
-        torch.clamp(sfc_sub.m_seaice + dm_ice_eff + (c1_sub * freeze_def) / C.L_F0, min=0.0),
-        sfc_sub.m_seaice,
-    )
-    sfc_sub.swe_seaice = torch.where(
-        is_ocn_sub,
-        torch.clamp(sfc_sub.swe_seaice + dswe_ice_eff, min=0.0),
-        sfc_sub.swe_seaice,
-    )
+    if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
+        sfc_sub.t_ocean_ml = torch.where(is_ocn_sub, _cell_to_sub(sfc.t_ocean_ml, nc, n_sub), sfc_sub.t_ocean_ml)
+        sfc_sub.t_ocean_ml_comp = torch.where(is_ocn_sub, torch.zeros_like(sfc_sub.t_ocean_ml_comp), sfc_sub.t_ocean_ml_comp)
+        sfc_sub.m_seaice = torch.where(is_ocn_sub, _cell_to_sub(sfc.m_seaice, nc, n_sub), sfc_sub.m_seaice)
+        sfc_sub.t_seaice = torch.where(is_ocn_sub, _cell_to_sub(sfc.t_seaice, nc, n_sub), sfc_sub.t_seaice)
+        sfc_sub.swe_seaice = torch.where(is_ocn_sub, _cell_to_sub(sfc.swe_seaice, nc, n_sub), sfc_sub.swe_seaice)
+    else:
+        dt1_sub = _cell_to_sub(sfc.t_ocean_ml - t1_cell_before, nc, n_sub)
+        dm_ice_cell = sfc.m_seaice - m_ice_cell_before
+        dswe_ice_cell = sfc.swe_seaice - swe_ice_cell_before
+        dm_ice_sub = _cell_to_sub(dm_ice_cell, nc, n_sub)
+        dswe_ice_sub = _cell_to_sub(dswe_ice_cell, nc, n_sub)
+        m_ice_mean_safe = _cell_to_sub(m_ice_cell_before, nc, n_sub)
+        swe_mean_safe = _cell_to_sub(swe_ice_cell_before, nc, n_sub)
+        dm_ice_melt_sub = _cell_to_sub(torch.clamp(dm_ice_cell, max=0.0), nc, n_sub) * (
+            sfc_sub.m_seaice / torch.clamp(m_ice_mean_safe, min=1.0e-12)
+        )
+        dswe_ice_melt_sub = _cell_to_sub(torch.clamp(dswe_ice_cell, max=0.0), nc, n_sub) * (
+            sfc_sub.swe_seaice / torch.clamp(swe_mean_safe, min=1.0e-12)
+        )
+        dm_ice_eff = torch.where(
+            dm_ice_sub < 0.0,
+            torch.where(m_ice_mean_safe > 1.0e-11, dm_ice_melt_sub, torch.zeros_like(dm_ice_sub)),
+            dm_ice_sub,
+        )
+        dswe_ice_eff = torch.where(
+            dswe_ice_sub < 0.0,
+            torch.where(swe_mean_safe > 1.0e-11, dswe_ice_melt_sub, torch.zeros_like(dswe_ice_sub)),
+            dswe_ice_sub,
+        )
+        t1_sub_next = sfc_sub.t_ocean_ml + dt1_sub
+        freeze_def = torch.where(is_ocn_sub, torch.clamp(C.T_FREEZE_OCEAN - t1_sub_next, min=0.0), torch.zeros_like(t1_sub_next))
+        c1_sub = C.CP_SEAWATER * C.RHO_SEAWATER * sfc_sub.h_ocean_ml
+        sfc_sub.t_ocean_ml = torch.where(is_ocn_sub, t1_sub_next + freeze_def, sfc_sub.t_ocean_ml)
+        sfc_sub.m_seaice = torch.where(
+            is_ocn_sub,
+            torch.clamp(sfc_sub.m_seaice + dm_ice_eff + (c1_sub * freeze_def) / C.L_F0, min=0.0),
+            sfc_sub.m_seaice,
+        )
+        sfc_sub.swe_seaice = torch.where(
+            is_ocn_sub,
+            torch.clamp(sfc_sub.swe_seaice + dswe_ice_eff, min=0.0),
+            sfc_sub.swe_seaice,
+        )
 
     # 5 & 6. Subgrid Orographic + Non-Orographic GWD, Host SCVT RK3-HEVI, Voronoi FCT,
     #        Smagorinsky, Mesospheric Molecular Diffusion, & Post-Dynamics Surface Stress
@@ -3596,6 +3651,8 @@ def step_aoba_model(
             if (cfg.enable_dust and atmos.q_dust is not None)
             else None
         )
+        ccn_aero_cell = model.aerosols.ccn_aero_m3 if model.aerosols is not None else None
+        ccn_aero_tile = _cell_to_sub(ccn_aero_cell, nc, n_sub).reshape(nc, ny_t, nx_t) if ccn_aero_cell is not None else None
 
         chunk = max(cfg.crm_col_chunk, 1)
         use_distill = bool(cfg.enable_crm_self_distill)
@@ -3836,6 +3893,7 @@ def step_aoba_model(
                 _opt_crm_attrs = ("n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g")
                 _opt_crm_keys, _opt_crm_vals = _pack_obj_tensors(pool.crm, _opt_crm_attrs)
                 _has_dust_t = bool(cfg.enable_dust and atmos.q_dust is not None)
+                _has_ccn_t = ccn_aero_cell is not None
                 _conv_mem_in = get_convective_memory_features(model.crm_distill, _sub_to_cell(sfc_diag_sub.buoy_flux, nc, n_sub))
 
                 def _super_ossp_pre_teacher_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -3849,7 +3907,11 @@ def step_aoba_model(
                     ) = inp[:30]
                     p_core_i = inp[30:41]
                     p_opt_i = inp[41 : 41 + len(_opt_crm_keys)]
-                    q_dust_i = inp[41 + len(_opt_crm_keys)] if _has_dust_t else None
+                    _next_i = 41 + len(_opt_crm_keys)
+                    q_dust_i = inp[_next_i] if _has_dust_t else None
+                    if _has_dust_t:
+                        _next_i += 1
+                    ccn_a_i = inp[_next_i] if _has_ccn_t else None
 
                     qr_cp = _sub_to_cell(q_rad_s_i, nc, n_crm)
                     shf_cp = _sub_to_cell(shf_s_i, nc, n_sub)
@@ -4002,6 +4064,11 @@ def step_aoba_model(
                         if q_dust_i is not None
                         else None
                     )
+                    ccn_tin = (
+                        ccn_a_i[t_idx_i].view(n_pool_act, 1, 1).expand(n_pool_act, ny_full, nx_full)
+                        if ccn_a_i is not None
+                        else None
+                    )
                     sp_t_cg = step_crm_physics_and_dynamics(
                         crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=cfg.n_crm_dyn_substeps,
                         u_host_target=uhn_i[:, t_idx_i], v_host_target=vhn_i[:, t_idx_i], tau_sp_mom=dt,
@@ -4011,7 +4078,7 @@ def step_aoba_model(
                         microphysics_scheme=cfg.microphysics_scheme,
                         is_ocean_sub=_tile3d_to_crm3d(is_ocn_t_cg.index_select(0, t_idx_i), to_full=True),
                         u_sfc_sub=_tile3d_to_crm3d(usfc_t_i.index_select(0, t_idx_i), to_full=True),
-                        q_dust_sub=qd_tin, k_top_crm=k_top_crm_sp,
+                        q_dust_sub=qd_tin, k_top_crm=k_top_crm_sp, ccn_aero_sub=ccn_tin,
                     )
                     pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg = _sanitize_shadow_crm_post(
                         sub_c, thm_mt, qn_mt, qp_tp, qv_mt, qc_mt, qi_mt, u_mt, v_mt,
@@ -4077,12 +4144,12 @@ def step_aoba_model(
                     t_idx, _conv_mem_in, pool.q_rad[:, :n_pool_act],
                     pool.crm.rho_d, pool.crm.u, pool.crm.v, pool.crm.w, pool.crm.theta_m,
                     pool.crm.q_n, pool.crm.q_p, pool.crm.q_v, pool.crm.q_c, pool.crm.q_i, pool.crm.qke,
-                ] + _opt_crm_vals + ([atmos.q_dust] if _has_dust_t else [])
+                ] + _opt_crm_vals + ([atmos.q_dust] if _has_dust_t else []) + ([ccn_aero_cell] if _has_ccn_t else [])
                 ossp_t_key = (
                     "super_ossp_pre_teacher",
                     id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_pool_act, ny_full, nx_full, ny_t, nx_t,
                     round(float(dt), 6), str(cfg.microphysics_scheme), k_top_crm_sp,
-                    _has_dust_t, _opt_crm_keys,
+                    _has_dust_t, _has_ccn_t, _opt_crm_keys,
                 )
                 ossp_t_out = run_cuda_graph_cached(
                     ossp_t_key, ossp_t_in, _super_ossp_pre_teacher_body,
@@ -4366,6 +4433,11 @@ def step_aoba_model(
                         q_dust_sub=q_dust_t_in,
                         k_top_crm=k_top_crm_sp,
                         dq_p_ls_dt=None if shadow_pool else dqp_ls[:, t_idx],
+                        ccn_aero_sub=(
+                            ccn_aero_cell[t_idx].view(n_t, 1, 1).expand(n_t, ny_full, nx_full)
+                            if ccn_aero_cell is not None
+                            else None
+                        ),
                     )
                     if shadow_pool:
                         sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub = (
@@ -4452,6 +4524,7 @@ def step_aoba_model(
                         q_dust_sub=q_dust_4d[:, t_idx] if q_dust_4d is not None else None,
                         k_top_crm=k_top_crm_sp,
                         dq_p_ls_dt=dqp_ls[:, t_idx],
+                        ccn_aero_sub=_tile3d_to_crm3d(ccn_aero_tile[t_idx]) if ccn_aero_tile is not None else None,
                     )
                     for opt_attr in ("n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g"):
                         src_f = getattr(sub_crm_t, opt_attr, None)
@@ -5013,6 +5086,7 @@ def step_aoba_model(
                 q_dust_sub=q_dust_4d,
                 k_top_crm=k_top_crm_sp,
                 dq_p_ls_dt=dqp_ls,
+                ccn_aero_sub=ccn_aero_tile,
             )
             rho_crm_mean = mean_2d(crm.rho_d)
             inv_rho_crm = 1.0 / torch.clamp(rho_crm_mean, min=1.0e-8)
@@ -5086,6 +5160,7 @@ def step_aoba_model(
                     q_dust_sub=q_dust_4d[:, sl] if q_dust_4d is not None else None,
                     k_top_crm=k_top_crm_sp,
                     dq_p_ls_dt=dqp_ls[:, sl],
+                    ccn_aero_sub=_tile3d_to_crm3d(ccn_aero_tile[sl]) if ccn_aero_tile is not None else None,
                 )
                 crm.rho_d[:, sl] = sub_crm.rho_d
                 crm.u[:, sl] = sub_crm.u
@@ -5265,6 +5340,7 @@ def step_aoba_model(
         is_ocn_h = (sfc.surf_type == SURF_OCEAN)
         u_sfc_h = torch.hypot(_sub_to_cell(u_sub_post, nc, n_sub), _sub_to_cell(v_sub_post, nc, n_sub))
         q_dust_h = atmos.q_dust if (cfg.enable_dust and atmos.q_dust is not None) else None
+        ccn_aero_h = model.aerosols.ccn_aero_m3 if model.aerosols is not None else None
         mp_key_h = str(cfg.microphysics_scheme).strip().lower()
         dx_host_m = float(mesh.dc_edge.mean().item()) if hasattr(mesh, "dc_edge") else float(cfg.crm_dx)
 
@@ -5298,6 +5374,7 @@ def step_aoba_model(
                 is_ocean_sub=is_ocn_h.reshape(nc, 1, 1),
                 u_sfc_sub=u_sfc_h.reshape(nc, 1, 1),
                 q_dust_sub=q_dust_h.reshape(nz, nc, 1, 1) if q_dust_h is not None else None,
+                ccn_aero_sub=ccn_aero_h.reshape(nc, 1, 1) if ccn_aero_h is not None else None,
                 dx_m=dx_host_m,
             )
             atmos.theta_m = thm_4.reshape(nz, nc)
@@ -5326,7 +5403,7 @@ def step_aoba_model(
             mp_h = step_microphysics_two_moment(
                 rho_d=atmos.rho_d, theta_m_c=thm_m_h, q_n=qn_m_h, q_p=atmos.q_p, q_v_prev=qv_m_h,
                 n_c_in=mean_2d(crm.n_c), n_i_in=mean_2d(crm.n_i), dz_c=atmos.dz_c, dt=dt, w_eff=w_eff_h,
-                is_ocean=is_ocn_h, u_sfc=u_sfc_h, q_dust=q_dust_h, dx_m=dx_host_m,
+                is_ocean=is_ocn_h, u_sfc=u_sfc_h, q_dust=q_dust_h, dx_m=dx_host_m, ccn_aero=ccn_aero_h,
             )
             atmos.theta_m = mp_h.theta_m_c
             atmos.q_n = mp_h.q_n
@@ -5515,6 +5592,7 @@ def step_aoba_model(
         and (not bool(cfg.enable_lulcc))
         and (not bool(getattr(cfg, "enable_anthro_ndep", False)))
         and (str(cfg.co2_mode).strip().lower() != "prognostic")
+        and (str(getattr(cfg, "ghg_mode", "constant")).strip().lower() == "constant")
         and (_noon_buf_pre is not None and _noon_seen_pre is not None)
         and ((not _do_dust) or (atmos.q_dust_fine is not None and atmos.q_dust_coarse is not None))
         and ((not _do_lc) or (model.land_carbon is not None and int(model.land_carbon.c_leaf.shape[0]) == m_sub))
@@ -5588,7 +5666,7 @@ def step_aoba_model(
         _n2o_cg = float(model.current_n2o_ppmv())
         _ch4_cg = float(model.current_ch4_ppmv())
         _uv_cg = float(uv_j_o2_scale)
-        _o3_lat_deg_cg = torch.rad2deg(mesh.lat_cell) if _do_o3 else None
+        _o3_lat_rad_cg = mesh.lat_cell if _do_o3 else None
 
         _lc_keys, _lc_vals = _pack_all_obj_tensors(model.land_carbon) if _do_lc else ((), [])
         _bio_attrs = ("lai", "h_canopy", "lai_evg", "lai_dec", "n_avail_fac", "f_c4", "f_evg", "vcmax25_c3", "vcmax25_c4")
@@ -5638,7 +5716,7 @@ def step_aoba_model(
                 anthro_s4_i = anthro_bc_i = anthro_oc_i = None
             qv_pre_iso_i = inp[p] if _has_iso_qv_pre_cg else None
             if _has_iso_qv_pre_cg: p += 1
-            o3_lat_deg_i = inp[p] if _do_o3 else None
+            o3_lat_rad_i = inp[p] if _do_o3 else None
             if _do_o3: p += 1
             if _has_lgt:
                 lgt_ft_c, lgt_fcg_c, lgt_ccd_s, lgt_ndep_s, lgt_fcg_s = inp[p : p + 5]; p += 5
@@ -5843,7 +5921,7 @@ def step_aoba_model(
                     uv_j_o2_scale=_uv_cg, volc_sad_um2_cm3=None,
                     nox_vmr_3d=(nox_cp.q_nox if nox_cp is not None else None),
                     z_c=(atmos.z_c if float(cfg.z_top) >= 68000.0 else None),
-                    lat_cell=o3_lat_deg_i,
+                    lat_cell=o3_lat_rad_i,
                 )
 
             # 8) Stable Water Isotopes
@@ -5913,8 +5991,8 @@ def step_aoba_model(
             assert qv_pre_iso is not None
             post_in.append(qv_pre_iso)
         if _do_o3:
-            assert _o3_lat_deg_cg is not None
-            post_in.append(_o3_lat_deg_cg)
+            assert _o3_lat_rad_cg is not None
+            post_in.append(_o3_lat_rad_cg)
         if _has_lgt:
             post_in.extend([
                 light_diag.flash_tot_cell, light_diag.flash_cg_cell, light_diag.cold_cloud_km_sub,
@@ -6932,7 +7010,7 @@ def step_aoba_model(
                 volc_sad_um2_cm3=volc_sad_3d,
                 nox_vmr_3d=(model.meso_nox.q_nox if model.meso_nox is not None else None),
                 z_c=(atmos.z_c if float(cfg.z_top) >= 68000.0 else None),
-                lat_cell=torch.rad2deg(mesh.lat_cell),
+                lat_cell=mesh.lat_cell,
             )
         # 8b-8. Stable Water Isotopes (H2^18O, HDO) Fractionation & Ice-Core Archiving
         if bool(cfg.enable_water_isotopes):

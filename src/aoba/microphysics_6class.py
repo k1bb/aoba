@@ -196,17 +196,23 @@ def step_microphysics_six_class_2m(
     if ccn_aero_sub is not None:
         ccn_base_cm3 = ccn_base_cm3 + torch.clamp(ccn_aero_sub.view(1, nc, ny, nx) * 1.0e-6, 0.0, 250.0)
     ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
-    nc_target = torch.where(qc > 1.0e-7, ccn_m3 / torch.clamp(rho_d, min=0.05), torch.zeros_like(qc))
-    nc_cur = torch.where(qc > 1.0e-7, torch.clamp(0.5 * torch.clamp(n_c, min=0.0) + 0.5 * nc_target, min=5.0e6, max=1.0e9), torch.zeros_like(qc))
+    rho_safe = torch.clamp(rho_d, min=0.05)
+    inv_rho_safe = 1.0 / rho_safe
+    nc_min = 5.0e6 * inv_rho_safe
+    nc_max = 1.0e9 * inv_rho_safe
+    ni_min = 1.0e2 * inv_rho_safe
+    ni_max = 5.0e6 * inv_rho_safe
+    nc_target = torch.where(qc > 1.0e-7, ccn_m3 * inv_rho_safe, torch.zeros_like(qc))
+    nc_cur = torch.where(qc > 1.0e-7, torch.clamp(0.5 * torch.clamp(n_c, min=0.0) + 0.5 * nc_target, min=nc_min, max=nc_max), torch.zeros_like(qc))
 
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
     inp_fac = 1.0 + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     ni_target = torch.where(
         qi > 1.0e-8,
-        torch.clamp(5.0 * torch.exp(0.304 * t_sub) * inp_fac / torch.clamp(rho_d, min=0.05), min=1.0e2, max=5.0e6),
+        torch.clamp(5.0 * torch.exp(0.304 * t_sub) * inp_fac * inv_rho_safe, min=ni_min, max=ni_max),
         torch.zeros_like(qi),
     )
-    ni_cur = torch.where(qi > 1.0e-8, torch.clamp(0.5 * torch.clamp(n_i, min=0.0) + 0.5 * ni_target, min=1.0e2, max=5.0e6), torch.zeros_like(qi))
+    ni_cur = torch.where(qi > 1.0e-8, torch.clamp(0.5 * torch.clamp(n_i, min=0.0) + 0.5 * ni_target, min=ni_min, max=ni_max), torch.zeros_like(qi))
 
     nr_cur = torch.clamp(n_r, min=0.0)
     ns_cur = torch.clamp(n_s, min=0.0)
@@ -488,9 +494,9 @@ def step_microphysics_six_class_2m(
     theta_upd = torch.clamp((temp_new / torch.clamp(pi_ex, min=0.005)) * (1.0 + C.RV_OVER_RD * qv), min=150.0, max=50000.0)
     theta_new = torch.where(need_adj, theta_upd, theta_m)
 
-    # Enforce consistent physical bounds on number concentrations
-    nc_cur = torch.where(qc > 1.0e-7, torch.clamp(nc_cur, min=5.0e6, max=1.0e9), torch.zeros_like(nc_cur))
-    ni_cur = torch.where(qi > 1.0e-10, torch.clamp(ni_cur, min=1.0e2, max=5.0e6), torch.zeros_like(ni_cur))
+    # Enforce consistent physical bounds on number mixing ratios [kg^-1] = [m^-3] / rho_d
+    nc_cur = torch.where(qc > 1.0e-7, torch.clamp(nc_cur, min=nc_min, max=nc_max), torch.zeros_like(nc_cur))
+    ni_cur = torch.where(qi > 1.0e-10, torch.clamp(ni_cur, min=ni_min, max=ni_max), torch.zeros_like(ni_cur))
     nr_cur = torch.where(qr > 1.0e-10, torch.clamp(nr_cur, min=1.0, max=1.0e6), torch.zeros_like(nr_cur))
     ns_cur = torch.where(qs > 1.0e-10, torch.clamp(ns_cur, min=1.0, max=1.0e6), torch.zeros_like(ns_cur))
     ng_cur = torch.where(qg > 1.0e-10, torch.clamp(ng_cur, min=1.0, max=1.0e5), torch.zeros_like(ng_cur))

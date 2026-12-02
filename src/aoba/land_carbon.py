@@ -1169,11 +1169,17 @@ def diagnose_land_carbon_metrics(
     c_lit = float(((c_lf_64 + c_ls_64) * area).sum().item() * kg_to_pg)
     c_soil = float((c_soil_64 * area).sum().item() * kg_to_pg)
 
+    c_wp = 0.0
+    if lc.c_wood_prod is not None:
+        c_wp_64 = lc.c_wood_prod.detach().cpu().to(torch.float64)
+        if lc.c_wood_prod_comp is not None:
+            c_wp_64 = c_wp_64 + lc.c_wood_prod_comp.detach().cpu().to(torch.float64)
+        c_wp = float((c_wp_64 * area).sum().item() * kg_to_pg)
     out = {
         "c_veg_pgc": c_veg,
         "c_litter_pgc": c_lit,
         "c_soil_pgc": c_soil,
-        "c_land_total_pgc": c_veg + c_lit + c_soil,
+        "c_land_total_pgc": c_veg + c_lit + c_soil + c_wp,
         "land_gpp_pgc_yr": _flux_pg(lc.gpp_kgc_m2s),
         "land_npp_pgc_yr": _flux_pg(lc.npp_kgc_m2s),
         "land_rh_pgc_yr": _flux_pg(lc.rh_kgc_m2s),
@@ -1290,36 +1296,52 @@ def apply_lulcc_carbon_fluxes(
     c_clear_lit = c_cleared - c_clear_immed - c_clear_prod
 
     lc.c_wood, lc.c_wood_comp = _kahan_add(lc.c_wood, -c_cleared, lc.c_wood_comp)
+    z_cw = lc.c_wood <= 0.0
     lc.c_wood = torch.clamp(lc.c_wood, min=0.0) * is_land
+    lc.c_wood_comp = torch.where(z_cw, torch.zeros_like(lc.c_wood_comp), lc.c_wood_comp) * is_land
     lc.c_lit_slow, lc.c_lit_slow_comp = _kahan_add(lc.c_lit_slow, c_clear_lit, lc.c_lit_slow_comp)
+    z_cls = lc.c_lit_slow <= 0.0
     lc.c_lit_slow = torch.clamp(lc.c_lit_slow, min=0.0) * is_land
+    lc.c_lit_slow_comp = torch.where(z_cls, torch.zeros_like(lc.c_lit_slow_comp), lc.c_lit_slow_comp) * is_land
 
-    # Conserve woody nitrogen proportionally on clearing (litter + mineral N ash return)
+    # Conserve woody nitrogen proportionally on clearing (50% coarse litter + 50% mineral N ash return)
     if lc.n_wood is not None and lc.n_wood_comp is not None and lc.n_lit_slow is not None and lc.n_lit_slow_comp is not None:
         f_w_rem = torch.where(c_wood_pos > 1.0e-6, torch.clamp(c_cleared / torch.clamp(c_wood_pos, min=1.0e-6), 0.0, 1.0), torch.zeros_like(c_cleared))
         n_w_rem = torch.clamp(lc.n_wood, min=0.0) * f_w_rem * is_land
         lc.n_wood, lc.n_wood_comp = _kahan_add(lc.n_wood, -n_w_rem, lc.n_wood_comp)
+        z_nw = lc.n_wood <= 0.0
         lc.n_wood = torch.clamp(lc.n_wood, min=0.0) * is_land
-        # 50% of cleared woody N returns to coarse litter, 50% exported/volatilized
+        lc.n_wood_comp = torch.where(z_nw, torch.zeros_like(lc.n_wood_comp), lc.n_wood_comp) * is_land
         lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, 0.50 * n_w_rem, lc.n_lit_slow_comp)
+        if lc.n_min is not None and lc.n_min_comp is not None:
+            lc.n_min, lc.n_min_comp = _kahan_add(lc.n_min, 0.50 * n_w_rem, lc.n_min_comp)
 
     # 2. Wood-product pool accumulation & exponential decay (tau = 15 yr)
     wp_mid, wp_comp = _kahan_add(lc.c_wood_prod, c_clear_prod, lc.c_wood_prod_comp)
     k_wp = -math.expm1(-dt_yr / LULCC_WOOD_PROD_TAU_YR)
     c_wp_decay = torch.clamp(wp_mid, min=0.0) * k_wp * is_land
     lc.c_wood_prod, lc.c_wood_prod_comp = _kahan_add(wp_mid, -c_wp_decay, wp_comp)
+    z_wp = lc.c_wood_prod <= 0.0
     lc.c_wood_prod = torch.clamp(lc.c_wood_prod, min=0.0) * is_land
+    lc.c_wood_prod_comp = torch.where(z_wp, torch.zeros_like(lc.c_wood_prod_comp), lc.c_wood_prod_comp) * is_land
 
-    # 3. Annualized crop harvest export from c_leaf (food/fodder respired within ~1 yr)
+    # 3. Annualized crop harvest export from c_leaf (C respired within ~1 yr; N recycled conservatively)
     k_harv = -torch.expm1(-torch.clamp(LULCC_CROP_HARV_RATE_YR * fc * dt_yr, max=5.0))
     c_leaf_pos = torch.clamp(lc.c_leaf, min=0.0)
     c_harv = c_leaf_pos * k_harv * is_land
     lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, -c_harv, lc.c_leaf_comp)
+    z_cl = lc.c_leaf <= 0.0
     lc.c_leaf = torch.clamp(lc.c_leaf, min=0.0) * is_land
+    lc.c_leaf_comp = torch.where(z_cl, torch.zeros_like(lc.c_leaf_comp), lc.c_leaf_comp) * is_land
     if lc.n_leaf is not None and lc.n_leaf_comp is not None:
         n_harv = torch.clamp(lc.n_leaf, min=0.0) * k_harv * is_land
         lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, -n_harv, lc.n_leaf_comp)
+        z_nl = lc.n_leaf <= 0.0
         lc.n_leaf = torch.clamp(lc.n_leaf, min=0.0) * is_land
+        lc.n_leaf_comp = torch.where(z_nl, torch.zeros_like(lc.n_leaf_comp), lc.n_leaf_comp) * is_land
+        if lc.n_lit_fast is not None and lc.n_lit_fast_comp is not None and lc.n_min is not None and lc.n_min_comp is not None:
+            lc.n_lit_fast, lc.n_lit_fast_comp = _kahan_add(lc.n_lit_fast, 0.50 * n_harv, lc.n_lit_fast_comp)
+            lc.n_min, lc.n_min_comp = _kahan_add(lc.n_min, 0.50 * n_harv, lc.n_min_comp)
 
     # 4. Update LULCC carbon diagnostics & deduct net LULCC emission from NBP
     lulcc_c_flux = (c_clear_immed + c_wp_decay + c_harv) * inv_dt
