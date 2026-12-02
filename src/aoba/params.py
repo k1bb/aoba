@@ -593,12 +593,36 @@ def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
 
     sync_annual_time_constants()
 
-    # Keep direct imports inside coupled_model synchronized as well
-    _cm.EMISSIVITY_LAND = _sfc.EMISSIVITY_LAND
-    _cm.EMISSIVITY_OCEAN = _sfc.EMISSIVITY_OCEAN
-    _cm.TKE_MIN = _turb.TKE_MIN
-    _cm.SWE_GLACIER_MAX = _sfc.SWE_GLACIER_MAX
-    _cm.H_ICE_THRESHOLD_M = _ice.H_ICE_THRESHOLD_M
+    # Keep top-level value-copied constants synchronized across all loaded modules
+    import sys as _sys
+
+    _rebind_specs = (
+        ("aoba", "H_ICE_THRESHOLD_M", _ice, "H_ICE_THRESHOLD_M"),
+        ("aoba.cmip7_diag", "EMISSIVITY_OCEAN", _sfc, "EMISSIVITY_OCEAN"),
+        ("aoba.cmip7_diag", "MC_SEAICE_CRIT", _sfc, "MC_SEAICE_CRIT"),
+        ("aoba.coupled_model", "EMISSIVITY_LAND", _sfc, "EMISSIVITY_LAND"),
+        ("aoba.coupled_model", "EMISSIVITY_OCEAN", _sfc, "EMISSIVITY_OCEAN"),
+        ("aoba.coupled_model", "MC_SEAICE_CRIT", _sfc, "MC_SEAICE_CRIT"),
+        ("aoba.coupled_model", "TKE_MIN", _turb, "TKE_MIN"),
+        ("aoba.coupled_model", "SWE_GLACIER_MAX", _sfc, "SWE_GLACIER_MAX"),
+        ("aoba.coupled_model", "H_ICE_THRESHOLD_M", _ice, "H_ICE_THRESHOLD_M"),
+        ("aoba.crm", "TKE_MIN", _turb, "TKE_MIN"),
+        ("aoba.land_carbon", "SOIL_POROSITY", _sfc, "SOIL_POROSITY"),
+        ("aoba.lightning_explicit", "LNOX_KG_N_PER_FLASH", _lgt, "LNOX_KG_N_PER_FLASH"),
+        ("aoba.lightning_explicit", "LNOX_LOCAL_DEP_FRAC", _lgt, "LNOX_LOCAL_DEP_FRAC"),
+        ("aoba.maml_land_subgrid", "SOIL_POROSITY", _sfc, "SOIL_POROSITY"),
+        ("aoba.ocean_prescribed", "MC_SEAICE_CRIT", _sfc, "MC_SEAICE_CRIT"),
+        ("aoba.seaice_evp", "MC_SEAICE_CRIT", _sfc, "MC_SEAICE_CRIT"),
+        ("aoba.surface", "KD_PRIME_PAR", _bio, "KD_PRIME_PAR"),
+        ("aoba.surface", "LEAF_SCAT_NIR", _bio, "LEAF_SCAT_NIR"),
+        ("aoba.surface", "LEAF_SCAT_VIS", _bio, "LEAF_SCAT_VIS"),
+        ("aoba.surface", "KINEMATIC_VISC_AIR", _turb, "KINEMATIC_VISC_AIR"),
+        ("aoba.trace_gas_cycle", "SOIL_POROSITY", _sfc, "SOIL_POROSITY"),
+    )
+    for _mod_name, _dst_attr, _src_mod, _src_attr in _rebind_specs:
+        _target_mod = _sys.modules.get(_mod_name)
+        if _target_mod is not None:
+            setattr(_target_mod, _dst_attr, getattr(_src_mod, _src_attr))
 
 
 def reset_default_parameters() -> None:

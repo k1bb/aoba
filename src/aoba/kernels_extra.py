@@ -1163,7 +1163,7 @@ kernel void crm_microphysics_2m_col(
         ccn_base_col = (is_o > 0.5f) ? c_ocn : ccn_lnd0;
     }
     if (has_ccn_aero) {
-        ccn_base_col += clamp(sfc_2m[2u * M + m] * 1.0e-6f, 0.0f, 250.0f);
+        ccn_base_col = clamp(sfc_2m[2u * M + m] * 1.0e-6f, 0.0f, 5000.0f);
     }
 
     float tli_a[64];
@@ -1206,19 +1206,26 @@ kernel void crm_microphysics_2m_col(
         float om_p_old = clamp((temp - t00_p) / (t0_p - t00_p), 0.0f, 1.0f);
         float om_g_old = clamp((temp - t00_g) / (t0_g - t00_g), 0.0f, 1.0f);
 
-        // Natural CCN & INP activation
+        // Natural CCN & INP activation (no double-counting when ARG00 CCN is active)
         float dust_ug = has_dust ? max(rd * q_dust_in[idx] * 1.0e9f, 0.0f) : 0.0f;
-        float n_ccn_cm3 = (
-            ccn_base_col
-            + (has_ccn_3d ? clamp(ccn_3d_in[idx] * 1.0e-6f, 0.0f, 250.0f) : 0.0f)
-            + (has_dust ? (ccn_dust * sqrt(dust_ug / 10.0f + 1.0e-6f)) : 0.0f)
-        );
-        float act_fac = 0.85f;
-        if (has_weff) {
-            float wp = clamp(w_eff_in[idx], 0.05f, 20.0f);
-            act_fac = pow(wp / (wp + 0.35f), 0.45f);
+        float n_act_m3;
+        if (has_ccn_3d || has_ccn_aero) {
+            float n_ccn_arg_cm3 = has_ccn_3d ? clamp(ccn_3d_in[idx] * 1.0e-6f, 0.0f, 5000.0f) : ccn_base_col;
+            float w_mod = 1.0f;
+            if (has_weff) {
+                float wp = clamp(w_eff_in[idx], 0.05f, 20.0f);
+                w_mod = clamp(pow(wp / 0.4f, 0.25f), 0.5f, 2.0f);
+            }
+            n_act_m3 = clamp(n_ccn_arg_cm3 * w_mod, 15.0f, 600.0f) * 1.0e6f;
+        } else {
+            float n_ccn_cm3 = ccn_base_col + (has_dust ? (ccn_dust * sqrt(dust_ug / 10.0f + 1.0e-6f)) : 0.0f);
+            float act_fac = 0.85f;
+            if (has_weff) {
+                float wp = clamp(w_eff_in[idx], 0.05f, 20.0f);
+                act_fac = pow(wp / (wp + 0.35f), 0.45f);
+            }
+            n_act_m3 = clamp(n_ccn_cm3 * act_fac, 15.0f, 450.0f) * 1.0e6f;
         }
-        float n_act_m3 = clamp(n_ccn_cm3 * act_fac, 15.0f, 450.0f) * 1.0e6f;
 
         float dt_sup = clamp(t_frz - temp, 0.0f, 40.0f);
         float inp_enh = 1.0f + (has_dust ? (inp_dust * pow(dust_ug / 10.0f, 0.4f)) : 0.0f) + (has_inp_bc ? clamp(inp_bc_in[idx], 0.0f, 2.0f) : 0.0f);
@@ -3558,12 +3565,12 @@ kernel void crm_2d_rk3_stage_fused_simd(
     device const float* tend_Thm   [[buffer(20)]],
     device const float* inv_dz_c   [[buffer(21)]],
     device const float* inv_dz_w   [[buffer(22)]],
-    device const float* sponge_c   [[buffer(23)]],
-    device const float* sponge_w   [[buffer(24)]],
+    device const float* sponge_cw  [[buffer(23)]],
+    device const float* f_cor_in   [[buffer(24)]],
     device float4* stage_buf       [[buffer(25)]],  // [n_tg, nz, 4, 64] block-contiguous
     device float* fx_acc           [[buffer(26)]],
     device float* fz_acc           [[buffer(27)]],
-    constant ulong4& u_p0          [[buffer(28)]],  // [nz, n_col, nx, (dz_cols<<18)|(n_ac0<<12)|(n_ac1<<6)|n_ac2]
+    constant ulong4& u_p0          [[buffer(28)]],  // [nz, n_col, (has_fcor<<30)|(n_workers<<16)|nx, (dz_cols<<18)|(n_ac0<<12)|(n_ac1<<6)|n_ac2]
     constant float4& f_p0          [[buffer(29)]],  // [p_ref, r_d, gamma_d, dx]
     constant float4& f_p1          [[buffer(30)]],  // [dt_dyn, beta_hevi, gravity, n_sub_grp_f]
     uint lid                       [[thread_position_in_threadgroup]],
@@ -3574,7 +3581,8 @@ kernel void crm_2d_rk3_stage_fused_simd(
     uint n_col = uint(u_p0.y);
     uint nx_pk = uint(u_p0.z);
     uint nx = nx_pk & 0xFFFFu;
-    uint n_workers_in = nx_pk >> 16u;
+    uint n_workers_in = (nx_pk >> 16u) & 0x3FFFu;
+    bool has_fcor = ((nx_pk >> 30u) & 1u) != 0u;
     uint dz_cols = uint(u_p0.w >> 18u);
     uint pk = uint(u_p0.w & 0x3FFFFu);
     uint n_sub_grp = uint(f_p1.w + 0.5f);
@@ -3772,7 +3780,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                     }
                 }
 
-                float sp = sponge_c[k];
+                float sp = sponge_cw[k];
                 float damp_u = 0.0f;
                 float damp_v = 0.0f;
                 if (sp > 0.0f) {
@@ -3786,8 +3794,15 @@ kernel void crm_2d_rk3_stage_fused_simd(
                     damp_v = sp * (v_cur - vsum * inv_nx);
                 }
 
-                float tu_sl = adv_u + vadv_u + du_sgs[idx] - damp_u;
-                float tv_sl = adv_v + vadv_v + dv_sgs[idx] - damp_v;
+                float cor_u = 0.0f;
+                float cor_v = 0.0f;
+                if (has_fcor) {
+                    float fcor_c = f_cor_in[col_s];
+                    cor_u = fcor_c * 0.5f * (v_cur + v_xp1);
+                    cor_v = -fcor_c * 0.5f * (u_xm1 + u_cur);
+                }
+                float tu_sl = adv_u + vadv_u + cor_u + du_sgs[idx] - damp_u;
+                float tv_sl = adv_v + vadv_v + cor_v + dv_sgs[idx] - damp_v;
                 float v_new_k = v_base[idx] + dtau_2d * tv_sl;
                 if (k > 0u && active) {
                     v_dst[(k - 1u) * M + tid] = v_new_prev;
@@ -3883,7 +3898,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                     float thw = 0.5f * (thm_prev + thm_cur);
                     float inv_dz_wm = inv_dz_w[m * dz_cols + col_dz];
                     float rdw_over_rtw = rdw / max(rtw, 1.0e-8f);
-                    float spw_m = sponge_w[m];
+                    float spw_m = sponge_cw[nz + m];
 
                     float fac_p = bdt2 * (rdw_over_rtw * inv_dz_wm);
                     float fac_g = bdt2 * (0.5f * gravity * rdw_over_rtw);
@@ -4022,7 +4037,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                             uint um = k - 1u;
                             float4 w0_m = sb[um * 160u + 64u];
                             float nh_imb = (p_blend - p_blend_prev) * inv_dz_w_below + 0.5f * (rtot_blend + rtot_blend_prev) * gravity;
-                            float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_w[um] * fz_old_below);
+                            float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_cw[nz + um] * fz_old_below);
                             float inv_den = w0_m.w;
                             d_prev = (um == 0u) ? (rhs_m * inv_den) : ((rhs_m - w0_m.z * d_prev) * inv_den);
                             d_star[um] = d_prev;
@@ -4131,8 +4146,8 @@ kernel void crm_2d_rk3_smem_simd(
     device const float* tend_Thm   [[buffer(20)]],
     device const float* inv_dz_c   [[buffer(21)]],
     device const float* inv_dz_w   [[buffer(22)]],
-    device const float* sponge_c   [[buffer(23)]],
-    device const float* sponge_w   [[buffer(24)]],
+    device const float* sponge_cw  [[buffer(23)]],
+    device const float* f_cor_in   [[buffer(24)]],
     device float4* stage_buf       [[buffer(25)]],
     device float* fx_acc           [[buffer(26)]],
     device float* fz_acc           [[buffer(27)]],
@@ -4147,7 +4162,8 @@ kernel void crm_2d_rk3_smem_simd(
     uint n_col = uint(u_p0.y);
     uint nx_pk = uint(u_p0.z);
     uint nx = nx_pk & 0xFFFFu;
-    uint n_workers_in = nx_pk >> 16u;
+    uint n_workers_in = (nx_pk >> 16u) & 0x3FFFu;
+    bool has_fcor = ((nx_pk >> 30u) & 1u) != 0u;
     uint dz_cols = uint(u_p0.w >> 18u);
     uint pk = uint(u_p0.w & 0x3FFFFu);
     uint n_sub_grp = uint(f_p1.w + 0.5f);
@@ -4342,7 +4358,7 @@ kernel void crm_2d_rk3_smem_simd(
                     }
                 }
 
-                float sp = sponge_c[k];
+                float sp = sponge_cw[k];
                 float damp_u = 0.0f;
                 float damp_v = 0.0f;
                 if (sp > 0.0f) {
@@ -4356,8 +4372,15 @@ kernel void crm_2d_rk3_smem_simd(
                     damp_v = sp * (v_cur - vsum * inv_nx);
                 }
 
-                float tu_sl = adv_u + vadv_u + du_sgs[idx] - damp_u;
-                float tv_sl = adv_v + vadv_v + dv_sgs[idx] - damp_v;
+                float cor_u = 0.0f;
+                float cor_v = 0.0f;
+                if (has_fcor) {
+                    float fcor_c = f_cor_in[col_s];
+                    cor_u = fcor_c * 0.5f * (v_cur + v_xp1);
+                    cor_v = -fcor_c * 0.5f * (u_xm1 + u_cur);
+                }
+                float tu_sl = adv_u + vadv_u + cor_u + du_sgs[idx] - damp_u;
+                float tv_sl = adv_v + vadv_v + cor_v + dv_sgs[idx] - damp_v;
                 float v_new_k = v_base[idx] + dtau_2d * tv_sl;
                 if (k > 0u && active) {
                     v_dst[(k - 1u) * M + tid] = v_new_prev;
@@ -4448,7 +4471,7 @@ kernel void crm_2d_rk3_smem_simd(
                     float thw = 0.5f * (thm_prev + thm_cur);
                     float inv_dz_wm = inv_dz_w[m * dz_cols + col_dz];
                     float rdw_over_rtw = rdw / max(rtw, 1.0e-8f);
-                    float spw_m = sponge_w[m];
+                    float spw_m = sponge_cw[nz + m];
 
                     float fac_p = bdt2 * (rdw_over_rtw * inv_dz_wm);
                     float fac_g = bdt2 * (0.5f * gravity * rdw_over_rtw);
@@ -4582,7 +4605,7 @@ kernel void crm_2d_rk3_smem_simd(
                             uint um = k - 1u;
                             float4 w0_m = sb[um * 160u + 64u];
                             float nh_imb = (p_blend - p_blend_prev) * inv_dz_w_below + 0.5f * (rtot_blend + rtot_blend_prev) * gravity;
-                            float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_w[um] * fz_old_below);
+                            float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_cw[nz + um] * fz_old_below);
                             float inv_den = w0_m.w;
                             d_prev = (um == 0u) ? (rhs_m * inv_den) : ((rhs_m - w0_m.z * d_prev) * inv_den);
                             SM_D(um) = d_prev;
@@ -6548,7 +6571,7 @@ kernel void surface_land_pre_newton_elem(
     float h_soil_base = exp(clamp(psi_top * gravity / (r_v * ts0), -10.0f, 0.0f));
 
     float th_liq_top = clamp(wl0, 0.0f, soil_por);
-    float d_sl = dsl_dmax_m * clamp((theta_init - th_liq_top) * inv_dth_dsl, 0.0f, 13.0f);
+    float d_sl = dsl_dmax_m * clamp((theta_init - th_liq_top) * inv_dth_dsl, 0.0f, 1.0f);
     float d_vap = 2.12e-5f * pow(ts0 / t_frz, 1.75f);
     float r_soil = d_sl / (d_vap * tau_soil);
 
@@ -6619,16 +6642,18 @@ kernel void surface_land_post_newton_elem(
     device const float* sn_age_in     [[buffer(13)]],
     device const float* w_liq0_in     [[buffer(14)]],
     device const float* pr_in         [[buffer(15)]],
-    device const float* ps_in         [[buffer(16)]],
+    device const float* precip_snow_in[[buffer(16)]],
     device const float* flags_ti_in   [[buffer(17)]],  // is_terr + 2 * is_ice + 4 * dynamic_icesheet_active
     device const float* c_buf         [[buffer(18)]],  // [12] constants
-    device float* out19               [[buffer(19)]],  // [19, N]
-    constant ulong4& u_dim            [[buffer(20)]],  // [N, 0, 0, 0]
+    device float* out20               [[buffer(19)]],  // [20, N]
+    constant ulong4& u_dim            [[buffer(20)]],  // [N, has_sn_can, 0, 0]
     constant float4& f_p0             [[buffer(21)]],  // [dt, 0, 0, 0]
+    device const float* w_sn_can_in   [[buffer(22)]],  // [N]
     uint i [[thread_position_in_grid]])
 {
     uint n = uint(u_dim.x);
     if (i >= n) return;
+    bool has_sn_can = (u_dim.y != 0u);
     float dt = f_p0.x;
     float inv_dt = 1.0f / dt;
 
@@ -6752,7 +6777,6 @@ kernel void surface_land_post_newton_elem(
 
     float l_vap_inter = (t_sun_fin < t_frz) ? l_s0 : l_v0;
     float e_inter = is_terr ? min(e_in_pos, w_can * inv_dt) : e_in_pos;
-    shf_l += l_vap_inter * (e_in_pos - e_inter);
 
     float sw_max_rate = (1.05f / 3600.0f) * wstress_in[i] * (s_root_in[i] * (1.0f / 150.0f));
     float e_trans = min(e_tr_pos, sw_max_rate);
@@ -6763,8 +6787,12 @@ kernel void surface_land_post_newton_elem(
     float max_soil_e = rho_water * dz0 * max(w_liq0_in[i] - 0.02f, 0.0f) * inv_dt;
     float e_soil = is_terr ? min(e_so_pos, max_soil_e) : e_so_pos;
 
+    shf_l += l_vap_inter * (e_in_pos - e_inter)
+        + l_v0 * ((e_tr_pos - e_trans) + (e_so_pos - e_soil))
+        + l_s0 * (e_sn_pos - e_snow);
+
     float evap_l = e_inter + e_trans + e_snow + e_soil + dew_neg;
-    float lhf_l = l_v0 * (e_inter + e_trans + e_soil + dew_leaf_act - dew_liq_g) + l_s0 * (e_snow - dew_frost_g);
+    float lhf_l = l_vap_inter * (e_inter + dew_leaf_act) + l_v0 * (e_trans + e_soil - dew_liq_g) + l_s0 * (e_snow - dew_frost_g);
 
     float tg2 = t_gnd_fin * t_gnd_fin; float tg4 = tg2 * tg2;
     float ts2 = t_sun_fin * t_sun_fin; float ts4 = ts2 * ts2;
@@ -6778,13 +6806,25 @@ kernel void surface_land_post_newton_elem(
     float s_can = has_veg ? (c_sun_dt * (t_sun_fin - t_sun_t0) + c_sh_dt * (t_sh_fin - t_sh_t0)) : 0.0f;
 
     float pr = pr_in[i];
-    float ps = ps_in[i];
+    float ps = precip_snow_in[i];
     float f_int = clamp(alpha_int * tanh(lai_exp_in[i]), 0.0f, 1.0f);
     float wc_mid = w_can + dt * (f_int * pr - e_inter - dew_leaf_act);
     float drip = max(wc_mid - wc_cap_in[i], 0.0f) * inv_dt;
     float wc_next = max(wc_mid - drip * dt, 0.0f);
     float rain_thru = (1.0f - f_int) * pr + drip;
-    float snow_thru = ps;
+
+    float w_sn_cap = 4.0f * max(lai_exp_in[i], 0.0f);
+    float w_sn_can = has_sn_can ? max(w_sn_can_in[i], 0.0f) : 0.0f;
+    float f_int_sn = has_veg ? f_int : 0.0f;
+    float w_sn_mid = w_sn_can + dt * f_int_sn * ps;
+    float w_sn_over = max(w_sn_mid - w_sn_cap, 0.0f);
+    float w_sn_rem = w_sn_mid - w_sn_over;
+    float tau_unl = (t_sun_fin > (t_frz - 2.0f)) ? (2.0f * 86400.0f) : (14.0f * 86400.0f);
+    float x_unl = dt / tau_unl;
+    float unl_frac = (x_unl < 1.0e-3f) ? (x_unl * (1.0f - 0.5f * x_unl)) : (1.0f - exp(-x_unl));
+    float w_sn_unl = w_sn_rem * unl_frac;
+    float w_sn_next = has_sn_can ? max(w_sn_rem - w_sn_unl, 0.0f) : 0.0f;
+    float snow_thru = has_sn_can ? ((1.0f - f_int_sn) * ps + (w_sn_over + w_sn_unl) * inv_dt) : ps;
 
     float swe_mid = max(swe_v + dt * (snow_thru + dew_frost_g - e_snow), 0.0f);
     float melt_rate = min(q_melt_av / l_f0, swe_mid * inv_dt);
@@ -6811,25 +6851,26 @@ kernel void surface_land_post_newton_elem(
     (void)t_gnd_new;
     (void)j22_s;
 
-    out19[0u * n + i]  = t_sun_fin;
-    out19[1u * n + i]  = t_sh_fin;
-    out19[2u * n + i]  = t_skin_fin;
-    out19[3u * n + i]  = shf_l;
-    out19[4u * n + i]  = lhf_l;
-    out19[5u * n + i]  = evap_l;
-    out19[6u * n + i]  = e_soil;
-    out19[7u * n + i]  = e_trans;
-    out19[8u * n + i]  = g_into_soil;
-    out19[9u * n + i]  = wc_next;
-    out19[10u * n + i] = rain_thru;
-    out19[11u * n + i] = melt_tot;
-    out19[12u * n + i] = dew_ground;
-    out19[13u * n + i] = glac_runoff;
-    out19[14u * n + i] = swe_next;
-    out19[15u * n + i] = smb_ice;
-    out19[16u * n + i] = swe_max_next;
-    out19[17u * n + i] = sn_age_next;
-    out19[18u * n + i] = emiss_eff;
+    out20[0u * n + i]  = t_sun_fin;
+    out20[1u * n + i]  = t_sh_fin;
+    out20[2u * n + i]  = t_skin_fin;
+    out20[3u * n + i]  = shf_l;
+    out20[4u * n + i]  = lhf_l;
+    out20[5u * n + i]  = evap_l;
+    out20[6u * n + i]  = e_soil;
+    out20[7u * n + i]  = e_trans;
+    out20[8u * n + i]  = g_into_soil;
+    out20[9u * n + i]  = wc_next;
+    out20[10u * n + i] = rain_thru;
+    out20[11u * n + i] = melt_tot;
+    out20[12u * n + i] = dew_ground;
+    out20[13u * n + i] = glac_runoff;
+    out20[14u * n + i] = swe_next;
+    out20[15u * n + i] = smb_ice;
+    out20[16u * n + i] = swe_max_next;
+    out20[17u * n + i] = sn_age_next;
+    out20[18u * n + i] = emiss_eff;
+    out20[19u * n + i] = w_sn_next;
 }
 
 // 8. Fused 5-Layer Root-Zone Plant-Available Water & Uptake Weights (`compute_root_zone_weights_and_water`)
@@ -6893,13 +6934,20 @@ kernel void soil_hydro_5layer_col(
     device float* w_liq_out           [[buffer(10)]],  // [5, N]
     device float* sfc_runoff_out      [[buffer(11)]],  // [N]
     device float* sub_runoff_out      [[buffer(12)]],  // [N]
-    constant ulong4& u_dim            [[buffer(13)]],  // [N, 0, 0, 0]
-    constant float4& f_p0             [[buffer(14)]],  // [dt, 0, 0, 0]
+    constant ulong4& u_dim            [[buffer(13)]],  // [N, flags(1=aq,2=org), 0, 0]
+    constant float4& f_p0             [[buffer(14)]],  // [dt, w_aq_max, tau_bf, f_org_max]
+    device const float* w_aq_in       [[buffer(15)]],  // [N]
+    device const float* f_org_in      [[buffer(16)]],  // [5, N]
+    device float* w_aq_out            [[buffer(17)]],  // [N]
     uint i [[thread_position_in_grid]])
 {
     uint n = uint(u_dim.x);
     if (i >= n) return;
+    bool has_aq = ((uint(u_dim.y) & 1u) != 0u);
+    bool has_org = ((uint(u_dim.y) & 2u) != 0u);
     float dt = f_p0.x;
+    float w_aq_max = f_p0.y;
+    float tau_bf = f_p0.z;
     float inv_dt = 1.0f / dt;
 
     float dz[5];
@@ -6929,6 +6977,9 @@ kernel void soil_hydro_5layer_col(
     float wl_orig[5];
     float wl[5];
     float wi[5];
+    float por_k[5];
+    float b_k[5];
+    float ksat_k[5];
     float th_max[5];
     float f_ice[5];
     float s_eff[5];
@@ -6936,18 +6987,23 @@ kernel void soil_hydro_5layer_col(
     float psi[5];
     float dpsi_dth[5];
 
+    float log_k_ratio = log(1.0e-4f / max(k_sat, 1.0e-9f));
     for (uint k = 0u; k < 5u; ++k) {
+        float fo = has_org ? clamp(f_org_in[k * n + i], 0.0f, 0.85f) : 0.0f;
+        por_k[k] = (1.0f - fo) * por + fo * 0.90f;
+        b_k[k] = (1.0f - fo) * b_clapp + fo * 2.7f;
+        ksat_k[k] = k_sat * exp(fo * log_k_ratio);
         float wlo = w_liq_in[k * n + i];
         wl_orig[k] = wlo;
         wl[k] = max(wlo, 0.0f);
         wi[k] = max(w_ice_in[k * n + i], 0.0f);
-        th_max[k] = max(por - wi[k], 0.0f);
-        float ice_frac = clamp(wi[k] / por, 0.0f, 1.0f);
+        th_max[k] = max(por_k[k] - wi[k], 0.0f);
+        float ice_frac = clamp(wi[k] / por_k[k], 0.0f, 1.0f);
         f_ice[k] = pow(10.0f, -ice_omega * ice_frac);
-        s_eff[k] = clamp(wl[k] / por, s_min, 1.0f);
-        th_safe[k] = max(wl[k], s_min * por);
-        psi[k] = max(psi_sat * pow(s_eff[k], -b_clapp), -1.0e5f);
-        dpsi_dth[k] = min(-b_clapp * psi[k] / th_safe[k], 1.0e6f);
+        s_eff[k] = clamp(wl[k] / por_k[k], s_min, 1.0f);
+        th_safe[k] = max(wl[k], s_min * por_k[k]);
+        psi[k] = max(psi_sat * pow(s_eff[k], -b_k[k]), -1.0e5f);
+        dpsi_dth[k] = min(-b_k[k] * psi[k] / th_safe[k], 1.0e6f);
     }
 
     float k_int[4];
@@ -6957,22 +7013,25 @@ kernel void soil_hydro_5layer_col(
     for (uint k = 0u; k < 4u; ++k) {
         float s_mid = 0.5f * (s_eff[k] + s_eff[k + 1u]);
         float fi_mid = min(f_ice[k], f_ice[k + 1u]);
-        k_int[k] = fi_mid * k_sat * pow(s_mid, exp_k);
+        float ks_mid = 0.5f * (ksat_k[k] + ksat_k[k + 1u]);
+        float exp_mid = 2.0f * 0.5f * (b_k[k] + b_k[k + 1u]) + 3.0f;
+        k_int[k] = fi_mid * ks_mid * pow(s_mid, exp_mid);
         q_int[k] = k_int[k] * (1.0f + (psi[k] - psi[k + 1u]) / dz_int[k]);
         float k_dz = k_int[k] / dz_int[k];
         a_int[k] = k_dz * dpsi_dth[k];
         c_int[k] = k_dz * dpsi_dth[k + 1u];
     }
 
-    float k_bot = f_ice[4] * k_sat * pow(s_eff[4], exp_k);
-    float dk_bot_dth = exp_k * k_bot / th_safe[4];
+    float exp_bot = 2.0f * b_k[4] + 3.0f;
+    float k_bot = f_ice[4] * ksat_k[4] * pow(s_eff[4], exp_bot);
+    float dk_bot_dth = exp_bot * k_bot / th_safe[4];
 
     float q_liq_in = max(rain_thru_in[i] + melt_tot_in[i] + dew_gnd_in[i], 0.0f);
-    float s_top_tot = clamp((wl[0] + wi[0]) / por, 0.0f, 1.0f);
+    float s_top_tot = clamp((wl[0] + wi[0]) / por_k[0], 0.0f, 1.0f);
     float s2 = s_top_tot * s_top_tot;
     float f_imp = 1.0f - f_ice[0];
     float f_sat = f_imp + (1.0f - f_imp) * (s2 * s2);
-    float q_infil_cap = rho_w * f_ice[0] * k_sat * clamp(
+    float q_infil_cap = rho_w * f_ice[0] * ksat_k[0] * clamp(
         1.0f + (psi_sat - psi[0]) / (0.5f * dz[0]), 1.0f, 1.0e4f
     );
     float q_infil = is_ice ? 0.0f : min((1.0f - f_sat) * q_liq_in, q_infil_cap);
@@ -7072,7 +7131,19 @@ kernel void soil_hydro_5layer_col(
         rem_def -= borrow_k;
     }
     sfc_runoff_out[i] = max(sfc_runoff_out[i] - rem_def * inv_dt, 0.0f);
-    sub_runoff_out[i] = is_ice ? 0.0f : (q_drain_mass * inv_dt);
+    if (has_aq) {
+        float aq0 = clamp(w_aq_in[i], 0.0f, w_aq_max);
+        float aq_mid = aq0 + (is_ice ? 0.0f : q_drain_mass);
+        float aq_over = max(aq_mid - w_aq_max, 0.0f);
+        float aq_cap = aq_mid - aq_over;
+        float x_bf = dt / max(tau_bf, 1.0f);
+        float bf_frac = (x_bf < 1.0e-3f) ? (x_bf * (1.0f - 0.5f * x_bf)) : (1.0f - exp(-x_bf));
+        float bf_mass = aq_cap * bf_frac;
+        w_aq_out[i] = is_ice ? 0.0f : max(aq_cap - bf_mass, 0.0f);
+        sub_runoff_out[i] = is_ice ? 0.0f : ((bf_mass + aq_over) * inv_dt);
+    } else {
+        sub_runoff_out[i] = is_ice ? 0.0f : (q_drain_mass * inv_dt);
+    }
     for (uint k = 0u; k < 5u; ++k) {
         w_liq_out[k * n + i] = is_ice ? wl_orig[k] : th[k];
     }
@@ -7088,13 +7159,21 @@ kernel void soil_thermo_5layer_col(
     device float* t_final_out         [[buffer(5)]],   // [5, N]
     device float* w_liq_out           [[buffer(6)]],   // [5, N]
     device float* w_ice_out           [[buffer(7)]],   // [5, N]
-    constant ulong4& u_dim            [[buffer(8)]],   // [N, 0, 0, 0]
-    constant float4& f_p0             [[buffer(9)]],   // [dt, 0, 0, 0]
+    constant ulong4& u_dim            [[buffer(8)]],   // [N, flags(1=deep,2=org), 0, 0]
+    constant float4& f_p0             [[buffer(9)]],   // [dt, dz_deep, c_deep, kappa_deep]
+    device const float* t_deep_in     [[buffer(10)]],  // [N]
+    device const float* f_org_in      [[buffer(11)]],  // [5, N]
+    device float* t_deep_out          [[buffer(12)]],  // [N]
     uint i [[thread_position_in_grid]])
 {
     uint n = uint(u_dim.x);
     if (i >= n) return;
+    bool has_deep = ((uint(u_dim.y) & 1u) != 0u);
+    bool has_org = ((uint(u_dim.y) & 2u) != 0u);
     float dt = f_p0.x;
+    float dz_deep = f_p0.y;
+    float c_deep = f_p0.z;
+    float kap_deep = f_p0.w;
 
     float dz[5];
     for (uint k = 0u; k < 5u; ++k) dz[k] = c_buf[k];
@@ -7112,10 +7191,13 @@ kernel void soil_thermo_5layer_col(
     float cap[5];
 
     for (uint k = 0u; k < 5u; ++k) {
+        float fo = has_org ? clamp(f_org_in[k * n + i], 0.0f, 0.85f) : 0.0f;
+        float cs_dry_k = (1.0f - fo) * cs_dry + fo * 0.58e6f;
+        float kap_dry_k = (1.0f - fo) * kappa_dry + fo * 0.05f;
         float mw = rho_w * max(w_liq_in[k * n + i], 0.0f);
         float mi = rho_i * max(w_ice_in[k * n + i], 0.0f);
         float m_tot = mw + mi;
-        float c_vol = cs_dry + cp_l * mw + cp_i * mi;
+        float c_vol = cs_dry_k + cp_l * mw + cp_i * mi;
         float u_int = c_vol * (t_soil_in[k * n + i] - t0) - l_f0 * mi;
         if (k == 0u) u_int += (dt / dz[0]) * g_gnd_in[i];
 
@@ -7126,9 +7208,9 @@ kernel void soil_thermo_5layer_col(
         w_liq_out[k * n + i] = wl_n;
         w_ice_out[k * n + i] = wi_n;
 
-        float c_vol_new = cs_dry + cp_l * mw_new + cp_i * mi_new;
+        float c_vol_new = cs_dry_k + cp_l * mw_new + cp_i * mi_new;
         dt_mid[k] = (u_int + l_f0 * mi_new) / c_vol_new;
-        kappa[k] = kappa_dry * (1.0f + 5.5f * tanh((wl_n + wi_n) * 4.0f)) + 0.8f * wi_n;
+        kappa[k] = kap_dry_k * (1.0f + 5.5f * tanh((wl_n + wi_n) * 4.0f)) + 0.8f * wi_n;
         cap[k] = c_vol_new * dz[k];
     }
 
@@ -7149,6 +7231,17 @@ kernel void soil_thermo_5layer_col(
         float f_below = (k < 4u) ? (du[k] * (dt_mid[k] - dt_mid[k + 1u])) : 0.0f;
         rhs_th[k] = f_above + f_below;
     }
+    float cond_bot_eff = 0.0f;
+    float t_deep0 = t0 + dt_mid[4];
+    if (has_deep) {
+        t_deep0 = t_deep_in[i];
+        float k_bot_d = 0.5f * (kappa[4] + kap_deep);
+        float cond_bot = dt * k_bot_d / (0.5f * (dz[4] + dz_deep));
+        cond_bot_eff = (cond_bot * c_deep) / max(c_deep + cond_bot, 1.0f);
+        float du4_deep = -cond_bot_eff / cap[4];
+        diag[4] -= du4_deep;
+        rhs_th[4] += (-du4_deep) * ((t_deep0 - t0) - dt_mid[4]);
+    }
 
     float cs[5], ds[5], d_dt[5];
     float inv0 = 1.0f / diag[0];
@@ -7165,6 +7258,10 @@ kernel void soil_thermo_5layer_col(
     }
     for (uint k = 0u; k < 5u; ++k) {
         t_final_out[k * n + i] = t0 + dt_mid[k] + d_dt[k];
+    }
+    if (has_deep) {
+        float t4_fin = t0 + dt_mid[4] + d_dt[4];
+        t_deep_out[i] = t_deep0 + (cond_bot_eff / max(c_deep, 1.0f)) * (t4_fin - t_deep0);
     }
 }
 
@@ -8467,12 +8564,15 @@ def run_surface_land_post_newton_metal(
     flags_ti: torch.Tensor,
     consts: list[float],
     dt: float,
+    w_snow_canopy: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Execute terrestrial post-Newton fluxes, canopy interception & snowpack in 1 GPU kernel."""
     n = int(t_sun_cur.numel())
     dev = t_sun_cur.device
     c_buf = _get_const_buf(dev, "sfc_lpost", consts)
-    out19 = torch.empty((19, n), device=dev, dtype=torch.float32)
+    has_sn_can = 1 if w_snow_canopy is not None else 0
+    w_sn_buf = w_snow_canopy.contiguous() if w_snow_canopy is not None else t_sun_cur.contiguous()
+    out20 = torch.empty((20, n), device=dev, dtype=torch.float32)
     lib.surface_land_post_newton_elem(
         pb_out.contiguous(), jac_out.contiguous(), jac_const.contiguous(),
         t_sun_cur.contiguous(), t_sh_cur.contiguous(), sw_abs.contiguous(),
@@ -8480,10 +8580,11 @@ def run_surface_land_post_newton_metal(
         s_root_cap.contiguous(), water_stress.contiguous(), swe_land.contiguous(),
         swe_max_season.contiguous(), snow_age.contiguous(), w_liq_soil0.contiguous(),
         precip_rain.contiguous(), precip_snow.contiguous(), flags_ti.contiguous(),
-        c_buf, out19, [n, 0, 0, 0], [float(dt), 0.0, 0.0, 0.0],
+        c_buf, out20, [n, has_sn_can, 0, 0], [float(dt), 0.0, 0.0, 0.0],
+        w_sn_buf,
         threads=n,
     )
-    return out19.unbind(dim=0)
+    return out20.unbind(dim=0)
 
 
 def run_root_zone_water_5layer_metal(
@@ -8522,7 +8623,10 @@ def run_soil_hydro_5layer_metal(
     is_ice: torch.Tensor,
     consts: list[float],
     dt: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    w_aquifer_mm: torch.Tensor | None = None,
+    f_org_soil: torch.Tensor | None = None,
+    return_aquifer: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Execute 5-layer implicit Richards soil hydrology + excess/deficit cascades in 1 GPU kernel."""
     col_shape = w_liq.shape[1:]
     n = int(rain_thru.numel())
@@ -8531,6 +8635,11 @@ def run_soil_hydro_5layer_metal(
     w_liq_out = torch.empty((5, n), device=dev, dtype=torch.float32)
     sfc_ro = torch.empty((n,), device=dev, dtype=torch.float32)
     sub_ro = torch.empty((n,), device=dev, dtype=torch.float32)
+    has_aq = 1 if w_aquifer_mm is not None else 0
+    has_org = 2 if f_org_soil is not None else 0
+    w_aq_buf = w_aquifer_mm.reshape(n).contiguous() if w_aquifer_mm is not None else rain_thru.reshape(n).contiguous()
+    f_org_buf = f_org_soil.reshape(5, n).contiguous() if f_org_soil is not None else w_liq.reshape(5, n).contiguous()
+    w_aq_out = torch.empty((n,), device=dev, dtype=torch.float32) if has_aq else sfc_ro
     lib.soil_hydro_5layer_col(
         w_liq.reshape(5, n).contiguous(),
         w_ice.reshape(5, n).contiguous(),
@@ -8542,10 +8651,15 @@ def run_soil_hydro_5layer_metal(
         s_root_cap.reshape(n).contiguous(),
         is_ice.reshape(n).to(torch.float32).contiguous(),
         c_buf, w_liq_out, sfc_ro, sub_ro,
-        [n, 0, 0, 0], [float(dt), 0.0, 0.0, 0.0],
+        [n, has_aq | has_org, 0, 0], [float(dt), 5000.0, 30.0 * 86400.0, 0.85],
+        w_aq_buf, f_org_buf, w_aq_out,
         threads=n,
     )
-    return w_liq_out.view((5,) + col_shape), sfc_ro.view(col_shape), sub_ro.view(col_shape)
+    res = (w_liq_out.view((5,) + col_shape), sfc_ro.view(col_shape), sub_ro.view(col_shape))
+    if return_aquifer:
+        aq_res = w_aq_out.view(col_shape) if has_aq else torch.zeros(col_shape, device=dev, dtype=torch.float32)
+        return res + (aq_res,)
+    return res
 
 
 def run_soil_thermo_5layer_metal(
@@ -8556,7 +8670,10 @@ def run_soil_thermo_5layer_metal(
     g_ground_down: torch.Tensor,
     consts: list[float],
     dt: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    t_soil_deep: torch.Tensor | None = None,
+    f_org_soil: torch.Tensor | None = None,
+    return_deep: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Execute 5-layer enthalpy-conserving freeze-thaw & implicit Fourier soil heat conduction in 1 GPU kernel."""
     col_shape = t_soil.shape[1:]
     n = int(g_ground_down.numel())
@@ -8565,16 +8682,26 @@ def run_soil_thermo_5layer_metal(
     t_out = torch.empty((5, n), device=dev, dtype=torch.float32)
     wl_out = torch.empty((5, n), device=dev, dtype=torch.float32)
     wi_out = torch.empty((5, n), device=dev, dtype=torch.float32)
+    has_deep = 1 if t_soil_deep is not None else 0
+    has_org = 2 if f_org_soil is not None else 0
+    t_deep_buf = t_soil_deep.reshape(n).contiguous() if t_soil_deep is not None else g_ground_down.reshape(n).contiguous()
+    f_org_buf = f_org_soil.reshape(5, n).contiguous() if f_org_soil is not None else t_soil.reshape(5, n).contiguous()
+    t_deep_out = torch.empty((n,), device=dev, dtype=torch.float32) if has_deep else t_out[4]
     lib.soil_thermo_5layer_col(
         t_soil.reshape(5, n).contiguous(),
         w_liq.reshape(5, n).contiguous(),
         w_ice.reshape(5, n).contiguous(),
         g_ground_down.reshape(n).contiguous(),
         c_buf, t_out, wl_out, wi_out,
-        [n, 0, 0, 0], [float(dt), 0.0, 0.0, 0.0],
+        [n, has_deep | has_org, 0, 0], [float(dt), 5.0, 2.0e6 * 5.0, 2.5],
+        t_deep_buf, f_org_buf, t_deep_out,
         threads=n,
     )
-    return t_out.view((5,) + col_shape), wl_out.view((5,) + col_shape), wi_out.view((5,) + col_shape)
+    res = (t_out.view((5,) + col_shape), wl_out.view((5,) + col_shape), wi_out.view((5,) + col_shape))
+    if return_deep:
+        td_res = t_deep_out.view(col_shape) if has_deep else t_out[4].view(col_shape)
+        return res + (td_res,)
+    return res
 
 
 def run_surface_ocean_pre_transfer_metal(

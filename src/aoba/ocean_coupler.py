@@ -61,6 +61,9 @@ class OceanAtmosCoupler:
     coastal_ocn_nearest: torch.Tensor    # [N_atm] int64 nearest wet fine ocean cell for coastal runoff routing
     has_orphan_all: bool = True          # Static flag: any coarse cell lacks wet children (avoids per-step sync)
     has_orphan_ocn: bool = True          # Static flag: any coarse ocean cell lacks wet children
+    atm_nb_idx: torch.Tensor | None = None      # [N_atm, K_nb] coarse neighbor cell indices for gradient reconstruction
+    atm_grad_w: torch.Tensor | None = None      # [N_atm, K_nb, 3] least-squares gradient weights on coarse mesh
+    ocn_offset_xyz: torch.Tensor | None = None  # [N_ocn, 3] tangent displacement (x_ocn - x_atm_parent) on unit sphere
 
 
 def _nearest_spherical_indices(
@@ -135,6 +138,35 @@ def build_ocean_atmos_coupler(
     has_orphan_all = bool((~has_wet_children).any().item())
     has_orphan_ocn = bool((atm_ocn & (~has_wet_children)).any().item())
 
+    # Precompute least-squares tangential gradient stencil on coarse atm_mesh and child displacements
+    atm_xyz = atm_mesh.xyz_cell.to(device=dev, dtype=torch.float32)
+    ocn_xyz = ocn_mesh.xyz_cell.to(device=dev, dtype=torch.float32)
+    eoc = atm_mesh.edges_on_cell.to(dev)
+    c0_a = atm_mesh.cells_on_edge[:, 0].to(dev)
+    c1_a = atm_mesh.cells_on_edge[:, 1].to(dev)
+    active_a = (atm_mesh.edge_sign_on_cell.to(dev) != 0.0)
+    self_idx = torch.arange(n_atm, device=dev).unsqueeze(1).expand_as(eoc)
+    nb_c0 = c0_a[eoc]
+    nb_c1 = c1_a[eoc]
+    nb_raw = torch.where(nb_c0 == self_idx, nb_c1, nb_c0)
+    atm_nb_idx = torch.where(active_a, nb_raw, self_idx)
+
+    # Local tangential neighbor vectors dx_k = (x_nb - x_i) - ((x_nb - x_i) . n_i) n_i
+    d_nb = atm_xyz[atm_nb_idx] - atm_xyz.unsqueeze(1)  # [N_atm, K, 3]
+    dot_n = (d_nb * atm_xyz.unsqueeze(1)).sum(dim=-1, keepdim=True)
+    dx_tan = (d_nb - dot_n * atm_xyz.unsqueeze(1)) * active_a.to(torch.float32).unsqueeze(-1)
+    # Solve damped normal equations (J^T J + reg I) in tangent space (add normal rank-1 n n^T for invertibility).
+    # Compute one-time geometric weights on CPU float64 to avoid Apple Silicon MPS linalg NotImplementedError.
+    dx_tan64 = dx_tan.detach().cpu().to(torch.float64)
+    atm_xyz64 = atm_xyz.detach().cpu().to(torch.float64)
+    jtj64 = torch.einsum("nki,nkj->nij", dx_tan64, dx_tan64) + torch.einsum("ni,nj->nij", atm_xyz64, atm_xyz64)
+    reg64 = torch.eye(3, dtype=torch.float64).unsqueeze(0) * 1.0e-8
+    atm_grad_w = torch.linalg.solve(jtj64 + reg64, dx_tan64.transpose(1, 2)).transpose(1, 2).to(device=dev, dtype=torch.float32).contiguous()
+
+    p_xyz = atm_xyz[ocn_to_atm]
+    d_child = ocn_xyz - p_xyz
+    ocn_offset_xyz = d_child - (d_child * p_xyz).sum(dim=-1, keepdim=True) * p_xyz
+
     return OceanAtmosCoupler(
         n_atm=n_atm,
         n_ocn=n_ocn,
@@ -153,7 +185,47 @@ def build_ocean_atmos_coupler(
         coastal_ocn_nearest=atm_to_ocn_nearest_wet,
         has_orphan_all=has_orphan_all,
         has_orphan_ocn=has_orphan_ocn,
+        atm_nb_idx=atm_nb_idx,
+        atm_grad_w=atm_grad_w,
+        ocn_offset_xyz=ocn_offset_xyz,
     )
+
+
+def _limited_linear_child_delta(
+    coupler: OceanAtmosCoupler,
+    field_atm: torch.Tensor,
+    parent_active: torch.Tensor,
+) -> torch.Tensor:
+    """Zero-mean monotonic linear-gradient sub-cell correction per coarse Voronoi parent cell."""
+    if coupler.atm_nb_idx is None or coupler.atm_grad_w is None or coupler.ocn_offset_xyz is None:
+        return torch.zeros(coupler.n_ocn, device=field_atm.device, dtype=field_atm.dtype)
+
+    dtype = field_atm.dtype
+    f_nb = field_atm[coupler.atm_nb_idx]
+    f_c = field_atm.unsqueeze(1)
+    # Limit neighbor stencil to active cells so coastlines don't inject steep land/ocean jumps
+    act_nb = parent_active[coupler.atm_nb_idx] & parent_active.unsqueeze(1)
+    f_nb_eff = torch.where(act_nb, f_nb, f_c.expand_as(f_nb))
+    grad_atm = torch.einsum("nkd,nk->nd", coupler.atm_grad_w.to(dtype), f_nb_eff - f_c)
+
+    p_idx = coupler.ocn_to_atm_idx
+    df_raw = (grad_atm[p_idx] * coupler.ocn_offset_xyz.to(dtype)).sum(dim=-1)
+    f_min = torch.minimum(field_atm, f_nb_eff.min(dim=1).values)[p_idx]
+    f_max = torch.maximum(field_atm, f_nb_eff.max(dim=1).values)[p_idx]
+    f_p = field_atm[p_idx]
+    df_lim = torch.where(
+        df_raw >= 0.0,
+        torch.minimum(df_raw, torch.clamp(f_max - f_p, min=0.0)),
+        torch.maximum(df_raw, torch.clamp(f_min - f_p, max=0.0)),
+    )
+    valid_child = coupler.ocn_wet_mask & parent_active[p_idx]
+    df_lim = torch.where(valid_child, df_lim, torch.zeros_like(df_lim))
+
+    # Subtract parent's own wet-area-weighted mean so linear gradient has zero net local integral
+    sum_df = torch.zeros(coupler.n_atm, device=field_atm.device, dtype=dtype)
+    sum_df.scatter_add_(0, p_idx, df_lim * coupler.ocn_wet_area.to(dtype))
+    mean_df = sum_df / torch.clamp(coupler.atm_wet_area_sum.to(dtype), min=1.0)
+    return torch.where(valid_child, df_lim - mean_df[p_idx], torch.zeros_like(df_lim))
 
 
 def atm_to_ocn_intensive(
@@ -191,17 +263,11 @@ def atm_to_ocn_conservative_flux(
 ) -> torch.Tensor:
     """Conservatively map a per-area flux `[N_atm]` (e.g. runoff/freshwater) onto fine wet ocean cells `[N_ocn]`.
 
-    Guarantees exact global integral conservation:
-        sum(flux_ocn * ocn_wet_area) == sum(flux_atm * src_area)
+    Uses monotonic piecewise-linear gradient reconstruction with local coastal closure so global
+    and per-basin integrals close identically (`sum(flux_ocn * ocn_wet_area) == sum(flux_atm * src_area)`).
     """
     src_mask = coupler.atm_ocn_mask if ocean_only_source else torch.ones_like(coupler.atm_ocn_mask)
     src_mask_f = src_mask.to(flux_atm.dtype)
-    acc_dtype = torch.float64 if flux_atm.device.type != "mps" else flux_atm.dtype
-    total_mass_atm = (flux_atm.to(acc_dtype) * coupler.atm_area.to(acc_dtype) * src_mask.to(acc_dtype)).sum()
-
-    # Scale each parent cell flux locally by atm_area / atm_wet_area_sum so partial-wet coastal
-    # coarse cells preserve exact local integral over their wet ocean children without skewing
-    # open-ocean cells, and route orphan coarse cells to their nearest wet ocean cell.
     p_idx = coupler.ocn_to_atm_idx
     parent_has_wet = coupler.has_wet_children.index_select(0, p_idx)
     local_scale = torch.where(
@@ -210,8 +276,10 @@ def atm_to_ocn_conservative_flux(
         / torch.clamp(coupler.atm_wet_area_sum.index_select(0, p_idx).to(flux_atm.dtype), min=1.0),
         torch.zeros(coupler.n_ocn, device=flux_atm.device, dtype=flux_atm.dtype),
     )
+    f_src = flux_atm * src_mask_f
+    df_lin = _limited_linear_child_delta(coupler, f_src, src_mask & coupler.has_wet_children)
     raw_ocn = (
-        (flux_atm * src_mask_f).index_select(0, p_idx)
+        (f_src.index_select(0, p_idx) + df_lin)
         * local_scale
         * coupler.ocn_wet_mask.to(flux_atm.dtype)
     )
@@ -223,16 +291,20 @@ def atm_to_ocn_conservative_flux(
         extra_mass.scatter_add_(0, coupler.coastal_ocn_nearest, orphan_mass)
         raw_ocn = raw_ocn + extra_mass / torch.clamp(coupler.ocn_wet_area.to(flux_atm.dtype), min=1.0) * coupler.ocn_wet_mask.to(flux_atm.dtype)
 
+    # Local weighted closure for floating-point rounding only (preserves zero-flux regions & coastal locality)
+    acc_dtype = torch.float64 if flux_atm.device.type != "mps" else flux_atm.dtype
+    total_mass_atm = (flux_atm.to(acc_dtype) * coupler.atm_area.to(acc_dtype) * src_mask.to(acc_dtype)).sum()
     total_mass_ocn = (raw_ocn.to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype)).sum()
-    # Exact global conservation closure: multiplicative scaling for well-conditioned single-sign integrals,
-    # area-weighted additive residual distribution for near-zero or mixed-sign cancelling integrals.
-    nz_ocn = total_mass_ocn.abs() > 1.0e-20
-    same_sign = (total_mass_atm * total_mass_ocn) > 0.0
-    raw_scale = total_mass_atm / torch.where(nz_ocn, total_mass_ocn, torch.ones_like(total_mass_ocn))
-    use_mult = nz_ocn & same_sign & (raw_scale >= 0.1) & (raw_scale <= 10.0)
+    res_mass = total_mass_atm - total_mass_ocn
+    abs_w = (raw_ocn.abs().to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype))
+    abs_sum = abs_w.sum()
     tot_wet_area = torch.clamp(coupler.ocn_wet_area.to(acc_dtype).sum(), min=1.0)
-    add_corr = ((total_mass_atm - total_mass_ocn) / tot_wet_area).to(flux_atm.dtype) * coupler.ocn_wet_mask.to(flux_atm.dtype)
-    return torch.where(use_mult, raw_ocn * raw_scale.to(flux_atm.dtype), raw_ocn + add_corr)
+    local_corr = torch.where(
+        abs_sum > 1.0e-20,
+        (res_mass * (raw_ocn.abs().to(acc_dtype) / torch.clamp(abs_sum, min=1.0e-20))),
+        (res_mass / tot_wet_area).expand_as(raw_ocn),
+    )
+    return raw_ocn + local_corr.to(flux_atm.dtype) * coupler.ocn_wet_mask.to(flux_atm.dtype)
 
 
 # AOBA Formulation Eq. (9.8)
@@ -284,7 +356,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     t_ml_atm_ref: torch.Tensor | None = None,
     h_ml_atm: torch.Tensor | None = None,
     dt: float = 0.0,
-    lambda_airsea_wm2k: float = 40.0,
+    lambda_airsea_wm2k: float = 15.0,
 ) -> None:
     """Apply atmospheric surface-layer enthalpy tendencies onto fine `ocn_sfc` conservatively.
 
@@ -302,19 +374,8 @@ def apply_atm_surface_increments_to_ocn_sfc(
     if h_ml_atm is not None:
         c_ml_atm = C.CP_SEAWATER * C.RHO_SEAWATER * torch.clamp(h_ml_atm, min=1.0)
         de_atm = c_ml_atm * dt_ml_atm - C.L_F0 * dm_ice_atm
-        de_ocn = atm_to_ocn_intensive(coupler, de_atm)
-        # AOBA Formulation Eq. (9.8): Exact global enthalpy conservation across mismatched
-        # coarse-atm / fine-ocn coastlines. Redistribute any coastal area-weighting residual
-        # uniformly over wet fine ocean cells so global air-sea heat exchange closes identically.
-        acc_dtype = torch.float64 if de_atm.device.type != "mps" else de_atm.dtype
-        e_atm_sum = (
-            de_atm.to(acc_dtype)
-            * coupler.atm_area.to(acc_dtype)
-            * coupler.atm_ocn_mask.to(acc_dtype)
-        ).sum()
-        e_ocn_sum = (de_ocn.to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype)).sum()
-        wet_area_sum = torch.clamp(coupler.ocn_wet_area.to(acc_dtype).sum(), min=1.0)
-        de_ocn = de_ocn + ((e_atm_sum - e_ocn_sum) / wet_area_sum).to(de_ocn.dtype)
+        # Local coastal-preserving enthalpy transfer via limited linear gradient + local orphan routing
+        de_ocn = atm_to_ocn_conservative_flux(coupler, de_atm, ocean_only_source=True)
     else:
         dt_ocn = atm_to_ocn_intensive(coupler, dt_ml_atm)
         dm_ocn = atm_to_ocn_intensive(coupler, dm_ice_atm)
@@ -343,9 +404,15 @@ def apply_atm_surface_increments_to_ocn_sfc(
         else torch.zeros_like(ocn_sfc.t_ocean_ml)
     )
     t_prov, comp_k = _kahan_add(ocn_sfc.t_ocean_ml, de_tot / c_ml_ocn, comp0)
-    # Use compensated temperature departure t_eff = (t_prov - T_f) + comp_k so small float32 fluxes
+    # Use compensated temperature departure t_eff = (t_prov - T_f(S)) + comp_k so small float32 fluxes
     # (< 1 ULP at ~271 K) are not lost to ULP stagnation before partitioning between melt and SST.
-    t_eff = (t_prov - C.T_FREEZE_OCEAN) + comp_k
+    s_ml_o = getattr(ocn_sfc, "s_ocean_ml", None)
+    t_freeze_loc = (
+        torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(s_ml_o, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+        if s_ml_o is not None
+        else C.T_FREEZE_OCEAN
+    )
+    t_eff = (t_prov - t_freeze_loc) + comp_k
     e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0), torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
@@ -359,9 +426,14 @@ def apply_atm_surface_increments_to_ocn_sfc(
     partial_melt = melt_only & (m_next > 1.0e-12)
     t_melt, comp_melt = _kahan_add(t_prov, -(C.L_F0 * m_melt) / c_ml_ocn, comp_k)
     pin_freeze = (m_freeze > 0.0) | partial_melt
+    t_frz_tensor = (
+        t_freeze_loc
+        if isinstance(t_freeze_loc, torch.Tensor)
+        else torch.full_like(t_prov, float(t_freeze_loc))
+    )
     t_raw = torch.where(
         pin_freeze,
-        torch.full_like(t_prov, C.T_FREEZE_OCEAN),
+        t_frz_tensor,
         torch.where(melt_only, t_melt, t_prov),
     )
     comp_raw = torch.where(
@@ -370,9 +442,9 @@ def apply_atm_surface_increments_to_ocn_sfc(
         torch.where(melt_only, comp_melt, comp_k),
     )
     t_raw_eff = t_raw + comp_raw
-    pin_low = is_wet & (t_raw_eff < C.T_FREEZE_OCEAN)
+    pin_low = is_wet & (t_raw_eff < t_frz_tensor)
     pin_high = is_wet & (t_raw_eff >= 313.15)
-    t_next = torch.where(pin_low, torch.full_like(t_raw, C.T_FREEZE_OCEAN), torch.where(pin_high, torch.full_like(t_raw, 313.15), torch.clamp(t_raw, min=C.T_FREEZE_OCEAN, max=313.15)))
+    t_next = torch.where(pin_low, t_frz_tensor, torch.where(pin_high, torch.full_like(t_raw, 313.15), torch.clamp(torch.maximum(t_raw, t_frz_tensor), max=313.15)))
     comp_next = torch.where(is_wet & (~pin_low) & (~pin_high), comp_raw, torch.zeros_like(comp_raw))
 
     # Map snow-on-sea-ice accumulation/melt conservatively onto sea-ice-covered fine cells

@@ -110,7 +110,7 @@ def step_ekman_ocean_voronoi(
     mask_edge = ocn_edge.to(sfc.t_ocean_ml.dtype)
 
     # 1. Wind stress acting on ocean surface [N m^-2] (partially attenuated under sea-ice pack)
-    ice_atten = 1.0 - 0.5 * torch.clamp(f_seaice, 0.0, 1.0)
+    ice_atten = 1.0 - 0.85 * torch.clamp(f_seaice, 0.0, 1.0)
     tx_ocn = -ice_atten * tau_x_sfc
     ty_ocn = -ice_atten * tau_y_sfc
 

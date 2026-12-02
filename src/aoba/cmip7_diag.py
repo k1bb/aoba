@@ -95,6 +95,7 @@ CMIP7_META: dict[str, tuple[str, str, str, str, str]] = {
     "tos": ("sea_surface_temperature", "Sea Surface Temperature", "degC", "", "ocean"),
     "sos": ("sea_surface_salinity", "Sea Surface Salinity", "0.001", "", "ocean"),
     "zos": ("sea_surface_height_above_geoid", "Sea Surface Height Above Geoid", "m", "", "ocean"),
+    "zostoga": ("global_average_thermosteric_sea_level_change", "Global Average Steric Sea Level Change", "m", "", "ocean"),
     "mlotst": ("ocean_mixed_layer_thickness_defined_by_sigma_t", "Ocean Mixed Layer Thickness", "m", "", "ocean"),
     "hfds": ("surface_downward_heat_flux_in_sea_water", "Downward Heat Flux at Sea Water Surface", "W m-2", "down", "ocean"),
     "thetao": ("sea_water_potential_temperature", "Sea Water Potential Temperature", "degC", "", "ocean"),
@@ -415,9 +416,9 @@ def sample_cmip7_fields(
         # AOBA tau_x/tau_y is drag acting on atmosphere; CMIP7 tauu/tauv is downward stress onto surface
         tauu = -_s2c(sd.tau_x)
         tauv = -_s2c(sd.tau_y)
-        sw1_d_s = rc.get("sw1_dir_sub", torch.zeros_like(sd.lhf))
+        sw1_d_s = rc.get("_sw1_dir_sfc_in", rc.get("sw1_dir_sub", torch.zeros_like(sd.lhf)))
         sw1_f_s = rc.get("sw1_dif_sub", torch.zeros_like(sd.lhf))
-        sw2_d_s = rc.get("sw2_dir_sub", torch.zeros_like(sd.lhf))
+        sw2_d_s = rc.get("_sw2_dir_sfc_in", rc.get("sw2_dir_sub", torch.zeros_like(sd.lhf)))
         sw2_f_s = rc.get("sw2_dif_sub", torch.zeros_like(sd.lhf))
         rsus = _s2c(
             sw1_d_s * sd.alb_vis_dir + sw1_f_s * sd.alb_vis_dif
@@ -518,42 +519,52 @@ def sample_cmip7_fields(
         fields["sos"] = og.sal[0] * wet0_f
         fields["zos"] = og.eta * wet0_f
         fields["mlotst"] = (og.h_bl if og.h_bl is not None else og.h_c[0]) * wet0_f
+        from aoba.ocean_ogcm import compute_seawater_density_anomaly
+
+        rho_init_0 = float(getattr(og, "rho_mean_init", 0.0) or C.RHO_SEAWATER)
+        rho_now_3d = C.RHO_SEAWATER + compute_seawater_density_anomaly(og.temp, og.sal, og.z_c.unsqueeze(1))
+        ocn_area_2d = ocn_mesh.area_cell.to(device=tas.device, dtype=tas.dtype).unsqueeze(0)
+        wet_area_0 = torch.clamp((wet0_f * ocn_area_2d[0]).sum(), min=1.0)
+        steric_vol = (og.h_c * (rho_init_0 - rho_now_3d) * og.wet_c.to(tas.dtype) * ocn_area_2d).sum()
+        fields["zostoga"] = steric_vol / (rho_init_0 * wet_area_0)
         hfds_raw = (rsds - rsus) + (rlds - rlus) - hfss - hfls
         q_calve_c = C.L_F0 * (_s2c(sd.runoff_ice) if sd is not None else torch.zeros_like(tas))
         q_sn_ow = C.L_F0 * snow * torch.clamp(1.0 - f_ice, 0.0, 1.0)
-        if torch.any(f_ice[is_ocn] > 1.0e-3):
-            if model.ocn_coupler is not None:
-                from aoba.ocean_coupler import ocn_to_atm_mean
+        if model.ocn_coupler is not None:
+            from aoba.ocean_coupler import ocn_to_atm_mean
 
-                ocn_to_atm = lambda arr: ocn_to_atm_mean(model.ocn_coupler, arr)
-                t_ml_a = ocn_to_atm(ocn_sfc.t_ocean_ml)
-                t_si_a = ocn_to_atm(ocn_sfc.t_seaice)
-                m_si_a = ocn_to_atm(ocn_sfc.m_seaice)
-                swe_si_a = ocn_to_atm(ocn_sfc.swe_seaice)
-            else:
-                t_ml_a = sfc.t_ocean_ml
-                t_si_a = sfc.t_seaice
-                m_si_a = sfc.m_seaice
-                swe_si_a = sfc.swe_seaice
-            s0_eff = max(float(getattr(model.cfg, "solar_constant", C.SOLAR_CONSTANT)), 1.0)
-            mu0_est = torch.clamp(rsdt / s0_eff, 0.0, 1.0)
-            alb_ow_dir = compute_ocean_albedo_briegleb(mu0_est)[0]
-            sw_ow = (sw1_dir + sw2_dir) * (1.0 - alb_ow_dir) + (sw1_dif + sw2_dif) * 0.94
-            lw_net_ow = EMISSIVITY_OCEAN * (rlds - C.STEFAN_BOLTZMANN * (torch.clamp(t_ml_a, min=200.0) ** 4))
-            rho_s = pres_c[0] / (C.R_D * temp_c[0] * (1.0 + C.ZVIR * atmos.q_v[0]))
-            wind_s = torch.clamp(torch.hypot(u_c[0], v_c[0]), min=1.0)
-            ce_u = 1.2e-3 * wind_s
-            shf_ow = rho_s * (C.CP_D + C.CP_V * atmos.q_v[0]) * ce_u * (t_ml_a - temp_c[0])
-            lhf_ow = C.L_V0 * rho_s * ce_u * (qsat_mixed(t_ml_a, p_sfc)[0] - atmos.q_v[0])
-            q_ow = sw_ow + lw_net_ow - shf_ow - lhf_ow
-            h_ice_e = torch.clamp(m_si_a / (C.RHO_SEAICE * torch.clamp(f_ice, min=0.05)), min=0.05)
-            h_sn_i = torch.clamp(swe_si_a, min=0.0) / _sfc.RHO_SNOWPACK
-            cond_ice = 1.0 / (0.5 * h_ice_e / C.K_THERM_SEAICE + h_sn_i / C.K_THERM_SNOW)
-            q_ice_ocn = cond_ice * (t_si_a - C.T_FREEZE_OCEAN)
-            hfds_ice = (1.0 - f_ice) * q_ow + f_ice * q_ice_ocn
-            hfds_sea = torch.where(f_ice > 1.0e-3, hfds_ice, hfds_raw) - q_sn_ow - q_calve_c
+            t_ml_a = ocn_to_atm_mean(model.ocn_coupler, ocn_sfc.t_ocean_ml)
+            t_si_a = ocn_to_atm_mean(model.ocn_coupler, ocn_sfc.t_seaice)
+            m_si_a = ocn_to_atm_mean(model.ocn_coupler, ocn_sfc.m_seaice)
+            swe_si_a = ocn_to_atm_mean(model.ocn_coupler, ocn_sfc.swe_seaice)
         else:
-            hfds_sea = hfds_raw - q_sn_ow - q_calve_c
+            t_ml_a = sfc.t_ocean_ml
+            t_si_a = sfc.t_seaice
+            m_si_a = sfc.m_seaice
+            swe_si_a = sfc.swe_seaice
+        s0_eff = max(float(getattr(model.cfg, "solar_constant", C.SOLAR_CONSTANT)), 1.0)
+        mu0_est = torch.clamp(rsdt / s0_eff, 0.0, 1.0)
+        alb_ow_dir = compute_ocean_albedo_briegleb(mu0_est)[0]
+        sw_ow = (sw1_dir + sw2_dir) * (1.0 - alb_ow_dir) + (sw1_dif + sw2_dif) * 0.94
+        lw_net_ow = EMISSIVITY_OCEAN * (rlds - C.STEFAN_BOLTZMANN * (torch.clamp(t_ml_a, min=200.0) ** 4))
+        rho_s = pres_c[0] / (C.R_D * temp_c[0] * (1.0 + C.ZVIR * atmos.q_v[0]))
+        wind_s = torch.clamp(torch.hypot(u_c[0], v_c[0]), min=1.0)
+        ce_u = 1.2e-3 * wind_s
+        shf_ow = rho_s * (C.CP_D + C.CP_V * atmos.q_v[0]) * ce_u * (t_ml_a - temp_c[0])
+        lhf_ow = C.L_V0 * rho_s * ce_u * (qsat_mixed(t_ml_a, p_sfc)[0] - atmos.q_v[0])
+        q_ow = sw_ow + lw_net_ow - shf_ow - lhf_ow
+        h_ice_e = torch.clamp(m_si_a / (C.RHO_SEAICE * torch.clamp(f_ice, min=0.05)), min=0.05)
+        h_sn_i = (torch.clamp(swe_si_a, min=0.0) / _sfc.RHO_SNOWPACK) / torch.clamp(f_ice, min=1.0e-3)
+        cond_ice = 1.0 / (0.5 * h_ice_e / C.K_THERM_SEAICE + h_sn_i / C.K_THERM_SNOW)
+        s_ml_a = getattr(ocn_sfc, "s_ocean_ml", None)
+        if s_ml_a is not None:
+            s_ml_a_c = ocn_to_atm_mean(model.ocn_coupler, s_ml_a) if model.ocn_coupler is not None else s_ml_a
+            t_frz_a = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(s_ml_a_c, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+        else:
+            t_frz_a = C.T_FREEZE_OCEAN
+        q_ice_ocn = cond_ice * (t_si_a - t_frz_a)
+        hfds_ice = (1.0 - f_ice) * q_ow + f_ice * q_ice_ocn
+        hfds_sea = torch.where(f_ice > 1.0e-3, hfds_ice, hfds_raw) - q_sn_ow - q_calve_c
         fields["hfds"] = hfds_sea * is_ocn_f
         for k in ("tos", "sos", "zos", "mlotst"):
             valid_masks[k] = wet0_f
@@ -797,7 +808,10 @@ class CMIP7MonthlyAccumulator:
                 mean_t = s_arr * inv
             arr_np = mean_t.detach().cpu().numpy().astype(np.float32)
 
-            if name in CMIP7_PLEV19_VARS:
+            if name == "zostoga":
+                dims = ("time",)
+                arr_out = arr_np.reshape(1)
+            elif name in CMIP7_PLEV19_VARS:
                 dims = ("time", "plev", "n_cell")
                 arr_out = arr_np[None, :, :]
             elif name in CMIP7_OCEAN_3D_VARS:

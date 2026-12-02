@@ -139,10 +139,16 @@ def _step_offline_ocean_surface(
         f_ice_raw,
         torch.zeros_like(mu0),
     )
+    from aoba.surface import ALB_POND_NIR, ALB_POND_VIS
+
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
-    f_sn_ice = torch.tanh(torch.clamp(sfc.swe_seaice, min=0.0) / 15.0)
-    ice_vis = (1.0 - f_sn_ice) * ALB_SEAICE_VIS + f_sn_ice * ALB_SNOW_VIS_NEW
-    ice_nir = (1.0 - f_sn_ice) * ALB_SEAICE_NIR + f_sn_ice * ALB_SNOW_NIR_NEW
+    swe_on_ice = torch.clamp(sfc.swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
+    f_sn_ice = torch.tanh(swe_on_ice / 15.0)
+    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.65) if getattr(sfc, "f_pond", None) is not None and sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
+    bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
+    bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
+    ice_vis = (1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW
+    ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * ALB_SNOW_NIR_NEW
     alb_vd = (1.0 - f_ice) * ocn_dir + f_ice * ice_vis
     alb_vf = (1.0 - f_ice) * ocn_dif + f_ice * ice_vis
     alb_nd = (1.0 - f_ice) * ocn_dir + f_ice * ice_nir
@@ -211,12 +217,14 @@ def _step_offline_ocean_surface(
     comp0 = sfc.t_ocean_ml_comp if sfc.t_ocean_ml_comp is not None else torch.zeros_like(sfc.t_ocean_ml)
     if getattr(sfc, "t_seaice_layers", None) is None:
         sfc.t_seaice_layers = sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
+    sfc.s_ocean_ml = torch.where(is_ocean, ogcm.sal[0], sfc.s_ocean_ml) if getattr(sfc, "s_ocean_ml", None) is not None and sfc.s_ocean_ml is not None else ogcm.sal[0].clone()
     ocn_post_fn = maybe_cuda_compile(_ocean_seaice_post_core, device=dev)
-    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new = ocn_post_fn(
+    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new, f_pond_next = ocn_post_fn(
         sfc.t_ocean_ml, comp0, sfc.h_ocean_ml, sfc.m_seaice, sfc.t_seaice, sfc.swe_seaice,
         f_ice, qsat_ow, qsat_si, ga_h_o, ga_q_o, rho_sfc, cp_air, t_air_sfc, qv_1,
         sw_abs, sw1_dir, sw1_dif, sw2_dir, sw2_dif, lw_dn,
         frc["precip_snow"], mu0, dt_ocn, t_seaice_layers=sfc.t_seaice_layers,
+        s_ocean_ml=sfc.s_ocean_ml, f_pond=getattr(sfc, "f_pond", None), return_f_pond=True,
     )
 
     sfc.t_ocean_ml = torch.where(is_ocean, t_ml_next, sfc.t_ocean_ml)
@@ -226,6 +234,7 @@ def _step_offline_ocean_surface(
     sfc.t_seaice = torch.where(is_ocean, t_si_new, sfc.t_seaice)
     sfc.swe_seaice = torch.where(is_ocean, swe_si_next, torch.zeros_like(swe_si_next))
     sfc.t_seaice_layers = torch.where(is_ocean.unsqueeze(0), t_si_layers_new, sfc.t_seaice_layers)
+    sfc.f_pond = torch.where(is_ocean, f_pond_next, torch.zeros_like(f_pond_next))
 
     # Net surface heat flux into ocean+ice [W m^-2] for monitoring
     q_net_o = sw_abs + (lw_dn - lw_emit_o) - shf_o - lhf_o
@@ -271,7 +280,7 @@ def inject_offline_ocean_into_restart(
     ckpt = torch.load(base_restart_path, map_location="cpu", weights_only=False)
     ckpt["ogcm"] = _serialize_ogcm(ogcm_state)
 
-    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers")
+    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers", "s_ocean_ml", "f_pond")
     if ocn_coupler is not None and ckpt.get("ocn_sfc") is not None:
         # Independent fine-ocean grid: update `ocn_sfc` directly and project conservatively onto host `sfc`
         for k in ocn_keys:
@@ -376,7 +385,7 @@ def main() -> None:
     ocn_sfc = model.ocn_sfc if model.ocn_sfc is not None else model.sfc
     ocn_coupler = model.ocn_coupler
     has_fine_ocn = ocn_coupler is not None
-    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers")
+    ocn_keys = ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers", "s_ocean_ml", "f_pond")
 
     # Restore ocean & surface state from Phase-1 restart (or resume Phase-2 checkpoint if present)
     off_ckpt_path = out_dir / "offline_ogcm_checkpoint.pt"
@@ -505,8 +514,6 @@ def main() -> None:
                 seaice_evp=model.ogcm.seaice_evp,
             )
             u10_o = torch.sqrt(frc["u_zonal_0"] ** 2 + frc["v_merid_0"] ** 2 + 1.0e-6)
-            do_bgc_now = ((step_i + 1) % bgc_stride == 0) or (step_i + 1 == steps_per_year)
-            bgc_scale_now = float(bgc_stride) if ((step_i + 1) % bgc_stride == 0) else float((step_i + 1) % bgc_stride)
             prec_cell_step = frc["precip_rain"] + frc["precip_snow"]
             if args.coupled_air_feedback:
                 a_wet_o = ocn_mesh.area_cell.to(evap_o.dtype) * model.ogcm.wet_c[0].to(evap_o.dtype)
@@ -537,8 +544,9 @@ def main() -> None:
                 enable_tidal_mixing=bool(getattr(cfg, "enable_ogcm_tidal_mixing", True)),
                 enable_o2_omz=bool(getattr(cfg, "enable_ocean_o2_omz", False)),
                 deep_tracer_accel=active_accel,
-                step_bgc=do_bgc_now,
-                dt_bgc_scale=bgc_scale_now,
+                step_bgc=True,
+                dt_bgc_scale=1.0,
+                bgc_stride=bgc_stride,
             )
         synchronize_device(dev)
         wall_yr = time.perf_counter() - t0

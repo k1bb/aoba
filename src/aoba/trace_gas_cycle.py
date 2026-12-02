@@ -86,7 +86,7 @@ def _air_mol_scale() -> float:
     m_air_earth = float(C.R_GAS_UNIVERSAL) / 287.04
     return (
         (float(C.P_REF) / 1.0e5)
-        * (9.79764 / max(float(C.GRAVITY), 0.1))
+        * (9.80665 / max(float(C.GRAVITY), 0.1))
         * ((float(C.EARTH_RADIUS) / 6.371e6) ** 2)
         * (m_air_earth / m_air)
     )

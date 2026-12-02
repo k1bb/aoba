@@ -587,6 +587,31 @@ def step_land_carbon_and_fire(
                 bio.lai = torch.where(is_land_b, torch.clamp(bio.lai * (1.0 - lai_drop), 0.0, 8.0), bio.lai)
             bio.h_canopy = torch.where(is_land_b, torch.clamp(bio.h_canopy * (1.0 - hc_drop), min=0.10), bio.h_canopy)
 
+        if bio is not None:
+            is_land_c = surf_type == SURF_LAND
+            fevg_c = torch.clamp(fevg_in, 0.0, 1.0)
+            lma_eff = 0.045 + 0.055 * fevg_c
+            lai_from_c = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / lma_eff, 0.0, 8.0)
+            relax_lc = -math.expm1(-float(dt) / (15.0 * 86400.0))
+            lai_tgt = torch.minimum(bio.lai, lai_from_c) + 0.25 * torch.clamp(lai_from_c - bio.lai, min=0.0)
+            lai_blend = bio.lai + relax_lc * (lai_tgt - bio.lai)
+            lai_scale = lai_blend / torch.clamp(bio.lai, min=1.0e-4)
+            if bio.lai_evg is not None and bio.lai_dec is not None:
+                has_lai = is_land_c & (bio.lai > 1.0e-4)
+                bio.lai_evg = torch.where(
+                    has_lai,
+                    torch.clamp(bio.lai_evg * lai_scale, 0.0, 8.0),
+                    torch.where(is_land_c, torch.clamp(fevg_c * lai_blend, 0.0, 8.0), bio.lai_evg),
+                )
+                bio.lai_dec = torch.where(
+                    has_lai,
+                    torch.clamp(bio.lai_dec * lai_scale, 0.0, 8.0),
+                    torch.where(is_land_c, torch.clamp((1.0 - fevg_c) * lai_blend, 0.0, 8.0), bio.lai_dec),
+                )
+                bio.lai = torch.where(is_land_c, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), bio.lai)
+            else:
+                bio.lai = torch.where(is_land_c, torch.clamp(lai_blend, 0.0, 8.0), bio.lai)
+
         c_mask_loss = (
             torch.clamp(lc.c_leaf, min=0.0)
             + torch.clamp(lc.c_wood, min=0.0)
@@ -1021,8 +1046,8 @@ def step_land_carbon_and_fire(
             )
             acc_new = torch.where(is_land > 0.5, torch.clamp(acc_new + ember_boost, 0.0, 1.0), acc_new)
             did_burn = did_burn | ((acc_new >= 1.0) & (can_sustain > 0.5))
-        # Reset hazard accumulator on burnt patches (cap at 1.0 when unburnt so dry afternoon can immediately ignite)
-        lc.fire_accum = torch.where(did_burn, torch.zeros_like(acc_new), torch.clamp(acc_new, 0.0, 1.0))
+        # Carry overshoot hazard above 1.0 cleanly into next ignition cycle while preserving accumulation
+        lc.fire_accum = torch.where(did_burn, torch.clamp(acc_new - 1.0, 0.0, 0.99), torch.clamp(acc_new, 0.0, 1.0))
         lc.fire_accum_comp = torch.where(did_burn | (is_land < 0.5), torch.zeros_like(fa_comp_raw), fa_comp_raw)
         f_burn = did_burn.to(dtype)
         lc.patch_burned_flag = f_burn
@@ -1067,6 +1092,31 @@ def step_land_carbon_and_fire(
             torch.clamp(bio.h_canopy * (1.0 - hc_drop), min=0.10),
             bio.h_canopy,
         )
+
+    if bio is not None:
+        fevg_c = torch.clamp(f_evg, 0.0, 1.0) if f_evg is not None else torch.full_like(c_leaf_new, 0.5)
+        lma_eff = 0.045 + 0.055 * fevg_c
+        lai_from_c = torch.clamp(torch.clamp(c_leaf_new, min=0.0) / lma_eff, 0.0, 8.0)
+        is_land_c = is_land > 0.5
+        relax_lc = -math.expm1(-float(dt) / (15.0 * 86400.0))
+        lai_tgt = torch.minimum(bio.lai, lai_from_c) + 0.25 * torch.clamp(lai_from_c - bio.lai, min=0.0)
+        lai_blend = bio.lai + relax_lc * (lai_tgt - bio.lai)
+        lai_scale = lai_blend / torch.clamp(bio.lai, min=1.0e-4)
+        if bio.lai_evg is not None and bio.lai_dec is not None:
+            has_lai = is_land_c & (bio.lai > 1.0e-4)
+            bio.lai_evg = torch.where(
+                has_lai,
+                torch.clamp(bio.lai_evg * lai_scale, 0.0, 8.0),
+                torch.where(is_land_c, torch.clamp(fevg_c * lai_blend, 0.0, 8.0), bio.lai_evg),
+            )
+            bio.lai_dec = torch.where(
+                has_lai,
+                torch.clamp(bio.lai_dec * lai_scale, 0.0, 8.0),
+                torch.where(is_land_c, torch.clamp((1.0 - fevg_c) * lai_blend, 0.0, 8.0), bio.lai_dec),
+            )
+            bio.lai = torch.where(is_land_c, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), bio.lai)
+        else:
+            bio.lai = torch.where(is_land_c, torch.clamp(lai_blend, 0.0, 8.0), bio.lai)
 
     # Pyrogenic nitrogen volatilization + post-fire ash N return to soil mineral pool
     if enable_nitrogen:
@@ -1267,6 +1317,7 @@ def apply_lulcc_carbon_fluxes(
     dt: float,
     *,
     n_fert_kgn_m2s: torch.Tensor | None = None,
+    h_canopy: torch.Tensor | None = None,
 ) -> None:
     """Apply mass-conserving LULCC deforestation clearing, wood-product decay, & crop harvest fluxes.
 
@@ -1299,8 +1350,14 @@ def apply_lulcc_carbon_fluxes(
     c_wood_pos = torch.clamp(lc.c_wood, min=0.0)
     c_cleared = c_wood_pos * f_clear * is_land
 
-    # Also gently clear residual woody biomass above a managed herbaceous cap (0.5 kg C m^-2 on pure crop/pasture)
-    c_wood_cap = (1.0 - f_man_now) * 1.0e6 + f_man_now * 0.5
+    # Also gently clear residual woody biomass above a managed herbaceous cap (0.5 kg C m^-2 on pure crop/pasture;
+    # linearly interpolated with natural potential wood cap on partially managed frontier tiles).
+    c_wood_nat_cap = (
+        torch.clamp(2.5 * 0.45 * torch.pow(torch.clamp(h_canopy, min=0.1), 1.3), min=2.0)
+        if h_canopy is not None
+        else torch.full_like(c_wood_pos, 30.0)
+    )
+    c_wood_cap = (1.0 - f_man_now) * c_wood_nat_cap + f_man_now * 0.5
     c_wood_excess = torch.clamp(c_wood_pos - c_cleared - c_wood_cap, min=0.0)
     k_clear_rem = -math.expm1(-dt_yr / 2.0)  # 2-yr clearing timescale for residual stumps/wood
     c_cleared = c_cleared + c_wood_excess * k_clear_rem * is_land

@@ -84,8 +84,8 @@ def _parse_hadisst1_ascii_gz(
     c_lon: np.ndarray,
     *,
     is_ice: bool,
-    start_year: int = 1978,
-    end_year: int = 2025,
+    start_year: int | None = None,
+    end_year: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Parse HadISST1 1x1 deg monthly gzipped ASCII files directly onto SCVT cells."""
     lat_g = 89.5 - np.arange(180, dtype=np.float64)
@@ -108,7 +108,7 @@ def _parse_hadisst1_ascii_gz(
                 month = int(parts[1])
                 year = int(parts[2])
                 rows_raw = [fh.readline() for _ in range(180)]
-                if year < start_year or year > end_year:
+                if (start_year is not None and year < start_year) or (end_year is not None and year > end_year):
                     continue
                 grid = np.empty((180, 360), dtype=np.float32)
                 for r_i, line in enumerate(rows_raw):
@@ -140,11 +140,17 @@ def init_prescribed_ocean_state(
     mesh: SCVTMesh,
     amip_sst_path: str = "",
     *,
-    start_year: int = 1978,
-    end_year: int = 2025,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    start_date: str = "",
     device: torch.device | None = None,
 ) -> PrescribedOceanState:
     """Initialize AMIP prescribed SST & sea-ice state from HadISST1 dir, NPZ, or analytic fallback."""
+    if start_year is None and str(start_date or "").strip():
+        try:
+            start_year = int(str(start_date).strip().split("-")[0])
+        except ValueError:
+            start_year = None
     dev = device if device is not None else mesh.lat_cell.device
     is_ocn = (mesh.surf_type.to(dev) == SURF_OCEAN)
     c_lat = np.rad2deg(mesh.lat_cell.detach().cpu().numpy()).astype(np.float64)
@@ -286,4 +292,8 @@ def step_prescribed_ocean(
             torch.full_like(sfc.t_seaice_layers, float(C.T_FREEZE_OCEAN)),
             sfc.t_seaice_layers,
         )
-    sfc.swe_seaice = torch.where(is_ocn, 25.0 * torch.clamp(sic_t, 0.0, 1.0), sfc.swe_seaice)
+    f_ice_prev = torch.sqrt(torch.clamp(m_ice_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0))
+    f_ice_new = torch.clamp(sic_t, 0.0, 1.0)
+    swe_keep = sfc.swe_seaice * torch.clamp(f_ice_new / torch.clamp(f_ice_prev, min=1.0e-4), max=1.0)
+    swe_init = torch.where(f_ice_new > 1.0e-3, 25.0 * f_ice_new, torch.zeros_like(f_ice_new))
+    sfc.swe_seaice = torch.where(is_ocn, torch.where(keep_ice, swe_keep, swe_init), sfc.swe_seaice)

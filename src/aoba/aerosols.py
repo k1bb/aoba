@@ -56,6 +56,8 @@ SO4_WET_SCAV: float = 0.60         # Hygroscopic sulfate wet scavenging [m^2 kg^
 BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
 BC_V_DRY: float = 0.0010           # BC dry deposition velocity [m s^-1]
 BC_WET_SCAV: float = 0.30          # Hydrophobic->aged BC wet scavenging [m^2 kg^-1]
+BC_AGE_TAU_S: float = 1.5 * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
+BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 OC_WET_SCAV: float = 0.50          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
@@ -95,7 +97,7 @@ G_BC_SW: float = 0.35
 G_OC_SW: float = 0.70
 LW_K_ABS_SS: float = 80.0
 LW_K_ABS_SO4: float = 120.0
-LW_K_ABS_BC: float = 450.0
+LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Tunved et al., 2006)
@@ -123,6 +125,7 @@ class NaturalAerosolState:
     inp_bc_3d: torch.Tensor | None = None       # 3D black-carbon INP enhancement factor [Nz, N_cells] [-]
     emis_soa_kgm2s: torch.Tensor | None = None  # Biogenic forest BVOC -> SOA mass flux [kg m^-2 s^-1]
     dep_bc_kgm2s: torch.Tensor | None = None    # Total BC wet+dry deposition flux to surface [kg m^-2 s^-1]
+    f_bc_phil: torch.Tensor | None = None       # Hydrophilic aged BC mass fraction [Nz, N_cells] [0..1]
 
 
 def init_natural_aerosol_state(
@@ -150,7 +153,110 @@ def init_natural_aerosol_state(
         inp_bc_3d=z3.clone(),
         emis_soa_kgm2s=z2.clone(),
         dep_bc_kgm2s=z2.clone(),
+        f_bc_phil=torch.zeros_like(z3),
     )
+
+
+def compute_arg00_ccn_m3(
+    rho_d: torch.Tensor,
+    q_ss: torch.Tensor,
+    q_so4: torch.Tensor,
+    q_bc: torch.Tensor,
+    q_oc: torch.Tensor,
+    f_bc_phil: torch.Tensor | None = None,
+    q_dust: torch.Tensor | None = None,
+    temp_3d: torch.Tensor | None = None,
+    pres_3d: torch.Tensor | None = None,
+    w_eff: float | torch.Tensor = 0.4,
+    max_ccn_m3: float = 5.0e9,
+) -> torch.Tensor:
+    """Compute multimodal CCN activation concentration [m^-3] via Abdul-Razzak & Ghan (2000).
+
+    Solves vapor-competition maximum supersaturation S_max across sea salt, sulfate,
+    organic carbon/SOA, aged hydrophilic black carbon, and optional mineral dust modes.
+    AOBA Formulation Sec. 10.4.
+    """
+    import math
+
+    t_c = torch.clamp(temp_3d, min=200.0, max=340.0) if temp_3d is not None else torch.full_like(rho_d, 285.0)
+    p_c = (
+        torch.clamp(pres_3d, min=5000.0, max=120000.0)
+        if pres_3d is not None
+        else torch.clamp(rho_d * float(C.R_D) * t_c, min=5000.0, max=120000.0)
+    )
+    rho_a = torch.clamp(rho_d, min=0.02)
+    w_t = torch.clamp(w_eff, min=0.05, max=20.0) if isinstance(w_eff, torch.Tensor) else torch.full_like(rho_d, max(float(w_eff), 0.05))
+
+    # Saturation vapor pressure [Pa], Kelvin parameter [m], diffusivity [m^2 s^-1], thermal conductivity
+    tc_c = t_c - float(C.T_FREEZE)
+    es = 611.2 * torch.exp(torch.clamp(17.67 * tc_c / torch.clamp(t_c - 29.65, min=20.0), min=-30.0, max=10.0))
+    r_v = float(C.R_D / C.EPS_WATER)
+    rho_w = 1000.0
+    a_kel = (2.0 * 0.075) / (rho_w * r_v * t_c)
+    dv = 2.11e-5 * torch.pow(t_c / float(C.T_FREEZE), 1.94) * (101325.0 / p_c)
+    ka = 2.4e-2 + 7.5e-5 * tc_c
+    g_grow = 1.0 / (
+        (rho_w * r_v * t_c) / torch.clamp(es * dv, min=1.0e-12)
+        + (float(C.L_V0) * rho_w / (ka * t_c)) * ((float(C.L_V0) / (r_v * t_c)) - 1.0)
+    )
+    alpha_w = torch.clamp(
+        (float(C.GRAVITY) * float(C.L_V0) / (float(C.CP_D) * r_v * t_c * t_c) - float(C.GRAVITY) / (float(C.R_D) * t_c))
+        * w_t,
+        min=1.0e-8,
+    )
+    gamma_arg = (
+        (p_c / torch.clamp(float(C.EPS_WATER) * es, min=1.0e-6))
+        + (float(C.L_V0) ** 2) / (float(C.CP_D) * r_v * t_c * t_c)
+    ) / rho_a
+
+    aw_over_g = alpha_w / torch.clamp(g_grow, min=1.0e-15)
+    zeta = (2.0 / 3.0) * a_kel * torch.sqrt(aw_over_g)
+    eta_num = torch.pow(aw_over_g, 1.5) / (2.0 * math.pi * rho_w * gamma_arg)
+
+    f_phil = torch.clamp(f_bc_phil, 0.0, 1.0) if f_bc_phil is not None else torch.full_like(q_bc, 0.5)
+    # Mode specs: (mass_conc, kappa, r_g [m], sigma_g, rho_p [kg m^-3])
+    c_ss = rho_d * torch.clamp(q_ss, min=0.0)
+    c_so4 = rho_d * torch.clamp(q_so4, min=0.0)
+    c_oc = rho_d * torch.clamp(q_oc, min=0.0)
+    c_bc = rho_d * torch.clamp(q_bc, min=0.0) * f_phil
+    modes: list[tuple[torch.Tensor, float, float, float, float]] = [
+        (c_ss, 1.10, 2.0e-7, 2.0, 2165.0),
+        (c_so4, 0.65, 5.0e-8, 1.8, 1770.0),
+        (c_oc, 0.14, 5.5e-8, 1.8, 1400.0),
+        (c_bc, 0.10, 4.0e-8, 1.8, 1800.0),
+    ]
+    if q_dust is not None:
+        modes.append((rho_d * torch.clamp(q_dust, min=0.0), 0.03, 3.5e-7, 2.0, 2650.0))
+
+    n_modes: list[torch.Tensor] = []
+    sm_modes: list[torch.Tensor] = []
+    ln_sig_modes: list[float] = []
+    inv_smax2 = torch.zeros_like(rho_d)
+    for mass_c, kappa, rg, sig, rho_p in modes:
+        ln_s = math.log(sig)
+        m_particle = (4.0 / 3.0) * math.pi * rho_p * (rg ** 3) * math.exp(4.5 * ln_s * ln_s)
+        n_i = torch.clamp(mass_c / m_particle, min=0.0)
+        sm_i = (2.0 / math.sqrt(kappa)) * torch.pow(a_kel / (3.0 * rg), 1.5)
+        f1 = 0.5 * math.exp(2.5 * ln_s * ln_s)
+        f2 = 1.0 + 0.25 * ln_s
+        eta_i = eta_num / torch.clamp(n_i, min=1.0e-3)
+        term_i = (f1 * torch.pow(zeta / eta_i, 1.5) + f2 * torch.pow((sm_i * sm_i) / (eta_i + 3.0 * zeta), 0.75)) / torch.clamp(
+            sm_i * sm_i, min=1.0e-12
+        )
+        inv_smax2 = inv_smax2 + torch.where(n_i > 1.0, term_i, torch.zeros_like(term_i))
+        n_modes.append(n_i)
+        sm_modes.append(sm_i)
+        ln_sig_modes.append(ln_s)
+
+    has_any = inv_smax2 > 1.0e-6
+    s_max = torch.where(has_any, torch.rsqrt(torch.clamp(inv_smax2, min=1.0e-6)), torch.ones_like(inv_smax2) * 1.0e-6)
+    n_act = torch.zeros_like(rho_d)
+    sqrt2_3 = 3.0 / math.sqrt(2.0)
+    for n_i, sm_i, ln_s in zip(n_modes, sm_modes, ln_sig_modes):
+        u_i = torch.log(torch.clamp(sm_i / torch.clamp(s_max, min=1.0e-8), min=1.0e-4, max=1.0e4)) / (sqrt2_3 * ln_s)
+        frac_i = 0.5 * torch.erfc(u_i)
+        n_act = n_act + torch.where(has_any & (n_i > 1.0), n_i * frac_i, torch.zeros_like(n_i))
+    return torch.clamp(n_act, min=0.0, max=max_ccn_m3)
 
 
 def compute_bvoc_soa_emission(
@@ -357,10 +463,12 @@ def _step_single_aerosol_column(
         out_layers[k] = q_k
     q_post = torch.stack(out_layers, dim=0)
 
-    # 4. Exponential precipitation wet scavenging restricted to tropospheric column (< 14 km)
+    # 4. Precipitation-flux-weighted wet scavenging restricted to tropospheric column (< 14 km)
     z_rel_k = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
-    wash = torch.exp(-torch.clamp(alpha_wet * torch.clamp(precip_rate, min=0.0) * dt, max=20.0)).unsqueeze(0)
-    q_post = torch.where(z_rel_k < 14000.0, q_post * wash, q_post)
+    u_z = torch.clamp(z_rel_k / 14000.0, min=0.0, max=1.0)
+    w_wash = torch.where(z_rel_k < 14000.0, torch.exp(-4.0 * u_z * u_z) * (1.0 - u_z), torch.zeros_like(u_z))
+    wash = torch.exp(-torch.clamp(alpha_wet * torch.clamp(precip_rate, min=0.0).unsqueeze(0) * w_wash * dt, max=20.0))
+    q_post = q_post * wash
     return torch.clamp(q_post, min=0.0, max=1.0e-3)
 
 
@@ -385,6 +493,10 @@ def step_natural_aerosols_column(
     anthro_bc_kg_m2s: torch.Tensor | None = None,
     anthro_oc_kg_m2s: torch.Tensor | None = None,
     enable_natural_sources: bool = True,
+    temp_3d: torch.Tensor | None = None,
+    pres_3d: torch.Tensor | None = None,
+    q_dust_3d: torch.Tensor | None = None,
+    w_eff: float | torch.Tensor = 0.4,
 ) -> None:
     """Advance natural + optional anthropogenic aerosol columns (emission, plume, PBL mixing, settling, washout) & AOD/CCN."""
     if enable_natural_sources:
@@ -427,13 +539,29 @@ def step_natural_aerosols_column(
         torch.clamp(emis_oc_fire / torch.clamp(emis_oc, min=1.0e-30), 0.0, 1.0),
         torch.zeros_like(emis_oc),
     )
+    fire_bc_frac = torch.where(
+        emis_bc > 1.0e-30,
+        torch.clamp(emis_bc_fire / torch.clamp(emis_bc, min=1.0e-30), 0.0, 1.0),
+        torch.zeros_like(emis_bc),
+    )
 
+    if getattr(aero, "f_bc_phil", None) is None:
+        aero.f_bc_phil = torch.zeros_like(aero.q_bc)
+    q_bc_pre = torch.clamp(aero.q_bc, min=0.0)
     mass_c_pre = torch.clamp(rho_d * dz_c, min=0.0)
-    bc_col_before = (mass_c_pre * torch.clamp(aero.q_bc, min=0.0)).sum(dim=0)
+    bc_col_before = (mass_c_pre * q_bc_pre).sum(dim=0)
     u_st = (
         torch.clamp(u_star_cell, min=0.05)
         if u_star_cell is not None
         else torch.clamp(0.035 * torch.clamp(u10_ms, min=0.0), min=0.05)
+    )
+
+    # Effective BC wet-scavenging weighted by mass-mean aged hydrophilic fraction (Bond et al., 2013)
+    bc_w_col = torch.clamp((mass_c_pre * q_bc_pre).sum(dim=0), min=0.0)
+    bc_phil_mean = torch.where(
+        bc_w_col > 1.0e-20,
+        (mass_c_pre * q_bc_pre * torch.clamp(aero.f_bc_phil, 0.0, 1.0)).sum(dim=0) / torch.clamp(bc_w_col, min=1.0e-20),
+        torch.zeros_like(bc_w_col),
     )
 
     if get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda"):
@@ -452,7 +580,7 @@ def step_natural_aerosols_column(
             mee_4=(MEE_SS_550, MEE_SO4_550, MEE_BC_550, MEE_OC_550),
             dt=float(dt),
             plume_top_m=plume_top_m,
-            fire_oc_frac=fire_oc_frac,
+            fire_oc_frac=torch.stack([fire_bc_frac, fire_oc_frac, bc_phil_mean], dim=0),
             rh_3d=rh_3d,
             hygro_gamma_4=(HYGRO_GAMMA_SS, HYGRO_GAMMA_SO4, HYGRO_GAMMA_BC, HYGRO_GAMMA_OC),
             hygro_max_4=(HYGRO_MAX_SS, HYGRO_MAX_SO4, HYGRO_MAX_BC, HYGRO_MAX_OC),
@@ -460,6 +588,7 @@ def step_natural_aerosols_column(
         aero.q_ss, aero.q_so4, aero.q_bc, aero.q_oc = q_out[0], q_out[1], q_out[2], q_out[3]
         aero.aod_ss, aero.aod_so4, aero.aod_bc, aero.aod_oc = aod_out[0], aod_out[1], aod_out[2], aod_out[3]
     else:
+        bc_wet_eff = BC_WET_SCAV * (0.35 + 1.30 * torch.clamp(bc_phil_mean, 0.0, 1.0))
         aero.q_ss = _step_single_aerosol_column(
             aero.q_ss, rho_d, dz_c, emis_ss, precip_rate, u_st, SEASALT_V_SETTLE, SEASALT_V_DRY, SEASALT_WET_SCAV, dt
         )
@@ -467,8 +596,10 @@ def step_natural_aerosols_column(
             aero.q_so4, rho_d, dz_c, emis_so4, precip_rate, u_st, SO4_V_SETTLE, SO4_V_DRY, SO4_WET_SCAV, dt
         )
         aero.q_bc = _step_single_aerosol_column(
-            aero.q_bc, rho_d, dz_c, emis_bc, precip_rate, u_st, BC_V_SETTLE, BC_V_DRY, BC_WET_SCAV, dt,
+            aero.q_bc, rho_d, dz_c, emis_bc, precip_rate * (bc_wet_eff / max(BC_WET_SCAV, 1.0e-6)),
+            u_st, BC_V_SETTLE, BC_V_DRY, BC_WET_SCAV, dt,
             plume_top_m=plume_top_m,
+            fire_frac=fire_bc_frac,
         )
         aero.q_oc = _step_single_aerosol_column(
             aero.q_oc, rho_d, dz_c, emis_oc, precip_rate, u_st, BC_V_SETTLE, BC_V_DRY, OC_WET_SCAV, dt,
@@ -489,20 +620,37 @@ def step_natural_aerosols_column(
             aero.aod_bc = MEE_BC_550 * (mass_c * aero.q_bc).sum(dim=0)
             aero.aod_oc = MEE_OC_550 * (mass_c * aero.q_oc).sum(dim=0)
 
+    # Prognostic hydrophobic -> hydrophilic BC aging (tau ~ 1.5 d) diluted by fresh surface/plume emissions
+    dq_bc_emit = (float(dt) * emis_bc.unsqueeze(0)) / torch.clamp(mass_c_pre, min=1.0e-5)
+    dq_bc_src = torch.zeros_like(q_bc_pre)
+    dq_bc_src[0] = dq_bc_emit[0] * (1.0 - torch.where(plume_top_m > 0.0, fire_bc_frac, torch.zeros_like(fire_bc_frac)))
+    f_fresh_src = (BC_FIRE_PHIL_INIT * fire_bc_frac).unsqueeze(0)
+    f_bc_dil = torch.where(
+        (q_bc_pre + dq_bc_src) > 1.0e-20,
+        (q_bc_pre * torch.clamp(aero.f_bc_phil, 0.0, 1.0) + dq_bc_src * f_fresh_src) / torch.clamp(q_bc_pre + dq_bc_src, min=1.0e-20),
+        torch.zeros_like(q_bc_pre),
+    )
+    alpha_age_bc = -torch.expm1(-torch.clamp(torch.full_like(q_bc_pre, float(dt) / BC_AGE_TAU_S), min=0.0, max=20.0))
+    aero.f_bc_phil = torch.clamp(f_bc_dil + alpha_age_bc * (1.0 - f_bc_dil), 0.0, 1.0)
+
     aero.emis_ss_kgm2s = emis_ss
     aero.emis_so4_kgm2s = emis_so4
     # Exact column-conserved BC wet+dry deposition flux [kg BC m^-2 s^-1] for snow/sea-ice darkening
     bc_col_after = (mass_c_pre * torch.clamp(aero.q_bc, min=0.0)).sum(dim=0)
     aero.dep_bc_kgm2s = torch.clamp((bc_col_before + float(dt) * emis_bc - bc_col_after) / max(float(dt), 1.0), min=0.0)
 
-    # Convert 3D aerosol mass concentrations [kg m^-3] -> local CCN [m^-3] and BC INP enhancement [-]
-    c_ss_3d = rho_d * torch.clamp(aero.q_ss, min=0.0)
-    c_so4_3d = rho_d * torch.clamp(aero.q_so4, min=0.0)
-    c_oc_3d = rho_d * torch.clamp(aero.q_oc, min=0.0)
-    ccn_3d = torch.clamp(
-        c_ss_3d / 5.0e-15 + c_so4_3d / 2.0e-17 + 0.5 * c_oc_3d / 3.0e-17,
-        min=0.0,
-        max=5.0e9,
+    # Convert 3D aerosol mass concentrations -> ARG00 activated CCN [m^-3] and BC INP enhancement [-]
+    ccn_3d = compute_arg00_ccn_m3(
+        rho_d=rho_d,
+        q_ss=aero.q_ss,
+        q_so4=aero.q_so4,
+        q_bc=aero.q_bc,
+        q_oc=aero.q_oc,
+        f_bc_phil=aero.f_bc_phil,
+        q_dust=q_dust_3d,
+        temp_3d=temp_3d,
+        pres_3d=pres_3d,
+        w_eff=w_eff,
     )
     aero.ccn_aero_3d_m3 = ccn_3d
     aero.ccn_aero_m3 = ccn_3d[0]

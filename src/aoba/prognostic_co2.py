@@ -27,6 +27,7 @@ from pathlib import Path
 import torch
 
 from aoba import constants as C
+from aoba.kernels import solve_tridiagonal_batched
 
 SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 # 1 ppmv dry-air CO2 = 2.124 Pg C (Ciais et al., 2013 IPCC AR5; Friedlingstein et al., 2023)
@@ -120,6 +121,7 @@ class PrognosticCO2State:
     ih_grad_ppmv: float = 0.0
     # On-device 1-element scalar buffers (updated without CPU-GPU sync during GPU stepping)
     co2_ppmv_glob_t: torch.Tensor | None = None
+    co2_ppmv_glob_comp_t: torch.Tensor | None = None
     nbp_land_pgc_yr_t: torch.Tensor | None = None
     fgco2_ocean_pgc_yr_t: torch.Tensor | None = None
     ih_grad_ppmv_t: torch.Tensor | None = None
@@ -145,6 +147,7 @@ def init_prognostic_co2_state(
         co2_ppmv_glob=c0,
         co2_vmr=vmr,
         co2_ppmv_glob_t=torch.tensor([c0], device=dev_t, dtype=s_dtype),
+        co2_ppmv_glob_comp_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
         nbp_land_pgc_yr_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
         fgco2_ocean_pgc_yr_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
         ih_grad_ppmv_t=torch.zeros(1, device=dev_t, dtype=s_dtype),
@@ -152,15 +155,18 @@ def init_prognostic_co2_state(
 
 
 def sync_prognostic_co2_scalars(state: PrognosticCO2State) -> None:
-    """Copy on-device scalar CO2 buffers to Python float attributes (no-op when already absent)."""
-    if state.co2_ppmv_glob_t is not None:
-        state.co2_ppmv_glob = float(state.co2_ppmv_glob_t.item())
-    if state.nbp_land_pgc_yr_t is not None:
-        state.nbp_land_pgc_yr = float(state.nbp_land_pgc_yr_t.item())
-    if state.fgco2_ocean_pgc_yr_t is not None:
-        state.fgco2_ocean_pgc_yr = float(state.fgco2_ocean_pgc_yr_t.item())
-    if state.ih_grad_ppmv_t is not None:
-        state.ih_grad_ppmv = float(state.ih_grad_ppmv_t.item())
+    """Copy on-device scalar CO2 buffers to Python float attributes in one batched transfer."""
+    bufs: list[torch.Tensor] = []
+    attrs: list[str] = []
+    for attr in ("co2_ppmv_glob", "nbp_land_pgc_yr", "fgco2_ocean_pgc_yr", "ih_grad_ppmv"):
+        t = getattr(state, f"{attr}_t", None)
+        if t is not None:
+            bufs.append(t.reshape(1).to(torch.float32 if t.device.type == "mps" else torch.float64))
+            attrs.append(attr)
+    if bufs:
+        vals = torch.cat(bufs, dim=0).detach().cpu().tolist()
+        for attr, v in zip(attrs, vals):
+            setattr(state, attr, float(v))
 
 
 # AOBA Formulation Eq. (10.6)
@@ -179,6 +185,7 @@ def step_prognostic_co2(
     rho_d: torch.Tensor | None = None,
     dz_c: torch.Tensor | None = None,
     lat_cell: torch.Tensor | None = None,
+    surf_type: torch.Tensor | None = None,
     sync_scalars: bool = True,
 ) -> None:
     """Advance closed global (and optional 3D) atmospheric CO2 budget by `dt` [s].
@@ -193,6 +200,8 @@ def step_prognostic_co2(
 
     if state.co2_ppmv_glob_t is None or state.co2_ppmv_glob_t.device != dev:
         state.co2_ppmv_glob_t = torch.tensor([float(state.co2_ppmv_glob)], device=dev, dtype=red_dtype)
+    if state.co2_ppmv_glob_comp_t is None or state.co2_ppmv_glob_comp_t.device != dev:
+        state.co2_ppmv_glob_comp_t = torch.zeros(1, device=dev, dtype=red_dtype)
     if state.nbp_land_pgc_yr_t is None or state.nbp_land_pgc_yr_t.device != dev:
         state.nbp_land_pgc_yr_t = torch.tensor([float(state.nbp_land_pgc_yr)], device=dev, dtype=red_dtype)
     if state.fgco2_ocean_pgc_yr_t is None or state.fgco2_ocean_pgc_yr_t.device != dev:
@@ -251,7 +260,7 @@ def step_prognostic_co2(
     m_air_earth = float(C.R_GAS_UNIVERSAL) / 287.04
     air_mol_scale = max(
         (float(C.P_REF) / 1.0e5)
-        * (9.79764 / max(float(C.GRAVITY), 0.1))
+        * (9.80665 / max(float(C.GRAVITY), 0.1))
         * ((float(C.EARTH_RADIUS) / 6.371e6) ** 2)
         * (m_air_earth / m_air_now),
         1.0e-6,
@@ -261,8 +270,19 @@ def step_prognostic_co2(
     ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr)
     net_emit_t = ext_pgc_yr - nbp_t - fgco2_t
     d_ppmv_t = (net_emit_t * dt_yr) / pgc_per_ppmv_eff
-    co2_next_t = torch.clamp(state.co2_ppmv_glob_t + d_ppmv_t, min=10.0, max=50000.0)
+    assert state.co2_ppmv_glob_comp_t is not None
+    # Neumaier compensated update avoids float32 ULP stagnation on MPS when |d_ppmv| ~ 1e-6
+    d_eff = d_ppmv_t + state.co2_ppmv_glob_comp_t
+    c_raw = state.co2_ppmv_glob_t + d_eff
+    c_cmp = torch.where(
+        torch.abs(state.co2_ppmv_glob_t) >= torch.abs(d_eff),
+        (state.co2_ppmv_glob_t - c_raw) + d_eff,
+        (d_eff - c_raw) + state.co2_ppmv_glob_t,
+    )
+    in_b = (c_raw >= 10.0) & (c_raw <= 50000.0)
+    co2_next_t = torch.clamp(c_raw, min=10.0, max=50000.0)
     state.co2_ppmv_glob_t = co2_next_t
+    state.co2_ppmv_glob_comp_t = torch.where(in_b, c_cmp, torch.zeros_like(c_cmp))
     state.nbp_land_pgc_yr_t = nbp_t
     state.fgco2_ocean_pgc_yr_t = fgco2_t
     state.anthro_pgc_yr = float(anthro_pgc_yr)
@@ -276,9 +296,17 @@ def step_prognostic_co2(
         v_dtype = vmr.dtype
         dm = torch.clamp(rho_d * dz_c, min=1.0e-5)  # [nz, nc] kg dry air m^-2
 
-        # Net surface carbon flux into atmosphere [kg C m^-2 s^-1]
+        # Net surface carbon flux into atmosphere [kg C m^-2 s^-1]:
+        # concentrate external anthropogenic/volcanic emissions over land cells when land exists.
         ext_kgc_s = ext_pgc_yr * (1.0e12 / SEC_PER_YEAR)
-        f_sfc = (ext_kgc_s / a_tot_t).to(v_dtype).expand(nc)
+        if surf_type is not None:
+            is_land = (surf_type.to(device=dev) == 1).to(red_dtype)
+            a_land_t = (area_cell.to(device=dev, dtype=red_dtype) * is_land).sum()
+            f_ext_land = (ext_kgc_s / torch.clamp(a_land_t, min=1.0)) * is_land
+            f_ext_unif = (ext_kgc_s / a_tot_t).expand(nc)
+            f_sfc = torch.where(a_land_t > 1.0, f_ext_land, f_ext_unif).to(v_dtype)
+        else:
+            f_sfc = (ext_kgc_s / a_tot_t).to(v_dtype).expand(nc)
         if nbp_host_kgc_m2s is not None:
             f_sfc = f_sfc - nbp_host_kgc_m2s.to(device=dev, dtype=v_dtype)
         fg_host = ocean_fgco2_host_molc_m2s if ocean_fgco2_host_molc_m2s is not None else (
@@ -292,26 +320,36 @@ def step_prognostic_co2(
         vmr = vmr.clone()
         vmr[0] = torch.clamp(vmr[0] + d_vmr_0, min=1.0e-5, max=0.05)
 
-        # Mass-conserving PBL vertical mixing across lowest 6 layers (same scheme as ozone_chemistry.py)
-        n_mix = min(6, nz - 1)
-        if n_mix > 0:
-            z_rel = [0.5 * dz_c[0]]
-            for k in range(1, n_mix + 1):
-                z_rel.append(z_rel[-1] + 0.5 * (dz_c[k - 1] + dz_c[k]))
-            for k in range(n_mix):
-                z_int = 0.5 * (z_rel[k] + z_rel[k + 1])
-                k_z = torch.where(
-                    z_int < 1500.0,
-                    12.0 * (z_int / 1500.0) * ((1.0 - z_int / 1500.0) ** 2) + 2.0,
-                    torch.full_like(z_int, 0.5),
-                )
-                dz_int = torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0)
-                rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
-                exch = (float(dt) * rho_int * k_z) / dz_int
-                frac = exch / (1.0 + exch * (1.0 / dm[k] + 1.0 / dm[k + 1]))
-                dflux = frac * (vmr[k] - vmr[k + 1])
-                vmr[k] = vmr[k] - dflux / dm[k]
-                vmr[k + 1] = vmr[k + 1] + dflux / dm[k + 1]
+        # Mass-conserving vectorized implicit tridiagonal PBL vertical mixing across lowest ~7 layers
+        n_pbl = min(7, nz)
+        if n_pbl >= 2:
+            dz_p = dz_c[:n_pbl]
+            dm_p = dm[:n_pbl]
+            rho_p = rho_d[:n_pbl]
+            z_rel = torch.cumsum(dz_p, dim=0) - 0.5 * dz_p
+            z_int = 0.5 * (z_rel[:-1] + z_rel[1:])
+            k_z = torch.where(
+                z_int < 1500.0,
+                12.0 * (z_int / 1500.0) * ((1.0 - z_int / 1500.0) ** 2) + 2.0,
+                torch.full_like(z_int, 0.5),
+            )
+            dz_int = torch.clamp(0.5 * (dz_p[:-1] + dz_p[1:]), min=10.0)
+            rho_int = 0.5 * (rho_p[:-1] + rho_p[1:])
+            exch = (float(dt) * rho_int * k_z) / dz_int  # [n_pbl - 1, nc]
+
+            a_tri = torch.zeros_like(dm_p)
+            c_tri = torch.zeros_like(dm_p)
+            a_tri[1:] = -exch / dm_p[1:]
+            c_tri[:-1] = -exch / dm_p[:-1]
+            b_tri = 1.0 - a_tri - c_tri
+
+            vmr_p = vmr[:n_pbl]
+            flux_int = exch * (vmr_p[:-1] - vmr_p[1:])  # upward flux k -> k+1
+            rhs_inc = torch.zeros_like(vmr_p)
+            rhs_inc[:-1] = rhs_inc[:-1] - flux_int / dm_p[:-1]
+            rhs_inc[1:] = rhs_inc[1:] + flux_int / dm_p[1:]
+            d_vmr_p = solve_tridiagonal_batched(a_tri, b_tri, c_tri, rhs_inc)
+            vmr[:n_pbl] = torch.clamp(vmr_p + d_vmr_p, min=1.0e-5, max=0.05)
 
         # Reconcile mass-weighted global mean of 3D VMR strictly on-device against co2_next_t
         target_vmr_t = (co2_next_t * 1.0e-6).to(red_dtype)

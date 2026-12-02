@@ -190,15 +190,16 @@ def step_microphysics_six_class_2m(
         is_ocn = is_ocean_sub.view(1, nc, ny, nx).to(dtype)
     else:
         is_ocn = torch.full((1, nc, ny, nx), 0.7, device=rho_d.device, dtype=dtype)
-    ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
-    if u_sfc_sub is not None:
-        ccn_base_cm3 = ccn_base_cm3 + is_ocn * 18.0 * torch.clamp(u_sfc_sub.view(1, nc, ny, nx) / 10.0, 0.0, 2.5)
-    if q_dust_sub is not None:
-        ccn_base_cm3 = ccn_base_cm3 + _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
     if ccn_aero_sub is not None:
         ccn_v = ccn_aero_sub.view(nz, nc, ny, nx) if ccn_aero_sub.ndim == 4 else ccn_aero_sub.view(1, nc, ny, nx)
-        ccn_base_cm3 = ccn_base_cm3 + torch.clamp(ccn_v * 1.0e-6, 0.0, 250.0)
-    ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
+        ccn_m3 = torch.clamp(ccn_v, min=1.5e7, max=6.0e8)
+    else:
+        ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
+        if u_sfc_sub is not None:
+            ccn_base_cm3 = ccn_base_cm3 + is_ocn * 18.0 * torch.clamp(u_sfc_sub.view(1, nc, ny, nx) / 10.0, 0.0, 2.5)
+        if q_dust_sub is not None:
+            ccn_base_cm3 = ccn_base_cm3 + _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
+        ccn_m3 = torch.clamp(ccn_base_cm3 * 1.0e6, min=1.5e7, max=6.0e8)
     rho_safe = torch.clamp(rho_d, min=0.05)
     inv_rho_safe = 1.0 / rho_safe
     nc_min = 5.0e6 * inv_rho_safe
@@ -265,8 +266,9 @@ def step_microphysics_six_class_2m(
     qg = qg + dq_c2g + dq_s2g
     ng_cur = ng_cur + (dq_c2g + dq_s2g) / 2.0e-7
 
-    # 3c. Freezing of supercooled rain -> graupel (T < 268.15 K)
-    f_frz_rate = torch.where(temp < 268.15, 0.015 * torch.exp(torch.clamp(0.25 * (268.15 - temp), max=6.0)), torch.zeros_like(temp))
+    # 3c. Freezing of supercooled rain -> graupel (T < T00_PRECIP)
+    t00_p = float(_mp.T00_PRECIP)
+    f_frz_rate = torch.where(temp < t00_p, 0.015 * torch.exp(torch.clamp(0.25 * (t00_p - temp), max=6.0)), torch.zeros_like(temp))
     dq_r2g = (-torch.expm1(-torch.clamp(f_frz_rate * dt, max=10.0))) * qr
     nr_cur = torch.where(qr > 1.0e-9, nr_cur * torch.clamp(1.0 - dq_r2g / torch.clamp(qr, min=1.0e-12), 0.0, 1.0), torch.zeros_like(nr_cur))
     qr = qr - dq_r2g
@@ -294,7 +296,7 @@ def step_microphysics_six_class_2m(
     rho_safe = torch.clamp(rho_d, min=0.05)
     rho_cgs = 1.0e-3 * rho_safe
     t_wb_safe = torch.clamp(temp, min=150.0)
-    e_sat_w = 611.2 * torch.exp(torch.clamp(17.67 * (temp - C.T_FREEZE) / torch.clamp(temp - 29.65, min=20.0), min=-30.0, max=15.0))
+    e_sat_w = C.E_TRIPLE * torch.exp(torch.clamp(17.67 * (temp - C.T_FREEZE) / torch.clamp(temp - 29.65, min=20.0), min=-30.0, max=15.0))
     q_sat_w = torch.clamp(C.EPS_WATER * e_sat_w / torch.clamp(pres - e_sat_w, min=100.0), min=1.0e-6, max=0.15)
     subsat_w = torch.clamp(q_sat_w - qv, min=0.0)
     sub_frac_w = subsat_w / q_sat_w
@@ -310,7 +312,7 @@ def step_microphysics_six_class_2m(
     qv = qv + dq_evap
     dtemp_lat = dtemp_lat - (C.L_V0 / C.CP_D) * dq_evap
 
-    e_sat_i = 611.2 * torch.exp(torch.clamp(21.875 * (temp - C.T_FREEZE) / torch.clamp(temp - 7.66, min=20.0), min=-35.0, max=15.0))
+    e_sat_i = C.E_TRIPLE * torch.exp(torch.clamp(21.875 * (temp - C.T_FREEZE) / torch.clamp(temp - 7.66, min=20.0), min=-35.0, max=15.0))
     q_sat_i = torch.clamp(C.EPS_WATER * e_sat_i / torch.clamp(pres - e_sat_i, min=100.0), min=1.0e-6, max=0.15)
     subsat_i = torch.clamp(q_sat_i - qv, min=0.0)
     sub_frac_i = subsat_i / q_sat_i
@@ -393,10 +395,13 @@ def step_microphysics_six_class_2m(
         qg_eff = torch.maximum(qg_k, fq_g / (rd_sk * 3.0))
 
         vi_scale = max(float(_mp.VT_CLOUD_ICE) / 0.22, 0.1)
+        vr_scale = (float(_mp.A_FALL_RAIN) / 842.0) * ((1000.0 / max(float(_mp.RHO_RAIN), 100.0)) ** 0.14)
+        vs_scale = (float(_mp.A_FALL_SNOW) / 4.84) * ((100.0 / max(float(_mp.RHO_SNOW), 20.0)) ** 0.10)
+        vg_scale = (float(_mp.A_FALL_GRAUPEL) / 94.5) * ((400.0 / max(float(_mp.RHO_GRAUPEL), 50.0)) ** 0.18)
         vi_k = torch.clamp((0.08 + 0.24 * torch.pow(torch.clamp(qi_eff / 1.0e-4, min=0.0), 0.25)) * vi_scale, min=0.06 * vi_scale, max=0.45 * vi_scale)
-        vr_k = torch.clamp(6.5 * torch.pow(torch.clamp(rd_k * qr_eff * 1.0e3, min=1.0e-6), 0.14) * rf_k, min=1.0, max=9.5)
-        vs_k = torch.clamp(1.1 * torch.pow(torch.clamp(rd_k * qs_eff * 1.0e3, min=1.0e-6), 0.10) * rf_k, min=0.3, max=2.2)
-        vg_k = torch.clamp(4.2 * torch.pow(torch.clamp(rd_k * qg_eff * 1.0e3, min=1.0e-6), 0.18) * rf_k, min=0.8, max=8.5)
+        vr_k = torch.clamp(6.5 * vr_scale * torch.pow(torch.clamp(rd_k * qr_eff * 1.0e3, min=1.0e-6), 0.14) * rf_k, min=1.0 * vr_scale, max=9.5 * vr_scale)
+        vs_k = torch.clamp(1.1 * vs_scale * torch.pow(torch.clamp(rd_k * qs_eff * 1.0e3, min=1.0e-6), 0.10) * rf_k, min=0.3 * vs_scale, max=2.2 * vs_scale)
+        vg_k = torch.clamp(4.2 * vg_scale * torch.pow(torch.clamp(rd_k * qg_eff * 1.0e3, min=1.0e-6), 0.18) * rf_k, min=0.8 * vg_scale, max=8.5 * vg_scale)
 
         t_k = temp_mid[k]
         t_abv_k = torch.clamp(t_k - C.T_FREEZE, min=0.0)

@@ -567,8 +567,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 48 μm).",
     },
     "cloud_sw_inhomog": {
-        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.62）。小さいほど雲アルベド低下。",
-        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.62).",
+        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.65）。小さいほど雲アルベド低下。",
+        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.65).",
     },
     "microphysics_scheme": {
         "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(標準2M KK00) / six_class_2m(6種2M Morrison雨雪霰)。",
@@ -719,8 +719,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Mean planetary radius R_E [m] (Earth 6.371e6 m); scales SCVT areas, distances, and spherical operators.",
     },
     "gravity": {
-        "ja": "表面重力加速度 g [m s⁻²]（地球 9.79764 m s⁻²）。静力学平衡と浮力を支配する。",
-        "en": "Surface gravitational acceleration g [m s⁻²] (Earth 9.79764); governs hydrostatics and buoyancy.",
+        "ja": "表面重力加速度 g [m s⁻²]（地球標準重力 9.80665 m s⁻²）。静力学平衡と浮力を支配する。",
+        "en": "Surface gravitational acceleration g [m s⁻²] (Earth 9.80665); governs hydrostatics and buoyancy.",
     },
     "omega_earth": {
         "ja": "地球基準自転角速度 Ω_E [rad s⁻¹]（7.292115×10⁻⁵）。既定の参照定数。",

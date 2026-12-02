@@ -157,6 +157,23 @@ def _restore_surface(
         sfc_target.t_gnd_skin = sfc_target.t_soil[0].clone()
     if "t_seaice_layers" not in payload or sfc_target.t_seaice_layers is None:
         sfc_target.t_seaice_layers = sfc_target.t_seaice.unsqueeze(0).expand(3, *sfc_target.t_seaice.shape).clone()
+    if "s_ocean_ml" not in payload or getattr(sfc_target, "s_ocean_ml", None) is None:
+        sfc_target.s_ocean_ml = torch.full_like(sfc_target.t_ocean_ml, 34.7)
+    if "f_pond" not in payload or getattr(sfc_target, "f_pond", None) is None:
+        sfc_target.f_pond = torch.zeros_like(sfc_target.m_seaice)
+    if "w_snow_canopy" not in payload or getattr(sfc_target, "w_snow_canopy", None) is None:
+        sfc_target.w_snow_canopy = torch.zeros_like(sfc_target.w_canopy)
+    if "t_soil_deep" not in payload or getattr(sfc_target, "t_soil_deep", None) is None:
+        sfc_target.t_soil_deep = sfc_target.t_soil[-1].clone()
+    if "w_aquifer_mm" not in payload or getattr(sfc_target, "w_aquifer_mm", None) is None:
+        from aoba.surface import SURF_LAND
+        sfc_target.w_aquifer_mm = torch.where(
+            sfc_target.surf_type == SURF_LAND,
+            torch.full_like(sfc_target.w_canopy, 400.0),
+            torch.zeros_like(sfc_target.w_canopy),
+        )
+    if "f_org_soil" not in payload or getattr(sfc_target, "f_org_soil", None) is None:
+        sfc_target.f_org_soil = torch.zeros_like(sfc_target.t_soil)
     # Clamp restored soil ice to available pore space
     from aoba.surface import SOIL_POROSITY
 
@@ -1185,8 +1202,33 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         else:
             model.crm.q_p = torch.zeros(sh4, device=device, dtype=c_qp.dtype) if needs_vremap else c_qp.reshape(sh4).to(device=device)
 
-        # Force fresh radiation evaluation on the first step with the remapped grid
-        model.rad_cache = {}
+        # Force fresh radiation evaluation on the first step with the remapped grid,
+        # while preserving stateful flux/wave/calving accumulators (remapping cell arrays if needed)
+        _ck_rc = ckpt.get("rad_cache") or {}
+        if needs_hremap:
+            def _remap_rc_obj(obj: Any) -> Any:
+                if isinstance(obj, torch.Tensor):
+                    if obj.ndim >= 1 and int(obj.shape[-1]) == nc_old:
+                        return _remap_horizontal_tensor(obj.cpu(), atm_h_idx, nc_old).to(device=device)
+                    return obj.to(device=device)
+                if isinstance(obj, dict):
+                    return {rk: _remap_rc_obj(rv) for rk, rv in obj.items()}
+                if isinstance(obj, tuple):
+                    return tuple(_remap_rc_obj(rv) for rv in obj)
+                if isinstance(obj, list):
+                    return [_remap_rc_obj(rv) for rv in obj]
+                return obj
+            model.rad_cache = {
+                k: _remap_rc_obj(_ck_rc[k])
+                for k in _STATEFUL_RAD_CACHE_KEYS
+                if k in _ck_rc and _ck_rc[k] is not None
+            }
+        else:
+            model.rad_cache = {
+                k: _tensor_tree_to_device(_ck_rc[k], device)
+                for k in _STATEFUL_RAD_CACHE_KEYS
+                if k in _ck_rc and _ck_rc[k] is not None
+            }
         stride = max(int(model.cfg.rad_stride), 1)
         model.step_count = (model.step_count // stride) * stride
         if needs_vremap:
@@ -1232,6 +1274,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 n_sub_new=n_sfc_new,
             )
     needs_sfc_remap = (n_sfc_old != n_sfc_new)
+    if needs_sfc_remap:
+        for _sk in [k for k in model.rad_cache if k.endswith("_sub")]:
+            model.rad_cache.pop(_sk, None)
+        stride = max(int(model.cfg.rad_stride), 1)
+        model.step_count = (model.step_count // stride) * stride
 
     # Build ocean horizontal remap index when ocean mesh changed (or transitioning from unified -> high-res ocean)
     ocn_mesh_act = model.ocn_mesh if model.ocn_mesh is not None else model.mesh
@@ -1345,10 +1392,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
                 model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
             model.ogcm.swe_seaice_prev = ocn_sfc_act.swe_seaice.clone()
+            if ck_og.get("rho_mean_init", 0.0):
+                model.ogcm.rho_mean_init = float(ck_og["rho_mean_init"])
             # Keep surface ocean mixed-layer temperature & depth synchronized with remapped top OGCM layer
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.h_ocean_ml = torch.where(wet0_mask, model.ogcm.h_c[0], ocn_sfc_act.h_ocean_ml)
+            if getattr(ocn_sfc_act, "s_ocean_ml", None) is not None and ocn_sfc_act.s_ocean_ml is not None:
+                ocn_sfc_act.s_ocean_ml = torch.where(wet0_mask, model.ogcm.sal[0], ocn_sfc_act.s_ocean_ml)
             if model.ocn_sfc is None:
                 model.sfc.h_ocean_ml = ocn_sfc_act.h_ocean_ml.clone()
                 if model.sfc_sub is not None:
@@ -1391,6 +1442,27 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 from aoba.seaice_evp import init_seaice_evp_state
 
                 model.ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc_act, ocn_mesh_act)
+    elif model.ogcm is None and ckpt.get("ogcm") is not None:
+        from aoba.surface import SURF_OCEAN
+
+        h_ml_cfg = float(model.cfg.h_ml_ocean)
+        model.sfc.h_ocean_ml = torch.where(
+            model.sfc.surf_type == SURF_OCEAN,
+            torch.full_like(model.sfc.h_ocean_ml, h_ml_cfg),
+            model.sfc.h_ocean_ml,
+        )
+        if model.sfc_sub is not None:
+            model.sfc_sub.h_ocean_ml = torch.where(
+                model.sfc_sub.surf_type == SURF_OCEAN,
+                torch.full_like(model.sfc_sub.h_ocean_ml, h_ml_cfg),
+                model.sfc_sub.h_ocean_ml,
+            )
+        if model.ocn_sfc is not None:
+            model.ocn_sfc.h_ocean_ml = torch.where(
+                model.ocn_sfc.surf_type == SURF_OCEAN,
+                torch.full_like(model.ocn_sfc.h_ocean_ml, h_ml_cfg),
+                model.ocn_sfc.h_ocean_ml,
+            )
 
     # 6. River routing state (keep new mesh static drainage network if horizontal grid changed)
     _STATIC_RIVER_KEYS = {"downstream_idx", "reach_len_m", "channel_slope", "flow_vel_ms", "drain_area_m2", "is_land_river"}
@@ -1784,6 +1856,61 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 setattr(model.icesheet, k, _remap_horizontal_tensor(v.cpu(), atm_h_idx, nc_old).to(device=device))
             else:
                 setattr(model.icesheet, k, v.to(device=device))
+        if needs_hremap:
+            from aoba.coupled_model import _cell_to_sub, resolve_crm_sfc_tiles
+            from aoba.icesheet import (
+                H_ICE_THRESHOLD_M,
+                ISOSTASY_RATIO,
+                remap_atmosphere_and_crm_vertical,
+                smooth_scvt_terrain_torch,
+            )
+            from aoba.surface import SURF_ICESHEET, SURF_LAND, SURF_OCEAN
+
+            is_ocn_ice = model.mesh.ocean_frac >= 0.5
+            model.icesheet.h_ice = torch.where(
+                is_ocn_ice, torch.zeros_like(model.icesheet.h_ice), torch.clamp(model.icesheet.h_ice, min=0.0)
+            )
+            model.icesheet.z_bed = torch.where(
+                is_ocn_ice,
+                model.icesheet.z_bed,
+                model.icesheet.z_bed_unloaded - ISOSTASY_RATIO * model.icesheet.h_ice,
+            )
+            z_topo_ice = torch.where(is_ocn_ice, torch.zeros_like(model.mesh.z_topo), model.icesheet.z_bed + model.icesheet.h_ice)
+            model.mesh.z_topo = z_topo_ice
+            model.mesh.z_topo_smooth = smooth_scvt_terrain_torch(model.mesh, z_topo_ice)
+            new_st_ice = torch.where(
+                is_ocn_ice,
+                torch.full_like(model.mesh.surf_type, SURF_OCEAN),
+                torch.where(
+                    model.icesheet.h_ice >= H_ICE_THRESHOLD_M,
+                    torch.full_like(model.mesh.surf_type, SURF_ICESHEET),
+                    torch.full_like(model.mesh.surf_type, SURF_LAND),
+                ),
+            )
+            model.mesh.surf_type = new_st_ice
+            model.sfc.surf_type = new_st_ice
+            model.sfc.z_topo = z_topo_ice
+            model.sfc.invalidate_surface_type_caches()
+            if model.sfc_sub is not None:
+                n_sub_ice = resolve_crm_sfc_tiles(model.cfg)
+                model.sfc_sub.surf_type = _cell_to_sub(new_st_ice, model.mesh.n_cells, n_sub_ice)
+                model.sfc_sub.z_topo = _cell_to_sub(z_topo_ice, model.mesh.n_cells, n_sub_ice)
+                model.sfc_sub.invalidate_surface_type_caches()
+            remap_atmosphere_and_crm_vertical(
+                model.atmos,
+                model.crm,
+                model.mesh,
+                model.vgrid,
+                model.mesh.z_topo_smooth,
+                sparse_crm_pool=getattr(model, "sparse_crm_pool", None),
+                aerosols=model.aerosols,
+                ozone=model.ozone,
+                meso_nox=getattr(model, "meso_nox", None),
+                prognostic_co2=getattr(model, "prognostic_co2", None),
+                water_isotopes=getattr(model, "water_isotopes", None),
+                explicit_lightning=getattr(model, "explicit_lightning", None),
+                explicit_t_idx=(model.lightning_distill.slot_cell_ids if getattr(model, "lightning_distill", None) is not None else None),
+            )
     if ckpt.get("mesh_dynamic") is not None and not needs_hremap:
         for k, v in ckpt["mesh_dynamic"].items():
             setattr(model.mesh, k, v.to(device=device))
@@ -1915,6 +2042,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
 
 _OCEAN_SFC_KEYS: tuple[str, ...] = (
     "t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "t_seaice_layers", "swe_seaice",
+    "s_ocean_ml", "f_pond",
 )
 
 
@@ -2076,8 +2204,12 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             if isinstance(model.ogcm.m_seaice_prev, torch.Tensor):
                 model.ogcm.m_seaice_prev = ocn_sfc_act.m_seaice.clone()
             model.ogcm.swe_seaice_prev = ocn_sfc_act.swe_seaice.clone()
+            if ck_og.get("rho_mean_init", 0.0):
+                model.ogcm.rho_mean_init = float(ck_og["rho_mean_init"])
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            if getattr(ocn_sfc_act, "s_ocean_ml", None) is not None and ocn_sfc_act.s_ocean_ml is not None:
+                ocn_sfc_act.s_ocean_ml = torch.where(wet0_mask, model.ogcm.sal[0], ocn_sfc_act.s_ocean_ml)
             ck_bgc = ck_og.get("bgc")
             if ck_bgc is not None and model.ogcm.bgc is not None:
                 bgc_items = ck_bgc.items() if isinstance(ck_bgc, dict) else ck_bgc.__dict__.items()
@@ -2104,7 +2236,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
     if model.ocn_sfc is not None and model.ocn_coupler is not None:
         from aoba.ocean_coupler import ocn_to_atm_mean, ocn_to_atm_mean_batch
 
-        for k in ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "t_seaice_layers", "swe_seaice"):
+        for k in ("t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean", "m_seaice", "t_seaice", "t_seaice_layers", "swe_seaice", "s_ocean_ml", "f_pond"):
             if hasattr(model.ocn_sfc, k) and hasattr(model.sfc, k):
                 v_ocn = getattr(model.ocn_sfc, k)
                 if isinstance(v_ocn, torch.Tensor):
@@ -2360,7 +2492,9 @@ def _compute_zonal_wave_snapshot(
     temp_c: torch.Tensor,
     lat_bin_idx: torch.Tensor,
     w_zm: torch.Tensor,
-) -> dict[str, np.ndarray]:
+    *,
+    as_numpy: bool = True,
+) -> dict[str, Any]:
     """Compute full-column (`0..z_top`) zonal-mean circulation, resolved wave/EP fluxes & GWD profiles."""
     w_c = 0.5 * (model.atmos.w[:-1] + model.atmos.w[1:])
     u_zm = u_c @ w_zm
@@ -2388,7 +2522,7 @@ def _compute_zonal_wave_snapshot(
     dv_ngwd_zm = (dv_ngwd @ w_zm) if dv_ngwd is not None else z_zero
     du_ogwd_zm = (du_ogwd @ w_zm) if du_ogwd is not None else z_zero
 
-    stacked = torch.stack(
+    stacked_t = torch.stack(
         [
             u_zm, v_zm, t_zm, w_mean,
             uw_zm, vw_zm, vt_zm, uv_zm,
@@ -2396,14 +2530,17 @@ def _compute_zonal_wave_snapshot(
             du_ngwd_zm, dv_ngwd_zm, du_ogwd_zm,
         ],
         dim=0,
-    ).detach().cpu().numpy().astype(np.float32)
+    ).detach().to(torch.float32)
     keys = (
         "u_zm", "v_zm", "temp_zm", "w_zm",
         "uw_eddy_zm", "vw_eddy_zm", "vt_eddy_zm", "uv_eddy_zm",
         "w_rms_zm", "t_rms_zm",
         "du_ngwd_zm", "dv_ngwd_zm", "du_ogwd_zm",
     )
-    return {k: stacked[i] for i, k in enumerate(keys)}
+    if as_numpy:
+        stacked = stacked_t.cpu().numpy().astype(np.float32)
+        return {k: stacked[i] for i, k in enumerate(keys)}
+    return {k: stacked_t[i] for i, k in enumerate(keys)}
 
 
 def _build_highfreq_xarray(
@@ -2426,8 +2563,9 @@ def _build_highfreq_xarray(
         if k in buf_2d and buf_2d[k]:
             data_vars[k] = (("time", "n_cell"), np.stack(buf_2d[k], axis=0).astype(np.float32), {"units": u})
     t_origin = f"days since {getattr(model.cfg, 'start_date', '2000-03-20') or '2000-03-20'} 00:00:00"
+    cal_cf = getattr(model.calendar, "cf_calendar", "proleptic_gregorian")
     coords: dict[str, Any] = {
-        "time": ("time", t_arr, {"units": t_origin}),
+        "time": ("time", t_arr, {"units": t_origin, "calendar": cal_cf}),
         "lat_cell": ("n_cell", lat_deg, {"units": "degrees_north"}),
         "lon_cell": ("n_cell", lon_deg, {"units": "degrees_east"}),
     }
@@ -2470,8 +2608,9 @@ def _build_zonal_waves_xarray(
         if k in buf_zw and buf_zw[k]:
             data_vars[k] = (("time", "nz", "n_lat"), np.stack(buf_zw[k], axis=0).astype(np.float32), {"units": u})
     t_origin = f"days since {getattr(model.cfg, 'start_date', '2000-03-20') or '2000-03-20'} 00:00:00"
+    cal_cf = getattr(model.calendar, "cf_calendar", "proleptic_gregorian")
     coords: dict[str, Any] = {
-        "time": ("time", t_arr, {"units": t_origin}),
+        "time": ("time", t_arr, {"units": t_origin, "calendar": cal_cf}),
         "nz": ("nz", model.vgrid.zeta_c.detach().cpu().numpy().astype(np.float32), {"units": "m", "positive": "up"}),
         "n_lat": ("n_lat", lat_deg_zm.astype(np.float32), {"units": "degrees_north"}),
     }
@@ -2486,6 +2625,21 @@ def _build_zonal_waves_xarray(
             "crm_sponge_base_m": float(min(model.cfg.z_sponge_base, 26000.0) if model.vgrid.z_top > 32000.0 else model.cfg.z_sponge_base),
         },
     )
+
+
+import threading as _threading
+
+_PREVIEW_THREAD_LOCK = _threading.Lock()
+_PREVIEW_THREAD: _threading.Thread | None = None
+
+
+def _flush_live_preview_writer() -> None:
+    """Wait for any pending background live-preview disk write to complete."""
+    global _PREVIEW_THREAD
+    with _PREVIEW_THREAD_LOCK:
+        th = _PREVIEW_THREAD
+    if th is not None and th.is_alive():
+        th.join(timeout=10.0)
 
 
 def _write_live_preview_atomic(
@@ -2503,8 +2657,15 @@ def _write_live_preview_atomic(
     elves_override: torch.Tensor | None = None,
     blue_jet_override: torch.Tensor | None = None,
     gigantic_jet_override: torch.Tensor | None = None,
+    *,
+    async_write: bool = False,
 ) -> None:
-    """Atomically write lightweight 2D live-preview fields (`T2`, `Precip`, `LAI`, `OLR`) for the CPU GUI."""
+    """Atomically write lightweight 2D live-preview fields using a single batched GPU transfer."""
+    global _PREVIEW_THREAD
+    if async_write:
+        with _PREVIEW_THREAD_LOCK:
+            if _PREVIEW_THREAD is not None and _PREVIEW_THREAD.is_alive():
+                return
     mesh = model.mesh
     if t2_k_override is None:
         _, _, temp0 = diagnose_pressure_temperature(
@@ -2542,7 +2703,10 @@ def _write_live_preview_atomic(
     u10_v = u10_v_t[0]
     u10_ms = torch.sqrt(torch.clamp(u10_u * u10_u + u10_v * u10_v, min=0.0))
     # Upper-tropospheric jet stream / westerlies (~250 hPa / ~10 km)
-    k_jet = int(torch.argmin(torch.abs(model.vgrid.zeta_c - 10000.0)).item())
+    k_jet = getattr(mesh, "_live_preview_k_jet", None)
+    if k_jet is None:
+        k_jet = int(torch.argmin(torch.abs(model.vgrid.zeta_c - 10000.0)).item())
+        mesh._live_preview_k_jet = k_jet
     u250_u_t, u250_v_t = reconstruct_cell_winds(mesh, model.atmos.u_edge[k_jet : k_jet + 1])
     u250_u = u250_u_t[0]
     u250_v = u250_v_t[0]
@@ -2577,22 +2741,98 @@ def _write_live_preview_atomic(
         mesh._live_preview_coords = coords_np
     lat_deg_np, lon_deg_np, surf_type_np, z_topo_np = coords_np
 
-    extra_arrays: dict[str, Any] = {
-        "sst_c": sst_c_host.detach().cpu().numpy().astype(np.float32),
-        "seaice_frac": seaice_host.detach().cpu().numpy().astype(np.float32),
-        "u10_ms": u10_ms.detach().cpu().numpy().astype(np.float32),
-        "u10_u": u10_u.detach().cpu().numpy().astype(np.float32),
-        "u10_v": u10_v.detach().cpu().numpy().astype(np.float32),
-        "u250_u": u250_u.detach().cpu().numpy().astype(np.float32),
-        "u250_v": u250_v.detach().cpu().numpy().astype(np.float32),
-        "lwp_gm2": lwp_gm2.detach().cpu().numpy().astype(np.float32),
-        "iwp_gm2": iwp_gm2.detach().cpu().numpy().astype(np.float32),
-        "swe_land": swe_land.detach().cpu().numpy().astype(np.float32),
+    # Single stacked GPU -> CPU transfer for all host-mesh 2D preview fields
+    bio_lp = model.sfc.bio
+    host_t: dict[str, torch.Tensor] = {
+        "t2_k": t2_k,
+        "precip_mm_day": precip_mm_day,
+        "olr": olr,
+        "lai": lai,
+        "h_ice": h_ice,
+        "sst_c": sst_c_host,
+        "seaice_frac": seaice_host,
+        "u10_ms": u10_ms,
+        "u10_u": u10_u,
+        "u10_v": u10_v,
+        "u250_u": u250_u,
+        "u250_v": u250_v,
+        "lwp_gm2": lwp_gm2,
+        "iwp_gm2": iwp_gm2,
+        "swe_land": swe_land,
+        "wave_hs_m": wave_hs_m,
+        "h_canopy": bio_lp.h_canopy,
+        "f_c4": torch.clamp(bio_lp.f_c4, 0.0, 1.0),
+    }
+    if bio_lp.f_evg is not None:
+        host_t["f_evg"] = torch.clamp(bio_lp.f_evg, 0.0, 1.0)
+    if model.ozone is not None and getattr(model.ozone, "tco_du", None) is not None:
+        host_t["o3_tco_du"] = model.ozone.tco_du
+    if lightning_override is not None:
+        host_t["lightning_flash_rate"] = lightning_override
+    elif getattr(model, "last_lightning", None) is not None:
+        host_t["lightning_flash_rate"] = model.last_lightning.flash_tot_cell
+    if sprite_override is not None:
+        host_t["sprite_rate"] = sprite_override
+    elif getattr(model, "last_red_sprites", None) is not None:
+        _sp = model.last_red_sprites
+        _sp_tot = _sp.sprite_rate_cell
+        if getattr(_sp, "halo_rate_cell", None) is not None:
+            _sp_tot = _sp_tot + _sp.halo_rate_cell
+        host_t["sprite_rate"] = _sp_tot
+    if elves_override is not None:
+        host_t["elves_rate"] = elves_override
+    elif getattr(model, "last_red_sprites", None) is not None and getattr(model.last_red_sprites, "elves_rate_cell", None) is not None:
+        host_t["elves_rate"] = model.last_red_sprites.elves_rate_cell
+    if blue_jet_override is not None:
+        host_t["blue_jet_rate"] = blue_jet_override
+    elif getattr(model, "last_red_sprites", None) is not None and getattr(model.last_red_sprites, "blue_jet_rate_cell", None) is not None:
+        host_t["blue_jet_rate"] = model.last_red_sprites.blue_jet_rate_cell
+    if gigantic_jet_override is not None:
+        host_t["gigantic_jet_rate"] = gigantic_jet_override
+    elif getattr(model, "last_red_sprites", None) is not None and getattr(model.last_red_sprites, "gigantic_jet_rate_cell", None) is not None:
+        host_t["gigantic_jet_rate"] = model.last_red_sprites.gigantic_jet_rate_cell
+    _aod_v = None
+    if getattr(model, "volcanic_solar", None) is not None and getattr(model.volcanic_solar, "aod_550", None) is not None:
+        _aod_v = model.volcanic_solar.aod_550
+    if getattr(model, "aerosols", None) is not None:
+        _ae = model.aerosols
+        _aod_nat = _ae.aod_ss + _ae.aod_so4 + _ae.aod_bc + _ae.aod_oc
+        _aod_v = (_aod_v + _aod_nat) if _aod_v is not None else _aod_nat
+    if _aod_v is not None:
+        host_t["volc_aod"] = _aod_v
+    _fw_lp = None
+    if getattr(model, "maml_land", None) is not None:
+        _fw_lp = model.maml_land.f_wetland.reshape(mesh.n_cells, -1).mean(dim=-1)
+    if getattr(model, "lakes", None) is not None:
+        _fw_lp = torch.clamp(_fw_lp + model.lakes.f_lake, 0.0, 1.0) if _fw_lp is not None else model.lakes.f_lake
+    if _fw_lp is not None:
+        host_t["f_wetland"] = _fw_lp
+    if getattr(model, "water_isotopes", None) is not None:
+        host_t["d18o_precip_permil"] = model.water_isotopes.d18o_precip_permil
+    if getattr(model, "prognostic_co2", None) is not None and model.prognostic_co2.co2_vmr is not None:
+        host_t["co2_sfc_ppmv"] = model.prognostic_co2.co2_vmr[0] * 1.0e6
+
+    host_keys = list(host_t.keys())
+    host_np = torch.stack([host_t[k].reshape(-1).to(torch.float32) for k in host_keys], dim=0).detach().cpu().numpy().astype(np.float32)
+
+    save_payload: dict[str, Any] = {
+        "lat_deg": lat_deg_np,
+        "lon_deg": lon_deg_np,
+        "surf_type": surf_type_np,
         "z_topo": z_topo_np,
-        "wave_hs_m": wave_hs_m.detach().cpu().numpy().astype(np.float32),
         "solar_decl_deg": np.float32(solar_decl_deg),
         "subsolar_lon_deg": np.float32(subsolar_lon_deg),
+        "year": np.int32(year),
+        "day_in_yr": np.float32(day_in_yr),
+        "sim_days": np.float64(sim_days),
+        "wall_s_per_day": np.float32(wall_s_per_day),
+        "date_str": np.array(date_str),
     }
+    for hi, hk in enumerate(host_keys):
+        save_payload[hk] = host_np[hi]
+    if "co2_sfc_ppmv" not in save_payload:
+        save_payload["co2_sfc_ppmv"] = np.full(mesh.n_cells, float(model.cfg.co2_ppmv), dtype=np.float32)
+
     if model.ogcm is not None:
         omesh = model.ocn_mesh if model.ocn_mesh is not None else mesh
         ocn_coords = getattr(omesh, "_live_preview_ocn_coords", None)
@@ -2605,101 +2845,59 @@ def _write_live_preview_atomic(
             )
             omesh._live_preview_ocn_coords = ocn_coords
         olat_np, olon_np, owet_np, odepth_np = ocn_coords
-        osst_c = (model.ogcm.temp[0] - 273.15).detach().cpu().numpy().astype(np.float32)
-        ou_c_t, ov_c_t = reconstruct_cell_winds(omesh, model.ogcm.u_edge[0:1])
+        k_30m = getattr(omesh, "_live_preview_k_30m", None)
+        if k_30m is None:
+            z_bot_o = torch.cumsum(model.ogcm.h_c.detach(), dim=0)
+            k_30m = int(torch.searchsorted(z_bot_o.mean(dim=1), 30.0).item())
+            k_30m = max(1, min(k_30m + 1, int(model.ogcm.u_edge.shape[0])))
+            omesh._live_preview_k_30m = k_30m
+        u_top = model.ogcm.u_edge[:k_30m] * model.ogcm.wet_e[:k_30m].to(model.ogcm.u_edge.dtype)
+        he_top = torch.clamp(model.ogcm.h_e[:k_30m], min=0.0) * model.ogcm.wet_e[:k_30m].to(model.ogcm.u_edge.dtype)
+        u_mean_e = (u_top * he_top).sum(dim=0, keepdim=True) / torch.clamp(he_top.sum(dim=0, keepdim=True), min=1.0e-3)
+        ou_c_t, ov_c_t = reconstruct_cell_winds(omesh, u_mean_e)
         ou_c = ou_c_t[0]
         ov_c = ov_c_t[0]
-        ospd = torch.sqrt(torch.clamp(ou_c * ou_c + ov_c * ov_c, min=0.0)).detach().cpu().numpy().astype(np.float32)
+        ospd_t = torch.sqrt(torch.clamp(ou_c * ou_c + ov_c * ov_c, min=0.0))
         osfc = model.ocn_sfc if model.ocn_sfc is not None else model.sfc
-        oice = torch.clamp(torch.sqrt(torch.clamp(osfc.m_seaice, min=0.0) / 500.0), 0.0, 1.0).detach().cpu().numpy().astype(np.float32)
-        extra_arrays["ocn_lat_deg"] = olat_np
-        extra_arrays["ocn_lon_deg"] = olon_np
-        extra_arrays["ocn_wet"] = owet_np
-        extra_arrays["ocn_depth_m"] = odepth_np
-        extra_arrays["ocn_sst_c"] = osst_c
-        extra_arrays["ocn_speed_ms"] = ospd
-        extra_arrays["ocn_u_ms"] = ou_c.detach().cpu().numpy().astype(np.float32)
-        extra_arrays["ocn_v_ms"] = ov_c.detach().cpu().numpy().astype(np.float32)
-        extra_arrays["ocn_seaice_frac"] = oice
+        if getattr(model.ogcm, "seaice_evp", None) is not None and model.ogcm.seaice_evp is not None:
+            oice_t = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
+        else:
+            from aoba.surface import MC_SEAICE_CRIT as _MC_SI_PV
+
+            oice_t = torch.clamp(torch.sqrt(torch.clamp(osfc.m_seaice, min=0.0) / max(float(_MC_SI_PV), 1.0)), 0.0, 1.0)
+        ocn_t: dict[str, torch.Tensor] = {
+            "ocn_sst_c": model.ogcm.temp[0] - float(C.T_FREEZE),
+            "ocn_speed_ms": ospd_t,
+            "ocn_u_ms": ou_c,
+            "ocn_v_ms": ov_c,
+            "ocn_seaice_frac": oice_t,
+        }
         if model.ogcm.bgc is not None:
-            extra_arrays["ocn_chl_sfc"] = model.ogcm.bgc.chl[0].detach().cpu().numpy().astype(np.float32)
+            ocn_t["ocn_chl_sfc"] = model.ogcm.bgc.chl[0]
             if model.ogcm.bgc.o2 is not None:
-                extra_arrays["ocn_o2_sfc"] = model.ogcm.bgc.o2[0].detach().cpu().numpy().astype(np.float32)
+                ocn_t["ocn_o2_sfc"] = model.ogcm.bgc.o2[0]
+        ocn_keys = list(ocn_t.keys())
+        ocn_np = torch.stack([ocn_t[k].reshape(-1).to(torch.float32) for k in ocn_keys], dim=0).detach().cpu().numpy().astype(np.float32)
+        save_payload["ocn_lat_deg"] = olat_np
+        save_payload["ocn_lon_deg"] = olon_np
+        save_payload["ocn_wet"] = owet_np
+        save_payload["ocn_depth_m"] = odepth_np
+        for oi, ok in enumerate(ocn_keys):
+            save_payload[ok] = ocn_np[oi]
 
-    # Additional 2D ESM fields for selectable AOBA Studio globe windows & Himawari TLE overlay
-    bio_lp = model.sfc.bio
-    extra_arrays["h_canopy"] = bio_lp.h_canopy.detach().cpu().numpy().astype(np.float32)
-    extra_arrays["f_c4"] = torch.clamp(bio_lp.f_c4, 0.0, 1.0).detach().cpu().numpy().astype(np.float32)
-    if bio_lp.f_evg is not None:
-        extra_arrays["f_evg"] = torch.clamp(bio_lp.f_evg, 0.0, 1.0).detach().cpu().numpy().astype(np.float32)
-    if model.ozone is not None and getattr(model.ozone, "tco_du", None) is not None:
-        extra_arrays["o3_tco_du"] = model.ozone.tco_du.detach().cpu().numpy().astype(np.float32)
-    if lightning_override is not None:
-        extra_arrays["lightning_flash_rate"] = lightning_override.detach().cpu().numpy().astype(np.float32)
-    elif getattr(model, "last_lightning", None) is not None:
-        extra_arrays["lightning_flash_rate"] = model.last_lightning.flash_tot_cell.detach().cpu().numpy().astype(np.float32)
-    if sprite_override is not None:
-        extra_arrays["sprite_rate"] = sprite_override.detach().cpu().numpy().astype(np.float32)
-    elif getattr(model, "last_red_sprites", None) is not None:
-        _sp = model.last_red_sprites
-        _sp_tot = _sp.sprite_rate_cell
-        if getattr(_sp, "halo_rate_cell", None) is not None:
-            _sp_tot = _sp_tot + _sp.halo_rate_cell
-        extra_arrays["sprite_rate"] = _sp_tot.detach().cpu().numpy().astype(np.float32)
-    if elves_override is not None:
-        extra_arrays["elves_rate"] = elves_override.detach().cpu().numpy().astype(np.float32)
-    elif getattr(model, "last_red_sprites", None) is not None and getattr(model.last_red_sprites, "elves_rate_cell", None) is not None:
-        extra_arrays["elves_rate"] = model.last_red_sprites.elves_rate_cell.detach().cpu().numpy().astype(np.float32)
-    if blue_jet_override is not None:
-        extra_arrays["blue_jet_rate"] = blue_jet_override.detach().cpu().numpy().astype(np.float32)
-    elif getattr(model, "last_red_sprites", None) is not None and getattr(model.last_red_sprites, "blue_jet_rate_cell", None) is not None:
-        extra_arrays["blue_jet_rate"] = model.last_red_sprites.blue_jet_rate_cell.detach().cpu().numpy().astype(np.float32)
-    if gigantic_jet_override is not None:
-        extra_arrays["gigantic_jet_rate"] = gigantic_jet_override.detach().cpu().numpy().astype(np.float32)
-    elif getattr(model, "last_red_sprites", None) is not None and getattr(model.last_red_sprites, "gigantic_jet_rate_cell", None) is not None:
-        extra_arrays["gigantic_jet_rate"] = model.last_red_sprites.gigantic_jet_rate_cell.detach().cpu().numpy().astype(np.float32)
-    _aod_v = None
-    if getattr(model, "volcanic_solar", None) is not None and getattr(model.volcanic_solar, "aod_550", None) is not None:
-        _aod_v = model.volcanic_solar.aod_550
-    if getattr(model, "aerosols", None) is not None:
-        _ae = model.aerosols
-        _aod_nat = _ae.aod_ss + _ae.aod_so4 + _ae.aod_bc + _ae.aod_oc
-        _aod_v = (_aod_v + _aod_nat) if _aod_v is not None else _aod_nat
-    if _aod_v is not None:
-        extra_arrays["volc_aod"] = _aod_v.detach().cpu().numpy().astype(np.float32)
-    _fw_lp = None
-    if getattr(model, "maml_land", None) is not None:
-        _fw_lp = model.maml_land.f_wetland.reshape(mesh.n_cells, -1).mean(dim=-1)
-    if getattr(model, "lakes", None) is not None:
-        _fw_lp = torch.clamp(_fw_lp + model.lakes.f_lake, 0.0, 1.0) if _fw_lp is not None else model.lakes.f_lake
-    if _fw_lp is not None:
-        extra_arrays["f_wetland"] = _fw_lp.detach().cpu().numpy().astype(np.float32)
-    if getattr(model, "water_isotopes", None) is not None:
-        extra_arrays["d18o_precip_permil"] = model.water_isotopes.d18o_precip_permil.detach().cpu().numpy().astype(np.float32)
-    if getattr(model, "prognostic_co2", None) is not None and model.prognostic_co2.co2_vmr is not None:
-        extra_arrays["co2_sfc_ppmv"] = (model.prognostic_co2.co2_vmr[0] * 1.0e6).detach().cpu().numpy().astype(np.float32)
+    def _do_disk_write() -> None:
+        tmp_path = out_path.with_name(f".{out_path.name}.tmp.npz")
+        np.savez(tmp_path, **save_payload)
+        os.replace(tmp_path, out_path)
+
+    if async_write:
+        with _PREVIEW_THREAD_LOCK:
+            th = _threading.Thread(target=_do_disk_write, daemon=True)
+            _PREVIEW_THREAD = th
+            th.start()
     else:
-        extra_arrays["co2_sfc_ppmv"] = np.full(mesh.n_cells, float(model.cfg.co2_ppmv), dtype=np.float32)
-
-    tmp_path = out_path.with_name(f".{out_path.name}.tmp.npz")
-    np.savez(
-        tmp_path,
-        lat_deg=lat_deg_np,
-        lon_deg=lon_deg_np,
-        surf_type=surf_type_np,
-        t2_k=t2_k.detach().cpu().numpy().astype(np.float32),
-        precip_mm_day=precip_mm_day.detach().cpu().numpy().astype(np.float32),
-        olr=olr.detach().cpu().numpy().astype(np.float32),
-        lai=lai.detach().cpu().numpy().astype(np.float32),
-        h_ice=h_ice.detach().cpu().numpy().astype(np.float32),
-        year=np.int32(year),
-        day_in_yr=np.float32(day_in_yr),
-        sim_days=np.float64(sim_days),
-        wall_s_per_day=np.float32(wall_s_per_day),
-        date_str=np.array(date_str),
-        **extra_arrays,
-    )
-    os.replace(tmp_path, out_path)
+        _flush_live_preview_writer()
+        _do_disk_write()
 
 
 def _ensure_csv_header_upgraded(csv_path: Path, expected_header: list[str]) -> None:
@@ -3224,7 +3422,7 @@ def main() -> None:
 
     # Expose initial T2 / OLR / LAI + Earth2014 continents immediately for Tab 5 live globes
     _write_live_preview_atomic(
-        model, out_root / "live_preview.npz", start_year, 0.0, float((start_year - 1) * days_per_year), 0.0
+        model, out_root / "live_preview.npz", start_year, 0.0, float(model.sim_time_sec / C.SECONDS_PER_DAY), 0.0
     )
 
     steps_per_day = max(int(round(C.SECONDS_PER_DAY / cfg.dt_host)), 1)
@@ -3262,10 +3460,11 @@ def main() -> None:
     import shutil
 
     single_partition = out_cfg.zarr_dir_partition == "single"
-    if single_partition and start_year == 1:
+    if single_partition and start_year == 1 and resume_step_in_yr == 0:
         for p in (
             out_root / "monthly.zarr",
             out_root / "snapshots.zarr",
+            out_root / "cmip7_monthly.zarr",
             out_root / "highfreq.zarr",
             out_root / "zonal_waves.zarr",
         ):
@@ -3342,24 +3541,72 @@ def main() -> None:
         hf_olr_sum: torch.Tensor | None = None
         hf_cnt = 0
         hf_times: list[float] = []
-        hf_buf_2d: dict[str, list[np.ndarray]] = {"precip_mm_day": [], "olr": [], "t2_k": []}
-        hf_buf_up: dict[str, list[np.ndarray]] = {"temp_hf": [], "u_hf": [], "v_hf": [], "w_hf": []}
-        zw_buf: dict[str, list[np.ndarray]] = {}
+        hf_buf_2d: dict[str, list[torch.Tensor]] = {"precip_mm_day": [], "olr": [], "t2_k": []}
+        hf_buf_up: dict[str, list[torch.Tensor]] = {"temp_hf": [], "u_hf": [], "v_hf": [], "w_hf": []}
+        zw_buf: dict[str, list[torch.Tensor]] = {}
+        shadow_csv_buf: list[list[Any]] = []
+
+        def _flush_shadow_csv() -> None:
+            if shadow_csv is None or not shadow_csv_buf:
+                return
+            with open(shadow_csv, "a", newline="") as f_sh:
+                csv.writer(f_sh).writerows(shadow_csv_buf)
+            shadow_csv_buf.clear()
+
+        def _filter_unseen_indices(store_path: Path, times: list[float]) -> list[int]:
+            if not store_path.exists():
+                return list(range(len(times)))
+            try:
+                import xarray as _xr
+
+                with _xr.open_zarr(store_path, consolidated=False, decode_times=False) as _ds_ex:
+                    if "time" in _ds_ex and int(_ds_ex.sizes.get("time", 0)) > 0:
+                        t_last = float(_ds_ex["time"].values[-1])
+                        return [i for i, tv in enumerate(times) if tv > t_last + 1.0e-9]
+            except Exception:
+                pass
+            return list(range(len(times)))
 
         def _flush_highfreq_buffers() -> None:
             if not hf_enabled or not hf_times:
                 return
-            append_zarr(
-                _build_highfreq_xarray(
-                    model, hf_times, hf_buf_2d, hf_buf_up if hf_include_upper else {}, hf_z_km, hf_k_np
-                ),
-                highfreq_zarr,
-            )
-            if zw_buf:
+            keep_hf = _filter_unseen_indices(highfreq_zarr, hf_times)
+            if keep_hf:
+                t_hf = [hf_times[i] for i in keep_hf]
+                b2_keys = [k for k, v in hf_buf_2d.items() if v]
+                b2_hf: dict[str, list[np.ndarray]] = {}
+                if b2_keys:
+                    b2_arr = torch.stack(
+                        [torch.stack([hf_buf_2d[k][i] for i in keep_hf], dim=0) for k in b2_keys], dim=0
+                    ).detach().cpu().numpy().astype(np.float32)
+                    b2_hf = {k: list(b2_arr[ki]) for ki, k in enumerate(b2_keys)}
+                bup_hf: dict[str, list[np.ndarray]] = {}
+                if hf_include_upper:
+                    bup_keys = [k for k, v in hf_buf_up.items() if v]
+                    if bup_keys:
+                        bup_arr = torch.stack(
+                            [torch.stack([hf_buf_up[k][i] for i in keep_hf], dim=0) for k in bup_keys], dim=0
+                        ).detach().cpu().numpy().astype(np.float32)
+                        bup_hf = {k: list(bup_arr[ki]) for ki, k in enumerate(bup_keys)}
                 append_zarr(
-                    _build_zonal_waves_xarray(model, hf_times, zw_buf, zm_lat_deg),
-                    zonal_waves_zarr,
+                    _build_highfreq_xarray(model, t_hf, b2_hf, bup_hf, hf_z_km, hf_k_np),
+                    highfreq_zarr,
                 )
+            if zw_buf:
+                keep_zw = _filter_unseen_indices(zonal_waves_zarr, hf_times)
+                if keep_zw:
+                    t_zw = [hf_times[i] for i in keep_zw]
+                    zw_keys = [k for k, v in zw_buf.items() if v]
+                    b_zw: dict[str, list[np.ndarray]] = {}
+                    if zw_keys:
+                        zw_arr = torch.stack(
+                            [torch.stack([zw_buf[k][i] for i in keep_zw], dim=0) for k in zw_keys], dim=0
+                        ).detach().cpu().numpy().astype(np.float32)
+                        b_zw = {k: list(zw_arr[ki]) for ki, k in enumerate(zw_keys)}
+                    append_zarr(
+                        _build_zonal_waves_xarray(model, t_zw, b_zw, zm_lat_deg),
+                        zonal_waves_zarr,
+                    )
             hf_times.clear()
             for v in hf_buf_2d.values():
                 v.clear()
@@ -3568,22 +3815,22 @@ def main() -> None:
                 if step_in_yr % hf_stride_steps == 0 and hf_cnt > 0:
                     inv_hf = 1.0 / float(hf_cnt)
                     hf_times.append(float(model.sim_time_sec / C.SECONDS_PER_DAY))
-                    hf_buf_2d["precip_mm_day"].append((hf_precip_sum * inv_hf).detach().cpu().numpy().astype(np.float32))
-                    hf_buf_2d["olr"].append((hf_olr_sum * inv_hf).detach().cpu().numpy().astype(np.float32))
-                    hf_buf_2d["t2_k"].append((hf_t2_sum * inv_hf).detach().cpu().numpy().astype(np.float32))
+                    hf_buf_2d["precip_mm_day"].append((hf_precip_sum * inv_hf).detach())
+                    hf_buf_2d["olr"].append((hf_olr_sum * inv_hf).detach())
+                    hf_buf_2d["t2_k"].append((hf_t2_sum * inv_hf).detach())
                     u_hf_full, v_hf_full = reconstruct_cell_winds(model.mesh, model.atmos.u_edge)
                     _, _, t_hf_full = diagnose_pressure_temperature(
                         model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v
                     )
                     if hf_include_upper and hf_k_dev is not None and hf_k_dev.numel() > 0:
                         w_hf_full = 0.5 * (model.atmos.w[:-1] + model.atmos.w[1:])
-                        hf_buf_up["temp_hf"].append(t_hf_full.index_select(0, hf_k_dev).detach().cpu().numpy().astype(np.float32))
-                        hf_buf_up["u_hf"].append(u_hf_full.index_select(0, hf_k_dev).detach().cpu().numpy().astype(np.float32))
-                        hf_buf_up["v_hf"].append(v_hf_full.index_select(0, hf_k_dev).detach().cpu().numpy().astype(np.float32))
-                        hf_buf_up["w_hf"].append(w_hf_full.index_select(0, hf_k_dev).detach().cpu().numpy().astype(np.float32))
+                        hf_buf_up["temp_hf"].append(t_hf_full.index_select(0, hf_k_dev).detach())
+                        hf_buf_up["u_hf"].append(u_hf_full.index_select(0, hf_k_dev).detach())
+                        hf_buf_up["v_hf"].append(v_hf_full.index_select(0, hf_k_dev).detach())
+                        hf_buf_up["w_hf"].append(w_hf_full.index_select(0, hf_k_dev).detach())
                     if zm_bin_idx is not None and zm_w_mat is not None:
                         zw_snap = _compute_zonal_wave_snapshot(
-                            model, u_hf_full, v_hf_full, t_hf_full, zm_bin_idx, zm_w_mat
+                            model, u_hf_full, v_hf_full, t_hf_full, zm_bin_idx, zm_w_mat, as_numpy=False
                         )
                         for kz, vz in zw_snap.items():
                             zw_buf.setdefault(kz, []).append(vz)
@@ -3612,6 +3859,7 @@ def main() -> None:
                     elves_override=(hr_elv_sum / float(hr_cnt)) if hr_elv_sum is not None else None,
                     blue_jet_override=(hr_bjet_sum / float(hr_cnt)) if hr_bjet_sum is not None else None,
                     gigantic_jet_override=(hr_gjet_sum / float(hr_cnt)) if hr_gjet_sum is not None else None,
+                    async_write=True,
                 )
                 hr_t2_sum = None
                 hr_precip_sum = None
@@ -3846,8 +4094,9 @@ def main() -> None:
                     for k_sh in (*CRM_SHADOW_KEYS, *RAD_SHADOW_KEYS):
                         v_sh = sm.get(k_sh, float("nan"))
                         sh_row.append(f"{v_sh:.5g}" if math.isfinite(v_sh) else "nan")
-                    with open(shadow_csv, "a", newline="") as f_sh:
-                        csv.writer(f_sh).writerow(sh_row)
+                    shadow_csv_buf.append(sh_row)
+                    if len(shadow_csv_buf) >= 16 or step_in_yr == 1 or step_in_yr == steps_per_year:
+                        _flush_shadow_csv()
 
             if step_in_yr % csv_stride_steps == 0 or step_in_yr == steps_per_year:
                 synchronize_device(dev)
@@ -4261,6 +4510,7 @@ def main() -> None:
                 m_cnt = 0
                 m_idx += 1
                 _flush_highfreq_buffers()
+                _flush_shadow_csv()
 
             if out_cfg.snapshots_enabled and step_in_yr in snap_steps:
                 if (
@@ -4281,6 +4531,8 @@ def main() -> None:
             cur_cal_month = model.calendar.date_at(model.sim_time_sec).month
             if getattr(out_cfg, "restart_monthly", True) and cur_cal_month != prev_cal_month and step_in_yr < steps_per_year:
                 _flush_highfreq_buffers()
+                _flush_shadow_csv()
+                _flush_live_preview_writer()
                 _save_restart_atomic(
                     model,
                     y_dir / "restart_mid.pt",
@@ -4312,6 +4564,8 @@ def main() -> None:
                 break
 
         _flush_highfreq_buffers()
+        _flush_shadow_csv()
+        _flush_live_preview_writer()
         if year % max(int(out_cfg.restart_interval_years), 1) == 0 or year == years or stop_by_end_date:
             _save_restart_atomic(
                 model,

@@ -108,6 +108,8 @@ class SPTendencies:
     precip_snow: torch.Tensor   # Mean surface snow/ice rate [N_col] [kg m^-2 s^-1]
     precip_rain_sub: torch.Tensor | None = None  # Subcolumn rain rate [N_col, Ny, Nx] [kg m^-2 s^-1]
     precip_snow_sub: torch.Tensor | None = None  # Subcolumn snow/ice rate [N_col, Ny, Nx] [kg m^-2 s^-1]
+    gw_tau_x: torch.Tensor | None = None         # Resolved SP-CRM lid zonal momentum flux [N_col] [Pa]
+    gw_tau_y: torch.Tensor | None = None         # Resolved SP-CRM lid meridional momentum flux [N_col] [Pa]
 
 
 # ---------------------------------------------------------------------------
@@ -1128,6 +1130,37 @@ def step_crm_physics_and_dynamics(
                     _df = torch.zeros_like(crm.q_c)
                     setattr(crm, _oa, _df)
                 _df[:kl].copy_(_sf)
+        if (
+            str(microphysics_scheme).strip().lower() == "six_class_2m"
+            and crm.q_r is not None
+            and crm.q_s is not None
+            and crm.q_g is not None
+        ):
+            qp_up_tgt = torch.clamp(qp_up, min=0.0)
+            qp_up_sum = torch.clamp(crm.q_r[kl:], min=0.0) + torch.clamp(crm.q_s[kl:], min=0.0) + torch.clamp(crm.q_g[kl:], min=0.0)
+            need_up_sync = torch.abs(qp_up_tgt - qp_up_sum) > 1.0e-9
+            has_up_p = qp_up_sum > 1.0e-10
+            sc_up_p = torch.where(has_up_p, qp_up_tgt / torch.clamp(qp_up_sum, min=1.0e-10), torch.zeros_like(qp_up_tgt))
+            _, _, t_up_s = diagnose_pressure_temperature(crm.rho_d[kl:], thm_up, qv_up)
+            warm_up_p = (t_up_s > C.T_FREEZE).to(qp_up_tgt.dtype)
+            crm.q_r[kl:].copy_(torch.where(need_up_sync, torch.where(has_up_p, torch.clamp(crm.q_r[kl:], min=0.0) * sc_up_p, qp_up_tgt * warm_up_p), crm.q_r[kl:]))
+            crm.q_s[kl:].copy_(torch.where(need_up_sync, torch.where(has_up_p, torch.clamp(crm.q_s[kl:], min=0.0) * sc_up_p, qp_up_tgt * (1.0 - warm_up_p)), crm.q_s[kl:]))
+            crm.q_g[kl:].copy_(torch.where(need_up_sync, torch.where(has_up_p, torch.clamp(crm.q_g[kl:], min=0.0) * sc_up_p, torch.zeros_like(qp_up_tgt)), crm.q_g[kl:]))
+
+        # Resolved internal gravity-wave Reynolds momentum flux (-rho u'w', -rho v'w') below the SP lid
+        gw_tx = gw_ty = None
+        if (nx * ny) > 1 and kl >= 6:
+            k0_gw = max(kl - 4, 1)
+            k1_gw = max(kl - 1, k0_gw + 1)
+            u_gs = sub_crm.u[k0_gw:k1_gw]
+            v_gs = sub_crm.v[k0_gw:k1_gw]
+            w_gs = 0.5 * (sub_crm.w[k0_gw:k1_gw] + sub_crm.w[k0_gw + 1 : k1_gw + 1])
+            rho_gs = sub_crm.rho_d[k0_gw:k1_gw]
+            u_gp = u_gs - mean_2d(u_gs, keepdim=True)
+            v_gp = v_gs - mean_2d(v_gs, keepdim=True)
+            w_gp = w_gs - mean_2d(w_gs, keepdim=True)
+            gw_tx = torch.clamp((-mean_2d(rho_gs * u_gp * w_gp)).mean(dim=0), min=-0.25, max=0.25)
+            gw_ty = torch.clamp((-mean_2d(rho_gs * v_gp * w_gp)).mean(dim=0), min=-0.25, max=0.25)
 
         inv_dt = 1.0 / max(dt_crm, 1.0e-6)
         return SPTendencies(
@@ -1140,6 +1173,8 @@ def step_crm_physics_and_dynamics(
             precip_snow=sp_low.precip_snow,
             precip_rain_sub=sp_low.precip_rain_sub,
             precip_snow_sub=sp_low.precip_snow_sub,
+            gw_tau_x=gw_tx,
+            gw_tau_y=gw_ty,
         )
     m_sub = n_col * ny * nx
     mp_key = str(microphysics_scheme).strip().lower()
@@ -1511,7 +1546,6 @@ def _step_crm_physics_and_dynamics_impl(
                 and 1 < nx <= 32
                 and nz <= 64
                 and (32 % nx == 0)
-                and crm.f_coriolis is None
                 and ((s_idx // sgs_stride) == ((s_idx + k_cnt - 1) // sgs_stride))
             )
             rho_start = crm.rho_d if ((k_cnt == 1 or can_fuse_sub) and no_clone_pp) else crm.rho_d.clone()

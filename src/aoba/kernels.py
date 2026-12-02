@@ -1805,13 +1805,13 @@ def dispatch_root_zone_water_5layer_metal(**kwargs: Any) -> tuple[torch.Tensor, 
     return run_root_zone_water_5layer_metal(lib, **kwargs)
 
 
-def dispatch_soil_hydro_5layer_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def dispatch_soil_hydro_5layer_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_soil_hydro_5layer_metal(lib, **kwargs)
 
 
-def dispatch_soil_thermo_5layer_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def dispatch_soil_thermo_5layer_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_soil_thermo_5layer_metal(lib, **kwargs)
@@ -2025,6 +2025,7 @@ def run_crm_rk3_hevi_metal(
         ws["k_sp0"] = int(sp_nz[0].item()) if sp_nz.numel() > 0 else nz
         ws["sp_ptr"] = sp_ptr
         ws["sp_ver"] = sp_ver
+        ws.pop("sponge_cw", None)
 
     rho_a, Thm_a, u_a, v_a, w_a = ws["rho_a"], ws["Thm_a"], ws["u_a"], ws["v_a"], ws["w_a"]
     rho_b, Thm_b, u_b, v_b, w_b = ws["rho_b"], ws["Thm_b"], ws["u_b"], ws["v_b"], ws["w_b"]
@@ -2033,7 +2034,7 @@ def run_crm_rk3_hevi_metal(
     fx_acc, fy_acc, fz_acc = ws["fx_acc"], ws["fy_acc"], ws["fz_acc"]
     dummy = ws["dummy"]
 
-    use_simd_2d = (ny == 1 and 1 < nx <= 32 and nz <= 64 and (32 % nx == 0) and (f_cor is None))
+    use_simd_2d = (ny == 1 and 1 < nx <= 32 and nz <= 64 and (32 % nx == 0))
     if use_simd_2d:
         c_tg = 64 // nx
         n_tg = (n_col + c_tg - 1) // c_tg
@@ -2067,7 +2068,7 @@ def run_crm_rk3_hevi_metal(
         # SRAM caps occupancy to 1 TG/core inside Metal's 32 KB limit -> 2.3x slower than stack/L1).
         use_smem_48 = (dev.type == "cuda" and nz <= 48 and n_ac0 <= 63 and n_ac1 <= 63 and n_ac2 <= 63)
         use_fused_rk3 = (
-            (dev.type == "mps" or use_smem_48)
+            ((dev.type == "mps") or (dev.type == "cuda" and nz <= 64))
             and n_ac0 <= 63 and n_ac1 <= 63 and n_ac2 <= 63
         )
         if use_fused_rk3:
@@ -2082,7 +2083,7 @@ def run_crm_rk3_hevi_metal(
                 # = 5.9 warps/SM -> 1.9x faster than 2 serial waves!)
                 n_workers = min(n_tg32, 1024)
             else:
-                max_w_l2 = max(64, int(18_000_000 // max(nz * 128 * 16, 1)))
+                max_w_l2 = max(64, int(18_000_000 // max(nz * 160 * 16, 1)))
                 n_workers = min(n_tg32, max_w_l2)
             # Snap n_workers to a balanced wave divisor when n_tg32 > n_workers (e.g. 640 -> 320 or 214)
             if n_tg32 > n_workers:
@@ -2102,7 +2103,9 @@ def run_crm_rk3_hevi_metal(
                 ws["inv_dz_w"] = (1.0 / dzw_c).contiguous()
                 ws["inv_dz_ptr"] = dz_ptr
                 ws["inv_dz_ver"] = getattr(dzc_c, "_version", 0)
-            u_fused0 = [nz, n_col, (int(n_workers) << 16) | int(nx), (int(dz_cols) << 18) | (n_ac0 << 12) | (n_ac1 << 6) | n_ac2]
+            if "sponge_cw" not in ws:
+                ws["sponge_cw"] = torch.cat([spc_c, spw_c], dim=0).contiguous()
+            u_fused0 = [nz, n_col, (int(has_cor) << 30) | (int(n_workers) << 16) | int(nx), (int(dz_cols) << 18) | (n_ac0 << 12) | (n_ac1 << 6) | n_ac2]
             f_fused1 = [float(dt_dyn), float(beta_hevi), float(gravity), float(max(int(n_sub_grp), 1))]
             k_fn = lib.crm_2d_rk3_smem_simd if use_smem_48 else lib.crm_2d_rk3_stage_fused_simd
             k_fn(
@@ -2110,7 +2113,7 @@ def run_crm_rk3_hevi_metal(
                 rho_out, Thm_out, u_out, v_out, w_out,
                 rho_b2, Thm_b2, u_b2, v_b2, w_b2,
                 qn_c, qp_c, du_s_c, dv_s_c, dw_s_c, tTh_c,
-                ws["inv_dz_c"], ws["inv_dz_w"], spc_c, spw_c,
+                ws["inv_dz_c"], ws["inv_dz_w"], ws["sponge_cw"], fcor_c,
                 stage_buf, fx_acc, fz_acc,
                 u_fused0, f_prep0, f_fused1,
                 threads=grid_32, group_size=(32,),

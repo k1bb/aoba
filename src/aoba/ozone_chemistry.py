@@ -96,6 +96,13 @@ VD_O3_CANOPY_CUTIC: float = 0.0018       # Cuticular + soil uptake beneath canop
 VD_O3_CANOPY_STOM: float = 0.0042        # Daytime stomatal O3 uptake scaling with (1 - exp(-0.5*LAI)) [m s^-1]
 
 
+def sync_ozone_time_constants() -> None:
+    """Recompute time-dependent ozone chemistry constants after orbital/calendar updates."""
+    global SEC_PER_YEAR, PSC_LOSS_RATE_S
+    SEC_PER_YEAR = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
+    PSC_LOSS_RATE_S = 1.0 / (12.0 * C.SECONDS_PER_DAY)
+
+
 @dataclass
 class PrognosticOzoneState:
     """Prognostic 3D atmospheric ozone VMR `[Nz, N_cells]` [mol mol^-1] & column diagnostics."""
@@ -219,7 +226,8 @@ def step_prognostic_ozone(
     p_pa = torch.clamp(pres_c, min=1.0)
     p_hpa = p_pa * 0.01
     t_k = torch.clamp(temp_c, min=140.0, max=350.0)
-    dm = torch.clamp(rho_d * dz_c, min=1.0e-5)  # [Nz, N_cells] kg m^-2
+    dz_col = dz_c.unsqueeze(1) if dz_c.ndim == 1 else dz_c
+    dm = torch.clamp(rho_d * dz_col, min=1.0e-5)  # [Nz, N_cells] kg m^-2
 
     # Air molecular density [molec cm^-3] and layer column [molec cm^-2]
     m_cm3 = (p_pa / (K_BOLTZMANN * t_k)) * 1.0e-6
@@ -319,7 +327,7 @@ def step_prognostic_ozone(
         + f_veg * (VD_O3_CANOPY_CUTIC + VD_O3_CANOPY_STOM * torch.clamp(mu0, min=0.0, max=1.0))
     )
     vd_sfc = is_land * vd_land + is_ocn * VD_O3_OCEAN + (1.0 - is_land - is_ocn) * VD_O3_BARE_SNOW
-    k_dep_0 = vd_sfc / torch.clamp(dz_c[0], min=10.0)  # [N_cells] s^-1
+    k_dep_0 = vd_sfc / torch.clamp(dz_col[0], min=10.0)  # [N_cells] s^-1
 
     # 6. Exact unconditionally stable Riccati-exponential chemistry step
     p_tot = p_chap + p_trop
@@ -341,9 +349,9 @@ def step_prognostic_ozone(
     # 7. Mass-conserving PBL turbulent vertical mixing across lowest ~1.5 km (replenishes k=0 dry dep!)
     n_mix = min(6, nz - 1)
     if n_mix > 0:
-        z_rel = [0.5 * dz_c[0]]
+        z_rel = [0.5 * dz_col[0]]
         for k in range(1, n_mix + 1):
-            z_rel.append(z_rel[-1] + 0.5 * (dz_c[k - 1] + dz_c[k]))
+            z_rel.append(z_rel[-1] + 0.5 * (dz_col[k - 1] + dz_col[k]))
         h_pbl = 1500.0
         for k in range(n_mix):
             z_int = 0.5 * (z_rel[k] + z_rel[k + 1])
@@ -521,12 +529,14 @@ def step_stratospheric_ch4_oxidation(
     ch4_ppmv: float,
     dt: float,
     sparse_crm_pool: object | None = None,
+    mu0: torch.Tensor | None = None,
 ) -> None:
-    """Advance stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha H2O photolysis.
+    """Advance sunlit stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha H2O photolysis.
 
     Uses exact exponential relaxation on `atmos.q_v` and `atmos.q_n`, preserves temperature by
-    scaling `theta_m` with `(1 + RV_OVER_RD * qv_new) / (1 + RV_OVER_RD * qv_old)`, and
-    propagates cell-level increments uniformly to `crm` and `sparse_crm_pool`.
+    scaling `theta_m` with `(1 + RV_OVER_RD * qv_new) / (1 + RV_OVER_RD * qv_old)`, restricts
+    methane oxidation to sunlit mid/upper stratosphere (p < ~70 hPa, production-only so the
+    tropical cold-point water-vapor tape recorder is preserved), and propagates increments to CRMs.
     (Brasseur & Solomon, 2005, Sec. 5.4; Remsberg et al., 2018; AOBA Formulation Sec. 10.2).
     """
     from aoba.thermodynamics import diagnose_pressure_temperature
@@ -542,18 +552,24 @@ def step_stratospheric_ch4_oxidation(
 
     p_pa, _, _ = diagnose_pressure_temperature(rho_d, theta_m, q_v)
     m_ratio = 18.01528 / 28.9647
+    f_sun = (
+        torch.clamp(2.0 * torch.clamp(mu0.to(dtype=dtype), min=0.0), min=0.0, max=1.0).unsqueeze(0)
+        if mu0 is not None
+        else 1.0
+    )
 
-    # Stratospheric methane oxidation (p < 100 hPa; CH4 + 2 O2 -> CO2 + 2 H2O, tau ~ 180 d)
+    # Sunlit stratospheric methane oxidation (p < ~70 hPa; CH4 + 2 O2 -> CO2 + 2 H2O, tau ~ 180 d)
+    # Restricted above the tropical cold point and gated as production-only to preserve the H2O tape recorder.
     ch4_vmr = max(float(ch4_ppmv), 0.0) * 1.0e-6
-    w_strat = torch.sigmoid((10000.0 - p_pa) / 1500.0)
-    p_frac = torch.clamp(p_pa / 10000.0, 0.0, 1.0)
-    qv_eq_strat = m_ratio * (3.5e-6 + 2.0 * ch4_vmr * (1.0 - torch.pow(p_frac, 0.55)))
+    w_strat = torch.sigmoid((6000.0 - p_pa) / 1000.0) * f_sun
+    p_frac = torch.clamp(p_pa / 7000.0, 0.0, 1.0)
+    qv_eq_strat = m_ratio * (3.5e-6 + 2.0 * ch4_vmr * (1.0 - torch.pow(p_frac, 0.70)))
     tau_ox_s = 180.0 * C.SECONDS_PER_DAY
     alpha_strat = -torch.expm1(-torch.clamp(w_strat * (dt_f / tau_ox_s), 0.0, 5.0))
-    dq_strat = alpha_strat * (qv_eq_strat - q_v)
+    dq_strat = alpha_strat * torch.clamp(qv_eq_strat - q_v, min=0.0)
 
-    # Upper-mesospheric Lyman-alpha H2O photolysis sink (p < 20 Pa, tau ~ 30 d)
-    w_meso = torch.sigmoid((20.0 - p_pa) / 5.0)
+    # Upper-mesospheric sunlit Lyman-alpha H2O photolysis sink (p < 20 Pa, tau ~ 30 d)
+    w_meso = torch.sigmoid((20.0 - p_pa) / 5.0) * f_sun
     qv_eq_meso = m_ratio * 1.0e-6
     tau_phot_s = 30.0 * C.SECONDS_PER_DAY
     alpha_meso = -torch.expm1(-torch.clamp(w_meso * (dt_f / tau_phot_s), 0.0, 5.0))

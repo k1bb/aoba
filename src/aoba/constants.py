@@ -19,7 +19,7 @@ import math
 # 1. Planetary & Orbital Constants (Wing et al., 2018, Table 1; MIROC6 Sec. 1.3.2)
 # ---------------------------------------------------------------------------
 EARTH_RADIUS: float = 6.371e6          # Mean Earth radius R_E [m] (Wing et al., 2018, Table 1)
-GRAVITY: float = 9.79764               # Mean surface gravity g [m s^-2] (Wing et al., 2018, Table 1)
+GRAVITY: float = 9.80665               # Standard mean surface gravity g [m s^-2] (SI / WMO; Wing et al., 2018)
 OMEGA_EARTH: float = 7.292115e-5       # Planetary rotation rate Omega [rad s^-1] (MIROC6 Sec. 1.3.2)
 SECONDS_PER_DAY: float = 86400.0       # Length of solar day [s]
 DAYS_PER_YEAR: float = 365.2425        # Mean tropical/Gregorian year length [d] (Davis et al., 2017)

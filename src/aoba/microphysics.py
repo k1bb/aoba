@@ -588,39 +588,46 @@ def compute_natural_ccn_inp(
     - Cooper (1986) & DeMott et al. (2010, PNAS, 107, 11217-11222): temperature- and
       dust-dependent heterogeneous ice nucleation + homogeneous cirrus freezing (< 235 K).
     """
-    if is_ocean is not None:
-        ocn_b = is_ocean
-        while ocn_b.ndim < rho_d.ndim:
-            ocn_b = ocn_b.unsqueeze(0)
-        u10 = torch.zeros_like(rho_d[0]) if u_sfc is None else torch.clamp(u_sfc, min=0.0, max=35.0)
-        while u10.ndim < rho_d.ndim:
-            u10 = u10.unsqueeze(0)
-        # O'Dowd et al. (1997): wind-driven marine sea-salt enhancement
-        n_ccn_ocn = torch.clamp(CCN_OCEAN_BASE_CM3 * torch.exp(0.055 * u10), min=30.0, max=140.0)
-        n_ccn_land = torch.full_like(n_ccn_ocn, CCN_LAND_BASE_CM3)
-        n_ccn_cm3 = torch.where(ocn_b, n_ccn_ocn, n_ccn_land)
-    else:
-        n_ccn_cm3 = torch.full_like(rho_d, CLOUD_DROPLET_CONC_CM3)
-
+    dust_ug_m3 = (
+        torch.clamp(rho_d * q_dust * 1.0e9, min=0.0)
+        if q_dust is not None
+        else torch.zeros_like(rho_d)
+    )
     if ccn_aero is not None:
-        ccn_a = torch.clamp(ccn_aero * 1.0e-6, min=0.0, max=250.0)
-        while ccn_a.ndim < n_ccn_cm3.ndim:
+        # Active ARG00 multimodal aerosol CCN replaces baseline lookup (no additive double-counting)
+        ccn_a = torch.clamp(ccn_aero * 1.0e-6, min=0.0, max=5000.0)
+        while ccn_a.ndim < rho_d.ndim:
             ccn_a = ccn_a.unsqueeze(0)
-        n_ccn_cm3 = n_ccn_cm3 + ccn_a
-
-    if q_dust is not None:
-        dust_ug_m3 = torch.clamp(rho_d * q_dust * 1.0e9, min=0.0)  # [ug m^-3]
-        n_ccn_cm3 = n_ccn_cm3 + CCN_DUST_SCALE_CM3 * torch.pow(dust_ug_m3 / 10.0 + 1.0e-6, 0.5)
+        if w_eff is not None:
+            w_mod = torch.clamp(torch.pow(torch.clamp(w_eff, min=0.05, max=20.0) / 0.4, 0.25), min=0.5, max=2.0)
+        else:
+            w_mod = 1.0
+        n_act_m3 = torch.clamp(ccn_a * w_mod, min=15.0, max=600.0) * 1.0e6  # [m^-3]
     else:
-        dust_ug_m3 = torch.zeros_like(rho_d)
+        if is_ocean is not None:
+            ocn_b = is_ocean
+            while ocn_b.ndim < rho_d.ndim:
+                ocn_b = ocn_b.unsqueeze(0)
+            u10 = torch.zeros_like(rho_d[0]) if u_sfc is None else torch.clamp(u_sfc, min=0.0, max=35.0)
+            while u10.ndim < rho_d.ndim:
+                u10 = u10.unsqueeze(0)
+            # O'Dowd et al. (1997): wind-driven marine sea-salt enhancement
+            n_ccn_ocn = torch.clamp(CCN_OCEAN_BASE_CM3 * torch.exp(0.055 * u10), min=30.0, max=140.0)
+            n_ccn_land = torch.full_like(n_ccn_ocn, CCN_LAND_BASE_CM3)
+            n_ccn_cm3 = torch.where(ocn_b, n_ccn_ocn, n_ccn_land)
+        else:
+            n_ccn_cm3 = torch.full_like(rho_d, CLOUD_DROPLET_CONC_CM3)
 
-    # Updraft supersaturation activation factor (Twomey, 1959; Morrison et al., 2005)
-    if w_eff is not None:
-        w_pos = torch.clamp(w_eff, min=0.05, max=20.0)
-        act_fac = torch.pow(w_pos / (w_pos + 0.35), 0.45)
-    else:
-        act_fac = 0.85
-    n_act_m3 = torch.clamp(n_ccn_cm3 * act_fac, min=15.0, max=450.0) * 1.0e6  # [m^-3]
+        if q_dust is not None:
+            n_ccn_cm3 = n_ccn_cm3 + CCN_DUST_SCALE_CM3 * torch.pow(dust_ug_m3 / 10.0 + 1.0e-6, 0.5)
+
+        # Updraft supersaturation activation factor (Twomey, 1959; Morrison et al., 2005)
+        if w_eff is not None:
+            w_pos = torch.clamp(w_eff, min=0.05, max=20.0)
+            act_fac = torch.pow(w_pos / (w_pos + 0.35), 0.45)
+        else:
+            act_fac = 0.85
+        n_act_m3 = torch.clamp(n_ccn_cm3 * act_fac, min=15.0, max=450.0) * 1.0e6  # [m^-3]
 
     # Cooper (1986) heterogeneous INP + DeMott et al. (2010) dust/BC enhancement + secondary ice floor
     dt_super = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)

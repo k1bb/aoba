@@ -343,7 +343,8 @@ def test_surface_soil_permafrost_snow_burial_and_seaice(device: str) -> None:
     assert float(ocn_low_sun.item()) > 0.20
     assert float(ocn_high_sun.item()) < 0.04
 
-    sfc.t_ocean_ml[2] = C.T_FREEZE_OCEAN + 0.02
+    t_frz_2 = C.T_FREEZE - 0.054 * float(sfc.s_ocean_ml[2].item())
+    sfc.t_ocean_ml[2] = t_frz_2 + 0.02
     u1 = torch.full((4,), 5.0, device=device)
     v1 = torch.zeros(4, device=device)
     t1 = torch.tensor([265.0, 265.0, 250.0, 245.0], device=device)  # Cold polar air over ocean col 2

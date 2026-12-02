@@ -244,6 +244,56 @@ def _propagate_spectral_batched(
     return torch.clamp(du_dt, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
 
 
+def _deposit_sp_lid_gw_flux(
+    rho_d: torch.Tensor,
+    theta_v: torch.Tensor,
+    u_cell: torch.Tensor,
+    v_cell: torch.Tensor,
+    z_rel_c: torch.Tensor,
+    dz_c: torch.Tensor,
+    sp_gw_tau_x: torch.Tensor,
+    sp_gw_tau_y: torch.Tensor,
+    k_lid: int,
+    k_h: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Propagate resolved SP-CRM lid GW momentum flux (`k >= k_lid`) with Lindzen saturation."""
+    nz = int(rho_d.shape[0])
+    du_out = torch.zeros_like(u_cell)
+    dv_out = torch.zeros_like(v_cell)
+    kl = int(k_lid)
+    if kl < 2 or kl >= nz - 1:
+        return du_out, dv_out
+
+    tau_0 = torch.clamp(torch.hypot(sp_gw_tau_x, sp_gw_tau_y), min=0.0, max=0.30)
+    ex = torch.where(tau_0 > 1.0e-12, sp_gw_tau_x / torch.clamp(tau_0, min=1.0e-12), torch.zeros_like(tau_0))
+    ey = torch.where(tau_0 > 1.0e-12, sp_gw_tau_y / torch.clamp(tau_0, min=1.0e-12), torch.zeros_like(tau_0))
+
+    dz_int = torch.clamp(z_rel_c[1:] - z_rel_c[:-1], min=10.0)
+    thv_int = torch.clamp(0.5 * (theta_v[1:] + theta_v[:-1]), min=180.0)
+    n2_up = torch.clamp((C.GRAVITY / thv_int[kl - 1 :]) * (theta_v[kl:] - theta_v[kl - 1 : -1]) / dz_int[kl - 1 :], 2.5e-5, 1.6e-3)
+    n_up = torch.sqrt(n2_up)
+
+    u_proj = u_cell * ex.unsqueeze(0) + v_cell * ey.unsqueeze(0)
+    u_lid = u_proj[kl : kl + 1]
+    c_rel = torch.clamp(24.0 - (u_proj[kl:] - u_lid), min=0.0)
+    tau_sat = (rho_d[kl:] * (c_rel ** 3)) / (2.0 * max(float(k_h), 1.0e-6) * n_up)
+
+    tau_env = torch.minimum(tau_0.unsqueeze(0).expand_as(tau_sat), tau_sat)
+    tau_int = torch.cummin(tau_env, dim=0).values
+    tau_bot = torch.cat([tau_0.unsqueeze(0), tau_int[:-1]], dim=0)
+    d_tau = torch.clamp(tau_bot - tau_int, min=0.0)
+    # Deposit residual unbroken top stress gently across upper sponge layers
+    n_spg = min(3, int(d_tau.shape[0]))
+    if n_spg > 0:
+        d_tau[-n_spg:] = d_tau[-n_spg:] + tau_int[-1:] / float(n_spg)
+
+    mass_up = torch.clamp(rho_d[kl:] * dz_c[kl:], min=1.0e-4)
+    acc_mag = torch.clamp(NGWD_CONV_EFF * (d_tau / mass_up), max=NGWD_TEND_MAX)
+    du_out[kl:] = acc_mag * ex.unsqueeze(0)
+    dv_out[kl:] = acc_mag * ey.unsqueeze(0)
+    return du_out, dv_out
+
+
 # AOBA Formulation Eqs. (8.10)-(8.12)
 def compute_nonorographic_gwd(
     mesh: SCVTMesh,
@@ -260,6 +310,9 @@ def compute_nonorographic_gwd(
     q_v: torch.Tensor | None = None,
     q_c: torch.Tensor | None = None,
     q_i: torch.Tensor | None = None,
+    sp_gw_tau_x: torch.Tensor | None = None,
+    sp_gw_tau_y: torch.Tensor | None = None,
+    k_sp_lid: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute total map-free non-orographic GWD acceleration ``(du_ngwd, dv_ngwd)`` ``[Nz, N_cells]``.
 
@@ -267,7 +320,8 @@ def compute_nonorographic_gwd(
     - Frontal/jet-exit gravity waves triggered by SCVT 2D frontogenesis near 600 hPa
       (Charron & Manzini, 2002; Richter et al., 2010).
     - Convectively generated gravity waves diagnosed from 1:1 CRM diabatic heating ``q_conv_c``
-      (Beres et al., 2004, 2005; Richter et al., 2010).
+      (Beres et al., 2004, 2005; Richter et al., 2010), or resolved SP-CRM lid wave momentum
+      flux ``(sp_gw_tau_x, sp_gw_tau_y)`` launched strictly above ``k_sp_lid``.
     """
     nz, n_cells = rho_d.shape
     dtype = rho_d.dtype
@@ -281,6 +335,7 @@ def compute_nonorographic_gwd(
         has_q = q_conv_c is not None
         has_qv = q_v is not None
         has_qci = has_qv and (q_c is not None) and (q_i is not None)
+        has_sp_gw = (sp_gw_tau_x is not None) and (sp_gw_tau_y is not None) and (k_sp_lid is not None)
         live_in = [rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c]
         if has_q:
             assert q_conv_c is not None
@@ -291,6 +346,9 @@ def compute_nonorographic_gwd(
         if has_qci:
             assert q_c is not None and q_i is not None
             live_in.extend([q_c, q_i])
+        if has_sp_gw:
+            assert sp_gw_tau_x is not None and sp_gw_tau_y is not None
+            live_in.extend([sp_gw_tau_x, sp_gw_tau_y])
         g_key = (
             "nonoro_gwd",
             nz,
@@ -301,6 +359,8 @@ def compute_nonorographic_gwd(
             bool(has_q),
             bool(has_qv),
             bool(has_qci),
+            bool(has_sp_gw),
+            int(k_sp_lid) if k_sp_lid is not None else -1,
             int(n_phase_bins),
             round(float(dt), 6),
         )
@@ -315,9 +375,14 @@ def compute_nonorographic_gwd(
                 idx += 1
             q_liq = inp[idx] if has_qci else None
             q_ice = inp[idx + 1] if has_qci else None
+            if has_qci:
+                idx += 2
+            gw_tx = inp[idx] if has_sp_gw else None
+            gw_ty = inp[idx + 1] if has_sp_gw else None
             du_o, dv_o = _compute_nonorographic_gwd_impl(
                 mesh, inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6],
                 qc_in, dt, n_phase_bins, q_v=qv_in, q_c=q_liq, q_i=q_ice,
+                sp_gw_tau_x=gw_tx, sp_gw_tau_y=gw_ty, k_sp_lid=k_sp_lid,
             )
             return [du_o, dv_o]
 
@@ -327,6 +392,7 @@ def compute_nonorographic_gwd(
     return _compute_nonorographic_gwd_impl(
         mesh, rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c, q_conv_c, dt, n_phase_bins,
         q_v=q_v, q_c=q_c, q_i=q_i,
+        sp_gw_tau_x=sp_gw_tau_x, sp_gw_tau_y=sp_gw_tau_y, k_sp_lid=k_sp_lid,
     )
 
 
@@ -345,6 +411,9 @@ def _compute_nonorographic_gwd_impl(
     q_v: torch.Tensor | None = None,
     q_c: torch.Tensor | None = None,
     q_i: torch.Tensor | None = None,
+    sp_gw_tau_x: torch.Tensor | None = None,
+    sp_gw_tau_y: torch.Tensor | None = None,
+    k_sp_lid: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     nz, n_cells = rho_d.shape
     dtype = rho_d.dtype
@@ -363,12 +432,13 @@ def _compute_nonorographic_gwd_impl(
     k_h = 2.0 * math.pi / max(NGWD_WAVELENGTH_M, 1.0e4)
     use_front = NGWD_FRONT_TAU0 > 0.0 and NGWD_FRONT_EFF > 0.0
     use_conv = q_conv_c is not None and NGWD_CONV_TAU0 > 0.0 and NGWD_CONV_EFF > 0.0
+    use_sp_lid = (sp_gw_tau_x is not None) and (sp_gw_tau_y is not None) and (k_sp_lid is not None)
 
-    if not use_front and not use_conv:
+    if not use_front and not use_conv and not use_sp_lid:
         z = torch.zeros_like(u_cell)
         return z, z
 
-    if can_use_crm_metal(rho_d) and nz <= 64 and n_bins <= 32:
+    if can_use_crm_metal(rho_d) and nz <= 64 and n_bins <= 32 and (use_front or use_conv):
         k_fr_idx = u_fr = v_fr = fr_active = None
         if use_front:
             k_fr_idx, th_fr, u_fr, v_fr = dispatch_ngwd_front_extract_metal(
@@ -378,7 +448,7 @@ def _compute_nonorographic_gwd_impl(
             ff = compute_frontogenesis_2d(mesh, th_fr, u_fr, v_fr)
             ff_ratio = (ff - NGWD_FRONT_THRESH) / max(NGWD_FRONT_THRESH, 1.0e-18)
             fr_active = torch.sigmoid(2.5 * ff_ratio) * (ff > 0.5 * NGWD_FRONT_THRESH).to(dtype)
-        return dispatch_ngwd_full_metal(
+        du_m, dv_m = dispatch_ngwd_full_metal(
             rho_d=rho_d, pres_c=pres_c, u_cell=u_cell, v_cell=v_cell,
             theta_m=theta_v, z_rel_c=z_rel_c, dz_c=dz_c, q_conv_c=q_conv_c,
             fr_active=fr_active, k_fr_idx=k_fr_idx, u_fr=u_fr, v_fr=v_fr,
@@ -387,6 +457,14 @@ def _compute_nonorographic_gwd_impl(
             front_tau0=NGWD_FRONT_TAU0, front_cw=NGWD_FRONT_CW, front_eff=NGWD_FRONT_EFF, dc=dc,
             conv_tau0=NGWD_CONV_TAU0, conv_qref=NGWD_CONV_QREF, conv_eff=NGWD_CONV_EFF,
         )
+        if use_sp_lid:
+            assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
+            du_lid, dv_lid = _deposit_sp_lid_gw_flux(
+                rho_d, theta_v, u_cell, v_cell, z_rel_c, dz_c, sp_gw_tau_x, sp_gw_tau_y, int(k_sp_lid), k_h,
+            )
+            du_m = torch.clamp(du_m + du_lid, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
+            dv_m = torch.clamp(dv_m + dv_lid, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
+        return du_m, dv_m
 
     # 1. Brunt-Vaisala frequency N at internal interfaces [Nz - 1, N_cells] using virtual theta_v
     dz_int = torch.clamp(z_rel_c[1:] - z_rel_c[:-1], min=10.0)
@@ -521,5 +599,12 @@ def _compute_nonorographic_gwd_impl(
     if use_conv:
         du_tot = du_tot + acc_all[idx_ax]
         dv_tot = dv_tot + acc_all[idx_ax + 1]
+    if use_sp_lid:
+        assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
+        du_lid, dv_lid = _deposit_sp_lid_gw_flux(
+            rho_d, theta_v, u_cell, v_cell, z_rel_c, dz_c, sp_gw_tau_x, sp_gw_tau_y, int(k_sp_lid), k_h,
+        )
+        du_tot = torch.clamp(du_tot + du_lid, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
+        dv_tot = torch.clamp(dv_tot + dv_lid, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
 
     return du_tot, dv_tot

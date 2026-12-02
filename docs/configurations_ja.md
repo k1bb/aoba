@@ -166,7 +166,7 @@ enable_superparam = true
 microphysics_scheme = "two_moment"
 re_liq_um = 10.0
 re_ice_um = 48.0
-cloud_sw_inhomog = 0.62
+cloud_sw_inhomog = 0.65
 
 ocean_mode = "ogcm_3d"
 ocean_glevel = 7                  # 軽量化する場合は 6 (55 km), ocean_nz = 32

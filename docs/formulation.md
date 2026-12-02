@@ -65,7 +65,7 @@ All fundamental constants reside in `src/aoba/constants.py` and the `[constants]
 | Symbol | Default Value | Unit | Physical Definition |
 | :--- | :--- | :--- | :--- |
 | $R_E$ | $6.371 \times 10^6$ | $\mathrm{m}$ | Mean planetary radius (`earth_radius`) |
-| $g$ | $9.79764$ | $\mathrm{m\ s^{-2}}$ | Surface gravitational acceleration (`gravity`) |
+| $g$ | $9.80665$ | $\mathrm{m\ s^{-2}}$ | Standard surface gravitational acceleration (`gravity`) |
 | $\Omega_E$ | $7.292115 \times 10^{-5}$ | $\mathrm{rad\ s^{-1}}$ | Reference sidereal rotation rate (`omega_earth`) |
 | $T_{\mathrm{day}}, N_{\mathrm{yr}}$ | $86400.0,\ 365.2425$ | $\mathrm{s},\ \mathrm{d}$ | Solar day length and tropical year duration |
 | $S_0, \varepsilon, e, \varpi$ | $1361.0,\ 23.44^\circ,\ 0.0167,\ 283.0^\circ$ | $\mathrm{W\ m^{-2}}, ^\circ, -, ^\circ$ | Solar constant, obliquity, eccentricity, longitude of perihelion |
@@ -434,7 +434,7 @@ A_{\mathrm{wv}}(y) &= \frac{2.9\,y}{(1 + 141.5\,y)^{0.635} + 5.925\,y}
 \end{aligned} \tag{4.10}
 $$
 
-Cloud shortwave optics combine Slingo (1989) liquid and Ebert & Curry (1992) ice parameterizations with the Cahalan et al. (1994) subgrid cloud inhomogeneity factor $\chi_{\mathrm{SW}}$ (default `cloud_sw_inhomog = 0.62`; $W$ is $\mathrm{LWP}$ or $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$ and $r_e$ is effective radius $[\mu\mathrm{m}]$):
+Cloud shortwave optics combine Slingo (1989) liquid and Ebert & Curry (1992) ice parameterizations with the Cahalan et al. (1994) subgrid cloud inhomogeneity factor $\chi_{\mathrm{SW}}$ (default `cloud_sw_inhomog = 0.65`; $W$ is $\mathrm{LWP}$ or $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$ and $r_e$ is effective radius $[\mu\mathrm{m}]$):
 
 $$
 \begin{aligned}
@@ -622,14 +622,13 @@ A final saturation adjustment updates $(T, q_v, q_c, q_i)$ and $\theta_m$.
 
 ### 5.4 Option 2: `microphysics_scheme = "two_moment"` (Aerosol-Aware 2-Moment KK00)
 
-Adds prognostic cloud-droplet and cloud-ice number mixing ratios $(n_c, n_i)\ [\mathrm{kg^{-1}}]$. Shared across both `two_moment` and `six_class_2m`, local 3D CCN activation $N_{\mathrm{act}}(z)$ combines wind-driven marine sea salt $N_{\mathrm{CCN,ocn}}$ (continental background $95\ \mathrm{cm^{-3}}$), local 3D hygroscopic prognostic aerosols $N_{\mathrm{CCN,aero}}(z)$ (sea salt, sulfate, and organic carbon; Section 10.4), local mineral dust mass concentration $D_{\mu\mathrm{g}} = 10^9\rho_d q_{\mathrm{dust}}\ [\mu\mathrm{g\ m^{-3}}]$, and updraft activation factor $f_{\mathrm{act}}$:
+Adds prognostic cloud-droplet and cloud-ice number mixing ratios $(n_c, n_i)\ [\mathrm{kg^{-1}}]$. Shared across both `two_moment` and `six_class_2m`, local 3D CCN activation $N_{\mathrm{act}}(z)$ uses multimodal Köhler supersaturation competition following Abdul-Razzak & Ghan (2000) across prognostic sea salt, sulfate, hydrophilic black carbon, organic carbon, and fine mineral dust modes ($S_{\max}$ diagnosed from resolved vertical velocity $w_+$), plus local mineral dust mass concentration $D_{\mu\mathrm{g}} = 10^9\rho_d q_{\mathrm{dust}}\ [\mu\mathrm{g\ m^{-3}}]$; when prognostic 3D aerosol tracers are inactive, wind-driven marine sea salt ($30 e^{0.055 U_{10}}$) and continental background ($95\ \mathrm{cm^{-3}}$) serve as fallback baselines:
 
 $$
 \begin{aligned}
-N_{\mathrm{CCN,ocn}} &= \operatorname{clamp}\!\big(30\,e^{0.055 U_{10}},\ 30,\ 140\big)\ [\mathrm{cm^{-3}}], \\
-N_{\mathrm{CCN,aero}}(z) &= \operatorname{clamp}\!\left(\rho_d\!\left[\frac{q_{\mathrm{SS}}}{5\times 10^{-15}} + \frac{q_{\mathrm{SO_4}}}{2\times 10^{-17}} + \frac{0.5\,q_{\mathrm{OC}}}{3\times 10^{-17}}\right]10^{-6},\ 0,\ 250\right)\ [\mathrm{cm^{-3}}], \\
-f_{\mathrm{act}} &= \left(\frac{w_+}{w_+ + 0.35}\right)^{0.45}, \\
-N_{\mathrm{act}} &= 10^6\,\operatorname{clamp}\!\left(\left[N_{\mathrm{base}} + N_{\mathrm{CCN,aero}} + 120\left(\frac{D_{\mu\mathrm{g}}}{10}\right)^{0.5}\right]f_{\mathrm{act}},\ 15,\ 450\right)\ [\mathrm{m^{-3}}]
+\frac{1}{S_{\max}^2} &= \sum_{m=1}^{4}\frac{1}{S_{\mathrm{crit},m}^2}\left[f_{1,m}\left(\frac{\zeta}{\eta_m}\right)^{3/2} + f_{2,m}\left(\frac{S_{\mathrm{crit},m}^2}{\eta_m + 3\zeta}\right)^{3/4}\right], \qquad f_{\mathrm{act},m} = \frac{1}{2}\operatorname{erfc}\!\left(-\frac{\ln(S_{\max}/S_{\mathrm{crit},m})}{\sqrt{2}\ln\sigma_m}\right), \\
+N_{\mathrm{CCN,aero}}(z, w_+) &= \sum_{m=1}^{4} N_m(z)\,f_{\mathrm{act},m}(S_{\max}), \\
+N_{\mathrm{act}} &= 10^6\,\operatorname{clamp}\!\left(N_{\mathrm{CCN,aero}}(z, w_+)\left[1 + 0.15\,\min\!\left(\frac{D_{\mu\mathrm{g}}}{10},\ 1\right)\right],\ 15,\ 450\right)\ [\mathrm{m^{-3}}]
 \end{aligned} \tag{5.9}
 $$
 
@@ -1268,13 +1267,19 @@ d_{\mathrm{frac}} &= \operatorname{clamp}\!\big(180\sqrt{C_{\mathrm{BC}}} + 3.5\
 \end{aligned} \tag{7.33}
 $$
 
-**CLM5 Canopy Interception, Dry Surface Layer (DSL) Resistance & $3\times 3$ Newton Energy Balance**: Canopy interception $f_{\mathrm{int}}$, maximum canopy water storage $W_{c,\max}$, wetted leaf fraction $f_{\mathrm{wet}}$ (CLM5 Eqs. 7.4, 7.12, 7.23), Kelvin soil-pore humidity $h_{\mathrm{soil}}$, and Swenson & Lawrence (2014; CLM5 Eqs. 5.72–5.81) DSL soil resistance $r_{\mathrm{soil}}$ ($d_{\mathrm{sl}} = 0.015\,\operatorname{clamp}(\dots, 0, 13)\ \mathrm{m} \le 195\ \mathrm{mm}$, tortuosity $\tau_{\mathrm{soil}}$, vapor diffusivity $D_{\mathrm{vap}}(T)$) are:
+**CLM5 Canopy Interception, Canopy Snow, Dry Surface Layer (DSL) Resistance & $3\times 3$ Newton Energy Balance**: Canopy liquid interception $f_{\mathrm{int}}$, maximum canopy water storage $W_{c,\max}$, wetted leaf fraction $f_{\mathrm{wet}}$ (CLM5 Eqs. 7.4, 7.12, 7.23), Kelvin soil-pore humidity $h_{\mathrm{soil}}$, and Swenson & Lawrence (2014; CLM5 Eqs. 5.72–5.81) DSL soil resistance $r_{\mathrm{soil}}$ ($d_{\mathrm{sl}} = 0.015\,\operatorname{clamp}(\dots, 0, 1)\ \mathrm{m} \le 15\ \mathrm{mm}$, tortuosity $\tau_{\mathrm{soil}}$, vapor diffusivity $D_{\mathrm{vap}}(T)$) are:
 
 $$
 \begin{aligned}
 f_{\mathrm{int}} &= \tanh(L_{\mathrm{exp}}), \qquad W_{c,\max} = 0.10\,L_{\mathrm{exp}}, \qquad f_{\mathrm{wet}} = \left(\frac{W_c}{W_{c,\max}}\right)^{2/3}, \\
 h_{\mathrm{soil}} &= \exp\!\left(\frac{\psi_0 g}{R_v T_{s,0}}\right), \qquad r_{\mathrm{soil}} = \frac{d_{\mathrm{sl}}}{D_{\mathrm{vap}}(T_{s,0})\,\tau_{\mathrm{soil}}}
 \end{aligned} \tag{7.34}
+$$
+
+Canopy snow storage $W_{\mathrm{sn,can}}$ intercepts snowfall ($W_{\mathrm{sn,cap}} = 4.0\,L_{\mathrm{exp}}\ [\mathrm{kg\ m^{-2}}]$; Niu & Yang, 2004) and unloads to the ground snowpack at timescale $\tau_{\mathrm{unl}} = 2\ \mathrm{d}$ above $271.15\ \mathrm{K}$ ($14\ \mathrm{d}$ below):
+
+$$
+W_{\mathrm{sn,mid}} = W_{\mathrm{sn,can}}^n + f_{\mathrm{int,sn}} P_{\mathrm{snow}}\Delta t, \qquad U_{\mathrm{sn}} = \max(W_{\mathrm{sn,mid}} - W_{\mathrm{sn,cap}}, 0) + \min(W_{\mathrm{sn,mid}}, W_{\mathrm{sn,cap}})\big(1 - e^{-\Delta t/\tau_{\mathrm{unl}}}\big) \tag{7.34b}
 $$
 
 Under-canopy aerodynamic resistance $r_{d,\mathrm{uc}}$ and leaf boundary-layer conductances $(g_{b,\mathrm{sun}}, g_{b,\mathrm{sh}})$ couple sunlit leaf ($T_{\mathrm{sun}}$), shaded leaf ($T_{\mathrm{sh}}$), and ground ($T_{\mathrm{gnd}}$) temperatures with canopy air $(T_{\mathrm{af}}, q_{\mathrm{af}})$, stomatal conductance, and emergent canopy biomass plus canopy-airspace heat capacity $C_{\mathrm{can}}(L_{\mathrm{exp}}, h_{\mathrm{exp}})$ (Swenson et al., 2019; Bonan, 2019) via a $3\times 3$ cofactor-Jacobian implicit Newton solver (`LAND_EB_ITERATIONS = 3`):
@@ -1292,33 +1297,39 @@ $$
 \alpha = \frac{C_x\,U_{\mathrm{eff}}\,\Delta t}{2\max(z_{\mathrm{ref,rel}},\ 5\ \mathrm{m})}, \qquad C_{x,\mathrm{eff}} = \frac{C_x}{\sqrt{1 + (\alpha / \alpha_{\max})^2}} \tag{7.35b}
 $$
 
-The canopy heat storage $S_{\mathrm{can}} = c_{\mathrm{sun}}(T_{\mathrm{sun}}^{n+1} - T_{\mathrm{sun}}^n) + c_{\mathrm{sh}}(T_{\mathrm{sh}}^{n+1} - T_{\mathrm{sh}}^n)$ is subtracted from the net surface energy residual when forming the soil heat flux $G_{\mathrm{soil}} = \mathrm{SW}_{\mathrm{abs}} + \mathrm{LW}_\downarrow - \mathrm{LW}_\uparrow - \mathrm{SHF} - \mathrm{LHF} - Q_{\mathrm{melt}} - S_{\mathrm{can}}$, ensuring exact land–canopy–soil energy conservation. During snowmelt, $T_{\mathrm{gnd}}$ is clamped at $273.15\ \mathrm{K}$ with excess energy routed conservatively to melt; snowpack exceeding $S_{\max} = 1000\ \mathrm{kg\ m^{-2}}$ calves as glacial runoff while recording climatic surface mass balance $\mathrm{SMB}$.
+The canopy heat storage $S_{\mathrm{can}} = c_{\mathrm{sun}}(T_{\mathrm{sun}}^{n+1} - T_{\mathrm{sun}}^n) + c_{\mathrm{sh}}(T_{\mathrm{sh}}^{n+1} - T_{\mathrm{sh}}^n)$ is subtracted from the net surface energy residual when forming the soil heat flux $G_{\mathrm{soil}} = \mathrm{SW}_{\mathrm{abs}} + \mathrm{LW}_\downarrow - \mathrm{LW}_\uparrow - \mathrm{SHF} - \mathrm{LHF} - Q_{\mathrm{melt}} - S_{\mathrm{can}}$. Whenever moisture caps limit canopy interception evaporation ($E_{\mathrm{int}} < E_{\mathrm{int}}^+$), root transpiration ($E_{\mathrm{tr}} < E_{\mathrm{tr}}^+$), soil evaporation ($E_{\mathrm{soil}} < E_{\mathrm{soil}}^+$), or snow sublimation ($E_{\mathrm{sn}} < E_{\mathrm{sn}}^+$), the clamped latent enthalpy deficit is redirected conservatively into sensible heat flux $\mathrm{SHF}$ while evaluating interception enthalpy consistently at $\lambda_{\mathrm{int}} \in \{L_{v0}, L_{s0}\}$:
 
-**Dynamic Root Depth, 5-Layer Implicit Richards Hydrology & Enthalpy-Conserving Freeze–Thaw Conduction**: Across 5 universal-loam layers ($0.05, 0.15, 0.40, 0.80, 1.60\ \mathrm{m}$; $w_{\mathrm{sat}} = 0.43$, $\psi_s = -0.20\ \mathrm{m}$, $b = 5.39$, $K_{\mathrm{sat}} = 7.0\times 10^{-6}\ \mathrm{m\ s^{-1}}$), dynamic rooting depth $z_{\mathrm{root}}$, ice-impedance factor $f_{\mathrm{ice}}$ (Swenson et al., 2012; CLM5 Eq. 7.89), and saturated/frozen surface-runoff fraction $f_{\mathrm{sat}}$ are:
+$$
+\Delta \mathrm{SHF} = \lambda_{\mathrm{int}}\big(E_{\mathrm{int}}^+ - E_{\mathrm{int}}\big) + L_{v0}\big(E_{\mathrm{tr}}^+ - E_{\mathrm{tr}} + E_{\mathrm{soil}}^+ - E_{\mathrm{soil}}\big) + L_{s0}\big(E_{\mathrm{sn}}^+ - E_{\mathrm{sn}}\big) \tag{7.35c}
+$$
+
+During snowmelt, $T_{\mathrm{gnd}}$ is clamped at $273.15\ \mathrm{K}$ with excess energy routed conservatively to melt; snowpack exceeding $S_{\max} = 1000\ \mathrm{kg\ m^{-2}}$ calves as glacial runoff while recording climatic surface mass balance $\mathrm{SMB}$.
+
+**Dynamic Root Depth, Organic Peat, 5-Layer Implicit Richards Hydrology, Unconfined Aquifer & Deep Bedrock Conduction**: Across 5 vertical soil layers ($0.05, 0.15, 0.40, 0.80, 1.60\ \mathrm{m}$), organic peat fraction $f_{\mathrm{org},k} = \operatorname{clamp}(C_{s,k}/(130\,\Delta z_k), 0, 0.85)$ blends mineral loam ($w_{\mathrm{sat}} = 0.43, b = 5.39, K_{\mathrm{sat}} = 7.0\times 10^{-6}\ \mathrm{m\ s^{-1}}$) with organic matter ($w_{\mathrm{sat,org}} = 0.90, b_{\mathrm{org}} = 2.7, K_{\mathrm{sat,org}} = 10^{-4}\ \mathrm{m\ s^{-1}}$; Lawrence & Slater, 2008). Dynamic rooting depth $z_{\mathrm{root}}$, ice-impedance factor $f_{\mathrm{ice}}$ (Swenson et al., 2012; CLM5 Eq. 7.89), and saturated/frozen surface-runoff fraction $f_{\mathrm{sat}}$ are:
 
 $$
 \begin{aligned}
 z_{\mathrm{root}} &= \operatorname{clamp}\!\left(\frac{S_R}{\rho_w(\theta_{\mathrm{fc}} - \theta_{\mathrm{wp}})},\ 0.15,\ 3.0\right)\ [\mathrm{m}], \\
-f_{\mathrm{ice}} &= 10^{-6\,w_i/w_{\mathrm{sat}}}, \qquad f_{\mathrm{sat}} = (1 - f_{\mathrm{ice},0}) + f_{\mathrm{ice},0}\,s_0^4
+f_{\mathrm{ice}} &= 10^{-6\,w_i/w_{\mathrm{sat},k}}, \qquad f_{\mathrm{sat}} = (1 - f_{\mathrm{ice},0}) + f_{\mathrm{ice},0}\,s_0^4
 \end{aligned} \tag{7.36}
 $$
 
-Linearized implicit tridiagonal Richards transport with bottom gravitational drainage ($q_{\mathrm{drain}} = K_{\mathrm{bot}}$) advances liquid soil moisture:
+Linearized implicit tridiagonal Richards transport feeds bottom gravitational drainage ($q_{\mathrm{drain}} = K_{\mathrm{bot}}$) into a bounded unconfined groundwater aquifer reservoir $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$ (Niu et al., 2007) that releases subsurface baseflow $q_{\mathrm{sub}}$ exponentially at $\tau_{\mathrm{bf}} = 30\ \mathrm{d}$:
 
 $$
 \begin{aligned}
-\frac{\partial \theta_\ell}{\partial t} &= \frac{\partial}{\partial z}\left[f_{\mathrm{ice}} K_{\mathrm{sat}}\left(\frac{\theta_\ell}{w_{\mathrm{sat}}}\right)^{2b+3}\left(\frac{\partial \psi(\theta_\ell)}{\partial z} + 1\right)\right] - S_{\mathrm{root}}, \\
-\psi(\theta_\ell) &= \psi_s\left(\frac{\theta_\ell}{w_{\mathrm{sat}}}\right)^{-b}
+\frac{\partial \theta_\ell}{\partial t} &= \frac{\partial}{\partial z}\left[f_{\mathrm{ice}} K_{\mathrm{sat},k}\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{2b_k+3}\left(\frac{\partial \psi(\theta_\ell)}{\partial z} + 1\right)\right] - S_{\mathrm{root}}, \qquad \psi(\theta_\ell) = \psi_s\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{-b_k}, \\
+W_{\mathrm{aq,mid}} &= W_{\mathrm{aq}}^n + q_{\mathrm{drain}}\Delta t, \qquad q_{\mathrm{sub}} = \frac{\max(W_{\mathrm{aq,mid}} - W_{\mathrm{aq},\max}, 0) + \min(W_{\mathrm{aq,mid}}, W_{\mathrm{aq},\max})(1 - e^{-\Delta t/\tau_{\mathrm{bf}}})}{\Delta t}
 \end{aligned} \tag{7.37}
 $$
 
-Soil heat conduction conserves layer internal energy $U_k$ across the $0^\circ\mathrm{C}$ zero-curtain phase transition (SCALE-RM Sec. 8.7.1; MATSIRO6 Ch. 10) before integrating implicit 5-layer Fourier diffusion with moisture/ice-dependent thermal conductivity $\kappa_{s,k}$:
+Soil heat conduction conserves layer internal energy $U_k$ across the $0^\circ\mathrm{C}$ zero-curtain phase transition (SCALE-RM Sec. 8.7.1; MATSIRO6 Ch. 10) with peat-blended dry heat capacity $C_{\mathrm{dry},k}$ ($\mathrm{J\ m^{-3}\ K^{-1}}$) and thermal conductivity $\kappa_{\mathrm{dry},k}$ ($\mathrm{W\ m^{-1}\ K^{-1}}$), coupled implicitly at the bottom boundary to a $5\ \mathrm{m}$ deep bedrock thermal slab ($C_{\mathrm{deep}} = 1.0\times 10^7\ \mathrm{J\ m^{-2}\ K^{-1}}$, $\kappa_{\mathrm{deep}} = 2.5\ \mathrm{W\ m^{-1}\ K^{-1}}$):
 
 $$
 \begin{aligned}
-C_{\mathrm{vol},k} &= 1.26\times 10^6 + c_\ell\rho_w w_{\ell,k} + c_i\rho_i w_{i,k}, \\
-U_k &= C_{\mathrm{vol},k}(T_{s,k} - T_0) - L_{f0}\rho_i w_{i,k}, \\
-\kappa_{s,k} &= 0.30\left[1 + 5.5\tanh\!\left(\frac{w_{\ell,k} + w_{i,k}}{0.25}\right)\right] + 0.8\,w_{i,k}
+C_{\mathrm{vol},k} &= (1 - f_{\mathrm{org},k})\,1.26\times 10^6 + f_{\mathrm{org},k}\,0.58\times 10^6 + c_\ell\rho_w w_{\ell,k} + c_i\rho_i w_{i,k}, \\
+\kappa_{s,k} &= \big[(1 - f_{\mathrm{org},k})\,0.30 + f_{\mathrm{org},k}\,0.05\big]\left[1 + 5.5\tanh\!\left(\frac{w_{\ell,k} + w_{i,k}}{0.25}\right)\right] + 0.8\,w_{i,k}, \\
+T_{\mathrm{deep}}^{n+1} &= T_{\mathrm{deep}}^n + \frac{\kappa_{\mathrm{bot}}\,\Delta t / \Delta z_{\mathrm{bot}}}{C_{\mathrm{deep}} + \kappa_{\mathrm{bot}}\,\Delta t / \Delta z_{\mathrm{bot}}}\big(T_{s,4}^{n+1} - T_{\mathrm{deep}}^n\big)
 \end{aligned} \tag{7.38}
 $$
 
@@ -1631,6 +1642,12 @@ $$
 \end{aligned} \tag{8.12}
 $$
 
+3. **Resolved SP-CRM lid wave-flux handoff (`k > k_top,CRM`)**: When an embedded CRM runs with a truncated lid (`crm_z_top < z_top`), resolved nonhydrostatic vertical momentum fluxes $(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = -\overline{\rho u' w'}$ beneath the sponge base propagate conservatively upward above $k_{\mathrm{top,CRM}}$ using Lindzen wave-breaking saturation:
+
+$$
+(\tau_{x,\mathrm{lid}}, \tau_{y,\mathrm{lid}}) = -\overline{\rho_d(\mathbf{u}' w')}\big|_{k_{\mathrm{lid}}}, \qquad \tau_{\mathrm{sat,lid},k} = \frac{\rho_{w,k}}{N_{w,k}}\,|c_{\mathrm{lid}} - u_{w,k}|^3 \tag{8.12b}
+$$
+
 ### 8.6 Superparameterization Coupling & Standalone Global CRM Mode (`src/aoba/coupled_model.py`)
 
 When `enable_superparam = true`, the embedded CRM integrates `n_crm_dyn_substeps` steps (default $12\times 60\ \mathrm{s}$) forced by host large-scale tendencies $(\partial\theta_m/\partial t)_{\mathrm{LS}}$ and $(\partial q_n/\partial t)_{\mathrm{LS}}$, then synchronizes back to the host via **exact mass-weighted averaging** that eliminates thermodynamic ratcheting drift, projects domain-mean CRM wind increments onto host edges via Eq. (2.6), and diagnoses convective heating $Q_{\mathrm{conv}}$ for the next Beres gravity-wave step:
@@ -1724,12 +1741,13 @@ where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mat
 
 ### 9.2 Sea-Surface Albedo, Mixed-Layer Heat Budget & Thermodynamic Sea Ice with Leads (`src/aoba/surface.py`)
 
-Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), and snow cover over sea ice $f_{\mathrm{sn,ice}}$ (modulating VIS $0.72\to 0.90$ and NIR $0.42\to 0.70$ albedos) are:
+Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and prognostic bare-ice melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.65]$ ($\tau_{\mathrm{drain}} = 7\ \mathrm{d}$ below $271.65\ \mathrm{K}$; Perovich et al., 2002; blending VIS $0.72\to 0.27$ and NIR $0.42\to 0.08$ over bare ice, then snow VIS $0.90$ / NIR $0.70$) are:
 
 $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
-f_i &= \operatorname{clamp}\!\left(\sqrt{\frac{m_{\mathrm{ice}}}{450}},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15}\right)
+f_i &= \operatorname{clamp}\!\left(\sqrt{\frac{m_{\mathrm{ice}}}{450}},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
+f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{150},\ 0,\ 0.65\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
 \end{aligned} \tag{9.1}
 $$
 
@@ -1805,7 +1823,7 @@ K_{v,\mathrm{tot}}(z) &= K_{v,\mathrm{bg}}(z) + \min\!\left(\frac{0.0667\,E_{\ma
 \end{aligned} \tag{9.5}
 $$
 
-4. **3D Baroclinic WS-RK3 Momentum + Split-Explicit Barotropic Free Surface (Ringler et al., 2010, 2013; Griffies & Hallberg, 2000; Shchepetkin & McWilliams, 2005)**: 3D baroclinic momentum advances in vector-invariant form via 3-stage WS-RK3 with energy-conserving TRiSK vorticity flux $-(\zeta + f)\hat{\mathbf{k}}\times\mathbf{u}_o$, Voronoi kinetic-energy Bernoulli gradient $-\nabla K$, wet-masked scale-selective 4th-order biharmonic hyperviscosity $-\nu_4\nabla^4\mathbf{u}_o$ paired with a weak residual Laplacian Munk floor $A_h\nabla^2\mathbf{u}_o$ ($\delta_{M4} = 0.65\,\Delta c_{\min}$, $\delta_{M2} = 0.25\,\Delta c_{\min}$, CFL-capped for stability across arbitrary mesh resolutions), semi-implicit Rayleigh and quadratic bottom drag ($C_{d,\mathrm{bot}} = 2.5\times 10^{-3}$), and implicit vertical viscosity (Thomas tridiagonal). The 2D barotropic free-surface mode $(u_{\mathrm{bt}}, \eta)$ forced by depth-averaged tendency $F_{\mathrm{baro}}$ is integrated over up to 192 sub-cycles (fused Metal/CUDA kernel) with zero-steady-drag fast-fluctuation damping acting exclusively on departures from the sub-cycle anchor velocity $(u_{\mathrm{bt}} - u_{\mathrm{bt}}^{\mathrm{bar}})$ to eliminate boxcar resonance without damping geostrophic currents, after which time-averaged $\bar{u}_{\mathrm{bt}}$ replaces the depth-mean component of the 3D velocity:
+4. **3D Baroclinic WS-RK3 Momentum + Split-Explicit Barotropic Free Surface (Ringler et al., 2010, 2013; Griffies & Hallberg, 2000; Shchepetkin & McWilliams, 2005)**: Surface atmospheric wind stress (attenuated by $1 - 0.85 f_i$ under pack ice when non-EVP coupling is active) is distributed conservatively over the upper $20\ \mathrm{m}$ depth using thickness-weighted overlap weights $w_{\tau,k} = \Delta z_{\mathrm{ov},k} / \min(H_e, 20\ \mathrm{m})$ to keep peak equatorial surface stress realistic on fine vertical surface layers ($h_0 = 2\text{–}5\ \mathrm{m}$). 3D baroclinic momentum advances in vector-invariant form via 3-stage WS-RK3 with energy-conserving TRiSK vorticity flux $-(\zeta + f)\hat{\mathbf{k}}\times\mathbf{u}_o$, Voronoi kinetic-energy Bernoulli gradient $-\nabla K$, wet-masked scale-selective 4th-order biharmonic hyperviscosity $-\nu_4\nabla^4\mathbf{u}_o$ paired with a weak residual Laplacian Munk floor $A_h\nabla^2\mathbf{u}_o$ ($\delta_{M4} = 0.65\,\Delta c_{\min}$, $\delta_{M2} = 0.25\,\Delta c_{\min}$, CFL-capped for stability across arbitrary mesh resolutions), semi-implicit Rayleigh and quadratic bottom drag ($C_{d,\mathrm{bot}} = 2.5\times 10^{-3}$), and implicit vertical viscosity (Thomas tridiagonal). The 2D barotropic free-surface mode $(u_{\mathrm{bt}}, \eta)$ forced by depth-averaged tendency $F_{\mathrm{baro}}$ is integrated over up to 192 sub-cycles (fused Metal/CUDA kernel) with zero-steady-drag fast-fluctuation damping acting exclusively on departures from the sub-cycle anchor velocity $(u_{\mathrm{bt}} - u_{\mathrm{bt}}^{\mathrm{bar}})$ to eliminate boxcar resonance without damping geostrophic currents, after which time-averaged $\bar{u}_{\mathrm{bt}}$ replaces the depth-mean component of the 3D velocity:
 
 $$
 \begin{aligned}
@@ -1827,10 +1845,10 @@ u_{\mathrm{GM},k} &= -\frac{\Psi_{k+1/2} - \Psi_{k-1/2}}{h_{e,k}}, \qquad h^*_k 
 \end{aligned} \tag{9.7}
 $$
 
-To decouple dynamic barotropic circulation from global mean-drift accumulation in `float32` Boussinesq coordinates, the wet-ocean area-weighted global mean free-surface elevation $\overline{\eta}_{\mathrm{ocn}}$ is removed at every step while net surface freshwater and coastal runoff/calving fluxes integrate into a Kahan-compensated global eustatic sea-level state $\eta_{\mathrm{eust}}$:
+To decouple dynamic barotropic circulation from global mean-drift accumulation in `float32` Boussinesq coordinates, the wet-ocean area-weighted global mean free-surface elevation $\overline{\eta}_{\mathrm{ocn}}$ is removed at every step while net surface freshwater and coastal runoff/calving fluxes integrate into a Kahan-compensated global eustatic sea-level state $\eta_{\mathrm{eust}}$, complemented by the global thermosteric sea-level anomaly diagnostic `zostoga`:
 
 $$
-\eta \leftarrow \eta - \overline{\eta}_{\mathrm{ocn}}, \qquad \Delta\eta_{\mathrm{eust}} = \frac{\overline{(R_{\mathrm{coast}} + P - E)}_{\mathrm{ocn}}\,\Delta t}{\rho_{\mathrm{sw}}} \tag{9.7b}
+\eta \leftarrow \eta - \overline{\eta}_{\mathrm{ocn}}, \qquad \Delta\eta_{\mathrm{eust}} = \frac{\overline{(R_{\mathrm{coast}} + P - E)}_{\mathrm{ocn}}\,\Delta t}{\rho_{\mathrm{sw}}}, \qquad \mathrm{zostoga} = -\frac{1}{\rho_0 A_{\mathrm{ocn}}}\int_{V_{\mathrm{ocn}}}\big(\rho(T, S, z) - \bar{\rho}_0\big)\,dV \tag{9.7b}
 $$
 
 When EVP is disabled, a fallback free-drift plus plastic-ridging sea-ice transport (`step_seaice_drift_voronoi`) is available.
@@ -1850,7 +1868,7 @@ where $T_{\mathrm{SST}}(t)$ is the interpolated sea-surface temperature and $\ma
 
 ### 9.5 Independent Fine Ocean Grid Coupling (`ocean_glevel > glevel`) & Current-Relative Wind (`src/aoba/ocean_coupler.py`)
 
-For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 40\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$, with physical seawater SST $T_{\mathrm{next}}$ clamped to $[T_{f,\mathrm{ocn}}, 313.15\ \mathrm{K}]$. When 3D OGCM is coupled with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
+For each fine ocean cell $j$ mapped to parent atmospheric cell $p(j) = \arg\max_i(\mathbf{x}_{\mathrm{ocn},j}\cdot\mathbf{x}_{\mathrm{atm},i})$, ocean-to-atmosphere fields use exact wet-area-weighted averaging, atmosphere-to-ocean intensive fluxes are directly gathered, and extensive runoff/river fluxes apply global-integral conservation scaling. Surface heating and ice-mass changes from the coarse atmospheric step are combined into an exact total water+ice enthalpy increment $\Delta E_{\mathrm{atm}} = \rho_{\mathrm{sw}} c_{p,\mathrm{sw}} h_{\mathrm{ml,atm}}\,\Delta T_{\mathrm{ml,atm}} - L_{f0}\,\Delta m_{\mathrm{ice,atm}}$ (`apply_atm_surface_increments_to_ocn_sfc`), remapped onto each fine ocean cell via a Barth–Jespersen limited least-squares tangent-plane linear gradient $\Delta E_{\mathrm{atm},p(j)} + \phi_i(\nabla_t \Delta E_{\mathrm{atm}})_{p(j)}\cdot(\mathbf{x}_j - \mathbf{x}_{p(j)})$, globally corrected by a uniform wet-ocean offset $\delta E_{\mathrm{coast}}$ so total air–sea enthalpy transfer closes identically across mismatched coarse-atmosphere and fine-ocean coastlines, and partitioned on each fine ocean cell $j$ at its local salinity-dependent freezing point $T_f(S_j)$ (so fine warm open-ocean cells and fine ice-covered cells beneath one mixed coarse cell conserve exact enthalpy without artificial sea-ice ratcheting), accompanied by a strictly zero-sum per-parent-cell linearized bulk air–sea thermal feedback ($\lambda_{\mathrm{as}} = 15\ \mathrm{W\ m^{-2}\ K^{-1}}$; Haney, 1971; Barnier et al., 1995; Ma et al., 2016) relative to each parent cell's own area-weighted ocean temperature $\bar{T}_{\mathrm{ocn},p(j)}$, with physical seawater SST $T_{\mathrm{next}}$ clamped to $[T_{f}(S_j), 313.15\ \mathrm{K}]$. When 3D OGCM is coupled with `enable_current_rel_wind = true`, air–sea fluxes use the current-relative wind $\mathbf{U}_{\mathrm{rel}}$ (Renault et al., 2016):
 
 $$
 \begin{aligned}
@@ -2005,7 +2023,7 @@ $$
 
 Pair-conservative implicit vertical PBL mixing over the lowest six layers ($h_{\mathrm{PBL}} = 1500\ \mathrm{m}$) and exponential stratospheric heterogeneous loss from volcanic sulfate surface-area density $\mathrm{SAD}$ (Solomon et al., 1996) follow immediately.
 
-When `enable_strat_ch4_h2o = true`, atmospheric water vapor includes stratospheric methane oxidation ($\mathrm{CH}_4 + 2\,\mathrm{O}_2 \to \mathrm{CO}_2 + 2\,\mathrm{H}_2\mathrm{O}$ above $100\ \mathrm{hPa}$, $\tau_{\mathrm{ox}} = 180\ \mathrm{d}$) and upper-mesospheric Lyman-$\alpha$ photolysis ($p < 20\ \mathrm{Pa}$, $\tau_{\mathrm{phot}} = 30\ \mathrm{d}$; Brasseur & Solomon, 2005; Remsberg et al., 2018), applied via temperature-preserving moist potential temperature scaling into both the host atmosphere and embedded CRM ($M_v/M_d = 18.01528/28.9647$):
+When `enable_strat_ch4_h2o = true`, atmospheric water vapor includes sunlit stratospheric methane oxidation ($\mathrm{CH}_4 + 2\,\mathrm{O}_2 \to \mathrm{CO}_2 + 2\,\mathrm{H}_2\mathrm{O}$ restricted above the tropical cold-point to $p < 65\ \mathrm{hPa}$, weighted by daytime zenith gate $f_{\mathrm{sun}}(\mu_0)$ and applied solely as a dry-air hydration source $\max(q_{v,\mathrm{eq}}^{\mathrm{strat}} - q_v, 0)$ to preserve the stratospheric tape-recorder amplitude; $\tau_{\mathrm{ox}} = 180\ \mathrm{d}$) and upper-mesospheric Lyman-$\alpha$ photolysis ($p < 20\ \mathrm{Pa}$, $\tau_{\mathrm{phot}} = 30\ \mathrm{d}$; Brasseur & Solomon, 2005; Remsberg et al., 2018), applied via temperature-preserving moist potential temperature scaling into both the host atmosphere and embedded CRM ($M_v/M_d = 18.01528/28.9647$):
 
 $$
 \begin{aligned}
@@ -2087,13 +2105,16 @@ $$
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Sea Salt (SS) | $4\times 10^{-3}$ | $5\times 10^{-3}$ | $0.80$ | $1500$ | $0.52$ | $4.5$ | $0.99$ | $0.76$ | $80$ |
 | Sulfate ($\mathrm{SO}_4$) | $4\times 10^{-4}$ | $1.5\times 10^{-3}$ | $0.60$ | $3800$ | $0.40$ | $3.2$ | $0.99$ | $0.70$ | $120$ |
-| Black Carbon (BC) | $2\times 10^{-4}$ | $1.0\times 10^{-3}$ | $0.30$ | $10000$ | $0.00$ | $1.0$ | $0.25$ | $0.35$ | $450$ |
+| Black Carbon (BC) | $2\times 10^{-4}$ | $1.0\times 10^{-3}$ | $0.30$ | $10000$ | $0.00$ | $1.0$ | $0.25$ | $0.35$ | $75$ |
 | Organic Carbon (OC/SOA) | $2\times 10^{-4}$ | $1.0\times 10^{-3}$ | $0.50$ | $3200$ | $0.20$ | $1.9$ | $0.92$ | $0.70$ | $180$ |
 
-Hygroscopic water uptake scales shortwave extinction for sea salt, sulfate, and organic carbon via $f_i(\mathrm{RH})$ (Chin et al., 2002; Tang & Munkelwitz, 1994), adding pure scattering ($g_w = 0.78$) while holding dry absorption constant:
+Hygroscopic water uptake scales shortwave extinction for sea salt, sulfate, and organic carbon via $f_i(\mathrm{RH})$ (Chin et al., 2002; Tang & Munkelwitz, 1994), adding pure scattering ($g_w = 0.78$) while holding dry absorption constant, while hydrophobic freshly emitted wildfire BC ($f_{\mathrm{BC,phil},0} = 0.20$) ages exponentially toward hydrophilic aerosol ($\tau_{\mathrm{age}} = 1.5\ \mathrm{d}$) and tropospheric wet scavenging weights local precipitation flux $P_{\mathrm{col}}(z)$ vertically by the convective-cloud scavenging profile $\exp(-4 u_z^2)(1 - u_z)$ ($u_z = \operatorname{clamp}(z / 12\ \mathrm{km}, 0, 1)$):
 
 $$
-f_i(\mathrm{RH}) = \operatorname{clamp}\!\left(\big(1 - \operatorname{clamp}(\mathrm{RH},\ 0,\ 0.95)\big)^{-\gamma_i},\ 1.0,\ f_{\max,i}\right), \qquad \tau_{\mathrm{ext},i} = \rho_d\Delta z\,q_i\,\mathrm{MEE}_{550,\mathrm{dry},i}\,f_i(\mathrm{RH}) \tag{10.4a}
+\begin{aligned}
+f_i(\mathrm{RH}) &= \operatorname{clamp}\!\left(\big(1 - \operatorname{clamp}(\mathrm{RH},\ 0,\ 0.95)\big)^{-\gamma_i},\ 1.0,\ f_{\max,i}\right), \qquad \tau_{\mathrm{ext},i} = \rho_d\Delta z\,q_i\,\mathrm{MEE}_{550,\mathrm{dry},i}\,f_i(\mathrm{RH}), \\
+f_{\mathrm{BC,phil}}^{n+1} &= 1 - (1 - f_{\mathrm{BC,phil}}^n)\,e^{-\Delta t / \tau_{\mathrm{age}}}, \qquad \alpha_{\mathrm{wet,BC,eff}} = f_{\mathrm{BC,phil}}\,\alpha_{\mathrm{wet,BC}}
+\end{aligned} \tag{10.4a}
 $$
 
 Wildfire BC and OC emissions are lofted uniformly across $[0, z_{\mathrm{plume}}]$ according to Byram fireline intensity $I_B\ [\mathrm{kW\ m^{-1}}]$ (Freitas et al., 2007; Val Martin et al., 2012), while biogenic SOA enters the lowest layer:

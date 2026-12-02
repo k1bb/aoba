@@ -135,6 +135,13 @@ EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [
 MC_SEAICE_CRIT: float = 450.0      # Critical sea-ice mass for 100% ice cover (~0.49 m) [kg m^-2]
 ALB_SEAICE_VIS: float = 0.72       # Bare sea-ice visible albedo [-] (Semtner, 1976; Ebert & Curry, 1993)
 ALB_SEAICE_NIR: float = 0.42       # Bare sea-ice near-IR albedo [-]
+ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
+ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
+W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
+TAU_BASEFLOW_S: float = 30.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
+DZ_DEEP_BEDROCK: float = 5.0       # Deep thermal bedrock slab thickness beneath 5-layer soil [m]
+CS_DEEP_BEDROCK: float = 2.0e6     # Volumetric heat capacity of deep bedrock [J m^-3 K^-1]
+KAPPA_DEEP_BEDROCK: float = 2.5    # Thermal conductivity of deep bedrock [W m^-1 K^-1]
 
 # Surface type codes derived algebraically from Earth2014 (Hirt & Rexer, 2015)
 SURF_OCEAN: int = 0                # Open ocean / shelf water (SUR - TBI > 0)
@@ -187,6 +194,14 @@ class SurfaceState:
     # Optional LULCC cropland/pasture fractions mirrored from maml_land [-]
     f_crop: torch.Tensor | None = None
     f_pasture: torch.Tensor | None = None
+    # Prognostic surface-ocean salinity [psu] & sea-ice melt-pond fraction [-]
+    s_ocean_ml: torch.Tensor | None = None
+    f_pond: torch.Tensor | None = None
+    # Prognostic canopy snow [kg m^-2], deep bedrock temperature [K], aquifer storage [mm], & peat fraction [-]
+    w_snow_canopy: torch.Tensor | None = None
+    t_soil_deep: torch.Tensor | None = None
+    w_aquifer_mm: torch.Tensor | None = None
+    f_org_soil: torch.Tensor | None = None
 
     def invalidate_surface_type_caches(self) -> None:
         """Invalidate cached int32 surface-type device buffers & CUDA Graph epoch after ice-sheet/topography changes."""
@@ -321,6 +336,16 @@ def init_surface_state(
         t_leaf_sh=t_land0.clone(),
         t_gnd_skin=t_land0.clone(),
         t_seaice_layers=torch.full((3,) + shape, C.T_FREEZE_OCEAN, device=dev, dtype=f_dtype),
+        s_ocean_ml=torch.full(shape, 34.7, device=dev, dtype=f_dtype),
+        f_pond=torch.zeros(shape, device=dev, dtype=f_dtype),
+        w_snow_canopy=torch.zeros(shape, device=dev, dtype=f_dtype),
+        t_soil_deep=t_land0.clone(),
+        w_aquifer_mm=torch.where(
+            surf_type == SURF_LAND,
+            torch.full(shape, 400.0, device=dev, dtype=f_dtype),
+            torch.zeros(shape, device=dev, dtype=f_dtype),
+        ),
+        f_org_soil=torch.zeros((N_SOIL_LAYERS,) + shape, device=dev, dtype=f_dtype),
     )
 
 
@@ -477,6 +502,7 @@ def compute_surface_albedos(
             dust_snow=sfc.dust_snow,
             f_crop=sfc.f_crop,
             f_pasture=sfc.f_pasture,
+            f_pond=sfc.f_pond,
             consts=(
                 float(ALB_SNOW_VIS_NEW),
                 float(ALB_SNOW_NIR_NEW),
@@ -567,9 +593,13 @@ def compute_surface_albedos(
         torch.zeros_like(mu0),
     )
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
-    f_sn_ice = torch.tanh(torch.clamp(sfc.swe_seaice, min=0.0) / 15.0)
-    ice_vis = ((1.0 - f_sn_ice) * ALB_SEAICE_VIS + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
-    ice_nir = (1.0 - f_sn_ice) * ALB_SEAICE_NIR + f_sn_ice * ALB_SNOW_NIR_NEW
+    swe_on_ice = torch.clamp(sfc.swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
+    f_sn_ice = torch.tanh(swe_on_ice / 15.0)
+    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.65) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
+    bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
+    bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
+    ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
+    ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * ALB_SNOW_NIR_NEW
 
     o_vis_dir = (1.0 - f_ice) * ocn_dir + f_ice * ice_vis
     o_vis_dif = (1.0 - f_ice) * ocn_dif + f_ice * ice_vis
@@ -652,13 +682,24 @@ def _soil_thermo_core(
     dz: torch.Tensor,
     dt: float,
     use_pure_thomas: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    t_soil_deep: torch.Tensor | None = None,
+    f_org_soil: torch.Tensor | None = None,
+    return_deep: bool = False,
+) -> tuple[torch.Tensor, ...]:
     mw = RHO_WATER * torch.clamp(w_liq, min=0.0)
     mi = RHO_ICE_SOLID * torch.clamp(w_ice, min=0.0)
     m_tot = mw + mi
 
+    if f_org_soil is not None:
+        fo = torch.clamp(f_org_soil, 0.0, 0.85)
+        cs_dry_k = (1.0 - fo) * CS_DRY_SOIL + fo * 0.58e6
+        kap_dry_k = (1.0 - fo) * KAPPA_DRY_SOIL + fo * 0.05
+    else:
+        cs_dry_k = CS_DRY_SOIL
+        kap_dry_k = KAPPA_DRY_SOIL
+
     t0 = C.T_FREEZE
-    c_vol = CS_DRY_SOIL + CP_LIQ_WATER * mw + CP_ICE_SOLID * mi
+    c_vol = cs_dry_k + CP_LIQ_WATER * mw + CP_ICE_SOLID * mi
     u_int0 = c_vol * (t_soil - t0) - C.L_F0 * mi
     u_top = u_int0[0] + (dt / dz[0]) * g_ground_down
     u_int = torch.cat([u_top.unsqueeze(0), u_int0[1:]], dim=0)
@@ -669,11 +710,11 @@ def _soil_thermo_core(
 
     w_liq_new = mw_new / RHO_WATER
     w_ice_new = mi_new / RHO_ICE_SOLID
-    c_vol_new = CS_DRY_SOIL + CP_LIQ_WATER * mw_new + CP_ICE_SOLID * mi_new
+    c_vol_new = cs_dry_k + CP_LIQ_WATER * mw_new + CP_ICE_SOLID * mi_new
     dt_mid = (u_int + C.L_F0 * mi_new) / c_vol_new
 
     w_tot_vol = w_liq_new + w_ice_new
-    kappa = KAPPA_DRY_SOIL * (1.0 + 5.5 * torch.tanh(w_tot_vol / 0.25)) + 0.8 * w_ice_new
+    kappa = kap_dry_k * (1.0 + 5.5 * torch.tanh(w_tot_vol / 0.25)) + 0.8 * w_ice_new
 
     dz_int = 0.5 * (dz[1:] + dz[:-1])
     k_int = 0.5 * (kappa[1:] + kappa[:-1])
@@ -687,10 +728,26 @@ def _soil_thermo_core(
     flux_up = torch.cat([z0, -dl[1:] * (dt_mid[:-1] - dt_mid[1:])], dim=0)
     flux_dn = torch.cat([-du[:-1] * (dt_mid[1:] - dt_mid[:-1]), z0], dim=0)
     rhs_inc = flux_up + flux_dn
+    c_deep = CS_DEEP_BEDROCK * DZ_DEEP_BEDROCK
+    cond_bot_eff: torch.Tensor | None = None
+    if t_soil_deep is not None:
+        k_bot_d = 0.5 * (kappa[-1] + KAPPA_DEEP_BEDROCK)
+        cond_bot = dt * k_bot_d / (0.5 * (dz[-1].squeeze(0) + DZ_DEEP_BEDROCK))
+        cond_bot_eff = (cond_bot * c_deep) / torch.clamp(c_deep + cond_bot, min=1.0)
+        du4_neg = cond_bot_eff / cap_layer[-1]
+        diag = torch.cat([diag[:-1], (diag[-1] + du4_neg).unsqueeze(0)], dim=0)
+        rhs_bot = rhs_inc[-1] + du4_neg * ((t_soil_deep - t0) - dt_mid[-1])
+        rhs_inc = torch.cat([rhs_inc[:-1], rhs_bot.unsqueeze(0)], dim=0)
     if use_pure_thomas and dt_mid.shape[0] == 5:
         t_final = t0 + dt_mid + _thomas_5layer_pure(dl, diag, du, rhs_inc)
     else:
         t_final = t0 + dt_mid + solve_tridiagonal_batched(dl, diag, du, rhs_inc)
+    if return_deep:
+        if t_soil_deep is not None and cond_bot_eff is not None:
+            t_deep_new = t_soil_deep + (cond_bot_eff / c_deep) * (t_final[-1] - t_soil_deep)
+        else:
+            t_deep_new = t_final[-1]
+        return t_final, w_liq_new, w_ice_new, t_deep_new
     return t_final, w_liq_new, w_ice_new
 
 
@@ -700,7 +757,10 @@ def step_multilayer_soil_thermodynamics(
     w_ice: torch.Tensor,
     g_ground_down: torch.Tensor,
     dt: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    t_soil_deep: torch.Tensor | None = None,
+    f_org_soil: torch.Tensor | None = None,
+    return_deep: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Advance 5-layer soil temperature and liquid/ice phase change over `dt` [s].
 
     Implements the exact internal-energy conserving operator-split scheme of
@@ -709,7 +769,8 @@ def step_multilayer_soil_thermodynamics(
     1. Apply downward ground heat flux `g_ground_down` [W m^-2] into top layer `k = 0`.
     2. Compute exact enthalpy-conserving 0 degC liquid-ice phase change (zero-curtain effect).
     3. Solve implicit Fourier heat conduction across the 5 layers via `solve_tridiagonal_batched`
-       with moisture-dependent thermal conductivity `kappa(w)` (MATSIRO6 Eq. 10.4).
+       with moisture- and organic-peat-dependent thermal conductivity `kappa(w)` (MATSIRO6 Eq. 10.4;
+       Lawrence & Slater, 2008) and deep 5 m bedrock thermal exchange.
     """
     dev = t_soil.device
     dtype = t_soil.dtype
@@ -726,12 +787,13 @@ def step_multilayer_soil_thermodynamics(
         return dispatch_soil_thermo_5layer_metal(
             t_soil=t_soil, w_liq=w_liq, w_ice=w_ice,
             g_ground_down=g_ground_down, consts=consts, dt=dt,
+            t_soil_deep=t_soil_deep, f_org_soil=f_org_soil, return_deep=return_deep,
         )
     col_shape = t_soil.shape[1:]
     dz, _, _ = _get_soil_geom_tensors(dev, dtype, col_shape)
     use_pure = (dev.type == "cuda") and (t_soil.shape[0] == 5)
     fn = maybe_cuda_compile(_soil_thermo_core, device=dev) if use_pure else _soil_thermo_core
-    return fn(t_soil, w_liq, w_ice, g_ground_down, dz, dt, use_pure)
+    return fn(t_soil, w_liq, w_ice, g_ground_down, dz, dt, use_pure, t_soil_deep, f_org_soil, return_deep)
 
 
 # ---------------------------------------------------------------------------
@@ -815,34 +877,52 @@ def _soil_hydro_core(
     dz_int: torch.Tensor,
     dt: float,
     use_pure_thomas: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    w_aquifer_mm: torch.Tensor | None = None,
+    f_org_soil: torch.Tensor | None = None,
+    return_aquifer: bool = False,
+) -> tuple[torch.Tensor, ...]:
     w_l = torch.clamp(w_liq, min=0.0)
     w_i = torch.clamp(w_ice, min=0.0)
-    theta_max = torch.clamp(SOIL_POROSITY - w_i, min=0.0)
+    if f_org_soil is not None:
+        fo = torch.clamp(f_org_soil, 0.0, 0.85)
+        por_k = (1.0 - fo) * SOIL_POROSITY + fo * 0.90
+        b_k = (1.0 - fo) * B_CLAPP_SOIL + fo * 2.7
+        ksat_k = K_SAT_SOIL * torch.exp(fo * math.log(1.0e-4 / max(K_SAT_SOIL, 1.0e-9)))
+    else:
+        por_k = SOIL_POROSITY
+        b_k = B_CLAPP_SOIL
+        ksat_k = K_SAT_SOIL
+    theta_max = torch.clamp(por_k - w_i, min=0.0)
 
-    ice_frac = torch.clamp(w_i / SOIL_POROSITY, 0.0, 1.0)
+    ice_frac = torch.clamp(w_i / por_k, 0.0, 1.0)
     f_ice = torch.pow(10.0, -ICE_IMPEDANCE_OMEGA * ice_frac)
 
     s_min = 0.02
-    s_eff = torch.clamp(w_l / SOIL_POROSITY, s_min, 1.0)
-    th_safe = torch.clamp(w_l, min=s_min * SOIL_POROSITY)
-    psi = torch.clamp(PSI_SAT_SOIL * torch.pow(s_eff, -B_CLAPP_SOIL), min=-1.0e5)
-    dpsi_dth = torch.clamp(-B_CLAPP_SOIL * psi / th_safe, max=1.0e6)
+    s_eff = torch.clamp(w_l / por_k, s_min, 1.0)
+    th_safe = torch.clamp(w_l, min=s_min * por_k)
+    psi = torch.clamp(PSI_SAT_SOIL * torch.pow(s_eff, -b_k), min=-1.0e5)
+    dpsi_dth = torch.clamp(-b_k * psi / th_safe, max=1.0e6)
 
-    exp_k = 2.0 * B_CLAPP_SOIL + 3.0
+    exp_k_mid = 2.0 * (0.5 * (b_k[:-1] + b_k[1:])) + 3.0 if isinstance(b_k, torch.Tensor) else (2.0 * B_CLAPP_SOIL + 3.0)
+    exp_k_bot = 2.0 * b_k[-1] + 3.0 if isinstance(b_k, torch.Tensor) else (2.0 * B_CLAPP_SOIL + 3.0)
+    ksat_mid = 0.5 * (ksat_k[:-1] + ksat_k[1:]) if isinstance(ksat_k, torch.Tensor) else K_SAT_SOIL
+    ksat_bot = ksat_k[-1] if isinstance(ksat_k, torch.Tensor) else K_SAT_SOIL
+    ksat_top = ksat_k[0] if isinstance(ksat_k, torch.Tensor) else K_SAT_SOIL
+    por_top = por_k[0] if isinstance(por_k, torch.Tensor) else SOIL_POROSITY
+
     s_int = 0.5 * (s_eff[:-1] + s_eff[1:])
     f_ice_int = torch.minimum(f_ice[:-1], f_ice[1:])
-    k_int = f_ice_int * K_SAT_SOIL * torch.pow(s_int, exp_k)
+    k_int = f_ice_int * ksat_mid * torch.pow(s_int, exp_k_mid)
     q_int = k_int * (1.0 + (psi[:-1] - psi[1:]) / dz_int)
 
-    k_bot = f_ice[-1] * K_SAT_SOIL * torch.pow(s_eff[-1], exp_k)
-    dk_bot_dth = exp_k * k_bot / th_safe[-1]
+    k_bot = f_ice[-1] * ksat_bot * torch.pow(s_eff[-1], exp_k_bot)
+    dk_bot_dth = exp_k_bot * k_bot / th_safe[-1]
 
     q_liq_in = torch.clamp(rain_thru + melt_tot + dew_ground, min=0.0)
-    s_top_tot = torch.clamp((w_l[0] + w_i[0]) / SOIL_POROSITY, 0.0, 1.0)
+    s_top_tot = torch.clamp((w_l[0] + w_i[0]) / por_top, 0.0, 1.0)
     f_imp = 1.0 - f_ice[0]
     f_sat = f_imp + (1.0 - f_imp) * torch.pow(s_top_tot, 4.0)
-    q_infil_cap = RHO_WATER * f_ice[0] * K_SAT_SOIL * torch.clamp(
+    q_infil_cap = RHO_WATER * f_ice[0] * ksat_top * torch.clamp(
         1.0 + (PSI_SAT_SOIL - psi[0]) / (0.5 * SOIL_LAYER_DEPTHS[0]), min=1.0, max=1.0e4
     )
     q_infil = torch.minimum((1.0 - f_sat) * q_liq_in, q_infil_cap)
@@ -930,8 +1010,22 @@ def _soil_hydro_core(
         rem_def = rem_def - borrow_k
     sfc_runoff = torch.clamp(sfc_runoff - rem_def / dt, min=0.0)
     theta_new = torch.stack(th_layers, dim=0)
-    sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass / dt)
+    if w_aquifer_mm is not None:
+        aq0 = torch.clamp(w_aquifer_mm, 0.0, W_AQUIFER_MAX_MM)
+        aq_mid = aq0 + torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass)
+        aq_over = torch.clamp(aq_mid - W_AQUIFER_MAX_MM, min=0.0)
+        aq_cap = aq_mid - aq_over
+        bf_frac = -math.expm1(-float(dt) / TAU_BASEFLOW_S)
+        bf_mass = aq_cap * bf_frac
+        aq_next = torch.where(is_ice, torch.zeros_like(aq_cap), torch.clamp(aq_cap - bf_mass, min=0.0))
+        sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), (bf_mass + aq_over) / dt)
+    else:
+        aq_next = None
+        sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass / dt)
     w_liq_next = torch.where(is_ice.unsqueeze(0), w_liq, theta_new)
+    if return_aquifer:
+        aq_out = aq_next if aq_next is not None else torch.zeros_like(sub_runoff)
+        return w_liq_next, sfc_runoff, sub_runoff, aq_out
     return w_liq_next, sfc_runoff, sub_runoff
 
 
@@ -946,20 +1040,24 @@ def step_multilayer_soil_hydrology(
     s_root_cap: torch.Tensor,
     is_ice: torch.Tensor,
     dt: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    w_aquifer_mm: torch.Tensor | None = None,
+    f_org_soil: torch.Tensor | None = None,
+    return_aquifer: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Advance 5-layer volumetric liquid soil water via linearized implicit Richards equation.
 
     Implements map-free unsaturated vertical water transport, frozen-soil hydraulic impedance,
-    saturation/infiltration-excess surface runoff, root-zone transpiration uptake, and free bottom
-    gravitational drainage on AOBA's 5-layer soil grid with exact mass conservation:
+    saturation/infiltration-excess surface runoff, root-zone transpiration uptake, and unconfined
+    aquifer baseflow drainage on AOBA's 5-layer soil grid with exact mass conservation:
     - Clapp & Hornberger (1978, WRR, 14, 601-604): retention `psi(s) = psi_s s^-b` and
       hydraulic conductivity `K(s) = K_sat s^(2b+3)`.
     - Swenson, Lawrence, & Lee (2012, J. Geophys. Res., 117, F02022) & Lawrence et al. (2020,
       CLM5 Tech. Note, Sec. 7.3-7.5, Eqs. 7.89-7.129): ice impedance `f_ice = 10^(-Omega * f_i)`,
       midpoint-saturation interface conductivity `K_{k+1/2}`, implicit tridiagonal Richards solver,
-      and free gravitational drainage `q_drain = K_bot`.
+      and organic-peat / unconfined-aquifer baseflow buffer (Lawrence & Slater, 2008; Niu et al., 2007).
 
-    Returns `(w_liq_next [N_SOIL, ...], sfc_runoff [kg m^-2 s^-1], sub_runoff [kg m^-2 s^-1])`.
+    Returns `(w_liq_next [N_SOIL, ...], sfc_runoff [kg m^-2 s^-1], sub_runoff [kg m^-2 s^-1])`
+    and optionally `w_aquifer_next [mm]` when `return_aquifer=True`.
     """
     dev = w_liq.device
     dtype = w_liq.dtype
@@ -988,6 +1086,7 @@ def step_multilayer_soil_hydrology(
             w_liq=w_liq, w_ice=w_ice, rain_thru=rain_thru, melt_tot=melt_tot,
             e_soil=e_soil, e_trans=e_trans, dew_ground=dew_ground,
             s_root_cap=s_root_cap, is_ice=is_ice, consts=consts, dt=dt,
+            w_aquifer_mm=w_aquifer_mm, f_org_soil=f_org_soil, return_aquifer=return_aquifer,
         )
     col_shape = w_liq.shape[1:]
     dz, z_top, dz_int = _get_soil_geom_tensors(dev, dtype, col_shape)
@@ -996,6 +1095,7 @@ def step_multilayer_soil_hydrology(
     return fn(
         w_liq, w_ice, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         s_root_cap, is_ice, dz, z_top, dz_int, dt, use_pure,
+        w_aquifer_mm, f_org_soil, return_aquifer,
     )
 
 
@@ -1120,7 +1220,7 @@ def _surface_land_pre_newton_core(
     theta_liq_top = torch.clamp(w_liq_soil0, min=0.0, max=SOIL_POROSITY)
     theta_air = SOIL_POROSITY * (abs(PSI_SAT_SOIL) * 1.0e3 / PSI_AIR_MM) ** (1.0 / B_CLAPP_SOIL)
     theta_init = DSL_THETA_INIT_FRAC * SOIL_POROSITY
-    d_sl = DSL_DMAX_MM * 1.0e-3 * torch.clamp((theta_init - theta_liq_top) / max(theta_init - theta_air, 1.0e-3), min=0.0, max=13.0)
+    d_sl = DSL_DMAX_MM * 1.0e-3 * torch.clamp((theta_init - theta_liq_top) / max(theta_init - theta_air, 1.0e-3), min=0.0, max=1.0)
     phi_air = max(SOIL_POROSITY - theta_air, 1.0e-3)
     tau_soil = (phi_air ** 2) * (phi_air / SOIL_POROSITY) ** (3.0 / B_CLAPP_SOIL)
     d_vap = 2.12e-5 * torch.pow(t_soil0 / C.T_FREEZE, 1.75)
@@ -1525,6 +1625,8 @@ def _land_post_newton_core(
     c_sun_dt: torch.Tensor | None = None,
     c_sh_dt: torch.Tensor | None = None,
     dynamic_icesheet_active: bool = False,
+    w_snow_canopy: torch.Tensor | None = None,
+    return_snow_canopy: bool = False,
 ):
     """Pure-tensor post-Newton land fluxes, canopy water, and snowpack update (CUDA-compilable)."""
     eps_g = EMISSIVITY_LAND
@@ -1583,7 +1685,6 @@ def _land_post_newton_core(
 
     l_vap_inter = torch.where(t_sun_final < C.T_FREEZE, C.L_S0, C.L_V0)
     e_inter = torch.minimum(e_inter_pos, torch.where(is_terrestrial, w_canopy / dt, e_inter_pos))
-    shf_l = shf_l + l_vap_inter * (e_inter_pos - e_inter)
     sw_max_rate = (1.05 / 3600.0) * water_stress * (s_root_cap / 150.0)
     e_trans = torch.minimum(
         torch.minimum(e_trans_pos, sw_max_rate),
@@ -1593,8 +1694,19 @@ def _land_post_newton_core(
     max_soil_evap = RHO_WATER * SOIL_LAYER_DEPTHS[0] * torch.clamp(w_liq_soil0 - 0.02, min=0.0) / dt
     e_soil = torch.minimum(e_soil_pos, torch.where(is_terrestrial, max_soil_evap, e_soil_pos))
 
+    shf_l = (
+        shf_l
+        + l_vap_inter * (e_inter_pos - e_inter)
+        + C.L_V0 * ((e_trans_pos - e_trans) + (e_soil_pos - e_soil))
+        + C.L_S0 * (e_snow_pos - e_snow)
+    )
+
     evap_l = e_inter + e_trans + e_snow + e_soil + dew_neg
-    lhf_l = C.L_V0 * (e_inter + e_trans + e_soil + dew_leaf_act - dew_liq_g) + C.L_S0 * (e_snow - dew_frost_g)
+    lhf_l = (
+        l_vap_inter * (e_inter + dew_leaf_act)
+        + C.L_V0 * (e_trans + e_soil - dew_liq_g)
+        + C.L_S0 * (e_snow - dew_frost_g)
+    )
 
     tg4 = (t_gnd_final * t_gnd_final) ** 2
     ts4 = (t_sun_final * t_sun_final) ** 2
@@ -1621,7 +1733,25 @@ def _land_post_newton_core(
     drip = torch.clamp(wc_mid - wc_cap, min=0.0) / dt
     wc_next = torch.clamp(wc_mid - drip * dt, min=0.0)
     rain_thru = (1.0 - f_int) * precip_rain + drip
-    snow_thru = precip_snow
+    if w_snow_canopy is not None:
+        w_sn_cap = 4.0 * torch.clamp(lai_exp, min=0.0)
+        w_sn_can = torch.clamp(w_snow_canopy, min=0.0)
+        f_int_sn = torch.where(has_veg, f_int, torch.zeros_like(f_int))
+        w_sn_mid = w_sn_can + dt * f_int_sn * precip_snow
+        w_sn_over = torch.clamp(w_sn_mid - w_sn_cap, min=0.0)
+        w_sn_rem = w_sn_mid - w_sn_over
+        tau_unl = torch.where(
+            t_sun_final > (C.T_FREEZE - 2.0),
+            torch.full_like(w_sn_rem, 2.0 * 86400.0),
+            torch.full_like(w_sn_rem, 14.0 * 86400.0),
+        )
+        unl_frac = -torch.expm1(-float(dt) / tau_unl)
+        w_sn_unl = w_sn_rem * unl_frac
+        w_sn_next = torch.clamp(w_sn_rem - w_sn_unl, min=0.0)
+        snow_thru = (1.0 - f_int_sn) * precip_snow + (w_sn_over + w_sn_unl) / dt
+    else:
+        w_sn_next = torch.zeros_like(precip_snow)
+        snow_thru = precip_snow
 
     swe_mid = torch.clamp(swe_land + dt * (snow_thru + dew_frost_g - e_snow), min=0.0)
     melt_rate = torch.minimum(q_melt_avail / C.L_F0, swe_mid / dt)
@@ -1667,12 +1797,15 @@ def _land_post_newton_core(
         (1.0 - fresh_refresh) * (snow_age + age_inc),
     )
     dew_ground = dew_liq_g
-    return (
+    res_l = (
         t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
         e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
         dew_ground, glacier_runoff, swe_next, smb_ice_land, swe_max_next, snow_age_next,
         emiss_eff,
     )
+    if return_snow_canopy:
+        return res_l + (w_sn_next,)
+    return res_l
 
 
 def _implicit_coupled_transfer(
@@ -1723,6 +1856,9 @@ def _ocean_seaice_post_core(
     bc_snow: torch.Tensor | None = None,
     dust_snow: torch.Tensor | None = None,
     t_seaice_layers: torch.Tensor | None = None,
+    s_ocean_ml: torch.Tensor | None = None,
+    f_pond: torch.Tensor | None = None,
+    return_f_pond: bool = False,
 ):
     """Pure-tensor open-water, 3-layer brine-enthalpy sea ice, Archimedes flooding, and mixed-layer update.
 
@@ -1763,9 +1899,14 @@ def _ocean_seaice_post_core(
         tl1 = t_seaice
         tl2 = t_seaice
 
+    if s_ocean_ml is not None:
+        t_frz_s = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(s_ocean_ml, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+    else:
+        t_frz_s = torch.full_like(t_ocean_ml, C.T_FREEZE_OCEAN)
     h_ice_eff = torch.clamp(m_seaice / (C.RHO_SEAICE * torch.clamp(f_ice, min=0.05)), min=0.05)
     h_lay = h_ice_eff / 3.0
-    h_sn_ice = swe_seaice / RHO_SNOWPACK
+    swe_on_ice = torch.clamp(swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
+    h_sn_ice = swe_on_ice / RHO_SNOWPACK
     k_top = 1.0 / (0.5 * h_lay / C.K_THERM_SEAICE + h_sn_ice / C.K_THERM_SNOW)
     k_int = C.K_THERM_SEAICE / h_lay
     k_bot = C.K_THERM_SEAICE / (0.5 * h_lay)
@@ -1783,15 +1924,18 @@ def _ocean_seaice_post_core(
     )
     denom_si = lambda_atm + k_top
 
-    f_sn_ice = torch.tanh(torch.clamp(swe_seaice, min=0.0) / 15.0)
+    f_sn_ice = torch.tanh(swe_on_ice / 15.0)
     if bc_snow is not None or dust_snow is not None:
         bc_m = torch.clamp(bc_snow, min=0.0) if bc_snow is not None else torch.zeros_like(mu0)
         du_m = torch.clamp(dust_snow, min=0.0) if dust_snow is not None else torch.zeros_like(mu0)
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
     else:
         imp_mult = 1.0
-    ice_vis = ((1.0 - f_sn_ice) * ALB_SEAICE_VIS + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
-    ice_nir = (1.0 - f_sn_ice) * ALB_SEAICE_NIR + f_sn_ice * ALB_SNOW_NIR_NEW
+    fp0 = torch.clamp(f_pond, 0.0, 0.65) if f_pond is not None else torch.zeros_like(f_sn_ice)
+    bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
+    bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
+    ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
+    ice_nir = (1.0 - f_sn_ice) * bare_nir + f_sn_ice * ALB_SNOW_NIR_NEW
     sw_abs_si = (sw1_dir_down + sw1_dif_down) * (1.0 - ice_vis) + (sw2_dir_down + sw2_dif_down) * (1.0 - ice_nir)
 
     res_atm = sw_abs_si + lw_down - lw_up_si0 - shf_si0 - C.L_S0 * subl_si0
@@ -1813,7 +1957,7 @@ def _ocean_seaice_post_core(
     a1 = c1_e + 2.0 * k_int
     r1 = c1_e * tl1
     a2 = c2_e + k_int + k_bot
-    r2 = c2_e * tl2 + k_bot * C.T_FREEZE_OCEAN
+    r2 = c2_e * tl2 + k_bot * t_frz_s
 
     w1 = (-k_int) / a0
     a1p = a1 - w1 * b0
@@ -1829,10 +1973,10 @@ def _ocean_seaice_post_core(
     t_si_raw = torch.clamp((res_atm + lambda_atm * t_seaice + k_top * tl0_raw) / denom_si, min=170.0, max=310.0)
     si_melt_excess = torch.clamp(t_si_raw - C.T_FREEZE, min=0.0)
     has_ice_mask = f_ice > 1.0e-4
-    t_si_new = torch.where(has_ice_mask, t_si_raw - si_melt_excess, torch.full_like(t_si_raw, C.T_FREEZE_OCEAN))
-    tl0_new = torch.where(has_ice_mask, torch.clamp(tl0_raw, min=170.0, max=C.T_FREEZE), torch.full_like(tl0_raw, C.T_FREEZE_OCEAN))
-    tl1_new = torch.where(has_ice_mask, torch.clamp(tl1_raw, min=170.0, max=C.T_FREEZE), torch.full_like(tl1_raw, C.T_FREEZE_OCEAN))
-    tl2_new = torch.where(has_ice_mask, torch.clamp(tl2_raw, min=170.0, max=C.T_FREEZE), torch.full_like(tl2_raw, C.T_FREEZE_OCEAN))
+    t_si_new = torch.where(has_ice_mask, t_si_raw - si_melt_excess, t_frz_s)
+    tl0_new = torch.where(has_ice_mask, torch.clamp(tl0_raw, min=170.0, max=C.T_FREEZE), t_frz_s)
+    tl1_new = torch.where(has_ice_mask, torch.clamp(tl1_raw, min=170.0, max=C.T_FREEZE), t_frz_s)
+    tl2_new = torch.where(has_ice_mask, torch.clamp(tl2_raw, min=170.0, max=C.T_FREEZE), t_frz_s)
     t_si_layers_new = torch.stack([tl0_new, tl1_new, tl2_new], dim=0)
     dt_si = t_si_new - t_seaice
 
@@ -1841,7 +1985,7 @@ def _ocean_seaice_post_core(
     subl_si_cap = (swe_seaice + m_seaice) / torch.clamp(f_ice * dt, min=1.0) + precip_snow
     subl_si = torch.where(has_ice_mask, torch.minimum(subl_si_raw, subl_si_cap), subl_si_raw)
     lhf_si = C.L_S0 * subl_si
-    g_oi_up = torch.where(has_ice_mask, k_bot * (C.T_FREEZE_OCEAN - tl2_new), torch.zeros_like(tl2_new))
+    g_oi_up = torch.where(has_ice_mask, k_bot * (t_frz_s - tl2_new), torch.zeros_like(tl2_new))
 
     swe_si_raw = swe_seaice + f_ice * dt * (precip_snow - subl_si)
     dm_si_subl_ex = torch.clamp(-swe_si_raw, min=0.0)
@@ -1859,8 +2003,8 @@ def _ocean_seaice_post_core(
     )
     t_ml_prov, comp1 = _kahan_add(t_ocean_ml, dt_ml_flux, t_ocean_ml_comp)
 
-    e_freeze = cw_ml * torch.clamp(C.T_FREEZE_OCEAN - t_ml_prov, min=0.0)
-    e_basal_melt = cw_ml * torch.clamp(t_ml_prov - C.T_FREEZE_OCEAN, min=0.0)
+    e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
+    e_basal_melt = cw_ml * torch.clamp(t_ml_prov - t_frz_s, min=0.0)
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum((e_basal_melt + q_rem_melt) / C.L_F0, m_si_avail + m_freeze)
     m_si_next = torch.clamp(m_si_avail + m_freeze - m_melt, min=0.0)
@@ -1897,7 +2041,22 @@ def _ocean_seaice_post_core(
     lw_emit_o = (1.0 - f_ice) * lw_emit_ow + f_ice * (
         EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * ((t_si_new * t_si_new) ** 2)
     )
-    return t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new
+    res = (t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new)
+    if return_f_pond:
+        melt_ice_kg = (sn_si_melt + q_rem_melt / max(float(C.L_F0), 1.0)) / torch.clamp(f_ice, min=1.0e-3)
+        df_melt = melt_ice_kg / 150.0
+        drain_fac = torch.where(
+            t_si_new < (C.T_FREEZE - 1.5),
+            torch.full_like(fp0, math.exp(-max(float(dt), 1.0) / (7.0 * 86400.0))),
+            torch.ones_like(fp0),
+        )
+        f_pond_next = torch.where(
+            m_si_next > 1.0e-6,
+            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.65),
+            torch.zeros_like(fp0),
+        )
+        return res + (f_pond_next,)
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -2152,6 +2311,22 @@ def _step_surface_compacted(
         sfc.t_ocean_ml_comp = torch.zeros_like(sfc.t_ocean_ml)
     if sfc.t_seaice_layers is None:
         sfc.t_seaice_layers = sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
+    if sfc.s_ocean_ml is None:
+        sfc.s_ocean_ml = torch.full_like(sfc.t_ocean_ml, 34.7)
+    if sfc.f_pond is None:
+        sfc.f_pond = torch.zeros_like(sfc.m_seaice)
+    if sfc.w_snow_canopy is None:
+        sfc.w_snow_canopy = torch.zeros_like(sfc.w_canopy)
+    if sfc.t_soil_deep is None:
+        sfc.t_soil_deep = sfc.t_soil[-1].clone()
+    if sfc.w_aquifer_mm is None:
+        sfc.w_aquifer_mm = torch.where(
+            sfc.surf_type == SURF_LAND,
+            torch.full_like(sfc.w_canopy, 400.0),
+            torch.zeros_like(sfc.w_canopy),
+        )
+    if sfc.f_org_soil is None:
+        sfc.f_org_soil = torch.zeros_like(sfc.t_soil)
 
     if can_use_cuda_graph(dev):
         bio_dict0 = sfc.bio.__dict__
@@ -2198,7 +2373,11 @@ def _step_surface_compacted(
             co2_buf.copy_(co2_ppmv.reshape(1).to(device=dev, dtype=dtype))
         else:
             co2_buf.fill_(float(co2_ppmv))
-        live_in = sfc_state_in + forcing_in + bio_tensors + imp_tensors + [sfc.t_seaice_layers] + lulcc_tensors + [co2_buf]
+        live_in = (
+            sfc_state_in + forcing_in + bio_tensors + imp_tensors
+            + [sfc.t_seaice_layers, sfc.s_ocean_ml, sfc.f_pond, sfc.w_snow_canopy, sfc.t_soil_deep, sfc.w_aquifer_mm, sfc.f_org_soil]
+            + lulcc_tensors + [co2_buf]
+        )
         g_key = (
             "surface_compacted",
             n_tot,
@@ -2237,6 +2416,18 @@ def _step_surface_compacted(
                 imp_idx += 1
             s_d["t_seaice_layers"] = inp[imp_idx]
             imp_idx += 1
+            s_d["s_ocean_ml"] = inp[imp_idx]
+            imp_idx += 1
+            s_d["f_pond"] = inp[imp_idx]
+            imp_idx += 1
+            s_d["w_snow_canopy"] = inp[imp_idx]
+            imp_idx += 1
+            s_d["t_soil_deep"] = inp[imp_idx]
+            imp_idx += 1
+            s_d["w_aquifer_mm"] = inp[imp_idx]
+            imp_idx += 1
+            s_d["f_org_soil"] = inp[imp_idx]
+            imp_idx += 1
             if lulcc_keys[0]:
                 s_d["f_crop"] = inp[imp_idx]
                 imp_idx += 1
@@ -2250,7 +2441,8 @@ def _step_surface_compacted(
                 "t_canopy", "t_leaf_sun", "t_leaf_sh", "t_gnd_skin",
                 "swe_land", "swe_max_season", "snow_age",
                 "t_ocean_ml", "t_ocean_ml_comp", "u_star_ocean",
-                "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers",
+                "m_seaice", "t_seaice", "swe_seaice", "t_seaice_layers", "f_pond",
+                "w_snow_canopy", "t_soil_deep", "w_aquifer_mm",
             ):
                 s_d[mk] = s_d[mk].clone()
             sfc_v = SurfaceState(**{k: v for k, v in s_d.items() if k in SurfaceState.__dataclass_fields__})
@@ -2274,7 +2466,8 @@ def _step_surface_compacted(
                 diag_v.d_disp, diag_v.z0m, diag_v.runoff_total, diag_v.runoff_ice,
                 diag_v.gpp, diag_v.f_snow_land, diag_v.smb_ice_flux,
                 diag_v.resp_leaf, diag_v.an_net, diag_v.transp, diag_v.runoff_sfc,
-                sfc_v.t_seaice_layers,
+                sfc_v.t_seaice_layers, sfc_v.f_pond,
+                sfc_v.w_snow_canopy, sfc_v.t_soil_deep, sfc_v.w_aquifer_mm,
             ]
 
         out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
@@ -2297,6 +2490,10 @@ def _step_surface_compacted(
         sfc.t_seaice.copy_(out[16])
         sfc.swe_seaice.copy_(out[17])
         sfc.t_seaice_layers.copy_(out[38])
+        sfc.f_pond.copy_(out[39])
+        sfc.w_snow_canopy.copy_(out[40])
+        sfc.t_soil_deep.copy_(out[41])
+        sfc.w_aquifer_mm.copy_(out[42])
         return SurfaceFluxDiagnostics(
             shf=out[18].clone(),
             lhf=out[19].clone(),
@@ -2637,11 +2834,16 @@ def _step_surface_compacted_impl(
             float(SOIL_LAYER_DEPTHS[0]), float(ALPHA_INTERCEPT_LIQ),
             float(SWE_GLACIER_MAX), float(TAU_SNOW_AGE),
         ]
+        w_sn_can_t = (
+            sfc.w_snow_canopy.index_select(0, terr_idx)
+            if getattr(sfc, "w_snow_canopy", None) is not None and sfc.w_snow_canopy is not None
+            else None
+        )
         (
             t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
             e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
             dew_ground, glacier_runoff, swe_next, smb_ice_land_t, swe_max_next, snow_age_next,
-            emiss_l,
+            emiss_l, w_sn_can_next,
         ) = dispatch_surface_land_post_newton_metal(
             pb_out=pb_out, jac_out=jac_out, jac_const=jac_const,
             t_sun_cur=t_sun_cur, t_sh_cur=t_sh_cur, sw_abs=sw_abs_t,
@@ -2650,14 +2852,20 @@ def _step_surface_compacted_impl(
             swe_land=swe_t, swe_max_season=swe_max_t, snow_age=snow_age_t,
             w_liq_soil0=w_liq_t[0], precip_rain=pr_t, precip_snow=ps_t,
             flags_ti=flags_ti_f, consts=post_consts, dt=dt,
+            w_snow_canopy=w_sn_can_t,
         )
     else:
+        w_sn_can_t = (
+            sfc.w_snow_canopy.index_select(0, terr_idx)
+            if getattr(sfc, "w_snow_canopy", None) is not None and sfc.w_snow_canopy is not None
+            else None
+        )
         post_land_fn = maybe_cuda_compile(_land_post_newton_core, device=dev)
         (
             t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
             e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
             dew_ground, glacier_runoff, swe_next, smb_ice_land_t, swe_max_next, snow_age_next,
-            emiss_l,
+            emiss_l, w_sn_can_next,
         ) = post_land_fn(
             t_sun_cur, t_sh_cur, t_sun_new, t_sh_new, t_gnd_new, t_gnd_final, dt2_fin,
             q_melt_avail, q_af, wh_0, wh_1, wh_2, ww_0, ww_1, ww_2, gh_0, gh_1, gh_2,
@@ -2670,15 +2878,21 @@ def _step_surface_compacted_impl(
             swe_t, swe_max_t, snow_age_t, w_liq_t[0], t_soil0_t, pr_t, ps_t, dt,
             t_sun_t0, t_sh_t0, c_sun_dt_t, c_sh_dt_t,
             dynamic_icesheet_active=dynamic_icesheet_active,
+            w_snow_canopy=w_sn_can_t, return_snow_canopy=True,
         )
 
-    w_liq_hydro_t, sfc_runoff_t, sub_runoff_t = step_multilayer_soil_hydrology(
+    f_org_t = sfc.f_org_soil.index_select(1, terr_idx) if getattr(sfc, "f_org_soil", None) is not None and sfc.f_org_soil is not None else None
+    w_aq_t = sfc.w_aquifer_mm.index_select(0, terr_idx) if getattr(sfc, "w_aquifer_mm", None) is not None and sfc.w_aquifer_mm is not None else None
+    t_deep_t = sfc.t_soil_deep.index_select(0, terr_idx) if getattr(sfc, "t_soil_deep", None) is not None and sfc.t_soil_deep is not None else None
+    w_liq_hydro_t, sfc_runoff_t, sub_runoff_t, w_aq_next_t = step_multilayer_soil_hydrology(
         w_liq_t, w_ice_t, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         bio_t.s_root_cap, is_ice_t, dt,
+        w_aquifer_mm=w_aq_t, f_org_soil=f_org_t, return_aquifer=True,
     )
     liq_runoff_t = sfc_runoff_t + sub_runoff_t
-    t_soil_new_t, w_liq_new_t, w_ice_new_t = step_multilayer_soil_thermodynamics(
-        t_soil_t, w_liq_hydro_t, w_ice_t, g_into_soil, dt
+    t_soil_new_t, w_liq_new_t, w_ice_new_t, t_deep_next_t = step_multilayer_soil_thermodynamics(
+        t_soil_t, w_liq_hydro_t, w_ice_t, g_into_soil, dt,
+        t_soil_deep=t_deep_t, f_org_soil=f_org_t, return_deep=True,
     )
     w_root_next_t, _, _ = compute_root_zone_weights_and_water(w_liq_new_t, bio_t.s_root_cap)
 
@@ -2749,8 +2963,10 @@ def _step_surface_compacted_impl(
     ga_q_o = _implicit_coupled_transfer(tr_ocn.c_q, tr_ocn.wind_eff, z_ref_o, dt) * tr_ocn.wind_eff
     bc_snow_o = sfc.bc_snow.index_select(0, ocn_idx) if sfc.bc_snow is not None else None
     dust_snow_o = sfc.dust_snow.index_select(0, ocn_idx) if sfc.dust_snow is not None else None
+    s_ml_o = sfc.s_ocean_ml.index_select(0, ocn_idx) if getattr(sfc, "s_ocean_ml", None) is not None and sfc.s_ocean_ml is not None else None
+    fp_o = sfc.f_pond.index_select(0, ocn_idx) if getattr(sfc, "f_pond", None) is not None and sfc.f_pond is not None else None
     if use_gpu_ocn:
-        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new_o = (
+        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new_o, f_pond_new_o = (
             dispatch_surface_ocean_seaice_post_metal(
                 t_ocean_ml=t_ml_o, t_ocean_ml_comp=comp0_o, h_ocean_ml=h_ml_o,
                 m_seaice=m_si_o, t_seaice=t_si_o, swe_seaice=swe_si_o,
@@ -2765,6 +2981,7 @@ def _step_surface_compacted_impl(
                 alb_sn_v=ALB_SNOW_VIS_NEW, alb_sn_n=ALB_SNOW_NIR_NEW,
                 bc_snow=bc_snow_o, dust_snow=dust_snow_o,
                 t_seaice_layers=t_si_layers_o,
+                s_ocean_ml=s_ml_o, f_pond=fp_o, return_f_pond=True,
             )
         )
     else:
@@ -2775,12 +2992,13 @@ def _step_surface_compacted_impl(
             + sw2f_o * (1.0 - alb_nir_dif.index_select(0, ocn_idx))
         )
         ocn_post_fn = maybe_cuda_compile(_ocean_seaice_post_core, device=dev)
-        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new_o = ocn_post_fn(
+        t_ml_next_o, comp_final_o, m_si_next_o, t_si_new_o, swe_si_next_o, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new_o, f_pond_new_o = ocn_post_fn(
             t_ml_o, comp0_o, h_ml_o, m_si_o, t_si_o, swe_si_o,
             f_ice_o, qsat_ow_o, qsat_si_o, ga_h_o, ga_q_o, rho_sfc_o, cp_air_o, t_air_sfc_o, qv_1_o,
             sw_abs_o, sw1d_o, sw1f_o, sw2d_o, sw2f_o, lwd_o, ps_o, mu0_o, dt,
             bc_snow=bc_snow_o, dust_snow=dust_snow_o,
             t_seaice_layers=t_si_layers_o,
+            s_ocean_ml=s_ml_o, f_pond=fp_o, return_f_pond=True,
         )
 
     # =========================================================================
@@ -2810,8 +3028,28 @@ def _step_surface_compacted_impl(
     sfc.t_seaice.index_copy_(0, ocn_idx, t_si_new_o)
     if sfc.t_seaice_layers is None:
         sfc.t_seaice_layers = sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
+    if sfc.s_ocean_ml is None:
+        sfc.s_ocean_ml = torch.full_like(sfc.t_ocean_ml, 34.7)
+    if sfc.f_pond is None:
+        sfc.f_pond = torch.zeros_like(sfc.m_seaice)
+    if sfc.w_snow_canopy is None:
+        sfc.w_snow_canopy = torch.zeros_like(sfc.w_canopy)
+    if sfc.t_soil_deep is None:
+        sfc.t_soil_deep = sfc.t_soil[-1].clone()
+    if sfc.w_aquifer_mm is None:
+        sfc.w_aquifer_mm = torch.where(
+            sfc.surf_type == SURF_LAND,
+            torch.full_like(sfc.w_canopy, 400.0),
+            torch.zeros_like(sfc.w_canopy),
+        )
+    if sfc.f_org_soil is None:
+        sfc.f_org_soil = torch.zeros_like(sfc.t_soil)
+    sfc.w_snow_canopy.index_copy_(0, terr_idx, torch.where(is_land_t, w_sn_can_next, z_t))
+    sfc.t_soil_deep.index_copy_(0, terr_idx, t_deep_next_t)
+    sfc.w_aquifer_mm.index_copy_(0, terr_idx, torch.where(is_land_t, w_aq_next_t, z_t))
     sfc.t_seaice_layers.index_copy_(1, ocn_idx, t_si_layers_new_o)
     sfc.swe_seaice.index_copy_(0, ocn_idx, swe_si_next_o)
+    sfc.f_pond.index_copy_(0, ocn_idx, f_pond_new_o)
 
     # Derived fluxes computed on disjoint compacted slices before scatter
     c_m_land_eff = _implicit_coupled_transfer(tr_land.c_m, tr_land.wind_eff, z_ref_t, dt)
@@ -3061,7 +3299,7 @@ def step_surface(
         t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
         e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
         dew_ground, glacier_runoff, swe_next, smb_ice_land, swe_max_next, snow_age_next,
-        emiss_l,
+        emiss_l, w_sn_can_next,
     ) = post_land_fn(
         t_sun_cur, t_sh_cur, t_sun_new, t_sh_new, t_gnd_new, t_gnd_final, dt2_fin,
         q_melt_avail, q_af, wh_0, wh_1, wh_2, ww_0, ww_1, ww_2, gh_0, gh_1, gh_2,
@@ -3075,20 +3313,33 @@ def step_surface(
         sfc.t_soil[0], precip_rain, precip_snow, dt,
         t_sun_t0, t_sh_t0, c_sun_dt, c_sh_dt,
         dynamic_icesheet_active=dynamic_icesheet_active,
+        w_snow_canopy=getattr(sfc, "w_snow_canopy", None),
+        return_snow_canopy=True,
     )
+    if getattr(sfc, "w_snow_canopy", None) is not None and sfc.w_snow_canopy is not None:
+        sfc.w_snow_canopy = torch.where(is_land, w_sn_can_next, torch.zeros_like(w_sn_can_next))
 
     # Advance 5-layer implicit Richards soil hydrology with dynamic rooting depth z_root(S_R)
     # (Clapp & Hornberger, 1978; Swenson et al., 2012; CLM5 Sec. 7.3-7.5; Holtzman et al., 2024)
-    w_liq_hydro, sfc_runoff, sub_runoff = step_multilayer_soil_hydrology(
+    w_aq0 = getattr(sfc, "w_aquifer_mm", None)
+    f_org0 = getattr(sfc, "f_org_soil", None)
+    w_liq_hydro, sfc_runoff, sub_runoff, w_aq_next = step_multilayer_soil_hydrology(
         sfc.w_liq_soil, sfc.w_ice_soil, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         sfc.bio.s_root_cap, is_ice, dt,
+        w_aquifer_mm=w_aq0, f_org_soil=f_org0, return_aquifer=True,
     )
+    if w_aq0 is not None:
+        sfc.w_aquifer_mm = torch.where(is_land, w_aq_next, torch.zeros_like(w_aq_next))
     liq_runoff = sfc_runoff + sub_runoff
 
     # Advance 5-layer freeze-thaw soil heat conduction
-    t_soil_new, w_liq_new, w_ice_new = step_multilayer_soil_thermodynamics(
-        sfc.t_soil, w_liq_hydro, sfc.w_ice_soil, g_into_soil, dt
+    t_deep0 = getattr(sfc, "t_soil_deep", None)
+    t_soil_new, w_liq_new, w_ice_new, t_deep_next = step_multilayer_soil_thermodynamics(
+        sfc.t_soil, w_liq_hydro, sfc.w_ice_soil, g_into_soil, dt,
+        t_soil_deep=t_deep0, f_org_soil=f_org0, return_deep=True,
     )
+    if t_deep0 is not None:
+        sfc.t_soil_deep = torch.where(is_terrestrial, t_deep_next, t_deep0)
     # Synchronize diagnostic root-zone plant-available water W_avail after freeze-thaw update
     w_root_next, _, _ = compute_root_zone_weights_and_water(w_liq_new, sfc.bio.s_root_cap)
 
@@ -3114,13 +3365,16 @@ def step_surface(
         else sfc.t_seaice.unsqueeze(0).expand(3, *sfc.t_seaice.shape).clone()
     )
     ocn_post_fn = maybe_cuda_compile(_ocean_seaice_post_core, device=u_1.device)
-    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new = ocn_post_fn(
+    t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new, f_pond_next = ocn_post_fn(
         sfc.t_ocean_ml, comp0, sfc.h_ocean_ml, sfc.m_seaice, sfc.t_seaice, sfc.swe_seaice,
         f_ice, qsat_ow, qsat_si, ga_h_o, ga_q_o, rho_sfc, cp_air, t_air_sfc, qv_1,
         sw_abs, sw1_dir_down, sw1_dif_down, sw2_dir_down, sw2_dif_down, lw_down,
         precip_snow, mu0, dt,
         bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
         t_seaice_layers=t_si_layers0,
+        s_ocean_ml=getattr(sfc, "s_ocean_ml", None),
+        f_pond=getattr(sfc, "f_pond", None),
+        return_f_pond=True,
     )
 
     # =========================================================================
@@ -3154,6 +3408,7 @@ def step_surface(
         two_leaf.gpp, two_leaf.resp_leaf, two_leaf.an_net, e_trans, a_sn, emiss_l,
         t_si_layers_new, t_si_layers0,
     )
+    sfc.f_pond = torch.where(is_ocean, f_pond_next, torch.zeros_like(f_pond_next))
 
     return SurfaceFluxDiagnostics(
         shf=shf,

@@ -202,6 +202,7 @@ def step_sia_icesheet_scvt(
         "z_topo_smooth_new": z_smooth_new,
         "calved_vol_m3": float(calved_vol_m3.item()),
         "calved_mass_kgm2": calved_mass_kgm2,
+        "accel_eff": max(float(accel_factor), 1.0),
         "ice_area_mkm2": ice_area_mkm2,
         "ice_vol_1e6km3": float(((mesh.area_cell * ice.h_ice).sum() * 1.0e-15).item()),
     }

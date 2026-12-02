@@ -180,7 +180,7 @@ def peaked_arrhenius(
         ha_eff: float | torch.Tensor = ha
     else:
         ds = 645.13 - 0.38 * tg_c
-        ha_eff = (HA_VCMAX_BASE + HA_VCMAX_SLOPE * tg_c) if ha == HA_VCMAX else ha
+        ha_eff = (HA_VCMAX_BASE + (HA_VCMAX - 71513.0) + HA_VCMAX_SLOPE * tg_c) if ha == HA_VCMAX else ha
 
     num = 1.0 + torch.exp((t0 * ds - HD_ENZYME) / (C.R_GAS_UNIVERSAL * t0))
     den = 1.0 + torch.exp((t_s * ds - HD_ENZYME) / (C.R_GAS_UNIVERSAL * t_s))
@@ -1196,7 +1196,7 @@ def compute_two_leaf_gas_exchange(
             float(KP25_UMOL_C4),
             float(DHA_KP_C4),
             float(PHI_LEAK_C4),
-            float(HA_VCMAX_BASE),
+            float(HA_VCMAX_BASE + (HA_VCMAX - 71513.0)),
             float(HA_JMAX),
             float(HA_VPMAX),
             float(HD_ENZYME),

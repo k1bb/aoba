@@ -1562,7 +1562,8 @@ kernel void microphysics_6class_col(
     constant float4& f_p2        [[buffer(24)]], // [CP_D, EPS_WATER, CCN_OCN, CCN_LND]
     constant float4& f_p3        [[buffer(25)]], // [CCN_DUST_SC, INP_DUST_ENH, KK00_AUTO, T_ICE_ALL]
     constant float4& f_p4        [[buffer(26)]], // [QI_AGGREG_THRESH, RATE_ICE_AGGREG, E_RC, E_SC]
-    constant float4& f_p5        [[buffer(27)]], // [E_GC, VT_CLOUD_ICE, 0, 0]
+    constant float4& f_p5        [[buffer(27)]], // [E_GC, VT_CLOUD_ICE, E_TRIPLE, T00_PRECIP]
+    constant float4& f_p6        [[buffer(28)]], // [vr_scale, vs_scale, vg_scale, 0]
     uint col                     [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1604,6 +1605,11 @@ kernel void microphysics_6class_col(
     float E_SC_VAL  = f_p4.w;
     float E_GC_VAL  = f_p5.x;
     float VI_SCALE  = max(f_p5.y / 0.22f, 0.1f);
+    float E_TRIPLE  = (f_p5.z > 0.0f) ? f_p5.z : 611.2f;
+    float T00_PREC  = (f_p5.w > 100.0f) ? f_p5.w : 268.16f;
+    float VR_SCALE  = (f_p6.x > 0.0f) ? f_p6.x : 1.0f;
+    float VS_SCALE  = (f_p6.y > 0.0f) ? f_p6.y : 1.0f;
+    float VG_SCALE  = (f_p6.z > 0.0f) ? f_p6.z : 1.0f;
     float R_V = R_D / EPS_W;
     float L_S0 = L_V0 + L_F0;
 
@@ -1613,7 +1619,7 @@ kernel void microphysics_6class_col(
         ccn_col_base += is_ocn * 18.0f * clamp(u_sfc_s[col] / 10.0f, 0.0f, 2.5f);
     }
     if (has_ccn && !ccn_is_3d) {
-        ccn_col_base += clamp(ccn_a_s[col] * 1.0e-6f, 0.0f, 250.0f);
+        ccn_col_base = clamp(ccn_a_s[col] * 1.0e-6f, 0.0f, 600.0f);
     }
 
     // Running top-down implicit upwind sedimentation fluxes (zero register arrays!)
@@ -1646,14 +1652,12 @@ kernel void microphysics_6class_col(
         float pres = P_REF * arg * pi_ex;
         float temp = pi_ex * (thm / (1.0f + RV_OVER_RD * qv_in));
 
-        // 1. Aerosol-aware droplet & ice activation
+        // 1. Aerosol-aware droplet & ice activation (no double-counting when ARG00 CCN is active)
+        float dust_fac = has_dust ? clamp(q_dust_s[idx] * 1.0e7f, 0.0f, 5.0f) : 0.0f;
         float ccn_cm3 = ccn_col_base;
         if (has_ccn && ccn_is_3d) {
-            ccn_cm3 += clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 250.0f);
-        }
-        float dust_fac = 0.0f;
-        if (has_dust) {
-            dust_fac = clamp(q_dust_s[idx] * 1.0e7f, 0.0f, 5.0f);
+            ccn_cm3 = clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 600.0f);
+        } else if (!has_ccn && has_dust) {
             ccn_cm3 += CCN_DUST * dust_fac;
         }
         float ccn_m3 = clamp(ccn_cm3 * 1.0e6f, 1.5e7f, 6.0e8f);
@@ -1723,8 +1727,8 @@ kernel void microphysics_6class_col(
 
         // 3c. Freezing of supercooled rain -> graupel
         float dq_r2g = 0.0f;
-        if (temp < 268.15f && qr > 0.0f) {
-            float f_frz = 0.015f * exp(min(0.25f * (268.15f - temp), 6.0f));
+        if (temp < T00_PREC && qr > 0.0f) {
+            float f_frz = 0.015f * exp(min(0.25f * (T00_PREC - temp), 6.0f));
             dq_r2g = (-esm_expm1(-min(f_frz * dt, 10.0f))) * qr;
             nr_cur *= clamp(1.0f - dq_r2g / max(qr, 1.0e-12f), 0.0f, 1.0f);
             qr -= dq_r2g;
@@ -1753,7 +1757,7 @@ kernel void microphysics_6class_col(
         float rho_cgs = 1.0e-3f * rd_safe;
         float t_wb = max(temp, 150.0f);
         if (qr > 0.0f) {
-            float e_sat_w = 611.2f * exp(clamp(17.67f * (temp - T_FREEZE) / max(temp - 29.65f, 20.0f), -30.0f, 15.0f));
+            float e_sat_w = E_TRIPLE * exp(clamp(17.67f * (temp - T_FREEZE) / max(temp - 29.65f, 20.0f), -30.0f, 15.0f));
             float q_sat_w = clamp(EPS_W * e_sat_w / max(pres - e_sat_w, 100.0f), 1.0e-6f, 0.15f);
             float subsat_w = max(q_sat_w - qv, 0.0f);
             if (subsat_w > 0.0f) {
@@ -1770,7 +1774,7 @@ kernel void microphysics_6class_col(
                 dtemp_lat -= (L_V0 / CP_D) * dq_ev;
             }
         }
-        float e_sat_i = 611.2f * exp(clamp(21.875f * (temp - T_FREEZE) / max(temp - 7.66f, 20.0f), -35.0f, 15.0f));
+        float e_sat_i = E_TRIPLE * exp(clamp(21.875f * (temp - T_FREEZE) / max(temp - 7.66f, 20.0f), -35.0f, 15.0f));
         float q_sat_i = clamp(EPS_W * e_sat_i / max(pres - e_sat_i, 100.0f), 1.0e-6f, 0.15f);
         float wb_den_i = 1.0f + (L_S0 * L_S0 * q_sat_i) / (CP_D * R_V * t_wb * t_wb);
         if (qs > 0.0f || qg > 0.0f) {
@@ -1823,9 +1827,9 @@ kernel void microphysics_6class_col(
 
         float rho_fac = sqrt(clamp(1.2f / rd_safe, 0.5f, 6.0f));
         float vi = clamp((0.08f + 0.24f * pow(max(qi_eff / 1.0e-4f, 0.0f), 0.25f)) * VI_SCALE, 0.06f * VI_SCALE, 0.45f * VI_SCALE);
-        float vr = clamp(6.5f * pow(max(rd * qr_eff * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f, 9.5f);
-        float vs = clamp(1.1f * pow(max(rd * qs_eff * 1.0e3f, 1.0e-6f), 0.10f) * rho_fac, 0.3f, 2.2f);
-        float vg = clamp(4.2f * pow(max(rd * qg_eff * 1.0e3f, 1.0e-6f), 0.18f) * rho_fac, 0.8f, 8.5f);
+        float vr = clamp(6.5f * VR_SCALE * pow(max(rd * qr_eff * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f * VR_SCALE, 9.5f * VR_SCALE);
+        float vs = clamp(1.1f * VS_SCALE * pow(max(rd * qs_eff * 1.0e3f, 1.0e-6f), 0.10f) * rho_fac, 0.3f * VS_SCALE, 2.2f * VS_SCALE);
+        float vg = clamp(4.2f * VG_SCALE * pow(max(rd * qg_eff * 1.0e3f, 1.0e-6f), 0.18f) * rho_fac, 0.8f * VG_SCALE, 8.5f * VG_SCALE);
 
         float qr_in_k = qr, nr_in_k = nr_cur;
         float qi_in_k = qi, ni_in_k = ni_cur;
@@ -1948,7 +1952,8 @@ kernel void ozone_chem_col(
     constant float4& f_p2          [[buffer(17)]], // [o2_vmr, psc_temp_k, trop_bg_prod_s, lnox_o3_prod_eff]
     constant float4& f_p3          [[buffer(18)]], // [fire_o3_prod_eff, vd_o3_ocean, vd_o3_bare_snow, vd_o3_canopy_cutic]
     device const float* forcing_4  [[buffer(19)]], // optional [4]: [n2o_ppmv, ch4_ppmv, ecl_ppbv, uv_j_o2_scale]
-    constant float4& f_p4          [[buffer(20)]], // [trop_ho2_sink_s, 0, 0, 0]
+    constant float4& f_p4          [[buffer(20)]], // [trop_ho2_sink_s, n2o_pi_ppmv, ch4_pi_ppmv, ecl_ref_ppbv]
+    constant float4& f_p5          [[buffer(21)]], // [psc_loss_rate_s, 0, 0, 0]
     uint col                       [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -1987,7 +1992,11 @@ kernel void ozone_chem_col(
     float VD_OCN = f_p3.y;
     float VD_BARE = f_p3.z;
     float VD_CUTIC = f_p3.w;
-    float TROP_HO2 = (f_p4.x > 0.0f) ? f_p4.x : 3.5e-7f;
+    float TROP_HO2 = (f_p4.x >= 0.0f) ? f_p4.x : 3.5e-7f;
+    float N2O_PI   = (f_p4.y > 0.0f) ? f_p4.y : 0.273f;
+    float CH4_PI   = (f_p4.z > 0.0f) ? f_p4.z : 0.808f;
+    float ECL_REF  = (f_p4.w > 0.0f) ? f_p4.w : 3.5f;
+    float PSC_RATE = (f_p5.x > 0.0f) ? f_p5.x : (1.0f / (12.0f * 86400.0f));
     float DU_CONV = 2.6867e16f;
 
     float mu0 = clamp(mu0_arr[col], 0.0f, 1.0f);
@@ -2006,10 +2015,10 @@ kernel void ozone_chem_col(
     float vd_sfc = is_land * vd_land + is_ocn * VD_OCN + (1.0f - is_land - is_ocn) * VD_BARE;
     float k_dep_0 = vd_sfc / max(dz_c[dz_col], 10.0f);
 
-    float n2o_fac = max(n2o_ppmv, 0.01f) / 0.273f;
-    float ch4_fac = sqrt(max(ch4_ppmv, 0.05f) / 0.808f);
-    float ecl_rat = max(ecl_ppbv, 0.0f) / 3.5f;
-    float psc_coef = (1.0f / (12.0f * 86400.0f)) * (ecl_rat * ecl_rat) * is_day;
+    float n2o_fac = max(n2o_ppmv, 0.01f) / N2O_PI;
+    float ch4_fac = sqrt(max(ch4_ppmv, 0.05f) / CH4_PI);
+    float ecl_rat = max(ecl_ppbv, 0.0f) / ECL_REF;
+    float psc_coef = PSC_RATE * (ecl_rat * ecl_rat) * is_day;
 
     float lnox_val = has_lnox ? max(lnox_arr[col], 0.0f) : 0.0f;
     float fire_val = has_fire ? max(fire_arr[col], 0.0f) : 0.0f;
@@ -2734,7 +2743,7 @@ kernel void explicit_lightning_charge_col(
 
     // Pass 0: Thermodynamics, hydrometeor properties, Takahashi charging, cold-cloud depth
     for (uint k = 0u; k < nz; ++k) {
-        uint idx = k * M + col;
+        ulong idx = ulong(k) * ulong(M) + ulong(col);
         float rd = rho_d[idx];
         float th = theta_m[idx];
         float qv = max(q_v[idx], 0.0f);
@@ -2830,12 +2839,12 @@ kernel void explicit_lightning_charge_col(
     // Process 5 species in order s = 4 (g), 3 (s), 2 (i), 1 (r), 0 (c) so melting flows g,s -> r in 1 pass
     for (int si = 4; si >= 0; --si) {
         uint s = uint(si);
-        uint s_off = s * nz * M;
+        ulong s_off = ulong(s) * ulong(nz) * ulong(M);
 
         // Compute fall speed vt_k[k] for species s (s=4 already populated in Pass 0)
         if (s != 4u) {
             for (uint k = 0u; k < nz; ++k) {
-                uint idx = k * M + col;
+                ulong idx = ulong(k) * ulong(M) + ulong(col);
                 if (s == 0u) {
                     vt_k[k] = 0.0f;
                 } else {
@@ -2889,8 +2898,8 @@ kernel void explicit_lightning_charge_col(
         float v_bot = max(vt_k[0], 0.0f);
 
         for (uint k = 0u; k < nz; ++k) {
-            uint k_off = k * M;
-            uint q_idx = s_off + k_off + col;
+            ulong k_off = ulong(k) * ulong(M);
+            ulong q_idx = s_off + k_off + ulong(col);
             float q_val = q_chg_in[q_idx];
 
             // Exact exponential decay on pre-existing charge + continuous integrated non-inductive separation
@@ -2964,7 +2973,7 @@ kernel void explicit_lightning_charge_col(
             }
             float decay = (qm > 1.0e-8f) ? 1.0f : decay_dry;
             q_new = clamp(q_new * decay, -Q_CLAMP, Q_CLAMP);
-            q_chg_out[s_off + k * M + col] = q_new;
+            q_chg_out[s_off + ulong(k) * ulong(M) + ulong(col)] = q_new;
             rho_sum[k] += q_new;
         }
     }
@@ -2990,14 +2999,17 @@ kernel void explicit_lightning_poisson_thomas(
     constant float4& f_p0           [[buffer(5)]], // [dx, dy, 0, 0]
     uint tid                        [[thread_position_in_grid]]
 ) {
+#ifndef LIGHTNING_POISSON_MAX_NZ
+#define LIGHTNING_POISSON_MAX_NZ 128u
+#endif
     uint nz = uint(u_p0.x);
     uint nc = uint(u_p0.y);
     uint ny = uint(u_p0.z);
     uint nx = uint(u_p0.w);
     uint n_kx = uint(u_p1.x);
     uint z_cols = uint(u_p1.y);
-    uint m_tot = nc * ny * n_kx;
-    if (tid >= m_tot || nz == 0u || nz > RAD_MAX_NZ) return;
+    ulong m_tot = ulong(nc) * ulong(ny) * ulong(n_kx);
+    if (ulong(tid) >= m_tot || nz == 0u || nz > LIGHTNING_POISSON_MAX_NZ) return;
 
     uint ix_k = tid % n_kx;
     uint rem = tid / n_kx;
@@ -3017,14 +3029,14 @@ kernel void explicit_lightning_poisson_thomas(
     }
     float lam_h = lam_x + lam_y;
 
-    float c_star[RAD_MAX_NZ];
-    float d_re[RAD_MAX_NZ];
-    float d_im[RAD_MAX_NZ];
+    float c_star[128];
+    float d_re[128];
+    float d_im[128];
 
     float dz_cur = max(dz_c[0u * z_cols + zc_col], 1.0f);
     float dz_prev = dz_cur;
     for (uint k = 0u; k < nz; ++k) {
-        float dz_next = (k + 1u < nz) ? max(dz_c[(k + 1u) * z_cols + zc_col], 1.0f) : dz_cur;
+        float dz_next = (k + 1u < nz) ? max(dz_c[ulong(k + 1u) * ulong(z_cols) + ulong(zc_col)], 1.0f) : dz_cur;
         float dz_dn = (k == 0u) ? (0.5f * dz_cur) : (0.5f * (dz_prev + dz_cur));
         float dz_up = (k + 1u == nz) ? (0.5f * dz_cur) : (0.5f * (dz_cur + dz_next));
         float c_dn = 1.0f / dz_dn;
@@ -3034,9 +3046,9 @@ kernel void explicit_lightning_poisson_thomas(
         float d = (k + 1u == nz) ? 0.0f : -c_up;
         float b = c_dn + c_up + dz_cur * lam_h;
 
-        uint idx = (k * m_tot + tid) * 2u;
+        ulong idx = (ulong(k) * m_tot + ulong(tid)) * 2ul;
         float r_re = rhs_hat_ri[idx];
-        float r_im = rhs_hat_ri[idx + 1u];
+        float r_im = rhs_hat_ri[idx + 1ul];
 
         if (k == 0u) {
             float inv_b = 1.0f / b;
@@ -3061,9 +3073,9 @@ kernel void explicit_lightning_poisson_thomas(
         float p_im = (k == nz - 1u) ? d_im[k] : (d_im[k] - c_star[k] * p_im_ab);
         p_re_ab = p_re;
         p_im_ab = p_im;
-        uint idx = (k * m_tot + tid) * 2u;
+        ulong idx = (ulong(k) * m_tot + ulong(tid)) * 2ul;
         phi_hat_ri[idx] = p_re;
-        phi_hat_ri[idx + 1u] = p_im;
+        phi_hat_ri[idx + 1ul] = p_im;
     }
 }
 
@@ -3099,7 +3111,8 @@ kernel void explicit_lightning_discharge_grp(
     if (c >= nc || nz == 0u || nz > RAD_MAX_NZ) return;
 
     uint n_sub = ny * nx;
-    uint M = nc * n_sub;
+    ulong n_sub_u = ulong(n_sub);
+    ulong M = ulong(nc) * n_sub_u;
     uint zc_col = (z_cols > 1u) ? c : 0u;
 
     float dx = f_p0.x;
@@ -3127,22 +3140,22 @@ kernel void explicit_lightning_discharge_grp(
         uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
         uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
 
-        uint col = c * n_sub + sub;
-        uint col_xp = (c * ny + iy) * nx + ix_p;
-        uint col_xm = (c * ny + iy) * nx + ix_m;
-        uint col_yp = (c * ny + iy_p) * nx + ix;
-        uint col_ym = (c * ny + iy_m) * nx + ix;
+        ulong col = ulong(c) * n_sub_u + ulong(sub);
+        ulong col_xp = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_p);
+        ulong col_xm = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_m);
+        ulong col_yp = (ulong(c) * ulong(ny) + ulong(iy_p)) * ulong(nx) + ulong(ix);
+        ulong col_ym = (ulong(c) * ulong(ny) + ulong(iy_m)) * ulong(nx) + ulong(ix);
 
         float dz_cur = max(dz_c[0u * z_cols + zc_col], 1.0f);
         float dz_prev = dz_cur;
-        float phi_cur = phi_e[0u * M + col];
+        float phi_cur = phi_e[col];
         float phi_prev = 0.0f;
 
         for (uint k = 0u; k < nz; ++k) {
-            uint k_off = k * M;
-            uint idx = k_off + col;
+            ulong k_off = ulong(k) * M;
+            ulong idx = k_off + col;
             float dz_next = (k + 1u < nz) ? max(dz_c[(k + 1u) * z_cols + zc_col], 1.0f) : dz_cur;
-            float phi_next = (k + 1u < nz) ? phi_e[(k + 1u) * M + col] : 0.0f;
+            float phi_next = (k + 1u < nz) ? phi_e[ulong(k + 1u) * M + col] : 0.0f;
 
             float ex = (nx > 1u) ? (-(phi_e[k_off + col_xp] - phi_e[k_off + col_xm]) * inv_2dx) : 0.0f;
             float ey = (ny > 1u) ? (-(phi_e[k_off + col_yp] - phi_e[k_off + col_ym]) * inv_2dy) : 0.0f;
@@ -3181,7 +3194,7 @@ kernel void explicit_lightning_discharge_grp(
     // Fast uniform early exit: non-thunderstorm cells skip touching q_chg completely!
     if (dom_max_ratio < 1.0f) {
         for (uint sub = ltid; sub < n_sub; sub += 64u) {
-            uint col = c * n_sub + sub;
+            ulong col = ulong(c) * n_sub_u + ulong(sub);
             flash_tot_out[col] = 0.0f;
             flash_cg_out[col] = 0.0f;
             f_cg_out[col] = 0.0f;
@@ -3200,13 +3213,13 @@ kernel void explicit_lightning_discharge_grp(
     float loc_chan_vol = 0.0f;
 
     for (uint sub = ltid; sub < n_sub; sub += 64u) {
-        uint col = c * n_sub + sub;
-        float rho0 = max(rho_d[0u * M + col], 1.0e-4f);
+        ulong col = ulong(c) * n_sub_u + ulong(sub);
+        float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
-        if (fabs(e_z_out[0u * M + col]) / ec0 >= 0.25f) loc_any_cg = 1.0f;
+        if (fabs(e_z_out[col]) / ec0 >= 0.25f) loc_any_cg = 1.0f;
 
         for (uint k = 0u; k < nz; ++k) {
-            uint idx = k * M + col;
+            ulong idx = ulong(k) * M + col;
             float rho_pos = max(rho_d[idx], 1.0e-4f);
             float e_crit = e_crit_sl * max(rho_pos / RHO_AIR_REF, 0.05f);
             if (e_mag_out[idx] >= ext_frac * e_crit) {
@@ -3215,7 +3228,7 @@ kernel void explicit_lightning_discharge_grp(
                 if (z_agl <= z_cg_max) loc_any_cg = 1.0f;
 
                 float qsum = 0.0f;
-                for (uint s = 0u; s < 5u; ++s) qsum += q_chg[s * nz * M + idx];
+                for (uint s = 0u; s < 5u; ++s) qsum += q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col];
                 float cvol = dz_k * area_sub;
                 loc_dq_vol += (-neut_eff * qsum) * cvol;
                 loc_chan_vol += cvol;
@@ -3246,16 +3259,16 @@ kernel void explicit_lightning_discharge_grp(
 
     // Pass 2b: Apply in-place charge neutralization (+ exact IC zero-sum) and compute flash rates
     for (uint sub = ltid; sub < n_sub; sub += 64u) {
-        uint col = c * n_sub + sub;
-        float rho0 = max(rho_d[0u * M + col], 1.0e-4f);
+        ulong col = ulong(c) * n_sub_u + ulong(sub);
+        float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
-        bool is_cg_sub = (fabs(e_z_out[0u * M + col]) / ec0 >= 0.25f);
+        bool is_cg_sub = (fabs(e_z_out[col]) / ec0 >= 0.25f);
         float dq_abs_col_dz = 0.0f;
         float w_cg_e = 0.0f;
         float w_tot_e = 0.0f;
 
         for (uint k = 0u; k < nz; ++k) {
-            uint idx = k * M + col;
+            ulong idx = ulong(k) * M + col;
             float rho_pos = max(rho_d[idx], 1.0e-4f);
             float e_crit = e_crit_sl * max(rho_pos / RHO_AIR_REF, 0.05f);
             float dz_k = max(dz_c[k * z_cols + zc_col], 1.0f);
@@ -3270,7 +3283,7 @@ kernel void explicit_lightning_discharge_grp(
                 float qv5[5];
                 float abs_sum = 0.0f;
                 for (uint s = 0u; s < 5u; ++s) {
-                    float qv = q_chg[s * nz * M + idx];
+                    float qv = q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col];
                     qv5[s] = qv;
                     abs_sum += fabs(qv);
                 }
@@ -3279,7 +3292,7 @@ kernel void explicit_lightning_discharge_grp(
                 for (uint s = 0u; s < 5u; ++s) {
                     float dq = -neut_eff * qv5[s];
                     if (ic_only) dq -= (fabs(qv5[s]) * inv_abs) * imbal_mean;
-                    q_chg[s * nz * M + idx] = qv5[s] + dq;
+                    q_chg[(ulong(s) * ulong(nz) + ulong(k)) * M + col] = qv5[s] + dq;
                     dq_tot += dq;
                 }
                 dq_abs_col_dz += fabs(dq_tot) * dz_k;
@@ -3974,7 +3987,13 @@ def run_microphysics_6class_metal(
         [float(C.CP_D), float(C.EPS_WATER), float(ccn_ocean_cm3), float(ccn_land_cm3)],
         [float(ccn_dust_scale_cm3), float(inp_dust_enhance), float(kk00_auto_coef), float(C.T_ICE_ALL)],
         [float(_mp.QI_AGGREG_THRESH), float(_mp.RATE_ICE_AGGREG), float(_mp.E_RC), float(_mp.E_SC)],
-        [float(_mp.E_GC), float(_mp.VT_CLOUD_ICE), 0.0, 0.0],
+        [float(_mp.E_GC), float(_mp.VT_CLOUD_ICE), float(C.E_TRIPLE), float(_mp.T00_PRECIP)],
+        [
+            float((_mp.A_FALL_RAIN / 842.0) * ((1000.0 / max(_mp.RHO_RAIN, 100.0)) ** 0.14)),
+            float((_mp.A_FALL_SNOW / 4.84) * ((100.0 / max(_mp.RHO_SNOW, 20.0)) ** 0.10)),
+            float((_mp.A_FALL_GRAUPEL / 94.5) * ((400.0 / max(_mp.RHO_GRAUPEL, 50.0)) ** 0.18)),
+            0.0,
+        ],
         threads=M,
     )
     sh4 = (nz, nc, ny, nx)
@@ -4079,7 +4098,8 @@ def run_ozone_chem_metal(
             float(_oz.VD_O3_CANOPY_CUTIC),
         ],
         f4_b,
-        [float(_oz.TROP_HO2_SINK_S), 0.0, 0.0, 0.0],
+        [float(_oz.TROP_HO2_SINK_S), float(_oz.N2O_PI_PPMV), float(_oz.CH4_PI_PPMV), float(_oz.ECL_REF_PPBV)],
+        [float(_oz.PSC_LOSS_RATE_S), 0.0, 0.0, 0.0],
         threads=nc,
     )
     return o3_out, diag_out[0], diag_out[1], diag_out[2], diag_out[3]
@@ -4179,6 +4199,8 @@ def run_explicit_lightning_poisson_metal(
 ) -> torch.Tensor:
     """Solve 2D/3D periodic-horizontal Dirichlet-vertical Poisson via rfft(2) + fused Thomas + irfft(2)."""
     nz, nc, ny, nx = rhs_phys.shape
+    if nz <= 0 or nz > 128:
+        raise ValueError(f"explicit_lightning_poisson_thomas requires 1 <= nz <= 128, got nz={nz}")
     dev = rhs_phys.device
     if ny == 1:
         rhs_hat = torch.fft.rfft(rhs_phys, dim=-1)

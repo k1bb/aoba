@@ -387,7 +387,12 @@ def apply_exact_conservation_closure(
       4. `q_v >= 0, q_c >= 0, q_i >= 0, q_p >= 0, P_rain >= 0, P_snow >= 0`
       5. Exact stratosphere/mesosphere invariance (`exner <= 0.50` -> zero temperature & moisture modification)
     """
-    if not raw_prof.requires_grad and not raw_scal.requires_grad and can_use_elem_metal(raw_prof):
+    if (
+        not raw_prof.requires_grad
+        and not raw_scal.requires_grad
+        and int(rho_d.shape[0]) <= 64
+        and can_use_elem_metal(raw_prof)
+    ):
         return dispatch_crm_distill_closure_metal(
             raw_prof=raw_prof, raw_scal=raw_scal,
             rho_d=rho_d, dz_c=dz_c, exner=exner, temp_sfc=temp_sfc,
@@ -463,7 +468,7 @@ def apply_exact_conservation_closure(
     conv_f = in_conv.to(dm.dtype)
     ex0 = torch.clamp(exner[0:1], min=0.10)
     rh_pre_max = (qn0 / torch.clamp(qsat_env, min=1.0e-7) * conv_f).amax(dim=0)
-    col_rh_gate = torch.clamp((rh_pre_max - 0.72) / 0.25, min=0.0, max=1.0)
+    col_rh_gate = torch.clamp((rh_pre_max - 0.55) / 0.25, min=0.0, max=1.0)
     pbl_gate = torch.clamp(1.0 - (ex0 - exner) / (0.08 * ex0), min=0.0, max=1.0)
     layer_gate = torch.maximum(col_rh_gate.unsqueeze(0), pbl_gate)
     f_trop = torch.maximum(pbl_gate, torch.clamp(qsat_env / 5.0e-5, min=0.0, max=1.0))
@@ -546,7 +551,7 @@ def apply_exact_conservation_closure(
     conv_cond_gate = col_rh_gate.unsqueeze(0) * buoy_layer * (conv_rh_lin * conv_rh_lin)
     cond_gate = torch.maximum(rh_gate, conv_cond_gate)
     q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), (0.15 * qs_eq) / gamma_eq)
-    q_sub = s_conv * cond_gate * torch.sigmoid(f_cond_logit - 4.5) * q_sub_max
+    q_sub = s_conv * cond_gate * torch.sigmoid(f_cond_logit - 2.0) * q_sub_max
     q_cond_tot = torch.minimum(qn_trans, q_eq + q_sub)
     qv_conv = torch.clamp(qn_trans - q_cond_tot, min=0.0)
 
@@ -1493,15 +1498,17 @@ def _update_ema_weights(ema_net: nn.Module | None, live_net: nn.Module, decay: f
     if ema_net is None:
         return
     d = float(decay)
-    if d <= 0.0:
-        for p_e, p_l in zip(ema_net.parameters(), live_net.parameters()):
-            p_e.copy_(p_l)
-    else:
-        one_m_d = 1.0 - d
-        for p_e, p_l in zip(ema_net.parameters(), live_net.parameters()):
-            p_e.mul_(d).add_(p_l, alpha=one_m_d)
-    for b_e, b_l in zip(ema_net.buffers(), live_net.buffers()):
-        b_e.copy_(b_l)
+    e_params = list(ema_net.parameters())
+    l_params = list(live_net.parameters())
+    if e_params:
+        if d <= 0.0:
+            torch._foreach_copy_(e_params, l_params)
+        else:
+            torch._foreach_lerp_(e_params, l_params, 1.0 - d)
+    e_bufs = list(ema_net.buffers())
+    l_bufs = list(live_net.buffers())
+    if e_bufs:
+        torch._foreach_copy_(e_bufs, l_bufs)
 
 
 def _build_continual_adamw(
@@ -2189,11 +2196,12 @@ def train_student_online(
 
         state.optimizer.zero_grad(set_to_none=False)
         loss_i.backward()
-        for p_g in state.net.parameters():
-            if p_g.grad is not None:
-                torch.nan_to_num_(p_g.grad, nan=0.0, posinf=0.0, neginf=0.0)
+        _grads = [p_g.grad for p_g in state.net.parameters() if p_g.grad is not None]
+        if _grads:
+            for _g in _grads:
+                torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(
-            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type == "cuda"),
+            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type in ("cuda", "mps")),
         )
         state.optimizer.step()
         return [loss_i.detach(), r_thm_i.detach(), r_qn_i.detach()]
@@ -2303,7 +2311,7 @@ def predict_student_columns(
             u_i, v_i, shf_i, evap_i, tx_i, ty_i,
         ) = inp[0:16]
         sm_i = inp[16] if len(inp) > 16 else None
-        use_fused_ens = can_use_elem_metal(rho_i)
+        use_fused_ens = (nz <= 64) and can_use_elem_metal(rho_i)
         if use_fused_ens:
             p_mean_soa = torch.empty((_N_PROF_OUT, nz, n_s), device=dev, dtype=torch.float32)
             s_mean_all = torch.empty((n_s, _N_SCAL_OUT), device=dev, dtype=torch.float32)
@@ -2329,6 +2337,8 @@ def predict_student_columns(
         use_mps_amp = False
         for i0 in range(0, n_s, chunk_size):
             i1 = min(i0 + chunk_size, n_s)
+            if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
+                i1 = n_s
             if use_cuda_amp:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                     pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
@@ -2356,6 +2366,8 @@ def predict_student_columns(
                 dt_cp_all[i0:i1] = dtc_c.float()
                 dq_cp_all[i0:i1] = dqc_c.float()
                 ug_all[i0:i1] = ugc_c.float()
+            if i1 >= n_s:
+                break
 
         if use_fused_ens:
             assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
@@ -2403,6 +2415,7 @@ def predict_student_columns(
             bool(want_sp),
             tuple(sub_maps_stu.shape) if (want_sp and sub_maps_stu is not None) else (),
             round(float(dt), 6),
+            int(chunk_size),
         )
         res_t = run_cuda_graph_cached(g_key, live_in, _pred_core, warmup_calls=2, clone_outputs=True)
     else:
@@ -2982,14 +2995,28 @@ def read_distill_shadow_metrics(
 ) -> dict[str, float]:
     """Read the latest GPU shadow divergence metrics in one batched CPU transfer."""
     out: dict[str, float] = {}
-    if crm_state is not None and crm_state.shadow_metrics_gpu is not None:
-        vals = crm_state.shadow_metrics_gpu.detach().cpu().tolist()
+    crm_g = crm_state.shadow_metrics_gpu if (crm_state is not None and crm_state.shadow_metrics_gpu is not None) else None
+    rad_g = rad_state.shadow_metrics_gpu if (rad_state is not None and rad_state.shadow_metrics_gpu is not None) else None
+    if crm_g is not None and rad_g is not None and crm_g.device == rad_g.device:
+        nc = int(crm_g.numel())
+        vals = torch.cat([crm_g.reshape(-1), rad_g.reshape(-1)], dim=0).detach().cpu().tolist()
+        for k, v in zip(CRM_SHADOW_KEYS, vals[:nc]):
+            out[k] = float(v)
+        out["crm_teacher_frac"] = float(crm_state.teacher_frac_last)
+        out["crm_shadow_step"] = float(crm_state.shadow_step)
+        for k, v in zip(RAD_SHADOW_KEYS, vals[nc:]):
+            out[k] = float(v)
+        out["rad_teacher_frac"] = float(rad_state.teacher_frac_last)
+        out["rad_shadow_step"] = float(rad_state.shadow_step)
+        return out
+    if crm_g is not None:
+        vals = crm_g.detach().cpu().tolist()
         for k, v in zip(CRM_SHADOW_KEYS, vals):
             out[k] = float(v)
         out["crm_teacher_frac"] = float(crm_state.teacher_frac_last)
         out["crm_shadow_step"] = float(crm_state.shadow_step)
-    if rad_state is not None and rad_state.shadow_metrics_gpu is not None:
-        vals = rad_state.shadow_metrics_gpu.detach().cpu().tolist()
+    if rad_g is not None:
+        vals = rad_g.detach().cpu().tolist()
         for k, v in zip(RAD_SHADOW_KEYS, vals):
             out[k] = float(v)
         out["rad_teacher_frac"] = float(rad_state.teacher_frac_last)
@@ -3679,11 +3706,12 @@ def train_rad_student_online(
 
         state.optimizer.zero_grad(set_to_none=False)
         loss_i.backward()
-        for p_g in state.net.parameters():
-            if p_g.grad is not None:
-                torch.nan_to_num_(p_g.grad, nan=0.0, posinf=0.0, neginf=0.0)
+        _grads = [p_g.grad for p_g in state.net.parameters() if p_g.grad is not None]
+        if _grads:
+            for _g in _grads:
+                torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(
-            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type == "cuda"),
+            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type in ("cuda", "mps")),
         )
         state.optimizer.step()
         return [loss_i.detach(), r_olr_i.detach(), r_asr_i.detach()]
@@ -4058,8 +4086,12 @@ def sync_sparse_crm_pool(
             for s in range(n_t, pool.n_pool):
                 cur_list[s] = -1
                 pool.slot_age_cpu[s] = 0
-        pool.slot_cell_ids = torch.tensor(cur_list, device=dev, dtype=torch.int64)
-        pool.crm.f_coriolis = f_cell[torch.clamp(pool.slot_cell_ids, min=0)]
+        pool.slot_cell_ids.copy_(torch.tensor(cur_list, device=dev, dtype=torch.int64))
+        f_new = f_cell[torch.clamp(pool.slot_cell_ids, min=0)]
+        if getattr(pool.crm, "f_coriolis", None) is not None and pool.crm.f_coriolis.shape == f_new.shape:
+            pool.crm.f_coriolis.copy_(f_new)
+        else:
+            pool.crm.f_coriolis = f_new
     else:
         for s in range(n_t):
             pool.slot_age_cpu[s] += 1

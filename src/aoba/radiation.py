@@ -157,8 +157,8 @@ def _lacis_hansen_wv_abs(y_cm: torch.Tensor) -> torch.Tensor:
 def cloud_optical_sw(
     lwp_gm2: torch.Tensor,
     iwp_gm2: torch.Tensor,
-    re_liq_um: float = 10.0,
-    re_ice_um: float = 48.0,
+    re_liq_um: float | torch.Tensor = 10.0,
+    re_ice_um: float | torch.Tensor = 48.0,
     cloud_sw_inhomog: float = 0.85,
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
     """Compute liquid + ice cloud optical properties (tau, omega0, g) for SW1 and SW2.
@@ -184,11 +184,11 @@ def cloud_optical_sw(
 
     # SW1 liquid + ice
     tau_l1 = chi * lwp * (2.817e-2 + 1.305 / re_liq_um)
-    om_l1 = min(1.0 - (-5.62e-8 + 1.63e-7 * re_liq_um), 0.999999)
+    om_l1 = torch.clamp(1.0 - (-5.62e-8 + 1.63e-7 * re_liq_um), max=0.999999) if isinstance(re_liq_um, torch.Tensor) else min(1.0 - (-5.62e-8 + 1.63e-7 * re_liq_um), 0.999999)
     g_l1 = 0.829 + 2.482e-3 * re_liq_um
 
     tau_i1 = chi * iwp * (3.448e-3 + 2.431 / re_ice_um)
-    om_i1 = min(1.0 - (1.0e-5 + 0.0 * re_ice_um), 0.999999)
+    om_i1 = min(1.0 - (1.0e-5 + 0.0 * re_ice_um), 0.999999) if not isinstance(re_ice_um, torch.Tensor) else (1.0 - 1.0e-5)
     g_i1 = 0.7661 + 5.851e-4 * re_ice_um
 
     tau_1 = tau_l1 + tau_i1
@@ -202,11 +202,11 @@ def cloud_optical_sw(
 
     # SW2 liquid + ice
     tau_l2 = chi * lwp * (2.456e-2 + 1.400 / re_liq_um)
-    om_l2 = max(min(1.0 - (0.01260 + 9.01e-4 * re_liq_um), 0.999999), 0.0)
+    om_l2 = torch.clamp(1.0 - (0.01260 + 9.01e-4 * re_liq_um), min=0.0, max=0.999999) if isinstance(re_liq_um, torch.Tensor) else max(min(1.0 - (0.01260 + 9.01e-4 * re_liq_um), 0.999999), 0.0)
     g_l2 = 0.783 + 5.01e-3 * re_liq_um
 
     tau_i2 = chi * iwp * (3.448e-3 + 2.431 / re_ice_um)
-    om_i2 = max(min(1.0 - (0.02437 + 2.52e-4 * re_ice_um), 0.999999), 0.0)
+    om_i2 = torch.clamp(1.0 - (0.02437 + 2.52e-4 * re_ice_um), min=0.0, max=0.999999) if isinstance(re_ice_um, torch.Tensor) else max(min(1.0 - (0.02437 + 2.52e-4 * re_ice_um), 0.999999), 0.0)
     g_i2 = 0.7867 + 5.90e-4 * re_ice_um
 
     tau_2 = tau_l2 + tau_i2
@@ -224,7 +224,7 @@ def cloud_optical_sw(
 def cloud_optical_lw(
     lwp_gm2: torch.Tensor,
     iwp_gm2: torch.Tensor,
-    re_ice_um: float = 48.0,
+    re_ice_um: float | torch.Tensor = 48.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute cloud absorption optical depths (zenith) for LW1 (non-window) and LW2 (window).
 
@@ -492,8 +492,8 @@ def compute_four_band_radiation(
     s_toa: torch.Tensor,
     co2_ppmv: float = C.CO2_RCEMIP_PPMV,
     emiss_sfc: float | torch.Tensor = 0.98,
-    re_liq_um: float = 10.0,
-    re_ice_um: float = 48.0,
+    re_liq_um: float | torch.Tensor = 10.0,
+    re_ice_um: float | torch.Tensor = 48.0,
     cloud_sw_inhomog: float = 0.85,
     albedo_vis_dif: torch.Tensor | None = None,
     albedo_nir_dif: torch.Tensor | None = None,
@@ -610,6 +610,10 @@ def compute_four_band_radiation(
     q_dust = torch.clamp(torch.flip(q_dust_c, dims=[0]), min=0.0) if q_dust_c is not None else None
 
     N = p_c.shape[0]
+    if isinstance(re_liq_um, torch.Tensor) and re_liq_um.ndim == qc.ndim and re_liq_um.shape[0] == N:
+        re_liq_um = torch.flip(re_liq_um, dims=[0])
+    if isinstance(re_ice_um, torch.Tensor) and re_ice_um.ndim == qi.ndim and re_ice_um.shape[0] == N:
+        re_ice_um = torch.flip(re_ice_um, dims=[0])
     col_shape = t_sfc.shape
     dtype = p_c.dtype
     device = p_c.device

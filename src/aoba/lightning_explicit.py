@@ -196,7 +196,7 @@ def solve_electric_potential_poisson(
     if (
         rho_q_tot.device.type in ("mps", "cuda")
         and rho_q_tot.dtype == torch.float32
-        and nz <= 128
+        and 0 < nz <= 128
         and not rho_q_tot.requires_grad
     ):
         from aoba.kernels import _get_gpu_lib

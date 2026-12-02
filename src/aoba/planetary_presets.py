@@ -103,7 +103,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
 
 
 _DEFAULT_EARTH_CONSTANTS: dict[str, float] = {
-    "GRAVITY": 9.79764,
+    "GRAVITY": 9.80665,
     "EARTH_RADIUS": 6371000.0,
     "P_REF": 100000.0,
     "O2_MIXING_RATIO": 0.20946,
@@ -136,6 +136,7 @@ def sync_annual_time_constants() -> None:
     for _mod in (_lc, _o3, _geo, _pco2, _tg, _vs):
         if hasattr(_mod, "SEC_PER_YEAR"):
             setattr(_mod, "SEC_PER_YEAR", sec_yr)
+    _o3.sync_ozone_time_constants()
     if hasattr(_vs, "TAU_H2SO4_SET_S"):
         _vs.TAU_H2SO4_SET_S = 1.10 * sec_yr
     if hasattr(_vs, "TAU_SO2_OX_S"):

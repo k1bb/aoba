@@ -335,12 +335,13 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
             if buf_m:
                 buf_params.append(_parse_buffer_param(decl_no_attr, int(buf_m.group(1))))
             else:
-                var_m = re.match(r"^(?:const\s+)?(?:uint|int|ushort)\s+([A-Za-z_]\w*)$", decl_no_attr)
+                var_m = re.match(r"^(?:const\s+)?(?:uint|int|ushort|ulong)\s+([A-Za-z_]\w*)$", decl_no_attr)
                 if not var_m:
                     raise ValueError(f"Kernel {kname} unexpected thread-id param: {item!r}")
                 vname = var_m.group(1)
                 if attr == "thread_position_in_grid":
-                    id_inits.append(f"    const uint {vname} = AOBA_GRID_GID();")
+                    is_u64 = bool(re.match(r"^(?:const\s+)?ulong\b", decl_no_attr))
+                    id_inits.append(f"    const {'ulong' if is_u64 else 'uint'} {vname} = AOBA_GRID_GID();")
                 elif attr == "thread_position_in_threadgroup":
                     id_inits.append(f"    const uint {vname} = AOBA_LOCAL_LID();")
                 elif attr == "threadgroup_position_in_grid":

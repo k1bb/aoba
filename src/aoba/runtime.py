@@ -312,11 +312,30 @@ def compute_optimal_chunks(
     }
 
 
+from collections import OrderedDict
+
 _CUDA_COMPILED_FN_CACHE: dict[int, object] = {}
-_CUDA_GRAPH_CACHE: dict[tuple, dict[str, object]] = {}
+_CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
+_CUDA_GRAPH_MAX_ENTRIES: int = 64
 _CUDA_GRAPH_POOL: object | None = None
 _CUDA_GRAPH_TRAIN_POOL: object | None = None
 _OUTER_CUDA_GRAPH_DEPTH: int = 0
+
+
+def _cg_cache_get(key: tuple) -> dict[str, object] | None:
+    slot = _CUDA_GRAPH_CACHE.get(key)
+    if slot is not None:
+        _CUDA_GRAPH_CACHE.move_to_end(key)
+    return slot
+
+
+def _cg_cache_put(key: tuple, slot: dict[str, object]) -> None:
+    if key in _CUDA_GRAPH_CACHE:
+        _CUDA_GRAPH_CACHE.move_to_end(key)
+    else:
+        while len(_CUDA_GRAPH_CACHE) >= _CUDA_GRAPH_MAX_ENTRIES:
+            _CUDA_GRAPH_CACHE.popitem(last=False)
+    _CUDA_GRAPH_CACHE[key] = slot
 
 
 class outer_cuda_graph_region:
@@ -375,13 +394,13 @@ def run_cuda_graph_cached(
     global _CUDA_GRAPH_POOL
     if any(t.requires_grad for t in live_inputs):
         return body_fn(live_inputs)
-    slot = _CUDA_GRAPH_CACHE.get(key)
+    slot = _cg_cache_get(key)
     if slot is not None and slot.get("failed", False):
         return body_fn(live_inputs)
 
     if slot is None:
         slot = {"seen": 0, "graph": None, "failed": False}
-        _CUDA_GRAPH_CACHE[key] = slot
+        _cg_cache_put(key, slot)
 
     if slot["graph"] is None:
         seen = int(slot["seen"])
@@ -454,13 +473,13 @@ def run_cuda_graph_train_step(
     capture applies the exact single gradient update for the capture step with zero extra steps.
     """
     global _CUDA_GRAPH_TRAIN_POOL
-    slot = _CUDA_GRAPH_CACHE.get(key)
+    slot = _cg_cache_get(key)
     if slot is not None and slot.get("failed", False):
         return train_body_fn(live_inputs)
 
     if slot is None:
         slot = {"seen": 0, "graph": None, "failed": False, "stream": torch.cuda.Stream()}
-        _CUDA_GRAPH_CACHE[key] = slot
+        _cg_cache_put(key, slot)
 
     if slot["graph"] is None:
         seen = int(slot["seen"])
@@ -500,7 +519,8 @@ def run_cuda_graph_train_step(
     static_out = slot["static_out"]
     with torch.no_grad():
         for dst, src in zip(static_in, live_inputs):
-            dst.copy_(src)
+            if dst.data_ptr() != src.data_ptr():
+                dst.copy_(src)
     slot["graph"].replay()
     return list(static_out)
 

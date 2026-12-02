@@ -59,6 +59,7 @@ class MAMLSubgridLandState:
     n_fert_kgn_m2s: torch.Tensor | None = None  # [N_cells * n_sub] N fertilizer flux [kg N m^-2 s^-1]
     f_crop_prev: torch.Tensor | None = None     # Previous-step cropland fraction for clearing flux [-]
     f_pasture_prev: torch.Tensor | None = None  # Previous-step pasture fraction for clearing flux [-]
+    n_sub: int = 1                              # Number of MAML elevation tiles per host cell
     # Global diagnostics
     wetland_area_mkm2: float = 0.0
     crop_area_mkm2: float = 0.0
@@ -85,6 +86,7 @@ def init_maml_subgrid_land_state(
             slope_sw_fac=torch.ones((m_sub,), device=dev, dtype=dtype),
             valley_weight=torch.ones((m_sub,), device=dev, dtype=dtype),
             f_wetland=z.clone(),
+            n_sub=int(n_sub),
         )
 
     # Deterministic symmetric zero-mean elevation quantile ladder across the n_sub tiles (std == 1.0!)
@@ -123,6 +125,7 @@ def init_maml_subgrid_land_state(
         slope_sw_fac=slope_fac,
         valley_weight=valley_w,
         f_wetland=torch.zeros((m_sub,), device=dev, dtype=dtype),
+        n_sub=int(n_sub),
     )
 
 
@@ -158,8 +161,9 @@ def distribute_lulcc_to_maml_tiles(
         ml.f_pasture_prev = ml.f_pasture.clone()
 
     if n_sub <= 1:
-        fc_sub = torch.clamp(f_crop_cell, 0.0, 1.0) * is_land
-        fp_sub = torch.minimum(torch.clamp(f_pasture_cell, min=0.0), torch.clamp(1.0 - fc_sub, min=0.0)) * is_land
+        cap_1 = torch.clamp(1.0 - torch.clamp(ml.f_wetland, 0.0, 1.0), 0.0, 1.0) if getattr(ml, "f_wetland", None) is not None and ml.f_wetland is not None else 1.0
+        fc_sub = torch.minimum(torch.clamp(f_crop_cell, 0.0, 1.0), cap_1) * is_land
+        fp_sub = torch.minimum(torch.clamp(f_pasture_cell, min=0.0), torch.clamp(cap_1 - fc_sub, min=0.0)) * is_land
         fi_sub = torch.minimum(torch.clamp(f_irrig_cell, min=0.0), fc_sub) * is_land
         nf_sub = torch.clamp(n_fert_cell, min=0.0) * is_land
     else:
@@ -168,14 +172,21 @@ def distribute_lulcc_to_maml_tiles(
         fc_c = torch.clamp(f_crop_cell, 0.0, 1.0).unsqueeze(1)
         fp_c = torch.minimum(torch.clamp(f_pasture_cell, min=0.0), torch.clamp(1.0 - f_crop_cell, min=0.0)).unsqueeze(1)
         fi_c = torch.minimum(torch.clamp(f_irrig_cell, min=0.0), torch.clamp(f_crop_cell, min=0.0)).unsqueeze(1)
+        if getattr(ml, "f_wetland", None) is not None and ml.f_wetland is not None:
+            cap_2d = torch.clamp(1.0 - torch.clamp(ml.f_wetland.reshape(nc, n_sub), 0.0, 1.0), 0.0, 1.0)
+            cum_cap = torch.cumsum(cap_2d, dim=1)
+            start_cap = cum_cap - cap_2d
+        else:
+            cap_2d = torch.ones((nc, n_sub), device=dev, dtype=dtype)
+            start_cap = idx
 
-        # 1. Cropland fills lowest-elevation valley tiles first (tile 0 -> n_sub-1)
-        fc_2d = torch.clamp(fc_c * nf - idx, 0.0, 1.0)
-        # 2. Managed pasture fills immediately upslope of cropland
-        ftot_2d = torch.clamp((fc_c + fp_c) * nf - idx, 0.0, 1.0)
+        # 1. Cropland fills available non-inundated valley-to-ridge capacity first
+        fc_2d = torch.minimum(torch.clamp(fc_c * nf - start_cap, min=0.0), cap_2d)
+        # 2. Managed pasture fills remaining non-inundated capacity upslope of cropland
+        ftot_2d = torch.minimum(torch.clamp((fc_c + fp_c) * nf - start_cap, min=0.0), cap_2d)
         fp_2d = torch.clamp(ftot_2d - fc_2d, 0.0, 1.0)
-        # 3. Irrigated cropland occupies the lowest valley-bottom (nearest-river) portion of cropland
-        fi_2d = torch.minimum(torch.clamp(fi_c * nf - idx, 0.0, 1.0), fc_2d)
+        # 3. Irrigated cropland occupies the lowest-elevation portion of cropland
+        fi_2d = torch.minimum(torch.clamp(fi_c * nf - start_cap, min=0.0), fc_2d)
 
         # 4. Concentrate N fertilizer onto cropland tiles with exact cell-mean conservation
         fc_sum = fc_2d.sum(dim=1, keepdim=True)
@@ -212,6 +223,22 @@ def _downscale_maml_microclimate_core(
     return t_down, p_down, sw_down
 
 
+def scale_maml_direct_sw(
+    ml: MAMLSubgridLandState,
+    sw_dir_sub: torch.Tensor,
+) -> torch.Tensor:
+    """Apply `slope_sw_fac` with exact per-cell mean direct shortwave flux conservation."""
+    sw_scaled = torch.clamp(sw_dir_sub * ml.slope_sw_fac, min=0.0)
+    n_s = max(int(getattr(ml, "n_sub", 1)), 1)
+    if n_s <= 1 or int(sw_dir_sub.numel()) % n_s != 0:
+        return sw_scaled
+    nc_l = int(sw_dir_sub.numel()) // n_s
+    raw_c = torch.clamp(sw_dir_sub, min=0.0).reshape(nc_l, n_s).mean(dim=1, keepdim=True)
+    scl_c = sw_scaled.reshape(nc_l, n_s).mean(dim=1, keepdim=True)
+    renorm = torch.where(scl_c > 1.0e-12, raw_c / torch.clamp(scl_c, min=1.0e-12), torch.zeros_like(raw_c))
+    return (sw_scaled.reshape(nc_l, n_s) * renorm).reshape_as(sw_dir_sub)
+
+
 def downscale_maml_microclimate(
     ml: MAMLSubgridLandState,
     t_air_sub: torch.Tensor,
@@ -224,6 +251,13 @@ def downscale_maml_microclimate(
 
     fn = maybe_cuda_compile(_downscale_maml_microclimate_core, device=t_air_sub.device)
     t_down, p_down, sw_down = fn(ml.dz_sub_m, ml.slope_sw_fac, t_air_sub, pres_sfc_sub, sw_dir_sub)
+    n_s = max(int(getattr(ml, "n_sub", 1)), 1)
+    if n_s > 1 and int(sw_dir_sub.numel()) % n_s == 0:
+        nc_l = int(sw_dir_sub.numel()) // n_s
+        raw_c = torch.clamp(sw_dir_sub, min=0.0).reshape(nc_l, n_s).mean(dim=1, keepdim=True)
+        scl_c = sw_down.reshape(nc_l, n_s).mean(dim=1, keepdim=True)
+        renorm = torch.where(scl_c > 1.0e-12, raw_c / torch.clamp(scl_c, min=1.0e-12), torch.zeros_like(raw_c))
+        sw_down = (sw_down.reshape(nc_l, n_s) * renorm).reshape_as(sw_dir_sub)
     if qv_sub is None:
         return t_down, p_down, sw_down
     from aoba.surface import qsat_mixed
@@ -244,6 +278,7 @@ def _step_maml_wetlands_core(
     t_soil_top: torch.Tensor,
     river_q_sub: torch.Tensor,
     relax: float,
+    f_crop: torch.Tensor | None = None,
 ) -> torch.Tensor:
     dtype = w_liq_soil_top.dtype
     is_land = (surf_type_sub == SURF_LAND).to(dtype)
@@ -253,7 +288,8 @@ def _step_maml_wetlands_core(
     q_pos = torch.clamp(river_q_sub, min=0.0)
     river_boost = 0.35 * (q_pos / (q_pos + 4000.0))
     thaw_fac = torch.clamp((t_soil_top - 270.15) / 5.0, 0.15, 1.0)
-    f_target = torch.clamp((wet_soil + river_boost) * flatness * valley_weight * thaw_fac, 0.0, WETLAND_MAX_FRAC) * is_land
+    non_crop = torch.clamp(1.0 - torch.clamp(f_crop, 0.0, 1.0), 0.0, 1.0) if f_crop is not None else 1.0
+    f_target = torch.clamp((wet_soil + river_boost) * flatness * valley_weight * thaw_fac * non_crop, 0.0, WETLAND_MAX_FRAC) * is_land
     return torch.clamp(f_wetland + (f_target - f_wetland) * relax, 0.0, WETLAND_MAX_FRAC) * is_land
 
 
@@ -269,6 +305,7 @@ def step_maml_wetlands_lakes(
     dt: float,
     *,
     river_discharge_cell: torch.Tensor | None = None,
+    f_crop: torch.Tensor | None = None,
 ) -> None:
     """Update dynamic MAML wetland / floodplain / lake inundation fraction (exact exponential relaxation)."""
     from aoba.runtime import maybe_cuda_compile
@@ -282,7 +319,7 @@ def step_maml_wetlands_lakes(
     fn = maybe_cuda_compile(_step_maml_wetlands_core, device=w_liq_soil_top.device)
     ml.f_wetland = fn(
         ml.f_wetland, ml.valley_weight, surf_type_sub, sigma_topo_sub,
-        w_liq_soil_top, t_soil_top, river_q_sub, relax,
+        w_liq_soil_top, t_soil_top, river_q_sub, relax, f_crop,
     )
 
 

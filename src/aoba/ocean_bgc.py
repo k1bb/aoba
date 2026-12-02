@@ -116,13 +116,23 @@ WEISS_B3: float = 0.0053407
 NO3_GLOBAL_MEAN: float = 30.5          # [mmol N m^-3]
 DIC_GLOBAL_MEAN: float = 2255.0        # [mmol C m^-3]
 ALK_GLOBAL_MEAN: float = 2365.0        # [mmol eq m^-3]
+FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe [nM = umol Fe m^-3]
+
+# 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
+R_FE_TO_C: float = 0.005               # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 5 umol Fe : 1 mol C)
+FE_HALF_SAT_NM: float = 0.15           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
+FE_LIGAND_NM: float = 0.60             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
+FE_SCAV_EXCESS_D: float = 0.015        # Colloidal/particulate scavenging rate above ligand concentration [d^-1]
+FE_SCAV_BG_D: float = 0.0005           # Slow background ligand-bound Fe scavenging rate [d^-1]
+FE_SED_FLUX_BG: float = 0.25           # Deep hydrothermal/benthic background dissolved Fe flux [umol Fe m^-2 d^-1]
+FE_SED_FLUX_SURF: float = 1.75         # Shelf/upper-slope reducing-sediment Fe flux e-folding over 600 m [umol Fe m^-2 d^-1]
 
 
 @dataclass
 class OceanBGCState:
     """3D FlexPFT marine biogeochemistry & carbonate chemistry state on the SCVT OGCM mesh."""
 
-    # 7 prognostic 3D tracers [N_zo, N_cells]
+    # 7 core + optional Fe/O2 prognostic 3D tracers [N_zo, N_cells]
     no3: torch.Tensor                  # Dissolved nitrate NO3- [mmol N m^-3]
     phy: torch.Tensor                  # Phytoplankton N biomass [mmol N m^-3]
     zoo: torch.Tensor                  # Zooplankton N biomass [mmol N m^-3]
@@ -146,7 +156,10 @@ class OceanBGCState:
     intpp: torch.Tensor                # 2D Vertically integrated NPP [mol C m^-2 s^-1]
     epc100: torch.Tensor               # 2D Sinking POC export flux across ~100 m [mol C m^-2 s^-1]
     phy_c: torch.Tensor | None = None  # 3D Prognostic phytoplankton C biomass [mmol C m^-3] (exact C conservation)
-    fe_sfc: torch.Tensor | None = None # 2D Surface dissolved Fe [nM = umol Fe m^-3] (dust fertilization)
+    fe_sfc: torch.Tensor | None = None # 2D Surface dissolved Fe [nM = umol Fe m^-3] (view/sync of fe[0])
+    fe: torch.Tensor | None = None     # 3D Dissolved iron Fe [nM = umol Fe m^-3]
+    fe_comp: torch.Tensor | None = None # 3D Neumaier/Kahan compensation for fe
+    omega_calc_bot: torch.Tensor | None = None # 2D Seafloor calcite saturation state Omega_calc [-]
     # Optional prognostic 3D dissolved oxygen (O2), OMZ, & marine denitrification (enable_ocean_o2_omz)
     o2: torch.Tensor | None = None             # [N_zo, N_cells] dissolved O2 [mmol O2 m^-3]
     o2_comp: torch.Tensor | None = None        # [N_zo, N_cells] Neumaier/Kahan compensation
@@ -308,12 +321,16 @@ def apply_atmospheric_bgc_deposition(
         eta = getattr(ogcm, "eta", None)
         h0_raw = (ogcm.h_c[0] + eta) if eta is not None else ogcm.h_c[0]
         h0 = torch.clamp(h0_raw, min=10.0)
-    if bgc.fe_sfc is None:
-        bgc.fe_sfc = torch.where(ogcm.wet_c[0], torch.full_like(h0, 0.35), torch.zeros_like(h0))
-    # 1. Surface dissolved Fe [nM = umol m^-3]: mineral dust + pyrogenic BC soluble Fe + coastal river Fe
-    fe_bg = 0.25
-    tau_fe = 90.0 * C.SECONDS_PER_DAY
-    k_fe = 1.0 / tau_fe
+    wet_cf = ogcm.wet_c.to(bgc.no3.dtype)
+    if bgc.fe is None:
+        z_prof_fe = (0.25 + 0.45 * (1.0 - torch.exp(-ogcm.z_c.to(device=h0.device, dtype=h0.dtype).unsqueeze(1) / 500.0)))
+        bgc.fe = z_prof_fe.expand_as(bgc.no3).clone() * wet_cf
+        if bgc.fe_sfc is not None:
+            bgc.fe[0] = torch.clamp(bgc.fe_sfc, min=0.01, max=10.0) * wet0
+        bgc.fe_comp = torch.zeros_like(bgc.fe)
+    elif bgc.fe_comp is None:
+        bgc.fe_comp = torch.zeros_like(bgc.fe)
+    # 1. Surface dissolved Fe [nM = umol m^-3]: mineral dust + pyrogenic BC soluble Fe + coastal river Fe -> 3D Fe[0]
     fe_in_nm_s = torch.zeros_like(h0)
     if dust_dep_kgm2s is not None:
         # 1 kg dust -> 0.035 * 0.02 = 7e-4 kg Fe = 1.253e4 umol Fe -> / h0 [m] = nM
@@ -324,9 +341,12 @@ def apply_atmospheric_bgc_deposition(
     if river_fe_mol_m2s is not None:
         # Coastal riverine bioavailable Fe [mol Fe m^-2 s^-1] -> * 1e6 [umol] / h0 [m] = nM s^-1
         fe_in_nm_s = fe_in_nm_s + (torch.clamp(river_fe_mol_m2s, min=0.0) * 1.0e6) / h0
-    fe_eq = fe_bg + fe_in_nm_s * tau_fe
-    fe_new = bgc.fe_sfc + (fe_eq - bgc.fe_sfc) * (-math.expm1(-k_fe * float(dt)))
-    bgc.fe_sfc = torch.clamp(fe_new, min=0.05, max=6.0) * wet0
+    dfe_dep = fe_in_nm_s * float(dt) * wet0
+    fe0_new, fe0_cmp = _kahan_add(bgc.fe[0], dfe_dep, bgc.fe_comp[0])
+    fe0_in_b = (fe0_new >= 0.01) & (fe0_new <= 10.0) & (wet0 > 0.5)
+    bgc.fe[0] = torch.clamp(fe0_new, min=0.01, max=10.0) * wet0
+    bgc.fe_comp[0] = torch.where(fe0_in_b, fe0_cmp, torch.zeros_like(fe0_cmp)) * wet0
+    bgc.fe_sfc = bgc.fe[0]
 
     # 2. Atmospheric (LNOx + wildfire) & riverine N delivery -> surface NO3 [mmol N m^-3] via Kahan summation
     n_tot_kgn = None
@@ -353,6 +373,11 @@ def apply_atmospheric_bgc_deposition(
         dalk = ((torch.clamp(alk_weath_mol_m2s, min=0.0) * float(dt)) * 1.0e3 / h0) * wet0
         if balance_caco3_burial:
             dev = h0.device
+            f_pres = (
+                torch.clamp((bgc.omega_calc_bot - 0.8) / 0.6, min=0.05, max=1.0)
+                if bgc.omega_calc_bot is not None
+                else 1.0
+            )
             if dev.type == "mps":
                 # Keep reduction strictly on MPS GPU (zero CPU transfer/sync); normalize area to O(1) for float32 safety
                 if area_cell is not None:
@@ -360,7 +385,7 @@ def apply_atmospheric_bgc_deposition(
                     a_norm = a_raw / torch.clamp(a_raw.mean(), min=1.0)
                 else:
                     a_norm = torch.ones_like(h0)
-                w_bur = (torch.clamp(bgc.epc100, min=0.0) + 1.0e-12) * wet0 * a_norm
+                w_bur = (torch.clamp(bgc.epc100, min=0.0) * f_pres + 1.0e-12) * wet0 * a_norm
                 tot_dalk_scaled = (dalk * h0 * a_norm).sum()
                 f_bur = w_bur / torch.clamp(w_bur.sum(), min=1.0e-12)
                 dbur_alk = ((tot_dalk_scaled * f_bur) / (h0 * torch.clamp(a_norm, min=1.0e-12))) * wet0
@@ -370,7 +395,8 @@ def apply_atmospheric_bgc_deposition(
                     if area_cell is not None
                     else torch.ones_like(h0, dtype=torch.float64)
                 )
-                w_bur = (torch.clamp(bgc.epc100.to(torch.float64), min=0.0) + 1.0e-12) * wet0.to(torch.float64) * a64
+                f_pres_64 = f_pres.to(torch.float64) if isinstance(f_pres, torch.Tensor) else 1.0
+                w_bur = (torch.clamp(bgc.epc100.to(torch.float64), min=0.0) * f_pres_64 + 1.0e-12) * wet0.to(torch.float64) * a64
                 tot_dalk_mol = (dalk.to(torch.float64) * h0.to(torch.float64) * a64).sum()
                 f_bur = w_bur / torch.clamp(w_bur.sum(), min=1.0)
                 dbur_alk = ((tot_dalk_mol * f_bur) / (h0.to(torch.float64) * torch.clamp(a64, min=1.0))).to(dalk.dtype) * wet0
@@ -411,6 +437,9 @@ def init_ocean_bgc_state(
     alk_shift = ALK_GLOBAL_MEAN - (vol * alk_raw).sum() / v_sum
     alk = torch.where(wet_c, alk_raw + alk_shift, torch.zeros_like(alk_raw))
 
+    fe_raw = 0.25 + 0.45 * (1.0 - torch.exp(-z_2d / 500.0))
+    fe = torch.where(wet_c, fe_raw, torch.zeros_like(fe_raw))
+
     # Small uniform euphotic seed biomass so FlexPFT blooms autonomously where light & nutrients allow
     euph = torch.exp(-z_2d / 120.0)
     phy = (0.08 * euph) * wet_f
@@ -440,6 +469,10 @@ def init_ocean_bgc_state(
         intpp=z2.clone(),
         epc100=z2.clone(),
         phy_c=(phy * R_CN_ZOO) * wet_f,
+        fe_sfc=fe[0].clone(),
+        fe=fe,
+        fe_comp=z3.clone(),
+        omega_calc_bot=torch.full((nc,), 1.5, device=dev, dtype=dtype) * wet_f[0],
     )
 
 
@@ -626,6 +659,77 @@ def solve_surface_carbonate_mocsy(
     return pco2_uatm, ph_total, co2_star_mol_m3 * wet0_f
 
 
+def solve_benthic_omega_calc(
+    dic_bot: torch.Tensor,
+    alk_bot: torch.Tensor,
+    temp_bot_k: torch.Tensor,
+    sal_bot_psu: torch.Tensor,
+    z_bot_m: torch.Tensor,
+    wet0_f: torch.Tensor,
+) -> torch.Tensor:
+    """Compute seafloor calcite saturation state Omega_calc (Mucci 1983 + Millero 1995 pressure)."""
+    t_k = torch.clamp(temp_bot_k, min=271.15, max=315.0)
+    t_c = t_k - 273.15
+    s = torch.clamp(sal_bot_psu, min=5.0, max=45.0)
+    inv_t = 1.0 / t_k
+    ln_t = torch.log(t_k)
+    sqrt_s = torch.sqrt(s)
+
+    inv_rho_1000 = 1.0 / (1000.0 * C.RHO_SEAWATER)
+    ct = torch.clamp(dic_bot * inv_rho_1000, min=1.0e-5, max=5.0e-3)
+    at = torch.clamp(alk_bot * inv_rho_1000, min=1.0e-5, max=5.0e-3)
+    bt = 4.157e-4 * (s / 35.0)
+
+    pk1 = 3633.86 * inv_t - 61.2172 + 9.67770 * ln_t - 0.011555 * s + 1.152e-4 * s * s
+    pk2 = 471.78 * inv_t + 25.9290 - 3.16967 * ln_t - 0.01781 * s + 1.122e-4 * s * s
+    ln_kb = (
+        (-8966.90 - 2890.53 * sqrt_s - 77.942 * s + 1.728 * s * sqrt_s - 0.0996 * s * s) * inv_t
+        + (148.0248 + 137.1942 * sqrt_s + 1.62142 * s)
+        + (-24.4344 - 25.085 * sqrt_s - 0.2474 * s) * ln_t
+        + 0.053105 * sqrt_s * t_k
+    )
+    ln_kw = (
+        148.9652 - 13847.26 * inv_t - 23.6521 * ln_t
+        + (-5.977 + 118.67 * inv_t + 1.0495 * ln_t) * sqrt_s
+        - 0.01615 * s
+    )
+
+    ln10 = math.log(10.0)
+    k1s = torch.exp((8.0 - pk1) * ln10)
+    k2s = torch.exp((8.0 - pk2) * ln10)
+    kbs = torch.exp(ln_kb + 8.0 * ln10)
+    kws = torch.exp(ln_kw + 16.0 * ln10)
+
+    # Millero (1995) pressure factor on K1, K2, KB (dominant calcite lysocline + K_sp)
+    p_bar = torch.clamp(z_bot_m, min=0.0, max=12000.0) * (C.RHO_SEAWATER * C.GRAVITY * 1.0e-5)
+    inv_rt_bar = p_bar / (83.144626 * t_k)
+    k1s = k1s * torch.exp((-(-25.50 + 0.1271 * t_c) + 0.5 * (-3.08e-3 + 0.0877e-3 * t_c) * p_bar) * inv_rt_bar)
+    k2s = k2s * torch.exp((-(-15.82 - 0.0219 * t_c) + 0.5 * (1.13e-3 - 0.1475e-3 * t_c) * p_bar) * inv_rt_bar)
+    kbs = kbs * torch.exp((-(-29.48 + 0.1622 * t_c - 2.608e-3 * t_c * t_c) + 0.5 * (-2.84e-3) * p_bar) * inv_rt_bar)
+
+    x = torch.full_like(ct, 1.2589)  # pH ~ 7.9 initial guess
+    k12s = k1s * k2s
+    for _ in range(8):
+        denom_c = x * x + k1s * x + k12s
+        inv_dc = 1.0 / torch.clamp(denom_c, min=1.0e-12)
+        f_val = ct * (k1s * x + 2.0 * k12s) * inv_dc + bt * kbs / (x + kbs) + (kws / x - x) * 1.0e-8 - at
+        dcarb_dx = ct * (k1s * denom_c - (k1s * x + 2.0 * k12s) * (2.0 * x + k1s)) * (inv_dc * inv_dc)
+        df_dx = torch.clamp(dcarb_dx - bt * kbs / ((x + kbs) ** 2) + (-kws / (x * x) - 1.0) * 1.0e-8, max=-1.0e-12)
+        x = torch.clamp(x - torch.clamp(f_val / df_dx, min=-0.75 * x, max=0.75 * x), min=1.0e-3, max=1.0e4)
+
+    co3_mol_kg = ct * k12s / torch.clamp(x * x + k1s * x + k12s, min=1.0e-12)
+    ca_mol_kg = 0.01028 * (s / 35.0)
+    # Mucci (1983) K_sp,calc(T, S, 0 bar) + Millero (1995) pressure correction
+    log10_ksp0 = (
+        -171.9065 - 0.077993 * t_k + 2839.319 * inv_t + 71.595 * (ln_t / ln10)
+        + (-0.77712 + 0.0028426 * t_k + 178.34 * inv_t) * sqrt_s
+        - 0.07711 * s + 0.0041249 * s * sqrt_s
+    )
+    ksp = torch.exp(log10_ksp0 * ln10 + (-(-48.76 + 0.5304 * t_c) + 0.5 * (-11.76e-3 + 0.3692e-3 * t_c) * p_bar) * inv_rt_bar)
+    omega = (ca_mol_kg * co3_mol_kg) / torch.clamp(ksp, min=1.0e-12)
+    return torch.clamp(omega, min=0.05, max=15.0) * wet0_f
+
+
 def _bgc_ecosystem_core(
     no3: torch.Tensor,
     phy: torch.Tensor,
@@ -635,9 +739,11 @@ def _bgc_ecosystem_core(
     det_c: torch.Tensor,
     dic: torch.Tensor,
     alk: torch.Tensor,
+    fe: torch.Tensor,
     no3_comp: torch.Tensor,
     dic_comp: torch.Tensor,
     alk_comp: torch.Tensor,
+    fe_comp: torch.Tensor,
     temp_k: torch.Tensor,
     sal_psu: torch.Tensor,
     sw_par_sfc: torch.Tensor,
@@ -649,23 +755,24 @@ def _bgc_ecosystem_core(
     wet_c: torch.Tensor,
     wet_cf: torch.Tensor,
     is_deepest_c: torch.Tensor,
-    co2_ppmv: float,
+    co2_ppmv: float | torch.Tensor,
     dt: float,
     k_epc100: int = 1,
     chl_prev: torch.Tensor | None = None,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor,
+    torch.Tensor, torch.Tensor,
 ]:
-    """Pure-tensor FlexPFT biological reactions, implicit sinking, and air-sea CO2 exchange."""
+    """Pure-tensor FlexPFT biological reactions, 3D Fe, implicit sinking, benthic Omega_calc, and CO2 exchange."""
     nzo = no3.shape[0]
     dt_day = dt / C.SECONDS_PER_DAY
     inv_dt = 1.0 / max(dt, 1.0)
     h_eff = torch.cat([torch.clamp(h0_new, min=1.0).unsqueeze(0), h_c_safe[1:]], dim=0)
+    z_bot_c = torch.cumsum(h_eff, dim=0)
 
     # 1. Underwater PAR profile with chlorophyll self-shading (previous prognostic Chl if available, else phy * 1.59)
     chl_raw = torch.where(chl_prev > 0.0, chl_prev, phy * 1.59) if chl_prev is not None else (phy * 1.59)
@@ -683,8 +790,11 @@ def _bgc_ecosystem_core(
     )
     par_layer = i_top * att_fac * wet_cf
 
-    # 2. FlexPFT Optimal Growth, Quota Q, Photoacclimation theta_hat, & Variable C:N
+    # 2. FlexPFT Optimal Growth, Quota Q, Photoacclimation theta_hat, & Variable C:N + 3D Fe co-limitation
     mu_fl, q_quota, theta_hat, _, f_temp = compute_flexpft_rates(no3, par_layer, temp_k, wet_cf)
+    fe_pos = torch.clamp(fe, min=0.0) * wet_cf
+    f_fe_3d = torch.clamp((fe_pos / (fe_pos + FE_HALF_SAT_NM)) / 0.70, min=0.15, max=1.25)
+    mu_fl = mu_fl * f_fe_3d
     c_to_n_up = 1.0 / q_quota  # Optimal uptake C:N [mol C (mol N)^-1]
 
     # 3. Strictly Conservative NPZD + Prognostic Flexible Carbon Reactions
@@ -813,11 +923,33 @@ def _bgc_ecosystem_core(
     dic_new, dic_c = _kahan_add(dic_new, benth_c + benth_caco3, dic_c)
     alk_new, alk_c = _kahan_add(alk_new, -benth_n + 2.0 * benth_caco3, alk_c)
 
-    # 5. OMIP / mocsy 2.0 Surface Carbonate Chemistry & Wanninkhof (2014) Air-Sea CO2 Flux
+    # 4b. Prognostic 3D Dissolved Iron (uptake, remineralization return, ligand scavenging, benthic source)
+    dfe_bio = R_FE_TO_C * (-dc_up + dc_zoo_resp + dc_remin + benth_c)
+    fe_ex = torch.clamp(fe_pos - FE_LIGAND_NM, min=0.0)
+    fe_in_lig = torch.minimum(fe_pos, torch.full_like(fe_pos, FE_LIGAND_NM))
+    dfe_scav = -(
+        fe_ex * (-torch.expm1(-torch.clamp(torch.full_like(fe_ex, FE_SCAV_EXCESS_D * dt_day), max=10.0)))
+        + fe_in_lig * (-torch.expm1(-torch.clamp(torch.full_like(fe_ex, FE_SCAV_BG_D * dt_day), max=10.0)))
+    )
+    is_bot_f = is_deepest_c.to(fe.dtype)
+    fe_sed_flux = FE_SED_FLUX_BG + FE_SED_FLUX_SURF * torch.exp(-torch.clamp(z_bot_c / 600.0, max=20.0))
+    dfe_sed = (fe_sed_flux * dt_day / h_eff) * is_bot_f
+    fe_raw, fe_c_raw = _kahan_add(fe, (dfe_bio + dfe_scav + dfe_sed) * wet_cf, fe_comp)
+    fe_unclamped = (fe_raw >= 0.01) & (fe_raw <= 10.0) & (wet_cf > 0.5)
+    fe_new = torch.clamp(fe_raw, min=0.01, max=10.0) * wet_cf
+    fe_c_new = torch.where(fe_unclamped, fe_c_raw, torch.zeros_like(fe_c_raw)) * wet_cf
+
+    # 5. OMIP / mocsy 2.0 Surface Carbonate Equilibrium & Benthic Calcite Saturation Omega_calc
     wet0_f = wet_cf[0]
     spco2_uatm, ph_sfc, co2_star_mol_m3 = solve_surface_carbonate_mocsy(
         dic_new[0], alk_new[0], temp_k[0], sal_psu[0], wet0_f
     )
+    dic_bot = (dic_new * is_bot_f).sum(dim=0)
+    alk_bot = (alk_new * is_bot_f).sum(dim=0)
+    t_bot = (temp_k * is_bot_f).sum(dim=0)
+    s_bot = (sal_psu * is_bot_f).sum(dim=0)
+    z_bot_m = (z_bot_c * is_bot_f).sum(dim=0)
+    omega_calc_bot = solve_benthic_omega_calc(dic_bot, alk_bot, t_bot, s_bot, z_bot_m, wet0_f)
     # Weiss & Price (1980) combined solubility phi_CO2^0 [mol L^-1 atm^-1] -> *1000 [mol m^-3 atm^-1]
     t0_k = torch.clamp(temp_k[0], min=271.15, max=315.0)
     t0_c = t0_k - 273.15
@@ -829,7 +961,12 @@ def _bgc_ecosystem_core(
     )
     phi0_mol_m3_atm = 1000.0 * torch.exp(ln_phi0)
     p_atm_scale = max(float(C.P_REF) / 1.0e5, 1.0e-4)
-    co2_sat_mol_m3 = phi0_mol_m3_atm * (co2_ppmv * 1.0e-6) * p_atm_scale  # Adjusted for surface pressure
+    co2_v = (
+        co2_ppmv.reshape(1).to(device=phi0_mol_m3_atm.device, dtype=phi0_mol_m3_atm.dtype)
+        if isinstance(co2_ppmv, torch.Tensor)
+        else float(co2_ppmv)
+    )
+    co2_sat_mol_m3 = phi0_mol_m3_atm * (co2_v * 1.0e-6) * p_atm_scale  # Adjusted for surface pressure
 
     # Wanninkhof (2014) CO2 Schmidt number & gas-transfer velocity k_w [m s^-1] (Orr et al., 2017, Eq. 11)
     tc_c = torch.clamp(t0_c, min=-2.0, max=40.0)
@@ -857,10 +994,10 @@ def _bgc_ecosystem_core(
     o2_c_sink_3d = (torch.clamp(dc_zoo_resp, min=0.0) + torch.clamp(dc_remin, min=0.0) + torch.clamp(benth_c, min=0.0)) * wet_cf
 
     return (
-        no3_new, phy_new, phy_c_new, zoo_new, det_n_new, det_c_new, dic_new, alk_new,
-        no3_c, dic_c, alk_c,
+        no3_new, phy_new, phy_c_new, zoo_new, det_n_new, det_c_new, dic_new, alk_new, fe_new,
+        no3_c, dic_c, alk_c, fe_c_new,
         chl_diag, npp_c_diag, c_to_n_diag * wet_cf, fgco2, spco2_uatm, ph_sfc, intpp_diag, epc_100,
-        o2_c_sink_3d,
+        o2_c_sink_3d, omega_calc_bot,
     )
 
 
@@ -882,7 +1019,7 @@ def step_ocean_bgc_flexpft(
     sw_par_sfc: torch.Tensor,
     u10_ocn: torch.Tensor,
     f_seaice: torch.Tensor,
-    co2_ppmv: float,
+    co2_ppmv: float | torch.Tensor,
     dt: float,
     enable_full_redi: bool = True,
     enable_o2_omz: bool = False,
@@ -930,18 +1067,29 @@ def step_ocean_bgc_flexpft(
         bgc.omz_col_frac = torch.zeros((nc,), device=dev, dtype=dtype)
         bgc.n2fix_moln_m2s = torch.zeros((nc,), device=dev, dtype=dtype)
 
-    # Lazily initialize prognostic phytoplankton C biomass when resuming older restarts
+    # Lazily initialize prognostic phytoplankton C biomass, 3D Fe, & omega_calc_bot when resuming older restarts
     if bgc.phy_c is None:
         bgc.phy_c = (bgc.phy * bgc.c_to_n_phy) * wet_cf
+    if bgc.fe is None:
+        z_prof_fe = 0.25 + 0.45 * (1.0 - torch.exp(-ogcm.z_c.to(device=dev, dtype=dtype).unsqueeze(1) / 500.0))
+        bgc.fe = z_prof_fe.expand(nzo, nc).contiguous() * wet_cf
+        if bgc.fe_sfc is not None:
+            bgc.fe[0] = torch.clamp(bgc.fe_sfc, min=0.01, max=10.0) * wet_cf[0]
+        bgc.fe_comp = torch.zeros((nzo, nc), device=dev, dtype=dtype)
+        bgc.fe_sfc = bgc.fe[0]
+    elif bgc.fe_comp is None:
+        bgc.fe_comp = torch.zeros((nzo, nc), device=dev, dtype=dtype)
+    if bgc.omega_calc_bot is None:
+        bgc.omega_calc_bot = torch.full((nc,), 1.5, device=dev, dtype=dtype) * wet_cf[0]
 
     use_o2 = enable_o2_omz and bgc.o2 is not None and bgc.o2_comp is not None
-    nt = 9 if use_o2 else 8
+    nt = 10 if use_o2 else 9
 
     # 1. Conservative 3D Advection + Full Rotated Redi Diffusion
     ref_key = f"bgc_ref_b_{nt}"
     bgc_ref = cache.get(ref_key)
     if bgc_ref is None:
-        ref_vals = [NO3_GLOBAL_MEAN, 0.0, 0.0, 0.0, 0.0, 0.0, DIC_GLOBAL_MEAN, ALK_GLOBAL_MEAN]
+        ref_vals = [NO3_GLOBAL_MEAN, 0.0, 0.0, 0.0, 0.0, 0.0, DIC_GLOBAL_MEAN, ALK_GLOBAL_MEAN, FE_GLOBAL_MEAN]
         if use_o2:
             ref_vals.append(O2_GLOBAL_MEAN)
         bgc_ref = torch.tensor(ref_vals, device=dev, dtype=dtype).view(nt, 1, 1)
@@ -951,8 +1099,8 @@ def step_ocean_bgc_flexpft(
         zero_c = torch.zeros((nzo, nc), device=dev, dtype=dtype)
         cache["bgc_zero_c"] = zero_c
 
-    q_list = [bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk]
-    c_list = [bgc.no3_comp, zero_c, zero_c, zero_c, zero_c, zero_c, bgc.dic_comp, bgc.alk_comp]
+    q_list = [bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe]
+    c_list = [bgc.no3_comp, zero_c, zero_c, zero_c, zero_c, zero_c, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp]
     if use_o2:
         q_list.append(bgc.o2)
         c_list.append(bgc.o2_comp)
@@ -1036,7 +1184,7 @@ def step_ocean_bgc_flexpft(
     # 2. Strictly Conservative Flux-Increment Implicit Vertical Mixing
     if on_gpu_f32 and 2 <= nzo <= 64:
         # Factor shared tridiagonal ONCE per ocean column across all B tracers (zero temp 3D buffers)
-        clamp_mask = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | ((1 << 8) if use_o2 else 0)
+        clamp_mask = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 8) | ((1 << 9) if use_o2 else 0)
         qt, ct = dispatch_ogcm_multi_vdiff_metal(
             q=qt, q_comp=ct, c_dif=c_dif, h_eff=h_eff, wet_cf=wet_cf, clamp_nonneg_mask=clamp_mask
         )
@@ -1048,8 +1196,9 @@ def step_ocean_bgc_flexpft(
         bgc.det_c = qt[5]
         bgc.dic, bgc.dic_comp = qt[6], ct[6]
         bgc.alk, bgc.alk_comp = qt[7], ct[7]
+        bgc.fe, bgc.fe_comp = torch.clamp(qt[8], min=0.01) * wet_cf, ct[8] * wet_cf
         if use_o2:
-            bgc.o2, bgc.o2_comp = qt[8], ct[8]
+            bgc.o2, bgc.o2_comp = qt[9], ct[9]
     else:
         if a_t is None or b_t is None or d_t is None:
             z_row_1 = torch.zeros((1, nc), device=dev, dtype=dtype)
@@ -1079,15 +1228,11 @@ def step_ocean_bgc_flexpft(
         bgc.det_c = torch.clamp(qt[5] + dq_cons[5], min=0.0) * wet_cf
         bgc.dic, bgc.dic_comp = qt_k[6], ct_k[6]
         bgc.alk, bgc.alk_comp = qt_k[7], ct_k[7]
+        bgc.fe, bgc.fe_comp = torch.clamp(qt_k[8], min=0.01) * wet_cf, ct_k[8] * wet_cf
         if use_o2:
-            bgc.o2, bgc.o2_comp = torch.clamp(qt_k[8], min=0.0) * wet_cf, ct_k[8] * wet_cf
+            bgc.o2, bgc.o2_comp = torch.clamp(qt_k[9], min=0.0) * wet_cf, ct_k[9] * wet_cf
 
-    # 3. FlexPFT Ecosystem Reactions, Implicit Sinking, O2/OMZ+Diazotrophy, & OMIP/mocsy Air-Sea CO2 Exchange
-    sw_par_eff = sw_par_sfc
-    if bgc.fe_sfc is not None:
-        fe_lim = torch.clamp((bgc.fe_sfc / (bgc.fe_sfc + 0.20)) / 0.75, min=0.25, max=1.35)
-        sw_par_eff = sw_par_sfc * fe_lim
-
+    # 3. FlexPFT Ecosystem Reactions, 3D Fe, Implicit Sinking, O2/OMZ+Diazotrophy, & OMIP/mocsy Air-Sea CO2 Exchange
     k_epc100 = cache.get("k_epc100")
     if k_epc100 is None:
         if getattr(ogcm, "z_w", None) is not None and len(ogcm.z_w) > 1:
@@ -1099,24 +1244,29 @@ def step_ocean_bgc_flexpft(
 
     if on_gpu_f32 and 2 <= nzo <= 64:
         p_atm_scale = max(float(C.P_REF) / 1.0e5, 1.0e-4)
+        co2_gpu = (
+            co2_ppmv * p_atm_scale
+            if isinstance(co2_ppmv, torch.Tensor)
+            else float(co2_ppmv) * p_atm_scale
+        )
         (
-            bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
-            bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
+            bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe,
+            bgc.no3_comp, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp,
             bgc.chl, bgc.npp_c, bgc.c_to_n_phy, bgc.fgco2, bgc.spco2_uatm, bgc.ph_sfc, bgc.intpp, bgc.epc100,
-            o2_out, o2_c_out, fgo2_out, denit_out, omz_out, n2fix_out,
+            o2_out, o2_c_out, fgo2_out, denit_out, omz_out, n2fix_out, bgc.omega_calc_bot,
         ) = dispatch_ocean_bgc_column_metal(
             no3=bgc.no3, phy=bgc.phy, phy_c=bgc.phy_c, zoo=bgc.zoo, det_n=bgc.det_n, det_c=bgc.det_c, dic=bgc.dic, alk=bgc.alk,
-            no3_comp=bgc.no3_comp, dic_comp=bgc.dic_comp, alk_comp=bgc.alk_comp,
+            fe=bgc.fe, no3_comp=bgc.no3_comp, dic_comp=bgc.dic_comp, alk_comp=bgc.alk_comp, fe_comp=bgc.fe_comp,
             temp_k=ogcm.temp, sal_psu=ogcm.sal, h_c=ogcm.h_c, wet_cf=wet_cf,
-            h0_new=h0_new, sw_par_sfc=sw_par_eff, u10_ocn=u10_ocn, f_seaice=f_seaice,
-            co2_ppmv=float(co2_ppmv) * p_atm_scale, dt=float(dt), rho_sw=float(C.RHO_SEAWATER),
+            h0_new=h0_new, sw_par_sfc=sw_par_sfc, u10_ocn=u10_ocn, f_seaice=f_seaice,
+            co2_ppmv=co2_gpu, dt=float(dt), rho_sw=float(C.RHO_SEAWATER),
             o2=bgc.o2 if use_o2 else None,
             o2_comp=bgc.o2_comp if use_o2 else None,
-            fe_sfc=bgc.fe_sfc,
             k_epc100=k_epc100,
             in_place=True,
             chl=bgc.chl,
         )
+        bgc.fe_sfc = bgc.fe[0]
         if use_o2:
             bgc.o2 = o2_out
             bgc.o2_comp = o2_c_out
@@ -1136,18 +1286,20 @@ def step_ocean_bgc_flexpft(
         cache["is_deepest_c"] = is_deepest_c
 
     eco_fn = maybe_cuda_compile(_bgc_ecosystem_core, device=dev)
+    co2_cpu = co2_ppmv if isinstance(co2_ppmv, torch.Tensor) else float(co2_ppmv)
     (
-        bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
-        bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
+        bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe,
+        bgc.no3_comp, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp,
         bgc.chl, bgc.npp_c, bgc.c_to_n_phy, bgc.fgco2, bgc.spco2_uatm, bgc.ph_sfc, bgc.intpp, bgc.epc100,
-        o2_c_sink_3d,
+        o2_c_sink_3d, bgc.omega_calc_bot,
     ) = eco_fn(
-        bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk,
-        bgc.no3_comp, bgc.dic_comp, bgc.alk_comp,
-        ogcm.temp, ogcm.sal, sw_par_eff, u10_ocn, f_seaice,
+        bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe,
+        bgc.no3_comp, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp,
+        ogcm.temp, ogcm.sal, sw_par_sfc, u10_ocn, f_seaice,
         ogcm.h_c, h_c_safe, h0_new, wet_c, wet_cf, is_deepest_c,
-        float(co2_ppmv), float(dt), int(k_epc100), bgc.chl,
+        co2_cpu, float(dt), int(k_epc100), bgc.chl,
     )
+    bgc.fe_sfc = bgc.fe[0]
     if use_o2:
         _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt, o2_c_sink_3d=o2_c_sink_3d)
 
