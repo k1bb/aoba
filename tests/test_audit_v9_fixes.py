@@ -707,3 +707,42 @@ def test_phase4_hygiene_packaging_and_local_overlay(tmp_path: Path, monkeypatch)
             text=True,
         )
         assert hits.returncode != 0, f"Personal paths found:\n{hits.stdout}"
+
+
+def test_ogcm_cuda_graph_includes_w_vel_and_preserves_pointers(monkeypatch) -> None:
+    """step_ogcm_voronoi passes ogcm.w_vel in graph live_in and updates w_vel/h_bl/kv_last in-place."""
+    from aoba import ocean_ogcm as _oo
+    from aoba.ocean_ogcm import init_ogcm_state, step_ogcm_voronoi
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.surface import SURF_OCEAN, init_surface_state
+
+    mesh = build_scvt_mesh(glevel=1)
+    sfc = init_surface_state(torch.full((mesh.n_cells,), SURF_OCEAN, dtype=torch.int64))
+    ogcm = init_ogcm_state(sfc, mesh, nz_ocn=6)
+    z0 = torch.zeros(mesh.n_cells)
+    ones = torch.ones(mesh.n_cells)
+
+    captured_ptrs: list[set[int]] = []
+
+    def _fake_cg(g_key, live_in, body_fn, *, warmup_calls=2, clone_outputs=False):
+        captured_ptrs.append({int(t.data_ptr()) for t in live_in})
+        return body_fn([t.clone() for t in live_in])
+
+    monkeypatch.setattr(_oo, "can_use_cuda_graph", lambda _dev: True)
+    monkeypatch.setattr(_oo, "run_cuda_graph_cached", _fake_cg)
+
+    ptr_w0 = int(ogcm.w_vel.data_ptr())
+    ptr_hbl0 = int(ogcm.h_bl.data_ptr())
+    ptr_kv0 = int(ogcm.kv_last.data_ptr())
+
+    for _ in range(3):
+        step_ogcm_voronoi(
+            ogcm, sfc, mesh,
+            tau_x_sfc=z0, tau_y_sfc=z0, f_seaice=z0,
+            evap_cell=z0, precip_cell=ones * 1.0e-5,
+            runoff_total=z0, runoff_glacier=z0, dt=600.0,
+        )
+        assert ptr_w0 in captured_ptrs[-1], "ogcm.w_vel missing from CUDA Graph live_in"
+        assert int(ogcm.w_vel.data_ptr()) == ptr_w0
+        assert int(ogcm.h_bl.data_ptr()) == ptr_hbl0
+        assert int(ogcm.kv_last.data_ptr()) == ptr_kv0

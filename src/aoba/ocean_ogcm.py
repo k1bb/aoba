@@ -1806,7 +1806,7 @@ def step_ogcm_voronoi(
         if has_bgc_acc_in:
             assert bgc_acc_in is not None
             live_in.extend(bgc_acc_in)
-        live_in.extend([ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t])
+        live_in.extend([ogcm.w_vel, ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t])
 
         g_key = (
             "ogcm_voronoi",
@@ -1889,6 +1889,7 @@ def step_ogcm_voronoi(
             ogcm_d["u_baro"] = inp[5]
             ogcm_d["eta"] = inp[6]
             ogcm_d["m_seaice_prev"] = inp[7]
+            ogcm_d["w_vel"] = inp[-3]
             ogcm_d["seaice_evp"] = evp_v
             ogcm_d["bgc"] = bgc_v
             ogcm_d["eta_eustatic_m_t"] = inp[-2].clone()
@@ -1966,9 +1967,18 @@ def step_ogcm_voronoi(
         ogcm.u_baro.copy_(out[5])
         ogcm.eta.copy_(out[6])
         ogcm.m_seaice_prev.copy_(out[7])
-        ogcm.h_bl = out[8].clone()
-        ogcm.w_vel = out[9].clone()
-        ogcm.kv_last = out[10].clone()
+        if ogcm.h_bl is not None and ogcm.h_bl.shape == out[8].shape:
+            ogcm.h_bl.copy_(out[8])
+        else:
+            ogcm.h_bl = out[8].clone()
+        if ogcm.w_vel.shape == out[9].shape:
+            ogcm.w_vel.copy_(out[9])
+        else:
+            ogcm.w_vel = out[9].clone()
+        if ogcm.kv_last is not None and ogcm.kv_last.shape == out[10].shape:
+            ogcm.kv_last.copy_(out[10])
+        else:
+            ogcm.kv_last = out[10].clone()
         sfc.t_ocean_ml.copy_(out[11])
         sfc.m_seaice.copy_(out[12])
         sfc.swe_seaice.copy_(out[13])
