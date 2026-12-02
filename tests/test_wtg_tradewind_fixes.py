@@ -263,3 +263,33 @@ def test_a3_rad_slant_airmass_closure_and_convergence_gating() -> None:
     assert select_rad_teacher_indices(rstate) is None
     rstate.ema_val_rmse_asr = 12.0
     assert select_rad_teacher_indices(rstate) is not None
+
+
+def test_hadisst1_fixed_width_parser_and_cuda_guard_index() -> None:
+    """Verify HadISST1 6I concatenated -32768 rows parse cleanly and CUDA guard extracts .index()."""
+    import gzip
+    import tempfile
+    from pathlib import Path
+
+    import numpy as np
+
+    from aoba.kernels_cuda import build_cuda_extension_sources
+    from aoba.kernels_physics import PHYSICS_METAL_SHADER_SRC
+    from aoba.ocean_prescribed import _parse_hadisst1_ascii_gz
+
+    _, cu_src, _ = build_cuda_extension_sources(PHYSICS_METAL_SHADER_SRC)
+    assert "device_guard.current_device().index()" in cu_src
+    assert "static_cast<int>(device_guard.current_device());" not in cu_src
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "HadISST1_SST_2000-2000.txt.gz"
+        row_sst = "".join(f"{-32768 if j < 180 else 2850:6d}" for j in range(360))
+        with gzip.open(p, "wt", encoding="ascii") as fh:
+            fh.write("     1     3  2000   180 rows    360 columns\n")
+            for _ in range(180):
+                fh.write(row_sst + "\n")
+        times, sst_k = _parse_hadisst1_ascii_gz(
+            [p], np.array([0.0]), np.array([10.0]), is_ice=False, start_year=2000, end_year=2000,
+        )
+        assert times.shape == (1,) and sst_k.shape == (1, 1)
+        assert abs(float(sst_k[0, 0]) - (273.15 + 28.5)) < 0.05

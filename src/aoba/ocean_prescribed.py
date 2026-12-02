@@ -112,7 +112,11 @@ def _parse_hadisst1_ascii_gz(
                     continue
                 grid = np.empty((180, 360), dtype=np.float32)
                 for r_i, line in enumerate(rows_raw):
-                    vals = np.fromstring(line, sep=" ", dtype=np.float32)
+                    s_line = line.rstrip("\r\n")
+                    if len(s_line) == 2160:
+                        vals = np.frombuffer(s_line.encode("ascii"), dtype="S6").astype(np.float32)
+                    else:
+                        vals = np.fromstring(s_line.replace("-", " -"), sep=" ", dtype=np.float32)
                     if vals.size == 360:
                         grid[r_i] = vals
                     else:

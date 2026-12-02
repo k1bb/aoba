@@ -509,7 +509,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
         if spec.uses_shared:
             carveout_code = (
                 f"\n    static std::atomic<bool> _smem_cfg_{spec.name}[32]{{}};"
-                f"\n    const int _dev_id = static_cast<int>(device_guard.current_device());"
+                f"\n    const int _dev_id = static_cast<int>(device_guard.current_device().index());"
                 f"\n    if (_dev_id >= 0 && _dev_id < 32 && !_smem_cfg_{spec.name}[_dev_id].load(std::memory_order_acquire)) {{"
                 f"\n        cudaFuncSetAttribute(aoba_k::{spec.name}, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);"
                 f"\n        _smem_cfg_{spec.name}[_dev_id].store(true, std::memory_order_release);"
