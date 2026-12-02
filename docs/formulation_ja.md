@@ -730,12 +730,12 @@ $$
 
 #### 5.6.2 陽的バルク帯電・放電スキーム (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR})$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、半飽和係数 $\mathrm{RAR}_0 = 1.5\ \mathrm{g\ m^{-2}\ s^{-1}}$ により弱い層状性降雪の帯電を抑えつつ強い対流コアを維持）則で与え（$\delta q_{\max} = 1.5\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
+`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート則（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(2.0\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.8,\ 4.0)\ [\mathrm{m\ s^{-1}}]$ により弱い層状性降水・海洋性弱対流での帯電を抑えつつ強い対流上昇流コアを分離）で与え（$\delta q_{\max} = 3.0\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
 
 $$
 \begin{aligned}
 T_{\mathrm{rev}}(\mathrm{LWC}_{\mathrm{core}}) &= -10.0 - 10.0\,\tanh\!\big(0.65(\mathrm{LWC}_{\mathrm{core}} - 0.55)\big), \\
-\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
+\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
 N_{i,\mathrm{eff}} &= \max\!\left(N_i,\ 0.65\,N_{i,\mathrm{MP}},\ 4.0\times 10^4\,\max\!\left(1 - \frac{|T_C + 5.5|}{3.5},\ 0\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.10}\right), \\
 N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x\in\{s, g\}
 \end{aligned} \tag{5.19}
@@ -1213,10 +1213,14 @@ f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}
 \end{aligned} \tag{7.28}
 $$
 
-常緑葉の償却コスト・短生育期凍土ペナルティ・陸域 CN モデル（第 7.8 節）の窒素充足度 $\phi_N \in [0.25, 1.0]$（Stocker & Prentice, 2024）を統合して実効葉建設コスト $z_{\mathrm{eff}}$ を定め、常緑成分 $L_{\mathrm{evg}}$（時定数 $\tau_{\mathrm{evg}}$、$-40^\circ\mathrm{C}$ 急性凍死付き）と落葉成分 $L_{\mathrm{dec}}$（15 日 EMA）の 2 時間スケールで総葉面積 $L = L_{\mathrm{evg}} + L_{\mathrm{dec}}$ を予報する：
+常緑葉の償却コスト・短生育期凍土ペナルティ・陸域 CN モデル（第 7.8 節）の窒素充足度 $\phi_N \in [0.25, 1.0]$（Stocker & Prentice, 2024）を統合して実効葉建設コスト $z_{\mathrm{eff}}$ を定め、常緑成分 $L_{\mathrm{evg}}$（生育温度・水分ゲート付き成長、乾燥枯死および $-40^\circ\mathrm{C}$ 急性凍死付き）と落葉成分 $L_{\mathrm{dec}}$（15 日 EMA）の 2 時間スケールで総葉面積 $L = L_{\mathrm{evg}} + L_{\mathrm{dec}}$ を予報する：
 
 $$
-z_{\mathrm{eff}} = \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.55\,c_{\mathrm{dec}}\right)\Big[1 + 1.5\,\sigma\big(20(0.28 - f_{\mathrm{gsl}})\big)\Big]\Big[1 + 0.80(1 - \phi_N)\Big] \tag{7.29}
+\begin{aligned}
+z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.55\,c_{\mathrm{dec}}\right)\Big[1 + 1.5\,\sigma\big(20(0.28 - f_{\mathrm{gsl}})\big)\Big]\Big[1 + 0.80(1 - \phi_N)\Big], \\
+\alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{4}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
+\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{1}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
+\end{aligned} \tag{7.29}
 $$
 
 **4. 最適耐乾根圏貯水容量 $S_R$（Gao et al., 2014; Davis et al., 2017）**：植物が乾季を乗り切るために発達させる最小限の根圏貯水容量を、日次の累積水不足量 $D_{\mathrm{cum}}$（蒸発散需要が降水量を上回る期間に積算され、湿潤期にゼロへ回復）から算出し、乾燥拡大時は 10 倍速い非対称ラチェット応答（$10\alpha_{\mathrm{yr}}$ 対 $\alpha_{\mathrm{yr}}$）で適応させる：
@@ -1399,7 +1403,16 @@ $$
 \end{aligned} \tag{7.44}
 $$
 
-15 日 EMA 平滑化した窒素充足度 $\phi_N$ は式 (7.42) の細根配分および式 (7.29) の葉建設コスト $z_{\mathrm{eff}}$ へ双方向結合する。非共生自由生活 BNF（最大 $2\times 10^{-4}\ \mathrm{kg\ N\ m^{-2}\ yr^{-1}}$）、雷 $\mathrm{LNO}_x$ 大気沈着、有機態窒素の無機化・不動化、湿潤溶脱（$0.60\ \mathrm{yr^{-1}}$）および嫌気脱窒（$0.80\ \mathrm{yr^{-1}}$）が $N_{\min}$ 収支を閉じる。
+15 日 EMA 平滑化した窒素充足度 $\phi_N$ は式 (7.42) の細根配分および式 (7.29) の葉建設コスト $z_{\mathrm{eff}}$ へ双方向結合する。秋期の落葉や乾燥落葉により EEO 葉面積指数 $L$ が葉炭素換算葉面積 $C_l / \mathrm{LMA}_{\mathrm{eff}}$（$\mathrm{LMA}_{\mathrm{eff}} = 0.045 + 0.055\,f_{\mathrm{evg}}$）を下回った場合、余剰の葉炭素は時定数 $\tau_{\mathrm{shed}} = 15\ \mathrm{d}$ で速分解リター $C_{lf}$ へ落葉移行し（葉窒素は再転流率 $f_{\mathrm{ret},l} = 0.50$ を $N_r$ へ回収し残余を $N_{lf}$ へ移行）、葉炭素プールの $L$ への結合は下向き上限拘束のみとする：
+
+$$
+\begin{aligned}
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l - \mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \\
+\Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l}N_l, \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
+\end{aligned} \tag{7.44b}
+$$
+
+非共生自由生活 BNF（最大 $2\times 10^{-4}\ \mathrm{kg\ N\ m^{-2}\ yr^{-1}}$）、雷 $\mathrm{LNO}_x$ 大気沈着、有機態窒素の無機化・不動化、湿潤溶脱（$0.60\ \mathrm{yr^{-1}}$）および嫌気脱窒（$0.80\ \mathrm{yr^{-1}}$）が $N_{\min}$ 収支を閉じる。
 
 3. **5 層永久凍土土壌 C/N 分解および凍土撹乱（Koven et al., 2013）**：土壌 5 層（$0.05\text{–}1.60\ \mathrm{m}$）の分解速度は深さ減衰因子 $\exp(-z_{\mathrm{mid},k}/0.50\ \mathrm{m})$、$Q_{10}=2.0$ 温度応答、水分正弦応答および完全凍結時 $0.05$ への永久凍土抑制を受け、厳密指数分解と鉛直保存凍土撹乱（拡散係数 $D_{\mathrm{cryo}} = 5.0\times 10^{-4}\ \mathrm{m^2\ yr^{-1}}$）で炭素・窒素を同時更新する。
 
@@ -2102,7 +2115,7 @@ $$
 \begin{aligned}
 f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \\
 F_{\mathrm{ss}} &= f_{\mathrm{open}}\cdot 2.5\times 10^{-13}\,f_{\mathrm{SST}}(T_c)\,u_{10}^{3.41}, \\
-F_{\mathrm{SOA}} &= \mathbb{I}_{\mathrm{land}}\cdot 3.2\times 10^{-11}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
+F_{\mathrm{SOA}} &= \mathbb{I}_{\mathrm{land}}\cdot 4.5\times 10^{-11}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
 \end{aligned} \tag{10.4}
 $$
 
@@ -2128,7 +2141,14 @@ $$
 z_{\mathrm{plume}} = \begin{cases} 0, & I_B \le 10\ \mathrm{kW\ m^{-1}}, \\ \operatorname{clamp}\!\left(300 + 220\sqrt{I_B / 100},\ 300,\ 3500\right)\ \mathrm{m}, & I_B > 10\ \mathrm{kW\ m^{-1}} \end{cases} \tag{10.4b}
 $$
 
-3 次元吸湿性エアロゾル濃度（海塩・硫酸塩・有機炭素）から局所鉛直プロファイル $N_{\mathrm{CCN,aero}}(z)$（式 5.9）を、3 次元黒色炭素混合比から INP 強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）を算出して `two_moment` および `six_class_2m` 雲微物理の双方へ結合するとともに、柱質量収支から厳密保存 BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗化入力）を算出する。
+3 次元吸湿性エアロゾル濃度（フィルム＋ジェット全海塩質量に対するモード半径 $r_{g,\mathrm{ss}} = 0.50\ \mu\mathrm{m}$ を用いた海塩・硫酸塩・有機炭素・鉱物ダスト）から各層の ARG00 活性化数濃度 $N_{\mathrm{CCN,raw}}(z)$ を算出し、親格子境界層（$z_{\mathrm{PBL}} = 1200\ \mathrm{m}$）平均 CCN 濃度 $N_{\mathrm{CCN,PBL}}$ をサブグリッド対流上昇流輸送スケールハイト $H_{\mathrm{loft}} = 5000\ \mathrm{m}$ で自由対流圏へ持ち上げ、自由対流圏新粒子生成背景値 $N_{\mathrm{CCN,bg}} = 15\ \mathrm{cm^{-3}}$ を加えて `two_moment` および `six_class_2m` 雲微物理の双方へ結合する（式 5.9）。同時に 3 次元黒色炭素混合比から INP 強化因子 $f_{\mathrm{BC,INP}}(z)$（式 5.10）および柱質量収支保存の BC 沈着フラックス $D_{\mathrm{BC}}$（SNICAR 積雪暗化入力）を算出する：
+
+$$
+\begin{aligned}
+N_{\mathrm{CCN,PBL}} &= \frac{\sum_{z_k \le 1200\ \mathrm{m}} N_{\mathrm{CCN,raw}}(z_k)}{\max\!\big(\sum_{z_k \le 1200\ \mathrm{m}} 1,\ 1\big)}, \\
+N_{\mathrm{CCN,eff}}(z) &= \operatorname{clamp}\!\left(\max\!\Big(N_{\mathrm{CCN,raw}}(z),\ N_{\mathrm{CCN,PBL}}\,e^{-z / H_{\mathrm{loft}}}\Big) + N_{\mathrm{CCN,bg}},\ 2\times 10^7,\ 5\times 10^9\right)\ [\mathrm{m^{-3}}]
+\end{aligned} \tag{10.4d}
+$$
 
 `enable_anthro_aerosols = true`（`src/aoba/anthro_aerosols.py`）有効時には、8 大工業・海運地域の CEDS/CMIP7 歴史・将来排出量（領域総量 Tg/yr を解像度不変に保存する面積正規化ボロノイ核による投影）または外部格子 `.npz`/`.csv` インベントリが人為起源 $\mathrm{SO}_4$（対流圏酸化換算係数 $\eta_{\mathrm{SO_2}\to\mathrm{SO_4}} = 0.65 \times (96.06/64.06)$）、BC、および OC を同一の 3D エアロゾルトレーサ最下層へ注入する。教育向け連動シナリオ `co2_coupled` では人為 $\mathrm{CO}_2$ 排出 $E_{\mathrm{CO_2}}$（$\mathrm{Pg\ C\ yr^{-1}}$）と大気浄化減衰を組み合わせて将来スケーリングを行う：
 

@@ -65,8 +65,9 @@ E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) brea
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
 Q_CHARGE_PER_FLASH_C: float = 25.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
-DQ_MAX_TAKAHASHI_C: float = 1.5e-14     # Peak charge separated per rebounding graupel-ice collision (15 fC; Takahashi, 1978; Mansell et al., 2005) [C]
-RAR_HALF_G_M2S: float = 1.5             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
+DQ_MAX_TAKAHASHI_C: float = 3.0e-14     # Peak charge separated per rebounding graupel-ice collision (30 fC; Takahashi, 1978; Mansell et al., 2005) [C]
+RAR_HALF_G_M2S: float = 1.0             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
+W_CHARGE_HALF_REF_MS: float = 2.0       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 3500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -542,11 +543,14 @@ def step_explicit_bulk_lightning_and_lnox(
     vt_r = torch.where(q_r > 1.0e-7, torch.clamp(842.0 * 2.9888 * torch.pow(d_r, 0.8) * rho_fac, 0.5, 10.0), torch.zeros_like(q_r))
     vt_c = torch.zeros_like(q_c_pos)
 
-    # 3. Non-inductive riming electrification (Takahashi, 1978; Saunders & Peck, 1998; Sato et al., 2019)
+    # 3. Non-inductive riming electrification (Takahashi, 1978; Saunders & Peck, 1998; Deierling & Petersen, 2008)
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate  # [C per collision]
+    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35), 0.8), 4.0)
+    w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
+    w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
+    dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate * w_gate  # [C per collision]
 
     active_g = (q_g > 1.0e-6).to(dtype)
     active_i = (q_i_pos > 1.0e-7).to(dtype)

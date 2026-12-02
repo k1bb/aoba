@@ -360,6 +360,63 @@ def compute_bnf_carbon_cost(t_soil_c: torch.Tensor) -> torch.Tensor:
     return BNF_COST_S / eff
 
 
+def _sync_lai_and_shed_excess_leaf(
+    lc: LandCarbonState,
+    bio: BiosphereState | None,
+    surf_type: torch.Tensor,
+    f_evg: torch.Tensor | None,
+    dt: float,
+    enable_nitrogen: bool,
+) -> None:
+    """Enforce downward-only leaf-carbon cap on EEO LAI and shed excess leaf C/N cleanly on senescence."""
+    if bio is None:
+        return
+    is_land_b = surf_type == SURF_LAND
+    is_land_f = is_land_b.to(lc.c_leaf.dtype)
+    fevg_c = torch.clamp(f_evg, 0.0, 1.0) if f_evg is not None else torch.full_like(lc.c_leaf, 0.5)
+    lma_eff = 0.045 + 0.055 * fevg_c
+    relax_lc = -math.expm1(-float(dt) / (15.0 * 86400.0))
+
+    # Shed excess leaf C into fast litter when EEO LAI drops (e.g., autumn senescence or drought)
+    c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
+    d_c_shed = relax_lc * torch.clamp(c_leaf_cur - lma_eff * torch.clamp(bio.lai, min=0.0), min=0.0) * is_land_f
+    if enable_nitrogen and lc.n_leaf is not None and lc.n_lit_fast is not None and lc.n_root is not None:
+        n_leaf_cur = torch.clamp(lc.n_leaf, min=0.0)
+        d_n_shed = torch.where(
+            c_leaf_cur > 1.0e-8,
+            (d_c_shed / torch.clamp(c_leaf_cur, min=1.0e-8)) * n_leaf_cur,
+            torch.zeros_like(d_c_shed),
+        ) * is_land_f
+        d_n_ret = N_RETRANS_LEAF * d_n_shed
+        d_n_lit = d_n_shed - d_n_ret
+        lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, -d_n_shed, lc.n_leaf_comp)
+        lc.n_root, lc.n_root_comp = _kahan_add(lc.n_root, d_n_ret, lc.n_root_comp)
+        lc.n_lit_fast, lc.n_lit_fast_comp = _kahan_add(lc.n_lit_fast, d_n_lit, lc.n_lit_fast_comp)
+    lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, -d_c_shed, lc.c_leaf_comp)
+    lc.c_lit_fast, lc.c_lit_fast_comp = _kahan_add(lc.c_lit_fast, d_c_shed, lc.c_lit_fast_comp)
+
+    # Downward-only leaf-carbon cap on EEO LAI (never pulls leaves upward in winter or drought)
+    lai_from_c = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / lma_eff, 0.0, 8.0)
+    lai_tgt = torch.minimum(bio.lai, lai_from_c)
+    lai_blend = bio.lai + relax_lc * (lai_tgt - bio.lai)
+    lai_scale = lai_blend / torch.clamp(bio.lai, min=1.0e-4)
+    if bio.lai_evg is not None and bio.lai_dec is not None:
+        has_lai = is_land_b & (bio.lai > 1.0e-4)
+        bio.lai_evg = torch.where(
+            has_lai,
+            torch.clamp(bio.lai_evg * lai_scale, 0.0, 8.0),
+            torch.where(is_land_b, torch.clamp(fevg_c * lai_blend, 0.0, 8.0), bio.lai_evg),
+        )
+        bio.lai_dec = torch.where(
+            has_lai,
+            torch.clamp(bio.lai_dec * lai_scale, 0.0, 8.0),
+            torch.where(is_land_b, torch.clamp((1.0 - fevg_c) * lai_blend, 0.0, 8.0), bio.lai_dec),
+        )
+        bio.lai = torch.where(is_land_b, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), bio.lai)
+    else:
+        bio.lai = torch.where(is_land_b, torch.clamp(lai_blend, 0.0, 8.0), bio.lai)
+
+
 def step_land_carbon_and_fire(
     lc: LandCarbonState,
     surf_type: torch.Tensor,
@@ -587,31 +644,6 @@ def step_land_carbon_and_fire(
                 bio.lai = torch.where(is_land_b, torch.clamp(bio.lai * (1.0 - lai_drop), 0.0, 8.0), bio.lai)
             bio.h_canopy = torch.where(is_land_b, torch.clamp(bio.h_canopy * (1.0 - hc_drop), min=0.10), bio.h_canopy)
 
-        if bio is not None:
-            is_land_c = surf_type == SURF_LAND
-            fevg_c = torch.clamp(fevg_in, 0.0, 1.0)
-            lma_eff = 0.045 + 0.055 * fevg_c
-            lai_from_c = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / lma_eff, 0.0, 8.0)
-            relax_lc = -math.expm1(-float(dt) / (15.0 * 86400.0))
-            lai_tgt = torch.minimum(bio.lai, lai_from_c) + 0.25 * torch.clamp(lai_from_c - bio.lai, min=0.0)
-            lai_blend = bio.lai + relax_lc * (lai_tgt - bio.lai)
-            lai_scale = lai_blend / torch.clamp(bio.lai, min=1.0e-4)
-            if bio.lai_evg is not None and bio.lai_dec is not None:
-                has_lai = is_land_c & (bio.lai > 1.0e-4)
-                bio.lai_evg = torch.where(
-                    has_lai,
-                    torch.clamp(bio.lai_evg * lai_scale, 0.0, 8.0),
-                    torch.where(is_land_c, torch.clamp(fevg_c * lai_blend, 0.0, 8.0), bio.lai_evg),
-                )
-                bio.lai_dec = torch.where(
-                    has_lai,
-                    torch.clamp(bio.lai_dec * lai_scale, 0.0, 8.0),
-                    torch.where(is_land_c, torch.clamp((1.0 - fevg_c) * lai_blend, 0.0, 8.0), bio.lai_dec),
-                )
-                bio.lai = torch.where(is_land_c, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), bio.lai)
-            else:
-                bio.lai = torch.where(is_land_c, torch.clamp(lai_blend, 0.0, 8.0), bio.lai)
-
         c_mask_loss = (
             torch.clamp(lc.c_leaf, min=0.0)
             + torch.clamp(lc.c_wood, min=0.0)
@@ -626,6 +658,7 @@ def step_land_carbon_and_fire(
         lc.c_lit_fast = lc.c_lit_fast * is_land
         lc.c_lit_slow = lc.c_lit_slow * is_land
         lc.c_soil = lc.c_soil * is_land.unsqueeze(0)
+        _sync_lai_and_shed_excess_leaf(lc, bio, surf_type, fevg_in, dt, enable_nitrogen)
 
         fluv_f = min(max(float(fluvial_c_leach_frac), 0.0), 1.0)
         c_leach = fluv_f * torch.clamp(rh_flux, min=0.0)
@@ -1093,31 +1126,6 @@ def step_land_carbon_and_fire(
             bio.h_canopy,
         )
 
-    if bio is not None:
-        fevg_c = torch.clamp(f_evg, 0.0, 1.0) if f_evg is not None else torch.full_like(c_leaf_new, 0.5)
-        lma_eff = 0.045 + 0.055 * fevg_c
-        lai_from_c = torch.clamp(torch.clamp(c_leaf_new, min=0.0) / lma_eff, 0.0, 8.0)
-        is_land_c = is_land > 0.5
-        relax_lc = -math.expm1(-float(dt) / (15.0 * 86400.0))
-        lai_tgt = torch.minimum(bio.lai, lai_from_c) + 0.25 * torch.clamp(lai_from_c - bio.lai, min=0.0)
-        lai_blend = bio.lai + relax_lc * (lai_tgt - bio.lai)
-        lai_scale = lai_blend / torch.clamp(bio.lai, min=1.0e-4)
-        if bio.lai_evg is not None and bio.lai_dec is not None:
-            has_lai = is_land_c & (bio.lai > 1.0e-4)
-            bio.lai_evg = torch.where(
-                has_lai,
-                torch.clamp(bio.lai_evg * lai_scale, 0.0, 8.0),
-                torch.where(is_land_c, torch.clamp(fevg_c * lai_blend, 0.0, 8.0), bio.lai_evg),
-            )
-            bio.lai_dec = torch.where(
-                has_lai,
-                torch.clamp(bio.lai_dec * lai_scale, 0.0, 8.0),
-                torch.where(is_land_c, torch.clamp((1.0 - fevg_c) * lai_blend, 0.0, 8.0), bio.lai_dec),
-            )
-            bio.lai = torch.where(is_land_c, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), bio.lai)
-        else:
-            bio.lai = torch.where(is_land_c, torch.clamp(lai_blend, 0.0, 8.0), bio.lai)
-
     # Pyrogenic nitrogen volatilization + post-fire ash N return to soil mineral pool
     if enable_nitrogen:
         burn_nlf = (f_burn * 0.75) * torch.clamp(n_lf_1, min=0.0)
@@ -1179,6 +1187,7 @@ def step_land_carbon_and_fire(
     lc.c_lit_fast_comp = lf_comp * is_land
     lc.c_lit_slow_comp = ls_comp * is_land
     lc.c_soil_comp = soil_comp * is_land.unsqueeze(0)
+    _sync_lai_and_shed_excess_leaf(lc, bio, surf_type, f_evg, dt, enable_nitrogen)
 
     fluv_f = min(max(float(fluvial_c_leach_frac), 0.0), 1.0)
     c_leach = fluv_f * torch.clamp(rh_flux, min=0.0)

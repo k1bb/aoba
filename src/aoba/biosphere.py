@@ -1654,13 +1654,16 @@ def update_daily_lai_root_height(
 
     lai_evg_target = bio.f_evg * lai_max
     alpha_evg_turn = 1.0 / (365.2425 * tau_evg)
-    # Multi-year evergreen retention in winter; faster crown build-up on growth, drought dieback above lai_max,
+    # Multi-year evergreen retention in winter; thermal & moisture-gated crown build-up, drought/excess dieback,
     # and acute winter frost-kill mortality when T_min falls below EVG_FROST_CRIT_K (-40 degC)
+    grow_gate = cold_gate * torch.clamp(ws_b, 0.0, 1.0)
     alpha_frost = 0.025 * torch.sigmoid((EVG_FROST_CRIT_K - t_min_in) / 4.0)
-    alpha_evg_up = torch.clamp(4.0 * alpha_evg_turn, max=ALPHA_EMA_ACCLIM)
-    alpha_evg_down = torch.maximum(alpha_evg_turn, alpha_frost)
+    alpha_drought = 0.020 * torch.clamp((0.25 - ws_b) / 0.25, 0.0, 1.0)
+    alpha_evg_up = torch.clamp(4.0 * alpha_evg_turn, max=ALPHA_EMA_ACCLIM) * grow_gate
+    alpha_evg_down = torch.maximum(torch.maximum(alpha_evg_turn, alpha_frost), alpha_drought)
+    need_dieback = (lai_evg_prev > lai_max) | ((lai_evg_prev > lai_evg_target + 0.15) & (ws_b < 0.35))
     alpha_evg_eff = torch.where(
-        lai_evg_prev > lai_max,
+        need_dieback,
         torch.clamp(alpha_evg_down, min=0.015),
         torch.where(lai_evg_target > lai_evg_prev, alpha_evg_up, alpha_evg_down),
     )

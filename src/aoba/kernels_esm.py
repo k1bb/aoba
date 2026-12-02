@@ -2716,7 +2716,7 @@ kernel void explicit_lightning_charge_col(
     const float PI_F = 3.141592653589793f;
     const float RHO_AIR_REF = 1.225f;
     const float RHO_CLOUD_ICE = 500.0f;
-    const float DQ_MAX = 1.5e-14f;
+    const float DQ_MAX = 3.0e-14f;
     const float REBOUND_GI = 0.90f;
     const float Q_CLAMP = 3.0e-9f;
     const float TAU_ION = 600.0f;
@@ -2724,6 +2724,8 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
     float c_clump = sqrt(dx_eff / DX_CORE_REF);
+    float w_half = clamp(2.0f * pow(2000.0f / dx_eff, 0.35f), 0.8f, 4.0f);
+    float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
     float decay_dry = exp(-dt / 300.0f);
@@ -2799,10 +2801,12 @@ kernel void explicit_lightning_charge_col(
             float lwc_f = lwc / (lwc + 0.15f);
             float t_gate = esm_sigmoid((t_c + 40.0f) / 3.0f) * esm_sigmoid(-t_c / 1.5f);
             float rar = lwc * vtg;
-            float rar_g = (rar * rar) / (rar * rar + 2.25f);
+            float rar_g = (rar * rar) / (rar * rar + 1.0f);
+            float w_up = max(0.5f * (w_stag[idx] + w_stag[idx + ulong(M)]), 0.0f);
+            float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
-            float dq_coll = DQ_MAX * pol * lwc_f * t_gate * rar_g;
+            float dq_coll = DQ_MAX * pol * lwc_f * t_gate * rar_g * w_g;
             if (qi_p > 1.0e-7f) {
                 float mi = rho_pos * qi_p;
                 float ni_mp = max(1.0e5f * sqrt(max(mi * 1.0e3f, 0.0f)), 1.0f);

@@ -730,12 +730,12 @@ $$
 
 #### 5.6.2 Explicit Bulk Cloud Electrification & Discharge Scheme (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR})$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Sato et al. (2019) polarity-reversal and rime-accretion-rate law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 1.5\times 10^{-14}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.5\ \mathrm{g\ m^{-2}\ s^{-1}}$ suppressing weak stratiform drizzle charging while preserving vigorous convective cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
+In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 3.0\times 10^{-14}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(2.0\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.8,\ 4.0)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform drizzle charging while isolating vigorous convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
 
 $$
 \begin{aligned}
 T_{\mathrm{rev}}(\mathrm{LWC}_{\mathrm{core}}) &= -10.0 - 10.0\,\tanh\!\big(0.65(\mathrm{LWC}_{\mathrm{core}} - 0.55)\big), \\
-\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
+\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
 N_{i,\mathrm{eff}} &= \max\!\left(N_i,\ 0.65\,N_{i,\mathrm{MP}},\ 4.0\times 10^4\,\max\!\left(1 - \frac{|T_C + 5.5|}{3.5},\ 0\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.10}\right), \\
 N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x\in\{s, g\}
 \end{aligned} \tag{5.19}
@@ -1213,10 +1213,14 @@ f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}
 \end{aligned} \tag{7.28}
 $$
 
-Amortized evergreen cost, short-season tundra penalty, and nitrogen sufficiency $\phi_N \in [0.25, 1.0]$ from the terrestrial CN model (Section 7.8; Stocker & Prentice, 2024) form the effective leaf cost $z_{\mathrm{eff}}$, prognosing total $L = L_{\mathrm{evg}} + L_{\mathrm{dec}}$ across dual timescales ($\tau_{\mathrm{evg}}$ with $-40^\circ\mathrm{C}$ acute frost-kill for $L_{\mathrm{evg}}$; 15-day EMA for $L_{\mathrm{dec}}$):
+Amortized evergreen cost, short-season tundra penalty, and nitrogen sufficiency $\phi_N \in [0.25, 1.0]$ from the terrestrial CN model (Section 7.8; Stocker & Prentice, 2024) form the effective leaf cost $z_{\mathrm{eff}}$, prognosing total $L = L_{\mathrm{evg}} + L_{\mathrm{dec}}$ across dual timescales (thermal- and moisture-gated growth with drought dieback and $-40^\circ\mathrm{C}$ acute frost-kill for $L_{\mathrm{evg}}$; 15-day EMA for $L_{\mathrm{dec}}$):
 
 $$
-z_{\mathrm{eff}} = \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.55\,c_{\mathrm{dec}}\right)\Big[1 + 1.5\,\sigma\big(20(0.28 - f_{\mathrm{gsl}})\big)\Big]\Big[1 + 0.80(1 - \phi_N)\Big] \tag{7.29}
+\begin{aligned}
+z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.55\,c_{\mathrm{dec}}\right)\Big[1 + 1.5\,\sigma\big(20(0.28 - f_{\mathrm{gsl}})\big)\Big]\Big[1 + 0.80(1 - \phi_N)\Big], \\
+\alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{4}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
+\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{1}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
+\end{aligned} \tag{7.29}
 $$
 
 **4. Optimal Drought-Bridging Root-Zone Storage $S_R$ (Gao et al., 2014; Davis et al., 2017)**: Accumulates seasonal cumulative water deficit $D_{\mathrm{cum}}$ whenever canopy evaporative demand exceeds precipitation and updates $S_R$ toward $S_{R,\mathrm{tgt}}$ with a $10\times$ faster asymmetric expansion ratchet under drying ($10\alpha_{\mathrm{yr}}$ vs. $\alpha_{\mathrm{yr}}$):
@@ -1399,7 +1403,16 @@ $$
 \end{aligned} \tag{7.44}
 $$
 
-The 15-day EMA nitrogen sufficiency $\phi_N$ feeds back into both Eq. (7.42) ($f_{\mathrm{root}}$) and Eq. (7.29) ($z_{\mathrm{eff}}$). Asymbiotic BNF, lightning $\mathrm{LNO}_x$ deposition, mineralization/immobilization, wet leaching ($0.60\ \mathrm{yr^{-1}}$), and anaerobic denitrification ($0.80\ \mathrm{yr^{-1}}$) close the $N_{\min}$ budget.
+The 15-day EMA nitrogen sufficiency $\phi_N$ feeds back into both Eq. (7.42) ($f_{\mathrm{root}}$) and Eq. (7.29) ($z_{\mathrm{eff}}$). When phenological senescence lowers EEO leaf area index $L$ below the carbon-equivalent canopy $C_l / \mathrm{LMA}_{\mathrm{eff}}$ ($\mathrm{LMA}_{\mathrm{eff}} = 0.045 + 0.055\,f_{\mathrm{evg}}$), excess leaf carbon sheds into fast litter $C_{lf}$ over $\tau_{\mathrm{shed}} = 15\ \mathrm{d}$ with proportional foliar nitrogen resorption ($f_{\mathrm{ret},l} = 0.50$ into root nitrogen $N_r$ and $1 - f_{\mathrm{ret},l}$ into $N_{lf}$), while prognostic leaf carbon imposes a downward-only cap on $L$:
+
+$$
+\begin{aligned}
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l - \mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \\
+\Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l}N_l, \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
+\end{aligned} \tag{7.44b}
+$$
+
+Asymbiotic BNF, lightning $\mathrm{LNO}_x$ deposition, mineralization/immobilization, wet leaching ($0.60\ \mathrm{yr^{-1}}$), and anaerobic denitrification ($0.80\ \mathrm{yr^{-1}}$) close the $N_{\min}$ budget.
 
 3. **Five-layer permafrost soil C/N (Koven et al., 2013)**: Layer decomposition includes depth attenuation $\exp(-z_{\mathrm{mid},k}/0.50\ \mathrm{m})$, $Q_{10}=2.0$, moisture scaling, frozen-soil permafrost suppression ($0.05$), and conservative vertical cryoturbation ($D_{\mathrm{cryo}} = 5.0\times 10^{-4}\ \mathrm{m^2\ yr^{-1}}$).
 
@@ -2101,7 +2114,7 @@ $$
 \begin{aligned}
 f_{\mathrm{SST}}(T_c) &= 0.3 + 0.1\,T_c - 0.0076\,T_c^2 + 0.00021\,T_c^3, \\
 F_{\mathrm{ss}} &= f_{\mathrm{open}}\cdot 2.5\times 10^{-13}\,f_{\mathrm{SST}}(T_c)\,u_{10}^{3.41}, \\
-F_{\mathrm{SOA}} &= \mathbb{I}_{\mathrm{land}}\cdot 3.2\times 10^{-11}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
+F_{\mathrm{SOA}} &= \mathbb{I}_{\mathrm{land}}\cdot 4.5\times 10^{-11}\big(1 - e^{-0.5\mathrm{LAI}}\big)e^{0.09(T_c - 30)}\left(0.35 + 0.65\,\frac{\mathrm{PAR}}{\mathrm{PAR} + 120}\right)
 \end{aligned} \tag{10.4}
 $$
 
@@ -2127,7 +2140,14 @@ $$
 z_{\mathrm{plume}} = \begin{cases} 0, & I_B \le 10\ \mathrm{kW\ m^{-1}}, \\ \operatorname{clamp}\!\left(300 + 220\sqrt{I_B / 100},\ 300,\ 3500\right)\ \mathrm{m}, & I_B > 10\ \mathrm{kW\ m^{-1}} \end{cases} \tag{10.4b}
 $$
 
-Local 3D hygroscopic concentrations (sea salt, sulfate, and organic carbon) diagnose vertical profiles of aerosol CCN $N_{\mathrm{CCN,aero}}(z)$ (Eq. 5.9), local 3D black-carbon mixing ratio diagnoses INP enhancement $f_{\mathrm{BC,INP}}(z)$ (Eq. 5.10) across both `two_moment` and `six_class_2m` microphysics, and exact column mass-budget closure yields the BC surface deposition flux $D_{\mathrm{BC}}$ for SNICAR snow darkening.
+Local 3D hygroscopic concentrations (sea salt with mass-median modal radius $r_{g,\mathrm{ss}} = 0.50\ \mu\mathrm{m}$ representing total film-plus-jet sea-salt mass, sulfate, organic carbon, and optional mineral dust) diagnose raw boundary-layer and free-tropospheric ARG00 CCN $N_{\mathrm{CCN,raw}}(z)$. To represent unresolved subgrid CRM convective updraft lofting of sub-cloud aerosols above the host-grid planetary boundary layer ($z_{\mathrm{PBL}} = 1200\ \mathrm{m}$), PBL-mean CCN $N_{\mathrm{CCN,PBL}}$ is lofted upward with vertical scale height $H_{\mathrm{loft}} = 5000\ \mathrm{m}$ alongside a background free-tropospheric new-particle nucleation floor $N_{\mathrm{CCN,bg}} = 15\ \mathrm{cm^{-3}}$, feeding Eq. (5.9) across both `two_moment` and `six_class_2m` microphysics while local 3D black-carbon mixing ratio diagnoses INP enhancement $f_{\mathrm{BC,INP}}(z)$ (Eq. 5.10) and exact column mass-budget closure yields the BC surface deposition flux $D_{\mathrm{BC}}$ for SNICAR snow darkening:
+
+$$
+\begin{aligned}
+N_{\mathrm{CCN,PBL}} &= \frac{\sum_{z_k \le 1200\ \mathrm{m}} N_{\mathrm{CCN,raw}}(z_k)}{\max\!\big(\sum_{z_k \le 1200\ \mathrm{m}} 1,\ 1\big)}, \\
+N_{\mathrm{CCN,eff}}(z) &= \operatorname{clamp}\!\left(\max\!\Big(N_{\mathrm{CCN,raw}}(z),\ N_{\mathrm{CCN,PBL}}\,e^{-z / H_{\mathrm{loft}}}\Big) + N_{\mathrm{CCN,bg}},\ 2\times 10^7,\ 5\times 10^9\right)\ [\mathrm{m^{-3}}]
+\end{aligned} \tag{10.4d}
+$$
 
 When `enable_anthro_aerosols = true` (`src/aoba/anthro_aerosols.py`), historical and future CEDS/CMIP7 emissions across eight industrial and shipping regions (with area-normalized Voronoi spatial kernels guaranteeing resolution-independent regional integrals in $\mathrm{Tg\ yr^{-1}}$) or custom gridded `.npz`/`.csv` inventories inject anthropogenic $\mathrm{SO}_4$ (using effective tropospheric conversion $\eta_{\mathrm{SO_2}\to\mathrm{SO_4}} = 0.65 \times (96.06/64.06)$), BC, and OC into the lowest model layer of the identical 3D aerosol tracers, with an optional emission-coupled future air-quality trajectory `co2_coupled`:
 
