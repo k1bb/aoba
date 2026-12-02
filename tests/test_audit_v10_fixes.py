@@ -370,6 +370,9 @@ def test_v10_coupled_cfc12eq_and_standalone_anthro_aerosols() -> None:
         enable_natural_aerosols=False,
         enable_anthro_aerosols=True,
         anthro_aerosol_scenario="constant_2020",
+        enable_lulcc=True,
+        lulcc_scenario="constant_2020",
+        enable_maml_wetlands_lakes=True,
         cfc12eq_ppbv=1.2,
     )
     m = init_aoba_model(cfg, device="cpu")

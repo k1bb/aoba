@@ -1886,7 +1886,7 @@ def step_aoba_model(
     # 3. Subcolumn surface albedos & ICA 4-band radiative transfer across all `[Nz, m_sub]`
     if bool(cfg.enable_lulcc):
         from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
-        from aoba.maml_land import distribute_lulcc_to_maml_tiles, init_maml_subgrid_land_state
+        from aoba.maml_land_subgrid import distribute_lulcc_to_maml_tiles, init_maml_subgrid_land_state
 
         if model.maml_land is None:
             model.maml_land = init_maml_subgrid_land_state(sfc_sub.surf_type, sfc_sub.sigma_topo, nc, n_sub)
