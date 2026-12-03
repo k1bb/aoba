@@ -6043,6 +6043,7 @@ def step_aoba_model(
                 q_r_prog=getattr(crm, "q_r", None),
                 q_s_prog=getattr(crm, "q_s", None),
                 q_g_prog=getattr(crm, "q_g", None),
+                n_c_prog=getattr(crm, "n_c", None),
                 n_i_prog=getattr(crm, "n_i", None),
                 n_s_prog=getattr(crm, "n_s", None),
                 n_g_prog=getattr(crm, "n_g", None),

@@ -1210,7 +1210,7 @@ def step_crm_physics_and_dynamics(
         if f_gz > 0.0:
             w_star = torch.pow(b_pos * 1000.0, 1.0 / 3.0)
             th_star = (b_pos * (300.0 / C.GRAVITY)) / torch.clamp(w_star, min=0.10)
-            target_std = torch.clamp(0.8 * f_gz * th_star, max=0.25)
+            target_std = torch.clamp(0.8 * f_gz * th_star, max=0.60)
             cur_std = crm.theta_m[0:1].std(dim=(-2, -1), keepdim=True, unbiased=False)
             sigma_th = torch.clamp(target_std - cur_std, min=0.0)
             k_pbl = min(3, nz)

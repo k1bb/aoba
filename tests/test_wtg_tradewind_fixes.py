@@ -325,7 +325,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 13
+    assert CRM_DISTILL_CLOSURE_VERSION == 14
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -426,7 +426,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 13
+    assert CRM_DISTILL_CLOSURE_VERSION == 14
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)

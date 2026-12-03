@@ -1534,6 +1534,92 @@ inline void esm_sat_adj(
     qi_out = (1.0f - om_f) * qcond;
 }
 
+inline void esm_sat_adj_subgrid(
+    float t_li, float pres, float qn, float delta_rh, float t_frz, float t_ice, float eps_w, float lv0, float ls0, float cpd,
+    thread float& T_out, thread float& qv_out, thread float& qc_out, thread float& qi_out
+) {
+    float qsat0, dq0;
+    esm_qsat_mix(t_li, pres, t_frz, t_ice, eps_w, qsat0, dq0);
+    if (qn <= (1.0f - delta_rh) * qsat0) {
+        T_out = t_li;
+        qv_out = qn;
+        qc_out = 0.0f;
+        qi_out = 0.0f;
+        return;
+    }
+    bool has_pdf = delta_rh > 1.0e-6f;
+    float t_liq = t_frz + 0.01f;
+    float T = t_li;
+    float t_hi = t_li + (ls0 / cpd) * qn;
+    for (int it = 0; it < 4; ++it) {
+        float qsat, dqsat;
+        esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat, dqsat);
+        float s = qn - qsat;
+        float q_cond = 0.0f;
+        float dq_dqs = 0.0f;
+        if (has_pdf) {
+            float ds = max(delta_rh * qsat, 1.0e-12f);
+            float u = s / ds;
+            if (u <= -1.0f) {
+                q_cond = 0.0f;
+                dq_dqs = 0.0f;
+            } else if (u <= 0.0f) {
+                float a = 1.0f + u;
+                float a2 = a * a;
+                float a3 = a2 * a;
+                q_cond = (ds / 6.0f) * a3;
+                dq_dqs = (delta_rh / 6.0f) * a3 - 0.5f * a2 * (1.0f + delta_rh * u);
+            } else if (u < 1.0f) {
+                float b = 1.0f - u;
+                float b2 = b * b;
+                float b3 = b2 * b;
+                q_cond = s + (ds / 6.0f) * b3;
+                dq_dqs = -1.0f + (delta_rh / 6.0f) * b3 + 0.5f * b2 * (1.0f + delta_rh * u);
+            } else {
+                q_cond = s;
+                dq_dqs = -1.0f;
+            }
+            q_cond = clamp(q_cond, 0.0f, qn);
+        } else {
+            q_cond = max(s, 0.0f);
+            dq_dqs = (s > 0.0f) ? -1.0f : 0.0f;
+        }
+        float om = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
+        float leff = om * lv0 + (1.0f - om) * ls0;
+        float res = T - t_li - (leff / cpd) * q_cond;
+        float dl = (T > t_ice && T < t_liq) ? ((lv0 - ls0) / max(t_liq - t_ice, 1.0f)) : 0.0f;
+        float df = max(1.0f - (leff / cpd) * dq_dqs * dqsat - (dl / cpd) * q_cond, 1.0f);
+        T = clamp(T - clamp(res / df, -40.0f, 40.0f), t_li, t_hi);
+    }
+    float qsat_f, dqf;
+    esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat_f, dqf);
+    float s_f = qn - qsat_f;
+    float qcond = 0.0f;
+    if (has_pdf) {
+        float ds_f = max(delta_rh * qsat_f, 1.0e-12f);
+        float u_f = s_f / ds_f;
+        if (u_f <= -1.0f) {
+            qcond = 0.0f;
+        } else if (u_f <= 0.0f) {
+            float a = 1.0f + u_f;
+            qcond = (ds_f / 6.0f) * a * a * a;
+        } else if (u_f < 1.0f) {
+            float b = 1.0f - u_f;
+            qcond = s_f + (ds_f / 6.0f) * b * b * b;
+        } else {
+            qcond = s_f;
+        }
+        qcond = clamp(qcond, 0.0f, qn);
+    } else {
+        qcond = max(s_f, 0.0f);
+    }
+    float om_f = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
+    T_out = T;
+    qv_out = qn - qcond;
+    qc_out = om_f * qcond;
+    qi_out = (1.0f - om_f) * qcond;
+}
+
 kernel void microphysics_6class_col(
     device float* theta_m        [[buffer(0)]],
     device float* q_v            [[buffer(1)]],
@@ -1612,6 +1698,7 @@ kernel void microphysics_6class_col(
     float VR_SCALE  = (f_p6.x > 0.0f) ? f_p6.x : 1.0f;
     float VS_SCALE  = (f_p6.y > 0.0f) ? f_p6.y : 1.0f;
     float VG_SCALE  = (f_p6.z > 0.0f) ? f_p6.z : 1.0f;
+    float SUBGRID_DRH = clamp(f_p6.w, 0.0f, 0.35f);
     float R_V = R_D / EPS_W;
     float L_S0 = L_V0 + L_F0;
 
@@ -1893,17 +1980,18 @@ kernel void microphysics_6class_col(
         fq_g = rd * vg * qg_new;
         fn_g = rd * vg * ng_new;
 
-        // 6. Final mixed-phase saturation adjustment
+        // 6. Final mixed-phase saturation adjustment (with scale-aware Smith 1990 lower-tropospheric subgrid condensation)
         float qsat_chk, dqc;
         esm_qsat_mix(temp_mid, pres, T_FREEZE, T_ICE_ALL, EPS_W, qsat_chk, dqc);
-        bool need_adj = (qc > 0.0f) || (qi_new > 0.0f) || (qv > qsat_chk)
+        float drh_k = (k > 0u) ? (SUBGRID_DRH * clamp((pres - 50000.0f) / 30000.0f, 0.0f, 1.0f)) : 0.0f;
+        bool need_adj = (qc > 0.0f) || (qi_new > 0.0f) || (qv > (1.0f - drh_k) * qsat_chk)
                      || (fabs(temp_mid - temp) > 0.0f) || (fabs(qv - qv_in) > 1.0e-12f);
         float qv_out_v = qv, qc_out_v = qc, qi_out_v = qi_new;
         if (need_adj) {
             float t_li_f = temp_mid - (L_V0 * qc + L_S0 * qi_new) / CP_D;
             float qn_f = max(qv + qc + qi_new, 0.0f);
             float t_sa;
-            esm_sat_adj(t_li_f, pres, qn_f, T_FREEZE, T_ICE_ALL, EPS_W, L_V0, L_S0, CP_D, t_sa, qv_out_v, qc_out_v, qi_out_v);
+            esm_sat_adj_subgrid(t_li_f, pres, qn_f, drh_k, T_FREEZE, T_ICE_ALL, EPS_W, L_V0, L_S0, CP_D, t_sa, qv_out_v, qc_out_v, qi_out_v);
             float temp_new = clamp(t_sa, 120.0f, 500.0f);
             theta_m[idx] = clamp((temp_new / max(pi_ex, 0.005f)) * (1.0f + RV_OVER_RD * qv_out_v), 150.0f, 50000.0f);
         }
@@ -2678,6 +2766,7 @@ kernel void explicit_lightning_charge_col(
     constant float4& f_p1           [[buffer(22)]], // [p_ref, r_d, rv_over_rd, t_freeze]
     constant float4& f_p2           [[buffer(23)]], // [rho_rain, rho_snow, rho_graupel, t0_precip]
     constant float4& f_p3           [[buffer(24)]], // [t00_precip, t0_graupel, t00_graupel, inv_eps0]
+    device const float* n_c_opt     [[buffer(25)]], // [nz, nc, ny, nx] or dummy
     uint col                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_p0.x);
@@ -2695,6 +2784,7 @@ kernel void explicit_lightning_charge_col(
     bool has_ni  = (flags & 8u) != 0u;
     bool has_ns  = (flags & 16u) != 0u;
     bool has_ng  = (flags & 32u) != 0u;
+    bool has_nc  = (flags & 64u) != 0u;
 
     float dx = f_p0.x;
     float dy = f_p0.y;
@@ -2808,9 +2898,14 @@ kernel void explicit_lightning_charge_col(
             float rar_g = (rar * rar) / (rar * rar + 1.0f);
             float w_up = max(0.5f * (w_stag[idx] + w_stag[idx + M_u]), 0.0f);
             float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
+            float f_drop = 1.0f;
+            if (has_nc) {
+                float nc_vol = max(rho_pos * n_c_opt[idx], 0.0f);
+                f_drop = nc_vol / (nc_vol + 1.5e8f);
+            }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
-            float dq_coll = DQ_MAX * pol * lwc_f * t_gate * rar_g * w_g;
+            float dq_coll = DQ_MAX * pol * lwc_f * t_gate * rar_g * w_g * f_drop;
             if (qi_p > 1.0e-7f) {
                 float mi = rho_pos * qi_p;
                 float ni_mp = max(1.0e5f * sqrt(max(mi * 1.0e3f, 0.0f)), 1.0f);
@@ -3927,6 +4022,7 @@ def run_microphysics_6class_metal(
     ccn_dust_scale_cm3: float = 20.0,
     inp_dust_enhance: float = 2.0,
     kk00_auto_coef: float = 13500.0,
+    subgrid_rh_halfwidth: float = 0.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
@@ -4022,7 +4118,7 @@ def run_microphysics_6class_metal(
             float((_mp.A_FALL_RAIN / 842.0) * ((1000.0 / max(_mp.RHO_RAIN, 100.0)) ** 0.14)),
             float((_mp.A_FALL_SNOW / 4.84) * ((100.0 / max(_mp.RHO_SNOW, 20.0)) ** 0.10)),
             float((_mp.A_FALL_GRAUPEL / 94.5) * ((400.0 / max(_mp.RHO_GRAUPEL, 50.0)) ** 0.18)),
-            0.0,
+            float(subgrid_rh_halfwidth),
         ],
         w_b,
         threads=M,
@@ -4285,6 +4381,7 @@ def run_explicit_bulk_lightning_metal(
     q_r_prog: torch.Tensor | None = None,
     q_s_prog: torch.Tensor | None = None,
     q_g_prog: torch.Tensor | None = None,
+    n_c_prog: torch.Tensor | None = None,
     n_i_prog: torch.Tensor | None = None,
     n_s_prog: torch.Tensor | None = None,
     n_g_prog: torch.Tensor | None = None,
@@ -4365,6 +4462,11 @@ def run_explicit_bulk_lightning_metal(
         ng_b = n_g_prog.contiguous()
     else:
         ng_b = qc_b
+    if n_c_prog is not None:
+        flags |= 64
+        nc_b = n_c_prog.contiguous()
+    else:
+        nc_b = qc_b
 
     hadv_flags = 0
     if u_stag is not None and nx > 1:
@@ -4441,6 +4543,7 @@ def run_explicit_bulk_lightning_metal(
         [float(C.P_REF), float(C.R_D), float(C.RV_OVER_RD), float(C.T_FREEZE)],
         [float(rho_rain), float(rho_snow), float(rho_graupel), float(t0_precip)],
         [float(t00_precip), float(t0_graupel), float(t00_graupel), float(1.0 / eps0)],
+        nc_b,
         threads=m_sub,
     )
 

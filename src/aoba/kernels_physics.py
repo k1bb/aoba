@@ -7027,7 +7027,7 @@ kernel void crm_distill_closure_col(
             float gam_eq = 1.0f + (le_eq / cp_d) * ((le_eq * qs_eq) / (r_v_g * t_eq * t_eq));
 
             float rh_tr = qn_tr / max(qs0, 1.0e-7f);
-            float rh_c0 = (k == 0u) ? 0.88f : 0.80f;
+            float rh_c0 = (k == 0u) ? 0.88f : 0.78f;
             float rh_lin = clamp((rh_tr - rh_c0) / (1.0f - rh_c0), 0.0f, 1.0f);
             float rh_gate = rh_lin * rh_lin;
             float conv_rh_lin = clamp((rh_tr - 0.70f) / 0.30f, 0.0f, 1.0f);

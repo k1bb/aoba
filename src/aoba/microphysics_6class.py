@@ -36,6 +36,7 @@ from aoba.kernels import can_use_crm_metal, dispatch_microphysics_6class_metal
 from aoba.thermodynamics import (
     diagnose_pressure_temperature,
     liquid_fraction_condensate,
+    qsat_mixed,
     qsat_mixed_val,
     saturation_adjustment,
 )
@@ -60,6 +61,94 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
     dx_eff = max(float(dx_m), _mp.KK00_DX_LES_M)
     c_raw = _mp.KK00_AUTO_COEF_LES * ((dx_eff / _mp.KK00_DX_LES_M) ** KK00_6C_SCALE_EXP)
     return min(max(c_raw, _mp.KK00_AUTO_COEF_LES), 120000.0)
+
+
+def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.22 at >=2 km CRM)."""
+    f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
+    return 0.22 * f_gz
+
+
+def _smith_qcond_and_deriv(
+    q_n: torch.Tensor,
+    q_sat: torch.Tensor,
+    delta_rh: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Evaluate C^2-continuous Smith (1990, Eq. 2.13) triangular-PDF condensate and d(q_c)/d(q_sat)."""
+    s = q_n - q_sat
+    has_pdf = delta_rh > 1.0e-6
+    ds = torch.clamp(delta_rh * q_sat, min=1.0e-12)
+    u = s / ds
+
+    a = 1.0 + u
+    b = 1.0 - u
+    qc_neg = (ds / 6.0) * (a * a * a)
+    dqc_neg = (delta_rh / 6.0) * (a * a * a) - 0.5 * (a * a) * (1.0 + delta_rh * u)
+    qc_pos = s + (ds / 6.0) * (b * b * b)
+    dqc_pos = -1.0 + (delta_rh / 6.0) * (b * b * b) + 0.5 * (b * b) * (1.0 + delta_rh * u)
+
+    qc_tri = torch.where(
+        u <= -1.0,
+        torch.zeros_like(s),
+        torch.where(
+            u <= 0.0,
+            qc_neg,
+            torch.where(u < 1.0, qc_pos, s),
+        ),
+    )
+    dqc_tri = torch.where(
+        u <= -1.0,
+        torch.zeros_like(s),
+        torch.where(
+            u <= 0.0,
+            dqc_neg,
+            torch.where(u < 1.0, dqc_pos, -torch.ones_like(s)),
+        ),
+    )
+
+    qc_aon = torch.clamp(s, min=0.0)
+    dqc_aon = torch.where(s > 0.0, -torch.ones_like(s), torch.zeros_like(s))
+    q_cond = torch.minimum(torch.clamp(torch.where(has_pdf, qc_tri, qc_aon), min=0.0), q_n)
+    dq_dqs = torch.where(has_pdf, dqc_tri, dqc_aon)
+    return q_cond, dq_dqs
+
+
+def _saturation_adjustment_smith1990(
+    temp_init: torch.Tensor,
+    pres: torch.Tensor,
+    q_n: torch.Tensor,
+    delta_rh: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Scale-aware mixed-phase Smith (1990) subgrid saturation adjustment conserving T_li and q_n."""
+    qn_pos = torch.clamp(q_n, min=0.0)
+    drh = torch.clamp(delta_rh, min=0.0, max=0.35)
+    t_li = temp_init
+
+    qsat0 = qsat_mixed_val(t_li, pres)
+    is_sat = qn_pos > (1.0 - drh) * qsat0
+
+    temp = t_li.clone()
+    t_hi = t_li + (C.L_S0 / C.CP_D) * qn_pos
+    for _ in range(4):
+        qsat, dqsat = qsat_mixed(temp, pres)
+        q_cond, dq_dqs = _smith_qcond_and_deriv(qn_pos, qsat, drh)
+        omega = liquid_fraction_condensate(temp)
+        l_eff = omega * C.L_V0 + (1.0 - omega) * C.L_S0
+        in_ramp = ((temp > C.T_ICE_ALL) & (temp < C.T_LIQ_ALL)).to(temp.dtype)
+        dl_dT = in_ramp * (C.L_V0 - C.L_S0) / (C.T_LIQ_ALL - C.T_ICE_ALL)
+        res = temp - t_li - (l_eff / C.CP_D) * q_cond
+        df = torch.clamp(1.0 - (l_eff / C.CP_D) * dq_dqs * dqsat - (dl_dT / C.CP_D) * q_cond, min=1.0)
+        step = torch.clamp(res / df, min=-40.0, max=40.0)
+        temp = torch.where(is_sat, torch.clamp(temp - step, min=t_li, max=t_hi), t_li)
+
+    qsat_f = qsat_mixed_val(temp, pres)
+    q_cond_f, _ = _smith_qcond_and_deriv(qn_pos, qsat_f, drh)
+    q_cond_f = torch.where(is_sat, q_cond_f, torch.zeros_like(qn_pos))
+    q_v = qn_pos - q_cond_f
+    omega_f = liquid_fraction_condensate(temp)
+    q_c = omega_f * q_cond_f
+    q_i = (1.0 - omega_f) * q_cond_f
+    return temp, q_v, q_c, q_i
 
 
 def init_six_class_hydrometeors(crm) -> None:
@@ -144,6 +233,7 @@ def step_microphysics_six_class_2m(
     Returns `(theta_m, q_v, q_c, q_i, q_r, q_s, q_g, n_c, n_i, n_r, n_s, n_g, precip_rain, precip_snow)`.
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
+    subgrid_drh = compute_subgrid_rh_halfwidth_6c(dx_m)
     if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
         return dispatch_microphysics_6class_metal(
             rho_d=rho_d,
@@ -172,6 +262,7 @@ def step_microphysics_six_class_2m(
             ccn_dust_scale_cm3=_mp.CCN_DUST_SCALE_CM3,
             inp_dust_enhance=_mp.INP_DUST_ENHANCE,
             kk00_auto_coef=kk00_coef,
+            subgrid_rh_halfwidth=subgrid_drh,
         )
 
     nz, nc, ny, nx = rho_d.shape
@@ -500,12 +591,21 @@ def step_microphysics_six_class_2m(
     pr_graup = fq_g
     pr_ice = fq_i
 
-    # 6. Final mixed-phase saturation adjustment (preserving clear-air levels bitwise)
+    # 6. Final mixed-phase saturation adjustment (with scale-aware lower-tropospheric Smith 1990 subgrid condensation)
     t_li_final = temp_mid - (C.L_V0 * qc + C.L_S0 * qi) / C.CP_D
     qn_final = torch.clamp(qv + qc + qi, min=0.0)
     qsat_chk = qsat_mixed_val(temp_mid, pres)
-    need_adj = (qc > 0.0) | (qi > 0.0) | (qv > qsat_chk) | ((temp_mid - temp).abs() > 0.0) | ((qv - qv_pos0).abs() > 1.0e-12)
-    temp_sa, qv_sa, qc_sa, qi_sa = saturation_adjustment(t_li_final, pres, qn_final)
+    k_aloft = torch.ones((nz, 1, 1, 1), device=rho_d.device, dtype=dtype)
+    k_aloft[0] = 0.0
+    drh_4d = float(subgrid_drh) * k_aloft * torch.clamp((pres - 50000.0) / 30000.0, 0.0, 1.0)
+    need_adj = (
+        (qc > 0.0)
+        | (qi > 0.0)
+        | (qv > (1.0 - drh_4d) * qsat_chk)
+        | ((temp_mid - temp).abs() > 0.0)
+        | ((qv - qv_pos0).abs() > 1.0e-12)
+    )
+    temp_sa, qv_sa, qc_sa, qi_sa = _saturation_adjustment_smith1990(t_li_final, pres, qn_final, drh_4d)
     temp_new = torch.clamp(torch.where(need_adj, temp_sa, temp_mid), min=120.0, max=500.0)
     qv = torch.where(need_adj, qv_sa, qv)
     qc = torch.where(need_adj, qc_sa, qc)
