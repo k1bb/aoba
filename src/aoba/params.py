@@ -47,13 +47,13 @@ class OutputConfig:
     out_dir: str = ""
     years: int = 30
     end_date: str = ""                          # Optional end date (YYYY-MM-DD); empty uses `years`
-    days_per_year: float = C.DAYS_PER_YEAR
+    days_per_year: float = 0.0
     zarr_dir_partition: str = "yearly"          # "yearly" (`year_XXXX/`) or "single"
     daily_csv_enabled: bool = True
     daily_csv_interval_days: float = 1.0
     monthly_mean_enabled: bool = True
     monthly_mean_periods_per_year: int = 12     # 12 -> monthly means; 24 -> semi-monthly, etc.
-    monthly_mean_sample_hours: float = 6.0      # Sampling cadence within each averaging window
+    monthly_mean_sample_hours: float = 5.0      # Sampling cadence within each averaging window (coprime to 24 h to avoid diurnal aliasing)
     monthly_mean_include_2d: bool = True
     monthly_mean_include_3d: bool = True
     monthly_mean_include_subgrid_2d: bool = True
@@ -377,10 +377,11 @@ _GRID_KEYS: tuple[str, ...] = (
 _FORCING_KEYS: tuple[str, ...] = (
     "co2_ppmv", "co2_mode", "co2_scenario", "co2_csv_path",
     "ch4_ppmv", "n2o_ppmv", "cfc12eq_ppbv", "ghg_mode", "ghg_scenario", "ghg_csv_path", "rad_scheme", "enable_rad_3d_tica",
-    "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_strat_ch4_h2o", "enable_nonoro_gwd",
+    "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_strat_ch4_h2o", "enable_oro_gwd", "enable_nonoro_gwd",
     "solar_constant", "omega", "obliquity_deg", "eccentricity", "perihelion_deg",
     "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "diurnal_cycle",
     "use_earth2014", "earth2014_dir", "earth2014_stride", "enable_superparam", "crm_sfc_tiles",
+    "enable_2d_crm_cmt",
     "enable_crm_self_distill", "enable_rad_self_distill", "enable_distill_shadow_diag",
     "crm_distill_stride", "crm_distill_warmup_steps",
     "crm_distill_dwell_steps", "crm_distill_hidden_dim", "crm_distill_replay_size",
@@ -567,33 +568,8 @@ def save_aoba_toml(cfg_dict: dict[str, dict[str, Any]], path: str | Path) -> Pat
     return out_path
 
 
-def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
-    """Apply all physics constant sections in `cfg_dict` onto `src/aoba/*` modules."""
-    from aoba import coupled_model as _cm
-
-    for sec, mapping in _MODULE_PARAM_MAP.items():
-        sec_dict = cfg_dict.get(sec, {})
-        for k, (mod, attr) in mapping.items():
-            if k in sec_dict:
-                val = sec_dict[k]
-                cur = getattr(mod, attr)
-                if isinstance(cur, float):
-                    setattr(mod, attr, float(val))
-                elif isinstance(cur, int):
-                    setattr(mod, attr, int(val))
-                else:
-                    setattr(mod, attr, val)
-
-    C.recompute_derived_constants()
-    _mp.recompute_derived_constants()
-    _turb.recompute_derived_constants()
-    _ocn.recompute_derived_constants()
-    _ice.recompute_derived_constants()
-    from aoba.planetary_presets import sync_annual_time_constants
-
-    sync_annual_time_constants()
-
-    # Keep top-level value-copied constants synchronized across all loaded modules
+def sync_rebound_constants() -> None:
+    """Propagate current physics module constants to any top-level value-copied bindings."""
     import sys as _sys
 
     _rebind_specs = (
@@ -623,6 +599,34 @@ def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
         _target_mod = _sys.modules.get(_mod_name)
         if _target_mod is not None:
             setattr(_target_mod, _dst_attr, getattr(_src_mod, _src_attr))
+
+
+def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
+    """Apply all physics constant sections in `cfg_dict` onto `src/aoba/*` modules."""
+    from aoba import coupled_model as _cm
+
+    for sec, mapping in _MODULE_PARAM_MAP.items():
+        sec_dict = cfg_dict.get(sec, {})
+        for k, (mod, attr) in mapping.items():
+            if k in sec_dict:
+                val = sec_dict[k]
+                cur = getattr(mod, attr)
+                if isinstance(cur, float):
+                    setattr(mod, attr, float(val))
+                elif isinstance(cur, int):
+                    setattr(mod, attr, int(val))
+                else:
+                    setattr(mod, attr, val)
+
+    C.recompute_derived_constants()
+    _mp.recompute_derived_constants()
+    _turb.recompute_derived_constants()
+    _ocn.recompute_derived_constants()
+    _ice.recompute_derived_constants()
+    from aoba.planetary_presets import sync_annual_time_constants
+
+    sync_annual_time_constants()
+    sync_rebound_constants()
 
 
 def reset_default_parameters() -> None:

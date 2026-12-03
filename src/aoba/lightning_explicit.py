@@ -50,6 +50,7 @@ import torch.nn.functional as F
 from aoba import constants as C
 from aoba import microphysics as _mp
 from aoba.kernels import solve_tridiagonal_batched
+from aoba.runtime import global_sum
 from aoba.lightning import (
     LNOX_KG_N_PER_FLASH,
     LNOX_LOCAL_DEP_FRAC,
@@ -64,10 +65,10 @@ RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^
 E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
-Q_CHARGE_PER_FLASH_C: float = 25.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
+Q_CHARGE_PER_FLASH_C: float = 15.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 4.5e-14     # Peak charge separated per rebounding graupel-ice collision (45 fC; Takahashi, 1978; Mansell et al., 2005) [C]
-RAR_HALF_G_M2S: float = 0.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
-W_CHARGE_HALF_REF_MS: float = 1.0       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
+RAR_HALF_G_M2S: float = 0.4             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
+W_CHARGE_HALF_REF_MS: float = 0.6       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 3500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -394,9 +395,9 @@ def step_explicit_bulk_lightning_and_lnox(
     # horizontal grid spacing dx > 500 m dilutes peak convective core LWC, bilinear <n_g n_i> riming
     # co-location (c_clump = dx_eff / 500 m, exact analog of subgrid KK00 variance), and resolved |E|.
     dx_eff = max(math.sqrt(dx_m * dy_m), 500.0)
-    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.25)
+    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.40)
     lwc_scale = math.sqrt(dx_eff / 500.0)
-    c_clump = math.sqrt(dx_eff / 500.0)
+    c_clump = dx_eff / 500.0
 
     # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
@@ -459,8 +460,8 @@ def step_explicit_bulk_lightning_and_lnox(
             lnox_local_sub = LNOX_KG_N_PER_FLASH * flash_tot_sub
             lnox_cell = lnox_local_sub.reshape(nc, -1).mean(dim=-1)
             area_w = area_cell.to(device=dev, dtype=dtype)
-            area_sum = torch.clamp(area_w.sum(), min=1.0)
-            lnox_global_mean = (lnox_cell * area_w).sum() / area_sum
+            area_sum = torch.clamp(global_sum(area_w.sum()), min=1.0)
+            lnox_global_mean = global_sum((lnox_cell * area_w).sum()) / area_sum
             n_dep_lnox_sub = (
                 LNOX_LOCAL_DEP_FRAC * lnox_local_sub + (1.0 - LNOX_LOCAL_DEP_FRAC) * lnox_global_mean
             )
@@ -547,7 +548,7 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35), 0.5), 3.0)
+    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35), 0.35), 2.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
     w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
     dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate * w_gate  # [C per collision]
@@ -692,8 +693,8 @@ def step_explicit_bulk_lightning_and_lnox(
     lnox_local_sub = LNOX_KG_N_PER_FLASH * flash_tot_sub
     lnox_cell = lnox_local_sub.reshape(nc, -1).mean(dim=-1)
     area_w = area_cell.to(device=dev, dtype=dtype)
-    area_sum = torch.clamp(area_w.sum(), min=1.0)
-    lnox_global_mean = (lnox_cell * area_w).sum() / area_sum
+    area_sum = torch.clamp(global_sum(area_w.sum()), min=1.0)
+    lnox_global_mean = global_sum((lnox_cell * area_w).sum()) / area_sum
 
     n_dep_lnox_sub = (
         LNOX_LOCAL_DEP_FRAC * lnox_local_sub + (1.0 - LNOX_LOCAL_DEP_FRAC) * lnox_global_mean
@@ -1256,13 +1257,13 @@ def step_ossp_distilled_lightning(
                 assert distill_state.ema_stu_fl_gpu is not None
                 mat_sum = torch.clamp(mature_f.sum(), min=1.0)
                 tea_mean_cur = (fl_t * mature_f).sum() / mat_sum
-                if use_contig_lt and not (has_pool and rain_t_3d is not None):
+                if use_contig_lt:
                     stu_raw_on_t = raw_flash_s[t_idx]
                 else:
-                    out_t_chk = distill_state.net(x_t)
+                    out_t_chk = distill_state.net(feats_all[t_idx])
                     stu_raw_on_t = (
                         has_seen_storm
-                        * conv_gate_t
+                        * conv_gate[t_idx]
                         * torch.sigmoid(out_t_chk[:, 0])
                         * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_chk[:, 1]), max=11.0)))
                     )
@@ -1279,7 +1280,7 @@ def step_ossp_distilled_lightning(
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                         min=0.25,
-                        max=8.0,
+                        max=16.0,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )
@@ -1334,8 +1335,8 @@ def step_ossp_distilled_lightning(
     lnox_local_sub = LNOX_KG_N_PER_FLASH * flash_tot_sub
     lnox_cell = lnox_local_sub.reshape(nc, -1).mean(dim=-1)
     area_w = area_cell.to(device=dev, dtype=dtype)
-    area_sum = torch.clamp(area_w.sum(), min=1.0)
-    lnox_global_mean = (lnox_cell * area_w).sum() / area_sum
+    area_sum = torch.clamp(global_sum(area_w.sum()), min=1.0)
+    lnox_global_mean = global_sum((lnox_cell * area_w).sum()) / area_sum
 
     n_dep_lnox_sub = (
         LNOX_LOCAL_DEP_FRAC * lnox_local_sub + (1.0 - LNOX_LOCAL_DEP_FRAC) * lnox_global_mean

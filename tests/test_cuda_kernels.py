@@ -365,7 +365,9 @@ def test_full_coupled_aoba_step_through_transpiled_cuda_kernels(
     monkeypatch.setattr(ak, "_get_gpu_lib", lambda dev=None: sim_lib)
     monkeypatch.setattr(
         ak, "can_use_crm_metal",
-        lambda t: t.dtype == torch.float32 and 2 <= t.shape[0] <= ak._MAX_COL_METAL_K and not t.requires_grad,
+        lambda t, max_nz=ak._MAX_COL_METAL_K: (
+            t.dtype == torch.float32 and 2 <= t.shape[0] <= int(max_nz) and not t.requires_grad
+        ),
     )
     monkeypatch.setattr(
         ak, "can_use_elem_metal",

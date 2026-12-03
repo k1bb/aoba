@@ -222,6 +222,8 @@ class OceanOGCMState:
     eta_eustatic_m_t: torch.Tensor | None = None     # Global mean eustatic sea-level accumulator [1] [m]
     eta_eustatic_comp_t: torch.Tensor | None = None  # Kahan compensation for eustatic sea level [1] [m]
     rho_mean_init: float = 0.0                       # Initial global volume-weighted mean density [kg m^-3]
+    sal_init: torch.Tensor | None = None             # Initial 3D salinity field [N_zo, N_cells] [psu] for thermosteric zostoga
+    rho_anom_thermo_init_mean: float = 0.0           # Initial float64 volume-mean density anomaly [kg m^-3]
 
 
 def _compute_bathymetric_slope(h_col: torch.Tensor, wet_c0: torch.Tensor, mesh: SCVTMesh) -> torch.Tensor:
@@ -325,9 +327,16 @@ def init_ogcm_state(
     sal_shift = S_REF_PSU - (vol_init * sal_raw).sum() / v_sum
     sal_init = torch.where(wet_c, sal_raw + sal_shift, torch.full_like(sal_raw, S_REF_PSU))
     bathym_slope = _compute_bathymetric_slope(h_col, wet_c[0], mesh)
-    rho_anom_0 = compute_seawater_density_anomaly(t_init, sal_init, z_c.unsqueeze(1))
-    rho_anom_sum = float((vol_init.to(torch.float32) * rho_anom_0.to(torch.float32) * wet_c.to(torch.float32)).sum().item())
-    rho_mean_init = float(C.RHO_SEAWATER) + rho_anom_sum / float(max(float(v_sum.item()), 1.0))
+    # Evaluate initial volume-mean density anomaly in float64 on CPU to avoid float32 ULP bias
+    vol_c64 = vol_init.detach().cpu().to(torch.float64) * wet_c.detach().cpu().to(torch.float64)
+    v_sum64 = max(float(vol_c64.sum().item()), 1.0)
+    rho_anom_64 = compute_seawater_density_anomaly(
+        t_init.detach().cpu().to(torch.float64),
+        sal_init.detach().cpu().to(torch.float64),
+        z_c.detach().cpu().to(torch.float64).unsqueeze(1),
+    )
+    rho_anom_thermo_init_mean = float((vol_c64 * rho_anom_64).sum().item()) / v_sum64
+    rho_mean_init = float(C.RHO_SEAWATER) + rho_anom_thermo_init_mean
 
     return OceanOGCMState(
         nz_ocn=nzo,
@@ -357,6 +366,8 @@ def init_ogcm_state(
         eta_eustatic_m_t=torch.zeros((1,), device=dev, dtype=dtype),
         eta_eustatic_comp_t=torch.zeros((1,), device=dev, dtype=dtype),
         rho_mean_init=rho_mean_init,
+        sal_init=sal_init.clone(),
+        rho_anom_thermo_init_mean=rho_anom_thermo_init_mean,
     )
 
 

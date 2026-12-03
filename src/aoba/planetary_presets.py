@@ -122,17 +122,20 @@ _PRE_PLANET_CONSTANTS: dict[str, float] = {}
 
 
 def sync_annual_time_constants() -> None:
-    """Synchronize module-level `SEC_PER_YEAR` constants with current `C.DAYS_PER_YEAR * C.SECONDS_PER_DAY`."""
+    """Synchronize module-level time constants with current `C.DAYS_PER_YEAR` and `C.SECONDS_PER_DAY`."""
     from aoba import (
+        aerosols as _aerosols,
         land_carbon as _lc,
         ozone_chemistry as _o3,
         planetary_geochem as _geo,
         prognostic_co2 as _pco2,
+        surface as _sfc,
         trace_gas_cycle as _tg,
         volcanic_solar as _vs,
     )
 
-    sec_yr = float(C.DAYS_PER_YEAR * C.SECONDS_PER_DAY)
+    day_s = float(C.SECONDS_PER_DAY)
+    sec_yr = float(C.DAYS_PER_YEAR * day_s)
     for _mod in (_lc, _o3, _geo, _pco2, _tg, _vs):
         if hasattr(_mod, "SEC_PER_YEAR"):
             setattr(_mod, "SEC_PER_YEAR", sec_yr)
@@ -140,12 +143,17 @@ def sync_annual_time_constants() -> None:
     if hasattr(_vs, "TAU_H2SO4_SET_S"):
         _vs.TAU_H2SO4_SET_S = 1.10 * sec_yr
     if hasattr(_vs, "TAU_SO2_OX_S"):
-        _vs.TAU_SO2_OX_S = 35.0 * float(C.SECONDS_PER_DAY)
+        _vs.TAU_SO2_OX_S = 35.0 * day_s
+    if hasattr(_aerosols, "BC_AGE_TAU_S"):
+        _aerosols.BC_AGE_TAU_S = 1.5 * day_s
+    if hasattr(_sfc, "TAU_BASEFLOW_S"):
+        _sfc.TAU_BASEFLOW_S = 30.0 * day_s
 
 
 def apply_planet_constants(preset: str) -> None:
     """Apply planetary physical constants on `aoba.constants`, restoring pre-override values for Earth."""
     from aoba import icesheet as _ice, microphysics as _mp, ocean_ekman as _ocn, turbulence as _turb
+    from aoba.params import sync_rebound_constants
 
     key = str(preset or "earth").strip().lower()
     overrides = PLANET_CONSTANT_OVERRIDES.get(key)
@@ -169,6 +177,7 @@ def apply_planet_constants(preset: str) -> None:
     _ocn.recompute_derived_constants()
     _ice.recompute_derived_constants()
     sync_annual_time_constants()
+    sync_rebound_constants()
 
 
 def resolve_planet_preset_config(cfg: Any, explicit_keys: set[str] | frozenset[str] | None = None) -> Any:

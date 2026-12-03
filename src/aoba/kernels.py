@@ -22,6 +22,8 @@ from __future__ import annotations
 from typing import Any
 import torch
 
+from aoba.runtime import clear_cuda_graph_cache, resolve_device_index
+
 
 def mean_2d(x: torch.Tensor, keepdim: bool = False) -> torch.Tensor:
     """Fast 1D reduction over the trailing `(ny, nx)` dimensions."""
@@ -1140,7 +1142,7 @@ def _get_gpu_lib(device: torch.device | str | None = None):
     if dev.type == "mps":
         return _get_metal_lib()
     if dev.type == "cuda":
-        return get_cuda_lib(_all_shader_src())
+        return get_cuda_lib(_all_shader_src(), dev)
     return None
 
 
@@ -1249,13 +1251,13 @@ def solve_tridiagonal_batched(
     return solve_tridiagonal_pytorch(dl, d, du, rhs)
 
 
-def can_use_crm_metal(rho0: torch.Tensor) -> bool:
+def can_use_crm_metal(rho0: torch.Tensor, max_nz: int = _MAX_COL_METAL_K) -> bool:
     """Return True when fused CRM/SCVT GPU kernels (Metal on MPS or CUDA on NVIDIA) can run."""
     nz = rho0.shape[0]
     return (
         rho0.device.type in ("mps", "cuda")
         and rho0.dtype == torch.float32
-        and 2 <= nz <= _MAX_COL_METAL_K
+        and 2 <= nz <= int(max_nz)
         and not rho0.requires_grad
         and _get_gpu_lib(rho0.device) is not None
     )
@@ -1839,7 +1841,7 @@ def dispatch_scvt_weighted_edge_sum_metal(
     nc = int(mc["n_cells"])
     ne = int(mc["n_edges"])
     out = torch.empty((nz, nc), device=edge_field.device, dtype=edge_field.dtype)
-    up_key = (edge_field.device.type, edge_field.device.index or 0, nz, nc, ne)
+    up_key = (edge_field.device.type, resolve_device_index(edge_field.device), nz, nc, ne)
     up = _WEIGHTED_EDGE_SUM_UP_CACHE.get(up_key)
     if up is None:
         up = torch.tensor([nz, nc, ne], device=edge_field.device, dtype=torch.uint32)
@@ -1948,13 +1950,16 @@ def run_crm_rk3_hevi_metal(
     has_cor = 1 if f_cor is not None else 0
     fcor_c = f_cor.view(n_col).contiguous() if f_cor is not None else torch.zeros(1, device=dev, dtype=torch.float32)
 
-    ws_key = (dev.type, dev.index or 0, nz, n_col, ny, nx, dz_cols)
+    ws_key = (dev.type, resolve_device_index(dev), nz, n_col, ny, nx, dz_cols)
     ws = _CRM_WS_CACHE.get(ws_key)
     sp_ptr = int(spc_c.data_ptr())
     sp_ver = int(getattr(spc_c, "_version", 0))
     if ws is None:
-        if len(_CRM_WS_CACHE) >= 8:
-            _CRM_WS_CACHE.pop(next(iter(_CRM_WS_CACHE)))
+        if len(_CRM_WS_CACHE) >= 32:
+            evict_key = next(iter(_CRM_WS_CACHE))
+            _CRM_WS_CACHE.pop(evict_key)
+            if isinstance(evict_key, tuple) and len(evict_key) >= 2 and evict_key[0] == "cuda":
+                clear_cuda_graph_cache(int(evict_key[1]))
         shape_w = (nz - 1, n_col, ny, nx)
         sp_nz = (spc_c > 0.0).nonzero(as_tuple=False)
         k_sp0 = int(sp_nz[0].item()) if sp_nz.numel() > 0 else nz

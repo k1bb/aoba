@@ -45,12 +45,19 @@ def compute_orographic_drag_lott_miller(
     q_v: torch.Tensor | None = None,
     q_c: torch.Tensor | None = None,
     q_i: torch.Tensor | None = None,
+    dx_m: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute cell-centered zonal & meridional accelerations `(du_oro_dt, dv_oro_dt)` `[Nz, N_cells]`.
 
     Uses implicit limiting on both low-level wake drag and wave-breaking tendencies so large
     host time steps (`dt <= 600 s`) remain unconditionally stable over steep mountain ranges.
+    When `dx_m` is supplied, applies scale-aware gray-zone attenuation `(dx/L0)^2 / (1 + (dx/L0)^2)`
+    (`L0 = 25 km`) to mountain-wave launch amplitude as grid spacing resolves orographic waves.
     """
+    g_wave_eff = G_WAVE
+    if dx_m is not None:
+        r_og = max(float(dx_m), 1.0) / 25000.0
+        g_wave_eff = G_WAVE * ((r_og * r_og) / (1.0 + r_og * r_og))
     theta_v = theta_m
     if q_v is not None:
         qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
@@ -70,7 +77,7 @@ def compute_orographic_drag_lott_miller(
             angle_topo=angle_topo,
             dt=dt,
             gravity=C.GRAVITY,
-            g_wave=G_WAVE,
+            g_wave=g_wave_eff,
             cd_block=CD_BLOCK,
             hn_crit=HN_CRIT,
         )
@@ -154,7 +161,7 @@ def compute_orographic_drag_lott_miller(
 
     # 4. Gravity-wave launch stress at z = Z_b & Lindzen upward wave saturation (Eqs. 14-18)
     h_wave = torch.clamp(h_eff_peak - z_block, min=0.0)
-    k_wave = G_WAVE * (slope / (4.0 * mu)) * d_dir * active.to(rho_d.dtype)  # [m^-1]
+    k_wave = g_wave_eff * (slope / (4.0 * mu)) * d_dir * active.to(rho_d.dtype)  # [m^-1]
     tau_launch = rho_low * k_wave * n_low * speed_low * (h_wave * h_wave)     # [Pa] >= 0
 
     # Walk upward across interfaces m = 0..Nz (tau_gw >= 0 is stress magnitude opposing u_hat_low)

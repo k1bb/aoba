@@ -27,6 +27,7 @@ import numpy as np
 import torch
 
 from aoba import constants as C
+from aoba.runtime import resolve_device_index
 
 
 VALID_O3_MODES: tuple[str, ...] = ("rcemip", "latitude_seasonal", "climatology", "prognostic")
@@ -179,7 +180,7 @@ class ZonalOzoneClimatology:
         if cache is None:
             cache = {}
             self._dev_cache = cache
-        ckey = (device.type, device.index or 0, str(dtype))
+        ckey = (device.type, resolve_device_index(device), str(dtype))
         entry = cache.get(ckey)
         if entry is None:
             entry = (

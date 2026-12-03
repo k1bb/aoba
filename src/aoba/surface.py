@@ -78,7 +78,7 @@ from aoba.kernels import (
     dispatch_surface_ocean_seaice_post_metal,
     solve_tridiagonal_batched,
 )
-from aoba.runtime import can_use_cuda_graph, maybe_cuda_compile, run_cuda_graph_cached
+from aoba.runtime import can_use_cuda_graph, maybe_cuda_compile, resolve_device_index, run_cuda_graph_cached
 from aoba.thermodynamics import esat_ice, esat_liquid, qsat_mixed
 from aoba.turbulence import (
     KINEMATIC_VISC_AIR,
@@ -275,6 +275,19 @@ class SurfaceFluxDiagnostics:
     runoff_sfc: torch.Tensor | None = None    # Overland surface liquid runoff [kg m^-2 s^-1]
 
 
+def _default_aquifer_mm(
+    surf_type: torch.Tensor,
+    w_liq_soil: torch.Tensor,
+    w_ice_soil: torch.Tensor,
+    t_soil: torch.Tensor,
+) -> torch.Tensor:
+    """Initialize unconfined aquifer storage scaled by bottom-layer liquid wetness and unfrozen status."""
+    sat_bot = torch.clamp(w_liq_soil[-1] / SOIL_POROSITY, 0.0, 1.0)
+    unfrz_bot = torch.clamp(1.0 - w_ice_soil[-1] / SOIL_POROSITY, 0.0, 1.0)
+    t_ok = (t_soil[-1] >= C.T_FREEZE) & (surf_type == SURF_LAND)
+    return torch.where(t_ok, 400.0 * sat_bot * unfrz_bot, torch.zeros_like(w_liq_soil[-1]))
+
+
 def init_surface_state(
     surf_type: torch.Tensor,
     z_topo: torch.Tensor | None = None,
@@ -340,11 +353,7 @@ def init_surface_state(
         f_pond=torch.zeros(shape, device=dev, dtype=f_dtype),
         w_snow_canopy=torch.zeros(shape, device=dev, dtype=f_dtype),
         t_soil_deep=t_land0.clone(),
-        w_aquifer_mm=torch.where(
-            surf_type == SURF_LAND,
-            torch.full(shape, 400.0, device=dev, dtype=f_dtype),
-            torch.zeros(shape, device=dev, dtype=f_dtype),
-        ),
+        w_aquifer_mm=_default_aquifer_mm(st, w_liq, w_ice, t_soil),
         f_org_soil=torch.zeros((N_SOIL_LAYERS,) + shape, device=dev, dtype=f_dtype),
     )
 
@@ -503,6 +512,7 @@ def compute_surface_albedos(
             f_crop=sfc.f_crop,
             f_pasture=sfc.f_pasture,
             f_pond=sfc.f_pond,
+            w_snow_canopy=sfc.w_snow_canopy,
             consts=(
                 float(ALB_SNOW_VIS_NEW),
                 float(ALB_SNOW_NIR_NEW),
@@ -585,6 +595,17 @@ def compute_surface_albedos(
         l_vis_dif = torch.where(has_crop_veg, fnat_a * l_vis_dif + fc_a * c_vf + fp_a * p_vf, l_vis_dif)
         l_nir_dir = torch.where(has_crop_veg, fnat_a * l_nir_dir + fc_a * c_nd + fp_a * p_nd, l_nir_dir)
         l_nir_dif = torch.where(has_crop_veg, fnat_a * l_nir_dif + fc_a * c_nf + fp_a * p_nf, l_nir_dif)
+    if sfc.w_snow_canopy is not None:
+        w_sn_cap_a = torch.clamp(4.0 * torch.clamp(lai_exp, min=1.0e-3), min=0.1)
+        f_sn_can = torch.where(
+            (~is_ice) & (lai_exp >= 1.0e-3),
+            torch.clamp(sfc.w_snow_canopy / w_sn_cap_a, 0.0, 1.0),
+            torch.zeros_like(lai_exp),
+        )
+        l_vis_dir = (1.0 - f_sn_can) * l_vis_dir + f_sn_can * sn_vis_dir
+        l_vis_dif = (1.0 - f_sn_can) * l_vis_dif + f_sn_can * sn_vis_dif
+        l_nir_dir = (1.0 - f_sn_can) * l_nir_dir + f_sn_can * sn_nir_dir
+        l_nir_dif = (1.0 - f_sn_can) * l_nir_dif + f_sn_can * sn_nir_dif
 
     # 2. Ocean + fractional-lead sea ice (SCALE-RM Eq. 8.342; Briegleb et al., 1986)
     f_ice = torch.where(
@@ -626,7 +647,7 @@ def _get_soil_geom_tensors(
     col_shape: tuple[int, ...],
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return cached 5-layer soil `(dz, z_top, dz_int)` geometry tensors on `(dev, dtype)`."""
-    key = (dev.type, dev.index or 0, dtype, col_shape)
+    key = (dev.type, resolve_device_index(dev), dtype, col_shape)
     cached = _SOIL_GEOM_CACHE.get(key)
     if cached is not None:
         return cached
@@ -802,16 +823,17 @@ def step_multilayer_soil_thermodynamics(
 def compute_root_zone_weights_and_water(
     w_liq_soil: torch.Tensor,
     s_root_cap: torch.Tensor,
+    f_org_soil: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Diagnose vertically integrated root-zone plant-available water `W_avail` and layer uptake weights.
 
     Maps the Gao et al. (2014) optimal root-zone storage capacity `S_R` [kg m^-2] onto an effective
     dynamic rooting depth `z_root` [m] over AOBA's 5-layer soil grid using Clapp & Hornberger (1978)
-    field capacity (`psi_fc = -3.3 m`) and wilting point (`psi_wp = -150 m`), and integrates liquid
-    plant-available water vertically for the Holtzman et al. (2024, Sec. 2.2.1 Eq. 1) stomatal
-    water-stress optimality (`beta_opt`):
+    field capacity (`psi_fc = -3.3 m`) and wilting point (`psi_wp = -150 m`), including optional organic
+    peat blending (`f_org_soil`; Lawrence & Slater, 2008), and integrates liquid plant-available water
+    vertically for the Holtzman et al. (2024, Sec. 2.2.1 Eq. 1) stomatal water-stress optimality (`beta_opt`):
         z_root = clip(S_R / [rho_w * (theta_fc - theta_wp)], 0.15, Z_tot),
-        W_avail = sum_k rho_w * dz_k * alpha_root_k * max(theta_liq_k - theta_wp, 0).
+        W_avail = sum_k rho_w * dz_k * alpha_root_k * max(theta_liq_k - theta_wp_k, 0).
 
     Frozen layers naturally reduce `theta_liq_k`, eliminating any ad-hoc unfrozen fraction multiplier.
     Returns `(w_avail [kg m^-2], w_uptake_weights [N_SOIL, ...], alpha_root [N_SOIL, ...])`.
@@ -834,22 +856,33 @@ def compute_root_zone_weights_and_water(
             *[float(d) for d in SOIL_LAYER_DEPTHS],
             *[float(z) for z in z_top_vals],
             float(z_tot), float(theta_wp), float(dtheta_paw), float(RHO_WATER),
+            float(SOIL_POROSITY), float(B_CLAPP_SOIL), float(abs(PSI_SAT_SOIL)),
         ]
         return dispatch_root_zone_water_5layer_metal(
-            w_liq_soil=w_liq_soil, s_root_cap=s_root_cap, consts=consts,
+            w_liq_soil=w_liq_soil, s_root_cap=s_root_cap, consts=consts, f_org_soil=f_org_soil,
         )
 
     col_shape = w_liq_soil.shape[1:]
     dz, z_top, _ = _get_soil_geom_tensors(dev, dtype, col_shape)
+    if f_org_soil is not None:
+        fo = torch.clamp(f_org_soil, 0.0, 0.85)
+        por_k = (1.0 - fo) * SOIL_POROSITY + fo * 0.90
+        b_k = (1.0 - fo) * B_CLAPP_SOIL + fo * 2.7
+        theta_fc_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
+        theta_wp_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 150.0), 1.0 / b_k)
+        dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
+    else:
+        theta_wp_k = theta_wp
+        dtheta_paw_eff = dtheta_paw
 
     z_root = torch.clamp(
-        torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw),
+        torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw_eff),
         min=0.15,
         max=z_tot,
     )
     alpha_root = torch.clamp((z_root.unsqueeze(0) - z_top) / dz, 0.0, 1.0)
 
-    avail_layer = RHO_WATER * dz * alpha_root * torch.clamp(w_liq_soil - theta_wp, min=0.0)
+    avail_layer = RHO_WATER * dz * alpha_root * torch.clamp(w_liq_soil - theta_wp_k, min=0.0)
     w_avail = avail_layer.sum(dim=0)
 
     root_depth_w = alpha_root * dz
@@ -931,10 +964,15 @@ def _soil_hydro_core(
 
     # Inline root-zone uptake weights (same as compute_root_zone_weights_and_water)
     z_tot = sum(SOIL_LAYER_DEPTHS)
-    theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
-    theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
-    dtheta_paw = max(theta_fc - theta_wp, 0.05)
-    z_root = torch.clamp(torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw), min=0.15, max=z_tot)
+    if f_org_soil is not None:
+        theta_fc_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
+        theta_wp_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 150.0), 1.0 / b_k)
+        dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
+    else:
+        theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
+        theta_wp_k = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+        dtheta_paw_eff = max(theta_fc - theta_wp_k, 0.05)
+    z_root = torch.clamp(torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw_eff), min=0.15, max=z_tot)
     alpha_root = torch.clamp((z_root.unsqueeze(0) - z_top) / dz, 0.0, 1.0)
     # Cap bare-soil evaporation at available layer-0 liquid + infiltrated water and deduct
     # it from layer-0 root uptake availability so transpiration cannot double-draw layer 0.
@@ -942,7 +980,7 @@ def _soil_hydro_core(
     w0_avail = torch.clamp(w_l[0] * dz[0] + q_infil * (dt / RHO_WATER), min=0.0)
     e_soil_ms = torch.minimum(e_soil_raw, w0_avail / max(dt, 1.0))
 
-    avail_layer = RHO_WATER * dz * alpha_root * torch.clamp(w_l - theta_wp, min=0.0)
+    avail_layer = RHO_WATER * dz * alpha_root * torch.clamp(w_l - theta_wp_k, min=0.0)
     avail0 = torch.clamp(avail_layer[0] - e_soil_ms * (RHO_WATER * dt), min=0.0)
     avail_layer = torch.cat([avail0.unsqueeze(0), avail_layer[1:]], dim=0)
     w_avail = avail_layer.sum(dim=0)
@@ -1015,7 +1053,7 @@ def _soil_hydro_core(
         aq_mid = aq0 + torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass)
         aq_over = torch.clamp(aq_mid - W_AQUIFER_MAX_MM, min=0.0)
         aq_cap = aq_mid - aq_over
-        bf_frac = -math.expm1(-float(dt) / TAU_BASEFLOW_S)
+        bf_frac = -torch.expm1(-torch.clamp(f_ice[-1] * (float(dt) / TAU_BASEFLOW_S), 0.0, 20.0))
         bf_mass = aq_cap * bf_frac
         aq_next = torch.where(is_ice, torch.zeros_like(aq_cap), torch.clamp(aq_cap - bf_mass, min=0.0))
         sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), (bf_mass + aq_over) / dt)
@@ -1685,6 +1723,15 @@ def _land_post_newton_core(
 
     l_vap_inter = torch.where(t_sun_final < C.T_FREEZE, C.L_S0, C.L_V0)
     e_inter = torch.minimum(e_inter_pos, torch.where(is_terrestrial, w_canopy / dt, e_inter_pos))
+    if w_snow_canopy is not None:
+        w_sn_can = torch.clamp(w_snow_canopy, min=0.0)
+        e_sn_can = torch.minimum(
+            torch.clamp(e_inter_pos - e_inter, min=0.0),
+            torch.where(has_veg & (~is_ice), w_sn_can / dt, torch.zeros_like(w_sn_can)),
+        )
+    else:
+        w_sn_can = torch.zeros_like(e_inter_pos)
+        e_sn_can = torch.zeros_like(e_inter_pos)
     sw_max_rate = (1.05 / 3600.0) * water_stress * (s_root_cap / 150.0)
     e_trans = torch.minimum(
         torch.minimum(e_trans_pos, sw_max_rate),
@@ -1697,13 +1744,15 @@ def _land_post_newton_core(
     shf_l = (
         shf_l
         + l_vap_inter * (e_inter_pos - e_inter)
+        - C.L_S0 * e_sn_can
         + C.L_V0 * ((e_trans_pos - e_trans) + (e_soil_pos - e_soil))
         + C.L_S0 * (e_snow_pos - e_snow)
     )
 
-    evap_l = e_inter + e_trans + e_snow + e_soil + dew_neg
+    evap_l = e_inter + e_sn_can + e_trans + e_snow + e_soil + dew_neg
     lhf_l = (
         l_vap_inter * (e_inter + dew_leaf_act)
+        + C.L_S0 * e_sn_can
         + C.L_V0 * (e_trans + e_soil - dew_liq_g)
         + C.L_S0 * (e_snow - dew_frost_g)
     )
@@ -1735,9 +1784,8 @@ def _land_post_newton_core(
     rain_thru = (1.0 - f_int) * precip_rain + drip
     if w_snow_canopy is not None:
         w_sn_cap = 4.0 * torch.clamp(lai_exp, min=0.0)
-        w_sn_can = torch.clamp(w_snow_canopy, min=0.0)
         f_int_sn = torch.where(has_veg, f_int, torch.zeros_like(f_int))
-        w_sn_mid = w_sn_can + dt * f_int_sn * precip_snow
+        w_sn_mid = torch.clamp(w_sn_can + dt * (f_int_sn * precip_snow - e_sn_can), min=0.0)
         w_sn_over = torch.clamp(w_sn_mid - w_sn_cap, min=0.0)
         w_sn_rem = w_sn_mid - w_sn_over
         tau_unl = torch.where(
@@ -2045,11 +2093,12 @@ def _ocean_seaice_post_core(
     if return_f_pond:
         melt_ice_kg = (sn_si_melt + q_rem_melt / max(float(C.L_F0), 1.0)) / torch.clamp(f_ice, min=1.0e-3)
         df_melt = melt_ice_kg / 150.0
-        drain_fac = torch.where(
+        tau_drain = torch.where(
             t_si_new < (C.T_FREEZE - 1.5),
-            torch.full_like(fp0, math.exp(-max(float(dt), 1.0) / (7.0 * 86400.0))),
-            torch.ones_like(fp0),
+            torch.full_like(fp0, 7.0 * 86400.0),
+            torch.full_like(fp0, 14.0 * 86400.0),
         )
+        drain_fac = torch.exp(-max(float(dt), 1.0) / tau_drain)
         f_pond_next = torch.where(
             m_si_next > 1.0e-6,
             torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.65),
@@ -2320,11 +2369,7 @@ def _step_surface_compacted(
     if sfc.t_soil_deep is None:
         sfc.t_soil_deep = sfc.t_soil[-1].clone()
     if sfc.w_aquifer_mm is None:
-        sfc.w_aquifer_mm = torch.where(
-            sfc.surf_type == SURF_LAND,
-            torch.full_like(sfc.w_canopy, 400.0),
-            torch.zeros_like(sfc.w_canopy),
-        )
+        sfc.w_aquifer_mm = _default_aquifer_mm(sfc.surf_type, sfc.w_liq_soil, sfc.w_ice_soil, sfc.t_soil)
     if sfc.f_org_soil is None:
         sfc.f_org_soil = torch.zeros_like(sfc.t_soil)
 
@@ -2610,8 +2655,9 @@ def _step_surface_compacted_impl(
     swe_max_t = sfc.swe_max_season.index_select(0, terr_idx)
     snow_age_t = sfc.snow_age.index_select(0, terr_idx)
     bio_t = _slice_bio_for_surface(sfc.bio, terr_idx)
+    f_org_t = sfc.f_org_soil.index_select(1, terr_idx) if getattr(sfc, "f_org_soil", None) is not None and sfc.f_org_soil is not None else None
 
-    w_avail_root_t, _, _ = compute_root_zone_weights_and_water(w_liq_t, bio_t.s_root_cap)
+    w_avail_root_t, _, _ = compute_root_zone_weights_and_water(w_liq_t, bio_t.s_root_cap, f_org_soil=f_org_t)
     water_stress_t = compute_optimal_soil_water_beta(w_avail_root_t, bio_t)
 
     vis_beam_t = C.PAR_FRAC_OF_SW1 * sw1d_t
@@ -2881,7 +2927,6 @@ def _step_surface_compacted_impl(
             w_snow_canopy=w_sn_can_t, return_snow_canopy=True,
         )
 
-    f_org_t = sfc.f_org_soil.index_select(1, terr_idx) if getattr(sfc, "f_org_soil", None) is not None and sfc.f_org_soil is not None else None
     w_aq_t = sfc.w_aquifer_mm.index_select(0, terr_idx) if getattr(sfc, "w_aquifer_mm", None) is not None and sfc.w_aquifer_mm is not None else None
     t_deep_t = sfc.t_soil_deep.index_select(0, terr_idx) if getattr(sfc, "t_soil_deep", None) is not None and sfc.t_soil_deep is not None else None
     w_liq_hydro_t, sfc_runoff_t, sub_runoff_t, w_aq_next_t = step_multilayer_soil_hydrology(
@@ -2894,7 +2939,7 @@ def _step_surface_compacted_impl(
         t_soil_t, w_liq_hydro_t, w_ice_t, g_into_soil, dt,
         t_soil_deep=t_deep_t, f_org_soil=f_org_t, return_deep=True,
     )
-    w_root_next_t, _, _ = compute_root_zone_weights_and_water(w_liq_new_t, bio_t.s_root_cap)
+    w_root_next_t, _, _ = compute_root_zone_weights_and_water(w_liq_new_t, bio_t.s_root_cap, f_org_soil=f_org_t)
 
     # =========================================================================
     # PART B: OCEAN + SEA ICE TILES ONLY (`ocn_idx`, ~71% of Earth tiles)
@@ -3037,11 +3082,7 @@ def _step_surface_compacted_impl(
     if sfc.t_soil_deep is None:
         sfc.t_soil_deep = sfc.t_soil[-1].clone()
     if sfc.w_aquifer_mm is None:
-        sfc.w_aquifer_mm = torch.where(
-            sfc.surf_type == SURF_LAND,
-            torch.full_like(sfc.w_canopy, 400.0),
-            torch.zeros_like(sfc.w_canopy),
-        )
+        sfc.w_aquifer_mm = _default_aquifer_mm(sfc.surf_type, sfc.w_liq_soil, sfc.w_ice_soil, sfc.t_soil)
     if sfc.f_org_soil is None:
         sfc.f_org_soil = torch.zeros_like(sfc.t_soil)
     sfc.w_snow_canopy.index_copy_(0, terr_idx, torch.where(is_land_t, w_sn_can_next, z_t))
@@ -3165,7 +3206,8 @@ def step_surface(
         )
 
     # Vertically integrated root-zone plant-available liquid water & optimal stress beta (Holtzman et al., 2024; Gao et al., 2014)
-    w_avail_root, _, _ = compute_root_zone_weights_and_water(sfc.w_liq_soil, sfc.bio.s_root_cap)
+    f_org0 = getattr(sfc, "f_org_soil", None)
+    w_avail_root, _, _ = compute_root_zone_weights_and_water(sfc.w_liq_soil, sfc.bio.s_root_cap, f_org_soil=f_org0)
     water_stress = compute_optimal_soil_water_beta(w_avail_root, sfc.bio)
 
     # Precompute temperature-independent sunlit/shaded PAR & enzyme allocation once before Newton iterations
@@ -3322,7 +3364,6 @@ def step_surface(
     # Advance 5-layer implicit Richards soil hydrology with dynamic rooting depth z_root(S_R)
     # (Clapp & Hornberger, 1978; Swenson et al., 2012; CLM5 Sec. 7.3-7.5; Holtzman et al., 2024)
     w_aq0 = getattr(sfc, "w_aquifer_mm", None)
-    f_org0 = getattr(sfc, "f_org_soil", None)
     w_liq_hydro, sfc_runoff, sub_runoff, w_aq_next = step_multilayer_soil_hydrology(
         sfc.w_liq_soil, sfc.w_ice_soil, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         sfc.bio.s_root_cap, is_ice, dt,
@@ -3341,7 +3382,7 @@ def step_surface(
     if t_deep0 is not None:
         sfc.t_soil_deep = torch.where(is_terrestrial, t_deep_next, t_deep0)
     # Synchronize diagnostic root-zone plant-available water W_avail after freeze-thaw update
-    w_root_next, _, _ = compute_root_zone_weights_and_water(w_liq_new, sfc.bio.s_root_cap)
+    w_root_next, _, _ = compute_root_zone_weights_and_water(w_liq_new, sfc.bio.s_root_cap, f_org_soil=f_org0)
 
     # =========================================================================
     # PART B: OCEAN + FRACTIONAL-LEAD SEA ICE (SCALE-RM Sec. 8.6 & MIROC6 Sec. 3.8)

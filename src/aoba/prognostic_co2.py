@@ -182,6 +182,7 @@ def step_prognostic_co2(
     anthro_pgc_yr: float = 0.0,
     volcanic_pgc_yr: float = 0.0,
     weathering_pgc_yr: float = 0.0,
+    ch4_net_co2_pgc_yr: float = 0.0,
     rho_d: torch.Tensor | None = None,
     dz_c: torch.Tensor | None = None,
     lat_cell: torch.Tensor | None = None,
@@ -267,7 +268,7 @@ def step_prognostic_co2(
     )
     pgc_per_ppmv_eff = PGC_PER_PPMV * air_mol_scale
     dt_yr = float(dt) / SEC_PER_YEAR
-    ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr)
+    ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr) + float(ch4_net_co2_pgc_yr)
     net_emit_t = ext_pgc_yr - nbp_t - fgco2_t
     d_ppmv_t = (net_emit_t * dt_yr) / pgc_per_ppmv_eff
     assert state.co2_ppmv_glob_comp_t is not None

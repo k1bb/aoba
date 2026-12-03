@@ -80,6 +80,7 @@ SIGMA_O1D_UVB: float = 2.8e-19           # UV-B O3 cross-section (allows tropica
 # Catalytic cycle & tropospheric parameters (universal global constants, zero geographic maps)
 N2O_PI_PPMV: float = 0.273               # Pre-industrial N2O reference [ppmv]
 CH4_PI_PPMV: float = 0.808               # Pre-industrial CH4 reference [ppmv]
+CH4_H2O_YIELD: float = 1.6              # Effective stratospheric H2O yield per oxidized CH4 (Brasseur & Solomon, 2005) [-]
 ECL_REF_PPBV: float = 3.5                # Late-20th-century CFC peak equivalent Cl reference [ppbv]
 PSC_TEMP_K: float = 195.0                # NAT/ice polar stratospheric cloud threshold temperature [K]
 PSC_LOSS_RATE_S: float = 1.0 / (12.0 * C.SECONDS_PER_DAY)  # Sunlit PSC catalytic loss at eCl = 3.5 ppbv [s^-1]
@@ -563,7 +564,7 @@ def step_stratospheric_ch4_oxidation(
     ch4_vmr = max(float(ch4_ppmv), 0.0) * 1.0e-6
     w_strat = torch.sigmoid((6000.0 - p_pa) / 1000.0) * f_sun
     p_frac = torch.clamp(p_pa / 7000.0, 0.0, 1.0)
-    qv_eq_strat = m_ratio * (3.5e-6 + 2.0 * ch4_vmr * (1.0 - torch.pow(p_frac, 0.70)))
+    qv_eq_strat = m_ratio * (3.5e-6 + CH4_H2O_YIELD * ch4_vmr * (1.0 - torch.pow(p_frac, 0.70)))
     tau_ox_s = 180.0 * C.SECONDS_PER_DAY
     alpha_strat = -torch.expm1(-torch.clamp(w_strat * (dt_f / tau_ox_s), 0.0, 5.0))
     dq_strat = alpha_strat * torch.clamp(qv_eq_strat - q_v, min=0.0)
@@ -579,9 +580,11 @@ def step_stratospheric_ch4_oxidation(
     qv_new = torch.clamp(qv_old + dq_strat + dq_meso, min=1.0e-10)
     dq_v = qv_new - q_v
     qn_new = torch.clamp(q_n + dq_v, min=0.0)
-    t_pres_scale = (1.0 + float(C.RV_OVER_RD) * qv_new) / (1.0 + float(C.RV_OVER_RD) * qv_old)
-    thm_new = theta_m * t_pres_scale
-    d_thm = thm_new - theta_m
+    # Isothermal constant-rho_d EOS requires theta_m scaling by r^(1/gamma_d),
+    # evaluated via expm1(log1p(dr)/gamma_d) to avoid float32 ULP cancellation.
+    delta_r = (float(C.RV_OVER_RD) * (qv_new - qv_old)) / (1.0 + float(C.RV_OVER_RD) * qv_old)
+    d_thm = theta_m * torch.expm1(torch.log1p(torch.clamp(delta_r, min=-0.99)) / float(C.GAMMA_D))
+    thm_new = theta_m + d_thm
 
     atmos.q_v = qv_new
     atmos.q_n = qn_new

@@ -42,6 +42,7 @@ o3_file_path = ""
 o3_lw_coupling = true
 o3_ecl_ppbv = 0.55
 enable_strat_ch4_h2o = true
+enable_oro_gwd = true
 enable_nonoro_gwd = true
 solar_constant = 1361.0
 omega = 7.292115e-05
@@ -58,6 +59,7 @@ earth2014_dir = "data/boundary/earth2014_5min"
 earth2014_stride = 2
 enable_superparam = true
 crm_sfc_tiles = 0
+enable_2d_crm_cmt = false
 enable_crm_self_distill = false
 enable_rad_self_distill = false
 enable_distill_shadow_diag = true
@@ -164,13 +166,13 @@ icesheet_isostasy_tau_yr = 1000.0
 out_dir = ""
 years = 30
 end_date = ""
-days_per_year = 365.2425
+days_per_year = 0.0
 zarr_dir_partition = "yearly"
 daily_csv_enabled = true
 daily_csv_interval_days = 1.0
 monthly_mean_enabled = true
 monthly_mean_periods_per_year = 12
-monthly_mean_sample_hours = 6.0
+monthly_mean_sample_hours = 5.0
 monthly_mean_include_2d = true
 monthly_mean_include_3d = true
 monthly_mean_include_subgrid_2d = true
@@ -497,4 +499,4 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 5
+crm_distill_closure_version = 11

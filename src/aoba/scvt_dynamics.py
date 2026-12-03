@@ -298,7 +298,8 @@ def apply_scvt_storm_smagorinsky(
     dt: float,
     cs_scalar: float = 0.25,
     cs_div: float = 0.35,
-) -> None:
+    extra_scalars: list[torch.Tensor] | None = None,
+) -> list[torch.Tensor] | None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
     Activates purely on horizontally converging storm columns `conv_e = max(-div_c[c0], -div_c[c1], 0)`
@@ -306,6 +307,7 @@ def apply_scvt_storm_smagorinsky(
     leaving upper-tropospheric divergent anvils (`div_c >= 0`) and rotational flow completely undamped (`K_h == 0`)
     while damping grid-scale moist-convective inflow, moisture, enthalpy, and vertical velocity without
     any non-monotone biharmonic Gibbs ringing or resolution-dependent cutoff threshold.
+    Optional `extra_scalars` (`[Nz, N_cells]`) receive the exact same monotone scalar mixing.
     """
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
     if dx_min is None:
@@ -313,12 +315,23 @@ def apply_scvt_storm_smagorinsky(
         setattr(mesh, "_dc_edge_min_m", dx_min)
     k_cap = 0.12 * (dx_min ** 2) / max(dt, 1.0)
     mode = getattr(state, "grid_mode", "c")
-    if mode == "c" and _can_use_scvt_metal(state.u_edge):
-        state.q_n, state.theta_m, state.u_edge, state.w = dispatch_scvt_storm_smag_metal(
-            mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, state.u_edge, state.w,
+    used_metal = _can_use_scvt_metal(state.u_edge)
+    if used_metal:
+        u_old = state.u_edge
+        state.q_n, state.theta_m, u_new, state.w = dispatch_scvt_storm_smag_metal(
+            mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
             dt, cs_scalar, cs_div, k_cap,
         )
-        return
+        state.u_edge = u_new
+        if getattr(state, "u_xyz", None) is not None and mode in ("a", "ac"):
+            from aoba.scvt_ac_grid import project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
+
+            state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, u_new - u_old))
+            if mode == "a":
+                state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
+        if not extra_scalars:
+            return None if extra_scalars is None else []
+
     c0 = mesh.cells_on_edge[:, 0]
     c1 = mesh.cells_on_edge[:, 1]
     dc_e = mesh.dc_edge.unsqueeze(0)
@@ -332,33 +345,47 @@ def apply_scvt_storm_smagorinsky(
     m_e = 0.5 * (m[:, c0] + m[:, c1])
     inv_m = 1.0 / torch.clamp(m, min=1.0e-7)
 
-    # 1. Monotone mass-conserving moisture mixing (preserves discrete maximum principle & q_n >= 0)
-    flx_qn = -(dt * kh_sc) * m_e * ((state.q_n[:, c1] - state.q_n[:, c0]) / dc_e)
-    state.q_n = torch.clamp(state.q_n - compute_scvt_divergence(mesh, flx_qn) * inv_m, min=0.0)
+    if not used_metal:
+        # 1. Monotone mass-conserving moisture mixing (preserves discrete maximum principle & q_n >= 0)
+        flx_qn = -(dt * kh_sc) * m_e * ((state.q_n[:, c1] - state.q_n[:, c0]) / dc_e)
+        state.q_n = torch.clamp(state.q_n - compute_scvt_divergence(mesh, flx_qn) * inv_m, min=0.0)
 
-    # 2. Monotone enthalpy-conserving Theta_m mixing
-    flx_th = -(dt * kh_sc) * m_e * ((state.theta_m[:, c1] - state.theta_m[:, c0]) / dc_e)
-    state.theta_m = torch.clamp(
-        state.theta_m - compute_scvt_divergence(mesh, flx_th) * inv_m, min=150.0, max=50000.0
-    )
+        # 2. Monotone enthalpy-conserving Theta_m mixing
+        flx_th = -(dt * kh_sc) * m_e * ((state.theta_m[:, c1] - state.theta_m[:, c0]) / dc_e)
+        state.theta_m = torch.clamp(
+            state.theta_m - compute_scvt_divergence(mesh, flx_th) * inv_m, min=150.0, max=50000.0
+        )
 
-    # 3. Nonlinear purely-divergent momentum damping: du/dt = +K_h,div * grad(div u)
-    du_div_e = (dt * kh_dv) * ((div_c[:, c1] - div_c[:, c0]) / dc_e)
-    state.u_edge = state.u_edge + du_div_e
-    if getattr(state, "u_xyz", None) is not None and mode in ("a", "ac"):
-        from aoba.scvt_ac_grid import project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
+        # 3. Nonlinear purely-divergent momentum damping: du/dt = +K_h,div * grad(div u)
+        du_div_e = (dt * kh_dv) * ((div_c[:, c1] - div_c[:, c0]) / dc_e)
+        state.u_edge = state.u_edge + du_div_e
+        if getattr(state, "u_xyz", None) is not None and mode in ("a", "ac"):
+            from aoba.scvt_ac_grid import project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
 
-        state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, du_div_e))
-        if mode == "a":
-            state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
+            state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, du_div_e))
+            if mode == "a":
+                state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
 
-    # 4. Monotone horizontal mixing on interior vertical velocity w
-    kh_w = 0.5 * (kh_sc[:-1] + kh_sc[1:])
-    flx_w = -(dt * kh_w) * ((state.w[1:-1, c1] - state.w[1:-1, c0]) / dc_e)
-    state.w = torch.cat(
-        [state.w[:1], state.w[1:-1] - compute_scvt_divergence(mesh, flx_w), state.w[-1:]],
-        dim=0,
-    )
+        # 4. Monotone horizontal mixing on interior vertical velocity w
+        kh_w = 0.5 * (kh_sc[:-1] + kh_sc[1:])
+        flx_w = -(dt * kh_w) * ((state.w[1:-1, c1] - state.w[1:-1, c0]) / dc_e)
+        state.w = torch.cat(
+            [state.w[:1], state.w[1:-1] - compute_scvt_divergence(mesh, flx_w), state.w[-1:]],
+            dim=0,
+        )
+
+    if extra_scalars is None:
+        return None
+    if len(extra_scalars) == 0:
+        return []
+    q_ex = torch.stack(extra_scalars, dim=0)  # [S, Nz, Nc]
+    flx_ex = -(dt * kh_sc).unsqueeze(0) * m_e.unsqueeze(0) * ((q_ex[:, :, c1] - q_ex[:, :, c0]) / dc_e.unsqueeze(0))
+    # Compute Voronoi divergence vectorized over S*Nz without looping
+    s_n, nz_e, ne = flx_ex.shape
+    flx_2d = flx_ex.reshape(s_n * nz_e, ne)
+    div_ex = compute_scvt_divergence(mesh, flx_2d).reshape(s_n, nz_e, -1)
+    q_ex_out = torch.clamp(q_ex - div_ex * inv_m.unsqueeze(0), min=0.0)
+    return list(q_ex_out.unbind(dim=0))
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +406,7 @@ def fct_advect_scvt_batch(
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
     n_sub = max(1, int(math.ceil(dt * 150.0 / (0.85 * max(dx_min, 1.0)))))
-    if q_batch.ndim == 3 and can_use_crm_metal(q_batch[0]):
+    if q_batch.ndim == 3 and can_use_crm_metal(q_batch[0], max_nz=128):
         if n_sub == 1:
             return dispatch_scvt_fct_advect_metal(
                 mesh=mesh,
@@ -549,9 +576,16 @@ def fct_advect_scvt(
             omega_z=omega_z,
             dt=dt,
         ).squeeze(0)
-    out_fl = torch.clamp((uh_edge * mesh.dv_edge)[:, mesh.edges_on_cell] * mesh.edge_sign_on_cell, min=0.0).sum(dim=-1) / mesh.area_cell
-    cfl_h_max = float((dt * out_fl / torch.clamp(mass_old, min=1.0e-4)).max().item())
-    n_sub = max(1, int(math.ceil(cfl_h_max / 0.85)))
+    if q.device.type != "cpu":
+        dx_min = getattr(mesh, "_dc_edge_min_m", None)
+        if dx_min is None:
+            dx_min = float(mesh.dc_edge.min().item())
+            setattr(mesh, "_dc_edge_min_m", dx_min)
+        n_sub = max(1, int(math.ceil(dt * 150.0 / (0.85 * max(dx_min, 1.0)))))
+    else:
+        out_fl = torch.clamp((uh_edge * mesh.dv_edge)[:, mesh.edges_on_cell] * mesh.edge_sign_on_cell, min=0.0).sum(dim=-1) / mesh.area_cell
+        cfl_h_max = float((dt * out_fl / torch.clamp(mass_old, min=1.0e-4)).max().item())
+        n_sub = max(1, int(math.ceil(cfl_h_max / 0.85)))
     if n_sub == 1:
         return _fct_advect_scvt_single(mesh, q, mass_old, mass_new, uh_edge, omega_z, dt)
     cur = q
@@ -891,7 +925,7 @@ def step_scvt_rk3_hevi(
         if du_phys_edge is None and du_phys_xyz is not None:
             du_phys_edge = project_xyz_to_edges(mesh, du_phys_xyz)
 
-    if can_use_cuda_graph(state.u_edge.device) and can_use_crm_metal(state.u_edge):
+    if can_use_cuda_graph(state.u_edge.device) and can_use_crm_metal(state.u_edge, max_nz=128):
         has_du = du_phys_edge is not None
         has_dth = dtheta_m_phys is not None
         live_in: list[torch.Tensor] = [
@@ -1045,7 +1079,7 @@ def _step_scvt_rk3_hevi_impl(
     for stage_idx, dtau in enumerate(rk_taus):
         # --- Slow Vector-Invariant Momentum RHS Evaluated Once per RK3 Stage ---
         zeta_v = compute_scvt_vorticity(mesh, u_s)
-        if can_use_crm_metal(u_s):
+        if can_use_crm_metal(u_s, max_nz=128):
             rot_acc = dispatch_scvt_trisk_rot_metal(mesh, zeta_v, u_s)
         else:
             eta_v = zeta_v + mesh.f_vert.unsqueeze(0)
@@ -1058,7 +1092,7 @@ def _step_scvt_rk3_hevi_impl(
         edge_c4 = cell_c4 = hevi_a4 = hevi_b4 = p_cell_pre = k_slope_top_pre = tend_w_slow = None
         pres_s = dp_dThm_s = m_edge = thm_e = rtot_e = fac_z0 = fac_z1 = None
         rho_dw = rtot_w = thm_w = dl = diag = du = None
-        if can_use_crm_metal(m_s):
+        if can_use_crm_metal(m_s, max_nz=128):
             (
                 edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell_pre, k_slope_top_pre,
                 u_dot_gradz_s, tend_u_slow, tend_w_slow,
@@ -1085,9 +1119,9 @@ def _step_scvt_rk3_hevi_impl(
 
         # --- Fast Horizontal Acoustic + Vertical Implicit HEVI Loop from U^0 over n_ac steps of dt_ac ---
         if stage_idx == 0:
-            udotz0 = u_dot_gradz_s.clone() if can_use_crm_metal(m_s) else u_dot_gradz_s
+            udotz0 = u_dot_gradz_s.clone() if can_use_crm_metal(m_s, max_nz=128) else u_dot_gradz_s
 
-        if not can_use_crm_metal(u0):
+        if not can_use_crm_metal(u0, max_nz=128):
             m_s, Thm_s, u_s, w_s, uh_accum, om_accum = _scvt_fast_acoustic_hevi_cpu_gpu(
                 n_ac=n_ac,
                 dt_ac=dt_ac,
@@ -1134,7 +1168,7 @@ def _step_scvt_rk3_hevi_impl(
                 edge_sign_on_cell=mesh.edge_sign_on_cell,
                 area_cell=mesh.area_cell,
             )
-        elif can_use_crm_metal(m0):
+        elif can_use_crm_metal(m0, max_nz=128):
             m_s, Thm_s, u_s, w_s, uh_accum, om_accum = dispatch_scvt_fast_acoustic_metal(
                 n_ac=n_ac,
                 dt_ac=dt_ac,

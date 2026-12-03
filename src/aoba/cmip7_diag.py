@@ -521,14 +521,58 @@ def sample_cmip7_fields(
         fields["sos"] = og.sal[0] * wet0_f
         fields["zos"] = og.eta * wet0_f
         fields["mlotst"] = (og.h_bl if og.h_bl is not None else og.h_c[0]) * wet0_f
-        from aoba.ocean_ogcm import compute_seawater_density_anomaly
+        from aoba.ocean_ogcm import S_REF_PSU, compute_seawater_density_anomaly
 
-        rho_init_0 = float(getattr(og, "rho_mean_init", 0.0) or C.RHO_SEAWATER)
-        rho_now_3d = C.RHO_SEAWATER + compute_seawater_density_anomaly(og.temp, og.sal, og.z_c.unsqueeze(1))
-        ocn_area_2d = ocn_mesh.area_cell.to(device=tas.device, dtype=tas.dtype).unsqueeze(0)
-        wet_area_0 = torch.clamp((wet0_f * ocn_area_2d[0]).sum(), min=1.0)
-        steric_vol = (og.h_c * (rho_init_0 - rho_now_3d) * og.wet_c.to(tas.dtype) * ocn_area_2d).sum()
-        fields["zostoga"] = steric_vol / (rho_init_0 * wet_area_0)
+        # Anomaly-form pure thermosteric sea level (held at initial salinity to exclude halosteric signal
+        # and avoid float32 1025 kg/m^3 cancellation). Compute in float64 on CPU/CUDA or normalized float32 on MPS.
+        sal_ref = getattr(og, "sal_init", None)
+        if not isinstance(sal_ref, torch.Tensor) or sal_ref.shape != og.sal.shape:
+            sal_ref = og.sal.clone()
+            og.sal_init = sal_ref
+        rho_anom_init_mean = getattr(og, "rho_anom_thermo_init_mean", None)
+        if not isinstance(rho_anom_init_mean, (int, float)) or float(rho_anom_init_mean) == 0.0:
+            rm_old = float(getattr(og, "rho_mean_init", 0.0) or 0.0)
+            if rm_old != 0.0:
+                rho_anom_init_mean = rm_old - float(C.RHO_SEAWATER)
+            else:
+                v0_64 = (og.h_c * og.wet_c.to(og.h_c.dtype)).detach().cpu().to(torch.float64) * ocn_mesh.area_cell.detach().cpu().to(torch.float64).unsqueeze(0)
+                r0_64 = compute_seawater_density_anomaly(
+                    og.temp.detach().cpu().to(torch.float64),
+                    sal_ref.detach().cpu().to(torch.float64),
+                    og.z_c.detach().cpu().to(torch.float64).unsqueeze(1),
+                )
+                rho_anom_init_mean = float((v0_64 * r0_64).sum().item()) / max(float(v0_64.sum().item()), 1.0)
+            og.rho_anom_thermo_init_mean = float(rho_anom_init_mean)
+        rho_anom_init_val = float(rho_anom_init_mean)
+        rho_ref_denom = float(C.RHO_SEAWATER) + rho_anom_init_val
+        if tas.device.type == "mps":
+            rho_thermo_anom = compute_seawater_density_anomaly(og.temp, sal_ref, og.z_c.unsqueeze(1))
+            area_raw = ocn_mesh.area_cell.to(device=tas.device, dtype=torch.float32)
+            area_mean = torch.clamp(area_raw.mean(), min=1.0)
+            ocn_area_norm = (area_raw / area_mean).unsqueeze(0)
+            wet_area_norm = torch.clamp((wet0_f.to(torch.float32) * ocn_area_norm[0]).sum(), min=1.0e-12)
+            steric_vol_norm = (
+                og.h_c.to(torch.float32)
+                * (rho_anom_init_val - rho_thermo_anom.to(torch.float32))
+                * og.wet_c.to(torch.float32)
+                * ocn_area_norm
+            ).sum()
+            fields["zostoga"] = (steric_vol_norm / (rho_ref_denom * wet_area_norm)).to(tas.dtype)
+        else:
+            rho_thermo_anom64 = compute_seawater_density_anomaly(
+                og.temp.to(torch.float64), sal_ref.to(torch.float64), og.z_c.to(torch.float64).unsqueeze(1),
+            )
+            ocn_area_2d64 = ocn_mesh.area_cell.to(device=tas.device, dtype=torch.float64).unsqueeze(0)
+            wet0_64 = og.wet_c[0].to(torch.float64)
+            wet_area_64 = torch.clamp((wet0_64 * ocn_area_2d64[0]).sum(), min=1.0)
+            steric_vol64 = (
+                og.h_c.to(torch.float64)
+                * (rho_anom_init_val - rho_thermo_anom64)
+                * og.wet_c.to(torch.float64)
+                * ocn_area_2d64
+            ).sum()
+            fields["zostoga"] = (steric_vol64 / (rho_ref_denom * wet_area_64)).to(tas.dtype)
+        del S_REF_PSU
         hfds_raw = (rsds - rsus) + (rlds - rlus) - hfss - hfls
         q_calve_c = C.L_F0 * (_s2c(sd.runoff_ice) if sd is not None else torch.zeros_like(tas))
         q_sn_ow = C.L_F0 * snow * torch.clamp(1.0 - f_ice, 0.0, 1.0)

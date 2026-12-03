@@ -1,0 +1,510 @@
+"""Regression tests for Stage 2 tropical WTG & trade-wind root-cause fixes (B1, A1, A2, A3)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import torch
+
+from aoba import constants as C
+from aoba.crm import CRMState, step_crm_physics_and_dynamics
+from aoba.crm_self_distill import (
+    _N_RAD_SCAL_IN,
+    apply_exact_conservation_closure,
+    apply_exact_rad_conservation_closure,
+    extract_rad_distill_features,
+    init_rad_self_distill_state,
+    select_rad_teacher_indices,
+)
+from aoba.vertical_grid import VerticalGrid, build_vertical_grid
+
+
+def _make_vgrid(nz: int = 18, device: torch.device | str = "cpu") -> VerticalGrid:
+    return build_vertical_grid(nz=nz, z_top=22000.0, dz_min=200.0, z_sponge_base=16000.0, device=device)
+
+
+def _make_2d_crm(nz: int = 18, nx: int = 8, ny: int = 1, n_col: int = 2) -> tuple[CRMState, VerticalGrid]:
+    vgrid = _make_vgrid(nz)
+    z = vgrid.zeta_c.view(nz, 1, 1, 1).expand(nz, n_col, ny, nx)
+    rho_d = 1.15 * torch.exp(-z / 8200.0)
+    theta_m = 300.0 + 3.8 * (z / 1000.0)
+    # Linear vertical shear + sinusoidal buoyancy perturbation to spin internal gravity waves / eddies
+    x_coord = torch.linspace(0.0, 2.0 * torch.pi, nx + 1)[:-1].view(1, 1, 1, nx)
+    u = (5.0 + 0.8 * (z / 1000.0)).expand(nz, n_col, ny, nx).clone()
+    v = torch.full((nz, n_col, ny, nx), -2.5, dtype=torch.float32)
+    w = torch.zeros((nz + 1, n_col, ny, nx), dtype=torch.float32)
+    w[2:10] = 0.35 * torch.sin(x_coord)
+    theta_m = theta_m + 0.6 * torch.sin(x_coord)
+    qv = torch.clamp(0.015 * torch.exp(-z / 2600.0), min=1.0e-5)
+    zeros = torch.zeros_like(rho_d)
+    crm = CRMState(
+        rho_d=rho_d,
+        u=u,
+        v=v,
+        w=w,
+        theta_m=theta_m,
+        q_n=qv.clone(),
+        q_p=zeros.clone(),
+        q_v=qv.clone(),
+        q_c=zeros.clone(),
+        q_i=zeros.clone(),
+        qke=torch.full_like(rho_d, 0.2),
+        dx=4000.0,
+        dy=4000.0,
+        f_coriolis=torch.full((n_col,), 3.0e-5, dtype=torch.float32),
+        n_c=torch.full_like(rho_d, 8.0e7),
+        n_i=torch.full_like(rho_d, 1.0e4),
+    )
+    return crm, vgrid
+
+
+def test_b1_2d_crm_cmt_suppression_preserves_eddies_and_pbl_drag() -> None:
+    """B1 suppresses anisotropic 2D domain-mean CMT while keeping internal eddies & MYNN PBL drag intact."""
+    # 1. With enable_2d_crm_cmt=False and zero surface stress, domain-mean tendency vanishes while eddies persist
+    crm_off, vg = _make_2d_crm(nz=18, nx=8, ny=1, n_col=2)
+    sp_off = step_crm_physics_and_dynamics(
+        crm_off, vg, dt_crm=120.0, n_dyn_substeps=2, sfc_fluxes=None, enable_2d_crm_cmt=False,
+    )
+    assert float(sp_off.du_dt.abs().max()) < 1.0e-6
+    assert float(sp_off.dv_dt.abs().max()) < 1.0e-6
+    u_eddy_rms = float((crm_off.u - crm_off.u.mean(dim=(-2, -1), keepdim=True)).pow(2).mean().sqrt())
+    assert u_eddy_rms > 1.0e-3
+
+    # 2. With MYNN surface stress applied, surface drag still acts identically
+    crm_drag, _ = _make_2d_crm(nz=18, nx=8, ny=1, n_col=2)
+    sfc = SimpleNamespace(
+        u_star=torch.full((2,), 0.4),
+        buoy_flux=torch.full((2,), 0.02),
+        tau_x=torch.full((2,), -0.25),
+        tau_y=torch.zeros((2,)),
+        shf=torch.full((2,), 25.0),
+        evap=torch.full((2,), 2.0e-5),
+    )
+    sp_drag = step_crm_physics_and_dynamics(
+        crm_drag, vg, dt_crm=120.0, n_dyn_substeps=2, sfc_fluxes=sfc, enable_2d_crm_cmt=False,  # type: ignore[arg-type]
+    )
+    assert float(sp_drag.du_dt[0].max()) < -1.0e-4
+
+    # 3. With enable_2d_crm_cmt=True, internal 2D CMT alters domain-mean winds directly
+    crm_on, _ = _make_2d_crm(nz=18, nx=8, ny=1, n_col=2)
+    sp_on = step_crm_physics_and_dynamics(
+        crm_on, vg, dt_crm=120.0, n_dyn_substeps=2, sfc_fluxes=None, enable_2d_crm_cmt=True,
+    )
+    assert float(sp_on.du_dt.abs().max()) > 1.0e-6
+
+
+def _closure_test_inputs(nz: int = 18, n: int = 3, device: torch.device | str = "cpu") -> tuple[torch.Tensor, ...]:
+    dev = torch.device(device)
+    dz = torch.full((nz, n), 700.0, device=dev, dtype=torch.float32)
+    z = torch.cumsum(dz, dim=0) - 0.5 * dz
+    p = C.P_REF * torch.exp(-z / 7600.0)
+    ex = (p / C.P_REF) ** C.KAPPA_D
+    rho = 1.15 * torch.exp(-z / 8000.0)
+    # Warm humid boundary layer (k=0,1) under a drier mid-tropospheric inversion (k=2..12)
+    t_base = torch.clamp(299.0 - 6.5 * (z / 1000.0), min=200.0)
+    qn = torch.full((nz, n), 1.5e-4, device=dev, dtype=torch.float32)
+    qn[0] = 0.019
+    qn[1] = 0.015
+    qn[2] = 0.008
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.zeros_like(qn)
+    thm = (t_base / ex) * (1.0 + C.RV_OVER_RD * qn)
+    u = torch.full_like(qn, -6.0)
+    v = torch.zeros_like(qn)
+    raw_prof = torch.zeros((n, 8, nz), device=dev, dtype=torch.float32)
+    raw_prof[:, 1, :] = 6.0  # Strong deep convective mass flux logit
+    raw_prof[:, 0, :] = 1.0  # Mild upward enthalpy logit
+    raw_scal = torch.zeros((n, 3), device=dev, dtype=torch.float32)
+    shf = torch.full((n,), 20.0, device=dev, dtype=torch.float32)
+    evap = torch.full((n,), 6.0e-5, device=dev, dtype=torch.float32)
+    tau_x = torch.zeros((n,), device=dev, dtype=torch.float32)
+    tau_y = torch.zeros((n,), device=dev, dtype=torch.float32)
+    return raw_prof, raw_scal, rho, dz, ex, t_base[0], thm, qn, qp, qc, qi, u, v, shf, evap, tau_x, tau_y
+
+
+def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
+    """A1 non-local plume lofts PBL moisture across multi-layer inversions with exact conservation & MPS parity."""
+    args_cpu = _closure_test_inputs(nz=18, n=3, device="cpu")
+    dt = 600.0
+    out_cpu = apply_exact_conservation_closure(*args_cpu, dt=dt)
+
+    _, _, rho, dz, _, _, thm0, qn0, qp0, _, _, _, _, _, evap, _, _ = args_cpu
+    dm = rho * dz
+    w_before = (dm * (qn0 + qp0)).sum(dim=0) + evap * dt
+    w_after = (dm * (out_cpu["q_n"] + out_cpu["q_p"])).sum(dim=0) + (
+        out_cpu["precip_rain"] + out_cpu["precip_snow"]
+    ) * dt
+    assert torch.allclose(w_after, w_before, rtol=1.0e-5, atol=1.0e-5)
+    assert float(out_cpu["q_n"].min()) >= 0.0
+    # Plume must loft PBL humidity past layer 1 into dry layer k=3+ in one step
+    assert bool((out_cpu["q_n"][3] > qn0[3] + 1.0e-4).all())
+    assert bool((out_cpu["q_n"][4] > qn0[4]).all())
+
+    # Resting baseline (raw_prof[:, 1, :] == 0.0) keeps mid-level q_n uplift much smaller than active plume
+    args_rest = list(args_cpu)
+    rp_rest = args_cpu[0].clone()
+    rp_rest[:, 1, :] = 0.0
+    args_rest[0] = rp_rest
+    out_rest = apply_exact_conservation_closure(*args_rest, dt=dt)
+    assert float((out_rest["q_n"][3] - qn0[3]).max()) < 0.25 * float((out_cpu["q_n"][3] - qn0[3]).min())
+
+    # Updraft continuity bound prevents mid-air suction aloft when PBL root mass flux is shut off
+    args_no_pbl = list(args_cpu)
+    rp_nopbl = args_cpu[0].clone()
+    rp_nopbl[:, 1, :4] = -20.0
+    args_no_pbl[0] = rp_nopbl
+    out_nopbl = apply_exact_conservation_closure(*args_no_pbl, dt=dt)
+    assert float((out_nopbl["q_n"][6:14] - qn0[6:14]).abs().max()) < 1.0e-5
+
+    if torch.backends.mps.is_available():
+        args_mps = tuple(t.to("mps") for t in args_cpu)
+        out_mps = apply_exact_conservation_closure(*args_mps, dt=dt)
+        for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "precip_rain", "precip_snow"):
+            assert torch.allclose(out_mps[k].cpu(), out_cpu[k], rtol=1.0e-4, atol=1.0e-4), f"MPS mismatch in {k}"
+
+
+def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
+    """A2 suppresses spurious warm drizzle below q_crit & RH<0.80 while precipitating deep convective cores."""
+    nz, n = 12, 2
+    dz = torch.full((nz, n), 500.0)
+    z = torch.cumsum(dz, dim=0) - 0.5 * dz
+    p = C.P_REF * torch.exp(-z / 7800.0)
+    ex = (p / C.P_REF) ** C.KAPPA_D
+    rho = p / (C.R_D * 282.0)
+    t_sc = torch.full((nz, n), 282.0)
+    es = 611.2 * torch.exp(17.67 * (t_sc - C.T_FREEZE) / (t_sc - 29.65))
+    qs = C.EPS_WATER * es / (p - es)
+
+    # Col 0: non-buoyant layers at RH = 0.72 aloft and RH = 0.85 at k=0 (zero fake surface fog or drizzle)
+    # Col 1: oversaturated warm cloud with q_in << q_crit (weak autoconversion fallout)
+    qn = torch.zeros_like(qs)
+    qn[:, 0] = 0.72 * qs[:, 0]
+    qn[0, 0] = 0.85 * qs[0, 0]
+    qn[2, 1] = qs[2, 1] + 2.5e-4
+    qn[:2, 1] = 0.99 * qs[:2, 1]
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.zeros_like(qn)
+    thm = (t_sc / ex) * (1.0 + C.RV_OVER_RD * qn)
+
+    raw_prof = torch.zeros((n, 8, nz))
+    raw_prof[:, 1, :] = -6.0  # disable convective mass exchange to isolate microphysics
+    raw_prof[:, 3, :] = -6.0  # suppress fractional subgrid condensation in Col 1 boundary layers
+    raw_prof[0, 3, 0] = 4.0   # even with high cond logit at k=0, buoy_layer[0]=0 & RH<0.88 keep q_c[0]==0
+    raw_prof[:, 7, :] = 4.0   # near-overcast subgrid cloud fraction so q_in stays below q_crit
+    raw_scal = torch.zeros((n, 3))
+    zero_n = torch.zeros((n,))
+    out = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho, dz, ex, t_sc[0], thm, qn, qp, qc, qi,
+        torch.zeros_like(qn), torch.zeros_like(qn), zero_n, zero_n, zero_n, zero_n, dt=720.0,
+    )
+    # Col 0 (RH=0.72 aloft, RH=0.85 < 0.88 at k=0 with buoy_layer[0]=0) produces zero condensate and zero fallout
+    assert float(out["q_c"][:, 0].max()) == 0.0
+    assert float(out["precip_rain"][0]) == 0.0
+    # Col 1 (light warm cloud q_in << q_crit) retains > 95% of condensed liquid rather than draining via 0.16*dt
+    qc_tot_col1 = float((rho[:, 1] * dz[:, 1] * out["q_c"][:, 1]).sum())
+    pr_mass_col1 = float(out["precip_rain"][1] * 720.0)
+    assert qc_tot_col1 > 0.0
+    assert pr_mass_col1 < 0.05 * (qc_tot_col1 + pr_mass_col1)
+
+    # Strong NN fallout modulation (raw_prof[:, 2, :] = +6.0) increases warm precipitation sharply
+    rp_nn = raw_prof.clone()
+    rp_nn[:, 2, :] = 6.0
+    out_nn = apply_exact_conservation_closure(
+        rp_nn, raw_scal, rho, dz, ex, t_sc[0], thm, qn, qp, qc, qi,
+        torch.zeros_like(qn), torch.zeros_like(qn), zero_n, zero_n, zero_n, zero_n, dt=720.0,
+    )
+    assert float(out_nn["precip_rain"][1] * 720.0) > 4.0 * pr_mass_col1
+
+
+def test_a3_rad_slant_airmass_closure_and_convergence_gating() -> None:
+    """A3 uses 9*nz+16 slant features, Beer-Lambert mu0 direct attenuation, and RMSE convergence gating."""
+    nz, m = 10, 4
+    pres = torch.linspace(95000.0, 5000.0, nz).unsqueeze(1).expand(nz, m).clone()
+    temp = torch.linspace(295.0, 210.0, nz).unsqueeze(1).expand(nz, m).clone()
+    dz = torch.full((nz, m), 1200.0)
+    rho = pres / (C.R_D * temp)
+    qv = torch.full((nz, m), 0.005)
+    qc = torch.full((nz, m), 2.0e-5)
+    qi = torch.full((nz, m), 1.0e-5)
+    t_sfc = torch.full((m,), 296.0)
+    alb = torch.full((m,), 0.15)
+    emiss = torch.full((m,), 0.98)
+    mu0 = torch.tensor([0.90, 0.45, 0.15, 0.0])
+    s_toa = torch.full((m,), 1361.0)
+
+    x_cpu, cp_cpu, sinc_cpu = extract_rad_distill_features(
+        pres, temp, dz, rho, qv, qc, qi, t_sfc, alb, alb, alb, alb, emiss, mu0, s_toa, co2_ppmv=284.3,
+    )
+    assert _N_RAD_SCAL_IN == 16
+    assert x_cpu.shape == (m, 9 * nz + 16)
+    # Night column (mu0 == 0) has zero inv_mu and zero slant CWP path
+    assert float(x_cpu[3, -2]) == 0.0 and float(x_cpu[3, -1]) == 0.0
+    assert float(x_cpu[2, -2]) > float(x_cpu[0, -2])
+
+    raw_qr = torch.zeros((m, nz))
+    raw_sc = torch.zeros((m, 7))
+    # Hold incident solar flux fixed to isolate direct Beer-Lambert mu0 decay from mu0*s_toa scaling
+    s_fixed = torch.tensor([500.0, 500.0, 500.0, 0.0])
+    out_cpu = apply_exact_rad_conservation_closure(
+        raw_qr, raw_sc, cp_cpu, s_fixed, alb, alb, alb, alb, emiss, t_sfc, mu0=mu0,
+    )
+    assert float(out_cpu["sw1_dir"][2]) < 0.25 * float(out_cpu["sw1_dir"][0])
+    assert float(out_cpu["sw2_dir"][2]) < 0.25 * float(out_cpu["sw2_dir"][0])
+    assert float(out_cpu["sw1_dir"][3]) == 0.0 and float(out_cpu["asr"][3]) == 0.0
+
+    # Verify exact column energy closure
+    f_sw_net = (1.0 - alb) * (
+        out_cpu["sw1_dir"] + out_cpu["sw1_dif"] + out_cpu["sw2_dir"] + out_cpu["sw2_dif"]
+    )
+    f_lw_net = emiss * (out_cpu["lw_dn"] - C.STEFAN_BOLTZMANN * (t_sfc ** 4))
+    col_heat = (cp_cpu * out_cpu["q_rad"]).sum(dim=0)
+    toa_minus_sfc = (out_cpu["asr"] - out_cpu["olr"]) - (f_sw_net + f_lw_net)
+    assert torch.allclose(col_heat, toa_minus_sfc, rtol=1.0e-4, atol=1.0e-2)
+
+    if torch.backends.mps.is_available():
+        x_mps, cp_mps, sinc_mps = extract_rad_distill_features(
+            pres.to("mps"), temp.to("mps"), dz.to("mps"), rho.to("mps"),
+            qv.to("mps"), qc.to("mps"), qi.to("mps"), t_sfc.to("mps"),
+            alb.to("mps"), alb.to("mps"), alb.to("mps"), alb.to("mps"),
+            emiss.to("mps"), mu0.to("mps"), s_toa.to("mps"), co2_ppmv=284.3,
+        )
+        assert torch.allclose(x_mps.cpu(), x_cpu, rtol=1.0e-4, atol=1.0e-4)
+        out_mps = apply_exact_rad_conservation_closure(
+            raw_qr.to("mps"), raw_sc.to("mps"), cp_mps, s_fixed.to("mps"),
+            alb.to("mps"), alb.to("mps"), alb.to("mps"), alb.to("mps"),
+            emiss.to("mps"), t_sfc.to("mps"), mu0=mu0.to("mps"),
+        )
+        for k in ("q_rad", "sw1_dir", "sw1_dif", "sw2_dir", "sw2_dif", "lw_dn", "olr", "asr"):
+            assert torch.allclose(out_mps[k].cpu(), out_cpu[k], rtol=1.0e-4, atol=1.0e-4), f"Rad MPS mismatch in {k}"
+
+    # Verify accuracy gating blocks radiation student switchover until OLR & ASR RMSE converge
+    rstate = init_rad_self_distill_state(n_cells=42, nz=nz, device=torch.device("cpu"), stride=4, warmup_steps=4)
+    assert rstate.ema_val_rmse_olr == 99.0 and rstate.ema_val_rmse_asr == 99.0
+    rstate.steps_seen = 100
+    assert select_rad_teacher_indices(rstate) is None
+    rstate.ema_val_rmse_olr = 6.0
+    rstate.ema_val_rmse_asr = 16.0
+    assert select_rad_teacher_indices(rstate) is None
+    rstate.ema_val_rmse_asr = 12.0
+    assert select_rad_teacher_indices(rstate) is not None
+
+
+def test_hadisst1_fixed_width_parser_and_cuda_guard_index() -> None:
+    """Verify HadISST1 6I concatenated -32768 rows parse cleanly and CUDA guard extracts .index()."""
+    import gzip
+    import tempfile
+    from pathlib import Path
+
+    import numpy as np
+
+    from aoba.kernels_cuda import build_cuda_extension_sources
+    from aoba.kernels_physics import PHYSICS_METAL_SHADER_SRC
+    from aoba.ocean_prescribed import _parse_hadisst1_ascii_gz
+
+    _, cu_src, _ = build_cuda_extension_sources(PHYSICS_METAL_SHADER_SRC)
+    assert "device_guard.current_device().index()" in cu_src
+    assert "static_cast<int>(device_guard.current_device());" not in cu_src
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "HadISST1_SST_2000-2000.txt.gz"
+        row_sst = "".join(f"{-32768 if j < 180 else 2850:6d}" for j in range(360))
+        with gzip.open(p, "wt", encoding="ascii") as fh:
+            fh.write("     1     3  2000   180 rows    360 columns\n")
+            for _ in range(180):
+                fh.write(row_sst + "\n")
+        times, sst_k = _parse_hadisst1_ascii_gz(
+            [p], np.array([0.0]), np.array([10.0]), is_ice=False, start_year=2000, end_year=2000,
+        )
+        assert times.shape == (1,) and sst_k.shape == (1, 1)
+        assert abs(float(sst_k[0, 0]) - (273.15 + 28.5)) < 0.05
+
+
+def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
+    """Verify v11 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
+    from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 11
+    nz, n = 24, 3
+    vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
+    z = vgrid.zeta_c.to(torch.float32)
+    dz_c = vgrid.dzeta_c.to(torch.float32).unsqueeze(1).expand(nz, n).clone()
+
+    # Standard tropical profile spanning 300 K surface -> ~275.5 K melting band -> <253 K anvil
+    t_env = torch.clamp(300.0 - 6.5e-3 * z, min=195.0)
+    p_profile = C.P_REF * torch.pow(t_env / 300.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    exner = torch.pow(p_profile / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, n).clone()
+    rho_d = (p_profile / (C.R_D * t_env)).unsqueeze(1).expand(nz, n).clone()
+
+    temp_sfc = torch.full((n,), 300.0)
+    # Supersaturated column around both ~275.5 K and cold upper (<253 K) layers to trigger freezing + fallout + melting
+    q_sat_approx = 0.622 * (611.2 * torch.exp(17.67 * (t_env - 273.15) / (t_env - 29.65))) / p_profile
+    qn_post_ls = (1.15 * q_sat_approx).clamp(min=1.0e-5, max=0.025).unsqueeze(1).expand(nz, n).clone()
+    qc_pre = torch.zeros_like(qn_post_ls)
+    qi_pre = torch.zeros_like(qn_post_ls)
+    qp_pre = torch.full_like(qn_post_ls, 5.0e-5)
+    qv0 = qn_post_ls
+    thm_post_ls = (t_env.unsqueeze(1).expand(nz, n) * (1.0 + C.RV_OVER_RD * qv0)) / torch.clamp(exner, min=0.005)
+    u_pre = torch.full_like(qn_post_ls, -5.0)
+    v_pre = torch.zeros_like(qn_post_ls)
+
+    raw_prof = torch.zeros((n, 8, nz), dtype=torch.float32)
+    raw_prof[:, 0, :] = 0.5
+    raw_prof[:, 1, :] = 4.0
+    raw_prof[:, 2, :] = 0.5   # positive alpha_nn -> rapid fallout q_out
+    raw_prof[:, 3, :] = 2.0
+    raw_prof[:, 4, :] = 2.0
+    raw_scal = torch.zeros((n, 3), dtype=torch.float32)
+    shf = torch.full((n,), 15.0)
+    evap = torch.full((n,), 4.0e-5)
+    tau_x = torch.full((n,), -0.05)
+    tau_y = torch.zeros((n,))
+    dt = 720.0
+
+    # 1. Standard v8 run on CPU
+    out = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc,
+        thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
+        shf, evap, tau_x, tau_y, dt,
+    )
+
+    dm = rho_d * dz_c
+    qv_n = out["q_v"]
+    t_pre = (thm_post_ls * exner) / (1.0 + C.RV_OVER_RD * qv0)
+    t_new = (out["theta_m"] * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * qv_n)
+    dh_sens_actual = (dm * C.CP_D * (t_new - t_pre)).sum(dim=0)
+    p_tot_mass = (out["precip_rain"] + out["precip_snow"]) * dt
+    dqn_tot = (dm * (out["q_n"] - qn_post_ls)).sum(dim=0)
+    # Column total water check: dqn + dqp + P_tot*dt == evap*dt
+    dqp_tot = (dm * (out["q_p"] - qp_pre)).sum(dim=0)
+    assert torch.allclose(dqn_tot + dqp_tot + p_tot_mass, evap * dt, rtol=1e-4, atol=1e-4)
+    # Enthalpy check: sum dm cp_d dT == shf*dt + L_v0*(P_tot*dt + dM_c + dM_i + dM_qp) + L_f0*(P_snow*dt + dM_i)
+    dm_c = (dm * (out["q_c"] - qc_pre)).sum(dim=0)
+    dm_i = (dm * (out["q_i"] - qi_pre)).sum(dim=0)
+    dh_sens_expected = (
+        shf * dt
+        + C.L_V0 * (p_tot_mass + dm_c + dm_i + dqp_tot)
+        + C.L_F0 * (out["precip_snow"] * dt + dm_i)
+    )
+    assert torch.allclose(dh_sens_actual, dh_sens_expected, rtol=1e-4, atol=50.0)
+
+    # 2. Isolate L_f0 freezing-melting dipole against zero-fusion reference on CPU
+    orig_lf0 = C.L_F0
+    try:
+        C.L_F0 = 0.0
+        out_nofus = apply_exact_conservation_closure(
+            raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc,
+            thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
+            shf, evap, tau_x, tau_y, dt,
+        )
+    finally:
+        C.L_F0 = orig_lf0
+
+    t_nofus = (out_nofus["theta_m"] * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * out_nofus["q_v"])
+    dt_fus = (t_new - t_nofus)[:, 0]
+    melt_mask = torch.abs(t_env - 275.5) < 3.5
+    anvil_mask = (t_env <= 253.15) & (exner[:, 0] > 0.64)
+    assert melt_mask.any() and anvil_mask.any()
+    assert dt_fus[melt_mask].mean().item() < -0.005, f"Expected melting cooling around 275.5 K, got {dt_fus[melt_mask]}"
+    assert dt_fus[anvil_mask].mean().item() > 0.005, f"Expected freezing heating aloft, got {dt_fus[anvil_mask]}"
+
+    # 3. CPU vs MPS Metal kernel parity
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_mps = apply_exact_conservation_closure(
+            raw_prof.to(dev), raw_scal.to(dev), rho_d.to(dev), dz_c.to(dev),
+            exner.to(dev), temp_sfc.to(dev), thm_post_ls.to(dev), qn_post_ls.to(dev),
+            qp_pre.to(dev), qc_pre.to(dev), qi_pre.to(dev), u_pre.to(dev), v_pre.to(dev),
+            shf.to(dev), evap.to(dev), tau_x.to(dev), tau_y.to(dev), dt,
+        )
+        for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+            assert torch.allclose(out_mps[key].cpu(), out[key], rtol=1e-4, atol=1e-4), f"MPS mismatch in {key}"
+
+
+def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
+    """Verify v11 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
+    from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 11
+    nz, n = 24, 3
+    vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
+    z = vgrid.zeta_c.to(torch.float32)
+    dz_c = vgrid.dzeta_c.to(torch.float32).unsqueeze(1).expand(nz, n).clone()
+
+    t_env = torch.clamp(300.0 - 6.5e-3 * z, min=195.0)
+    p_profile = C.P_REF * torch.pow(t_env / 300.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    exner = torch.pow(p_profile / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, n).clone()
+    rho_d = (p_profile / (C.R_D * t_env)).unsqueeze(1).expand(nz, n).clone()
+
+    temp_sfc = torch.full((n,), 300.0)
+    q_sat_approx = 0.622 * (611.2 * torch.exp(17.67 * (t_env - 273.15) / (t_env - 29.65))) / p_profile
+    # Unsaturated sub-cloud layers (k < 9, RH ~ 0.65) beneath a precipitating upper convective cloud (k >= 9, RH ~ 1.25)
+    rh_prof = torch.where(torch.arange(nz) < 9, torch.full((nz,), 0.65), torch.full((nz,), 1.25))
+    qn_post_ls = (rh_prof * q_sat_approx).clamp(min=1.0e-5, max=0.025).unsqueeze(1).expand(nz, n).clone()
+    qc_pre = torch.zeros_like(qn_post_ls)
+    qi_pre = torch.zeros_like(qn_post_ls)
+    qp_pre = torch.where(torch.arange(nz).unsqueeze(1) >= 9, torch.full_like(qn_post_ls, 5.0e-4), torch.zeros_like(qn_post_ls))
+    qv0 = qn_post_ls
+    thm_post_ls = (t_env.unsqueeze(1).expand(nz, n) * (1.0 + C.RV_OVER_RD * qv0)) / torch.clamp(exner, min=0.005)
+    u_pre = torch.full_like(qn_post_ls, -5.0)
+    v_pre = torch.zeros_like(qn_post_ls)
+
+    raw_prof = torch.zeros((n, 8, nz), dtype=torch.float32)
+    raw_prof[:, 0, :] = 0.0    # zero NN enthalpy flux to isolate evaporative cooling
+    raw_prof[:, 1, :] = -10.0  # suppress plume overturning so sub-cloud moistening isolates E_prec
+    raw_prof[:, 2, :] = 2.0    # rapid upper cloud fallout
+    raw_prof[:, 4, :] = 1.0
+    raw_scal = torch.zeros((n, 3), dtype=torch.float32)
+    raw_scal[:, 0] = 2.0       # high beta_sed -> precipitation falls down through sub-cloud layers
+    shf = torch.zeros((n,))
+    evap = torch.zeros((n,))
+    tau_x = torch.zeros((n,))
+    tau_y = torch.zeros((n,))
+    dt = 720.0
+
+    out = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc,
+        thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
+        shf, evap, tau_x, tau_y, dt,
+    )
+
+    dm = rho_d * dz_c
+    qv_n = out["q_v"]
+    t_pre = (thm_post_ls * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * qv0)
+    t_new = (out["theta_m"] * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * qv_n)
+
+    # 1. Exact column water & enthalpy conservation
+    p_tot_mass = (out["precip_rain"] + out["precip_snow"]) * dt
+    dqn_tot = (dm * (out["q_n"] - qn_post_ls)).sum(dim=0)
+    dqp_tot = (dm * (out["q_p"] - qp_pre)).sum(dim=0)
+    assert torch.allclose(dqn_tot + dqp_tot + p_tot_mass, evap * dt, rtol=1e-4, atol=1e-4)
+
+    dm_c = (dm * (out["q_c"] - qc_pre)).sum(dim=0)
+    dm_i = (dm * (out["q_i"] - qi_pre)).sum(dim=0)
+    dh_expected = (
+        shf * dt
+        + C.L_V0 * (p_tot_mass + dm_c + dm_i + dqp_tot)
+        + C.L_F0 * (out["precip_snow"] * dt + dm_i)
+    )
+    dh_actual = (dm * C.CP_D * (t_new - t_pre)).sum(dim=0)
+    rel_h_err = float(((dh_actual - dh_expected).abs() / torch.clamp(dh_expected.abs(), min=1.0e5)).max())
+    assert rel_h_err < 2.0e-4, f"Enthalpy error too large: {rel_h_err}"
+
+    # 2. Sub-cloud unsaturated layers (k=2..6) strictly moisten and cool due to E_prec
+    dqv_sub = qv_n[2:7] - qv0[2:7]
+    dt_sub = t_new[2:7] - t_pre[2:7]
+    assert float(dqv_sub.mean()) > 7.5e-6, f"Expected sub-cloud moistening, got {dqv_sub.mean()}"
+    assert float(dt_sub.mean()) < -0.015, f"Expected evaporative cooling, got {dt_sub.mean()}"
+
+    # 3. CPU vs MPS Metal kernel parity
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_mps = apply_exact_conservation_closure(
+            raw_prof.to(dev), raw_scal.to(dev), rho_d.to(dev), dz_c.to(dev),
+            exner.to(dev), temp_sfc.to(dev), thm_post_ls.to(dev), qn_post_ls.to(dev),
+            qp_pre.to(dev), qc_pre.to(dev), qi_pre.to(dev), u_pre.to(dev), v_pre.to(dev),
+            shf.to(dev), evap.to(dev), tau_x.to(dev), tau_y.to(dev), dt,
+        )
+        for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+            assert torch.allclose(out_mps[key].cpu(), out[key], rtol=1e-4, atol=1e-4), f"MPS mismatch in {key}"

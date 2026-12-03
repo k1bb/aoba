@@ -130,6 +130,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "成層圏メタン酸化（CH₄ → 2 H₂O）および中間圏ライマンα光解離による水蒸気シンクの有効化。CH₄増加に伴う成層圏水蒸気・HOxオゾン結合・赤外放射フィードバックを再現する。",
         "en": "Enable stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha photolysis sink for CH4-driven stratospheric H2O and HOx-O3 coupling.",
     },
+    "enable_oro_gwd": {
+        "ja": "Earth2014 地形統計量に基づく Lott & Miller (1997) 亜格子山岳ブロッキング・地形性重力波抵抗（GWD）の有効化。GCRM 高解像度域では解像度減衰因子を自動適用。",
+        "en": "Enable Lott & Miller (1997) subgrid orographic blocking and mountain-wave drag from Earth2014 terrain statistics (with automatic scale-aware attenuation).",
+    },
     "enable_nonoro_gwd": {
         "ja": "地図不要・流れ依存の非地形性重力波抵抗（前線・対流起源）の有効化。成層圏ジェットや QBO の駆動に重要。",
         "en": "Enable map-free flow-dependent non-orographic gravity wave drag (frontal & convective sources).",
@@ -193,6 +197,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "crm_sfc_tiles": {
         "ja": "大規模ドメイン CRM（例：RCE_large, crm_nx=64〜128）使用時の 1 セルあたり独立陸面・海氷タイル数 [-]。0 は CRM サブカラムと 1:1 結合（既定）。8 等を指定すると連続ブロック単位で結合し、陸面計算量とメモリを抑えつつパッチ不均一性を維持する。",
         "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for large-domain CRMs (e.g. RCE_large with crm_nx=64-128). 0 couples 1:1 with crm_ny*crm_nx (default); setting e.g. 8 tiles contiguous CRM blocks to keep land cost bounded while preserving patch heterogeneity.",
+    },
+    "enable_2d_crm_cmt": {
+        "ja": "2D カーテン CRM（crm_ny = 1）におけるドメイン平均対流運動量輸送 (CMT) の有効化（既定 false）。false のときは異方性 2D 非静水圧・回転結合による過大な反勾配運動量輸送を抑制し、MYNN 境界層抵抗・渦擾乱・CRM 上端重力波フラックスはそのまま維持する（3D CRM では常に有効）。",
+        "en": "Enable domain-mean convective momentum transport (CMT) in 2D curtain CRMs (crm_ny = 1; default false). When false, suppresses spurious anisotropic 2D upgradient momentum transport prior to MYNN PBL mixing while retaining MYNN surface stress drag, internal eddy perturbations, and lid gravity-wave fluxes (always active in full 3D CRMs).",
     },
     "enable_crm_self_distill": {
         "ja": "オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP）の 2D/3D CRM 代理加速の有効化（既定 false）。一部の教師列のみ本物 CRM を連続実行し、残りを厳密保存則クロージャ付き密行列積 MLP＋周期 2D 空間ヘッド（地表面不均一性の空間配置・植生風・森林ロック対応）でオンライン推論・同時学習する。",
@@ -619,8 +627,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Optional explicit calendar end date (YYYY-MM-DD); overrides 'years' when non-empty.",
     },
     "days_per_year": {
-        "ja": "1 年の公転日数 [days yr⁻¹]（現代地球グレゴリオ平均 365.2425 日）。",
-        "en": "Orbital year length [days yr⁻¹] (default 365.2425 days for Gregorian Earth).",
+        "ja": "1 年の公転日数 [days yr⁻¹]（現代地球グレゴリオ平均 365.2425 日。`[output]` で 0.0 を指定すると `[constants]` の値と連動する）。",
+        "en": "Orbital year length [days yr⁻¹] (default 365.2425 days for Gregorian Earth; setting 0.0 in `[output]` inherits `[constants] days_per_year`).",
     },
     "zarr_dir_partition": {
         "ja": "Zarr 出力分割方式: yearly(年別 year_XXXX/ フォルダへ分割・推奨) / single(単一ストアへ追記)。",
