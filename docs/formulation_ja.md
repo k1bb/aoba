@@ -730,7 +730,7 @@ $$
 
 #### 5.6.2 陽的バルク帯電・放電スキーム (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 0.6\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート則（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(1.6\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.8,\ 3.8)\ [\mathrm{m\ s^{-1}}]$ により弱い層状性降水・海洋性弱対流での帯電を抑えつつ対流上昇流コアを分離）で与え（$\delta q_{\max} = 4.5\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
+`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 0.6\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート則（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(2.4\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 1.0,\ 5.0)\ [\mathrm{m\ s^{-1}}]$ により弱い層状性降水・海洋性弱対流での帯電を抑えつつ対流上昇流コアを分離）で与え（$\delta q_{\max} = 4.5\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
 
 $$
 \begin{aligned}
@@ -772,7 +772,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が対地高度 $z_{\mathrm{cg,max}} = 5.0\ \mathrm{km}$ 以下に達するか地表鉛直電場が $|E_z(z_0)| \ge 0.15\,E_{\mathrm{crit}}(z_0)$ を満たす場合、対地雷割合 $f_{\mathrm{CG}}$ は下層（$z \le z_{\mathrm{cg,max}}$）と全層における正規化静電場エネルギーの比から連続的に決まる。サブコラム全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和された双極子電荷量（$Q_{\mathrm{flash}} = 15\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003）から診断し、診断型と同一の Schumann & Huntrieser (2007) 質量保存型 $\mathrm{LNO}_x$ 窒素沈着フラックスへ接続する：
+放電路が対地高度 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下に達するか地表鉛直電場が $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、対地雷割合 $f_{\mathrm{CG}}$ は下層（$z \le z_{\mathrm{cg,max}}$）と全層における正規化静電場エネルギーの比から連続的に決まる。サブコラム全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和された双極子電荷量（$Q_{\mathrm{flash}} = 20\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003）から診断し、診断型と同一の Schumann & Huntrieser (2007) 質量保存型 $\mathrm{LNO}_x$ 窒素沈着フラックスへ接続する：
 
 $$
 \begin{aligned}
@@ -1232,13 +1232,13 @@ S_{R,\mathrm{tgt}} &= \operatorname{clamp}\!\big(50 + 1.35\,D_{\mathrm{cum}},\ 5
 \end{aligned} \tag{7.30}
 $$
 
-**5. 利用可能水収支指数・樹冠閉鎖度・木本割合および熱的森林限界による潜在樹高 $h_c$（Kempes et al., 2011; Körner, 2012; Paulsen & Körner, 2014）**：潜在樹高は、維管束水輸送を支える水収支余裕度（湿潤指数 $\mathrm{MI}$：$1.30$ で飽和）、樹冠葉面積閉鎖度 $\mathrm{fAPAR}_{\max}$、年間熱的炭素供給指数 $\mathrm{PI} = \operatorname{clamp}(A_{0,\mathrm{yr}}/280, 0, 1.35)$、$\mathrm{C}_4$ 草本を差し引いた木本被覆割合 $f_{\mathrm{wood}} = \operatorname{clamp}(1 - 0.85 f_{\mathrm{C4}}, 0.12, 1.0)$、および形成層木部細胞分裂の熱的森林限界（$A_{0,\mathrm{yr}} \approx 102\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$）の積で定まり、1 年時定数 EMA で更新する：
+**5. 利用可能水収支指数・樹冠閉鎖度・木本割合および熱的森林限界による潜在樹高 $h_c$（Kempes et al., 2011; Körner, 2012; Paulsen & Körner, 2014）**：潜在樹高は、維管束水輸送を支える水収支余裕度（湿潤指数 $\mathrm{MI}$：$1.30$ で飽和）、樹冠葉面積閉鎖度 $\mathrm{fAPAR}_{\max}$、年間熱的炭素供給指数 $\mathrm{PI} = \operatorname{clamp}(A_{0,\mathrm{yr}}/202, 0, 1.35)$、$\mathrm{C}_4$ 草本を差し引いた木本被覆割合 $f_{\mathrm{wood}} = \operatorname{clamp}(1 - 0.85 f_{\mathrm{C4}}, 0.12, 1.0)$、および形成層木部細胞分裂の生育期積算生産量・期間森林限界ゲート（$\sigma(0.167(A_{0,\mathrm{yr}} - 80.0))\,\sigma(20.0(f_{\mathrm{gsl}} - 0.30))$）の積で定まり、1 年時定数 EMA で更新する：
 
 $$
 \begin{aligned}
-\mathrm{MI} &= \operatorname{clamp}\!\left(\frac{P_{\mathrm{yr}}}{\max(\mathrm{PET}_{\mathrm{yr}},\ 50.0)},\ 0,\ 1.30\right), \qquad \mathrm{PI} = \operatorname{clamp}\!\left(\frac{A_{0,\mathrm{yr}}}{280.0},\ 0,\ 1.35\right), \\
+\mathrm{MI} &= \operatorname{clamp}\!\left(\frac{P_{\mathrm{yr}}}{\max(\mathrm{PET}_{\mathrm{yr}},\ 50.0)},\ 0,\ 1.30\right), \qquad \mathrm{PI} = \operatorname{clamp}\!\left(\frac{A_{0,\mathrm{yr}}}{202.0},\ 0,\ 1.35\right), \\
 f_{\mathrm{wood}} &= \operatorname{clamp}\!\big(1 - 0.85\,f_{\mathrm{C4}},\ 0.12,\ 1.0\big), \\
-h_{c,\mathrm{tgt}} &= \operatorname{clamp}\!\Big(38.0\,\left(\frac{\mathrm{MI}}{1.25}\right)^{0.75}\,\mathrm{fAPAR}_{\max}^{0.90}\,\mathrm{PI}^{0.35}\,f_{\mathrm{wood}}\,\sigma\big(0.12(A_{0,\mathrm{yr}} - 102.0)\big),\ 0.05,\ 40.0\Big)\ [\mathrm{m}]
+h_{c,\mathrm{tgt}} &= \operatorname{clamp}\!\Big(38.0\,\left(\frac{\mathrm{MI}}{1.25}\right)^{0.75}\,\mathrm{fAPAR}_{\max}^{0.90}\,\mathrm{PI}^{0.35}\,f_{\mathrm{wood}}\,\sigma\big(0.167(A_{0,\mathrm{yr}} - 80.0)\big)\,\sigma\big(20.0(f_{\mathrm{gsl}} - 0.30)\big),\ 0.05,\ 40.0\Big)\ [\mathrm{m}]
 \end{aligned} \tag{7.31}
 $$
 

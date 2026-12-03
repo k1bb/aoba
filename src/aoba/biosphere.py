@@ -1697,12 +1697,12 @@ def update_daily_lai_root_height(
 
     # 5. Potential canopy height h_c [m] from vascular hydraulic balance (Kempes et al., 2011, Eqs. 2-5),
     #    canopy closure fAPAR_max, woody-vs-C4 herbaceous partition (1 - 0.85 * f_c4), and universal
-    #    thermal xylogenesis treeline (Körner, 2012, Ch. 3; Paulsen & Körner, 2014: A_0 >= ~112 mol C m^-2 yr^-1).
+    #    growing-season thermal & duration treeline (Körner, 2012, Ch. 3; Paulsen & Körner, 2014).
     #    AOBA Formulation Eq. (7.31).
     moisture_idx = torch.clamp(bio.ema_ann_precip / torch.clamp(bio.ema_ann_pet, min=50.0), 0.0, 1.30)
     prod_idx = torch.clamp(a0_yr / 202.0, 0.0, 1.35)
     woody_fac = torch.clamp(1.0 - 0.85 * bio.f_c4, 0.12, 1.0)
-    treeline_th = torch.sigmoid(0.167 * (a0_yr - 73.5))
+    treeline_th = torch.sigmoid(0.167 * (a0_yr - 80.0)) * torch.sigmoid(20.0 * (f_gsl - 0.30))
     hc_target = torch.clamp(
         38.0
         * torch.pow(moisture_idx / 1.25, 0.75)

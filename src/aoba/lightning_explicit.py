@@ -65,13 +65,13 @@ RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^
 E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
-Q_CHARGE_PER_FLASH_C: float = 15.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
+Q_CHARGE_PER_FLASH_C: float = 20.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 4.5e-14     # Peak charge separated per rebounding graupel-ice collision (45 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 0.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
-W_CHARGE_HALF_REF_MS: float = 1.6       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
+W_CHARGE_HALF_REF_MS: float = 2.4       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
-Z_CG_CHANNEL_MAX_M: float = 5000.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
+Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
 RHO_CLOUD_ICE: float = 500.0            # Effective bulk crystal density for cloud ice diameter diagnostic [kg m^-3]
 Q_CHG_CLAMP_C_M3: float = 3.0e-9        # Physical upper bound on per-species bulk space charge density (3 nC m^-3; Stolzenburg et al., 1998) [C m^-3]
 
@@ -548,7 +548,7 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35), 0.8), 3.8)
+    w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35), 1.0), 5.0)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
     w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
     dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate * w_gate  # [C per collision]
@@ -622,7 +622,7 @@ def step_explicit_bulk_lightning_and_lnox(
     # CG discharge criterion: breakdown channel reaches below Z_CG_CHANNEL_MAX_M AGL or strong surface E_z
     low_channel = in_channel & (z_agl <= Z_CG_CHANNEL_MAX_M)
     sfc_ez_ratio = torch.abs(e_z[0]) / torch.clamp(e_crit[0], min=1.0)
-    is_cg_sub = (low_channel.any(dim=0)) | (triggered.squeeze(0) & (sfc_ez_ratio >= 0.15))  # [nc, ny, nx]
+    is_cg_sub = (low_channel.any(dim=0)) | (triggered.squeeze(0) & (sfc_ez_ratio >= 0.08))  # [nc, ny, nx]
     is_cg_dom = is_cg_sub.any(dim=(-2, -1)).view(1, nc, 1, 1)
 
     # Neutralize fraction f_neut inside discharge channel; for pure IC discharges (not grounded),
