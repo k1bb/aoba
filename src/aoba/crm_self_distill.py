@@ -100,7 +100,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 8  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 9  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -406,10 +406,10 @@ def apply_exact_conservation_closure(
     # Convert [N, 8, nz] -> [nz, N] per field (contiguous for MPS backward kernels)
     rp = raw_prof.permute(1, 2, 0).contiguous()  # [8, nz, N]
     # Universal thermodynamic convective envelope s_conv(exner) in [0, 1]:
-    # 1.0 throughout the troposphere (p >= 210 hPa, exner >= 0.64), tapering smoothly via C^1 quadratic
-    # ramp across the tropical anvil zone to 0.0 at/above the 90 hPa tropopause cold point (exner <= 0.50)
+    # 1.0 throughout the troposphere (p >= 148 hPa, exner >= 0.58), tapering smoothly via C^1 quadratic
+    # ramp across the TTL anvil/overshooting zone to 0.0 at/above ~57 hPa (exner <= 0.44)
     # so the stratosphere & mesosphere obey pure host dynamics + radiation + O3 + GWD with zero ML drift.
-    s_lin = torch.clamp((exner - 0.50) / 0.14, min=0.0, max=1.0)
+    s_lin = torch.clamp((exner - 0.44) / 0.14, min=0.0, max=1.0)
     s_conv = s_lin * s_lin
     in_conv = s_conv > 0.0
     ex_safe = torch.clamp(exner, min=0.005)
@@ -513,18 +513,18 @@ def apply_exact_conservation_closure(
     if int(qn_base.shape[0]) >= 2:
         dm_min = torch.minimum(dm[:-1], dm[1:])
         rho_int = 0.5 * (torch.clamp(rho_d[:-1], min=1.0e-6) + torch.clamp(rho_d[1:], min=1.0e-6))
-        m_max = torch.minimum(0.25 * dm_min, rho_int * (0.25 * dt))
+        m_max = torch.minimum(0.30 * dm_min, rho_int * (0.35 * dt))
         int_active = (s_conv[1:] > 0.0).to(dm.dtype)
         col_cape = buoy_int.amax(dim=0, keepdim=True)
         buoy_int_eff = torch.maximum(buoy_int, pbl_gate[:-1] * col_cape)
-        m_raw_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active * torch.sigmoid(rp1_s[:-1] - 3.5)
+        m_raw_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active * torch.sigmoid(rp1_s[:-1] - 2.5)
         h_nn_all = (C.CP_D * dm_min * 1.5) * w_h[:-1] * int_active * torch.tanh(rp0_s[:-1] * 0.25)
 
         th_l = t_li0 / ex_safe
-        alpha_ent = -torch.expm1(-torch.clamp(6.0e-4 * dz_c, min=0.0, max=20.0))
+        alpha_ent = -torch.expm1(-torch.clamp(1.5e-4 * dz_c, min=0.0, max=20.0))
         ex_int = 0.5 * (exner[:-1] + exner[1:])
 
-        # Non-local entraining convective plume (eps = 6e-4 m^-1) with compensating subsidence
+        # Non-local entraining convective plume (eps = 1.5e-4 m^-1) with compensating subsidence
         # and continuity cap preventing mid-air vacuuming without boundary-layer supply:
         m_prev = torch.zeros_like(qn_base[0])
         q_u = torch.zeros_like(qn_base[0])
@@ -532,7 +532,7 @@ def apply_exact_conservation_closure(
         f_q_list: list[torch.Tensor] = []
         h_flux_list: list[torch.Tensor] = []
         for k_pl in range(int(qn_base.shape[0]) - 1):
-            m_cap_k = m_prev * (1.0 + alpha_ent[k_pl]) + pbl_gate[k_pl] * m_max[k_pl]
+            m_cap_k = m_prev * (1.0 + 3.0 * alpha_ent[k_pl]) + pbl_gate[k_pl] * m_max[k_pl]
             m_up_k = torch.minimum(m_raw_all[k_pl], m_cap_k)
             m_ret = (1.0 - alpha_ent[k_pl]) * torch.minimum(m_prev, m_up_k)
             w_keep = torch.where(
@@ -611,10 +611,11 @@ def apply_exact_conservation_closure(
     q_out = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
     q_cld = torch.clamp(q_cond_tot - q_out, min=0.0)
     f_ice_nn = torch.sigmoid(f_ice_logit)
+    f_ice_gate = torch.clamp((273.15 - t_eq) / 4.0, min=0.0, max=1.0)
     f_ice = torch.where(
         t_eq <= 253.15,
         torch.ones_like(f_ice_nn),
-        (1.0 - om_eq) * f_ice_nn,
+        f_ice_gate * f_ice_nn,
     )
     qc_new = torch.where(in_conv, q_cld * (1.0 - f_ice), qc0)
     qi_new = torch.where(in_conv, q_cld * f_ice, qi0)
@@ -622,7 +623,7 @@ def apply_exact_conservation_closure(
     qn_new = torch.where(in_conv, qv_new + qc_new + qi_new, qn0)
 
     # Exact algebraic split of available precipitating mass (q_out + qp0) into suspended q_p and
-    # surface precipitation P_tot * dt >= 0 using physical dt-invariant hydrometeor sedimentation
+    # falling precipitation mass per layer using physical dt-invariant hydrometeor sedimentation
     # survival (warm rain tau0 = 1000 s, cold snow/graupel tau0 = 2800 s) modulated by strictly
     # positive column sedimentation efficiency beta_sed in [0.30, 3.32] via raw_scal[:, 0].
     qp_avail = q_out + qp0
@@ -631,7 +632,26 @@ def apply_exact_conservation_closure(
     f_susp = torch.exp(-(beta_sed * dt) * rate_sed)
     qp_conv = s_conv * f_susp * qp_avail
     qp_new = torch.where(in_conv, qp_conv, qp0)
-    p_tot_mass = (dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)).sum(dim=0)
+    p_fall = dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)
+
+    # Top-down sub-cloud precipitation evaporation & snow sublimation (Sundqvist 1988; Klemp & Wilhelmson 1978)
+    p_down = torch.zeros_like(temp_sfc)
+    dq_evap_list: list[torch.Tensor] = []
+    for k_ev in range(int(qn_base.shape[0]) - 1, -1, -1):
+        p_down = p_down + p_fall[k_ev]
+        subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
+        dq_wb_k = subsat_k / gamma_eq[k_ev]
+        rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
+        k_evap_k = 3.0e-5 * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
+        r_prec_k = torch.clamp(p_down / dt, min=0.0)
+        dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
+        dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
+        p_down = torch.clamp(p_down - dm[k_ev] * dq_evap_k, min=0.0)
+        dq_evap_list.append(dq_evap_k)
+    dq_evap = torch.stack(dq_evap_list[::-1], dim=0)
+    p_tot_mass = p_down
+    qv_new = qv_new + dq_evap
+    qn_new = qn_new + dq_evap
 
     # Subgrid cloud fraction gated smoothly by actual suspended condensate q_cld so clear/trace layers
     # never inflate tile cloud cover (preventing 2-3x Jensen LW/SW radiative smearing on 4-tile grids).
@@ -645,13 +665,13 @@ def apply_exact_conservation_closure(
     p_rain_rate = (p_tot_mass * (1.0 - f_snow)) / dt
 
     # --- 2. Exact Column Sensible Enthalpy Closure in True Temperature Space ---
-    # Exact in-situ condensation & freezing latent heating: since sum dm * q_out == P_tot*dt + dM_qp,
-    # sum dm * L_v0 * (q_cond_tot - qc0 - qi0) equals L_v0 * (P_tot*dt + dM_c + dM_i + dM_qp) identically.
-    # Crediting L_f0 * q_ice_out heats upper cold clouds where ice/snow precipitates out, while
-    # dh_net = L_f0 * (P_snow*dt - sum dm * q_ice_out) applies compensating melting cooling around ~275.5 K.
-    q_ice_out = conv_f * q_out * f_ice
+    # Exact in-situ condensation, evaporation, freezing & sublimation latent heating:
+    # since sum dm * (q_out - dq_evap) == P_tot*dt + dM_qp, column enthalpy stays exact identically.
+    q_cond_net = q_cond_tot - dq_evap
+    dq_sub_ice = dq_evap * (1.0 - om_eq)
+    q_ice_out = conv_f * q_out * f_ice - dq_sub_ice
     d_temp_lat = conv_f * (
-        C.L_V0 * (q_cond_tot - (qc0 + qi0))
+        C.L_V0 * (q_cond_net - (qc0 + qi0))
         + C.L_F0 * ((qi_new - qi0) + q_ice_out)
     ) / C.CP_D
 
@@ -1995,7 +2015,7 @@ def _compute_distill_loss(
         loss = loss + 2.0 * l_dt
     if qsat_in is not None:
         qsat2 = torch.clamp(torch.cat([qsat_in, qsat_in], dim=1), min=1.0e-5)
-        s_conv2 = torch.clamp((ex2 - 0.50) / 0.14, min=0.0, max=1.0).square()
+        s_conv2 = torch.clamp((ex2 - 0.44) / 0.14, min=0.0, max=1.0).square()
         rh_err = (qn_p2 - qn_t2) / qsat2
         l_rh = (s_conv2 * F.smooth_l1_loss(rh_err, torch.zeros_like(rh_err), beta=0.003, reduction="none")).mean()
         loss = loss + 10.0 * l_rh
