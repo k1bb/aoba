@@ -65,11 +65,11 @@ RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^
 E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
-Q_CHARGE_PER_FLASH_C: float = 13.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
+Q_CHARGE_PER_FLASH_C: float = 16.0      # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 4.5e-14     # Peak charge separated per rebounding graupel-ice collision (45 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.0             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 1.4       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.5e8        # Cloud-droplet concentration charging half-saturation scale (150 cm^-3; Avila et al., 1998; Thornton et al., 2017) [m^-3]
+NC_CHARGE_HALF_M3: float = 2.0e8        # Cloud-droplet concentration charging half-saturation scale (200 cm^-3; Avila et al., 1998; Thornton et al., 2017) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -556,7 +556,7 @@ def step_explicit_bulk_lightning_and_lnox(
     w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
     if n_c_prog is not None:
         nc_vol = torch.clamp(rho_pos * n_c_prog, min=0.0)
-        f_drop = nc_vol / (nc_vol + NC_CHARGE_HALF_M3)
+        f_drop = torch.clamp((2.0 * nc_vol) / (nc_vol + NC_CHARGE_HALF_M3), 0.0, 1.25)
     else:
         f_drop = 1.0
     dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate * w_gate * f_drop  # [C per collision]

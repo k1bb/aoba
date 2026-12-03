@@ -121,9 +121,9 @@ weathering_accel_factor = 1.0
 enable_milankovitch_orbit = false
 milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
-re_liq_um = 9.4
+re_liq_um = 9.8
 re_ice_um = 68.0
-cloud_sw_inhomog = 0.72
+cloud_sw_inhomog = 0.66
 microphysics_scheme = "six_class_2m"
 
 # --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
