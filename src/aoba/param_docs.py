@@ -10,6 +10,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "正二十面体 SCVT 球面格子の再帰分割レベル (0〜6)。N_cells = 10×4^g + 2（G3:642, G4:2562, G5:10242セル）。",
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
+    "atmos_grid_mode": {
+        "ja": "大気ホスト水平速度の配置モード: 'c' (標準 Voronoi C-grid TRiSK), 'a' (3D接デカルト A-grid + Rhie-Chow), 'ac' (Helmholtz結合 A-C グリッドスキーム)。",
+        "en": "Atmospheric host horizontal velocity grid mode: 'c' (Voronoi C-grid TRiSK), 'a' (3D tangent Cartesian A-grid + Rhie-Chow), or 'ac' (Helmholtz-coupled A-C grid scheme).",
+    },
     "nz": {
         "ja": "ホスト大気と埋め込み CRM に共通する鉛直層数 [-]。成層圏標準は 44 層、高速対流圏実験は 32 層。",
         "en": "Number of shared vertical levels [-] for host atmosphere and embedded CRM (44 for stratosphere, 32 for troposphere).",

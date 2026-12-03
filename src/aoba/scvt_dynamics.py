@@ -53,7 +53,7 @@ from aoba.vertical_grid import VerticalGrid, compute_stf_heights
 
 @dataclass
 class GlobalAtmosState:
-    """Prognostic 3D atmospheric state on the global SCVT Voronoi C-grid."""
+    """Prognostic 3D atmospheric state on the global SCVT Voronoi mesh (`c`, `a`, or `ac`)."""
 
     rho_d: torch.Tensor      # Dry air density [Nz, N_cells] [kg m^-3]
     u_edge: torch.Tensor     # Normal horizontal velocity at Voronoi edges [Nz, N_edges] [m s^-1]
@@ -70,6 +70,9 @@ class GlobalAtmosState:
     q_dust: torch.Tensor | None = None         # Total mineral dust (fine + coarse) [Nz, N_cells] [kg kg^-1]
     q_dust_fine: torch.Tensor | None = None    # Fine mineral dust (0.1-2.5 um) [Nz, N_cells] [kg kg^-1]
     q_dust_coarse: torch.Tensor | None = None  # Coarse mineral dust (2.5-10 um) [Nz, N_cells] [kg kg^-1]
+    grid_mode: str = "c"                       # Horizontal velocity staggering: "c" (C-grid), "a" (A-grid), or "ac" (A-C grid)
+    u_xyz: torch.Tensor | None = None          # 3D Cartesian tangent cell velocity [3, Nz, N_cells] [m s^-1] ("a" / "ac")
+    ac_diff_rms_t: torch.Tensor | None = None  # Latest A-C velocity difference RMS [m s^-1] (0-D tensor in "ac" mode)
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +86,7 @@ def init_global_hydrostatic_atmosphere(
     p_sl: float = 101325.0,
     moist: bool = True,
     baroclinic_pert: bool = True,
+    grid_mode: str = "c",
 ) -> GlobalAtmosState:
     """Initialize a discretely hydrostatic global atmosphere over `mesh.z_topo_smooth`.
 
@@ -177,6 +181,14 @@ def init_global_hydrostatic_atmosphere(
     theta_m = thm64.to(device=dev, dtype=dtype)
     qv = qv64.to(device=dev, dtype=dtype)
 
+    from aoba.scvt_ac_grid import normalize_atmos_grid_mode
+
+    eff_mode = normalize_atmos_grid_mode(grid_mode)
+    u_xyz = (
+        torch.zeros((3, nz, n_cells), device=dev, dtype=dtype)
+        if eff_mode in ("a", "ac")
+        else None
+    )
     return GlobalAtmosState(
         rho_d=rho_d,
         u_edge=torch.zeros((nz, n_edges), device=dev, dtype=dtype),
@@ -190,6 +202,8 @@ def init_global_hydrostatic_atmosphere(
         z_w=z_w,
         z_c=z_c,
         dz_c=dz_c,
+        grid_mode=eff_mode,
+        u_xyz=u_xyz,
     )
 
 
@@ -298,7 +312,8 @@ def apply_scvt_storm_smagorinsky(
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
     k_cap = 0.12 * (dx_min ** 2) / max(dt, 1.0)
-    if _can_use_scvt_metal(state.u_edge):
+    mode = getattr(state, "grid_mode", "c")
+    if mode == "c" and _can_use_scvt_metal(state.u_edge):
         state.q_n, state.theta_m, state.u_edge, state.w = dispatch_scvt_storm_smag_metal(
             mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, state.u_edge, state.w,
             dt, cs_scalar, cs_div, k_cap,
@@ -328,7 +343,14 @@ def apply_scvt_storm_smagorinsky(
     )
 
     # 3. Nonlinear purely-divergent momentum damping: du/dt = +K_h,div * grad(div u)
-    state.u_edge = state.u_edge + (dt * kh_dv) * ((div_c[:, c1] - div_c[:, c0]) / dc_e)
+    du_div_e = (dt * kh_dv) * ((div_c[:, c1] - div_c[:, c0]) / dc_e)
+    state.u_edge = state.u_edge + du_div_e
+    if getattr(state, "u_xyz", None) is not None and mode in ("a", "ac"):
+        from aoba.scvt_ac_grid import project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
+
+        state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, du_div_e))
+        if mode == "a":
+            state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
 
     # 4. Monotone horizontal mixing on interior vertical velocity w
     kh_w = 0.5 * (kh_sc[:-1] + kh_sc[1:])
@@ -827,11 +849,48 @@ def step_scvt_rk3_hevi(
     beta_hevi: float = 0.60,
     du_phys_edge: torch.Tensor | None = None,
     dtheta_m_phys: torch.Tensor | None = None,
+    du_phys_xyz: torch.Tensor | None = None,
+    grid_mode: str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Advance global SCVT nonhydrostatic state `(rho_d, u_edge, w, theta_m)` over `dt_dyn` [s].
+    """Advance global SCVT nonhydrostatic state over `dt_dyn` [s] in mode `'c'`, `'a'`, or `'ac'`.
 
     Returns `(uh_final, omega_z_final)` matching `(mass_new - mass_old)` for Zalesak FCT.
     """
+    raw_mode = grid_mode if grid_mode is not None else getattr(state, "grid_mode", "c")
+    if raw_mode != "c" or du_phys_xyz is not None:
+        from aoba.scvt_ac_grid import (
+            normalize_atmos_grid_mode,
+            project_xyz_to_edges,
+            step_scvt_ac_rk3_hevi,
+            step_scvt_agrid_rk3_hevi,
+        )
+
+        eff_mode = normalize_atmos_grid_mode(raw_mode)
+        if eff_mode == "a":
+            return step_scvt_agrid_rk3_hevi(
+                state,
+                mesh,
+                vgrid,
+                dt_dyn,
+                beta_hevi=beta_hevi,
+                du_phys_edge=du_phys_edge,
+                dtheta_m_phys=dtheta_m_phys,
+                du_phys_xyz=du_phys_xyz,
+            )
+        if eff_mode == "ac":
+            return step_scvt_ac_rk3_hevi(
+                state,
+                mesh,
+                vgrid,
+                dt_dyn,
+                beta_hevi=beta_hevi,
+                du_phys_edge=du_phys_edge,
+                dtheta_m_phys=dtheta_m_phys,
+                du_phys_xyz=du_phys_xyz,
+            )
+        if du_phys_edge is None and du_phys_xyz is not None:
+            du_phys_edge = project_xyz_to_edges(mesh, du_phys_xyz)
+
     if can_use_cuda_graph(state.u_edge.device) and can_use_crm_metal(state.u_edge):
         has_du = du_phys_edge is not None
         has_dth = dtheta_m_phys is not None
@@ -1215,8 +1274,13 @@ def _step_scvt_rk3_hevi_impl(
 def compute_held_suarez_forcing(
     state: GlobalAtmosState,
     mesh: SCVTMesh,
+    return_xyz: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute Held & Suarez (1994, BAMS, 75, Eqs. 1-4) `(du_edge_dt, dtheta_m_dt)`."""
+    """Compute Held & Suarez (1994, BAMS, 75, Eqs. 1-4) `(du_dt, dtheta_m_dt)`.
+
+    When `return_xyz=False` (default), returns `(du_edge_dt [Nz, N_edges], dtheta_m_dt)`.
+    When `return_xyz=True`, returns `(du_xyz_dt [3, Nz, N_cells], dtheta_m_dt)`.
+    """
     pres, exner, temp = diagnose_pressure_temperature(state.rho_d, state.theta_m, state.q_v)
     dz0 = state.z_c[0] - state.z_w[0]
     p_sfc = pres[0] + C.GRAVITY * state.rho_d[0] * (1.0 + state.q_v[0]) * dz0
@@ -1225,10 +1289,19 @@ def compute_held_suarez_forcing(
     # Boundary-layer Rayleigh drag below sigma_b = 0.7 (k_f = 1 day^-1)
     kf = 1.0 / C.SECONDS_PER_DAY
     kv_cell = kf * torch.clamp((sigma - 0.7) / (1.0 - 0.7), min=0.0)
-    c0 = mesh.cells_on_edge[:, 0]
-    c1 = mesh.cells_on_edge[:, 1]
-    kv_edge = 0.5 * (kv_cell[:, c0] + kv_cell[:, c1])
-    du_hs = -kv_edge * state.u_edge
+    if return_xyz:
+        if getattr(state, "u_xyz", None) is not None:
+            u_xyz_cur = state.u_xyz
+        else:
+            from aoba.scvt_ac_grid import reconstruct_xyz_from_edges
+
+            u_xyz_cur = reconstruct_xyz_from_edges(mesh, state.u_edge)
+        du_hs = -kv_cell.unsqueeze(0) * u_xyz_cur
+    else:
+        c0 = mesh.cells_on_edge[:, 0]
+        c1 = mesh.cells_on_edge[:, 1]
+        kv_edge = 0.5 * (kv_cell[:, c0] + kv_cell[:, c1])
+        du_hs = -kv_edge * state.u_edge
 
     # Newtonian thermal relaxation toward T_eq(lat, p) (k_a = 1/40 d^-1, k_s = 1/4 d^-1)
     lat = mesh.lat_cell.unsqueeze(0)

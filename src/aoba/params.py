@@ -370,7 +370,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
 
 # Exact section keys mapping to `AOBAConfig` and `OutputConfig`
 _GRID_KEYS: tuple[str, ...] = (
-    "glevel", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
+    "glevel", "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
     "crm_nx", "crm_ny", "crm_dx", "dt_host", "n_host_dyn_substeps", "n_crm_dyn_substeps",
     "rad_stride", "crm_col_chunk", "rad_col_chunk",
 )

@@ -969,3 +969,4 @@ def project_cell_vectors_to_edges(
     ve = 0.5 * (vec_east_cell[..., c0] + vec_east_cell[..., c1])
     vn = 0.5 * (vec_north_cell[..., c0] + vec_north_cell[..., c1])
     return ve * mesh.east_normal_edge + vn * mesh.north_normal_edge
+

@@ -74,6 +74,21 @@ from aoba.params import (
 from aoba.radiation import RadiationOutput, compute_four_band_radiation, compute_solar_zenith
 from aoba.radiation_ckd import CH4_PREIND_PPMV, N2O_PREIND_PPMV, compute_ckd_radiation
 from aoba.runtime import ensure_earth2014_data, get_data_dir, get_device, get_output_dir, synchronize_device
+from aoba.scvt_ac_grid import (
+    VALID_ATMOS_GRID_MODES,
+    add_atmos_cell_wind_increment,
+    cell_winds_to_xyz,
+    couple_ac_helmholtz,
+    ensure_atmos_grid_state,
+    get_atmos_cell_winds,
+    normalize_atmos_grid_mode,
+    project_tangent_xyz,
+    project_xyz_to_edges,
+    reconstruct_xyz_from_edges,
+    step_scvt_ac_rk3_hevi,
+    step_scvt_agrid_rk3_hevi,
+    xyz_to_cell_winds,
+)
 from aoba.scvt_dynamics import (
     GlobalAtmosState,
     compute_held_suarez_forcing,
@@ -179,6 +194,19 @@ __all__ = [
     "reconstruct_cell_winds",
     "project_cell_vectors_to_edges",
     "GlobalAtmosState",
+    "VALID_ATMOS_GRID_MODES",
+    "normalize_atmos_grid_mode",
+    "project_tangent_xyz",
+    "cell_winds_to_xyz",
+    "xyz_to_cell_winds",
+    "project_xyz_to_edges",
+    "reconstruct_xyz_from_edges",
+    "ensure_atmos_grid_state",
+    "get_atmos_cell_winds",
+    "add_atmos_cell_wind_increment",
+    "step_scvt_agrid_rk3_hevi",
+    "couple_ac_helmholtz",
+    "step_scvt_ac_rk3_hevi",
     "init_global_hydrostatic_atmosphere",
     "compute_scvt_divergence",
     "compute_scvt_vorticity",

@@ -6,6 +6,7 @@
 # --- Horizontal, Vertical & Subgrid CRM Mesh Settings ---
 [grid]
 glevel = 5
+atmos_grid_mode = "c"
 nz = 44
 z_top = 48000.0
 dz_min = 60.0

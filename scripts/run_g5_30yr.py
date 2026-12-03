@@ -57,6 +57,14 @@ from aoba.runtime import (
     get_output_dir,
     synchronize_device,
 )
+from aoba.scvt_ac_grid import (
+    VALID_ATMOS_GRID_MODES,
+    cell_winds_to_xyz,
+    ensure_atmos_grid_state,
+    get_atmos_cell_winds,
+    normalize_atmos_grid_mode,
+    project_tangent_xyz,
+)
 from aoba.scvt_mesh import reconstruct_cell_winds
 from aoba.surface import SURF_LAND, SURF_OCEAN, compute_surface_albedos
 from aoba.thermodynamics import diagnose_pressure_temperature
@@ -217,6 +225,7 @@ def _inspect_nonfinite_state(model: AOBAState) -> list[str]:
         ("atmos.rho_d", model.atmos.rho_d),
         ("atmos.theta_m", model.atmos.theta_m),
         ("atmos.u_edge", model.atmos.u_edge),
+        ("atmos.u_xyz", getattr(model.atmos, "u_xyz", None)),
         ("atmos.w", model.atmos.w),
         ("atmos.q_n", model.atmos.q_n),
         ("crm.rho_d", model.crm.rho_d),
@@ -611,7 +620,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ocn_z_c": model.ogcm.z_c.detach().cpu() if model.ogcm is not None else None,
                 "ocn_wet0": model.ogcm.wet_c[0].detach().cpu() if model.ogcm is not None else None,
             }
-        )(*__import__("aoba.scvt_mesh", fromlist=["reconstruct_cell_winds"]).reconstruct_cell_winds(model.mesh, model.atmos.u_edge)),
+        )(*get_atmos_cell_winds(model.mesh, model.atmos)),
         "rad_cache": {
             **{
                 k: v.detach().cpu()
@@ -1011,6 +1020,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     if not needs_atm_remap:
         for k, v in ck_atmos.__dict__.items():
             setattr(model.atmos, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+        ensure_atmos_grid_state(model.mesh, model.atmos, getattr(model.cfg, "atmos_grid_mode", "c"))
         for k, v in ck_crm.__dict__.items():
             setattr(model.crm, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
         model.rad_cache = {
@@ -1081,7 +1091,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         else:
             model.atmos.q_p = torch.zeros_like(qp_n, device=device) if needs_vremap else qp_n.to(device=device)
 
-        # Host edge winds: either direct edge vertical remap or cell-vector remap -> edge projection
+        # Host winds (`u_edge` and optional 3D tangent `u_xyz`): direct vertical remap or cell-vector remap
+        target_atm_mode = normalize_atmos_grid_mode(getattr(model.cfg, "atmos_grid_mode", "c"))
         if not needs_hremap:
             if needs_vremap:
                 c0 = model.mesh.cells_on_edge[:, 0].cpu()
@@ -1091,8 +1102,22 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 ue_interp = _interp_vertical_batch(ze_old, ck_atmos.u_edge.cpu(), ze_new)
                 taper_e = torch.exp(-torch.clamp(ze_new - ze_old[-1:], min=0.0) / 12000.0)
                 model.atmos.u_edge = (ue_interp * taper_e).to(device=device)
+                if getattr(ck_atmos, "u_xyz", None) is not None and target_atm_mode in ("a", "ac"):
+                    taper_c = torch.exp(-torch.clamp(z_new_c - z_old_c[-1:], min=0.0) / 12000.0)
+                    ux_old = ck_atmos.u_xyz.cpu()
+                    ux_new = torch.stack(
+                        [_interp_vertical_batch(z_old_c, ux_old[d], z_new_c) * taper_c for d in range(3)],
+                        dim=0,
+                    ).to(device=device)
+                    model.atmos.u_xyz = project_tangent_xyz(model.mesh, ux_new)
+                else:
+                    model.atmos.u_xyz = None
             else:
                 model.atmos.u_edge = ck_atmos.u_edge.to(device=device)
+                if getattr(ck_atmos, "u_xyz", None) is not None and target_atm_mode in ("a", "ac"):
+                    model.atmos.u_xyz = ck_atmos.u_xyz.to(device=device)
+                else:
+                    model.atmos.u_xyz = None
         else:
             from aoba.scvt_mesh import build_scvt_mesh, project_cell_vectors_to_edges, reconstruct_cell_winds
 
@@ -1102,13 +1127,18 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 if old_atm_mesh_rebuilt is None:
                     g_old = _infer_glevel_from_ncells(nc_old)
                     old_atm_mesh_rebuilt = build_scvt_mesh(g_old, use_earth2014=False, device=torch.device("cpu"))
-                u_c_old, v_c_old = reconstruct_cell_winds(old_atm_mesh_rebuilt, ck_atmos.u_edge.cpu())
+                u_c_old, v_c_old = get_atmos_cell_winds(old_atm_mesh_rebuilt, ck_atmos)
             u_c_h = u_c_old.cpu().index_select(1, atm_h_idx)
             v_c_h = v_c_old.cpu().index_select(1, atm_h_idx)
             taper_c = torch.exp(-torch.clamp(z_new_c - z_old_c_h[-1:], min=0.0) / 12000.0)
             u_c_new = (_interp_vertical_batch(z_old_c_h, u_c_h, z_new_c) * taper_c).to(device=device)
             v_c_new = (_interp_vertical_batch(z_old_c_h, v_c_h, z_new_c) * taper_c).to(device=device)
             model.atmos.u_edge = project_cell_vectors_to_edges(model.mesh, u_c_new, v_c_new)
+            if target_atm_mode in ("a", "ac"):
+                model.atmos.u_xyz = cell_winds_to_xyz(model.mesh, u_c_new, v_c_new)
+            else:
+                model.atmos.u_xyz = None
+        ensure_atmos_grid_state(model.mesh, model.atmos, target_atm_mode)
 
         if needs_hremap:
             model.atmos.w = torch.zeros_like(model.atmos.w)
@@ -2698,18 +2728,17 @@ def _write_live_preview_atomic(
     iwp_gm2 = (model.crm.rho_d * torch.clamp(model.crm.q_i, min=0.0) * dz_c4).sum(dim=0).mean(dim=(-2, -1)) * 1.0e3
 
     # Lowest-layer wind vector (u10_u, u10_v) & speed [m s^-1] + significant wave height H_s [m]
-    u10_u_t, u10_v_t = reconstruct_cell_winds(mesh, model.atmos.u_edge[0:1])
-    u10_u = u10_u_t[0]
-    u10_v = u10_v_t[0]
+    u_prev_all, v_prev_all = get_atmos_cell_winds(mesh, model.atmos)
+    u10_u = u_prev_all[0]
+    u10_v = v_prev_all[0]
     u10_ms = torch.sqrt(torch.clamp(u10_u * u10_u + u10_v * u10_v, min=0.0))
     # Upper-tropospheric jet stream / westerlies (~250 hPa / ~10 km)
     k_jet = getattr(mesh, "_live_preview_k_jet", None)
     if k_jet is None:
         k_jet = int(torch.argmin(torch.abs(model.vgrid.zeta_c - 10000.0)).item())
         mesh._live_preview_k_jet = k_jet
-    u250_u_t, u250_v_t = reconstruct_cell_winds(mesh, model.atmos.u_edge[k_jet : k_jet + 1])
-    u250_u = u250_u_t[0]
-    u250_v = u250_v_t[0]
+    u250_u = u_prev_all[k_jet]
+    u250_v = v_prev_all[k_jet]
     if getattr(model, "ocean_waves", None) is not None and getattr(model.ocean_waves, "hs_m", None) is not None:
         hs_raw = model.ocean_waves.hs_m
         if hs_raw.shape[0] == mesh.n_cells:
@@ -3103,6 +3132,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-year AOBA climate integration (TOML-configurable Zarr v3 output)")
     parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file")
     parser.add_argument("--glevel", type=int, default=None)
+    parser.add_argument(
+        "--atmos-grid-mode",
+        "--grid-mode",
+        dest="atmos_grid_mode",
+        type=str,
+        default=None,
+        choices=VALID_ATMOS_GRID_MODES,
+        help="Override [grid].atmos_grid_mode ('c', 'a', or 'ac')",
+    )
     parser.add_argument("--years", type=int, default=None)
     parser.add_argument("--days-per-year", type=float, default=None)
     parser.add_argument("--co2-ppmv", type=float, default=None)
@@ -3152,6 +3190,8 @@ def main() -> None:
 
     if args.glevel is not None:
         cfg.glevel = args.glevel
+    if args.atmos_grid_mode is not None:
+        cfg.atmos_grid_mode = normalize_atmos_grid_mode(args.atmos_grid_mode)
     if args.co2_ppmv is not None:
         cfg.co2_ppmv = args.co2_ppmv
         if args.co2_mode is None:
@@ -3818,7 +3858,7 @@ def main() -> None:
                     hf_buf_2d["precip_mm_day"].append((hf_precip_sum * inv_hf).detach())
                     hf_buf_2d["olr"].append((hf_olr_sum * inv_hf).detach())
                     hf_buf_2d["t2_k"].append((hf_t2_sum * inv_hf).detach())
-                    u_hf_full, v_hf_full = reconstruct_cell_winds(model.mesh, model.atmos.u_edge)
+                    u_hf_full, v_hf_full = get_atmos_cell_winds(model.mesh, model.atmos)
                     _, _, t_hf_full = diagnose_pressure_temperature(
                         model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v
                     )
@@ -4029,7 +4069,7 @@ def main() -> None:
                         sample["h_ice"] = model.icesheet.h_ice
                         sample["z_topo_dyn"] = model.mesh.z_topo
                 if out_cfg.monthly_mean_include_3d:
-                    u_c, v_c = reconstruct_cell_winds(model.mesh, model.atmos.u_edge)
+                    u_c, v_c = get_atmos_cell_winds(model.mesh, model.atmos)
                     pres_c, _, temp_c = diagnose_pressure_temperature(model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v)
                     sample.update({
                         "temp": temp_c,

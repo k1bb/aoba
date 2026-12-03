@@ -341,6 +341,12 @@ def remap_atmosphere_and_crm_vertical(
 
     c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
     atmos.u_edge = _interp_vertical_1d(0.5 * (z_c_old[:, c0] + z_c_old[:, c1]), atmos.u_edge, 0.5 * (z_c_new[:, c0] + z_c_new[:, c1]))
+    if getattr(atmos, "u_xyz", None) is not None:
+        from aoba.scvt_ac_grid import project_tangent_xyz
+
+        u_xyz_perm = atmos.u_xyz.permute(1, 2, 0).contiguous()  # [nz, nc, 3]
+        u_xyz_rem = _interp_vertical_1d(z_c_old, u_xyz_perm, z_c_new).permute(2, 0, 1).contiguous()
+        atmos.u_xyz = project_tangent_xyz(mesh, u_xyz_rem)
     atmos.w = torch.zeros_like(atmos.w)
     atmos.z_w = z_w_new
     atmos.z_c = z_c_new

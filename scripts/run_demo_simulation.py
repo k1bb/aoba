@@ -69,7 +69,7 @@ from aoba.coupled_model import (
 from aoba.crm import CRMState
 from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray
 from aoba.runtime import get_output_dir
-from aoba.scvt_mesh import reconstruct_cell_winds
+from aoba.scvt_ac_grid import VALID_ATMOS_GRID_MODES, get_atmos_cell_winds, normalize_atmos_grid_mode
 from aoba.surface import MC_SEAICE_CRIT, SURF_LAND, SURF_OCEAN, compute_surface_albedos
 from aoba.thermodynamics import diagnose_pressure_temperature
 from aoba.turbulence import TKE_MIN
@@ -108,7 +108,17 @@ def main() -> None:
     parser.add_argument("--annual-days", type=int, default=365)
     parser.add_argument("--post-days", type=int, default=30)
     parser.add_argument("--sp-steps", type=int, default=40)
+    parser.add_argument(
+        "--atmos-grid-mode",
+        "--grid-mode",
+        dest="atmos_grid_mode",
+        type=str,
+        default="c",
+        choices=VALID_ATMOS_GRID_MODES,
+        help="Atmospheric host grid mode: 'c' (Voronoi C-grid), 'a' (3D Cartesian A-grid), or 'ac' (Helmholtz-coupled A-C grid).",
+    )
     args = parser.parse_args()
+    grid_mode = normalize_atmos_grid_mode(args.atmos_grid_mode)
 
     torch.set_num_threads(2)
     out_dir = get_output_dir()
@@ -126,6 +136,7 @@ def main() -> None:
 
     cfg = AOBAConfig(
         glevel=3,
+        atmos_grid_mode=grid_mode,
         nz=32,
         dt_host=dt_host,
         n_host_dyn_substeps=2,
@@ -280,7 +291,7 @@ def main() -> None:
 
                 # Sample 6-hourly (4x/day) for diurnal-unbiased 3D & 2D seasonal means
                 if s % 12 == 0:
-                    u_c, v_c = reconstruct_cell_winds(model.mesh, model.atmos.u_edge)
+                    u_c, v_c = get_atmos_cell_winds(model.mesh, model.atmos)
                     w_c = 0.5 * (model.atmos.w[:-1] + model.atmos.w[1:])
                     qcond = model.atmos.q_c + model.atmos.q_i
                     t_sfc_map = torch.where(
@@ -479,6 +490,7 @@ def main() -> None:
     t_sp0 = time.time()
     cfg_sp = AOBAConfig(
         glevel=3,
+        atmos_grid_mode=grid_mode,
         nz=32,
         crm_nx=8,
         crm_ny=8,
@@ -496,6 +508,9 @@ def main() -> None:
 
     for attr in ("rho_d", "u_edge", "w", "theta_m", "q_n", "q_p", "q_v", "q_c", "q_i"):
         setattr(model_sp.atmos, attr, getattr(model.atmos, attr).to(dev_sp).clone())
+    model_sp.atmos.grid_mode = getattr(model.atmos, "grid_mode", grid_mode)
+    if getattr(model.atmos, "u_xyz", None) is not None:
+        model_sp.atmos.u_xyz = model.atmos.u_xyz.to(dev_sp).clone()
     for attr in model.sfc.__dataclass_fields__:
         if attr == "bio":
             continue
@@ -510,7 +525,7 @@ def main() -> None:
     model_sp.ocn.t_sub_ml = model.ocn.t_sub_ml.to(dev_sp).clone()
     model_sp.ocn.w_ekman = model.ocn.w_ekman.to(dev_sp).clone()
 
-    u_sp0, v_sp0 = reconstruct_cell_winds(model_sp.mesh, model_sp.atmos.u_edge)
+    u_sp0, v_sp0 = get_atmos_cell_winds(model_sp.mesh, model_sp.atmos)
     shape4 = (nz, nc, 8, 8)
     gen = torch.Generator(device="cpu")
     gen.manual_seed(2026)
