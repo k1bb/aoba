@@ -315,6 +315,10 @@ def apply_scvt_storm_smagorinsky(
         setattr(mesh, "_dc_edge_min_m", dx_min)
     k_cap = 0.12 * (dx_min ** 2) / max(dt, 1.0)
     mode = getattr(state, "grid_mode", "c")
+    if mode == "a" and getattr(state, "u_xyz", None) is not None:
+        from aoba.scvt_ac_grid import project_xyz_to_edges
+
+        state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
     used_metal = _can_use_scvt_metal(state.u_edge)
     if used_metal:
         u_old = state.u_edge

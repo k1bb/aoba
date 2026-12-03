@@ -11,8 +11,9 @@ with full single-source Metal (`mps`) and CUDA (`cuda` + CUDA Graphs) GPU accele
 2. ``"a"`` — Collocated cell-centered 3D Earth-centered tangent Cartesian A-grid velocity
    ``u_xyz [3, Nz, N_cells]`` (`u_xyz . r_cell == 0`, pole-singularity-free `Tomita & Satoh, 2004`)
    with `Peixoto & Barros (2013)` metric-exact `2x2` least-squares edge-to-cell vector
-   reconstruction (`recon_w_xyz`, eliminating pentagon grid imprinting to machine precision) and
-   compact `Rhie & Chow (1983)` / `Ullrich et al. (2017)` edge pressure-gradient damping.
+   reconstruction (`recon_w_xyz`, eliminating pentagon grid imprinting to machine precision),
+   compact `Rhie & Chow (1983)` / `Ullrich et al. (2017)` edge pressure-gradient damping, and
+   metric-exact `ker(P)` checkerboard filtering.
 3. ``"ac"`` — **Helmholtz-Coupled A–C Grid Scheme** (`Lin & Rood, 1997`; `Adcroft, Hill, &
    Marshall, 1999`; `Randall, 1994`; `McGregor, 2005`; `Thuburn & Cotter, 2012`; `Weller et al.,
    2012`; `Eldred et al., 2018`) with all single-grid workarounds stripped away:
@@ -26,17 +27,15 @@ with full single-source Metal (`mps`) and CUDA (`cuda` + CUDA Graphs) GPU accele
      sponge attenuation `alpha_k = 1 / (1 + dt_ac * sponge_c[k])`, ``"ac"`` runs the identical
      register-resident C-grid `scvt_fast_acoustic_metal` loop for `(m, Thm, u_edge, w)` and
      advances `u_xyz` across all `n_ac` acoustic substeps in a single fused GPU kernel launch.
-   - **Split Non-Redundant Scale-Selective Dissipation**: C-grid carries purely divergent damping
-     (`grad_div`, `grad_lap2_div`) with zero rotational vector-Laplacian damping, while A-grid
-     carries purely 4th-order tangent biharmonic damping with zero redundant divergence viscosity.
-   - **Pure Two-Term Eigenvalue-Matched Hodge-Helmholtz Coupling**:
+   - **Scale-Selective Dissipation**: C-grid carries divergent damping (`grad_div`, `grad_lap2_div`)
+     plus 4th-order TRiSK-free vector hyperviscosity (`lap4_u`), while A-grid carries 4th-order
+     tangent biharmonic damping plus reconstructed divergence viscosity and `ker(P)` filtering.
+   - **Two-Term Eigenvalue-Matched Hodge-Helmholtz Coupling**:
      * A -> C rotational filter ``du_C = -gamma_rot * dx_min^2 * (d_zeta[v1] - d_zeta[v0]) / dv_e``
-       (`gamma_rot = 0.04`, monotone non-oscillatory amplification `+0.19` for `lambda_max ~ 20.25`)
-       satisfies ``div_scvt(du_C) == 0`` identically around every pentagon and hexagon, eliminating
-       `Weller et al. (2012)`'s dual-triangle computational Rossby branch without touching divergence.
+       (`gamma_rot = 0.04`) satisfies ``div_scvt(du_C) == 0`` identically around every pentagon and
+       hexagon, eliminating `Weller et al. (2012)`'s dual-triangle computational Rossby branch.
      * C -> A divergent filter ``dU_A = +gamma_div * dx_min^2 * R_exact(grad_e(div_A - div_C))``
-       (`gamma_div = 0.12`, monotone amplification `+0.34`) locks A-grid divergence to C-grid's
-       checkerboard-free divergence with zero spurious synoptic Perot nudging.
+       (`gamma_div = 0.12`) locks A-grid divergence to C-grid's checkerboard-free divergence.
 """
 
 from __future__ import annotations
@@ -49,6 +48,7 @@ from aoba import constants as C
 from aoba.kernels import (
     can_use_crm_metal,
     can_use_elem_metal,
+    dispatch_meso_mol_diff_xyz_metal,
     dispatch_scvt_ac_rk3_stage_prep_metal,
     dispatch_scvt_ac_stage_u_xyz_metal,
     dispatch_scvt_agrid_biharm_metal,
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
 
 
 VALID_ATMOS_GRID_MODES: tuple[str, ...] = ("c", "a", "ac")
+ALPHA_NULLSPACE_AGRID: float = 0.15
 
 
 def normalize_atmos_grid_mode(mode: str | None) -> str:
@@ -111,23 +112,26 @@ def _can_use_hevi_gpu(t: torch.Tensor) -> bool:
 # ---------------------------------------------------------------------------
 # 1. Singularity-Free 3D Tangent Basis & Metric-Exact Least-Squares Operators
 # ---------------------------------------------------------------------------
-def _ensure_scvt_agrid_cache(
+def _ensure_scvt_agrid_cpu64(
     mesh: SCVTMesh,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build & cache `(e_east_cell, e_north_cell, r_cell, n_xyz_edge, recon_w_xyz)` on `mesh`."""
-    dev = mesh.xyz_cell.device
-    dtype = mesh.xyz_cell.dtype
-    cache_key = (dev, dtype, int(mesh.xyz_cell.data_ptr()))
-    cached = getattr(mesh, "_agrid_basis_cache", None)
-    if cached is not None and cached[0] == cache_key and len(cached) == 6:
-        return cached[1], cached[2], cached[3], cached[4], cached[5]
+    """Build & cache exact CPU float64 `(e_east_cell, e_north_cell, r_cell, n_xyz_edge, recon_w_xyz)`.
 
-    r_cell = mesh.xyz_cell.transpose(0, 1).to(device=dev, dtype=dtype).contiguous()
-    r_norm = torch.clamp(torch.sqrt((r_cell * r_cell).sum(dim=0, keepdim=True)), min=1.0e-12)
+    Always transfers `.detach().cpu()` BEFORE `.to(torch.float64)` so Apple Silicon MPS backends
+    (which lack native `float64`) never perform cross-dtype MPS->CPU DMA casts.
+    """
+    sig = (int(mesh.n_cells), int(mesh.n_edges))
+    cached64 = getattr(mesh, "_agrid_basis_cpu64", None)
+    if cached64 is not None and cached64[0] == sig and len(cached64) == 6:
+        return cached64[1], cached64[2], cached64[3], cached64[4], cached64[5]
+
+    xyz_c64 = mesh.xyz_cell.detach().cpu().to(torch.float64)
+    r_cell = xyz_c64.transpose(0, 1).contiguous()
+    r_norm = torch.clamp(torch.sqrt((r_cell * r_cell).sum(dim=0, keepdim=True)), min=1.0e-15)
     r_cell = (r_cell / r_norm).contiguous()
 
-    lon_c = mesh.lon_cell.to(device=dev, dtype=dtype)
-    lat_c = mesh.lat_cell.to(device=dev, dtype=dtype)
+    lon_c = mesh.lon_cell.detach().cpu().to(torch.float64)
+    lat_c = mesh.lat_cell.detach().cpu().to(torch.float64)
     sin_lon_c, cos_lon_c = torch.sin(lon_c), torch.cos(lon_c)
     sin_lat_c, cos_lat_c = torch.sin(lat_c), torch.cos(lat_c)
 
@@ -140,23 +144,24 @@ def _ensure_scvt_agrid_cache(
         dim=0,
     ).contiguous()
 
-    lon_e = mesh.lon_edge.to(device=dev, dtype=dtype)
-    lat_e = mesh.lat_edge.to(device=dev, dtype=dtype)
+    lon_e = mesh.lon_edge.detach().cpu().to(torch.float64)
+    lat_e = mesh.lat_edge.detach().cpu().to(torch.float64)
     sin_lon_e, cos_lon_e = torch.sin(lon_e), torch.cos(lon_e)
     sin_lat_e, cos_lat_e = torch.sin(lat_e), torch.cos(lat_e)
     e_east_e = torch.stack([-sin_lon_e, cos_lon_e, torch.zeros_like(lon_e)], dim=0)
     e_north_e = torch.stack([-sin_lat_e * cos_lon_e, -sin_lat_e * sin_lon_e, cos_lat_e], dim=0)
 
-    en_e = mesh.east_normal_edge.to(device=dev, dtype=dtype).unsqueeze(0)
-    nn_e = mesh.north_normal_edge.to(device=dev, dtype=dtype).unsqueeze(0)
+    en_e = mesh.east_normal_edge.detach().cpu().to(torch.float64).unsqueeze(0)
+    nn_e = mesh.north_normal_edge.detach().cpu().to(torch.float64).unsqueeze(0)
     n_raw = en_e * e_east_e + nn_e * e_north_e
-    n_norm = torch.clamp(torch.sqrt((n_raw * n_raw).sum(dim=0, keepdim=True)), min=1.0e-12)
+    n_norm = torch.clamp(torch.sqrt((n_raw * n_raw).sum(dim=0, keepdim=True)), min=1.0e-15)
     n_xyz_edge = (n_raw / n_norm).contiguous()
 
-    idx = mesh.edges_on_cell
-    active = (mesh.edge_sign_on_cell != 0.0).to(device=dev, dtype=dtype)
-    area_e_ce = mesh.area_edge.to(device=dev, dtype=dtype)[idx]
-    area_c_col = torch.clamp(mesh.area_cell.to(device=dev, dtype=dtype).unsqueeze(-1), min=1.0)
+    idx = mesh.edges_on_cell.detach().cpu().to(torch.int64)
+    esgn64 = mesh.edge_sign_on_cell.detach().cpu().to(torch.float64)
+    active = (esgn64 != 0.0).to(torch.float64)
+    area_e_ce = mesh.area_edge.detach().cpu().to(torch.float64)[idx]
+    area_c_col = torch.clamp(mesh.area_cell.detach().cpu().to(torch.float64).unsqueeze(-1), min=1.0)
     w_raw = active * (area_e_ce / area_c_col)
 
     n_ce = n_xyz_edge[:, idx]
@@ -166,7 +171,7 @@ def _ensure_scvt_agrid_cache(
     m11 = (w_raw * alpha * alpha).sum(dim=-1)
     m12 = (w_raw * alpha * beta).sum(dim=-1)
     m22 = (w_raw * beta * beta).sum(dim=-1)
-    det = torch.clamp(m11 * m22 - m12 * m12, min=1.0e-12)
+    det = torch.clamp(m11 * m22 - m12 * m12, min=1.0e-15)
     inv11 = (m22 / det).unsqueeze(-1)
     inv12 = (-m12 / det).unsqueeze(-1)
     inv22 = (m11 / det).unsqueeze(-1)
@@ -177,6 +182,32 @@ def _ensure_scvt_agrid_cache(
         c_east.unsqueeze(0) * e_east_cell.unsqueeze(-1)
         + c_north.unsqueeze(0) * e_north_cell.unsqueeze(-1)
     ).contiguous()
+
+    setattr(
+        mesh,
+        "_agrid_basis_cpu64",
+        (sig, e_east_cell, e_north_cell, r_cell, n_xyz_edge, recon_w_xyz),
+    )
+    return e_east_cell, e_north_cell, r_cell, n_xyz_edge, recon_w_xyz
+
+
+def _ensure_scvt_agrid_cache(
+    mesh: SCVTMesh,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build & cache `(e_east_cell, e_north_cell, r_cell, n_xyz_edge, recon_w_xyz)` on `mesh`."""
+    dev = mesh.xyz_cell.device
+    dtype = mesh.xyz_cell.dtype
+    cache_key = (dev.type, dev.index or 0, dtype, int(mesh.n_cells), int(mesh.n_edges))
+    cached = getattr(mesh, "_agrid_basis_cache", None)
+    if cached is not None and cached[0] == cache_key and len(cached) == 6:
+        return cached[1], cached[2], cached[3], cached[4], cached[5]
+
+    ee64, en64, rc64, ne64, rw64 = _ensure_scvt_agrid_cpu64(mesh)
+    e_east_cell = ee64.to(dtype=dtype).to(device=dev).contiguous()
+    e_north_cell = en64.to(dtype=dtype).to(device=dev).contiguous()
+    r_cell = rc64.to(dtype=dtype).to(device=dev).contiguous()
+    n_xyz_edge = ne64.to(dtype=dtype).to(device=dev).contiguous()
+    recon_w_xyz = rw64.to(dtype=dtype).to(device=dev).contiguous()
 
     setattr(
         mesh,
@@ -257,6 +288,23 @@ def reconstruct_xyz_from_edges(mesh: SCVTMesh, u_edge: torch.Tensor) -> torch.Te
     while rw.ndim < u_ce.ndim + 1:
         rw = rw.unsqueeze(1)
     return (u_ce.unsqueeze(0) * rw).sum(dim=-1)
+
+
+def _damp_agrid_checkerboard_nullspace(
+    mesh: SCVTMesh,
+    u_xyz: torch.Tensor,
+    alpha: float = ALPHA_NULLSPACE_AGRID,
+) -> torch.Tensor:
+    """Damp the cell-centered `ker(P)` checkerboard nullspace `u_xyz - R_exact(P(u_xyz))`.
+
+    Because `R_exact(P(U)) == U` to machine precision (`< 1e-13`) on all solid-body and smooth
+    synoptic winds (`Peixoto & Barros, 2013`), `U - R_exact(P(U))` vanishes on resolved scales
+    while selectively removing `2*dx` cell-centered checkerboard noise invisible to edge fluxes.
+    """
+    if alpha <= 0.0:
+        return project_tangent_xyz(mesh, u_xyz)
+    u_rec = reconstruct_xyz_from_edges(mesh, project_xyz_to_edges(mesh, u_xyz))
+    return project_tangent_xyz(mesh, u_xyz - float(alpha) * (u_xyz - u_rec))
 
 
 def coriolis_xyz_cell(mesh: SCVTMesh, u_xyz: torch.Tensor) -> torch.Tensor:
@@ -343,6 +391,19 @@ def apply_molecular_viscosity_u_xyz(
     if nz < 3:
         return u_xyz
     ks = max(0, min(int(k_start), nz - 3))
+    nz_s = nz - ks
+    if _can_use_xyz_gpu(u_xyz) and 3 <= nz_s <= 64:
+        return dispatch_meso_mol_diff_xyz_metal(
+            mesh,
+            u_xyz=u_xyz,
+            rho_d=rho_d,
+            z_c=z_c,
+            dz_c=dz_c,
+            temp_c=temp_c,
+            dt=dt,
+            k_start=ks,
+        )
+
     rho_s = rho_d[ks:]
     dz_s = dz_c[ks:]
     z_s = z_c[ks:]
@@ -358,7 +419,6 @@ def apply_molecular_viscosity_u_xyz(
     c_int = float(dt) * (rho_int * k_int / dz_int)
     inv_dm = 1.0 / dm
 
-    nz_s = int(rho_s.shape[0])
     q = u_xyz[:, ks:, :].permute(1, 0, 2).reshape(nz_s, 3 * nc)
     c_rep = c_int.repeat(1, 3)
     idm_rep = inv_dm.repeat(1, 3)
@@ -396,17 +456,21 @@ def _compute_agrid_inviscid_slow_tendencies(
 
     c0 = mesh.cells_on_edge[:, 0]
     c1 = mesh.cells_on_edge[:, 1]
+    inv_dc = (1.0 / torch.clamp(mesh.dc_edge, min=1.0)).unsqueeze(0)
 
-    sgn_uf = torch.sign(u_face_s).unsqueeze(0)
-    u_xyz_e = 0.5 * (u_xyz_s[:, :, c0] + u_xyz_s[:, :, c1]) - float(upwind_wt) * sgn_uf * (
+    cfl_h = torch.abs(u_face_s) * inv_dc * float(dtau)
+    uf_eff = u_face_s / torch.clamp(cfl_h / 0.60, min=1.0)
+    upw_eff = torch.clamp(torch.clamp(0.35 * cfl_h, min=float(upwind_wt)), max=0.50).unsqueeze(0)
+    sgn_uf = torch.sign(uf_eff).unsqueeze(0)
+    u_xyz_e = 0.5 * (u_xyz_s[:, :, c0] + u_xyz_s[:, :, c1]) - upw_eff * sgn_uf * (
         u_xyz_s[:, :, c1] - u_xyz_s[:, :, c0]
     )
     nz = int(u_face_s.shape[0])
     ne = int(u_face_s.shape[1])
     nc = int(u_xyz_s.shape[2])
-    flx_3nz = (u_face_s.unsqueeze(0) * u_xyz_e).reshape(3 * nz, ne)
+    flx_3nz = (uf_eff.unsqueeze(0) * u_xyz_e).reshape(3 * nz, ne)
     div_u_u = compute_scvt_divergence(mesh, flx_3nz).reshape(3, nz, nc)
-    div_uf = compute_scvt_divergence(mesh, u_face_s).unsqueeze(0)
+    div_uf = compute_scvt_divergence(mesh, uf_eff).unsqueeze(0)
     adv_h_xyz = -project_tangent_xyz(mesh, div_u_u - u_xyz_s * div_uf)
 
     cfl_z = torch.abs(w_tilde_s) * (dtau / torch.clamp(dz_w_int, min=1.0))
@@ -509,13 +573,7 @@ def _closed_form_ac_stage_u_xyz(
     dt_ac: float,
     n_ac: int,
 ) -> torch.Tensor:
-    """Exact closed-form `u_xyz` advance across `n_ac` acoustic substeps using linear telescoping.
-
-    Because `recon_w_xyz` and scalar sponge factor `alpha_k = 1 / (1 + dt_ac * sponge_c[k])` are
-    linear and level-only, the sponge-weighted acoustic pressure-gradient impulse reconstructed
-    onto `u_xyz` equals `recon_w_xyz(u_c_new - alpha^n_ac * u0_c - dt_ac * S_n(alpha) * tend_c_slow)`
-    to machine precision!
-    """
+    """Exact closed-form `u_xyz` advance across `n_ac` acoustic substeps using linear telescoping."""
     if _can_use_xyz_gpu(u0_a):
         return dispatch_scvt_ac_stage_u_xyz_metal(
             mesh,
@@ -606,7 +664,8 @@ def step_scvt_agrid_rk3_hevi(
             dth_i = inp[idx] if has_dth else None
             st_v = GlobalAtmosState(
                 rho_d=inp[0], u_edge=inp[1], w=inp[3], theta_m=inp[4],
-                q_n=inp[5], q_p=inp[6], z_w=state.z_w, z_c=state.z_c, dz_c=state.dz_c,
+                q_n=inp[5], q_p=inp[6], q_v=state.q_v, q_c=state.q_c, q_i=state.q_i,
+                z_w=state.z_w, z_c=state.z_c, dz_c=state.dz_c,
                 grid_mode="a", u_xyz=inp[2],
             )
             uh_f, om_f = _step_scvt_agrid_rk3_hevi_impl(
@@ -842,7 +901,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
                     sgn_om = torch.where(om_mid > 0.0, 1.0, torch.where(om_mid < 0.0, -1.0, 0.0))
                     th_c4 = (7.0 * (th_k[1:-2] + th_k[2:-1]) - (th_k[:-3] + th_k[3:])) * (1.0 / 12.0)
                     th_d3 = (3.0 * (th_k[2:-1] - th_k[1:-2]) - (th_k[3:] - th_k[:-3])) * (1.0 / 12.0)
-                    thw_adv = torch.cat([thw_adv[:1], th_c4 + sgn_om * th_d3, thw_adv[-1:]], dim=0)
+                    thw_adv = torch.cat([thw_adv[:1], th_c4 - 0.25 * sgn_om * th_d3, thw_adv[-1:]], dim=0)
                 fTh_z_exp = torch.zeros_like(w_k)
                 fTh_z_exp[1:-1] = om_old[1:-1] * thw_adv
                 Thm_dag = Thm_k + dt_ac * (tend_Thm_slow - div_h_Thm - (fTh_z_exp[1:] - fTh_z_exp[:-1]))
@@ -904,7 +963,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
     w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn) * lap4_w_nd, w_s[-1:]], dim=0)
 
     state.rho_d = m_s / dz_c
-    state.u_xyz = project_tangent_xyz(mesh, u_xyz_s)
+    state.u_xyz = _damp_agrid_checkerboard_nullspace(mesh, u_xyz_s)
     state.u_edge = u_rc_s
     state.w = w_s
     state.theta_m = Thm_s / m_s
@@ -921,7 +980,7 @@ def couple_ac_helmholtz(
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure two-term discrete Hodge-orthogonal Helmholtz coupling between `u_edge_c` and `u_xyz_a`."""
+    """Two-term discrete Hodge-orthogonal Helmholtz coupling between `u_edge_c` and `u_xyz_a`."""
     from aoba.scvt_dynamics import compute_scvt_divergence, compute_scvt_vorticity
 
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
@@ -950,7 +1009,8 @@ def couple_ac_helmholtz(
     d_div = div_a - div_c
     grad_ddiv_e = (d_div[:, c1] - d_div[:, c0]) / dc_e
     du_a_div = (float(gamma_div_c_to_a) * dx2) * reconstruct_xyz_from_edges(mesh, grad_ddiv_e)
-    u_a_out = project_tangent_xyz(mesh, u_a_tan + du_a_div)
+    u_a_div = project_tangent_xyz(mesh, u_a_tan + du_a_div)
+    u_a_out = _damp_agrid_checkerboard_nullspace(mesh, u_a_div)
 
     u_c_rec = reconstruct_xyz_from_edges(mesh, u_c_out)
     ac_rms_t = torch.sqrt(torch.mean((u_c_rec - u_a_out) ** 2) + 1.0e-12).detach()
@@ -1018,7 +1078,8 @@ def step_scvt_ac_rk3_hevi(
             dth_i = inp[idx] if has_dth else None
             st_v = GlobalAtmosState(
                 rho_d=inp[0], u_edge=inp[1], w=inp[3], theta_m=inp[4],
-                q_n=inp[5], q_p=inp[6], z_w=state.z_w, z_c=state.z_c, dz_c=state.dz_c,
+                q_n=inp[5], q_p=inp[6], q_v=state.q_v, q_c=state.q_c, q_i=state.q_i,
+                z_w=state.z_w, z_c=state.z_c, dz_c=state.dz_c,
                 grid_mode="ac", u_xyz=inp[2],
             )
             uh_f, om_f = _step_scvt_ac_rk3_hevi_impl(
@@ -1026,7 +1087,9 @@ def step_scvt_ac_rk3_hevi(
                 gamma_rot_a_to_c, gamma_div_c_to_a,
             )
             assert st_v.u_xyz is not None
-            ac_rms = getattr(st_v, "_ac_diff_rms_ms", torch.zeros((), device=inp[0].device, dtype=inp[0].dtype))
+            ac_rms = st_v.ac_diff_rms_t
+            if ac_rms is None:
+                ac_rms = torch.zeros((), device=inp[0].device, dtype=inp[0].dtype)
             return [st_v.rho_d, st_v.u_edge, st_v.u_xyz, st_v.w, st_v.theta_m, uh_f, om_f, ac_rms]
 
         out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
@@ -1035,7 +1098,9 @@ def step_scvt_ac_rk3_hevi(
         state.u_xyz.copy_(out[2])
         state.w.copy_(out[3])
         state.theta_m.copy_(out[4])
-        setattr(state, "_ac_diff_rms_ms", out[7].clone())
+        rms_c = out[7].clone()
+        state.ac_diff_rms_t = rms_c
+        setattr(state, "_ac_diff_rms_ms", rms_c)
         return out[5].clone(), out[6].clone()
 
     return _step_scvt_ac_rk3_hevi_impl(
@@ -1056,7 +1121,11 @@ def _step_scvt_ac_rk3_hevi_impl(
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence
+    from aoba.scvt_dynamics import (
+        compute_scalar_laplacian_cell,
+        compute_scvt_divergence,
+        compute_vector_laplacian_edge,
+    )
 
     assert state.u_xyz is not None
     c0 = mesh.cells_on_edge[:, 0]
@@ -1093,13 +1162,19 @@ def _step_scvt_ac_rk3_hevi_impl(
     w0 = state.w
     q_load = 1.0 + state.q_n + state.q_p
 
+    lap2_u0, grad_div_u0 = compute_vector_laplacian_edge(mesh, u0_c)
+    lap4_u_nd = dx2 * compute_vector_laplacian_edge(mesh, dx2 * lap2_u0)[0]
     div_u0 = compute_scvt_divergence(mesh, u0_c)
-    grad_div_u0 = (div_u0[:, c1] - div_u0[:, c0]) / dc_e
     lap2_div_nd = dx2 * compute_scalar_laplacian_cell(mesh, div_u0)
     grad_lap2_div_nd = dx2 * ((lap2_div_nd[:, c1] - lap2_div_nd[:, c0]) / dc_e)
-    visc_u_c = (c_div * dx2) * grad_div_u0 - c4_div * grad_lap2_div_nd
+    visc_div_c = (c_div * dx2) * grad_div_u0 - c4_div * grad_lap2_div_nd
+    visc_u_c = visc_div_c - c4_u * lap4_u_nd
 
-    visc_u_a = _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
+    visc_u_a = project_tangent_xyz(
+        mesh,
+        _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
+        + reconstruct_xyz_from_edges(mesh, visc_div_c),
+    )
 
     m0_e = 0.5 * (m0[:, c0] + m0[:, c1])
     lap2_th_nd = dx2 * compute_scalar_laplacian_cell(mesh, state.theta_m)
@@ -1266,7 +1341,7 @@ def _step_scvt_ac_rk3_hevi_impl(
                     sgn_om = torch.where(om_mid > 0.0, 1.0, torch.where(om_mid < 0.0, -1.0, 0.0))
                     th_c4 = (7.0 * (th_k[1:-2] + th_k[2:-1]) - (th_k[:-3] + th_k[3:])) * (1.0 / 12.0)
                     th_d3 = (3.0 * (th_k[2:-1] - th_k[1:-2]) - (th_k[3:] - th_k[:-3])) * (1.0 / 12.0)
-                    thw_adv = torch.cat([thw_adv[:1], th_c4 + sgn_om * th_d3, thw_adv[-1:]], dim=0)
+                    thw_adv = torch.cat([thw_adv[:1], th_c4 - 0.25 * sgn_om * th_d3, thw_adv[-1:]], dim=0)
                 fTh_z_exp = torch.zeros_like(w_k)
                 fTh_z_exp[1:-1] = om_old[1:-1] * thw_adv
                 Thm_dag = Thm_k + dt_ac * (tend_Thm_slow - div_h_Thm - (fTh_z_exp[1:] - fTh_z_exp[:-1]))
@@ -1341,5 +1416,6 @@ def _step_scvt_ac_rk3_hevi_impl(
     state.u_xyz = u_a_coupled
     state.w = w_s
     state.theta_m = Thm_s / m_s
+    state.ac_diff_rms_t = ac_rms_t
     setattr(state, "_ac_diff_rms_ms", ac_rms_t)
     return uh_final, om_final

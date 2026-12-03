@@ -53,7 +53,7 @@ from aoba.icesheet import (
 from aoba.kernels import can_use_elem_metal, dispatch_crm_student_tile_update_metal, mean_2d
 from aoba.koppen import classify_koppen_geiger
 from aoba.microphysics import diagnose_cloud_effective_radii
-from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, normalize_ocean_grid_mode
+from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, ensure_ogcm_grid_state, normalize_ocean_grid_mode
 from aoba.ocean_ekman import EkmanOceanState, init_ekman_ocean_state, step_ekman_ocean_voronoi
 from aoba.ocean_ogcm import OceanOGCMState, init_ogcm_state, step_ogcm_voronoi
 from aoba.orography import compute_orographic_drag_lott_miller
@@ -3215,7 +3215,7 @@ def step_aoba_model(
                 active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "c")
             )
         else:
-            model.ogcm.grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
+            ensure_ogcm_grid_state(active_ocn_mesh, model.ogcm, getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
         if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
             from aoba.ocean_bgc import init_ocean_bgc_state
 

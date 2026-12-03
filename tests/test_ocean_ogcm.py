@@ -649,6 +649,64 @@ def test_ocean_b_and_bc_grids_resting_pgf_coastal_hodge_and_conservation() -> No
         assert torch.equal(og1.u_vert_xyz, og2.u_vert_xyz)
 
 
+def test_ocean_bc_isolated_island_seamount_stability_and_restart_upgrade() -> None:
+    """Verify Ocean 'b' and 'bc' remain bounded around 1-cell subtropical islands/seamounts
+    (`n_wet == 1, 2` coastal vertices) under sustained trade winds, and `ensure_ogcm_grid_state`
+    upgrades a C-grid checkpoint cleanly.
+    """
+    import copy
+    from aoba.ocean_bc_grid import ensure_ogcm_grid_state
+
+    mesh = build_scvt_mesh(glevel=2, device="cpu")
+    lat_deg = torch.rad2deg(mesh.lat_cell)
+    lon_deg = torch.rad2deg(mesh.lon_cell)
+    dist_hi = (lat_deg - 21.0) ** 2 + (lon_deg + 157.0) ** 2
+    hi_idx = int(torch.argmin(dist_hi).item())
+    is_land = torch.zeros(mesh.n_cells, dtype=torch.bool)
+    is_land[hi_idx] = True
+    seamount = ((lat_deg > 22.0) & (lat_deg < 35.0) & (lon_deg > -175.0) & (lon_deg < -155.0)) & (~is_land)
+    mesh.surf_type = torch.where(
+        is_land,
+        torch.full_like(mesh.surf_type, SURF_LAND),
+        torch.full_like(mesh.surf_type, SURF_OCEAN),
+    )
+    mesh.z_bed = torch.where(
+        is_land,
+        torch.full((mesh.n_cells,), 400.0),
+        torch.where(seamount, torch.full((mesh.n_cells,), -180.0), torch.full((mesh.n_cells,), -4200.0)),
+    )
+    sfc = init_surface_state(mesh.surf_type, t_init=296.0, h_ml_ocean=30.0)
+    sfc.t_ocean_ml = torch.clamp(274.0 + 25.0 * (torch.cos(mesh.lat_cell) ** 2), min=C.T_FREEZE_OCEAN + 1.0)
+
+    og_c = init_ogcm_state(copy.deepcopy(sfc), mesh, nz_ocn=8, grid_mode="c")
+    og_c.u_edge = 0.25 * mesh.east_normal_edge.unsqueeze(0) * og_c.wet_e.to(og_c.u_edge.dtype)
+    assert og_c.u_vert_xyz is None
+    ensure_ogcm_grid_state(mesh, og_c, "bc")
+    assert og_c.grid_mode == "bc"
+    assert og_c.u_vert_xyz is not None and torch.isfinite(og_c.u_vert_xyz).all()
+    assert float(og_c.u_vert_xyz.norm(dim=0).max().item()) > 0.05
+
+    zeros = torch.zeros(mesh.n_cells)
+    tau_x = 0.18 * torch.cos(2.5 * mesh.lat_cell)
+    tau_y = -0.05 * torch.sin(2.0 * mesh.lat_cell)
+    subtrop_wet = (mesh.surf_type == SURF_OCEAN) & (lat_deg > 15.0) & (lat_deg < 35.0)
+    for gmode in ("b", "bc"):
+        sfc_run = copy.deepcopy(sfc)
+        og_run = init_ogcm_state(sfc_run, mesh, nz_ocn=8, grid_mode=gmode)
+        for _ in range(25):
+            step_ogcm_voronoi(
+                og_run, sfc_run, mesh, tau_x, tau_y, zeros,
+                zeros, zeros, zeros, zeros, dt=1800.0, enable_seaice_drift=False,
+            )
+        assert og_run.u_vert_xyz is not None and torch.isfinite(og_run.u_vert_xyz).all()
+        assert torch.isfinite(og_run.u_edge).all() and torch.isfinite(og_run.temp).all()
+        v_max = float(og_run.u_vert_xyz.norm(dim=0).max().item())
+        e_max = float(og_run.u_edge.abs().max().item())
+        assert v_max < 1.5, f"Coastal/island vertex velocity runaway in {gmode}: v_max={v_max:.3f} m/s"
+        assert e_max < 1.5, f"Coastal/island edge velocity runaway in {gmode}: e_max={e_max:.3f} m/s"
+        assert float(sfc_run.t_ocean_ml[subtrop_wet].min().item()) > 280.0
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

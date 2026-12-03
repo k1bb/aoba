@@ -119,6 +119,7 @@ from aoba.kernels_physics import (
 )
 from aoba.kernels_ac_grid import (
     AC_GRID_METAL_SHADER_SRC,
+    run_meso_mol_diff_xyz_metal,
     run_ogcm_bc_helmholtz_metal,
     run_ogcm_bgrid_biharm_metal,
     run_ogcm_bgrid_f_fixed_metal,
@@ -1938,6 +1939,13 @@ def dispatch_scvt_agrid_biharm_metal(
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u)
+
+
+def dispatch_meso_mol_diff_xyz_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_meso_mol_diff_xyz_metal(lib, mesh, mc, **kwargs)
 
 
 def dispatch_scvt_ac_rk3_stage_prep_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, ...]:

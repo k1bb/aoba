@@ -288,3 +288,34 @@ def test_closed_form_ac_stage_u_xyz_exact_equivalence() -> None:
             assert torch.isfinite(st_g.u_edge).all() and torch.isfinite(uh_g).all() and torch.isfinite(om_g).all()
             assert st_g.u_xyz is not None and torch.isfinite(st_g.u_xyz).all()
 
+
+@pytest.mark.parametrize("mode", ["a", "ac"])
+def test_high_top_mesosphere_smagorinsky_and_cpu64_mesh_helper(mode: str) -> None:
+    """Verify A/AC stability with mesospheric molecular viscosity (z_top=75 km), Storm Smagorinsky,
+    and two-step `_ensure_scvt_agrid_cpu64` conversion.
+    """
+    from aoba.scvt_ac_grid import _ensure_scvt_agrid_cpu64, apply_molecular_viscosity_u_xyz
+    from aoba.scvt_dynamics import apply_scvt_storm_smagorinsky
+
+    mesh_f32 = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    mesh64 = _ensure_scvt_agrid_cpu64(mesh_f32)
+    assert mesh64.xyz_cell.device.type == "cpu" and mesh64.xyz_cell.dtype == torch.float64
+
+    vgrid = build_vertical_grid(nz=16, z_top=75000.0, dz_min=250.0, device="cpu", dtype=torch.float32)
+    state = init_global_hydrostatic_atmosphere(mesh_f32, vgrid, moist=True, baroclinic_pert=True, grid_mode=mode)
+    assert state.u_xyz is not None
+    state.u_xyz[-1] = state.u_xyz[-1] + 45.0 * mesh_f32.east_xyz_cell.T
+    if mode == "a":
+        state.u_edge.zero_()
+    apply_scvt_storm_smagorinsky(state, mesh_f32, dt=300.0)
+    assert torch.isfinite(state.u_xyz).all() and torch.isfinite(state.u_edge).all()
+
+    t_diag = torch.full_like(state.theta_m, 240.0)
+    du_mol = apply_molecular_viscosity_u_xyz(state, mesh_f32, vgrid, t_diag, dt=300.0)
+    assert torch.isfinite(du_mol).all() and torch.isfinite(state.u_xyz).all()
+
+    uh_f, om_f = step_scvt_rk3_hevi(state, mesh_f32, vgrid, dt_dyn=300.0, grid_mode=mode)
+    assert torch.isfinite(uh_f).all() and torch.isfinite(om_f).all()
+    assert torch.isfinite(state.u_xyz).all() and torch.isfinite(state.theta_m).all()
+
+

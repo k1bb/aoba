@@ -13,8 +13,8 @@ GM90/Redi/submeso closures, and Zalesak FCT tracer transport, with full single-s
    Delaunay triangles) with:
    - Exact `2x2` metric least-squares edge-to-vertex reconstruction (`vert_recon_w_xyz`) at interior
      ocean vertices (`n_wet == 3`),
-   - Exact 1D free-slip coastal projection along the unique wet edge (`n_wet == 1`, zero normal flux
-     into land and zero artificial coastal drag on boundary currents / channels),
+   - Unit-normalized 1D coastal projection along wet boundary edges (`0.5 < n_wet <= 2.5`) with
+     physical lateral Munk boundary friction preventing Coriolis-free along-island runaway,
    - Strictly zero resting-ocean pressure-gradient error over arbitrarily steep `Earth2014` partial-step
      bathymetry via wet-masked edge PGF (`pgf_e * wet_ef`) prior to vertex reconstruction,
    - Pointwise orthogonal spherical Coriolis & relative-vorticity Lamb vector
@@ -23,20 +23,20 @@ GM90/Redi/submeso closures, and Zalesak FCT tracer transport, with full single-s
 3. ``"bc"`` — **Helmholtz-Coupled B–C Grid Scheme** (`Adcroft, Hill, & Marshall, 1999`; `Randall, 1994`;
    `Danilov, 2012`; `Maass et al., 2026`) combining prognostic C-grid ``u_edge [N_zo, N_edges]`` and
    dual-vertex B-grid ``u_vert_xyz [3, N_zo, N_verts]`` with **zero TRiSK**:
-   - **Natural Dual-Vertex Co-Location (Zero TRiSK)**: On the Voronoi C-grid, discrete Stokes relative
-     vorticity ``zeta_v^C`` and planetary vorticity ``f_v`` reside natively at the exact same dual
-     vertices ``v`` as the B-grid horizontal velocity vector ``u_v^B``. Consequently, the nonlinear
-     rotational Lamb + Coriolis vector ``L_v = -(zeta_v^C + f_v) * (r_v x u_v^B)`` is evaluated
-     point-locally at each dual vertex and projected onto C-grid edges using only the 2 endpoint
-     vertices ``(v0, v1)``—eliminating the 10-edge TRiSK stencil while retaining C-grid's exact
-     2-cell pressure gradient, checkerboard-free divergence, and conservative volume fluxes.
+   - **Natural Dual-Vertex Co-Location (Zero TRiSK)**: Discrete Stokes relative vorticity ``zeta_v^C``
+     and planetary vorticity ``f_v`` reside natively at the exact same dual vertices ``v`` as ``u_v^B``.
+     Evaluating the Lamb + Coriolis vector on the skew-consistent midpoint ``0.5 * (u_v^B + R_v(u_e^C))``
+     (and locking coastal/island/seamount vertices `n_wet <= 2.5` directly to ``R_v(u_e^C)``) eliminates
+     the 10-edge TRiSK stencil while preventing island/seamount rotational runaway.
    - **Coastal-Exact Two-Way Hodge-Helmholtz Coupling**:
      * B -> C rotational filter constructs an interior streamfunction circulation anomaly ``psi_v``
        supported strictly on interior ocean vertices (`n_wet == 3`, vanishing identically on all
-       coastal and land vertices `n_wet < 3`), so its dual skew-gradient ``du_c_rot`` vanishes on
-       all coastlines AND satisfies ``div_scvt(du_c_rot) == 0`` to machine precision in every wet cell.
-     * C -> B divergent filter applies a curl-free divergence-potential gradient ``du_b_div`` (`curl == 0`
-       on interior ocean vertices) locking B-grid divergence to C-grid's checkerboard-free divergence.
+       coastal, island, and seamount vertices `n_wet < 3`), so its dual skew-gradient ``du_c_rot``
+       vanishes on all coastlines AND satisfies ``div_scvt(du_c_rot) == 0`` in every wet cell.
+     * C -> B divergent filter applies a curl-free divergence-potential gradient ``du_b_div``
+       locking B-grid divergence to C-grid's checkerboard-free divergence, combined with `ker(P_v)`
+       dual-vertex nullspace damping on interior vertices and exact `R_v(u_e^C)` consistency on
+       coastal/island/seamount vertices.
 """
 
 from __future__ import annotations
@@ -66,13 +66,11 @@ if TYPE_CHECKING:
 
 VALID_OCEAN_GRID_MODES: tuple[str, ...] = ("c", "b", "bc")
 
-# Eigenvalue-bounded Hodge-Helmholtz B-C coupling gains:
-# On regular hexagonal/dual-triangular honeycomb:
-# - B -> C rotational mode max eigenvalue is 6 * sqrt(3) * gamma_rot ~ 10.39 * 0.04 = 0.416 in (0, 1).
-# - C -> B divergent mode max eigenvalue is 4 * sqrt(3) * gamma_div ~ 6.93 * 0.06 = 0.416 in (0, 1).
 GAMMA_ROT_BC: float = 0.04
 GAMMA_DIV_BC: float = 0.06
 ALPHA_RC_BGRID: float = 0.25
+ALPHA_NULL_BC: float = 0.15
+OGCM_U_VERT_MAX: float = 3.0
 
 
 def normalize_ocean_grid_mode(mode: str | None) -> str:
@@ -103,6 +101,14 @@ def normalize_ocean_grid_mode(mode: str | None) -> str:
 
 def _can_use_ogcm_vert_gpu(t: torch.Tensor) -> bool:
     return t.dtype == torch.float32 and get_active_gpu_backend(t.device) in ("mps", "cuda")
+
+
+def _clamp_vert_speed(u_vert_xyz: torch.Tensor, u_max: float = OGCM_U_VERT_MAX) -> torch.Tensor:
+    """Isotropically bound dual-vertex 3D velocity magnitude `||u_vert_xyz|| <= u_max`."""
+    u_safe = torch.nan_to_num(u_vert_xyz, nan=0.0, posinf=0.0, neginf=0.0)
+    spd = torch.sqrt(torch.clamp((u_safe * u_safe).sum(dim=0, keepdim=True), min=0.0))
+    scale = torch.where(spd > float(u_max), float(u_max) / torch.clamp(spd, min=1.0e-12), torch.ones_like(spd))
+    return u_safe * scale
 
 
 def _ensure_scvt_bgrid_vert_cache(
@@ -200,9 +206,12 @@ def _ensure_scvt_bgrid_vert_cache(
         dc64 = torch.clamp(mesh.dc_edge.detach().cpu().to(torch.float64), min=1.0)
         dv64 = torch.clamp(mesh.dv_edge.detach().cpu().to(torch.float64), min=100.0)
         av64 = torch.clamp(mesh.area_vert.detach().cpu().to(torch.float64), min=1.0).unsqueeze(-1)
-        lap_v_w = dc64[eov] / (av64 * dv64[eov])
+        dc_ve = dc64[eov]
+        dv_lap = torch.maximum(dv64[eov], 0.40 * dc_ve)
+        av_lap = torch.maximum(av64, 0.25 * (dc_ve.mean(dim=-1, keepdim=True) ** 2))
+        lap_v_w = dc_ve / (av_lap * dv_lap)
 
-        ratio_ve = (dv64[eov] / dc64[eov]).min(dim=-1).values
+        ratio_ve = (dv64[eov] / dc_ve).min(dim=-1).values
         psi_scale_v = torch.clamp(ratio_ve * (3.0 ** 0.5), min=0.0, max=1.0)
         cells_on_vert = torch.stack([ca, cb, cc], dim=-1)
 
@@ -220,15 +229,15 @@ def _ensure_scvt_bgrid_vert_cache(
         setattr(mesh, cpu64_attr, g64)
 
     out = {
-        "r_vert": g64["r_vert"].to(device=dev, dtype=dt).contiguous(),
-        "n_xyz_e": g64["n_xyz_e"].to(device=dev, dtype=dt).contiguous(),
-        "n_tan_ve": g64["n_tan_ve"].to(device=dev, dtype=dt).contiguous(),
-        "vert_recon_w_xyz": g64["vert_recon_w_xyz"].to(device=dev, dtype=dt).contiguous(),
+        "r_vert": g64["r_vert"].to(dtype=dt).to(device=dev).contiguous(),
+        "n_xyz_e": g64["n_xyz_e"].to(dtype=dt).to(device=dev).contiguous(),
+        "n_tan_ve": g64["n_tan_ve"].to(dtype=dt).to(device=dev).contiguous(),
+        "vert_recon_w_xyz": g64["vert_recon_w_xyz"].to(dtype=dt).to(device=dev).contiguous(),
         "nb_v": g64["nb_v"].to(device=dev).contiguous(),
-        "lap_v_w": g64["lap_v_w"].to(device=dev, dtype=dt).contiguous(),
-        "psi_scale_v": g64["psi_scale_v"].to(device=dev, dtype=dt).contiguous(),
+        "lap_v_w": g64["lap_v_w"].to(dtype=dt).to(device=dev).contiguous(),
+        "psi_scale_v": g64["psi_scale_v"].to(dtype=dt).to(device=dev).contiguous(),
         "cells_on_vert": g64["cells_on_vert"].to(device=dev).contiguous(),
-        "esv_dc": g64["esv_dc"].to(device=dev, dtype=dt).contiguous(),
+        "esv_dc": g64["esv_dc"].to(dtype=dt).to(device=dev).contiguous(),
     }
     cdict[ckey] = out
     return out
@@ -240,7 +249,8 @@ def project_vert_tangent_xyz(
     wet_ef: torch.Tensor,
 ) -> torch.Tensor:
     """Enforce spherical tangent constraint at interior ocean vertices (`n_wet == 3`) and
-    exact 1D free-slip coastal alignment at coastal vertices (`n_wet == 1`), zeroing `n_wet == 0`.
+    unit-normalized 1D free-slip coastal alignment at coastal vertices (`0.5 < n_wet <= 2.5`),
+    zeroing dry vertices (`n_wet <= 0.5`).
     """
     vc = _ensure_scvt_bgrid_vert_cache(mesh, u_vert_xyz.device, u_vert_xyz.dtype)
     r_v = vc["r_vert"].unsqueeze(1)
@@ -252,7 +262,9 @@ def project_vert_tangent_xyz(
     u_tan2 = u_vert_xyz - rad * r_v
 
     t_coast = (n_tan.unsqueeze(1) * w_ve.unsqueeze(0)).sum(dim=-1)
-    u_par = (u_vert_xyz * t_coast).sum(dim=0, keepdim=True) * t_coast
+    t_norm = torch.clamp(torch.sqrt((t_coast * t_coast).sum(dim=0, keepdim=True)), min=1.0e-6)
+    t_unit = t_coast / t_norm
+    u_par = (u_vert_xyz * t_unit).sum(dim=0, keepdim=True) * t_unit
 
     is_int = (n_wet > 2.5).unsqueeze(0)
     is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
@@ -296,6 +308,32 @@ def reconstruct_vert_xyz_from_edges(
     return torch.where(is_int, u_int, torch.where(is_coast, u_coast, torch.zeros_like(u_int)))
 
 
+def ensure_ogcm_grid_state(
+    mesh: SCVTMesh,
+    ogcm: "OceanOGCMState",
+    mode: str | None = None,
+) -> str:
+    """Ensure `ogcm.grid_mode` and `ogcm.u_vert_xyz` match the active mode (`'c'`, `'b'`, `'bc'`)."""
+    eff_mode = normalize_ocean_grid_mode(mode if mode is not None else getattr(ogcm, "grid_mode", "c"))
+    ogcm.grid_mode = eff_mode
+    if eff_mode in ("b", "bc"):
+        wet_ef = ogcm.wet_e.to(ogcm.u_edge.dtype)
+        u_v = getattr(ogcm, "u_vert_xyz", None)
+        expected_shape = (3, int(ogcm.u_edge.shape[0]), int(mesh.n_verts))
+        if (
+            u_v is None
+            or tuple(u_v.shape) != expected_shape
+            or u_v.device != ogcm.u_edge.device
+            or u_v.dtype != ogcm.u_edge.dtype
+        ):
+            ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, ogcm.u_edge, wet_ef)
+        else:
+            ogcm.u_vert_xyz = _clamp_vert_speed(project_vert_tangent_xyz(mesh, u_v, wet_ef))
+    else:
+        ogcm.u_vert_xyz = None
+    return eff_mode
+
+
 def _bgrid_tan_lap2_pytorch(
     mesh: SCVTMesh,
     v_in: torch.Tensor,
@@ -335,7 +373,7 @@ def compute_bgrid_vert_biharmonic(
 
 def _prepare_bgrid_static_cache(
     mesh: SCVTMesh,
-    ogcm: OceanOGCMState,
+    ogcm: "OceanOGCMState",
     cache: dict[str, Any],
     wet_ef: torch.Tensor,
     wet_int_ef: torch.Tensor,
@@ -355,6 +393,7 @@ def _prepare_bgrid_static_cache(
     n_wet_safe = torch.clamp(n_wet, min=1.0)
     wet_vf_any = (n_wet > 0.5).to(wet_ef.dtype).contiguous()
     wet_vf_int = (n_wet > 2.5).to(wet_ef.dtype).contiguous()
+    wet_vf_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).to(wet_ef.dtype).contiguous()
 
     h_v_mean = (ogcm.h_e.to(wet_ef.dtype)[:, eov] * w_ve).sum(dim=-1) / n_wet_safe
     h_v_safe = torch.clamp(h_v_mean, min=1.0).contiguous()
@@ -378,6 +417,7 @@ def _prepare_bgrid_static_cache(
         "n_wet": n_wet.contiguous(),
         "wet_vf_any": wet_vf_any,
         "wet_vf_int": wet_vf_int,
+        "wet_vf_coast": wet_vf_coast,
         "wet_int_vf": wet_int_vf,
         "h_v_safe": h_v_safe,
         "dz_int_v": dz_int_v,
@@ -427,7 +467,7 @@ def _solve_bgrid_vert_vdiff(
     rhs = u_vert_star.permute(1, 0, 2).reshape(nzo, 3 * nv)
     sol = solve_tridiagonal_batched(a_m.repeat(1, 3), b_m.repeat(1, 3), d_m.repeat(1, 3), rhs)
     u_out = sol.reshape(nzo, 3, nv).permute(1, 0, 2).contiguous()
-    return project_vert_tangent_xyz(mesh, u_out, wet_ef)
+    return _clamp_vert_speed(project_vert_tangent_xyz(mesh, u_out, wet_ef))
 
 
 def _compute_bgrid_fixed_forcing_pytorch(
@@ -464,7 +504,7 @@ def _compute_bgrid_fixed_forcing_pytorch(
 
 def step_ogcm_bgrid_baroclinic_momentum(
     mesh: SCVTMesh,
-    ogcm: OceanOGCMState,
+    ogcm: "OceanOGCMState",
     cache: dict[str, Any],
     u_edge_cur: torch.Tensor,
     p_baroc: torch.Tensor,
@@ -491,7 +531,7 @@ def step_ogcm_bgrid_baroclinic_momentum(
     vc = bcs["vc"]
     if ogcm.u_vert_xyz is None:
         ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, u_edge_cur, wet_ef)
-    u_v0 = project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef)
+    u_v0 = _clamp_vert_speed(project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef))
 
     a_h_b_nd = min(float(a_h_nd), 0.020 / max(float(dt), 1.0))
     nu_4_b_nd = min(float(nu_4_nd), 0.0005 / max(float(dt), 1.0))
@@ -534,6 +574,7 @@ def step_ogcm_bgrid_baroclinic_momentum(
         )
 
     u_vs = u_v0
+    is_coast_f = bcs["wet_vf_coast"]
     for rk_dt in (dt / 3.0, 0.5 * dt, dt):
         u_es = project_vert_xyz_to_edges(mesh, u_vs, wet_ef)
         if use_gpu:
@@ -555,19 +596,25 @@ def step_ogcm_bgrid_baroclinic_momentum(
             r_v = vc["r_vert"].unsqueeze(1)
             lamb_v = -om_v * torch.linalg.cross(r_v.expand(u_vs.shape), u_vs, dim=0)
             u_mag = torch.sqrt(torch.clamp((u_vs * u_vs).sum(dim=0), min=0.0))
-            r_tot = float(r_rayleigh) + bcs["is_bot_vf"] * torch.clamp(u_mag, min=0.05)
+            r_coast = is_coast_f * (1.5e-4 + 2.5e-3 * u_mag)
+            r_tot = float(r_rayleigh) + r_coast + bcs["is_bot_vf"] * torch.clamp(u_mag, min=0.05)
             inv_d = (1.0 / (1.0 + float(rk_dt) * r_tot)).unsqueeze(0)
             u_raw = (u_v0 + float(rk_dt) * (f_vert + lamb_v)) * inv_d
-            u_vs = project_vert_tangent_xyz(mesh, u_raw, wet_ef)
+            u_vs = _clamp_vert_speed(project_vert_tangent_xyz(mesh, u_raw, wet_ef))
 
     u_v_star = _solve_bgrid_vert_vdiff(mesh, u_vs, av_diag, wet_ef, bcs, dt)
 
     pgf_v = reconstruct_vert_xyz_from_edges(mesh, pgf_e, wet_ef)
     pgf_bar_e = project_vert_xyz_to_edges(mesh, pgf_v, wet_ef)
-    u_star_raw = (
-        project_vert_xyz_to_edges(mesh, u_v_star, wet_ef)
-        + (ALPHA_RC_BGRID * float(dt)) * (pgf_e - pgf_bar_e)
-    ) * wet_ef
+    u_star_raw = torch.clamp(
+        (
+            project_vert_xyz_to_edges(mesh, u_v_star, wet_ef)
+            + (ALPHA_RC_BGRID * float(dt)) * (pgf_e - pgf_bar_e)
+        )
+        * wet_ef,
+        -OGCM_U_VERT_MAX,
+        OGCM_U_VERT_MAX,
+    )
     return u_star_raw, u_v_star
 
 
@@ -584,20 +631,18 @@ def couple_ogcm_bc_helmholtz(
     """Coastal-exact Hodge-Helmholtz coupling between B-grid `u_v_star` and C-grid `u_c_star`."""
     u_b2c = project_vert_xyz_to_edges(mesh, u_v_star, wet_ef)
     if _can_use_ogcm_vert_gpu(u_c_star):
-        du_c_rot, du_b_div_e = dispatch_ogcm_bc_helmholtz_metal(
+        return dispatch_ogcm_bc_helmholtz_metal(
             mesh,
             u_c_star=u_c_star,
+            u_v_star=u_v_star,
             u_b2c=u_b2c,
             wet_cf=wet_cf,
             wet_ef=wet_ef,
             psi_scale_v=bcs["vc"]["psi_scale_v"],
             gamma_rot=gamma_rot,
             gamma_div=gamma_div,
+            alpha_null=ALPHA_NULL_BC,
         )
-        u_c_out = (u_c_star + du_c_rot) * wet_ef
-        du_v_div = reconstruct_vert_xyz_from_edges(mesh, du_b_div_e, wet_ef)
-        u_v_out = project_vert_tangent_xyz(mesh, u_v_star + du_v_div, wet_ef)
-        return u_c_out, u_v_out
 
     vc = bcs["vc"]
     du_e = (u_c_star - u_b2c) * wet_ef
@@ -611,19 +656,33 @@ def couple_ogcm_bc_helmholtz(
     du_c_rot = (-float(gamma_rot) * (psi_v[:, v1] - psi_v[:, v0]) * bcs["inv_dv_e"].unsqueeze(0)) * wet_ef
     u_c_out = (u_c_star + du_c_rot) * wet_ef
 
-    d_div_c = compute_scvt_divergence(mesh, (u_c_star - u_b2c) * wet_ef) * wet_cf
+    d_div_c = compute_scvt_divergence(mesh, du_e) * wet_cf
     d_phi_c = d_div_c * bcs["area_c"].unsqueeze(0)
     c0 = mesh.cells_on_edge[:, 0]
     c1 = mesh.cells_on_edge[:, 1]
     du_b_div_e = (-float(gamma_div) * (d_phi_c[:, c1] - d_phi_c[:, c0]) * bcs["inv_dc_e"].unsqueeze(0)) * wet_ef
     du_v_div = reconstruct_vert_xyz_from_edges(mesh, du_b_div_e, wet_ef)
-    u_v_out = project_vert_tangent_xyz(mesh, u_v_star + du_v_div, wet_ef)
-    return u_c_out, u_v_out
+
+    u_cand_v = u_v_star + du_v_div
+    u_cand_e = project_vert_xyz_to_edges(mesh, u_cand_v, wet_ef)
+    u_cand_rec = reconstruct_vert_xyz_from_edges(mesh, u_cand_e, wet_ef)
+    u_int_v = project_vert_tangent_xyz(
+        mesh,
+        u_cand_v - float(ALPHA_NULL_BC) * (u_cand_v - u_cand_rec),
+        wet_ef,
+    )
+    u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_c_out, wet_ef)
+
+    n_wet = bcs["n_wet"]
+    is_int = (n_wet > 2.5).unsqueeze(0)
+    is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
+    u_v_raw = torch.where(is_int, u_int_v, torch.where(is_coast, u_c_rec, torch.zeros_like(u_int_v)))
+    return u_c_out, _clamp_vert_speed(u_v_raw)
 
 
 def step_ogcm_bc_baroclinic_momentum(
     mesh: SCVTMesh,
-    ogcm: OceanOGCMState,
+    ogcm: "OceanOGCMState",
     cache: dict[str, Any],
     u_edge_cur: torch.Tensor,
     p_baroc: torch.Tensor,
@@ -646,18 +705,19 @@ def step_ogcm_bc_baroclinic_momentum(
     rk3_update_c_fn: Any,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance Helmholtz-coupled B-C grid (`"bc"`) 3D baroclinic momentum with ZERO TRiSK."""
-    _ = (a_h_nd, a_div)
+    _ = a_div
     bcs = _prepare_bgrid_static_cache(
         mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_w_over_h_e, c_drag_bot
     )
     vc = bcs["vc"]
     if ogcm.u_vert_xyz is None:
         ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, u_edge_cur, wet_ef)
-    u_v0 = project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef)
+    u_v0 = _clamp_vert_speed(project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef))
     u_c0 = u_edge_cur * wet_ef
 
+    a_h_b_nd = min(float(a_h_nd), 0.020 / max(float(dt), 1.0))
     nu_4_b_nd = min(float(nu_4_nd), 0.0005 / max(float(dt), 1.0))
-    visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, 0.0, nu_4_b_nd)
+    visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd)
 
     _, p_bern_c = f_fixed_c_fn()
     use_gpu = _can_use_ogcm_vert_gpu(u_v0)
@@ -684,6 +744,9 @@ def step_ogcm_bc_baroclinic_momentum(
 
     u_cs = u_c0
     u_vs = u_v0
+    n_wet = bcs["n_wet"]
+    is_int = (n_wet > 2.5).unsqueeze(0)
+    is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
     for stage_i, rk_dt in enumerate((dt / 3.0, 0.5 * dt, dt)):
         if use_gpu:
             u_vs_next, lamb_v = dispatch_ogcm_bgrid_rk3_stage_metal(
@@ -702,18 +765,33 @@ def step_ogcm_bc_baroclinic_momentum(
             cor_3d_bc = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
             u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
         else:
+            u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_cs, wet_ef)
+            u_vs_safe = torch.where(torch.isfinite(u_vs), u_vs, u_c_rec)
             zeta_vc = compute_scvt_vorticity(mesh, u_cs) * bcs["wet_vf_int"]
             om_v = (zeta_vc + bcs["f_vert"].unsqueeze(0)).unsqueeze(0)
             r_v = vc["r_vert"].unsqueeze(1)
-            lamb_v = -om_v * torch.linalg.cross(r_v.expand(u_vs.shape), u_vs, dim=0)
-            cor_3d_bc = project_vert_xyz_to_edges(mesh, lamb_v, wet_ef)
+
+            u_lamb = torch.where(
+                is_int,
+                0.5 * (u_vs_safe + u_c_rec),
+                torch.where(is_coast, u_c_rec, torch.zeros_like(u_vs_safe)),
+            )
+            lamb_c = -om_v * torch.linalg.cross(r_v.expand(u_lamb.shape), u_lamb, dim=0)
+            cor_3d_bc = project_vert_xyz_to_edges(mesh, lamb_c, wet_ef)
             u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
 
-            u_mag_v = torch.sqrt(torch.clamp((u_vs * u_vs).sum(dim=0), min=0.0))
+            lamb_b = -om_v * torch.linalg.cross(r_v.expand(u_vs_safe.shape), u_vs_safe, dim=0)
+            u_mag_v = torch.sqrt(torch.clamp((u_vs_safe * u_vs_safe).sum(dim=0), min=0.0))
             r_tot_v = float(r_rayleigh) + bcs["is_bot_vf"] * torch.clamp(u_mag_v, min=0.05)
             inv_dv = (1.0 / (1.0 + float(rk_dt) * r_tot_v)).unsqueeze(0)
-            u_v_raw = (u_v0 + float(rk_dt) * (f_fixed_v + lamb_v)) * inv_dv
-            u_vs_next = project_vert_tangent_xyz(mesh, u_v_raw, wet_ef)
+            u_v_int = project_vert_tangent_xyz(
+                mesh,
+                (u_v0 + float(rk_dt) * (f_fixed_v + lamb_b)) * inv_dv,
+                wet_ef,
+            )
+            u_vs_next = _clamp_vert_speed(
+                torch.where(is_int, u_v_int, torch.where(is_coast, u_c_rec, torch.zeros_like(u_v_int)))
+            )
 
         u_cs = u_cs_next
         u_vs = u_vs_next
@@ -759,12 +837,18 @@ def sync_ogcm_post_barotropic_vert_velocity(
     """Lift post-barotropic depth-mean velocity increment `(u_new - u_star)` onto `u_vert_xyz`."""
     du_bt_e = (u_new - u_star) * wet_ef
     du_bt_v = reconstruct_vert_xyz_from_edges(mesh, du_bt_e, wet_ef)
-    return torch.clamp(project_vert_tangent_xyz(mesh, u_vert_star + du_bt_v, wet_ef), -4.0, 4.0)
+    u_lifted = project_vert_tangent_xyz(mesh, u_vert_star + du_bt_v, wet_ef)
+    n_wet = wet_ef[:, mesh.edges_on_vert].sum(dim=-1)
+    is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
+    if bool(is_coast.any()):
+        u_new_rec = reconstruct_vert_xyz_from_edges(mesh, u_new, wet_ef)
+        u_lifted = torch.where(is_coast, u_new_rec, u_lifted)
+    return _clamp_vert_speed(u_lifted)
 
 
 def get_ogcm_cell_winds(
     mesh: SCVTMesh,
-    ogcm: OceanOGCMState,
+    ogcm: "OceanOGCMState",
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return `(u_east, v_north)` `[N_zo, N_cells]` for OGCM diagnostics across `'c'`, `'b'`, `'bc'`."""
     mode = normalize_ocean_grid_mode(getattr(ogcm, "grid_mode", "c"))

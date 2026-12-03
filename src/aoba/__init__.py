@@ -53,6 +53,7 @@ from aoba.microphysics import (
 from aoba.ocean_bc_grid import (
     VALID_OCEAN_GRID_MODES,
     couple_ogcm_bc_helmholtz,
+    ensure_ogcm_grid_state,
     get_ogcm_cell_winds,
     normalize_ocean_grid_mode,
     project_vert_tangent_xyz,
@@ -221,6 +222,7 @@ __all__ = [
     "step_scvt_ac_rk3_hevi",
     "VALID_OCEAN_GRID_MODES",
     "normalize_ocean_grid_mode",
+    "ensure_ogcm_grid_state",
     "project_vert_tangent_xyz",
     "project_vert_xyz_to_edges",
     "reconstruct_vert_xyz_from_edges",

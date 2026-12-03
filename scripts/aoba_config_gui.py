@@ -168,7 +168,8 @@ class CPUGlobePreviewEngine:
 
     @staticmethod
     def _quantize_u8(arr: np.ndarray, vmin: float, vmax: float) -> str:
-        norm = np.clip((arr - vmin) / max(vmax - vmin, 1e-6), 0.0, 1.0)
+        safe = np.nan_to_num(arr, nan=vmin, posinf=vmax, neginf=vmin)
+        norm = np.clip((safe - vmin) / max(vmax - vmin, 1e-6), 0.0, 1.0)
         u8 = np.rint(norm * 255.0).astype(np.uint8)
         return base64.b64encode(u8.tobytes()).decode("ascii")
 

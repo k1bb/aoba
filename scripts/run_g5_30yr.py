@@ -57,7 +57,7 @@ from aoba.runtime import (
     get_output_dir,
     synchronize_device,
 )
-from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, normalize_ocean_grid_mode
+from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, ensure_ogcm_grid_state, get_ogcm_cell_winds, normalize_ocean_grid_mode
 from aoba.scvt_ac_grid import (
     VALID_ATMOS_GRID_MODES,
     cell_winds_to_xyz,
@@ -250,6 +250,7 @@ def _inspect_nonfinite_state(model: AOBAState) -> list[str]:
             ("ogcm.temp", model.ogcm.temp),
             ("ogcm.sal", model.ogcm.sal),
             ("ogcm.u_edge", model.ogcm.u_edge),
+            ("ogcm.u_vert_xyz", getattr(model.ogcm, "u_vert_xyz", None)),
             ("ogcm.eta", model.ogcm.eta),
             ("ogcm.u_baro", model.ogcm.u_baro),
         ])
@@ -1370,6 +1371,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
             _h0_old = float(ck_og["z_c"][0].item()) * 2.0 if (isinstance(ck_og.get("z_c"), torch.Tensor) and ck_og["z_c"].numel() > 0) else -1.0
             _h0_new = float(model.ogcm.z_c[0].item()) * 2.0
@@ -1482,6 +1484,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 from aoba.seaice_evp import init_seaice_evp_state
 
                 model.ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc_act, ocn_mesh_act)
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
         else:
             from aoba.ocean_ogcm import init_ogcm_state
 
@@ -2209,6 +2212,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
             print(f"  [Ocean-Only Restart] Restored 3D OGCM (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}) + sea ice; atmosphere/land kept fresh.", flush=True)
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
             print(
@@ -2252,6 +2256,8 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             else:
                 model.ogcm.sal_init = model.ogcm.sal.clone()
             model.ogcm.u_edge.zero_()
+            if getattr(model.ogcm, "u_vert_xyz", None) is not None and model.ogcm.u_vert_xyz is not None:
+                model.ogcm.u_vert_xyz.zero_()
             model.ogcm.u_baro.zero_()
             model.ogcm.eta.zero_()
             model.ogcm.w_vel.zero_()
@@ -2306,6 +2312,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
                 from aoba.seaice_evp import init_seaice_evp_state
 
                 model.ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc_act, ocn_mesh_act)
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
 
     # 4. Sync restarted SST / sea-ice onto host surface (`model.sfc` & `model.sfc_sub`) for step-0 coupling
     if model.ocn_sfc is not None and model.ocn_coupler is not None:
@@ -4143,7 +4150,7 @@ def main() -> None:
                     if model.ogcm is not None:
                         og = model.ogcm
                         ocn_mesh_z = model.ocn_mesh if model.ocn_mesh is not None else model.mesh
-                        uo_c, vo_c = reconstruct_cell_winds(ocn_mesh_z, og.u_edge * og.wet_e.to(og.u_edge.dtype))
+                        uo_c, vo_c = get_ogcm_cell_winds(ocn_mesh_z, og)
                         wo_c = 0.5 * (og.w_vel[:-1] + og.w_vel[1:])
                         sample.update({
                             "ocn_temp": og.temp,
