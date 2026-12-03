@@ -141,6 +141,14 @@ def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
     assert bool((out_cpu["q_n"][3] > qn0[3] + 1.0e-4).all())
     assert bool((out_cpu["q_n"][4] > qn0[4]).all())
 
+    # Resting baseline (raw_prof[:, 1, :] == 0.0) keeps mid-level q_n uplift much smaller than active plume
+    args_rest = list(args_cpu)
+    rp_rest = args_cpu[0].clone()
+    rp_rest[:, 1, :] = 0.0
+    args_rest[0] = rp_rest
+    out_rest = apply_exact_conservation_closure(*args_rest, dt=dt)
+    assert float((out_rest["q_n"][3] - qn0[3]).max()) < 0.25 * float((out_cpu["q_n"][3] - qn0[3]).min())
+
     if torch.backends.mps.is_available():
         args_mps = tuple(t.to("mps") for t in args_cpu)
         out_mps = apply_exact_conservation_closure(*args_mps, dt=dt)
@@ -190,6 +198,15 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     pr_mass_col1 = float(out["precip_rain"][1] * 720.0)
     assert qc_tot_col1 > 0.0
     assert pr_mass_col1 < 0.05 * (qc_tot_col1 + pr_mass_col1)
+
+    # Strong NN fallout modulation (raw_prof[:, 2, :] = +6.0) increases warm precipitation sharply
+    rp_nn = raw_prof.clone()
+    rp_nn[:, 2, :] = 6.0
+    out_nn = apply_exact_conservation_closure(
+        rp_nn, raw_scal, rho, dz, ex, t_sc[0], thm, qn, qp, qc, qi,
+        torch.zeros_like(qn), torch.zeros_like(qn), zero_n, zero_n, zero_n, zero_n, dt=720.0,
+    )
+    assert float(out_nn["precip_rain"][1] * 720.0) > 4.0 * pr_mass_col1
 
 
 def test_a3_rad_slant_airmass_closure_and_convergence_gating() -> None:

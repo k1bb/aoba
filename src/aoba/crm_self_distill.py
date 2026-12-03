@@ -100,7 +100,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 5  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 6  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -513,17 +513,17 @@ def apply_exact_conservation_closure(
     if int(qn_base.shape[0]) >= 2:
         dm_min = torch.minimum(dm[:-1], dm[1:])
         rho_int = 0.5 * (torch.clamp(rho_d[:-1], min=1.0e-6) + torch.clamp(rho_d[1:], min=1.0e-6))
-        m_max = torch.minimum(0.45 * dm_min, rho_int * (1.0 * dt))
+        m_max = torch.minimum(0.25 * dm_min, rho_int * (0.35 * dt))
         int_active = (s_conv[1:] > 0.0).to(dm.dtype)
-        m_up_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int * int_active * torch.sigmoid(rp1_s[:-1] - 2.5)
-        h_nn_all = (C.CP_D * dm_min * 1.0) * w_h[:-1] * int_active * torch.tanh(rp0_s[:-1] * 0.25)
+        m_up_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int * int_active * torch.sigmoid(rp1_s[:-1] - 4.0)
+        h_nn_all = (C.CP_D * dm_min * 1.5) * w_h[:-1] * int_active * torch.tanh(rp0_s[:-1] * 0.25)
 
         th_l = t_li0 / ex_safe
-        alpha_ent = -torch.expm1(-torch.clamp(3.0e-4 * dz_c, min=0.0, max=20.0))
+        alpha_ent = -torch.expm1(-torch.clamp(6.0e-4 * dz_c, min=0.0, max=20.0))
         ex_int = 0.5 * (exner[:-1] + exner[1:])
 
-        # Non-local entraining convective plume (eps = 3e-4 m^-1) with compensating subsidence:
-        # m_prev, m_up <= 0.45 * dm guarantees qn_trans >= 0.10 * qn_base everywhere with zero clamp loss.
+        # Non-local entraining convective plume (eps = 6e-4 m^-1) with compensating subsidence:
+        # m_prev, m_up <= 0.25 * dm guarantees qn_trans >= 0.50 * qn_base everywhere with zero clamp loss.
         m_prev = torch.zeros_like(qn_base[0])
         q_u = torch.zeros_like(qn_base[0])
         th_u = torch.zeros_like(th_l[0])
@@ -596,13 +596,13 @@ def apply_exact_conservation_closure(
     f_cld_nn_raw = s_conv * rh_gate * torch.sigmoid(rp[7] - 1.5)
     f_cld_eff = torch.clamp(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), min=0.05, max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    q_crit = om_eq * 6.5e-4 + (1.0 - om_eq) * 8.0e-5
+    q_crit = om_eq * 5.5e-4 + (1.0 - om_eq) * 8.0e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     lam_auto_liq = 1.2 * (-torch.expm1(-(r_c * r_c * r_c)))
     lam_auto_ice = 1.2 * (-torch.expm1(-(r_c * r_c)))
     lam_auto = om_eq * lam_auto_liq + (1.0 - om_eq) * lam_auto_ice
-    alpha_nn = torch.exp(1.8 * torch.tanh(0.30 * f_qp_logit))
-    lam_base = om_eq * 0.004 + (1.0 - om_eq) * 0.35
+    alpha_nn = torch.exp(2.8 * torch.tanh(0.30 * f_qp_logit))
+    lam_base = om_eq * 0.020 + (1.0 - om_eq) * 0.35
     lam_tot = alpha_nn * (lam_base + lam_auto)
     f_fall = conv_f * (-torch.expm1(-(dt / 720.0) * lam_tot))
     q_out = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))

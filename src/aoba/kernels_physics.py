@@ -6896,9 +6896,9 @@ kernel void crm_distill_closure_col(
                 float ex_k1 = exner[idx1];
                 float dm_min = min(dm_c_col[k], dm_c_col[k + 1u]);
                 float rho_int = 0.5f * (max(rho_d[idx], 1.0e-6f) + max(rho_d[idx1], 1.0e-6f));
-                float m_max = min(0.45f * dm_min, rho_int * (1.0f * dt));
-                float m_up = m_max * sc_k * col_rh_gate * buoy_int_k * aoba_sigmoid(rp1_s[k] - 2.5f);
-                float alpha_ent_k = _aoba_neg_expm1_neg(3.0e-4f * dz_c[idx]);
+                float m_max = min(0.25f * dm_min, rho_int * (0.35f * dt));
+                float m_up = m_max * sc_k * col_rh_gate * buoy_int_k * aoba_sigmoid(rp1_s[k] - 4.0f);
+                float alpha_ent_k = _aoba_neg_expm1_neg(6.0e-4f * dz_c[idx]);
                 float m_ret = (1.0f - alpha_ent_k) * min(m_prev, m_up);
                 float w_keep = (m_up > 1.0e-12f) ? clamp(m_ret / max(m_up, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
                 float th_l_k = aoba_th_l_from_post_ls(
@@ -6911,7 +6911,7 @@ kernel void crm_distill_closure_col(
                 th_u = w_keep * th_u + (1.0f - w_keep) * th_l_k;
                 rp1_s[k] = m_up * (q_u - qnb_col[k + 1u]);
                 float h_plume = cp_d * (0.5f * (ex_k + ex_k1)) * m_up * clamp(th_u - th_l_k1, -15.0f, 15.0f);
-                float h_nn = (cp_d * dm_min * 1.0f) * wh_k * tanh(rp0_s[k] * 0.25f);
+                float h_nn = (cp_d * dm_min * 1.5f) * wh_k * tanh(rp0_s[k] * 0.25f);
                 qp_p_col[k] = h_plume + h_nn;
                 m_prev = m_up;
             } else {
@@ -7032,13 +7032,13 @@ kernel void crm_distill_closure_col(
             float f_cld_nn_raw = s_conv * rh_gate * aoba_sigmoid(RP_LOAD(7u, k) - 1.5f);
             float f_cld_eff = clamp(max(f_cld_nn_raw, q_cond_tot * 1.0e3f), 0.05f, 1.0f);
             float q_in = q_cond_tot / f_cld_eff;
-            float q_crit = om_eq * 6.5e-4f + (1.0f - om_eq) * 8.0e-5f;
+            float q_crit = om_eq * 5.5e-4f + (1.0f - om_eq) * 8.0e-5f;
             float r_c = clamp(q_in / q_crit, 0.0f, 5.0f);
             float lam_auto_liq = 1.2f * _aoba_neg_expm1_neg(r_c * r_c * r_c);
             float lam_auto_ice = 1.2f * _aoba_neg_expm1_neg(r_c * r_c);
             float lam_auto = om_eq * lam_auto_liq + (1.0f - om_eq) * lam_auto_ice;
-            float alpha_nn = exp(1.8f * tanh(0.30f * rp2_k));
-            float lam_base = om_eq * 0.004f + (1.0f - om_eq) * 0.35f;
+            float alpha_nn = exp(2.8f * tanh(0.30f * rp2_k));
+            float lam_base = om_eq * 0.020f + (1.0f - om_eq) * 0.35f;
             float lam_tot = alpha_nn * (lam_base + lam_auto);
             float f_fall = 1.0f - exp(-(dt / 720.0f) * lam_tot);
             float q_out = f_fall * q_cond_tot;
