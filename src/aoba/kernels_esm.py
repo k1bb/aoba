@@ -2728,7 +2728,7 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
     float c_clump = dx_eff / DX_CORE_REF;
-    float w_half = clamp(0.6f * pow(2000.0f / dx_eff, 0.35f), 0.35f, 2.5f);
+    float w_half = clamp(1.4f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 3.5f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
@@ -2805,7 +2805,7 @@ kernel void explicit_lightning_charge_col(
             float lwc_f = lwc / (lwc + 0.15f);
             float t_gate = esm_sigmoid((t_c + 40.0f) / 3.0f) * esm_sigmoid(-t_c / 1.5f);
             float rar = lwc * vtg;
-            float rar_g = (rar * rar) / (rar * rar + 0.16f);
+            float rar_g = (rar * rar) / (rar * rar + 0.36f);
             float w_up = max(0.5f * (w_stag[idx] + w_stag[idx + M_u]), 0.0f);
             float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
             float dq_i_raw = 0.0f;
@@ -3227,7 +3227,7 @@ kernel void explicit_lightning_discharge_grp(
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
-        if (fabs(e_z_out[col]) / ec0 >= 0.25f) loc_any_cg = 1.0f;
+        if (fabs(e_z_out[col]) / ec0 >= 0.15f) loc_any_cg = 1.0f;
 
         for (uint k = 0u; k < nz; ++k) {
             ulong idx = ulong(k) * M + col;
@@ -3279,7 +3279,7 @@ kernel void explicit_lightning_discharge_grp(
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
-        bool is_cg_sub = (fabs(e_z_out[col]) / ec0 >= 0.25f);
+        bool is_cg_sub = (fabs(e_z_out[col]) / ec0 >= 0.15f);
         float dq_abs_col_dz = 0.0f;
         float w_cg_e = 0.0f;
         float w_tot_e = 0.0f;
