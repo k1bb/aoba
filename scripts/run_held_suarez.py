@@ -32,9 +32,9 @@ def main() -> None:
         "--grid-mode",
         dest="atmos_grid_mode",
         type=str,
-        default="c",
+        default="ac",
         choices=VALID_ATMOS_GRID_MODES,
-        help="Atmospheric horizontal grid mode: 'c' (C-grid), 'a' (A-grid), or 'ac' (Helmholtz-coupled A-C grid)",
+        help="Atmospheric horizontal grid mode: 'ac' (Helmholtz-coupled A-C grid, default), 'c' (C-grid), or 'a' (A-grid)",
     )
     parser.add_argument("--days", type=float, default=5.0, help="Duration [days]")
     parser.add_argument("--dt", type=float, default=150.0, help="Dynamical step [s]")

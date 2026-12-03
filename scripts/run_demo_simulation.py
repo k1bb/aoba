@@ -113,9 +113,9 @@ def main() -> None:
         "--grid-mode",
         dest="atmos_grid_mode",
         type=str,
-        default="c",
+        default="ac",
         choices=VALID_ATMOS_GRID_MODES,
-        help="Atmospheric host grid mode: 'c' (Voronoi C-grid), 'a' (3D Cartesian A-grid), or 'ac' (Helmholtz-coupled A-C grid).",
+        help="Atmospheric host grid mode: 'ac' (Helmholtz-coupled A-C grid, default), 'c' (Voronoi C-grid), or 'a' (3D Cartesian A-grid).",
     )
     args = parser.parse_args()
     grid_mode = normalize_atmos_grid_mode(args.atmos_grid_mode)

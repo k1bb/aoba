@@ -233,7 +233,7 @@ class OceanOGCMState:
     rho_mean_init: float = 0.0                       # Initial global volume-weighted mean density [kg m^-3]
     sal_init: torch.Tensor | None = None             # Initial 3D salinity field [N_zo, N_cells] [psu] for thermosteric zostoga
     rho_anom_thermo_init_mean: float = 0.0           # Initial float64 volume-mean density anomaly [kg m^-3]
-    grid_mode: str = "c"                             # Horizontal velocity grid mode: 'c', 'b', or 'bc'
+    grid_mode: str = "bc"                            # Horizontal velocity grid mode: 'bc' (default), 'c', or 'b'
     u_vert_xyz: torch.Tensor | None = None           # Dual-vertex 3D tangent velocity [3, N_zo, N_verts] [m s^-1] ('b'/'bc')
 
 
@@ -256,7 +256,7 @@ def init_ogcm_state(
     mesh: SCVTMesh,
     nz_ocn: int = 18,
     t_abyss_k: float = 274.5,
-    grid_mode: str = "c",
+    grid_mode: str = "bc",
 ) -> OceanOGCMState:
     """Initialize 3D SCVT OGCM from `Earth2014 BED2014` bathymetry and analytic thermocline/halocline."""
     dev = sfc.t_ocean_ml.device

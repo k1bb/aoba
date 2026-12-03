@@ -1020,7 +1020,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     if not needs_atm_remap:
         for k, v in ck_atmos.__dict__.items():
             setattr(model.atmos, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
-        ensure_atmos_grid_state(model.mesh, model.atmos, getattr(model.cfg, "atmos_grid_mode", "c"))
+        ensure_atmos_grid_state(model.mesh, model.atmos, getattr(model.cfg, "atmos_grid_mode", "ac"))
         for k, v in ck_crm.__dict__.items():
             setattr(model.crm, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
         model.rad_cache = {
@@ -1092,7 +1092,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.atmos.q_p = torch.zeros_like(qp_n, device=device) if needs_vremap else qp_n.to(device=device)
 
         # Host winds (`u_edge` and optional 3D tangent `u_xyz`): direct vertical remap or cell-vector remap
-        target_atm_mode = normalize_atmos_grid_mode(getattr(model.cfg, "atmos_grid_mode", "c"))
+        target_atm_mode = normalize_atmos_grid_mode(getattr(model.cfg, "atmos_grid_mode", "ac"))
         if not needs_hremap:
             if needs_vremap:
                 c0 = model.mesh.cells_on_edge[:, 0].cpu()
@@ -1371,7 +1371,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
-            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "bc"))
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
             _h0_old = float(ck_og["z_c"][0].item()) * 2.0 if (isinstance(ck_og.get("z_c"), torch.Tensor) and ck_og["z_c"].numel() > 0) else -1.0
             _h0_new = float(model.ogcm.z_c[0].item()) * 2.0
@@ -1484,12 +1484,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 from aoba.seaice_evp import init_seaice_evp_state
 
                 model.ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc_act, ocn_mesh_act)
-            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "bc"))
         else:
             from aoba.ocean_ogcm import init_ogcm_state
 
             model.ogcm = init_ogcm_state(
-                ocn_sfc_act, ocn_mesh_act, nz_ocn=model.cfg.ocean_nz, grid_mode=getattr(model.cfg, "ocean_grid_mode", "c")
+                ocn_sfc_act, ocn_mesh_act, nz_ocn=model.cfg.ocean_nz, grid_mode=getattr(model.cfg, "ocean_grid_mode", "bc")
             )
             if bool(model.cfg.enable_ocean_bgc):
                 from aoba.ocean_bgc import init_ocean_bgc_state
@@ -2212,7 +2212,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
             ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
-            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "bc"))
             print(f"  [Ocean-Only Restart] Restored 3D OGCM (nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}) + sea ice; atmosphere/land kept fresh.", flush=True)
         elif ck_og is not None and "temp" in ck_og and "sal" in ck_og and ck_og_nc > 0 and ck_og_nz > 0:
             print(
@@ -2312,7 +2312,7 @@ def _load_ocean_only_restart_into_model(model: AOBAState, path: Path, device: to
                 from aoba.seaice_evp import init_seaice_evp_state
 
                 model.ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc_act, ocn_mesh_act)
-            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
+            ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "bc"))
 
     # 4. Sync restarted SST / sea-ice onto host surface (`model.sfc` & `model.sfc_sub`) for step-0 coupling
     if model.ocn_sfc is not None and model.ocn_coupler is not None:

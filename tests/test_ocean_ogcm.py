@@ -581,11 +581,11 @@ def test_ocean_b_and_bc_grids_resting_pgf_coastal_hodge_and_conservation() -> No
     assert normalize_ocean_grid_mode("ahm99") == "bc"
 
     d = default_config_dict()
-    assert d["forcing"]["ocean_grid_mode"] == "c"
-    d["forcing"]["ocean_grid_mode"] = "bc"
+    assert d["forcing"]["ocean_grid_mode"] == "bc"
+    d["forcing"]["ocean_grid_mode"] = "c"
     cfg_t, _ = build_configs_from_dict(d, apply_modules=False)
-    assert cfg_t.ocean_grid_mode == "bc"
-    assert 'ocean_grid_mode = "bc"' in dump_aoba_toml(d)
+    assert cfg_t.ocean_grid_mode == "c"
+    assert 'ocean_grid_mode = "c"' in dump_aoba_toml(d)
 
     mesh, sfc = _make_basin_mesh_and_sfc("cpu")
     zeros = torch.zeros(mesh.n_cells, dtype=mesh.area_cell.dtype)
@@ -707,19 +707,11 @@ def test_ocean_bc_isolated_island_seamount_stability_and_restart_upgrade() -> No
         assert float(sfc_run.t_ocean_ml[subtrop_wet].min().item()) > 280.0
 
 
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print(f"PASS: {name}")
-
-
-
 def test_ogcm_bc_helmholtz_checkerboard_contraction() -> None:
     """Verify couple_ogcm_bc_helmholtz strictly contracts grid-scale rotational & divergent modes."""
     from aoba.ocean_bc_grid import _prepare_bgrid_static_cache, couple_ogcm_bc_helmholtz
 
-    mesh, sfc = _make_coupled_ocean_land_setup(glevel=2)
+    mesh, sfc = _make_basin_mesh_and_sfc(device="cpu")
     ogcm = init_ogcm_state(sfc, mesh, nz_ocn=4, grid_mode="bc")
     nzo, ne, nv = int(ogcm.u_edge.shape[0]), mesh.n_edges, mesh.n_verts
     wet_cf = ogcm.wet_c.to(torch.float32)
@@ -738,3 +730,10 @@ def test_ogcm_bc_helmholtz_checkerboard_contraction() -> None:
     u_c_out, u_v_out = couple_ogcm_bc_helmholtz(mesh, u_c_in, u_v_in, wet_cf, wet_ef, bcs)
     assert torch.isfinite(u_c_out).all() and torch.isfinite(u_v_out).all()
     assert float(u_c_out.norm().item()) < float(u_c_in.norm().item())
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print(f"PASS: {name}")

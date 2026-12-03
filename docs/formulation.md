@@ -1611,6 +1611,14 @@ $$
 
 Using the third-stage time-averaged mass fluxes $(\bar{U}_h, \bar{\Omega})$, all moisture, aerosol, chemistry, $\mathrm{CO}_2$, and water-isotope tracers are advected in a single batched Zalesak (1979) Flux-Corrected Transport pass (`fct_advect_scvt_batch`: first-order donor-cell low-order flux, second-order horizontal / fourth-order vertical high-order flux, and local-extremum limiters $C_h, C_z \in [0, 1]$) ensuring strict non-negativity and mass conservation.
 
+Horizontal velocity staggering is selectable via `[grid] atmos_grid_mode` (`src/aoba/scvt_ac_grid.py`, `src/aoba/kernels_ac_grid.py`):
+
+| `atmos_grid_mode` | Horizontal Velocity Layout | Coriolis / Pressure Coupling | Primary Properties |
+| :--- | :--- | :--- | :--- |
+| `"ac"` *(default)* | Dual C-grid normal `u_edge` + cell-centered 3D tangent $\mathbf{u}_{\mathrm{xyz}}$ | Exact $\mathbf{f}\times\mathbf{u}_{\mathrm{xyz}}$ + discrete Helmholtz rotational/divergent coupling | Zero TRiSK weights; exact Hodge orthogonality; eliminates hexagonal vorticity computational modes and pentagon imprinting |
+| `"a"` | Cell-centered 3D tangent Cartesian $\mathbf{u}_{\mathrm{xyz}}$ | Local Cartesian Coriolis + Rhie–Chow edge flux stabilization | Collocated vector reconstruction on sphere; zero TRiSK; checkerboard pressure damping |
+| `"c"` | Voronoi normal `u_edge` | Skew-symmetric TRiSK weights $w_{e,e'}$ | Energy-conserving Ringler et al. (2010) C-grid formulation |
+
 ### 8.3 Embedded CRM RK3–HEVI Core & Standalone RCE Driver (`src/aoba/crm.py`)
 
 The embedded CRM (doubly periodic 2D/3D Arakawa C-grid / Charney–Phillips, configurable horizontal spacing $\Delta x = \Delta y$ via `[grid] crm_dx`, default $4\ \mathrm{km}$) integrates the same RK3–HEVI compressible Euler equations as the host. Horizontal momentum advection uses the third-order Wicker–Skamarock upwind-biased flux difference, $\theta_m$ uses fourth-order centered plus $0.25$ upwind dissipation, and all scalar tracers use 3D Zalesak FCT (fourth-order horizontal and vertical high-order fluxes). Horizontal subgrid turbulence uses the 3D Smagorinsky–Lilly SGS scheme of Section 6.4 (including background numerical viscosity $\nu_{\mathrm{bg}} = 0.004\,\Delta x\Delta y/10$), and vertical turbulence uses the MYNN 2.5 scheme of Section 6.3.
@@ -1875,7 +1883,7 @@ K_{k,i} &= \frac{1}{4 A_i}\sum_{e\in\mathcal{E}(i)} d_{c,e} d_{v,e}\,u_{k,e}^2, 
 \end{aligned} \tag{9.6}
 $$
 
-Here the resolution-scaled divergence damping term $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ is folded directly into the Bernoulli potential $p_{\mathrm{hyd}}/\rho_0 + K$ at zero extra kernel cost, suppressing the C-grid Hollingsworth–Bernoulli divergent monopole instability while leaving non-divergent geostrophic currents and eddies untouched.
+Here the resolution-scaled divergence damping term $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ is folded directly into the Bernoulli potential $p_{\mathrm{hyd}}/\rho_0 + K$ at zero extra kernel cost, suppressing the C-grid Hollingsworth–Bernoulli divergent monopole instability while leaving non-divergent geostrophic currents and eddies untouched. Horizontal velocity staggering in the 3D OGCM is selectable via `[forcing] ocean_grid_mode` (`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`): `"bc"` (default, Helmholtz-coupled B–C grid on dual vertices $\mathbf{u}_{\mathrm{vert,xyz}}$ and normal edges `u_edge` with zero TRiSK weights and exact coastal Hodge divergence neutrality), `"b"` (dual-vertex 3D tangent B-grid + Rhie–Chow), or `"c"` (Ringler et al., 2010 Voronoi C-grid TRiSK).
 
 5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 500\ \mathrm{m^2\ s^{-1}}$, uniform by default or multiplied by the same Hallberg factor as GM90 when `enable_ogcm_scale_aware_redi = true`; diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ folded into the implicit solve), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
 

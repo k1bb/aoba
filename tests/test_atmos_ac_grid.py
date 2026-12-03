@@ -47,12 +47,12 @@ def test_mode_normalization_and_toml_roundtrip() -> None:
         normalize_atmos_grid_mode("b_grid")
 
     d = default_config_dict()
-    assert d["grid"]["atmos_grid_mode"] == "c"
-    d["grid"]["atmos_grid_mode"] = "ac"
+    assert d["grid"]["atmos_grid_mode"] == "ac"
+    d["grid"]["atmos_grid_mode"] = "c"
     cfg, _ = build_configs_from_dict(d, apply_modules=False)
-    assert cfg.atmos_grid_mode == "ac"
-    toml_str = dump_aoba_toml(cfg)
-    assert 'atmos_grid_mode = "ac"' in toml_str
+    assert cfg.atmos_grid_mode == "c"
+    toml_str = dump_aoba_toml(d)
+    assert 'atmos_grid_mode = "c"' in toml_str
 
 
 def test_tangent_xyz_basis_and_metric_exact_solid_body_reconstruction() -> None:
@@ -195,7 +195,7 @@ def test_agrid_rhie_chow_damps_checkerboard_pressure_mode() -> None:
 def test_cgrid_bit_exact_backward_compatibility() -> None:
     mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
     vgrid = build_vertical_grid(nz=6, z_top=20000.0, dz_min=500.0, device="cpu", dtype=torch.float64)
-    st_default = init_global_hydrostatic_atmosphere(mesh, vgrid, moist=True, baroclinic_pert=True)
+    st_default = init_global_hydrostatic_atmosphere(mesh, vgrid, moist=True, baroclinic_pert=True, grid_mode="c")
     st_explicit_c = copy.deepcopy(st_default)
     st_explicit_c.grid_mode = "c"
 
@@ -298,21 +298,29 @@ def test_high_top_mesosphere_smagorinsky_and_cpu64_mesh_helper(mode: str) -> Non
     from aoba.scvt_dynamics import apply_scvt_storm_smagorinsky
 
     mesh_f32 = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
-    mesh64 = _ensure_scvt_agrid_cpu64(mesh_f32)
-    assert mesh64.xyz_cell.device.type == "cpu" and mesh64.xyz_cell.dtype == torch.float64
+    e_east64, e_north64, r64, n_xyz64, rw64 = _ensure_scvt_agrid_cpu64(mesh_f32)
+    assert all(
+        t.device.type == "cpu" and t.dtype == torch.float64
+        for t in (e_east64, e_north64, r64, n_xyz64, rw64)
+    )
 
     vgrid = build_vertical_grid(nz=16, z_top=75000.0, dz_min=250.0, device="cpu", dtype=torch.float32)
     state = init_global_hydrostatic_atmosphere(mesh_f32, vgrid, moist=True, baroclinic_pert=True, grid_mode=mode)
     assert state.u_xyz is not None
-    state.u_xyz[-1] = state.u_xyz[-1] + 45.0 * mesh_f32.east_xyz_cell.T
+    state.u_xyz[:, -1, :] = state.u_xyz[:, -1, :] + 45.0 * e_east64.to(
+        device=state.u_xyz.device, dtype=state.u_xyz.dtype
+    )
     if mode == "a":
         state.u_edge.zero_()
     apply_scvt_storm_smagorinsky(state, mesh_f32, dt=300.0)
     assert torch.isfinite(state.u_xyz).all() and torch.isfinite(state.u_edge).all()
 
     t_diag = torch.full_like(state.theta_m, 240.0)
-    du_mol = apply_molecular_viscosity_u_xyz(state, mesh_f32, vgrid, t_diag, dt=300.0)
-    assert torch.isfinite(du_mol).all() and torch.isfinite(state.u_xyz).all()
+    u_mol = apply_molecular_viscosity_u_xyz(
+        state.u_xyz, state.rho_d, state.z_c, state.dz_c, t_diag, 300.0, mesh_f32
+    )
+    state.u_xyz = u_mol
+    assert torch.isfinite(state.u_xyz).all()
 
     uh_f, om_f = step_scvt_rk3_hevi(state, mesh_f32, vgrid, dt_dyn=300.0, grid_mode=mode)
     assert torch.isfinite(uh_f).all() and torch.isfinite(om_f).all()

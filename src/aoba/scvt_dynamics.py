@@ -70,7 +70,7 @@ class GlobalAtmosState:
     q_dust: torch.Tensor | None = None         # Total mineral dust (fine + coarse) [Nz, N_cells] [kg kg^-1]
     q_dust_fine: torch.Tensor | None = None    # Fine mineral dust (0.1-2.5 um) [Nz, N_cells] [kg kg^-1]
     q_dust_coarse: torch.Tensor | None = None  # Coarse mineral dust (2.5-10 um) [Nz, N_cells] [kg kg^-1]
-    grid_mode: str = "c"                       # Horizontal velocity staggering: "c" (C-grid), "a" (A-grid), or "ac" (A-C grid)
+    grid_mode: str = "ac"                      # Horizontal velocity staggering: "ac" (A-C grid, default), "c" (C-grid), or "a" (A-grid)
     u_xyz: torch.Tensor | None = None          # 3D Cartesian tangent cell velocity [3, Nz, N_cells] [m s^-1] ("a" / "ac")
     ac_diff_rms_t: torch.Tensor | None = None  # Latest A-C velocity difference RMS [m s^-1] (0-D tensor in "ac" mode)
 
@@ -86,7 +86,7 @@ def init_global_hydrostatic_atmosphere(
     p_sl: float = 101325.0,
     moist: bool = True,
     baroclinic_pert: bool = True,
-    grid_mode: str = "c",
+    grid_mode: str = "ac",
 ) -> GlobalAtmosState:
     """Initialize a discretely hydrostatic global atmosphere over `mesh.z_topo_smooth`.
 
