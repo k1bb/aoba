@@ -71,8 +71,8 @@ def test_exact_column_conservation_closure() -> None:
     rel_h_err = float(((dh_actual - dh_expected).abs() / torch.clamp(dh_expected.abs(), min=1.0e6)).max())
     assert rel_h_col < 1.0e-6 and rel_h_err < 2.0e-4, f"Enthalpy conservation error too large: rel_col={rel_h_col}, rel_dh={rel_h_err}"
 
-    # 2b. Exact stratosphere/mesosphere invariance (exner <= 0.44)
-    strat = exner <= 0.44
+    # 2b. Exact stratosphere/mesosphere invariance (exner <= 0.50)
+    strat = exner <= 0.50
     assert bool(strat.any())
     assert float((out["theta_m"][strat] - thm_post_ls[strat]).abs().max()) == 0.0
     assert float((out["q_n"][strat] - qn_post_ls[strat]).abs().max()) == 0.0
