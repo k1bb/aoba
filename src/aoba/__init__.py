@@ -50,6 +50,19 @@ from aoba.microphysics import (
     step_microphysics,
     step_microphysics_two_moment,
 )
+from aoba.ocean_bc_grid import (
+    VALID_OCEAN_GRID_MODES,
+    couple_ogcm_bc_helmholtz,
+    ensure_ogcm_grid_state,
+    get_ogcm_cell_winds,
+    normalize_ocean_grid_mode,
+    project_vert_tangent_xyz,
+    project_vert_xyz_to_edges,
+    reconstruct_vert_xyz_from_edges,
+    step_ogcm_bc_baroclinic_momentum,
+    step_ogcm_bgrid_baroclinic_momentum,
+    sync_ogcm_post_barotropic_vert_velocity,
+)
 from aoba.ocean_ekman import EkmanOceanState, init_ekman_ocean_state, step_ekman_ocean_voronoi
 from aoba.ocean_ogcm import (
     OceanOGCMState,
@@ -74,6 +87,21 @@ from aoba.params import (
 from aoba.radiation import RadiationOutput, compute_four_band_radiation, compute_solar_zenith
 from aoba.radiation_ckd import CH4_PREIND_PPMV, N2O_PREIND_PPMV, compute_ckd_radiation
 from aoba.runtime import ensure_earth2014_data, get_data_dir, get_device, get_output_dir, synchronize_device
+from aoba.scvt_ac_grid import (
+    VALID_ATMOS_GRID_MODES,
+    add_atmos_cell_wind_increment,
+    cell_winds_to_xyz,
+    couple_ac_helmholtz,
+    ensure_atmos_grid_state,
+    get_atmos_cell_winds,
+    normalize_atmos_grid_mode,
+    project_tangent_xyz,
+    project_xyz_to_edges,
+    reconstruct_xyz_from_edges,
+    step_scvt_ac_rk3_hevi,
+    step_scvt_agrid_rk3_hevi,
+    xyz_to_cell_winds,
+)
 from aoba.scvt_dynamics import (
     GlobalAtmosState,
     compute_held_suarez_forcing,
@@ -179,6 +207,30 @@ __all__ = [
     "reconstruct_cell_winds",
     "project_cell_vectors_to_edges",
     "GlobalAtmosState",
+    "VALID_ATMOS_GRID_MODES",
+    "normalize_atmos_grid_mode",
+    "project_tangent_xyz",
+    "cell_winds_to_xyz",
+    "xyz_to_cell_winds",
+    "project_xyz_to_edges",
+    "reconstruct_xyz_from_edges",
+    "ensure_atmos_grid_state",
+    "get_atmos_cell_winds",
+    "add_atmos_cell_wind_increment",
+    "step_scvt_agrid_rk3_hevi",
+    "couple_ac_helmholtz",
+    "step_scvt_ac_rk3_hevi",
+    "VALID_OCEAN_GRID_MODES",
+    "normalize_ocean_grid_mode",
+    "ensure_ogcm_grid_state",
+    "project_vert_tangent_xyz",
+    "project_vert_xyz_to_edges",
+    "reconstruct_vert_xyz_from_edges",
+    "couple_ogcm_bc_helmholtz",
+    "step_ogcm_bgrid_baroclinic_momentum",
+    "step_ogcm_bc_baroclinic_momentum",
+    "sync_ogcm_post_barotropic_vert_velocity",
+    "get_ogcm_cell_winds",
     "init_global_hydrostatic_atmosphere",
     "compute_scvt_divergence",
     "compute_scvt_vorticity",

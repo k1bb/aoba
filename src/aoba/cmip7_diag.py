@@ -348,8 +348,10 @@ def sample_cmip7_fields(
     def _s2c(t: torch.Tensor) -> torch.Tensor:
         return t.reshape(nc, -1).mean(dim=-1)
 
+    from aoba.scvt_ac_grid import get_atmos_cell_winds
+
     pres_c, _, temp_c = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
-    u_c, v_c = reconstruct_cell_winds(mesh, atmos.u_edge)
+    u_c, v_c = get_atmos_cell_winds(mesh, atmos)
 
     dz0 = atmos.z_c[0] - atmos.z_w[0]
     p_sfc = pres_c[0] + C.GRAVITY * atmos.rho_d[0] * (1.0 + atmos.q_v[0]) * dz0

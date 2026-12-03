@@ -557,8 +557,184 @@ def test_scale_aware_redi_edge_fields_and_conservation() -> None:
     assert r_eq < r_mid - 0.05, f"Equatorial Redi factor not reduced: eq={r_eq:.3f}, mid={r_mid:.3f}"
 
 
+def test_ocean_b_and_bc_grids_resting_pgf_coastal_hodge_and_conservation() -> None:
+    """Verify Ocean 'b' and 'bc' grids: zero resting PGF over steep bathymetry, zero TRiSK,
+    coastal-exact Hodge divergence neutrality, and multi-step heat/salt conservation.
+    """
+    import copy
+
+    from aoba.ocean_bc_grid import (
+        VALID_OCEAN_GRID_MODES,
+        _prepare_bgrid_static_cache,
+        couple_ogcm_bc_helmholtz,
+        normalize_ocean_grid_mode,
+        project_vert_tangent_xyz,
+        project_vert_xyz_to_edges,
+        reconstruct_vert_xyz_from_edges,
+    )
+    from aoba.params import build_configs_from_dict, default_config_dict, dump_aoba_toml
+    from aoba.scvt_dynamics import compute_scvt_divergence
+
+    assert VALID_OCEAN_GRID_MODES == ("c", "b", "bc")
+    assert normalize_ocean_grid_mode("b") == "b"
+    assert normalize_ocean_grid_mode("b-c") == "bc"
+    assert normalize_ocean_grid_mode("ahm99") == "bc"
+
+    d = default_config_dict()
+    assert d["forcing"]["ocean_grid_mode"] == "c"
+    d["forcing"]["ocean_grid_mode"] = "bc"
+    cfg_t, _ = build_configs_from_dict(d, apply_modules=False)
+    assert cfg_t.ocean_grid_mode == "bc"
+    assert 'ocean_grid_mode = "bc"' in dump_aoba_toml(d)
+
+    mesh, sfc = _make_basin_mesh_and_sfc("cpu")
+    zeros = torch.zeros(mesh.n_cells, dtype=mesh.area_cell.dtype)
+
+    sfc_rest = copy.deepcopy(sfc)
+    sfc_rest.t_ocean_ml = torch.full_like(sfc.t_ocean_ml, 288.0)
+    sfc_rest.m_seaice.zero_()
+    sfc_rest.swe_seaice.zero_()
+    for gmode in ("b", "bc"):
+        og_r = init_ogcm_state(sfc_rest, mesh, nz_ocn=8, grid_mode=gmode)
+        for k in range(og_r.nz_ocn):
+            t_k = 288.0 - 1.5 * k
+            s_k = 34.5 + 0.05 * k
+            og_r.temp[k] = torch.where(og_r.wet_c[k], torch.full_like(og_r.temp[k], t_k), og_r.temp[k])
+            og_r.sal[k] = torch.where(og_r.wet_c[k], torch.full_like(og_r.sal[k], s_k), og_r.sal[k])
+        step_ogcm_voronoi(
+            og_r, sfc_rest, mesh, zeros, zeros, zeros, zeros, zeros, zeros, zeros,
+            dt=1800.0, enable_seaice_drift=False,
+        )
+        assert float(og_r.u_edge.abs().max().item()) < 1.0e-12, f"Spurious resting u_edge in {gmode}"
+        assert og_r.u_vert_xyz is not None
+        assert float(og_r.u_vert_xyz.abs().max().item()) < 1.0e-12, f"Spurious resting u_vert in {gmode}"
+
+    og_bc = init_ogcm_state(sfc, mesh, nz_ocn=6, grid_mode="bc")
+    step_ogcm_voronoi(og_bc, copy.deepcopy(sfc), mesh, zeros, zeros, zeros, zeros, zeros, zeros, zeros, dt=900.0)
+    cache_bc = og_bc._static_cache
+    wet_ef = og_bc.wet_e.to(og_bc.u_edge.dtype)
+    wet_cf = og_bc.wet_c.to(og_bc.u_edge.dtype)
+    bcs = _prepare_bgrid_static_cache(
+        mesh, og_bc, cache_bc, wet_ef, cache_bc["wet_int_ef"], cache_bc["h_e_safe"], cache_bc["tau_w_over_h_e"], 2.5e-3
+    )
+    gen = torch.Generator(device="cpu").manual_seed(19)
+    u_c_rand = torch.randn_like(og_bc.u_edge, generator=gen) * wet_ef
+    u_v_rand = project_vert_tangent_xyz(mesh, torch.randn_like(og_bc.u_vert_xyz, generator=gen), wet_ef)
+    div_before = compute_scvt_divergence(mesh, u_c_rand)
+    u_c_cpl, u_v_cpl = couple_ogcm_bc_helmholtz(mesh, u_c_rand, u_v_rand, wet_cf, wet_ef, bcs)
+    div_after = compute_scvt_divergence(mesh, u_c_cpl)
+    assert float((div_after - div_before).abs().max().item()) < 1.0e-6
+    assert torch.isfinite(u_v_cpl).all()
+    _ = (project_vert_xyz_to_edges, reconstruct_vert_xyz_from_edges)
+
+    tau_x = 0.12 * torch.cos(3.0 * mesh.lat_cell)
+    tau_y = 0.03 * torch.sin(2.0 * mesh.lon_cell)
+    for gmode in ("b", "bc"):
+        sfc1 = copy.deepcopy(sfc)
+        sfc2 = copy.deepcopy(sfc)
+        og1 = init_ogcm_state(sfc1, mesh, nz_ocn=8, grid_mode=gmode)
+        og2 = copy.deepcopy(og1)
+        mesh_poison = copy.copy(mesh)
+        mesh_poison.trisk_weights = torch.full_like(mesh.trisk_weights, 1.0e12)
+
+        h0, s0 = _total_heat_and_salt(og1, mesh)
+        for _ in range(4):
+            step_ogcm_voronoi(og1, sfc1, mesh, tau_x, tau_y, zeros, zeros, zeros, zeros, zeros, dt=1800.0, enable_seaice_drift=False)
+            step_ogcm_voronoi(og2, sfc2, mesh_poison, tau_x, tau_y, zeros, zeros, zeros, zeros, zeros, dt=1800.0, enable_seaice_drift=False)
+        h1, s1 = _total_heat_and_salt(og1, mesh)
+        assert abs(h1 - h0) / abs(h0) < 2.5e-5, f"Heat drift in {gmode}: {abs(h1-h0)/abs(h0)}"
+        assert abs(s1 - s0) / abs(s0) < 2.5e-5, f"Salt drift in {gmode}: {abs(s1-s0)/abs(s0)}"
+        assert torch.equal(og1.u_edge, og2.u_edge), f"{gmode} depended on TRiSK weights!"
+        assert og1.u_vert_xyz is not None and og2.u_vert_xyz is not None
+        assert torch.equal(og1.u_vert_xyz, og2.u_vert_xyz)
+
+
+def test_ocean_bc_isolated_island_seamount_stability_and_restart_upgrade() -> None:
+    """Verify Ocean 'b' and 'bc' remain bounded around 1-cell subtropical islands/seamounts
+    (`n_wet == 1, 2` coastal vertices) under sustained trade winds, and `ensure_ogcm_grid_state`
+    upgrades a C-grid checkpoint cleanly.
+    """
+    import copy
+    from aoba.ocean_bc_grid import ensure_ogcm_grid_state
+
+    mesh = build_scvt_mesh(glevel=2, device="cpu")
+    lat_deg = torch.rad2deg(mesh.lat_cell)
+    lon_deg = torch.rad2deg(mesh.lon_cell)
+    dist_hi = (lat_deg - 21.0) ** 2 + (lon_deg + 157.0) ** 2
+    hi_idx = int(torch.argmin(dist_hi).item())
+    is_land = torch.zeros(mesh.n_cells, dtype=torch.bool)
+    is_land[hi_idx] = True
+    seamount = ((lat_deg > 22.0) & (lat_deg < 35.0) & (lon_deg > -175.0) & (lon_deg < -155.0)) & (~is_land)
+    mesh.surf_type = torch.where(
+        is_land,
+        torch.full_like(mesh.surf_type, SURF_LAND),
+        torch.full_like(mesh.surf_type, SURF_OCEAN),
+    )
+    mesh.z_bed = torch.where(
+        is_land,
+        torch.full((mesh.n_cells,), 400.0),
+        torch.where(seamount, torch.full((mesh.n_cells,), -180.0), torch.full((mesh.n_cells,), -4200.0)),
+    )
+    sfc = init_surface_state(mesh.surf_type, t_init=296.0, h_ml_ocean=30.0)
+    sfc.t_ocean_ml = torch.clamp(274.0 + 25.0 * (torch.cos(mesh.lat_cell) ** 2), min=C.T_FREEZE_OCEAN + 1.0)
+
+    og_c = init_ogcm_state(copy.deepcopy(sfc), mesh, nz_ocn=8, grid_mode="c")
+    og_c.u_edge = 0.25 * mesh.east_normal_edge.unsqueeze(0) * og_c.wet_e.to(og_c.u_edge.dtype)
+    assert og_c.u_vert_xyz is None
+    ensure_ogcm_grid_state(mesh, og_c, "bc")
+    assert og_c.grid_mode == "bc"
+    assert og_c.u_vert_xyz is not None and torch.isfinite(og_c.u_vert_xyz).all()
+    assert float(og_c.u_vert_xyz.norm(dim=0).max().item()) > 0.05
+
+    zeros = torch.zeros(mesh.n_cells)
+    tau_x = 0.18 * torch.cos(2.5 * mesh.lat_cell)
+    tau_y = -0.05 * torch.sin(2.0 * mesh.lat_cell)
+    subtrop_wet = (mesh.surf_type == SURF_OCEAN) & (lat_deg > 15.0) & (lat_deg < 35.0)
+    for gmode in ("b", "bc"):
+        sfc_run = copy.deepcopy(sfc)
+        og_run = init_ogcm_state(sfc_run, mesh, nz_ocn=8, grid_mode=gmode)
+        for _ in range(25):
+            step_ogcm_voronoi(
+                og_run, sfc_run, mesh, tau_x, tau_y, zeros,
+                zeros, zeros, zeros, zeros, dt=1800.0, enable_seaice_drift=False,
+            )
+        assert og_run.u_vert_xyz is not None and torch.isfinite(og_run.u_vert_xyz).all()
+        assert torch.isfinite(og_run.u_edge).all() and torch.isfinite(og_run.temp).all()
+        v_max = float(og_run.u_vert_xyz.norm(dim=0).max().item())
+        e_max = float(og_run.u_edge.abs().max().item())
+        assert v_max < 1.5, f"Coastal/island vertex velocity runaway in {gmode}: v_max={v_max:.3f} m/s"
+        assert e_max < 1.5, f"Coastal/island edge velocity runaway in {gmode}: e_max={e_max:.3f} m/s"
+        assert float(sfc_run.t_ocean_ml[subtrop_wet].min().item()) > 280.0
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
             fn()
             print(f"PASS: {name}")
+
+
+
+def test_ogcm_bc_helmholtz_checkerboard_contraction() -> None:
+    """Verify couple_ogcm_bc_helmholtz strictly contracts grid-scale rotational & divergent modes."""
+    from aoba.ocean_bc_grid import _prepare_bgrid_static_cache, couple_ogcm_bc_helmholtz
+
+    mesh, sfc = _make_coupled_ocean_land_setup(glevel=2)
+    ogcm = init_ogcm_state(sfc, mesh, nz_ocn=4, grid_mode="bc")
+    nzo, ne, nv = int(ogcm.u_edge.shape[0]), mesh.n_edges, mesh.n_verts
+    wet_cf = ogcm.wet_c.to(torch.float32)
+    wet_ef = ogcm.wet_e.to(torch.float32)
+    wet_int_ef = (ogcm.wet_e[:-1] & ogcm.wet_e[1:]).to(torch.float32)
+    h_e_safe = torch.clamp(ogcm.h_e, min=1.0)
+    dz_int_e = 0.5 * (h_e_safe[:-1] + h_e_safe[1:])
+    tau_woh = torch.zeros_like(wet_ef)
+    tau_woh[0] = wet_ef[0] / h_e_safe[0]
+    cache = {"dz_int_e": dz_int_e}
+    bcs = _prepare_bgrid_static_cache(mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_woh, 2.5e-3)
+
+    torch.manual_seed(42)
+    u_c_in = (torch.randn(nzo, ne) * 0.5) * wet_ef
+    u_v_in = torch.zeros(3, nzo, nv)
+    u_c_out, u_v_out = couple_ogcm_bc_helmholtz(mesh, u_c_in, u_v_in, wet_cf, wet_ef, bcs)
+    assert torch.isfinite(u_c_out).all() and torch.isfinite(u_v_out).all()
+    assert float(u_c_out.norm().item()) < float(u_c_in.norm().item())

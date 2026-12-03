@@ -53,12 +53,22 @@ from aoba.icesheet import (
 from aoba.kernels import can_use_elem_metal, dispatch_crm_student_tile_update_metal, mean_2d
 from aoba.koppen import classify_koppen_geiger
 from aoba.microphysics import diagnose_cloud_effective_radii
+from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, ensure_ogcm_grid_state, normalize_ocean_grid_mode
 from aoba.ocean_ekman import EkmanOceanState, init_ekman_ocean_state, step_ekman_ocean_voronoi
 from aoba.ocean_ogcm import OceanOGCMState, init_ogcm_state, step_ogcm_voronoi
 from aoba.orography import compute_orographic_drag_lott_miller
 from aoba.radiation import compute_four_band_radiation
 from aoba.radiation_ckd import CH4_PREIND_PPMV, N2O_PREIND_PPMV, compute_ckd_radiation
 from aoba.runtime import can_use_cuda_graph, maybe_cuda_compile, run_cuda_graph_cached
+from aoba.scvt_ac_grid import (
+    VALID_ATMOS_GRID_MODES,
+    add_atmos_cell_wind_increment,
+    apply_molecular_viscosity_u_xyz,
+    cell_winds_to_xyz,
+    ensure_atmos_grid_state,
+    get_atmos_cell_winds,
+    normalize_atmos_grid_mode,
+)
 from aoba.scvt_dynamics import (
     GlobalAtmosState,
     apply_scvt_storm_smagorinsky,
@@ -97,6 +107,7 @@ class AOBAConfig:
     """Configuration for a global 1:1 Superparameterized AOBA simulation."""
 
     glevel: int = 5                          # SCVT mesh level (default 5 -> 10242 cells; 3 -> 642; 4 -> 2562)
+    atmos_grid_mode: str = "c"               # Host horizontal velocity staggering: "c" (Voronoi C-grid), "a" (3D Cartesian A-grid), or "ac" (Helmholtz-coupled A-C grid)
     nz: int = 44                             # Shared Charney-Phillips vertical levels (troposphere + full stratosphere)
     z_top: float = 48000.0                   # Model top height [m] (~0.85 hPa stratopause; 24000 m for low-top mode)
     dz_min: float = 60.0                     # Lowest layer thickness [m]
@@ -105,6 +116,7 @@ class AOBAConfig:
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
     h_ml_ocean: float = 50.0                 # Ocean mixed-layer depth [m]
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (3D multi-layer OGCM) or "ekman_sw" (1.5-layer shallow-water)
+    ocean_grid_mode: str = "c"               # 3D OGCM horizontal velocity staggering: "c" (Voronoi C-grid), "b" (dual-vertex B-grid), or "bc" (Helmholtz-coupled B-C grid)
     ocean_glevel: int = 0                    # Independent ocean SCVT glevel (0 = share host glevel; >0 = e.g. G6/G7/G8 high-res OGCM)
     ocean_nz: int = 18                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m)
     ocean_stride: int = 1                    # Conservative async 3D OGCM coupling interval [host steps] (1=every step, 2-3=faster)
@@ -1025,6 +1037,8 @@ def init_aoba_model(
         device=dev,
         dtype=dtype,
     )
+    cfg.atmos_grid_mode = normalize_atmos_grid_mode(getattr(cfg, "atmos_grid_mode", "c"))
+    cfg.ocean_grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", "c"))
     is_mars = str(cfg.planet_preset).strip().lower() == "mars_like"
     atmos = init_global_hydrostatic_atmosphere(
         mesh,
@@ -1034,6 +1048,7 @@ def init_aoba_model(
         p_sl=C.P_REF if is_mars else 101325.0,
         moist=not is_mars,
         baroclinic_pert=True,
+        grid_mode=cfg.atmos_grid_mode,
     )
     if cfg.enable_dust:
         atmos.q_dust = torch.zeros_like(atmos.q_n)
@@ -1138,7 +1153,7 @@ def init_aoba_model(
             from aoba.planetary_presets import apply_planet_initial_surface
 
             apply_planet_initial_surface(ocn_sfc, cfg.planet_preset)
-        ogcm = init_ogcm_state(ocn_sfc, ocn_mesh, nz_ocn=cfg.ocean_nz)
+        ogcm = init_ogcm_state(ocn_sfc, ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
         if bool(cfg.enable_ocean_bgc):
             from aoba.ocean_bgc import init_ocean_bgc_state
 
@@ -1154,7 +1169,7 @@ def init_aoba_model(
         sfc.h_ocean_ml = ocn_to_atm_mean(ocn_coupler, ocn_sfc.h_ocean_ml, fallback_atm=sfc.h_ocean_ml)
     else:
         ogcm = (
-            init_ogcm_state(sfc, mesh, nz_ocn=cfg.ocean_nz)
+            init_ogcm_state(sfc, mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
             if str(cfg.ocean_mode).strip().lower() == "ogcm_3d"
             else None
         )
@@ -1176,7 +1191,7 @@ def init_aoba_model(
     )
 
     # Initialize 1:1 embedded 3D CRM state `[Nz, N_cells, Ny, Nx]` synchronized to host columns
-    u_init, v_init = reconstruct_cell_winds(mesh, atmos.u_edge)
+    u_init, v_init = get_atmos_cell_winds(mesh, atmos)
     gen = torch.Generator(device="cpu")
     gen.manual_seed(123)
     noise = (torch.rand((3, nc, ny, nx), generator=gen, dtype=torch.float32) - 0.5) * 0.10
@@ -1738,6 +1753,7 @@ def step_aoba_model(
     mesh = model.mesh
     vgrid = model.vgrid
     atmos = model.atmos
+    atmos_mode = ensure_atmos_grid_state(mesh, atmos, getattr(cfg, "atmos_grid_mode", "c"))
     crm = model.crm
     sfc = model.sfc
     sfc_sub = model.sfc_sub
@@ -1894,7 +1910,7 @@ def step_aoba_model(
     s_toa_sub = _cell_to_sub(s_toa, nc, n_sub)
 
     if not bool(cfg.enable_superparam):
-        u_h0_s, v_h0_s = reconstruct_cell_winds(mesh, atmos.u_edge)
+        u_h0_s, v_h0_s = get_atmos_cell_winds(mesh, atmos)
         crm.rho_d.copy_(atmos.rho_d.unsqueeze(-1).unsqueeze(-1).expand_as(crm.rho_d))
         crm.theta_m.copy_(atmos.theta_m.unsqueeze(-1).unsqueeze(-1).expand_as(crm.theta_m))
         crm.q_n.copy_(atmos.q_n.unsqueeze(-1).unsqueeze(-1).expand_as(crm.q_n))
@@ -3195,7 +3211,11 @@ def step_aoba_model(
         active_ocn_sfc = model.ocn_sfc if has_indep_ocn else sfc
         assert active_ocn_mesh is not None and active_ocn_sfc is not None
         if model.ogcm is None:
-            model.ogcm = init_ogcm_state(active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz)
+            model.ogcm = init_ogcm_state(
+                active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "c")
+            )
+        else:
+            ensure_ogcm_grid_state(active_ocn_mesh, model.ogcm, getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
         if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
             from aoba.ocean_bgc import init_ocean_bgc_state
 
@@ -3691,8 +3711,12 @@ def step_aoba_model(
         model.rad_cache["_k_top_crm_sp"] = k_top_crm_sp
     has_sp_gw = bool(cfg.enable_superparam and cfg.enable_nonoro_gwd and (k_top_crm_sp is not None))
 
+    has_u_xyz = atmos_mode in ("a", "ac")
+    has_ac_rms = atmos_mode == "ac"
+
     def _run_host_dyn_gwd_fct_block(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         at_s = copy.copy(atmos)
+        at_s.grid_mode = atmos_mode
         at_s.rho_d = inp[0].clone()
         at_s.theta_m = inp[1].clone()
         at_s.u_edge = inp[2].clone()
@@ -3704,13 +3728,19 @@ def step_aoba_model(
         at_s.q_v = inp[8]
         q_conv_i = inp[9]
         u_s0_i, v_s0_i, u_o_i, v_o_i, tx_i, ty_i = inp[10], inp[11], inp[12], inp[13], inp[14], inp[15]
-        opt_in = inp[16:-3] if has_sp_gw else inp[16:]
-        gw_tx_i = inp[-3] if has_sp_gw else None
-        gw_ty_i = inp[-2] if has_sp_gw else None
-        gw_mask_i = inp[-1] if has_sp_gw else None
+        if has_u_xyz:
+            at_s.u_xyz = inp[-1].clone()
+            inp_core = inp[:-1]
+        else:
+            at_s.u_xyz = None
+            inp_core = inp
+        opt_in = inp_core[16:-3] if has_sp_gw else inp_core[16:]
+        gw_tx_i = inp_core[-3] if has_sp_gw else None
+        gw_ty_i = inp_core[-2] if has_sp_gw else None
+        gw_mask_i = inp_core[-1] if has_sp_gw else None
 
         z_rel_cg = at_s.z_c - at_s.z_w[0:1]
-        u_c, v_c = reconstruct_cell_winds(mesh, at_s.u_edge)
+        u_c, v_c = get_atmos_cell_winds(mesh, at_s)
         if bool(getattr(cfg, "enable_oro_gwd", True)):
             du_og, dv_og = compute_orographic_drag_lott_miller(
                 rho_d=at_s.rho_d, u_cell=u_c, v_cell=v_c, theta_m=at_s.theta_m,
@@ -3737,6 +3767,7 @@ def step_aoba_model(
             dv_ng = torch.zeros_like(dv_og)
             du_tot, dv_tot = du_og, dv_og
         du_edge_g = project_cell_vectors_to_edges(mesh, du_tot, dv_tot)
+        du_xyz_g = cell_winds_to_xyz(mesh, du_tot, dv_tot) if has_u_xyz else None
 
         thm_pre = at_s.theta_m.clone()
         qn_pre = at_s.q_n.clone()
@@ -3755,10 +3786,23 @@ def step_aoba_model(
         m_old_h = (at_s.rho_d * at_s.dz_c).clone()
         uh_acc = torch.zeros_like(at_s.u_edge)
         om_acc = torch.zeros_like(at_s.w)
+        if has_ac_rms:
+            at_s.ac_diff_rms_t = torch.zeros((), device=at_s.rho_d.device, dtype=at_s.rho_d.dtype)
         for _ in range(n_hdyn):
-            uh_e, om_z = step_scvt_rk3_hevi(
-                state=at_s, mesh=mesh, vgrid=vgrid, dt_dyn=dt_hdyn, du_phys_edge=du_edge_g,
-            )
+            if atmos_mode == "c":
+                uh_e, om_z = step_scvt_rk3_hevi(
+                    state=at_s, mesh=mesh, vgrid=vgrid, dt_dyn=dt_hdyn, du_phys_edge=du_edge_g,
+                )
+            else:
+                uh_e, om_z = step_scvt_rk3_hevi(
+                    state=at_s,
+                    mesh=mesh,
+                    vgrid=vgrid,
+                    dt_dyn=dt_hdyn,
+                    du_phys_edge=du_edge_g,
+                    du_phys_xyz=du_xyz_g,
+                    grid_mode=atmos_mode,
+                )
             uh_acc = uh_acc + uh_e
             om_acc = om_acc + om_z
 
@@ -3789,6 +3833,17 @@ def step_aoba_model(
                 edges_on_cell=mesh.edges_on_cell, area_e=mesh.area_edge,
                 area_c=mesh.area_cell, edge_sign_on_cell=mesh.edge_sign_on_cell,
             )
+            if has_u_xyz and at_s.u_xyz is not None:
+                at_s.u_xyz = apply_molecular_viscosity_u_xyz(
+                    u_xyz=at_s.u_xyz,
+                    rho_d=at_s.rho_d,
+                    z_c=at_s.z_c,
+                    dz_c=at_s.dz_c,
+                    temp_c=t_mol_full,
+                    dt=dt,
+                    mesh=mesh,
+                    k_start=k_mol_s,
+                )
         qc_a = torch.clamp(q_adv[2], min=0.0)
         qi_a = torch.clamp(q_adv[3], min=0.0)
         qci_a = qc_a + qi_a
@@ -3832,11 +3887,17 @@ def step_aoba_model(
         if has_gcrm_2m_adv:
             opt_out.extend([torch.clamp(q_adv[iq], min=0.0), torch.clamp(q_adv[iq + 1], min=0.0)])
             iq += 2
+        if has_u_xyz:
+            assert at_s.u_xyz is not None
+            opt_out.append(at_s.u_xyz)
+        if has_ac_rms:
+            assert at_s.ac_diff_rms_t is not None
+            opt_out.append(at_s.ac_diff_rms_t)
 
         dthm_o = (at_s.theta_m - thm_pre) / dt
         dqn_o = (at_s.q_n - qn_pre) / dt
         dqp_o = (at_s.q_p - qp_pre) / dt
-        u_hn, v_hn = reconstruct_cell_winds(mesh, at_s.u_edge)
+        u_hn, v_hn = get_atmos_cell_winds(mesh, at_s)
 
         u_sp = (u_s0_i - u_o_i) + _cell_to_sub(u_hn[0] - u_c[0], nc, n_sub)
         v_sp = (v_s0_i - v_o_i) + _cell_to_sub(v_hn[0] - v_c[0], nc, n_sub)
@@ -3888,10 +3949,14 @@ def step_aoba_model(
         if _sp_gw_mask_in is None or int(_sp_gw_mask_in.shape[0]) != nc:
             _sp_gw_mask_in = torch.zeros((nc,), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype)
         hdyn_in.extend([_sp_gw_tx_in, _sp_gw_ty_in, _sp_gw_mask_in])
+    if has_u_xyz:
+        assert atmos.u_xyz is not None
+        hdyn_in.append(atmos.u_xyz)
 
     if can_use_cuda_graph(atmos.rho_d.device):
         hdyn_key = (
             "super_host_dyn_gwd_fct",
+            atmos_mode,
             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_hdyn, round(float(dt), 6),
             bool(getattr(cfg, "enable_oro_gwd", True)), bool(cfg.enable_nonoro_gwd), do_mol_diff, k_mol_s,
             has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv,
@@ -3950,6 +4015,13 @@ def step_aoba_model(
         crm.n_c.copy_(hdyn_out[oi].unsqueeze(-1).unsqueeze(-1).expand_as(crm.n_c))
         crm.n_i.copy_(hdyn_out[oi + 1].unsqueeze(-1).unsqueeze(-1).expand_as(crm.n_i))
         oi += 2
+    if has_u_xyz:
+        atmos.u_xyz = hdyn_out[oi]
+        oi += 1
+    if has_ac_rms:
+        atmos.ac_diff_rms_t = hdyn_out[oi]
+        model.rad_cache["_ac_diff_rms_ms"] = atmos.ac_diff_rms_t.detach()
+        oi += 1
 
     # 7. Embedded 2D/3D CRM Physics & Convective Transport with Subgrid Surface Tiles & ICA Radiation
     rain_new_sub = torch.zeros_like(pres_sfc_sub)
@@ -5780,8 +5852,11 @@ def step_aoba_model(
             model.crm_distill.teacher_frac_last = 1.0
             model.crm_distill.steps_seen += 1
 
-        du_sp_edge = project_cell_vectors_to_edges(mesh, du_crm_c, dv_crm_c)
-        atmos.u_edge = atmos.u_edge + dt * du_sp_edge
+        if atmos_mode == "c":
+            du_sp_edge = project_cell_vectors_to_edges(mesh, du_crm_c, dv_crm_c)
+            atmos.u_edge = atmos.u_edge + dt * du_sp_edge
+        else:
+            add_atmos_cell_wind_increment(mesh, atmos, dt * du_crm_c, dt * dv_crm_c)
         _, pi_post_crm, _ = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
         q_rad_cell = _sub_to_cell(q_rad_sub, nc, n_crm)
         model.q_conv_diag = torch.clamp(((atmos.theta_m - thm_before_crm) / dt) * pi_post_crm - q_rad_cell, min=0.0)
@@ -5921,8 +5996,11 @@ def step_aoba_model(
             rain_h = mp_h.precip_rain
             snow_h = mp_h.precip_snow
 
-        du_h_edge = project_cell_vectors_to_edges(mesh, (u_m_h - u_host_new) / dt, (v_m_h - v_host_new) / dt)
-        atmos.u_edge = atmos.u_edge + dt * du_h_edge
+        if atmos_mode == "c":
+            du_h_edge = project_cell_vectors_to_edges(mesh, (u_m_h - u_host_new) / dt, (v_m_h - v_host_new) / dt)
+            atmos.u_edge = atmos.u_edge + dt * du_h_edge
+        else:
+            add_atmos_cell_wind_increment(mesh, atmos, u_m_h - u_host_new, v_m_h - v_host_new)
         crm.rho_d.copy_(atmos.rho_d.unsqueeze(-1).unsqueeze(-1).expand_as(crm.rho_d))
         crm.theta_m.copy_(atmos.theta_m.unsqueeze(-1).unsqueeze(-1).expand_as(crm.theta_m))
         crm.q_n.copy_(atmos.q_n.unsqueeze(-1).unsqueeze(-1).expand_as(crm.q_n))

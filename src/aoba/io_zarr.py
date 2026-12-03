@@ -265,7 +265,9 @@ def export_aoba_snapshot_xarray(
             if og.h_bl is not None:
                 data_vars["ocn_h_bl"] = (("time", ocn_dim), _c1(og.h_bl), {"units": "m"})
     if include_3d:
-        u_c, v_c = reconstruct_cell_winds(mesh, atmos.u_edge)
+        from aoba.scvt_ac_grid import get_atmos_cell_winds
+
+        u_c, v_c = get_atmos_cell_winds(mesh, atmos)
         pres_c, _, temp_c = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
         data_vars.update({
             "temp": (("time", "nz", "n_cell"), _c2(temp_c), {"units": "K"}),

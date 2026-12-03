@@ -1,0 +1,321 @@
+"""Tests for selectable atmospheric host grid modes: C-grid ('c'), A-grid ('a'), and Helmholtz-coupled A-C grid ('ac')."""
+
+from __future__ import annotations
+
+import copy
+import math
+
+import pytest
+import torch
+
+from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
+from aoba.params import build_configs_from_dict, default_config_dict, dump_aoba_toml
+from aoba.scvt_ac_grid import (
+    VALID_ATMOS_GRID_MODES,
+    cell_winds_to_xyz,
+    couple_ac_helmholtz,
+    get_atmos_cell_winds,
+    normalize_atmos_grid_mode,
+    project_tangent_xyz,
+    project_xyz_to_edges,
+    reconstruct_xyz_from_edges,
+    xyz_to_cell_winds,
+)
+from aoba.scvt_dynamics import (
+    compute_held_suarez_forcing,
+    compute_scvt_divergence,
+    compute_scvt_vorticity,
+    init_global_hydrostatic_atmosphere,
+    step_scvt_rk3_hevi,
+)
+from aoba.scvt_mesh import build_scvt_mesh, project_cell_vectors_to_edges
+from aoba.vertical_grid import build_vertical_grid
+
+
+def test_mode_normalization_and_toml_roundtrip() -> None:
+    assert VALID_ATMOS_GRID_MODES == ("c", "a", "ac")
+    assert normalize_atmos_grid_mode("c") == "c"
+    assert normalize_atmos_grid_mode("c_grid") == "c"
+    assert normalize_atmos_grid_mode("A") == "a"
+    assert normalize_atmos_grid_mode("agrid") == "a"
+    assert normalize_atmos_grid_mode("ac") == "ac"
+    assert normalize_atmos_grid_mode("a-c") == "ac"
+    assert normalize_atmos_grid_mode("a+c") == "ac"
+    assert normalize_atmos_grid_mode("ac_grid") == "ac"
+    assert normalize_atmos_grid_mode("ac_sm") == "ac"
+    with pytest.raises(ValueError):
+        normalize_atmos_grid_mode("b_grid")
+
+    d = default_config_dict()
+    assert d["grid"]["atmos_grid_mode"] == "c"
+    d["grid"]["atmos_grid_mode"] = "ac"
+    cfg, _ = build_configs_from_dict(d, apply_modules=False)
+    assert cfg.atmos_grid_mode == "ac"
+    toml_str = dump_aoba_toml(cfg)
+    assert 'atmos_grid_mode = "ac"' in toml_str
+
+
+def test_tangent_xyz_basis_and_metric_exact_solid_body_reconstruction() -> None:
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    nz = 4
+    nc = mesh.n_cells
+    lat = mesh.lat_cell.unsqueeze(0).expand(nz, nc)
+    lon = mesh.lon_cell.unsqueeze(0).expand(nz, nc)
+    u_in = 15.0 * torch.cos(lat) + 3.0 * torch.sin(2.0 * lon) * torch.cos(lat)
+    v_in = -4.0 * torch.cos(lon) * torch.cos(lat)
+
+    u_xyz = cell_winds_to_xyz(mesh, u_in, v_in)
+    assert u_xyz.shape == (3, nz, nc)
+
+    r = mesh.xyz_cell.T.unsqueeze(1)
+    radial_dot = (u_xyz * r).sum(dim=0).abs().max().item()
+    assert radial_dot < 1.0e-13
+
+    u_rec, v_rec = xyz_to_cell_winds(mesh, u_xyz)
+    assert torch.allclose(u_rec, u_in, atol=1.0e-12, rtol=1.0e-12)
+    assert torch.allclose(v_rec, v_in, atol=1.0e-12, rtol=1.0e-12)
+
+    # Metric-exact 2x2 M_i^{-1} least-squares reconstruction reproduces any tilted 3D solid-body
+    # rotation `u(r) = Omega x r` to machine precision across all 12 pentagons and all hexagons!
+    rx, ry, rz = mesh.xyz_cell[:, 0], mesh.xyz_cell[:, 1], mesh.xyz_cell[:, 2]
+    ox, oy, oz = 3.5, -7.2, 18.0
+    u_xyz_sb = torch.stack([oy * rz - oz * ry, oz * rx - ox * rz, ox * ry - oy * rx], dim=0).unsqueeze(1)
+    u_e_sb = project_xyz_to_edges(mesh, u_xyz_sb)
+    u_xyz_from_e = reconstruct_xyz_from_edges(mesh, u_e_sb)
+    rel_err = (u_xyz_from_e - u_xyz_sb).norm() / u_xyz_sb.norm()
+    assert float(rel_err.item()) < 1.0e-13
+
+
+def test_helmholtz_ac_coupling_hodge_orthogonality_and_trisk_independence() -> None:
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    nz = 3
+    nc = mesh.n_cells
+    ne = mesh.n_edges
+    gen = torch.Generator(device="cpu")
+    gen.manual_seed(42)
+
+    u_c_raw = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 5.0
+    u_a_raw = project_tangent_xyz(
+        mesh, torch.randn((3, nz, nc), generator=gen, dtype=torch.float64) * 8.0
+    )
+
+    div_c_before = compute_scvt_divergence(mesh, u_c_raw)
+    vort_a_before = compute_scvt_vorticity(mesh, project_xyz_to_edges(mesh, u_a_raw))
+    vort_c_before = compute_scvt_vorticity(mesh, u_c_raw)
+
+    u_c_out, u_a_out, ac_rms = couple_ac_helmholtz(
+        mesh,
+        u_c_raw,
+        u_a_raw,
+        gamma_rot_a_to_c=0.04,
+        gamma_div_c_to_a=0.12,
+    )
+
+    # Discrete Hodge identity: div_scvt(curl_dual(psi_v)) == 0 identically around every pentagon & hexagon
+    div_c_after = compute_scvt_divergence(mesh, u_c_out)
+    assert float((div_c_after - div_c_before).abs().max().item()) < 1.0e-12
+
+    # Monotone non-oscillatory vorticity convergence
+    vort_c_after = compute_scvt_vorticity(mesh, u_c_out)
+    err_before = (vort_c_before - vort_a_before).norm().item()
+    err_after = (vort_c_after - vort_a_before).norm().item()
+    assert err_after < err_before
+    dot_d = ((vort_c_before - vort_a_before) * (vort_c_after - vort_a_before) * mesh.area_vert.unsqueeze(0)).sum().item()
+    assert dot_d > 0.0
+    assert float(ac_rms.item()) > 0.0
+
+    # Verify complete TRiSK elimination: corrupting `mesh.trisk_weights` has bit-for-bit ZERO effect on `'ac'`!
+    vgrid = build_vertical_grid(nz=4, z_top=20000.0, dz_min=500.0, device="cpu", dtype=torch.float64)
+    st1 = init_global_hydrostatic_atmosphere(mesh, vgrid, moist=False, baroclinic_pert=True, grid_mode="ac")
+    st2 = copy.deepcopy(st1)
+    mesh_poisoned = copy.copy(mesh)
+    mesh_poisoned.trisk_weights = torch.full_like(mesh.trisk_weights, 1.0e12)
+    step_scvt_rk3_hevi(st1, mesh, vgrid, 300.0, grid_mode="ac")
+    step_scvt_rk3_hevi(st2, mesh_poisoned, vgrid, 300.0, grid_mode="ac")
+    assert torch.equal(st1.u_edge, st2.u_edge)
+    assert torch.equal(st1.u_xyz, st2.u_xyz)
+
+
+@pytest.mark.parametrize("mode", ["c", "a", "ac"])
+def test_rk3_hevi_mass_conservation_and_held_suarez_all_modes(mode: str) -> None:
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    vgrid = build_vertical_grid(nz=8, z_top=24000.0, dz_min=400.0, device="cpu", dtype=torch.float64)
+    state = init_global_hydrostatic_atmosphere(
+        mesh, vgrid, moist=False, baroclinic_pert=True, grid_mode=mode
+    )
+
+    mass0 = float((state.rho_d * state.dz_c * mesh.area_cell.unsqueeze(0)).sum().item())
+    dt_dyn = 300.0
+    for _ in range(4):
+        if mode == "c":
+            du_hs, dth_hs = compute_held_suarez_forcing(state, mesh, return_xyz=False)
+            uh_f, om_f = step_scvt_rk3_hevi(
+                state, mesh, vgrid, dt_dyn, du_phys_edge=du_hs, dtheta_m_phys=dth_hs
+            )
+        else:
+            du_hs_xyz, dth_hs = compute_held_suarez_forcing(state, mesh, return_xyz=True)
+            uh_f, om_f = step_scvt_rk3_hevi(
+                state, mesh, vgrid, dt_dyn, dtheta_m_phys=dth_hs, du_phys_xyz=du_hs_xyz, grid_mode=mode
+            )
+        assert torch.isfinite(uh_f).all()
+        assert torch.isfinite(om_f).all()
+
+    mass1 = float((state.rho_d * state.dz_c * mesh.area_cell.unsqueeze(0)).sum().item())
+    rel_mass_err = abs(mass1 - mass0) / mass0
+    assert rel_mass_err < 1.0e-12
+    u_c, v_c = get_atmos_cell_winds(mesh, state)
+    assert torch.isfinite(u_c).all() and torch.isfinite(v_c).all()
+    if mode in ("a", "ac"):
+        assert state.u_xyz is not None and torch.isfinite(state.u_xyz).all()
+    if mode == "ac":
+        assert state.ac_diff_rms_t is not None and math.isfinite(float(state.ac_diff_rms_t.item()))
+
+
+def test_agrid_rhie_chow_damps_checkerboard_pressure_mode() -> None:
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    vgrid = build_vertical_grid(nz=6, z_top=20000.0, dz_min=500.0, device="cpu", dtype=torch.float64)
+    state = init_global_hydrostatic_atmosphere(
+        mesh, vgrid, moist=False, baroclinic_pert=False, grid_mode="a"
+    )
+    checker = torch.sin(13.0 * mesh.lon_cell) * torch.cos(11.0 * mesh.lat_cell)
+    state.theta_m = state.theta_m + 1.5 * checker.unsqueeze(0)
+
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    rough0 = float((state.theta_m[:, c1] - state.theta_m[:, c0]).pow(2).mean().item())
+
+    uh_f, _ = step_scvt_rk3_hevi(state, mesh, vgrid, dt_dyn=120.0, grid_mode="a")
+    assert float(uh_f.abs().max().item()) > 1.0e-3
+    for _ in range(5):
+        step_scvt_rk3_hevi(state, mesh, vgrid, dt_dyn=120.0, grid_mode="a")
+    rough1 = float((state.theta_m[:, c1] - state.theta_m[:, c0]).pow(2).mean().item())
+    assert rough1 < rough0
+
+
+def test_cgrid_bit_exact_backward_compatibility() -> None:
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    vgrid = build_vertical_grid(nz=6, z_top=20000.0, dz_min=500.0, device="cpu", dtype=torch.float64)
+    st_default = init_global_hydrostatic_atmosphere(mesh, vgrid, moist=True, baroclinic_pert=True)
+    st_explicit_c = copy.deepcopy(st_default)
+    st_explicit_c.grid_mode = "c"
+
+    du_e = project_cell_vectors_to_edges(
+        mesh,
+        torch.ones_like(st_default.theta_m) * 1.0e-4,
+        torch.zeros_like(st_default.theta_m),
+    )
+    uh0, om0 = step_scvt_rk3_hevi(st_default, mesh, vgrid, 180.0, du_phys_edge=du_e)
+    uh1, om1 = step_scvt_rk3_hevi(st_explicit_c, mesh, vgrid, 180.0, du_phys_edge=du_e, grid_mode="c")
+    assert torch.equal(st_default.rho_d, st_explicit_c.rho_d)
+    assert torch.equal(st_default.u_edge, st_explicit_c.u_edge)
+    assert torch.equal(st_default.w, st_explicit_c.w)
+    assert torch.equal(st_default.theta_m, st_explicit_c.theta_m)
+    assert torch.equal(uh0, uh1)
+    assert torch.equal(om0, om1)
+
+
+@pytest.mark.parametrize("mode", ["c", "a", "ac"])
+@pytest.mark.parametrize("enable_sp", [False, True])
+def test_coupled_aoba_step_all_modes(mode: str, enable_sp: bool) -> None:
+    cfg = AOBAConfig(
+        glevel=2,
+        atmos_grid_mode=mode,
+        nz=12,
+        z_top=24000.0,
+        dz_min=200.0,
+        dt_host=600.0,
+        n_host_dyn_substeps=2,
+        enable_superparam=enable_sp,
+        crm_nx=4 if enable_sp else 1,
+        crm_ny=1,
+        n_crm_dyn_substeps=2 if enable_sp else 0,
+        use_earth2014=False,
+        ocean_mode="slab",
+    )
+    model = init_aoba_model(cfg, device="cpu", dtype=torch.float32)
+    assert model.atmos.grid_mode == mode
+    diag = step_aoba_model(model)
+    assert math.isfinite(diag.global_mean_t_sfc_k)
+    assert math.isfinite(diag.global_mean_precip_mm_day)
+    if mode in ("a", "ac"):
+        assert model.atmos.u_xyz is not None and torch.isfinite(model.atmos.u_xyz).all()
+    if mode == "ac":
+        assert "_ac_diff_rms_ms" in model.rad_cache
+
+
+def test_closed_form_ac_stage_u_xyz_exact_equivalence() -> None:
+    from aoba.scvt_ac_grid import _closed_form_ac_stage_u_xyz, reconstruct_xyz_from_edges
+
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    vgrid = build_vertical_grid(nz=6, z_top=36000.0, dz_min=300.0, device="cpu", dtype=torch.float64)
+    nz = vgrid.nz
+    nc = mesh.n_cells
+    ne = mesh.n_edges
+    gen = torch.Generator(device="cpu")
+    gen.manual_seed(7)
+
+    u0_xyz = project_tangent_xyz(mesh, torch.randn((3, nz, nc), generator=gen, dtype=torch.float64) * 12.0)
+    tend_a = project_tangent_xyz(mesh, torch.randn((3, nz, nc), generator=gen, dtype=torch.float64) * 1.0e-3)
+    dt_ac = 15.0
+    n_ac = 5
+    sponge_c = torch.linspace(0.0, 1.0 / 300.0, nz, dtype=torch.float64)
+
+    u0_e = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 10.0
+    tend_c_slow = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 1.0e-3
+    inv_sp = (1.0 / (1.0 + dt_ac * sponge_c)).unsqueeze(1)
+
+    u_e = u0_e.clone()
+    u_xyz_loop = u0_xyz.clone()
+    for _ in range(n_ac):
+        pgf_e = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 2.0e-3
+        u_e = (u_e + dt_ac * (tend_c_slow + pgf_e)) * inv_sp
+        pgf_xyz = reconstruct_xyz_from_edges(mesh, pgf_e)
+        u_xyz_loop = project_tangent_xyz(
+            mesh, (u_xyz_loop + dt_ac * (tend_a + pgf_xyz)) * inv_sp.unsqueeze(0)
+        )
+
+    u_xyz_cf = _closed_form_ac_stage_u_xyz(
+        mesh, u0_xyz, tend_a, u0_e, u_e, tend_c_slow, sponge_c, dt_ac, n_ac
+    )
+    assert float((u_xyz_cf - u_xyz_loop).abs().max().item()) < 1.0e-13
+    if torch.backends.mps.is_available() or torch.cuda.is_available():
+        dev = "cuda" if torch.cuda.is_available() else "mps"
+        mesh_g = mesh.to(dev, dtype=torch.float32)
+        vgrid_g = build_vertical_grid(nz=6, z_top=36000.0, dz_min=300.0, device=dev, dtype=torch.float32)
+        for gm in ("a", "ac"):
+            st_g = init_global_hydrostatic_atmosphere(mesh_g, vgrid_g, moist=True, baroclinic_pert=True, grid_mode=gm)
+            uh_g, om_g = step_scvt_rk3_hevi(st_g, mesh_g, vgrid_g, 120.0, grid_mode=gm)
+            assert torch.isfinite(st_g.u_edge).all() and torch.isfinite(uh_g).all() and torch.isfinite(om_g).all()
+            assert st_g.u_xyz is not None and torch.isfinite(st_g.u_xyz).all()
+
+
+@pytest.mark.parametrize("mode", ["a", "ac"])
+def test_high_top_mesosphere_smagorinsky_and_cpu64_mesh_helper(mode: str) -> None:
+    """Verify A/AC stability with mesospheric molecular viscosity (z_top=75 km), Storm Smagorinsky,
+    and two-step `_ensure_scvt_agrid_cpu64` conversion.
+    """
+    from aoba.scvt_ac_grid import _ensure_scvt_agrid_cpu64, apply_molecular_viscosity_u_xyz
+    from aoba.scvt_dynamics import apply_scvt_storm_smagorinsky
+
+    mesh_f32 = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    mesh64 = _ensure_scvt_agrid_cpu64(mesh_f32)
+    assert mesh64.xyz_cell.device.type == "cpu" and mesh64.xyz_cell.dtype == torch.float64
+
+    vgrid = build_vertical_grid(nz=16, z_top=75000.0, dz_min=250.0, device="cpu", dtype=torch.float32)
+    state = init_global_hydrostatic_atmosphere(mesh_f32, vgrid, moist=True, baroclinic_pert=True, grid_mode=mode)
+    assert state.u_xyz is not None
+    state.u_xyz[-1] = state.u_xyz[-1] + 45.0 * mesh_f32.east_xyz_cell.T
+    if mode == "a":
+        state.u_edge.zero_()
+    apply_scvt_storm_smagorinsky(state, mesh_f32, dt=300.0)
+    assert torch.isfinite(state.u_xyz).all() and torch.isfinite(state.u_edge).all()
+
+    t_diag = torch.full_like(state.theta_m, 240.0)
+    du_mol = apply_molecular_viscosity_u_xyz(state, mesh_f32, vgrid, t_diag, dt=300.0)
+    assert torch.isfinite(du_mol).all() and torch.isfinite(state.u_xyz).all()
+
+    uh_f, om_f = step_scvt_rk3_hevi(state, mesh_f32, vgrid, dt_dyn=300.0, grid_mode=mode)
+    assert torch.isfinite(uh_f).all() and torch.isfinite(om_f).all()
+    assert torch.isfinite(state.u_xyz).all() and torch.isfinite(state.theta_m).all()
+
+
