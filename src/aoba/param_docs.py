@@ -250,6 +250,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "海洋モデル選択: ogcm_3d(3次元多層OGCM・海底地形・塩分・GM90) / ekman_sw(高速1.5層浅水エクマン海洋) / prescribed_sst(AMIP 規定海面水温・海氷境界)。",
         "en": "Ocean model selector: 'ogcm_3d' (3D multi-layer SCVT OGCM), 'ekman_sw' (fast 1.5-layer shallow-water Ekman), or 'prescribed_sst' (AMIP prescribed SST and sea ice).",
     },
+    "ocean_grid_mode": {
+        "ja": "3D海洋OGCMの水平速度配置モード: 'c' (標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow), 'bc' (Helmholtz結合 B-C グリッド・TRiSKフリー)。",
+        "en": "3D OGCM horizontal velocity grid mode: 'c' (Voronoi C-grid TRiSK), 'b' (dual-vertex 3D tangent B-grid + Rhie-Chow), or 'bc' (Helmholtz-coupled B-C grid scheme, zero TRiSK).",
+    },
     "ocean_glevel": {
         "ja": "独立高解像度海洋グリッドの分割レベル [-]。0 で大気と同一格子、>0（例: 6〜7）で細密海洋格子を結合。",
         "en": "Independent fine ocean SCVT glevel [-] (0 = match atmosphere grid; >0 enables fine-ocean coupling).",

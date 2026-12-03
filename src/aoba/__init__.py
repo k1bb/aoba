@@ -50,6 +50,18 @@ from aoba.microphysics import (
     step_microphysics,
     step_microphysics_two_moment,
 )
+from aoba.ocean_bc_grid import (
+    VALID_OCEAN_GRID_MODES,
+    couple_ogcm_bc_helmholtz,
+    get_ogcm_cell_winds,
+    normalize_ocean_grid_mode,
+    project_vert_tangent_xyz,
+    project_vert_xyz_to_edges,
+    reconstruct_vert_xyz_from_edges,
+    step_ogcm_bc_baroclinic_momentum,
+    step_ogcm_bgrid_baroclinic_momentum,
+    sync_ogcm_post_barotropic_vert_velocity,
+)
 from aoba.ocean_ekman import EkmanOceanState, init_ekman_ocean_state, step_ekman_ocean_voronoi
 from aoba.ocean_ogcm import (
     OceanOGCMState,
@@ -207,6 +219,16 @@ __all__ = [
     "step_scvt_agrid_rk3_hevi",
     "couple_ac_helmholtz",
     "step_scvt_ac_rk3_hevi",
+    "VALID_OCEAN_GRID_MODES",
+    "normalize_ocean_grid_mode",
+    "project_vert_tangent_xyz",
+    "project_vert_xyz_to_edges",
+    "reconstruct_vert_xyz_from_edges",
+    "couple_ogcm_bc_helmholtz",
+    "step_ogcm_bgrid_baroclinic_momentum",
+    "step_ogcm_bc_baroclinic_momentum",
+    "sync_ogcm_post_barotropic_vert_velocity",
+    "get_ogcm_cell_winds",
     "init_global_hydrostatic_atmosphere",
     "compute_scvt_divergence",
     "compute_scvt_vorticity",

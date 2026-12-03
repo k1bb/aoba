@@ -53,6 +53,7 @@ from aoba.icesheet import (
 from aoba.kernels import can_use_elem_metal, dispatch_crm_student_tile_update_metal, mean_2d
 from aoba.koppen import classify_koppen_geiger
 from aoba.microphysics import diagnose_cloud_effective_radii
+from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, normalize_ocean_grid_mode
 from aoba.ocean_ekman import EkmanOceanState, init_ekman_ocean_state, step_ekman_ocean_voronoi
 from aoba.ocean_ogcm import OceanOGCMState, init_ogcm_state, step_ogcm_voronoi
 from aoba.orography import compute_orographic_drag_lott_miller
@@ -115,6 +116,7 @@ class AOBAConfig:
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
     h_ml_ocean: float = 50.0                 # Ocean mixed-layer depth [m]
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (3D multi-layer OGCM) or "ekman_sw" (1.5-layer shallow-water)
+    ocean_grid_mode: str = "c"               # 3D OGCM horizontal velocity staggering: "c" (Voronoi C-grid), "b" (dual-vertex B-grid), or "bc" (Helmholtz-coupled B-C grid)
     ocean_glevel: int = 0                    # Independent ocean SCVT glevel (0 = share host glevel; >0 = e.g. G6/G7/G8 high-res OGCM)
     ocean_nz: int = 18                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m)
     ocean_stride: int = 1                    # Conservative async 3D OGCM coupling interval [host steps] (1=every step, 2-3=faster)
@@ -1036,6 +1038,7 @@ def init_aoba_model(
         dtype=dtype,
     )
     cfg.atmos_grid_mode = normalize_atmos_grid_mode(getattr(cfg, "atmos_grid_mode", "c"))
+    cfg.ocean_grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", "c"))
     is_mars = str(cfg.planet_preset).strip().lower() == "mars_like"
     atmos = init_global_hydrostatic_atmosphere(
         mesh,
@@ -1150,7 +1153,7 @@ def init_aoba_model(
             from aoba.planetary_presets import apply_planet_initial_surface
 
             apply_planet_initial_surface(ocn_sfc, cfg.planet_preset)
-        ogcm = init_ogcm_state(ocn_sfc, ocn_mesh, nz_ocn=cfg.ocean_nz)
+        ogcm = init_ogcm_state(ocn_sfc, ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
         if bool(cfg.enable_ocean_bgc):
             from aoba.ocean_bgc import init_ocean_bgc_state
 
@@ -1166,7 +1169,7 @@ def init_aoba_model(
         sfc.h_ocean_ml = ocn_to_atm_mean(ocn_coupler, ocn_sfc.h_ocean_ml, fallback_atm=sfc.h_ocean_ml)
     else:
         ogcm = (
-            init_ogcm_state(sfc, mesh, nz_ocn=cfg.ocean_nz)
+            init_ogcm_state(sfc, mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
             if str(cfg.ocean_mode).strip().lower() == "ogcm_3d"
             else None
         )
@@ -3208,7 +3211,11 @@ def step_aoba_model(
         active_ocn_sfc = model.ocn_sfc if has_indep_ocn else sfc
         assert active_ocn_mesh is not None and active_ocn_sfc is not None
         if model.ogcm is None:
-            model.ogcm = init_ogcm_state(active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz)
+            model.ogcm = init_ogcm_state(
+                active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "c")
+            )
+        else:
+            model.ogcm.grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
         if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
             from aoba.ocean_bgc import init_ocean_bgc_state
 

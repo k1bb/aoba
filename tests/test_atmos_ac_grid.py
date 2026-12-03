@@ -241,3 +241,50 @@ def test_coupled_aoba_step_all_modes(mode: str, enable_sp: bool) -> None:
         assert model.atmos.u_xyz is not None and torch.isfinite(model.atmos.u_xyz).all()
     if mode == "ac":
         assert "_ac_diff_rms_ms" in model.rad_cache
+
+
+def test_closed_form_ac_stage_u_xyz_exact_equivalence() -> None:
+    from aoba.scvt_ac_grid import _closed_form_ac_stage_u_xyz, reconstruct_xyz_from_edges
+
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
+    vgrid = build_vertical_grid(nz=6, z_top=36000.0, dz_min=300.0, device="cpu", dtype=torch.float64)
+    nz = vgrid.nz
+    nc = mesh.n_cells
+    ne = mesh.n_edges
+    gen = torch.Generator(device="cpu")
+    gen.manual_seed(7)
+
+    u0_xyz = project_tangent_xyz(mesh, torch.randn((3, nz, nc), generator=gen, dtype=torch.float64) * 12.0)
+    tend_a = project_tangent_xyz(mesh, torch.randn((3, nz, nc), generator=gen, dtype=torch.float64) * 1.0e-3)
+    dt_ac = 15.0
+    n_ac = 5
+    sponge_c = torch.linspace(0.0, 1.0 / 300.0, nz, dtype=torch.float64)
+
+    u0_e = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 10.0
+    tend_c_slow = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 1.0e-3
+    inv_sp = (1.0 / (1.0 + dt_ac * sponge_c)).unsqueeze(1)
+
+    u_e = u0_e.clone()
+    u_xyz_loop = u0_xyz.clone()
+    for _ in range(n_ac):
+        pgf_e = torch.randn((nz, ne), generator=gen, dtype=torch.float64) * 2.0e-3
+        u_e = (u_e + dt_ac * (tend_c_slow + pgf_e)) * inv_sp
+        pgf_xyz = reconstruct_xyz_from_edges(mesh, pgf_e)
+        u_xyz_loop = project_tangent_xyz(
+            mesh, (u_xyz_loop + dt_ac * (tend_a + pgf_xyz)) * inv_sp.unsqueeze(0)
+        )
+
+    u_xyz_cf = _closed_form_ac_stage_u_xyz(
+        mesh, u0_xyz, tend_a, u0_e, u_e, tend_c_slow, sponge_c, dt_ac, n_ac
+    )
+    assert float((u_xyz_cf - u_xyz_loop).abs().max().item()) < 1.0e-13
+    if torch.backends.mps.is_available() or torch.cuda.is_available():
+        dev = "cuda" if torch.cuda.is_available() else "mps"
+        mesh_g = mesh.to(dev, dtype=torch.float32)
+        vgrid_g = build_vertical_grid(nz=6, z_top=36000.0, dz_min=300.0, device=dev, dtype=torch.float32)
+        for gm in ("a", "ac"):
+            st_g = init_global_hydrostatic_atmosphere(mesh_g, vgrid_g, moist=True, baroclinic_pert=True, grid_mode=gm)
+            uh_g, om_g = step_scvt_rk3_hevi(st_g, mesh_g, vgrid_g, 120.0, grid_mode=gm)
+            assert torch.isfinite(st_g.u_edge).all() and torch.isfinite(uh_g).all() and torch.isfinite(om_g).all()
+            assert st_g.u_xyz is not None and torch.isfinite(st_g.u_xyz).all()
+

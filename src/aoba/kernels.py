@@ -117,6 +117,22 @@ from aoba.kernels_physics import (
     run_two_leaf_gas_exchange_metal,
     run_water_isotopes_metal,
 )
+from aoba.kernels_ac_grid import (
+    AC_GRID_METAL_SHADER_SRC,
+    run_ogcm_bc_helmholtz_metal,
+    run_ogcm_bgrid_biharm_metal,
+    run_ogcm_bgrid_f_fixed_metal,
+    run_ogcm_bgrid_mom_vdiff_metal,
+    run_ogcm_bgrid_rk3_stage_metal,
+    run_ogcm_project_vert_metal,
+    run_ogcm_reconstruct_vert_metal,
+    run_scvt_ac_rk3_stage_prep_metal,
+    run_scvt_ac_stage_u_xyz_metal,
+    run_scvt_agrid_biharm_metal,
+    run_scvt_agrid_fast_acoustic_metal,
+    run_scvt_project_xyz_metal,
+    run_scvt_reconstruct_xyz_metal,
+)
 from aoba.kernels_esm import (
     ESM_METAL_SHADER_SRC,
     run_dynamic_lake_step_metal,
@@ -1119,7 +1135,13 @@ kernel void crm_stage_w_hevi(
 
 
 def _all_shader_src() -> str:
-    return _METAL_THOMAS_SRC + EXTRA_METAL_SHADER_SRC + PHYSICS_METAL_SHADER_SRC + ESM_METAL_SHADER_SRC
+    return (
+        _METAL_THOMAS_SRC
+        + EXTRA_METAL_SHADER_SRC
+        + PHYSICS_METAL_SHADER_SRC
+        + ESM_METAL_SHADER_SRC
+        + AC_GRID_METAL_SHADER_SRC
+    )
 
 
 def _get_metal_lib():
@@ -1890,6 +1912,102 @@ def dispatch_scvt_project_winds_metal(
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_scvt_project_winds_metal(lib, mc, vec_east_cell, vec_north_cell)
+
+
+def dispatch_scvt_project_xyz_metal(mesh: Any, u_xyz: torch.Tensor) -> torch.Tensor:
+    lib = _get_gpu_lib(u_xyz.device)
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_project_xyz_metal(lib, mesh, mc, u_xyz)
+
+
+def dispatch_scvt_reconstruct_xyz_metal(mesh: Any, u_edge: torch.Tensor) -> torch.Tensor:
+    lib = _get_gpu_lib(u_edge.device)
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_reconstruct_xyz_metal(lib, mesh, mc, u_edge)
+
+
+def dispatch_scvt_agrid_biharm_metal(
+    mesh: Any,
+    u0_xyz: torch.Tensor,
+    dx2: float,
+    c4_u: float,
+) -> torch.Tensor:
+    lib = _get_gpu_lib(u0_xyz.device)
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u)
+
+
+def dispatch_scvt_ac_rk3_stage_prep_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, ...]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_rk3_stage_prep_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_scvt_ac_stage_u_xyz_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_stage_u_xyz_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_scvt_agrid_fast_acoustic_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, ...]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_agrid_fast_acoustic_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_project_vert_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_project_vert_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_reconstruct_vert_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_reconstruct_vert_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bgrid_biharm_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bgrid_biharm_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bgrid_f_fixed_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bgrid_f_fixed_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bgrid_rk3_stage_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bgrid_rk3_stage_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bgrid_mom_vdiff_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bgrid_mom_vdiff_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bc_helmholtz_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bc_helmholtz_metal(lib, mesh, mc, **kwargs)
 
 
 def run_crm_rk3_hevi_metal(

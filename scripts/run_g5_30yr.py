@@ -57,6 +57,7 @@ from aoba.runtime import (
     get_output_dir,
     synchronize_device,
 )
+from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, normalize_ocean_grid_mode
 from aoba.scvt_ac_grid import (
     VALID_ATMOS_GRID_MODES,
     cell_winds_to_xyz,
@@ -1414,6 +1415,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.ogcm.sal_init = model.ogcm.sal.clone()
             # Zero currents, SSH, and Kahan residuals for clean geostrophic spinup on the new bathymetry
             model.ogcm.u_edge.zero_()
+            if getattr(model.ogcm, "u_vert_xyz", None) is not None and model.ogcm.u_vert_xyz is not None:
+                model.ogcm.u_vert_xyz.zero_()
             model.ogcm.u_baro.zero_()
             model.ogcm.eta.zero_()
             model.ogcm.w_vel.zero_()
@@ -1482,7 +1485,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         else:
             from aoba.ocean_ogcm import init_ogcm_state
 
-            model.ogcm = init_ogcm_state(ocn_sfc_act, ocn_mesh_act, nz_ocn=model.cfg.ocean_nz)
+            model.ogcm = init_ogcm_state(
+                ocn_sfc_act, ocn_mesh_act, nz_ocn=model.cfg.ocean_nz, grid_mode=getattr(model.cfg, "ocean_grid_mode", "c")
+            )
             if bool(model.cfg.enable_ocean_bgc):
                 from aoba.ocean_bgc import init_ocean_bgc_state
 
@@ -3181,6 +3186,14 @@ def main() -> None:
         choices=VALID_ATMOS_GRID_MODES,
         help="Override [grid].atmos_grid_mode ('c', 'a', or 'ac')",
     )
+    parser.add_argument(
+        "--ocean-grid-mode",
+        dest="ocean_grid_mode",
+        type=str,
+        default=None,
+        choices=VALID_OCEAN_GRID_MODES,
+        help="Override [forcing].ocean_grid_mode ('c', 'b', or 'bc')",
+    )
     parser.add_argument("--years", type=int, default=None)
     parser.add_argument("--days-per-year", type=float, default=None)
     parser.add_argument("--co2-ppmv", type=float, default=None)
@@ -3232,6 +3245,8 @@ def main() -> None:
         cfg.glevel = args.glevel
     if args.atmos_grid_mode is not None:
         cfg.atmos_grid_mode = normalize_atmos_grid_mode(args.atmos_grid_mode)
+    if args.ocean_grid_mode is not None:
+        cfg.ocean_grid_mode = normalize_ocean_grid_mode(args.ocean_grid_mode)
     if args.co2_ppmv is not None:
         cfg.co2_ppmv = args.co2_ppmv
         if args.co2_mode is None:

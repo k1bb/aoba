@@ -72,6 +72,7 @@ enable_dust = true
 dust_emis_factor = 2.5e-06
 h_ml_ocean = 50.0
 ocean_mode = "ogcm_3d"
+ocean_grid_mode = "c"
 amip_sst_path = ""
 ocean_glevel = 0
 ocean_nz = 18
