@@ -64,9 +64,9 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
-    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.13 at >=2 km CRM)."""
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.14 base at >=2 km CRM)."""
     f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    return 0.13 * f_gz
+    return 0.14 * f_gz
 
 
 def _smith_qcond_and_deriv(
@@ -597,7 +597,10 @@ def step_microphysics_six_class_2m(
     qsat_chk = qsat_mixed_val(temp_mid, pres)
     k_aloft = torch.ones((nz, 1, 1, 1), device=rho_d.device, dtype=dtype)
     k_aloft[0] = 0.0
-    drh_4d = float(subgrid_drh) * k_aloft * torch.clamp((pres - 50000.0) / 30000.0, 0.0, 1.0)
+    f_p_sub = torch.clamp((pres - 55000.0) / 25000.0, 0.0, 1.0)
+    th_li_final = t_li_final / torch.clamp(pi_ex, min=0.005)
+    f_th_sub = torch.clamp((300.0 - th_li_final) / 14.0, 0.20, 1.07)
+    drh_4d = float(subgrid_drh) * k_aloft * f_p_sub * f_th_sub
     need_adj = (
         (qc > 0.0)
         | (qi > 0.0)

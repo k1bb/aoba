@@ -1981,14 +1981,17 @@ kernel void microphysics_6class_col(
         fn_g = rd * vg * ng_new;
 
         // 6. Final mixed-phase saturation adjustment (with scale-aware Smith 1990 lower-tropospheric subgrid condensation)
+        float t_li_f = temp_mid - (L_V0 * qc + L_S0 * qi_new) / CP_D;
+        float th_li_f = t_li_f / max(pi_ex, 0.005f);
+        float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
+        float f_th_sub = clamp((300.0f - th_li_f) / 14.0f, 0.20f, 1.07f);
+        float drh_k = (k > 0u) ? (SUBGRID_DRH * f_p_sub * f_th_sub) : 0.0f;
         float qsat_chk, dqc;
         esm_qsat_mix(temp_mid, pres, T_FREEZE, T_ICE_ALL, EPS_W, qsat_chk, dqc);
-        float drh_k = (k > 0u) ? (SUBGRID_DRH * clamp((pres - 50000.0f) / 30000.0f, 0.0f, 1.0f)) : 0.0f;
         bool need_adj = (qc > 0.0f) || (qi_new > 0.0f) || (qv > (1.0f - drh_k) * qsat_chk)
                      || (fabs(temp_mid - temp) > 0.0f) || (fabs(qv - qv_in) > 1.0e-12f);
         float qv_out_v = qv, qc_out_v = qc, qi_out_v = qi_new;
         if (need_adj) {
-            float t_li_f = temp_mid - (L_V0 * qc + L_S0 * qi_new) / CP_D;
             float qn_f = max(qv + qc + qi_new, 0.0f);
             float t_sa;
             esm_sat_adj_subgrid(t_li_f, pres, qn_f, drh_k, T_FREEZE, T_ICE_ALL, EPS_W, L_V0, L_S0, CP_D, t_sa, qv_out_v, qc_out_v, qi_out_v);
@@ -2901,7 +2904,7 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_vol = max(rho_pos * n_c_opt[idx], 0.0f);
-                f_drop = clamp((2.0f * nc_vol) / (nc_vol + 2.0e8f), 0.0f, 1.25f);
+                f_drop = clamp((2.6f * nc_vol) / (nc_vol + 2.5e7f), 0.0f, 1.80f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
