@@ -100,7 +100,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 11  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 12  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -611,9 +611,9 @@ def apply_exact_conservation_closure(
     q_out = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
     q_cld = torch.clamp(q_cond_tot - q_out, min=0.0)
     f_ice_nn = torch.sigmoid(f_ice_logit)
-    f_ice_gate = torch.clamp((273.15 - t_eq) / 4.0, min=0.0, max=1.0)
+    f_ice_gate = torch.clamp((273.15 - t_eq) / 12.0, min=0.0, max=1.0)
     f_ice = torch.where(
-        t_eq <= 253.15,
+        t_eq <= C.T_ICE_ALL,
         torch.ones_like(f_ice_nn),
         f_ice_gate * f_ice_nn,
     )

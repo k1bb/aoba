@@ -2026,7 +2026,7 @@ kernel void surface_albedos_col(
         float ocn_dif = 0.06f;
         float swe_on_ice = max(swe_seaice[col], 0.0f) / max(f_ice, 1.0e-3f);
         float f_sn_ice = tanh(swe_on_ice / 15.0f);
-        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.65f) : 0.0f;
+        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.35f) : 0.0f;
         float bare_vis = (1.0f - fp) * ALB_SI_V + fp * 0.27f;
         float bare_nir = (1.0f - fp) * ALB_SI_N + fp * 0.08f;
         float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * ALB_SN_VN) * (1.0f - d_frac);
@@ -6254,7 +6254,7 @@ kernel void surface_ocean_seaice_post_col(
     float sig       = f_p0.z;
     float t_frz     = f_p0.w;
     float t_frz_ocn = has_sal ? clamp(t_frz - 0.054f * clamp(aux_2_in[i], 0.0f, 60.0f), 268.0f, t_frz) : f_p1.x;
-    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.65f) : 0.0f;
+    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.35f) : 0.0f;
     float l_v0      = f_p1.y;
     float l_s0      = f_p1.z;
     float l_f0      = f_p1.w;
@@ -6464,10 +6464,10 @@ kernel void surface_ocean_seaice_post_col(
     ocn_out[10u * N + i] = tl1_new;
     ocn_out[11u * N + i] = tl2_new;
     float melt_ice_kg = (sn_si_melt + q_rem_melt / max(l_f0, 1.0f)) / max(f_ice, 1.0e-3f);
-    float df_melt = melt_ice_kg / 150.0f;
-    float tau_drain = (t_si_new < (t_frz - 1.5f)) ? (7.0f * 86400.0f) : (14.0f * 86400.0f);
+    float df_melt = melt_ice_kg / 300.0f;
+    float tau_drain = (t_si_new < (t_frz - 1.5f)) ? (3.0f * 86400.0f) : (6.0f * 86400.0f);
     float drain_fac = exp(-max(dt, 1.0f) / tau_drain);
-    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.65f) : 0.0f;
+    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.35f) : 0.0f;
     ocn_out[12u * N + i] = fp_next;
 }
 
@@ -7053,7 +7053,7 @@ kernel void crm_distill_closure_col(
             float q_out = f_fall * q_cond_tot;
             float q_cld = max(q_cond_tot - q_out, 0.0f);
             float f_ice_nn = aoba_sigmoid(RP_LOAD(4u, k));
-            float f_ice_gate = clamp((t_frz - t_eq) / 4.0f, 0.0f, 1.0f);
+            float f_ice_gate = clamp((t_frz - t_eq) / 12.0f, 0.0f, 1.0f);
             float f_ice = (t_eq <= t_ice_all) ? 1.0f : (f_ice_gate * f_ice_nn);
             qc_n = q_cld * (1.0f - f_ice);
             qi_n = q_cld * f_ice;

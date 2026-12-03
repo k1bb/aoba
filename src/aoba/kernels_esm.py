@@ -2728,7 +2728,7 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
     float c_clump = dx_eff / DX_CORE_REF;
-    float w_half = clamp(1.4f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 3.5f);
+    float w_half = clamp(1.6f * pow(2000.0f / dx_eff, 0.35f), 0.8f, 3.8f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));

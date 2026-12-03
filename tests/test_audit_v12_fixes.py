@@ -223,7 +223,7 @@ def test_phase_c_physics_and_conservation() -> None:
     alb_sn = compute_surface_albedos(sfc, mu0)
     assert float(alb_sn[0][0]) > float(alb_dry[0][0])
 
-    # 5. Melt pond drains in warm season (f_pond_new < f_pond with 14-day tau_drain when no melt occurs)
+    # 5. Melt pond drains in warm season (f_pond_new < f_pond with 6-day tau_drain when no melt occurs)
     ocn_res = _ocean_seaice_post_core(
         t_ocean_ml=torch.full((1,), 272.0), t_ocean_ml_comp=torch.zeros(1),
         h_ocean_ml=torch.full((1,), 50.0), m_seaice=torch.full((1,), 500.0),
@@ -236,9 +236,9 @@ def test_phase_c_physics_and_conservation() -> None:
         sw1_dif_down=torch.zeros(1), sw2_dir_down=torch.zeros(1),
         sw2_dif_down=torch.zeros(1), lw_down=torch.full((1,), 295.0),
         precip_snow=torch.zeros(1), mu0=torch.zeros(1), dt=86400.0,
-        f_pond=torch.tensor([0.40]), return_f_pond=True,
+        f_pond=torch.tensor([0.30]), return_f_pond=True,
     )
-    assert 0.35 < float(ocn_res[-1][0]) < 0.40
+    assert 0.22 < float(ocn_res[-1][0]) < 0.30
 
     # 6. CH4 -> H2O yield 1.6 and isothermal T preservation
     assert math.isclose(CH4_H2O_YIELD, 1.6, rel_tol=1e-6)

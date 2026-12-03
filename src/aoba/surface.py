@@ -616,7 +616,7 @@ def compute_surface_albedos(
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
     swe_on_ice = torch.clamp(sfc.swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
     f_sn_ice = torch.tanh(swe_on_ice / 15.0)
-    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.65) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.35) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
     bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
     bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
@@ -1979,7 +1979,7 @@ def _ocean_seaice_post_core(
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
     else:
         imp_mult = 1.0
-    fp0 = torch.clamp(f_pond, 0.0, 0.65) if f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp0 = torch.clamp(f_pond, 0.0, 0.35) if f_pond is not None else torch.zeros_like(f_sn_ice)
     bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
     bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
@@ -2092,16 +2092,16 @@ def _ocean_seaice_post_core(
     res = (t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new)
     if return_f_pond:
         melt_ice_kg = (sn_si_melt + q_rem_melt / max(float(C.L_F0), 1.0)) / torch.clamp(f_ice, min=1.0e-3)
-        df_melt = melt_ice_kg / 150.0
+        df_melt = melt_ice_kg / 300.0
         tau_drain = torch.where(
             t_si_new < (C.T_FREEZE - 1.5),
-            torch.full_like(fp0, 7.0 * 86400.0),
-            torch.full_like(fp0, 14.0 * 86400.0),
+            torch.full_like(fp0, 3.0 * 86400.0),
+            torch.full_like(fp0, 6.0 * 86400.0),
         )
         drain_fac = torch.exp(-max(float(dt), 1.0) / tau_drain)
         f_pond_next = torch.where(
             m_si_next > 1.0e-6,
-            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.65),
+            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.35),
             torch.zeros_like(fp0),
         )
         return res + (f_pond_next,)
