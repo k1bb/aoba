@@ -319,3 +319,104 @@ def test_hadisst1_fixed_width_parser_and_cuda_guard_index() -> None:
         )
         assert times.shape == (1,) and sst_k.shape == (1, 1)
         assert abs(float(sst_k[0, 0]) - (273.15 + 28.5)) < 0.05
+
+
+def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
+    """Verify v8 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
+    from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 8
+    nz, n = 24, 3
+    vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
+    z = vgrid.zeta_c.to(torch.float32)
+    dz_c = vgrid.dzeta_c.to(torch.float32).unsqueeze(1).expand(nz, n).clone()
+
+    # Standard tropical profile spanning 300 K surface -> ~275.5 K melting band -> <253 K anvil
+    t_env = torch.clamp(300.0 - 6.5e-3 * z, min=195.0)
+    p_profile = C.P_REF * torch.pow(t_env / 300.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    exner = torch.pow(p_profile / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, n).clone()
+    rho_d = (p_profile / (C.R_D * t_env)).unsqueeze(1).expand(nz, n).clone()
+
+    temp_sfc = torch.full((n,), 300.0)
+    # Supersaturated column around both ~275.5 K and cold upper (<253 K) layers to trigger freezing + fallout + melting
+    q_sat_approx = 0.622 * (611.2 * torch.exp(17.67 * (t_env - 273.15) / (t_env - 29.65))) / p_profile
+    qn_post_ls = (1.15 * q_sat_approx).clamp(min=1.0e-5, max=0.025).unsqueeze(1).expand(nz, n).clone()
+    qc_pre = torch.zeros_like(qn_post_ls)
+    qi_pre = torch.zeros_like(qn_post_ls)
+    qp_pre = torch.full_like(qn_post_ls, 5.0e-5)
+    qv0 = qn_post_ls
+    thm_post_ls = (t_env.unsqueeze(1).expand(nz, n) * (1.0 + C.RV_OVER_RD * qv0)) / torch.clamp(exner, min=0.005)
+    u_pre = torch.full_like(qn_post_ls, -5.0)
+    v_pre = torch.zeros_like(qn_post_ls)
+
+    raw_prof = torch.zeros((n, 8, nz), dtype=torch.float32)
+    raw_prof[:, 0, :] = 0.5
+    raw_prof[:, 1, :] = 4.0
+    raw_prof[:, 2, :] = 0.5   # positive alpha_nn -> rapid fallout q_out
+    raw_prof[:, 3, :] = 2.0
+    raw_prof[:, 4, :] = 2.0
+    raw_scal = torch.zeros((n, 3), dtype=torch.float32)
+    shf = torch.full((n,), 15.0)
+    evap = torch.full((n,), 4.0e-5)
+    tau_x = torch.full((n,), -0.05)
+    tau_y = torch.zeros((n,))
+    dt = 720.0
+
+    # 1. Standard v8 run on CPU
+    out = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc,
+        thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
+        shf, evap, tau_x, tau_y, dt,
+    )
+
+    dm = rho_d * dz_c
+    qv_n = out["q_v"]
+    t_pre = (thm_post_ls * exner) / (1.0 + C.RV_OVER_RD * qv0)
+    t_new = (out["theta_m"] * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * qv_n)
+    dh_sens_actual = (dm * C.CP_D * (t_new - t_pre)).sum(dim=0)
+    p_tot_mass = (out["precip_rain"] + out["precip_snow"]) * dt
+    dqn_tot = (dm * (out["q_n"] - qn_post_ls)).sum(dim=0)
+    # Column total water check: dqn + dqp + P_tot*dt == evap*dt
+    dqp_tot = (dm * (out["q_p"] - qp_pre)).sum(dim=0)
+    assert torch.allclose(dqn_tot + dqp_tot + p_tot_mass, evap * dt, rtol=1e-4, atol=1e-4)
+    # Enthalpy check: sum dm cp_d dT == shf*dt + L_v0*(P_tot*dt + dM_c + dM_i + dM_qp) + L_f0*(P_snow*dt + dM_i)
+    dm_c = (dm * (out["q_c"] - qc_pre)).sum(dim=0)
+    dm_i = (dm * (out["q_i"] - qi_pre)).sum(dim=0)
+    dh_sens_expected = (
+        shf * dt
+        + C.L_V0 * (p_tot_mass + dm_c + dm_i + dqp_tot)
+        + C.L_F0 * (out["precip_snow"] * dt + dm_i)
+    )
+    assert torch.allclose(dh_sens_actual, dh_sens_expected, rtol=1e-4, atol=50.0)
+
+    # 2. Isolate L_f0 freezing-melting dipole against zero-fusion reference on CPU
+    orig_lf0 = C.L_F0
+    try:
+        C.L_F0 = 0.0
+        out_nofus = apply_exact_conservation_closure(
+            raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc,
+            thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
+            shf, evap, tau_x, tau_y, dt,
+        )
+    finally:
+        C.L_F0 = orig_lf0
+
+    t_nofus = (out_nofus["theta_m"] * torch.clamp(exner, min=0.005)) / (1.0 + C.RV_OVER_RD * out_nofus["q_v"])
+    dt_fus = (t_new - t_nofus)[:, 0]
+    melt_mask = torch.abs(t_env - 275.5) < 3.5
+    anvil_mask = (t_env <= 253.15) & (exner[:, 0] > 0.64)
+    assert melt_mask.any() and anvil_mask.any()
+    assert dt_fus[melt_mask].mean().item() < -0.005, f"Expected melting cooling around 275.5 K, got {dt_fus[melt_mask]}"
+    assert dt_fus[anvil_mask].mean().item() > 0.005, f"Expected freezing heating aloft, got {dt_fus[anvil_mask]}"
+
+    # 3. CPU vs MPS Metal kernel parity
+    if torch.backends.mps.is_available():
+        dev = torch.device("mps")
+        out_mps = apply_exact_conservation_closure(
+            raw_prof.to(dev), raw_scal.to(dev), rho_d.to(dev), dz_c.to(dev),
+            exner.to(dev), temp_sfc.to(dev), thm_post_ls.to(dev), qn_post_ls.to(dev),
+            qp_pre.to(dev), qc_pre.to(dev), qi_pre.to(dev), u_pre.to(dev), v_pre.to(dev),
+            shf.to(dev), evap.to(dev), tau_x.to(dev), tau_y.to(dev), dt,
+        )
+        for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+            assert torch.allclose(out_mps[key].cpu(), out[key], rtol=1e-4, atol=1e-4), f"MPS mismatch in {key}"

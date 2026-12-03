@@ -100,7 +100,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 7  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 8  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -646,17 +646,32 @@ def apply_exact_conservation_closure(
 
     # --- 2. Exact Column Sensible Enthalpy Closure in True Temperature Space ---
     # Exact in-situ condensation & freezing latent heating: since sum dm * q_out == P_tot*dt + dM_qp,
-    # sum dm * L_v0 * (q_cond_tot - qc0 - qi0) equals L_v0 * (P_tot*dt + dM_c + dM_i + dM_qp) identically!
+    # sum dm * L_v0 * (q_cond_tot - qc0 - qi0) equals L_v0 * (P_tot*dt + dM_c + dM_i + dM_qp) identically.
+    # Crediting L_f0 * q_ice_out heats upper cold clouds where ice/snow precipitates out, while
+    # dh_net = L_f0 * (P_snow*dt - sum dm * q_ice_out) applies compensating melting cooling around ~275.5 K.
+    q_ice_out = conv_f * q_out * f_ice
     d_temp_lat = conv_f * (
         C.L_V0 * (q_cond_tot - (qc0 + qi0))
-        + C.L_F0 * (qi_new - qi0)
+        + C.L_F0 * ((qi_new - qi0) + q_ice_out)
     ) / C.CP_D
 
-    # Only surface snow fusion enthalpy (L_f * P_snow * dt) remains for column projection on w_h.
-    dh_snow = C.L_F0 * (p_tot_mass * f_snow)
+    # Place net melting cooling (dh_net < 0) around the ~275.5 K melting band when column melting mass
+    # exists; otherwise project dh_net onto w_h (surface snow surplus or sub-freezing columns).
+    p_ice_out_mass = (dm * q_ice_out).sum(dim=0)
+    dh_net = C.L_F0 * (p_tot_mass * f_snow - p_ice_out_mass)
+    w_melt = conv_f * s_conv * torch.clamp(1.0 - torch.abs(t_eq - 275.5) / 4.5, min=0.0, max=1.0)
+    denom_melt = C.CP_D * (dm * w_melt).sum(dim=0)
     denom_h = torch.clamp(C.CP_D * (dm * w_h).sum(dim=0), min=1.0)
-    h_corr = dh_snow / denom_h
-    d_temp_cons = d_temp_shf + d_temp_lat + d_temp_trans + h_corr.unsqueeze(0) * w_h
+    use_melt_w = (dh_net < 0.0) & (denom_melt > (100.0 * C.CP_D))
+    h_corr_melt = torch.where(use_melt_w, dh_net / torch.clamp(denom_melt, min=1.0), torch.zeros_like(dh_net))
+    h_corr_wh = torch.where(use_melt_w, torch.zeros_like(dh_net), dh_net / denom_h)
+    d_temp_cons = (
+        d_temp_shf
+        + d_temp_lat
+        + d_temp_trans
+        + h_corr_melt.unsqueeze(0) * w_melt
+        + h_corr_wh.unsqueeze(0) * w_h
+    )
 
     # Exact enthalpy-conserving 2-pass red-black dry-convective adjustment within s_conv > 0:
     # removes statically unstable super-adiabatic 2dz sawtooth pairs (theta_k > theta_{k+1})
