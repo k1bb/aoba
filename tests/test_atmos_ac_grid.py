@@ -55,7 +55,7 @@ def test_mode_normalization_and_toml_roundtrip() -> None:
     assert 'atmos_grid_mode = "ac"' in toml_str
 
 
-def test_tangent_xyz_basis_and_roundtrip() -> None:
+def test_tangent_xyz_basis_and_metric_exact_solid_body_reconstruction() -> None:
     mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
     nz = 4
     nc = mesh.n_cells
@@ -75,16 +75,18 @@ def test_tangent_xyz_basis_and_roundtrip() -> None:
     assert torch.allclose(u_rec, u_in, atol=1.0e-12, rtol=1.0e-12)
     assert torch.allclose(v_rec, v_in, atol=1.0e-12, rtol=1.0e-12)
 
-    u_sb = 20.0 * torch.cos(mesh.lat_cell).unsqueeze(0)
-    v_sb = torch.zeros_like(u_sb)
-    u_xyz_sb = cell_winds_to_xyz(mesh, u_sb, v_sb)
+    # Metric-exact 2x2 M_i^{-1} least-squares reconstruction reproduces any tilted 3D solid-body
+    # rotation `u(r) = Omega x r` to machine precision across all 12 pentagons and all hexagons!
+    rx, ry, rz = mesh.xyz_cell[:, 0], mesh.xyz_cell[:, 1], mesh.xyz_cell[:, 2]
+    ox, oy, oz = 3.5, -7.2, 18.0
+    u_xyz_sb = torch.stack([oy * rz - oz * ry, oz * rx - ox * rz, ox * ry - oy * rx], dim=0).unsqueeze(1)
     u_e_sb = project_xyz_to_edges(mesh, u_xyz_sb)
     u_xyz_from_e = reconstruct_xyz_from_edges(mesh, u_e_sb)
     rel_err = (u_xyz_from_e - u_xyz_sb).norm() / u_xyz_sb.norm()
-    assert float(rel_err.item()) < 2.5e-2
+    assert float(rel_err.item()) < 1.0e-13
 
 
-def test_helmholtz_ac_coupling_preserves_cgrid_divergence() -> None:
+def test_helmholtz_ac_coupling_hodge_orthogonality_and_trisk_independence() -> None:
     mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float64)
     nz = 3
     nc = mesh.n_cells
@@ -105,21 +107,33 @@ def test_helmholtz_ac_coupling_preserves_cgrid_divergence() -> None:
         mesh,
         u_c_raw,
         u_a_raw,
-        dt_dyn=300.0,
-        gamma_rot_a_to_c=0.08,
-        gamma_div_c_to_a=0.10,
-        tau_synoptic_s=1.0e12,
+        gamma_rot_a_to_c=0.04,
+        gamma_div_c_to_a=0.12,
     )
 
     # Discrete Hodge identity: div_scvt(curl_dual(psi_v)) == 0 identically around every pentagon & hexagon
     div_c_after = compute_scvt_divergence(mesh, u_c_out)
     assert float((div_c_after - div_c_before).abs().max().item()) < 1.0e-12
 
+    # Monotone non-oscillatory vorticity convergence
     vort_c_after = compute_scvt_vorticity(mesh, u_c_out)
     err_before = (vort_c_before - vort_a_before).norm().item()
     err_after = (vort_c_after - vort_a_before).norm().item()
     assert err_after < err_before
+    dot_d = ((vort_c_before - vort_a_before) * (vort_c_after - vort_a_before) * mesh.area_vert.unsqueeze(0)).sum().item()
+    assert dot_d > 0.0
     assert float(ac_rms.item()) > 0.0
+
+    # Verify complete TRiSK elimination: corrupting `mesh.trisk_weights` has bit-for-bit ZERO effect on `'ac'`!
+    vgrid = build_vertical_grid(nz=4, z_top=20000.0, dz_min=500.0, device="cpu", dtype=torch.float64)
+    st1 = init_global_hydrostatic_atmosphere(mesh, vgrid, moist=False, baroclinic_pert=True, grid_mode="ac")
+    st2 = copy.deepcopy(st1)
+    mesh_poisoned = copy.copy(mesh)
+    mesh_poisoned.trisk_weights = torch.full_like(mesh.trisk_weights, 1.0e12)
+    step_scvt_rk3_hevi(st1, mesh, vgrid, 300.0, grid_mode="ac")
+    step_scvt_rk3_hevi(st2, mesh_poisoned, vgrid, 300.0, grid_mode="ac")
+    assert torch.equal(st1.u_edge, st2.u_edge)
+    assert torch.equal(st1.u_xyz, st2.u_xyz)
 
 
 @pytest.mark.parametrize("mode", ["c", "a", "ac"])
