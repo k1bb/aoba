@@ -365,6 +365,108 @@ def test_ossp_distilled_explicit_lightning(dev: torch.device) -> None:
     )
 
 
+def test_ossp_lightning_host_moment_matching(dev: torch.device) -> None:
+    """Verify has_pool=True moment-matching tracks Host features feats_all[t_idx] instead of Teacher x_t."""
+    from aoba.crm import CRMState
+    from aoba.lightning_explicit import (
+        LIGHTNING_FLASH_LOG_SCALE,
+        extract_lightning_distill_features,
+        init_lightning_self_distill_state,
+        step_ossp_distilled_lightning,
+    )
+
+    nz, nc, ny_full, nx_full = 24, 16, 1, 8
+    n_t = 4
+    dx = 2000.0
+    dz_val = 600.0
+    dz_c = torch.full((nz, nc), dz_val, device=dev)
+    z_c = ((torch.arange(nz, device=dev, dtype=torch.float32) + 0.5) * dz_val).view(nz, 1).expand(nz, nc).contiguous()
+    area_cell = torch.full((nc,), 1.0e10, device=dev)
+
+    temp_1d = torch.clamp(300.0 - 6.5e-3 * z_c[:, 0], min=200.0)
+    pres_1d = 101325.0 * torch.pow(temp_1d / 300.0, 9.81 / (287.04 * 6.5e-3))
+    rho_1d = pres_1d / (287.04 * temp_1d)
+    exner_1d = torch.pow(pres_1d / 100000.0, 287.04 / 1004.64)
+    thm_1d = temp_1d / exner_1d
+
+    z_km = z_c[:, 0] * 1.0e-3
+    rho_h = rho_1d.view(nz, 1).expand(nz, nc).contiguous()
+    thm_h = thm_1d.view(nz, 1).expand(nz, nc).contiguous()
+    # Host storm condensate is systematically 4x more dilute than Teacher CRM mean (simulating Host-vs-Pool shift)
+    qv_h = (8.0e-3 * torch.exp(-z_km / 3.0)).view(nz, 1).expand(nz, nc).contiguous()
+    qc_h = (0.35e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qi_h = (0.20e-3 * torch.exp(-((z_km - 9.5) / 2.2) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qg_h = (0.60e-3 * torch.exp(-((z_km - 7.5) / 2.5) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qs_h = (0.40e-3 * torch.exp(-((z_km - 8.5) / 2.2) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qr_h = (0.50e-3 * torch.exp(-((z_km - 2.5) / 1.5) ** 2)).view(nz, 1).expand(nz, nc).contiguous()
+    qp_h = qr_h + qs_h + qg_h
+
+    rain_h = torch.full((nc, 1, 4), 1.5e-4, device=dev)
+    snow_h = torch.zeros_like(rain_h)
+    buoy_sfc = torch.full((nc,), 0.03, device=dev)
+
+    t_idx = torch.arange(0, n_t, device=dev, dtype=torch.int64)
+    s_idx = torch.arange(n_t, nc, device=dev, dtype=torch.int64)
+
+    core_x = torch.zeros((1, 1, 1, nx_full), device=dev)
+    core_x[0, 0, 0, 3:5] = 1.0
+    z_w_km = torch.arange(nz + 1, device=dev, dtype=torch.float32) * (dz_val * 1.0e-3)
+    w_t = 12.0 * torch.exp(-((z_w_km - 7.0) / 3.0) ** 2).view(nz + 1, 1, 1, 1) * core_x
+    qc_t = (2.2e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2)).view(nz, 1, 1, 1) * core_x
+    qi_t = (1.0e-3 * torch.exp(-((z_km - 9.5) / 2.2) ** 2)).view(nz, 1, 1, 1) * core_x
+    qg_t = (4.5e-3 * torch.exp(-((z_km - 7.5) / 2.5) ** 2)).view(nz, 1, 1, 1) * core_x
+    qs_t = (2.0e-3 * torch.exp(-((z_km - 8.5) / 2.2) ** 2)).view(nz, 1, 1, 1) * core_x
+    qr_t = (2.0e-3 * torch.exp(-((z_km - 2.5) / 1.5) ** 2)).view(nz, 1, 1, 1) * core_x
+    rain_t = torch.full((n_t, 1, 4), 4.0e-4, device=dev)
+    snow_t = torch.zeros_like(rain_t)
+
+    teacher_crm = CRMState(
+        rho_d=rho_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        u=torch.zeros((nz, n_t, ny_full, nx_full), device=dev),
+        v=torch.zeros((nz, n_t, ny_full, nx_full), device=dev),
+        w=w_t.expand(nz + 1, n_t, ny_full, nx_full).contiguous(),
+        theta_m=thm_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_n=(qv_h[:, t_idx].view(nz, n_t, 1, 1) + qc_t + qi_t).contiguous(),
+        q_p=(qr_t + qs_t + qg_t).contiguous(),
+        q_v=qv_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_c=qc_t.expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_i=qi_t.expand(nz, n_t, ny_full, nx_full).contiguous(),
+        qke=torch.full((nz, n_t, ny_full, nx_full), 0.1, device=dev),
+        dx=dx, dy=dx,
+        q_r=qr_t.expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_s=qs_t.expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_g=qg_t.expand(nz, n_t, ny_full, nx_full).contiguous(),
+    )
+
+    ld = init_lightning_self_distill_state(device=dev)
+    ex_st = None
+    for _ in range(30):
+        diag, ex_st = step_ossp_distilled_lightning(
+            lightning_scheme="explicit_bulk",
+            explicit_state=ex_st,
+            distill_state=ld,
+            teacher_crm=teacher_crm,
+            t_idx=t_idx, s_idx=s_idx,
+            rho_host=rho_h, theta_m_host=thm_h, q_v_host=qv_h,
+            q_c_host=qc_h, q_i_host=qi_h, q_p_host=qp_h,
+            z_c_host=z_c, dz_c_host=dz_c, area_cell=area_cell,
+            rain_3d=rain_h, snow_3d=snow_h, buoy_sfc=buoy_sfc,
+            ny_out=1, nx_out=4, dx_crm=dx, dt=120.0, has_pool=True,
+            rain_t_3d=rain_t, snow_t_3d=snow_t,
+        )
+
+    assert ld.ema_tea_fl_gpu is not None and ld.ema_stu_fl_gpu is not None
+    tea_ema = float(ld.ema_tea_fl_gpu.item())
+    stu_ema = float(ld.ema_stu_fl_gpu.item())
+    stu_pred = float(diag.flash_tot_cell[s_idx].mean().item())
+    assert tea_ema > 0.0 and stu_ema > 0.0
+    # After Jensen gain correction using Host EMA, student output must match Teacher EMA closely
+    # rather than being suppressed by the dilute Host features.
+    assert 0.5 <= (stu_pred / tea_ema) <= 2.0, (
+        f"Host moment-matching failed: stu_pred={stu_pred:.3e}, tea_ema={tea_ema:.3e}, stu_ema={stu_ema:.3e}"
+    )
+
+
 def main() -> None:
     print("Running SCALE-LT Explicit Bulk Lightning verification tests...")
     for dev in _devices():
@@ -373,6 +475,7 @@ def main() -> None:
         test_thunderstorm_dipole_and_breakdown(dev)
         test_coupled_explicit_bulk_integration(dev)
         test_ossp_distilled_explicit_lightning(dev)
+        test_ossp_lightning_host_moment_matching(dev)
     test_cpu_vs_gpu_parity()
     print("ALL EXPLICIT BULK LIGHTNING TESTS PASSED!")
 

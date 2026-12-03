@@ -100,7 +100,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 10  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 11  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -517,14 +517,14 @@ def apply_exact_conservation_closure(
         int_active = (s_conv[1:] > 0.0).to(dm.dtype)
         col_cape = buoy_int.amax(dim=0, keepdim=True)
         buoy_int_eff = torch.maximum(buoy_int, pbl_gate[:-1] * col_cape)
-        m_raw_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active * torch.sigmoid(rp1_s[:-1] - 3.0)
+        m_raw_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active * torch.sigmoid(rp1_s[:-1] - 3.3)
         h_nn_all = (C.CP_D * dm_min * 1.5) * w_h[:-1] * int_active * torch.tanh(rp0_s[:-1] * 0.25)
 
         th_l = t_li0 / ex_safe
-        alpha_ent = -torch.expm1(-torch.clamp(3.5e-4 * dz_c, min=0.0, max=20.0))
+        alpha_ent = -torch.expm1(-torch.clamp(4.8e-4 * dz_c, min=0.0, max=20.0))
         ex_int = 0.5 * (exner[:-1] + exner[1:])
 
-        # Non-local entraining convective plume (eps = 3.5e-4 m^-1) with compensating subsidence
+        # Non-local entraining convective plume (eps = 4.8e-4 m^-1) with compensating subsidence
         # and continuity cap preventing mid-air vacuuming without boundary-layer supply:
         m_prev = torch.zeros_like(qn_base[0])
         q_u = torch.zeros_like(qn_base[0])
@@ -649,7 +649,7 @@ def apply_exact_conservation_closure(
         subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
         dq_wb_k = subsat_k / gamma_eq[k_ev]
         rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
-        k_evap_k = 1.0e-5 * (1.0 - f_cld_pred[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
+        k_evap_k = 5.0e-6 * (1.0 - f_cld_pred[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
         r_prec_k = torch.clamp(p_down / dt, min=0.0)
         dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
         dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)

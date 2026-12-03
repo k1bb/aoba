@@ -322,10 +322,10 @@ def test_hadisst1_fixed_width_parser_and_cuda_guard_index() -> None:
 
 
 def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
-    """Verify v8 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
+    """Verify v11 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 10
+    assert CRM_DISTILL_CLOSURE_VERSION == 11
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -423,10 +423,10 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
 
 
 def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
-    """Verify v9 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
+    """Verify v11 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 10
+    assert CRM_DISTILL_CLOSURE_VERSION == 11
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -494,8 +494,8 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     # 2. Sub-cloud unsaturated layers (k=2..6) strictly moisten and cool due to E_prec
     dqv_sub = qv_n[2:7] - qv0[2:7]
     dt_sub = t_new[2:7] - t_pre[2:7]
-    assert float(dqv_sub.mean()) > 1.5e-5, f"Expected sub-cloud moistening, got {dqv_sub.mean()}"
-    assert float(dt_sub.mean()) < -0.03, f"Expected evaporative cooling, got {dt_sub.mean()}"
+    assert float(dqv_sub.mean()) > 7.5e-6, f"Expected sub-cloud moistening, got {dqv_sub.mean()}"
+    assert float(dt_sub.mean()) < -0.015, f"Expected evaporative cooling, got {dt_sub.mean()}"
 
     # 3. CPU vs MPS Metal kernel parity
     if torch.backends.mps.is_available():
