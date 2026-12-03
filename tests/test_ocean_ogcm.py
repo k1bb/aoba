@@ -713,3 +713,28 @@ if __name__ == "__main__":
             fn()
             print(f"PASS: {name}")
 
+
+
+def test_ogcm_bc_helmholtz_checkerboard_contraction() -> None:
+    """Verify couple_ogcm_bc_helmholtz strictly contracts grid-scale rotational & divergent modes."""
+    from aoba.ocean_bc_grid import _prepare_bgrid_static_cache, couple_ogcm_bc_helmholtz
+
+    mesh, sfc = _make_coupled_ocean_land_setup(glevel=2)
+    ogcm = init_ogcm_state(sfc, mesh, nz_ocn=4, grid_mode="bc")
+    nzo, ne, nv = int(ogcm.u_edge.shape[0]), mesh.n_edges, mesh.n_verts
+    wet_cf = ogcm.wet_c.to(torch.float32)
+    wet_ef = ogcm.wet_e.to(torch.float32)
+    wet_int_ef = (ogcm.wet_e[:-1] & ogcm.wet_e[1:]).to(torch.float32)
+    h_e_safe = torch.clamp(ogcm.h_e, min=1.0)
+    dz_int_e = 0.5 * (h_e_safe[:-1] + h_e_safe[1:])
+    tau_woh = torch.zeros_like(wet_ef)
+    tau_woh[0] = wet_ef[0] / h_e_safe[0]
+    cache = {"dz_int_e": dz_int_e}
+    bcs = _prepare_bgrid_static_cache(mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_woh, 2.5e-3)
+
+    torch.manual_seed(42)
+    u_c_in = (torch.randn(nzo, ne) * 0.5) * wet_ef
+    u_v_in = torch.zeros(3, nzo, nv)
+    u_c_out, u_v_out = couple_ogcm_bc_helmholtz(mesh, u_c_in, u_v_in, wet_cf, wet_ef, bcs)
+    assert torch.isfinite(u_c_out).all() and torch.isfinite(u_v_out).all()
+    assert float(u_c_out.norm().item()) < float(u_c_in.norm().item())

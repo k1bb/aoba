@@ -792,7 +792,7 @@ kernel void ogcm_bgrid_tan_lap2_vert(
         oz = lz - rad * rz;
     } else if (n_wet > 0.5f) {
         float tn2 = fma(tcx, tcx, fma(tcy, tcy, tcz * tcz));
-        float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(tn2) : 0.0f;
+        float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(max(tn2, 1.0e-12f)) : 0.0f;
         tcx *= inv_tn;
         tcy *= inv_tn;
         tcz *= inv_tn;
@@ -971,7 +971,7 @@ kernel void ogcm_bgrid_f_fixed_vert(
         oz = fz - rad * rz;
     } else {
         float tn2 = fma(tcx, tcx, fma(tcy, tcy, tcz * tcz));
-        float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(tn2) : 0.0f;
+        float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(max(tn2, 1.0e-12f)) : 0.0f;
         tcx *= inv_tn;
         tcy *= inv_tn;
         tcz *= inv_tn;
@@ -1065,14 +1065,10 @@ kernel void ogcm_bgrid_rk3_stage_vert(
     float ry = r_vert[nv + v];
     float rz = r_vert[2u * nv + v];
 
-    float usx = u_vert_s[gid];
-    float usy = u_vert_s[vol + gid];
-    float usz = u_vert_s[2u * vol + gid];
-    if (isnan(usx) || isinf(usx) || isnan(usy) || isinf(usy) || isnan(usz) || isinf(usz)) {
-        usx = ucx;
-        usy = ucy;
-        usz = ucz;
-    }
+    float u_max_in = max(f_par.z, 0.5f);
+    float usx = clamp(u_vert_s[gid], -u_max_in, u_max_in);
+    float usy = clamp(u_vert_s[vol + gid], -u_max_in, u_max_in);
+    float usz = clamp(u_vert_s[2u * vol + gid], -u_max_in, u_max_in);
 
     // In "bc" mode (write_lamb != 0), lock coastal/island/seamount vertices (n_wet <= 2.5) to u_c_rec
     // and evaluate the edge-projected Lamb/Coriolis vector on 0.5 * (u_vs + u_c_rec) on interior vertices
@@ -1122,7 +1118,7 @@ kernel void ogcm_bgrid_rk3_stage_vert(
             oz = urz - rad * rz;
         } else {
             float tn2 = fma(tcx, tcx, fma(tcy, tcy, tcz * tcz));
-            float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(tn2) : 0.0f;
+            float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(max(tn2, 1.0e-12f)) : 0.0f;
             tcx *= inv_tn;
             tcy *= inv_tn;
             tcz *= inv_tn;
@@ -1135,7 +1131,7 @@ kernel void ogcm_bgrid_rk3_stage_vert(
 
     float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
     if (spd2 > u_max * u_max) {
-        float sc = u_max * rsqrt(spd2);
+        float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
         ox *= sc;
         oy *= sc;
         oz *= sc;
@@ -1185,30 +1181,37 @@ kernel void ogcm_bgrid_mom_vdiff_vert(
     float c_m_prev = 0.0f;
     for (uint k = 0u; k < nzo; ++k) {
         uint g_k = k * nv + v;
-        float hv = h_v_safe[g_k];
+        float hv = max(h_v_safe[g_k], 0.1f);
         float a_k = (k == 0u) ? 0.0f : (-c_m_prev / hv);
         float c_m_cur = 0.0f;
         if (k + 1u < nzo) {
-            uint av_off = k * nc;
-            float av_v = (av_diag[av_off + c_a] + av_diag[av_off + c_b] + av_diag[av_off + c_c]) / 3.0f;
-            c_m_cur = (dt * av_v / dz_int_v[g_k]) * wet_int_vf[g_k];
+            float wiv = wet_int_vf[g_k];
+            if (wiv > 0.0f) {
+                uint av_off = k * nc;
+                float av_v = (
+                    max(av_diag[av_off + c_a], 0.0f)
+                    + max(av_diag[av_off + c_b], 0.0f)
+                    + max(av_diag[av_off + c_c], 0.0f)
+                ) / 3.0f;
+                c_m_cur = (dt * av_v / max(dz_int_v[g_k], 0.1f)) * wiv;
+            }
         }
         float d_k = (k + 1u < nzo) ? (-c_m_cur / hv) : 0.0f;
         float b_k = 1.0f - a_k - d_k;
         c_m_prev = c_m_cur;
 
-        float rx_k = u_vert_in[g_k];
-        float ry_k = u_vert_in[vol + g_k];
-        float rz_k = u_vert_in[2u * vol + g_k];
+        float rx_k = clamp(u_vert_in[g_k], -u_max, u_max);
+        float ry_k = clamp(u_vert_in[vol + g_k], -u_max, u_max);
+        float rz_k = clamp(u_vert_in[2u * vol + g_k], -u_max, u_max);
 
         if (k == 0u) {
-            float inv_b = 1.0f / b_k;
+            float inv_b = 1.0f / max(b_k, 1.0e-6f);
             cp_arr[0] = (nzo > 1u) ? (d_k * inv_b) : 0.0f;
             dx_arr[0] = rx_k * inv_b;
             dy_arr[0] = ry_k * inv_b;
             dz_arr[0] = rz_k * inv_b;
         } else {
-            float inv_den = 1.0f / (b_k - a_k * cp_arr[k - 1u]);
+            float inv_den = 1.0f / max(b_k - a_k * cp_arr[k - 1u], 1.0e-6f);
             cp_arr[k] = (k + 1u < nzo) ? (d_k * inv_den) : 0.0f;
             dx_arr[k] = (rx_k - a_k * dx_arr[k - 1u]) * inv_den;
             dy_arr[k] = (ry_k - a_k * dy_arr[k - 1u]) * inv_den;
@@ -1251,7 +1254,7 @@ kernel void ogcm_bgrid_mom_vdiff_vert(
             oz = sz - rad * rz_v;
         } else if (n_wet > 0.5f) {
             float tn2 = fma(tcx, tcx, fma(tcy, tcy, tcz * tcz));
-            float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(tn2) : 0.0f;
+            float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(max(tn2, 1.0e-12f)) : 0.0f;
             tcx *= inv_tn;
             tcy *= inv_tn;
             tcz *= inv_tn;
@@ -1262,7 +1265,7 @@ kernel void ogcm_bgrid_mom_vdiff_vert(
         }
         float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
         if (spd2 > u_max * u_max) {
-            float sc = u_max * rsqrt(spd2);
+            float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
             ox *= sc;
             oy *= sc;
             oz *= sc;
@@ -1348,9 +1351,117 @@ kernel void ogcm_bc_helmholtz_edge(
 
     uint ic0 = uint(c0[e]);
     uint ic1 = uint(c1[e]);
-    float phi0 = d_div_c[k_c + ic0] * wet_cf[k_c + ic0] * area_c[ic0];
-    float phi1 = d_div_c[k_c + ic1] * wet_cf[k_c + ic1] * area_c[ic1];
-    du_b_div_e_out[gid] = (-f_par.y * (phi1 - phi0) * inv_dc_e[e]) * w_e;
+    float wc0 = wet_cf[k_c + ic0];
+    float wc1 = wet_cf[k_c + ic1];
+    float d0 = d_div_c[k_c + ic0] * wc0;
+    float d1 = d_div_c[k_c + ic1] * wc1;
+    float a_edge = 0.5f * (area_c[ic0] + area_c[ic1]);
+    float w_pair = (wc0 > 0.5f && wc1 > 0.5f) ? w_e : 0.0f;
+    // 0.125 <= 1/(4*sqrt(3)) = 0.1443 guarantees 1-step Jacobi contraction on SCVT hexagons/pentagons
+    du_b_div_e_out[gid] = (-f_par.y * 0.125f * a_edge * (d1 - d0) * inv_dc_e[e]) * w_pair;
+}
+
+kernel void ogcm_bc_div_cell_wet(
+    device const int* eoc           [[buffer(0)]],   // [nc, 6] (-1 on pentagon slot 5)
+    device const float* div_w       [[buffer(1)]],   // [nc, 6]
+    device const float* flux_e      [[buffer(2)]],   // [nzo, ne]
+    device const float* wet_cf      [[buffer(3)]],   // [nzo, nc]
+    device float* div_out           [[buffer(4)]],   // [nzo, nc]
+    constant ulong4& u_dim          [[buffer(5)]],   // [nzo, nc, ne, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    if (gid >= nzo * nc) return;
+    if (wet_cf[gid] <= 0.0f) {
+        div_out[gid] = 0.0f;
+        return;
+    }
+    uint k = gid / nc;
+    uint c = gid - k * nc;
+    uint c6 = c * 6u;
+    uint eb = k * ne;
+    float acc = 0.0f;
+    for (uint m = 0u; m < 6u; ++m) {
+        int e_raw = eoc[c6 + m];
+        if (e_raw >= 0) {
+            acc = fma(div_w[c6 + m], flux_e[eb + uint(e_raw)], acc);
+        }
+    }
+    div_out[gid] = acc;
+}
+
+kernel void ogcm_project_vert_tangent_xyz(
+    device const float* u_vert_in   [[buffer(0)]],   // [3, nzo, nv]
+    device const float* wet_ef      [[buffer(1)]],   // [nzo, ne]
+    device const int* eov           [[buffer(2)]],   // [nv, 3]
+    device const float* r_vert      [[buffer(3)]],   // [3, nv]
+    device const float* n_tan_ve    [[buffer(4)]],   // [3, nv, 3]
+    device float* u_vert_out        [[buffer(5)]],   // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(6)]],   // [nzo, nv, ne, 0]
+    constant float4& f_par          [[buffer(7)]],   // [u_max, 0, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nv = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    uint vol = nzo * nv;
+    if (gid >= vol) return;
+
+    uint k = gid / nv;
+    uint v = gid - k * nv;
+    uint v3 = v * 3u;
+    uint nv3 = nv * 3u;
+    uint k_e = k * ne;
+
+    float n_wet = 0.0f;
+    float tcx = 0.0f, tcy = 0.0f, tcz = 0.0f;
+    for (uint m = 0u; m < 3u; ++m) {
+        uint e = uint(eov[v3 + m]);
+        float w = wet_ef[k_e + e];
+        n_wet += w;
+        tcx = fma(w, n_tan_ve[v3 + m], tcx);
+        tcy = fma(w, n_tan_ve[nv3 + v3 + m], tcy);
+        tcz = fma(w, n_tan_ve[2u * nv3 + v3 + m], tcz);
+    }
+
+    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+    if (n_wet > 0.5f) {
+        float u_max = max(f_par.x, 0.5f);
+        float ux = clamp(u_vert_in[gid], -u_max, u_max);
+        float uy = clamp(u_vert_in[vol + gid], -u_max, u_max);
+        float uz = clamp(u_vert_in[2u * vol + gid], -u_max, u_max);
+        if (n_wet > 2.5f) {
+            float rx = r_vert[v];
+            float ry = r_vert[nv + v];
+            float rz = r_vert[2u * nv + v];
+            float rad = fma(ux, rx, fma(uy, ry, uz * rz));
+            ox = ux - rad * rx;
+            oy = uy - rad * ry;
+            oz = uz - rad * rz;
+        } else {
+            float tn2 = fma(tcx, tcx, fma(tcy, tcy, tcz * tcz));
+            float inv_tn = (tn2 > 1.0e-12f) ? rsqrt(max(tn2, 1.0e-12f)) : 0.0f;
+            tcx *= inv_tn;
+            tcy *= inv_tn;
+            tcz *= inv_tn;
+            float par = fma(ux, tcx, fma(uy, tcy, uz * tcz));
+            ox = par * tcx;
+            oy = par * tcy;
+            oz = par * tcz;
+        }
+        float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
+        if (spd2 > u_max * u_max) {
+            float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
+            ox *= sc;
+            oy *= sc;
+            oz *= sc;
+        }
+    }
+    u_vert_out[gid] = ox;
+    u_vert_out[vol + gid] = oy;
+    u_vert_out[2u * vol + gid] = oz;
 }
 
 kernel void ogcm_bc_finalize_vert(
@@ -1430,7 +1541,7 @@ kernel void ogcm_bc_finalize_vert(
     float u_max = max(f_par.y, 0.5f);
     float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
     if (spd2 > u_max * u_max) {
-        float sc = u_max * rsqrt(spd2);
+        float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
         ox *= sc;
         oy *= sc;
         oz *= sc;
@@ -1959,7 +2070,6 @@ def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> d
             "du_v_div": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
             "u_cand_v": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
             "u_cand_e": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "up_div3": torch.tensor([nzo, nc, ne], device=dev, dtype=torch.uint32),
         }
         _OGCM_BC_WS_CACHE[key] = ws
     return ws
@@ -2044,13 +2154,36 @@ def run_ogcm_bgrid_biharm_metal(
         [nzo, nv, ne, 0], [float(dc2), 0.0, 0.0, 0.0],
         threads=nzo * nv,
     )
-    n_tot = 3 * nzo * nv
-    lib.ogcm_bgrid_biharm_combine(
-        ws["lap2"], ws["lap4"], ws["visc"],
-        [n_tot, 0, 0, 0], [float(a_h_b_nd), float(nu_4_b_nd), 0.0, 0.0],
-        threads=n_tot,
-    )
+    torch.mul(ws["lap2"], float(a_h_b_nd), out=ws["visc"])
+    ws["visc"].sub_(ws["lap4"], alpha=float(nu_4_b_nd))
     return ws["visc"]
+
+
+def run_ogcm_project_vert_tangent_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    u_vert_xyz: torch.Tensor,
+    wet_ef: torch.Tensor,
+    u_max: float = 3.0,
+) -> torch.Tensor:
+    ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
+    nzo = int(u_vert_xyz.shape[1])
+    nv = int(ext["nv"])
+    ne = int(mc["n_edges"])
+    out = torch.empty((3, nzo, nv), device=u_vert_xyz.device, dtype=torch.float32)
+    lib.ogcm_project_vert_tangent_xyz(
+        u_vert_xyz.contiguous(),
+        wet_ef.contiguous(),
+        ext["eov"],
+        ext["r_vert"],
+        ext["n_tan_ve"],
+        out,
+        [nzo, nv, ne, 0],
+        [float(u_max), 0.0, 0.0, 0.0],
+        threads=nzo * nv,
+    )
+    return out
 
 
 def run_ogcm_bgrid_f_fixed_metal(
@@ -2193,7 +2326,10 @@ def run_ogcm_bc_helmholtz_metal(
         threads=nzo * nv,
     )
     du_cb = ((uc_c - ub_c) * wet_e_c).contiguous()
-    lib.scvt_div_cell(mc["eoc"], ext["div_w"], du_cb, ws["d_div_c"], ws["up_div3"], threads=nzo * nc)
+    lib.ogcm_bc_div_cell_wet(
+        mc["eoc"], ext["div_w"], du_cb, wet_cf.contiguous(), ws["d_div_c"],
+        [nzo, nc, ne, 0], threads=nzo * nc,
+    )
 
     du_c_rot = torch.empty((nzo, ne), device=u_c_star.device, dtype=torch.float32)
     du_b_div_e = torch.empty((nzo, ne), device=u_c_star.device, dtype=torch.float32)

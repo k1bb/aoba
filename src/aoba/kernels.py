@@ -126,6 +126,7 @@ from aoba.kernels_ac_grid import (
     run_ogcm_bgrid_mom_vdiff_metal,
     run_ogcm_bgrid_rk3_stage_metal,
     run_ogcm_project_vert_metal,
+    run_ogcm_project_vert_tangent_metal,
     run_ogcm_reconstruct_vert_metal,
     run_scvt_ac_rk3_stage_prep_metal,
     run_scvt_ac_stage_u_xyz_metal,
@@ -1974,6 +1975,13 @@ def dispatch_ogcm_project_vert_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_ogcm_project_vert_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_project_vert_tangent_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_project_vert_tangent_metal(lib, mesh, mc, **kwargs)
 
 
 def dispatch_ogcm_reconstruct_vert_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
