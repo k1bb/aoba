@@ -149,6 +149,14 @@ def test_a1_nonlocal_entraining_plume_conservation_and_mps_parity() -> None:
     out_rest = apply_exact_conservation_closure(*args_rest, dt=dt)
     assert float((out_rest["q_n"][3] - qn0[3]).max()) < 0.25 * float((out_cpu["q_n"][3] - qn0[3]).min())
 
+    # Updraft continuity bound prevents mid-air suction aloft when PBL root mass flux is shut off
+    args_no_pbl = list(args_cpu)
+    rp_nopbl = args_cpu[0].clone()
+    rp_nopbl[:, 1, :4] = -20.0
+    args_no_pbl[0] = rp_nopbl
+    out_nopbl = apply_exact_conservation_closure(*args_no_pbl, dt=dt)
+    assert float((out_nopbl["q_n"][6:14] - qn0[6:14]).abs().max()) < 1.0e-5
+
     if torch.backends.mps.is_available():
         args_mps = tuple(t.to("mps") for t in args_cpu)
         out_mps = apply_exact_conservation_closure(*args_mps, dt=dt)
@@ -168,11 +176,11 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     es = 611.2 * torch.exp(17.67 * (t_sc - C.T_FREEZE) / (t_sc - 29.65))
     qs = C.EPS_WATER * es / (p - es)
 
-    # Col 0: non-buoyant shallow layer at RH = 0.72 (< 0.80 aloft, zero at RH < 0.65 everywhere)
+    # Col 0: non-buoyant layers at RH = 0.72 aloft and RH = 0.85 at k=0 (zero fake surface fog or drizzle)
     # Col 1: oversaturated warm cloud with q_in << q_crit (weak autoconversion fallout)
     qn = torch.zeros_like(qs)
     qn[:, 0] = 0.72 * qs[:, 0]
-    qn[0, 0] = 0.60 * qs[0, 0]
+    qn[0, 0] = 0.85 * qs[0, 0]
     qn[2, 1] = qs[2, 1] + 2.5e-4
     qn[:2, 1] = 0.75 * qs[:2, 1]
     qc = torch.zeros_like(qn)
@@ -183,6 +191,7 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     raw_prof = torch.zeros((n, 8, nz))
     raw_prof[:, 1, :] = -6.0  # disable convective mass exchange to isolate microphysics
     raw_prof[:, 3, :] = -6.0  # suppress fractional subgrid condensation in Col 1 boundary layers
+    raw_prof[0, 3, 0] = 4.0   # even with high cond logit at k=0, buoy_layer[0]=0 & RH<0.88 keep q_c[0]==0
     raw_prof[:, 7, :] = 4.0   # near-overcast subgrid cloud fraction so q_in stays below q_crit
     raw_scal = torch.zeros((n, 3))
     zero_n = torch.zeros((n,))
@@ -190,7 +199,7 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
         raw_prof, raw_scal, rho, dz, ex, t_sc[0], thm, qn, qp, qc, qi,
         torch.zeros_like(qn), torch.zeros_like(qn), zero_n, zero_n, zero_n, zero_n, dt=720.0,
     )
-    # Col 0 (RH=0.72 < 0.80 aloft, RH=0.60 < 0.65 in PBL) produces zero subgrid condensate and zero fallout
+    # Col 0 (RH=0.72 aloft, RH=0.85 < 0.88 at k=0 with buoy_layer[0]=0) produces zero condensate and zero fallout
     assert float(out["q_c"][:, 0].max()) == 0.0
     assert float(out["precip_rain"][0]) == 0.0
     # Col 1 (light warm cloud q_in << q_crit) retains > 95% of condensed liquid rather than draining via 0.16*dt

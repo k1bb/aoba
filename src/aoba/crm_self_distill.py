@@ -100,7 +100,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 6  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 7  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -461,7 +461,7 @@ def apply_exact_conservation_closure(
         if int(qn0.shape[0]) >= 2
         else torch.zeros_like(qn0[:0])
     )
-    buoy_layer = torch.cat([torch.ones_like(qn0[:1]), buoy_int], dim=0) if int(qn0.shape[0]) >= 2 else torch.ones_like(qn0)
+    buoy_layer = torch.cat([torch.zeros_like(qn0[:1]), buoy_int], dim=0) if int(qn0.shape[0]) >= 2 else torch.zeros_like(qn0)
 
     # Column moisture activity gate (RH_max > 0.72) keeps dry upper/mid-tropospheric air free of
     # spurious ML drift, while a terrain-following boundary-layer gate pbl_gate (p >= 0.75 p_sfc,
@@ -513,24 +513,27 @@ def apply_exact_conservation_closure(
     if int(qn_base.shape[0]) >= 2:
         dm_min = torch.minimum(dm[:-1], dm[1:])
         rho_int = 0.5 * (torch.clamp(rho_d[:-1], min=1.0e-6) + torch.clamp(rho_d[1:], min=1.0e-6))
-        m_max = torch.minimum(0.25 * dm_min, rho_int * (0.35 * dt))
+        m_max = torch.minimum(0.25 * dm_min, rho_int * (0.25 * dt))
         int_active = (s_conv[1:] > 0.0).to(dm.dtype)
-        m_up_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int * int_active * torch.sigmoid(rp1_s[:-1] - 4.0)
+        col_cape = buoy_int.amax(dim=0, keepdim=True)
+        buoy_int_eff = torch.maximum(buoy_int, pbl_gate[:-1] * col_cape)
+        m_raw_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active * torch.sigmoid(rp1_s[:-1] - 3.5)
         h_nn_all = (C.CP_D * dm_min * 1.5) * w_h[:-1] * int_active * torch.tanh(rp0_s[:-1] * 0.25)
 
         th_l = t_li0 / ex_safe
         alpha_ent = -torch.expm1(-torch.clamp(6.0e-4 * dz_c, min=0.0, max=20.0))
         ex_int = 0.5 * (exner[:-1] + exner[1:])
 
-        # Non-local entraining convective plume (eps = 6e-4 m^-1) with compensating subsidence:
-        # m_prev, m_up <= 0.25 * dm guarantees qn_trans >= 0.50 * qn_base everywhere with zero clamp loss.
+        # Non-local entraining convective plume (eps = 6e-4 m^-1) with compensating subsidence
+        # and continuity cap preventing mid-air vacuuming without boundary-layer supply:
         m_prev = torch.zeros_like(qn_base[0])
         q_u = torch.zeros_like(qn_base[0])
         th_u = torch.zeros_like(th_l[0])
         f_q_list: list[torch.Tensor] = []
         h_flux_list: list[torch.Tensor] = []
         for k_pl in range(int(qn_base.shape[0]) - 1):
-            m_up_k = m_up_all[k_pl]
+            m_cap_k = m_prev * (1.0 + alpha_ent[k_pl]) + pbl_gate[k_pl] * m_max[k_pl]
+            m_up_k = torch.minimum(m_raw_all[k_pl], m_cap_k)
             m_ret = (1.0 - alpha_ent[k_pl]) * torch.minimum(m_prev, m_up_k)
             w_keep = torch.where(
                 m_up_k > 1.0e-12,
@@ -574,9 +577,9 @@ def apply_exact_conservation_closure(
     qs_eq, om_eq, _, gamma_eq = _qsat_cc(t_eq)
 
     rh_tr = qn_trans / torch.clamp(qs0, min=1.0e-7)
-    rh_lin = torch.clamp((rh_tr - 0.80) / 0.20, min=0.0, max=1.0)
+    rh_lin = torch.clamp((rh_tr - 0.88) / 0.12, min=0.0, max=1.0)
     rh_gate = rh_lin * rh_lin
-    conv_rh_lin = torch.clamp((rh_tr - 0.65) / 0.35, min=0.0, max=1.0)
+    conv_rh_lin = torch.clamp((rh_tr - 0.70) / 0.30, min=0.0, max=1.0)
     conv_cond_gate = col_rh_gate.unsqueeze(0) * buoy_layer * (conv_rh_lin * conv_rh_lin)
     cond_gate = torch.maximum(rh_gate, conv_cond_gate)
     q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), (0.15 * qs_eq) / gamma_eq)

@@ -6773,6 +6773,7 @@ kernel void crm_distill_closure_col(
     float inv_pbl_ex = 1.0f / (0.015f * ex0);
     float lv_cp = l_v0 / cp_d;
     float th_e_run = -1.0e9f;
+    float col_cape = 0.0f;
     uint nz_c = min(nz, 64u);
 
     for (uint k = 0u; k < nz; ++k) {
@@ -6810,7 +6811,9 @@ kernel void crm_distill_closure_col(
         float th_e_k = (t_env0 + lv_cp * qn0) * inv_ex;
         float th_es_k = (t_env0 + lv_cp * qsat_env) * inv_ex;
         if (k > 0u && k < 64u) {
-            qp_p_col[k - 1u] = clamp((th_e_run - th_es_k + 1.0f) / 6.0f, 0.0f, 1.0f);
+            float b_k = clamp((th_e_run - th_es_k + 1.0f) / 6.0f, 0.0f, 1.0f);
+            qp_p_col[k - 1u] = b_k;
+            col_cape = max(col_cape, b_k);
         }
         th_e_run = max(th_e_run, th_e_k);
 
@@ -6868,7 +6871,7 @@ kernel void crm_distill_closure_col(
     float inv_pbl_g = 1.0f / (0.08f * ex0);
     float denom_h_w = 0.0f;
     float dm_sum_u = 0.0f;
-    float buoy_prev = 1.0f;
+    float buoy_prev = 0.0f;
     float m_prev = 0.0f;
     float q_u = 0.0f;
     float th_u = 0.0f;
@@ -6876,7 +6879,7 @@ kernel void crm_distill_closure_col(
         ulong idx = ulong(k) * N_u + c_u;
         float sc_k = sconv_col[k];
         float buoy_int_k = qp_p_col[k];
-        float buoy_lay_k = (k == 0u) ? 1.0f : buoy_prev;
+        float buoy_lay_k = (k == 0u) ? 0.0f : buoy_prev;
         buoy_prev = buoy_int_k;
         if (sc_k > 0.0f) {
             float ex_k = exner[idx];
@@ -6896,9 +6899,12 @@ kernel void crm_distill_closure_col(
                 float ex_k1 = exner[idx1];
                 float dm_min = min(dm_c_col[k], dm_c_col[k + 1u]);
                 float rho_int = 0.5f * (max(rho_d[idx], 1.0e-6f) + max(rho_d[idx1], 1.0e-6f));
-                float m_max = min(0.25f * dm_min, rho_int * (0.35f * dt));
-                float m_up = m_max * sc_k * col_rh_gate * buoy_int_k * aoba_sigmoid(rp1_s[k] - 4.0f);
+                float m_max = min(0.25f * dm_min, rho_int * (0.25f * dt));
+                float buoy_int_eff = max(buoy_int_k, pbl_g * col_cape);
+                float m_raw = m_max * sc_k * col_rh_gate * buoy_int_eff * aoba_sigmoid(rp1_s[k] - 3.5f);
                 float alpha_ent_k = _aoba_neg_expm1_neg(6.0e-4f * dz_c[idx]);
+                float m_cap = m_prev * (1.0f + alpha_ent_k) + pbl_g * m_max;
+                float m_up = min(m_raw, m_cap);
                 float m_ret = (1.0f - alpha_ent_k) * min(m_prev, m_up);
                 float w_keep = (m_up > 1.0e-12f) ? clamp(m_ret / max(m_up, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
                 float th_l_k = aoba_th_l_from_post_ls(
@@ -6965,7 +6971,7 @@ kernel void crm_distill_closure_col(
         float inv_ex2 = 1.0f / ex_safe;
         float th_e2 = (t_env2 + lv_cp * qn0) * inv_ex2;
         float th_es2 = (t_env2 + lv_cp * qsat_k2) * inv_ex2;
-        float buoy_lay2 = (k == 0u) ? 1.0f : clamp((th_e_run2 - th_es2 + 1.0f) / 6.0f, 0.0f, 1.0f);
+        float buoy_lay2 = (k == 0u) ? 0.0f : clamp((th_e_run2 - th_es2 + 1.0f) / 6.0f, 0.0f, 1.0f);
         th_e_run2 = max(th_e_run2, th_e2);
 
         float qn_n = qn0;
@@ -7018,9 +7024,9 @@ kernel void crm_distill_closure_col(
             float gam_eq = 1.0f + (le_eq / cp_d) * ((le_eq * qs_eq) / (r_v_g * t_eq * t_eq));
 
             float rh_tr = qn_tr / max(qs0, 1.0e-7f);
-            float rh_lin = clamp((rh_tr - 0.80f) / 0.20f, 0.0f, 1.0f);
+            float rh_lin = clamp((rh_tr - 0.88f) / 0.12f, 0.0f, 1.0f);
             float rh_gate = rh_lin * rh_lin;
-            float conv_rh_lin = clamp((rh_tr - 0.65f) / 0.35f, 0.0f, 1.0f);
+            float conv_rh_lin = clamp((rh_tr - 0.70f) / 0.30f, 0.0f, 1.0f);
             float conv_cond_gate = col_rh_gate * buoy_lay2 * (conv_rh_lin * conv_rh_lin);
             float cond_gate = max(rh_gate, conv_cond_gate);
             float q_sub_max = min(max(qn_tr - q_eq, 0.0f), (0.15f * qs_eq) / gam_eq);
