@@ -5104,17 +5104,30 @@ def step_aoba_model(
                 and len(getattr(pool, "slot_age_cpu", ())) >= n_pool_act
             ):
                 _m_list = [i for i in range(n_pool_act) if pool.slot_age_cpu[i] >= 4]
+                _dev_loc = t_idx.device
                 if len(_m_list) < min(16, n_pool_act):
                     _skip_immature_all = True
                 elif len(_m_list) < n_pool_act:
-                    _m_loc = torch.tensor(_m_list, device=t_idx.device, dtype=torch.int64)
+                    _m_key = tuple(_m_list)
+                    _mc = getattr(pool, "_m_loc_cache", None)
+                    if _mc is None or _mc[0] != _m_key or _mc[1].device != _dev_loc:
+                        _m_loc = torch.tensor(_m_list, device=_dev_loc, dtype=torch.int64)
+                        pool._m_loc_cache = (_m_key, _m_loc)  # type: ignore[attr-defined]
+                    else:
+                        _m_loc = _mc[1]
                 _strat_flags = getattr(pool, "slot_is_strat_cpu", None)
                 if _strat_flags is not None and len(_strat_flags) >= n_pool_act:
                     _sh_list = [i for i in _m_list if _strat_flags[i]]
                     if len(_sh_list) < min(16, n_pool_act):
                         _skip_shadow_immature = True
                     elif len(_sh_list) < n_pool_act:
-                        _sh_loc = torch.tensor(_sh_list, device=t_idx.device, dtype=torch.int64)
+                        _sh_key = tuple(_sh_list)
+                        _sc = getattr(pool, "_sh_loc_cache", None)
+                        if _sc is None or _sc[0] != _sh_key or _sc[1].device != _dev_loc:
+                            _sh_loc = torch.tensor(_sh_list, device=_dev_loc, dtype=torch.int64)
+                            pool._sh_loc_cache = (_sh_key, _sh_loc)  # type: ignore[attr-defined]
+                        else:
+                            _sh_loc = _sc[1]
                 else:
                     _sh_loc = _m_loc
                     _skip_shadow_immature = _skip_immature_all

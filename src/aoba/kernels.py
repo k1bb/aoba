@@ -137,6 +137,10 @@ from aoba.kernels_ac_grid import (
 )
 from aoba.kernels_esm import (
     ESM_METAL_SHADER_SRC,
+    run_crm_evap_scan_bwd_metal,
+    run_crm_evap_scan_fwd_metal,
+    run_crm_plume_scan_bwd_metal,
+    run_crm_plume_scan_fwd_metal,
     run_dynamic_lake_step_metal,
     run_microphysics_6class_metal,
     run_ozone_chem_metal,
@@ -1298,6 +1302,16 @@ def can_use_elem_metal(t: torch.Tensor) -> bool:
     )
 
 
+def can_use_autograd_metal(t: torch.Tensor) -> bool:
+    """Return True when custom autograd Metal/CUDA kernels (with analytical backward) can run."""
+    return (
+        t.device.type in ("mps", "cuda")
+        and t.dtype == torch.float32
+        and t.numel() > 0
+        and _get_gpu_lib(t.device) is not None
+    )
+
+
 can_use_crm_gpu = can_use_crm_metal
 can_use_elem_gpu = can_use_elem_metal
 
@@ -1781,6 +1795,30 @@ def dispatch_rad_distill_closure_metal(**kwargs: Any) -> dict[str, torch.Tensor]
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_rad_distill_closure_metal(lib, **kwargs)
+
+
+def dispatch_crm_plume_scan_fwd_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_crm_plume_scan_fwd_metal(lib, **kwargs)
+
+
+def dispatch_crm_plume_scan_bwd_metal(**kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_crm_plume_scan_bwd_metal(lib, **kwargs)
+
+
+def dispatch_crm_evap_scan_fwd_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_crm_evap_scan_fwd_metal(lib, **kwargs)
+
+
+def dispatch_crm_evap_scan_bwd_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_crm_evap_scan_bwd_metal(lib, **kwargs)
 
 
 def dispatch_red_sprites_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:

@@ -638,4 +638,10 @@ def apply_runtime_tuning(device: torch.device | str | None = None) -> HardwarePr
         pass
     if str(device or hw.backend).startswith("cuda") and torch.cuda.is_available():
         torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        try:
+            torch.set_float32_matmul_precision("high")
+        except Exception:
+            pass
     return hw

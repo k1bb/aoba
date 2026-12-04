@@ -2310,6 +2310,40 @@ def _get_surface_partition_cache(
     return res
 
 
+def _land_pre_newton_consts() -> list[float]:
+    """Assemble physical constant vector for `dispatch_surface_land_pre_newton_metal`."""
+    theta_air = SOIL_POROSITY * (abs(PSI_SAT_SOIL) * 1.0e3 / PSI_AIR_MM) ** (1.0 / B_CLAPP_SOIL)
+    theta_init = DSL_THETA_INIT_FRAC * SOIL_POROSITY
+    phi_air = max(SOIL_POROSITY - theta_air, 1.0e-3)
+    tau_soil = (phi_air ** 2) * (phi_air / SOIL_POROSITY) ** (3.0 / B_CLAPP_SOIL)
+    return [
+        float(C.P_REF), float(C.KAPPA_D), float(C.ZVIR), float(C.R_D),
+        float(C.CP_D), float(C.CP_V), float(C.VON_KARMAN), float(C.GRAVITY),
+        float(C.R_V), float(C.T_FREEZE), float(C.K_THERM_SNOW),
+        float(ALB_SNOW_VIS_NEW), float(ALB_SNOW_VIS_OLD),
+        float(ALB_SNOW_NIR_NEW), float(ALB_SNOW_NIR_OLD),
+        float(SOIL_POROSITY), float(PSI_SAT_SOIL), float(B_CLAPP_SOIL),
+        float(LEAF_SCAT_VIS), float(LEAF_SCAT_NIR),
+        float(WC_MAX_PER_LAI), float(F_WET_MAX),
+        float(DSL_DMAX_MM * 1.0e-3), float(theta_init),
+        float(1.0 / max(theta_init - theta_air, 1.0e-3)), float(tau_soil),
+        float(0.5 * SOIL_LAYER_DEPTHS[0]), float(KAPPA_DRY_SOIL),
+        float(RHO_SNOWPACK), float(EMISSIVITY_LAND),
+        float(KD_PRIME_PAR / math.sqrt(1.0 - LEAF_SCAT_VIS)),
+        float(CROWN_LAI_MIN), float(CHI_LEAF_MIN), float(CHI_LEAF_MAX),
+    ]
+
+
+def _land_post_newton_consts() -> list[float]:
+    """Assemble physical constant vector for `dispatch_surface_land_post_newton_metal`."""
+    return [
+        float(EMISSIVITY_LAND), float(C.STEFAN_BOLTZMANN), float(C.T_FREEZE),
+        float(C.L_V0), float(C.L_S0), float(C.L_F0), float(RHO_WATER),
+        float(SOIL_LAYER_DEPTHS[0]), float(ALPHA_INTERCEPT_LIQ),
+        float(SWE_GLACIER_MAX), float(TAU_SNOW_AGE),
+    ]
+
+
 def _step_surface_compacted(
     sfc: SurfaceState,
     terr_idx: torch.Tensor,
@@ -2679,26 +2713,7 @@ def _step_surface_compacted_impl(
     inv_dt_s = 1.0 / max(float(dt), 1.0)
     use_gpu_land_eb = can_use_elem_metal(t_sun_t0)
     if use_gpu_land_eb:
-        theta_air = SOIL_POROSITY * (abs(PSI_SAT_SOIL) * 1.0e3 / PSI_AIR_MM) ** (1.0 / B_CLAPP_SOIL)
-        theta_init = DSL_THETA_INIT_FRAC * SOIL_POROSITY
-        phi_air = max(SOIL_POROSITY - theta_air, 1.0e-3)
-        tau_soil = (phi_air ** 2) * (phi_air / SOIL_POROSITY) ** (3.0 / B_CLAPP_SOIL)
-        pre_consts = [
-            float(C.P_REF), float(C.KAPPA_D), float(C.ZVIR), float(C.R_D),
-            float(C.CP_D), float(C.CP_V), float(C.VON_KARMAN), float(C.GRAVITY),
-            float(C.R_V), float(C.T_FREEZE), float(C.K_THERM_SNOW),
-            float(ALB_SNOW_VIS_NEW), float(ALB_SNOW_VIS_OLD),
-            float(ALB_SNOW_NIR_NEW), float(ALB_SNOW_NIR_OLD),
-            float(SOIL_POROSITY), float(PSI_SAT_SOIL), float(B_CLAPP_SOIL),
-            float(LEAF_SCAT_VIS), float(LEAF_SCAT_NIR),
-            float(WC_MAX_PER_LAI), float(F_WET_MAX),
-            float(DSL_DMAX_MM * 1.0e-3), float(theta_init),
-            float(1.0 / max(theta_init - theta_air, 1.0e-3)), float(tau_soil),
-            float(0.5 * SOIL_LAYER_DEPTHS[0]), float(KAPPA_DRY_SOIL),
-            float(RHO_SNOWPACK), float(EMISSIVITY_LAND),
-            float(KD_PRIME_PAR / math.sqrt(1.0 - LEAF_SCAT_VIS)),
-            float(CROWN_LAI_MIN), float(CHI_LEAF_MIN), float(CHI_LEAF_MAX),
-        ]
+        pre_consts = _land_pre_newton_consts()
         (
             sw_abs_t, exner_s_t, theta_1_t, theta_v1_t, rho_sfc_t, cp_air_t,
             d_land_t, z0m_terr_t, z0h_terr_t, rsl_depth_t, f_veg_rad_t,
@@ -2874,12 +2889,7 @@ def _step_surface_compacted_impl(
             + 2.0 * is_ice_t.to(dtype)
             + (4.0 if dynamic_icesheet_active else 0.0)
         )
-        post_consts = [
-            float(EMISSIVITY_LAND), float(C.STEFAN_BOLTZMANN), float(C.T_FREEZE),
-            float(C.L_V0), float(C.L_S0), float(C.L_F0), float(RHO_WATER),
-            float(SOIL_LAYER_DEPTHS[0]), float(ALPHA_INTERCEPT_LIQ),
-            float(SWE_GLACIER_MAX), float(TAU_SNOW_AGE),
-        ]
+        post_consts = _land_post_newton_consts()
         w_sn_can_t = (
             sfc.w_snow_canopy.index_select(0, terr_idx)
             if getattr(sfc, "w_snow_canopy", None) is not None and sfc.w_snow_canopy is not None
@@ -3224,22 +3234,59 @@ def step_surface(
     # PART A: TERRESTRIAL TILES (3-Source Sunlit/Shaded/Ground + RSL + P-Model)
     # =========================================================================
     t_soil0 = sfc.t_soil[0]
-    pre_land_fn = maybe_cuda_compile(_surface_land_pre_newton_core, device=u_1.device)
-    (
-        sw_abs, exner_s, theta_1, theta_v1, rho_sfc, cp_air,
-        d_land, z0m_terr, z0h_terr, rsl_depth, has_veg, f_veg_rad,
-        has_sun, has_sh, f_sun_area, f_sh_area,
-        sw_abs_sun, sw_abs_sh, sw_abs_gnd, wc_cap, f_wet,
-        h_soil_base, r_soil, g_cond_coeff, beta_rsl, alpha_u_half,
-        t_air_sfc, has_snow, lw_refl_c, lw_emit_c_coef,
-    ) = pre_land_fn(
-        sw1_dir_down, sw1_dif_down, sw2_dir_down, sw2_dif_down,
-        alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif,
-        h_exp, lai_exp, a_sn, temp_1, qv_1, pres_1, pres_sfc, mu0,
-        l_sun, l_sh, k_db_inst, kd_par_inst, chi_leaf_in, sfc.snow_age, sfc.w_liq_soil[0],
-        sfc.w_ice_soil[0], t_soil0, sfc.w_canopy, sfc.swe_land,
-        is_ice=is_ice, bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
-    )
+    t_gnd_t0 = sfc.t_gnd_skin.clone() if sfc.t_gnd_skin is not None else t_soil0.clone()
+    t_sun_t0 = sfc.t_leaf_sun.clone() if sfc.t_leaf_sun is not None else sfc.t_canopy.clone()
+    t_sh_t0 = sfc.t_leaf_sh.clone() if sfc.t_leaf_sh is not None else sfc.t_canopy.clone()
+    inv_dt_s = 1.0 / max(float(dt), 1.0)
+    use_gpu_land_eb = can_use_elem_metal(t_sun_t0)
+
+    if use_gpu_land_eb:
+        (
+            sw_abs, exner_s, theta_1, theta_v1, rho_sfc, cp_air,
+            d_land, z0m_terr, z0h_terr, rsl_depth, f_veg_rad,
+            f_sun_area, f_sh_area, sw_abs_sun, sw_abs_sh, sw_abs_gnd,
+            wc_cap, f_wet, h_soil_base, r_soil, g_cond_coeff,
+            beta_rsl, alpha_u_half, t_air_sfc, lw_refl_c, lw_emit_c_coef,
+            c_sun_dt, c_sh_dt, flags_pb_f, flags_jac_f,
+        ) = dispatch_surface_land_pre_newton_metal(
+            sw1_dir_down=sw1_dir_down, sw1_dif_down=sw1_dif_down,
+            sw2_dir_down=sw2_dir_down, sw2_dif_down=sw2_dif_down,
+            alb_vis_dir=alb_vis_dir, alb_vis_dif=alb_vis_dif,
+            alb_nir_dir=alb_nir_dir, alb_nir_dif=alb_nir_dif,
+            h_exp=h_exp, lai_exp=lai_exp, a_sn=a_sn,
+            temp_1=temp_1, qv_1=qv_1, pres_1=pres_1, pres_sfc=pres_sfc, mu0=mu0,
+            l_sun=l_sun, l_sh=l_sh, k_db_inst=k_db_inst, kd_par_inst=kd_par_inst,
+            chi_leaf=chi_leaf_in, snow_age=sfc.snow_age,
+            w_liq_soil0=sfc.w_liq_soil[0], w_ice_soil0=sfc.w_ice_soil[0], t_soil0=t_soil0,
+            w_canopy=sfc.w_canopy, swe_land=sfc.swe_land,
+            consts=_land_pre_newton_consts(), inv_dt_s=inv_dt_s,
+            is_ice=is_ice, bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
+        )
+        has_veg = lai_exp >= 0.01
+        has_sun = has_veg & (l_sun > 1.0e-4)
+        has_sh = has_veg & (l_sh > 1.0e-4)
+        has_snow = (a_sn > 0.0) | (sfc.swe_land > 0.0)
+    else:
+        pre_land_fn = maybe_cuda_compile(_surface_land_pre_newton_core, device=u_1.device)
+        (
+            sw_abs, exner_s, theta_1, theta_v1, rho_sfc, cp_air,
+            d_land, z0m_terr, z0h_terr, rsl_depth, has_veg, f_veg_rad,
+            has_sun, has_sh, f_sun_area, f_sh_area,
+            sw_abs_sun, sw_abs_sh, sw_abs_gnd, wc_cap, f_wet,
+            h_soil_base, r_soil, g_cond_coeff, beta_rsl, alpha_u_half,
+            t_air_sfc, has_snow, lw_refl_c, lw_emit_c_coef,
+        ) = pre_land_fn(
+            sw1_dir_down, sw1_dif_down, sw2_dir_down, sw2_dif_down,
+            alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif,
+            h_exp, lai_exp, a_sn, temp_1, qv_1, pres_1, pres_sfc, mu0,
+            l_sun, l_sh, k_db_inst, kd_par_inst, chi_leaf_in, sfc.snow_age, sfc.w_liq_soil[0],
+            sfc.w_ice_soil[0], t_soil0, sfc.w_canopy, sfc.swe_land,
+            is_ice=is_ice, bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
+        )
+        c_can_tot = torch.where(has_veg, 4200.0 * lai_exp + 5500.0 * h_exp, torch.zeros_like(lai_exp))
+        c_sun_dt = torch.where(has_sun, f_sun_area * c_can_tot * inv_dt_s, torch.zeros_like(c_can_tot))
+        c_sh_dt = torch.where(has_sh, f_sh_area * c_can_tot * inv_dt_s, torch.zeros_like(c_can_tot))
+
     if sfc.f_crop is not None or sfc.f_pasture is not None:
         fc_l = torch.clamp(sfc.f_crop, 0.0, 1.0) if sfc.f_crop is not None else torch.zeros_like(z0m_terr)
         fp_l = torch.clamp(sfc.f_pasture, 0.0, 1.0) if sfc.f_pasture is not None else torch.zeros_like(z0m_terr)
@@ -3254,16 +3301,9 @@ def step_surface(
         )
 
     # Warm-start sunlit leaf, shaded leaf, and ground skin temperatures (backward-compatible with older restarts)
-    t_gnd_cur = sfc.t_gnd_skin.clone() if sfc.t_gnd_skin is not None else t_soil0.clone()
-    t_sun_t0 = sfc.t_leaf_sun.clone() if sfc.t_leaf_sun is not None else sfc.t_canopy.clone()
-    t_sh_t0 = sfc.t_leaf_sh.clone() if sfc.t_leaf_sh is not None else sfc.t_canopy.clone()
     t_sun_cur = t_sun_t0
     t_sh_cur = t_sh_t0
-    t_gnd_cur = torch.where(has_veg, t_gnd_cur, sfc.t_canopy)
-    c_can_tot = torch.where(has_veg, 4200.0 * lai_exp + 5500.0 * h_exp, torch.zeros_like(lai_exp))
-    inv_dt_s = 1.0 / max(float(dt), 1.0)
-    c_sun_dt = torch.where(has_sun, f_sun_area * c_can_tot * inv_dt_s, torch.zeros_like(c_can_tot))
-    c_sh_dt = torch.where(has_sh, f_sh_area * c_can_tot * inv_dt_s, torch.zeros_like(c_can_tot))
+    t_gnd_cur = torch.where(has_veg, t_gnd_t0, sfc.t_canopy)
 
     # Coupled 3-source (sunlit leaf, shaded leaf, ground) + canopy-air + stomatal Newton iteration
     # (Dai et al., 2004, Sec. 2b-c; Bonan et al., 2018, Eqs. 8-13, 21-24; CLM5 Sec. 5.2-5.3)
@@ -3271,8 +3311,26 @@ def step_surface(
     prev_dt_sun = torch.zeros_like(t_sun_cur)
     prev_dt_sh = torch.zeros_like(t_sh_cur)
     prev_dt_gnd = torch.zeros_like(t_gnd_cur)
-    pre_bio_fn = maybe_cuda_compile(_surface_land_newton_pre_bio_core, device=u_1.device)
-    jac_fn = maybe_cuda_compile(_land_newton_jacobian_core, device=u_1.device)
+    dev_l = u_1.device
+    dtype_l = t_sun_cur.dtype
+    if use_gpu_land_eb:
+        n_terr_len = int(t_sun_cur.numel())
+        pb_const = torch.stack([
+            pres_sfc, beta_rsl, alpha_u_half, lai_exp, k_db_inst, h_exp,
+            z0m_terr, f_veg_rad, f_sun_area, f_sh_area, flags_pb_f,
+        ], dim=0).contiguous()
+        jac_const = torch.stack([
+            t_soil0, t_air_sfc, qv_1, r_soil, h_soil_base, a_sn,
+            f_wet, sfc.w_canopy, rho_sfc, cp_air, f_veg_rad, f_sun_area,
+            f_sh_area, lw_refl_c, lw_emit_c_coef, sw_abs_sun, sw_abs_sh,
+            sw_abs_gnd, lw_down, g_cond_coeff, flags_jac_f,
+            t_sun_t0, t_sh_t0, c_sun_dt, c_sh_dt,
+        ], dim=0).contiguous()
+        pb_out = torch.empty((13, n_terr_len), device=dev_l, dtype=dtype_l)
+        jac_out = torch.empty((33, n_terr_len), device=dev_l, dtype=dtype_l)
+    else:
+        pre_bio_fn = maybe_cuda_compile(_surface_land_newton_pre_bio_core, device=dev_l)
+        jac_fn = maybe_cuda_compile(_land_newton_jacobian_core, device=dev_l)
 
     for _eb_it in range(n_eb_iter):
         # 1. Surface-layer RSL aerodynamic transfer g_a evaluated at composite radiative/canopy-air temperature
@@ -3291,16 +3349,27 @@ def step_surface(
 
         # 2-4. RSL leaf boundary-layer conductances, under-canopy r_d, qsat, & leaf-surface VPD
         q_af_in = qv_1 if _eb_it == 0 else q_af
-        (
-            ga_land, gb_sun, gb_sh, r_d_uc,
-            qsat_sun, dq_sun, qsat_sh, dq_sh, qsat_gnd, dq_gnd,
-            q_af_vpd, vpd_sun_af, vpd_sh_af,
-        ) = pre_bio_fn(
-            t_sun_cur, t_sh_cur, t_gnd_cur, pres_sfc, q_af_in,
-            c_h_land_eff, tr_land.wind_eff, tr_land.u_star,
-            beta_rsl, alpha_u_half, lai_exp, k_db_inst, h_exp, z0m_terr,
-            has_veg, has_sun, has_sh, f_veg_rad, f_sun_area, f_sh_area,
-        )
+        if use_gpu_land_eb:
+            dispatch_surface_land_pre_bio_metal(
+                t_sun_cur=t_sun_cur, t_sh_cur=t_sh_cur, t_gnd_cur=t_gnd_cur,
+                q_af_in=q_af_in, c_h_land=c_h_land_eff, wind_eff_land=tr_land.wind_eff,
+                u_star_land=tr_land.u_star, pb_const=pb_const, pb_out=pb_out,
+            )
+            gb_sun = pb_out[1]
+            gb_sh = pb_out[2]
+            vpd_sun_af = pb_out[11]
+            vpd_sh_af = pb_out[12]
+        else:
+            (
+                ga_land, gb_sun, gb_sh, r_d_uc,
+                qsat_sun, dq_sun, qsat_sh, dq_sh, qsat_gnd, dq_gnd,
+                q_af_vpd, vpd_sun_af, vpd_sh_af,
+            ) = pre_bio_fn(
+                t_sun_cur, t_sh_cur, t_gnd_cur, pres_sfc, q_af_in,
+                c_h_land_eff, tr_land.wind_eff, tr_land.u_star,
+                beta_rsl, alpha_u_half, lai_exp, k_db_inst, h_exp, z0m_terr,
+                has_veg, has_sun, has_sh, f_veg_rad, f_sun_area, f_sh_area,
+            )
 
         # 5. Iterative leaf-surface (c_s, D_s) P-model photosynthesis & stomatal conductance
         two_leaf = compute_two_leaf_gas_exchange(
@@ -3312,52 +3381,95 @@ def step_surface(
         )
 
         # 6-7. Coupled CLM5 wet-canopy limitation, 3-source conductances, Jacobian & 3x3 solve
-        (
-            t_sun_new, t_sh_new, t_gnd_new, t_gnd_final, dt0, dt1, dt2, dt2_fin, q_melt_avail,
-            q_af, wh_0, wh_1, wh_2, ww_0, ww_1, ww_2, gh_0, gh_1, gh_2, rho_cp,
-            h_0, h_1, h_2, g_trans_sun, g_trans_sh, g_inter_sun, g_inter_sh,
-            g_soil_snowfree, g_snow_subl, h_soil, dry_soil_cap, dhq_gnd_dT, j22_s,
-        ) = jac_fn(
-            t_sun_cur, t_sh_cur, t_gnd_cur, t_soil0, t_air_sfc, qv_1, q_af_vpd,
-            qsat_sun, dq_sun, qsat_sh, dq_sh, qsat_gnd, dq_gnd,
-            ga_land, gb_sun, gb_sh, two_leaf.gsw_sun, two_leaf.gsw_sh,
-            r_d_uc, r_soil, h_soil_base, a_sn, f_wet, sfc.w_canopy,
-            rho_sfc, cp_air, has_veg, has_sun, has_sh, has_snow,
-            f_veg_rad, f_sun_area, f_sh_area, lw_refl_c, lw_emit_c_coef,
-            sw_abs_sun, sw_abs_sh, sw_abs_gnd, lw_down, g_cond_coeff,
-            prev_dt_sun, prev_dt_sh, prev_dt_gnd, dt, (_eb_it > 0),
-            t_sun_t0, t_sh_t0, c_sun_dt, c_sh_dt, is_ice=is_ice,
-        )
+        if use_gpu_land_eb:
+            is_last_eb = (_eb_it == n_eb_iter - 1)
+            dispatch_surface_land_newton_jac_metal(
+                jac_const=jac_const, pb_out=pb_out,
+                t_sun_cur=t_sun_cur, t_sh_cur=t_sh_cur, t_gnd_cur=t_gnd_cur,
+                gsw_sun=two_leaf.gsw_sun, gsw_sh=two_leaf.gsw_sh,
+                prev_dt_sun=prev_dt_sun, prev_dt_sh=prev_dt_sh, prev_dt_gnd=prev_dt_gnd,
+                jac_out=jac_out, dt=dt, eps_g=EMISSIVITY_LAND,
+                apply_damping=(_eb_it > 0), write_full_diag=is_last_eb,
+            )
+            t_sun_new, t_sh_new, t_gnd_new, t_gnd_final = jac_out[0], jac_out[1], jac_out[2], jac_out[3]
+            dt0, dt1, dt2 = jac_out[4], jac_out[5], jac_out[6]
+            q_af = jac_out[9]
+        else:
+            (
+                t_sun_new, t_sh_new, t_gnd_new, t_gnd_final, dt0, dt1, dt2, dt2_fin, q_melt_avail,
+                q_af, wh_0, wh_1, wh_2, ww_0, ww_1, ww_2, gh_0, gh_1, gh_2, rho_cp,
+                h_0, h_1, h_2, g_trans_sun, g_trans_sh, g_inter_sun, g_inter_sh,
+                g_soil_snowfree, g_snow_subl, h_soil, dry_soil_cap, dhq_gnd_dT, j22_s,
+            ) = jac_fn(
+                t_sun_cur, t_sh_cur, t_gnd_cur, t_soil0, t_air_sfc, qv_1, q_af_vpd,
+                qsat_sun, dq_sun, qsat_sh, dq_sh, qsat_gnd, dq_gnd,
+                ga_land, gb_sun, gb_sh, two_leaf.gsw_sun, two_leaf.gsw_sh,
+                r_d_uc, r_soil, h_soil_base, a_sn, f_wet, sfc.w_canopy,
+                rho_sfc, cp_air, has_veg, has_sun, has_sh, has_snow,
+                f_veg_rad, f_sun_area, f_sh_area, lw_refl_c, lw_emit_c_coef,
+                sw_abs_sun, sw_abs_sh, sw_abs_gnd, lw_down, g_cond_coeff,
+                prev_dt_sun, prev_dt_sh, prev_dt_gnd, dt, (_eb_it > 0),
+                t_sun_t0, t_sh_t0, c_sun_dt, c_sh_dt, is_ice=is_ice,
+            )
         prev_dt_sun, prev_dt_sh, prev_dt_gnd = dt0, dt1, dt2
 
         if _eb_it < n_eb_iter - 1:
             t_sun_cur = torch.where(has_sun, t_sun_new, torch.where(has_sh, t_sh_new, t_gnd_final))
             t_sh_cur = torch.where(has_sh, t_sh_new, torch.where(has_sun, t_sun_new, t_gnd_final))
             t_gnd_cur = t_gnd_final
+            if use_gpu_land_eb:
+                t_gnd_cur = t_gnd_final.clone()
+                prev_dt_sun = dt0.clone()
+                prev_dt_sh = dt1.clone()
+                prev_dt_gnd = dt2.clone()
+                q_af = q_af.clone()
 
     # Final converged 3-source temperatures, fluxes, canopy water, and snowpack
-    post_land_fn = maybe_cuda_compile(_land_post_newton_core, device=u_1.device)
-    (
-        t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
-        e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
-        dew_ground, glacier_runoff, swe_next, smb_ice_land, swe_max_next, snow_age_next,
-        emiss_l, w_sn_can_next,
-    ) = post_land_fn(
-        t_sun_cur, t_sh_cur, t_sun_new, t_sh_new, t_gnd_new, t_gnd_final, dt2_fin,
-        q_melt_avail, q_af, wh_0, wh_1, wh_2, ww_0, ww_1, ww_2, gh_0, gh_1, gh_2,
-        ga_land, rho_sfc, rho_cp, h_0, h_1, h_2, g_trans_sun, g_trans_sh,
-        g_inter_sun, g_inter_sh, g_soil_snowfree, g_snow_subl, qsat_sun, dq_sun,
-        qsat_sh, dq_sh, qsat_gnd, dq_gnd, h_soil, dry_soil_cap, dhq_gnd_dT, j22_s,
-        qv_1, a_sn, has_veg, has_sun, has_sh, has_snow, is_terrestrial, is_ice,
-        f_veg_rad, f_sun_area, f_sh_area, lw_refl_c, sw_abs, lw_down, lai_exp,
-        wc_cap, sfc.w_canopy, w_avail_root, sfc.bio.s_root_cap, water_stress,
-        sfc.swe_land, sfc.swe_max_season, sfc.snow_age, sfc.w_liq_soil[0],
-        sfc.t_soil[0], precip_rain, precip_snow, dt,
-        t_sun_t0, t_sh_t0, c_sun_dt, c_sh_dt,
-        dynamic_icesheet_active=dynamic_icesheet_active,
-        w_snow_canopy=getattr(sfc, "w_snow_canopy", None),
-        return_snow_canopy=True,
-    )
+    w_sn_can_in = getattr(sfc, "w_snow_canopy", None)
+    if use_gpu_land_eb:
+        flags_ti_f = (
+            is_terrestrial.to(dtype_l)
+            + 2.0 * is_ice.to(dtype_l)
+            + (4.0 if dynamic_icesheet_active else 0.0)
+        )
+        (
+            t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
+            e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
+            dew_ground, glacier_runoff, swe_next, smb_ice_land, swe_max_next, snow_age_next,
+            emiss_l, w_sn_can_next,
+        ) = dispatch_surface_land_post_newton_metal(
+            pb_out=pb_out, jac_out=jac_out, jac_const=jac_const,
+            t_sun_cur=t_sun_cur, t_sh_cur=t_sh_cur, sw_abs=sw_abs,
+            lai_exp=lai_exp, wc_cap=wc_cap, w_avail_root=w_avail_root,
+            s_root_cap=sfc.bio.s_root_cap, water_stress=water_stress,
+            swe_land=sfc.swe_land, swe_max_season=sfc.swe_max_season, snow_age=sfc.snow_age,
+            w_liq_soil0=sfc.w_liq_soil[0], precip_rain=precip_rain, precip_snow=precip_snow,
+            flags_ti=flags_ti_f, consts=_land_post_newton_consts(), dt=dt,
+            w_snow_canopy=w_sn_can_in,
+        )
+    else:
+        post_land_fn = maybe_cuda_compile(_land_post_newton_core, device=dev_l)
+        (
+            t_sun_final, t_sh_final, t_skin_final, shf_l, lhf_l, evap_l,
+            e_soil, e_trans, g_into_soil, wc_next, rain_thru, melt_tot,
+            dew_ground, glacier_runoff, swe_next, smb_ice_land, swe_max_next, snow_age_next,
+            emiss_l, w_sn_can_next,
+        ) = post_land_fn(
+            t_sun_cur, t_sh_cur, t_sun_new, t_sh_new, t_gnd_new, t_gnd_final, dt2_fin,
+            q_melt_avail, q_af, wh_0, wh_1, wh_2, ww_0, ww_1, ww_2, gh_0, gh_1, gh_2,
+            ga_land, rho_sfc, rho_cp, h_0, h_1, h_2, g_trans_sun, g_trans_sh,
+            g_inter_sun, g_inter_sh, g_soil_snowfree, g_snow_subl, qsat_sun, dq_sun,
+            qsat_sh, dq_sh, qsat_gnd, dq_gnd, h_soil, dry_soil_cap, dhq_gnd_dT, j22_s,
+            qv_1, a_sn, has_veg, has_sun, has_sh, has_snow, is_terrestrial, is_ice,
+            f_veg_rad, f_sun_area, f_sh_area, lw_refl_c, sw_abs, lw_down, lai_exp,
+            wc_cap, sfc.w_canopy, w_avail_root, sfc.bio.s_root_cap, water_stress,
+            sfc.swe_land, sfc.swe_max_season, sfc.snow_age, sfc.w_liq_soil[0],
+            sfc.t_soil[0], precip_rain, precip_snow, dt,
+            t_sun_t0, t_sh_t0, c_sun_dt, c_sh_dt,
+            dynamic_icesheet_active=dynamic_icesheet_active,
+            w_snow_canopy=w_sn_can_in,
+            return_snow_canopy=True,
+        )
     if getattr(sfc, "w_snow_canopy", None) is not None and sfc.w_snow_canopy is not None:
         sfc.w_snow_canopy = torch.where(is_land, w_sn_can_next, torch.zeros_like(w_sn_can_next))
 

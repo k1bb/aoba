@@ -55,10 +55,15 @@ import torch.nn.functional as F
 
 from aoba import constants as C
 from aoba.kernels import (
+    can_use_autograd_metal,
     can_use_elem_metal,
     dispatch_crm_distill_closure_metal,
     dispatch_crm_distill_extract_metal,
     dispatch_crm_ens_mean_unc_transpose_metal,
+    dispatch_crm_evap_scan_bwd_metal,
+    dispatch_crm_evap_scan_fwd_metal,
+    dispatch_crm_plume_scan_bwd_metal,
+    dispatch_crm_plume_scan_fwd_metal,
     dispatch_crm_spatial_head_metal,
     dispatch_rad_distill_closure_metal,
     dispatch_rad_distill_extract_metal,
@@ -358,6 +363,155 @@ def extract_crm_distill_features(
     return x, exner, temp
 
 
+class _EntrainingPlumeScanFn(torch.autograd.Function):
+    """Differentiable Metal/CUDA scan for the upward non-local entraining plume."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        m_raw_all: torch.Tensor,
+        m_max: torch.Tensor,
+        alpha_ent: torch.Tensor,
+        pbl_gate: torch.Tensor,
+        qn_base: torch.Tensor,
+        th_l: torch.Tensor,
+        ex_int: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        m_raw_c = m_raw_all.contiguous()
+        m_max_c = m_max.contiguous()
+        alpha_c = alpha_ent.contiguous()
+        pbl_c = pbl_gate.contiguous()
+        qn_c = qn_base.contiguous()
+        th_c = th_l.contiguous()
+        ex_c = ex_int.contiguous()
+        f_q, h_plume, m_up_save, q_u_save, th_u_save = dispatch_crm_plume_scan_fwd_metal(
+            m_raw_all=m_raw_c,
+            m_max=m_max_c,
+            alpha_ent=alpha_c,
+            pbl_gate=pbl_c,
+            qn_base=qn_c,
+            th_l=th_c,
+            ex_int=ex_c,
+        )
+        ctx.save_for_backward(
+            m_raw_c, m_max_c, alpha_c, pbl_c, qn_c, th_c, ex_c, m_up_save, q_u_save, th_u_save
+        )
+        return f_q, h_plume
+
+    @staticmethod
+    def backward(
+        ctx: Any,
+        gf_q: torch.Tensor | None,
+        gh_plume: torch.Tensor | None,
+    ) -> tuple[torch.Tensor | None, None, None, None, None, None, None]:
+        m_raw_c, m_max_c, alpha_c, pbl_c, qn_c, th_c, ex_c, m_up_save, q_u_save, th_u_save = ctx.saved_tensors
+        if not ctx.needs_input_grad[0]:
+            return (None, None, None, None, None, None, None)
+        gf_c = gf_q.contiguous() if gf_q is not None else torch.zeros_like(m_raw_c)
+        gh_c = gh_plume.contiguous() if gh_plume is not None else torch.zeros_like(m_raw_c)
+        g_m_raw = dispatch_crm_plume_scan_bwd_metal(
+            gf_q=gf_c,
+            gh_plume=gh_c,
+            m_raw_all=m_raw_c,
+            m_max=m_max_c,
+            alpha_ent=alpha_c,
+            pbl_gate=pbl_c,
+            qn_base=qn_c,
+            th_l=th_c,
+            ex_int=ex_c,
+            m_up_save=m_up_save,
+            q_u_save=q_u_save,
+            th_u_save=th_u_save,
+        )
+        return (g_m_raw, None, None, None, None, None, None)
+
+
+class _SubcloudEvapScanFn(torch.autograd.Function):
+    """Differentiable Metal/CUDA scan for top-down sub-cloud precipitation evaporation."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        p_fall: torch.Tensor,
+        qs_eq: torch.Tensor,
+        qv_new: torch.Tensor,
+        gamma_eq: torch.Tensor,
+        f_cld_pred: torch.Tensor,
+        om_eq: torch.Tensor,
+        dm: torch.Tensor,
+        conv_f: torch.Tensor,
+        dt: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        pf_c = p_fall.contiguous()
+        qs_c = qs_eq.contiguous()
+        qv_c = qv_new.contiguous()
+        gam_c = gamma_eq.contiguous()
+        fcld_c = f_cld_pred.contiguous()
+        om_c = om_eq.contiguous()
+        dm_c = dm.contiguous()
+        cf_c = conv_f.contiguous()
+        dq_evap, p_tot_mass, p_before_save = dispatch_crm_evap_scan_fwd_metal(
+            p_fall=pf_c,
+            qs_eq=qs_c,
+            qv_new=qv_c,
+            gamma_eq=gam_c,
+            f_cld_pred=fcld_c,
+            om_eq=om_c,
+            dm=dm_c,
+            conv_f=cf_c,
+            dt=float(dt),
+        )
+        ctx.save_for_backward(p_before_save, qs_c, qv_c, gam_c, fcld_c, om_c, dm_c, cf_c)
+        ctx.dt_val = float(dt)
+        return dq_evap, p_tot_mass
+
+    @staticmethod
+    def backward(
+        ctx: Any,
+        gdq_evap: torch.Tensor | None,
+        gp_tot: torch.Tensor | None,
+    ) -> tuple[
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        None,
+        None,
+        None,
+    ]:
+        p_before_save, qs_c, qv_c, gam_c, fcld_c, om_c, dm_c, cf_c = ctx.saved_tensors
+        gdq_c = gdq_evap.contiguous() if gdq_evap is not None else torch.zeros_like(p_before_save)
+        gpt_c = gp_tot.contiguous() if gp_tot is not None else torch.zeros(
+            (p_before_save.shape[1],), device=p_before_save.device, dtype=p_before_save.dtype
+        )
+        g_pf, g_qs, g_qv, g_gam, g_fcld, g_om = dispatch_crm_evap_scan_bwd_metal(
+            gdq_evap=gdq_c,
+            gp_tot=gpt_c,
+            p_before_save=p_before_save,
+            qs_eq=qs_c,
+            qv_new=qv_c,
+            gamma_eq=gam_c,
+            f_cld_pred=fcld_c,
+            om_eq=om_c,
+            dm=dm_c,
+            conv_f=cf_c,
+            dt=ctx.dt_val,
+        )
+        return (
+            g_pf if ctx.needs_input_grad[0] else None,
+            g_qs if ctx.needs_input_grad[1] else None,
+            g_qv if ctx.needs_input_grad[2] else None,
+            g_gam if ctx.needs_input_grad[3] else None,
+            g_fcld if ctx.needs_input_grad[4] else None,
+            g_om if ctx.needs_input_grad[5] else None,
+            None,
+            None,
+            None,
+        )
+
+
 def apply_exact_conservation_closure(
     raw_prof: torch.Tensor,      # [N, 7, nz]
     raw_scal: torch.Tensor,      # [N, 2]
@@ -526,30 +680,40 @@ def apply_exact_conservation_closure(
 
         # Non-local entraining convective plume (eps = 4.8e-4 m^-1) with compensating subsidence
         # and continuity cap preventing mid-air vacuuming without boundary-layer supply:
-        m_prev = torch.zeros_like(qn_base[0])
-        q_u = torch.zeros_like(qn_base[0])
-        th_u = torch.zeros_like(th_l[0])
-        f_q_list: list[torch.Tensor] = []
-        h_flux_list: list[torch.Tensor] = []
-        for k_pl in range(int(qn_base.shape[0]) - 1):
-            m_cap_k = m_prev * (1.0 + alpha_ent[k_pl]) + pbl_gate[k_pl] * m_max[k_pl]
-            m_up_k = torch.minimum(m_raw_all[k_pl], m_cap_k)
-            m_ret = (1.0 - alpha_ent[k_pl]) * torch.minimum(m_prev, m_up_k)
-            w_keep = torch.where(
-                m_up_k > 1.0e-12,
-                torch.clamp(m_ret / torch.clamp(m_up_k, min=1.0e-12), min=0.0, max=1.0),
-                torch.zeros_like(m_up_k),
+        if (
+            int(qn_base.shape[0]) - 1 <= 64
+            and can_use_autograd_metal(m_raw_all)
+            and not any(t.requires_grad for t in (m_max, alpha_ent, pbl_gate, qn_base, th_l, ex_int))
+        ):
+            f_q, h_plume = _EntrainingPlumeScanFn.apply(
+                m_raw_all, m_max, alpha_ent, pbl_gate, qn_base, th_l, ex_int
             )
-            q_u = w_keep * q_u + (1.0 - w_keep) * qn_base[k_pl]
-            th_u = w_keep * th_u + (1.0 - w_keep) * th_l[k_pl]
-            f_q_k = m_up_k * (q_u - qn_base[k_pl + 1])
-            h_plume_k = C.CP_D * ex_int[k_pl] * m_up_k * torch.clamp(th_u - th_l[k_pl + 1], min=-15.0, max=15.0)
-            f_q_list.append(f_q_k)
-            h_flux_list.append(h_plume_k + h_nn_all[k_pl])
-            m_prev = m_up_k
+            h_flux = h_plume + h_nn_all
+        else:
+            m_prev = torch.zeros_like(qn_base[0])
+            q_u = torch.zeros_like(qn_base[0])
+            th_u = torch.zeros_like(th_l[0])
+            f_q_list: list[torch.Tensor] = []
+            h_flux_list: list[torch.Tensor] = []
+            for k_pl in range(int(qn_base.shape[0]) - 1):
+                m_cap_k = m_prev * (1.0 + alpha_ent[k_pl]) + pbl_gate[k_pl] * m_max[k_pl]
+                m_up_k = torch.minimum(m_raw_all[k_pl], m_cap_k)
+                m_ret = (1.0 - alpha_ent[k_pl]) * torch.minimum(m_prev, m_up_k)
+                w_keep = torch.where(
+                    m_up_k > 1.0e-12,
+                    torch.clamp(m_ret / torch.clamp(m_up_k, min=1.0e-12), min=0.0, max=1.0),
+                    torch.zeros_like(m_up_k),
+                )
+                q_u = w_keep * q_u + (1.0 - w_keep) * qn_base[k_pl]
+                th_u = w_keep * th_u + (1.0 - w_keep) * th_l[k_pl]
+                f_q_k = m_up_k * (q_u - qn_base[k_pl + 1])
+                h_plume_k = C.CP_D * ex_int[k_pl] * m_up_k * torch.clamp(th_u - th_l[k_pl + 1], min=-15.0, max=15.0)
+                f_q_list.append(f_q_k)
+                h_flux_list.append(h_plume_k + h_nn_all[k_pl])
+                m_prev = m_up_k
 
-        f_q = torch.stack(f_q_list, dim=0)
-        h_flux = torch.stack(h_flux_list, dim=0)
+            f_q = torch.stack(f_q_list, dim=0)
+            h_flux = torch.stack(h_flux_list, dim=0)
         dqn_flux = torch.zeros_like(qn_base)
         dqn_flux[:-1] = dqn_flux[:-1] - f_q / dm[:-1]
         dqn_flux[1:] = dqn_flux[1:] + f_q / dm[1:]
@@ -577,8 +741,10 @@ def apply_exact_conservation_closure(
     qs_eq, om_eq, _, gamma_eq = _qsat_cc(t_eq)
 
     rh_tr = qn_trans / torch.clamp(qs0, min=1.0e-7)
-    rh_c0 = torch.full((qn_trans.shape[0], 1), 0.85, device=qn_trans.device, dtype=qn_trans.dtype)
-    rh_c0[0, 0] = 0.88
+    nz_tr = int(qn_trans.shape[0])
+    rh_c0 = _cached_loss_weights(
+        f"crm_rh_c0_{nz_tr}", (0.88,) + (0.85,) * max(nz_tr - 1, 0), (nz_tr, 1), qn_trans.device, qn_trans.dtype
+    )
     rh_lin = torch.clamp((rh_tr - rh_c0) / (1.0 - rh_c0), min=0.0, max=1.0)
     rh_gate = rh_lin * rh_lin
     conv_rh_lin = torch.clamp((rh_tr - 0.70) / 0.30, min=0.0, max=1.0)
@@ -644,21 +810,31 @@ def apply_exact_conservation_closure(
 
     # Top-down sub-cloud precipitation evaporation & snow sublimation (Sundqvist 1988; Klemp & Wilhelmson 1978)
     # gated by clear-sky fraction (1 - f_cld) so rain shafts inside dense convective cores do not over-evaporate.
-    p_down = torch.zeros_like(temp_sfc)
-    dq_evap_list: list[torch.Tensor] = []
-    for k_ev in range(int(qn_base.shape[0]) - 1, -1, -1):
-        p_down = p_down + p_fall[k_ev]
-        subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
-        dq_wb_k = subsat_k / gamma_eq[k_ev]
-        rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
-        k_evap_k = 5.0e-6 * (1.0 - f_cld_pred[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
-        r_prec_k = torch.clamp(p_down / dt, min=0.0)
-        dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
-        dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
-        p_down = torch.clamp(p_down - dm[k_ev] * dq_evap_k, min=0.0)
-        dq_evap_list.append(dq_evap_k)
-    dq_evap = torch.stack(dq_evap_list[::-1], dim=0)
-    p_tot_mass = p_down
+    if (
+        int(qn_base.shape[0]) <= 64
+        and can_use_autograd_metal(p_fall)
+        and not dm.requires_grad
+        and not conv_f.requires_grad
+    ):
+        dq_evap, p_tot_mass = _SubcloudEvapScanFn.apply(
+            p_fall, qs_eq, qv_new, gamma_eq, f_cld_pred, om_eq, dm, conv_f, float(dt)
+        )
+    else:
+        p_down = torch.zeros_like(temp_sfc)
+        dq_evap_list: list[torch.Tensor] = []
+        for k_ev in range(int(qn_base.shape[0]) - 1, -1, -1):
+            p_down = p_down + p_fall[k_ev]
+            subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
+            dq_wb_k = subsat_k / gamma_eq[k_ev]
+            rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
+            k_evap_k = 5.0e-6 * (1.0 - f_cld_pred[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
+            r_prec_k = torch.clamp(p_down / dt, min=0.0)
+            dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
+            dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
+            p_down = torch.clamp(p_down - dm[k_ev] * dq_evap_k, min=0.0)
+            dq_evap_list.append(dq_evap_k)
+        dq_evap = torch.stack(dq_evap_list[::-1], dim=0)
+        p_tot_mass = p_down
     qv_new = qv_new + dq_evap
     qn_new = qn_new + dq_evap
 
@@ -3850,11 +4026,15 @@ def train_rad_student_online(
             rad_ema_d = float(state.ema_decay)
         _update_ema_weights(state.ema_net, state.net, rad_ema_d)
 
+    sync_every = (
+        8
+        if (state.steps_seen < state.warmup_steps or state.ema_val_rmse_olr >= 8.0 or state.ema_val_rmse_asr >= 14.0)
+        else 16
+    )
     need_rmse_sync = (
-        state.steps_seen < state.warmup_steps
-        or state.ema_val_rmse_olr >= 8.0
-        or state.ema_val_rmse_asr >= 14.0
-        or (state.steps_seen % 4 == 0)
+        state.steps_seen == state.warmup_steps - 1
+        or (state.ema_val_rmse_olr >= 98.0 and state.ema_val_rmse_asr >= 98.0)
+        or (state.steps_seen % sync_every == 0)
     )
     if last_loss is not None and need_rmse_sync:
         lv, ro, ra = torch.stack([last_loss.detach(), last_olr.detach(), last_asr.detach()]).cpu().tolist()

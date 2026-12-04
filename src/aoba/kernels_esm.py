@@ -3424,6 +3424,314 @@ kernel void explicit_lightning_discharge_grp(
         flash_cg_out[col] = flash_tot * f_cg;
     }
 }
+
+// -------------------------------------------------------------------------
+// Kernel ESM-10..13: Entraining Plume & Sub-Cloud Evaporation Vertical Scans
+// Forward + exact reverse-mode adjoint kernels for OSSP exact closure training
+// -------------------------------------------------------------------------
+kernel void crm_plume_scan_fwd(
+    device const float* m_raw_all   [[buffer(0)]], // [K, B]
+    device const float* m_max       [[buffer(1)]], // [K, B]
+    device const float* alpha_ent   [[buffer(2)]], // [nz, B]
+    device const float* pbl_gate    [[buffer(3)]], // [nz, B]
+    device const float* qn_base     [[buffer(4)]], // [nz, B]
+    device const float* th_l        [[buffer(5)]], // [nz, B]
+    device const float* ex_int      [[buffer(6)]], // [K, B]
+    device float* f_q_out           [[buffer(7)]], // [K, B]
+    device float* h_plume_out       [[buffer(8)]], // [K, B]
+    device float* m_up_save         [[buffer(9)]], // [K, B]
+    device float* q_u_save          [[buffer(10)]], // [K, B]
+    device float* th_u_save         [[buffer(11)]], // [K, B]
+    constant ulong4& u_p0           [[buffer(12)]], // [K, B, 0, 0]
+    constant float4& f_p0           [[buffer(13)]], // [CP_D, 0, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    ulong K = u_p0.x;
+    ulong B = u_p0.y;
+    if (ulong(gid) >= B) return;
+
+    float cp_d = f_p0.x;
+    float m_prev = 0.0f;
+    float q_u = 0.0f;
+    float th_u = 0.0f;
+    ulong col = ulong(gid);
+
+    for (ulong k = 0ul; k < K; ++k) {
+        ulong idx = k * B + col;
+        ulong idx_n = (k + 1ul) * B + col;
+        float a = alpha_ent[idx];
+        float mcap = m_prev * (1.0f + a) + pbl_gate[idx] * m_max[idx];
+        float m_up = min(m_raw_all[idx], mcap);
+        float m_ret = (1.0f - a) * min(m_prev, m_up);
+        float w_keep = (m_up > 1.0e-12f) ? clamp(m_ret / max(m_up, 1.0e-12f), 0.0f, 1.0f) : 0.0f;
+
+        float q_u_new = w_keep * q_u + (1.0f - w_keep) * qn_base[idx];
+        float th_u_new = w_keep * th_u + (1.0f - w_keep) * th_l[idx];
+
+        f_q_out[idx] = m_up * (q_u_new - qn_base[idx_n]);
+        float dt_cl = clamp(th_u_new - th_l[idx_n], -15.0f, 15.0f);
+        h_plume_out[idx] = cp_d * ex_int[idx] * m_up * dt_cl;
+
+        m_up_save[idx] = m_up;
+        q_u_save[idx] = q_u_new;
+        th_u_save[idx] = th_u_new;
+
+        m_prev = m_up;
+        q_u = q_u_new;
+        th_u = th_u_new;
+    }
+}
+
+kernel void crm_plume_scan_bwd(
+    device const float* gf_q        [[buffer(0)]], // [K, B]
+    device const float* gh_plume    [[buffer(1)]], // [K, B]
+    device const float* m_raw_all   [[buffer(2)]], // [K, B]
+    device const float* m_max       [[buffer(3)]], // [K, B]
+    device const float* alpha_ent   [[buffer(4)]], // [nz, B]
+    device const float* pbl_gate    [[buffer(5)]], // [nz, B]
+    device const float* qn_base     [[buffer(6)]], // [nz, B]
+    device const float* th_l        [[buffer(7)]], // [nz, B]
+    device const float* ex_int      [[buffer(8)]], // [K, B]
+    device const float* m_up_save   [[buffer(9)]], // [K, B]
+    device const float* q_u_save    [[buffer(10)]], // [K, B]
+    device const float* th_u_save   [[buffer(11)]], // [K, B]
+    device float* grad_m_raw        [[buffer(12)]], // [K, B]
+    constant ulong4& u_p0           [[buffer(13)]], // [K, B, 0, 0]
+    constant float4& f_p0           [[buffer(14)]], // [CP_D, 0, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    ulong K = u_p0.x;
+    ulong B = u_p0.y;
+    if (ulong(gid) >= B || K == 0ul) return;
+
+    float cp_d = f_p0.x;
+    float adj_m_prev = 0.0f;
+    float adj_q_u = 0.0f;
+    float adj_th_u = 0.0f;
+    ulong col = ulong(gid);
+
+    for (long ks = long(K) - 1L; ks >= 0L; --ks) {
+        ulong k = ulong(ks);
+        ulong idx = k * B + col;
+        ulong idx_n = (k + 1ul) * B + col;
+
+        float m_prev = (k > 0ul) ? m_up_save[(k - 1ul) * B + col] : 0.0f;
+        float q_u_old = (k > 0ul) ? q_u_save[(k - 1ul) * B + col] : 0.0f;
+        float th_u_old = (k > 0ul) ? th_u_save[(k - 1ul) * B + col] : 0.0f;
+
+        float m_up = m_up_save[idx];
+        float q_u_new = q_u_save[idx];
+        float th_u_new = th_u_save[idx];
+
+        float a = alpha_ent[idx];
+        float mcap = m_prev * (1.0f + a) + pbl_gate[idx] * m_max[idx];
+        float mr = m_raw_all[idx];
+
+        float gfq = gf_q[idx];
+        float ghp = gh_plume[idx];
+        float ce = cp_d * ex_int[idx];
+        float dt_h = th_u_new - th_l[idx_n];
+        float dt_cl = clamp(dt_h, -15.0f, 15.0f);
+        float dt_gate = (dt_h > -15.0f && dt_h < 15.0f) ? 1.0f : 0.0f;
+
+        float g_m_up = adj_m_prev + gfq * (q_u_new - qn_base[idx_n]) + ghp * ce * dt_cl;
+        float g_q_u_new = adj_q_u + gfq * m_up;
+        float g_th_u_new = adj_th_u + ghp * ce * m_up * dt_gate;
+
+        float w_keep = 0.0f;
+        float g_mp = 0.0f;
+        if (m_up > 1.0e-12f) {
+            float m_ret = (1.0f - a) * min(m_prev, m_up);
+            float r_raw = m_ret / m_up;
+            w_keep = clamp(r_raw, 0.0f, 1.0f);
+            float g_w_keep = g_q_u_new * (q_u_old - qn_base[idx]) + g_th_u_new * (th_u_old - th_l[idx]);
+            float g_r = (r_raw > 0.0f && r_raw < 1.0f) ? g_w_keep : 0.0f;
+            float g_m_ret = g_r / m_up;
+            g_m_up += -g_r * (m_ret / (m_up * m_up));
+            float g_mp_min = (1.0f - a) * g_m_ret;
+            if (m_prev < m_up) {
+                g_mp = g_mp_min;
+            } else if (m_up < m_prev) {
+                g_m_up += g_mp_min;
+            } else {
+                g_mp = 0.5f * g_mp_min;
+                g_m_up += 0.5f * g_mp_min;
+            }
+        }
+        adj_q_u = w_keep * g_q_u_new;
+        adj_th_u = w_keep * g_th_u_new;
+
+        float g_mcap = 0.0f;
+        if (mr < mcap) {
+            grad_m_raw[idx] = g_m_up;
+        } else if (mcap < mr) {
+            grad_m_raw[idx] = 0.0f;
+            g_mcap = g_m_up;
+        } else {
+            grad_m_raw[idx] = 0.5f * g_m_up;
+            g_mcap = 0.5f * g_m_up;
+        }
+        adj_m_prev = g_mp + (1.0f + a) * g_mcap;
+    }
+}
+
+kernel void crm_evap_scan_fwd(
+    device const float* p_fall      [[buffer(0)]], // [nz, B]
+    device const float* qs_eq       [[buffer(1)]], // [nz, B]
+    device const float* qv_new      [[buffer(2)]], // [nz, B]
+    device const float* gamma_eq    [[buffer(3)]], // [nz, B]
+    device const float* f_cld_pred  [[buffer(4)]], // [nz, B]
+    device const float* om_eq       [[buffer(5)]], // [nz, B]
+    device const float* dm          [[buffer(6)]], // [nz, B]
+    device const float* conv_f      [[buffer(7)]], // [nz, B]
+    device float* dq_evap_out       [[buffer(8)]], // [nz, B]
+    device float* p_tot_out         [[buffer(9)]], // [B]
+    device float* p_before_save     [[buffer(10)]], // [nz, B]
+    constant ulong4& u_p0           [[buffer(11)]], // [nz, B, 0, 0]
+    constant float4& f_p0           [[buffer(12)]], // [dt, inv_dt, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    ulong nz = u_p0.x;
+    ulong B = u_p0.y;
+    if (ulong(gid) >= B || nz == 0ul) return;
+
+    float dt = f_p0.x;
+    float inv_dt = f_p0.y;
+    float p_down = 0.0f;
+    ulong col = ulong(gid);
+
+    for (long ks = long(nz) - 1L; ks >= 0L; --ks) {
+        ulong k = ulong(ks);
+        ulong idx = k * B + col;
+        float pb = p_down + p_fall[idx];
+        p_before_save[idx] = pb;
+
+        float qs = max(qs_eq[idx], 1.0e-7f);
+        float subsat = max(qs_eq[idx] - qv_new[idx], 0.0f);
+        float dq_wb = subsat / gamma_eq[idx];
+        float rh_def = clamp(subsat / qs, 0.0f, 1.0f);
+        float k_ev = 5.0e-6f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.5f * (1.0f - om_eq[idx]));
+        float r_prec = max(pb * inv_dt, 0.0f);
+        float dq_raw = k_ev * rh_def * sqrt(r_prec) * dt;
+        float dmk = dm[idx];
+        float dq_unm = min(min(pb / dmk, 0.5f * dq_wb), dq_raw);
+        float dq = conv_f[idx] * dq_unm;
+        dq_evap_out[idx] = dq;
+        p_down = max(pb - dmk * dq, 0.0f);
+    }
+    p_tot_out[col] = p_down;
+}
+
+kernel void crm_evap_scan_bwd(
+    device const float* gdq_evap    [[buffer(0)]], // [nz, B]
+    device const float* gp_tot      [[buffer(1)]], // [B]
+    device const float* p_bef_save  [[buffer(2)]], // [nz, B]
+    device const float* qs_eq       [[buffer(3)]], // [nz, B]
+    device const float* qv_new      [[buffer(4)]], // [nz, B]
+    device const float* gamma_eq    [[buffer(5)]], // [nz, B]
+    device const float* f_cld_pred  [[buffer(6)]], // [nz, B]
+    device const float* om_eq       [[buffer(7)]], // [nz, B]
+    device const float* dm          [[buffer(8)]], // [nz, B]
+    device const float* conv_f      [[buffer(9)]], // [nz, B]
+    device float* g_p_fall          [[buffer(10)]], // [nz, B]
+    device float* g_qs_eq           [[buffer(11)]], // [nz, B]
+    device float* g_qv_new          [[buffer(12)]], // [nz, B]
+    device float* g_gamma_eq        [[buffer(13)]], // [nz, B]
+    device float* g_f_cld_pred      [[buffer(14)]], // [nz, B]
+    device float* g_om_eq           [[buffer(15)]], // [nz, B]
+    constant ulong4& u_p0           [[buffer(16)]], // [nz, B, 0, 0]
+    constant float4& f_p0           [[buffer(17)]], // [dt, inv_dt, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    ulong nz = u_p0.x;
+    ulong B = u_p0.y;
+    if (ulong(gid) >= B || nz == 0ul) return;
+
+    float dt = f_p0.x;
+    float inv_dt = f_p0.y;
+    ulong col = ulong(gid);
+    float adj_p_down = gp_tot[col];
+
+    for (ulong k = 0ul; k < nz; ++k) {
+        ulong idx = k * B + col;
+        float pb = p_bef_save[idx];
+        float qs0 = qs_eq[idx];
+        float qv0 = qv_new[idx];
+        float gam = gamma_eq[idx];
+        float fcld = f_cld_pred[idx];
+        float om = om_eq[idx];
+        float dmk = dm[idx];
+        float cf = conv_f[idx];
+
+        float qs = max(qs0, 1.0e-7f);
+        float diff_sq = qs0 - qv0;
+        float subsat = max(diff_sq, 0.0f);
+        float dq_wb = subsat / gam;
+        float ratio = subsat / qs;
+        float rh_def = clamp(ratio, 0.0f, 1.0f);
+        float om_fac = om + 0.5f * (1.0f - om);
+        float k_ev = 5.0e-6f * (1.0f - fcld) * om_fac;
+        float r_prec = max(pb * inv_dt, 0.0f);
+        float sqrt_r = sqrt(r_prec);
+        float dq_raw = k_ev * rh_def * sqrt_r * dt;
+        float cap1 = pb / dmk;
+        float cap2 = 0.5f * dq_wb;
+        float c12 = min(cap1, cap2);
+        float dq_unm = min(c12, dq_raw);
+        float dq = cf * dq_unm;
+        float p_next_unclamped = pb - dmk * dq;
+
+        float g_pnext = (p_next_unclamped > 0.0f) ? adj_p_down : 0.0f;
+        float g_pb = g_pnext;
+        float g_dq = gdq_evap[idx] - dmk * g_pnext;
+        float g_dq_unm = cf * g_dq;
+
+        float g_c12 = 0.0f;
+        float g_raw = 0.0f;
+        if (c12 < dq_raw) {
+            g_c12 = g_dq_unm;
+        } else if (dq_raw < c12) {
+            g_raw = g_dq_unm;
+        } else {
+            g_c12 = 0.5f * g_dq_unm;
+            g_raw = 0.5f * g_dq_unm;
+        }
+
+        float g_cap1 = 0.0f;
+        float g_cap2 = 0.0f;
+        if (cap1 < cap2) {
+            g_cap1 = g_c12;
+        } else if (cap2 < cap1) {
+            g_cap2 = g_c12;
+        } else {
+            g_cap1 = 0.5f * g_c12;
+            g_cap2 = 0.5f * g_c12;
+        }
+
+        g_pb += g_cap1 / dmk;
+        float g_dq_wb = 0.5f * g_cap2;
+
+        float g_k_ev = g_raw * rh_def * sqrt_r * dt;
+        float g_rh_def = g_raw * k_ev * sqrt_r * dt;
+        if (r_prec > 1.0e-30f && g_raw != 0.0f && k_ev != 0.0f && rh_def != 0.0f) {
+            g_pb += 0.5f * g_raw * k_ev * rh_def / sqrt_r;
+        }
+
+        g_f_cld_pred[idx] = -g_k_ev * 5.0e-6f * om_fac;
+        g_om_eq[idx] = g_k_ev * 5.0e-6f * (1.0f - fcld) * 0.5f;
+        g_gamma_eq[idx] = -g_dq_wb * (subsat / (gam * gam));
+
+        float g_ratio = (ratio > 0.0f && ratio < 1.0f) ? g_rh_def : 0.0f;
+        float g_subsat = g_dq_wb / gam + g_ratio / qs;
+        float in_sub = (diff_sq > 0.0f) ? 1.0f : 0.0f;
+        float g_qs_clamp = -g_ratio * (subsat / (qs * qs));
+        g_qs_eq[idx] = in_sub * g_subsat + ((qs0 > 1.0e-7f) ? g_qs_clamp : 0.0f);
+        g_qv_new[idx] = -in_sub * g_subsat;
+
+        g_p_fall[idx] = g_pb;
+        adj_p_down = g_pb;
+    }
+}
 """
 
 
@@ -4580,3 +4888,128 @@ def run_explicit_bulk_lightning_metal(
     )
 
     return q_out, phi_e, e_mag, e_z, flash_tot_sub, flash_cg_sub, f_cg_sub, ccd_km
+
+
+def run_crm_plume_scan_fwd_metal(
+    lib: Any,
+    m_raw_all: torch.Tensor,
+    m_max: torch.Tensor,
+    alpha_ent: torch.Tensor,
+    pbl_gate: torch.Tensor,
+    qn_base: torch.Tensor,
+    th_l: torch.Tensor,
+    ex_int: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Execute fused non-local entraining convective plume upward scan on Metal/CUDA."""
+    k_cnt, b_cnt = int(m_raw_all.shape[0]), int(m_raw_all.shape[1])
+    dev, dtype = m_raw_all.device, m_raw_all.dtype
+    f_q = torch.empty((k_cnt, b_cnt), device=dev, dtype=dtype)
+    h_plume = torch.empty((k_cnt, b_cnt), device=dev, dtype=dtype)
+    m_up_save = torch.empty((k_cnt, b_cnt), device=dev, dtype=dtype)
+    q_u_save = torch.empty((k_cnt, b_cnt), device=dev, dtype=dtype)
+    th_u_save = torch.empty((k_cnt, b_cnt), device=dev, dtype=dtype)
+    lib.crm_plume_scan_fwd(
+        m_raw_all.contiguous(), m_max.contiguous(), alpha_ent.contiguous(),
+        pbl_gate.contiguous(), qn_base.contiguous(), th_l.contiguous(), ex_int.contiguous(),
+        f_q, h_plume, m_up_save, q_u_save, th_u_save,
+        [k_cnt, b_cnt, 0, 0],
+        [float(C.CP_D), 0.0, 0.0, 0.0],
+        threads=b_cnt,
+    )
+    return f_q, h_plume, m_up_save, q_u_save, th_u_save
+
+
+def run_crm_plume_scan_bwd_metal(
+    lib: Any,
+    gf_q: torch.Tensor,
+    gh_plume: torch.Tensor,
+    m_raw_all: torch.Tensor,
+    m_max: torch.Tensor,
+    alpha_ent: torch.Tensor,
+    pbl_gate: torch.Tensor,
+    qn_base: torch.Tensor,
+    th_l: torch.Tensor,
+    ex_int: torch.Tensor,
+    m_up_save: torch.Tensor,
+    q_u_save: torch.Tensor,
+    th_u_save: torch.Tensor,
+) -> torch.Tensor:
+    """Execute exact reverse-mode adjoint of the entraining convective plume scan on Metal/CUDA."""
+    k_cnt, b_cnt = int(m_raw_all.shape[0]), int(m_raw_all.shape[1])
+    grad_m_raw = torch.empty((k_cnt, b_cnt), device=m_raw_all.device, dtype=m_raw_all.dtype)
+    lib.crm_plume_scan_bwd(
+        gf_q.contiguous(), gh_plume.contiguous(),
+        m_raw_all.contiguous(), m_max.contiguous(), alpha_ent.contiguous(),
+        pbl_gate.contiguous(), qn_base.contiguous(), th_l.contiguous(), ex_int.contiguous(),
+        m_up_save.contiguous(), q_u_save.contiguous(), th_u_save.contiguous(),
+        grad_m_raw,
+        [k_cnt, b_cnt, 0, 0],
+        [float(C.CP_D), 0.0, 0.0, 0.0],
+        threads=b_cnt,
+    )
+    return grad_m_raw
+
+
+def run_crm_evap_scan_fwd_metal(
+    lib: Any,
+    p_fall: torch.Tensor,
+    qs_eq: torch.Tensor,
+    qv_new: torch.Tensor,
+    gamma_eq: torch.Tensor,
+    f_cld_pred: torch.Tensor,
+    om_eq: torch.Tensor,
+    dm: torch.Tensor,
+    conv_f: torch.Tensor,
+    dt: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Execute fused top-down sub-cloud precipitation evaporation scan on Metal/CUDA."""
+    nz, b_cnt = int(p_fall.shape[0]), int(p_fall.shape[1])
+    dev, dtype = p_fall.device, p_fall.dtype
+    dq_evap = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    p_tot_mass = torch.empty((b_cnt,), device=dev, dtype=dtype)
+    p_before_save = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    lib.crm_evap_scan_fwd(
+        p_fall.contiguous(), qs_eq.contiguous(), qv_new.contiguous(),
+        gamma_eq.contiguous(), f_cld_pred.contiguous(), om_eq.contiguous(),
+        dm.contiguous(), conv_f.contiguous(),
+        dq_evap, p_tot_mass, p_before_save,
+        [nz, b_cnt, 0, 0],
+        [float(dt), 1.0 / max(float(dt), 1.0e-6), 0.0, 0.0],
+        threads=b_cnt,
+    )
+    return dq_evap, p_tot_mass, p_before_save
+
+
+def run_crm_evap_scan_bwd_metal(
+    lib: Any,
+    gdq_evap: torch.Tensor,
+    gp_tot: torch.Tensor,
+    p_before_save: torch.Tensor,
+    qs_eq: torch.Tensor,
+    qv_new: torch.Tensor,
+    gamma_eq: torch.Tensor,
+    f_cld_pred: torch.Tensor,
+    om_eq: torch.Tensor,
+    dm: torch.Tensor,
+    conv_f: torch.Tensor,
+    dt: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Execute exact reverse-mode adjoint of top-down sub-cloud evaporation scan on Metal/CUDA."""
+    nz, b_cnt = int(p_before_save.shape[0]), int(p_before_save.shape[1])
+    dev, dtype = p_before_save.device, p_before_save.dtype
+    g_p_fall = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    g_qs_eq = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    g_qv_new = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    g_gamma_eq = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    g_f_cld_pred = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    g_om_eq = torch.empty((nz, b_cnt), device=dev, dtype=dtype)
+    lib.crm_evap_scan_bwd(
+        gdq_evap.contiguous(), gp_tot.contiguous(), p_before_save.contiguous(),
+        qs_eq.contiguous(), qv_new.contiguous(), gamma_eq.contiguous(),
+        f_cld_pred.contiguous(), om_eq.contiguous(), dm.contiguous(), conv_f.contiguous(),
+        g_p_fall, g_qs_eq, g_qv_new, g_gamma_eq, g_f_cld_pred, g_om_eq,
+        [nz, b_cnt, 0, 0],
+        [float(dt), 1.0 / max(float(dt), 1.0e-6), 0.0, 0.0],
+        threads=b_cnt,
+    )
+    return g_p_fall, g_qs_eq, g_qv_new, g_gamma_eq, g_f_cld_pred, g_om_eq
