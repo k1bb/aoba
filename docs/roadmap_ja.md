@@ -8,7 +8,7 @@
 
 ## 1. 数百年規模平衡スピンアップと本番 `piControl` / `abrupt-4×CO2` 評価
 
-当面の最優先マイルストーンは、全 17 の濃度駆動 ESM 要素を有効化した完全結合実験キャンペーン（`earth_g4z64_g7z64_all_esm_spinup.toml` → `earth_g6z64_g7z64_all_esm_flagship.toml`）の完遂と定量評価です。
+当面の最優先マイルストーンは、全 17 の濃度駆動 ESM 要素を有効化した完全結合実験キャンペーン（`earth_g4z64_g7z64_all_esm_spinup.toml` → 標準設定 `config/aoba_default.toml`）の完遂と定量評価です。
 - **3 段階加速平衡スピンアップ**: Phase 1 の `AG4z64 + OG7z64 ALL-ESM` 結合計算（約 15 年）、Phase 2 の自己強制オフライン `OG7z64 + FlexPFT BGC + O₂/OMZ + EVP-ITD` 深海平衡化（`scripts/run_offline_ogcm_spinup.py`、深海ドリフト `< 0.01 K/century` で自動停止）、および Phase 3 の結合再平衡化（約 20 年）を経て、汎用異格子再補間（`AG4 → AG6`）による検証・微調整ののち、`AG6z64 + OG7z64` で本番 **`piControl` 10 年 ＋ `abrupt-4×CO2` 10 年**を実行します。
 - **逐次 OSSP レジーム遷移検証**: 急激な $4\times\mathrm{CO}_2$ 昇温前後におけるホスト大気・陸面タイル双方のシャドウ乖離（`enable_distill_shadow_diag = true`）を定量化し、事前学習重みなしで保存則と気候感度を維持したオンライン適応性能を実証します。
 - **観測・CMIP 比較評価**: 季節平均降水・OLR・雲分布、30 クラス Köppen–Geiger 気候帯、自律 $\mathrm{C}_3/\mathrm{C}_4$/LAI/樹冠バイオーム、AMOC/ACC/OMZ 海洋構造、およびオゾン分布を ERA5・CERES EBAF・GPCP・MODIS・WOA23・CMIP6/7 アンサンブルと比較評価します。

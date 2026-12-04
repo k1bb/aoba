@@ -8,7 +8,7 @@ This roadmap outlines upcoming scientific benchmarks, multi-GPU scaling stages, 
 
 ## 1. Multi-Century Equilibrium Spin-Up and Flagship `piControl` / `abrupt-4×CO2` Evaluation
 
-The immediate scientific milestone is completing and evaluating the full 17-component concentration-driven `ALL-ESM` campaign (`earth_g4z64_g7z64_all_esm_spinup.toml` → `earth_g6z64_g7z64_all_esm_flagship.toml`):
+The immediate scientific milestone is completing and evaluating the full 17-component concentration-driven `ALL-ESM` campaign (`earth_g4z64_g7z64_all_esm_spinup.toml` → default `config/aoba_default.toml`):
 - **Three-Stage Accelerated Equilibrium Spin-Up**: Couple Phase-1 `AG4z64 + OG7z64 ALL-ESM` (~15 yr), Phase-2 self-forced offline `OG7z64 + FlexPFT BGC + O₂/OMZ + EVP-ITD` deep-ocean spin-up (`scripts/run_offline_ogcm_spinup.py`, auto-stopping at `< 0.01 K/century` deep drift), and Phase-3 coupled re-equilibration (~20 yr), followed by Universal Grid Remap (`AG4 → AG6`) verification and flagship **10-yr `piControl` + 10-yr `abrupt-4×CO2`** production at `AG6z64 + OG7z64`.
 - **Prequential OSSP Regime-Shift Audit**: Quantify out-of-sample host-atmosphere and land-tile shadow divergence (`enable_distill_shadow_diag = true`) across the instantaneous $4\times\mathrm{CO}_2$ jump and subsequent online adaptation, verifying conservation closure and climate-sensitivity fidelity without pre-trained climate weights.
 - **Observational & CMIP Benchmarking**: Evaluate equilibrated climatologies, seasonal precipitation/OLR/cloud patterns, Köppen–Geiger climate zones, autonomous $\mathrm{C}_3/\mathrm{C}_4$/LAI/canopy biomes, AMOC/ACC/OMZ hydrography, and ozone distributions against ERA5, CERES EBAF, GPCP, MODIS, WOA23, and CMIP6/7 ensembles.

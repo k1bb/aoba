@@ -77,9 +77,11 @@ def test_snapshot_zarr_and_resolved_toml_provenance(tmp_path: Path) -> None:
         glevel=2,
         nz=16,
         ocean_mode="ekman_sw",
+        ocean_glevel=0,
         enable_superparam=True,
         crm_nx=2,
         crm_ny=1,
+        crm_sfc_tiles=0,
         use_earth2014=False,
         co2_ppmv=315.0,
     )

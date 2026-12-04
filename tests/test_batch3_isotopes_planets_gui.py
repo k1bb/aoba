@@ -162,20 +162,25 @@ def test_planetary_presets_and_tidal_lock() -> None:
     assert float(s_toa[0]) == 900.0
 
     # Aquaplanet initialization: 100% ocean, zero topography
-    cfg_aqua = AOBAConfig(glevel=1, nz=12, crm_nx=2, crm_ny=1, planet_preset="aquaplanet")
+    cfg_aqua = AOBAConfig(glevel=1, nz=12, z_top=24000.0, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, planet_preset="aquaplanet")
     m_aqua = init_aoba_model(cfg_aqua, device="cpu")
     assert bool((m_aqua.sfc.surf_type == SURF_OCEAN).all())
     assert float(m_aqua.sfc.z_topo.abs().max()) == 0.0
 
     # Snowball Earth: glaciated surface + reduced solar constant
-    cfg_snow = AOBAConfig(glevel=1, nz=12, crm_nx=2, crm_ny=1, use_earth2014=False, planet_preset="snowball_earth")
+    cfg_snow = AOBAConfig(glevel=1, nz=12, z_top=24000.0, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, use_earth2014=False, planet_preset="snowball_earth")
     m_snow = init_aoba_model(cfg_snow, device="cpu")
     assert m_snow.cfg.solar_constant == 1280.0
     assert m_snow.cfg.enable_silicate_weathering is True
     assert float(m_snow.sfc.swe_land.max()) >= 80.0 or float(m_snow.sfc.m_seaice.max()) >= 2000.0
 
     # TRAPPIST-1e: tidally locked ocean planet runs cleanly for 2 steps
-    cfg_t1e = AOBAConfig(glevel=1, nz=12, crm_nx=2, crm_ny=1, planet_preset="trappist1e")
+    cfg_t1e = AOBAConfig(
+        glevel=1, nz=12, z_top=24000.0, crm_nx=2, crm_ny=1, crm_sfc_tiles=0,
+        ocean_glevel=0, ocean_nz=8, ocean_stride=1,
+        rad_scheme="ckd", enable_crm_self_distill=False, enable_rad_self_distill=False,
+        planet_preset="trappist1e",
+    )
     m_t1e = init_aoba_model(cfg_t1e, device="cpu")
     assert m_t1e.cfg.enable_tidal_lock is True
     assert abs(m_t1e.cfg.solar_constant - 900.0) < 1e-6
@@ -185,7 +190,7 @@ def test_planetary_presets_and_tidal_lock() -> None:
     assert torch.isfinite(m_t1e.atmos.theta_m).all()
 
     # Mars-like: 100% arid land
-    cfg_mars = resolve_planet_preset_config(AOBAConfig(glevel=1, nz=12, crm_nx=2, crm_ny=1, planet_preset="mars_like"))
+    cfg_mars = resolve_planet_preset_config(AOBAConfig(glevel=1, nz=12, z_top=24000.0, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, planet_preset="mars_like"))
     assert cfg_mars.solar_constant == 589.0
     m_mars = init_aoba_model(cfg_mars, device="cpu")
     assert bool((m_mars.sfc.surf_type == SURF_LAND).all())
@@ -196,8 +201,19 @@ def test_coupled_batch3_cpu_mps_and_gui_esm_monitor() -> None:
     cfg = AOBAConfig(
         glevel=1,
         nz=12,
+        z_top=24000.0,
+        z_sponge_base=17500.0,
+        ocean_glevel=0,
+        ocean_nz=8,
+        ocean_stride=1,
+        ocean_bgc_stride=1,
         crm_nx=2,
         crm_ny=1,
+        crm_sfc_tiles=0,
+        rad_scheme="ckd",
+        microphysics_scheme="two_moment",
+        enable_crm_self_distill=False,
+        enable_rad_self_distill=False,
         use_earth2014=False,
         co2_mode="prognostic",
         enable_co2_3d_transport=True,

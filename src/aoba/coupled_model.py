@@ -112,29 +112,29 @@ from aoba.vertical_grid import VerticalGrid, build_vertical_grid
 class AOBAConfig:
     """Configuration for a global 1:1 Superparameterized AOBA simulation."""
 
-    glevel: int = 5                          # SCVT mesh level (default 5 -> 10242 cells; 3 -> 642; 4 -> 2562)
+    glevel: int = 6                          # SCVT mesh level (default 6 -> 40962 cells; 5 -> 10242; 4 -> 2562)
     atmos_grid_mode: str = "ac"              # Host horizontal velocity staggering: "ac" (Helmholtz-coupled A-C grid, default), "c" (Voronoi C-grid), or "a" (3D Cartesian A-grid)
-    nz: int = 44                             # Shared Charney-Phillips vertical levels (troposphere + full stratosphere)
-    z_top: float = 48000.0                   # Model top height [m] (~0.85 hPa stratopause; 24000 m for low-top mode)
+    nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
+    z_top: float = 90000.0                   # Model top height [m] (~0.002 hPa mesopause; 48000 m for stratopause mode)
     dz_min: float = 60.0                     # Lowest layer thickness [m]
-    z_sponge_base: float = 36000.0           # Rayleigh sponge base height [m] (upper stratosphere 36-48 km)
-    tau_sponge_min: float = 300.0            # Minimum sponge damping timescale [s]
+    z_sponge_base: float = 64000.0           # Rayleigh sponge base height [m] (upper mesosphere 64-90 km)
+    tau_sponge_min: float = 900.0            # Minimum sponge damping timescale [s]
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
-    h_ml_ocean: float = 50.0                 # Ocean mixed-layer depth [m]
+    h_ml_ocean: float = 10.0                 # Ocean mixed-layer depth / OGCM reference surface layer thickness [m]
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (3D multi-layer OGCM) or "ekman_sw" (1.5-layer shallow-water)
     ocean_grid_mode: str = "bc"              # 3D OGCM horizontal velocity staggering: "bc" (Helmholtz-coupled B-C grid, default), "c" (Voronoi C-grid), or "b" (dual-vertex B-grid)
-    ocean_glevel: int = 0                    # Independent ocean SCVT glevel (0 = share host glevel; >0 = e.g. G6/G7/G8 high-res OGCM)
-    ocean_nz: int = 18                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m)
-    ocean_stride: int = 1                    # Conservative async 3D OGCM coupling interval [host steps] (1=every step, 2-3=faster)
-    ocean_bgc_stride: int = 1                # Exact z*-conservative FlexPFT marine BGC sub-stepping stride [OGCM steps] (1=every OGCM step, 2=every 2nd)
+    ocean_glevel: int = 7                    # Independent ocean SCVT glevel (default 7 -> 163842 cells; 0 = share host glevel)
+    ocean_nz: int = 64                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m, 2 m top)
+    ocean_stride: int = 2                    # Conservative async 3D OGCM coupling interval [host steps] (1=every step, 2-3=faster)
+    ocean_bgc_stride: int = 2                # Exact z*-conservative FlexPFT marine BGC sub-stepping stride [OGCM steps] (1=every OGCM step, 2=every 2nd)
     enable_seaice_drift: bool = True         # Enable dynamic wind/current sea-ice drift in 3D OGCM mode
     enable_ocean_bgc: bool = True            # FlexPFT marine biogeochemistry & OMIP/mocsy 2.0 carbonate chemistry
     enable_river_routing: bool = True        # Map-free Priority-Flood Voronoi river routing
     enable_land_carbon: bool = True          # Map-free terrestrial carbon cycle, permafrost soil C, & SPITFIRE wildfire
     enable_land_nitrogen: bool = True        # Stocker & Prentice (2024) CN-model & FUN/Houlton BNF nitrogen cycle
     enable_lightning: bool = True            # Map-free CRM non-inductive charging lightning & LNOx deposition
-    lightning_scheme: str = "diagnostic"     # "diagnostic" (McCaul 2009 proxy) or "explicit_bulk" (SCALE-LT 5-species charge + Poisson + breakdown)
-    enable_red_sprites: bool = False         # Optional first-principles mesospheric red sprite & sprite-halo TLE model (Pasko 1997; Luque & GV 2012; Sentman 2008)
+    lightning_scheme: str = "explicit_bulk"  # "diagnostic" (McCaul 2009 proxy) or "explicit_bulk" (SCALE-LT 5-species charge + Poisson + breakdown)
+    enable_red_sprites: bool = True          # First-principles mesospheric red sprite & sprite-halo TLE model (Pasko 1997; Luque & GV 2012; Sentman 2008)
     enable_fire_veg_feedback: bool = True    # MAML burnt-patch crown-fire reset of EEO LAI & canopy height
     enable_seaice_evp_itd: bool = True       # MPAS-Seaice Voronoi EVP rheology + 5-category ITD
     enable_ogcm_fct_zstar: bool = True       # FESOM2-style 3D Zalesak FCT advection + exact z* coordinate
@@ -157,7 +157,7 @@ class AOBAConfig:
     enable_co2_3d_transport: bool = False    # 3D SCVT FCT CO2 transport (Keeling Curve) when co2_mode="prognostic"
     co2_anthro_pgc_yr: float = 0.0           # Prescribed anthropogenic CO2 emission rate [Pg C yr^-1] (co2_mode="prognostic")
     co2_emissions_csv_path: str = ""         # Optional time-varying emissions CSV (year, pgc_yr or gtco2_yr) for prognostic CO2
-    enable_ocean_o2_omz: bool = False        # Prognostic 3D dissolved O2, OMZ hypoxia, & marine anaerobic denitrification
+    enable_ocean_o2_omz: bool = True         # Prognostic 3D dissolved O2, OMZ hypoxia, & marine anaerobic denitrification
     enable_volcanic_aerosols: bool = False   # Stratospheric SO2 -> H2SO4 volcanic/SAI aerosols coupled to radiation & O3
     volcanic_mode: str = "pulse"             # "pulse" (single eruption), "cmip7_historical" (CMIP7 v2.2.1 1750-2023), or "csv"
     volcanic_csv_path: str = ""              # Custom volcanic eruption CSV path when volcanic_mode="csv"
@@ -173,19 +173,19 @@ class AOBAConfig:
     solar_cycle_amp_wm2: float = 1.0         # Peak-to-trough TSI solar cycle amplitude [W m^-2] (Lean et al., 2005)
     solar_cycle_period_yr: float = 11.0      # Solar cycle period [yr]
     solar_cycle_phase_yr: float = 0.0        # Solar cycle reference phase year [yr]
-    enable_maml_subgrid_topo: bool = False   # MAML subgrid elevation lapse-rate & slope microclimate downscaling
-    enable_maml_wetlands_lakes: bool = False # Dynamic MAML inundated wetlands/floodplains/lakes -> CH4 & evaporation
+    enable_maml_subgrid_topo: bool = True    # MAML subgrid elevation lapse-rate & slope microclimate downscaling
+    enable_maml_wetlands_lakes: bool = True  # Dynamic MAML inundated wetlands/floodplains/lakes -> CH4 & evaporation
     enable_lulcc: bool = False               # Anthropogenic LULCC (cropland, pasture, irrigation, N fertilizer) via MAML water-filling
     lulcc_scenario: str = "historical"       # "historical", "ssp119", "ssp245", "ssp585", "constant_1850", or "constant_2020"
     lulcc_path: str = ""                     # Optional custom regional CSV or gridded lat-lon LUH2/LUH3 NPZ boundary file
     enable_lulcc_irrigation: bool = True     # Mass-conserving river-channel irrigation withdrawal onto irrigated cropland tiles
-    enable_dynamic_lakes: bool = False       # Map-free dynamic lakes (Earth2014/Priority-Flood basins + 2-layer FLake + ice)
+    enable_dynamic_lakes: bool = True        # Map-free dynamic lakes (Earth2014/Priority-Flood basins + 2-layer FLake + ice)
     lake_init_fill_frac: float = 0.50        # Uniform initial topographic basin fill fraction in [0, 1] [-]
     lake_max_frac: float = 0.85              # Maximum lake area fraction of a land Voronoi cell [-]
     lake_max_depth_m: float = 400.0          # Cap on full-spill mean basin depth [m]
     lake_extinction_m1: float = 0.50         # Freshwater Beer-Lambert solar extinction coefficient [m^-1]
-    enable_wave_coupling: bool = False       # Prognostic ocean waves H_s/T_p, Stokes Langmuir KPP mixing, & sea-spray flux
-    enable_water_isotopes: bool = False      # Prognostic 3D H2^18O & HDO stable water isotopes + ice-core d18O archive
+    enable_wave_coupling: bool = True        # Prognostic ocean waves H_s/T_p, Stokes Langmuir KPP mixing, & sea-spray flux
+    enable_water_isotopes: bool = True       # Prognostic 3D H2^18O & HDO stable water isotopes + ice-core d18O archive
     planet_preset: str = "earth"             # "earth", "aquaplanet", "snowball_earth", "tidally_locked", "trappist1e", "mars_like"
     enable_tidal_lock: bool = False          # Synchronous tidally locked insolation (fixed substellar point)
     substellar_lon_deg: float = 0.0          # Substellar longitude [deg E] when enable_tidal_lock=True
@@ -197,15 +197,15 @@ class AOBAConfig:
     re_liq_um: float = 10.0                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 48.0                  # Fallback/1M cloud ice crystal effective radius [um]
     cloud_sw_inhomog: float = 0.65           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
-    microphysics_scheme: str = "two_moment"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
-    crm_nx: int = 8                          # Embedded CRM x-grid points per SCVT cell (default 2D 8x1 = 32 km curtain)
-    crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac climate runs)
-    crm_dx: float = 4000.0                   # Embedded CRM horizontal spacing [m] (4 km resolves convective cores cleanly)
+    microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
+    crm_nx: int = 32                         # Embedded CRM x-grid points per SCVT cell (default 2D 32x1 = 64 km curtain)
+    crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac/HPC climate runs)
+    crm_dx: float = 2000.0                   # Embedded CRM horizontal spacing [m] (2 km resolves convective cores cleanly)
     dt_host: float = 720.0                   # Coupled host / physics / SP time step [s] (12 min climate coupling)
     n_host_dyn_substeps: int = 1             # Minimum host RK3-HEVI substeps per dt_host (auto-increased if CFL requires)
-    n_crm_dyn_substeps: int = 12             # Embedded 2D CRM RK3-HEVI substeps per dt_host (12 x 60 s = 720 s at dx=4 km)
+    n_crm_dyn_substeps: int = 12             # Embedded 2D CRM RK3-HEVI substeps per dt_host (12 x 60 s = 720 s; auto-substepped by CFL)
     rad_stride: int = 5                      # Radiation evaluation stride (steps; 5 x 720 s = 3600 s = 1 hr)
-    crm_col_chunk: int = 16384               # Column batch chunk size for CRM evaluation (Unified Memory single-pass)
+    crm_col_chunk: int = 512                 # Column batch chunk size for CRM evaluation (auto-chunks per GPU memory)
     rad_col_chunk: int = 32768               # Subcolumn chunk size for ICA radiative transfer (caps MPS peak buffer)
     co2_ppmv: float = 284.3                  # Well-mixed atmospheric CO2 [ppmv] (default CMIP6 1850 piControl)
     co2_mode: str = "constant"               # "constant", "scenario", or "csv"
@@ -222,9 +222,9 @@ class AOBAConfig:
     cmip_variant_label: str = "r1i1p1f1"     # CMIP7 CV ensemble variant_label metadata
     cmip_parent_experiment_id: str = "piControl"  # CMIP7 CV parent_experiment_id metadata
     cmip_branch_time_in_parent: float = 0.0  # CMIP7 CV branch_time_in_parent [days]
-    rad_scheme: str = "ckd"                  # "ckd" (16b), "ckd_hd" (29b/111g), "rrtmgp" (HITRAN 240g), or "four_band"
-    enable_rad_3d_tica: bool = False         # 3D CRM tilted solar beam cloud shift (Várnai & Davies, 1999 TICA)
-    o3_mode: str = "latitude_seasonal"       # "rcemip", "latitude_seasonal", "climatology", or "prognostic" (3D map-free O3)
+    rad_scheme: str = "rrtmgp"               # "ckd" (16b), "ckd_hd" (29b/111g), "rrtmgp" (HITRAN 240g), or "four_band"
+    enable_rad_3d_tica: bool = True          # 3D CRM tilted solar beam cloud shift (Várnai & Davies, 1999 TICA)
+    o3_mode: str = "prognostic"              # "rcemip", "latitude_seasonal", "climatology", or "prognostic" (3D map-free O3)
     o3_file_path: str = ""                   # Optional external zonal/3D ozone (.npz/.nc) when o3_mode="climatology"
     o3_lw_coupling: bool = True              # Enable 9.6 um O3 absorption in LW2 atmospheric window
     o3_ecl_ppbv: float = 0.55                # Equivalent stratospheric Cl [ppbv] for PSC loss when o3_mode="prognostic" (0.55=1850, 3.5=2000)
@@ -245,15 +245,15 @@ class AOBAConfig:
     earth2014_dir: str = "data/boundary/earth2014_5min"
     earth2014_stride: int = 2
     enable_superparam: bool = True           # 1:1 embedded 3D CRM in every SCVT cell
-    crm_sfc_tiles: int = 0                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; e.g. 8 for RCE_large)
+    crm_sfc_tiles: int = 8                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; e.g. 8 for 32x1 or RCE_large)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
-    enable_crm_self_distill: bool = False    # Online self-distilling / active-learning 2D/3D CRM acceleration
-    enable_rad_self_distill: bool = False    # Online per-subcolumn ICA radiation self-distillation paired with CRM
+    enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
+    enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
-    crm_distill_stride: int = 13             # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step)
+    crm_distill_stride: int = 64             # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step)
     crm_distill_warmup_steps: int = 24       # Initial 100%-CRM warmup steps before activating student inference
-    crm_distill_dwell_steps: int = 12        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
-    crm_distill_hidden_dim: int = 192        # Hidden width of pure-GEMM residual column MLP student
+    crm_distill_dwell_steps: int = 60        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
+    crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
     dust_emis_factor: float = 2.5e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1; AeroCom AOD ~ 0.03) [-]

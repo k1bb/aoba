@@ -2193,27 +2193,20 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card">
         <h2 data-i18n="g_ctrl_title">水平解像度 (SCVT) &amp; 子領域 CRM 設定</h2>
         <div class="preset-bar">
-          <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)</button>
-          <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">🧪 軽量スピンアップ (AG4z64+OG7z64 90km)</button>
+          <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
+          <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">軽量スピンアップ (AG4z64+OG7z64 90km)</button>
           <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:290px;">
-            <option value="">-- All 17 TOML Presets --</option>
-            <option value="flagship_ag6">Flagship ALL-ESM (AG6z64+OG7z64)</option>
-            <option value="spinup_ag4">Spin-up ALL-ESM (AG4z64+OG7z64)</option>
+            <option value="">-- Presets (Default + 9 Experiments) --</option>
+            <option value="default_ag6">Default ALL-ESM (AG6z64+OG7z64 piControl)</option>
+            <option value="spinup_ag4">Spin-up ALL-ESM (AG4z64+OG7z64 piControl)</option>
+            <option value="paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup">6ka Green Sahara Spin-up (AG4z64+OG7z64)</option>
+            <option value="paleo_g6z64_g7z64_all_esm_green_sahara_6ka">6ka Green Sahara Production (AG6z64+OG7z64)</option>
+            <option value="pangaea_g4z64_g7z64_all_esm_spinup">250Ma Pangaea Spin-up (AG4z64+OG7z64)</option>
+            <option value="pangaea_g6z64_g7z64_all_esm">250Ma Pangaea Production (AG6z64+OG7z64)</option>
             <option value="cmip7_historical">CMIP7 Historical (1850-2023)</option>
             <option value="cmip7_deck_1pctco2">CMIP7 DECK 1pctCO2</option>
             <option value="cmip7_deck_abrupt4xco2">CMIP7 DECK abrupt-4xCO2</option>
             <option value="cmip7_deck_amip">CMIP7 DECK AMIP (prescribed_sst)</option>
-            <option value="earth_full_esm">Earth Full-ESM (G4 2km CRM)</option>
-            <option value="earth_g6g7_rrtmgp_o3">Earth G6+G7 RRTMGP + O3</option>
-            <option value="earth_g5_phase1_picontrol">Earth G5 Phase-1 piControl</option>
-            <option value="earth_g5_3d_8x8_g7ocn">Earth G5 3D 8x8 CRM + OG7</option>
-            <option value="earth_g5_3d_rcelarge_g7ocn">Earth G5 3D RCE-Large + OG7</option>
-            <option value="earth_g5_rcelarge_g7ocn">Earth G5 RCE-Large + OG7</option>
-            <option value="mac_g5">Mac Quickstart (AG5 + OGCM)</option>
-            <option value="green_sahara">Mid-Holocene 6ka Green Sahara</option>
-            <option value="paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup">6ka Green Sahara ALL-ESM Spin-up</option>
-            <option value="pangaea_g4z64_g7z64_all_esm_spinup">250Ma Pangaea ALL-ESM Spin-up</option>
-            <option value="aquaplanet_jet_emergence">Aquaplanet Jet Emergence</option>
           </select>
           <button onclick="applyGridPreset(3, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g3">成層圏標準 (G3, 44層 48km)</button>
           <button onclick="applyGridPreset(4, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g4">成層圏気候 (G4, 44層 48km)</button>
@@ -2247,7 +2240,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <!-- TAB 2: FORCING & DYNAMIC ICESHEET -->
   <div id="tab-forcing" class="tab-pane">
     <div class="preset-bar">
-      <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)</button>
+      <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
       <button onclick="applyForcingPreset('present')" data-i18n="pre_present">現代気候 (400 ppmv, 1×Ω)</button>
       <button onclick="applyForcingPreset('full_esm')" style="border-color:var(--accent); color:var(--accent);" data-i18n="pre_full_esm">🌍 Full-ESM + RRTMGP</button>
       <button onclick="applyForcingPreset('half_omega')" data-i18n="pre_half_w">自転半減実験 (0.5×Ω)</button>
@@ -2340,7 +2333,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <p class="sub" style="margin:2px 0 0;" data-i18n="mon_ctrl_sub">MPS GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。</p>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-          <button onclick="applyFullPreset('flagship_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700; font-size:12px; padding:6px 11px;" data-i18n="btn_load_flagship">🚀 高解像 Full-ESM 読込</button>
+          <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700; font-size:12px; padding:6px 11px;" data-i18n="btn_load_flagship">標準 Full-ESM 読込</button>
           <select id="launch-device" style="width:120px;">
             <option value="auto">Auto (GPU)</option>
             <option value="cuda">CUDA GPU</option>
@@ -2939,8 +2932,8 @@ const I18N = {
     kpi_subcols: "全球総サブカラム数",
     kpi_pts: "総3D格子点 (×nz)",
     g_ctrl_title: "水平解像度 (SCVT) & 子領域 CRM 設定",
-    pre_flagship: "🚀 高解像 Full-ESM (AG6z64+OG7z64 90km)",
-    pre_spinup: "🧪 軽量スピンアップ (AG4z64+OG7z64 90km)",
+    pre_flagship: "標準 Full-ESM (AG6z64+OG7z64 90km)",
+    pre_spinup: "軽量スピンアップ (AG4z64+OG7z64 90km)",
     pre_g3: "成層圏標準 (G3, 44層 48km)",
     pre_g4: "成層圏気候 (G4, 44層 48km)",
     pre_g5: "成層圏高解像 (G5, 44層 48km)",
@@ -2975,7 +2968,7 @@ const I18N = {
     reg_sync_sub: "保存された TOML から起動時に各モジュール定数・GPU カーネル定数へ自動同期されます。",
     mon_ctrl_title: "実行コントロール ＆ リアルタイム監視",
     mon_ctrl_sub: "GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
-    btn_load_flagship: "🚀 高解像 Full-ESM 読込",
+    btn_load_flagship: "標準 Full-ESM 読込",
     btn_edu_mode: "🎓 教育モード",
     btn_research_mode: "🔬 研究モードへ戻る",
     edu_emis_title: "🎛️ 未来の CO₂ 排出シナリオを描く (2025–2100)",
@@ -3151,8 +3144,8 @@ const I18N = {
     kpi_subcols: "Total Subcolumns",
     kpi_pts: "Total 3D Points (×nz)",
     g_ctrl_title: "Horizontal Resolution (SCVT) & Subgrid CRM Settings",
-    pre_flagship: "🚀 High-Res Full-ESM (AG6z64+OG7z64 90km)",
-    pre_spinup: "🧪 Fast Spin-up (AG4z64+OG7z64 90km)",
+    pre_flagship: "Default Full-ESM (AG6z64+OG7z64 90km)",
+    pre_spinup: "Fast Spin-up (AG4z64+OG7z64 90km)",
     pre_g3: "Stratosphere Std (G3, 44L 48km)",
     pre_g4: "Stratosphere Clim (G4, 44L 48km)",
     pre_g5: "Stratosphere HiRes (G5, 44L 48km)",
@@ -3187,7 +3180,7 @@ const I18N = {
     reg_sync_sub: "Saved TOML values synchronize automatically to module constants and GPU kernel parameters at startup.",
     mon_ctrl_title: "Run Control & Live Monitor",
     mon_ctrl_sub: "Spawns runs or attaches to active runs without disturbing GPU compute; regrids 6-globe previews strictly on CPU.",
-    btn_load_flagship: "🚀 Load High-Res Full-ESM",
+    btn_load_flagship: "Load Default Full-ESM",
     btn_edu_mode: "🎓 Education Mode",
     btn_research_mode: "🔬 Research Mode",
     edu_emis_title: "🎛️ Design Future CO₂ Emissions (2025–2100)",
@@ -3950,7 +3943,7 @@ async function applyFullPreset(name) {
     renderAll();
     await autoTuneChunks(true);
     refreshTomlPreview();
-    showToast((LANG === "ja" ? "🚀 プリセット適用: " : "🚀 Loaded preset: ") + (data.label || name));
+    showToast((LANG === "ja" ? "プリセット適用: " : "Loaded preset: ") + (data.label || name));
   } catch (e) {
     showToast(LANG === "ja" ? "プリセット読込通信エラー" : "Network error while loading preset");
   }
@@ -7789,21 +7782,29 @@ _DOC_FILES: dict[str, Path] = {
 }
 
 _PRESET_FILES: dict[str, tuple[str, Path]] = {
-    "flagship_ag6": (
-        "現行フラグシップ (AG6z64 + OG7z64 + 90km Full-ESM piControl)",
-        _REPO_ROOT / "config" / "presets" / "earth_g6z64_g7z64_all_esm_flagship.toml",
+    "default_ag6": (
+        "標準設定 (AG6z64 + OG7z64 + 90km Full-ESM piControl)",
+        _REPO_ROOT / "config" / "aoba_default.toml",
     ),
     "spinup_ag4": (
-        "軽量スピンアップ (AG4z64 + OG7z64 + 90km Full-ESM)",
+        "軽量スピンアップ (AG4z64 + OG7z64 + 90km Full-ESM piControl)",
         _REPO_ROOT / "config" / "presets" / "earth_g4z64_g7z64_all_esm_spinup.toml",
     ),
-    "mac_g5": (
-        "Mac クイックスタート (AG5 + OGCM)",
-        _REPO_ROOT / "config" / "presets" / "mac_g5_quickstart.toml",
+    "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup": (
+        "完新世中期 6ka 緑のサハラ ALL-ESM スピンアップ (AG4z64 + OG7z64)",
+        _REPO_ROOT / "config" / "presets" / "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup.toml",
     ),
-    "green_sahara": (
-        "古気候 緑のサハラ (6ka)",
-        _REPO_ROOT / "config" / "presets" / "paleo_green_sahara_6ka.toml",
+    "paleo_g6z64_g7z64_all_esm_green_sahara_6ka": (
+        "完新世中期 6ka 緑のサハラ ALL-ESM 本番 (AG6z64 + OG7z64)",
+        _REPO_ROOT / "config" / "presets" / "paleo_g6z64_g7z64_all_esm_green_sahara_6ka.toml",
+    ),
+    "pangaea_g4z64_g7z64_all_esm_spinup": (
+        "250Ma パンゲア ALL-ESM スピンアップ (AG4z64 + OG7z64)",
+        _REPO_ROOT / "config" / "presets" / "pangaea_g4z64_g7z64_all_esm_spinup.toml",
+    ),
+    "pangaea_g6z64_g7z64_all_esm": (
+        "250Ma パンゲア ALL-ESM 本番 (AG6z64 + OG7z64)",
+        _REPO_ROOT / "config" / "presets" / "pangaea_g6z64_g7z64_all_esm.toml",
     ),
     "cmip7_deck_1pctco2": (
         "CMIP7 DECK 1pctCO2 (1%/yr CO₂ increase)",
@@ -7820,42 +7821,6 @@ _PRESET_FILES: dict[str, tuple[str, Path]] = {
     "cmip7_historical": (
         "CMIP7 Historical (1850-2023)",
         _REPO_ROOT / "config" / "presets" / "cmip7_historical.toml",
-    ),
-    "aquaplanet_jet_emergence": (
-        "水惑星ジェット創発 (Aquaplanet Jet Emergence)",
-        _REPO_ROOT / "config" / "presets" / "aquaplanet_jet_emergence.toml",
-    ),
-    "earth_full_esm": (
-        "地球 Full-ESM (AG4z64 + OG4, 2km CRM)",
-        _REPO_ROOT / "config" / "presets" / "earth_full_esm.toml",
-    ),
-    "earth_g5_3d_8x8_g7ocn": (
-        "地球 G5 3D 8x8 CRM + OG7 海洋",
-        _REPO_ROOT / "config" / "presets" / "earth_g5_3d_8x8_g7ocn.toml",
-    ),
-    "earth_g5_3d_rcelarge_g7ocn": (
-        "地球 G5 3D RCE-Large CRM + OG7 海洋",
-        _REPO_ROOT / "config" / "presets" / "earth_g5_3d_rcelarge_g7ocn.toml",
-    ),
-    "earth_g5_phase1_picontrol": (
-        "地球 G5 Phase-1 piControl",
-        _REPO_ROOT / "config" / "presets" / "earth_g5_phase1_picontrol.toml",
-    ),
-    "earth_g5_rcelarge_g7ocn": (
-        "地球 G5 RCE-Large CRM + OG7 海洋",
-        _REPO_ROOT / "config" / "presets" / "earth_g5_rcelarge_g7ocn.toml",
-    ),
-    "earth_g6g7_rrtmgp_o3": (
-        "地球 G6+G7 RRTMGP + 予報オゾン",
-        _REPO_ROOT / "config" / "presets" / "earth_g6g7_rrtmgp_o3.toml",
-    ),
-    "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup": (
-        "完新世中期 6ka 緑のサハラ ALL-ESM スピンアップ",
-        _REPO_ROOT / "config" / "presets" / "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup.toml",
-    ),
-    "pangaea_g4z64_g7z64_all_esm_spinup": (
-        "250Ma パンゲア ALL-ESM スピンアップ",
-        _REPO_ROOT / "config" / "presets" / "pangaea_g4z64_g7z64_all_esm_spinup.toml",
     ),
 }
 
@@ -8148,7 +8113,9 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/preset/load":
             qs = parse_qs(parsed.query)
-            key = qs.get("name", ["flagship_ag6"])[0]
+            key = qs.get("name", ["default_ag6"])[0]
+            if key == "flagship_ag6":
+                key = "default_ag6"
             entry = _PRESET_FILES.get(key)
             if entry is None or not entry[1].exists():
                 self._send_json({"ok": False, "error": f"Unknown or missing preset: {key}"}, status=HTTPStatus.NOT_FOUND)

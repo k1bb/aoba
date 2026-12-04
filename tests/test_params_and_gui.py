@@ -87,7 +87,7 @@ def test_toml_roundtrip_and_module_sync() -> None:
 
 
 def test_snapshot_variable_filtering() -> None:
-    cfg = AOBAConfig(glevel=1, nz=8, crm_nx=2, crm_ny=1, use_earth2014=False)
+    cfg = AOBAConfig(glevel=1, nz=8, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, use_earth2014=False)
     model = init_aoba_model(cfg, device="cpu")
 
     ds_no3d = export_aoba_snapshot_xarray(model, include_2d=True, include_3d=False, include_subgrid_2d=True)
@@ -186,6 +186,12 @@ def test_gui_server_endpoints() -> None:
             run_cfg["grid"]["n_crm_dyn_substeps"] = 2
             run_cfg["grid"]["rad_stride"] = 1
             run_cfg["forcing"]["use_earth2014"] = False
+            run_cfg["forcing"]["ocean_glevel"] = 0
+            run_cfg["forcing"]["ocean_nz"] = 8
+            run_cfg["forcing"]["crm_sfc_tiles"] = 0
+            run_cfg["forcing"]["rad_scheme"] = "four_band"
+            run_cfg["forcing"]["enable_crm_self_distill"] = False
+            run_cfg["forcing"]["enable_rad_self_distill"] = False
             run_cfg["output"]["out_dir"] = str(run_out)
             run_cfg["output"]["years"] = 1
             run_cfg["output"]["days_per_year"] = 0.08333333333333333
@@ -245,6 +251,12 @@ def test_runner_cli_with_custom_toml_cpu() -> None:
         cfg["grid"]["n_crm_dyn_substeps"] = 2
         cfg["grid"]["rad_stride"] = 1
         cfg["forcing"]["use_earth2014"] = False
+        cfg["forcing"]["ocean_glevel"] = 0
+        cfg["forcing"]["ocean_nz"] = 8
+        cfg["forcing"]["crm_sfc_tiles"] = 0
+        cfg["forcing"]["rad_scheme"] = "four_band"
+        cfg["forcing"]["enable_crm_self_distill"] = False
+        cfg["forcing"]["enable_rad_self_distill"] = False
         cfg["icesheet"]["enable_dynamic_icesheet"] = True
         cfg["output"]["out_dir"] = str(out_dir)
         cfg["output"]["years"] = 1
@@ -253,6 +265,7 @@ def test_runner_cli_with_custom_toml_cpu() -> None:
         cfg["output"]["monthly_mean_periods_per_year"] = 2
         cfg["output"]["monthly_mean_sample_hours"] = 3.0
         cfg["output"]["monthly_mean_include_3d"] = False
+        cfg["output"]["monthly_mean_include_subgrid_2d"] = True
         cfg["output"]["snapshots_periods_per_year"] = 2
         cfg["output"]["snapshots_include_subgrid_2d"] = False
         cfg["output"]["highfreq_enabled"] = True
@@ -338,7 +351,7 @@ def test_co2_forcing_modes_and_calendar() -> None:
     assert cal.start_year == -19050 and abs(cal.decimal_year_at(0.0) - (-19050.0 + 78.0 / 365.0)) < 1e-3
 
     cfg = AOBAConfig(
-        glevel=1, nz=8, crm_nx=2, crm_ny=1, use_earth2014=False,
+        glevel=1, nz=8, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, use_earth2014=False,
         co2_mode="scenario", co2_scenario="cmip6_ssp585", start_date="2050-01-01",
     )
     model = init_aoba_model(cfg, device="cpu")
@@ -441,7 +454,14 @@ def test_nonorographic_gwd_and_stratosphere_high_top() -> None:
         z_sponge_base=36000.0,
         crm_nx=2,
         crm_ny=1,
+        crm_sfc_tiles=0,
+        ocean_glevel=0,
+        ocean_nz=8,
         use_earth2014=False,
+        rad_scheme="ckd",
+        microphysics_scheme="two_moment",
+        enable_crm_self_distill=False,
+        enable_rad_self_distill=False,
         enable_nonoro_gwd=True,
         o3_mode="latitude_seasonal",
         o3_lw_coupling=True,
@@ -489,7 +509,10 @@ def test_nonorographic_gwd_and_stratosphere_high_top() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         cfg_low = AOBAConfig(
             glevel=1, nz=16, z_top=24000.0, z_sponge_base=17500.0,
-            crm_nx=2, crm_ny=1, use_earth2014=False, dt_host=600.0, n_crm_dyn_substeps=10,
+            crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8,
+            rad_scheme="ckd", microphysics_scheme="two_moment",
+            enable_crm_self_distill=False, enable_rad_self_distill=False,
+            use_earth2014=False, dt_host=600.0, n_crm_dyn_substeps=10,
         )
         m_low = init_aoba_model(cfg_low, device="cpu")
         step_aoba_model(m_low)

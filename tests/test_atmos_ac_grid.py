@@ -228,9 +228,15 @@ def test_coupled_aoba_step_all_modes(mode: str, enable_sp: bool) -> None:
         enable_superparam=enable_sp,
         crm_nx=4 if enable_sp else 1,
         crm_ny=1,
+        crm_sfc_tiles=0,
         n_crm_dyn_substeps=2 if enable_sp else 0,
         use_earth2014=False,
         ocean_mode="slab",
+        ocean_glevel=0,
+        rad_scheme="ckd",
+        microphysics_scheme="two_moment",
+        enable_crm_self_distill=False,
+        enable_rad_self_distill=False,
     )
     model = init_aoba_model(cfg, device="cpu", dtype=torch.float32)
     assert model.atmos.grid_mode == mode

@@ -569,7 +569,7 @@ def test_ogcm_gpu_fused_parity_and_async_ocean_stride() -> None:
         dt_host=720.0, n_host_dyn_substeps=1, n_crm_dyn_substeps=4,
         rad_stride=2, rad_scheme="four_band", enable_rad_3d_tica=True,
         o3_mode="prognostic", microphysics_scheme="six_class_2m",
-        ocean_mode="ogcm_3d", ocean_nz=8, ocean_stride=3,
+        ocean_mode="ogcm_3d", ocean_glevel=0, ocean_nz=8, ocean_stride=3,
         use_earth2014=False, enable_dust=False, enable_natural_aerosols=False,
         enable_land_carbon=False, enable_ocean_bgc=False, enable_river_routing=False,
         enable_crm_self_distill=True, enable_rad_self_distill=True,

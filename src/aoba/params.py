@@ -45,7 +45,7 @@ class OutputConfig:
     """Output file types, temporal averaging/snapshot intervals, and partitioning settings."""
 
     out_dir: str = ""
-    years: int = 30
+    years: int = 10
     end_date: str = ""                          # Optional end date (YYYY-MM-DD); empty uses `years`
     days_per_year: float = 0.0
     zarr_dir_partition: str = "yearly"          # "yearly" (`year_XXXX/`) or "single"
@@ -56,18 +56,18 @@ class OutputConfig:
     monthly_mean_sample_hours: float = 5.0      # Sampling cadence within each averaging window (coprime to 24 h to avoid diurnal aliasing)
     monthly_mean_include_2d: bool = True
     monthly_mean_include_3d: bool = True
-    monthly_mean_include_subgrid_2d: bool = True
+    monthly_mean_include_subgrid_2d: bool = False
     snapshots_enabled: bool = True
     snapshots_periods_per_year: int = 12        # Instantaneous snapshot cadence per year
     snapshots_include_2d: bool = True
     snapshots_include_3d: bool = True
-    snapshots_include_subgrid_2d: bool = True
+    snapshots_include_subgrid_2d: bool = False
     restart_interval_years: int = 1
     restart_monthly: bool = True                # Save mid-year restart checkpoint at end of each month
-    cmip7_output_enabled: bool = False          # Optional CMIP7 Data Request v1.2 ESM-BCV monthly Zarr stream (off during spin-up)
+    cmip7_output_enabled: bool = True           # Optional CMIP7 Data Request v1.2 ESM-BCV monthly Zarr stream
     cmip7_include_plev19: bool = True           # Include 3D atmospheric variables interpolated to CMIP7 plev19
     cmip7_include_ocean_3d: bool = True         # Include 3D ocean variables on model z-levels (olevel)
-    highfreq_enabled: bool = False              # Enable high-frequency (e.g. 3-hourly) convective/wave Zarr streams (`highfreq.zarr`, `zonal_waves.zarr`)
+    highfreq_enabled: bool = True               # Enable high-frequency (e.g. 1-hourly) convective/wave Zarr streams (`highfreq.zarr`, `zonal_waves.zarr`)
     highfreq_interval_hours: float = 1.0        # Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (1.0 h = 24x/day; IMERG diurnal & high-freq GW)
     highfreq_include_upper_air: bool = True     # Include selected upper-air altitude slices (T, u, v, w) in `highfreq.zarr`
     highfreq_upper_air_km: str = "10,20,30,50,75"  # Target altitudes [km] for `highfreq.zarr` upper-air slices (jet, CRM lid, stratopause, mesosphere)

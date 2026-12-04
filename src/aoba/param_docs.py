@@ -103,8 +103,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Atmospheric N₂O concentration [ppmv] (default 0.27302 = 1850 piControl; initial value if prognostic).",
     },
     "rad_scheme": {
-        "ja": "放射伝達スキーム選択: four_band(高速4帯) / ckd(標準16帯50g点) / ckd_hd(高精度29帯111g点) / rrtmgp(公式HITRAN 240g点)。",
-        "en": "Radiation scheme selector: 'four_band' (fast), 'ckd' (default 16-band), 'ckd_hd' (29-band), or 'rrtmgp' (HITRAN 240 g-pt).",
+        "ja": "放射伝達スキーム選択: four_band(高速4帯) / ckd(16帯50g点) / ckd_hd(高精度29帯111g点) / rrtmgp(既定: 公式HITRAN 240g点)。",
+        "en": "Radiation scheme selector: 'four_band' (fast), 'ckd' (16-band), 'ckd_hd' (29-band), or 'rrtmgp' (default: HITRAN 240 g-pt).",
     },
     "enable_rad_3d_tica": {
         "ja": "3D 傾斜独立カラム近似 (TICA) の有効化。太陽天頂角に応じ雲を水平シフトし、雲側面散乱・影を近似する。",
@@ -195,40 +195,40 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable embedded-CRM superparameterization (SP). False switches AOBA into standalone global CRM mode.",
     },
     "crm_sfc_tiles": {
-        "ja": "大規模ドメイン CRM（例：RCE_large, crm_nx=64〜128）使用時の 1 セルあたり独立陸面・海氷タイル数 [-]。0 は CRM サブカラムと 1:1 結合（既定）。8 等を指定すると連続ブロック単位で結合し、陸面計算量とメモリを抑えつつパッチ不均一性を維持する。",
-        "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for large-domain CRMs (e.g. RCE_large with crm_nx=64-128). 0 couples 1:1 with crm_ny*crm_nx (default); setting e.g. 8 tiles contiguous CRM blocks to keep land cost bounded while preserving patch heterogeneity.",
+        "ja": "大規模ドメイン CRM（例：crm_nx=32〜128）使用時の 1 セルあたり独立陸面・海氷タイル数 [-]（既定 8）。0 は CRM サブカラムと 1:1 結合。8 等を指定すると連続ブロック単位で結合し、陸面計算量とメモリを抑えつつパッチ不均一性を維持する。",
+        "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for multi-column CRMs (default 8; 0 couples 1:1 with crm_ny*crm_nx). Tiling groups contiguous CRM blocks to keep land cost bounded while preserving patch heterogeneity.",
     },
     "enable_2d_crm_cmt": {
         "ja": "2D カーテン CRM（crm_ny = 1）におけるドメイン平均対流運動量輸送 (CMT) の有効化（既定 false）。false のときは異方性 2D 非静水圧・回転結合による過大な反勾配運動量輸送を抑制し、MYNN 境界層抵抗・渦擾乱・CRM 上端重力波フラックスはそのまま維持する（3D CRM では常に有効）。",
         "en": "Enable domain-mean convective momentum transport (CMT) in 2D curtain CRMs (crm_ny = 1; default false). When false, suppresses spurious anisotropic 2D upgradient momentum transport prior to MYNN PBL mixing while retaining MYNN surface stress drag, internal eddy perturbations, and lid gravity-wave fluxes (always active in full 3D CRMs).",
     },
     "enable_crm_self_distill": {
-        "ja": "オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP）の 2D/3D CRM 代理加速の有効化（既定 false）。一部の教師列のみ本物 CRM を連続実行し、残りを厳密保存則クロージャ付き密行列積 MLP＋周期 2D 空間ヘッド（地表面不均一性の空間配置・植生風・森林ロック対応）でオンライン推論・同時学習する。",
-        "en": "Enable 2D/3D CRM emulation for Online Surrogate Superparameterization (OSSP; default false). Executes the genuine CRM on a rotating + high-uncertainty teacher subset while a conservation-constrained dense-GEMM MLP and periodic 2D spatial head (resolving surface patch clustering, vegetation breezes, and forest-locking) emulate the remaining columns and train online.",
+        "ja": "オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP）の 2D/3D CRM 代理加速の有効化（既定 true）。一部の教師列のみ本物 CRM を連続実行し、残りを厳密保存則クロージャ付き密行列積 MLP＋周期 2D 空間ヘッド（地表面不均一性の空間配置・植生風・森林ロック対応）でオンライン推論・同時学習する。",
+        "en": "Enable 2D/3D CRM emulation for Online Surrogate Superparameterization (OSSP; default true). Executes the genuine CRM on a rotating + high-uncertainty teacher subset while a conservation-constrained dense-GEMM MLP and periodic 2D spatial head (resolving surface patch clustering, vegetation breezes, and forest-locking) emulate the remaining columns and train online.",
     },
     "enable_rad_self_distill": {
-        "ja": "OSSP サブカラム ICA 放射伝達代理モデルの有効化（既定 false）。教師列（CRM 教師と同期）のみ本物 CKD/RRTMGP 放射を解き、残りのサブカラムを厳密列エネルギー保存制約付き代理 MLP で推論しつつ同時学習する（陸面各タイルのアルベド・射出率はそのまま保持）。",
-        "en": "Enable per-subcolumn ICA radiative transfer emulation for Online Surrogate Superparameterization (OSSP; default false). Runs genuine CKD/RRTMGP radiation on teacher columns (synced with CRM teachers) while a column-energy-conserving surrogate MLP emulates the remaining subcolumns online while preserving exact per-tile surface albedo and emissivity.",
+        "ja": "OSSP サブカラム ICA 放射伝達代理モデルの有効化（既定 true）。教師列（CRM 教師と同期）のみ本物 CKD/RRTMGP 放射を解き、残りのサブカラムを厳密列エネルギー保存制約付き代理 MLP で推論しつつ同時学習する（陸面各タイルのアルベド・射出率はそのまま保持）。",
+        "en": "Enable per-subcolumn ICA radiative transfer emulation for Online Surrogate Superparameterization (OSSP; default true). Runs genuine CKD/RRTMGP radiation on teacher columns (synced with CRM teachers) while a column-energy-conserving surrogate MLP emulates the remaining subcolumns online while preserving exact per-tile surface albedo and emissivity.",
     },
     "enable_distill_shadow_diag": {
         "ja": "OSSP 教師セル上の事前更新（prequential）シャドウ評価の有効化（既定 true）。CRM・放射のオンライン学習直前に教師セル上で代理モデルを裏実行し、ホスト大気結合（θ_m・q_n・雲・風・降水・OLR・ASR・Q_rad）および陸面タイル結合（最下層 θ_m0・q_v0・風速・タイル降水・下向き SW/PAR/LW）の物理モデルとの乖離を distill_shadow.csv へ連続記録する（状態や学習軌道には一切影響しない）。",
         "en": "Enable pre-update (prequential) shadow evaluation of OSSP CRM and radiation students on active teacher columns (default true). Evaluates each student strictly before online gradient updates to log physical-vs-surrogate divergence for both Host Atmosphere coupling (theta_m, q_n, cloud, winds, precipitation, OLR, ASR, Q_rad) and Land Surface tile coupling (lowest-layer theta_m0, q_v0, wind speed, tile precipitation, downward SW/PAR/LW) to distill_shadow.csv without affecting model state or training.",
     },
     "crm_distill_stride": {
-        "ja": "OSSP の教師列ストライド [-]。毎ステップ全球の 1/stride の列（既定 13 ≒ 7.7%）のみ本物 2D/3D CRM を実行する。大きいほど高速。",
-        "en": "Teacher sampling stride [-] for OSSP (1 in `stride` columns executes the genuine 2D/3D CRM per step; default 13 ≈ 7.7%). Larger values increase speedup.",
+        "ja": "OSSP の教師列ストライド [-]。毎ステップ全球の 1/stride の列（既定 64）のみ本物 2D/3D CRM を実行する。大きいほど高速。",
+        "en": "Teacher sampling stride [-] for OSSP (1 in `stride` columns executes the genuine 2D/3D CRM per step; default 64). Larger values increase speedup.",
     },
     "crm_distill_warmup_steps": {
         "ja": "OSSP の初期ウォームアップステップ数 [-]。この期間中は本物 CRM でリプレイバッファを充填し代理モデルを初期学習する（既定 24）。",
         "en": "Initial warmup steps [-] for OSSP to populate the GPU replay buffer from the genuine CRM and pre-train the surrogate before activating full surrogate inference (default 24).",
     },
     "crm_distill_dwell_steps": {
-        "ja": "OSSP 教師ローテーション班の連続滞在ステップ数 [-]（既定 12）。48 以上（例：240 ≒ 5日）にすると教師の 50% を全球層化永続アンカー列として固定し、RCE_large の対流自己組織化を長期連続発展させながら学習できる。",
-        "en": "Continuous teacher dwell steps [-] per rotating OSSP cohort (default 12). Values >= 48 (e.g., 240 ≈ 5 days) activate a 50% globally stratified persistent anchor cohort so RCEMIP-class convective self-aggregation matures uninterrupted.",
+        "ja": "OSSP 教師ローテーション班の連続滞在ステップ数 [-]（既定 60）。48 以上（例：60〜240）にすると教師の 50% を全球層化永続アンカー列として固定し、RCE_large の対流自己組織化を長期連続発展させながら学習できる。",
+        "en": "Continuous teacher dwell steps [-] per rotating OSSP cohort (default 60). Values >= 48 (e.g., 60-240) activate a 50% globally stratified persistent anchor cohort so RCEMIP-class convective self-aggregation matures uninterrupted.",
     },
     "crm_distill_hidden_dim": {
-        "ja": "OSSP CRM 代理ネットワーク（純粋密行列積 Residual Column MLP）の隠れ層幅 [-]（既定 192）。増やすと表現力が上がり、減らすと推論が高速化する。",
-        "en": "Hidden layer width [-] of the conservation-constrained dense-GEMM residual column MLP OSSP CRM surrogate (default 192). Larger increases capacity; smaller speeds up inference.",
+        "ja": "OSSP CRM 代理ネットワーク（純粋密行列積 Residual Column MLP）の隠れ層幅 [-]（既定 256）。増やすと表現力が上がり、減らすと推論が高速化する。",
+        "en": "Hidden layer width [-] of the conservation-constrained dense-GEMM residual column MLP OSSP CRM surrogate (default 256). Larger increases capacity; smaller speeds up inference.",
     },
     "crm_distill_replay_size": {
         "ja": "OSSP の GPU 常駐リプレイバッファ容量（保持列数）[-]（既定 65536）。季節・緯度多様性を保持して破滅的忘却を防ぐ。",
@@ -243,8 +243,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Global mineral dust emission scaling factor [kg s² m⁻⁵] controlling bare-soil dust aerosol optical depth.",
     },
     "h_ml_ocean": {
-        "ja": "1.5層エクマン海洋 (`ekman_sw`) 使用時の海洋混合層厚 [m]（既定 50 m）。",
-        "en": "Ocean mixed-layer depth [m] used in the 1.5-layer Ekman ocean mode ('ekman_sw'; default 50 m).",
+        "ja": "1.5層エクマン海洋 (`ekman_sw`) の混合層厚、または 3D OGCM の基準海面混合層厚 [m]（既定 10 m）。",
+        "en": "Ocean mixed-layer thickness [m] for `ekman_sw` or reference surface thickness scale for `ogcm_3d` (default 10 m).",
     },
     "ocean_mode": {
         "ja": "海洋モデル選択: ogcm_3d(3次元多層OGCM・海底地形・塩分・GM90) / ekman_sw(高速1.5層浅水エクマン海洋) / prescribed_sst(AMIP 規定海面水温・海氷境界)。",
@@ -259,16 +259,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Independent fine ocean SCVT glevel [-] (0 = match atmosphere grid; >0 enables fine-ocean coupling).",
     },
     "ocean_nz": {
-        "ja": "3D OGCM の鉛直層数 [-]（既定 18 層、表層〜深海 5000 m）。",
-        "en": "Number of vertical depth layers [-] in the 3D OGCM (default 18 layers spanning surface to abyss).",
+        "ja": "3D OGCM の鉛直層数 [-]（既定 64 層、表層 2 m〜深海 6000 m）。",
+        "en": "Number of vertical depth layers [-] in the 3D OGCM (default 64 layers spanning 2 m top to 6000 m abyss).",
     },
     "ocean_stride": {
-        "ja": "3D OGCM 力学・トレーサー更新の非同期結合間隔 [大気ステップ数]（既定 1＝毎ステップ、2〜3 で大気→海洋フラックスを厳密時間平均して dt_ocn = dt_host × ocean_stride で更新し海洋コストを 1/ocean_stride に削減）。",
-        "en": "Conservative asynchronous 3D OGCM coupling interval [host steps] (default 1; values 2-3 strictly time-average atmosphere-to-ocean heat/water/salt/momentum fluxes and advance the 3D OGCM with dt_ocn = dt_host * ocean_stride).",
+        "ja": "3D OGCM 力学・トレーサー更新の非同期結合間隔 [大気ステップ数]（既定 2。1＝毎ステップ、2〜3 で大気→海洋フラックスを厳密時間平均して dt_ocn = dt_host × ocean_stride で更新し海洋コストを 1/ocean_stride に削減）。",
+        "en": "Conservative asynchronous 3D OGCM coupling interval [host steps] (default 2; 1 runs every step, values 2-3 strictly time-average atmosphere-to-ocean heat/water/salt/momentum fluxes and advance the 3D OGCM with dt_ocn = dt_host * ocean_stride).",
     },
     "ocean_bgc_stride": {
-        "ja": "3D 海洋生物地球化学 (FlexPFT BGC) の厳密 z* 保存サブステップ間隔 [OGCM ステップ数]（既定 1＝毎 OGCM ステップ、2 で連続 2 OGCM ステップの体積輸送・鉛直拡散・PAR を厳密時間平均し初期層厚 h*_old から dt_bgc = 2×dt_ocn で一括更新して BGC 計算量を半減）。",
-        "en": "Exact z*-conservative FlexPFT marine BGC sub-stepping stride [OGCM steps] (default 1; value 2 time-averages 3D transports, vertical diffusivity, and surface PAR/wind across 2 consecutive OGCM steps and advances BGC over dt_bgc = 2 * dt_ocn with exact telescoping layer-thickness continuity).",
+        "ja": "3D 海洋生物地球化学 (FlexPFT BGC) の厳密 z* 保存サブステップ間隔 [OGCM ステップ数]（既定 2。1＝毎 OGCM ステップ、2 で連続 2 OGCM ステップの体積輸送・鉛直拡散・PAR を厳密時間平均し初期層厚 h*_old から dt_bgc = 2×dt_ocn で一括更新して BGC 計算量を半減）。",
+        "en": "Exact z*-conservative FlexPFT marine BGC sub-stepping stride [OGCM steps] (default 2; 1 runs every OGCM step, value 2 time-averages 3D transports, vertical diffusivity, and surface PAR/wind across 2 consecutive OGCM steps and advances BGC over dt_bgc = 2 * dt_ocn with exact telescoping layer-thickness continuity).",
     },
     "enable_seaice_drift": {
         "ja": "風応力・海流による海氷の水平力学移流（漂流）を有効化する。",
@@ -299,8 +299,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Lightning physics scheme selector (diagnostic: fast McCaul 2009 graupel-flux + Price & Rind 1993 cold-cloud-depth proxy; explicit_bulk: SCALE-LT-class 5-species prognostic hydrometeor charge density, Takahashi 1978 temperature–LWC polarity-reversal riming electrification, exact 2D/3D FFT+Thomas Poisson electric potential, Fierro 2013 dielectric breakdown discharge, and explicit IC/CG separation).",
     },
     "enable_red_sprites": {
-        "ja": "対地雷 (CG) 電荷モーメント変化と昼夜 D 層電離圏遮蔽に基づく中間圏レッドスプライト・スプライトハローモデル（Pasko 1997; Luque & Ebert 2009; Ebert 2010; Luque & Gordillo-Vázquez 2012; Sentman 2008：発生率・1PN2赤/2PN2青輝度・終端高度・中間圏 NOₓ）を有効化（既定 false）。",
-        "en": "Enable first-principles mesospheric red sprite & sprite-halo TLE model driven by CG charge moment change and day/night Wait-Spies D-region screening (Pasko 1997; Luque & Ebert 2009; Ebert 2010; Luque & Gordillo-Vázquez 2012; Sentman 2008: prompt/delayed sprite & halo rates, 1PN2 red / 2PN2 blue brightness, stopping altitude, and mesospheric NOₓ; default false).",
+        "ja": "対地雷 (CG) 電荷モーメント変化と昼夜 D 層電離圏遮蔽に基づく中間圏レッドスプライト・スプライトハローモデル（Pasko 1997; Luque & Ebert 2009; Ebert 2010; Luque & Gordillo-Vázquez 2012; Sentman 2008：発生率・1PN2赤/2PN2青輝度・終端高度・中間圏 NOₓ）を有効化（既定 true）。",
+        "en": "Enable first-principles mesospheric red sprite & sprite-halo TLE model driven by CG charge moment change and day/night Wait-Spies D-region screening (Pasko 1997; Luque & Ebert 2009; Ebert 2010; Luque & Gordillo-Vázquez 2012; Sentman 2008: prompt/delayed sprite & halo rates, 1PN2 red / 2PN2 blue brightness, stopping altitude, and mesospheric NOₓ; default true).",
     },
     "enable_fire_veg_feedback": {
         "ja": "SPITFIRE 機構に基づく MAML パッチ山火事（発雷着火・乾燥度・植生燃焼・煙エアロゾル・CO₂ 放出）を有効化。",
@@ -587,8 +587,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.65).",
     },
     "microphysics_scheme": {
-        "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(標準2M KK00) / six_class_2m(6種2M Morrison雨雪霰)。",
-        "en": "Cloud microphysics selector: 'one_moment' (SAM 1M), 'two_moment' (default KK00), or 'six_class_2m' (Morrison 6-class).",
+        "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(2M KK00) / six_class_2m(既定: 6種2M Morrison雨雪霰)。",
+        "en": "Cloud microphysics selector: 'one_moment' (SAM 1M), 'two_moment' (KK00 2M), or 'six_class_2m' (default: Morrison 6-class).",
     },
 
     # =========================================================================
@@ -699,8 +699,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Save mid-year checkpoint `restart_mid.pt` at every month end for lossless interruption recovery.",
     },
     "cmip7_output_enabled": {
-        "ja": "CMIP7 Data Request v1.2 準拠の標準化月平均 Zarr ストリーム出力を有効化（スピンアップ中は false 推奨）。",
-        "en": "Enable CMIP7 Data Request v1.2 standardized monthly Zarr stream (keep false during spin-up).",
+        "ja": "CMIP7 Data Request v1.2 準拠の標準化月平均 Zarr ストリーム出力を有効化（既定 true；スピンアップ負荷を抑える場合は false）。",
+        "en": "Enable CMIP7 Data Request v1.2 standardized monthly Zarr stream (default true; set false to omit during spin-up).",
     },
     "cmip7_include_plev19": {
         "ja": "CMIP7 出力時に 3D 大気変数を標準 19 気圧面 (plev19) へ鉛直補間して出力する。",

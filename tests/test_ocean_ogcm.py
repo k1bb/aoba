@@ -159,9 +159,13 @@ def test_selectable_ocean_modes_cpu_and_mps() -> None:
     for dev in devs:
         for mode in ("ogcm_3d", "ekman_sw"):
             cfg = AOBAConfig(
-                glevel=1, nz=12, z_top=24000.0, crm_nx=4, crm_ny=1,
-                use_earth2014=False, ocean_mode=mode, ocean_nz=8,
-                rad_scheme="ckd", enable_nonoro_gwd=False,
+                glevel=1, nz=12, z_top=24000.0, z_sponge_base=17500.0,
+                crm_nx=4, crm_ny=1, crm_sfc_tiles=0,
+                use_earth2014=False, ocean_mode=mode, ocean_glevel=0, ocean_nz=8,
+                ocean_stride=1, ocean_bgc_stride=1,
+                rad_scheme="ckd", microphysics_scheme="two_moment",
+                enable_crm_self_distill=False, enable_rad_self_distill=False,
+                enable_nonoro_gwd=False,
             )
             m = init_aoba_model(cfg, device=dev)
             if mode == "ogcm_3d":
@@ -490,7 +494,8 @@ def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
     # 2. Ocean coupler subgrid SST relaxation must conserve global water+ice enthalpy
     cfg = AOBAConfig(
         glevel=3, nz=16, ocean_mode="ogcm_3d", ocean_glevel=4, ocean_nz=18,
-        enable_superparam=False, dt_host=1800.0,
+        ocean_stride=1, enable_superparam=False, dt_host=1800.0,
+        enable_crm_self_distill=False, enable_rad_self_distill=False,
     )
     m = init_aoba_model(cfg, device="cpu")
     c = m.ocn_coupler
