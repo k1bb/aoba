@@ -66,10 +66,10 @@ E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) brea
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
 Q_CHARGE_PER_FLASH_C: float = 5.0       # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
-DQ_MAX_TAKAHASHI_C: float = 1.8e-13     # Peak charge separated per rebounding graupel-ice collision (180 fC; Takahashi, 1978; Mansell et al., 2005) [C]
+DQ_MAX_TAKAHASHI_C: float = 2.3e-13     # Peak charge separated per rebounding graupel-ice collision (230 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.0             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 1.8       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 2.2e7        # STP-normalized cloud-droplet concentration charging half-saturation scale (22 cm^-3; Avila et al., 1998; Thornton et al., 2017) [m^-3]
+NC_CHARGE_HALF_M3: float = 3.0e7        # STP-normalized cloud-droplet concentration charging half-saturation scale (30 cm^-3; Avila et al., 1998; Thornton et al., 2017) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -731,7 +731,7 @@ def step_explicit_bulk_lightning_and_lnox(
 # =========================================================================
 
 LIGHTNING_DISTILL_N_FEAT: int = 15
-LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-11  # Scale [flashes m^-2 s^-1] for log1p compression
+LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
 
 
 class LightningSelfDistillNet(nn.Module):
@@ -1266,7 +1266,7 @@ def step_ossp_distilled_lightning(
                 gate_s = conv_gate[s_idx]
                 prec_s = torch.clamp(rain_3d[s_idx] + snow_3d[s_idx], min=0.0)
             p_strike = torch.sigmoid(out_s[:, 0])
-            log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=11.0)
+            log_rate = torch.clamp(F.softplus(out_s[:, 1]), max=9.0)
             f_cg_s = torch.sigmoid(out_s[:, 2])
             ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
             warmup_alpha = min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
@@ -1288,12 +1288,12 @@ def step_ossp_distilled_lightning(
                         has_seen_storm
                         * conv_gate[t_idx]
                         * torch.sigmoid(out_t_chk[:, 0])
-                        * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_chk[:, 1]), max=11.0)))
+                        * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_chk[:, 1]), max=9.0)))
                     )
                 stu_mean_cur = (stu_raw_on_t * mature_f).sum() / mat_sum
                 has_mat = (mature_f.sum() > 0.5).to(torch.float32)
-                # Fast early warmup decaying smoothly to a ~1-day diurnal-cycle EMA (alpha = 0.008)
-                alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 0.008)
+                # Smooth multi-day EMA (alpha = 0.002) after initial fast warmup
+                alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 0.002)
                 alpha_m = min(alpha_base, 0.20) * has_mat
                 distill_state.ema_tea_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * tea_mean_cur)
                 distill_state.ema_stu_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * stu_mean_cur)
@@ -1303,7 +1303,7 @@ def step_ossp_distilled_lightning(
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                         min=0.25,
-                        max=16.0,
+                        max=4.0,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )

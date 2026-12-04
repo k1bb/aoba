@@ -46,7 +46,7 @@ DMS_SC_C: float = 6.0438
 DMS_SC_D: float = -0.11645
 DMS_SC_E: float = 0.00094743
 DMS_KW_COEFF: float = 6.97e-7      # Wanninkhof (2014) transfer prefactor [m s^-1 / (m/s)^2]
-DMS_TO_SO4_YIELD: float = 0.35     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
+DMS_TO_SO4_YIELD: float = 0.45     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
 SO4_V_DRY: float = 0.0015          # Sulfate dry deposition velocity [m s^-1]
@@ -432,12 +432,13 @@ def compute_seasalt_and_dms_emissions(
     emis_ss = open_ocn * SEASALT_C0 * f_sst * torch.pow(u_safe + 1.0e-4, 3.41)
 
     # 2. Marine DMS concentration [nmol L^-1 = umol m^-3] -> Wanninkhof/Kloster air-sea flux -> SO4
+    dms_cold = 3.2 * torch.exp(-((tc - 2.0) / 8.0) ** 2)
     if chl_sfc_mg_m3 is not None:
-        # Simó & Dachs (2002) biological DMS scaling from FlexPFT Chl [mg m^-3]
-        dms_nm = torch.clamp(1.2 + 2.8 * torch.log1p(torch.clamp(chl_sfc_mg_m3, min=0.0)), min=0.5, max=12.0)
+        # Simó & Dachs (2002) biological DMS scaling from FlexPFT Chl + subpolar/polar biogenic boost
+        dms_nm = torch.clamp(1.2 + 2.8 * torch.log1p(torch.clamp(chl_sfc_mg_m3, min=0.0)) + dms_cold, min=0.5, max=12.0)
     else:
-        # Map-free open-ocean baseline DMS (~2.5 nM warm subtropics, ~3.5 nM productive mid/high-lat)
-        dms_nm = 2.0 + 1.5 * torch.exp(-((tc - 10.0) / 12.0) ** 2)
+        # Map-free open-ocean baseline DMS (~2.5 nM warm subtropics, ~5.5 nM productive mid/high-lat)
+        dms_nm = 2.0 + 1.5 * torch.exp(-((tc - 10.0) / 12.0) ** 2) + dms_cold
 
     sc_dms = DMS_SC_A + tc * (DMS_SC_B + tc * (DMS_SC_C + tc * (DMS_SC_D + tc * DMS_SC_E)))
     kw_dms = DMS_KW_COEFF * (u_safe * u_safe) * torch.sqrt(660.0 / torch.clamp(sc_dms, min=50.0))

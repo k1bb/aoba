@@ -665,14 +665,14 @@ Independently prognoses all 6 classes (11 variables) including rain $(q_r, n_r)$
 
 $$
 \begin{aligned}
-C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(1350\left(\frac{\max(\Delta x,\,50)}{50}\right)^{0.875},\ 1350,\ 1.2\times 10^5\right), \\
+C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(1350\left(\frac{\max(\Delta x,\,50)}{50}\right)^{0.915},\ 1350,\ 1.2\times 10^5\right), \\
 k_{\mathrm{auto}} &= C_{\mathrm{KK00,6c}}(\Delta x)\,q_c^{1.47}\,N_c^{-1.79}, \qquad k_{\mathrm{accr}} = 67\,q_r^{1.15}\,q_c^{0.15}, \\
 k_{\mathrm{rime}} &= 0.6\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \\
 k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
+Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 2.1\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 2.7\times 10^{-3}\ \mathrm{s^{-1}}$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
@@ -747,7 +747,7 @@ $$
 
 #### 5.6.2 Explicit Bulk Cloud Electrification & Discharge Scheme (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 1.8\times 10^{-13}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(1.8\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 3.4)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform and marine drizzle charging while isolating convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
+In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 2.3\times 10^{-13}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(1.8\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 3.4)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform and marine drizzle charging while isolating convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
 
 $$
 \begin{aligned}
@@ -758,7 +758,7 @@ N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x
 \end{aligned} \tag{5.19}
 $$
 
-where $\sigma(x) = (1 + e^{-x})^{-1}$ is the logistic gate and $N_{c,\mathrm{STP}} = \rho_0 n_c$ is the STP-normalized cloud-droplet number concentration with half-saturation scale $N_{c,0} = 2.2\times 10^7\ \mathrm{m^{-3}}$ ($22\ \mathrm{cm^{-3}}$ at $\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017). Gravitational sweep-out collision rates $R_{gi}, R_{gs}$ incorporate the scale-aware subgrid updraft-core co-location factor $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ (recovering $C_{\mathrm{clump}} = 1$ at $\Delta x \le 500\ \mathrm{m}$ LES) with rebound fraction $\alpha_{\mathrm{reb}} = 0.90$, generating strict zero-sum charge separation ($\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$) integrated with exact continuous exponential source–decay duration $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ ($\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978), coupled to conservative periodic horizontal donor-cell advection, unconditionally stable implicit vertical advection–sedimentation with terminal fall speeds $v_{t,s}$, melting transfer from graupel/snow to rain above $0^\circ\mathrm{C}$, and dry-air leakage ($\tau_{\mathrm{dry}} = 300\ \mathrm{s}$):
+where $\sigma(x) = (1 + e^{-x})^{-1}$ is the logistic gate and $N_{c,\mathrm{STP}} = \rho_0 n_c$ is the STP-normalized cloud-droplet number concentration with half-saturation scale $N_{c,0} = 3.0\times 10^7\ \mathrm{m^{-3}}$ ($30\ \mathrm{cm^{-3}}$ at $\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017). Gravitational sweep-out collision rates $R_{gi}, R_{gs}$ incorporate the scale-aware subgrid updraft-core co-location factor $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ (recovering $C_{\mathrm{clump}} = 1$ at $\Delta x \le 500\ \mathrm{m}$ LES) with rebound fraction $\alpha_{\mathrm{reb}} = 0.90$, generating strict zero-sum charge separation ($\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$) integrated with exact continuous exponential source–decay duration $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ ($\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978), coupled to conservative periodic horizontal donor-cell advection, unconditionally stable implicit vertical advection–sedimentation with terminal fall speeds $v_{t,s}$, melting transfer from graupel/snow to rain above $0^\circ\mathrm{C}$, and dry-air leakage ($\tau_{\mathrm{dry}} = 300\ \mathrm{s}$):
 
 $$
 \begin{aligned}
@@ -1803,13 +1803,13 @@ where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mat
 
 ### 9.2 Sea-Surface Albedo, Mixed-Layer Heat Budget & Thermodynamic Sea Ice with Leads (`src/aoba/surface.py`)
 
-Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and prognostic bare-ice melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.25]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.80\to 0.27$ and NIR $0.50\to 0.08$, then snow VIS $0.90$ / NIR $0.72$) are:
+Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and prognostic bare-ice melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.18]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.80\to 0.27$ and NIR $0.50\to 0.08$, then snow VIS $0.90$ / NIR $0.72$) are:
 
 $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
-f_i &= \operatorname{clamp}\!\left(\sqrt{\frac{m_{\mathrm{ice}}}{450}},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
-f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{300},\ 0,\ 0.25\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
+f_i &= \operatorname{clamp}\!\left(\sqrt{\frac{m_{\mathrm{ice}}}{350}},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
+f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{300},\ 0,\ 0.18\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
 \end{aligned} \tag{9.1}
 $$
 
@@ -1834,7 +1834,7 @@ E_{\mathrm{basal}} &= \min\!\Big(C_w\max(T_{\mathrm{ml}}^* - T_{f,\mathrm{ocn}},
 \end{aligned} \tag{9.1b}
 $$
 
-where $G_{\mathrm{ow}}^0 = \mathrm{SW}_{\mathrm{abs,ow}} + \mathrm{LW}_\downarrow - \mathrm{LW}_{\uparrow,\mathrm{ow}}^0 - H_{\mathrm{ow}}^0 - L_{v0} E_{\mathrm{ow}}^0 - L_{f0} P_{\mathrm{snow}}$ is the level-$n$ net downward open-water flux, $\partial q_{\mathrm{sat}}/\partial T = q_{\mathrm{sat}}(T_{\mathrm{ml}})\,4302.645 / (T_{\mathrm{ml}} - 29.65)^2$ follows Bolton (1980, Eq. 10), and $T_{\mathrm{ml}}$ updates via Neumaier/Kahan summation of $\Delta T_{\mathrm{ml}}$, converting supercooling below $T_{f,\mathrm{ocn}}$ conservatively into sea-ice formation while rate-limiting basal ice melting by the McPhee (1992) ocean–ice turbulent heat flux $E_{\mathrm{basal}}$ ($C_{H,oi} = 0.006$, $u_{*,o} = \max(u_{*,a}\sqrt{\rho_s/\rho_{\mathrm{sw}}},\ 0.005\ \mathrm{m\ s^{-1}})$).
+where $G_{\mathrm{ow}}^0 = \mathrm{SW}_{\mathrm{abs,ow}} + \mathrm{LW}_\downarrow - \mathrm{LW}_{\uparrow,\mathrm{ow}}^0 - H_{\mathrm{ow}}^0 - L_{v0} E_{\mathrm{ow}}^0 - L_{f0} P_{\mathrm{snow}}$ is the level-$n$ net downward open-water flux, $\partial q_{\mathrm{sat}}/\partial T = q_{\mathrm{sat}}(T_{\mathrm{ml}})\,4302.645 / (T_{\mathrm{ml}} - 29.65)^2$ follows Bolton (1980, Eq. 10), and $T_{\mathrm{ml}}$ updates via Neumaier/Kahan summation of $\Delta T_{\mathrm{ml}}$, converting supercooling below $T_{f,\mathrm{ocn}}$ conservatively into sea-ice formation while rate-limiting basal ice melting by the pack-ice-shielded McPhee (1992) ocean–ice turbulent heat flux $E_{\mathrm{basal}}$ ($C_{H,oi} = 0.0020$, $u_{*,o} = \max((1 - 0.65 f_i)\,u_{*,a}\sqrt{\rho_s/\rho_{\mathrm{sw}}},\ 0.003\ \mathrm{m\ s^{-1}})$).
 
 ### 9.3 Option 1: `ocean_mode = "ekman_sw"` (1.5-Layer Ekman + Shallow-Water Ocean, `src/aoba/ocean_ekman.py`)
 
@@ -1876,7 +1876,7 @@ $$
 
 Hydrostatic pressure gradients integrate nominal layer thicknesses (Pacanowski & Gnanadesikan, 1998) so resting stratified oceans over partial bottom steps produce identically zero spurious pressure-gradient errors.
 
-3. **KPP Boundary Layer, Interior Shear, Abyssal Tidal Mixing & Convective Adjustment**: Following Large, McWilliams & Doney (1994), bulk Richardson number $\mathrm{Ri}_{b,k} < 0.30$ determines boundary-layer depth $h_{\mathrm{BL}}$, cubic shape function $G(\sigma)$, KPP diffusivity $K_{v,\mathrm{KPP}}$, and unstable nonlocal flux $F_{\mathrm{NL}}$ ($C_s = 6.33$). Interior shear mixing $K_{v,\mathrm{shear}}$, Bryan–Lewis background diffusivity $K_{v,\mathrm{bg}}$, and bottom-slope ($|\nabla H|$) / roughness ($\sigma_{\mathrm{topo}}$) internal tidal mixing (St. Laurent et al., 2002; Simmons et al., 2004; $\zeta_{\mathrm{tide}} = 500\ \mathrm{m}$) sum into $K_{v,\mathrm{tot}}$ (elevated to $\kappa_{v,\mathrm{conv}} = 1.0\ \mathrm{m^2\ s^{-1}}$ where $N^2 < 0$, and multiplied by $E_L$ for $z < h_{\mathrm{BL}}$ under wave coupling):
+3. **KPP Boundary Layer, Interior Shear, Abyssal Tidal Mixing & Convective Adjustment**: Following Large, McWilliams & Doney (1994, Eq. 24), bulk Richardson number $\mathrm{Ri}_{b,k} < 0.30$ determines boundary-layer depth $h_{\mathrm{BL}}$ (bounded under stabilizing buoyancy forcing $B_0 > 0$ by $\min(h_{\mathrm{Ek}}, h_{\mathrm{MO}})$ with Monin–Obukhov scale $h_{\mathrm{MO}} = u_{*,o}^3 / (\kappa B_0)$ and wave-breaking floor $h_{\mathrm{wind,min}}$), cubic shape function $G(\sigma)$, KPP diffusivity $K_{v,\mathrm{KPP}}$, and unstable nonlocal flux $F_{\mathrm{NL}}$ ($C_s = 6.33$). Interior shear mixing $K_{v,\mathrm{shear}}$, Bryan–Lewis background diffusivity $K_{v,\mathrm{bg}}$, and bottom-slope ($|\nabla H|$) / roughness ($\sigma_{\mathrm{topo}}$) internal tidal mixing (St. Laurent et al., 2002; Simmons et al., 2004; $\zeta_{\mathrm{tide}} = 500\ \mathrm{m}$) sum into $K_{v,\mathrm{tot}}$ (elevated to $\kappa_{v,\mathrm{conv}} = 1.0\ \mathrm{m^2\ s^{-1}}$ where $N^2 < 0$, and multiplied by $E_L$ for $z < h_{\mathrm{BL}}$ under wave coupling):
 
 $$
 \begin{aligned}
@@ -1931,7 +1931,7 @@ When `ocean_mode = "prescribed_sst"` is selected for AMIP atmosphere-only simula
 
 $$
 \begin{aligned}
-T_{\mathrm{ml}} &= \operatorname{clamp}\!\big(T_{\mathrm{SST}}(t),\ T_{f,\mathrm{ocn}},\ 315\ \mathrm{K}\big), \qquad m_{\mathrm{ice}} = 450\,\big[\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)\big]^2, \\
+T_{\mathrm{ml}} &= \operatorname{clamp}\!\big(T_{\mathrm{SST}}(t),\ T_{f,\mathrm{ocn}},\ 315\ \mathrm{K}\big), \qquad m_{\mathrm{ice}} = 350\,\big[\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)\big]^2, \\
 \mathrm{SWE}_{\mathrm{ice}} &= 25\,\operatorname{clamp}(\mathrm{SIC}(t),\ 0,\ 1)
 \end{aligned} \tag{9.7c}
 $$
@@ -2164,7 +2164,7 @@ $$
 
 ### 10.4 Four Natural Aerosols: Sea Salt, DMS Sulfate, Wildfire BC/OC & BVOC SOA (`src/aoba/aerosols.py`)
 
-Four 3D aerosol tracers ($q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$) advance via SCVT FCT transport and a fused 4-species column GPU kernel. Sea-salt emission $F_{\mathrm{ss}}$ (Jaeglé et al., 2011; Gong, 2003), marine DMS-derived non-sea-salt sulfate $F_{\mathrm{SO_4}}$ (Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; diagnosing $[\mathrm{DMS}]_w$ from FlexPFT chlorophyll with particle-forming yield $Y_{\mathrm{SO_4}} = 0.35$), and forest BVOC-derived secondary organic aerosol $F_{\mathrm{SOA}}$ (Guenther et al., 2012 MEGAN; Hallquist et al., 2009; added to OC) are given below, while wildfire BC and OC are injected directly from SPITFIRE:
+Four 3D aerosol tracers ($q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$) advance via SCVT FCT transport and a fused 4-species column GPU kernel. Sea-salt emission $F_{\mathrm{ss}}$ (Jaeglé et al., 2011; Gong, 2003), marine DMS-derived non-sea-salt sulfate $F_{\mathrm{SO_4}}$ (Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; diagnosing $[\mathrm{DMS}]_w$ from FlexPFT chlorophyll plus a polar/subpolar biogenic enhancement $3.2\exp[-((T_c - 2)/8)^2]$ with particle-forming yield $Y_{\mathrm{SO_4}} = 0.45$), and forest BVOC-derived secondary organic aerosol $F_{\mathrm{SOA}}$ (Guenther et al., 2012 MEGAN; Hallquist et al., 2009; added to OC) are given below, while wildfire BC and OC are injected directly from SPITFIRE:
 
 $$
 \begin{aligned}

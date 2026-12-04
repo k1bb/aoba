@@ -132,13 +132,13 @@ EMISSIVITY_LAND: float = 0.98      # Thermal IR emissivity of vegetated/bare/sno
 EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [-]
 
 # Fractional-lead sea-ice constants (Semtner, 1976; SCALE-RM Sec. 8.6.2 Eq. 8.342; McPhee, 1992)
-MC_SEAICE_CRIT: float = 450.0      # Critical sea-ice mass for 100% ice cover (~0.49 m) [kg m^-2]
+MC_SEAICE_CRIT: float = 350.0      # Critical sea-ice mass for 100% ice cover (~0.38 m) [kg m^-2]
 ALB_SEAICE_VIS: float = 0.80       # Bare sea-ice visible albedo [-] (Semtner, 1976; Ebert & Curry, 1993)
 ALB_SEAICE_NIR: float = 0.50       # Bare sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
-C_H_ICE_OCN: float = 0.006         # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
-U_STAR_ICE_MIN: float = 0.005      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
+C_H_ICE_OCN: float = 0.0020        # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
+U_STAR_ICE_MIN: float = 0.003      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
 TAU_BASEFLOW_S: float = 30.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
 DZ_DEEP_BEDROCK: float = 5.0       # Deep thermal bedrock slab thickness beneath 5-layer soil [m]
@@ -618,7 +618,7 @@ def compute_surface_albedos(
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
     swe_on_ice = torch.clamp(sfc.swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
     f_sn_ice = torch.tanh(swe_on_ice / 15.0)
-    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.25) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.18) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
     bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
     bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
@@ -1982,7 +1982,7 @@ def _ocean_seaice_post_core(
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
     else:
         imp_mult = 1.0
-    fp0 = torch.clamp(f_pond, 0.0, 0.25) if f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp0 = torch.clamp(f_pond, 0.0, 0.18) if f_pond is not None else torch.zeros_like(f_sn_ice)
     bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
     bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
@@ -2056,14 +2056,14 @@ def _ocean_seaice_post_core(
 
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
-    # McPhee (1992) ocean-ice turbulent basal heat flux using oceanic friction velocity u_*,ocn = sqrt(rho_a/rho_sw) u_*,a
+    # McPhee (1992) pack-ice shielded ocean-ice turbulent basal heat flux using u_*,ocn = (1 - 0.65 f_ice) sqrt(rho_a/rho_sw) u_*,a
     if u_star_ocean is not None:
         u_star_ocn = torch.clamp(
-            u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
+            (1.0 - 0.65 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
             min=U_STAR_ICE_MIN,
         )
     else:
-        u_star_ocn = torch.full_like(dt_ml_pos, 0.007)
+        u_star_ocn = torch.full_like(dt_ml_pos, 0.004)
     e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
     m_freeze = e_freeze / C.L_F0
@@ -2114,7 +2114,7 @@ def _ocean_seaice_post_core(
         drain_fac = torch.exp(-max(float(dt), 1.0) / tau_drain)
         f_pond_next = torch.where(
             m_si_next > 1.0e-6,
-            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.25),
+            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.18),
             torch.zeros_like(fp0),
         )
         return res + (f_pond_next,)

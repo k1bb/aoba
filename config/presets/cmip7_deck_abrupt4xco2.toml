@@ -252,10 +252,10 @@ e_ri = 1.0
 e_si = 0.1
 e_gi = 0.1
 qc_autoconv_thresh = 0.001
-qi_aggreg_thresh = 1.8e-05
+qi_aggreg_thresh = 2.1e-05
 rate_autoconv = 0.001
-rate_ice_aggreg = 0.003
-vt_cloud_ice = 1.05
+rate_ice_aggreg = 0.0027
+vt_cloud_ice = 0.92
 cloud_droplet_conc_cm3 = 60.0
 ccn_ocean_base_cm3 = 45.0
 ccn_land_base_cm3 = 140.0
@@ -305,7 +305,7 @@ alb_snow_vis_old = 0.74
 alb_snow_nir_old = 0.48
 emissivity_land = 0.98
 emissivity_ocean = 0.985
-mc_seaice_crit = 450.0
+mc_seaice_crit = 350.0
 alb_seaice_vis = 0.8
 alb_seaice_nir = 0.5
 
@@ -421,7 +421,7 @@ dust_k_abs_lw2 = 150.0
 # --- Interactive Natural Sea-Salt, DMS-SO4, BC/OC & BVOC-SOA Parameters ---
 [aerosols]
 seasalt_c0 = 5e-13
-dms_to_so4_yield = 0.35
+dms_to_so4_yield = 0.45
 mee_ss_550 = 1500.0
 mee_so4_550 = 3800.0
 mee_bc_550 = 10000.0

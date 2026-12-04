@@ -236,9 +236,9 @@ def test_phase_c_physics_and_conservation() -> None:
         sw1_dif_down=torch.zeros(1), sw2_dir_down=torch.zeros(1),
         sw2_dif_down=torch.zeros(1), lw_down=torch.full((1,), 295.0),
         precip_snow=torch.zeros(1), mu0=torch.zeros(1), dt=86400.0,
-        f_pond=torch.tensor([0.24]), return_f_pond=True,
+        f_pond=torch.tensor([0.17]), return_f_pond=True,
     )
-    assert 0.17 < float(ocn_res[-1][0]) < 0.24
+    assert 0.12 < float(ocn_res[-1][0]) < 0.17
 
     # 6. CH4 -> H2O yield 1.6 and isothermal T preservation
     assert math.isclose(CH4_H2O_YIELD, 1.6, rel_tol=1e-6)

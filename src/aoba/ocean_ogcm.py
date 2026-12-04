@@ -691,14 +691,17 @@ def _ogcm_kpp_mixing_core(
     in_bl_contig = torch.cat([wet_c[0:1].to(torch.int32), in_bl_contig[1:]], dim=0)
     h_bl_ri = (h_c * in_bl_contig.to(dtype)).sum(dim=0)
 
-    # Large et al. (1994, Sec. 4) & Danabasoglu et al. (2006) KPP boundary layer:
-    # under stabilizing buoyancy forcing (b0 > 0), cap h_bl by Ekman depth h_ek and enforce
-    # a summer wind-driven wave-breaking floor h_wind_min = min(0.25 * u_* / max(|f|, 7e-5), 20 m)
-    # so 2 m solar skin heating cannot lock summer h_bl at 5 m without eroding winter polar
-    # haloclines (b0 <= 0) or over-deepening the equatorial thermocline.
+    # Large et al. (1994, Sec. 4 & Eq. 24) & Danabasoglu et al. (2006) KPP boundary layer:
+    # under stabilizing buoyancy forcing (b0 > 0), cap h_bl by min(Ekman depth h_ek,
+    # Monin-Obukhov depth h_mo = u_*^3 / (kappa * b0)) and enforce a summer wind-driven
+    # wave-breaking floor h_wind_min = min(0.25 * u_* / max(|f|, 7e-5), 20 m) so 2 m solar
+    # skin heating cannot lock summer h_bl at 5 m while preventing equatorial wind/shear
+    # (where f -> 0 makes h_ek -> 800 m) from eroding the sharp equatorial thermocline.
     h_ek = 0.7 * u_star_o / f_abs
+    h_mo = (u_star_o * u_star_o * u_star_o) / (C.VON_KARMAN * torch.clamp(b0_sfc, min=1.0e-11))
+    h_stab_cap = torch.minimum(h_ek, h_mo)
     h_wind_min = torch.clamp(0.25 * u_star_o / torch.clamp(f_abs, min=7.0e-5), min=0.0, max=20.0)
-    h_bl_stab = torch.maximum(torch.minimum(h_bl_ri, torch.maximum(h_ek, h_c[0])), h_wind_min)
+    h_bl_stab = torch.maximum(torch.minimum(h_bl_ri, torch.maximum(h_stab_cap, h_c[0])), h_wind_min)
     h_bl = torch.where(b0_sfc > 1.0e-11, h_bl_stab, h_bl_ri)
     h_bl = torch.clamp(h_bl, min=h_c[0], max=h_col_safe) * is_ocn_f
 

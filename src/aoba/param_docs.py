@@ -575,12 +575,12 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Orbital acceleration factor [-] for paleoclimate transient runs (e.g., 100 compresses 10 kyr into 100 model yr).",
     },
     "re_liq_um": {
-        "ja": "1 モーメント微物理時（またはフォールバック時）の液雲有効半径 r_e [μm]（既定 12.2 μm）。",
-        "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 12.2 μm).",
+        "ja": "1 モーメント微物理時（またはフォールバック時）の液雲有効半径 r_e [μm]（既定 12.4 μm）。",
+        "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 12.4 μm).",
     },
     "re_ice_um": {
-        "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 72.0 μm）。",
-        "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 72.0 μm).",
+        "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 70.0 μm）。",
+        "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 70.0 μm).",
     },
     "cloud_sw_inhomog": {
         "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.65）。小さいほど雲アルベド低下。",
@@ -889,20 +889,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.8×10⁻⁵）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.8e-5).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（2.1×10⁻⁵）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (2.1e-5).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",
         "en": "1M cloud-to-rain autoconversion rate constant [s⁻¹] (1e-3).",
     },
     "rate_ice_aggreg": {
-        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（3.0×10⁻³）。",
-        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (3.0e-3).",
+        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（2.7×10⁻³）。",
+        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (2.7e-3).",
     },
     "vt_cloud_ice": {
-        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 1.05; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
-        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (1.05; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
+        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.92; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
+        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.92; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
     },
     "cloud_droplet_conc_cm3": {
         "ja": "1M/参照雲粒数濃度 N_c [cm⁻³]（既定 60）。2M ではエアロゾルから動的予報される。",
@@ -970,7 +970,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "alb_snow_nir_old": {"ja": "経年雪の近赤外域アルベド下限 [-]（0.48）。", "en": "Aged snow near-infrared albedo floor [-] (0.48)."},
     "emissivity_land": {"ja": "陸面・植生・積雪の熱赤外射出率 ε_land [-]（0.98）。", "en": "Longwave thermal emissivity of land surfaces [-] (0.98)."},
     "emissivity_ocean": {"ja": "開水面の熱赤外射出率 ε_ocn [-]（0.985）。", "en": "Longwave thermal emissivity of open ocean [-] (0.985)."},
-    "mc_seaice_crit": {"ja": "海氷被覆率が飽和へ近づく臨界海氷質量 [kg m⁻²]（450.0 ≈ 氷厚 0.5 m）。", "en": "Characteristic sea-ice mass [kg m⁻²] (450.0 ≈ 0.5 m) for subgrid sea-ice fraction/lead closure."},
+    "mc_seaice_crit": {"ja": "海氷被覆率が飽和へ近づく臨界海氷質量 [kg m⁻²]（350.0 ≈ 氷厚 0.38 m）。", "en": "Characteristic sea-ice mass [kg m⁻²] (350.0 ≈ 0.38 m) for subgrid sea-ice fraction/lead closure."},
     "alb_seaice_vis": {"ja": "裸海氷の可視域アルベド [-]（0.80）。", "en": "Bare sea-ice visible-band albedo [-] (0.80)."},
     "alb_seaice_nir": {"ja": "裸海氷の近赤外域アルベド [-]（0.50）。", "en": "Bare sea-ice near-infrared albedo [-] (0.50)."},
 
@@ -1099,7 +1099,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # [aerosols] (10)
     # =========================================================================
     "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（2.5×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (2.5e-13)."},
-    "dms_to_so4_yield": {"ja": "海洋 DMS 酸化から非海塩硫酸塩 (nss-SO₄) へのモル変換収率 [-]（0.75）。", "en": "Molar conversion yield [-] (0.75) from marine DMS oxidation to nss-sulfate aerosol."},
+    "dms_to_so4_yield": {"ja": "海洋 DMS 酸化から非海塩硫酸塩 (nss-SO₄) へのモル変換収率 [-]（0.45）。", "en": "Molar conversion yield [-] (0.45) from marine DMS oxidation to nss-sulfate aerosol."},
     "mee_ss_550": {"ja": "乾燥海塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（1500.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (1500.0) for sea-salt aerosol."},
     "mee_so4_550": {"ja": "乾燥硫酸塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（3800.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3800.0) for sulfate aerosol."},
     "mee_bc_550": {"ja": "黒色炭素 (BC) エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（10000.0）。", "en": "550 nm mass extinction efficiency [m² kg⁻¹] (10000.0) for black carbon aerosol."},

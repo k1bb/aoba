@@ -2026,7 +2026,7 @@ kernel void surface_albedos_col(
         float ocn_dif = 0.06f;
         float swe_on_ice = max(swe_seaice[col], 0.0f) / max(f_ice, 1.0e-3f);
         float f_sn_ice = tanh(swe_on_ice / 15.0f);
-        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.25f) : 0.0f;
+        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.18f) : 0.0f;
         float bare_vis = (1.0f - fp) * ALB_SI_V + fp * 0.27f;
         float bare_nir = (1.0f - fp) * ALB_SI_N + fp * 0.08f;
         float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * ALB_SN_VN) * (1.0f - d_frac);
@@ -5154,8 +5154,10 @@ kernel void ogcm_kpp_vdiff_col(
     float h_bl = h_bl_ri;
     if (b0 > 1.0e-11f) {
         float h_ek = 0.7f * ustar / f_abs[c];
+        float h_mo = (ustar * ustar * ustar) / (0.4f * max(b0, 1.0e-11f));
+        float h_stab_cap = min(h_ek, h_mo);
         float h_wind_min = min(0.25f * ustar / max(f_abs[c], 7.0e-5f), 20.0f);
-        h_bl = max(min(h_bl_ri, max(h_ek, h0)), h_wind_min);
+        h_bl = max(min(h_bl_ri, max(h_stab_cap, h0)), h_wind_min);
     }
     h_bl = clamp(h_bl, h0, h_col_safe[c]);
     h_bl_out[c] = h_bl;
@@ -6322,7 +6324,7 @@ kernel void surface_ocean_seaice_post_col(
     float sig       = f_p0.z;
     float t_frz     = f_p0.w;
     float t_frz_ocn = has_sal ? clamp(t_frz - 0.054f * clamp(aux_2_in[i], 0.0f, 60.0f), 268.0f, t_frz) : f_p1.x;
-    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.25f) : 0.0f;
+    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.18f) : 0.0f;
     float l_v0      = f_p1.y;
     float l_s0      = f_p1.z;
     float l_f0      = f_p1.w;
@@ -6486,7 +6488,7 @@ kernel void surface_ocean_seaice_post_col(
 
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
     float dt_ml_pos = max(t_ml_prov - t_frz_ocn, 0.0f);
-    float u_star_ocn = has_ustar ? max(aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), 0.005f) : 0.007f;
+    float u_star_ocn = has_ustar ? max((1.0f - 0.65f * f_ice) * aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), 0.003f) : 0.004f;
     float e_basal_cap = dt * f_ice * rho_sw * cp_sw * c_h_oi * u_star_ocn * dt_ml_pos;
     float e_basal_melt = min(cw_ml * dt_ml_pos, e_basal_cap);
     float m_freeze = e_freeze / l_f0;
@@ -6539,7 +6541,7 @@ kernel void surface_ocean_seaice_post_col(
     float df_melt = melt_ice_kg / 300.0f;
     float tau_drain = (t_si_new < (t_frz - 1.5f)) ? (3.0f * 86400.0f) : (6.0f * 86400.0f);
     float drain_fac = exp(-max(dt, 1.0f) / tau_drain);
-    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.25f) : 0.0f;
+    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.18f) : 0.0f;
     ocn_out[12u * N + i] = fp_next;
 }
 

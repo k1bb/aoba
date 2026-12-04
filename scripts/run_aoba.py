@@ -3425,7 +3425,9 @@ def main() -> None:
             model.crm_distill = None
         if getattr(model, "rad_distill", None) is not None:
             model.rad_distill = None
-        print("  [--reset-ossp] Cleared CRM/Rad OSSP student weights for clean warmup on current closure.", flush=True)
+        if getattr(model, "lightning_distill", None) is not None:
+            model.lightning_distill = None
+        print("  [--reset-ossp] Cleared CRM/Rad/Lightning OSSP student weights for clean warmup on current closure.", flush=True)
 
     # Automatic spin-up tuning & provenance history log (`tuning_history.jsonl` + `tuning_history.md`)
     applied_cfg_snapshot = _record_tuning_history(
