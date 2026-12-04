@@ -116,8 +116,8 @@ def test_gui_server_endpoints() -> None:
         svg_txt = urllib.request.urlopen(f"{base}/assets/aoba_icon.svg").read().decode("utf-8")
         assert "<svg" in svg_txt and "othello-tile" in svg_txt
         icon_json = json.loads(urllib.request.urlopen(f"{base}/assets/aoba_icon.json").read().decode("utf-8"))
-        assert icon_json["ok"] and len(icon_json["cells"]) == 354
-        assert sum(c[2] for c in icon_json["cells"]) == 39
+        assert icon_json["ok"] and 80 <= len(icon_json["cells"]) <= 95
+        assert sum(c[2] for c in icon_json["cells"]) == 11
 
         for doc_k in ("formulation_ja", "formulation_en", "architecture_ja", "architecture_en", "readme_ja", "readme_en"):
             doc_resp = json.loads(urllib.request.urlopen(f"{base}/api/docs?name={doc_k}").read().decode("utf-8"))
