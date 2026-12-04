@@ -11,6 +11,7 @@ from typing import Any
 import torch
 
 from aoba import constants as C
+from aoba.runtime import clear_cuda_graph_cache, resolve_device_index
 
 
 AC_GRID_METAL_SHADER_SRC = """
@@ -2141,7 +2142,7 @@ def get_ogcm_bc_gpu_vert_wet_cache(
     ext: dict[str, Any],
     wet_ef: torch.Tensor,
 ) -> dict[str, Any]:
-    """Build & cache static `vert_kind` (uint8) and normalized `t_coast_unit` per wet mask."""
+    """Build & cache address-stable `vert_kind` (uint8) and `t_coast_unit` per device/shape."""
     wet_c = wet_ef.contiguous()
     nzo = int(wet_c.shape[0])
     ne = int(wet_c.shape[1])
@@ -2153,11 +2154,23 @@ def get_ogcm_bc_gpu_vert_wet_cache(
     if (
         cached is not None
         and cached["device"] == dev
-        and cached["wet_ptr"] == w_ptr
-        and cached["wet_ver"] == w_ver
         and cached["shape"] == (nzo, nv, ne)
     ):
+        if cached["wet_ptr"] == w_ptr and cached["wet_ver"] == w_ver:
+            return cached
+        # Update static buffers in place so captured CUDA Graphs never suffer dangling pointers
+        t256, gs = _launch_1d_256(nzo * nv)
+        lib.ogcm_bc_build_vert_wet_cache(
+            wet_c, ext["eov"], ext["n_tan_ve"],
+            cached["vert_kind"], cached["t_coast_unit"],
+            [nzo, nv, ne, 0],
+            threads=t256, group_size=gs,
+        )
+        cached["wet_ptr"] = w_ptr
+        cached["wet_ver"] = w_ver
         return cached
+    if cached is not None and dev.type == "cuda":
+        clear_cuda_graph_cache(resolve_device_index(dev))
     vert_kind = torch.empty((nzo, nv), device=dev, dtype=torch.uint8)
     t_coast_u = torch.empty((3, nzo, nv), device=dev, dtype=torch.float32)
     t256, gs = _launch_1d_256(nzo * nv)
@@ -2171,7 +2184,6 @@ def get_ogcm_bc_gpu_vert_wet_cache(
         "device": dev,
         "wet_ptr": w_ptr,
         "wet_ver": w_ver,
-        "wet_obj": wet_c,
         "shape": (nzo, nv, ne),
         "vert_kind": vert_kind,
         "t_coast_unit": t_coast_u,
@@ -2181,7 +2193,7 @@ def get_ogcm_bc_gpu_vert_wet_cache(
 
 
 def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> dict[str, Any]:
-    key = (dev.type, dev.index or 0, nzo, nc, ne, nv)
+    key = (dev.type, resolve_device_index(dev), nzo, nc, ne, nv)
     ws = _OGCM_BC_WS_CACHE.get(key)
     if ws is None:
         ws = {
@@ -2283,7 +2295,7 @@ def run_ogcm_reconstruct_vert_metal(
     t256, gs = _launch_1d_256(nzo * nv)
     lib.ogcm_reconstruct_vert_xyz(
         u_edge.contiguous(),
-        vw["wet_obj"],
+        wet_ef.contiguous(),
         vw["vert_kind"],
         base_c,
         ext["eov"],
@@ -2313,15 +2325,16 @@ def run_ogcm_bgrid_biharm_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
+    wet_e_c = wet_ef.contiguous()
     t256, gs = _launch_1d_256(nzo * nv)
     lib.ogcm_bgrid_tan_lap2_vert(
-        u_vert_xyz.contiguous(), vw["wet_obj"], vw["vert_kind"], vw["t_coast_unit"],
+        u_vert_xyz.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lamb_dummy"], ws["lap2"],
         [nzo, nv, ne, 0], [float(dc2), 0.0, 0.0, 0.0],
         threads=t256, group_size=gs,
     )
     lib.ogcm_bgrid_tan_lap2_vert(
-        ws["lap2"], vw["wet_obj"], vw["vert_kind"], vw["t_coast_unit"],
+        ws["lap2"], wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lap2"], ws["visc"],
         [nzo, nv, ne, 1], [float(dc2), float(a_h_b_nd), float(nu_4_b_nd), 0.0],
         threads=t256, group_size=gs,
@@ -2385,10 +2398,11 @@ def run_ogcm_bgrid_f_fixed_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_0.device, nzo, nc, ne, nv)
+    wet_e_c = wet_ef.contiguous()
     inv_rho = float(1.0 / C.RHO_SEAWATER)
     te256, gs = _launch_1d_256(nzo * ne)
     lib.ogcm_bgrid_pgf_force_edge(
-        p_bern.contiguous(), tau_n_e.contiguous(), tau_w_over_h_e.contiguous(), vw["wet_obj"],
+        p_bern.contiguous(), tau_n_e.contiguous(), tau_w_over_h_e.contiguous(), wet_e_c,
         ext["c0"], ext["c1"], ext["inv_dc_e"],
         ws["pgf_e"], ws["force_e"],
         [nzo, nc, ne, 0], [inv_rho, 0.0, 0.0, 0.0],
@@ -2397,7 +2411,7 @@ def run_ogcm_bgrid_f_fixed_metal(
     tv256, _ = _launch_1d_256(nzo * nv)
     lib.ogcm_bgrid_f_fixed_vert(
         u_vert_0.contiguous(), ws["force_e"], visc_v.contiguous(), w_vel.contiguous(),
-        h_v_safe.contiguous(), vw["wet_obj"], vw["vert_kind"], vw["t_coast_unit"],
+        h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         wet_int_vf.contiguous(), ext["eov"], ext["cov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
         ws["f_fixed_v"],
         [nzo, nv, ne, nc], [float(dt), 0.0, 0.0, 0.0],
@@ -2433,7 +2447,7 @@ def run_ogcm_bgrid_rk3_stage_metal(
     t256, gs = _launch_1d_256(nzo * nv)
     lib.ogcm_bgrid_rk3_stage_vert(
         u_vert_0.contiguous(), u_s_c, u_edge_s.contiguous(),
-        f_fixed_v.contiguous(), is_bot_vf.contiguous(), vw["wet_obj"],
+        f_fixed_v.contiguous(), is_bot_vf.contiguous(), wet_ef.contiguous(),
         vw["vert_kind"], vw["t_coast_unit"],
         ext["eov"], ext["esv_dc"], ext["inv_area_v"], ext["f_vert"],
         ext["r_vert"], ext["n_tan_ve"], ext["vert_recon"],
@@ -2498,7 +2512,7 @@ def run_ogcm_bc_helmholtz_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_c_star.device, nzo, nc, ne, nv)
-    wet_e_c = vw["wet_obj"]
+    wet_e_c = wet_ef.contiguous()
     wet_c_c = wet_cf.contiguous()
     uc_c = u_c_star.contiguous()
     ub_c = u_b2c.contiguous()

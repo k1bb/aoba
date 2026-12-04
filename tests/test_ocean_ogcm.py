@@ -732,6 +732,49 @@ def test_ogcm_bc_helmholtz_checkerboard_contraction() -> None:
     assert float(u_c_out.norm().item()) < float(u_c_in.norm().item())
 
 
+def test_ogcm_bc_vert_wet_cache_address_stability_and_noop_ensure() -> None:
+    """Verify `ensure_ogcm_grid_state` is an O(1) no-op in steady state and
+    `get_ogcm_bc_gpu_vert_wet_cache` preserves buffer pointers across `wet_ef` instances.
+    """
+    from aoba.kernels import _get_gpu_lib, _get_scvt_mesh_cache, get_active_gpu_backend
+    from aoba.kernels_ac_grid import get_ogcm_bc_gpu_mesh_ext, get_ogcm_bc_gpu_vert_wet_cache
+    from aoba.ocean_bc_grid import ensure_ogcm_grid_state
+
+    mesh = build_scvt_mesh(glevel=2, device="cpu")
+    sfc = init_surface_state(mesh.surf_type, t_init=290.0, h_ml_ocean=30.0)
+    og_c = init_ogcm_state(sfc, mesh, nz_ocn=4, grid_mode="c")
+    assert og_c.u_vert_xyz is None
+    ensure_ogcm_grid_state(mesh, og_c, "bc")
+    assert og_c.grid_mode == "bc" and og_c.u_vert_xyz is not None
+    ptr_first = og_c.u_vert_xyz.data_ptr()
+    ensure_ogcm_grid_state(mesh, og_c, "bc")
+    assert og_c.u_vert_xyz.data_ptr() == ptr_first
+
+    backend = get_active_gpu_backend("mps" if torch.backends.mps.is_available() else "cpu")
+    if backend in ("mps", "cuda"):
+        dev = torch.device(backend)
+        mesh_g = build_scvt_mesh(glevel=2, device=dev)
+        sfc_g = init_surface_state(mesh_g.surf_type, t_init=290.0, h_ml_ocean=30.0)
+        og_g = init_ogcm_state(sfc_g, mesh_g, nz_ocn=4, grid_mode="bc")
+        assert og_g.u_vert_xyz is not None
+        g_ptr0 = og_g.u_vert_xyz.data_ptr()
+        ensure_ogcm_grid_state(mesh_g, og_g, "bc")
+        assert og_g.u_vert_xyz.data_ptr() == g_ptr0
+
+        lib = _get_gpu_lib(dev)
+        assert lib is not None
+        mc = _get_scvt_mesh_cache(mesh_g)
+        ext = get_ogcm_bc_gpu_mesh_ext(mesh_g, mc)
+        wet_a = og_g.wet_e.to(torch.float32).contiguous()
+        wet_b = wet_a.clone()
+        assert wet_a.data_ptr() != wet_b.data_ptr()
+        vw_a = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh_g, mc, ext, wet_a)
+        vk_ptr, tc_ptr = vw_a["vert_kind"].data_ptr(), vw_a["t_coast_unit"].data_ptr()
+        vw_b = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh_g, mc, ext, wet_b)
+        assert vw_b["vert_kind"].data_ptr() == vk_ptr
+        assert vw_b["t_coast_unit"].data_ptr() == tc_ptr
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

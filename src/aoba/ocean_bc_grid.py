@@ -319,22 +319,38 @@ def ensure_ogcm_grid_state(
     mesh: SCVTMesh,
     ogcm: "OceanOGCMState",
     mode: str | None = None,
+    *,
+    force_project: bool = False,
 ) -> str:
     """Ensure `ogcm.grid_mode` and `ogcm.u_vert_xyz` match the active mode (`'c'`, `'b'`, `'bc'`)."""
+    prev_mode = getattr(ogcm, "grid_mode", None)
     eff_mode = normalize_ocean_grid_mode(mode if mode is not None else getattr(ogcm, "grid_mode", "c"))
     ogcm.grid_mode = eff_mode
     if eff_mode in ("b", "bc"):
-        wet_ef = ogcm.wet_e.to(ogcm.u_edge.dtype)
         u_v = getattr(ogcm, "u_vert_xyz", None)
         expected_shape = (3, int(ogcm.u_edge.shape[0]), int(mesh.n_verts))
+        valid_u_v = (
+            u_v is not None
+            and tuple(u_v.shape) == expected_shape
+            and u_v.device == ogcm.u_edge.device
+            and u_v.dtype == ogcm.u_edge.dtype
+        )
+        if valid_u_v and prev_mode == eff_mode and not force_project:
+            return eff_mode
+        sc = getattr(ogcm, "_static_cache", None)
+        cached_wet = sc.get("wet_ef") if isinstance(sc, dict) else None
         if (
-            u_v is None
-            or tuple(u_v.shape) != expected_shape
-            or u_v.device != ogcm.u_edge.device
-            or u_v.dtype != ogcm.u_edge.dtype
+            isinstance(cached_wet, torch.Tensor)
+            and cached_wet.device == ogcm.u_edge.device
+            and cached_wet.dtype == ogcm.u_edge.dtype
         ):
+            wet_ef = cached_wet
+        else:
+            wet_ef = ogcm.wet_e.to(ogcm.u_edge.dtype)
+        if not valid_u_v:
             ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, ogcm.u_edge, wet_ef)
         else:
+            assert u_v is not None
             ogcm.u_vert_xyz = _clamp_vert_speed(project_vert_tangent_xyz(mesh, u_v, wet_ef))
     else:
         ogcm.u_vert_xyz = None
@@ -871,9 +887,10 @@ def sync_ogcm_post_barotropic_vert_velocity(
         ws = _get_ogcm_bc_ws(u_cand_v.device, nzo, nc, ne, nv)
         uv_ref = u_vert_star.contiguous()
         u_v_out = ws["u_v_fin_b"] if uv_ref.data_ptr() == ws["u_v_fin_a"].data_ptr() else ws["u_v_fin_a"]
+        wet_c = wet_ef.contiguous()
         t256, gs = _launch_1d_256(nzo * nv)
         lib.ogcm_bc_finalize_vert(
-            u_cand_v, u_cand_e.contiguous(), (u_new * wet_ef).contiguous(), vw["wet_obj"],
+            u_cand_v, u_cand_e.contiguous(), (u_new * wet_c).contiguous(), wet_c,
             vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
             u_v_out, [nzo, nv, ne, 0], [0.0, float(OGCM_U_VERT_MAX), 0.0, 0.0],
             threads=t256, group_size=gs,

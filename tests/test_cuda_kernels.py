@@ -53,6 +53,7 @@ class _HostCUDACallable:
         "f32x2_const_ptr", "f32x2_ptr",
         "f32x4_const_ptr", "f32x4_ptr",
         "i32_const_ptr", "u32_const_ptr",
+        "u8_const_ptr", "u8_ptr",
     )
 
     def __init__(self, c_fn: Any, spec: KernelSpec) -> None:
@@ -90,7 +91,7 @@ class _HostCUDACallable:
             if p.kind in self._PTR_KINDS:
                 t: torch.Tensor = a
                 if not t.is_contiguous():
-                    assert p.kind not in ("f32_ptr", "f32x2_ptr", "f32x4_ptr"), (
+                    assert p.kind not in ("f32_ptr", "f32x2_ptr", "f32x4_ptr", "u8_ptr"), (
                         f"Non-contiguous output buffer {p.name} ({p.kind}) in {self._spec.name}"
                     )
                     t = t.contiguous()
