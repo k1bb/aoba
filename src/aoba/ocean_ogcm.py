@@ -2049,7 +2049,9 @@ def step_ogcm_voronoi(
             res.extend([ogcm_v.eta_eustatic_m_t, ogcm_v.eta_eustatic_comp_t, ogcm_v.swe_seaice_prev])
             return res
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(
+            g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False, pool_tag="ocean",
+        )
         ogcm.temp.copy_(out[0])
         ogcm.sal.copy_(out[1])
         ogcm.t_comp.copy_(out[2])

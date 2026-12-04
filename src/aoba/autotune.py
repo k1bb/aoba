@@ -689,6 +689,7 @@ def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dic
         "ossp_amp_dtype": selected_amp,
         "allow_tf32": bool(dev.type == "cuda"),
         "enable_cuda_graph": bool(dev.type == "cuda"),
+        "enable_cuda_streams": bool(dev.type == "cuda"),
         "enable_torch_compile": bool(dev.type == "cuda"),
         "chunk_mem_frac": chunk_mem_frac,
     }
@@ -726,6 +727,7 @@ def run_autotune(
         "ossp_amp_dtype": "bf16" if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else "fp32",
         "allow_tf32": bool(dev.type == "cuda"),
         "enable_cuda_graph": bool(dev.type == "cuda"),
+        "enable_cuda_streams": bool(dev.type == "cuda"),
         "enable_torch_compile": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_48": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_64": bool(dev.type == "cuda"),
