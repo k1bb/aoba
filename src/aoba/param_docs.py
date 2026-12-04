@@ -319,8 +319,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable Hallberg (2013) scale-aware tapering of Gent–McWilliams eddy diffusivity for eddy-permitting ocean grids.",
     },
     "enable_ogcm_scale_aware_redi": {
-        "ja": "Redi 等密度面トレーサ拡散係数 K_Redi に GM と同じ Hallberg (2013) 解像度因子 R(L_d/Δx) を乗じ、変形半径が解像される赤道・中緯度で K_Redi を自動縮小する（無効時は全域一定の K_Redi）。",
-        "en": "Apply the same Hallberg (2013) resolution factor R(L_d/dx) used by GM to the Redi isopycnal diffusivity so K_Redi shrinks automatically where the deformation radius is resolved (equator, mid-latitudes); when off, K_Redi is uniform.",
+        "ja": "Redi 等密度面トレーサ拡散係数 K_Redi に GM と同じ Hallberg (2013) 解像度因子 R(L_d/Δx) を乗じ、変形半径が解像される赤道・中緯度で K_Redi を自動縮小する（既定: 有効）。",
+        "en": "Apply the same Hallberg (2013) resolution factor R(L_d/dx) used by GM to the Redi isopycnal diffusivity so K_Redi shrinks automatically where the deformation radius is resolved (default: enabled).",
     },
     "enable_ogcm_submeso": {
         "ja": "海洋混合層内の前線サブメソスケール再成層パラメタリゼーション (Fox-Kemper et al., 2008) を有効化。",
@@ -579,12 +579,12 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 12.4 μm).",
     },
     "re_ice_um": {
-        "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 70.0 μm）。",
-        "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 70.0 μm).",
+        "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 75.0 μm）。",
+        "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 75.0 μm).",
     },
     "cloud_sw_inhomog": {
-        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.65）。小さいほど雲アルベド低下。",
-        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.65).",
+        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.60）。小さいほど雲アルベド低下。",
+        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.60).",
     },
     "microphysics_scheme": {
         "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(2M KK00) / six_class_2m(既定: 6種2M Morrison雨雪霰)。",
@@ -889,20 +889,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（2.1×10⁻⁵）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (2.1e-5).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.8×10⁻⁵）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.8e-5).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",
         "en": "1M cloud-to-rain autoconversion rate constant [s⁻¹] (1e-3).",
     },
     "rate_ice_aggreg": {
-        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（2.7×10⁻³）。",
-        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (2.7e-3).",
+        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（3.0×10⁻³）。",
+        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (3.0e-3).",
     },
     "vt_cloud_ice": {
-        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.92; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
-        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.92; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
+        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 1.05; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
+        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (1.05; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
     },
     "cloud_droplet_conc_cm3": {
         "ja": "1M/参照雲粒数濃度 N_c [cm⁻³]（既定 60）。2M ではエアロゾルから動的予報される。",

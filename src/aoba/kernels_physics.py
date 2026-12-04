@@ -12263,7 +12263,7 @@ def run_surface_ocean_seaice_post_metal(
     f_pond: torch.Tensor | None = None,
     return_f_pond: bool = False,
     u_star_ocean: torch.Tensor | None = None,
-    c_h_ice_ocn: float = 0.006,
+    c_h_ice_ocn: float = 0.0014,
 ) -> tuple[torch.Tensor, ...]:
     orig_shape = t_ocean_ml.shape
     n_tot = int(t_ocean_ml.numel())

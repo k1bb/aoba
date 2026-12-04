@@ -48,7 +48,7 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (27400) -> 4 km CRM (48200).
-KK00_6C_SCALE_EXP: float = 0.915
+KK00_6C_SCALE_EXP: float = 0.960
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
@@ -310,7 +310,7 @@ def step_microphysics_six_class_2m(
     nc_cur = torch.where(qc > 1.0e-7, torch.clamp(0.5 * torch.clamp(n_c, min=0.0) + 0.5 * nc_target, min=nc_min, max=nc_max), torch.zeros_like(qc))
 
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
-    inp_fac = 1.0 + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
+    inp_fac = (1.0 - 0.80 * is_ocn) + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     if inp_bc_sub is not None:
         inp_fac = inp_fac + torch.clamp(inp_bc_sub, 0.0, 2.0)
     ni_target = torch.where(
@@ -442,7 +442,7 @@ def step_microphysics_six_class_2m(
     wb_dep_den = 1.0 + (C.L_S0 * C.L_S0 * q_sat_i) / (C.CP_D * C.R_V * (t_wb_safe * t_wb_safe))
     k_wbf = torch.where(
         (temp < C.T_FREEZE) & (qi > 1.0e-8) & (sup_i > 0.0),
-        0.008 * torch.pow(torch.clamp(qi, min=1.0e-8), 0.33333334) * (sup_i / q_sat_i),
+        0.004 * torch.pow(torch.clamp(qi, min=1.0e-8), 0.33333334) * (sup_i / q_sat_i),
         torch.zeros_like(qi),
     )
     dq_wbf = (-torch.expm1(-torch.clamp(k_wbf * dt, max=5.0))) * (sup_i / wb_dep_den)

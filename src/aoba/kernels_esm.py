@@ -1764,7 +1764,7 @@ kernel void microphysics_6class_col(
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
             float t_sub = clamp(T_FREEZE - temp, 0.0f, 40.0f);
-            float inp_fac = 1.0f + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
+            float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
             float ni_tgt = clamp(5.0f * exp(0.304f * t_sub) * inp_fac * inv_rd_safe, ni_min, ni_max);
             ni_cur = clamp(0.5f * max(n_i[idx], 0.0f) + 0.5f * ni_tgt, ni_min, ni_max);
         }
@@ -1900,7 +1900,7 @@ kernel void microphysics_6class_col(
         // 3f. WBF ice vapor deposition
         if (temp < T_FREEZE && qi > 1.0e-8f && qv > q_sat_i) {
             float sup_i = qv - q_sat_i;
-            float k_wbf = 0.008f * pow(max(qi, 1.0e-8f), 0.33333334f) * (sup_i / max(q_sat_i, 1.0e-6f));
+            float k_wbf = 0.004f * pow(max(qi, 1.0e-8f), 0.33333334f) * (sup_i / max(q_sat_i, 1.0e-6f));
             float dq_wbf = (-esm_expm1(-min(k_wbf * dt, 5.0f))) * (sup_i / wb_den_i);
             qv -= dq_wbf;
             qi += dq_wbf;
@@ -2953,9 +2953,9 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 3.0e7f;
+                float x_nc = nc_stp / 4.5e7f;
                 float x_nc3 = x_nc * x_nc * x_nc;
-                f_drop = clamp((3.2f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.2f);
+                f_drop = clamp((8.0f * x_nc3) / (1.0f + x_nc3), 0.0f, 8.0f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
