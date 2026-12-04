@@ -23,18 +23,19 @@ GM90/Redi/submeso closures, and Zalesak FCT tracer transport, with full single-s
 3. ``"bc"`` — **Helmholtz-Coupled B–C Grid Scheme** (`Adcroft, Hill, & Marshall, 1999`; `Randall, 1994`;
    `Danilov, 2012`; `Maass et al., 2026`) combining prognostic C-grid ``u_edge [N_zo, N_edges]`` and
    dual-vertex B-grid ``u_vert_xyz [3, N_zo, N_verts]`` with **zero TRiSK**:
-   - **Natural Dual-Vertex Co-Location (Zero TRiSK)**: Discrete Stokes relative vorticity ``zeta_v^C``
+   - **Energy-Neutral Dual-Vertex Co-Location (Zero TRiSK)**: Discrete Stokes relative vorticity ``zeta_v^C``
      and planetary vorticity ``f_v`` reside natively at the exact same dual vertices ``v`` as ``u_v^B``.
-     Evaluating the Lamb + Coriolis vector on the skew-consistent midpoint ``0.5 * (u_v^B + R_v(u_e^C))``
-     (and locking coastal/island/seamount vertices `n_wet <= 2.5` directly to ``R_v(u_e^C)``) eliminates
-     the 10-edge TRiSK stencil while preventing island/seamount rotational runaway.
+     On the C-grid side, evaluating the dual-vertex Lamb + Coriolis vector via the exact finite-volume
+     ``W_e``-adjoint transpose scaled by the inverse spectral norm ``S_v^{-1}`` of the local 2x2 vertex
+     metric tensor (zero at coastal/island vertices ``n_wet <= 2.5``) guarantees skew-symmetry
+     ``<u_C, C_skew(u_C)>_W == 0`` to machine precision over arbitrary partial-step bathymetry without TRiSK.
    - **Coastal-Exact Two-Way Hodge-Helmholtz Coupling**:
      * B -> C rotational filter constructs an interior streamfunction circulation anomaly ``psi_v``
        supported strictly on interior ocean vertices (`n_wet == 3`, vanishing identically on all
        coastal, island, and seamount vertices `n_wet < 3`), so its dual skew-gradient ``du_c_rot``
        vanishes on all coastlines AND satisfies ``div_scvt(du_c_rot) == 0`` in every wet cell.
      * C -> B divergent filter applies a curl-free divergence-potential gradient ``du_b_div``
-       locking B-grid divergence to C-grid's checkerboard-free divergence, combined with `ker(P_v)`
+       locking B-grid divergence to C-grid's checkerboard-free divergence, combined with weak `ker(P_v)`
        dual-vertex nullspace damping on interior vertices and exact `R_v(u_e^C)` consistency on
        coastal/island/seamount vertices.
 """
@@ -70,7 +71,7 @@ VALID_OCEAN_GRID_MODES: tuple[str, ...] = ("c", "b", "bc")
 GAMMA_ROT_BC: float = 0.04
 GAMMA_DIV_BC: float = 0.06
 ALPHA_RC_BGRID: float = 0.25
-ALPHA_NULL_BC: float = 0.15
+ALPHA_NULL_BC: float = 0.02
 OGCM_U_VERT_MAX: float = 3.0
 
 
@@ -436,6 +437,37 @@ def _prepare_bgrid_static_cache(
     is_bot_v[-1] = wet_vf_any[-1]
     is_bot_vf = (is_bot_v * (float(c_drag_bot) / h_v_safe)).contiguous()
 
+    # Exact W_e-adjoint dual-vertex skew-symmetric Coriolis weights (`Float64` setup)
+    g64 = getattr(mesh, "_bgrid_vert_cpu64_v2")
+    eov_cpu = eov.detach().cpu()
+    dc64 = torch.clamp(mesh.dc_edge.detach().cpu().to(torch.float64), min=1.0)
+    dv64 = torch.clamp(mesh.dv_edge.detach().cpu().to(torch.float64), min=1.0)
+    dc_mean = max(float(dc64.mean().item()), 1.0)
+    h_e64 = h_e_safe.detach().cpu().to(torch.float64)
+    wet_e64 = wet_ef.detach().cpu().to(torch.float64)
+    w_e_skew64 = 0.25 * h_e64 * ((dc64 / dc_mean) * (dv64 / dc_mean)).unsqueeze(0) * wet_e64
+    w_ve64 = w_e_skew64[:, eov_cpu]
+
+    r_v64 = g64["r_vert"]
+    n_ve64 = g64["n_xyz_e"][:, eov_cpu]
+    n_proj64 = n_ve64 - (n_ve64 * r_v64.unsqueeze(-1)).sum(dim=0, keepdim=True) * r_v64.unsqueeze(-1)
+    np_sq64 = (n_proj64 * n_proj64).sum(dim=0)
+    tr_G = (w_ve64 * np_sq64.unsqueeze(0)).sum(dim=-1)
+    s01 = (torch.linalg.cross(n_proj64[:, :, 0], n_proj64[:, :, 1], dim=0) * r_v64).sum(dim=0).pow(2)
+    s12 = (torch.linalg.cross(n_proj64[:, :, 1], n_proj64[:, :, 2], dim=0) * r_v64).sum(dim=0).pow(2)
+    s20 = (torch.linalg.cross(n_proj64[:, :, 2], n_proj64[:, :, 0], dim=0) * r_v64).sum(dim=0).pow(2)
+    det_G = (
+        w_ve64[:, :, 0] * w_ve64[:, :, 1] * s01.unsqueeze(0)
+        + w_ve64[:, :, 1] * w_ve64[:, :, 2] * s12.unsqueeze(0)
+        + w_ve64[:, :, 2] * w_ve64[:, :, 0] * s20.unsqueeze(0)
+    )
+    S_v = 0.5 * (tr_G + torch.sqrt(torch.clamp(tr_G * tr_G - 4.0 * det_G, min=0.0)))
+    n_wet_cpu = wet_e64[:, eov_cpu].sum(dim=-1)
+    valid_skew = (n_wet_cpu > 2.5) & (det_G > 1.0e-12 * tr_G * tr_G) & (S_v > 1.0e-15)
+    inv_skew_v64 = torch.where(valid_skew, 1.0 / torch.clamp(S_v, min=1.0e-15), torch.zeros_like(S_v))
+    w_e_skew = w_e_skew64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
+    inv_skew_v = inv_skew_v64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
+
     bc_static = {
         "n_wet": n_wet.contiguous(),
         "wet_vf_any": wet_vf_any,
@@ -445,6 +477,8 @@ def _prepare_bgrid_static_cache(
         "h_v_safe": h_v_safe,
         "dz_int_v": dz_int_v,
         "is_bot_vf": is_bot_vf,
+        "w_e_skew": w_e_skew,
+        "inv_skew_v": inv_skew_v,
         "f_vert": mesh.f_vert.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous(),
         "inv_area_v": (1.0 / torch.clamp(mesh.area_vert.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
         "inv_dv_e": (1.0 / torch.clamp(mesh.dv_edge.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
@@ -611,6 +645,8 @@ def step_ogcm_bgrid_baroclinic_momentum(
                 wet_ef=wet_ef,
                 rk_dt=rk_dt,
                 r_rayleigh=r_rayleigh,
+                w_e_skew=bcs["w_e_skew"],
+                inv_skew_v=bcs["inv_skew_v"],
                 need_lamb=False,
             )
         else:
@@ -788,24 +824,24 @@ def step_ogcm_bc_baroclinic_momentum(
                 wet_ef=wet_ef,
                 rk_dt=rk_dt,
                 r_rayleigh=r_rayleigh,
+                w_e_skew=bcs["w_e_skew"],
+                inv_skew_v=bcs["inv_skew_v"],
                 need_lamb=True,
             )
             assert lamb_v is not None
             cor_3d_bc = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
             u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
         else:
+            eov = mesh.edges_on_vert
             u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_cs, wet_ef)
             u_vs_safe = torch.where(torch.isfinite(u_vs), u_vs, u_c_rec)
             zeta_vc = compute_scvt_vorticity(mesh, u_cs) * bcs["wet_vf_int"]
             om_v = (zeta_vc + bcs["f_vert"].unsqueeze(0)).unsqueeze(0)
             r_v = vc["r_vert"].unsqueeze(1)
 
-            u_lamb = torch.where(
-                is_int,
-                0.5 * (u_vs_safe + u_c_rec),
-                torch.where(is_coast, u_c_rec, torch.zeros_like(u_vs_safe)),
-            )
-            lamb_c = -om_v * torch.linalg.cross(r_v.expand(u_lamb.shape), u_lamb, dim=0)
+            fw = (bcs["w_e_skew"] * u_cs)[:, eov]
+            f_v = (vc["n_xyz_e"][:, eov].unsqueeze(1) * fw.unsqueeze(0)).sum(dim=-1)
+            lamb_c = -(om_v * bcs["inv_skew_v"].unsqueeze(0)) * torch.linalg.cross(r_v.expand(f_v.shape), f_v, dim=0)
             cor_3d_bc = project_vert_xyz_to_edges(mesh, lamb_c, wet_ef)
             u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
 

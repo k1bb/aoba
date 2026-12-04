@@ -1086,10 +1086,13 @@ kernel void ogcm_bgrid_rk3_stage_vert(
     device const float* r_vert      [[buffer(12)]],  // [3, nv]
     device const float* n_tan_ve    [[buffer(13)]],  // [3, nv, 3]
     device const float* vert_recon  [[buffer(14)]],  // [3, nv, 3]
-    device float* u_vert_out        [[buffer(15)]],  // [3, nzo, nv]
-    device float* lamb_v_out        [[buffer(16)]],  // [3, nzo, nv]
-    constant ulong4& u_dim          [[buffer(17)]],  // [nzo, nv, ne, write_lamb]
-    constant float4& f_par          [[buffer(18)]],  // [rk_dt, r_rayleigh, u_max, 0]
+    device const float* n_xyz_e     [[buffer(15)]],  // [3, ne]
+    device const float* w_e_skew    [[buffer(16)]],  // [nzo, ne]
+    device const float* inv_skew_v  [[buffer(17)]],  // [nzo, nv]
+    device float* u_vert_out        [[buffer(18)]],  // [3, nzo, nv]
+    device float* lamb_v_out        [[buffer(19)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(20)]],  // [nzo, nv, ne, write_lamb]
+    constant float4& f_par          [[buffer(21)]],  // [rk_dt, r_rayleigh, u_max, 0]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
@@ -1120,6 +1123,7 @@ kernel void ogcm_bgrid_rk3_stage_vert(
 
     float circ = 0.0f;
     float ucx = 0.0f, ucy = 0.0f, ucz = 0.0f;
+    float fvx = 0.0f, fvy = 0.0f, fvz = 0.0f;
     if (kind == 2u) {
         uint e0 = uint(eov[v3]);
         uint e1 = uint(eov[v3 + 1u]);
@@ -1128,9 +1132,14 @@ kernel void ogcm_bgrid_rk3_stage_vert(
         float ue1 = u_edge_s[k_e + e1];
         float ue2 = u_edge_s[k_e + e2];
         circ = fma(esv_dc[v3], ue0, fma(esv_dc[v3 + 1u], ue1, esv_dc[v3 + 2u] * ue2));
-        ucx = fma(ue0, vert_recon[v3], fma(ue1, vert_recon[v3 + 1u], ue2 * vert_recon[v3 + 2u]));
-        ucy = fma(ue0, vert_recon[nv3 + v3], fma(ue1, vert_recon[nv3 + v3 + 1u], ue2 * vert_recon[nv3 + v3 + 2u]));
-        ucz = fma(ue0, vert_recon[2u * nv3 + v3], fma(ue1, vert_recon[2u * nv3 + v3 + 1u], ue2 * vert_recon[2u * nv3 + v3 + 2u]));
+        if (write_lamb != 0u) {
+            float fw0 = w_e_skew[k_e + e0] * ue0;
+            float fw1 = w_e_skew[k_e + e1] * ue1;
+            float fw2 = w_e_skew[k_e + e2] * ue2;
+            fvx = fma(fw0, n_xyz_e[e0], fma(fw1, n_xyz_e[e1], fw2 * n_xyz_e[e2]));
+            fvy = fma(fw0, n_xyz_e[ne + e0], fma(fw1, n_xyz_e[ne + e1], fw2 * n_xyz_e[ne + e2]));
+            fvz = fma(fw0, n_xyz_e[2u * ne + e0], fma(fw1, n_xyz_e[2u * ne + e1], fw2 * n_xyz_e[2u * ne + e2]));
+        }
     } else {
         uint e0 = uint(eov[v3]);
         uint e1 = uint(eov[v3 + 1u]);
@@ -1151,9 +1160,9 @@ kernel void ogcm_bgrid_rk3_stage_vert(
 
     float u_max = max(f_par.z, 0.5f);
     if (write_lamb != 0u && kind == 1u) {
-        lamb_v_out[gid] = -om * (ry * ucz - rz * ucy);
-        lamb_v_out[vol + gid] = -om * (rz * ucx - rx * ucz);
-        lamb_v_out[2u * vol + gid] = -om * (rx * ucy - ry * ucx);
+        lamb_v_out[gid] = 0.0f;
+        lamb_v_out[vol + gid] = 0.0f;
+        lamb_v_out[2u * vol + gid] = 0.0f;
         float ox = ucx, oy = ucy, oz = ucz;
         float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
         if (spd2 > u_max * u_max) {
@@ -1171,12 +1180,10 @@ kernel void ogcm_bgrid_rk3_stage_vert(
     float usz = clamp(u_vert_s[2u * vol + gid], -u_max, u_max);
 
     if (write_lamb != 0u) {
-        float ulx = 0.5f * (usx + ucx);
-        float uly = 0.5f * (usy + ucy);
-        float ulz = 0.5f * (usz + ucz);
-        lamb_v_out[gid] = -om * (ry * ulz - rz * uly);
-        lamb_v_out[vol + gid] = -om * (rz * ulx - rx * ulz);
-        lamb_v_out[2u * vol + gid] = -om * (rx * uly - ry * ulx);
+        float sc_l = -om * inv_skew_v[gid];
+        lamb_v_out[gid] = sc_l * (ry * fvz - rz * fvy);
+        lamb_v_out[vol + gid] = sc_l * (rz * fvx - rx * fvz);
+        lamb_v_out[2u * vol + gid] = sc_l * (rx * fvy - ry * fvx);
     }
 
     float lx = -om * (ry * usz - rz * usy);
@@ -2432,6 +2439,8 @@ def run_ogcm_bgrid_rk3_stage_metal(
     wet_ef: torch.Tensor,
     rk_dt: float,
     r_rayleigh: float,
+    w_e_skew: torch.Tensor | None = None,
+    inv_skew_v: torch.Tensor | None = None,
     need_lamb: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
@@ -2444,6 +2453,10 @@ def run_ogcm_bgrid_rk3_stage_metal(
     u_s_c = u_vert_s.contiguous()
     u_out = ws["u_v_rk_b"] if u_s_c.data_ptr() == ws["u_v_rk_a"].data_ptr() else ws["u_v_rk_a"]
     lamb_buf = ws["lamb_v"] if need_lamb else ws["lamb_dummy"]
+    if need_lamb:
+        assert w_e_skew is not None and inv_skew_v is not None
+    w_skew_buf = w_e_skew.contiguous() if w_e_skew is not None else ws["lamb_dummy"]
+    inv_skew_buf = inv_skew_v.contiguous() if inv_skew_v is not None else ws["lamb_dummy"]
     t256, gs = _launch_1d_256(nzo * nv)
     lib.ogcm_bgrid_rk3_stage_vert(
         u_vert_0.contiguous(), u_s_c, u_edge_s.contiguous(),
@@ -2451,6 +2464,7 @@ def run_ogcm_bgrid_rk3_stage_metal(
         vw["vert_kind"], vw["t_coast_unit"],
         ext["eov"], ext["esv_dc"], ext["inv_area_v"], ext["f_vert"],
         ext["r_vert"], ext["n_tan_ve"], ext["vert_recon"],
+        ext["n_xyz_e"], w_skew_buf, inv_skew_buf,
         u_out, lamb_buf,
         [nzo, nv, ne, 1 if need_lamb else 0],
         [float(rk_dt), float(r_rayleigh), 3.0, 0.0],

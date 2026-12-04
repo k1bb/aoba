@@ -775,6 +775,100 @@ def test_ogcm_bc_vert_wet_cache_address_stability_and_noop_ensure() -> None:
         assert vw_b["t_coast_unit"].data_ptr() == tc_ptr
 
 
+def test_ogcm_bc_skew_coriolis_energy_neutrality_and_stability() -> None:
+    """Verify exact W_e-adjoint skew-symmetry and multi-step KE stability of `"bc"` Coriolis."""
+    from aoba.kernels import (
+        dispatch_ogcm_bgrid_rk3_stage_metal,
+        dispatch_ogcm_project_vert_metal,
+        get_active_gpu_backend,
+    )
+    from aoba.ocean_bc_grid import _prepare_bgrid_static_cache, project_vert_xyz_to_edges
+    from aoba.scvt_dynamics import compute_scvt_vorticity
+
+    devs = ["cpu"]
+    if get_active_gpu_backend("mps" if torch.backends.mps.is_available() else "cpu") == "mps":
+        devs.append("mps")
+
+    for dev_s in devs:
+        mesh, sfc = _make_basin_mesh_and_sfc(device=dev_s)
+        ogcm = init_ogcm_state(sfc, mesh, nz_ocn=6, grid_mode="bc")
+        nzo, ne, nv = int(ogcm.u_edge.shape[0]), mesh.n_edges, mesh.n_verts
+        wet_ef = ogcm.wet_e.to(torch.float32)
+        wet_int_ef = (ogcm.wet_e[:-1] & ogcm.wet_e[1:]).to(torch.float32)
+        h_e_safe = torch.clamp(ogcm.h_e, min=1.0)
+        dz_int_e = 0.5 * (h_e_safe[:-1] + h_e_safe[1:])
+        tau_woh = torch.zeros_like(wet_ef)
+        tau_woh[0] = wet_ef[0] / h_e_safe[0]
+        cache = {"dz_int_e": dz_int_e}
+        bcs = _prepare_bgrid_static_cache(mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_woh, 2.5e-3)
+
+        torch.manual_seed(17)
+        u_rand = torch.randn(nzo, ne, device=mesh.area_cell.device, dtype=torch.float32) * wet_ef
+        if dev_s == "mps":
+            u_v0 = torch.zeros(3, nzo, nv, device=mesh.area_cell.device, dtype=torch.float32)
+            f_zero = torch.zeros_like(u_v0)
+            _, lamb_v = dispatch_ogcm_bgrid_rk3_stage_metal(
+                mesh,
+                u_vert_0=u_v0,
+                u_vert_s=u_v0,
+                u_edge_s=u_rand,
+                f_fixed_v=f_zero,
+                is_bot_vf=bcs["is_bot_vf"],
+                wet_ef=wet_ef,
+                rk_dt=900.0,
+                r_rayleigh=0.0,
+                w_e_skew=bcs["w_e_skew"],
+                inv_skew_v=bcs["inv_skew_v"],
+                need_lamb=True,
+            )
+            assert lamb_v is not None
+            cor_bc = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
+        else:
+            eov = mesh.edges_on_vert
+            zeta_vc = compute_scvt_vorticity(mesh, u_rand) * bcs["wet_vf_int"]
+            om_v = (zeta_vc + bcs["f_vert"].unsqueeze(0)).unsqueeze(0)
+            r_v = bcs["vc"]["r_vert"].unsqueeze(1)
+            fw = (bcs["w_e_skew"] * u_rand)[:, eov]
+            f_v = (bcs["vc"]["n_xyz_e"][:, eov].unsqueeze(1) * fw.unsqueeze(0)).sum(dim=-1)
+            lamb_v = -(om_v * bcs["inv_skew_v"].unsqueeze(0)) * torch.linalg.cross(r_v.expand(f_v.shape), f_v, dim=0)
+            cor_bc = project_vert_xyz_to_edges(mesh, lamb_v, wet_ef)
+
+        # Energy norm inner product <u, cor_bc>_{w_e_skew} must vanish to float32 precision
+        w_skew = bcs["w_e_skew"]
+        work = float((w_skew * u_rand * cor_bc).sum().item())
+        norm = float((w_skew * u_rand.abs() * cor_bc.abs()).sum().item())
+        assert norm > 0.0
+        assert abs(work) / norm < 1.0e-5, f"Non-skew BC Coriolis work on {dev_s}: {abs(work)/norm:.3e}"
+
+    # Verify multi-step stability on G3 basin comparing mode="bc" vs mode="c"
+    for dev_s in devs:
+        mesh, sfc = _make_basin_mesh_and_sfc(device=dev_s)
+        tau_x = 0.10 * torch.cos(3.0 * mesh.lat_cell)
+        tau_y = torch.zeros_like(tau_x)
+        zeros = torch.zeros_like(tau_x)
+        ke_res = {}
+        for gmode in ("c", "bc"):
+            import copy
+
+            sfc_r = copy.deepcopy(sfc)
+            og = init_ogcm_state(sfc_r, mesh, nz_ocn=10, grid_mode=gmode)
+            for _ in range(80):
+                step_ogcm_voronoi(
+                    og, sfc_r, mesh, tau_x, tau_y, zeros,
+                    zeros, zeros, zeros, zeros, dt=1800.0, enable_seaice_drift=False,
+                )
+            w_e = 0.5 * mesh.dc_edge * mesh.dv_edge
+            u = og.u_edge * og.wet_e.to(torch.float32)
+            ke_res[gmode] = float((og.h_e * u * u * w_e.unsqueeze(0)).sum().item())
+            assert torch.isfinite(og.u_edge).all()
+            if gmode == "bc":
+                assert og.u_vert_xyz is not None and torch.isfinite(og.u_vert_xyz).all()
+                u_p = project_vert_xyz_to_edges(mesh, og.u_vert_xyz, og.wet_e.to(torch.float32))
+                du_rel = float((u - u_p).norm().item() / max(u.norm().item(), 1.0e-9))
+                assert du_rel < 0.35, f"Large B-C split on {dev_s}: du_rel={du_rel:.3f}"
+        assert ke_res["bc"] < 2.0 * max(ke_res["c"], 1.0e-6), f"BC KE exceeded 2x C on {dev_s}: {ke_res}"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
