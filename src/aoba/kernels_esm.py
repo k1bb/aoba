@@ -2738,6 +2738,54 @@ kernel void explicit_lightning_hadv_step(
     q_chg_out[tid_u] = q_val;
 }
 
+// Register/simd_shuffle fused 2D CRM lightning horizontal donor-cell advection across all n_sub substeps.
+// Launches 1 kernel instead of n_sub ping-pong kernels when ny == 1 and 1 < nx <= 32 (32 % nx == 0).
+kernel void explicit_lightning_hadv_simd_2d(
+    device const float* q_chg_in  [[buffer(0)]], // [5, nz, nc, 1, nx]
+    device float* q_chg_out       [[buffer(1)]], // [5, nz, nc, 1, nx]
+    device const float* u_opt     [[buffer(2)]], // [nz, nc, 1, nx]
+    constant ulong4& u_p0         [[buffer(3)]], // [nz, nc, nx, n_sub]
+    constant float4& f_p0         [[buffer(4)]], // [dt_sub*inv_dx, c_max_x, 0, 0]
+    uint lid                      [[thread_position_in_threadgroup]],
+    uint tg_id                    [[threadgroup_position_in_grid]],
+    uint simd_lane                [[thread_index_in_simdgroup]]
+) {
+    ulong nz = ulong(u_p0.x);
+    ulong nc = ulong(u_p0.y);
+    uint nx = uint(u_p0.z);
+    uint n_sub = uint(u_p0.w);
+    if (nz == 0ul || nc == 0ul || nx <= 1u) return;
+
+    uint rows_per_tg = 32u / nx;
+    uint r_loc = lid / nx;
+    uint ix = lid & (nx - 1u);
+    ulong row_id = ulong(tg_id) * ulong(rows_per_tg) + ulong(r_loc);
+    ulong n_rows = 5ul * nz * nc;
+    bool active = (r_loc < rows_per_tg) && (row_id < n_rows);
+    ulong row_s = active ? row_id : 0ul;
+    ulong k_c = row_s % (nz * nc);
+
+    uint mask = nx - 1u;
+    uint lane_base = simd_lane & (~mask);
+    ushort l_xm1 = ushort(lane_base + ((ix + nx - 1u) & mask));
+    ushort l_xp1 = ushort(lane_base + ((ix + 1u) & mask));
+
+    float dt_inv_dx = f_p0.x;
+    float c_max_x = f_p0.y;
+    float q = q_chg_in[row_s * ulong(nx) + ulong(ix)];
+    float u_r = clamp(u_opt[k_c * ulong(nx) + ulong(ix)], -c_max_x, c_max_x);
+
+    for (uint sub = 0u; sub < n_sub; ++sub) {
+        float q_xp = simd_shuffle(q, l_xp1);
+        float fx_r = max(u_r, 0.0f) * q + min(u_r, 0.0f) * q_xp;
+        float fx_l = simd_shuffle(fx_r, l_xm1);
+        q -= dt_inv_dx * (fx_r - fx_l);
+    }
+    if (active) {
+        q_chg_out[row_s * ulong(nx) + ulong(ix)] = q;
+    }
+}
+
 // -------------------------------------------------------------------------
 // 20e. SCALE-LT Explicit Bulk Lightning: Fused Charging, Implicit
 //      Sedimentation, Melting, Ionic Relaxation, & Poisson RHS (1 thread / subcol)
@@ -4809,23 +4857,38 @@ def run_explicit_bulk_lightning_metal(
         dt_sub = dt / float(n_sub)
         c_max_x = cfl_lim * dx / max(dt_sub, 1.0e-3)
         c_max_y = cfl_lim * dy / max(dt_sub, 1.0e-3)
-        q_ping = q_in
         q_pong = torch.empty_like(q_in)
-        tot_h = 5 * nz * m_sub
-        for _ in range(n_sub):
-            lib.explicit_lightning_hadv_step(
-                q_ping,
+        if hadv_flags == 1 and ny == 1 and 1 < nx <= 32 and (32 % nx == 0):
+            rows_per_tg = 32 // nx
+            n_rows = 5 * nz * nc
+            n_tg = (n_rows + rows_per_tg - 1) // rows_per_tg
+            lib.explicit_lightning_hadv_simd_2d(
+                q_in,
                 q_pong,
                 u_b,
-                v_b,
-                [int(nz), int(nc), int(ny), int(nx)],
-                [int(hadv_flags), 0, 0, 0],
-                [float(dt_sub), float(c_max_x), float(c_max_y), 1.0 / max(dx, 1.0)],
-                [1.0 / max(dy, 1.0), 0.0, 0.0, 0.0],
-                threads=tot_h,
+                [int(nz), int(nc), int(nx), int(n_sub)],
+                [float(dt_sub / max(dx, 1.0)), float(c_max_x), 0.0, 0.0],
+                threads=(n_tg * 32,),
+                group_size=(32,),
             )
-            q_ping, q_pong = q_pong, q_ping
-        q_charge_in = q_ping
+            q_charge_in = q_pong
+        else:
+            q_ping = q_in
+            tot_h = 5 * nz * m_sub
+            for _ in range(n_sub):
+                lib.explicit_lightning_hadv_step(
+                    q_ping,
+                    q_pong,
+                    u_b,
+                    v_b,
+                    [int(nz), int(nc), int(ny), int(nx)],
+                    [int(hadv_flags), 0, 0, 0],
+                    [float(dt_sub), float(c_max_x), float(c_max_y), 1.0 / max(dx, 1.0)],
+                    [1.0 / max(dy, 1.0), 0.0, 0.0, 0.0],
+                    threads=tot_h,
+                )
+                q_ping, q_pong = q_pong, q_ping
+            q_charge_in = q_ping
 
     # Kernel 1: Takahashi charging + vertical implicit Thomas + melting + decay + Poisson RHS
     lib.explicit_lightning_charge_col(

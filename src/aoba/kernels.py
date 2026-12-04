@@ -42,6 +42,7 @@ from aoba.kernels_extra import (
     _get_scvt_mesh_cache,
     run_bio_prepare_two_leaf_metal,
     run_crm_fct_advect_metal,
+    run_crm_fct_multi_metal,
     run_crm_fct_pair_metal,
     run_crm_fct_quad_metal,
     run_crm_microphysics_2m_metal,
@@ -1372,6 +1373,27 @@ def dispatch_crm_fct_quad_metal(
     assert lib is not None
     return run_crm_fct_quad_metal(
         lib, q0, q1, q2, q3, rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=clone_out
+    )
+
+
+def dispatch_crm_fct_multi_metal(
+    qs: tuple[torch.Tensor, ...],
+    rho_old: torch.Tensor,
+    rho_new: torch.Tensor,
+    fx: torch.Tensor,
+    fy: torch.Tensor,
+    fz: torch.Tensor,
+    dx: float,
+    dy: float,
+    dz_c: torch.Tensor,
+    dt: float,
+    *,
+    clone_out: bool = True,
+) -> tuple[torch.Tensor, ...]:
+    lib = _get_gpu_lib(qs[0].device)
+    assert lib is not None
+    return run_crm_fct_multi_metal(
+        lib, qs, rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=clone_out
     )
 
 

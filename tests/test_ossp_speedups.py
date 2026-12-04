@@ -93,8 +93,8 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
 
     expected = [
         ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 64),
-        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 43),
-        ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 14),
+        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 45),
+        ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 15),
         ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 22),
     ]
     for name, src, count in expected:
@@ -333,3 +333,165 @@ def test_coupled_ac_bc_10_steps_stability_and_tf32() -> None:
     assert model.atmos.u_xyz is not None and torch.isfinite(model.atmos.u_xyz).all()
     assert model.ogcm is not None and torch.isfinite(model.ogcm.temp).all()
     assert abs(float(diag.global_mean_olr_wm2)) < 500.0
+
+
+def test_explicit_lightning_hadv_simd_parity() -> None:
+    """Verify fused 2D SIMD lightning horizontal advection matches per-substep ping-pong kernel."""
+    from aoba.kernels import _get_gpu_lib
+
+    dev = _gpu_device()
+    if dev is None:
+        pytest.skip("GPU backend (MPS or CUDA) required")
+    lib = _get_gpu_lib(dev)
+    if lib is None or not hasattr(lib, "explicit_lightning_hadv_simd_2d"):
+        pytest.skip("Compiled GPU library with explicit_lightning_hadv_simd_2d required")
+
+    torch.manual_seed(17)
+    nz, nc, ny, nx, n_sub = 32, 24, 1, 16, 32
+    dt, dx, dy, cfl_lim = 720.0, 2000.0, 2000.0, 0.4
+    dt_sub = dt / float(n_sub)
+    c_max_x = cfl_lim * dx / dt_sub
+    c_max_y = cfl_lim * dy / dt_sub
+
+    q_in = torch.rand((5, nz, nc, ny, nx), device=dev, dtype=torch.float32) * 1.0e-3
+    u_b = (torch.randn((nz, nc, ny, nx), device=dev, dtype=torch.float32) * 8.0).contiguous()
+    v_b = torch.zeros_like(u_b)
+
+    q_ping = q_in.clone()
+    q_pong = torch.empty_like(q_in)
+    tot_h = 5 * nz * nc * ny * nx
+    for _ in range(n_sub):
+        lib.explicit_lightning_hadv_step(
+            q_ping,
+            q_pong,
+            u_b,
+            v_b,
+            [nz, nc, ny, nx],
+            [1, 0, 0, 0],
+            [dt_sub, c_max_x, c_max_y, 1.0 / dx],
+            [1.0 / dy, 0.0, 0.0, 0.0],
+            threads=tot_h,
+        )
+        q_ping, q_pong = q_pong, q_ping
+
+    q_simd_out = torch.empty_like(q_in)
+    rows_per_tg = 32 // nx
+    n_tg = (5 * nz * nc + rows_per_tg - 1) // rows_per_tg
+    lib.explicit_lightning_hadv_simd_2d(
+        q_in,
+        q_simd_out,
+        u_b,
+        [nz, nc, nx, n_sub],
+        [dt_sub / dx, c_max_x, 0.0, 0.0],
+        threads=(n_tg * 32,),
+        group_size=(32,),
+    )
+
+    assert torch.isfinite(q_simd_out).all()
+    assert float((q_simd_out - q_ping).abs().max().item()) < 1.0e-5
+
+
+def test_crm_fct_multi_11_parity() -> None:
+    """Verify fused 11-tracer FCT kernel matches quad+quad+pair+advect across compact and large nz and cache reuse."""
+    from aoba.kernels import (
+        dispatch_crm_fct_advect_metal,
+        dispatch_crm_fct_multi_metal,
+        dispatch_crm_fct_pair_metal,
+        dispatch_crm_fct_quad_metal,
+    )
+
+    dev = _gpu_device()
+    if dev is None:
+        pytest.skip("GPU backend (MPS or CUDA) required")
+
+    torch.manual_seed(23)
+    nc, ny, nx = 8, 1, 16
+    dx, dy, dt = 2000.0, 2000.0, 4.0
+    for nz in (44, 56):
+        rho_old = torch.linspace(1.2, 0.1, nz, device=dev).view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous()
+        rho_new = (rho_old * (1.0 + 1.0e-3 * torch.randn_like(rho_old))).contiguous()
+        fx = (torch.randn(nz, nc, ny, nx, device=dev) * 2.0).contiguous()
+        fy = torch.zeros_like(fx)
+        fz = (torch.randn(nz + 1, nc, ny, nx, device=dev) * 0.5).contiguous()
+        fz[0].zero_()
+        fz[-1].zero_()
+        dz_c = torch.full((nz,), 300.0, device=dev)
+
+        qs = tuple((torch.rand(nz, nc, ny, nx, device=dev) * 1.0e-2).contiguous() for _ in range(11))
+        q0_r, q1_r, q2_r, q3_r = dispatch_crm_fct_quad_metal(
+            qs[0], qs[1], qs[2], qs[3], rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=True
+        )
+        q4_r, q5_r, q6_r, q7_r = dispatch_crm_fct_quad_metal(
+            qs[4], qs[5], qs[6], qs[7], rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=True
+        )
+        q8_r, q9_r = dispatch_crm_fct_pair_metal(
+            qs[8], qs[9], rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
+        )
+        q10_r = dispatch_crm_fct_advect_metal(
+            qs[10].unsqueeze(0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
+        ).squeeze(0)
+        ref = (q0_r, q1_r, q2_r, q3_r, q4_r, q5_r, q6_r, q7_r, q8_r, q9_r, q10_r)
+
+        # Check numerical parity first, then verify chained calls with clone_out=False
+        # alternate banks (b0 -> b1 -> b0) in _FCT_MULTI_WS_CACHE so output never aliases input.
+        out = dispatch_crm_fct_multi_metal(
+            qs, rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=False
+        )
+        assert len(out) == 11
+        for a, b in zip(out, ref):
+            assert float((a - b).abs().max().item()) < 1.0e-5
+        out2 = dispatch_crm_fct_multi_metal(
+            out, rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=False
+        )
+        assert out2[0].data_ptr() != out[0].data_ptr()
+        out3 = dispatch_crm_fct_multi_metal(
+            out2, rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=False
+        )
+        assert out3[0].data_ptr() == out[0].data_ptr()
+        assert out3[0].data_ptr() != out2[0].data_ptr()
+
+
+def test_closure_2head_shared_ctx_parity() -> None:
+    """Verify dual-head [2*B] closure output with [nz, B] shared context matches explicit .repeat() parity."""
+    dev = _gpu_device()
+    if dev is None:
+        pytest.skip("GPU backend (MPS or CUDA) required")
+
+    torch.manual_seed(31)
+    b_cnt, nz = 48, 64
+    rp_1 = torch.randn(2 * b_cnt, 8, nz, device=dev, requires_grad=True)
+    rs_1 = torch.randn(2 * b_cnt, 3, device=dev, requires_grad=True)
+    rp_2 = rp_1.detach().clone().requires_grad_(True)
+    rs_2 = rs_1.detach().clone().requires_grad_(True)
+
+    ctx_shared = [
+        torch.full((nz, b_cnt), 1.0, device=dev),
+        torch.full((nz, b_cnt), 300.0, device=dev),
+        torch.linspace(1.0, 0.2, nz, device=dev).unsqueeze(1).expand(nz, b_cnt).contiguous(),
+        torch.full((b_cnt,), 296.0, device=dev),
+        torch.linspace(300.0, 580.0, nz, device=dev).unsqueeze(1).expand(nz, b_cnt).contiguous(),
+        torch.linspace(0.015, 1.0e-5, nz, device=dev).unsqueeze(1).expand(nz, b_cnt).contiguous(),
+        torch.full((nz, b_cnt), 1.0e-5, device=dev),
+        torch.full((nz, b_cnt), 1.0e-4, device=dev),
+        torch.full((nz, b_cnt), 1.0e-5, device=dev),
+        torch.zeros((nz, b_cnt), device=dev),
+        torch.zeros((nz, b_cnt), device=dev),
+        torch.full((b_cnt,), 25.0, device=dev),
+        torch.full((b_cnt,), 1.0e-4, device=dev),
+        torch.zeros((b_cnt,), device=dev),
+        torch.zeros((b_cnt,), device=dev),
+    ]
+    ctx_repeated = [t.repeat(1, 2) if t.ndim == 2 else t.repeat(2) for t in ctx_shared]
+
+    out_shared = apply_exact_conservation_closure(rp_1, rs_1, *ctx_shared, 720.0)
+    (out_shared["theta_m"].sum() + 1.0e3 * out_shared["q_n"].sum() + 5.0e3 * out_shared["precip_rain"].sum()).backward()
+
+    out_rep = apply_exact_conservation_closure(rp_2, rs_2, *ctx_repeated, 720.0)
+    (out_rep["theta_m"].sum() + 1.0e3 * out_rep["q_n"].sum() + 5.0e3 * out_rep["precip_rain"].sum()).backward()
+
+    for k in out_rep:
+        assert float((out_shared[k] - out_rep[k]).abs().max().item()) < 1.0e-5
+    assert rp_1.grad is not None and rp_2.grad is not None
+    assert rs_1.grad is not None and rs_2.grad is not None
+    assert float((rp_1.grad - rp_2.grad).abs().max().item()) < 1.0e-5
+    assert float((rs_1.grad - rs_2.grad).abs().max().item()) < 1.0e-5

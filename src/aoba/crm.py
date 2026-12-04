@@ -47,6 +47,7 @@ from aoba.biosphere import (
 from aoba.kernels import (
     can_use_crm_metal,
     dispatch_crm_fct_advect_metal,
+    dispatch_crm_fct_multi_metal,
     dispatch_crm_fct_pair_metal,
     mean_2d,
     dispatch_crm_fct_quad_metal,
@@ -1627,43 +1628,40 @@ def _step_crm_physics_and_dynamics_impl(
                     has_ci_n = (crm.n_c is not None and crm.n_i is not None)
                     has_rsg_n = (crm.n_r is not None and crm.n_s is not None and crm.n_g is not None)
                     if has_rsg_q:
-                        crm.q_n, crm.q_c, crm.q_i, crm.q_r = dispatch_crm_fct_quad_metal(
-                            crm.q_n, crm.q_c, crm.q_i, crm.q_r, rho_start, crm.rho_d,
-                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            clone_out=True,
-                        )
+                        assert crm.q_r is not None and crm.q_s is not None and crm.q_g is not None
+                        qs_in: list[torch.Tensor] = [crm.q_n, crm.q_c, crm.q_i, crm.q_r, crm.q_s, crm.q_g]
                         if has_ci_n:
-                            crm.q_s, crm.q_g, crm.n_c, crm.n_i = dispatch_crm_fct_quad_metal(
-                                crm.q_s, crm.q_g, crm.n_c, crm.n_i, rho_start, crm.rho_d,
-                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                                clone_out=not no_clone_pp,
-                            )
-                        else:
-                            crm.q_s, crm.q_g = dispatch_crm_fct_pair_metal(
-                                crm.q_s, crm.q_g, rho_start, crm.rho_d,
-                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            )
+                            assert crm.n_c is not None and crm.n_i is not None
+                            qs_in.extend([crm.n_c, crm.n_i])
                         if has_rsg_n:
-                            crm.n_r, crm.n_s = dispatch_crm_fct_pair_metal(
-                                crm.n_r, crm.n_s, rho_start, crm.rho_d,
-                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            )
-                            crm.n_g = dispatch_crm_fct_advect_metal(
-                                crm.n_g.unsqueeze(0), rho_start, crm.rho_d,
-                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            )[0]
-                        crm.q_p = crm.q_r + crm.q_s + crm.q_g
-                    else:
-                        crm.q_n, crm.q_p, crm.q_c, crm.q_i = dispatch_crm_fct_quad_metal(
-                            crm.q_n, crm.q_p, crm.q_c, crm.q_i, rho_start, crm.rho_d,
+                            assert crm.n_r is not None and crm.n_s is not None and crm.n_g is not None
+                            qs_in.extend([crm.n_r, crm.n_s, crm.n_g])
+                        qs_out = dispatch_crm_fct_multi_metal(
+                            tuple(qs_in), rho_start, crm.rho_d,
                             fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
                             clone_out=not no_clone_pp,
                         )
+                        crm.q_n, crm.q_c, crm.q_i, crm.q_r, crm.q_s, crm.q_g = qs_out[:6]
+                        idx_next = 6
                         if has_ci_n:
-                            crm.n_c, crm.n_i = dispatch_crm_fct_pair_metal(
-                                crm.n_c, crm.n_i, rho_start, crm.rho_d,
-                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            )
+                            crm.n_c, crm.n_i = qs_out[idx_next], qs_out[idx_next + 1]
+                            idx_next += 2
+                        if has_rsg_n:
+                            crm.n_r, crm.n_s, crm.n_g = qs_out[idx_next], qs_out[idx_next + 1], qs_out[idx_next + 2]
+                        crm.q_p = crm.q_r + crm.q_s + crm.q_g
+                    else:
+                        qs_in_46: list[torch.Tensor] = [crm.q_n, crm.q_p, crm.q_c, crm.q_i]
+                        if has_ci_n:
+                            assert crm.n_c is not None and crm.n_i is not None
+                            qs_in_46.extend([crm.n_c, crm.n_i])
+                        qs_out_46 = dispatch_crm_fct_multi_metal(
+                            tuple(qs_in_46), rho_start, crm.rho_d,
+                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+                            clone_out=not no_clone_pp,
+                        )
+                        crm.q_n, crm.q_p, crm.q_c, crm.q_i = qs_out_46[:4]
+                        if has_ci_n:
+                            crm.n_c, crm.n_i = qs_out_46[4], qs_out_46[5]
                 else:
                     crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                     crm.q_c = fct_advect_3d(crm.q_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)

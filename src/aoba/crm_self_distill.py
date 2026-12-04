@@ -557,8 +557,17 @@ def apply_exact_conservation_closure(
             tau_x=tau_x, tau_y=tau_y, dt=dt,
         )
 
-    # Convert [N, 8, nz] -> [nz, N] per field (contiguous for MPS backward kernels)
-    rp = raw_prof.permute(1, 2, 0).contiguous()  # [8, nz, N]
+    b_out = int(raw_prof.shape[0])
+    b_ctx = int(rho_d.shape[1])
+    if b_out != b_ctx:
+        if b_ctx <= 0 or (b_out % b_ctx) != 0:
+            raise ValueError(f"Incompatible raw_prof batch {b_out} vs context batch {b_ctx}")
+        n_heads = b_out // b_ctx
+    else:
+        n_heads = 1
+
+    # Convert [N_out, 8, nz] -> [nz, N_out] per field (contiguous for MPS backward kernels)
+    rp = raw_prof.permute(1, 2, 0).contiguous()  # [8, nz, N_out]
     # Universal thermodynamic convective envelope s_conv(exner) in [0, 1]:
     # 1.0 throughout the troposphere (p >= 210 hPa, exner >= 0.64), tapering smoothly via C^1 quadratic
     # ramp across the tropical anvil zone to 0.0 at/above the 90 hPa tropopause cold point (exner <= 0.50)
@@ -585,20 +594,21 @@ def apply_exact_conservation_closure(
     t_li0 = t_post_ls - (C.L_V0 * (qc0 + qi0) + C.L_F0 * qi0) / C.CP_D
     p_env = C.P_REF * torch.pow(ex_safe, 3.5)
 
-    def _qsat_cc(t_in: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _qsat_cc(t_in: torch.Tensor, p_ref_t: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        p_loc = p_env if p_ref_t is None else p_ref_t
         t_c = torch.clamp(t_in, min=180.0, max=340.0)
         es_w = 611.2 * torch.exp(torch.clamp(17.67 * (t_c - C.T_FREEZE) / torch.clamp(t_c - 29.65, min=20.0), -25.0, 12.0))
         es_i = 611.2 * torch.exp(torch.clamp(21.875 * (t_c - C.T_FREEZE) / torch.clamp(t_c - 7.66, min=20.0), -25.0, 12.0))
         om = torch.clamp((t_c - 253.15) / 20.0, min=0.0, max=1.0)
         es = om * es_w + (1.0 - om) * es_i
-        qs = torch.clamp(C.EPS_WATER * es / torch.clamp(p_env - es, min=100.0), min=1.0e-7, max=0.10)
+        qs = torch.clamp(C.EPS_WATER * es / torch.clamp(p_loc - es, min=100.0), min=1.0e-7, max=0.10)
         l_eff = C.L_V0 + (1.0 - om) * C.L_F0
         gamma = 1.0 + (l_eff / C.CP_D) * ((l_eff * qs) / (461.5 * t_c * t_c))
         return qs, om, l_eff, gamma
 
     t_env0 = torch.clamp(t_li0, min=180.0, max=340.0)
-    qsat_env, _, _, _ = _qsat_cc(t_env0)
-    dm = torch.clamp(rho_d * dz_c, min=1.0e-6)                # [nz, N] kg m^-2
+    qsat_env, _, _, _ = _qsat_cc(t_env0, p_env)
+    dm = torch.clamp(rho_d * dz_c, min=1.0e-6)                # [nz, b_ctx] kg m^-2
 
     # Thermodynamic parcel buoyancy / LNB gate (Emanuel 1994; Hartmann & Larson 2002 FAT law):
     # theta_e = (T_li0 + (L_v/c_p) * q_n0) / exner, theta_es = (T_li0 + (L_v/c_p) * q_sat(T_li0)) / exner.
@@ -629,6 +639,68 @@ def apply_exact_conservation_closure(
     f_trop = torch.maximum(pbl_gate, torch.clamp(qsat_env / 5.0e-5, min=0.0, max=1.0))
     w_h = s_conv * layer_gate * torch.maximum(pbl_gate, (0.25 + 0.75 * buoy_layer) * f_trop)
     w_u = s_conv * layer_gate
+    dm_sum_u = torch.clamp((dm * w_u).sum(dim=0), min=1.0e-3)
+    pbl_shape = torch.clamp(1.0 - (ex0 - exner) / (0.015 * ex0), min=0.0, max=1.0) * s_conv
+    dm_pbl_sum = torch.clamp((dm * pbl_shape).sum(dim=0), min=1.0e-3)
+    d_temp_shf = ((shf * dt) / (C.CP_D * dm_pbl_sum)).unsqueeze(0) * pbl_shape
+
+    qn_base = qn0.clone()
+    qn_base[0] = torch.clamp(qn_base[0] + (evap * dt) / torch.clamp(dm[0], min=1.0e-4), min=0.0)
+    has_multi_nz = int(qn_base.shape[0]) >= 2
+    if has_multi_nz:
+        dm_min = torch.minimum(dm[:-1], dm[1:])
+        rho_int = 0.5 * (torch.clamp(rho_d[:-1], min=1.0e-6) + torch.clamp(rho_d[1:], min=1.0e-6))
+        m_max = torch.minimum(0.25 * dm_min, rho_int * (0.25 * dt))
+        int_active = (s_conv[1:] > 0.0).to(dm.dtype)
+        col_cape = buoy_int.amax(dim=0, keepdim=True)
+        buoy_int_eff = torch.maximum(buoy_int, pbl_gate[:-1] * col_cape)
+        m_raw_base = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active
+        h_nn_base = (C.CP_D * dm_min * 1.5) * w_h[:-1] * int_active
+        th_l = t_li0 / ex_safe
+        alpha_ent = -torch.expm1(-torch.clamp(4.8e-4 * dz_c, min=0.0, max=20.0))
+        ex_int = 0.5 * (exner[:-1] + exner[1:])
+
+    if n_heads > 1:
+        def _rep2(t: torch.Tensor) -> torch.Tensor:
+            return t.repeat(1, n_heads)
+
+        def _rep1(t: torch.Tensor) -> torch.Tensor:
+            return t.repeat(n_heads)
+
+        s_conv = _rep2(s_conv)
+        in_conv = _rep2(in_conv)
+        ex_safe = _rep2(ex_safe)
+        p_env = _rep2(p_env)
+        qn0 = _rep2(qn0)
+        qp0 = _rep2(qp0)
+        qc0 = _rep2(qc0)
+        qi0 = _rep2(qi0)
+        qv0 = _rep2(qv0)
+        thm_post_ls = _rep2(thm_post_ls)
+        t_post_ls = _rep2(t_post_ls)
+        t_li0 = _rep2(t_li0)
+        dm = _rep2(dm)
+        buoy_layer = _rep2(buoy_layer)
+        conv_f = _rep2(conv_f)
+        col_rh_gate = _rep1(col_rh_gate)
+        pbl_gate = _rep2(pbl_gate)
+        w_h = _rep2(w_h)
+        w_u = _rep2(w_u)
+        dm_sum_u = _rep1(dm_sum_u)
+        d_temp_shf = _rep2(d_temp_shf)
+        qn_base = _rep2(qn_base)
+        temp_sfc = _rep1(temp_sfc)
+        tau_x = _rep1(tau_x)
+        tau_y = _rep1(tau_y)
+        u_pre = _rep2(u_pre)
+        v_pre = _rep2(v_pre)
+        if has_multi_nz:
+            m_max = _rep2(m_max)
+            m_raw_base = _rep2(m_raw_base)
+            h_nn_base = _rep2(h_nn_base)
+            th_l = _rep2(th_l)
+            alpha_ent = _rep2(alpha_ent)
+            ex_int = _rep2(ex_int)
 
     # Vertically smooth raw convective heating & moisture logits with 2-pass [0.25, 0.5, 0.25]
     # binomial filter (zero transfer at 2*dz) so neural residuals represent coherent convective
@@ -650,33 +722,10 @@ def apply_exact_conservation_closure(
     d_v_raw = w_u * torch.tanh(rp[6] * 0.2) * 4.0
     f_prec_pred = col_rh_gate * torch.sigmoid(raw_scal[:, 2] - 1.0)  # subgrid precipitating area fraction in [0, 1)
 
-    dm_sum_u = torch.clamp((dm * w_u).sum(dim=0), min=1.0e-3)
-
     # --- 1. Exact Total Column Water Mass & Dry-Enthalpy Flux Transport ---
-    # Apply surface evaporation into lowest layer, then exchange air mass M_{k+1/2} >= 0 across
-    # adjacent convective layers bounded by the physical host-cell convective mass-flux velocity
-    # w_conv = sigma_u * w_u = 0.25 m s^-1 and explicit CFL positivity bound 0.25 * dm_min.
-    # Convective sensible heat flux H_{k+1/2} scales directly with the same mass flux M_max * c_p * dT_exc
-    # (dT_exc = 3.0 K), so both water and dry-static-energy transport scale consistently with dt and dz.
-    pbl_shape = torch.clamp(1.0 - (ex0 - exner) / (0.015 * ex0), min=0.0, max=1.0) * s_conv
-    dm_pbl_sum = torch.clamp((dm * pbl_shape).sum(dim=0), min=1.0e-3)
-    d_temp_shf = ((shf * dt) / (C.CP_D * dm_pbl_sum)).unsqueeze(0) * pbl_shape
-
-    qn_base = qn0.clone()
-    qn_base[0] = torch.clamp(qn_base[0] + (evap * dt) / torch.clamp(dm[0], min=1.0e-4), min=0.0)
-    if int(qn_base.shape[0]) >= 2:
-        dm_min = torch.minimum(dm[:-1], dm[1:])
-        rho_int = 0.5 * (torch.clamp(rho_d[:-1], min=1.0e-6) + torch.clamp(rho_d[1:], min=1.0e-6))
-        m_max = torch.minimum(0.25 * dm_min, rho_int * (0.25 * dt))
-        int_active = (s_conv[1:] > 0.0).to(dm.dtype)
-        col_cape = buoy_int.amax(dim=0, keepdim=True)
-        buoy_int_eff = torch.maximum(buoy_int, pbl_gate[:-1] * col_cape)
-        m_raw_all = m_max * s_conv[:-1] * col_rh_gate.unsqueeze(0) * buoy_int_eff * int_active * torch.sigmoid(rp1_s[:-1] - 3.3)
-        h_nn_all = (C.CP_D * dm_min * 1.5) * w_h[:-1] * int_active * torch.tanh(rp0_s[:-1] * 0.25)
-
-        th_l = t_li0 / ex_safe
-        alpha_ent = -torch.expm1(-torch.clamp(4.8e-4 * dz_c, min=0.0, max=20.0))
-        ex_int = 0.5 * (exner[:-1] + exner[1:])
+    if has_multi_nz:
+        m_raw_all = m_raw_base * torch.sigmoid(rp1_s[:-1] - 3.3)
+        h_nn_all = h_nn_base * torch.tanh(rp0_s[:-1] * 0.25)
 
         # Non-local entraining convective plume (eps = 4.8e-4 m^-1) with compensating subsidence
         # and continuity cap preventing mid-air vacuuming without boundary-layer supply:
@@ -2376,16 +2425,13 @@ def train_student_online(
         qp_b, qc_b, qi_b, u_b, v_b = cp_t[5], cp_t[6], cp_t[7], cp_t[8], cp_t[9]
         tsfc_b, shf_b, evap_b, tx_b, ty_b = csb_i[:, 0], csb_i[:, 1], csb_i[:, 2], csb_i[:, 3], csb_i[:, 4]
 
-        # Single batched exact conservation closure for both ensemble heads [2*B]
+        # Single batched exact conservation closure for both ensemble heads [2*B] sharing [nz, B] context
         p_both = torch.cat([pa_raw, pb_raw], dim=0)
         s_both = torch.cat([sa_raw, sb_raw], dim=0)
         pred_both = apply_exact_conservation_closure(
             p_both, s_both,
-            rho_b.repeat(1, 2), dz_b.repeat(1, 2), ex_b.repeat(1, 2), tsfc_b.repeat(2),
-            thm_ls_b.repeat(1, 2), qn_ls_b.repeat(1, 2),
-            qp_b.repeat(1, 2), qc_b.repeat(1, 2), qi_b.repeat(1, 2),
-            u_b.repeat(1, 2), v_b.repeat(1, 2),
-            shf_b.repeat(2), evap_b.repeat(2), tx_b.repeat(2), ty_b.repeat(2), dt,
+            rho_b, dz_b, ex_b, tsfc_b, thm_ls_b, qn_ls_b, qp_b, qc_b, qi_b, u_b, v_b,
+            shf_b, evap_b, tx_b, ty_b, dt,
         )
         b_cur = int(xb_i.shape[0])
         pred_a = {k: (v[:, :b_cur].contiguous() if v.ndim == 2 else v[:b_cur]) for k, v in pred_both.items()}

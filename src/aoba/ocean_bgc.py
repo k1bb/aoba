@@ -1121,16 +1121,26 @@ def step_ocean_bgc_flexpft(
         and active_w_c is not None
     )
     if use_gpu_fct:
-        # Process tracers in B=5 chunks when GPU VRAM allows (zero-advective-edge-buffer FCT
-        # halves workspace footprint so 7-9 BGC tracers complete in 2 calls instead of 3).
+        # Process tracers in batches sized to keep workspace within ~200 MB on laptops / <6 GB on 80 GB GPUs.
+        _nzo_nc = nc * nzo
         if dev.type == "cuda":
             _vram_gb = float(torch.cuda.get_device_properties(dev).total_memory) / 1.0e9
-            bgc_batch = 5 if (_vram_gb >= 20.0 or nc * nzo <= 3_500_000) else 2
+            if _nzo_nc <= 2_500_000 or _vram_gb >= 70.0:
+                bgc_batch = nt
+            elif _vram_gb >= 20.0 or _nzo_nc <= 3_500_000:
+                bgc_batch = min(nt, 5)
+            else:
+                bgc_batch = min(nt, 2)
         elif dev.type == "mps":
             _mps_gb = float(torch.mps.recommended_max_working_set_size()) / 1.0e9 if hasattr(torch.mps, "recommended_max_working_set_size") else 0.0
-            bgc_batch = 5 if (_mps_gb >= 20.0 or nc * nzo <= 3_500_000) else 2
+            if _nzo_nc <= 2_500_000 and _mps_gb >= 16.0:
+                bgc_batch = nt
+            elif _mps_gb >= 20.0 or _nzo_nc <= 3_500_000:
+                bgc_batch = min(nt, 5)
+            else:
+                bgc_batch = min(nt, 2)
         else:
-            bgc_batch = 5 if (nc * nzo <= 3_500_000) else 2
+            bgc_batch = nt if _nzo_nc <= 2_500_000 else (min(nt, 5) if _nzo_nc <= 3_500_000 else min(nt, 2))
         znl_k = f"bgc_zero_nl_{bgc_batch}"
         zero_nl_b = cache.get(znl_k)
         if zero_nl_b is None or zero_nl_b.shape != (bgc_batch, nzo - 1, nc):

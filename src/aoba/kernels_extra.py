@@ -5263,6 +5263,210 @@ kernel void crm_2d_fct_simd_quad(
     }
 }
 
+#define AOBA_CRM_2D_FCT_SIMD11_BODY(MAX_NZ) \
+    uint nz = uint(u_p0.x); \
+    uint n_col = uint(u_p0.y); \
+    uint nx = uint(u_p0.z); \
+    uint dz_cols = uint(u_p0.w >> 16u); \
+    uint n_tr = uint(u_p0.w & 0xFFFFu); \
+    uint tg_loc = tg_id / n_tr; \
+    uint b = tg_id - tg_loc * n_tr; \
+    uint g_loc = tg_loc * 64u + lid; \
+    uint col = g_loc / nx; \
+    uint ix = g_loc - col * nx; \
+    bool active = (col < n_col); \
+    uint col_s = active ? col : 0u; \
+    uint M = n_col * nx; \
+    uint tid = col_s * nx + ix; \
+    uint col_dz = (dz_cols > 1u) ? col_s : 0u; \
+    device const float* q_in = q0_in; \
+    device float* q_out = q0_out; \
+    if (b == 1u) { q_in = q1_in; q_out = q1_out; } \
+    else if (b == 2u) { q_in = q2_in; q_out = q2_out; } \
+    else if (b == 3u) { q_in = q3_in; q_out = q3_out; } \
+    else if (b == 4u) { q_in = q4_in; q_out = q4_out; } \
+    else if (b == 5u) { q_in = q5_in; q_out = q5_out; } \
+    else if (b == 6u) { q_in = q6_in; q_out = q6_out; } \
+    else if (b == 7u) { q_in = q7_in; q_out = q7_out; } \
+    else if (b == 8u) { q_in = q8_in; q_out = q8_out; } \
+    else if (b == 9u) { q_in = q9_in; q_out = q9_out; } \
+    else if (b == 10u) { q_in = q10_in; q_out = q10_out; } \
+    uint mask = nx - 1u; \
+    uint lane_base = simd_lane & (~mask); \
+    ushort l_xm1 = ushort(lane_base + ((ix + nx - 1u) & mask)); \
+    ushort l_xp1 = ushort(lane_base + ((ix + 1u) & mask)); \
+    ushort l_xp2 = ushort(lane_base + ((ix + 2u) & mask)); \
+    float dt = f_p.x; \
+    float inv_dx = 1.0f / f_p.y; \
+    float eps = 1.0e-20f; \
+    float q_td[MAX_NZ]; \
+    float ax[MAX_NZ]; \
+    float az[MAX_NZ]; \
+    float r_p[MAX_NZ]; \
+    float r_m[MAX_NZ]; \
+    az[0] = 0.0f; \
+    float q_km1 = 0.0f; \
+    float q_k = q_in[tid]; \
+    float q_kp1 = (nz > 1u) ? q_in[M + tid] : q_k; \
+    float q_kp2 = (nz > 2u) ? q_in[2u * M + tid] : q_kp1; \
+    float c_prev = 0.0f; \
+    float d_prev = 0.0f; \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint idx = k * M + tid; \
+        float q_xm1 = simd_shuffle(q_k, l_xm1); \
+        float q_xp1 = simd_shuffle(q_k, l_xp1); \
+        float q_xp2 = simd_shuffle(q_k, l_xp2); \
+        float fx_self = fx[idx]; \
+        float fl_x_self = max(fx_self, 0.0f) * q_k + min(fx_self, 0.0f) * q_xp1; \
+        float fl_x_xm1 = simd_shuffle(fl_x_self, l_xm1); \
+        float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q_k + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f)); \
+        ax[k] = fh_x_self - fl_x_self; \
+        if (k + 1u < nz) { \
+            uint m = k + 1u; \
+            float fz_up_f = fz[m * M + tid]; \
+            if (nz >= 4u && m >= 2u && m <= nz - 2u) { \
+                az[m] = fz_up_f * ((-q_km1 + 7.0f * q_k + 7.0f * q_kp1 - q_kp2) * (1.0f / 12.0f)); \
+            } else { \
+                az[m] = fz_up_f * (0.5f * (q_k + q_kp1)); \
+            } \
+        } \
+        float dz_k = dz_c[k * dz_cols + col_dz]; \
+        float div_fl_h = (fl_x_self - fl_x_xm1) * inv_dx; \
+        float rhs_k = max(rho_old[idx] * dz_k * q_k - dt * dz_k * div_fl_h, 0.0f); \
+        float fz_dn = (k > 0u) ? fz[k * M + tid] : 0.0f; \
+        float fz_up = (k + 1u < nz) ? fz[(k + 1u) * M + tid] : 0.0f; \
+        float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f; \
+        float c_k = (k + 1u < nz) ? (dt * min(fz_up, 0.0f)) : 0.0f; \
+        float b_k = max(rho_new[idx], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f)); \
+        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev); \
+        float inv_den = 1.0f / max(den, 1.0e-20f); \
+        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f; \
+        d_prev = (k == 0u) ? (rhs_k * inv_den) : ((rhs_k - a_k * d_prev) * inv_den); \
+        r_p[k] = c_prev; \
+        r_m[k] = d_prev; \
+        q_km1 = q_k; \
+        q_k = q_kp1; \
+        q_kp1 = q_kp2; \
+        q_kp2 = (k + 3u < nz) ? q_in[(k + 3u) * M + tid] : q_kp1; \
+    } \
+    float q_next = 0.0f; \
+    for (int ki = int(nz) - 1; ki >= 0; --ki) { \
+        uint k = uint(ki); \
+        float sol = (ki == int(nz) - 1) ? r_m[k] : (r_m[k] - r_p[k] * q_next); \
+        q_next = max(sol, 0.0f); \
+        q_td[k] = q_next; \
+        float q_orig = q_in[k * M + tid]; \
+        r_p[k] = max(q_orig, q_next); \
+        r_m[k] = min(q_orig, q_next); \
+    } \
+    for (uint m = 1u; m < nz; ++m) { \
+        float fz_m = fz[m * M + tid]; \
+        float fl_z_impl = max(fz_m, 0.0f) * q_td[m - 1u] + min(fz_m, 0.0f) * q_td[m]; \
+        az[m] -= fl_z_impl; \
+    } \
+    float qhi_prev = r_p[0]; \
+    float qlo_prev = r_m[0]; \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint idx = k * M + tid; \
+        float qhi_cur = r_p[k]; \
+        float qlo_cur = r_m[k]; \
+        float qhi_next = (k + 1u < nz) ? r_p[k + 1u] : qhi_cur; \
+        float qlo_next = (k + 1u < nz) ? r_m[k + 1u] : qlo_cur; \
+        float qhi_xm1 = simd_shuffle(qhi_cur, l_xm1); \
+        float qhi_xp1 = simd_shuffle(qhi_cur, l_xp1); \
+        float qlo_xm1 = simd_shuffle(qlo_cur, l_xm1); \
+        float qlo_xp1 = simd_shuffle(qlo_cur, l_xp1); \
+        float q_max = max(qhi_cur, max(max(qhi_prev, qhi_next), max(qhi_xm1, qhi_xp1))); \
+        float q_min = min(qlo_cur, min(min(qlo_prev, qlo_next), min(qlo_xm1, qlo_xp1))); \
+        float ax0 = ax[k]; \
+        float ax_m = simd_shuffle(ax0, l_xm1); \
+        float az_dn = az[k]; \
+        float az_up = (k + 1u < nz) ? az[k + 1u] : 0.0f; \
+        float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz]; \
+        float p_plus  = dt * ((max(ax_m, 0.0f) - min(ax0, 0.0f)) * inv_dx + (max(az_dn, 0.0f) - min(az_up, 0.0f)) * inv_dz); \
+        float p_minus = dt * ((max(ax0, 0.0f) - min(ax_m, 0.0f)) * inv_dx + (max(az_up, 0.0f) - min(az_dn, 0.0f)) * inv_dz); \
+        float rho_safe = max(rho_new[idx], 1.0e-8f); \
+        float q_plus  = rho_safe * max(q_max - q_td[k], 0.0f); \
+        float q_minus = rho_safe * max(q_td[k] - q_min, 0.0f); \
+        r_p[k] = (p_plus  > eps) ? clamp(q_plus  / (p_plus  + eps), 0.0f, 1.0f) : 1.0f; \
+        r_m[k] = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f; \
+        qhi_prev = qhi_cur; \
+        qlo_prev = qlo_cur; \
+    } \
+    float az_lim_dn = 0.0f; \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint idx = k * M + tid; \
+        float rp0 = r_p[k]; \
+        float rm0 = r_m[k]; \
+        float rp_x1 = simd_shuffle(rp0, l_xp1); \
+        float rm_x1 = simd_shuffle(rm0, l_xp1); \
+        float ax0 = ax[k]; \
+        float cx = (ax0 >= 0.0f) ? min(rm0, rp_x1) : min(rp0, rm_x1); \
+        float ax_lim = cx * ax0; \
+        float ax_lim_m = simd_shuffle(ax_lim, l_xm1); \
+        float az_lim_up = 0.0f; \
+        if (k + 1u < nz) { \
+            float az_u = az[k + 1u]; \
+            float cz = (az_u >= 0.0f) ? min(rm0, r_p[k + 1u]) : min(rp0, r_m[k + 1u]); \
+            az_lim_up = cz * az_u; \
+        } \
+        float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz]; \
+        float div_anti = (ax_lim - ax_lim_m) * inv_dx + (az_lim_up - az_lim_dn) * inv_dz; \
+        float rho_safe = max(rho_new[idx], 1.0e-8f); \
+        if (active) { \
+            q_out[idx] = max(q_td[k] - (dt / rho_safe) * div_anti, 0.0f); \
+        } \
+        az_lim_dn = az_lim_up; \
+    }
+
+kernel void crm_2d_fct_simd_11_48(
+    device const float* q0_in [[buffer(0)]], device const float* q1_in [[buffer(1)]],
+    device const float* q2_in [[buffer(2)]], device const float* q3_in [[buffer(3)]],
+    device const float* q4_in [[buffer(4)]], device const float* q5_in [[buffer(5)]],
+    device const float* q6_in [[buffer(6)]], device const float* q7_in [[buffer(7)]],
+    device const float* q8_in [[buffer(8)]], device const float* q9_in [[buffer(9)]],
+    device const float* q10_in [[buffer(10)]],
+    device const float* rho_old [[buffer(11)]], device const float* rho_new [[buffer(12)]],
+    device const float* fx [[buffer(13)]], device const float* fz [[buffer(14)]],
+    device const float* dz_c [[buffer(15)]],
+    device float* q0_out [[buffer(16)]], device float* q1_out [[buffer(17)]],
+    device float* q2_out [[buffer(18)]], device float* q3_out [[buffer(19)]],
+    device float* q4_out [[buffer(20)]], device float* q5_out [[buffer(21)]],
+    device float* q6_out [[buffer(22)]], device float* q7_out [[buffer(23)]],
+    device float* q8_out [[buffer(24)]], device float* q9_out [[buffer(25)]],
+    device float* q10_out [[buffer(26)]],
+    constant ulong4& u_p0 [[buffer(27)]], constant float4& f_p [[buffer(28)]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]],
+    uint simd_lane [[thread_index_in_simdgroup]])
+{
+    AOBA_CRM_2D_FCT_SIMD11_BODY(48)
+}
+
+kernel void crm_2d_fct_simd_11(
+    device const float* q0_in [[buffer(0)]], device const float* q1_in [[buffer(1)]],
+    device const float* q2_in [[buffer(2)]], device const float* q3_in [[buffer(3)]],
+    device const float* q4_in [[buffer(4)]], device const float* q5_in [[buffer(5)]],
+    device const float* q6_in [[buffer(6)]], device const float* q7_in [[buffer(7)]],
+    device const float* q8_in [[buffer(8)]], device const float* q9_in [[buffer(9)]],
+    device const float* q10_in [[buffer(10)]],
+    device const float* rho_old [[buffer(11)]], device const float* rho_new [[buffer(12)]],
+    device const float* fx [[buffer(13)]], device const float* fz [[buffer(14)]],
+    device const float* dz_c [[buffer(15)]],
+    device float* q0_out [[buffer(16)]], device float* q1_out [[buffer(17)]],
+    device float* q2_out [[buffer(18)]], device float* q3_out [[buffer(19)]],
+    device float* q4_out [[buffer(20)]], device float* q5_out [[buffer(21)]],
+    device float* q6_out [[buffer(22)]], device float* q7_out [[buffer(23)]],
+    device float* q8_out [[buffer(24)]], device float* q9_out [[buffer(25)]],
+    device float* q10_out [[buffer(26)]],
+    constant ulong4& u_p0 [[buffer(27)]], constant float4& f_p [[buffer(28)]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]],
+    uint simd_lane [[thread_index_in_simdgroup]])
+{
+    AOBA_CRM_2D_FCT_SIMD11_BODY(64)
+}
+
 // =========================================================================
 // 11. SCVT Mesh Operators (Divergence, Vorticity, Vector/Scalar Laplacian, TRiSK)
 // =========================================================================
@@ -8573,6 +8777,74 @@ def run_crm_fct_quad_metal(
         lib, torch.stack([q0, q1, q2, q3], dim=0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
     )
     return q_all[0], q_all[1], q_all[2], q_all[3]
+
+
+_FCT_MULTI_WS_CACHE: dict[tuple, tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]] = {}
+
+
+def run_crm_fct_multi_metal(
+    lib: Any,
+    qs: tuple[torch.Tensor, ...],
+    rho_old: torch.Tensor,
+    rho_new: torch.Tensor,
+    fx: torch.Tensor,
+    fy: torch.Tensor,
+    fz: torch.Tensor,
+    dx: float,
+    dy: float,
+    dz_c: torch.Tensor,
+    dt: float,
+    *,
+    clone_out: bool = True,
+) -> tuple[torch.Tensor, ...]:
+    """Single-launch L2-coherent 1..11-tracer Zalesak FCT on GPU (`crm_2d_fct_simd_11{_48}`)."""
+    n_tr = len(qs)
+    if n_tr == 0:
+        return ()
+    if n_tr > 11:
+        raise ValueError(f"run_crm_fct_multi_metal supports up to 11 tracers, got {n_tr}")
+    q0 = qs[0]
+    nz, n_col, ny, nx = q0.shape
+    if ny == 1 and 1 < nx <= 32 and 1 <= nz <= 64 and (32 % nx == 0):
+        dz_2d = dz_c.view(nz, -1).contiguous()
+        dz_cols = dz_2d.shape[1]
+        if clone_out:
+            outs = tuple(torch.empty_like(q0) for _ in range(n_tr))
+        else:
+            dev = q0.device
+            ws_k = (dev.type, resolve_device_index(dev), n_tr, nz, n_col, ny, nx)
+            banks = _FCT_MULTI_WS_CACHE.get(ws_k)
+            if banks is None:
+                b0 = tuple(torch.empty_like(q0) for _ in range(n_tr))
+                b1 = tuple(torch.empty_like(q0) for _ in range(n_tr))
+                banks = (b0, b1)
+                _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
+            b0, b1 = banks
+            outs = b1 if q0.data_ptr() == b0[0].data_ptr() else b0
+        qs_c = tuple(q.contiguous() for q in qs)
+        in_11 = qs_c + (qs_c[0],) * (11 - n_tr)
+        out_11 = outs + (outs[0],) * (11 - n_tr)
+        c_tg = 64 // nx
+        n_tg = (n_col + c_tg - 1) // c_tg
+        k_fn = lib.crm_2d_fct_simd_11_48 if nz <= 48 else lib.crm_2d_fct_simd_11
+        k_fn(
+            *in_11,
+            rho_old.contiguous(),
+            rho_new.contiguous(),
+            fx.contiguous(),
+            fz.contiguous(),
+            dz_2d,
+            *out_11,
+            [nz, n_col, nx, (int(dz_cols) << 16) | n_tr],
+            [float(dt), float(dx), 0.0, 0.0],
+            threads=(n_tr * n_tg * 64,),
+            group_size=(64,),
+        )
+        return outs
+    q_all = run_crm_fct_advect_metal(
+        lib, torch.stack(list(qs), dim=0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
+    )
+    return tuple(q_all[i] for i in range(n_tr))
 
 
 def run_crm_sgs_metal(
