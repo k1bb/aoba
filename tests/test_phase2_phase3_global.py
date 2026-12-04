@@ -226,13 +226,31 @@ def test_koppen_geiger_beck_2018_table1(device: str) -> None:
 def test_full_global_coupled_aoba_and_zarr_v3_io(device: str) -> None:
     """Verify end-to-end 1:1 Superparameterized Global AOBA coupling & UGRID Zarr v3 output."""
     cfg = AOBAConfig(
-        glevel=2,               # 162 Voronoi cells x (8x8x32 CRM) = 331,776 3D cells per step!
+        glevel=2,               # 162 Voronoi cells x (8x1x44 CRM)
+        nz=44,
+        z_top=48000.0,
+        z_sponge_base=36000.0,
+        crm_nx=8,
+        crm_ny=1,
+        crm_dx=4000.0,
+        crm_sfc_tiles=0,
         dt_host=120.0,
         n_host_dyn_substeps=2,
         n_crm_dyn_substeps=4,
         rad_stride=2,
         earth2014_stride=8,
         co2_ppmv=400.0,
+        ocean_glevel=0,
+        ocean_nz=18,
+        ocean_stride=1,
+        ocean_bgc_stride=1,
+        rad_scheme="ckd",
+        microphysics_scheme="two_moment",
+        o3_mode="latitude_seasonal",
+        lightning_scheme="diagnostic",
+        enable_red_sprites=False,
+        enable_crm_self_distill=False,
+        enable_rad_self_distill=False,
     )
     model = init_aoba_model(cfg, device=device)
 
@@ -286,14 +304,29 @@ def test_dynamic_sia_icesheet_and_vertical_remap(device: str) -> None:
     """Verify SIA ice volume conservation, EMA SMB + accelerated transition, and vertical remapping."""
     cfg = AOBAConfig(
         glevel=2,
+        nz=44,
+        z_top=48000.0,
+        z_sponge_base=36000.0,
         crm_nx=4,
         crm_ny=1,
         crm_dx=16000.0,
+        crm_sfc_tiles=0,
         dt_host=120.0,
         n_host_dyn_substeps=2,
         n_crm_dyn_substeps=2,
         rad_stride=2,
         earth2014_stride=8,
+        ocean_glevel=0,
+        ocean_nz=18,
+        ocean_stride=1,
+        ocean_bgc_stride=1,
+        rad_scheme="ckd",
+        microphysics_scheme="two_moment",
+        o3_mode="latitude_seasonal",
+        lightning_scheme="diagnostic",
+        enable_red_sprites=False,
+        enable_crm_self_distill=False,
+        enable_rad_self_distill=False,
         enable_dynamic_icesheet=True,
         icesheet_ema_years=2.0,
         icesheet_accel_factor=200.0,
