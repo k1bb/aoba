@@ -93,9 +93,9 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
 
     expected = [
         ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 65),
-        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 45),
+        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 47),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 15),
-        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 23),
+        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 26),
     ]
     spec_names_by_mod: dict[str, set[str]] = {}
     for name, src, count in expected:
@@ -693,11 +693,13 @@ def test_ogcm_fct_prep_qp_gpu_vs_cpu_parity() -> None:
     )
     # Verify ogcm_fct_prep_qp matches CPU (q - q_ref) * wet_cf to 0.0 ULPs
     lib_g = _get_gpu_lib(dev)
-    qp_gpu = torch.empty_like(q_c, device=dev)
-    t_prep, gs_prep = _launch_1d_256(2 * nzo * nc)
+    qp_gpu = torch.zeros_like(q_c, device=dev)
+    wet_c_idx = torch.nonzero(wet_cf_c.reshape(-1) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).to(dev).contiguous()
+    n_wet_c = int(wet_c_idx.numel())
+    t_prep, gs_prep = _launch_1d_256(2 * n_wet_c)
     lib_g.ogcm_fct_prep_qp(
-        q_c.to(dev), q_ref_c.to(dev).reshape(-1), wet_cf_c.to(dev), qp_gpu,
-        [2, nzo, nc, 1], threads=t_prep, group_size=gs_prep,
+        q_c.to(dev), q_ref_c.to(dev).reshape(-1), wet_c_idx, qp_gpu,
+        [2, nzo, nc, 1], [n_wet_c, 0, 0, 0], threads=t_prep, group_size=gs_prep,
     )
     qp_cpu = (q_c - q_ref_c) * wet_cf_c
     assert float((qp_cpu - qp_gpu.cpu()).abs().max().item()) == 0.0

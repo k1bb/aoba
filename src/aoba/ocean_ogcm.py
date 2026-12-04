@@ -61,6 +61,7 @@ from aoba.kernels import (
     dispatch_ogcm_baroclinic_f_fixed_metal,
     dispatch_ogcm_baroclinic_rk3_update_metal,
     dispatch_ogcm_barotropic_rk3_metal,
+    dispatch_ogcm_bc_rk3_edge_from_lamb_metal,
     dispatch_ogcm_fct_zstar_metal,
     dispatch_ogcm_gm_bolus_edge_metal,
     dispatch_ogcm_kpp_vdiff_metal,
@@ -2048,7 +2049,9 @@ def step_ogcm_voronoi(
             res.extend([ogcm_v.eta_eustatic_m_t, ogcm_v.eta_eustatic_comp_t, ogcm_v.swe_seaice_prev])
             return res
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(
+            g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False, pool_tag="ocean",
+        )
         ogcm.temp.copy_(out[0])
         ogcm.sal.copy_(out[1])
         ogcm.t_comp.copy_(out[2])
@@ -2441,11 +2444,20 @@ def _step_ogcm_voronoi_impl(
                     rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_seq_bc[stage_i],
                 )
 
+            def _rk3_upd_c_lamb_gpu(u_cs: torch.Tensor, lamb_v: torch.Tensor, rk_dt: float, stage_i: int) -> torch.Tensor:
+                return dispatch_ogcm_bc_rk3_edge_from_lamb_metal(
+                    mesh,
+                    u0=u, u_s=u_cs, lamb_v=lamb_v, f_fixed=ws_bc["f_fixed"],
+                    is_bot_f=is_bot_f, wet_ef=wet_ef,
+                    rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_seq_bc[stage_i],
+                )
+
             u_star_raw, u_vert_star = step_ogcm_bc_baroclinic_momentum(
                 mesh, ogcm, cache, u, p_baroc, p_bt0, tau_n_e, av_diag,
                 h_e_safe, wet_cf, wet_ef, wet_int_ef, tau_w_over_h_e,
                 dc2, a_h_nd, nu_4_nd, a_div, C_DRAG_BOT, R_RAYLEIGH_OCN, dt,
                 _f_fixed_c_gpu, _rk3_upd_c_gpu,
+                rk3_update_c_lamb_fn=_rk3_upd_c_lamb_gpu,
             )
         else:
             ff_holder: list[torch.Tensor] = []

@@ -158,37 +158,69 @@ def init_natural_aerosol_state(
     )
 
 
-def compute_arg00_ccn_m3(
-    rho_d: torch.Tensor,
-    q_ss: torch.Tensor,
-    q_so4: torch.Tensor,
-    q_bc: torch.Tensor,
-    q_oc: torch.Tensor,
-    f_bc_phil: torch.Tensor | None = None,
-    q_dust: torch.Tensor | None = None,
-    temp_3d: torch.Tensor | None = None,
-    pres_3d: torch.Tensor | None = None,
-    w_eff: float | torch.Tensor = 0.4,
-    max_ccn_m3: float = 5.0e9,
-) -> torch.Tensor:
-    """Compute multimodal CCN activation concentration [m^-3] via Abdul-Razzak & Ghan (2000).
+_ARG00_MODE_CONSTS_CACHE: dict[tuple[str, int, bool, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
-    Solves vapor-competition maximum supersaturation S_max across sea salt, sulfate,
-    organic carbon/SOA, aged hydrophilic black carbon, and optional mineral dust modes.
-    AOBA Formulation Sec. 10.4.
-    """
+
+def _get_arg00_mode_consts(dev: torch.device, dtype: torch.dtype, has_dust: bool, ndim: int):
+    from aoba.runtime import resolve_device_index
+
+    key = (dev.type, resolve_device_index(dev), bool(has_dust), ndim)
+    hit = _ARG00_MODE_CONSTS_CACHE.get(key)
+    if hit is not None:
+        return hit
+    # (kappa, r_g [m], sigma_g, rho_p [kg m^-3])
+    specs = [
+        (1.10, 5.0e-7, 2.0, 2165.0),
+        (0.65, 7.0e-8, 1.8, 1770.0),
+        (0.16, 4.5e-8, 1.8, 1400.0),
+        (0.10, 4.0e-8, 1.8, 1800.0),
+    ]
+    if has_dust:
+        specs.append((0.03, 3.5e-7, 2.0, 2650.0))
+    import math
+    sqrt2_3 = 3.0 / math.sqrt(2.0)
+    m_part_inv = []
+    sm_coef = []
+    f1_l = []
+    f2_l = []
+    inv_sig_den = []
+    for kappa, rg, sig, rho_p in specs:
+        ln_s = math.log(sig)
+        mp = (4.0 / 3.0) * math.pi * rho_p * (rg ** 3) * math.exp(4.5 * ln_s * ln_s)
+        m_part_inv.append(1.0 / mp)
+        sm_coef.append((2.0 / math.sqrt(kappa)) * ((1.0 / (3.0 * rg)) ** 1.5))
+        f1_l.append(0.5 * math.exp(2.5 * ln_s * ln_s))
+        f2_l.append(1.0 + 0.25 * ln_s)
+        inv_sig_den.append(1.0 / (sqrt2_3 * ln_s))
+    view_sh = (len(specs),) + (1,) * ndim
+    out = (
+        torch.tensor(m_part_inv, device=dev, dtype=dtype).view(view_sh),
+        torch.tensor(sm_coef, device=dev, dtype=dtype).view(view_sh),
+        torch.tensor(f1_l, device=dev, dtype=dtype).view(view_sh),
+        torch.tensor(f2_l, device=dev, dtype=dtype).view(view_sh),
+        torch.tensor(inv_sig_den, device=dev, dtype=dtype).view(view_sh),
+    )
+    _ARG00_MODE_CONSTS_CACHE[key] = out
+    return out
+
+
+def _compute_arg00_ccn_core(
+    rho_d: torch.Tensor,
+    q_stack: torch.Tensor,  # [M_modes, ...]
+    f_phil: torch.Tensor,
+    t_c: torch.Tensor,
+    p_c: torch.Tensor,
+    w_t: torch.Tensor,
+    m_part_inv: torch.Tensor,
+    sm_coef: torch.Tensor,
+    f1_v: torch.Tensor,
+    f2_v: torch.Tensor,
+    inv_sig_den: torch.Tensor,
+    max_ccn_m3: float,
+) -> torch.Tensor:
     import math
 
-    t_c = torch.clamp(temp_3d, min=200.0, max=340.0) if temp_3d is not None else torch.full_like(rho_d, 285.0)
-    p_c = (
-        torch.clamp(pres_3d, min=5000.0, max=120000.0)
-        if pres_3d is not None
-        else torch.clamp(rho_d * float(C.R_D) * t_c, min=5000.0, max=120000.0)
-    )
     rho_a = torch.clamp(rho_d, min=0.02)
-    w_t = torch.clamp(w_eff, min=0.05, max=20.0) if isinstance(w_eff, torch.Tensor) else torch.full_like(rho_d, max(float(w_eff), 0.05))
-
-    # Saturation vapor pressure [Pa], Kelvin parameter [m], diffusivity [m^2 s^-1], thermal conductivity
     tc_c = t_c - float(C.T_FREEZE)
     es = 611.2 * torch.exp(torch.clamp(17.67 * tc_c / torch.clamp(t_c - 29.65, min=20.0), min=-30.0, max=10.0))
     r_v = float(C.R_D / C.EPS_WATER)
@@ -214,50 +246,71 @@ def compute_arg00_ccn_m3(
     zeta = (2.0 / 3.0) * a_kel * torch.sqrt(aw_over_g)
     eta_num = torch.pow(aw_over_g, 1.5) / (2.0 * math.pi * rho_w * gamma_arg)
 
-    f_phil = torch.clamp(f_bc_phil, 0.0, 1.0) if f_bc_phil is not None else torch.full_like(q_bc, 0.5)
-    # Mode specs: (mass_conc, kappa, r_g [m], sigma_g, rho_p [kg m^-3])
-    c_ss = rho_d * torch.clamp(q_ss, min=0.0)
-    c_so4 = rho_d * torch.clamp(q_so4, min=0.0)
-    c_oc = rho_d * torch.clamp(q_oc, min=0.0)
-    c_bc = rho_d * torch.clamp(q_bc, min=0.0) * f_phil
-    modes: list[tuple[torch.Tensor, float, float, float, float]] = [
-        (c_ss, 1.10, 5.0e-7, 2.0, 2165.0),
-        (c_so4, 0.65, 7.0e-8, 1.8, 1770.0),
-        (c_oc, 0.16, 4.5e-8, 1.8, 1400.0),
-        (c_bc, 0.10, 4.0e-8, 1.8, 1800.0),
-    ]
-    if q_dust is not None:
-        modes.append((rho_d * torch.clamp(q_dust, min=0.0), 0.03, 3.5e-7, 2.0, 2650.0))
-
-    n_modes: list[torch.Tensor] = []
-    sm_modes: list[torch.Tensor] = []
-    ln_sig_modes: list[float] = []
-    inv_smax2 = torch.zeros_like(rho_d)
-    for mass_c, kappa, rg, sig, rho_p in modes:
-        ln_s = math.log(sig)
-        m_particle = (4.0 / 3.0) * math.pi * rho_p * (rg ** 3) * math.exp(4.5 * ln_s * ln_s)
-        n_i = torch.clamp(mass_c / m_particle, min=0.0)
-        sm_i = (2.0 / math.sqrt(kappa)) * torch.pow(a_kel / (3.0 * rg), 1.5)
-        f1 = 0.5 * math.exp(2.5 * ln_s * ln_s)
-        f2 = 1.0 + 0.25 * ln_s
-        eta_i = eta_num / torch.clamp(n_i, min=1.0e-3)
-        term_i = (f1 * torch.pow(zeta / eta_i, 1.5) + f2 * torch.pow((sm_i * sm_i) / (eta_i + 3.0 * zeta), 0.75)) / torch.clamp(
-            sm_i * sm_i, min=1.0e-12
-        )
-        inv_smax2 = inv_smax2 + torch.where(n_i > 1.0, term_i, torch.zeros_like(term_i))
-        n_modes.append(n_i)
-        sm_modes.append(sm_i)
-        ln_sig_modes.append(ln_s)
+    # Apply hydrophilic BC scaling on index 3 cleanly without branching inside mode tensor
+    q_pos = torch.clamp(q_stack, min=0.0)
+    mass_c = rho_d.unsqueeze(0) * q_pos
+    n_i = mass_c * m_part_inv
+    # Scale mode 3 (BC) by f_phil at computation step: equivalent since linearity in q_bc
+    # Wait: f_phil applied before calling _compute_arg00_ccn_core via q_bc * f_phil!
+    sm_i = sm_coef * torch.pow(a_kel, 1.5).unsqueeze(0)
+    sm_sq = torch.clamp(sm_i * sm_i, min=1.0e-12)
+    eta_i = eta_num.unsqueeze(0) / torch.clamp(n_i, min=1.0e-3)
+    zeta_u = zeta.unsqueeze(0)
+    term_i = (f1_v * torch.pow(zeta_u / eta_i, 1.5) + f2_v * torch.pow(sm_sq / (eta_i + 3.0 * zeta_u), 0.75)) / sm_sq
+    active_m = n_i > 1.0
+    inv_smax2 = torch.where(active_m, term_i, 0.0).sum(dim=0)
 
     has_any = inv_smax2 > 1.0e-6
-    s_max = torch.where(has_any, torch.rsqrt(torch.clamp(inv_smax2, min=1.0e-6)), torch.ones_like(inv_smax2) * 1.0e-6)
-    n_act = torch.zeros_like(rho_d)
-    sqrt2_3 = 3.0 / math.sqrt(2.0)
-    for n_i, sm_i, ln_s in zip(n_modes, sm_modes, ln_sig_modes):
-        u_i = torch.log(torch.clamp(sm_i / torch.clamp(s_max, min=1.0e-8), min=1.0e-4, max=1.0e4)) / (sqrt2_3 * ln_s)
-        frac_i = 0.5 * torch.erfc(u_i)
-        n_act = n_act + torch.where(has_any & (n_i > 1.0), n_i * frac_i, torch.zeros_like(n_i))
+    s_max = torch.where(has_any, torch.rsqrt(torch.clamp(inv_smax2, min=1.0e-6)), 1.0e-6)
+    u_i = torch.log(torch.clamp(sm_i / torch.clamp(s_max.unsqueeze(0), min=1.0e-8), min=1.0e-4, max=1.0e4)) * inv_sig_den
+    frac_i = 0.5 * torch.erfc(u_i)
+    n_act = torch.where(has_any.unsqueeze(0) & active_m, n_i * frac_i, 0.0).sum(dim=0)
     return torch.clamp(n_act, min=0.0, max=max_ccn_m3)
+
+
+def compute_arg00_ccn_m3(
+    rho_d: torch.Tensor,
+    q_ss: torch.Tensor,
+    q_so4: torch.Tensor,
+    q_bc: torch.Tensor,
+    q_oc: torch.Tensor,
+    f_bc_phil: torch.Tensor | None = None,
+    q_dust: torch.Tensor | None = None,
+    temp_3d: torch.Tensor | None = None,
+    pres_3d: torch.Tensor | None = None,
+    w_eff: float | torch.Tensor = 0.4,
+    max_ccn_m3: float = 5.0e9,
+) -> torch.Tensor:
+    """Compute multimodal CCN activation concentration [m^-3] via Abdul-Razzak & Ghan (2000).
+
+    Solves vapor-competition maximum supersaturation S_max across sea salt, sulfate,
+    organic carbon/SOA, aged hydrophilic black carbon, and optional mineral dust modes.
+    AOBA Formulation Sec. 10.4.
+    """
+    from aoba.runtime import maybe_cuda_compile
+
+    t_c = torch.clamp(temp_3d, min=200.0, max=340.0) if temp_3d is not None else torch.full_like(rho_d, 285.0)
+    p_c = (
+        torch.clamp(pres_3d, min=5000.0, max=120000.0)
+        if pres_3d is not None
+        else torch.clamp(rho_d * float(C.R_D) * t_c, min=5000.0, max=120000.0)
+    )
+    w_t = torch.clamp(w_eff, min=0.05, max=20.0) if isinstance(w_eff, torch.Tensor) else torch.full_like(rho_d, max(float(w_eff), 0.05))
+    f_phil = torch.clamp(f_bc_phil, 0.0, 1.0) if f_bc_phil is not None else 0.5
+    q_bc_eff = torch.clamp(q_bc, min=0.0) * f_phil
+    q_list = [q_ss, q_so4, q_oc, q_bc_eff]
+    has_dust = q_dust is not None
+    if q_dust is not None:
+        q_list.append(q_dust)
+    q_stack = torch.stack(q_list, dim=0)
+    m_part_inv, sm_coef, f1_v, f2_v, inv_sig_den = _get_arg00_mode_consts(
+        rho_d.device, rho_d.dtype, has_dust, rho_d.ndim
+    )
+    fn = maybe_cuda_compile(_compute_arg00_ccn_core, device=rho_d.device)
+    return fn(
+        rho_d, q_stack, rho_d, t_c, p_c, w_t,
+        m_part_inv, sm_coef, f1_v, f2_v, inv_sig_den, float(max_ccn_m3),
+    )
 
 
 def compute_bvoc_soa_emission(

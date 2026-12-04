@@ -67,7 +67,7 @@ from aoba.coupled_model import (
     step_aoba_model,
 )
 from aoba.crm import CRMState
-from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray
+from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray, write_run_provenance_toml
 from aoba.runtime import get_output_dir
 from aoba.scvt_ac_grid import VALID_ATMOS_GRID_MODES, get_atmos_cell_winds, normalize_atmos_grid_mode
 from aoba.surface import MC_SEAICE_CRIT, SURF_LAND, SURF_OCEAN, compute_surface_albedos
@@ -152,6 +152,7 @@ def main() -> None:
     print("=== Initializing Global AOBA (Glevel-3 SCVT, 642 cells, Nz=32, Earth2014, CO2=400 ppmv) ===", flush=True)
     t_wall0 = time.time()
     model = init_aoba_model(cfg, device="cpu", dtype=torch.float32)
+    write_run_provenance_toml(out_dir, cfg, device="cpu")
     # Start 60 days before Jan 1 (Nov 2 of Year 0) so Day 60 lands cleanly on Jan 1 00:00
     yr_sec = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
     model.sim_time_sec = (C.DAYS_PER_YEAR - float(spinup_days)) * C.SECONDS_PER_DAY

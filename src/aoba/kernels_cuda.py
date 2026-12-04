@@ -56,6 +56,7 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "microphysics_6class_col",
     "ozone_chem_col",
     "dynamic_lake_step_col",
+    "ogcm_multi_vdiff_col",
 })
 
 
@@ -196,6 +197,13 @@ def _transform_body_code(code: str) -> str:
     code = re.sub(r"\bsimd_shuffle_xor\s*\(", "aoba_shfl_xor(", code)
     code = re.sub(r"\bsimd_shuffle\s*\(", "aoba_shfl(", code)
 
+    # Portable loop unrolling: active on Metal & nvcc (__CUDACC__), zero warnings on C++17 host sim
+    code = re.sub(
+        r"^\s*#pragma\s+unroll\b([^\n]*)",
+        lambda m: f"#ifdef __CUDACC__\n#pragma unroll{m.group(1)}\n#endif",
+        code,
+        flags=re.M,
+    )
     # Vector constructors (handles both 1-arg splats like float4(0.0f) and N-arg constructors)
     code = re.sub(r"\bfloat4\s*\(", "aoba_float4(", code)
     code = re.sub(r"\bfloat2\s*\(", "aoba_float2(", code)
@@ -369,8 +377,12 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
 
         body_cuda = _transform_body_code(body_raw)
         body_nc = _strip_comments(body_cuda)
-        uses_simd = ("aoba_shfl(" in body_nc) or ("aoba_shfl_xor(" in body_nc)
-        uses_shared = ("AOBA_SHARED" in body_nc) or ("AOBA_SYNCTHREADS()" in body_nc)
+        uses_simd = (
+            ("aoba_shfl(" in body_nc)
+            or ("aoba_shfl_xor(" in body_nc)
+            or any("AOBA_SIMD_LANE()" in x for x in id_inits)
+        )
+        uses_shared = ("AOBA_SHARED" in body_nc) or ("AOBA_SYNCTHREADS()" in body_nc) or ("_smem" in kname)
 
         param_sig = ",\n    ".join(_cuda_param_decl(p) for p in buf_params)
         id_block = "\n".join(id_inits) + ("\n" if id_inits else "")
@@ -610,13 +622,14 @@ _CONVERTER_BY_KIND = {
 class _CUDAKernelCallable:
     """Callable matching `torch.mps.compile_shader` kernel invocation signature."""
 
-    __slots__ = ("_fn", "_name", "_convs", "_n_params")
+    __slots__ = ("_fn", "_name", "_convs", "_n_params", "_dev_idx")
 
-    def __init__(self, fn: Any, spec: KernelSpec) -> None:
+    def __init__(self, fn: Any, spec: KernelSpec, dev_idx: int = 0) -> None:
         self._fn = fn
         self._name = spec.name
         self._convs = tuple(_CONVERTER_BY_KIND[p.kind] for p in spec.params)
         self._n_params = len(spec.params)
+        self._dev_idx = int(dev_idx)
 
     def __call__(
         self,
@@ -626,7 +639,9 @@ class _CUDAKernelCallable:
     ) -> None:
         n_threads = int(threads[0]) if isinstance(threads, (tuple, list)) else int(threads)
         if group_size is None:
-            grp = 0
+            from aoba.autotune import get_tuned_block_size
+
+            grp = get_tuned_block_size(self._name, 0, self._dev_idx)
         elif isinstance(group_size, (tuple, list)):
             grp = int(group_size[0])
         else:
@@ -642,11 +657,11 @@ class _CUDAKernelCallable:
 class _CUDALibProxy:
     """Drop-in CUDA counterpart to `torch.mps.compile_shader`'s library object."""
 
-    def __init__(self, ext_module: Any, specs: list[KernelSpec]) -> None:
+    def __init__(self, ext_module: Any, specs: list[KernelSpec], dev_idx: int = 0) -> None:
         self._ext = ext_module
         self._specs = {s.name: s for s in specs}
         for s in specs:
-            setattr(self, s.name, _CUDAKernelCallable(getattr(ext_module, s.name), s))
+            setattr(self, s.name, _CUDAKernelCallable(getattr(ext_module, s.name), s, dev_idx=dev_idx))
 
     @property
     def kernel_names(self) -> tuple[str, ...]:
@@ -665,7 +680,7 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
     return target
 
 
-_CUDA_BACKEND_REV = "v3_restrict_l1"
+_CUDA_BACKEND_REV = "v4_extreme_hbm_smem64"
 
 
 def get_cuda_lib(msl_src: str, device: torch.device | int | str | None = None) -> _CUDALibProxy | None:
@@ -724,7 +739,7 @@ def get_cuda_lib(msl_src: str, device: torch.device | int | str | None = None) -
                 verbose=verbose,
                 with_cuda=True,
             )
-        proxy = _CUDALibProxy(ext, specs)
+        proxy = _CUDALibProxy(ext, specs, dev_idx=dev_idx)
         _CUDA_LIB_CACHE[key] = proxy
         return proxy
     except Exception as exc:

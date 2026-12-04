@@ -122,6 +122,8 @@ from aoba.kernels_ac_grid import (
     AC_GRID_METAL_SHADER_SRC,
     run_meso_mol_diff_xyz_metal,
     run_ogcm_bc_helmholtz_metal,
+    run_ogcm_bc_rk3_edge_from_lamb_metal,
+    run_ogcm_bc_sync_post_barotropic_metal,
     run_ogcm_bgrid_biharm_metal,
     run_ogcm_bgrid_f_fixed_metal,
     run_ogcm_bgrid_mom_vdiff_metal,
@@ -2058,11 +2060,25 @@ def dispatch_ogcm_bgrid_biharm_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
     return run_ogcm_bgrid_biharm_metal(lib, mesh, mc, **kwargs)
 
 
-def dispatch_ogcm_bgrid_f_fixed_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+def dispatch_ogcm_bgrid_f_fixed_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_ogcm_bgrid_f_fixed_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bc_rk3_edge_from_lamb_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bc_rk3_edge_from_lamb_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bc_sync_post_barotropic_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bc_sync_post_barotropic_metal(lib, mesh, mc, **kwargs)
 
 
 def dispatch_ogcm_bgrid_rk3_stage_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -2265,16 +2281,28 @@ def run_crm_rk3_hevi_metal(
         # Use 24 KB SMEM kernel on CUDA (fits 6 CTAs/SM inside A100/H100 164 KB carveout -> 1 wave),
         # while keeping 0 B threadgroup `stage_fused_simd` on Apple Silicon MPS (where 24 KB threadgroup
         # SRAM caps occupancy to 1 TG/core inside Metal's 32 KB limit -> 2.3x slower than stack/L1).
-        use_smem_48 = (dev.type == "cuda" and nz <= 48 and n_ac0 <= 63 and n_ac1 <= 63 and n_ac2 <= 63)
+        from aoba.autotune import get_tuned_flag
+
+        use_smem_48 = (
+            nz <= 48
+            and n_ac0 <= 63 and n_ac1 <= 63 and n_ac2 <= 63
+            and bool(get_tuned_flag("use_crm_rk3_smem_48", dev.type == "cuda", dev))
+        )
+        use_smem_64 = (
+            48 < nz <= 64
+            and n_ac0 <= 63 and n_ac1 <= 63 and n_ac2 <= 63
+            and bool(get_tuned_flag("use_crm_rk3_smem_64", dev.type == "cuda", dev))
+        )
         use_fused_rk3 = (
             ((dev.type == "mps") or (dev.type == "cuda" and nz <= 64))
             and n_ac0 <= 63 and n_ac1 <= 63 and n_ac2 <= 63
         )
         if use_fused_rk3:
-            # Persistent-worker L2-resident single-launch 3-stage WS-RK3 + HEVI kernel:
-            # caps concurrent threadgroups so `stage_buf` fits inside GPU L2/SLC (~18 MB on MPS,
-            # ~36 MB on A100/H100) while `crm_2d_rk3_smem_simd` (nz <= 48) places all 5 dynamic
-            # state arrays in bank-conflict-free on-chip shared memory (30.1 KB/warp, zero spills).
+            # Fused single-launch 3-stage WS-RK3 + HEVI kernel:
+            # On Apple Silicon MPS, launching all SIMD threadgroups directly (`n_workers = n_tg32`)
+            # saturates ALUs and hides latency (~28% faster than throttled persistent workers); on CUDA,
+            # cap at 1024 CTAs while `crm_2d_rk3_smem_simd` (`nz <= 48`) and `crm_2d_rk3_smem_simd_64`
+            # (`48 < nz <= 64`) place dynamic state in on-chip shared memory.
             c_tg32 = 32 // nx
             n_tg32 = (n_col + c_tg32 - 1) // c_tg32
             if dev.type == "cuda":
@@ -2282,8 +2310,11 @@ def run_crm_rk3_hevi_metal(
                 # = 5.9 warps/SM -> 1.9x faster than 2 serial waves!)
                 n_workers = min(n_tg32, 1024)
             else:
-                max_w_l2 = max(64, int(20_000_000 // max(nz * 160 * 16, 1)))
-                n_workers = min(n_tg32, max_w_l2)
+                if bool(get_tuned_flag("crm_rk3_unthrottled_mps", True, dev)):
+                    max_w_mps = max(512, int(256_000_000 // max(nz * 160 * 16, 1)))
+                else:
+                    max_w_mps = max(64, int(20_000_000 // max(nz * 160 * 16, 1)))
+                n_workers = min(n_tg32, max_w_mps)
             # Snap n_workers to a balanced wave divisor when n_tg32 > n_workers (e.g. 640 -> 320 or 214)
             if n_tg32 > n_workers:
                 n_waves = (n_tg32 + n_workers - 1) // n_workers
@@ -2306,7 +2337,11 @@ def run_crm_rk3_hevi_metal(
                 ws["sponge_cw"] = torch.cat([spc_c, spw_c], dim=0).contiguous()
             u_fused0 = [nz, n_col, (int(has_cor) << 30) | (int(n_workers) << 16) | int(nx), (int(dz_cols) << 18) | (n_ac0 << 12) | (n_ac1 << 6) | n_ac2]
             f_fused1 = [float(dt_dyn), float(beta_hevi), float(gravity), float(max(int(n_sub_grp), 1))]
-            k_fn = lib.crm_2d_rk3_smem_simd if use_smem_48 else lib.crm_2d_rk3_stage_fused_simd
+            k_fn = (
+                lib.crm_2d_rk3_smem_simd
+                if use_smem_48
+                else (lib.crm_2d_rk3_smem_simd_64 if use_smem_64 else lib.crm_2d_rk3_stage_fused_simd)
+            )
             k_fn(
                 rho0_c, Thm0_c, u0_c, v0_c, w0_c,
                 rho_out, Thm_out, u_out, v_out, w_out,

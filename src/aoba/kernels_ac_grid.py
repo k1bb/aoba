@@ -650,25 +650,23 @@ kernel void scvt_agrid_fast_edge_rc(
 // ============================================================================
 
 kernel void ogcm_project_vert_edge(
-    device const float* u_vert_xyz  [[buffer(0)]],   // [3, nzo, nv]
-    device const int* v0            [[buffer(1)]],   // [ne]
-    device const int* v1            [[buffer(2)]],   // [ne]
-    device const float* n_xyz_e     [[buffer(3)]],   // [3, ne]
-    device const float* wet_ef      [[buffer(4)]],   // [nzo, ne]
-    device float* u_edge_out        [[buffer(5)]],   // [nzo, ne]
-    constant ulong4& u_dim          [[buffer(6)]],   // [nzo, nv, ne, 0]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_e_idx     [[buffer(0)]],   // [n_wet_e]
+    device const float* u_vert_xyz  [[buffer(1)]],   // [3, nzo, nv]
+    device const int* v0            [[buffer(2)]],   // [ne]
+    device const int* v1            [[buffer(3)]],   // [ne]
+    device const float* n_xyz_e     [[buffer(4)]],   // [3, ne]
+    device const float* wet_ef      [[buffer(5)]],   // [nzo, ne]
+    device float* u_edge_out        [[buffer(6)]],   // [nzo, ne]
+    constant ulong4& u_dim          [[buffer(7)]],   // [nzo, nv, ne, n_wet_e]
+    uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    if (gid >= nzo * ne) return;
+    uint n_wet = uint(u_dim.w);
+    if (tid >= n_wet) return;
 
-    float w_e = wet_ef[gid];
-    if (w_e <= 0.0f) {
-        u_edge_out[gid] = 0.0f;
-        return;
-    }
+    uint gid = uint(wet_e_idx[tid]);
     uint k = gid / ne;
     uint e = gid - k * ne;
     uint vol = nzo * nv;
@@ -678,7 +676,7 @@ kernel void ogcm_project_vert_edge(
     float ux = 0.5f * (u_vert_xyz[i0] + u_vert_xyz[i1]);
     float uy = 0.5f * (u_vert_xyz[vol + i0] + u_vert_xyz[vol + i1]);
     float uz = 0.5f * (u_vert_xyz[2u * vol + i0] + u_vert_xyz[2u * vol + i1]);
-    u_edge_out[gid] = w_e * fma(ux, n_xyz_e[e], fma(uy, n_xyz_e[ne + e], uz * n_xyz_e[2u * ne + e]));
+    u_edge_out[gid] = wet_ef[gid] * fma(ux, n_xyz_e[e], fma(uy, n_xyz_e[ne + e], uz * n_xyz_e[2u * ne + e]));
 }
 
 kernel void ogcm_bc_build_vert_wet_cache(
@@ -732,38 +730,28 @@ kernel void ogcm_bc_build_vert_wet_cache(
 }
 
 kernel void ogcm_reconstruct_vert_xyz(
-    device const float* u_edge      [[buffer(0)]],   // [nzo, ne]
-    device const float* wet_ef      [[buffer(1)]],   // [nzo, ne]
-    device const uchar* vert_kind   [[buffer(2)]],   // [nzo, nv]
-    device const float* u_base      [[buffer(3)]],   // [3, nzo, nv] (optional add base when u_dim.w != 0)
-    device const int* eov           [[buffer(4)]],   // [nv, 3]
-    device const float* vert_recon  [[buffer(5)]],   // [3, nv, 3]
-    device const float* n_tan_ve    [[buffer(6)]],   // [3, nv, 3]
-    device float* u_vert_out        [[buffer(7)]],   // [3, nzo, nv]
-    constant ulong4& u_dim          [[buffer(8)]],   // [nzo, nv, ne, add_base]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_edge      [[buffer(1)]],   // [nzo, ne]
+    device const float* wet_ef      [[buffer(2)]],   // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(3)]],   // [nzo, nv]
+    device const float* u_base      [[buffer(4)]],   // [3, nzo, nv] (optional add base when (u_dim.w & 1) != 0)
+    device const int* eov           [[buffer(5)]],   // [nv, 3]
+    device const float* vert_recon  [[buffer(6)]],   // [3, nv, 3]
+    device const float* n_tan_ve    [[buffer(7)]],   // [3, nv, 3]
+    device float* u_vert_out        [[buffer(8)]],   // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(9)]],   // [nzo, nv, ne, add_base | (n_wet_v << 1)]
+    uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    uint add_base = uint(u_dim.w);
+    uint add_base = uint(u_dim.w) & 1u;
+    uint n_wet = uint(u_dim.w) >> 1u;
     uint vol = nzo * nv;
-    if (gid >= vol) return;
+    if (tid >= n_wet) return;
 
+    uint gid = uint(wet_v_idx[tid]);
     uchar kind = vert_kind[gid];
-    if (kind == 0u) {
-        if (add_base != 0u) {
-            u_vert_out[gid] = u_base[gid];
-            u_vert_out[vol + gid] = u_base[vol + gid];
-            u_vert_out[2u * vol + gid] = u_base[2u * vol + gid];
-        } else {
-            u_vert_out[gid] = 0.0f;
-            u_vert_out[vol + gid] = 0.0f;
-            u_vert_out[2u * vol + gid] = 0.0f;
-        }
-        return;
-    }
-
     uint k = gid / nv;
     uint v = gid - k * nv;
     uint v3 = v * 3u;
@@ -800,35 +788,31 @@ kernel void ogcm_reconstruct_vert_xyz(
 }
 
 kernel void ogcm_bgrid_tan_lap2_vert(
-    device const float* v_in        [[buffer(0)]],   // [3, nzo, nv]
-    device const float* wet_ef      [[buffer(1)]],   // [nzo, ne]
-    device const uchar* vert_kind   [[buffer(2)]],   // [nzo, nv]
-    device const float* t_coast_u   [[buffer(3)]],   // [3, nzo, nv]
-    device const int* eov           [[buffer(4)]],   // [nv, 3]
-    device const int* nb_v          [[buffer(5)]],   // [nv, 3]
-    device const float* lap_v_w     [[buffer(6)]],   // [nv, 3]
-    device const float* r_vert      [[buffer(7)]],   // [3, nv]
-    device const float* lap2_base   [[buffer(8)]],   // [3, nzo, nv] (used when u_dim.w != 0 to emit a_h*lap2 - nu_4*lap4)
-    device float* v_out             [[buffer(9)]],   // [3, nzo, nv]
-    constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nv, ne, combine_biharm]
-    constant float4& f_par          [[buffer(11)]],  // [dc2, a_h_b_nd, nu_4_b_nd, 0]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* v_in        [[buffer(1)]],   // [3, nzo, nv]
+    device const float* wet_ef      [[buffer(2)]],   // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(3)]],   // [nzo, nv]
+    device const float* t_coast_u   [[buffer(4)]],   // [3, nzo, nv]
+    device const int* eov           [[buffer(5)]],   // [nv, 3]
+    device const int* nb_v          [[buffer(6)]],   // [nv, 3]
+    device const float* lap_v_w     [[buffer(7)]],   // [nv, 3]
+    device const float* r_vert      [[buffer(8)]],   // [3, nv]
+    device const float* lap2_base   [[buffer(9)]],   // [3, nzo, nv]
+    device float* v_out             [[buffer(10)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nv, ne, combine | (n_wet_v << 1)]
+    constant float4& f_par          [[buffer(12)]],  // [dc2, a_h_b_nd, nu_4_b_nd, 0]
+    uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    uint combine = uint(u_dim.w);
+    uint combine = uint(u_dim.w) & 1u;
+    uint n_wet = uint(u_dim.w) >> 1u;
     uint vol = nzo * nv;
-    if (gid >= vol) return;
+    if (tid >= n_wet) return;
 
+    uint gid = uint(wet_v_idx[tid]);
     uchar kind = vert_kind[gid];
-    if (kind == 0u) {
-        v_out[gid] = 0.0f;
-        v_out[vol + gid] = 0.0f;
-        v_out[2u * vol + gid] = 0.0f;
-        return;
-    }
-
     float dc2 = f_par.x;
     uint k = gid / nv;
     uint v = gid - k * nv;
@@ -842,6 +826,7 @@ kernel void ogcm_bgrid_tan_lap2_vert(
 
     float lx = 0.0f, ly = 0.0f, lz = 0.0f;
     if (kind == 2u) {
+        #pragma unroll
         for (uint m = 0u; m < 3u; ++m) {
             uint j = k_v + uint(nb_v[v3 + m]);
             float w = lap_v_w[v3 + m];
@@ -850,6 +835,7 @@ kernel void ogcm_bgrid_tan_lap2_vert(
             lz = fma(w, v_in[2u * vol + j] - v0z, lz);
         }
     } else {
+        #pragma unroll
         for (uint m = 0u; m < 3u; ++m) {
             uint e = uint(eov[v3 + m]);
             float w_e = wet_ef[k_e + e];
@@ -1071,49 +1057,41 @@ kernel void ogcm_bgrid_f_fixed_vert(
 }
 
 kernel void ogcm_bgrid_rk3_stage_vert(
-    device const float* u_vert_0    [[buffer(0)]],   // [3, nzo, nv]
-    device const float* u_vert_s    [[buffer(1)]],   // [3, nzo, nv]
-    device const float* u_edge_s    [[buffer(2)]],   // [nzo, ne]
-    device const float* f_fixed_v   [[buffer(3)]],   // [3, nzo, nv]
-    device const float* is_bot_vf   [[buffer(4)]],   // [nzo, nv]
-    device const float* wet_ef      [[buffer(5)]],   // [nzo, ne]
-    device const uchar* vert_kind   [[buffer(6)]],   // [nzo, nv]
-    device const float* t_coast_u   [[buffer(7)]],   // [3, nzo, nv]
-    device const int* eov           [[buffer(8)]],   // [nv, 3]
-    device const float* esv_dc      [[buffer(9)]],   // [nv, 3]
-    device const float* inv_area_v  [[buffer(10)]],  // [nv]
-    device const float* f_vert      [[buffer(11)]],  // [nv]
-    device const float* r_vert      [[buffer(12)]],  // [3, nv]
-    device const float* n_tan_ve    [[buffer(13)]],  // [3, nv, 3]
-    device const float* vert_recon  [[buffer(14)]],  // [3, nv, 3]
-    device const float* n_xyz_e     [[buffer(15)]],  // [3, ne]
-    device const float* w_e_skew    [[buffer(16)]],  // [nzo, ne]
-    device const float* inv_skew_v  [[buffer(17)]],  // [nzo, nv]
-    device float* u_vert_out        [[buffer(18)]],  // [3, nzo, nv]
-    device float* lamb_v_out        [[buffer(19)]],  // [3, nzo, nv]
-    constant ulong4& u_dim          [[buffer(20)]],  // [nzo, nv, ne, write_lamb]
-    constant float4& f_par          [[buffer(21)]],  // [rk_dt, r_rayleigh, u_max, 0]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_vert_0    [[buffer(1)]],   // [3, nzo, nv]
+    device const float* u_vert_s    [[buffer(2)]],   // [3, nzo, nv]
+    device const float* u_edge_s    [[buffer(3)]],   // [nzo, ne]
+    device const float* f_fixed_v   [[buffer(4)]],   // [3, nzo, nv]
+    device const float* is_bot_vf   [[buffer(5)]],   // [nzo, nv]
+    device const float* wet_ef      [[buffer(6)]],   // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(7)]],   // [nzo, nv]
+    device const float* t_coast_u   [[buffer(8)]],   // [3, nzo, nv]
+    device const int* eov           [[buffer(9)]],   // [nv, 3]
+    device const float* esv_dc      [[buffer(10)]],  // [nv, 3]
+    device const float* inv_area_v  [[buffer(11)]],  // [nv]
+    device const float* f_vert      [[buffer(12)]],  // [nv]
+    device const float* r_vert      [[buffer(13)]],  // [3, nv]
+    device const float* n_tan_ve    [[buffer(14)]],  // [3, nv, 3]
+    device const float* vert_recon  [[buffer(15)]],  // [3, nv, 3]
+    device const float* n_xyz_e     [[buffer(16)]],  // [3, ne]
+    device const float* w_e_skew    [[buffer(17)]],  // [nzo, ne]
+    device const float* inv_skew_v  [[buffer(18)]],  // [nzo, nv]
+    device float* u_vert_out        [[buffer(19)]],  // [3, nzo, nv]
+    device float* lamb_v_out        [[buffer(20)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(21)]],  // [nzo, nv, ne, write_lamb | (n_wet_v << 1)]
+    constant float4& f_par          [[buffer(22)]],  // [rk_dt, r_rayleigh, u_max, 0]
+    uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    uint write_lamb = uint(u_dim.w);
+    uint write_lamb = uint(u_dim.w) & 1u;
+    uint n_wet = uint(u_dim.w) >> 1u;
     uint vol = nzo * nv;
-    if (gid >= vol) return;
+    if (tid >= n_wet) return;
 
+    uint gid = uint(wet_v_idx[tid]);
     uchar kind = vert_kind[gid];
-    if (kind == 0u) {
-        if (write_lamb != 0u) {
-            lamb_v_out[gid] = 0.0f;
-            lamb_v_out[vol + gid] = 0.0f;
-            lamb_v_out[2u * vol + gid] = 0.0f;
-        }
-        u_vert_out[gid] = 0.0f;
-        u_vert_out[vol + gid] = 0.0f;
-        u_vert_out[2u * vol + gid] = 0.0f;
-        return;
-    }
 
     uint k = gid / nv;
     uint v = gid - k * nv;
@@ -1363,21 +1341,23 @@ kernel void ogcm_bgrid_mom_vdiff_vert(
 }
 
 kernel void ogcm_bc_helmholtz_psi_vert(
-    device const float* u_c_star    [[buffer(0)]],   // [nzo, ne]
-    device const float* u_b2c       [[buffer(1)]],   // [nzo, ne]
-    device const uchar* vert_kind   [[buffer(2)]],   // [nzo, nv]
-    device const int* eov           [[buffer(3)]],   // [nv, 3]
-    device const float* esv_dc      [[buffer(4)]],   // [nv, 3]
-    device const float* psi_scale_v [[buffer(5)]],   // [nv]
-    device float* psi_v_out         [[buffer(6)]],   // [nzo, nv]
-    constant ulong4& u_dim          [[buffer(7)]],   // [nzo, nv, ne, 0]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_c_star    [[buffer(1)]],   // [nzo, ne]
+    device const float* u_b2c       [[buffer(2)]],   // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(3)]],   // [nzo, nv]
+    device const int* eov           [[buffer(4)]],   // [nv, 3]
+    device const float* esv_dc      [[buffer(5)]],   // [nv, 3]
+    device const float* psi_scale_v [[buffer(6)]],   // [nv]
+    device float* psi_v_out         [[buffer(7)]],   // [nzo, nv]
+    constant ulong4& u_dim          [[buffer(8)]],   // [nzo, nv, ne, n_wet_v]
+    uint tid                        [[thread_position_in_grid]]
 ) {
-    uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    if (gid >= nzo * nv) return;
+    uint n_wet = uint(u_dim.w);
+    if (tid >= n_wet) return;
 
+    uint gid = uint(wet_v_idx[tid]);
     if (vert_kind[gid] != 2u) {
         psi_v_out[gid] = 0.0f;
         return;
@@ -1398,12 +1378,12 @@ kernel void ogcm_bc_helmholtz_psi_vert(
 }
 
 kernel void ogcm_bc_helmholtz_edge(
-    device const float* u_c_star    [[buffer(0)]],   // [nzo, ne]
-    device const float* psi_v       [[buffer(1)]],   // [nzo, nv]
-    device const float* d_div_c     [[buffer(2)]],   // [nzo, nc]
-    device const float* area_c      [[buffer(3)]],   // [nc]
-    device const float* wet_cf      [[buffer(4)]],   // [nzo, nc]
-    device const float* wet_ef      [[buffer(5)]],   // [nzo, ne]
+    device const int* wet_e_idx     [[buffer(0)]],   // [n_wet_e]
+    device const float* u_c_star    [[buffer(1)]],   // [nzo, ne]
+    device const float* psi_v       [[buffer(2)]],   // [nzo, nv]
+    device const float* d_div_c     [[buffer(3)]],   // [nzo, nc]
+    device const float* area_c      [[buffer(4)]],   // [nc]
+    device const float* wet_cf      [[buffer(5)]],   // [nzo, nc]
     device const int* v0            [[buffer(6)]],   // [ne]
     device const int* v1            [[buffer(7)]],   // [ne]
     device const int* c0            [[buffer(8)]],   // [ne]
@@ -1413,21 +1393,17 @@ kernel void ogcm_bc_helmholtz_edge(
     device float* u_c_out           [[buffer(12)]],  // [nzo, ne]
     device float* du_b_div_e_out    [[buffer(13)]],  // [nzo, ne]
     constant ulong4& u_dim          [[buffer(14)]],  // [nzo, nv, ne, nc]
-    constant float4& f_par          [[buffer(15)]],  // [gamma_rot, gamma_div, 0, 0]
-    uint gid                        [[thread_position_in_grid]]
+    constant ulong4& u_dim2         [[buffer(15)]],  // [n_wet_e, 0, 0, 0]
+    constant float4& f_par          [[buffer(16)]],  // [gamma_rot, gamma_div, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
 ) {
-    uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
     uint nc = uint(u_dim.w);
-    if (gid >= nzo * ne) return;
+    uint n_wet = uint(u_dim2.x);
+    if (tid >= n_wet) return;
 
-    float w_e = wet_ef[gid];
-    if (w_e <= 0.0f) {
-        u_c_out[gid] = 0.0f;
-        du_b_div_e_out[gid] = 0.0f;
-        return;
-    }
+    uint gid = uint(wet_e_idx[tid]);
     uint k = gid / ne;
     uint e = gid - k * ne;
     uint k_v = k * nv;
@@ -1435,8 +1411,8 @@ kernel void ogcm_bc_helmholtz_edge(
 
     float p0 = psi_v[k_v + uint(v0[e])];
     float p1 = psi_v[k_v + uint(v1[e])];
-    float du_rot = (-f_par.x * (p1 - p0) * inv_dv_e[e]) * w_e;
-    u_c_out[gid] = (u_c_star[gid] + du_rot) * w_e;
+    float du_rot = -f_par.x * (p1 - p0) * inv_dv_e[e];
+    u_c_out[gid] = u_c_star[gid] + du_rot;
 
     uint ic0 = uint(c0[e]);
     uint ic1 = uint(c1[e]);
@@ -1445,7 +1421,7 @@ kernel void ogcm_bc_helmholtz_edge(
     float d0 = d_div_c[k_c + ic0] * wc0;
     float d1 = d_div_c[k_c + ic1] * wc1;
     float a_edge = 0.5f * (area_c[ic0] + area_c[ic1]);
-    float w_pair = (wc0 > 0.5f && wc1 > 0.5f) ? w_e : 0.0f;
+    float w_pair = (wc0 > 0.5f && wc1 > 0.5f) ? 1.0f : 0.0f;
     // 0.125 <= 1/(4*sqrt(3)) = 0.1443 guarantees 1-step Jacobi contraction on SCVT hexagons/pentagons
     du_b_div_e_out[gid] = (-f_par.y * 0.125f * a_edge * (d1 - d0) * inv_dc_e[e]) * w_pair;
 }
@@ -1486,28 +1462,24 @@ kernel void ogcm_bc_div_cell_wet(
 }
 
 kernel void ogcm_project_vert_tangent_xyz(
-    device const float* u_vert_in   [[buffer(0)]],   // [3, nzo, nv]
-    device const uchar* vert_kind   [[buffer(1)]],   // [nzo, nv]
-    device const float* t_coast_u   [[buffer(2)]],   // [3, nzo, nv]
-    device const float* r_vert      [[buffer(3)]],   // [3, nv]
-    device float* u_vert_out        [[buffer(4)]],   // [3, nzo, nv]
-    constant ulong4& u_dim          [[buffer(5)]],   // [nzo, nv, ne, 0]
-    constant float4& f_par          [[buffer(6)]],   // [u_max, 0, 0, 0]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_vert_in   [[buffer(1)]],   // [3, nzo, nv]
+    device const uchar* vert_kind   [[buffer(2)]],   // [nzo, nv]
+    device const float* t_coast_u   [[buffer(3)]],   // [3, nzo, nv]
+    device const float* r_vert      [[buffer(4)]],   // [3, nv]
+    device float* u_vert_out        [[buffer(5)]],   // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(6)]],   // [nzo, nv, ne, n_wet_v]
+    constant float4& f_par          [[buffer(7)]],   // [u_max, 0, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
+    uint n_wet = uint(u_dim.w);
     uint vol = nzo * nv;
-    if (gid >= vol) return;
+    if (tid >= n_wet) return;
 
+    uint gid = uint(wet_v_idx[tid]);
     uchar kind = vert_kind[gid];
-    if (kind == 0u) {
-        u_vert_out[gid] = 0.0f;
-        u_vert_out[vol + gid] = 0.0f;
-        u_vert_out[2u * vol + gid] = 0.0f;
-        return;
-    }
-
     uint k = gid / nv;
     uint v = gid - k * nv;
     float u_max = max(f_par.x, 0.5f);
@@ -1546,33 +1518,30 @@ kernel void ogcm_project_vert_tangent_xyz(
 }
 
 kernel void ogcm_bc_finalize_vert(
-    device const float* u_v_cand    [[buffer(0)]],   // [3, nzo, nv]
-    device const float* u_cand_e    [[buffer(1)]],   // [nzo, ne]
-    device const float* u_c_out     [[buffer(2)]],   // [nzo, ne]
-    device const float* wet_ef      [[buffer(3)]],   // [nzo, ne]
-    device const uchar* vert_kind   [[buffer(4)]],   // [nzo, nv]
-    device const int* eov           [[buffer(5)]],   // [nv, 3]
-    device const float* vert_recon  [[buffer(6)]],   // [3, nv, 3]
-    device const float* n_tan_ve    [[buffer(7)]],   // [3, nv, 3]
-    device const float* r_vert      [[buffer(8)]],   // [3, nv]
-    device float* u_v_out           [[buffer(9)]],   // [3, nzo, nv]
-    constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nv, ne, 0]
-    constant float4& f_par          [[buffer(11)]],  // [alpha_null, u_max, 0, 0]
-    uint gid                        [[thread_position_in_grid]]
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_v_cand    [[buffer(1)]],   // [3, nzo, nv]
+    device const float* u_cand_e    [[buffer(2)]],   // [nzo, ne]
+    device const float* u_c_out     [[buffer(3)]],   // [nzo, ne]
+    device const float* wet_ef      [[buffer(4)]],   // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(5)]],   // [nzo, nv]
+    device const int* eov           [[buffer(6)]],   // [nv, 3]
+    device const float* vert_recon  [[buffer(7)]],   // [3, nv, 3]
+    device const float* n_tan_ve    [[buffer(8)]],   // [3, nv, 3]
+    device const float* r_vert      [[buffer(9)]],   // [3, nv]
+    device float* u_v_out           [[buffer(10)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nv, ne, n_wet_v]
+    constant float4& f_par          [[buffer(12)]],  // [alpha_null, u_max, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint ne = uint(u_dim.z);
+    uint n_wet = uint(u_dim.w);
     uint vol = nzo * nv;
-    if (gid >= vol) return;
+    if (tid >= n_wet) return;
 
+    uint gid = uint(wet_v_idx[tid]);
     uchar kind = vert_kind[gid];
-    if (kind == 0u) {
-        u_v_out[gid] = 0.0f;
-        u_v_out[vol + gid] = 0.0f;
-        u_v_out[2u * vol + gid] = 0.0f;
-        return;
-    }
 
     uint k = gid / nv;
     uint v = gid - k * nv;
@@ -1617,6 +1586,255 @@ kernel void ogcm_bc_finalize_vert(
     }
 
     float u_max = max(f_par.y, 0.5f);
+    float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
+    if (spd2 > u_max * u_max) {
+        float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
+        ox *= sc;
+        oy *= sc;
+        oz *= sc;
+    }
+    u_v_out[gid] = ox;
+    u_v_out[vol + gid] = oy;
+    u_v_out[2u * vol + gid] = oz;
+}
+
+kernel void ogcm_bc_f_fixed_vert(
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_vert_0    [[buffer(1)]],   // [3, nzo, nv]
+    device const float* p_bern      [[buffer(2)]],   // [nzo, nc]
+    device const float* tau_n_e     [[buffer(3)]],   // [ne]
+    device const float* tau_w_h_e   [[buffer(4)]],   // [nzo, ne]
+    device const int* c0            [[buffer(5)]],   // [ne]
+    device const int* c1            [[buffer(6)]],   // [ne]
+    device const float* inv_dc_e    [[buffer(7)]],   // [ne]
+    device const float* visc_v      [[buffer(8)]],   // [3, nzo, nv]
+    device const float* w_vel       [[buffer(9)]],   // [nzo + 1, nc]
+    device const float* h_v_safe    [[buffer(10)]],  // [nzo, nv]
+    device const float* wet_ef      [[buffer(11)]],  // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(12)]],  // [nzo, nv]
+    device const float* t_coast_u   [[buffer(13)]],  // [3, nzo, nv]
+    device const float* wet_int_vf  [[buffer(14)]],  // [nzo - 1, nv]
+    device const int* eov           [[buffer(15)]],  // [nv, 3]
+    device const int* cov           [[buffer(16)]],  // [nv, 3]
+    device const float* vert_recon  [[buffer(17)]],  // [3, nv, 3]
+    device const float* n_tan_ve    [[buffer(18)]],  // [3, nv, 3]
+    device const float* r_vert      [[buffer(19)]],  // [3, nv]
+    device float* f_fixed_out       [[buffer(20)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(21)]],  // [nzo, nv, ne, nc]
+    constant ulong4& u_dim2         [[buffer(22)]],  // [n_wet_v, 0, 0, 0]
+    constant float4& f_par          [[buffer(23)]],  // [dt, inv_rho, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nv = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    uint nc = uint(u_dim.w);
+    uint n_wet = uint(u_dim2.x);
+    uint vol = nzo * nv;
+    if (tid >= n_wet) return;
+
+    uint gid = uint(wet_v_idx[tid]);
+    uchar kind = vert_kind[gid];
+
+    float dt = f_par.x;
+    float inv_rho = f_par.y;
+    uint k = gid / nv;
+    uint v = gid - k * nv;
+    uint v3 = v * 3u;
+    uint nv3 = nv * 3u;
+    uint k_e = k * ne;
+    uint k_c = k * nc;
+
+    float fe_arr[3];
+    for (uint m = 0u; m < 3u; ++m) {
+        uint e = uint(eov[v3 + m]);
+        uint ge = k_e + e;
+        float w_e = wet_ef[ge];
+        if (w_e > 0.0f) {
+            float dp = p_bern[k_c + uint(c1[e])] - p_bern[k_c + uint(c0[e])];
+            float pgf = (-inv_rho * dp * inv_dc_e[e]) * w_e;
+            fe_arr[m] = pgf + (inv_rho * tau_n_e[e] * tau_w_h_e[ge]) * w_e;
+        } else {
+            fe_arr[m] = 0.0f;
+        }
+    }
+
+    float fx = 0.0f, fy = 0.0f, fz = 0.0f;
+    if (kind == 2u) {
+        fx = fma(fe_arr[0], vert_recon[v3], fma(fe_arr[1], vert_recon[v3 + 1u], fe_arr[2] * vert_recon[v3 + 2u]));
+        fy = fma(fe_arr[0], vert_recon[nv3 + v3], fma(fe_arr[1], vert_recon[nv3 + v3 + 1u], fe_arr[2] * vert_recon[nv3 + v3 + 2u]));
+        fz = fma(fe_arr[0], vert_recon[2u * nv3 + v3], fma(fe_arr[1], vert_recon[2u * nv3 + v3 + 1u], fe_arr[2] * vert_recon[2u * nv3 + v3 + 2u]));
+    } else {
+        fx = fma(fe_arr[0], n_tan_ve[v3], fma(fe_arr[1], n_tan_ve[v3 + 1u], fe_arr[2] * n_tan_ve[v3 + 2u]));
+        fy = fma(fe_arr[0], n_tan_ve[nv3 + v3], fma(fe_arr[1], n_tan_ve[nv3 + v3 + 1u], fe_arr[2] * n_tan_ve[nv3 + v3 + 2u]));
+        fz = fma(fe_arr[0], n_tan_ve[2u * nv3 + v3], fma(fe_arr[1], n_tan_ve[2u * nv3 + v3 + 1u], fe_arr[2] * n_tan_ve[2u * nv3 + v3 + 2u]));
+    }
+    fx += visc_v[gid];
+    fy += visc_v[vol + gid];
+    fz += visc_v[2u * vol + gid];
+
+    float cfl_lim = 0.45f / max(dt, 1.0f);
+    float hv = h_v_safe[gid];
+    uint c_a = uint(cov[v3]);
+    uint c_b = uint(cov[v3 + 1u]);
+    uint c_c = uint(cov[v3 + 2u]);
+    float u0x = u_vert_0[gid];
+    float u0y = u_vert_0[vol + gid];
+    float u0z = u_vert_0[2u * vol + gid];
+
+    if (k + 1u < nzo) {
+        float wi_b = wet_int_vf[gid];
+        if (wi_b > 0.0f) {
+            uint wb_off = (k + 1u) * nc;
+            float w_bel = ((w_vel[wb_off + c_a] + w_vel[wb_off + c_b] + w_vel[wb_off + c_c]) / 3.0f) * wi_b;
+            if (w_bel > 0.0f) {
+                float fac = min(w_bel / hv, cfl_lim) * wi_b;
+                uint g_dn = gid + nv;
+                fx -= fac * (u0x - u_vert_0[g_dn]);
+                fy -= fac * (u0y - u_vert_0[vol + g_dn]);
+                fz -= fac * (u0z - u_vert_0[2u * vol + g_dn]);
+            }
+        }
+    }
+    if (k > 0u) {
+        float wi_a = wet_int_vf[gid - nv];
+        if (wi_a > 0.0f) {
+            uint wa_off = k * nc;
+            float w_abv = ((w_vel[wa_off + c_a] + w_vel[wa_off + c_b] + w_vel[wa_off + c_c]) / 3.0f) * wi_a;
+            if (w_abv < 0.0f) {
+                float fac = min((-w_abv) / hv, cfl_lim) * wi_a;
+                uint g_up = gid - nv;
+                fx += fac * (u_vert_0[g_up] - u0x);
+                fy += fac * (u_vert_0[vol + g_up] - u0y);
+                fz += fac * (u_vert_0[2u * vol + g_up] - u0z);
+            }
+        }
+    }
+
+    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+    if (kind == 2u) {
+        float rx = r_vert[v];
+        float ry = r_vert[nv + v];
+        float rz = r_vert[2u * nv + v];
+        float rad = fma(fx, rx, fma(fy, ry, fz * rz));
+        ox = fx - rad * rx;
+        oy = fy - rad * ry;
+        oz = fz - rad * rz;
+    } else {
+        float tcx = t_coast_u[gid];
+        float tcy = t_coast_u[vol + gid];
+        float tcz = t_coast_u[2u * vol + gid];
+        float par = fma(fx, tcx, fma(fy, tcy, fz * tcz));
+        ox = par * tcx;
+        oy = par * tcy;
+        oz = par * tcz;
+    }
+    f_fixed_out[gid] = ox;
+    f_fixed_out[vol + gid] = oy;
+    f_fixed_out[2u * vol + gid] = oz;
+}
+
+kernel void ogcm_bc_rk3_edge_from_lamb(
+    device const int* wet_e_idx     [[buffer(0)]],   // [n_wet_e]
+    device const float* u0          [[buffer(1)]],   // [nzo, ne]
+    device const float* u_s         [[buffer(2)]],   // [nzo, ne]
+    device const float* lamb_v      [[buffer(3)]],   // [3, nzo, nv]
+    device const float* f_fixed     [[buffer(4)]],   // [nzo, ne]
+    device const float* is_bot_f    [[buffer(5)]],   // [nzo, ne]
+    device const int* v0            [[buffer(6)]],   // [ne]
+    device const int* v1            [[buffer(7)]],   // [ne]
+    device const float* n_xyz_e     [[buffer(8)]],   // [3, ne]
+    device float* u_out             [[buffer(9)]],   // [nzo, ne] (dry pre-zeroed)
+    constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nv, ne, n_wet_e]
+    constant float4& f_par          [[buffer(11)]],  // [rk_dt, r_rayleigh, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nv = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    uint n_wet = uint(u_dim.w);
+    if (tid >= n_wet) return;
+
+    uint gid = uint(wet_e_idx[tid]);
+    uint k = gid / ne;
+    uint e = gid - k * ne;
+    uint vol = nzo * nv;
+    uint i0 = k * nv + uint(v0[e]);
+    uint i1 = k * nv + uint(v1[e]);
+
+    float lx = 0.5f * (lamb_v[i0] + lamb_v[i1]);
+    float ly = 0.5f * (lamb_v[vol + i0] + lamb_v[vol + i1]);
+    float lz = 0.5f * (lamb_v[2u * vol + i0] + lamb_v[2u * vol + i1]);
+    float cor_3d = fma(lx, n_xyz_e[e], fma(ly, n_xyz_e[ne + e], lz * n_xyz_e[2u * ne + e]));
+
+    float rk_dt = f_par.x;
+    float r_drag = f_par.y + is_bot_f[gid] * fabs(u_s[gid]);
+    float u_new = (u0[gid] + rk_dt * (cor_3d + f_fixed[gid])) / (1.0f + rk_dt * r_drag);
+    u_out[gid] = clamp(u_new, -3.0f, 3.0f);
+}
+
+kernel void ogcm_bc_sync_post_barotropic_vert(
+    device const int* wet_v_idx     [[buffer(0)]],   // [n_wet_v]
+    device const float* u_vert_star [[buffer(1)]],   // [3, nzo, nv]
+    device const float* u_new       [[buffer(2)]],   // [nzo, ne]
+    device const float* u_star      [[buffer(3)]],   // [nzo, ne]
+    device const float* wet_ef      [[buffer(4)]],   // [nzo, ne]
+    device const uchar* vert_kind   [[buffer(5)]],   // [nzo, nv]
+    device const int* eov           [[buffer(6)]],   // [nv, 3]
+    device const float* vert_recon  [[buffer(7)]],   // [3, nv, 3]
+    device const float* n_tan_ve    [[buffer(8)]],   // [3, nv, 3]
+    device const float* r_vert      [[buffer(9)]],   // [3, nv]
+    device float* u_v_out           [[buffer(10)]],  // [3, nzo, nv]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nv, ne, n_wet_v]
+    constant float4& f_par          [[buffer(12)]],  // [u_max, 0, 0, 0]
+    uint tid                        [[thread_position_in_grid]]
+) {
+    uint nzo = uint(u_dim.x);
+    uint nv = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    uint n_wet = uint(u_dim.w);
+    uint vol = nzo * nv;
+    if (tid >= n_wet) return;
+
+    uint gid = uint(wet_v_idx[tid]);
+    uchar kind = vert_kind[gid];
+
+    uint k = gid / nv;
+    uint v = gid - k * nv;
+    uint v3 = v * 3u;
+    uint nv3 = nv * 3u;
+    uint k_e = k * ne;
+
+    uint e0 = uint(eov[v3]);
+    uint e1 = uint(eov[v3 + 1u]);
+    uint e2 = uint(eov[v3 + 2u]);
+
+    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+    if (kind == 2u) {
+        float d0 = (u_new[k_e + e0] - u_star[k_e + e0]) * wet_ef[k_e + e0];
+        float d1 = (u_new[k_e + e1] - u_star[k_e + e1]) * wet_ef[k_e + e1];
+        float d2 = (u_new[k_e + e2] - u_star[k_e + e2]) * wet_ef[k_e + e2];
+        float ux = u_vert_star[gid] + fma(d0, vert_recon[v3], fma(d1, vert_recon[v3 + 1u], d2 * vert_recon[v3 + 2u]));
+        float uy = u_vert_star[vol + gid] + fma(d0, vert_recon[nv3 + v3], fma(d1, vert_recon[nv3 + v3 + 1u], d2 * vert_recon[nv3 + v3 + 2u]));
+        float uz = u_vert_star[2u * vol + gid] + fma(d0, vert_recon[2u * nv3 + v3], fma(d1, vert_recon[2u * nv3 + v3 + 1u], d2 * vert_recon[2u * nv3 + v3 + 2u]));
+
+        float rx = r_vert[v];
+        float ry = r_vert[nv + v];
+        float rz = r_vert[2u * nv + v];
+        float rad = fma(ux, rx, fma(uy, ry, uz * rz));
+        ox = ux - rad * rx;
+        oy = uy - rad * ry;
+        oz = uz - rad * rz;
+    } else {
+        float c0 = u_new[k_e + e0] * wet_ef[k_e + e0];
+        float c1 = u_new[k_e + e1] * wet_ef[k_e + e1];
+        float c2 = u_new[k_e + e2] * wet_ef[k_e + e2];
+        ox = fma(c0, n_tan_ve[v3], fma(c1, n_tan_ve[v3 + 1u], c2 * n_tan_ve[v3 + 2u]));
+        oy = fma(c0, n_tan_ve[nv3 + v3], fma(c1, n_tan_ve[nv3 + v3 + 1u], c2 * n_tan_ve[nv3 + v3 + 2u]));
+        oz = fma(c0, n_tan_ve[2u * nv3 + v3], fma(c1, n_tan_ve[2u * nv3 + v3 + 1u], c2 * n_tan_ve[2u * nv3 + v3 + 2u]));
+    }
+
+    float u_max = max(f_par.x, 0.5f);
     float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
     if (spd2 > u_max * u_max) {
         float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
@@ -2165,7 +2383,8 @@ def get_ogcm_bc_gpu_vert_wet_cache(
     ):
         if cached["wet_ptr"] == w_ptr and cached["wet_ver"] == w_ver:
             return cached
-        # Update static buffers in place so captured CUDA Graphs never suffer dangling pointers
+        # Mask changed (rare, e.g., test harness): reset ws zeros and rebuild static wet indices
+        _OGCM_BC_WS_CACHE.pop((dev.type, resolve_device_index(dev), nzo, int(mc["n_cells"]), ne, nv), None)
         t256, gs = _launch_1d_256(nzo * nv)
         lib.ogcm_bc_build_vert_wet_cache(
             wet_c, ext["eov"], ext["n_tan_ve"],
@@ -2173,6 +2392,11 @@ def get_ogcm_bc_gpu_vert_wet_cache(
             [nzo, nv, ne, 0],
             threads=t256, group_size=gs,
         )
+        vk = cached["vert_kind"]
+        cached["wet_v_idx"] = torch.nonzero(vk.reshape(-1) > 0, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+        cached["n_wet_v"] = int(cached["wet_v_idx"].numel())
+        cached["wet_e_idx"] = torch.nonzero(wet_c.reshape(-1) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+        cached["n_wet_e"] = int(cached["wet_e_idx"].numel())
         cached["wet_ptr"] = w_ptr
         cached["wet_ver"] = w_ver
         return cached
@@ -2187,6 +2411,8 @@ def get_ogcm_bc_gpu_vert_wet_cache(
         [nzo, nv, ne, 0],
         threads=t256, group_size=gs,
     )
+    wet_v_idx = torch.nonzero(vert_kind.reshape(-1) > 0, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+    wet_e_idx = torch.nonzero(wet_c.reshape(-1) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
     cached = {
         "device": dev,
         "wet_ptr": w_ptr,
@@ -2194,6 +2420,10 @@ def get_ogcm_bc_gpu_vert_wet_cache(
         "shape": (nzo, nv, ne),
         "vert_kind": vert_kind,
         "t_coast_unit": t_coast_u,
+        "wet_v_idx": wet_v_idx,
+        "n_wet_v": int(wet_v_idx.numel()),
+        "wet_e_idx": wet_e_idx,
+        "n_wet_e": int(wet_e_idx.numel()),
     }
     mc["ogcm_bc_vert_wet"] = cached
     return cached
@@ -2204,33 +2434,33 @@ def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> d
     ws = _OGCM_BC_WS_CACHE.get(key)
     if ws is None:
         ws = {
-            "lap2": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "visc": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "pgf_e": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "force_e": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "f_fixed_v": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
+            "lap2": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "visc": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "pgf_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "force_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "f_fixed_v": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
             "lamb_v": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
             "lamb_dummy": torch.zeros((1,), device=dev, dtype=torch.float32),
-            "psi_v": torch.empty((nzo, nv), device=dev, dtype=torch.float32),
-            "d_div_c": torch.empty((nzo, nc), device=dev, dtype=torch.float32),
-            "du_b_div_e": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "u_cand_v": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_cand_e": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "u_v_tan_a": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_tan_b": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rk_a": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rk_b": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_vdiff": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_c_helm_a": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "u_c_helm_b": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "u_v_helm_a": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_helm_b": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_fin_a": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_fin_b": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rec_a": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rec_b": torch.empty((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_e_proj_a": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
-            "u_e_proj_b": torch.empty((nzo, ne), device=dev, dtype=torch.float32),
+            "psi_v": torch.zeros((nzo, nv), device=dev, dtype=torch.float32),
+            "d_div_c": torch.zeros((nzo, nc), device=dev, dtype=torch.float32),
+            "du_b_div_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "u_cand_v": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_cand_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "u_v_tan_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_tan_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_rk_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_rk_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_vdiff": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_c_helm_a": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "u_c_helm_b": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "u_v_helm_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_helm_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_fin_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_fin_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_rec_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_v_rec_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "u_e_proj_a": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "u_e_proj_b": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
         }
         _OGCM_BC_WS_CACHE[key] = ws
     return ws
@@ -2244,12 +2474,12 @@ def run_ogcm_project_vert_metal(
     wet_ef: torch.Tensor,
 ) -> torch.Tensor:
     ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
+    vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
     nzo = int(u_vert_xyz.shape[1])
     nv = int(ext["nv"])
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
-    out = ws["u_e_proj_a"] if ws["u_e_proj_a"].data_ptr() != u_vert_xyz.data_ptr() else ws["u_e_proj_b"]
     # Alternate e_proj banks across sequential calls
     if ws.get("_proj_flip", False):
         out = ws["u_e_proj_b"]
@@ -2257,17 +2487,20 @@ def run_ogcm_project_vert_metal(
     else:
         out = ws["u_e_proj_a"]
         ws["_proj_flip"] = True
-    t256, gs = _launch_1d_256(nzo * ne)
-    lib.ogcm_project_vert_edge(
-        u_vert_xyz.contiguous(),
-        ext["v0"],
-        ext["v1"],
-        ext["n_xyz_e"],
-        wet_ef.contiguous(),
-        out,
-        [nzo, nv, ne, 0],
-        threads=t256, group_size=gs,
-    )
+    n_wet_e = vw["n_wet_e"]
+    if n_wet_e > 0:
+        t256, gs = _launch_1d_256(n_wet_e)
+        lib.ogcm_project_vert_edge(
+            vw["wet_e_idx"],
+            u_vert_xyz.contiguous(),
+            ext["v0"],
+            ext["v1"],
+            ext["n_xyz_e"],
+            wet_ef.contiguous(),
+            out,
+            [nzo, nv, ne, n_wet_e],
+            threads=t256, group_size=gs,
+        )
     return out
 
 
@@ -2299,19 +2532,24 @@ def run_ogcm_reconstruct_vert_metal(
         else:
             out = ws["u_v_rec_a"]
             ws["_rec_flip"] = True
-    t256, gs = _launch_1d_256(nzo * nv)
-    lib.ogcm_reconstruct_vert_xyz(
-        u_edge.contiguous(),
-        wet_ef.contiguous(),
-        vw["vert_kind"],
-        base_c,
-        ext["eov"],
-        ext["vert_recon"],
-        ext["n_tan_ve"],
-        out,
-        [nzo, nv, ne, 1 if has_base else 0],
-        threads=t256, group_size=gs,
-    )
+    n_wet_v = vw["n_wet_v"]
+    if n_wet_v > 0:
+        from aoba.autotune import launch_1d_tuned
+
+        t256, gs = launch_1d_tuned(n_wet_v, "ogcm_bgrid_rk3_stage_vert", 256, wet_ef.device)
+        lib.ogcm_reconstruct_vert_xyz(
+            vw["wet_v_idx"],
+            u_edge.contiguous(),
+            wet_ef.contiguous(),
+            vw["vert_kind"],
+            base_c,
+            ext["eov"],
+            ext["vert_recon"],
+            ext["n_tan_ve"],
+            out,
+            [nzo, nv, ne, (1 if has_base else 0) | (n_wet_v << 1)],
+            threads=t256, group_size=gs,
+        )
     return out
 
 
@@ -2332,18 +2570,23 @@ def run_ogcm_bgrid_biharm_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
+    n_wet_v = vw["n_wet_v"]
+    if n_wet_v == 0:
+        return ws["visc"]
     wet_e_c = wet_ef.contiguous()
-    t256, gs = _launch_1d_256(nzo * nv)
+    t256, gs = _launch_1d_256(n_wet_v)
     lib.ogcm_bgrid_tan_lap2_vert(
+        vw["wet_v_idx"],
         u_vert_xyz.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lamb_dummy"], ws["lap2"],
-        [nzo, nv, ne, 0], [float(dc2), 0.0, 0.0, 0.0],
+        [nzo, nv, ne, (n_wet_v << 1)], [float(dc2), 0.0, 0.0, 0.0],
         threads=t256, group_size=gs,
     )
     lib.ogcm_bgrid_tan_lap2_vert(
+        vw["wet_v_idx"],
         ws["lap2"], wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lap2"], ws["visc"],
-        [nzo, nv, ne, 1], [float(dc2), float(a_h_b_nd), float(nu_4_b_nd), 0.0],
+        [nzo, nv, ne, 1 | (n_wet_v << 1)], [float(dc2), float(a_h_b_nd), float(nu_4_b_nd), 0.0],
         threads=t256, group_size=gs,
     )
     return ws["visc"]
@@ -2366,17 +2609,22 @@ def run_ogcm_project_vert_tangent_metal(
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
     u_in = u_vert_xyz.contiguous()
     out = ws["u_v_tan_b"] if u_in.data_ptr() == ws["u_v_tan_a"].data_ptr() else ws["u_v_tan_a"]
-    t256, gs = _launch_1d_256(nzo * nv)
-    lib.ogcm_project_vert_tangent_xyz(
-        u_in,
-        vw["vert_kind"],
-        vw["t_coast_unit"],
-        ext["r_vert"],
-        out,
-        [nzo, nv, ne, 0],
-        [float(u_max), 0.0, 0.0, 0.0],
-        threads=t256, group_size=gs,
-    )
+    n_wet_v = vw["n_wet_v"]
+    if n_wet_v > 0:
+        from aoba.autotune import launch_1d_tuned
+
+        t256, gs = launch_1d_tuned(n_wet_v, "ogcm_bgrid_rk3_stage_vert", 256, wet_ef.device)
+        lib.ogcm_project_vert_tangent_xyz(
+            vw["wet_v_idx"],
+            u_in,
+            vw["vert_kind"],
+            vw["t_coast_unit"],
+            ext["r_vert"],
+            out,
+            [nzo, nv, ne, n_wet_v],
+            [float(u_max), 0.0, 0.0, 0.0],
+            threads=t256, group_size=gs,
+        )
     return out
 
 
@@ -2396,7 +2644,8 @@ def run_ogcm_bgrid_f_fixed_metal(
     wet_int_vf: torch.Tensor,
     cells_on_vert: torch.Tensor,
     dt: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    need_pgf_e: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
     _ = (dz_int_v, cells_on_vert)
     ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
     vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
@@ -2407,7 +2656,23 @@ def run_ogcm_bgrid_f_fixed_metal(
     ws = _get_ogcm_bc_ws(u_vert_0.device, nzo, nc, ne, nv)
     wet_e_c = wet_ef.contiguous()
     inv_rho = float(1.0 / C.RHO_SEAWATER)
-    te256, gs = _launch_1d_256(nzo * ne)
+    n_wet_v = vw["n_wet_v"]
+    if not need_pgf_e:
+        if n_wet_v > 0:
+            tv256, gs = _launch_1d_256(n_wet_v)
+            lib.ogcm_bc_f_fixed_vert(
+                vw["wet_v_idx"],
+                u_vert_0.contiguous(), p_bern.contiguous(), tau_n_e.contiguous(), tau_w_over_h_e.contiguous(),
+                ext["c0"], ext["c1"], ext["inv_dc_e"], visc_v.contiguous(), w_vel.contiguous(),
+                h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
+                wet_int_vf.contiguous(), ext["eov"], ext["cov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
+                ws["f_fixed_v"],
+                [nzo, nv, ne, nc], [n_wet_v, 0, 0, 0], [float(dt), inv_rho, 0.0, 0.0],
+                threads=tv256, group_size=gs,
+            )
+        return ws["f_fixed_v"], None
+    tv256, gs = _launch_1d_256(nzo * nv)
+    te256, _ = _launch_1d_256(nzo * ne)
     lib.ogcm_bgrid_pgf_force_edge(
         p_bern.contiguous(), tau_n_e.contiguous(), tau_w_over_h_e.contiguous(), wet_e_c,
         ext["c0"], ext["c1"], ext["inv_dc_e"],
@@ -2415,7 +2680,6 @@ def run_ogcm_bgrid_f_fixed_metal(
         [nzo, nc, ne, 0], [inv_rho, 0.0, 0.0, 0.0],
         threads=te256, group_size=gs,
     )
-    tv256, _ = _launch_1d_256(nzo * nv)
     lib.ogcm_bgrid_f_fixed_vert(
         u_vert_0.contiguous(), ws["force_e"], visc_v.contiguous(), w_vel.contiguous(),
         h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
@@ -2425,6 +2689,72 @@ def run_ogcm_bgrid_f_fixed_metal(
         threads=tv256, group_size=gs,
     )
     return ws["f_fixed_v"], ws["pgf_e"]
+
+
+def run_ogcm_bc_rk3_edge_from_lamb_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    u0: torch.Tensor,
+    u_s: torch.Tensor,
+    lamb_v: torch.Tensor,
+    f_fixed: torch.Tensor,
+    is_bot_f: torch.Tensor,
+    wet_ef: torch.Tensor,
+    rk_dt: float,
+    r_rayleigh: float,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
+    vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
+    nzo, ne = u0.shape
+    nv = int(ext["nv"])
+    out_t = out if out is not None else torch.zeros_like(u0)
+    n_wet_e = vw["n_wet_e"]
+    if n_wet_e > 0:
+        t256, gs = _launch_1d_256(n_wet_e)
+        lib.ogcm_bc_rk3_edge_from_lamb(
+            vw["wet_e_idx"],
+            u0.contiguous(), u_s.contiguous(), lamb_v.contiguous(), f_fixed.contiguous(),
+            is_bot_f.contiguous(), ext["v0"], ext["v1"], ext["n_xyz_e"],
+            out_t, [nzo, nv, ne, n_wet_e], [float(rk_dt), float(r_rayleigh), 0.0, 0.0],
+            threads=t256, group_size=gs,
+        )
+    return out_t
+
+
+def run_ogcm_bc_sync_post_barotropic_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    u_vert_star: torch.Tensor,
+    u_new: torch.Tensor,
+    u_star: torch.Tensor,
+    wet_ef: torch.Tensor,
+    u_max: float = 3.0,
+) -> torch.Tensor:
+    ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
+    vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
+    nzo = int(u_vert_star.shape[1])
+    nv = int(ext["nv"])
+    ne = int(mc["n_edges"])
+    nc = int(mc["n_cells"])
+    ws = _get_ogcm_bc_ws(u_vert_star.device, nzo, nc, ne, nv)
+    uv_c = u_vert_star.contiguous()
+    u_v_out = ws["u_v_fin_b"] if uv_c.data_ptr() == ws["u_v_fin_a"].data_ptr() else ws["u_v_fin_a"]
+    n_wet_v = vw["n_wet_v"]
+    if n_wet_v > 0:
+        from aoba.autotune import launch_1d_tuned
+
+        t256, gs = launch_1d_tuned(n_wet_v, "ogcm_bgrid_rk3_stage_vert", 256, wet_ef.device)
+        lib.ogcm_bc_sync_post_barotropic_vert(
+            vw["wet_v_idx"],
+            uv_c, u_new.contiguous(), u_star.contiguous(), wet_ef.contiguous(),
+            vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
+            u_v_out, [nzo, nv, ne, n_wet_v], [float(u_max), 0.0, 0.0, 0.0],
+            threads=t256, group_size=gs,
+        )
+    return u_v_out
 
 
 def run_ogcm_bgrid_rk3_stage_metal(
@@ -2457,19 +2787,24 @@ def run_ogcm_bgrid_rk3_stage_metal(
         assert w_e_skew is not None and inv_skew_v is not None
     w_skew_buf = w_e_skew.contiguous() if w_e_skew is not None else ws["lamb_dummy"]
     inv_skew_buf = inv_skew_v.contiguous() if inv_skew_v is not None else ws["lamb_dummy"]
-    t256, gs = _launch_1d_256(nzo * nv)
-    lib.ogcm_bgrid_rk3_stage_vert(
-        u_vert_0.contiguous(), u_s_c, u_edge_s.contiguous(),
-        f_fixed_v.contiguous(), is_bot_vf.contiguous(), wet_ef.contiguous(),
-        vw["vert_kind"], vw["t_coast_unit"],
-        ext["eov"], ext["esv_dc"], ext["inv_area_v"], ext["f_vert"],
-        ext["r_vert"], ext["n_tan_ve"], ext["vert_recon"],
-        ext["n_xyz_e"], w_skew_buf, inv_skew_buf,
-        u_out, lamb_buf,
-        [nzo, nv, ne, 1 if need_lamb else 0],
-        [float(rk_dt), float(r_rayleigh), 3.0, 0.0],
-        threads=t256, group_size=gs,
-    )
+    n_wet_v = vw["n_wet_v"]
+    if n_wet_v > 0:
+        from aoba.autotune import launch_1d_tuned
+
+        t256, gs = launch_1d_tuned(n_wet_v, "ogcm_bgrid_rk3_stage_vert", 256, wet_ef.device)
+        lib.ogcm_bgrid_rk3_stage_vert(
+            vw["wet_v_idx"],
+            u_vert_0.contiguous(), u_s_c, u_edge_s.contiguous(),
+            f_fixed_v.contiguous(), is_bot_vf.contiguous(), wet_ef.contiguous(),
+            vw["vert_kind"], vw["t_coast_unit"],
+            ext["eov"], ext["esv_dc"], ext["inv_area_v"], ext["f_vert"],
+            ext["r_vert"], ext["n_tan_ve"], ext["vert_recon"],
+            ext["n_xyz_e"], w_skew_buf, inv_skew_buf,
+            u_out, lamb_buf,
+            [nzo, nv, ne, (1 if need_lamb else 0) | (n_wet_v << 1)],
+            [float(rk_dt), float(r_rayleigh), 3.0, 0.0],
+            threads=t256, group_size=gs,
+        )
     return u_out, (ws["lamb_v"] if need_lamb else None)
 
 
@@ -2531,44 +2866,56 @@ def run_ogcm_bc_helmholtz_metal(
     uc_c = u_c_star.contiguous()
     ub_c = u_b2c.contiguous()
 
-    tv256, gs = _launch_1d_256(nzo * nv)
+    n_wet_v = vw["n_wet_v"]
+    n_wet_e = vw["n_wet_e"]
+    tv256, gs = _launch_1d_256(max(n_wet_v, 1))
     tc256, _ = _launch_1d_256(nzo * nc)
-    te256, _ = _launch_1d_256(nzo * ne)
+    te256, _ = _launch_1d_256(max(n_wet_e, 1))
 
-    lib.ogcm_bc_helmholtz_psi_vert(
-        uc_c, ub_c, vw["vert_kind"], ext["eov"], ext["esv_dc"], psi_scale_v.contiguous(),
-        ws["psi_v"],
-        [nzo, nv, ne, 0],
-        threads=tv256, group_size=gs,
-    )
+    if n_wet_v > 0:
+        lib.ogcm_bc_helmholtz_psi_vert(
+            vw["wet_v_idx"],
+            uc_c, ub_c, vw["vert_kind"], ext["eov"], ext["esv_dc"], psi_scale_v.contiguous(),
+            ws["psi_v"],
+            [nzo, nv, ne, n_wet_v],
+            threads=tv256, group_size=gs,
+        )
     lib.ogcm_bc_div_cell_wet(
         mc["eoc"], ext["div_w"], uc_c, ub_c, wet_e_c, wet_c_c, ws["d_div_c"],
         [nzo, nc, ne, 0], threads=tc256, group_size=gs,
     )
 
     u_c_out = ws["u_c_helm_b"] if uc_c.data_ptr() == ws["u_c_helm_a"].data_ptr() else ws["u_c_helm_a"]
-    lib.ogcm_bc_helmholtz_edge(
-        uc_c, ws["psi_v"], ws["d_div_c"], ext["area_c"], wet_c_c, wet_e_c,
-        ext["v0"], ext["v1"], ext["c0"], ext["c1"], ext["inv_dv_e"], ext["inv_dc_e"],
-        u_c_out, ws["du_b_div_e"],
-        [nzo, nv, ne, nc], [float(gamma_rot), float(gamma_div), 0.0, 0.0],
-        threads=te256, group_size=gs,
-    )
+    if n_wet_e > 0:
+        lib.ogcm_bc_helmholtz_edge(
+            vw["wet_e_idx"],
+            uc_c, ws["psi_v"], ws["d_div_c"], ext["area_c"], wet_c_c,
+            ext["v0"], ext["v1"], ext["c0"], ext["c1"], ext["inv_dv_e"], ext["inv_dc_e"],
+            u_c_out, ws["du_b_div_e"],
+            [nzo, nv, ne, nc], [n_wet_e, 0, 0, 0], [float(gamma_rot), float(gamma_div), 0.0, 0.0],
+            threads=te256, group_size=gs,
+        )
 
     uv_c = u_v_star.contiguous()
-    lib.ogcm_reconstruct_vert_xyz(
-        ws["du_b_div_e"], wet_e_c, vw["vert_kind"], uv_c, ext["eov"], ext["vert_recon"], ext["n_tan_ve"],
-        ws["u_cand_v"], [nzo, nv, ne, 1], threads=tv256, group_size=gs,
-    )
-    lib.ogcm_project_vert_edge(
-        ws["u_cand_v"], ext["v0"], ext["v1"], ext["n_xyz_e"], wet_e_c,
-        ws["u_cand_e"], [nzo, nv, ne, 0], threads=te256, group_size=gs,
-    )
     u_v_out = ws["u_v_helm_b"] if uv_c.data_ptr() == ws["u_v_helm_a"].data_ptr() else ws["u_v_helm_a"]
-    lib.ogcm_bc_finalize_vert(
-        ws["u_cand_v"], ws["u_cand_e"], u_c_out, wet_e_c,
-        vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
-        u_v_out, [nzo, nv, ne, 0], [float(alpha_null), 3.0, 0.0, 0.0],
-        threads=tv256, group_size=gs,
-    )
+    if n_wet_v > 0:
+        lib.ogcm_reconstruct_vert_xyz(
+            vw["wet_v_idx"],
+            ws["du_b_div_e"], wet_e_c, vw["vert_kind"], uv_c, ext["eov"], ext["vert_recon"], ext["n_tan_ve"],
+            ws["u_cand_v"], [nzo, nv, ne, 1 | (n_wet_v << 1)], threads=tv256, group_size=gs,
+        )
+    if n_wet_e > 0:
+        lib.ogcm_project_vert_edge(
+            vw["wet_e_idx"],
+            ws["u_cand_v"], ext["v0"], ext["v1"], ext["n_xyz_e"], wet_e_c,
+            ws["u_cand_e"], [nzo, nv, ne, n_wet_e], threads=te256, group_size=gs,
+        )
+    if n_wet_v > 0:
+        lib.ogcm_bc_finalize_vert(
+            vw["wet_v_idx"],
+            ws["u_cand_v"], ws["u_cand_e"], u_c_out, wet_e_c,
+            vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
+            u_v_out, [nzo, nv, ne, n_wet_v], [float(alpha_null), 3.0, 0.0, 0.0],
+            threads=tv256, group_size=gs,
+        )
     return u_c_out, u_v_out

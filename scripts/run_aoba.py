@@ -24,7 +24,7 @@ import numpy as np
 import torch
 import xarray as xr
 
-from aoba import constants as C
+from aoba import __version__, constants as C, get_aoba_provenance
 from aoba.calendar import days_in_year
 from aoba.coupled_model import (
     AOBAConfig,
@@ -39,6 +39,7 @@ from aoba.io_zarr import (
     export_aoba_snapshot_xarray,
     export_scvt_mesh_xarray,
     save_zarr,
+    write_run_provenance_toml,
 )
 from aoba.cmip7_diag import CMIP7MonthlyAccumulator, export_cmip7_fx_xarray
 from aoba.ocean_ogcm import diagnose_ocean_spinup_metrics
@@ -395,6 +396,8 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             print(line, flush=True)
         sys.exit(2)
     payload = {
+        "aoba_version": __version__,
+        "provenance": get_aoba_provenance(),
         "cfg": model.cfg,
         "sim_time_sec": model.sim_time_sec,
         "step_count": model.step_count,
@@ -3313,6 +3316,7 @@ def main() -> None:
         flush=True,
     )
     model = init_aoba_model(cfg, device=dev)
+    write_run_provenance_toml(out_root, cfg, out_cfg, device=dev)
 
     mesh_zarr = out_root / "mesh.zarr"
     if not mesh_zarr.exists():

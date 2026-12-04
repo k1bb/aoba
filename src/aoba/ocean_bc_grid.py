@@ -48,6 +48,7 @@ import torch
 from aoba import constants as C
 from aoba.kernels import (
     dispatch_ogcm_bc_helmholtz_metal,
+    dispatch_ogcm_bc_sync_post_barotropic_metal,
     dispatch_ogcm_bgrid_biharm_metal,
     dispatch_ogcm_bgrid_f_fixed_metal,
     dispatch_ogcm_bgrid_mom_vdiff_metal,
@@ -765,6 +766,7 @@ def step_ogcm_bc_baroclinic_momentum(
     dt: float,
     f_fixed_c_fn: Any,
     rk3_update_c_fn: Any,
+    rk3_update_c_lamb_fn: Any = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance Helmholtz-coupled B-C grid (`"bc"`) 3D baroclinic momentum with ZERO TRiSK."""
     _ = a_div
@@ -801,6 +803,7 @@ def step_ogcm_bc_baroclinic_momentum(
             wet_int_vf=bcs["wet_int_vf"],
             cells_on_vert=vc["cells_on_vert"],
             dt=dt,
+            need_pgf_e=False,
         )
     else:
         f_fixed_v, _ = _compute_bgrid_fixed_forcing_pytorch(
@@ -829,8 +832,11 @@ def step_ogcm_bc_baroclinic_momentum(
                 need_lamb=True,
             )
             assert lamb_v is not None
-            cor_3d_bc = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
-            u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
+            if rk3_update_c_lamb_fn is not None:
+                u_cs_next = rk3_update_c_lamb_fn(u_cs, lamb_v, rk_dt, stage_i)
+            else:
+                cor_3d_bc = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
+                u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
         else:
             eov = mesh.edges_on_vert
             u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_cs, wet_ef)
@@ -900,38 +906,16 @@ def sync_ogcm_post_barotropic_vert_velocity(
     wet_ef: torch.Tensor,
 ) -> torch.Tensor:
     """Lift post-barotropic depth-mean velocity increment `(u_new - u_star)` onto `u_vert_xyz`."""
+    if _can_use_ogcm_vert_gpu(u_new):
+        return dispatch_ogcm_bc_sync_post_barotropic_metal(
+            mesh,
+            u_vert_star=u_vert_star,
+            u_new=u_new,
+            u_star=u_star,
+            wet_ef=wet_ef,
+            u_max=OGCM_U_VERT_MAX,
+        )
     du_bt_e = (u_new - u_star) * wet_ef
-    if _can_use_ogcm_vert_gpu(du_bt_e):
-        from aoba.kernels import _get_gpu_lib, _get_scvt_mesh_cache
-        from aoba.kernels_ac_grid import (
-            _get_ogcm_bc_ws,
-            _launch_1d_256,
-            get_ogcm_bc_gpu_mesh_ext,
-            get_ogcm_bc_gpu_vert_wet_cache,
-            run_ogcm_reconstruct_vert_metal,
-        )
-        lib = _get_gpu_lib(du_bt_e.device)
-        mc = _get_scvt_mesh_cache(mesh)
-        ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
-        vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
-        u_cand_v = run_ogcm_reconstruct_vert_metal(lib, mesh, mc, du_bt_e, wet_ef, u_base=u_vert_star)
-        u_cand_e = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=u_cand_v, wet_ef=wet_ef)
-        nzo = int(u_cand_v.shape[1])
-        nv = int(ext["nv"])
-        ne = int(mc["n_edges"])
-        nc = int(mc["n_cells"])
-        ws = _get_ogcm_bc_ws(u_cand_v.device, nzo, nc, ne, nv)
-        uv_ref = u_vert_star.contiguous()
-        u_v_out = ws["u_v_fin_b"] if uv_ref.data_ptr() == ws["u_v_fin_a"].data_ptr() else ws["u_v_fin_a"]
-        wet_c = wet_ef.contiguous()
-        t256, gs = _launch_1d_256(nzo * nv)
-        lib.ogcm_bc_finalize_vert(
-            u_cand_v, u_cand_e.contiguous(), (u_new * wet_c).contiguous(), wet_c,
-            vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
-            u_v_out, [nzo, nv, ne, 0], [0.0, float(OGCM_U_VERT_MAX), 0.0, 0.0],
-            threads=t256, group_size=gs,
-        )
-        return u_v_out
     du_bt_v = reconstruct_vert_xyz_from_edges(mesh, du_bt_e, wet_ef)
     u_cand_v = u_vert_star + du_bt_v
     u_lifted = project_vert_tangent_xyz(mesh, u_cand_v, wet_ef)

@@ -172,11 +172,18 @@ def main() -> None:
     parser.add_argument("--include-ret", action="store_true", help="Also download optional Earth2014.RET2014.5min.geod.bin")
     parser.add_argument("--skip-tests", action="store_true", help="Skip unit/integration test suites")
     parser.add_argument("--skip-smoke", action="store_true", help="Skip Earth2014 global smoke test run")
-    parser.add_argument("--device", type=str, default="", help="Device for final smoke test run (cpu, mps, cuda)")
+    parser.add_argument("--autotune", action="store_true", help="Run hardware autotuner and save tuned profile JSON")
+    parser.add_argument("--force-autotune", action="store_true", help="Force re-benchmarking even if autotune cache exists")
+    parser.add_argument("--device", type=str, default="", help="Device for final smoke test / autotune run (cpu, mps, cuda)")
     args = parser.parse_args()
 
     check_dependencies(install_missing=args.install_deps, editable=args.editable)
     fetch_earth2014(prefer_wget=args.wget, include_ret=args.include_ret)
+    if args.autotune or args.force_autotune:
+        print("\n=== [Autotune] Hardware Kernel & Backend Benchmarking ===", flush=True)
+        from aoba.autotune import run_autotune
+
+        run_autotune(device=(args.device or None), force=bool(args.force_autotune), verbose=True)
     if not args.skip_tests:
         run_test_suites()
     if not args.skip_smoke:

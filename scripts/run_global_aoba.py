@@ -14,7 +14,7 @@ if _SRC_DIR not in sys.path:
 import torch
 
 from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
-from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray
+from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray, write_run_provenance_toml
 from aoba.runtime import get_device, get_output_dir
 
 
@@ -43,6 +43,7 @@ def main() -> None:
     out_path = Path(args.out) if args.out else (
         get_output_dir() / f"aoba_global_g{cfg.glevel}_co2_{int(cfg.co2_ppmv)}.zarr"
     )
+    write_run_provenance_toml(out_path.parent, cfg, device=dev)
 
     for step in range(n_steps):
         diag = step_aoba_model(model)

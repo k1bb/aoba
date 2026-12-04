@@ -64,6 +64,22 @@ class OceanAtmosCoupler:
     atm_nb_idx: torch.Tensor | None = None      # [N_atm, K_nb] coarse neighbor cell indices for gradient reconstruction
     atm_grad_w: torch.Tensor | None = None      # [N_atm, K_nb, 3] least-squares gradient weights on coarse mesh
     ocn_offset_xyz: torch.Tensor | None = None  # [N_ocn, 3] tangent displacement (x_ocn - x_atm_parent) on unit sphere
+    ocn_wet_mask_f: torch.Tensor | None = None        # [N_ocn] float32 wet mask
+    atm_ocn_mask_f: torch.Tensor | None = None        # [N_atm] float32 coarse ocean mask
+    local_area_scale: torch.Tensor | None = None      # [N_ocn] float32 (A_atm[p]/A_ocn_wet[p]) * ocn_wet
+    atm_wet_inv_area: torch.Tensor | None = None      # [N_atm] float32 1 / max(atm_wet_area_sum, 1.0)
+    tot_ocn_wet_area: float = 1.0                     # scalar total wet ocean area [m^2]
+    orphan_idx_all: torch.Tensor | None = None        # [M_all] int64 coarse cells lacking wet children
+    orphan_dst_all: torch.Tensor | None = None        # [M_all] int64 nearest fine wet ocean targets
+    orphan_area_ratio_all: torch.Tensor | None = None # [M_all] float32 A_atm[orphan] / A_ocn[dst]
+    orphan_idx_ocn: torch.Tensor | None = None        # [M_ocn] int64 coarse ocean cells lacking wet children
+    orphan_dst_ocn: torch.Tensor | None = None        # [M_ocn] int64 nearest fine wet ocean targets
+    orphan_area_ratio_ocn: torch.Tensor | None = None # [M_ocn] float32 A_atm[orphan] / A_ocn[dst]
+    act_nb_all: torch.Tensor | None = None            # [N_atm, K_nb] bool active stencil mask (all parents)
+    act_nb_ocn: torch.Tensor | None = None            # [N_atm, K_nb] bool active stencil mask (ocean parents)
+    valid_child_all: torch.Tensor | None = None       # [N_ocn] bool valid child mask (all parents)
+    valid_child_ocn: torch.Tensor | None = None       # [N_ocn] bool valid child mask (ocean parents)
+    parent_ocn_and_wet: torch.Tensor | None = None    # [N_ocn] bool (atm_ocn[parent] & ocn_wet)
 
 
 def _nearest_spherical_indices(
@@ -167,6 +183,39 @@ def build_ocean_atmos_coupler(
     d_child = ocn_xyz - p_xyz
     ocn_offset_xyz = d_child - (d_child * p_xyz).sum(dim=-1, keepdim=True) * p_xyz
 
+    ocn_wet_f = ocn_wet.to(torch.float32)
+    atm_ocn_f = atm_ocn.to(torch.float32)
+    atm_wet_inv_area = 1.0 / torch.clamp(atm_wet_area_sum, min=1.0)
+    has_wet_child = has_wet_children.index_select(0, ocn_to_atm)
+    local_area_scale = torch.where(
+        has_wet_child & ocn_wet,
+        atm_area.index_select(0, ocn_to_atm) * atm_wet_inv_area.index_select(0, ocn_to_atm),
+        torch.zeros_like(ocn_area),
+    )
+    ocn_wet_inv_area = 1.0 / torch.clamp(ocn_wet_area, min=1.0)
+    tot_ocn_wet_area = max(float(ocn_wet_area.detach().cpu().to(torch.float64).sum().item()), 1.0)
+
+    def _orphan_pack(mask_atm: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        o_idx = torch.nonzero(mask_atm, as_tuple=False).reshape(-1)
+        if o_idx.numel() == 0:
+            z_i = torch.empty((0,), device=dev, dtype=torch.long)
+            z_f = torch.empty((0,), device=dev, dtype=torch.float32)
+            return z_i, z_i, z_f
+        o_dst = atm_to_ocn_nearest_wet.index_select(0, o_idx)
+        o_rat = atm_area.index_select(0, o_idx) * ocn_wet_inv_area.index_select(0, o_dst) * ocn_wet_f.index_select(0, o_dst)
+        return o_idx, o_dst, o_rat
+
+    orphan_idx_all, orphan_dst_all, orphan_area_ratio_all = _orphan_pack(~has_wet_children)
+    orphan_idx_ocn, orphan_dst_ocn, orphan_area_ratio_ocn = _orphan_pack(atm_ocn & (~has_wet_children))
+
+    par_all = has_wet_children
+    par_ocn = atm_ocn & has_wet_children
+    act_nb_all = par_all[atm_nb_idx] & par_all.unsqueeze(1)
+    act_nb_ocn = par_ocn[atm_nb_idx] & par_ocn.unsqueeze(1)
+    valid_child_all = ocn_wet & par_all.index_select(0, ocn_to_atm)
+    valid_child_ocn = ocn_wet & par_ocn.index_select(0, ocn_to_atm)
+    parent_ocn_and_wet = atm_ocn.index_select(0, ocn_to_atm) & ocn_wet
+
     return OceanAtmosCoupler(
         n_atm=n_atm,
         n_ocn=n_ocn,
@@ -188,58 +237,93 @@ def build_ocean_atmos_coupler(
         atm_nb_idx=atm_nb_idx,
         atm_grad_w=atm_grad_w,
         ocn_offset_xyz=ocn_offset_xyz,
+        ocn_wet_mask_f=ocn_wet_f,
+        atm_ocn_mask_f=atm_ocn_f,
+        local_area_scale=local_area_scale,
+        atm_wet_inv_area=atm_wet_inv_area,
+        tot_ocn_wet_area=tot_ocn_wet_area,
+        orphan_idx_all=orphan_idx_all,
+        orphan_dst_all=orphan_dst_all,
+        orphan_area_ratio_all=orphan_area_ratio_all,
+        orphan_idx_ocn=orphan_idx_ocn,
+        orphan_dst_ocn=orphan_dst_ocn,
+        orphan_area_ratio_ocn=orphan_area_ratio_ocn,
+        act_nb_all=act_nb_all,
+        act_nb_ocn=act_nb_ocn,
+        valid_child_all=valid_child_all,
+        valid_child_ocn=valid_child_ocn,
+        parent_ocn_and_wet=parent_ocn_and_wet,
     )
 
 
-def _limited_linear_child_delta(
+def _limited_linear_child_delta_batch(
     coupler: OceanAtmosCoupler,
-    field_atm: torch.Tensor,
-    parent_active: torch.Tensor,
+    f_src: torch.Tensor,
     *,
+    ocean_only_source: bool,
     non_negative: bool = False,
 ) -> torch.Tensor:
-    """Zero-mean monotonic linear-gradient sub-cell correction per coarse Voronoi parent cell."""
+    """Batched zero-mean monotonic linear-gradient sub-cell correction `[K, N_atm] -> [K, N_ocn]`."""
+    k_dim = int(f_src.shape[0])
+    dtype = f_src.dtype
+    dev = f_src.device
     if coupler.atm_nb_idx is None or coupler.atm_grad_w is None or coupler.ocn_offset_xyz is None:
-        return torch.zeros(coupler.n_ocn, device=field_atm.device, dtype=field_atm.dtype)
+        return torch.zeros((k_dim, coupler.n_ocn), device=dev, dtype=dtype)
 
-    dtype = field_atm.dtype
-    f_nb = field_atm[coupler.atm_nb_idx]
-    f_c = field_atm.unsqueeze(1)
-    # Limit neighbor stencil to active cells so coastlines don't inject steep land/ocean jumps
-    act_nb = parent_active[coupler.atm_nb_idx] & parent_active.unsqueeze(1)
-    f_nb_eff = torch.where(act_nb, f_nb, f_c.expand_as(f_nb))
-    grad_atm = torch.einsum("nkd,nk->nd", coupler.atm_grad_w.to(dtype), f_nb_eff - f_c)
+    if ocean_only_source:
+        act_nb = coupler.act_nb_ocn
+        valid_child = coupler.valid_child_ocn
+        if act_nb is None or valid_child is None:
+            parent_active = coupler.atm_ocn_mask & coupler.has_wet_children
+            act_nb = parent_active[coupler.atm_nb_idx] & parent_active.unsqueeze(1)
+            valid_child = coupler.ocn_wet_mask & parent_active[coupler.ocn_to_atm_idx]
+    else:
+        act_nb = coupler.act_nb_all
+        valid_child = coupler.valid_child_all
+        if act_nb is None or valid_child is None:
+            parent_active = coupler.has_wet_children
+            act_nb = parent_active[coupler.atm_nb_idx] & parent_active.unsqueeze(1)
+            valid_child = coupler.ocn_wet_mask & parent_active[coupler.ocn_to_atm_idx]
+
+    f_nb = f_src[:, coupler.atm_nb_idx]  # [K, N_atm, K_nb]
+    f_c = f_src.unsqueeze(2)
+    f_nb_eff = torch.where(act_nb.unsqueeze(0), f_nb, f_c.expand_as(f_nb))
+    grad_atm = torch.einsum("nkd,bnk->bnd", coupler.atm_grad_w.to(dtype), f_nb_eff - f_c)
 
     p_idx = coupler.ocn_to_atm_idx
-    df_raw = (grad_atm[p_idx] * coupler.ocn_offset_xyz.to(dtype)).sum(dim=-1)
-    f_min = torch.minimum(field_atm, f_nb_eff.min(dim=1).values)[p_idx]
-    f_max = torch.maximum(field_atm, f_nb_eff.max(dim=1).values)[p_idx]
-    f_p = field_atm[p_idx]
+    df_raw = (grad_atm[:, p_idx, :] * coupler.ocn_offset_xyz.to(dtype).unsqueeze(0)).sum(dim=-1)
+    f_min = torch.minimum(f_src, f_nb_eff.min(dim=2).values)[:, p_idx]
+    f_max = torch.maximum(f_src, f_nb_eff.max(dim=2).values)[:, p_idx]
+    f_p = f_src[:, p_idx]
     df_lim = torch.where(
         df_raw >= 0.0,
         torch.minimum(df_raw, torch.clamp(f_max - f_p, min=0.0)),
         torch.maximum(df_raw, torch.clamp(f_min - f_p, max=0.0)),
     )
-    valid_child = coupler.ocn_wet_mask & parent_active[p_idx]
-    df_lim = torch.where(valid_child, df_lim, torch.zeros_like(df_lim))
+    zero_ocn = torch.zeros((1, 1), device=dev, dtype=dtype)
+    valid_2d = valid_child.unsqueeze(0)
+    df_lim = torch.where(valid_2d, df_lim, zero_ocn)
 
-    # Subtract parent's own wet-area-weighted mean so linear gradient has zero net local integral
-    sum_df = torch.zeros(coupler.n_atm, device=field_atm.device, dtype=dtype)
-    sum_df.scatter_add_(0, p_idx, df_lim * coupler.ocn_wet_area.to(dtype))
-    mean_df = sum_df / torch.clamp(coupler.atm_wet_area_sum.to(dtype), min=1.0)
-    delta_c = torch.where(valid_child, df_lim - mean_df[p_idx], torch.zeros_like(df_lim))
+    p_idx_2d = p_idx.unsqueeze(0).expand(k_dim, -1)
+    sum_df = torch.zeros((k_dim, coupler.n_atm), device=dev, dtype=dtype)
+    sum_df.scatter_add_(1, p_idx_2d, df_lim * coupler.ocn_wet_area.to(dtype).unsqueeze(0))
+    inv_wet = (
+        coupler.atm_wet_inv_area.to(dtype)
+        if coupler.atm_wet_inv_area is not None
+        else 1.0 / torch.clamp(coupler.atm_wet_area_sum.to(dtype), min=1.0)
+    )
+    mean_df = sum_df * inv_wet.unsqueeze(0)
+    delta_c = torch.where(valid_2d, df_lim - mean_df[:, p_idx], zero_ocn)
     if non_negative:
-        # Uniform per-parent damping alpha_p in [0, 1] preserves zero parent mean while preventing
-        # (f_p + alpha_p * delta_c) < 0 on steep coastal gradients after mean_df subtraction.
         f_pos = torch.clamp(f_p, min=0.0)
         req_scale = torch.where(
-            valid_child & (delta_c < -1.0e-30),
-            f_pos / torch.clamp(-delta_c, min=1.0e-30),
-            torch.ones_like(delta_c),
+            valid_2d & (delta_c < -1.0e-30),
+            torch.clamp(f_pos / torch.clamp(-delta_c, min=1.0e-30), 0.0, 1.0),
+            torch.ones((1, 1), device=dev, dtype=dtype).expand_as(delta_c),
         )
-        alpha_p = torch.ones(coupler.n_atm, device=field_atm.device, dtype=dtype)
-        alpha_p.scatter_reduce_(0, p_idx, torch.clamp(req_scale, 0.0, 1.0), reduce="amin", include_self=True)
-        delta_c = alpha_p[p_idx] * delta_c
+        alpha_p = torch.ones((k_dim, coupler.n_atm), device=dev, dtype=dtype)
+        alpha_p.scatter_reduce_(1, p_idx_2d, req_scale, reduce="amin", include_self=True)
+        delta_c = alpha_p[:, p_idx] * delta_c
     return delta_c
 
 
@@ -270,6 +354,81 @@ def atm_to_ocn_intensive_batch(
     return fields_atm.index_select(1, idx)
 
 
+def atm_to_ocn_conservative_flux_batch(
+    coupler: OceanAtmosCoupler,
+    fluxes_atm: torch.Tensor,
+    *,
+    ocean_only_source: bool = False,
+    non_negative: bool = False,
+) -> torch.Tensor:
+    """Batched conservative flux transfer `[K, N_atm] -> [K, N_ocn]` using cached coupler weights."""
+    dtype = fluxes_atm.dtype
+    dev = fluxes_atm.device
+    k_dim = int(fluxes_atm.shape[0])
+    p_idx = coupler.ocn_to_atm_idx
+
+    wet_f = coupler.ocn_wet_mask_f.to(dtype) if coupler.ocn_wet_mask_f is not None else coupler.ocn_wet_mask.to(dtype)
+    if coupler.local_area_scale is not None:
+        local_scale = coupler.local_area_scale.to(dtype)
+    else:
+        inv_wet = 1.0 / torch.clamp(coupler.atm_wet_area_sum.to(dtype), min=1.0)
+        local_scale = torch.where(
+            coupler.has_wet_children.index_select(0, p_idx) & coupler.ocn_wet_mask,
+            coupler.atm_area.index_select(0, p_idx).to(dtype) * inv_wet.index_select(0, p_idx),
+            torch.zeros(coupler.n_ocn, device=dev, dtype=dtype),
+        )
+
+    if ocean_only_source:
+        src_mask_f = coupler.atm_ocn_mask_f.to(dtype) if coupler.atm_ocn_mask_f is not None else coupler.atm_ocn_mask.to(dtype)
+        f_src = fluxes_atm * src_mask_f.unsqueeze(0)
+    else:
+        src_mask_f = None
+        f_src = fluxes_atm
+
+    df_lin = _limited_linear_child_delta_batch(
+        coupler, f_src, ocean_only_source=ocean_only_source, non_negative=non_negative,
+    )
+    raw_ocn = (f_src.index_select(1, p_idx) + df_lin) * local_scale.unsqueeze(0)
+    if non_negative:
+        raw_ocn = torch.clamp(raw_ocn, min=0.0)
+
+    has_orphan = coupler.has_orphan_ocn if ocean_only_source else coupler.has_orphan_all
+    if has_orphan:
+        o_idx = coupler.orphan_idx_ocn if ocean_only_source else coupler.orphan_idx_all
+        o_dst = coupler.orphan_dst_ocn if ocean_only_source else coupler.orphan_dst_all
+        o_rat = coupler.orphan_area_ratio_ocn if ocean_only_source else coupler.orphan_area_ratio_all
+        if o_idx is not None and o_dst is not None and o_rat is not None:
+            if o_idx.numel() > 0:
+                raw_ocn.index_add_(1, o_dst, fluxes_atm.index_select(1, o_idx) * o_rat.to(dtype).unsqueeze(0))
+        else:
+            src_m = coupler.atm_ocn_mask if ocean_only_source else torch.ones_like(coupler.atm_ocn_mask)
+            orphan_mask = src_m & (~coupler.has_wet_children)
+            orphan_mass = torch.where(orphan_mask.unsqueeze(0), fluxes_atm * coupler.atm_area.to(dtype).unsqueeze(0), torch.zeros_like(fluxes_atm))
+            extra_mass = torch.zeros((k_dim, coupler.n_ocn), device=dev, dtype=dtype)
+            extra_mass.scatter_add_(1, coupler.coastal_ocn_nearest.unsqueeze(0).expand(k_dim, -1), orphan_mass)
+            raw_ocn = raw_ocn + extra_mass / torch.clamp(coupler.ocn_wet_area.to(dtype).unsqueeze(0), min=1.0) * wet_f.unsqueeze(0)
+
+    acc_dtype = torch.float64 if dev.type != "mps" else dtype
+    atm_area_acc = coupler.atm_area.to(acc_dtype)
+    if src_mask_f is not None:
+        atm_area_acc = atm_area_acc * src_mask_f.to(acc_dtype)
+    ocn_wet_area_acc = coupler.ocn_wet_area.to(acc_dtype)
+    total_mass_atm = (fluxes_atm.to(acc_dtype) * atm_area_acc.unsqueeze(0)).sum(dim=1, keepdim=True)
+    raw_acc = raw_ocn.to(acc_dtype)
+    total_mass_ocn = (raw_acc * ocn_wet_area_acc.unsqueeze(0)).sum(dim=1, keepdim=True)
+    res_mass = total_mass_atm - total_mass_ocn
+    raw_abs = raw_acc.abs()
+    abs_sum = (raw_abs * ocn_wet_area_acc.unsqueeze(0)).sum(dim=1, keepdim=True)
+    tot_wet_area = coupler.tot_ocn_wet_area
+    local_corr = torch.where(
+        abs_sum > 1.0e-20,
+        res_mass * (raw_abs / torch.clamp(abs_sum, min=1.0e-20)),
+        (res_mass / tot_wet_area).expand_as(raw_acc),
+    )
+    out_ocn = raw_ocn + local_corr.to(dtype) * wet_f.unsqueeze(0)
+    return torch.clamp(out_ocn, min=0.0) if non_negative else out_ocn
+
+
 def atm_to_ocn_conservative_flux(
     coupler: OceanAtmosCoupler,
     flux_atm: torch.Tensor,
@@ -282,50 +441,12 @@ def atm_to_ocn_conservative_flux(
     Uses monotonic piecewise-linear gradient reconstruction with local coastal closure so global
     and per-basin integrals close identically (`sum(flux_ocn * ocn_wet_area) == sum(flux_atm * src_area)`).
     """
-    src_mask = coupler.atm_ocn_mask if ocean_only_source else torch.ones_like(coupler.atm_ocn_mask)
-    src_mask_f = src_mask.to(flux_atm.dtype)
-    p_idx = coupler.ocn_to_atm_idx
-    parent_has_wet = coupler.has_wet_children.index_select(0, p_idx)
-    local_scale = torch.where(
-        parent_has_wet,
-        coupler.atm_area.index_select(0, p_idx).to(flux_atm.dtype)
-        / torch.clamp(coupler.atm_wet_area_sum.index_select(0, p_idx).to(flux_atm.dtype), min=1.0),
-        torch.zeros(coupler.n_ocn, device=flux_atm.device, dtype=flux_atm.dtype),
-    )
-    f_src = flux_atm * src_mask_f
-    df_lin = _limited_linear_child_delta(
-        coupler, f_src, src_mask & coupler.has_wet_children, non_negative=non_negative,
-    )
-    raw_ocn = (
-        (f_src.index_select(0, p_idx) + df_lin)
-        * local_scale
-        * coupler.ocn_wet_mask.to(flux_atm.dtype)
-    )
-    if non_negative:
-        raw_ocn = torch.clamp(raw_ocn, min=0.0)
-    has_orphan = coupler.has_orphan_ocn if ocean_only_source else coupler.has_orphan_all
-    if has_orphan:
-        orphan_mask = src_mask & (~coupler.has_wet_children)
-        orphan_mass = torch.where(orphan_mask, flux_atm * coupler.atm_area, torch.zeros_like(flux_atm))
-        extra_mass = torch.zeros(coupler.n_ocn, device=flux_atm.device, dtype=flux_atm.dtype)
-        extra_mass.scatter_add_(0, coupler.coastal_ocn_nearest, orphan_mass)
-        raw_ocn = raw_ocn + extra_mass / torch.clamp(coupler.ocn_wet_area.to(flux_atm.dtype), min=1.0) * coupler.ocn_wet_mask.to(flux_atm.dtype)
-
-    # Local weighted closure for floating-point rounding only (preserves zero-flux regions & coastal locality)
-    acc_dtype = torch.float64 if flux_atm.device.type != "mps" else flux_atm.dtype
-    total_mass_atm = (flux_atm.to(acc_dtype) * coupler.atm_area.to(acc_dtype) * src_mask.to(acc_dtype)).sum()
-    total_mass_ocn = (raw_ocn.to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype)).sum()
-    res_mass = total_mass_atm - total_mass_ocn
-    abs_w = (raw_ocn.abs().to(acc_dtype) * coupler.ocn_wet_area.to(acc_dtype))
-    abs_sum = abs_w.sum()
-    tot_wet_area = torch.clamp(coupler.ocn_wet_area.to(acc_dtype).sum(), min=1.0)
-    local_corr = torch.where(
-        abs_sum > 1.0e-20,
-        (res_mass * (raw_ocn.abs().to(acc_dtype) / torch.clamp(abs_sum, min=1.0e-20))),
-        (res_mass / tot_wet_area).expand_as(raw_ocn),
-    )
-    out_ocn = raw_ocn + local_corr.to(flux_atm.dtype) * coupler.ocn_wet_mask.to(flux_atm.dtype)
-    return torch.clamp(out_ocn, min=0.0) if non_negative else out_ocn
+    return atm_to_ocn_conservative_flux_batch(
+        coupler,
+        flux_atm.unsqueeze(0),
+        ocean_only_source=ocean_only_source,
+        non_negative=non_negative,
+    ).squeeze(0)
 
 
 # AOBA Formulation Eq. (9.8)

@@ -7,14 +7,90 @@ Standalone NetCDF4 conversion is provided out-of-core in `scripts/zarr_to_netcdf
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 import math
 import numpy as np
 import xarray as xr
 
+from aoba._version import get_aoba_provenance
+
 if TYPE_CHECKING:
     from aoba.coupled_model import AOBAState
+
+
+def build_output_provenance_attrs(
+    aoba_cfg: Any = None,
+    out_cfg: Any = None,
+    *,
+    device: Any = None,
+) -> dict[str, Any]:
+    """Build Zarr-serializable version, git revision, hardware, and resolved-config attrs."""
+    attrs: dict[str, Any] = get_aoba_provenance()
+    attrs["created_utc"] = datetime.now(timezone.utc).isoformat()
+    if device is not None:
+        try:
+            from aoba.autotune import get_hardware_key
+
+            attrs["hardware_key"] = get_hardware_key(device)
+        except Exception:
+            pass
+    if aoba_cfg is not None:
+        try:
+            from aoba.params import extract_current_config_dict
+
+            cfg_dict = extract_current_config_dict(aoba_cfg, out_cfg)
+            attrs["config_json"] = json.dumps(cfg_dict, sort_keys=True, default=str)
+        except Exception:
+            pass
+    return attrs
+
+
+def write_run_provenance_toml(
+    out_dir: str | Path,
+    aoba_cfg: Any,
+    out_cfg: Any = None,
+    *,
+    device: Any = None,
+    filename: str = "run_config_resolved.toml",
+    extra_meta: dict[str, Any] | None = None,
+) -> Path:
+    """Write resolved TOML configuration with leading version and git-revision header comments."""
+    from aoba.params import dump_aoba_toml, extract_current_config_dict
+
+    out_path = Path(out_dir).expanduser() / filename
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    prov = get_aoba_provenance()
+    created_utc = datetime.now(timezone.utc).isoformat()
+    hw_key = ""
+    if device is not None:
+        try:
+            from aoba.autotune import get_hardware_key
+
+            hw_key = get_hardware_key(device)
+        except Exception:
+            hw_key = str(device)
+
+    header_lines = [
+        f"# aoba_version = {prov['aoba_version']}",
+        f"# git_commit = {prov['git_commit']}",
+        f"# git_commit_short = {prov['git_commit_short']}",
+        f"# git_branch = {prov['git_branch']}",
+        f"# git_dirty = {str(bool(prov['git_dirty'])).lower()}",
+        f"# created_utc = {created_utc}",
+    ]
+    if hw_key:
+        header_lines.append(f"# hardware_key = {hw_key}")
+    if extra_meta:
+        for k, v in extra_meta.items():
+            header_lines.append(f"# {k} = {v}")
+
+    cfg_dict = extract_current_config_dict(aoba_cfg, out_cfg)
+    toml_body = dump_aoba_toml(cfg_dict)
+    out_path.write_text("\n".join(header_lines) + "\n\n" + toml_body, encoding="utf-8")
+    return out_path
 
 
 def _build_zarr_encoding(ds: xr.Dataset, max_chunk_bytes: int = 64 * 1024 * 1024) -> dict[str, dict[str, tuple[int, ...]]]:
@@ -46,6 +122,8 @@ def save_zarr(dataset: xr.Dataset, store_path: str | Path, overwrite: bool = Tru
     mode = "w" if overwrite else "w-"
     ds = dataset.copy(deep=False)
     ds.attrs.setdefault("Conventions", "CF-1.11 UGRID-1.0")
+    for k, v in build_output_provenance_attrs().items():
+        ds.attrs.setdefault(k, v)
     enc = _build_zarr_encoding(ds)
     ds.to_zarr(path, mode=mode, encoding=enc if enc else None, zarr_format=3, consolidated=False)
     return path
@@ -313,15 +391,17 @@ def export_aoba_snapshot_xarray(
         coords["crm_y"] = ("crm_y", np.arange(ny, dtype=np.float32) * model.crm.dy, {"units": "m"})
         coords["crm_x"] = ("crm_x", np.arange(nx, dtype=np.float32) * model.crm.dx, {"units": "m"})
 
+    attrs = build_output_provenance_attrs(model.cfg, device=model.atmos.rho_d.device)
+    attrs.update({
+        "Conventions": "CF-1.11 UGRID-1.0",
+        "model": "AOBA (Ab initio Ocean-Biosphere-Atmosphere model)",
+        "glevel": model.cfg.glevel,
+        "co2_ppmv": float(model.current_co2_ppmv()),
+    })
     ds = xr.Dataset(
         data_vars=data_vars,
         coords=coords,
-        attrs={
-            "Conventions": "CF-1.11 UGRID-1.0",
-            "model": "AOBA (Ab initio Ocean-Biosphere-Atmosphere model)",
-            "glevel": model.cfg.glevel,
-            "co2_ppmv": float(model.current_co2_ppmv()),
-        },
+        attrs=attrs,
     )
     return ds
 
@@ -376,11 +456,87 @@ def export_scvt_mesh_xarray(model: "AOBAState") -> xr.Dataset:
             coords["lat_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lat_cell.detach().cpu().numpy()), {"units": "degrees_north"})
             coords["lon_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lon_cell.detach().cpu().numpy()), {"units": "degrees_east"})
 
+    scvt_attrs = build_output_provenance_attrs(model.cfg, device=model.atmos.rho_d.device)
+    scvt_attrs.update({
+        "Conventions": "CF-1.11 UGRID-1.0",
+        "glevel": model.cfg.glevel,
+    })
     return xr.Dataset(
         data_vars=data_vars,
         coords=coords,
-        attrs={
-            "Conventions": "CF-1.11 UGRID-1.0",
-            "glevel": model.cfg.glevel,
-        },
+        attrs=scvt_attrs,
     )
+
+
+class AsyncZarrWriter:
+    """Non-blocking single-worker background writer for `save_zarr` / `append_zarr`."""
+
+    def __init__(self, max_pending: int = 4) -> None:
+        import queue
+        import threading
+
+        self._q: queue.Queue[tuple[str, tuple[Any, ...], dict[str, Any]] | None] = queue.Queue(
+            maxsize=max(int(max_pending), 1)
+        )
+        self._err: BaseException | None = None
+        self._closed = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._worker, name="aoba-zarr-writer", daemon=True)
+        self._thread.start()
+
+    def _check_err(self) -> None:
+        if self._err is not None:
+            err = self._err
+            self._err = None
+            raise err
+
+    def _worker(self) -> None:
+        while True:
+            item = self._q.get()
+            try:
+                if item is None:
+                    return
+                op, args, kwargs = item
+                if self._err is None:
+                    if op == "save":
+                        save_zarr(*args, **kwargs)
+                    elif op == "append":
+                        append_zarr(*args, **kwargs)
+            except BaseException as exc:  # pragma: no cover - propagated to caller
+                if self._err is None:
+                    self._err = exc
+            finally:
+                self._q.task_done()
+
+    def submit_save(self, dataset: xr.Dataset, store_path: str | Path, overwrite: bool = True) -> None:
+        self._check_err()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("AsyncZarrWriter is already closed")
+            self._q.put(("save", (dataset, store_path, overwrite), {}))
+
+    def submit_append(self, dataset: xr.Dataset, store_path: str | Path, append_dim: str = "time") -> None:
+        self._check_err()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("AsyncZarrWriter is already closed")
+            self._q.put(("append", (dataset, store_path, append_dim), {}))
+
+    def flush(self) -> None:
+        self._q.join()
+        self._check_err()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._q.put(None)
+        self._thread.join()
+        self._check_err()
+
+    def __enter__(self) -> "AsyncZarrWriter":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()

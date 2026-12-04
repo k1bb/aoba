@@ -1,0 +1,193 @@
+"""Verification suite for AOBA's hardware autotuner, O(1) dispatch overrides, and AsyncZarrWriter."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+import torch
+import xarray as xr
+
+from aoba.autotune import (
+    AUTOTUNE_SCHEMA_VERSION,
+    _bench_candidates,
+    clear_autotune_cache,
+    format_autotune_summary,
+    get_autotune_path,
+    get_hardware_key,
+    get_tuned_block_size,
+    get_tuned_flag,
+    load_autotune_config,
+    override_autotune_config,
+    run_autotune,
+    save_autotune_config,
+)
+from aoba.io_zarr import AsyncZarrWriter, load_zarr
+from aoba.runtime import (
+    HardwareProfile,
+    apply_runtime_tuning,
+    compute_optimal_chunks,
+    maybe_cuda_compile,
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_autotune_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Isolate `AOBA_CACHE_DIR` and reset the in-memory O(1) cache for every test."""
+    monkeypatch.setenv("AOBA_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("AOBA_DISABLE_AUTOTUNE", raising=False)
+    clear_autotune_cache()
+    yield
+    clear_autotune_cache()
+
+
+def test_hardware_key_and_json_roundtrip() -> None:
+    key = get_hardware_key("cpu")
+    assert key.startswith("cpu_")
+    p = get_autotune_path("cpu")
+    assert p.name == f"{key}.json"
+    assert p.parent.name == "autotune"
+
+    cfg = {
+        "schema_version": AUTOTUNE_SCHEMA_VERSION,
+        "hardware_key": key,
+        "block_sizes": {"rad_ckd_col": 64, "crm_mynn_col": 256, "bad_val": 999},
+        "flags": {"ossp_amp_dtype": "bf16", "chunk_mem_frac": 0.60, "enable_torch_compile": False},
+        "probes": {},
+    }
+    saved = save_autotune_config(cfg, "cpu")
+    assert saved == p and saved.is_file()
+
+    clear_autotune_cache()
+    loaded = load_autotune_config("cpu")
+    assert loaded is not None
+    assert loaded["block_sizes"] == {"rad_ckd_col": 64, "crm_mynn_col": 256}
+    assert get_tuned_block_size("rad_ckd_col", 128, "cpu") == 64
+    assert get_tuned_block_size("crm_mynn_col", 128, "cpu") == 256
+    assert get_tuned_block_size("unset_kernel", 128, "cpu") == 128
+    assert get_tuned_flag("ossp_amp_dtype", "fp32", "cpu") == "bf16"
+
+    # Runtime integration: compute_optimal_chunks reflects tuned chunk_mem_frac
+    hw = HardwareProfile("TestChip", "cpu", 0, 8, 8, 16.0, 4.0)
+    chunks_tuned = compute_optimal_chunks(glevel=5, nz=64, crm_nx=16, crm_ny=1, hw=hw)
+    with override_autotune_config({"schema_version": 1, "hardware_key": key, "block_sizes": {}, "flags": {"chunk_mem_frac": 0.30}}):
+        chunks_tight = compute_optimal_chunks(glevel=5, nz=64, crm_nx=16, crm_ny=1, hw=hw)
+    assert chunks_tuned["crm_col_chunk"] >= chunks_tight["crm_col_chunk"]
+
+    def _dummy_fn(x: torch.Tensor) -> torch.Tensor:
+        return x + 1.0
+
+    # enable_torch_compile=False respected even if called safely
+    assert maybe_cuda_compile(_dummy_fn, device="cpu") is _dummy_fn
+
+
+def test_disable_autotune_env_and_corrupt_json_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = get_hardware_key("cpu")
+    cfg = {
+        "schema_version": AUTOTUNE_SCHEMA_VERSION,
+        "hardware_key": key,
+        "block_sizes": {"rad_ckd_col": 64},
+        "flags": {"ossp_amp_dtype": "fp16"},
+    }
+    p = save_autotune_config(cfg, "cpu")
+
+    # 1. AOBA_DISABLE_AUTOTUNE=1 bypasses valid JSON
+    monkeypatch.setenv("AOBA_DISABLE_AUTOTUNE", "1")
+    clear_autotune_cache()
+    assert load_autotune_config("cpu") is None
+    assert get_tuned_block_size("rad_ckd_col", 128, "cpu") == 128
+    assert get_tuned_flag("ossp_amp_dtype", "fp32", "cpu") == "fp32"
+    monkeypatch.delenv("AOBA_DISABLE_AUTOTUNE", raising=False)
+
+    # 2. Corrupt JSON fails safely
+    clear_autotune_cache()
+    p.write_text("{corrupt json !!!", encoding="utf-8")
+    assert load_autotune_config("cpu", reload=True) is None
+    assert get_tuned_block_size("rad_ckd_col", 128, "cpu") == 128
+
+    # 3. Wrong schema version or wrong hardware key ignored safely
+    for bad in (
+        {"schema_version": 999, "hardware_key": key, "block_sizes": {"rad_ckd_col": 64}, "flags": {}},
+        {"schema_version": AUTOTUNE_SCHEMA_VERSION, "hardware_key": "other_chip", "block_sizes": {"rad_ckd_col": 64}, "flags": {}},
+        ["not_a_dict"],
+    ):
+        clear_autotune_cache()
+        p.write_text(json.dumps(bad), encoding="utf-8")
+        assert load_autotune_config("cpu", reload=True) is None
+
+
+def test_parity_verification_excludes_bad_and_nan_candidates() -> None:
+    x = torch.linspace(1.0, 2.0, 1024)
+    ref_fn = lambda: (x * 2.0,)
+    cands = [
+        ("fast_nan", lambda: (torch.full_like(x, float("nan")),), {"id": "nan"}),
+        ("fast_wrong", lambda: (x * 3.5,), {"id": "wrong"}),
+        ("valid_exact", lambda: (x * 2.0 + 1.0e-6,), {"id": "ok"}),
+    ]
+    chosen, info = _bench_candidates("unit_parity", cands, ref_fn, dev=torch.device("cpu"), atol=1.0e-4, rtol=1.0e-4)
+    assert chosen == "valid_exact"
+    assert info["meta"]["id"] == "ok"
+    statuses = {c["candidate"]: c["status"] for c in info["candidates"]}
+    assert statuses["fast_nan"] == "rejected"
+    assert statuses["fast_wrong"] == "rejected"
+    assert statuses["valid_exact"] == "ok"
+
+
+def test_async_zarr_writer_roundtrip_and_error_propagation(tmp_path: Path) -> None:
+    store = tmp_path / "async_out.zarr"
+    ds0 = xr.Dataset(
+        {"temp": (("time", "n_cell"), np.full((1, 4), 290.0, dtype=np.float32))},
+        coords={"time": [0], "n_cell": [0, 1, 2, 3]},
+    )
+    ds1 = xr.Dataset(
+        {"temp": (("time", "n_cell"), np.full((1, 4), 291.5, dtype=np.float32))},
+        coords={"time": [1], "n_cell": [0, 1, 2, 3]},
+    )
+    with AsyncZarrWriter(max_pending=2) as writer:
+        writer.submit_save(ds0, store, overwrite=True)
+        writer.submit_append(ds1, store, append_dim="time")
+        writer.flush()
+
+    ds_read = load_zarr(store)
+    assert ds_read.sizes["time"] == 2
+    np.testing.assert_allclose(ds_read["temp"].values[1], 291.5)
+    ds_read.close()
+
+    # Background errors must propagate cleanly on flush/close
+    bad_writer = AsyncZarrWriter()
+    bad_writer.submit_save(ds0, tmp_path / "already_missing_dir" / ("\0invalid"), overwrite=True)
+    with pytest.raises(Exception):
+        bad_writer.flush()
+    bad_writer.close()
+
+
+def test_run_autotune_end_to_end_and_setup_cli() -> None:
+    dev = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+    cfg = run_autotune(device=dev, force=True, verbose=True)
+    assert cfg["schema_version"] == AUTOTUNE_SCHEMA_VERSION
+    assert get_autotune_path(dev).is_file()
+    if dev in ("mps", "cuda"):
+        err_keys = [k for k in cfg["probes"] if k.endswith("_error")]
+        assert not err_keys, f"GPU probes hit errors: { {k: cfg['probes'][k] for k in err_keys} }"
+        assert cfg["probes"]["rad_ckd_col"]["best_ms"] is not None
+        assert cfg["probes"]["crm_microphysics_2m_col"]["best_ms"] is not None
+        assert cfg["probes"]["crm_mynn_col"]["best_ms"] is not None
+        assert cfg["probes"]["crm_2d_rk3_nz64"]["best_ms"] is not None
+    summary = format_autotune_summary(cfg)
+    assert "AOBA Autotune Summary" in summary
+
+    # Cached fast path (force=False) returns immediately and populates apply_runtime_tuning
+    cfg2 = run_autotune(device=dev, force=False, verbose=False)
+    assert cfg2["hardware_key"] == cfg["hardware_key"]
+    apply_runtime_tuning(dev)
+    assert load_autotune_config(dev) is not None
+
+    # Verify setup_aoba.py CLI advertises --autotune and --force-autotune
+    setup_path = Path(__file__).resolve().parents[1] / "setup_aoba.py"
+    out = subprocess.check_output([sys.executable, str(setup_path), "--help"], text=True)
+    assert "--autotune" in out
+    assert "--force-autotune" in out

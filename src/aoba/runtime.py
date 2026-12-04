@@ -319,8 +319,15 @@ def compute_optimal_chunks(
     m_sub = n_cells * n_sub
     nz_safe = max(int(nz), 1)
 
-    # Keep peak working buffers within ~45% of available device memory to prevent Unified Memory swap
-    budget_bytes = max(hw.device_mem_gb * 0.45, 1.0) * (1024.0 ** 3)
+    # Keep peak working buffers within tuned fraction (default ~45%) of available device memory to prevent swap
+    mem_frac = 0.45
+    try:
+        from aoba.autotune import get_tuned_flag
+
+        mem_frac = min(max(float(get_tuned_flag("chunk_mem_frac", 0.45)), 0.25), 0.75)
+    except Exception:
+        mem_frac = 0.45
+    budget_bytes = max(hw.device_mem_gb * mem_frac, 1.0) * (1024.0 ** 3)
 
     # Approximate Float32 working memory: ~180 * nz * n_sub bytes/host-cell for CRM, ~240 * nz bytes/subcol for radiation
     crm_bytes_per_cell = 180.0 * nz_safe * n_sub
@@ -361,8 +368,9 @@ from collections import OrderedDict
 _CUDA_COMPILED_FN_CACHE: dict[int, object] = {}
 _CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
 _CUDA_GRAPH_MAX_ENTRIES: int = 64
-_CUDA_GRAPH_POOL_BY_DEV: dict[int, object] = {}
+_CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, str], object] = {}
 _CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
+_CUDA_AUX_STREAMS: dict[tuple[int, str], object] = {}
 _OUTER_CG_TLS = threading.local()
 
 
@@ -406,20 +414,63 @@ class outer_cuda_graph_region:
 def clear_cuda_graph_cache(device_index: int | None = None) -> None:
     """Release captured CUDA Graphs and reset per-device memory pool handles safely."""
     if device_index is None:
-        _CUDA_GRAPH_CACHE.clear()
-        _CUDA_GRAPH_POOL_BY_DEV.clear()
-        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.clear()
         if torch.cuda.is_available():
             for idx in range(torch.cuda.device_count()):
                 torch.cuda.synchronize(idx)
+        _CUDA_GRAPH_CACHE.clear()
+        _CUDA_GRAPH_POOL_BY_DEV.clear()
+        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.clear()
+        _CUDA_AUX_STREAMS.clear()
     else:
         idx = int(device_index)
-        for k in [k for k, v in _CUDA_GRAPH_CACHE.items() if v.get("dev_idx") == idx or (k and k[0] == idx)]:
-            _CUDA_GRAPH_CACHE.pop(k, None)
-        _CUDA_GRAPH_POOL_BY_DEV.pop(idx, None)
-        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(idx, None)
         if torch.cuda.is_available():
             torch.cuda.synchronize(idx)
+        for k in [k for k, v in _CUDA_GRAPH_CACHE.items() if v.get("dev_idx") == idx or (k and k[0] == idx)]:
+            _CUDA_GRAPH_CACHE.pop(k, None)
+        for pk in [pk for pk in _CUDA_GRAPH_POOL_BY_DEV if pk[0] == idx]:
+            _CUDA_GRAPH_POOL_BY_DEV.pop(pk, None)
+        for sk in [sk for sk in _CUDA_AUX_STREAMS if sk[0] == idx]:
+            _CUDA_AUX_STREAMS.pop(sk, None)
+        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(idx, None)
+
+
+def can_use_cuda_stream_overlap(device: torch.device | torch.Tensor | str | int | None = None) -> bool:
+    """Return True when asynchronous CUDA multi-stream overlap is safe and enabled."""
+    if _cg_outer_depth() > 0:
+        return False
+    if os.environ.get("AOBA_DISABLE_CUDA_STREAMS", "0").strip().lower() in ("1", "true", "yes"):
+        return False
+    if device is None:
+        return False
+    if isinstance(device, torch.Tensor):
+        device = device.device
+    dev_type = "cuda" if isinstance(device, int) else (
+        device.type if isinstance(device, torch.device) else str(device).split(":")[0]
+    )
+    if not (dev_type == "cuda" and torch.cuda.is_available()):
+        return False
+    try:
+        from aoba.autotune import get_tuned_flag
+
+        if not bool(get_tuned_flag("enable_cuda_streams", True, device)):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def get_cuda_aux_stream(tag: str, device: torch.device | str | int | None = None):
+    """Return a cached persistent CUDA side stream for `tag` when stream overlap is enabled."""
+    if not can_use_cuda_stream_overlap(device):
+        return None
+    dev_idx = resolve_device_index(device)
+    skey = (dev_idx, str(tag))
+    stream = _CUDA_AUX_STREAMS.get(skey)
+    if stream is None:
+        with torch.cuda.device(dev_idx):
+            stream = torch.cuda.Stream(device=dev_idx)
+        _CUDA_AUX_STREAMS[skey] = stream
+    return stream
 
 
 def can_use_cuda_graph(device: torch.device | torch.Tensor | str | None) -> bool:
@@ -433,7 +484,16 @@ def can_use_cuda_graph(device: torch.device | torch.Tensor | str | None) -> bool
     if isinstance(device, torch.Tensor):
         device = device.device
     dev_type = device.type if isinstance(device, torch.device) else str(device).split(":")[0]
-    return dev_type == "cuda" and torch.cuda.is_available()
+    if not (dev_type == "cuda" and torch.cuda.is_available()):
+        return False
+    try:
+        from aoba.autotune import get_tuned_flag
+
+        if not bool(get_tuned_flag("enable_cuda_graph", True, device)):
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def run_cuda_graph_cached(
@@ -444,6 +504,7 @@ def run_cuda_graph_cached(
     warmup_calls: int = 2,
     clone_outputs: bool = True,
     suppress_inner_graphs: bool = False,
+    pool_tag: str = "default",
 ) -> list[torch.Tensor]:
     """Execute `body_fn(inputs) -> list[Tensor]` via a lazily captured device-scoped CUDA Graph.
 
@@ -477,10 +538,11 @@ def run_cuda_graph_cached(
         # Capture on a dedicated device-local side stream using static cloned input buffers
         try:
             with torch.cuda.device(dev_idx):
-                pool = _CUDA_GRAPH_POOL_BY_DEV.get(dev_idx)
+                pool_key = (dev_idx, str(pool_tag))
+                pool = _CUDA_GRAPH_POOL_BY_DEV.get(pool_key)
                 if pool is None:
                     pool = torch.cuda.graphs.graph_pool_handle()
-                    _CUDA_GRAPH_POOL_BY_DEV[dev_idx] = pool
+                    _CUDA_GRAPH_POOL_BY_DEV[pool_key] = pool
                 with torch.no_grad():
                     static_in = [t.detach().clone() for t in live_inputs]
                     torch.cuda.synchronize(dev_idx)
@@ -613,6 +675,13 @@ def maybe_cuda_compile(fn, *, device: torch.device | str | None = None):
         dev_type = "cuda" if torch.cuda.is_available() else "cpu"
     if dev_type != "cuda" or os.environ.get("AOBA_DISABLE_TORCH_COMPILE") == "1":
         return fn
+    try:
+        from aoba.autotune import get_tuned_flag
+
+        if not bool(get_tuned_flag("enable_torch_compile", True, device)):
+            return fn
+    except Exception:
+        pass
     fid = id(fn)
     cached = _CUDA_COMPILED_FN_CACHE.get(fid)
     if cached is not None:
@@ -631,6 +700,14 @@ def apply_runtime_tuning(device: torch.device | str | None = None) -> HardwarePr
     if dev is not None and dev.type == "cuda" and torch.cuda.is_available():
         torch.cuda.set_device(resolve_device_index(dev))
     hw = detect_hardware_profile(dev)
+    allow_tf32 = True
+    try:
+        from aoba.autotune import get_tuned_flag, load_autotune_config
+
+        load_autotune_config(dev)
+        allow_tf32 = bool(get_tuned_flag("allow_tf32", True, dev))
+    except Exception:
+        allow_tf32 = True
     # Pin CPU intra-op threads to performance cores (avoids E-core straggler slowdown on Apple Silicon)
     try:
         torch.set_num_threads(max(hw.perf_cores, 1))
@@ -638,10 +715,10 @@ def apply_runtime_tuning(device: torch.device | str | None = None) -> HardwarePr
         pass
     if str(device or hw.backend).startswith("cuda") and torch.cuda.is_available():
         torch.backends.cudnn.benchmark = True
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+        torch.backends.cudnn.allow_tf32 = allow_tf32
         try:
-            torch.set_float32_matmul_precision("high")
+            torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
         except Exception:
             pass
     return hw
