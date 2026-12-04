@@ -8686,7 +8686,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float r_leaf = max(rleaf_umol, 0.0f) * 12.011e-9f;
     float t0_c = clamp(t_soil[i] - 273.15f, -40.0f, 50.0f);
     float q10_veg = pow(soil_q10, 0.1f * (t0_c - 25.0f));
-    float r_maint = r_leaf + c_wood * (0.012f / sec_yr) * q10_veg + c_root * (0.25f / sec_yr) * q10_veg;
+    float r_maint = r_leaf + c_wood * (0.0085f / sec_yr) * q10_veg + c_root * (0.18f / sec_yr) * q10_veg;
     float surplus = max(gpp - r_maint, 0.0f);
     float ra = r_maint + 0.25f * surplus;
     float npp = gpp - ra;

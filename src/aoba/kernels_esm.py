@@ -1984,7 +1984,8 @@ kernel void microphysics_6class_col(
         float t_li_f = temp_mid - (L_V0 * qc + L_S0 * qi_new) / CP_D;
         float th_li_f = t_li_f / max(pi_ex, 0.005f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
-        float f_th_sub = clamp((300.0f - th_li_f) / 14.0f, 0.20f, 1.07f);
+        float f_cold_sub = clamp((t_li_f - 263.0f) / 14.0f, 0.12f, 1.0f);
+        float f_th_sub = clamp((300.0f - th_li_f) / 14.0f, 0.15f, 1.00f) * f_cold_sub;
         float drh_k = (k > 0u) ? (SUBGRID_DRH * f_p_sub * f_th_sub) : 0.0f;
         float qsat_chk, dqc;
         esm_qsat_mix(temp_mid, pres, T_FREEZE, T_ICE_ALL, EPS_W, qsat_chk, dqc);

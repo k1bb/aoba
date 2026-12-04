@@ -121,9 +121,9 @@ weathering_accel_factor = 1.0
 enable_milankovitch_orbit = false
 milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
-re_liq_um = 10.0
+re_liq_um = 11.8
 re_ice_um = 68.0
-cloud_sw_inhomog = 0.65
+cloud_sw_inhomog = 0.62
 microphysics_scheme = "six_class_2m"
 
 # --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
@@ -227,7 +227,7 @@ qc_autoconv_thresh = 0.001
 qi_aggreg_thresh = 0.0001
 rate_autoconv = 0.001
 rate_ice_aggreg = 0.0015
-vt_cloud_ice = 0.90
+vt_cloud_ice = 0.72
 cloud_droplet_conc_cm3 = 60.0
 ccn_ocean_base_cm3 = 50.0
 ccn_land_base_cm3 = 95.0
@@ -307,12 +307,12 @@ ha_vcmax = 71513.0
 ha_jmax = 40710.0
 ha_vpmax = 55000.0
 hd_enzyme = 200000.0
-b_resp_ren = 0.015
+b_resp_ren = 0.013
 leaf_scat_vis = 0.15
 leaf_scat_nir = 0.8
 kd_prime_par = 0.719
 rho_cd_par = 0.036
-z_foliage_cost = 5.40
+z_foliage_cost = 4.90
 k_beer_lai = 0.5
 sigma_zhou = 0.771
 alpha_ema_acclim = 0.067
@@ -322,8 +322,8 @@ evg_cold_eff_penalty = 0.10
 leaf_aging_b_yr = 15.0
 decid_flush_days = 25.0
 evg_offseason_resp25 = 7.5
-evg_frost_crit_k = 240.65
-evg_frost_cost = 14.0
+evg_frost_crit_k = 231.15
+evg_frost_cost = 10.0
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
 [ocean_ekman]
