@@ -3150,6 +3150,28 @@ kernel void ogcm_bt_eta_cell(
 //      (Wet-Only Vertical-Sweep Edge Redi + Coalesced float2 Cell Stencils)
 // =========================================================================
 
+kernel void ogcm_fct_prep_qp(
+    device const float* q           [[buffer(0)]],   // [B, nzo, nc]
+    device const float* q_ref       [[buffer(1)]],   // [1] or [B] or [B, nzo, nc]
+    device const float* wet_cf      [[buffer(2)]],   // [nzo, nc]
+    device float* qp_out            [[buffer(3)]],   // [B, nzo, nc]
+    constant ulong4& u_dim          [[buffer(4)]],   // [B, nzo, nc, qr_mode]
+    uint gid [[thread_position_in_grid]])
+{
+    ulong B_u = ulong(u_dim.x);
+    ulong nzo_u = ulong(u_dim.y);
+    ulong nc_u = ulong(u_dim.z);
+    uint qr_mode = uint(u_dim.w);
+    ulong vol = nzo_u * nc_u;
+    ulong g = ulong(gid);
+    if (g >= B_u * vol) return;
+
+    ulong b = g / vol;
+    ulong loc = g - b * vol;
+    float qr = (qr_mode == 2u) ? q_ref[g] : ((qr_mode == 1u) ? q_ref[b] : q_ref[0]);
+    qp_out[g] = (q[g] - qr) * wet_cf[loc];
+}
+
 // 1 thread per (tracer b, surface-wet edge e) sweeping k = 0..k_bot:
 // - Hoists c0, c1, inv_dc, w_vor_edge ONCE across all nzo layers
 // - Sliding vertical register window (q0_cur/next, q1_cur/next, dq_dx, sx_dqdz_hi->lo)
@@ -10725,20 +10747,32 @@ def run_ogcm_barotropic_rk3_metal(
 
     u_cur, u_nxt = u_bt_a, u_bt_b
     eta_cur, eta_nxt = eta_a, eta_b
+    te256, gs256 = ((ne + 255) // 256) * 256, 256
+    tc256 = ((nc + 255) // 256) * 256
     for _ in range(n_bt):
         # Stage 1: (u_cur, eta_cur) -> (u_nxt, eta_nxt)
-        lib.ogcm_bt_vel_edge(u_cur, eta_cur, f_b, g_i, hc_e, oe, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_noacc, p_dt1, threads=ne)
-        lib.ogcm_bt_eta_cell(eta_cur, flux_bt, io, eoc_i32, dw, eta_nxt, u_cell_dim, dt1, threads=nc)
+        lib.ogcm_bt_vel_edge(u_cur, eta_cur, f_b, g_i, hc_e, oe, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_noacc, p_dt1, threads=te256, group_size=gs256)
+        lib.ogcm_bt_eta_cell(eta_cur, flux_bt, io, eoc_i32, dw, eta_nxt, u_cell_dim, dt1, threads=tc256, group_size=gs256)
         # Stage 2: (u_cur, eta_nxt) -> (u_nxt, eta_nxt)
-        lib.ogcm_bt_vel_edge(u_cur, eta_nxt, f_b, g_i, hc_e, oe, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_noacc, p_dt2, threads=ne)
-        lib.ogcm_bt_eta_cell(eta_cur, flux_bt, io, eoc_i32, dw, eta_nxt, u_cell_dim, dt2, threads=nc)
+        lib.ogcm_bt_vel_edge(u_cur, eta_nxt, f_b, g_i, hc_e, oe, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_noacc, p_dt2, threads=te256, group_size=gs256)
+        lib.ogcm_bt_eta_cell(eta_cur, flux_bt, io, eoc_i32, dw, eta_nxt, u_cell_dim, dt2, threads=tc256, group_size=gs256)
         # Stage 3: (u_cur, eta_nxt) -> (u_nxt, eta_nxt) + fused u_bt_acc += u_nxt, then ping-pong (zero copy_!)
-        lib.ogcm_bt_vel_edge(u_cur, eta_nxt, f_b, g_i, hc_e, oe, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_acc, p_dt3, threads=ne)
-        lib.ogcm_bt_eta_cell(eta_cur, flux_bt, io, eoc_i32, dw, eta_nxt, u_cell_dim, dt3, threads=nc)
+        lib.ogcm_bt_vel_edge(u_cur, eta_nxt, f_b, g_i, hc_e, oe, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_acc, p_dt3, threads=te256, group_size=gs256)
+        lib.ogcm_bt_eta_cell(eta_cur, flux_bt, io, eoc_i32, dw, eta_nxt, u_cell_dim, dt3, threads=tc256, group_size=gs256)
         u_cur, u_nxt = u_nxt, u_cur
         eta_cur, eta_nxt = eta_nxt, eta_cur
 
     return u_cur.clone(), u_bt_acc * (1.0 / float(n_bt))
+
+
+def _launch_1d_256(n: int) -> tuple[int, int]:
+    """Return padded 1D `(threads, group_size)` aligned to 256-thread workgroups."""
+    return ((int(n) + 255) // 256) * 256, 256
+
+
+def _launch_1d_128(n: int) -> tuple[int, int]:
+    """Return padded 1D `(threads, group_size)` aligned to 128-thread workgroups for heavy column kernels."""
+    return ((int(n) + 127) // 128) * 128, 128
 
 
 _OGCM_FCT_WS_CACHE: dict[tuple, dict[str, Any]] = {}
@@ -10844,8 +10878,15 @@ def run_ogcm_fct_zstar_metal(
     if n_wet_c == 0:
         return q_out, q_comp_out
 
-    torch.sub(q, q_ref, out=qp)
-    qp.mul_(wcf_c.unsqueeze(0))
+    qr_flat = q_ref.reshape(-1).contiguous()
+    qr_n = int(qr_flat.numel())
+    qr_mode = 2 if qr_n == B * nzo * nc else (1 if qr_n == B else 0)
+    t_prep, gs_prep = _launch_1d_256(B * nzo * nc)
+    lib.ogcm_fct_prep_qp(
+        q_c, qr_flat, wcf_c, qp,
+        [B, nzo, nc, qr_mode],
+        threads=t_prep, group_size=gs_prep,
+    )
     fnl_c = f_nl_q.contiguous()
     hu_c = h_u_edge.contiguous()
     he_c = h_e.contiguous()
@@ -10865,23 +10906,25 @@ def run_ogcm_fct_zstar_metal(
     redi_f = 1.0 if enable_full_redi else 0.0
 
     if n_wet_e0 > 0:
+        te256, gs256 = _launch_1d_256(B * n_wet_e0)
         lib.ogcm_fct_edge(
             wet_e0_idx, c0_i32, c1_i32, idc_c, wve_c, dz_c, qp, he_c, wef_c, wic_c, wie_c, sx_c,
             f_dif, s_dqdx_ew,
             u_dim, [n_wet_e0, 0, 0, 0], [float(kappa_redi), redi_f, 0.0, 0.0],
-            threads=B * n_wet_e0,
+            threads=te256, group_size=gs256,
         )
+    tc256, gs256 = _launch_1d_256(n_wet_c)
     lib.ogcm_fct_cell_td(
         wet_c_idx, nb_c, eoc_i32, dw_c, qp, ho_c, hn_c, hu_c, ws_c, wef_c, wic_c,
         qp_td2, fv_av2,
         u_dim, [n_wet_c, 0, 0, 0], float(dt),
-        threads=n_wet_c,
+        threads=tc256, group_size=gs256,
     )
     lib.ogcm_fct_bounds_ratios(
         wet_c_idx, nb_c, eoc_i32, dw_c, qp_td2, hn_c, hu_c, fv_av2, wef_c, wic_c,
         r_pm2,
         u_dim, [n_wet_c, 0, 0, 0], float(dt),
-        threads=n_wet_c,
+        threads=tc256, group_size=gs256,
     )
     lib.ogcm_fct_limit_kahan(
         wet_c_idx, nb_c, eoc_i32, dw_c, aw_c,
@@ -10889,7 +10932,7 @@ def run_ogcm_fct_zstar_metal(
         fv_av2, r_pm2, wef_c, wic_c,
         q_out, q_comp_out,
         u_dim, [n_wet_c, 0, 0, 0], [float(dt), float(kappa_redi), redi_f, 0.0],
-        threads=n_wet_c,
+        threads=tc256, group_size=gs256,
     )
     return q_out, q_comp_out
 
@@ -11006,7 +11049,8 @@ def run_ocean_bgc_column_metal(
             float(_bgc.FE_SED_FLUX_SURF),
         ],
         [float(rho_sw) * float(C.GRAVITY) * 1.0e-5, 0.0, 0.0, 0.0],
-        threads=nc,
+        threads=_launch_1d_128(nc)[0],
+        group_size=128,
     )
     return (
         no3_io, phy_io, phy_c_io, zoo_io, dn_io, dc_io, dic_io, alk_io, fe_io,
@@ -11032,11 +11076,12 @@ def run_ogcm_multi_vdiff_metal(
     B, nzo, nc = q.shape
     q_io = q.contiguous()
     qc_io = q_comp.contiguous()
+    t128, gs128 = _launch_1d_128(nc)
     lib.ogcm_multi_vdiff_col(
         q_io, qc_io,
         c_dif.contiguous(), h_eff.contiguous(), wet_cf.contiguous(),
         [B, nzo, nc, int(clamp_nonneg_mask)],
-        threads=nc,
+        threads=t128, group_size=gs128,
     )
     return q_io, qc_io
 
@@ -11348,6 +11393,7 @@ def run_ogcm_baroclinic_f_fixed_metal(
     else:
         twoh_in = torch.zeros_like(lap2_u)
         twoh_in[0] = (1.0 / torch.clamp(h_e0_safe, min=1.0e-3)) * wet_ef[0]
+    t_ne, gs256 = _launch_1d_256(nzo * ne)
     lib.ogcm_baroclinic_f_fixed(
         mc["c0"], mc["c1"], mc["inv_dc"],
         p_baroc.contiguous(), lap2_u.contiguous(), lap4_u.contiguous(),
@@ -11356,7 +11402,7 @@ def run_ogcm_baroclinic_f_fixed_metal(
         [nzo, nc, ne, has_vadv],
         [float(1.0 / C.RHO_SEAWATER), float(a_h), float(nu_4), float(dt)],
         twoh_in,
-        threads=nzo * ne,
+        threads=t_ne, group_size=gs256,
     )
     return f_fixed
 
@@ -11375,11 +11421,12 @@ def run_ogcm_baroclinic_rk3_update_metal(
 ) -> torch.Tensor:
     u_out = out if out is not None else torch.empty_like(u0)
     n_tot = int(u0.numel())
+    t256, gs256 = _launch_1d_256(n_tot)
     lib.ogcm_baroclinic_rk3_update(
         u0.contiguous(), u_s.contiguous(), cor_3d.contiguous(), f_fixed.contiguous(),
         is_bot_f.contiguous(), wet_ef.contiguous(), u_out,
         n_tot, [float(rk_dt), float(r_rayleigh), 0.0, 0.0],
-        threads=n_tot,
+        threads=t256, group_size=gs256,
     )
     return u_out
 
@@ -11404,11 +11451,14 @@ def run_ogcm_vec_lap_wet_metal(
     zeta_v = zeta_buf if zeta_buf is not None else torch.empty((nzo, nv), device=dev, dtype=torch.float32)
     lap = lap_out if lap_out is not None else torch.empty((nzo, ne), device=dev, dtype=torch.float32)
     u_c = u_edge.contiguous()
-    lib.ogcm_div_cell_wet(mc["eoc"], mc["div_w"], u_c, wet_cf.contiguous(), div_c, [nzo, nc, ne, 0], threads=nzo * nc)
-    lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=nzo * nv)
+    tc256, gs256 = _launch_1d_256(nzo * nc)
+    tv256, _ = _launch_1d_256(nzo * nv)
+    te256, _ = _launch_1d_256(nzo * ne)
+    lib.ogcm_div_cell_wet(mc["eoc"], mc["div_w"], u_c, wet_cf.contiguous(), div_c, [nzo, nc, ne, 0], threads=tc256, group_size=gs256)
+    lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=tv256, group_size=gs256)
     lib.ogcm_vec_lap_edge_wet(
         mc["c0"], mc["c1"], mc["v0"], mc["v1"], mc["inv_dc"], mc["inv_dv"],
-        div_c, zeta_v, wet_ef.contiguous(), lap, [nzo, nc, nv, ne], threads=nzo * ne,
+        div_c, zeta_v, wet_ef.contiguous(), lap, [nzo, nc, nv, ne], threads=te256, group_size=gs256,
     )
     return lap
 
@@ -11442,9 +11492,11 @@ def run_ogcm_trisk_coriolis_wet_metal(
     use_h = 1 if h_e_safe is not None else 0
     he_c = h_e_safe.contiguous() if h_e_safe is not None else we_c
     flags = pz | (use_h << 1)
-    lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=nzo * nv)
-    lib.ogcm_eta_edge_wet(mc["v0"], mc["v1"], zeta_v, mc["f_vert"], u_c, he_c, we_c, eta_u, [nzo, nv, ne, flags], threads=ne)
-    lib.ogcm_trisk_rot_edge_wet(mc["ep"], mc["w_trisk"], eta_u, he_c, we_c, rot, [nzo, nv, ne, flags], threads=ne)
+    tv256, gs256 = _launch_1d_256(nzo * nv)
+    te256, _ = _launch_1d_256(ne)
+    lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=tv256, group_size=gs256)
+    lib.ogcm_eta_edge_wet(mc["v0"], mc["v1"], zeta_v, mc["f_vert"], u_c, he_c, we_c, eta_u, [nzo, nv, ne, flags], threads=te256, group_size=gs256)
+    lib.ogcm_trisk_rot_edge_wet(mc["ep"], mc["w_trisk"], eta_u, he_c, we_c, rot, [nzo, nv, ne, flags], threads=te256, group_size=gs256)
     return rot
 
 
@@ -11621,13 +11673,14 @@ def run_ogcm_mom_vdiff_metal(
     nzo, ne = u_star.shape
     nc = int(av_diag.shape[1])
     u_out = torch.empty_like(u_star)
+    te128, gs128 = _launch_1d_128(ne)
     lib.ogcm_mom_vdiff_col(
         mc["c0"], mc["c1"],
         u_star.contiguous(), av_diag.contiguous(), h_e_safe.contiguous(),
         dz_int_e.contiguous(), wet_ef.contiguous(), wet_int_ef.contiguous(),
         u_out,
         [nzo, nc, ne, 0], float(dt),
-        threads=ne,
+        threads=te128, group_size=gs128,
     )
     return u_out
 
@@ -11684,7 +11737,7 @@ def run_ogcm_tracer_vdiff_freeze_metal(
         [float(C.T_FREEZE_OCEAN), float(t_ref_eos), float(s_ref_psu), float(s_seaice_psu)],
         [float(eos_a0), float(eos_at), float(eos_az), float(eos_as)],
         [float(eos_b0), float(kappa_v_conv), float(C.T_FREEZE), 0.0],
-        threads=nc,
+        threads=_launch_1d_128(nc)[0], group_size=128,
     )
     return T_out, t_comp_out, S_out, s_comp_out, kv_out, t_ml_out, m_ice_out
 
@@ -11750,7 +11803,7 @@ def run_ogcm_kpp_vdiff_metal(
         S.contiguous(),
         [float(s_ref_psu), float(eos_a0), float(eos_at), float(eos_az)],
         [float(eos_as), float(eos_b0), 0.0, 0.0],
-        threads=nc,
+        threads=_launch_1d_128(nc)[0], group_size=128,
     )
     return kv_out, av_out, h_bl_out, f_nl_t, f_nl_s
 
@@ -11812,7 +11865,7 @@ def run_ogcm_pre_kpp_metal(
         [float(t_ref_eos), float(s_ref_psu), float(s_seaice_psu), float(eos_b0)],
         [float(eos_a0), float(eos_at), float(eos_az), float(eos_as)],
         dm_swe_c,
-        threads=nc,
+        threads=_launch_1d_128(nc)[0], group_size=128,
     )
     return T_out, S_out, t_comp_out, s_comp_out, sfc_flux3[0], sfc_flux3[1], sfc_flux3[2], rho_anom, p_baroc
 
@@ -11870,6 +11923,8 @@ def run_ogcm_gm_bolus_edge_metal(
 
     hes_c = h_e_safe.contiguous()
     wef_c = wet_ef.contiguous()
+    t_gm1, gs256 = _launch_1d_256((nzo - 1) * ne)
+    t_gm2, _ = _launch_1d_256(nzo * ne)
     if nzo >= 2:
         lib.ogcm_gm_slope_psi_edge(
             mc["c0"], mc["c1"], mc["inv_dc"], w_vor_edge.contiguous(),
@@ -11881,14 +11936,14 @@ def run_ogcm_gm_bolus_edge_metal(
             [float(kappa_gm), float(gm_slope_max), float(C.GRAVITY / C.RHO_SEAWATER), 0.0],
             T.contiguous(), z_c.reshape(-1).contiguous(),
             [float(C.RHO_SEAWATER * eos_az), float(t_ref_eos), 0.0, 0.0],
-            threads=(nzo - 1) * ne,
+            threads=t_gm1, group_size=gs256,
         )
     lib.ogcm_gm_apply_edge(
         u_star.contiguous(), u_bt_mean.contiguous(), u_star_baro.contiguous(),
         h_e.contiguous(), hes_c, wef_c, psi_int,
         u_new, h_u_edge,
         [nzo, ne, 0, 0],
-        threads=nzo * ne,
+        threads=t_gm2, group_size=gs256,
     )
     return u_new, sx_int, h_u_edge, s2_edge_w
 

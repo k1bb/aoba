@@ -2282,7 +2282,7 @@ def run_crm_rk3_hevi_metal(
                 # = 5.9 warps/SM -> 1.9x faster than 2 serial waves!)
                 n_workers = min(n_tg32, 1024)
             else:
-                max_w_l2 = max(64, int(18_000_000 // max(nz * 160 * 16, 1)))
+                max_w_l2 = max(64, int(20_000_000 // max(nz * 160 * 16, 1)))
                 n_workers = min(n_tg32, max_w_l2)
             # Snap n_workers to a balanced wave divisor when n_tg32 > n_workers (e.g. 640 -> 320 or 214)
             if n_tg32 > n_workers:

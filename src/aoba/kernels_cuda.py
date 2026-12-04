@@ -130,6 +130,8 @@ def _parse_buffer_param(decl_no_attr: str, buf_idx: int) -> KernelParam:
         "device float4*": "f32x4_ptr",
         "device const int*": "i32_const_ptr",
         "device const uint*": "u32_const_ptr",
+        "device const uchar*": "u8_const_ptr",
+        "device uchar*": "u8_ptr",
         "constant uint&": "uint",
         "constant ulong&": "ulong",
         "constant float&": "float",
@@ -152,6 +154,8 @@ def _cuda_param_decl(p: KernelParam) -> str:
         "f32x4_ptr": f"float4* {p.name}",
         "i32_const_ptr": f"const int* __restrict__ {p.name}",
         "u32_const_ptr": f"const uint* __restrict__ {p.name}",
+        "u8_const_ptr": f"const unsigned char* __restrict__ {p.name}",
+        "u8_ptr": f"unsigned char* {p.name}",
         "uint": f"uint {p.name}",
         "ulong": f"ulong {p.name}",
         "float": f"float {p.name}",
@@ -398,7 +402,7 @@ def _transform_non_kernel_chunk(chunk: str) -> str:
 
 def _cpp_wrapper_param(p: KernelParam) -> str:
     """Return C++ pybind11 launcher parameter type for `p`."""
-    if p.kind in ("f32_const_ptr", "f32_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr"):
+    if p.kind in ("f32_const_ptr", "f32_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr"):
         return f"const torch::Tensor& {p.name}"
     if p.kind in ("uint", "ulong"):
         return f"int64_t {p.name}"
@@ -429,6 +433,10 @@ def _cuda_call_arg(p: KernelParam) -> str:
         return f"{p.name}.data_ptr<int32_t>()"
     if p.kind == "u32_const_ptr":
         return f"reinterpret_cast<const aoba_k::uint*>({p.name}.data_ptr())"
+    if p.kind == "u8_const_ptr":
+        return f"{p.name}.data_ptr<uint8_t>()"
+    if p.kind == "u8_ptr":
+        return f"{p.name}.data_ptr<uint8_t>()"
     if p.kind == "uint":
         return f"static_cast<aoba_k::uint>({p.name})"
     if p.kind == "ulong":
@@ -480,7 +488,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
 
         first_tensor = next(
             p.name for p in spec.params
-            if p.kind in ("f32_const_ptr", "f32_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr")
+            if p.kind in ("f32_const_ptr", "f32_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr")
         )
         checks: list[str] = []
         for p in spec.params:
@@ -501,6 +509,12 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
                     f'    TORCH_CHECK({p.name}.is_cuda() && {p.name}.is_contiguous() '
                     f'&& {p.name}.element_size() == 4, '
                     f'"{spec.name}: {p.name} must be contiguous 32-bit CUDA uint/int tensor");'
+                )
+            elif p.kind in ("u8_const_ptr", "u8_ptr"):
+                checks.append(
+                    f'    TORCH_CHECK({p.name}.is_cuda() && {p.name}.is_contiguous() '
+                    f'&& {p.name}.scalar_type() == torch::kUInt8, '
+                    f'"{spec.name}: {p.name} must be contiguous CUDA uint8");'
                 )
 
         default_block = 128 if spec.name in _HEAVY_COL_KERNELS else 256
@@ -560,6 +574,12 @@ def _conv_u32(t: torch.Tensor) -> torch.Tensor:
     return t if t.is_contiguous() else t.contiguous()
 
 
+def _conv_u8(t: torch.Tensor) -> torch.Tensor:
+    if t.dtype != torch.uint8:
+        t = t.to(dtype=torch.uint8)
+    return t if t.is_contiguous() else t.contiguous()
+
+
 def _conv_ulong4(val: Any) -> list[int]:
     return [int(val[0]), int(val[1]), int(val[2]), int(val[3])]
 
@@ -577,6 +597,8 @@ _CONVERTER_BY_KIND = {
     "f32x4_ptr": _conv_f32,
     "i32_const_ptr": _conv_i32,
     "u32_const_ptr": _conv_u32,
+    "u8_const_ptr": _conv_u8,
+    "u8_ptr": _conv_u8,
     "uint": int,
     "ulong": int,
     "float": float,
@@ -881,6 +903,12 @@ AOBA_DEVICE bool isinf(float x) { return std::isinf(x); }
                 call_args.append(p.name)
             elif p.kind == "u32_const_ptr":
                 c_params.append(f"const uint32_t* {p.name}")
+                call_args.append(p.name)
+            elif p.kind == "u8_const_ptr":
+                c_params.append(f"const uint8_t* {p.name}")
+                call_args.append(p.name)
+            elif p.kind == "u8_ptr":
+                c_params.append(f"uint8_t* {p.name}")
                 call_args.append(p.name)
             elif p.kind == "uint":
                 c_params.append(f"uint64_t {p.name}")

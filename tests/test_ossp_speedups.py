@@ -92,22 +92,25 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
     from aoba import kernels_ac_grid, kernels_esm, kernels_extra, kernels_physics
 
     expected = [
-        ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 64),
+        ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 65),
         ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 45),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 15),
-        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 22),
+        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 23),
     ]
+    spec_names_by_mod: dict[str, set[str]] = {}
     for name, src, count in expected:
         cu_src, specs = transpile_metal_to_cuda(src)
         assert "AOBA_GLOBAL" in cu_src, f"{name} missing CUDA globals"
         assert len(specs) == count, f"{name}: expected {count} kernels, got {len(specs)}"
-    esm_names = {s.name for s in transpile_metal_to_cuda(kernels_esm.ESM_METAL_SHADER_SRC)[1]}
+        spec_names_by_mod[name] = {s.name for s in specs}
+    assert "ogcm_fct_prep_qp" in spec_names_by_mod["kernels_physics"]
+    assert "ogcm_bc_build_vert_wet_cache" in spec_names_by_mod["kernels_ac_grid"]
     assert {
         "crm_plume_scan_fwd",
         "crm_plume_scan_bwd",
         "crm_evap_scan_fwd",
         "crm_evap_scan_bwd",
-    } <= esm_names
+    } <= spec_names_by_mod["kernels_esm"]
 
 
 def test_plume_and_evap_scan_fwd_bwd_parity() -> None:
@@ -495,3 +498,282 @@ def test_closure_2head_shared_ctx_parity() -> None:
     assert rs_1.grad is not None and rs_2.grad is not None
     assert float((rp_1.grad - rp_2.grad).abs().max().item()) < 1.0e-5
     assert float((rs_1.grad - rs_2.grad).abs().max().item()) < 1.0e-5
+
+
+def test_ocean_bc_grid_vert_kind_gpu_vs_cpu_parity() -> None:
+    """Verify ocean bc vert_kind cache and fused kernels match CPU reference."""
+    dev = _gpu_device()
+    if dev is None:
+        pytest.skip("GPU backend (MPS or CUDA) required for ocean bc parity test")
+
+    from aoba import constants as C
+    from aoba.kernels import _get_gpu_lib, _get_scvt_mesh_cache
+    from aoba.kernels_ac_grid import (
+        get_ogcm_bc_gpu_mesh_ext,
+        get_ogcm_bc_gpu_vert_wet_cache,
+    )
+    from aoba.ocean_bc_grid import (
+        _prepare_bgrid_static_cache,
+        compute_bgrid_vert_biharmonic,
+        couple_ogcm_bc_helmholtz,
+        sync_ogcm_post_barotropic_vert_velocity,
+    )
+    from aoba.ocean_ogcm import init_ogcm_state
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.surface import SURF_LAND, SURF_OCEAN, init_surface_state
+
+    def _build_state(target_dev):
+        mesh = build_scvt_mesh(glevel=2, device=target_dev)
+        lat = mesh.lat_cell
+        lon = mesh.lon_cell
+        is_land = (lat > -0.3) & (lat < 0.7) & (lon > -0.6) & (lon < 0.6)
+        mesh.surf_type = torch.where(
+            is_land,
+            torch.full_like(mesh.surf_type, SURF_LAND),
+            torch.full_like(mesh.surf_type, SURF_OCEAN),
+        )
+        mesh.z_bed = torch.where(
+            is_land,
+            torch.full((mesh.n_cells,), 300.0, device=target_dev),
+            -3500.0 + 1500.0 * torch.cos(2.0 * lon),
+        )
+        sfc = init_surface_state(mesh.surf_type, t_init=290.0, h_ml_ocean=50.0)
+        sfc.t_ocean_ml = torch.clamp(
+            274.0 + 26.0 * (torch.cos(lat) ** 2), min=C.T_FREEZE_OCEAN + 0.5
+        )
+        ogcm = init_ogcm_state(sfc, mesh, nz_ocn=4, grid_mode="bc")
+        wet_cf = ogcm.wet_c.to(torch.float32)
+        wet_ef = ogcm.wet_e.to(torch.float32)
+        wet_int_ef = (ogcm.wet_e[:-1] & ogcm.wet_e[1:]).to(torch.float32)
+        h_e_safe = torch.clamp(ogcm.h_e, min=1.0)
+        dz_int_e = 0.5 * (h_e_safe[:-1] + h_e_safe[1:])
+        tau_woh = torch.zeros_like(wet_ef)
+        tau_woh[0] = wet_ef[0] / h_e_safe[0]
+        cache = {"dz_int_e": dz_int_e}
+        bcs = _prepare_bgrid_static_cache(
+            mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_woh, 2.5e-3
+        )
+        return mesh, ogcm, wet_cf, wet_ef, bcs
+
+    mesh_c, ogcm_c, wet_cf_c, wet_ef_c, bcs_c = _build_state("cpu")
+    mesh_g, ogcm_g, wet_cf_g, wet_ef_g, bcs_g = _build_state(dev)
+    nzo, ne, nv = int(ogcm_c.u_edge.shape[0]), mesh_c.n_edges, mesh_c.n_verts
+
+    lib_g = _get_gpu_lib(dev)
+    mc_g = _get_scvt_mesh_cache(mesh_g)
+    ext_g = get_ogcm_bc_gpu_mesh_ext(mesh_g, mc_g)
+    vw = get_ogcm_bc_gpu_vert_wet_cache(lib_g, mesh_g, mc_g, ext_g, wet_ef_g)
+    vk_vals = set(vw["vert_kind"].detach().cpu().reshape(-1).tolist())
+    assert {0, 1, 2} <= vk_vals, f"Expected dry(0), coast(1), and interior(2) in vert_kind, got {vk_vals}"
+
+    torch.manual_seed(101)
+    u_v_cpu = torch.randn(3, nzo, nv, dtype=torch.float32) * 0.4
+    u_c_cpu = torch.randn(nzo, ne, dtype=torch.float32) * 0.4 * wet_ef_c
+    u_new_cpu = u_c_cpu + torch.randn(nzo, ne, dtype=torch.float32) * 0.08 * wet_ef_c
+    u_v_gpu = u_v_cpu.to(dev)
+    u_c_gpu = u_c_cpu.to(dev)
+    u_new_gpu = u_new_cpu.to(dev)
+
+    visc_c = compute_bgrid_vert_biharmonic(mesh_c, u_v_cpu, wet_ef_c, 1.0, 2.0e-2, 5.0e-3)
+    visc_g = compute_bgrid_vert_biharmonic(mesh_g, u_v_gpu, wet_ef_g, 1.0, 2.0e-2, 5.0e-3).cpu()
+    assert float((visc_c - visc_g).abs().max().item()) < 1.0e-4
+
+    uc_c, uv_c = couple_ogcm_bc_helmholtz(mesh_c, u_c_cpu, u_v_cpu, wet_cf_c, wet_ef_c, bcs_c)
+    uc_g, uv_g = couple_ogcm_bc_helmholtz(mesh_g, u_c_gpu, u_v_gpu, wet_cf_g, wet_ef_g, bcs_g)
+    assert float((uc_c - uc_g.cpu()).abs().max().item()) < 1.0e-4
+    assert float((uv_c - uv_g.cpu()).abs().max().item()) < 1.0e-4
+
+    uv_sync_c = sync_ogcm_post_barotropic_vert_velocity(mesh_c, u_v_cpu, u_new_cpu, u_c_cpu, wet_ef_c)
+    uv_sync_g = sync_ogcm_post_barotropic_vert_velocity(mesh_g, u_v_gpu, u_new_gpu, u_c_gpu, wet_ef_g).cpu()
+    assert float((uv_sync_c - uv_sync_g).abs().max().item()) < 1.0e-4
+
+
+def test_ogcm_fct_prep_qp_gpu_vs_cpu_parity() -> None:
+    """Verify GPU ogcm_fct_prep_qp + dispatch_ogcm_fct_zstar_metal matches CPU FCT+z*."""
+    dev = _gpu_device()
+    if dev is None:
+        pytest.skip("GPU backend (MPS or CUDA) required for OGCM FCT parity test")
+
+    from aoba.kernels import _get_gpu_lib, dispatch_ogcm_fct_zstar_metal
+    from aoba.kernels_physics import _launch_1d_256
+    from aoba.ocean_ogcm import _ogcm_advect_fct_zstar_batch, init_ogcm_state
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.surface import SURF_LAND, SURF_OCEAN, init_surface_state
+
+    def _build(target_dev):
+        mesh = build_scvt_mesh(glevel=2, device=target_dev)
+        is_land = (mesh.lat_cell > -0.2) & (mesh.lat_cell < 0.6) & (mesh.lon_cell > -0.5) & (mesh.lon_cell < 0.5)
+        mesh.surf_type = torch.where(
+            is_land,
+            torch.full_like(mesh.surf_type, SURF_LAND),
+            torch.full_like(mesh.surf_type, SURF_OCEAN),
+        )
+        mesh.z_bed = torch.where(
+            is_land,
+            torch.full((mesh.n_cells,), 200.0, device=target_dev),
+            torch.full((mesh.n_cells,), -3000.0, device=target_dev),
+        )
+        sfc = init_surface_state(mesh.surf_type, t_init=285.0, h_ml_ocean=50.0)
+        ogcm = init_ogcm_state(sfc, mesh, nz_ocn=6, grid_mode="bc")
+        return mesh, ogcm
+
+    mesh_c, ogcm_c = _build("cpu")
+    mesh_g, ogcm_g = _build(dev)
+    nzo, nc, ne = int(ogcm_c.h_c.shape[0]), mesh_c.n_cells, mesh_c.n_edges
+
+    torch.manual_seed(202)
+    wet_cf_c = ogcm_c.wet_c.to(torch.float32)
+    wet_ef_c = ogcm_c.wet_e.to(torch.float32)
+    wet_int_cf_c = (ogcm_c.wet_c[:-1] & ogcm_c.wet_c[1:]).to(torch.float32)
+    wet_int_ef_c = (ogcm_c.wet_e[:-1] & ogcm_c.wet_e[1:]).to(torch.float32)
+
+    q_c = torch.stack([
+        (285.0 + 5.0 * torch.randn(nzo, nc)) * wet_cf_c,
+        (34.7 + 0.5 * torch.randn(nzo, nc)) * wet_cf_c,
+    ], dim=0)
+    q_comp_c = torch.randn(2, nzo, nc) * 1.0e-3 * wet_cf_c
+    f_nl_c = torch.randn(2, nzo - 1, nc) * 1.0e-6 * wet_int_cf_c
+    h_u_edge_c = torch.randn(nzo, ne) * 2.0 * wet_ef_c
+    sx_int_c = torch.randn(nzo - 1, ne) * 1.0e-3 * wet_int_ef_c
+    w_star_c = torch.zeros(nzo + 1, nc)
+    w_star_c[1:-1] = torch.randn(nzo - 1, nc) * 1.0e-4 * wet_int_cf_c
+    h_e_c = torch.clamp(ogcm_c.h_e, min=1.0)
+    h_old_z_c = torch.clamp(ogcm_c.h_c, min=1.0)
+    h_new_z_c = h_old_z_c + 0.02 * torch.randn(nzo, nc) * wet_cf_c
+    dz_c_int_c = 0.5 * (h_old_z_c[:-1] + h_old_z_c[1:])
+    inv_dc_edge_c = (1.0 / torch.clamp(mesh_c.dc_edge, min=1.0)).to(torch.float32)
+    q_ref_c = torch.tensor([278.0, 34.7], dtype=torch.float32).view(2, 1, 1)
+    inv_area_c = (1.0 / torch.clamp(mesh_c.area_cell.to(torch.float32), min=1.0))
+    c0_c = mesh_c.cells_on_edge[:, 0].to(torch.int32)
+    c1_c = mesh_c.cells_on_edge[:, 1].to(torch.int32)
+    eoc_c = mesh_c.edges_on_cell.to(torch.int32)
+    active_eoc_c = (mesh_c.edge_sign_on_cell != 0.0)
+    div_w_c = (
+        mesh_c.edge_sign_on_cell.to(torch.float32)
+        * mesh_c.dv_edge.to(torch.float32)[mesh_c.edges_on_cell]
+        * inv_area_c.unsqueeze(-1)
+    )
+    w_vor_edge_c = 0.5 * mesh_c.dc_edge.to(torch.float32) * mesh_c.dv_edge.to(torch.float32)
+
+    out_q_c, out_comp_c = _ogcm_advect_fct_zstar_batch(
+        q_c.clone(), q_comp_c.clone(), f_nl_c, h_u_edge_c, sx_int_c, w_star_c,
+        h_e_c, h_old_z_c, h_new_z_c, dz_c_int_c, inv_dc_edge_c,
+        wet_cf_c, wet_ef_c, wet_int_cf_c, wet_int_ef_c,
+        c0_c.long(), c1_c.long(), eoc_c.long(), div_w_c, w_vor_edge_c, active_eoc_c.to(torch.float32), inv_area_c,
+        q_ref_c, 1800.0, False,
+    )
+
+    out_q_g, out_comp_g = dispatch_ogcm_fct_zstar_metal(
+        q=q_c.to(dev),
+        q_comp=q_comp_c.to(dev),
+        f_nl_q=f_nl_c.to(dev),
+        h_u_edge=h_u_edge_c.to(dev),
+        sx_int=sx_int_c.to(dev),
+        w_star=w_star_c.to(dev),
+        h_e=h_e_c.to(dev),
+        h_old_z=h_old_z_c.to(dev),
+        h_new_z=h_new_z_c.to(dev),
+        dz_c_int=dz_c_int_c.to(dev),
+        inv_dc_edge=inv_dc_edge_c.to(dev),
+        wet_cf=wet_cf_c.to(dev),
+        wet_ef=wet_ef_c.to(dev),
+        wet_int_cf=wet_int_cf_c.to(dev),
+        wet_int_ef=wet_int_ef_c.to(dev),
+        c0_i32=c0_c.to(dev),
+        c1_i32=c1_c.to(dev),
+        eoc_i32=eoc_c.to(dev),
+        div_w=div_w_c.to(dev),
+        w_vor_edge=w_vor_edge_c.to(dev),
+        active_w=active_eoc_c.to(dev, dtype=torch.float32),
+        q_ref=q_ref_c.to(dev),
+        dt=1800.0,
+        kappa_redi=1000.0,
+        enable_full_redi=False,
+        in_place=True,
+    )
+    # Verify ogcm_fct_prep_qp matches CPU (q - q_ref) * wet_cf to 0.0 ULPs
+    lib_g = _get_gpu_lib(dev)
+    qp_gpu = torch.empty_like(q_c, device=dev)
+    t_prep, gs_prep = _launch_1d_256(2 * nzo * nc)
+    lib_g.ogcm_fct_prep_qp(
+        q_c.to(dev), q_ref_c.to(dev).reshape(-1), wet_cf_c.to(dev), qp_gpu,
+        [2, nzo, nc, 1], threads=t_prep, group_size=gs_prep,
+    )
+    qp_cpu = (q_c - q_ref_c) * wet_cf_c
+    assert float((qp_cpu - qp_gpu.cpu()).abs().max().item()) == 0.0
+
+    # Hexagon cells have no inactive padded edge slot (pentagons mask padded slot 5 in GPU FCT)
+    is_hex = (mesh_c.n_edges_on_cell == 6)
+    assert float((out_q_c[:, :, is_hex] - out_q_g.cpu()[:, :, is_hex]).abs().max().item()) < 1.0e-4
+    assert float((out_comp_c[:, :, is_hex] - out_comp_g.cpu()[:, :, is_hex]).abs().max().item()) < 1.0e-4
+    assert torch.isfinite(out_q_g).all() and torch.isfinite(out_comp_g).all()
+
+
+def test_distill_loss_pred_both_and_gauge_parity() -> None:
+    """Verify pred_both avoids cat overhead identically and vectorized loss_gauge matches explicit channels."""
+    from aoba.crm_self_distill import _cached_loss_weights, _compute_distill_loss
+
+    dev = _gpu_device() or torch.device("cpu")
+    torch.manual_seed(303)
+    b_cnt, nz = 12, 16
+    keys_2d = ("theta_m", "q_n", "q_p", "q_c", "q_i", "q_v", "u", "v", "f_cld")
+    keys_1d = ("precip_rain", "precip_snow", "f_prec")
+
+    pred_both: dict[str, torch.Tensor] = {}
+    for k in keys_2d:
+        base = torch.randn(nz, 2 * b_cnt, device=dev) * 0.05
+        if k == "theta_m":
+            base = 300.0 + base * 20.0
+        elif k.startswith("q_") or k == "f_cld":
+            base = torch.clamp(base.abs(), min=0.0, max=0.02 if k != "f_cld" else 1.0)
+        pred_both[k] = base.detach().clone().requires_grad_(True)
+    for k in keys_1d:
+        base = torch.rand(2 * b_cnt, device=dev) * (1.0e-4 if k != "f_prec" else 1.0)
+        pred_both[k] = base.detach().clone().requires_grad_(True)
+
+    pred_a = {k: v[:, :b_cnt].detach().clone().requires_grad_(True) if v.ndim == 2 else v[:b_cnt].detach().clone().requires_grad_(True) for k, v in pred_both.items()}
+    pred_b = {k: v[:, b_cnt:].detach().clone().requires_grad_(True) if v.ndim == 2 else v[b_cnt:].detach().clone().requires_grad_(True) for k, v in pred_both.items()}
+
+    tgt_p = torch.zeros(b_cnt, 8, nz, device=dev)
+    tgt_p[:, 0] = 300.0 + torch.randn(b_cnt, nz, device=dev) * 3.0
+    tgt_p[:, 1] = torch.rand(b_cnt, nz, device=dev) * 0.015
+    tgt_p[:, 2] = torch.rand(b_cnt, nz, device=dev) * 0.002
+    tgt_p[:, 3] = torch.rand(b_cnt, nz, device=dev) * 0.001
+    tgt_p[:, 4] = torch.rand(b_cnt, nz, device=dev) * 0.001
+    tgt_p[:, 5:7] = torch.randn(b_cnt, 2, nz, device=dev) * 5.0
+    tgt_p[:, 7] = torch.rand(b_cnt, nz, device=dev)
+    tgt_s = torch.rand(b_cnt, 3, device=dev) * torch.tensor([1e-4, 1e-4, 1.0], device=dev)
+    exner = torch.linspace(1.0, 0.3, nz, device=dev).unsqueeze(1).expand(nz, b_cnt).contiguous()
+    dm = torch.full((nz, b_cnt), 250.0, device=dev)
+    qn_in = torch.rand(nz, b_cnt, device=dev) * 0.015
+    t_in = 290.0 + torch.randn(nz, b_cnt, device=dev) * 5.0
+    qsat_in = torch.full((nz, b_cnt), 0.02, device=dev)
+
+    l_both, rt_both, rq_both = _compute_distill_loss(
+        None, None, tgt_p, tgt_s, exner, 720.0, dm=dm, qn_in=qn_in, t_in=t_in, qsat_in=qsat_in, pred_both=pred_both
+    )
+    l_split, rt_split, rq_split = _compute_distill_loss(
+        pred_a, pred_b, tgt_p, tgt_s, exner, 720.0, dm=dm, qn_in=qn_in, t_in=t_in, qsat_in=qsat_in
+    )
+    assert float((l_both - l_split).abs().item()) < 1.0e-5
+    assert float((rt_both - rt_split).abs().item()) < 1.0e-6
+    assert float((rq_both - rq_split).abs().item()) < 1.0e-6
+
+    l_both.backward()
+    l_split.backward()
+    for k in pred_both:
+        g_split = torch.cat([pred_a[k].grad, pred_b[k].grad], dim=1 if pred_a[k].ndim == 2 else 0)
+        assert float((pred_both[k].grad - g_split).abs().max().item()) < 1.0e-5
+
+    # Vectorized loss_gauge vs explicit channel sum parity
+    p_both = torch.randn(2 * b_cnt, 8, nz, device=dev)
+    s_conv_b = torch.clamp((exner - 0.50) / 0.14, min=0.0, max=1.0).square().transpose(0, 1).repeat(2, 1)
+    weights = (1.0e-4, 3.0e-4, 1.0e-3, 1.0e-3, 5.0e-4, 0.0, 0.0, 5.0e-4)
+    w_gw = _cached_loss_weights("crm_gauge_w", weights, (8,), p_both.device, p_both.dtype)
+    vec_term = ((p_both * s_conv_b.unsqueeze(1)).square().mean(dim=(0, 2)) * w_gw).sum()
+    explicit_term = sum(
+        w * (p_both[:, ch, :] * s_conv_b).square().mean()
+        for ch, w in enumerate(weights)
+        if w > 0.0
+    )
+    assert float((vec_term - explicit_term).abs().item()) < 1.0e-6

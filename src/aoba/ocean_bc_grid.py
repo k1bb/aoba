@@ -722,7 +722,10 @@ def step_ogcm_bc_baroclinic_momentum(
     vc = bcs["vc"]
     if ogcm.u_vert_xyz is None:
         ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, u_edge_cur, wet_ef)
-    u_v0 = _clamp_vert_speed(project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef))
+    if _can_use_ogcm_vert_gpu(ogcm.u_vert_xyz):
+        u_v0 = project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef)
+    else:
+        u_v0 = _clamp_vert_speed(project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef))
     u_c0 = u_edge_cur * wet_ef
 
     a_h_b_nd = min(float(a_h_nd), 0.012 / max(float(dt), 1.0))
@@ -846,26 +849,38 @@ def sync_ogcm_post_barotropic_vert_velocity(
 ) -> torch.Tensor:
     """Lift post-barotropic depth-mean velocity increment `(u_new - u_star)` onto `u_vert_xyz`."""
     du_bt_e = (u_new - u_star) * wet_ef
-    du_bt_v = reconstruct_vert_xyz_from_edges(mesh, du_bt_e, wet_ef)
-    u_cand_v = u_vert_star + du_bt_v
-    if _can_use_ogcm_vert_gpu(u_cand_v):
-        u_cand_e = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=u_cand_v, wet_ef=wet_ef)
+    if _can_use_ogcm_vert_gpu(du_bt_e):
         from aoba.kernels import _get_gpu_lib, _get_scvt_mesh_cache
-        from aoba.kernels_ac_grid import get_ogcm_bc_gpu_mesh_ext
-        lib = _get_gpu_lib(u_cand_v.device)
+        from aoba.kernels_ac_grid import (
+            _get_ogcm_bc_ws,
+            _launch_1d_256,
+            get_ogcm_bc_gpu_mesh_ext,
+            get_ogcm_bc_gpu_vert_wet_cache,
+            run_ogcm_reconstruct_vert_metal,
+        )
+        lib = _get_gpu_lib(du_bt_e.device)
         mc = _get_scvt_mesh_cache(mesh)
         ext = get_ogcm_bc_gpu_mesh_ext(mesh, mc)
+        vw = get_ogcm_bc_gpu_vert_wet_cache(lib, mesh, mc, ext, wet_ef)
+        u_cand_v = run_ogcm_reconstruct_vert_metal(lib, mesh, mc, du_bt_e, wet_ef, u_base=u_vert_star)
+        u_cand_e = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=u_cand_v, wet_ef=wet_ef)
         nzo = int(u_cand_v.shape[1])
         nv = int(ext["nv"])
         ne = int(mc["n_edges"])
-        u_v_out = torch.empty((3, nzo, nv), device=u_cand_v.device, dtype=torch.float32)
+        nc = int(mc["n_cells"])
+        ws = _get_ogcm_bc_ws(u_cand_v.device, nzo, nc, ne, nv)
+        uv_ref = u_vert_star.contiguous()
+        u_v_out = ws["u_v_fin_b"] if uv_ref.data_ptr() == ws["u_v_fin_a"].data_ptr() else ws["u_v_fin_a"]
+        t256, gs = _launch_1d_256(nzo * nv)
         lib.ogcm_bc_finalize_vert(
-            u_cand_v.contiguous(), u_cand_e.contiguous(), (u_new * wet_ef).contiguous(), wet_ef.contiguous(),
-            ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
+            u_cand_v, u_cand_e.contiguous(), (u_new * wet_ef).contiguous(), vw["wet_obj"],
+            vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
             u_v_out, [nzo, nv, ne, 0], [0.0, float(OGCM_U_VERT_MAX), 0.0, 0.0],
-            threads=nzo * nv,
+            threads=t256, group_size=gs,
         )
         return u_v_out
+    du_bt_v = reconstruct_vert_xyz_from_edges(mesh, du_bt_e, wet_ef)
+    u_cand_v = u_vert_star + du_bt_v
     u_lifted = project_vert_tangent_xyz(mesh, u_cand_v, wet_ef)
     n_wet = wet_ef[:, mesh.edges_on_vert].sum(dim=-1)
     is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)

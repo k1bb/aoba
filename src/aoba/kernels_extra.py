@@ -5271,7 +5271,7 @@ kernel void crm_2d_fct_simd_quad(
     uint n_tr = uint(u_p0.w & 0xFFFFu); \
     uint tg_loc = tg_id / n_tr; \
     uint b = tg_id - tg_loc * n_tr; \
-    uint g_loc = tg_loc * 64u + lid; \
+    uint g_loc = tg_loc * 32u + lid; \
     uint col = g_loc / nx; \
     uint ix = g_loc - col * nx; \
     bool active = (col < n_col); \
@@ -5300,7 +5300,6 @@ kernel void crm_2d_fct_simd_quad(
     float inv_dx = 1.0f / f_p.y; \
     float eps = 1.0e-20f; \
     float q_td[MAX_NZ]; \
-    float ax[MAX_NZ]; \
     float az[MAX_NZ]; \
     float r_p[MAX_NZ]; \
     float r_m[MAX_NZ]; \
@@ -5313,14 +5312,10 @@ kernel void crm_2d_fct_simd_quad(
     float d_prev = 0.0f; \
     for (uint k = 0u; k < nz; ++k) { \
         uint idx = k * M + tid; \
-        float q_xm1 = simd_shuffle(q_k, l_xm1); \
         float q_xp1 = simd_shuffle(q_k, l_xp1); \
-        float q_xp2 = simd_shuffle(q_k, l_xp2); \
         float fx_self = fx[idx]; \
         float fl_x_self = max(fx_self, 0.0f) * q_k + min(fx_self, 0.0f) * q_xp1; \
         float fl_x_xm1 = simd_shuffle(fl_x_self, l_xm1); \
-        float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q_k + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f)); \
-        ax[k] = fh_x_self - fl_x_self; \
         if (k + 1u < nz) { \
             uint m = k + 1u; \
             float fz_up_f = fz[m * M + tid]; \
@@ -5378,7 +5373,12 @@ kernel void crm_2d_fct_simd_quad(
         float qlo_xp1 = simd_shuffle(qlo_cur, l_xp1); \
         float q_max = max(qhi_cur, max(max(qhi_prev, qhi_next), max(qhi_xm1, qhi_xp1))); \
         float q_min = min(qlo_cur, min(min(qlo_prev, qlo_next), min(qlo_xm1, qlo_xp1))); \
-        float ax0 = ax[k]; \
+        float qo = q_in[idx]; \
+        float qo_xm1 = simd_shuffle(qo, l_xm1); \
+        float qo_xp1 = simd_shuffle(qo, l_xp1); \
+        float qo_xp2 = simd_shuffle(qo, l_xp2); \
+        float fxs = fx[idx]; \
+        float ax0 = fxs * ((-qo_xm1 + 7.0f * qo + 7.0f * qo_xp1 - qo_xp2) * (1.0f / 12.0f)) - (max(fxs, 0.0f) * qo + min(fxs, 0.0f) * qo_xp1); \
         float ax_m = simd_shuffle(ax0, l_xm1); \
         float az_dn = az[k]; \
         float az_up = (k + 1u < nz) ? az[k + 1u] : 0.0f; \
@@ -5400,7 +5400,12 @@ kernel void crm_2d_fct_simd_quad(
         float rm0 = r_m[k]; \
         float rp_x1 = simd_shuffle(rp0, l_xp1); \
         float rm_x1 = simd_shuffle(rm0, l_xp1); \
-        float ax0 = ax[k]; \
+        float qo = q_in[idx]; \
+        float qo_xm1 = simd_shuffle(qo, l_xm1); \
+        float qo_xp1 = simd_shuffle(qo, l_xp1); \
+        float qo_xp2 = simd_shuffle(qo, l_xp2); \
+        float fxs = fx[idx]; \
+        float ax0 = fxs * ((-qo_xm1 + 7.0f * qo + 7.0f * qo_xp1 - qo_xp2) * (1.0f / 12.0f)) - (max(fxs, 0.0f) * qo + min(fxs, 0.0f) * qo_xp1); \
         float cx = (ax0 >= 0.0f) ? min(rm0, rp_x1) : min(rp0, rm_x1); \
         float ax_lim = cx * ax0; \
         float ax_lim_m = simd_shuffle(ax_lim, l_xm1); \
@@ -8824,7 +8829,7 @@ def run_crm_fct_multi_metal(
         qs_c = tuple(q.contiguous() for q in qs)
         in_11 = qs_c + (qs_c[0],) * (11 - n_tr)
         out_11 = outs + (outs[0],) * (11 - n_tr)
-        c_tg = 64 // nx
+        c_tg = 32 // nx
         n_tg = (n_col + c_tg - 1) // c_tg
         k_fn = lib.crm_2d_fct_simd_11_48 if nz <= 48 else lib.crm_2d_fct_simd_11
         k_fn(
@@ -8837,8 +8842,8 @@ def run_crm_fct_multi_metal(
             *out_11,
             [nz, n_col, nx, (int(dz_cols) << 16) | n_tr],
             [float(dt), float(dx), 0.0, 0.0],
-            threads=(n_tr * n_tg * 64,),
-            group_size=(64,),
+            threads=(n_tr * n_tg * 32,),
+            group_size=(32,),
         )
         return outs
     q_all = run_crm_fct_advect_metal(

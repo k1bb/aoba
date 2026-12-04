@@ -90,6 +90,20 @@ def _pick_coprime_stride(mod_n: int) -> int:
     return 1
 
 
+_BF16_AMP_CACHE: dict[tuple[str, int], bool] = {}
+
+
+def _can_use_bf16_amp(dev: torch.device) -> bool:
+    """Return whether `torch.amp.autocast(dev.type, bfloat16)` runs cleanly on `dev` (CUDA only)."""
+    key = (dev.type, resolve_device_index(dev))
+    cached = _BF16_AMP_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = (dev.type == "cuda") and bool(torch.cuda.is_bf16_supported())
+    _BF16_AMP_CACHE[key] = ok
+    return ok
+
+
 def _replay_stride_indices(ptr: int, stride: int, count: int, mod_n: int, device: torch.device) -> torch.Tensor:
     """Generate `count <= mod_n` strictly unique modulo-`mod_n` slot indices on `device`."""
     return (int(ptr) + torch.arange(int(count), device=device, dtype=torch.int64) * int(stride)) % max(int(mod_n), 1)
@@ -599,7 +613,7 @@ def apply_exact_conservation_closure(
         t_c = torch.clamp(t_in, min=180.0, max=340.0)
         es_w = 611.2 * torch.exp(torch.clamp(17.67 * (t_c - C.T_FREEZE) / torch.clamp(t_c - 29.65, min=20.0), -25.0, 12.0))
         es_i = 611.2 * torch.exp(torch.clamp(21.875 * (t_c - C.T_FREEZE) / torch.clamp(t_c - 7.66, min=20.0), -25.0, 12.0))
-        om = torch.clamp((t_c - 253.15) / 20.0, min=0.0, max=1.0)
+        om = torch.clamp((t_c - C.T_ICE_ALL) / max(C.T_LIQ_ALL - C.T_ICE_ALL, 1.0), min=0.0, max=1.0)
         es = om * es_w + (1.0 - om) * es_i
         qs = torch.clamp(C.EPS_WATER * es / torch.clamp(p_loc - es, min=100.0), min=1.0e-7, max=0.10)
         l_eff = C.L_V0 + (1.0 - om) * C.L_F0
@@ -2141,8 +2155,8 @@ def _cached_loss_weights(
 
 
 def _compute_distill_loss(
-    pred_a: dict[str, torch.Tensor],
-    pred_b: dict[str, torch.Tensor],
+    pred_a: dict[str, torch.Tensor] | None,
+    pred_b: dict[str, torch.Tensor] | None,
     tgt_p: torch.Tensor,   # [B, 8, nz]
     tgt_s: torch.Tensor,   # [B, 3]
     exner: torch.Tensor,   # [nz, B]
@@ -2151,8 +2165,17 @@ def _compute_distill_loss(
     qn_in: torch.Tensor | None = None,     # [nz, B] pre-surrogate q_n [kg kg^-1] for sharp tendency supervision
     t_in: torch.Tensor | None = None,      # [nz, B] pre-surrogate T [K] for sharp tendency supervision
     qsat_in: torch.Tensor | None = None,   # [nz, B] saturation q_sat [kg kg^-1] for RH-normalized upper-trop loss
+    pred_both: dict[str, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Mass-and-temperature-scaled multi-variable loss across both epistemic heads (batched)."""
+    if pred_both is None:
+        assert pred_a is not None and pred_b is not None
+        pb = {
+            k: (torch.cat([pred_a[k], pred_b[k]], dim=1) if pred_a[k].ndim == 2 else torch.cat([pred_a[k], pred_b[k]], dim=0))
+            for k in pred_a
+        }
+    else:
+        pb = pred_both
     tp = tgt_p.permute(1, 2, 0).contiguous()  # [8, nz, B]
     qv_tgt = torch.clamp(tp[1] - tp[3] - tp[4], min=0.0)
     t_tgt = (tp[0] * exner) / (1.0 + C.RV_OVER_RD * qv_tgt)  # True temperature space [K]
@@ -2162,21 +2185,21 @@ def _compute_distill_loss(
     )  # [8, nz, B]
     prof_t2 = torch.cat([prof_t, prof_t], dim=2)  # [8, nz, 2*B]
     ex2 = torch.cat([exner, exner], dim=1)  # [nz, 2*B]
-    qv_p2 = torch.cat([pred_a["q_v"], pred_b["q_v"]], dim=1)
-    qn_p2 = torch.cat([pred_a["q_n"], pred_b["q_n"]], dim=1)
+    qv_p2 = pb["q_v"]
+    qn_p2 = pb["q_n"]
     qn_t2 = torch.cat([tp[1], tp[1]], dim=1)
-    t_p2 = (torch.cat([pred_a["theta_m"], pred_b["theta_m"]], dim=1) * ex2) / (1.0 + C.RV_OVER_RD * qv_p2)
+    t_p2 = (pb["theta_m"] * ex2) / (1.0 + C.RV_OVER_RD * qv_p2)
     t_t2 = torch.cat([t_tgt, t_tgt], dim=1)
     prof_p2 = torch.stack(
         [
             t_p2,
             qn_p2 * 1.0e3,
-            torch.cat([pred_a["q_p"], pred_b["q_p"]], dim=1) * 2.0e3,
-            torch.cat([pred_a["q_c"], pred_b["q_c"]], dim=1) * 5.0e3,
-            torch.cat([pred_a["q_i"], pred_b["q_i"]], dim=1) * 5.0e3,
-            torch.cat([pred_a["u"], pred_b["u"]], dim=1) * 0.2,
-            torch.cat([pred_a["v"], pred_b["v"]], dim=1) * 0.2,
-            torch.cat([pred_a["f_cld"], pred_b["f_cld"]], dim=1),
+            pb["q_p"] * 2.0e3,
+            pb["q_c"] * 5.0e3,
+            pb["q_i"] * 5.0e3,
+            pb["u"] * 0.2,
+            pb["v"] * 0.2,
+            pb["f_cld"],
         ],
         dim=0,
     )  # [8, nz, 2*B]
@@ -2204,9 +2227,9 @@ def _compute_distill_loss(
     scal_t2 = torch.cat([scal_t, scal_t], dim=1)  # [3, 2*B]
     scal_p2 = torch.stack(
         [
-            torch.log1p(torch.clamp(torch.cat([pred_a["precip_rain"], pred_b["precip_rain"]], dim=0) * 86400.0, min=0.0)),
-            torch.log1p(torch.clamp(torch.cat([pred_a["precip_snow"], pred_b["precip_snow"]], dim=0) * 86400.0, min=0.0)),
-            torch.cat([pred_a["f_prec"], pred_b["f_prec"]], dim=0),
+            torch.log1p(torch.clamp(pb["precip_rain"] * 86400.0, min=0.0)),
+            torch.log1p(torch.clamp(pb["precip_snow"] * 86400.0, min=0.0)),
+            pb["f_prec"],
         ],
         dim=0,
     )  # [3, 2*B]
@@ -2218,11 +2241,7 @@ def _compute_distill_loss(
     # on precipitation (preventing excess LWP/IWP buildup) without inflating dry-column drizzle floors.
     p_tot_t_mmd = torch.clamp((tgt_s[:, 0] + tgt_s[:, 1]) * 86400.0, min=0.0)
     p_tot_t2 = torch.cat([p_tot_t_mmd, p_tot_t_mmd], dim=0)
-    p_tot_p2 = torch.clamp(
-        (torch.cat([pred_a["precip_rain"], pred_b["precip_rain"]], dim=0)
-         + torch.cat([pred_a["precip_snow"], pred_b["precip_snow"]], dim=0)) * 86400.0,
-        min=0.0,
-    )
+    p_tot_p2 = torch.clamp((pb["precip_rain"] + pb["precip_snow"]) * 86400.0, min=0.0)
     m_pr = (p_tot_t2 > 0.5).to(p_tot_t2.dtype)
     pr_mean_err = ((p_tot_p2 - p_tot_t2) * m_pr).sum() / torch.clamp(m_pr.sum(), min=1.0)
     loss = (
@@ -2258,9 +2277,9 @@ def _compute_distill_loss(
         rwp_lin_t = torch.clamp((dm * tp[2]).sum(dim=0) * 1.0e3, min=0.0)
         lwp_lin_t2 = torch.cat([lwp_lin_t, lwp_lin_t], dim=0)
         iwp_lin_t2 = torch.cat([iwp_lin_t, iwp_lin_t], dim=0)
-        lwp_lin_p2 = torch.clamp((dm2 * torch.cat([pred_a["q_c"], pred_b["q_c"]], dim=1)).sum(dim=0) * 1.0e3, min=0.0)
-        iwp_lin_p2 = torch.clamp((dm2 * torch.cat([pred_a["q_i"], pred_b["q_i"]], dim=1)).sum(dim=0) * 1.0e3, min=0.0)
-        rwp_lin_p2 = torch.clamp((dm2 * torch.cat([pred_a["q_p"], pred_b["q_p"]], dim=1)).sum(dim=0) * 1.0e3, min=0.0)
+        lwp_lin_p2 = torch.clamp((dm2 * pb["q_c"]).sum(dim=0) * 1.0e3, min=0.0)
+        iwp_lin_p2 = torch.clamp((dm2 * pb["q_i"]).sum(dim=0) * 1.0e3, min=0.0)
+        rwp_lin_p2 = torch.clamp((dm2 * pb["q_p"]).sum(dim=0) * 1.0e3, min=0.0)
         lwp_t = torch.log1p(lwp_lin_t)
         iwp_t = torch.log1p(iwp_lin_t)
         rwp_t = torch.log1p(rwp_lin_t)
@@ -2292,9 +2311,10 @@ def _compute_distill_loss(
     loss = loss + 0.6 * F.smooth_l1_loss(qn_log_p2, qn_log_t2, beta=0.2)
 
     with torch.no_grad():
-        t_m = 0.5 * (t_p2[:, : t_tgt.shape[1]] + t_p2[:, t_tgt.shape[1] :])
+        b_loc = int(t_tgt.shape[1])
+        t_m = 0.5 * (t_p2[:, :b_loc] + t_p2[:, b_loc:])
         rmse_t = torch.sqrt(F.mse_loss(t_m, t_tgt))
-        rmse_qn = torch.sqrt(F.mse_loss(0.5 * (pred_a["q_n"] + pred_b["q_n"]), tp[1]))
+        rmse_qn = torch.sqrt(F.mse_loss(0.5 * (qn_p2[:, :b_loc] + qn_p2[:, b_loc:]), tp[1]))
     return loss, rmse_t, rmse_qn
 
 
@@ -2405,12 +2425,12 @@ def train_student_online(
         sm_fresh_b = None
         tm_fresh_b = None
 
-    use_cuda_bf16 = (x_fresh.device.type == "cuda") and torch.cuda.is_bf16_supported()
+    use_bf16_amp = _can_use_bf16_amp(x_fresh.device)
 
     def _one_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tpb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
-        if use_cuda_bf16:
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        if use_bf16_amp:
+            with torch.amp.autocast(xb_i.device.type, dtype=torch.bfloat16):
                 pa_raw, sa_raw, pb_raw, sb_raw, h_lat = state.net.forward_with_latent(xb_i)
             pa_raw = pa_raw.float()
             sa_raw = sa_raw.float()
@@ -2433,9 +2453,6 @@ def train_student_online(
             rho_b, dz_b, ex_b, tsfc_b, thm_ls_b, qn_ls_b, qp_b, qc_b, qi_b, u_b, v_b,
             shf_b, evap_b, tx_b, ty_b, dt,
         )
-        b_cur = int(xb_i.shape[0])
-        pred_a = {k: (v[:, :b_cur].contiguous() if v.ndim == 2 else v[:b_cur]) for k, v in pred_both.items()}
-        pred_b = {k: (v[:, b_cur:].contiguous() if v.ndim == 2 else v[b_cur:]) for k, v in pred_both.items()}
         dm_b = torch.clamp(rho_b * dz_b, min=1.0e-6)
         with torch.no_grad():
             qv_in_b = torch.clamp(qn_ls_b - qc_b - qi_b, min=0.0)
@@ -2443,7 +2460,8 @@ def train_student_online(
             p_in_b = C.P_REF * torch.pow(torch.clamp(ex_b, min=0.005), 3.5)
             qsat_in_b = torch.clamp(qsat_mixed_val(torch.clamp(t_in_b, 180.0, 340.0), p_in_b), min=1.0e-7, max=0.10)
         loss_i, r_thm_i, r_qn_i = _compute_distill_loss(
-            pred_a, pred_b, tpb_i, tsb_i, ex_b, dt, dm=dm_b, qn_in=qn_ls_b, t_in=t_in_b, qsat_in=qsat_in_b
+            None, None, tpb_i, tsb_i, ex_b, dt,
+            dm=dm_b, qn_in=qn_ls_b, t_in=t_in_b, qsat_in=qsat_in_b, pred_both=pred_both,
         )
 
         # Gauge-fix uniform-weight projection nullspace strictly on momentum logits (m5, m6);
@@ -2451,33 +2469,27 @@ def train_student_online(
         # a strictly positive mean(rp0) > 0 IS deep convective upward enthalpy overturning.
         s_conv_b = torch.clamp((ex_b - 0.50) / 0.14, min=0.0, max=1.0).square().transpose(0, 1).repeat(2, 1)
         s_conv_den = torch.clamp(s_conv_b.sum(dim=1), min=1.0)
-        rp0_b = p_both[:, 0, :]
-        rp1_b = p_both[:, 1, :]
-        rp2_b = p_both[:, 2, :]
-        rp3_b = p_both[:, 3, :]
-        rp4_b = p_both[:, 4, :]
         rp5_b = p_both[:, 5, :]
         rp6_b = p_both[:, 6, :]
-        rp7_b = p_both[:, 7, :]
         m5 = (rp5_b * s_conv_b).sum(dim=1) / s_conv_den
         m6 = (rp6_b * s_conv_b).sum(dim=1) / s_conv_den
         strat_mask = (1.0 - s_conv_b).unsqueeze(1)
+        p_sq_mean = (p_both * s_conv_b.unsqueeze(1)).square().mean(dim=(0, 2))
+        w_gw = _cached_loss_weights(
+            "crm_gauge_w", (1.0e-4, 3.0e-4, 1.0e-3, 1.0e-3, 5.0e-4, 0.0, 0.0, 5.0e-4),
+            (8,), p_both.device, p_both.dtype,
+        )
         loss_gauge = (
             0.05 * (m5.square().mean() + m6.square().mean())
-            + 1.0e-4 * (rp0_b * s_conv_b).square().mean()
-            + 3.0e-4 * (rp1_b * s_conv_b).square().mean()
-            + 1.0e-3 * (rp2_b * s_conv_b).square().mean()
-            + 1.0e-3 * (rp3_b * s_conv_b).square().mean()
-            + 5.0e-4 * (rp4_b * s_conv_b).square().mean()
-            + 5.0e-4 * (rp7_b * s_conv_b).square().mean()
+            + (p_sq_mean * w_gw).sum()
             + 1.0e-3 * (p_both * strat_mask).square().mean()
             + 1.0e-3 * s_both.square().mean()
         )
         loss_i = loss_i + loss_gauge
 
         if len(inp) == 8:
-            if use_cuda_bf16:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            if use_bf16_amp:
+                with torch.amp.autocast(xb_i.device.type, dtype=torch.bfloat16):
                     sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[5])
                 sc_pred = sc_pred.float()
                 sp_pred = sp_pred.float()
@@ -2631,17 +2643,18 @@ def predict_student_columns(
         else:
             sc_all = sp_all = dt_cp_all = dq_cp_all = ug_all = None
 
-        use_cuda_amp = (dev.type == "cuda") and torch.cuda.is_bf16_supported()
-        use_mps_amp = False
+        use_amp = _can_use_bf16_amp(dev)
         for i0 in range(0, n_s, chunk_size):
             i1 = min(i0 + chunk_size, n_s)
             if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
                 i1 = n_s
-            if use_cuda_amp:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            if use_amp:
+                with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
                     pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                     if want_sp and sm_i is not None:
                         sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                pa, sa = pa.float(), sa.float()
+                pb, sb = pb.float(), sb.float()
             else:
                 pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                 if want_sp and sm_i is not None:
@@ -3888,40 +3901,45 @@ def select_rad_teacher_indices(
 
 
 def _compute_rad_distill_loss(
-    pred_a: dict[str, torch.Tensor],
-    pred_b: dict[str, torch.Tensor],
+    pred_a: dict[str, torch.Tensor] | None,
+    pred_b: dict[str, torch.Tensor] | None,
     tgt_qrad: torch.Tensor,   # [nz, B] [K s^-1]
     tgt_s: torch.Tensor,      # [B, 7] [W m^-2]
     cp_layer: torch.Tensor,   # [nz, B]
+    pred_both: dict[str, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Multi-scale heating-rate + TOA/surface flux loss across both epistemic heads (batched)."""
+    if pred_both is None:
+        assert pred_a is not None and pred_b is not None
+        pb = {
+            k: (torch.cat([pred_a[k], pred_b[k]], dim=1) if pred_a[k].ndim == 2 else torch.cat([pred_a[k], pred_b[k]], dim=0))
+            for k in pred_a
+        }
+    else:
+        pb = pred_both
     qr_t_kd = tgt_qrad * C.SECONDS_PER_DAY
     cp_w = cp_layer / torch.clamp(cp_layer.sum(dim=0, keepdim=True), min=1.0)
     s_scale = 0.01  # 100 W m^-2 -> 1.0
 
-    qr_p2 = torch.cat([pred_a["q_rad"], pred_b["q_rad"]], dim=1) * C.SECONDS_PER_DAY
+    qr_p2 = pb["q_rad"] * C.SECONDS_PER_DAY
     qr_t2 = torch.cat([qr_t_kd, qr_t_kd], dim=1)
     cp_w2 = torch.cat([cp_w, cp_w], dim=1)
     l_qr_unif = F.smooth_l1_loss(qr_p2, qr_t2, beta=0.5)
     l_qr_mass = (cp_w2 * F.smooth_l1_loss(qr_p2, qr_t2, beta=0.25, reduction="none")).sum(dim=0).mean()
 
-    sp_a = torch.stack(
-        [pred_a["sw1_dir"], pred_a["sw1_dif"], pred_a["sw2_dir"], pred_a["sw2_dif"], pred_a["lw_dn"], pred_a["olr"], pred_a["asr"]],
+    sp2 = torch.stack(
+        [pb["sw1_dir"], pb["sw1_dif"], pb["sw2_dir"], pb["sw2_dif"], pb["lw_dn"], pb["olr"], pb["asr"]],
         dim=1,
-    )
-    sp_b = torch.stack(
-        [pred_b["sw1_dir"], pred_b["sw1_dif"], pred_b["sw2_dir"], pred_b["sw2_dif"], pred_b["lw_dn"], pred_b["olr"], pred_b["asr"]],
-        dim=1,
-    )
-    sp2 = torch.cat([sp_a, sp_b], dim=0) * s_scale
+    ) * s_scale
     st2 = torch.cat([tgt_s, tgt_s], dim=0) * s_scale
     w_s = _cached_loss_weights("rad_scal", (2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0), (1, 7), tgt_s.device, tgt_s.dtype)
     l_scal = (F.smooth_l1_loss(sp2, st2, beta=0.05, reduction="none") * w_s).mean(dim=0).sum()
 
     loss = 1.5 * l_qr_unif + 2.5 * l_qr_mass + l_scal
     with torch.no_grad():
-        olr_m = 0.5 * (pred_a["olr"] + pred_b["olr"])
-        asr_m = 0.5 * (pred_a["asr"] + pred_b["asr"])
+        b_loc = int(tgt_s.shape[0])
+        olr_m = 0.5 * (pb["olr"][:b_loc] + pb["olr"][b_loc:])
+        asr_m = 0.5 * (pb["asr"][:b_loc] + pb["asr"][b_loc:])
         rmse_olr = torch.sqrt(F.mse_loss(olr_m, tgt_s[:, 5]))
         rmse_asr = torch.sqrt(F.mse_loss(asr_m, tgt_s[:, 6]))
     return loss, rmse_olr, rmse_asr
@@ -4003,12 +4021,12 @@ def train_rad_student_online(
     # Use 25% fresh / 75% replay in steady state so a single hour's teacher cohort cannot yank global radiation
     fresh_target = max(eff_batch // 4, 1) if is_rad_steady else (eff_batch // 2)
     half_b = min(fresh_target, b_fresh)
-    use_bf16_rad = (x_fresh.device.type == "cuda") and torch.cuda.is_bf16_supported()
+    use_bf16_rad = _can_use_bf16_amp(x_fresh.device)
 
     def _one_rad_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tqb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
         if use_bf16_rad:
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with torch.amp.autocast(xb_i.device.type, dtype=torch.bfloat16):
                 qa_raw, sa_raw, qb_raw, sb_raw = state.net(xb_i)
             qa_raw, sa_raw = qa_raw.float(), sa_raw.float()
             qb_raw, sb_raw = qb_raw.float(), sb_raw.float()
@@ -4022,10 +4040,9 @@ def train_rad_student_online(
             csb_i[:, 3].repeat(2), csb_i[:, 4].repeat(2), csb_i[:, 5].repeat(2), csb_i[:, 6].repeat(2),
             mu0=csb_i[:, 7].repeat(2),
         )
-        b_cur = int(xb_i.shape[0])
-        pred_a = {k: (v[:, :b_cur].contiguous() if v.ndim == 2 else v[:b_cur]) for k, v in pred_both.items()}
-        pred_b = {k: (v[:, b_cur:].contiguous() if v.ndim == 2 else v[b_cur:]) for k, v in pred_both.items()}
-        loss_i, r_olr_i, r_asr_i = _compute_rad_distill_loss(pred_a, pred_b, tqb_i, tsb_i, cpb_i)
+        loss_i, r_olr_i, r_asr_i = _compute_rad_distill_loss(
+            None, None, tqb_i, tsb_i, cpb_i, pred_both=pred_both,
+        )
         # Gauge-fix the constant-shift nullspace of column radiative flux-divergence closure
         loss_i = loss_i + 0.005 * (qa_raw.mean(dim=-1).square().mean() + qb_raw.mean(dim=-1).square().mean())
 
@@ -4132,11 +4149,11 @@ def predict_rad_student_columns(
         asr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         unc_v = torch.empty((m_s,), device=dev, dtype=torch.float32)
 
-        use_cuda_amp = (dev.type == "cuda") and torch.cuda.is_bf16_supported()
+        use_amp = _can_use_bf16_amp(dev)
         for i0 in range(0, m_s, chunk_size):
             i1 = min(i0 + chunk_size, m_s)
-            if use_cuda_amp:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            if use_amp:
+                with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
                     qa, sa, qb, sb = infer_net(x_i[i0:i1])
             else:
                 qa, sa, qb, sb = infer_net(x_i[i0:i1])

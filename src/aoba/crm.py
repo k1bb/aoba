@@ -1540,6 +1540,7 @@ def _step_crm_physics_and_dynamics_impl(
         Thm_cur = crm.rho_d * crm.theta_m
         thm_box: list[torch.Tensor] = []
         sgs_cached: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+        qp_ws = torch.empty_like(crm.q_r) if (use_6c_mp and crm.q_r is not None) else None
         s_idx = 0
         no_clone_pp = use_metal_crm
         while s_idx < n_sub:
@@ -1648,7 +1649,12 @@ def _step_crm_physics_and_dynamics_impl(
                             idx_next += 2
                         if has_rsg_n:
                             crm.n_r, crm.n_s, crm.n_g = qs_out[idx_next], qs_out[idx_next + 1], qs_out[idx_next + 2]
-                        crm.q_p = crm.q_r + crm.q_s + crm.q_g
+                        if qp_ws is not None:
+                            torch.add(crm.q_r, crm.q_s, out=qp_ws)
+                            qp_ws.add_(crm.q_g)
+                            crm.q_p = qp_ws
+                        else:
+                            crm.q_p = crm.q_r + crm.q_s + crm.q_g
                     else:
                         qs_in_46: list[torch.Tensor] = [crm.q_n, crm.q_p, crm.q_c, crm.q_i]
                         if has_ci_n:
