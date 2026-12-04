@@ -7563,7 +7563,7 @@ function drawOthelloIconFrame(nowMs) {
   ctx.clearRect(0, 0, W, H);
 
   // Rounded dark icon badge (portable across all Safari / Chrome / Firefox versions)
-  const pad = 14 * S, bw = 484 * S, r = 110 * S;
+  const pad = 16 * S, bw = 480 * S, r = 112 * S;
   ctx.beginPath();
   ctx.moveTo(pad + r, pad);
   ctx.arcTo(pad + bw, pad, pad + bw, pad + bw, r);
@@ -7571,66 +7571,74 @@ function drawOthelloIconFrame(nowMs) {
   ctx.arcTo(pad, pad + bw, pad, pad, r);
   ctx.arcTo(pad, pad, pad + bw, pad, r);
   ctx.closePath();
-  ctx.fillStyle = "#0b1322";
+  const sqBg = ctx.createRadialGradient(184 * S, 150 * S, 10 * S, 256 * S, 256 * S, 374 * S);
+  sqBg.addColorStop(0, "#132238");
+  sqBg.addColorStop(1, "#070e1a");
+  ctx.fillStyle = sqBg;
   ctx.fill();
-  ctx.lineWidth = 3.0 * S;
-  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 2.2 * S;
+  ctx.strokeStyle = "#1e324d";
   ctx.stroke();
 
   if (!OTHELLO_CELLS) {
-    // Crisp fallback A before JSON arrives
+    // Crisp fallback before JSON arrives
     ctx.beginPath();
-    ctx.arc(256 * S, 256 * S, 200 * S, 0, Math.PI * 2);
-    ctx.fillStyle = "#1d4ed8";
+    ctx.arc(256 * S, 256 * S, 196 * S, 0, Math.PI * 2);
+    ctx.fillStyle = "#164176";
     ctx.fill();
     ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 2.5 * S;
+    ctx.lineWidth = 2.6 * S;
     ctx.stroke();
     return;
   }
 
   ctx.save();
   ctx.beginPath();
-  ctx.arc(256 * S, 256 * S, 200 * S, 0, Math.PI * 2);
+  ctx.arc(256 * S, 256 * S, 196 * S, 0, Math.PI * 2);
   ctx.clip();
-  ctx.fillStyle = "#0b1322";
+  ctx.fillStyle = "#070e1a";
   ctx.fillRect(0, 0, W, H);
 
-  const bluePal = ["#2563eb", "#1d4ed8", "#1e3a8a"];
-  const greenPal = ["#22c55e", "#16a34a", "#15803d"];
+  const bluePal = ["#387cb8", "#1e528e", "#102d55"];
+  const greenPal = ["#5ce0a8", "#22a878", "#0f6b56"];
+  const barePal = ["#e2be88", "#c08d54", "#7a5430"];
   const flipAxis = -0.5585; // -32 deg diagonal Othello flip axis
 
   for (let i = 0; i < OTHELLO_CELLS.length; i++) {
-    const cell = OTHELLO_CELLS[i]; // [cx, cy, isA, shade, wave, pts]
+    const cell = OTHELLO_CELLS[i]; // [cx, cy, isA, shade, wave, pts, colMain?, colBare?]
     const cx = cell[0] * S, cy = cell[1] * S;
     const isA = cell[2] === 1;
     const shade = cell[3];
     const wave = cell[4];
     const pts = cell[5];
+    const colMain = cell[6] || (isA ? greenPal[shade] : bluePal[shade]);
+    const colBare = cell[7] || (isA ? barePal[shade] : colMain);
 
-    let showInv = othelloTargetInverted;
+    let showBare = false;
     let flipScale = 1.0;
     let rimEdge = false;
 
-    if (isFlipping) {
-      const elapsed = nowMs - othelloFlipStartMs;
-      const delay = (othelloTargetInverted ? wave : (1.0 - wave)) * waveDur;
-      const u = (elapsed - delay) / tileFlipDur;
-      if (u <= 0) {
-        showInv = !othelloTargetInverted;
-      } else if (u >= 1) {
-        showInv = othelloTargetInverted;
-      } else {
-        const th = Math.PI * (0.5 - 0.5 * Math.cos(Math.PI * u));
-        const sc = Math.cos(th);
-        showInv = sc < 0 ? othelloTargetInverted : !othelloTargetInverted;
-        flipScale = Math.max(0.08, Math.abs(sc));
-        rimEdge = Math.abs(sc) < 0.18;
+    if (isA) {
+      showBare = othelloTargetInverted;
+      if (isFlipping) {
+        const elapsed = nowMs - othelloFlipStartMs;
+        const delay = (othelloTargetInverted ? wave : (1.0 - wave)) * waveDur;
+        const u = (elapsed - delay) / tileFlipDur;
+        if (u <= 0) {
+          showBare = !othelloTargetInverted;
+        } else if (u >= 1) {
+          showBare = othelloTargetInverted;
+        } else {
+          const th = Math.PI * (0.5 - 0.5 * Math.cos(Math.PI * u));
+          const sc = Math.cos(th);
+          showBare = sc < 0 ? othelloTargetInverted : !othelloTargetInverted;
+          flipScale = Math.max(0.08, Math.abs(sc));
+          rimEdge = Math.abs(sc) < 0.18;
+        }
       }
     }
 
-    const useGreen = showInv ? !isA : isA;
-    ctx.fillStyle = rimEdge ? "#94a3b8" : (useGreen ? greenPal[shade] : bluePal[shade]);
+    ctx.fillStyle = rimEdge ? "#cbd5e1" : (isA ? (showBare ? colBare : colMain) : colMain);
 
     ctx.save();
     if (flipScale < 0.999) {
@@ -7647,18 +7655,22 @@ function drawOthelloIconFrame(nowMs) {
     }
     ctx.closePath();
     ctx.fill();
-    ctx.lineWidth = 2.0 * S;
-    ctx.strokeStyle = "#0b1322";
+    ctx.lineWidth = 4.2 * S;
+    ctx.strokeStyle = "#070e1a";
     ctx.lineJoin = "round";
     ctx.stroke();
     ctx.restore();
   }
   ctx.restore();
 
+  const rimGrad = ctx.createLinearGradient(76 * S, 51 * S, 436 * S, 461 * S);
+  rimGrad.addColorStop(0, "rgba(147, 229, 255, 0.95)");
+  rimGrad.addColorStop(0.5, "rgba(56, 189, 248, 0.40)");
+  rimGrad.addColorStop(1, "rgba(15, 41, 74, 0.15)");
   ctx.beginPath();
-  ctx.arc(256 * S, 256 * S, 200 * S, 0, Math.PI * 2);
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 2.4 * S;
+  ctx.arc(256 * S, 256 * S, 196 * S, 0, Math.PI * 2);
+  ctx.strokeStyle = rimGrad;
+  ctx.lineWidth = 2.6 * S;
   ctx.stroke();
 }
 
@@ -7697,7 +7709,7 @@ _OTHELLO_ICON_MEM: dict[str, Any] | None = None
 
 
 def get_othello_icon_payload() -> dict[str, Any]:
-    """Return compact SCVT G3 Voronoi 'A' icon cells for live Othello header animation."""
+    """Return compact SCVT G2 Voronoi 'A' icon cells for live green/bare Othello header animation."""
     global _OTHELLO_ICON_MEM
     if _OTHELLO_ICON_MEM is not None:
         return _OTHELLO_ICON_MEM
@@ -7705,10 +7717,10 @@ def get_othello_icon_payload() -> dict[str, Any]:
         sys.path.insert(0, str(_REPO_ROOT / "scripts"))
     from build_aoba_icon import build_voronoi_a_geometry  # type: ignore
 
-    cells = build_voronoi_a_geometry(glevel=3)
+    cells = build_voronoi_a_geometry(glevel=2)
     compact = [
         [c["cx"], c["cy"], 1 if c["is_a"] else 0, c["shade"], c["wave"],
-         [coord for pt in c["pts"] for coord in pt]]
+         [coord for pt in c["pts"] for coord in pt], c["col_main"], c["col_bare"]]
         for c in cells
     ]
     _OTHELLO_ICON_MEM = {"ok": True, "cells": compact}
