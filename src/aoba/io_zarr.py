@@ -384,3 +384,77 @@ def export_scvt_mesh_xarray(model: "AOBAState") -> xr.Dataset:
             "glevel": model.cfg.glevel,
         },
     )
+
+
+class AsyncZarrWriter:
+    """Non-blocking single-worker background writer for `save_zarr` / `append_zarr`."""
+
+    def __init__(self, max_pending: int = 4) -> None:
+        import queue
+        import threading
+
+        self._q: queue.Queue[tuple[str, tuple[Any, ...], dict[str, Any]] | None] = queue.Queue(
+            maxsize=max(int(max_pending), 1)
+        )
+        self._err: BaseException | None = None
+        self._closed = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._worker, name="aoba-zarr-writer", daemon=True)
+        self._thread.start()
+
+    def _check_err(self) -> None:
+        if self._err is not None:
+            err = self._err
+            self._err = None
+            raise err
+
+    def _worker(self) -> None:
+        while True:
+            item = self._q.get()
+            try:
+                if item is None:
+                    return
+                op, args, kwargs = item
+                if self._err is None:
+                    if op == "save":
+                        save_zarr(*args, **kwargs)
+                    elif op == "append":
+                        append_zarr(*args, **kwargs)
+            except BaseException as exc:  # pragma: no cover - propagated to caller
+                if self._err is None:
+                    self._err = exc
+            finally:
+                self._q.task_done()
+
+    def submit_save(self, dataset: xr.Dataset, store_path: str | Path, overwrite: bool = True) -> None:
+        self._check_err()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("AsyncZarrWriter is already closed")
+            self._q.put(("save", (dataset, store_path, overwrite), {}))
+
+    def submit_append(self, dataset: xr.Dataset, store_path: str | Path, append_dim: str = "time") -> None:
+        self._check_err()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("AsyncZarrWriter is already closed")
+            self._q.put(("append", (dataset, store_path, append_dim), {}))
+
+    def flush(self) -> None:
+        self._q.join()
+        self._check_err()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._q.put(None)
+        self._thread.join()
+        self._check_err()
+
+    def __enter__(self) -> "AsyncZarrWriter":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()

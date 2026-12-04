@@ -3316,6 +3316,7 @@ def step_aoba_model(
             from aoba.ocean_coupler import (
                 apply_atm_surface_increments_to_ocn_sfc,
                 atm_to_ocn_conservative_flux,
+                atm_to_ocn_conservative_flux_batch,
                 atm_to_ocn_intensive,
                 atm_to_ocn_intensive_batch,
                 ocn_to_atm_mean,
@@ -3405,8 +3406,12 @@ def step_aoba_model(
                 if u10_ocn is not None:
                     u10_ocn = _int_ocn[_ii]
                 precip_ocn = atm_to_ocn_intensive(coupler, precip_ocn, ocean_only_source=False)
-                runoff_tot_ocn = atm_to_ocn_conservative_flux(coupler, runoff_tot_ocn, ocean_only_source=False, non_negative=True)
-                runoff_ice_ocn = atm_to_ocn_conservative_flux(coupler, runoff_ice_ocn, ocean_only_source=False, non_negative=True)
+                runoff_tot_ocn, runoff_ice_ocn = atm_to_ocn_conservative_flux_batch(
+                    coupler,
+                    torch.stack([runoff_tot_ocn, runoff_ice_ocn], dim=0),
+                    ocean_only_source=False,
+                    non_negative=True,
+                ).unbind(dim=0)
                 if river_mouth_ocn is not None:
                     river_mouth_ocn = atm_to_ocn_conservative_flux(coupler, river_mouth_ocn, ocean_only_source=True, non_negative=True)
                 if getattr(sfc, "f_pond", None) is not None and sfc.f_pond is not None and getattr(active_ocn_sfc, "f_pond", None) is not None:
@@ -7515,18 +7520,52 @@ def step_aoba_model(
                 dep_acc["n"] = 0
         if dep_dt > 0.0:
             if has_indep_ocn:
-                from aoba.ocean_coupler import atm_to_ocn_conservative_flux, atm_to_ocn_intensive
+                from aoba.ocean_coupler import (
+                    atm_to_ocn_conservative_flux,
+                    atm_to_ocn_conservative_flux_batch,
+                    atm_to_ocn_intensive_batch,
+                )
 
-                if du_bgc is not None: du_bgc = atm_to_ocn_intensive(model.ocn_coupler, du_bgc)
-                if bc_bgc is not None: bc_bgc = atm_to_ocn_intensive(model.ocn_coupler, bc_bgc)
-                if ln_bgc is not None: ln_bgc = atm_to_ocn_intensive(model.ocn_coupler, ln_bgc)
-                if fire_n_bgc is not None: fire_n_bgc = atm_to_ocn_intensive(model.ocn_coupler, fire_n_bgc)
-                if riv_n_bgc is not None: riv_n_bgc = atm_to_ocn_conservative_flux(model.ocn_coupler, riv_n_bgc, ocean_only_source=True, non_negative=True)
-                if riv_c_bgc is not None: riv_c_bgc = atm_to_ocn_conservative_flux(model.ocn_coupler, riv_c_bgc, ocean_only_source=True, non_negative=True)
-                if riv_fe_bgc is not None: riv_fe_bgc = atm_to_ocn_conservative_flux(model.ocn_coupler, riv_fe_bgc, ocean_only_source=True, non_negative=True)
-                if alk_bgc is not None:
+                _dep_int: list[torch.Tensor] = []
+                _dep_names: list[str] = []
+                for _nm, _val in (("du", du_bgc), ("bc", bc_bgc), ("ln", ln_bgc), ("fire", fire_n_bgc)):
+                    if _val is not None:
+                        _dep_names.append(_nm)
+                        _dep_int.append(_val)
+                if _dep_int:
+                    _mapped_int = atm_to_ocn_intensive_batch(model.ocn_coupler, torch.stack(_dep_int, dim=0)).unbind(dim=0)
+                    _dmap = dict(zip(_dep_names, _mapped_int))
+                    du_bgc = _dmap.get("du", du_bgc)
+                    bc_bgc = _dmap.get("bc", bc_bgc)
+                    ln_bgc = _dmap.get("ln", ln_bgc)
+                    fire_n_bgc = _dmap.get("fire", fire_n_bgc)
+
+                _alk_ocn_only = bool(cfg.enable_river_routing) and model.river is not None
+                _riv_list: list[torch.Tensor] = []
+                _riv_names: list[str] = []
+                for _nm, _val in (("rn", riv_n_bgc), ("rc", riv_c_bgc), ("rf", riv_fe_bgc)):
+                    if _val is not None:
+                        _riv_names.append(_nm)
+                        _riv_list.append(_val)
+                if alk_bgc is not None and _alk_ocn_only:
+                    _riv_names.append("alk")
+                    _riv_list.append(alk_bgc)
+                if _riv_list:
+                    _mapped_riv = atm_to_ocn_conservative_flux_batch(
+                        model.ocn_coupler,
+                        torch.stack(_riv_list, dim=0),
+                        ocean_only_source=True,
+                        non_negative=True,
+                    ).unbind(dim=0)
+                    _rmap = dict(zip(_riv_names, _mapped_riv))
+                    riv_n_bgc = _rmap.get("rn", riv_n_bgc)
+                    riv_c_bgc = _rmap.get("rc", riv_c_bgc)
+                    riv_fe_bgc = _rmap.get("rf", riv_fe_bgc)
+                    if "alk" in _rmap:
+                        alk_bgc = _rmap["alk"]
+                if alk_bgc is not None and not _alk_ocn_only:
                     alk_bgc = atm_to_ocn_conservative_flux(
-                        model.ocn_coupler, alk_bgc, ocean_only_source=(bool(cfg.enable_river_routing) and model.river is not None), non_negative=True
+                        model.ocn_coupler, alk_bgc, ocean_only_source=False, non_negative=True
                     )
             elif alk_bgc is not None and not (bool(cfg.enable_river_routing) and model.river is not None):
                 w0 = model.ogcm.wet_c[0].to(alk_bgc.dtype)

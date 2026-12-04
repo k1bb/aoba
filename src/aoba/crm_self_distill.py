@@ -104,6 +104,26 @@ def _can_use_bf16_amp(dev: torch.device) -> bool:
     return ok
 
 
+def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> torch.dtype | None:
+    """Return optimal autocast dtype for OSSP ML layers (`bf16`, `fp16` infer-only, or `None` for fp32)."""
+    mode = "auto"
+    try:
+        from aoba.autotune import get_tuned_flag
+
+        mode = str(get_tuned_flag("ossp_amp_dtype", "auto", dev)).lower()
+    except Exception:
+        mode = "auto"
+    if mode in ("fp32", "float32", "off", "none"):
+        return None
+    if mode in ("fp16", "float16"):
+        if for_training:
+            return torch.bfloat16 if _can_use_bf16_amp(dev) else None
+        return torch.float16 if dev.type in ("cuda", "mps") else None
+    if mode in ("bf16", "bfloat16", "auto"):
+        return torch.bfloat16 if _can_use_bf16_amp(dev) else None
+    return None
+
+
 def _replay_stride_indices(ptr: int, stride: int, count: int, mod_n: int, device: torch.device) -> torch.Tensor:
     """Generate `count <= mod_n` strictly unique modulo-`mod_n` slot indices on `device`."""
     return (int(ptr) + torch.arange(int(count), device=device, dtype=torch.int64) * int(stride)) % max(int(mod_n), 1)
@@ -2425,12 +2445,12 @@ def train_student_online(
         sm_fresh_b = None
         tm_fresh_b = None
 
-    use_bf16_amp = _can_use_bf16_amp(x_fresh.device)
+    amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
 
     def _one_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tpb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
-        if use_bf16_amp:
-            with torch.amp.autocast(xb_i.device.type, dtype=torch.bfloat16):
+        if amp_dtype is not None:
+            with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
                 pa_raw, sa_raw, pb_raw, sb_raw, h_lat = state.net.forward_with_latent(xb_i)
             pa_raw = pa_raw.float()
             sa_raw = sa_raw.float()
@@ -2488,8 +2508,8 @@ def train_student_online(
         loss_i = loss_i + loss_gauge
 
         if len(inp) == 8:
-            if use_bf16_amp:
-                with torch.amp.autocast(xb_i.device.type, dtype=torch.bfloat16):
+            if amp_dtype is not None:
+                with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
                     sc_pred, sp_pred, dt_cp_pred, dq_cp_pred, ug_pred = state.net.spatial_head(h_lat, inp[5])
                 sc_pred = sc_pred.float()
                 sp_pred = sp_pred.float()
@@ -2643,13 +2663,13 @@ def predict_student_columns(
         else:
             sc_all = sp_all = dt_cp_all = dq_cp_all = ug_all = None
 
-        use_amp = _can_use_bf16_amp(dev)
+        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
         for i0 in range(0, n_s, chunk_size):
             i1 = min(i0 + chunk_size, n_s)
             if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
                 i1 = n_s
-            if use_amp:
-                with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
+            if amp_dtype is not None:
+                with torch.amp.autocast(dev.type, dtype=amp_dtype):
                     pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                     if want_sp and sm_i is not None:
                         sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
@@ -4021,12 +4041,12 @@ def train_rad_student_online(
     # Use 25% fresh / 75% replay in steady state so a single hour's teacher cohort cannot yank global radiation
     fresh_target = max(eff_batch // 4, 1) if is_rad_steady else (eff_batch // 2)
     half_b = min(fresh_target, b_fresh)
-    use_bf16_rad = _can_use_bf16_amp(x_fresh.device)
+    amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
 
     def _one_rad_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tqb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
-        if use_bf16_rad:
-            with torch.amp.autocast(xb_i.device.type, dtype=torch.bfloat16):
+        if amp_dtype is not None:
+            with torch.amp.autocast(xb_i.device.type, dtype=amp_dtype):
                 qa_raw, sa_raw, qb_raw, sb_raw = state.net(xb_i)
             qa_raw, sa_raw = qa_raw.float(), sa_raw.float()
             qb_raw, sb_raw = qb_raw.float(), sb_raw.float()
@@ -4149,11 +4169,11 @@ def predict_rad_student_columns(
         asr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         unc_v = torch.empty((m_s,), device=dev, dtype=torch.float32)
 
-        use_amp = _can_use_bf16_amp(dev)
+        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
         for i0 in range(0, m_s, chunk_size):
             i1 = min(i0 + chunk_size, m_s)
-            if use_amp:
-                with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
+            if amp_dtype is not None:
+                with torch.amp.autocast(dev.type, dtype=amp_dtype):
                     qa, sa, qb, sb = infer_net(x_i[i0:i1])
             else:
                 qa, sa, qb, sb = infer_net(x_i[i0:i1])

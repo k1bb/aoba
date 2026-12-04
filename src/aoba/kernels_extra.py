@@ -3637,17 +3637,12 @@ kernel void crm_2d_rk3_stage_fused_simd(
     uint n_ac2 = pk & 0x3Fu;
     float inv_nac_tot = 1.0f / float(n_ac2 * n_sub_grp);
 
-    // Persistent-worker L2-resident stage_buf: each of the `n_workers` threadgroups reuses its
-    // own private `nz * 128 * 16 B` slice across strided column chunks so total `stage_buf` fits
-    // inside GPU L2/SLC (~14-18 MB instead of 58+ MB) with zero DRAM spills across acoustic substeps.
     device float4* sb = stage_buf + (ulong(tg_id) * ulong(nz) * 160ul) + ulong(lid);
     float d_star[64];
     float r_loc[64];
     float T_loc[64];
     float u_loc[64];
     float w_loc[65];
-    float fx_loc[64];
-    float fz_loc[65];
 
     for (uint work_tg = tg_id; work_tg < n_tg_tot; work_tg += n_workers) {
         uint col = work_tg * c_tg + col_in_tg;
@@ -3812,10 +3807,11 @@ kernel void crm_2d_rk3_stage_fused_simd(
                 if (sp > 0.0f || has_fcor) {
                     float usum = u_cur;
                     float vsum = v_cur;
-                    for (uint s = 1u; s < nx; s <<= 1u) {
-                        usum += simd_shuffle_xor(usum, ushort(s));
-                        vsum += simd_shuffle_xor(vsum, ushort(s));
-                    }
+                    if (nx > 1u)  { usum += simd_shuffle_xor(usum, ushort(1u));  vsum += simd_shuffle_xor(vsum, ushort(1u)); }
+                    if (nx > 2u)  { usum += simd_shuffle_xor(usum, ushort(2u));  vsum += simd_shuffle_xor(vsum, ushort(2u)); }
+                    if (nx > 4u)  { usum += simd_shuffle_xor(usum, ushort(4u));  vsum += simd_shuffle_xor(vsum, ushort(4u)); }
+                    if (nx > 8u)  { usum += simd_shuffle_xor(usum, ushort(8u));  vsum += simd_shuffle_xor(vsum, ushort(8u)); }
+                    if (nx > 16u) { usum += simd_shuffle_xor(usum, ushort(16u)); vsum += simd_shuffle_xor(vsum, ushort(16u)); }
                     um_hor = usum * inv_nx;
                     vm_hor = vsum * inv_nx;
                     if (sp > 0.0f) {
@@ -3886,12 +3882,9 @@ kernel void crm_2d_rk3_stage_fused_simd(
                 r_loc[k] = r_dag0;
                 T_loc[k] = T_dag0;
                 u_loc[k] = u_n;
-                if (accum != 0u) {
-                    float fx_sum = first_acc0 ? fx_k : (fx_loc[k] + fx_k);
-                    fx_loc[k] = fx_sum;
-                    if (last_acc0 && active) {
-                        fx_acc[idx] = fx_sum * inv_nac_tot;
-                    }
+                if (accum != 0u && active) {
+                    float fx_sum = first_acc0 ? fx_k : (fx_acc[idx] + fx_k);
+                    fx_acc[idx] = last_acc0 ? (fx_sum * inv_nac_tot) : fx_sum;
                 }
                 if (write_out_stage && n_ac == 1u && active) {
                     u_dst[idx] = u_n;
@@ -4001,7 +3994,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                         uint idx = k * M + tid;
                         float4 c0 = sb[k * 160u + 0u];
                         float4 c1 = sb[k * 160u + 32u];
-                        float T_ref_k = sb[k * 160u + 128u].x;
+                        float T_base_k = sb[k * 160u + 128u].x;
 
                         float r_cur_a = r_loc[k];
                         float T_cur_a = T_loc[k];
@@ -4009,7 +4002,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
 
                         float ap = c0.x;
                         float dp = c0.y;
-                        float p_k0 = fma(dp, T_cur_a - T_ref_k, ap);
+                        float p_k0 = fma(dp, T_cur_a - T_base_k, ap);
                         float p_k1 = simd_shuffle(p_k0, l_xp1);
 
                         float pgf_u = -(p_k1 - p_k0) * inv_dx * c0.w;
@@ -4024,12 +4017,9 @@ kernel void crm_2d_rk3_stage_fused_simd(
                         if (flush_dram && active) {
                             u_dst[idx] = u_n;
                         }
-                        if (accum != 0u) {
-                            float fx_sum = first_acc ? fx_k : (fx_loc[k] + fx_k);
-                            fx_loc[k] = fx_sum;
-                            if (last_acc && active) {
-                                fx_acc[idx] = fx_sum * inv_nac_tot;
-                            }
+                        if (accum != 0u && active) {
+                            float fx_sum = first_acc ? fx_k : (fx_acc[idx] + fx_k);
+                            fx_acc[idx] = last_acc ? (fx_sum * inv_nac_tot) : fx_sum;
                         }
 
                         float div_h_rho = (fx_k - fx_m) * inv_dx;
@@ -4060,7 +4050,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                         r_loc[k] = r_dag;
                         T_loc[k] = T_dag;
 
-                        float p_blend = fma(dp, ((1.0f - beta) * T_cur_a + beta * T_dag) - T_ref_k, ap);
+                        float p_blend = fma(dp, ((1.0f - beta) * T_cur_a + beta * T_dag) - T_base_k, ap);
                         float rtot_blend = ((1.0f - beta) * r_cur_a + beta * r_dag) * c1.w;
 
                         if (k >= 1u) {
@@ -4111,11 +4101,8 @@ kernel void crm_2d_rk3_stage_fused_simd(
                         }
                         if (accum != 0u) {
                             float fz_inc = fz_old_m + beta * dfz_cur;
-                            float fz_sum = first_acc ? fz_inc : (fz_loc[k_layer] + fz_inc);
-                            fz_loc[k_layer] = fz_sum;
-                            if (last_acc) {
-                                fz_acc[w_idx] = fz_sum * inv_nac_tot;
-                            }
+                            float fz_sum = first_acc ? fz_inc : (fz_acc[w_idx] + fz_inc);
+                            fz_acc[w_idx] = last_acc ? (fz_sum * inv_nac_tot) : fz_sum;
                         }
                     }
                     dfz_above = dfz_cur;
@@ -4148,10 +4135,447 @@ kernel void crm_2d_rk3_stage_fused_simd(
     }
 }
 
-// Zero-spill on-chip shared-memory 3-stage 2D RK3-HEVI (`nz <= 48`, `nx <= 32`, `32 % nx == 0`).
-// Places all 5 dynamic state arrays (`r, Thm, u, w, d_star`) in 30.1 KB bank-conflict-free
-// `threadgroup` / `__shared__` SRAM (fits both Apple Metal 32 KB and NVIDIA CUDA 48/164 KB SMEM)
-// with zero per-thread stack arrays (`0 B` local-memory spills on A100/H100).
+// Zero-spill on-chip shared-memory 3-stage 2D RK3-HEVI (`nz <= 48` and `nz <= 64`).
+#define AOBA_CRM_2D_RK3_SMEM_BODY(MAX_NZ) \
+    uint nz = uint(u_p0.x); \
+    uint n_col = uint(u_p0.y); \
+    uint nx_pk = uint(u_p0.z); \
+    uint nx = nx_pk & 0xFFFFu; \
+    uint n_workers_in = (nx_pk >> 16u) & 0x3FFFu; \
+    bool has_fcor = ((nx_pk >> 30u) & 1u) != 0u; \
+    uint dz_cols = uint(u_p0.w >> 18u); \
+    uint pk = uint(u_p0.w & 0x3FFFFu); \
+    uint n_sub_grp = uint(f_p1.w + 0.5f); \
+    uint M = n_col * nx; \
+    uint c_tg = 32u / nx; \
+    uint n_tg_tot = (n_col + c_tg - 1u) / c_tg; \
+    uint n_workers = (n_workers_in > 0u) ? n_workers_in : n_tg_tot; \
+    uint col_in_tg = lid / nx; \
+    uint ix = lid - col_in_tg * nx; \
+    uint mask = nx - 1u; \
+    uint lane_base = simd_lane & (~mask); \
+    ushort l_xm2 = ushort(lane_base + ((ix + nx - 2u) & mask)); \
+    ushort l_xm1 = ushort(lane_base + ((ix + nx - 1u) & mask)); \
+    ushort l_xp1 = ushort(lane_base + ((ix + 1u) & mask)); \
+    ushort l_xp2 = ushort(lane_base + ((ix + 2u) & mask)); \
+    float p_ref   = f_p0.x; \
+    float r_d     = f_p0.y; \
+    float gamma_d = f_p0.z; \
+    float inv_dx  = 1.0f / f_p0.w; \
+    float dt_dyn  = f_p1.x; \
+    float beta    = f_p1.y; \
+    float gravity = f_p1.z; \
+    float inv_nx  = 1.0f / float(nx); \
+    float inv_pref_rd = r_d / p_ref; \
+    uint n_ac2 = pk & 0x3Fu; \
+    float inv_nac_tot = 1.0f / float(n_ac2 * n_sub_grp); \
+    device float4* sb = stage_buf + (ulong(tg_id) * ulong(nz) * 160ul) + ulong(lid); \
+    float w_loc_s[MAX_NZ + 1u]; \
+    for (uint work_tg = tg_id; work_tg < n_tg_tot; work_tg += n_workers) { \
+        uint col = work_tg * c_tg + col_in_tg; \
+        bool active = (col < n_col); \
+        uint col_s = active ? col : 0u; \
+        uint tid = col_s * nx + ix; \
+        uint col_dz = (dz_cols > 1u) ? col_s : 0u; \
+        w_loc_s[0] = 0.0f; \
+        w_loc_s[nz] = 0.0f; \
+    for (uint sub = 0u; sub < n_sub_grp; ++sub) { \
+        bool first_sub = (sub == 0u); \
+        bool last_sub  = (sub + 1u == n_sub_grp); \
+        bool use_b2_as_base = ((sub & 1u) == 1u); \
+        bool write_to_b2    = ((n_sub_grp - sub) & 1u) == 0u; \
+        device const float* r_base = use_b2_as_base ? rho_b2 : (first_sub ? rho0  : rho_s); \
+        device const float* T_base = use_b2_as_base ? Thm_b2 : (first_sub ? Thm0  : Thm_s); \
+        device const float* u_base = use_b2_as_base ? u_b2   : (first_sub ? u0_in : u_s); \
+        device const float* v_base = use_b2_as_base ? v_b2   : (first_sub ? v0_in : v_s); \
+        device const float* w_base = use_b2_as_base ? w_b2   : (first_sub ? w0_in : w_s); \
+        device float* r_dst = write_to_b2 ? rho_b2 : rho_s; \
+        device float* T_dst = write_to_b2 ? Thm_b2 : Thm_s; \
+        device float* u_dst = write_to_b2 ? u_b2   : u_s; \
+        device float* v_dst = write_to_b2 ? v_b2   : v_s; \
+        device float* w_dst = write_to_b2 ? w_b2   : w_s; \
+        for (uint stg = 0u; stg < 3u; ++stg) { \
+            uint n_ac = (stg == 0u) ? ((pk >> 12u) & 0x3Fu) : ((stg == 1u) ? ((pk >> 6u) & 0x3Fu) : n_ac2); \
+            float dtau_2d = (stg == 0u) ? (dt_dyn * (1.0f / 3.0f)) : ((stg == 1u) ? (0.5f * dt_dyn) : dt_dyn); \
+            float dt_ac   = dtau_2d / float(n_ac); \
+            float bdt2    = (beta * dt_ac) * (beta * dt_ac); \
+            uint accum    = (stg == 2u) ? 1u : 0u; \
+            bool write_out_stage = (stg == 2u); \
+            device const float* v_in = (stg == 0u) ? v_base : v_dst; \
+            float r_cur = (stg == 0u) ? r_base[tid] : r_loc_s[lid]; \
+            float T_cur = (stg == 0u) ? T_base[tid] : T_loc_s[lid]; \
+            float q_cur = 1.0f + q_n_in[tid] + q_p_in[tid]; \
+            float u_cur = (stg == 0u) ? u_base[tid] : u_loc_s[lid]; \
+            float v_cur = v_in[tid]; \
+            float thm_cur = T_cur / max(r_cur, 1.0e-8f); \
+            float p_cur = p_ref * exp2(gamma_d * log2(max(T_cur * inv_pref_rd, 1.0e-7f))); \
+            float dp_cur = gamma_d * p_cur / max(T_cur, 1.0e-6f); \
+            float ap_cur = p_cur; \
+            float rtot_cur = r_cur * q_cur; \
+            float inv_dz_cur = inv_dz_c[col_dz]; \
+            float w_prev2 = 0.0f; \
+            float w_below = (stg == 0u) ? w_base[tid] : 0.0f; \
+            float w_cur   = (stg == 0u) ? w_base[M + tid] : w_loc_s[1u]; \
+            float r_prev = 0.0f, q_prev = 0.0f, u_prev = 0.0f, v_prev = 0.0f; \
+            float thm_prev = 0.0f, rtot_prev = 0.0f, dp_prev = 0.0f, inv_dz_prev = 1.0f; \
+            float w_ux_dn = 0.0f; \
+            float thw_prev_m = 0.0f; \
+            float c_prev = 0.0f; \
+            float v_new_prev = 0.0f; \
+            bool first_acc0 = first_sub; \
+            bool last_acc0  = last_sub && (n_ac == 1u); \
+            float p_blend_prev0 = 0.0f; \
+            float rtot_blend_prev0 = 0.0f; \
+            float fz_old_below0 = 0.0f; \
+            float thm_w_below0 = 0.0f; \
+            float d_prev0 = 0.0f; \
+            for (uint k = 0u; k < nz; ++k) { \
+                uint idx = k * M + tid; \
+                float r_next = 0.0f, T_next = 0.0f, q_next = 0.0f, u_next = 0.0f, v_next = 0.0f; \
+                float thm_next = 0.0f, dp_next = 0.0f, ap_next = 0.0f, rtot_next = 0.0f, inv_dz_next = 1.0f; \
+                if (k + 1u < nz) { \
+                    uint idx_n = (k + 1u) * M + tid; \
+                    r_next = (stg == 0u) ? r_base[idx_n] : r_loc_s[(k + 1u) * 32u + lid]; \
+                    T_next = (stg == 0u) ? T_base[idx_n] : T_loc_s[(k + 1u) * 32u + lid]; \
+                    q_next = 1.0f + q_n_in[idx_n] + q_p_in[idx_n]; \
+                    u_next = (stg == 0u) ? u_base[idx_n] : u_loc_s[(k + 1u) * 32u + lid]; \
+                    v_next = v_in[idx_n]; \
+                    thm_next = T_next / max(r_next, 1.0e-8f); \
+                    float p_n = p_ref * exp2(gamma_d * log2(max(T_next * inv_pref_rd, 1.0e-7f))); \
+                    dp_next = gamma_d * p_n / max(T_next, 1.0e-6f); \
+                    ap_next = p_n; \
+                    rtot_next = r_next * q_next; \
+                    inv_dz_next = inv_dz_c[(k + 1u) * dz_cols + col_dz]; \
+                } \
+                float r_xp1 = simd_shuffle(r_cur, l_xp1); \
+                float rtot_xp1 = simd_shuffle(rtot_cur, l_xp1); \
+                float rho_x_v = 0.5f * (r_cur + r_xp1); \
+                float rtot_xi = 1.0f / max(0.5f * (rtot_cur + rtot_xp1), 1.0e-8f); \
+                float th_xm1 = simd_shuffle(thm_cur, l_xm1); \
+                float th_xp1 = simd_shuffle(thm_cur, l_xp1); \
+                float th_xp2 = simd_shuffle(thm_cur, l_xp2); \
+                float sgn_u = (u_cur > 0.0f) ? 1.0f : ((u_cur < 0.0f) ? -1.0f : 0.0f); \
+                float thm_xe = ((-th_xm1 + 7.0f * thm_cur + 7.0f * th_xp1 - th_xp2) + 0.25f * sgn_u * (th_xp2 - 3.0f * th_xp1 + 3.0f * thm_cur - th_xm1)) * (1.0f / 12.0f); \
+                float u_xm2 = simd_shuffle(u_cur, l_xm2); \
+                float u_xm1 = simd_shuffle(u_cur, l_xm1); \
+                float u_xp1 = simd_shuffle(u_cur, l_xp1); \
+                float u_xp2 = simd_shuffle(u_cur, l_xp2); \
+                float v_xm2 = simd_shuffle(v_cur, l_xm2); \
+                float v_xm1 = simd_shuffle(v_cur, l_xm1); \
+                float v_xp1 = simd_shuffle(v_cur, l_xp1); \
+                float v_xp2 = simd_shuffle(v_cur, l_xp2); \
+                float u_c_left  = 0.5f * (u_cur + u_xm1); \
+                float u_c_right = 0.5f * (u_cur + u_xp1); \
+                float adv_u = -(u_c_right * (ws3_face(u_xm1, u_cur, u_xp1, u_xp2, u_c_right) - u_cur) - u_c_left * (ws3_face(u_xm2, u_xm1, u_cur, u_xp1, u_c_left) - u_cur)) * inv_dx; \
+                float adv_v = -(u_cur * (ws3_face(v_xm1, v_cur, v_xp1, v_xp2, u_cur) - v_cur) - u_xm1 * (ws3_face(v_xm2, v_xm1, v_cur, v_xp1, u_xm1) - v_cur)) * inv_dx; \
+                float w_ux_up = 0.0f; \
+                float vadv_u = 0.0f; \
+                float vadv_v = 0.0f; \
+                if (k + 1u < nz) { \
+                    float idzw_up = inv_dz_w[k * dz_cols + col_dz]; \
+                    float w_cur_xp1 = simd_shuffle(w_cur, l_xp1); \
+                    w_ux_up = 0.5f * (w_cur + w_cur_xp1); \
+                    if (w_ux_up < 0.0f) { \
+                        float lim = max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) * idzw_up); \
+                        vadv_u += (-w_ux_up / lim) * (u_next - u_cur) * idzw_up; \
+                    } \
+                    if (w_cur < 0.0f) { \
+                        float lim = max(1.0f, (-w_cur) * (dtau_2d / 0.45f) * idzw_up); \
+                        vadv_v += (-w_cur / lim) * (v_next - v_cur) * idzw_up; \
+                    } \
+                } \
+                if (k > 0u) { \
+                    float idzw_dn = inv_dz_w[(k - 1u) * dz_cols + col_dz]; \
+                    if (w_ux_dn > 0.0f) { \
+                        float lim = max(1.0f, w_ux_dn * (dtau_2d / 0.45f) * idzw_dn); \
+                        vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) * idzw_dn; \
+                    } \
+                    if (w_below > 0.0f) { \
+                        float lim = max(1.0f, w_below * (dtau_2d / 0.45f) * idzw_dn); \
+                        vadv_v += (-w_below / lim) * (v_cur - v_prev) * idzw_dn; \
+                    } \
+                } \
+                float sp = sponge_cw[k]; \
+                float damp_u = 0.0f; \
+                float damp_v = 0.0f; \
+                float um_hor = 0.0f; \
+                float vm_hor = 0.0f; \
+                if (sp > 0.0f || has_fcor) { \
+                    float usum = u_cur; \
+                    float vsum = v_cur; \
+                    if (nx > 1u)  { usum += simd_shuffle_xor(usum, ushort(1u));  vsum += simd_shuffle_xor(vsum, ushort(1u)); } \
+                    if (nx > 2u)  { usum += simd_shuffle_xor(usum, ushort(2u));  vsum += simd_shuffle_xor(vsum, ushort(2u)); } \
+                    if (nx > 4u)  { usum += simd_shuffle_xor(usum, ushort(4u));  vsum += simd_shuffle_xor(vsum, ushort(4u)); } \
+                    if (nx > 8u)  { usum += simd_shuffle_xor(usum, ushort(8u));  vsum += simd_shuffle_xor(vsum, ushort(8u)); } \
+                    if (nx > 16u) { usum += simd_shuffle_xor(usum, ushort(16u)); vsum += simd_shuffle_xor(vsum, ushort(16u)); } \
+                    um_hor = usum * inv_nx; \
+                    vm_hor = vsum * inv_nx; \
+                    if (sp > 0.0f) { \
+                        damp_u = sp * (u_cur - um_hor); \
+                        damp_v = sp * (v_cur - vm_hor); \
+                    } \
+                } \
+                float cor_u = 0.0f; \
+                float cor_v = 0.0f; \
+                if (has_fcor) { \
+                    float fcor_c = f_cor_in[col_s]; \
+                    cor_u = fcor_c * (0.5f * (v_cur + v_xp1) - vm_hor); \
+                    cor_v = -fcor_c * (0.5f * (u_xm1 + u_cur) - um_hor); \
+                } \
+                float tu_sl = adv_u + vadv_u + cor_u + du_sgs[idx] - damp_u; \
+                float tv_sl = adv_v + vadv_v + cor_v + dv_sgs[idx] - damp_v; \
+                float v_new_k = v_base[idx] + dtau_2d * tv_sl; \
+                if (k > 0u && active) { \
+                    v_dst[(k - 1u) * M + tid] = v_new_prev; \
+                } \
+                v_new_prev = v_new_k; \
+                float t_thm_k = tend_Thm[idx]; \
+                if (n_ac > 1u) { \
+                    sb[k * 160u + 0u]   = float4(ap_cur, dp_cur, rho_x_v, rtot_xi); \
+                    sb[k * 160u + 32u]  = float4(thm_xe, tu_sl, t_thm_k, q_cur); \
+                    sb[k * 160u + 128u] = float4(T_cur, 0.0f, 0.0f, 0.0f); \
+                } \
+                float r_cur_a = (stg == 0u) ? r_cur : r_base[idx]; \
+                float T_cur_a = (stg == 0u) ? T_cur : T_base[idx]; \
+                float u_old_a = (stg == 0u) ? u_cur : u_base[idx]; \
+                float p_k0 = fma(dp_cur, T_cur_a - T_cur, ap_cur); \
+                float p_k1 = simd_shuffle(p_k0, l_xp1); \
+                float pgf_u = -(p_k1 - p_k0) * inv_dx * rtot_xi; \
+                float u_n = u_old_a + dt_ac * (tu_sl + pgf_u); \
+                float fx_k = rho_x_v * (1.10f * u_n - 0.10f * u_old_a); \
+                float fx_thm_k = fx_k * thm_xe; \
+                float fx_m = simd_shuffle(fx_k, l_xm1); \
+                float fx_thm_m = simd_shuffle(fx_thm_k, l_xm1); \
+                float div_h_rho = (fx_k - fx_m) * inv_dx; \
+                float div_h_Thm = (fx_thm_k - fx_thm_m) * inv_dx; \
+                float fz_old_above0 = 0.0f; \
+                float thm_w_above0 = 0.0f; \
+                if (k + 1u < nz) { \
+                    uint idx_p = (k + 1u) * M + tid; \
+                    float rdw_ab = 0.5f * (r_cur + r_next); \
+                    float w_ab = (stg == 0u) ? w_cur : w_base[idx_p]; \
+                    fz_old_above0 = rdw_ab * w_ab; \
+                    float r_np_a = (stg == 0u) ? r_next : r_base[idx_p]; \
+                    float T_np_a = (stg == 0u) ? T_next : T_base[idx_p]; \
+                    float thm_k0 = T_cur_a / max(r_cur_a, 1.0e-8f); \
+                    float thm_kp0 = T_np_a / max(r_np_a, 1.0e-8f); \
+                    float sgn_up0 = (w_ab > 0.0f) ? 1.0f : ((w_ab < 0.0f) ? -1.0f : 0.0f); \
+                    float beta_up0 = clamp((fabs(w_ab) * dt_ac * inv_dz_w[k * dz_cols + col_dz] - 0.15f) * 4.0f, 0.0f, 1.0f); \
+                    thm_w_above0 = 0.5f * (thm_k0 + thm_kp0) - 0.5f * beta_up0 * sgn_up0 * (thm_kp0 - thm_k0); \
+                } \
+                float r_dag0 = r_cur_a - dt_ac * (div_h_rho + (fz_old_above0 - fz_old_below0) * inv_dz_cur); \
+                float T_dag0 = T_cur_a + dt_ac * (-div_h_Thm - (thm_w_above0 * fz_old_above0 - thm_w_below0 * fz_old_below0) * inv_dz_cur + t_thm_k); \
+                uint sm_kl = k * 32u + lid; \
+                r_loc_s[sm_kl] = r_dag0; \
+                T_loc_s[sm_kl] = T_dag0; \
+                u_loc_s[sm_kl] = u_n; \
+                if (accum != 0u && active) { \
+                    float fx_sum = first_acc0 ? fx_k : (fx_acc[idx] + fx_k); \
+                    fx_acc[idx] = last_acc0 ? (fx_sum * inv_nac_tot) : fx_sum; \
+                } \
+                if (write_out_stage && n_ac == 1u && active) { \
+                    u_dst[idx] = u_n; \
+                } \
+                float p_blend0 = fma(dp_cur, ((1.0f - beta) * T_cur_a + beta * T_dag0) - T_cur, ap_cur); \
+                float rtot_blend0 = ((1.0f - beta) * r_cur_a + beta * r_dag0) * q_cur; \
+                if (k >= 1u) { \
+                    uint m = k - 1u; \
+                    float u_w_right = 0.5f * (u_prev + u_cur); \
+                    float u_w_left  = simd_shuffle(u_w_right, l_xm1); \
+                    float w_int = w_below; \
+                    float w_xm2 = simd_shuffle(w_int, l_xm2); \
+                    float w_xm1 = simd_shuffle(w_int, l_xm1); \
+                    float w_xp1 = simd_shuffle(w_int, l_xp1); \
+                    float w_xp2 = simd_shuffle(w_int, l_xp2); \
+                    float adv_w_h = -(u_w_right * (ws3_face(w_xm1, w_int, w_xp1, w_xp2, u_w_right) - w_int) - u_w_left * (ws3_face(w_xm2, w_xm1, w_int, w_xp1, u_w_left) - w_int)) * inv_dx; \
+                    float dw_dz_dn = (w_int - w_prev2) * inv_dz_prev; \
+                    float dw_dz_up = (w_cur - w_int) * inv_dz_cur; \
+                    float w_pos_f = max(w_int, 0.0f); \
+                    float w_neg_f = min(w_int, 0.0f); \
+                    float lim_pf = max(1.0f, w_pos_f * (dtau_2d / 0.50f) * inv_dz_prev); \
+                    float lim_nf = max(1.0f, (-w_neg_f) * (dtau_2d / 0.50f) * inv_dz_cur); \
+                    float adv_w_v = -((w_pos_f / lim_pf) * dw_dz_dn + (w_neg_f / lim_nf) * dw_dz_up); \
+                    float tw_sl = adv_w_h + adv_w_v + dw_sgs[idx]; \
+                    float rdw = 0.5f * (r_prev + r_cur); \
+                    float rtw = 0.5f * (rtot_prev + rtot_cur); \
+                    float thw = 0.5f * (thm_prev + thm_cur); \
+                    float inv_dz_wm = inv_dz_w[m * dz_cols + col_dz]; \
+                    float rdw_over_rtw = rdw / max(rtw, 1.0e-8f); \
+                    float spw_m = sponge_cw[nz + m]; \
+                    float fac_p = bdt2 * (rdw_over_rtw * inv_dz_wm); \
+                    float fac_g = bdt2 * (0.5f * gravity * rdw_over_rtw); \
+                    float c_dn = dp_prev * inv_dz_prev; \
+                    float c_up = dp_cur * inv_dz_cur; \
+                    float diag_m = max(1.0f + dt_ac * spw_m + fac_p * thw * (c_up + c_dn) + fac_g * (q_cur * inv_dz_cur - q_prev * inv_dz_prev), 0.5f); \
+                    float dl_m = (m > 0u) ? (-fac_p * c_dn * thw_prev_m + fac_g * (q_prev * inv_dz_prev)) : 0.0f; \
+                    float du_m = (m + 1u < nz - 1u) ? (-fac_p * c_up * (0.5f * (thm_cur + thm_next)) - fac_g * (q_cur * inv_dz_cur)) : 0.0f; \
+                    float inv_den = 1.0f / max((m == 0u) ? diag_m : (diag_m - dl_m * c_prev), 1.0e-6f); \
+                    c_prev = (m + 1u < nz - 1u) ? (du_m * inv_den) : 0.0f; \
+                    thw_prev_m = thw; \
+                    if (n_ac > 1u) { \
+                        sb[m * 160u + 64u] = float4(rdw_over_rtw, rdw * tw_sl, dl_m, inv_den); \
+                    } \
+                    sb[m * 160u + 96u] = float4(rdw, thw, c_prev, inv_dz_wm); \
+                    float nh_imb0 = (p_blend0 - p_blend_prev0) * inv_dz_wm + 0.5f * (rtot_blend0 + rtot_blend_prev0) * gravity; \
+                    float rhs_m0 = dt_ac * (rdw * tw_sl - rdw_over_rtw * nh_imb0 - spw_m * fz_old_below0); \
+                    d_prev0 = (m == 0u) ? (rhs_m0 * inv_den) : ((rhs_m0 - dl_m * d_prev0) * inv_den); \
+                    d_star_s[m * 32u + lid] = d_prev0; \
+                } \
+                p_blend_prev0 = p_blend0; \
+                rtot_blend_prev0 = rtot_blend0; \
+                fz_old_below0 = fz_old_above0; \
+                thm_w_below0 = thm_w_above0; \
+                r_prev = r_cur; q_prev = q_cur; u_prev = u_cur; v_prev = v_cur; \
+                thm_prev = thm_cur; rtot_prev = rtot_cur; dp_prev = dp_cur; inv_dz_prev = inv_dz_cur; \
+                w_ux_dn = w_ux_up; \
+                r_cur = r_next; T_cur = T_next; q_cur = q_next; u_cur = u_next; v_cur = v_next; \
+                thm_cur = thm_next; dp_cur = dp_next; ap_cur = ap_next; rtot_cur = rtot_next; inv_dz_cur = inv_dz_next; \
+                w_prev2 = w_below; \
+                w_below = w_cur; \
+                w_cur = (k + 2u <= nz) ? ((stg == 0u) ? w_base[(k + 2u) * M + tid] : ((k + 2u < nz) ? w_loc_s[k + 2u] : 0.0f)) : 0.0f; \
+            } \
+            if (active) { \
+                v_dst[(nz - 1u) * M + tid] = v_new_prev; \
+            } \
+            for (uint ac = 0u; ac < n_ac; ++ac) { \
+                bool first_ac = (ac == 0u); \
+                bool last_ac  = (ac + 1u == n_ac); \
+                bool first_acc = first_sub && first_ac; \
+                bool last_acc  = last_sub && last_ac; \
+                bool flush_dram = write_out_stage && last_ac; \
+                if (ac > 0u) { \
+                    float p_blend_prev = 0.0f; \
+                    float rtot_blend_prev = 0.0f; \
+                    float fz_old_below = 0.0f; \
+                    float thm_w_below = 0.0f; \
+                    float inv_dz_w_below = 0.0f; \
+                    float d_prev = 0.0f; \
+                    for (uint k = 0u; k < nz; ++k) { \
+                        uint idx = k * M + tid; \
+                        uint sm_kl = k * 32u + lid; \
+                        float4 c0 = sb[k * 160u + 0u]; \
+                        float4 c1 = sb[k * 160u + 32u]; \
+                        float T_base_k = sb[k * 160u + 128u].x; \
+                        float r_cur_a = r_loc_s[sm_kl]; \
+                        float T_cur_a = T_loc_s[sm_kl]; \
+                        float u_old   = u_loc_s[sm_kl]; \
+                        float ap = c0.x; \
+                        float dp = c0.y; \
+                        float p_k0 = fma(dp, T_cur_a - T_base_k, ap); \
+                        float p_k1 = simd_shuffle(p_k0, l_xp1); \
+                        float pgf_u = -(p_k1 - p_k0) * inv_dx * c0.w; \
+                        float u_n = u_old + dt_ac * (c1.y + pgf_u); \
+                        float fx_k = c0.z * (1.10f * u_n - 0.10f * u_old); \
+                        float fx_thm_k = fx_k * c1.x; \
+                        float fx_m = simd_shuffle(fx_k, l_xm1); \
+                        float fx_thm_m = simd_shuffle(fx_thm_k, l_xm1); \
+                        u_loc_s[sm_kl] = u_n; \
+                        if (flush_dram && active) { \
+                            u_dst[idx] = u_n; \
+                        } \
+                        if (accum != 0u && active) { \
+                            float fx_sum = first_acc ? fx_k : (fx_acc[idx] + fx_k); \
+                            fx_acc[idx] = last_acc ? (fx_sum * inv_nac_tot) : fx_sum; \
+                        } \
+                        float div_h_rho = (fx_k - fx_m) * inv_dx; \
+                        float div_h_Thm = (fx_thm_k - fx_thm_m) * inv_dx; \
+                        float fz_old_above = 0.0f; \
+                        float thm_w_above = 0.0f; \
+                        float inv_dz_w_ab = 0.0f; \
+                        if (k + 1u < nz) { \
+                            float4 w1_ab = sb[k * 160u + 96u]; \
+                            float w_ab = w_loc_s[k + 1u]; \
+                            fz_old_above = w1_ab.x * w_ab; \
+                            inv_dz_w_ab = w1_ab.w; \
+                            float thm_k = T_cur_a / max(r_cur_a, 1.0e-8f); \
+                            float thm_kp = T_loc_s[(k + 1u) * 32u + lid] / max(r_loc_s[(k + 1u) * 32u + lid], 1.0e-8f); \
+                            float sgn_up = (w_ab > 0.0f) ? 1.0f : ((w_ab < 0.0f) ? -1.0f : 0.0f); \
+                            float beta_up = clamp((fabs(w_ab) * dt_ac * inv_dz_w_ab - 0.15f) * 4.0f, 0.0f, 1.0f); \
+                            thm_w_above = 0.5f * (thm_k + thm_kp) - 0.5f * beta_up * sgn_up * (thm_kp - thm_k); \
+                        } \
+                        float inv_dz_k = inv_dz_c[k * dz_cols + col_dz]; \
+                        float r_dag = r_cur_a - dt_ac * (div_h_rho + (fz_old_above - fz_old_below) * inv_dz_k); \
+                        float T_dag = T_cur_a + dt_ac * (-div_h_Thm - (thm_w_above * fz_old_above - thm_w_below * fz_old_below) * inv_dz_k + c1.z); \
+                        r_loc_s[sm_kl] = r_dag; \
+                        T_loc_s[sm_kl] = T_dag; \
+                        float p_blend = fma(dp, ((1.0f - beta) * T_cur_a + beta * T_dag) - T_base_k, ap); \
+                        float rtot_blend = ((1.0f - beta) * r_cur_a + beta * r_dag) * c1.w; \
+                        if (k >= 1u) { \
+                            uint um = k - 1u; \
+                            float4 w0_m = sb[um * 160u + 64u]; \
+                            float nh_imb = (p_blend - p_blend_prev) * inv_dz_w_below + 0.5f * (rtot_blend + rtot_blend_prev) * gravity; \
+                            float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_cw[nz + um] * fz_old_below); \
+                            float inv_den = w0_m.w; \
+                            d_prev = (um == 0u) ? (rhs_m * inv_den) : ((rhs_m - w0_m.z * d_prev) * inv_den); \
+                            d_star_s[um * 32u + lid] = d_prev; \
+                        } \
+                        p_blend_prev = p_blend; \
+                        rtot_blend_prev = rtot_blend; \
+                        fz_old_below = fz_old_above; \
+                        thm_w_below = thm_w_above; \
+                        inv_dz_w_below = inv_dz_w_ab; \
+                    } \
+                } \
+                float dfz_above = 0.0f; \
+                float thm_w_above = 0.0f; \
+                for (int m = int(nz) - 2; m >= 0; --m) { \
+                    uint um = uint(m); \
+                    uint k_layer = um + 1u; \
+                    uint sm_kl = k_layer * 32u + lid; \
+                    uint w_idx = k_layer * M + tid; \
+                    float4 w1_m = sb[um * 160u + 96u]; \
+                    float dfz_cur = (m == int(nz) - 2) ? d_star_s[um * 32u + lid] : (d_star_s[um * 32u + lid] - w1_m.z * dfz_above); \
+                    float rdw_m = w1_m.x; \
+                    float w_old_m = first_ac ? w_base[w_idx] : w_loc_s[k_layer]; \
+                    float fz_old_m = rdw_m * w_old_m; \
+                    float fz_new_m = fz_old_m + dfz_cur; \
+                    float w_new = fz_new_m / max(rdw_m, 1.0e-8f); \
+                    float thm_w_m = w1_m.y; \
+                    float inv_dz_l = inv_dz_c[k_layer * dz_cols + col_dz]; \
+                    float r_nl = max(r_loc_s[sm_kl] - beta * dt_ac * (dfz_above - dfz_cur) * inv_dz_l, 1.0e-8f); \
+                    float T_nl = T_loc_s[sm_kl] - beta * dt_ac * (thm_w_above * dfz_above - thm_w_m * dfz_cur) * inv_dz_l; \
+                    r_loc_s[sm_kl] = r_nl; \
+                    T_loc_s[sm_kl] = T_nl; \
+                    w_loc_s[k_layer] = w_new; \
+                    if (active) { \
+                        if (flush_dram) { \
+                            w_dst[w_idx] = w_new; \
+                            r_dst[w_idx] = r_nl; \
+                            T_dst[w_idx] = T_nl; \
+                        } \
+                        if (accum != 0u) { \
+                            float fz_inc = fz_old_m + beta * dfz_cur; \
+                            float fz_sum = first_acc ? fz_inc : (fz_acc[w_idx] + fz_inc); \
+                            fz_acc[w_idx] = last_acc ? (fz_sum * inv_nac_tot) : fz_sum; \
+                        } \
+                    } \
+                    dfz_above = dfz_cur; \
+                    thm_w_above = thm_w_m; \
+                } \
+                float inv_dz_0 = inv_dz_c[col_dz]; \
+                float r_n0 = max(r_loc_s[lid] - beta * dt_ac * dfz_above * inv_dz_0, 1.0e-8f); \
+                float T_n0 = T_loc_s[lid] - beta * dt_ac * (thm_w_above * dfz_above) * inv_dz_0; \
+                r_loc_s[lid] = r_n0; \
+                T_loc_s[lid] = T_n0; \
+                w_loc_s[0u] = 0.0f; \
+                w_loc_s[nz] = 0.0f; \
+                if (active) { \
+                    if (flush_dram) { \
+                        w_dst[tid] = 0.0f; \
+                        w_dst[nz * M + tid] = 0.0f; \
+                        r_dst[tid] = r_n0; \
+                        T_dst[tid] = T_n0; \
+                    } \
+                    if (accum != 0u && last_acc) { \
+                        fz_acc[tid] = 0.0f; \
+                        fz_acc[nz * M + tid] = 0.0f; \
+                    } \
+                } \
+            } \
+        } \
+    } \
+    }
+
 kernel void crm_2d_rk3_smem_simd(
     device const float* rho0       [[buffer(0)]],
     device const float* Thm0       [[buffer(1)]],
@@ -4188,537 +4612,54 @@ kernel void crm_2d_rk3_smem_simd(
     uint tg_id                     [[threadgroup_position_in_grid]],
     uint simd_lane                 [[thread_index_in_simdgroup]])
 {
-    uint nz = uint(u_p0.x);
-    uint n_col = uint(u_p0.y);
-    uint nx_pk = uint(u_p0.z);
-    uint nx = nx_pk & 0xFFFFu;
-    uint n_workers_in = (nx_pk >> 16u) & 0x3FFFu;
-    bool has_fcor = ((nx_pk >> 30u) & 1u) != 0u;
-    uint dz_cols = uint(u_p0.w >> 18u);
-    uint pk = uint(u_p0.w & 0x3FFFFu);
-    uint n_sub_grp = uint(f_p1.w + 0.5f);
+    threadgroup float d_star_s[48u * 32u];
+    threadgroup float r_loc_s[48u * 32u];
+    threadgroup float T_loc_s[48u * 32u];
+    threadgroup float u_loc_s[48u * 32u];
+    AOBA_CRM_2D_RK3_SMEM_BODY(48u)
+}
 
-    uint M = n_col * nx;
-    uint c_tg = 32u / nx;
-    uint n_tg_tot = (n_col + c_tg - 1u) / c_tg;
-    uint n_workers = (n_workers_in > 0u) ? n_workers_in : n_tg_tot;
-    uint col_in_tg = lid / nx;
-    uint ix = lid - col_in_tg * nx;
-
-    uint mask = nx - 1u;
-    uint lane_base = simd_lane & (~mask);
-    ushort l_xm2 = ushort(lane_base + ((ix + nx - 2u) & mask));
-    ushort l_xm1 = ushort(lane_base + ((ix + nx - 1u) & mask));
-    ushort l_xp1 = ushort(lane_base + ((ix + 1u) & mask));
-    ushort l_xp2 = ushort(lane_base + ((ix + 2u) & mask));
-
-    float p_ref   = f_p0.x;
-    float r_d     = f_p0.y;
-    float gamma_d = f_p0.z;
-    float inv_dx  = 1.0f / f_p0.w;
-    float dt_dyn  = f_p1.x;
-    float beta    = f_p1.y;
-    float gravity = f_p1.z;
-    float inv_nx  = 1.0f / float(nx);
-    float inv_pref_rd = r_d / p_ref;
-    uint n_ac2 = pk & 0x3Fu;
-    float inv_nac_tot = 1.0f / float(n_ac2 * n_sub_grp);
-
-    device float4* sb = stage_buf + (ulong(tg_id) * ulong(nz) * 160ul) + ulong(lid);
-    // 24.0 KB bank-conflict-free warp-private shared SRAM (lid = 0..31 hits banks 0..31):
-    // fits 6 CTAs/SM inside A100/H100's 164 KB carveout (1 full wave for 641 warps across 108 SMs,
-    // eliminating the wave-2 tail!), while tiny 196 B `w_loc_s` stays 100% L1-cached.
-    threadgroup float d_star_s[48 * 32];
-    threadgroup float r_loc_s[48 * 32];
-    threadgroup float T_loc_s[48 * 32];
-    threadgroup float u_loc_s[48 * 32];
-    float w_loc_s[49];
-#define SM_D(kk) (d_star_s[(kk) * 32u + lid])
-#define SM_R(kk) (r_loc_s[(kk) * 32u + lid])
-#define SM_T(kk) (T_loc_s[(kk) * 32u + lid])
-#define SM_U(kk) (u_loc_s[(kk) * 32u + lid])
-#define SM_W(kk) (w_loc_s[(kk)])
-
-    for (uint work_tg = tg_id; work_tg < n_tg_tot; work_tg += n_workers) {
-        uint col = work_tg * c_tg + col_in_tg;
-        bool active = (col < n_col);
-        uint col_s = active ? col : 0u;
-        uint tid = col_s * nx + ix;
-        uint col_dz = (dz_cols > 1u) ? col_s : 0u;
-        SM_W(0u) = 0.0f;
-        SM_W(nz) = 0.0f;
-
-    for (uint sub = 0u; sub < n_sub_grp; ++sub) {
-        bool first_sub = (sub == 0u);
-        bool last_sub  = (sub + 1u == n_sub_grp);
-        bool use_b2_as_base = ((sub & 1u) == 1u);
-        bool write_to_b2    = ((n_sub_grp - sub) & 1u) == 0u;
-
-        device const float* r_base = use_b2_as_base ? rho_b2 : (first_sub ? rho0  : rho_s);
-        device const float* T_base = use_b2_as_base ? Thm_b2 : (first_sub ? Thm0  : Thm_s);
-        device const float* u_base = use_b2_as_base ? u_b2   : (first_sub ? u0_in : u_s);
-        device const float* v_base = use_b2_as_base ? v_b2   : (first_sub ? v0_in : v_s);
-        device const float* w_base = use_b2_as_base ? w_b2   : (first_sub ? w0_in : w_s);
-
-        device float* r_dst = write_to_b2 ? rho_b2 : rho_s;
-        device float* T_dst = write_to_b2 ? Thm_b2 : Thm_s;
-        device float* u_dst = write_to_b2 ? u_b2   : u_s;
-        device float* v_dst = write_to_b2 ? v_b2   : v_s;
-        device float* w_dst = write_to_b2 ? w_b2   : w_s;
-
-        for (uint stg = 0u; stg < 3u; ++stg) {
-            uint n_ac = (stg == 0u) ? ((pk >> 12u) & 0x3Fu) : ((stg == 1u) ? ((pk >> 6u) & 0x3Fu) : n_ac2);
-            float dtau_2d = (stg == 0u) ? (dt_dyn * (1.0f / 3.0f)) : ((stg == 1u) ? (0.5f * dt_dyn) : dt_dyn);
-            float dt_ac   = dtau_2d / float(n_ac);
-            float bdt2    = (beta * dt_ac) * (beta * dt_ac);
-            uint accum    = (stg == 2u) ? 1u : 0u;
-            bool write_out_stage = (stg == 2u);
-
-            device const float* v_in = (stg == 0u) ? v_base : v_dst;
-
-            float r_cur = (stg == 0u) ? r_base[tid] : SM_R(0u);
-            float T_cur = (stg == 0u) ? T_base[tid] : SM_T(0u);
-            float q_cur = 1.0f + q_n_in[tid] + q_p_in[tid];
-            float u_cur = (stg == 0u) ? u_base[tid] : SM_U(0u);
-            float v_cur = v_in[tid];
-            float thm_cur = T_cur / max(r_cur, 1.0e-8f);
-            float p_cur = p_ref * exp2(gamma_d * log2(max(T_cur * inv_pref_rd, 1.0e-7f)));
-            float dp_cur = gamma_d * p_cur / max(T_cur, 1.0e-6f);
-            float ap_cur = p_cur;
-            float rtot_cur = r_cur * q_cur;
-            float inv_dz_cur = inv_dz_c[col_dz];
-
-            float w_prev2 = 0.0f;
-            float w_below = (stg == 0u) ? w_base[tid] : 0.0f;
-            float w_cur   = (stg == 0u) ? w_base[M + tid] : SM_W(1u);
-
-            float r_prev = 0.0f, q_prev = 0.0f, u_prev = 0.0f, v_prev = 0.0f;
-            float thm_prev = 0.0f, rtot_prev = 0.0f, dp_prev = 0.0f, inv_dz_prev = 1.0f;
-            float w_ux_dn = 0.0f;
-            float thw_prev_m = 0.0f;
-            float c_prev = 0.0f;
-            float v_new_prev = 0.0f;
-
-            bool first_acc0 = first_sub;
-            bool last_acc0  = last_sub && (n_ac == 1u);
-            float p_blend_prev0 = 0.0f;
-            float rtot_blend_prev0 = 0.0f;
-            float fz_old_below0 = 0.0f;
-            float thm_w_below0 = 0.0f;
-            float d_prev0 = 0.0f;
-
-            for (uint k = 0u; k < nz; ++k) {
-                uint idx = k * M + tid;
-                float r_next = 0.0f, T_next = 0.0f, q_next = 0.0f, u_next = 0.0f, v_next = 0.0f;
-                float thm_next = 0.0f, dp_next = 0.0f, ap_next = 0.0f, rtot_next = 0.0f, inv_dz_next = 1.0f;
-                if (k + 1u < nz) {
-                    uint idx_n = (k + 1u) * M + tid;
-                    r_next = (stg == 0u) ? r_base[idx_n] : SM_R(k + 1u);
-                    T_next = (stg == 0u) ? T_base[idx_n] : SM_T(k + 1u);
-                    q_next = 1.0f + q_n_in[idx_n] + q_p_in[idx_n];
-                    u_next = (stg == 0u) ? u_base[idx_n] : SM_U(k + 1u);
-                    v_next = v_in[idx_n];
-                    thm_next = T_next / max(r_next, 1.0e-8f);
-                    float p_n = p_ref * exp2(gamma_d * log2(max(T_next * inv_pref_rd, 1.0e-7f)));
-                    dp_next = gamma_d * p_n / max(T_next, 1.0e-6f);
-                    ap_next = p_n;
-                    rtot_next = r_next * q_next;
-                    inv_dz_next = inv_dz_c[(k + 1u) * dz_cols + col_dz];
-                }
-
-                float r_xp1 = simd_shuffle(r_cur, l_xp1);
-                float rtot_xp1 = simd_shuffle(rtot_cur, l_xp1);
-                float rho_x_v = 0.5f * (r_cur + r_xp1);
-                float rtot_xi = 1.0f / max(0.5f * (rtot_cur + rtot_xp1), 1.0e-8f);
-
-                float th_xm1 = simd_shuffle(thm_cur, l_xm1);
-                float th_xp1 = simd_shuffle(thm_cur, l_xp1);
-                float th_xp2 = simd_shuffle(thm_cur, l_xp2);
-                float sgn_u = (u_cur > 0.0f) ? 1.0f : ((u_cur < 0.0f) ? -1.0f : 0.0f);
-                float thm_xe = (
-                    (-th_xm1 + 7.0f * thm_cur + 7.0f * th_xp1 - th_xp2)
-                    + 0.25f * sgn_u * (th_xp2 - 3.0f * th_xp1 + 3.0f * thm_cur - th_xm1)
-                ) * (1.0f / 12.0f);
-
-                float u_xm2 = simd_shuffle(u_cur, l_xm2);
-                float u_xm1 = simd_shuffle(u_cur, l_xm1);
-                float u_xp1 = simd_shuffle(u_cur, l_xp1);
-                float u_xp2 = simd_shuffle(u_cur, l_xp2);
-                float v_xm2 = simd_shuffle(v_cur, l_xm2);
-                float v_xm1 = simd_shuffle(v_cur, l_xm1);
-                float v_xp1 = simd_shuffle(v_cur, l_xp1);
-                float v_xp2 = simd_shuffle(v_cur, l_xp2);
-
-                float u_c_left  = 0.5f * (u_cur + u_xm1);
-                float u_c_right = 0.5f * (u_cur + u_xp1);
-                float adv_u = -(
-                    u_c_right * (ws3_face(u_xm1, u_cur, u_xp1, u_xp2, u_c_right) - u_cur)
-                    - u_c_left * (ws3_face(u_xm2, u_xm1, u_cur, u_xp1, u_c_left) - u_cur)
-                ) * inv_dx;
-                float adv_v = -(
-                    u_cur * (ws3_face(v_xm1, v_cur, v_xp1, v_xp2, u_cur) - v_cur)
-                    - u_xm1 * (ws3_face(v_xm2, v_xm1, v_cur, v_xp1, u_xm1) - v_cur)
-                ) * inv_dx;
-
-                float w_ux_up = 0.0f;
-                float vadv_u = 0.0f;
-                float vadv_v = 0.0f;
-                if (k + 1u < nz) {
-                    float idzw_up = inv_dz_w[k * dz_cols + col_dz];
-                    float w_cur_xp1 = simd_shuffle(w_cur, l_xp1);
-                    w_ux_up = 0.5f * (w_cur + w_cur_xp1);
-                    if (w_ux_up < 0.0f) {
-                        float lim = max(1.0f, (-w_ux_up) * (dtau_2d / 0.45f) * idzw_up);
-                        vadv_u += (-w_ux_up / lim) * (u_next - u_cur) * idzw_up;
-                    }
-                    if (w_cur < 0.0f) {
-                        float lim = max(1.0f, (-w_cur) * (dtau_2d / 0.45f) * idzw_up);
-                        vadv_v += (-w_cur / lim) * (v_next - v_cur) * idzw_up;
-                    }
-                }
-                if (k > 0u) {
-                    float idzw_dn = inv_dz_w[(k - 1u) * dz_cols + col_dz];
-                    if (w_ux_dn > 0.0f) {
-                        float lim = max(1.0f, w_ux_dn * (dtau_2d / 0.45f) * idzw_dn);
-                        vadv_u += (-w_ux_dn / lim) * (u_cur - u_prev) * idzw_dn;
-                    }
-                    if (w_below > 0.0f) {
-                        float lim = max(1.0f, w_below * (dtau_2d / 0.45f) * idzw_dn);
-                        vadv_v += (-w_below / lim) * (v_cur - v_prev) * idzw_dn;
-                    }
-                }
-
-                float sp = sponge_cw[k];
-                float damp_u = 0.0f;
-                float damp_v = 0.0f;
-                float um_hor = 0.0f;
-                float vm_hor = 0.0f;
-                if (sp > 0.0f || has_fcor) {
-                    float usum = u_cur;
-                    float vsum = v_cur;
-                    for (uint s = 1u; s < nx; s <<= 1u) {
-                        usum += simd_shuffle_xor(usum, ushort(s));
-                        vsum += simd_shuffle_xor(vsum, ushort(s));
-                    }
-                    um_hor = usum * inv_nx;
-                    vm_hor = vsum * inv_nx;
-                    if (sp > 0.0f) {
-                        damp_u = sp * (u_cur - um_hor);
-                        damp_v = sp * (v_cur - vm_hor);
-                    }
-                }
-
-                float cor_u = 0.0f;
-                float cor_v = 0.0f;
-                if (has_fcor) {
-                    float fcor_c = f_cor_in[col_s];
-                    cor_u = fcor_c * (0.5f * (v_cur + v_xp1) - vm_hor);
-                    cor_v = -fcor_c * (0.5f * (u_xm1 + u_cur) - um_hor);
-                }
-                float tu_sl = adv_u + vadv_u + cor_u + du_sgs[idx] - damp_u;
-                float tv_sl = adv_v + vadv_v + cor_v + dv_sgs[idx] - damp_v;
-                float v_new_k = v_base[idx] + dtau_2d * tv_sl;
-                if (k > 0u && active) {
-                    v_dst[(k - 1u) * M + tid] = v_new_prev;
-                }
-                v_new_prev = v_new_k;
-
-                float t_thm_k = tend_Thm[idx];
-                if (n_ac > 1u) {
-                    sb[k * 160u + 0u]   = float4(ap_cur, dp_cur, rho_x_v, rtot_xi);
-                    sb[k * 160u + 32u]  = float4(thm_xe, tu_sl, t_thm_k, q_cur);
-                    sb[k * 160u + 128u] = float4(T_cur, 0.0f, 0.0f, 0.0f);
-                }
-
-                float r_cur_a = (stg == 0u) ? r_cur : r_base[idx];
-                float T_cur_a = (stg == 0u) ? T_cur : T_base[idx];
-                float u_old_a = (stg == 0u) ? u_cur : u_base[idx];
-                float p_k0 = fma(dp_cur, T_cur_a - T_cur, ap_cur);
-                float p_k1 = simd_shuffle(p_k0, l_xp1);
-                float pgf_u = -(p_k1 - p_k0) * inv_dx * rtot_xi;
-                float u_n = u_old_a + dt_ac * (tu_sl + pgf_u);
-                float fx_k = rho_x_v * (1.10f * u_n - 0.10f * u_old_a);
-                float fx_thm_k = fx_k * thm_xe;
-                float fx_m = simd_shuffle(fx_k, l_xm1);
-                float fx_thm_m = simd_shuffle(fx_thm_k, l_xm1);
-                float div_h_rho = (fx_k - fx_m) * inv_dx;
-                float div_h_Thm = (fx_thm_k - fx_thm_m) * inv_dx;
-
-                float fz_old_above0 = 0.0f;
-                float thm_w_above0 = 0.0f;
-                if (k + 1u < nz) {
-                    uint idx_p = (k + 1u) * M + tid;
-                    float rdw_ab = 0.5f * (r_cur + r_next);
-                    float w_ab = (stg == 0u) ? w_cur : w_base[idx_p];
-                    fz_old_above0 = rdw_ab * w_ab;
-                    float r_np_a = (stg == 0u) ? r_next : r_base[idx_p];
-                    float T_np_a = (stg == 0u) ? T_next : T_base[idx_p];
-                    float thm_k0 = T_cur_a / max(r_cur_a, 1.0e-8f);
-                    float thm_kp0 = T_np_a / max(r_np_a, 1.0e-8f);
-                    float sgn_up0 = (w_ab > 0.0f) ? 1.0f : ((w_ab < 0.0f) ? -1.0f : 0.0f);
-                    float beta_up0 = clamp((fabs(w_ab) * dt_ac * inv_dz_w[k * dz_cols + col_dz] - 0.15f) * 4.0f, 0.0f, 1.0f);
-                    thm_w_above0 = 0.5f * (thm_k0 + thm_kp0) - 0.5f * beta_up0 * sgn_up0 * (thm_kp0 - thm_k0);
-                }
-                float r_dag0 = r_cur_a - dt_ac * (div_h_rho + (fz_old_above0 - fz_old_below0) * inv_dz_cur);
-                float T_dag0 = T_cur_a + dt_ac * (
-                    -div_h_Thm
-                    - (thm_w_above0 * fz_old_above0 - thm_w_below0 * fz_old_below0) * inv_dz_cur
-                    + t_thm_k
-                );
-                SM_R(k) = r_dag0;
-                SM_T(k) = T_dag0;
-                SM_U(k) = u_n;
-                if (accum != 0u && active) {
-                    float fx_sum = first_acc0 ? fx_k : (fx_acc[idx] + fx_k);
-                    fx_acc[idx] = last_acc0 ? (fx_sum * inv_nac_tot) : fx_sum;
-                }
-                if (write_out_stage && n_ac == 1u && active) {
-                    u_dst[idx] = u_n;
-                }
-                float p_blend0 = fma(dp_cur, ((1.0f - beta) * T_cur_a + beta * T_dag0) - T_cur, ap_cur);
-                float rtot_blend0 = ((1.0f - beta) * r_cur_a + beta * r_dag0) * q_cur;
-
-                if (k >= 1u) {
-                    uint m = k - 1u;
-                    float u_w_right = 0.5f * (u_prev + u_cur);
-                    float u_w_left  = simd_shuffle(u_w_right, l_xm1);
-
-                    float w_int = w_below;
-                    float w_xm2 = simd_shuffle(w_int, l_xm2);
-                    float w_xm1 = simd_shuffle(w_int, l_xm1);
-                    float w_xp1 = simd_shuffle(w_int, l_xp1);
-                    float w_xp2 = simd_shuffle(w_int, l_xp2);
-                    float adv_w_h = -(
-                        u_w_right * (ws3_face(w_xm1, w_int, w_xp1, w_xp2, u_w_right) - w_int)
-                        - u_w_left * (ws3_face(w_xm2, w_xm1, w_int, w_xp1, u_w_left) - w_int)
-                    ) * inv_dx;
-
-                    float dw_dz_dn = (w_int - w_prev2) * inv_dz_prev;
-                    float dw_dz_up = (w_cur - w_int) * inv_dz_cur;
-                    float w_pos_f = max(w_int, 0.0f);
-                    float w_neg_f = min(w_int, 0.0f);
-                    float lim_pf = max(1.0f, w_pos_f * (dtau_2d / 0.50f) * inv_dz_prev);
-                    float lim_nf = max(1.0f, (-w_neg_f) * (dtau_2d / 0.50f) * inv_dz_cur);
-                    float adv_w_v = -((w_pos_f / lim_pf) * dw_dz_dn + (w_neg_f / lim_nf) * dw_dz_up);
-                    float tw_sl = adv_w_h + adv_w_v + dw_sgs[idx];
-
-                    float rdw = 0.5f * (r_prev + r_cur);
-                    float rtw = 0.5f * (rtot_prev + rtot_cur);
-                    float thw = 0.5f * (thm_prev + thm_cur);
-                    float inv_dz_wm = inv_dz_w[m * dz_cols + col_dz];
-                    float rdw_over_rtw = rdw / max(rtw, 1.0e-8f);
-                    float spw_m = sponge_cw[nz + m];
-
-                    float fac_p = bdt2 * (rdw_over_rtw * inv_dz_wm);
-                    float fac_g = bdt2 * (0.5f * gravity * rdw_over_rtw);
-                    float c_dn = dp_prev * inv_dz_prev;
-                    float c_up = dp_cur * inv_dz_cur;
-
-                    float diag_m = max(
-                        1.0f + dt_ac * spw_m + fac_p * thw * (c_up + c_dn) + fac_g * (q_cur * inv_dz_cur - q_prev * inv_dz_prev),
-                        0.5f
-                    );
-                    float dl_m = (m > 0u) ? (-fac_p * c_dn * thw_prev_m + fac_g * (q_prev * inv_dz_prev)) : 0.0f;
-                    float du_m = (m + 1u < nz - 1u)
-                        ? (-fac_p * c_up * (0.5f * (thm_cur + thm_next)) - fac_g * (q_cur * inv_dz_cur))
-                        : 0.0f;
-
-                    float inv_den = 1.0f / max((m == 0u) ? diag_m : (diag_m - dl_m * c_prev), 1.0e-6f);
-                    c_prev = (m + 1u < nz - 1u) ? (du_m * inv_den) : 0.0f;
-                    thw_prev_m = thw;
-
-                    if (n_ac > 1u) {
-                        sb[m * 160u + 64u] = float4(rdw_over_rtw, rdw * tw_sl, dl_m, inv_den);
-                    }
-                    sb[m * 160u + 96u] = float4(rdw, thw, c_prev, inv_dz_wm);
-
-                    float nh_imb0 = (p_blend0 - p_blend_prev0) * inv_dz_wm + 0.5f * (rtot_blend0 + rtot_blend_prev0) * gravity;
-                    float rhs_m0 = dt_ac * (rdw * tw_sl - rdw_over_rtw * nh_imb0 - spw_m * fz_old_below0);
-                    d_prev0 = (m == 0u) ? (rhs_m0 * inv_den) : ((rhs_m0 - dl_m * d_prev0) * inv_den);
-                    SM_D(m) = d_prev0;
-                }
-
-                p_blend_prev0 = p_blend0;
-                rtot_blend_prev0 = rtot_blend0;
-                fz_old_below0 = fz_old_above0;
-                thm_w_below0 = thm_w_above0;
-
-                r_prev = r_cur; q_prev = q_cur; u_prev = u_cur; v_prev = v_cur;
-                thm_prev = thm_cur; rtot_prev = rtot_cur; dp_prev = dp_cur; inv_dz_prev = inv_dz_cur;
-                w_ux_dn = w_ux_up;
-
-                r_cur = r_next; T_cur = T_next; q_cur = q_next; u_cur = u_next; v_cur = v_next;
-                thm_cur = thm_next; dp_cur = dp_next; ap_cur = ap_next; rtot_cur = rtot_next; inv_dz_cur = inv_dz_next;
-                w_prev2 = w_below;
-                w_below = w_cur;
-                w_cur = (k + 2u <= nz)
-                    ? ((stg == 0u) ? w_base[(k + 2u) * M + tid] : ((k + 2u < nz) ? SM_W(k + 2u) : 0.0f))
-                    : 0.0f;
-            }
-            if (active) {
-                v_dst[(nz - 1u) * M + tid] = v_new_prev;
-            }
-
-            for (uint ac = 0u; ac < n_ac; ++ac) {
-                bool first_ac = (ac == 0u);
-                bool last_ac  = (ac + 1u == n_ac);
-                bool first_acc = first_sub && first_ac;
-                bool last_acc  = last_sub && last_ac;
-                bool flush_dram = write_out_stage && last_ac;
-
-                if (ac > 0u) {
-                    float p_blend_prev = 0.0f;
-                    float rtot_blend_prev = 0.0f;
-                    float fz_old_below = 0.0f;
-                    float thm_w_below = 0.0f;
-                    float inv_dz_w_below = 0.0f;
-                    float d_prev = 0.0f;
-
-                    for (uint k = 0u; k < nz; ++k) {
-                        uint idx = k * M + tid;
-                        float4 c0 = sb[k * 160u + 0u];
-                        float4 c1 = sb[k * 160u + 32u];
-                        float T_ref_k = sb[k * 160u + 128u].x;
-
-                        float r_cur_a = SM_R(k);
-                        float T_cur_a = SM_T(k);
-                        float u_old   = SM_U(k);
-
-                        float ap = c0.x;
-                        float dp = c0.y;
-                        float p_k0 = fma(dp, T_cur_a - T_ref_k, ap);
-                        float p_k1 = simd_shuffle(p_k0, l_xp1);
-
-                        float pgf_u = -(p_k1 - p_k0) * inv_dx * c0.w;
-                        float u_n = u_old + dt_ac * (c1.y + pgf_u);
-                        float fx_k = c0.z * (1.10f * u_n - 0.10f * u_old);
-                        float fx_thm_k = fx_k * c1.x;
-
-                        float fx_m = simd_shuffle(fx_k, l_xm1);
-                        float fx_thm_m = simd_shuffle(fx_thm_k, l_xm1);
-
-                        SM_U(k) = u_n;
-                        if (flush_dram && active) {
-                            u_dst[idx] = u_n;
-                        }
-                        if (accum != 0u && active) {
-                            float fx_sum = first_acc ? fx_k : (fx_acc[idx] + fx_k);
-                            fx_acc[idx] = last_acc ? (fx_sum * inv_nac_tot) : fx_sum;
-                        }
-
-                        float div_h_rho = (fx_k - fx_m) * inv_dx;
-                        float div_h_Thm = (fx_thm_k - fx_thm_m) * inv_dx;
-
-                        float fz_old_above = 0.0f;
-                        float thm_w_above = 0.0f;
-                        float inv_dz_w_ab = 0.0f;
-                        if (k + 1u < nz) {
-                            float4 w1_ab = sb[k * 160u + 96u];
-                            float w_ab = SM_W(k + 1u);
-                            fz_old_above = w1_ab.x * w_ab;
-                            inv_dz_w_ab = w1_ab.w;
-                            float thm_k = T_cur_a / max(r_cur_a, 1.0e-8f);
-                            float thm_kp = SM_T(k + 1u) / max(SM_R(k + 1u), 1.0e-8f);
-                            float sgn_up = (w_ab > 0.0f) ? 1.0f : ((w_ab < 0.0f) ? -1.0f : 0.0f);
-                            float beta_up = clamp((fabs(w_ab) * dt_ac * inv_dz_w_ab - 0.15f) * 4.0f, 0.0f, 1.0f);
-                            thm_w_above = 0.5f * (thm_k + thm_kp) - 0.5f * beta_up * sgn_up * (thm_kp - thm_k);
-                        }
-
-                        float inv_dz_k = inv_dz_c[k * dz_cols + col_dz];
-                        float r_dag = r_cur_a - dt_ac * (div_h_rho + (fz_old_above - fz_old_below) * inv_dz_k);
-                        float T_dag = T_cur_a + dt_ac * (
-                            -div_h_Thm
-                            - (thm_w_above * fz_old_above - thm_w_below * fz_old_below) * inv_dz_k
-                            + c1.z
-                        );
-                        SM_R(k) = r_dag;
-                        SM_T(k) = T_dag;
-
-                        float p_blend = fma(dp, ((1.0f - beta) * T_cur_a + beta * T_dag) - T_ref_k, ap);
-                        float rtot_blend = ((1.0f - beta) * r_cur_a + beta * r_dag) * c1.w;
-
-                        if (k >= 1u) {
-                            uint um = k - 1u;
-                            float4 w0_m = sb[um * 160u + 64u];
-                            float nh_imb = (p_blend - p_blend_prev) * inv_dz_w_below + 0.5f * (rtot_blend + rtot_blend_prev) * gravity;
-                            float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_cw[nz + um] * fz_old_below);
-                            float inv_den = w0_m.w;
-                            d_prev = (um == 0u) ? (rhs_m * inv_den) : ((rhs_m - w0_m.z * d_prev) * inv_den);
-                            SM_D(um) = d_prev;
-                        }
-
-                        p_blend_prev = p_blend;
-                        rtot_blend_prev = rtot_blend;
-                        fz_old_below = fz_old_above;
-                        thm_w_below = thm_w_above;
-                        inv_dz_w_below = inv_dz_w_ab;
-                    }
-                }
-
-                float dfz_above = 0.0f;
-                float thm_w_above = 0.0f;
-                for (int m = int(nz) - 2; m >= 0; --m) {
-                    uint um = uint(m);
-                    uint k_layer = um + 1u;
-                    uint w_idx = k_layer * M + tid;
-                    float4 w1_m = sb[um * 160u + 96u];
-                    float dfz_cur = (m == int(nz) - 2) ? SM_D(um) : (SM_D(um) - w1_m.z * dfz_above);
-                    float rdw_m = w1_m.x;
-                    float w_old_m = first_ac ? w_base[w_idx] : SM_W(k_layer);
-                    float fz_old_m = rdw_m * w_old_m;
-                    float fz_new_m = fz_old_m + dfz_cur;
-                    float w_new = fz_new_m / max(rdw_m, 1.0e-8f);
-
-                    float thm_w_m = w1_m.y;
-                    float inv_dz_l = inv_dz_c[k_layer * dz_cols + col_dz];
-                    float r_nl = max(SM_R(k_layer) - beta * dt_ac * (dfz_above - dfz_cur) * inv_dz_l, 1.0e-8f);
-                    float T_nl = SM_T(k_layer) - beta * dt_ac * (thm_w_above * dfz_above - thm_w_m * dfz_cur) * inv_dz_l;
-                    SM_R(k_layer) = r_nl;
-                    SM_T(k_layer) = T_nl;
-                    SM_W(k_layer) = w_new;
-                    if (active) {
-                        if (flush_dram) {
-                            w_dst[w_idx] = w_new;
-                            r_dst[w_idx] = r_nl;
-                            T_dst[w_idx] = T_nl;
-                        }
-                        if (accum != 0u) {
-                            float fz_inc = fz_old_m + beta * dfz_cur;
-                            float fz_sum = first_acc ? fz_inc : (fz_acc[w_idx] + fz_inc);
-                            fz_acc[w_idx] = last_acc ? (fz_sum * inv_nac_tot) : fz_sum;
-                        }
-                    }
-                    dfz_above = dfz_cur;
-                    thm_w_above = thm_w_m;
-                }
-                float inv_dz_0 = inv_dz_c[col_dz];
-                float r_n0 = max(SM_R(0u) - beta * dt_ac * dfz_above * inv_dz_0, 1.0e-8f);
-                float T_n0 = SM_T(0u) - beta * dt_ac * (thm_w_above * dfz_above) * inv_dz_0;
-                SM_R(0u) = r_n0;
-                SM_T(0u) = T_n0;
-                SM_W(0u) = 0.0f;
-                SM_W(nz) = 0.0f;
-                if (active) {
-                    if (flush_dram) {
-                        w_dst[tid] = 0.0f;
-                        w_dst[nz * M + tid] = 0.0f;
-                        r_dst[tid] = r_n0;
-                        T_dst[tid] = T_n0;
-                    }
-                    if (accum != 0u && last_acc) {
-                        fz_acc[tid] = 0.0f;
-                        fz_acc[nz * M + tid] = 0.0f;
-                    }
-                }
-            }
-        }
-    }
-    }
-#undef SM_D
-#undef SM_R
-#undef SM_T
-#undef SM_U
-#undef SM_W
+kernel void crm_2d_rk3_smem_simd_64(
+    device const float* rho0       [[buffer(0)]],
+    device const float* Thm0       [[buffer(1)]],
+    device const float* u0_in      [[buffer(2)]],
+    device const float* v0_in      [[buffer(3)]],
+    device const float* w0_in      [[buffer(4)]],
+    device float* rho_s            [[buffer(5)]],
+    device float* Thm_s            [[buffer(6)]],
+    device float* u_s              [[buffer(7)]],
+    device float* v_s              [[buffer(8)]],
+    device float* w_s              [[buffer(9)]],
+    device float* rho_b2           [[buffer(10)]],
+    device float* Thm_b2           [[buffer(11)]],
+    device float* u_b2             [[buffer(12)]],
+    device float* v_b2             [[buffer(13)]],
+    device float* w_b2             [[buffer(14)]],
+    device const float* q_n_in     [[buffer(15)]],
+    device const float* q_p_in     [[buffer(16)]],
+    device const float* du_sgs     [[buffer(17)]],
+    device const float* dv_sgs     [[buffer(18)]],
+    device const float* dw_sgs     [[buffer(19)]],
+    device const float* tend_Thm   [[buffer(20)]],
+    device const float* inv_dz_c   [[buffer(21)]],
+    device const float* inv_dz_w   [[buffer(22)]],
+    device const float* sponge_cw  [[buffer(23)]],
+    device const float* f_cor_in   [[buffer(24)]],
+    device float4* stage_buf       [[buffer(25)]],
+    device float* fx_acc           [[buffer(26)]],
+    device float* fz_acc           [[buffer(27)]],
+    constant ulong4& u_p0          [[buffer(28)]],
+    constant float4& f_p0          [[buffer(29)]],
+    constant float4& f_p1          [[buffer(30)]],
+    uint lid                       [[thread_position_in_threadgroup]],
+    uint tg_id                     [[threadgroup_position_in_grid]],
+    uint simd_lane                 [[thread_index_in_simdgroup]])
+{
+    threadgroup float d_star_s[64u * 32u];
+    threadgroup float r_loc_s[64u * 32u];
+    threadgroup float T_loc_s[64u * 32u];
+    threadgroup float u_loc_s[64u * 32u];
+    AOBA_CRM_2D_RK3_SMEM_BODY(64u)
 }
 
 kernel void crm_2d_sgs_simd(
@@ -5067,6 +5008,159 @@ kernel void crm_2d_fct_simd_pair(
 
 // L2-coherent 1..4-tracer 2D Zalesak FCT kernel with unconditionally monotone
 // implicit-vertical Thomas donor-cell predictor (nz <= 64, nx in {2,4,8,16,32}).
+#define AOBA_CRM_2D_FCT_QUAD_IMPL(TG_SIZE, AZ_AT, RP_AT, RM_AT) \
+    uint nz = uint(u_p0.x); \
+    uint n_col = uint(u_p0.y); \
+    uint nx = uint(u_p0.z); \
+    uint dz_cols = uint(u_p0.w >> 16u); \
+    uint n_tr = uint(u_p0.w & 0xFFFFu); \
+    uint tg_loc = tg_id / n_tr; \
+    uint b = tg_id - tg_loc * n_tr; \
+    uint g_loc = tg_loc * (TG_SIZE) + lid; \
+    uint col = g_loc / nx; \
+    uint ix = g_loc - col * nx; \
+    bool active = (col < n_col); \
+    uint col_s = active ? col : 0u; \
+    uint M = n_col * nx; \
+    uint tid = col_s * nx + ix; \
+    uint col_dz = (dz_cols > 1u) ? col_s : 0u; \
+    device const float* q_in = (b == 0u) ? q0_in : ((b == 1u) ? q1_in : ((b == 2u) ? q2_in : q3_in)); \
+    device float* q_out = (b == 0u) ? q0_out : ((b == 1u) ? q1_out : ((b == 2u) ? q2_out : q3_out)); \
+    uint mask = nx - 1u; \
+    uint lane_base = simd_lane & (~mask); \
+    ushort l_xm1 = ushort(lane_base + ((ix + nx - 1u) & mask)); \
+    ushort l_xp1 = ushort(lane_base + ((ix + 1u) & mask)); \
+    ushort l_xp2 = ushort(lane_base + ((ix + 2u) & mask)); \
+    float dt = f_p.x; \
+    float inv_dx = 1.0f / f_p.y; \
+    float eps = 1.0e-20f; \
+    AZ_AT(0u) = 0.0f; \
+    float q_km1 = 0.0f; \
+    float q_k   = q_in[tid]; \
+    float q_kp1 = (nz > 1u) ? q_in[M + tid] : q_k; \
+    float q_kp2 = (nz > 2u) ? q_in[2u * M + tid] : q_kp1; \
+    float c_prev = 0.0f; \
+    float d_prev = 0.0f; \
+    float fz_dn = 0.0f; \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint idx = k * M + tid; \
+        float q_xp1 = simd_shuffle(q_k, l_xp1); \
+        float fx_self = fx[idx]; \
+        float fl_x_self = max(fx_self, 0.0f) * q_k + min(fx_self, 0.0f) * q_xp1; \
+        float fl_x_xm1  = simd_shuffle(fl_x_self, l_xm1); \
+        float fz_up = 0.0f; \
+        if (k + 1u < nz) { \
+            uint m = k + 1u; \
+            fz_up = fz[m * M + tid]; \
+            if (nz >= 4u && m >= 2u && m <= nz - 2u) { \
+                AZ_AT(m) = fz_up * ((-q_km1 + 7.0f * q_k + 7.0f * q_kp1 - q_kp2) * (1.0f / 12.0f)); \
+            } else { \
+                AZ_AT(m) = fz_up * (0.5f * (q_k + q_kp1)); \
+            } \
+        } \
+        float dz_k = dz_c[k * dz_cols + col_dz]; \
+        float div_fl_h = (fl_x_self - fl_x_xm1) * inv_dx; \
+        float rhs_k = max(rho_old[idx] * dz_k * q_k - dt * dz_k * div_fl_h, 0.0f); \
+        float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f; \
+        float c_k = (k + 1u < nz) ? (dt * min(fz_up, 0.0f)) : 0.0f; \
+        float b_k = max(rho_new[idx], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f)); \
+        fz_dn = fz_up; \
+        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev); \
+        float inv_den = 1.0f / max(den, 1.0e-20f); \
+        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f; \
+        d_prev = (k == 0u) ? (rhs_k * inv_den) : ((rhs_k - a_k * d_prev) * inv_den); \
+        RP_AT(k) = c_prev; \
+        RM_AT(k) = d_prev; \
+        q_km1 = q_k; \
+        q_k = q_kp1; \
+        q_kp1 = q_kp2; \
+        q_kp2 = (k + 3u < nz) ? q_in[(k + 3u) * M + tid] : q_kp1; \
+    } \
+    float q_next = 0.0f; \
+    for (int ki = int(nz) - 1; ki >= 0; --ki) { \
+        uint k = uint(ki); \
+        uint idx = k * M + tid; \
+        float q_above = q_next; \
+        float sol = (ki == int(nz) - 1) ? RM_AT(k) : (RM_AT(k) - RP_AT(k) * q_next); \
+        q_next = max(sol, 0.0f); \
+        if (active) { \
+            q_out[idx] = q_next; \
+        } \
+        if (k + 1u < nz) { \
+            uint m = k + 1u; \
+            float fz_m = fz[m * M + tid]; \
+            AZ_AT(m) -= (max(fz_m, 0.0f) * q_next + min(fz_m, 0.0f) * q_above); \
+        } \
+        float q_orig = q_in[idx]; \
+        RP_AT(k) = max(q_orig, q_next); \
+        RM_AT(k) = min(q_orig, q_next); \
+    } \
+    float qhi_prev = RP_AT(0u); \
+    float qlo_prev = RM_AT(0u); \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint idx = k * M + tid; \
+        float qhi_cur = RP_AT(k); \
+        float qlo_cur = RM_AT(k); \
+        float qhi_next = (k + 1u < nz) ? RP_AT(k + 1u) : qhi_cur; \
+        float qlo_next = (k + 1u < nz) ? RM_AT(k + 1u) : qlo_cur; \
+        float qhi_xm1 = simd_shuffle(qhi_cur, l_xm1); \
+        float qhi_xp1 = simd_shuffle(qhi_cur, l_xp1); \
+        float qlo_xm1 = simd_shuffle(qlo_cur, l_xm1); \
+        float qlo_xp1 = simd_shuffle(qlo_cur, l_xp1); \
+        float q_max = max(qhi_cur, max(max(qhi_prev, qhi_next), max(qhi_xm1, qhi_xp1))); \
+        float q_min = min(qlo_cur, min(min(qlo_prev, qlo_next), min(qlo_xm1, qlo_xp1))); \
+        float qo = q_in[idx]; \
+        float qo_xm1 = simd_shuffle(qo, l_xm1); \
+        float qo_xp1 = simd_shuffle(qo, l_xp1); \
+        float qo_xp2 = simd_shuffle(qo, l_xp2); \
+        float fxs = fx[idx]; \
+        float ax0 = fxs * ((-qo_xm1 + 7.0f * qo + 7.0f * qo_xp1 - qo_xp2) * (1.0f / 12.0f)) - (max(fxs, 0.0f) * qo + min(fxs, 0.0f) * qo_xp1); \
+        float ax_m = simd_shuffle(ax0, l_xm1); \
+        float az_dn = AZ_AT(k); \
+        float az_up = (k + 1u < nz) ? AZ_AT(k + 1u) : 0.0f; \
+        float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz]; \
+        float p_plus  = dt * ((max(ax_m, 0.0f) - min(ax0, 0.0f)) * inv_dx + (max(az_dn, 0.0f) - min(az_up, 0.0f)) * inv_dz); \
+        float p_minus = dt * ((max(ax0, 0.0f) - min(ax_m, 0.0f)) * inv_dx + (max(az_up, 0.0f) - min(az_dn, 0.0f)) * inv_dz); \
+        float rho_safe = max(rho_new[idx], 1.0e-8f); \
+        float q_td_k = active ? q_out[idx] : 0.0f; \
+        float q_plus  = rho_safe * max(q_max - q_td_k, 0.0f); \
+        float q_minus = rho_safe * max(q_td_k - q_min, 0.0f); \
+        RP_AT(k) = (p_plus  > eps) ? clamp(q_plus  / (p_plus  + eps), 0.0f, 1.0f) : 1.0f; \
+        RM_AT(k) = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f; \
+        qhi_prev = qhi_cur; \
+        qlo_prev = qlo_cur; \
+    } \
+    float az_lim_dn = 0.0f; \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint idx = k * M + tid; \
+        float rp0 = RP_AT(k); \
+        float rm0 = RM_AT(k); \
+        float rp_x1 = simd_shuffle(rp0, l_xp1); \
+        float rm_x1 = simd_shuffle(rm0, l_xp1); \
+        float qo = q_in[idx]; \
+        float qo_xm1 = simd_shuffle(qo, l_xm1); \
+        float qo_xp1 = simd_shuffle(qo, l_xp1); \
+        float qo_xp2 = simd_shuffle(qo, l_xp2); \
+        float fxs = fx[idx]; \
+        float ax0 = fxs * ((-qo_xm1 + 7.0f * qo + 7.0f * qo_xp1 - qo_xp2) * (1.0f / 12.0f)) - (max(fxs, 0.0f) * qo + min(fxs, 0.0f) * qo_xp1); \
+        float cx = (ax0 >= 0.0f) ? min(rm0, rp_x1) : min(rp0, rm_x1); \
+        float ax_lim = cx * ax0; \
+        float ax_lim_m = simd_shuffle(ax_lim, l_xm1); \
+        float az_lim_up = 0.0f; \
+        if (k + 1u < nz) { \
+            float az_u = AZ_AT(k + 1u); \
+            float cz = (az_u >= 0.0f) ? min(rm0, RP_AT(k + 1u)) : min(rp0, RM_AT(k + 1u)); \
+            az_lim_up = cz * az_u; \
+        } \
+        float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz]; \
+        float div_anti = (ax_lim - ax_lim_m) * inv_dx + (az_lim_up - az_lim_dn) * inv_dz; \
+        float rho_safe = max(rho_new[idx], 1.0e-8f); \
+        if (active) { \
+            q_out[idx] = max(q_out[idx] - (dt / rho_safe) * div_anti, 0.0f); \
+        } \
+        az_lim_dn = az_lim_up; \
+    }
+
 kernel void crm_2d_fct_simd_quad(
     device const float* q0_in      [[buffer(0)]],
     device const float* q1_in      [[buffer(1)]],
@@ -5087,180 +5181,48 @@ kernel void crm_2d_fct_simd_quad(
     uint tg_id                     [[threadgroup_position_in_grid]],
     uint simd_lane                 [[thread_index_in_simdgroup]])
 {
-    uint nz = uint(u_p0.x);
-    uint n_col = uint(u_p0.y);
-    uint nx = uint(u_p0.z);
-    uint dz_cols = uint(u_p0.w >> 16u);
-    uint n_tr = uint(u_p0.w & 0xFFFFu);
-
-    uint tg_loc = tg_id / n_tr;
-    uint b = tg_id - tg_loc * n_tr;
-    uint g_loc = tg_loc * 64u + lid;
-
-    uint col = g_loc / nx;
-    uint ix = g_loc - col * nx;
-    bool active = (col < n_col);
-    uint col_s = active ? col : 0u;
-    uint M = n_col * nx;
-    uint tid = col_s * nx + ix;
-    uint col_dz = (dz_cols > 1u) ? col_s : 0u;
-
-    device const float* q_in = (b == 0u) ? q0_in : ((b == 1u) ? q1_in : ((b == 2u) ? q2_in : q3_in));
-    device float* q_out = (b == 0u) ? q0_out : ((b == 1u) ? q1_out : ((b == 2u) ? q2_out : q3_out));
-
-    uint mask = nx - 1u;
-    uint lane_base = simd_lane & (~mask);
-    ushort l_xm1 = ushort(lane_base + ((ix + nx - 1u) & mask));
-    ushort l_xp1 = ushort(lane_base + ((ix + 1u) & mask));
-    ushort l_xp2 = ushort(lane_base + ((ix + 2u) & mask));
-
-    float dt = f_p.x;
-    float inv_dx = 1.0f / f_p.y;
-    float eps = 1.0e-20f;
-
-    float q_td[64];
-    float ax[64];
     float az[64];
     float r_p[64];
     float r_m[64];
+#define _Q_AZ(k) (az[(k)])
+#define _Q_RP(k) (r_p[(k)])
+#define _Q_RM(k) (r_m[(k)])
+    AOBA_CRM_2D_FCT_QUAD_IMPL(64u, _Q_AZ, _Q_RP, _Q_RM)
+#undef _Q_AZ
+#undef _Q_RP
+#undef _Q_RM
+}
 
-    // Pass 1: Explicit-horizontal, implicit-vertical monotone donor-cell Thomas solve
-    az[0] = 0.0f;
-    float q_km1 = 0.0f;
-    float q_k   = q_in[tid];
-    float q_kp1 = (nz > 1u) ? q_in[M + tid] : q_k;
-    float q_kp2 = (nz > 2u) ? q_in[2u * M + tid] : q_kp1;
-    float c_prev = 0.0f;
-    float d_prev = 0.0f;
-
-    for (uint k = 0u; k < nz; ++k) {
-        uint idx = k * M + tid;
-        float q_xm1 = simd_shuffle(q_k, l_xm1);
-        float q_xp1 = simd_shuffle(q_k, l_xp1);
-        float q_xp2 = simd_shuffle(q_k, l_xp2);
-
-        float fx_self = fx[idx];
-        float fl_x_self = max(fx_self, 0.0f) * q_k + min(fx_self, 0.0f) * q_xp1;
-        float fl_x_xm1  = simd_shuffle(fl_x_self, l_xm1);
-        float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q_k + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f));
-        ax[k] = fh_x_self - fl_x_self;
-
-        if (k + 1u < nz) {
-            uint m = k + 1u;
-            float fz_up_f = fz[m * M + tid];
-            if (nz >= 4u && m >= 2u && m <= nz - 2u) {
-                az[m] = fz_up_f * ((-q_km1 + 7.0f * q_k + 7.0f * q_kp1 - q_kp2) * (1.0f / 12.0f));
-            } else {
-                az[m] = fz_up_f * (0.5f * (q_k + q_kp1));
-            }
-        }
-
-        float dz_k = dz_c[k * dz_cols + col_dz];
-        float div_fl_h = (fl_x_self - fl_x_xm1) * inv_dx;
-        float rhs_k = max(rho_old[idx] * dz_k * q_k - dt * dz_k * div_fl_h, 0.0f);
-
-        float fz_dn = (k > 0u) ? fz[k * M + tid] : 0.0f;
-        float fz_up = (k + 1u < nz) ? fz[(k + 1u) * M + tid] : 0.0f;
-        float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f;
-        float c_k = (k + 1u < nz) ? (dt * min(fz_up, 0.0f)) : 0.0f;
-        float b_k = max(rho_new[idx], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f));
-
-        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev);
-        float inv_den = 1.0f / max(den, 1.0e-20f);
-        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f;
-        d_prev = (k == 0u) ? (rhs_k * inv_den) : ((rhs_k - a_k * d_prev) * inv_den);
-        r_p[k] = c_prev;
-        r_m[k] = d_prev;
-
-        q_km1 = q_k;
-        q_k = q_kp1;
-        q_kp1 = q_kp2;
-        q_kp2 = (k + 3u < nz) ? q_in[(k + 3u) * M + tid] : q_kp1;
-    }
-
-    float q_next = 0.0f;
-    for (int ki = int(nz) - 1; ki >= 0; --ki) {
-        uint k = uint(ki);
-        float sol = (ki == int(nz) - 1) ? r_m[k] : (r_m[k] - r_p[k] * q_next);
-        q_next = max(sol, 0.0f);
-        q_td[k] = q_next;
-        float q_orig = q_in[k * M + tid];
-        r_p[k] = max(q_orig, q_next);
-        r_m[k] = min(q_orig, q_next);
-    }
-    for (uint m = 1u; m < nz; ++m) {
-        float fz_m = fz[m * M + tid];
-        float fl_z_impl = max(fz_m, 0.0f) * q_td[m - 1u] + min(fz_m, 0.0f) * q_td[m];
-        az[m] -= fl_z_impl;
-    }
-
-    // Pass 2: 5-point cross neighborhood bounds + Zalesak ratios R^+, R^-
-    float qhi_prev = r_p[0];
-    float qlo_prev = r_m[0];
-    for (uint k = 0u; k < nz; ++k) {
-        uint idx = k * M + tid;
-        float qhi_cur = r_p[k];
-        float qlo_cur = r_m[k];
-        float qhi_next = (k + 1u < nz) ? r_p[k + 1u] : qhi_cur;
-        float qlo_next = (k + 1u < nz) ? r_m[k + 1u] : qlo_cur;
-
-        float qhi_xm1 = simd_shuffle(qhi_cur, l_xm1);
-        float qhi_xp1 = simd_shuffle(qhi_cur, l_xp1);
-        float qlo_xm1 = simd_shuffle(qlo_cur, l_xm1);
-        float qlo_xp1 = simd_shuffle(qlo_cur, l_xp1);
-
-        float q_max = max(qhi_cur, max(max(qhi_prev, qhi_next), max(qhi_xm1, qhi_xp1)));
-        float q_min = min(qlo_cur, min(min(qlo_prev, qlo_next), min(qlo_xm1, qlo_xp1)));
-
-        float ax0 = ax[k];
-        float ax_m = simd_shuffle(ax0, l_xm1);
-        float az_dn = az[k];
-        float az_up = (k + 1u < nz) ? az[k + 1u] : 0.0f;
-        float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz];
-
-        float p_plus  = dt * ((max(ax_m, 0.0f) - min(ax0, 0.0f)) * inv_dx + (max(az_dn, 0.0f) - min(az_up, 0.0f)) * inv_dz);
-        float p_minus = dt * ((max(ax0, 0.0f) - min(ax_m, 0.0f)) * inv_dx + (max(az_up, 0.0f) - min(az_dn, 0.0f)) * inv_dz);
-
-        float rho_safe = max(rho_new[idx], 1.0e-8f);
-        float q_plus  = rho_safe * max(q_max - q_td[k], 0.0f);
-        float q_minus = rho_safe * max(q_td[k] - q_min, 0.0f);
-
-        r_p[k] = (p_plus  > eps) ? clamp(q_plus  / (p_plus  + eps), 0.0f, 1.0f) : 1.0f;
-        r_m[k] = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f;
-
-        qhi_prev = qhi_cur;
-        qlo_prev = qlo_cur;
-    }
-
-    // Pass 3: Face limiters & final anti-diffusive correction
-    float az_lim_dn = 0.0f;
-    for (uint k = 0u; k < nz; ++k) {
-        uint idx = k * M + tid;
-        float rp0 = r_p[k];
-        float rm0 = r_m[k];
-        float rp_x1 = simd_shuffle(rp0, l_xp1);
-        float rm_x1 = simd_shuffle(rm0, l_xp1);
-
-        float ax0 = ax[k];
-        float cx = (ax0 >= 0.0f) ? min(rm0, rp_x1) : min(rp0, rm_x1);
-        float ax_lim = cx * ax0;
-        float ax_lim_m = simd_shuffle(ax_lim, l_xm1);
-
-        float az_lim_up = 0.0f;
-        if (k + 1u < nz) {
-            float az_u = az[k + 1u];
-            float cz = (az_u >= 0.0f) ? min(rm0, r_p[k + 1u]) : min(rp0, r_m[k + 1u]);
-            az_lim_up = cz * az_u;
-        }
-
-        float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz];
-        float div_anti = (ax_lim - ax_lim_m) * inv_dx + (az_lim_up - az_lim_dn) * inv_dz;
-        float rho_safe = max(rho_new[idx], 1.0e-8f);
-        if (active) {
-            q_out[idx] = max(q_td[k] - (dt / rho_safe) * div_anti, 0.0f);
-        }
-        az_lim_dn = az_lim_up;
-    }
+kernel void crm_2d_fct_simd_quad_smem(
+    device const float* q0_in      [[buffer(0)]],
+    device const float* q1_in      [[buffer(1)]],
+    device const float* q2_in      [[buffer(2)]],
+    device const float* q3_in      [[buffer(3)]],
+    device const float* rho_old    [[buffer(4)]],
+    device const float* rho_new    [[buffer(5)]],
+    device const float* fx         [[buffer(6)]],
+    device const float* fz         [[buffer(7)]],
+    device const float* dz_c       [[buffer(8)]],
+    device float* q0_out           [[buffer(9)]],
+    device float* q1_out           [[buffer(10)]],
+    device float* q2_out           [[buffer(11)]],
+    device float* q3_out           [[buffer(12)]],
+    constant ulong4& u_p0          [[buffer(13)]],  // [nz, n_col, nx, (dz_cols<<16) | n_tr]
+    constant float4& f_p           [[buffer(14)]],  // [dt, dx, 0, 0]
+    uint lid                       [[thread_position_in_threadgroup]],
+    uint tg_id                     [[threadgroup_position_in_grid]],
+    uint simd_lane                 [[thread_index_in_simdgroup]])
+{
+    threadgroup float az_s[64u * 32u];
+    threadgroup float rp_s[64u * 32u];
+    threadgroup float rm_s[64u * 32u];
+#define _Q_AZ(k) (az_s[(k) * 32u + lid])
+#define _Q_RP(k) (rp_s[(k) * 32u + lid])
+#define _Q_RM(k) (rm_s[(k) * 32u + lid])
+    AOBA_CRM_2D_FCT_QUAD_IMPL(32u, _Q_AZ, _Q_RP, _Q_RM)
+#undef _Q_AZ
+#undef _Q_RP
+#undef _Q_RM
 }
 
 #define AOBA_CRM_2D_FCT_SIMD11_BODY(MAX_NZ) \
@@ -8629,16 +8591,21 @@ def run_crm_fct_advect_metal(
         q1_out = q_out[1] if B >= 2 else q0_out
         q2_out = q_out[2] if B >= 3 else q0_out
         q3_out = q_out[3] if B >= 4 else q0_out
-        c_tg = 64 // nx
+        from aoba.autotune import get_tuned_flag
+
+        use_smem = (nz <= 64) and bool(get_tuned_flag("use_crm_fct_smem", dev.type == "cuda", dev))
+        tg_sz = 32 if use_smem else 64
+        c_tg = tg_sz // nx
         n_tg = (n_col + c_tg - 1) // c_tg
-        lib.crm_2d_fct_simd_quad(
+        k_fn = lib.crm_2d_fct_simd_quad_smem if use_smem else lib.crm_2d_fct_simd_quad
+        k_fn(
             q0_in, q1_in, q2_in, q3_in,
             rho_old.contiguous(), rho_new.contiguous(),
             fx.contiguous(), fz.contiguous(), dz_2d,
             q0_out, q1_out, q2_out, q3_out,
             [nz, n_col, nx, (int(dz_cols) << 16) | int(B)],
             [float(dt), float(dx), 0.0, 0.0],
-            threads=(B * n_tg * 64,), group_size=(64,),
+            threads=(B * n_tg * tg_sz,), group_size=(tg_sz,),
         )
         return q_out
 
@@ -8706,16 +8673,21 @@ def run_crm_fct_pair_metal(
         q1_c = q1.contiguous()
         q0_out = torch.empty_like(q0)
         q1_out = torch.empty_like(q1)
-        c_tg = 64 // nx
+        from aoba.autotune import get_tuned_flag
+
+        use_smem = (nz <= 64) and bool(get_tuned_flag("use_crm_fct_smem", q0.device.type == "cuda", q0.device))
+        tg_sz = 32 if use_smem else 64
+        c_tg = tg_sz // nx
         n_tg = (n_col + c_tg - 1) // c_tg
-        lib.crm_2d_fct_simd_quad(
+        k_fn = lib.crm_2d_fct_simd_quad_smem if use_smem else lib.crm_2d_fct_simd_quad
+        k_fn(
             q0_c, q1_c, q0_c, q1_c,
             rho_old.contiguous(), rho_new.contiguous(),
             fx.contiguous(), fz.contiguous(), dz_2d,
             q0_out, q1_out, q0_out, q1_out,
             [nz, n_col, nx, (int(dz_cols) << 16) | 2],
             [float(dt), float(dx), 0.0, 0.0],
-            threads=(2 * n_tg * 64,), group_size=(64,),
+            threads=(2 * n_tg * tg_sz,), group_size=(tg_sz,),
         )
         return q0_out, q1_out
     q_np = run_crm_fct_advect_metal(
@@ -8766,16 +8738,21 @@ def run_crm_fct_quad_metal(
                 _cache_put(_FCT_QUAD_WS_CACHE, ws_k, banks)
             b0, b1 = banks
             q0_out, q1_out, q2_out, q3_out = b1 if q0.data_ptr() == b0[0].data_ptr() else b0
-        c_tg = 64 // nx
+        from aoba.autotune import get_tuned_flag
+
+        use_smem = (nz <= 64) and bool(get_tuned_flag("use_crm_fct_smem", q0.device.type == "cuda", q0.device))
+        tg_sz = 32 if use_smem else 64
+        c_tg = tg_sz // nx
         n_tg = (n_col + c_tg - 1) // c_tg
-        lib.crm_2d_fct_simd_quad(
+        k_fn = lib.crm_2d_fct_simd_quad_smem if use_smem else lib.crm_2d_fct_simd_quad
+        k_fn(
             q0.contiguous(), q1.contiguous(), q2.contiguous(), q3.contiguous(),
             rho_old.contiguous(), rho_new.contiguous(),
             fx.contiguous(), fz.contiguous(), dz_2d,
             q0_out, q1_out, q2_out, q3_out,
             [nz, n_col, nx, (int(dz_cols) << 16) | 4],
             [float(dt), float(dx), 0.0, 0.0],
-            threads=(4 * n_tg * 64,), group_size=(64,),
+            threads=(4 * n_tg * tg_sz,), group_size=(tg_sz,),
         )
         return q0_out, q1_out, q2_out, q3_out
     q_all = run_crm_fct_advect_metal(
@@ -9079,13 +9056,25 @@ def run_crm_microphysics_2m_metal(
     rain_out = torch.empty((M,), device=dev, dtype=torch.float32)
     snow_out = torch.empty((M,), device=dev, dtype=torch.float32)
 
+    from aoba.autotune import get_tuned_block_size
+
     mp_buf = _get_const_buf(dev, "mp2m", mp_consts)
-    lib.crm_microphysics_2m_col(
-        r_c, th_c, qn_c, qp_c, qv_c, nc_c, ni_c, dz_2d, weff_buf, dust_buf, sfc_2m,
-        thm_out, qn_out, qp_out, temp_out, qv_out, qc_out, qi_out, nc_out, ni_out, rain_out, snow_out,
-        ccn_3d_buf, inp_bc_buf,
-        [int(nz), int(M), int(dz_cols), int(flags)], float(dt), mp_buf, threads=M,
-    )
+    gs_mp = get_tuned_block_size("crm_microphysics_2m_col", 0, dev)
+    if gs_mp > 0:
+        t_mp = ((int(M) + gs_mp - 1) // gs_mp) * gs_mp
+        lib.crm_microphysics_2m_col(
+            r_c, th_c, qn_c, qp_c, qv_c, nc_c, ni_c, dz_2d, weff_buf, dust_buf, sfc_2m,
+            thm_out, qn_out, qp_out, temp_out, qv_out, qc_out, qi_out, nc_out, ni_out, rain_out, snow_out,
+            ccn_3d_buf, inp_bc_buf,
+            [int(nz), int(M), int(dz_cols), int(flags)], float(dt), mp_buf, threads=t_mp, group_size=gs_mp,
+        )
+    else:
+        lib.crm_microphysics_2m_col(
+            r_c, th_c, qn_c, qp_c, qv_c, nc_c, ni_c, dz_2d, weff_buf, dust_buf, sfc_2m,
+            thm_out, qn_out, qp_out, temp_out, qv_out, qc_out, qi_out, nc_out, ni_out, rain_out, snow_out,
+            ccn_3d_buf, inp_bc_buf,
+            [int(nz), int(M), int(dz_cols), int(flags)], float(dt), mp_buf, threads=M,
+        )
     return (
         thm_out.view(orig_shape), qn_out.view(orig_shape), qp_out.view(orig_shape),
         temp_out.view(orig_shape), qv_out.view(orig_shape), qc_out.view(orig_shape),
@@ -9293,15 +9282,27 @@ def run_crm_mynn_metal(
 
     mp_buf = _get_const_buf(dev, "mynn", mynn_consts)
 
+    from aoba.autotune import get_tuned_block_size
+
     if nz < 2 or nz > 128:
         raise ValueError(f"crm_mynn_col requires 2 <= nz <= 128, got {nz}")
     mynn_fn = lib.crm_mynn_col_128 if nz > 64 else lib.crm_mynn_col
-    mynn_fn(
-        r_c, u_c, v_c, th_c, qn_c, qv_c, qc_c, qi_c, qke_c,
-        zc_2d, zw_2d, dz_2d, sfc6,
-        u_out, v_out, thm_out, qn_out, qke_out, km_out, kh_out, qv_out, qc_out, qi_out,
-        [nz, M, dz_cols, 0 if do_sat_adj else 1], float(dt), mp_buf, threads=M,
-    )
+    gs_my = get_tuned_block_size("crm_mynn_col", 0, dev)
+    if gs_my > 0:
+        t_my = ((int(M) + gs_my - 1) // gs_my) * gs_my
+        mynn_fn(
+            r_c, u_c, v_c, th_c, qn_c, qv_c, qc_c, qi_c, qke_c,
+            zc_2d, zw_2d, dz_2d, sfc6,
+            u_out, v_out, thm_out, qn_out, qke_out, km_out, kh_out, qv_out, qc_out, qi_out,
+            [nz, M, dz_cols, 0 if do_sat_adj else 1], float(dt), mp_buf, threads=t_my, group_size=gs_my,
+        )
+    else:
+        mynn_fn(
+            r_c, u_c, v_c, th_c, qn_c, qv_c, qc_c, qi_c, qke_c,
+            zc_2d, zw_2d, dz_2d, sfc6,
+            u_out, v_out, thm_out, qn_out, qke_out, km_out, kh_out, qv_out, qc_out, qi_out,
+            [nz, M, dz_cols, 0 if do_sat_adj else 1], float(dt), mp_buf, threads=M,
+        )
     return u_out, v_out, thm_out, qn_out, qke_out, km_out, kh_out, qv_out, qc_out, qi_out
 
 
