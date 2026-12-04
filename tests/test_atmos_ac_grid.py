@@ -47,7 +47,11 @@ def test_mode_normalization_and_toml_roundtrip() -> None:
         normalize_atmos_grid_mode("b_grid")
 
     d = default_config_dict()
-    assert d["grid"]["atmos_grid_mode"] == "c"
+    assert d["grid"]["atmos_grid_mode"] == "ac"
+    d["grid"]["atmos_grid_mode"] = "c"
+    cfg_c, _ = build_configs_from_dict(d, apply_modules=False)
+    assert cfg_c.atmos_grid_mode == "c"
+    assert 'atmos_grid_mode = "c"' in dump_aoba_toml(d)
     d["grid"]["atmos_grid_mode"] = "ac"
     cfg, _ = build_configs_from_dict(d, apply_modules=False)
     assert cfg.atmos_grid_mode == "ac"

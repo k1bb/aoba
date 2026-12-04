@@ -6,7 +6,7 @@
 # --- Horizontal, Vertical & Subgrid CRM Mesh Settings ---
 [grid]
 glevel = 4
-atmos_grid_mode = "c"
+atmos_grid_mode = "ac"
 nz = 64
 z_top = 90000.0
 dz_min = 60.0
@@ -72,7 +72,7 @@ enable_dust = true
 dust_emis_factor = 5e-06
 h_ml_ocean = 10.0
 ocean_mode = "ogcm_3d"
-ocean_grid_mode = "c"
+ocean_grid_mode = "bc"
 amip_sst_path = ""
 ocean_glevel = 7
 ocean_nz = 64

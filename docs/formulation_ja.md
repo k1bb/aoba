@@ -1616,8 +1616,8 @@ $$
 
 | `atmos_grid_mode` | 水平速度配置 | コリオリ・圧力結合方式 | 主な数値特性 |
 | :--- | :--- | :--- | :--- |
-| `"c"` *(既定)* | Voronoi 辺法線速度 `u_edge` | 歪対称 TRiSK 重み $w_{e,e'}$ | Ringler et al. (2010) 準拠のエネルギー保存 C-grid 定式化、傾圧ストームトラック分散を保持 |
-| `"ac"` | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋地衡流整合分離 PGF ($\epsilon_{\mathrm{cb4}} = 0.02$)＋離散 Helmholtz 結合 | TRiSK 重み不使用、$\mathrm{CFL}_h \le 0.35$ で中心差分移流、4 階重調和 A-grid 零空間フィルタ ($\alpha_{\mathrm{null}} = 0.03$) |
+| `"c"` | Voronoi 辺法線速度 `u_edge` | 歪対称 TRiSK 重み $w_{e,e'}$ | Ringler et al. (2010) 準拠のエネルギー保存 C-grid 定式化、傾圧ストームトラック分散を保持 |
+| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋地衡流整合分離 PGF ($\epsilon_{\mathrm{cb4}} = 0.02$)＋離散 Helmholtz 結合 | TRiSK 重み不使用、$\mathrm{CFL}_h \le 0.35$ で中心差分移流、4 階重調和 A-grid 零空間フィルタ ($\alpha_{\mathrm{null}} = 0.03$) |
 | `"a"` | セル中心 3 次元接デカルトベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 局所 3D コリオリ＋Rhie–Chow エッジ流束安定化 | $\mathrm{CFL}_h \le 0.35$ で中心差分移流、TRiSK 不使用、4 階重調和チェッカーボード減衰 |
 
 `"ac"` スキームでは、低速ステージの基準圧力勾配から射影残差の零空間成分を差し引くことで、法線速度とセル中心速度の定常地衡流バランスを一致させつつ、高速音波・重力波成分に対する完全な圧力勾配加速と 4 階選択的チェッカーボード安定化を両立させる：
@@ -1896,7 +1896,7 @@ K_{k,i} &= \frac{1}{4 A_i}\sum_{e\in\mathcal{E}(i)} d_{c,e} d_{v,e}\,u_{k,e}^2, 
 \end{aligned} \tag{9.6}
 $$
 
-ここで解像度適応型発散減衰項 $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ は追加カーネルなしで Bernoulli ポテンシャル $p_{\mathrm{hyd}}/\rho_0 + K$ に統合されており、非発散の地衡流・中規模渦を一切減衰させずに C-grid Hollingsworth–Bernoulli 発散不安定を抑止する。3D OGCM の水平速度配置は `[forcing] ocean_grid_mode` で選択できる（`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`）：`"c"`（既定：Ringler et al., 2010 Voronoi C-grid TRiSK）、`"bc"`（双対頂点 3 次元接ベクトル $\mathbf{u}_{\mathrm{vert,xyz}}$ と辺法線速度 `u_edge` の Helmholtz 結合 B–C グリッド、海岸境界厳密 $W_e$-随伴エネルギー中立双対頂点コリオリ項、TRiSK 不使用、海岸境界厳密 Hodge 直交）、または `"b"`（双対頂点 B-grid＋Rhie–Chow）。`"bc"` では各湿潤辺が端点の内点頂点数に応じた逆数重み $\alpha_e = 1 / n_{\mathrm{int},v}(e)$（内海辺で $1/2$、海岸・急峻海底斜面境界辺で $1$）を用いることで、離散エネルギー中立性 $\langle \mathbf{u}_c, \mathrm{Cor}_{\mathrm{BC}}(\mathbf{u}_c)\rangle_{W} = 0$ を厳密に保ったまま西岸境界流などの地衡流コリオリ振幅を損なわない：
+ここで解像度適応型発散減衰項 $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ は追加カーネルなしで Bernoulli ポテンシャル $p_{\mathrm{hyd}}/\rho_0 + K$ に統合されており、非発散の地衡流・中規模渦を一切減衰させずに C-grid Hollingsworth–Bernoulli 発散不安定を抑止する。3D OGCM の水平速度配置は `[forcing] ocean_grid_mode` で選択できる（`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`）：`"bc"`（既定：双対頂点 3 次元接ベクトル $\mathbf{u}_{\mathrm{vert,xyz}}$ と辺法線速度 `u_edge` の Helmholtz 結合 B–C グリッド、海岸境界厳密 $W_e$-随伴エネルギー中立双対頂点コリオリ項、TRiSK 不使用、海岸境界厳密 Hodge 直交）、`"c"`（Ringler et al., 2010 Voronoi C-grid TRiSK）、または `"b"`（双対頂点 B-grid＋Rhie–Chow）。`"bc"` では各湿潤辺が端点の内点頂点数に応じた逆数重み $\alpha_e = 1 / n_{\mathrm{int},v}(e)$（内海辺で $1/2$、海岸・急峻海底斜面境界辺で $1$）を用いることで、離散エネルギー中立性 $\langle \mathbf{u}_c, \mathrm{Cor}_{\mathrm{BC}}(\mathbf{u}_c)\rangle_{W} = 0$ を厳密に保ったまま西岸境界流などの地衡流コリオリ振幅を損なわない：
 
 $$
 \begin{aligned}

@@ -11,8 +11,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
     "atmos_grid_mode": {
-        "ja": "大気ホスト水平速度の配置モード: 'c' (既定: 標準 Voronoi C-grid TRiSK), 'a' (3D接デカルト A-grid + Rhie-Chow), 'ac' (Helmholtz結合 A-C グリッド)。",
-        "en": "Atmospheric host horizontal velocity grid mode: 'c' (default: Voronoi C-grid TRiSK), 'a' (3D tangent Cartesian A-grid + Rhie-Chow), or 'ac' (Helmholtz-coupled A-C grid).",
+        "ja": "大気ホスト水平速度の配置モード: 'ac' (既定: Helmholtz結合 A-C グリッド), 'c' (標準 Voronoi C-grid TRiSK), 'a' (3D接デカルト A-grid + Rhie-Chow)。",
+        "en": "Atmospheric host horizontal velocity grid mode: 'ac' (default: Helmholtz-coupled A-C grid), 'c' (Voronoi C-grid TRiSK), or 'a' (3D tangent Cartesian A-grid + Rhie-Chow).",
     },
     "nz": {
         "ja": "ホスト大気と埋め込み CRM に共通する鉛直層数 [-]。成層圏標準は 44 層、高速対流圏実験は 32 層。",
@@ -251,8 +251,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Ocean model selector: 'ogcm_3d' (3D multi-layer SCVT OGCM), 'ekman_sw' (fast 1.5-layer shallow-water Ekman), or 'prescribed_sst' (AMIP prescribed SST and sea ice).",
     },
     "ocean_grid_mode": {
-        "ja": "3D海洋OGCMの水平速度配置モード: 'c' (既定: 標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow), 'bc' (Helmholtz結合 B-C グリッド・TRiSKフリー)。",
-        "en": "3D OGCM horizontal velocity grid mode: 'c' (default: Voronoi C-grid TRiSK), 'b' (dual-vertex 3D tangent B-grid + Rhie-Chow), or 'bc' (Helmholtz-coupled B-C grid, zero TRiSK).",
+        "ja": "3D海洋OGCMの水平速度配置モード: 'bc' (既定: Helmholtz結合 B-C グリッド・TRiSKフリー), 'c' (標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow)。",
+        "en": "3D OGCM horizontal velocity grid mode: 'bc' (default: Helmholtz-coupled B-C grid, zero TRiSK), 'c' (Voronoi C-grid TRiSK), or 'b' (dual-vertex 3D tangent B-grid + Rhie-Chow).",
     },
     "ocean_glevel": {
         "ja": "独立高解像度海洋グリッドの分割レベル [-]。0 で大気と同一格子、>0（例: 6〜7）で細密海洋格子を結合。",
