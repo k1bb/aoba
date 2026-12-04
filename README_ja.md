@@ -1,10 +1,10 @@
 <img src="docs/assets/aoba_icon.png" width="96" align="right" alt="AOBA Icon" />
 
-# AOBA (Autonomous Optimality Biosphere–Atmosphere)
+# AOBA (Ab initio Ocean–Biosphere–Atmosphere model)
 
 > **言語 (Language)**: [English (README.md)](README.md) | 日本語
 
-**AOBA**（**A**utonomous **O**ptimality **B**iosphere–**A**tmosphere）は、**事前学習不要のオンライン自己蒸留型機械学習加速（OSSP）**、生態進化的最適性（EEO: Eco-Evolutionary Optimality）に基づく自律陸面生態系、球面重心ボロノイ直交 C-grid 上の超パラメータ化全球非静力学大気、および独立高解像度 3D SCVT ボロノイ OGCM を統合した軽量・GPU ネイティブな地球システムモデル（ESM）です。モデル名は英語の頭字語であると同時に日本語の**「青葉（あおば）」**にかけており、大気・海洋・陸域生態系の結合系から生命ある緑の植生と気候帯が自律的に芽吹く様子を象徴しています。外部境界条件として**「海陸・氷床分布、地表面標高・海底地形（`Earth2014`）、自転周期、太陽放射、大気ガス濃度」のみ**を与え、積雲パラメタリゼーション、処方海洋 $Q$ フラックス、土壌・アルベド地図、植物機能型（PFT）パラメータ表を排した最小制約系において、地球の気候帯・海洋循環・雲・エアロゾル・生態系が普遍的な物理法則からいかに創発するかを解明することを目指しています。
+**AOBA**（**A**b initio **O**cean–**B**iosphere–**A**tmosphere モデル）は、**事前学習不要のオンライン自己蒸留型機械学習加速（OSSP）**、生態進化的最適性（EEO: Eco-Evolutionary Optimality）に基づく自律陸面生態系、球面重心ボロノイ直交 C-grid 上の超パラメータ化全球非静力学大気、および独立高解像度 3D SCVT ボロノイ OGCM を統合した軽量・GPU ネイティブな地球システムモデル（ESM）です。モデル名は英語の頭字語であると同時に日本語の**「青葉（あおば）」**にかけており、大気・海洋・陸域生態系の結合系から生命ある緑の植生と気候帯が自律的に芽吹く様子を象徴しています。外部境界条件として**「海陸・氷床分布、地表面標高・海底地形（`Earth2014`）、自転周期、太陽放射、大気ガス濃度」のみ**を与え、積雲パラメタリゼーション、処方海洋 $Q$ フラックス、土壌・アルベド地図、植物機能型（PFT）パラメータ表を排した最小制約系において、地球の気候帯・海洋循環・雲・エアロゾル・生態系が普遍的な物理法則からいかに創発するかを解明することを目指しています。
 
 ## 開発の動機とモデル設計思想
 
@@ -118,9 +118,9 @@ python tests/test_params_and_gui.py
 python scripts/aoba_config_gui.py --toml config/aoba_default.toml
 
 # プリセット実行（Mac 探索 / 3D 8x8 OSSP 基準 / 全 17 ESM 要素結合スピンアップ）
-python -u scripts/run_g5_30yr.py --config config/presets/mac_g5_quickstart.toml
-python -u scripts/run_g5_30yr.py --config config/presets/earth_g5_3d_8x8_g7ocn.toml
-python -u scripts/run_g5_30yr.py --config config/presets/earth_g4z64_g7z64_all_esm_spinup.toml
+python -u scripts/run_aoba.py --config config/presets/mac_g5_quickstart.toml
+python -u scripts/run_aoba.py --config config/presets/earth_g5_3d_8x8_g7ocn.toml
+python -u scripts/run_aoba.py --config config/presets/earth_g4z64_g7z64_all_esm_spinup.toml
 # （任意）チェックポイント再開時に --reset-ossp を指定すると OSSP 生徒重みを初期化し最新クロージャでクリーンに再ウォームアップ可能
 
 # Phase-2 自己強制オフライン 3D OGCM + FlexPFT BGC + EVP-ITD 深海スピンアップ加速

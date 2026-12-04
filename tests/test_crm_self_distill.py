@@ -718,7 +718,7 @@ def test_shadow_divergence_abrupt_4xco2_atmos_and_land() -> None:
     # Verify automatic tuning-history logging (INIT -> CONFIG_CHANGE)
     import importlib.util
 
-    run_script = Path(__file__).resolve().parents[1] / "scripts" / "run_g5_30yr.py"
+    run_script = Path(__file__).resolve().parents[1] / "scripts" / "run_aoba.py"
     spec = importlib.util.spec_from_file_location("_aoba_run_mod", str(run_script))
     assert spec is not None and spec.loader is not None
     run_mod = importlib.util.module_from_spec(spec)
@@ -754,7 +754,7 @@ def test_restart_grid_remap_ossp_reset() -> None:
     from pathlib import Path
 
     dev = torch.device("cpu")
-    run_script = Path(__file__).resolve().parents[1] / "scripts" / "run_g5_30yr.py"
+    run_script = Path(__file__).resolve().parents[1] / "scripts" / "run_aoba.py"
     spec = importlib.util.spec_from_file_location("_aoba_run_mod_remap", str(run_script))
     assert spec is not None and spec.loader is not None
     run_mod = importlib.util.module_from_spec(spec)

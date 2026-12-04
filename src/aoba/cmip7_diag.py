@@ -945,7 +945,7 @@ class CMIP7MonthlyAccumulator:
                 "Conventions": "CF-1.11 UGRID-1.0",
                 "cmip7_dreq": "v1.2 ESM-BCV",
                 "source_id": "AOBA-1-0",
-                "model": "AOBA (Autonomous Optimality Biosphere-Atmosphere)",
+                "model": "AOBA (Ab initio Ocean-Biosphere-Atmosphere model)",
                 "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
                 "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
                 "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),

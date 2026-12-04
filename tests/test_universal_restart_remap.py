@@ -1,4 +1,4 @@
-"""Tests for universal cross-grid restart remapping in `scripts/run_g5_30yr.py`."""
+"""Tests for universal cross-grid restart remapping in `scripts/run_aoba.py`."""
 from __future__ import annotations
 
 import importlib.util
@@ -14,7 +14,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_runner_module():
-    spec = importlib.util.spec_from_file_location("run_g5_30yr", _REPO_ROOT / "scripts" / "run_g5_30yr.py")
+    spec = importlib.util.spec_from_file_location("run_aoba", _REPO_ROOT / "scripts" / "run_aoba.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

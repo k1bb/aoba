@@ -318,7 +318,7 @@ def export_aoba_snapshot_xarray(
         coords=coords,
         attrs={
             "Conventions": "CF-1.11 UGRID-1.0",
-            "model": "AOBA (Autonomous Optimality Biosphere-Atmosphere)",
+            "model": "AOBA (Ab initio Ocean-Biosphere-Atmosphere model)",
             "glevel": model.cfg.glevel,
             "co2_ppmv": float(model.current_co2_ppmv()),
         },

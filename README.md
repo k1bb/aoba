@@ -1,10 +1,10 @@
 <img src="docs/assets/aoba_icon.png" width="96" align="right" alt="AOBA Icon" />
 
-# AOBA (Autonomous Optimality Biosphere–Atmosphere)
+# AOBA (Ab initio Ocean–Biosphere–Atmosphere model)
 
 > **Language**: English | [日本語 (README_ja.md)](README_ja.md)
 
-**AOBA** (**A**utonomous **O**ptimality **B**iosphere–**A**tmosphere) is a lightweight, GPU-native superparameterized global nonhydrostatic Earth System Model (ESM) accelerated by **zero-pretraining online self-distilling machine learning (OSSP)**, coupled with an eco-evolutionary optimality (EEO) terrestrial biosphere and an independent-grid 3D SCVT Voronoi OGCM. Its acronym echoes the Japanese word *aoba* (**青葉**, "fresh green leaves"), symbolizing the autonomous emergence of living vegetation and climate zones on a coupled planet. Given only minimal external boundary conditions — **land–sea/ice-sheet geometry, surface topography and bathymetry (`Earth2014`), planetary rotation period, solar insolation, and atmospheric gas concentrations** — AOBA investigates how Earth's climate zones, ocean circulation, clouds, aerosols, and ecosystems emerge from universal physical laws without cumulus parameterizations, ocean $Q$-fluxes, soil/albedo lookup maps, or plant-functional-type (PFT) tables.
+**AOBA** (**A**b initio **O**cean–**B**iosphere–**A**tmosphere model) is a lightweight, GPU-native superparameterized global nonhydrostatic Earth System Model (ESM) accelerated by **zero-pretraining online self-distilling machine learning (OSSP)**, coupled with an eco-evolutionary optimality (EEO) terrestrial biosphere and an independent-grid 3D SCVT Voronoi OGCM. Its acronym echoes the Japanese word *aoba* (**青葉**, "fresh green leaves"), symbolizing the autonomous emergence of living vegetation and climate zones on a coupled planet. Given only minimal external boundary conditions — **land–sea/ice-sheet geometry, surface topography and bathymetry (`Earth2014`), planetary rotation period, solar insolation, and atmospheric gas concentrations** — AOBA investigates how Earth's climate zones, ocean circulation, clouds, aerosols, and ecosystems emerge from universal physical laws without cumulus parameterizations, ocean $Q$-fluxes, soil/albedo lookup maps, or plant-functional-type (PFT) tables.
 
 ## Scientific Motivation & Design Philosophy
 
@@ -104,9 +104,9 @@ python tests/test_params_and_gui.py
 python scripts/aoba_config_gui.py --toml config/aoba_default.toml
 
 # Run presets (Mac exploratory, 3D 8x8 OSSP baseline, or full 17-component ALL-ESM spin-up)
-python -u scripts/run_g5_30yr.py --config config/presets/mac_g5_quickstart.toml
-python -u scripts/run_g5_30yr.py --config config/presets/earth_g5_3d_8x8_g7ocn.toml
-python -u scripts/run_g5_30yr.py --config config/presets/earth_g4z64_g7z64_all_esm_spinup.toml
+python -u scripts/run_aoba.py --config config/presets/mac_g5_quickstart.toml
+python -u scripts/run_aoba.py --config config/presets/earth_g5_3d_8x8_g7ocn.toml
+python -u scripts/run_aoba.py --config config/presets/earth_g4z64_g7z64_all_esm_spinup.toml
 # Optional: pass --reset-ossp when resuming from a checkpoint to clear OSSP student weights for clean re-warmup
 
 # Phase-2 self-forced offline 3D OGCM + FlexPFT BGC + EVP-ITD deep-ocean acceleration

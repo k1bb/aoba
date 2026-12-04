@@ -12,7 +12,7 @@ increased (e.g. 3600 s), deep-ocean spin-up runs ~100x faster than full coupled 
 (~500-700 sim-years/day on A100 or ~150-250 sim-years/day on Apple Silicon MPS).
 
 Upon completion (or reaching `--stop-deep-drift`), writes an equilibrated Phase-3 coupled
-restart checkpoint (`restart_phase3_init.pt`) ready for `scripts/run_g5_30yr.py --init-from-restart`.
+restart checkpoint (`restart_phase3_init.pt`) ready for `scripts/run_aoba.py --init-from-restart`.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def _load_self_forcing_climatology(
             continue
         for k in req_2d:
             if k not in ds:
-                raise KeyError(f"Missing self-forcing variable '{k}' in {zpath}. Re-run Phase 1 years with updated run_g5_30yr.py.")
+                raise KeyError(f"Missing self-forcing variable '{k}' in {zpath}. Re-run Phase 1 years with updated run_aoba.py.")
             arr = ds[k].isel(time=slice(0, 12)).values.astype(np.float64)
             sums[k] = arr if n_yrs == 0 else (sums[k] + arr)
         for k in req_3d_bot:
@@ -237,7 +237,7 @@ def _step_offline_ocean_surface(
 
 
 def _serialize_ogcm(ogcm_state) -> dict[str, Any]:
-    """Serialize 3D OGCM state (including nested BGC & EVP-ITD dataclasses) matching `run_g5_30yr.py`."""
+    """Serialize 3D OGCM state (including nested BGC & EVP-ITD dataclasses) matching `run_aoba.py`."""
     return {
         k: (
             {bk: bv.detach().cpu() if isinstance(bv, torch.Tensor) else bv for bk, bv in v.__dict__.items()}

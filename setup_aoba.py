@@ -184,7 +184,7 @@ def main() -> None:
 
     print("\n=== AOBA Setup Complete! Ready to run. ===", flush=True)
     print(f"Launch AOBA Studio GUI : {sys.executable} scripts/aoba_config_gui.py", flush=True)
-    print(f"Run Multi-Year Model   : {sys.executable} -u scripts/run_g5_30yr.py --config config/aoba_default.toml", flush=True)
+    print(f"Run Multi-Year Model   : {sys.executable} -u scripts/run_aoba.py --config config/aoba_default.toml", flush=True)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 """Resilient local-Mac supervisor for multi-day Google Colab A100 AOBA 100-year spin-up.
 
 Features:
-- Runs `scripts/run_g5_30yr.py` detached (`nohup`) inside each Colab A100 VM so transient
+- Runs `scripts/run_aoba.py` detached (`nohup`) inside each Colab A100 VM so transient
   WebSocket disconnects in `colab` CLI never interrupt the simulation.
 - Periodically syncs `spinup_monitor.csv`, `live_preview.npz`, `mesh.zarr`, completed
   `year_XXXX/` directories (including 3D OGCM Zarr v3 history & restarts), and mid-year
@@ -270,7 +270,7 @@ print(f"REMOTE_GPU: {{props.name}} | VRAM={{props.total_memory/(1024**3):.1f}}GB
         # Restore resume state (if any local checkpoint exists)
         self._upload_resume_state()
 
-        # Launch detached run_g5_30yr.py via Popen(start_new_session=True)
+        # Launch detached run_aoba.py via Popen(start_new_session=True)
         self.log(f"Launching detached {self.years}-year Glevel-5 piControl spin-up on remote A100...")
         launch_code = f"""
 import os, subprocess, sys
@@ -284,7 +284,7 @@ env["PYTHONUNBUFFERED"] = "1"
 env["AOBA_CUDA_CACHE_DIR"] = {REMOTE_CUDA_CACHE!r}
 log_f = open(out_dir / "runner.log", "a")
 cmd = [
-    sys.executable, "-u", "{REMOTE_REPO}/scripts/run_g5_30yr.py",
+    sys.executable, "-u", "{REMOTE_REPO}/scripts/run_aoba.py",
     "--years", "{self.years}",
     "--out-dir", "{REMOTE_OUT}",
     "--device", "cuda",

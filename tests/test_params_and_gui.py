@@ -266,7 +266,7 @@ def test_runner_cli_with_custom_toml_cpu() -> None:
         proc = subprocess.run(
             [
                 sys.executable,
-                str(_REPO_ROOT / "scripts" / "run_g5_30yr.py"),
+                str(_REPO_ROOT / "scripts" / "run_aoba.py"),
                 "--config",
                 str(cfg_path),
                 "--device",
@@ -485,7 +485,7 @@ def test_nonorographic_gwd_and_stratosphere_high_top() -> None:
     assert torch.isfinite(t1).all() and float(t1[-1].min().item()) > 180.0 and float(t1[-1].max().item()) < 310.0
 
     # 3. Seamless vertical-remap restart: low-top (nz=16, 24 km) -> high-top (nz=44, 48 km)
-    from run_g5_30yr import _load_restart_into_model, _save_restart_atomic
+    from run_aoba import _load_restart_into_model, _save_restart_atomic
     with tempfile.TemporaryDirectory() as tmpdir:
         cfg_low = AOBAConfig(
             glevel=1, nz=16, z_top=24000.0, z_sponge_base=17500.0,

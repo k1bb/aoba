@@ -266,8 +266,8 @@ def test_b15_p4_fluvial_c_split_and_caco3_burial_conservation() -> None:
 
 
 def test_b03_restart_and_ocean_sync_keys() -> None:
-    """run_g5_30yr includes t_seaice_layers & eustatic sea level in restart/ocean-sync paths."""
-    rg_src = (_REPO_ROOT / "scripts" / "run_g5_30yr.py").read_text(encoding="utf-8")
+    """run_aoba includes t_seaice_layers & eustatic sea level in restart/ocean-sync paths."""
+    rg_src = (_REPO_ROOT / "scripts" / "run_aoba.py").read_text(encoding="utf-8")
     assert '"t_seaice_layers"' in rg_src
     assert '"eta_eustatic_m_t"' in rg_src
     assert '"eta_eustatic_comp_t"' in rg_src

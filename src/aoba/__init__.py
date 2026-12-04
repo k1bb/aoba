@@ -1,4 +1,4 @@
-"""AOBA: Autonomous Optimality Biosphere-Atmosphere model."""
+"""AOBA: Ab initio Ocean-Biosphere-Atmosphere model."""
 
 from aoba import constants
 from aoba.biosphere import (

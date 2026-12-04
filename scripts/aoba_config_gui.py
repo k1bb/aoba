@@ -767,7 +767,7 @@ def _tail_log_lines(log_path: Path, n_lines: int = 75) -> str:
 
 
 def _discover_active_processes() -> list[dict[str, Any]]:
-    """Inspect active OS `run_g5_30yr.py` processes cleanly without disturbing them."""
+    """Inspect active OS `run_aoba.py` processes cleanly without disturbing them."""
     procs: list[dict[str, Any]] = []
     try:
         res = subprocess.run(
@@ -777,7 +777,7 @@ def _discover_active_processes() -> list[dict[str, Any]]:
             timeout=2.0,
         )
         for line in res.stdout.splitlines():
-            if "run_g5_30yr.py" not in line or "grep" in line:
+            if ("run_aoba.py" not in line and "run_g5_30yr.py" not in line) or "grep" in line:
                 continue
             parts = line.strip().split(None, 3)
             if len(parts) < 4:
@@ -1367,7 +1367,7 @@ def _extract_edu_dir_timeseries(run_dir: Path, lat_q: float, lon_q: float, *, de
 # Managed Process Controller (Launch & Safe Stop for GUI-spawned Runs Only)
 # =============================================================================
 class RunManager:
-    """Manages child `run_g5_30yr.py` subprocesses started from this GUI."""
+    """Manages child `run_aoba.py` subprocesses started from this GUI."""
 
     def __init__(self, preview_engine: CPUGlobePreviewEngine) -> None:
         self.engine = preview_engine
@@ -1473,7 +1473,7 @@ class RunManager:
             save_aoba_toml(clean_cfg, run_toml)
             log_path = out_dir / "run.log"
 
-            cmd = [sys.executable, "-u", str(_REPO_ROOT / "scripts" / "run_g5_30yr.py"), "--config", str(run_toml)]
+            cmd = [sys.executable, "-u", str(_REPO_ROOT / "scripts" / "run_aoba.py"), "--config", str(run_toml)]
             if device and device != "auto":
                 cmd.extend(["--device", device])
             if rst_mode == "fresh" or no_resume:
@@ -4320,7 +4320,7 @@ function renderRegistrySection() {
 }
 
 function getActiveTomlPath() { return (document.getElementById("toml-path-input").value || STATE.toml_path || "config/aoba_custom.toml").trim(); }
-function updateRunCmd() { document.getElementById("run-cmd-box").textContent = `PYTHONPATH=src python -u scripts/run_g5_30yr.py --config "${getActiveTomlPath()}"`; }
+function updateRunCmd() { document.getElementById("run-cmd-box").textContent = `PYTHONPATH=src python -u scripts/run_aoba.py --config "${getActiveTomlPath()}"`; }
 async function refreshTomlPreview() {
   const res = await fetch("/api/toml", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({config:STATE.config}) });
   document.getElementById("toml-preview").value = (await res.json()).toml_text; updateRunCmd();
@@ -4535,7 +4535,7 @@ function updateRestartPreview() {
     if (v.reset_clock) flags.push("--reset-clock");
   }
   if (v.reset_ossp) flags.push("--reset-ossp");
-  box.textContent = `out_dir: ${targetDir}\nCLI: run_g5_30yr.py --config run_config.toml ${flags.join(" ")}`;
+  box.textContent = `out_dir: ${targetDir}\nCLI: run_aoba.py --config run_config.toml ${flags.join(" ")}`;
 }
 
 function applyRestartModal() {
@@ -8317,7 +8317,7 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                     save_aoba_toml(hist_cfg, hist_toml)
                     dev_flags = ["--device", device] if (device and device != "auto") else []
                     fresh_flags = ["--no-resume"] if is_fresh else []
-                    runner_py = str(_REPO_ROOT / "scripts" / "run_g5_30yr.py")
+                    runner_py = str(_REPO_ROOT / "scripts" / "run_aoba.py")
                     chain_code = (
                         "import subprocess, sys; from pathlib import Path; "
                         f"r1 = subprocess.run([sys.executable, '-u', {runner_py!r}, '--config', {str(pi_toml)!r}] + {fresh_flags!r} + {dev_flags!r}); "

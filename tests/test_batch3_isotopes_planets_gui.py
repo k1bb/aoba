@@ -249,7 +249,7 @@ def test_coupled_batch3_cpu_mps_and_gui_esm_monitor() -> None:
         snap_store = out_root / "snapshots.zarr"
         ds.to_zarr(snap_store, mode="w")
 
-        # Write a synthetic year_0001/daily_global.csv matching run_g5_30yr.py so obs_benchmark renders
+        # Write a synthetic year_0001/daily_global.csv matching run_aoba.py so obs_benchmark renders
         y1_dir = out_root / "year_0001"
         y1_dir.mkdir(parents=True, exist_ok=True)
         csv_path = y1_dir / "daily_global.csv"
