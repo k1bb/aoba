@@ -3337,7 +3337,7 @@ const I18N = {
 
 const PARAM_DOCS = {
   glevel: { ja: "正20面体格子の再帰分割回数 (0=12セル, 3=642, 4=2562, 5=10242)", en: "Icosahedral recursion level (N_cell = 10*4^g + 2)" },
-  atmos_grid_mode: { ja: "大気ホスト水平速度グリッド配置 (ac: Helmholtz結合 A-C グリッド [既定] / c: Voronoi C-grid TRiSK / a: 3D接デカルト A-grid)", en: "Atmospheric horizontal velocity grid (ac: Helmholtz-coupled A-C grid [default] / c: Voronoi C-grid TRiSK / a: 3D tangent A-grid)" },
+  atmos_grid_mode: { ja: "大気ホスト水平速度グリッド配置 (c: Voronoi C-grid TRiSK [既定] / a: 3D接デカルト A-grid / ac: Helmholtz結合 A-C グリッド)", en: "Atmospheric horizontal velocity grid (c: Voronoi C-grid TRiSK [default] / a: 3D tangent A-grid / ac: Helmholtz-coupled A-C grid)" },
   nz: { ja: "大気・CRM 共通の鉛直層数", en: "Shared vertical Charney-Phillips levels" },
   z_top: { ja: "モデル上端高度 [m]", en: "Model top height [m]" },
   dz_min: { ja: "最下層の鉛直格子厚 [m]", en: "Lowest layer thickness [m]" },
@@ -3358,7 +3358,7 @@ const PARAM_DOCS = {
   n2o_ppmv: { ja: "大気 N₂O 濃度 [ppmv] (1850 piControl: 0.27302, 現代: 0.332)", en: "Atmospheric N2O concentration [ppmv] (1850 piControl: 0.27302)" },
   rad_scheme: { ja: "放射伝達スキーム (four_band: 4バンド / ckd: 16バンド50g点 / ckd_hd: 29バンド111g点 / rrtmgp: HITRAN 240g点)", en: "Radiative transfer scheme (four_band / ckd / ckd_hd / rrtmgp)" },
   ocean_mode: { ja: "海洋モデル選択 (ogcm_3d: 3次元多層OGCM / ekman_sw: 1.5層浅水エクマン / prescribed_sst: AMIP規定SST・海氷)", en: "Ocean model mode (ogcm_3d 3D multi-layer OGCM / ekman_sw 1.5-layer shallow water / prescribed_sst AMIP)" },
-  ocean_grid_mode: { ja: "3D海洋OGCMの水平速度グリッド配置 (bc: Helmholtz結合 B-C グリッド [既定] / c: Voronoi C-grid TRiSK / b: 双対頂点 B-grid)", en: "3D OGCM horizontal velocity grid (bc: Helmholtz-coupled B-C grid [default] / c: Voronoi C-grid TRiSK / b: dual-vertex B-grid)" },
+  ocean_grid_mode: { ja: "3D海洋OGCMの水平速度グリッド配置 (c: Voronoi C-grid TRiSK [既定] / b: 双対頂点 B-grid / bc: Helmholtz結合 B-C グリッド)", en: "3D OGCM horizontal velocity grid (c: Voronoi C-grid TRiSK [default] / b: dual-vertex B-grid / bc: Helmholtz-coupled B-C grid)" },
   ocean_nz: { ja: "3D OGCM の鉛直層数 (ocean_mode='ogcm_3d' 時; 既定18層 0〜6000 m)", en: "Number of 3D OGCM vertical z-levels (default 18 covering 0-6000 m)" },
   enable_seaice_drift: { ja: "3D OGCM 時の風・海流による海氷の力学的移流 (Hibler 1979 準拠)", en: "Enable dynamic wind/current sea-ice drift in 3D OGCM mode" },
   enable_ocean_bgc: { ja: "FlexPFT 最適性海洋生態系＋OMIP/mocsy 2.0 炭酸塩化学・大気海洋CO₂交換を有効化 (既定 false)", en: "Enable FlexPFT optimality marine BGC & OMIP/mocsy 2.0 carbonate chemistry (default false)" },
@@ -3862,8 +3862,8 @@ function renderSectionContainer(sec, containerId, skipKeys = []) {
 
 function syncQuickGridSelectors() {
   const ja = LANG === "ja";
-  const ag = String(STATE.config.grid?.atmos_grid_mode || "ac").toLowerCase();
-  const og = String(STATE.config.forcing?.ocean_grid_mode || "bc").toLowerCase();
+  const ag = String(STATE.config.grid?.atmos_grid_mode || "c").toLowerCase();
+  const og = String(STATE.config.forcing?.ocean_grid_mode || "c").toLowerCase();
   const elAg = document.getElementById("sel-quick-atmos-grid");
   const elOg = document.getElementById("sel-quick-ocean-grid");
   const lbAg = document.getElementById("lbl-quick-atmos-grid");
@@ -4200,8 +4200,8 @@ function drawGridCanvas() {
   ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
   ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${dxHostKm.toFixed(0)} km`, 415, 330);
   ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km`, 415, 348);
-  const agLbl = String(cfgG.atmos_grid_mode || "ac").toUpperCase();
-  const ogLbl = String((STATE.config.forcing || {}).ocean_grid_mode || "bc").toUpperCase();
+  const agLbl = String(cfgG.atmos_grid_mode || "c").toUpperCase();
+  const ogLbl = String((STATE.config.forcing || {}).ocean_grid_mode || "c").toUpperCase();
   ctx.fillStyle = "#38bdf8"; ctx.font = "bold 11.5px monospace";
   ctx.fillText(`Atmos: ${agLbl}-grid | Ocean: ${ogLbl}-grid`, 400, 370);
 

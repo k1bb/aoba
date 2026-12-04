@@ -131,8 +131,8 @@ def test_gui_server_endpoints() -> None:
         state = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
         assert state["param_count"] == 427
         assert "grid" in state["config"]
-        assert state["config"]["grid"]["atmos_grid_mode"] == "ac"
-        assert state["config"]["forcing"]["ocean_grid_mode"] == "bc"
+        assert state["config"]["grid"]["atmos_grid_mode"] == "c"
+        assert state["config"]["forcing"]["ocean_grid_mode"] == "c"
         assert "sel-quick-atmos-grid" in html and "sel-quick-ocean-grid" in html
 
         co2_cat = json.loads(urllib.request.urlopen(f"{base}/api/co2_catalog").read().decode("utf-8"))

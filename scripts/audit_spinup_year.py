@@ -117,10 +117,23 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
     surf = np.asarray(mz["surf_type"][:], dtype=np.int32)
     veg = surf == 1
 
+    n_mon = int(z["temp"].shape[0])
+    if n_mon > 12:
+        if "time" in z:
+            t_arr = np.round(np.asarray(z["time"][:], dtype=np.float64), 1)
+            last_for_t: dict[float, int] = {}
+            for idx_t, t_val in enumerate(t_arr):
+                last_for_t[float(t_val)] = idx_t
+            keep_idx = np.array(sorted(last_for_t.values()), dtype=np.int64)[-12:]
+        else:
+            keep_idx = np.arange(n_mon - 12, n_mon, dtype=np.int64)
+    else:
+        keep_idx = np.arange(n_mon, dtype=np.int64)
+
     def atm_mean(key: str) -> np.ndarray | None:
         if key not in z:
             return None
-        return np.asarray(z[key][:], dtype=np.float64).mean(axis=0)
+        return np.asarray(z[key][:], dtype=np.float64)[keep_idx].mean(axis=0)
 
     def gmean(key: str) -> float:
         v = atm_mean(key)
@@ -214,15 +227,17 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
 
     # 5. Ocean BGC & 6. Atm Chemistry / Aerosols
     if "ocn_intpp" in z:
-        intpp_v = np.nan_to_num(np.asarray(z["ocn_intpp"][:], dtype=np.float64).mean(axis=0))
-        epc_v = np.nan_to_num(np.asarray(z["ocn_epc100"][:], dtype=np.float64).mean(axis=0))
-        fg_v = np.nan_to_num(np.asarray(z["ocn_fgco2"][:], dtype=np.float64).mean(axis=0))
-        sss_v = np.asarray(z["ocn_sss"][:], dtype=np.float64).mean(axis=0)
+        intpp_v = np.nan_to_num(np.asarray(z["ocn_intpp"][:], dtype=np.float64)[keep_idx].mean(axis=0))
+        epc_v = np.nan_to_num(np.asarray(z["ocn_epc100"][:], dtype=np.float64)[keep_idx].mean(axis=0))
+        fg_v = np.nan_to_num(np.asarray(z["ocn_fgco2"][:], dtype=np.float64)[keep_idx].mean(axis=0))
+        sss_v = np.asarray(z["ocn_sss"][:], dtype=np.float64)[keep_idx].mean(axis=0)
         wet_z = np.isfinite(sss_v) & (sss_v > 1.0)
         pp_pgc = float(np.sum(intpp_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
         ep_pgc = float(np.sum(epc_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
         fg_pgc = float(np.sum(fg_v[wet_z]) * a_ocn_val * MMOLC_TO_PGC_YR)
-        spco2 = float(np.nanmean(np.asarray(z["ocn_spco2"][:], dtype=np.float64).mean(axis=0)[wet_z]))
+        sp_v = np.asarray(z["ocn_spco2"][:], dtype=np.float64)[keep_idx].mean(axis=0)
+        wet_sp = wet_z & np.isfinite(sp_v) & (sp_v > 1.0)
+        spco2 = float(np.nanmean(sp_v[wet_sp])) if np.any(wet_sp) else float("nan")
         print(
             f"  [5. Ocean BGC]     intpp={pp_pgc:.2f} epc100={ep_pgc:.2f} fgCO2={fg_pgc:+.2f} PgC/yr | spCO2={spco2:.1f} uatm{bgc_inv_str}"
         )

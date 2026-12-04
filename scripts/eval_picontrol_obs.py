@@ -231,13 +231,27 @@ def evaluate_run(
     area_o = np.full(len(lat_o), 4.0 * np.pi * R * R / len(lat_o))
     zo = np.abs(np.asarray(g["nz_ocn"][:]))
 
-    # Infer calendar month alignment from NH 30-60N surface temp peak (July = month 6)
-    T_atm = np.asarray(g["temp"][:])
+    # Deduplicate resumed monthly records (>12 entries) and align calendar months (July = index 6)
+    T_atm_raw = np.asarray(g["temp"][:])
+    n_mon = int(T_atm_raw.shape[0])
+    if n_mon > 12:
+        if "time" in g:
+            t_arr = np.round(np.asarray(g["time"][:], dtype=np.float64), 1)
+            last_for_t: dict[float, int] = {}
+            for idx_t, t_val in enumerate(t_arr):
+                last_for_t[float(t_val)] = idx_t
+            keep_idx = np.array(sorted(last_for_t.values()), dtype=np.int64)[-12:]
+        else:
+            keep_idx = np.arange(n_mon - 12, n_mon, dtype=np.int64)
+    else:
+        keep_idx = np.arange(n_mon, dtype=np.int64)
+    T_atm = T_atm_raw[keep_idx]
     t_sfc = T_atm[:, 0, :]
     nh_mid = (lat_a >= 30) & (lat_a <= 60)
     peak_idx = int(np.argmax(np.nanmean(t_sfc[:, nh_mid], axis=1)))
     shift = (6 - peak_idx) % 12
-    cal_idx = np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)
+    cal_idx = keep_idx[np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)]
+    cal_local = np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)
 
     T3_o = np.asarray(g["ocn_temp"][:])[cal_idx]
     if np.nanmean(T3_o[:, 0, :]) > 150.0:
@@ -259,7 +273,7 @@ def evaluate_run(
     taux_m = np.asarray(g["tau_x_sfc"][:])[cal_idx]
 
     # Vegetation, lightning & carbon/aerosol arrays (Jan..Dec aligned)
-    tas_m = (T_atm[cal_idx, 0, :] - 273.15)
+    tas_m = (T_atm[cal_local, 0, :] - 273.15)
     lai_m = np.asarray(g["lai"][:])[cal_idx] if "lai" in g else None
     gpp_m = np.asarray(g["gpp"][:])[cal_idx] * 1.03775 if "gpp" in g else None  # umol m-2 s-1 -> gC m-2 d-1
     npp_m = np.asarray(g["npp_land"][:])[cal_idx] * 86400.0 * 1000.0 if "npp_land" in g else None

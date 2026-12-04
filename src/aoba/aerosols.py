@@ -34,7 +34,7 @@ from aoba.kernels import dispatch_natural_aerosol_4sp_metal, get_active_gpu_back
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
-SEASALT_C0: float = 2.5e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] (~4000 Tg/yr global)
+SEASALT_C0: float = 5.0e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] (~8000 Tg/yr global)
 SEASALT_V_SETTLE: float = 0.004    # Effective gravitational settling speed [m s^-1]
 SEASALT_V_DRY: float = 0.005       # Surface dry deposition velocity [m s^-1]
 SEASALT_WET_SCAV: float = 0.80     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010; matches dust.py)
@@ -102,7 +102,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 1.1e-10  # Base SOA mass source at 30 C, full canopy, bright PAR (~100-130 Tg SOA/yr)
+BVOC_SOA_BASE_KGM2S: float = 2.8e-10  # Base SOA mass source at 30 C, full canopy, bright PAR (~250-300 Tg SOA/yr)
 
 
 @dataclass

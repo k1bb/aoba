@@ -71,7 +71,7 @@ if TYPE_CHECKING:
 
 
 VALID_ATMOS_GRID_MODES: tuple[str, ...] = ("c", "a", "ac")
-ALPHA_NULLSPACE_AGRID: float = 0.15
+ALPHA_NULLSPACE_AGRID: float = 0.03
 
 
 def normalize_atmos_grid_mode(mode: str | None) -> str:
@@ -295,16 +295,17 @@ def _damp_agrid_checkerboard_nullspace(
     u_xyz: torch.Tensor,
     alpha: float = ALPHA_NULLSPACE_AGRID,
 ) -> torch.Tensor:
-    """Damp the cell-centered `ker(P)` checkerboard nullspace `u_xyz - R_exact(P(u_xyz))`.
+    """Apply 4th-order biharmonic damping to the cell-centered `ker(P)` checkerboard nullspace `N^2(u_xyz)`.
 
-    Because `R_exact(P(U)) == U` to machine precision (`< 1e-13`) on all solid-body and smooth
-    synoptic winds (`Peixoto & Barros, 2013`), `U - R_exact(P(U))` vanishes on resolved scales
-    while selectively removing `2*dx` cell-centered checkerboard noise invisible to edge fluxes.
+    Because `R_exact(P(U)) == U` to machine precision (`< 1e-13`) on solid-body and smooth
+    synoptic winds (`Peixoto & Barros, 2013`), applying `N(u) = u - R_exact(P(u))` twice removes
+    true `2*dx` checkerboard nullspace modes while suppressing synoptic-scale damping by an order of magnitude.
     """
     if alpha <= 0.0:
         return project_tangent_xyz(mesh, u_xyz)
-    u_rec = reconstruct_xyz_from_edges(mesh, project_xyz_to_edges(mesh, u_xyz))
-    return project_tangent_xyz(mesh, u_xyz - float(alpha) * (u_xyz - u_rec))
+    n1 = u_xyz - reconstruct_xyz_from_edges(mesh, project_xyz_to_edges(mesh, u_xyz))
+    n2 = n1 - reconstruct_xyz_from_edges(mesh, project_xyz_to_edges(mesh, n1))
+    return project_tangent_xyz(mesh, u_xyz - float(alpha) * n2)
 
 
 def coriolis_xyz_cell(mesh: SCVTMesh, u_xyz: torch.Tensor) -> torch.Tensor:

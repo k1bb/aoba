@@ -113,7 +113,7 @@ class AOBAConfig:
     """Configuration for a global 1:1 Superparameterized AOBA simulation."""
 
     glevel: int = 6                          # SCVT mesh level (default 6 -> 40962 cells; 5 -> 10242; 4 -> 2562)
-    atmos_grid_mode: str = "ac"              # Host horizontal velocity staggering: "ac" (Helmholtz-coupled A-C grid, default), "c" (Voronoi C-grid), or "a" (3D Cartesian A-grid)
+    atmos_grid_mode: str = "c"               # Host horizontal velocity staggering: "c" (Voronoi C-grid, default), "a" (3D Cartesian A-grid), or "ac" (Helmholtz-coupled A-C grid)
     nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
     z_top: float = 90000.0                   # Model top height [m] (~0.002 hPa mesopause; 48000 m for stratopause mode)
     dz_min: float = 60.0                     # Lowest layer thickness [m]
@@ -122,7 +122,7 @@ class AOBAConfig:
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
     h_ml_ocean: float = 10.0                 # Ocean mixed-layer depth / OGCM reference surface layer thickness [m]
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (3D multi-layer OGCM) or "ekman_sw" (1.5-layer shallow-water)
-    ocean_grid_mode: str = "bc"              # 3D OGCM horizontal velocity staggering: "bc" (Helmholtz-coupled B-C grid, default), "c" (Voronoi C-grid), or "b" (dual-vertex B-grid)
+    ocean_grid_mode: str = "c"               # 3D OGCM horizontal velocity staggering: "c" (Voronoi C-grid, default), "b" (dual-vertex B-grid), or "bc" (Helmholtz-coupled B-C grid)
     ocean_glevel: int = 7                    # Independent ocean SCVT glevel (default 7 -> 163842 cells; 0 = share host glevel)
     ocean_nz: int = 64                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m, 2 m top)
     ocean_stride: int = 2                    # Conservative async 3D OGCM coupling interval [host steps] (1=every step, 2-3=faster)
@@ -194,9 +194,9 @@ class AOBAConfig:
     enable_milankovitch_orbit: bool = False  # Analytical Berger (1978) / Laskar (2004) Milankovitch orbital evolution
     milankovitch_start_kyr: float = 0.0      # Starting orbital epoch relative to J2000 [kyr] (e.g. -21.0 for LGM)
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
-    re_liq_um: float = 10.0                  # Fallback/1M cloud liquid droplet effective radius [um]
-    re_ice_um: float = 48.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.65           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    re_liq_um: float = 11.0                  # Fallback/1M cloud liquid droplet effective radius [um]
+    re_ice_um: float = 62.0                  # Fallback/1M cloud ice crystal effective radius [um]
+    cloud_sw_inhomog: float = 0.63           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 32                         # Embedded CRM x-grid points per SCVT cell (default 2D 32x1 = 64 km curtain)
     crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac/HPC climate runs)
@@ -256,7 +256,7 @@ class AOBAConfig:
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
-    dust_emis_factor: float = 2.5e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1; AeroCom AOD ~ 0.03) [-]
+    dust_emis_factor: float = 5.0e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1; AeroCom AOD ~ 0.03) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
     icesheet_ema_years: float = 5.0          # EMA smoothing timescale for annual SMB [years]
     icesheet_accel_factor: float = 100.0     # Initial ice-sheet spinup acceleration multiplier [-]
@@ -1184,8 +1184,8 @@ def init_aoba_model(
         device=dev,
         dtype=dtype,
     )
-    cfg.atmos_grid_mode = normalize_atmos_grid_mode(getattr(cfg, "atmos_grid_mode", "ac"))
-    cfg.ocean_grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", "bc"))
+    cfg.atmos_grid_mode = normalize_atmos_grid_mode(getattr(cfg, "atmos_grid_mode", "c"))
+    cfg.ocean_grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", "c"))
     is_mars = str(cfg.planet_preset).strip().lower() == "mars_like"
     atmos = init_global_hydrostatic_atmosphere(
         mesh,
@@ -1900,7 +1900,7 @@ def step_aoba_model(
     mesh = model.mesh
     vgrid = model.vgrid
     atmos = model.atmos
-    atmos_mode = ensure_atmos_grid_state(mesh, atmos, getattr(cfg, "atmos_grid_mode", "ac"))
+    atmos_mode = ensure_atmos_grid_state(mesh, atmos, getattr(cfg, "atmos_grid_mode", "c"))
     crm = model.crm
     sfc = model.sfc
     sfc_sub = model.sfc_sub
@@ -3445,7 +3445,7 @@ def step_aoba_model(
         assert active_ocn_mesh is not None and active_ocn_sfc is not None
         if model.ogcm is None:
             model.ogcm = init_ogcm_state(
-                active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "bc")
+                active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "c")
             )
         else:
             ensure_ogcm_grid_state(active_ocn_mesh, model.ogcm, getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))

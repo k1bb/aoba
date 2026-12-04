@@ -47,12 +47,12 @@ def test_mode_normalization_and_toml_roundtrip() -> None:
         normalize_atmos_grid_mode("b_grid")
 
     d = default_config_dict()
-    assert d["grid"]["atmos_grid_mode"] == "ac"
-    d["grid"]["atmos_grid_mode"] = "c"
+    assert d["grid"]["atmos_grid_mode"] == "c"
+    d["grid"]["atmos_grid_mode"] = "ac"
     cfg, _ = build_configs_from_dict(d, apply_modules=False)
-    assert cfg.atmos_grid_mode == "c"
+    assert cfg.atmos_grid_mode == "ac"
     toml_str = dump_aoba_toml(d)
-    assert 'atmos_grid_mode = "c"' in toml_str
+    assert 'atmos_grid_mode = "ac"' in toml_str
 
 
 def test_tangent_xyz_basis_and_metric_exact_solid_body_reconstruction() -> None:

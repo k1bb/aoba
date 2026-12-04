@@ -82,7 +82,12 @@ def test_exact_carbon_conservation_and_permafrost_and_fire() -> None:
     print(f"  [PASS] 30-day A2 carbon conservation on {dev}: rel_err={rel_err:.2e}, Rh_tundra/Rh_trop={float(rh_cpu[2]/rh_cpu[0]):.4f}, savanna fire ACTIVE")
 
     # 4. Coupled step_aoba_model smoke test
-    cfg = AOBAConfig(glevel=3, nz=18, dt_host=720.0, crm_nx=1, crm_ny=1, ocean_mode="ogcm_3d", enable_land_carbon=True)
+    cfg = AOBAConfig(
+        glevel=3, nz=18, z_top=48000.0, z_sponge_base=36000.0,
+        dt_host=720.0, crm_nx=1, crm_ny=1,
+        ocean_mode="ogcm_3d", ocean_glevel=0, ocean_nz=18,
+        enable_land_carbon=True,
+    )
     model = init_aoba_model(cfg, device=dev)
     step_aoba_model(model)
     mc = diagnose_land_carbon_metrics(model.land_carbon, model.mesh.area_cell)

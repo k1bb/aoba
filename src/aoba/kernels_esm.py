@@ -1984,7 +1984,7 @@ kernel void microphysics_6class_col(
         float t_li_f = temp_mid - (L_V0 * qc + L_S0 * qi_new) / CP_D;
         float th_li_f = t_li_f / max(pi_ex, 0.005f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
-        float f_cold_sub = clamp((t_li_f - 263.0f) / 14.0f, 0.12f, 1.0f);
+        float f_cold_sub = clamp((t_li_f - 245.0f) / 15.0f, 0.10f, 1.0f);
         float f_th_sub = clamp((300.0f - th_li_f) / 14.0f, 0.15f, 1.00f) * f_cold_sub;
         float drh_k = (k > 0u) ? (SUBGRID_DRH * f_p_sub * f_th_sub) : 0.0f;
         float qsat_chk, dqc;
@@ -2862,7 +2862,7 @@ kernel void explicit_lightning_charge_col(
     const float PI_F = 3.141592653589793f;
     const float RHO_AIR_REF = 1.225f;
     const float RHO_CLOUD_ICE = 500.0f;
-    const float DQ_MAX = 4.5e-14f;
+    const float DQ_MAX = 6.0e-14f;
     const float REBOUND_GI = 0.90f;
     const float Q_CLAMP = 3.0e-9f;
     const float TAU_ION = 600.0f;
@@ -2953,7 +2953,9 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_vol = max(rho_pos * n_c_opt[idx], 0.0f);
-                f_drop = clamp((2.6f * nc_vol) / (nc_vol + 2.5e7f), 0.0f, 1.80f);
+                float x_nc = nc_vol / 7.5e7f;
+                float x_nc3 = x_nc * x_nc * x_nc;
+                f_drop = clamp((3.2f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.2f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;

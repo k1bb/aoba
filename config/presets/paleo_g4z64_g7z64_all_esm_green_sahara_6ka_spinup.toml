@@ -6,7 +6,7 @@
 # --- Horizontal, Vertical & Subgrid CRM Mesh Settings ---
 [grid]
 glevel = 4
-atmos_grid_mode = "ac"
+atmos_grid_mode = "c"
 nz = 64
 z_top = 90000.0
 dz_min = 60.0
@@ -69,10 +69,10 @@ crm_distill_dwell_steps = 60
 crm_distill_hidden_dim = 256
 crm_distill_replay_size = 65536
 enable_dust = true
-dust_emis_factor = 2.5e-06
+dust_emis_factor = 5e-06
 h_ml_ocean = 10.0
 ocean_mode = "ogcm_3d"
-ocean_grid_mode = "bc"
+ocean_grid_mode = "c"
 amip_sst_path = ""
 ocean_glevel = 7
 ocean_nz = 64
@@ -145,9 +145,9 @@ weathering_accel_factor = 1.0
 enable_milankovitch_orbit = false
 milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
-re_liq_um = 10.0
-re_ice_um = 48.0
-cloud_sw_inhomog = 0.65
+re_liq_um = 11.0
+re_ice_um = 62.0
+cloud_sw_inhomog = 0.63
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -254,11 +254,11 @@ e_gi = 0.1
 qc_autoconv_thresh = 0.001
 qi_aggreg_thresh = 0.0001
 rate_autoconv = 0.001
-rate_ice_aggreg = 0.0005
-vt_cloud_ice = 0.22
+rate_ice_aggreg = 0.0012
+vt_cloud_ice = 0.65
 cloud_droplet_conc_cm3 = 60.0
-ccn_ocean_base_cm3 = 50.0
-ccn_land_base_cm3 = 95.0
+ccn_ocean_base_cm3 = 45.0
+ccn_land_base_cm3 = 140.0
 ccn_dust_scale_cm3 = 120.0
 inp_dust_enhance = 4.0
 t0_precip = 283.16
@@ -335,23 +335,23 @@ ha_vcmax = 71513.0
 ha_jmax = 40710.0
 ha_vpmax = 55000.0
 hd_enzyme = 200000.0
-b_resp_ren = 0.018
+b_resp_ren = 0.0115
 leaf_scat_vis = 0.15
 leaf_scat_nir = 0.8
 kd_prime_par = 0.719
 rho_cd_par = 0.036
-z_foliage_cost = 6.8
+z_foliage_cost = 4.6
 k_beer_lai = 0.5
 sigma_zhou = 0.771
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.35
 evg_cost_ratio_cold = 0.55
-evg_cold_eff_penalty = 0.14
+evg_cold_eff_penalty = 0.1
 leaf_aging_b_yr = 15.0
 decid_flush_days = 25.0
-evg_offseason_resp25 = 18.0
-evg_frost_crit_k = 233.15
-evg_frost_cost = 10.0
+evg_offseason_resp25 = 7.0
+evg_frost_crit_k = 226.15
+evg_frost_cost = 8.0
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
 [ocean_ekman]
@@ -420,7 +420,7 @@ dust_k_abs_lw2 = 150.0
 
 # --- Interactive Natural Sea-Salt, DMS-SO4, BC/OC & BVOC-SOA Parameters ---
 [aerosols]
-seasalt_c0 = 2.5e-13
+seasalt_c0 = 5e-13
 dms_to_so4_yield = 0.35
 mee_ss_550 = 1500.0
 mee_so4_550 = 3800.0

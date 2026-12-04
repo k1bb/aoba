@@ -123,8 +123,9 @@ def test_natural_aerosols_physics_and_full_group_a_coupled() -> None:
 
     # 2. Full Group A (A1+A2+A3+A4+A5+A6 ALL ON simultaneously!) coupled test on MPS!
     cfg = AOBAConfig(
-        glevel=3, nz=18, dt_host=720.0, crm_nx=1, crm_ny=1,
-        ocean_mode="ogcm_3d",
+        glevel=3, nz=18, z_top=48000.0, z_sponge_base=36000.0,
+        dt_host=720.0, crm_nx=1, crm_ny=1,
+        ocean_mode="ogcm_3d", ocean_glevel=0, ocean_nz=18,
         enable_river_routing=True,
         enable_land_carbon=True,
         enable_seaice_evp_itd=True,

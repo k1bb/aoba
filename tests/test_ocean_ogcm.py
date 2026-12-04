@@ -586,11 +586,11 @@ def test_ocean_b_and_bc_grids_resting_pgf_coastal_hodge_and_conservation() -> No
     assert normalize_ocean_grid_mode("ahm99") == "bc"
 
     d = default_config_dict()
-    assert d["forcing"]["ocean_grid_mode"] == "bc"
-    d["forcing"]["ocean_grid_mode"] = "c"
+    assert d["forcing"]["ocean_grid_mode"] == "c"
+    d["forcing"]["ocean_grid_mode"] = "bc"
     cfg_t, _ = build_configs_from_dict(d, apply_modules=False)
-    assert cfg_t.ocean_grid_mode == "c"
-    assert 'ocean_grid_mode = "c"' in dump_aoba_toml(d)
+    assert cfg_t.ocean_grid_mode == "bc"
+    assert 'ocean_grid_mode = "bc"' in dump_aoba_toml(d)
 
     mesh, sfc = _make_basin_mesh_and_sfc("cpu")
     zeros = torch.zeros(mesh.n_cells, dtype=mesh.area_cell.dtype)

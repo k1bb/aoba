@@ -91,8 +91,8 @@ E_GI: float = 0.1                  # Collection efficiency of graupel for cloud 
 QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water q_co [kg kg^-1] (used if N_d <= 0)
 QI_AGGREG_THRESH: float = 1.0e-4   # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
-RATE_ICE_AGGREG: float = 5.0e-4    # Ice aggregation rate beta [s^-1]
-VT_CLOUD_ICE: float = 0.22         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Donner, 1990)
+RATE_ICE_AGGREG: float = 1.2e-3    # Ice aggregation rate beta [s^-1]
+VT_CLOUD_ICE: float = 0.65         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Donner, 1990)
 CLOUD_DROPLET_CONC_CM3: float = 60.0 # Cloud droplet number conc. N_d [cm^-3] (Tomita 2008 / Berry 1968; <=0 -> KR03)
 
 # Precipitating phase-partition temperature thresholds (KR03 Appendix B, p. 624)
@@ -495,8 +495,8 @@ def step_microphysics(
 # DeMott et al., 2010; Martin et al., 1994; Wyser, 1998)
 # ---------------------------------------------------------------------------
 # Map-free natural pre-industrial CCN & INP activation parameters
-CCN_OCEAN_BASE_CM3: float = 50.0     # Clean pre-industrial marine CCN baseline [cm^-3] (Andreae, 2009; Miles et al., 2000)
-CCN_LAND_BASE_CM3: float = 95.0      # Clean pre-industrial continental biogenic CCN [cm^-3] (Andreae, 2009)
+CCN_OCEAN_BASE_CM3: float = 45.0     # Clean pre-industrial marine CCN baseline [cm^-3] (Andreae, 2009; Miles et al., 2000)
+CCN_LAND_BASE_CM3: float = 140.0     # Clean pre-industrial continental biogenic CCN [cm^-3] (Andreae, 2009)
 CCN_DUST_SCALE_CM3: float = 120.0    # Additional CCN per 10 ug m^-3 mineral dust [cm^-3]
 INP_DUST_ENHANCE: float = 4.0        # DeMott et al. (2010) dust immersion INP enhancement factor [-]
 KK00_AUTO_COEF_LES: float = 1350.0   # Khairoutdinov & Kogan (2000, Eq. 29) 50 m LES warm-rain autoconversion
