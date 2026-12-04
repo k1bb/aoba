@@ -438,15 +438,27 @@ def _prepare_bgrid_static_cache(
     is_bot_v[-1] = wet_vf_any[-1]
     is_bot_vf = (is_bot_v * (float(c_drag_bot) / h_v_safe)).contiguous()
 
-    # Exact W_e-adjoint dual-vertex skew-symmetric Coriolis weights (`Float64` setup)
+    # Exact W_e-adjoint dual-vertex skew-symmetric Coriolis weights (`Float64` setup; AOBA Formulation Eq. (9.6a))
     g64 = getattr(mesh, "_bgrid_vert_cpu64_v2")
     eov_cpu = eov.detach().cpu()
+    v0_cpu = mesh.verts_on_edge[:, 0].detach().cpu()
+    v1_cpu = mesh.verts_on_edge[:, 1].detach().cpu()
     dc64 = torch.clamp(mesh.dc_edge.detach().cpu().to(torch.float64), min=1.0)
     dv64 = torch.clamp(mesh.dv_edge.detach().cpu().to(torch.float64), min=1.0)
     dc_mean = max(float(dc64.mean().item()), 1.0)
     h_e64 = h_e_safe.detach().cpu().to(torch.float64)
     wet_e64 = wet_ef.detach().cpu().to(torch.float64)
-    w_e_skew64 = 0.25 * h_e64 * ((dc64 / dc_mean) * (dv64 / dc_mean)).unsqueeze(0) * wet_e64
+    n_wet_cpu = wet_e64[:, eov_cpu].sum(dim=-1)
+    is_int_v64 = (n_wet_cpu > 2.5).to(torch.float64)
+    n_int_v_e64 = is_int_v64[:, v0_cpu] + is_int_v64[:, v1_cpu]
+    alpha_cor_e64 = torch.where(
+        n_int_v_e64 > 0.5,
+        1.0 / torch.clamp(n_int_v_e64, min=1.0),
+        torch.zeros_like(n_int_v_e64),
+    )
+    w_e_skew64 = (
+        0.25 * h_e64 * ((dc64 / dc_mean) * (dv64 / dc_mean)).unsqueeze(0) * wet_e64 * alpha_cor_e64
+    )
     w_ve64 = w_e_skew64[:, eov_cpu]
 
     r_v64 = g64["r_vert"]
@@ -463,11 +475,11 @@ def _prepare_bgrid_static_cache(
         + w_ve64[:, :, 2] * w_ve64[:, :, 0] * s20.unsqueeze(0)
     )
     S_v = 0.5 * (tr_G + torch.sqrt(torch.clamp(tr_G * tr_G - 4.0 * det_G, min=0.0)))
-    n_wet_cpu = wet_e64[:, eov_cpu].sum(dim=-1)
     valid_skew = (n_wet_cpu > 2.5) & (det_G > 1.0e-12 * tr_G * tr_G) & (S_v > 1.0e-15)
     inv_skew_v64 = torch.where(valid_skew, 1.0 / torch.clamp(S_v, min=1.0e-15), torch.zeros_like(S_v))
     w_e_skew = w_e_skew64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
     inv_skew_v = inv_skew_v64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
+    alpha_cor_e = alpha_cor_e64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
 
     bc_static = {
         "n_wet": n_wet.contiguous(),
@@ -480,6 +492,7 @@ def _prepare_bgrid_static_cache(
         "is_bot_vf": is_bot_vf,
         "w_e_skew": w_e_skew,
         "inv_skew_v": inv_skew_v,
+        "alpha_cor_e": alpha_cor_e,
         "f_vert": mesh.f_vert.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous(),
         "inv_area_v": (1.0 / torch.clamp(mesh.area_vert.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
         "inv_dv_e": (1.0 / torch.clamp(mesh.dv_edge.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
@@ -835,10 +848,15 @@ def step_ogcm_bc_baroclinic_momentum(
             if rk3_update_c_lamb_fn is not None:
                 u_cs_next = rk3_update_c_lamb_fn(u_cs, lamb_v, rk_dt, stage_i)
             else:
-                cor_3d_bc = dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
+                cor_3d_bc = (
+                    dispatch_ogcm_project_vert_metal(mesh, u_vert_xyz=lamb_v, wet_ef=wet_ef)
+                    * (2.0 * bcs["alpha_cor_e"])
+                )
                 u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
         else:
             eov = mesh.edges_on_vert
+            v0 = mesh.verts_on_edge[:, 0]
+            v1 = mesh.verts_on_edge[:, 1]
             u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_cs, wet_ef)
             u_vs_safe = torch.where(torch.isfinite(u_vs), u_vs, u_c_rec)
             zeta_vc = compute_scvt_vorticity(mesh, u_cs) * bcs["wet_vf_int"]
@@ -848,7 +866,10 @@ def step_ogcm_bc_baroclinic_momentum(
             fw = (bcs["w_e_skew"] * u_cs)[:, eov]
             f_v = (vc["n_xyz_e"][:, eov].unsqueeze(1) * fw.unsqueeze(0)).sum(dim=-1)
             lamb_c = -(om_v * bcs["inv_skew_v"].unsqueeze(0)) * torch.linalg.cross(r_v.expand(f_v.shape), f_v, dim=0)
-            cor_3d_bc = project_vert_xyz_to_edges(mesh, lamb_c, wet_ef)
+            cor_3d_bc = (
+                (bcs["alpha_cor_e"].unsqueeze(0) * (lamb_c[:, :, v0] + lamb_c[:, :, v1]) * vc["n_xyz_e"].unsqueeze(1)).sum(dim=0)
+                * wet_ef
+            )
             u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
 
             lamb_b = -om_v * torch.linalg.cross(r_v.expand(u_vs_safe.shape), u_vs_safe, dim=0)

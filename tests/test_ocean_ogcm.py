@@ -874,6 +874,116 @@ def test_ogcm_bc_skew_coriolis_energy_neutrality_and_stability() -> None:
         assert ke_res["bc"] < 2.0 * max(ke_res["c"], 1.0e-6), f"BC KE exceeded 2x C on {dev_s}: {ke_res}"
 
 
+def test_ocean_bc_coastal_exact_skew_symmetric_coriolis_and_gpu_parity() -> None:
+    """Verify coastal-exact alpha_cor_e = 1/n_int_v weighting gives exact W_0 energy neutrality,
+    full solid-body coastal Coriolis amplitude, and CPU/GPU parity in Ocean 'bc' mode.
+    """
+    import copy
+    from aoba.ocean_bc_grid import _prepare_bgrid_static_cache
+    from aoba.scvt_dynamics import compute_scvt_vorticity
+
+    # 1. Exact float64 W_0 energy neutrality & solid-body coastal amplitude on basin mesh
+    mesh64, sfc64 = _make_basin_mesh_and_sfc("cpu")
+    mesh64 = mesh64.to("cpu", dtype=torch.float64)
+    sfc64.t_ocean_ml = sfc64.t_ocean_ml.to(torch.float64)
+    og64 = init_ogcm_state(sfc64, mesh64, nz_ocn=4, grid_mode="bc")
+    nzo, ne = int(og64.u_edge.shape[0]), mesh64.n_edges
+    wet_ef64 = og64.wet_e.to(torch.float64)
+    wet_int_ef64 = (og64.wet_e[:-1] & og64.wet_e[1:]).to(torch.float64)
+    h_e64 = torch.clamp(og64.h_e, min=1.0)
+    cache64 = {"dz_int_e": 0.5 * (h_e64[:-1] + h_e64[1:])}
+    bcs64 = _prepare_bgrid_static_cache(
+        mesh64, og64, cache64, wet_ef64, wet_int_ef64, h_e64, torch.zeros_like(wet_ef64), 2.5e-3
+    )
+
+    alpha_e = bcs64["alpha_cor_e"]
+    v0 = mesh64.verts_on_edge[:, 0]
+    v1 = mesh64.verts_on_edge[:, 1]
+    is_int_v = (bcs64["n_wet"] > 2.5).to(torch.float64)
+    n_int_e = is_int_v[:, v0] + is_int_v[:, v1]
+    assert bool((alpha_e[n_int_e == 2.0] == 0.5).all())
+    assert bool((alpha_e[n_int_e == 1.0] == 1.0).all())
+    assert bool((alpha_e[n_int_e == 0.0] == 0.0).all())
+
+    # Check exact inner product <u, cor_bc>_{w_0} == 0 to float64 precision (< 1e-13)
+    torch.manual_seed(23)
+    u_rand64 = torch.randn(nzo, ne, dtype=torch.float64) * wet_ef64
+    vc = bcs64["vc"]
+    eov = mesh64.edges_on_vert
+    zeta_vc = compute_scvt_vorticity(mesh64, u_rand64) * bcs64["wet_vf_int"]
+    om_v = (zeta_vc + bcs64["f_vert"].unsqueeze(0)).unsqueeze(0)
+    r_v = vc["r_vert"].unsqueeze(1)
+    fw = (bcs64["w_e_skew"] * u_rand64)[:, eov]
+    f_v = (vc["n_xyz_e"][:, eov].unsqueeze(1) * fw.unsqueeze(0)).sum(dim=-1)
+    lamb_c = -(om_v * bcs64["inv_skew_v"].unsqueeze(0)) * torch.linalg.cross(r_v.expand(f_v.shape), f_v, dim=0)
+    cor_bc64 = (
+        (alpha_e.unsqueeze(0) * (lamb_c[:, :, v0] + lamb_c[:, :, v1]) * vc["n_xyz_e"].unsqueeze(1)).sum(dim=0)
+        * wet_ef64
+    )
+    dc_mean = max(float(mesh64.dc_edge.mean().item()), 1.0)
+    w_0 = 0.25 * h_e64 * ((mesh64.dc_edge / dc_mean) * (mesh64.dv_edge / dc_mean)).unsqueeze(0) * wet_ef64
+    work64 = float((w_0 * u_rand64 * cor_bc64).sum().item())
+    norm64 = float((w_0 * u_rand64.abs() * cor_bc64.abs()).sum().item())
+    assert norm64 > 0.0
+    assert abs(work64) / norm64 < 1.0e-13, f"Non-zero BC W_0 Coriolis work: {abs(work64)/norm64:.3e}"
+
+    # 2. Check full Coriolis amplitude on coastal edges under smooth uniform flow
+    u_sb = 0.5 * mesh64.east_normal_edge.to(torch.float64).unsqueeze(0) * wet_ef64
+    zeta_sb = compute_scvt_vorticity(mesh64, u_sb) * bcs64["wet_vf_int"]
+    om_sb = (zeta_sb + bcs64["f_vert"].unsqueeze(0)).unsqueeze(0)
+    fw_sb = (bcs64["w_e_skew"] * u_sb)[:, eov]
+    fv_sb = (vc["n_xyz_e"][:, eov].unsqueeze(1) * fw_sb.unsqueeze(0)).sum(dim=-1)
+    lamb_sb = -(om_sb * bcs64["inv_skew_v"].unsqueeze(0)) * torch.linalg.cross(r_v.expand(fv_sb.shape), fv_sb, dim=0)
+    cor_sb = (
+        (alpha_e.unsqueeze(0) * (lamb_sb[:, :, v0] + lamb_sb[:, :, v1]) * vc["n_xyz_e"].unsqueeze(1)).sum(dim=0)
+        * wet_ef64
+    )
+    midlat_e = (mesh64.lat_edge.abs() > 0.4).unsqueeze(0).expand_as(cor_sb)
+    cst_m = (n_int_e == 1.0) & (wet_ef64 > 0.5) & midlat_e
+    int_m = (n_int_e == 2.0) & (wet_ef64 > 0.5) & midlat_e
+    if cst_m.any() and int_m.any():
+        # Legacy unweighted 0.5*(lamb_v0 + lamb_v1) with uniform alpha=0.5 weights at S_v_old
+        cor_sb_old = (
+            (0.5 * (lamb_sb[:, :, v0] + lamb_sb[:, :, v1]) * vc["n_xyz_e"].unsqueeze(1)).sum(dim=0)
+            * wet_ef64
+        )
+        cst_rms = float(cor_sb[cst_m].pow(2).mean().sqrt().item())
+        cst_rms_old = float(cor_sb_old[cst_m].pow(2).mean().sqrt().item())
+        int_rms = float(cor_sb[int_m].pow(2).mean().sqrt().item())
+        assert cst_rms > 1.15 * cst_rms_old, (
+            f"Coastal Coriolis did not increase over legacy weighting: new={cst_rms:.3e}, old={cst_rms_old:.3e}"
+        )
+        assert cst_rms > 0.55 * int_rms, f"Coastal Coriolis underestimated: cst={cst_rms:.3e} vs int={int_rms:.3e}"
+
+    # 3. CPU vs GPU (MPS/CUDA) parity of 3-step Ocean 'bc' integration
+    if torch.backends.mps.is_available() or torch.cuda.is_available():
+        dev = "cuda" if torch.cuda.is_available() else "mps"
+        mesh_c, sfc_c = _make_basin_mesh_and_sfc("cpu")
+        mesh_g = mesh_c.to(dev, dtype=torch.float32)
+        sfc_g = copy.deepcopy(sfc_c)
+        for k, v in vars(sfc_g).items():
+            if isinstance(v, torch.Tensor):
+                setattr(sfc_g, k, v.to(dev))
+        og_c = init_ogcm_state(sfc_c, mesh_c, nz_ocn=6, grid_mode="bc")
+        og_g = init_ogcm_state(sfc_g, mesh_g, nz_ocn=6, grid_mode="bc")
+        tau_xc = 0.12 * torch.cos(3.0 * mesh_c.lat_cell)
+        tau_yc = -0.04 * torch.sin(2.0 * mesh_c.lat_cell)
+        zeros_c = torch.zeros_like(tau_xc)
+        tau_xg, tau_yg, zeros_g = tau_xc.to(dev), tau_yc.to(dev), zeros_c.to(dev)
+        for _ in range(3):
+            step_ogcm_voronoi(
+                og_c, sfc_c, mesh_c, tau_xc, tau_yc, zeros_c, zeros_c, zeros_c, zeros_c, zeros_c,
+                dt=1800.0, enable_seaice_drift=False, step_bgc=False,
+            )
+            step_ogcm_voronoi(
+                og_g, sfc_g, mesh_g, tau_xg, tau_yg, zeros_g, zeros_g, zeros_g, zeros_g, zeros_g,
+                dt=1800.0, enable_seaice_drift=False, step_bgc=False,
+            )
+        assert float((og_g.u_edge.cpu() - og_c.u_edge).abs().max().item()) < 1.0e-4
+        assert og_g.u_vert_xyz is not None and og_c.u_vert_xyz is not None
+        assert float((og_g.u_vert_xyz.cpu() - og_c.u_vert_xyz).abs().max().item()) < 1.0e-4
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -1617,8 +1617,19 @@ $$
 | `atmos_grid_mode` | 水平速度配置 | コリオリ・圧力結合方式 | 主な数値特性 |
 | :--- | :--- | :--- | :--- |
 | `"c"` *(既定)* | Voronoi 辺法線速度 `u_edge` | 歪対称 TRiSK 重み $w_{e,e'}$ | Ringler et al. (2010) 準拠のエネルギー保存 C-grid 定式化、傾圧ストームトラック分散を保持 |
-| `"ac"` | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ $\mathbf{f}\times\mathbf{u}_{\mathrm{xyz}}$ ＋離散 Helmholtz 回転・発散結合 | TRiSK 重み不使用、4 階重調和 A-grid 零空間フィルタ ($\alpha_{\mathrm{null}} = 0.03$) |
-| `"a"` | セル中心 3 次元接デカルトベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 局所 3D コリオリ＋Rhie–Chow エッジ流束安定化 | 共置ベクトル再構成、TRiSK 不使用、4 階重調和チェッカーボード減衰 |
+| `"ac"` | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋地衡流整合分離 PGF ($\epsilon_{\mathrm{cb4}} = 0.02$)＋離散 Helmholtz 結合 | TRiSK 重み不使用、$\mathrm{CFL}_h \le 0.35$ で中心差分移流、4 階重調和 A-grid 零空間フィルタ ($\alpha_{\mathrm{null}} = 0.03$) |
+| `"a"` | セル中心 3 次元接デカルトベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 局所 3D コリオリ＋Rhie–Chow エッジ流束安定化 | $\mathrm{CFL}_h \le 0.35$ で中心差分移流、TRiSK 不使用、4 階重調和チェッカーボード減衰 |
+
+`"ac"` スキームでは、低速ステージの基準圧力勾配から射影残差の零空間成分を差し引くことで、法線速度とセル中心速度の定常地衡流バランスを一致させつつ、高速音波・重力波成分に対する完全な圧力勾配加速と 4 階選択的チェッカーボード安定化を両立させる：
+
+$$
+\begin{aligned}
+n_1 &= \mathrm{pgf}_s - P\big(R(\mathrm{pgf}_s)\big), \qquad n_2 = n_1 - P\big(R(n_1)\big), \\
+\Delta_{\mathrm{pgf}} &= n_1 - \epsilon_{\mathrm{cb4}}\,n_2, \qquad \big(\partial_t u_c\big)_{\mathrm{slow,ac}} = P(\mathbf{F}_{\mathrm{slow,inv}}) + D_{u,c} + F_{\mathrm{phys},c} - \Delta_{\mathrm{pgf}}
+\end{aligned} \tag{8.7a}
+$$
+
+ここで $\mathrm{pgf}_s$ はステージ初期線形化圧力 $p^{(0)} = p_s + (\partial p/\partial\Theta_m)_s(\Theta_m^0 - \Theta_{m,s})$ と $\rho_{\mathrm{tot},s}$ から算出した地形整合静水圧勾配、$R$ は計量厳密な辺→セル最小二乗再構成、$P$ はセル→辺射影作用素、$\epsilon_{\mathrm{cb4}} = 0.02$ は各音波積分後の A-grid 正味圧力勾配力積を変えずに計算モードのみを抑える弱 4 階安定化係数である。
 
 ### 8.3 埋め込み CRM の RK3–HEVI コアと単独 RCE モード (`src/aoba/crm.py`)
 
@@ -1884,7 +1895,16 @@ K_{k,i} &= \frac{1}{4 A_i}\sum_{e\in\mathcal{E}(i)} d_{c,e} d_{v,e}\,u_{k,e}^2, 
 \end{aligned} \tag{9.6}
 $$
 
-ここで解像度適応型発散減衰項 $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ は追加カーネルなしで Bernoulli ポテンシャル $p_{\mathrm{hyd}}/\rho_0 + K$ に統合されており、非発散の地衡流・中規模渦を一切減衰させずに C-grid Hollingsworth–Bernoulli 発散不安定を抑止する。3D OGCM の水平速度配置は `[forcing] ocean_grid_mode` で選択できる（`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`）：`"c"`（既定：Ringler et al., 2010 Voronoi C-grid TRiSK）、`"bc"`（双対頂点 3 次元接ベクトル $\mathbf{u}_{\mathrm{vert,xyz}}$ と辺法線速度 `u_edge` の Helmholtz 結合 B–C グリッド、$W_e$-随伴厳密エネルギー中立双対頂点コリオリ項、TRiSK 不使用、海岸境界厳密 Hodge 直交）、または `"b"`（双対頂点 B-grid＋Rhie–Chow）。
+ここで解像度適応型発散減衰項 $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ は追加カーネルなしで Bernoulli ポテンシャル $p_{\mathrm{hyd}}/\rho_0 + K$ に統合されており、非発散の地衡流・中規模渦を一切減衰させずに C-grid Hollingsworth–Bernoulli 発散不安定を抑止する。3D OGCM の水平速度配置は `[forcing] ocean_grid_mode` で選択できる（`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`）：`"c"`（既定：Ringler et al., 2010 Voronoi C-grid TRiSK）、`"bc"`（双対頂点 3 次元接ベクトル $\mathbf{u}_{\mathrm{vert,xyz}}$ と辺法線速度 `u_edge` の Helmholtz 結合 B–C グリッド、海岸境界厳密 $W_e$-随伴エネルギー中立双対頂点コリオリ項、TRiSK 不使用、海岸境界厳密 Hodge 直交）、または `"b"`（双対頂点 B-grid＋Rhie–Chow）。`"bc"` では各湿潤辺が端点の内点頂点数に応じた逆数重み $\alpha_e = 1 / n_{\mathrm{int},v}(e)$（内海辺で $1/2$、海岸・急峻海底斜面境界辺で $1$）を用いることで、離散エネルギー中立性 $\langle \mathbf{u}_c, \mathrm{Cor}_{\mathrm{BC}}(\mathbf{u}_c)\rangle_{W} = 0$ を厳密に保ったまま西岸境界流などの地衡流コリオリ振幅を損なわない：
+
+$$
+\begin{aligned}
+\alpha_e &= \frac{\mathbb{I}\big(n_{\mathrm{int},v}(e) > 0\big)}{\max\big(n_{\mathrm{int},v}(e),\,1\big)}, \qquad w_{\mathrm{skew},e} = \frac{1}{4}\,h_e\,\frac{d_{c,e} d_{v,e}}{\bar{d}_c^2}\,w_{\mathrm{wet},e}\,\alpha_e, \\
+\boldsymbol{\Lambda}_v &= -\frac{\zeta_v + f_v}{S_v}\,\mathbf{r}_v \times \sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,u_{c,e}\,\mathbf{n}_e, \qquad \mathrm{Cor}_{\mathrm{BC},e} = \alpha_e\big(\boldsymbol{\Lambda}_{v_0(e)} + \boldsymbol{\Lambda}_{v_1(e)}\big)\cdot\mathbf{n}_e
+\end{aligned} \tag{9.6a}
+$$
+
+ここで $n_{\mathrm{int},v}(e)$ は辺端点 $\{v_0(e), v_1(e)\}$ のうち 3 辺すべてが湿潤な双対頂点の数、$S_v$ は双対頂点計量テンソル $\sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,\mathbf{n}_{\perp,e}\mathbf{n}_{\perp,e}^T$ の最大固有値である。
 
 5. **解像度適応 GM90・Fox-Kemper サブメソ再成層・FCT-$z^*$ 移流・回転 Redi 拡散・増分陰的鉛直拡散**：中立面勾配 $S_x$（$|S_x| \le 10^{-2}$、境界層内線形テーパ）に対し、Hallberg (2013) のロスビー変形半径 $L_d$ 適応 GM90 流れ関数 $\Psi_{\mathrm{GM}}$（$\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$）と Fox-Kemper et al. (2008, Eq. 5; 2011) の混合層サブメソ渦流れ関数 $\Psi_{\mathrm{MLE}}$ の和からボーラス速度 $u_{\mathrm{GM},k}$ を得る。トレーサ輸送は $z^*$ 座標（層厚 $h^*_k$・相対鉛直流 $w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017）上の偏差形式 Zalesak FCT 移流および完全回転 Redi 等密度面拡散（$\kappa_{\mathrm{Redi}} = 500\ \mathrm{m^2\ s^{-1}}$、既定は全域一定、`enable_ogcm_scale_aware_redi = true` 時は GM90 と同じ Hallberg 因子を乗算；対角鉛直項 $K_{v,\mathrm{Redi}} \propto S_x^2$ は陰解法へ組込）で積分し、鉛直拡散は float32 桁落ちドリフトを完全排除する増分形式＋厳密テレスコーピングフラックス再構成＋Neumaier/Kahan 加算で解く：
 

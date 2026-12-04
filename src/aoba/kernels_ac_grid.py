@@ -306,7 +306,7 @@ kernel void scvt_agrid_slow_tend_cell(
             float uf_raw = u_face[k_e + e];
             float cfl_h = fabs(uf_raw) * inv_dc[e] * dtau;
             float uf = uf_raw / max(cfl_h / 0.60f, 1.0f);
-            float upw_eff = min(0.50f, max(upw_wt, 0.35f * cfl_h));
+            float upw_eff = min(0.50f, max(upw_wt, 0.50f * max(cfl_h - 0.35f, 0.0f)));
             float sgn = (uf > 0.0f) ? 1.0f : ((uf < 0.0f) ? -1.0f : 0.0f);
             uint i0 = k_c + uint(c0[e]);
             uint i1 = k_c + uint(c1[e]);
@@ -404,8 +404,10 @@ kernel void scvt_ac_prep_edge(
     device const float* du_ext_c    [[buffer(12)]],  // [nz, ne]
     device float4* edge_c4          [[buffer(13)]],  // [nz, ne]
     device float* tend_u_c_out      [[buffer(14)]],  // [nz, ne]
-    constant ulong4& u_dim          [[buffer(15)]],  // [nz, nc, ne, compute_tend_c]
-    constant float4& f_par          [[buffer(16)]],  // [gravity, 0, 0, 0]
+    device const float* p_cell      [[buffer(15)]],  // [nz, nc]
+    device float* pgf_s_out         [[buffer(16)]],  // [nz, ne]
+    constant ulong4& u_dim          [[buffer(17)]],  // [nz, nc, ne, compute_tend_c]
+    constant float4& f_par          [[buffer(18)]],  // [gravity, 0, 0, 0]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -449,6 +451,43 @@ kernel void scvt_ac_prep_edge(
         float az = 0.5f * (tend_a_inv[2u * vol + i0] + tend_a_inv[2u * vol + i1]);
         float proj = fma(ax, n_xyz_e[e], fma(ay, n_xyz_e[ne + e], az * n_xyz_e[2u * ne + e]));
         tend_u_c_out[gid] = proj + visc_u_c[gid] + du_ext_c[gid];
+        float pc0 = p_cell[i0];
+        float pc1 = p_cell[i1];
+        pgf_s_out[gid] = -(fz_avg_sc * (pc1 - pc0) + fz_dif_sc * (0.5f * (pc1 + pc0)));
+    }
+}
+
+kernel void scvt_ac_geo_pgf_edge(
+    device const float* src_e       [[buffer(0)]],   // [nz, ne]
+    device const float* xyz_c       [[buffer(1)]],   // [3, nz, nc]
+    device const int* c0            [[buffer(2)]],   // [ne]
+    device const int* c1            [[buffer(3)]],   // [ne]
+    device const float* n_xyz_e     [[buffer(4)]],   // [3, ne]
+    device float* out_e             [[buffer(5)]],   // [nz, ne]
+    constant ulong4& u_dim          [[buffer(6)]],   // [nz, nc, ne, mode]
+    constant float4& f_par          [[buffer(7)]],   // [eps_cb4, 0, 0, 0]
+    uint gid                        [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    uint mode = uint(u_dim.w);
+    if (gid >= nz * ne) return;
+    uint k = gid / ne;
+    uint e = gid - k * ne;
+    uint vol = nz * nc;
+    uint i0 = k * nc + uint(c0[e]);
+    uint i1 = k * nc + uint(c1[e]);
+    float ax = 0.5f * (xyz_c[i0] + xyz_c[i1]);
+    float ay = 0.5f * (xyz_c[vol + i0] + xyz_c[vol + i1]);
+    float az = 0.5f * (xyz_c[2u * vol + i0] + xyz_c[2u * vol + i1]);
+    float proj = fma(ax, n_xyz_e[e], fma(ay, n_xyz_e[ne + e], az * n_xyz_e[2u * ne + e]));
+    float s = src_e[gid];
+    if (mode == 0u) {
+        out_e[gid] = s - proj;
+    } else {
+        float eps = f_par.x;
+        out_e[gid] -= fma(1.0f - eps, s, eps * proj);
     }
 }
 
@@ -1744,9 +1783,10 @@ kernel void ogcm_bc_rk3_edge_from_lamb(
     device const int* v0            [[buffer(6)]],   // [ne]
     device const int* v1            [[buffer(7)]],   // [ne]
     device const float* n_xyz_e     [[buffer(8)]],   // [3, ne]
-    device float* u_out             [[buffer(9)]],   // [nzo, ne] (dry pre-zeroed)
-    constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nv, ne, n_wet_e]
-    constant float4& f_par          [[buffer(11)]],  // [rk_dt, r_rayleigh, 0, 0]
+    device const uchar* vert_kind   [[buffer(9)]],   // [nzo, nv]
+    device float* u_out             [[buffer(10)]],  // [nzo, ne] (dry pre-zeroed)
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nv, ne, n_wet_e]
+    constant float4& f_par          [[buffer(12)]],  // [rk_dt, r_rayleigh, 0, 0]
     uint tid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
@@ -1762,9 +1802,11 @@ kernel void ogcm_bc_rk3_edge_from_lamb(
     uint i0 = k * nv + uint(v0[e]);
     uint i1 = k * nv + uint(v1[e]);
 
-    float lx = 0.5f * (lamb_v[i0] + lamb_v[i1]);
-    float ly = 0.5f * (lamb_v[vol + i0] + lamb_v[vol + i1]);
-    float lz = 0.5f * (lamb_v[2u * vol + i0] + lamb_v[2u * vol + i1]);
+    int n_int = int(vert_kind[i0] == 2u) + int(vert_kind[i1] == 2u);
+    float alpha_e = (n_int == 2) ? 0.5f : ((n_int == 1) ? 1.0f : 0.0f);
+    float lx = alpha_e * (lamb_v[i0] + lamb_v[i1]);
+    float ly = alpha_e * (lamb_v[vol + i0] + lamb_v[vol + i1]);
+    float lz = alpha_e * (lamb_v[2u * vol + i0] + lamb_v[2u * vol + i1]);
     float cor_3d = fma(lx, n_xyz_e[e], fma(ly, n_xyz_e[ne + e], lz * n_xyz_e[2u * ne + e]));
 
     float rk_dt = f_par.x;
@@ -2028,6 +2070,7 @@ def run_scvt_ac_rk3_stage_prep_metal(
     dtau_stage: float,
     upwind_wt: float,
     compute_tend_c: bool,
+    eps_cb4: float = 0.02,
 ) -> tuple[torch.Tensor, ...]:
     ext = get_ac_gpu_mesh_ext(mesh, mc)
     nz, nc = m_s.shape
@@ -2053,6 +2096,9 @@ def run_scvt_ac_rk3_stage_prep_metal(
             "tend_a_tot": torch.zeros((3, nz, nc), device=dev, dtype=torch.float32),
             "tend_u_c": torch.zeros((nz, ne), device=dev, dtype=torch.float32),
             "tend_w_slow": torch.zeros((nz - 1, nc), device=dev, dtype=torch.float32),
+            "pgf_s": torch.empty((nz, ne), device=dev, dtype=torch.float32),
+            "pgf_n1": torch.empty((nz, ne), device=dev, dtype=torch.float32),
+            "pgf_a": torch.empty((3, nz, nc), device=dev, dtype=torch.float32),
             "zero_e": torch.zeros((1,), device=dev, dtype=torch.float32),
         }
         _AC_PREP_WS_CACHE[ws_key] = ws
@@ -2103,11 +2149,30 @@ def run_scvt_ac_rk3_stage_prep_metal(
         mc["c0"], mc["c1"], mc["inv_dc"],
         m_s.contiguous(), ws["thm_s"], ws["rtot_s"], ws["pres_s"], z_c.contiguous(),
         uf_c, ws["tend_a_inv"], ext["n_xyz_e"], visc_c_buf, du_c_buf,
-        ws["edge_c4"], ws["tend_u_c"],
+        ws["edge_c4"], ws["tend_u_c"], ws["p_cell"], ws["pgf_s"],
         [nz, nc, ne, 1 if compute_tend_c else 0],
         [float(C.GRAVITY), 0.0, 0.0, 0.0],
         threads=t_edge256, group_size=gs,
     )
+    if compute_tend_c:
+        lib.scvt_reconstruct_xyz_cell(
+            ws["pgf_s"], mc["eoc"], mc["esgn"], ext["recon_w"], ws["pgf_a"],
+            [nz, nc, ne, 0], threads=t_cell256, group_size=gs,
+        )
+        lib.scvt_ac_geo_pgf_edge(
+            ws["pgf_s"], ws["pgf_a"], mc["c0"], mc["c1"], ext["n_xyz_e"], ws["pgf_n1"],
+            [nz, nc, ne, 0], [float(eps_cb4), 0.0, 0.0, 0.0],
+            threads=t_edge256, group_size=gs,
+        )
+        lib.scvt_reconstruct_xyz_cell(
+            ws["pgf_n1"], mc["eoc"], mc["esgn"], ext["recon_w"], ws["pgf_a"],
+            [nz, nc, ne, 0], threads=t_cell256, group_size=gs,
+        )
+        lib.scvt_ac_geo_pgf_edge(
+            ws["pgf_n1"], ws["pgf_a"], mc["c0"], mc["c1"], ext["n_xyz_e"], ws["tend_u_c"],
+            [nz, nc, ne, 1], [float(eps_cb4), 0.0, 0.0, 0.0],
+            threads=t_edge256, group_size=gs,
+        )
 
     lib.scvt_w_adv_cell(
         mc["eoc"], mc["esgn"], mc["c0"], mc["c1"], mc["dv_edge"], mc["area_cell"],
@@ -2716,7 +2781,7 @@ def run_ogcm_bc_rk3_edge_from_lamb_metal(
         lib.ogcm_bc_rk3_edge_from_lamb(
             vw["wet_e_idx"],
             u0.contiguous(), u_s.contiguous(), lamb_v.contiguous(), f_fixed.contiguous(),
-            is_bot_f.contiguous(), ext["v0"], ext["v1"], ext["n_xyz_e"],
+            is_bot_f.contiguous(), ext["v0"], ext["v1"], ext["n_xyz_e"], vw["vert_kind"],
             out_t, [nzo, nv, ne, n_wet_e], [float(rk_dt), float(r_rayleigh), 0.0, 0.0],
             threads=t256, group_size=gs,
         )

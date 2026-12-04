@@ -1617,8 +1617,19 @@ Horizontal velocity staggering is selectable via `[grid] atmos_grid_mode` (`src/
 | `atmos_grid_mode` | Horizontal Velocity Layout | Coriolis / Pressure Coupling | Primary Properties |
 | :--- | :--- | :--- | :--- |
 | `"c"` *(default)* | Voronoi normal `u_edge` | Skew-symmetric TRiSK weights $w_{e,e'}$ | Energy-conserving Ringler et al. (2010) C-grid formulation preserving baroclinic storm-track variance |
-| `"ac"` | Dual C-grid normal `u_edge` + cell-centered 3D tangent $\mathbf{u}_{\mathrm{xyz}}$ | Exact $\mathbf{f}\times\mathbf{u}_{\mathrm{xyz}}$ + discrete Helmholtz rotational/divergent coupling | Zero TRiSK weights; fourth-order biharmonic A-grid nullspace filtering ($\alpha_{\mathrm{null}} = 0.03$) |
-| `"a"` | Cell-centered 3D tangent Cartesian $\mathbf{u}_{\mathrm{xyz}}$ | Local Cartesian Coriolis + Rhie–Chow edge flux stabilization | Collocated vector reconstruction on sphere; zero TRiSK; fourth-order biharmonic checkerboard damping |
+| `"ac"` | Dual C-grid normal `u_edge` + cell-centered 3D tangent $\mathbf{u}_{\mathrm{xyz}}$ | Exact $\mathbf{f}\times\mathbf{u}_{\mathrm{xyz}}$ + geostrophic-consistent split PGF ($\epsilon_{\mathrm{cb4}} = 0.02$) + discrete Helmholtz coupling | Zero TRiSK weights; centered momentum advection below $\mathrm{CFL}_h = 0.35$; fourth-order A-grid nullspace filtering ($\alpha_{\mathrm{null}} = 0.03$) |
+| `"a"` | Cell-centered 3D tangent Cartesian $\mathbf{u}_{\mathrm{xyz}}$ | Local Cartesian Coriolis + Rhie–Chow edge flux stabilization | Centered momentum advection below $\mathrm{CFL}_h = 0.35$; zero TRiSK; fourth-order biharmonic checkerboard damping |
+
+In the `"ac"` formulation, subtracting the slow-stage pressure-gradient nullspace residual from the C-grid edge tendency aligns slow-mode geostrophic balance between normal and cell-centered velocities while retaining full pressure-gradient acceleration on fast acoustic–gravity waves and weakly damping the computational nullspace at fourth order:
+
+$$
+\begin{aligned}
+n_1 &= \mathrm{pgf}_s - P\big(R(\mathrm{pgf}_s)\big), \qquad n_2 = n_1 - P\big(R(n_1)\big), \\
+\Delta_{\mathrm{pgf}} &= n_1 - \epsilon_{\mathrm{cb4}}\,n_2, \qquad \big(\partial_t u_c\big)_{\mathrm{slow,ac}} = P(\mathbf{F}_{\mathrm{slow,inv}}) + D_{u,c} + F_{\mathrm{phys},c} - \Delta_{\mathrm{pgf}}
+\end{aligned} \tag{8.7a}
+$$
+
+where $\mathrm{pgf}_s$ is the terrain-consistent hydrostatic pressure gradient evaluated at the linearized stage initial pressure $p^{(0)} = p_s + (\partial p/\partial\Theta_m)_s(\Theta_m^0 - \Theta_{m,s})$ and $\rho_{\mathrm{tot},s}$, $R$ is metric-exact cell reconstruction, $P$ is cell-to-edge projection, and $\epsilon_{\mathrm{cb4}} = 0.02$ provides scale-selective checkerboard stabilization without altering the net A-grid pressure-gradient impulse reconstructed over each acoustic step.
 
 ### 8.3 Embedded CRM RK3–HEVI Core & Standalone RCE Driver (`src/aoba/crm.py`)
 
@@ -1884,7 +1895,16 @@ K_{k,i} &= \frac{1}{4 A_i}\sum_{e\in\mathcal{E}(i)} d_{c,e} d_{v,e}\,u_{k,e}^2, 
 \end{aligned} \tag{9.6}
 $$
 
-Here the resolution-scaled divergence damping term $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ is folded directly into the Bernoulli potential $p_{\mathrm{hyd}}/\rho_0 + K$ at zero extra kernel cost, suppressing the C-grid Hollingsworth–Bernoulli divergent monopole instability while leaving non-divergent geostrophic currents and eddies untouched. Horizontal velocity staggering in the 3D OGCM is selectable via `[forcing] ocean_grid_mode` (`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`): `"c"` *(default, Ringler et al., 2010 Voronoi C-grid TRiSK)*, `"bc"` (Helmholtz-coupled B–C grid on dual vertices $\mathbf{u}_{\mathrm{vert,xyz}}$ and normal edges `u_edge` with exact energy-neutral $W_e$-adjoint dual-vertex Coriolis, zero TRiSK weights, and coastal Hodge divergence neutrality), or `"b"` (dual-vertex 3D tangent B-grid + Rhie–Chow).
+Here the resolution-scaled divergence damping term $+a_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}_o)$ is folded directly into the Bernoulli potential $p_{\mathrm{hyd}}/\rho_0 + K$ at zero extra kernel cost, suppressing the C-grid Hollingsworth–Bernoulli divergent monopole instability while leaving non-divergent geostrophic currents and eddies untouched. Horizontal velocity staggering in the 3D OGCM is selectable via `[forcing] ocean_grid_mode` (`src/aoba/ocean_bc_grid.py`, `src/aoba/kernels_ac_grid.py`): `"c"` *(default, Ringler et al., 2010 Voronoi C-grid TRiSK)*, `"bc"` (Helmholtz-coupled B–C grid on dual vertices $\mathbf{u}_{\mathrm{vert,xyz}}$ and normal edges `u_edge` with coastal-exact energy-neutral $W_e$-adjoint dual-vertex Coriolis, zero TRiSK weights, and coastal Hodge divergence neutrality), or `"b"` (dual-vertex 3D tangent B-grid + Rhie–Chow). In `"bc"`, each wet edge weights its two endpoint interior-vertex contributions by the inverse interior-vertex count $\alpha_e = 1 / n_{\mathrm{int},v}(e)$ ($1/2$ on open-ocean interior edges and $1$ on coastal or bathymetric boundary edges) so boundary-current Coriolis acceleration preserves full geostrophic amplitude alongside exact discrete energy neutrality $\langle \mathbf{u}_c, \mathrm{Cor}_{\mathrm{BC}}(\mathbf{u}_c)\rangle_{W} = 0$:
+
+$$
+\begin{aligned}
+\alpha_e &= \frac{\mathbb{I}\big(n_{\mathrm{int},v}(e) > 0\big)}{\max\big(n_{\mathrm{int},v}(e),\,1\big)}, \qquad w_{\mathrm{skew},e} = \frac{1}{4}\,h_e\,\frac{d_{c,e} d_{v,e}}{\bar{d}_c^2}\,w_{\mathrm{wet},e}\,\alpha_e, \\
+\boldsymbol{\Lambda}_v &= -\frac{\zeta_v + f_v}{S_v}\,\mathbf{r}_v \times \sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,u_{c,e}\,\mathbf{n}_e, \qquad \mathrm{Cor}_{\mathrm{BC},e} = \alpha_e\big(\boldsymbol{\Lambda}_{v_0(e)} + \boldsymbol{\Lambda}_{v_1(e)}\big)\cdot\mathbf{n}_e
+\end{aligned} \tag{9.6a}
+$$
+
+where $n_{\mathrm{int},v}(e)$ counts wet three-edge interior vertices among $\{v_0(e), v_1(e)\}$ and $S_v$ is the dominant eigenvalue of the dual-vertex metric tensor $\sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,\mathbf{n}_{\perp,e}\mathbf{n}_{\perp,e}^T$.
 
 5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 500\ \mathrm{m^2\ s^{-1}}$, uniform by default or multiplied by the same Hallberg factor as GM90 when `enable_ogcm_scale_aware_redi = true`; diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ folded into the implicit solve), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
 

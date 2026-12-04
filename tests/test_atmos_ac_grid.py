@@ -333,3 +333,102 @@ def test_high_top_mesosphere_smagorinsky_and_cpu64_mesh_helper(mode: str) -> Non
     assert torch.isfinite(state.u_xyz).all() and torch.isfinite(state.theta_m).all()
 
 
+def test_ac_grid_geostrophic_pgf_split_cpu_gpu_parity_and_baroclinic_growth() -> None:
+    """Verify AC-grid CPU/GPU parity over non-flat terrain, resting hydrostatic balance,
+    and baroclinic EKE preservation under Held-Suarez forcing.
+    """
+    mesh_cpu = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    lon = mesh_cpu.lon_cell
+    lat = mesh_cpu.lat_cell
+    vgrid_cpu = build_vertical_grid(nz=10, z_top=32000.0, dz_min=400.0, device="cpu", dtype=torch.float32)
+
+    # 1. Exact flat resting hydrostatic balance (< 1e-5) + steep-terrain resting parity vs 'c'
+    st_flat = init_global_hydrostatic_atmosphere(
+        mesh_cpu, vgrid_cpu, dt_pole=0.0, moist=False, baroclinic_pert=False, grid_mode="ac"
+    )
+    for _ in range(2):
+        step_scvt_rk3_hevi(st_flat, mesh_cpu, vgrid_cpu, dt_dyn=300.0, grid_mode="ac")
+    assert float(st_flat.u_edge.abs().max().item()) < 1.0e-5
+
+    z_mtn = 1500.0 * torch.exp(-((lat - 0.35) ** 2) / 0.12) * torch.cos(2.0 * lon).clamp(min=0.0)
+    mesh_cpu.z_topo = z_mtn.clone()
+    mesh_cpu.z_topo_smooth = z_mtn.clone()
+    st_rest_c = init_global_hydrostatic_atmosphere(
+        mesh_cpu, vgrid_cpu, dt_pole=0.0, moist=False, baroclinic_pert=False, grid_mode="c"
+    )
+    st_rest = init_global_hydrostatic_atmosphere(
+        mesh_cpu, vgrid_cpu, dt_pole=0.0, moist=False, baroclinic_pert=False, grid_mode="ac"
+    )
+    for _ in range(2):
+        step_scvt_rk3_hevi(st_rest_c, mesh_cpu, vgrid_cpu, dt_dyn=300.0, grid_mode="c")
+        step_scvt_rk3_hevi(st_rest, mesh_cpu, vgrid_cpu, dt_dyn=300.0, grid_mode="ac")
+    c_max = float(st_rest_c.u_edge.abs().max().item())
+    ac_max = float(st_rest.u_edge.abs().max().item())
+    assert ac_max <= c_max + 0.05 and ac_max < 0.25
+
+    # 2. CPU vs MPS/CUDA parity of 1-step 'ac' & 'a' over non-flat terrain
+    if torch.backends.mps.is_available() or torch.cuda.is_available():
+        dev = "cuda" if torch.cuda.is_available() else "mps"
+        mesh_gpu = mesh_cpu.to(dev, dtype=torch.float32)
+        vgrid_gpu = build_vertical_grid(nz=10, z_top=32000.0, dz_min=400.0, device=dev, dtype=torch.float32)
+        for gm in ("a", "ac"):
+            st_c = init_global_hydrostatic_atmosphere(
+                mesh_cpu, vgrid_cpu, moist=True, baroclinic_pert=True, grid_mode=gm
+            )
+            st_g = copy.deepcopy(st_c)
+            st_g.rho_d = st_c.rho_d.to(dev)
+            st_g.u_edge = st_c.u_edge.to(dev)
+            st_g.w = st_c.w.to(dev)
+            st_g.theta_m = st_c.theta_m.to(dev)
+            st_g.q_n = st_c.q_n.to(dev)
+            st_g.q_p = st_c.q_p.to(dev)
+            st_g.z_w = st_c.z_w.to(dev)
+            st_g.z_c = st_c.z_c.to(dev)
+            st_g.dz_c = st_c.dz_c.to(dev)
+            assert st_c.u_xyz is not None
+            st_g.u_xyz = st_c.u_xyz.to(dev)
+
+            uh_c, om_c = step_scvt_rk3_hevi(st_c, mesh_cpu, vgrid_cpu, dt_dyn=240.0, grid_mode=gm)
+            uh_g, om_g = step_scvt_rk3_hevi(st_g, mesh_gpu, vgrid_gpu, dt_dyn=240.0, grid_mode=gm)
+            assert float((st_g.u_edge.cpu() - st_c.u_edge).abs().max().item()) < 1.0e-4
+            assert st_g.u_xyz is not None and st_c.u_xyz is not None
+            assert float((st_g.u_xyz.cpu() - st_c.u_xyz).abs().max().item()) < 1.0e-4
+            assert float((uh_g.cpu() - uh_c).abs().max().item()) < 1.0e-3
+            assert float((om_g.cpu() - om_c).abs().max().item()) < 1.0e-3
+
+    # 3. Held-Suarez baroclinic wave & EKE preservation in 'ac' vs 'c' (prevents geostrophic collapse)
+    run_dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+    mesh_hs = build_scvt_mesh(glevel=3, use_earth2014=False, device=run_dev, dtype=torch.float32)
+    vgrid_hs = build_vertical_grid(nz=12, z_top=40000.0, dz_min=400.0, device=run_dev, dtype=torch.float32)
+    lat_deg = torch.rad2deg(mesh_hs.lat_cell)
+    sh = (lat_deg >= -60.0) & (lat_deg <= -30.0)
+    dt_hs = 720.0
+    nsteps_hs = int(15 * 86400 / dt_hs)
+    eke_by_mode: dict[str, float] = {}
+    u_jet_by_mode: dict[str, float] = {}
+    for gm in ("c", "ac"):
+        st = init_global_hydrostatic_atmosphere(
+            mesh_hs, vgrid_hs, moist=False, baroclinic_pert=True, grid_mode=gm
+        )
+        for _ in range(nsteps_hs):
+            if gm == "c":
+                du_hs, dth_hs = compute_held_suarez_forcing(st, mesh_hs)
+                step_scvt_rk3_hevi(
+                    st, mesh_hs, vgrid_hs, dt_dyn=dt_hs, du_phys_edge=du_hs, dtheta_m_phys=dth_hs, grid_mode=gm
+                )
+            else:
+                du_hs, dth_hs = compute_held_suarez_forcing(st, mesh_hs, return_xyz=True)
+                step_scvt_rk3_hevi(
+                    st, mesh_hs, vgrid_hs, dt_dyn=dt_hs, du_phys_xyz=du_hs, dtheta_m_phys=dth_hs, grid_mode=gm
+                )
+        uc, vc = get_atmos_cell_winds(mesh_hs, st)
+        k_jet = 7
+        uc_sh = uc[k_jet, sh]
+        vc_sh = vc[k_jet, sh]
+        eke_by_mode[gm] = float((0.5 * ((uc_sh - uc_sh.mean()) ** 2 + (vc_sh - vc_sh.mean()) ** 2)).mean().item())
+        u_jet_by_mode[gm] = float(uc_sh.mean().item())
+
+    assert u_jet_by_mode["ac"] > 0.75 * u_jet_by_mode["c"], f"AC jet collapsed: {u_jet_by_mode}"
+    assert eke_by_mode["ac"] > 0.50 * eke_by_mode["c"], f"AC EKE collapsed: {eke_by_mode}"
+
+

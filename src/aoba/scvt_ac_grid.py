@@ -72,6 +72,7 @@ if TYPE_CHECKING:
 
 VALID_ATMOS_GRID_MODES: tuple[str, ...] = ("c", "a", "ac")
 ALPHA_NULLSPACE_AGRID: float = 0.03
+EPS_AC_GEO_PGF_CB4: float = 0.02
 
 
 def normalize_atmos_grid_mode(mode: str | None) -> str:
@@ -450,7 +451,7 @@ def _compute_agrid_inviscid_slow_tendencies(
     w_tilde_s: torch.Tensor,
     dz_w_int: torch.Tensor,
     dtau: float,
-    upwind_wt: float = 0.125,
+    upwind_wt: float = 0.0,
 ) -> torch.Tensor:
     """Compute inviscid covariant 3D spherical horizontal + vertical advection & point-local Coriolis."""
     from aoba.scvt_dynamics import compute_scvt_divergence
@@ -461,7 +462,7 @@ def _compute_agrid_inviscid_slow_tendencies(
 
     cfl_h = torch.abs(u_face_s) * inv_dc * float(dtau)
     uf_eff = u_face_s / torch.clamp(cfl_h / 0.60, min=1.0)
-    upw_eff = torch.clamp(torch.clamp(0.35 * cfl_h, min=float(upwind_wt)), max=0.50).unsqueeze(0)
+    upw_eff = torch.clamp(torch.clamp(0.50 * torch.clamp(cfl_h - 0.35, min=0.0), min=float(upwind_wt)), max=0.50).unsqueeze(0)
     sgn_uf = torch.sign(uf_eff).unsqueeze(0)
     u_xyz_e = 0.5 * (u_xyz_s[:, :, c0] + u_xyz_s[:, :, c1]) - upw_eff * sgn_uf * (
         u_xyz_s[:, :, c1] - u_xyz_s[:, :, c0]
@@ -774,7 +775,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 area_e=area_e, zw_slope_e=zw_slope_e,
                 visc_xyz=visc_u_xyz, du_ext_xyz=du_ext_xyz, visc_u_c=None, du_ext_c=None,
                 sponge_w=sponge_w, dt_ac=dt_ac, beta_hevi=beta_hevi, dtau_stage=dtau,
-                upwind_wt=0.125, compute_tend_c=False,
+                upwind_wt=0.0, compute_tend_c=False,
             )
             if stage_idx == 0:
                 udotz0 = u_dot_gradz_s.clone()
@@ -822,7 +823,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
 
             w_tilde_s = w_s[1:-1] - u_dot_gradz_s
             tend_u_invisc = _compute_agrid_inviscid_slow_tendencies(
-                mesh, u_xyz_s, u_rc_s, w_tilde_s, dz_w_int, dtau, upwind_wt=0.125,
+                mesh, u_xyz_s, u_rc_s, w_tilde_s, dz_w_int, dtau, upwind_wt=0.0,
             )
             tend_u_xyz_slow = project_tangent_xyz(mesh, tend_u_invisc + visc_u_xyz + du_ext_xyz)
 
@@ -1219,7 +1220,7 @@ def _step_scvt_ac_rk3_hevi_impl(
                 area_e=area_e, zw_slope_e=zw_slope_e,
                 visc_xyz=visc_u_a, du_ext_xyz=du_ext_a, visc_u_c=visc_u_c, du_ext_c=du_ext_c,
                 sponge_w=sponge_w, dt_ac=dt_ac, beta_hevi=beta_hevi, dtau_stage=dtau,
-                upwind_wt=0.0625, compute_tend_c=True,
+                upwind_wt=0.0, compute_tend_c=True, eps_cb4=EPS_AC_GEO_PGF_CB4,
             )
             if stage_idx == 0:
                 udotz0 = u_dot_gradz_s.clone()
@@ -1269,10 +1270,19 @@ def _step_scvt_ac_rk3_hevi_impl(
             w_tilde_s = w_s[1:-1] - u_dot_gradz_s
 
             tend_a_invisc = _compute_agrid_inviscid_slow_tendencies(
-                mesh, u_a_s, u_c_s, w_tilde_s, dz_w_int, dtau, upwind_wt=0.0625,
+                mesh, u_a_s, u_c_s, w_tilde_s, dz_w_int, dtau, upwind_wt=0.0,
             )
             tend_u_a_slow = project_tangent_xyz(mesh, tend_a_invisc + visc_u_a + du_ext_a)
-            tend_u_c_slow = project_xyz_to_edges(mesh, tend_a_invisc) + visc_u_c + du_ext_c
+            # AOBA Formulation Eq. (8.7a): Geostrophic-consistent split stage PGF + 4th-order checkerboard stabilizer.
+            # Removes the unbalanced nullspace residual n1 = pgf_s - P(R(pgf_s)) from C-grid while preserving full R(pgf_s)
+            # and full acoustic-gravity dynamics on u_c, with weak 4th-order checkerboard stabilization eps_cb4 * n2.
+            # Uses linearized stage initial pressure p_cell0 matching substep 0 of the fast acoustic integration.
+            p_cell0 = pres_s + dp_dThm_s * (Thm0 - Thm_s)
+            pgf_s = -(fac_z0 * (p_cell0[:, c1] - p_cell0[:, c0]) + fac_z1 * (0.5 * (p_cell0[:, c1] + p_cell0[:, c0]))) / (rtot_e * dc_e)
+            n1 = pgf_s - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, pgf_s))
+            n2 = n1 - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, n1))
+            delta_pgf = n1 - float(EPS_AC_GEO_PGF_CB4) * n2
+            tend_u_c_slow = project_xyz_to_edges(mesh, tend_a_invisc) + visc_u_c + du_ext_c - delta_pgf
 
             w_int_s = w_s[1:-1]
             w_c0 = w_int_s[:, c0]
