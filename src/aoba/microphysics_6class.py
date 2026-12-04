@@ -48,7 +48,7 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (27400) -> 4 km CRM (48200).
-KK00_6C_SCALE_EXP: float = 0.960
+KK00_6C_SCALE_EXP: float = 0.995
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
@@ -64,9 +64,9 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
-    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.13 base at >=2 km CRM)."""
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.16 base at >=2 km CRM)."""
     f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    return 0.13 * f_gz
+    return 0.16 * f_gz
 
 
 def _smith_qcond_and_deriv(
@@ -599,8 +599,8 @@ def step_microphysics_six_class_2m(
     k_aloft[0] = 0.0
     f_p_sub = torch.clamp((pres - 55000.0) / 25000.0, 0.0, 1.0)
     th_li_final = t_li_final / torch.clamp(pi_ex, min=0.005)
-    f_cold_sub = torch.clamp((t_li_final - 245.0) / 15.0, 0.10, 1.0)
-    f_th_sub = torch.clamp((300.0 - th_li_final) / 14.0, 0.15, 1.00) * f_cold_sub
+    f_cold_sub = torch.clamp((t_li_final - 235.0) / 15.0, 0.45, 1.0)
+    f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
     drh_4d = float(subgrid_drh) * k_aloft * f_p_sub * f_th_sub
     need_adj = (
         (qc > 0.0)
