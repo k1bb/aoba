@@ -579,7 +579,7 @@ $$
 ### 5.3 選択肢 1：`microphysics_scheme = "one_moment"`（SAM 1 モーメント）
 
 1. 液氷相当温度 $T_{li}$ を保存した第 1 飽和調節により $(T, q_v, q_c, q_i)$ を得る。
-2. 暖雲自動変換は、雲粒数濃度 $N_d > 0$（既定 $60\ \mathrm{cm^{-3}}$）時に Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) の分散幅 $D_d$ を用いた変換率を適用し（$N_d = 0$ 時は KR03 閾値則 $\alpha\max(q_c - q_{co}, 0)$）、雲氷凝集は KR03 Eq. A31（$\beta = 10^{-3}\ \mathrm{s^{-1}}$, 閾値 $q_{io} = 10^{-4}\ \mathrm{kg\ kg^{-1}}$）を用いる：
+2. 暖雲自動変換は、雲粒数濃度 $N_d > 0$（既定 $60\ \mathrm{cm^{-3}}$）時に Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) の分散幅 $D_d$ を用いた変換率を適用し（$N_d = 0$ 時は KR03 閾値則 $\alpha\max(q_c - q_{co}, 0)$）、雲氷凝集は KR03 Eq. A31（$\beta = 2.2\times 10^{-3}\ \mathrm{s^{-1}}$, 閾値 $q_{io} = 3\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$）を用いる：
 
 $$
 \begin{aligned}
@@ -608,7 +608,7 @@ E_m &= \frac{2\pi C_m N_{0m}}{\rho_d (A+B)_{l/i}}\Big[a_{em}(\rho_d q_m)^{1/2} +
 \end{aligned} \tag{5.7}
 $$
 
-4. 潜熱変化を $T_{li}$ へ保存的に反映したのち、降水 $q_p$ の鉛直落下質量フラックス $P_0$・実効質量落下速度 $r_{p,k}$ および雲氷 $q_i$（終端速度 $V_{TI} = 0.65\ \mathrm{m\ s^{-1}}$）を無条件安定な陰的ドナーセル上二重対角 Thomas ソルバで鉛直沈降させる：
+4. 潜熱変化を $T_{li}$ へ保存的に反映したのち、降水 $q_p$ の鉛直落下質量フラックス $P_0$・実効質量落下速度 $r_{p,k}$ および雲氷 $q_i$（終端速度 $V_{TI} = 0.85\ \mathrm{m\ s^{-1}}$）を無条件安定な陰的ドナーセル上二重対角 Thomas ソルバで鉛直沈降させる：
 
 $$
 \begin{aligned}
@@ -672,7 +672,7 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-さらに雲氷凝集（閾値 $q_{i,\mathrm{th}} = 6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
+さらに雲氷凝集（閾値 $q_{i,\mathrm{th}} = 3\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 2.2\times 10^{-3}\ \mathrm{s^{-1}}$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
@@ -747,18 +747,18 @@ $$
 
 #### 5.6.2 陽的バルク帯電・放電スキーム (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート則（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(1.4\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 3.4)\ [\mathrm{m\ s^{-1}}]$ により弱い層状性降水・海洋性弱対流での帯電を抑えつつ対流上昇流コアを分離）で与え（$\delta q_{\max} = 6.0\times 10^{-14}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
+`explicit_bulk` モードでは、2D/3D CRM 格子上で 5 種の凝結水物質 $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ の体積電荷密度 $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ を陽的に予報する。対流コア基準スケール $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ を超える水平格子幅 $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ では上昇流コアの過冷却雲水が格子平均で希釈されるため、着氷衝突にはコア雲水量 $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$ を用いる。霰と雲氷・雪の反発衝突に伴う 1 衝突当たりの霰側移動電荷量 $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ は、$-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ の過冷却混合相領域でのみ活性となる平滑な Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) 極性反転・着氷降水量（$\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$、$\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$）・対流上昇流ゲート則（$w_+ = \max(w, 0)$、$w_0 = \operatorname{clamp}(1.6\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 3.4)\ [\mathrm{m\ s^{-1}}]$ により弱い層状性降水・海洋性弱対流での帯電を抑えつつ対流上昇流コアを分離）で与え（$\delta q_{\max} = 1.8\times 10^{-13}\ \mathrm{C}$）、さらに $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ の着氷帯では Hallett–Mossop 二次氷晶破砕増殖 $N_{i,\mathrm{HM}}$ を考慮する：
 
 $$
 \begin{aligned}
 T_{\mathrm{rev}}(\mathrm{LWC}_{\mathrm{core}}) &= -10.0 - 10.0\,\tanh\!\big(0.65(\mathrm{LWC}_{\mathrm{core}} - 0.55)\big), \\
-\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,\operatorname{clamp}\!\left(\frac{3.2\,(N_c / N_{c,0})^3}{1 + (N_c / N_{c,0})^3},\ 0,\ 3.2\right)\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
+\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,\operatorname{clamp}\!\left(\frac{3.2\,(N_{c,\mathrm{STP}} / N_{c,0})^3}{1 + (N_{c,\mathrm{STP}} / N_{c,0})^3},\ 0,\ 3.2\right)\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
 N_{i,\mathrm{eff}} &= \max\!\left(N_i,\ 0.65\,N_{i,\mathrm{MP}},\ 4.0\times 10^4\,\max\!\left(1 - \frac{|T_C + 5.5|}{3.5},\ 0\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.10}\right), \\
 N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x\in\{s, g\}
 \end{aligned} \tag{5.19}
 $$
 
-ここで $\sigma(x) = (1 + e^{-x})^{-1}$ はロジスティックゲート関数、$N_c$ は局所雲粒数濃度（半飽和スケール $N_{c,0} = 7.5\times 10^7\ \mathrm{m^{-3}} = 75\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017）である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ には上昇流コア共存補正係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$（$\Delta x \le 500\ \mathrm{m}$ の LES で $C_{\mathrm{clump}} = 1$ に帰着）と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を導入し、厳密ゼロ和の電荷分離（$\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$）を晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密連続指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で与え、全 5 種の電荷密度に対し保存的周期水平ドナーセル移流、終端落下速度 $v_{t,s}$ を含む無条件安定な陰的鉛直移流・沈降、$0^\circ\mathrm{C}$ 以上での霰・雪から雨への融解電荷移行、および無水物質層での乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）を結合する：
+ここで $\sigma(x) = (1 + e^{-x})^{-1}$ はロジスティックゲート関数、$N_{c,\mathrm{STP}} = \rho_0 n_c$ は標準状態空気密度（$\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$）換算の雲粒数濃度（半飽和スケール $N_{c,0} = 5.0\times 10^7\ \mathrm{m^{-3}} = 50\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017）である。重力捕捉衝突頻度 $R_{gi}, R_{gs}$ には上昇流コア共存補正係数 $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$（$\Delta x \le 500\ \mathrm{m}$ の LES で $C_{\mathrm{clump}} = 1$ に帰着）と反発割合 $\alpha_{\mathrm{reb}} = 0.90$ を導入し、厳密ゼロ和の電荷分離（$\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$）を晴天イオン導電緩和（$\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978）との厳密連続指数積分 $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ で与え、全 5 種の電荷密度に対し保存的周期水平ドナーセル移流、終端落下速度 $v_{t,s}$ を含む無条件安定な陰的鉛直移流・沈降、$0^\circ\mathrm{C}$ 以上での霰・雪から雨への融解電荷移行、および無水物質層での乾燥漏洩緩和（$\tau_{\mathrm{dry}} = 300\ \mathrm{s}$）を結合する：
 
 $$
 \begin{aligned}
@@ -789,7 +789,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が対地高度 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下に達するか地表鉛直電場が $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、対地雷割合 $f_{\mathrm{CG}}$ は下層（$z \le z_{\mathrm{cg,max}}$）と全層における正規化静電場エネルギーの比から連続的に決まる。サブコラム全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和された双極子電荷量（$Q_{\mathrm{flash}} = 6\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003）から診断し、診断型と同一の Schumann & Huntrieser (2007) 質量保存型 $\mathrm{LNO}_x$ 窒素沈着フラックスへ接続する：
+放電路が対地高度 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下に達するか地表鉛直電場が $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、対地雷割合 $f_{\mathrm{CG}}$ は下層（$z \le z_{\mathrm{cg,max}}$）と全層における正規化静電場エネルギーの比から連続的に決まる。サブコラム全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和された双極子電荷量（$Q_{\mathrm{flash}} = 5\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003）から診断し、診断型と同一の Schumann & Huntrieser (2007) 質量保存型 $\mathrm{LNO}_x$ 窒素沈着フラックスへ接続する：
 
 $$
 \begin{aligned}
@@ -1181,7 +1181,7 @@ $$
 $$
 \begin{aligned}
 \mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \\
-f_0(\mathrm{AI}) &= 0.65\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
+f_0(\mathrm{AI}) &= 0.80\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
 \mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{C3}})}{1.6\,D\,A_{0,\mathrm{yr}}}, \qquad \mathrm{fAPAR}_c = 1 - \frac{z_{\mathrm{eff}}}{k A_{0,\mathrm{yr}}}
 \end{aligned} \tag{7.23}
 $$
@@ -1210,12 +1210,12 @@ $$
 
 ここで $u = k\mu \le 1$ のとき $W_0(-u e^{-u}) = -u$ となって $L_s \equiv 0$（群落が自己維持できない休眠・乾燥状態）、$u > 1$ のとき $W_0(-u e^{-u}) \in (-1, 0) > -u$ となって正の定常葉面積 $L_s > 0$ が滑らかに立ち上がる。
 
-**3. 自律常緑・落葉葉習性 $f_{\mathrm{evg}}$ と窒素・低温結合実効コスト $z_{\mathrm{eff}}$（Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023）**：落葉コスト $c_{\mathrm{dec}} = 4.60\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$ に対し、年最低気温 $T_{\min,\mathrm{yr}}$ における耐寒強化因子 $f_{\mathrm{cold}}$、常緑葉建設コスト $c_{\mathrm{evg}}$、針葉光合成効率 $\eta_{\mathrm{evg}}$ および $-47^\circ\mathrm{C}$ 以下の極寒凍害ペナルティ $\mathrm{frost}_{\mathrm{pen}}$ を次式で定める：
+**3. 自律常緑・落葉葉習性 $f_{\mathrm{evg}}$ と窒素・低温結合実効コスト $z_{\mathrm{eff}}$（Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023）**：落葉コスト $c_{\mathrm{dec}} = 3.60\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$ に対し、年最低気温 $T_{\min,\mathrm{yr}}$ における耐寒強化因子 $f_{\mathrm{cold}}$、常緑葉建設コスト $c_{\mathrm{evg}}$、針葉光合成効率 $\eta_{\mathrm{evg}}$ および $-47^\circ\mathrm{C}$ 以下の極寒凍害ペナルティ $\mathrm{frost}_{\mathrm{pen}}$ を次式で定める：
 
 $$
 \begin{aligned}
 f_{\mathrm{cold}} &= \sigma\!\left(\frac{273.15 - T_{\min,\mathrm{yr}}}{5.0}\right), \\
-c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.35 + 0.55\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.10\,f_{\mathrm{cold}}, \\
+c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.35 + 0.55\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.08\,f_{\mathrm{cold}}, \\
 \mathrm{frost}_{\mathrm{pen}} &= 8.0\,\sigma\!\left(\frac{226.15 - T_{\min,\mathrm{yr}}}{4.0}\right)
 \end{aligned} \tag{7.27}
 $$
@@ -1225,7 +1225,7 @@ Kikuzawa (1991, Eq. 5) の最適常緑葉寿命 $\tau_{\mathrm{evg}}$（葉老�
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 7.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
 g_{\mathrm{dec}} &= \left(1 - \frac{25}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)
 \end{aligned} \tag{7.28}
@@ -1236,8 +1236,8 @@ $$
 $$
 \begin{aligned}
 z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.55\,c_{\mathrm{dec}}\right)\Big[1 + 1.5\,\sigma\big(20(0.28 - f_{\mathrm{gsl}})\big)\Big]\Big[1 + 0.80(1 - \phi_N)\Big], \\
-\alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{4}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
-\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{1}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
+\alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{8}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
+\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{3}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
 \end{aligned} \tag{7.29}
 $$
 
@@ -1803,7 +1803,7 @@ $$
 
 ### 9.2 海面アルベド・混合層熱収支・リード付き熱力学海氷 (`src/aoba/surface.py`)
 
-開水面直達アルベド $\alpha_{\mathrm{dir}}(\mu_0)$ は Briegleb et al. (1986, Eq. 11)（散乱アルベド $0.06$; MIROC6 Sec. 3.8.1.1）、海氷被覆率 $f_i$（SCALE-RM Eq. 8.342）、海氷上積雪被覆率 $f_{\mathrm{sn,ice}}$（実積雪深 $\mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$）、および裸氷融解池割合 $f_{\mathrm{pond}} \in [0, 0.35]$（$271.65\ \mathrm{K}$ 以下での排水時定数 $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$、高温時 $6\ \mathrm{d}$; Perovich et al., 2002; 裸氷アルベド VIS $0.78\to 0.27$, NIR $0.48\to 0.08$ を変調後、積雪 VIS $0.90$ / NIR $0.70$ を混成）は次式で与えられる：
+開水面直達アルベド $\alpha_{\mathrm{dir}}(\mu_0)$ は Briegleb et al. (1986, Eq. 11)（散乱アルベド $0.06$; MIROC6 Sec. 3.8.1.1）、海氷被覆率 $f_i$（SCALE-RM Eq. 8.342）、海氷上積雪被覆率 $f_{\mathrm{sn,ice}}$（実積雪深 $\mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$）、および裸氷融解池割合 $f_{\mathrm{pond}} \in [0, 0.35]$（$271.65\ \mathrm{K}$ 以下での排水時定数 $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$、高温時 $6\ \mathrm{d}$; Perovich et al., 2002; 裸氷アルベド VIS $0.80\to 0.27$, NIR $0.50\to 0.08$ を変調後、積雪 VIS $0.90$ / NIR $0.70$ を混成）は次式で与えられる：
 
 $$
 \begin{aligned}

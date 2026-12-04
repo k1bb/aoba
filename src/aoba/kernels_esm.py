@@ -2862,7 +2862,7 @@ kernel void explicit_lightning_charge_col(
     const float PI_F = 3.141592653589793f;
     const float RHO_AIR_REF = 1.225f;
     const float RHO_CLOUD_ICE = 500.0f;
-    const float DQ_MAX = 6.0e-14f;
+    const float DQ_MAX = 1.8e-13f;
     const float REBOUND_GI = 0.90f;
     const float Q_CLAMP = 3.0e-9f;
     const float TAU_ION = 600.0f;
@@ -2870,7 +2870,7 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
     float c_clump = dx_eff / DX_CORE_REF;
-    float w_half = clamp(1.4f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 3.4f);
+    float w_half = clamp(1.6f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 3.4f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
@@ -2952,8 +2952,8 @@ kernel void explicit_lightning_charge_col(
             float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
             float f_drop = 1.0f;
             if (has_nc) {
-                float nc_vol = max(rho_pos * n_c_opt[idx], 0.0f);
-                float x_nc = nc_vol / 7.5e7f;
+                float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
+                float x_nc = nc_stp / 5.0e7f;
                 float x_nc3 = x_nc * x_nc * x_nc;
                 f_drop = clamp((3.2f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.2f);
             }

@@ -579,7 +579,7 @@ $$
 ### 5.3 Option 1: `microphysics_scheme = "one_moment"` (SAM 1-Moment)
 
 1. Performs an initial $T_{li}$-conserving saturation adjustment for $(T, q_v, q_c, q_i)$.
-2. Warm-rain autoconversion uses Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) when $N_d > 0$ (default $60\ \mathrm{cm^{-3}}$; falling back to the KR03 threshold $\alpha\max(q_c - q_{co}, 0)$ if $N_d = 0$), and ice aggregation follows KR03 Eq. A31 ($\beta = 10^{-3}\ \mathrm{s^{-1}}$, $q_{io} = 10^{-4}\ \mathrm{kg\ kg^{-1}}$):
+2. Warm-rain autoconversion uses Berry (1968) / Tomita (2008; SCALE-RM Eqs. 8.221–8.222) when $N_d > 0$ (default $60\ \mathrm{cm^{-3}}$; falling back to the KR03 threshold $\alpha\max(q_c - q_{co}, 0)$ if $N_d = 0$), and ice aggregation follows KR03 Eq. A31 ($\beta = 2.2\times 10^{-3}\ \mathrm{s^{-1}}$, $q_{io} = 3\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$):
 
 $$
 \begin{aligned}
@@ -608,7 +608,7 @@ E_m &= \frac{2\pi C_m N_{0m}}{\rho_d (A+B)_{l/i}}\Big[a_{em}(\rho_d q_m)^{1/2} +
 \end{aligned} \tag{5.7}
 $$
 
-4. After updating $T_{li}$ conservatively for phase-change latent heat, precipitation $q_p$ (fall flux $P_0$, effective fall rate $r_{p,k}$) and cloud ice $q_i$ ($V_{TI} = 0.65\ \mathrm{m\ s^{-1}}$) sediment via an unconditionally stable implicit donor-cell upper-bidiagonal Thomas sweep:
+4. After updating $T_{li}$ conservatively for phase-change latent heat, precipitation $q_p$ (fall flux $P_0$, effective fall rate $r_{p,k}$) and cloud ice $q_i$ ($V_{TI} = 0.85\ \mathrm{m\ s^{-1}}$) sediment via an unconditionally stable implicit donor-cell upper-bidiagonal Thomas sweep:
 
 $$
 \begin{aligned}
@@ -672,7 +672,7 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 6\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
+Following ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 3\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 2.2\times 10^{-3}\ \mathrm{s^{-1}}$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
@@ -747,18 +747,18 @@ $$
 
 #### 5.6.2 Explicit Bulk Cloud Electrification & Discharge Scheme (`lightning_scheme = "explicit_bulk"`, `src/aoba/lightning_explicit.py`)
 
-In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 6.0\times 10^{-14}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(1.4\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 3.4)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform and marine drizzle charging while isolating convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
+In `explicit_bulk` mode, volumetric electric charge densities $\rho_{q,s}\ [\mathrm{C\ m^{-3}}]$ are prognosed across five condensed hydrometeor species $s \in \{c, r, i, s_{\mathrm{nw}}, g\}$ on the 2D/3D CRM mesh. Because horizontal grid spacing $\Delta x_{\mathrm{eff}} = \max(\sqrt{\Delta x\,\Delta y}, \Delta x_{\mathrm{ref}})$ above the convective-core reference scale $\Delta x_{\mathrm{ref}} = 500\ \mathrm{m}$ dilutes subgrid updraft liquid water, riming collisions evaluate the core liquid water content $\mathrm{LWC}_{\mathrm{core}} = 10^3\rho_d q_c \sqrt{\Delta x_{\mathrm{eff}}/\Delta x_{\mathrm{ref}}}\ [\mathrm{g\ m^{-3}}]$. Rebounding graupel–ice and graupel–snow collisions transfer charge $\delta q_{\mathrm{coll}}(T, \mathrm{LWC}_{\mathrm{core}}, \mathrm{RAR}, w_+)$ to graupel following a smooth Takahashi (1978) / Saunders & Peck (1998) / Deierling & Petersen (2008) / Sato et al. (2019) polarity-reversal, rime-accretion-rate, and convective updraft-speed law active within $-40^\circ\mathrm{C} < T_C < 0^\circ\mathrm{C}$ ($\delta q_{\max} = 1.8\times 10^{-13}\ \mathrm{C}$, $\mathrm{RAR} = \mathrm{LWC}_{\mathrm{core}} v_{t,g}$ with half-saturation $\mathrm{RAR}_0 = 1.0\ \mathrm{g\ m^{-2}\ s^{-1}}$, and upward vertical velocity $w_+ = \max(w, 0)$ with resolution-aware half-saturation $w_0 = \operatorname{clamp}(1.6\,(2000\ \mathrm{m} / \Delta x_{\mathrm{eff}})^{0.35},\ 0.7,\ 3.4)\ [\mathrm{m\ s^{-1}}]$ suppressing weak stratiform and marine drizzle charging while isolating convective updraft cores), supplemented by Hallett–Mossop secondary rime-splintering ice concentration $N_{i,\mathrm{HM}}$ inside $-9^\circ\mathrm{C} < T_C < -2^\circ\mathrm{C}$ active riming zones:
 
 $$
 \begin{aligned}
 T_{\mathrm{rev}}(\mathrm{LWC}_{\mathrm{core}}) &= -10.0 - 10.0\,\tanh\!\big(0.65(\mathrm{LWC}_{\mathrm{core}} - 0.55)\big), \\
-\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,\operatorname{clamp}\!\left(\frac{3.2\,(N_c / N_{c,0})^3}{1 + (N_c / N_{c,0})^3},\ 0,\ 3.2\right)\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
+\delta q_{\mathrm{coll}} &= \delta q_{\max}\,\tanh\!\left(\frac{T_C - T_{\mathrm{rev}}}{4.0}\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.15}\,\frac{\mathrm{RAR}^2}{\mathrm{RAR}^2 + \mathrm{RAR}_0^2}\,\frac{w_+^2}{w_+^2 + w_0^2}\,\operatorname{clamp}\!\left(\frac{3.2\,(N_{c,\mathrm{STP}} / N_{c,0})^3}{1 + (N_{c,\mathrm{STP}} / N_{c,0})^3},\ 0,\ 3.2\right)\sigma\!\left(\frac{T_C + 40}{3.0}\right)\sigma\!\left(-\frac{T_C}{1.5}\right)\,\mathbf{1}_{T_C < 0}, \\
 N_{i,\mathrm{eff}} &= \max\!\left(N_i,\ 0.65\,N_{i,\mathrm{MP}},\ 4.0\times 10^4\,\max\!\left(1 - \frac{|T_C + 5.5|}{3.5},\ 0\right)\frac{\mathrm{LWC}_{\mathrm{core}}}{\mathrm{LWC}_{\mathrm{core}} + 0.10}\right), \\
 N_{x,\mathrm{eff}} &= \max\!\left(N_x,\ 0.65\,N_{x,\mathrm{MP}}\right), \qquad x\in\{s, g\}
 \end{aligned} \tag{5.19}
 $$
 
-where $\sigma(x) = (1 + e^{-x})^{-1}$ is the logistic gate and $N_c$ is the local volumetric cloud-droplet number concentration with half-saturation scale $N_{c,0} = 7.5\times 10^7\ \mathrm{m^{-3}}$ ($75\ \mathrm{cm^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017). Gravitational sweep-out collision rates $R_{gi}, R_{gs}$ incorporate the scale-aware subgrid updraft-core co-location factor $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ (recovering $C_{\mathrm{clump}} = 1$ at $\Delta x \le 500\ \mathrm{m}$ LES) with rebound fraction $\alpha_{\mathrm{reb}} = 0.90$, generating strict zero-sum charge separation ($\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$) integrated with exact continuous exponential source–decay duration $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ ($\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978), coupled to conservative periodic horizontal donor-cell advection, unconditionally stable implicit vertical advection–sedimentation with terminal fall speeds $v_{t,s}$, melting transfer from graupel/snow to rain above $0^\circ\mathrm{C}$, and dry-air leakage ($\tau_{\mathrm{dry}} = 300\ \mathrm{s}$):
+where $\sigma(x) = (1 + e^{-x})^{-1}$ is the logistic gate and $N_{c,\mathrm{STP}} = \rho_0 n_c$ is the STP-normalized cloud-droplet number concentration with half-saturation scale $N_{c,0} = 5.0\times 10^7\ \mathrm{m^{-3}}$ ($50\ \mathrm{cm^{-3}}$ at $\rho_0 = 1.225\ \mathrm{kg\ m^{-3}}$; Avila et al., 1998; Mansell & Ziegler, 2013; Thornton et al., 2017). Gravitational sweep-out collision rates $R_{gi}, R_{gs}$ incorporate the scale-aware subgrid updraft-core co-location factor $C_{\mathrm{clump}} = \Delta x_{\mathrm{eff}} / \Delta x_{\mathrm{ref}}$ (recovering $C_{\mathrm{clump}} = 1$ at $\Delta x \le 500\ \mathrm{m}$ LES) with rebound fraction $\alpha_{\mathrm{reb}} = 0.90$, generating strict zero-sum charge separation ($\Delta\rho_{q,g} = -(\Delta\rho_{q,i} + \Delta\rho_{q,s})$) integrated with exact continuous exponential source–decay duration $\Delta t_{\mathrm{chg}} = \tau_{\mathrm{ion}}(1 - e^{-\Delta t / \tau_{\mathrm{ion}}})$ ($\tau_{\mathrm{ion}} = 600\ \mathrm{s}$; Chiu, 1978), coupled to conservative periodic horizontal donor-cell advection, unconditionally stable implicit vertical advection–sedimentation with terminal fall speeds $v_{t,s}$, melting transfer from graupel/snow to rain above $0^\circ\mathrm{C}$, and dry-air leakage ($\tau_{\mathrm{dry}} = 300\ \mathrm{s}$):
 
 $$
 \begin{aligned}
@@ -789,7 +789,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{IC and }\rho_q < 0
 \end{aligned} \tag{5.22}
 $$
 
-When a triggered discharge channel extends below $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL or induces surface vertical field $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$, its cloud-to-ground (CG) fraction $f_{\mathrm{CG}}$ is determined continuously from the ratio of lower-column ($z \le z_{\mathrm{cg,max}}$) to full-column breakdown-normalized electrostatic field energy. Subcolumn total flash-rate density $\mathcal{F}_{\mathrm{tot}}$ follows from the neutralized bipolar charge magnitude ($Q_{\mathrm{flash}} = 6\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003), feeding the same Schumann & Huntrieser (2007) mass-conserving $\mathrm{LNO}_x$ deposition flux:
+When a triggered discharge channel extends below $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ AGL or induces surface vertical field $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$, its cloud-to-ground (CG) fraction $f_{\mathrm{CG}}$ is determined continuously from the ratio of lower-column ($z \le z_{\mathrm{cg,max}}$) to full-column breakdown-normalized electrostatic field energy. Subcolumn total flash-rate density $\mathcal{F}_{\mathrm{tot}}$ follows from the neutralized bipolar charge magnitude ($Q_{\mathrm{flash}} = 5\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003), feeding the same Schumann & Huntrieser (2007) mass-conserving $\mathrm{LNO}_x$ deposition flux:
 
 $$
 \begin{aligned}
@@ -1181,7 +1181,7 @@ $$
 $$
 \begin{aligned}
 \mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \\
-f_0(\mathrm{AI}) &= 0.65\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
+f_0(\mathrm{AI}) &= 0.80\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
 \mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{C3}})}{1.6\,D\,A_{0,\mathrm{yr}}}, \qquad \mathrm{fAPAR}_c = 1 - \frac{z_{\mathrm{eff}}}{k A_{0,\mathrm{yr}}}
 \end{aligned} \tag{7.23}
 $$
@@ -1210,12 +1210,12 @@ $$
 
 For $u = k\mu \le 1$, $W_0(-u e^{-u}) = -u$ gives $L_s \equiv 0$ (dormancy/arid threshold), whereas for $u > 1$, $W_0(-u e^{-u}) \in (-1, 0) > -u$ produces a smooth positive leaf area $L_s > 0$.
 
-**3. Autonomous Evergreen–Deciduous Habit $f_{\mathrm{evg}}$ & Nitrogen/Cold-Coupled Cost $z_{\mathrm{eff}}$ (Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023)**: Relative to deciduous cost $c_{\mathrm{dec}} = 4.60\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$, climatological minimum annual temperature $T_{\min,\mathrm{yr}}$ sets cold-hardening factor $f_{\mathrm{cold}}$, evergreen leaf cost $c_{\mathrm{evg}}$, needle efficiency $\eta_{\mathrm{evg}}$, and severe-frost damage $\mathrm{frost}_{\mathrm{pen}}$ below $-47^\circ\mathrm{C}$:
+**3. Autonomous Evergreen–Deciduous Habit $f_{\mathrm{evg}}$ & Nitrogen/Cold-Coupled Cost $z_{\mathrm{eff}}$ (Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023)**: Relative to deciduous cost $c_{\mathrm{dec}} = 3.60\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$, climatological minimum annual temperature $T_{\min,\mathrm{yr}}$ sets cold-hardening factor $f_{\mathrm{cold}}$, evergreen leaf cost $c_{\mathrm{evg}}$, needle efficiency $\eta_{\mathrm{evg}}$, and severe-frost damage $\mathrm{frost}_{\mathrm{pen}}$ below $-47^\circ\mathrm{C}$:
 
 $$
 \begin{aligned}
 f_{\mathrm{cold}} &= \sigma\!\left(\frac{273.15 - T_{\min,\mathrm{yr}}}{5.0}\right), \\
-c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.35 + 0.55\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.10\,f_{\mathrm{cold}}, \\
+c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.35 + 0.55\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.08\,f_{\mathrm{cold}}, \\
 \mathrm{frost}_{\mathrm{pen}} &= 8.0\,\sigma\!\left(\frac{226.15 - T_{\min,\mathrm{yr}}}{4.0}\right)
 \end{aligned} \tag{7.27}
 $$
@@ -1225,7 +1225,7 @@ Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 7.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
 g_{\mathrm{dec}} &= \left(1 - \frac{25}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)
 \end{aligned} \tag{7.28}
@@ -1236,8 +1236,8 @@ Amortized evergreen cost, short-season tundra penalty, and nitrogen sufficiency 
 $$
 \begin{aligned}
 z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.55\,c_{\mathrm{dec}}\right)\Big[1 + 1.5\,\sigma\big(20(0.28 - f_{\mathrm{gsl}})\big)\Big]\Big[1 + 0.80(1 - \phi_N)\Big], \\
-\alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{4}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
-\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{1}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
+\alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{8}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
+\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{3}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
 \end{aligned} \tag{7.29}
 $$
 
@@ -1803,7 +1803,7 @@ where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mat
 
 ### 9.2 Sea-Surface Albedo, Mixed-Layer Heat Budget & Thermodynamic Sea Ice with Leads (`src/aoba/surface.py`)
 
-Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and prognostic bare-ice melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.35]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.78\to 0.27$ and NIR $0.48\to 0.08$, then snow VIS $0.90$ / NIR $0.70$) are:
+Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and prognostic bare-ice melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.35]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.80\to 0.27$ and NIR $0.50\to 0.08$, then snow VIS $0.90$ / NIR $0.70$) are:
 
 $$
 \begin{aligned}

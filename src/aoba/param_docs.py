@@ -889,20 +889,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1×10⁻⁴）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1e-4).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（3×10⁻⁵）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (3e-5).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",
         "en": "1M cloud-to-rain autoconversion rate constant [s⁻¹] (1e-3).",
     },
     "rate_ice_aggreg": {
-        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（1×10⁻³）。",
-        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (1e-3).",
+        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（2.2×10⁻³）。",
+        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (2.2e-3).",
     },
     "vt_cloud_ice": {
-        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.75; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
-        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.75; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
+        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.85; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
+        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.85; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
     },
     "cloud_droplet_conc_cm3": {
         "ja": "1M/参照雲粒数濃度 N_c [cm⁻³]（既定 60）。2M ではエアロゾルから動的予報される。",
@@ -971,8 +971,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "emissivity_land": {"ja": "陸面・植生・積雪の熱赤外射出率 ε_land [-]（0.98）。", "en": "Longwave thermal emissivity of land surfaces [-] (0.98)."},
     "emissivity_ocean": {"ja": "開水面の熱赤外射出率 ε_ocn [-]（0.985）。", "en": "Longwave thermal emissivity of open ocean [-] (0.985)."},
     "mc_seaice_crit": {"ja": "海氷被覆率が飽和へ近づく臨界海氷質量 [kg m⁻²]（450.0 ≈ 氷厚 0.5 m）。", "en": "Characteristic sea-ice mass [kg m⁻²] (450.0 ≈ 0.5 m) for subgrid sea-ice fraction/lead closure."},
-    "alb_seaice_vis": {"ja": "裸海氷の可視域アルベド [-]（0.72）。", "en": "Bare sea-ice visible-band albedo [-] (0.72)."},
-    "alb_seaice_nir": {"ja": "裸海氷の近赤外域アルベド [-]（0.42）。", "en": "Bare sea-ice near-infrared albedo [-] (0.42)."},
+    "alb_seaice_vis": {"ja": "裸海氷の可視域アルベド [-]（0.80）。", "en": "Bare sea-ice visible-band albedo [-] (0.80)."},
+    "alb_seaice_nir": {"ja": "裸海氷の近赤外域アルベド [-]（0.50）。", "en": "Bare sea-ice near-infrared albedo [-] (0.50)."},
 
     # =========================================================================
     # [biosphere] (41)
@@ -1007,8 +1007,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "kd_prime_par": {"ja": "散乱を考慮した散乱光 PAR の樹冠消散係数 k'_d [-]（0.719）。", "en": "Diffuse PAR canopy extinction coefficient k'_d [-] including leaf scattering (0.719)."},
     "rho_cd_par": {"ja": "厚い樹冠での散乱光 PAR 反射率 ρ_cd [-]（0.036）。", "en": "Deep-canopy diffuse PAR reflectance ρ_cd [-] (0.036)."},
     "z_foliage_cost": {
-        "ja": "単位 LAI 建設・維持コスト z [mol C m⁻² yr⁻¹]（6.80）。Lambert-W₀ 解による最適 LAI の上限を決定。",
-        "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (6.80) setting optimal LAI.",
+        "ja": "単位 LAI 建設・維持コスト z [mol C m⁻² yr⁻¹]（3.60）。Lambert-W₀ 解による最適 LAI の上限を決定。",
+        "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (3.60) setting optimal LAI.",
     },
     "k_beer_lai": {"ja": "Beer–Lambert 法則の標準樹冠光消散係数 k [-]（0.50、球面葉群分布）。", "en": "Beer–Lambert canopy light extinction coefficient k [-] (0.50, spherical leaf angle)."},
     "sigma_zhou": {"ja": "Zhou et al. 最適 LAI における水制限指数 σ [-]（0.771）。乾燥域の植生限界を決定。", "en": "Zhou et al. moisture-limitation scaling exponent σ [-] (0.771) governing arid-zone LAI."},
@@ -1018,10 +1018,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     },
     "evg_cost_ratio_base": {"ja": "温暖気候での常緑葉対落葉葉の相対建設コスト比 [-]（1.35）。", "en": "Warm-climate evergreen-to-deciduous leaf construction cost ratio [-] (1.35)."},
     "evg_cost_ratio_cold": {"ja": "寒冷気候での針葉樹（常緑）コスト優位係数 [-]（0.55）。北方針葉樹林の自律出現に寄与。", "en": "Cold-climate evergreen needleleaf cost advantage factor [-] (0.55) enabling emergent boreal forests."},
-    "evg_cold_eff_penalty": {"ja": "低温下での常緑葉光合成効率ペナルティ係数 [-]（0.14）。", "en": "Cold-season photosynthetic efficiency penalty [-] for evergreen foliage (0.14)."},
+    "evg_cold_eff_penalty": {"ja": "低温下での常緑葉光合成効率ペナルティ係数 [-]（0.08）。", "en": "Cold-season photosynthetic efficiency penalty [-] for evergreen foliage (0.08)."},
     "leaf_aging_b_yr": {"ja": "葉齢進行に伴う光合成能力低下スケール [yr]（15.0）。", "en": "Leaf-aging photosynthetic decline timescale [yr] (15.0)."},
     "decid_flush_days": {"ja": "落葉樹が春に展葉・展開完了するまでの日数 [日]（25.0 日）。", "en": "Spring leaf-flush duration [days] for deciduous phenology (25.0 days)."},
-    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（18.0）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (18.0)."},
+    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（11.0）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (11.0)."},
     "evg_frost_crit_k": {"ja": "常緑樹が深刻な凍害コストを受ける臨界最低気温 [K]（233.15 K = -40 °C）。シベリア落葉針葉樹帯の境界。", "en": "Critical extreme-frost threshold [K] (233.15 K = -40 °C) favoring cold-deciduous taiga over evergreens."},
     "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（10.0）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (10.0)."},
 

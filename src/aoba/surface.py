@@ -133,8 +133,8 @@ EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [
 
 # Fractional-lead sea-ice constants (Semtner, 1976; SCALE-RM Sec. 8.6.2 Eq. 8.342)
 MC_SEAICE_CRIT: float = 450.0      # Critical sea-ice mass for 100% ice cover (~0.49 m) [kg m^-2]
-ALB_SEAICE_VIS: float = 0.72       # Bare sea-ice visible albedo [-] (Semtner, 1976; Ebert & Curry, 1993)
-ALB_SEAICE_NIR: float = 0.42       # Bare sea-ice near-IR albedo [-]
+ALB_SEAICE_VIS: float = 0.80       # Bare sea-ice visible albedo [-] (Semtner, 1976; Ebert & Curry, 1993)
+ALB_SEAICE_NIR: float = 0.50       # Bare sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
