@@ -1,6 +1,7 @@
 """AOBA: Autonomous Optimality Biosphere-Atmosphere model."""
 
 from aoba import constants
+from aoba._version import __version__, get_aoba_provenance
 from aoba.biosphere import (
     BiosphereState,
     allocate_two_leaf_capacity,
@@ -40,7 +41,14 @@ from aoba.icesheet import (
     step_sia_icesheet_scvt,
 )
 from aoba.gravity_wave import compute_frontogenesis_2d, compute_nonorographic_gwd
-from aoba.io_zarr import append_zarr, export_aoba_snapshot_xarray, load_zarr, save_zarr
+from aoba.io_zarr import (
+    append_zarr,
+    build_output_provenance_attrs,
+    export_aoba_snapshot_xarray,
+    load_zarr,
+    save_zarr,
+    write_run_provenance_toml,
+)
 from aoba.kernels import get_active_gpu_backend, solve_tridiagonal_batched
 from aoba.koppen import KOPPEN_NAMES, classify_koppen_geiger
 from aoba.microphysics import (
@@ -255,10 +263,14 @@ __all__ = [
     "step_sia_icesheet_scvt",
     "remap_atmosphere_and_crm_vertical",
     "H_ICE_THRESHOLD_M",
+    "__version__",
+    "get_aoba_provenance",
     "save_zarr",
     "append_zarr",
     "load_zarr",
     "export_aoba_snapshot_xarray",
+    "build_output_provenance_attrs",
+    "write_run_provenance_toml",
     "OutputConfig",
     "SECTION_META",
     "default_toml_path",

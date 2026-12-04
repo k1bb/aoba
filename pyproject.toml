@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aoba"
-version = "0.1.0"
+version = "0.2.0"
 description = "AOBA (Autonomous Optimality Biosphere-Atmosphere): A GPU-native superparameterized global climate model coupled with eco-evolutionary optimality (EEO) vegetation."
 readme = "README.md"
 license = { text = "MIT" }

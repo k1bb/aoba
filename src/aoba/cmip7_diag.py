@@ -283,20 +283,24 @@ def export_cmip7_fx_xarray(model: "AOBAState") -> xr.Dataset:
             coords["lat_cell_ocn"] = ("n_cell_ocn", np.rad2deg(ocn_mesh.lat_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_north"})
             coords["lon_cell_ocn"] = ("n_cell_ocn", np.rad2deg(ocn_mesh.lon_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_east"})
 
+    from aoba.io_zarr import build_output_provenance_attrs
+
+    fx_attrs = build_output_provenance_attrs(model.cfg, device=model.atmos.rho_d.device)
+    fx_attrs.update({
+        "Conventions": "CF-1.11 UGRID-1.0",
+        "cmip7_dreq": "v1.2 ESM-BCV fx",
+        "source_id": "AOBA-1-0",
+        "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
+        "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
+        "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
+        "branch_time_in_parent": float(getattr(model.cfg, "cmip_branch_time_in_parent", 0.0)),
+        "glevel": model.cfg.glevel,
+        "ocean_glevel": model.cfg.ocean_glevel if model.cfg.ocean_glevel > 0 else model.cfg.glevel,
+    })
     return xr.Dataset(
         data_vars=data_vars,
         coords=coords,
-        attrs={
-            "Conventions": "CF-1.11 UGRID-1.0",
-            "cmip7_dreq": "v1.2 ESM-BCV fx",
-            "source_id": "AOBA-1-0",
-            "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
-            "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
-            "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
-            "branch_time_in_parent": float(getattr(model.cfg, "cmip_branch_time_in_parent", 0.0)),
-            "glevel": model.cfg.glevel,
-            "ocean_glevel": model.cfg.ocean_glevel if model.cfg.ocean_glevel > 0 else model.cfg.glevel,
-        },
+        attrs=fx_attrs,
     )
 
 
@@ -938,26 +942,30 @@ class CMIP7MonthlyAccumulator:
             data_vars["oht_atl"] = (("time", "lat_moc"), moc_d["oht_atl"][None, :], _var_attrs("oht_atl"))
             data_vars["oht_glob"] = (("time", "lat_moc"), moc_d["oht_glob"][None, :], _var_attrs("oht_glob"))
 
+        from aoba.io_zarr import build_output_provenance_attrs
+
+        mon_attrs = build_output_provenance_attrs(model.cfg, device=model.atmos.rho_d.device)
+        mon_attrs.update({
+            "Conventions": "CF-1.11 UGRID-1.0",
+            "cmip7_dreq": "v1.2 ESM-BCV",
+            "source_id": "AOBA-1-0",
+            "model": "AOBA (Autonomous Optimality Biosphere-Atmosphere)",
+            "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
+            "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
+            "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
+            "branch_time_in_parent": float(getattr(model.cfg, "cmip_branch_time_in_parent", 0.0)),
+            "glevel": model.cfg.glevel,
+            "ocean_glevel": model.cfg.ocean_glevel if model.cfg.ocean_glevel > 0 else model.cfg.glevel,
+            "co2_ppmv": float(model.current_co2_ppmv()),
+            "ch4_ppmv": float(model.current_ch4_ppmv()),
+            "n2o_ppmv": float(model.current_n2o_ppmv()),
+            "cfc12eq_ppbv": float(model.current_cfc12eq_ppbv()) if hasattr(model, "current_cfc12eq_ppbv") else 0.0,
+            "o3_ecl_ppbv": float(model.current_o3_ecl_ppbv()) if hasattr(model, "current_o3_ecl_ppbv") else float(model.cfg.o3_ecl_ppbv),
+        })
         return xr.Dataset(
             data_vars=data_vars,
             coords=coords,
-            attrs={
-                "Conventions": "CF-1.11 UGRID-1.0",
-                "cmip7_dreq": "v1.2 ESM-BCV",
-                "source_id": "AOBA-1-0",
-                "model": "AOBA (Autonomous Optimality Biosphere-Atmosphere)",
-                "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
-                "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
-                "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
-                "branch_time_in_parent": float(getattr(model.cfg, "cmip_branch_time_in_parent", 0.0)),
-                "glevel": model.cfg.glevel,
-                "ocean_glevel": model.cfg.ocean_glevel if model.cfg.ocean_glevel > 0 else model.cfg.glevel,
-                "co2_ppmv": float(model.current_co2_ppmv()),
-                "ch4_ppmv": float(model.current_ch4_ppmv()),
-                "n2o_ppmv": float(model.current_n2o_ppmv()),
-                "cfc12eq_ppbv": float(model.current_cfc12eq_ppbv()) if hasattr(model, "current_cfc12eq_ppbv") else 0.0,
-                "o3_ecl_ppbv": float(model.current_o3_ecl_ppbv()) if hasattr(model, "current_o3_ecl_ppbv") else float(model.cfg.o3_ecl_ppbv),
-            },
+            attrs=mon_attrs,
         )
 
     def reset(self) -> None:
