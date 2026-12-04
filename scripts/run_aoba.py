@@ -1617,23 +1617,27 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        if isinstance(ck_ld.get("net_state"), dict):
+        ck_net = ck_ld.get("net_state")
+        cur_w = model.lightning_distill.net.fc_in.weight
+        ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
+        ld_dim_match = isinstance(ck_w, torch.Tensor) and tuple(ck_w.shape) == tuple(cur_w.shape)
+        if ld_dim_match and isinstance(ck_net, dict):
             model.lightning_distill.net.load_state_dict(
-                {k: v.to(device=device) for k, v in ck_ld["net_state"].items()}, strict=False
+                {k: v.to(device=device) for k, v in ck_net.items()}, strict=False
             )
-        _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
-        for _lk in ("slot_cell_ids", "slot_dwell_age"):
-            _lv = ck_ld.get(_lk)
-            if isinstance(_lv, torch.Tensor):
-                setattr(model.lightning_distill, _lk, _lv.to(device=device))
-        model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
-        model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
-        model.lightning_distill.ema_loss = float(ck_ld.get("ema_loss", 0.0))
-        model.lightning_distill.ema_val_corr = float(ck_ld.get("ema_val_corr", 0.0))
-        if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
-            model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
-        if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
-            model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
+            _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
+            for _lk in ("slot_cell_ids", "slot_dwell_age"):
+                _lv = ck_ld.get(_lk)
+                if isinstance(_lv, torch.Tensor):
+                    setattr(model.lightning_distill, _lk, _lv.to(device=device))
+            model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
+            model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
+            model.lightning_distill.ema_loss = float(ck_ld.get("ema_loss", 0.0))
+            model.lightning_distill.ema_val_corr = float(ck_ld.get("ema_val_corr", 0.0))
+            if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
+                model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
+            if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
+                model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:

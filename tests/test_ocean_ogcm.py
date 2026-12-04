@@ -467,7 +467,7 @@ def test_seaice_top_melt_and_coupler_enthalpy_closure() -> None:
     dt = 1800.0
     h_ml = torch.full((n,), 2.0)
     t_ml0 = torch.full((n,), C.T_FREEZE_OCEAN + 0.10)
-    m_si0 = torch.full((n,), 2.0)  # Thin 2 kg/m^2 ice floe that melts out completely
+    m_si0 = torch.full((n,), 0.5)  # Thin 0.5 kg/m^2 ice floe that melts out completely under top melt
     t_si0 = torch.full((n,), C.T_FREEZE)
     swe_si0 = torch.zeros(n)
     f_ice = torch.full((n,), 0.5)

@@ -68,8 +68,8 @@ DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized 
 Q_CHARGE_PER_FLASH_C: float = 5.0       # Typical charge neutralized per lightning flash (Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 1.8e-13     # Peak charge separated per rebounding graupel-ice collision (180 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.0             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
-W_CHARGE_HALF_REF_MS: float = 1.6       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 5.0e7        # STP-normalized cloud-droplet concentration charging half-saturation scale (50 cm^-3; Avila et al., 1998; Thornton et al., 2017) [m^-3]
+W_CHARGE_HALF_REF_MS: float = 1.8       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
+NC_CHARGE_HALF_M3: float = 2.2e7        # STP-normalized cloud-droplet concentration charging half-saturation scale (22 cm^-3; Avila et al., 1998; Thornton et al., 2017) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -730,12 +730,12 @@ def step_explicit_bulk_lightning_and_lnox(
 # map-free two-part Hurdle MLP onto student columns at negligible cost.
 # =========================================================================
 
-LIGHTNING_DISTILL_N_FEAT: int = 14
+LIGHTNING_DISTILL_N_FEAT: int = 15
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-11  # Scale [flashes m^-2 s^-1] for log1p compression
 
 
 class LightningSelfDistillNet(nn.Module):
-    """Compact map-free Hurdle MLP mapping 14 atmospheric-column features to lightning statistics.
+    """Compact map-free Hurdle MLP mapping 15 atmospheric-column features to lightning statistics.
 
     Outputs 4 unconstrained logits per column:
       0: `logit_p`      -> P(flash_tot > 0 | x) via sigmoid (trained on unbiased all-sky buffer)
@@ -847,8 +847,9 @@ def extract_lightning_distill_features(
     buoy_sfc: torch.Tensor,       # [nc] [m^2 s^-3]
     *,
     k_top_trop: int | None = None,
+    ccn_cell: torch.Tensor | None = None,  # [nc] activated aerosol CCN concentration [m^-3]
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Build 14 universal map-free physical column features `[nc, 14]` and convective gate `[nc]`."""
+    """Build 15 universal map-free physical column features `[nc, 15]` and convective gate `[nc]`."""
     from aoba.kernels import can_use_elem_metal, dispatch_lgt_extract_feat_metal
 
     nz_full, nc = rho_d.shape
@@ -865,6 +866,7 @@ def extract_lightning_distill_features(
         return dispatch_lgt_extract_feat_metal(
             rho_s=rho_s, thm_s=thm_s, qv_s=qv_s, qc_s=qc_s, qi_s=qi_s, qp_s=qp_s,
             z_s=z_s, dz_s=dz_s, rain_3d=rain_3d, snow_3d=snow_3d, buoy_sfc=buoy_sfc,
+            ccn_cell=ccn_cell,
         )
     _, _, temp = diagnose_pressure_temperature(rho_s, thm_s, qv_s)
     dm = torch.clamp(rho_s * dz_s, min=0.0)
@@ -901,6 +903,11 @@ def extract_lightning_distill_features(
     z_ctop_km = torch.where(has_ice, z_agl_km, torch.zeros_like(z_agl_km)).amax(dim=0)
     ccd_proxy_km = torch.clamp(z_ctop_km - z_frz_km, 0.0, 16.0)
 
+    ccn_vec = (
+        torch.clamp(ccn_cell.reshape(nc).to(device=rho_d.device, dtype=rho_d.dtype), min=0.0)
+        if ccn_cell is not None
+        else torch.full((nc,), 5.0e7, device=rho_d.device, dtype=rho_d.dtype)
+    )
     feats = torch.stack(
         [
             torch.log1p(rain_mm),
@@ -919,6 +926,8 @@ def extract_lightning_distill_features(
             # Symmetric riming-intensity proxy (total precip * mixed-phase ice path): identically defined
             # on both Teacher and Student host columns with zero subgrid-tiling feature leakage.
             torch.log1p(torch.clamp((rain_mm + snow_mm) * mix_iwp * 10.0, min=0.0)),
+            # Aerosol CCN concentration proxy (Twomey/Avila riming contrast between clean ocean & continental plumes).
+            torch.log1p(ccn_vec / 5.0e7),
         ],
         dim=-1,
     )
@@ -989,6 +998,7 @@ def step_ossp_distilled_lightning(
     k_top_trop: int | None = None,
     rain_t_3d: torch.Tensor | None = None,  # [n_t, ny_t, nx_t] detached-dwell teacher precip
     snow_t_3d: torch.Tensor | None = None,  # [n_t, ny_t, nx_t] detached-dwell teacher snow
+    ccn_cell: torch.Tensor | None = None,   # [nc] cell-level aerosol CCN concentration [m^-3]
 ) -> tuple[LightningDiagnostics, ExplicitLightningState | None]:
     """Run genuine full-res 2 km CRM lightning on OSSP teacher cells & distill onto student cells.
 
@@ -1086,17 +1096,18 @@ def step_ossp_distilled_lightning(
             q_s_prog=getattr(teacher_crm, "q_s", None),
         )
 
-    # 3. Extract 14 universal physical column features across all host cells; when detached-dwell
+    # 3. Extract 15 universal physical column features across all host cells; when detached-dwell
     #    SparseCRMPool (`has_pool=True`) is active, extract teacher training features directly from
     #    `teacher_crm`'s own post-step column mean so `(x_t, fl_t)` pairs are 100% matched.
     feats_all, conv_gate = extract_lightning_distill_features(
         rho_host, theta_m_host, q_v_host, q_c_host, q_i_host, q_p_host,
         z_c_host, dz_c_host, rain_3d, snow_3d, buoy_sfc,
-        k_top_trop=k_top_trop,
+        k_top_trop=k_top_trop, ccn_cell=ccn_cell,
     )
     if has_pool and rain_t_3d is not None and snow_t_3d is not None:
         rho_tm = teacher_crm.rho_d.mean(dim=(-2, -1))
         inv_rtm = 1.0 / torch.clamp(rho_tm, min=1.0e-8)
+        ccn_t = ccn_cell.index_select(0, t_idx) if ccn_cell is not None else None
         x_t_full, conv_gate_t = extract_lightning_distill_features(
             rho_tm,
             (teacher_crm.rho_d * teacher_crm.theta_m).mean(dim=(-2, -1)) * inv_rtm,
@@ -1110,6 +1121,7 @@ def step_ossp_distilled_lightning(
             snow_t_3d,
             buoy_sfc.index_select(0, t_idx),
             k_top_trop=k_top_trop,
+            ccn_cell=ccn_t,
         )
         x_t = x_t_full.detach()
     else:

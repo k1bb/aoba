@@ -575,12 +575,12 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Orbital acceleration factor [-] for paleoclimate transient runs (e.g., 100 compresses 10 kyr into 100 model yr).",
     },
     "re_liq_um": {
-        "ja": "1 モーメント微物理時（またはフォールバック時）の液雲有効半径 r_e [μm]（既定 10 μm）。",
-        "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 10 μm).",
+        "ja": "1 モーメント微物理時（またはフォールバック時）の液雲有効半径 r_e [μm]（既定 12.2 μm）。",
+        "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 12.2 μm).",
     },
     "re_ice_um": {
-        "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 48 μm）。",
-        "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 48 μm).",
+        "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 72.0 μm）。",
+        "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 72.0 μm).",
     },
     "cloud_sw_inhomog": {
         "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.65）。小さいほど雲アルベド低下。",
@@ -889,20 +889,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（3×10⁻⁵）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (3e-5).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.8×10⁻⁵）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.8e-5).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",
         "en": "1M cloud-to-rain autoconversion rate constant [s⁻¹] (1e-3).",
     },
     "rate_ice_aggreg": {
-        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（2.2×10⁻³）。",
-        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (2.2e-3).",
+        "ja": "雲氷から雪への凝集変換速度定数 [s⁻¹]（3.0×10⁻³）。",
+        "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (3.0e-3).",
     },
     "vt_cloud_ice": {
-        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 0.85; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
-        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (0.85; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
+        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 1.05; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
+        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (1.05; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
     },
     "cloud_droplet_conc_cm3": {
         "ja": "1M/参照雲粒数濃度 N_c [cm⁻³]（既定 60）。2M ではエアロゾルから動的予報される。",
@@ -965,9 +965,9 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "swe_glacier_max": {"ja": "陸面積雪水当量 (SWE) の上限キャップ [kg m⁻²]（1000.0）。超過分は氷河流出または氷床 SMB へ送る。", "en": "Maximum land snow water equivalent (SWE) cap [kg m⁻²] (1000.0); excess feeds glacier runoff or ice-sheet SMB."},
     "tau_snow_age": {"ja": "積雪アルベド経年低下（エージング）の時定数 [s]（1×10⁶ s ≈ 11.6 日）。", "en": "Snow albedo aging relaxation timescale [s] (1e6 s ≈ 11.6 days)."},
     "alb_snow_vis_new": {"ja": "新雪の可視域アルベド [-]（0.90）。", "en": "Fresh snow visible-band albedo [-] (0.90)."},
-    "alb_snow_nir_new": {"ja": "新雪の近赤外域アルベド [-]（0.70）。", "en": "Fresh snow near-infrared albedo [-] (0.70)."},
-    "alb_snow_vis_old": {"ja": "経年雪・融雪期雪の可視域アルベド下限 [-]（0.65）。", "en": "Aged/melting snow visible-band albedo floor [-] (0.65)."},
-    "alb_snow_nir_old": {"ja": "経年雪の近赤外域アルベド下限 [-]（0.35）。", "en": "Aged snow near-infrared albedo floor [-] (0.35)."},
+    "alb_snow_nir_new": {"ja": "新雪の近赤外域アルベド [-]（0.72）。", "en": "Fresh snow near-infrared albedo [-] (0.72)."},
+    "alb_snow_vis_old": {"ja": "経年雪・融雪期雪の可視域アルベド下限 [-]（0.74）。", "en": "Aged/melting snow visible-band albedo floor [-] (0.74)."},
+    "alb_snow_nir_old": {"ja": "経年雪の近赤外域アルベド下限 [-]（0.48）。", "en": "Aged snow near-infrared albedo floor [-] (0.48)."},
     "emissivity_land": {"ja": "陸面・植生・積雪の熱赤外射出率 ε_land [-]（0.98）。", "en": "Longwave thermal emissivity of land surfaces [-] (0.98)."},
     "emissivity_ocean": {"ja": "開水面の熱赤外射出率 ε_ocn [-]（0.985）。", "en": "Longwave thermal emissivity of open ocean [-] (0.985)."},
     "mc_seaice_crit": {"ja": "海氷被覆率が飽和へ近づく臨界海氷質量 [kg m⁻²]（450.0 ≈ 氷厚 0.5 m）。", "en": "Characteristic sea-ice mass [kg m⁻²] (450.0 ≈ 0.5 m) for subgrid sea-ice fraction/lead closure."},

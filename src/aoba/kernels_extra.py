@@ -6186,11 +6186,12 @@ kernel void lgt_extract_feat_col(
     device const float* rain_3d       [[buffer(8)]],   // [nc, n_t]
     device const float* snow_3d       [[buffer(9)]],   // [nc, n_t]
     device const float* buoy_sfc      [[buffer(10)]],  // [nc]
-    device float* feats_out           [[buffer(11)]],  // [nc, 14]
+    device float* feats_out           [[buffer(11)]],  // [nc, 15]
     device float* gate_out            [[buffer(12)]],  // [nc]
     constant ulong4& u_p0             [[buffer(13)]],  // [kt, nc, n_t, (k_mid<<16)|k_hi]
     constant float4& f_c0             [[buffer(14)]],  // [r_d_over_pref, rd_over_cvd, rv_over_rd, t_freeze]
     constant float4& f_c1             [[buffer(15)]],  // [lv0_over_cpd, sec_per_day, 0, 0]
+    device const float* ccn_cell      [[buffer(16)]],  // [nc] aerosol CCN concentration [m^-3]
     uint c [[thread_position_in_grid]])
 {
     uint kt = uint(u_p0.x);
@@ -6263,7 +6264,7 @@ kernel void lgt_extract_feat_col(
     float cape_proxy = clamp((th_e_low - th_mid) * (1.0f / 30.0f), 0.0f, 4.0f);
     float ccd_proxy = clamp(z_ctop - z_frz, 0.0f, 16.0f);
 
-    float fv[14];
+    float fv[15];
     fv[0]  = aoba_log1p_f(rain_mm);
     fv[1]  = aoba_log1p_f(snow_mm);
     fv[2]  = aoba_log1p_f(cwp * 10.0f);
@@ -6278,9 +6279,10 @@ kernel void lgt_extract_feat_col(
     fv[11] = clamp(ccd_proxy * (1.0f / 12.0f), 0.0f, 2.0f);
     fv[12] = clamp(buoy_sfc[c] * 20.0f, -2.0f, 4.0f);
     fv[13] = aoba_log1p_f(max((rain_mm + snow_mm) * mix_iwp * 10.0f, 0.0f));
+    fv[14] = aoba_log1p_f(max(ccn_cell[c], 0.0f) * (1.0f / 5.0e7f));
 
-    uint o = c * 14u;
-    for (uint j = 0u; j < 14u; ++j) {
+    uint o = c * 15u;
+    for (uint j = 0u; j < 15u; ++j) {
         float x = fv[j];
         if (isnan(x)) x = 0.0f;
         else if (isinf(x)) x = (x > 0.0f) ? 5.0f : -5.0f;
@@ -9635,16 +9637,22 @@ def run_lgt_extract_feat_metal(
     rain_3d: torch.Tensor,
     snow_3d: torch.Tensor,
     buoy_sfc: torch.Tensor,
+    ccn_cell: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Extract 14 lightning Hurdle features & convective riming gate in 1 GPU kernel."""
+    """Extract 15 lightning Hurdle features & convective riming gate in 1 GPU kernel."""
     from aoba import constants as C
 
     kt, nc = rho_s.shape
     n_t = int(rain_3d.numel()) // max(nc, 1)
     k_mid = min(max(kt // 3, 1), kt - 1)
     k_hi = min(max((2 * kt) // 3, k_mid + 1), kt)
-    feats_out = torch.empty((nc, 14), device=rho_s.device, dtype=torch.float32)
+    feats_out = torch.empty((nc, 15), device=rho_s.device, dtype=torch.float32)
     gate_out = torch.empty((nc,), device=rho_s.device, dtype=torch.float32)
+    ccn_buf = (
+        torch.clamp(ccn_cell.reshape(nc).to(device=rho_s.device, dtype=torch.float32), min=0.0).contiguous()
+        if ccn_cell is not None
+        else torch.full((nc,), 5.0e7, device=rho_s.device, dtype=torch.float32)
+    )
     u_p0 = [kt, nc, n_t, (k_mid << 16) | k_hi]
     f_c0 = [float(C.R_D / C.P_REF), float(C.R_D / C.CV_D), float(C.RV_OVER_RD), float(C.T_FREEZE)]
     f_c1 = [float(C.L_V0 / C.CP_D), float(C.SECONDS_PER_DAY), 0.0, 0.0]
@@ -9665,6 +9673,7 @@ def run_lgt_extract_feat_metal(
         u_p0,
         f_c0,
         f_c1,
+        ccn_buf,
         threads=nc,
     )
     return feats_out, gate_out

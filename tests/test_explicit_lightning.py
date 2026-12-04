@@ -466,6 +466,21 @@ def test_ossp_lightning_host_moment_matching(dev: torch.device) -> None:
         f"Host moment-matching failed: stu_pred={stu_pred:.3e}, tea_ema={tea_ema:.3e}, stu_ema={stu_ema:.3e}"
     )
 
+    # Also verify 15th CCN feature encodes clean-ocean vs continental contrast cleanly across CPU & GPU
+    ccn_test = torch.tensor([3.0e7, 4.0e8] * (nc // 2), device=dev, dtype=torch.float32)
+    feats_ccn, gate_ccn = extract_lightning_distill_features(
+        rho_h, thm_h, qv_h, qc_h, qi_h, qp_h, z_c, dz_c, rain_h, snow_h, buoy_sfc, ccn_cell=ccn_test
+    )
+    assert feats_ccn.shape == (nc, 15)
+    assert float(feats_ccn[1, 14] - feats_ccn[0, 14]) > 1.0
+    if dev.type != "cpu":
+        feats_cpu, gate_cpu = extract_lightning_distill_features(
+            rho_h.cpu(), thm_h.cpu(), qv_h.cpu(), qc_h.cpu(), qi_h.cpu(), qp_h.cpu(),
+            z_c.cpu(), dz_c.cpu(), rain_h.cpu(), snow_h.cpu(), buoy_sfc.cpu(), ccn_cell=ccn_test.cpu(),
+        )
+        assert float((feats_ccn.cpu() - feats_cpu).abs().max().item()) < 1.0e-4
+        assert float((gate_ccn.cpu() - gate_cpu).abs().max().item()) < 1.0e-5
+
 
 def main() -> None:
     print("Running SCALE-LT Explicit Bulk Lightning verification tests...")

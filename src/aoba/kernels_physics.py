@@ -2026,7 +2026,7 @@ kernel void surface_albedos_col(
         float ocn_dif = 0.06f;
         float swe_on_ice = max(swe_seaice[col], 0.0f) / max(f_ice, 1.0e-3f);
         float f_sn_ice = tanh(swe_on_ice / 15.0f);
-        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.35f) : 0.0f;
+        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.25f) : 0.0f;
         float bare_vis = (1.0f - fp) * ALB_SI_V + fp * 0.27f;
         float bare_nir = (1.0f - fp) * ALB_SI_N + fp * 0.08f;
         float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * ALB_SN_VN) * (1.0f - d_frac);
@@ -6304,8 +6304,8 @@ kernel void surface_ocean_seaice_post_col(
     constant float4& f_p1               [[buffer(24)]],  // [t_freeze_ocn, l_v0, l_s0, l_f0]
     constant float4& f_p2               [[buffer(25)]],  // [rho_sw, cp_sw, rho_si, k_si]
     constant float4& f_p3               [[buffer(26)]],  // [rho_snow, k_snow, alb_si_v, alb_si_n]
-    constant float4& f_p4               [[buffer(27)]],  // [alb_sn_v, alb_sn_n, cp_ice, 0]
-    device const float* aux_2_in        [[buffer(28)]],  // [2, N]: [s_ocean_ml, f_pond]
+    constant float4& f_p4               [[buffer(27)]],  // [alb_sn_v, alb_sn_n, cp_ice, c_h_ice_ocn]
+    device const float* aux_2_in        [[buffer(28)]],  // [3, N]: [s_ocean_ml, f_pond, u_star_ocean_atm]
     uint i                              [[thread_position_in_grid]])
 {
     uint n_tot = uint(u_dim.x);
@@ -6315,13 +6315,14 @@ kernel void surface_ocean_seaice_post_col(
     uint aux_f = uint(u_dim.w);
     bool has_sal = (aux_f & 1u) != 0u;
     bool has_pond = (aux_f & 2u) != 0u;
+    bool has_ustar = (aux_f & 4u) != 0u;
     uint N = n_tot;
     float dt        = f_p0.x;
     float emiss_ocn = f_p0.y;
     float sig       = f_p0.z;
     float t_frz     = f_p0.w;
     float t_frz_ocn = has_sal ? clamp(t_frz - 0.054f * clamp(aux_2_in[i], 0.0f, 60.0f), 268.0f, t_frz) : f_p1.x;
-    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.35f) : 0.0f;
+    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.25f) : 0.0f;
     float l_v0      = f_p1.y;
     float l_s0      = f_p1.z;
     float l_f0      = f_p1.w;
@@ -6336,6 +6337,7 @@ kernel void surface_ocean_seaice_post_col(
     float alb_sn_v  = f_p4.x;
     float alb_sn_n  = f_p4.y;
     float cp_ice    = (f_p4.z > 100.0f) ? f_p4.z : 2106.0f;
+    float c_h_oi    = (f_p4.w > 0.0f) ? f_p4.w : 0.006f;
 
     float t_ml    = t_ocean_ml[i];
     float comp0   = t_ocean_ml_comp[i];
@@ -6483,7 +6485,10 @@ kernel void surface_ocean_seaice_post_col(
     float comp1 = (fabs(t_ml) >= fabs(y1)) ? ((t_ml - t_ml_prov) + y1) : ((y1 - t_ml_prov) + t_ml);
 
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
-    float e_basal_melt = cw_ml * max(t_ml_prov - t_frz_ocn, 0.0f);
+    float dt_ml_pos = max(t_ml_prov - t_frz_ocn, 0.0f);
+    float u_star_ocn = has_ustar ? max(aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), 0.005f) : 0.007f;
+    float e_basal_cap = dt * f_ice * rho_sw * cp_sw * c_h_oi * u_star_ocn * dt_ml_pos;
+    float e_basal_melt = min(cw_ml * dt_ml_pos, e_basal_cap);
     float m_freeze = e_freeze / l_f0;
     float m_melt = min((e_basal_melt + q_rem_melt) / l_f0, m_si_avail + m_freeze);
     float m_si_next = max(m_si_avail + m_freeze - m_melt, 0.0f);
@@ -6534,7 +6539,7 @@ kernel void surface_ocean_seaice_post_col(
     float df_melt = melt_ice_kg / 300.0f;
     float tau_drain = (t_si_new < (t_frz - 1.5f)) ? (3.0f * 86400.0f) : (6.0f * 86400.0f);
     float drain_fac = exp(-max(dt, 1.0f) / tau_drain);
-    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.35f) : 0.0f;
+    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.25f) : 0.0f;
     ocn_out[12u * N + i] = fp_next;
 }
 
@@ -12255,6 +12260,8 @@ def run_surface_ocean_seaice_post_metal(
     s_ocean_ml: torch.Tensor | None = None,
     f_pond: torch.Tensor | None = None,
     return_f_pond: bool = False,
+    u_star_ocean: torch.Tensor | None = None,
+    c_h_ice_ocn: float = 0.006,
 ) -> tuple[torch.Tensor, ...]:
     orig_shape = t_ocean_ml.shape
     n_tot = int(t_ocean_ml.numel())
@@ -12265,10 +12272,11 @@ def run_surface_ocean_seaice_post_metal(
     du_buf = dust_snow.contiguous() if dust_snow is not None else z_imp
     has_layers = 1 if t_seaice_layers is not None else 0
     layers_buf = t_seaice_layers.reshape(3, n_tot).contiguous() if t_seaice_layers is not None else t_ocean_ml.view(n_tot)
-    aux_flags = (1 if s_ocean_ml is not None else 0) | (2 if f_pond is not None else 0)
+    aux_flags = (1 if s_ocean_ml is not None else 0) | (2 if f_pond is not None else 0) | (4 if u_star_ocean is not None else 0)
     sal_row = s_ocean_ml.reshape(n_tot) if s_ocean_ml is not None else torch.full((n_tot,), 34.7, device=t_ocean_ml.device, dtype=t_ocean_ml.dtype)
     pond_row = f_pond.reshape(n_tot) if f_pond is not None else torch.zeros((n_tot,), device=t_ocean_ml.device, dtype=t_ocean_ml.dtype)
-    aux_2_buf = torch.stack([sal_row, pond_row], dim=0).contiguous()
+    ustar_row = u_star_ocean.reshape(n_tot) if u_star_ocean is not None else torch.zeros((n_tot,), device=t_ocean_ml.device, dtype=t_ocean_ml.dtype)
+    aux_2_buf = torch.stack([sal_row, pond_row, ustar_row], dim=0).contiguous()
     rad_5 = torch.stack(
         [
             sw1_dir_down.reshape(n_tot),
@@ -12292,7 +12300,7 @@ def run_surface_ocean_seaice_post_metal(
         [float(C.T_FREEZE_OCEAN), float(C.L_V0), float(C.L_S0), float(C.L_F0)],
         [float(C.RHO_SEAWATER), float(C.CP_SEAWATER), float(C.RHO_SEAICE), float(C.K_THERM_SEAICE)],
         [float(rho_snow), float(C.K_THERM_SNOW), float(alb_si_v), float(alb_si_n)],
-        [float(alb_sn_v), float(alb_sn_n), 2106.0, 0.0],
+        [float(alb_sn_v), float(alb_sn_n), 2106.0, float(c_h_ice_ocn)],
         aux_2_buf,
         threads=n_tot,
     )
