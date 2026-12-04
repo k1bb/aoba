@@ -122,6 +122,8 @@ from aoba.kernels_ac_grid import (
     AC_GRID_METAL_SHADER_SRC,
     run_meso_mol_diff_xyz_metal,
     run_ogcm_bc_helmholtz_metal,
+    run_ogcm_bc_rk3_edge_from_lamb_metal,
+    run_ogcm_bc_sync_post_barotropic_metal,
     run_ogcm_bgrid_biharm_metal,
     run_ogcm_bgrid_f_fixed_metal,
     run_ogcm_bgrid_mom_vdiff_metal,
@@ -2058,11 +2060,25 @@ def dispatch_ogcm_bgrid_biharm_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
     return run_ogcm_bgrid_biharm_metal(lib, mesh, mc, **kwargs)
 
 
-def dispatch_ogcm_bgrid_f_fixed_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+def dispatch_ogcm_bgrid_f_fixed_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_ogcm_bgrid_f_fixed_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bc_rk3_edge_from_lamb_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bc_rk3_edge_from_lamb_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_ogcm_bc_sync_post_barotropic_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_bc_sync_post_barotropic_metal(lib, mesh, mc, **kwargs)
 
 
 def dispatch_ogcm_bgrid_rk3_stage_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor | None]:

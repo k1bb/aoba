@@ -3172,11 +3172,10 @@ kernel void ogcm_fct_prep_qp(
     qp_out[g] = (q[g] - qr) * wet_cf[loc];
 }
 
-// 1 thread per (tracer b, surface-wet edge e) sweeping k = 0..k_bot:
-// - Hoists c0, c1, inv_dc, w_vor_edge ONCE across all nzo layers
-// - Sliding vertical register window (q0_cur/next, q1_cur/next, dq_dx, sx_dqdz_hi->lo)
-//   cuts random cell gathers 3x and Redi slope/dz math 2x
-// - Eliminates all dry-edge writes and B-way TLB/cache thrashing
+// 1 thread per surface-wet edge e sweeping 5-tracer tiles over k = 0..k_bot:
+// - Hoists c0, c1, inv_dc, w_vor_edge ONCE across all nzo layers and all B tracers
+// - Shares wet_ef, wet_int_ef, wet_int_cf, dz_c_int, sx_int, h_e loads across tracers in each tile
+// - Eliminates B-fold redundant shared-geometry bandwidth while keeping register footprint bounded
 kernel void ogcm_fct_edge(
     device const int* wet_e0_idx    [[buffer(0)]],   // [n_wet_e0] surface-wet edge indices
     device const int* c0_arr        [[buffer(1)]],   // [ne]
@@ -3202,76 +3201,99 @@ kernel void ogcm_fct_edge(
     uint nc = uint(u_dim.z);
     uint ne = uint(u_dim.w);
     uint n_wet = uint(u_dim2.x);
-    if (gid >= B * n_wet) return;
+    if (gid >= n_wet) return;
 
-    uint b = gid / n_wet;
-    uint widx = gid - b * n_wet;
-    uint e = uint(wet_e0_idx[widx]);
-
+    uint e = uint(wet_e0_idx[gid]);
     uint c0 = uint(c0_arr[e]);
     uint c1 = uint(c1_arr[e]);
     float inv_dc_e = inv_dc[e];
     float wve_e = w_vor_edge[e];
     float neg_kappa = -f_p.x;
     bool full_redi = (f_p.y > 0.5f);
+    uint q_vol = nzo * nc;
+    uint f_vol = nzo * ne;
+    uint s_vol = (nzo - 1u) * ne;
 
-    uint q_b = b * nzo * nc;
-    uint f_b = b * nzo * ne;
-    uint s_b = b * (nzo - 1u) * ne;
+    for (uint b0 = 0u; b0 < B; b0 += 5u) {
+        uint b_cnt = min(5u, B - b0);
+        float q0_cur[5];
+        float q1_cur[5];
+        float dq_dx_cur[5];
+        float sx_dqdz_lo[5];
+        for (uint j = 0u; j < b_cnt; ++j) {
+            uint q_b = (b0 + j) * q_vol;
+            float q0 = qp[q_b + c0];
+            float q1 = qp[q_b + c1];
+            q0_cur[j] = q0;
+            q1_cur[j] = q1;
+            dq_dx_cur[j] = (q1 - q0) * inv_dc_e;
+            sx_dqdz_lo[j] = 0.0f;
+        }
+        bool has_int_lo = false;
 
-    float q0_cur = qp[q_b + c0];
-    float q1_cur = qp[q_b + c1];
-    float dq_dx_cur = (q1_cur - q0_cur) * inv_dc_e;
-    float sx_dqdz_lo = 0.0f;
-    bool has_int_lo = false;
-
-    for (uint k = 0u; k < nzo; ++k) {
-        uint ke = k * ne + e;
-        float sx_dqdz_hi = 0.0f;
-        bool has_int_hi = false;
-        float q0_next = 0.0f;
-        float q1_next = 0.0f;
-        float dq_dx_next = 0.0f;
-        bool has_next = false;
-
-        if (k + 1u < nzo) {
-            float we_next = wet_ef[ke + ne];
-            has_next = (we_next > 0.5f);
-            if (has_next) {
-                uint kc_n = q_b + (k + 1u) * nc;
-                q0_next = qp[kc_n + c0];
-                q1_next = qp[kc_n + c1];
-                dq_dx_next = (q1_next - q0_next) * inv_dc_e;
-            }
-            if (full_redi) {
-                float wie_hi = wet_int_ef[ke];
-                if (wie_hi > 0.5f) {
-                    has_int_hi = true;
-                    uint wc_int = k * nc;
-                    float inv_dz0_hi = wet_int_cf[wc_int + c0] / dz_c_int[wc_int + c0];
-                    float inv_dz1_hi = wet_int_cf[wc_int + c1] / dz_c_int[wc_int + c1];
-                    float sx_hi = sx_int[ke];
-                    float dqdz_e = 0.5f * ((q0_next - q0_cur) * inv_dz0_hi + (q1_next - q1_cur) * inv_dz1_hi);
-                    sx_dqdz_hi = sx_hi * dqdz_e;
-                    float dq_dx_int = 0.5f * (dq_dx_cur + dq_dx_next);
-                    s_dqdx_ew_out[s_b + ke] = (sx_hi * wve_e) * dq_dx_int;
-                } else {
-                    s_dqdx_ew_out[s_b + ke] = 0.0f;
+        for (uint k = 0u; k < nzo; ++k) {
+            uint ke = k * ne + e;
+            bool has_next = false;
+            bool has_int_hi = false;
+            float inv_dz0_hi = 0.0f;
+            float inv_dz1_hi = 0.0f;
+            float sx_hi = 0.0f;
+            if (k + 1u < nzo) {
+                has_next = (wet_ef[ke + ne] > 0.5f);
+                if (full_redi) {
+                    has_int_hi = (wet_int_ef[ke] > 0.5f);
+                    if (has_int_hi) {
+                        uint wc_int = k * nc;
+                        inv_dz0_hi = wet_int_cf[wc_int + c0] / dz_c_int[wc_int + c0];
+                        inv_dz1_hi = wet_int_cf[wc_int + c1] / dz_c_int[wc_int + c1];
+                        sx_hi = sx_int[ke];
+                    }
                 }
             }
+            float neg_kh = neg_kappa * h_e[ke];
+            uint kc_n_off = (k + 1u) * nc;
+            for (uint j = 0u; j < b_cnt; ++j) {
+                uint b = b0 + j;
+                uint q_b = b * q_vol;
+                uint f_b = b * f_vol;
+                uint s_b = b * s_vol;
+                float q0_c = q0_cur[j];
+                float q1_c = q1_cur[j];
+                float dq_dx_c = dq_dx_cur[j];
+                float sx_lo = sx_dqdz_lo[j];
+                float q0_next = 0.0f;
+                float q1_next = 0.0f;
+                float dq_dx_next = 0.0f;
+                float sx_dqdz_hi = 0.0f;
+
+                if (has_next) {
+                    uint kc_n = q_b + kc_n_off;
+                    q0_next = qp[kc_n + c0];
+                    q1_next = qp[kc_n + c1];
+                    dq_dx_next = (q1_next - q0_next) * inv_dc_e;
+                }
+                if (full_redi && (k + 1u < nzo)) {
+                    if (has_int_hi) {
+                        float dqdz_e = 0.5f * ((q0_next - q0_c) * inv_dz0_hi + (q1_next - q1_c) * inv_dz1_hi);
+                        sx_dqdz_hi = sx_hi * dqdz_e;
+                        float dq_dx_int = 0.5f * (dq_dx_c + dq_dx_next);
+                        s_dqdx_ew_out[s_b + ke] = (sx_hi * wve_e) * dq_dx_int;
+                    } else {
+                        s_dqdx_ew_out[s_b + ke] = 0.0f;
+                    }
+                }
+                float sx_lay = (full_redi && has_int_lo && has_int_hi) ? (0.5f * (sx_dqdz_hi + sx_lo)) : 0.0f;
+                float grad_eff = dq_dx_c + sx_lay;
+                f_dif_out[f_b + ke] = neg_kh * grad_eff;
+
+                q0_cur[j] = q0_next;
+                q1_cur[j] = q1_next;
+                dq_dx_cur[j] = dq_dx_next;
+                sx_dqdz_lo[j] = sx_dqdz_hi;
+            }
+            if (!has_next) break;
+            has_int_lo = has_int_hi;
         }
-
-        // Zero boundary half-triad cross-term at k=0 (mixed layer) and partial-step bottom walls
-        float sx_lay = (full_redi && has_int_lo && has_int_hi) ? (0.5f * (sx_dqdz_hi + sx_dqdz_lo)) : 0.0f;
-        float grad_eff = dq_dx_cur + sx_lay;
-        f_dif_out[f_b + ke] = (neg_kappa * h_e[ke]) * grad_eff;
-
-        if (!has_next) break;
-        q0_cur = q0_next;
-        q1_cur = q1_next;
-        dq_dx_cur = dq_dx_next;
-        sx_dqdz_lo = sx_dqdz_hi;
-        has_int_lo = has_int_hi;
     }
 }
 
@@ -10906,7 +10928,7 @@ def run_ogcm_fct_zstar_metal(
     redi_f = 1.0 if enable_full_redi else 0.0
 
     if n_wet_e0 > 0:
-        te256, gs256 = _launch_1d_256(B * n_wet_e0)
+        te256, gs256 = _launch_1d_256(n_wet_e0)
         lib.ogcm_fct_edge(
             wet_e0_idx, c0_i32, c1_i32, idc_c, wve_c, dz_c, qp, he_c, wef_c, wic_c, wie_c, sx_c,
             f_dif, s_dqdx_ew,
