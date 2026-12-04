@@ -6,8 +6,9 @@ Performs end-to-end setup:
      `xarray`, `zarr`, `netcdf4`, `matplotlib`), and GPU backend (`mps` / `cuda` / `cpu`).
   2. Verifies or downloads 5-arc-min Earth2014 topography / ice-sheet / bedrock binaries
      (`SUR2014`, `ICE2014`, `TBI2014`, `BED2014`) into `data/boundary/earth2014_5min/`.
-  3. Runs the AOBA verification test suites.
-  4. Executes a brief Earth2014-coupled global `Glevel-3` smoke test run verifying Zarr v3 I/O.
+  3. Runs hardware autotuning (cached per device; skip with `--skip-autotune`).
+  4. Runs the AOBA verification test suites (including `tests/test_autotune.py`).
+  5. Executes a brief Earth2014-coupled global `Glevel-3` smoke test run verifying Zarr v3 I/O.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ OPTIONAL_MODULES: tuple[tuple[str, str], ...] = (
 
 def check_dependencies(*, install_missing: bool = False, editable: bool = False) -> None:
     """Inspect Python, required libraries, and GPU backend availability."""
-    print("=== [Step 1/4] Checking Python & Dependencies ===", flush=True)
+    print("=== [Step 1/5] Checking Python & Dependencies ===", flush=True)
     if sys.version_info < (3, 10):
         raise RuntimeError(f"Python >= 3.10 is required (found {sys.version.split()[0]}).")
     print(f"Python: {sys.version.split()[0]} ({sys.executable})", flush=True)
@@ -96,7 +97,7 @@ def check_dependencies(*, install_missing: bool = False, editable: bool = False)
 
 def fetch_earth2014(*, prefer_wget: bool = False, include_ret: bool = False) -> Path:
     """Verify and download required Earth2014 5-arc-min boundary binaries."""
-    print("\n=== [Step 2/4] Verifying / Downloading Earth2014 Boundary Data ===", flush=True)
+    print("\n=== [Step 2/5] Verifying / Downloading Earth2014 Boundary Data ===", flush=True)
     from aoba.runtime import EARTH2014_REQUIRED_LAYERS, ensure_earth2014_data
 
     layers = EARTH2014_REQUIRED_LAYERS + (("RET2014",) if include_ret else ())
@@ -123,13 +124,14 @@ def fetch_earth2014(*, prefer_wget: bool = False, include_ret: bool = False) -> 
 
 def run_test_suites() -> None:
     """Run all AOBA unit & integration verification tests."""
-    print("\n=== [Step 3/4] Running AOBA Verification Test Suites ===", flush=True)
+    print("\n=== [Step 4/5] Running AOBA Verification Test Suites ===", flush=True)
     tests = [
         "tests/test_phase1_foundation.py",
         "tests/test_phase1_physics_biosphere.py",
         "tests/test_phase1_crm_rce.py",
         "tests/test_phase2_phase3_global.py",
         "tests/test_params_and_gui.py",
+        "tests/test_autotune.py",
     ]
     for t in tests:
         print(f"--- Running {t} ---", flush=True)
@@ -138,7 +140,7 @@ def run_test_suites() -> None:
 
 def run_global_smoke_test(*, device: str = "") -> None:
     """Run a brief coupled Earth2014 global Glevel-3 smoke integration into a temp directory."""
-    print("\n=== [Step 4/4] Running Global Earth2014 Glevel-3 Coupled Smoke Run ===", flush=True)
+    print("\n=== [Step 5/5] Running Global Earth2014 Glevel-3 Coupled Smoke Run ===", flush=True)
     import xarray as xr
 
     cmd = [
@@ -165,22 +167,23 @@ def run_global_smoke_test(*, device: str = "") -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Bootstrap AOBA: deps -> Earth2014 download -> tests -> smoke run.")
+    parser = argparse.ArgumentParser(description="Bootstrap AOBA: deps -> Earth2014 -> autotune -> tests -> smoke run.")
     parser.add_argument("--install-deps", action="store_true", help="Install missing PyPI dependencies via pip")
     parser.add_argument("--editable", action="store_true", help="Run `pip install --no-build-isolation --no-deps -e .`")
     parser.add_argument("--wget", action="store_true", help="Prefer external `wget` CLI if available when downloading Earth2014")
     parser.add_argument("--include-ret", action="store_true", help="Also download optional Earth2014.RET2014.5min.geod.bin")
+    parser.add_argument("--skip-autotune", action="store_true", help="Skip hardware autotuning step")
     parser.add_argument("--skip-tests", action="store_true", help="Skip unit/integration test suites")
     parser.add_argument("--skip-smoke", action="store_true", help="Skip Earth2014 global smoke test run")
-    parser.add_argument("--autotune", action="store_true", help="Run hardware autotuner and save tuned profile JSON")
+    parser.add_argument("--autotune", action="store_true", help="Explicitly enable hardware autotuning (enabled by default)")
     parser.add_argument("--force-autotune", action="store_true", help="Force re-benchmarking even if autotune cache exists")
     parser.add_argument("--device", type=str, default="", help="Device for final smoke test / autotune run (cpu, mps, cuda)")
     args = parser.parse_args()
 
     check_dependencies(install_missing=args.install_deps, editable=args.editable)
     fetch_earth2014(prefer_wget=args.wget, include_ret=args.include_ret)
-    if args.autotune or args.force_autotune:
-        print("\n=== [Autotune] Hardware Kernel & Backend Benchmarking ===", flush=True)
+    if (not args.skip_autotune) or args.autotune or args.force_autotune:
+        print("\n=== [Step 3/5] Hardware Autotuning (Kernel & Backend Benchmarking) ===", flush=True)
         from aoba.autotune import run_autotune
 
         run_autotune(device=(args.device or None), force=bool(args.force_autotune), verbose=True)
