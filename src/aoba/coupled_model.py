@@ -4084,11 +4084,17 @@ def step_aoba_model(
         r_planet_m = math.sqrt(max(float(mesh.area_cell.detach().cpu().to(torch.float64).sum().item()), 1.0) / (4.0 * math.pi))
         setattr(mesh, "_planet_radius_m", r_planet_m)
     if bool(cfg.enable_superparam):
-        r_scale_sp = float(r_planet_m) / 6.371e6
-        sp_disp_len_m = 200.0e3 * r_scale_sp
-        nu_div_sp = 1.5e6 * (r_scale_sp * r_scale_sp)
+        # First-baroclinic moist gravity-wave adjustment scale L_gw = min(c_1 * tau_conv, 0.03 * R_p)
+        # (c_1 = 50 m/s, tau_conv = 3600 s -> 180 km on Earth; Mapes, 1993; Bretherton & Smolarkiewicz, 1989)
+        # smoothly modulated across host grid resolution by a Hallberg-style gray-zone partition
+        # f_SP = 1 / (1 + (dx_host / (2 L_gw))^2). Applied strictly to divergent momentum (u_div);
+        # scalar/cloud mixing remains at the native grid scale 0.25 * dx to preserve cloud and frontal sharpness.
+        l_gw_m = min(50.0 * 3600.0, 0.03 * float(r_planet_m))
+        f_sp_gray = 1.0 / (1.0 + (float(dx_host_m) / max(2.0 * l_gw_m, 1.0)) ** 2)
+        sp_div_len_m = 2.0 * l_gw_m * f_sp_gray
+        nu_div_sp = f_sp_gray * (l_gw_m * l_gw_m) / (4.0 * 3600.0)
     else:
-        sp_disp_len_m = 0.0
+        sp_div_len_m = 0.0
         nu_div_sp = 0.0
     u_cfl_ref = 160.0 if float(cfg.z_top) >= 68000.0 else 100.0
     dt_adv_host = min(900.0, 0.60 * dc_min / u_cfl_ref)
@@ -4267,7 +4273,7 @@ def step_aoba_model(
         _n_tail_gcrm = (6 if has_gcrm_6c_adv else 0) + (2 if has_gcrm_2m_adv else 0)
         _ex_in_smag = [q_adv[2], q_adv[3], at_s.q_p] + (q_adv[-_n_tail_gcrm:] if _n_tail_gcrm > 0 else [])
         _ex_out_smag = apply_scvt_storm_smagorinsky(
-            at_s, mesh, dt, extra_scalars=_ex_in_smag, sp_disp_len_m=sp_disp_len_m,
+            at_s, mesh, dt, extra_scalars=_ex_in_smag, sp_div_len_m=sp_div_len_m,
         )
         assert _ex_out_smag is not None
         q_adv[2], q_adv[3], at_s.q_p = _ex_out_smag[0], _ex_out_smag[1], _ex_out_smag[2]
@@ -4411,7 +4417,7 @@ def step_aoba_model(
             "super_host_dyn_gwd_fct",
             atmos_mode,
             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_hdyn, round(float(dt), 6),
-            round(float(sp_disp_len_m), 1), round(float(nu_div_sp), 1),
+            round(float(sp_div_len_m), 1), round(float(nu_div_sp), 1),
             bool(getattr(cfg, "enable_oro_gwd", True)), bool(cfg.enable_nonoro_gwd), do_mol_diff, k_mol_s,
             has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv,
             has_gcrm_6c_adv, has_gcrm_2m_adv, has_sp_gw, k_top_crm_sp,

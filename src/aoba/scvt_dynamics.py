@@ -296,7 +296,7 @@ def resolve_c_div_coeff(dx2: float, inv_dt: float, nu_div_floor: float = 0.0) ->
     """Compute horizontal divergence damping coefficient `c_div` [s^-1] with optional physical floor."""
     c_div = 0.002 * inv_dt
     if nu_div_floor > 0.0:
-        c_div = min(0.060 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
+        c_div = min(0.080 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
     return c_div
 
 
@@ -307,7 +307,7 @@ def apply_scvt_storm_smagorinsky(
     cs_scalar: float = 0.25,
     cs_div: float = 0.35,
     extra_scalars: list[torch.Tensor] | None = None,
-    sp_disp_len_m: float = 0.0,
+    sp_div_len_m: float = 0.0,
 ) -> list[torch.Tensor] | None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
@@ -316,35 +316,33 @@ def apply_scvt_storm_smagorinsky(
     leaving upper-tropospheric divergent anvils (`div_c >= 0`) and rotational flow completely undamped (`K_h == 0`)
     while damping grid-scale moist-convective inflow, moisture, enthalpy, and vertical velocity without
     any non-monotone biharmonic Gibbs ringing or resolution-dependent cutoff threshold.
-    When `sp_disp_len_m > 0` (Superparameterized GCM host), enforces a resolution-invariant mesoscale
-    convective dispersal mixing length (`ell_sc = sp_disp_len_m`, `ell_div = 1.4 * ell_sc`) with automatic
-    monotone sub-stepping across fine host meshes. Optional `extra_scalars` (`[Nz, N_cells]`) receive
-    the exact same monotone scalar mixing.
+    When `sp_div_len_m > 0` (Superparameterized GCM host), enforces the scale-aware gravity-wave divergent
+    inflow damping length (`ell_div = sp_div_len_m`) strictly on the divergent momentum mode (`cs_div`) with
+    automatic monotone sub-stepping across fine host meshes, while keeping scalar/thermodynamic mixing
+    (`cs_scalar`) at the native mesh spacing so clouds and fronts remain crisp. Optional `extra_scalars`
+    (`[Nz, N_cells]`) receive the exact same monotone scalar mixing.
     """
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
     if dx_min is None:
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
-    if sp_disp_len_m > 0.0:
+    if sp_div_len_m > 0.0:
         dx_mean = getattr(mesh, "_dc_edge_mean_m", None)
         if dx_mean is None:
             dx_mean = float(mesh.dc_edge.mean().item())
             setattr(mesh, "_dc_edge_mean_m", dx_mean)
-        ell_sc = float(sp_disp_len_m)
-        ell_div = 1.4 * ell_sc
-        cs_sc_eff = math.hypot(cs_scalar, ell_sc / max(dx_mean, 1.0))
+        ell_div = float(sp_div_len_m)
         cs_dv_eff = math.hypot(cs_div, ell_div / max(dx_mean, 1.0))
-        n_sub = max(1, min(6, int(math.ceil(ell_sc / max(0.75 * dx_min, 1.0)))))
+        n_sub = max(1, min(6, int(math.ceil(0.7 * ell_div / max(0.75 * dx_min, 1.0)))))
         if n_sub > 1:
             dt_sub = float(dt) / float(n_sub)
             cur = extra_scalars
             for _ in range(n_sub):
                 cur = apply_scvt_storm_smagorinsky(
-                    state, mesh, dt_sub, cs_scalar=cs_sc_eff, cs_div=cs_dv_eff,
-                    extra_scalars=cur, sp_disp_len_m=0.0,
+                    state, mesh, dt_sub, cs_scalar=cs_scalar, cs_div=cs_dv_eff,
+                    extra_scalars=cur, sp_div_len_m=0.0,
                 )
             return cur
-        cs_scalar = cs_sc_eff
         cs_div = cs_dv_eff
     k_cap = 0.12 * (dx_min ** 2) / max(dt, 1.0)
     mode = getattr(state, "grid_mode", "c")
