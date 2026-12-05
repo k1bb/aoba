@@ -4380,10 +4380,18 @@ function drawGridCanvas() {
   ctx.fillStyle = "#94a3b8"; ctx.font = "11.5px monospace";
   ctx.fillText(`N_cell=${nCell.toLocaleString()} (Δx≈${_formatGridScaleKm(dxHostKm)}) · ${LANG==="ja"?"ドラッグで回転":"drag to rotate"}`, 18, 45);
 
-  // Connector to Zoomed Host Voronoi Cell + Nested CRM
-  const zcx = 495, zcy = 205, zRad = 88;
+  // Connector to Zoomed Host Voronoi Cell + Nested CRM (isotropic true physical scale)
+  const zcx = 495, zcy = 198, baseRad = 86, maxBoxPx = 224;
+  const hostDiamKm = 1.2408 * Math.max(dxHostKm, 1e-6);
+  const spanWKm = Math.max(hostDiamKm, crmWKm);
+  const spanHKm = Math.max(hostDiamKm, crmHKm);
+  const pxPerKm = spOn
+    ? Math.min((2.0 * baseRad) / hostDiamKm, maxBoxPx / spanWKm, maxBoxPx / spanHKm)
+    : (2.0 * baseRad) / hostDiamKm;
+  const zRad = spOn ? Math.max(5.0, 0.5 * hostDiamKm * pxPerKm) : baseRad;
+
   ctx.strokeStyle = "rgba(251,191,36,0.75)"; ctx.lineWidth = 1.5; ctx.setLineDash([4,3]);
-  ctx.beginPath(); ctx.moveTo(hlScreenX, hlScreenY); ctx.lineTo(zcx - zRad * 0.85, zcy - 18); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(hlScreenX, hlScreenY); ctx.lineTo(zcx - zRad * 0.85, zcy - Math.min(18, zRad * 0.25)); ctx.stroke(); ctx.setLineDash([]);
 
   ctx.beginPath();
   if (hlPoly && hlPoly.length >= 5) {
@@ -4399,38 +4407,75 @@ function drawGridCanvas() {
   }
   ctx.closePath(); ctx.fillStyle = "rgba(16,185,129,0.14)"; ctx.fill(); ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2; ctx.stroke();
 
+  const fmtCrmKm = (v) => (v < 10 ? v.toFixed(1) : v.toFixed(0));
   if (spOn) {
-    const ratioX = Math.max(0.28, Math.min(0.88, crmWKm / Math.max(dxHostKm, 1)));
-    const ratioY = crmNy === 1 ? 0.16 : Math.max(0.24, Math.min(0.88, crmHKm / Math.max(dxHostKm, 1)));
-    const boxW = Math.round(zRad * 1.45 * ratioX), boxH = Math.round(zRad * 1.45 * ratioY);
-    const bx0 = zcx - boxW/2, by0 = zcy - boxH/2;
-    ctx.fillStyle = "rgba(56,189,248,0.22)"; ctx.fillRect(bx0, by0, boxW, boxH);
-    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.6; ctx.strokeRect(bx0, by0, boxW, boxH);
-    ctx.strokeStyle = "rgba(56,189,248,0.5)"; ctx.lineWidth = 0.8; ctx.beginPath();
-    for (let i = 1; i < Math.min(crmNx, 16); i++) { const x = bx0 + boxW*i/Math.min(crmNx,16); ctx.moveTo(x,by0); ctx.lineTo(x,by0+boxH); }
-    for (let j = 1; j < Math.min(crmNy, 16); j++) { const y = by0 + boxH*j/Math.min(crmNy,16); ctx.moveTo(bx0,y); ctx.lineTo(bx0+boxW,y); }
+    const rawBoxW = crmWKm * pxPerKm;
+    const rawBoxH = crmHKm * pxPerKm;
+    const boxW = Math.max(3.0, rawBoxW);
+    const boxH = Math.max(3.0, rawBoxH);
+    const bx0 = zcx - boxW * 0.5, by0 = zcy - boxH * 0.5;
+    const crmOverflows = (crmWKm > dxHostKm * 1.001) || (crmHKm > dxHostKm * 1.001);
+
+    ctx.fillStyle = crmOverflows ? "rgba(248,113,113,0.26)" : "rgba(56,189,248,0.22)";
+    ctx.fillRect(bx0, by0, boxW, boxH);
+    ctx.save();
+    if (crmOverflows) ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = crmOverflows ? "#f87171" : "#38bdf8";
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(bx0, by0, boxW, boxH);
+    ctx.restore();
+
+    const maxColsDraw = Math.floor(boxW / 3.0);
+    const maxRowsDraw = Math.floor(boxH / 3.0);
+    ctx.strokeStyle = crmOverflows ? "rgba(248,113,113,0.45)" : "rgba(56,189,248,0.5)";
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    if (crmNx > 1 && maxColsDraw >= 2) {
+      const stepX = Math.max(1, Math.ceil(crmNx / maxColsDraw));
+      for (let i = stepX; i < crmNx; i += stepX) {
+        const x = bx0 + boxW * (i / crmNx);
+        ctx.moveTo(x, by0); ctx.lineTo(x, by0 + boxH);
+      }
+    }
+    if (crmNy > 1 && maxRowsDraw >= 2) {
+      const stepY = Math.max(1, Math.ceil(crmNy / maxRowsDraw));
+      for (let j = stepY; j < crmNy; j += stepY) {
+        const y = by0 + boxH * (j / crmNy);
+        ctx.moveTo(bx0, y); ctx.lineTo(bx0 + boxW, y);
+      }
+    }
     ctx.stroke();
 
     ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px sans-serif";
     ctx.fillText(LANG === "ja" ? "埋め込み CRM (MAML+ICA)" : "Embedded CRM (MAML+ICA)", 400, 26);
-    ctx.fillStyle = "#38bdf8"; ctx.font = "12px monospace"; ctx.fillText(`${crmNx}×${crmNy} (dx=${(crmDx/1000).toFixed(1)} km)`, 400, 45);
+    ctx.fillStyle = crmOverflows ? "#fca5a5" : "#38bdf8"; ctx.font = "12px monospace";
+    ctx.fillText(`${crmNx}×${crmNy} (dx=${(crmDx/1000).toFixed(1)} km)`, 400, 45);
     ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
-    ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 330);
-    ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km`, 415, 348);
+    ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 328);
+    ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${fmtCrmKm(crmWKm)}×${fmtCrmKm(crmHKm)} km`, 415, 346);
+    if (crmOverflows) {
+      const ratioMax = Math.max(crmWKm, crmHKm) / Math.max(dxHostKm, 1e-6);
+      const ratioStr = ratioMax >= 10 ? ratioMax.toFixed(0) : ratioMax.toFixed(1);
+      ctx.fillStyle = "#f87171"; ctx.font = "bold 11px sans-serif";
+      ctx.fillText(
+        LANG === "ja" ? `⚠ 子領域 > 親セル (${ratioStr}×) · GCRM推奨` : `⚠ CRM > Host cell (${ratioStr}×) · Use GCRM`,
+        396, 365
+      );
+    }
   } else {
     ctx.fillStyle = "#fde68a"; ctx.font = "bold 12px sans-serif";
     ctx.fillText(LANG === "ja" ? "GCRM 直接陽的対流 (SP OFF)" : "GCRM Direct Convection (SP OFF)", 395, 26);
     ctx.fillStyle = "#f59e0b"; ctx.font = "12px monospace"; ctx.fillText("1×1 (explicit host dynamics)", 400, 45);
     ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
-    ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 330);
-    ctx.fillText("SP-GCM: OFF (GCRM)", 415, 348);
+    ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 328);
+    ctx.fillText("SP-GCM: OFF (GCRM)", 415, 346);
   }
   const agLbl = String(cfgG.atmos_grid_mode || "c").toUpperCase();
   const ogLbl = String((STATE.config.forcing || {}).ocean_grid_mode || "c").toUpperCase();
   const ogCfg = Number((STATE.config.forcing || {}).ocean_glevel ?? 0);
   const ogEff = ogCfg > 0 ? ogCfg : g;
   ctx.fillStyle = "#38bdf8"; ctx.font = "bold 11.5px monospace";
-  ctx.fillText(`Atmos: G${g} (${agLbl}) | Ocean: G${ogEff} (${ogLbl})`, 392, 370);
+  ctx.fillText(`Atmos: G${g} (${agLbl}) | Ocean: G${ogEff} (${ogLbl})`, 392, 385);
 
   const vx = 640, vw = 85, vyTop = 62, vyBot = 380, vH = vyBot - vyTop;
   const spRatio = Math.max(0, Math.min(1, 1.0 - zSponge / Math.max(zTop, 1)));
