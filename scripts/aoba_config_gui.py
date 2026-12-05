@@ -7641,13 +7641,16 @@ function drawShadowCharts(sh) {
       ctx.stroke(); ctx.restore();
     }
 
-    let lx = padL + 4;
+    let lx = padL + 2;
+    let prevGroup = null;
     ctx.font = "11px monospace";
     for (const s of seriesList) {
       const arr = sh[s.key] || [];
       const finite = arr.filter(v => v !== null && v !== undefined && Number.isFinite(v));
       if (finite.length < 2) continue;
       const vmax = Math.max(s.minMax, Math.max(...finite) * 1.15);
+      ctx.save();
+      if (s.dash && s.dash.length) ctx.setLineDash(s.dash);
       ctx.strokeStyle = s.color; ctx.lineWidth = 1.8; ctx.beginPath();
       let started = false;
       for (let i = 0; i < arr.length; i++) {
@@ -7658,11 +7661,24 @@ function drawShadowCharts(sh) {
         if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
       }
       ctx.stroke();
+      ctx.restore();
+      if (prevGroup !== null && s.group !== prevGroup) {
+        ctx.fillStyle = "#64748b";
+        ctx.fillText("|", lx, 18);
+        lx += 11;
+      }
+      prevGroup = s.group || null;
+      ctx.save();
+      if (s.dash && s.dash.length) ctx.setLineDash([4, 2]);
+      ctx.strokeStyle = s.color; ctx.lineWidth = 2.0;
+      ctx.beginPath(); ctx.moveTo(lx, 14); ctx.lineTo(lx + 12, 14); ctx.stroke();
+      ctx.restore();
+      lx += 16;
       const lv = finite[finite.length - 1];
       ctx.fillStyle = s.color;
       const txt = `${s.lbl}=${lv.toFixed(s.dp)}${s.unit}`;
       ctx.fillText(txt, lx, 18);
-      lx += ctx.measureText(txt).width + 14;
+      lx += ctx.measureText(txt).width + 10;
     }
     const li = days.length - 1;
     ctx.fillStyle = "#94a3b8";
@@ -7672,16 +7688,17 @@ function drawShadowCharts(sh) {
   };
 
   _plotPanel("shadowAtmCanvas", [
-    { key: "atm_rmse_thm_k", lbl: "dTh", unit: "K", color: "#f87171", dp: 3, minMax: 0.5 },
-    { key: "rad_rmse_olr_wm2", lbl: "dOLR", unit: "W/m2", color: "#fbbf24", dp: 2, minMax: 5.0 },
-    { key: "atm_rmse_prec_mmd", lbl: "dP", unit: "mm/d", color: "#38bdf8", dp: 2, minMax: 5.0 },
-    { key: "atm_unc_mean", lbl: "unc", unit: "", color: "#c084fc", dp: 3, minMax: 0.2 },
+    { key: "atm_rmse_thm_k", lbl: "dTh", unit: "K", color: "#f87171", dp: 3, minMax: 0.5, dash: [], group: "crm" },
+    { key: "atm_rmse_prec_mmd", lbl: "dP", unit: "mm/d", color: "#38bdf8", dp: 2, minMax: 5.0, dash: [], group: "crm" },
+    { key: "atm_unc_mean", lbl: "unc", unit: "", color: "#c084fc", dp: 3, minMax: 0.2, dash: [], group: "crm" },
+    { key: "rad_rmse_olr_wm2", lbl: "dOLR", unit: "W/m2", color: "#fbbf24", dp: 2, minMax: 5.0, dash: [6, 3], group: "rad" },
+    { key: "rad_rmse_qrad_kd", lbl: "dQrad", unit: "K/d", color: "#fb923c", dp: 2, minMax: 1.0, dash: [6, 3], group: "rad" },
   ]);
   _plotPanel("shadowLandCanvas", [
-    { key: "sfc_rmse_thm0_k", lbl: "dTh0", unit: "K", color: "#fb7185", dp: 3, minMax: 0.5 },
-    { key: "sfc_rad_rmse_lwd_wm2", lbl: "dLWdn", unit: "W/m2", color: "#f59e0b", dp: 2, minMax: 5.0 },
-    { key: "sfc_rad_rmse_swdn_wm2", lbl: "dSWdn", unit: "W/m2", color: "#34d399", dp: 1, minMax: 15.0 },
-    { key: "sfc_rmse_prec_mmd", lbl: "dP_land", unit: "mm/d", color: "#60a5fa", dp: 2, minMax: 5.0 },
+    { key: "sfc_rmse_thm0_k", lbl: "dTh0", unit: "K", color: "#fb7185", dp: 3, minMax: 0.5, dash: [], group: "crm" },
+    { key: "sfc_rmse_prec_mmd", lbl: "dP_land", unit: "mm/d", color: "#60a5fa", dp: 2, minMax: 5.0, dash: [], group: "crm" },
+    { key: "sfc_rad_rmse_lwd_wm2", lbl: "dLWdn", unit: "W/m2", color: "#f59e0b", dp: 2, minMax: 5.0, dash: [6, 3], group: "rad" },
+    { key: "sfc_rad_rmse_swdn_wm2", lbl: "dSWdn", unit: "W/m2", color: "#34d399", dp: 1, minMax: 15.0, dash: [6, 3], group: "rad" },
   ]);
 }
 
