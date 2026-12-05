@@ -1414,7 +1414,7 @@ def init_aoba_model(
     sfc.w_aquifer_mm = _default_aquifer_mm(sfc.surf_type, sfc.w_liq_soil, sfc.w_ice_soil, sfc.t_soil)
     sfc.m_seaice = torch.where(
         polar_cold,
-        torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_h) * 650.0, min=350.0, max=2200.0),
+        torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_h) * 950.0, min=460.0, max=2800.0),
         torch.zeros_like(t_ocn_raw_h),
     )
     if str(cfg.planet_preset).strip().lower() != "earth":
@@ -1468,7 +1468,7 @@ def init_aoba_model(
         )
         ocn_sfc.m_seaice = torch.where(
             polar_ocn,
-            torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_f) * 650.0, min=350.0, max=2200.0),
+            torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_f) * 950.0, min=460.0, max=2800.0),
             torch.zeros_like(t_ocn_raw_f),
         )
         if str(cfg.planet_preset).strip().lower() != "earth":
@@ -4115,8 +4115,8 @@ def step_aoba_model(
                 torch.zeros_like(sfc_sub.f_pond),
                 sfc_sub.f_pond,
             )
-        f_sub_prev = torch.sqrt(torch.clamp(m_sub_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0))
-        f_sub_new = torch.sqrt(torch.clamp(m_sub_new, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0))
+        f_sub_prev = torch.clamp(torch.clamp(m_sub_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
+        f_sub_new = torch.clamp(torch.clamp(m_sub_new, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
         swe_sub_keep = sfc_sub.swe_seaice * torch.clamp(f_sub_new / torch.clamp(f_sub_prev, min=1.0e-4), max=1.0)
         swe_sub_init = _cell_to_sub(sfc.swe_seaice, nc, n_sub)
         sfc_sub.swe_seaice = torch.where(

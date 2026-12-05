@@ -970,7 +970,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "alb_snow_nir_old": {"ja": "経年雪の近赤外域アルベド下限 [-]（0.48）。", "en": "Aged snow near-infrared albedo floor [-] (0.48)."},
     "emissivity_land": {"ja": "陸面・植生・積雪の熱赤外射出率 ε_land [-]（0.98）。", "en": "Longwave thermal emissivity of land surfaces [-] (0.98)."},
     "emissivity_ocean": {"ja": "開水面の熱赤外射出率 ε_ocn [-]（0.985）。", "en": "Longwave thermal emissivity of open ocean [-] (0.985)."},
-    "mc_seaice_crit": {"ja": "海氷被覆率が飽和へ近づく臨界海氷質量 [kg m⁻²]（350.0 ≈ 氷厚 0.38 m）。", "en": "Characteristic sea-ice mass [kg m⁻²] (350.0 ≈ 0.38 m) for subgrid sea-ice fraction/lead closure."},
+    "mc_seaice_crit": {"ja": "海氷被覆率が 1.0 へ達する Hibler (1979) 線形限界海氷質量 [kg m⁻²]（460.0 ≈ 氷厚 0.50 m）。", "en": "Hibler (1979) linear demarcation sea-ice mass [kg m⁻²] (460.0 ≈ 0.50 m) for 100% ice cover."},
     "alb_seaice_vis": {"ja": "裸海氷の可視域アルベド [-]（0.80）。", "en": "Bare sea-ice visible-band albedo [-] (0.80)."},
     "alb_seaice_nir": {"ja": "裸海氷の近赤外域アルベド [-]（0.50）。", "en": "Bare sea-ice near-infrared albedo [-] (0.50)."},
 

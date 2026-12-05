@@ -1972,13 +1972,13 @@ kernel void surface_albedos_col(
 
     float alb_vd, alb_vf, alb_nd, alb_nf, f_ice;
     if (is_ocean) {
-        f_ice = clamp(sqrt(max(m_seaice[col], 0.0f) / MC_ICE_CR), 0.0f, 1.0f);
+        f_ice = clamp(max(m_seaice[col], 0.0f) / MC_ICE_CR, 0.0f, 1.0f);
         float mu = clamp(mu_in, 0.01f, 1.0f);
         float ocn_dir = clamp(0.026f / (pow(mu, 1.7f) + 0.065f) + 0.15f * (mu - 0.1f) * (mu - 0.5f) * (mu - 1.0f), 0.02f, 0.40f);
         float ocn_dif = 0.06f;
         float swe_on_ice = max(swe_seaice[col], 0.0f) / max(f_ice, 1.0e-3f);
         float f_sn_ice = tanh(swe_on_ice / 15.0f);
-        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.18f) : 0.0f;
+        float fp = has_pond ? clamp(f_pond_in[col], 0.0f, 0.12f) : 0.0f;
         float bare_vis = (1.0f - fp) * ALB_SI_V + fp * 0.27f;
         float bare_nir = (1.0f - fp) * ALB_SI_N + fp * 0.08f;
         float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * ALB_SN_VN) * (1.0f - d_frac);
@@ -6281,7 +6281,7 @@ kernel void surface_ocean_seaice_post_col(
     float sig       = f_p0.z;
     float t_frz     = f_p0.w;
     float t_frz_ocn = has_sal ? clamp(t_frz - 0.054f * clamp(aux_2_in[i], 0.0f, 60.0f), 268.0f, t_frz) : f_p1.x;
-    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.18f) : 0.0f;
+    float fp0       = has_pond ? clamp(aux_2_in[N + i], 0.0f, 0.12f) : 0.0f;
     float l_v0      = f_p1.y;
     float l_s0      = f_p1.z;
     float l_f0      = f_p1.w;
@@ -6495,10 +6495,10 @@ kernel void surface_ocean_seaice_post_col(
     ocn_out[10u * N + i] = tl1_new;
     ocn_out[11u * N + i] = tl2_new;
     float melt_ice_kg = (sn_si_melt + q_rem_melt / max(l_f0, 1.0f)) / max(f_ice, 1.0e-3f);
-    float df_melt = melt_ice_kg / 300.0f;
+    float df_melt = melt_ice_kg / 600.0f;
     float tau_drain = (t_si_new < (t_frz - 1.5f)) ? (3.0f * 86400.0f) : (6.0f * 86400.0f);
     float drain_fac = exp(-max(dt, 1.0f) / tau_drain);
-    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.18f) : 0.0f;
+    float fp_next = (m_si_next > 1.0e-6f) ? clamp(fp0 * drain_fac + df_melt, 0.0f, 0.12f) : 0.0f;
     ocn_out[12u * N + i] = fp_next;
 }
 

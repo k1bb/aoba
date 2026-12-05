@@ -3178,7 +3178,7 @@ def diagnose_ocean_spinup_metrics(
     if getattr(ogcm, "seaice_evp", None) is not None and ogcm.seaice_evp is not None:
         f_ice = torch.clamp(ogcm.seaice_evp.a_cat.sum(dim=0).detach().cpu().to(torch.float64), 0.0, 1.0)
     else:
-        f_ice = torch.clamp(torch.sqrt(torch.clamp(m_si64, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
+        f_ice = torch.clamp(torch.clamp(m_si64, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0)
     h_ice_eff = torch.clamp(m_si64, min=0.0) / C.RHO_SEAICE  # grid-cell-mean thickness [m]
     lat_rad = mesh.lat_cell.detach().cpu().to(torch.float64)
     lon_deg = torch.rad2deg(mesh.lon_cell.detach().cpu().to(torch.float64))

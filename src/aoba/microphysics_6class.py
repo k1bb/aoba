@@ -313,9 +313,11 @@ def step_microphysics_six_class_2m(
     inp_fac = (1.0 - 0.80 * is_ocn) + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     if inp_bc_sub is not None:
         inp_fac = inp_fac + torch.clamp(inp_bc_sub, 0.0, 2.0)
+    f_hom = torch.sigmoid((235.15 - temp) / 3.0)
+    ni_hom = 2.5e5 * f_hom * w_mod
     ni_target = torch.where(
         qi > 1.0e-8,
-        torch.clamp(5.0 * torch.exp(0.304 * t_sub) * inp_fac * inv_rho_safe, min=ni_min, max=ni_max),
+        torch.clamp((5.0 * torch.exp(0.304 * t_sub) * inp_fac + ni_hom) * inv_rho_safe, min=ni_min, max=ni_max),
         torch.zeros_like(qi),
     )
     ni_cur = torch.where(qi > 1.0e-8, torch.clamp(0.5 * torch.clamp(n_i, min=0.0) + 0.5 * ni_target, min=ni_min, max=ni_max), torch.zeros_like(qi))
@@ -494,7 +496,9 @@ def step_microphysics_six_class_2m(
         qs_eff = torch.maximum(qs_k, fq_s / (rd_sk * 1.0))
         qg_eff = torch.maximum(qg_k, fq_g / (rd_sk * 3.0))
 
-        vi_scale = max(float(_mp.VT_CLOUD_ICE) / 0.22, 0.1)
+        t_k = temp_mid[k]
+        f_habit = 0.25 + 0.75 * torch.sigmoid((t_k - 243.15) / 7.0)
+        vi_scale = max(float(_mp.VT_CLOUD_ICE) / 0.22, 0.1) * f_habit
         vr_scale = (float(_mp.A_FALL_RAIN) / 842.0) * ((1000.0 / max(float(_mp.RHO_RAIN), 100.0)) ** 0.14)
         vs_scale = (float(_mp.A_FALL_SNOW) / 4.84) * ((100.0 / max(float(_mp.RHO_SNOW), 20.0)) ** 0.10)
         vg_scale = (float(_mp.A_FALL_GRAUPEL) / 94.5) * ((400.0 / max(float(_mp.RHO_GRAUPEL), 50.0)) ** 0.18)
@@ -503,7 +507,6 @@ def step_microphysics_six_class_2m(
         vs_k = torch.clamp(1.1 * vs_scale * torch.pow(torch.clamp(rd_k * qs_eff * 1.0e3, min=1.0e-6), 0.10) * rf_k, min=0.3 * vs_scale, max=2.2 * vs_scale)
         vg_k = torch.clamp(4.2 * vg_scale * torch.pow(torch.clamp(rd_k * qg_eff * 1.0e3, min=1.0e-6), 0.18) * rf_k, min=0.8 * vg_scale, max=8.5 * vg_scale)
 
-        t_k = temp_mid[k]
         t_abv_k = torch.clamp(t_k - C.T_FREEZE, min=0.0)
         is_mlt_k = t_k > C.T_FREEZE
         tau_ms = torch.maximum(torch.full_like(vs_k, dt), dz_k / vs_k)

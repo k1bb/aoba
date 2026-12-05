@@ -7745,6 +7745,7 @@ kernel void soil_hydro_5layer_col(
     // Inline root-zone uptake weights (reserve e_soil from layer 0 so soil+root never underflow layer 0)
     float theta_wp_k[5];
     float dtheta_paw_eff = dtheta_paw;
+    float fc_4 = 0.0f;
     if (has_org) {
         float psi_abs = fabs(psi_sat);
         float paw_num = 0.0f;
@@ -7754,9 +7755,11 @@ kernel void soil_hydro_5layer_col(
             float wp_k = por_k[k] * pow(psi_abs / 150.0f, inv_bk);
             theta_wp_k[k] = wp_k;
             paw_num += dz[k] * (fc_k - wp_k);
+            fc_4 = fc_k;
         }
         dtheta_paw_eff = max(paw_num / max(z_tot, 1.0e-6f), 0.05f);
     } else {
+        fc_4 = por * pow(fabs(psi_sat) / 3.3f, 1.0f / b_clapp);
         for (uint k = 0u; k < 5u; ++k) {
             theta_wp_k[k] = theta_wp;
         }
@@ -7764,8 +7767,10 @@ kernel void soil_hydro_5layer_col(
     float z_root = clamp(max(s_root_in[i], 20.0f) / (rho_w * dtheta_paw_eff), 0.15f, z_tot);
     float avail[5];
     float w_avail = 0.0f;
+    float alpha_root_bot = 0.0f;
     for (uint k = 0u; k < 5u; ++k) {
         float ak = clamp((z_root - z_top[k]) / dz[k], 0.0f, 1.0f);
+        if (k == 4u) alpha_root_bot = ak;
         float av_k = rho_w * dz[k] * ak * max(wl[k] - theta_wp_k[k], 0.0f);
         if (k == 0u) av_k = max(av_k - e_soil_ms * rho_w * dt, 0.0f);
         avail[k] = av_k;
@@ -7858,7 +7863,14 @@ kernel void soil_hydro_5layer_col(
         float x_bf = f_ice[4] * (dt / max(tau_bf, 1.0f));
         float bf_frac = (x_bf < 1.0e-3f) ? (x_bf * (1.0f - 0.5f * x_bf)) : (1.0f - exp(-min(x_bf, 20.0f)));
         float bf_mass = aq_cap * bf_frac;
-        w_aq_out[i] = is_ice ? 0.0f : max(aq_cap - bf_mass, 0.0f);
+        float aq_after_bf = max(aq_cap - bf_mass, 0.0f);
+        float th_tgt_bot = min(fc_4, th_max[4]);
+        float m_def_bot = max(th_tgt_bot - th[4], 0.0f) * (rho_w * dz[4]);
+        float x_cap = f_ice[4] * (0.15f + 0.85f * alpha_root_bot) * clamp(aq_after_bf / 400.0f, 0.0f, 1.0f) * (dt / 1296000.0f);
+        float f_cap = (x_cap < 1.0e-3f) ? (x_cap * (1.0f - 0.5f * x_cap)) : (1.0f - exp(-min(x_cap, 20.0f)));
+        float m_cap = is_ice ? 0.0f : min(m_def_bot * f_cap, aq_after_bf);
+        th[4] += m_cap / (rho_w * dz[4]);
+        w_aq_out[i] = is_ice ? 0.0f : max(aq_after_bf - m_cap, 0.0f);
         sub_runoff_out[i] = is_ice ? 0.0f : ((bf_mass + aq_over) * inv_dt);
     } else {
         sub_runoff_out[i] = is_ice ? 0.0f : (q_drain_mass * inv_dt);
@@ -10318,6 +10330,8 @@ def run_soil_hydro_5layer_metal(
     w_aq_buf = w_aquifer_mm.reshape(n).contiguous() if w_aquifer_mm is not None else rain_thru.reshape(n).contiguous()
     f_org_buf = f_org_soil.reshape(5, n).contiguous() if f_org_soil is not None else w_liq.reshape(5, n).contiguous()
     w_aq_out = torch.empty((n,), device=dev, dtype=torch.float32) if has_aq else sfc_ro
+    from aoba import surface as _sfc
+
     lib.soil_hydro_5layer_col(
         w_liq.reshape(5, n).contiguous(),
         w_ice.reshape(5, n).contiguous(),
@@ -10329,7 +10343,7 @@ def run_soil_hydro_5layer_metal(
         s_root_cap.reshape(n).contiguous(),
         is_ice.reshape(n).to(torch.float32).contiguous(),
         c_buf, w_liq_out, sfc_ro, sub_ro,
-        [n, has_aq | has_org, 0, 0], [float(dt), 5000.0, 30.0 * 86400.0, 0.85],
+        [n, has_aq | has_org, 0, 0], [float(dt), float(_sfc.W_AQUIFER_MAX_MM), float(_sfc.TAU_BASEFLOW_S), 0.85],
         w_aq_buf, f_org_buf, w_aq_out,
         threads=n,
     )

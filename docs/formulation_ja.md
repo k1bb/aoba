@@ -672,17 +672,18 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）、WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.004\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
+さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）、WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.004\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
 $$
 
-潜熱変化に伴う湿潤仮温位を $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$ により厳密再構成する。その後、空気密度補正 $f_\rho$ 付きの種別終端落下速度 $(v_i, v_r, v_s, v_g)$ によりトップダウン陰的上風沈降を実行する：
+潜熱変化に伴う湿潤仮温位を $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$ により厳密再構成する。その後、空気密度補正 $f_\rho$ および高温・低温結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と中緯度高温氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）付きの種別終端落下速度 $(v_i, v_r, v_s, v_g)$ によりトップダウン陰的上風沈降を実行する：
 
 $$
 \begin{aligned}
-f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad v_i = \operatorname{clamp}\!\left(0.08 + 0.35\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.06,\ 0.70\right), \\
+f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad f_{\mathrm{habit}}(T) = 0.25 + 0.75\,\sigma\!\left(\frac{T - 243.15}{7.0}\right), \\
+v_i &= f_{\mathrm{habit}}(T)\,\frac{V_{TI}}{0.22}\,\operatorname{clamp}\!\left(0.08 + 0.24\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.06,\ 0.45\right), \\
 v_r &= 6.5\,(10^3\rho_d q_r)^{0.14} f_\rho, \qquad v_s = 1.1\,(10^3\rho_d q_s)^{0.10} f_\rho, \qquad v_g = 4.2\,(10^3\rho_d q_g)^{0.18} f_\rho
 \end{aligned} \tag{5.14}
 $$
@@ -1342,12 +1343,14 @@ f_{\mathrm{ice}} &= 10^{-6\,w_i/w_{\mathrm{sat},k}}, \qquad f_{\mathrm{sat}} = (
 \end{aligned} \tag{7.36}
 $$
 
-線形化陰的三重対角 Richards 方程式による下端重力排水（$q_{\mathrm{drain}} = K_{\mathrm{bot}}$）は有界不圧帯水層 $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$（Niu et al., 2007）を涵養し、時定数 $\tau_{\mathrm{bf}} = 30\ \mathrm{d}$ の指数緩和で基底流出 $q_{\mathrm{sub}}$ を放出する：
+線形化陰的三重対角 Richards 方程式による下端重力排水（$q_{\mathrm{drain}} = K_{\mathrm{bot}}$）は有界不圧帯水層 $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$（Niu et al., 2007）を涵養し、時定数 $\tau_{\mathrm{bf}} = 90\ \mathrm{d}$ の指数緩和で基底流出 $q_{\mathrm{sub}}$ を放出するとともに、第 5 層（$\Delta z_4 = 1.60\ \mathrm{m}$）の水分不足に対して凍土透過率 $f_{\mathrm{ice},4}$・深根重なり $\alpha_{\mathrm{root},4}$・時定数 $\tau_{\mathrm{cap}} = 15\ \mathrm{d}$ に応じた質量保存型の毛細管・深根吸水補給 $m_{\mathrm{cap}}$ を返す（Fan et al., 2017; Nepstad et al., 1994）：
 
 $$
 \begin{aligned}
 \frac{\partial \theta_\ell}{\partial t} &= \frac{\partial}{\partial z}\left[f_{\mathrm{ice}} K_{\mathrm{sat},k}\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{2b_k+3}\left(\frac{\partial \psi(\theta_\ell)}{\partial z} + 1\right)\right] - S_{\mathrm{root}}, \qquad \psi(\theta_\ell) = \psi_s\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{-b_k}, \\
-W_{\mathrm{aq,mid}} &= W_{\mathrm{aq}}^n + q_{\mathrm{drain}}\Delta t, \qquad q_{\mathrm{sub}} = \frac{\max(W_{\mathrm{aq,mid}} - W_{\mathrm{aq},\max}, 0) + \min(W_{\mathrm{aq,mid}}, W_{\mathrm{aq},\max})(1 - e^{-\Delta t/\tau_{\mathrm{bf}}})}{\Delta t}
+W_{\mathrm{aq,mid}} &= W_{\mathrm{aq}}^n + q_{\mathrm{drain}}\Delta t, \qquad q_{\mathrm{sub}} = \frac{\max(W_{\mathrm{aq,mid}} - W_{\mathrm{aq},\max}, 0) + \min(W_{\mathrm{aq,mid}}, W_{\mathrm{aq},\max})(1 - e^{-f_{\mathrm{ice},4}\Delta t/\tau_{\mathrm{bf}}})}{\Delta t}, \\
+W_{\mathrm{aq}}^* &= W_{\mathrm{aq,cap}} - B_{\mathrm{bf}}, \qquad x_{\mathrm{cap}} = f_{\mathrm{ice},4}(0.15 + 0.85\,\alpha_{\mathrm{root},4})\operatorname{clamp}\!\left(\frac{W_{\mathrm{aq}}^*}{400},\ 0,\ 1\right)\frac{\Delta t}{\tau_{\mathrm{cap}}}, \\
+m_{\mathrm{cap}} &= \min\!\Big(\rho_w\Delta z_4\max\!\big(\min(\theta_{\mathrm{fc},4}, w_{\mathrm{max},4}) - \theta_{\ell,4}^*,\,0\big)(1 - e^{-x_{\mathrm{cap}}}),\ W_{\mathrm{aq}}^*\Big), \qquad W_{\mathrm{aq}}^{n+1} = W_{\mathrm{aq}}^* - m_{\mathrm{cap}}
 \end{aligned} \tag{7.37}
 $$
 
@@ -1807,13 +1810,13 @@ $$
 
 ### 9.2 海面アルベド・混合層熱収支・リード付き熱力学海氷 (`src/aoba/surface.py`)
 
-開水面直達アルベド $\alpha_{\mathrm{dir}}(\mu_0)$ は Briegleb et al. (1986, Eq. 11)（散乱アルベド $0.06$; MIROC6 Sec. 3.8.1.1）、海氷被覆率 $f_i$（SCALE-RM Eq. 8.342）、海氷上積雪被覆率 $f_{\mathrm{sn,ice}}$（実積雪深 $\mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$）、および裸氷融解池割合 $f_{\mathrm{pond}} \in [0, 0.18]$（$271.65\ \mathrm{K}$ 以下での排水時定数 $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$、高温時 $6\ \mathrm{d}$; Perovich et al., 2002; 裸氷アルベド VIS $0.80\to 0.27$, NIR $0.50\to 0.08$ を変調後、積雪 VIS $0.90$ / NIR $0.72$ を混成）は次式で与えられる：
+開水面直達アルベド $\alpha_{\mathrm{dir}}(\mu_0)$ は Briegleb et al. (1986, Eq. 11)（散乱アルベド $0.06$; MIROC6 Sec. 3.8.1.1）、Hibler (1979) の線形限界海氷厚に基づく海氷被覆率 $f_i$（$M_{\mathrm{crit}} = 460\ \mathrm{kg\ m^{-2}} \approx 0.50\ \mathrm{m}$）、海氷上積雪被覆率 $f_{\mathrm{sn,ice}}$（実積雪深 $\mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$）、およびリジング海氷上の裸氷融解池割合 $f_{\mathrm{pond}} \in [0, 0.12]$（$271.65\ \mathrm{K}$ 以下での排水時定数 $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$、高温時 $6\ \mathrm{d}$; Perovich et al., 2002; 裸氷アルベド VIS $0.82\to 0.27$, NIR $0.54\to 0.08$ を変調後、積雪 VIS $0.90$ / NIR $0.72$ を混成）は次式で与えられる：
 
 $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
-f_i &= \operatorname{clamp}\!\left(\sqrt{\frac{m_{\mathrm{ice}}}{350}},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
-f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{300},\ 0,\ 0.18\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
+f_i &= \operatorname{clamp}\!\left(\frac{m_{\mathrm{ice}}}{460},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
+f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ 0.12\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
 \end{aligned} \tag{9.1}
 $$
 

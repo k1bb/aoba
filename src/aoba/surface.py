@@ -132,8 +132,8 @@ ALB_SNOW_NIR_OLD: float = 0.48     # Aged snow near-IR albedo [-] (Yang et al., 
 EMISSIVITY_LAND: float = 0.98      # Thermal IR emissivity of vegetated/bare/snow land [-]
 EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [-]
 
-# Fractional-lead sea-ice constants (Semtner, 1976; SCALE-RM Sec. 8.6.2 Eq. 8.342; McPhee, 1992)
-MC_SEAICE_CRIT: float = 350.0      # Critical sea-ice mass for 100% ice cover (~0.38 m) [kg m^-2]
+# Fractional-lead sea-ice constants (Hibler, 1979; Semtner, 1976; McPhee, 1992)
+MC_SEAICE_CRIT: float = 460.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.50 m) [kg m^-2]
 ALB_SEAICE_VIS: float = 0.82       # Bare sea-ice visible albedo [-] (Semtner, 1976; Ebert & Curry, 1993)
 ALB_SEAICE_NIR: float = 0.54       # Bare sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
@@ -141,7 +141,7 @@ ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
 C_H_ICE_OCN: float = 0.0012        # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
 U_STAR_ICE_MIN: float = 0.003      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
-TAU_BASEFLOW_S: float = 30.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
+TAU_BASEFLOW_S: float = 90.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
 DZ_DEEP_BEDROCK: float = 5.0       # Deep thermal bedrock slab thickness beneath 5-layer soil [m]
 CS_DEEP_BEDROCK: float = 2.0e6     # Volumetric heat capacity of deep bedrock [J m^-3 K^-1]
 KAPPA_DEEP_BEDROCK: float = 2.5    # Thermal conductivity of deep bedrock [W m^-1 K^-1]
@@ -623,16 +623,16 @@ def compute_surface_albedos(
         l_nir_dir = (1.0 - f_sn_can) * l_nir_dir + f_sn_can * sn_nir_dir
         l_nir_dif = (1.0 - f_sn_can) * l_nir_dif + f_sn_can * sn_nir_dif
 
-    # 2. Ocean + fractional-lead sea ice (SCALE-RM Eq. 8.342; Briegleb et al., 1986)
+    # 2. Ocean + Hibler (1979) linear demarcation-thickness fractional sea ice (Briegleb et al., 1986)
     f_ice = torch.where(
         is_ocean,
-        torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0),
+        torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0),
         torch.zeros_like(mu0),
     )
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)
     swe_on_ice = torch.clamp(sfc.swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)
     f_sn_ice = torch.tanh(swe_on_ice / 15.0)
-    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.18) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp_ice = torch.clamp(sfc.f_pond, 0.0, 0.12) if sfc.f_pond is not None else torch.zeros_like(f_sn_ice)
     bare_vis = (1.0 - fp_ice) * ALB_SEAICE_VIS + fp_ice * ALB_POND_VIS
     bare_nir = (1.0 - fp_ice) * ALB_SEAICE_NIR + fp_ice * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
@@ -1063,7 +1063,6 @@ def _soil_hydro_core(
         th_layers[k] = th_layers[k] - borrow_k / (RHO_WATER * SOIL_LAYER_DEPTHS[k])
         rem_def = rem_def - borrow_k
     sfc_runoff = torch.clamp(sfc_runoff - rem_def / dt, min=0.0)
-    theta_new = torch.stack(th_layers, dim=0)
     if w_aquifer_mm is not None:
         aq0 = torch.clamp(w_aquifer_mm, 0.0, W_AQUIFER_MAX_MM)
         aq_mid = aq0 + torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass)
@@ -1071,11 +1070,28 @@ def _soil_hydro_core(
         aq_cap = aq_mid - aq_over
         bf_frac = -torch.expm1(-torch.clamp(f_ice[-1] * (float(dt) / TAU_BASEFLOW_S), 0.0, 20.0))
         bf_mass = aq_cap * bf_frac
-        aq_next = torch.where(is_ice, torch.zeros_like(aq_cap), torch.clamp(aq_cap - bf_mass, min=0.0))
+        aq_after_bf = torch.clamp(aq_cap - bf_mass, min=0.0)
+        th_tgt_bot = (
+            torch.minimum(theta_fc_k[-1], theta_max[-1])
+            if f_org_soil is not None
+            else torch.clamp(theta_max[-1], max=theta_fc)
+        )
+        m_def_bot = torch.clamp(th_tgt_bot - th_layers[-1], min=0.0) * (RHO_WATER * SOIL_LAYER_DEPTHS[-1])
+        x_cap = (
+            f_ice[-1]
+            * (0.15 + 0.85 * alpha_root[-1])
+            * torch.clamp(aq_after_bf / 400.0, 0.0, 1.0)
+            * (float(dt) / (15.0 * 86400.0))
+        )
+        f_cap = -torch.expm1(-torch.clamp(x_cap, 0.0, 20.0))
+        m_cap = torch.where(is_ice, torch.zeros_like(aq_after_bf), torch.minimum(m_def_bot * f_cap, aq_after_bf))
+        th_layers[-1] = th_layers[-1] + m_cap / (RHO_WATER * SOIL_LAYER_DEPTHS[-1])
+        aq_next = torch.where(is_ice, torch.zeros_like(aq_after_bf), torch.clamp(aq_after_bf - m_cap, min=0.0))
         sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), (bf_mass + aq_over) / dt)
     else:
         aq_next = None
         sub_runoff = torch.where(is_ice, torch.zeros_like(q_drain_mass), q_drain_mass / dt)
+    theta_new = torch.stack(th_layers, dim=0)
     w_liq_next = torch.where(is_ice.unsqueeze(0), w_liq, theta_new)
     if return_aquifer:
         aq_out = aq_next if aq_next is not None else torch.zeros_like(sub_runoff)
@@ -1996,7 +2012,7 @@ def _ocean_seaice_post_core(
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
     else:
         imp_mult = 1.0
-    fp0 = torch.clamp(f_pond, 0.0, 0.18) if f_pond is not None else torch.zeros_like(f_sn_ice)
+    fp0 = torch.clamp(f_pond, 0.0, 0.12) if f_pond is not None else torch.zeros_like(f_sn_ice)
     bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
     bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * ALB_SNOW_VIS_NEW) * imp_mult
@@ -2119,7 +2135,7 @@ def _ocean_seaice_post_core(
     res = (t_ml_next, comp_final, m_si_next, t_si_new, swe_si_next, shf_o, evap_o, lhf_o, lw_emit_o, t_si_layers_new)
     if return_f_pond:
         melt_ice_kg = (sn_si_melt + q_rem_melt / max(float(C.L_F0), 1.0)) / torch.clamp(f_ice, min=1.0e-3)
-        df_melt = melt_ice_kg / 300.0
+        df_melt = melt_ice_kg / 600.0
         tau_drain = torch.where(
             t_si_new < (C.T_FREEZE - 1.5),
             torch.full_like(fp0, 3.0 * 86400.0),
@@ -2128,7 +2144,7 @@ def _ocean_seaice_post_core(
         drain_fac = torch.exp(-max(float(dt), 1.0) / tau_drain)
         f_pond_next = torch.where(
             m_si_next > 1.0e-6,
-            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.18),
+            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.12),
             torch.zeros_like(fp0),
         )
         return res + (f_pond_next,)

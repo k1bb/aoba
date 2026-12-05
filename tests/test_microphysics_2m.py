@@ -98,3 +98,52 @@ def test_coupled_all_three_pillars_cpu_and_mps() -> None:
         assert m.crm.n_c is not None and m.crm.n_i is not None
         assert torch.isfinite(m.crm.n_c).all() and torch.isfinite(m.crm.n_i).all()
         assert m.ogcm is not None and torch.isfinite(m.ogcm.temp).all() and torch.isfinite(m.ogcm.sal).all()
+
+
+def test_six_class_cold_cirrus_nucleation_and_habit_fallspeed_parity() -> None:
+    """Verify cold-cirrus homogeneous freezing, temperature-habit ice retention, and CPU-GPU parity."""
+    import os
+    from aoba import constants as C
+    from aoba.microphysics_6class import step_microphysics_six_class_2m
+    from aoba.thermodynamics import qsat_mixed_val
+
+    nz, nc, ny, nx = 6, 2, 1, 2
+    rho = torch.full((nz, nc, ny, nx), 0.5)
+    t_cold, t_warm = 215.0, 250.0
+    qv = torch.zeros_like(rho)
+    thm = torch.empty((nz, nc, ny, nx))
+    for _ in range(5):
+        p0 = rho[0, 0, 0, 0] * C.R_D * t_cold * (1.0 + C.RV_OVER_RD * qv[0, 0, 0, 0])
+        p1 = rho[0, 1, 0, 0] * C.R_D * t_warm * (1.0 + C.RV_OVER_RD * qv[0, 1, 0, 0])
+        ex0 = (p0 / C.P_REF) ** (C.R_D / C.CP_D)
+        ex1 = (p1 / C.P_REF) ** (C.R_D / C.CP_D)
+        qv[:, 0] = qsat_mixed_val(torch.tensor(t_cold), p0)
+        qv[:, 1] = qsat_mixed_val(torch.tensor(t_warm), p1)
+        thm[:, 0] = (t_cold / ex0) * (1.0 + C.RV_OVER_RD * qv[:, 0])
+        thm[:, 1] = (t_warm / ex1) * (1.0 + C.RV_OVER_RD * qv[:, 1])
+    qc = torch.zeros_like(rho)
+    qi = torch.zeros_like(rho)
+    qi[-1] = 1.5e-5
+    ni = torch.zeros_like(rho)
+    ni[-1] = 1.0e3
+    z = torch.zeros_like(rho)
+    dz = torch.full((nz, nc), 500.0)
+
+    out_cpu = step_microphysics_six_class_2m(
+        rho, thm, qv, qc, qi, z, z, z, z, ni, z, z, z,
+        dz, 1800.0, dx_m=4000.0,
+    )
+    ni_cpu, qi_cpu = out_cpu[8], out_cpu[3]
+    assert float(ni_cpu[-1, 0, 0, 0]) > 2.0 * float(ni_cpu[-1, 1, 0, 0])
+    assert float(qi_cpu[-1, 0, 0, 0]) > float(qi_cpu[-1, 1, 0, 0])
+    assert float(qi_cpu[0, 0, 0, 0]) < float(qi_cpu[0, 1, 0, 0])
+
+    if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+        dev = torch.device("mps")
+        out_gpu = step_microphysics_six_class_2m(
+            rho.to(dev), thm.to(dev), qv.to(dev), qc.to(dev), qi.to(dev),
+            z.to(dev), z.to(dev), z.to(dev), z.to(dev), ni.to(dev), z.to(dev), z.to(dev), z.to(dev),
+            dz.to(dev), 1800.0, dx_m=4000.0,
+        )
+        assert float((out_gpu[3].cpu() - qi_cpu).abs().max().item()) < 1.0e-6
+        assert float((out_gpu[8].cpu() - ni_cpu).abs().max().item()) < 25.0

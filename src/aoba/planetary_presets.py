@@ -147,7 +147,7 @@ def sync_annual_time_constants() -> None:
     if hasattr(_aerosols, "BC_AGE_TAU_S"):
         _aerosols.BC_AGE_TAU_S = 1.5 * day_s
     if hasattr(_sfc, "TAU_BASEFLOW_S"):
-        _sfc.TAU_BASEFLOW_S = 30.0 * day_s
+        _sfc.TAU_BASEFLOW_S = 90.0 * day_s
 
 
 def apply_planet_constants(preset: str) -> None:

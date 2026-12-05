@@ -236,9 +236,9 @@ def test_phase_c_physics_and_conservation() -> None:
         sw1_dif_down=torch.zeros(1), sw2_dir_down=torch.zeros(1),
         sw2_dif_down=torch.zeros(1), lw_down=torch.full((1,), 295.0),
         precip_snow=torch.zeros(1), mu0=torch.zeros(1), dt=86400.0,
-        f_pond=torch.tensor([0.17]), return_f_pond=True,
+        f_pond=torch.tensor([0.11]), return_f_pond=True,
     )
-    assert 0.12 < float(ocn_res[-1][0]) < 0.17
+    assert 0.07 < float(ocn_res[-1][0]) < 0.11
 
     # 6. CH4 -> H2O yield 1.6 and isothermal T preservation
     assert math.isclose(CH4_H2O_YIELD, 1.6, rel_tol=1e-6)
@@ -346,10 +346,69 @@ def test_phase_d_e_f_gcrm_multigpu_and_config() -> None:
         C.SECONDS_PER_DAY = 88775.0
         sync_annual_time_constants()
         assert math.isclose(_aerosols.BC_AGE_TAU_S, 1.5 * 88775.0, rel_tol=1e-6)
-        assert math.isclose(_sfc.TAU_BASEFLOW_S, 30.0 * 88775.0, rel_tol=1e-6)
+        assert math.isclose(_sfc.TAU_BASEFLOW_S, 90.0 * 88775.0, rel_tol=1e-6)
         apply_planet_constants("mars_like")
         assert math.isclose(C.GRAVITY, 3.711, rel_tol=1e-6)
     finally:
         C.SECONDS_PER_DAY = orig_sec_day
         apply_planet_constants("earth")
         sync_annual_time_constants()
+
+
+def test_deep_root_aquifer_capillary_recharge_conservation_and_parity() -> None:
+    """Verify exact soil+aquifer mass conservation, permafrost blocking, and CPU-GPU parity."""
+    from aoba.surface import (
+        RHO_WATER,
+        SOIL_LAYER_DEPTHS,
+        step_multilayer_soil_hydrology,
+    )
+
+    dz = torch.tensor(SOIL_LAYER_DEPTHS, dtype=torch.float32).unsqueeze(1)
+    # Col 0: dry deep soil + full root + rich aquifer -> active capillary recharge
+    # Col 1: frozen layer 4 -> f_ice[-1] ~ 0 blocks recharge
+    # Col 2: empty aquifer -> zero recharge
+    w_liq = torch.tensor([
+        [0.10, 0.05, 0.10],
+        [0.12, 0.05, 0.12],
+        [0.14, 0.05, 0.14],
+        [0.15, 0.05, 0.15],
+        [0.14, 0.02, 0.14],
+    ], dtype=torch.float32)
+    w_ice = torch.tensor([
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.40, 0.0],
+    ], dtype=torch.float32)
+    aq0 = torch.tensor([600.0, 600.0, 0.0], dtype=torch.float32)
+    s_root = torch.full((3,), 600.0)
+    z0 = torch.zeros(3)
+    is_ice = torch.zeros(3, dtype=torch.bool)
+    dt = 86400.0
+
+    wl_cpu, sfc_cpu, sub_cpu, aq_cpu = step_multilayer_soil_hydrology(
+        w_liq, w_ice, z0, z0, z0, z0, z0, s_root, is_ice,
+        dt=dt, w_aquifer_mm=aq0, return_aquifer=True,
+    )
+    # Exact column water conservation (Δsoil + Δaq + runoff * dt == 0 when P=E=0)
+    m_before = (w_liq * dz * RHO_WATER).sum(dim=0) + aq0
+    m_after = (wl_cpu * dz * RHO_WATER).sum(dim=0) + aq_cpu + (sfc_cpu + sub_cpu) * dt
+    assert torch.allclose(m_before, m_after, atol=1.0e-3, rtol=1.0e-5)
+
+    # Col 0 gains bottom-layer soil moisture from aquifer; Col 1 (frozen) & Col 2 (empty aq) stay dry at layer 4
+    assert float(wl_cpu[4, 0]) > float(w_liq[4, 0]) + 1.0e-3
+    assert float(aq_cpu[0]) < float(aq0[0]) - 2.0
+    assert float(wl_cpu[4, 1]) <= float(w_liq[4, 1]) + 1.0e-4
+    assert float(wl_cpu[4, 2]) <= float(w_liq[4, 2]) + 1.0e-4
+
+    import os
+    if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+        dev = torch.device("mps")
+        wl_g, sfc_g, sub_g, aq_g = step_multilayer_soil_hydrology(
+            w_liq.to(dev), w_ice.to(dev), z0.to(dev), z0.to(dev), z0.to(dev), z0.to(dev), z0.to(dev),
+            s_root.to(dev), is_ice.to(dev), dt=dt, w_aquifer_mm=aq0.to(dev), return_aquifer=True,
+        )
+        assert float((wl_g.cpu() - wl_cpu).abs().max().item()) < 1.0e-5
+        assert float((aq_g.cpu() - aq_cpu).abs().max().item()) < 1.0e-2
+        assert float((sub_g.cpu() - sub_cpu).abs().max().item()) < 1.0e-6

@@ -279,10 +279,10 @@ def step_prescribed_ocean(
     m_ice_prev = sfc.m_seaice
     sfc.t_ocean_ml = torch.where(is_ocn, sst_t, sfc.t_ocean_ml)
     sfc.t_ocean_ml_comp = torch.where(is_ocn, torch.zeros_like(sfc.t_ocean_ml_comp), sfc.t_ocean_ml_comp)
-    # Match AOBA's exact sea-ice fraction relation f_ice = sqrt(m_seaice / MC_SEAICE_CRIT).
+    # Match AOBA's Hibler (1979) linear demarcation sea-ice fraction f_ice = clamp(m_seaice / MC_SEAICE_CRIT, 0, 1).
     # Preserve existing prognostic sea-ice skin/layer temperatures so winter ice cools realistically;
     # only initialize to T_FREEZE_OCEAN on ice-free or newly frozen cells.
-    m_ice_presc = float(MC_SEAICE_CRIT) * (torch.clamp(sic_t, 0.0, 1.0) ** 2)
+    m_ice_presc = float(MC_SEAICE_CRIT) * torch.clamp(sic_t, 0.0, 1.0)
     keep_ice = is_ocn & (m_ice_prev > 1.0e-3) & (m_ice_presc > 1.0e-3)
     sfc.m_seaice = torch.where(is_ocn, m_ice_presc, sfc.m_seaice)
     sfc.t_seaice = torch.where(
@@ -296,7 +296,7 @@ def step_prescribed_ocean(
             torch.full_like(sfc.t_seaice_layers, float(C.T_FREEZE_OCEAN)),
             sfc.t_seaice_layers,
         )
-    f_ice_prev = torch.sqrt(torch.clamp(m_ice_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0))
+    f_ice_prev = torch.clamp(torch.clamp(m_ice_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
     f_ice_new = torch.clamp(sic_t, 0.0, 1.0)
     swe_keep = sfc.swe_seaice * torch.clamp(f_ice_new / torch.clamp(f_ice_prev, min=1.0e-4), max=1.0)
     swe_init = torch.where(f_ice_new > 1.0e-3, 25.0 * f_ice_new, torch.zeros_like(f_ice_new))

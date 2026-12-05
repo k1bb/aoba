@@ -305,7 +305,7 @@ alb_snow_vis_old = 0.74
 alb_snow_nir_old = 0.48
 emissivity_land = 0.98
 emissivity_ocean = 0.985
-mc_seaice_crit = 350.0
+mc_seaice_crit = 460.0
 alb_seaice_vis = 0.82
 alb_seaice_nir = 0.54
 

@@ -20,7 +20,7 @@ from aoba.seaice_evp import step_seaice_evp_itd_voronoi
 def test_evp_itd_conservation_and_ridging() -> None:
     dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     cfg = AOBAConfig(
-        glevel=3, ocean_glevel=3, nz=18, dt_host=720.0, crm_nx=1, crm_ny=1,
+        glevel=3, ocean_glevel=3, nz=18, z_top=36000.0, dt_host=720.0, crm_nx=1, crm_ny=1,
         ocean_mode="ogcm_3d", enable_seaice_evp_itd=True,
     )
     model = init_aoba_model(cfg, device=dev)
@@ -70,3 +70,43 @@ if __name__ == "__main__":
     print("Running A3 Sea-Ice EVP Rheology & 5-Category ITD tests...")
     test_evp_itd_conservation_and_ridging()
     print("ALL A3 SEA-ICE EVP+ITD TESTS PASSED!")
+
+
+def test_hibler_linear_seaice_fraction_and_meltpond_cap() -> None:
+    """Verify Hibler (1979) linear demarcation sea-ice cover (MC_SEAICE_CRIT=460) and 0.12 pond cap."""
+    import math
+    from aoba.surface import (
+        MC_SEAICE_CRIT,
+        SURF_OCEAN,
+        _ocean_seaice_post_core,
+        compute_surface_albedos,
+        init_surface_state,
+    )
+
+    assert math.isclose(float(MC_SEAICE_CRIT), 460.0, rel_tol=1e-6)
+    st = torch.tensor([SURF_OCEAN, SURF_OCEAN], dtype=torch.int32)
+    sfc = init_surface_state(st, t_init=271.35)
+    sfc.m_seaice = torch.tensor([230.0, 920.0])  # 0.50 and 1.00 linear cover (NOT sqrt 0.71)
+    sfc.swe_seaice = torch.zeros(2)
+    sfc.f_pond = torch.tensor([0.25, 0.25])  # exceeds 0.12 cap -> clamped to 0.12
+
+    alb = compute_surface_albedos(sfc, torch.tensor([0.5, 0.5]))
+    # Compare open ocean vs 50% linear cover vs 100% linear cover (alb[0] sits halfway between open-ocean and alb[1])
+    sfc_ow = init_surface_state(torch.tensor([SURF_OCEAN], dtype=torch.int32), t_init=271.35)
+    alb_ow = compute_surface_albedos(sfc_ow, torch.tensor([0.5]))
+    mid_vis = 0.5 * (float(alb_ow[0][0]) + float(alb[0][1]))
+    assert abs(float(alb[0][0]) - mid_vis) < 1.0e-5
+    assert abs(float(alb[7][0]) - 0.50) < 1.0e-5
+    assert abs(float(alb[7][1]) - 1.00) < 1.0e-5
+
+    # Check melt-pond cap 0.12 in sea-ice post step
+    res = _ocean_seaice_post_core(
+        torch.full((1,), 271.35), torch.zeros(1), torch.full((1,), 50.0),
+        torch.full((1,), 920.0), torch.full((1,), 273.15), torch.zeros(1), torch.ones(1),
+        torch.full((1,), 1e-3), torch.full((1,), 3e-3), torch.full((1,), 0.01), torch.full((1,), 0.01),
+        torch.full((1,), 1.25), torch.full((1,), 1004.0), torch.full((1,), 280.0), torch.full((1,), 2e-3),
+        torch.full((1,), 400.0), torch.zeros(1), torch.zeros(1), torch.zeros(1), torch.zeros(1),
+        torch.full((1,), 320.0), torch.zeros(1), torch.full((1,), 0.5),
+        dt=1800.0, f_pond=torch.full((1,), 0.25), return_f_pond=True,
+    )
+    assert float(res[-1][0]) <= 0.12 + 1.0e-6

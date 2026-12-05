@@ -1765,7 +1765,9 @@ kernel void microphysics_6class_col(
         if (qi > 1.0e-8f) {
             float t_sub = clamp(T_FREEZE - temp, 0.0f, 40.0f);
             float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
-            float ni_tgt = clamp(5.0f * exp(0.304f * t_sub) * inp_fac * inv_rd_safe, ni_min, ni_max);
+            float f_hom = 1.0f / (1.0f + exp(clamp((temp - 235.15f) / 3.0f, -20.0f, 20.0f)));
+            float ni_hom = 2.5e5f * f_hom * w_mod;
+            float ni_tgt = clamp((5.0f * exp(0.304f * t_sub) * inp_fac + ni_hom) * inv_rd_safe, ni_min, ni_max);
             ni_cur = clamp(0.5f * max(n_i[idx], 0.0f) + 0.5f * ni_tgt, ni_min, ni_max);
         }
         float nr_cur = max(n_r[idx], 0.0f);
@@ -1916,7 +1918,9 @@ kernel void microphysics_6class_col(
         float qg_eff = max(qg, fq_g / (rd_safe * 3.0f));
 
         float rho_fac = sqrt(clamp(1.2f / rd_safe, 0.5f, 6.0f));
-        float vi = clamp((0.08f + 0.24f * pow(max(qi_eff / 1.0e-4f, 0.0f), 0.25f)) * VI_SCALE, 0.06f * VI_SCALE, 0.45f * VI_SCALE);
+        float f_habit = 0.25f + 0.75f / (1.0f + exp(clamp((243.15f - temp_mid) / 7.0f, -20.0f, 20.0f)));
+        float vi_sc_eff = VI_SCALE * f_habit;
+        float vi = clamp((0.08f + 0.24f * pow(max(qi_eff / 1.0e-4f, 0.0f), 0.25f)) * vi_sc_eff, 0.06f * vi_sc_eff, 0.45f * vi_sc_eff);
         float vr = clamp(6.5f * VR_SCALE * pow(max(rd * qr_eff * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f * VR_SCALE, 9.5f * VR_SCALE);
         float vs = clamp(1.1f * VS_SCALE * pow(max(rd * qs_eff * 1.0e3f, 1.0e-6f), 0.10f) * rho_fac, 0.3f * VS_SCALE, 2.2f * VS_SCALE);
         float vg = clamp(4.2f * VG_SCALE * pow(max(rd * qg_eff * 1.0e3f, 1.0e-6f), 0.18f) * rho_fac, 0.8f * VG_SCALE, 8.5f * VG_SCALE);

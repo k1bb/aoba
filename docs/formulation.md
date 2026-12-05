@@ -672,17 +672,18 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-Following marine-reduced heterogeneous ice nucleation ($1 - 0.80 f_{\mathrm{ocn}}$ baseline before dust/BC INP enhancement; DeMott et al., 2016), ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$), WBF vapor deposition onto cloud ice ($k_{\mathrm{WBF}} = 0.004\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
+Following marine-reduced heterogeneous ice nucleation ($1 - 0.80 f_{\mathrm{ocn}}$ baseline before dust/BC INP enhancement; DeMott et al., 2016) combined with cold-cirrus homogeneous freezing $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$ (Kärcher & Lohmann, 2002), ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$), WBF vapor deposition onto cloud ice ($k_{\mathrm{WBF}} = 0.004\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
 $$
 
-latent-heating updates reconstruct exact moist potential temperature $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$. Species-specific terminal fall speeds $(v_i, v_r, v_s, v_g)$ with air-density scaling $f_\rho$ drive top-down implicit upwind sedimentation:
+latent-heating updates reconstruct exact moist potential temperature $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$. Species-specific terminal fall speeds $(v_i, v_r, v_s, v_g)$ with air-density scaling $f_\rho$ and temperature-dependent crystal-habit scaling $f_{\mathrm{habit}}(T)$ representing smaller, slower pristine crystals in cold upper-tropospheric anvils relative to larger warm-cloud crystals (Heymsfield & Iaquinta, 2000; Hong et al., 2004) drive top-down implicit upwind sedimentation:
 
 $$
 \begin{aligned}
-f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad v_i = \operatorname{clamp}\!\left(0.08 + 0.35\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.06,\ 0.70\right), \\
+f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad f_{\mathrm{habit}}(T) = 0.25 + 0.75\,\sigma\!\left(\frac{T - 243.15}{7.0}\right), \\
+v_i &= f_{\mathrm{habit}}(T)\,\frac{V_{TI}}{0.22}\,\operatorname{clamp}\!\left(0.08 + 0.24\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.06,\ 0.45\right), \\
 v_r &= 6.5\,(10^3\rho_d q_r)^{0.14} f_\rho, \qquad v_s = 1.1\,(10^3\rho_d q_s)^{0.10} f_\rho, \qquad v_g = 4.2\,(10^3\rho_d q_g)^{0.18} f_\rho
 \end{aligned} \tag{5.14}
 $$
@@ -1342,12 +1343,14 @@ f_{\mathrm{ice}} &= 10^{-6\,w_i/w_{\mathrm{sat},k}}, \qquad f_{\mathrm{sat}} = (
 \end{aligned} \tag{7.36}
 $$
 
-Linearized implicit tridiagonal Richards transport feeds bottom gravitational drainage ($q_{\mathrm{drain}} = K_{\mathrm{bot}}$) into a bounded unconfined groundwater aquifer reservoir $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$ (Niu et al., 2007) that releases subsurface baseflow $q_{\mathrm{sub}}$ exponentially at $\tau_{\mathrm{bf}} = 30\ \mathrm{d}$:
+Linearized implicit tridiagonal Richards transport feeds bottom gravitational drainage ($q_{\mathrm{drain}} = K_{\mathrm{bot}}$) into a bounded unconfined groundwater aquifer reservoir $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$ (Niu et al., 2007) that releases subsurface baseflow $q_{\mathrm{sub}}$ exponentially at $\tau_{\mathrm{bf}} = 90\ \mathrm{d}$ and returns deep-root capillary moisture $m_{\mathrm{cap}}$ into unsaturated deep soil layer 5 ($\Delta z_4 = 1.60\ \mathrm{m}$, scaled by unfrozen bottom impedance $f_{\mathrm{ice},4}$, deep-root overlap $\alpha_{\mathrm{root},4}$, and timescale $\tau_{\mathrm{cap}} = 15\ \mathrm{d}$; Fan et al., 2017; Nepstad et al., 1994) without creating or destroying mass:
 
 $$
 \begin{aligned}
 \frac{\partial \theta_\ell}{\partial t} &= \frac{\partial}{\partial z}\left[f_{\mathrm{ice}} K_{\mathrm{sat},k}\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{2b_k+3}\left(\frac{\partial \psi(\theta_\ell)}{\partial z} + 1\right)\right] - S_{\mathrm{root}}, \qquad \psi(\theta_\ell) = \psi_s\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{-b_k}, \\
-W_{\mathrm{aq,mid}} &= W_{\mathrm{aq}}^n + q_{\mathrm{drain}}\Delta t, \qquad q_{\mathrm{sub}} = \frac{\max(W_{\mathrm{aq,mid}} - W_{\mathrm{aq},\max}, 0) + \min(W_{\mathrm{aq,mid}}, W_{\mathrm{aq},\max})(1 - e^{-\Delta t/\tau_{\mathrm{bf}}})}{\Delta t}
+W_{\mathrm{aq,mid}} &= W_{\mathrm{aq}}^n + q_{\mathrm{drain}}\Delta t, \qquad q_{\mathrm{sub}} = \frac{\max(W_{\mathrm{aq,mid}} - W_{\mathrm{aq},\max}, 0) + \min(W_{\mathrm{aq,mid}}, W_{\mathrm{aq},\max})(1 - e^{-f_{\mathrm{ice},4}\Delta t/\tau_{\mathrm{bf}}})}{\Delta t}, \\
+W_{\mathrm{aq}}^* &= W_{\mathrm{aq,cap}} - B_{\mathrm{bf}}, \qquad x_{\mathrm{cap}} = f_{\mathrm{ice},4}(0.15 + 0.85\,\alpha_{\mathrm{root},4})\operatorname{clamp}\!\left(\frac{W_{\mathrm{aq}}^*}{400},\ 0,\ 1\right)\frac{\Delta t}{\tau_{\mathrm{cap}}}, \\
+m_{\mathrm{cap}} &= \min\!\Big(\rho_w\Delta z_4\max\!\big(\min(\theta_{\mathrm{fc},4}, w_{\mathrm{max},4}) - \theta_{\ell,4}^*,\,0\big)(1 - e^{-x_{\mathrm{cap}}}),\ W_{\mathrm{aq}}^*\Big), \qquad W_{\mathrm{aq}}^{n+1} = W_{\mathrm{aq}}^* - m_{\mathrm{cap}}
 \end{aligned} \tag{7.37}
 $$
 
@@ -1807,13 +1810,13 @@ where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mat
 
 ### 9.2 Sea-Surface Albedo, Mixed-Layer Heat Budget & Thermodynamic Sea Ice with Leads (`src/aoba/surface.py`)
 
-Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), sea-ice fractional cover $f_i$ (SCALE-RM Eq. 8.342), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and prognostic bare-ice melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.18]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.80\to 0.27$ and NIR $0.50\to 0.08$, then snow VIS $0.90$ / NIR $0.72$) are:
+Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), Hibler (1979) linear demarcation sea-ice fractional cover $f_i$ ($M_{\mathrm{crit}} = 460\ \mathrm{kg\ m^{-2}} \approx 0.50\ \mathrm{m}$), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and ridged-ice bare melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.12]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.82\to 0.27$ and NIR $0.54\to 0.08$, then snow VIS $0.90$ / NIR $0.72$) are:
 
 $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
-f_i &= \operatorname{clamp}\!\left(\sqrt{\frac{m_{\mathrm{ice}}}{350}},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
-f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{300},\ 0,\ 0.18\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
+f_i &= \operatorname{clamp}\!\left(\frac{m_{\mathrm{ice}}}{460},\ 0,\ 1\right), \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
+f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ 0.12\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
 \end{aligned} \tag{9.1}
 $$
 

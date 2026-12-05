@@ -542,7 +542,7 @@ def test_p3_3layer_brine_seaice_and_archimedes_flooding() -> None:
     swe = torch.tensor([10.0, 400.0])
     t_si = torch.tensor([245.0, 265.0])
     t_layers = torch.tensor([[248.0, 266.0], [258.0, 268.0], [268.0, 270.0]])
-    f_ice = torch.clamp(torch.sqrt(m_ice / 450.0), 0.0, 1.0)
+    f_ice = torch.clamp(m_ice / 460.0, 0.0, 1.0)
     z_q = torch.full((n,), 1.0e-3)
     ga = torch.full((n,), 0.01)
 
