@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
+from typing import Any
 import torch
 
 from aoba import constants as C
@@ -2052,6 +2053,45 @@ def _clone_obj_with_tensors(
     return cp
 
 
+def _record_cuda_tensors_on_stream(
+    root: Any,
+    stream: Any,
+    _seen: set[int] | None = None,
+) -> None:
+    """Recursively attach `stream` via `record_stream` to CUDA tensors inside state containers."""
+    if root is None or stream is None:
+        return
+    if _seen is None:
+        _seen = set()
+    obj_id = id(root)
+    if obj_id in _seen:
+        return
+    if isinstance(root, torch.Tensor):
+        _seen.add(obj_id)
+        if root.is_cuda:
+            root.record_stream(stream)
+        return
+    if isinstance(root, (tuple, list)):
+        _seen.add(obj_id)
+        for item in root:
+            _record_cuda_tensors_on_stream(item, stream, _seen)
+        return
+    if isinstance(root, dict):
+        _seen.add(obj_id)
+        for k, v in root.items():
+            if k == "_static_cache":
+                continue
+            _record_cuda_tensors_on_stream(v, stream, _seen)
+        return
+    d = getattr(root, "__dict__", None)
+    if isinstance(d, dict):
+        _seen.add(obj_id)
+        for k, v in d.items():
+            if k in ("_static_cache", "mesh", "ocn_mesh", "ocn_coupler", "vgrid", "cfg"):
+                continue
+            _record_cuda_tensors_on_stream(v, stream, _seen)
+
+
 def _write_back_obj_tensors(obj: object | None, keys: tuple[str, ...], vals: list[torch.Tensor]) -> None:
     if obj is None:
         return
@@ -3630,6 +3670,7 @@ def step_aoba_model(
             )
 
     pending_ocean_stream = None
+    _defer_ocn_reclaim = False
     if str(cfg.ocean_mode).strip().lower() == "ogcm_3d":
         active_ocn_mesh = model.ocn_mesh if has_indep_ocn else mesh
         active_ocn_sfc = model.ocn_sfc if has_indep_ocn else sfc
@@ -3933,34 +3974,50 @@ def step_aoba_model(
             if ocean_stream is not None:
                 default_stream = torch.cuda.current_stream(atmos.rho_d.device)
                 ocean_stream.wait_stream(default_stream)
-                for _in_t in (
-                    tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, precip_ocn, sw_net_ocn,
-                    runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn, sw_par_ocn, u10_ocn, langmuir_use,
-                    t1_cell_before, m_ice_cell_before, swe_ice_cell_before, is_ocn_sub,
-                    sfc.t_ocean_ml, sfc.m_seaice, sfc.swe_seaice, sfc.h_ocean_ml,
-                    getattr(sfc, "s_ocean_ml", None), getattr(sfc, "f_pond", None),
-                    sfc_sub.t_ocean_ml, sfc_sub.m_seaice, sfc_sub.swe_seaice, sfc_sub.h_ocean_ml,
-                    getattr(sfc_sub, "s_ocean_ml", None), getattr(sfc_sub, "f_pond", None),
+                _dev_idx_ocn = atmos.rho_d.device.index if atmos.rho_d.device.index is not None else 0
+                _seen_in_rec: set[int] = set()
+                _record_cuda_tensors_on_stream(
+                    (
+                        tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, precip_ocn, sw_net_ocn,
+                        runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn, sw_par_ocn, u10_ocn, langmuir_use,
+                        t1_cell_before, m_ice_cell_before, swe_ice_cell_before, is_ocn_sub,
+                        sfc, sfc_sub, active_ocn_sfc, model.ogcm,
+                    ),
+                    ocean_stream,
+                    _seen_in_rec,
+                )
+                # Keep warmup-allocated OGCM/sea-ice workspace caches valid while `ocean_stream` executes
+                from aoba import kernels_physics as _kp_ocn
+                from aoba.kernels_ac_grid import _OGCM_BC_WS_CACHE
+                from aoba.ocean_ogcm import _OGCM_MOM_WS_CACHE
+
+                for _ws_cache in (
+                    _kp_ocn._EVP_WS_CACHE,
+                    _kp_ocn._BT_WS_CACHE,
+                    _kp_ocn._OGCM_FCT_WS_CACHE,
+                    _kp_ocn._OGCM_GM_WS_CACHE,
+                    _kp_ocn._ITD_ADV_WS_CACHE,
+                    _kp_ocn._WAVE_SWELL_WS_CACHE,
+                    _OGCM_BC_WS_CACHE,
+                    _OGCM_MOM_WS_CACHE,
                 ):
-                    if isinstance(_in_t, torch.Tensor):
-                        _in_t.record_stream(ocean_stream)
+                    for _wk, _wv in _ws_cache.items():
+                        if isinstance(_wk, tuple) and len(_wk) >= 2 and _wk[0] == "cuda" and _wk[1] == _dev_idx_ocn:
+                            _record_cuda_tensors_on_stream(_wv, ocean_stream, _seen_in_rec)
                 with torch.cuda.stream(ocean_stream):
                     _run_ogcm_and_sync()
-                for _out_t in (
-                    sfc.t_ocean_ml, sfc.m_seaice, sfc.swe_seaice, sfc.h_ocean_ml,
-                    getattr(sfc, "s_ocean_ml", None), getattr(sfc, "f_pond", None),
-                    sfc_sub.t_ocean_ml, sfc_sub.m_seaice, sfc_sub.swe_seaice,
-                    getattr(sfc_sub, "s_ocean_ml", None), getattr(sfc_sub, "f_pond", None),
-                    model.ogcm.temp, model.ogcm.sal, model.ogcm.u_edge, model.ogcm.eta,
-                    (model.ogcm.bgc.chl if model.ogcm.bgc is not None else None),
-                ):
-                    if isinstance(_out_t, torch.Tensor):
-                        _out_t.record_stream(default_stream)
+                _record_cuda_tensors_on_stream(
+                    (sfc, sfc_sub, active_ocn_sfc, model.ogcm),
+                    default_stream,
+                )
                 pending_ocean_stream = ocean_stream
             else:
                 _run_ogcm_and_sync()
             model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
-            maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+            if pending_ocean_stream is None:
+                maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+            else:
+                _defer_ocn_reclaim = True
     else:
         if bool(cfg.enable_river_routing):
             from aoba.river_routing import init_river_routing_state, step_river_routing_voronoi
@@ -6732,6 +6789,9 @@ def step_aoba_model(
     if pending_ocean_stream is not None:
         torch.cuda.current_stream(atmos.rho_d.device).wait_stream(pending_ocean_stream)
         pending_ocean_stream = None
+    if _defer_ocn_reclaim:
+        _defer_ocn_reclaim = False
+        maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
 
     _do_nox = bool(cfg.enable_red_sprites) or float(cfg.z_top) >= 68000.0
     _do_o3 = str(cfg.o3_mode).strip().lower() == "prognostic"

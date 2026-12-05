@@ -10506,7 +10506,11 @@ def run_scvt_fct_advect_metal(
         nb_idx = torch.where(valid_nb, raw_nb, cell_id.expand_as(raw_nb)).to(torch.int32).contiguous()
         mc["nb_idx"] = nb_idx
 
-    key = (dev.type, resolve_device_index(dev), nz, nc)
+    key = (
+        (dev.type, resolve_device_index(dev), nz, nc)
+        if dev.type == "mps"
+        else (dev.type, resolve_device_index(dev), B, nz, nc)
+    )
     ws = _SCVT_FCT_WS_CACHE.get(key)
     if ws is None or int(ws.get("max_B", 0)) < B:
         ws = {

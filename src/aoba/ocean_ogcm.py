@@ -2783,7 +2783,7 @@ def _step_ogcm_voronoi_impl(
     ogcm.w_vel = w_vel
     # Release dead momentum intermediates/workspaces before 3D FCT tracer advection allocates its buffers
     p_baroc = p_bt0 = u_star = u_star_raw = u_vert_star = u_star_baro = u_bt_mean = None  # type: ignore[assignment]
-    maybe_reclaim_device_cache(dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="momentum")
+    maybe_reclaim_device_cache(dev, threshold_frac=0.68, release_transient_ws=(dev.type != "cuda"), ws_scope="momentum")
 
     # 8. 3D Conservative Flux-Form Tracer Advection (Anomaly Form q' = q - q_ref to minimize float32 cancellation)
     #    + Full Rotated Redi Diffusion + KPP Non-Local Flux + Neumaier/Kahan Compensated Summation
