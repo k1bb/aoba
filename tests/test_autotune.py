@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+from typing import Any
+
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
 import numpy as np
-import pytest
+try:
+    import pytest
+except ImportError:
+    pytest = None  # type: ignore[assignment]
 import torch
 import xarray as xr
 
@@ -35,14 +45,16 @@ from aoba.runtime import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _isolated_autotune_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """Isolate `AOBA_CACHE_DIR` and reset the in-memory O(1) cache for every test."""
-    monkeypatch.setenv("AOBA_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.delenv("AOBA_DISABLE_AUTOTUNE", raising=False)
-    clear_autotune_cache()
-    yield
-    clear_autotune_cache()
+if pytest is not None:
+
+    @pytest.fixture(autouse=True)
+    def _isolated_autotune_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        """Isolate `AOBA_CACHE_DIR` and reset the in-memory O(1) cache for every test."""
+        monkeypatch.setenv("AOBA_CACHE_DIR", str(tmp_path / "cache"))
+        monkeypatch.delenv("AOBA_DISABLE_AUTOTUNE", raising=False)
+        clear_autotune_cache()
+        yield
+        clear_autotune_cache()
 
 
 def test_hardware_key_and_json_roundtrip() -> None:
@@ -85,7 +97,7 @@ def test_hardware_key_and_json_roundtrip() -> None:
     assert maybe_cuda_compile(_dummy_fn, device="cpu") is _dummy_fn
 
 
-def test_disable_autotune_env_and_corrupt_json_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_disable_autotune_env_and_corrupt_json_fallbacks(monkeypatch: Any = None) -> None:
     key = get_hardware_key("cpu")
     cfg = {
         "schema_version": AUTOTUNE_SCHEMA_VERSION,
@@ -96,12 +108,23 @@ def test_disable_autotune_env_and_corrupt_json_fallbacks(monkeypatch: pytest.Mon
     p = save_autotune_config(cfg, "cpu")
 
     # 1. AOBA_DISABLE_AUTOTUNE=1 bypasses valid JSON
-    monkeypatch.setenv("AOBA_DISABLE_AUTOTUNE", "1")
-    clear_autotune_cache()
-    assert load_autotune_config("cpu") is None
-    assert get_tuned_block_size("rad_ckd_col", 128, "cpu") == 128
-    assert get_tuned_flag("ossp_amp_dtype", "fp32", "cpu") == "fp32"
-    monkeypatch.delenv("AOBA_DISABLE_AUTOTUNE", raising=False)
+    prev_disable = os.environ.get("AOBA_DISABLE_AUTOTUNE")
+    try:
+        if monkeypatch is not None:
+            monkeypatch.setenv("AOBA_DISABLE_AUTOTUNE", "1")
+        else:
+            os.environ["AOBA_DISABLE_AUTOTUNE"] = "1"
+        clear_autotune_cache()
+        assert load_autotune_config("cpu") is None
+        assert get_tuned_block_size("rad_ckd_col", 128, "cpu") == 128
+        assert get_tuned_flag("ossp_amp_dtype", "fp32", "cpu") == "fp32"
+    finally:
+        if monkeypatch is not None:
+            monkeypatch.delenv("AOBA_DISABLE_AUTOTUNE", raising=False)
+        elif prev_disable is None:
+            os.environ.pop("AOBA_DISABLE_AUTOTUNE", None)
+        else:
+            os.environ["AOBA_DISABLE_AUTOTUNE"] = prev_disable
 
     # 2. Corrupt JSON fails safely
     clear_autotune_cache()
@@ -160,8 +183,12 @@ def test_async_zarr_writer_roundtrip_and_error_propagation(tmp_path: Path) -> No
     # Background errors must propagate cleanly on flush/close
     bad_writer = AsyncZarrWriter()
     bad_writer.submit_save(ds0, tmp_path / "already_missing_dir" / ("\0invalid"), overwrite=True)
-    with pytest.raises(Exception):
+    try:
         bad_writer.flush()
+    except Exception:
+        pass
+    else:
+        raise AssertionError("Expected AsyncZarrWriter.flush() to raise on invalid path")
     bad_writer.close()
 
 
@@ -191,3 +218,54 @@ def test_run_autotune_end_to_end_and_setup_cli() -> None:
     out = subprocess.check_output([sys.executable, str(setup_path), "--help"], text=True)
     assert "--autotune" in out
     assert "--force-autotune" in out
+
+
+def run_all_tests() -> None:
+    """Execute all autotune & async Zarr verification tests in isolated temp caches."""
+    tests = [
+        ("test_hardware_key_and_json_roundtrip", lambda _tmp: test_hardware_key_and_json_roundtrip()),
+        (
+            "test_disable_autotune_env_and_corrupt_json_fallbacks",
+            lambda _tmp: test_disable_autotune_env_and_corrupt_json_fallbacks(),
+        ),
+        (
+            "test_parity_verification_excludes_bad_and_nan_candidates",
+            lambda _tmp: test_parity_verification_excludes_bad_and_nan_candidates(),
+        ),
+        (
+            "test_async_zarr_writer_roundtrip_and_error_propagation",
+            lambda tmp: test_async_zarr_writer_roundtrip_and_error_propagation(tmp),
+        ),
+        ("test_run_autotune_end_to_end_and_setup_cli", lambda _tmp: test_run_autotune_end_to_end_and_setup_cli()),
+    ]
+    prev_cache = os.environ.get("AOBA_CACHE_DIR")
+    prev_disable = os.environ.get("AOBA_DISABLE_AUTOTUNE")
+    try:
+        for name, fn in tests:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_path = Path(tmpdir)
+                cache_dir = tmp_path / "cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                os.environ["AOBA_CACHE_DIR"] = str(cache_dir)
+                os.environ.pop("AOBA_DISABLE_AUTOTUNE", None)
+                clear_autotune_cache()
+                try:
+                    fn(tmp_path)
+                    print(f"  [PASS] {name}", flush=True)
+                finally:
+                    clear_autotune_cache()
+    finally:
+        if prev_cache is None:
+            os.environ.pop("AOBA_CACHE_DIR", None)
+        else:
+            os.environ["AOBA_CACHE_DIR"] = prev_cache
+        if prev_disable is None:
+            os.environ.pop("AOBA_DISABLE_AUTOTUNE", None)
+        else:
+            os.environ["AOBA_DISABLE_AUTOTUNE"] = prev_disable
+        clear_autotune_cache()
+    print("ALL AUTOTUNE & ASYNC ZARR TESTS PASSED!", flush=True)
+
+
+if __name__ == "__main__":
+    run_all_tests()

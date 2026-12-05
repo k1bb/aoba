@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,14 @@ _REPO_ROOT = Path(__file__).resolve().parent
 _SRC_DIR = _REPO_ROOT / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
+
+
+def _subprocess_env() -> dict[str, str]:
+    """Return an environment dict with `src/` prepended to `PYTHONPATH`."""
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{_SRC_DIR}{os.pathsep}{existing}" if existing else str(_SRC_DIR)
+    return env
 
 
 REQUIRED_MODULES: tuple[tuple[str, str], ...] = (
@@ -133,9 +142,10 @@ def run_test_suites() -> None:
         "tests/test_params_and_gui.py",
         "tests/test_autotune.py",
     ]
+    env = _subprocess_env()
     for t in tests:
         print(f"--- Running {t} ---", flush=True)
-        subprocess.run([sys.executable, str(_REPO_ROOT / t)], cwd=str(_REPO_ROOT), check=True)
+        subprocess.run([sys.executable, str(_REPO_ROOT / t)], cwd=str(_REPO_ROOT), env=env, check=True)
 
 
 def run_global_smoke_test(*, device: str = "") -> None:
@@ -157,7 +167,7 @@ def run_global_smoke_test(*, device: str = "") -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         out_zarr = Path(tmpdir) / "smoke_g3.zarr"
         cmd.extend(["--out", str(out_zarr)])
-        subprocess.run(cmd, cwd=str(_REPO_ROOT), check=True)
+        subprocess.run(cmd, cwd=str(_REPO_ROOT), env=_subprocess_env(), check=True)
         ds = xr.open_zarr(out_zarr, consolidated=False)
         print(
             f"  [OK] Smoke Zarr verified: n_cell={ds.sizes['n_cell']}, time={ds.sizes['time']}, vars={len(ds.data_vars)}",
