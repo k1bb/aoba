@@ -108,6 +108,8 @@ def test_gui_server_endpoints() -> None:
         base = f"http://127.0.0.1:{port}"
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
         assert "gridCanvas" in html and "globeT2" in html and "globeOLR" in html and "globeLAI" in html
+        assert "rng-ocean-glevel" in html and "globeT2Stream" in html and "globePrecipStream" in html
+        assert "hima-sun-offset" not in html
         assert "renderIdleGlobe" in html
         assert "lang-btn" in html and "toggleLang" in html and "tab-docs" in html and "renderMarkdownWithMath" in html
         assert "/assets/aoba_icon.png" in html and "aoba-header-icon" in html
@@ -227,8 +229,17 @@ def test_gui_server_endpoints() -> None:
             assert len(mon["raster"]["sst_b64"]) > 1000
             assert len(mon["raster"]["ocn_spd_b64"]) > 1000
             assert len(mon["raster"]["lai_b64"]) > 1000
+            assert len(mon["raster"]["hcan_b64"]) > 1000
             assert mon["meta"]["source"] == "live_preview.npz"
             assert "Completed Year 0001" in mon["log_tail"]
+            mon_unch = json.loads(
+                urllib.request.urlopen(
+                    f"{base}/api/monitor/snapshot?out_dir={run_out}&source=live&if_mtime={mon['meta']['mtime']}"
+                ).read().decode("utf-8")
+            )
+            assert mon_unch["unchanged"] is True
+            assert mon_unch["managed_run"]["running"] is False
+            assert "Completed Year 0001" in mon_unch["log_tail"]
     finally:
         server.shutdown()
         server.server_close()

@@ -3743,6 +3743,7 @@ def main() -> None:
         resume_mon_accum = None
         resume_mon_cnt = 0
         t_day0 = time.perf_counter()
+        last_log_wall_t = t_day0
         prev_cal_month = model.calendar.date_at(model.sim_time_sec).month
 
         day_accum_gpu = torch.zeros(7, device=dev, dtype=torch.float64 if dev.type == "cuda" else torch.float32) if bool(out_cfg.daily_csv_enabled) else None
@@ -3978,6 +3979,20 @@ def main() -> None:
                     gigantic_jet_override=(hr_gjet_sum / float(hr_cnt)) if hr_gjet_sum is not None else None,
                     async_write=True,
                 )
+                now_live_t = time.perf_counter()
+                if (now_live_t - last_log_wall_t) >= 20.0:
+                    day_now = float(step_in_yr) / float(max(steps_per_day, 1))
+                    pct_yr = 100.0 * float(step_in_yr) / float(max(steps_per_year, 1))
+                    inv_hr = 1.0 / float(hr_cnt)
+                    t2_now = float(hr_t2_sum.mean().item()) * inv_hr
+                    p_now = float(hr_precip_sum.mean().item()) * inv_hr
+                    print(
+                        f"[LIVE {diag.date_str} | Y{year:02d} D{day_now:6.2f} ({pct_yr:5.1f}%)] "
+                        f"step={step_in_yr}/{steps_per_year} | T2={t2_now:6.2f} K | P={p_now:4.2f} mm/d | "
+                        f"+{now_live_t - last_log_wall_t:4.1f}s",
+                        flush=True,
+                    )
+                    last_log_wall_t = now_live_t
                 hr_t2_sum = None
                 hr_precip_sum = None
                 hr_olr_sum = None
@@ -4245,13 +4260,24 @@ def main() -> None:
                     day_t2_2d_sum = None
                     day_pr_2d_sum = None
                     day_2d_cnt = 0
-                if int(round(day_num)) % 10 == 0 or step_in_yr == steps_per_year:
+                day_int = int(round(day_num))
+                now_day_t = time.perf_counter()
+                is_summary_10d = (day_int % 10 == 0) or (step_in_yr == steps_per_year)
+                emit_daily_line = (
+                    is_summary_10d
+                    or (day_int <= 3)
+                    or (wall_day >= 10.0)
+                    or ((now_day_t - last_log_wall_t) >= 15.0)
+                )
+                if emit_daily_line:
                     print(
                         f"[{diag.date_str} | Y{year:02d} D{day_num:5.1f}] Ts={ts_m:6.2f} K | NetTOA={asr_m - olr_m:+5.2f} | "
                         f"P={day_accum['p'] * inv_d:4.2f} mm/d | LAI={day_accum['lai'] * inv_d:4.2f} | "
                         f"Ice={day_accum['ice'] * inv_d:5.2f} Mkm2 | {wall_day:5.1f} s/d",
                         flush=True,
                     )
+                    last_log_wall_t = now_day_t
+                if is_summary_10d:
                     if last_shadow_metrics:
                         sm_p = last_shadow_metrics
                         co2_p = model.current_co2_ppmv()

@@ -197,6 +197,7 @@ class CPUGlobePreviewEngine:
         iwp_gm2: np.ndarray | None = None,
         swe_land: np.ndarray | None = None,
         z_topo: np.ndarray | None = None,
+        h_canopy: np.ndarray | None = None,
         wave_hs_m: np.ndarray | None = None,
         u10_u: np.ndarray | None = None,
         u10_v: np.ndarray | None = None,
@@ -294,6 +295,9 @@ class CPUGlobePreviewEngine:
         if z_topo is not None and z_topo.shape[0] == lat_deg.shape[0]:
             zt_g = (z_topo[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             extra_b64["ztopo_b64"] = self._quantize_u8(zt_g, 0.0, 5000.0)
+        if h_canopy is not None and h_canopy.shape[0] == lat_deg.shape[0]:
+            hc_g = (np.maximum(h_canopy, 0.0)[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
+            extra_b64["hcan_b64"] = self._quantize_u8(hc_g, 0.0, 35.0)
         if wave_hs_m is not None and wave_hs_m.shape[0] == lat_deg.shape[0]:
             wv_g = (wave_hs_m[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             extra_b64["wave_b64"] = self._quantize_u8(wv_g, 0.0, 10.0)
@@ -632,6 +636,7 @@ def _load_zarr_frame_payload(
         lwp_gm2 = np.asarray(ds["lwp"].isel(time=idx).values, dtype=np.float32) * 1.0e3 if "lwp" in ds else None
         iwp_gm2 = np.asarray(ds["iwp"].isel(time=idx).values, dtype=np.float32) * 1.0e3 if "iwp" in ds else None
         swe_land = np.asarray(ds["swe_land"].isel(time=idx).values, dtype=np.float32) if "swe_land" in ds else None
+        h_canopy = np.asarray(ds["h_canopy"].isel(time=idx).values, dtype=np.float32) if "h_canopy" in ds else None
         wave_hs_m = np.asarray(ds["wave_hs_m"].isel(time=idx).values, dtype=np.float32) if "wave_hs_m" in ds else None
         lgt_km2yr, _ = _extract_esm("lightning_flash_rate")
         spr_km2yr, _ = _extract_esm("sprite_rate")
@@ -659,6 +664,7 @@ def _load_zarr_frame_payload(
             "iwp_gm2": iwp_gm2,
             "swe_land": swe_land,
             "z_topo": z_topo,
+            "h_canopy": h_canopy,
             "wave_hs_m": wave_hs_m,
             "lightning_km2yr": lgt_km2yr,
             "sprite_km2yr": spr_km2yr,
@@ -1514,6 +1520,7 @@ class RunManager:
     def stop_managed_run(self) -> dict[str, Any]:
         with self._lock:
             if self.proc is None or self.proc.poll() is not None:
+                self._meta_cache.clear()
                 return {"ok": False, "error": "GUI 管理下の稼働中ジョブはありません（外部ジョブは保護のためここから停止できません）。"}
             pid = self.proc.pid
             self.proc.terminate()
@@ -1522,6 +1529,7 @@ class RunManager:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=2.0)
+            self._meta_cache.clear()
             return {"ok": True, "pid": pid}
 
     def build_monitor_payload(
@@ -1532,7 +1540,8 @@ class RunManager:
         esm_field: str = "lai",
         last_mtime: float = 0.0,
     ) -> dict[str, Any]:
-        # Ultra-lightweight 304 fast-path when polling live_preview.npz at high cadence (120 ms)
+        # Fast-path when live_preview.npz mtime is unchanged: skip raster regridding,
+        # but always return fresh process state, live log tail, and trailing CSV metrics.
         chosen_fast = out_dir_str.strip()
         if chosen_fast and last_mtime > 0.0 and source in ("auto", "live") and frame_req < 0:
             live_fast = Path(chosen_fast).expanduser() / "live_preview.npz"
@@ -1540,7 +1549,28 @@ class RunManager:
                 if live_fast.exists():
                     cur_m = live_fast.stat().st_mtime
                     if abs(cur_m - last_mtime) < 1e-6:
-                        return {"ok": True, "unchanged": True, "mtime": cur_m}
+                        out_p = Path(chosen_fast).expanduser()
+                        now_fast = time.monotonic()
+                        cached_fast = self._meta_cache.get(chosen_fast)
+                        if cached_fast is not None:
+                            meta_f = cached_fast[1]
+                            if (now_fast - cached_fast[0]) >= 3.0:
+                                self._refresh_meta_async(chosen_fast)
+                            active_fast = meta_f["active_procs"]
+                            csv_fast = meta_f["csv"]
+                        else:
+                            active_fast = []
+                            csv_fast = _read_csv_series(out_p)
+                            self._refresh_meta_async(chosen_fast)
+                        return {
+                            "ok": True,
+                            "unchanged": True,
+                            "mtime": cur_m,
+                            "managed_run": self.get_managed_status(),
+                            "active_processes": active_fast,
+                            "log_tail": _tail_log_lines(out_p / "run.log", n_lines=80),
+                            "csv": csv_fast,
+                        }
             except OSError:
                 pass
 
@@ -1667,6 +1697,7 @@ class RunManager:
                         iwp_gm2 = np.asarray(zf["iwp_gm2"], dtype=np.float32) if "iwp_gm2" in zfiles else None
                         swe_land = np.asarray(zf["swe_land"], dtype=np.float32) if "swe_land" in zfiles else None
                         z_topo = np.asarray(zf["z_topo"], dtype=np.float32) if "z_topo" in zfiles else None
+                        h_canopy = np.asarray(zf["h_canopy"], dtype=np.float32) if "h_canopy" in zfiles else None
                         wave_hs_m = np.asarray(zf["wave_hs_m"], dtype=np.float32) if "wave_hs_m" in zfiles else None
                         u10_u = np.asarray(zf["u10_u"], dtype=np.float32) if "u10_u" in zfiles else None
                         u10_v = np.asarray(zf["u10_v"], dtype=np.float32) if "u10_v" in zfiles else None
@@ -1762,7 +1793,7 @@ class RunManager:
                         ocn_lat_deg=ocn_lat_deg, ocn_lon_deg=ocn_lon_deg, ocn_wet=ocn_wet,
                         ocn_is_wind=ocn_is_wind,
                         lwp_gm2=lwp_gm2, iwp_gm2=iwp_gm2, swe_land=swe_land, z_topo=z_topo,
-                        wave_hs_m=wave_hs_m, u10_u=u10_u, u10_v=u10_v,
+                        h_canopy=h_canopy, wave_hs_m=wave_hs_m, u10_u=u10_u, u10_v=u10_v,
                         u250_u=u250_u, u250_v=u250_v,
                         ocn_u_ms=ocn_u_ms, ocn_v_ms=ocn_v_ms, ocn_depth_m=ocn_depth_m,
                         lightning_km2yr=lgt_km2yr, sprite_km2yr=spr_km2yr,
@@ -1817,7 +1848,7 @@ class RunManager:
                         ocn_lat_deg=zdat["ocn_lat_deg"], ocn_lon_deg=zdat["ocn_lon_deg"], ocn_wet=zdat["ocn_wet"],
                         ocn_is_wind=True,
                         lwp_gm2=zdat["lwp_gm2"], iwp_gm2=zdat["iwp_gm2"], swe_land=zdat["swe_land"],
-                        z_topo=zdat["z_topo"], wave_hs_m=zdat["wave_hs_m"],
+                        z_topo=zdat["z_topo"], h_canopy=zdat["h_canopy"], wave_hs_m=zdat["wave_hs_m"],
                         lightning_km2yr=zdat["lightning_km2yr"], sprite_km2yr=zdat["sprite_km2yr"],
                         elves_km2yr=zdat["elves_km2yr"], blue_jet_km2yr=zdat["blue_jet_km2yr"],
                         gigantic_jet_km2yr=zdat["gigantic_jet_km2yr"],
@@ -2159,6 +2190,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <button class="research-only" onclick="resetAll()" data-i18n="btn_reset">初期値に戻す</button>
     <button class="research-only" onclick="saveTomlPrompt()" data-i18n="btn_save">TOML保存</button>
     <button class="research-only" id="btn-restart-cfg" onclick="openRestartModal()">🔄 <span data-i18n="btn_restart_cfg">リスタート設定</span><span class="rst-badge" id="restart-mode-badge">自動再開</span></button>
+    <select id="launch-device" class="research-only" title="実行デバイス / Compute Device" style="width:112px; font-size:12px; padding:6px 8px;">
+      <option value="auto">Auto (GPU)</option>
+      <option value="cuda">CUDA GPU</option>
+      <option value="mps">MPS GPU</option>
+      <option value="cpu">CPU</option>
+    </select>
     <button class="primary research-only" id="btn-start-run" onclick="launchFromStudio()" data-i18n="btn_launch">▶ この設定で実行＆監視</button>
     <button class="danger" id="btn-stop-run" onclick="stopManagedRun()" style="display:none;" data-i18n="btn_stop">■ ジョブを停止</button>
   </div>
@@ -2217,10 +2254,17 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="field-row">
           <div>
-            <div class="field-label">glevel <span class="field-desc" data-i18n="glevel_desc">(正20面体再帰分割レベル: 0〜6)</span></div>
+            <div class="field-label">glevel <span class="field-desc" data-i18n="glevel_desc">(大気 正20面体再帰分割レベル: 0〜6)</span></div>
             <input type="range" id="rng-glevel" min="0" max="6" step="1" oninput="setKey('grid','glevel',parseInt(this.value))" />
           </div>
           <input type="number" id="inp-grid-glevel" min="0" max="7" step="1" onchange="setKey('grid','glevel',parseInt(this.value))" />
+        </div>
+        <div class="field-row">
+          <div>
+            <div class="field-label">ocean_glevel <span class="field-desc" data-i18n="ocean_glevel_desc">(海洋 OGCM 分割レベル: 0=大気と同等, 1〜7=独立設定)</span> <span id="ocean-glevel-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
+            <input type="range" id="rng-ocean-glevel" min="0" max="7" step="1" oninput="setKey('forcing','ocean_glevel',parseInt(this.value))" />
+          </div>
+          <input type="number" id="inp-forcing-ocean_glevel" min="0" max="7" step="1" onchange="setKey('forcing','ocean_glevel',parseInt(this.value))" />
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:8px 0 10px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
           <div>
@@ -2332,15 +2376,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <h2 style="margin:0;" data-i18n="mon_ctrl_title">実行コントロール ＆ CPU リアルタイム監視</h2>
           <p class="sub" style="margin:2px 0 0;" data-i18n="mon_ctrl_sub">MPS GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。</p>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-          <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700; font-size:12px; padding:6px 11px;" data-i18n="btn_load_flagship">標準 Full-ESM 読込</button>
-          <select id="launch-device" style="width:120px;">
-            <option value="auto">Auto (GPU)</option>
-            <option value="cuda">CUDA GPU</option>
-            <option value="mps">MPS GPU</option>
-            <option value="cpu">CPU</option>
-          </select>
-        </div>
       </div>
 
       <div style="display:grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap:10px; margin-top:12px; align-items:end;">
@@ -2398,11 +2433,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <label class="switch"><input type="checkbox" id="hima-glint" checked onchange="markHeroDirty()" /> <span data-i18n="hima_glint">✨ 海洋サングリント＆白波</span></label>
             <label class="switch"><input type="checkbox" id="hima-tle" checked onchange="markHeroDirty()" /> <span data-i18n="hima_tle">⚡ 雷・スプライト (TLE)</span></label>
           </div>
-          <div style="display:grid; grid-template-columns:130px 1fr 48px; gap:8px; align-items:center; color:var(--muted);">
-            <span data-i18n="hima_sun_off">太陽経度オフセット</span>
-            <input type="range" id="hima-sun-offset" min="-180" max="180" value="0" oninput="document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" />
-            <span id="hima-sun-off-val" style="text-align:right; color:var(--fg);">+0°</span>
-          </div>
           <div id="hima-sun-info" style="font-size:11.5px; color:#94a3b8; background:rgba(15,23,42,0.55); padding:8px 10px; border-radius:8px; border:1px solid var(--border);" data-i18n="hima_sun_wait">
             太陽直下点: 計算待機中...（ドラッグ回転は下の6地球儀と同期）
           </div>
@@ -2443,7 +2473,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           </div>
           <div id="theater-hima-ctrls" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; border-left:1px solid #334155; padding-left:10px;">
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-tle" checked onchange="document.getElementById('hima-tle').checked=this.checked; markHeroDirty();" /> <span data-i18n="hima_tle">⚡ 雷・スプライト (TLE)</span></label>
-            <label style="display:flex; align-items:center; gap:5px;"><span data-i18n="hima_sun_off_short">太陽オフセット</span> <input type="range" min="-180" max="180" value="0" style="width:120px;" oninput="document.getElementById('hima-sun-offset').value=this.value; document.getElementById('hima-sun-off-val').textContent=(this.value>=0?'+':'')+this.value+'°'; markHeroDirty();" /></label>
           </div>
           <div id="theater-ocn-ctrls" style="display:none; flex-wrap:wrap; gap:8px; align-items:center; border-left:1px solid #334155; padding-left:10px;">
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="theater-stream-chk" checked onchange="document.getElementById('ocn-stream-mini').checked=this.checked; resetStreamParticles();" /> <span data-i18n="lbl_stream">🌀流線</span></label>
@@ -2480,9 +2509,17 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div class="globe-card">
           <div class="globe-head">
             <h3 id="g-t2-title" data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
-            <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
+            <div style="display:flex; align-items:center; gap:5px;">
+              <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;">
+                <input type="checkbox" id="t2-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_wind10">💨10m風</span>
+              </label>
+              <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
+            </div>
           </div>
-          <canvas id="globeT2" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('t2')"></canvas>
+          <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
+            <canvas id="globeT2" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;" ondblclick="openGlobeTheater('t2')"></canvas>
+            <canvas id="globeT2Stream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
+          </div>
           <div id="g-t2-cbar" class="cbar" style="background:linear-gradient(90deg, #1e1b4b, #1d4ed8, #38bdf8, #fde047, #f97316, #b91c1c);"></div>
           <div id="g-t2-cbar-labels" class="cbar-labels"><span>-45°C</span><span>-10°C</span><span>+15°C</span><span>+40°C</span></div>
         </div>
@@ -2498,9 +2535,17 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div class="globe-card">
           <div class="globe-head">
             <h3 id="g-olr-title" data-i18n="g_olr_title">降水量 Precip [mm d⁻¹]</h3>
-            <button class="globe-fs-btn" onclick="openGlobeTheater('olr')" title="全画面表示 / Fullscreen">⛶</button>
+            <div style="display:flex; align-items:center; gap:5px;">
+              <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;">
+                <input type="checkbox" id="precip-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_jet250">✈️250hPa風</span>
+              </label>
+              <button class="globe-fs-btn" onclick="openGlobeTheater('olr')" title="全画面表示 / Fullscreen">⛶</button>
+            </div>
           </div>
-          <canvas id="globeOLR" class="globe-canvas" width="300" height="300" ondblclick="openGlobeTheater('olr')"></canvas>
+          <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
+            <canvas id="globeOLR" class="globe-canvas" width="300" height="300" style="width:100%; height:100%; max-width:none;" ondblclick="openGlobeTheater('olr')"></canvas>
+            <canvas id="globePrecipStream" width="300" height="300" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; background:transparent; border:none;"></canvas>
+          </div>
           <div id="g-olr-cbar" class="cbar" style="background:linear-gradient(90deg, #0f172a, #1e3a8a, #0ea5e9, #34d399, #facc15, #f97316, #ec4899);"></div>
           <div id="g-olr-cbar-labels" class="cbar-labels"><span>0</span><span>4</span><span>10</span><span>18</span><span>25+ mm/d</span></div>
         </div>
@@ -2895,7 +2940,7 @@ let LANG = "ja";
 let CURRENT_DOC_BASE = "formulation";
 let ACTIVE_REG_SEC = "constants";
 let MON = {
-  raster: null, rawT2: null, rawOLR: null, rawLAI: null, rawSurf: null, rawCoast: null,
+  raster: null, rawT2: null, rawOLR: null, rawLAI: null, rawHCanopy: null, rawSurf: null, rawCoast: null,
   rawLight: null, rawSprite: null, esmField: "lai", esmLabel: "LAI [m² m⁻²]", esmMissing: false,
   outDir: "", lastMtime: 0, lastQuerySig: "",
   frameQueue: [], paceMs: 760, lastArrivalTs: 0, lastSwapTs: 0
@@ -2939,7 +2984,8 @@ const I18N = {
     pre_g5: "成層圏高解像 (G5, 44層 48km)",
     pre_g5_fast: "高速対流圏 (G5, 32層 24km)",
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
-    glevel_desc: "(正20面体再帰分割レベル: 0〜6)",
+    glevel_desc: "(大気 正20面体再帰分割レベル: 0〜6)",
+    ocean_glevel_desc: "(海洋 OGCM 分割レベル: 0=大気と同等, 1〜7=独立設定)",
     pre_present: "現代気候 (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "自転半減実験 (0.5×Ω)",
@@ -3084,6 +3130,8 @@ const I18N = {
     opt_ocn_cur: "🌊 海流",
     opt_ocn_wind: "💨 10m風",
     lbl_stream: "🌀流線",
+    lbl_wind10: "💨10m風",
+    lbl_jet250: "✈️250hPa風",
     esm_lai: "LAI (植生)",
     esm_h_canopy: "樹高 H_c [m]",
     esm_f_evg: "常緑率 f_evg",
@@ -3151,7 +3199,8 @@ const I18N = {
     pre_g5: "Stratosphere HiRes (G5, 44L 48km)",
     pre_g5_fast: "Fast Troposphere (G5, 32L 24km)",
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
-    glevel_desc: "(icosahedral recursion level: 0–6)",
+    glevel_desc: "(Atmosphere icosahedral recursion level: 0–6)",
+    ocean_glevel_desc: "(Ocean OGCM recursion level: 0=match atmos, 1–7=independent)",
     pre_present: "Present Day (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "Half Rotation (0.5×Ω)",
@@ -3296,6 +3345,8 @@ const I18N = {
     opt_ocn_cur: "🌊 Currents",
     opt_ocn_wind: "💨 10m Wind",
     lbl_stream: "🌀Lines",
+    lbl_wind10: "💨10m Wind",
+    lbl_jet250: "✈️250hPa Jet",
     esm_lai: "LAI (Vegetation)",
     esm_h_canopy: "Canopy Height H_c [m]",
     esm_f_evg: "Evergreen Frac f_evg",
@@ -3886,10 +3937,28 @@ function syncQuickGridSelectors() {
   }
 }
 
+function _syncOceanGlevelUI() {
+  const g = Math.max(0, Math.round(STATE.config.grid?.glevel ?? 3));
+  const og = Math.max(0, Math.min(7, Math.round(STATE.config.forcing?.ocean_glevel ?? 0)));
+  const rng = document.getElementById("rng-ocean-glevel");
+  const inp = document.getElementById("inp-forcing-ocean_glevel");
+  const info = document.getElementById("ocean-glevel-info");
+  if (rng) rng.value = og;
+  if (inp) inp.value = og;
+  if (info) {
+    const ogEff = og > 0 ? og : g;
+    const nOcn = 10 * Math.pow(4, ogEff) + 2;
+    const dxKm = Math.round(Math.sqrt(510064472.0 / nOcn));
+    const tag = og === 0 ? (LANG === "ja" ? `大気同期 G${ogEff}` : `Matched G${ogEff}`) : `G${ogEff}`;
+    info.textContent = `${tag} (${nOcn.toLocaleString()} cells, Δx≈${dxKm} km)`;
+  }
+}
+
 function renderAll() {
   const g = STATE.config.grid?.glevel ?? 3;
   document.getElementById("rng-glevel").value = Math.min(Math.max(g, 0), 6);
   document.getElementById("inp-grid-glevel").value = g;
+  _syncOceanGlevelUI();
   syncQuickGridSelectors();
   renderSectionContainer("grid", "grid-fields", ["glevel", "atmos_grid_mode"]);
   renderSectionContainer("forcing", "forcing-fields");
@@ -3907,6 +3976,7 @@ function updateBadgesAndDiagrams() {
   const g = STATE.config.grid?.glevel ?? 3;
   document.getElementById("rng-glevel").value = Math.min(Math.max(g, 0), 6);
   document.getElementById("inp-grid-glevel").value = g;
+  _syncOceanGlevelUI();
   syncQuickGridSelectors();
   drawGridCanvas();
   drawIceCanvas();
@@ -4202,8 +4272,10 @@ function drawGridCanvas() {
   ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km`, 415, 348);
   const agLbl = String(cfgG.atmos_grid_mode || "c").toUpperCase();
   const ogLbl = String((STATE.config.forcing || {}).ocean_grid_mode || "c").toUpperCase();
+  const ogCfg = Number((STATE.config.forcing || {}).ocean_glevel ?? 0);
+  const ogEff = ogCfg > 0 ? ogCfg : g;
   ctx.fillStyle = "#38bdf8"; ctx.font = "bold 11.5px monospace";
-  ctx.fillText(`Atmos: ${agLbl}-grid | Ocean: ${ogLbl}-grid`, 400, 370);
+  ctx.fillText(`Atmos: G${g} (${agLbl}) | Ocean: G${ogEff} (${ogLbl})`, 392, 370);
 
   const vx = 640, vw = 85, vyTop = 62, vyBot = 380, vH = vyBot - vyTop;
   const spRatio = Math.max(0, Math.min(1, 1.0 - zSponge / Math.max(zTop, 1)));
@@ -4573,10 +4645,30 @@ async function launchFromStudio() {
 
 async function stopManagedRun() {
   if (!confirm(LANG==="ja" ? "この GUI から起動したジョブを停止しますか？" : "Stop the job launched from this GUI?")) return;
-  const res = await fetch("/api/run/stop", { method: "POST" });
-  const data = await res.json();
-  if (data.ok) showToast(LANG==="ja" ? `PID ${data.pid} を停止しました` : `Stopped PID ${data.pid}`);
-  fetchMonitorOnce();
+  const btnStop = document.getElementById("btn-stop-run");
+  const btnStart = document.getElementById("btn-start-run");
+  if (btnStop) {
+    btnStop.disabled = true;
+    btnStop.textContent = LANG === "ja" ? "停止中..." : "Stopping...";
+  }
+  try {
+    const res = await fetch("/api/run/stop", { method: "POST" });
+    const data = await res.json();
+    if (data.ok) {
+      showToast(LANG==="ja" ? `PID ${data.pid} を停止しました` : `Stopped PID ${data.pid}`);
+    } else if (data.error) {
+      showToast(data.error);
+    }
+  } finally {
+    if (btnStop) {
+      btnStop.disabled = false;
+      btnStop.textContent = tKey("btn_stop");
+      btnStop.style.display = "none";
+    }
+    if (btnStart) btnStart.style.display = "inline-block";
+    MON.lastMtime = 0;
+    await fetchMonitorOnce();
+  }
 }
 
 function onWatchDirSelect(v) {
@@ -4606,6 +4698,7 @@ function _applyMonitorFrame(fr) {
   MON.rawSST = fr.sst;
   MON.rawSeaIce = fr.seaIce;
   MON.rawLAI = fr.lai;
+  MON.rawHCanopy = fr.hcan;
   MON.rawSWE = fr.swe;
   MON.rawWave = fr.wave;
   MON.rawLight = fr.light;
@@ -4687,6 +4780,41 @@ function renderObsBenchmark(rows) {
   box.innerHTML = html;
 }
 
+function _syncRunStatusAndLog(data) {
+  const mg = data.managed_run || {}, aps = data.active_processes || [];
+  const btnStart = document.getElementById("btn-start-run");
+  const btnStop = document.getElementById("btn-stop-run");
+  const runBadge = document.getElementById("run-badge");
+  const monProc = document.getElementById("mon-proc");
+  if (btnStart) btnStart.style.display = mg.running ? "none" : "inline-block";
+  if (btnStop) btnStop.style.display = mg.running ? "inline-block" : "none";
+  if (mg.running) {
+    if (monProc) monProc.textContent = LANG==="ja" ? `GUI起動 PID ${mg.pid}` : `GUI Run PID ${mg.pid}`;
+    if (runBadge) { runBadge.textContent = LANG==="ja" ? `稼働中 PID ${mg.pid}` : `Running PID ${mg.pid}`; runBadge.className = "pill live"; }
+  } else if (aps.length > 0) {
+    if (monProc) monProc.textContent = LANG==="ja" ? `外部稼働 PID ${aps[0].pid} (${aps[0].cpu_pct}%)` : `External PID ${aps[0].pid} (${aps[0].cpu_pct}%)`;
+    if (runBadge) { runBadge.textContent = LANG==="ja" ? `外部監視中 PID ${aps[0].pid}` : `Monitoring PID ${aps[0].pid}`; runBadge.className = "pill live"; }
+  } else {
+    if (monProc) monProc.textContent = LANG==="ja" ? "待機中" : "Idle";
+    if (runBadge) { runBadge.textContent = LANG==="ja" ? "待機中" : "Idle"; runBadge.className = "pill"; }
+  }
+  const logEl = document.getElementById("run-log-box");
+  if (logEl && data.log_tail !== undefined) {
+    const nextTxt = data.log_tail || (LANG==="ja" ? "ログファイルはまだありません。" : "No run.log yet.");
+    if (logEl.textContent !== nextTxt) {
+      logEl.textContent = nextTxt;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+  const csv = data.csv || {};
+  if (csv.ts_k && csv.ts_k.length > 0) {
+    drawTimeSeries(csv);
+    const li = csv.ts_k.length - 1;
+    const ml = document.getElementById("mon-latest");
+    if (ml) ml.textContent = `${(csv.ts_k[li]-273.15).toFixed(1)}°C / ${csv.olr_wm2[li].toFixed(0)} / ${csv.lai[li].toFixed(2)}`;
+  }
+}
+
 async function fetchMonitorOnce() {
   const src = document.getElementById("watch-source")?.value || "auto";
   const frm = document.getElementById("watch-frame")?.value || "-1";
@@ -4711,6 +4839,7 @@ async function fetchMonitorOnce() {
   try {
     const res = await fetch("/api/monitor/snapshot?" + qs.toString());
     const data = await res.json();
+    _syncRunStatusAndLog(data);
     if (data.unchanged) return;
     MON.outDir = data.out_dir || "";
     MON.esmField = (data.meta && data.meta.esm_field) || esmField;
@@ -4725,24 +4854,6 @@ async function fetchMonitorOnce() {
     dirSel.innerHTML = dirs.length
       ? dirs.map(d => `<option value="${d}" ${d===MON.outDir?"selected":""}>${d}</option>`).join("")
       : `<option value="">${LANG==="ja"?"(出力ディレクトリ未検出)":"(No output directory found)"}</option>`;
-
-    // Active process badge
-    const mg = data.managed_run || {}, aps = data.active_processes || [];
-    const btnStart = document.getElementById("btn-start-run");
-    const btnStop = document.getElementById("btn-stop-run");
-    const runBadge = document.getElementById("run-badge");
-    if (btnStart) btnStart.style.display = mg.running ? "none" : "inline-block";
-    btnStop.style.display = mg.running ? "inline-block" : "none";
-    if (mg.running) {
-      document.getElementById("mon-proc").textContent = LANG==="ja" ? `GUI起動 PID ${mg.pid}` : `GUI Run PID ${mg.pid}`;
-      runBadge.textContent = LANG==="ja" ? `稼働中 PID ${mg.pid}` : `Running PID ${mg.pid}`; runBadge.className = "pill live";
-    } else if (aps.length > 0) {
-      document.getElementById("mon-proc").textContent = LANG==="ja" ? `外部稼働 PID ${aps[0].pid} (${aps[0].cpu_pct}%)` : `External PID ${aps[0].pid} (${aps[0].cpu_pct}%)`;
-      runBadge.textContent = LANG==="ja" ? `外部監視中 PID ${aps[0].pid}` : `Monitoring PID ${aps[0].pid}`; runBadge.className = "pill live";
-    } else {
-      document.getElementById("mon-proc").textContent = LANG==="ja" ? "待機中" : "Idle";
-      runBadge.textContent = LANG==="ja" ? "待機中" : "Idle"; runBadge.className = "pill";
-    }
 
     // Update frames selector
     const frmSel = document.getElementById("watch-frame");
@@ -4766,17 +4877,8 @@ async function fetchMonitorOnce() {
     updateGlobeRotUI();
     document.getElementById("mon-cpums").textContent = data.raster ? `${data.raster.cpu_regrid_ms} ms (CPU)` : "-";
 
-    // Update log & CSV chart
-    document.getElementById("run-log-box").textContent = data.log_tail || (LANG==="ja" ? "ログファイルはまだありません。" : "No run.log yet.");
-    const logEl = document.getElementById("run-log-box"); logEl.scrollTop = logEl.scrollHeight;
-    drawTimeSeries(data.csv || {});
+    if (!data.csv || !data.csv.ts_k || data.csv.ts_k.length === 0) drawTimeSeries(data.csv || {});
     drawShadowCharts(data.shadow || {});
-
-    const csv = data.csv || {};
-    if (csv.ts_k && csv.ts_k.length > 0) {
-      const li = csv.ts_k.length - 1;
-      document.getElementById("mon-latest").textContent = `${(csv.ts_k[li]-273.15).toFixed(1)}°C / ${csv.olr_wm2[li].toFixed(0)} / ${csv.lai[li].toFixed(2)}`;
-    }
 
     if (data.raster) {
       const newSimDays = (meta.sim_days !== undefined && meta.sim_days !== null) ? Number(meta.sim_days) : null;
@@ -4803,6 +4905,7 @@ async function fetchMonitorOnce() {
           seaIce: data.raster.seaice_b64 ? b64ToUint8(data.raster.seaice_b64) : null,
           ocnSpd: data.raster.ocn_spd_b64 ? b64ToUint8(data.raster.ocn_spd_b64) : null,
           lai: b64ToUint8(data.raster.lai_b64),
+          hcan: data.raster.hcan_b64 ? b64ToUint8(data.raster.hcan_b64) : null,
           lwp: data.raster.lwp_b64 ? b64ToUint8(data.raster.lwp_b64) : null,
           iwp: data.raster.iwp_b64 ? b64ToUint8(data.raster.iwp_b64) : null,
           swe: data.raster.swe_b64 ? b64ToUint8(data.raster.swe_b64) : null,
@@ -4996,9 +5099,18 @@ function _syncTheaterHUD() {
     btn.classList.toggle("active", btn.dataset.panel === p);
   });
   if (himaCtrls) himaCtrls.style.display = (p === "himawari") ? "flex" : "none";
-  if (ocnCtrls) ocnCtrls.style.display = (p === "ocn") ? "flex" : "none";
+  const hasStream = (p === "ocn" || p === "t2" || p === "olr");
+  if (ocnCtrls) ocnCtrls.style.display = hasStream ? "flex" : "none";
   const stChk = document.getElementById("theater-stream-chk");
-  if (stChk) stChk.checked = document.getElementById("ocn-stream-mini")?.checked ?? true;
+  if (stChk && hasStream) {
+    const miniId = p === "t2" ? "t2-stream-mini" : (p === "olr" ? "precip-stream-mini" : "ocn-stream-mini");
+    stChk.checked = document.getElementById(miniId)?.checked ?? true;
+    stChk.onchange = () => {
+      const mEl = document.getElementById(miniId);
+      if (mEl) mEl.checked = stChk.checked;
+      resetStreamParticles();
+    };
+  }
 
   if (p === "himawari") {
     if (titleEl) titleEl.textContent = "🛰️ AOBA Himawari True-Color Theater (4K)";
@@ -5024,7 +5136,7 @@ function _syncTheaterHUD() {
     }
   }
   const ts = document.getElementById("globeTheaterStream");
-  if (ts && p !== "ocn") ts.getContext("2d").clearRect(0, 0, ts.width, ts.height);
+  if (ts && !hasStream) ts.getContext("2d").clearRect(0, 0, ts.width, ts.height);
 }
 
 function switchTheaterPanel(panel) {
@@ -5081,6 +5193,28 @@ document.addEventListener("fullscreenchange", () => {
 let _heroDirty = true;
 function markHeroDirty() { _heroDirty = true; }
 
+function _hash3i(ix, iy, iz) {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 1274126177)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296.0;
+}
+
+function _sphereNoise(x, y, z) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
+  const fx = x - x0, fy = y - y0, fz = z - z0;
+  const u = fx * fx * (3.0 - 2.0 * fx);
+  const v = fy * fy * (3.0 - 2.0 * fy);
+  const w = fz * fz * (3.0 - 2.0 * fz);
+  const c000 = _hash3i(x0, y0, z0),     c100 = _hash3i(x0 + 1, y0, z0);
+  const c010 = _hash3i(x0, y0 + 1, z0), c110 = _hash3i(x0 + 1, y0 + 1, z0);
+  const c001 = _hash3i(x0, y0, z0 + 1), c101 = _hash3i(x0 + 1, y0, z0 + 1);
+  const c011 = _hash3i(x0, y0 + 1, z0 + 1), c111 = _hash3i(x0 + 1, y0 + 1, z0 + 1);
+  const x00 = c000 + u * (c100 - c000), x10 = c010 + u * (c110 - c010);
+  const x01 = c001 + u * (c101 - c001), x11 = c011 + u * (c111 - c011);
+  const y0v = x00 + v * (x10 - x00), y1v = x01 + v * (x11 - x01);
+  return y0v + w * (y1v - y0v);
+}
+
 function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
   const canvas = document.getElementById(targetCanvasId);
   if (!canvas) return;
@@ -5110,7 +5244,6 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
   const useNightIR = document.getElementById("hima-night-ir")?.checked ?? true;
   const useGlint = document.getElementById("hima-glint")?.checked ?? true;
   const useTLE = document.getElementById("hima-tle")?.checked ?? true;
-  const sunOffsetDeg = Number(document.getElementById("hima-sun-offset")?.value || 0);
   const drawGrid = document.getElementById("globe-grid")?.checked ?? true;
 
   const lon0 = GLOBE_VIEW.lon0;
@@ -5124,7 +5257,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
   const baseSubLon = GLOBE_VIEW.displaySubsolarLon !== null
     ? GLOBE_VIEW.displaySubsolarLon
     : (GLOBE_VIEW.subsolarLon !== null ? GLOBE_VIEW.subsolarLon : 140.0);
-  const subLonDeg = wrapLonDeg(baseSubLon + sunOffsetDeg);
+  const subLonDeg = wrapLonDeg(baseSubLon);
   const declRad = declDeg * Math.PI / 180;
   const subLonRad = subLonDeg * Math.PI / 180;
   const sx = Math.cos(declRad) * Math.cos(subLonRad);
@@ -5153,7 +5286,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
 
   const rH = MON.raster.height || 360, rW = MON.raster.width || 720;
   const latScale = rH / 180.0, lonScale = rW / 360.0;
-  const surf = MON.rawSurf, coast = MON.rawCoast, laiU8 = MON.rawLAI;
+  const surf = MON.rawSurf, coast = MON.rawCoast, laiU8 = MON.rawLAI, hcanU8 = MON.rawHCanopy;
   const seaIce = MON.rawSeaIce, ocnWet = MON.rawOcnWet;
   const lwpU8 = MON.rawLWP, iwpU8 = MON.rawIWP, irU8 = MON.rawIR;
   const sweU8 = MON.rawSWE, ztU8 = MON.rawZTopo, depthU8 = MON.rawDepth, waveU8 = MON.rawWave;
@@ -5228,23 +5361,35 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       sg = 0.085 + 0.240 * shallow;
       sb = 0.210 + 0.260 * shallow;
 
-      // Significant wave height H_s -> ocean whitecap foam + Cox-Munk sunglint
+      // Significant wave height H_s -> sea-surface swell/chop texture, broken whitecap crests & Cox-Munk sunglint
       const wRaw = waveU8 ? (waveU8[i00]*w00 + waveU8[i10]*w10 + waveU8[i01]*w01 + waveU8[i11]*w11) : 38.25;
       const hs = (wRaw / 255.0) * 10.0;
-      const foam = useGlint ? Math.min(0.28, Math.max(0.0, (hs - 2.0) * 0.032)) : 0.0;
+      const iceV = seaIce ? (seaIce[i00]*w00 + seaIce[i10]*w10 + seaIce[i01]*w01 + seaIce[i11]*w11) : 0.0;
+      const fIce = iceV > 30 ? Math.min(1.0, (iceV - 30) / 145.0) : 0.0;
+      const wf = Math.min(1.0, Math.max(0.0, (hs - 0.35) / 4.2)) * (1.0 - fIce);
+      let waveChop = 0.0, waveCrest = 1.0;
+      if (wf > 0.02) {
+        const w1 = _sphereNoise(nx * 96.0 + 3.1, ny * 96.0 - 1.7, nz * 96.0 + 4.3);
+        const w2 = _sphereNoise(nx * 245.0 - 8.4, ny * 245.0 + 5.9, nz * 245.0 - 2.6);
+        waveChop = (w1 * 0.55 + w2 * 0.45) - 0.5;
+        waveCrest = 0.50 + 1.45 * Math.max(0.0, w2 - 0.32) / 0.68;
+        sr = Math.max(0.01, sr + wf * waveChop * 0.050);
+        sg = Math.max(0.03, sg + wf * waveChop * 0.075);
+        sb = Math.max(0.10, sb + wf * waveChop * 0.105);
+      }
+      const foam = useGlint ? Math.min(0.32, Math.max(0.0, (hs - 1.8) * 0.034) * waveCrest) : 0.0;
       sr = sr * (1 - foam) + 0.88 * foam;
       sg = sg * (1 - foam) + 0.92 * foam;
       sb = sb * (1 - foam) + 0.96 * foam;
 
       // Sea ice overlay
-      const iceV = seaIce ? (seaIce[i00]*w00 + seaIce[i10]*w10 + seaIce[i01]*w01 + seaIce[i11]*w11) : 0.0;
-      const fIce = iceV > 30 ? Math.min(1.0, (iceV - 30) / 145.0) : 0.0;
       if (fIce > 0.0) {
         sr = sr * (1 - fIce) + 0.88 * fIce;
         sg = sg * (1 - fIce) + 0.93 * fIce;
         sb = sb * (1 - fIce) + 0.97 * fIce;
       } else if (useGlint && mu0 > 0.02) {
-        const nh = Math.max(0.0, nx * hx + ny * hy + nz * hz);
+        const nhBase = Math.max(0.0, nx * hx + ny * hy + nz * hz);
+        const nh = Math.max(0.0, Math.min(1.0, nhBase + wf * waveChop * 0.026));
         const sig2 = 0.008 + 0.024 * Math.min(hs / 3.5, 2.5);
         const gVal = Math.exp(-(1.0 - nh * nh) / (2.0 * sig2)) * (0.045 / Math.sqrt(sig2));
         glintAdd = Math.min(0.85, gVal * Math.pow(Math.max(mu0, 0.0), 0.6));
@@ -5253,7 +5398,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       // Continental ice sheets (Antarctica / Greenland)
       sr = 0.90; sg = 0.94; sb = 0.98;
     } else {
-      // Land true color from LAI + elevation + snow cover
+      // Land true color from LAI + elevation + snow cover + canopy-height crown relief
       const laiRaw = laiU8 ? (laiU8[i00]*w00 + laiU8[i10]*w10 + laiU8[i01]*w01 + laiU8[i11]*w11) : 54.6;
       const lai = (laiRaw / 255.0) * 7.0;
       const vf = Math.min(1.0, Math.pow(lai / 5.0, 0.72));
@@ -5270,6 +5415,22 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       const sweRaw = sweU8 ? (sweU8[i00]*w00 + sweU8[i10]*w10 + sweU8[i01]*w01 + sweU8[i11]*w11) : 0.0;
       const swe = (sweRaw / 255.0) * 150.0;
       const fSnow = Math.min(1.0, swe / 35.0);
+      const hc = hcanU8
+        ? ((hcanU8[i00]*w00 + hcanU8[i10]*w10 + hcanU8[i01]*w01 + hcanU8[i11]*w11) / 255.0) * 35.0
+        : Math.min(30.0, lai * 4.5);
+      const hf = Math.min(1.0, Math.max(0.0, (hc - 1.2) / 22.0)) * vf * (1.0 - rock) * (1.0 - fSnow);
+      if (hf > 0.02) {
+        const c1 = _sphereNoise(nx * 140.0 + 7.2, ny * 140.0 - 4.1, nz * 140.0 + 9.6);
+        const c2 = _sphereNoise(nx * 320.0 - 11.5, ny * 320.0 + 6.4, nz * 320.0 - 3.8);
+        const tuft = (c1 * 0.58 + c2 * 0.42) - 0.5;
+        const tx = sx - mu0 * nx, ty = sy - mu0 * ny, tz = sz - mu0 * nz;
+        const cSun = _sphereNoise((nx + tx * 0.008) * 140.0 + 7.2, (ny + ty * 0.008) * 140.0 - 4.1, (nz + tz * 0.008) * 140.0 + 9.6);
+        const crownRelief = (c1 - cSun) * 1.15;
+        const gain = Math.max(0.45, Math.min(1.55, 1.0 + hf * (0.58 * tuft + 0.42 * crownRelief)));
+        sr = Math.max(0.02, sr * gain * (1.0 - 0.06 * hf * tuft));
+        sg = Math.max(0.05, sg * gain * (1.0 + 0.14 * hf * tuft));
+        sb = Math.max(0.02, sb * gain);
+      }
       if (fSnow > 0.0) {
         sr = sr * (1 - fSnow) + 0.91 * fSnow;
         sg = sg * (1 - fSnow) + 0.94 * fSnow;
@@ -5337,35 +5498,12 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       r = nr * 255.0; g = ng * 255.0; b = nb * 255.0;
     }
 
-    if (lightU8) {
-      const lRaw = lightU8[i00]*w00 + lightU8[i10]*w10 + lightU8[i01]*w01 + lightU8[i11]*w11;
-      if (lRaw > 14) {
-        const ln = Math.min(1.0, (lRaw - 14) / 215.0);
-        // Subtle organic storm-core twinkle (deterministic hash of coarse grid cell + tick)
-        const cellH = ((((row >> 1) * 73856093) ^ ((col >> 1) * 19349663) ^ (twinkleTick * 83492791)) >>> 0) & 255;
-        const pulse = 0.62 + 0.72 * Math.pow(cellH / 255.0, 2.2);
-        const nightBoost = mu0 < 0.08 ? 1.25 : 0.90;
-        const amp = Math.min(1.0, ln * pulse * nightBoost);
-        if (mu0 < 0.08) {
-          // Nightside: dazzling electric cyan-white flash
-          r += amp * 215.0;
-          g += amp * 242.0;
-          b += amp * 255.0;
-        } else {
-          // Dayside: high-contrast electric amber-gold blend so flashes stand out over silver-grey clouds
-          const dayMix = Math.min(0.92, amp * 0.95);
-          r = r * (1.0 - dayMix) + 255.0 * dayMix;
-          g = g * (1.0 - dayMix) + 225.0 * dayMix;
-          b = b * (1.0 - dayMix) + 55.0 * dayMix;
-        }
-      }
-    }
     if (spriteU8) {
       const sRaw = spriteU8[i00]*w00 + spriteU8[i10]*w10 + spriteU8[i01]*w01 + spriteU8[i11]*w11;
-      if (sRaw > 28) {
+      if (sRaw > 28 && mu0 < 0.12) {
         const sn = Math.min(1.0, (sRaw - 28) / 210.0);
         // Subtle diffuse mesospheric halo on night/twilight side (crisp vertical filaments drawn on 2D overlay)
-        const vis = mu0 < 0.05 ? 0.35 : (mu0 < 0.20 ? 0.16 : 0.05);
+        const vis = mu0 < 0.05 ? 0.35 : 0.14;
         const sAmp = sn * vis;
         r += sAmp * 210.0;
         g += sAmp * 22.0;
@@ -5464,13 +5602,16 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
         const dNorm = Math.hypot(dxC, dyC) || 1.0;
         const ux = dxC / dNorm, uy = dyC / dNorm;
         const limbFactor = Math.sqrt(Math.max(0.05, 1.0 - z * z));
-        // 1. Lightning (electric cyan-white / warm-gold)
-        if (lv >= 75 && hSeed > 150) {
-          const lInt = Math.min(1.0, (lv - 75) / 160.0) * (muC < 0.1 ? 0.95 : 0.55);
-          const rad = sc * (2.6 + 4.5 * lInt);
+        // 1. Lightning (crisp intermittent optical flash pulses, zero persistent tint)
+        const lHash = (((rr * 2654435761) ^ (cc * 2246822519) ^ (twinkleTick * 3266489917)) >>> 0) & 255;
+        const lFrac = lv > 45 ? Math.min(1.0, (lv - 45) / 185.0) : 0.0;
+        const lThresh = 247 - Math.round(lFrac * 42);
+        if (lv > 45 && lHash > lThresh) {
+          const lInt = Math.min(1.0, lFrac * (0.55 + 0.45 * ((lHash - lThresh) / Math.max(1, 255 - lThresh)))) * (muC < 0.10 ? 1.0 : 0.72);
+          const rad = sc * (3.0 + 5.2 * lInt);
           const gr = ctx.createRadialGradient(px, py, 0, px, py, rad);
-          gr.addColorStop(0, `rgba(255,253,235,${(0.95 * lInt).toFixed(2)})`);
-          gr.addColorStop(0.35, `rgba(125,211,252,${(0.55 * lInt).toFixed(2)})`);
+          gr.addColorStop(0, `rgba(255,255,255,${Math.min(1.0, 0.98 * lInt).toFixed(2)})`);
+          gr.addColorStop(0.28, `rgba(186,230,253,${(0.70 * lInt).toFixed(2)})`);
           gr.addColorStop(1, "rgba(56,189,248,0)");
           ctx.fillStyle = gr;
           ctx.beginPath(); ctx.arc(px, py, rad, 0, Math.PI * 2); ctx.fill();
@@ -5640,7 +5781,7 @@ function resetStreamParticles() {
   for (let i = 0; i < 680; i++) STREAM_STATE.mini.push(_spawnParticle(isOcnM));
   for (let i = 0; i < 520; i++) STREAM_STATE.wind.push(_spawnParticle(false));
   for (let i = 0; i < 480; i++) STREAM_STATE.jet.push(_spawnParticle(false));
-  for (const cid of ["globeOCNStream", "eduGlobeSSTStream", "eduGlobeT2Stream", "eduGlobePrecipStream"]) {
+  for (const cid of ["globeOCNStream", "globeT2Stream", "globePrecipStream", "eduGlobeSSTStream", "eduGlobeT2Stream", "eduGlobePrecipStream", "globeTheaterStream"]) {
     const c = document.getElementById(cid);
     if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
   }
@@ -6087,15 +6228,33 @@ function animateGlobes(ts) {
       if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
     }
   }
-  // Smooth 60 FPS 10m wind streamlines overlaid on Education Mode Surface Temperature (T2) globe
-  if (MON.raster && eduOn && !_theaterOpen && MON.rawWindU && MON.rawWindV) {
-    if (STREAM_STATE.wind.length === 0) resetStreamParticles();
-    _stepStreamCanvas("eduGlobeT2Stream", STREAM_STATE.wind, MON.rawWindU, MON.rawWindV, 25.0, false, 300, 132, dt);
+  // Smooth 60 FPS 10m wind streamlines on Surface Temperature (T2) globe (Monitor, Theater, & Education)
+  if (MON.raster && (!_theaterOpen || _theaterPanel === "t2")) {
+    const isT2Th = _theaterOpen && _theaterPanel === "t2";
+    const t2On = eduOn && !_theaterOpen ? true : (isT2Th ? (document.getElementById("theater-stream-chk")?.checked ?? true) : (document.getElementById("t2-stream-mini")?.checked ?? true));
+    const t2Target = isT2Th ? "globeTheaterStream" : (eduOn ? "eduGlobeT2Stream" : "globeT2Stream");
+    if (t2On && MON.rawWindU && MON.rawWindV) {
+      if (STREAM_STATE.wind.length === 0) resetStreamParticles();
+      const tGeo = isT2Th ? getTheaterGeo() : null;
+      _stepStreamCanvas(t2Target, STREAM_STATE.wind, MON.rawWindU, MON.rawWindV, 25.0, false, tGeo ? tGeo.size : 300, tGeo ? tGeo.R : 132, dt);
+    } else {
+      const c = document.getElementById(t2Target);
+      if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+    }
   }
-  // Smooth 60 FPS 250 hPa (~10 km) jet stream / westerlies overlaid on Education Mode Precip globe
-  if (MON.raster && eduOn && !_theaterOpen && MON.rawJetU && MON.rawJetV) {
-    if (STREAM_STATE.jet.length === 0) resetStreamParticles();
-    _stepStreamCanvas("eduGlobePrecipStream", STREAM_STATE.jet, MON.rawJetU, MON.rawJetV, 70.0, false, 300, 132, dt, "jet");
+  // Smooth 60 FPS 250 hPa (~10 km) jet stream / westerlies on Precip globe (Monitor, Theater, & Education)
+  if (MON.raster && (!_theaterOpen || _theaterPanel === "olr")) {
+    const isPrTh = _theaterOpen && _theaterPanel === "olr";
+    const prOn = eduOn && !_theaterOpen ? true : (isPrTh ? (document.getElementById("theater-stream-chk")?.checked ?? true) : (document.getElementById("precip-stream-mini")?.checked ?? true));
+    const prTarget = isPrTh ? "globeTheaterStream" : (eduOn ? "eduGlobePrecipStream" : "globePrecipStream");
+    if (prOn && MON.rawJetU && MON.rawJetV) {
+      if (STREAM_STATE.jet.length === 0) resetStreamParticles();
+      const tGeo = isPrTh ? getTheaterGeo() : null;
+      _stepStreamCanvas(prTarget, STREAM_STATE.jet, MON.rawJetU, MON.rawJetV, 70.0, false, tGeo ? tGeo.size : 300, tGeo ? tGeo.R : 132, dt, "jet");
+    } else {
+      const c = document.getElementById(prTarget);
+      if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+    }
   }
 }
 
