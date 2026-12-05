@@ -12,11 +12,15 @@ if _SRC_DIR not in sys.path:
 import torch
 
 from aoba.crm import (
+    _get_crm_lid_vgrid,
+    _resolve_crm_adv_dt_cap,
+    _step_crm_physics_and_dynamics_impl,
     build_discrete_hydrostatic_rcemip_crm,
     fct_advect_3d,
     step_coupled_crm_rce,
     step_crm_rk3_hevi,
 )
+import aoba.crm as _crm_mod
 from aoba.surface import SURF_LAND, SURF_OCEAN, init_surface_state
 from aoba.vertical_grid import build_vertical_grid
 
@@ -139,10 +143,80 @@ def test_coupled_rce_ocean_and_vegetated_land(device: str) -> None:
     assert float(diag.gpp[0].item()) == 0.0
 
 
+def test_crm_trop_lid_substep_and_shear_conservation() -> None:
+    """Verify SP-CRM lid <= 35 km snaps to n_sub=30 and conserves mass under 120 m/s wind shear."""
+    import math
+
+    for dev in _available_devices():
+        vg_full = build_vertical_grid(nz=64, z_top=78000.0, dz_min=80.0, device=dev, dtype=torch.float32)
+        vg_lid = _get_crm_lid_vgrid(vg_full, 46)
+        assert float(_crm_mod._resolve_crm_adv_dt_cap(True, float(vg_lid.zeta_w[46].item()), 2000.0)) == 24.0
+        assert float(_crm_mod._resolve_crm_adv_dt_cap(True, float(vg_full.zeta_w[64].item()), 2000.0)) < 16.0
+
+        crm = build_discrete_hydrostatic_rcemip_crm(
+            vg_lid, n_col=2, ny=1, nx=32, dx=2000.0, dy=2000.0, pert_amplitude_k=0.15
+        )
+        # Apply severe 120 m/s vertical shear (-40 to +80 m/s -> Galilean half-span 60 m/s) + clouds
+        nz, n_col, ny, nx = crm.rho_d.shape
+        z_frac = torch.linspace(0.0, 1.0, nz, device=dev, dtype=torch.float32).view(nz, 1, 1, 1)
+        crm.u = (-40.0 + 120.0 * z_frac).expand(nz, n_col, ny, nx).clone()
+        x_wave = torch.sin(torch.linspace(0.0, 2.0 * math.pi, nx, device=dev, dtype=torch.float32)).view(1, 1, 1, nx)
+        crm.u = crm.u + 5.0 * x_wave
+        crm.theta_m = crm.theta_m + 1.5 * torch.exp(-((vg_lid.zeta_c.view(nz, 1, 1, 1) - 3000.0) / 1500.0) ** 2) * x_wave
+        crm.q_c[:, :, :, 12:20] = 5.0e-4
+        crm.q_n = crm.q_v + crm.q_c + crm.q_i
+
+        dz_4d = vg_lid.dzeta_c.view(nz, 1, 1, 1)
+        dry0 = float((crm.rho_d * dz_4d).sum().item())
+        wat0 = float((crm.rho_d * (crm.q_n + crm.q_p) * dz_4d).sum().item())
+
+        zeros_2d = torch.zeros((nz, n_col), device=dev, dtype=torch.float32)
+
+        # Count outer RK3 calls on step 0 to verify exact n_sub == 30
+        call_cnt = [0]
+        orig_rk3 = _crm_mod.step_crm_rk3_hevi
+
+        def _counted_rk3(*args, **kwargs):
+            call_cnt[0] += 1
+            return orig_rk3(*args, **kwargs)
+
+        _crm_mod.step_crm_rk3_hevi = _counted_rk3
+        precip_cum = 0.0
+        try:
+            for s in range(3):
+                sp = _step_crm_physics_and_dynamics_impl(
+                    crm=crm,
+                    vgrid=vg_lid,
+                    dt_crm=720.0,
+                    n_dyn_substeps=1,
+                    dtheta_m_ls_dt=zeros_2d,
+                    dq_n_ls_dt=zeros_2d,
+                    sfc_fluxes=None,
+                    rad_heating_k_s=zeros_2d,
+                    microphysics_scheme="six_class_2m",
+                )
+                if s == 0:
+                    assert call_cnt[0] == 30, f"Expected n_sub=30 for z_lid<=35km, got {call_cnt[0]}"
+                precip_cum += float((sp.precip_rain + sp.precip_snow).sum().item()) * float(ny * nx) * 720.0
+        finally:
+            _crm_mod.step_crm_rk3_hevi = orig_rk3
+
+        for t in (crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.u, crm.w):
+            assert torch.isfinite(t).all()
+        for q in (crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i):
+            assert float(q.min().item()) >= 0.0
+
+        dry1 = float((crm.rho_d * dz_4d).sum().item())
+        wat1 = float((crm.rho_d * (crm.q_n + crm.q_p) * dz_4d).sum().item()) + precip_cum
+        assert abs(dry1 - dry0) / dry0 < 1.0e-4, f"Dry mass drift on {dev}: {abs(dry1 - dry0) / dry0}"
+        assert abs(wat1 - wat0) / max(wat0, 1.0e-6) < 1.0e-4, f"Water drift on {dev}: {abs(wat1 - wat0) / wat0}"
+
+
 if __name__ == "__main__":
     for dev in _available_devices():
         print(f"Running Phase 1 Milestone 3 CRM/FCT/RCE tests on device={dev}...")
         test_zalesak_fct_3d_positivity_and_conservation(dev)
         test_crm_hydrostatic_rest_and_warm_bubble(dev)
         test_coupled_rce_ocean_and_vegetated_land(dev)
+    test_crm_trop_lid_substep_and_shear_conservation()
     print("ALL PHASE 1 MILESTONE 3 CRM, FCT & COUPLED RCE TESTS PASSED!")

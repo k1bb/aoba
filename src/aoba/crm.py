@@ -1359,6 +1359,17 @@ def step_crm_physics_and_dynamics(
 _ZETA_W_CPU_CACHE: dict[tuple[int, int], list[float]] = {}
 
 
+def _resolve_crm_adv_dt_cap(is_2d_crm: bool, z_crm_top: float, dx_min: float) -> float:
+    """Return advective substep cap [s] tiered by CRM lid height above jet regions."""
+    cfl_adv = 0.85 if is_2d_crm else 0.425
+    is_meso_top = z_crm_top >= 68000.0
+    is_trop_lid = z_crm_top <= 35000.0
+    u_ref_cfl = 110.0 if is_meso_top else (70.0 if is_trop_lid else 90.0)
+    dt_cap_base = 17.5 if is_meso_top else (24.0 if is_trop_lid else 25.0)
+    dt_cfl_cap_2d = min(dt_cap_base, cfl_adv * dx_min / u_ref_cfl)
+    return min(dt_cfl_cap_2d if is_2d_crm else 45.0, cfl_adv * dx_min / u_ref_cfl)
+
+
 def _step_crm_physics_and_dynamics_impl(
     crm: CRMState,
     vgrid: VerticalGrid,
@@ -1453,24 +1464,22 @@ def _step_crm_physics_and_dynamics_impl(
 
     # 2. Acoustic/nonhydrostatic RK3-HEVI + Flux-Averaged Zalesak 3D FCT (Skamarock et al., 2012, Sec. 3c)
     # Note: When ny == 1 and nx == 1 (1D column spinup mode), horizontal acoustic waves vanish identically!
+    # Split-explicit outer RK3-WS3 & donor-cell FCT obey the half-span jet + convective CFL
+    # (after Galilean midpoint shift, high-top mesospheric jets span >160 m/s so z_top >= 68 km
+    # uses u_ref_cfl = 110 m/s; tropospheric/lower-stratospheric lids <= 35 km have ~45-54 m/s
+    # half-span so u_ref_cfl = 70 m/s and dt_cap = 24 s remain well within FCT <= 1.0).
     is_2d_crm = (ny == 1) ^ (nx == 1)
+    _zw_key = (id(vgrid.zeta_w), int(vgrid.zeta_w.numel()))
+    _zw_cpu = _ZETA_W_CPU_CACHE.get(_zw_key)
+    if _zw_cpu is None:
+        _zw_cpu = vgrid.zeta_w.detach().cpu().tolist()
+        _ZETA_W_CPU_CACHE[_zw_key] = _zw_cpu
+    z_crm_top = float(_zw_cpu[nz]) if nz < len(_zw_cpu) else float(vgrid.z_top)
+    dt_cfl_max = _resolve_crm_adv_dt_cap(is_2d_crm, z_crm_top, min(crm.dx, crm.dy))
+
     if ny == 1 and nx == 1:
         n_sub = max(n_dyn_substeps, 0)
     else:
-        # Split-explicit outer RK3-WS3 & donor-cell FCT obey the half-span jet + convective CFL
-        # (after Galilean midpoint shift, high-top mesospheric jets can span >160 m/s so z_top >= 68 km
-        # uses u_ref_cfl = 110 m/s and dt_cfl_cap = 17.5 s, keeping Zalesak FCT <= 1.0 up to ~225 m/s span).
-        cfl_adv = 0.85 if is_2d_crm else 0.425
-        _zw_key = (id(vgrid.zeta_w), int(vgrid.zeta_w.numel()))
-        _zw_cpu = _ZETA_W_CPU_CACHE.get(_zw_key)
-        if _zw_cpu is None:
-            _zw_cpu = vgrid.zeta_w.detach().cpu().tolist()
-            _ZETA_W_CPU_CACHE[_zw_key] = _zw_cpu
-        z_crm_top = float(_zw_cpu[nz]) if nz < len(_zw_cpu) else float(vgrid.z_top)
-        is_meso_top = z_crm_top >= 68000.0
-        u_ref_cfl = 110.0 if is_meso_top else 90.0
-        dt_cfl_cap_2d = min(17.5 if is_meso_top else 25.0, cfl_adv * min(crm.dx, crm.dy) / u_ref_cfl)
-        dt_cfl_max = min(dt_cfl_cap_2d if is_2d_crm else 45.0, cfl_adv * min(crm.dx, crm.dy) / u_ref_cfl)
         n_sub_min = max(n_dyn_substeps, int(math.ceil(dt_crm / max(dt_cfl_max, 0.1))))
         # Universal acoustic-aligned substep snapping: searching a small window n >= n_sub_min
         # (strictly smaller/more stable dt_sub) eliminates fractional ceil(dtau / dt_ac_max)
@@ -1492,19 +1501,8 @@ def _step_crm_physics_and_dynamics_impl(
     dt_sub = dt_crm / float(max(n_sub, 1))
     dz_fct = dz_c_col if dz_c_col is not None else vgrid.dzeta_c
 
-    # Group acoustic substeps into advective super-steps (<= 17.5 s for high-top mesosphere, <= 25 s
-    # otherwise in 2D; 1 substep <= 22.5 s in 3D so explicit donor-cell FCT obeys C_x + C_y + C_z <= 1).
-    _zw_key_adv = (id(vgrid.zeta_w), int(vgrid.zeta_w.numel()))
-    _zw_cpu_adv = _ZETA_W_CPU_CACHE.get(_zw_key_adv)
-    if _zw_cpu_adv is None:
-        _zw_cpu_adv = vgrid.zeta_w.detach().cpu().tolist()
-        _ZETA_W_CPU_CACHE[_zw_key_adv] = _zw_cpu_adv
-    z_crm_top_adv = float(_zw_cpu_adv[nz]) if nz < len(_zw_cpu_adv) else float(vgrid.z_top)
-    dt_adv_cap_2d = min(
-        17.5 if z_crm_top_adv >= 68000.0 else 25.0,
-        (0.85 if is_2d_crm else 0.425) * min(crm.dx, crm.dy) / (110.0 if z_crm_top_adv >= 68000.0 else 90.0),
-    )
-    adv_group = max(1, min(n_sub, int(math.floor(dt_adv_cap_2d / max(dt_sub, 1.0e-3))))) if is_2d_crm else 1
+    # Group acoustic substeps into advective super-steps so explicit donor-cell FCT obeys CFL <= 1.
+    adv_group = max(1, min(n_sub, int(math.floor(dt_cfl_max / max(dt_sub, 1.0e-3))))) if is_2d_crm else 1
     sgs_stride = max(1, int(math.floor(120.0 / max(dt_sub, 1.0e-3)))) if is_2d_crm else 1
     if is_2d_crm and adv_group > 1 and sgs_stride >= adv_group:
         # Align SGS stride to an integer multiple of adv_group so fused substep groups never split
