@@ -4167,7 +4167,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
 }
 
 // Zero-spill on-chip shared-memory 3-stage 2D RK3-HEVI (`nz <= 48` and `nz <= 64`).
-#define AOBA_CRM_2D_RK3_SMEM_BODY(W_LOC_AT) \
+#define AOBA_CRM_2D_RK3_SMEM_BODY(W_LOC_AT, D_STAR_SET, D_STAR_GET) \
     uint nz = uint(u_p0.x); \
     uint n_col = uint(u_p0.y); \
     uint nx_pk = uint(u_p0.z); \
@@ -4446,7 +4446,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                     float nh_imb0 = (p_blend0 - p_blend_prev0) * inv_dz_wm + 0.5f * (rtot_blend0 + rtot_blend_prev0) * gravity; \
                     float rhs_m0 = dt_ac * (rdw * tw_sl - rdw_over_rtw * nh_imb0 - spw_m * fz_old_below0); \
                     d_prev0 = (m == 0u) ? (rhs_m0 * inv_den) : ((rhs_m0 - dl_m * d_prev0) * inv_den); \
-                    d_star_s[m * 32u + lid] = d_prev0; \
+                    D_STAR_SET(m, d_prev0); \
                 } \
                 p_blend_prev0 = p_blend0; \
                 rtot_blend_prev0 = rtot_blend0; \
@@ -4550,7 +4550,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                             float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_cw[nz + um] * fz_old_below); \
                             float inv_den = w0_m.w; \
                             d_prev = (um == 0u) ? (rhs_m * inv_den) : ((rhs_m - w0_m.z * d_prev) * inv_den); \
-                            d_star_s[um * 32u + lid] = d_prev; \
+                            D_STAR_SET(um, d_prev); \
                         } \
                         p_blend_prev = p_blend; \
                         rtot_blend_prev = rtot_blend; \
@@ -4576,7 +4576,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                     uint w_idx = k_layer * M + tid; \
                     float4 w1_m = w1_b; \
                     w1_b = w1_b_nxt; \
-                    float dfz_cur = (m == int(nz) - 2) ? d_star_s[um * 32u + lid] : (d_star_s[um * 32u + lid] - w1_m.z * dfz_above); \
+                    float dfz_cur = (m == int(nz) - 2) ? D_STAR_GET(um) : (D_STAR_GET(um) - w1_m.z * dfz_above); \
                     float rdw_m = w1_m.x; \
                     float w_old_m = first_ac ? w_base[w_idx] : W_LOC_AT(k_layer); \
                     float fz_old_m = rdw_m * w_old_m; \
@@ -4662,14 +4662,18 @@ kernel void crm_2d_rk3_smem_simd(
     uint tg_id                     [[threadgroup_position_in_grid]],
     uint simd_lane                 [[thread_index_in_simdgroup]])
 {
-    threadgroup float d_star_s[48u * 32u];
+    threadgroup float w_loc_s[48u * 32u];
     threadgroup float r_loc_s[48u * 32u];
     threadgroup float T_loc_s[48u * 32u];
     threadgroup float u_loc_s[48u * 32u];
-    float w_loc_s[49u];
-#define _WL_REG48(k) (w_loc_s[(k)])
-    AOBA_CRM_2D_RK3_SMEM_BODY(_WL_REG48)
-#undef _WL_REG48
+    float d_star_reg[48u];
+#define _WL_SM48(k) (w_loc_s[(k) * 32u + lid])
+#define _DS_SET48(m, v) do { d_star_reg[(m)] = (v); } while (0)
+#define _DS_GET48(m) (d_star_reg[(m)])
+    AOBA_CRM_2D_RK3_SMEM_BODY(_WL_SM48, _DS_SET48, _DS_GET48)
+#undef _DS_GET48
+#undef _DS_SET48
+#undef _WL_SM48
 }
 
 kernel void crm_2d_rk3_smem_simd_64(
@@ -4714,7 +4718,11 @@ kernel void crm_2d_rk3_smem_simd_64(
     threadgroup float u_loc_s[64u * 32u];
     float w_loc_s[65u];
 #define _WL_REG(k) (w_loc_s[(k)])
-    AOBA_CRM_2D_RK3_SMEM_BODY(_WL_REG)
+#define _DS_SET64(m, v) do { d_star_s[(m) * 32u + lid] = (v); } while (0)
+#define _DS_GET64(m) (d_star_s[(m) * 32u + lid])
+    AOBA_CRM_2D_RK3_SMEM_BODY(_WL_REG, _DS_SET64, _DS_GET64)
+#undef _DS_GET64
+#undef _DS_SET64
 #undef _WL_REG
 }
 
