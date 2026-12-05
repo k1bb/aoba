@@ -125,7 +125,7 @@ class AOBAConfig:
     ocean_grid_mode: str = "bc"              # 3D OGCM horizontal velocity staggering: "bc" (Helmholtz-coupled B-C grid, default), "c" (Voronoi C-grid), or "b" (dual-vertex B-grid)
     ocean_glevel: int = 7                    # Independent ocean SCVT glevel (default 7 -> 163842 cells; 0 = share host glevel)
     ocean_nz: int = 64                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m, 2 m top)
-    ocean_stride: int = 2                    # Conservative async 3D OGCM coupling interval [host steps] (1=every step, 2-3=faster)
+    ocean_stride: int = 4                    # Conservative async 3D OGCM coupling interval [host steps] (default 4 -> dt_ocn=48m; 1=every step)
     ocean_bgc_stride: int = 2                # Exact z*-conservative FlexPFT marine BGC sub-stepping stride [OGCM steps] (1=every OGCM step, 2=every 2nd)
     enable_seaice_drift: bool = True         # Enable dynamic wind/current sea-ice drift in 3D OGCM mode
     enable_ocean_bgc: bool = True            # FlexPFT marine biogeochemistry & OMIP/mocsy 2.0 carbonate chemistry
