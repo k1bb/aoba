@@ -67,8 +67,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Radiation call interval in host steps [-] (5 = hourly radiative updates at dt_host = 720 s).",
     },
     "crm_col_chunk": {
-        "ja": "CRM 計算時の GPU/CPU メモリ制御チャンク幅 [カラム数]。解像度には影響しない。",
-        "en": "Column batch chunk size [columns] for CRM memory control; does not alter numerical results.",
+        "ja": "CRM 計算時の GPU/CPU メモリ制御チャンク幅 [カラム数]。0（既定）で NVIDIA CUDA / Apple Silicon MPS の VRAM 容量に応じ最速・安全幅を自動選択し、正値で明示的な上限値を指定できる（計算精度には影響しない）。",
+        "en": "Column batch chunk size [columns] for CRM memory control; 0 (default) auto-selects the fastest VRAM-safe batch size on NVIDIA CUDA and Apple Silicon MPS, while positive values impose an explicit upper bound without altering numerical results.",
     },
     "rad_col_chunk": {
         "ja": "放射計算時の GPU/CPU メモリ制御チャンク幅 [カラム数]。解像度には影響しない。",

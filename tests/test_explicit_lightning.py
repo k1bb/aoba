@@ -482,6 +482,109 @@ def test_ossp_lightning_host_moment_matching(dev: torch.device) -> None:
         assert float((gate_ccn.cpu() - gate_cpu).abs().max().item()) < 1.0e-5
 
 
+def test_ossp_lightning_telemetry_warmup_transition(dev: torch.device) -> None:
+    """Verify Lightning OSSP telemetry transitions cleanly from WARMUP to ACTIVE with live `ema_val_corr` & `tf`."""
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from run_aoba import _format_ossp_ml_status  # noqa: E402
+    from aoba.crm import CRMState
+    from aoba.lightning_explicit import init_lightning_self_distill_state, step_ossp_distilled_lightning
+
+    nz, nc, ny_full, nx_full = 24, 24, 1, 8
+    n_t = 8
+    dx = 2000.0
+    dz_val = 600.0
+    dz_c = torch.full((nz, nc), dz_val, device=dev)
+    z_c = ((torch.arange(nz, device=dev, dtype=torch.float32) + 0.5) * dz_val).view(nz, 1).expand(nz, nc).contiguous()
+    area_cell = torch.full((nc,), 1.0e10, device=dev)
+
+    temp_1d = torch.clamp(300.0 - 6.5e-3 * z_c[:, 0], min=200.0)
+    pres_1d = 101325.0 * torch.pow(temp_1d / 300.0, 9.81 / (287.04 * 6.5e-3))
+    rho_1d = pres_1d / (287.04 * temp_1d)
+    exner_1d = torch.pow(pres_1d / 100000.0, 287.04 / 1004.64)
+    thm_1d = temp_1d / exner_1d
+
+    is_storm = (torch.arange(nc, device=dev) % 2 == 0).to(torch.float32)
+    z_km = z_c[:, 0] * 1.0e-3
+    rho_h = rho_1d.view(nz, 1).expand(nz, nc).contiguous()
+    thm_h = thm_1d.view(nz, 1).expand(nz, nc).contiguous()
+    qv_h = (8.0e-3 * torch.exp(-z_km / 3.0)).view(nz, 1) * (0.2 + 0.8 * is_storm.view(1, nc))
+    qc_h = (2.0e-3 * torch.exp(-((z_km - 6.5) / 1.8) ** 2)).view(nz, 1) * is_storm.view(1, nc)
+    qi_h = (1.0e-3 * torch.exp(-((z_km - 9.5) / 2.2) ** 2)).view(nz, 1) * is_storm.view(1, nc)
+    qg_h = (4.5e-3 * torch.exp(-((z_km - 7.5) / 2.5) ** 2)).view(nz, 1) * is_storm.view(1, nc)
+    qs_h = (2.0e-3 * torch.exp(-((z_km - 8.5) / 2.2) ** 2)).view(nz, 1) * is_storm.view(1, nc)
+    qr_h = (2.0e-3 * torch.exp(-((z_km - 2.5) / 1.5) ** 2)).view(nz, 1) * is_storm.view(1, nc)
+    qp_h = qr_h + qs_h + qg_h
+
+    rain_3d = (3.0e-4 * is_storm).view(nc, 1, 1).expand(nc, 1, 4).contiguous()
+    snow_3d = torch.zeros_like(rain_3d)
+    buoy_sfc = 0.04 * is_storm
+    t_idx = torch.arange(0, n_t, device=dev, dtype=torch.int64)
+    s_idx = torch.arange(n_t, nc, device=dev, dtype=torch.int64)
+
+    core_x = torch.zeros((1, 1, 1, nx_full), device=dev)
+    core_x[0, 0, 0, 3:5] = 1.0
+    z_w_km = torch.arange(nz + 1, device=dev, dtype=torch.float32) * (dz_val * 1.0e-3)
+    w_t = 12.0 * torch.exp(-((z_w_km - 7.0) / 3.0) ** 2).view(nz + 1, 1, 1, 1) * is_storm[t_idx].view(1, n_t, 1, 1) * core_x
+
+    teacher_crm = CRMState(
+        rho_d=rho_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        u=torch.zeros((nz, n_t, ny_full, nx_full), device=dev),
+        v=torch.zeros((nz, n_t, ny_full, nx_full), device=dev),
+        w=w_t.contiguous(),
+        theta_m=thm_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_n=(qv_h[:, t_idx] + qc_h[:, t_idx] + qi_h[:, t_idx]).view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_p=qp_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_v=qv_h[:, t_idx].view(nz, n_t, 1, 1).expand(nz, n_t, ny_full, nx_full).contiguous(),
+        q_c=(qc_h[:, t_idx].view(nz, n_t, 1, 1) * core_x).contiguous(),
+        q_i=(qi_h[:, t_idx].view(nz, n_t, 1, 1) * core_x).contiguous(),
+        qke=torch.full((nz, n_t, ny_full, nx_full), 0.1, device=dev),
+        dx=dx, dy=dx,
+        q_r=(qr_h[:, t_idx].view(nz, n_t, 1, 1) * core_x).contiguous(),
+        q_s=(qs_h[:, t_idx].view(nz, n_t, 1, 1) * core_x).contiguous(),
+        q_g=(qg_h[:, t_idx].view(nz, n_t, 1, 1) * core_x).contiguous(),
+    )
+
+    ld = init_lightning_self_distill_state(device=dev)
+    ex_st = None
+    fake_model = type("_FakeModel", (), {"lightning_distill": ld, "crm_distill": None, "rad_distill": None})()
+    saw_warmup = False
+    saw_active = False
+
+    for step_i in range(25):
+        _, ex_st = step_ossp_distilled_lightning(
+            lightning_scheme="explicit_bulk",
+            explicit_state=ex_st,
+            distill_state=ld,
+            teacher_crm=teacher_crm,
+            t_idx=t_idx, s_idx=s_idx,
+            rho_host=rho_h, theta_m_host=thm_h, q_v_host=qv_h,
+            q_c_host=qc_h, q_i_host=qi_h, q_p_host=qp_h,
+            z_c_host=z_c, dz_c_host=dz_c, area_cell=area_cell,
+            rain_3d=rain_3d, snow_3d=snow_3d, buoy_sfc=buoy_sfc,
+            ny_out=1, nx_out=4, dx_crm=dx, dt=120.0, has_pool=True,
+        )
+        assert abs(ld.teacher_frac_last - (n_t / nc)) < 1.0e-6
+        if step_i == 4:
+            s_full_wup = _format_ossp_ml_status(fake_model, {}, compact=False)
+            s_cmp_wup = _format_ossp_ml_status(fake_model, {}, compact=True)
+            assert "Lgt=WARMUP(tf=33.3%" in s_full_wup
+            assert "Lgt:WUP(" in s_cmp_wup
+            saw_warmup = True
+
+    s_full_act = _format_ossp_ml_status(fake_model, {}, compact=False)
+    s_cmp_act = _format_ossp_ml_status(fake_model, {}, compact=True)
+    assert ld.grad_updates >= 20
+    assert math.isfinite(ld.ema_loss) and ld.ema_loss > 0.0
+    assert math.isfinite(ld.ema_val_corr) and ld.ema_val_corr > 0.1
+    assert "Lgt=ACTIVE(tf=33.3%" in s_full_act and f"r={ld.ema_val_corr:.2f}" in s_full_act
+    assert "Lgt:ON(33.3%)" in s_cmp_act
+    saw_active = True
+    assert saw_warmup and saw_active
+    print(f"  [PASS] Lightning telemetry transition on {dev}: {s_full_act.strip()}")
+
+
 def main() -> None:
     print("Running SCALE-LT Explicit Bulk Lightning verification tests...")
     for dev in _devices():
@@ -491,6 +594,7 @@ def main() -> None:
         test_coupled_explicit_bulk_integration(dev)
         test_ossp_distilled_explicit_lightning(dev)
         test_ossp_lightning_host_moment_matching(dev)
+        test_ossp_lightning_telemetry_warmup_transition(dev)
     test_cpu_vs_gpu_parity()
     print("ALL EXPLICIT BULK LIGHTNING TESTS PASSED!")
 

@@ -395,6 +395,52 @@ def compute_optimal_chunks(
     }
 
 
+def resolve_runtime_chunks(
+    cfg: Any,
+    device: torch.device | str | None = None,
+    hw: HardwareProfile | None = None,
+) -> dict[str, Any]:
+    """Auto-fill (`<= 0`) and safely clamp `cfg.crm_col_chunk` and `cfg.rad_col_chunk` for `device`."""
+    dev = torch.device(device) if device is not None else None
+    if hw is None:
+        hw = detect_hardware_profile(dev)
+    if dev is not None and dev.type == "cpu" and hw.backend != "cpu":
+        hw_eff = HardwareProfile(
+            chip_name=hw.chip_name,
+            backend="cpu",
+            gpu_cores=0,
+            perf_cores=hw.perf_cores,
+            total_cores=hw.total_cores,
+            total_ram_gb=hw.total_ram_gb,
+            device_mem_gb=round(hw.total_ram_gb * 0.70, 1),
+        )
+    else:
+        hw_eff = hw
+
+    opt = compute_optimal_chunks(
+        int(cfg.glevel),
+        int(cfg.nz),
+        int(cfg.crm_nx),
+        int(cfg.crm_ny),
+        hw=hw_eff,
+        ocean_glevel=int(getattr(cfg, "ocean_glevel", 0)),
+        ocean_nz=int(getattr(cfg, "ocean_nz", 0)),
+        ocean_mode=str(getattr(cfg, "ocean_mode", "ekman_sw")),
+        crm_sfc_tiles=int(getattr(cfg, "crm_sfc_tiles", 8)),
+    )
+    if int(cfg.crm_col_chunk) <= 0:
+        cfg.crm_col_chunk = int(opt["crm_col_chunk"])
+    elif (not opt["crm_single_pass"]) or hw_eff.backend == "mps":
+        cfg.crm_col_chunk = min(int(cfg.crm_col_chunk), int(opt["crm_col_chunk"]))
+
+    if int(cfg.rad_col_chunk) <= 0:
+        cfg.rad_col_chunk = int(opt["rad_col_chunk"])
+    elif (not opt["rad_single_pass"]) or hw_eff.backend == "mps":
+        cfg.rad_col_chunk = min(int(cfg.rad_col_chunk), int(opt["rad_col_chunk"]))
+
+    return opt
+
+
 def clear_ogcm_transient_workspaces(
     device: torch.device | str | None = None,
     *,

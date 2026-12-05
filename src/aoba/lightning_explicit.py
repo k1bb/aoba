@@ -786,15 +786,36 @@ class LightningSelfDistillState:
     # Teacher slot tracking for clean neutral charge reset on cell rotation
     slot_cell_ids: torch.Tensor | None = None    # [n_t] int64
     slot_dwell_age: torch.Tensor | None = None   # [n_t] int32
-    # Online running diagnostics (CPU scalars, updated without mid-step GPU sync)
+    # Online running diagnostics (CPU scalars synced only on log/checkpoint, never mid-step)
     steps_seen: int = 0
     grad_updates: int = 0
+    warmup_steps: int = 20
+    teacher_frac_last: float = 1.0
     ema_loss: float = 0.0
     ema_val_corr: float = 0.0
     ema_teacher_flash_mean: float = 0.0
-    # Zero-sync GPU scalar EMAs for exact Jensen-inequality moment matching (E[student] == E[teacher])
+    # Zero-sync GPU scalar EMAs for exact Jensen-inequality moment matching & live telemetry
     ema_tea_fl_gpu: torch.Tensor | None = None
     ema_stu_fl_gpu: torch.Tensor | None = None
+    ema_loss_gpu: torch.Tensor | None = None
+    ema_loss_valid_gpu: torch.Tensor | None = None
+    ema_val_corr_gpu: torch.Tensor | None = None
+    ema_val_corr_valid_gpu: torch.Tensor | None = None
+
+    def sync_cpu_metrics(self) -> None:
+        """Pull GPU scalar EMAs into CPU diagnostics only at log/checkpoint boundaries."""
+        if (
+            self.ema_loss_gpu is not None
+            and self.ema_loss_valid_gpu is not None
+            and float(self.ema_loss_valid_gpu.detach().cpu().item()) > 0.5
+        ):
+            self.ema_loss = float(self.ema_loss_gpu.detach().cpu().item())
+        if (
+            self.ema_val_corr_gpu is not None
+            and self.ema_val_corr_valid_gpu is not None
+            and float(self.ema_val_corr_valid_gpu.detach().cpu().item()) > 0.5
+        ):
+            self.ema_val_corr = float(self.ema_val_corr_gpu.detach().cpu().item())
 
 
 def init_lightning_self_distill_state(
@@ -830,6 +851,10 @@ def init_lightning_self_distill_state(
         act_ccd=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
         ema_tea_fl_gpu=torch.zeros((), device=dev, dtype=torch.float32),
         ema_stu_fl_gpu=torch.zeros((), device=dev, dtype=torch.float32),
+        ema_loss_gpu=torch.zeros((), device=dev, dtype=torch.float32),
+        ema_loss_valid_gpu=torch.zeros((), device=dev, dtype=torch.float32),
+        ema_val_corr_gpu=torch.zeros((), device=dev, dtype=torch.float32),
+        ema_val_corr_valid_gpu=torch.zeros((), device=dev, dtype=torch.float32),
     )
 
 
@@ -1169,6 +1194,43 @@ def step_ossp_distilled_lightning(
     _ring_push(distill_state.act_valid, ptr_act0, sz_act0, top_valid)
     _ring_push(distill_state.act_ccd, ptr_act0, sz_act0, top_ccd)
 
+    distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
+    if distill_state.ema_loss_gpu is None or distill_state.ema_loss_valid_gpu is None:
+        distill_state.ema_loss_gpu = torch.zeros((), device=dev, dtype=torch.float32)
+        distill_state.ema_loss_valid_gpu = torch.zeros((), device=dev, dtype=torch.float32)
+    if distill_state.ema_val_corr_gpu is None or distill_state.ema_val_corr_valid_gpu is None:
+        distill_state.ema_val_corr_gpu = torch.zeros((), device=dev, dtype=torch.float32)
+        distill_state.ema_val_corr_valid_gpu = torch.zeros((), device=dev, dtype=torch.float32)
+
+    # Pre-update shadow validation correlation (teacher vs. current student on mature teacher cells;
+    # pure float32, zero mid-step CPU-GPU sync, safe on both NVIDIA CUDA and Apple Silicon MPS).
+    if distill_state.grad_updates >= 1:
+        with torch.no_grad():
+            distill_state.net.eval()
+            out_t_val = distill_state.net(x_t)
+            stu_val_t = (
+                conv_gate_t
+                * torch.sigmoid(out_t_val[:, 0])
+                * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_val[:, 1]), max=9.0)))
+            )
+            yt = torch.log1p(torch.clamp(fl_t, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
+            ys = torch.log1p(torch.clamp(stu_val_t, min=0.0) / LIGHTNING_FLASH_LOG_SCALE).to(torch.float32)
+            w_m = mature_f.to(torch.float32)
+            w_tot = w_m.sum()
+            w_sum = torch.clamp(w_tot, min=1.0)
+            mt = (w_m * yt).sum() / w_sum
+            ms = (w_m * ys).sum() / w_sum
+            dt_v = yt - mt
+            ds_v = ys - ms
+            cov = (w_m * dt_v * ds_v).sum()
+            vt = (w_m * dt_v * dt_v).sum()
+            vs = (w_m * ds_v * ds_v).sum()
+            has_var = ((w_tot >= 4.0) & (vt > 1.0e-10) & (vs > 1.0e-10)).to(torch.float32)
+            r_cur = torch.clamp(cov / torch.sqrt(torch.clamp(vt * vs, min=1.0e-20)), -1.0, 1.0)
+            alpha_r = torch.where(distill_state.ema_val_corr_valid_gpu < 0.5, has_var, 0.05 * has_var)
+            distill_state.ema_val_corr_gpu.mul_(1.0 - alpha_r).add_(alpha_r * r_cur)
+            distill_state.ema_val_corr_valid_gpu.copy_(torch.maximum(distill_state.ema_val_corr_valid_gpu, has_var))
+
     # 5. Online Hurdle MLP training (2 grad steps during initial fill, 1 step during ramp-up,
     #    1 step every 4th step in steady state; 100% teacher data still pushed every step!)
     if distill_state.all_size >= 32:
@@ -1242,10 +1304,16 @@ def step_ossp_distilled_lightning(
                         ])
                     if use_cg_lt:
                         g_key = ("lt_ml_train", id(distill_state.net), b_all, b_act if has_act_batch else 0)
-                        run_cuda_graph_train_step(g_key, step_in, _one_lt_grad_step, warmup_calls=3)
+                        loss_out = run_cuda_graph_train_step(g_key, step_in, _one_lt_grad_step, warmup_calls=3)
                     else:
-                        _one_lt_grad_step(step_in)
+                        loss_out = _one_lt_grad_step(step_in)
                     distill_state.grad_updates += 1
+                    loss_val = loss_out[0].detach().to(torch.float32)
+                    is_fin = torch.isfinite(loss_val).to(torch.float32)
+                    loss_safe = torch.where(is_fin > 0.5, loss_val, torch.zeros_like(loss_val))
+                    alpha_l = torch.where(distill_state.ema_loss_valid_gpu < 0.5, is_fin, 0.05 * is_fin)
+                    distill_state.ema_loss_gpu.mul_(1.0 - alpha_l).add_(alpha_l * loss_safe)
+                    distill_state.ema_loss_valid_gpu.copy_(torch.maximum(distill_state.ema_loss_valid_gpu, is_fin))
 
     # 6. Predict student cells via Hurdle MLP (with physical zero-cloud gate & subgrid precip weighting)
     flash_tot_sub = torch.zeros((nc, ny_out, nx_out), device=dev, dtype=dtype)

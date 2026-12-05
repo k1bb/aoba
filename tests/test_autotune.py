@@ -44,6 +44,7 @@ from aoba.runtime import (
     compute_optimal_chunks,
     maybe_cuda_compile,
     maybe_reclaim_device_cache,
+    resolve_runtime_chunks,
 )
 
 
@@ -305,6 +306,40 @@ def test_ossp_never_selects_fp16_on_mps_or_legacy_cache() -> None:
         assert flags_cuda["ossp_amp_dtype"] in ("bf16", "fp32")
 
 
+def test_resolve_runtime_chunks_autofills_and_clamps_cross_hardware() -> None:
+    """Verify `crm_col_chunk=0` auto-scales across NVIDIA CUDA & Apple MPS while respecting tight caps."""
+    from aoba.coupled_model import AOBAConfig, init_aoba_model
+
+    assert AOBAConfig().crm_col_chunk == 0
+
+    mps_m1 = HardwareProfile("Apple M1 Max", "mps", 32, 8, 10, 32.0, 25.0)
+    mps_m4 = HardwareProfile("Apple M4 Pro", "mps", 16, 8, 12, 48.0, 37.4)
+    cuda_a100 = HardwareProfile("NVIDIA A100-SXM4-40GB", "cuda", 108, 16, 32, 256.0, 39.5)
+    cuda_h100 = HardwareProfile("NVIDIA H100-80GB", "cuda", 132, 16, 32, 512.0, 80.0)
+
+    for hw, lo_crm in ((mps_m1, 1024), (mps_m4, 8192), (cuda_a100, 16384), (cuda_h100, 40960)):
+        cfg = AOBAConfig(glevel=6, nz=64, crm_nx=32, crm_ny=1, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d")
+        opt = resolve_runtime_chunks(cfg, hw=hw)
+        assert cfg.crm_col_chunk == opt["crm_col_chunk"] >= lo_crm
+        assert cfg.rad_col_chunk > 0
+
+    # Explicit huge cap must still clamp downward on tight Apple Silicon MPS (25 GB M1 Max)
+    cfg_clamp = AOBAConfig(
+        glevel=6, nz=64, crm_nx=32, crm_ny=1, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d",
+        crm_col_chunk=49152, rad_col_chunk=65536,
+    )
+    opt_m1 = resolve_runtime_chunks(cfg_clamp, hw=mps_m1)
+    assert cfg_clamp.crm_col_chunk == opt_m1["crm_col_chunk"] <= 4096
+    assert cfg_clamp.rad_col_chunk == opt_m1["rad_col_chunk"] <= 32768
+
+    # Direct Python API `init_aoba_model` must also resolve `crm_col_chunk=0` automatically
+    cfg_init = AOBAConfig(
+        glevel=1, nz=8, crm_nx=2, crm_ny=1, ocean_glevel=0, ocean_nz=8, crm_sfc_tiles=0, use_earth2014=False,
+    )
+    model = init_aoba_model(cfg_init, device="cpu")
+    assert model.cfg.crm_col_chunk > 0
+
+
 def run_all_tests() -> None:
     """Execute all autotune & async Zarr verification tests in isolated temp caches."""
     tests = [
@@ -327,6 +362,7 @@ def run_all_tests() -> None:
         ),
         ("test_run_autotune_end_to_end_and_setup_cli", lambda _tmp: test_run_autotune_end_to_end_and_setup_cli()),
         ("test_ossp_never_selects_fp16_on_mps_or_legacy_cache", lambda _tmp: test_ossp_never_selects_fp16_on_mps_or_legacy_cache()),
+        ("test_resolve_runtime_chunks_autofills_and_clamps_cross_hardware", lambda _tmp: test_resolve_runtime_chunks_autofills_and_clamps_cross_hardware()),
     ]
     prev_cache = os.environ.get("AOBA_CACHE_DIR")
     prev_disable = os.environ.get("AOBA_DISABLE_AUTOTUNE")

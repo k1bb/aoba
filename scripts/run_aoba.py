@@ -63,6 +63,7 @@ from aoba.runtime import (
     compute_optimal_chunks,
     get_device,
     get_output_dir,
+    resolve_runtime_chunks,
     synchronize_device,
 )
 from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, ensure_ogcm_grid_state, get_ogcm_cell_winds, normalize_ocean_grid_mode
@@ -402,6 +403,8 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         for line in bad:
             print(line, flush=True)
         sys.exit(2)
+    if getattr(model, "lightning_distill", None) is not None and hasattr(model.lightning_distill, "sync_cpu_metrics"):
+        model.lightning_distill.sync_cpu_metrics()
     payload = {
         "aoba_version": __version__,
         "provenance": get_aoba_provenance(),
@@ -464,6 +467,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 ),
                 "steps_seen": int(model.lightning_distill.steps_seen),
                 "grad_updates": int(model.lightning_distill.grad_updates),
+                "teacher_frac_last": float(getattr(model.lightning_distill, "teacher_frac_last", 1.0)),
                 "ema_loss": float(model.lightning_distill.ema_loss),
                 "ema_val_corr": float(model.lightning_distill.ema_val_corr),
                 "ema_tea_fl": (
@@ -670,8 +674,10 @@ def _save_ossp_weights_snapshot(
     cd = getattr(model, "crm_distill", None)
     rd = getattr(model, "rad_distill", None)
     ld = getattr(model, "lightning_distill", None)
-    if cd is None and rd is None and ld is None:
+    if ld is None and cd is None and rd is None:
         return
+    if ld is not None and hasattr(ld, "sync_cpu_metrics"):
+        ld.sync_cpu_metrics()
     payload: dict[str, Any] = {
         "sim_year": int(sim_year),
         "mon_num": int(mon_num),
@@ -719,6 +725,7 @@ def _save_ossp_weights_snapshot(
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
+                "teacher_frac_last": float(getattr(ld, "teacher_frac_last", 1.0)),
                 "ema_loss": float(ld.ema_loss),
                 "ema_val_corr": float(ld.ema_val_corr),
                 "ema_tea_fl": (
@@ -1641,8 +1648,19 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     setattr(model.lightning_distill, _lk, _lv.to(device=device))
             model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
             model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
-            model.lightning_distill.ema_loss = float(ck_ld.get("ema_loss", 0.0))
-            model.lightning_distill.ema_val_corr = float(ck_ld.get("ema_val_corr", 0.0))
+            model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
+            restored_loss = float(ck_ld.get("ema_loss", 0.0))
+            restored_corr = float(ck_ld.get("ema_val_corr", 0.0))
+            model.lightning_distill.ema_loss = restored_loss
+            model.lightning_distill.ema_val_corr = restored_corr
+            if getattr(model.lightning_distill, "ema_loss_gpu", None) is not None and restored_loss != 0.0:
+                model.lightning_distill.ema_loss_gpu.fill_(restored_loss)
+                if getattr(model.lightning_distill, "ema_loss_valid_gpu", None) is not None:
+                    model.lightning_distill.ema_loss_valid_gpu.fill_(1.0)
+            if getattr(model.lightning_distill, "ema_val_corr_gpu", None) is not None and restored_corr != 0.0:
+                model.lightning_distill.ema_val_corr_gpu.fill_(restored_corr)
+                if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
+                    model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
             if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
                 model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
             if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
@@ -2603,15 +2621,17 @@ def _format_ossp_ml_status(
             )
 
     if ld is not None:
-        steps = int(getattr(ld, "steps_seen", 0))
-        wup = int(getattr(ld, "warmup_steps", 1))
+        if hasattr(ld, "sync_cpu_metrics"):
+            ld.sync_cpu_metrics()
+        wup = int(getattr(ld, "warmup_steps", 20))
         tf = float(getattr(ld, "teacher_frac_last", 1.0))
         grad = int(getattr(ld, "grad_updates", 0))
         corr = float(getattr(ld, "ema_val_corr", float("nan")))
+        is_active = grad >= wup and tf < 0.99
         if compact:
-            parts.append("Lgt:ON" if (steps >= wup and tf < 0.99) else "Lgt:WUP")
+            parts.append(f"Lgt:ON({100.0 * tf:.1f}%)" if is_active else f"Lgt:WUP({grad}/{wup})")
         else:
-            mode = "ACTIVE" if (steps >= wup and tf < 0.99) else "WARMUP"
+            mode = "ACTIVE" if is_active else "WARMUP"
             corr_s = f", r={corr:.2f}" if math.isfinite(corr) else ""
             parts.append(f"Lgt={mode}(tf={100.0 * tf:.1f}%, grad={grad}{corr_s})")
 
@@ -3392,20 +3412,7 @@ def main() -> None:
         if (dev.type == "mps" or (dev.type == "cuda" and float(hw.device_mem_gb) <= 48.0))
         else dev
     )
-    opt = compute_optimal_chunks(
-        cfg.glevel, cfg.nz, cfg.crm_nx, cfg.crm_ny, hw=hw,
-        ocean_glevel=cfg.ocean_glevel, ocean_nz=cfg.ocean_nz,
-        ocean_mode=cfg.ocean_mode, crm_sfc_tiles=cfg.crm_sfc_tiles,
-    )
-    # Auto-fill <= 0 chunks and clamp downward on tight VRAM or MPS watchdog limits
-    if cfg.crm_col_chunk <= 0:
-        cfg.crm_col_chunk = int(opt["crm_col_chunk"])
-    elif (not opt["crm_single_pass"]) or hw.backend == "mps":
-        cfg.crm_col_chunk = min(cfg.crm_col_chunk, int(opt["crm_col_chunk"]))
-    if cfg.rad_col_chunk <= 0:
-        cfg.rad_col_chunk = int(opt["rad_col_chunk"])
-    elif (not opt["rad_single_pass"]) or hw.backend == "mps":
-        cfg.rad_col_chunk = min(cfg.rad_col_chunk, int(opt["rad_col_chunk"]))
+    opt = resolve_runtime_chunks(cfg, device=dev, hw=hw)
 
     out_root = Path(out_dir_str).expanduser() if out_dir_str else get_output_dir(f"glevel{cfg.glevel}_{years}yr")
     out_root.mkdir(parents=True, exist_ok=True)

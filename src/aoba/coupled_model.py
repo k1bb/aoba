@@ -67,6 +67,7 @@ from aoba.runtime import (
     get_cuda_aux_stream,
     maybe_cuda_compile,
     maybe_reclaim_device_cache,
+    resolve_runtime_chunks,
     run_cuda_graph_cached,
 )
 from aoba.scvt_ac_grid import (
@@ -208,7 +209,7 @@ class AOBAConfig:
     n_host_dyn_substeps: int = 1             # Minimum host RK3-HEVI substeps per dt_host (auto-increased if CFL requires)
     n_crm_dyn_substeps: int = 12             # Embedded 2D CRM RK3-HEVI substeps per dt_host (12 x 60 s = 720 s; auto-substepped by CFL)
     rad_stride: int = 5                      # Radiation evaluation stride (steps; 5 x 720 s = 3600 s = 1 hr)
-    crm_col_chunk: int = 512                 # Column batch chunk size for CRM evaluation (auto-chunks per GPU memory)
+    crm_col_chunk: int = 0                   # Column batch chunk size for CRM evaluation (<=0: auto-size per device VRAM)
     rad_col_chunk: int = 32768               # Subcolumn chunk size for ICA radiative transfer (caps MPS peak buffer)
     co2_ppmv: float = 284.3                  # Well-mixed atmospheric CO2 [ppmv] (default CMIP6 1850 piControl)
     co2_mode: str = "constant"               # "constant", "scenario", or "csv"
@@ -1335,6 +1336,7 @@ def init_aoba_model(
         cfg = resolve_planet_preset_config(cfg)
     apply_planet_constants(cfg.planet_preset)
     dev = torch.device(device)
+    resolve_runtime_chunks(cfg, device=dev)
 
     mesh = build_scvt_mesh(
         glevel=cfg.glevel,
@@ -4629,7 +4631,7 @@ def step_aoba_model(
             else None
         )
 
-        chunk = max(cfg.crm_col_chunk, 1)
+        chunk = int(cfg.crm_col_chunk) if int(cfg.crm_col_chunk) > 0 else max(int(nc), 1)
         use_distill = bool(cfg.enable_crm_self_distill)
         if use_distill and model.crm_distill is None:
             from aoba.crm_self_distill import init_crm_self_distill_state
