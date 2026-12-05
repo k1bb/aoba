@@ -1508,6 +1508,9 @@ class RunManager:
 
             env = os.environ.copy()
             env["PYTHONPATH"] = str(_SRC_DIR)
+            if sys.platform == "darwin":
+                env.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
+                env.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
             log_file = open(log_path, "a", encoding="utf-8")
             self.proc = subprocess.Popen(
                 cmd,
@@ -8537,6 +8540,9 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                         else:
                             env = os.environ.copy()
                             env["PYTHONPATH"] = str(_SRC_DIR)
+                            if sys.platform == "darwin":
+                                env.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
+                                env.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
                             log_path = pi_dir / "run.log"
                             lf = open(log_path, "a", encoding="utf-8")
                             rm.proc = subprocess.Popen([sys.executable, "-u", "-c", chain_code], cwd=str(_REPO_ROOT), stdout=lf, stderr=subprocess.STDOUT, env=env)

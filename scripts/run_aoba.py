@@ -16,6 +16,13 @@ import sys
 import time
 from typing import Any
 
+if sys.platform == "darwin":
+    # PyTorch MPS defaults (HIGH=1.4, LOW=1.0) let driver_allocated_memory() exceed
+    # Metal's recommendedMaxWorkingSetSize (e.g. 25.0 GB on 32 GB M1 Max), causing silent
+    # Apple7 Metal buffer zeroing/corruption. Cap below 1.0 before MPS allocator init.
+    os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
+    os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)

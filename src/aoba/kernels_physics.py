@@ -10506,10 +10506,11 @@ def run_scvt_fct_advect_metal(
         nb_idx = torch.where(valid_nb, raw_nb, cell_id.expand_as(raw_nb)).to(torch.int32).contiguous()
         mc["nb_idx"] = nb_idx
 
-    key = (dev.type, resolve_device_index(dev), B, nz, nc)
+    key = (dev.type, resolve_device_index(dev), nz, nc)
     ws = _SCVT_FCT_WS_CACHE.get(key)
-    if ws is None:
+    if ws is None or int(ws.get("max_B", 0)) < B:
         ws = {
+            "max_B": B,
             "td_p": torch.empty((nz, nc, 4), device=dev, dtype=torch.float32),
             "az": torch.empty((B, nz + 1, nc), device=dev, dtype=torch.float32),
             "q_td": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
@@ -10517,6 +10518,10 @@ def run_scvt_fct_advect_metal(
             "r_minus": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
         }
         _cache_put(_SCVT_FCT_WS_CACHE, key, ws)
+    az_w = ws["az"][:B]
+    q_td_w = ws["q_td"][:B]
+    r_plus_w = ws["r_plus"][:B]
+    r_minus_w = ws["r_minus"][:B]
 
     q_c = q_batch.contiguous()
     mo_c = mass_old.contiguous()
@@ -10541,17 +10546,17 @@ def run_scvt_fct_advect_metal(
     td_kernel = lib.scvt_fct_cell_td if nz <= 64 else lib.scvt_fct_cell_td_128
     td_kernel(
         mc["eoc"], nb_idx, mc["div_w"], q_c, mo_c, ws["td_p"], uh_c, om_c,
-        ws["q_td"], ws["az"], u_dim, dt_f,
+        q_td_w, az_w, u_dim, dt_f,
         threads=t_td, group_size=gs_td,
     )
     lib.scvt_fct_bounds_ratios(
-        mc["eoc"], nb_idx, mc["div_w"], q_c, ws["q_td"], mn_c, uh_c, ws["az"],
-        ws["r_plus"], ws["r_minus"], u_dim, dt_f,
+        mc["eoc"], nb_idx, mc["div_w"], q_c, q_td_w, mn_c, uh_c, az_w,
+        r_plus_w, r_minus_w, u_dim, dt_f,
         threads=t_br, group_size=gs_br,
     )
     lib.scvt_fct_limit_apply(
-        mc["eoc"], nb_idx, mc["div_w"], q_c, ws["q_td"], mn_c,
-        uh_c, ws["az"], ws["r_plus"], ws["r_minus"], q_out, u_dim, dt_f,
+        mc["eoc"], nb_idx, mc["div_w"], q_c, q_td_w, mn_c,
+        uh_c, az_w, r_plus_w, r_minus_w, q_out, u_dim, dt_f,
         threads=t_la, group_size=gs_la,
     )
     return q_out
@@ -11277,7 +11282,7 @@ def run_ocean_bgc_column_metal(
     return (
         no3_io, phy_io, phy_c_io, zoo_io, dn_io, dc_io, dic_io, alk_io, fe_io,
         no3_c, dic_c, alk_c, fe_c,
-        diag_3d[0], diag_3d[1], diag_3d[2],
+        diag_3d[0].clone(), diag_3d[1].clone(), diag_3d[2].clone(),
         diag_2d[0], diag_2d[1], diag_2d[2], diag_2d[3], diag_2d[4],
         o2_io if has_o2 else None,
         o2_c if has_o2 else None,

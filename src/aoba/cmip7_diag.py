@@ -822,24 +822,35 @@ class CMIP7MonthlyAccumulator:
             include_plev19=self.include_plev19,
             include_ocean_3d=self.include_ocean_3d,
         )
+        if not fields:
+            self.sample_count += 1
+            return
+        src_dev = next(iter(fields.values())).device
+        acc_dev = torch.device("cpu") if src_dev.type == "mps" else src_dev
         if self.sample_count == 0:
-            self.sums = {
-                k: (torch.nan_to_num(v, nan=0.0) * masks[k] if k in masks else v.clone())
-                for k, v in fields.items()
+            self.sums = {}
+            for k, v in fields.items():
+                if k in masks:
+                    self.sums[k] = (torch.nan_to_num(v, nan=0.0) * masks[k]).detach().to(acc_dev)
+                else:
+                    self.sums[k] = v.detach().to(acc_dev) if acc_dev != v.device else v.detach().clone()
+            self.counts = {
+                k: (m.detach().to(acc_dev) if acc_dev != m.device else m.detach().clone())
+                for k, m in masks.items()
             }
-            self.counts = {k: m.clone() for k, m in masks.items()}
         else:
             for k, v in fields.items():
-                v_clean = torch.nan_to_num(v, nan=0.0) * masks[k] if k in masks else v
+                v_clean = (torch.nan_to_num(v, nan=0.0) * masks[k] if k in masks else v).detach().to(acc_dev)
                 if k in self.sums:
                     self.sums[k] += v_clean
                 else:
-                    self.sums[k] = v_clean.clone()
+                    self.sums[k] = v_clean.clone() if acc_dev == v.device else v_clean
             for k, m in masks.items():
+                m_acc = m.detach().to(acc_dev)
                 if k in self.counts:
-                    self.counts[k] += m
+                    self.counts[k] += m_acc
                 else:
-                    self.counts[k] = m.clone()
+                    self.counts[k] = m_acc.clone() if acc_dev == m.device else m_acc
         self.sample_count += 1
 
     def to_xarray(self, model: "AOBAState", *, reset_shadow_maps: bool = False) -> xr.Dataset:
@@ -991,8 +1002,9 @@ class CMIP7MonthlyAccumulator:
         }
 
     def load_state_dict(self, state: dict[str, Any], device: torch.device) -> None:
-        self.sums = {k: v.to(device=device) for k, v in (state.get("sums") or {}).items()}
-        self.counts = {k: v.to(device=device) for k, v in (state.get("counts") or {}).items()}
+        acc_dev = torch.device("cpu") if device.type == "mps" else device
+        self.sums = {k: v.to(device=acc_dev) for k, v in (state.get("sums") or {}).items()}
+        self.counts = {k: v.to(device=acc_dev) for k, v in (state.get("counts") or {}).items()}
         self.sample_count = int(state.get("sample_count", 0))
         self.day_tas_max = state["day_tas_max"].to(device=device) if state.get("day_tas_max") is not None else None
         self.day_tas_min = state["day_tas_min"].to(device=device) if state.get("day_tas_min") is not None else None

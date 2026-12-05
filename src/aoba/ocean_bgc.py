@@ -1134,10 +1134,10 @@ def step_ocean_bgc_flexpft(
             else:
                 bgc_batch = min(nt, 2)
         elif dev.type == "mps":
-            _mps_gb = float(torch.mps.recommended_max_working_set_size()) / 1.0e9 if hasattr(torch.mps, "recommended_max_working_set_size") else 0.0
+            _mps_gb = float(torch.mps.recommended_max_memory()) / (1024.0 ** 3) if hasattr(torch.mps, "recommended_max_memory") else 0.0
             if _nzo_nc <= 3_500_000 and _mps_gb >= 20.0:
                 bgc_batch = nt
-            elif _mps_gb >= 16.0 or _nzo_nc <= 3_500_000:
+            elif _mps_gb >= 32.0 or _nzo_nc <= 3_500_000:
                 bgc_batch = min(nt, 5)
             else:
                 bgc_batch = min(nt, 2)
@@ -1200,17 +1200,20 @@ def step_ocean_bgc_flexpft(
         qt, ct = dispatch_ogcm_multi_vdiff_metal(
             q=qt, q_comp=ct, c_dif=c_dif, h_eff=h_eff, wet_cf=wet_cf, clamp_nonneg_mask=clamp_mask
         )
-        bgc.no3, bgc.no3_comp = qt[0], ct[0]
-        bgc.phy = qt[1]
-        bgc.phy_c = qt[2]
-        bgc.zoo = qt[3]
-        bgc.det_n = qt[4]
-        bgc.det_c = qt[5]
-        bgc.dic, bgc.dic_comp = qt[6], ct[6]
-        bgc.alk, bgc.alk_comp = qt[7], ct[7]
+        # Clone individual tracers/comps out of batched (nt, nzo, nc) storages so the
+        # unused slices (6 zero comp slices, plus 400 MB buffer duplicates) are freed immediately.
+        bgc.no3, bgc.no3_comp = qt[0].clone(), ct[0].clone()
+        bgc.phy = qt[1].clone()
+        bgc.phy_c = qt[2].clone()
+        bgc.zoo = qt[3].clone()
+        bgc.det_n = qt[4].clone()
+        bgc.det_c = qt[5].clone()
+        bgc.dic, bgc.dic_comp = qt[6].clone(), ct[6].clone()
+        bgc.alk, bgc.alk_comp = qt[7].clone(), ct[7].clone()
         bgc.fe, bgc.fe_comp = torch.clamp(qt[8], min=0.01) * wet_cf, ct[8] * wet_cf
         if use_o2:
-            bgc.o2, bgc.o2_comp = qt[9], ct[9]
+            bgc.o2, bgc.o2_comp = qt[9].clone(), ct[9].clone()
+        del qt, ct
     else:
         if a_t is None or b_t is None or d_t is None:
             z_row_1 = torch.zeros((1, nc), device=dev, dtype=dtype)
@@ -1232,17 +1235,18 @@ def step_ocean_bgc_flexpft(
         dq_cons = ((torch.cat([f_imp, z_row], dim=1) - torch.cat([z_row, f_imp], dim=1)) / h_eff_b) * wet_cf.unsqueeze(0)
 
         qt_k, ct_k = _kahan_add(qt, dq_cons, ct)
-        bgc.no3, bgc.no3_comp = qt_k[0], ct_k[0]
+        bgc.no3, bgc.no3_comp = qt_k[0].clone(), ct_k[0].clone()
         bgc.phy = torch.clamp(qt[1] + dq_cons[1], min=0.0) * wet_cf
         bgc.phy_c = torch.clamp(qt[2] + dq_cons[2], min=0.0) * wet_cf
         bgc.zoo = torch.clamp(qt[3] + dq_cons[3], min=0.0) * wet_cf
         bgc.det_n = torch.clamp(qt[4] + dq_cons[4], min=0.0) * wet_cf
         bgc.det_c = torch.clamp(qt[5] + dq_cons[5], min=0.0) * wet_cf
-        bgc.dic, bgc.dic_comp = qt_k[6], ct_k[6]
-        bgc.alk, bgc.alk_comp = qt_k[7], ct_k[7]
+        bgc.dic, bgc.dic_comp = qt_k[6].clone(), ct_k[6].clone()
+        bgc.alk, bgc.alk_comp = qt_k[7].clone(), ct_k[7].clone()
         bgc.fe, bgc.fe_comp = torch.clamp(qt_k[8], min=0.01) * wet_cf, ct_k[8] * wet_cf
         if use_o2:
-            bgc.o2, bgc.o2_comp = torch.clamp(qt_k[9], min=0.0) * wet_cf, ct_k[9] * wet_cf
+            bgc.o2, bgc.o2_comp = torch.clamp(qt_k[9], min=0.0) * wet_cf, ct_k[9].clone() * wet_cf
+        del qt, ct, qt_k, ct_k
 
     # 3. FlexPFT Ecosystem Reactions, 3D Fe, Implicit Sinking, O2/OMZ+Diazotrophy, & OMIP/mocsy Air-Sea CO2 Exchange
     k_epc100 = cache.get("k_epc100")
