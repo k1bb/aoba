@@ -2494,38 +2494,35 @@ def get_ogcm_bc_gpu_vert_wet_cache(
     return cached
 
 
+def _pick_buf(cands: tuple[torch.Tensor, ...], *avoid: torch.Tensor | None) -> torch.Tensor:
+    """Return the first candidate buffer whose storage pointer does not alias any live tensor."""
+    avoid_ptrs = {int(t.data_ptr()) for t in avoid if t is not None}
+    for c in cands:
+        if int(c.data_ptr()) not in avoid_ptrs:
+            return c
+    return cands[0]
+
+
 def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> dict[str, Any]:
     key = (dev.type, resolve_device_index(dev), nzo, nc, ne, nv)
     ws = _OGCM_BC_WS_CACHE.get(key)
     if ws is None:
+        # 6 non-overlapping vertex banks (`v5` reserved for persistent post-barotropic `u_vert_xyz`)
+        # + 4 edge banks (`pgf_e`/`force_e` allocated lazily only when `"b"` mode needs them).
         ws = {
-            "lap2": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "visc": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "pgf_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "force_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "f_fixed_v": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "lamb_v": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "v0": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "v1": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "v2": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "v3": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "v4": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "v5": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
+            "e0": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "e1": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "e2": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
+            "e3": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
             "lamb_dummy": torch.zeros((1,), device=dev, dtype=torch.float32),
             "psi_v": torch.zeros((nzo, nv), device=dev, dtype=torch.float32),
             "d_div_c": torch.zeros((nzo, nc), device=dev, dtype=torch.float32),
-            "du_b_div_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "u_cand_v": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_cand_e": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "u_v_tan_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_tan_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rk_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rk_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_vdiff": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_c_helm_a": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "u_c_helm_b": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "u_v_helm_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_helm_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_fin_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_fin_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rec_a": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_v_rec_b": torch.zeros((3, nzo, nv), device=dev, dtype=torch.float32),
-            "u_e_proj_a": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
-            "u_e_proj_b": torch.zeros((nzo, ne), device=dev, dtype=torch.float32),
         }
         _OGCM_BC_WS_CACHE[key] = ws
     return ws
@@ -2545,12 +2542,12 @@ def run_ogcm_project_vert_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
-    # Alternate e_proj banks across sequential calls
+    # Alternate edge projection banks across sequential calls
     if ws.get("_proj_flip", False):
-        out = ws["u_e_proj_b"]
+        out = ws["e1"]
         ws["_proj_flip"] = False
     else:
-        out = ws["u_e_proj_a"]
+        out = ws["e0"]
         ws["_proj_flip"] = True
     n_wet_e = vw["n_wet_e"]
     if n_wet_e > 0:
@@ -2588,14 +2585,14 @@ def run_ogcm_reconstruct_vert_metal(
     if has_base:
         assert u_base is not None
         base_c = u_base.contiguous()
-        out = ws["u_cand_v"] if base_c.data_ptr() != ws["u_cand_v"].data_ptr() else ws["u_v_rec_a"]
+        out = _pick_buf((ws["v4"], ws["v2"], ws["v1"]), base_c)
     else:
         base_c = ws["lamb_dummy"]
         if ws.get("_rec_flip", False):
-            out = ws["u_v_rec_b"]
+            out = ws["v4"]
             ws["_rec_flip"] = False
         else:
-            out = ws["u_v_rec_a"]
+            out = ws["v2"]
             ws["_rec_flip"] = True
     n_wet_v = vw["n_wet_v"]
     if n_wet_v > 0:
@@ -2635,26 +2632,29 @@ def run_ogcm_bgrid_biharm_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
+    u_v_in = u_vert_xyz.contiguous()
+    lap2 = _pick_buf((ws["v1"], ws["v4"]), u_v_in)
+    visc = _pick_buf((ws["v2"], ws["v4"], ws["v1"]), u_v_in, lap2)
     n_wet_v = vw["n_wet_v"]
     if n_wet_v == 0:
-        return ws["visc"]
+        return visc
     wet_e_c = wet_ef.contiguous()
     t256, gs = _launch_1d_256(n_wet_v)
     lib.ogcm_bgrid_tan_lap2_vert(
         vw["wet_v_idx"],
-        u_vert_xyz.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
-        ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lamb_dummy"], ws["lap2"],
+        u_v_in, wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
+        ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lamb_dummy"], lap2,
         [nzo, nv, ne, (n_wet_v << 1)], [float(dc2), 0.0, 0.0, 0.0],
         threads=t256, group_size=gs,
     )
     lib.ogcm_bgrid_tan_lap2_vert(
         vw["wet_v_idx"],
-        ws["lap2"], wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
-        ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], ws["lap2"], ws["visc"],
+        lap2, wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
+        ext["eov"], ext["nb_v"], ext["lap_v_w"], ext["r_vert"], lap2, visc,
         [nzo, nv, ne, 1 | (n_wet_v << 1)], [float(dc2), float(a_h_b_nd), float(nu_4_b_nd), 0.0],
         threads=t256, group_size=gs,
     )
-    return ws["visc"]
+    return visc
 
 
 def run_ogcm_project_vert_tangent_metal(
@@ -2673,7 +2673,7 @@ def run_ogcm_project_vert_tangent_metal(
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
     u_in = u_vert_xyz.contiguous()
-    out = ws["u_v_tan_b"] if u_in.data_ptr() == ws["u_v_tan_a"].data_ptr() else ws["u_v_tan_a"]
+    out = _pick_buf((ws["v0"], ws["v1"], ws["v4"]), u_in)
     n_wet_v = vw["n_wet_v"]
     if n_wet_v > 0:
         from aoba.autotune import launch_1d_tuned
@@ -2719,6 +2719,9 @@ def run_ogcm_bgrid_f_fixed_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_0.device, nzo, nc, ne, nv)
+    u0_c = u_vert_0.contiguous()
+    visc_c = visc_v.contiguous()
+    f_fixed_v = _pick_buf((ws["v3"], ws["v4"]), u0_c, visc_c)
     wet_e_c = wet_ef.contiguous()
     inv_rho = float(1.0 / C.RHO_SEAWATER)
     n_wet_v = vw["n_wet_v"]
@@ -2727,15 +2730,20 @@ def run_ogcm_bgrid_f_fixed_metal(
             tv256, gs = _launch_1d_256(n_wet_v)
             lib.ogcm_bc_f_fixed_vert(
                 vw["wet_v_idx"],
-                u_vert_0.contiguous(), p_bern.contiguous(), tau_n_e.contiguous(), tau_w_over_h_e.contiguous(),
-                ext["c0"], ext["c1"], ext["inv_dc_e"], visc_v.contiguous(), w_vel.contiguous(),
+                u0_c, p_bern.contiguous(), tau_n_e.contiguous(), tau_w_over_h_e.contiguous(),
+                ext["c0"], ext["c1"], ext["inv_dc_e"], visc_c, w_vel.contiguous(),
                 h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
                 wet_int_vf.contiguous(), ext["eov"], ext["cov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
-                ws["f_fixed_v"],
+                f_fixed_v,
                 [nzo, nv, ne, nc], [n_wet_v, 0, 0, 0], [float(dt), inv_rho, 0.0, 0.0],
                 threads=tv256, group_size=gs,
             )
-        return ws["f_fixed_v"], None
+        return f_fixed_v, None
+    # Lazy-allocate `pgf_e` / `force_e` only when `"b"` mode invokes `need_pgf_e=True`
+    if "pgf_e" not in ws:
+        ws["pgf_e"] = torch.zeros((nzo, ne), device=u_vert_0.device, dtype=torch.float32)
+    if "force_e" not in ws:
+        ws["force_e"] = torch.zeros((nzo, ne), device=u_vert_0.device, dtype=torch.float32)
     tv256, gs = _launch_1d_256(nzo * nv)
     te256, _ = _launch_1d_256(nzo * ne)
     lib.ogcm_bgrid_pgf_force_edge(
@@ -2746,14 +2754,14 @@ def run_ogcm_bgrid_f_fixed_metal(
         threads=te256, group_size=gs,
     )
     lib.ogcm_bgrid_f_fixed_vert(
-        u_vert_0.contiguous(), ws["force_e"], visc_v.contiguous(), w_vel.contiguous(),
+        u0_c, ws["force_e"], visc_c, w_vel.contiguous(),
         h_v_safe.contiguous(), wet_e_c, vw["vert_kind"], vw["t_coast_unit"],
         wet_int_vf.contiguous(), ext["eov"], ext["cov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
-        ws["f_fixed_v"],
+        f_fixed_v,
         [nzo, nv, ne, nc], [float(dt), 0.0, 0.0, 0.0],
         threads=tv256, group_size=gs,
     )
-    return ws["f_fixed_v"], ws["pgf_e"]
+    return f_fixed_v, ws["pgf_e"]
 
 
 def run_ogcm_bc_rk3_edge_from_lamb_metal(
@@ -2806,7 +2814,8 @@ def run_ogcm_bc_sync_post_barotropic_metal(
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_star.device, nzo, nc, ne, nv)
     uv_c = u_vert_star.contiguous()
-    u_v_out = ws["u_v_fin_b"] if uv_c.data_ptr() == ws["u_v_fin_a"].data_ptr() else ws["u_v_fin_a"]
+    # Keep persistent output in `v5` (never overwritten by transient RK3/Helmholtz scratch `v0..v4`)
+    u_v_out = _pick_buf((ws["v5"], ws["v4"]), uv_c)
     n_wet_v = vw["n_wet_v"]
     if n_wet_v > 0:
         from aoba.autotune import launch_1d_tuned
@@ -2845,9 +2854,11 @@ def run_ogcm_bgrid_rk3_stage_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_0.device, nzo, nc, ne, nv)
+    u0_c = u_vert_0.contiguous()
     u_s_c = u_vert_s.contiguous()
-    u_out = ws["u_v_rk_b"] if u_s_c.data_ptr() == ws["u_v_rk_a"].data_ptr() else ws["u_v_rk_a"]
-    lamb_buf = ws["lamb_v"] if need_lamb else ws["lamb_dummy"]
+    f_c = f_fixed_v.contiguous()
+    u_out = _pick_buf((ws["v1"], ws["v2"], ws["v4"]), u0_c, u_s_c, f_c)
+    lamb_buf = _pick_buf((ws["v4"], ws["v2"], ws["v1"]), u0_c, u_s_c, f_c, u_out) if need_lamb else ws["lamb_dummy"]
     if need_lamb:
         assert w_e_skew is not None and inv_skew_v is not None
     w_skew_buf = w_e_skew.contiguous() if w_e_skew is not None else ws["lamb_dummy"]
@@ -2859,8 +2870,8 @@ def run_ogcm_bgrid_rk3_stage_metal(
         t256, gs = launch_1d_tuned(n_wet_v, "ogcm_bgrid_rk3_stage_vert", 256, wet_ef.device)
         lib.ogcm_bgrid_rk3_stage_vert(
             vw["wet_v_idx"],
-            u_vert_0.contiguous(), u_s_c, u_edge_s.contiguous(),
-            f_fixed_v.contiguous(), is_bot_vf.contiguous(), wet_ef.contiguous(),
+            u0_c, u_s_c, u_edge_s.contiguous(),
+            f_c, is_bot_vf.contiguous(), wet_ef.contiguous(),
             vw["vert_kind"], vw["t_coast_unit"],
             ext["eov"], ext["esv_dc"], ext["inv_area_v"], ext["f_vert"],
             ext["r_vert"], ext["n_tan_ve"], ext["vert_recon"],
@@ -2870,7 +2881,7 @@ def run_ogcm_bgrid_rk3_stage_metal(
             [float(rk_dt), float(r_rayleigh), 3.0, 0.0],
             threads=t256, group_size=gs,
         )
-    return u_out, (ws["lamb_v"] if need_lamb else None)
+    return u_out, (lamb_buf if need_lamb else None)
 
 
 def run_ogcm_bgrid_mom_vdiff_metal(
@@ -2894,15 +2905,17 @@ def run_ogcm_bgrid_mom_vdiff_metal(
     ne = int(mc["n_edges"])
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_star.device, nzo, nc, ne, nv)
+    uv_in = u_vert_star.contiguous()
+    u_out = _pick_buf((ws["v0"], ws["v2"], ws["v4"]), uv_in)
     t256, gs = _launch_1d_256(nv)
     lib.ogcm_bgrid_mom_vdiff_vert(
-        u_vert_star.contiguous(), av_diag.contiguous(), h_v_safe.contiguous(), dz_int_v.contiguous(),
+        uv_in, av_diag.contiguous(), h_v_safe.contiguous(), dz_int_v.contiguous(),
         vw["vert_kind"], vw["t_coast_unit"], wet_int_vf.contiguous(), ext["cov"], ext["r_vert"],
-        ws["u_v_vdiff"],
+        u_out,
         [nzo, nv, ne, nc], [float(dt), 3.0, 0.0, 0.0],
         threads=t256, group_size=gs,
     )
-    return ws["u_v_vdiff"]
+    return u_out
 
 
 def run_ogcm_bc_helmholtz_metal(
@@ -2950,35 +2963,38 @@ def run_ogcm_bc_helmholtz_metal(
         [nzo, nc, ne, 0], threads=tc256, group_size=gs,
     )
 
-    u_c_out = ws["u_c_helm_b"] if uc_c.data_ptr() == ws["u_c_helm_a"].data_ptr() else ws["u_c_helm_a"]
+    u_c_out = _pick_buf((ws["e0"], ws["e1"], ws["e2"], ws["e3"]), uc_c, ub_c)
+    du_b_div_e = _pick_buf((ws["e2"], ws["e3"], ws["e1"], ws["e0"]), uc_c, ub_c, u_c_out)
     if n_wet_e > 0:
         lib.ogcm_bc_helmholtz_edge(
             vw["wet_e_idx"],
             uc_c, ws["psi_v"], ws["d_div_c"], ext["area_c"], wet_c_c,
             ext["v0"], ext["v1"], ext["c0"], ext["c1"], ext["inv_dv_e"], ext["inv_dc_e"],
-            u_c_out, ws["du_b_div_e"],
+            u_c_out, du_b_div_e,
             [nzo, nv, ne, nc], [n_wet_e, 0, 0, 0], [float(gamma_rot), float(gamma_div), 0.0, 0.0],
             threads=te256, group_size=gs,
         )
 
     uv_c = u_v_star.contiguous()
-    u_v_out = ws["u_v_helm_b"] if uv_c.data_ptr() == ws["u_v_helm_a"].data_ptr() else ws["u_v_helm_a"]
+    u_cand_v = _pick_buf((ws["v1"], ws["v2"], ws["v4"]), uv_c)
+    u_cand_e = _pick_buf((ws["e3"], ws["e2"], ws["e1"], ws["e0"]), u_c_out, du_b_div_e)
+    u_v_out = _pick_buf((ws["v3"], ws["v4"], ws["v2"]), uv_c, u_cand_v)
     if n_wet_v > 0:
         lib.ogcm_reconstruct_vert_xyz(
             vw["wet_v_idx"],
-            ws["du_b_div_e"], wet_e_c, vw["vert_kind"], uv_c, ext["eov"], ext["vert_recon"], ext["n_tan_ve"],
-            ws["u_cand_v"], [nzo, nv, ne, 1 | (n_wet_v << 1)], threads=tv256, group_size=gs,
+            du_b_div_e, wet_e_c, vw["vert_kind"], uv_c, ext["eov"], ext["vert_recon"], ext["n_tan_ve"],
+            u_cand_v, [nzo, nv, ne, 1 | (n_wet_v << 1)], threads=tv256, group_size=gs,
         )
     if n_wet_e > 0:
         lib.ogcm_project_vert_edge(
             vw["wet_e_idx"],
-            ws["u_cand_v"], ext["v0"], ext["v1"], ext["n_xyz_e"], wet_e_c,
-            ws["u_cand_e"], [nzo, nv, ne, n_wet_e], threads=te256, group_size=gs,
+            u_cand_v, ext["v0"], ext["v1"], ext["n_xyz_e"], wet_e_c,
+            u_cand_e, [nzo, nv, ne, n_wet_e], threads=te256, group_size=gs,
         )
     if n_wet_v > 0:
         lib.ogcm_bc_finalize_vert(
             vw["wet_v_idx"],
-            ws["u_cand_v"], ws["u_cand_e"], u_c_out, wet_e_c,
+            u_cand_v, u_cand_e, u_c_out, wet_e_c,
             vw["vert_kind"], ext["eov"], ext["vert_recon"], ext["n_tan_ve"], ext["r_vert"],
             u_v_out, [nzo, nv, ne, n_wet_v], [float(alpha_null), 3.0, 0.0, 0.0],
             threads=tv256, group_size=gs,

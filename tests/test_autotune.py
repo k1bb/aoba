@@ -40,8 +40,10 @@ from aoba.io_zarr import AsyncZarrWriter, load_zarr
 from aoba.runtime import (
     HardwareProfile,
     apply_runtime_tuning,
+    clear_ogcm_transient_workspaces,
     compute_optimal_chunks,
     maybe_cuda_compile,
+    maybe_reclaim_device_cache,
 )
 
 
@@ -95,6 +97,61 @@ def test_hardware_key_and_json_roundtrip() -> None:
 
     # enable_torch_compile=False respected even if called safely
     assert maybe_cuda_compile(_dummy_fn, device="cpu") is _dummy_fn
+
+
+def test_compute_optimal_chunks_scales_with_device_capacity() -> None:
+    """Verify resident-aware chunk sizing adapts strictly monotonically across Apple MPS and NVIDIA CUDA tiers."""
+    mps_specs = [
+        HardwareProfile("Apple M2", "mps", 10, 4, 8, 16.0, 12.0),
+        HardwareProfile("Apple M1 Max", "mps", 32, 8, 10, 32.0, 25.0),
+        HardwareProfile("Apple M4 Pro", "mps", 16, 8, 12, 48.0, 37.4),
+        HardwareProfile("Apple M2 Ultra", "mps", 76, 16, 24, 128.0, 96.0),
+    ]
+    mps_res = [
+        compute_optimal_chunks(6, 64, 32, 1, hw=hw, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d")
+        for hw in mps_specs
+    ]
+    # Tight 25 GB M1 Max stays bounded safely while 48 GB M4 Pro and 128 GB Ultra scale up strictly
+    assert 1024 <= mps_res[1]["crm_col_chunk"] <= 4096
+    assert 8192 <= mps_res[1]["rad_col_chunk"] <= 32768
+    assert mps_res[0]["crm_col_chunk"] <= mps_res[1]["crm_col_chunk"] < mps_res[2]["crm_col_chunk"] < mps_res[3]["crm_col_chunk"]
+    assert mps_res[0]["rad_col_chunk"] < mps_res[1]["rad_col_chunk"] < mps_res[2]["rad_col_chunk"] < mps_res[3]["rad_col_chunk"]
+
+    cuda_specs = [
+        HardwareProfile("NVIDIA RTX 4090", "cuda", 128, 8, 16, 64.0, 24.0),
+        HardwareProfile("NVIDIA A100-SXM4-40GB", "cuda", 108, 16, 32, 256.0, 40.0),
+        HardwareProfile("NVIDIA H100-80GB", "cuda", 132, 16, 32, 512.0, 80.0),
+    ]
+    cuda_res = [
+        compute_optimal_chunks(6, 64, 32, 1, hw=hw, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d")
+        for hw in cuda_specs
+    ]
+    assert cuda_res[0]["crm_col_chunk"] <= cuda_res[1]["crm_col_chunk"] <= cuda_res[2]["crm_col_chunk"]
+    assert cuda_res[0]["rad_col_chunk"] <= cuda_res[1]["rad_col_chunk"] <= cuda_res[2]["rad_col_chunk"]
+
+    # Transient workspace clearing respects scope ('momentum' vs 'all') and never fails on CPU
+    from aoba.kernels_ac_grid import _OGCM_BC_WS_CACHE
+    from aoba.kernels_physics import _OGCM_FCT_WS_CACHE
+    from aoba.ocean_ogcm import _OGCM_MOM_WS_CACHE
+
+    k_bc = ("cpu", 0, "test_sentinel")
+    k_mom = ("cpu", 0, False, 1, 1, 1, 1, torch.float32)
+    k_fct = ("cpu", 0, 1, 1, 1, torch.float32)
+    _OGCM_BC_WS_CACHE[k_bc] = {"sentinel": torch.empty(1)}
+    _OGCM_MOM_WS_CACHE[k_mom] = {"sentinel": torch.empty(1)}
+    _OGCM_FCT_WS_CACHE[k_fct] = {"sentinel": torch.empty(1)}
+    try:
+        n_mom = clear_ogcm_transient_workspaces("cpu", scope="momentum")
+        assert n_mom >= 2
+        assert k_bc not in _OGCM_BC_WS_CACHE and k_mom not in _OGCM_MOM_WS_CACHE
+        assert k_fct in _OGCM_FCT_WS_CACHE
+        n_all = clear_ogcm_transient_workspaces("cpu", scope="all")
+        assert n_all >= 1 and k_fct not in _OGCM_FCT_WS_CACHE
+        assert maybe_reclaim_device_cache("cpu") is False
+    finally:
+        _OGCM_BC_WS_CACHE.pop(k_bc, None)
+        _OGCM_MOM_WS_CACHE.pop(k_mom, None)
+        _OGCM_FCT_WS_CACHE.pop(k_fct, None)
 
 
 def test_disable_autotune_env_and_corrupt_json_fallbacks(monkeypatch: Any = None) -> None:
@@ -243,6 +300,10 @@ def run_all_tests() -> None:
         (
             "test_async_zarr_writer_roundtrip_and_error_propagation",
             lambda tmp: test_async_zarr_writer_roundtrip_and_error_propagation(tmp),
+        ),
+        (
+            "test_compute_optimal_chunks_scales_with_device_capacity",
+            lambda _tmp: test_compute_optimal_chunks_scales_with_device_capacity(),
         ),
         ("test_run_autotune_end_to_end_and_setup_cli", lambda _tmp: test_run_autotune_end_to_end_and_setup_cli()),
     ]

@@ -3707,9 +3707,17 @@ async function fetchInitial() {
 let _tuneSeq = 0;
 async function autoTuneChunks(silent = true) {
   const g = STATE.config.grid || {};
+  const f = STATE.config.forcing || {};
   const seq = ++_tuneSeq;
   const qs = new URLSearchParams({
-    glevel: g.glevel ?? 3, nz: g.nz ?? 32, crm_nx: g.crm_nx ?? 8, crm_ny: g.crm_ny ?? 1,
+    glevel: g.glevel ?? 3,
+    nz: g.nz ?? 32,
+    crm_nx: g.crm_nx ?? 8,
+    crm_ny: g.crm_ny ?? 1,
+    ocean_glevel: f.ocean_glevel ?? 0,
+    ocean_nz: f.ocean_nz ?? 0,
+    ocean_mode: f.ocean_mode ?? "ekman_sw",
+    crm_sfc_tiles: f.crm_sfc_tiles ?? 8,
   });
   try {
     const res = await fetch("/api/hardware/tune?" + qs.toString());
@@ -8280,8 +8288,16 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
             nz = int(qs.get("nz", ["32"])[0])
             crm_nx = int(qs.get("crm_nx", ["8"])[0])
             crm_ny = int(qs.get("crm_ny", ["1"])[0])
+            ocean_glevel = int(qs.get("ocean_glevel", ["0"])[0])
+            ocean_nz = int(qs.get("ocean_nz", ["0"])[0])
+            ocean_mode = str(qs.get("ocean_mode", ["ekman_sw"])[0])
+            crm_sfc_tiles = int(qs.get("crm_sfc_tiles", ["8"])[0])
             hw = detect_hardware_profile()
-            chunks = compute_optimal_chunks(glevel, nz, crm_nx, crm_ny, hw=hw)
+            chunks = compute_optimal_chunks(
+                glevel, nz, crm_nx, crm_ny, hw=hw,
+                ocean_glevel=ocean_glevel, ocean_nz=ocean_nz,
+                ocean_mode=ocean_mode, crm_sfc_tiles=crm_sfc_tiles,
+            )
             self._send_json({"ok": True, "hardware": hw.to_dict(), "chunks": chunks})
             return
 

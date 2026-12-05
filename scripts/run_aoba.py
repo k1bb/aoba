@@ -3380,15 +3380,19 @@ def main() -> None:
             dev = torch.device(f"cuda:{torch.cuda.current_device()}")
         torch.cuda.set_device(dev)
     hw = apply_runtime_tuning(dev)
-    opt = compute_optimal_chunks(cfg.glevel, cfg.nz, cfg.crm_nx, cfg.crm_ny, hw=hw)
-    # Respect explicit positive user/preset chunk sizes; only auto-fill when <= 0 or cap downward if VRAM tight
+    opt = compute_optimal_chunks(
+        cfg.glevel, cfg.nz, cfg.crm_nx, cfg.crm_ny, hw=hw,
+        ocean_glevel=cfg.ocean_glevel, ocean_nz=cfg.ocean_nz,
+        ocean_mode=cfg.ocean_mode, crm_sfc_tiles=cfg.crm_sfc_tiles,
+    )
+    # Auto-fill <= 0 chunks and clamp downward on tight VRAM or MPS watchdog limits
     if cfg.crm_col_chunk <= 0:
         cfg.crm_col_chunk = int(opt["crm_col_chunk"])
-    elif not opt["crm_single_pass"]:
+    elif (not opt["crm_single_pass"]) or hw.backend == "mps":
         cfg.crm_col_chunk = min(cfg.crm_col_chunk, int(opt["crm_col_chunk"]))
     if cfg.rad_col_chunk <= 0:
         cfg.rad_col_chunk = int(opt["rad_col_chunk"])
-    elif not opt["rad_single_pass"]:
+    elif (not opt["rad_single_pass"]) or hw.backend == "mps":
         cfg.rad_col_chunk = min(cfg.rad_col_chunk, int(opt["rad_col_chunk"]))
 
     out_root = Path(out_dir_str).expanduser() if out_dir_str else get_output_dir(f"glevel{cfg.glevel}_{years}yr")
@@ -3400,7 +3404,8 @@ def main() -> None:
     print(
         f"Initializing AOBA Glevel-{cfg.glevel} ({cfg.crm_nx}x{cfg.crm_ny}, dx={cfg.crm_dx:.0f} m, "
         f"nz={cfg.nz}, dt={cfg.dt_host:.0f} s, CO2={cfg.co2_mode}:{cfg.co2_scenario if cfg.co2_mode == 'scenario' else cfg.co2_ppmv}) on {dev} "
-        f"[{hw.chip_name}, {hw.gpu_cores} GPUc/SMs, {hw.device_mem_gb:.1f}GB VRAM, kernels={gpu_kern} | "
+        f"[{hw.chip_name}, {hw.gpu_cores} GPUc/SMs, {hw.device_mem_gb:.1f}GB VRAM "
+        f"(est resident={opt['resident_gb']:.2f}GB headroom={opt['headroom_gb']:.2f}GB), kernels={gpu_kern} | "
         f"chunks crm={cfg.crm_col_chunk} rad={cfg.rad_col_chunk}]...",
         flush=True,
     )

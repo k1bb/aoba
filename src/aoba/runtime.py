@@ -309,8 +309,13 @@ def compute_optimal_chunks(
     crm_nx: int,
     crm_ny: int,
     hw: HardwareProfile | None = None,
-) -> dict[str, int | bool]:
-    """Compute fastest memory-safe `crm_col_chunk` and `rad_col_chunk` for any grid resolution."""
+    *,
+    ocean_glevel: int = 0,
+    ocean_nz: int = 0,
+    ocean_mode: str = "ekman_sw",
+    crm_sfc_tiles: int = 8,
+) -> dict[str, Any]:
+    """Compute fastest memory-safe `crm_col_chunk` and `rad_col_chunk` scaled to resident state and device VRAM."""
     if hw is None:
         hw = detect_hardware_profile()
 
@@ -318,8 +323,21 @@ def compute_optimal_chunks(
     n_sub = max(int(crm_nx), 1) * max(int(crm_ny), 1)
     m_sub = n_cells * n_sub
     nz_safe = max(int(nz), 1)
+    tiles_eff = min(n_sub, max(int(crm_sfc_tiles), 1))
 
-    # Keep peak working buffers within tuned fraction (default ~45%) of available device memory to prevent swap
+    # Estimate permanent device-resident model state + caches [bytes] across resolved grids
+    resident_bytes = float((150 * nz_safe + 140 * nz_safe * tiles_eff) * n_cells)
+    if str(ocean_mode).strip().lower() == "ogcm_3d":
+        g_ocn = int(ocean_glevel) if int(ocean_glevel) > 0 else int(glevel)
+        nz_ocn = int(ocean_nz) if int(ocean_nz) > 0 else 18
+        n_ocn = 10 * (4 ** max(g_ocn, 0)) + 2
+        resident_bytes += float(1020 * nz_ocn * n_ocn)
+
+    safe_frac = 0.80 if hw.backend == "mps" else (0.88 if hw.backend == "cuda" else 0.75)
+    safe_bytes = max(float(hw.device_mem_gb), 1.0) * (1024.0 ** 3) * safe_frac
+    headroom_bytes = max(0.08 * max(float(hw.device_mem_gb), 1.0) * (1024.0 ** 3), safe_bytes - resident_bytes)
+
+    # Keep transient working buffers within tuned fraction of remaining VRAM headroom
     mem_frac = 0.45
     try:
         from aoba.autotune import get_tuned_flag
@@ -327,14 +345,14 @@ def compute_optimal_chunks(
         mem_frac = min(max(float(get_tuned_flag("chunk_mem_frac", 0.45)), 0.25), 0.75)
     except Exception:
         mem_frac = 0.45
-    budget_bytes = max(hw.device_mem_gb * mem_frac, 1.0) * (1024.0 ** 3)
+    budget_bytes = headroom_bytes * mem_frac
 
-    # Approximate Float32 working memory: ~180 * nz * n_sub bytes/host-cell for CRM, ~240 * nz bytes/subcol for radiation
-    crm_bytes_per_cell = 180.0 * nz_safe * n_sub
-    rad_bytes_per_col = 240.0 * nz_safe
+    # Calibrated Float32 working memory peaks: ~240 * nz * n_sub bytes/host-cell (CRM), ~1200 * nz bytes/subcol (CKD/RRTMGP)
+    crm_bytes_per_cell = 240.0 * nz_safe * n_sub
+    rad_bytes_per_col = 1200.0 * nz_safe
 
-    max_crm = max(512, int(budget_bytes / crm_bytes_per_cell))
-    max_rad = max(2048, int(budget_bytes / rad_bytes_per_col))
+    max_crm = max(512, int(budget_bytes / max(crm_bytes_per_cell, 1.0)))
+    max_rad = max(2048, int(budget_bytes / max(rad_bytes_per_col, 1.0)))
 
     def _round_down_1024(v: int, lo: int) -> int:
         return max(lo, (v // 1024) * 1024)
@@ -353,6 +371,18 @@ def compute_optimal_chunks(
         rad_chunk = _round_down_1024(max_rad, 2048)
         rad_single_pass = False
 
+    if hw.backend == "mps":
+        # Bound single-dispatch Metal radiation batches by GPU core count (avoids macOS watchdog timeouts)
+        # while scaling monotonically with remaining VRAM headroom across 16 GB .. 192 GB Apple Silicon systems.
+        watchdog_rad = min(65536, max(16384, (max(int(hw.gpu_cores), 8) * 2048 // 1024) * 1024))
+        rad_cap_mem = max(4096, _round_down_1024(int((headroom_bytes * 0.22) / max(rad_bytes_per_col, 1.0)), 4096))
+        rad_chunk = min(rad_chunk, watchdog_rad, rad_cap_mem)
+        if headroom_bytes < 16.0 * (1024.0 ** 3):
+            crm_cap_mem = max(1024, min(16384, (int((headroom_bytes * 0.30) / max(crm_bytes_per_cell, 1.0)) // 512) * 512))
+            crm_chunk = min(crm_chunk, crm_cap_mem)
+        rad_single_pass = rad_chunk >= m_sub
+        crm_single_pass = crm_chunk >= n_cells
+
     return {
         "crm_col_chunk": int(crm_chunk),
         "rad_col_chunk": int(rad_chunk),
@@ -360,7 +390,126 @@ def compute_optimal_chunks(
         "rad_single_pass": rad_single_pass,
         "n_cells": int(n_cells),
         "m_sub": int(m_sub),
+        "resident_gb": round(resident_bytes / (1024.0 ** 3), 2),
+        "headroom_gb": round(headroom_bytes / (1024.0 ** 3), 2),
     }
+
+
+def clear_ogcm_transient_workspaces(
+    device: torch.device | str | None = None,
+    *,
+    scope: str = "all",
+) -> int:
+    """Drop cached transient OGCM workspace buffers for `device` (`scope='momentum'|'all'`) while keeping `u_vert_xyz`."""
+    dev_type = None
+    dev_idx = None
+    if device is not None:
+        dev = torch.device(device) if not isinstance(device, torch.device) else device
+        dev_type = dev.type
+        dev_idx = resolve_device_index(dev)
+    caches: list[dict] = []
+    try:
+        from aoba.kernels_ac_grid import _OGCM_BC_WS_CACHE
+
+        caches.append(_OGCM_BC_WS_CACHE)
+    except Exception:
+        pass
+    try:
+        from aoba.ocean_ogcm import _OGCM_MOM_WS_CACHE
+
+        caches.append(_OGCM_MOM_WS_CACHE)
+    except Exception:
+        pass
+    if str(scope).lower() == "all":
+        try:
+            from aoba.kernels_physics import _OGCM_FCT_WS_CACHE, _OGCM_GM_WS_CACHE
+
+            caches.extend([_OGCM_FCT_WS_CACHE, _OGCM_GM_WS_CACHE])
+        except Exception:
+            pass
+    cleared = 0
+    for cache in caches:
+        for k in list(cache.keys()):
+            if dev_type is None or (isinstance(k, tuple) and len(k) >= 2 and k[0] == dev_type and k[1] == dev_idx):
+                cache.pop(k, None)
+                cleared += 1
+    return cleared
+
+
+def maybe_reclaim_device_cache(
+    device: torch.device | str | None,
+    threshold_frac: float = 0.70,
+    *,
+    cuda_threshold_frac: float = 0.85,
+    release_transient_ws: bool = False,
+    ws_scope: str = "all",
+    simulated_limit_bytes: int | None = None,
+) -> bool:
+    """Release unused GPU slabs (and transient ocean workspaces when tight) on MPS or CUDA without hurting capture."""
+    if device is None:
+        return False
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    env_lim_gb = os.environ.get("AOBA_MPS_MEM_LIMIT_GB")
+    if simulated_limit_bytes is None and env_lim_gb:
+        try:
+            lim_val = float(env_lim_gb)
+            if lim_val > 0.0:
+                simulated_limit_bytes = int(lim_val * (1024.0 ** 3))
+        except ValueError:
+            pass
+
+    if dev.type == "mps" and torch.backends.mps.is_available():
+        try:
+            drv = int(torch.mps.driver_allocated_memory())
+            rec = int(simulated_limit_bytes) if simulated_limit_bytes is not None else int(torch.mps.recommended_max_memory())
+            if rec > 0 and drv > int(float(threshold_frac) * rec):
+                if release_transient_ws:
+                    clear_ogcm_transient_workspaces(dev, scope=ws_scope)
+                # Synchronize first so in-flight Metal command buffers release references before empty_cache()
+                torch.mps.synchronize()
+                torch.mps.empty_cache()
+                return True
+        except Exception:
+            pass
+        return False
+
+    if dev.type == "cuda" and torch.cuda.is_available():
+        try:
+            idx = resolve_device_index(dev)
+            if torch.cuda.is_current_stream_capturing() or _cg_outer_depth() > 0:
+                return False
+            alloc = int(torch.cuda.memory_allocated(idx))
+            total = (
+                int(simulated_limit_bytes)
+                if simulated_limit_bytes is not None
+                else int(torch.cuda.get_device_properties(idx).total_memory)
+            )
+            if total > 0 and alloc > int(float(cuda_threshold_frac) * total):
+                if release_transient_ws:
+                    clear_ogcm_transient_workspaces(dev, scope=ws_scope)
+                torch.cuda.empty_cache()
+                return True
+        except Exception:
+            pass
+        return False
+
+    return False
+
+
+def maybe_reclaim_mps_cache(
+    device: torch.device | str | None,
+    threshold_frac: float = 0.72,
+    *,
+    release_transient_ws: bool = False,
+    simulated_limit_bytes: int | None = None,
+) -> bool:
+    """Backward-compatible wrapper around `maybe_reclaim_device_cache` for MPS cache reclamation."""
+    return maybe_reclaim_device_cache(
+        device,
+        threshold_frac=threshold_frac,
+        release_transient_ws=release_transient_ws,
+        simulated_limit_bytes=simulated_limit_bytes,
+    )
 
 
 from collections import OrderedDict

@@ -75,7 +75,13 @@ from aoba.kernels import (
     get_active_gpu_backend,
     solve_tridiagonal_batched,
 )
-from aoba.runtime import can_use_cuda_graph, maybe_cuda_compile, run_cuda_graph_cached
+from aoba.runtime import (
+    can_use_cuda_graph,
+    maybe_cuda_compile,
+    maybe_reclaim_device_cache,
+    resolve_device_index,
+    run_cuda_graph_cached,
+)
 from aoba.scvt_dynamics import (
     compute_scvt_divergence,
     compute_scvt_vorticity,
@@ -92,6 +98,43 @@ from aoba.ocean_bc_grid import (
 )
 from aoba.scvt_mesh import SCVTMesh, reconstruct_cell_winds
 from aoba.surface import SURF_OCEAN, SurfaceState, _kahan_add
+
+_OGCM_MOM_WS_CACHE: dict[tuple, dict[str, torch.Tensor]] = {}
+
+
+def _get_ogcm_mom_ws(
+    dev: torch.device,
+    dtype: torch.dtype,
+    nzo: int,
+    nc: int,
+    ne: int,
+    nv: int,
+    *,
+    need_c_trisk: bool,
+) -> dict[str, torch.Tensor]:
+    """Return pooled transient baroclinic momentum workspace (zero persistent VRAM bloat between steps)."""
+    key = (dev.type, resolve_device_index(dev), bool(need_c_trisk), int(nzo), int(nc), int(ne), int(nv), dtype)
+    ws = _OGCM_MOM_WS_CACHE.get(key)
+    if ws is not None:
+        return ws
+    lap2 = torch.zeros((nzo, ne), device=dev, dtype=dtype)
+    lap4 = torch.zeros((nzo, ne), device=dev, dtype=dtype)
+    # `lap2`/`lap4` are consumed by `f_fixed` before RK3 stages write `u_a`/`u_b`; safe alias saves 2x[nzo, ne].
+    ws = {
+        "div_u": torch.zeros((nzo, nc), device=dev, dtype=dtype),
+        "div": torch.zeros((nzo, nc), device=dev, dtype=dtype),
+        "zeta": torch.zeros((nzo, nv), device=dev, dtype=dtype),
+        "lap2": lap2,
+        "lap4": lap4,
+        "f_fixed": torch.zeros((nzo, ne), device=dev, dtype=dtype),
+        "u_a": lap2,
+        "u_b": lap4,
+    }
+    if need_c_trisk:
+        ws["eta"] = torch.zeros((nzo, ne, 2), device=dev, dtype=dtype)
+        ws["cor"] = torch.zeros((nzo, ne), device=dev, dtype=dtype)
+    _OGCM_MOM_WS_CACHE[key] = ws
+    return ws
 
 # ---------------------------------------------------------------------------
 # Physical Constants & Default Parameters (TOML-exposed in [ocean_ogcm])
@@ -2398,22 +2441,7 @@ def _step_ogcm_voronoi_impl(
             if wet_vf is None:
                 wet_vf = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype).contiguous()
                 cache["wet_vf"] = wet_vf
-            ws_bc = cache.get("ws_bc")
-            if ws_bc is None:
-                nv = int(mesh.n_verts)
-                ws_bc = {
-                    "div_u": torch.zeros((nzo, nc), device=dev, dtype=dtype),
-                    "div": torch.zeros((nzo, nc), device=dev, dtype=dtype),
-                    "zeta": torch.zeros((nzo, nv), device=dev, dtype=dtype),
-                    "eta": torch.zeros((nzo, ne, 2), device=dev, dtype=dtype),
-                    "lap2": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                    "lap4": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                    "f_fixed": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                    "cor": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                    "u_a": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                    "u_b": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                }
-                cache["ws_bc"] = ws_bc
+            ws_bc = _get_ogcm_mom_ws(dev, dtype, nzo, nc, ne, int(mesh.n_verts), need_c_trisk=False)
 
             def _f_fixed_c_gpu() -> tuple[torch.Tensor, torch.Tensor]:
                 lap2_w = dispatch_ogcm_vec_lap_wet_metal(
@@ -2462,6 +2490,7 @@ def _step_ogcm_voronoi_impl(
                 _f_fixed_c_gpu, _rk3_upd_c_gpu,
                 rk3_update_c_lamb_fn=_rk3_upd_c_lamb_gpu,
             )
+            ws_bc = u_seq_bc = _f_fixed_c_gpu = _rk3_upd_c_gpu = _rk3_upd_c_lamb_gpu = None  # type: ignore[assignment]
         else:
             ff_holder: list[torch.Tensor] = []
 
@@ -2507,22 +2536,7 @@ def _step_ogcm_voronoi_impl(
         if wet_vf is None:
             wet_vf = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype).contiguous()
             cache["wet_vf"] = wet_vf
-        ws_bc = cache.get("ws_bc")
-        if ws_bc is None:
-            nv = int(mesh.n_verts)
-            ws_bc = {
-                "div_u": torch.zeros((nzo, nc), device=dev, dtype=dtype),
-                "div": torch.zeros((nzo, nc), device=dev, dtype=dtype),
-                "zeta": torch.zeros((nzo, nv), device=dev, dtype=dtype),
-                "eta": torch.zeros((nzo, ne, 2), device=dev, dtype=dtype),
-                "lap2": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                "lap4": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                "f_fixed": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                "cor": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                "u_a": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-                "u_b": torch.zeros((nzo, ne), device=dev, dtype=dtype),
-            }
-            cache["ws_bc"] = ws_bc
+        ws_bc = _get_ogcm_mom_ws(dev, dtype, nzo, nc, ne, int(mesh.n_verts), need_c_trisk=True)
         lap2_u_wet = dispatch_ogcm_vec_lap_wet_metal(
             mesh, u_edge=u, wet_cf=wet_cf, wet_vf=wet_vf, wet_ef=wet_ef,
             div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap2"],
@@ -2579,6 +2593,7 @@ def _step_ogcm_voronoi_impl(
             d_m = torch.cat([-c_mom / h_e_safe[:-1], z_row], dim=0)
             b_m = 1.0 - a_m - d_m
             u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
+        ws_bc = u_out_seq = lap2_u_wet = lap4_u = p_bern = f_fixed = cor_3d = u_s = None  # type: ignore[assignment]
     else:
         wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype)
         inv_dv_safe = 1.0 / torch.clamp(mesh.dv_edge, min=100.0)
@@ -2766,6 +2781,9 @@ def _step_ogcm_voronoi_impl(
     ogcm.u_edge = u_new
     ogcm.eta = eta_new
     ogcm.w_vel = w_vel
+    # Release dead momentum intermediates/workspaces before 3D FCT tracer advection allocates its buffers
+    p_baroc = p_bt0 = u_star = u_star_raw = u_vert_star = u_star_baro = u_bt_mean = None  # type: ignore[assignment]
+    maybe_reclaim_device_cache(dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="momentum")
 
     # 8. 3D Conservative Flux-Form Tracer Advection (Anomaly Form q' = q - q_ref to minimize float32 cancellation)
     #    + Full Rotated Redi Diffusion + KPP Non-Local Flux + Neumaier/Kahan Compensated Summation
