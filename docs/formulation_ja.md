@@ -1102,12 +1102,13 @@ V_{c\max,\mathrm{opt}}^{\mathrm{C4}} &= A_{l,\mathrm{opt}}^{\mathrm{C4}}\,\frac{
 \end{aligned} \tag{7.15}
 $$
 
-**自律 $\mathrm{C}_4$ 優占度 $F_4$（Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026）**：南中純同化速度の相対優位度 $\Delta A_{\mathrm{rel}}$ に、閉鎖林冠下での $\mathrm{C}_4$ 草本被陰を表現する Beer–Lambert ギャップ透過率 $e^{-k L}$（$k = 0.50$）を乗じた目標値 $F_{4,\mathrm{tgt}}$ へ約 60 日時定数（$0.25\alpha_{\mathrm{EMA}}$）で緩和する：
+自律 $\mathrm{C}_4$ 優占度 $F_4$（Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026）は、南中純同化速度の相対優位度 $\Delta A_{\mathrm{rel}}$ に、生育期低温ゲート $f_{\mathrm{chill,C4}} = \sigma(0.35(T_g - 285.15))$ および木本上層林冠による被陰のみを反映する Beer–Lambert ギャップ透過率 $\exp(-k L\, f_{\mathrm{woody}})$（$k = 0.50$、木本閉鎖係数 $f_{\mathrm{woody}} = \sigma((h_c - 8)/3)$）を乗じた目標値 $F_{4,\mathrm{tgt}}$ へ約 60 日時定数（$0.25\alpha_{\mathrm{EMA}}$）で緩和する。これにより閉鎖高木林下では $\mathrm{C}_4$ 草本が排除されつつ、草地・サバンナの自家被陰が抑止される：
 
 $$
 \begin{aligned}
 \Delta A_{\mathrm{rel}} &= \frac{A_{n,\mathrm{C4}}^{\mathrm{mid}} - A_{n,\mathrm{C3}}^{\mathrm{mid}}}{|A_{n,\mathrm{C3}}^{\mathrm{mid}}| + 1.0}, \\
-F_{4,\mathrm{tgt}} &= e^{-k L}\,\frac{1}{1 + \exp(-8\,\Delta A_{\mathrm{rel}})}
+f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 8.0}{3.0}\right), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
+F_{4,\mathrm{tgt}} &= \exp(-k L\,f_{\mathrm{woody}})\,f_{\mathrm{chill,C4}}\,\sigma\!\big(8(\Delta A_{\mathrm{rel}} - 0.04)\big)
 \end{aligned} \tag{7.16}
 $$
 
@@ -1220,12 +1221,13 @@ c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c
 \end{aligned} \tag{7.27}
 $$
 
-Kikuzawa (1991, Eq. 5) の最適常緑葉寿命 $\tau_{\mathrm{evg}}$（葉老化時定数 $b = 15\ \mathrm{yr}$）、非生育期維持呼吸 $f_{\mathrm{resp,off}}$（$Q_{10}\approx 2$）、乾燥季における乾燥域常緑葉の木部水理塞栓維持ペナルティ（乾燥指数 $\mathrm{AI} = 2.0$ 超で滑らかに立ち上がる $C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Choat et al., 2012）、および落葉展葉遅延（25 日）を用いて常緑・落葉の年間純炭素利得 $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ と常緑優占度目標 $f_{\mathrm{evg,tgt}}$ を評価する：
+Kikuzawa (1991, Eq. 5) の最適常緑葉寿命 $\tau_{\mathrm{evg}}$（葉老化時定数 $b = 15\ \mathrm{yr}$）、非生育期維持呼吸 $f_{\mathrm{resp,off}}$（$Q_{10}\approx 2$）、年乾燥指数 $\mathrm{AI} = 1.6$ 超の乾燥ストレスと温暖気候下（$T_{\mathrm{hom}} > 285\ \mathrm{K}$）での 45 日超の連続乾燥日数 $D_{\max}$ に伴う木部水理塞栓維持ストレス $S_{\mathrm{drought}}$（ペナルティ尺度 $C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Choat et al., 2012）、および落葉展葉遅延（25 日）を用いて常緑・落葉の年間純炭素利得 $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ と常緑優占度目標 $f_{\mathrm{evg,tgt}}$ を評価する：
 
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.6)\big)(1 - f_{\mathrm{gsl}}),\ 0.75\,\sigma\!\left(\frac{D_{\max} - 45.0}{12.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\right), \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{25}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)
 \end{aligned} \tag{7.28}
@@ -1577,15 +1579,16 @@ $$
 
 ### 8.2 SCVT 親格子 RK3–HEVI 音波分離解法とバッチ Zalesak FCT (`src/aoba/scvt_dynamics.py`)
 
-各力学ステップ $\Delta t_{\mathrm{dyn}}$（移流 CFL 制限 $\Delta t_{\mathrm{adv,host}} = \min(900, 0.40 d_{\min}/100)$ による自動サブステップ）では、総観規模の前線・ジェット・雲バンドの実効水平解像度を完全に保ったまま格子スケール雑音と単一セル対流グリッドポイントストームを抑止するため、水平発散減衰 $\nu_{\mathrm{div}}$、ナイキスト減衰時定数約 $5\text{–}6\ \mathrm{h}$ の緩やかな固有値整合 4 階超拡散 $(\nu_4, \nu_{4,\mathrm{div}}, \nu_{4,s})$、および閾値付き単調 2 次元 Smagorinsky 渦拡散 $K_h$（Skamarock et al., 2012, Sec. 3d; Zängl et al., 2015, Sec. 2.5）を組み合わせる：
+各力学ステップ $\Delta t_{\mathrm{dyn}}$（移流 CFL 制限 $\Delta t_{\mathrm{adv,host}} = \min(900, 0.40 d_{\min}/100)$ による自動サブステップ）では、総観規模の前線・ジェット・雲バンドの実効水平解像度を完全に保ったまま格子スケール雑音と単一セル対流グリッドポイントストームを抑止するため、水平発散減衰 $\nu_{\mathrm{div}}$、ナイキスト減衰時定数約 $5\text{–}6\ \mathrm{h}$ の緩やかな固有値整合 4 階超拡散 $(\nu_4, \nu_{4,\mathrm{div}}, \nu_{4,s})$、および閾値不要の単調 2 次元 Smagorinsky 渦拡散 $K_h$（Skamarock et al., 2012, Sec. 3d; Zängl et al., 2015, Sec. 2.5）を組み合わせる。さらに超パラメータリゼーション（SP; 埋め込み型雲解像対流）有効時は、惑星半径比 $r_{\mathrm{scale}} = R_p / R_{\oplus}$ に応じて解像度非依存の物理的発散減衰下限 $\nu_{\mathrm{div,SP}} = 1.5\times 10^6\,r_{\mathrm{scale}}^2\ \mathrm{m^2\ s^{-1}}$ とメソ対流分散混合長 $\ell_{\mathrm{sc}} = 200\ \mathrm{km}\cdot r_{\mathrm{scale}}$（$\ell_{\mathrm{div}} = 1.4\,\ell_{\mathrm{sc}}$）を設定し、細格子上でも単調性を保つ自動サブステップ $n_{\mathrm{sub}} = \operatorname{clamp}(\lceil \ell_{\mathrm{sc}} / (0.75\,d_{\min})\rceil, 1, 6)$ により親格子解像度微細化に伴う対流チムニー崩壊を防止する（全球 CRM モードでは $\nu_{\mathrm{div,SP}} = \ell_{\mathrm{sc}} = 0$）：
 
 $$
 \begin{aligned}
-\nu_{\mathrm{div}} &= 0.002\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_4 = 0.0002\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \\
-\nu_{4,\mathrm{div}} &= 0.0018\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_{4,s} = 0.0010\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \\
+\nu_{\mathrm{div}} &= \min\!\left(0.060\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \max\!\left(0.002\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \nu_{\mathrm{div,SP}}\right)\right), \\
+\nu_4 &= 0.0002\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_{4,\mathrm{div}} = 0.0018\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_{4,s} = 0.0010\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \\
 \mathcal{D}_u &= \nu_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}) - \nu_4\nabla^4\mathbf{u} - \nu_{4,\mathrm{div}}\nabla\!\big(\nabla^2(\nabla\cdot\mathbf{u})\big), \\
 \mathcal{D}_{\Theta_m} &= -\nabla\cdot\!\big(\nu_{4,s}\,\bar{m}_e\,\nabla(\nabla^2\theta_m)\big), \qquad \Delta w_{\mathrm{diff}} = -\nu_{4,s}\Delta t_{\mathrm{dyn}}\,\nabla^4 w, \\
-K_{h,\mathrm{sc}} &= \min\!\left((0.25\,d_{c,e})^2\max\!\big(-(\nabla\cdot\mathbf{u})_{c_0},\ -(\nabla\cdot\mathbf{u})_{c_1},\ 0\big),\ 0.12\,\frac{d_{\min}^2}{\Delta t}\right)
+c_{s,\mathrm{eff}} &= \sqrt{0.25^2 + (\ell_{\mathrm{sc}} / \bar{d}_e)^2}, \qquad c_{s,\mathrm{div,eff}} = \sqrt{0.35^2 + (\ell_{\mathrm{div}} / \bar{d}_e)^2}, \\
+K_{h,\mathrm{sc}} &= \min\!\left((c_{s,\mathrm{eff}}\,d_{c,e})^2\max\!\big(-(\nabla\cdot\mathbf{u})_{c_0},\ -(\nabla\cdot\mathbf{u})_{c_1},\ 0\big),\ 0.12\,\frac{d_{\min}^2}{\Delta t / n_{\mathrm{sub}}}\right)
 \end{aligned} \tag{8.5}
 $$
 

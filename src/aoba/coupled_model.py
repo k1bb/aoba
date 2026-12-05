@@ -641,6 +641,24 @@ def _combine_ice_snow_for_radiation(
     return qi_tot, re_eff
 
 
+def _get_tile_snow_for_rad(
+    crm: CRMState,
+    temp_c: torch.Tensor,
+    col_sel: slice | torch.Tensor,
+    nz: int,
+    *,
+    has_crm_stu: bool = False,
+) -> torch.Tensor:
+    """Return cold-phase precipitating snow mass `[nz, M]` aligned with `temp_c` for radiative optics."""
+    if (not has_crm_stu) and getattr(crm, "q_s", None) is not None:
+        return crm.q_s.reshape(nz, -1)[:, col_sel]
+    return torch.where(
+        temp_c < C.T_FREEZE,
+        crm.q_p.reshape(nz, -1)[:, col_sel],
+        torch.zeros_like(temp_c),
+    )
+
+
 def _compute_four_band_radiation_chunked(
     pres_c: torch.Tensor,
     pres_w: torch.Tensor,
@@ -2583,6 +2601,11 @@ def step_aoba_model(
                             qc_c = qc_crm_flat[:, s0:s1].contiguous()
                             qi_c = qi_crm_flat[:, s0:s1].contiguous()
                             pres_c, _, temp_c = diagnose_pressure_temperature(rho_c, thm_c, qv_c)
+                            has_crm_stu_r = bool(cfg.enable_crm_self_distill) and (model.crm_distill is not None)
+                            qs_c_sl = _get_tile_snow_for_rad(
+                                crm, temp_c, slice(s0, s1), nz, has_crm_stu=has_crm_stu_r,
+                            )
+                            qi_lw_c, re_ic_eff = _combine_ice_snow_for_radiation(qi_c, qs_c_sl, cfg.re_ice_um)
                             dz_c_sl = atmos.dz_c[:, c0:c1]
                             qd_c_sl = q_dust_cell[:, c0:c1] if q_dust_cell is not None else None
                             tau_c_sl = aero_opt_cell[0][:, c0:c1] if aero_opt_cell is not None else None
@@ -2595,7 +2618,7 @@ def step_aoba_model(
                             else:
                                 o3_c_sl = None
                             qc_eff_c, qi_eff_c = _scale_cloud_for_rad_distill(
-                                qc_c, qi_c, cfg.re_liq_um, cfg.re_ice_um
+                                qc_c, qi_lw_c, cfg.re_liq_um, re_ic_eff
                             )
                             x_rc, cp_rc, s_inc_rc = extract_rad_distill_features(
                                 pres_c, temp_c, dz_c_sl, rho_c, qv_c, qc_eff_c, qi_eff_c,
@@ -2640,6 +2663,11 @@ def step_aoba_model(
                         qc_sw = qc_crm_flat[:, s_sfc]
                         qi_sw = qi_crm_flat[:, s_sfc]
                         pres_sw, _, temp_sw = diagnose_pressure_temperature(rho_sw, thm_sw, qv_sw)
+                        has_crm_stu_w = bool(cfg.enable_crm_self_distill) and (model.crm_distill is not None)
+                        qs_sw = _get_tile_snow_for_rad(
+                            crm, temp_sw, s_sfc, nz, has_crm_stu=has_crm_stu_w,
+                        )
+                        qi_lw_sw, re_i_sw_eff = _combine_ice_snow_for_radiation(qi_sw, qs_sw, cfg.re_ice_um)
                         dz_sw = _cell_to_sub(atmos.dz_c[:, s_pool_idx], n_sr, n_sub)
                         qd_sw = _cell_to_sub(q_dust_cell[:, s_pool_idx], n_sr, n_sub) if q_dust_cell is not None else None
                         ao_sw = tuple(_cell_to_sub(a[:, s_pool_idx], n_sr, n_sub) for a in aero_opt_cell) if aero_opt_cell is not None else None
@@ -2663,11 +2691,11 @@ def step_aoba_model(
                         qr_sw, s1d_sw, s1f_sw, s2d_sw, s2f_sw, lwd_sw, olr_sw, asr_sw = (
                             _compute_four_band_radiation_chunked(
                                 pres_c=pres_sw, pres_w=pres_w_sw, temp_c=temp_sw, temp_w=temp_w_sw,
-                                dz_c=dz_sw, rho_d_c=rho_sw, qv_c=qv_sw, qc_c=qc_sw, qi_c=qi_sw,
+                                dz_c=dz_sw, rho_d_c=rho_sw, qv_c=qv_sw, qc_c=qc_sw, qi_c=qi_lw_sw,
                                 t_sfc=t_rad_in[s_sfc], albedo_vis=alb_vd[s_sfc], albedo_nir=alb_nd[s_sfc],
                                 mu0=mu0_sub[s_sfc], s_toa=s_toa_sub[s_sfc], co2_ppmv=co2_rad_now, emiss_sfc=emiss_in[s_sfc],
                                 albedo_vis_dif=alb_vf[s_sfc], albedo_nir_dif=alb_nf[s_sfc], col_chunk=cfg.rad_col_chunk,
-                                re_liq_um=cfg.re_liq_um, re_ice_um=cfg.re_ice_um, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                                re_liq_um=cfg.re_liq_um, re_ice_um=re_i_sw_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                                 q_dust_c=qd_sw, o3_vmr_c=o3_sw, o3_lw_coupling=cfg.o3_lw_coupling,
                                 rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_sw,
                                 allow_cuda_graph=allow_rad_cg,
@@ -2701,6 +2729,11 @@ def step_aoba_model(
                     qc_s = qc_crm_flat[:, s_sfc]
                     qi_s = qi_crm_flat[:, s_sfc]
                     pres_s, _, temp_s = diagnose_pressure_temperature(rho_s, thm_s, qv_s)
+                    has_crm_stu_f = bool(cfg.enable_crm_self_distill) and (model.crm_distill is not None)
+                    qs_s = _get_tile_snow_for_rad(
+                        crm, temp_s, s_sfc, nz, has_crm_stu=has_crm_stu_f,
+                    )
+                    qi_lw_s, re_i_s_eff = _combine_ice_snow_for_radiation(qi_s, qs_s, cfg.re_ice_um)
                     dz_s = _cell_to_sub(atmos.dz_c[:, s_pool_idx], n_sr, n_sub)
                     qd_s = _cell_to_sub(q_dust_cell[:, s_pool_idx], n_sr, n_sub) if q_dust_cell is not None else None
                     ao_s = tuple(_cell_to_sub(a[:, s_pool_idx], n_sr, n_sub) for a in aero_opt_cell) if aero_opt_cell is not None else None
@@ -2724,11 +2757,11 @@ def step_aoba_model(
                     qr_s, s1d_s, s1f_s, s2d_s, s2f_s, lwd_s, olr_s, asr_s = (
                         _compute_four_band_radiation_chunked(
                             pres_c=pres_s, pres_w=pres_w_s, temp_c=temp_s, temp_w=temp_w_s,
-                            dz_c=dz_s, rho_d_c=rho_s, qv_c=qv_s, qc_c=qc_s, qi_c=qi_s,
+                            dz_c=dz_s, rho_d_c=rho_s, qv_c=qv_s, qc_c=qc_s, qi_c=qi_lw_s,
                             t_sfc=t_rad_in[s_sfc], albedo_vis=alb_vd[s_sfc], albedo_nir=alb_nd[s_sfc],
                             mu0=mu0_sub[s_sfc], s_toa=s_toa_sub[s_sfc], co2_ppmv=co2_rad_now, emiss_sfc=emiss_in[s_sfc],
                             albedo_vis_dif=alb_vf[s_sfc], albedo_nir_dif=alb_nf[s_sfc], col_chunk=cfg.rad_col_chunk,
-                            re_liq_um=cfg.re_liq_um, re_ice_um=cfg.re_ice_um, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                            re_liq_um=cfg.re_liq_um, re_ice_um=re_i_s_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                             q_dust_c=qd_s, o3_vmr_c=o3_s, o3_lw_coupling=cfg.o3_lw_coupling,
                             rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_s,
                             allow_cuda_graph=allow_rad_cg,
@@ -2912,10 +2945,8 @@ def step_aoba_model(
                             )
                         else:
                             re_lc, re_ic = cfg.re_liq_um, cfg.re_ice_um
-                        qs_c_sl = (
-                            crm.q_s[:, c0:c1].reshape(nz, n_ch * n_sub)
-                            if (not has_crm_stu and getattr(crm, "q_s", None) is not None)
-                            else None
+                        qs_c_sl = _get_tile_snow_for_rad(
+                            crm, temp_c, slice(s0, s1), nz, has_crm_stu=has_crm_stu,
                         )
                         qi_lw_c, re_ic = _combine_ice_snow_for_radiation(qi_c, qs_c_sl, re_ic)
                         qc_eff_c, qi_eff_c = _scale_cloud_for_rad_distill(qc_c, qi_lw_c, re_lc, re_ic)
@@ -4047,6 +4078,17 @@ def step_aoba_model(
     if dx_host_m is None:
         dx_host_m = float(mesh.dc_edge.mean().item()) if hasattr(mesh, "dc_edge") else float(cfg.crm_dx)
         setattr(mesh, "_dc_edge_mean_m", dx_host_m)
+    r_planet_m = getattr(mesh, "_planet_radius_m", None)
+    if r_planet_m is None:
+        r_planet_m = math.sqrt(max(float(mesh.area_cell.detach().cpu().to(torch.float64).sum().item()), 1.0) / (4.0 * math.pi))
+        setattr(mesh, "_planet_radius_m", r_planet_m)
+    if bool(cfg.enable_superparam):
+        r_scale_sp = float(r_planet_m) / 6.371e6
+        sp_disp_len_m = 200.0e3 * r_scale_sp
+        nu_div_sp = 1.5e6 * (r_scale_sp * r_scale_sp)
+    else:
+        sp_disp_len_m = 0.0
+        nu_div_sp = 0.0
     u_cfl_ref = 160.0 if float(cfg.z_top) >= 68000.0 else 100.0
     dt_adv_host = min(900.0, 0.60 * dc_min / u_cfl_ref)
     if not bool(cfg.enable_superparam):
@@ -4198,6 +4240,7 @@ def step_aoba_model(
             if atmos_mode == "c":
                 uh_e, om_z = step_scvt_rk3_hevi(
                     state=at_s, mesh=mesh, vgrid=vgrid, dt_dyn=dt_hdyn, du_phys_edge=du_edge_g,
+                    nu_div_floor=nu_div_sp,
                 )
             else:
                 uh_e, om_z = step_scvt_rk3_hevi(
@@ -4208,6 +4251,7 @@ def step_aoba_model(
                     du_phys_edge=du_edge_g,
                     du_phys_xyz=du_xyz_g,
                     grid_mode=atmos_mode,
+                    nu_div_floor=nu_div_sp,
                 )
             uh_acc = uh_acc + uh_e
             om_acc = om_acc + om_z
@@ -4221,7 +4265,9 @@ def step_aoba_model(
         at_s.q_p = q_adv[1]
         _n_tail_gcrm = (6 if has_gcrm_6c_adv else 0) + (2 if has_gcrm_2m_adv else 0)
         _ex_in_smag = [q_adv[2], q_adv[3], at_s.q_p] + (q_adv[-_n_tail_gcrm:] if _n_tail_gcrm > 0 else [])
-        _ex_out_smag = apply_scvt_storm_smagorinsky(at_s, mesh, dt, extra_scalars=_ex_in_smag)
+        _ex_out_smag = apply_scvt_storm_smagorinsky(
+            at_s, mesh, dt, extra_scalars=_ex_in_smag, sp_disp_len_m=sp_disp_len_m,
+        )
         assert _ex_out_smag is not None
         q_adv[2], q_adv[3], at_s.q_p = _ex_out_smag[0], _ex_out_smag[1], _ex_out_smag[2]
         if _n_tail_gcrm > 0:
@@ -4364,6 +4410,7 @@ def step_aoba_model(
             "super_host_dyn_gwd_fct",
             atmos_mode,
             id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_hdyn, round(float(dt), 6),
+            round(float(sp_disp_len_m), 1), round(float(nu_div_sp), 1),
             bool(getattr(cfg, "enable_oro_gwd", True)), bool(cfg.enable_nonoro_gwd), do_mol_diff, k_mol_s,
             has_dust_adv, has_aero_adv, has_o3_adv, has_nox_adv, has_co2_adv, has_iso_adv,
             has_gcrm_6c_adv, has_gcrm_2m_adv, has_sp_gw, k_top_crm_sp,

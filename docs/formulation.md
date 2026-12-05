@@ -1102,12 +1102,13 @@ V_{c\max,\mathrm{opt}}^{\mathrm{C4}} &= A_{l,\mathrm{opt}}^{\mathrm{C4}}\,\frac{
 \end{aligned} \tag{7.15}
 $$
 
-**Autonomous $\mathrm{C}_4$ dominance $F_4$ (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026)**: Relaxes on an ~60-day ecological turnover timescale ($0.25\alpha_{\mathrm{EMA}}$) toward the midday relative net-assimilation advantage $\Delta A_{\mathrm{rel}}$ gated by Beer–Lambert canopy-gap openness $e^{-k L}$ ($k = 0.50$) that excludes $\mathrm{C}_4$ grasses beneath closed forests:
+Autonomous $\mathrm{C}_4$ dominance $F_4$ (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026) relaxes on an approximately 60-day ecological turnover timescale ($0.25\alpha_{\mathrm{EMA}}$) toward the midday relative net-assimilation advantage $\Delta A_{\mathrm{rel}}$ gated by a growing-season chilling factor $f_{\mathrm{chill,C4}} = \sigma(0.35(T_g - 285.15))$ and woody-overstory Beer-Lambert shading $f_{\mathrm{open}} = \exp(-k L\, f_{\mathrm{woody}})$, where $f_{\mathrm{woody}} = \sigma((h_c - 8)/3)$ prevents productive open grasslands and savannas from shading out their own $\mathrm{C}_4$ fraction while still excluding $\mathrm{C}_4$ understory beneath tall closed forests:
 
 $$
 \begin{aligned}
 \Delta A_{\mathrm{rel}} &= \frac{A_{n,\mathrm{C4}}^{\mathrm{mid}} - A_{n,\mathrm{C3}}^{\mathrm{mid}}}{|A_{n,\mathrm{C3}}^{\mathrm{mid}}| + 1.0}, \\
-F_{4,\mathrm{tgt}} &= e^{-k L}\,\frac{1}{1 + \exp(-8\,\Delta A_{\mathrm{rel}})}
+f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 8.0}{3.0}\right), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
+F_{4,\mathrm{tgt}} &= \exp(-k L\,f_{\mathrm{woody}})\,f_{\mathrm{chill,C4}}\,\sigma\!\big(8(\Delta A_{\mathrm{rel}} - 0.04)\big)
 \end{aligned} \tag{7.16}
 $$
 
@@ -1220,12 +1221,13 @@ c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c
 \end{aligned} \tag{7.27}
 $$
 
-Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), arid dry-season hydraulic-embolism maintenance penalty ($C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$ rising smoothly above aridity index $\mathrm{AI} = 2.0$; Choat et al., 2012), and 25-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$:
+Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), dry-season hydraulic-embolism maintenance stress $S_{\mathrm{drought}}$ combining annual aridity above $\mathrm{AI} = 1.6$ and warm-climate dry-spell persistence $D_{\max}$ exceeding 45 days (with $C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Choat et al., 2012), and a 25-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$:
 
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,\sigma\!\big(5.0(\mathrm{AI} - 2.0)\big)(1 - f_{\mathrm{gsl}}), \\
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.6)\big)(1 - f_{\mathrm{gsl}}),\ 0.75\,\sigma\!\left(\frac{D_{\max} - 45.0}{12.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\right), \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{25}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)
 \end{aligned} \tag{7.28}
@@ -1577,15 +1579,16 @@ The initial atmosphere is constructed by discrete trapezoidal hydrostatic integr
 
 ### 8.2 SCVT Host RK3–HEVI Acoustic-Split Solver & Batched Zalesak FCT (`src/aoba/scvt_dynamics.py`)
 
-At each dynamical step $\Delta t_{\mathrm{dyn}}$ (automatically sub-stepped to $\Delta t_{\mathrm{adv,host}} = \min(900, 0.40 d_{\min}/100)$), scale-selective horizontal divergence damping $\nu_{\mathrm{div}}$, gentle eigenvalue-matched fourth-order hyperdiffusion $(\nu_4, \nu_{4,\mathrm{div}}, \nu_{4,s})$ (Nyquist e-folding timescale $\sim 5\text{–}6\ \mathrm{h}$), and thresholded monotone 2D Smagorinsky eddy mixing $K_h$ (Skamarock et al., 2012, Sec. 3d; Zängl et al., 2015, Sec. 2.5) suppress grid-scale noise and runaway single-cell convective grid-point storms while preserving full effective horizontal resolution on synoptic fronts, jets, and cloud bands:
+At each dynamical step $\Delta t_{\mathrm{dyn}}$ (automatically sub-stepped to $\Delta t_{\mathrm{adv,host}} = \min(900, 0.40 d_{\min}/100)$), scale-selective horizontal divergence damping $\nu_{\mathrm{div}}$, gentle eigenvalue-matched fourth-order hyperdiffusion $(\nu_4, \nu_{4,\mathrm{div}}, \nu_{4,s})$ (Nyquist e-folding timescale $\sim 5\text{–}6\ \mathrm{h}$), and threshold-free monotone 2D Smagorinsky eddy mixing $K_h$ (Skamarock et al., 2012, Sec. 3d; Zängl et al., 2015, Sec. 2.5) suppress grid-scale noise and runaway single-cell convective grid-point storms while preserving full effective horizontal resolution on synoptic fronts, jets, and cloud bands. In superparameterized mode (planetary radius ratio $r_{\mathrm{scale}} = R_p / R_{\oplus}$), because hydrostatic divergence scales with resolved convective forcing, an additional physical divergence-damping floor $\nu_{\mathrm{div,SP}} = 1.5\times 10^6\,r_{\mathrm{scale}}^2\ \mathrm{m^2\ s^{-1}}$ and physical mesoscale dispersal length $\ell_{\mathrm{sc}} = 200\ \mathrm{km}\cdot r_{\mathrm{scale}}$ ($\ell_{\mathrm{div}} = 1.4\,\ell_{\mathrm{sc}}$) with automatic monotone sub-stepping $n_{\mathrm{sub}} = \operatorname{clamp}(\lceil \ell_{\mathrm{sc}} / (0.75\,d_{\min})\rceil, 1, 6)$ prevent unphysical convective chimneys from collapsing toward the host grid scale as $d_{\min}$ decreases ($\nu_{\mathrm{div,SP}} = \ell_{\mathrm{sc}} = 0$ in global CRM mode):
 
 $$
 \begin{aligned}
-\nu_{\mathrm{div}} &= 0.002\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_4 = 0.0002\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \\
-\nu_{4,\mathrm{div}} &= 0.0018\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_{4,s} = 0.0010\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \\
+\nu_{\mathrm{div}} &= \min\!\left(0.060\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \max\!\left(0.002\,\frac{d_{\min}^2}{\Delta t_{\mathrm{dyn}}},\ \nu_{\mathrm{div,SP}}\right)\right), \\
+\nu_4 &= 0.0002\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_{4,\mathrm{div}} = 0.0018\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \qquad \nu_{4,s} = 0.0010\,\frac{d_{\min}^4}{\Delta t_{\mathrm{dyn}}}, \\
 \mathcal{D}_u &= \nu_{\mathrm{div}}\nabla(\nabla\cdot\mathbf{u}) - \nu_4\nabla^4\mathbf{u} - \nu_{4,\mathrm{div}}\nabla\!\big(\nabla^2(\nabla\cdot\mathbf{u})\big), \\
 \mathcal{D}_{\Theta_m} &= -\nabla\cdot\!\big(\nu_{4,s}\,\bar{m}_e\,\nabla(\nabla^2\theta_m)\big), \qquad \Delta w_{\mathrm{diff}} = -\nu_{4,s}\Delta t_{\mathrm{dyn}}\,\nabla^4 w, \\
-K_{h,\mathrm{sc}} &= \min\!\left((0.25\,d_{c,e})^2\max\!\big(-(\nabla\cdot\mathbf{u})_{c_0},\ -(\nabla\cdot\mathbf{u})_{c_1},\ 0\big),\ 0.12\,\frac{d_{\min}^2}{\Delta t}\right)
+c_{s,\mathrm{eff}} &= \sqrt{0.25^2 + (\ell_{\mathrm{sc}} / \bar{d}_e)^2}, \qquad c_{s,\mathrm{div,eff}} = \sqrt{0.35^2 + (\ell_{\mathrm{div}} / \bar{d}_e)^2}, \\
+K_{h,\mathrm{sc}} &= \min\!\left((c_{s,\mathrm{eff}}\,d_{c,e})^2\max\!\big(-(\nabla\cdot\mathbf{u})_{c_0},\ -(\nabla\cdot\mathbf{u})_{c_1},\ 0\big),\ 0.12\,\frac{d_{\min}^2}{\Delta t / n_{\mathrm{sub}}}\right)
 \end{aligned} \tag{8.5}
 $$
 

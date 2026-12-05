@@ -960,8 +960,10 @@ def update_daily_acclimation_smith(
     an_c3_mid = aj_opt_c3 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c3
     an_c4_mid = al_opt_c4 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c4
     adv_c4 = (an_c4_mid - an_c3_mid) / torch.clamp(torch.abs(an_c3_mid) + 1.0, min=1.0)
-    # Beer-Lambert canopy gap transmittance excluding C4 understory beneath closed forests (Luo et al., 2024; Still et al., 2003)
-    herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0))
+    # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed forests (Luo et al., 2024; Still et al., 2003)
+    # Use woody canopy closure (height-gated LAI) so productive open grasslands/savannas do not shade themselves out of C4 dominance.
+    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 8.0) / 3.0)
+    herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0) * f_woody_shade)
     f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.04))
     # Slow ecological turnover (~60-day smoothing)
     alpha_f4 = 0.25 * alpha_ema
@@ -1592,7 +1594,11 @@ def update_daily_lai_root_height(
     # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
-    drought_pen = EVG_DROUGHT_COST * torch.sigmoid(5.0 * (ai - 2.0)) * (1.0 - f_gsl)
+    drought_stress = torch.maximum(
+        torch.sigmoid(5.0 * (ai - 1.6)) * (1.0 - f_gsl),
+        0.75 * torch.sigmoid((bio.ema_dmax_days - 45.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+    )
+    drought_pen = EVG_DROUGHT_COST * drought_stress
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)

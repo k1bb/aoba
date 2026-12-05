@@ -246,13 +246,18 @@ def audit_run(label: str, run_dir: str, year: int | None, skip_ckpt: bool = Fals
     aod = sum(gmean(f"aod_{k}") for k in ["bc", "oc", "so4", "ss"])
     dust = gmean("dust_col_kgm2") * 1e3
     flash = gmean("flash_tot_rate")
-    print(f"  [6. Chem/Aero]     O3={o3:.1f} DU | AOD={aod:.4f} | Dust={dust:.2f} g/m2 | Lightning={flash:.3e}")
+    fl_v = atm_mean("flash_tot_rate")
+    flash_tot_s = float(np.sum(fl_v * a_atm)) if fl_v is not None else float("nan")
+    flash_km2_yr = flash * 1.0e6 * SEC_PER_YEAR
+    print(
+        f"  [6. Chem/Aero]     O3={o3:.1f} DU | AOD={aod:.4f} | Dust={dust:.2f} g/m2 | "
+        f"Lightning={flash_tot_s:.1f} fl/s ({flash_km2_yr:.2f} fl/km2/yr)"
+    )
 
     # 1b. Latitudinal & Land-Sea Distribution of Precipitation, OLR, and Lightning
     lat_deg = np.asarray(z["lat_cell"][:], dtype=np.float64)
     pr_v = atm_mean("precip_mm_day")
     olr_v = atm_mean("olr")
-    fl_v = atm_mean("flash_tot_rate")
     if pr_v is not None and olr_v is not None and fl_v is not None:
         ocn_m = surf == 0
         land_m = ~ocn_m

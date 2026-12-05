@@ -292,6 +292,14 @@ def compute_scalar_laplacian_cell(
     return compute_scvt_divergence(mesh, grad_e)
 
 
+def resolve_c_div_coeff(dx2: float, inv_dt: float, nu_div_floor: float = 0.0) -> float:
+    """Compute horizontal divergence damping coefficient `c_div` [s^-1] with optional physical floor."""
+    c_div = 0.002 * inv_dt
+    if nu_div_floor > 0.0:
+        c_div = min(0.060 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
+    return c_div
+
+
 def apply_scvt_storm_smagorinsky(
     state: GlobalAtmosState,
     mesh: SCVTMesh,
@@ -299,6 +307,7 @@ def apply_scvt_storm_smagorinsky(
     cs_scalar: float = 0.25,
     cs_div: float = 0.35,
     extra_scalars: list[torch.Tensor] | None = None,
+    sp_disp_len_m: float = 0.0,
 ) -> list[torch.Tensor] | None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
@@ -307,12 +316,36 @@ def apply_scvt_storm_smagorinsky(
     leaving upper-tropospheric divergent anvils (`div_c >= 0`) and rotational flow completely undamped (`K_h == 0`)
     while damping grid-scale moist-convective inflow, moisture, enthalpy, and vertical velocity without
     any non-monotone biharmonic Gibbs ringing or resolution-dependent cutoff threshold.
-    Optional `extra_scalars` (`[Nz, N_cells]`) receive the exact same monotone scalar mixing.
+    When `sp_disp_len_m > 0` (Superparameterized GCM host), enforces a resolution-invariant mesoscale
+    convective dispersal mixing length (`ell_sc = sp_disp_len_m`, `ell_div = 1.4 * ell_sc`) with automatic
+    monotone sub-stepping across fine host meshes. Optional `extra_scalars` (`[Nz, N_cells]`) receive
+    the exact same monotone scalar mixing.
     """
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
     if dx_min is None:
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
+    if sp_disp_len_m > 0.0:
+        dx_mean = getattr(mesh, "_dc_edge_mean_m", None)
+        if dx_mean is None:
+            dx_mean = float(mesh.dc_edge.mean().item())
+            setattr(mesh, "_dc_edge_mean_m", dx_mean)
+        ell_sc = float(sp_disp_len_m)
+        ell_div = 1.4 * ell_sc
+        cs_sc_eff = math.hypot(cs_scalar, ell_sc / max(dx_mean, 1.0))
+        cs_dv_eff = math.hypot(cs_div, ell_div / max(dx_mean, 1.0))
+        n_sub = max(1, min(6, int(math.ceil(ell_sc / max(0.75 * dx_min, 1.0)))))
+        if n_sub > 1:
+            dt_sub = float(dt) / float(n_sub)
+            cur = extra_scalars
+            for _ in range(n_sub):
+                cur = apply_scvt_storm_smagorinsky(
+                    state, mesh, dt_sub, cs_scalar=cs_sc_eff, cs_div=cs_dv_eff,
+                    extra_scalars=cur, sp_disp_len_m=0.0,
+                )
+            return cur
+        cs_scalar = cs_sc_eff
+        cs_div = cs_dv_eff
     k_cap = 0.12 * (dx_min ** 2) / max(dt, 1.0)
     mode = getattr(state, "grid_mode", "c")
     if mode == "a" and getattr(state, "u_xyz", None) is not None:
@@ -889,6 +922,7 @@ def step_scvt_rk3_hevi(
     dtheta_m_phys: torch.Tensor | None = None,
     du_phys_xyz: torch.Tensor | None = None,
     grid_mode: str | None = None,
+    nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance global SCVT nonhydrostatic state over `dt_dyn` [s] in mode `'c'`, `'a'`, or `'ac'`.
 
@@ -914,6 +948,7 @@ def step_scvt_rk3_hevi(
                 du_phys_edge=du_phys_edge,
                 dtheta_m_phys=dtheta_m_phys,
                 du_phys_xyz=du_phys_xyz,
+                nu_div_floor=nu_div_floor,
             )
         if eff_mode == "ac":
             return step_scvt_ac_rk3_hevi(
@@ -925,6 +960,7 @@ def step_scvt_rk3_hevi(
                 du_phys_edge=du_phys_edge,
                 dtheta_m_phys=dtheta_m_phys,
                 du_phys_xyz=du_phys_xyz,
+                nu_div_floor=nu_div_floor,
             )
         if du_phys_edge is None and du_phys_xyz is not None:
             du_phys_edge = project_xyz_to_edges(mesh, du_phys_xyz)
@@ -946,7 +982,7 @@ def step_scvt_rk3_hevi(
             id(mesh), id(vgrid), int(state.z_c.data_ptr()),
             tuple(tuple(t.shape) for t in live_in),
             tuple(t.dtype for t in live_in),
-            float(dt_dyn), float(beta_hevi), has_du, has_dth,
+            float(dt_dyn), float(beta_hevi), round(float(nu_div_floor), 1), has_du, has_dth,
         )
 
         def _body(ins: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -961,7 +997,7 @@ def step_scvt_rk3_hevi(
                 z_c=state.z_c, z_w=state.z_w, dz_c=state.dz_c,
             )
             uh_f, om_f = _step_scvt_rk3_hevi_impl(
-                tmp_state, mesh, vgrid, dt_dyn, beta_hevi, du_in, dth_in,
+                tmp_state, mesh, vgrid, dt_dyn, beta_hevi, du_in, dth_in, nu_div_floor=nu_div_floor,
             )
             return [tmp_state.rho_d, tmp_state.u_edge, tmp_state.w, tmp_state.theta_m, uh_f, om_f]
 
@@ -969,7 +1005,7 @@ def step_scvt_rk3_hevi(
         state.rho_d, state.u_edge, state.w, state.theta_m = outs[0], outs[1], outs[2], outs[3]
         return outs[4], outs[5]
 
-    return _step_scvt_rk3_hevi_impl(state, mesh, vgrid, dt_dyn, beta_hevi, du_phys_edge, dtheta_m_phys)
+    return _step_scvt_rk3_hevi_impl(state, mesh, vgrid, dt_dyn, beta_hevi, du_phys_edge, dtheta_m_phys, nu_div_floor=nu_div_floor)
 
 
 def _step_scvt_rk3_hevi_impl(
@@ -980,6 +1016,7 @@ def _step_scvt_rk3_hevi_impl(
     beta_hevi: float = 0.60,
     du_phys_edge: torch.Tensor | None = None,
     dtheta_m_phys: torch.Tensor | None = None,
+    nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     nz = vgrid.nz
     c0 = mesh.cells_on_edge[:, 0]
@@ -1020,7 +1057,7 @@ def _step_scvt_rk3_hevi_impl(
     dx2 = dx_min * dx_min
     # Weak 2nd-order divergence damping leaves synoptic baroclinic waves & Hadley/Ferrel circulation
     # resolution-invariant from AG4 (480 km) to AG6+ (<=120 km), while 4th-order `c4_div` damps 2-dx noise.
-    c_div = 0.002 * inv_dt
+    c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
     c4_div = 0.0018 * inv_dt
     c4_s = 0.0010 * inv_dt

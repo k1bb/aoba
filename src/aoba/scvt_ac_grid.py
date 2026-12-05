@@ -617,6 +617,7 @@ def step_scvt_agrid_rk3_hevi(
     dtheta_m_phys: torch.Tensor | None = None,
     du_phys_xyz: torch.Tensor | None = None,
     alpha_rc: float = 1.0,
+    nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance global SCVT A-grid state `(rho_d, u_xyz, w, theta_m)` with Rhie-Chow acoustic fluxes."""
     ensure_atmos_grid_state(mesh, state, "a")
@@ -650,6 +651,7 @@ def step_scvt_agrid_rk3_hevi(
             round(float(dt_dyn), 6),
             round(float(beta_hevi), 6),
             round(float(alpha_rc), 6),
+            round(float(nu_div_floor), 1),
             has_du_e,
             has_du_x,
             has_dth,
@@ -671,7 +673,8 @@ def step_scvt_agrid_rk3_hevi(
                 grid_mode="a", u_xyz=inp[2],
             )
             uh_f, om_f = _step_scvt_agrid_rk3_hevi_impl(
-                st_v, mesh, vgrid, dt_dyn, beta_hevi, du_e_i, dth_i, du_x_i, alpha_rc
+                st_v, mesh, vgrid, dt_dyn, beta_hevi, du_e_i, dth_i, du_x_i, alpha_rc,
+                nu_div_floor=nu_div_floor,
             )
             assert st_v.u_xyz is not None
             return [st_v.rho_d, st_v.u_edge, st_v.u_xyz, st_v.w, st_v.theta_m, uh_f, om_f]
@@ -685,7 +688,8 @@ def step_scvt_agrid_rk3_hevi(
         return out[5].clone(), out[6].clone()
 
     return _step_scvt_agrid_rk3_hevi_impl(
-        state, mesh, vgrid, dt_dyn, beta_hevi, du_phys_edge, dtheta_m_phys, du_phys_xyz, alpha_rc
+        state, mesh, vgrid, dt_dyn, beta_hevi, du_phys_edge, dtheta_m_phys, du_phys_xyz, alpha_rc,
+        nu_div_floor=nu_div_floor,
     )
 
 
@@ -699,8 +703,9 @@ def _step_scvt_agrid_rk3_hevi_impl(
     dtheta_m_phys: torch.Tensor | None = None,
     du_phys_xyz: torch.Tensor | None = None,
     alpha_rc: float = 1.0,
+    nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence
+    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence, resolve_c_div_coeff
 
     assert state.u_xyz is not None
     c0 = mesh.cells_on_edge[:, 0]
@@ -724,7 +729,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
         setattr(mesh, "_dc_edge_min_m", dx_min)
     inv_dt = 1.0 / max(dt_dyn, 1.0)
     dx2 = dx_min * dx_min
-    c_div = 0.002 * inv_dt
+    c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
     c4_div = 0.0018 * inv_dt
     c4_s = 0.0010 * inv_dt
@@ -1030,6 +1035,7 @@ def step_scvt_ac_rk3_hevi(
     du_phys_xyz: torch.Tensor | None = None,
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
+    nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance TRiSK-free Helmholtz-coupled A-C grid (`u_edge`, `u_xyz`) over `(rho_d, theta_m, w)`."""
     ensure_atmos_grid_state(mesh, state, "ac")
@@ -1064,6 +1070,7 @@ def step_scvt_ac_rk3_hevi(
             round(float(beta_hevi), 6),
             round(float(gamma_rot_a_to_c), 6),
             round(float(gamma_div_c_to_a), 6),
+            round(float(nu_div_floor), 1),
             has_du_e,
             has_du_x,
             has_dth,
@@ -1086,7 +1093,7 @@ def step_scvt_ac_rk3_hevi(
             )
             uh_f, om_f = _step_scvt_ac_rk3_hevi_impl(
                 st_v, mesh, vgrid, dt_dyn, beta_hevi, du_e_i, dth_i, du_x_i,
-                gamma_rot_a_to_c, gamma_div_c_to_a,
+                gamma_rot_a_to_c, gamma_div_c_to_a, nu_div_floor=nu_div_floor,
             )
             assert st_v.u_xyz is not None
             ac_rms = st_v.ac_diff_rms_t
@@ -1107,7 +1114,7 @@ def step_scvt_ac_rk3_hevi(
 
     return _step_scvt_ac_rk3_hevi_impl(
         state, mesh, vgrid, dt_dyn, beta_hevi, du_phys_edge, dtheta_m_phys, du_phys_xyz,
-        gamma_rot_a_to_c, gamma_div_c_to_a,
+        gamma_rot_a_to_c, gamma_div_c_to_a, nu_div_floor=nu_div_floor,
     )
 
 
@@ -1122,11 +1129,13 @@ def _step_scvt_ac_rk3_hevi_impl(
     du_phys_xyz: torch.Tensor | None = None,
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
+    nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     from aoba.scvt_dynamics import (
         compute_scalar_laplacian_cell,
         compute_scvt_divergence,
         compute_vector_laplacian_edge,
+        resolve_c_div_coeff,
     )
 
     assert state.u_xyz is not None
@@ -1152,7 +1161,7 @@ def _step_scvt_ac_rk3_hevi_impl(
         setattr(mesh, "_dc_edge_min_m", dx_min)
     inv_dt = 1.0 / max(dt_dyn, 1.0)
     dx2 = dx_min * dx_min
-    c_div = 0.002 * inv_dt
+    c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
     c4_div = 0.0018 * inv_dt
     c4_s = 0.0010 * inv_dt
