@@ -198,6 +198,7 @@ class CPUGlobePreviewEngine:
         swe_land: np.ndarray | None = None,
         z_topo: np.ndarray | None = None,
         h_canopy: np.ndarray | None = None,
+        soil_wet: np.ndarray | None = None,
         wave_hs_m: np.ndarray | None = None,
         u10_u: np.ndarray | None = None,
         u10_v: np.ndarray | None = None,
@@ -298,6 +299,9 @@ class CPUGlobePreviewEngine:
         if h_canopy is not None and h_canopy.shape[0] == lat_deg.shape[0]:
             hc_g = (np.maximum(h_canopy, 0.0)[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             extra_b64["hcan_b64"] = self._quantize_u8(hc_g, 0.0, 35.0)
+        if soil_wet is not None and soil_wet.shape[0] == lat_deg.shape[0]:
+            sw_g = (np.clip(soil_wet, 0.0, 1.0)[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
+            extra_b64["soilw_b64"] = self._quantize_u8(sw_g, 0.0, 1.0)
         if wave_hs_m is not None and wave_hs_m.shape[0] == lat_deg.shape[0]:
             wv_g = (wave_hs_m[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             extra_b64["wave_b64"] = self._quantize_u8(wv_g, 0.0, 10.0)
@@ -637,6 +641,13 @@ def _load_zarr_frame_payload(
         iwp_gm2 = np.asarray(ds["iwp"].isel(time=idx).values, dtype=np.float32) * 1.0e3 if "iwp" in ds else None
         swe_land = np.asarray(ds["swe_land"].isel(time=idx).values, dtype=np.float32) if "swe_land" in ds else None
         h_canopy = np.asarray(ds["h_canopy"].isel(time=idx).values, dtype=np.float32) if "h_canopy" in ds else None
+        if "soil_wet" in ds:
+            soil_wet = np.clip(np.asarray(ds["soil_wet"].isel(time=idx).values, dtype=np.float32), 0.0, 1.0)
+        elif "w_liq_soil" in ds:
+            wls = np.asarray(ds["w_liq_soil"].isel(time=idx).values, dtype=np.float32)
+            soil_wet = np.clip((wls[0] if wls.ndim >= 2 else wls) / 0.45, 0.0, 1.0)
+        else:
+            soil_wet = None
         wave_hs_m = np.asarray(ds["wave_hs_m"].isel(time=idx).values, dtype=np.float32) if "wave_hs_m" in ds else None
         lgt_km2yr, _ = _extract_esm("lightning_flash_rate")
         spr_km2yr, _ = _extract_esm("sprite_rate")
@@ -665,6 +676,7 @@ def _load_zarr_frame_payload(
             "swe_land": swe_land,
             "z_topo": z_topo,
             "h_canopy": h_canopy,
+            "soil_wet": soil_wet,
             "wave_hs_m": wave_hs_m,
             "lightning_km2yr": lgt_km2yr,
             "sprite_km2yr": spr_km2yr,
@@ -1698,6 +1710,7 @@ class RunManager:
                         swe_land = np.asarray(zf["swe_land"], dtype=np.float32) if "swe_land" in zfiles else None
                         z_topo = np.asarray(zf["z_topo"], dtype=np.float32) if "z_topo" in zfiles else None
                         h_canopy = np.asarray(zf["h_canopy"], dtype=np.float32) if "h_canopy" in zfiles else None
+                        soil_wet = np.asarray(zf["soil_wet"], dtype=np.float32) if "soil_wet" in zfiles else None
                         wave_hs_m = np.asarray(zf["wave_hs_m"], dtype=np.float32) if "wave_hs_m" in zfiles else None
                         u10_u = np.asarray(zf["u10_u"], dtype=np.float32) if "u10_u" in zfiles else None
                         u10_v = np.asarray(zf["u10_v"], dtype=np.float32) if "u10_v" in zfiles else None
@@ -1793,7 +1806,7 @@ class RunManager:
                         ocn_lat_deg=ocn_lat_deg, ocn_lon_deg=ocn_lon_deg, ocn_wet=ocn_wet,
                         ocn_is_wind=ocn_is_wind,
                         lwp_gm2=lwp_gm2, iwp_gm2=iwp_gm2, swe_land=swe_land, z_topo=z_topo,
-                        h_canopy=h_canopy, wave_hs_m=wave_hs_m, u10_u=u10_u, u10_v=u10_v,
+                        h_canopy=h_canopy, soil_wet=soil_wet, wave_hs_m=wave_hs_m, u10_u=u10_u, u10_v=u10_v,
                         u250_u=u250_u, u250_v=u250_v,
                         ocn_u_ms=ocn_u_ms, ocn_v_ms=ocn_v_ms, ocn_depth_m=ocn_depth_m,
                         lightning_km2yr=lgt_km2yr, sprite_km2yr=spr_km2yr,
@@ -1848,7 +1861,7 @@ class RunManager:
                         ocn_lat_deg=zdat["ocn_lat_deg"], ocn_lon_deg=zdat["ocn_lon_deg"], ocn_wet=zdat["ocn_wet"],
                         ocn_is_wind=True,
                         lwp_gm2=zdat["lwp_gm2"], iwp_gm2=zdat["iwp_gm2"], swe_land=zdat["swe_land"],
-                        z_topo=zdat["z_topo"], h_canopy=zdat["h_canopy"], wave_hs_m=zdat["wave_hs_m"],
+                        z_topo=zdat["z_topo"], h_canopy=zdat["h_canopy"], soil_wet=zdat["soil_wet"], wave_hs_m=zdat["wave_hs_m"],
                         lightning_km2yr=zdat["lightning_km2yr"], sprite_km2yr=zdat["sprite_km2yr"],
                         elves_km2yr=zdat["elves_km2yr"], blue_jet_km2yr=zdat["blue_jet_km2yr"],
                         gigantic_jet_km2yr=zdat["gigantic_jet_km2yr"],
@@ -2940,7 +2953,7 @@ let LANG = "ja";
 let CURRENT_DOC_BASE = "formulation";
 let ACTIVE_REG_SEC = "constants";
 let MON = {
-  raster: null, rawT2: null, rawOLR: null, rawLAI: null, rawHCanopy: null, rawSurf: null, rawCoast: null,
+  raster: null, rawT2: null, rawOLR: null, rawLAI: null, rawHCanopy: null, rawSoilWet: null, rawSurf: null, rawCoast: null,
   rawLight: null, rawSprite: null, esmField: "lai", esmLabel: "LAI [m² m⁻²]", esmMissing: false,
   outDir: "", lastMtime: 0, lastQuerySig: "",
   frameQueue: [], paceMs: 760, lastArrivalTs: 0, lastSwapTs: 0
@@ -4699,6 +4712,7 @@ function _applyMonitorFrame(fr) {
   MON.rawSeaIce = fr.seaIce;
   MON.rawLAI = fr.lai;
   MON.rawHCanopy = fr.hcan;
+  MON.rawSoilWet = fr.soilWet;
   MON.rawSWE = fr.swe;
   MON.rawWave = fr.wave;
   MON.rawLight = fr.light;
@@ -4906,6 +4920,7 @@ async function fetchMonitorOnce() {
           ocnSpd: data.raster.ocn_spd_b64 ? b64ToUint8(data.raster.ocn_spd_b64) : null,
           lai: b64ToUint8(data.raster.lai_b64),
           hcan: data.raster.hcan_b64 ? b64ToUint8(data.raster.hcan_b64) : null,
+          soilWet: data.raster.soilw_b64 ? b64ToUint8(data.raster.soilw_b64) : null,
           lwp: data.raster.lwp_b64 ? b64ToUint8(data.raster.lwp_b64) : null,
           iwp: data.raster.iwp_b64 ? b64ToUint8(data.raster.iwp_b64) : null,
           swe: data.raster.swe_b64 ? b64ToUint8(data.raster.swe_b64) : null,
@@ -5286,7 +5301,7 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
 
   const rH = MON.raster.height || 360, rW = MON.raster.width || 720;
   const latScale = rH / 180.0, lonScale = rW / 360.0;
-  const surf = MON.rawSurf, coast = MON.rawCoast, laiU8 = MON.rawLAI, hcanU8 = MON.rawHCanopy;
+  const surf = MON.rawSurf, coast = MON.rawCoast, laiU8 = MON.rawLAI, hcanU8 = MON.rawHCanopy, soilwU8 = MON.rawSoilWet;
   const seaIce = MON.rawSeaIce, ocnWet = MON.rawOcnWet;
   const lwpU8 = MON.rawLWP, iwpU8 = MON.rawIWP, irU8 = MON.rawIR;
   const sweU8 = MON.rawSWE, ztU8 = MON.rawZTopo, depthU8 = MON.rawDepth, waveU8 = MON.rawWave;
@@ -5405,16 +5420,21 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       const ztRaw = ztU8 ? (ztU8[i00]*w00 + ztU8[i10]*w10 + ztU8[i01]*w01 + ztU8[i11]*w11) : 20.4;
       const elev = (ztRaw / 255.0) * 5000.0;
       const rock = Math.min(0.7, Math.max(0.0, (elev - 2200.0) / 2800.0));
-      // Desert ochre -> grassland olive -> rainforest emerald
-      sr = 0.64 * (1 - vf) + 0.09 * vf;
-      sg = 0.54 * (1 - vf) + 0.29 * vf;
-      sb = 0.36 * (1 - vf) + 0.12 * vf;
+      // Moisture/albedo-coupled bare soil (CLM4.5: bright dry desert sand -> dark moist soil) -> grassland -> rainforest emerald
+      const swRaw = soilwU8 ? (soilwU8[i00]*w00 + soilwU8[i10]*w10 + soilwU8[i01]*w01 + soilwU8[i11]*w11) / 255.0 : Math.min(1.0, lai / 3.5);
+      const dryPow = Math.pow(Math.max(0.0, 1.0 - swRaw), 1.5);
+      const soilR = 0.34 + 0.44 * dryPow;
+      const soilG = 0.27 + 0.38 * dryPow;
+      const soilB = 0.19 + 0.26 * dryPow;
+      sr = soilR * (1 - vf) + 0.09 * vf;
+      sg = soilG * (1 - vf) + 0.29 * vf;
+      sb = soilB * (1 - vf) + 0.12 * vf;
       sr = sr * (1 - rock) + 0.44 * rock;
       sg = sg * (1 - rock) + 0.42 * rock;
       sb = sb * (1 - rock) + 0.39 * rock;
       const sweRaw = sweU8 ? (sweU8[i00]*w00 + sweU8[i10]*w10 + sweU8[i01]*w01 + sweU8[i11]*w11) : 0.0;
       const swe = (sweRaw / 255.0) * 150.0;
-      const fSnow = Math.min(1.0, swe / 35.0);
+      const fSnow = swe > 0.2 ? Math.min(1.0, Math.pow(swe / 25.0, 0.65)) : 0.0;
       const hc = hcanU8
         ? ((hcanU8[i00]*w00 + hcanU8[i10]*w10 + hcanU8[i01]*w01 + hcanU8[i11]*w11) / 255.0) * 35.0
         : Math.min(30.0, lai * 4.5);
@@ -5652,27 +5672,32 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
           ctx.ellipse(sx2, sy2, sc * (1.8 + 1.4 * sInt), sc * (0.85 + 0.55 * sInt) * Math.max(0.25, z), Math.atan2(uy, ux) + Math.PI * 0.5, 0, Math.PI * 2);
           ctx.fill();
         }
-        // 3. ELVES (horizontally expanding foreshortened EMP ring hugging spherical ~90 km D-region shell)
+        // 3. ELVES (thick hollow-center annular EMP disk hugging spherical ~90 km D-region shell)
         if (ev >= 45 && ((hSeed + 91) & 255) > 155) {
           const eInt = Math.min(1.0, (ev - 45) / 155.0) * (muC < 0.05 ? 0.95 : (muC < 0.20 ? 0.45 : 0.15));
           const phase = ((twinkleTick + rr * 3 + cc) % 6) / 5.0;
-          const rMajor = sc * (5.5 + 10.5 * phase) * (0.65 + 0.35 * eInt);
-          const rMinor = rMajor * Math.max(0.16, z);
+          const rOuter = sc * (7.5 + 11.5 * phase) * (0.70 + 0.35 * eInt);
+          const rInner = rOuter * (0.34 + 0.16 * phase);
           const rotAng = Math.atan2(uy, ux) + Math.PI * 0.5;
           const liftE = sc * 5.2 * limbFactor;
           const ex2 = px + ux * liftE, ey2 = py + uy * liftE;
-          const alphaE = 0.88 * eInt * (1.0 - 0.55 * phase);
-          ctx.strokeStyle = `rgba(255,92,58,${alphaE.toFixed(2)})`;
-          ctx.lineWidth = Math.max(1.0, sc * (1.5 - 0.55 * phase));
+          const alphaE = 0.90 * eInt * (1.0 - 0.50 * phase);
+          ctx.save();
+          ctx.translate(ex2, ey2);
+          ctx.rotate(rotAng);
+          ctx.scale(1.0, Math.max(0.18, z));
+          const eg = ctx.createRadialGradient(0, 0, rInner * 0.72, 0, 0, rOuter);
+          eg.addColorStop(0.0, "rgba(255,110,65,0)");
+          eg.addColorStop(0.24, "rgba(255,110,65,0)");
+          eg.addColorStop(0.45, `rgba(255,118,72,${(alphaE * 0.92).toFixed(2)})`);
+          eg.addColorStop(0.70, `rgba(255,58,64,${(alphaE * 0.78).toFixed(2)})`);
+          eg.addColorStop(0.88, `rgba(230,32,78,${(alphaE * 0.36).toFixed(2)})`);
+          eg.addColorStop(1.0, "rgba(210,20,65,0)");
+          ctx.fillStyle = eg;
           ctx.beginPath();
-          ctx.ellipse(ex2, ey2, rMajor, rMinor, rotAng, 0, Math.PI * 2);
-          ctx.stroke();
-          // Faint outer shock-front rim
-          ctx.strokeStyle = `rgba(255,155,105,${(alphaE * 0.42).toFixed(2)})`;
-          ctx.lineWidth = Math.max(0.7, sc * 0.75);
-          ctx.beginPath();
-          ctx.ellipse(ex2, ey2, rMajor * 1.18, rMinor * 1.18, rotAng, 0, Math.PI * 2);
-          ctx.stroke();
+          ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
         // 4. Blue Jets (narrow vertical cobalt-blue stratospheric cone & beam rising from cloud top)
         if (bv >= 38 && ((hSeed + 173) & 255) > 145) {

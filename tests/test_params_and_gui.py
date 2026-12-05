@@ -230,6 +230,7 @@ def test_gui_server_endpoints() -> None:
             assert len(mon["raster"]["ocn_spd_b64"]) > 1000
             assert len(mon["raster"]["lai_b64"]) > 1000
             assert len(mon["raster"]["hcan_b64"]) > 1000
+            assert len(mon["raster"]["soilw_b64"]) > 1000
             assert mon["meta"]["source"] == "live_preview.npz"
             assert "Completed Year 0001" in mon["log_tail"]
             mon_unch = json.loads(

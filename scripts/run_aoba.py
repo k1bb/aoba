@@ -2851,6 +2851,8 @@ def _write_live_preview_atomic(
         "h_canopy": bio_lp.h_canopy,
         "f_c4": torch.clamp(bio_lp.f_c4, 0.0, 1.0),
     }
+    if getattr(model.sfc, "w_liq_soil", None) is not None:
+        host_t["soil_wet"] = torch.clamp(model.sfc.w_liq_soil[0] / 0.45, 0.0, 1.0)
     if bio_lp.f_evg is not None:
         host_t["f_evg"] = torch.clamp(bio_lp.f_evg, 0.0, 1.0)
     if model.ozone is not None and getattr(model.ozone, "tco_du", None) is not None:
