@@ -701,6 +701,7 @@ def step_crm_rk3_hevi(
     thm_out: list[torch.Tensor] | None = None,
     clone_out: bool = True,
     n_sub_grp: int = 1,
+    dz_w_int_in: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Advance `(rho_d, u, v, w, theta_m)` over one Split-Explicit RK3-HEVI step `dt_dyn` [s].
 
@@ -718,11 +719,14 @@ def step_crm_rk3_hevi(
     dx = crm.dx
     dy = crm.dy
     dz_c = dz_c_col.view(nz, -1, 1, 1) if dz_c_col is not None else vgrid.dzeta_c.view(nz, 1, 1, 1)
-    dz_w_int = (
-        (z_c_col[1:] - z_c_col[:-1]).view(nz - 1, -1, 1, 1)
-        if z_c_col is not None
-        else (vgrid.zeta_c[1:] - vgrid.zeta_c[:-1]).view(nz - 1, 1, 1, 1)
-    )
+    if dz_w_int_in is not None:
+        dz_w_int = dz_w_int_in
+    else:
+        dz_w_int = (
+            (z_c_col[1:] - z_c_col[:-1]).view(nz - 1, -1, 1, 1)
+            if z_c_col is not None
+            else (vgrid.zeta_c[1:] - vgrid.zeta_c[:-1]).view(nz - 1, 1, 1, 1)
+        )
     sponge_w = vgrid.crm_sponge_w[1:-1].view(nz - 1, 1, 1, 1)
     sponge_c = vgrid.crm_sponge_c.view(nz, 1, 1, 1)
 
@@ -1566,6 +1570,7 @@ def _step_crm_physics_and_dynamics_impl(
                     Thm_in=Thm_cur, sgs_in=sgs_cached, update_theta_m=False, thm_out=thm_box,
                     clone_out=not no_clone_pp,
                     n_sub_grp=k_cnt if can_fuse_sub else 1,
+                    dz_w_int_in=dz_w_sgs,
                 )
                 Thm_cur = thm_box[0]
             else:
@@ -1584,6 +1589,7 @@ def _step_crm_physics_and_dynamics_impl(
                         crm, vgrid, dt_sub, z_c_col=z_c_col, dz_c_col=dz_c_col,
                         Thm_in=Thm_cur, sgs_in=sgs_cached, update_theta_m=False, thm_out=thm_box,
                         clone_out=not no_clone_pp,
+                        dz_w_int_in=dz_w_sgs,
                     )
                     Thm_cur = thm_box[0]
                     if sub_i == 0:

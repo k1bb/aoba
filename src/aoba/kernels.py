@@ -2252,7 +2252,6 @@ def run_crm_rk3_hevi_metal(
     spw_c = sponge_w.view(nz - 1).contiguous()
 
     has_cor = 1 if f_cor is not None else 0
-    fcor_c = f_cor.view(n_col).contiguous() if f_cor is not None else torch.zeros(1, device=dev, dtype=torch.float32)
 
     ws_key = (dev.type, resolve_device_index(dev), nz, n_col, ny, nx, dz_cols)
     ws = _CRM_WS_CACHE.get(ws_key)
@@ -2342,6 +2341,7 @@ def run_crm_rk3_hevi_metal(
     fx_buf, fy_buf = ws["fx_buf"], ws["fy_buf"]
     fx_acc, fy_acc, fz_acc = ws["fx_acc"], ws["fy_acc"], ws["fz_acc"]
     dummy = ws["dummy"]
+    fcor_c = f_cor.view(n_col).contiguous() if f_cor is not None else dummy
 
     use_simd_2d = (ny == 1 and 1 < nx <= 32 and nz <= 64 and (32 % nx == 0))
     if use_simd_2d:

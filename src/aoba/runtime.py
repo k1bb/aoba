@@ -699,6 +699,56 @@ def can_use_cuda_graph(device: torch.device | torch.Tensor | str | None) -> bool
     return True
 
 
+def _foreach_copy_grouped(dsts: list[torch.Tensor], srcs: list[torch.Tensor]) -> None:
+    """Copy `srcs` into `dsts` using dtype-grouped `torch._foreach_copy_` on CUDA when eligible."""
+    buckets: dict[torch.dtype, tuple[list[torch.Tensor], list[torch.Tensor]]] = {}
+    for d, s in zip(dsts, srcs):
+        if d.data_ptr() == s.data_ptr():
+            continue
+        if (
+            d.is_cuda
+            and s.is_cuda
+            and d.dtype == s.dtype
+            and d.is_contiguous()
+            and s.is_contiguous()
+            and d.shape == s.shape
+            and d.numel() > 0
+        ):
+            pair = buckets.get(d.dtype)
+            if pair is None:
+                buckets[d.dtype] = ([d], [s])
+            else:
+                pair[0].append(d)
+                pair[1].append(s)
+        else:
+            d.copy_(s)
+    for b_dsts, b_srcs in buckets.values():
+        if len(b_dsts) >= 2:
+            torch._foreach_copy_(b_dsts, b_srcs)
+        else:
+            b_dsts[0].copy_(b_srcs[0])
+
+
+def _clone_list_grouped(tensors: list[torch.Tensor]) -> list[torch.Tensor]:
+    """Clone a list of tensors using `empty_like` plus batched `_foreach_copy_` on CUDA."""
+    outs: list[torch.Tensor] = []
+    dsts: list[torch.Tensor] = []
+    srcs: list[torch.Tensor] = []
+    for t in tensors:
+        if t.is_cuda and t.is_contiguous() and t.numel() > 0:
+            out = torch.empty_like(t)
+            outs.append(out)
+            dsts.append(out)
+            srcs.append(t)
+        else:
+            outs.append(t.clone())
+    if len(dsts) >= 2:
+        _foreach_copy_grouped(dsts, srcs)
+    elif len(dsts) == 1:
+        dsts[0].copy_(srcs[0])
+    return outs
+
+
 def run_cuda_graph_cached(
     key: tuple,
     live_inputs: list[torch.Tensor],
@@ -773,7 +823,7 @@ def run_cuda_graph_cached(
                     slot["static_in"] = static_in
                     slot["static_out"] = static_out
                     g.replay()
-                    return [t.clone() for t in static_out] if clone_outputs else list(static_out)
+                    return _clone_list_grouped(static_out) if clone_outputs else list(static_out)
         except Exception as exc:
             print(f"[AOBA CUDA Graph] Capture fallback for {key[0]}: {type(exc).__name__}: {exc}", flush=True)
             slot["failed"] = True
@@ -782,11 +832,9 @@ def run_cuda_graph_cached(
     static_in = slot["static_in"]
     static_out = slot["static_out"]
     with torch.cuda.device(dev_idx), torch.no_grad():
-        for dst, src in zip(static_in, live_inputs):
-            if dst.data_ptr() != src.data_ptr():
-                dst.copy_(src)
+        _foreach_copy_grouped(static_in, live_inputs)
         slot["graph"].replay()
-        return [t.clone() for t in static_out] if clone_outputs else list(static_out)
+        return _clone_list_grouped(static_out) if clone_outputs else list(static_out)
 
 
 def run_cuda_graph_train_step(
