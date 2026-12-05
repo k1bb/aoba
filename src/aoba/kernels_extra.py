@@ -4632,10 +4632,10 @@ kernel void crm_2d_rk3_smem_simd(
     threadgroup float r_loc_s[48u * 32u];
     threadgroup float T_loc_s[48u * 32u];
     threadgroup float u_loc_s[48u * 32u];
-    threadgroup float w_loc_sm[48u * 32u];
-#define _WL_SMEM(k) (w_loc_sm[((k) - 1u) * 32u + lid])
-    AOBA_CRM_2D_RK3_SMEM_BODY(_WL_SMEM)
-#undef _WL_SMEM
+    float w_loc_s[49u];
+#define _WL_REG48(k) (w_loc_s[(k)])
+    AOBA_CRM_2D_RK3_SMEM_BODY(_WL_REG48)
+#undef _WL_REG48
 }
 
 kernel void crm_2d_rk3_smem_simd_64(
