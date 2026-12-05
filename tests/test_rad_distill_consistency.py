@@ -83,7 +83,7 @@ def test_train_rad_student_online_mature_lr_and_steps_cap() -> None:
     assert abs(state._last_lr - state.base_lr) < 1.0e-9
 
     state.steps_seen = state.warmup_steps + 60
-    state.grad_updates = 2000
+    state.grad_updates = 2600
     state.ema_val_rmse_olr = 7.0
     state.ema_val_rmse_asr = 30.0
     g1 = state.grad_updates

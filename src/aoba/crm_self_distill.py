@@ -4029,29 +4029,32 @@ def train_rad_student_online(
     )
     high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
 
-    # Adaptive continual-learning schedule gated by `grad_updates`: gives freshly initialized
-    # weights ~800-1200 updates to converge both LW & SW while permanently preventing mature thrashing.
-    if state.steps_seen < state.warmup_steps or (state.grad_updates < 800 and not is_rad_ready):
+    # Adaptive continual-learning schedule gated by `grad_updates`: keep 25% fresh / 75% replay
+    # in all phases so single-cohort batches do not yank global OLR bias, while sustaining
+    # enough updates and LR before `is_rad_ready` activates.
+    fresh_target = max(eff_batch // 4, 1)
+    if state.steps_seen < state.warmup_steps or (state.grad_updates < 1200 and not is_rad_ready):
         n_steps = max(n_steps, 12)
         target_lr = state.base_lr
-        fresh_target = max(eff_batch // 3, 1)
-        rad_ema_d = 0.0 if state.grad_updates < 400 else 0.85
-    elif state.grad_updates < 1600 and not is_rad_steady:
-        n_steps = 4 if high_err else 2
-        target_lr = (0.50 if high_err else 0.35) * state.base_lr
-        fresh_target = max(eff_batch // 3, 1)
+        rad_ema_d = 0.0 if state.grad_updates < 600 else 0.85
+    elif state.grad_updates < 2400 and not is_rad_ready:
+        n_steps = 8
+        target_lr = 0.50 * state.base_lr
         rad_ema_d = 0.88
+    elif state.grad_updates < 2400 and not is_rad_steady:
+        n_steps = 2
+        target_lr = (0.50 if high_err else 0.35) * state.base_lr
+        rad_ema_d = 0.90
     elif is_rad_steady:
         n_steps = min(n_steps, 1)
         eff_batch = min(eff_batch, 256)
-        target_lr = 0.10 * state.base_lr
         fresh_target = max(eff_batch // 4, 1)
+        target_lr = 0.10 * state.base_lr
         rad_ema_d = float(state.ema_decay)
     else:
         n_steps = 2
         target_lr = 0.25 * state.base_lr
-        fresh_target = max(eff_batch // 3, 1)
-        rad_ema_d = 0.88
+        rad_ema_d = 0.90
 
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 

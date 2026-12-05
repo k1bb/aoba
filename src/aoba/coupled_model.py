@@ -1735,7 +1735,7 @@ def init_aoba_model(
             stride=int(cfg.crm_distill_stride),
             warmup_steps=max(int(cfg.crm_distill_warmup_steps) // r_stride, 6),
             dwell_steps=max(int(cfg.crm_distill_dwell_steps) // r_stride, 4),
-            hidden_dim=min(max(int(cfg.crm_distill_hidden_dim) * 2 // 3, 64), 192),
+            hidden_dim=min(max(int(cfg.crm_distill_hidden_dim), 64), 256),
             replay_size=int(cfg.crm_distill_replay_size),
         )
     return model
@@ -2393,7 +2393,7 @@ def step_aoba_model(
                 stride=int(cfg.crm_distill_stride),
                 warmup_steps=max(int(cfg.crm_distill_warmup_steps) // r_stride, 6),
                 dwell_steps=max(int(cfg.crm_distill_dwell_steps) // r_stride, 4),
-                hidden_dim=min(max(int(cfg.crm_distill_hidden_dim) * 2 // 3, 64), 192),
+                hidden_dim=min(max(int(cfg.crm_distill_hidden_dim), 64), 256),
                 replay_size=int(cfg.crm_distill_replay_size),
             )
         rad_sel = None
