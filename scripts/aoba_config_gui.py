@@ -2256,6 +2256,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div class="preset-bar">
           <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
           <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">軽量スピンアップ (AG4z64+OG7z64 90km)</button>
+          <button onclick="applyGCRMPreset()" style="border-color:#f59e0b; color:#fde68a;" data-i18n="pre_gcrm">⚡ GCRM (SP OFF・陽的雲解像)</button>
           <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:290px;">
             <option value="">-- Presets (Default + 9 Experiments) --</option>
             <option value="default_ag6">Default ALL-ESM (AG6z64+OG7z64 piControl)</option>
@@ -2278,17 +2279,21 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="field-row">
           <div>
-            <div class="field-label">glevel <span class="field-desc" data-i18n="glevel_desc">(大気 正20面体再帰分割レベル: 0〜6)</span></div>
-            <input type="range" id="rng-glevel" min="0" max="6" step="1" oninput="setKey('grid','glevel',parseInt(this.value))" />
+            <div class="field-label">glevel <span class="field-desc" data-i18n="glevel_desc">(大気 正20面体再帰分割レベル: 0〜15)</span></div>
+            <input type="range" id="rng-glevel" min="0" max="15" step="1" oninput="setKey('grid','glevel',parseInt(this.value))" />
           </div>
-          <input type="number" id="inp-grid-glevel" min="0" max="7" step="1" onchange="setKey('grid','glevel',parseInt(this.value))" />
+          <input type="number" id="inp-grid-glevel" min="0" max="15" step="1" onchange="setKey('grid','glevel',parseInt(this.value))" />
         </div>
         <div class="field-row">
           <div>
-            <div class="field-label">ocean_glevel <span class="field-desc" data-i18n="ocean_glevel_desc">(海洋 OGCM 分割レベル: 0=大気と同等, 1〜7=独立設定)</span> <span id="ocean-glevel-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
-            <input type="range" id="rng-ocean-glevel" min="0" max="7" step="1" oninput="setKey('forcing','ocean_glevel',parseInt(this.value))" />
+            <div class="field-label">ocean_glevel <span class="field-desc" data-i18n="ocean_glevel_desc">(海洋 OGCM 分割レベル: 0=大気と同等, 1〜15=独立設定)</span> <span id="ocean-glevel-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
+            <input type="range" id="rng-ocean-glevel" min="0" max="15" step="1" oninput="setKey('forcing','ocean_glevel',parseInt(this.value))" />
           </div>
-          <input type="number" id="inp-forcing-ocean_glevel" min="0" max="7" step="1" onchange="setKey('forcing','ocean_glevel',parseInt(this.value))" />
+          <input type="number" id="inp-forcing-ocean_glevel" min="0" max="15" step="1" onchange="setKey('forcing','ocean_glevel',parseInt(this.value))" />
+        </div>
+        <div style="margin:8px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
+          <div class="field-label" style="margin-bottom:4px;"><code>enable_superparam</code> <span class="field-desc" id="lbl-quick-sp-mode">大気対流モード</span> <span id="quick-sp-mode-info" class="field-desc" style="color:#f59e0b; margin-left:4px;"></span></div>
+          <select id="sel-quick-sp-mode" style="width:100%;" onchange="setQuickSPMode(this.value === 'true')"></select>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:8px 0 10px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
           <div>
@@ -2298,6 +2303,16 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <div>
             <div class="field-label" style="margin-bottom:4px;"><code>ocean_grid_mode</code> <span class="field-desc" id="lbl-quick-ocean-grid">海洋水平グリッド (3D OGCM)</span></div>
             <select id="sel-quick-ocean-grid" style="width:100%;" onchange="setKey('forcing','ocean_grid_mode',this.value)"></select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0 0 10px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
+          <div>
+            <div class="field-label" style="margin-bottom:4px;"><code>ocean_stride</code> <span class="field-desc" id="lbl-quick-ocean-stride">海洋タイムステップ倍率</span> <span id="quick-dt-ocn-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
+            <input type="number" id="inp-quick-ocean-stride" min="1" max="48" step="1" style="width:100%;" onchange="setKey('forcing','ocean_stride',Math.max(1,parseInt(this.value)||1))" />
+          </div>
+          <div>
+            <div class="field-label" style="margin-bottom:4px;"><code>ocean_bgc_stride</code> <span class="field-desc" id="lbl-quick-ocean-bgc-stride">海洋BGC間隔 [OGCMステップ]</span> <span id="quick-dt-bgc-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
+            <input type="number" id="inp-quick-ocean-bgc-stride" min="1" max="48" step="1" style="width:100%;" onchange="setKey('forcing','ocean_bgc_stride',Math.max(1,parseInt(this.value)||1))" />
           </div>
         </div>
         <div id="grid-fields"></div>
@@ -3003,13 +3018,14 @@ const I18N = {
     g_ctrl_title: "水平解像度 (SCVT) & 子領域 CRM 設定",
     pre_flagship: "標準 Full-ESM (AG6z64+OG7z64 90km)",
     pre_spinup: "軽量スピンアップ (AG4z64+OG7z64 90km)",
+    pre_gcrm: "⚡ GCRM (SP OFF・陽的雲解像)",
     pre_g3: "成層圏標準 (G3, 44層 48km)",
     pre_g4: "成層圏気候 (G4, 44層 48km)",
     pre_g5: "成層圏高解像 (G5, 44層 48km)",
     pre_g5_fast: "高速対流圏 (G5, 32層 24km)",
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
-    glevel_desc: "(大気 正20面体再帰分割レベル: 0〜6)",
-    ocean_glevel_desc: "(海洋 OGCM 分割レベル: 0=大気と同等, 1〜7=独立設定)",
+    glevel_desc: "(大気 正20面体再帰分割レベル: 0〜15)",
+    ocean_glevel_desc: "(海洋 OGCM 分割レベル: 0=大気と同等, 1〜15=独立設定)",
     pre_present: "現代気候 (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "自転半減実験 (0.5×Ω)",
@@ -3218,13 +3234,14 @@ const I18N = {
     g_ctrl_title: "Horizontal Resolution (SCVT) & Subgrid CRM Settings",
     pre_flagship: "Default Full-ESM (AG6z64+OG7z64 90km)",
     pre_spinup: "Fast Spin-up (AG4z64+OG7z64 90km)",
+    pre_gcrm: "⚡ GCRM (SP OFF · Explicit)",
     pre_g3: "Stratosphere Std (G3, 44L 48km)",
     pre_g4: "Stratosphere Clim (G4, 44L 48km)",
     pre_g5: "Stratosphere HiRes (G5, 44L 48km)",
     pre_g5_fast: "Fast Troposphere (G5, 32L 24km)",
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
-    glevel_desc: "(Atmosphere icosahedral recursion level: 0–6)",
-    ocean_glevel_desc: "(Ocean OGCM recursion level: 0=match atmos, 1–7=independent)",
+    glevel_desc: "(Atmosphere icosahedral recursion level: 0–15)",
+    ocean_glevel_desc: "(Ocean OGCM recursion level: 0=match atmos, 1–15=independent)",
     pre_present: "Present Day (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "Half Rotation (0.5×Ω)",
@@ -3435,6 +3452,8 @@ const PARAM_DOCS = {
   ocean_mode: { ja: "海洋モデル選択 (ogcm_3d: 3次元多層OGCM / ekman_sw: 1.5層浅水エクマン / prescribed_sst: AMIP規定SST・海氷)", en: "Ocean model mode (ogcm_3d 3D multi-layer OGCM / ekman_sw 1.5-layer shallow water / prescribed_sst AMIP)" },
   ocean_grid_mode: { ja: "3D海洋OGCMの水平速度グリッド配置 (c: Voronoi C-grid TRiSK [既定] / b: 双対頂点 B-grid / bc: Helmholtz結合 B-C グリッド)", en: "3D OGCM horizontal velocity grid (c: Voronoi C-grid TRiSK [default] / b: dual-vertex B-grid / bc: Helmholtz-coupled B-C grid)" },
   ocean_nz: { ja: "3D OGCM の鉛直層数 (ocean_mode='ogcm_3d' 時; 既定18層 0〜6000 m)", en: "Number of 3D OGCM vertical z-levels (default 18 covering 0-6000 m)" },
+  ocean_stride: { ja: "3D OGCM 更新間隔 [大気ステップ数] (dt_ocn = dt_host × ocean_stride)", en: "Conservative asynchronous 3D OGCM coupling interval [host steps] (dt_ocn = dt_host * ocean_stride)" },
+  ocean_bgc_stride: { ja: "3D 海洋 BGC 更新間隔 [OGCMステップ数] (dt_bgc = dt_ocn × ocean_bgc_stride)", en: "Exact z*-conservative marine BGC sub-stepping stride [OGCM steps] (dt_bgc = dt_ocn * ocean_bgc_stride)" },
   enable_seaice_drift: { ja: "3D OGCM 時の風・海流による海氷の力学的移流 (Hibler 1979 準拠)", en: "Enable dynamic wind/current sea-ice drift in 3D OGCM mode" },
   enable_ocean_bgc: { ja: "FlexPFT 最適性海洋生態系＋OMIP/mocsy 2.0 炭酸塩化学・大気海洋CO₂交換を有効化 (既定 false)", en: "Enable FlexPFT optimality marine BGC & OMIP/mocsy 2.0 carbonate chemistry (default false)" },
   enable_river_routing: { ja: "Priority-Flood (Barnes 2014)＋運動波遅延 (mizuRoute) によるボロノイ河川ルーティングを有効化 (既定 false)", en: "Enable map-free Priority-Flood Voronoi river routing & kinematic delay (default false)" },
@@ -3780,9 +3799,10 @@ function setKey(sec, key, val) {
   const def = STATE.defaults[sec]?.[key];
   if (typeof def === "boolean") val = Boolean(val);
   else if (typeof def === "number") {
-    const intKeys = ["glevel","ocean_glevel","nz","ocean_nz","crm_nx","crm_ny","n_host_dyn_substeps","n_crm_dyn_substeps","rad_stride","crm_col_chunk","rad_col_chunk","earth2014_stride","years","monthly_mean_periods_per_year","snapshots_periods_per_year","restart_interval_years","land_eb_iterations"];
+    const intKeys = ["glevel","ocean_glevel","ocean_stride","ocean_bgc_stride","nz","ocean_nz","crm_nx","crm_ny","n_host_dyn_substeps","n_crm_dyn_substeps","rad_stride","crm_col_chunk","rad_col_chunk","earth2014_stride","years","monthly_mean_periods_per_year","snapshots_periods_per_year","restart_interval_years","land_eb_iterations"];
     val = intKeys.includes(key) ? Math.round(Number(val)) : Number(val);
     if (Number.isNaN(val)) val = def;
+    if (sec === "forcing" && (key === "ocean_stride" || key === "ocean_bgc_stride")) val = Math.max(1, val);
   }
   STATE.config[sec][key] = val;
   updateBadgesAndDiagrams();
@@ -3928,7 +3948,9 @@ function buildFieldRow(sec, key, skipKeys = []) {
   } else if (typeof def === "boolean") {
     ctrl = `<label class="switch"><input type="checkbox" ${cur?"checked":""} onchange="setKey('${sec}','${key}',this.checked)" /> <span>${cur?"ON":"OFF"}</span></label>`;
   } else if (typeof def === "number") {
-    ctrl = `<input type="number" step="any" value="${cur}" onchange="setKey('${sec}','${key}',parseFloat(this.value))" />`;
+    const idAttr = (sec === "forcing" && (key === "ocean_stride" || key === "ocean_bgc_stride")) ? `id="inp-forcing-${key}" ` : "";
+    const minAttr = (sec === "forcing" && (key === "ocean_stride" || key === "ocean_bgc_stride")) ? `min="1" step="1" ` : `step="any" `;
+    ctrl = `<input type="number" ${idAttr}${minAttr}value="${cur}" onchange="setKey('${sec}','${key}',parseFloat(this.value))" />`;
   } else {
     ctrl = `<input type="text" value="${String(cur).replace(/"/g,'&quot;')}" onchange="setKey('${sec}','${key}',this.value)" />`;
   }
@@ -3941,6 +3963,54 @@ function buildFieldRow(sec, key, skipKeys = []) {
 function renderSectionContainer(sec, containerId, skipKeys = []) {
   const el = document.getElementById(containerId);
   if (el && STATE.config[sec]) el.innerHTML = Object.keys(STATE.config[sec]).map(k => buildFieldRow(sec, k, skipKeys)).join("");
+}
+
+function syncQuickSPModeUI() {
+  const ja = LANG === "ja";
+  const spOn = Boolean(STATE.config.forcing?.enable_superparam ?? true);
+  const el = document.getElementById("sel-quick-sp-mode");
+  const lb = document.getElementById("lbl-quick-sp-mode");
+  const info = document.getElementById("quick-sp-mode-info");
+  if (lb) lb.textContent = ja ? "大気対流モード" : "Convection Mode";
+  if (el) {
+    el.innerHTML = [
+      ["true", ja ? "SP-GCM (1:1 埋め込み CRM ON)" : "SP-GCM (1:1 Embedded CRM ON)"],
+      ["false", ja ? "GCRM (グローバル雲解像・SP OFF)" : "GCRM (Global Cloud-Resolving · SP OFF)"],
+    ].map(([v, t]) => `<option value="${v}" ${(spOn ? "true" : "false") === v ? "selected" : ""}>${t}</option>`).join("");
+  }
+  if (info) {
+    info.textContent = spOn
+      ? (ja ? "各ホストセル内に CRM 展開" : "Embedded CRM per host cell")
+      : (ja ? "ホスト SCVT で直接陽的対流 (1×1)" : "Direct explicit convection on host SCVT (1×1)");
+  }
+}
+
+function setQuickSPMode(enableSp) {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  f.enable_superparam = Boolean(enableSp);
+  if (!enableSp) {
+    f.enable_crm_self_distill = false;
+    f.crm_sfc_tiles = 1;
+  }
+  renderAll();
+  autoTuneChunks(true);
+}
+
+function applyGCRMPreset() {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  const g = STATE.config.grid || (STATE.config.grid = {});
+  f.enable_superparam = false;
+  f.enable_crm_self_distill = false;
+  f.crm_sfc_tiles = 1;
+  g.crm_nx = 1;
+  g.crm_ny = 1;
+  renderAll();
+  autoTuneChunks(true);
+  showToast(
+    LANG === "ja"
+      ? "GCRM モード (SP OFF) を適用しました。全球雲解像実行では glevel（例: G9〜G12）も調整してください。"
+      : "Applied GCRM mode (SP OFF). Adjust glevel (e.g. G9–G12) for global cloud-resolving runs."
+  );
 }
 
 function syncQuickGridSelectors() {
@@ -3969,9 +4039,46 @@ function syncQuickGridSelectors() {
   }
 }
 
+function _formatGridScaleKm(dxKm) {
+  if (dxKm < 1.0) return `${(dxKm * 1000.0).toFixed(0)} m`;
+  if (dxKm < 10.0) return `${dxKm.toFixed(2)} km`;
+  return `${Math.round(dxKm)} km`;
+}
+
+function _fmtDurationSec(sec) {
+  if (sec < 120) return `${Math.round(sec)} s`;
+  if (sec < 7200) return `${Math.round(sec)} s (${(sec / 60).toFixed(0)} min)`;
+  return `${Math.round(sec)} s (${(sec / 3600).toFixed(1)} h)`;
+}
+
+function syncQuickOceanTimeUI() {
+  const ja = LANG === "ja";
+  const dtHost = Math.max(1.0, Number(STATE.config.grid?.dt_host ?? 720.0));
+  const oStride = Math.max(1, Math.round(Number(STATE.config.forcing?.ocean_stride ?? 4)));
+  const bStride = Math.max(1, Math.round(Number(STATE.config.forcing?.ocean_bgc_stride ?? 2)));
+  const qOcn = document.getElementById("inp-quick-ocean-stride");
+  const qBgc = document.getElementById("inp-quick-ocean-bgc-stride");
+  const tOcn = document.getElementById("inp-forcing-ocean_stride");
+  const tBgc = document.getElementById("inp-forcing-ocean_bgc_stride");
+  const lbOcn = document.getElementById("lbl-quick-ocean-stride");
+  const lbBgc = document.getElementById("lbl-quick-ocean-bgc-stride");
+  const iOcn = document.getElementById("quick-dt-ocn-info");
+  const iBgc = document.getElementById("quick-dt-bgc-info");
+  if (qOcn) qOcn.value = oStride;
+  if (qBgc) qBgc.value = bStride;
+  if (tOcn) tOcn.value = oStride;
+  if (tBgc) tBgc.value = bStride;
+  if (lbOcn) lbOcn.textContent = ja ? "海洋タイムステップ倍率" : "Ocean Stride";
+  if (lbBgc) lbBgc.textContent = ja ? "海洋BGC間隔 [OGCM]" : "BGC Stride [OGCM]";
+  const dtOcn = dtHost * oStride;
+  const dtBgc = dtOcn * bStride;
+  if (iOcn) iOcn.textContent = `Δt_ocn = ${_fmtDurationSec(dtOcn)}`;
+  if (iBgc) iBgc.textContent = `Δt_bgc = ${_fmtDurationSec(dtBgc)}`;
+}
+
 function _syncOceanGlevelUI() {
-  const g = Math.max(0, Math.round(STATE.config.grid?.glevel ?? 3));
-  const og = Math.max(0, Math.min(7, Math.round(STATE.config.forcing?.ocean_glevel ?? 0)));
+  const g = Math.max(0, Math.min(15, Math.round(STATE.config.grid?.glevel ?? 3)));
+  const og = Math.max(0, Math.min(15, Math.round(STATE.config.forcing?.ocean_glevel ?? 0)));
   const rng = document.getElementById("rng-ocean-glevel");
   const inp = document.getElementById("inp-forcing-ocean_glevel");
   const info = document.getElementById("ocean-glevel-info");
@@ -3980,22 +4087,24 @@ function _syncOceanGlevelUI() {
   if (info) {
     const ogEff = og > 0 ? og : g;
     const nOcn = 10 * Math.pow(4, ogEff) + 2;
-    const dxKm = Math.round(Math.sqrt(510064472.0 / nOcn));
+    const dxKm = Math.sqrt(510064472.0 / nOcn);
     const tag = og === 0 ? (LANG === "ja" ? `大気同期 G${ogEff}` : `Matched G${ogEff}`) : `G${ogEff}`;
-    info.textContent = `${tag} (${nOcn.toLocaleString()} cells, Δx≈${dxKm} km)`;
+    info.textContent = `${tag} (${nOcn.toLocaleString()} cells, Δx≈${_formatGridScaleKm(dxKm)})`;
   }
 }
 
 function renderAll() {
-  const g = STATE.config.grid?.glevel ?? 3;
-  document.getElementById("rng-glevel").value = Math.min(Math.max(g, 0), 6);
+  const g = Math.max(0, Math.min(15, Math.round(STATE.config.grid?.glevel ?? 3)));
+  document.getElementById("rng-glevel").value = g;
   document.getElementById("inp-grid-glevel").value = g;
   _syncOceanGlevelUI();
+  syncQuickSPModeUI();
   syncQuickGridSelectors();
   renderSectionContainer("grid", "grid-fields", ["glevel", "atmos_grid_mode"]);
   renderSectionContainer("forcing", "forcing-fields");
   renderSectionContainer("icesheet", "icesheet-fields");
   renderSectionContainer("output", "output-fields");
+  syncQuickOceanTimeUI();
   renderSectionButtons();
   renderRegistrySection();
   updateBadgesAndDiagrams();
@@ -4005,11 +4114,13 @@ function updateBadgesAndDiagrams() {
   const n = countModified();
   document.getElementById("mod-count").textContent = n;
   document.getElementById("mod-pill").classList.toggle("modified", n > 0);
-  const g = STATE.config.grid?.glevel ?? 3;
-  document.getElementById("rng-glevel").value = Math.min(Math.max(g, 0), 6);
+  const g = Math.max(0, Math.min(15, Math.round(STATE.config.grid?.glevel ?? 3)));
+  document.getElementById("rng-glevel").value = g;
   document.getElementById("inp-grid-glevel").value = g;
   _syncOceanGlevelUI();
+  syncQuickSPModeUI();
   syncQuickGridSelectors();
+  syncQuickOceanTimeUI();
   drawGridCanvas();
   drawIceCanvas();
   drawCO2Canvas();
@@ -4123,7 +4234,8 @@ function drawGridCanvas() {
   ctx.clearRect(0, 0, W, H);
 
   const cfgG = STATE.config.grid || {};
-  const g = Math.max(0, Math.min(6, Math.round(cfgG.glevel ?? 3)));
+  const g = Math.max(0, Math.min(15, Math.round(cfgG.glevel ?? 3)));
+  const gPreview = Math.min(g, 6);
   const nz = Math.max(4, Math.round(cfgG.nz ?? 32));
   const zTop = Number(cfgG.z_top ?? 24000);
   const dzMin = Number(cfgG.dz_min ?? 60);
@@ -4135,12 +4247,13 @@ function drawGridCanvas() {
   const R_earth_km = 6371.0;
   const nCell = 10 * Math.pow(4, g) + 2;
   const dxHostKm = Math.sqrt((4 * Math.PI * R_earth_km * R_earth_km) / nCell);
+  const spOn = Boolean((STATE.config.forcing || {}).enable_superparam ?? true);
   const crmWKm = (crmNx * crmDx) / 1000.0, crmHKm = (crmNy * crmDx) / 1000.0;
-  const totalSubcols = nCell * crmNx * crmNy;
+  const totalSubcols = spOn ? (nCell * crmNx * crmNy) : nCell;
 
   document.getElementById("kpi-ncell").textContent = nCell.toLocaleString();
-  document.getElementById("kpi-dx").textContent = dxHostKm.toFixed(0) + " km";
-  document.getElementById("kpi-crmw").textContent = `${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km`;
+  document.getElementById("kpi-dx").textContent = _formatGridScaleKm(dxHostKm);
+  document.getElementById("kpi-crmw").textContent = spOn ? `${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km` : "SP OFF (GCRM)";
   document.getElementById("kpi-subcols").textContent = totalSubcols.toLocaleString();
   document.getElementById("kpi-pts").textContent = (totalSubcols * nz).toLocaleString();
 
@@ -4150,13 +4263,13 @@ function drawGridCanvas() {
   grad.addColorStop(0, "#173c7a"); grad.addColorStop(0.65, "#0d2554"); grad.addColorStop(1, "#071128");
   ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.fillStyle = grad; ctx.fill();
 
-  const mesh = GRID_VIEW.cache[g];
+  const mesh = GRID_VIEW.cache[gPreview];
   let hlScreenX = cx + 18, hlScreenY = cy - 12, hlPoly = null;
 
   if (!mesh) {
-    ensureSCVTPreviewMesh(g);
+    ensureSCVTPreviewMesh(gPreview);
     ctx.fillStyle = "#94a3b8"; ctx.font = "12px sans-serif";
-    ctx.fillText(`Loading real SCVT Glevel-${g}...`, cx - 72, cy);
+    ctx.fillText(`Loading real SCVT Glevel-${gPreview}...`, cx - 72, cy);
   } else {
     const lonRad = (GRID_VIEW.lon0 * Math.PI) / 180.0;
     const latRad = (GRID_VIEW.lat0 * Math.PI) / 180.0;
@@ -4222,8 +4335,8 @@ function drawGridCanvas() {
 
     // Stroke true Voronoi edges across the visible hemisphere
     const voe = mesh.vertsOnEdge, nE = mesh.nEdges;
-    ctx.strokeStyle = g <= 2 ? "rgba(56,189,248,0.85)" : (g <= 4 ? "rgba(56,189,248,0.52)" : (g === 5 ? "rgba(125,211,252,0.34)" : "rgba(125,211,252,0.22)"));
-    ctx.lineWidth = g <= 2 ? 1.5 : (g <= 4 ? 0.9 : 0.55);
+    ctx.strokeStyle = gPreview <= 2 ? "rgba(56,189,248,0.85)" : (gPreview <= 4 ? "rgba(56,189,248,0.52)" : (gPreview === 5 ? "rgba(125,211,252,0.34)" : "rgba(125,211,252,0.22)"));
+    ctx.lineWidth = gPreview <= 2 ? 1.5 : (gPreview <= 4 ? 0.9 : 0.55);
     ctx.beginPath();
     for (let e = 0; e < nE; e++) {
       const a = voe[e * 2], b = voe[e * 2 + 1];
@@ -4262,9 +4375,10 @@ function drawGridCanvas() {
   ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.6; ctx.stroke();
 
   ctx.fillStyle = "#e2e8f0"; ctx.font = "bold 13px sans-serif";
-  ctx.fillText(LANG === "ja" ? `実 SCVT Voronoi 格子: Glevel-${g}` : `Real SCVT Voronoi Mesh: Glevel-${g}`, 18, 26);
+  const gNote = g > 6 ? ` (preview G${gPreview})` : "";
+  ctx.fillText((LANG === "ja" ? `実 SCVT Voronoi 格子: Glevel-${g}` : `Real SCVT Voronoi Mesh: Glevel-${g}`) + gNote, 18, 26);
   ctx.fillStyle = "#94a3b8"; ctx.font = "11.5px monospace";
-  ctx.fillText(`N_cell=${nCell.toLocaleString()} (Δx≈${dxHostKm.toFixed(0)}km) · ${LANG==="ja"?"ドラッグで回転":"drag to rotate"}`, 18, 45);
+  ctx.fillText(`N_cell=${nCell.toLocaleString()} (Δx≈${_formatGridScaleKm(dxHostKm)}) · ${LANG==="ja"?"ドラッグで回転":"drag to rotate"}`, 18, 45);
 
   // Connector to Zoomed Host Voronoi Cell + Nested CRM
   const zcx = 495, zcy = 205, zRad = 88;
@@ -4285,23 +4399,32 @@ function drawGridCanvas() {
   }
   ctx.closePath(); ctx.fillStyle = "rgba(16,185,129,0.14)"; ctx.fill(); ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2; ctx.stroke();
 
-  const ratioX = Math.max(0.28, Math.min(0.88, crmWKm / Math.max(dxHostKm, 1)));
-  const ratioY = crmNy === 1 ? 0.16 : Math.max(0.24, Math.min(0.88, crmHKm / Math.max(dxHostKm, 1)));
-  const boxW = Math.round(zRad * 1.45 * ratioX), boxH = Math.round(zRad * 1.45 * ratioY);
-  const bx0 = zcx - boxW/2, by0 = zcy - boxH/2;
-  ctx.fillStyle = "rgba(56,189,248,0.22)"; ctx.fillRect(bx0, by0, boxW, boxH);
-  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.6; ctx.strokeRect(bx0, by0, boxW, boxH);
-  ctx.strokeStyle = "rgba(56,189,248,0.5)"; ctx.lineWidth = 0.8; ctx.beginPath();
-  for (let i = 1; i < Math.min(crmNx, 16); i++) { const x = bx0 + boxW*i/Math.min(crmNx,16); ctx.moveTo(x,by0); ctx.lineTo(x,by0+boxH); }
-  for (let j = 1; j < Math.min(crmNy, 16); j++) { const y = by0 + boxH*j/Math.min(crmNy,16); ctx.moveTo(bx0,y); ctx.lineTo(bx0+boxW,y); }
-  ctx.stroke();
+  if (spOn) {
+    const ratioX = Math.max(0.28, Math.min(0.88, crmWKm / Math.max(dxHostKm, 1)));
+    const ratioY = crmNy === 1 ? 0.16 : Math.max(0.24, Math.min(0.88, crmHKm / Math.max(dxHostKm, 1)));
+    const boxW = Math.round(zRad * 1.45 * ratioX), boxH = Math.round(zRad * 1.45 * ratioY);
+    const bx0 = zcx - boxW/2, by0 = zcy - boxH/2;
+    ctx.fillStyle = "rgba(56,189,248,0.22)"; ctx.fillRect(bx0, by0, boxW, boxH);
+    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.6; ctx.strokeRect(bx0, by0, boxW, boxH);
+    ctx.strokeStyle = "rgba(56,189,248,0.5)"; ctx.lineWidth = 0.8; ctx.beginPath();
+    for (let i = 1; i < Math.min(crmNx, 16); i++) { const x = bx0 + boxW*i/Math.min(crmNx,16); ctx.moveTo(x,by0); ctx.lineTo(x,by0+boxH); }
+    for (let j = 1; j < Math.min(crmNy, 16); j++) { const y = by0 + boxH*j/Math.min(crmNy,16); ctx.moveTo(bx0,y); ctx.lineTo(bx0+boxW,y); }
+    ctx.stroke();
 
-  ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px sans-serif";
-  ctx.fillText(LANG === "ja" ? "埋め込み CRM (MAML+ICA)" : "Embedded CRM (MAML+ICA)", 400, 26);
-  ctx.fillStyle = "#38bdf8"; ctx.font = "12px monospace"; ctx.fillText(`${crmNx}×${crmNy} (dx=${(crmDx/1000).toFixed(1)} km)`, 400, 45);
-  ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
-  ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${dxHostKm.toFixed(0)} km`, 415, 330);
-  ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km`, 415, 348);
+    ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px sans-serif";
+    ctx.fillText(LANG === "ja" ? "埋め込み CRM (MAML+ICA)" : "Embedded CRM (MAML+ICA)", 400, 26);
+    ctx.fillStyle = "#38bdf8"; ctx.font = "12px monospace"; ctx.fillText(`${crmNx}×${crmNy} (dx=${(crmDx/1000).toFixed(1)} km)`, 400, 45);
+    ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
+    ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 330);
+    ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${crmWKm.toFixed(0)}×${crmHKm.toFixed(0)} km`, 415, 348);
+  } else {
+    ctx.fillStyle = "#fde68a"; ctx.font = "bold 12px sans-serif";
+    ctx.fillText(LANG === "ja" ? "GCRM 直接陽的対流 (SP OFF)" : "GCRM Direct Convection (SP OFF)", 395, 26);
+    ctx.fillStyle = "#f59e0b"; ctx.font = "12px monospace"; ctx.fillText("1×1 (explicit host dynamics)", 400, 45);
+    ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
+    ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 330);
+    ctx.fillText("SP-GCM: OFF (GCRM)", 415, 348);
+  }
   const agLbl = String(cfgG.atmos_grid_mode || "c").toUpperCase();
   const ogLbl = String((STATE.config.forcing || {}).ocean_grid_mode || "c").toUpperCase();
   const ogCfg = Number((STATE.config.forcing || {}).ocean_glevel ?? 0);

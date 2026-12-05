@@ -136,6 +136,9 @@ def test_gui_server_endpoints() -> None:
         assert state["config"]["grid"]["atmos_grid_mode"] == "ac"
         assert state["config"]["forcing"]["ocean_grid_mode"] == "bc"
         assert "sel-quick-atmos-grid" in html and "sel-quick-ocean-grid" in html
+        assert 'id="rng-glevel" min="0" max="15"' in html and 'id="inp-grid-glevel" min="0" max="15"' in html
+        assert 'id="inp-quick-ocean-stride"' in html and 'id="inp-quick-ocean-bgc-stride"' in html
+        assert 'id="sel-quick-sp-mode"' in html and 'applyGCRMPreset' in html
 
         co2_cat = json.loads(urllib.request.urlopen(f"{base}/api/co2_catalog").read().decode("utf-8"))
         assert len(co2_cat["scenarios"]) >= 20
