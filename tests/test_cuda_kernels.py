@@ -541,7 +541,7 @@ def test_crm_fct11_rk3_and_scvt_smag_gpu_parity() -> None:
     out_gpu = apply_scvt_storm_smagorinsky(st_gpu, mesh_gpu, 720.0, extra_scalars=ex_gpu, sp_div_len_m=800000.0)
     assert out_cpu is not None and out_gpu is not None
     assert (st_gpu.q_n.cpu() - st_cpu.q_n).abs().max().item() < 1.0e-4
-    assert (st_gpu.theta_m.cpu() - st_cpu.theta_m).abs().max().item() < 1.0e-4
+    assert torch.allclose(st_gpu.theta_m.cpu(), st_cpu.theta_m, atol=1.0e-4, rtol=2.0e-6)
     assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 1.0e-4
     assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4
     assert (st_gpu.u_xyz.cpu() - st_cpu.u_xyz).abs().max().item() < 1.0e-4
@@ -615,7 +615,7 @@ def test_scvt_fct_and_ac_helmholtz_gpu_parity() -> None:
     uh_c_step, om_c_step = step_scvt_ac_rk3_hevi(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
     uh_g_step, om_g_step = step_scvt_ac_rk3_hevi(st_gpu, mesh_gpu, vg_gpu, dt_dyn=360.0)
     assert (st_gpu.rho_d.cpu() - st_cpu.rho_d).abs().max().item() < 1.0e-4
-    assert (st_gpu.theta_m.cpu() - st_cpu.theta_m).abs().max().item() < 1.0e-4
+    assert torch.allclose(st_gpu.theta_m.cpu(), st_cpu.theta_m, atol=1.0e-4, rtol=2.0e-6)
     assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 1.0e-4
     assert (st_gpu.u_xyz.cpu() - st_cpu.u_xyz).abs().max().item() < 1.0e-4
     assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4

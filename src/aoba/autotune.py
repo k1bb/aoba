@@ -285,9 +285,9 @@ def _bench_candidates(
     min_gain_frac: float = 0.03,
 ) -> tuple[str | None, dict[str, Any]]:
     """Time candidates via median latency, verify parity, apply hysteresis, and return best."""
-    t_probe0 = time.perf_counter()
     ref_out = ref_fn()
     synchronize_device(dev)
+    t_probe0 = time.perf_counter()
 
     records: list[dict[str, Any]] = []
     valid_results: list[tuple[str, float, dict[str, Any]]] = []
