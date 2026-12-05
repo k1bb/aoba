@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 import math
+import os
 from pathlib import Path
 import torch
 
@@ -8262,6 +8263,12 @@ def step_aoba_model(
                 (area * f_seaice_cell).sum() * 1.0e-12,
             ])
             accum_diag_gpu.add_(diag_gpu.to(dtype=accum_diag_gpu.dtype))
+        if (
+            atmos.rho_d.device.type == "mps"
+            and torch.backends.mps.is_available()
+            and os.environ.get("AOBA_MPS_STEP_SYNC", "1") != "0"
+        ):
+            torch.mps.synchronize()
         return GlobalStepDiagnostics(
             sim_time_days=model.sim_time_sec / C.SECONDS_PER_DAY,
             global_mean_t_sfc_k=0.0,

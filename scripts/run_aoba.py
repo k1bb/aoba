@@ -3375,6 +3375,7 @@ def main() -> None:
     out_dir_str = args.out_dir if args.out_dir else out_cfg.out_dir
 
     dev = torch.device(args.device) if args.device else get_device()
+    m_sums_dev = torch.device("cpu") if dev.type == "mps" else dev
     if dev.type == "cuda" and torch.cuda.is_available():
         if dev.index is None:
             dev = torch.device(f"cuda:{torch.cuda.current_device()}")
@@ -3470,7 +3471,7 @@ def main() -> None:
                     resume_m_idx = int(ckpt_mid.get("resume_m_idx", 0))
                     resume_m_cnt = int(ckpt_mid.get("resume_m_cnt", 0))
                     raw_msums = ckpt_mid.get("resume_m_sums", {}) or {}
-                    resume_m_sums = {k: v.to(device=dev) for k, v in raw_msums.items()}
+                    resume_m_sums = {k: v.to(device=m_sums_dev) for k, v in raw_msums.items()}
                     resume_mon_accum = ckpt_mid.get("resume_mon_accum", None)
                     resume_mon_cnt = int(ckpt_mid.get("resume_mon_cnt", 0))
                     raw_mesm = ckpt_mid.get("resume_mon_esm_sums", {}) or {}
@@ -4023,19 +4024,19 @@ def main() -> None:
                 if step_in_yr % hf_stride_steps == 0 and hf_cnt > 0:
                     inv_hf = 1.0 / float(hf_cnt)
                     hf_times.append(float(model.sim_time_sec / C.SECONDS_PER_DAY))
-                    hf_buf_2d["precip_mm_day"].append((hf_precip_sum * inv_hf).detach())
-                    hf_buf_2d["olr"].append((hf_olr_sum * inv_hf).detach())
-                    hf_buf_2d["t2_k"].append((hf_t2_sum * inv_hf).detach())
+                    hf_buf_2d["precip_mm_day"].append((hf_precip_sum * inv_hf).detach().to(m_sums_dev))
+                    hf_buf_2d["olr"].append((hf_olr_sum * inv_hf).detach().to(m_sums_dev))
+                    hf_buf_2d["t2_k"].append((hf_t2_sum * inv_hf).detach().to(m_sums_dev))
                     u_hf_full, v_hf_full = get_atmos_cell_winds(model.mesh, model.atmos)
                     _, _, t_hf_full = diagnose_pressure_temperature(
                         model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v
                     )
                     if hf_include_upper and hf_k_dev is not None and hf_k_dev.numel() > 0:
                         w_hf_full = 0.5 * (model.atmos.w[:-1] + model.atmos.w[1:])
-                        hf_buf_up["temp_hf"].append(t_hf_full.index_select(0, hf_k_dev).detach())
-                        hf_buf_up["u_hf"].append(u_hf_full.index_select(0, hf_k_dev).detach())
-                        hf_buf_up["v_hf"].append(v_hf_full.index_select(0, hf_k_dev).detach())
-                        hf_buf_up["w_hf"].append(w_hf_full.index_select(0, hf_k_dev).detach())
+                        hf_buf_up["temp_hf"].append(t_hf_full.index_select(0, hf_k_dev).detach().to(m_sums_dev))
+                        hf_buf_up["u_hf"].append(u_hf_full.index_select(0, hf_k_dev).detach().to(m_sums_dev))
+                        hf_buf_up["v_hf"].append(v_hf_full.index_select(0, hf_k_dev).detach().to(m_sums_dev))
+                        hf_buf_up["w_hf"].append(w_hf_full.index_select(0, hf_k_dev).detach().to(m_sums_dev))
                     if zm_bin_idx is not None and zm_w_mat is not None:
                         zw_snap = _compute_zonal_wave_snapshot(
                             model, u_hf_full, v_hf_full, t_hf_full, zm_bin_idx, zm_w_mat, as_numpy=False
@@ -4285,13 +4286,17 @@ def main() -> None:
                     sample.update({k: val for k, (val, _) in diagnose_subgrid_2d_fields(model).items()})
 
                 if m_cnt == 0:
-                    m_sums = {k: v.clone() for k, v in sample.items()}
+                    m_sums = {
+                        k: (v.detach().to(m_sums_dev) if m_sums_dev != v.device else v.detach().clone())
+                        for k, v in sample.items()
+                    }
                 else:
                     for k, v in sample.items():
+                        v_acc = v.detach().to(m_sums_dev)
                         if k in m_sums:
-                            m_sums[k] += v
+                            m_sums[k] += v_acc
                         else:
-                            m_sums[k] = v.clone()
+                            m_sums[k] = v_acc.clone() if m_sums_dev == v.device else v_acc
                 m_cnt += 1
                 if cmip7_acc is not None:
                     cmip7_acc.sample(model)
@@ -4460,7 +4465,7 @@ def main() -> None:
                         )
                         for _src_k, _dst_k in _esm_map:
                             if _src_k in mon_esm_sums:
-                                m_sums[_dst_k] = _esm_cm(mon_esm_sums[_src_k])
+                                m_sums[_dst_k] = _esm_cm(mon_esm_sums[_src_k]).detach().to(m_sums_dev)
                     append_zarr(
                         _build_monthly_mean_xarray(
                             model,
