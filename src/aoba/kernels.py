@@ -135,7 +135,12 @@ from aoba.kernels_ac_grid import (
     run_ogcm_project_vert_metal,
     run_ogcm_project_vert_tangent_metal,
     run_ogcm_reconstruct_vert_metal,
+    run_scvt_ac_div_couple_cell_metal,
+    run_scvt_ac_nullspace_finish_cell_metal,
+    run_scvt_ac_pre_rk3_edge_visc_metal,
+    run_scvt_ac_reconstruct_comb_cell_metal,
     run_scvt_ac_rk3_stage_prep_metal,
+    run_scvt_ac_rot_couple_edge_metal,
     run_scvt_ac_stage_u_xyz_metal,
     run_scvt_agrid_biharm_metal,
     run_scvt_agrid_fast_acoustic_metal,
@@ -2077,6 +2082,41 @@ def dispatch_scvt_ac_stage_u_xyz_metal(mesh: Any, **kwargs: Any) -> torch.Tensor
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_scvt_ac_stage_u_xyz_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_scvt_ac_rot_couple_edge_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_rot_couple_edge_metal(lib, mc, **kwargs)
+
+
+def dispatch_scvt_ac_div_couple_cell_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_div_couple_cell_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_scvt_ac_reconstruct_comb_cell_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_reconstruct_comb_cell_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_scvt_ac_nullspace_finish_cell_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_nullspace_finish_cell_metal(lib, mesh, mc, **kwargs)
+
+
+def dispatch_scvt_ac_pre_rk3_edge_visc_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_scvt_ac_pre_rk3_edge_visc_metal(lib, mc, **kwargs)
 
 
 def dispatch_scvt_agrid_fast_acoustic_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, ...]:

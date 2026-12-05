@@ -680,7 +680,7 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
     return target
 
 
-_CUDA_BACKEND_REV = "v5b_rk3_smem24"
+_CUDA_BACKEND_REV = "v6_fct_ac_fuse"
 _CUDA_HASH_CACHE: dict[tuple[bool, int, int], tuple[str, str]] = {}
 
 

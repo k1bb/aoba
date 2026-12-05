@@ -49,7 +49,12 @@ from aoba.kernels import (
     can_use_crm_metal,
     can_use_elem_metal,
     dispatch_meso_mol_diff_xyz_metal,
+    dispatch_scvt_ac_div_couple_cell_metal,
+    dispatch_scvt_ac_nullspace_finish_cell_metal,
+    dispatch_scvt_ac_pre_rk3_edge_visc_metal,
+    dispatch_scvt_ac_reconstruct_comb_cell_metal,
     dispatch_scvt_ac_rk3_stage_prep_metal,
+    dispatch_scvt_ac_rot_couple_edge_metal,
     dispatch_scvt_ac_stage_u_xyz_metal,
     dispatch_scvt_agrid_biharm_metal,
     dispatch_scvt_agrid_fast_acoustic_metal,
@@ -304,6 +309,15 @@ def _damp_agrid_checkerboard_nullspace(
     """
     if alpha <= 0.0:
         return project_tangent_xyz(mesh, u_xyz)
+    if _can_use_xyz_gpu(u_xyz) and u_xyz.ndim == 3 and u_xyz.shape[0] == 3 and u_xyz.shape[-1] == mesh.n_cells:
+        u_e0 = project_xyz_to_edges(mesh, u_xyz)
+        n1 = dispatch_scvt_ac_reconstruct_comb_cell_metal(
+            mesh, a_xyz=u_xyz, u_edge=u_e0, scale_e=-1.0, project_tangent=False,
+        )
+        u_n1_e = project_xyz_to_edges(mesh, n1)
+        return dispatch_scvt_ac_nullspace_finish_cell_metal(
+            mesh, u_base=u_xyz, n1_xyz=n1, u_n1_edge=u_n1_e, alpha=float(alpha),
+        )
     n1 = u_xyz - reconstruct_xyz_from_edges(mesh, project_xyz_to_edges(mesh, u_xyz))
     n2 = n1 - reconstruct_xyz_from_edges(mesh, project_xyz_to_edges(mesh, n1))
     return project_tangent_xyz(mesh, u_xyz - float(alpha) * n2)
@@ -986,6 +1000,7 @@ def couple_ac_helmholtz(
     u_xyz_a: torch.Tensor,
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
+    assume_tangent: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Two-term discrete Hodge-orthogonal Helmholtz coupling between `u_edge_c` and `u_xyz_a`."""
     from aoba.scvt_dynamics import compute_scvt_divergence, compute_scvt_vorticity
@@ -995,30 +1010,41 @@ def couple_ac_helmholtz(
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
     dx2 = dx_min * dx_min
-    c0 = mesh.cells_on_edge[:, 0]
-    c1 = mesh.cells_on_edge[:, 1]
-    v0 = mesh.verts_on_edge[:, 0]
-    v1 = mesh.verts_on_edge[:, 1]
-    dc_e = mesh.dc_edge.unsqueeze(0)
-    dv_safe = torch.clamp(mesh.dv_edge, min=100.0).unsqueeze(0)
 
-    u_a_tan = project_tangent_xyz(mesh, u_xyz_a)
+    u_a_tan = u_xyz_a if assume_tangent else project_tangent_xyz(mesh, u_xyz_a)
     u_a_edge = project_xyz_to_edges(mesh, u_a_tan)
+    d_zeta = compute_scvt_vorticity(mesh, u_edge_c - u_a_edge)
 
-    zeta_c = compute_scvt_vorticity(mesh, u_edge_c)
-    zeta_a = compute_scvt_vorticity(mesh, u_a_edge)
-    d_zeta = zeta_c - zeta_a
-    du_c_rot = -(float(gamma_rot_a_to_c) * dx2) * ((d_zeta[:, v1] - d_zeta[:, v0]) / dv_safe)
-    u_c_out = u_edge_c + du_c_rot
+    if _can_use_xyz_gpu(u_edge_c) and u_edge_c.ndim == 2 and u_a_tan.ndim == 3:
+        u_c_out, u_diff_e = dispatch_scvt_ac_rot_couple_edge_metal(
+            mesh,
+            u_edge_c=u_edge_c,
+            u_a_edge=u_a_edge,
+            d_zeta=d_zeta,
+            scale=float(gamma_rot_a_to_c) * dx2,
+        )
+        d_div = compute_scvt_divergence(mesh, u_diff_e)
+        u_a_div = dispatch_scvt_ac_div_couple_cell_metal(
+            mesh,
+            u_a_in=u_a_tan,
+            d_div=d_div,
+            scale=float(gamma_div_c_to_a) * dx2,
+        )
+    else:
+        c0 = mesh.cells_on_edge[:, 0]
+        c1 = mesh.cells_on_edge[:, 1]
+        v0 = mesh.verts_on_edge[:, 0]
+        v1 = mesh.verts_on_edge[:, 1]
+        dc_e = mesh.dc_edge.unsqueeze(0)
+        dv_safe = torch.clamp(mesh.dv_edge, min=100.0).unsqueeze(0)
+        du_c_rot = -(float(gamma_rot_a_to_c) * dx2) * ((d_zeta[:, v1] - d_zeta[:, v0]) / dv_safe)
+        u_c_out = u_edge_c + du_c_rot
+        d_div = compute_scvt_divergence(mesh, u_a_edge - u_c_out)
+        grad_ddiv_e = (d_div[:, c1] - d_div[:, c0]) / dc_e
+        du_a_div = (float(gamma_div_c_to_a) * dx2) * reconstruct_xyz_from_edges(mesh, grad_ddiv_e)
+        u_a_div = project_tangent_xyz(mesh, u_a_tan + du_a_div)
 
-    div_c = compute_scvt_divergence(mesh, u_c_out)
-    div_a = compute_scvt_divergence(mesh, u_a_edge)
-    d_div = div_a - div_c
-    grad_ddiv_e = (d_div[:, c1] - d_div[:, c0]) / dc_e
-    du_a_div = (float(gamma_div_c_to_a) * dx2) * reconstruct_xyz_from_edges(mesh, grad_ddiv_e)
-    u_a_div = project_tangent_xyz(mesh, u_a_tan + du_a_div)
     u_a_out = _damp_agrid_checkerboard_nullspace(mesh, u_a_div)
-
     u_c_rec = reconstruct_xyz_from_edges(mesh, u_c_out)
     ac_rms_t = torch.sqrt(torch.mean((u_c_rec - u_a_out) ** 2) + 1.0e-12).detach()
     return u_c_out, u_a_out, ac_rms_t
@@ -1174,23 +1200,45 @@ def _step_scvt_ac_rk3_hevi_impl(
     q_load = 1.0 + state.q_n + state.q_p
 
     lap2_u0, grad_div_u0 = compute_vector_laplacian_edge(mesh, u0_c)
-    lap4_u_nd = dx2 * compute_vector_laplacian_edge(mesh, dx2 * lap2_u0)[0]
     div_u0 = compute_scvt_divergence(mesh, u0_c)
-    lap2_div_nd = dx2 * compute_scalar_laplacian_cell(mesh, div_u0)
-    grad_lap2_div_nd = dx2 * ((lap2_div_nd[:, c1] - lap2_div_nd[:, c0]) / dc_e)
-    visc_div_c = (c_div * dx2) * grad_div_u0 - c4_div * grad_lap2_div_nd
-    visc_u_c = visc_div_c - c4_u * lap4_u_nd
+    if _can_use_xyz_gpu(u0_c) and u0_c.ndim == 2:
+        lap4_u_raw = compute_vector_laplacian_edge(mesh, dx2 * lap2_u0)[0]
+        lap2_div_raw = compute_scalar_laplacian_cell(mesh, div_u0)
+        lap2_th_raw = compute_scalar_laplacian_cell(mesh, state.theta_m)
+        visc_div_c, visc_u_c, flx_th4 = dispatch_scvt_ac_pre_rk3_edge_visc_metal(
+            mesh,
+            grad_div_u0=grad_div_u0,
+            lap4_u_raw=lap4_u_raw,
+            lap2_div_raw=lap2_div_raw,
+            m0=m0,
+            lap2_th_raw=lap2_th_raw,
+            c_div_dx2=float(c_div) * dx2,
+            c4_div_dx4=float(c4_div) * dx2 * dx2,
+            c4_u_dx2=float(c4_u) * dx2,
+            c4_s_dx4=float(c4_s) * dx2 * dx2,
+        )
+        visc_Thm = -compute_scvt_divergence(mesh, flx_th4)
+        biharm_a = _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
+        visc_u_a = dispatch_scvt_ac_reconstruct_comb_cell_metal(
+            mesh, a_xyz=biharm_a, u_edge=visc_div_c, scale_e=1.0, project_tangent=True,
+        )
+    else:
+        lap4_u_nd = dx2 * compute_vector_laplacian_edge(mesh, dx2 * lap2_u0)[0]
+        lap2_div_nd = dx2 * compute_scalar_laplacian_cell(mesh, div_u0)
+        grad_lap2_div_nd = dx2 * ((lap2_div_nd[:, c1] - lap2_div_nd[:, c0]) / dc_e)
+        visc_div_c = (c_div * dx2) * grad_div_u0 - c4_div * grad_lap2_div_nd
+        visc_u_c = visc_div_c - c4_u * lap4_u_nd
 
-    visc_u_a = project_tangent_xyz(
-        mesh,
-        _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
-        + reconstruct_xyz_from_edges(mesh, visc_div_c),
-    )
+        visc_u_a = project_tangent_xyz(
+            mesh,
+            _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
+            + reconstruct_xyz_from_edges(mesh, visc_div_c),
+        )
 
-    m0_e = 0.5 * (m0[:, c0] + m0[:, c1])
-    lap2_th_nd = dx2 * compute_scalar_laplacian_cell(mesh, state.theta_m)
-    flx_th4 = (c4_s * dx2) * m0_e * ((lap2_th_nd[:, c1] - lap2_th_nd[:, c0]) / dc_e)
-    visc_Thm = -compute_scvt_divergence(mesh, flx_th4)
+        m0_e = 0.5 * (m0[:, c0] + m0[:, c1])
+        lap2_th_nd = dx2 * compute_scalar_laplacian_cell(mesh, state.theta_m)
+        flx_th4 = (c4_s * dx2) * m0_e * ((lap2_th_nd[:, c1] - lap2_th_nd[:, c0]) / dc_e)
+        visc_Thm = -compute_scvt_divergence(mesh, flx_th4)
 
     if du_phys_xyz is not None:
         du_ext_a = project_tangent_xyz(mesh, du_phys_xyz)
@@ -1425,6 +1473,7 @@ def _step_scvt_ac_rk3_hevi_impl(
         u_a_s,
         gamma_rot_a_to_c=gamma_rot_a_to_c,
         gamma_div_c_to_a=gamma_div_c_to_a,
+        assume_tangent=True,
     )
 
     lap2_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, w_s[1:-1])

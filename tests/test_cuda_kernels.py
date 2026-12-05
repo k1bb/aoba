@@ -546,3 +546,78 @@ def test_crm_fct11_rk3_and_scvt_smag_gpu_parity() -> None:
     assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4
     assert (st_gpu.u_xyz.cpu() - st_cpu.u_xyz).abs().max().item() < 1.0e-4
     assert max((g.cpu() - c).abs().max().item() for g, c in zip(out_gpu, out_cpu)) < 1.0e-4
+
+
+def test_scvt_fct_and_ac_helmholtz_gpu_parity() -> None:
+    """Verify GPU parity for tiled/packed SCVT batched FCT and fused AC-grid Helmholtz/HEVI kernels."""
+    from aoba.scvt_ac_grid import couple_ac_helmholtz, step_scvt_ac_rk3_hevi
+    from aoba.scvt_dynamics import (
+        fct_advect_scvt_batch,
+        init_global_hydrostatic_atmosphere,
+    )
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.vertical_grid import build_vertical_grid
+
+    if torch.cuda.is_available():
+        dev = torch.device("cuda")
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        dev = torch.device("mps")
+    else:
+        pytest.skip("No GPU backend (CUDA or MPS) available")
+
+    torch.manual_seed(17)
+
+    # 1. Batched SCVT Zalesak FCT (B=14, nz=48, glevel=2) GPU vs CPU + mass conservation
+    mesh_cpu = build_scvt_mesh(glevel=2, device="cpu")
+    mesh_gpu = build_scvt_mesh(glevel=2, device=dev)
+    nz_f, nc_f, ne_f, b_f = 48, int(mesh_cpu.n_cells), int(mesh_cpu.n_edges), 14
+    q_cpu = 0.01 * torch.rand((b_f, nz_f, nc_f), dtype=torch.float32)
+    m_old_c = 80.0 + 40.0 * torch.rand((nz_f, nc_f), dtype=torch.float32)
+    uh_c = 2.0e3 * torch.randn((nz_f, ne_f), dtype=torch.float32)
+    om_c = torch.zeros((nz_f + 1, nc_f), dtype=torch.float32)
+    om_c[1:-1] = 0.05 * torch.randn((nz_f - 1, nc_f), dtype=torch.float32)
+    # Construct m_new consistent with divergence + vertical flux
+    c0, c1 = mesh_cpu.cells_on_edge[:, 0], mesh_cpu.cells_on_edge[:, 1]
+    eoc = mesh_cpu.edges_on_cell
+    div_w_c = (mesh_cpu.edge_sign_on_cell * mesh_cpu.dv_edge[eoc] / mesh_cpu.area_cell.unsqueeze(-1))
+    div_uh = (uh_c[:, eoc] * div_w_c.unsqueeze(0)).sum(dim=-1)
+    m_new_c = torch.clamp(m_old_c - 360.0 * (div_uh + (om_c[1:] - om_c[:-1])), min=1.0)
+
+    out_fct_cpu = fct_advect_scvt_batch(mesh_cpu, q_cpu, m_old_c, m_new_c, uh_c, om_c, dt=360.0)
+    out_fct_gpu = fct_advect_scvt_batch(
+        mesh_gpu, q_cpu.to(dev), m_old_c.to(dev), m_new_c.to(dev), uh_c.to(dev), om_c.to(dev), dt=360.0
+    )
+    fct_diff = (out_fct_gpu.cpu() - out_fct_cpu).abs().max().item()
+    assert fct_diff < 1.0e-5, f"SCVT FCT GPU vs CPU parity failed: {fct_diff}"
+
+    area_c = mesh_cpu.area_cell.unsqueeze(0).unsqueeze(0)
+    mass_before = (q_cpu * m_old_c.unsqueeze(0) * area_c).sum(dim=(-2, -1))
+    mass_after_gpu = (out_fct_gpu.cpu() * m_new_c.unsqueeze(0) * area_c).sum(dim=(-2, -1))
+    rel_mass_err = ((mass_after_gpu - mass_before).abs() / torch.clamp(mass_before, min=1.0e-12)).max().item()
+    assert rel_mass_err < 1.0e-5, f"SCVT FCT mass conservation failed: {rel_mass_err}"
+
+    # 2. Standalone couple_ac_helmholtz (non-tangent input) + step_scvt_ac_rk3_hevi (glevel=2, nz=32) GPU vs CPU
+    vg_cpu = build_vertical_grid(nz=32, z_top=48000.0, device="cpu")
+    vg_gpu = build_vertical_grid(nz=32, z_top=48000.0, device=dev)
+    st_cpu = init_global_hydrostatic_atmosphere(mesh_cpu, vg_cpu, moist=True, baroclinic_pert=True)
+    st_gpu = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
+    for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+        getattr(st_gpu, attr).copy_(getattr(st_cpu, attr).to(dev))
+
+    u_c_in = 8.0 * torch.randn((32, int(mesh_cpu.n_edges)), dtype=torch.float32)
+    u_a_in = 8.0 * torch.randn((3, 32, nc_f), dtype=torch.float32)  # deliberately non-tangent
+    uc_c, ua_c, rms_c = couple_ac_helmholtz(mesh_cpu, u_c_in, u_a_in)
+    uc_g, ua_g, rms_g = couple_ac_helmholtz(mesh_gpu, u_c_in.to(dev), u_a_in.to(dev))
+    assert (uc_g.cpu() - uc_c).abs().max().item() < 1.0e-4
+    assert (ua_g.cpu() - ua_c).abs().max().item() < 1.0e-4
+    assert abs(float(rms_g.cpu()) - float(rms_c)) < 1.0e-4
+
+    uh_c_step, om_c_step = step_scvt_ac_rk3_hevi(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
+    uh_g_step, om_g_step = step_scvt_ac_rk3_hevi(st_gpu, mesh_gpu, vg_gpu, dt_dyn=360.0)
+    assert (st_gpu.rho_d.cpu() - st_cpu.rho_d).abs().max().item() < 1.0e-4
+    assert (st_gpu.theta_m.cpu() - st_cpu.theta_m).abs().max().item() < 1.0e-4
+    assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 1.0e-4
+    assert (st_gpu.u_xyz.cpu() - st_cpu.u_xyz).abs().max().item() < 1.0e-4
+    assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4
+    assert (uh_g_step.cpu() - uh_c_step).abs().max().item() < 1.0e-3
+    assert (om_g_step.cpu() - om_c_step).abs().max().item() < 1.0e-4

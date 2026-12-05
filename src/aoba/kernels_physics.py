@@ -63,15 +63,20 @@ kernel void scvt_fct_thomas_prep(
 }
 
 #define AOBA_SCVT_FCT_CELL_TD_BODY(MAX_NZ) \
-    ulong B_u = ulong(u_dim.x); \
-    ulong nz_u = ulong(u_dim.y); \
-    ulong nc_u = ulong(u_dim.z); \
+    uint B_i = uint(u_dim.x); \
+    uint nz = uint(u_dim.y); \
+    uint nc = uint(u_dim.z); \
+    uint tid = gid & 127u; \
+    uint tb = gid >> 7u; \
+    uint c_tile = tb / B_i; \
+    uint b_i = tb - c_tile * B_i; \
+    uint c_i = (c_tile << 7u) + tid; \
+    if (c_i >= nc || b_i >= B_i || nz < 1u || nz > (MAX_NZ)) return; \
+    ulong b_u = ulong(b_i); \
+    ulong c_u = ulong(c_i); \
+    ulong nz_u = ulong(nz); \
+    ulong nc_u = ulong(nc); \
     ulong ne_u = ulong(u_dim.w); \
-    ulong gid_u = ulong(gid); \
-    uint nz = uint(nz_u); \
-    if (gid_u >= B_u * nc_u || nz < 1u || nz > (MAX_NZ)) return; \
-    ulong b_u = gid_u / nc_u; \
-    ulong c_u = gid_u - b_u * nc_u; \
     ulong c6 = c_u * 6ul; \
     ulong vol = nz_u * nc_u; \
     ulong q_b_base = b_u * vol; \
@@ -186,24 +191,25 @@ kernel void scvt_fct_bounds_ratios(
     device const float* m_new   [[buffer(5)]],   // [nz, N_cells]
     device const float* uh      [[buffer(6)]],   // [nz, N_edges]
     device const float* az      [[buffer(7)]],   // [B, nz+1, N_cells]
-    device float* r_plus        [[buffer(8)]],   // [B, nz, N_cells]
-    device float* r_minus       [[buffer(9)]],   // [B, nz, N_cells]
-    constant ulong4& u_dim      [[buffer(10)]],  // [B, nz, N_cells, N_edges]
-    constant float& dt          [[buffer(11)]],
+    device float2* r_pm         [[buffer(8)]],   // [B, nz, N_cells, 2]: (r_plus, r_minus)
+    constant ulong4& u_dim      [[buffer(9)]],   // [B, nz, N_cells, N_edges]
+    constant float& dt          [[buffer(10)]],
     uint loc [[thread_position_in_grid]])
 {
     ulong B_u = ulong(u_dim.x);
-    ulong nz_u = ulong(u_dim.y);
-    ulong nc_u = ulong(u_dim.z);
+    uint nz = uint(u_dim.y);
+    uint nc = uint(u_dim.z);
+    if (loc >= nz * nc) return;
+
+    uint k = loc / nc;
+    uint c = loc - k * nc;
+    ulong nz_u = ulong(nz);
+    ulong nc_u = ulong(nc);
     ulong ne_u = ulong(u_dim.w);
     ulong vol = nz_u * nc_u;
+    ulong k_u = ulong(k);
+    ulong c_u = ulong(c);
     ulong loc_u = ulong(loc);
-    if (loc_u >= vol) return;
-
-    ulong k_u = loc_u / nc_u;
-    ulong c_u = loc_u - k_u * nc_u;
-    uint k = uint(k_u);
-    uint nz = uint(nz_u);
     ulong c6 = c_u * 6ul;
     ulong ebase = k_u * ne_u;
 
@@ -217,7 +223,7 @@ kernel void scvt_fct_bounds_ratios(
     float m_safe = max(m_new[loc_u], 1.0e-5f);
     float eps = 1.0e-20f;
     ulong az_stride = (nz_u + 1ul) * nc_u;
-    ulong az_loc = k_u * nc_u + c_u;
+    ulong az_loc = loc_u;
 
     for (ulong b_u = 0ul; b_u < B_u; ++b_u) {
         ulong idx = b_u * vol + loc_u;
@@ -261,8 +267,9 @@ kernel void scvt_fct_bounds_ratios(
         float q_plus = m_safe * max(q_max - qtd0, 0.0f);
         float q_minus = m_safe * max(qtd0 - q_min, 0.0f);
 
-        r_plus[idx]  = (p_plus  > eps) ? clamp(q_plus  / (p_plus  + eps), 0.0f, 1.0f) : 1.0f;
-        r_minus[idx] = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f;
+        float rp_v = (p_plus  > eps) ? clamp(q_plus  / (p_plus  + eps), 0.0f, 1.0f) : 1.0f;
+        float rm_v = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f;
+        r_pm[idx] = float2(rp_v, rm_v);
     }
 }
 
@@ -275,25 +282,26 @@ kernel void scvt_fct_limit_apply(
     device const float* m_new   [[buffer(5)]],   // [nz, N_cells]
     device const float* uh      [[buffer(6)]],   // [nz, N_edges]
     device const float* az      [[buffer(7)]],   // [B, nz+1, N_cells]
-    device const float* r_plus  [[buffer(8)]],   // [B, nz, N_cells]
-    device const float* r_minus [[buffer(9)]],   // [B, nz, N_cells]
-    device float* q_out         [[buffer(10)]],  // [B, nz, N_cells]
-    constant ulong4& u_dim      [[buffer(11)]],  // [B, nz, N_cells, N_edges]
-    constant float& dt          [[buffer(12)]],
+    device const float2* r_pm   [[buffer(8)]],   // [B, nz, N_cells, 2]: (r_plus, r_minus)
+    device float* q_out         [[buffer(9)]],   // [B, nz, N_cells]
+    constant ulong4& u_dim      [[buffer(10)]],  // [B, nz, N_cells, N_edges]
+    constant float& dt          [[buffer(11)]],
     uint loc [[thread_position_in_grid]])
 {
     ulong B_u = ulong(u_dim.x);
-    ulong nz_u = ulong(u_dim.y);
-    ulong nc_u = ulong(u_dim.z);
+    uint nz = uint(u_dim.y);
+    uint nc = uint(u_dim.z);
+    if (loc >= nz * nc) return;
+
+    uint k = loc / nc;
+    uint c = loc - k * nc;
+    ulong nz_u = ulong(nz);
+    ulong nc_u = ulong(nc);
     ulong ne_u = ulong(u_dim.w);
     ulong vol = nz_u * nc_u;
+    ulong k_u = ulong(k);
+    ulong c_u = ulong(c);
     ulong loc_u = ulong(loc);
-    if (loc_u >= vol) return;
-
-    ulong k_u = loc_u / nc_u;
-    ulong c_u = loc_u - k_u * nc_u;
-    uint k = uint(k_u);
-    uint nz = uint(nz_u);
     ulong c6 = c_u * 6ul;
     ulong ebase = k_u * ne_u;
 
@@ -306,15 +314,14 @@ kernel void scvt_fct_limit_apply(
     }
     float dt_inv_m = dt / max(m_new[loc_u], 1.0e-5f);
     ulong az_stride = (nz_u + 1ul) * nc_u;
-    ulong az_loc = k_u * nc_u + c_u;
+    ulong az_loc = loc_u;
 
     for (ulong b_u = 0ul; b_u < B_u; ++b_u) {
         ulong idx = b_u * vol + loc_u;
         ulong qbase = b_u * vol + k_u * nc_u;
 
         float q0 = q[idx];
-        float rp0 = r_plus[idx];
-        float rm0 = r_minus[idx];
+        float2 rpm0 = r_pm[idx];
 
         float div_h_anti = 0.0f;
         for (uint d = 0u; d < 6u; ++d) {
@@ -322,9 +329,10 @@ kernel void scvt_fct_limit_apply(
             if (hc > 0.0f) {
                 ulong nidx = qbase + ulong(nb[d]);
                 float oe = hc * (q[nidx] - q0);
+                float2 rpm_n = r_pm[nidx];
                 float lim = (oe >= 0.0f)
-                    ? min(rm0, r_plus[nidx])
-                    : min(rp0, r_minus[nidx]);
+                    ? min(rpm0.y, rpm_n.x)
+                    : min(rpm0.x, rpm_n.y);
                 div_h_anti += lim * oe;
             }
         }
@@ -334,12 +342,14 @@ kernel void scvt_fct_limit_apply(
         float az_up_lim = 0.0f;
         if (k > 0u) {
             float az_dn = az[az_b];
-            float cz_dn = (az_dn >= 0.0f) ? min(r_minus[idx - nc_u], rp0) : min(r_plus[idx - nc_u], rm0);
+            float2 rpm_dn = r_pm[idx - nc_u];
+            float cz_dn = (az_dn >= 0.0f) ? min(rpm_dn.y, rpm0.x) : min(rpm_dn.x, rpm0.y);
             az_dn_lim = cz_dn * az_dn;
         }
         if (k + 1u < nz) {
             float az_up = az[az_b + nc_u];
-            float cz_up = (az_up >= 0.0f) ? min(rm0, r_plus[idx + nc_u]) : min(rp0, r_minus[idx + nc_u]);
+            float2 rpm_up = r_pm[idx + nc_u];
+            float cz_up = (az_up >= 0.0f) ? min(rpm0.y, rpm_up.x) : min(rpm0.x, rpm_up.y);
             az_up_lim = cz_up * az_up;
         }
 
@@ -10518,14 +10528,12 @@ def run_scvt_fct_advect_metal(
             "td_p": torch.empty((nz, nc, 4), device=dev, dtype=torch.float32),
             "az": torch.empty((B, nz + 1, nc), device=dev, dtype=torch.float32),
             "q_td": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
-            "r_plus": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
-            "r_minus": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
+            "r_pm": torch.empty((B, nz, nc, 2), device=dev, dtype=torch.float32),
         }
         _cache_put(_SCVT_FCT_WS_CACHE, key, ws)
     az_w = ws["az"][:B]
     q_td_w = ws["q_td"][:B]
-    r_plus_w = ws["r_plus"][:B]
-    r_minus_w = ws["r_minus"][:B]
+    r_pm_w = ws["r_pm"][:B]
 
     q_c = q_batch.contiguous()
     mo_c = mass_old.contiguous()
@@ -10538,8 +10546,9 @@ def run_scvt_fct_advect_metal(
 
     from aoba.autotune import launch_1d_tuned
 
+    n_c_tiles = (nc + 127) // 128
     t_tp, gs_tp = launch_1d_tuned(nc, "scvt_fct_thomas_prep", 128, dev)
-    t_td, gs_td = launch_1d_tuned(B * nc, "scvt_fct_cell_td", 128, dev)
+    t_td, gs_td = launch_1d_tuned(B * n_c_tiles * 128, "scvt_fct_cell_td", 128, dev)
     t_br, gs_br = launch_1d_tuned(nz * nc, "scvt_fct_bounds_ratios", 128, dev)
     t_la, gs_la = launch_1d_tuned(nz * nc, "scvt_fct_limit_apply", 128, dev)
 
@@ -10555,12 +10564,12 @@ def run_scvt_fct_advect_metal(
     )
     lib.scvt_fct_bounds_ratios(
         mc["eoc"], nb_idx, mc["div_w"], q_c, q_td_w, mn_c, uh_c, az_w,
-        r_plus_w, r_minus_w, u_dim, dt_f,
+        r_pm_w, u_dim, dt_f,
         threads=t_br, group_size=gs_br,
     )
     lib.scvt_fct_limit_apply(
         mc["eoc"], nb_idx, mc["div_w"], q_c, q_td_w, mn_c,
-        uh_c, az_w, r_plus_w, r_minus_w, q_out, u_dim, dt_f,
+        uh_c, az_w, r_pm_w, q_out, u_dim, dt_f,
         threads=t_la, group_size=gs_la,
     )
     return q_out

@@ -29,7 +29,7 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 4
+AUTOTUNE_SCHEMA_VERSION: int = 5
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
@@ -848,7 +848,7 @@ def _probe_scvt_dynamics(dev: torch.device) -> tuple[dict[str, int], dict[str, A
         "scvt_fast_edge",
         [(f"gs_{gs}", (lambda g=gs: _run_rk3(g, 128)), {"gs": gs}) for gs in (64, 128, 256)],
         lambda: _run_rk3(128, 128),
-        dev=dev, atol=1.0e-4, rtol=1.0e-5, warmup=1, iters=4, max_probe_s=2.0, default_label="gs_128",
+        dev=dev, atol=1.0e-4, rtol=1.0e-5, warmup=1, iters=4, max_probe_s=6.0, default_label="gs_128",
     )
     edge_gs = int(edge_info["meta"].get("gs", 128))
 
@@ -856,7 +856,7 @@ def _probe_scvt_dynamics(dev: torch.device) -> tuple[dict[str, int], dict[str, A
         "scvt_fast_cell_hevi",
         [(f"gs_{gs}", (lambda g=gs: _run_rk3(edge_gs, g)), {"gs": gs}) for gs in (64, 128, 256)],
         lambda: _run_rk3(edge_gs, 128),
-        dev=dev, atol=1.0e-4, rtol=1.0e-5, warmup=1, iters=4, max_probe_s=2.0, default_label="gs_128",
+        dev=dev, atol=1.0e-4, rtol=1.0e-5, warmup=1, iters=4, max_probe_s=6.0, default_label="gs_128",
     )
     cell_gs = int(cell_info["meta"].get("gs", 128))
 
