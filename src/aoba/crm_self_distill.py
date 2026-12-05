@@ -3954,7 +3954,7 @@ def _compute_rad_distill_loss(
         dim=1,
     ) * s_scale
     st2 = torch.cat([tgt_s, tgt_s], dim=0) * s_scale
-    w_s = _cached_loss_weights("rad_scal", (2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0), (1, 7), tgt_s.device, tgt_s.dtype)
+    w_s = _cached_loss_weights("rad_scal", (2.0, 2.0, 2.0, 2.0, 4.0, 5.0, 4.0), (1, 7), tgt_s.device, tgt_s.dtype)
     l_scal = (F.smooth_l1_loss(sp2, st2, beta=0.05, reduction="none") * w_s).mean(dim=0).sum()
 
     loss = 1.5 * l_qr_unif + 2.5 * l_qr_mass + l_scal
@@ -4017,6 +4017,11 @@ def train_rad_student_online(
     state.net.train()
     n_steps = max(int(n_grad_steps), 1)
     eff_batch = int(batch_size)
+    is_rad_ready = (
+        state.steps_seen >= state.warmup_steps
+        and state.ema_val_rmse_olr < 8.0
+        and state.ema_val_rmse_asr < 14.0
+    )
     is_rad_steady = (
         state.steps_seen >= max(state.warmup_steps + 40, 40)
         and state.ema_val_rmse_olr < 8.0
@@ -4024,24 +4029,18 @@ def train_rad_student_online(
     )
     high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
 
-    # Adaptive continual-learning schedule with step-count decay guard so persistent
-    # non-zero residual errors cannot trap the optimizer in warmup thrashing.
-    if state.steps_seen < state.warmup_steps:
-        n_steps = max(n_steps, 6)
+    # Adaptive continual-learning schedule gated by `grad_updates`: gives freshly initialized
+    # weights ~800-1200 updates to converge both LW & SW while permanently preventing mature thrashing.
+    if state.steps_seen < state.warmup_steps or (state.grad_updates < 800 and not is_rad_ready):
+        n_steps = max(n_steps, 12)
         target_lr = state.base_lr
-        fresh_target = eff_batch // 2
-        rad_ema_d = 0.0
-    elif state.steps_seen < max(state.warmup_steps + 40, 40):
-        if high_err:
-            n_steps = min(max(n_steps, 3), 4)
-            target_lr = 0.50 * state.base_lr
-            fresh_target = eff_batch // 2
-            rad_ema_d = 0.80
-        else:
-            n_steps = min(n_steps, 2)
-            target_lr = 0.35 * state.base_lr
-            fresh_target = max(eff_batch // 3, 1)
-            rad_ema_d = 0.85
+        fresh_target = max(eff_batch // 3, 1)
+        rad_ema_d = 0.0 if state.grad_updates < 400 else 0.85
+    elif state.grad_updates < 1600 and not is_rad_steady:
+        n_steps = 4 if high_err else 2
+        target_lr = (0.50 if high_err else 0.35) * state.base_lr
+        fresh_target = max(eff_batch // 3, 1)
+        rad_ema_d = 0.88
     elif is_rad_steady:
         n_steps = min(n_steps, 1)
         eff_batch = min(eff_batch, 256)
@@ -4052,7 +4051,7 @@ def train_rad_student_online(
         n_steps = 2
         target_lr = 0.25 * state.base_lr
         fresh_target = max(eff_batch // 3, 1)
-        rad_ema_d = 0.85
+        rad_ema_d = 0.88
 
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
@@ -4120,11 +4119,7 @@ def train_rad_student_online(
     if last_loss is not None and state.ema_net is not None:
         _update_ema_weights(state.ema_net, state.net, rad_ema_d)
 
-    sync_every = (
-        8
-        if (state.steps_seen < state.warmup_steps or state.ema_val_rmse_olr >= 8.0 or state.ema_val_rmse_asr >= 14.0)
-        else 16
-    )
+    sync_every = 4 if not is_rad_ready else 16
     need_rmse_sync = (
         state.steps_seen == state.warmup_steps - 1
         or (state.ema_val_rmse_olr >= 98.0 and state.ema_val_rmse_asr >= 98.0)

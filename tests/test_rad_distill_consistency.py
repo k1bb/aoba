@@ -70,15 +70,25 @@ def test_train_rad_student_online_mature_lr_and_steps_cap() -> None:
         v1 * 320.0, v1 * 240.0, v1 * 300.0, mu0=v1 * 0.7,
     )
 
-    # Pre-fill replay and simulate mature phase with persistent ASR RMSE above 18 W/m^2
+    # Pre-fill replay and test Phase 1 pre-convergence burst + Phase 4 mature cap
     for _ in range(18):
         state.replay.push(x_f, cp_b, cs_b, tqr_b, ts_b)
-    state.steps_seen = state.warmup_steps + 60
-    state.ema_val_rmse_olr = 7.0
+    state.steps_seen = state.warmup_steps + 5
+    state.grad_updates = 100
+    state.ema_val_rmse_olr = 25.0
     state.ema_val_rmse_asr = 30.0
     g0 = state.grad_updates
     train_rad_student_online(state, x_f, cp_b, cs_b, tqr_b, ts_b, n_grad_steps=4, batch_size=64)
-    assert state.grad_updates - g0 == 2
+    assert state.grad_updates - g0 == 12
+    assert abs(state._last_lr - state.base_lr) < 1.0e-9
+
+    state.steps_seen = state.warmup_steps + 60
+    state.grad_updates = 2000
+    state.ema_val_rmse_olr = 7.0
+    state.ema_val_rmse_asr = 30.0
+    g1 = state.grad_updates
+    train_rad_student_online(state, x_f, cp_b, cs_b, tqr_b, ts_b, n_grad_steps=4, batch_size=64)
+    assert state.grad_updates - g1 == 2
     assert abs(state._last_lr - 0.25 * state.base_lr) < 1.0e-9
 
 
