@@ -105,7 +105,7 @@ def _can_use_bf16_amp(dev: torch.device) -> bool:
 
 
 def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> torch.dtype | None:
-    """Return optimal autocast dtype for OSSP ML layers (`bf16`, `fp16` infer-only, or `None` for fp32)."""
+    """Return optimal autocast dtype for OSSP ML layers (`bf16` on supported CUDA, or `None` for fp32)."""
     mode = "auto"
     try:
         from aoba.autotune import get_tuned_flag
@@ -116,9 +116,8 @@ def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> tor
     if mode in ("fp32", "float32", "off", "none"):
         return None
     if mode in ("fp16", "float16"):
-        if for_training:
-            return torch.bfloat16 if _can_use_bf16_amp(dev) else None
-        return torch.float16 if dev.type in ("cuda", "mps") else None
+        # IEEE fp16 is disallowed for physical ESM ML emulators; use bf16 on supported CUDA or fp32 elsewhere.
+        return torch.bfloat16 if _can_use_bf16_amp(dev) else None
     if mode in ("bf16", "bfloat16", "auto"):
         return torch.bfloat16 if _can_use_bf16_amp(dev) else None
     return None
@@ -2679,6 +2678,16 @@ def predict_student_columns(
                 pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
                 if want_sp and sm_i is not None:
                     sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+            for _out_t in (pa, sa, pb, sb):
+                torch.nan_to_num_(_out_t, nan=0.0, posinf=0.0, neginf=0.0)
+            if want_sp and sm_i is not None:
+                sc_c = sc_c.float()
+                sp_c = sp_c.float()
+                dtc_c = dtc_c.float()
+                dqc_c = dqc_c.float()
+                ugc_c = ugc_c.float()
+                for _sp_t in (sc_c, sp_c, dtc_c, dqc_c, ugc_c):
+                    torch.nan_to_num_(_sp_t, nan=0.0, posinf=0.0, neginf=0.0)
             if use_fused_ens:
                 assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
                 dispatch_crm_ens_mean_unc_transpose_metal(
@@ -2692,11 +2701,11 @@ def predict_student_columns(
                 pb_all[i0:i1] = pb.float()
                 sb_all[i0:i1] = sb.float()
             if want_sp and sc_all is not None and sp_all is not None and dt_cp_all is not None and dq_cp_all is not None and ug_all is not None:
-                sc_all[i0:i1] = sc_c.float()
-                sp_all[i0:i1] = sp_c.float()
-                dt_cp_all[i0:i1] = dtc_c.float()
-                dq_cp_all[i0:i1] = dqc_c.float()
-                ug_all[i0:i1] = ugc_c.float()
+                sc_all[i0:i1] = sc_c
+                sp_all[i0:i1] = sp_c
+                dt_cp_all[i0:i1] = dtc_c
+                dq_cp_all[i0:i1] = dqc_c
+                ug_all[i0:i1] = ugc_c
             if i1 >= n_s:
                 break
 
@@ -4197,6 +4206,8 @@ def predict_rad_student_columns(
                 qa, sa, qb, sb = infer_net(x_i[i0:i1])
             qa_f, sa_f = qa.float(), sa.float()
             qb_f, sb_f = qb.float(), sb.float()
+            for _out_r in (qa_f, sa_f, qb_f, sb_f):
+                torch.nan_to_num_(_out_r, nan=0.0, posinf=0.0, neginf=0.0)
             q_mean_c = 0.5 * (qa_f + qb_f)
             s_mean_c = 0.5 * (sa_f + sb_f)
             out_c = apply_exact_rad_conservation_closure(

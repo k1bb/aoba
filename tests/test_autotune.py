@@ -285,6 +285,26 @@ def test_run_autotune_end_to_end_and_setup_cli() -> None:
     assert "--force-autotune" in out
 
 
+def test_ossp_never_selects_fp16_on_mps_or_legacy_cache() -> None:
+    """Verify `_get_ossp_amp_dtype` and `_probe_ossp_backend` never select unsafe IEEE fp16."""
+    from aoba.autotune import _probe_ossp_backend
+    from aoba.crm_self_distill import _get_ossp_amp_dtype
+
+    with override_autotune_config({"schema_version": AUTOTUNE_SCHEMA_VERSION, "block_sizes": {}, "flags": {"ossp_amp_dtype": "fp16"}}):
+        assert _get_ossp_amp_dtype(torch.device("cpu"), for_training=False) is None
+        assert _get_ossp_amp_dtype(torch.device("mps"), for_training=False) is None
+        assert _get_ossp_amp_dtype(torch.device("mps"), for_training=True) is None
+
+    flags_cpu, _ = _probe_ossp_backend(torch.device("cpu"), hw_device_mem_gb=16.0)
+    assert flags_cpu["ossp_amp_dtype"] == "fp32"
+    if torch.backends.mps.is_available():
+        flags_mps, _ = _probe_ossp_backend(torch.device("mps"), hw_device_mem_gb=25.0)
+        assert flags_mps["ossp_amp_dtype"] == "fp32"
+    elif torch.cuda.is_available():
+        flags_cuda, _ = _probe_ossp_backend(torch.device("cuda"), hw_device_mem_gb=40.0)
+        assert flags_cuda["ossp_amp_dtype"] in ("bf16", "fp32")
+
+
 def run_all_tests() -> None:
     """Execute all autotune & async Zarr verification tests in isolated temp caches."""
     tests = [
@@ -306,6 +326,7 @@ def run_all_tests() -> None:
             lambda _tmp: test_compute_optimal_chunks_scales_with_device_capacity(),
         ),
         ("test_run_autotune_end_to_end_and_setup_cli", lambda _tmp: test_run_autotune_end_to_end_and_setup_cli()),
+        ("test_ossp_never_selects_fp16_on_mps_or_legacy_cache", lambda _tmp: test_ossp_never_selects_fp16_on_mps_or_legacy_cache()),
     ]
     prev_cache = os.environ.get("AOBA_CACHE_DIR")
     prev_disable = os.environ.get("AOBA_DISABLE_AUTOTUNE")

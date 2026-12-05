@@ -29,7 +29,7 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 2
+AUTOTUNE_SCHEMA_VERSION: int = 3
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
@@ -925,33 +925,40 @@ def _probe_kahan_add(dev: torch.device) -> tuple[int, dict[str, Any]]:
 
 
 def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Benchmark representative OSSP ResNet+MLP inference in fp32 / bf16 / fp16 with parity check."""
+    """Benchmark representative OSSP residual Linear+LayerNorm+SiLU MLP inference in fp32 / bf16 with parity check.
+
+    IEEE float16 is intentionally excluded because its narrow dynamic range and LayerNorm/SiLU autocast
+    rounding error can corrupt physical ESM emulator residuals on consumer GPUs (e.g. Apple7 MPS).
+    """
     torch.manual_seed(11)
-    model = torch.nn.Sequential(
-        torch.nn.Conv1d(14, 128, kernel_size=3, padding=1),
-        torch.nn.GELU(),
-        torch.nn.Conv1d(128, 128, kernel_size=3, padding=1),
-        torch.nn.GELU(),
-        torch.nn.Conv1d(128, 8, kernel_size=1),
-    ).to(dev).eval()
+    d_in, h_dim, d_out = 640, 192, 512
+    in_proj = torch.nn.Linear(d_in, h_dim).to(dev)
+    norm1 = torch.nn.LayerNorm(h_dim).to(dev)
+    fc1 = torch.nn.Linear(h_dim, h_dim).to(dev)
+    fc2 = torch.nn.Linear(h_dim, h_dim).to(dev)
+    head = torch.nn.Linear(h_dim, d_out).to(dev)
+    for m_sub in (in_proj, norm1, fc1, fc2, head):
+        m_sub.eval()
     batch_ossp = 4096 if hw_device_mem_gb >= 24.0 else 512
-    x = torch.randn((batch_ossp, 14, 48), device=dev, dtype=torch.float32)
+    x = torch.randn((batch_ossp, d_in), device=dev, dtype=torch.float32)
 
     @torch.no_grad()
     def _run_amp(amp_mode: str) -> torch.Tensor:
+        def _fwd() -> torch.Tensor:
+            h = torch.nn.functional.silu(in_proj(x))
+            h = h + fc2(torch.nn.functional.silu(fc1(norm1(h))))
+            return head(h)
+
         if amp_mode == "fp32":
-            return model(x)
-        dt = torch.bfloat16 if amp_mode == "bf16" else torch.float16
-        with torch.amp.autocast(dev.type, dtype=dt):
-            return model(x).float()
+            return _fwd()
+        with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
+            return _fwd().float()
 
     cands: list[tuple[str, Callable[[], Any], dict[str, Any]]] = [
         ("fp32", lambda: _run_amp("fp32"), {"amp": "fp32"}),
     ]
     if dev.type == "cuda" and torch.cuda.is_bf16_supported():
         cands.append(("bf16", lambda: _run_amp("bf16"), {"amp": "bf16"}))
-    if dev.type in ("cuda", "mps"):
-        cands.append(("fp16", lambda: _run_amp("fp16"), {"amp": "fp16"}))
 
     _, amp_info = _bench_candidates(
         "ossp_amp_dtype",
