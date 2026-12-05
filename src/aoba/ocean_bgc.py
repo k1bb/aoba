@@ -1200,19 +1200,24 @@ def step_ocean_bgc_flexpft(
         qt, ct = dispatch_ogcm_multi_vdiff_metal(
             q=qt, q_comp=ct, c_dif=c_dif, h_eff=h_eff, wet_cf=wet_cf, clamp_nonneg_mask=clamp_mask
         )
-        # Clone individual tracers/comps out of batched (nt, nzo, nc) storages so the
-        # unused slices (6 zero comp slices, plus 400 MB buffer duplicates) are freed immediately.
-        bgc.no3, bgc.no3_comp = qt[0].clone(), ct[0].clone()
-        bgc.phy = qt[1].clone()
-        bgc.phy_c = qt[2].clone()
-        bgc.zoo = qt[3].clone()
-        bgc.det_n = qt[4].clone()
-        bgc.det_c = qt[5].clone()
-        bgc.dic, bgc.dic_comp = qt[6].clone(), ct[6].clone()
-        bgc.alk, bgc.alk_comp = qt[7].clone(), ct[7].clone()
+        # Clone slices out of batched (nt, nzo, nc) storage when executing eagerly so unused
+        # buffers can be freed immediately; during CUDA Graph capture keep slices inside the graph pool.
+        _capturing_cg = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+
+        def _slice_out(t: torch.Tensor) -> torch.Tensor:
+            return t if _capturing_cg else t.clone()
+
+        bgc.no3, bgc.no3_comp = _slice_out(qt[0]), _slice_out(ct[0])
+        bgc.phy = _slice_out(qt[1])
+        bgc.phy_c = _slice_out(qt[2])
+        bgc.zoo = _slice_out(qt[3])
+        bgc.det_n = _slice_out(qt[4])
+        bgc.det_c = _slice_out(qt[5])
+        bgc.dic, bgc.dic_comp = _slice_out(qt[6]), _slice_out(ct[6])
+        bgc.alk, bgc.alk_comp = _slice_out(qt[7]), _slice_out(ct[7])
         bgc.fe, bgc.fe_comp = torch.clamp(qt[8], min=0.01) * wet_cf, ct[8] * wet_cf
         if use_o2:
-            bgc.o2, bgc.o2_comp = qt[9].clone(), ct[9].clone()
+            bgc.o2, bgc.o2_comp = _slice_out(qt[9]), _slice_out(ct[9])
         del qt, ct
     else:
         if a_t is None or b_t is None or d_t is None:

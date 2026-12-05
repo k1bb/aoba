@@ -3382,12 +3382,16 @@ def main() -> None:
     out_dir_str = args.out_dir if args.out_dir else out_cfg.out_dir
 
     dev = torch.device(args.device) if args.device else get_device()
-    m_sums_dev = torch.device("cpu") if dev.type == "mps" else dev
     if dev.type == "cuda" and torch.cuda.is_available():
         if dev.index is None:
             dev = torch.device(f"cuda:{torch.cuda.current_device()}")
         torch.cuda.set_device(dev)
     hw = apply_runtime_tuning(dev)
+    m_sums_dev = (
+        torch.device("cpu")
+        if (dev.type == "mps" or (dev.type == "cuda" and float(hw.device_mem_gb) <= 48.0))
+        else dev
+    )
     opt = compute_optimal_chunks(
         cfg.glevel, cfg.nz, cfg.crm_nx, cfg.crm_ny, hw=hw,
         ocean_glevel=cfg.ocean_glevel, ocean_nz=cfg.ocean_nz,

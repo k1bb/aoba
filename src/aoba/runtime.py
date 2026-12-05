@@ -433,6 +433,8 @@ def clear_ogcm_transient_workspaces(
             if dev_type is None or (isinstance(k, tuple) and len(k) >= 2 and k[0] == dev_type and k[1] == dev_idx):
                 cache.pop(k, None)
                 cleared += 1
+    if cleared > 0 and (dev_type is None or dev_type == "cuda") and torch.cuda.is_available():
+        clear_cuda_graph_cache(dev_idx if dev_type == "cuda" else None)
     return cleared
 
 
@@ -485,7 +487,11 @@ def maybe_reclaim_device_cache(
                 else int(torch.cuda.get_device_properties(idx).total_memory)
             )
             if total > 0 and alloc > int(float(cuda_threshold_frac) * total):
-                if release_transient_ws:
+                has_live_cg = any(
+                    v.get("graph") is not None and (v.get("dev_idx") == idx or (k and k[0] == idx))
+                    for k, v in _CUDA_GRAPH_CACHE.items()
+                )
+                if release_transient_ws and not has_live_cg:
                     clear_ogcm_transient_workspaces(dev, scope=ws_scope)
                 torch.cuda.empty_cache()
                 return True

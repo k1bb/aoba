@@ -780,6 +780,21 @@ def sample_cmip7_fields(
     return fields, valid_masks
 
 
+def _resolve_cmip7_acc_device(dev: torch.device) -> torch.device:
+    """Offload large monthly CMIP7 accumulators to CPU on MPS or CUDA GPUs with <= 48 GiB VRAM."""
+    if dev.type == "mps":
+        return torch.device("cpu")
+    if dev.type == "cuda" and torch.cuda.is_available():
+        try:
+            idx = dev.index if dev.index is not None else torch.cuda.current_device()
+            mem_gb = float(torch.cuda.get_device_properties(idx).total_memory) / (1024.0 ** 3)
+            if mem_gb <= 48.0:
+                return torch.device("cpu")
+        except Exception:
+            pass
+    return dev
+
+
 @dataclass
 class CMIP7MonthlyAccumulator:
     """Accumulates CMIP7 monthly mean fields (with NaN-safe masking) and daily `tasmax`/`tasmin`."""
@@ -826,7 +841,7 @@ class CMIP7MonthlyAccumulator:
             self.sample_count += 1
             return
         src_dev = next(iter(fields.values())).device
-        acc_dev = torch.device("cpu") if src_dev.type == "mps" else src_dev
+        acc_dev = _resolve_cmip7_acc_device(src_dev)
         if self.sample_count == 0:
             self.sums = {}
             for k, v in fields.items():
@@ -1002,7 +1017,7 @@ class CMIP7MonthlyAccumulator:
         }
 
     def load_state_dict(self, state: dict[str, Any], device: torch.device) -> None:
-        acc_dev = torch.device("cpu") if device.type == "mps" else device
+        acc_dev = _resolve_cmip7_acc_device(device)
         self.sums = {k: v.to(device=acc_dev) for k, v in (state.get("sums") or {}).items()}
         self.counts = {k: v.to(device=acc_dev) for k, v in (state.get("counts") or {}).items()}
         self.sample_count = int(state.get("sample_count", 0))
