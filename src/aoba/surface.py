@@ -66,6 +66,7 @@ from aoba.biosphere import (
 )
 from aoba.kernels import (
     can_use_elem_metal,
+    dispatch_kahan_add_metal,
     dispatch_root_zone_water_5layer_metal,
     dispatch_soil_hydro_5layer_metal,
     dispatch_soil_thermo_5layer_metal,
@@ -238,6 +239,19 @@ def step_snow_impurity_darkening(
 
 def _kahan_add(val: torch.Tensor, delta: torch.Tensor, comp: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Accumulate small `delta` onto `val` (~280 K) in float32 without swamping loss."""
+    if (
+        val.numel() > 0
+        and not val.requires_grad
+        and not delta.requires_grad
+        and delta.dtype == torch.float32
+        and comp.dtype == torch.float32
+        and delta.device == val.device
+        and comp.device == val.device
+        and delta.shape == val.shape
+        and comp.shape == val.shape
+        and can_use_elem_metal(val)
+    ):
+        return dispatch_kahan_add_metal(val, delta, comp)
     y = delta + comp
     t = val + y
     new_comp = torch.where(val.abs() >= y.abs(), (val - t) + y, (y - t) + val)

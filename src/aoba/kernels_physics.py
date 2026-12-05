@@ -33,13 +33,121 @@ PHYSICS_METAL_SHADER_SRC: str = r"""
 // Preserves telescoping edge-pair mass conservation identically while cutting
 // DRAM traffic by >2.5x and VRAM by ~880 MB at AG6z64 (B=14).
 
+kernel void scvt_fct_thomas_prep(
+    device const float* m_new   [[buffer(0)]],   // [nz, N_cells]
+    device const float* om_z    [[buffer(1)]],   // [nz+1, N_cells]
+    device float4* td_p         [[buffer(2)]],   // [nz, N_cells]: (a_k, c_star, inv_den, 0)
+    constant ulong4& u_dim      [[buffer(3)]],   // [1, nz, N_cells, 0]
+    constant float& dt          [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    ulong nz_u = ulong(u_dim.y);
+    ulong nc_u = ulong(u_dim.z);
+    ulong c_u = ulong(gid);
+    uint nz = uint(nz_u);
+    if (c_u >= nc_u || nz < 1u) return;
+
+    float c_prev = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        ulong loc = ulong(k) * nc_u + c_u;
+        float w_dn = (k > 0u) ? om_z[loc] : 0.0f;
+        float w_up = (k + 1u < nz) ? om_z[loc + nc_u] : 0.0f;
+        float a_k = (k > 0u) ? (-dt * max(w_dn, 0.0f)) : 0.0f;
+        float c_k = (k + 1u < nz) ? (dt * min(w_up, 0.0f)) : 0.0f;
+        float b_k = max(m_new[loc], 1.0e-5f) + dt * (max(w_up, 0.0f) - min(w_dn, 0.0f));
+        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev);
+        float inv_den = 1.0f / max(den, 1.0e-20f);
+        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f;
+        td_p[loc] = float4(a_k, c_prev, inv_den, 0.0f);
+    }
+}
+
+#define AOBA_SCVT_FCT_CELL_TD_BODY(MAX_NZ) \
+    ulong B_u = ulong(u_dim.x); \
+    ulong nz_u = ulong(u_dim.y); \
+    ulong nc_u = ulong(u_dim.z); \
+    ulong ne_u = ulong(u_dim.w); \
+    ulong gid_u = ulong(gid); \
+    uint nz = uint(nz_u); \
+    if (gid_u >= B_u * nc_u || nz < 1u || nz > (MAX_NZ)) return; \
+    ulong b_u = gid_u / nc_u; \
+    ulong c_u = gid_u - b_u * nc_u; \
+    ulong c6 = c_u * 6ul; \
+    ulong vol = nz_u * nc_u; \
+    ulong q_b_base = b_u * vol; \
+    ulong az_base = b_u * (nz_u + 1ul) * nc_u; \
+    uint e_i[6]; \
+    uint nb_i[6]; \
+    float dw[6]; \
+    for (uint d = 0u; d < 6u; ++d) { \
+        e_i[d] = uint(eoc[c6 + d]); \
+        nb_i[d] = uint(nb_idx[c6 + d]); \
+        dw[d] = div_w[c6 + d]; \
+    } \
+    float d_star[MAX_NZ]; \
+    az_out[az_base + c_u] = 0.0f; \
+    az_out[az_base + nz_u * nc_u + c_u] = 0.0f; \
+    float q_km1 = 0.0f; \
+    float q0 = q[q_b_base + c_u]; \
+    float q_kp1 = (nz > 1u) ? q[q_b_base + nc_u + c_u] : q0; \
+    float q_kp2 = (nz > 2u) ? q[q_b_base + 2ul * nc_u + c_u] : q_kp1; \
+    float d_prev = 0.0f; \
+    for (uint k = 0u; k < nz; ++k) { \
+        ulong loc = ulong(k) * nc_u + c_u; \
+        ulong qbase = q_b_base + ulong(k) * nc_u; \
+        ulong ebase = ulong(k) * ne_u; \
+        float div_fl_h = 0.0f; \
+        for (uint d = 0u; d < 6u; ++d) { \
+            float dw_d = dw[d]; \
+            if (dw_d != 0.0f) { \
+                float u_out = dw_d * uh[ebase + ulong(e_i[d])]; \
+                float q_nb = q[qbase + ulong(nb_i[d])]; \
+                div_fl_h += max(u_out, 0.0f) * q0 + min(u_out, 0.0f) * q_nb; \
+            } \
+        } \
+        if (k + 1u < nz) { \
+            uint m = k + 1u; \
+            float w_m = om_z[ulong(m) * nc_u + c_u]; \
+            float fh_up; \
+            if (nz >= 4u && m >= 2u && m <= nz - 2u) { \
+                fh_up = w_m * ((-q_km1 + 7.0f * q0 + 7.0f * q_kp1 - q_kp2) * (1.0f / 12.0f)); \
+            } else { \
+                fh_up = w_m * (0.5f * (q0 + q_kp1)); \
+            } \
+            az_out[az_base + ulong(m) * nc_u + c_u] = fh_up; \
+        } \
+        float rhs_k = max(m_old[loc] * q0 - dt * div_fl_h, 0.0f); \
+        float4 td = td_p[loc]; \
+        d_prev = (k == 0u) ? (rhs_k * td.z) : ((rhs_k - td.x * d_prev) * td.z); \
+        d_star[k] = d_prev; \
+        q_km1 = q0; \
+        q0 = q_kp1; \
+        q_kp1 = q_kp2; \
+        q_kp2 = (k + 3u < nz) ? q[q_b_base + ulong(k + 3u) * nc_u + c_u] : q_kp1; \
+    } \
+    float q_next = 0.0f; \
+    for (int ki = int(nz) - 1; ki >= 0; --ki) { \
+        uint k = uint(ki); \
+        float q_above = q_next; \
+        ulong loc = ulong(k) * nc_u + c_u; \
+        float sol = (ki == int(nz) - 1) ? d_star[k] : (d_star[k] - td_p[loc].y * q_next); \
+        q_next = max(sol, 0.0f); \
+        q_td[q_b_base + loc] = q_next; \
+        if (k + 1u < nz) { \
+            uint m = k + 1u; \
+            float w_m = om_z[ulong(m) * nc_u + c_u]; \
+            float fl_impl = max(w_m, 0.0f) * q_next + min(w_m, 0.0f) * q_above; \
+            az_out[az_base + ulong(m) * nc_u + c_u] -= fl_impl; \
+        } \
+    }
+
 kernel void scvt_fct_cell_td(
     device const int* eoc       [[buffer(0)]],   // [N_cells, 6]
     device const int* nb_idx    [[buffer(1)]],   // [N_cells, 6]
     device const float* div_w   [[buffer(2)]],   // [N_cells, 6]
     device const float* q       [[buffer(3)]],   // [B, nz, N_cells]
     device const float* m_old   [[buffer(4)]],   // [nz, N_cells]
-    device const float* m_new   [[buffer(5)]],   // [nz, N_cells]
+    device const float4* td_p   [[buffer(5)]],   // [nz, N_cells]: (a_k, c_star, inv_den, 0)
     device const float* uh      [[buffer(6)]],   // [nz, N_edges]
     device const float* om_z    [[buffer(7)]],   // [nz+1, N_cells]
     device float* q_td          [[buffer(8)]],   // [B, nz, N_cells]
@@ -48,90 +156,7 @@ kernel void scvt_fct_cell_td(
     constant float& dt          [[buffer(11)]],
     uint gid [[thread_position_in_grid]])
 {
-    ulong B_u = ulong(u_dim.x);
-    ulong nz_u = ulong(u_dim.y);
-    ulong nc_u = ulong(u_dim.z);
-    ulong ne_u = ulong(u_dim.w);
-    ulong gid_u = ulong(gid);
-    uint nz = uint(nz_u);
-    if (gid_u >= B_u * nc_u || nz < 1u || nz > 64u) return;
-
-    ulong b_u = gid_u / nc_u;
-    ulong c_u = gid_u - b_u * nc_u;
-    ulong c6 = c_u * 6ul;
-    ulong vol = nz_u * nc_u;
-    ulong q_b_base = b_u * vol;
-    ulong az_base = b_u * (nz_u + 1ul) * nc_u;
-
-    uint e_i[6];
-    uint nb_i[6];
-    float dw[6];
-    for (uint d = 0u; d < 6u; ++d) {
-        e_i[d] = uint(eoc[c6 + d]);
-        nb_i[d] = uint(nb_idx[c6 + d]);
-        dw[d] = div_w[c6 + d];
-    }
-
-    float q_loc[64];
-    float c_star[64];
-    float d_star[64];
-
-    float c_prev = 0.0f;
-    float d_prev = 0.0f;
-    for (uint k = 0u; k < nz; ++k) {
-        ulong loc = ulong(k) * nc_u + c_u;
-        ulong qbase = q_b_base + ulong(k) * nc_u;
-        ulong ebase = ulong(k) * ne_u;
-
-        float q0 = q[qbase + c_u];
-        q_loc[k] = q0;
-        float div_fl_h = 0.0f;
-        for (uint d = 0u; d < 6u; ++d) {
-            float dw_d = dw[d];
-            if (dw_d != 0.0f) {
-                float u_out = dw_d * uh[ebase + ulong(e_i[d])];
-                float q_nb = q[qbase + ulong(nb_i[d])];
-                div_fl_h += max(u_out, 0.0f) * q0 + min(u_out, 0.0f) * q_nb;
-            }
-        }
-        float rhs_k = max(m_old[loc] * q0 - dt * div_fl_h, 0.0f);
-
-        float w_dn = (k > 0u) ? om_z[ulong(k) * nc_u + c_u] : 0.0f;
-        float w_up = (k + 1u < nz) ? om_z[ulong(k + 1u) * nc_u + c_u] : 0.0f;
-        float a_k = (k > 0u) ? (-dt * max(w_dn, 0.0f)) : 0.0f;
-        float c_k = (k + 1u < nz) ? (dt * min(w_up, 0.0f)) : 0.0f;
-        float b_k = max(m_new[loc], 1.0e-5f) + dt * (max(w_up, 0.0f) - min(w_dn, 0.0f));
-
-        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev);
-        float inv_den = 1.0f / max(den, 1.0e-20f);
-        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f;
-        d_prev = (k == 0u) ? (rhs_k * inv_den) : ((rhs_k - a_k * d_prev) * inv_den);
-        c_star[k] = c_prev;
-        d_star[k] = d_prev;
-    }
-
-    float q_next = 0.0f;
-    for (int ki = int(nz) - 1; ki >= 0; --ki) {
-        uint k = uint(ki);
-        float sol = (ki == int(nz) - 1) ? d_star[k] : (d_star[k] - c_star[k] * q_next);
-        q_next = max(sol, 0.0f);
-        d_star[k] = q_next;
-        q_td[q_b_base + ulong(k) * nc_u + c_u] = q_next;
-    }
-
-    az_out[az_base + c_u] = 0.0f;
-    az_out[az_base + nz_u * nc_u + c_u] = 0.0f;
-    for (uint m = 1u; m < nz; ++m) {
-        float w_m = om_z[ulong(m) * nc_u + c_u];
-        float fl_impl = max(w_m, 0.0f) * d_star[m - 1u] + min(w_m, 0.0f) * d_star[m];
-        float fh_up;
-        if (nz >= 4u && m >= 2u && m <= nz - 2u) {
-            fh_up = w_m * ((-q_loc[m - 2u] + 7.0f * q_loc[m - 1u] + 7.0f * q_loc[m] - q_loc[m + 1u]) * (1.0f / 12.0f));
-        } else {
-            fh_up = w_m * (0.5f * (q_loc[m - 1u] + q_loc[m]));
-        }
-        az_out[az_base + ulong(m) * nc_u + c_u] = fh_up - fl_impl;
-    }
+    AOBA_SCVT_FCT_CELL_TD_BODY(64u)
 }
 
 kernel void scvt_fct_cell_td_128(
@@ -140,7 +165,7 @@ kernel void scvt_fct_cell_td_128(
     device const float* div_w   [[buffer(2)]],   // [N_cells, 6]
     device const float* q       [[buffer(3)]],   // [B, nz, N_cells]
     device const float* m_old   [[buffer(4)]],   // [nz, N_cells]
-    device const float* m_new   [[buffer(5)]],   // [nz, N_cells]
+    device const float4* td_p   [[buffer(5)]],   // [nz, N_cells]: (a_k, c_star, inv_den, 0)
     device const float* uh      [[buffer(6)]],   // [nz, N_edges]
     device const float* om_z    [[buffer(7)]],   // [nz+1, N_cells]
     device float* q_td          [[buffer(8)]],   // [B, nz, N_cells]
@@ -149,90 +174,7 @@ kernel void scvt_fct_cell_td_128(
     constant float& dt          [[buffer(11)]],
     uint gid [[thread_position_in_grid]])
 {
-    ulong B_u = ulong(u_dim.x);
-    ulong nz_u = ulong(u_dim.y);
-    ulong nc_u = ulong(u_dim.z);
-    ulong ne_u = ulong(u_dim.w);
-    ulong gid_u = ulong(gid);
-    uint nz = uint(nz_u);
-    if (gid_u >= B_u * nc_u || nz < 1u || nz > 128u) return;
-
-    ulong b_u = gid_u / nc_u;
-    ulong c_u = gid_u - b_u * nc_u;
-    ulong c6 = c_u * 6ul;
-    ulong vol = nz_u * nc_u;
-    ulong q_b_base = b_u * vol;
-    ulong az_base = b_u * (nz_u + 1ul) * nc_u;
-
-    uint e_i[6];
-    uint nb_i[6];
-    float dw[6];
-    for (uint d = 0u; d < 6u; ++d) {
-        e_i[d] = uint(eoc[c6 + d]);
-        nb_i[d] = uint(nb_idx[c6 + d]);
-        dw[d] = div_w[c6 + d];
-    }
-
-    float q_loc[128];
-    float c_star[128];
-    float d_star[128];
-
-    float c_prev = 0.0f;
-    float d_prev = 0.0f;
-    for (uint k = 0u; k < nz; ++k) {
-        ulong loc = ulong(k) * nc_u + c_u;
-        ulong qbase = q_b_base + ulong(k) * nc_u;
-        ulong ebase = ulong(k) * ne_u;
-
-        float q0 = q[qbase + c_u];
-        q_loc[k] = q0;
-        float div_fl_h = 0.0f;
-        for (uint d = 0u; d < 6u; ++d) {
-            float dw_d = dw[d];
-            if (dw_d != 0.0f) {
-                float u_out = dw_d * uh[ebase + ulong(e_i[d])];
-                float q_nb = q[qbase + ulong(nb_i[d])];
-                div_fl_h += max(u_out, 0.0f) * q0 + min(u_out, 0.0f) * q_nb;
-            }
-        }
-        float rhs_k = max(m_old[loc] * q0 - dt * div_fl_h, 0.0f);
-
-        float w_dn = (k > 0u) ? om_z[ulong(k) * nc_u + c_u] : 0.0f;
-        float w_up = (k + 1u < nz) ? om_z[ulong(k + 1u) * nc_u + c_u] : 0.0f;
-        float a_k = (k > 0u) ? (-dt * max(w_dn, 0.0f)) : 0.0f;
-        float c_k = (k + 1u < nz) ? (dt * min(w_up, 0.0f)) : 0.0f;
-        float b_k = max(m_new[loc], 1.0e-5f) + dt * (max(w_up, 0.0f) - min(w_dn, 0.0f));
-
-        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev);
-        float inv_den = 1.0f / max(den, 1.0e-20f);
-        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f;
-        d_prev = (k == 0u) ? (rhs_k * inv_den) : ((rhs_k - a_k * d_prev) * inv_den);
-        c_star[k] = c_prev;
-        d_star[k] = d_prev;
-    }
-
-    float q_next = 0.0f;
-    for (int ki = int(nz) - 1; ki >= 0; --ki) {
-        uint k = uint(ki);
-        float sol = (ki == int(nz) - 1) ? d_star[k] : (d_star[k] - c_star[k] * q_next);
-        q_next = max(sol, 0.0f);
-        d_star[k] = q_next;
-        q_td[q_b_base + ulong(k) * nc_u + c_u] = q_next;
-    }
-
-    az_out[az_base + c_u] = 0.0f;
-    az_out[az_base + nz_u * nc_u + c_u] = 0.0f;
-    for (uint m = 1u; m < nz; ++m) {
-        float w_m = om_z[ulong(m) * nc_u + c_u];
-        float fl_impl = max(w_m, 0.0f) * d_star[m - 1u] + min(w_m, 0.0f) * d_star[m];
-        float fh_up;
-        if (nz >= 4u && m >= 2u && m <= nz - 2u) {
-            fh_up = w_m * ((-q_loc[m - 2u] + 7.0f * q_loc[m - 1u] + 7.0f * q_loc[m] - q_loc[m + 1u]) * (1.0f / 12.0f));
-        } else {
-            fh_up = w_m * (0.5f * (q_loc[m - 1u] + q_loc[m]));
-        }
-        az_out[az_base + ulong(m) * nc_u + c_u] = fh_up - fl_impl;
-    }
+    AOBA_SCVT_FCT_CELL_TD_BODY(128u)
 }
 
 kernel void scvt_fct_bounds_ratios(
@@ -9947,6 +9889,24 @@ kernel void seaice_itd_advect_tend(
         tend_out[f_off + ulong(c)] = t;
     }
 }
+
+kernel void kahan_add_elem(
+    device const float* val       [[buffer(0)]],
+    device const float* delta     [[buffer(1)]],
+    device const float* comp      [[buffer(2)]],
+    device float* out_val         [[buffer(3)]],
+    device float* out_comp        [[buffer(4)]],
+    constant ulong& n_elem        [[buffer(5)]],
+    uint gid                      [[thread_position_in_grid]])
+{
+    ulong i = ulong(gid);
+    if (i >= n_elem) return;
+    float v = val[i];
+    float y = delta[i] + comp[i];
+    float t = v + y;
+    out_val[i] = t;
+    out_comp[i] = (fabs(v) >= fabs(y)) ? ((v - t) + y) : ((y - t) + v);
+}
 """
 
 
@@ -10550,6 +10510,7 @@ def run_scvt_fct_advect_metal(
     ws = _SCVT_FCT_WS_CACHE.get(key)
     if ws is None:
         ws = {
+            "td_p": torch.empty((nz, nc, 4), device=dev, dtype=torch.float32),
             "az": torch.empty((B, nz + 1, nc), device=dev, dtype=torch.float32),
             "q_td": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
             "r_plus": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
@@ -10566,21 +10527,32 @@ def run_scvt_fct_advect_metal(
     u_dim = [B, nz, nc, ne]
     dt_f = float(dt)
 
+    from aoba.autotune import launch_1d_tuned
+
+    t_tp, gs_tp = launch_1d_tuned(nc, "scvt_fct_thomas_prep", 128, dev)
+    t_td, gs_td = launch_1d_tuned(B * nc, "scvt_fct_cell_td", 128, dev)
+    t_br, gs_br = launch_1d_tuned(nz * nc, "scvt_fct_bounds_ratios", 128, dev)
+    t_la, gs_la = launch_1d_tuned(nz * nc, "scvt_fct_limit_apply", 128, dev)
+
+    lib.scvt_fct_thomas_prep(
+        mn_c, om_c, ws["td_p"], [1, nz, nc, 0], dt_f,
+        threads=t_tp, group_size=gs_tp,
+    )
     td_kernel = lib.scvt_fct_cell_td if nz <= 64 else lib.scvt_fct_cell_td_128
     td_kernel(
-        mc["eoc"], nb_idx, mc["div_w"], q_c, mo_c, mn_c, uh_c, om_c,
+        mc["eoc"], nb_idx, mc["div_w"], q_c, mo_c, ws["td_p"], uh_c, om_c,
         ws["q_td"], ws["az"], u_dim, dt_f,
-        threads=B * nc,
+        threads=t_td, group_size=gs_td,
     )
     lib.scvt_fct_bounds_ratios(
         mc["eoc"], nb_idx, mc["div_w"], q_c, ws["q_td"], mn_c, uh_c, ws["az"],
         ws["r_plus"], ws["r_minus"], u_dim, dt_f,
-        threads=nz * nc,
+        threads=t_br, group_size=gs_br,
     )
     lib.scvt_fct_limit_apply(
         mc["eoc"], nb_idx, mc["div_w"], q_c, ws["q_td"], mn_c,
         uh_c, ws["az"], ws["r_plus"], ws["r_minus"], q_out, u_dim, dt_f,
-        threads=nz * nc,
+        threads=t_la, group_size=gs_la,
     )
     return q_out
 
@@ -12979,3 +12951,28 @@ def run_seaice_itd_advect_tend_metal(
         group_size=gs256,
     )
     return tend_out.clone()
+
+
+def run_kahan_add_metal(
+    lib: Any,
+    val: torch.Tensor,
+    delta: torch.Tensor,
+    comp: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Execute Neumaier compensated float32 addition `val + delta` on GPU in a single kernel launch."""
+    val_c = val.contiguous()
+    del_c = delta.contiguous()
+    cmp_c = comp.contiguous()
+    out_val = torch.empty_like(val_c)
+    out_comp = torch.empty_like(val_c)
+    n_elem = int(val_c.numel())
+    if n_elem == 0:
+        return out_val, out_comp
+    from aoba.autotune import launch_1d_tuned
+
+    threads, gs = launch_1d_tuned(n_elem, "kahan_add_elem", 256, val_c.device)
+    lib.kahan_add_elem(
+        val_c, del_c, cmp_c, out_val, out_comp, n_elem,
+        threads=threads, group_size=gs,
+    )
+    return out_val, out_comp

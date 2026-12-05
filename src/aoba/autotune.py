@@ -29,16 +29,27 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 1
+AUTOTUNE_SCHEMA_VERSION: int = 2
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
+    "rad_ckd_hd_col": 128,
     "crm_microphysics_2m_col": 128,
+    "microphysics_6class_col": 128,
     "crm_mynn_col": 128,
+    "scvt_fct_thomas_prep": 128,
+    "scvt_fct_cell_td": 128,
+    "scvt_fct_bounds_ratios": 128,
+    "scvt_fct_limit_apply": 128,
+    "scvt_fast_edge": 128,
+    "scvt_fast_cell_hevi": 128,
     "ogcm_multi_vdiff_col": 128,
     "ogcm_bt_vel_edge": 256,
     "ogcm_bt_eta_cell": 256,
     "ogcm_bgrid_rk3_stage_vert": 256,
+    "ocean_wave_swell_step": 256,
+    "seaice_itd_advect_tend": 256,
+    "kahan_add_elem": 256,
 }
 
 # O(1) process-local cache keyed by (dev_type, dev_idx); None stores negative lookup too.
@@ -442,7 +453,7 @@ def _probe_mynn(dev: torch.device) -> tuple[int, dict[str, Any]]:
 def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[str, Any]]:
     from aoba import constants as C
     from aoba.kernels import run_crm_rk3_hevi_metal
-    from aoba.kernels_extra import run_crm_fct_quad_metal
+    from aoba.kernels_extra import run_crm_fct_multi_metal, run_crm_fct_quad_metal
     from aoba.kernels import _get_gpu_lib
 
     lib = _get_gpu_lib(dev)
@@ -531,6 +542,32 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[s
     )
     flags_out["use_crm_fct_smem"] = bool(f_info["meta"].get("smem", dev.type == "cuda"))
     infos["crm_2d_fct_quad"] = f_info
+
+    # Probe crm_2d_fct_simd_11_48 vs crm_2d_fct_simd_11_48_smem (11 tracers, 6-class MP)
+    qs11 = tuple(torch.rand(sh_f, device=dev) * 0.01 for _ in range(11))
+
+    def _run_fct11(use_smem: bool) -> tuple[torch.Tensor, ...]:
+        with override_autotune_config({"block_sizes": {}, "flags": {"use_crm_fct_11_smem": bool(use_smem)}}):
+            return run_crm_fct_multi_metal(
+                lib, qs11, rho_f, rho_f, fx_f, fy_f, fz_f, 4000.0, 4000.0, dz_f, 20.0,
+            )
+
+    _, f11_info = _bench_candidates(
+        "crm_2d_fct_11",
+        [
+            ("reg_simd", lambda: _run_fct11(False), {"smem": False}),
+            ("smem_simd", lambda: _run_fct11(True), {"smem": True}),
+        ],
+        lambda: _run_fct11(False),
+        dev=dev,
+        atol=1.0e-5,
+        rtol=1.0e-5,
+        warmup=2,
+        iters=5,
+        default_label=("smem_simd" if dev.type == "cuda" else "reg_simd"),
+    )
+    flags_out["use_crm_fct_11_smem"] = bool(f11_info["meta"].get("smem", dev.type == "cuda"))
+    infos["crm_2d_fct_11"] = f11_info
     return flags_out, infos
 
 
@@ -643,6 +680,248 @@ def _probe_ogcm_dynamics(dev: torch.device) -> tuple[dict[str, int], dict[str, A
     }
 
 
+def _probe_rad_ckd_hd(dev: torch.device) -> tuple[int, dict[str, Any]]:
+    from aoba.radiation_hd import compute_ckd_hd_radiation
+
+    nz, m = 48, 256
+    z_idx = torch.linspace(0.0, 1.0, nz, device=dev, dtype=torch.float32).unsqueeze(1)
+    pres_c = (100000.0 * torch.exp(-4.5 * z_idx)).expand(nz, m).contiguous()
+    pres_w = (101325.0 * torch.exp(-4.5 * torch.linspace(0.0, 1.0, nz + 1, device=dev).unsqueeze(1))).expand(nz + 1, m).contiguous()
+    temp_c = (295.0 - 75.0 * z_idx).expand(nz, m).contiguous()
+    temp_w = torch.full((nz + 1, m), 260.0, device=dev, dtype=torch.float32)
+    dz_c = torch.full((nz, m), 450.0, device=dev, dtype=torch.float32)
+    rho_d = torch.clamp(pres_c / (287.0 * temp_c), min=1.0e-3)
+    qv = (0.014 * torch.exp(-5.0 * z_idx)).expand(nz, m).contiguous()
+    qc = torch.zeros_like(qv)
+    qc[6:12] = 1.5e-4
+    qi = torch.zeros_like(qv)
+    qi[18:24] = 4.0e-5
+    t_sfc = torch.full((m,), 298.0, device=dev)
+    alb_v = torch.full((m,), 0.08, device=dev)
+    alb_n = torch.full((m,), 0.08, device=dev)
+    mu0 = torch.full((m,), 0.65, device=dev)
+    s_toa = torch.full((m,), 1361.0, device=dev)
+
+    def _run_with(gs: int) -> tuple[torch.Tensor, ...]:
+        with override_autotune_config({"block_sizes": {"rad_ckd_hd_col": gs}, "flags": {}}):
+            ro = compute_ckd_hd_radiation(
+                pres_c, pres_w, temp_c, temp_w, dz_c, rho_d, qv, qc, qi,
+                t_sfc, alb_v, alb_n, mu0, s_toa,
+            )
+        return (ro.q_rad_net, ro.toa_olr, ro.toa_asr)
+
+    cands = [(f"gs_{gs}", (lambda g=gs: _run_with(g)), {"gs": gs}) for gs in (64, 128, 256)]
+    _, info = _bench_candidates(
+        "rad_ckd_hd_col", cands, lambda: _run_with(128), dev=dev, atol=1.0e-4, rtol=1.0e-4,
+        warmup=2, iters=5, max_probe_s=2.0, default_label="gs_128",
+    )
+    return int(info["meta"].get("gs", 128)), info
+
+
+def _probe_microphysics_6c(dev: torch.device) -> tuple[int, dict[str, Any]]:
+    from aoba.microphysics_6class import step_microphysics_six_class_2m
+
+    nz, n_col, ny, nx = 48, 256, 1, 4
+    sh = (nz, n_col, ny, nx)
+    z_idx = torch.linspace(0.0, 1.0, nz, device=dev).view(nz, 1, 1, 1)
+    rho_d = (1.15 * torch.exp(-3.0 * z_idx)).expand(sh).contiguous()
+    thm = (295.0 + 90.0 * z_idx).expand(sh).contiguous()
+    qv = (0.011 * torch.exp(-4.0 * z_idx)).expand(sh).contiguous()
+    qc = torch.full(sh, 2.0e-4, device=dev)
+    qi = torch.full(sh, 5.0e-5, device=dev)
+    qr = torch.full(sh, 5.0e-5, device=dev)
+    qs = torch.full(sh, 2.0e-5, device=dev)
+    qg = torch.zeros(sh, device=dev)
+    nc = torch.full(sh, 8.0e7, device=dev)
+    ni = torch.full(sh, 1.0e4, device=dev)
+    nr = torch.full(sh, 1.0e3, device=dev)
+    ns = torch.full(sh, 1.0e3, device=dev)
+    ng = torch.zeros(sh, device=dev)
+    dz_c = torch.full((nz,), 400.0, device=dev)
+
+    def _run_with(gs: int) -> tuple[torch.Tensor, ...]:
+        with override_autotune_config({"block_sizes": {"microphysics_6class_col": gs}, "flags": {}}):
+            res = step_microphysics_six_class_2m(
+                rho_d, thm, qv, qc, qi, qr, qs, qg, nc, ni, nr, ns, ng, dz_c, dt=20.0,
+            )
+        return (res[0], res[1], res[12], res[13])
+
+    cands = [(f"gs_{gs}", (lambda g=gs: _run_with(g)), {"gs": gs}) for gs in (64, 128, 256)]
+    _, info = _bench_candidates(
+        "microphysics_6class_col", cands, lambda: _run_with(128), dev=dev, atol=1.0e-5, rtol=1.0e-4,
+        warmup=2, iters=5, max_probe_s=2.0, default_label="gs_128",
+    )
+    return int(info["meta"].get("gs", 128)), info
+
+
+def _probe_scvt_dynamics(dev: torch.device) -> tuple[dict[str, int], dict[str, Any]]:
+    from aoba.scvt_dynamics import fct_advect_scvt_batch, init_global_hydrostatic_atmosphere, step_scvt_rk3_hevi
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.vertical_grid import build_vertical_grid
+
+    mesh = build_scvt_mesh(glevel=4, device=dev)
+    vgrid = build_vertical_grid(nz=48, z_top=60000.0, device=dev)
+    st = init_global_hydrostatic_atmosphere(mesh, vgrid)
+    nc = int(mesh.n_cells)
+    q_b = torch.rand((16, 48, nc), device=dev, dtype=torch.float32) * 0.01
+    m_h = st.rho_d * st.dz_c
+    uh0 = torch.randn_like(st.u_edge) * 1.0e4
+    om0 = torch.randn_like(st.w) * 0.05
+
+    def _run_fct(gs: int) -> torch.Tensor:
+        with override_autotune_config({
+            "block_sizes": {
+                "scvt_fct_thomas_prep": gs,
+                "scvt_fct_cell_td": gs,
+                "scvt_fct_bounds_ratios": gs,
+                "scvt_fct_limit_apply": gs,
+            },
+            "flags": {},
+        }):
+            return fct_advect_scvt_batch(mesh, q_b, m_h, m_h, uh0, om0, dt=360.0)
+
+    _, fct_info = _bench_candidates(
+        "scvt_fct_advect",
+        [(f"gs_{gs}", (lambda g=gs: _run_fct(g)), {"gs": gs}) for gs in (64, 128, 256)],
+        lambda: _run_fct(128),
+        dev=dev, atol=1.0e-5, rtol=1.0e-5, warmup=2, iters=5, max_probe_s=2.0, default_label="gs_128",
+    )
+    fct_gs = int(fct_info["meta"].get("gs", 128))
+
+    rho0, thm0, ue0, w0 = st.rho_d.clone(), st.theta_m.clone(), st.u_edge.clone(), st.w.clone()
+    du_e = torch.zeros_like(ue0)
+
+    def _run_rk3(edge_gs: int, cell_gs: int) -> tuple[torch.Tensor, ...]:
+        st.rho_d.copy_(rho0)
+        st.theta_m.copy_(thm0)
+        st.u_edge.copy_(ue0)
+        st.w.copy_(w0)
+        with override_autotune_config({
+            "block_sizes": {"scvt_fast_edge": edge_gs, "scvt_fast_cell_hevi": cell_gs},
+            "flags": {},
+        }):
+            uh, om = step_scvt_rk3_hevi(st, mesh, vgrid, dt_dyn=360.0, du_phys_edge=du_e)
+        return (st.rho_d.clone(), st.theta_m.clone(), uh, om)
+
+    _, edge_info = _bench_candidates(
+        "scvt_fast_edge",
+        [(f"gs_{gs}", (lambda g=gs: _run_rk3(g, 128)), {"gs": gs}) for gs in (64, 128, 256)],
+        lambda: _run_rk3(128, 128),
+        dev=dev, atol=1.0e-4, rtol=1.0e-5, warmup=1, iters=4, max_probe_s=2.0, default_label="gs_128",
+    )
+    edge_gs = int(edge_info["meta"].get("gs", 128))
+
+    _, cell_info = _bench_candidates(
+        "scvt_fast_cell_hevi",
+        [(f"gs_{gs}", (lambda g=gs: _run_rk3(edge_gs, g)), {"gs": gs}) for gs in (64, 128, 256)],
+        lambda: _run_rk3(edge_gs, 128),
+        dev=dev, atol=1.0e-4, rtol=1.0e-5, warmup=1, iters=4, max_probe_s=2.0, default_label="gs_128",
+    )
+    cell_gs = int(cell_info["meta"].get("gs", 128))
+
+    bs_out = {
+        "scvt_fct_thomas_prep": fct_gs,
+        "scvt_fct_cell_td": fct_gs,
+        "scvt_fct_bounds_ratios": fct_gs,
+        "scvt_fct_limit_apply": fct_gs,
+        "scvt_fast_edge": edge_gs,
+        "scvt_fast_cell_hevi": cell_gs,
+    }
+    return bs_out, {
+        "scvt_fct_advect": fct_info,
+        "scvt_fast_edge": edge_info,
+        "scvt_fast_cell_hevi": cell_info,
+    }
+
+
+def _probe_ocean_wave_and_seaice(dev: torch.device) -> tuple[dict[str, int], dict[str, Any]]:
+    from aoba.kernels import dispatch_ocean_wave_swell_metal, dispatch_seaice_itd_advect_tend_metal
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    mesh = build_scvt_mesh(glevel=5, device=dev)
+    nc, ne = int(mesh.n_cells), int(mesh.n_edges)
+    is_ocn_f = (mesh.lon_cell < 1.2).to(torch.float32)
+    ocn_c_idx = torch.nonzero(is_ocn_f > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+    n_ocn_c = int(ocn_c_idx.numel())
+    eoc_i32 = torch.clamp(mesh.edges_on_cell, min=0).to(torch.int32).contiguous()
+    nb_c0 = mesh.cells_on_edge[eoc_i32.long(), 0]
+    nb_c1 = mesh.cells_on_edge[eoc_i32.long(), 1]
+    cid = torch.arange(nc, device=dev).unsqueeze(1)
+    nb_c_i32 = torch.where(nb_c0 == cid, nb_c1, nb_c0).to(torch.int32).contiguous()
+    active_eoc = (mesh.edge_sign_on_cell != 0.0).to(torch.float32).contiguous()
+    inv_area_c = (1.0 / torch.clamp(mesh.area_cell.to(torch.float32), min=1.0)).contiguous()
+
+    e_init = torch.full((nc,), 1.5, device=dev, dtype=torch.float32)
+    p_init = torch.full((nc,), 8.0, device=dev, dtype=torch.float32)
+    open_f = is_ocn_f.clone()
+    coeff_e = torch.full((ne,), 12.0, device=dev, dtype=torch.float32)
+
+    def _run_wave(gs: int) -> tuple[torch.Tensor, torch.Tensor]:
+        with override_autotune_config({"block_sizes": {"ocean_wave_swell_step": gs}, "flags": {}}):
+            return dispatch_ocean_wave_swell_metal(
+                e_init=e_init, p_init=p_init, open_f=open_f, coeff_e=coeff_e,
+                is_ocn_f=is_ocn_f, eoc_i32=eoc_i32, nb_c_i32=nb_c_i32,
+                active_eoc=active_eoc, inv_area_c=inv_area_c, n_sub=4,
+                ocn_c_idx=ocn_c_idx, n_ocn_c=n_ocn_c,
+            )
+
+    _, wave_info = _bench_candidates(
+        "ocean_wave_swell_step",
+        [(f"gs_{gs}", (lambda g=gs: _run_wave(g)), {"gs": gs}) for gs in (64, 128, 256)],
+        lambda: _run_wave(256),
+        dev=dev, atol=1.0e-5, rtol=1.0e-5, warmup=2, iters=5, max_probe_s=1.8, default_label="gs_256",
+    )
+
+    q_itd = torch.rand((15, nc), device=dev, dtype=torch.float32)
+    div_w = (mesh.edge_sign_on_cell.to(torch.float32) * mesh.dv_edge[eoc_i32.long()].to(torch.float32)) / torch.clamp(mesh.area_cell.to(torch.float32).unsqueeze(-1), min=1.0)
+    u_ice_e = torch.randn((ne,), device=dev, dtype=torch.float32) * 0.1
+    diff_w = torch.full((ne,), 0.02, device=dev, dtype=torch.float32)
+
+    def _run_itd(gs: int) -> torch.Tensor:
+        with override_autotune_config({"block_sizes": {"seaice_itd_advect_tend": gs}, "flags": {}}):
+            return dispatch_seaice_itd_advect_tend_metal(
+                q_in=q_itd, is_ocn_f=is_ocn_f, eoc_i32=eoc_i32, nb_c_i32=nb_c_i32,
+                div_w=div_w, u_ice_e=u_ice_e, diff_w=diff_w,
+                ocn_c_idx=ocn_c_idx, n_ocn_c=n_ocn_c,
+            )
+
+    _, itd_info = _bench_candidates(
+        "seaice_itd_advect_tend",
+        [(f"gs_{gs}", (lambda g=gs: _run_itd(g)), {"gs": gs}) for gs in (64, 128, 256)],
+        lambda: _run_itd(256),
+        dev=dev, atol=1.0e-5, rtol=1.0e-5, warmup=2, iters=5, max_probe_s=1.8, default_label="gs_256",
+    )
+
+    return {
+        "ocean_wave_swell_step": int(wave_info["meta"].get("gs", 256)),
+        "seaice_itd_advect_tend": int(itd_info["meta"].get("gs", 256)),
+    }, {
+        "ocean_wave_swell_step": wave_info,
+        "seaice_itd_advect_tend": itd_info,
+    }
+
+
+def _probe_kahan_add(dev: torch.device) -> tuple[int, dict[str, Any]]:
+    from aoba.kernels import dispatch_kahan_add_metal
+
+    n = 262144
+    val = torch.full((n,), 285.0, device=dev, dtype=torch.float32)
+    delta = torch.full((n,), 1.0e-6, device=dev, dtype=torch.float32)
+    comp = torch.zeros((n,), device=dev, dtype=torch.float32)
+
+    def _run_with(gs: int) -> tuple[torch.Tensor, torch.Tensor]:
+        with override_autotune_config({"block_sizes": {"kahan_add_elem": gs}, "flags": {}}):
+            return dispatch_kahan_add_metal(val, delta, comp)
+
+    _, info = _bench_candidates(
+        "kahan_add_elem",
+        [(f"gs_{gs}", (lambda g=gs: _run_with(g)), {"gs": gs}) for gs in (128, 256, 512)],
+        lambda: _run_with(256),
+        dev=dev, atol=1.0e-7, rtol=1.0e-7, warmup=2, iters=7, max_probe_s=1.2, default_label="gs_256",
+    )
+    return int(info["meta"].get("gs", 256)), info
+
+
 def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dict[str, Any], dict[str, Any]]:
     """Benchmark representative OSSP ResNet+MLP inference in fp32 / bf16 / fp16 with parity check."""
     torch.manual_seed(11)
@@ -732,6 +1011,7 @@ def run_autotune(
         "use_crm_rk3_smem_48": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_64": bool(dev.type == "cuda"),
         "use_crm_fct_smem": bool(dev.type == "cuda"),
+        "use_crm_fct_11_smem": bool(dev.type == "cuda"),
         "crm_rk3_unthrottled_mps": True,
         "chunk_mem_frac": 0.50 if hw.device_mem_gb >= 32.0 else 0.45,
     }
@@ -743,10 +1023,15 @@ def run_autotune(
         if _get_gpu_lib(dev) is not None:
             for pname, probe_fn in (
                 ("rad_ckd_col", lambda: ("bs", "rad_ckd_col", _probe_rad_ckd(dev))),
+                ("rad_ckd_hd_col", lambda: ("bs", "rad_ckd_hd_col", _probe_rad_ckd_hd(dev))),
                 ("crm_microphysics_2m_col", lambda: ("bs", "crm_microphysics_2m_col", _probe_microphysics_2m(dev))),
+                ("microphysics_6class_col", lambda: ("bs", "microphysics_6class_col", _probe_microphysics_6c(dev))),
                 ("crm_mynn_col", lambda: ("bs", "crm_mynn_col", _probe_mynn(dev))),
                 ("crm_2d_rk3_and_fct", lambda: ("flags", None, _probe_crm_2d_rk3_and_fct(dev))),
+                ("scvt_dynamics", lambda: ("bs_dict", None, _probe_scvt_dynamics(dev))),
                 ("ogcm_dynamics", lambda: ("bs_dict", None, _probe_ogcm_dynamics(dev))),
+                ("ocean_wave_and_seaice", lambda: ("bs_dict", None, _probe_ocean_wave_and_seaice(dev))),
+                ("kahan_add_elem", lambda: ("bs", "kahan_add_elem", _probe_kahan_add(dev))),
             ):
                 try:
                     kind, bkey, (val, pinfo) = probe_fn()

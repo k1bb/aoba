@@ -78,6 +78,7 @@ from aoba.kernels_physics import (
     run_crm_student_tile_update_metal,
     run_diagnose_p_T_metal,
     run_dust_column_metal,
+    run_kahan_add_metal,
     run_land_carbon_cn_fire_metal,
     run_meso_mol_diff_metal,
     run_meso_nox_nlc_metal,
@@ -1593,6 +1594,16 @@ def dispatch_scvt_fct_advect_metal(
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_scvt_fct_advect_metal(lib, mesh, mc, q_batch, mass_old, mass_new, uh_edge, omega_z, dt)
+
+
+def dispatch_kahan_add_metal(
+    val: torch.Tensor,
+    delta: torch.Tensor,
+    comp: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(val.device)
+    assert lib is not None
+    return run_kahan_add_metal(lib, val, delta, comp)
 
 
 def dispatch_dust_column_metal(**kwargs: Any) -> torch.Tensor:

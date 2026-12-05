@@ -4314,6 +4314,9 @@ def run_rad_ckd_hd_metal(
     q_rad_3d = torch.empty((3, nz, M), dtype=torch.float32, device=dev)
     sfc_out = torch.empty((5, M), dtype=torch.float32, device=dev)
 
+    from aoba.autotune import launch_1d_tuned
+
+    t_hd, gs_hd = launch_1d_tuned(M, "rad_ckd_hd_col", 128, dev)
     lib.rad_ckd_hd_col(
         pres_c.reshape(nz, M).contiguous(),
         pres_w.reshape(nz + 1, M).contiguous(),
@@ -4343,7 +4346,8 @@ def run_rad_ckd_hd_metal(
         [int(nz), int(M), int(dz_2d.shape[1]), int(flags)],
         [float(co2_ppmv), float(ch4_ppmv), float(n2o_ppmv), float(cloud_sw_inhomog)],
         [re_l_sc, re_i_sc, 0.0, 0.0],
-        threads=M,
+        threads=t_hd,
+        group_size=gs_hd,
     )
     return (
         sw_up.reshape((nz + 1,) + col_shape),
@@ -4464,6 +4468,9 @@ def run_microphysics_6class_metal(
     pr_rain = torch.empty((M,), dtype=torch.float32, device=dev)
     pr_snow = torch.empty((M,), dtype=torch.float32, device=dev)
 
+    from aoba.autotune import launch_1d_tuned
+
+    t_mp6, gs_mp6 = launch_1d_tuned(M, "microphysics_6class_col", 128, dev)
     lib.microphysics_6class_col(
         th_o, qv_o, qc_o, qi_o, qr_o, qs_o, qg_o,
         nc_o, ni_o, nr_o, ns_o, ng_o,
@@ -4483,7 +4490,8 @@ def run_microphysics_6class_metal(
             float(subgrid_rh_halfwidth),
         ],
         w_b,
-        threads=M,
+        threads=t_mp6,
+        group_size=gs_mp6,
     )
     sh4 = (nz, nc, ny, nx)
     sh3 = (nc, ny, nx)

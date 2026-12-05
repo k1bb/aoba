@@ -201,9 +201,17 @@ def test_run_autotune_end_to_end_and_setup_cli() -> None:
         err_keys = [k for k in cfg["probes"] if k.endswith("_error")]
         assert not err_keys, f"GPU probes hit errors: { {k: cfg['probes'][k] for k in err_keys} }"
         assert cfg["probes"]["rad_ckd_col"]["best_ms"] is not None
+        assert cfg["probes"]["rad_ckd_hd_col"]["best_ms"] is not None
         assert cfg["probes"]["crm_microphysics_2m_col"]["best_ms"] is not None
+        assert cfg["probes"]["microphysics_6class_col"]["best_ms"] is not None
         assert cfg["probes"]["crm_mynn_col"]["best_ms"] is not None
         assert cfg["probes"]["crm_2d_rk3_nz64"]["best_ms"] is not None
+        assert cfg["probes"]["crm_2d_fct_11"]["best_ms"] is not None
+        assert cfg["probes"]["scvt_fct_advect"]["best_ms"] is not None
+        assert cfg["probes"]["scvt_fast_cell_hevi"]["best_ms"] is not None
+        assert cfg["probes"]["ocean_wave_swell_step"]["best_ms"] is not None
+        assert cfg["probes"]["seaice_itd_advect_tend"]["best_ms"] is not None
+        assert cfg["probes"]["kahan_add_elem"]["best_ms"] is not None
     summary = format_autotune_summary(cfg)
     assert "AOBA Autotune Summary" in summary
 
