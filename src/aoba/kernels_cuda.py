@@ -42,7 +42,9 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "crm_mynn_col_128",
     "crm_fast_hevi_col",
     "scvt_fast_cell_hevi",
+    "scvt_fast_cell_hevi_l2",
     "scvt_fast_cell_hevi_128",
+    "scvt_fast_cell_hevi_128_l2",
     "oro_gwd_col",
     "ngwd_propagate_col",
     "dust_column_col",
@@ -680,7 +682,7 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
     return target
 
 
-_CUDA_BACKEND_REV = "v6_fct_ac_fuse"
+_CUDA_BACKEND_REV = "v7_hevi_rk3_pipe"
 _CUDA_HASH_CACHE: dict[tuple[bool, int, int], tuple[str, str]] = {}
 
 

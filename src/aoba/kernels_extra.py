@@ -1506,233 +1506,254 @@ kernel void scvt_fast_edge(
     }
 }
 
+#define AOBA_SCVT_FAST_CELL_HEVI_BODY(MAX_NZ, HEVI_MD, HEVI_TD) \
+    uint nz = uint(u_p.x); \
+    uint n_cells = uint(u_p.y); \
+    uint n_edges = uint(u_p.z); \
+    uint flags = uint(u_p.w); \
+    uint accum = flags & 1u; \
+    bool write_p = ((flags >> 1u) != 0u); \
+    if (c >= n_cells || nz < 2u || nz > (MAX_NZ)) return; \
+    uint n_int = nz - 1u; \
+    float dt_ac = f_p.x; \
+    float beta = f_p.y; \
+    uint k_top = uint(max(int(k_slope_top[c] + 0.5f), 0)); \
+    uint e_id[6]; \
+    float div_w[6]; \
+    float uz_w[6]; \
+    for (uint d = 0u; d < 6u; ++d) { \
+        e_id[d] = uint(eoc[c * 6u + d]); \
+        div_w[d] = div_w_in[c * 6u + d]; \
+        uz_w[d] = (k_top > 0u) ? uz_w_in[c * 6u + d] : 0.0f; \
+    } \
+    float dp[MAX_NZ]; \
+    float m_0   = m_c[c]; \
+    float T_0   = Thm_c[c]; \
+    float m_p1  = (nz > 1u) ? m_c[n_cells + c] : m_0; \
+    float T_p1  = (nz > 1u) ? Thm_c[n_cells + c] : T_0; \
+    float m_p2  = (nz > 2u) ? m_c[2u * n_cells + c] : m_p1; \
+    float T_p2  = (nz > 2u) ? Thm_c[2u * n_cells + c] : T_p1; \
+    float th_0  = T_0 / max(m_0, 1.0e-5f); \
+    float th_p1 = T_p1 / max(m_p1, 1.0e-5f); \
+    float th_p2 = T_p2 / max(m_p2, 1.0e-5f); \
+    float th_m1 = th_0; \
+    float om_dn = 0.0f; \
+    float thw_dn = 0.0f; \
+    float uz_next_dn = 0.0f; \
+    float uz_old_dn = 0.0f; \
+    float4 ha_dn = float4(0.0f); \
+    float p_blend_prev = 0.0f; \
+    float rtot_blend_prev = 0.0f; \
+    float d_prev = 0.0f; \
+    float u_prev_e[6]; \
+    float w0_sfc = 0.0f; \
+    if (k_top > 0u) { \
+        for (uint d = 0u; d < 6u; ++d) { \
+            float u0e = (uz_w[d] != 0.0f) ? u_n[e_id[d]] : 0.0f; \
+            u_prev_e[d] = u0e; \
+            if (uz_w[d] != 0.0f) { \
+                w0_sfc = fma(uz_w[d], u0e * z0_slope_e[e_id[d]], w0_sfc); \
+            } \
+        } \
+    } \
+    for (uint k = 0u; k < nz; ++k) { \
+        uint cidx = k * n_cells + c; \
+        uint ebase = k * n_edges; \
+        float om_up = 0.0f; \
+        float thw_up = 0.0f; \
+        float uz_next_up = 0.0f; \
+        float uz_old_up = 0.0f; \
+        float4 ha_up = float4(0.0f); \
+        if (k < n_int) { \
+            if (k < k_top) { \
+                float uz_sum = 0.0f; \
+                uint eb1 = (k + 1u) * n_edges; \
+                for (uint d = 0u; d < 6u; ++d) { \
+                    if (uz_w[d] != 0.0f) { \
+                        uint eid = e_id[d]; \
+                        float u_hi = u_n[eb1 + eid]; \
+                        float u_int = 0.5f * (u_prev_e[d] + u_hi); \
+                        u_prev_e[d] = u_hi; \
+                        uz_sum = fma(uz_w[d], u_int * zw_slope_e[ebase + eid], uz_sum); \
+                    } \
+                } \
+                uz_next_up = uz_sum; \
+                udotz_n[cidx] = uz_sum; \
+                uz_old_up = udotz_c[cidx]; \
+            } \
+            ha_up = hevi_a4[cidx]; \
+            om_up = ha_up.x * (w_c[(k + 1u) * n_cells + c] - uz_old_up); \
+            if (k >= 1u && k + 2u < nz) { \
+                float sgn = (om_up > 0.0f) ? 1.0f : ((om_up < 0.0f) ? -1.0f : 0.0f); \
+                float th_c4 = (7.0f * (th_0 + th_p1) - (th_m1 + th_p2)) * (1.0f / 12.0f); \
+                float th_d3 = (3.0f * (th_p1 - th_0) - (th_p2 - th_m1)) * (1.0f / 12.0f); \
+                thw_up = th_c4 - 0.25f * sgn * th_d3; \
+            } else { \
+                thw_up = 0.5f * (th_0 + th_p1); \
+            } \
+        } \
+        float d_m = 0.0f; \
+        float d_Th = 0.0f; \
+        for (uint d = 0u; d < 6u; ++d) { \
+            float dw = div_w[d]; \
+            if (dw != 0.0f) { \
+                float2 uf = uh_fTh[ebase + e_id[d]]; \
+                d_m  = fma(dw, uf.x, d_m); \
+                d_Th = fma(dw, uf.y, d_Th); \
+            } \
+        } \
+        float4 cc = cell_c4[cidx]; \
+        float mk = m_0; \
+        float Thmk = T_0; \
+        float md = mk - dt_ac * (d_m + (om_up - om_dn)); \
+        float Td = Thmk + dt_ac * (-d_Th - (thw_up * om_up - thw_dn * om_dn) + tend_Thm[cidx]); \
+        HEVI_MD(k, cidx) = md; \
+        HEVI_TD(k, cidx) = Td; \
+        float tr_k = cc.z; \
+        float p_blend_k = fma(cc.y, (1.0f - beta) * (Thmk - tr_k) + beta * (Td - tr_k), cc.x); \
+        float rtot_blend_k = ((1.0f - beta) * mk + beta * md) * cc.w; \
+        if (k >= 1u) { \
+            uint m = k - 1u; \
+            uint midx = m * n_cells + c; \
+            float inv_piv = hevi_b4[midx].x; \
+            float rdw_dn = ha_dn.x; \
+            float rhs = -rdw_dn * (uz_next_dn - uz_old_dn) \
+                        + (dt_ac * rdw_dn) * tend_w_sl[midx] \
+                        - ha_dn.y * (p_blend_k - p_blend_prev) \
+                        - ha_dn.z * (rtot_blend_prev + rtot_blend_k) \
+                        - (dt_ac * sponge_w[m]) * (rdw_dn * w_c[cidx]); \
+            d_prev = (m == 0u) ? (rhs * inv_piv) : ((rhs - ha_dn.w * d_prev) * inv_piv); \
+            dp[m] = d_prev; \
+        } \
+        om_dn = om_up; \
+        thw_dn = thw_up; \
+        uz_next_dn = uz_next_up; \
+        uz_old_dn = uz_old_up; \
+        ha_dn = ha_up; \
+        p_blend_prev = p_blend_k; \
+        rtot_blend_prev = rtot_blend_k; \
+        m_0 = m_p1; T_0 = T_p1; \
+        m_p1 = m_p2; T_p1 = T_p2; \
+        th_m1 = th_0; \
+        th_0 = th_p1; \
+        th_p1 = th_p2; \
+        if (k + 3u < nz) { \
+            uint idx3 = (k + 3u) * n_cells + c; \
+            m_p2 = m_c[idx3]; \
+            T_p2 = Thm_c[idx3]; \
+            th_p2 = T_p2 / max(m_p2, 1.0e-5f); \
+        } \
+    } \
+    w_n[c] = w0_sfc; \
+    w_n[nz * n_cells + c] = 0.0f; \
+    float dom_up = 0.0f; \
+    float thw_up = 0.0f; \
+    float b_dt = beta * dt_ac; \
+    for (int k_i = int(nz) - 1; k_i >= 0; --k_i) { \
+        uint k = uint(k_i); \
+        uint cidx = k * n_cells + c; \
+        float dom_dn = 0.0f; \
+        float thw_dn = 0.0f; \
+        if (k > 0u) { \
+            uint m = k - 1u; \
+            uint midx = m * n_cells + c; \
+            float4 hb = hevi_b4[midx]; \
+            dom_dn = dp[m] - hb.y * dom_up; \
+            thw_dn = hb.z; \
+            float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f; \
+            float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f; \
+            float w_rel = w_c[cidx] - uz_old; \
+            w_n[cidx] = uz_nxt + fma(dom_dn, hb.w, w_rel); \
+            if (accum != 0u) { \
+                float om_old_m = hevi_a4[midx].x * w_rel; \
+                om_accum[cidx] += om_old_m + beta * dom_dn; \
+            } \
+        } \
+        float md_k = HEVI_MD(k, cidx); \
+        float Td_k = HEVI_TD(k, cidx); \
+        m_n[cidx]   = max(md_k - b_dt * (dom_up - dom_dn), 1.0e-5f); \
+        float T_fin = Td_k - b_dt * (thw_up * dom_up - thw_dn * dom_dn); \
+        Thm_n[cidx] = T_fin; \
+        if (write_p) { \
+            float4 cc = cell_c4[cidx]; \
+            p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
+        } \
+        dom_up = dom_dn; \
+        thw_up = thw_dn; \
+    }
+
 kernel void scvt_fast_cell_hevi(
     device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
-    device const float* esign      [[buffer(1)]],   // [N_cells, 6]
-    device const float* area_cell  [[buffer(2)]],   // [N_cells]
-    device const float* dv_edge    [[buffer(3)]],   // [N_edges]
-    device const float* area_edge  [[buffer(4)]],   // [N_edges]
-    device const float* zw_slope_e [[buffer(5)]],   // [nz-1, N_edges]
-    device const float* u_n        [[buffer(6)]],   // [nz, N_edges]
-    device const float2* uh_fTh    [[buffer(7)]],   // [nz, N_edges] float2(uh, fTh)
-    device const float* m_c        [[buffer(8)]],   // [nz, N_cells]
-    device const float* Thm_c      [[buffer(9)]],   // [nz, N_cells]
-    device const float* w_c        [[buffer(10)]],  // [nz+1, N_cells]
-    device const float* udotz_c    [[buffer(11)]],  // [nz-1, N_cells]
-    device const float4* cell_c4   [[buffer(12)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
-    device const float* tend_Thm   [[buffer(13)]],  // [nz, N_cells]
-    device const float4* hevi_a4   [[buffer(14)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
-    device const float4* hevi_b4   [[buffer(15)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
-    device const float* sponge_w   [[buffer(16)]],  // [nz-1]
-    device const float* k_slope_top [[buffer(17)]], // [N_cells]
-    device float* m_n              [[buffer(18)]],  // [nz, N_cells]
-    device float* Thm_n            [[buffer(19)]],  // [nz, N_cells]
-    device float* w_n              [[buffer(20)]],  // [nz+1, N_cells]
-    device float* udotz_n          [[buffer(21)]],  // [nz-1, N_cells]
-    device float* om_accum         [[buffer(22)]],  // [nz+1, N_cells]
-    device float* p_cell_n         [[buffer(23)]],  // [nz, N_cells]
-    constant ulong4& u_p           [[buffer(24)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
-    constant float4& f_p           [[buffer(25)]],  // [dt_ac, beta_hevi, gravity, 0]
-    device const float* z0_slope_e [[buffer(26)]],  // [N_edges] dz_topo / dc
-    device const float* tend_w_sl  [[buffer(27)]],  // [nz-1, N_cells]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
     uint c [[thread_position_in_grid]])
 {
-    uint nz = uint(u_p.x);
-    uint n_cells = uint(u_p.y);
-    uint n_edges = uint(u_p.z);
-    uint flags = uint(u_p.w);
-    uint accum = flags & 1u;
-    bool write_p = ((flags >> 1u) != 0u);
-    if (c >= n_cells || nz < 2u || nz > 64u) return;
-
-    uint n_int = nz - 1u;
-    float dt_ac = f_p.x;
-    float beta = f_p.y;
-
-    float inv_Ac = 1.0f / area_cell[c];
-    uint e_id[6];
-    float div_w[6];
-    float uz_w[6];
-    for (uint d = 0u; d < 6u; ++d) {
-        uint eid = uint(eoc[c * 6u + d]);
-        float sgn = esign[c * 6u + d];
-        e_id[d] = eid;
-        div_w[d] = sgn * dv_edge[eid] * inv_Ac;
-        uz_w[d] = (sgn != 0.0f) ? (area_edge[eid] * inv_Ac) : 0.0f;
-    }
-    uint k_top = uint(max(int(k_slope_top[c] + 0.5f), 0));
-
-    // 3x[64] (768 B) thread-local buffers eliminate Pass-1 DRAM write + Pass-2 DRAM read of m_n/Thm_n (-1.26 GB/step).
-    float dp[64];
     float m_dag[64];
     float T_dag[64];
+#define _HEVI_MD64(k, cidx) (m_dag[(k)])
+#define _HEVI_TD64(k, cidx) (T_dag[(k)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(64u, _HEVI_MD64, _HEVI_TD64)
+#undef _HEVI_MD64
+#undef _HEVI_TD64
+}
 
-    // 4-scalar sliding window for 3rd-order upwind vertical theta_m advection (register-caches m_c/Thm_c)
-    float m_0   = m_c[c];
-    float T_0   = Thm_c[c];
-    float m_p1  = (nz > 1u) ? m_c[n_cells + c] : m_0;
-    float T_p1  = (nz > 1u) ? Thm_c[n_cells + c] : T_0;
-    float m_p2  = (nz > 2u) ? m_c[2u * n_cells + c] : m_p1;
-    float T_p2  = (nz > 2u) ? Thm_c[2u * n_cells + c] : T_p1;
-    float th_0  = T_0 / max(m_0, 1.0e-5f);
-    float th_p1 = T_p1 / max(m_p1, 1.0e-5f);
-    float th_p2 = T_p2 / max(m_p2, 1.0e-5f);
-    float th_m1 = th_0;
-
-    float om_dn = 0.0f;
-    float thw_dn = 0.0f;
-    float uz_next_dn = 0.0f;
-    float uz_old_dn = 0.0f;
-    float4 ha_dn = float4(0.0f);
-    float p_blend_prev = 0.0f;
-    float rtot_blend_prev = 0.0f;
-    float d_prev = 0.0f;
-    float u_prev_e[6];
-    float w0_sfc = 0.0f;
-    if (k_top > 0u) {
-        for (uint d = 0u; d < 6u; ++d) {
-            float u0e = (uz_w[d] != 0.0f) ? u_n[e_id[d]] : 0.0f;
-            u_prev_e[d] = u0e;
-            if (uz_w[d] != 0.0f) {
-                w0_sfc = fma(uz_w[d], u0e * z0_slope_e[e_id[d]], w0_sfc);
-            }
-        }
-    }
-
-    // Pass 1 (forward k = 0..nz-1): horizontal div + vertical adv + fused Thomas forward sweep
-    for (uint k = 0u; k < nz; ++k) {
-        uint cidx = k * n_cells + c;
-        uint ebase = k * n_edges;
-
-        float om_up = 0.0f;
-        float thw_up = 0.0f;
-        float uz_next_up = 0.0f;
-        float uz_old_up = 0.0f;
-        float4 ha_up = float4(0.0f);
-        if (k < n_int) {
-            if (k < k_top) {
-                float uz_sum = 0.0f;
-                uint eb1 = (k + 1u) * n_edges;
-                for (uint d = 0u; d < 6u; ++d) {
-                    if (uz_w[d] != 0.0f) {
-                        uint eid = e_id[d];
-                        float u_hi = u_n[eb1 + eid];
-                        float u_int = 0.5f * (u_prev_e[d] + u_hi);
-                        u_prev_e[d] = u_hi;
-                        uz_sum = fma(uz_w[d], u_int * zw_slope_e[ebase + eid], uz_sum);
-                    }
-                }
-                uz_next_up = uz_sum;
-                udotz_n[cidx] = uz_sum;
-                uz_old_up = udotz_c[cidx];
-            }
-            ha_up = hevi_a4[cidx];
-            om_up = ha_up.x * (w_c[(k + 1u) * n_cells + c] - uz_old_up);
-            if (k >= 1u && k + 2u < nz) {
-                float sgn = (om_up > 0.0f) ? 1.0f : ((om_up < 0.0f) ? -1.0f : 0.0f);
-                float th_c4 = (7.0f * (th_0 + th_p1) - (th_m1 + th_p2)) * (1.0f / 12.0f);
-                float th_d3 = (3.0f * (th_p1 - th_0) - (th_p2 - th_m1)) * (1.0f / 12.0f);
-                thw_up = th_c4 - 0.25f * sgn * th_d3;
-            } else {
-                thw_up = 0.5f * (th_0 + th_p1);
-            }
-        }
-
-        float d_m = 0.0f;
-        float d_Th = 0.0f;
-        for (uint d = 0u; d < 6u; ++d) {
-            float dw = div_w[d];
-            if (dw != 0.0f) {
-                float2 uf = uh_fTh[ebase + e_id[d]];
-                d_m  = fma(dw, uf.x, d_m);
-                d_Th = fma(dw, uf.y, d_Th);
-            }
-        }
-
-        float4 cc = cell_c4[cidx]; // (pres_s, dp_dThm_s, Thm_s, q_odz)
-        float mk = m_0;
-        float Thmk = T_0;
-        float md = mk - dt_ac * (d_m + (om_up - om_dn));
-        float Td = Thmk + dt_ac * (-d_Th - (thw_up * om_up - thw_dn * om_dn) + tend_Thm[cidx]);
-        m_dag[k] = md;
-        T_dag[k] = Td;
-
-        float tr_k = cc.z;
-        float p_blend_k = fma(cc.y, (1.0f - beta) * (Thmk - tr_k) + beta * (Td - tr_k), cc.x);
-        float rtot_blend_k = ((1.0f - beta) * mk + beta * md) * cc.w;
-
-        if (k >= 1u) {
-            uint m = k - 1u;
-            uint midx = m * n_cells + c;
-            float inv_piv = hevi_b4[midx].x;
-            float rdw_dn = ha_dn.x;
-            float rhs = -rdw_dn * (uz_next_dn - uz_old_dn)
-                        + (dt_ac * rdw_dn) * tend_w_sl[midx]
-                        - ha_dn.y * (p_blend_k - p_blend_prev)
-                        - ha_dn.z * (rtot_blend_prev + rtot_blend_k)
-                        - (dt_ac * sponge_w[m]) * (rdw_dn * w_c[cidx]);
-            d_prev = (m == 0u) ? (rhs * inv_piv) : ((rhs - ha_dn.w * d_prev) * inv_piv);
-            dp[m] = d_prev;
-        }
-
-        om_dn = om_up;
-        thw_dn = thw_up;
-        uz_next_dn = uz_next_up;
-        uz_old_dn = uz_old_up;
-        ha_dn = ha_up;
-        p_blend_prev = p_blend_k;
-        rtot_blend_prev = rtot_blend_k;
-
-        m_0 = m_p1; T_0 = T_p1;
-        m_p1 = m_p2; T_p1 = T_p2;
-        th_m1 = th_0;
-        th_0 = th_p1;
-        th_p1 = th_p2;
-        if (k + 3u < nz) {
-            uint idx3 = (k + 3u) * n_cells + c;
-            m_p2 = m_c[idx3];
-            T_p2 = Thm_c[idx3];
-            th_p2 = T_p2 / max(m_p2, 1.0e-5f);
-        }
-    }
-
-    // Pass 2 (backward k = nz-1..0): fused Thomas back-substitution + w/m/Thm update (zero hevi_a4 read when accum==0!)
-    w_n[c] = w0_sfc;
-    w_n[nz * n_cells + c] = 0.0f;
-    float dom_up = 0.0f;
-    float thw_up = 0.0f;
-    float b_dt = beta * dt_ac;
-
-    for (int k_i = int(nz) - 1; k_i >= 0; --k_i) {
-        uint k = uint(k_i);
-        uint cidx = k * n_cells + c;
-        float dom_dn = 0.0f;
-        float thw_dn = 0.0f;
-        if (k > 0u) {
-            uint m = k - 1u;
-            uint midx = m * n_cells + c;
-            float4 hb = hevi_b4[midx]; // (inv_piv, cp, thw, inv_rdw)
-            dom_dn = dp[m] - hb.y * dom_up;
-            thw_dn = hb.z;
-            float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f;
-            float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f;
-            float w_rel = w_c[cidx] - uz_old;
-            w_n[cidx] = uz_nxt + fma(dom_dn, hb.w, w_rel);
-            if (accum != 0u) {
-                float om_old_m = hevi_a4[midx].x * w_rel;
-                om_accum[cidx] += om_old_m + beta * dom_dn;
-            }
-        }
-        m_n[cidx]   = max(m_dag[k] - b_dt * (dom_up - dom_dn), 1.0e-5f);
-        float T_fin = T_dag[k] - b_dt * (thw_up * dom_up - thw_dn * dom_dn);
-        Thm_n[cidx] = T_fin;
-        if (write_p) {
-            float4 cc = cell_c4[cidx];
-            p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x);
-        }
-        dom_up = dom_dn;
-        thw_up = thw_dn;
-    }
+kernel void scvt_fast_cell_hevi_l2(
+    device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
+    uint c [[thread_position_in_grid]])
+{
+#define _HEVI_MD64_L2(k, cidx) (m_n[(cidx)])
+#define _HEVI_TD64_L2(k, cidx) (Thm_n[(cidx)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(64u, _HEVI_MD64_L2, _HEVI_TD64_L2)
+#undef _HEVI_MD64_L2
+#undef _HEVI_TD64_L2
 }
 
 // =========================================================================
@@ -4462,12 +4483,19 @@ kernel void crm_2d_rk3_stage_fused_simd(
                     float r_cur_a = r_loc_s[lid]; \
                     float T_cur_a = T_loc_s[lid]; \
                     float thm_cur_a = T_cur_a / max(r_cur_a, 1.0e-8f); \
+                    float4 c0_cur = sb[0u]; \
+                    float4 c1_cur = sb[32u]; \
+                    float4 w1_cur = sb[96u]; \
                     for (uint k = 0u; k < nz; ++k) { \
+                        float4 c0_nxt = (k + 1u < nz) ? sb[(k + 1u) * 128u + 0u] : float4(0.0f); \
+                        float4 c1_nxt = (k + 1u < nz) ? sb[(k + 1u) * 128u + 32u] : float4(0.0f); \
+                        float4 w1_nxt = (k + 1u < nz) ? sb[(k + 1u) * 128u + 96u] : float4(0.0f); \
+                        float4 w0_cur = (k >= 1u) ? sb[(k - 1u) * 128u + 64u] : float4(0.0f); \
                         uint idx = k * M + tid; \
                         uint sm_kl = k * 32u + lid; \
-                        float4 c0 = sb[k * 128u + 0u]; \
-                        float4 c1 = sb[k * 128u + 32u]; \
-                        float4 w1_k = sb[k * 128u + 96u]; \
+                        float4 c0 = c0_cur; \
+                        float4 c1 = c1_cur; \
+                        float4 w1_k = w1_cur; \
                         float T_base_k = w1_k.w; \
                         float u_old   = u_loc_s[sm_kl]; \
                         float ap = c0.x; \
@@ -4517,7 +4545,7 @@ kernel void crm_2d_rk3_stage_fused_simd(
                         float rtot_blend = ((1.0f - beta) * r_cur_a + beta * r_dag) * c1.w; \
                         if (k >= 1u) { \
                             uint um = k - 1u; \
-                            float4 w0_m = sb[um * 128u + 64u]; \
+                            float4 w0_m = w0_cur; \
                             float nh_imb = (p_blend - p_blend_prev) * inv_dz_w_below + 0.5f * (rtot_blend + rtot_blend_prev) * gravity; \
                             float rhs_m = dt_ac * (w0_m.y - w0_m.x * nh_imb - sponge_cw[nz + um] * fz_old_below); \
                             float inv_den = w0_m.w; \
@@ -4532,16 +4560,22 @@ kernel void crm_2d_rk3_stage_fused_simd(
                         r_cur_a = r_next_a; \
                         T_cur_a = T_next_a; \
                         thm_cur_a = thm_next_a; \
+                        c0_cur = c0_nxt; \
+                        c1_cur = c1_nxt; \
+                        w1_cur = w1_nxt; \
                     } \
                 } \
                 float dfz_above = 0.0f; \
                 float thm_w_above = 0.0f; \
+                float4 w1_b = sb[(nz - 2u) * 128u + 96u]; \
                 for (int m = int(nz) - 2; m >= 0; --m) { \
                     uint um = uint(m); \
+                    float4 w1_b_nxt = (um > 0u) ? sb[(um - 1u) * 128u + 96u] : float4(0.0f); \
                     uint k_layer = um + 1u; \
                     uint sm_kl = k_layer * 32u + lid; \
                     uint w_idx = k_layer * M + tid; \
-                    float4 w1_m = sb[um * 128u + 96u]; \
+                    float4 w1_m = w1_b; \
+                    w1_b = w1_b_nxt; \
                     float dfz_cur = (m == int(nz) - 2) ? d_star_s[um * 32u + lid] : (d_star_s[um * 32u + lid] - w1_m.z * dfz_above); \
                     float rdw_m = w1_m.x; \
                     float w_old_m = first_ac ? w_base[w_idx] : W_LOC_AT(k_layer); \
@@ -7797,231 +7831,76 @@ kernel void surface_ocean_pre_transfer_elem(
 // 128-layer variants for nz in [65, 128] (preserves [64] stack size for <=64-layer runs)
 kernel void scvt_fast_cell_hevi_128(
     device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
-    device const float* esign      [[buffer(1)]],   // [N_cells, 6]
-    device const float* area_cell  [[buffer(2)]],   // [N_cells]
-    device const float* dv_edge    [[buffer(3)]],   // [N_edges]
-    device const float* area_edge  [[buffer(4)]],   // [N_edges]
-    device const float* zw_slope_e [[buffer(5)]],   // [nz-1, N_edges]
-    device const float* u_n        [[buffer(6)]],   // [nz, N_edges]
-    device const float2* uh_fTh    [[buffer(7)]],   // [nz, N_edges] float2(uh, fTh)
-    device const float* m_c        [[buffer(8)]],   // [nz, N_cells]
-    device const float* Thm_c      [[buffer(9)]],   // [nz, N_cells]
-    device const float* w_c        [[buffer(10)]],  // [nz+1, N_cells]
-    device const float* udotz_c    [[buffer(11)]],  // [nz-1, N_cells]
-    device const float4* cell_c4   [[buffer(12)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
-    device const float* tend_Thm   [[buffer(13)]],  // [nz, N_cells]
-    device const float4* hevi_a4   [[buffer(14)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
-    device const float4* hevi_b4   [[buffer(15)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
-    device const float* sponge_w   [[buffer(16)]],  // [nz-1]
-    device const float* k_slope_top [[buffer(17)]], // [N_cells]
-    device float* m_n              [[buffer(18)]],  // [nz, N_cells]
-    device float* Thm_n            [[buffer(19)]],  // [nz, N_cells]
-    device float* w_n              [[buffer(20)]],  // [nz+1, N_cells]
-    device float* udotz_n          [[buffer(21)]],  // [nz-1, N_cells]
-    device float* om_accum         [[buffer(22)]],  // [nz+1, N_cells]
-    device float* p_cell_n         [[buffer(23)]],  // [nz, N_cells]
-    constant ulong4& u_p           [[buffer(24)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
-    constant float4& f_p           [[buffer(25)]],  // [dt_ac, beta_hevi, gravity, 0]
-    device const float* z0_slope_e [[buffer(26)]],  // [N_edges] dz_topo / dc
-    device const float* tend_w_sl  [[buffer(27)]],  // [nz-1, N_cells]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
     uint c [[thread_position_in_grid]])
 {
-    uint nz = uint(u_p.x);
-    uint n_cells = uint(u_p.y);
-    uint n_edges = uint(u_p.z);
-    uint flags = uint(u_p.w);
-    uint accum = flags & 1u;
-    bool write_p = ((flags >> 1u) != 0u);
-    if (c >= n_cells || nz < 2u || nz > 128u) return;
-
-    uint n_int = nz - 1u;
-    float dt_ac = f_p.x;
-    float beta = f_p.y;
-
-    float inv_Ac = 1.0f / area_cell[c];
-    uint e_id[6];
-    float div_w[6];
-    float uz_w[6];
-    for (uint d = 0u; d < 6u; ++d) {
-        uint eid = uint(eoc[c * 6u + d]);
-        float sgn = esign[c * 6u + d];
-        e_id[d] = eid;
-        div_w[d] = sgn * dv_edge[eid] * inv_Ac;
-        uz_w[d] = (sgn != 0.0f) ? (area_edge[eid] * inv_Ac) : 0.0f;
-    }
-    uint k_top = uint(max(int(k_slope_top[c] + 0.5f), 0));
-
-    // 3x[64] (768 B) thread-local buffers eliminate Pass-1 DRAM write + Pass-2 DRAM read of m_n/Thm_n (-1.26 GB/step).
-    float dp[128];
     float m_dag[128];
     float T_dag[128];
+#define _HEVI_MD128(k, cidx) (m_dag[(k)])
+#define _HEVI_TD128(k, cidx) (T_dag[(k)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(128u, _HEVI_MD128, _HEVI_TD128)
+#undef _HEVI_MD128
+#undef _HEVI_TD128
+}
 
-    // 4-scalar sliding window for 3rd-order upwind vertical theta_m advection (register-caches m_c/Thm_c)
-    float m_0   = m_c[c];
-    float T_0   = Thm_c[c];
-    float m_p1  = (nz > 1u) ? m_c[n_cells + c] : m_0;
-    float T_p1  = (nz > 1u) ? Thm_c[n_cells + c] : T_0;
-    float m_p2  = (nz > 2u) ? m_c[2u * n_cells + c] : m_p1;
-    float T_p2  = (nz > 2u) ? Thm_c[2u * n_cells + c] : T_p1;
-    float th_0  = T_0 / max(m_0, 1.0e-5f);
-    float th_p1 = T_p1 / max(m_p1, 1.0e-5f);
-    float th_p2 = T_p2 / max(m_p2, 1.0e-5f);
-    float th_m1 = th_0;
-
-    float om_dn = 0.0f;
-    float thw_dn = 0.0f;
-    float uz_next_dn = 0.0f;
-    float uz_old_dn = 0.0f;
-    float4 ha_dn = float4(0.0f);
-    float p_blend_prev = 0.0f;
-    float rtot_blend_prev = 0.0f;
-    float d_prev = 0.0f;
-    float u_prev_e[6];
-    float w0_sfc = 0.0f;
-    if (k_top > 0u) {
-        for (uint d = 0u; d < 6u; ++d) {
-            float u0e = (uz_w[d] != 0.0f) ? u_n[e_id[d]] : 0.0f;
-            u_prev_e[d] = u0e;
-            if (uz_w[d] != 0.0f) {
-                w0_sfc = fma(uz_w[d], u0e * z0_slope_e[e_id[d]], w0_sfc);
-            }
-        }
-    }
-
-    // Pass 1 (forward k = 0..nz-1): horizontal div + vertical adv + fused Thomas forward sweep
-    for (uint k = 0u; k < nz; ++k) {
-        uint cidx = k * n_cells + c;
-        uint ebase = k * n_edges;
-
-        float om_up = 0.0f;
-        float thw_up = 0.0f;
-        float uz_next_up = 0.0f;
-        float uz_old_up = 0.0f;
-        float4 ha_up = float4(0.0f);
-        if (k < n_int) {
-            if (k < k_top) {
-                float uz_sum = 0.0f;
-                uint eb1 = (k + 1u) * n_edges;
-                for (uint d = 0u; d < 6u; ++d) {
-                    if (uz_w[d] != 0.0f) {
-                        uint eid = e_id[d];
-                        float u_hi = u_n[eb1 + eid];
-                        float u_int = 0.5f * (u_prev_e[d] + u_hi);
-                        u_prev_e[d] = u_hi;
-                        uz_sum = fma(uz_w[d], u_int * zw_slope_e[ebase + eid], uz_sum);
-                    }
-                }
-                uz_next_up = uz_sum;
-                udotz_n[cidx] = uz_sum;
-                uz_old_up = udotz_c[cidx];
-            }
-            ha_up = hevi_a4[cidx];
-            om_up = ha_up.x * (w_c[(k + 1u) * n_cells + c] - uz_old_up);
-            if (k >= 1u && k + 2u < nz) {
-                float sgn = (om_up > 0.0f) ? 1.0f : ((om_up < 0.0f) ? -1.0f : 0.0f);
-                float th_c4 = (7.0f * (th_0 + th_p1) - (th_m1 + th_p2)) * (1.0f / 12.0f);
-                float th_d3 = (3.0f * (th_p1 - th_0) - (th_p2 - th_m1)) * (1.0f / 12.0f);
-                thw_up = th_c4 - 0.25f * sgn * th_d3;
-            } else {
-                thw_up = 0.5f * (th_0 + th_p1);
-            }
-        }
-
-        float d_m = 0.0f;
-        float d_Th = 0.0f;
-        for (uint d = 0u; d < 6u; ++d) {
-            float dw = div_w[d];
-            if (dw != 0.0f) {
-                float2 uf = uh_fTh[ebase + e_id[d]];
-                d_m  = fma(dw, uf.x, d_m);
-                d_Th = fma(dw, uf.y, d_Th);
-            }
-        }
-
-        float4 cc = cell_c4[cidx]; // (pres_s, dp_dThm_s, Thm_s, q_odz)
-        float mk = m_0;
-        float Thmk = T_0;
-        float md = mk - dt_ac * (d_m + (om_up - om_dn));
-        float Td = Thmk + dt_ac * (-d_Th - (thw_up * om_up - thw_dn * om_dn) + tend_Thm[cidx]);
-        m_dag[k] = md;
-        T_dag[k] = Td;
-
-        float tr_k = cc.z;
-        float p_blend_k = fma(cc.y, (1.0f - beta) * (Thmk - tr_k) + beta * (Td - tr_k), cc.x);
-        float rtot_blend_k = ((1.0f - beta) * mk + beta * md) * cc.w;
-
-        if (k >= 1u) {
-            uint m = k - 1u;
-            uint midx = m * n_cells + c;
-            float inv_piv = hevi_b4[midx].x;
-            float rdw_dn = ha_dn.x;
-            float rhs = -rdw_dn * (uz_next_dn - uz_old_dn)
-                        + (dt_ac * rdw_dn) * tend_w_sl[midx]
-                        - ha_dn.y * (p_blend_k - p_blend_prev)
-                        - ha_dn.z * (rtot_blend_prev + rtot_blend_k)
-                        - (dt_ac * sponge_w[m]) * (rdw_dn * w_c[cidx]);
-            d_prev = (m == 0u) ? (rhs * inv_piv) : ((rhs - ha_dn.w * d_prev) * inv_piv);
-            dp[m] = d_prev;
-        }
-
-        om_dn = om_up;
-        thw_dn = thw_up;
-        uz_next_dn = uz_next_up;
-        uz_old_dn = uz_old_up;
-        ha_dn = ha_up;
-        p_blend_prev = p_blend_k;
-        rtot_blend_prev = rtot_blend_k;
-
-        m_0 = m_p1; T_0 = T_p1;
-        m_p1 = m_p2; T_p1 = T_p2;
-        th_m1 = th_0;
-        th_0 = th_p1;
-        th_p1 = th_p2;
-        if (k + 3u < nz) {
-            uint idx3 = (k + 3u) * n_cells + c;
-            m_p2 = m_c[idx3];
-            T_p2 = Thm_c[idx3];
-            th_p2 = T_p2 / max(m_p2, 1.0e-5f);
-        }
-    }
-
-    // Pass 2 (backward k = nz-1..0): fused Thomas back-substitution + w/m/Thm update (zero hevi_a4 read when accum==0!)
-    w_n[c] = w0_sfc;
-    w_n[nz * n_cells + c] = 0.0f;
-    float dom_up = 0.0f;
-    float thw_up = 0.0f;
-    float b_dt = beta * dt_ac;
-
-    for (int k_i = int(nz) - 1; k_i >= 0; --k_i) {
-        uint k = uint(k_i);
-        uint cidx = k * n_cells + c;
-        float dom_dn = 0.0f;
-        float thw_dn = 0.0f;
-        if (k > 0u) {
-            uint m = k - 1u;
-            uint midx = m * n_cells + c;
-            float4 hb = hevi_b4[midx]; // (inv_piv, cp, thw, inv_rdw)
-            dom_dn = dp[m] - hb.y * dom_up;
-            thw_dn = hb.z;
-            float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f;
-            float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f;
-            float w_rel = w_c[cidx] - uz_old;
-            w_n[cidx] = uz_nxt + fma(dom_dn, hb.w, w_rel);
-            if (accum != 0u) {
-                float om_old_m = hevi_a4[midx].x * w_rel;
-                om_accum[cidx] += om_old_m + beta * dom_dn;
-            }
-        }
-        m_n[cidx]   = max(m_dag[k] - b_dt * (dom_up - dom_dn), 1.0e-5f);
-        float T_fin = T_dag[k] - b_dt * (thw_up * dom_up - thw_dn * dom_dn);
-        Thm_n[cidx] = T_fin;
-        if (write_p) {
-            float4 cc = cell_c4[cidx];
-            p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x);
-        }
-        dom_up = dom_dn;
-        thw_up = thw_dn;
-    }
+kernel void scvt_fast_cell_hevi_128_l2(
+    device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
+    uint c [[thread_position_in_grid]])
+{
+#define _HEVI_MD128_L2(k, cidx) (m_n[(cidx)])
+#define _HEVI_TD128_L2(k, cidx) (Thm_n[(cidx)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(128u, _HEVI_MD128_L2, _HEVI_TD128_L2)
+#undef _HEVI_MD128_L2
+#undef _HEVI_TD128_L2
 }
 
 kernel void crm_mynn_col_128(
@@ -9401,11 +9280,16 @@ def run_scvt_fast_acoustic_metal(
     uh_fTh = ws["uh_fTh"]
     p_cell = p_cell_init
 
-    from aoba.autotune import launch_1d_tuned
+    from aoba.autotune import get_tuned_flag, launch_1d_tuned
 
     t_fe, gs_fe = launch_1d_tuned(nz * n_edges, "scvt_fast_edge", 128, dev)
     t_fh, gs_fh = launch_1d_tuned(n_cells, "scvt_fast_cell_hevi", 128, dev)
-    hevi_fn = lib.scvt_fast_cell_hevi_128 if nz > 64 else lib.scvt_fast_cell_hevi
+    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", False, dev))
+    hevi_fn = (
+        (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
+        if nz > 64
+        else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+    )
 
     for ac_i in range(n_ac):
         mc_s, Tc, uc, wc, uzc = cur
@@ -9418,7 +9302,7 @@ def run_scvt_fast_acoustic_metal(
             u_p_edge, f_p, threads=t_fe, group_size=gs_fe,
         )
         hevi_fn(
-            eoc_i32, esgn_c, area_c_c, dv_c, ae_c, zw_c, un, uh_fTh,
+            eoc_i32, mc["div_w"], mc["uz_w"], zw_c, un, uh_fTh,
             mc_s, Tc, wc, uzc,
             cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
             mn_s, Tn, wn, uzn, ws["om_acc"], p_cell,
@@ -9546,16 +9430,18 @@ def _get_scvt_mesh_cache(mesh: Any) -> dict[str, Any]:
         dv64 = mesh.dv_edge.detach().cpu().to(torch.float64)
         ac64 = mesh.area_cell.detach().cpu().to(torch.float64)
         av64 = mesh.area_vert.detach().cpu().to(torch.float64)
+        area_e64 = mesh.area_edge.detach().cpu().to(torch.float64)
         esgn_c64 = mesh.edge_sign_on_cell.detach().cpu().to(torch.float64)
         esgn_v64 = mesh.edge_sign_on_vert.detach().cpu().to(torch.float64)
         en64 = mesh.east_normal_edge.detach().cpu().to(torch.float64)
         nn64 = mesh.north_normal_edge.detach().cpu().to(torch.float64)
         div_w = (esgn_c64 * dv64[eoc64] / ac64.unsqueeze(-1)).to(device=dev, dtype=dt_f).contiguous()
+        active_c64 = (esgn_c64 != 0.0).to(torch.float64)
+        uz_w = (active_c64 * (area_e64[eoc64] / ac64.unsqueeze(-1))).to(device=dev, dtype=dt_f).contiguous()
         vort_w = (esgn_v64 * dc64[eov64] / av64.unsqueeze(-1)).to(device=dev, dtype=dt_f).contiguous()
         inv_dc = (1.0 / dc64).to(device=dev, dtype=dt_f).contiguous()
         inv_dv = (1.0 / torch.clamp(dv64, min=100.0)).to(device=dev, dtype=dt_f).contiguous()
         w_edge64 = 0.5 * dc64 * dv64
-        active_c64 = (esgn_c64 != 0.0).to(torch.float64)
         inv_ac64 = 1.0 / ac64.unsqueeze(-1)
         rec_ew = ((w_edge64 * en64)[eoc64] * active_c64 * inv_ac64).to(device=dev, dtype=dt_f).contiguous()
         rec_nw = ((w_edge64 * nn64)[eoc64] * active_c64 * inv_ac64).to(device=dev, dtype=dt_f).contiguous()
@@ -9564,7 +9450,7 @@ def _get_scvt_mesh_cache(mesh: Any) -> dict[str, Any]:
             "eoc": eoc, "eov": eov, "ep": ep,
             "w_trisk": mesh.trisk_weights.contiguous(),
             "f_vert": mesh.f_vert.contiguous(),
-            "div_w": div_w, "vort_w": vort_w,
+            "div_w": div_w, "uz_w": uz_w, "vort_w": vort_w,
             "inv_dc": inv_dc, "inv_dv": inv_dv,
             "rec_ew": rec_ew, "rec_nw": rec_nw,
             "east_ne": mesh.east_normal_edge.contiguous(),

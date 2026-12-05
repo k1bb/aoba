@@ -621,3 +621,18 @@ def test_scvt_fct_and_ac_helmholtz_gpu_parity() -> None:
     assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4
     assert (uh_g_step.cpu() - uh_c_step).abs().max().item() < 1.0e-3
     assert (om_g_step.cpu() - om_c_step).abs().max().item() < 1.0e-4
+
+    # 3. Verify scvt_fast_cell_hevi L2 stackless variant matches 768B stack variant < 1e-6
+    from aoba.autotune import override_autotune_config
+
+    st_g2 = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
+    for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+        getattr(st_g2, attr).copy_(getattr(st_cpu, attr).to(dev))
+    with override_autotune_config({"block_sizes": {}, "flags": {"use_scvt_hevi_l2_stack": True}}):
+        uh_l2, om_l2 = step_scvt_ac_rk3_hevi(st_g2, mesh_gpu, vg_gpu, dt_dyn=360.0)
+    assert (st_g2.rho_d - st_gpu.rho_d).abs().max().item() < 1.0e-6
+    assert (st_g2.theta_m - st_gpu.theta_m).abs().max().item() < 1.0e-6
+    assert (st_g2.u_edge - st_gpu.u_edge).abs().max().item() < 1.0e-6
+    assert (st_g2.w - st_gpu.w).abs().max().item() < 1.0e-6
+    assert (uh_l2 - uh_g_step).abs().max().item() < 1.0e-6
+    assert (om_l2 - om_g_step).abs().max().item() < 1.0e-6

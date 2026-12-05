@@ -2674,9 +2674,16 @@ def run_scvt_agrid_fast_acoustic_metal(
     )
     nxt = pp0
     alt = pp1
+    from aoba.autotune import get_tuned_flag
+
     p_cell = p_cell_init
     f_hevi = [float(dt_ac), float(beta_hevi), float(gravity), 0.0]
-    hevi_fn = lib.scvt_fast_cell_hevi_128 if nz > 64 else lib.scvt_fast_cell_hevi
+    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", False, dev))
+    hevi_fn = (
+        (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
+        if nz > 64
+        else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+    )
 
     for ac_i in range(n_ac):
         mc_s, Tc, uxc, urcc, wc, uzc = cur
@@ -2698,7 +2705,7 @@ def run_scvt_agrid_fast_acoustic_metal(
             threads=nz * ne,
         )
         hevi_fn(
-            mc["eoc"], mc["esgn"], mc["area_cell"], mc["dv_edge"], ae_c, zw_c, urcn, ws["uh_fTh"],
+            mc["eoc"], mc["div_w"], mc["uz_w"], zw_c, urcn, ws["uh_fTh"],
             mc_s, Tc, wc, uzc,
             cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
             mn_s, Tn, wn, uzn, ws["om_acc"], p_cell,

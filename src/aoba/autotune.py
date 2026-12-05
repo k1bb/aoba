@@ -29,7 +29,7 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 5
+AUTOTUNE_SCHEMA_VERSION: int = 6
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
@@ -875,6 +875,43 @@ def _probe_scvt_dynamics(dev: torch.device) -> tuple[dict[str, int], dict[str, A
     }
 
 
+def _probe_scvt_hevi_stack(dev: torch.device) -> tuple[dict[str, Any], dict[str, Any]]:
+    from aoba.scvt_dynamics import init_global_hydrostatic_atmosphere, step_scvt_rk3_hevi
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.vertical_grid import build_vertical_grid
+
+    mesh = build_scvt_mesh(glevel=5, device=dev)
+    vgrid = build_vertical_grid(nz=48, z_top=60000.0, device=dev)
+    st = init_global_hydrostatic_atmosphere(mesh, vgrid)
+    rho0, thm0, ue0, w0 = st.rho_d.clone(), st.theta_m.clone(), st.u_edge.clone(), st.w.clone()
+    du_e = torch.zeros_like(ue0)
+
+    def _run_l2(use_l2: bool) -> tuple[torch.Tensor, ...]:
+        st.rho_d.copy_(rho0)
+        st.theta_m.copy_(thm0)
+        st.u_edge.copy_(ue0)
+        st.w.copy_(w0)
+        with override_autotune_config({
+            "block_sizes": {},
+            "flags": {"use_scvt_hevi_l2_stack": bool(use_l2)},
+        }):
+            uh, om = step_scvt_rk3_hevi(st, mesh, vgrid, dt_dyn=360.0, du_phys_edge=du_e)
+        return (st.rho_d.clone(), st.theta_m.clone(), st.u_edge.clone(), uh, om)
+
+    _, info = _bench_candidates(
+        "scvt_hevi_l2_stack",
+        [
+            ("stack_768B", lambda: _run_l2(False), {"use_l2": False}),
+            ("l2_256B", lambda: _run_l2(True), {"use_l2": True}),
+        ],
+        lambda: _run_l2(False),
+        dev=dev, atol=1.0e-5, rtol=1.0e-6, warmup=2, iters=6, max_probe_s=6.0,
+        default_label="stack_768B", min_gain_frac=0.02,
+    )
+    use_l2 = bool(info["meta"].get("use_l2", False))
+    return {"use_scvt_hevi_l2_stack": use_l2}, {"scvt_hevi_l2_stack": info}
+
+
 def _probe_ocean_wave_and_seaice(dev: torch.device) -> tuple[dict[str, int], dict[str, Any]]:
     from aoba.kernels import dispatch_ocean_wave_swell_metal, dispatch_seaice_itd_advect_tend_metal
     from aoba.scvt_mesh import build_scvt_mesh
@@ -1129,6 +1166,7 @@ def run_autotune(
         "crm_rk3_l2_cap_cuda": False,
         "use_crm_fct_smem": bool(dev.type == "cuda"),
         "use_crm_fct_11_smem": False,
+        "use_scvt_hevi_l2_stack": False,
         "crm_rk3_unthrottled_mps": True,
         "chunk_mem_frac": 0.50 if hw.device_mem_gb >= 32.0 else 0.45,
     }
@@ -1146,6 +1184,7 @@ def run_autotune(
                 ("crm_mynn_col", lambda: ("bs", "crm_mynn_col", _probe_mynn(dev))),
                 ("crm_2d_rk3_and_fct", lambda: ("flags_and_bs", None, _probe_crm_2d_rk3_and_fct(dev, hw.device_mem_gb))),
                 ("scvt_dynamics", lambda: ("bs_dict", None, _probe_scvt_dynamics(dev))),
+                ("scvt_hevi_l2_stack", lambda: ("flags", None, _probe_scvt_hevi_stack(dev))),
                 ("ogcm_dynamics", lambda: ("bs_dict", None, _probe_ogcm_dynamics(dev))),
                 ("ocean_wave_and_seaice", lambda: ("bs_dict", None, _probe_ocean_wave_and_seaice(dev))),
                 ("kahan_add_elem", lambda: ("bs", "kahan_add_elem", _probe_kahan_add(dev))),
