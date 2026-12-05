@@ -86,6 +86,7 @@ from aoba.kernels_physics import (
     run_ngwd_full_metal,
     run_ngwd_propagate_metal,
     run_ocean_bgc_column_metal,
+    run_ocean_wave_swell_metal,
     run_ogcm_baroclinic_f_fixed_metal,
     run_ogcm_baroclinic_rk3_update_metal,
     run_ogcm_barotropic_rk3_metal,
@@ -109,6 +110,7 @@ from aoba.kernels_physics import (
     run_scvt_reconstruct_winds_metal,
     run_scvt_rk3_prep_metal,
     run_seaice_evp_subcycle_metal,
+    run_seaice_itd_advect_tend_metal,
     run_seaice_itd_sync_metal,
     run_surface_albedos_metal,
     run_surface_land_newton_jac_metal,
@@ -1661,6 +1663,18 @@ def dispatch_seaice_evp_subcycle_metal(**kwargs: Any) -> tuple[torch.Tensor, tor
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_seaice_evp_subcycle_metal(lib, **kwargs)
+
+
+def dispatch_seaice_itd_advect_tend_metal(**kwargs: Any) -> torch.Tensor:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_seaice_itd_advect_tend_metal(lib, **kwargs)
+
+
+def dispatch_ocean_wave_swell_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_ocean_wave_swell_metal(lib, **kwargs)
 
 
 def dispatch_ogcm_barotropic_rk3_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:

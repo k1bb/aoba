@@ -3718,7 +3718,9 @@ kernel void ocean_bgc_column_col(
     constant float4& f_p3           [[buffer(26)]], // [sec_day, r_fe_to_c, fe_half_sat, fe_ligand]
     constant float4& f_p4           [[buffer(27)]], // [fe_scav_ex_d, fe_scav_bg_d, fe_sed_bg, fe_sed_surf]
     constant float4& f_p5           [[buffer(28)]], // [p_bar_per_m, 0, 0, 0]
-    uint c                          [[thread_position_in_grid]])
+    device const int* wet_c0_idx    [[buffer(29)]], // [n_wet0] surface-wet ocean column indices
+    constant ulong4& u_dim2         [[buffer(30)]], // [n_wet0, 0, 0, 0]
+    uint gid                        [[thread_position_in_grid]])
 {
     uint nzo = uint(u_dim.x);
     uint nc = uint(u_dim.y);
@@ -3726,8 +3728,11 @@ kernel void ocean_bgc_column_col(
     bool has_o2 = (bgc_flags & 1u) != 0u;
     bool has_fe = (bgc_flags & 2u) != 0u;
     uint k_epc100 = min(uint(u_dim.w), (nzo > 0u) ? (nzo - 1u) : 0u);
-    if (c >= nc || nzo == 0u || nzo > 64u) return;
+    uint n_wet0 = uint(u_dim2.x);
+    if (gid >= n_wet0 || nzo == 0u || nzo > 64u) return;
 
+    uint c = uint(wet_c0_idx[gid]);
+    if (c >= nc) return;
     float wet0 = wet_cf[c];
     if (wet0 < 0.5f) {
         for (uint k = 0u; k < nzo; ++k) {
@@ -9836,6 +9841,112 @@ kernel void water_isotopes_col(
     sfc_io[4u * nc + c]= dd_s_new;
     sfc_io[5u * nc + c]= min(w_new, 1000.0f);
 }
+
+// Conservative SCVT Voronoi ocean swell energy & period diffusion step on open-ocean cells
+kernel void ocean_wave_swell_step(
+    device const int* ocn_c_idx     [[buffer(0)]],  // [n_ocn_c] ocean cell indices
+    device const int* eoc           [[buffer(1)]],  // [nc, max_eoc]
+    device const int* nb_c          [[buffer(2)]],  // [nc, max_eoc]
+    device const float* active_eoc  [[buffer(3)]],  // [nc, max_eoc]
+    device const float* inv_area_c  [[buffer(4)]],  // [nc]
+    device const float* coeff_e     [[buffer(5)]],  // [ne]
+    device const float* open_f      [[buffer(6)]],  // [nc]
+    device const float* e_in        [[buffer(7)]],  // [nc]
+    device const float* p_in        [[buffer(8)]],  // [nc]
+    device float* e_out             [[buffer(9)]],  // [nc]
+    device float* p_out             [[buffer(10)]], // [nc]
+    constant ulong4& u_dim          [[buffer(11)]], // [n_ocn_c, max_eoc, 0, 0]
+    uint gid                        [[thread_position_in_grid]])
+{
+    uint n_ocn = uint(u_dim.x);
+    uint max_eoc = uint(u_dim.y);
+    if (gid >= n_ocn) return;
+
+    uint c = uint(ocn_c_idx[gid]);
+    float of = open_f[c];
+    if (of <= 0.0f) {
+        e_out[c] = 0.0f;
+        p_out[c] = 0.0f;
+        return;
+    }
+    float ec = e_in[c];
+    float pc = p_in[c];
+    float de = 0.0f;
+    float dp = 0.0f;
+    uint base = c * max_eoc;
+    for (uint d = 0u; d < max_eoc; ++d) {
+        if (active_eoc[base + d] > 0.5f) {
+            uint e = uint(eoc[base + d]);
+            uint nb = uint(nb_c[base + d]);
+            float ce = coeff_e[e];
+            de -= ce * (ec - e_in[nb]);
+            dp -= ce * (pc - p_in[nb]);
+        }
+    }
+    float inv_a = inv_area_c[c];
+    e_out[c] = (ec + de * inv_a) * of;
+    p_out[c] = (pc + dp * inv_a) * of;
+}
+
+// Fused multi-field SCVT Voronoi sea-ice ITD + snow advection tendency over ocean cells
+kernel void seaice_itd_advect_tend(
+    device const int* ocn_c_idx     [[buffer(0)]],  // [n_ocn_c] ocean cell indices
+    device const int* eoc           [[buffer(1)]],  // [nc, max_eoc]
+    device const int* nb_c          [[buffer(2)]],  // [nc, max_eoc]
+    device const float* div_w       [[buffer(3)]],  // [nc, max_eoc]
+    device const float* u_ice_e     [[buffer(4)]],  // [ne]
+    device const float* diff_w      [[buffer(5)]],  // [ne]
+    device const float* q_in        [[buffer(6)]],  // [nf, nc]
+    device float* tend_out          [[buffer(7)]],  // [nf, nc]
+    constant ulong4& u_dim          [[buffer(8)]],  // [n_ocn_c, nf, nc, max_eoc]
+    uint gid                        [[thread_position_in_grid]])
+{
+    uint n_ocn = uint(u_dim.x);
+    uint nf = uint(u_dim.y);
+    ulong nc_u = ulong(u_dim.z);
+    uint max_eoc = uint(u_dim.w);
+    if (gid >= n_ocn) return;
+
+    uint c = uint(ocn_c_idx[gid]);
+    uint base = c * max_eoc;
+    uint nb_loc[8];
+    float c_self[8];
+    float c_nbr[8];
+    uint n_act = 0u;
+    uint lim = min(max_eoc, 8u);
+    for (uint d = 0u; d < lim; ++d) {
+        float dw = div_w[base + d];
+        if (dw != 0.0f) {
+            uint e = uint(eoc[base + d]);
+            float ue = u_ice_e[e];
+            float df = diff_w[e];
+            if (ue != 0.0f || df != 0.0f) {
+                float u_out = (dw > 0.0f) ? ue : (-ue);
+                float adw = fabs(dw);
+                nb_loc[n_act] = uint(nb_c[base + d]);
+                c_self[n_act] = -adw * (max(u_out, 0.0f) + df);
+                c_nbr[n_act] = adw * (df - min(u_out, 0.0f));
+                n_act += 1u;
+            }
+        }
+    }
+    if (n_act == 0u) {
+        for (uint f = 0u; f < nf; ++f) {
+            tend_out[ulong(f) * nc_u + ulong(c)] = 0.0f;
+        }
+        return;
+    }
+    for (uint f = 0u; f < nf; ++f) {
+        ulong f_off = ulong(f) * nc_u;
+        float qc = q_in[f_off + ulong(c)];
+        float t = 0.0f;
+        for (uint a = 0u; a < n_act; ++a) {
+            t = fma(c_self[a], qc, t);
+            t = fma(c_nbr[a], q_in[f_off + ulong(nb_loc[a])], t);
+        }
+        tend_out[f_off + ulong(c)] = t;
+    }
+}
 """
 
 
@@ -11142,49 +11253,55 @@ def run_ocean_bgc_column_metal(
         co2_row = torch.full((nc,), co2_scalar, dtype=dtype, device=dev)
 
     sfc_in = torch.stack([h0_new, sw_par_sfc, u10_ocn, f_seaice, co2_row], dim=0).contiguous()
-    diag_3d = torch.empty((3, nzo, nc), dtype=dtype, device=dev)
+    wcf_c = wet_cf.contiguous()
+    wet_c0_idx, n_wet_c0 = _get_ocn_cell_idx(wcf_c[0])
+    diag_3d = torch.zeros((3, nzo, nc), dtype=dtype, device=dev)
     if chl is not None and chl.shape == (nzo, nc):
-        diag_3d[0].copy_(chl)
-    else:
-        diag_3d[0].zero_()
-    diag_2d = torch.empty((10, nc), dtype=dtype, device=dev)
+        diag_3d[0].copy_(chl * wcf_c)
+    diag_2d = torch.zeros((10, nc), dtype=dtype, device=dev)
 
-    lib.ocean_bgc_column_col(
-        no3_io, phy_io, zoo_io, dn_io, dc_io, dic_io, alk_io,
-        no3_c, dic_c, alk_c,
-        temp_k.contiguous(), sal_psu.contiguous(), h_c.contiguous(), wet_cf.contiguous(),
-        sfc_in, diag_3d, diag_2d, o2_io, o2_c, phy_c_io,
-        [nzo, nc, bgc_flags, int(k_epc100)],
-        [float(dt), co2_scalar, float(rho_sw), float(_bgc.O2_SUBOXIC_MMOL)],
-        [
-            float(_bgc.FLEXPFT_MU_MAX_D),
-            float(_bgc.FLEXPFT_ALPHA_I),
-            float(_bgc.ZOO_G_MAX_D),
-            float(_bgc.DET_W_SINK_M_D),
-        ],
-        [
-            float(_bgc.DET_REMIN_D),
-            float(_bgc.RAIN_RATIO_CACO3),
-            float(_bgc.FLEXPFT_ZETA_CHL),
-            float(_bgc.N2FIX_MAX_MMOL_M3_D),
-        ],
-        fe_io, fe_c,
-        [
-            float(C.SECONDS_PER_DAY),
-            float(_bgc.R_FE_TO_C),
-            float(_bgc.FE_HALF_SAT_NM),
-            float(_bgc.FE_LIGAND_NM),
-        ],
-        [
-            float(_bgc.FE_SCAV_EXCESS_D),
-            float(_bgc.FE_SCAV_BG_D),
-            float(_bgc.FE_SED_FLUX_BG),
-            float(_bgc.FE_SED_FLUX_SURF),
-        ],
-        [float(rho_sw) * float(C.GRAVITY) * 1.0e-5, 0.0, 0.0, 0.0],
-        threads=_launch_1d_128(nc)[0],
-        group_size=128,
-    )
+    if n_wet_c0 > 0:
+        from aoba.autotune import launch_1d_tuned
+
+        t128, gs128 = launch_1d_tuned(n_wet_c0, "ocean_bgc_column_col", 128, dev)
+        lib.ocean_bgc_column_col(
+            no3_io, phy_io, zoo_io, dn_io, dc_io, dic_io, alk_io,
+            no3_c, dic_c, alk_c,
+            temp_k.contiguous(), sal_psu.contiguous(), h_c.contiguous(), wcf_c,
+            sfc_in, diag_3d, diag_2d, o2_io, o2_c, phy_c_io,
+            [nzo, nc, bgc_flags, int(k_epc100)],
+            [float(dt), co2_scalar, float(rho_sw), float(_bgc.O2_SUBOXIC_MMOL)],
+            [
+                float(_bgc.FLEXPFT_MU_MAX_D),
+                float(_bgc.FLEXPFT_ALPHA_I),
+                float(_bgc.ZOO_G_MAX_D),
+                float(_bgc.DET_W_SINK_M_D),
+            ],
+            [
+                float(_bgc.DET_REMIN_D),
+                float(_bgc.RAIN_RATIO_CACO3),
+                float(_bgc.FLEXPFT_ZETA_CHL),
+                float(_bgc.N2FIX_MAX_MMOL_M3_D),
+            ],
+            fe_io, fe_c,
+            [
+                float(C.SECONDS_PER_DAY),
+                float(_bgc.R_FE_TO_C),
+                float(_bgc.FE_HALF_SAT_NM),
+                float(_bgc.FE_LIGAND_NM),
+            ],
+            [
+                float(_bgc.FE_SCAV_EXCESS_D),
+                float(_bgc.FE_SCAV_BG_D),
+                float(_bgc.FE_SED_FLUX_BG),
+                float(_bgc.FE_SED_FLUX_SURF),
+            ],
+            [float(rho_sw) * float(C.GRAVITY) * 1.0e-5, 0.0, 0.0, 0.0],
+            wet_c0_idx,
+            [n_wet_c0, 0, 0, 0],
+            threads=t128,
+            group_size=gs128,
+        )
     return (
         no3_io, phy_io, phy_c_io, zoo_io, dn_io, dc_io, dic_io, alk_io, fe_io,
         no3_c, dic_c, alk_c, fe_c,
@@ -12742,3 +12859,123 @@ def run_water_isotopes_metal(
         threads=nc,
     )
     return q18_io, qd_io, sfc_io[0], sfc_io[1], sfc_io[2], sfc_io[3], sfc_io[4], sfc_io[5]
+
+
+_WAVE_SWELL_WS_CACHE: dict[tuple[str, int, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+
+def run_ocean_wave_swell_metal(
+    lib: Any,
+    e_init: torch.Tensor,
+    p_init: torch.Tensor,
+    open_f: torch.Tensor,
+    coeff_e: torch.Tensor,
+    is_ocn_f: torch.Tensor,
+    eoc_i32: torch.Tensor,
+    nb_c_i32: torch.Tensor,
+    active_eoc: torch.Tensor,
+    inv_area_c: torch.Tensor,
+    n_sub: int,
+    ocn_c_idx: torch.Tensor | None = None,
+    n_ocn_c: int = -1,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run conservative VORONOI swell energy & period subcycles on GPU (Metal/CUDA)."""
+    dev = e_init.device
+    dtype = e_init.dtype
+    nc = int(e_init.shape[0])
+    max_eoc = int(eoc_i32.shape[1])
+
+    if ocn_c_idx is None or int(n_ocn_c) < 0:
+        ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    n_ocn_c = int(n_ocn_c)
+    key = (dev.type, resolve_device_index(dev), nc)
+    ws = _WAVE_SWELL_WS_CACHE.get(key)
+    if ws is None:
+        ws = (
+            torch.zeros(nc, device=dev, dtype=dtype),
+            torch.zeros(nc, device=dev, dtype=dtype),
+            torch.zeros(nc, device=dev, dtype=dtype),
+            torch.zeros(nc, device=dev, dtype=dtype),
+        )
+        _cache_put(_WAVE_SWELL_WS_CACHE, key, ws)
+    e_a, e_b, p_a, p_b = ws
+    e_a.copy_(e_init)
+    p_a.copy_(p_init)
+    if n_ocn_c == 0 or int(n_sub) <= 0:
+        return e_a.clone(), p_a.clone()
+
+    eoc_c = eoc_i32.contiguous()
+    nb_c = nb_c_i32.contiguous()
+    act_c = active_eoc.contiguous()
+    inv_a = inv_area_c.contiguous()
+    ce_c = coeff_e.contiguous()
+    of_c = open_f.contiguous()
+    u_dim = [n_ocn_c, max_eoc, 0, 0]
+
+    from aoba.autotune import launch_1d_tuned
+
+    t256, gs256 = launch_1d_tuned(n_ocn_c, "ocean_wave_swell_step", 256, dev)
+    e_cur, e_nxt = e_a, e_b
+    p_cur, p_nxt = p_a, p_b
+    for _ in range(int(n_sub)):
+        lib.ocean_wave_swell_step(
+            ocn_c_idx, eoc_c, nb_c, act_c, inv_a, ce_c, of_c,
+            e_cur, p_cur, e_nxt, p_nxt, u_dim,
+            threads=t256, group_size=gs256,
+        )
+        e_cur, e_nxt = e_nxt, e_cur
+        p_cur, p_nxt = p_nxt, p_cur
+    return e_cur.clone(), p_cur.clone()
+
+
+_ITD_ADV_WS_CACHE: dict[tuple[str, int, int, int], torch.Tensor] = {}
+
+
+def run_seaice_itd_advect_tend_metal(
+    lib: Any,
+    q_in: torch.Tensor,      # [nf, nc]
+    is_ocn_f: torch.Tensor,
+    eoc_i32: torch.Tensor,
+    nb_c_i32: torch.Tensor,
+    div_w: torch.Tensor,
+    u_ice_e: torch.Tensor,
+    diff_w: torch.Tensor,
+    ocn_c_idx: torch.Tensor | None = None,
+    n_ocn_c: int = -1,
+) -> torch.Tensor:
+    """Compute fused upwind + harmonic-diffusive sea-ice ITD Voronoi flux tendency on GPU."""
+    dev = q_in.device
+    dtype = q_in.dtype
+    nf, nc = int(q_in.shape[0]), int(q_in.shape[1])
+    max_eoc = int(eoc_i32.shape[1])
+
+    if ocn_c_idx is None or int(n_ocn_c) < 0:
+        ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    n_ocn_c = int(n_ocn_c)
+    key = (dev.type, resolve_device_index(dev), nf, nc)
+    tend_out = _ITD_ADV_WS_CACHE.get(key)
+    if tend_out is None:
+        tend_out = torch.zeros((nf, nc), device=dev, dtype=dtype)
+        _cache_put(_ITD_ADV_WS_CACHE, key, tend_out)
+    else:
+        tend_out.zero_()
+    if n_ocn_c == 0:
+        return tend_out.clone()
+
+    from aoba.autotune import launch_1d_tuned
+
+    t256, gs256 = launch_1d_tuned(n_ocn_c, "seaice_itd_advect_tend", 256, dev)
+    lib.seaice_itd_advect_tend(
+        ocn_c_idx,
+        eoc_i32.contiguous(),
+        nb_c_i32.contiguous(),
+        div_w.contiguous(),
+        u_ice_e.contiguous(),
+        diff_w.contiguous(),
+        q_in.contiguous(),
+        tend_out,
+        [n_ocn_c, nf, nc, max_eoc],
+        threads=t256,
+        group_size=gs256,
+    )
+    return tend_out.clone()

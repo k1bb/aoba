@@ -30,6 +30,7 @@ import torch
 from aoba import constants as C
 from aoba.kernels import (
     dispatch_seaice_evp_subcycle_metal,
+    dispatch_seaice_itd_advect_tend_metal,
     dispatch_seaice_itd_sync_metal,
     get_active_gpu_backend,
 )
@@ -585,18 +586,55 @@ def step_seaice_evp_itd_voronoi(
         )
 
     # 4. Batched strictly conservative 2-stage SSP-RK2 (Heun) Voronoi advection of [a_cat(5), v_cat(5), swe(1)]
-    u_pos = torch.clamp(evp.u_ice_e, min=0.0)
-    u_neg = torch.clamp(evp.u_ice_e, max=0.0)
     diff_w = EVP_DIFF_H * inv_dc_edge * mask_e
     q_all = torch.cat([evp.a_cat, evp.v_cat, torch.clamp(sfc.swe_seaice, min=0.0).unsqueeze(0)], dim=0)
 
-    def _tend_b(q: torch.Tensor) -> torch.Tensor:
-        f_q = (
-            u_pos.unsqueeze(0) * q[:, c0]
-            + u_neg.unsqueeze(0) * q[:, c1]
-            - (q[:, c1] - q[:, c0]) * diff_w.unsqueeze(0)
-        )
-        return -(f_q[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * is_ocn_f.unsqueeze(0)
+    if get_active_gpu_backend(dev) in ("mps", "cuda") and dtype == torch.float32:
+        evp_c = cache if cache is not None else {}
+        eoc_i32_a = evp_c.get("eoc_i32")
+        if eoc_i32_a is None:
+            eoc_i32_a = eoc.to(torch.int32).contiguous()
+            if cache is not None:
+                cache["eoc_i32"] = eoc_i32_a
+        nb_c_i32 = evp_c.get("itd_nb_c_i32")
+        if nb_c_i32 is None:
+            eoc_l = eoc.to(torch.long)
+            c_self = torch.arange(int(mesh.n_cells), device=dev, dtype=torch.long).unsqueeze(1)
+            nb_c_i32 = torch.where(c0[eoc_l] == c_self, c1[eoc_l], c0[eoc_l]).to(torch.int32).contiguous()
+            if cache is not None:
+                cache["itd_nb_c_i32"] = nb_c_i32
+        itd_ocn_idx = evp_c.get("itd_ocn_c_idx")
+        itd_n_ocn = int(evp_c.get("itd_n_ocn_c", -1))
+        if itd_ocn_idx is None or itd_n_ocn < 0:
+            itd_ocn_idx = torch.nonzero(is_ocn_f > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+            itd_n_ocn = int(itd_ocn_idx.numel())
+            if cache is not None:
+                cache["itd_ocn_c_idx"] = itd_ocn_idx
+                cache["itd_n_ocn_c"] = itd_n_ocn
+
+        def _tend_b(q: torch.Tensor) -> torch.Tensor:
+            return dispatch_seaice_itd_advect_tend_metal(
+                q_in=q,
+                is_ocn_f=is_ocn_f,
+                eoc_i32=eoc_i32_a,
+                nb_c_i32=nb_c_i32,
+                div_w=div_w,
+                u_ice_e=evp.u_ice_e,
+                diff_w=diff_w,
+                ocn_c_idx=itd_ocn_idx,
+                n_ocn_c=itd_n_ocn,
+            )
+    else:
+        u_pos = torch.clamp(evp.u_ice_e, min=0.0)
+        u_neg = torch.clamp(evp.u_ice_e, max=0.0)
+
+        def _tend_b(q: torch.Tensor) -> torch.Tensor:
+            f_q = (
+                u_pos.unsqueeze(0) * q[:, c0]
+                + u_neg.unsqueeze(0) * q[:, c1]
+                - (q[:, c1] - q[:, c0]) * diff_w.unsqueeze(0)
+            )
+            return -(f_q[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * is_ocn_f.unsqueeze(0)
 
     t0 = _tend_b(q_all)
     q_1 = torch.clamp(q_all + dt * t0, min=0.0) * is_ocn_f.unsqueeze(0)
