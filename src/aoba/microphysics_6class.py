@@ -64,9 +64,9 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
-    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.19 base at >=2 km CRM)."""
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.175 base at >=2 km CRM)."""
     f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    return 0.19 * f_gz
+    return 0.175 * f_gz
 
 
 def _smith_qcond_and_deriv(
