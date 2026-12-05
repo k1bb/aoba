@@ -29,7 +29,7 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 3
+AUTOTUNE_SCHEMA_VERSION: int = 4
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
@@ -37,6 +37,7 @@ _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "crm_microphysics_2m_col": 128,
     "microphysics_6class_col": 128,
     "crm_mynn_col": 128,
+    "crm_2d_fct_11": 128,
     "scvt_fct_thomas_prep": 128,
     "scvt_fct_cell_td": 128,
     "scvt_fct_bounds_ratios": 128,
@@ -450,7 +451,9 @@ def _probe_mynn(dev: torch.device) -> tuple[int, dict[str, Any]]:
     return int(info["meta"].get("gs", 128)), info
 
 
-def _probe_crm_2d_rk3_and_fct(dev: torch.device, hw_device_mem_gb: float = 16.0) -> tuple[dict[str, Any], dict[str, Any]]:
+def _probe_crm_2d_rk3_and_fct(
+    dev: torch.device, hw_device_mem_gb: float = 16.0
+) -> tuple[dict[str, Any], dict[str, int], dict[str, Any]]:
     from aoba import constants as C
     from aoba.kernels import run_crm_rk3_hevi_metal
     from aoba.kernels_extra import run_crm_fct_multi_metal, run_crm_fct_quad_metal
@@ -458,13 +461,22 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device, hw_device_mem_gb: float = 16.0)
 
     lib = _get_gpu_lib(dev)
     flags_out: dict[str, Any] = {}
+    bs_out: dict[str, int] = {}
     infos: dict[str, Any] = {}
     is_large_gpu = hw_device_mem_gb >= 24.0
     n_col_p, nx_p = (512, 32) if is_large_gpu else (256, 16)
 
     for nz_test, flag_key in ((48, "use_crm_rk3_smem_48"), (64, "use_crm_rk3_smem_64")):
-        shape = (nz_test, n_col_p, 1, nx_p)
-        w_shape = (nz_test + 1, n_col_p, 1, nx_p)
+        if nz_test == 48:
+            nz_rk3 = 46
+            n_col_rk3 = 640 if hw_device_mem_gb >= 16.0 else 256
+            nx_rk3 = 32
+        else:
+            nz_rk3 = nz_test
+            n_col_rk3 = n_col_p
+            nx_rk3 = nx_p
+        shape = (nz_rk3, n_col_rk3, 1, nx_rk3)
+        w_shape = (nz_rk3 + 1, n_col_rk3, 1, nx_rk3)
         rho = torch.ones(shape, device=dev)
         Thm = torch.full(shape, 300.0, device=dev)
         u = torch.ones(shape, device=dev) * 2.0
@@ -476,16 +488,17 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device, hw_device_mem_gb: float = 16.0)
         dv = torch.zeros(shape, device=dev)
         dw = torch.zeros(w_shape, device=dev)
         dThm = torch.zeros(shape, device=dev)
-        dz_c = torch.full((nz_test, n_col_p, 1, 1), 300.0, device=dev)
-        dz_w = torch.full((nz_test - 1, n_col_p, 1, 1), 300.0, device=dev)
-        spc = torch.zeros(nz_test, device=dev)
-        spw = torch.zeros(nz_test - 1, device=dev)
+        dz_c = torch.full((nz_rk3, n_col_rk3, 1, 1), 300.0, device=dev)
+        dz_w = torch.full((nz_rk3 - 1, n_col_rk3, 1, 1), 300.0, device=dev)
+        spc = torch.zeros(nz_rk3, device=dev)
+        spw = torch.zeros(nz_rk3 - 1, device=dev)
 
-        def _run_rk3(use_smem: bool, unthrottled: bool) -> tuple[torch.Tensor, ...]:
+        def _run_rk3(use_smem: bool, unthrottled: bool, l2cap: bool = False) -> tuple[torch.Tensor, ...]:
             fdict = {
                 "use_crm_rk3_smem_48": bool(use_smem) if nz_test <= 48 else False,
                 "use_crm_rk3_smem_64": bool(use_smem) if nz_test > 48 else False,
                 "crm_rk3_unthrottled_mps": bool(unthrottled),
+                "crm_rk3_l2_cap_cuda": bool(l2cap),
             }
             with override_autotune_config({"block_sizes": {}, "flags": fdict}):
                 out = run_crm_rk3_hevi_metal(
@@ -495,18 +508,29 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device, hw_device_mem_gb: float = 16.0)
                 )
             return out[:5]
 
-        cands = [
-            ("fused_unthrottled", lambda: _run_rk3(False, True), {"smem": False, "unthrottled": True}),
-            ("smem_variant", lambda: _run_rk3(True, True), {"smem": True, "unthrottled": True}),
-        ]
-        if dev.type == "mps":
-            cands.append(("fused_l2_throttled", lambda: _run_rk3(False, False), {"smem": False, "unthrottled": False}))
+        if dev.type == "cuda" and nz_test == 48:
+            cands = [
+                ("reg", lambda: _run_rk3(False, True, False), {"smem": False, "unthrottled": True, "l2cap": False}),
+                ("smem_full", lambda: _run_rk3(True, True, False), {"smem": True, "unthrottled": True, "l2cap": False}),
+                ("smem_l2cap", lambda: _run_rk3(True, True, True), {"smem": True, "unthrottled": True, "l2cap": True}),
+            ]
+            def_lbl = "smem_full"
+        else:
+            cands = [
+                ("fused_unthrottled", lambda: _run_rk3(False, True, False), {"smem": False, "unthrottled": True, "l2cap": False}),
+                ("smem_variant", lambda: _run_rk3(True, True, False), {"smem": True, "unthrottled": True, "l2cap": False}),
+            ]
+            if dev.type == "mps":
+                cands.append(("fused_l2_throttled", lambda: _run_rk3(False, False, False), {"smem": False, "unthrottled": False, "l2cap": False}))
+            def_lbl = "smem_variant" if dev.type == "cuda" else "fused_unthrottled"
 
         _, info = _bench_candidates(
-            f"crm_2d_rk3_nz{nz_test}", cands, lambda: _run_rk3(False, True), dev=dev, atol=1.0e-4, rtol=1.0e-5,
-            default_label=("smem_variant" if dev.type == "cuda" else "fused_unthrottled"),
+            f"crm_2d_rk3_nz{nz_test}", cands, lambda: _run_rk3(False, True, False), dev=dev, atol=1.0e-4, rtol=1.0e-5,
+            default_label=def_lbl,
         )
         flags_out[flag_key] = bool(info["meta"].get("smem", False))
+        if nz_test == 48 and dev.type == "cuda":
+            flags_out["crm_rk3_l2_cap_cuda"] = bool(info["meta"].get("l2cap", False))
         if nz_test == 64 and dev.type == "mps":
             flags_out["crm_rk3_unthrottled_mps"] = bool(info["meta"].get("unthrottled", True))
         infos[f"crm_2d_rk3_nz{nz_test}"] = info
@@ -544,33 +568,48 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device, hw_device_mem_gb: float = 16.0)
     flags_out["use_crm_fct_smem"] = bool(f_info["meta"].get("smem", dev.type == "cuda"))
     infos["crm_2d_fct_quad"] = f_info
 
-    # Probe crm_2d_fct_simd_11_48 vs crm_2d_fct_simd_11_48_smem (11 tracers, 6-class MP)
-    qs11 = tuple(torch.rand(sh_f, device=dev) * 0.01 for _ in range(11))
+    # Probe crm_2d_fct_simd_11_48 across multi-warp group_size=(32,64,128,256) vs smem (11 tracers, 6-class MP)
+    nz_11 = 46
+    n_col_11 = 640 if hw_device_mem_gb >= 16.0 else 128
+    nx_11 = 32
+    sh_11 = (nz_11, n_col_11, 1, nx_11)
+    qs11 = tuple(torch.rand(sh_11, device=dev) * 0.01 for _ in range(11))
+    rho_11 = torch.ones(sh_11, device=dev)
+    fx_11 = torch.randn(sh_11, device=dev) * 2.0
+    fy_11 = torch.zeros(sh_11, device=dev)
+    fz_11 = torch.randn((nz_11 + 1, n_col_11, 1, nx_11), device=dev) * 0.3
+    fz_11[0].zero_()
+    fz_11[-1].zero_()
+    dz_11 = torch.full((nz_11, n_col_11, 1, 1), 300.0, device=dev)
 
-    def _run_fct11(use_smem: bool) -> tuple[torch.Tensor, ...]:
-        with override_autotune_config({"block_sizes": {}, "flags": {"use_crm_fct_11_smem": bool(use_smem)}}):
+    def _run_fct11(use_smem: bool, gs: int) -> tuple[torch.Tensor, ...]:
+        with override_autotune_config({"block_sizes": {"crm_2d_fct_11": int(gs)}, "flags": {"use_crm_fct_11_smem": bool(use_smem)}}):
             return run_crm_fct_multi_metal(
-                lib, qs11, rho_f, rho_f, fx_f, fy_f, fz_f, 4000.0, 4000.0, dz_f, 20.0,
+                lib, qs11, rho_11, rho_11, fx_11, fy_11, fz_11, 4000.0, 4000.0, dz_11, 20.0,
             )
 
     _, f11_info = _bench_candidates(
         "crm_2d_fct_11",
         [
-            ("reg_simd", lambda: _run_fct11(False), {"smem": False}),
-            ("smem_simd", lambda: _run_fct11(True), {"smem": True}),
+            ("reg_gs32", lambda: _run_fct11(False, 32), {"smem": False, "gs": 32}),
+            ("reg_gs64", lambda: _run_fct11(False, 64), {"smem": False, "gs": 64}),
+            ("reg_gs128", lambda: _run_fct11(False, 128), {"smem": False, "gs": 128}),
+            ("reg_gs256", lambda: _run_fct11(False, 256), {"smem": False, "gs": 256}),
+            ("smem_gs32", lambda: _run_fct11(True, 32), {"smem": True, "gs": 32}),
         ],
-        lambda: _run_fct11(False),
+        lambda: _run_fct11(False, 32),
         dev=dev,
         atol=1.0e-5,
         rtol=1.0e-5,
         warmup=2,
         iters=5,
-        max_probe_s=2.0,
-        default_label="reg_simd",
+        max_probe_s=3.0,
+        default_label="reg_gs128",
     )
     flags_out["use_crm_fct_11_smem"] = bool(f11_info["meta"].get("smem", False))
+    bs_out["crm_2d_fct_11"] = int(f11_info["meta"].get("gs", 128))
     infos["crm_2d_fct_11"] = f11_info
-    return flags_out, infos
+    return flags_out, bs_out, infos
 
 
 def _probe_ogcm_dynamics(dev: torch.device) -> tuple[dict[str, int], dict[str, Any]]:
@@ -924,6 +963,72 @@ def _probe_kahan_add(dev: torch.device) -> tuple[int, dict[str, Any]]:
     return int(info["meta"].get("gs", 256)), info
 
 
+def _probe_cuda_streams(dev: torch.device, hw_device_mem_gb: float = 16.0) -> tuple[bool, dict[str, Any]]:
+    """Measure whether concurrent CUDA stream overlap outperforms sequential HBM execution."""
+    if dev.type != "cuda" or not torch.cuda.is_available():
+        return False, {"selected": "disabled", "reason": "non_cuda"}
+
+    aux = torch.cuda.Stream(device=dev)
+    n_c = 40962 if hw_device_mem_gb >= 16.0 else 10242
+    n_e = 163842 if hw_device_mem_gb >= 16.0 else 40962
+    a0 = torch.randn((64, n_c), device=dev, dtype=torch.float32)
+    a1 = torch.randn((64, n_c), device=dev, dtype=torch.float32)
+    out_a = torch.empty_like(a0)
+    b0 = torch.randn((64, n_e), device=dev, dtype=torch.float32)
+    b1 = torch.randn((64, n_e), device=dev, dtype=torch.float32)
+    out_b = torch.empty_like(b0)
+    default_s = torch.cuda.current_stream(dev)
+
+    def _run_seq() -> None:
+        for _ in range(4):
+            torch.mul(a0, a1, out=out_a)
+            out_a.add_(a0)
+            torch.mul(b0, b1, out=out_b)
+            out_b.add_(b0)
+
+    def _run_conc() -> None:
+        aux.wait_stream(default_s)
+        for _ in range(4):
+            torch.mul(b0, b1, out=out_b)
+            out_b.add_(b0)
+        with torch.cuda.stream(aux):
+            for _ in range(4):
+                torch.mul(a0, a1, out=out_a)
+                out_a.add_(a0)
+        default_s.wait_stream(aux)
+
+    for _ in range(3):
+        _run_seq()
+        _run_conc()
+    torch.cuda.synchronize(dev)
+
+    t_seq_ms: list[float] = []
+    t_conc_ms: list[float] = []
+    for _ in range(10):
+        e0 = torch.cuda.Event(enable_timing=True)
+        e1 = torch.cuda.Event(enable_timing=True)
+        e0.record()
+        _run_seq()
+        e1.record()
+        e1.synchronize()
+        t_seq_ms.append(float(e0.elapsed_time(e1)))
+
+        e0.record()
+        _run_conc()
+        e1.record()
+        e1.synchronize()
+        t_conc_ms.append(float(e0.elapsed_time(e1)))
+
+    med_seq = sorted(t_seq_ms)[len(t_seq_ms) // 2]
+    med_conc = sorted(t_conc_ms)[len(t_conc_ms) // 2]
+    enable = bool(med_conc < 0.98 * med_seq)
+    return enable, {
+        "selected": "enabled" if enable else "disabled",
+        "seq_ms": round(med_seq, 4),
+        "conc_ms": round(med_conc, 4),
+    }
+
+
 def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dict[str, Any], dict[str, Any]]:
     """Benchmark representative OSSP residual Linear+LayerNorm+SiLU MLP inference in fp32 / bf16 with parity check.
 
@@ -972,17 +1077,18 @@ def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dic
         default_label=("bf16" if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else "fp32"),
     )
     selected_amp = str(amp_info["meta"].get("amp", "fp32"))
+    use_streams, stream_info = _probe_cuda_streams(dev, hw_device_mem_gb)
     # Keep chunk memory fraction conservative on <= 16 GB laptops, slightly higher on >= 32 GB GPUs
     chunk_mem_frac = 0.50 if hw_device_mem_gb >= 32.0 else 0.45
     flags_out: dict[str, Any] = {
         "ossp_amp_dtype": selected_amp,
         "allow_tf32": bool(dev.type == "cuda"),
         "enable_cuda_graph": bool(dev.type == "cuda"),
-        "enable_cuda_streams": bool(dev.type == "cuda"),
+        "enable_cuda_streams": bool(use_streams),
         "enable_torch_compile": bool(dev.type == "cuda"),
         "chunk_mem_frac": chunk_mem_frac,
     }
-    return flags_out, {"ossp_amp_dtype": amp_info}
+    return flags_out, {"ossp_amp_dtype": amp_info, "cuda_streams": stream_info}
 
 
 def run_autotune(
@@ -1016,10 +1122,11 @@ def run_autotune(
         "ossp_amp_dtype": "bf16" if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else "fp32",
         "allow_tf32": bool(dev.type == "cuda"),
         "enable_cuda_graph": bool(dev.type == "cuda"),
-        "enable_cuda_streams": bool(dev.type == "cuda"),
+        "enable_cuda_streams": False,
         "enable_torch_compile": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_48": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_64": bool(dev.type == "cuda"),
+        "crm_rk3_l2_cap_cuda": False,
         "use_crm_fct_smem": bool(dev.type == "cuda"),
         "use_crm_fct_11_smem": False,
         "crm_rk3_unthrottled_mps": True,
@@ -1037,22 +1144,30 @@ def run_autotune(
                 ("crm_microphysics_2m_col", lambda: ("bs", "crm_microphysics_2m_col", _probe_microphysics_2m(dev))),
                 ("microphysics_6class_col", lambda: ("bs", "microphysics_6class_col", _probe_microphysics_6c(dev))),
                 ("crm_mynn_col", lambda: ("bs", "crm_mynn_col", _probe_mynn(dev))),
-                ("crm_2d_rk3_and_fct", lambda: ("flags", None, _probe_crm_2d_rk3_and_fct(dev, hw.device_mem_gb))),
+                ("crm_2d_rk3_and_fct", lambda: ("flags_and_bs", None, _probe_crm_2d_rk3_and_fct(dev, hw.device_mem_gb))),
                 ("scvt_dynamics", lambda: ("bs_dict", None, _probe_scvt_dynamics(dev))),
                 ("ogcm_dynamics", lambda: ("bs_dict", None, _probe_ogcm_dynamics(dev))),
                 ("ocean_wave_and_seaice", lambda: ("bs_dict", None, _probe_ocean_wave_and_seaice(dev))),
                 ("kahan_add_elem", lambda: ("bs", "kahan_add_elem", _probe_kahan_add(dev))),
             ):
                 try:
-                    kind, bkey, (val, pinfo) = probe_fn()
+                    kind, bkey, res = probe_fn()
                     if kind == "bs" and bkey is not None:
+                        val, pinfo = res
                         block_sizes[bkey] = int(val)
                         probes[bkey] = pinfo
                     elif kind == "bs_dict":
+                        val, pinfo = res
                         block_sizes.update(val)
                         probes.update(pinfo)
                     elif kind == "flags":
+                        val, pinfo = res
                         flags.update(val)
+                        probes.update(pinfo)
+                    elif kind == "flags_and_bs":
+                        f_val, bs_val, pinfo = res
+                        flags.update(f_val)
+                        block_sizes.update(bs_val)
                         probes.update(pinfo)
                 except Exception as exc:
                     probes[f"{pname}_error"] = f"{type(exc).__name__}: {exc}"

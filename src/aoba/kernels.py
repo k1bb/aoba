@@ -1596,11 +1596,17 @@ def dispatch_scvt_storm_smag_metal(
     cs_scalar: float,
     cs_div: float,
     k_cap: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    n_sub: int = 1,
+    extra_scalars: list[torch.Tensor] | None = None,
+) -> (
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+    | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]
+):
     lib = _get_gpu_lib(u_edge.device)
     assert lib is not None
     return run_scvt_storm_smag_metal(
         lib, mesh, rho_d, dz_c, q_n, theta_m, u_edge, w, dt, cs_scalar, cs_div, k_cap,
+        n_sub=n_sub, extra_scalars=extra_scalars,
     )
 
 
@@ -2354,14 +2360,18 @@ def run_crm_rk3_hevi_metal(
             c_tg32 = 32 // nx
             n_tg32 = (n_col + c_tg32 - 1) // c_tg32
             if dev.type == "cuda":
-                # Launch all warps in a single full-GPU wave on A100/H100 (e.g. 641 warps across 108 SMs
-                # = 5.9 warps/SM -> 1.9x faster than 2 serial waves!)
-                n_workers = min(n_tg32, 1024)
+                if bool(get_tuned_flag("crm_rk3_l2_cap_cuda", False, dev)):
+                    max_w_cuda = max(128, int(32_000_000 // max(nz * 128 * 16, 1)))
+                    n_workers = min(n_tg32, max_w_cuda)
+                else:
+                    # Launch all warps in a single full-GPU wave on A100/H100 (e.g. 641 warps across 108 SMs
+                    # = 5.9 warps/SM -> 1.9x faster than 2 serial waves!)
+                    n_workers = min(n_tg32, 1024)
             else:
                 if bool(get_tuned_flag("crm_rk3_unthrottled_mps", True, dev)):
-                    max_w_mps = max(512, int(256_000_000 // max(nz * 160 * 16, 1)))
+                    max_w_mps = max(512, int(256_000_000 // max(nz * 128 * 16, 1)))
                 else:
-                    max_w_mps = max(64, int(20_000_000 // max(nz * 160 * 16, 1)))
+                    max_w_mps = max(64, int(20_000_000 // max(nz * 128 * 16, 1)))
                 n_workers = min(n_tg32, max_w_mps)
             # Snap n_workers to a balanced wave divisor when n_tg32 > n_workers (e.g. 640 -> 320 or 214)
             if n_tg32 > n_workers:
@@ -2371,9 +2381,9 @@ def run_crm_rk3_hevi_metal(
             if (
                 "stage_buf_bc32" not in ws
                 or ws["stage_buf_bc32"].shape[0] != n_workers
-                or ws["stage_buf_bc32"].shape[2] != 5
+                or ws["stage_buf_bc32"].shape[2] != 4
             ):
-                ws["stage_buf_bc32"] = torch.empty((n_workers, nz, 5, 32, 4), device=dev, dtype=torch.float32)
+                ws["stage_buf_bc32"] = torch.empty((n_workers, nz, 4, 32, 4), device=dev, dtype=torch.float32)
             stage_buf = ws["stage_buf_bc32"]
             dz_ptr = dzc_c.data_ptr()
             if ws.get("inv_dz_ptr") != dz_ptr or ws.get("inv_dz_ver") != getattr(dzc_c, "_version", 0):

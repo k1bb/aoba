@@ -653,7 +653,7 @@ def can_use_cuda_stream_overlap(device: torch.device | torch.Tensor | str | int 
     try:
         from aoba.autotune import get_tuned_flag
 
-        if not bool(get_tuned_flag("enable_cuda_streams", True, device)):
+        if not bool(get_tuned_flag("enable_cuda_streams", False, device)):
             return False
     except Exception:
         pass

@@ -92,10 +92,10 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
     from aoba import kernels_ac_grid, kernels_esm, kernels_extra, kernels_physics
 
     expected = [
-        ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 65),
-        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 47),
+        ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 69),
+        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 50),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 15),
-        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 26),
+        ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 27),
     ]
     spec_names_by_mod: dict[str, set[str]] = {}
     for name, src, count in expected:
@@ -103,6 +103,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
         assert "AOBA_GLOBAL" in cu_src, f"{name} missing CUDA globals"
         assert len(specs) == count, f"{name}: expected {count} kernels, got {len(specs)}"
         spec_names_by_mod[name] = {s.name for s in specs}
+    assert "scvt_storm_smag_ex_cell" in spec_names_by_mod["kernels_extra"]
     assert "ogcm_fct_prep_qp" in spec_names_by_mod["kernels_physics"]
     assert "ogcm_bc_build_vert_wet_cache" in spec_names_by_mod["kernels_ac_grid"]
     assert {

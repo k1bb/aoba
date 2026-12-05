@@ -330,6 +330,10 @@ def apply_scvt_storm_smagorinsky(
     if dx_min is None:
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
+    mode = getattr(state, "grid_mode", "c")
+    used_metal = _can_use_scvt_metal(state.u_edge)
+    n_sub = 1
+    dt_sub = float(dt)
     if sp_div_len_m > 0.0:
         dx_mean = getattr(mesh, "_dc_edge_mean_m", None)
         if dx_mean is None:
@@ -338,7 +342,7 @@ def apply_scvt_storm_smagorinsky(
         ell_div = float(sp_div_len_m)
         cs_dv_eff = math.hypot(cs_div, ell_div / max(dx_mean, 1.0))
         n_sub = max(1, min(6, int(math.ceil(0.7 * ell_div / max(0.75 * dx_min, 1.0)))))
-        if n_sub > 1:
+        if n_sub > 1 and (not used_metal or mode == "a"):
             dt_sub = float(dt) / float(n_sub)
             cur = extra_scalars
             for _ in range(n_sub):
@@ -348,19 +352,25 @@ def apply_scvt_storm_smagorinsky(
                 )
             return cur
         cs_div = cs_dv_eff
-    k_cap = 0.12 * (dx_min ** 2) / max(dt, 1.0)
-    mode = getattr(state, "grid_mode", "c")
+        dt_sub = float(dt) / float(n_sub)
+    k_cap = 0.12 * (dx_min ** 2) / max(dt_sub, 1.0)
     if mode == "a" and getattr(state, "u_xyz", None) is not None:
         from aoba.scvt_ac_grid import project_xyz_to_edges
 
         state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
-    used_metal = _can_use_scvt_metal(state.u_edge)
     if used_metal:
         u_old = state.u_edge
-        state.q_n, state.theta_m, u_new, state.w = dispatch_scvt_storm_smag_metal(
-            mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
-            dt, cs_scalar, cs_div, k_cap,
-        )
+        if extra_scalars:
+            state.q_n, state.theta_m, u_new, state.w, ex_out = dispatch_scvt_storm_smag_metal(
+                mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
+                dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub, extra_scalars=extra_scalars,
+            )
+        else:
+            state.q_n, state.theta_m, u_new, state.w = dispatch_scvt_storm_smag_metal(
+                mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
+                dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub,
+            )
+            ex_out = None if extra_scalars is None else []
         state.u_edge = u_new
         if getattr(state, "u_xyz", None) is not None and mode in ("a", "ac"):
             from aoba.scvt_ac_grid import project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
@@ -368,8 +378,7 @@ def apply_scvt_storm_smagorinsky(
             state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, u_new - u_old))
             if mode == "a":
                 state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
-        if not extra_scalars:
-            return None if extra_scalars is None else []
+        return ex_out
 
     c0 = mesh.cells_on_edge[:, 0]
     c1 = mesh.cells_on_edge[:, 1]

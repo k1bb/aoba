@@ -436,3 +436,113 @@ def test_real_cuda_backend_when_available() -> None:
     assert abs(d_gpu.global_mean_t_sfc_k - d_cpu.global_mean_t_sfc_k) < 1e-2
     assert abs(d_gpu.global_mean_olr_wm2 - d_cpu.global_mean_olr_wm2) < 0.2
     assert abs(d_gpu.global_mean_asr_wm2 - d_cpu.global_mean_asr_wm2) < 0.2
+
+
+def test_crm_fct11_rk3_and_scvt_smag_gpu_parity() -> None:
+    """Verify GPU parity for multi-warp FCT11, compressed RK3-HEVI, and fused SCVT Smagorinsky."""
+    from aoba.autotune import override_autotune_config
+    from aoba.kernels import (
+        dispatch_crm_fct_advect_metal,
+        dispatch_crm_fct_multi_metal,
+        run_crm_rk3_hevi_metal,
+    )
+    from aoba.scvt_dynamics import GlobalAtmosState, apply_scvt_storm_smagorinsky
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    if torch.cuda.is_available():
+        dev = torch.device("cuda")
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        dev = torch.device("mps")
+    else:
+        pytest.skip("No GPU backend (CUDA or MPS) available")
+
+    torch.manual_seed(7)
+
+    # 1. CRM FCT11 (nz=1,46,60 x group_size=32,64,128,256) vs batched FCT
+    for nz_t in (1, 46, 60):
+        n_col, ny, nx = 64, 1, 32
+        dz_c = torch.full((nz_t, n_col), 400.0, device=dev, dtype=torch.float32)
+        rho0 = 0.8 + 0.2 * torch.rand((nz_t, n_col, ny, nx), device=dev)
+        rho1 = rho0 + 0.01 * torch.randn_like(rho0)
+        fx = 0.4 * torch.randn_like(rho0)
+        fy = torch.zeros_like(rho0)
+        fz = torch.zeros((nz_t + 1, n_col, ny, nx), device=dev)
+        if nz_t > 1:
+            fz[1:-1] = 0.05 * torch.randn((nz_t - 1, n_col, ny, nx), device=dev)
+        qs = tuple(1.0e-3 * torch.rand_like(rho0) for _ in range(11))
+        ref = dispatch_crm_fct_advect_metal(torch.stack(qs, dim=0), rho0, rho1, fx, fy, fz, 2000.0, 2000.0, dz_c, 18.0)
+        for gs in (32, 64, 128, 256):
+            with override_autotune_config({"block_sizes": {"crm_2d_fct_11": gs}, "flags": {"use_crm_fct_11_smem": False}}):
+                out = dispatch_crm_fct_multi_metal(qs, rho0, rho1, fx, fy, fz, 2000.0, 2000.0, dz_c, 18.0, clone_out=True)
+            diff = max((out[i] - ref[i]).abs().max().item() for i in range(11))
+            assert diff < 1.0e-5, f"FCT11 parity failed (nz={nz_t}, gs={gs}): diff={diff}"
+
+    # 2. CRM RK3-HEVI (smem_48 & smem_64 vs reg)
+    for nz_t, key in ((46, "use_crm_rk3_smem_48"), (60, "use_crm_rk3_smem_64")):
+        n_col, ny, nx = 64, 1, 32
+        dz_c = torch.full((nz_t, n_col), 450.0, device=dev)
+        dz_w = torch.full((nz_t - 1, n_col), 450.0, device=dev)
+        rho = 0.9 + 0.1 * torch.rand((nz_t, n_col, ny, nx), device=dev)
+        thm = 300.0 + 2.0 * torch.randn_like(rho)
+        u = 5.0 * torch.randn_like(rho)
+        v = 3.0 * torch.randn_like(rho)
+        w = torch.zeros((nz_t + 1, n_col, ny, nx), device=dev)
+        w[1:-1] = 0.3 * torch.randn((nz_t - 1, n_col, ny, nx), device=dev)
+        qn = 1.0e-3 * torch.rand_like(rho)
+        qp = 1.0e-4 * torch.rand_like(rho)
+        du = 1.0e-3 * torch.randn_like(u)
+        dv = 1.0e-3 * torch.randn_like(v)
+        dw = 1.0e-3 * torch.randn_like(w)
+        d_thm = 1.0e-2 * torch.randn_like(thm)
+        spc = torch.zeros(nz_t, device=dev)
+        spw = torch.zeros(nz_t - 1, device=dev)
+        with override_autotune_config({"block_sizes": {}, "flags": {key: False}}):
+            ref_r = run_crm_rk3_hevi_metal(
+                18.0, 0.55, 5.0, 1.0e5, 287.058, 1.4, 9.81, 2000.0, 2000.0,
+                rho, thm, u, v, w, None, du, dv, dw, d_thm, dz_c, dz_w, spc, spw, None,
+                q_n=qn, q_p=qp, n_sub_grp=2, clone_out=True,
+            )
+        with override_autotune_config({"block_sizes": {}, "flags": {key: True}}):
+            sm_r = run_crm_rk3_hevi_metal(
+                18.0, 0.55, 5.0, 1.0e5, 287.058, 1.4, 9.81, 2000.0, 2000.0,
+                rho, thm, u, v, w, None, du, dv, dw, d_thm, dz_c, dz_w, spc, spw, None,
+                q_n=qn, q_p=qp, n_sub_grp=2, clone_out=True,
+            )
+        diff_r = max((a - b).abs().max().item() for a, b in zip(ref_r[:5], sm_r[:5]))
+        assert diff_r < 1.0e-4, f"RK3-HEVI parity failed (nz={nz_t}): diff={diff_r}"
+
+    # 3. SCVT Storm Smagorinsky (mode='ac', n_sub=4, extra_scalars=[q_c, q_i, q_p]) vs CPU reference
+    mesh_gpu = build_scvt_mesh(glevel=3, device=dev)
+    mesh_cpu = build_scvt_mesh(glevel=3, device="cpu")
+    nz_s, nc, ne = 32, int(mesh_gpu.n_cells), int(mesh_gpu.n_edges)
+    z2_c = torch.zeros((nz_s, nc))
+    st_cpu = GlobalAtmosState(
+        rho_d=0.5 + 0.5 * torch.rand((nz_s, nc)),
+        theta_m=280.0 + 30.0 * torch.rand((nz_s, nc)),
+        q_n=1.0e-2 * torch.rand((nz_s, nc)),
+        q_p=z2_c.clone(), q_v=z2_c.clone(), q_c=z2_c.clone(), q_i=z2_c.clone(),
+        u_edge=10.0 * torch.randn((nz_s, ne)),
+        w=0.5 * torch.randn((nz_s + 1, nc)),
+        z_w=torch.zeros((nz_s + 1, nc)),
+        z_c=z2_c.clone(),
+        dz_c=torch.full((nz_s, nc), 500.0),
+        u_xyz=10.0 * torch.randn((3, nz_s, nc)),
+        grid_mode="ac",
+    )
+    ex_cpu = [1.0e-3 * torch.rand((nz_s, nc)) for _ in range(3)]
+    st_gpu = GlobalAtmosState(
+        rho_d=st_cpu.rho_d.to(dev), theta_m=st_cpu.theta_m.to(dev), q_n=st_cpu.q_n.to(dev),
+        q_p=st_cpu.q_p.to(dev), q_v=st_cpu.q_v.to(dev), q_c=st_cpu.q_c.to(dev), q_i=st_cpu.q_i.to(dev),
+        u_edge=st_cpu.u_edge.to(dev), w=st_cpu.w.to(dev), z_w=st_cpu.z_w.to(dev), z_c=st_cpu.z_c.to(dev),
+        dz_c=st_cpu.dz_c.to(dev), u_xyz=st_cpu.u_xyz.to(dev), grid_mode="ac",
+    )
+    ex_gpu = [t.to(dev) for t in ex_cpu]
+    out_cpu = apply_scvt_storm_smagorinsky(st_cpu, mesh_cpu, 720.0, extra_scalars=ex_cpu, sp_div_len_m=800000.0)
+    out_gpu = apply_scvt_storm_smagorinsky(st_gpu, mesh_gpu, 720.0, extra_scalars=ex_gpu, sp_div_len_m=800000.0)
+    assert out_cpu is not None and out_gpu is not None
+    assert (st_gpu.q_n.cpu() - st_cpu.q_n).abs().max().item() < 1.0e-4
+    assert (st_gpu.theta_m.cpu() - st_cpu.theta_m).abs().max().item() < 1.0e-4
+    assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 1.0e-4
+    assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4
+    assert (st_gpu.u_xyz.cpu() - st_cpu.u_xyz).abs().max().item() < 1.0e-4
+    assert max((g.cpu() - c).abs().max().item() for g, c in zip(out_gpu, out_cpu)) < 1.0e-4
