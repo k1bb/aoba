@@ -1127,7 +1127,7 @@ def step_ocean_bgc_flexpft(
             _vram_gb = float(torch.cuda.get_device_properties(dev).total_memory) / 1.0e9
             if _nzo_nc <= 3_500_000 and _vram_gb >= 35.0:
                 bgc_batch = nt
-            elif _vram_gb >= 35.0:
+            elif _vram_gb >= 70.0:
                 bgc_batch = nt
             elif _vram_gb >= 20.0 or _nzo_nc <= 3_500_000:
                 bgc_batch = min(nt, 5)
