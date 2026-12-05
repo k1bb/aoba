@@ -585,6 +585,89 @@ def run_cuda_graph_cached(
         return [t.clone() for t in static_out] if clone_outputs else list(static_out)
 
 
+def run_cuda_graph_inplace_state(
+    key: tuple,
+    state_tensors: list[torch.Tensor],
+    forcing_tensors: list[torch.Tensor],
+    body_fn,
+    *,
+    warmup_calls: int = 2,
+    pool_tag: str = "default",
+) -> None:
+    """Execute `body_fn(state_tensors, forcing_tensors)` via a zero-copy persistent-state CUDA Graph.
+
+    Persistent `state_tensors` are bound directly at their live GPU addresses during graph capture so
+    replay copies only small dynamic `forcing_tensors` and performs zero outer DtoD copies on the
+    persistent state arrays. Automatically invalidates and re-captures safely if any state buffer
+    address changes (e.g., restart reload or grid remap).
+    """
+    if any(t.requires_grad for t in state_tensors) or any(t.requires_grad for t in forcing_tensors):
+        body_fn(state_tensors, forcing_tensors)
+        return
+    dev_idx = resolve_device_index(state_tensors[0].device if state_tensors else None)
+    scoped_key = ("inplace",) + (dev_idx,) + key
+    slot = _cg_cache_get(scoped_key)
+    if slot is not None and slot.get("failed", False):
+        body_fn(state_tensors, forcing_tensors)
+        return
+
+    cur_ptrs = tuple(int(t.data_ptr()) for t in state_tensors)
+    if slot is not None and slot.get("graph") is not None and slot.get("captured_ptrs") != cur_ptrs:
+        slot["graph"] = None
+        slot["captured_ptrs"] = None
+        slot["static_forcing"] = None
+        slot["seen"] = 0
+
+    if slot is None:
+        slot = {"seen": 0, "graph": None, "failed": False, "dev_idx": dev_idx, "captured_ptrs": None, "static_forcing": None}
+        _cg_cache_put(scoped_key, slot)
+
+    if slot["graph"] is None:
+        seen = int(slot["seen"])
+        if seen < warmup_calls:
+            slot["seen"] = seen + 1
+            with torch.cuda.device(dev_idx), torch.no_grad():
+                body_fn(state_tensors, forcing_tensors)
+            return
+        try:
+            with torch.cuda.device(dev_idx), torch.no_grad():
+                pool_key = (dev_idx, str(pool_tag))
+                pool = _CUDA_GRAPH_POOL_BY_DEV.get(pool_key)
+                if pool is None:
+                    pool = torch.cuda.graphs.graph_pool_handle()
+                    _CUDA_GRAPH_POOL_BY_DEV[pool_key] = pool
+                static_forcing = [t.detach().clone() for t in forcing_tensors]
+                tmp_state = [t.detach().clone() for t in state_tensors]
+                tmp_forcing = [t.detach().clone() for t in static_forcing]
+                torch.cuda.synchronize(dev_idx)
+                cap_stream = torch.cuda.Stream(device=dev_idx)
+                cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
+                with torch.cuda.stream(cap_stream):
+                    body_fn(tmp_state, tmp_forcing)
+                    del tmp_state, tmp_forcing
+                    g = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(g, pool=pool):
+                        body_fn(state_tensors, static_forcing)
+                torch.cuda.current_stream(device=dev_idx).wait_stream(cap_stream)
+                slot["graph"] = g
+                slot["captured_ptrs"] = cur_ptrs
+                slot["static_forcing"] = static_forcing
+                g.replay()
+                return
+        except Exception as exc:
+            print(f"[AOBA CUDA Graph] Inplace capture fallback for {key[0]}: {type(exc).__name__}: {exc}", flush=True)
+            slot["failed"] = True
+            body_fn(state_tensors, forcing_tensors)
+            return
+
+    static_forcing = slot["static_forcing"]
+    with torch.cuda.device(dev_idx), torch.no_grad():
+        for dst, src in zip(static_forcing, forcing_tensors):
+            if dst.data_ptr() != src.data_ptr():
+                dst.copy_(src)
+        slot["graph"].replay()
+
+
 def run_cuda_graph_train_step(
     key: tuple,
     live_inputs: list[torch.Tensor],
