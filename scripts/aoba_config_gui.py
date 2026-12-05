@@ -1521,6 +1521,13 @@ class RunManager:
             self.proc_log_path = str(log_path)
             self.proc_toml_path = str(run_toml)
             self.last_watch_dir = str(out_dir)
+            print(
+                f"[AOBA Studio] Started run (PID {self.proc.pid})\n"
+                f"  Output dir : {out_dir.resolve()}\n"
+                f"  Config TOML: {run_toml.resolve()}\n"
+                f"  Log file   : {log_path.resolve()}",
+                flush=True,
+            )
             return {
                 "ok": True,
                 "pid": self.proc.pid,
@@ -1542,6 +1549,7 @@ class RunManager:
                 self.proc.kill()
                 self.proc.wait(timeout=2.0)
             self._meta_cache.clear()
+            print(f"[AOBA Studio] Stopped run (PID {pid})", flush=True)
             return {"ok": True, "pid": pid}
 
     def build_monitor_payload(
@@ -8521,6 +8529,13 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                             rm.proc_log_path = str(log_path)
                             rm.proc_toml_path = str(pi_toml)
                             rm.last_watch_dir = str(pi_dir)
+                            print(
+                                f"[AOBA Studio] Started chained run (PID {rm.proc.pid})\n"
+                                f"  piControl dir : {pi_dir.resolve()}\n"
+                                f"  Historical dir: {hist_dir.resolve()}\n"
+                                f"  Log file      : {log_path.resolve()}",
+                                flush=True,
+                            )
                             res = {"ok": True, "pid": rm.proc.pid, "out_dir": str(pi_dir), "chained_historical": True}
             else:
                 stamp = time.strftime("%Y%m%d_%H%M%S")

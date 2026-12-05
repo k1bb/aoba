@@ -2542,6 +2542,77 @@ def _build_monthly_mean_xarray(
     )
 
 
+def _format_ossp_ml_status(
+    model: AOBAState,
+    last_shadow_metrics: dict[str, float] | None = None,
+    *,
+    compact: bool = False,
+) -> str:
+    """Format zero-sync CPU-scalar OSSP ML training & rollout status for live/daily `run.log` lines."""
+    sm = last_shadow_metrics or {}
+    cd = getattr(model, "crm_distill", None)
+    rd = getattr(model, "rad_distill", None)
+    ld = getattr(model, "lightning_distill", None)
+    parts: list[str] = []
+
+    if cd is not None:
+        steps = int(getattr(cd, "steps_seen", 0))
+        wup = int(getattr(cd, "warmup_steps", 1))
+        tf = float(getattr(cd, "teacher_frac_last", 1.0))
+        grad = int(getattr(cd, "grad_updates", 0))
+        lr = float(getattr(cd, "_last_lr", 0.0))
+        dth = float(sm.get("atm_rmse_thm_k", getattr(cd, "ema_val_rmse_thm", float("nan"))))
+        unc = float(sm.get("atm_unc_mean", float("nan")))
+        if compact:
+            st = f"ON({100.0 * tf:.1f}%)" if (steps >= wup and tf < 0.99) else f"WUP({steps}/{wup})"
+            parts.append(f"CRM:{st}")
+        else:
+            mode = "WARMUP" if steps < wup else ("ACTIVE" if tf < 0.99 else "FULL-CRM")
+            unc_s = f", unc={unc:.3f}" if math.isfinite(unc) else ""
+            parts.append(f"CRM={mode}(tf={100.0 * tf:.1f}%, grad={grad}, lr={lr:.1e}, dTh={dth:.3f}K{unc_s})")
+
+    if rd is not None:
+        steps = int(getattr(rd, "steps_seen", 0))
+        wup = int(getattr(rd, "warmup_steps", 1))
+        tf = float(getattr(rd, "teacher_frac_last", 1.0))
+        grad = int(getattr(rd, "grad_updates", 0))
+        lr = float(getattr(rd, "_last_lr", 0.0))
+        olr = float(sm.get("rad_rmse_olr_wm2", getattr(rd, "ema_val_rmse_olr", float("nan"))))
+        asr = float(sm.get("rad_rmse_asr_wm2", getattr(rd, "ema_val_rmse_asr", float("nan"))))
+        unc = float(sm.get("rad_unc_mean", float("nan")))
+        if compact:
+            if tf < 0.99:
+                parts.append(f"Rad:ON({100.0 * tf:.1f}%)")
+            elif steps < wup:
+                parts.append(f"Rad:WUP({steps}/{wup})")
+            else:
+                parts.append(f"Rad:CONV(OLR={olr:.1f}/ASR={asr:.1f})")
+        else:
+            mode = "ACTIVE" if tf < 0.99 else ("WARMUP" if steps < wup else "CONVERGING")
+            unc_s = f", unc={unc:.3f}" if math.isfinite(unc) else ""
+            parts.append(
+                f"Rad={mode}(tf={100.0 * tf:.1f}%, grad={grad}, lr={lr:.1e}, "
+                f"OLR={olr:.1f}, ASR={asr:.1f}{unc_s})"
+            )
+
+    if ld is not None:
+        steps = int(getattr(ld, "steps_seen", 0))
+        wup = int(getattr(ld, "warmup_steps", 1))
+        tf = float(getattr(ld, "teacher_frac_last", 1.0))
+        grad = int(getattr(ld, "grad_updates", 0))
+        corr = float(getattr(ld, "ema_val_corr", float("nan")))
+        if compact:
+            parts.append("Lgt:ON" if (steps >= wup and tf < 0.99) else "Lgt:WUP")
+        else:
+            mode = "ACTIVE" if (steps >= wup and tf < 0.99) else "WARMUP"
+            corr_s = f", r={corr:.2f}" if math.isfinite(corr) else ""
+            parts.append(f"Lgt={mode}(tf={100.0 * tf:.1f}%, grad={grad}{corr_s})")
+
+    if not parts:
+        return ""
+    return f" | ML[{' '.join(parts)}]" if compact else f"  [OSSP ML] {' | '.join(parts)}"
+
+
 def _build_zonal_bin_matrix(
     mesh: Any,
     n_lat: int = 36,
@@ -3324,6 +3395,8 @@ def main() -> None:
     out_root.mkdir(parents=True, exist_ok=True)
 
     gpu_kern = get_active_gpu_backend(dev)
+    cfg_banner = f" | Config: {Path(args.config).expanduser().resolve()}" if args.config else ""
+    print(f"[AOBA START] Output dir: {out_root.resolve()}{cfg_banner}", flush=True)
     print(
         f"Initializing AOBA Glevel-{cfg.glevel} ({cfg.crm_nx}x{cfg.crm_ny}, dx={cfg.crm_dx:.0f} m, "
         f"nz={cfg.nz}, dt={cfg.dt_host:.0f} s, CO2={cfg.co2_mode}:{cfg.co2_scenario if cfg.co2_mode == 'scenario' else cfg.co2_ppmv}) on {dev} "
@@ -3998,10 +4071,11 @@ def main() -> None:
                     inv_hr = 1.0 / float(hr_cnt)
                     t2_now = float(hr_t2_sum.mean().item()) * inv_hr
                     p_now = float(hr_precip_sum.mean().item()) * inv_hr
+                    ml_live = _format_ossp_ml_status(model, last_shadow_metrics, compact=True)
                     print(
                         f"[LIVE {diag.date_str} | Y{year:02d} D{day_now:6.2f} ({pct_yr:5.1f}%)] "
-                        f"step={step_in_yr}/{steps_per_year} | T2={t2_now:6.2f} K | P={p_now:4.2f} mm/d | "
-                        f"+{now_live_t - last_log_wall_t:4.1f}s",
+                        f"step={step_in_yr}/{steps_per_year} | T2={t2_now:6.2f} K | P={p_now:4.2f} mm/d"
+                        f"{ml_live} | +{now_live_t - last_log_wall_t:4.1f}s",
                         flush=True,
                     )
                     last_log_wall_t = now_live_t
@@ -4288,6 +4362,9 @@ def main() -> None:
                         f"Ice={day_accum['ice'] * inv_d:5.2f} Mkm2 | {wall_day:5.1f} s/d",
                         flush=True,
                     )
+                    ml_daily = _format_ossp_ml_status(model, last_shadow_metrics, compact=False)
+                    if ml_daily:
+                        print(ml_daily, flush=True)
                     last_log_wall_t = now_day_t
                 if is_summary_10d:
                     if last_shadow_metrics:
