@@ -3365,6 +3365,8 @@ _N_RAD_PROF_IN = 9    # (temp, ln_p, qv, qc_eff, qi_eff, dm_dry, o3, q_dust, tau
 _N_RAD_SCAL_IN = 16   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot, cfc12, inv_mu, log_cwp_slant)
 _N_RAD_SCAL_OUT = 7   # (tau_1d, sw1_dif_f, tau_2d, sw2_dif_f, sw_atm_f, lw_dn_raw, olr_raw)
 RAD_FEATURE_VERSION: int = 2
+RAD_READY_RMSE_OLR: float = 10.0
+RAD_READY_RMSE_ASR: float = 15.0
 
 
 def extract_rad_distill_features(
@@ -3871,8 +3873,8 @@ def select_rad_teacher_indices(
     """
     rad_ready = (
         state.steps_seen >= state.warmup_steps
-        and state.ema_val_rmse_asr < 14.0
-        and state.ema_val_rmse_olr < 8.0
+        and state.ema_val_rmse_asr < RAD_READY_RMSE_ASR
+        and state.ema_val_rmse_olr < RAD_READY_RMSE_OLR
     )
     if not rad_ready and not allow_sparse_warmup:
         return None
@@ -4019,13 +4021,13 @@ def train_rad_student_online(
     eff_batch = int(batch_size)
     is_rad_ready = (
         state.steps_seen >= state.warmup_steps
-        and state.ema_val_rmse_olr < 8.0
-        and state.ema_val_rmse_asr < 14.0
+        and state.ema_val_rmse_olr < RAD_READY_RMSE_OLR
+        and state.ema_val_rmse_asr < RAD_READY_RMSE_ASR
     )
     is_rad_steady = (
         state.steps_seen >= max(state.warmup_steps + 40, 40)
-        and state.ema_val_rmse_olr < 8.0
-        and state.ema_val_rmse_asr < 14.0
+        and state.ema_val_rmse_olr < RAD_READY_RMSE_OLR
+        and state.ema_val_rmse_asr < RAD_READY_RMSE_ASR
     )
     high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
 
@@ -4129,7 +4131,14 @@ def train_rad_student_online(
         or (state.steps_seen % sync_every == 0)
     )
     if last_loss is not None and need_rmse_sync:
-        lv, ro, ra = torch.stack([last_loss.detach(), last_olr.detach(), last_asr.detach()]).cpu().tolist()
+        use_shadow_eval = (
+            state.shadow_metrics_gpu is not None
+            and int(state.shadow_metrics_gpu.numel()) >= 3
+            and state.steps_seen >= state.warmup_steps
+        )
+        ro_src = state.shadow_metrics_gpu[0].detach() if use_shadow_eval else last_olr.detach()
+        ra_src = state.shadow_metrics_gpu[2].detach() if use_shadow_eval else last_asr.detach()
+        lv, ro, ra = torch.stack([last_loss.detach(), ro_src, ra_src]).cpu().tolist()
         if math.isfinite(lv) and math.isfinite(ro) and math.isfinite(ra):
             uninit_sentinel = (state.ema_val_rmse_olr >= 98.0 and state.ema_val_rmse_asr >= 98.0)
             if uninit_sentinel:
@@ -4137,7 +4146,7 @@ def train_rad_student_online(
                 state.ema_val_rmse_olr = ro
                 state.ema_val_rmse_asr = ra
             else:
-                alpha = 0.5 if (state.steps_seen < state.warmup_steps or state.ema_val_rmse_olr >= 8.0 or state.ema_val_rmse_asr >= 14.0) else 0.2
+                alpha = 0.35 if not is_rad_ready else 0.2
                 state.ema_loss = (1.0 - alpha) * state.ema_loss + alpha * lv
                 state.ema_val_rmse_olr = (1.0 - alpha) * state.ema_val_rmse_olr + alpha * ro
                 state.ema_val_rmse_asr = (1.0 - alpha) * state.ema_val_rmse_asr + alpha * ra

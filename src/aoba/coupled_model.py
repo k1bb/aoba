@@ -2510,6 +2510,8 @@ def step_aoba_model(
             # 3p-b. Student cells at tile resolution `(ny_t, nx_t)`: RadSelfDistillNet or genuine tile ICA
             if use_rad_distill and model.rad_distill is not None:
                 from aoba.crm_self_distill import (
+                    RAD_READY_RMSE_ASR,
+                    RAD_READY_RMSE_OLR,
                     evaluate_rad_shadow_on_teachers,
                     extract_rad_distill_features,
                     pack_rad_teacher_context_and_targets,
@@ -2519,13 +2521,13 @@ def step_aoba_model(
 
                 _r_steady = (
                     model.rad_distill.steps_seen >= max(model.rad_distill.warmup_steps + 40, 40)
-                    and model.rad_distill.ema_val_rmse_olr < 8.0
-                    and model.rad_distill.ema_val_rmse_asr < 14.0
+                    and model.rad_distill.ema_val_rmse_olr < RAD_READY_RMSE_OLR
+                    and model.rad_distill.ema_val_rmse_asr < RAD_READY_RMSE_ASR
                 )
                 _r_ready = (
                     model.rad_distill.steps_seen >= model.rad_distill.warmup_steps
-                    and model.rad_distill.ema_val_rmse_olr < 8.0
-                    and model.rad_distill.ema_val_rmse_asr < 14.0
+                    and model.rad_distill.ema_val_rmse_olr < RAD_READY_RMSE_OLR
+                    and model.rad_distill.ema_val_rmse_asr < RAD_READY_RMSE_ASR
                 )
                 n_rgrad = 4 if not _r_ready else (1 if _r_steady else 2)
                 lm_t = (
@@ -2812,16 +2814,21 @@ def step_aoba_model(
                     tica_sw_inv_fn=tica_inv_t, allow_cuda_graph=allow_rad_cg,
                 )
             )
+            from aoba.crm_self_distill import (
+                RAD_READY_RMSE_ASR,
+                RAD_READY_RMSE_OLR,
+            )
+
             # Train radiation student online from stratified teacher subcolumns
             _r_steady_d = (
                 model.rad_distill.steps_seen >= max(model.rad_distill.warmup_steps + 40, 40)
-                and model.rad_distill.ema_val_rmse_olr < 8.0
-                and model.rad_distill.ema_val_rmse_asr < 14.0
+                and model.rad_distill.ema_val_rmse_olr < RAD_READY_RMSE_OLR
+                and model.rad_distill.ema_val_rmse_asr < RAD_READY_RMSE_ASR
             )
             _r_ready_d = (
                 model.rad_distill.steps_seen >= model.rad_distill.warmup_steps
-                and model.rad_distill.ema_val_rmse_olr < 8.0
-                and model.rad_distill.ema_val_rmse_asr < 14.0
+                and model.rad_distill.ema_val_rmse_olr < RAD_READY_RMSE_OLR
+                and model.rad_distill.ema_val_rmse_asr < RAD_READY_RMSE_ASR
             )
             n_rgrad_d = 4 if not _r_ready_d else (1 if _r_steady_d else 2)
             lm_d = (
