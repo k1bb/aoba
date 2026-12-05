@@ -104,7 +104,7 @@ KD_PRIME_PAR: float = 0.719        # Diffuse PAR attenuation coefficient k_d' [-
 RHO_CD_PAR: float = 0.036          # Diffuse canopy-top PAR reflectance rho_cd [-] (de Pury & Farquhar, 1997)
 
 # Prognostic EEO LAI constants (Cai et al., 2025, Eq. 12; Zhou et al., 2025, Eqs. 6, 10, 15-20)
-Z_FOLIAGE_COST: float = 3.60       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
+Z_FOLIAGE_COST: float = 3.85       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
 K_BEER_LAI: float = 0.50           # Canopy extinction coefficient k [-] (Cai et al., 2025; Zhou et al., 2025)
 SIGMA_ZHOU: float = 0.771          # Seasonal LAI-GPP shape factor sigma [-] (Zhou et al., 2025, Eq. 20)
 ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory) [-] (Mengoli et al., 2022; Zhou et al., 2025)
@@ -116,7 +116,7 @@ EVG_COST_RATIO_COLD: float = 0.55  # Additional frost-hardening LMA construction
 EVG_COLD_EFF_PENALTY: float = 0.08 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 25.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
-EVG_OFFSEASON_RESP25: float = 11.0 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
+EVG_OFFSEASON_RESP25: float = 13.5 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 226.15   # Deep supercooling winter frost-damage threshold (-47 degC) [K]
 EVG_FROST_COST: float = 8.0        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.0     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]

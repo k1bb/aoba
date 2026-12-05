@@ -20,7 +20,7 @@ from aoba.seaice_evp import step_seaice_evp_itd_voronoi
 def test_evp_itd_conservation_and_ridging() -> None:
     dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     cfg = AOBAConfig(
-        glevel=3, nz=18, dt_host=720.0, crm_nx=1, crm_ny=1,
+        glevel=3, ocean_glevel=3, nz=18, dt_host=720.0, crm_nx=1, crm_ny=1,
         ocean_mode="ogcm_3d", enable_seaice_evp_itd=True,
     )
     model = init_aoba_model(cfg, device=dev)
