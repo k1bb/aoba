@@ -3361,9 +3361,10 @@ def read_distill_shadow_metrics(
 # ---------------------------------------------------------------------------
 # 5. Paired Online Per-Subcolumn ICA Radiation Self-Distillation
 # ---------------------------------------------------------------------------
-_N_RAD_PROF_IN = 9    # (temp, ln_p, qv, qc, qi, dm_dry, o3, q_dust, tau_aero_sw)
+_N_RAD_PROF_IN = 9    # (temp, ln_p, qv, qc_eff, qi_eff, dm_dry, o3, q_dust, tau_aero_sw)
 _N_RAD_SCAL_IN = 16   # (mu0, s_inc, day_mask, alb_vd, alb_vf, alb_nd, alb_nf, emiss, t_sfc, co2, ch4, n2o, cwp_tot, cfc12, inv_mu, log_cwp_slant)
 _N_RAD_SCAL_OUT = 7   # (tau_1d, sw1_dif_f, tau_2d, sw2_dif_f, sw_atm_f, lw_dn_raw, olr_raw)
+RAD_FEATURE_VERSION: int = 2
 
 
 def extract_rad_distill_features(
@@ -3810,6 +3811,7 @@ class RadSelfDistillState:
     _last_lr: float = 2.0e-3
     ema_net: RadSelfDistillNet | None = None
     ema_decay: float = 0.92
+    feature_version: int = RAD_FEATURE_VERSION
 
 
 def init_rad_self_distill_state(
@@ -4015,31 +4017,46 @@ def train_rad_student_online(
     state.net.train()
     n_steps = max(int(n_grad_steps), 1)
     eff_batch = int(batch_size)
-    if state.steps_seen < state.warmup_steps or state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0:
-        n_steps = max(n_steps, 6)
-    elif state.steps_seen >= max(state.warmup_steps + 40, 40) and state.ema_val_rmse_olr < 8.0 and state.ema_val_rmse_asr < 14.0:
-        n_steps = min(n_steps, 1)
-        eff_batch = min(eff_batch, 256)
-    elif state.steps_seen >= state.warmup_steps + 20 and state.ema_val_rmse_olr < 10.0 and state.ema_val_rmse_asr < 16.0:
-        n_steps = min(n_steps, 2)
-
-    # Adaptive continual-learning LR: high during warmup/OOD shifts, 10x lower in steady state
     is_rad_steady = (
         state.steps_seen >= max(state.warmup_steps + 40, 40)
         and state.ema_val_rmse_olr < 8.0
         and state.ema_val_rmse_asr < 14.0
     )
-    if state.steps_seen < state.warmup_steps + 20 or state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0:
+    high_err = (state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0)
+
+    # Adaptive continual-learning schedule with step-count decay guard so persistent
+    # non-zero residual errors cannot trap the optimizer in warmup thrashing.
+    if state.steps_seen < state.warmup_steps:
+        n_steps = max(n_steps, 6)
         target_lr = state.base_lr
-    elif state.steps_seen < max(state.warmup_steps + 120, 120) or not is_rad_steady:
-        target_lr = 0.35 * state.base_lr
-    else:
+        fresh_target = eff_batch // 2
+        rad_ema_d = 0.0
+    elif state.steps_seen < max(state.warmup_steps + 40, 40):
+        if high_err:
+            n_steps = min(max(n_steps, 3), 4)
+            target_lr = 0.50 * state.base_lr
+            fresh_target = eff_batch // 2
+            rad_ema_d = 0.80
+        else:
+            n_steps = min(n_steps, 2)
+            target_lr = 0.35 * state.base_lr
+            fresh_target = max(eff_batch // 3, 1)
+            rad_ema_d = 0.85
+    elif is_rad_steady:
+        n_steps = min(n_steps, 1)
+        eff_batch = min(eff_batch, 256)
         target_lr = 0.10 * state.base_lr
+        fresh_target = max(eff_batch // 4, 1)
+        rad_ema_d = float(state.ema_decay)
+    else:
+        n_steps = 2
+        target_lr = 0.25 * state.base_lr
+        fresh_target = max(eff_batch // 3, 1)
+        rad_ema_d = 0.85
+
     state._last_lr = _set_optimizer_lr(state.optimizer, target_lr, state._last_lr)
 
     b_fresh = int(x_fresh.shape[0])
-    # Use 25% fresh / 75% replay in steady state so a single hour's teacher cohort cannot yank global radiation
-    fresh_target = max(eff_batch // 4, 1) if is_rad_steady else (eff_batch // 2)
     half_b = min(fresh_target, b_fresh)
     amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
 
@@ -4101,12 +4118,6 @@ def train_rad_student_online(
         last_loss, last_olr, last_asr = loss, r_olr, r_asr
 
     if last_loss is not None and state.ema_net is not None:
-        if state.steps_seen < state.warmup_steps:
-            rad_ema_d = 0.0
-        elif state.ema_val_rmse_olr > 12.0 or state.ema_val_rmse_asr > 18.0:
-            rad_ema_d = 0.5
-        else:
-            rad_ema_d = float(state.ema_decay)
         _update_ema_weights(state.ema_net, state.net, rad_ema_d)
 
     sync_every = (

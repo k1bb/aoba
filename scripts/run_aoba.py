@@ -519,6 +519,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ema_loss": float(model.rad_distill.ema_loss),
                 "ema_val_rmse_olr": float(model.rad_distill.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(model.rad_distill.ema_val_rmse_asr),
+                "feature_version": int(getattr(model.rad_distill, "feature_version", 2)),
             }
             if getattr(model, "rad_distill", None) is not None
             else None
@@ -701,6 +702,7 @@ def _save_ossp_weights_snapshot(
                 "ema_loss": float(rd.ema_loss),
                 "ema_val_rmse_olr": float(rd.ema_val_rmse_olr),
                 "ema_val_rmse_asr": float(rd.ema_val_rmse_asr),
+                "feature_version": int(getattr(rd, "feature_version", 2)),
             }
             if rd is not None
             else None
@@ -2042,37 +2044,45 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     pass
         if ckpt.get("rad_distill") is not None and getattr(model, "rad_distill", None) is not None:
             ck_rd = ckpt["rad_distill"]
-            try:
-                model.rad_distill.net.load_state_dict(
-                    {k: v.to(device=device) for k, v in ck_rd["net_state"].items()}, strict=True
+            ckpt_fv = int(ck_rd.get("feature_version", 1))
+            cur_fv = int(getattr(model.rad_distill, "feature_version", 2))
+            if ckpt_fv != cur_fv:
+                print(
+                    f"  [RAD-OSSP] Checkpoint rad_distill feature_version={ckpt_fv} != current={cur_fv}; "
+                    "reinitializing rad_distill for clean warmup."
                 )
-                if getattr(model.rad_distill, "ema_net", None) is not None:
-                    _ema_src_r = ck_rd.get("ema_net_state") or ck_rd["net_state"]
-                    model.rad_distill.ema_net.load_state_dict(
-                        {k: v.to(device=device) for k, v in _ema_src_r.items()}, strict=True
+            else:
+                try:
+                    model.rad_distill.net.load_state_dict(
+                        {k: v.to(device=device) for k, v in ck_rd["net_state"].items()}, strict=True
                     )
-                if needs_hremap or needs_subremap:
-                    model.rad_distill.steps_seen = 0
-                    model.rad_distill.grad_updates = 0
-                    model.rad_distill.ema_loss = 1.0
-                    model.rad_distill.ema_val_rmse_olr = 99.0
-                    model.rad_distill.ema_val_rmse_asr = 99.0
-                else:
-                    model.rad_distill.steps_seen = int(ck_rd.get("steps_seen", model.rad_distill.warmup_steps))
-                    model.rad_distill.grad_updates = int(ck_rd.get("grad_updates", 0))
-                    model.rad_distill.ema_loss = float(ck_rd.get("ema_loss", 1.0))
-                    model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 99.0))
-                    model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
-                    if ck_rd.get("replay_state") is not None:
-                        model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
-                    _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
-                    for _rk_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
-                        _rv = ck_rd.get(_rk_arr)
-                        _cur_r = getattr(model.rad_distill, _rk_arr, None)
-                        if isinstance(_rv, torch.Tensor) and (_cur_r is None or tuple(_rv.shape) == tuple(_cur_r.shape)):
-                            setattr(model.rad_distill, _rk_arr, _rv.to(device=device))
-            except Exception:
-                pass
+                    if getattr(model.rad_distill, "ema_net", None) is not None:
+                        _ema_src_r = ck_rd.get("ema_net_state") or ck_rd["net_state"]
+                        model.rad_distill.ema_net.load_state_dict(
+                            {k: v.to(device=device) for k, v in _ema_src_r.items()}, strict=True
+                        )
+                    if needs_hremap or needs_subremap:
+                        model.rad_distill.steps_seen = 0
+                        model.rad_distill.grad_updates = 0
+                        model.rad_distill.ema_loss = 1.0
+                        model.rad_distill.ema_val_rmse_olr = 99.0
+                        model.rad_distill.ema_val_rmse_asr = 99.0
+                    else:
+                        model.rad_distill.steps_seen = int(ck_rd.get("steps_seen", model.rad_distill.warmup_steps))
+                        model.rad_distill.grad_updates = int(ck_rd.get("grad_updates", 0))
+                        model.rad_distill.ema_loss = float(ck_rd.get("ema_loss", 1.0))
+                        model.rad_distill.ema_val_rmse_olr = float(ck_rd.get("ema_val_rmse_olr", 99.0))
+                        model.rad_distill.ema_val_rmse_asr = float(ck_rd.get("ema_val_rmse_asr", 99.0))
+                        if ck_rd.get("replay_state") is not None:
+                            model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
+                        _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
+                        for _rk_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
+                            _rv = ck_rd.get(_rk_arr)
+                            _cur_r = getattr(model.rad_distill, _rk_arr, None)
+                            if isinstance(_rv, torch.Tensor) and (_cur_r is None or tuple(_rv.shape) == tuple(_cur_r.shape)):
+                                setattr(model.rad_distill, _rk_arr, _rv.to(device=device))
+                except Exception:
+                    pass
     if getattr(model, "sparse_crm_pool", None) is not None:
         pool_dst = model.sparse_crm_pool
         ck_sp = ckpt.get("sparse_crm_pool")
