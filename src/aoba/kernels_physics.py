@@ -12876,6 +12876,8 @@ def run_ocean_wave_swell_metal(
     active_eoc: torch.Tensor,
     inv_area_c: torch.Tensor,
     n_sub: int,
+    ocn_c_idx: torch.Tensor | None = None,
+    n_ocn_c: int = -1,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Run conservative VORONOI swell energy & period subcycles on GPU (Metal/CUDA)."""
     dev = e_init.device
@@ -12883,7 +12885,9 @@ def run_ocean_wave_swell_metal(
     nc = int(e_init.shape[0])
     max_eoc = int(eoc_i32.shape[1])
 
-    ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    if ocn_c_idx is None or int(n_ocn_c) < 0:
+        ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    n_ocn_c = int(n_ocn_c)
     key = (dev.type, resolve_device_index(dev), nc)
     ws = _WAVE_SWELL_WS_CACHE.get(key)
     if ws is None:
@@ -12936,6 +12940,8 @@ def run_seaice_itd_advect_tend_metal(
     div_w: torch.Tensor,
     u_ice_e: torch.Tensor,
     diff_w: torch.Tensor,
+    ocn_c_idx: torch.Tensor | None = None,
+    n_ocn_c: int = -1,
 ) -> torch.Tensor:
     """Compute fused upwind + harmonic-diffusive sea-ice ITD Voronoi flux tendency on GPU."""
     dev = q_in.device
@@ -12943,7 +12949,9 @@ def run_seaice_itd_advect_tend_metal(
     nf, nc = int(q_in.shape[0]), int(q_in.shape[1])
     max_eoc = int(eoc_i32.shape[1])
 
-    ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    if ocn_c_idx is None or int(n_ocn_c) < 0:
+        ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_f)
+    n_ocn_c = int(n_ocn_c)
     key = (dev.type, resolve_device_index(dev), nf, nc)
     tend_out = _ITD_ADV_WS_CACHE.get(key)
     if tend_out is None:

@@ -603,6 +603,14 @@ def step_seaice_evp_itd_voronoi(
             nb_c_i32 = torch.where(c0[eoc_l] == c_self, c1[eoc_l], c0[eoc_l]).to(torch.int32).contiguous()
             if cache is not None:
                 cache["itd_nb_c_i32"] = nb_c_i32
+        itd_ocn_idx = evp_c.get("itd_ocn_c_idx")
+        itd_n_ocn = int(evp_c.get("itd_n_ocn_c", -1))
+        if itd_ocn_idx is None or itd_n_ocn < 0:
+            itd_ocn_idx = torch.nonzero(is_ocn_f > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+            itd_n_ocn = int(itd_ocn_idx.numel())
+            if cache is not None:
+                cache["itd_ocn_c_idx"] = itd_ocn_idx
+                cache["itd_n_ocn_c"] = itd_n_ocn
 
         def _tend_b(q: torch.Tensor) -> torch.Tensor:
             return dispatch_seaice_itd_advect_tend_metal(
@@ -613,6 +621,8 @@ def step_seaice_evp_itd_voronoi(
                 div_w=div_w,
                 u_ice_e=evp.u_ice_e,
                 diff_w=diff_w,
+                ocn_c_idx=itd_ocn_idx,
+                n_ocn_c=itd_n_ocn,
             )
     else:
         u_pos = torch.clamp(evp.u_ice_e, min=0.0)

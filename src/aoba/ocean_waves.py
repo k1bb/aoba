@@ -96,6 +96,20 @@ def _get_wave_swell_geom(mesh: Any, dev: torch.device, dtype: torch.dtype) -> tu
     return res
 
 
+def _get_wave_ocn_idx(mesh: Any, is_ocean: torch.Tensor, dev: torch.device) -> tuple[torch.Tensor, int]:
+    key = (int(is_ocean.data_ptr()), int(is_ocean.numel()), dev.type, dev.index)
+    idx_cache = getattr(mesh, "_wave_ocn_idx_cache", None)
+    if idx_cache is not None and key in idx_cache:
+        return idx_cache[key]
+    ocn_idx = torch.nonzero(is_ocean.to(device=dev) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+    res = (ocn_idx, int(ocn_idx.numel()))
+    if idx_cache is None:
+        idx_cache = {}
+        setattr(mesh, "_wave_ocn_idx_cache", idx_cache)
+    idx_cache[key] = res
+    return res
+
+
 def _step_ocean_waves_core(
     hs_in: torch.Tensor,
     tp_in: torch.Tensor,
@@ -106,6 +120,8 @@ def _step_ocean_waves_core(
     mesh: Any | None,
     n_sub: int,
     use_gpu_swell: bool,
+    ocn_c_idx: torch.Tensor | None = None,
+    n_ocn_c: int = -1,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     dtype = hs_in.dtype
     dev = hs_in.device
@@ -154,6 +170,8 @@ def _step_ocean_waves_core(
                 active_eoc=active_eoc,
                 inv_area_c=inv_area_c,
                 n_sub=n_sub,
+                ocn_c_idx=ocn_c_idx,
+                n_ocn_c=n_ocn_c,
             )
         else:
             e_cur = e_w
@@ -241,6 +259,10 @@ def step_ocean_waves(
         and dtype == torch.float32
         and get_active_gpu_backend(dev) in ("mps", "cuda")
     )
+    ocn_c_idx: torch.Tensor | None = None
+    n_ocn_c = -1
+    if use_gpu_swell:
+        ocn_c_idx, n_ocn_c = _get_wave_ocn_idx(mesh, is_ocean, dev)
     if can_use_cuda_graph(dev) and mesh is not None and int(mesh.n_edges) > 0:
         _get_wave_swell_geom(mesh, dev, dtype)
         g_key = (
@@ -255,7 +277,11 @@ def step_ocean_waves(
         )
 
         def _cg_wave(inp: list[torch.Tensor]) -> list[torch.Tensor]:
-            return list(_step_ocean_waves_core(inp[0], inp[1], inp[2], inp[3], inp[4], dt, mesh, n_sub, use_gpu_swell))
+            return list(
+                _step_ocean_waves_core(
+                    inp[0], inp[1], inp[2], inp[3], inp[4], dt, mesh, n_sub, use_gpu_swell, ocn_c_idx, n_ocn_c
+                )
+            )
 
         out = run_cuda_graph_cached(
             g_key,
@@ -273,7 +299,7 @@ def step_ocean_waves(
         return
 
     hs_out, tp_out, u_s, lang_out, drag_out = _step_ocean_waves_core(
-        waves.hs_m, waves.tp_s, u10_ocn, f_seaice, is_ocean, dt, mesh, n_sub, use_gpu_swell
+        waves.hs_m, waves.tp_s, u10_ocn, f_seaice, is_ocean, dt, mesh, n_sub, use_gpu_swell, ocn_c_idx, n_ocn_c
     )
     waves.hs_m = hs_out
     waves.tp_s = tp_out
