@@ -293,10 +293,14 @@ def compute_scalar_laplacian_cell(
 
 
 def resolve_c_div_coeff(dx2: float, inv_dt: float, nu_div_floor: float = 0.0) -> float:
-    """Compute horizontal divergence damping coefficient `c_div` [s^-1] with optional physical floor."""
+    """Compute horizontal divergence damping coefficient `c_div` [s^-1] with optional physical floor.
+
+    Note: `visc_div_c` is evaluated at stage-0 velocity and held fixed across RK3 stages,
+    so stability on shortest Voronoi pentagon edges requires `c_div * dt_dyn <= 0.055`.
+    """
     c_div = 0.002 * inv_dt
     if nu_div_floor > 0.0:
-        c_div = min(0.080 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
+        c_div = min(0.055 * inv_dt, max(c_div, float(nu_div_floor) / max(dx2, 1.0)))
     return c_div
 
 
