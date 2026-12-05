@@ -2625,6 +2625,7 @@ def predict_student_columns(
     *,
     sub_maps_stu: torch.Tensor | None = None,  # [N_s, 6, ny, nx] optional spatial maps for placement
     chunk_size: int = 16384,
+    use_cuda_graph: bool = True,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched student inference with exact conservation closure, spatial scores, and epistemic uncertainty."""
     infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
@@ -2745,7 +2746,7 @@ def predict_student_columns(
     if want_sp and sub_maps_stu is not None:
         live_in.append(sub_maps_stu)
 
-    if can_use_cuda_graph(dev):
+    if use_cuda_graph and can_use_cuda_graph(dev):
         g_key = (
             "crm_ml_predict",
             id(infer_net),
@@ -2989,11 +2990,13 @@ def evaluate_crm_shadow_on_teachers(
             t_cell_idx = t_cell_idx[sl]
         n_t = int(x_t.shape[0])
 
+    # Skip CUDA Graph capture because shadow evaluation runs on varying mature teacher counts (<= 512)
     stu_out, stu_unc = predict_student_columns(
         state, x_t, rho_d, dz_c, exner, temp_sfc,
         thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
         shf, evap, tau_x, tau_y, dt,
         sub_maps_stu=sub_maps_t,
+        use_cuda_graph=False,
     )
 
     # --- 1. Host Atmosphere coupling fidelity (mass-weighted column metrics) ---
@@ -3224,8 +3227,10 @@ def evaluate_rad_shadow_on_teachers(
         if mu0 is not None:
             mu0 = mu0[sl]
 
+    # Skip CUDA Graph capture because radiation shadow evaluation runs on varying mature subcolumn counts (<= 2048)
     out_s, unc_s = predict_rad_student_columns(
-        state, x_rt, cp_rt, s_inc_rt, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, mu0=mu0,
+        state, x_rt, cp_rt, s_inc_rt, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc,
+        mu0=mu0, use_cuda_graph=False,
     )
 
     # --- 1. Host Atmosphere radiative fidelity (TOA + cp-weighted column heating) ---
@@ -4175,6 +4180,7 @@ def predict_rad_student_columns(
     t_sfc: torch.Tensor,        # [M_s]
     chunk_size: int = 32768,
     mu0: torch.Tensor | None = None,  # [M_s]
+    use_cuda_graph: bool = True,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched FP16/BF16 radiation student inference with exact per-subcolumn energy closure."""
     infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
@@ -4232,7 +4238,7 @@ def predict_rad_student_columns(
         ]
 
     live_in = [x_stu, cp_layer, s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, mu0_eff]
-    if can_use_cuda_graph(dev):
+    if use_cuda_graph and can_use_cuda_graph(dev):
         g_key = ("rad_ml_predict", id(infer_net), m_s, nz, int(x_stu.shape[1]))
         res_t = run_cuda_graph_cached(g_key, live_in, _rad_pred_core, warmup_calls=2, clone_outputs=True)
     else:

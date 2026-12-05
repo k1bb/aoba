@@ -780,3 +780,71 @@ def test_distill_loss_pred_both_and_gauge_parity() -> None:
         if w > 0.0
     )
     assert float((vec_term - explicit_term).abs().item()) < 1.0e-6
+
+
+def test_cuda_graph_cache_never_evicts_live_graphs_and_shadow_disables_cg(monkeypatch) -> None:
+    """Verify live captured CUDA Graphs are never evicted and OSSP shadow eval disables graph capture."""
+    import inspect
+    from aoba import crm_self_distill as csd
+    from aoba import runtime as rt
+
+    orig_cache = dict(rt._CUDA_GRAPH_CACHE)
+    orig_max = rt._CUDA_GRAPH_MAX_ENTRIES
+    try:
+        rt._CUDA_GRAPH_CACHE.clear()
+        rt._CUDA_GRAPH_MAX_ENTRIES = 2
+
+        live_slot_1 = {"seen": 2, "graph": object(), "failed": False, "dev_idx": 0}
+        uncap_slot = {"seen": 1, "graph": None, "failed": False, "dev_idx": 0}
+        assert rt._cg_cache_put((0, "live1"), live_slot_1) is True
+        assert rt._cg_cache_put((0, "uncap"), uncap_slot) is True
+        # When full with an uncaptured slot present, it evicts the uncaptured slot rather than the live graph
+        live_slot_2 = {"seen": 2, "graph": object(), "failed": False, "dev_idx": 0}
+        assert rt._cg_cache_put((0, "live2"), live_slot_2) is True
+        assert (0, "live1") in rt._CUDA_GRAPH_CACHE
+        assert (0, "live2") in rt._CUDA_GRAPH_CACHE
+        assert (0, "uncap") not in rt._CUDA_GRAPH_CACHE
+
+        # When full exclusively with live captured graphs, insertion is rejected cleanly (caller falls back to eager)
+        extra_slot = {"seen": 0, "graph": None, "failed": False, "dev_idx": 0}
+        assert rt._cg_cache_put((0, "overflow"), extra_slot) is False
+        assert (0, "live1") in rt._CUDA_GRAPH_CACHE
+        assert (0, "live2") in rt._CUDA_GRAPH_CACHE
+        assert (0, "overflow") not in rt._CUDA_GRAPH_CACHE
+    finally:
+        rt._CUDA_GRAPH_CACHE.clear()
+        rt._CUDA_GRAPH_CACHE.update(orig_cache)
+        rt._CUDA_GRAPH_MAX_ENTRIES = orig_max
+
+    assert "use_cuda_graph" in inspect.signature(csd.predict_student_columns).parameters
+    assert "use_cuda_graph" in inspect.signature(csd.predict_rad_student_columns).parameters
+
+    seen_crm_cg: list[bool] = []
+    seen_rad_cg: list[bool] = []
+
+    def _fake_pred_crm(*args, **kwargs):
+        seen_crm_cg.append(bool(kwargs.get("use_cuda_graph", True)))
+        raise RuntimeError("_stop_after_crm_check")
+
+    def _fake_pred_rad(*args, **kwargs):
+        seen_rad_cg.append(bool(kwargs.get("use_cuda_graph", True)))
+        raise RuntimeError("_stop_after_rad_check")
+
+    monkeypatch.setattr(csd, "predict_student_columns", _fake_pred_crm)
+    monkeypatch.setattr(csd, "predict_rad_student_columns", _fake_pred_rad)
+
+    z1 = torch.zeros(4, 2)
+    z2 = torch.zeros(2)
+    with pytest.raises(RuntimeError, match="_stop_after_crm_check"):
+        csd.evaluate_crm_shadow_on_teachers(
+            None, z1.T, z1, z1, z1, z2, z1, z1, z1, z1, z1, z1, z1, z2, z2, z2, z2, 720.0,
+            thm_t_post=z1, qn_t_post=z1, qc_t_post=z1, qi_t_post=z1, u_t_post=z1, v_t_post=z1,
+            rain_t_cell=z2, snow_t_cell=z2, f_cld_t=z1,
+        )
+    with pytest.raises(RuntimeError, match="_stop_after_rad_check"):
+        csd.evaluate_rad_shadow_on_teachers(
+            None, z1.T, z1, z2, z2, z2, z2, z2, z2, z2,
+            q_rad_t=z1, sw1d_t=z2, sw1f_t=z2, sw2d_t=z2, sw2f_t=z2, lwd_t=z2, olr_t=z2, asr_t=z2,
+        )
+    assert seen_crm_cg == [False]
+    assert seen_rad_cg == [False]

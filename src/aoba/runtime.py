@@ -568,7 +568,7 @@ from collections import OrderedDict
 
 _CUDA_COMPILED_FN_CACHE: dict[int, object] = {}
 _CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
-_CUDA_GRAPH_MAX_ENTRIES: int = 64
+_CUDA_GRAPH_MAX_ENTRIES: int = 128
 _CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, str], object] = {}
 _CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
 _CUDA_AUX_STREAMS: dict[tuple[int, str], object] = {}
@@ -586,20 +586,22 @@ def _cg_cache_get(key: tuple) -> dict[str, object] | None:
     return slot
 
 
-def _cg_cache_put(key: tuple, slot: dict[str, object]) -> None:
+def _cg_cache_put(key: tuple, slot: dict[str, object]) -> bool:
+    """Insert or refresh `slot` in `_CUDA_GRAPH_CACHE` without evicting live captured graphs."""
     if key in _CUDA_GRAPH_CACHE:
         _CUDA_GRAPH_CACHE.move_to_end(key)
-    else:
-        while len(_CUDA_GRAPH_CACHE) >= _CUDA_GRAPH_MAX_ENTRIES:
-            _, ev = _CUDA_GRAPH_CACHE.popitem(last=False)
-            if ev.get("graph") is not None and torch.cuda.is_available():
-                try:
-                    ev_dev = ev.get("dev_idx")
-                    if isinstance(ev_dev, int):
-                        torch.cuda.synchronize(ev_dev)
-                except Exception:
-                    pass
+        _CUDA_GRAPH_CACHE[key] = slot
+        return True
+    while len(_CUDA_GRAPH_CACHE) >= _CUDA_GRAPH_MAX_ENTRIES:
+        evict_key = next(
+            (k for k, v in _CUDA_GRAPH_CACHE.items() if v.get("graph") is None or bool(v.get("failed", False))),
+            None,
+        )
+        if evict_key is None:
+            return False
+        _CUDA_GRAPH_CACHE.pop(evict_key, None)
     _CUDA_GRAPH_CACHE[key] = slot
+    return True
 
 
 class outer_cuda_graph_region:
@@ -725,7 +727,8 @@ def run_cuda_graph_cached(
 
     if slot is None:
         slot = {"seen": 0, "graph": None, "failed": False, "dev_idx": dev_idx}
-        _cg_cache_put(scoped_key, slot)
+        if not _cg_cache_put(scoped_key, slot):
+            return body_fn(live_inputs)
 
     if slot["graph"] is None:
         seen = int(slot["seen"])
@@ -814,7 +817,8 @@ def run_cuda_graph_train_step(
             "dev_idx": dev_idx,
             "stream": torch.cuda.Stream(device=dev_idx),
         }
-        _cg_cache_put(scoped_key, slot)
+        if not _cg_cache_put(scoped_key, slot):
+            return train_body_fn(live_inputs)
 
     if slot["graph"] is None:
         seen = int(slot["seen"])
