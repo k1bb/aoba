@@ -1081,7 +1081,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         model.atmos.q_c = qc_n.to(device=device)
         model.atmos.q_i = qi_n.to(device=device)
         _atm_mp = str(model.cfg.microphysics_scheme)
-        if _atm_mp == "six_class_2m":
+        if _atm_mp == "six_class_2m" and all(hasattr(model.atmos, _pf) for _pf in ("q_r", "q_s", "q_g")):
             for _pf in ("q_r", "q_s", "q_g", "n_r", "n_s", "n_g"):
                 _ov = getattr(ck_atmos, _pf, None)
                 if isinstance(_ov, torch.Tensor):
