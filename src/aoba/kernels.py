@@ -19,6 +19,7 @@ for CPU backends.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 import torch
 
@@ -1146,14 +1147,21 @@ kernel void crm_stage_w_hevi(
 """
 
 
+_ALL_SHADER_SRC_CACHE: str | None = None
+_CUDA_DEV_LIB_CACHE: dict[tuple[int, bool], Any] = {}
+
+
 def _all_shader_src() -> str:
-    return (
-        _METAL_THOMAS_SRC
-        + EXTRA_METAL_SHADER_SRC
-        + PHYSICS_METAL_SHADER_SRC
-        + ESM_METAL_SHADER_SRC
-        + AC_GRID_METAL_SHADER_SRC
-    )
+    global _ALL_SHADER_SRC_CACHE
+    if _ALL_SHADER_SRC_CACHE is None:
+        _ALL_SHADER_SRC_CACHE = (
+            _METAL_THOMAS_SRC
+            + EXTRA_METAL_SHADER_SRC
+            + PHYSICS_METAL_SHADER_SRC
+            + ESM_METAL_SHADER_SRC
+            + AC_GRID_METAL_SHADER_SRC
+        )
+    return _ALL_SHADER_SRC_CACHE
 
 
 def _get_metal_lib():
@@ -1164,19 +1172,34 @@ def _get_metal_lib():
 
 
 def _get_gpu_lib(device: torch.device | str | None = None):
-    """Return the active fused GPU kernel library for `device` (`mps` Metal or `cuda` CUDA)."""
-    dev = torch.device(device) if device is not None else None
-    if dev is None:
+    """Return the active fused GPU kernel library for `device` (`mps` Metal or `cuda` CUDA) in O(1)."""
+    if isinstance(device, torch.device):
+        dev = device
+    elif device is None:
         if torch.cuda.is_available():
             dev = torch.device("cuda")
         elif torch.backends.mps.is_available():
             dev = torch.device("mps")
         else:
             return None
+    else:
+        dev = torch.device(device)
+
     if dev.type == "mps":
-        return _get_metal_lib()
+        return _METAL_SHADER_LIB if _METAL_SHADER_LIB is not None else _get_metal_lib()
     if dev.type == "cuda":
-        return get_cuda_lib(_all_shader_src(), dev)
+        if os.environ.get("AOBA_DISABLE_CUDA_KERNELS") == "1":
+            return None
+        dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
+        fast_math = os.environ.get("AOBA_CUDA_FAST_MATH") == "1"
+        ckey = (int(dev_idx), fast_math)
+        cached = _CUDA_DEV_LIB_CACHE.get(ckey)
+        if cached is not None:
+            return cached
+        lib = get_cuda_lib(_all_shader_src(), dev)
+        if lib is not None:
+            _CUDA_DEV_LIB_CACHE[ckey] = lib
+        return lib
     return None
 
 

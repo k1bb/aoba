@@ -681,6 +681,7 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
 
 
 _CUDA_BACKEND_REV = "v4_extreme_hbm_smem64"
+_CUDA_HASH_CACHE: dict[tuple[bool, int, int], tuple[str, str]] = {}
 
 
 def get_cuda_lib(msl_src: str, device: torch.device | int | str | None = None) -> _CUDALibProxy | None:
@@ -696,13 +697,19 @@ def get_cuda_lib(msl_src: str, device: torch.device | int | str | None = None) -
     dev_idx = resolve_device_index(device)
     fast_math = os.environ.get("AOBA_CUDA_FAST_MATH") == "1"
     cc_major, cc_minor = torch.cuda.get_device_capability(dev_idx)
-    hasher = hashlib.sha256()
-    hasher.update(msl_src.encode("utf-8"))
-    hasher.update(
-        f"|rev={_CUDA_BACKEND_REV}|pt={torch.__version__}|cu={torch.version.cuda}"
-        f"|sm={cc_major}{cc_minor}|fm={int(fast_math)}".encode()
-    )
-    key = hasher.hexdigest()[:12]
+    h_ckey = (fast_math, int(cc_major), int(cc_minor))
+    h_cached = _CUDA_HASH_CACHE.get(h_ckey)
+    if h_cached is not None and h_cached[0] is msl_src:
+        key = h_cached[1]
+    else:
+        hasher = hashlib.sha256()
+        hasher.update(msl_src.encode("utf-8"))
+        hasher.update(
+            f"|rev={_CUDA_BACKEND_REV}|pt={torch.__version__}|cu={torch.version.cuda}"
+            f"|sm={cc_major}{cc_minor}|fm={int(fast_math)}".encode()
+        )
+        key = hasher.hexdigest()[:12]
+        _CUDA_HASH_CACHE[h_ckey] = (msl_src, key)
 
     if key in _CUDA_LIB_CACHE:
         return _CUDA_LIB_CACHE[key]

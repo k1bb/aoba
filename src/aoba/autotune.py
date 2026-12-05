@@ -450,7 +450,7 @@ def _probe_mynn(dev: torch.device) -> tuple[int, dict[str, Any]]:
     return int(info["meta"].get("gs", 128)), info
 
 
-def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[str, Any]]:
+def _probe_crm_2d_rk3_and_fct(dev: torch.device, hw_device_mem_gb: float = 16.0) -> tuple[dict[str, Any], dict[str, Any]]:
     from aoba import constants as C
     from aoba.kernels import run_crm_rk3_hevi_metal
     from aoba.kernels_extra import run_crm_fct_multi_metal, run_crm_fct_quad_metal
@@ -459,11 +459,12 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[s
     lib = _get_gpu_lib(dev)
     flags_out: dict[str, Any] = {}
     infos: dict[str, Any] = {}
+    is_large_gpu = hw_device_mem_gb >= 24.0
+    n_col_p, nx_p = (512, 32) if is_large_gpu else (256, 16)
 
     for nz_test, flag_key in ((48, "use_crm_rk3_smem_48"), (64, "use_crm_rk3_smem_64")):
-        n_col, nx = 512, 8
-        shape = (nz_test, n_col, 1, nx)
-        w_shape = (nz_test + 1, n_col, 1, nx)
+        shape = (nz_test, n_col_p, 1, nx_p)
+        w_shape = (nz_test + 1, n_col_p, 1, nx_p)
         rho = torch.ones(shape, device=dev)
         Thm = torch.full(shape, 300.0, device=dev)
         u = torch.ones(shape, device=dev) * 2.0
@@ -475,8 +476,8 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[s
         dv = torch.zeros(shape, device=dev)
         dw = torch.zeros(w_shape, device=dev)
         dThm = torch.zeros(shape, device=dev)
-        dz_c = torch.full((nz_test, n_col, 1, 1), 300.0, device=dev)
-        dz_w = torch.full((nz_test - 1, n_col, 1, 1), 300.0, device=dev)
+        dz_c = torch.full((nz_test, n_col_p, 1, 1), 300.0, device=dev)
+        dz_w = torch.full((nz_test - 1, n_col_p, 1, 1), 300.0, device=dev)
         spc = torch.zeros(nz_test, device=dev)
         spw = torch.zeros(nz_test - 1, device=dev)
 
@@ -510,8 +511,8 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[s
             flags_out["crm_rk3_unthrottled_mps"] = bool(info["meta"].get("unthrottled", True))
         infos[f"crm_2d_rk3_nz{nz_test}"] = info
 
-    # Probe crm_2d_fct_simd_quad vs crm_2d_fct_simd_quad_smem at nz=48
-    nz_f, n_col_f, nx_f = 48, 512, 8
+    # Probe crm_2d_fct_simd_quad vs crm_2d_fct_simd_quad_smem at production-scale nx
+    nz_f, n_col_f, nx_f = 48, n_col_p, nx_p
     sh_f = (nz_f, n_col_f, 1, nx_f)
     qs = [torch.rand(sh_f, device=dev) * 0.01 for _ in range(4)]
     rho_f = torch.ones(sh_f, device=dev)
@@ -564,9 +565,10 @@ def _probe_crm_2d_rk3_and_fct(dev: torch.device) -> tuple[dict[str, Any], dict[s
         rtol=1.0e-5,
         warmup=2,
         iters=5,
-        default_label=("smem_simd" if dev.type == "cuda" else "reg_simd"),
+        max_probe_s=2.0,
+        default_label="reg_simd",
     )
-    flags_out["use_crm_fct_11_smem"] = bool(f11_info["meta"].get("smem", dev.type == "cuda"))
+    flags_out["use_crm_fct_11_smem"] = bool(f11_info["meta"].get("smem", False))
     infos["crm_2d_fct_11"] = f11_info
     return flags_out, infos
 
@@ -932,7 +934,8 @@ def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dic
         torch.nn.GELU(),
         torch.nn.Conv1d(128, 8, kernel_size=1),
     ).to(dev).eval()
-    x = torch.randn((512, 14, 48), device=dev, dtype=torch.float32)
+    batch_ossp = 4096 if hw_device_mem_gb >= 24.0 else 512
+    x = torch.randn((batch_ossp, 14, 48), device=dev, dtype=torch.float32)
 
     @torch.no_grad()
     def _run_amp(amp_mode: str) -> torch.Tensor:
@@ -1011,7 +1014,7 @@ def run_autotune(
         "use_crm_rk3_smem_48": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_64": bool(dev.type == "cuda"),
         "use_crm_fct_smem": bool(dev.type == "cuda"),
-        "use_crm_fct_11_smem": bool(dev.type == "cuda"),
+        "use_crm_fct_11_smem": False,
         "crm_rk3_unthrottled_mps": True,
         "chunk_mem_frac": 0.50 if hw.device_mem_gb >= 32.0 else 0.45,
     }
@@ -1027,7 +1030,7 @@ def run_autotune(
                 ("crm_microphysics_2m_col", lambda: ("bs", "crm_microphysics_2m_col", _probe_microphysics_2m(dev))),
                 ("microphysics_6class_col", lambda: ("bs", "microphysics_6class_col", _probe_microphysics_6c(dev))),
                 ("crm_mynn_col", lambda: ("bs", "crm_mynn_col", _probe_mynn(dev))),
-                ("crm_2d_rk3_and_fct", lambda: ("flags", None, _probe_crm_2d_rk3_and_fct(dev))),
+                ("crm_2d_rk3_and_fct", lambda: ("flags", None, _probe_crm_2d_rk3_and_fct(dev, hw.device_mem_gb))),
                 ("scvt_dynamics", lambda: ("bs_dict", None, _probe_scvt_dynamics(dev))),
                 ("ogcm_dynamics", lambda: ("bs_dict", None, _probe_ogcm_dynamics(dev))),
                 ("ocean_wave_and_seaice", lambda: ("bs_dict", None, _probe_ocean_wave_and_seaice(dev))),
