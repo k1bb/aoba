@@ -141,13 +141,12 @@ kernel void rad_rrtmgp_lw_grp(
 
     uint b = uint(tbl_i[g]); // 0..15
     float diff_b   = tbl_f[16u + b];
-    float k_liq_b  = tbl_f[32u + b];
-    float k_liq_r  = tbl_f[48u + b];
-    float k_ice_b  = tbl_f[64u + b];
-    float k_ice_r  = tbl_f[80u + b];
     float k_dust_b = tbl_f[96u + b];
     device const float* totplnk = tbl_f + 112u;
     device const float* vmr_ref = tbl_f + 3248u; // [n_temp, 20, 2]
+    uint cld_lw_base = 3248u + n_temp * 40u;
+    device const float* kabs_liq_lw_b = tbl_f + cld_lw_base + b * 20u;
+    device const float* kabs_ice_lw_b = tbl_f + cld_lw_base + 320u + b * 18u;
 
     uint ks_base = 128u + b * 4u;
     uint s1_l = uint(tbl_i[ks_base + 0u]);
@@ -301,7 +300,7 @@ kernel void rad_rrtmgp_lw_grp(
         uint m0 = is_upper ? moff_u0 : moff_l0;
         uint m1 = is_upper ? moff_u1 : moff_l1;
         if (m0 < m1) {
-            float dens_fac = (pk / max(tk, 100.0f)) * (ref_t / ref_p);
+            float dens_fac = (0.01f * pk) / max(tk, 100.0f);
             float inv_1ph2o = 1.0f / (1.0f + vmr[1]);
             for (uint me = m0; me < m1; ++me) {
                 uint e4 = me * 4u;
@@ -314,7 +313,7 @@ kernel void rad_rrtmgp_lw_grp(
                 if ((mflg & 2u) != 0u) g_col *= dens_fac;
                 if (s_idx > 0u) {
                     float vs = vmr[s_idx];
-                    g_col *= ((mflg & 1u) != 0u) ? ((1.0f - vs) * inv_1ph2o) : (vs * inv_1ph2o);
+                    g_col *= ((mflg & 1u) != 0u) ? (1.0f - vs * inv_1ph2o) : (vs * inv_1ph2o);
                 }
                 uint mi0 = jt0 * mn_stride_t + je0_0 * mn_stride_e + k_col;
                 uint mi1 = jt1 * mn_stride_t + je0_1 * mn_stride_e + k_col;
@@ -326,12 +325,20 @@ kernel void rad_rrtmgp_lw_grp(
 
         float tau_cld = 0.0f;
         if (qck > 0.0f) {
-            float rel = has_re_l3d ? clamp(re_liq_c[idx], 3.0f, 40.0f) : re_l_sc;
-            tau_cld += (k_liq_b + k_liq_r / rel) * (1000.0f * qck * dm_dry);
+            float rel = has_re_l3d ? clamp(re_liq_c[idx], 2.5f, 40.0f) : clamp(re_l_sc, 2.5f, 40.0f);
+            float pos = clamp(rel - 2.5f, 0.0f, 18.9999f);
+            uint j = uint(floor(pos));
+            float f = pos - float(j);
+            float kl = (1.0f - f) * kabs_liq_lw_b[j] + f * kabs_liq_lw_b[j + 1u];
+            tau_cld += kl * (1000.0f * qck * dm_dry);
         }
         if (qik > 0.0f) {
-            float rei = has_re_i3d ? clamp(re_ice_c[idx], 10.0f, 150.0f) : re_i_sc;
-            tau_cld += (k_ice_b + k_ice_r / rei) * (1000.0f * qik * dm_dry);
+            float rei = has_re_i3d ? clamp(re_ice_c[idx], 5.0f, 150.0f) : clamp(re_i_sc, 5.0f, 150.0f);
+            float pos = clamp((2.0f * rei - 10.0f) * 0.1f, 0.0f, 16.9999f);
+            uint j = uint(floor(pos));
+            float f = pos - float(j);
+            float ki = (1.0f - f) * kabs_ice_lw_b[j] + f * kabs_ice_lw_b[j + 1u];
+            tau_cld += ki * (1000.0f * qik * dm_dry);
         }
         if (has_dust) {
             tau_cld += k_dust_b * (max(q_dust_c[idx], 0.0f) * dm_dry);
@@ -536,9 +543,14 @@ kernel void rad_rrtmgp_sw_grp(
         float aero_sc = tbl_f[128u + b];
         float dust_ke = tbl_f[142u + b];
         float dust_ss = tbl_f[156u + b];
-        float cld_col_b = tbl_f[170u + b];
-        float cld_coi_b = tbl_f[184u + b];
         device const float* vmr_ref = tbl_f + 198u;
+        uint cld_sw_base = 422u + n_temp * 40u;
+        device const float* ext_liq_sw_b = tbl_f + cld_sw_base + 0u    + b * 20u;
+        device const float* ssa_liq_sw_b = tbl_f + cld_sw_base + 280u  + b * 20u;
+        device const float* asy_liq_sw_b = tbl_f + cld_sw_base + 560u  + b * 20u;
+        device const float* ext_ice_sw_b = tbl_f + cld_sw_base + 840u  + b * 18u;
+        device const float* ssa_ice_sw_b = tbl_f + cld_sw_base + 1092u + b * 18u;
+        device const float* asy_ice_sw_b = tbl_f + cld_sw_base + 1344u + b * 18u;
 
         uint ks_base = 336u + b * 4u;
         uint s1_l = uint(tbl_i[ks_base + 0u]);
@@ -675,7 +687,7 @@ kernel void rad_rrtmgp_sw_grp(
             uint m0 = is_upper ? moff_u0 : moff_l0;
             uint m1 = is_upper ? moff_u1 : moff_l1;
             if (m0 < m1) {
-                float dens_fac = (pk / max(tk, 100.0f)) * (ref_t / ref_p);
+                float dens_fac = (0.01f * pk) / max(tk, 100.0f);
                 float inv_1ph2o = 1.0f / (1.0f + vmr[1]);
                 for (uint me = m0; me < m1; ++me) {
                     uint e4 = me * 4u;
@@ -688,7 +700,7 @@ kernel void rad_rrtmgp_sw_grp(
                     if ((mflg & 2u) != 0u) g_col *= dens_fac;
                     if (s_idx > 0u) {
                         float vs = vmr[s_idx];
-                        g_col *= ((mflg & 1u) != 0u) ? ((1.0f - vs) * inv_1ph2o) : (vs * inv_1ph2o);
+                        g_col *= ((mflg & 1u) != 0u) ? (1.0f - vs * inv_1ph2o) : (vs * inv_1ph2o);
                     }
                     uint mi0 = jt0 * mn_stride_t + je0_0 * mn_stride_e + k_col;
                     uint mi1 = jt1 * mn_stride_t + je0_1 * mn_stride_e + k_col;
@@ -708,26 +720,36 @@ kernel void rad_rrtmgp_sw_grp(
             uint ri1 = r_off + jt1 * ry_stride_t + je0_1 * ry_stride_e + g;
             float r0 = (1.0f - fe_0) * rayl_all[ri0] + fe_0 * rayl_all[ri0 + ry_stride_e];
             float r1 = (1.0f - fe_1) * rayl_all[ri1] + fe_1 * rayl_all[ri1 + ry_stride_e];
-            float tau_rayl = max(((1.0f - ft) * r0 + ft * r1) * col_dry_e20, 0.0f);
+            float tau_rayl = max(((1.0f - ft) * r0 + ft * r1) * col_dry_e20 * (1.0f + vmr[1]), 0.0f);
 
             float tau_ext = 0.0f;
             float scat_ext = 0.0f;
             float asym_ext = 0.0f;
             if (qck > 0.0f) {
-                float rel = has_re_l3d ? clamp(re_liq_c[idx], 3.0f, 40.0f) : re_l_sc;
-                float tl = chi_sw * (1000.0f * qck * dm_dry) * (0.0282f + 1.50f / rel);
-                float cld_oml = clamp(1.0f - cld_col_b * (rel / 10.0f), 0.80f, 0.999999f);
+                float rel = has_re_l3d ? clamp(re_liq_c[idx], 2.5f, 40.0f) : clamp(re_l_sc, 2.5f, 40.0f);
+                float pos = clamp(rel - 2.5f, 0.0f, 18.9999f);
+                uint j = uint(floor(pos));
+                float f = pos - float(j);
+                float el = (1.0f - f) * ext_liq_sw_b[j] + f * ext_liq_sw_b[j + 1u];
+                float sl = (1.0f - f) * ssa_liq_sw_b[j] + f * ssa_liq_sw_b[j + 1u];
+                float gl = (1.0f - f) * asy_liq_sw_b[j] + f * asy_liq_sw_b[j + 1u];
+                float tl = chi_sw * (1000.0f * qck * dm_dry) * el;
                 tau_ext += tl;
-                scat_ext += tl * cld_oml;
-                asym_ext += tl * cld_oml * 0.85f;
+                scat_ext += tl * sl;
+                asym_ext += tl * sl * gl;
             }
             if (qik > 0.0f) {
-                float rei = has_re_i3d ? clamp(re_ice_c[idx], 10.0f, 150.0f) : re_i_sc;
-                float ti = chi_sw * (1000.0f * qik * dm_dry) * (0.0034f + 2.40f / rei);
-                float cld_omi = clamp(1.0f - cld_coi_b * (rei / 48.0f), 0.75f, 0.999999f);
+                float rei = has_re_i3d ? clamp(re_ice_c[idx], 5.0f, 150.0f) : clamp(re_i_sc, 5.0f, 150.0f);
+                float pos = clamp((2.0f * rei - 10.0f) * 0.1f, 0.0f, 16.9999f);
+                uint j = uint(floor(pos));
+                float f = pos - float(j);
+                float ei = (1.0f - f) * ext_ice_sw_b[j] + f * ext_ice_sw_b[j + 1u];
+                float si = (1.0f - f) * ssa_ice_sw_b[j] + f * ssa_ice_sw_b[j + 1u];
+                float gi = (1.0f - f) * asy_ice_sw_b[j] + f * asy_ice_sw_b[j + 1u];
+                float ti = chi_sw * (1000.0f * qik * dm_dry) * ei;
                 tau_ext += ti;
-                scat_ext += ti * cld_omi;
-                asym_ext += ti * cld_omi * 0.80f;
+                scat_ext += ti * si;
+                asym_ext += ti * si * gi;
             }
             if (has_dust) {
                 float qdk = max(q_dust_c[idx], 0.0f);
@@ -3848,12 +3870,28 @@ def _pack_rrtmgp_gpu_tables(tabs: Any, device: torch.device) -> dict[str, Any]:
         m_air_kg_molec, C.CP_D, C.O3_G1, C.O3_G2, C.O3_G3, math.pi,
         0.0, 0.0, 0.0,
     ]
+    from aoba.rrtmgp_cloud_lut import (
+        ASY_ICE_SW,
+        ASY_LIQ_SW,
+        EXT_ICE_SW,
+        EXT_LIQ_SW,
+        KABS_ICE_LW,
+        KABS_LIQ_LW,
+        SSA_ICE_SW,
+        SSA_LIQ_SW,
+    )
+
+    kabs_liq_lw_flat = [v for row in KABS_LIQ_LW for v in row]
+    kabs_ice_lw_flat = [v for row in KABS_ICE_LW for v in row]
+
     tbl_f_lw = torch.tensor(
         scalars_lw
         + lw.diff_angle_bnd.detach().cpu().tolist()
         + k_liq_lw_b + k_liq_lw_r + k_ice_lw_b + k_ice_lw_r + k_dust_lw_b
         + lw.totplnk.detach().cpu().reshape(-1).tolist()
-        + lw.vmr_ref.detach().cpu().reshape(-1).tolist(),
+        + lw.vmr_ref.detach().cpu().reshape(-1).tolist()
+        + kabs_liq_lw_flat
+        + kabs_ice_lw_flat,
         dtype=torch.float32,
         device=device,
     ).contiguous()
@@ -3888,13 +3926,23 @@ def _pack_rrtmgp_gpu_tables(tabs: Any, device: torch.device) -> dict[str, Any]:
         m_air_kg_molec, C.CP_D, C.O3_G1, C.O3_G2, C.O3_G3, math.pi,
         float(C.R_D), float(C.GRAVITY), 0.0,
     ]
+    cld_sw_flat = (
+        [v for row in EXT_LIQ_SW for v in row]
+        + [v for row in SSA_LIQ_SW for v in row]
+        + [v for row in ASY_LIQ_SW for v in row]
+        + [v for row in EXT_ICE_SW for v in row]
+        + [v for row in SSA_ICE_SW for v in row]
+        + [v for row in ASY_ICE_SW for v in row]
+    )
+
     tbl_f_sw = torch.tensor(
         scalars_sw
         + sw.solar_frac_gpt.detach().cpu().tolist()
         + sw_aero_sc + sw_dust_ke + sw_dust_ss + sw_nir_col + sw_nir_coi
         + sw.vmr_ref.detach().cpu().reshape(-1).tolist()
         + sw.vis_frac_gpt.detach().cpu().tolist()
-        + sw.par_frac_gpt.detach().cpu().tolist(),
+        + sw.par_frac_gpt.detach().cpu().tolist()
+        + cld_sw_flat,
         dtype=torch.float32,
         device=device,
     ).contiguous()

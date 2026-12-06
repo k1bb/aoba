@@ -515,7 +515,17 @@ f_{\mathrm{ref}}(j_T) &= \frac{\mathrm{VMR}_{\mathrm{ref}}(j_T, s_1)}{\mathrm{VM
 \end{aligned} \tag{4.19}
 $$
 
-Minor gases and MT\_CKD 4.1 continua apply bilinear $(T, \eta)$ interpolation with density/dilution scaling; LW Planck emission combines `totplnk` with trilinear `plank_fraction` and band-optimal secant diffusivity angles $\operatorname{clamp}(\sec\theta_{\mathrm{opt}}, 1.45, 2.05)$. Cloud, dust, and aerosol optics are evaluated as smooth analytic functions of band center wavenumber $\tilde{\nu}_b$.
+Minor gases and MT\_CKD 4.1 water-vapor continua apply bilinear $(T, \eta)$ interpolation scaled by total-pressure density factor $0.01\,p/T$ and binary dilution/complement factors relative to moist air ($1 + v_{\mathrm{H}_2\mathrm{O}}$), while shortwave Rayleigh optical depths scale by $N_{\mathrm{dry}}(1 + v_{\mathrm{H}_2\mathrm{O}})$ (Pincus et al., 2019). Liquid ($r_{e,\ell}\in[2.5,21.5]\ \mu\mathrm{m}$; Hu & Stamnes, 1993) and medium-roughness ice ($D_e = 2 r_{e,i}\in[10,180]\ \mu\mathrm{m}$; Yi et al., 2013) cloud radiative properties are linearly interpolated per band from the official RTE+RRTMGP lookup tables (`src/aoba/rrtmgp_cloud_lut.py`), with Chou et al. (1999) forward-scattering effective longwave absorption:
+
+$$
+\begin{aligned}
+N_{\mathrm{min}} &= N_{\mathrm{dry}} v_{\mathrm{gas}} \left[\frac{0.01\,p}{T}\right]^{\delta_{\mathrm{dens}}} \times \begin{cases} 1 - \dfrac{v_{\mathrm{scl}}}{1 + v_{\mathrm{H}_2\mathrm{O}}}, & \text{complement scaling}, \\[6pt] \dfrac{v_{\mathrm{scl}}}{1 + v_{\mathrm{H}_2\mathrm{O}}}, & \text{direct scaling}, \end{cases} \\
+\tau_{\mathrm{Rayl}} &= N_{\mathrm{dry}}(1 + v_{\mathrm{H}_2\mathrm{O}})\,k_{\mathrm{Rayl}}(T, \eta), \\
+k_{\mathrm{abs,eff}}^{\mathrm{LW}}(r) &= k_{\mathrm{ext}}^{\mathrm{LW}}(r)\!\left[1 - \omega_0^{\mathrm{LW}}(r)\,\frac{1 + g^{\mathrm{LW}}(r)}{2}\right]
+\end{aligned} \tag{4.19b}
+$$
+
+Longwave Planck emission combines `totplnk` with trilinear `plank_fraction` and band-optimal secant diffusivity angles $\operatorname{clamp}(\sec\theta_{\mathrm{opt}}, 1.45, 2.05)$, while Balkanski et al. (2007) dust and 5-species aerosol optics vary smoothly with band center wavenumber $\tilde{\nu}_b$.
 
 ### 4.7 3D Tilted Independent Column Approximation (`enable_rad_3d_tica`, `src/aoba/radiation_hd.py`)
 

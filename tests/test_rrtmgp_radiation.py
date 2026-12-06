@@ -130,6 +130,100 @@ def test_rrtmgp_accuracy_and_rfmip_forcings() -> None:
         print(f"[PASS] RRTMGP CPU vs MPS parity: dOLR={diff_olr:.4f} W/m2, dASR={diff_asr:.4f} W/m2")
 
 
+def test_rrtmgp_continuum_cloud_nir_and_gpu_parity() -> None:
+    """Verify MT_CKD PaTohPa continuum scaling, cloudy SW NIR absorption LUT, and cloudy CPU/MPS parity."""
+    def _build_tropics(dev: torch.device) -> dict[str, torch.Tensor]:
+        nz = 44
+        z_w = torch.linspace(0.0, 48000.0, nz + 1, device=dev)
+        z_c = 0.5 * (z_w[:-1] + z_w[1:])
+        dz = z_w[1:] - z_w[:-1]
+        t_c = torch.where(
+            z_c < 16000.0,
+            300.0 - 0.0063 * z_c,
+            torch.where(z_c < 20000.0, torch.full_like(z_c, 199.2), 199.2 + 0.0022 * (z_c - 20000.0)),
+        )
+        t_w = torch.empty(nz + 1, device=dev)
+        t_w[0] = 300.0
+        t_w[1:-1] = 0.5 * (t_c[:-1] + t_c[1:])
+        t_w[-1] = t_c[-1]
+        p_w = torch.empty(nz + 1, device=dev)
+        p_w[0] = 101300.0
+        for k in range(nz):
+            p_w[k + 1] = p_w[k] * torch.exp(-C.GRAVITY * dz[k] / (C.R_D * t_c[k]))
+        p_c = torch.sqrt(p_w[:-1] * p_w[1:])
+        rho = p_c / (C.R_D * t_c)
+        qv = torch.where(z_c < 16000.0, 0.0185 * torch.exp(-z_c / 2100.0), torch.full_like(z_c, 3.0e-6))
+        o3 = background_ozone_vmr(p_c)
+        def _e(x: torch.Tensor) -> torch.Tensor:
+            return x.unsqueeze(1).expand(-1, 2).contiguous()
+        return dict(
+            pres_c=_e(p_c), pres_w=_e(p_w), temp_c=_e(t_c), temp_w=_e(t_w),
+            dz_c=_e(dz), rho_d_c=_e(rho), qv_c=_e(qv),
+            qc_c=torch.zeros((nz, 2), device=dev), qi_c=torch.zeros((nz, 2), device=dev),
+            t_sfc=torch.full((2,), 300.0, device=dev),
+            albedo_vis=torch.full((2,), 0.10, device=dev),
+            albedo_nir=torch.full((2,), 0.10, device=dev),
+            mu0=torch.full((2,), 0.50, device=dev),
+            s_toa=torch.full((2,), 680.5, device=dev),
+            o3_vmr_c=_e(o3), o3_lw_coupling=True,
+        )
+
+    def _build_cloudy_mls(dev: torch.device, *, with_aerosols: bool = False) -> dict[str, torch.Tensor]:
+        p = _make_standard_44l_profile(2, dev)
+        p["s_toa"] = torch.full((2,), 680.5, device=dev)
+        p["albedo_vis"] = torch.full((2,), 0.12, device=dev)
+        p["albedo_nir"] = torch.full((2,), 0.12, device=dev)
+        nz = p["pres_c"].shape[0]
+        z_c = 0.5 * (torch.linspace(0.0, 48000.0, nz + 1, device=dev)[:-1] + torch.linspace(0.0, 48000.0, nz + 1, device=dev)[1:])
+        zc = z_c.unsqueeze(1).expand(-1, 2)
+        ml = (zc >= 1200.0) & (zc <= 2500.0)
+        mi = (zc >= 8500.0) & (zc <= 11500.0)
+        qc = torch.zeros_like(zc)
+        qi = torch.zeros_like(zc)
+        qc[ml] = 0.065 / (p["rho_d_c"][:, 0][ml[:, 0]] * p["dz_c"][:, 0][ml[:, 0]]).sum()
+        qi[mi] = 0.022 / (p["rho_d_c"][:, 0][mi[:, 0]] * p["dz_c"][:, 0][mi[:, 0]]).sum()
+        p["qc_c"] = qc
+        p["qi_c"] = qi
+        p["cloud_sw_inhomog"] = 0.72
+        p["re_liq_um"] = 11.0
+        p["re_ice_um"] = 45.0
+        if with_aerosols:
+            p["q_dust_c"] = torch.where(zc < 4000.0, torch.full_like(zc, 2.0e-7), torch.zeros_like(zc))
+            tau_a = torch.where(zc < 3000.0, torch.full_like(zc, 0.008), torch.zeros_like(zc))
+            p["aero_opt"] = (tau_a, 0.94 * tau_a, 0.70 * 0.94 * tau_a, 0.05 * tau_a)
+        return p
+
+    dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    r_trop = compute_rrtmgp_radiation(**_build_tropics(dev))
+    lwdn_trop = float(r_trop.lw_flux_dn[0, 0].item())
+    olr_trop = float(r_trop.toa_olr[0].item())
+    print(f"[PASS] Tropical Clear RRTMGP: LWdn={lwdn_trop:.2f}, OLR={olr_trop:.2f} W/m2")
+    # Old PaTohPa bug gave LWdn ~ 362 W/m2; real MT_CKD 4.1 gives ~388-405 W/m2
+    assert 385.0 < lwdn_trop < 412.0, f"Tropical LWdn out of LBLRTM bounds: {lwdn_trop}"
+    assert 275.0 < olr_trop < 296.0, f"Tropical OLR out of LBLRTM bounds: {olr_trop}"
+
+    p_cld = _build_cloudy_mls(dev)
+    p_clr = dict(p_cld, qc_c=torch.zeros_like(p_cld["qc_c"]), qi_c=torch.zeros_like(p_cld["qi_c"]))
+    r_clr = compute_rrtmgp_radiation(**p_clr, o3_lw_coupling=True)
+    r_cld = compute_rrtmgp_radiation(**p_cld, o3_lw_coupling=True)
+    swabs_clr = float((r_clr.toa_asr[0] - r_clr.sfc_sw_net[0]).item())
+    swabs_cld = float((r_cld.toa_asr[0] - r_cld.sfc_sw_net[0]).item())
+    print(f"[PASS] MLS Cloudy SWabs: clear={swabs_clr:.2f} -> cloud={swabs_cld:.2f} (+{swabs_cld - swabs_clr:.2f} W/m2)")
+    # Real clouds must increase atmospheric SW NIR absorption (old bug made it negative!)
+    assert swabs_cld - swabs_clr > 2.0, f"Cloudy SW NIR absorption gain too small: {swabs_cld - swabs_clr}"
+    assert swabs_cld > 75.0, f"Cloudy SWabs too low: {swabs_cld}"
+
+    if torch.backends.mps.is_available():
+        rc = compute_rrtmgp_radiation(**_build_cloudy_mls(torch.device("cpu"), with_aerosols=True), o3_lw_coupling=True)
+        rm = compute_rrtmgp_radiation(**_build_cloudy_mls(torch.device("mps"), with_aerosols=True), o3_lw_coupling=True)
+        d_olr = abs(float(rc.toa_olr[0].item() - rm.toa_olr[0].item()))
+        d_asr = abs(float(rc.toa_asr[0].item() - rm.toa_asr[0].item()))
+        d_lwdn = abs(float(rc.lw_flux_dn[0, 0].item() - rm.lw_flux_dn[0, 0].item()))
+        d_swdn = abs(float(rc.sw_flux_dn[0, 0].item() - rm.sw_flux_dn[0, 0].item()))
+        print(f"[PASS] Cloudy+Aero RRTMGP CPU vs MPS parity: dOLR={d_olr:.4f}, dASR={d_asr:.4f}, dLWdn={d_lwdn:.4f}, dSWdn={d_swdn:.4f} W/m2")
+        assert max(d_olr, d_asr, d_lwdn, d_swdn) < 0.15
+
+
 def test_rrtmgp_speed_and_coupled_smoke() -> None:
     """Measure MPS speed on 1024 columns x 44 layers & smoke-test coupled AOBA with rad_scheme='rrtmgp'."""
     dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
@@ -163,5 +257,6 @@ def test_rrtmgp_speed_and_coupled_smoke() -> None:
 
 if __name__ == "__main__":
     test_rrtmgp_accuracy_and_rfmip_forcings()
+    test_rrtmgp_continuum_cloud_nir_and_gpu_parity()
     test_rrtmgp_speed_and_coupled_smoke()
     print("ALL RRTMGP HITRAN RADIATION TESTS PASSED!")

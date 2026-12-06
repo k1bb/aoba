@@ -515,7 +515,17 @@ f_{\mathrm{ref}}(j_T) &= \frac{\mathrm{VMR}_{\mathrm{ref}}(j_T, s_1)}{\mathrm{VM
 \end{aligned} \tag{4.19}
 $$
 
-微量気体および MT\_CKD 4.1 連続吸収には $(T, \eta)$ 双線形補間と密度・希釈スケーリングを適用し、長波プランク源は `totplnk` 表と 3 重線形補間 `plank_fraction` の積、長波拡散因子は帯域最適セカント角 $\operatorname{clamp}(\sec\theta_{\mathrm{opt}}, 1.45, 2.05)$ を用いる。雲・ダスト・エアロゾル光学特性は各バンド中心波数 $\tilde{\nu}_b$ の滑らかな解析関数として与えられる。
+微量気体および MT\_CKD 4.1 水蒸気連続吸収は、$(T, \eta)$ 双線形補間吸収係数に対し、全圧密度因子 $0.01\,p/T$（$\mathrm{hPa\ K^{-1}}$ 換算）および湿潤空気比 $1 + v_{\mathrm{H}_2\mathrm{O}}$ による希釈・補数スケーリングを適用し、短波レイリー散乱光学的厚さは $N_{\mathrm{dry}}(1 + v_{\mathrm{H}_2\mathrm{O}})$ で重み付けする（Pincus et al., 2019）。水雲（$r_{e,\ell}\in[2.5,21.5]\ \mu\mathrm{m}$；Hu & Stamnes, 1993）および中粗度氷雲（$D_e = 2 r_{e,i}\in[10,180]\ \mu\mathrm{m}$；Yi et al., 2013）の光学特性は、公式 RTE+RRTMGP バンド LUT（`src/aoba/rrtmgp_cloud_lut.py`）の有効粒径線形補間により算出し、長波には Chou et al. (1999) の前方散乱有効吸収係数を適用する：
+
+$$
+\begin{aligned}
+N_{\mathrm{min}} &= N_{\mathrm{dry}} v_{\mathrm{gas}} \left[\frac{0.01\,p}{T}\right]^{\delta_{\mathrm{dens}}} \times \begin{cases} 1 - \dfrac{v_{\mathrm{scl}}}{1 + v_{\mathrm{H}_2\mathrm{O}}}, & \text{complement scaling}, \\[6pt] \dfrac{v_{\mathrm{scl}}}{1 + v_{\mathrm{H}_2\mathrm{O}}}, & \text{direct scaling}, \end{cases} \\
+\tau_{\mathrm{Rayl}} &= N_{\mathrm{dry}}(1 + v_{\mathrm{H}_2\mathrm{O}})\,k_{\mathrm{Rayl}}(T, \eta), \\
+k_{\mathrm{abs,eff}}^{\mathrm{LW}}(r) &= k_{\mathrm{ext}}^{\mathrm{LW}}(r)\!\left[1 - \omega_0^{\mathrm{LW}}(r)\,\frac{1 + g^{\mathrm{LW}}(r)}{2}\right]
+\end{aligned} \tag{4.19b}
+$$
+
+長波プランク源は `totplnk` 表と 3 重線形補間 `plank_fraction` の積、長波拡散因子は帯域最適セカント角 $\operatorname{clamp}(\sec\theta_{\mathrm{opt}}, 1.45, 2.05)$ を用い、ダスト（Balkanski et al., 2007）および 5 種エアロゾル光学特性は各バンド中心波数 $\tilde{\nu}_b$ の滑らかな解析関数として与えられる。
 
 ### 4.7 3D 傾斜独立カラム近似 (`enable_rad_3d_tica`, `src/aoba/radiation_hd.py`)
 

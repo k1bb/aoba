@@ -11,10 +11,11 @@ Auto-downloads the official open-source BSD-3 correlated-k gas-optics NetCDF tab
 Implements the exact trilinear `(T, ln p, eta)` major-gas + `(T, eta)` minor-gas/MT_CKD-continuum
 interpolation algorithm of Pincus, Mlawer, & Delamere (2019, *J. Adv. Model. Earth Syst.*, 11,
 3074-3089) fully vectorized in PyTorch (batched across all 128 LW / 112 SW g-points simultaneously
-on MPS/CUDA/CPU), coupled with Slingo (1989) liquid, Ebert & Curry (1992) ice, Chou et al. (1999)
-LW cloud scattering, Balkanski et al. (2007) dust, and AOBA's 5-species natural aerosols.
+on MPS/CUDA/CPU), coupled with official BSD-3 RTE+RRTMGP cloud optics lookup tables (Hu & Stamnes,
+1993 liquid; Yi et al., 2013 medium-roughness ice) with Chou et al. (1999) LW cloud scattering,
+Balkanski et al. (2007) dust, and AOBA's 5-species natural aerosols.
 
-AOBA Formulation Reference: Sec. 4.6, Eq. (4.19) (Official HITRAN / MT_CKD 4.1 RRTMGP 240 g-pt Radiation).
+AOBA Formulation Reference: Sec. 4.6, Eqs. (4.19)–(4.19b) (Official HITRAN / MT_CKD 4.1 RRTMGP 240 g-pt Radiation).
 """
 
 from __future__ import annotations
@@ -30,6 +31,20 @@ from aoba import constants as C
 from aoba.kernels import can_use_crm_metal, dispatch_rad_rrtmgp_metal
 from aoba.radiation import RadiationOutput, background_ozone_vmr, toon_two_stream_sw
 from aoba.radiation_ckd import CH4_PREIND_PPMV, N2O_PREIND_PPMV
+from aoba.rrtmgp_cloud_lut import (
+    ASY_ICE_SW,
+    ASY_LIQ_SW,
+    DIAMICE_LWR_UM,
+    DIAMICE_STEP_UM,
+    EXT_ICE_SW,
+    EXT_LIQ_SW,
+    KABS_ICE_LW,
+    KABS_LIQ_LW,
+    RADLIQ_LWR_UM,
+    RADLIQ_STEP_UM,
+    SSA_ICE_SW,
+    SSA_LIQ_SW,
+)
 
 RRTMGP_BASE_URL: str = "https://raw.githubusercontent.com/earth-system-radiation/rrtmgp-data/main"
 RRTMGP_LW_FILE: str = "rrtmgp-gas-lw-g128.nc"
@@ -77,8 +92,8 @@ class _MinorSpec:
 
     gas_idx: int             # Index into VMR table (1..19; -1 if unused trace halocarbon)
     scaling_gas_idx: int     # Scaling gas index (0 if none)
-    scale_by_comp: bool      # True -> (1 - vmr_s)/(1 + vmr_h2o), False -> vmr_s/(1 + vmr_h2o)
-    scale_by_dens: bool      # True -> multiply by (p/T)*(T_ref/P_ref)
+    scale_by_comp: bool      # True -> 1 - vmr_s / (1 + vmr_h2o), False -> vmr_s / (1 + vmr_h2o)
+    scale_by_dens: bool      # True -> multiply by 0.01 * p_pa / T (RTE-RRTMGP PaTohPa)
     gpt_start: int           # 0-based inclusive g-point start
     gpt_end: int             # 0-based exclusive g-point end
     k_start: int             # 0-based start offset in kminor contributor axis
@@ -128,6 +143,14 @@ class _GasOpticsTable:
 class _RRTMGPTables:
     lw: _GasOpticsTable
     sw: _GasOpticsTable
+    kabs_liq_lw: torch.Tensor
+    kabs_ice_lw: torch.Tensor
+    ext_liq_sw: torch.Tensor
+    ssa_liq_sw: torch.Tensor
+    asy_liq_sw: torch.Tensor
+    ext_ice_sw: torch.Tensor
+    ssa_ice_sw: torch.Tensor
+    asy_ice_sw: torch.Tensor
 
 
 def _parse_minor_specs(
@@ -270,6 +293,14 @@ def get_rrtmgp_tables(device: torch.device, cache_dir: str | Path | None = None)
     tabs = _RRTMGPTables(
         lw=_load_one_table(lw_p, is_lw=True, device=device),
         sw=_load_one_table(sw_p, is_lw=False, device=device),
+        kabs_liq_lw=torch.tensor(KABS_LIQ_LW, dtype=torch.float32, device=device),
+        kabs_ice_lw=torch.tensor(KABS_ICE_LW, dtype=torch.float32, device=device),
+        ext_liq_sw=torch.tensor(EXT_LIQ_SW, dtype=torch.float32, device=device),
+        ssa_liq_sw=torch.tensor(SSA_LIQ_SW, dtype=torch.float32, device=device),
+        asy_liq_sw=torch.tensor(ASY_LIQ_SW, dtype=torch.float32, device=device),
+        ext_ice_sw=torch.tensor(EXT_ICE_SW, dtype=torch.float32, device=device),
+        ssa_ice_sw=torch.tensor(SSA_ICE_SW, dtype=torch.float32, device=device),
+        asy_ice_sw=torch.tensor(ASY_ICE_SW, dtype=torch.float32, device=device),
     )
     _TABLE_CACHE[key] = tabs
     return tabs
@@ -381,7 +412,8 @@ def _eval_gas_optics(
     tau = torch.clamp((1.0 - ft_g) * (k_t0 * cmix_t0_g) + ft_g * (k_t1 * cmix_t1_g), min=0.0)
 
     # 4. Minor gases & exact MT_CKD 4.1 H2O self/foreign continuum (lower & upper atm)
-    dens_fac = (p_pa / torch.clamp(t_k, min=100.0)) * (tab.ref_t / tab.ref_p)
+    # AOBA Formulation Eq. (4.19b); official RTE-RRTMGP mo_gas_optics_rrtmgp_kernels.F90 (L469): PaTohPa * p / T
+    dens_fac = (0.01 * p_pa) / torch.clamp(t_k, min=100.0)
     inv_1ph2o = 1.0 / (1.0 + vmrs[1])
     low_mask = (~is_upper).to(dtype)
     up_mask = is_upper.to(dtype)
@@ -395,7 +427,8 @@ def _eval_gas_optics(
                 g_col = g_col * dens_fac
             if sp.scaling_gas_idx > 0:
                 vs = vmrs[sp.scaling_gas_idx]
-                g_col = g_col * ((1.0 - vs) * inv_1ph2o if sp.scale_by_comp else vs * inv_1ph2o)
+                # Official RTE-RRTMGP mo_gas_optics_rrtmgp_kernels.F90 (L474): 1 - vmr_s / (1 + vmr_h2o)
+                g_col = g_col * ((1.0 - vs * inv_1ph2o) if sp.scale_by_comp else (vs * inv_1ph2o))
             span = sp.gpt_end - sp.gpt_start
             c_idx = torch.arange(sp.k_start, sp.k_start + span, device=dev, dtype=torch.long).view(1, 1, span).expand(N, M, span)
             jt0_s = jt0.unsqueeze(-1).expand(N, M, span)
@@ -425,7 +458,8 @@ def _eval_gas_optics(
         ru0 = (1.0 - fe_t0_g) * tab.rayl_upper[jt0_g, je0_t0_g, g_idx] + fe_t0_g * tab.rayl_upper[jt0_g, je0_t0_g + 1, g_idx]
         ru1 = (1.0 - fe_t1_g) * tab.rayl_upper[jt1_g, je0_t1_g, g_idx] + fe_t1_g * tab.rayl_upper[jt1_g, je0_t1_g + 1, g_idx]
         k_rayl = torch.where(is_upper.unsqueeze(-1), (1.0 - ft_g) * ru0 + ft_g * ru1, (1.0 - ft_g) * rl0 + ft_g * rl1)
-        tau_rayl = torch.clamp(k_rayl * col_dry_e20.unsqueeze(-1), min=0.0)
+        # Official RTE-RRTMGP mo_gas_optics_rrtmgp_kernels.F90 (L559): col_dry * (1 + vmr_h2o)
+        tau_rayl = torch.clamp(k_rayl * (col_dry_e20 * (1.0 + vmrs[1])).unsqueeze(-1), min=0.0)
 
     return tau, pfrac, tau_rayl
 
@@ -557,8 +591,8 @@ def compute_rrtmgp_radiation(
     qi_all = torch.clamp(torch.flip(qi_c.reshape(N, M_tot), dims=[0]), min=0.0)
     o3_all = torch.clamp(torch.flip(o3_vmr_c.reshape(N, M_tot), dims=[0]), min=0.0) if o3_vmr_c is not None else background_ozone_vmr(p_c_all)
     qd_all = torch.clamp(torch.flip(q_dust_c.reshape(N, M_tot), dims=[0]), min=0.0) if q_dust_c is not None else None
-    rel_all = torch.clamp(torch.flip(re_liq_um.reshape(N, M_tot), dims=[0]), 3.0, 40.0) if isinstance(re_liq_um, torch.Tensor) else torch.full((N, M_tot), max(min(float(re_liq_um), 40.0), 3.0), device=dev, dtype=dtype)
-    rei_all = torch.clamp(torch.flip(re_ice_um.reshape(N, M_tot), dims=[0]), 10.0, 150.0) if isinstance(re_ice_um, torch.Tensor) else torch.full((N, M_tot), max(min(float(re_ice_um), 150.0), 10.0), device=dev, dtype=dtype)
+    rel_all = torch.clamp(torch.flip(re_liq_um.reshape(N, M_tot), dims=[0]), RADLIQ_LWR_UM, 40.0) if isinstance(re_liq_um, torch.Tensor) else torch.full((N, M_tot), max(min(float(re_liq_um), 40.0), RADLIQ_LWR_UM), device=dev, dtype=dtype)
+    rei_all = torch.clamp(torch.flip(re_ice_um.reshape(N, M_tot), dims=[0]), 0.5 * DIAMICE_LWR_UM, 150.0) if isinstance(re_ice_um, torch.Tensor) else torch.full((N, M_tot), max(min(float(re_ice_um), 150.0), 0.5 * DIAMICE_LWR_UM), device=dev, dtype=dtype)
 
     ts_all = t_sfc.reshape(M_tot)
     av_all = albedo_vis.reshape(M_tot)
@@ -584,22 +618,24 @@ def compute_rrtmgp_radiation(
     par_all = torch.empty(M_tot, device=dev, dtype=dtype)
 
     chi = float(cloud_sw_inhomog)
-    # Band-level cloud LW absorption coefficients for 16 RRTMGP bands (Hu & Stamnes 1993; Ebert & Curry 1992; Chou 1999)
+    # Band-level LW dust absorption and SW Angstrom/Balkanski aerosol/dust optics
     lw_wn = tabs.lw.bnd_wavenum_mid  # [16]
-    # Smooth wavenumber-dependent liquid/ice LW absorption [m^2 g^-1] with Chou (1999) scattering factor
-    k_liq_lw_b = (0.065 + 0.020 * torch.exp(-((lw_wn - 650.0) / 350.0) ** 2)).view(1, 1, 16)
-    k_liq_lw_r = (0.28 + 0.10 * torch.exp(-((lw_wn - 950.0) / 250.0) ** 2)).view(1, 1, 16)
-    k_ice_lw_b = (0.0025 + 0.0025 * torch.exp(-lw_wn / 600.0)).view(1, 1, 16)
-    k_ice_lw_r = (1.05 + 0.12 * torch.exp(-((lw_wn - 900.0) / 300.0) ** 2)).view(1, 1, 16)
     k_dust_lw_b = (95.0 + 115.0 * torch.exp(-((lw_wn - 1030.0) / 160.0) ** 2)).view(1, 1, 16)
-    # Band-level SW wavelength [um] for 14 RRTMGP SW bands -> Slingo liquid & Ebert-Curry ice + Angstrom aerosol
     sw_lam_um = 1.0e4 / torch.clamp(tabs.sw.bnd_wavenum_mid, min=500.0)  # [14]
     sw_aero_sc = torch.clamp((0.55 / sw_lam_um) ** 1.05, 0.15, 2.0).view(1, 1, 14)
     sw_dust_kext_b = (600.0 * torch.clamp((0.55 / sw_lam_um) ** 0.8, 0.25, 1.8)).view(1, 1, 14)
     sw_dust_ssa_b = torch.clamp(0.92 - 0.12 * torch.exp(-((sw_lam_um - 0.40) / 0.18) ** 2), 0.78, 0.96).view(1, 1, 14)
-    sw_lam_v = sw_lam_um.view(1, 1, 14)
-    sw_nir_co_base_l = torch.where(sw_lam_v > 0.70, 0.0015 * torch.pow(sw_lam_v, 2.2), 1.0e-5)
-    sw_nir_co_base_i = torch.where(sw_lam_v > 0.70, 0.0025 * torch.pow(sw_lam_v, 2.1), 1.0e-5)
+
+    def _interp_cloud_lut(lut_bs: torch.Tensor, x: torch.Tensor, x0: float, inv_dx: float) -> torch.Tensor:
+        """Linearly interpolate official RTE-RRTMGP cloud property LUT `[n_bnd, n_size]` over particle size."""
+        pos = torch.clamp((x - x0) * inv_dx, 0.0, float(lut_bs.shape[1] - 1) - 1.0e-4)
+        j = torch.floor(pos).to(torch.long)
+        f = (pos - j.to(x.dtype)).unsqueeze(-1)
+        lt = lut_bs.transpose(0, 1)
+        return (1.0 - f) * lt[j] + f * lt[j + 1]
+
+    inv_radliq_step = 1.0 / RADLIQ_STEP_UM
+    inv_diamice_step = 1.0 / DIAMICE_STEP_UM
 
     for i0 in range(0, M_tot, max(col_batch, 1)):
         i1 = min(i0 + max(col_batch, 1), M_tot)
@@ -647,8 +683,10 @@ def compute_rrtmgp_radiation(
         if do_lw:
             tau_lw_gas, pfrac, _ = _eval_gas_optics(tabs.lw, p_c, t_c, col_dry_e20, vmrs, want_planck=True)
             assert pfrac is not None and tabs.lw.totplnk is not None and tabs.lw.diff_angle_bnd is not None
-            # Add cloud + dust + aerosol LW optical depth mapped to 128 g-points
-            tau_lw_cld_b = (k_liq_lw_b + k_liq_lw_r / rel.unsqueeze(-1)) * lwp_gm2.unsqueeze(-1) + (k_ice_lw_b + k_ice_lw_r / rei.unsqueeze(-1)) * iwp_gm2.unsqueeze(-1)
+            # Add official RRTMGP cloud + dust + aerosol LW optical depth mapped to 128 g-points (AOBA Formulation Eq. 4.19b)
+            k_liq_lw_m = _interp_cloud_lut(tabs.kabs_liq_lw, rel, RADLIQ_LWR_UM, inv_radliq_step)
+            k_ice_lw_m = _interp_cloud_lut(tabs.kabs_ice_lw, 2.0 * rei, DIAMICE_LWR_UM, inv_diamice_step)
+            tau_lw_cld_b = k_liq_lw_m * lwp_gm2.unsqueeze(-1) + k_ice_lw_m * iwp_gm2.unsqueeze(-1)
             if dm_dust is not None:
                 tau_lw_cld_b = tau_lw_cld_b + k_dust_lw_b * dm_dust.unsqueeze(-1)
             if ao_td is not None:
@@ -713,14 +751,18 @@ def compute_rrtmgp_radiation(
         mu0_safe_b = torch.clamp(mu0_all[sl], min=1.0e-3).unsqueeze(-1)
         ovh_att = torch.exp(-torch.clamp(tau_sw_ovh[0] / mu0_safe_b, max=40.0))
 
-        # Band-level cloud + dust + 5-species aerosol SW optics [N, M, 14]
-        tau_l_b = (chi * lwp_gm2 * (0.0282 + 1.50 / rel)).unsqueeze(-1).expand(N, M, 14)
-        tau_i_b = (chi * iwp_gm2 * (0.0034 + 2.40 / rei)).unsqueeze(-1).expand(N, M, 14)
-        om_l_b = torch.clamp(1.0 - sw_nir_co_base_l * (rel.unsqueeze(-1) / 10.0), 0.80, 0.999999)
-        om_i_b = torch.clamp(1.0 - sw_nir_co_base_i * (rei.unsqueeze(-1) / 48.0), 0.75, 0.999999)
+        # Band-level official RRTMGP cloud LUT (Hu & Stamnes 1993 liquid; Yi et al. 2013 ice) + dust + aerosol SW optics [N, M, 14]
+        ext_l_b = _interp_cloud_lut(tabs.ext_liq_sw, rel, RADLIQ_LWR_UM, inv_radliq_step)
+        ssa_l_b = _interp_cloud_lut(tabs.ssa_liq_sw, rel, RADLIQ_LWR_UM, inv_radliq_step)
+        asy_l_b = _interp_cloud_lut(tabs.asy_liq_sw, rel, RADLIQ_LWR_UM, inv_radliq_step)
+        ext_i_b = _interp_cloud_lut(tabs.ext_ice_sw, 2.0 * rei, DIAMICE_LWR_UM, inv_diamice_step)
+        ssa_i_b = _interp_cloud_lut(tabs.ssa_ice_sw, 2.0 * rei, DIAMICE_LWR_UM, inv_diamice_step)
+        asy_i_b = _interp_cloud_lut(tabs.asy_ice_sw, 2.0 * rei, DIAMICE_LWR_UM, inv_diamice_step)
+        tau_l_b = (chi * lwp_gm2).unsqueeze(-1) * ext_l_b
+        tau_i_b = (chi * iwp_gm2).unsqueeze(-1) * ext_i_b
         tau_ext_b = tau_l_b + tau_i_b
-        scat_b = tau_l_b * om_l_b + tau_i_b * om_i_b
-        asym_b = tau_l_b * om_l_b * 0.85 + tau_i_b * om_i_b * 0.80
+        scat_b = tau_l_b * ssa_l_b + tau_i_b * ssa_i_b
+        asym_b = tau_l_b * ssa_l_b * asy_l_b + tau_i_b * ssa_i_b * asy_i_b
         if dm_dust is not None:
             td = sw_dust_kext_b * dm_dust.unsqueeze(-1)
             tau_ext_b = tau_ext_b + td
