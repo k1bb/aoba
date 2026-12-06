@@ -49,6 +49,10 @@ Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (27400) -> 4 km CRM (48200).
 KK00_6C_SCALE_EXP: float = 0.995
+# Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
+# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.54x at 2 km CRM -> ~3.44x at 4 km CRM.
+KK00_6C_ACCR_COEF: float = 1.0
+KK00_6C_ACCR_EXP: float = 0.65
 
 
 def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
@@ -61,6 +65,17 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
     dx_eff = max(float(dx_m), _mp.KK00_DX_LES_M)
     c_raw = _mp.KK00_AUTO_COEF_LES * ((dx_eff / _mp.KK00_DX_LES_M) ** KK00_6C_SCALE_EXP)
     return min(max(c_raw, _mp.KK00_AUTO_COEF_LES), 120000.0)
+
+
+def compute_kk00_accr_enhance_6c(dx_m: float = 4000.0) -> float:
+    """Scale-aware subgrid cloud-rain overlap enhancement for 6-class KK00 warm-rain accretion.
+
+    Converges to exact Khairoutdinov & Kogan (2000, Eq. 33) (`1.0`) at <=50 m LES and
+    increases smoothly with grid spacing (Boutle et al., 2014, Eq. 11; Morrison & Gettelman, 2008).
+    AOBA Formulation Eq. (5.13).
+    """
+    excess_km = max((float(dx_m) - _mp.KK00_DX_LES_M) / 1000.0, 0.0)
+    return min(1.0 + KK00_6C_ACCR_COEF * (excess_km ** KK00_6C_ACCR_EXP), 4.0)
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
@@ -233,6 +248,7 @@ def step_microphysics_six_class_2m(
     Returns `(theta_m, q_v, q_c, q_i, q_r, q_s, q_g, n_c, n_i, n_r, n_s, n_g, precip_rain, precip_snow)`.
     """
     kk00_coef = compute_kk00_auto_coef_6c(dx_m)
+    accr_enhance = compute_kk00_accr_enhance_6c(dx_m)
     subgrid_drh = compute_subgrid_rh_halfwidth_6c(dx_m)
     if can_use_crm_metal(rho_d, max_nz=128) and rho_d.numel() > 0:
         return dispatch_microphysics_6class_metal(
@@ -262,6 +278,7 @@ def step_microphysics_six_class_2m(
             ccn_dust_scale_cm3=_mp.CCN_DUST_SCALE_CM3,
             inp_dust_enhance=_mp.INP_DUST_ENHANCE,
             kk00_auto_coef=kk00_coef,
+            accr_enhance=accr_enhance,
             subgrid_rh_halfwidth=subgrid_drh,
         )
 
@@ -329,7 +346,7 @@ def step_microphysics_six_class_2m(
     # 2. Scale-aware warm-rain KK00 autoconversion & accretion (only autoconversion creates new raindrops)
     nc_cm3 = torch.clamp(nc_cur * rho_d * 1.0e-6, min=10.0, max=800.0)
     k_auto = kk00_coef * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
-    k_accr = (_mp.E_RC * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
+    k_accr = (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
     dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))

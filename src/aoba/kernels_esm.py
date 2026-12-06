@@ -4392,6 +4392,7 @@ def run_microphysics_6class_metal(
     ccn_dust_scale_cm3: float = 20.0,
     inp_dust_enhance: float = 2.0,
     kk00_auto_coef: float = 13500.0,
+    accr_enhance: float = 1.0,
     subgrid_rh_halfwidth: float = 0.0,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
@@ -4485,7 +4486,7 @@ def run_microphysics_6class_metal(
         [float(C.RV_OVER_RD), float(C.T_FREEZE), float(C.L_F0), float(C.L_V0)],
         [float(C.CP_D), float(C.EPS_WATER), float(ccn_ocean_cm3), float(ccn_land_cm3)],
         [float(ccn_dust_scale_cm3), float(inp_dust_enhance), float(kk00_auto_coef), float(C.T_ICE_ALL)],
-        [float(_mp.QI_AGGREG_THRESH), float(_mp.RATE_ICE_AGGREG), float(_mp.E_RC), float(_mp.E_SC)],
+        [float(_mp.QI_AGGREG_THRESH), float(_mp.RATE_ICE_AGGREG), float(_mp.E_RC * accr_enhance), float(_mp.E_SC)],
         [float(_mp.E_GC), float(_mp.VT_CLOUD_ICE), float(C.E_TRIPLE), float(_mp.T00_PRECIP)],
         [
             float((_mp.A_FALL_RAIN / 842.0) * ((1000.0 / max(_mp.RHO_RAIN, 100.0)) ** 0.14)),

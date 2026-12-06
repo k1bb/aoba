@@ -147,3 +147,54 @@ def test_six_class_cold_cirrus_nucleation_and_habit_fallspeed_parity() -> None:
         )
         assert float((out_gpu[3].cpu() - qi_cpu).abs().max().item()) < 1.0e-6
         assert float((out_gpu[8].cpu() - ni_cpu).abs().max().item()) < 25.0
+
+
+def test_six_class_scale_aware_accretion_enhancement_parity() -> None:
+    """Verify scale-aware KK00 cloud-rain overlap enhancement (`compute_kk00_accr_enhance_6c`) & CPU-GPU parity."""
+    import os
+    import pytest
+    from aoba import constants as C
+    from aoba.microphysics_6class import compute_kk00_accr_enhance_6c, step_microphysics_six_class_2m
+    from aoba.thermodynamics import qsat_mixed_val
+
+    assert compute_kk00_accr_enhance_6c(50.0) == pytest.approx(1.0)
+    e_2km = compute_kk00_accr_enhance_6c(2000.0)
+    e_4km = compute_kk00_accr_enhance_6c(4000.0)
+    assert 2.4 < e_2km < 2.7
+    assert e_4km > e_2km
+    assert compute_kk00_accr_enhance_6c(20000.0) == pytest.approx(4.0)
+
+    nz, nc, ny, nx = 4, 1, 1, 2
+    rho = torch.full((nz, nc, ny, nx), 1.0)
+    t_warm = 285.0
+    qv = torch.zeros_like(rho)
+    thm = torch.empty_like(rho)
+    for _ in range(5):
+        p = rho[0, 0, 0, 0] * C.R_D * t_warm * (1.0 + C.RV_OVER_RD * qv[0, 0, 0, 0])
+        ex = (p / C.P_REF) ** (C.R_D / C.CP_D)
+        qv.fill_(float(qsat_mixed_val(torch.tensor(t_warm), p)))
+        thm.copy_((t_warm / ex) * (1.0 + C.RV_OVER_RD * qv))
+
+    qc = torch.full_like(rho, 4.0e-4)
+    qr = torch.full_like(rho, 5.0e-4)
+    z = torch.zeros_like(rho)
+    dz = torch.full((nz, nc), 500.0)
+
+    out_50 = step_microphysics_six_class_2m(
+        rho, thm, qv, qc, z, qr, z, z, z, z, z, z, z, dz, 300.0, dx_m=50.0,
+    )
+    out_2km = step_microphysics_six_class_2m(
+        rho, thm, qv, qc, z, qr, z, z, z, z, z, z, z, dz, 300.0, dx_m=2000.0,
+    )
+    # Stronger accretion + autoconversion at 2 km drains more cloud water into rain
+    assert float(out_2km[2].mean()) < float(out_50[2].mean())
+
+    if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+        dev = torch.device("mps")
+        out_gpu = step_microphysics_six_class_2m(
+            rho.to(dev), thm.to(dev), qv.to(dev), qc.to(dev), z.to(dev), qr.to(dev),
+            z.to(dev), z.to(dev), z.to(dev), z.to(dev), z.to(dev), z.to(dev), z.to(dev),
+            dz.to(dev), 300.0, dx_m=2000.0,
+        )
+        assert float((out_gpu[2].cpu() - out_2km[2]).abs().max().item()) < 1.0e-6
+        assert float((out_gpu[4].cpu() - out_2km[4]).abs().max().item()) < 1.0e-6
