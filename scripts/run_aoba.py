@@ -94,14 +94,19 @@ def _move_obj_tensors(obj, target_device: torch.device):
 
 
 def _serialize_surface(sfc_obj) -> dict:
-    """Detach and transfer all `SurfaceState` and embedded `BiosphereState` tensors to CPU."""
+    """Detach and transfer all `SurfaceState` and embedded `BiosphereState` tensors to CPU (omitting private caches)."""
     return {
         k: (
-            {bk: bv.detach().cpu() if isinstance(bv, torch.Tensor) else bv for bk, bv in v.__dict__.items()}
+            {
+                bk: bv.detach().cpu() if isinstance(bv, torch.Tensor) else bv
+                for bk, bv in v.__dict__.items()
+                if not str(bk).startswith("_")
+            }
             if k == "bio"
             else (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
         )
         for k, v in sfc_obj.__dict__.items()
+        if not str(k).startswith("_")
     }
 
 
@@ -151,8 +156,12 @@ def _restore_surface(
     """Restore serialized `SurfaceState` tensors onto `device` (with optional horizontal/subgrid remap)."""
     do_remap = (h_idx is not None) or (n_sub_old != n_sub_new)
     for k, v in payload.items():
+        if str(k).startswith("_"):
+            continue
         if k == "bio":
             for bk, bv in v.items():
+                if str(bk).startswith("_"):
+                    continue
                 if isinstance(bv, torch.Tensor):
                     bv_use = _remap_horizontal_tensor(bv.cpu(), h_idx, n_old, n_sub_old, n_sub_new) if do_remap else bv
                     setattr(sfc_target.bio, bk, bv_use.to(device=device))
@@ -219,6 +228,8 @@ def _restore_surface(
         sfc_target.bio.n_avail_fac = torch.ones_like(sfc_target.bio.lai)
     if "chi_leaf" not in bio_payload or sfc_target.bio.chi_leaf is None:
         sfc_target.bio.chi_leaf = torch.zeros_like(sfc_target.bio.lai)
+    if hasattr(sfc_target, "invalidate_surface_type_caches"):
+        sfc_target.invalidate_surface_type_caches()
 
 
 def _inspect_nonfinite_state(model: AOBAState) -> list[str]:

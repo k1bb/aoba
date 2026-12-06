@@ -467,3 +467,44 @@ def test_ogcm_stride_no_double_sync_oscillation() -> None:
             assert float(m.sfc.t_ocean_ml[is_o].max().item()) <= float(m.ocn_sfc.t_ocean_ml[ocn_wet].max().item()) + 1.0e-2
             sub_mean = m.sfc_sub.t_ocean_ml.view(m.mesh.n_cells, -1).mean(dim=-1)[is_o]
             assert float((m.sfc.t_ocean_ml[is_o] - sub_mean).abs().max().item()) < 1.0e-3
+
+
+def test_surface_part_cache_not_serialized_and_device_checked() -> None:
+    """Verify _part_cache is omitted/cleared during checkpoint save/restore and validates device."""
+    import importlib.util
+    from pathlib import Path
+    from aoba.surface import _get_surface_partition_cache, init_surface_state
+
+    spec = importlib.util.spec_from_file_location(
+        "run_aoba_mod",
+        str(Path(__file__).resolve().parents[1] / "scripts" / "run_aoba.py"),
+    )
+    assert spec is not None and spec.loader is not None
+    run_aoba_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_aoba_mod)
+
+    n_tot = 2048
+    st = torch.zeros(n_tot, dtype=torch.long)
+    st[:500] = 1
+    sfc = init_surface_state(st)
+    res0 = _get_surface_partition_cache(sfc)
+    assert res0 is not None and hasattr(sfc, "_part_cache")
+
+    ser = run_aoba_mod._serialize_surface(sfc)
+    assert "_part_cache" not in ser
+    assert all(not k.startswith("_") for k in ser.keys())
+    assert all(not bk.startswith("_") for bk in ser["bio"].keys())
+
+    # Legacy checkpoint poisoning check: inject fake stale CPU/meta _part_cache into payload
+    sfc2 = init_surface_state(st.clone())
+    ser_legacy = dict(ser)
+    ser_legacy["_part_cache"] = (("stale",), ("bad",))
+    run_aoba_mod._restore_surface(sfc2, ser_legacy, torch.device("cpu"))
+    assert getattr(sfc2, "_part_cache", None) is None
+
+    # Direct device-mismatch defense inside _get_surface_partition_cache
+    stale_key = (int(sfc2.surf_type.data_ptr()), int(getattr(sfc2, "_surf_type_version", 0)), n_tot, str(sfc2.surf_type.device))
+    meta_idx = torch.empty(10, dtype=torch.long, device="meta")
+    sfc2._part_cache = (stale_key, (meta_idx, meta_idx, meta_idx.bool(), meta_idx.bool(), meta_idx.bool()))  # type: ignore[attr-defined]
+    rebuilt = _get_surface_partition_cache(sfc2)
+    assert rebuilt is not None and rebuilt[0].device == sfc2.surf_type.device

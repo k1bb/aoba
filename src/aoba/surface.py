@@ -2335,7 +2335,9 @@ def _get_surface_partition_cache(
     key = (int(st.data_ptr()), st_ver, n_tot, str(st.device))
     cached = getattr(sfc, "_part_cache", None)
     if cached is not None and cached[0] == key:
-        return cached[1]
+        res_c = cached[1]
+        if res_c is None or (isinstance(res_c[0], torch.Tensor) and res_c[0].device == st.device):
+            return res_c
     is_ocean = st == SURF_OCEAN
     is_terr = ~is_ocean
     terr_idx = torch.nonzero(is_terr, as_tuple=False).squeeze(-1)
