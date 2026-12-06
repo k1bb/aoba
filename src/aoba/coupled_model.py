@@ -3672,6 +3672,7 @@ def step_aoba_model(
             )
 
     pending_ocean_stream = None
+    did_sync_sfc_sub = False
     _defer_ocn_reclaim = False
     if str(cfg.ocean_mode).strip().lower() == "ogcm_3d":
         active_ocn_mesh = model.ocn_mesh if has_indep_ocn else mesh
@@ -3862,6 +3863,7 @@ def step_aoba_model(
             def _run_ogcm_and_sync() -> None:
                 nonlocal tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn
                 nonlocal sw_par_ocn, u10_ocn, precip_ocn, runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn
+                nonlocal did_sync_sfc_sub
                 if has_indep_ocn:
                     _int_list = [tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn]
                     if sw_par_ocn is not None:
@@ -3958,6 +3960,7 @@ def step_aoba_model(
                     if sync_pond:
                         sfc.f_pond = atm_mapped[m_idx]
                 _sync_sfc_sub_from_ocean()
+                did_sync_sfc_sub = True
 
             min_stream_step = max(4, 3 * ocn_stride * bgc_stride_val)
             ossp_warmup_active = (
@@ -4124,8 +4127,8 @@ def step_aoba_model(
             torch.where(keep_sub, swe_sub_keep, torch.where(f_sub_new > 1.0e-3, swe_sub_init, torch.zeros_like(f_sub_new))),
             sfc_sub.swe_seaice,
         )
-    else:
-        if pending_ocean_stream is None:
+    elif str(cfg.ocean_mode).strip().lower() != "ogcm_3d":
+        if pending_ocean_stream is None and not did_sync_sfc_sub:
             _sync_sfc_sub_from_ocean()
 
     # 5 & 6. Subgrid Orographic + Non-Orographic GWD, Host SCVT RK3-HEVI, Voronoi FCT,

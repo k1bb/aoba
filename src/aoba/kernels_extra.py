@@ -7727,22 +7727,7 @@ kernel void soil_hydro_5layer_col(
     float k_bot = f_ice[4] * ksat_k[4] * pow(s_eff[4], exp_bot);
     float dk_bot_dth = exp_bot * k_bot / th_safe[4];
 
-    float q_liq_in = max(rain_thru_in[i] + melt_tot_in[i] + dew_gnd_in[i], 0.0f);
-    float s_top_tot = clamp((wl[0] + wi[0]) / por_k[0], 0.0f, 1.0f);
-    float s2 = s_top_tot * s_top_tot;
-    float f_imp = 1.0f - f_ice[0];
-    float f_sat = f_imp + (1.0f - f_imp) * (s2 * s2);
-    float q_infil_cap = rho_w * f_ice[0] * ksat_k[0] * clamp(
-        1.0f + (psi_sat - psi[0]) / (0.5f * dz[0]), 1.0f, 1.0e4f
-    );
-    float q_infil = is_ice ? 0.0f : min((1.0f - f_sat) * q_liq_in, q_infil_cap);
-    float sfc_runoff_0 = is_ice ? q_liq_in : (q_liq_in - q_infil);
-
-    float e_soil_req_ms = is_ice ? 0.0f : (max(e_soil_in[i], 0.0f) / rho_w);
-    float cap_soil_0 = max((wl[0] * dz[0] + q_infil * dt / rho_w) * inv_dt, 0.0f);
-    float e_soil_ms = min(e_soil_req_ms, cap_soil_0);
-
-    // Inline root-zone uptake weights (reserve e_soil from layer 0 so soil+root never underflow layer 0)
+    // Inline root-zone depth & weights (compute before TOPMODEL infiltration so z_root drives macropores)
     float theta_wp_k[5];
     float dtheta_paw_eff = dtheta_paw;
     float fc_4 = 0.0f;
@@ -7765,6 +7750,31 @@ kernel void soil_hydro_5layer_col(
         }
     }
     float z_root = clamp(max(s_root_in[i], 20.0f) / (rho_w * dtheta_paw_eff), 0.15f, z_tot);
+
+    // AOBA Formulation Eq. (7.36): column-wetness (0.60 m top 3 layers + water-table) TOPMODEL f_sat
+    // and root-channel macropore conductivity enhancement.
+    float q_liq_in = max(rain_thru_in[i] + melt_tot_in[i] + dew_gnd_in[i], 0.0f);
+    float num_top3 = dz[0] * (wl[0] + wi[0]) + dz[1] * (wl[1] + wi[1]) + dz[2] * (wl[2] + wi[2]);
+    float den_top3 = dz[0] * por_k[0] + dz[1] * por_k[1] + dz[2] * por_k[2];
+    float s_top3 = clamp(num_top3 / max(den_top3, 1.0e-4f), 0.0f, 1.0f);
+    float s2 = s_top3 * s_top3;
+    float s4 = s2 * s2;
+    float f_aq = has_aq ? clamp(max(w_aq_in[i], 0.0f) / max(w_aq_max, 1.0f), 0.0f, 1.0f) : 0.0f;
+    float f_sat_wet = has_aq ? (0.70f * s4 + 0.30f * f_aq * f_aq) : s4;
+    float f_imp = 1.0f - f_ice[0];
+    float f_sat = f_imp + (1.0f - f_imp) * f_sat_wet;
+    float f_macro = 1.0f + 2.5f * clamp((z_root - 0.25f) / 2.0f, 0.0f, 1.0f);
+    float q_infil_cap = rho_w * f_ice[0] * (ksat_k[0] * f_macro) * clamp(
+        1.0f + (psi_sat - psi[0]) / (0.5f * dz[0]), 1.0f, 1.0e4f
+    );
+    float q_infil = is_ice ? 0.0f : min((1.0f - f_sat) * q_liq_in, q_infil_cap);
+    float sfc_runoff_0 = is_ice ? q_liq_in : (q_liq_in - q_infil);
+
+    float e_soil_req_ms = is_ice ? 0.0f : (max(e_soil_in[i], 0.0f) / rho_w);
+    float cap_soil_0 = max((wl[0] * dz[0] + q_infil * dt / rho_w) * inv_dt, 0.0f);
+    float e_soil_ms = min(e_soil_req_ms, cap_soil_0);
+
+    // Reserve e_soil from layer 0 so soil+root never underflow layer 0
     float avail[5];
     float w_avail = 0.0f;
     float alpha_root_bot = 0.0f;

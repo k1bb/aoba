@@ -957,28 +957,8 @@ def _soil_hydro_core(
     ksat_mid = 0.5 * (ksat_k[:-1] + ksat_k[1:]) if isinstance(ksat_k, torch.Tensor) else K_SAT_SOIL
     ksat_bot = ksat_k[-1] if isinstance(ksat_k, torch.Tensor) else K_SAT_SOIL
     ksat_top = ksat_k[0] if isinstance(ksat_k, torch.Tensor) else K_SAT_SOIL
-    por_top = por_k[0] if isinstance(por_k, torch.Tensor) else SOIL_POROSITY
 
-    s_int = 0.5 * (s_eff[:-1] + s_eff[1:])
-    f_ice_int = torch.minimum(f_ice[:-1], f_ice[1:])
-    k_int = f_ice_int * ksat_mid * torch.pow(s_int, exp_k_mid)
-    q_int = k_int * (1.0 + (psi[:-1] - psi[1:]) / dz_int)
-
-    k_bot = f_ice[-1] * ksat_bot * torch.pow(s_eff[-1], exp_k_bot)
-    dk_bot_dth = exp_k_bot * k_bot / th_safe[-1]
-
-    q_liq_in = torch.clamp(rain_thru + melt_tot + dew_ground, min=0.0)
-    s_top_tot = torch.clamp((w_l[0] + w_i[0]) / por_top, 0.0, 1.0)
-    f_imp = 1.0 - f_ice[0]
-    f_sat = f_imp + (1.0 - f_imp) * torch.pow(s_top_tot, 4.0)
-    q_infil_cap = RHO_WATER * f_ice[0] * ksat_top * torch.clamp(
-        1.0 + (PSI_SAT_SOIL - psi[0]) / (0.5 * SOIL_LAYER_DEPTHS[0]), min=1.0, max=1.0e4
-    )
-    q_infil = torch.minimum((1.0 - f_sat) * q_liq_in, q_infil_cap)
-    q_infil = torch.where(is_ice, torch.zeros_like(q_infil), q_infil)
-    sfc_runoff_0 = torch.where(is_ice, q_liq_in, q_liq_in - q_infil)
-
-    # Inline root-zone uptake weights (same as compute_root_zone_weights_and_water)
+    # Inline root-zone depth & weights (compute before TOPMODEL infiltration so z_root drives macropores)
     z_tot = sum(SOIL_LAYER_DEPTHS)
     if f_org_soil is not None:
         theta_fc_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
@@ -990,6 +970,35 @@ def _soil_hydro_core(
         dtheta_paw_eff = max(theta_fc - theta_wp_k, 0.05)
     z_root = torch.clamp(torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw_eff), min=0.15, max=z_tot)
     alpha_root = torch.clamp((z_root.unsqueeze(0) - z_top) / dz, 0.0, 1.0)
+
+    s_int = 0.5 * (s_eff[:-1] + s_eff[1:])
+    f_ice_int = torch.minimum(f_ice[:-1], f_ice[1:])
+    k_int = f_ice_int * ksat_mid * torch.pow(s_int, exp_k_mid)
+    q_int = k_int * (1.0 + (psi[:-1] - psi[1:]) / dz_int)
+
+    k_bot = f_ice[-1] * ksat_bot * torch.pow(s_eff[-1], exp_k_bot)
+    dk_bot_dth = exp_k_bot * k_bot / th_safe[-1]
+
+    # AOBA Formulation Eq. (7.36): column-wetness (0.60 m top 3 layers + water-table) TOPMODEL f_sat
+    # and root-channel macropore conductivity enhancement (Beven & Germann, 1982; Fan et al., 2017).
+    q_liq_in = torch.clamp(rain_thru + melt_tot + dew_ground, min=0.0)
+    num_top3 = (dz[:3] * (w_l[:3] + w_i[:3])).sum(dim=0)
+    den_top3 = (dz[:3] * (por_k[:3] if isinstance(por_k, torch.Tensor) else por_k)).sum(dim=0)
+    s_top3 = torch.clamp(num_top3 / torch.clamp(den_top3, min=1.0e-4), 0.0, 1.0)
+    if w_aquifer_mm is not None:
+        f_aq = torch.clamp(w_aquifer_mm / max(float(W_AQUIFER_MAX_MM), 1.0), 0.0, 1.0)
+        f_sat_wet = 0.70 * torch.pow(s_top3, 4.0) + 0.30 * (f_aq * f_aq)
+    else:
+        f_sat_wet = torch.pow(s_top3, 4.0)
+    f_imp = 1.0 - f_ice[0]
+    f_sat = f_imp + (1.0 - f_imp) * f_sat_wet
+    f_macro = 1.0 + 2.5 * torch.clamp((z_root - 0.25) / 2.0, 0.0, 1.0)
+    q_infil_cap = RHO_WATER * f_ice[0] * (ksat_top * f_macro) * torch.clamp(
+        1.0 + (PSI_SAT_SOIL - psi[0]) / (0.5 * SOIL_LAYER_DEPTHS[0]), min=1.0, max=1.0e4
+    )
+    q_infil = torch.minimum((1.0 - f_sat) * q_liq_in, q_infil_cap)
+    q_infil = torch.where(is_ice, torch.zeros_like(q_infil), q_infil)
+    sfc_runoff_0 = torch.where(is_ice, q_liq_in, q_liq_in - q_infil)
     # Cap bare-soil evaporation at available layer-0 liquid + infiltrated water and deduct
     # it from layer-0 root uptake availability so transpiration cannot double-draw layer 0.
     e_soil_raw = torch.where(is_ice, torch.zeros_like(e_soil), torch.clamp(e_soil, min=0.0)) / RHO_WATER

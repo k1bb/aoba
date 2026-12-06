@@ -412,3 +412,58 @@ def test_deep_root_aquifer_capillary_recharge_conservation_and_parity() -> None:
         assert float((wl_g.cpu() - wl_cpu).abs().max().item()) < 1.0e-5
         assert float((aq_g.cpu() - aq_cpu).abs().max().item()) < 1.0e-2
         assert float((sub_g.cpu() - sub_cpu).abs().max().item()) < 1.0e-6
+
+    # Deep-rooted forest macropore infiltration under heavy convective rain (~50 mm/h) with dry subsoil
+    rain_heavy = torch.full((3,), 50.0 / 3600.0, dtype=torch.float32)  # kg m^-2 s^-1
+    w_liq_dry_sub = torch.tensor([
+        [0.24, 0.24, 0.24],
+        [0.20, 0.20, 0.20],
+        [0.20, 0.20, 0.20],
+        [0.20, 0.20, 0.20],
+        [0.20, 0.20, 0.20],
+    ], dtype=torch.float32)
+    w_ice_z = torch.zeros_like(w_liq_dry_sub)
+    aq_low = torch.full((3,), 40.0, dtype=torch.float32)
+    s_root_var = torch.tensor([450.0, 40.0, 450.0], dtype=torch.float32)
+    wl_r, sfc_r, sub_r, aq_r = step_multilayer_soil_hydrology(
+        w_liq_dry_sub, w_ice_z, rain_heavy, z0, z0, z0, z0,
+        s_root_var, is_ice, dt=720.0, w_aquifer_mm=aq_low, return_aquifer=True,
+    )
+    infil_frac = 1.0 - float(sfc_r[0].item()) / float(rain_heavy[0].item())
+    assert infil_frac > 0.85, f"Expected >85% deep-root convective infiltration, got {infil_frac:.3f}"
+    m_r0 = (w_liq_dry_sub * dz * RHO_WATER).sum(dim=0) + aq_low + rain_heavy * 720.0
+    m_r1 = (wl_r * dz * RHO_WATER).sum(dim=0) + aq_r + (sfc_r + sub_r) * 720.0
+    assert torch.allclose(m_r0, m_r1, atol=1.0e-3, rtol=1.0e-5)
+    if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+        dev = torch.device("mps")
+        wl_rg, sfc_rg, sub_rg, aq_rg = step_multilayer_soil_hydrology(
+            w_liq_dry_sub.to(dev), w_ice_z.to(dev), rain_heavy.to(dev), z0.to(dev), z0.to(dev), z0.to(dev), z0.to(dev),
+            s_root_var.to(dev), is_ice.to(dev), dt=720.0, w_aquifer_mm=aq_low.to(dev), return_aquifer=True,
+        )
+        assert float((wl_rg.cpu() - wl_r).abs().max().item()) < 1.0e-5
+        assert float((sfc_rg.cpu() - sfc_r).abs().max().item()) < 1.0e-6
+        assert float((aq_rg.cpu() - aq_r).abs().max().item()) < 1.0e-2
+
+
+def test_ogcm_stride_no_double_sync_oscillation() -> None:
+    """Verify ocean_stride > 1 with ogcm_3d never double-invokes _sync_sfc_sub_from_ocean()."""
+    from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
+    from aoba.ocean_coupler import ocn_to_atm_mean
+
+    cfg = AOBAConfig(
+        glevel=3, ocean_glevel=4, nz=18, z_top=36000.0, dt_host=720.0,
+        ocean_mode="ogcm_3d", ocean_grid_mode="bc", ocean_stride=4,
+        enable_superparam=True, crm_nx=4, crm_ny=1, crm_sfc_tiles=4,
+    )
+    m = init_aoba_model(cfg, device="cpu")
+    is_o = m.sfc.surf_type == 0
+    ocn_wet = m.ocn_sfc.surf_type == 0
+    for s in range(12):
+        step_aoba_model(m)
+        if (s + 1) % 4 == 0:
+            t_mean = ocn_to_atm_mean(m.ocn_coupler, m.ocn_sfc.t_ocean_ml)[is_o]
+            err = float((m.sfc.t_ocean_ml[is_o] - t_mean).abs().max().item())
+            assert err < 1.0e-4, f"Double-sync SST divergence at step {s+1}: max_err={err}"
+            assert float(m.sfc.t_ocean_ml[is_o].max().item()) <= float(m.ocn_sfc.t_ocean_ml[ocn_wet].max().item()) + 1.0e-2
+            sub_mean = m.sfc_sub.t_ocean_ml.view(m.mesh.n_cells, -1).mean(dim=-1)[is_o]
+            assert float((m.sfc.t_ocean_ml[is_o] - sub_mean).abs().max().item()) < 1.0e-3
