@@ -676,14 +676,14 @@ Independently prognoses all 6 classes (11 variables) including rain $(q_r, n_r)$
 $$
 \begin{aligned}
 C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(1350\left(\frac{\max(\Delta x,\,50)}{50}\right)^{0.995},\ 1350,\ 1.2\times 10^5\right), \\
-E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + \left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 4\right), \\
+E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + 1.6\left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 5.5\right), \\
 k_{\mathrm{auto}} &= C_{\mathrm{KK00,6c}}(\Delta x)\,q_c^{1.47}\,N_c^{-1.79}, \qquad k_{\mathrm{accr}} = 67\,E_{\mathrm{rc}}\,E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15}\,q_c^{0.15}, \\
-k_{\mathrm{rime}} &= 0.6\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \\
+k_{\mathrm{rime}} &= 1.0\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \\
 k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-Following marine-reduced heterogeneous ice nucleation ($1 - 0.80 f_{\mathrm{ocn}}$ baseline before dust/BC INP enhancement; DeMott et al., 2016) combined with cold-cirrus homogeneous freezing $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$ (Kärcher & Lohmann, 2002), ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$), WBF vapor deposition onto cloud ice ($k_{\mathrm{WBF}} = 0.004\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
+Following marine-reduced heterogeneous ice nucleation ($1 - 0.80 f_{\mathrm{ocn}}$ baseline before dust/BC INP enhancement; DeMott et al., 2016) combined with cold-cirrus homogeneous freezing $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$ (Kärcher & Lohmann, 2002), ice aggregation ($q_i\to q_s$ above threshold $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ at base rate $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$), WBF vapor deposition onto cloud ice ($k_{\mathrm{WBF}} = 0.020\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$), snow/graupel melting above $273.15\ \mathrm{K}$, sub-cloud rain evaporation (relative to liquid saturation $q_{\mathrm{sat,w}}$), and snow/graupel sublimation (relative to ice saturation $q_{\mathrm{sat,i}}$) using the Klemp & Wilhelmson (1978, Eq. 2.14a) ventilation and diffusivity formulation (with snow/graupel sublimation scaled by $0.65$ and $0.45$ over $q_{\mathrm{sat,i}}$, respectively, and bounded by $0.5\,(q_{\mathrm{sat}} - q_v)$),
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
@@ -707,7 +707,7 @@ Following vertical sedimentation, a scale-aware lower-tropospheric subgrid satur
 
 $$
 \begin{aligned}
-\delta_{\mathrm{RH}}(\Delta x_{\mathrm{CRM}}, p, T_{li}, \theta_{li}) &= 0.16\,\mathbf{1}_{k \ge 1}\,\operatorname{clamp}\!\left(\frac{\Delta x_{\mathrm{CRM}} - 100}{1900},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{p - 55000}{25000},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{306.0 - \theta_{li}}{14.0},\ 0.25,\ 1.00\right)\operatorname{clamp}\!\left(\frac{T_{li} - 235.0}{15.0},\ 0.45,\ 1.0\right), \\
+\delta_{\mathrm{RH}}(\Delta x_{\mathrm{CRM}}, p, T_{li}, \theta_{li}) &= 0.135\,\mathbf{1}_{k \ge 1}\,\operatorname{clamp}\!\left(\frac{\Delta x_{\mathrm{CRM}} - 100}{1900},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{p - 55000}{25000},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{306.0 - \theta_{li}}{14.0},\ 0.25,\ 1.00\right)\operatorname{clamp}\!\left(\frac{T_{li} - 235.0}{15.0},\ 0.45,\ 1.0\right), \\
 d_s &= \delta_{\mathrm{RH}}\,q_{\mathrm{sat}}(T, p), \qquad u = \frac{q_n - q_{\mathrm{sat}}(T, p)}{d_s}, \\
 q_{\mathrm{cond}} &= \begin{cases}
 0, & u \le -1, \\
@@ -878,10 +878,15 @@ $$
 z_{0m,\mathrm{land}} = \max\!\left(h_c\left(1 - \frac{d_0}{h_c}\right)\exp\!\left(-\frac{\kappa}{u_*/U_h} + 0.193\right),\ z_{0,\mathrm{soil}}\right), \qquad z_{0h,\mathrm{land}} = e^{-2} z_{0m,\mathrm{land}} \tag{6.2}
 $$
 
-Ocean surface roughness combines smooth viscous sublayer and Charnock wave-drag regimes (Miller, Beljaars & Palmer, 1992, Eqs. 3–5; SCALE-RM Eqs. 8.360–8.362; $\nu_a = 1.5\times 10^{-5}\ \mathrm{m^2\ s^{-1}}$):
+Ocean surface roughness follows the COARE 3.5 bulk parameterization (Fairall et al., 2003, Eq. 28; Edson et al., 2013; $\nu_a = 1.5\times 10^{-5}\ \mathrm{m^2\ s^{-1}}$), combining smooth viscous sublayer scaling, a wind-dependent Charnock wave-drag parameter $\alpha_{\mathrm{Ch}}(u_*)$ saturating in high winds, and roughness-Reynolds-number ($R_r = u_* z_{0m,\mathrm{ocn}}/\nu_a$) scalar interfacial transfer decay:
 
 $$
-z_{0m,\mathrm{ocn}} = \frac{0.11\,\nu_a}{u_*} + \frac{0.018\,u_*^2}{g}, \qquad z_{0h,\mathrm{ocn}} = \frac{0.40\,\nu_a}{u_*} + 1.4\times 10^{-5}, \qquad z_{0q,\mathrm{ocn}} = \frac{0.62\,\nu_a}{u_*} + 1.3\times 10^{-4} \tag{6.3}
+\begin{aligned}
+\alpha_{\mathrm{Ch}}(u_*) &= \operatorname{clamp}\!\big(0.011 + 0.038\,\max(u_* - 0.20,\ 0),\ 0.011,\ 0.028\big), \\
+z_{0m,\mathrm{ocn}} &= \operatorname{clamp}\!\left(\frac{0.11\,\nu_a}{u_*} + \frac{\alpha_{\mathrm{Ch}}(u_*)\,u_*^2}{g},\ 10^{-6},\ 0.05\right), \\
+R_r &= \max\!\left(\frac{u_* z_{0m,\mathrm{ocn}}}{\nu_a},\ 10^{-3}\right), \\
+z_{0h,\mathrm{ocn}} = z_{0q,\mathrm{ocn}} &= \operatorname{clamp}\!\big(\min(1.1\times 10^{-4},\ 5.5\times 10^{-5}\,R_r^{-0.60}),\ 10^{-7},\ 1.1\times 10^{-4}\big)
+\end{aligned} \tag{6.3}
 $$
 
 ### 6.2 Monin–Obukhov Similarity and De Ridder (2010) Analytical RSL Correction
@@ -1733,6 +1738,23 @@ $$
 Q_{\mathrm{conv}} &= \max\!\left(\frac{\theta_m^{\mathrm{post}} - \theta_m^{\mathrm{pre}}}{\Delta t}\,\Pi - \overline{Q_{\mathrm{rad}}},\ 0\right)
 \end{aligned} \tag{8.13}
 $$
+
+To eliminate global directional anisotropy in 2D curtain mode (`crm_ny = 1`, `crm_nx > 1`), `crm_orientation_mode` specifies a per-column horizontal curtain azimuth $\phi_i$ counterclockwise from East (`"fixed"`: $\phi_i = 0$; `"random"`: spatially uniform deterministic golden-ratio angle $\phi_i \in [0, \pi)$ following Hannah et al., 2020; `"shear"`: local deep tropospheric shear $\bar{\mathbf{u}}_{[8\text{–}12\ \mathrm{km}]} - \bar{\mathbf{u}}_{[0.5\text{–}2\ \mathrm{km}]}$ following Grabowski, 2004 and Tulich, 2015). Horizontal winds $(\mathbf{u}_{\mathrm{crm}}, \mathbf{u}_{\mathrm{host}})$ and surface stresses $\boldsymbol{\tau}_{\mathrm{sfc}}$ enter the 2D curtain under the orthogonal rotation $\mathbf{R}(\phi_i)$, preserving exact 2D Coriolis invariance $f\hat{\mathbf{k}}\times\mathbf{u}$, and returned CRM tendencies and lid gravity-wave momentum fluxes rotate back via $\mathbf{R}(-\phi_i)$:
+
+$$
+\phi_{\mathrm{rand},i} = \pi\big((i + 1)\varphi_g \bmod 1\big), \qquad \mathbf{u}_{\mathrm{curt}} = \begin{pmatrix}\cos\phi_i & \sin\phi_i \\ -\sin\phi_i & \cos\phi_i\end{pmatrix}\begin{pmatrix}u_E \\ v_N\end{pmatrix} \tag{8.13b}
+$$
+
+where $\varphi_g = (\sqrt{5} - 1)/2$. When `enable_conv_cmt = true` and anisotropic 2D CRM CMT is suppressed (`enable_2d_crm_cmt = false`), an isotropic downgradient convective momentum transport (CMT) solver (`compute_convective_momentum_transport`; Gregory, Kershaw & Inness, 1997; Wu & Yanai, 1994) acts uniformly across both 2D CRM teacher columns and OSSP surrogate student columns after they merge on the host grid. Using diagnosed free-tropospheric convective heating $Q_{\mathrm{conv}}$ ($0.5 < z < 18\ \mathrm{km}$) gated by active precipitation or column condensate, compensating convective mass flux $M_c(z)$ extends into the boundary layer via a linear sub-cloud inflow ramp below $2\ \mathrm{km}$, drives an implicit zero-flux tridiagonal momentum solve preserving column momentum, and returns exact discrete kinetic-energy dissipation heating (Boville & Bretherton, 2003, Eq. 5) to $\theta_m$:
+
+$$
+\begin{aligned}
+M_c(z) &= \frac{\rho_d Q_{\mathrm{conv}} w_{\mathrm{alt}} g_{\mathrm{moist}}}{\max(\Pi\,\partial_z\theta,\ 2.5\times 10^{-3})}, \qquad M_{c,\mathrm{int}} = \max\!\left(\overline{M}_c,\ M_{c,\mathrm{trunk}}\min\!\left(\frac{z}{2000},\ 1\right)\mathbf{1}_{z<2000}\right), \\
+K_{m,\mathrm{CMT}} &= (1 - C_{\mathrm{pg}})\,\frac{M_{c,\mathrm{int}}}{\rho_d}\,L_{\mathrm{CMT}}, \qquad \frac{\partial \mathbf{u}_h}{\partial t}\Big|_{\mathrm{CMT}} = \frac{1}{\rho_d}\frac{\partial}{\partial z}\!\left(\rho_d K_{m,\mathrm{CMT}}\frac{\partial \mathbf{u}_h}{\partial z}\right)
+\end{aligned} \tag{8.13c}
+$$
+
+where $C_{\mathrm{pg}} = 0.55$ (`cmt_pg_factor`) represents in-cloud horizontal pressure-gradient attenuation and $L_{\mathrm{CMT}} \in [500, 3500]\ \mathrm{m}$ is the active convective depth scale.
 
 Setting `enable_superparam = false` bypasses the embedded CRM and executes a unified standalone global cloud-resolving model (GCRM) on the SCVT nonhydrostatic mesh, advancing radiative heating, single-column MYNN Level 2.5 vertical turbulent diffusion, and the configured microphysics scheme directly on the host columns with consistent surface-flux and wind tendencies.
 

@@ -202,6 +202,18 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "2D カーテン CRM（crm_ny = 1）におけるドメイン平均対流運動量輸送 (CMT) の有効化（既定 false）。false のときは異方性 2D 非静水圧・回転結合による過大な反勾配運動量輸送を抑制し、MYNN 境界層抵抗・渦擾乱・CRM 上端重力波フラックスはそのまま維持する（3D CRM では常に有効）。",
         "en": "Enable domain-mean convective momentum transport (CMT) in 2D curtain CRMs (crm_ny = 1; default false). When false, suppresses spurious anisotropic 2D upgradient momentum transport prior to MYNN PBL mixing while retaining MYNN surface stress drag, internal eddy perturbations, and lid gravity-wave fluxes (always active in full 3D CRMs).",
     },
+    "enable_conv_cmt": {
+        "ja": "2D カーテン CRM の教師列および OSSP 機械学習代理列（および粗格子非 SP モード）に対し、同一の等方性下勾配対流運動量輸送 (CMT) を統一適用する（既定 true; Gregory et al., 1997; Wu & Yanai, 1994）。対流加熱率 Q_conv と静的安定度から補償下降質量流束 M_c(z) と雲底下線形流入ランプを算出し、列水平運動量および離散運動エネルギー散逸加熱を厳密保存する陰的 3 重対角ソルバで熱帯収束帯の過剰流入シアーを緩和する。",
+        "en": "Enable unified isotropic downgradient convective momentum transport (CMT; default true; Gregory et al., 1997; Wu & Yanai, 1994) applied identically across 2D CRM teacher columns, OSSP ML-student columns, and coarse non-SP host columns. Derives compensating convective mass flux M_c(z) with a sub-cloud linear inflow ramp from diagnosed convective heating Q_conv and solves an implicit tridiagonal system conserving exact column momentum and discrete kinetic-energy dissipation heating.",
+    },
+    "cmt_pg_factor": {
+        "ja": "等方性対流運動量輸送における積雲内水平圧力傾度減衰係数 C_pg [-]（既定 0.55; Gregory et al., 1997）。乱流粘性係数 K_m,CMT は (1 - C_pg) に比例して減衰する。上げるほど CMT が弱まり、下げるほど対流層シアーの混合が強まる。",
+        "en": "In-cloud horizontal pressure-gradient CMT attenuation factor C_pg [-] (default 0.55; Gregory et al., 1997). Scales the isotropic CMT eddy viscosity by (1 - C_pg); raising C_pg weakens convective momentum mixing while lowering C_pg strengthens vertical shear damping.",
+    },
+    "crm_orientation_mode": {
+        "ja": "2D カーテン CRM（crm_ny = 1, crm_nx > 1）の水平配向モード（既定 \"random\"）。\"fixed\" は東西固定、\"random\" は各親セルに黄金比数列による空間一様な決定論的擬似乱数方位角 phi in [0, pi) を割り当て方向異方性を除去（E3SM-MMF; Hannah et al., 2020）、\"shear\" は各時刻の対流圏深層風鉛直シアーベクトル (8-12 km 平均風 - 0.5-2 km 平均風) に自動整列させる（Grabowski, 2004; Tulich, 2015）。",
+        "en": "Horizontal orientation mode for 2D curtain CRMs (crm_ny = 1, crm_nx > 1; default \"random\"). \"fixed\" keeps East-West alignment; \"random\" assigns a spatially uniform deterministic golden-ratio azimuth phi in [0, pi) per host cell to eliminate directional anisotropy (E3SM-MMF; Hannah et al., 2020); \"shear\" dynamically aligns each curtain with the local deep tropospheric wind-shear vector u(8-12 km) - u(0.5-2 km) (Grabowski, 2004; Tulich, 2015).",
+    },
     "enable_crm_self_distill": {
         "ja": "オンライン代理超パラメタリゼーション（Online Surrogate Superparameterization, OSSP）の 2D/3D CRM 代理加速の有効化（既定 true）。一部の教師列のみ本物 CRM を連続実行し、残りを厳密保存則クロージャ付き密行列積 MLP＋周期 2D 空間ヘッド（地表面不均一性の空間配置・植生風・森林ロック対応）でオンライン推論・同時学習する。",
         "en": "Enable 2D/3D CRM emulation for Online Surrogate Superparameterization (OSSP; default true). Executes the genuine CRM on a rotating + high-uncertainty teacher subset while a conservation-constrained dense-GEMM MLP and periodic 2D spatial head (resolving surface patch clustering, vegetation breezes, and forest-locking) emulate the remaining columns and train online.",

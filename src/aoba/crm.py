@@ -29,6 +29,7 @@ AOBA Formulation Reference: Sec. 8.1 & 8.3, Eqs. (8.1)-(8.3) (Embedded Nonhydros
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 import math
 import torch
@@ -972,6 +973,86 @@ def _get_crm_lid_vgrid(vgrid: VerticalGrid, k_lid: int) -> VerticalGrid:
     return vg_lid
 
 
+def compute_crm_curtain_azimuth(
+    cell_ids: torch.Tensor,
+    u_host: torch.Tensor,
+    v_host: torch.Tensor,
+    z_c: torch.Tensor,
+    mode: str = "random",
+) -> torch.Tensor | None:
+    """Compute per-column 2D CRM curtain azimuth angle `phi` [rad] counterclockwise from East.
+
+    Supported modes (`AOBA Formulation Sec. 8.6 Eq. 8.13b`):
+    - `"fixed"`: Traditional fixed East–West curtain (`phi = 0`, returns `None`).
+    - `"random"`: Deterministic spatially uniform quasi-random per-cell angle in `[0, pi)`
+      via golden-ratio sequence `(cell_id + 1) * phi_gold mod 1` (Hannah et al., 2020),
+      eliminating fixed directional anisotropy across host grid cells without temporal rotation.
+    - `"shear"`: Align each 2D curtain dynamically with the local deep tropospheric wind-shear
+      vector `u_mean(8-12 km) - u_mean(0.5-2.0 km)` (Grabowski, 2004; Tulich, 2015), using
+      the deterministic random angle as a weak tie-breaker in near-zero-shear columns.
+    """
+    mode_key = str(mode).strip().lower()
+    if mode_key == "fixed":
+        return None
+    dtype = u_host.dtype
+    phi_rand = math.pi * torch.remainder((cell_ids.to(dtype) + 1.0) * 0.6180339887498949, 1.0)
+    if mode_key == "random":
+        return phi_rand
+    if mode_key != "shear":
+        raise ValueError(f"Unsupported crm_orientation_mode={mode!r}; expected 'fixed', 'random', or 'shear'.")
+
+    zc_2d = z_c.unsqueeze(1) if z_c.ndim == 1 else z_c
+    lo_mask = ((zc_2d >= 500.0) & (zc_2d <= 2000.0)).to(dtype)
+    hi_mask = ((zc_2d >= 8000.0) & (zc_2d <= 12000.0)).to(dtype)
+    nz = int(u_host.shape[0])
+    lo_cnt = lo_mask.sum(dim=0)
+    hi_cnt = hi_mask.sum(dim=0)
+    k_lo_fb = min(1, nz - 1)
+    k_hi_fb = max(min(nz // 2, nz - 1), k_lo_fb)
+    u_lo = torch.where(lo_cnt > 0.0, (u_host * lo_mask).sum(dim=0) / torch.clamp(lo_cnt, min=1.0), u_host[k_lo_fb])
+    v_lo = torch.where(lo_cnt > 0.0, (v_host * lo_mask).sum(dim=0) / torch.clamp(lo_cnt, min=1.0), v_host[k_lo_fb])
+    u_up = torch.where(hi_cnt > 0.0, (u_host * hi_mask).sum(dim=0) / torch.clamp(hi_cnt, min=1.0), u_host[k_hi_fb])
+    v_up = torch.where(hi_cnt > 0.0, (v_host * hi_mask).sum(dim=0) / torch.clamp(hi_cnt, min=1.0), v_host[k_hi_fb])
+    su = (u_up - u_lo) + 0.5 * torch.cos(phi_rand)
+    sv = (v_up - v_lo) + 0.5 * torch.sin(phi_rand)
+    return torch.atan2(sv, su)
+
+
+def _rotate_col_vectors(
+    ux: torch.Tensor,
+    uy: torch.Tensor,
+    cos_a: torch.Tensor,
+    sin_a: torch.Tensor,
+    n_col: int,
+    *,
+    inverse: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rotate 2D horizontal vector `(ux, uy)` by per-column angle (+phi forward, -phi inverse)."""
+    if ux.ndim == 4:
+        c = cos_a.view(1, n_col, 1, 1)
+        s = sin_a.view(1, n_col, 1, 1)
+    elif ux.ndim == 3:
+        c = cos_a.view(n_col, 1, 1)
+        s = sin_a.view(n_col, 1, 1)
+    elif ux.ndim == 2:
+        c = cos_a.view(1, n_col)
+        s = sin_a.view(1, n_col)
+    elif ux.ndim == 1 and int(ux.numel()) == n_col:
+        c = cos_a.view(n_col)
+        s = sin_a.view(n_col)
+    else:
+        ux_r = ux.reshape(n_col, -1)
+        uy_r = uy.reshape(n_col, -1)
+        c = cos_a.view(n_col, 1)
+        s = sin_a.view(n_col, 1)
+        if inverse:
+            return (ux_r * c - uy_r * s).reshape_as(ux), (ux_r * s + uy_r * c).reshape_as(uy)
+        return (ux_r * c + uy_r * s).reshape_as(ux), (-ux_r * s + uy_r * c).reshape_as(uy)
+    if inverse:
+        return ux * c - uy * s, ux * s + uy * c
+    return ux * c + uy * s, -ux * s + uy * c
+
+
 def step_crm_physics_and_dynamics(
     crm: CRMState,
     vgrid: VerticalGrid,
@@ -996,6 +1077,7 @@ def step_crm_physics_and_dynamics(
     ccn_aero_sub: torch.Tensor | None = None,
     inp_bc_sub: torch.Tensor | None = None,
     enable_2d_crm_cmt: bool = False,
+    crm_azimuth_rad: torch.Tensor | None = None,
 ) -> SPTendencies:
     """Advance 3D CRM by `dt_crm` [s] (RK3-HEVI + Zalesak FCT + MYNN 2.5 + SAM Microphysics).
 
@@ -1003,6 +1085,67 @@ def step_crm_physics_and_dynamics(
     for the host SCVT grid (`Khairoutdinov et al., 2005`; `Yamazaki & Miura, 2024`).
     """
     nz, n_col, ny, nx = crm.rho_d.shape
+    if crm_azimuth_rad is not None and ny == 1 and nx > 1:
+        cos_a = torch.cos(crm_azimuth_rad)
+        sin_a = torch.sin(crm_azimuth_rad)
+        crm.u, crm.v = _rotate_col_vectors(crm.u, crm.v, cos_a, sin_a, n_col, inverse=False)
+        u_tgt_rot = v_tgt_rot = None
+        if u_host_target is not None and v_host_target is not None:
+            u_tgt_rot, v_tgt_rot = _rotate_col_vectors(u_host_target, v_host_target, cos_a, sin_a, n_col, inverse=False)
+        else:
+            u_tgt_rot, v_tgt_rot = u_host_target, v_host_target
+        sfc_rot = sfc_fluxes
+        if sfc_fluxes is not None:
+            sfc_rot = copy.copy(sfc_fluxes)
+            sfc_rot.tau_x, sfc_rot.tau_y = _rotate_col_vectors(
+                sfc_fluxes.tau_x, sfc_fluxes.tau_y, cos_a, sin_a, n_col, inverse=False
+            )
+        sp_rot = step_crm_physics_and_dynamics(
+            crm=crm,
+            vgrid=vgrid,
+            dt_crm=dt_crm,
+            n_dyn_substeps=n_dyn_substeps,
+            u_host_target=u_tgt_rot,
+            v_host_target=v_tgt_rot,
+            tau_sp_mom=tau_sp_mom,
+            dtheta_m_ls_dt=dtheta_m_ls_dt,
+            dq_n_ls_dt=dq_n_ls_dt,
+            sfc_fluxes=sfc_rot,
+            rad_heating_k_s=rad_heating_k_s,
+            z_c_col=z_c_col,
+            z_w_col=z_w_col,
+            dz_c_col=dz_c_col,
+            microphysics_scheme=microphysics_scheme,
+            is_ocean_sub=is_ocean_sub,
+            u_sfc_sub=u_sfc_sub,
+            q_dust_sub=q_dust_sub,
+            k_top_crm=k_top_crm,
+            dq_p_ls_dt=dq_p_ls_dt,
+            ccn_aero_sub=ccn_aero_sub,
+            inp_bc_sub=inp_bc_sub,
+            enable_2d_crm_cmt=enable_2d_crm_cmt,
+            crm_azimuth_rad=None,
+        )
+        crm.u, crm.v = _rotate_col_vectors(crm.u, crm.v, cos_a, sin_a, n_col, inverse=True)
+        du_geo, dv_geo = _rotate_col_vectors(sp_rot.du_dt, sp_rot.dv_dt, cos_a, sin_a, n_col, inverse=True)
+        gw_tx_geo, gw_ty_geo = (
+            _rotate_col_vectors(sp_rot.gw_tau_x, sp_rot.gw_tau_y, cos_a, sin_a, n_col, inverse=True)
+            if (sp_rot.gw_tau_x is not None and sp_rot.gw_tau_y is not None)
+            else (sp_rot.gw_tau_x, sp_rot.gw_tau_y)
+        )
+        return SPTendencies(
+            dtheta_m_dt=sp_rot.dtheta_m_dt,
+            dq_n_dt=sp_rot.dq_n_dt,
+            dq_p_dt=sp_rot.dq_p_dt,
+            du_dt=du_geo,
+            dv_dt=dv_geo,
+            precip_rain=sp_rot.precip_rain,
+            precip_snow=sp_rot.precip_snow,
+            precip_rain_sub=sp_rot.precip_rain_sub,
+            precip_snow_sub=sp_rot.precip_snow_sub,
+            gw_tau_x=gw_tx_geo,
+            gw_tau_y=gw_ty_geo,
+        )
     # High-top Superparameterization CRM lid (SP-CAM / SP-E3SM standard): when the host model
     # extends into the upper stratosphere/mesosphere (z_top > 36 km), restrict explicit 2 km CRM
     # dynamics & microphysics to the active troposphere + lower stratosphere (0..k_top_crm, ~28 km)

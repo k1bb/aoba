@@ -4,9 +4,10 @@ Every parameterization cites its exact source equations:
 1. Vegetation & Ocean Aerodynamic Roughness:
    - Raupach (1994, Boundary-Layer Meteorol., 71, 211-216, Eqs. 8 & 10-11):
      Zero-plane displacement `d(h_c, LAI)` and roughness length `z_0m(h_c, LAI)`.
-   - Miller, Beljaars, & Palmer (1992, J. Climate, 5, 418-434, Eqs. 3-5) &
-     SCALE-RM (Nishizawa et al., 2025, Sec. 8.6.4 Eqs. 8.360-8.362):
-     Viscous smooth-flow + Charnock wave roughness lengths `z_0m, z_0h, z_0q` over ocean.
+   - Fairall et al. (2003, J. Climate, 16, 571-591, Eq. 28) &
+     Edson et al. (2013, J. Phys. Oceanogr., 43, 1589-1610):
+     COARE 3.5 wind-dependent Charnock momentum roughness `z_0m` and roughness-Reynolds-number
+     scalar roughness lengths `z_0h, z_0q` over ocean.
 2. Monin-Obukhov Similarity + Analytical Roughness Sublayer (RSL) Bulk Transfer:
    - Harman & Finnigan (2007, Boundary-Layer Meteorol., 123, 339-363).
    - De Ridder (2010, Boundary-Layer Meteorol., 134, 257-267, Eqs. 5-22):
@@ -38,6 +39,7 @@ from aoba import constants as C
 from aoba.kernels import (
     can_use_crm_metal,
     can_use_elem_metal,
+    dispatch_conv_cmt_metal,
     dispatch_crm_mynn_metal,
     dispatch_surface_transfer_metal,
     solve_tridiagonal_batched,
@@ -151,19 +153,25 @@ def canopy_roughness_raupach(
 def ocean_roughness_miller(
     u_star: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute sea-surface roughness lengths `z_0m, z_0h, z_0q` [m].
+    """Compute COARE 3.5 sea-surface roughness lengths `z_0m, z_0h, z_0q` [m].
 
-    Reference: Miller, Beljaars, & Palmer (1992, J. Climate, 5, 418-434, Eqs. 3-5) &
-    SCALE-RM (Nishizawa et al., 2025, Sec. 8.6.4 Eqs. 8.360-8.362):
-        z_0m = 0.11 * nu / u_* + 0.018 * u_*^2 / g
-        z_0h = 0.40 * nu / u_* + 1.4e-5
-        z_0q = 0.62 * nu / u_* + 1.3e-4.
+    References: Fairall et al. (2003, J. Climate, 16, 571-591, Eq. 28) &
+    Edson et al. (2013, J. Phys. Oceanogr., 43, 1589-1610; AOBA Formulation Eq. 6.3):
+        alpha_Ch = clamp(0.011 + 0.038 * max(u_* - 0.20, 0), 0.011, 0.028)
+        z_0m     = 0.11 * nu / u_* + alpha_Ch * u_*^2 / g
+        R_r      = u_* * z_0m / nu
+        z_0h     = z_0q = clamp(min(1.1e-4, 5.5e-5 * R_r^-0.60), 1e-7, 1.1e-4).
     """
     us = torch.clamp(u_star, min=0.02)
-    z0m = torch.clamp(0.11 * KINEMATIC_VISC_AIR / us + 0.018 * (us ** 2) / C.GRAVITY, 1.0e-6, 0.05)
-    z0h = torch.clamp(0.40 * KINEMATIC_VISC_AIR / us + 1.4e-5, 1.0e-6, 0.02)
-    z0q = torch.clamp(0.62 * KINEMATIC_VISC_AIR / us + 1.3e-4, 1.0e-6, 0.02)
-    return z0m, z0h, z0q
+    alpha_ch = torch.clamp(0.011 + 0.038 * torch.clamp(us - 0.20, min=0.0), 0.011, 0.028)
+    z0m = torch.clamp(0.11 * KINEMATIC_VISC_AIR / us + alpha_ch * (us * us) / C.GRAVITY, 1.0e-6, 0.05)
+    r_r = torch.clamp(us * z0m / KINEMATIC_VISC_AIR, min=1.0e-3)
+    z0s = torch.clamp(
+        torch.minimum(torch.full_like(r_r, 1.1e-4), 5.5e-5 * torch.pow(r_r, -0.60)),
+        1.0e-7,
+        1.1e-4,
+    )
+    return z0m, z0s, z0s
 
 
 # ---------------------------------------------------------------------------
@@ -713,6 +721,159 @@ def step_mynn_level25(
     if return_hydrometeors:
         return u_new, v_new, theta_m_new, q_n_new, qke_new, k_m_int, k_h_int, qv_new, qc_new, qi_new
     return u_new, v_new, theta_m_new, q_n_new, qke_new, k_m_int, k_h_int
+
+
+# ---------------------------------------------------------------------------
+# 4b. Unified Isotropic Convective Momentum Transport (CMT)
+# ---------------------------------------------------------------------------
+def compute_convective_momentum_transport(
+    rho_d: torch.Tensor,
+    u: torch.Tensor,
+    v: torch.Tensor,
+    theta_m: torch.Tensor,
+    q_v: torch.Tensor,
+    q_c: torch.Tensor,
+    q_i: torch.Tensor,
+    q_conv_diag: torch.Tensor,
+    precip_tot: torch.Tensor,
+    z_c: torch.Tensor,
+    z_w: torch.Tensor,
+    dz_c: torch.Tensor,
+    dt: float,
+    *,
+    c_pg: float = 0.55,
+    l_cmt_max: float = 3500.0,
+    km_max: float = 200.0,
+    exner: torch.Tensor | None = None,
+    return_km: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Advance isotropic downgradient convective momentum transport (CMT) on host columns.
+
+    Applies an operator-split, column-momentum-conserving implicit tridiagonal eddy-viscosity
+    solver driven by diagnosed deep convective heating `q_conv_diag` [K s^-1] and local static
+    stability, including pressure-gradient attenuation `(1 - C_pg)` and a sub-cloud linear inflow
+    ramp coupled identically across 2D CRM teacher columns, OSSP ML-student columns, and coarse
+    standalone host columns. Returns `(u_new, v_new, dtheta_m_fric, km_cmt)`.
+
+    References
+    ----------
+    - Gregory, D., Kershaw, R., & Inness, P. M. (1997, QJRMS, 123, 1153-1183).
+    - Wu, X., & Yanai, M. (1994, JAS, 51, 1640-1660).
+    - Boville, B. A., & Bretherton, C. S. (2003, J. Climate, 16, 3877-3887, Eq. 5).
+    - AOBA Formulation Sec. 8.6, Eq. (8.13c).
+    """
+    nz = int(rho_d.shape[0])
+    dtype = rho_d.dtype
+    if nz < 3 or dt <= 0.0:
+        zeros_th = torch.zeros_like(theta_m)
+        zeros_km = (
+            torch.zeros((max(nz - 1, 1), *rho_d.shape[1:]), device=rho_d.device, dtype=dtype)
+            if return_km
+            else None
+        )
+        return u, v, zeros_th, zeros_km
+
+    if exner is None:
+        _, exner, _ = diagnose_pressure_temperature(rho_d, theta_m, q_v)
+
+    if can_use_crm_metal(rho_d, max_nz=128) and rho_d.ndim == 2:
+        return dispatch_conv_cmt_metal(
+            rho_d=rho_d,
+            u=u,
+            v=v,
+            theta_m=theta_m,
+            q_v=q_v,
+            q_c=q_c,
+            q_i=q_i,
+            q_conv_diag=q_conv_diag,
+            precip_tot=precip_tot,
+            z_c=z_c,
+            z_w=z_w,
+            dz_c=dz_c,
+            exner=exner,
+            dt=dt,
+            c_pg=c_pg,
+            l_cmt_max=l_cmt_max,
+            km_max=km_max,
+            rv_over_rd=C.RV_OVER_RD,
+            cp_d=C.CP_D,
+            return_km=return_km,
+        )
+
+    theta = theta_m / (1.0 + C.RV_OVER_RD * q_v)
+
+    col_cond = (rho_d * dz_c * torch.clamp(q_c + q_i, min=0.0)).sum(dim=0)
+    g_moist = torch.clamp(
+        torch.maximum(torch.clamp(precip_tot, min=0.0) / 1.0e-5, col_cond / 0.05),
+        min=0.0,
+        max=1.0,
+    ).unsqueeze(0)
+    w_alt = torch.clamp((z_c - 500.0) / 500.0, min=0.0, max=1.0) * torch.clamp(
+        (18000.0 - z_c) / 2000.0, min=0.0, max=1.0
+    )
+    q_free = torch.clamp(q_conv_diag, min=0.0) * w_alt * g_moist
+
+    dth_dz = torch.empty_like(theta)
+    dth_dz[0] = (theta[1] - theta[0]) / torch.clamp(z_c[1] - z_c[0], min=1.0)
+    dth_dz[1:-1] = (theta[2:] - theta[:-2]) / torch.clamp(z_c[2:] - z_c[:-2], min=1.0)
+    dth_dz[-1] = (theta[-1] - theta[-2]) / torch.clamp(z_c[-1] - z_c[-2], min=1.0)
+    stab = torch.clamp(exner * dth_dz, min=2.5e-3)
+
+    m_c_raw = torch.clamp(rho_d * q_free / stab, min=0.0, max=0.25)
+    m_c = m_c_raw.clone()
+    m_c[1:-1] = 0.25 * m_c_raw[:-2] + 0.50 * m_c_raw[1:-1] + 0.25 * m_c_raw[2:]
+
+    m_c_int = 0.5 * (m_c[:-1] + m_c[1:])
+    z_int = z_w[1:-1]
+    trunk_mask = ((z_c >= 1000.0) & (z_c <= 4500.0)).to(dtype)
+    m_c_trunk = (m_c * trunk_mask).amax(dim=0, keepdim=True)
+    m_c_sub = m_c_trunk * torch.clamp(z_int / 2000.0, min=0.0, max=1.0) * (z_int < 2000.0).to(dtype)
+    m_c_int = torch.maximum(m_c_int, m_c_sub)
+
+    h_active = (dz_c * (m_c_raw > 5.0e-4).to(dtype)).sum(dim=0, keepdim=True)
+    l_cmt = torch.clamp(h_active, min=500.0, max=float(l_cmt_max))
+    rho_int = 0.5 * (rho_d[:-1] + rho_d[1:])
+    pg_att = max(0.0, min(1.0, 1.0 - float(c_pg)))
+    km_cmt = torch.clamp(
+        pg_att * (m_c_int / torch.clamp(rho_int, min=0.05)) * l_cmt,
+        min=0.0,
+        max=float(km_max),
+    )
+
+    mass_c = torch.clamp(rho_d * dz_c, min=1.0e-4)
+    dz_int = torch.clamp(z_c[1:] - z_c[:-1], min=1.0)
+    fc = dt * rho_int * km_cmt / dz_int
+
+    dl = torch.zeros_like(u)
+    du = torch.zeros_like(u)
+    dl[1:] = -fc / mass_c[1:]
+    du[:-1] = -fc / mass_c[:-1]
+    diag = 1.0 - dl - du
+
+    def _diffuse_zero_flux(vel: torch.Tensor) -> torch.Tensor:
+        flux_0 = fc * (vel[1:] - vel[:-1])
+        rhs_num = torch.zeros_like(vel)
+        rhs_num[:-1] = rhs_num[:-1] + flux_0
+        rhs_num[1:] = rhs_num[1:] - flux_0
+        dvel = solve_tridiagonal_batched(dl, diag, du, rhs_num / mass_c)
+        f_imp = fc * ((vel[1:] - vel[:-1]) + (dvel[1:] - dvel[:-1]))
+        out = vel.clone()
+        out[:-1] = out[:-1] + f_imp / mass_c[:-1]
+        out[1:] = out[1:] - f_imp / mass_c[1:]
+        return out
+
+    u_new = _diffuse_zero_flux(u)
+    v_new = _diffuse_zero_flux(v)
+
+    du_step = u_new - u
+    dv_step = v_new - v
+    de_fric = 0.5 * mass_c * (du_step * du_step + dv_step * dv_step)
+    de_int = fc * ((u_new[1:] - u_new[:-1]) ** 2 + (v_new[1:] - v_new[:-1]) ** 2)
+    de_fric[:-1] = de_fric[:-1] + 0.5 * de_int
+    de_fric[1:] = de_fric[1:] + 0.5 * de_int
+    dt_fric = torch.clamp(de_fric / (C.CP_D * mass_c), min=0.0, max=1.0)
+    dth_m_fric = (dt_fric / torch.clamp(exner, min=0.005)) * (1.0 + C.RV_OVER_RD * q_v)
+    return u_new, v_new, dth_m_fric, (km_cmt if return_km else None)
 
 
 # ---------------------------------------------------------------------------

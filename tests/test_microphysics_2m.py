@@ -160,9 +160,10 @@ def test_six_class_scale_aware_accretion_enhancement_parity() -> None:
     assert compute_kk00_accr_enhance_6c(50.0) == pytest.approx(1.0)
     e_2km = compute_kk00_accr_enhance_6c(2000.0)
     e_4km = compute_kk00_accr_enhance_6c(4000.0)
-    assert 2.4 < e_2km < 2.7
+    assert 3.2 < e_2km < 3.8
     assert e_4km > e_2km
-    assert compute_kk00_accr_enhance_6c(20000.0) == pytest.approx(4.0)
+    assert 4.6 < e_4km < 5.2
+    assert compute_kk00_accr_enhance_6c(20000.0) == pytest.approx(5.5)
 
     nz, nc, ny, nx = 4, 1, 1, 2
     rho = torch.full((nz, nc, ny, nx), 1.0)
@@ -198,3 +199,31 @@ def test_six_class_scale_aware_accretion_enhancement_parity() -> None:
         )
         assert float((out_gpu[2].cpu() - out_2km[2]).abs().max().item()) < 1.0e-6
         assert float((out_gpu[4].cpu() - out_2km[4]).abs().max().item()) < 1.0e-6
+
+    # Mixed-phase supercooled cloud + snow + WBF deposition & riming CPU vs MPS parity
+    t_cold = torch.tensor(265.15)
+    qv_c = torch.zeros_like(rho)
+    thm_c = torch.empty_like(rho)
+    for _ in range(5):
+        p_c = rho[0, 0, 0, 0] * C.R_D * t_cold * (1.0 + C.RV_OVER_RD * qv_c[0, 0, 0, 0])
+        ex_c = (p_c / C.P_REF) ** (C.R_D / C.CP_D)
+        qv_c.fill_(float(qsat_mixed_val(t_cold, p_c)) * 1.15)
+        thm_c.copy_((t_cold / ex_c) * (1.0 + C.RV_OVER_RD * qv_c))
+    qc_c = torch.full_like(rho, 2.0e-4)
+    qi_c = torch.full_like(rho, 5.0e-5)
+    qs_c = torch.full_like(rho, 2.0e-4)
+    out_mp_cpu = step_microphysics_six_class_2m(
+        rho, thm_c, qv_c, qc_c, qi_c, z, qs_c, z, z, z, z, z, z, dz, 300.0, dx_m=4000.0,
+    )
+    assert float(out_mp_cpu[3].mean()) > float(qi_c.mean()) * 0.5  # Active mixed-phase ice/WBF
+    assert float(out_mp_cpu[6].mean()) > 0.0  # Riming graupel production
+    if torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1":
+        dev = torch.device("mps")
+        out_mp_gpu = step_microphysics_six_class_2m(
+            rho.to(dev), thm_c.to(dev), qv_c.to(dev), qc_c.to(dev), qi_c.to(dev),
+            z.to(dev), qs_c.to(dev), z.to(dev), z.to(dev), z.to(dev), z.to(dev), z.to(dev), z.to(dev),
+            dz.to(dev), 300.0, dx_m=4000.0,
+        )
+        for idx_f in (0, 1, 2, 3, 5, 6):
+            tol = 1.0e-4 if idx_f == 0 else 5.0e-6  # theta_m ~ 288 K has 1 float32 ULP = 3.05e-5 K
+            assert float((out_mp_gpu[idx_f].cpu() - out_mp_cpu[idx_f]).abs().max().item()) < tol

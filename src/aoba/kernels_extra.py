@@ -8054,9 +8054,12 @@ kernel void surface_ocean_pre_transfer_elem(
     float cp_air = cp_d + cp_v * qv_1;
     float t_air_sfc = theta_1 * exner_s;
 
-    float z0m_o = clamp(0.11f * nu_air / us + 0.018f * (us * us) / gravity, 1.0e-6f, 0.05f);
-    float z0h_o = clamp(0.40f * nu_air / us + 1.4e-5f, 1.0e-6f, 0.02f);
-    float z0q_o = clamp(0.62f * nu_air / us + 1.3e-4f, 1.0e-6f, 0.02f);
+    float alpha_ch = clamp(0.011f + 0.038f * max(us - 0.20f, 0.0f), 0.011f, 0.028f);
+    float z0m_o = clamp(0.11f * nu_air / us + alpha_ch * (us * us) / gravity, 1.0e-6f, 0.05f);
+    float rr_o = max(us * z0m_o / nu_air, 1.0e-3f);
+    float z0s_o = clamp(min(1.1e-4f, 5.5e-5f * pow(rr_o, -0.60f)), 1.0e-7f, 1.1e-4f);
+    float z0h_o = z0s_o;
+    float z0q_o = z0s_o;
     float z0m_sea = (1.0f - f_ice) * z0m_o + f_ice * 0.001f;
     float z0h_sea = (1.0f - f_ice) * z0h_o + f_ice * 0.0002f;
     float z0q_sea = (1.0f - f_ice) * z0q_o + f_ice * 0.0002f;
@@ -8083,6 +8086,223 @@ kernel void surface_ocean_pre_transfer_elem(
     out12[9u * n + i]  = qsat_ow;
     out12[10u * n + i] = qsat_si;
     out12[11u * n + i] = theta_vsfc_o;
+}
+
+// 12. Fused Unified Isotropic Convective Momentum Transport (Gregory 1997; Wu & Yanai 1994; Boville & Bretherton 2003)
+kernel void conv_cmt_col(
+    device const float* rho_d      [[buffer(0)]],   // [nz, nc]
+    device const float* u_in       [[buffer(1)]],   // [nz, nc]
+    device const float* v_in       [[buffer(2)]],   // [nz, nc]
+    device const float* theta_m    [[buffer(3)]],   // [nz, nc]
+    device const float* q_v        [[buffer(4)]],   // [nz, nc]
+    device const float* q_c        [[buffer(5)]],   // [nz, nc]
+    device const float* q_i        [[buffer(6)]],   // [nz, nc]
+    device const float* q_conv     [[buffer(7)]],   // [nz, nc]
+    device const float* precip_tot [[buffer(8)]],   // [nc]
+    device const float* z_c        [[buffer(9)]],   // [nz, nc] or [nz]
+    device const float* z_w        [[buffer(10)]],  // [nz+1, nc] or [nz+1]
+    device const float* dz_c       [[buffer(11)]],  // [nz, nc] or [nz]
+    device const float* exner      [[buffer(12)]],  // [nz, nc]
+    device float* u_out            [[buffer(13)]],  // [nz, nc]
+    device float* v_out            [[buffer(14)]],  // [nz, nc]
+    device float* dth_out          [[buffer(15)]],  // [nz, nc]
+    device float* km_out           [[buffer(16)]],  // [nz-1, nc] (when flags & 1)
+    constant ulong4& u_dim         [[buffer(17)]],  // [nz, nc, flags, 0]
+    constant float4& f_p0          [[buffer(18)]],  // [dt, c_pg, l_cmt_max, km_max]
+    constant float4& f_p1          [[buffer(19)]],  // [rv_ov_rd, cp_d, 0, 0]
+    uint col                       [[thread_position_in_grid]])
+{
+    uint nz    = uint(u_dim.x);
+    uint nc    = uint(u_dim.y);
+    uint flags = uint(u_dim.z);
+    if (col >= nc || nz < 3u || nz > 128u) return;
+
+    bool write_km = (flags & 1u) != 0u;
+    bool z_is_1d  = (flags & 2u) != 0u;
+    uint dz_cols  = z_is_1d ? 1u : nc;
+    uint col_dz   = z_is_1d ? 0u : col;
+
+    float dt        = f_p0.x;
+    float c_pg      = f_p0.y;
+    float l_cmt_max = f_p0.z;
+    float km_max    = f_p0.w;
+    float rv_ov_rd  = f_p1.x;
+    float cp_d      = f_p1.y;
+    float pg_att    = clamp(1.0f - c_pg, 0.0f, 1.0f);
+    uint n_int      = nz - 1u;
+
+    if (dt <= 0.0f) {
+        for (uint k = 0u; k < nz; ++k) {
+            uint idx = k * nc + col;
+            u_out[idx] = u_in[idx];
+            v_out[idx] = v_in[idx];
+            dth_out[idx] = 0.0f;
+            if (write_km && k < n_int) km_out[k * nc + col] = 0.0f;
+        }
+        return;
+    }
+
+    float th[128];
+    float mc_r[128];
+    float fc[128];
+    float cp[128];
+    float dp_u[128];
+    float dp_v[128];
+    float inv_mass[128];
+
+    float col_cond = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        uint zidx = k * dz_cols + col_dz;
+        float rd = rho_d[idx];
+        float dz = dz_c[zidx];
+        inv_mass[k] = 1.0f / max(rd * dz, 1.0e-4f);
+        col_cond += rd * dz * max(q_c[idx] + q_i[idx], 0.0f);
+        th[k] = theta_m[idx] / (1.0f + rv_ov_rd * q_v[idx]);
+    }
+    float g_moist = clamp(max(max(precip_tot[col], 0.0f) / 1.0e-5f, col_cond / 0.05f), 0.0f, 1.0f);
+    if (g_moist <= 0.0f) {
+        for (uint k = 0u; k < nz; ++k) {
+            uint idx = k * nc + col;
+            u_out[idx] = u_in[idx];
+            v_out[idx] = v_in[idx];
+            dth_out[idx] = 0.0f;
+            if (write_km && k < n_int) km_out[k * nc + col] = 0.0f;
+        }
+        return;
+    }
+
+    float max_mc = 0.0f;
+    float h_active = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        uint zidx = k * dz_cols + col_dz;
+        float zc_k = z_c[zidx];
+        float dz_k = dz_c[zidx];
+        float w_alt = clamp((zc_k - 500.0f) / 500.0f, 0.0f, 1.0f) * clamp((18000.0f - zc_k) / 2000.0f, 0.0f, 1.0f);
+        float q_free = max(q_conv[idx], 0.0f) * w_alt * g_moist;
+        float dth_dz;
+        if (k == 0u) {
+            dth_dz = (th[1] - th[0]) / max(z_c[dz_cols + col_dz] - zc_k, 1.0f);
+        } else if (k == n_int) {
+            dth_dz = (th[k] - th[k - 1u]) / max(zc_k - z_c[(k - 1u) * dz_cols + col_dz], 1.0f);
+        } else {
+            dth_dz = (th[k + 1u] - th[k - 1u]) / max(z_c[(k + 1u) * dz_cols + col_dz] - z_c[(k - 1u) * dz_cols + col_dz], 1.0f);
+        }
+        float stab = max(exner[idx] * dth_dz, 2.5e-3f);
+        float mcr = clamp(rho_d[idx] * q_free / stab, 0.0f, 0.25f);
+        mc_r[k] = mcr;
+        if (mcr > max_mc) max_mc = mcr;
+        if (mcr > 5.0e-4f) h_active += dz_k;
+    }
+    if (max_mc <= 0.0f) {
+        for (uint k = 0u; k < nz; ++k) {
+            uint idx = k * nc + col;
+            u_out[idx] = u_in[idx];
+            v_out[idx] = v_in[idx];
+            dth_out[idx] = 0.0f;
+            if (write_km && k < n_int) km_out[k * nc + col] = 0.0f;
+        }
+        return;
+    }
+
+    float mc_trunk = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        float mcs = (k == 0u || k == n_int) ? mc_r[k] : (0.25f * mc_r[k - 1u] + 0.50f * mc_r[k] + 0.25f * mc_r[k + 1u]);
+        th[k] = mcs;
+        float zc_k = z_c[k * dz_cols + col_dz];
+        if (zc_k >= 1000.0f && zc_k <= 4500.0f && mcs > mc_trunk) {
+            mc_trunk = mcs;
+        }
+    }
+    float l_cmt = clamp(h_active, 500.0f, l_cmt_max);
+    for (uint k = 0u; k < n_int; ++k) {
+        float mc_int = 0.5f * (th[k] + th[k + 1u]);
+        float z_int = z_w[(k + 1u) * dz_cols + col_dz];
+        if (z_int < 2000.0f) {
+            float mc_sub = mc_trunk * clamp(z_int / 2000.0f, 0.0f, 1.0f);
+            if (mc_sub > mc_int) mc_int = mc_sub;
+        }
+        float rho_int = 0.5f * (rho_d[k * nc + col] + rho_d[(k + 1u) * nc + col]);
+        float km_k = clamp(pg_att * (mc_int / max(rho_int, 0.05f)) * l_cmt, 0.0f, km_max);
+        if (write_km) km_out[k * nc + col] = km_k;
+        float dz_int = max(z_c[(k + 1u) * dz_cols + col_dz] - z_c[k * dz_cols + col_dz], 1.0f);
+        fc[k] = dt * rho_int * km_k / dz_int;
+    }
+
+    float cp_prev = 0.0f;
+    float dp_u_prev = 0.0f;
+    float dp_v_prev = 0.0f;
+    float u_dn = u_in[col], u_cur = u_dn;
+    float v_dn = v_in[col], v_cur = v_dn;
+    float fc_dn = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        float imk = inv_mass[k];
+        float fc_up = (k < n_int) ? fc[k] : 0.0f;
+        float u_up = (k < n_int) ? u_in[(k + 1u) * nc + col] : u_cur;
+        float v_up = (k < n_int) ? v_in[(k + 1u) * nc + col] : v_cur;
+        float dl_k = -fc_dn * imk;
+        float du_k = -fc_up * imk;
+        float diag_k = 1.0f - dl_k - du_k;
+        float inv_p = 1.0f / max((k == 0u) ? diag_k : (diag_k - dl_k * cp_prev), 1.0e-12f);
+        cp_prev = du_k * inv_p;
+        cp[k] = cp_prev;
+        float rhs_u = (fc_up * (u_up - u_cur) - fc_dn * (u_cur - u_dn)) * imk;
+        float rhs_v = (fc_up * (v_up - v_cur) - fc_dn * (v_cur - v_dn)) * imk;
+        dp_u_prev = ((k == 0u) ? rhs_u : (rhs_u - dl_k * dp_u_prev)) * inv_p;
+        dp_v_prev = ((k == 0u) ? rhs_v : (rhs_v - dl_k * dp_v_prev)) * inv_p;
+        dp_u[k] = dp_u_prev;
+        dp_v[k] = dp_v_prev;
+        fc_dn = fc_up;
+        u_dn = u_cur; u_cur = u_up;
+        v_dn = v_cur; v_cur = v_up;
+    }
+    for (int k = int(n_int) - 1; k >= 0; --k) {
+        dp_u[k] -= cp[k] * dp_u[k + 1];
+        dp_v[k] -= cp[k] * dp_v[k + 1];
+    }
+
+    float fu_dn = 0.0f, fv_dn = 0.0f;
+    float u_c0 = u_in[col], v_c0 = v_in[col];
+    for (uint k = 0u; k < nz; ++k) {
+        float imk = inv_mass[k];
+        float fu_up = 0.0f, fv_up = 0.0f;
+        float u_n0 = u_c0, v_n0 = v_c0;
+        if (k < n_int) {
+            uint idx_n = (k + 1u) * nc + col;
+            u_n0 = u_in[idx_n];
+            v_n0 = v_in[idx_n];
+            float fk = fc[k];
+            fu_up = fk * ((u_n0 - u_c0) + (dp_u[k + 1u] - dp_u[k]));
+            fv_up = fk * ((v_n0 - v_c0) + (dp_v[k + 1u] - dp_v[k]));
+        }
+        float u_nw = u_c0 + (fu_up - fu_dn) * imk;
+        float v_nw = v_c0 + (fv_up - fv_dn) * imk;
+        mc_r[k] = u_nw;
+        th[k]   = v_nw;
+        u_out[k * nc + col] = u_nw;
+        v_out[k * nc + col] = v_nw;
+        fu_dn = fu_up; fv_dn = fv_up;
+        u_c0 = u_n0; v_c0 = v_n0;
+    }
+
+    float de_dn_half = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        float du_s = mc_r[k] - u_in[idx];
+        float dv_s = th[k]   - v_in[idx];
+        float mass_k = 1.0f / inv_mass[k];
+        float de_up_half = 0.0f;
+        if (k < n_int) {
+            float du_int = mc_r[k + 1u] - mc_r[k];
+            float dv_int = th[k + 1u]   - th[k];
+            de_up_half = 0.5f * fc[k] * (du_int * du_int + dv_int * dv_int);
+        }
+        float de_fric = 0.5f * mass_k * (du_s * du_s + dv_s * dv_s) + de_dn_half + de_up_half;
+        float dt_fric = clamp(de_fric / (cp_d * mass_k), 0.0f, 1.0f);
+        dth_out[idx] = (dt_fric / max(exner[idx], 0.005f)) * (1.0f + rv_ov_rd * q_v[idx]);
+        de_dn_half = de_up_half;
+    }
 }
 
 // 128-layer variants for nz in [65, 128] (preserves [64] stack size for <=64-layer runs)
@@ -10430,3 +10650,58 @@ def run_surface_ocean_pre_transfer_metal(
         threads=n,
     )
     return out12.unbind(dim=0)
+
+
+def run_conv_cmt_metal(
+    lib: Any,
+    rho_d: torch.Tensor,
+    u: torch.Tensor,
+    v: torch.Tensor,
+    theta_m: torch.Tensor,
+    q_v: torch.Tensor,
+    q_c: torch.Tensor,
+    q_i: torch.Tensor,
+    q_conv_diag: torch.Tensor,
+    precip_tot: torch.Tensor,
+    z_c: torch.Tensor,
+    z_w: torch.Tensor,
+    dz_c: torch.Tensor,
+    exner: torch.Tensor,
+    dt: float,
+    *,
+    c_pg: float = 0.55,
+    l_cmt_max: float = 3500.0,
+    km_max: float = 200.0,
+    rv_over_rd: float = 1.607793,
+    cp_d: float = 1004.64,
+    return_km: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Execute fused isotropic convective momentum transport (`conv_cmt_col`) in 1 GPU kernel."""
+    nz, nc = int(rho_d.shape[0]), int(rho_d.shape[1])
+    dev = rho_d.device
+    z_is_1d = (z_c.ndim == 1) or (int(z_c.shape[1]) == 1 and nc > 1)
+    flags = (1 if return_km else 0) | (2 if z_is_1d else 0)
+    zc_in = z_c.reshape(nz, 1 if z_is_1d else nc).contiguous()
+    zw_in = z_w.reshape(nz + 1, 1 if z_is_1d else nc).contiguous()
+    dz_in = dz_c.reshape(nz, 1 if z_is_1d else nc).contiguous()
+
+    u_out = torch.empty((nz, nc), device=dev, dtype=torch.float32)
+    v_out = torch.empty((nz, nc), device=dev, dtype=torch.float32)
+    dth_out = torch.empty((nz, nc), device=dev, dtype=torch.float32)
+    km_out = torch.empty((max(nz - 1, 1), nc), device=dev, dtype=torch.float32) if return_km else dth_out
+
+    from aoba.autotune import launch_1d_tuned
+
+    t_cmt, gs_cmt = launch_1d_tuned(nc, "conv_cmt_col", 128, dev)
+    lib.conv_cmt_col(
+        rho_d.contiguous(), u.contiguous(), v.contiguous(), theta_m.contiguous(),
+        q_v.contiguous(), q_c.contiguous(), q_i.contiguous(), q_conv_diag.contiguous(),
+        precip_tot.reshape(nc).contiguous(), zc_in, zw_in, dz_in, exner.contiguous(),
+        u_out, v_out, dth_out, km_out,
+        [nz, nc, flags, 0],
+        [float(dt), float(c_pg), float(l_cmt_max), float(km_max)],
+        [float(rv_over_rd), float(cp_d), 0.0, 0.0],
+        threads=t_cmt,
+        group_size=gs_cmt,
+    )
+    return u_out, v_out, dth_out, (km_out if return_km else None)

@@ -50,8 +50,8 @@ Q_EPS: float = 1.0e-12
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (27400) -> 4 km CRM (48200).
 KK00_6C_SCALE_EXP: float = 0.995
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
-# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.54x at 2 km CRM -> ~3.44x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 1.0
+# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~3.46x at 2 km CRM -> ~4.90x at 4 km CRM.
+KK00_6C_ACCR_COEF: float = 1.6
 KK00_6C_ACCR_EXP: float = 0.65
 
 
@@ -75,13 +75,13 @@ def compute_kk00_accr_enhance_6c(dx_m: float = 4000.0) -> float:
     AOBA Formulation Eq. (5.13).
     """
     excess_km = max((float(dx_m) - _mp.KK00_DX_LES_M) / 1000.0, 0.0)
-    return min(1.0 + KK00_6C_ACCR_COEF * (excess_km ** KK00_6C_ACCR_EXP), 4.0)
+    return min(1.0 + KK00_6C_ACCR_COEF * (excess_km ** KK00_6C_ACCR_EXP), 5.5)
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
-    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.175 base at >=2 km CRM)."""
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.135 base at >=2 km CRM)."""
     f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    return 0.175 * f_gz
+    return 0.135 * f_gz
 
 
 def _smith_qcond_and_deriv(
@@ -366,7 +366,7 @@ def step_microphysics_six_class_2m(
 
     # 3b. Riming of supercooled droplets onto snow/graupel -> GRAUPEL
     is_supercooled = (temp < C.T_FREEZE).to(dtype)
-    k_rime_s = is_supercooled * (_mp.E_SC * 0.6) * torch.pow(torch.clamp(qs, min=0.0), 0.80)
+    k_rime_s = is_supercooled * (_mp.E_SC * 1.0) * torch.pow(torch.clamp(qs, min=0.0), 0.80)
     k_rime_g = is_supercooled * (_mp.E_GC * 1.2) * torch.pow(torch.clamp(qg, min=0.0), 0.80)
     dq_c2g = torch.where(
         (qc > 1.0e-5) & ((qs + qg) > 1.0e-6) & (temp < C.T_FREEZE),
@@ -461,7 +461,7 @@ def step_microphysics_six_class_2m(
     wb_dep_den = 1.0 + (C.L_S0 * C.L_S0 * q_sat_i) / (C.CP_D * C.R_V * (t_wb_safe * t_wb_safe))
     k_wbf = torch.where(
         (temp < C.T_FREEZE) & (qi > 1.0e-8) & (sup_i > 0.0),
-        0.004 * torch.pow(torch.clamp(qi, min=1.0e-8), 0.33333334) * (sup_i / q_sat_i),
+        0.020 * torch.pow(torch.clamp(qi, min=1.0e-8), 0.33333334) * (sup_i / q_sat_i),
         torch.zeros_like(qi),
     )
     dq_wbf = (-torch.expm1(-torch.clamp(k_wbf * dt, max=5.0))) * (sup_i / wb_dep_den)

@@ -3908,6 +3908,12 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="diagnostic" ${cur==="diagnostic"?"selected":""}>${ja?"diagnostic (高速 CRM 霰フラックス＋寒冷雲厚診断 McCaul 2009)":"diagnostic (fast CRM graupel flux + cold-cloud depth, McCaul 2009)"}</option>
       <option value="explicit_bulk" ${cur==="explicit_bulk"?"selected":""}>${ja?"explicit_bulk (SCALE-LT 相当 5種電荷予報・Takahashi帯電・ポアソン放電)":"explicit_bulk (5-species charge, Takahashi charging & Poisson discharge)"}</option>
     </select>`;
+  } else if (key === "crm_orientation_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="random" ${cur==="random"?"selected":""}>${ja?"random (各親セル固有の擬似乱数方位角・方向異方性除去)":"random (per-cell quasi-random azimuth, eliminates anisotropy)"}</option>
+      <option value="shear" ${cur==="shear"?"selected":""}>${ja?"shear (対流圏深層風鉛直シアーに動的整列)":"shear (dynamically aligned with deep tropospheric shear)"}</option>
+      <option value="fixed" ${cur==="fixed"?"selected":""}>${ja?"fixed (従来型・東西方向固定)":"fixed (traditional fixed East-West orientation)"}</option>
+    </select>`;
   } else if (key === "o3_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="rcemip" ${cur==="rcemip"?"selected":""}>${ja?"rcemip (Wing 2018 1D一様)":"rcemip (Wing 2018 1D profile)"}</option>

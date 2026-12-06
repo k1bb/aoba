@@ -676,14 +676,14 @@ $$
 $$
 \begin{aligned}
 C_{\mathrm{KK00,6c}}(\Delta x) &= \operatorname{clamp}\!\left(1350\left(\frac{\max(\Delta x,\,50)}{50}\right)^{0.995},\ 1350,\ 1.2\times 10^5\right), \\
-E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + \left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 4\right), \\
+E_{\mathrm{accr}}(\Delta x) &= \min\!\left(1 + 1.6\left[\frac{\max(\Delta x - 50,\,0)}{1000}\right]^{0.65},\ 5.5\right), \\
 k_{\mathrm{auto}} &= C_{\mathrm{KK00,6c}}(\Delta x)\,q_c^{1.47}\,N_c^{-1.79}, \qquad k_{\mathrm{accr}} = 67\,E_{\mathrm{rc}}\,E_{\mathrm{accr}}(\Delta x)\,q_r^{1.15}\,q_c^{0.15}, \\
-k_{\mathrm{rime}} &= 0.6\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \\
+k_{\mathrm{rime}} &= 1.0\,q_s^{0.80} + 1.2\,q_g^{0.80}, \qquad k_{s\to g} = 250\,q_c, \\
 k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）、WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.004\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
+さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）、WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.020\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
 
 $$
 c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
@@ -707,7 +707,7 @@ $$
 
 $$
 \begin{aligned}
-\delta_{\mathrm{RH}}(\Delta x_{\mathrm{CRM}}, p, T_{li}, \theta_{li}) &= 0.16\,\mathbf{1}_{k \ge 1}\,\operatorname{clamp}\!\left(\frac{\Delta x_{\mathrm{CRM}} - 100}{1900},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{p - 55000}{25000},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{306.0 - \theta_{li}}{14.0},\ 0.25,\ 1.00\right)\operatorname{clamp}\!\left(\frac{T_{li} - 235.0}{15.0},\ 0.45,\ 1.0\right), \\
+\delta_{\mathrm{RH}}(\Delta x_{\mathrm{CRM}}, p, T_{li}, \theta_{li}) &= 0.135\,\mathbf{1}_{k \ge 1}\,\operatorname{clamp}\!\left(\frac{\Delta x_{\mathrm{CRM}} - 100}{1900},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{p - 55000}{25000},\ 0,\ 1\right)\operatorname{clamp}\!\left(\frac{306.0 - \theta_{li}}{14.0},\ 0.25,\ 1.00\right)\operatorname{clamp}\!\left(\frac{T_{li} - 235.0}{15.0},\ 0.45,\ 1.0\right), \\
 d_s &= \delta_{\mathrm{RH}}\,q_{\mathrm{sat}}(T, p), \qquad u = \frac{q_n - q_{\mathrm{sat}}(T, p)}{d_s}, \\
 q_{\mathrm{cond}} &= \begin{cases}
 0, & u \le -1, \\
@@ -878,10 +878,15 @@ $$
 z_{0m,\mathrm{land}} = \max\!\left(h_c\left(1 - \frac{d_0}{h_c}\right)\exp\!\left(-\frac{\kappa}{u_*/U_h} + 0.193\right),\ z_{0,\mathrm{soil}}\right), \qquad z_{0h,\mathrm{land}} = e^{-2} z_{0m,\mathrm{land}} \tag{6.2}
 $$
 
-海面粗度長は Miller, Beljaars & Palmer (1992, Eqs. 3–5; SCALE-RM Eqs. 8.360–8.362; $\nu_a = 1.5\times 10^{-5}\ \mathrm{m^2\ s^{-1}}$) による滑面粘性項と Charnock 則の和で与える：
+海面粗度長は COARE 3.5 バルク定式化（Fairall et al., 2003, Eq. 28; Edson et al., 2013; $\nu_a = 1.5\times 10^{-5}\ \mathrm{m^2\ s^{-1}}$）に従い、滑面粘性項と高風速域で飽和する風速依存 Charnock 係数 $\alpha_{\mathrm{Ch}}(u_*)$、および粗度レイノルズ数 $R_r = u_* z_{0m,\mathrm{ocn}}/\nu_a$ に伴うスカラー粗度低下則で構成する：
 
 $$
-z_{0m,\mathrm{ocn}} = \frac{0.11\,\nu_a}{u_*} + \frac{0.018\,u_*^2}{g}, \qquad z_{0h,\mathrm{ocn}} = \frac{0.40\,\nu_a}{u_*} + 1.4\times 10^{-5}, \qquad z_{0q,\mathrm{ocn}} = \frac{0.62\,\nu_a}{u_*} + 1.3\times 10^{-4} \tag{6.3}
+\begin{aligned}
+\alpha_{\mathrm{Ch}}(u_*) &= \operatorname{clamp}\!\big(0.011 + 0.038\,\max(u_* - 0.20,\ 0),\ 0.011,\ 0.028\big), \\
+z_{0m,\mathrm{ocn}} &= \operatorname{clamp}\!\left(\frac{0.11\,\nu_a}{u_*} + \frac{\alpha_{\mathrm{Ch}}(u_*)\,u_*^2}{g},\ 10^{-6},\ 0.05\right), \\
+R_r &= \max\!\left(\frac{u_* z_{0m,\mathrm{ocn}}}{\nu_a},\ 10^{-3}\right), \\
+z_{0h,\mathrm{ocn}} = z_{0q,\mathrm{ocn}} &= \operatorname{clamp}\!\big(\min(1.1\times 10^{-4},\ 5.5\times 10^{-5}\,R_r^{-0.60}),\ 10^{-7},\ 1.1\times 10^{-4}\big)
+\end{aligned} \tag{6.3}
 $$
 
 ### 6.2 Monin–Obukhov 相似則および De Ridder (2010) 解析 RSL 補正
@@ -1733,6 +1738,23 @@ $$
 Q_{\mathrm{conv}} &= \max\!\left(\frac{\theta_m^{\mathrm{post}} - \theta_m^{\mathrm{pre}}}{\Delta t}\,\Pi - \overline{Q_{\mathrm{rad}}},\ 0\right)
 \end{aligned} \tag{8.13}
 $$
+
+2D カーテン CRM（`crm_ny = 1`, `crm_nx > 1`）における全球方向の系統的異方性を除去するため、`crm_orientation_mode` により各親セルに東向き反時計回り方位角 $\phi_i$ を設定できる（`"fixed"`：$\phi_i = 0$、`"random"`：黄金比数列により空間一様な決定論的擬似乱数角 $\phi_i \in [0, \pi)$ を付与する Hannah et al., 2020 の手法、`"shear"`：局所対流圏深層シアー $\bar{\mathbf{u}}_{[8\text{–}12\ \mathrm{km}]} - \bar{\mathbf{u}}_{[0.5\text{–}2\ \mathrm{km}]}$ へ動的整列させる Grabowski, 2004 および Tulich, 2015 の手法）。CRM 水平風 $\mathbf{u}_{\mathrm{crm}}$・親格子風 $\mathbf{u}_{\mathrm{host}}$・地表面応力 $\boldsymbol{\tau}_{\mathrm{sfc}}$ は直交回転行列 $\mathbf{R}(\phi_i)$ により 2D コリオリ回転不変性を保ったままカーテン座標系へ変換され、出力の運動量傾向と上端重力波フラックスは逆回転 $\mathbf{R}(-\phi_i)$ により地理座標へ戻される：
+
+$$
+\phi_{\mathrm{rand},i} = \pi\big((i + 1)\varphi_g \bmod 1\big), \qquad \mathbf{u}_{\mathrm{curt}} = \begin{pmatrix}\cos\phi_i & \sin\phi_i \\ -\sin\phi_i & \cos\phi_i\end{pmatrix}\begin{pmatrix}u_E \\ v_N\end{pmatrix} \tag{8.13b}
+$$
+
+ここで $\varphi_g = (\sqrt{5} - 1)/2$ である。さらに `enable_conv_cmt = true` かつ 2D 異方 CMT を無効化した状態（`enable_2d_crm_cmt = false`）では、教師 CRM 列と OSSP 代理生徒列の双方が親格子上で合流した直後に等方性下勾配対流運動量輸送（`compute_convective_momentum_transport`; Gregory, Kershaw & Inness, 1997; Wu & Yanai, 1994）を統一適用する。降水または雲凝結水が存在する列の自由対流圏対流加熱率 $Q_{\mathrm{conv}}$（$0.5 < z < 18\ \mathrm{km}$）と静的安定度から補償下降質量流束 $M_c(z)$ を求め、高度 $2\ \mathrm{km}$ 未満への線形流入ランプを通じて境界層流入と結合し、列水平運動量を厳密保存するゼロフラックス陰的 3 重対角ソルバと Boville & Bretherton (2003, Eq. 5) の厳密離散運動エネルギー散逸加熱を $\theta_m$ へ還元する：
+
+$$
+\begin{aligned}
+M_c(z) &= \frac{\rho_d Q_{\mathrm{conv}} w_{\mathrm{alt}} g_{\mathrm{moist}}}{\max(\Pi\,\partial_z\theta,\ 2.5\times 10^{-3})}, \qquad M_{c,\mathrm{int}} = \max\!\left(\overline{M}_c,\ M_{c,\mathrm{trunk}}\min\!\left(\frac{z}{2000},\ 1\right)\mathbf{1}_{z<2000}\right), \\
+K_{m,\mathrm{CMT}} &= (1 - C_{\mathrm{pg}})\,\frac{M_{c,\mathrm{int}}}{\rho_d}\,L_{\mathrm{CMT}}, \qquad \frac{\partial \mathbf{u}_h}{\partial t}\Big|_{\mathrm{CMT}} = \frac{1}{\rho_d}\frac{\partial}{\partial z}\!\left(\rho_d K_{m,\mathrm{CMT}}\frac{\partial \mathbf{u}_h}{\partial z}\right)
+\end{aligned} \tag{8.13c}
+$$
+
+ここで $C_{\mathrm{pg}} = 0.55$（`cmt_pg_factor`）は積雲内水平圧力傾度による運動量減衰係数、$L_{\mathrm{CMT}} \in [500, 3500]\ \mathrm{m}$ は対流活発層の鉛直スケールである。
 
 `enable_superparam = false` とすると埋め込み CRM をバイパスし、親格子柱上で放射加熱・1 次元 MYNN レベル 2.5 鉛直乱流混合および指定雲微物理スキームを直接積分して整合的な地表面・運動量傾向を結合する単独全球 SCVT 非静力学クラウド解像シミュレーションを実行する。
 

@@ -37,7 +37,7 @@ from aoba.biosphere import (
     update_daily_acclimation_smith,
     update_daily_lai_root_height,
 )
-from aoba.crm import CRMState, SPTendencies, step_crm_physics_and_dynamics
+from aoba.crm import CRMState, SPTendencies, compute_crm_curtain_azimuth, step_crm_physics_and_dynamics
 from aoba.dust import (
     DUST_LEGACY_RESTART_FINE_FRAC,
     compute_dust_emission_sub,
@@ -108,7 +108,7 @@ from aoba.surface import (
     step_surface,
 )
 from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed
-from aoba.turbulence import TKE_MIN, step_mynn_level25
+from aoba.turbulence import TKE_MIN, compute_convective_momentum_transport, step_mynn_level25
 from aoba.vertical_grid import VerticalGrid, build_vertical_grid
 
 
@@ -251,6 +251,9 @@ class AOBAConfig:
     enable_superparam: bool = True           # 1:1 embedded 3D CRM in every SCVT cell
     crm_sfc_tiles: int = 8                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; e.g. 8 for 32x1 or RCE_large)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
+    enable_conv_cmt: bool = True             # Unified isotropic downgradient CMT (Gregory 1997; Wu & Yanai 1994) applied identically across 2D CRM teachers & OSSP students
+    cmt_pg_factor: float = 0.55              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
+    crm_orientation_mode: str = "random"     # 2D CRM curtain azimuth orientation: "fixed" (E-W), "random" (per-column quasi-random), or "shear" (local deep tropospheric shear)
     enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
@@ -5063,6 +5066,17 @@ def step_aoba_model(
                         if inp_bc_i is not None
                         else None
                     )
+                    _az_cg = (
+                        compute_crm_curtain_azimuth(
+                            t_idx_i,
+                            uhn_i[:, t_idx_i],
+                            vhn_i[:, t_idx_i],
+                            atmos.z_c[:, t_idx_i],
+                            mode=str(getattr(cfg, "crm_orientation_mode", "random")),
+                        )
+                        if (int(ny_full) == 1 and int(nx_full) > 1)
+                        else None
+                    )
                     sp_t_cg = step_crm_physics_and_dynamics(
                         crm=sub_c, vgrid=vgrid, dt_crm=dt, n_dyn_substeps=cfg.n_crm_dyn_substeps,
                         u_host_target=uhn_i[:, t_idx_i], v_host_target=vhn_i[:, t_idx_i], tau_sp_mom=dt,
@@ -5074,6 +5088,7 @@ def step_aoba_model(
                         u_sfc_sub=_tile3d_to_crm3d(usfc_t_i.index_select(0, t_idx_i), to_full=True),
                         q_dust_sub=qd_tin, k_top_crm=k_top_crm_sp, ccn_aero_sub=ccn_tin, inp_bc_sub=inp_bc_tin,
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
+                        crm_azimuth_rad=_az_cg,
                     )
                     gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                     gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
@@ -5147,6 +5162,7 @@ def step_aoba_model(
                     id(mesh), id(vgrid), int(atmos.z_c.data_ptr()), nz, nc, n_sub, n_pool_act, ny_full, nx_full, ny_t, nx_t,
                     round(float(dt), 6), str(cfg.microphysics_scheme), k_top_crm_sp,
                     _has_dust_t, _has_ccn_t, _has_ccn3d_t, _has_inp_bc_t, _opt_crm_keys,
+                    bool(cfg.enable_2d_crm_cmt), str(getattr(cfg, "crm_orientation_mode", "random")).strip().lower(),
                 )
                 ossp_t_out = run_cuda_graph_cached(
                     ossp_t_key, ossp_t_in, _super_ossp_pre_teacher_body,
@@ -5412,6 +5428,17 @@ def step_aoba_model(
                         if (cfg.enable_dust and atmos.q_dust is not None)
                         else None
                     )
+                    _az_t = (
+                        compute_crm_curtain_azimuth(
+                            t_idx,
+                            u_host_new[:, t_idx],
+                            v_host_new[:, t_idx],
+                            atmos.z_c[:, t_idx],
+                            mode=str(getattr(cfg, "crm_orientation_mode", "random")),
+                        )
+                        if (int(ny_full) == 1 and int(nx_full) > 1)
+                        else None
+                    )
                     sp_t = step_crm_physics_and_dynamics(
                         crm=sub_crm_t,
                         vgrid=vgrid,
@@ -5448,6 +5475,7 @@ def step_aoba_model(
                             else None
                         ),
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
+                        crm_azimuth_rad=_az_t,
                     )
                     if shadow_pool:
                         sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub = (
@@ -5513,6 +5541,17 @@ def step_aoba_model(
                         n_g=crm.n_g[:, t_idx] if getattr(crm, "n_g", None) is not None else None,
                     )
                     sub_sfc_t = SurfaceFluxDiagnostics(**{k: _tile3d_to_crm3d(v[t_idx]) for k, v in sfc_diag_tile.items()})
+                    _az_t2 = (
+                        compute_crm_curtain_azimuth(
+                            t_idx,
+                            u_host_new[:, t_idx],
+                            v_host_new[:, t_idx],
+                            atmos.z_c[:, t_idx],
+                            mode=str(getattr(cfg, "crm_orientation_mode", "random")),
+                        )
+                        if (int(ny) == 1 and int(nx) > 1)
+                        else None
+                    )
                     sp_t = step_crm_physics_and_dynamics(
                         crm=sub_crm_t,
                         vgrid=vgrid,
@@ -5541,6 +5580,7 @@ def step_aoba_model(
                         ),
                         inp_bc_sub=inp_bc_4d[:, t_idx] if inp_bc_4d is not None else None,
                         enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
+                        crm_azimuth_rad=_az_t2,
                     )
                     for opt_attr in ("n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g"):
                         src_f = getattr(sub_crm_t, opt_attr, None)
@@ -5853,8 +5893,8 @@ def step_aoba_model(
                         stu_qi=stu_out["q_i"],
                         stu_qp=stu_out["q_p"],
                         stu_fcld=stu_out["f_cld"],
-                        stu_u=stu_out["u"],
-                        stu_v=stu_out["v"],
+                        stu_u=u_stu_mean,
+                        stu_v=v_stu_mean,
                         stu_rain=stu_out["precip_rain"],
                         stu_snow=stu_out["precip_snow"],
                         stu_fprec=stu_out["f_prec"],
@@ -6124,6 +6164,17 @@ def step_aoba_model(
             rho_scale = (atmos.rho_d / torch.clamp(mean_2d(crm.rho_d), min=1.0e-8)).unsqueeze(-1).unsqueeze(-1)
             crm.rho_d = torch.clamp(crm.rho_d * rho_scale, min=1.0e-8)
             crm.f_coriolis = mesh.f_cell
+            _az_full = (
+                compute_crm_curtain_azimuth(
+                    torch.arange(nc, device=atmos.rho_d.device),
+                    u_host_new,
+                    v_host_new,
+                    atmos.z_c,
+                    mode=str(getattr(cfg, "crm_orientation_mode", "random")),
+                )
+                if (int(ny) == 1 and int(nx) > 1)
+                else None
+            )
             sp = step_crm_physics_and_dynamics(
                 crm=crm,
                 vgrid=vgrid,
@@ -6148,6 +6199,7 @@ def step_aoba_model(
                 ccn_aero_sub=ccn_aero_4d if ccn_aero_4d is not None else ccn_aero_tile,
                 inp_bc_sub=inp_bc_4d,
                 enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
+                crm_azimuth_rad=_az_full,
             )
             rho_crm_mean = mean_2d(crm.rho_d)
             inv_rho_crm = 1.0 / torch.clamp(rho_crm_mean, min=1.0e-8)
@@ -6206,6 +6258,17 @@ def step_aoba_model(
                     n_g=crm.n_g[:, sl] if getattr(crm, "n_g", None) is not None else None,
                 )
                 sub_sfc = SurfaceFluxDiagnostics(**{k: _tile3d_to_crm3d(v[sl]) for k, v in sfc_diag_tile.items()})
+                _az_sl = (
+                    compute_crm_curtain_azimuth(
+                        torch.arange(i0, i1, device=atmos.rho_d.device),
+                        u_host_new[:, sl],
+                        v_host_new[:, sl],
+                        atmos.z_c[:, sl],
+                        mode=str(getattr(cfg, "crm_orientation_mode", "random")),
+                    )
+                    if (int(ny) == 1 and int(nx) > 1)
+                    else None
+                )
                 sp = step_crm_physics_and_dynamics(
                     crm=sub_crm,
                     vgrid=vgrid,
@@ -6234,6 +6297,7 @@ def step_aoba_model(
                     ),
                     inp_bc_sub=inp_bc_4d[:, sl] if inp_bc_4d is not None else None,
                     enable_2d_crm_cmt=bool(cfg.enable_2d_crm_cmt),
+                    crm_azimuth_rad=_az_sl,
                 )
                 crm.rho_d[:, sl] = sub_crm.rho_d
                 crm.u[:, sl] = sub_crm.u
@@ -6387,14 +6451,48 @@ def step_aoba_model(
             model.crm_distill.teacher_frac_last = 1.0
             model.crm_distill.steps_seen += 1
 
+        _, pi_post_crm, _ = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
+        q_rad_cell = _sub_to_cell(q_rad_sub, nc, n_crm)
+        model.q_conv_diag = torch.clamp(((atmos.theta_m - thm_before_crm) / dt) * pi_post_crm - q_rad_cell, min=0.0)
+        if (
+            bool(getattr(cfg, "enable_conv_cmt", True))
+            and not (int(cfg.crm_ny) > 1 and int(cfg.crm_nx) > 1)
+            and not bool(cfg.enable_2d_crm_cmt)
+        ):
+            u_post_all = u_host_new + dt * du_crm_c
+            v_post_all = v_host_new + dt * dv_crm_c
+            precip_tot_c = _sub_to_cell(rain_new_sub + snow_new_sub, nc, n_sub)
+            u_cmt, v_cmt, dth_m_cmt, _ = compute_convective_momentum_transport(
+                atmos.rho_d,
+                u_post_all,
+                v_post_all,
+                atmos.theta_m,
+                atmos.q_v,
+                atmos.q_c,
+                atmos.q_i,
+                model.q_conv_diag,
+                precip_tot_c,
+                atmos.z_c,
+                atmos.z_w,
+                atmos.dz_c,
+                dt,
+                c_pg=float(getattr(cfg, "cmt_pg_factor", 0.55)),
+                exner=pi_post_crm,
+                return_km=False,
+            )
+            du_cmt_inc = u_cmt - u_post_all
+            dv_cmt_inc = v_cmt - v_post_all
+            du_crm_c = du_crm_c + du_cmt_inc / dt
+            dv_crm_c = dv_crm_c + dv_cmt_inc / dt
+            atmos.theta_m = atmos.theta_m + dth_m_cmt
+            crm.u.add_(du_cmt_inc.unsqueeze(-1).unsqueeze(-1))
+            crm.v.add_(dv_cmt_inc.unsqueeze(-1).unsqueeze(-1))
+
         if atmos_mode == "c":
             du_sp_edge = project_cell_vectors_to_edges(mesh, du_crm_c, dv_crm_c)
             atmos.u_edge = atmos.u_edge + dt * du_sp_edge
         else:
             add_atmos_cell_wind_increment(mesh, atmos, dt * du_crm_c, dt * dv_crm_c)
-        _, pi_post_crm, _ = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
-        q_rad_cell = _sub_to_cell(q_rad_sub, nc, n_crm)
-        model.q_conv_diag = torch.clamp(((atmos.theta_m - thm_before_crm) / dt) * pi_post_crm - q_rad_cell, min=0.0)
     else:
         from aoba.microphysics import step_microphysics, step_microphysics_two_moment
 
@@ -6531,6 +6629,31 @@ def step_aoba_model(
             rain_h = mp_h.precip_rain
             snow_h = mp_h.precip_snow
 
+        rain_new_sub = _cell_to_sub(rain_h, nc, n_sub)
+        snow_new_sub = _cell_to_sub(snow_h, nc, n_sub)
+        _, pi_post_h, _ = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
+        model.q_conv_diag = torch.clamp(((atmos.theta_m - thm_before_h) / dt) * pi_post_h - q_rad_cell, min=0.0)
+        if bool(getattr(cfg, "enable_conv_cmt", True)) and dx_host_m > 10000.0:
+            u_m_h, v_m_h, dth_m_cmt_h, _ = compute_convective_momentum_transport(
+                atmos.rho_d,
+                u_m_h,
+                v_m_h,
+                atmos.theta_m,
+                atmos.q_v,
+                atmos.q_c,
+                atmos.q_i,
+                model.q_conv_diag,
+                rain_h + snow_h,
+                atmos.z_c,
+                atmos.z_w,
+                atmos.dz_c,
+                dt,
+                c_pg=float(getattr(cfg, "cmt_pg_factor", 0.55)),
+                exner=pi_post_h,
+                return_km=False,
+            )
+            atmos.theta_m = atmos.theta_m + dth_m_cmt_h
+
         if atmos_mode == "c":
             du_h_edge = project_cell_vectors_to_edges(mesh, (u_m_h - u_host_new) / dt, (v_m_h - v_host_new) / dt)
             atmos.u_edge = atmos.u_edge + dt * du_h_edge
@@ -6546,10 +6669,6 @@ def step_aoba_model(
         crm.u.copy_(u_m_h.unsqueeze(-1).unsqueeze(-1).expand_as(crm.u))
         crm.v.copy_(v_m_h.unsqueeze(-1).unsqueeze(-1).expand_as(crm.v))
         crm.w.copy_(atmos.w.unsqueeze(-1).unsqueeze(-1).expand_as(crm.w))
-        rain_new_sub = _cell_to_sub(rain_h, nc, n_sub)
-        snow_new_sub = _cell_to_sub(snow_h, nc, n_sub)
-        _, pi_post_h, _ = diagnose_pressure_temperature(atmos.rho_d, atmos.theta_m, atmos.q_v)
-        model.q_conv_diag = torch.clamp(((atmos.theta_m - thm_before_h) / dt) * pi_post_h - q_rad_cell, min=0.0)
 
     rain_new = _sub_to_cell(rain_new_sub, nc, n_sub)
     snow_new = _sub_to_cell(snow_new_sub, nc, n_sub)

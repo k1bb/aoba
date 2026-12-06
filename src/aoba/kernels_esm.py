@@ -1824,7 +1824,7 @@ kernel void microphysics_6class_col(
         if (temp < T_FREEZE) {
             float qc_pre = qc;
             if (qc > 1.0e-5f && (qs + qg) > 1.0e-6f) {
-                float k_rm = (E_SC_VAL * 0.6f) * pow(qs, 0.80f) + (E_GC_VAL * 1.2f) * pow(qg, 0.80f);
+                float k_rm = (E_SC_VAL * 1.0f) * pow(qs, 0.80f) + (E_GC_VAL * 1.2f) * pow(qg, 0.80f);
                 dq_c2g = (-esm_expm1(-min(k_rm * dt, 8.0f))) * qc;
                 nc_cur *= clamp(1.0f - dq_c2g / max(qc, 1.0e-12f), 0.0f, 1.0f);
                 qc -= dq_c2g;
@@ -1924,7 +1924,7 @@ kernel void microphysics_6class_col(
         // 3f. WBF ice vapor deposition
         if (temp < T_FREEZE && qi > 1.0e-8f && qv > q_sat_i) {
             float sup_i = qv - q_sat_i;
-            float k_wbf = 0.004f * pow(max(qi, 1.0e-8f), 0.33333334f) * (sup_i / max(q_sat_i, 1.0e-6f));
+            float k_wbf = 0.020f * pow(max(qi, 1.0e-8f), 0.33333334f) * (sup_i / max(q_sat_i, 1.0e-6f));
             float dq_wbf = (-esm_expm1(-min(k_wbf * dt, 5.0f))) * (sup_i / wb_den_i);
             qv -= dq_wbf;
             qi += dq_wbf;

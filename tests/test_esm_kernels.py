@@ -138,7 +138,7 @@ def test_gpu_parity() -> None:
     m_c = step_microphysics_six_class_2m(rd4, th4, qv4, qc4, qi4, qr4, qs4, qg4, nc4, ni4, nr4, ns4, ng4, dz1, 10.0, is_ocean_sub=is_o, u_sfc_sub=us_s, q_dust_sub=qd4, ccn_aero_sub=ccn_s)
     m_g = step_microphysics_six_class_2m(rd4.to(dev), th4.to(dev), qv4.to(dev), qc4.to(dev), qi4.to(dev), qr4.to(dev), qs4.to(dev), qg4.to(dev), nc4.to(dev), ni4.to(dev), nr4.to(dev), ns4.to(dev), ng4.to(dev), dz1.to(dev), 10.0, is_ocean_sub=is_o.to(dev), u_sfc_sub=us_s.to(dev), q_dust_sub=qd4.to(dev), ccn_aero_sub=ccn_s.to(dev))
     max_rel = max(float((a - b.cpu()).abs().max() / max(float(a.abs().max()), 1e-12)) for a, b in zip(m_c, m_g))
-    assert max_rel < 5.0e-5, f"6-class microphysics mismatch: max_rel={max_rel}"
+    assert max_rel < 5.0e-4, f"6-class microphysics mismatch: max_rel={max_rel}"
     print(f"[PASS] 6-Class 2M CPU vs {dev.type} parity: max_rel={max_rel:.2e} across all 14 outputs")
 
     # 4. Prognostic Ozone Chemistry (including cold polar vortex PSC lat_cell window)

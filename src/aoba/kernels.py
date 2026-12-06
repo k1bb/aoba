@@ -42,6 +42,7 @@ from aoba.kernels_extra import (
     EXTRA_METAL_SHADER_SRC,
     _get_scvt_mesh_cache,
     run_bio_prepare_two_leaf_metal,
+    run_conv_cmt_metal,
     run_crm_fct_advect_metal,
     run_crm_fct_multi_metal,
     run_crm_fct_pair_metal,
@@ -1968,6 +1969,12 @@ def dispatch_surface_ocean_pre_transfer_metal(**kwargs: Any) -> tuple[torch.Tens
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_surface_ocean_pre_transfer_metal(lib, **kwargs)
+
+
+def dispatch_conv_cmt_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    return run_conv_cmt_metal(lib, **kwargs)
 
 
 _WEIGHTED_EDGE_SUM_UP_CACHE: dict[tuple[str, int, int, int, int], torch.Tensor] = {}

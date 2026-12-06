@@ -38,9 +38,10 @@ from aoba.surface import (
     step_multilayer_soil_thermodynamics,
     step_surface,
 )
-from aoba.thermodynamics import rcemip_analytic_sounding
+from aoba.thermodynamics import diagnose_pressure_temperature, rcemip_analytic_sounding
 from aoba.turbulence import (
     canopy_roughness_raupach,
+    compute_convective_momentum_transport,
     compute_smagorinsky_lilly_3d,
     compute_surface_transfer,
     ocean_roughness_miller,
@@ -365,6 +366,192 @@ def test_surface_soil_permafrost_snow_burial_and_seaice(device: str) -> None:
     assert not torch.isnan(diag.shf).any()
 
 
+def test_coare35_ocean_roughness_and_gpu_parity(device: str) -> None:
+    """Verify COARE 3.5 neutral transfer scaling and Python-vs-GPU ocean pre-transfer parity."""
+    # Evaluate neutral 10 m equivalent transfer coefficients across trade to gale winds
+    u10_vals = torch.tensor([5.0, 8.0, 12.0, 15.0], device=device)
+    thv1 = torch.full_like(u10_vals, 298.0)
+    thvs = torch.full_like(u10_vals, 298.0)
+    z10 = torch.full_like(u10_vals, 10.0)
+    u_star = 0.035 * u10_vals
+    for _ in range(8):
+        z0m, z0h, z0q = ocean_roughness_miller(u_star)
+        tr = compute_surface_transfer(u10_vals, torch.zeros_like(u10_vals), thv1, thvs, z10, z0m, z0h, z0q)
+        u_star = tr.u_star
+
+    assert (tr.c_q >= 1.05e-3).all() and (tr.c_q <= 1.25e-3).all()
+    # Above moderate winds (U >= 8 m/s), momentum roughness exceeds scalar roughness so C_Q < C_M
+    assert (tr.c_q[1:] < tr.c_m[1:]).all()
+
+    # Compare full step_surface ocean fluxes against CPU reference when running on GPU
+    if device != "cpu":
+        st_ocn = torch.full((4,), SURF_OCEAN, dtype=torch.int32)
+        sfc_cpu = init_surface_state(st_ocn, t_init=299.0)
+        sfc_dev = init_surface_state(st_ocn.to(device), t_init=299.0)
+        p_args = (
+            torch.tensor([3.0, 7.0, 11.0, 15.0]),
+            torch.zeros(4),
+            torch.full((4,), 297.5),
+            torch.full((4,), 0.014),
+            torch.full((4,), 100900.0),
+            torch.full((4,), 101325.0),
+            torch.full((4,), 30.0),
+            torch.full((4,), 300.0),
+            torch.full((4,), 80.0),
+            torch.full((4,), 260.0),
+            torch.full((4,), 50.0),
+            torch.full((4,), 390.0),
+            torch.zeros(4),
+            torch.zeros(4),
+            torch.full((4,), 0.7),
+            284.7,
+        )
+        d_cpu = step_surface(sfc_cpu, *p_args, dt=720.0)
+        p_args_dev = tuple(v.to(device) if isinstance(v, torch.Tensor) else v for v in p_args)
+        d_dev = step_surface(sfc_dev, *p_args_dev, dt=720.0)
+        assert float((d_dev.lhf.cpu() - d_cpu.lhf).abs().max().item()) < 5.0e-2
+        assert float((d_dev.u_star.cpu() - d_cpu.u_star).abs().max().item()) < 1.0e-4
+
+
+def test_unified_cmt_conservation_clear_sky_and_shear(device: str) -> None:
+    """Verify CMT zero-flux momentum conservation, clear-sky gating, shear damping, and KE heating."""
+    vgrid = build_vertical_grid(nz=32, device=device)
+    z_w, z_c, dz_c = compute_stf_heights(vgrid, torch.zeros(3, device=device))
+    snd = rcemip_analytic_sounding(z_c, z_w, sst=300.0)
+    rho_d = snd["rho_d_c"]
+    thm = snd["theta_m_c"]
+    qv = snd["qv_c"]
+    qc = torch.zeros_like(rho_d)
+    qi = torch.zeros_like(rho_d)
+    # Col 0: deep moist convection; Col 1: dry clear sky (PBL heating only, P=0, qc=qi=0); Col 2: quiescent
+    qc[:, 0] = torch.where((z_c[:, 0] > 1500.0) & (z_c[:, 0] < 9000.0), 3.0e-4, 0.0)
+    precip = torch.tensor([1.5e-4, 0.0, 0.0], device=device)
+    q_conv = torch.zeros_like(rho_d)
+    q_conv[:, 0] = torch.where((z_c[:, 0] > 1200.0) & (z_c[:, 0] < 12000.0), 1.5e-4, 0.0)
+    q_conv[0:2, 1] = 2.0e-4  # Dry near-surface heating must not trigger CMT
+
+    u0 = -8.0 + 28.0 * torch.clamp(z_c / 12000.0, 0.0, 1.0)
+    v0 = 4.0 - 10.0 * torch.clamp(z_c / 12000.0, 0.0, 1.0)
+    dt = 720.0
+    mass_c = rho_d * dz_c
+    u_n, v_n, dth_fric, km_cmt = compute_convective_momentum_transport(
+        rho_d, u0, v0, thm, qv, qc, qi, q_conv, precip, z_c, z_w, dz_c, dt, c_pg=0.55,
+    )
+
+    # 1. Exact column horizontal momentum conservation
+    assert torch.allclose((mass_c * u_n).sum(dim=0), (mass_c * u0).sum(dim=0), rtol=1.0e-5, atol=1.0e-3)
+    assert torch.allclose((mass_c * v_n).sum(dim=0), (mass_c * v0).sum(dim=0), rtol=1.0e-5, atol=1.0e-3)
+
+    # 2. Dry clear-sky & quiescent columns have zero CMT eddy viscosity and zero wind/heating change
+    assert float(km_cmt[:, 1:].abs().max().item()) == 0.0
+    assert float((u_n[:, 1:] - u0[:, 1:]).abs().max().item()) == 0.0
+    assert float(dth_fric[:, 1:].abs().max().item()) == 0.0
+
+    # 3. Convective column damps vertical shear (1-step & multi-step)
+    shear0 = abs(float((u0[16, 0] - u0[2, 0]).item()))
+    shear1 = abs(float((u_n[16, 0] - u_n[2, 0]).item()))
+    assert shear1 < shear0 - 0.03
+    u_ms, v_ms = u0.clone(), v0.clone()
+    for _ in range(12):
+        u_ms, v_ms, _, _ = compute_convective_momentum_transport(
+            rho_d, u_ms, v_ms, thm, qv, qc, qi, q_conv, precip, z_c, z_w, dz_c, dt, c_pg=0.55,
+        )
+    assert abs(float((u_ms[16, 0] - u_ms[2, 0]).item())) < shear0 - 0.5
+
+    # 3b. CPU-vs-GPU (fused conv_cmt_col) parity check
+    if device != "cpu":
+        u_c, v_c, dth_c, km_c = compute_convective_momentum_transport(
+            rho_d.cpu(), u0.cpu(), v0.cpu(), thm.cpu(), qv.cpu(), qc.cpu(), qi.cpu(),
+            q_conv.cpu(), precip.cpu(), z_c.cpu(), z_w.cpu(), dz_c.cpu(), dt, c_pg=0.55,
+        )
+        assert float((u_n.cpu() - u_c).abs().max().item()) < 1.0e-5
+        assert float((v_n.cpu() - v_c).abs().max().item()) < 1.0e-5
+        assert float((dth_fric.cpu() - dth_c).abs().max().item()) < 1.0e-5
+        assert km_cmt is not None and km_c is not None
+        assert float((km_cmt.cpu() - km_c).abs().max().item()) < 1.0e-4
+
+    # 4. Exact Boville & Bretherton (2003) discrete KE dissipation heating
+    _, exner, _ = diagnose_pressure_temperature(rho_d[:, :1], thm[:, :1], qv[:, :1])
+    ke0 = 0.5 * (mass_c[:, 0] * (u0[:, 0] ** 2 + v0[:, 0] ** 2)).sum()
+    ke1 = 0.5 * (mass_c[:, 0] * (u_n[:, 0] ** 2 + v_n[:, 0] ** 2)).sum()
+    heat_j = (mass_c[:, 0] * C.CP_D * (dth_fric[:, 0] * exner[:, 0] / (1.0 + C.RV_OVER_RD * qv[:, 0]))).sum()
+    assert torch.allclose(heat_j, ke0 - ke1, rtol=1.0e-4, atol=5.0)
+
+
+def test_crm_curtain_orientation_modes_and_rotational_invariance(device: str) -> None:
+    """Verify random/shear 2D CRM orientation helpers and exact SO(2) rotational invariance."""
+    from aoba.crm import CRMState, compute_crm_curtain_azimuth, step_crm_physics_and_dynamics
+    from aoba.surface import SurfaceFluxDiagnostics
+
+    vgrid = build_vertical_grid(nz=28, z_top=28000.0, device=device)
+    z_w, z_c, dz_c = compute_stf_heights(vgrid, torch.zeros(4, device=device))
+    snd = rcemip_analytic_sounding(z_c, z_w, sst=300.0)
+    cell_ids = torch.tensor([0, 1, 2, 3], device=device)
+    u_host = torch.zeros_like(z_c)
+    v_host = torch.zeros_like(z_c)
+    u_host[z_c > 7000.0] = 12.0
+    v_host[:, 1] = torch.where(z_c[:, 1] > 7000.0, 10.0, 0.0)
+
+    assert compute_crm_curtain_azimuth(cell_ids, u_host, v_host, z_c, mode="fixed") is None
+    az_rand = compute_crm_curtain_azimuth(cell_ids, u_host, v_host, z_c, mode="random")
+    assert az_rand is not None and (az_rand >= 0.0).all() and (az_rand < math.pi).all()
+    az_shear = compute_crm_curtain_azimuth(cell_ids, u_host, v_host, z_c, mode="shear")
+    assert az_shear is not None
+    # Cell 0 has eastward shear (~0 rad), Cell 1 has NE shear (~atan2(10, 12))
+    assert abs(float(az_shear[0].item())) < 0.1
+    assert abs(float(az_shear[1].item()) - math.atan2(10.0, 12.0)) < 0.1
+
+    # Verify SO(2) rotational invariance on 2D CRM with Coriolis & surface stress (pi/2 rotation)
+    def _make_crm(u_val: float, v_val: float) -> CRMState:
+        nz, nc, nx = 28, 1, 8
+        thm4 = snd["theta_m_c"][:, :1].unsqueeze(-1).unsqueeze(-1).expand(nz, nc, 1, nx).clone()
+        rho4 = snd["rho_d_c"][:, :1].unsqueeze(-1).unsqueeze(-1).expand(nz, nc, 1, nx).clone()
+        qv4 = snd["qv_c"][:, :1].unsqueeze(-1).unsqueeze(-1).expand(nz, nc, 1, nx).clone()
+        z4 = torch.zeros_like(thm4)
+        return CRMState(
+            rho_d=rho4, u=torch.full_like(thm4, u_val), v=torch.full_like(thm4, v_val),
+            w=torch.zeros((nz + 1, nc, 1, nx), device=device), theta_m=thm4,
+            q_n=qv4.clone(), q_p=z4.clone(), q_v=qv4, q_c=z4.clone(), q_i=z4.clone(),
+            qke=torch.full_like(thm4, 1.0e-3), dx=4000.0, dy=4000.0,
+            f_coriolis=torch.tensor([5.0e-5], device=device),
+        )
+
+    def _make_sfc(tx: float, ty: float) -> SurfaceFluxDiagnostics:
+        o = torch.ones((1,), device=device)
+        z = torch.zeros((1,), device=device)
+        return SurfaceFluxDiagnostics(
+            shf=30.0 * o, lhf=80.0 * o, evap=3.0e-5 * o, buoy_flux=1.0e-3 * o, u_star=0.3 * o,
+            tau_x=tx * o, tau_y=ty * o, alb_vis_dir=z, alb_vis_dif=z, alb_nir_dir=z, alb_nir_dif=z,
+            t_rad_sfc=300.0 * o, emiss_sfc=o, d_disp=z, z0m=z, runoff_total=z, runoff_ice=z,
+            gpp=z, f_seaice=z, f_snow_land=z,
+        )
+
+    crm_base = _make_crm(8.0, 2.0)
+    sfc_base = _make_sfc(-0.15, 0.04)
+    torch.manual_seed(42)
+    sp_base = step_crm_physics_and_dynamics(
+        crm_base, vgrid, dt_crm=120.0, n_dyn_substeps=2,
+        sfc_fluxes=sfc_base, crm_azimuth_rad=None,
+    )
+
+    # Rotate state counterclockwise by +pi/2: (u, v) = (-2, +8), and run with curtain azimuth = +pi/2
+    crm_rot = _make_crm(-2.0, 8.0)
+    sfc_rot = _make_sfc(-0.04, -0.15)
+    tx_in_orig = sfc_rot.tau_x.clone()
+    torch.manual_seed(42)
+    sp_rot = step_crm_physics_and_dynamics(
+        crm_rot, vgrid, dt_crm=120.0, n_dyn_substeps=2,
+        sfc_fluxes=sfc_rot, crm_azimuth_rad=torch.tensor([0.5 * math.pi], device=device),
+    )
+    # Caller's sfc_fluxes must remain unmutated
+    assert torch.allclose(sfc_rot.tau_x, tx_in_orig)
+    # Rotated tendencies back in geo frame match 90-deg CCW rotation of base: du_rot = -dv_base, dv_rot = +du_base
+    assert torch.allclose(sp_rot.du_dt, -sp_base.dv_dt, atol=1.0e-4, rtol=1.0e-3)
+    assert torch.allclose(sp_rot.dv_dt, sp_base.du_dt, atol=1.0e-4, rtol=1.0e-3)
+    assert torch.allclose(crm_rot.u, -crm_base.v, atol=1.0e-3, rtol=1.0e-3)
+    assert torch.allclose(crm_rot.v, crm_base.u, atol=1.0e-3, rtol=1.0e-3)
+
+
 if __name__ == "__main__":
     for dev in _available_devices():
         print(f"Running Phase 1 Physics/Turbulence/Biosphere/Surface tests on device={dev}...")
@@ -372,5 +559,8 @@ if __name__ == "__main__":
         test_rsl_and_mynn25_conservation(dev)
         test_smith_nrh_pmodel_and_two_leaf_allocation(dev)
         test_surface_soil_permafrost_snow_burial_and_seaice(dev)
+        test_coare35_ocean_roughness_and_gpu_parity(dev)
+        test_unified_cmt_conservation_clear_sky_and_shear(dev)
+        test_crm_curtain_orientation_modes_and_rotational_invariance(dev)
     print("ALL PHASE 1 PHYSICS, TURBULENCE, BIOSPHERE & SURFACE TESTS PASSED!")
 

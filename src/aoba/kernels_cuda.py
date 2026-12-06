@@ -59,6 +59,7 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "ozone_chem_col",
     "dynamic_lake_step_col",
     "ogcm_multi_vdiff_col",
+    "conv_cmt_col",
 })
 
 

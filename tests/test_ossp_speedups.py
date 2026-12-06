@@ -93,7 +93,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
 
     expected = [
         ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 69),
-        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 53),
+        ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 54),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 15),
         ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 32),
     ]
@@ -105,6 +105,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
         spec_names_by_mod[name] = {s.name for s in specs}
     assert "scvt_storm_smag_ex_cell" in spec_names_by_mod["kernels_extra"]
     assert "crm_2d_fct_simd_11_48_shared" in spec_names_by_mod["kernels_extra"]
+    assert "conv_cmt_col" in spec_names_by_mod["kernels_extra"]
     assert "ogcm_fct_prep_qp" in spec_names_by_mod["kernels_physics"]
     assert "ogcm_bc_build_vert_wet_cache" in spec_names_by_mod["kernels_ac_grid"]
     assert {
