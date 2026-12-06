@@ -537,8 +537,14 @@ def test_crm_fct11_rk3_and_scvt_smag_gpu_parity() -> None:
         dz_c=st_cpu.dz_c.to(dev), u_xyz=st_cpu.u_xyz.to(dev), grid_mode="ac",
     )
     ex_gpu = [t.to(dev) for t in ex_cpu]
-    out_cpu = apply_scvt_storm_smagorinsky(st_cpu, mesh_cpu, 720.0, extra_scalars=ex_cpu, sp_div_len_m=800000.0)
-    out_gpu = apply_scvt_storm_smagorinsky(st_gpu, mesh_gpu, 720.0, extra_scalars=ex_gpu, sp_div_len_m=800000.0)
+    out_cpu = apply_scvt_storm_smagorinsky(
+        st_cpu, mesh_cpu, 720.0, extra_scalars=ex_cpu,
+        sp_div_len_m=800000.0, sp_qv_len_m=400000.0, sp_th_len_m=180000.0,
+    )
+    out_gpu = apply_scvt_storm_smagorinsky(
+        st_gpu, mesh_gpu, 720.0, extra_scalars=ex_gpu,
+        sp_div_len_m=800000.0, sp_qv_len_m=400000.0, sp_th_len_m=180000.0,
+    )
     assert out_cpu is not None and out_gpu is not None
     assert (st_gpu.q_n.cpu() - st_cpu.q_n).abs().max().item() < 1.0e-4
     assert torch.allclose(st_gpu.theta_m.cpu(), st_cpu.theta_m, atol=1.0e-4, rtol=2.0e-6)

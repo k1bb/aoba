@@ -109,8 +109,8 @@ ICE_IMPEDANCE_OMEGA: float = 6.0   # Frozen-soil hydraulic impedance exponent Om
 
 # Canopy hydrology (CLM5 Tech. Note Sec. 7.1, Eqs. 7.4, 7.12, 7.23; Dickinson et al., 1993)
 WC_MAX_PER_LAI: float = 0.10       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12)
-ALPHA_INTERCEPT_LIQ: float = 1.0   # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
-F_WET_MAX: float = 1.0             # Upper bound on wetted canopy fraction f_wet (CLM5 Eq. 7.23 caps at 1)
+ALPHA_INTERCEPT_LIQ: float = 0.25  # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
+F_WET_MAX: float = 0.05            # Upper bound on wetted canopy fraction f_wet (CLM4.5 Eq. 7.3; Lawrence et al., 2007)
 
 # Land skin energy-balance solver: number of fixed Newton passes (1 = single linearized pass; CLM5 Sec. 5.3 iterates to convergence)
 # Three passes remove >95% of the single-pass error at +4% cost (10 passes: +27% cost for no visible gain in coupled runs).

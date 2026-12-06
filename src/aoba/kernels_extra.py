@@ -6022,6 +6022,7 @@ kernel void scvt_storm_smag_edge(
     device float* flx_w_out        [[buffer(13)]],  // [nz-1, N_edges]
     constant ulong4& u_dim         [[buffer(14)]],  // [nz, N_cells, N_edges, 0]
     constant float4& f_p           [[buffer(15)]],  // [dt, cs_scalar, cs_div, k_cap]
+    constant float4& f_p2          [[buffer(16)]],  // [cs_qn, cs_th, 0, 0]
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_dim.x);
@@ -6039,6 +6040,8 @@ kernel void scvt_storm_smag_edge(
     float cs_sc2 = (f_p.y * dc) * (f_p.y * dc);
     float cs_dv2 = (f_p.z * dc) * (f_p.z * dc);
     float k_cap = f_p.w;
+    float cs_qn2 = (f_p2.x * dc) * (f_p2.x * dc);
+    float cs_th2 = (f_p2.y * dc) * (f_p2.y * dc);
 
     uint base_k = k * nc;
     uint i0 = base_k + c0e;
@@ -6049,11 +6052,12 @@ kernel void scvt_storm_smag_edge(
     float kh_sc_k = min(cs_sc2 * conv_k, k_cap);
 
     if (conv_k > 0.0f) {
+        float kh_qn_k = min(cs_qn2 * conv_k, k_cap);
+        float kh_th_k = min(cs_th2 * conv_k, k_cap);
         float kh_dv_k = min(cs_dv2 * conv_k, k_cap);
         float m_e = 0.5f * (rho_d[i0] * dz_c[i0] + rho_d[i1] * dz_c[i1]);
-        float coef = -(dt * kh_sc_k) * m_e * idc;
-        flx_qn_out[gid] = coef * (q_n[i1] - q_n[i0]);
-        flx_th_out[gid] = coef * (theta_m[i1] - theta_m[i0]);
+        flx_qn_out[gid] = -(dt * kh_qn_k) * m_e * idc * (q_n[i1] - q_n[i0]);
+        flx_th_out[gid] = -(dt * kh_th_k) * m_e * idc * (theta_m[i1] - theta_m[i0]);
         u_edge_io[gid] = u_edge_io[gid] + (dt * kh_dv_k) * ((d1 - d0) * idc);
     } else {
         flx_qn_out[gid] = 0.0f;
@@ -10080,6 +10084,8 @@ def run_scvt_storm_smag_metal(
     k_cap: float,
     n_sub: int = 1,
     extra_scalars: list[torch.Tensor] | None = None,
+    cs_qn: float | None = None,
+    cs_th: float | None = None,
 ) -> (
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
     | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]
@@ -10123,6 +10129,12 @@ def run_scvt_storm_smag_metal(
 
     u_dim = [nz, nc, ne, 0]
     f_p = [float(dt), float(cs_scalar), float(cs_div), float(k_cap)]
+    f_p2 = [
+        float(cs_qn if cs_qn is not None else cs_scalar),
+        float(cs_th if cs_th is not None else cs_scalar),
+        0.0,
+        0.0,
+    ]
     n_sub_i = max(int(n_sub), 1)
     for _ in range(n_sub_i):
         div_c = run_scvt_div_metal(lib, mesh, u_io)
@@ -10130,7 +10142,7 @@ def run_scvt_storm_smag_metal(
             mc["c0"], mc["c1"], dc_e, mc["inv_dc"],
             div_c, r_c, dz_cc, qn_io, th_io, w_io,
             u_io, flx_qn, flx_th, flx_w,
-            u_dim, f_p, threads=nz * ne,
+            u_dim, f_p, f_p2, threads=nz * ne,
         )
         lib.scvt_storm_smag_cell(
             mc["eoc"], mc["div_w"], r_c, dz_cc,

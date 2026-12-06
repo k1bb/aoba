@@ -312,6 +312,10 @@ def apply_scvt_storm_smagorinsky(
     cs_div: float = 0.35,
     extra_scalars: list[torch.Tensor] | None = None,
     sp_div_len_m: float = 0.0,
+    sp_qv_len_m: float = 0.0,
+    sp_th_len_m: float = 0.0,
+    cs_qn_override: float | None = None,
+    cs_th_override: float | None = None,
 ) -> list[torch.Tensor] | None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
@@ -334,21 +338,26 @@ def apply_scvt_storm_smagorinsky(
     used_metal = _can_use_scvt_metal(state.u_edge)
     n_sub = 1
     dt_sub = float(dt)
-    if sp_div_len_m > 0.0:
+    cs_qn = float(cs_qn_override if cs_qn_override is not None else cs_scalar)
+    cs_th = float(cs_th_override if cs_th_override is not None else cs_scalar)
+    if sp_div_len_m > 0.0 or sp_qv_len_m > 0.0 or sp_th_len_m > 0.0:
         dx_mean = getattr(mesh, "_dc_edge_mean_m", None)
         if dx_mean is None:
             dx_mean = float(mesh.dc_edge.mean().item())
             setattr(mesh, "_dc_edge_mean_m", dx_mean)
-        ell_div = float(sp_div_len_m)
-        cs_dv_eff = math.hypot(cs_div, ell_div / max(dx_mean, 1.0))
-        n_sub = max(1, min(6, int(math.ceil(0.7 * ell_div / max(0.75 * dx_min, 1.0)))))
+        inv_dxm = 1.0 / max(dx_mean, 1.0)
+        cs_dv_eff = math.hypot(cs_div, float(sp_div_len_m) * inv_dxm) if sp_div_len_m > 0.0 else cs_div
+        cs_qn = math.hypot(cs_qn, float(sp_qv_len_m) * inv_dxm) if sp_qv_len_m > 0.0 else cs_qn
+        cs_th = math.hypot(cs_th, float(sp_th_len_m) * inv_dxm) if sp_th_len_m > 0.0 else cs_th
+        ell_cfl = max(0.7 * float(sp_div_len_m), float(sp_qv_len_m), float(sp_th_len_m))
+        n_sub = max(1, min(6, int(math.ceil(ell_cfl / max(0.75 * dx_min, 1.0)))))
         if n_sub > 1 and (not used_metal or mode == "a"):
             dt_sub = float(dt) / float(n_sub)
             cur = extra_scalars
             for _ in range(n_sub):
                 cur = apply_scvt_storm_smagorinsky(
                     state, mesh, dt_sub, cs_scalar=cs_scalar, cs_div=cs_dv_eff,
-                    extra_scalars=cur, sp_div_len_m=0.0,
+                    extra_scalars=cur, cs_qn_override=cs_qn, cs_th_override=cs_th,
                 )
             return cur
         cs_div = cs_dv_eff
@@ -364,11 +373,12 @@ def apply_scvt_storm_smagorinsky(
             state.q_n, state.theta_m, u_new, state.w, ex_out = dispatch_scvt_storm_smag_metal(
                 mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
                 dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub, extra_scalars=extra_scalars,
+                cs_qn=cs_qn, cs_th=cs_th,
             )
         else:
             state.q_n, state.theta_m, u_new, state.w = dispatch_scvt_storm_smag_metal(
                 mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
-                dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub,
+                dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub, cs_qn=cs_qn, cs_th=cs_th,
             )
             ex_out = None if extra_scalars is None else []
         state.u_edge = u_new
@@ -387,6 +397,8 @@ def apply_scvt_storm_smagorinsky(
     conv_e = torch.clamp(torch.maximum(-div_c[:, c0], -div_c[:, c1]), min=0.0)
 
     kh_sc = torch.clamp(((cs_scalar * dc_e) ** 2) * conv_e, max=k_cap)
+    kh_qn = torch.clamp(((cs_qn * dc_e) ** 2) * conv_e, max=k_cap)
+    kh_th = torch.clamp(((cs_th * dc_e) ** 2) * conv_e, max=k_cap)
     kh_dv = torch.clamp(((cs_div * dc_e) ** 2) * conv_e, max=k_cap)
 
     m = state.rho_d * state.dz_c
@@ -395,11 +407,11 @@ def apply_scvt_storm_smagorinsky(
 
     if not used_metal:
         # 1. Monotone mass-conserving moisture mixing (preserves discrete maximum principle & q_n >= 0)
-        flx_qn = -(dt * kh_sc) * m_e * ((state.q_n[:, c1] - state.q_n[:, c0]) / dc_e)
+        flx_qn = -(dt * kh_qn) * m_e * ((state.q_n[:, c1] - state.q_n[:, c0]) / dc_e)
         state.q_n = torch.clamp(state.q_n - compute_scvt_divergence(mesh, flx_qn) * inv_m, min=0.0)
 
         # 2. Monotone enthalpy-conserving Theta_m mixing
-        flx_th = -(dt * kh_sc) * m_e * ((state.theta_m[:, c1] - state.theta_m[:, c0]) / dc_e)
+        flx_th = -(dt * kh_th) * m_e * ((state.theta_m[:, c1] - state.theta_m[:, c0]) / dc_e)
         state.theta_m = torch.clamp(
             state.theta_m - compute_scvt_divergence(mesh, flx_th) * inv_m, min=150.0, max=50000.0
         )

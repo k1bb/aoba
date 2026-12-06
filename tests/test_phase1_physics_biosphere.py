@@ -110,6 +110,17 @@ def test_rsl_and_mynn25_conservation(device: str) -> None:
     tr_rsl = compute_surface_transfer(u1, v1, thv1, thvs, z_ref, z0m, z0h, z0h, rsl_depth=2.0 * hc - d)
     assert float(tr_rsl.c_m.item()) > float(tr_no_rsl.c_m.item())
     assert float(tr_rsl.c_h.item()) > float(tr_no_rsl.c_h.item())
+    # Realistic friction velocity over tall tropical canopy (h_c=35m, U=8 m/s at z_1=30m -> u* < 1.8 m/s)
+    d35, z0m35, z0h35 = canopy_roughness_raupach(
+        torch.tensor([35.0], device=device), torch.tensor([4.5], device=device)
+    )
+    tr35 = compute_surface_transfer(
+        torch.tensor([8.0], device=device), torch.tensor([0.0], device=device),
+        torch.tensor([297.5], device=device), torch.tensor([297.5], device=device),
+        torch.tensor([30.0], device=device), z0m35, z0h35, z0h35,
+        rsl_depth=70.0 - d35,
+    )
+    assert float(tr35.u_star.item()) < 1.8
 
     # 2. Ocean smooth-viscous + Charnock roughness minimum at moderate u_*
     z0m_weak, _, _ = ocean_roughness_miller(torch.tensor([0.03], device=device))

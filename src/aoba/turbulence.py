@@ -322,10 +322,12 @@ def compute_surface_transfer(
     if has_rsl:
         z_star = torch.clamp(rsl_depth, min=0.0)
         active_rsl = z_star > 0.05
-        chi = z_safe / torch.clamp(z_star, min=0.05)
-        chi_0m = z0m_s / torch.clamp(z_star, min=0.05)
-        chi_0h = z0h_s / torch.clamp(z_star, min=0.05)
-        chi_0q = z0q_s / torch.clamp(z_star, min=0.05)
+        z_star_s = torch.clamp(z_star, min=0.05)
+        chi = z_safe / z_star_s
+        # Harman & Finnigan (2007) / Bonan et al. (2018, GMD 11, Eq. 6): bound lower RSL integral at canopy top
+        chi_0m = torch.minimum(chi, torch.clamp(z0m_s / z_star_s, min=0.25))
+        chi_0h = torch.minimum(chi, torch.clamp(z0h_s / z_star_s, min=0.25))
+        chi_0q = torch.minimum(chi, torch.clamp(z0q_s / z_star_s, min=0.25))
     else:
         active_rsl = None
 

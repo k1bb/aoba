@@ -1604,6 +1604,8 @@ def dispatch_scvt_storm_smag_metal(
     k_cap: float,
     n_sub: int = 1,
     extra_scalars: list[torch.Tensor] | None = None,
+    cs_qn: float | None = None,
+    cs_th: float | None = None,
 ) -> (
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
     | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]
@@ -1612,7 +1614,7 @@ def dispatch_scvt_storm_smag_metal(
     assert lib is not None
     return run_scvt_storm_smag_metal(
         lib, mesh, rho_d, dz_c, q_n, theta_m, u_edge, w, dt, cs_scalar, cs_div, k_cap,
-        n_sub=n_sub, extra_scalars=extra_scalars,
+        n_sub=n_sub, extra_scalars=extra_scalars, cs_qn=cs_qn, cs_th=cs_th,
     )
 
 
