@@ -4153,15 +4153,14 @@ def step_aoba_model(
         # First-baroclinic moist gravity-wave adjustment scale L_gw = min(c_1 * tau_conv, 0.03 * R_p)
         # (c_1 = 50 m/s, tau_conv = 3600 s -> 180 km on Earth; Mapes, 1993; Bretherton & Smolarkiewicz, 1989)
         # smoothly modulated across host grid resolution by a Hallberg-style gray-zone partition
-        # f_SP = 1 / (1 + (dx_host / (2 L_gw))^2). Applied selectively to divergent momentum (u_div),
-        # water vapor / total non-precipitating water (q_n), and moist potential temperature (theta_m) so
-        # mid-tropospheric convective detrainment ventilates subsidence zones while cloud condensate
-        # (q_c, q_i, q_p) stays at native mesh spacing 0.25 * dx to preserve cloud and frontal sharpness.
+        # f_SP = 1 / (1 + (dx_host / (2 L_gw))^2). Applied strictly to divergent momentum (u_div);
+        # scalar, vapor, theta_m, and cloud mixing remain at the native grid scale 0.25 * dx so
+        # boundary-layer moisture is not dispersed horizontally out of tropical convergence zones.
         l_gw_m = min(50.0 * 3600.0, 0.03 * float(r_planet_m))
         f_sp_gray = 1.0 / (1.0 + (float(dx_host_m) / max(2.0 * l_gw_m, 1.0)) ** 2)
         sp_div_len_m = 2.0 * l_gw_m * f_sp_gray
-        sp_qv_len_m = l_gw_m * f_sp_gray
-        sp_th_len_m = 0.45 * l_gw_m * f_sp_gray
+        sp_qv_len_m = 0.0
+        sp_th_len_m = 0.0
         nu_div_sp = f_sp_gray * (l_gw_m * l_gw_m) / (4.0 * 3600.0)
     else:
         sp_div_len_m = 0.0

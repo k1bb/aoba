@@ -619,7 +619,7 @@ def step_microphysics_six_class_2m(
     k_aloft[0] = 0.0
     f_p_sub = torch.clamp((pres - 55000.0) / 25000.0, 0.0, 1.0)
     th_li_final = t_li_final / torch.clamp(pi_ex, min=0.005)
-    f_cold_sub = torch.clamp((t_li_final - 243.15) / 15.0, 0.70, 1.0)
+    f_cold_sub = torch.clamp((t_li_final - 243.15) / 15.0, 0.50, 1.0)
     f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
     drh_4d = float(subgrid_drh) * k_aloft * f_p_sub * f_th_sub
     need_adj = (
