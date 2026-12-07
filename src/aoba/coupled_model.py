@@ -198,9 +198,9 @@ class AOBAConfig:
     enable_milankovitch_orbit: bool = False  # Analytical Berger (1978) / Laskar (2004) Milankovitch orbital evolution
     milankovitch_start_kyr: float = 0.0      # Starting orbital epoch relative to J2000 [kyr] (e.g. -21.0 for LGM)
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
-    re_liq_um: float = 12.4                  # Fallback/1M cloud liquid droplet effective radius [um]
+    re_liq_um: float = 10.5                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.59           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.76           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 32                         # Embedded CRM x-grid points per SCVT cell (default 2D 32x1 = 64 km curtain)
     crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac/HPC climate runs)
@@ -252,8 +252,8 @@ class AOBAConfig:
     crm_sfc_tiles: int = 8                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; e.g. 8 for 32x1 or RCE_large)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
     enable_conv_cmt: bool = True             # Unified isotropic downgradient CMT (Gregory 1997; Wu & Yanai 1994) applied identically across 2D CRM teachers & OSSP students
-    cmt_pg_factor: float = 0.55              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
-    crm_orientation_mode: str = "random"     # 2D CRM curtain azimuth orientation: "fixed" (E-W), "random" (per-column quasi-random), or "shear" (local deep tropospheric shear)
+    cmt_pg_factor: float = 0.30              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
+    crm_orientation_mode: str = "shear"      # 2D CRM curtain azimuth orientation: "fixed" (E-W), "random" (per-column quasi-random), or "shear" (local deep tropospheric shear)
     enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
