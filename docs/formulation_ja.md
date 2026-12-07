@@ -683,13 +683,7 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）、WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.020\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）、$T > 273.15\ \mathrm{K}$ での雪・霰融解、液水飽和 $q_{\mathrm{sat,w}}$ 基準の雲底下雨滴蒸発、および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華を Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化（雪・霰昇華には $q_{\mathrm{sat,i}}$ 基準でそれぞれ係数 $0.65$, $0.45$ を適用し、上限を $0.5\,(q_{\mathrm{sat}} - q_v)$ で制限）により処理し、
-
-$$
-c_{\mathrm{vent},r} = 1.6 + 124.9\,(\rho_d q_r)^{0.2046}, \qquad D_{\mathrm{KW},w} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat,w}}}, \qquad E_r = \frac{(1 - q_v/q_{\mathrm{sat,w}})\,c_{\mathrm{vent},r}\,(\rho_d q_r)^{0.525}}{\rho_d D_{\mathrm{KW},w}},
-$$
-
-潜熱変化に伴う湿潤仮温位を $\theta_m^{n+1} = (T^{n+1}/\Pi)(1 + (R_v/R_d) q_v^{n+1})$ により厳密再構成する。その後、空気密度補正 $f_\rho$ および高温・低温結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と中緯度高温氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）付きの種別終端落下速度 $(v_i, v_r, v_s, v_g)$ によりトップダウン陰的上風沈降を実行する：
+さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）および WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.020\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）を適用したのち、$T > 273.15\ \mathrm{K}$ の融解層における雪・霰・雲氷の融解を含め、空気密度補正 $f_\rho$ および結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と中緯度高温氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）付きの種別終端落下速度 $(v_i, v_r, v_s, v_g)$ によりトップダウン陰的上風沈降を実行する：
 
 $$
 \begin{aligned}
@@ -700,10 +694,21 @@ v_r &= 6.5\,(10^3\rho_d q_r)^{0.14} f_\rho, \qquad v_s = 1.1\,(10^3\rho_d q_s)^{
 $$
 
 $$
-q_{x,k}^{n+1} = \frac{m_k q_{x,k}^n + \Delta t\,F_{x,k+1}}{m_k + \Delta t\,\rho_{d,k} v_{x,k}}, \qquad F_{x,k} = \rho_{d,k} v_{x,k} q_{x,k}^{n+1}, \qquad x\in\{i, r, s, g\} \tag{5.15}
+q_{x,k}^* = \frac{m_k q_{x,k}^{\mathrm{in}} + \Delta t\,F_{x,k+1}^{\mathrm{in}}}{m_k + \Delta t\,\rho_{d,k} v_{x,k}}, \qquad F_{x,k}^* = \rho_{d,k} v_{x,k} q_{x,k}^*, \qquad x\in\{i, r, s, g\} \tag{5.15}
 $$
 
-鉛直沈降の後、対称三角形型全水量確率密度関数（相対湿度半値幅 $\delta_{\mathrm{RH}}$; Smith, 1990, Eq. 2.13）に基づくスケール対応型の下部対流圏サブグリッド飽和調節を適用する。圧力、液氷温位 $\theta_{li} = T_{li}/\pi$、および液氷相当温度 $T_{li}$ に応じたテーパリングにより、粗い雲解像格子（$\Delta x_{\mathrm{CRM}} > 100\ \mathrm{m}$）の最下層より上空（$k \ge 1$）における温帯・亜熱帯海洋境界層層積雲の部分凝結を表現しつつ、温暖な熱帯境界層や寒冷な極域・大陸境界層での過剰凝結を抑制し、さらに高解像度 LES 極限（$\Delta x_{\mathrm{CRM}} \le 100\ \mathrm{m}$）、最下層（$k = 0$）、および上部対流圏（$p \le 550\ \mathrm{hPa}$）では $\delta_{\mathrm{RH}} \to 0$ となり格子平均飽和調節へ滑らかに帰着する：
+同一のトップダウン鉛直掃引内の各層 $k$ において、層内残留質量と上層流入沈降フラックスの合算供給量 $q_{x,\mathrm{avail}} = q_{x,k}^{\mathrm{in}} + (\Delta t / m_k) F_{x,k+1}^{\mathrm{in}}$ に対し、$q_{x,k}^*$ で評価した Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化による液水飽和 $q_{\mathrm{sat,w}}$ 基準の雨滴蒸発および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華（雪 $0.65$, 霰 $0.45$）を湿球熱力学上限 $\Delta q_{\mathrm{wb},x}$ 内で作用させ、生存率 $f_{\mathrm{keep},x} = 1 - \Delta q_{\mathrm{ev},x}/q_{x,\mathrm{avail}}$ を層内濃度および下層への放出質量・個数フラックス双方へ同率適用することで気柱総水分 $m_k q_{x,k}^{n+1} + \Delta t\,F_{x,k} + m_k\Delta q_{\mathrm{ev},x}$ と湿潤エンタルピーを厳密保存する：
+
+$$
+\begin{aligned}
+c_{\mathrm{vent},x} &= 1.6 + 124.9\,(\rho_d q_{x,k}^*)^{0.2046}, \qquad D_{\mathrm{KW},p} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat},p}}, \\
+E_x &= \frac{\alpha_x\,(1 - q_v/q_{\mathrm{sat},p})\,c_{\mathrm{vent},x}\,(\rho_d q_{x,k}^*)^{0.525}}{\rho_d D_{\mathrm{KW},p}}, \qquad \alpha_r = 1,\ \alpha_s = 0.65,\ \alpha_g = 0.45, \\
+\Delta q_{\mathrm{ev},x} &= \min\!\left(\big(1 - e^{-(E_x / q_{x,\mathrm{avail}})\Delta t}\big) q_{x,\mathrm{avail}},\ \frac{\max(q_{\mathrm{sat},p} - q_v,\, 0)}{1 + \frac{L_p^2 q_{\mathrm{sat},p}}{c_{pd} R_v T^2}}\right), \\
+\big(q_{x,k}^{n+1},\, F_{x,k}\big) &= \left(1 - \frac{\Delta q_{\mathrm{ev},x}}{q_{x,\mathrm{avail}}}\right)\big(q_{x,k}^*,\, F_{x,k}^*\big), \qquad n_c^{\mathrm{post}} = n_c + \frac{\max(q_c^{n+1} - q_c^{\mathrm{pre}},\,0)}{\max(q_c^{n+1},\, 10^{-12})}\max(n_{c,\mathrm{tgt}} - n_c,\, 0)
+\end{aligned} \tag{5.15a}
+$$
+
+鉛直沈降とフラックス蒸発の後、対称三角形型全水量確率密度関数（相対湿度半値幅 $\delta_{\mathrm{RH}}$; Smith, 1990, Eq. 2.13）に基づくスケール対応型の下部対流圏サブグリッド飽和調節を適用し、新規凝結液水に対して式 (5.15a) により $n_{c,\mathrm{tgt}}$ へ向かう雲粒活性化を整合的に付与する。圧力、液氷温位 $\theta_{li} = T_{li}/\pi$、および液氷相当温度 $T_{li}$ に応じたテーパリングにより、粗い雲解像格子（$\Delta x_{\mathrm{CRM}} > 100\ \mathrm{m}$）の最下層より上空（$k \ge 1$）における温帯・亜熱帯海洋境界層層積雲の部分凝結を表現しつつ、温暖な熱帯境界層や寒冷な極域・大陸境界層での過剰凝結を抑制し、さらに高解像度 LES 極限（$\Delta x_{\mathrm{CRM}} \le 100\ \mathrm{m}$）、最下層（$k = 0$）、および上部対流圏（$p \le 550\ \mathrm{hPa}$）では $\delta_{\mathrm{RH}} \to 0$ となり格子平均飽和調節へ滑らかに帰着する：
 
 $$
 \begin{aligned}
@@ -1794,7 +1799,7 @@ q_{\mathrm{ice,out},k} &= f_{\mathrm{ice},k}\,q_{\mathrm{out},k} - (1 - \omega_{
 \end{aligned} \tag{8.15}
 $$
 
-放射代理モデルの入力特徴量には斜め空気質量経路（$1/\mu_0$ および $\ln(1 + 10\,\mathrm{CWP}/\mu_0)$）を含み、直達短波透過率は Beer–Lambert 光学的厚さ則 $s_{\mathrm{dir}} = 0.60\exp(-\tau^*/\max(\mu_0, 0.05))$（$\tau^* = \operatorname{softplus}(z_{\mathrm{raw}} - 1.0)$）に従う。夜側（$\mu_0 \le 0$）で短波フラックスは厳密に零となり、長波フラックスは地表 Planck 放射 $\sigma T_{\mathrm{sfc}}^4$ に解析的にスケールし、初期検証指標 `99.0` からの収束判定（$\mathrm{RMSE}_{\mathrm{ASR}} < 14\ \mathrm{W\ m^{-2}}$ かつ $\mathrm{RMSE}_{\mathrm{OLR}} < 8\ \mathrm{W\ m^{-2}}$）を満たして初めて学生推論へ移行する。放射加熱率鉛直プロファイルは列フラックス発散保存則を厳密に満たす。対流記憶については、オイラー降水 EMA の自己回帰による降水ロッキングを防ぐため 4 列記憶特徴量の第 0–1 列（降水 EMA）を意図的にゼロ固定し、全教師・学生カラム共通の厳密指数積分（$\alpha_{3\mathrm{h}} = -\operatorname{expm1}(-\Delta t / 3\ \mathrm{h})$）による日周期地表面浮力記憶 $M_{B,\mathrm{slow}}$ のみを $(0,\ 0,\ 200\,M_{B,\mathrm{slow}},\ 200(B_{\mathrm{sfc}}^+ - M_{B,\mathrm{slow}}))$ として入力する（Mapes & Neale, 2011; Colin et al., 2019）：
+放射代理モデルの入力特徴量には斜め空気質量経路（$1/\mu_0$ および $\ln(1 + 10\,\mathrm{CWP}/\mu_0)$）を含み、2 モーメント微物理下の学生サブカラムでは局所 CCN 数濃度から診断した Martin et al. (1994) の雲粒有効半径で雲水量をスケーリングして海洋・大陸間の光学的厚さ整合を保つ。直達短波透過率は Beer–Lambert 光学的厚さ則 $s_{\mathrm{dir}} = 0.60\exp(-\tau^*/\max(\mu_0, 0.05))$（$\tau^* = \operatorname{softplus}(z_{\mathrm{raw}} - 1.0)$）に従う。夜側（$\mu_0 \le 0$）で短波フラックスは厳密に零となり、長波フラックスは地表 Planck 放射 $\sigma T_{\mathrm{sfc}}^4$ に解析的にスケールし、初期検証指標 `99.0` からの収束判定（$\mathrm{RMSE}_{\mathrm{ASR}} < 14\ \mathrm{W\ m^{-2}}$ かつ $\mathrm{RMSE}_{\mathrm{OLR}} < 8\ \mathrm{W\ m^{-2}}$）を満たして初めて学生推論へ移行する。放射加熱率鉛直プロファイルは列フラックス発散保存則を厳密に満たす。対流記憶については、オイラー降水 EMA の自己回帰による降水ロッキングを防ぐため 4 列記憶特徴量の第 0–1 列（降水 EMA）を意図的にゼロ固定し、全教師・学生カラム共通の厳密指数積分（$\alpha_{3\mathrm{h}} = -\operatorname{expm1}(-\Delta t / 3\ \mathrm{h})$）による日周期地表面浮力記憶 $M_{B,\mathrm{slow}}$ のみを $(0,\ 0,\ 200\,M_{B,\mathrm{slow}},\ 200(B_{\mathrm{sfc}}^+ - M_{B,\mathrm{slow}}))$ として入力する（Mapes & Neale, 2011; Colin et al., 2019）：
 
 $$
 M_{B,\mathrm{slow}}^{n+1} = M_{B,\mathrm{slow}}^n + \alpha_{3\mathrm{h}}\big(\max(B_{\mathrm{sfc}}, 0) - M_{B,\mathrm{slow}}^n\big) \tag{8.15b}

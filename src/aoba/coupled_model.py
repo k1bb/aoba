@@ -54,7 +54,12 @@ from aoba.icesheet import (
 )
 from aoba.kernels import can_use_elem_metal, dispatch_crm_student_tile_update_metal, mean_2d
 from aoba.koppen import classify_koppen_geiger
-from aoba.microphysics import diagnose_cloud_effective_radii
+from aoba.microphysics import (
+    CCN_DUST_SCALE_CM3,
+    CCN_LAND_BASE_CM3,
+    CCN_OCEAN_BASE_CM3,
+    diagnose_cloud_effective_radii,
+)
 from aoba.ocean_bc_grid import VALID_OCEAN_GRID_MODES, ensure_ogcm_grid_state, normalize_ocean_grid_mode
 from aoba.ocean_ekman import EkmanOceanState, init_ekman_ocean_state, step_ekman_ocean_voronoi
 from aoba.ocean_ogcm import OceanOGCMState, init_ogcm_state, step_ogcm_voronoi
@@ -1102,6 +1107,45 @@ def _scale_cloud_for_rad_distill(
         else 30.0 / min(max(float(re_i), 5.0), 200.0)
     )
     return qc * rl_s, qi_lw * ri_s
+
+
+def _estimate_student_re_liq(
+    rho_c: torch.Tensor,
+    qc_c: torch.Tensor,
+    ccn_3d_cell: torch.Tensor | None,
+    ccn_2d_cell: torch.Tensor | None,
+    is_ocean_sub: torch.Tensor,
+    q_dust_cell_sl: torch.Tensor | None,
+    cell_idx: slice | torch.Tensor,
+    n_sub: int,
+    re_liq_fallback: float,
+) -> torch.Tensor:
+    """Estimate Martin et al. (1994) 2-moment liquid effective radius `[um]` on OSSP student columns.
+
+    Matches the teacher droplet-activation CCN coupling (`AOBA Formulation Sec. 8.7`) when prognostic
+    2-moment `n_c` is absent on student subcolumns, using 3D/2D aerosol CCN or ocean/land/dust baseline.
+    """
+    nz, m_sub = int(rho_c.shape[0]), int(rho_c.shape[1])
+    n_cells = max(m_sub // max(n_sub, 1), 1)
+    if ccn_3d_cell is not None:
+        ccn_m3 = _cell_to_sub(ccn_3d_cell[:, cell_idx], n_cells, n_sub)
+    elif ccn_2d_cell is not None:
+        ccn_m3 = _cell_to_sub(ccn_2d_cell[cell_idx], n_cells, n_sub).view(1, m_sub).expand(nz, m_sub)
+    else:
+        is_ocn = is_ocean_sub.to(dtype=rho_c.dtype).view(1, m_sub)
+        ccn_cm3 = is_ocn * CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * CCN_LAND_BASE_CM3
+        if q_dust_cell_sl is not None:
+            qd_sub = _cell_to_sub(q_dust_cell_sl, n_cells, n_sub)
+            ccn_cm3 = ccn_cm3 + CCN_DUST_SCALE_CM3 * torch.clamp(qd_sub * 1.0e7, 0.0, 5.0)
+        else:
+            ccn_cm3 = ccn_cm3.expand(nz, m_sub)
+        ccn_m3 = ccn_cm3 * 1.0e6
+    nc_est = torch.clamp(ccn_m3, min=1.5e7, max=6.0e8) / torch.clamp(rho_c, min=0.05)
+    re_l, _ = diagnose_cloud_effective_radii(
+        rho_c, qc_c, qc_c, nc_est, None,
+        re_liq_fallback=re_liq_fallback, re_ice_fallback=60.0,
+    )
+    return re_l
 
 
 def _slice_rad_arg(arg: Any, sl: Any) -> Any:
@@ -2407,6 +2451,16 @@ def step_aoba_model(
             if cfg.enable_dust and atmos.q_dust is None:
                 atmos.q_dust = torch.zeros_like(atmos.q_n)
             q_dust_cell = atmos.q_dust if (cfg.enable_dust and atmos.q_dust is not None) else None
+            ccn_3d_rad = (
+                model.aerosols.ccn_aero_3d_m3
+                if (model.aerosols is not None and getattr(model.aerosols, "ccn_aero_3d_m3", None) is not None)
+                else None
+            )
+            ccn_2d_rad = (
+                model.aerosols.ccn_aero_m3
+                if (model.aerosols is not None and getattr(model.aerosols, "ccn_aero_m3", None) is not None)
+                else None
+            )
             aero_opt_cell = None
             pres_host_rad = None
             temp_host_rad = None
@@ -2664,8 +2718,17 @@ def step_aoba_model(
                                 )
                             else:
                                 o3_c_sl = None
+                            re_lc_stu = (
+                                _estimate_student_re_liq(
+                                    rho_c, qc_c, ccn_3d_rad, ccn_2d_rad,
+                                    sfc_sub.surf_type[s0:s1] == SURF_OCEAN, qd_c_sl,
+                                    slice(c0, c1), n_sub, cfg.re_liq_um,
+                                )
+                                if use_2m_re
+                                else cfg.re_liq_um
+                            )
                             qc_eff_c, qi_eff_c = _scale_cloud_for_rad_distill(
-                                qc_c, qi_lw_c, cfg.re_liq_um, re_ic_eff
+                                qc_c, qi_lw_c, re_lc_stu, re_ic_eff
                             )
                             x_rc, cp_rc, s_inc_rc = extract_rad_distill_features(
                                 pres_c, temp_c, dz_c_sl, rho_c, qv_c, qc_eff_c, qi_eff_c,
@@ -2735,6 +2798,16 @@ def step_aoba_model(
                         temp_w_sw[0] = temp_sw[0]
                         temp_w_sw[1:-1] = 0.5 * (temp_sw[:-1] + temp_sw[1:])
                         temp_w_sw[-1] = temp_sw[-1]
+                        re_l_sw_stu = (
+                            _estimate_student_re_liq(
+                                rho_sw, qc_sw, ccn_3d_rad, ccn_2d_rad,
+                                sfc_sub.surf_type[s_sfc] == SURF_OCEAN,
+                                q_dust_cell[:, s_pool_idx] if q_dust_cell is not None else None,
+                                s_pool_idx, n_sub, cfg.re_liq_um,
+                            )
+                            if use_2m_re
+                            else cfg.re_liq_um
+                        )
                         qr_sw, s1d_sw, s1f_sw, s2d_sw, s2f_sw, lwd_sw, olr_sw, asr_sw = (
                             _compute_four_band_radiation_chunked(
                                 pres_c=pres_sw, pres_w=pres_w_sw, temp_c=temp_sw, temp_w=temp_w_sw,
@@ -2742,7 +2815,7 @@ def step_aoba_model(
                                 t_sfc=t_rad_in[s_sfc], albedo_vis=alb_vd[s_sfc], albedo_nir=alb_nd[s_sfc],
                                 mu0=mu0_sub[s_sfc], s_toa=s_toa_sub[s_sfc], co2_ppmv=co2_rad_now, emiss_sfc=emiss_in[s_sfc],
                                 albedo_vis_dif=alb_vf[s_sfc], albedo_nir_dif=alb_nf[s_sfc], col_chunk=cfg.rad_col_chunk,
-                                re_liq_um=cfg.re_liq_um, re_ice_um=re_i_sw_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                                re_liq_um=re_l_sw_stu, re_ice_um=re_i_sw_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                                 q_dust_c=qd_sw, o3_vmr_c=o3_sw, o3_lw_coupling=cfg.o3_lw_coupling,
                                 rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_sw,
                                 allow_cuda_graph=allow_rad_cg,
@@ -2801,6 +2874,16 @@ def step_aoba_model(
                     temp_w_s[0] = temp_s[0]
                     temp_w_s[1:-1] = 0.5 * (temp_s[:-1] + temp_s[1:])
                     temp_w_s[-1] = temp_s[-1]
+                    re_l_s_stu = (
+                        _estimate_student_re_liq(
+                            rho_s, qc_s, ccn_3d_rad, ccn_2d_rad,
+                            sfc_sub.surf_type[s_sfc] == SURF_OCEAN,
+                            q_dust_cell[:, s_pool_idx] if q_dust_cell is not None else None,
+                            s_pool_idx, n_sub, cfg.re_liq_um,
+                        )
+                        if use_2m_re
+                        else cfg.re_liq_um
+                    )
                     qr_s, s1d_s, s1f_s, s2d_s, s2f_s, lwd_s, olr_s, asr_s = (
                         _compute_four_band_radiation_chunked(
                             pres_c=pres_s, pres_w=pres_w_s, temp_c=temp_s, temp_w=temp_w_s,
@@ -2808,7 +2891,7 @@ def step_aoba_model(
                             t_sfc=t_rad_in[s_sfc], albedo_vis=alb_vd[s_sfc], albedo_nir=alb_nd[s_sfc],
                             mu0=mu0_sub[s_sfc], s_toa=s_toa_sub[s_sfc], co2_ppmv=co2_rad_now, emiss_sfc=emiss_in[s_sfc],
                             albedo_vis_dif=alb_vf[s_sfc], albedo_nir_dif=alb_nf[s_sfc], col_chunk=cfg.rad_col_chunk,
-                            re_liq_um=cfg.re_liq_um, re_ice_um=re_i_s_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                            re_liq_um=re_l_s_stu, re_ice_um=re_i_s_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
                             q_dust_c=qd_s, o3_vmr_c=o3_s, o3_lw_coupling=cfg.o3_lw_coupling,
                             rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_s,
                             allow_cuda_graph=allow_rad_cg,
@@ -2990,6 +3073,13 @@ def step_aoba_model(
                                 rho_c, qc_c, qi_c, nc_c_sl, ni_c_sl,
                                 re_liq_fallback=cfg.re_liq_um, re_ice_fallback=cfg.re_ice_um,
                             )
+                        elif use_2m_re:
+                            re_lc = _estimate_student_re_liq(
+                                rho_c, qc_c, ccn_3d_rad, ccn_2d_rad,
+                                sfc_sub.surf_type[s0:s1] == SURF_OCEAN, qd_c_sl,
+                                slice(c0, c1), n_sub, cfg.re_liq_um,
+                            )
+                            re_ic = cfg.re_ice_um
                         else:
                             re_lc, re_ic = cfg.re_liq_um, cfg.re_ice_um
                         qs_c_sl = _get_tile_snow_for_rad(
@@ -3050,8 +3140,18 @@ def step_aoba_model(
                         )
                     else:
                         o3_s = None
+                    re_ls_stu = (
+                        _estimate_student_re_liq(
+                            rho_s, qc_s, ccn_3d_rad, ccn_2d_rad,
+                            sfc_sub.surf_type[s_sfc] == SURF_OCEAN,
+                            q_dust_cell[:, s_ridx] if q_dust_cell is not None else None,
+                            s_ridx, n_sub, cfg.re_liq_um,
+                        )
+                        if use_2m_re
+                        else cfg.re_liq_um
+                    )
                     qc_eff_s, qi_eff_s = _scale_cloud_for_rad_distill(
-                        qc_s, qi_s, cfg.re_liq_um, cfg.re_ice_um
+                        qc_s, qi_s, re_ls_stu, cfg.re_ice_um
                     )
                     x_rs, cp_rs, s_inc_rs = extract_rad_distill_features(
                         pres_s, temp_s, dz_s, rho_s, qv_s, qc_eff_s, qi_eff_s,
