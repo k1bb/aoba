@@ -442,8 +442,8 @@ tau_wood_yr = 40.0
 tau_soil_base_yr = 35.0
 soil_q10 = 2.0
 soil_frozen_suppress = 0.05
-fire_ignit_eff = 0.12
-fire_max_rate_yr = 1.5
+fire_ignit_eff = 0.03
+fire_max_rate_yr = 0.45
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]

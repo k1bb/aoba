@@ -806,7 +806,7 @@ f_{\mathrm{neut}}\,\frac{Q_{\mathrm{pair}}}{Q_-}, & \text{雲内放電 (IC) か�
 \end{aligned} \tag{5.22}
 $$
 
-放電路が対地高度 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下に達するか地表鉛直電場が $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、対地雷割合 $f_{\mathrm{CG}}$ は下層（$z \le z_{\mathrm{cg,max}}$）と全層における正規化静電場エネルギーの比から連続的に決まる。サブコラム全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和された双極子電荷量（$Q_{\mathrm{flash}} = 5\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003）から診断し、診断型と同一の Schumann & Huntrieser (2007) 質量保存型 $\mathrm{LNO}_x$ 窒素沈着フラックスへ接続する：
+放電路が対地高度 $z_{\mathrm{cg,max}} = 6.5\ \mathrm{km}$ 以下に達するか地表鉛直電場が $|E_z(z_0)| \ge 0.08\,E_{\mathrm{crit}}(z_0)$ を満たす場合、対地雷割合 $f_{\mathrm{CG}}$ は下層（$z \le z_{\mathrm{cg,max}}$）と全層における正規化静電場エネルギーの比から連続的に決まる。サブコラム全発雷頻度密度 $\mathcal{F}_{\mathrm{tot}}$ は中和された双極子電荷量（$Q_{\mathrm{flash}} = 10\ \mathrm{C\ flash^{-1}}$; Rakov & Uman, 2003; Mansell et al., 2005）から診断し、診断型と同一の Schumann & Huntrieser (2007) 質量保存型 $\mathrm{LNO}_x$ 窒素沈着フラックスへ接続する：
 
 $$
 \begin{aligned}
@@ -1473,7 +1473,7 @@ I_B &= 18000\,F_c\,\frac{R_f}{60}\ [\mathrm{kW\ m^{-1}}], \qquad \mathrm{SH} = 0
 \end{aligned} \tag{7.45}
 $$
 
-CRM 対地落雷（親セル平均 50/50 ブレンドに 7 日間の総観乾燥雷 EMA `FIRE_CG_EMA_DAYS = 7.0` と自然着火効率 `0.12` を組み合わせた乾燥雷着火）から Neumaier/Kahan 補償付き離散 MAML パッチ累積ハザード `fire_accum`（未燃焼時は `1.0` 上限）および 2D 隣接乾燥パッチ延焼を判定し、燃焼パッチの $\mathrm{LAI}$・$h_c$ を直接低下させて森林–サバンナ双安定モザイクを創発させるとともに、燃焼炭素・BC/OC 煙および燃焼窒素（$85\%$ 揮散、$15\%$ 灰分として $N_{\min}$ 還元）を厳密保存計算する。
+CRM 対地落雷（親セル平均 50/50 ブレンドに 7 日間の総観乾燥雷 EMA `FIRE_CG_EMA_DAYS = 7.0`・自然着火効率 `0.03`・最大燃焼率上限 $0.45\ \mathrm{yr^{-1}}$ を組み合わせた乾燥雷着火）から Neumaier/Kahan 補償付き離散 MAML パッチ累積ハザード `fire_accum`（未燃焼時は `1.0` 上限）および 2D 隣接乾燥パッチ延焼を判定し、燃焼パッチの $\mathrm{LAI}$・$h_c$ を直接低下させて森林–サバンナ双安定モザイクを創発させるとともに、燃焼炭素・BC/OC 煙および燃焼窒素（$85\%$ 揮散、$15\%$ 灰分として $N_{\min}$ 還元）を厳密保存計算する。
 
 人為的土地利用・土地被覆変化（`enable_lulcc = true`, `src/aoba/lulcc_forcing.py`）有効時には、地形平坦度重みで投影した LUH2/LUH3 地域境界から各セルの農地率 $f_{\mathrm{crop}}$、牧草地率 $f_{\mathrm{past}}$、灌漑農地率 $f_{\mathrm{irrig}} \le f_{\mathrm{crop}}$、および合成窒素肥料投入量 $N_{\mathrm{fert}}$ を与える。農地・牧草地の拡大分 $f_{\mathrm{clear}}$ および残余木質上限 $C_{\mathrm{cap}}$ 超過分から木部炭素 $C_{\mathrm{wood}}$ を伐採除去し、即時大気放出（$f_{\mathrm{imm}} = 0.35$）・木材製品プール（$f_{\mathrm{prod}} = 0.45$, 減衰時定数 $\tau_{\mathrm{wp}} = 15\ \mathrm{yr}$）・粗大リター（$f_{\mathrm{lit}} = 0.20$）へ厳密分配するとともに、年率 $r_{\mathrm{harv}} = 0.65\ \mathrm{yr}^{-1}$ で作物収穫炭素を除去し、化学肥料および人為的反応性窒素沈着 $D_{N,\mathrm{anthro}}$（`enable_anthro_ndep = true`）を $N_{\min}$ へ供給する：
 

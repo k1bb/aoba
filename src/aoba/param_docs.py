@@ -1130,8 +1130,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "tau_soil_base_yr": {"ja": "基準温度 25 °C・地表面付近での土壌有機炭素分解時定数 τ_soil [yr]（35.0 年）。", "en": "Baseline surface soil organic carbon turnover timescale τ_soil [yr] (35.0) at 25 °C."},
     "soil_q10": {"ja": "土壌微生物従属栄養呼吸 R_h の温度感度係数 Q₁₀ [-]（2.0）。高いほど温暖化で土壌炭素放出が増加。", "en": "Temperature sensitivity factor Q₁₀ [-] (2.0) for soil heterotrophic respiration R_h."},
     "soil_frozen_suppress": {"ja": "完全凍結永久凍土層における有機物分解抑制倍率 [-]（0.05）。高緯度凍土炭素蓄積を制御。", "en": "Decomposition rate multiplier [-] (0.05) in fully frozen permafrost soil layers."},
-    "fire_ignit_eff": {"ja": "SPITFIRE 対地落雷 (CG) あたりの乾燥燃料自然着火効率 [-]（0.12）。", "en": "Natural dry-fuel ignition efficiency [-] (0.12) per cloud-to-ground lightning flash in SPITFIRE."},
-    "fire_max_rate_yr": {"ja": "1セル・パッチあたりの年間最大許容燃焼率上限 [yr⁻¹]（1.0）。", "en": "Maximum allowed annual fractional burned-area cap [yr⁻¹] (1.0) per tile."},
+    "fire_ignit_eff": {"ja": "SPITFIRE 対地落雷 (CG) あたりの乾燥燃料自然着火効率 [-]（0.03）。", "en": "Natural dry-fuel ignition efficiency [-] (0.03) per cloud-to-ground lightning flash in SPITFIRE."},
+    "fire_max_rate_yr": {"ja": "1セル・パッチあたりの年間最大許容燃焼率上限 [yr⁻¹]（0.45）。", "en": "Maximum allowed annual fractional burned-area cap [yr⁻¹] (0.45) per tile."},
 
     # =========================================================================
     # [ocean_bgc] (9)
