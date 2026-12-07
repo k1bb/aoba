@@ -227,3 +227,96 @@ def test_six_class_scale_aware_accretion_enhancement_parity() -> None:
         for idx_f in (0, 1, 2, 3, 5, 6):
             tol = 1.0e-4 if idx_f == 0 else 5.0e-6  # theta_m ~ 288 K has 1 float32 ULP = 3.05e-5 K
             assert float((out_mp_gpu[idx_f].cpu() - out_mp_cpu[idx_f]).abs().max().item()) < tol
+
+
+def test_six_class_flux_evap_conservation_activation_and_student_re() -> None:
+    """Verify flux-aware in-sedimentation evaporation, enthalpy/mass conservation, n_c activation, and student r_e."""
+    import os
+    from aoba import constants as C
+    from aoba.coupled_model import _estimate_student_re_liq
+    from aoba.microphysics_6class import step_microphysics_six_class_2m
+    from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed_val
+
+    nz, nc, ny, nx = 8, 1, 1, 2
+    rho = torch.linspace(1.15, 0.65, nz).view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous()
+    dz = torch.full((nz, nc), 500.0)
+    t_prof = torch.linspace(296.0, 268.0, nz).view(nz, 1, 1, 1).expand(nz, nc, ny, nx).contiguous()
+    qv = torch.zeros_like(rho)
+    thm = torch.empty_like(rho)
+    for _ in range(5):
+        pres = rho * C.R_D * t_prof * (1.0 + C.RV_OVER_RD * qv)
+        ex = (pres / C.P_REF) ** (C.R_D / C.CP_D)
+        qsat = qsat_mixed_val(t_prof, pres)
+        # Col 0: dry sub-cloud below aloft rain/snow; Col 1: supersaturated cloud-condensation col at k=0..5
+        qv[:, :, :, 0] = 0.40 * qsat[:, :, :, 0]
+        qv[:, :, :, 1] = 1.05 * qsat[:, :, :, 1]
+        thm.copy_((t_prof / ex) * (1.0 + C.RV_OVER_RD * qv))
+
+    z = torch.zeros_like(rho)
+    qr = torch.zeros_like(rho)
+    qs = torch.zeros_like(rho)
+    # Place rain and snow aloft at k=6..7 falling through completely dry k=0..5 at dt=720 s
+    qr[6:, :, :, 0] = 2.0e-3
+    qs[6:, :, :, 0] = 1.5e-3
+    nr = torch.where(qr > 0.0, torch.full_like(qr, 2.0e4), z)
+    ns = torch.where(qs > 0.0, torch.full_like(qs, 1.0e4), z)
+    is_o = torch.tensor([[[1.0, 0.0]]])  # Col 0 ocean, Col 1 land
+
+    out = step_microphysics_six_class_2m(
+        rho, thm, qv, z, z, qr, qs, z, z, z, nr, ns, z, dz, 720.0,
+        is_ocean_sub=is_o, dx_m=4000.0,
+    )
+    th_1, qv_1, qc_1, qi_1, qr_1, qs_1, qg_1, nc_1, ni_1, nr_1, ns_1, ng_1, pr_r, pr_s = out
+
+    # 1. Exact column water mass conservation
+    m_k = rho * dz.view(nz, nc, 1, 1)
+    qtot_0 = (m_k * (qv + qr + qs)).sum(dim=0)
+    qtot_1 = (m_k * (qv_1 + qc_1 + qi_1 + qr_1 + qs_1 + qg_1)).sum(dim=0) + 720.0 * (pr_r + pr_s)
+    rel_mass_err = float(((qtot_1 - qtot_0).abs() / qtot_0).max().item())
+    assert rel_mass_err < 1.0e-5, f"6-class flux-evap water conservation error {rel_mass_err}"
+
+    # 2. Exact moist enthalpy conservation at step Exner function (H = cp_d*T + Lv0*qv - Lf0*(qi+qs+qg))
+    _, ex_0, t_0 = diagnose_pressure_temperature(rho, thm, qv)
+    t_1 = ex_0 * th_1 / (1.0 + C.RV_OVER_RD * qv_1)
+    h_0 = (m_k * (C.CP_D * t_0 + C.L_V0 * qv - C.L_F0 * qs)).sum(dim=0)
+    h_1 = (m_k * (C.CP_D * t_1 + C.L_V0 * qv_1 - C.L_F0 * (qi_1 + qs_1 + qg_1))).sum(dim=0) - 720.0 * C.L_F0 * pr_s
+    rel_h_err = float(((h_1 - h_0).abs() / h_0.abs()).max().item())
+    assert rel_h_err < 1.0e-5, f"6-class flux-evap enthalpy conservation error {rel_h_err}"
+
+    # 3. Aloft rain/snow must significantly moisten and cool dry sub-cloud levels k=0..5 at dt=720s
+    dqv_sub = float((qv_1[:6, :, :, 0] - qv[:6, :, :, 0]).mean().item())
+    dt_sub = float((t_1[:6, :, :, 0] - t_0[:6, :, :, 0]).mean().item())
+    assert dqv_sub > 2.0e-4, f"Expected substantial sub-cloud flux evaporation, got dqv={dqv_sub}"
+    assert dt_sub < -0.5, f"Expected evaporative cooling in dry sub-cloud layer, got dT={dt_sub}"
+
+    # 4. Post-condensation droplet activation in supersaturated Col 1 (qc: 0 -> >1e-4 must activate n_c)
+    assert float(qc_1[2, 0, 0, 1].item()) > 1.0e-4
+    assert float(nc_1[2, 0, 0, 1].item()) > 1.0e7, f"Post-condensation n_c missing: {nc_1[2, 0, 0, 1].item()}"
+
+    # 5. CPU vs GPU (MPS/CUDA) parity on dry sub-cloud flux evap + condensation activation
+    dev_g = (
+        torch.device("mps")
+        if (torch.backends.mps.is_available() and os.environ.get("AOBA_ALLOW_MPS_TESTS") == "1")
+        else (torch.device("cuda") if torch.cuda.is_available() else None)
+    )
+    if dev_g is not None:
+        out_g = step_microphysics_six_class_2m(
+            rho.to(dev_g), thm.to(dev_g), qv.to(dev_g), z.to(dev_g), z.to(dev_g),
+            qr.to(dev_g), qs.to(dev_g), z.to(dev_g), z.to(dev_g), z.to(dev_g),
+            nr.to(dev_g), ns.to(dev_g), z.to(dev_g), dz.to(dev_g), 720.0,
+            is_ocean_sub=is_o.to(dev_g), dx_m=4000.0,
+        )
+        for idx_f, (a, b) in enumerate(zip(out, out_g)):
+            scale = max(float(a.abs().max().item()), 1.0e-12)
+            rel_d = float((a - b.cpu()).abs().max().item()) / scale
+            assert rel_d < 1.0e-4, f"CPU vs {dev_g.type} parity mismatch on output[{idx_f}]: rel={rel_d}"
+
+    # 6. OSSP student r_e helper responds physically to marine vs continental CCN
+    qc_stu = torch.full((nz, 2), 2.0e-4)
+    rho_stu = torch.ones((nz, 2))
+    ccn_2d = torch.tensor([4.5e7, 4.0e8])  # 45/cm3 ocean vs 400/cm3 land
+    re_stu = _estimate_student_re_liq(
+        rho_stu, qc_stu, None, ccn_2d, torch.tensor([True, False]), None, slice(0, 2), 1, 10.5
+    )
+    assert float(re_stu[:, 0].mean().item()) > 11.0
+    assert float(re_stu[:, 1].mean().item()) < 6.5
