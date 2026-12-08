@@ -759,6 +759,9 @@ def step_land_carbon_and_fire(
 
     # 3b. Stocker CN-Model Optimal Leaf N Demand, Soil Solute-Transport N Uptake & FUN/Houlton BNF
     c_bnf_spent = torch.zeros_like(pos_in)
+    in_l_pos = f_leaf * pos_in
+    in_r_pos = f_root * pos_in
+    in_w_pos = f_wood * pos_in
     if enable_nitrogen:
         assert lc.n_leaf is not None and lc.n_root is not None and lc.n_wood is not None
         assert lc.n_lit_fast is not None and lc.n_lit_slow is not None
@@ -849,11 +852,20 @@ def step_land_carbon_and_fire(
         pos_in = torch.clamp(pos_in - c_bnf_spent, min=0.0)
         ra_eff = ra_eff + c_bnf_spent * inv_dt
 
-        # Enforce maximum physiological tissue C:N stoichiometry via overflow respiration
-        stoich_min_r = f_leaf / CN_LEAF_MAX + f_root / (1.5 * CN_ROOT_TARGET) + f_wood / (1.5 * CN_WOOD_TARGET)
-        c_max_stoich = n_supply_tot / torch.clamp(stoich_min_r, min=1.0e-8)
-        r_excess = torch.clamp(pos_in - c_max_stoich, min=0.0)
-        pos_in = torch.clamp(pos_in - r_excess, min=0.0)
+        # Enforce maximum physiological tissue C:N stoichiometry against per-organ post-uptake live N pools
+        in_l_pos = f_leaf * pos_in
+        in_r_pos = f_root * pos_in
+        in_w_pos = f_wood * pos_in
+        c_cap_l = torch.clamp(torch.clamp(lc.n_leaf + n_in_leaf, min=0.0) * CN_LEAF_MAX - lc.c_leaf, min=0.0)
+        c_cap_r = torch.clamp(torch.clamp(lc.n_root + n_in_root, min=0.0) * (1.5 * CN_ROOT_TARGET) - lc.c_root, min=0.0)
+        c_cap_w = torch.clamp(torch.clamp(lc.n_wood + n_in_wood, min=0.0) * (1.5 * CN_WOOD_TARGET) - lc.c_wood, min=0.0)
+        ex_l = torch.clamp(in_l_pos - c_cap_l, min=0.0)
+        ex_r = torch.clamp(in_r_pos - c_cap_r, min=0.0)
+        ex_w = torch.clamp(in_w_pos - c_cap_w, min=0.0)
+        r_excess = ex_l + ex_r + ex_w
+        in_l_pos = in_l_pos - ex_l
+        in_r_pos = in_r_pos - ex_r
+        in_w_pos = in_w_pos - ex_w
         ra_eff = ra_eff + r_excess * inv_dt
 
         neg_pos = neg_capped > 0.0
@@ -866,9 +878,9 @@ def step_land_carbon_and_fire(
         n_minz_tot = n_minz_l + n_minz_r + n_minz_w
 
     npp_eff = gpp - ra_eff
-    in_leaf = f_leaf * pos_in - neg_capped * (lc.c_leaf / live_tot)
-    in_wood = f_wood * pos_in - neg_capped * (lc.c_wood / live_tot)
-    in_root = f_root * pos_in - neg_capped * (lc.c_root / live_tot)
+    in_leaf = in_l_pos - neg_capped * (lc.c_leaf / live_tot)
+    in_wood = in_w_pos - neg_capped * (lc.c_wood / live_tot)
+    in_root = in_r_pos - neg_capped * (lc.c_root / live_tot)
 
     # Apply carbon growth & turnover with Neumaier/Kahan summation
     c_leaf_m, leaf_comp = _kahan_add(lc.c_leaf, in_leaf, lc.c_leaf_comp)

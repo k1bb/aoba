@@ -8868,6 +8868,7 @@ kernel void land_carbon_cn_fire_prep_tile(
     float n_in_l = 0.0f, n_in_r = 0.0f, n_in_w = 0.0f;
     float n_minz_l = 0.0f, n_minz_r = 0.0f, n_minz_w = 0.0f, n_minz_tot = 0.0f;
     float u_soil = 0.0f, bnf_sym = 0.0f, bnf_asym = 0.0f;
+    float in_l_pos = f_leaf * pos_in, in_r_pos = f_root * pos_in, in_w_pos = f_wood * pos_in;
     if (enable_n) {
         float nl = n_1d_io[i];
         float nr = n_1d_io[M + i];
@@ -8927,11 +8928,20 @@ kernel void land_carbon_cn_fire_prep_tile(
         pos_in = max(pos_in - c_bnf_spent, 0.0f);
         ra_eff += c_bnf_spent * inv_dt;
 
-        // Enforce maximum physiological tissue C:N stoichiometry via overflow respiration
-        float stoich_min_r = f_leaf * (1.0f / 65.0f) + f_root * (1.0f / 67.5f) + f_wood * (1.0f / 375.0f);
-        float c_max_stoich = n_sup / max(stoich_min_r, 1.0e-8f);
-        float r_excess = max(pos_in - c_max_stoich, 0.0f);
-        pos_in = max(pos_in - r_excess, 0.0f);
+        // Enforce maximum physiological tissue C:N stoichiometry against per-organ post-uptake live N pools
+        in_l_pos = f_leaf * pos_in;
+        in_r_pos = f_root * pos_in;
+        in_w_pos = f_wood * pos_in;
+        float c_cap_l = max(max(nl + n_in_l, 0.0f) * 65.0f - c_leaf, 0.0f);
+        float c_cap_r = max(max(nr + n_in_r, 0.0f) * 67.5f - c_root, 0.0f);
+        float c_cap_w = max(max(nw + n_in_w, 0.0f) * 375.0f - c_wood, 0.0f);
+        float ex_l = max(in_l_pos - c_cap_l, 0.0f);
+        float ex_r = max(in_r_pos - c_cap_r, 0.0f);
+        float ex_w = max(in_w_pos - c_cap_w, 0.0f);
+        float r_excess = ex_l + ex_r + ex_w;
+        in_l_pos -= ex_l;
+        in_r_pos -= ex_r;
+        in_w_pos -= ex_w;
         ra_eff += r_excess * inv_dt;
 
         if (neg_cap > 0.0f) {
@@ -8946,9 +8956,9 @@ kernel void land_carbon_cn_fire_prep_tile(
     }
 
     // Carbon growth + turnover (Neumaier/Kahan)
-    float in_l = f_leaf * pos_in - neg_cap * (c_leaf / live_tot);
-    float in_w = f_wood * pos_in - neg_cap * (c_wood / live_tot);
-    float in_r = f_root * pos_in - neg_cap * (c_root / live_tot);
+    float in_l = in_l_pos - neg_cap * (c_leaf / live_tot);
+    float in_w = in_w_pos - neg_cap * (c_wood / live_tot);
+    float in_r = in_r_pos - neg_cap * (c_root / live_tot);
     { float d=in_l+cl_cmp; float t=c_leaf+d; cl_cmp=(fabs(c_leaf)>=fabs(d))?((c_leaf-t)+d):((d-t)+c_leaf); c_leaf=t; }
     { float d=in_r+cr_cmp; float t=c_root+d; cr_cmp=(fabs(c_root)>=fabs(d))?((c_root-t)+d):((d-t)+c_root); c_root=t; }
     { float d=in_w+cw_cmp; float t=c_wood+d; cw_cmp=(fabs(c_wood)>=fabs(d))?((c_wood-t)+d):((d-t)+c_wood); c_wood=t; }
