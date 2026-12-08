@@ -438,9 +438,10 @@ def test_ossp_lightning_host_moment_matching(dev: torch.device) -> None:
         q_g=qg_t.expand(nz, n_t, ny_full, nx_full).contiguous(),
     )
 
+    torch.manual_seed(0)
     ld = init_lightning_self_distill_state(device=dev)
     ex_st = None
-    for _ in range(30):
+    for _ in range(60):
         diag, ex_st = step_ossp_distilled_lightning(
             lightning_scheme="explicit_bulk",
             explicit_state=ex_st,

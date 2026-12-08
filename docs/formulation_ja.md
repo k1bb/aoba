@@ -434,7 +434,7 @@ A_{\mathrm{wv}}(y) &= \frac{2.9\,y}{(1 + 141.5\,y)^{0.635} + 5.925\,y}
 \end{aligned} \tag{4.10}
 $$
 
-雲の短波光学特性は Slingo (1989) の液雲および Ebert & Curry (1992) の氷雲パラメータに、水平サブグリッド雲不均一性を表す Cahalan et al. (1994) の低減係数 $\chi_{\mathrm{SW}}$（既定 `cloud_sw_inhomog = 0.59`）を乗じて計算する（$W$ は雲水路 $\mathrm{LWP}$ または雲氷路 $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$、$r_e$ は有効半径 $[\mu\mathrm{m}]$）：
+雲の短波光学特性は Slingo (1989) の液雲および Ebert & Curry (1992) の氷雲パラメータに、水平サブグリッド雲不均一性を表す Cahalan et al. (1994) の低減係数 $\chi_{\mathrm{SW}}$（既定 `cloud_sw_inhomog = 0.62`）を乗じて計算する（$W$ は雲水路 $\mathrm{LWP}$ または雲氷路 $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$、$r_e$ は有効半径 $[\mu\mathrm{m}]$）：
 
 $$
 \begin{aligned}
@@ -683,11 +683,11 @@ k_{\mathrm{frz}} &= 0.015\,\exp\!\big(0.25(268.15 - T)\big)
 \end{aligned} \tag{5.13}
 $$
 
-さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.8\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）および WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.020\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）を適用したのち、$T > 273.15\ \mathrm{K}$ の融解層における雪・霰・雲氷の融解を含め、空気密度補正 $f_\rho$ および結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と中緯度高温氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）付きの種別終端落下速度 $(v_i, v_r, v_s, v_g)$ によりトップダウン陰的上風沈降を実行する：
+さらに海洋上の不均質氷晶核抑制（ダスト・BC 強化項以前の基底 $1 - 0.80 f_{\mathrm{ocn}}$; DeMott et al., 2016）に低温巻雲の均質凍結 $N_{i,\mathrm{hom}} = 2.5\times 10^5\,\phi_w\,\sigma((235.15 - T)/3.0)\ [\mathrm{m^{-3}}]$（Kärcher & Lohmann, 2002）を統合し、雲氷凝集（閾値 $q_{i,\mathrm{th}} = 1.4\times 10^{-5}\ \mathrm{kg\ kg^{-1}}$ 超過時の $q_i\to q_s$、基準速度定数 $\beta = 3.0\times 10^{-3}\ \mathrm{s^{-1}}$）および WBF 氷晶蒸気沈着（$k_{\mathrm{WBF}} = 0.020\,q_i^{1/3}(q_v/q_{\mathrm{sat},i} - 1)$）を適用したのち、$T > 273.15\ \mathrm{K}$ の融解層における雪・霰・雲氷の融解を含め、代表落下速度定数 $V_{TI} = 1.15\ \mathrm{m\ s^{-1}}$、空気密度補正 $f_\rho$、および結晶習性の温度依存補正 $f_{\mathrm{habit}}(T)$（上層寒冷アンビル小結晶の低落下速度化と中緯度高温凝集氷晶の迅速降下を分離; Heymsfield & Iaquinta, 2000; Hong et al., 2004）付きの種別終端落下速度 $(v_i, v_r, v_s, v_g)$ によりトップダウン陰的上風沈降を実行する：
 
 $$
 \begin{aligned}
-f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad f_{\mathrm{habit}}(T) = 0.25 + 0.75\,\sigma\!\left(\frac{T - 243.15}{7.0}\right), \\
+f_\rho &= \sqrt{\operatorname{clamp}\!\left(\frac{1.2}{\rho_d},\ 0.5,\ 6.0\right)}, \qquad f_{\mathrm{habit}}(T) = 0.40 + 0.60\,\sigma\!\left(\frac{T - 243.15}{7.0}\right), \\
 v_i &= f_{\mathrm{habit}}(T)\,\frac{V_{TI}}{0.22}\,\operatorname{clamp}\!\left(0.08 + 0.24\left(\frac{q_i}{10^{-4}}\right)^{0.25},\ 0.06,\ 0.45\right), \\
 v_r &= 6.5\,(10^3\rho_d q_r)^{0.14} f_\rho, \qquad v_s = 1.1\,(10^3\rho_d q_s)^{0.10} f_\rho, \qquad v_g = 4.2\,(10^3\rho_d q_g)^{0.18} f_\rho
 \end{aligned} \tag{5.14}
@@ -697,14 +697,15 @@ $$
 q_{x,k}^* = \frac{m_k q_{x,k}^{\mathrm{in}} + \Delta t\,F_{x,k+1}^{\mathrm{in}}}{m_k + \Delta t\,\rho_{d,k} v_{x,k}}, \qquad F_{x,k}^* = \rho_{d,k} v_{x,k} q_{x,k}^*, \qquad x\in\{i, r, s, g\} \tag{5.15}
 $$
 
-同一のトップダウン鉛直掃引内の各層 $k$ において、層内残留質量と上層流入沈降フラックスの合算供給量 $q_{x,\mathrm{avail}} = q_{x,k}^{\mathrm{in}} + (\Delta t / m_k) F_{x,k+1}^{\mathrm{in}}$ に対し、$q_{x,k}^*$ で評価した Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化による液水飽和 $q_{\mathrm{sat,w}}$ 基準の雨滴蒸発および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華（雪 $0.65$, 霰 $0.45$）を湿球熱力学上限 $\Delta q_{\mathrm{wb},x}$ 内で作用させ、生存率 $f_{\mathrm{keep},x} = 1 - \Delta q_{\mathrm{ev},x}/q_{x,\mathrm{avail}}$ を層内濃度および下層への放出質量・個数フラックス双方へ同率適用することで気柱総水分 $m_k q_{x,k}^{n+1} + \Delta t\,F_{x,k} + m_k\Delta q_{\mathrm{ev},x}$ と湿潤エンタルピーを厳密保存する：
+同一のトップダウン鉛直掃引内の各層 $k$ において、層内残留質量と上層流入沈降フラックスの合算供給量 $q_{x,\mathrm{avail}} = q_{x,k}^{\mathrm{in}} + (\Delta t / m_k) F_{x,k+1}^{\mathrm{in}}$ に対し、$q_{x,k}^*$ で評価した Klemp & Wilhelmson (1978, Eq. 2.14a) の通風・拡散定式化による液水飽和 $q_{\mathrm{sat,w}}$ 基準の雨滴蒸発および氷飽和 $q_{\mathrm{sat,i}}$ 基準の雪・霰昇華（雪 $0.65$, 霰 $0.45$）を湿球熱力学上限 $\Delta q_{\mathrm{wb},x}$ 内で作用させ、生存率 $f_{\mathrm{keep},x} = 1 - \Delta q_{\mathrm{ev},x}/q_{x,\mathrm{avail}}$ を層内濃度および下層への放出質量・個数フラックス双方へ同率適用することで気柱総水分 $m_k q_{x,k}^{n+1} + \Delta t\,F_{x,k} + m_k\Delta q_{\mathrm{ev},x}$ と湿潤エンタルピーを厳密保存する。また凝結後活性化における目標雲粒・氷晶数濃度 $(n_{c,\mathrm{tgt}}, n_{i,\mathrm{tgt}})$ への緩和は、時間刻み非依存な厳密指数因子 $\alpha_{\mathrm{num}} = 1 - e^{-\Delta t / 1040\ \mathrm{s}}$ で更新する：
 
 $$
 \begin{aligned}
 c_{\mathrm{vent},x} &= 1.6 + 124.9\,(\rho_d q_{x,k}^*)^{0.2046}, \qquad D_{\mathrm{KW},p} = 5.4\times 10^5 + \frac{2.55\times 10^8}{p\,q_{\mathrm{sat},p}}, \\
 E_x &= \frac{\alpha_x\,(1 - q_v/q_{\mathrm{sat},p})\,c_{\mathrm{vent},x}\,(\rho_d q_{x,k}^*)^{0.525}}{\rho_d D_{\mathrm{KW},p}}, \qquad \alpha_r = 1,\ \alpha_s = 0.65,\ \alpha_g = 0.45, \\
 \Delta q_{\mathrm{ev},x} &= \min\!\left(\big(1 - e^{-(E_x / q_{x,\mathrm{avail}})\Delta t}\big) q_{x,\mathrm{avail}},\ \frac{\max(q_{\mathrm{sat},p} - q_v,\, 0)}{1 + \frac{L_p^2 q_{\mathrm{sat},p}}{c_{pd} R_v T^2}}\right), \\
-\big(q_{x,k}^{n+1},\, F_{x,k}\big) &= \left(1 - \frac{\Delta q_{\mathrm{ev},x}}{q_{x,\mathrm{avail}}}\right)\big(q_{x,k}^*,\, F_{x,k}^*\big), \qquad n_c^{\mathrm{post}} = n_c + \frac{\max(q_c^{n+1} - q_c^{\mathrm{pre}},\,0)}{\max(q_c^{n+1},\, 10^{-12})}\max(n_{c,\mathrm{tgt}} - n_c,\, 0)
+\big(q_{x,k}^{n+1},\, F_{x,k}\big) &= \left(1 - \frac{\Delta q_{\mathrm{ev},x}}{q_{x,\mathrm{avail}}}\right)\big(q_{x,k}^*,\, F_{x,k}^*\big), \qquad \alpha_{\mathrm{num}} = -\operatorname{expm1}\!\left(-\frac{\Delta t}{1040}\right), \\
+n_y^{\mathrm{post}} &= n_y + \alpha_{\mathrm{num}}\frac{\max(q_y^{n+1} - q_y^{\mathrm{pre}},\,0)}{\max(q_y^{n+1},\, 10^{-12})}\max(n_{y,\mathrm{tgt}} - n_y,\, 0), \qquad y \in \{c, i\}
 \end{aligned} \tag{5.15a}
 $$
 
@@ -928,7 +929,7 @@ L &= \big(L_S^{-1} + L_T^{-1} + L_B^{-1}\big)^{-1}
 \end{aligned} \tag{6.7}
 $$
 
-浮力振動数 $N^2$ は、不飽和層では凝結物荷重を含む仮温位係数、雲層（$r_{\mathrm{grid}} = \mathbb{I}(q_c + q_i > 10^{-6})$）では飽和水蒸気調節係数 $(a_{\mathrm{cond}}, b_{\mathrm{cond}}, c_{\mathrm{cond}})$ を含む $\beta_\theta, \beta_q$ により評価し、Level-2 平衡強度 $q_2^2$ との比 $\alpha_c$ から Level-2.5 安定度関数 $(S_M, S_H)$ および渦拡散係数 $(K_M, K_H)$（$[0, 500]\ \mathrm{m^2\ s^{-1}}$ に有界化）を求める：
+浮力振動数 $N^2$ は、不飽和層では凝結物荷重を含む仮温位係数、雲層（`do_sat_adj = true` 時は $r_{\mathrm{grid}} = \mathbb{I}(q_c + q_i > 10^{-6})$ として飽和水蒸気調節係数 $(a_{\mathrm{cond}}, b_{\mathrm{cond}}, c_{\mathrm{cond}})$ を用い、SP・OSSP 下の `do_sat_adj = false` では $r_{\mathrm{grid}} = 0$ の非凝結純保存混合を $\theta$ に対して実行）を含む $\beta_\theta, \beta_q$ により評価し、Level-2 平衡強度 $q_2^2$ との比 $\alpha_c$ から Level-2.5 安定度関数 $(S_M, S_H)$ および渦拡散係数 $(K_M, K_H)$（$[0, 500]\ \mathrm{m^2\ s^{-1}}$ に有界化）を求める：
 
 $$
 \begin{aligned}
@@ -1317,11 +1318,11 @@ d_{\mathrm{frac}} &= \operatorname{clamp}\!\big(180\sqrt{C_{\mathrm{BC}}} + 3.5\
 \end{aligned} \tag{7.33}
 $$
 
-**CLM5 樹冠遮断・樹冠積雪・乾燥表層 (DSL) 土壌蒸発抵抗・3 源 $3\times 3$ Newton エネルギー収支**：液相樹冠遮断率 $f_{\mathrm{int}}$（$\alpha_{\mathrm{liq}} = 0.25$; Lawrence et al., 2020, Eq. 7.4）、最大貯水量 $W_{c,\max}$、上限付き湿潤葉面積割合 $f_{\mathrm{wet}} \le 0.05$（Lawrence et al., 2007, Eq. 5; CLM4.5 Eq. 7.3）、ゼロ面変位 $d_0$ 上方の参照高度 $z_{\mathrm{ref}} = z_1$（CLM5 Eq. 5.1）、および裸地土壌蒸発における Kelvin 間隙相対湿度 $h_{\mathrm{soil}}$ と乾燥表層 (DSL) 土壌蒸発抵抗 $r_{\mathrm{soil}}$（Swenson & Lawrence, 2014; CLM5 Eqs. 5.72–5.81; 最大乾燥表層厚 $d_{\mathrm{sl}} = 0.015\,\operatorname{clamp}(\dots, 0, 1)\ \mathrm{m} \le 15\ \mathrm{mm}$、屈曲度 $\tau_{\mathrm{soil}}$、水蒸気拡散係数 $D_{\mathrm{vap}}(T)$）は次式で与えられる：
+**CLM5 樹冠遮断・樹冠積雪・乾燥表層 (DSL) 土壌蒸発抵抗・3 源 $3\times 3$ Newton エネルギー収支**：液相樹冠遮断率 $f_{\mathrm{int}}$（$\alpha_{\mathrm{liq}} = 0.45$; Lawrence et al., 2020, Eq. 7.4）、最大貯水量 $W_{c,\max}$、上限付き湿潤葉面積割合 $f_{\mathrm{wet}} \le 0.25$（Lawrence et al., 2007, Eq. 5; CLM4.5 Eq. 7.3）、ゼロ面変位 $d_0$ 上方の参照高度 $z_{\mathrm{ref}} = z_1$（CLM5 Eq. 5.1）、および裸地土壌蒸発における Kelvin 間隙相対湿度 $h_{\mathrm{soil}}$ と乾燥表層 (DSL) 土壌蒸発抵抗 $r_{\mathrm{soil}}$（Swenson & Lawrence, 2014; CLM5 Eqs. 5.72–5.81; 最大乾燥表層厚 $d_{\mathrm{sl}} = 0.015\,\operatorname{clamp}(\dots, 0, 1)\ \mathrm{m} \le 15\ \mathrm{mm}$、屈曲度 $\tau_{\mathrm{soil}}$、水蒸気拡散係数 $D_{\mathrm{vap}}(T)$）は次式で与えられる：
 
 $$
 \begin{aligned}
-f_{\mathrm{int}} &= 0.25\,\tanh(L_{\mathrm{exp}}), \qquad W_{c,\max} = 0.10\,L_{\mathrm{exp}}, \qquad f_{\mathrm{wet}} = \operatorname{clamp}\!\left[\left(\frac{W_c}{W_{c,\max}}\right)^{2/3},\ 0,\ 0.05\right], \\
+f_{\mathrm{int}} &= 0.45\,\tanh(L_{\mathrm{exp}}), \qquad W_{c,\max} = 0.10\,L_{\mathrm{exp}}, \qquad f_{\mathrm{wet}} = \operatorname{clamp}\!\left[\left(\frac{W_c}{W_{c,\max}}\right)^{2/3},\ 0,\ 0.25\right], \\
 h_{\mathrm{soil}} &= \exp\!\left(\frac{\psi_0 g}{R_v T_{s,0}}\right), \qquad r_{\mathrm{soil}} = \frac{d_{\mathrm{sl}}}{D_{\mathrm{vap}}(T_{s,0})\,\tau_{\mathrm{soil}}}
 \end{aligned} \tag{7.34}
 $$
@@ -1439,11 +1440,12 @@ k_{\mathrm{diff}} &= 45.0\,f_{\mathrm{moist}}\,f_{\mathrm{freeze}}\,\frac{C_r}{C
 \end{aligned} \tag{7.43}
 $$
 
-不足需要には Houlton et al. (2008) および Fisher et al. (2010, FUN Eq. 6) の土壌温度依存共生 BNF 炭素コスト $\mathrm{cost}_{\mathrm{BNF}}(T_{s,0})$（$25.15^\circ\mathrm{C}$ で最小 $\sim 6.3\ \mathrm{kg\ C / kg\ N}$、$0^\circ\mathrm{C}$ で $\sim 187\ \mathrm{kg\ C / kg\ N}$）で最大 NPP の $2.2\%$ を投資し（消費炭素は $R_{a,\mathrm{eff}}$ に加算して厳密保存）、瞬間窒素充足度 $\phi_N^{\mathrm{inst}}$ を算出する：
+不足需要には土壌利用可能無機態窒素による半飽和抑制（$K_{\mathrm{BNF}} = 0.005\ \mathrm{kg\ N\ m^{-2}}$）のもとで正 NPP の最大 $1.2\%$ を投資し、Houlton et al. (2008) および Fisher et al. (2010, FUN Eq. 6) の土壌温度依存共生 BNF 炭素コスト $\mathrm{cost}_{\mathrm{BNF}}(T_{s,0})$（基準定数 $10.0$、$25.15^\circ\mathrm{C}$ で最小 $\sim 12.6\ \mathrm{kg\ C / kg\ N}$、$0^\circ\mathrm{C}$ で $\sim 375\ \mathrm{kg\ C / kg\ N}$；消費炭素は $R_{a,\mathrm{eff}}$ に加算して厳密保存）を用いて瞬間窒素充足度 $\phi_N^{\mathrm{inst}}$ を算出する：
 
 $$
 \begin{aligned}
-\mathrm{cost}_{\mathrm{BNF}}(T_C) &= 5.0\,\exp\!\left(-\left[-3.62 + 0.27\,T_C\left(1 - \frac{T_C}{50.30}\right)\right]\right), \\
+\mathrm{cost}_{\mathrm{BNF}}(T_C) &= 10.0\,\exp\!\left(-\left[-3.62 + 0.27\,T_C\left(1 - \frac{T_C}{50.30}\right)\right]\right), \\
+C_{\mathrm{BNF,cap}} &= \frac{0.012\,\max(\mathrm{NPP}_{\mathrm{in}}, 0)}{1 + N_{\min,\mathrm{avail}} / 0.005}, \qquad \mathrm{BNF}_{\mathrm{sym}} = \min\!\big(D_{N,\mathrm{rem}},\ C_{\mathrm{BNF,cap}} / \mathrm{cost}_{\mathrm{BNF}}(T_C)\big), \\
 \phi_N^{\mathrm{inst}} &= \operatorname{clamp}\!\left(\frac{N_{\mathrm{retrans}} + u_{\mathrm{soil}} + \mathrm{BNF}_{\mathrm{sym}}}{D_{N,\mathrm{gross}}},\ 0.15,\ 1.0\right)
 \end{aligned} \tag{7.44}
 $$
@@ -1772,7 +1774,7 @@ $$
 
 `enable_crm_self_distill = true` および `enable_rad_self_distill = true` のとき、AOBA はオンライン代理超パラメタリゼーション（OSSP）を有効化し、空間層化ローテーションと高エピステミック不確実性（OOD）選択によって抽出した教師親セル（`1 / crm_distill_stride`）のみで本物の 2D/3D CRM と厳密 ICA / 3D-TICA 放射伝達を実行し、残りのセルを GPU リング・リザーバ再生バッファ付き 2 ヘッド残差 MLP（`CRMSelfDistillNet` と `RadSelfDistillNet`）でオンライン推論する。教師セル選定は雲の有無（晴天マスク）で CRM を停止する仕組みではなく、晴天セルも空間層化ローテーションに含まれて乾燥境界層サーマルおよび雲発生過程をカバーし（`enable_crm_self_distill = false` の標準 SP では全セルで CRM を実行）、OOD 不確実性枠が対流活発域へ追加の CRM 計算を自動集中させる。事前学習済み重みを持たないため、惑星気候・古気候・急激な放射強制変化にも実行中に自律適応する。
 
-すべての代理推論カラムには演算子分割ベースラインと **構造保存クロージャ v15**（`CRM_DISTILL_CLOSURE_VERSION = 15`）を適用する。まず硬い 1 次元鉛直境界層拡散および地表面フラックス注入 $(\mathrm{SHF}, E, \tau_x, \tau_y)$ を全親格子列に対して融合 MYNN レベル 2.5 三重対角ソルバ（第 6 節）の純保存混合モード（`do_sat_adj = false`：親格子 FCT 移流で $q_n, q_p, q_c, q_i$ を同時輸送し $q_v + q_c + q_i = q_n$ を厳密同期したうえで、格子平均飽和調節を行わずにサブグリッド雲水・雲氷 $q_c, q_i$ を保存拡散）で解析的に進める。自己回帰的な凝結物フィードバックと教師・学生間の共変量シフトを排除するため、代理ネットワークの入力には保存湿潤熱力学プロファイル $(T_{li}, \theta_l, q_n, q_n / q_{\mathrm{sat}}(T_{li}))$・大規模強制・教師学生共通の地表面タイル不均一性不変量のみを用いる。融合 GPU カーネル（`crm_distill_closure_col`, `rad_distill_closure_col`）では、気圧テーパ付き対流包絡関数 $s_{\mathrm{conv}}(\Pi)$ が対流圏全域（$p \ge 210\ \mathrm{hPa}$, $\Pi \ge 0.64$）で $1$ をとり $90\ \mathrm{hPa}$ 圏界面コールドポイント（$\Pi \le 0.50$）以高で滑らかに $0$ へ減衰する。学生代理クロージャ内部では、地形追従型境界層ゲート $g_{\mathrm{pbl}}(\Pi) = \operatorname{clamp}(1 - (\Pi_0 - \Pi)/(0.08\,\Pi_0), 0, 1)$、カラム湿潤活動ゲート $g_{\mathrm{col}}$（$\max_k \mathrm{RH}_k > 0.55$）、および CAPE / 中立浮力高度（LNB）浮力ゲート $b_{k+1/2} = \operatorname{clamp}((\theta_{e,\max,k} - \theta_{es,k+1} + 1.0)/6.0, 0, 1)$（最下層 $b_{0,\mathrm{layer}} = 0$ で偽の接地霧を抑えつつ、上層に CAPE がある場合は $b_{\mathrm{eff},k+1/2} = \max(b_{k+1/2},\, g_{\mathrm{pbl},k}\max_j b_{j+1/2})$ で雲底境界層からの上昇流ルートを開放）によって湿潤対流の鉛直質量フラックス $M_{k+1/2}$ を境界層供給と整合する湿潤・条件付き不安定カラムへ限定し、乾燥自由対流圏や中層単独の吸い上げを防ぐ（全学生セルで 1 次元 MYNN 境界層混合・顕熱輸送 $H_{k+1/2}$・飽和調節を継続実行）。界面上の鉛直再配分は非局所エントレインメント・プルーム（$\varepsilon = 4.8\times 10^{-4}\ \mathrm{m}^{-1}$）と連続条件上界 $M_{k+1/2} \le (1 + \alpha_{\mathrm{ent},k})M_{k-1/2} + g_{\mathrm{pbl},k}M_{\max}$ に従う上昇流 $(q_u, \theta_u)$・補償下降流フラックス $(F_{q,k+1/2}, H_{k+1/2})$ によって構造的に厳密保存し、CFL 正値上界 $M_{\max} = \min(0.25\,\Delta m_{\min}, \bar{\rho}\cdot 0.25\,\Delta t)$ により全層で厳密非負性を保証する。保存温度 $T_{li}^*$ からべき等 2 反復 Clausius–Clapeyron 飽和調節およびサブグリッド雲凝結（上空層状域 $\mathrm{RH} > 0.85$、最下層 $\mathrm{RH} > 0.88$、浮力対流域 $\mathrm{RH} > 0.70$）により総凝結物 $q_{\mathrm{cond}}$ を定めたのち、液相基底排水率（$\lambda_{\mathrm{base},\mathrm{liq}} = 0.020$, $q_{\mathrm{crit},\mathrm{liq}} = 5.5\times 10^{-4}$）、3 乗型 Sundqvist/Morrison 暖雨自動変換（$\lambda_{\mathrm{auto},\mathrm{liq}} = 1.2(1 - e^{-(q_{\mathrm{in}}/q_{\mathrm{crit}})^3})$）、2 乗型氷相凝集・重力落下（$\lambda_{\mathrm{base},\mathrm{ice}} = 0.35$）、無抑制の混相氷相分率 $f_{\mathrm{ice}} = \operatorname{clamp}((273.15 - T_{\mathrm{eq}})/12.0, 0, 1)\,\sigma(r_{4,k})$（$T_{\mathrm{eq}} \le T_{00,\mathrm{ice}}$ では $1.0$）、ニューラル変調係数 $\alpha_{\mathrm{nn}}$、および晴天重み付きの上層から下層への降雪昇華・雲底降水蒸発 $\Delta q_{\mathrm{evap},k}$（係数 $5.0\times 10^{-6}(1 - f_{\mathrm{cld},k})$、Sundqvist, 1988; Klemp & Wilhelmson, 1978）を適用して厳密質量保存で地上降水 $P_{\mathrm{tot}}$ へ変換する：
+すべての代理推論カラムには演算子分割ベースラインと **構造保存クロージャ v17**（`CRM_DISTILL_CLOSURE_VERSION = 17`）を適用し、ローテーション交代する教師 CRM は水蒸気場 `q_v` のみをホスト移流へ再結合して 6 種雲凝結水・降水粒子を無損失で保持する。まず硬い 1 次元鉛直境界層拡散および地表面フラックス注入 $(\mathrm{SHF}, E, \tau_x, \tau_y)$ を全親格子列に対して融合 MYNN レベル 2.5 三重対角ソルバ（第 6 節）の純保存混合モード（`do_sat_adj = false`：親格子 FCT 移流で $q_n, q_p, q_c, q_i$ を同時輸送し $q_v + q_c + q_i = q_n$ を厳密同期したうえで、格子平均飽和調節を行わずにサブグリッド雲水・雲氷 $q_c, q_i$ を保存拡散）で解析的に進める。自己回帰的な凝結物フィードバックと教師・学生間の共変量シフトを排除するため、代理ネットワークの入力には保存湿潤熱力学プロファイル $(T_{li}, \theta_l, q_n, q_n / q_{\mathrm{sat}}(T_{li}))$・大規模強制・教師学生共通の地表面タイル不均一性不変量のみを用いる。融合 GPU カーネル（`crm_distill_closure_col`, `rad_distill_closure_col`）では、気圧テーパ付き対流包絡関数 $s_{\mathrm{conv}}(\Pi)$ が対流圏全域（$p \ge 210\ \mathrm{hPa}$, $\Pi \ge 0.64$）で $1$ をとり $90\ \mathrm{hPa}$ 圏界面コールドポイント（$\Pi \le 0.50$）以高で滑らかに $0$ へ減衰する。学生代理クロージャ内部では、地形追従型境界層ゲート $g_{\mathrm{pbl}}(\Pi) = \operatorname{clamp}(1 - (\Pi_0 - \Pi)/(0.08\,\Pi_0), 0, 1)$、カラム湿潤活動ゲート $g_{\mathrm{col}}$（$\max_k \mathrm{RH}_k > 0.55$）、および CAPE / 中立浮力高度（LNB）浮力ゲート $b_{k+1/2} = \operatorname{clamp}((\theta_{e,\max,k} - \theta_{es,k+1} + 1.0)/6.0, 0, 1)$（最下層 $b_{0,\mathrm{layer}} = 0$ で偽の接地霧を抑えつつ、上層に CAPE がある場合は $b_{\mathrm{eff},k+1/2} = \max(b_{k+1/2},\, g_{\mathrm{pbl},k}\max_j b_{j+1/2})$ で雲底境界層からの上昇流ルートを開放）によって湿潤対流の鉛直質量フラックス $M_{k+1/2}$ を境界層供給と整合する湿潤・条件付き不安定カラムへ限定し、乾燥自由対流圏や中層単独の吸い上げを防ぐ（全学生セルで 1 次元 MYNN 境界層混合・顕熱輸送 $H_{k+1/2}$・飽和調節を継続実行）。界面上の鉛直再配分は非局所エントレインメント・プルーム（$\varepsilon = 4.8\times 10^{-4}\ \mathrm{m}^{-1}$）と連続条件上界 $M_{k+1/2} \le (1 + \alpha_{\mathrm{ent},k})M_{k-1/2} + g_{\mathrm{pbl},k}M_{\max}$ に従う上昇流 $(q_u, \theta_u)$・補償下降流フラックス $(F_{q,k+1/2}, H_{k+1/2})$ によって構造的に厳密保存し、CFL 正値上界 $M_{\max} = \min(0.25\,\Delta m_{\min}, \bar{\rho}\cdot 0.25\,\Delta t)$ により全層で厳密非負性を保証する。保存温度 $T_{li}^*$ からべき等 2 反復 Clausius–Clapeyron 飽和調節および氷雲保持（$\tau_{\mathrm{mix,ice}} = 1600\ \mathrm{s}$）・サブグリッド雲凝結（上空層状域 $\mathrm{RH} > 0.85$、最下層 $\mathrm{RH} > 0.88$）により総凝結物 $q_{\mathrm{cond}}$ を定めたのち、液相自動変換（$\lambda_{\mathrm{base},\mathrm{liq}} = 0.005$, $q_{\mathrm{crit},\mathrm{liq}} = 3.8\times 10^{-4}$, $\lambda_{\mathrm{auto},\mathrm{liq}} = 1.4(1 - e^{-(q_{\mathrm{in}}/q_{\mathrm{crit}})^3})$）および氷相凝集（$\lambda_{\mathrm{base},\mathrm{ice}} = 0.025$, $q_{\mathrm{crit},\mathrm{ice}} = 1.8\times 10^{-4}$, $\lambda_{\mathrm{auto},\mathrm{ice}} = 0.45(1 - e^{-(q_{\mathrm{in}}/q_{\mathrm{crit}})^2})$）、無抑制の混相氷相分率 $f_{\mathrm{ice}} = \operatorname{clamp}((273.15 - T_{\mathrm{eq}})/12.0, 0, 1)\,\sigma(r_{4,k})$（$T_{\mathrm{eq}} \le T_{00,\mathrm{ice}}$ では $1.0$）、ニューラル変調係数 $\alpha_{\mathrm{nn}}$、および飽和遮蔽重み付きの上層から下層への降雪昇華・雲底降水蒸発 $\Delta q_{\mathrm{evap},k}$（係数 $2.1\times 10^{-6}(1 - f_{\mathrm{cld,evap},k})$、ここで放射雲量ヘッドは自動変換から勾配分離し $f_{\mathrm{cld,evap}} = f_{\mathrm{cld,pred}}\,\operatorname{clamp}[(q_v/q_{\mathrm{sat}} - 0.85)/0.15, 0, 1]$ により高湿度雲層内のみ蒸発遮蔽; Sundqvist, 1988; Klemp & Wilhelmson, 1978）を適用して厳密質量保存で地上降水 $P_{\mathrm{tot}}$ へ変換する：
 
 $$
 \begin{aligned}
@@ -1790,7 +1792,7 @@ $$
 
 $$
 \begin{aligned}
-\Delta q_{\mathrm{evap},k} &= \mathbf{1}_{s_{\mathrm{conv},k}>0}\min\!\left(\frac{P_{\mathrm{down},k}}{\Delta m_k},\ \frac{q_{\mathrm{sat},k} - q_{v,k}^{\mathrm{cld}}}{2\,\gamma_{\mathrm{eq},k}},\ 5.0\times 10^{-6}(1 - f_{\mathrm{cld},k})\!\left(\omega_{\mathrm{eq},k} + \frac{1 - \omega_{\mathrm{eq},k}}{2}\right)\!\left(\frac{q_{\mathrm{sat},k} - q_{v,k}^{\mathrm{cld}}}{q_{\mathrm{sat},k}}\right)\sqrt{\frac{P_{\mathrm{down},k}}{\Delta t}}\,\Delta t\right), \\
+\Delta q_{\mathrm{evap},k} &= \mathbf{1}_{s_{\mathrm{conv},k}>0}\min\!\left(\frac{P_{\mathrm{down},k}}{\Delta m_k},\ \frac{q_{\mathrm{sat},k} - q_{v,k}^{\mathrm{cld}}}{2\,\gamma_{\mathrm{eq},k}},\ 2.1\times 10^{-6}(1 - f_{\mathrm{cld,evap},k})\!\left(\omega_{\mathrm{eq},k} + \frac{1 - \omega_{\mathrm{eq},k}}{2}\right)\!\left(\frac{q_{\mathrm{sat},k} - q_{v,k}^{\mathrm{cld}}}{q_{\mathrm{sat},k}}\right)\sqrt{\frac{P_{\mathrm{down},k}}{\Delta t}}\,\Delta t\right), \\
 q_{\mathrm{ice,out},k} &= f_{\mathrm{ice},k}\,q_{\mathrm{out},k} - (1 - \omega_{\mathrm{eq},k})\,\Delta q_{\mathrm{evap},k}, \\
 \Delta T_{\mathrm{lat},k} &= \frac{L_{v0}\big((q_{\mathrm{cond},k} - \Delta q_{\mathrm{evap},k}) - (q_{c,k}^0 + q_{i,k}^0)\big) + L_{f0}\big((q_{i,k}^{n+1} - q_{i,k}^0) + q_{\mathrm{ice,out},k}\big)}{c_{pd}}, \\
 \Delta H_{\mathrm{net}} &= L_{f0}\!\left(P_{\mathrm{snow}}\Delta t - \sum_k \Delta m_k q_{\mathrm{ice,out},k}\right), \qquad w_{\mathrm{melt},k} = s_{\mathrm{conv},k}\max\!\left(0,\ 1 - \frac{|T_{\mathrm{eq},k} - 275.5|}{4.5}\right), \\
@@ -1805,7 +1807,7 @@ $$
 M_{B,\mathrm{slow}}^{n+1} = M_{B,\mathrm{slow}}^n + \alpha_{3\mathrm{h}}\big(\max(B_{\mathrm{sfc}}, 0) - M_{B,\mathrm{slow}}^n\big) \tag{8.15b}
 $$
 
-学生セルの最下層サブグリッド偏差 $(\theta_{m,0}', q_{v,0}')$ および冷気プール突風 $(u_0', v_0')$ は、前ステップ偏差へ累積させることなく、周期 2D `SubgridSpatialHead` が予測する状態偏差からセル平均周りに厳密ゼロ平均保存で直接再構成する（`crm_student_tile_update_col`）。オンライン学習では、境界層重視の真気温・鉛直気温減率・1 ステップ変化量（$\Delta q_n, \Delta T$）・飽和比正規化水分（$\Delta q_n / q_{\mathrm{sat}}$）の Smooth-$L_1$ 損失に、選択的 2D 重み減衰付き連続 AdamW（`ndim >= 2` 行列重みに $1.0\times 10^{-2}$、バイアスおよび LayerNorm に $0.0$; Lyle et al., 2023; Dohare et al., 2024）と 3 段階適応学習率（$1.0\times \to 0.5\times \to 0.2\times \mathrm{base\_lr}$）を組み合わせ、数十年規模の気候ドリフト下でも可塑性を失わずにオンライン適応し続ける：
+学生セルのサブグリッド凝結物 $(q_c, q_i, q_p)$ および境界層偏差 $(\theta_{m,0}', q_{v,0}', u_0', v_0')$ は、前ステップ偏差へ累積させることなく、2 層ランダム–最大重なり（境界層 $k < N_z / 4$ と鉛直整合な自由対流圏 $k \ge N_z / 4$ を独立位相回転）および周期 2D `SubgridSpatialHead` の予測偏差からセル平均周りに厳密ゼロ平均・平均質量保存で直接再構成する（`crm_student_tile_update_col`）。オンライン学習では、境界層重視の真気温・鉛直気温減率・1 ステップ変化量（$\Delta q_n, \Delta T$）・飽和比正規化水分（$\Delta q_n / q_{\mathrm{sat}}$）の Smooth-$L_1$ 損失に、選択的 2D 重み減衰付き連続 AdamW（`ndim >= 2` 行列重みに $1.0\times 10^{-2}$、バイアスおよび LayerNorm に $0.0$; Lyle et al., 2023; Dohare et al., 2024）と 3 段階適応学習率（$1.0\times \to 0.5\times \to 0.2\times \mathrm{base\_lr}$）を組み合わせ、数十年規模の気候ドリフト下でも可塑性を失わずにオンライン適応し続ける：
 
 $$
 \sum_{k=0}^{N_z-1} c_{p,\mathrm{moist},k}\,\Delta m_k\,Q_{\mathrm{rad},k} = (\mathrm{ASR} - \mathrm{OLR}) - (F_{\mathrm{SW,sfc}}^{\mathrm{net}} + F_{\mathrm{LW,sfc}}^{\mathrm{net}}) \tag{8.16}
@@ -1882,6 +1884,19 @@ $$
 
 ここで $G_{\mathrm{ow}}^0 = \mathrm{SW}_{\mathrm{abs,ow}} + \mathrm{LW}_\downarrow - \mathrm{LW}_{\uparrow,\mathrm{ow}}^0 - H_{\mathrm{ow}}^0 - L_{v0} E_{\mathrm{ow}}^0 - L_{f0} P_{\mathrm{snow}}$ は現時刻の正味下向き開水面フラックス、$\partial q_{\mathrm{sat}}/\partial T = q_{\mathrm{sat}}(T_{\mathrm{ml}})\,4302.645 / (T_{\mathrm{ml}} - 29.65)^2$ は Bolton (1980, Eq. 10) の飽和比湿勾配である。混合層水温 $T_{\mathrm{ml}}$ は $\Delta T_{\mathrm{ml}}$ の Neumaier/Kahan 補償加算で更新し、$T_{\mathrm{ml}} < T_{f,\mathrm{ocn}}$ の過冷却エネルギーを厳密に海氷生成へ変換しつつ、海氷底面融解フラックスを海氷被覆応力遮蔽付き McPhee (1992) の海洋–海氷乱流熱輸送則 $E_{\mathrm{basal}}$（$C_{H,oi} = 0.0012$, $u_{*,o} = \max((1 - 0.65 f_i)\,u_{*,a}\sqrt{\rho_s/\rho_{\mathrm{sw}}},\ 0.003\ \mathrm{m\ s^{-1}})$）で物理的に律速する。
 
+また $G_{\mathrm{ow}}^0$ を評価する際、界面フラックス $H_{\mathrm{ow}}^0, E_{\mathrm{ow}}^0, \mathrm{LW}_{\mathrm{emit,ow}}^0$ には Fairall et al. (1996, Eqs. 11–17) および Zeng & Beljaars (2005, Eqs. 3–6) に基づく海表面分子熱境界層（クールスキン）の温度低下量 $\Delta T_{\mathrm{cool}} = T_{\mathrm{ml}} - T_{\mathrm{ow,skin}}$ を組み込む：
+
+$$
+\begin{aligned}
+Q_{\mathrm{ns}} &= \varepsilon_o(\sigma T_{\mathrm{ml}}^4 - \mathrm{LW}_\downarrow) + H_{\mathrm{ow,bulk}} + L_{v0} E_{\mathrm{ow,bulk}} + L_{f0} P_{\mathrm{snow}}, \qquad u_{*,w} = u_{*,a}\sqrt{\frac{\rho_s}{\rho_{\mathrm{sw}}}}, \\
+\delta_{\mathrm{cs}} &= \lambda_s\nu_w\left(u_{*,w}^4 + \frac{16 g \alpha_w \nu_w^3 \max(Q_{\mathrm{ns}}, 0)}{\rho_{\mathrm{sw}} c_{p,\mathrm{sw}} \kappa_w^2}\right)^{-1/4}, \\
+f_{c,\mathrm{sw}}(\delta_{\mathrm{cs}}) &= \operatorname{clamp}\!\left(0.065 + 11\,\delta_{\mathrm{cs}} - \frac{6.6\times 10^{-5}}{\max(\delta_{\mathrm{cs}}, 10^{-5})}\left(1 - e^{-\delta_{\mathrm{cs}}/8\times 10^{-4}}\right),\ 0.02,\ 0.20\right), \\
+\Delta T_{\mathrm{cool}} &= \min\!\left(\operatorname{clamp}\!\left(\frac{\max(Q_{\mathrm{ns}} - f_{c,\mathrm{sw}}\mathrm{SW}_{\mathrm{abs,ow}},\ 0)\,\delta_{\mathrm{cs}}}{\kappa_w},\ 0,\ 0.60\right),\ \max(T_{\mathrm{ml}} - T_{f,\mathrm{ocn}},\ 0)\right)
+\end{aligned} \tag{9.1c}
+$$
+
+ここで $\nu_w = 1.0\times 10^{-6}\ \mathrm{m^2\ s^{-1}}$ は海水の動粘性係数、$\kappa_w = 0.60\ \mathrm{W\ m^{-1}\ K^{-1}}$ は熱伝導率、$\lambda_s = 6$ は Saunders 定数、$\alpha_w(T_{\mathrm{ml}}) = \max(1.67\times 10^{-4} + 1.0\times 10^{-5}(T_{\mathrm{ml}} - 283.15), 2\times 10^{-5})\ \mathrm{K^{-1}}$ は熱膨張率、$\delta_{\mathrm{cs}}$ は分子境界層厚、$f_{c,\mathrm{sw}}$ は $\delta_{\mathrm{cs}}$ 内の短波吸収割合であり、$H_{\mathrm{ow}}^0 = H_{\mathrm{ow,bulk}} - \rho_s c_p g_{a,h}\Delta T_{\mathrm{cool}}$、$E_{\mathrm{ow}}^0 = E_{\mathrm{ow,bulk}} - \rho_s g_{a,q}(\partial q_{\mathrm{sat}}/\partial T)\Delta T_{\mathrm{cool}}$、$\mathrm{LW}_{\mathrm{emit,ow}}^0 = \max(\varepsilon_o\sigma T_{\mathrm{ml}}^4 - 4\varepsilon_o\sigma T_{\mathrm{ml}}^3\Delta T_{\mathrm{cool}}, 0)$ とシフトすることで大気–海洋間のエンタルピー保存を厳密維持する。
+
 ### 9.3 選択肢 1：`ocean_mode = "ekman_sw"`（1.5 層エクマン＋浅水波海洋、`src/aoba/ocean_ekman.py`）
 
 Codron (2012, Eqs. 1–10) に従い、沿岸フラックスゼロ条件のもとでエッジ上の正則化エクマン質量輸送（摩擦時定数 $\tau_{\mathrm{Ek}} = 2$ 日, $r_E = \tau_{\mathrm{Ek}}^{-1}$）、還元重力 $g' = 0.03\ \mathrm{m\ s^{-2}}$ の 1.5 層浅水躍層厚 $H_{\mathrm{sw}} \in [h_1+20, 800]\ \mathrm{m}$（WS-RK3 サブサイクル、スケール適応 Munk 粘性 $A_h$、緩和 $\tau_{\mathrm{sw}} = 180$ 日）、およびエクマン成分の二重計上を防ぐ地衡流速分離 $u_{g,e}$ を解く：
@@ -1911,6 +1926,19 @@ $$
 \left.\frac{\partial\rho}{\partial z}\right|_{\mathrm{local},\,k+1/2} = \frac{\rho'(T_{k+1}, S_{k+1}, z_{k+1/2}) - \rho'(T_k, S_k, z_{k+1/2})}{\Delta z_{k+1/2}}, \qquad \Delta b_k = \frac{g}{\rho_w}\Big[\rho'(T_k, S_k, z_0) - \rho'(T_0, S_0, z_0)\Big] \tag{9.3b}
 $$
 
+地理ルックアップ地図に依らず標準地球実験を初期化する際には、緯度 $\phi$ と表層からの名目深さ $z_{\mathrm{rel}} = z_k - z_0$ の解析関数として海面水温 $T_{\mathrm{ocn,raw}}(\phi)$、亜熱帯通気躍層と中層水の 2 スケール鉛直水温減衰 $D(z_{\mathrm{rel}}, \phi)$、および基準深度 $z_{\mathrm{ref}} = 2000\ \mathrm{m}$ に基づくゼロ平均 Boussinesq 比容平衡自由表面高度 $\eta_{\mathrm{init}}$ を与える：
+
+$$
+\begin{aligned}
+T_{\mathrm{ocn,raw}}(\phi) &= 301.85 - 23.5\sin^2\phi - \frac{18.5\sin^4\phi}{0.23 + \sin^2\phi}, \\
+d_1(\phi) &= 185 + 420\sin^2\phi\cos^2\phi, \qquad d_2(\phi) = 300 + 850\cos^2\phi, \\
+D(z_{\mathrm{rel}}, \phi) &= 0.75\exp\!\left[-\left(\frac{z_{\mathrm{rel}}}{d_1(\phi)}\right)^{1.35}\right] + 0.25\exp\!\left(-\frac{z_{\mathrm{rel}}}{d_2(\phi)}\right), \\
+\eta_{\mathrm{raw}} &= -\frac{1}{\rho_w}\int_0^{z_{\mathrm{ref}}} \rho'\big(T_{\mathrm{prof}}(z), S_{\mathrm{prof}}(z), z\big)\,dz, \qquad \eta_{\mathrm{init}} = \eta_{\mathrm{raw}} - \overline{\eta}_{\mathrm{raw,ocn}}
+\end{aligned} \tag{9.3c}
+$$
+
+ここで $T_{\mathrm{prof}}(z) = \max(T_{\mathrm{abyss}} + (T_{\mathrm{ml}} - T_{\mathrm{abyss}})D(z_{\mathrm{rel}}, \phi), T_{f,\mathrm{ocn}})$（$T_{\mathrm{abyss}} = 274.5\ \mathrm{K}$）は赤道 $f = 0$ 上の偽水温躍層膨隆を抑え、$\eta_{\mathrm{init}}$ は上部 $2000\ \mathrm{m}$ の傾圧気圧傾度力を相殺して初期深層重力スランプ波の発生を防ぐ。
+
 2. **表層仮想塩分フラックスおよび Jerlov Type I 短波透過**：蒸発 $E$・降水 $P$・河川流出 $R$・海氷成長に伴うブライン排出（海氷塩分 $S_{\mathrm{ice}} = 4\ \mathrm{psu}$）による仮想塩分フラックス $\Delta S_0$、および Paulson & Simpson (1977) の 2 指数短波透過関数 $I(z)$（全柱熱量を厳密保存しつつ亜表層へ再配分）は次式で与えられる：
 
 $$
@@ -1932,7 +1960,7 @@ K_{v,\mathrm{tot}}(z) &= K_{v,\mathrm{bg}}(z) + \min\!\left(\frac{0.0667\,E_{\ma
 \end{aligned} \tag{9.5}
 $$
 
-4. **3D 傾圧 WS-RK3 運動量＋順圧自由表面分離解法（Ringler et al., 2010, 2013; Griffies & Hallberg, 2000; Shchepetkin & McWilliams, 2005）**：表層海上風応力（非 EVP 結合時は海氷減衰率 $1 - 0.85 f_i$ を適用）は、高鉛直解像度表層（$h_0 = 2\text{–}5\ \mathrm{m}$）での赤道表層応力過剰集中を防ぐため上部 $20\ \mathrm{m}$ 厚重み $w_{\tau,k} = \Delta z_{\mathrm{ov},k} / \min(H_e, 20\ \mathrm{m})$ で保存配分する。3D 傾圧運動量方程式をベクトル不変形式で定式化し、エネルギー保存 TRiSK 渦度フラックス $-(\zeta + f)\hat{\mathbf{k}}\times\mathbf{u}_o$、Voronoi 運動エネルギー Bernoulli 勾配 $-\nabla K$、湿潤マスク対称 4 階重調和超粘性 $-\nu_4\nabla^4\mathbf{u}_o$ と弱い残留 2 階 Munk 粘性 $A_h\nabla^2\mathbf{u}_o$（$\delta_{M4} = 0.65\,\Delta c_{\min}$、$\delta_{M2} = 0.25\,\Delta c_{\min}$、任意の格子解像度で陽的安定性を保証する CFL 上限付き）、半陰的レイリー＋海底二次摩擦（$C_{d,\mathrm{bot}} = 2.5\times 10^{-3}$）付き 3 段 WS-RK3 と陰的鉛直粘性 Thomas ソルバで進める。続いて鉛直平均傾向 $F_{\mathrm{baro}}$ で強制される 2D 順圧自由表面モード $(u_{\mathrm{bt}}, \eta)$ を最大 192 サブサイクル（融合 Metal/CUDA カーネル）で積分する。サブサイクル内では定常地衡流を一切減衰させずにボックスカー共鳴のみを除去する高速変動減衰（アンカー流速偏差 $u_{\mathrm{bt}} - u_{\mathrm{bt}}^{\mathrm{bar}}$ にのみ作用）を適用し、時間平均順圧流速 $\bar{u}_{\mathrm{bt}}$ で 3D 流速の順圧成分を置換する：
+4. **3D 傾圧 WS-RK3 運動量＋順圧自由表面分離解法（Ringler et al., 2010, 2013; Griffies & Hallberg, 2000; Shchepetkin & McWilliams, 2005）**：表層海上風応力（非 EVP 結合時は海氷減衰率 $1 - 0.85 f_i$ を適用）は、高鉛直解像度表層（$h_0 = 2\text{–}5\ \mathrm{m}$）での赤道表層応力過剰集中を防ぐため上部 $20\ \mathrm{m}$ 厚重み $w_{\tau,k} = \Delta z_{\mathrm{ov},k} / \min(H_e, 20\ \mathrm{m})$ で保存配分する。3D 傾圧運動量方程式をベクトル不変形式で定式化し、エネルギー保存 TRiSK 渦度フラックス $-(\zeta + f)\hat{\mathbf{k}}\times\mathbf{u}_o$、Voronoi 運動エネルギー Bernoulli 勾配 $-\nabla K$、湿潤マスク対称 4 階重調和超粘性 $-\nu_4\nabla^4\mathbf{u}_o$ と弱い残留 2 階 Munk 粘性 $A_h\nabla^2\mathbf{u}_o$（$\delta_{M4} = 0.65\,\Delta c_{\min}$、$\delta_{M2} = 0.25\,\Delta c_{\min}$、任意の格子解像度で陽的安定性を保証する CFL 上限付き）、半陰的レイリー＋海底二次摩擦（$C_{d,\mathrm{bot}} = 2.5\times 10^{-3}$）付き 3 段 WS-RK3 と陰的鉛直粘性 Thomas ソルバで進める。続いて鉛直平均傾向 $F_{\mathrm{baro}}$ で強制される 2D 順圧自由表面モード $(u_{\mathrm{bt}}, \eta)$ を最大 192 サブサイクル（融合 Metal/CUDA カーネル）で積分する。サブサイクル内ではステップ前鉛直平均流速 $\bar{u}_{\mathrm{prev}}$ を基準とする高速変動減衰（$r_{\mathrm{pert}} = 1/\Delta t$、$-r_{\mathrm{pert}}(u_{\mathrm{bt}} - \bar{u}_{\mathrm{prev}})$）により定常地衡流を減衰させずに高周波重力波共鳴を抑制し、時間平均順圧流速 $\bar{u}_{\mathrm{bt}}$ で 3D 流速の順圧成分を置換する：
 
 $$
 \begin{aligned}
@@ -2056,17 +2084,17 @@ S_{\mathrm{Fe}} &= \frac{1.253\times 10^4\,F_{\mathrm{dust,dep}} + 1.07\times 10
 \end{aligned} \tag{9.12b}
 $$
 
-1. **FlexPFT 最適光順化・可変 N:C クオータ（Pahlow et al., 2013; Smith et al., 2016; Sasai et al., 2022, Eqs. 2–7）**：クロロフィル自己遮蔽（消散係数 $k_d = 0.04 + 0.03\,\mathrm{Chl}$）下の層平均 PAR $I_k$ と Arrhenius 温度関数 $F(T)$（$E_a = 48\ \mathrm{kJ\ mol^{-1}}$）に対し、最適葉緑体 $\mathrm{Chl:C}$ 比 $\hat{\theta}$ をオーバーフロー回避型 Lambert-$W_0(e^y)$ で、潜在硝酸吸収 $\hat{V}^N$・最適細胞 N:C クオータ $Q$・最適配分比 $f_V$・比成長率 $\mu_{\mathrm{fl}}$ およびクロロフィル濃度 $\mathrm{Chl}$ を解析的に求める：
+1. **FlexPFT 最適光順化・可変 N:C クオータ（Pahlow et al., 2013; Smith et al., 2016; Sasai et al., 2022, Eqs. 2–7）**：クロロフィル自己遮蔽（消散係数 $k_d = 0.04 + 0.03\,\mathrm{Chl}$）下の層平均 PAR $I_k$ と Arrhenius 温度関数 $F(T)$（$E_a = 48\ \mathrm{kJ\ mol^{-1}}$）に対し、最適葉緑体 $\mathrm{Chl:C}$ 比 $\hat{\theta}$ をオーバーフロー回避型 Lambert-$W_0(e^y)$ で求め、3 次元溶存鉄律速係数 $f_{\mathrm{Fe}} = \operatorname{clamp}(\mathrm{Fe}/(\mathrm{Fe} + 0.20), 0.15, 1.0)$ を乗じた比成長率 $\mu_{\mathrm{fl}}$、上限付き吸収炭素窒素比 $\mathrm{CN}_{\mathrm{up}} = \min(1/Q, 12.0)$、最適細胞 N:C クオータ $Q$・最適配分比 $f_V$・およびクロロフィル濃度 $\mathrm{Chl}$ を解析的に求める：
 
 $$
 \begin{aligned}
-\hat{\theta} &= \frac{1}{\zeta^{\mathrm{Chl}}} + \frac{V_0}{\alpha_I I}\Big[1 - W_0(e^y)\Big], \\
+\hat{\theta} &= \frac{1}{\zeta^{\mathrm{Chl}}} + \frac{V_0}{\alpha_I I}\Big[1 - W_0(e^y)\Big], \qquad f_{\mathrm{Fe}} = \operatorname{clamp}\!\left(\frac{\mathrm{Fe}}{\mathrm{Fe} + 0.20},\ 0.15,\ 1.0\right), \\
 Q &= Q_s\left(1 + \sqrt{1 + \frac{1}{Q_s(V_L/\hat{V}^N + \zeta^N)}}\right), \\
-\mu_{\mathrm{fl}} &= \frac{f_V\hat{V}^N}{Q}, \qquad \mathrm{Chl} = P\frac{\hat{\theta}}{Q}
+\mu_{\mathrm{fl}} &= \frac{f_V\hat{V}^N}{Q}\,f_{\mathrm{Fe}}, \qquad \mathrm{CN}_{\mathrm{up}} = \min\!\left(\frac{1}{Q},\ 12.0\right), \qquad \mathrm{Chl} = P\frac{\hat{\theta}}{Q}
 \end{aligned} \tag{9.13}
 $$
 
-Holling Type III 動物プランクトン摂食、1 次・2 次枯死、$\mathrm{CaCO}_3$ レイン比 $r_{\mathrm{CaCO_3}} = 0.07$（アルカリ度 $-2\ \mathrm{eq/mol\ CaCO}_3$）、指数デトリタス再無機化、および無条件安定陰的沈降（$w_s = 15\ \mathrm{m\ d^{-1}}$、海底到達分は底層で海底 $\mathrm{CaCO}_3$ 溶解 `benth_caco3 = r_CaCO3 * benth_c` を含めて即時再無機化し、`+benth_caco3` を $\mathrm{DIC}$ へ、`+2 * benth_caco3` を $\mathrm{Alk}$ へ還元して完全保存）を融合 GPU カーネルで積分する。また大気・河川由来の硝酸態窒素流入には $-\Delta\mathrm{NO}_3$ のアルカリ度化学量論を適用し、陸域従属栄養呼吸 $R_h$ から分離された河川炭素輸出 $F_{C,\mathrm{riv}}$（式 7.41）を海洋表層 $\mathrm{DIC}$ へ供給する。ケイ酸塩風化無効時（`balance_caco3_burial = true`）には、河川アルカリ度供給 $\Delta\mathrm{Alk}_{\mathrm{riv}}$ を輸出生産 `epc100` 重み付きの沿岸・遠洋 $\mathrm{CaCO}_3$ 埋没 $\Delta\mathrm{Alk}_{\mathrm{bur}}$ で空間相殺し（全球積分ゼロ）：
+Holling Type III 動物プランクトン摂食、沈降粒子デトリタス輸出（$f_{\mathrm{det}} = 0.40$）と表層微生物 DOM 即時再無機化ループ（$1 - f_{\mathrm{det}} = 0.60$ を直接 $\mathrm{NO}_3, \mathrm{DIC}$ へ還元; Aumont et al., 2015）に分配される 1 次・2 次枯死および非捕食排出、$\mathrm{CaCO}_3$ レイン比 $r_{\mathrm{CaCO_3}} = 0.07$（アルカリ度 $-2\ \mathrm{eq/mol\ CaCO}_3$）、指数デトリタス再無機化、および無条件安定陰的沈降（$w_s = 15\ \mathrm{m\ d^{-1}}$、海底到達分は底層で海底 $\mathrm{CaCO}_3$ 溶解 `benth_caco3 = r_CaCO3 * benth_c` を含めて即時再無機化し、`+benth_caco3` を $\mathrm{DIC}$ へ、`+2 * benth_caco3` を $\mathrm{Alk}$ へ還元して完全保存）を融合 GPU カーネルで積分する。また大気・河川由来の硝酸態窒素流入には $-\Delta\mathrm{NO}_3$ のアルカリ度化学量論を適用し、陸域従属栄養呼吸 $R_h$ から分離された河川炭素輸出 $F_{C,\mathrm{riv}}$（式 7.41）を海洋表層 $\mathrm{DIC}$ へ供給する。ケイ酸塩風化無効時（`balance_caco3_burial = true`）には、河川アルカリ度供給 $\Delta\mathrm{Alk}_{\mathrm{riv}}$ を輸出生産 `epc100` 重み付きの沿岸・遠洋 $\mathrm{CaCO}_3$ 埋没 $\Delta\mathrm{Alk}_{\mathrm{bur}}$ で空間相殺し（全球積分ゼロ）：
 
 $$
 \Delta\mathrm{Alk}_{\mathrm{net}} = \Delta\mathrm{Alk}_{\mathrm{riv}} - \Delta\mathrm{Alk}_{\mathrm{bur}}, \qquad \Delta\mathrm{DIC}_{\mathrm{bur}} = 0.5\,\Delta\mathrm{Alk}_{\mathrm{net}} \tag{9.13b}
@@ -2184,7 +2212,7 @@ $$
 
 ### 10.3 地図不要の鉱物ダスト (`src/aoba/dust.py`)
 
-外部ダスト発生源マップを用いず（$S \equiv 1$）、DEAD / CLM5 Ch. 31（Zender et al., 2003; Lawrence et al., 2020）の物理放出過程を各 MAML 陸面タイル上で評価する。Iversen & White (1982) の乾燥閾値摩擦速度 $u_{*,t,\mathrm{dry}}$ に Fécan et al. (1999) の土壌水分阻害因子 $f_w$（閾値含水率 $w_t = 0.198$）を乗じて閾値摩擦速度 $u_{*,t}$ を得、Owen (1964) の跳躍強化摩擦速度 $u_{*,s}$ から White (1979) 水平跳躍フラックス $Q_s$、Marticorena & Bergametti (1995) サンドブラスト効率 $\alpha = 0.04786\ \mathrm{m^{-1}}$、3 対数正規モード輸送質量比 $\sum M_{i,j} = 0.8712$、裸地非積雪液相率 $f_m$ および全球係数 $T_{\mathrm{emis}}$（既定 `dust_emis_factor = 5.0e-6`）の積で鉛直放出フラックスを求める：
+外部ダスト発生源マップを用いず（$S \equiv 1$）、DEAD / CLM5 Ch. 31（Zender et al., 2003; Lawrence et al., 2020）の物理放出過程を各 MAML 陸面タイル上で評価する。Iversen & White (1982) の乾燥閾値摩擦速度 $u_{*,t,\mathrm{dry}}$ に Fécan et al. (1999) の土壌水分阻害因子 $f_w$（粘土分率依存閾値重量含水率 $w_t = 0.17\,f_{\mathrm{clay}} + 0.14\,f_{\mathrm{clay}}^2$、$f_{\mathrm{clay}} = 0.20$ で $w_t = 0.0396\ \mathrm{kg\ kg^{-1}}$）を乗じて閾値摩擦速度 $u_{*,t}$ を得、Owen (1964) の跳躍強化摩擦速度 $u_{*,s}$ から White (1979) 水平跳躍フラックス $Q_s$、Marticorena & Bergametti (1995) サンドブラスト効率 $\alpha = 0.04786\ \mathrm{m^{-1}}$、3 対数正規モード輸送質量比 $\sum M_{i,j} = 0.8712$、裸地非積雪液相率 $f_m$ および全球係数 $T_{\mathrm{emis}}$（既定 `dust_emis_factor = 5.0e-6`）の積で鉛直放出フラックスを求める：
 
 $$
 \begin{aligned}
@@ -2462,7 +2490,7 @@ $$
 ### 12.2 30 区分 Köppen–Geiger 気候分類と CMIP7 ESM-BCV 診断 (`src/aoba/koppen.py`, `src/aoba/cmip7_diag.py`)
 
 - **30 区分 Köppen–Geiger 気候分類（`classify_koppen_geiger`; Beck et al., 2018, 2023, Table 1）**：月平均地表気温 $T_m\ [^\circ\mathrm{C}]$ と月降水合計 $P_m\ [\mathrm{mm}]$（半球別夏半年 4–9 月 / 10–3 月判定）から、厳密優先順序 `E`（寒帯：$T_{\mathrm{hot}} < 10^\circ\mathrm{C}$）$\to$ `B`（乾燥帯：$P_{\mathrm{ann}} < 10 P_{\mathrm{th}}$）$\to$ `A`（熱帯）$\to$ `C`（温帯）$\to$ `D`（冷帯）で 30 区分コード（`1=Af` .. `30=EF`）および 5 大区分を自律診断する。
-- **CMIP7 Data Request v1.2 ESM-BCV 出力（`cmip7_output_enabled = true`）**：大気 2D/TOA、標準 19 気圧面 `plev19`（$1000\text{–}1\ \mathrm{hPa}$）対数気圧補間 3D 場（`ta, ua, va, wap, zg, hus, hur, cl`）、海洋 2D/3D（`tos, sos, zos, mlotst, hfds, thetao, so, uo, vo, wo`）、海氷、陸面・雪氷、および AOBA 自律 EEO 生態系特性（`hcanopy, sroot, fc4, fevg, vcmax25, jmax25, vpmax25_c4` 等）を CF-1.11 符号規約準拠の Zarr v3 で出力する。
+- **CMIP7 Data Request v1.2 ESM-BCV 出力（`cmip7_output_enabled = true`）**：大気 2D/TOA（全雲量 `clt` は COSP 等価閾値 $\mathrm{LWP}_{\mathrm{sub}} + \mathrm{IWP}_{\mathrm{sub}} > 2.0\times 10^{-3}\ \mathrm{kg\ m^{-2}}$、光学的厚さ $\tau \approx 0.30$ で判定; Bodas-Salcedo et al., 2011）、標準 19 気圧面 `plev19`（$1000\text{–}1\ \mathrm{hPa}$）対数気圧補間 3D 場（`ta, ua, va, wap, zg, hus, hur, cl`）、海洋 2D/3D（`tos, sos, zos, mlotst, hfds, thetao, so, uo, vo, wo`）、海氷、陸面・雪氷、および AOBA 自律 EEO 生態系特性（`hcanopy, sroot, fc4, fevg, vcmax25, jmax25, vpmax25_c4` 等）を CF-1.11 符号規約準拠の Zarr v3 で出力する。
 
 ### 12.3 AOBA Studio ワークベンチ (`scripts/aoba_config_gui.py`)
 

@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 import math
+import os
 import torch
 
 from types import SimpleNamespace
@@ -1418,6 +1419,7 @@ def step_crm_physics_and_dynamics(
             has_sfc,
             float(dt_crm), int(n_dyn_substeps), float(tau_sp_mom), mp_key,
             float(crm.dx), float(crm.dy), bool(enable_2d_crm_cmt),
+            int(os.environ.get("AOBA_CRM_MOIST_SUBCYCLES", "0") or 0),
         )
         n_core = len(_core_crm_names)
         n_opt_c = len(_opt_crm_present)
@@ -1540,12 +1542,87 @@ def _step_crm_physics_and_dynamics_impl(
     ccn_aero_sub: torch.Tensor | None = None,
     inp_bc_sub: torch.Tensor | None = None,
     enable_2d_crm_cmt: bool = False,
+    _in_moist_subcycle: bool = False,
 ) -> SPTendencies:
     nz, n_col, ny, nx = crm.rho_d.shape
     m_sub = n_col * ny * nx
     mp_key = str(microphysics_scheme).strip().lower()
     use_6c_mp = mp_key == "six_class_2m"
     use_2m_mp = mp_key == "two_moment"
+
+    _moist_env = os.environ.get("AOBA_CRM_MOIST_SUBCYCLES", "").strip()
+    _n_moist = int(_moist_env) if _moist_env else max(1, int(round(float(dt_crm) / 120.0)))
+    if _n_moist > 1 and not _in_moist_subcycle and (nx > 1 or ny > 1) and float(dt_crm) > 150.0:
+        dt_m = float(dt_crm) / float(_n_moist)
+        n_dyn_m = max(1, int(round(float(n_dyn_substeps) / float(_n_moist))))
+        thm_mean_0 = mean_2d(crm.theta_m)
+        qn_mean_0 = mean_2d(crm.q_n)
+        qp_mean_0 = mean_2d(crm.q_p)
+        u_mean_0 = mean_2d(crm.u)
+        v_mean_0 = mean_2d(crm.v)
+        du_relax_tot = torch.zeros_like(u_mean_0)
+        dv_relax_tot = torch.zeros_like(v_mean_0)
+        pr_r_acc = None
+        pr_s_acc = None
+        pr_rs_acc = None
+        pr_ss_acc = None
+        for m_i in range(_n_moist):
+            u_t_i = u_host_target
+            v_t_i = v_host_target
+            tau_i = float(tau_sp_mom)
+            if u_t_i is not None and v_t_i is not None:
+                alpha_m_i = min(dt_m / max(tau_i, dt_m), 1.0)
+                du_step = alpha_m_i * (u_t_i - mean_2d(crm.u))
+                dv_step = alpha_m_i * (v_t_i - mean_2d(crm.v))
+                du_relax_tot = du_relax_tot + du_step
+                dv_relax_tot = dv_relax_tot + dv_step
+            sp_i = _step_crm_physics_and_dynamics_impl(
+                crm=crm,
+                vgrid=vgrid,
+                dt_crm=dt_m,
+                n_dyn_substeps=n_dyn_m,
+                u_host_target=u_t_i,
+                v_host_target=v_t_i,
+                tau_sp_mom=tau_i,
+                dtheta_m_ls_dt=dtheta_m_ls_dt,
+                dq_n_ls_dt=dq_n_ls_dt,
+                sfc_fluxes=sfc_fluxes,
+                rad_heating_k_s=rad_heating_k_s,
+                z_c_col=z_c_col,
+                z_w_col=z_w_col,
+                dz_c_col=dz_c_col,
+                microphysics_scheme=microphysics_scheme,
+                is_ocean_sub=is_ocean_sub,
+                u_sfc_sub=u_sfc_sub,
+                q_dust_sub=q_dust_sub,
+                dq_p_ls_dt=dq_p_ls_dt,
+                ccn_aero_sub=ccn_aero_sub,
+                inp_bc_sub=inp_bc_sub,
+                enable_2d_crm_cmt=enable_2d_crm_cmt,
+                _in_moist_subcycle=True,
+            )
+            pr_r_acc = sp_i.precip_rain if pr_r_acc is None else (pr_r_acc + sp_i.precip_rain)
+            pr_s_acc = sp_i.precip_snow if pr_s_acc is None else (pr_s_acc + sp_i.precip_snow)
+            if sp_i.precip_rain_sub is not None:
+                pr_rs_acc = sp_i.precip_rain_sub if pr_rs_acc is None else (pr_rs_acc + sp_i.precip_rain_sub)
+            if sp_i.precip_snow_sub is not None:
+                pr_ss_acc = sp_i.precip_snow_sub if pr_ss_acc is None else (pr_ss_acc + sp_i.precip_snow_sub)
+
+        thm_ls = dtheta_m_ls_dt if dtheta_m_ls_dt is not None else torch.zeros_like(thm_mean_0)
+        qn_ls = dq_n_ls_dt if dq_n_ls_dt is not None else torch.zeros_like(qn_mean_0)
+        qp_ls = dq_p_ls_dt if dq_p_ls_dt is not None else torch.zeros_like(qp_mean_0)
+        inv_n = 1.0 / float(_n_moist)
+        return SPTendencies(
+            dtheta_m_dt=(mean_2d(crm.theta_m) - thm_mean_0) / dt_crm - thm_ls,
+            dq_n_dt=(mean_2d(crm.q_n) - qn_mean_0) / dt_crm - qn_ls,
+            dq_p_dt=(mean_2d(crm.q_p) - qp_mean_0) / dt_crm - qp_ls,
+            du_dt=(mean_2d(crm.u) - u_mean_0 - du_relax_tot) / dt_crm,
+            dv_dt=(mean_2d(crm.v) - v_mean_0 - dv_relax_tot) / dt_crm,
+            precip_rain=pr_r_acc * inv_n,
+            precip_snow=pr_s_acc * inv_n,
+            precip_rain_sub=(pr_rs_acc * inv_n if pr_rs_acc is not None else None),
+            precip_snow_sub=(pr_ss_acc * inv_n if pr_ss_acc is not None else None),
+        )
 
     # Record initial horizontal-mean profiles before CRM physics + subgrid transport
     thm_mean_0 = mean_2d(crm.theta_m)

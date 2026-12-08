@@ -988,6 +988,133 @@ def test_ocean_bc_coastal_exact_skew_symmetric_coriolis_and_gpu_parity() -> None
         assert float((og_g.u_vert_xyz.cpu() - og_c.u_vert_xyz).abs().max().item()) < 1.0e-4
 
 
+def test_fairall_cool_skin_energy_conservation_and_gpu_parity() -> None:
+    """Verify Fairall (1996) / COARE 3.5 cool-skin flux reduction, exact enthalpy closure, and GPU parity."""
+    from aoba.kernels import can_use_elem_metal, dispatch_surface_ocean_seaice_post_metal
+    from aoba.surface import (
+        ALB_SEAICE_NIR,
+        ALB_SEAICE_VIS,
+        ALB_SNOW_NIR_NEW,
+        ALB_SNOW_VIS_NEW,
+        C_H_ICE_OCN,
+        EMISSIVITY_OCEAN,
+        RHO_SNOWPACK,
+        _ocean_seaice_post_core,
+        compute_ocean_albedo_briegleb,
+    )
+
+    dt = 720.0
+    h_ml = torch.full((3,), 5.0)
+    t_ml0 = torch.tensor([301.5, 301.5, 273.5])
+    m_si0 = torch.zeros(3)
+    t_si0 = torch.full((3,), float(C.T_FREEZE_OCEAN))
+    swe0 = torch.zeros(3)
+    f_ice = torch.zeros(3)
+    tc = t_ml0 - 273.15
+    es = 611.2 * torch.exp(17.67 * tc / (tc + 243.5))
+    qsat_ow = 0.98 * C.EPS_WATER * es / (101325.0 - es)
+    qsat_si = qsat_ow.clone()
+    ga = torch.full((3,), 0.008)
+    rho_sfc = torch.tensor([1.16, 1.16, 1.29])
+    cp_air = torch.full((3,), float(C.CP_D))
+    t_air = t_ml0 - 1.5
+    qv_1 = qsat_ow * 0.78
+    sw1_d = torch.tensor([350.0, 0.0, 40.0])
+    sw1_f = torch.tensor([80.0, 0.0, 20.0])
+    sw2_d = torch.tensor([300.0, 0.0, 30.0])
+    sw2_f = torch.tensor([40.0, 0.0, 10.0])
+    lw_dn = torch.tensor([410.0, 410.0, 260.0])
+    p_sn = torch.zeros(3)
+    mu0 = torch.tensor([0.9, 0.1, 0.4])
+    ustar = torch.tensor([0.16, 0.16, 0.25])
+    sal = torch.full((3,), 34.7)
+    z0 = torch.zeros(3)
+
+    sw_abs = (
+        (sw1_d + sw2_d) * (1.0 - compute_ocean_albedo_briegleb(mu0)[0])
+        + (sw1_f + sw2_f) * 0.94
+    )
+    res_bulk = _ocean_seaice_post_core(
+        t_ml0, z0, h_ml, m_si0, t_si0, swe0, f_ice,
+        qsat_ow, qsat_si, ga, ga, rho_sfc, cp_air, t_air, qv_1,
+        sw_abs, sw1_d, sw1_f, sw2_d, sw2_f, lw_dn, p_sn, mu0, dt,
+        s_ocean_ml=sal, u_star_ocean=None,
+    )
+    res_cs = _ocean_seaice_post_core(
+        t_ml0, z0, h_ml, m_si0, t_si0, swe0, f_ice,
+        qsat_ow, qsat_si, ga, ga, rho_sfc, cp_air, t_air, qv_1,
+        sw_abs, sw1_d, sw1_f, sw2_d, sw2_f, lw_dn, p_sn, mu0, dt,
+        s_ocean_ml=sal, u_star_ocean=ustar,
+    )
+    lhf_bulk, lhf_cs = res_bulk[7], res_cs[7]
+    shf_bulk, shf_cs = res_bulk[5], res_cs[5]
+    lw_bulk, lw_cs = res_bulk[8], res_cs[8]
+    assert torch.all(lhf_cs < lhf_bulk)
+    assert torch.all(shf_cs < shf_bulk)
+    assert torch.all(lw_cs < lw_bulk)
+    assert float((lhf_bulk[1] - lhf_cs[1]).item()) > float((lhf_bulk[0] - lhf_cs[0]).item()), (
+        "Nighttime cool-skin latent flux reduction must exceed strong-insolation daytime reduction"
+    )
+    lw_up_cs = lw_cs.double() + (1.0 - EMISSIVITY_OCEAN) * lw_dn.double()
+    rhs_flux = sw_abs.double() + lw_dn.double() - lw_up_cs - shf_cs.double() - lhf_cs.double()
+    lhs_heat = C.RHO_SEAWATER * C.CP_SEAWATER * h_ml.double() * (
+        (res_cs[0].double() + res_cs[1].double() - t_ml0.double()) / dt
+    )
+    assert float((rhs_flux - lhs_heat).abs().max().item()) < 1.0e-2
+
+    if torch.cuda.is_available() or torch.backends.mps.is_available():
+        dev = "cuda" if torch.cuda.is_available() else "mps"
+        t_ml0_g = t_ml0.to(dev)
+        if can_use_elem_metal(t_ml0_g):
+            res_gpu = dispatch_surface_ocean_seaice_post_metal(
+                t_ocean_ml=t_ml0_g, t_ocean_ml_comp=z0.to(dev), h_ocean_ml=h_ml.to(dev),
+                m_seaice=m_si0.to(dev), t_seaice=t_si0.to(dev), swe_seaice=swe0.to(dev),
+                f_ice=f_ice.to(dev), qsat_ow=qsat_ow.to(dev), qsat_si=qsat_si.to(dev),
+                ga_h_o=ga.to(dev), ga_q_o=ga.to(dev), rho_sfc=rho_sfc.to(dev),
+                cp_air=cp_air.to(dev), t_air_sfc=t_air.to(dev), qv_1=qv_1.to(dev),
+                sw1_dir_down=sw1_d.to(dev), sw1_dif_down=sw1_f.to(dev),
+                sw2_dir_down=sw2_d.to(dev), sw2_dif_down=sw2_f.to(dev),
+                lw_down=lw_dn.to(dev), precip_snow=p_sn.to(dev), mu0=mu0.to(dev), dt=dt,
+                emiss_ocn=EMISSIVITY_OCEAN, rho_snow=RHO_SNOWPACK,
+                alb_si_v=ALB_SEAICE_VIS, alb_si_n=ALB_SEAICE_NIR,
+                alb_sn_v=ALB_SNOW_VIS_NEW, alb_sn_n=ALB_SNOW_NIR_NEW,
+                s_ocean_ml=sal.to(dev), u_star_ocean=ustar.to(dev), c_h_ice_ocn=C_H_ICE_OCN,
+            )
+            for idx in (0, 5, 6, 7, 8):
+                diff = float((res_gpu[idx].cpu() - res_cs[idx]).abs().max().item())
+                assert diff < 1.0e-4 or diff / max(float(res_cs[idx].abs().max().item()), 1.0e-6) < 1.0e-4
+
+
+def test_ogcm_steric_balance_init_reduces_deep_pgf_and_preserves_zero_mean() -> None:
+    """Verify steric-balanced eta init preserves zero wet-area mean and removes >20x deep PGF."""
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=True, device="cpu")
+    sfc = init_surface_state(mesh.surf_type, z_topo=mesh.z_topo, sigma_topo=mesh.sigma_topo, h_ml_ocean=5.0)
+    is_o = mesh.surf_type == SURF_OCEAN
+    s2 = torch.sin(mesh.lat_cell) ** 2
+    t_raw = 301.85 - 23.5 * s2 - 18.5 * (s2 * s2) / (0.23 + s2)
+    sfc.t_ocean_ml = torch.where(is_o, torch.clamp(t_raw, min=C.T_FREEZE_OCEAN), sfc.t_ocean_ml)
+
+    og_flat = init_ogcm_state(sfc, mesh, nz_ocn=18, grid_mode="bc", steric_balance_eta=False)
+    og_ster = init_ogcm_state(sfc, mesh, nz_ocn=18, grid_mode="bc", steric_balance_eta=True)
+
+    a64 = mesh.area_cell.double() * is_o.double()
+    eta_mean = abs(float((og_ster.eta.double() * a64).sum().item() / a64.sum().item()))
+    assert eta_mean < 1.0e-7, f"Wet-area mean steric eta non-zero: {eta_mean}"
+    assert torch.all(og_ster.eta[~is_o] == 0.0)
+
+    k2000 = int((og_ster.z_c - 2000.0).abs().argmin().item())
+    wet_e = og_ster.wet_e[k2000]
+    rho_a = compute_seawater_density_anomaly(og_ster.temp, og_ster.sal, og_ster.z_c.unsqueeze(1)) * og_ster.wet_c.float()
+    g_rdz = C.GRAVITY * rho_a * og_ster.dz_nom.unsqueeze(1)
+    p_baroc = torch.cumsum(g_rdz, dim=0) - 0.5 * g_rdz
+    c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
+    p_tot_flat = p_baroc[k2000] + C.RHO_SEAWATER * C.GRAVITY * og_flat.eta
+    p_tot_ster = p_baroc[k2000] + C.RHO_SEAWATER * C.GRAVITY * og_ster.eta
+    rms_flat = float((((p_tot_flat[c1] - p_tot_flat[c0]) / (C.RHO_SEAWATER * mesh.dc_edge))[wet_e] ** 2).mean().sqrt().item())
+    rms_ster = float((((p_tot_ster[c1] - p_tot_ster[c0]) / (C.RHO_SEAWATER * mesh.dc_edge))[wet_e] ** 2).mean().sqrt().item())
+    assert rms_flat > 20.0 * max(rms_ster, 1.0e-12), f"Deep PGF reduction insufficient: flat={rms_flat:.3e}, ster={rms_ster:.3e}"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

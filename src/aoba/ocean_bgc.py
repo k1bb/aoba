@@ -92,6 +92,7 @@ PHY_MORT_LIN_D: float = 0.03           # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
 DET_REMIN_D: float = 0.12              # Detritus remineralization rate at T_ref (z* ~ 125 m) [d^-1]
 DET_W_SINK_M_D: float = 15.0           # Particulate detritus sinking speed [m d^-1]
+F_DET_EXPORT: float = 0.40             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
 
@@ -793,9 +794,9 @@ def _bgc_ecosystem_core(
     # 2. FlexPFT Optimal Growth, Quota Q, Photoacclimation theta_hat, & Variable C:N + 3D Fe co-limitation
     mu_fl, q_quota, theta_hat, _, f_temp = compute_flexpft_rates(no3, par_layer, temp_k, wet_cf)
     fe_pos = torch.clamp(fe, min=0.0) * wet_cf
-    f_fe_3d = torch.clamp((fe_pos / (fe_pos + FE_HALF_SAT_NM)) / 0.70, min=0.15, max=1.25)
+    f_fe_3d = torch.clamp(fe_pos / (fe_pos + FE_HALF_SAT_NM), min=0.15, max=1.0)
     mu_fl = mu_fl * f_fe_3d
-    c_to_n_up = 1.0 / q_quota  # Optimal uptake C:N [mol C (mol N)^-1]
+    c_to_n_up = torch.clamp(1.0 / q_quota, max=12.0)  # Bounded optimal uptake C:N [mol C (mol N)^-1] (Martiny et al., 2013)
 
     # 3. Strictly Conservative NPZD + Prognostic Flexible Carbon Reactions
     p_pos = torch.clamp(phy, min=0.0) * wet_cf
@@ -837,31 +838,36 @@ def _bgc_ecosystem_core(
     dn_remin = f_remin * dn_pos
     dc_remin = f_remin * dc_pos
 
-    # Update nitrogen pools (EXACT sum(dno3 + dphy + dzoo + ddet_n) == 0!)
-    d_no3 = (-dn_up + dn_zexcr + dn_remin) * wet_cf
+    # Update nitrogen pools with rapid upper-ocean microbial-loop DOM recycling (EXACT sum(dno3 + dphy + dzoo + ddet_n) == 0!)
+    dn_mort_det = F_DET_EXPORT * dn_pmort
+    dn_fecal_tot = (1.0 - ZOO_ASSIM_EFF) * dn_graze
+    dn_fecal_det = F_DET_EXPORT * dn_fecal_tot
+    dn_dom = (dn_pmort + dn_fecal_tot) - (dn_mort_det + dn_fecal_det)
+    d_no3 = (-dn_up + dn_zexcr + dn_remin + dn_dom) * wet_cf
     d_phy = (dn_up - dn_graze - dn_pmort) * wet_cf
     d_zoo = (ZOO_ASSIM_EFF * dn_graze - dn_zexcr - dn_zmort) * wet_cf
-    d_det_n = (dn_pmort + (1.0 - ZOO_ASSIM_EFF) * dn_graze + dn_zmort - dn_remin) * wet_cf
+    d_det_n = (dn_mort_det + dn_fecal_det + dn_zmort - dn_remin) * wet_cf
 
     # Update carbon & alkalinity pools with exact stoichiometry closure:
-    # - Phytoplankton growth fixes dc_up = dn_up * (1/Q)
-    # - Phytoplankton mortality transfers dn_pmort * (1/Q) to det_c
-    # - Grazing transfers (1 - eff) * dn_graze * (1/Q) to det_c, eff * dn_graze * R_CN_ZOO to zoo,
-    #   and respires excess C = eff * dn_graze * (1/Q - R_CN_ZOO) directly to DIC!
+    # - Phytoplankton growth fixes dc_up = dn_up * min(1/Q, 12.0)
+    # - 40% of phytoplankton mortality & sloppy grazing enters sinking detritus (and calcifies);
+    #   60% recycles immediately via DOM / microbial loop back to NO3 & DIC.
     # - Zooplankton excretion respires dn_zexcr * R_CN_ZOO to DIC; mortality transfers dn_zmort * R_CN_ZOO to det_c
-    # - Optional CaCO3 rain ratio (export & remineralization balanced via alkalinity: 2 eq / mol CaCO3)
+    # - CaCO3 rain ratio (export & remineralization balanced via alkalinity: 2 eq / mol CaCO3)
     dc_pmort = dn_pmort * c_to_n_cell
-    dc_fecal = (1.0 - ZOO_ASSIM_EFF) * dn_graze * c_to_n_cell
+    dc_fecal = dn_fecal_tot * c_to_n_cell
+    dc_pmort_det = F_DET_EXPORT * dc_pmort
+    dc_fecal_det = F_DET_EXPORT * dc_fecal
+    dc_dom = (dc_pmort + dc_fecal) - (dc_pmort_det + dc_fecal_det)
     dc_zoo_resp = ZOO_ASSIM_EFF * dn_graze * (c_to_n_cell - R_CN_ZOO) + dn_zexcr * R_CN_ZOO
     dc_zmort = dn_zmort * R_CN_ZOO
     d_phy_c = (dc_up - dc_pmort - dn_graze * c_to_n_cell) * wet_cf
 
-    d_det_c = (dc_pmort + dc_fecal + dc_zmort - dc_remin) * wet_cf
-    # Net DIC reaction balances organic production vs respiration + remineralization
-    # (plus net CaCO3 precipitation coupled to POC export and dissolution coupled to remineralization)
-    dc_caco3_prod = RAIN_RATIO_CACO3 * (dc_pmort + dc_fecal + dc_zmort)
+    d_det_c = (dc_pmort_det + dc_fecal_det + dc_zmort - dc_remin) * wet_cf
+    # Net DIC reaction balances organic production vs respiration + microbial DOM & detritus remineralization
+    dc_caco3_prod = RAIN_RATIO_CACO3 * (dc_pmort_det + dc_fecal_det + dc_zmort)
     dc_caco3_diss = RAIN_RATIO_CACO3 * dc_remin
-    d_dic = (-dc_up + dc_zoo_resp + dc_remin - dc_caco3_prod + dc_caco3_diss) * wet_cf
+    d_dic = (-dc_up + dc_zoo_resp + dc_remin + dc_dom - dc_caco3_prod + dc_caco3_diss) * wet_cf
     # Alkalinity: +1 eq per mol NO3 assimilated, -1 eq per mol NO3 remineralized/excreted, -2 eq per mol CaCO3
     d_alk = (-d_no3 - 2.0 * (dc_caco3_prod - dc_caco3_diss)) * wet_cf
 
@@ -923,8 +929,8 @@ def _bgc_ecosystem_core(
     dic_new, dic_c = _kahan_add(dic_new, benth_c + benth_caco3, dic_c)
     alk_new, alk_c = _kahan_add(alk_new, -benth_n + 2.0 * benth_caco3, alk_c)
 
-    # 4b. Prognostic 3D Dissolved Iron (uptake, remineralization return, ligand scavenging, benthic source)
-    dfe_bio = R_FE_TO_C * (-dc_up + dc_zoo_resp + dc_remin + benth_c)
+    # 4b. Prognostic 3D Dissolved Iron (uptake, DOM + detritus + benthic remineralization return, ligand scavenging)
+    dfe_bio = R_FE_TO_C * (-dc_up + dc_zoo_resp + dc_remin + dc_dom + benth_c)
     fe_ex = torch.clamp(fe_pos - FE_LIGAND_NM, min=0.0)
     fe_in_lig = torch.minimum(fe_pos, torch.full_like(fe_pos, FE_LIGAND_NM))
     dfe_scav = -(

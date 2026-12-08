@@ -724,7 +724,7 @@ def test_ogcm_cuda_graph_includes_w_vel_and_preserves_pointers(monkeypatch) -> N
 
     captured_ptrs: list[set[int]] = []
 
-    def _fake_cg(g_key, live_in, body_fn, *, warmup_calls=2, clone_outputs=False):
+    def _fake_cg(g_key, live_in, body_fn, *, warmup_calls=2, clone_outputs=False, **kwargs):
         captured_ptrs.append({int(t.data_ptr()) for t in live_in})
         return body_fn([t.clone() for t in live_in])
 

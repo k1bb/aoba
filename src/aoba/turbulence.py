@@ -453,8 +453,8 @@ def step_mynn_level25(
 
     pres, exner, temp = diagnose_pressure_temperature(rho_d, theta_m_c, q_v)
     theta = theta_m_c / (1.0 + C.RV_OVER_RD * torch.clamp(q_v, min=0.0))
-    # Liquid-ice water potential temperature theta_l (SCALE-RM Eq. 8.98)
-    theta_l = theta - (C.L_V0 * q_c + C.L_S0 * q_i) / (C.CP_D * exner)
+    # Liquid-ice water potential temperature theta_l (SCALE-RM Eq. 8.98); dry buoyancy when clouds are subgrid
+    theta_l = theta - (C.L_V0 * q_c + C.L_S0 * q_i) / (C.CP_D * exner) if do_sat_adj else theta
 
     # Interior half-level interfaces k + 1/2 for k = 0 .. nz - 2 (shape [nz - 1, ...])
     dz_int = torch.clamp(z_c[1:] - z_c[:-1], min=1.0)
@@ -483,7 +483,7 @@ def step_mynn_level25(
     ) - (1.0 + C.ZVIR) * theta_int
 
     # First estimate of N^2 using grid-scale cloud fraction to evaluate master length scale L
-    r_grid = (qc_int > 1.0e-6).to(rho_d.dtype)
+    r_grid = (qc_int > 1.0e-6).to(rho_d.dtype) if do_sat_adj else torch.zeros_like(qc_int)
     beta_th0 = 1.0 + C.ZVIR * qn_int - (1.0 + C.ZVIR) * qc_int - 0.5 * r_grid * a_cond * b_cond * c_cond
     beta_q0 = C.ZVIR * theta_int + 0.5 * r_grid * a_cond * c_cond
     n2_init = (C.GRAVITY / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz)

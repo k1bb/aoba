@@ -109,8 +109,8 @@ ICE_IMPEDANCE_OMEGA: float = 6.0   # Frozen-soil hydraulic impedance exponent Om
 
 # Canopy hydrology (CLM5 Tech. Note Sec. 7.1, Eqs. 7.4, 7.12, 7.23; Dickinson et al., 1993)
 WC_MAX_PER_LAI: float = 0.10       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12)
-ALPHA_INTERCEPT_LIQ: float = 0.25  # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
-F_WET_MAX: float = 0.05            # Upper bound on wetted canopy fraction f_wet (CLM4.5 Eq. 7.3; Lawrence et al., 2007)
+ALPHA_INTERCEPT_LIQ: float = 0.45  # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
+F_WET_MAX: float = 0.25            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
 
 # Land skin energy-balance solver: number of fixed Newton passes (1 = single linearized pass; CLM5 Sec. 5.3 iterates to convergence)
 # Three passes remove >95% of the single-pass error at +4% cost (10 passes: +27% cost for no visible gain in coupled runs).
@@ -1957,27 +1957,65 @@ def _ocean_seaice_post_core(
     flooding alongside Kahan-compensated slab ocean mixed-layer enthalpy updates
     (AOBA Formulation Sec. 9.2 Eq. (9.1)).
     """
+    if s_ocean_ml is not None:
+        t_frz_s = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(s_ocean_ml, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
+    else:
+        t_frz_s = torch.full_like(t_ocean_ml, C.T_FREEZE_OCEAN)
+
     dshf_dT = rho_sfc * cp_air * ga_h_o
-    shf_ow0 = dshf_dT * (t_ocean_ml - t_air_sfc)
-    evap_ow0 = rho_sfc * ga_q_o * (qsat_ow - qv_1)
-    lhf_ow0 = C.L_V0 * evap_ow0
+    shf_ow_bulk = dshf_dT * (t_ocean_ml - t_air_sfc)
+    evap_ow_bulk = rho_sfc * ga_q_o * (qsat_ow - qv_1)
+    lhf_ow_bulk = C.L_V0 * evap_ow_bulk
     t_ml_2 = t_ocean_ml * t_ocean_ml
     t_ml_3 = t_ml_2 * t_ocean_ml
     t_ml_4 = t_ml_2 * t_ml_2
-    lw_emit_ow0 = EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * t_ml_4
-    lw_up_ow0 = lw_emit_ow0 + (1.0 - EMISSIVITY_OCEAN) * lw_down
+    lw_emit_ow_bulk = EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * t_ml_4
     alb_ocn_dir = compute_ocean_albedo_briegleb(mu0)[0]
     sw_abs_ow = (
         (sw1_dir_down + sw2_dir_down) * (1.0 - alb_ocn_dir)
         + (sw1_dif_down + sw2_dif_down) * 0.94
     )
-    g_down_ow0 = sw_abs_ow + lw_down - lw_up_ow0 - shf_ow0 - lhf_ow0 - C.L_F0 * precip_snow
     # Bolton (1980, Eq. 10) liquid saturation slope & open-water flux sensitivity [W m^-2 K^-1]
     d_to = torch.clamp(t_ocean_ml, min=250.0) - 29.65
-    dqow_dT = qsat_ow * (17.67 * 243.50) / (d_to * d_to)
+    dqow_dT = qsat_ow * 4302.645 / (d_to * d_to)
     devap_dT = rho_sfc * ga_q_o * dqow_dT
     dlw_dT = 4.0 * EMISSIVITY_OCEAN * C.STEFAN_BOLTZMANN * t_ml_3
     lambda_ow = dshf_dT + C.L_V0 * devap_dT + dlw_dT
+
+    # AOBA Formulation Eq. (9.1c): Fairall et al. (1996, Eqs. 11-17) / Zeng & Beljaars (2005)
+    # open-ocean aqueous molecular sublayer cool-skin depression dT_cool = T_ml - T_ow,skin [K].
+    if u_star_ocean is not None:
+        nu_w = 1.0e-6
+        kappa_w = 0.60
+        lambda_s = 6.0
+        q_ns = (lw_emit_ow_bulk - EMISSIVITY_OCEAN * lw_down) + shf_ow_bulk + lhf_ow_bulk + C.L_F0 * precip_snow
+        alpha_w = torch.clamp(1.67e-4 + 1.0e-5 * (t_ocean_ml - 283.15), min=2.0e-5)
+        u_star_w = torch.clamp(u_star_ocean, min=0.0) * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER)
+        u_star_w2 = u_star_w * u_star_w
+        b_conv = (
+            (16.0 * float(C.GRAVITY) * (nu_w ** 3))
+            / (float(C.RHO_SEAWATER) * float(C.CP_SEAWATER) * (kappa_w * kappa_w))
+        ) * alpha_w * torch.clamp(q_ns, min=0.0)
+        delta_cs = (lambda_s * nu_w) * torch.pow(u_star_w2 * u_star_w2 + b_conv + 1.0e-16, -0.25)
+        delta_safe = torch.clamp(delta_cs, min=1.0e-5)
+        f_sw_cs = torch.clamp(
+            0.065 + 11.0 * delta_cs - (6.6e-5 / delta_safe) * (-torch.expm1(-delta_cs / 8.0e-4)),
+            0.02,
+            0.20,
+        )
+        q_cool = torch.clamp(q_ns - f_sw_cs * sw_abs_ow, min=0.0)
+        dt_cool = torch.minimum(
+            torch.clamp(q_cool * delta_cs / kappa_w, 0.0, 0.60),
+            torch.clamp(t_ocean_ml - t_frz_s, min=0.0),
+        )
+    else:
+        dt_cool = torch.zeros_like(t_ocean_ml)
+    shf_ow0 = shf_ow_bulk - dshf_dT * dt_cool
+    evap_ow0 = evap_ow_bulk - devap_dT * dt_cool
+    lhf_ow0 = C.L_V0 * evap_ow0
+    lw_emit_ow0 = torch.clamp(lw_emit_ow_bulk - dlw_dT * dt_cool, min=0.0)
+    lw_up_ow0 = lw_emit_ow0 + (1.0 - EMISSIVITY_OCEAN) * lw_down
+    g_down_ow0 = sw_abs_ow + lw_down - lw_up_ow0 - shf_ow0 - lhf_ow0 - C.L_F0 * precip_snow
 
     # 3-layer Bitz & Lipscomb (1999) brine-enthalpy sea ice
     if t_seaice_layers is not None:
@@ -1989,10 +2027,6 @@ def _ocean_seaice_post_core(
         tl1 = t_seaice
         tl2 = t_seaice
 
-    if s_ocean_ml is not None:
-        t_frz_s = torch.clamp(C.T_FREEZE - 0.054 * torch.clamp(s_ocean_ml, 0.0, 60.0), min=268.0, max=C.T_FREEZE)
-    else:
-        t_frz_s = torch.full_like(t_ocean_ml, C.T_FREEZE_OCEAN)
     h_ice_eff = torch.clamp(m_seaice / (C.RHO_SEAICE * torch.clamp(f_ice, min=0.05)), min=0.05)
     h_lay = h_ice_eff / 3.0
     swe_on_ice = torch.clamp(swe_seaice, min=0.0) / torch.clamp(f_ice, min=1.0e-3)

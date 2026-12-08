@@ -20,7 +20,7 @@ AOBA Formulation Reference: Sec. 1.1 Eqs. (1.1)-(1.4), Sec. 8.6 Eq. (8.13) & Sec
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 import math
 import os
 from pathlib import Path
@@ -275,6 +275,27 @@ class AOBAConfig:
     icesheet_accel_spinup_years: float = 0.0 # Optional e-folding climate timescale for accel decay to 1.0 [yr] (0=const)
     icesheet_isostasy_tau_yr: float = 1000.0 # Lithospheric isostasy relaxation timescale in ice-years [yr] (0=instant)
     _explicit_keys: tuple[str, ...] = field(default=(), repr=False, compare=False)
+
+
+_AOBA_CFG_FIELD_NAMES = tuple(f.name for f in fields(AOBAConfig))
+_orig_aoba_cfg_init = AOBAConfig.__init__
+
+
+def _aoba_cfg_init_with_scale_defaults(self: AOBAConfig, *args: Any, **kwargs: Any) -> None:
+    if "_explicit_keys" not in kwargs:
+        exp_names = list(_AOBA_CFG_FIELD_NAMES[: len(args)]) + [k for k in kwargs if k != "_explicit_keys"]
+        kwargs["_explicit_keys"] = tuple(dict.fromkeys(exp_names))
+    _orig_aoba_cfg_init(self, *args, **kwargs)
+    exp = set(self._explicit_keys)
+    if "glevel" in exp and "ocean_glevel" not in exp and int(self.glevel) < 6 and int(self.ocean_glevel) == 7:
+        self.ocean_glevel = 0
+    if "nz" in exp and "z_top" not in exp and int(self.nz) < 32 and float(self.z_top) >= 70000.0:
+        self.z_top = 36000.0 if int(self.nz) >= 14 else 24000.0
+        if "z_sponge_base" not in exp:
+            self.z_sponge_base = 0.75 * float(self.z_top)
+
+
+AOBAConfig.__init__ = _aoba_cfg_init_with_scale_defaults  # type: ignore[method-assign]
 
 
 @dataclass
@@ -1440,7 +1461,8 @@ def init_aoba_model(
     sfc = init_surface_state(
         mesh.surf_type, z_topo=mesh.z_topo, t_init=293.15, sigma_topo=mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
     )
-    t_ocn_raw_h = 301.0 - 34.0 * (torch.sin(mesh.lat_cell) ** 2)
+    s2_h = torch.sin(mesh.lat_cell) ** 2
+    t_ocn_raw_h = 301.85 - 23.5 * s2_h - 18.5 * (s2_h * s2_h) / (0.23 + s2_h)
     polar_cold = (mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_h < C.T_FREEZE_OCEAN)
     sfc.t_ocean_ml = torch.where(
         polar_cold,
@@ -1502,7 +1524,8 @@ def init_aoba_model(
             ocn_mesh.surf_type, z_topo=ocn_mesh.z_topo, t_init=293.15,
             sigma_topo=ocn_mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
         )
-        t_ocn_raw_f = 301.0 - 34.0 * (torch.sin(ocn_mesh.lat_cell) ** 2)
+        s2_f = torch.sin(ocn_mesh.lat_cell) ** 2
+        t_ocn_raw_f = 301.85 - 23.5 * s2_f - 18.5 * (s2_f * s2_f) / (0.23 + s2_f)
         polar_ocn = (ocn_mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_f < C.T_FREEZE_OCEAN)
         ocn_sfc.t_ocean_ml = torch.where(
             polar_ocn,
@@ -4850,10 +4873,12 @@ def step_aoba_model(
                     alpha_c = torch.minimum(alpha_lo, alpha_hi)
                     return torch.clamp(tb + alpha_c * an, 0.0, hi_cap)
 
-                sub_crm.q_v = _nudge_convex(sub_crm.q_v, qv_h, 0.06)
-                sub_crm.q_c = _nudge_convex(sub_crm.q_c, qc_h, 0.015)
-                sub_crm.q_i = _nudge_convex(sub_crm.q_i, qi_h, 0.015)
-                sub_crm.q_p = _nudge_convex(sub_crm.q_p, qp_h, 0.02)
+                # Preserve teacher's genuine 6-class 2M microphysical condensate (q_c, q_i, q_r, q_s, q_g, n_c, n_i)
+                # uncontaminated by student biases; nudge ONLY q_v so column total water q_n = q_v + q_c + q_i tracks host qn_h.
+                qn_h = torch.clamp(qv_h, 0.0, 0.06) + torch.clamp(qc_h, 0.0, 0.015) + torch.clamp(qi_h, 0.0, 0.015)
+                q_cond_tea = mean_2d(sub_crm.rho_d * (sub_crm.q_c + sub_crm.q_i)) * inv_rt
+                qv_tgt_tea = torch.clamp(qn_h - q_cond_tea, min=0.0)
+                sub_crm.q_v = _nudge_convex(sub_crm.q_v, qv_tgt_tea, 0.06)
                 sub_crm.q_n = sub_crm.q_v + sub_crm.q_c + sub_crm.q_i
 
                 u_cm = mean_2d(sub_crm.u)
@@ -4870,18 +4895,10 @@ def step_aoba_model(
                     and getattr(sub_crm, "q_s", None) is not None
                     and getattr(sub_crm, "q_g", None) is not None
                 ):
-                    qr_c = torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0), 0.0, 0.02)
-                    qs_c = torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0), 0.0, 0.02)
-                    qg_c = torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0), 0.0, 0.02)
-                    qp_sum6 = qr_c + qs_c + qg_c
-                    sc6 = torch.where(
-                        qp_sum6 > 1.0e-9,
-                        torch.clamp(sub_crm.q_p / torch.clamp(qp_sum6, min=1.0e-9), 0.0, 4.0),
-                        torch.zeros_like(qp_sum6),
-                    )
-                    sub_crm.q_r = qr_c * sc6
-                    sub_crm.q_s = qs_c * sc6
-                    sub_crm.q_g = qg_c * sc6
+                    sub_crm.q_r = torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0), 0.0, 0.02)
+                    sub_crm.q_s = torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0), 0.0, 0.02)
+                    sub_crm.q_g = torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0), 0.0, 0.02)
+                    sub_crm.q_p = sub_crm.q_r + sub_crm.q_s + sub_crm.q_g
                 if getattr(sub_crm, "n_c", None) is not None:
                     sub_crm.n_c = torch.clamp(
                         torch.maximum(torch.nan_to_num(sub_crm.n_c, nan=0.0), sub_crm.q_c / 4.2e-12),

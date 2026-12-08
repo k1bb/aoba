@@ -382,7 +382,8 @@ def sample_cmip7_fields(
     iwp_sub = (crm.rho_d * crm.q_i * dz_4).sum(dim=0)
     clwvi = (lwp_sub + iwp_sub).reshape(nc, -1).mean(dim=-1)
     clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
-    clt = (((lwp_sub + iwp_sub) > 1.0e-4).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
+    # COSP ISCCP/MODIS optical-depth threshold tau ~ 0.30 (~2.0 g m^-2 condensate path; Bodas-Salcedo et al., 2011)
+    clt = (((lwp_sub + iwp_sub) > 2.0e-3).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
 
     # Precipitation (total, convective from strong CRM updraft subcolumns, snowfall)
     rain = rc.get("rain", torch.zeros_like(tas))

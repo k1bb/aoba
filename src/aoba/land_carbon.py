@@ -87,11 +87,12 @@ N_RETRANS_LEAF: float = 0.50       # Foliar N resorption efficiency during senes
 N_RETRANS_ROOT: float = 0.25       # Fine-root N resorption efficiency during turnover [-]
 N_UPTAKE_K_YR: float = 45.0        # Maximum diffusive mineral-N uptake rate constant (~8-day root labile-N turnover) [yr^-1]
 N_ROOT_HALF_SAT: float = 0.25      # Fine-root C half-saturation for diffusive N uptake [kg C m^-2]
-BNF_COST_S: float = 5.0            # FUN/Houlton BNF base carbon cost factor [kg C (kg N)^-1] (Fisher et al., 2010)
+BNF_COST_S: float = 10.0           # FUN/Houlton BNF base carbon cost factor [kg C (kg N)^-1] (Fisher et al., 2010)
 BNF_COST_A: float = -3.62          # Houlton et al. (2008) nitrogenase temperature curve intercept [-]
 BNF_COST_B: float = 0.27           # Houlton et al. (2008) nitrogenase temperature slope [C^-1]
 BNF_COST_C: float = 25.15          # Houlton et al. (2008) nitrogenase optimum temperature [C]
-BNF_MAX_NPP_FRAC: float = 0.022    # Max fraction of positive NPP allocatable to symbiotic BNF (~60-120 Tg N/yr; Fisher 2010) [-]
+BNF_MAX_NPP_FRAC: float = 0.012    # Max fraction of daytime positive NPP allocatable to symbiotic BNF (~60-120 Tg N/yr; Fisher 2010) [-]
+BNF_NMIN_HALF_INHIB: float = 0.005 # Soil mineral-N half-inhibition scale for symbiotic N2 fixation [kg N m^-2] (Fisher et al., 2010 FUN)
 BNF_ASYM_MAX_YR: float = 2.0e-4    # Asymbiotic free-living BNF max rate at 25 C [kg N m^-2 yr^-1] (~15-25 Tg N/yr)
 N_LEACH_RATE_YR: float = 0.60      # Mineral-N leaching rate constant under wet soil drainage [yr^-1]
 N_DENIT_RATE_YR: float = 0.80      # Anaerobic denitrification rate constant under waterlogging [yr^-1]
@@ -358,7 +359,7 @@ def compute_bnf_carbon_cost(t_soil_c: torch.Tensor) -> torch.Tensor:
     tc = torch.clamp(t_soil_c, min=-20.0, max=50.0)
     g_t = BNF_COST_A + BNF_COST_B * tc * (1.0 - 0.5 * tc / BNF_COST_C)
     eff = torch.clamp(torch.exp(torch.clamp(g_t, min=-10.0, max=2.0)), min=1.0e-3)
-    return BNF_COST_S / eff
+    return torch.clamp(BNF_COST_S / eff, min=8.0, max=5000.0)
 
 
 def _sync_lai_and_shed_excess_leaf(
@@ -809,15 +810,16 @@ def step_land_carbon_and_fire(
         u_soil_pot = u_mass + u_diff
         u_soil = torch.minimum(d_n_net, u_soil_pot)
 
-        # Optimal Symbiotic BNF (Fisher et al., 2010 FUN; Houlton et al., 2008)
+        # Optimal Symbiotic BNF (Fisher et al., 2010 FUN; Houlton et al., 2008) with mineral-N down-regulation
         d_n_rem = torch.clamp(d_n_net - u_soil, min=0.0)
         cost_fix = compute_bnf_carbon_cost(t0_c)  # [kg C / kg N]
-        c_bnf_cap = BNF_MAX_NPP_FRAC * pos_in * is_land
+        f_nmin_inhib = 1.0 / (1.0 + n_min_avail / BNF_NMIN_HALF_INHIB)
+        c_bnf_cap = BNF_MAX_NPP_FRAC * pos_in * f_nmin_inhib * is_land
         bnf_sym = torch.minimum(d_n_rem, c_bnf_cap / cost_fix)
         c_bnf_spent = bnf_sym * cost_fix  # Paid out of positive NPP surplus -> added to R_a (exact C conservation!)
 
         # Asymbiotic free-living microbial BNF entering soil mineral N directly
-        f_t_bnf = torch.clamp(5.0 / cost_fix, 0.0, 1.0)
+        f_t_bnf = torch.clamp(BNF_COST_S / cost_fix, 0.0, 1.0)
         bnf_asym = (BNF_ASYM_MAX_YR * dt_yr) * f_t_bnf * f_moist[0] * f_freeze[0] * is_land
 
         # Update N sufficiency EMA phi_N in [0.15, 1.0] (1.0 when N demand is zero/nighttime)

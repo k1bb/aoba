@@ -102,7 +102,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 2.8e-10  # Base SOA mass source at 30 C, full canopy, bright PAR (~250-300 Tg SOA/yr)
+BVOC_SOA_BASE_KGM2S: float = 7.0e-11  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
 
 
 @dataclass

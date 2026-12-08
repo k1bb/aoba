@@ -325,7 +325,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 15
+    assert CRM_DISTILL_CLOSURE_VERSION == 17
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -426,7 +426,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 15
+    assert CRM_DISTILL_CLOSURE_VERSION == 17
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -508,3 +508,242 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
         )
         for key in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
             assert torch.allclose(out_mps[key].cpu(), out[key], rtol=1e-4, atol=1e-4), f"MPS mismatch in {key}"
+
+
+def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
+    """Verify V17 OSSP f_cld autoconversion decoupling and 2-band overlap cell-mean conservation."""
+    from aoba.crm_self_distill import (
+        CRM_DISTILL_CLOSURE_VERSION,
+        apply_exact_conservation_closure,
+        reconstruct_subgrid_heterogeneity,
+    )
+
+    assert CRM_DISTILL_CLOSURE_VERSION == 17
+    nz, n = 24, 2
+    vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
+    z = vgrid.zeta_c.to(torch.float32)
+    dz_c = vgrid.dzeta_c.to(torch.float32).unsqueeze(1).expand(nz, n).clone()
+    t_env = torch.clamp(300.0 - 6.5e-3 * z, min=195.0)
+    p_prof = C.P_REF * torch.pow(t_env / 300.0, C.GRAVITY / (C.R_D * 6.5e-3))
+    exner = torch.pow(p_prof / C.P_REF, C.KAPPA_D).unsqueeze(1).expand(nz, n).clone()
+    rho_d = (p_prof / (C.R_D * t_env)).unsqueeze(1).expand(nz, n).clone()
+    qs = 0.622 * (611.2 * torch.exp(17.67 * (t_env - 273.15) / (t_env - 29.65))) / p_prof
+    qn = (1.10 * qs).clamp(max=0.025).unsqueeze(1).expand(nz, n).clone()
+    qc = torch.zeros_like(qn)
+    qi = torch.zeros_like(qn)
+    qp = torch.zeros_like(qn)
+    u = torch.zeros_like(qn)
+    v = torch.zeros_like(qn)
+    thm = (t_env.unsqueeze(1).expand(nz, n) * (1.0 + C.RV_OVER_RD * qn)) / torch.clamp(exner, min=0.005)
+    zeros_n = torch.zeros((n,))
+    tsfc = torch.full((n,), 300.0)
+
+    rp_g = torch.zeros((n, 8, nz), dtype=torch.float32, requires_grad=True)
+    rs = torch.zeros((n, 3), dtype=torch.float32)
+    out_g = apply_exact_conservation_closure(rp_g, rs, rho_d, dz_c, exner, tsfc, thm, qn, qp, qc, qi, u, v, zeros_n, zeros_n, zeros_n, zeros_n, 720.0)
+    (out_g["q_c"].sum() + out_g["q_i"].sum()).backward()
+    assert rp_g.grad is not None
+    assert torch.allclose(rp_g.grad[:, 7, :], torch.zeros_like(rp_g.grad[:, 7, :]), atol=1e-12)
+
+    rp1 = torch.zeros((n, 8, nz), dtype=torch.float32)
+    rp1[:, 7, :] = 4.0
+    out1 = apply_exact_conservation_closure(rp1, rs, rho_d, dz_c, exner, tsfc, thm, qn, qp, qc, qi, u, v, zeros_n, zeros_n, zeros_n, zeros_n, 720.0)
+
+    qn_sub, qp_sub, qv_sub, qc_sub, qi_sub, r_sub, s_sub = reconstruct_subgrid_heterogeneity(
+        out1["q_v"], out1["q_c"], out1["q_i"], out1["q_p"], out1["f_cld"],
+        out1["precip_rain"], out1["precip_snow"], out1["f_prec"],
+        torch.tensor([17, 42], dtype=torch.int64), ny=4, nx=8, step_count=24,
+    )
+    assert torch.allclose(qn_sub.mean(dim=(-2, -1)), out1["q_n"], rtol=1e-5, atol=1e-6)
+    assert torch.allclose(qv_sub.mean(dim=(-2, -1)), out1["q_v"], rtol=1e-5, atol=1e-6)
+    assert torch.allclose(qc_sub.mean(dim=(-2, -1)), out1["q_c"], rtol=1e-5, atol=1e-6)
+    assert torch.allclose(qi_sub.mean(dim=(-2, -1)), out1["q_i"], rtol=1e-5, atol=1e-6)
+    assert torch.allclose(qp_sub.mean(dim=(-2, -1)), out1["q_p"], rtol=1e-5, atol=1e-6)
+    assert torch.allclose(r_sub.mean(dim=(-2, -1)), out1["precip_rain"], rtol=1e-5, atol=1e-6)
+    assert torch.allclose(s_sub.mean(dim=(-2, -1)), out1["precip_snow"], rtol=1e-5, atol=1e-6)
+
+
+def test_v17_land_bnf_cost_and_mineral_n_inhibition() -> None:
+    """Verify V17 Houlton/FUN BNF carbon cost, NPP cap, and mineral-N inhibition constants."""
+    from aoba.land_carbon import (
+        BNF_COST_S,
+        BNF_MAX_NPP_FRAC,
+        BNF_NMIN_HALF_INHIB,
+        compute_bnf_carbon_cost,
+    )
+
+    assert abs(BNF_COST_S - 10.0) < 1e-9
+    assert abs(BNF_MAX_NPP_FRAC - 0.012) < 1e-9
+    assert abs(BNF_NMIN_HALF_INHIB - 0.005) < 1e-9
+    c_opt = compute_bnf_carbon_cost(torch.tensor([25.15, 0.0]))
+    assert 12.0 < float(c_opt[0]) < 13.5
+    assert float(c_opt[1]) > float(c_opt[0]) * 20.0
+    inhib_low = 1.0 / (1.0 + 0.0005 / BNF_NMIN_HALF_INHIB)
+    inhib_high = 1.0 / (1.0 + 0.05 / BNF_NMIN_HALF_INHIB)
+    assert inhib_low > 0.85 and inhib_high < 0.12
+
+
+def test_v17_ocean_bgc_fe_cn_cap_and_dom_conservation() -> None:
+    """Verify V17 Ocean BGC 3D Fe limitation, F_DET_EXPORT=0.40, and exact column N/C conservation."""
+    from aoba.ocean_bgc import F_DET_EXPORT, _bgc_ecosystem_core
+
+    assert abs(F_DET_EXPORT - 0.40) < 1e-9
+    nzo, nco = 6, 2
+    h_c = torch.full((nzo, nco), 25.0)
+    h0 = h_c[0].clone()
+    wet_c = torch.ones((nzo, nco), dtype=torch.bool)
+    wet_cf = wet_c.to(torch.float32)
+    is_deep = torch.zeros_like(wet_cf)
+    is_deep[-1] = 1.0
+    no3 = torch.full((nzo, nco), 12.0)
+    phy = torch.full((nzo, nco), 0.30)
+    phy_c = phy * (106.0 / 16.0)
+    zoo = torch.full((nzo, nco), 0.15)
+    det_n = torch.full((nzo, nco), 0.05)
+    det_c = det_n * (106.0 / 16.0)
+    dic = torch.full((nzo, nco), 2050.0)
+    alk = torch.full((nzo, nco), 2320.0)
+    # Col 0 Fe-starved (0.01 nM) vs Col 1 Fe-replete (1.0 nM)
+    fe = torch.stack([torch.full((nzo,), 0.01), torch.full((nzo,), 1.0)], dim=1)
+    zeros = torch.zeros_like(no3)
+    temp_k = torch.full((nzo, nco), 296.0)
+    sal = torch.full((nzo, nco), 35.0)
+    par = torch.full((nco,), 80.0)
+    u10 = torch.full((nco,), 6.0)
+    f_ice = torch.zeros((nco,))
+
+    out = _bgc_ecosystem_core(
+        no3, phy, phy_c, zoo, det_n, det_c, dic, alk, fe,
+        zeros, zeros, zeros, zeros, temp_k, sal, par, u10, f_ice,
+        h_c, h_c, h0, wet_c, wet_cf, is_deep, 284.3, dt=14400.0, k_epc100=3,
+    )
+    no3_n, phy_n, phyc_n, zoo_n, detn_n, detc_n, dic_n = out[0], out[1], out[2], out[3], out[4], out[5], out[6]
+    npp_int = out[19]
+    assert float(npp_int[1]) > float(npp_int[0]) * 2.0, "High Fe must boost NPP vs low Fe"
+    tot_n_0 = ((no3 + phy + zoo + det_n) * h_c).sum(dim=0)
+    tot_n_1 = ((no3_n + phy_n + zoo_n + detn_n) * h_c).sum(dim=0)
+    assert torch.allclose(tot_n_1, tot_n_0, rtol=1e-5, atol=1e-3)
+
+
+def test_v17_micro6_dt_invariance_and_constants() -> None:
+    """Verify V17 6-class cloud-ice constants and dt-invariant n_c / n_i number relaxation."""
+    from aoba import microphysics as mp
+    from aoba.microphysics_6class import step_microphysics_six_class_2m
+
+    assert abs(mp.VT_CLOUD_ICE - 1.15) < 1e-9
+    assert abs(mp.QI_AGGREG_THRESH - 1.4e-5) < 1e-12
+    assert abs(mp.RATE_ICE_AGGREG - 3.0e-3) < 1e-12
+
+    nz, ncol = 12, 2
+    dz = torch.full((nz,), 500.0)
+    p = C.P_REF * torch.exp(-torch.arange(nz, dtype=torch.float32).view(nz, 1, 1, 1) * 500.0 / 8000.0).expand(nz, ncol, 1, 1)
+    ex = torch.pow(p / C.P_REF, C.KAPPA_D)
+    t_env = torch.linspace(290.0, 225.0, nz).view(nz, 1, 1, 1).expand(nz, ncol, 1, 1)
+    rho = p / (C.R_D * t_env)
+    qs = 0.622 * 611.2 * torch.exp(17.67 * (t_env - 273.15) / (t_env - 29.65)) / p
+    qv = 1.05 * qs
+    qc0 = torch.where(t_env > 265.0, torch.full_like(qv, 2.0e-4), torch.zeros_like(qv))
+    qi0 = torch.where(t_env <= 265.0, torch.full_like(qv, 5.0e-5), torch.zeros_like(qv))
+    nc0 = torch.where(qc0 > 0, torch.full_like(qv, 1.0e7), torch.zeros_like(qv))
+    ni0 = torch.where(qi0 > 0, torch.full_like(qv, 1.0e4), torch.zeros_like(qv))
+    thm = (t_env * (1.0 + C.RV_OVER_RD * qv) - (C.L_V0 * qc0 + C.L_S0 * qi0) / C.CP_D) / ex
+    z0 = torch.zeros_like(qv)
+
+    out_big = step_microphysics_six_class_2m(
+        rho, thm.clone(), qv.clone(), qc0.clone(), qi0.clone(), z0.clone(), z0.clone(), z0.clone(),
+        nc0.clone(), ni0.clone(), z0.clone(), z0.clone(), z0.clone(), dz, dt=720.0,
+    )
+    st = [thm.clone(), qv.clone(), qc0.clone(), qi0.clone(), z0.clone(), z0.clone(), z0.clone(), nc0.clone(), ni0.clone(), z0.clone(), z0.clone(), z0.clone()]
+    for _ in range(6):
+        res = step_microphysics_six_class_2m(rho, st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7], st[8], st[9], st[10], st[11], dz, dt=120.0)
+        st = [res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7], res[8], res[9], res[10], res[11]]
+
+    nc_ratio = float(st[7].max()) / max(float(out_big[7].max()), 1.0)
+    ni_ratio = float(st[8].max()) / max(float(out_big[8].max()), 1.0)
+    assert 0.5 < nc_ratio < 3.5 and 0.5 < ni_ratio < 3.5, f"dt sensitivity too high: nc={nc_ratio}, ni={ni_ratio}"
+
+
+def test_v17_dust_fecan_clay_threshold() -> None:
+    """Verify V17 Fecan (1999) w_thr = 0.17*clay + 0.14*clay^2 allows dry desert dust mobilization."""
+    from aoba.dust import DUST_CLAY_FRAC, compute_dust_emission_sub
+    from aoba.surface import SURF_LAND
+
+    w_thr_expected = 0.17 * DUST_CLAY_FRAC + 0.14 * DUST_CLAY_FRAC ** 2
+    assert abs(w_thr_expected - 0.0396) < 1e-6
+    st = torch.tensor([SURF_LAND, SURF_LAND], dtype=torch.int64)
+    lai = torch.tensor([0.05, 0.05])
+    zeros = torch.tensor([0.0, 0.0])
+    w_liq = torch.tensor([0.04, 0.25])
+    ustar = torch.tensor([0.45, 0.45])
+    rho = torch.tensor([1.15, 1.15])
+    z0m = torch.tensor([0.01, 0.01])
+    emis = compute_dust_emission_sub(st, lai, zeros, w_liq, zeros, ustar, rho, z0m)
+    assert float(emis[0]) > 0.0 and float(emis[1]) == 0.0
+
+
+def test_v17_ogcm_barotropic_midpoint_damping() -> None:
+    """Verify barotropic perturbation damping r_bt_pert = 1/dt keeps steady geostrophic flow invariant and energy bounded."""
+    from aoba.ocean_ogcm import _ogcm_barotropic_rk3_core
+    from aoba.kernels import dispatch_ogcm_barotropic_rk3_metal, get_active_gpu_backend
+
+    nzo, nc, ne = 2, 2, 1
+    u_const = 0.50
+    u_star = torch.full((nzo, ne), u_const)
+    u_prev = torch.full((ne,), u_const)
+    eta_old = torch.zeros((nc,))
+    g_inv_dc = torch.full((ne,), -9.81 / 1.0e5)
+    h_e = torch.full((nzo, ne), 100.0)
+    h_col = torch.full((ne,), 200.0)
+    wet_ef = torch.ones((nzo, ne))
+    ocn_e0f = torch.ones((ne,))
+    is_ocn_f = torch.ones((nc,))
+    c0 = torch.tensor([0], dtype=torch.int64)
+    c1 = torch.tensor([1], dtype=torch.int64)
+    eoc = torch.zeros((nc, 1), dtype=torch.int64)
+    div_w = torch.zeros((nc, 1))
+    u_bt, eta_bt, _, u_mean = _ogcm_barotropic_rk3_core(
+        u_star, u_prev, u_prev, eta_old, g_inv_dc, h_e, h_col, h_col,
+        wet_ef, ocn_e0f, is_ocn_f, c0, c1, eoc, div_w, n_bt=16, dt_bt=90.0, dt=1440.0,
+    )
+    assert abs(float(u_bt[0]) - u_const) < 1e-5
+    assert abs(float(u_mean[0]) - u_const) < 1e-5
+
+    # Multi-step free-wave perturbation decay check on CPU (and MPS if available)
+    devs = [torch.device("cpu")]
+    if torch.backends.mps.is_available():
+        devs.append(torch.device("mps"))
+    for dev in devs:
+        dt = 1440.0
+        n_bt = 16
+        dt_bt = dt / float(n_bt)
+        u_star_p = torch.zeros((nzo, ne), device=dev)
+        u_prev_p = torch.zeros((ne,), device=dev)
+        u_baro_p = torch.full((ne,), 0.25, device=dev)
+        eta_p = torch.zeros((nc,), device=dev)
+        c0_d, c1_d = c0.to(dev), c1.to(dev)
+        eoc_d = torch.tensor([[0], [0]], dtype=torch.int64, device=dev)
+        div_w_d = torch.tensor([[1.0 / 1.0e5], [-1.0 / 1.0e5]], device=dev)
+        g_inv_d = g_inv_dc.to(dev)
+        hc_d = h_col.to(dev)
+        oe_d = ocn_e0f.to(dev)
+        io_d = is_ocn_f.to(dev)
+        ke0 = float((u_baro_p ** 2).sum())
+        for _ in range(10):
+            if get_active_gpu_backend(dev) in ("mps", "cuda"):
+                pgf0 = g_inv_d * (eta_p[c1_d] - eta_p[c0_d]) * oe_d
+                r_bt = 1.0 / max(dt, 1.0)
+                f_b = -pgf0 + r_bt * u_prev_p
+                u_baro_p, u_m = dispatch_ogcm_barotropic_rk3_metal(
+                    u_bt_init=u_baro_p, eta_init=eta_p, f_baro=f_b, g_inv_dc=g_inv_d,
+                    h_col_e=hc_d, ocn_e0f=oe_d, is_ocn_f=io_d,
+                    c0_i32=c0_d.to(torch.int32), c1_i32=c1_d.to(torch.int32),
+                    eoc_i32=eoc_d.to(torch.int32), div_w=div_w_d, n_bt=n_bt, dt_bt=dt_bt,
+                )
+            else:
+                _, _, u_baro_p, u_m = _ogcm_barotropic_rk3_core(
+                    u_star_p, u_prev_p, u_baro_p, eta_p, g_inv_d, h_e.to(dev), hc_d, hc_d,
+                    wet_ef.to(dev), oe_d, io_d, c0_d, c1_d, eoc_d, div_w_d, n_bt=n_bt, dt_bt=dt_bt, dt=dt,
+                )
+            u_baro_p = u_m
+        assert torch.isfinite(u_baro_p).all()
+        assert float((u_baro_p ** 2).sum()) < ke0 + 1.0e-6

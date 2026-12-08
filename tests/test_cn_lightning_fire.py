@@ -21,7 +21,7 @@ def test_bnf_temperature_optimality() -> None:
     """Verify Houlton (2008) / Fisher (2010, FUN) BNF cost peaks in efficiency near 25 C and shuts down at 0 C."""
     t_c = torch.tensor([0.0, 10.0, 25.15, 40.0])
     cost = compute_bnf_carbon_cost(t_c)
-    assert 5.5 < cost[2].item() < 7.0, f"Unexpected 25 C BNF cost: {cost[2].item()}"
+    assert 11.0 < cost[2].item() < 14.0, f"Unexpected 25 C BNF cost: {cost[2].item()}"
     assert cost[0].item() > 150.0, f"Arctic BNF cost should exceed 150 kgC/kgN, got {cost[0].item()}"
     assert cost[2].item() < cost[1].item() < cost[0].item()
     assert cost[2].item() < cost[3].item()

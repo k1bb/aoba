@@ -301,6 +301,7 @@ def init_ogcm_state(
     nz_ocn: int = 18,
     t_abyss_k: float = 274.5,
     grid_mode: str = "c",
+    steric_balance_eta: bool = True,
 ) -> OceanOGCMState:
     """Initialize 3D SCVT OGCM from `Earth2014 BED2014` bathymetry and analytic thermocline/halocline."""
     dev = sfc.t_ocean_ml.device
@@ -356,32 +357,63 @@ def init_ogcm_state(
     k_idx = torch.arange(nzo, device=dev).unsqueeze(1).expand(nzo, nc)
     k_bot = torch.where(wet_c, k_idx, torch.zeros_like(k_idx)).max(dim=0).values
 
-    # Smooth map-free initial thermocline & asymmetric polar halocline:
-    # T(z, lat) decays from SST toward WOA23-scale abyss T_abyss = 274.5 K (+1.35 C) with
-    # realistic pycnocline e-folding depth (460 m tropics -> 200 m poles, matching WOA23 global
-    # mean T ~ 3.5 C), while a WOA23-scale polar halocline (-2.0 psu * sin^8(lat) Arctic,
-    # -1.60 psu * sin^6(lat) Southern Ocean -> ~0.9-1.3 psu across 65-75S, globally normalized
-    # to exact S_REF_PSU = 34.7 psu) insulates sea ice from +1.35 C abyssal water and prevents
-    # spurious 2000-5000 m Weddell/Southern Ocean open-ocean deep-convection polynyas.
+    # AOBA Formulation Eq. (9.3c): two-scale ventilated-pycnocline + intermediate-water profile
+    # without an f=0 equatorial bulge, paired with polar halocline and Boussinesq steric free surface.
     lat_c = mesh.lat_cell.to(device=dev, dtype=dtype)
     cos2_lat = torch.cos(lat_c) ** 2
     sin2_lat = torch.sin(lat_c) ** 2
     sin6_lat = sin2_lat * sin2_lat * sin2_lat
     sin8_lat = (sin2_lat * sin2_lat) * (sin2_lat * sin2_lat)
-    d_therm = 200.0 + 260.0 * cos2_lat  # [nc] realistic WOA23-scale pycnocline depth
+    d1_therm = 185.0 + 420.0 * sin2_lat * cos2_lat
+    d2_therm = 300.0 + 850.0 * cos2_lat
     sst = sfc.t_ocean_ml.clone()
     z_rel = torch.clamp(z_c.unsqueeze(1) - z_c[0], min=0.0)
-    decay = torch.exp(-z_rel / d_therm.unsqueeze(0))
-    t_init = t_abyss_k + (sst.unsqueeze(0) - t_abyss_k) * decay
-    t_init[0] = sst
-    t_init = torch.where(wet_c, torch.clamp(t_init, min=C.T_FREEZE_OCEAN), torch.full_like(t_init, t_abyss_k))
+    decay = 0.75 * torch.exp(-torch.pow(z_rel / d1_therm.unsqueeze(0), 1.35)) + 0.25 * torch.exp(
+        -z_rel / d2_therm.unsqueeze(0)
+    )
+    t_prof = torch.clamp(t_abyss_k + (sst.unsqueeze(0) - t_abyss_k) * decay, min=C.T_FREEZE_OCEAN)
+    t_prof[0] = sst
+    t_init = torch.where(wet_c, t_prof, torch.full_like(t_prof, t_abyss_k))
 
     ds_lat = torch.where(lat_c >= 0.0, 2.0 * sin8_lat, 1.60 * sin6_lat)
     sal_raw = S_REF_PSU - ds_lat.unsqueeze(0) * torch.exp(-z_rel / 200.0)
     vol_init = h_c * mesh.area_cell.to(device=dev, dtype=dtype).unsqueeze(0)
     v_sum = torch.clamp(vol_init.sum(), min=1.0)
     sal_shift = S_REF_PSU - (vol_init * sal_raw).sum() / v_sum
-    sal_init = torch.where(wet_c, sal_raw + sal_shift, torch.full_like(sal_raw, S_REF_PSU))
+    s_prof = sal_raw + sal_shift
+    sal_init = torch.where(wet_c, s_prof, torch.full_like(s_prof, S_REF_PSU))
+
+    sst_span = (
+        float((sst[is_ocean].max() - sst[is_ocean].min()).item())
+        if bool(is_ocean.any())
+        else 0.0
+    )
+    if steric_balance_eta and sst_span > 1.0e-3:
+        z_ref_m = 2000.0
+        w_ref64 = torch.clamp(
+            (z_ref_m - z_w[:-1].detach().cpu().to(torch.float64))
+            / torch.clamp(dz_nom.detach().cpu().to(torch.float64), min=1.0e-6),
+            0.0,
+            1.0,
+        )
+        rho_prof_64 = compute_seawater_density_anomaly(
+            t_prof.detach().cpu().to(torch.float64),
+            s_prof.detach().cpu().to(torch.float64),
+            z_c.detach().cpu().to(torch.float64).unsqueeze(1),
+        )
+        dz_ref_64 = (w_ref64 * dz_nom.detach().cpu().to(torch.float64)).unsqueeze(1)
+        eta_raw_64 = -(rho_prof_64 * dz_ref_64).sum(dim=0) / float(C.RHO_SEAWATER)
+        ocn_cpu = is_ocean.detach().cpu()
+        area_ocn_64 = mesh.area_cell.detach().cpu().to(torch.float64) * ocn_cpu.to(torch.float64)
+        eta_mean_64 = (eta_raw_64 * area_ocn_64).sum() / torch.clamp(area_ocn_64.sum(), min=1.0)
+        eta_bal_64 = torch.where(
+            ocn_cpu,
+            torch.clamp(eta_raw_64 - eta_mean_64, -3.0, 3.0),
+            torch.zeros_like(eta_raw_64),
+        )
+        eta_init = eta_bal_64.to(device=dev, dtype=dtype)
+    else:
+        eta_init = torch.zeros(nc, device=dev, dtype=dtype)
     bathym_slope = _compute_bathymetric_slope(h_col, wet_c[0], mesh)
     # Evaluate initial volume-mean density anomaly in float64 on CPU to avoid float32 ULP bias
     vol_c64 = vol_init.detach().cpu().to(torch.float64) * wet_c.detach().cpu().to(torch.float64)
@@ -409,7 +441,7 @@ def init_ogcm_state(
         temp=t_init,
         sal=sal_init,
         u_edge=torch.zeros((nzo, ne), device=dev, dtype=dtype),
-        eta=torch.zeros(nc, device=dev, dtype=dtype),
+        eta=eta_init,
         u_baro=torch.zeros(ne, device=dev, dtype=dtype),
         w_vel=torch.zeros((nzo + 1, nc), device=dev, dtype=dtype),
         t_comp=torch.zeros((nzo, nc), device=dev, dtype=dtype),

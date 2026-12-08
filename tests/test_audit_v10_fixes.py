@@ -267,7 +267,7 @@ def test_v10_io_zarr_partial_tiles_and_cmip7_diag() -> None:
     m = init_aoba_model(cfg, device="cpu")
     step_aoba_model(m)
     ds = export_aoba_snapshot_xarray(m, include_2d=True, include_3d=False, include_subgrid_2d=True)
-    assert "t_sfc_sub" in ds and ds["t_sfc_sub"].shape == (1, m.mesh.n_cells, 4, 4)
+    assert "t_sfc_sub" in ds and ds["t_sfc_sub"].shape == (1, m.mesh.n_cells, *m.crm.rho_d.shape[2:])
     assert "t_canopy" in ds and ds["t_canopy"].shape == (1, m.mesh.n_cells)
 
     acc = CMIP7MonthlyAccumulator(include_plev19=False, include_ocean_3d=False)

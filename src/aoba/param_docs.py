@@ -595,8 +595,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 75.0 μm).",
     },
     "cloud_sw_inhomog": {
-        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.59）。小さいほど雲アルベド低下。",
-        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.59).",
+        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.62）。小さいほど雲アルベド低下。",
+        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.62).",
     },
     "microphysics_scheme": {
         "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(2M KK00) / six_class_2m(既定: 6種2M Morrison雨雪霰)。",
@@ -901,8 +901,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.8×10⁻⁵）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.8e-5).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.4×10⁻⁵）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.4e-5).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",
@@ -913,8 +913,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud-ice to snow aggregation rate constant [s⁻¹] (3.0e-3).",
     },
     "vt_cloud_ice": {
-        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 1.05; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
-        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (1.05; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
+        "ja": "雲氷（巻雲）の代表沈降速度 v_ti [m s⁻¹]（既定 1.15; Heymsfield & Iaquinta, 2000）。上層雲寿命と OLR を大きく左右する。",
+        "en": "Characteristic cloud-ice sedimentation speed [m s⁻¹] (1.15; Heymsfield & Iaquinta, 2000); strongly affects cirrus lifetime and OLR.",
     },
     "cloud_droplet_conc_cm3": {
         "ja": "1M/参照雲粒数濃度 N_c [cm⁻³]（既定 60）。2M ではエアロゾルから動的予報される。",
@@ -969,8 +969,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "k_sat_soil": {"ja": "飽和透水係数 K_sat [m s⁻¹]（7×10⁻⁶）。土壌浸透と地下流出速度を支配。", "en": "Saturated hydraulic conductivity K_sat [m s⁻¹] (7e-6) controlling infiltration and drainage."},
     "ice_impedance_omega": {"ja": "凍土氷含有率による透水阻害指数 Ω [-]（6.0）。永久凍土の浸透抑制を表現。", "en": "Frozen-soil hydraulic impedance exponent Ω [-] (6.0) reducing drainage in permafrost."},
     "wc_max_per_lai": {"ja": "単位 LAI あたりの樹冠遮断貯留容量 [kg m⁻² LAI⁻¹]（0.10 mm/LAI）。", "en": "Canopy rainfall interception storage capacity per unit LAI [kg m⁻² LAI⁻¹] (0.10)."},
-    "alpha_intercept_liq": {"ja": "降水が樹冠に遮断される効率係数 [-]（0.25；CLM5 Eq. 7.4）。", "en": "Canopy rainfall interception efficiency factor [-] (0.25; CLM5 Eq. 7.4)."},
-    "f_wet_max": {"ja": "樹冠濡れ面積率の上限 [-]（0.05；CLM4.5 Eq. 7.3）。", "en": "Maximum wetted canopy fraction [-] (0.05; CLM4.5 Eq. 7.3)."},
+    "alpha_intercept_liq": {"ja": "降水が樹冠に遮断される効率係数 [-]（0.45；CLM5 Eq. 7.4）。", "en": "Canopy rainfall interception efficiency factor [-] (0.45; CLM5 Eq. 7.4)."},
+    "f_wet_max": {"ja": "樹冠濡れ面積率の上限 [-]（0.25；CLM5 樹冠遮断蒸発）。", "en": "Maximum wetted canopy fraction [-] (0.25; CLM5 canopy interception evaporation)."},
     "dsl_dmax_mm": {"ja": "乾燥表土層 (DSL) の最大厚 [mm]（15.0 mm）。裸地蒸発の乾燥抵抗を制御。", "en": "Maximum dry surface layer (DSL) thickness [mm] (15.0 mm) controlling bare-soil evaporation resistance."},
     "land_eb_iterations": {"ja": "3 源（陽葉・陰葉・地表）連成エネルギー収支の陰的反復回数 [-]（既定 3）。", "en": "Number of coupled implicit iterations [-] for the 3-source sunlit/shaded/ground energy balance (3)."},
     "rho_snowpack": {"ja": "積雪の代表かさ密度 [kg m⁻³]（250.0）。積雪深と遮蔽率の換算に使用。", "en": "Bulk density of terrestrial snowpack [kg m⁻³] (250.0)."},

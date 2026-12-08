@@ -4145,7 +4145,8 @@ def main() -> None:
                     lwp_sub_m = (model.crm.rho_d * model.crm.q_c * dz_4m).sum(dim=0)
                     iwp_sub_m = (model.crm.rho_d * model.crm.q_i * dz_4m).sum(dim=0)
                     nc_m = model.mesh.n_cells
-                    clt_m = (((lwp_sub_m + iwp_sub_m) > 1.0e-4).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    # COSP ISCCP/MODIS optical-depth threshold tau ~ 0.30 (~2.0 g m^-2 condensate path; Bodas-Salcedo et al., 2011)
+                    clt_m = (((lwp_sub_m + iwp_sub_m) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)
@@ -4431,31 +4432,60 @@ def main() -> None:
                             f"dLWdn={sm_p.get('sfc_rad_rmse_lwd_wm2', float('nan')):.2f}({sm_p.get('sfc_rad_bias_lwd_wm2', float('nan')):+.2f}) W/m2",
                             flush=True,
                         )
-                    # Live unbiased Teacher-cohort vs Student-cohort parity canary (excludes OOD storm selection
-                    # so true Teacher-Student physics bias is never confounded with OOD thunderstorm targeting!)
+                    # Live unbiased Teacher-cohort vs Student-cohort parity canary
+                    # In shadow_pool mode, compare true teacher `sparse_crm_pool.crm` against student
+                    # `model.atmos` on the active valid pool cell IDs so shadow writes never mask bias.
                     if model.crm_distill is not None:
                         with torch.no_grad():
                             _cd = model.crm_distill
                             _st = int(_cd.stride)
                             _cid = _cd.cohort_id
-                            _rot_c = ((_cd.steps_seen - _cd.warmup_steps) // max(_cd.dwell_steps, 1)) % max(_st, 1)
-                            _anc_c = ((_cd.steps_seen - _cd.warmup_steps) // max(_cd.dwell_steps * 8, 1)) % max(_st, 1)
+                            _step_w = max(_cd.steps_seen - _cd.warmup_steps, 0)
+                            _rot_c = (_step_w // max(_cd.dwell_steps, 1)) % max(_st, 1)
+                            _anc_c = getattr(_cd, "anchor_cohort", None)
+                            if _anc_c is None:
+                                _anc_c = (_step_w // max(_cd.dwell_steps * 8, 1)) % max(_st, 1)
+                            else:
+                                _anc_c = int(_anc_c) % max(_st, 1)
                             _m_tea = (_cid == _rot_c) | (_cid == _anc_c)
                             _m_stu = ~_m_tea
-                            if bool(_m_tea.any()) and bool(_m_stu.any()):
-                                _p_c = (model.rad_cache["rain"] + model.rad_cache["snow"]) * 86400.0
-                                _dm_c = torch.clamp(model.atmos.rho_d * model.atmos.dz_c, min=0.0)
-                                _lwp_c = (_dm_c * torch.clamp(model.atmos.q_c, min=0.0)).sum(dim=0) * 1.0e3
-                                _iwp_c = (_dm_c * torch.clamp(model.atmos.q_i + model.atmos.q_p, min=0.0)).sum(dim=0) * 1.0e3
+                            _dm_c = torch.clamp(model.atmos.rho_d * model.atmos.dz_c, min=0.0)
+                            _p_c = (model.rad_cache["rain"] + model.rad_cache["snow"]) * 86400.0
+                            _lwp_c = (_dm_c * torch.clamp(model.atmos.q_c, min=0.0)).sum(dim=0) * 1.0e3
+                            _iwp_c = (_dm_c * torch.clamp(model.atmos.q_i, min=0.0)).sum(dim=0) * 1.0e3
+                            _pool = getattr(model, "sparse_crm_pool", None)
+                            _p_r = _lwp_r = _iwp_r = float("nan")
+                            _has_par = False
+                            if isinstance(_pool, dict) and _pool.get("slot_cell_ids") is not None and _pool.get("crm") is not None:
+                                _sids = _pool["slot_cell_ids"]
+                                _val = _sids >= 0
+                                if bool(_val.any()):
+                                    _t_ids = _sids[_val].long()
+                                    _pc = _pool["crm"]
+                                    _pqc = _pc.q_c.index_select(1, torch.nonzero(_val, as_tuple=False).squeeze(-1)).mean(dim=(-2, -1))
+                                    _pqi = _pc.q_i.index_select(1, torch.nonzero(_val, as_tuple=False).squeeze(-1)).mean(dim=(-2, -1))
+                                    _pdm = _dm_c.index_select(1, _t_ids)
+                                    _tea_lwp = float(((_pdm * torch.clamp(_pqc, min=0.0)).sum(dim=0) * 1.0e3).mean().item())
+                                    _tea_iwp = float(((_pdm * torch.clamp(_pqi, min=0.0)).sum(dim=0) * 1.0e3).mean().item())
+                                    _stu_lwp = float(_lwp_c.index_select(0, _t_ids).mean().item())
+                                    _stu_iwp = float(_iwp_c.index_select(0, _t_ids).mean().item())
+                                    _lwp_r = _tea_lwp / max(_stu_lwp, 1.0e-4)
+                                    _iwp_r = _tea_iwp / max(_stu_iwp, 1.0e-4)
+                                    if bool(_m_tea.any()) and bool(_m_stu.any()):
+                                        _p_r = float(_p_c[_m_tea].mean().item()) / max(float(_p_c[_m_stu].mean().item()), 1.0e-4)
+                                    _has_par = True
+                            elif bool(_m_tea.any()) and bool(_m_stu.any()):
                                 _p_r = float(_p_c[_m_tea].mean().item()) / max(float(_p_c[_m_stu].mean().item()), 1.0e-4)
                                 _lwp_r = float(_lwp_c[_m_tea].mean().item()) / max(float(_lwp_c[_m_stu].mean().item()), 1.0e-4)
                                 _iwp_r = float(_iwp_c[_m_tea].mean().item()) / max(float(_iwp_c[_m_stu].mean().item()), 1.0e-4)
+                                _has_par = True
+                            if _has_par:
                                 _lt_str = ""
-                                if model.last_lightning is not None:
+                                if model.last_lightning is not None and bool(_m_tea.any()) and bool(_m_stu.any()):
                                     _fl_c = model.last_lightning.flash_tot_cell
                                     _fl_r = float(_fl_c[_m_tea].mean().item()) / max(float(_fl_c[_m_stu].mean().item()), 1.0e-20)
                                     _lt_str += f" Light={_fl_r:.2f}x"
-                                if getattr(model, "last_red_sprites", None) is not None:
+                                if getattr(model, "last_red_sprites", None) is not None and bool(_m_tea.any()) and bool(_m_stu.any()):
                                     _sp_c = model.last_red_sprites.sprite_rate_cell
                                     _sp_r = float(_sp_c[_m_tea].mean().item()) / max(float(_sp_c[_m_stu].mean().item()), 1.0e-25)
                                     _lt_str += f" Sprite={_sp_r:.2f}x"

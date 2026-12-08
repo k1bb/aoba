@@ -124,10 +124,10 @@ def _compute_dust_emission_sub_core(
     liq_frac = torch.where(w_liq + w_ice > 1.0e-6, w_liq / torch.clamp(w_liq + w_ice, min=1.0e-6), torch.ones_like(w_liq))
     f_m = is_land * torch.clamp(1.0 - f_snow, 0.0, 1.0) * (1.0 - f_v) * f_w_mask * liq_frac
 
-    # Moisture-dependent threshold friction speed (Eqs. 31.6-31.9; Oleson et al., 2013 Eqs. 24.6-24.9).
+    # Moisture-dependent threshold friction speed (Fecan et al., 1999; Oleson et al., 2013 CLM5 Eqs. 31.6-31.9).
     rho_bulk = (1.0 - _sfc.SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
     w_grav = (w_liq + 0.917 * w_ice) * 1000.0 / rho_bulk
-    w_thr = 0.17 + 0.14 * DUST_CLAY_FRAC
+    w_thr = 0.17 * DUST_CLAY_FRAC + 0.14 * DUST_CLAY_FRAC * DUST_CLAY_FRAC
     f_w = torch.where(
         w_grav > w_thr,
         torch.sqrt(1.0 + 1.21 * torch.pow(torch.clamp(100.0 * (w_grav - w_thr), min=0.0), 0.68)),

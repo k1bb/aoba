@@ -1828,6 +1828,7 @@ kernel void crm_mynn_col(
     if (m >= M || nz < 2u || nz > 64u) return;
     uint col_dz = (dz_cols > 1u) ? m : 0u;
     uint n_int = nz - 1u;
+    bool no_sat_adj = (u_dim.w != 0u);
 
     float p_ref    = mp[0];
     float r_d      = mp[1];
@@ -1925,7 +1926,7 @@ kernel void crm_mynn_col(
         float pres = p_ref * arg * exner;
         float theta = thm / (1.0f + rv_ov_rd * qv);
         float temp = exner * theta;
-        float theta_l = theta - (lv0 * qc + ls0 * qi) / (cp_d * exner);
+        float theta_l = no_sat_adj ? theta : (theta - (lv0 * qc + ls0 * qi) / (cp_d * exner));
         float u_c = u_in[idx];
         float v_c = v_in[idx];
         float zc = z_c[dz_idx];
@@ -1961,7 +1962,7 @@ kernel void crm_mynn_col(
             float b_cond = (temp_int / theta_int) * dqsl;
             float c_cond = (1.0f + zvir * qn_int - (1.0f + zvir) * qc_int) * (theta_int * lv0 / (temp_int * cp_d)) - (1.0f + zvir) * theta_int;
 
-            float r_grid = (qc_int > 1.0e-6f) ? 1.0f : 0.0f;
+            float r_grid = (!no_sat_adj && qc_int > 1.0e-6f) ? 1.0f : 0.0f;
             float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - 0.5f * r_grid * a_cond * b_cond * c_cond;
             float beta_q0 = zvir * theta_int + 0.5f * r_grid * a_cond * c_cond;
             float n2_init = (gravity / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz);
@@ -2223,7 +2224,6 @@ kernel void crm_mynn_col(
 
     // Pass 5: single-factorization fused scalar (theta / q) increment-form tridiagonal solve
     // + telescoping flux reconstruction (reuses dead km_a/prod_c/l_c -> 0 extra stack arrays!)
-    bool no_sat_adj = (u_dim.w != 0u);
     float cp_eff0 = cp_d + cp_v * qv0;
     float shf_num = dt * (shf_sfc / (cp_eff0 * exn0));
     float evap_num = dt * evap_sfc;
@@ -8419,6 +8419,7 @@ kernel void crm_mynn_col_128(
     if (m >= M || nz < 2u || nz > 128u) return;
     uint col_dz = (dz_cols > 1u) ? m : 0u;
     uint n_int = nz - 1u;
+    bool no_sat_adj = (u_dim.w != 0u);
 
     float p_ref    = mp[0];
     float r_d      = mp[1];
@@ -8516,7 +8517,7 @@ kernel void crm_mynn_col_128(
         float pres = p_ref * arg * exner;
         float theta = thm / (1.0f + rv_ov_rd * qv);
         float temp = exner * theta;
-        float theta_l = theta - (lv0 * qc + ls0 * qi) / (cp_d * exner);
+        float theta_l = no_sat_adj ? theta : (theta - (lv0 * qc + ls0 * qi) / (cp_d * exner));
         float u_c = u_in[idx];
         float v_c = v_in[idx];
         float zc = z_c[dz_idx];
@@ -8552,7 +8553,7 @@ kernel void crm_mynn_col_128(
             float b_cond = (temp_int / theta_int) * dqsl;
             float c_cond = (1.0f + zvir * qn_int - (1.0f + zvir) * qc_int) * (theta_int * lv0 / (temp_int * cp_d)) - (1.0f + zvir) * theta_int;
 
-            float r_grid = (qc_int > 1.0e-6f) ? 1.0f : 0.0f;
+            float r_grid = (!no_sat_adj && qc_int > 1.0e-6f) ? 1.0f : 0.0f;
             float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - 0.5f * r_grid * a_cond * b_cond * c_cond;
             float beta_q0 = zvir * theta_int + 0.5f * r_grid * a_cond * c_cond;
             float n2_init = (gravity / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz);
@@ -8814,7 +8815,6 @@ kernel void crm_mynn_col_128(
 
     // Pass 5: single-factorization fused scalar (theta / q) increment-form tridiagonal solve
     // + telescoping flux reconstruction (reuses dead km_a/prod_c/l_c -> 0 extra stack arrays!)
-    bool no_sat_adj = (u_dim.w != 0u);
     float cp_eff0 = cp_d + cp_v * qv0;
     float shf_num = dt * (shf_sfc / (cp_eff0 * exn0));
     float evap_num = dt * evap_sfc;

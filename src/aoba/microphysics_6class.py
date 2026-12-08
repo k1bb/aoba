@@ -324,8 +324,9 @@ def step_microphysics_six_class_2m(
     ni_min = 1.0e2 * inv_rho_safe
     ni_max = 5.0e6 * inv_rho_safe
     nc_tgt_raw = ccn_m3 * inv_rho_safe
+    a_num_relax = -math.expm1(-float(dt) / 1040.0)
     nc_target = torch.where(qc > 1.0e-7, nc_tgt_raw, torch.zeros_like(qc))
-    nc_cur = torch.where(qc > 1.0e-7, torch.clamp(0.5 * torch.clamp(n_c, min=0.0) + 0.5 * nc_target, min=nc_min, max=nc_max), torch.zeros_like(qc))
+    nc_cur = torch.where(qc > 1.0e-7, torch.clamp((1.0 - a_num_relax) * torch.clamp(n_c, min=0.0) + a_num_relax * nc_target, min=nc_min, max=nc_max), torch.zeros_like(qc))
 
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=40.0)
     inp_fac = (1.0 - 0.80 * is_ocn) + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
@@ -338,7 +339,7 @@ def step_microphysics_six_class_2m(
         torch.clamp((5.0 * torch.exp(0.304 * t_sub) * inp_fac + ni_hom) * inv_rho_safe, min=ni_min, max=ni_max),
         torch.zeros_like(qi),
     )
-    ni_cur = torch.where(qi > 1.0e-8, torch.clamp(0.5 * torch.clamp(n_i, min=0.0) + 0.5 * ni_target, min=ni_min, max=ni_max), torch.zeros_like(qi))
+    ni_cur = torch.where(qi > 1.0e-8, torch.clamp((1.0 - a_num_relax) * torch.clamp(n_i, min=0.0) + a_num_relax * ni_target, min=ni_min, max=ni_max), torch.zeros_like(qi))
 
     nr_cur = torch.clamp(n_r, min=0.0)
     ns_cur = torch.clamp(n_s, min=0.0)
@@ -478,7 +479,7 @@ def step_microphysics_six_class_2m(
         qg_eff = torch.maximum(qg_k, fq_g / (rd_sk * 3.0))
 
         t_k = temp_mid[k]
-        f_habit = 0.25 + 0.75 * torch.sigmoid((t_k - 243.15) / 7.0)
+        f_habit = 0.40 + 0.60 * torch.sigmoid((t_k - 243.15) / 7.0)
         vi_scale = max(float(_mp.VT_CLOUD_ICE) / 0.22, 0.1) * f_habit
         vr_scale = (float(_mp.A_FALL_RAIN) / 842.0) * ((1000.0 / max(float(_mp.RHO_RAIN), 100.0)) ** 0.14)
         vs_scale = (float(_mp.A_FALL_SNOW) / 4.84) * ((100.0 / max(float(_mp.RHO_SNOW), 20.0)) ** 0.10)
