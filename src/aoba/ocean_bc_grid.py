@@ -811,6 +811,8 @@ def step_ogcm_bc_baroclinic_momentum(
     rk3_update_c_fn: Any,
     rk3_update_c_lamb_fn: Any = None,
     release_c_ws_fn: Any = None,
+    u_edge_masked: bool = False,
+    release_stale_u_vert: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance Helmholtz-coupled B-C grid (`"bc"`) 3D baroclinic momentum with ZERO TRiSK."""
     _ = a_div
@@ -826,7 +828,9 @@ def step_ogcm_bc_baroclinic_momentum(
         u_v0 = project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef)
     else:
         u_v0 = _clamp_vert_speed(project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef))
-    u_c0 = u_edge_cur * wet_ef
+    if release_stale_u_vert:
+        ogcm.u_vert_xyz = u_v0
+    u_c0 = u_edge_cur if u_edge_masked else (u_edge_cur * wet_ef)
 
     a_h_b_nd = min(float(a_h_nd), 0.012 / max(float(dt), 1.0))
     nu_4_b_nd = min(float(nu_4_nd), 0.00025 / max(float(dt), 1.0))
@@ -922,6 +926,8 @@ def step_ogcm_bc_baroclinic_momentum(
 
         u_cs = u_cs_next
         u_vs = u_vs_next
+    if release_stale_u_vert:
+        ogcm.u_vert_xyz = u_vs
     f_fixed_v = u_v0 = u_c0 = u_cs_next = u_vs_next = None  # type: ignore[assignment]
     if release_c_ws_fn is not None:
         release_c_ws_fn()
@@ -951,11 +957,15 @@ def step_ogcm_bc_baroclinic_momentum(
     u_cs = None  # type: ignore[assignment]
 
     u_v_vdiff = _solve_bgrid_vert_vdiff(mesh, u_vs, av_diag, wet_ef, bcs, dt)
+    if release_stale_u_vert:
+        ogcm.u_vert_xyz = u_v_vdiff
     u_vs = None  # type: ignore[assignment]
 
     u_c_coupled, u_v_coupled = couple_ogcm_bc_helmholtz(
         mesh, u_c_vdiff.mul_(wet_ef), u_v_vdiff, wet_cf, wet_ef, bcs
     )
+    if release_stale_u_vert:
+        ogcm.u_vert_xyz = u_v_coupled
     u_c_vdiff = u_v_vdiff = None  # type: ignore[assignment]
     return u_c_coupled, u_v_coupled
 

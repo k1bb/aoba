@@ -2382,6 +2382,7 @@ def _step_ogcm_voronoi_impl(
     z_int_m = ogcm.z_w[1:-1].unsqueeze(1)
 
     use_gpu_ogcm = get_active_gpu_backend(dev) in ("mps", "cuda") and ogcm.temp.dtype == torch.float32
+    pin_ocn_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
     h0_old_eff = torch.maximum(h_c_safe[0] + (ogcm.eta * is_ocn_f), 0.5 * h_c_safe[0])
     h_c_safe_pre = torch.cat([h0_old_eff.unsqueeze(0), h_c_safe[1:]], dim=0)
     swe_prev_eff = ogcm.swe_seaice_prev if ogcm.swe_seaice_prev is not None else sfc.swe_seaice
@@ -2422,6 +2423,11 @@ def _step_ogcm_voronoi_impl(
             dm_swe_thermo=dm_swe_thermo,
         )
     h_c_safe_pre = None  # type: ignore[assignment]
+    if not pin_ocn_ws:
+        ogcm.temp = T
+        ogcm.sal = S
+        ogcm.t_comp = t_comp
+        ogcm.s_comp = s_comp
 
     if ogcm.seaice_evp is not None and enable_seaice_drift:
         from aoba.seaice_evp import EVP_C_WATER
@@ -2443,6 +2449,8 @@ def _step_ogcm_voronoi_impl(
 
     # 3b. Reconstruct 3D cell-centered ocean currents & diagnose KPP / shear / tidal mixing
     u = ogcm.u_edge * wet_ef
+    if not pin_ocn_ws:
+        ogcm.u_edge = u
     u_cell, v_cell = reconstruct_cell_winds(mesh, u)
     kv_diag, av_diag, h_bl, f_nl_t, f_nl_s = _diagnose_kpp_and_vertical_mixing(
         T=T, S=S, rho_anom=rho_anom, u_cell=u_cell, v_cell=v_cell,
@@ -2567,6 +2575,8 @@ def _step_ogcm_voronoi_impl(
                 _f_fixed_c_gpu, _rk3_upd_c_gpu,
                 rk3_update_c_lamb_fn=_rk3_upd_c_lamb_gpu,
                 release_c_ws_fn=_release_c_ws_gpu,
+                u_edge_masked=True,
+                release_stale_u_vert=not pin_ocn_ws,
             )
             ws_bc = u_seq_bc = _f_fixed_c_gpu = _rk3_upd_c_gpu = _rk3_upd_c_lamb_gpu = _release_c_ws_gpu = None  # type: ignore[assignment]
         else:
