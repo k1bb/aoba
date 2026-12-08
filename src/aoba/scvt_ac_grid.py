@@ -814,6 +814,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
+            del edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_a_slow, tend_u_c_slow, tend_w_slow, uh_acc, om_acc
     else:
         gamma = C.GAMMA_D
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
@@ -1222,6 +1223,7 @@ def _step_scvt_ac_rk3_hevi_impl(
         visc_u_a = dispatch_scvt_ac_reconstruct_comb_cell_metal(
             mesh, a_xyz=biharm_a, u_edge=visc_div_c, scale_e=1.0, project_tangent=True,
         )
+        del lap2_u0, grad_div_u0, div_u0, lap4_u_raw, lap2_div_raw, lap2_th_raw, visc_div_c, flx_th4, biharm_a
     else:
         lap4_u_nd = dx2 * compute_vector_laplacian_edge(mesh, dx2 * lap2_u0)[0]
         lap2_div_nd = dx2 * compute_scalar_laplacian_cell(mesh, div_u0)
@@ -1299,6 +1301,7 @@ def _step_scvt_ac_rk3_hevi_impl(
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
+            del edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_a_slow, tend_u_c_slow, tend_w_slow, uh_acc, om_acc
     else:
         gamma = C.GAMMA_D
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):

@@ -7,7 +7,7 @@ from typing import Any
 import torch
 
 from aoba import constants as C
-from aoba.runtime import clear_cuda_graph_cache, resolve_device_index
+from aoba.runtime import clear_cuda_graph_cache, resolve_device_index, should_pin_gpu_workspace
 
 
 _SCVT_FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
@@ -10634,7 +10634,8 @@ def run_scvt_fct_advect_metal(
             "q_td": torch.empty((B, nz, nc), device=dev, dtype=torch.float32),
             "r_pm": torch.empty((B, nz, nc, 2), device=dev, dtype=torch.float32),
         }
-        _cache_put(_SCVT_FCT_WS_CACHE, key, ws)
+        if should_pin_gpu_workspace(dev, nz * nc):
+            _cache_put(_SCVT_FCT_WS_CACHE, key, ws)
     az_w = ws["az"][:B]
     q_td_w = ws["q_td"][:B]
     r_pm_w = ws["r_pm"][:B]
@@ -11196,7 +11197,8 @@ def run_ogcm_fct_zstar_metal(
             "qp": torch.zeros((B, nzo, nc), device=dev, dtype=dtype),
             "topo_key": tkey,
         }
-        _cache_put(_OGCM_FCT_WS_CACHE, key, ws)
+        if should_pin_gpu_workspace(dev, nzo * nc):
+            _cache_put(_OGCM_FCT_WS_CACHE, key, ws)
     elif ws["topo_key"] != tkey:
         # Mask changed (e.g. different test case with same shape): re-zero dry s_dqdx_ew / qp once
         ws["s_dqdx_ew"].zero_()
@@ -11649,7 +11651,8 @@ def run_scvt_rk3_prep_metal(
             "tend_u_slow": torch.empty((nz, ne), device=dev, dtype=dtype),
             "tend_w_slow": torch.empty((nz - 1, nc), device=dev, dtype=dtype),
         }
-        _cache_put(_SCVT_PREP_WS_CACHE, ws_key, ws)
+        if should_pin_gpu_workspace(dev, nz * nc):
+            _cache_put(_SCVT_PREP_WS_CACHE, ws_key, ws)
 
     zw_c = zw_slope_e.contiguous()
     zw_ptr = zw_c.data_ptr()
@@ -12263,7 +12266,8 @@ def run_ogcm_gm_bolus_edge_metal(
     psi_int = _OGCM_GM_WS_CACHE.get(psi_key)
     if psi_int is None:
         psi_int = torch.empty((max(nzo - 1, 1), ne), device=dev, dtype=dtype)
-        _cache_put(_OGCM_GM_WS_CACHE, psi_key, psi_int)
+        if should_pin_gpu_workspace(dev, max(nzo - 1, 1) * nc):
+            _cache_put(_OGCM_GM_WS_CACHE, psi_key, psi_int)
     dummy1 = torch.zeros(1, device=dev, dtype=dtype)
     gm_s = gm_scale_e.contiguous() if (enable_scale_aware_gm and gm_scale_e is not None) else dummy1
     fk_c = fk_coef_e.contiguous() if (enable_submeso and fk_coef_e is not None) else dummy1

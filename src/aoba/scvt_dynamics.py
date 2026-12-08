@@ -459,12 +459,32 @@ def fct_advect_scvt_batch(
     uh_edge: torch.Tensor,
     omega_z: torch.Tensor,
     dt: float,
+    *,
+    max_batch: int | None = None,
 ) -> torch.Tensor:
     """Batched positive-definite SCVT Zalesak FCT over `[B, Nz, N_cells]`."""
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
     if dx_min is None:
         dx_min = float(mesh.dc_edge.min().item())
         setattr(mesh, "_dc_edge_min_m", dx_min)
+    if q_batch.ndim == 3:
+        b_tot = int(q_batch.shape[0])
+        b_max = (
+            max(1, int(max_batch))
+            if max_batch is not None
+            else max(2, 160_000_000 // max(int(q_batch.shape[1]) * int(q_batch.shape[2]), 1))
+        )
+        if b_tot > b_max:
+            return torch.cat(
+                [
+                    fct_advect_scvt_batch(
+                        mesh, q_batch[b0 : min(b0 + b_max, b_tot)], mass_old, mass_new, uh_edge, omega_z, dt,
+                        max_batch=b_max,
+                    )
+                    for b0 in range(0, b_tot, b_max)
+                ],
+                dim=0,
+            )
     n_sub = max(1, int(math.ceil(dt * 150.0 / (0.85 * max(dx_min, 1.0)))))
     if q_batch.ndim == 3 and can_use_crm_metal(q_batch[0], max_nz=128):
         if n_sub == 1:

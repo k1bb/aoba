@@ -182,3 +182,53 @@ def test_coupled_ocean_device_with_bgc(tmp_path: Path, monkeypatch: pytest.Monke
         step_aoba_model(model)
     assert torch.isfinite(model.ogcm.bgc.dic).all()
     assert torch.isfinite(model.ogcm.temp).all()
+
+
+def test_highres_cuda_chunk_caps() -> None:
+    """Verify glevel>=8 chunk sizing caps radiation & CRM buffers safely on <=48 GiB CUDA GPUs."""
+    from aoba.runtime import HardwareProfile, compute_optimal_chunks
+
+    hw_a100_40 = HardwareProfile(
+        chip_name="NVIDIA A100-SXM4-40GB",
+        backend="cuda",
+        gpu_cores=108,
+        perf_cores=32,
+        total_cores=32,
+        total_ram_gb=256.0,
+        device_mem_gb=40.0,
+    )
+    opt = compute_optimal_chunks(
+        glevel=8,
+        nz=48,
+        crm_nx=16,
+        crm_ny=1,
+        hw=hw_a100_40,
+        ocean_glevel=8,
+        ocean_nz=48,
+        ocean_mode="ogcm_3d",
+        crm_sfc_tiles=1,
+        ocean_on_same_device=False,
+    )
+    assert opt["rad_col_chunk"] <= 32768
+    assert opt["crm_col_chunk"] <= 4096
+
+
+def test_fct_advect_scvt_batch_chunking_equivalence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify batched SCVT FCT chunking along batch dim B matches unchunked result to machine precision."""
+    from aoba.scvt_dynamics import fct_advect_scvt_batch
+
+    monkeypatch.setenv("AOBA_OUTPUT_DIR", str(tmp_path / "out_fct"))
+    mesh = build_scvt_mesh(glevel=2, n_lloyd_iter=4, use_earth2014=False, device=torch.device("cpu"))
+    nz, nc, ne, B = 6, mesh.n_cells, mesh.n_edges, 5
+    torch.manual_seed(42)
+    q_batch = torch.rand((B, nz, nc), dtype=torch.float32) * 0.02
+    mass_old = torch.full((nz, nc), 1000.0, dtype=torch.float32)
+    mass_new = torch.full((nz, nc), 1005.0, dtype=torch.float32)
+    uh_edge = torch.randn((nz, ne), dtype=torch.float32) * 5.0
+    omega_z = torch.randn((nz + 1, nc), dtype=torch.float32) * 0.2
+    omega_z[0].zero_()
+    omega_z[-1].zero_()
+
+    ref = fct_advect_scvt_batch(mesh, q_batch, mass_old, mass_new, uh_edge, omega_z, 60.0, max_batch=100)
+    chk = fct_advect_scvt_batch(mesh, q_batch, mass_old, mass_new, uh_edge, omega_z, 60.0, max_batch=2)
+    assert torch.allclose(ref, chk, atol=1.0e-7, rtol=1.0e-6)

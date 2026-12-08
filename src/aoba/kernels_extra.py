@@ -8,7 +8,7 @@ from typing import Any
 import torch
 
 from aoba import constants as C
-from aoba.runtime import clear_cuda_graph_cache, resolve_device_index
+from aoba.runtime import clear_cuda_graph_cache, resolve_device_index, should_pin_gpu_workspace
 
 _MAX_WS_CACHE: int = 32
 _FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
@@ -9729,7 +9729,8 @@ def run_scvt_fast_acoustic_metal(
             "uh_acc": torch.zeros_like(u0),
             "om_acc": torch.zeros_like(w0),
         }
-        _cache_put(_SCVT_WS_CACHE, key, ws)
+        if should_pin_gpu_workspace(dev, nz * n_cells):
+            _cache_put(_SCVT_WS_CACHE, key, ws)
 
     if accum_fluxes:
         ws["uh_acc"].zero_()

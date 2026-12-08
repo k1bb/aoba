@@ -383,6 +383,14 @@ def compute_optimal_chunks(
             crm_chunk = min(crm_chunk, crm_cap_mem)
         rad_single_pass = rad_chunk >= m_sub
         crm_single_pass = crm_chunk >= n_cells
+    elif hw.backend == "cuda" and n_cells >= 262_144 and float(hw.device_mem_gb) <= 60.0:
+        # At glevel>=8 on <=48 GiB GPUs, 32,768 columns saturates all A100/H100 SMs while capping
+        # CRM/SGS/MYNN/CKD working buffers under ~0.6 GiB so host RK3/FCT have ample room.
+        rad_chunk = min(rad_chunk, 32768)
+        crm_cap_highres = max(4096, ((32768 // max(n_sub, 1)) // 512) * 512)
+        crm_chunk = min(crm_chunk, crm_cap_highres)
+        rad_single_pass = rad_chunk >= m_sub
+        crm_single_pass = crm_chunk >= n_cells
 
     return {
         "crm_col_chunk": int(crm_chunk),
@@ -592,7 +600,51 @@ _CUDA_GRAPH_MAX_ENTRIES: int = 128
 _CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, str], object] = {}
 _CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
 _CUDA_AUX_STREAMS: dict[tuple[int, str], object] = {}
+_CUDA_HIGHRES_STREAMING_DEVS: set[int] = set()
+HIGHRES_3D_ELEMS_THRESHOLD: int = 20_000_000
 _OUTER_CG_TLS = threading.local()
+
+
+def configure_highres_device_policy(
+    device: torch.device | str | int | None,
+    n_cells: int,
+    nz: int = 48,
+) -> bool:
+    """Enable streaming workspace recycling and bypass outer CUDA Graph duplication at glevel>=8 scale."""
+    if device is None or not torch.cuda.is_available():
+        return False
+    dev = torch.device(f"cuda:{device}") if isinstance(device, int) else torch.device(device)
+    if dev.type != "cuda":
+        return False
+    idx = resolve_device_index(dev)
+    mem_gb = float(torch.cuda.get_device_properties(idx).total_memory) / (1024.0 ** 3)
+    vol_3d = int(n_cells) * max(int(nz), 1)
+    enable_streaming = (vol_3d >= HIGHRES_3D_ELEMS_THRESHOLD and mem_gb <= 60.0) or (vol_3d >= 60_000_000)
+    if enable_streaming:
+        _CUDA_HIGHRES_STREAMING_DEVS.add(idx)
+        clear_cuda_graph_cache(idx)
+    else:
+        _CUDA_HIGHRES_STREAMING_DEVS.discard(idx)
+    return enable_streaming
+
+
+def should_pin_gpu_workspace(device: torch.device, n_3d_elems: int) -> bool:
+    """Return False when multi-GB 3D workspaces should recycle through CUDACachingAllocator across phases."""
+    if device.type != "cuda":
+        return True
+    if torch.cuda.is_current_stream_capturing() or _cg_outer_depth() > 0:
+        return True
+    idx = resolve_device_index(device)
+    if idx in _CUDA_HIGHRES_STREAMING_DEVS:
+        return False
+    if int(n_3d_elems) >= HIGHRES_3D_ELEMS_THRESHOLD:
+        try:
+            mem_gb = float(torch.cuda.get_device_properties(idx).total_memory) / (1024.0 ** 3)
+            if mem_gb <= 60.0 or int(n_3d_elems) >= 60_000_000:
+                return False
+        except Exception:
+            pass
+    return True
 
 
 def _cg_outer_depth() -> int:
@@ -709,6 +761,8 @@ def can_use_cuda_graph(device: torch.device | torch.Tensor | str | None) -> bool
     dev_type = device.type if isinstance(device, torch.device) else str(device).split(":")[0]
     if not (dev_type == "cuda" and torch.cuda.is_available()):
         return False
+    if resolve_device_index(device) in _CUDA_HIGHRES_STREAMING_DEVS:
+        return False
     try:
         from aoba.autotune import get_tuned_flag
 
@@ -790,6 +844,8 @@ def run_cuda_graph_cached(
     if any(t.requires_grad for t in live_inputs):
         return body_fn(live_inputs)
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
+    if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
+        return train_body_fn(live_inputs)
     scoped_key = (dev_idx,) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
@@ -872,6 +928,8 @@ def run_cuda_graph_train_step(
     capture applies the exact single gradient update for the capture step with zero extra steps.
     """
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
+    if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
+        return train_body_fn(live_inputs)
     scoped_key = (dev_idx,) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):

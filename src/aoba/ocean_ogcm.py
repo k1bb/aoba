@@ -81,6 +81,7 @@ from aoba.runtime import (
     maybe_reclaim_device_cache,
     resolve_device_index,
     run_cuda_graph_cached,
+    should_pin_gpu_workspace,
 )
 from aoba.scvt_dynamics import (
     compute_scvt_divergence,
@@ -133,7 +134,8 @@ def _get_ogcm_mom_ws(
     if need_c_trisk:
         ws["eta"] = torch.zeros((nzo, ne, 2), device=dev, dtype=dtype)
         ws["cor"] = torch.zeros((nzo, ne), device=dev, dtype=dtype)
-    _OGCM_MOM_WS_CACHE[key] = ws
+    if should_pin_gpu_workspace(dev, int(nzo) * int(nc)):
+        _OGCM_MOM_WS_CACHE[key] = ws
     return ws
 
 # ---------------------------------------------------------------------------

@@ -70,6 +70,7 @@ from aoba.radiation_ckd import CH4_PREIND_PPMV, N2O_PREIND_PPMV, compute_ckd_rad
 from aoba.runtime import (
     can_use_cuda_graph,
     can_use_cuda_stream_overlap,
+    configure_highres_device_policy,
     get_cuda_aux_stream,
     maybe_cuda_compile,
     maybe_reclaim_device_cache,
@@ -1462,6 +1463,7 @@ def init_aoba_model(
         dtype=dtype,
         planet_preset=cfg.planet_preset,
     )
+    configure_highres_device_policy(dev, mesh.n_cells, cfg.nz)
     vgrid = build_vertical_grid(
         nz=cfg.nz,
         z_top=cfg.z_top,
@@ -1620,6 +1622,13 @@ def init_aoba_model(
             from aoba.seaice_evp import init_seaice_evp_state
 
             ogcm.seaice_evp = init_seaice_evp_state(sfc, mesh)
+
+    if _is_ogcm_3d_mode(cfg.ocean_mode):
+        configure_highres_device_policy(
+            ocn_dev,
+            ocn_mesh.n_cells if ocn_mesh is not None else mesh.n_cells,
+            cfg.ocean_nz,
+        )
 
     sfc_sub = init_surface_state(
         _cell_to_sub(mesh.surf_type, nc, n_sub),

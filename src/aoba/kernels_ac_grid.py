@@ -11,7 +11,7 @@ from typing import Any
 import torch
 
 from aoba import constants as C
-from aoba.runtime import clear_cuda_graph_cache, resolve_device_index
+from aoba.runtime import clear_cuda_graph_cache, resolve_device_index, should_pin_gpu_workspace
 
 
 AC_GRID_METAL_SHADER_SRC = """
@@ -2323,7 +2323,8 @@ def run_scvt_ac_rk3_stage_prep_metal(
             "pgf_a": torch.empty((3, nz, nc), device=dev, dtype=torch.float32),
             "zero_e": torch.zeros((1,), device=dev, dtype=torch.float32),
         }
-        _AC_PREP_WS_CACHE[ws_key] = ws
+        if should_pin_gpu_workspace(dev, nz * nc):
+            _AC_PREP_WS_CACHE[ws_key] = ws
 
     zw_c = zw_slope_e.contiguous()
     if ws["k_slope_ptr"] != zw_c.data_ptr():
@@ -2637,7 +2638,8 @@ def run_scvt_agrid_fast_acoustic_metal(
             "uh_acc": torch.zeros((nz, ne), device=dev, dtype=torch.float32),
             "om_acc": torch.zeros((nz + 1, nc), device=dev, dtype=torch.float32),
         }
-        _AGRID_ACOUSTIC_WS_CACHE[ws_key] = ws
+        if should_pin_gpu_workspace(dev, nz * nc):
+            _AGRID_ACOUSTIC_WS_CACHE[ws_key] = ws
 
     accum_u = 1 if accum_fluxes else 0
     if accum_fluxes:
@@ -2879,7 +2881,8 @@ def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> d
             "psi_v": torch.zeros((nzo, nv), device=dev, dtype=torch.float32),
             "d_div_c": torch.zeros((nzo, nc), device=dev, dtype=torch.float32),
         }
-        _OGCM_BC_WS_CACHE[key] = ws
+        if should_pin_gpu_workspace(dev, nzo * nc):
+            _OGCM_BC_WS_CACHE[key] = ws
     return ws
 
 
