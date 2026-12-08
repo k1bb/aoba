@@ -92,7 +92,7 @@ PHY_MORT_LIN_D: float = 0.03           # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
 DET_REMIN_D: float = 0.12              # Detritus remineralization rate at T_ref (z* ~ 125 m) [d^-1]
 DET_W_SINK_M_D: float = 15.0           # Particulate detritus sinking speed [m d^-1]
-F_DET_EXPORT: float = 0.40             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
+F_DET_EXPORT: float = 0.55             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
 
@@ -850,8 +850,8 @@ def _bgc_ecosystem_core(
 
     # Update carbon & alkalinity pools with exact stoichiometry closure:
     # - Phytoplankton growth fixes dc_up = dn_up * min(1/Q, 12.0)
-    # - 40% of phytoplankton mortality & sloppy grazing enters sinking detritus (and calcifies);
-    #   60% recycles immediately via DOM / microbial loop back to NO3 & DIC.
+    # - 55% of phytoplankton mortality & sloppy grazing enters sinking detritus (and calcifies);
+    #   45% recycles immediately via DOM / microbial loop back to NO3 & DIC.
     # - Zooplankton excretion respires dn_zexcr * R_CN_ZOO to DIC; mortality transfers dn_zmort * R_CN_ZOO to det_c
     # - CaCO3 rain ratio (export & remineralization balanced via alkalinity: 2 eq / mol CaCO3)
     dc_pmort = dn_pmort * c_to_n_cell

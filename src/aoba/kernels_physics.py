@@ -3906,9 +3906,9 @@ kernel void ocean_bgc_column_col(
         float dn_remin = f_remin * dn_pos;
         float dc_remin = f_remin * dc_pos;
 
-        float dn_mort_det = 0.40f * dn_pmort;
+        float dn_mort_det = 0.55f * dn_pmort;
         float dn_fecal_tot = 0.30f * dn_graze;
-        float dn_fecal_det = 0.40f * dn_fecal_tot;
+        float dn_fecal_det = 0.55f * dn_fecal_tot;
         float dn_dom = (dn_pmort + dn_fecal_tot) - (dn_mort_det + dn_fecal_det);
         float d_no3 = -dn_up + dn_zexcr + dn_remin + dn_dom;
         float phy_new = max(phy_v + (dn_up - dn_graze - dn_pmort), 0.0f);
@@ -3917,8 +3917,8 @@ kernel void ocean_bgc_column_col(
 
         float dc_pmort = dn_pmort * c_to_n;
         float dc_fecal = dn_fecal_tot * c_to_n;
-        float dc_pmort_det = 0.40f * dc_pmort;
-        float dc_fecal_det = 0.40f * dc_fecal;
+        float dc_pmort_det = 0.55f * dc_pmort;
+        float dc_fecal_det = 0.55f * dc_fecal;
         float dc_dom = (dc_pmort + dc_fecal) - (dc_pmort_det + dc_fecal_det);
         float dc_zresp = 0.70f * dn_graze * (c_to_n - r_cn_zoo) + dn_zexcr * r_cn_zoo;
         float dc_zmort = dn_zmort * r_cn_zoo;
@@ -7178,9 +7178,9 @@ kernel void crm_distill_closure_col(
             float f_cld_min = 0.20f * om_eq + 0.50f * (1.0f - om_eq);
             float f_cld_eff = clamp(max(max(f_cld_nn_raw, q_cond_tot * 1.0e3f), f_cld_min), 0.0f, 1.0f);
             float q_in = q_cond_tot / f_cld_eff;
-            float q_crit = om_eq * 3.8e-4f + (1.0f - om_eq) * 1.8e-4f;
+            float q_crit = om_eq * 5.0e-4f + (1.0f - om_eq) * 1.8e-4f;
             float r_c = clamp(q_in / q_crit, 0.0f, 5.0f);
-            float lam_auto_liq = 1.4f * _aoba_neg_expm1_neg(r_c * r_c * r_c);
+            float lam_auto_liq = 1.2f * _aoba_neg_expm1_neg(r_c * r_c * r_c);
             float lam_auto_ice = 0.45f * _aoba_neg_expm1_neg(r_c * r_c);
             float lam_auto = om_eq * lam_auto_liq + (1.0f - om_eq) * lam_auto_ice;
             float alpha_amp = om_eq * 1.8f + (1.0f - om_eq) * 0.8f;
@@ -7216,7 +7216,7 @@ kernel void crm_distill_closure_col(
 
             float f_cld_rad_raw = s_conv * aoba_sigmoid(RP_LOAD(7u, k) - 1.5f);
             float f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + 1.0e-5f));
-            float f_cld_fl = (q_cld > 1.0e-6f) ? clamp(q_cld * 2.5e2f, 0.0f, 1.0f) : 0.0f;
+            float f_cld_fl = (q_cld > 1.0e-6f) ? clamp(q_cld * 5.0e2f, 0.0f, 1.0f) : 0.0f;
             out_prof[8u * plane + idx] = max(f_cld_nn, f_cld_fl);
         } else {
             if (k < 64u) {
@@ -8898,7 +8898,7 @@ kernel void land_carbon_cn_fire_prep_tile(
         float u_mass = f_mass * nmin_av;
         float cr_pos = max(c_root, 0.0f);
         float root_eff = cr_pos / (cr_pos + 0.25f);
-        float k_diff = 45.0f * f_mst[0] * f_frz[0] * root_eff;
+        float k_diff = 135.0f * f_mst[0] * f_frz[0] * root_eff;
         float f_diff = _aoba_neg_expm1_neg(min(k_diff * dt_yr, 20.0f));
         float u_diff = f_diff * max(nmin_av - u_mass, 0.0f);
         u_soil = min(d_n_net, u_mass + u_diff);

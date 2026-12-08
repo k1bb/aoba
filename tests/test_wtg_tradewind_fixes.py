@@ -325,7 +325,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 17
+    assert CRM_DISTILL_CLOSURE_VERSION == 18
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -426,7 +426,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 17
+    assert CRM_DISTILL_CLOSURE_VERSION == 18
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -518,7 +518,7 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
         reconstruct_subgrid_heterogeneity,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 17
+    assert CRM_DISTILL_CLOSURE_VERSION == 18
     nz, n = 24, 2
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -584,10 +584,10 @@ def test_v17_land_bnf_cost_and_mineral_n_inhibition() -> None:
 
 
 def test_v17_ocean_bgc_fe_cn_cap_and_dom_conservation() -> None:
-    """Verify V17 Ocean BGC 3D Fe limitation, F_DET_EXPORT=0.40, and exact column N/C conservation."""
+    """Verify Ocean BGC 3D Fe limitation, F_DET_EXPORT=0.55, and exact column N/C conservation."""
     from aoba.ocean_bgc import F_DET_EXPORT, _bgc_ecosystem_core
 
-    assert abs(F_DET_EXPORT - 0.40) < 1e-9
+    assert abs(F_DET_EXPORT - 0.55) < 1e-9
     nzo, nco = 6, 2
     h_c = torch.full((nzo, nco), 25.0)
     h0 = h_c[0].clone()

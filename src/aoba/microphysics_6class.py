@@ -47,11 +47,11 @@ RHO_SNOW: float = 100.0
 RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
-# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (~69900) -> 4 km CRM (~146800).
-KK00_6C_SCALE_EXP: float = 1.07
+# for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (~20700) -> 4 km CRM (~34600).
+KK00_6C_SCALE_EXP: float = 0.74
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
-# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~3.46x at 2 km CRM -> ~4.90x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 1.6
+# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.70x at 2 km CRM -> ~3.69x at 4 km CRM.
+KK00_6C_ACCR_COEF: float = 1.1
 KK00_6C_ACCR_EXP: float = 0.65
 
 
@@ -59,7 +59,7 @@ def compute_kk00_auto_coef_6c(dx_m: float = 4000.0) -> float:
     """Resolution-aware KK00 autoconversion prefactor for 6-class 2-moment microphysics.
 
     Scales smoothly from raw Khairoutdinov & Kogan (2000, Eq. 29) at 50 m LES (`1350`) to
-    Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`~69900` at 2 km, `~146800` at 4 km).
+    Boutle et al. (2014) subgrid LWC-variance-enhanced cloud-resolving spacing (`~20700` at 2 km, `~34600` at 4 km).
     AOBA Formulation Eq. (5.13).
     """
     dx_eff = max(float(dx_m), _mp.KK00_DX_LES_M)

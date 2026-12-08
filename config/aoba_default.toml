@@ -154,7 +154,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.5
 re_ice_um = 60.0
-cloud_sw_inhomog = 0.62
+cloud_sw_inhomog = 0.72
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -507,4 +507,4 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 17
+crm_distill_closure_version = 18

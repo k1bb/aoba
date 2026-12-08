@@ -160,9 +160,9 @@ def test_six_class_scale_aware_accretion_enhancement_parity() -> None:
     assert compute_kk00_accr_enhance_6c(50.0) == pytest.approx(1.0)
     e_2km = compute_kk00_accr_enhance_6c(2000.0)
     e_4km = compute_kk00_accr_enhance_6c(4000.0)
-    assert 3.2 < e_2km < 3.8
+    assert 2.4 < e_2km < 3.0
     assert e_4km > e_2km
-    assert 4.6 < e_4km < 5.2
+    assert 3.4 < e_4km < 4.0
     assert compute_kk00_accr_enhance_6c(20000.0) == pytest.approx(5.5)
 
     nz, nc, ny, nx = 4, 1, 1, 2

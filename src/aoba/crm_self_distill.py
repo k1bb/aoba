@@ -138,7 +138,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 17  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 18  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -896,9 +896,9 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_eq + 0.50 * (1.0 - om_eq)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    q_crit = om_eq * 3.8e-4 + (1.0 - om_eq) * 1.8e-4
+    q_crit = om_eq * 5.0e-4 + (1.0 - om_eq) * 1.8e-4
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
-    lam_auto = om_eq * 1.4 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_eq) * 0.45 * (-torch.expm1(-(r_c * r_c)))
+    lam_auto = om_eq * 1.2 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_eq) * 0.45 * (-torch.expm1(-(r_c * r_c)))
     alpha_amp = om_eq * 1.8 + (1.0 - om_eq) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
     lam_base = om_eq * 0.005 + (1.0 - om_eq) * 0.025
@@ -925,7 +925,7 @@ def apply_exact_conservation_closure(
 
     f_cld_rad_raw = s_conv * torch.sigmoid(rp[7] - 1.5)
     f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + 1.0e-5))
-    f_cld_floor = torch.where(q_cld > 1.0e-6, torch.clamp(q_cld * 2.5e2, min=0.0, max=1.0), torch.zeros_like(q_cld))
+    f_cld_floor = torch.where(q_cld > 1.0e-6, torch.clamp(q_cld * 5.0e2, min=0.0, max=1.0), torch.zeros_like(q_cld))
     f_cld_pred = torch.where(in_conv, torch.maximum(f_cld_nn, f_cld_floor), torch.zeros_like(f_cld_nn))
     rh_evap_gate = torch.clamp((qv_new / torch.clamp(qs_eq, min=1.0e-7) - 0.85) / 0.15, min=0.0, max=1.0)
     f_cld_evap = f_cld_pred * rh_evap_gate
