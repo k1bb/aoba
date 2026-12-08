@@ -232,3 +232,35 @@ def test_fct_advect_scvt_batch_chunking_equivalence(tmp_path: Path, monkeypatch:
     ref = fct_advect_scvt_batch(mesh, q_batch, mass_old, mass_new, uh_edge, omega_z, 60.0, max_batch=100)
     chk = fct_advect_scvt_batch(mesh, q_batch, mass_old, mass_new, uh_edge, omega_z, 60.0, max_batch=2)
     assert torch.allclose(ref, chk, atol=1.0e-7, rtol=1.0e-6)
+
+
+def test_ogcm_static_cache_helpers_match_direct_formulas() -> None:
+    """Verify chunked `_get_wet_vf`, `_get_tau_w_over_h_e`, and `_get_is_bot_ef` match direct expressions."""
+    from aoba.ocean_ogcm import C_DRAG_BOT, _get_is_bot_ef, _get_tau_w_over_h_e, _get_wet_vf
+
+    torch.manual_seed(7)
+    nzo, ne, nv = 10, 24, 18
+    wet_ef = (torch.rand((nzo, ne)) > 0.35).to(torch.float32)
+    edges_on_vert = torch.randint(0, ne, (nv, 3), dtype=torch.long)
+    h_e_safe = torch.rand((nzo, ne), dtype=torch.float32) * 15.0 + 3.0
+    is_bot_e = (torch.rand((nzo, ne)) > 0.7)
+
+    cache: dict = {"is_bot_e": is_bot_e}
+    wet_vf = _get_wet_vf(cache, wet_ef, edges_on_vert, torch.float32)
+    wet_vf_ref = (wet_ef[:, edges_on_vert].sum(dim=-1) > 0.0).to(torch.float32).contiguous()
+    assert torch.equal(wet_vf, wet_vf_ref)
+
+    is_bot_f = _get_is_bot_ef(cache, h_e_safe, torch.float32)
+    is_bot_ref = (is_bot_e.to(torch.float32) * (C_DRAG_BOT / h_e_safe)).contiguous()
+    assert torch.equal(is_bot_f, is_bot_ref)
+
+    tau_w = _get_tau_w_over_h_e(cache, h_e_safe, wet_ef)
+    z_bot_e = torch.cumsum(h_e_safe, dim=0)
+    z_top_e = z_bot_e - h_e_safe
+    ov_tau = torch.clamp(torch.minimum(z_bot_e, torch.full_like(z_bot_e, 20.0)) - z_top_e, min=0.0) * wet_ef
+    ov_sum = ov_tau.sum(dim=0, keepdim=True)
+    tau_w_e = torch.where(ov_sum > 1.0e-6, ov_tau / torch.clamp(ov_sum, min=1.0e-6), torch.zeros_like(ov_tau))
+    tau_w_e[0] = torch.where(ov_sum[0] <= 1.0e-6, wet_ef[0], tau_w_e[0])
+    tau_ref = (tau_w_e / h_e_safe) * wet_ef
+    assert torch.allclose(tau_w, tau_ref, atol=1.0e-7, rtol=1.0e-6)
+

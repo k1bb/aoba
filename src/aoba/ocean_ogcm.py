@@ -112,8 +112,10 @@ def _get_ogcm_mom_ws(
     nv: int,
     *,
     need_c_trisk: bool,
+    defer_trisk_bufs: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Return pooled transient baroclinic momentum workspace (zero persistent VRAM bloat between steps)."""
+    pin_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
     key = (dev.type, resolve_device_index(dev), bool(need_c_trisk), int(nzo), int(nc), int(ne), int(nv), dtype)
     ws = _OGCM_MOM_WS_CACHE.get(key)
     if ws is not None:
@@ -131,12 +133,55 @@ def _get_ogcm_mom_ws(
         "u_a": lap2,
         "u_b": lap4,
     }
-    if need_c_trisk:
+    if need_c_trisk and (pin_ws or not defer_trisk_bufs):
         ws["eta"] = torch.zeros((nzo, ne, 2), device=dev, dtype=dtype)
         ws["cor"] = torch.zeros((nzo, ne), device=dev, dtype=dtype)
-    if should_pin_gpu_workspace(dev, int(nzo) * int(nc)):
+    if pin_ws:
         _OGCM_MOM_WS_CACHE[key] = ws
     return ws
+
+
+def _get_tau_w_over_h_e(cache: dict, h_e_safe: torch.Tensor, wet_ef: torch.Tensor) -> torch.Tensor:
+    """Lazily compute wind-stress vertical distribution `tau_w / h_e` on wet edges."""
+    tau_w_over_h_e = cache.get("tau_w_over_h_e")
+    if tau_w_over_h_e is None:
+        z_bot_e = torch.cumsum(h_e_safe, dim=0)
+        z_top_e = z_bot_e - h_e_safe
+        ov_tau = torch.clamp(torch.clamp(z_bot_e, max=20.0) - z_top_e, min=0.0) * wet_ef
+        ov_sum = ov_tau.sum(dim=0, keepdim=True)
+        tau_w_e = torch.where(ov_sum > 1.0e-6, ov_tau / torch.clamp(ov_sum, min=1.0e-6), torch.zeros_like(ov_tau))
+        tau_w_e[0] = torch.where(ov_sum[0] <= 1.0e-6, wet_ef[0], tau_w_e[0])
+        tau_w_over_h_e = (tau_w_e / h_e_safe) * wet_ef
+        cache["tau_w_over_h_e"] = tau_w_over_h_e
+    return tau_w_over_h_e
+
+
+def _get_wet_vf(
+    cache: dict,
+    wet_ef: torch.Tensor,
+    edges_on_vert: torch.Tensor,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Lazily compute wet-vertex mask `(nzo, nv)` in small z-chunks to avoid `(nzo, nv, 3)` spikes."""
+    wet_vf = cache.get("wet_vf")
+    if wet_vf is None:
+        nzo = int(wet_ef.shape[0])
+        nv = int(edges_on_vert.shape[0])
+        wet_vf = torch.empty((nzo, nv), device=wet_ef.device, dtype=dtype)
+        for k0 in range(0, nzo, 4):
+            k1 = min(k0 + 4, nzo)
+            wet_vf[k0:k1] = (wet_ef[k0:k1, edges_on_vert].sum(dim=-1) > 0.0).to(dtype)
+        cache["wet_vf"] = wet_vf
+    return wet_vf
+
+
+def _get_is_bot_ef(cache: dict, h_e_safe: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Lazily compute `(nzo, ne)` quadratic bottom-drag inverse-thickness mask on wet edges."""
+    is_bot_f = cache.get("is_bot_ef")
+    if is_bot_f is None:
+        is_bot_f = (cache["is_bot_e"].to(dtype) * (C_DRAG_BOT / h_e_safe)).contiguous()
+        cache["is_bot_ef"] = is_bot_f
+    return is_bot_f
 
 # ---------------------------------------------------------------------------
 # Physical Constants & Default Parameters (TOML-exposed in [ocean_ogcm])
@@ -2376,6 +2421,7 @@ def _step_ogcm_voronoi_impl(
             mesh.east_normal_edge, mesh.north_normal_edge, dt, apply_sw,
             dm_swe_thermo=dm_swe_thermo,
         )
+    h_c_safe_pre = None  # type: ignore[assignment]
 
     if ogcm.seaice_evp is not None and enable_seaice_drift:
         from aoba.seaice_evp import EVP_C_WATER
@@ -2404,6 +2450,7 @@ def _step_ogcm_voronoi_impl(
         ogcm=ogcm, mesh=mesh, is_ocean=is_ocean, cache=cache,
         enable_tidal_mixing=enable_tidal_mixing,
     )
+    u_cell = v_cell = None  # type: ignore[assignment]
     if langmuir_fac is not None:
         in_bl = (z_int_m < torch.clamp(h_bl.unsqueeze(0), min=1.0)).to(dtype)
         l_scale = 1.0 + in_bl * (torch.clamp(langmuir_fac.to(device=dev, dtype=dtype), 1.0, 2.2).unsqueeze(0) - 1.0)
@@ -2411,6 +2458,7 @@ def _step_ogcm_voronoi_impl(
         kv_scaled = torch.clamp(kv_diag * l_scale, max=KPP_KV_MAX)
         kv_diag = torch.where(is_conv_lv, kv_diag, kv_scaled)
         av_diag = torch.clamp(av_diag * l_scale, max=KPP_KV_MAX)
+        in_bl = l_scale = is_conv_lv = kv_scaled = None  # type: ignore[assignment]
     ogcm.h_bl = h_bl
 
     # 4. 3D Baroclinic Momentum Step (WS-RK3 TRiSK Coriolis + Baroclinic PGF + Bernoulli -grad K
@@ -2445,16 +2493,7 @@ def _step_ogcm_voronoi_impl(
     # 3-stage RK3 Coriolis loop so geostrophic fronts satisfy `cor(u) + pgf_tot == 0` at every stage
     # (preventing O(f*dt*g*grad(eta)) spurious cross-front splitting errors; subtracted cleanly from `f_baro` in Step 5).
     p_bt0 = (C.RHO_SEAWATER * C.GRAVITY) * eta_old.unsqueeze(0)
-    tau_w_over_h_e = cache.get("tau_w_over_h_e")
-    if tau_w_over_h_e is None:
-        z_bot_e = torch.cumsum(h_e_safe, dim=0)
-        z_top_e = z_bot_e - h_e_safe
-        ov_tau = torch.clamp(torch.minimum(z_bot_e, torch.full_like(z_bot_e, 20.0)) - z_top_e, min=0.0) * wet_ef
-        ov_sum = ov_tau.sum(dim=0, keepdim=True)
-        tau_w_e = torch.where(ov_sum > 1.0e-6, ov_tau / torch.clamp(ov_sum, min=1.0e-6), torch.zeros_like(ov_tau))
-        tau_w_e[0] = torch.where(ov_sum[0] <= 1.0e-6, wet_ef[0], tau_w_e[0])
-        tau_w_over_h_e = (tau_w_e / h_e_safe) * wet_ef
-        cache["tau_w_over_h_e"] = tau_w_over_h_e
+    tau_w_over_h_e = _get_tau_w_over_h_e(cache, h_e_safe, wet_ef)
 
     ocn_gmode = normalize_ocean_grid_mode(getattr(ogcm, "grid_mode", "c"))
     ogcm.grid_mode = ocn_gmode
@@ -2466,15 +2505,9 @@ def _step_ogcm_voronoi_impl(
             dc2, a_h_nd, nu_4_nd, a_div, C_DRAG_BOT, R_RAYLEIGH_OCN, dt,
         )
     elif ocn_gmode == "bc":
-        is_bot_f = cache.get("is_bot_ef")
-        if is_bot_f is None:
-            is_bot_f = (cache["is_bot_e"].to(u.dtype) * (C_DRAG_BOT / h_e_safe)).contiguous()
-            cache["is_bot_ef"] = is_bot_f
+        is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
         if use_gpu_ogcm:
-            wet_vf = cache.get("wet_vf")
-            if wet_vf is None:
-                wet_vf = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype).contiguous()
-                cache["wet_vf"] = wet_vf
+            wet_vf = _get_wet_vf(cache, wet_ef, mesh.edges_on_vert, dtype)
             ws_bc = _get_ogcm_mom_ws(dev, dtype, nzo, nc, ne, int(mesh.n_verts), need_c_trisk=False)
 
             def _f_fixed_c_gpu() -> tuple[torch.Tensor, torch.Tensor]:
@@ -2566,11 +2599,13 @@ def _step_ogcm_voronoi_impl(
                 _f_fixed_c_cpu, _rk3_upd_c_cpu,
             )
     elif use_gpu_ogcm:
-        wet_vf = cache.get("wet_vf")
-        if wet_vf is None:
-            wet_vf = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype).contiguous()
-            cache["wet_vf"] = wet_vf
-        ws_bc = _get_ogcm_mom_ws(dev, dtype, nzo, nc, ne, int(mesh.n_verts), need_c_trisk=True)
+        is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
+        wet_vf = _get_wet_vf(cache, wet_ef, mesh.edges_on_vert, dtype)
+        pin_mom_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
+        ws_bc = _get_ogcm_mom_ws(
+            dev, dtype, nzo, nc, ne, int(mesh.n_verts),
+            need_c_trisk=True, defer_trisk_bufs=not pin_mom_ws,
+        )
         lap2_u_wet = dispatch_ogcm_vec_lap_wet_metal(
             mesh, u_edge=u, wet_cf=wet_cf, wet_vf=wet_vf, wet_ef=wet_ef,
             div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap2"],
@@ -2594,16 +2629,22 @@ def _step_ogcm_voronoi_impl(
             u_cur=u, w_vel=ogcm.w_vel, dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
             tau_w_over_h_e=tau_w_over_h_e,
         )
-        is_bot_f = cache.get("is_bot_ef")
-        if is_bot_f is None:
-            is_bot_f = (cache["is_bot_e"].to(u.dtype) * (C_DRAG_BOT / h_e_safe)).contiguous()
-            cache["is_bot_ef"] = is_bot_f
+        w_vor_u2 = ke_c = p_bern = lap2_u_wet = lap4_u = None  # type: ignore[assignment]
+        if not pin_mom_ws:
+            ws_bc.pop("div_u", None)
+            ws_bc.pop("div", None)
+        eta_buf = ws_bc.get("eta")
+        if eta_buf is None:
+            eta_buf = torch.zeros((nzo, ne, 2), device=dev, dtype=dtype)
+        cor_buf = ws_bc.get("cor")
+        if cor_buf is None:
+            cor_buf = torch.zeros((nzo, ne), device=dev, dtype=dtype)
         u_s = u
         u_out_seq = (ws_bc["u_a"], ws_bc["u_b"], ws_bc["u_a"])
         for rk_dt, u_dst in zip((dt / 3.0, 0.5 * dt, dt), u_out_seq):
             cor_3d = dispatch_ogcm_trisk_coriolis_wet_metal(
                 mesh, u_edge=u_s, wet_vf=wet_vf, wet_ef=wet_ef,
-                zeta_buf=ws_bc["zeta"], eta_buf=ws_bc["eta"], rot_out=ws_bc["cor"],
+                zeta_buf=ws_bc["zeta"], eta_buf=eta_buf, rot_out=cor_buf,
                 pre_zeroed=True, h_e_safe=h_e_safe,
             )
             u_s = dispatch_ogcm_baroclinic_rk3_update_metal(
@@ -2612,6 +2653,7 @@ def _step_ogcm_voronoi_impl(
                 rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_dst,
             )
         u_star = u_s
+        f_fixed = cor_3d = eta_buf = cor_buf = u_s = u_out_seq = ws_bc = None  # type: ignore[assignment]
         if 1 <= nzo <= 64 and u_star.dtype == torch.float32:
             u_star_raw = dispatch_ogcm_mom_vdiff_metal(
                 mesh,
@@ -2627,7 +2669,7 @@ def _step_ogcm_voronoi_impl(
             d_m = torch.cat([-c_mom / h_e_safe[:-1], z_row], dim=0)
             b_m = 1.0 - a_m - d_m
             u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
-        ws_bc = u_out_seq = lap2_u_wet = lap4_u = p_bern = f_fixed = cor_3d = u_s = None  # type: ignore[assignment]
+        u_star = None  # type: ignore[assignment]
     else:
         wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype)
         inv_dv_safe = 1.0 / torch.clamp(mesh.dv_edge, min=100.0)
@@ -2679,6 +2721,7 @@ def _step_ogcm_voronoi_impl(
     dt_bt = dt / float(n_bt)
 
     u_prev_baro = (u * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
+    u = None  # type: ignore[assignment]
     g_inv_dc = -C.GRAVITY * inv_dc_edge
     eoc = mesh.edges_on_cell  # [nc, 6]
     div_w = cache["div_w"]
@@ -2695,7 +2738,8 @@ def _step_ogcm_voronoi_impl(
         else:
             c1_i32 = cache["c1_i32"]
             eoc_i32 = cache["eoc_i32"]
-        u_star = u_star_raw * wet_ef
+        u_star = u_star_raw.mul_(wet_ef)
+        u_star_raw = None  # type: ignore[assignment]
         u_star_baro = (u_star * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
         r_bt_pert = 1.0 / max(dt, 1.0)
         pgf_bt0 = g_inv_dc * (eta_old[c1] - eta_old[c0]) * ocn_e0f
@@ -2766,6 +2810,7 @@ def _step_ogcm_voronoi_impl(
             kv_redi = (KAPPA_REDI_HORIZ * s2_cell) * wet_int_cf
         else:
             kv_redi = torch.zeros_like(wet_int_cf)
+        div_hu = w_up = s2_edge_w = None  # type: ignore[assignment]
     else:
         gm_w_fn = maybe_cuda_compile(_ogcm_gm_and_w_core, device=dev)
         u_new, sx_int, h_u_edge, w_vel, eta_new, h0_new, dh0_eff, kv_redi = gm_w_fn(

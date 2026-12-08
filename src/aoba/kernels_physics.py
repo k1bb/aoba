@@ -11133,12 +11133,63 @@ def run_ogcm_fct_zstar_metal(
     kappa_redi: float,
     enable_full_redi: bool,
     in_place: bool = False,
+    max_batch: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Execute batched `[B, nzo, nc]` OGCM Zalesak FCT + z* + Redi + Kahan on GPU (Metal/CUDA)."""
     B, nzo, nc = q.shape
     ne = int(h_u_edge.shape[-1])
     dev = q.device
     dtype = q.dtype
+
+    # Slice along batch dimension B at eddy-resolving OG9+ resolutions so peak FCT workspace stays halved.
+    if B > 1 and ((max_batch is not None and B > max_batch) or (B * nzo * nc > 120_000_000)):
+        qr_numel = int(q_ref.numel())
+        outs_q: list[torch.Tensor] = []
+        outs_qc: list[torch.Tensor] = []
+        can_in_place = bool(in_place and q.is_contiguous() and q_comp.is_contiguous())
+        for b in range(B):
+            if qr_numel == B * nzo * nc:
+                qref_b = q_ref.reshape(B, nzo, nc)[b : b + 1]
+            elif qr_numel == B:
+                qref_b = q_ref.reshape(B)[b : b + 1]
+            else:
+                qref_b = q_ref
+            qb_out, qcb_out = run_ogcm_fct_zstar_metal(
+                lib,
+                q=q[b : b + 1],
+                q_comp=q_comp[b : b + 1],
+                f_nl_q=f_nl_q[b : b + 1],
+                h_u_edge=h_u_edge,
+                sx_int=sx_int,
+                w_star=w_star,
+                h_e=h_e,
+                h_old_z=h_old_z,
+                h_new_z=h_new_z,
+                dz_c_int=dz_c_int,
+                inv_dc_edge=inv_dc_edge,
+                wet_cf=wet_cf,
+                wet_ef=wet_ef,
+                wet_int_cf=wet_int_cf,
+                wet_int_ef=wet_int_ef,
+                c0_i32=c0_i32,
+                c1_i32=c1_i32,
+                eoc_i32=eoc_i32,
+                div_w=div_w,
+                w_vor_edge=w_vor_edge,
+                active_w=active_w,
+                q_ref=qref_b,
+                dt=dt,
+                kappa_redi=kappa_redi,
+                enable_full_redi=enable_full_redi,
+                in_place=can_in_place,
+                max_batch=max_batch,
+            )
+            if not can_in_place:
+                outs_q.append(qb_out)
+                outs_qc.append(qcb_out)
+        if can_in_place:
+            return q, q_comp
+        return torch.cat(outs_q, dim=0), torch.cat(outs_qc, dim=0)
 
     # Cache static wet-cell/surface-wet-edge index lists and [nc, 6] neighbor cell IDs per mesh/mask
     wcf_c = wet_cf.contiguous()
