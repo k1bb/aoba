@@ -327,7 +327,7 @@ def compute_optimal_chunks(
 
     # Estimate permanent device-resident model state + caches [bytes] across resolved grids
     resident_bytes = float((150 * nz_safe + 140 * nz_safe * tiles_eff) * n_cells)
-    if str(ocean_mode).strip().lower() == "ogcm_3d":
+    if str(ocean_mode).strip().lower() in ("ogcm_3d", "ogcm_only"):
         g_ocn = int(ocean_glevel) if int(ocean_glevel) > 0 else int(glevel)
         nz_ocn = int(ocean_nz) if int(ocean_nz) > 0 else 18
         n_ocn = 10 * (4 ** max(g_ocn, 0)) + 2

@@ -130,7 +130,7 @@ class AOBAConfig:
     tau_sponge_min: float = 900.0            # Minimum sponge damping timescale [s]
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
     h_ml_ocean: float = 10.0                 # Ocean mixed-layer depth / OGCM reference surface layer thickness [m]
-    ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (3D multi-layer OGCM) or "ekman_sw" (1.5-layer shallow-water)
+    ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (coupled 3D OGCM), "ekman_sw" (1.5-layer SW), "prescribed_sst" (AGCM), or "ogcm_only" (standalone OGCM)
     ocean_grid_mode: str = "bc"              # 3D OGCM horizontal velocity staggering: "bc" (Helmholtz-coupled B-C grid, default), "c" (Voronoi C-grid), or "b" (dual-vertex B-grid)
     ocean_glevel: int = 7                    # Independent ocean SCVT glevel (default 7 -> 163842 cells; 0 = share host glevel)
     ocean_nz: int = 64                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m, 2 m top)
@@ -226,7 +226,10 @@ class AOBAConfig:
     ghg_mode: str = "constant"               # Non-CO2 WMGHG & EESC mode: "constant", "scenario" (bundled CMIP7 CSV), or "csv"
     ghg_scenario: str = "historical"         # Scenario when ghg_mode="scenario" (historical/ssp119/ssp245/ssp585/constant_1850/constant_2020)
     ghg_csv_path: str = ""                   # Optional custom (year, ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv) CSV path
-    amip_sst_path: str = ""                  # HadISST1 dir or monthly gridded NPZ path when ocean_mode="prescribed_sst" (AMIP)
+    amip_sst_path: str = ""                  # HadISST1 dir, AOBA run/monthly.zarr, or monthly NPZ path when ocean_mode="prescribed_sst" (AGCM)
+    amip_sst_offset_k: float = 0.0           # Uniform open-ocean SST perturbation [K] for AMIP+4K/sensitivity runs when ocean_mode="prescribed_sst"
+    ogcm_forcing_path: str = ""              # Atmospheric forcing source (AOBA run/monthly.zarr, custom NPZ, or blank=analytic) when ocean_mode="ogcm_only"
+    ogcm_sss_restore_days: float = 30.0      # Surface salinity restoring timescale [days] when ocean_mode="ogcm_only" (<=0 disables restoring)
     cmip_experiment_id: str = "piControl"    # CMIP7 CV experiment_id metadata (piControl/historical/1pctCO2/abrupt-4xCO2/amip)
     cmip_variant_label: str = "r1i1p1f1"     # CMIP7 CV ensemble variant_label metadata
     cmip_parent_experiment_id: str = "piControl"  # CMIP7 CV parent_experiment_id metadata
@@ -365,6 +368,7 @@ class AOBAState:
     wmghg_series: object | None = None
     solar_tsi_series: object | None = None
     prescribed_ocean: object | None = None
+    prescribed_atmos: object | None = None
     q_conv_diag: torch.Tensor | None = None  # Previous-step 1:1 CRM convective heating [Nz, N_cells] [K s^-1]
     last_sfc_diag_sub: SurfaceFluxDiagnostics | None = None  # Zero-copy ref for optional CMIP7 diagnostics
     last_s_toa: torch.Tensor | None = None                   # Zero-copy ref for TOA incident SW (`rsdt`)
@@ -499,6 +503,11 @@ def resolve_crm_sfc_tiles(cfg: AOBAConfig) -> int:
     return ny_t * nx_t
 
 
+def _is_ogcm_3d_mode(ocean_mode: str | None) -> bool:
+    """Return True for full 3D SCVT OGCM configurations (`ogcm_3d` coupled or `ogcm_only` standalone)."""
+    return str(ocean_mode or "ogcm_3d").strip().lower() in ("ogcm_3d", "ogcm_only")
+
+
 def use_sparse_crm_pool(cfg: AOBAConfig, nc: int) -> bool:
     """Return True when full-resolution CRM state should live in a teacher-only `SparseCRMPool`.
 
@@ -508,6 +517,8 @@ def use_sparse_crm_pool(cfg: AOBAConfig, nc: int) -> bool:
     Keeps small Glevel-2/3 unit-test dense paths unchanged while unlocking 4x lower CRM VRAM,
     homogeneous shadow-coupled OSSP, and the fused single-kernel `crm_student_tile_update_col`.
     """
+    if str(getattr(cfg, "ocean_mode", "ogcm_3d")).strip().lower() == "ogcm_only":
+        return False
     if not (bool(cfg.enable_superparam) and bool(cfg.enable_crm_self_distill)):
         return False
     ny, nx = max(int(cfg.crm_ny), 1), max(int(cfg.crm_nx), 1)
@@ -1450,6 +1461,7 @@ def init_aoba_model(
     ny_t, nx_t = resolve_crm_sfc_tile_grid(ny_full, nx_full, getattr(cfg, "crm_sfc_tiles", 0))
     n_sub = ny_t * nx_t
     m_sub = nc * n_sub
+    is_ogcm_only = str(cfg.ocean_mode).strip().lower() == "ogcm_only"
     use_pool = use_sparse_crm_pool(cfg, nc)
     ny, nx = (ny_t, nx_t) if use_pool else (ny_full, nx_full)
     n_crm = ny * nx
@@ -1500,7 +1512,7 @@ def init_aoba_model(
     ocn_sfc: SurfaceState | None = None
     ocn_coupler: object | None = None
     use_indep_ocn = (
-        str(cfg.ocean_mode).strip().lower() == "ogcm_3d"
+        _is_ogcm_3d_mode(cfg.ocean_mode)
         and int(cfg.ocean_glevel) > 0
         and int(cfg.ocean_glevel) != int(cfg.glevel)
     )
@@ -1562,7 +1574,7 @@ def init_aoba_model(
     else:
         ogcm = (
             init_ogcm_state(sfc, mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
-            if str(cfg.ocean_mode).strip().lower() == "ogcm_3d"
+            if _is_ogcm_3d_mode(cfg.ocean_mode)
             else None
         )
         if ogcm is not None and bool(cfg.enable_ocean_bgc):
@@ -1727,6 +1739,18 @@ def init_aoba_model(
             model.prescribed_ocean,
             sfc,
             decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+            sst_offset_k=float(getattr(cfg, "amip_sst_offset_k", 0.0)),
+        )
+    if is_ogcm_only:
+        from aoba.ocean_atmos_forcing import init_prescribed_atmos_state
+
+        _ocn_m_init = ocn_mesh if ocn_mesh is not None else mesh
+        model.prescribed_atmos = init_prescribed_atmos_state(
+            _ocn_m_init,
+            ogcm_forcing_path=str(getattr(cfg, "ogcm_forcing_path", "")),
+            start_date=str(getattr(cfg, "start_date", "")),
+            planet_preset=str(cfg.planet_preset),
+            device=dev,
         )
     broadcast_host_surface_to_subgrid(model)
     if bool(cfg.enable_lulcc):
@@ -1787,7 +1811,7 @@ def init_aoba_model(
                 _w_rat = torch.where(model.land_carbon.c_wood > 1.0e-6, _cw_target / torch.clamp(model.land_carbon.c_wood, min=1.0e-6), torch.ones_like(_cw_target))
                 model.land_carbon.n_wood = model.land_carbon.n_wood * _w_rat
             model.land_carbon.c_wood = _cw_target
-    if bool(cfg.enable_superparam) and bool(cfg.enable_crm_self_distill):
+    if (not is_ogcm_only) and bool(cfg.enable_superparam) and bool(cfg.enable_crm_self_distill):
         from aoba.crm_self_distill import init_crm_self_distill_state, init_sparse_crm_pool
 
         model.crm_distill = init_crm_self_distill_state(
@@ -1817,7 +1841,7 @@ def init_aoba_model(
                 dtype=dtype,
                 microphysics_scheme=str(cfg.microphysics_scheme),
             )
-    if bool(cfg.enable_rad_self_distill):
+    if (not is_ogcm_only) and bool(cfg.enable_rad_self_distill):
         from aoba.crm_self_distill import init_rad_self_distill_state
 
         r_stride = max(int(cfg.rad_stride), 1)
@@ -2171,6 +2195,442 @@ def _write_back_obj_tensors(obj: object | None, keys: tuple[str, ...], vals: lis
         setattr(obj, k, v)
 
 
+def _update_monthly_koppen_accum(
+    model: AOBAState,
+    t_air: torch.Tensor,
+    precip_tot: torch.Tensor,
+    dt: float,
+) -> None:
+    """Update monthly mean temperature/precipitation accumulators used by Köppen diagnostics."""
+    clim = model.clim
+    month_idx = model.calendar.date_at(model.sim_time_sec).month - 1
+    if month_idx == 0 and clim.last_month_idx == 11:
+        decay = 0.80
+        clim.month_temp_sum_c.mul_(decay)
+        clim.month_precip_mm.mul_(decay)
+        if clim.month_temp_comp.numel() == clim.month_temp_sum_c.numel():
+            clim.month_temp_comp.mul_(decay)
+        if clim.month_precip_comp.numel() == clim.month_precip_mm.numel():
+            clim.month_precip_comp.mul_(decay)
+        clim.month_steps.mul_(decay)
+        clim.month_days_accum.mul_(decay)
+    clim.last_month_idx = month_idx
+
+    if clim.month_temp_comp.numel() == clim.month_temp_sum_c.numel():
+        from aoba.surface import _kahan_add
+
+        ts_m, tc_m = _kahan_add(clim.month_temp_sum_c[month_idx], t_air - C.T_FREEZE, clim.month_temp_comp[month_idx])
+        clim.month_temp_sum_c[month_idx] = ts_m
+        clim.month_temp_comp[month_idx] = tc_m
+        ps_m, pc_m = _kahan_add(clim.month_precip_mm[month_idx], precip_tot * dt, clim.month_precip_comp[month_idx])
+        clim.month_precip_mm[month_idx] = ps_m
+        clim.month_precip_comp[month_idx] = pc_m
+    else:
+        clim.month_temp_sum_c[month_idx] += (t_air - C.T_FREEZE)
+        clim.month_precip_mm[month_idx] += precip_tot * dt
+    clim.month_steps[month_idx] += 1.0
+    clim.month_days_accum[month_idx] += dt / C.SECONDS_PER_DAY
+
+
+def _step_aoba_ogcm_only(
+    model: AOBAState,
+    compute_diagnostics: bool = True,
+    sync_host_surface: bool = True,
+    accum_diag_gpu: torch.Tensor | None = None,
+) -> GlobalStepDiagnostics:
+    """Advance standalone 3D OGCM + sea-ice + wave + marine BGC driven by prescribed air forcing."""
+    from aoba.ocean_atmos_forcing import eval_prescribed_atmos_forcing, init_prescribed_atmos_state
+    from aoba.surface import SurfaceFluxDiagnostics, _kahan_add as _kahan_add_sfc
+
+    cfg = model.cfg
+    mesh = model.mesh
+    atmos = model.atmos
+    sfc = model.sfc
+    sfc_sub = model.sfc_sub
+    assert sfc_sub is not None
+    dt = float(cfg.dt_host)
+    nc = mesh.n_cells
+    n_sub = max(int(sfc_sub.t_ocean_ml.shape[0] // nc), 1)
+    has_indep_ocn = model.ocn_coupler is not None and model.ocn_mesh is not None and model.ocn_sfc is not None
+    active_ocn_mesh = model.ocn_mesh if has_indep_ocn else mesh
+    active_ocn_sfc = model.ocn_sfc if has_indep_ocn else sfc
+    assert active_ocn_mesh is not None and active_ocn_sfc is not None
+
+    if model.ogcm is None:
+        model.ogcm = init_ogcm_state(
+            active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "bc")
+        )
+    else:
+        ensure_ogcm_grid_state(active_ocn_mesh, model.ogcm, getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
+    if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
+        from aoba.ocean_bgc import init_ocean_bgc_state
+
+        model.ogcm.bgc = init_ocean_bgc_state(model.ogcm.wet_c, model.ogcm.h_c, model.ogcm.z_c, active_ocn_mesh.area_cell)
+    if bool(cfg.enable_seaice_evp_itd) and model.ogcm.seaice_evp is None:
+        from aoba.seaice_evp import init_seaice_evp_state
+
+        model.ogcm.seaice_evp = init_seaice_evp_state(active_ocn_sfc, active_ocn_mesh)
+
+    if model.prescribed_atmos is None:
+        model.prescribed_atmos = init_prescribed_atmos_state(
+            active_ocn_mesh,
+            ogcm_forcing_path=str(getattr(cfg, "ogcm_forcing_path", "")),
+            start_date=str(getattr(cfg, "start_date", "")),
+            planet_preset=str(cfg.planet_preset),
+            device=atmos.rho_d.device,
+        )
+
+    yr_sec_trop = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
+    t_seas_next, t_diur_next = model.calendar.orbital_times_sec(model.sim_time_sec + dt, yr_sec_trop)
+    obl_now, ecc_now, peri_now = cfg.obliquity_deg, cfg.eccentricity, cfg.perihelion_deg
+    if bool(cfg.enable_milankovitch_orbit):
+        from aoba.planetary_geochem import compute_milankovitch_orbital_params
+
+        sim_yr_now = model.sim_time_sec / yr_sec_trop
+        t_kyr = float(cfg.milankovitch_start_kyr) + (sim_yr_now * 1.0e-3) * max(float(cfg.milankovitch_accel_factor), 1.0)
+        ecc_now, obl_now, peri_now = compute_milankovitch_orbital_params(t_kyr)
+
+    s0_eff = float(cfg.solar_constant)
+    day_sec = (
+        (2.0 * math.pi / abs(float(cfg.omega)))
+        if (abs(float(cfg.omega)) > 1.0e-9 and abs(float(cfg.omega) - C.OMEGA_EARTH) > 1.0e-7 * C.OMEGA_EARTH)
+        else C.SECONDS_PER_DAY
+    )
+    if bool(cfg.enable_tidal_lock):
+        from aoba.planetary_presets import compute_tidally_locked_insolation
+
+        mu0_ocn, s_toa_ocn, _ = compute_tidally_locked_insolation(
+            active_ocn_mesh.lat_cell, active_ocn_mesh.lon_cell, s0_eff, cfg.substellar_lon_deg
+        )
+    else:
+        mu0_ocn, s_toa_ocn, _ = compute_orbital_insolation(
+            t_seas_next, active_ocn_mesh.lat_cell, active_ocn_mesh.lon_cell,
+            s0_eff, obl_now, ecc_now, peri_now,
+            t_diurnal_sec=t_diur_next, diurnal_cycle=cfg.diurnal_cycle,
+            day_period_sec=day_sec,
+        )
+    dec_yr = model.calendar.decimal_year_at(model.sim_time_sec + 0.5 * dt)
+    f_atm = eval_prescribed_atmos_forcing(
+        model.prescribed_atmos,
+        dec_yr,
+        mu0_ocn,
+        s_toa_ocn,
+        device=atmos.rho_d.device,
+        dtype=atmos.rho_d.dtype,
+        planet_preset=str(cfg.planet_preset),
+    )
+
+    if bool(cfg.enable_current_rel_wind):
+        uo0, vo0 = reconstruct_cell_winds(
+            active_ocn_mesh, (model.ogcm.u_edge[0:1] * model.ogcm.wet_e[0:1].to(model.ogcm.u_edge.dtype))
+        )
+        u_ocn_cur, v_ocn_cur = uo0[0], vo0[0]
+    else:
+        u_ocn_cur = torch.zeros_like(f_atm.u10_ms)
+        v_ocn_cur = torch.zeros_like(f_atm.v10_ms)
+
+    u_rel = f_atm.u10_ms - u_ocn_cur
+    v_rel = f_atm.v10_ms - v_ocn_cur
+    ocn_diag = step_surface(
+        sfc=active_ocn_sfc,
+        u_1=u_rel,
+        v_1=v_rel,
+        temp_1=f_atm.temp_air_k,
+        qv_1=f_atm.qv_air,
+        pres_1=f_atm.pres_sfc_pa * 0.9988,
+        pres_sfc=f_atm.pres_sfc_pa,
+        z_ref_rel=torch.full_like(f_atm.temp_air_k, 10.0),
+        sw1_dir_down=f_atm.sw1_dir_wm2,
+        sw1_dif_down=f_atm.sw1_dif_wm2,
+        sw2_dir_down=f_atm.sw2_dir_wm2,
+        sw2_dif_down=f_atm.sw2_dif_wm2,
+        lw_down=f_atm.lw_dn_wm2,
+        precip_rain=f_atm.precip_rain_kgm2s,
+        precip_snow=f_atm.precip_snow_kgm2s,
+        mu0=mu0_ocn,
+        co2_ppmv=model.current_co2_ppmv_for_surface(),
+        dt=dt,
+        dynamic_icesheet_active=False,
+    )
+
+    langmuir_ocn = None
+    if bool(cfg.enable_wave_coupling):
+        from aoba.ocean_waves import compute_sea_spray_enthalpy_fluxes, init_ocean_wave_state, step_ocean_waves
+
+        is_ocn_w = (active_ocn_sfc.surf_type == SURF_OCEAN)
+        open_ocn_w = torch.clamp(1.0 - torch.clamp(ocn_diag.f_seaice, 0.0, 1.0), 0.0, 1.0) * is_ocn_w.to(f_atm.temp_air_k.dtype)
+        u10_rel_mag = torch.hypot(u_rel, v_rel)
+        d_lh_sp, d_sh_sp = compute_sea_spray_enthalpy_fluxes(
+            u10_rel_mag, active_ocn_sfc.t_ocean_ml, f_atm.temp_air_k, f_atm.qv_air, f_atm.pres_sfc_pa, open_ocn_w
+        )
+        ocn_diag.lhf = ocn_diag.lhf + d_lh_sp
+        ocn_diag.shf = ocn_diag.shf + d_sh_sp
+        ocn_diag.evap = ocn_diag.evap + d_lh_sp / C.L_V0
+        dt_spray = -((d_lh_sp + d_sh_sp) * dt) / (
+            C.RHO_SEAWATER * C.CP_SEAWATER * torch.clamp(active_ocn_sfc.h_ocean_ml, min=1.0)
+        )
+        active_ocn_sfc.t_ocean_ml, active_ocn_sfc.t_ocean_ml_comp = _kahan_add_sfc(
+            active_ocn_sfc.t_ocean_ml,
+            torch.where(is_ocn_w, dt_spray, torch.zeros_like(dt_spray)),
+            active_ocn_sfc.t_ocean_ml_comp,
+        )
+        if model.ocean_waves is None:
+            model.ocean_waves = init_ocean_wave_state(active_ocn_mesh.n_cells, f_atm.temp_air_k.device, f_atm.temp_air_k.dtype)
+        w_stride = max(int(cfg.ocean_stride), 1)
+        if w_stride == 1 or (model.step_count % w_stride) == 0:
+            step_ocean_waves(model.ocean_waves, u10_rel_mag, ocn_diag.f_seaice, is_ocn_w, dt * float(w_stride), mesh=active_ocn_mesh)
+        langmuir_ocn = model.ocean_waves.langmuir_fac
+        drag_w = torch.where(is_ocn_w, model.ocean_waves.drag_mod, torch.ones_like(ocn_diag.tau_x))
+        ocn_diag.tau_x = ocn_diag.tau_x * drag_w
+        ocn_diag.tau_y = ocn_diag.tau_y * drag_w
+
+    sw_net_ocn = (1.0 - torch.clamp(ocn_diag.f_seaice, 0.0, 1.0)) * (
+        f_atm.sw1_dir_wm2 * (1.0 - ocn_diag.alb_vis_dir)
+        + f_atm.sw1_dif_wm2 * (1.0 - ocn_diag.alb_vis_dif)
+        + f_atm.sw2_dir_wm2 * (1.0 - ocn_diag.alb_nir_dir)
+        + f_atm.sw2_dif_wm2 * (1.0 - ocn_diag.alb_nir_dif)
+    )
+    sw_par_ocn = (
+        C.PAR_FRAC_OF_SW1 * (f_atm.sw1_dir_wm2 * (1.0 - ocn_diag.alb_vis_dir) + f_atm.sw1_dif_wm2 * (1.0 - ocn_diag.alb_vis_dif))
+        if model.ogcm.bgc is not None
+        else None
+    )
+    u10_ocn = torch.hypot(f_atm.u10_ms, f_atm.v10_ms) if model.ogcm.bgc is not None else None
+    precip_tot_ocn = f_atm.precip_rain_kgm2s + f_atm.precip_snow_kgm2s
+
+    ocn_stride = max(int(getattr(cfg, "ocean_stride", 1)), 1)
+    tau_x_use, tau_y_use = ocn_diag.tau_x, ocn_diag.tau_y
+    f_ice_use, evap_use = ocn_diag.f_seaice, ocn_diag.evap
+    precip_use, sw_net_use = precip_tot_ocn, sw_net_ocn
+    runoff_use = f_atm.runoff_total_kgm2s
+    sw_par_use, u10_use, langmuir_use = sw_par_ocn, u10_ocn, langmuir_ocn
+    if ocn_stride > 1:
+        acc = model.ocn_flux_accum
+        cur_cnt = int(acc.get("count", 0))
+        bundle: dict[str, torch.Tensor | None] = {
+            "tau_x": tau_x_use, "tau_y": tau_y_use, "f_ice": f_ice_use, "evap": evap_use,
+            "precip": precip_use, "sw_net": sw_net_use, "runoff_tot": runoff_use,
+            "sw_par": sw_par_use, "u10": u10_use, "langmuir": langmuir_use,
+        }
+        if cur_cnt == 0:
+            for fk, fv in bundle.items():
+                acc[fk] = fv.clone() if fv is not None else None
+        else:
+            for fk, fv in bundle.items():
+                if fv is not None:
+                    prev_v = acc.get(fk)
+                    acc[fk] = (prev_v + fv) if isinstance(prev_v, torch.Tensor) else fv.clone()
+        cur_cnt += 1
+        acc["count"] = cur_cnt
+        do_step_ogcm = cur_cnt >= ocn_stride
+        if do_step_ogcm:
+            inv_cnt = 1.0 / float(cur_cnt)
+            tau_x_use = acc["tau_x"] * inv_cnt  # type: ignore[operator]
+            tau_y_use = acc["tau_y"] * inv_cnt  # type: ignore[operator]
+            f_ice_use = acc["f_ice"] * inv_cnt  # type: ignore[operator]
+            evap_use = acc["evap"] * inv_cnt    # type: ignore[operator]
+            precip_use = acc["precip"] * inv_cnt  # type: ignore[operator]
+            sw_net_use = acc["sw_net"] * inv_cnt  # type: ignore[operator]
+            runoff_use = acc["runoff_tot"] * inv_cnt  # type: ignore[operator]
+            sw_par_use = (acc["sw_par"] * inv_cnt) if isinstance(acc.get("sw_par"), torch.Tensor) else None
+            u10_use = (acc["u10"] * inv_cnt) if isinstance(acc.get("u10"), torch.Tensor) else None
+            langmuir_use = (acc["langmuir"] * inv_cnt) if isinstance(acc.get("langmuir"), torch.Tensor) else None
+            dt_ocn = dt * float(cur_cnt)
+            acc.clear()
+            acc["count"] = 0
+        else:
+            dt_ocn = dt
+    else:
+        do_step_ogcm = True
+        dt_ocn = dt
+
+    if do_step_ogcm:
+        bgc_stride_val = max(int(getattr(cfg, "ocean_bgc_stride", 1)), 1)
+        step_ogcm_voronoi(
+            ogcm=model.ogcm,
+            sfc=active_ocn_sfc,
+            mesh=active_ocn_mesh,
+            tau_x_sfc=tau_x_use,
+            tau_y_sfc=tau_y_use,
+            f_seaice=f_ice_use,
+            evap_cell=evap_use,
+            precip_cell=precip_use,
+            runoff_total=runoff_use,
+            runoff_glacier=torch.zeros_like(runoff_use),
+            dt=dt_ocn,
+            enable_seaice_drift=bool(cfg.enable_seaice_drift),
+            sw_net_ocn=sw_net_use,
+            sw_par_ocn=sw_par_use,
+            u10_ocn=u10_use,
+            co2_ppmv=model.current_co2_ppmv(),
+            river_mouth_flux=None,
+            enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+            enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
+            enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
+            enable_submeso=bool(cfg.enable_ogcm_submeso),
+            enable_tidal_mixing=bool(cfg.enable_ogcm_tidal_mixing),
+            enable_o2_omz=bool(cfg.enable_ocean_o2_omz),
+            langmuir_fac=langmuir_use,
+            bgc_stride=bgc_stride_val,
+        )
+        sss_tau_days = float(getattr(cfg, "ogcm_sss_restore_days", 30.0))
+        if sss_tau_days > 0.0:
+            alpha_sss = -math.expm1(-dt_ocn / max(sss_tau_days * C.SECONDS_PER_DAY, 1.0))
+            wet0 = model.ogcm.wet_c[0] > 0.5
+            sal0_new = torch.clamp(
+                model.ogcm.sal[0] + alpha_sss * (f_atm.sss_ref_psu - model.ogcm.sal[0]),
+                min=5.0,
+                max=45.0,
+            )
+            model.ogcm.sal[0] = torch.where(wet0, sal0_new, model.ogcm.sal[0])
+            if getattr(active_ocn_sfc, "s_ocean_ml", None) is not None and active_ocn_sfc.s_ocean_ml is not None:
+                active_ocn_sfc.s_ocean_ml = torch.where(wet0, model.ogcm.sal[0], active_ocn_sfc.s_ocean_ml)
+        model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
+
+    # Sync fine-ocean surface & boundary diagnostics onto host mesh for uniform diagnostics/I/O
+    if has_indep_ocn:
+        from aoba.ocean_coupler import ocn_to_atm_mean_batch
+
+        host_in = torch.stack(
+            [
+                active_ocn_sfc.t_ocean_ml, active_ocn_sfc.m_seaice, active_ocn_sfc.swe_seaice,
+                active_ocn_sfc.h_ocean_ml, ocn_diag.f_seaice, ocn_diag.t_rad_sfc, ocn_diag.evap,
+                ocn_diag.shf, ocn_diag.lhf, ocn_diag.tau_x, ocn_diag.tau_y, ocn_diag.u_star,
+                ocn_diag.buoy_flux, ocn_diag.alb_vis_dir, ocn_diag.alb_vis_dif,
+                ocn_diag.alb_nir_dir, ocn_diag.alb_nir_dif, ocn_diag.emiss_sfc,
+                f_atm.temp_air_k, f_atm.qv_air, f_atm.precip_rain_kgm2s, f_atm.precip_snow_kgm2s,
+                f_atm.sw1_dir_wm2, f_atm.sw1_dif_wm2, f_atm.sw2_dir_wm2, f_atm.sw2_dif_wm2,
+                f_atm.lw_dn_wm2, s_toa_ocn * mu0_ocn, sw_net_ocn,
+            ],
+            dim=0,
+        )
+        fb_zero = torch.zeros((host_in.shape[0], nc), device=host_in.device, dtype=host_in.dtype)
+        mapped = ocn_to_atm_mean_batch(model.ocn_coupler, host_in, fallback_atm=fb_zero)
+        (
+            sfc.t_ocean_ml, sfc.m_seaice, sfc.swe_seaice, sfc.h_ocean_ml,
+            f_seaice_cell, t_rad_cell, evap_cell, shf_cell, lhf_cell,
+            tau_x_cell, tau_y_cell, u_star_cell, buoy_cell,
+            alb_vd_cell, alb_vf_cell, alb_nd_cell, alb_nf_cell, emiss_cell,
+            t_air_cell, qv_cell, rain_cell, snow_cell,
+            sw1_dir_cell, sw1_dif_cell, sw2_dir_cell, sw2_dif_cell, lw_dn_cell, sw_toa_cell, sw_net_cell,
+        ) = mapped.unbind(dim=0)
+        if getattr(active_ocn_sfc, "s_ocean_ml", None) is not None and active_ocn_sfc.s_ocean_ml is not None and getattr(sfc, "s_ocean_ml", None) is not None:
+            from aoba.ocean_coupler import ocn_to_atm_mean
+            sfc.s_ocean_ml = ocn_to_atm_mean(model.ocn_coupler, active_ocn_sfc.s_ocean_ml, fallback_atm=sfc.s_ocean_ml)
+    else:
+        f_seaice_cell, t_rad_cell, evap_cell, shf_cell, lhf_cell = (
+            ocn_diag.f_seaice, ocn_diag.t_rad_sfc, ocn_diag.evap, ocn_diag.shf, ocn_diag.lhf
+        )
+        tau_x_cell, tau_y_cell = ocn_diag.tau_x, ocn_diag.tau_y
+        u_star_cell, buoy_cell = ocn_diag.u_star, ocn_diag.buoy_flux
+        alb_vd_cell, alb_vf_cell = ocn_diag.alb_vis_dir, ocn_diag.alb_vis_dif
+        alb_nd_cell, alb_nf_cell = ocn_diag.alb_nir_dir, ocn_diag.alb_nir_dif
+        emiss_cell = ocn_diag.emiss_sfc
+        t_air_cell, qv_cell = f_atm.temp_air_k, f_atm.qv_air
+        rain_cell, snow_cell = f_atm.precip_rain_kgm2s, f_atm.precip_snow_kgm2s
+        sw1_dir_cell, sw1_dif_cell = f_atm.sw1_dir_wm2, f_atm.sw1_dif_wm2
+        sw2_dir_cell, sw2_dif_cell = f_atm.sw2_dir_wm2, f_atm.sw2_dif_wm2
+        lw_dn_cell = f_atm.lw_dn_wm2
+        sw_toa_cell = s_toa_ocn * mu0_ocn
+        sw_net_cell = sw_net_ocn
+
+    if sync_host_surface:
+        is_ocn_h = sfc.surf_type == SURF_OCEAN
+        t_rad_cell = torch.where(is_ocn_h, t_rad_cell, sfc.t_canopy)
+        is_ocn_sub_h = sfc_sub.surf_type == SURF_OCEAN
+        sfc_sub.t_ocean_ml = torch.where(is_ocn_sub_h, _cell_to_sub(sfc.t_ocean_ml, nc, n_sub), sfc_sub.t_ocean_ml)
+        sfc_sub.m_seaice = torch.where(is_ocn_sub_h, _cell_to_sub(sfc.m_seaice, nc, n_sub), sfc_sub.m_seaice)
+        sfc_sub.swe_seaice = torch.where(is_ocn_sub_h, _cell_to_sub(sfc.swe_seaice, nc, n_sub), sfc_sub.swe_seaice)
+
+    # Update surface proxy diagnostics cleanly so CMIP7 / Zarr writers stay well-formed
+    olr_proxy = 0.85 * C.STEFAN_BOLTZMANN * (torch.clamp(t_rad_cell, min=150.0) ** 4)
+    gpp_zero = torch.zeros_like(t_rad_cell)
+    precip_tot_cell = rain_cell + snow_cell
+    model.rad_cache["rain"] = rain_cell
+    model.rad_cache["snow"] = snow_cell
+    model.rad_cache["evap"] = evap_cell
+    model.rad_cache["shf"] = shf_cell
+    model.rad_cache["gpp"] = gpp_zero
+    model.rad_cache["olr"] = olr_proxy
+    model.rad_cache["asr"] = sw_net_cell
+    model.rad_cache["sw1_dir"] = sw1_dir_cell
+    model.rad_cache["sw1_dif"] = sw1_dif_cell
+    model.rad_cache["sw2_dir"] = sw2_dir_cell
+    model.rad_cache["sw2_dif"] = sw2_dif_cell
+    model.rad_cache["lw_dn"] = lw_dn_cell
+    model.rad_cache["tau_x"] = tau_x_cell
+    model.rad_cache["tau_y"] = tau_y_cell
+    model.last_s_toa = sw_toa_cell
+    model.last_sfc_diag_sub = SurfaceFluxDiagnostics(
+        shf=_cell_to_sub(shf_cell, nc, n_sub),
+        lhf=_cell_to_sub(lhf_cell, nc, n_sub),
+        evap=_cell_to_sub(evap_cell, nc, n_sub),
+        tau_x=_cell_to_sub(tau_x_cell, nc, n_sub),
+        tau_y=_cell_to_sub(tau_y_cell, nc, n_sub),
+        u_star=_cell_to_sub(u_star_cell, nc, n_sub),
+        buoy_flux=_cell_to_sub(buoy_cell, nc, n_sub),
+        alb_vis_dir=_cell_to_sub(alb_vd_cell, nc, n_sub),
+        alb_vis_dif=_cell_to_sub(alb_vf_cell, nc, n_sub),
+        alb_nir_dir=_cell_to_sub(alb_nd_cell, nc, n_sub),
+        alb_nir_dif=_cell_to_sub(alb_nf_cell, nc, n_sub),
+        t_rad_sfc=_cell_to_sub(t_rad_cell, nc, n_sub),
+        emiss_sfc=_cell_to_sub(emiss_cell, nc, n_sub),
+        d_disp=_cell_to_sub(torch.zeros_like(t_rad_cell), nc, n_sub),
+        z0m=_cell_to_sub(torch.full_like(t_rad_cell, 1.0e-3), nc, n_sub),
+        runoff_total=_cell_to_sub(torch.zeros_like(t_rad_cell), nc, n_sub),
+        runoff_ice=_cell_to_sub(torch.zeros_like(t_rad_cell), nc, n_sub),
+        gpp=_cell_to_sub(gpp_zero, nc, n_sub),
+        f_seaice=_cell_to_sub(f_seaice_cell, nc, n_sub),
+        f_snow_land=_cell_to_sub(torch.zeros_like(t_rad_cell), nc, n_sub),
+    )
+
+    _update_monthly_koppen_accum(model, t_air_cell, precip_tot_cell, dt)
+    model.sim_time_sec += dt
+    model.step_count += 1
+
+    area = mesh.area_cell
+    area_tot = area.sum()
+    if not compute_diagnostics:
+        if accum_diag_gpu is not None:
+            diag_gpu = torch.stack([
+                (area * t_rad_cell).sum() / area_tot,
+                (area * olr_proxy).sum() / area_tot,
+                (area * sw_net_cell).sum() / area_tot,
+                (area * precip_tot_cell * C.SECONDS_PER_DAY).sum() / area_tot,
+                torch.zeros_like(area_tot),
+                torch.zeros_like(area_tot),
+                (area * f_seaice_cell).sum() * 1.0e-12,
+            ])
+            accum_diag_gpu.add_(diag_gpu.to(dtype=accum_diag_gpu.dtype))
+        return GlobalStepDiagnostics(
+            sim_time_days=model.sim_time_sec / C.SECONDS_PER_DAY,
+            global_mean_t_sfc_k=0.0, global_mean_olr_wm2=0.0, global_mean_asr_wm2=0.0,
+            global_mean_precip_mm_day=0.0, land_mean_gpp_umol=0.0, land_mean_lai=0.0,
+            seaice_area_million_km2=0.0, date_str=model.calendar.date_at(model.sim_time_sec).iso_date,
+        )
+
+    diag_vec = torch.stack([
+        (area * t_rad_cell).sum() / area_tot,
+        (area * olr_proxy).sum() / area_tot,
+        (area * sw_net_cell).sum() / area_tot,
+        (area * precip_tot_cell * C.SECONDS_PER_DAY).sum() / area_tot,
+        torch.zeros_like(area_tot),
+        torch.zeros_like(area_tot),
+        (area * f_seaice_cell).sum() * 1.0e-12,
+    ]).cpu().tolist()
+    return GlobalStepDiagnostics(
+        sim_time_days=model.sim_time_sec / C.SECONDS_PER_DAY,
+        global_mean_t_sfc_k=diag_vec[0],
+        global_mean_olr_wm2=diag_vec[1],
+        global_mean_asr_wm2=diag_vec[2],
+        global_mean_precip_mm_day=diag_vec[3],
+        land_mean_gpp_umol=diag_vec[4],
+        land_mean_lai=diag_vec[5],
+        seaice_area_million_km2=diag_vec[6],
+        date_str=model.calendar.date_at(model.sim_time_sec).iso_date,
+    )
+
+
 # AOBA Formulation Eqs. (8.13), (9.8)
 def step_aoba_model(
     model: AOBAState,
@@ -2181,6 +2641,13 @@ def step_aoba_model(
     """Advance the global 1:1 Superparameterized AOBA Earth System Model by `cfg.dt_host` [s]."""
     assert model.sfc_sub is not None and model.clim_sub is not None
     cfg = model.cfg
+    if str(cfg.ocean_mode).strip().lower() == "ogcm_only":
+        return _step_aoba_ogcm_only(
+            model,
+            compute_diagnostics=compute_diagnostics,
+            sync_host_surface=sync_host_surface,
+            accum_diag_gpu=accum_diag_gpu,
+        )
     mesh = model.mesh
     vgrid = model.vgrid
     atmos = model.atmos
@@ -4203,6 +4670,7 @@ def step_aoba_model(
                 model.prescribed_ocean,
                 sfc,
                 decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+                sst_offset_k=float(getattr(cfg, "amip_sst_offset_k", 0.0)),
             )
         else:
             ice_calve = model.rad_cache.get("_ice_calve_kgm2s")
@@ -8472,32 +8940,7 @@ def step_aoba_model(
             surf_type=sfc.surf_type,
             sync_scalars=(atmos.rho_d.device.type == "cpu") or (((model.step_count + 1) % max(cfg.rad_stride, 1)) == 0),
         )
-    month_idx = model.calendar.date_at(model.sim_time_sec).month - 1
-    if month_idx == 0 and clim.last_month_idx == 11:
-        decay = 0.80
-        clim.month_temp_sum_c.mul_(decay)
-        clim.month_precip_mm.mul_(decay)
-        if clim.month_temp_comp.numel() == clim.month_temp_sum_c.numel():
-            clim.month_temp_comp.mul_(decay)
-        if clim.month_precip_comp.numel() == clim.month_precip_mm.numel():
-            clim.month_precip_comp.mul_(decay)
-        clim.month_steps.mul_(decay)
-        clim.month_days_accum.mul_(decay)
-    clim.last_month_idx = month_idx
-
-    if clim.month_temp_comp.numel() == clim.month_temp_sum_c.numel():
-        from aoba.surface import _kahan_add
-        ts_m, tc_m = _kahan_add(clim.month_temp_sum_c[month_idx], t_air - C.T_FREEZE, clim.month_temp_comp[month_idx])
-        clim.month_temp_sum_c[month_idx] = ts_m
-        clim.month_temp_comp[month_idx] = tc_m
-        ps_m, pc_m = _kahan_add(clim.month_precip_mm[month_idx], precip_tot * dt, clim.month_precip_comp[month_idx])
-        clim.month_precip_mm[month_idx] = ps_m
-        clim.month_precip_comp[month_idx] = pc_m
-    else:
-        clim.month_temp_sum_c[month_idx] += (t_air - C.T_FREEZE)
-        clim.month_precip_mm[month_idx] += precip_tot * dt
-    clim.month_steps[month_idx] += 1.0
-    clim.month_days_accum[month_idx] += dt / C.SECONDS_PER_DAY
+    _update_monthly_koppen_accum(model, t_air, precip_tot, dt)
 
     steps_per_day = max(int(round(C.SECONDS_PER_DAY / dt)), 1)
     if clim_sub.day_steps >= steps_per_day:

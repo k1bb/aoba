@@ -1839,13 +1839,22 @@ where $\phi \in \{\theta_{m,0}, q_{v,0}, |\mathbf{u}_0|, P_{\mathrm{tile}}, \mat
 
 ### 9.1 Selectable Ocean Dynamical Modes (`ocean_mode`)
 
-`[forcing] ocean_mode` selects among three ocean treatments; in dynamical 3D mode, setting `ocean_glevel > glevel` couples an independent higher-resolution Voronoi ocean mesh.
+`[forcing] ocean_mode` selects among four ocean execution modes; in dynamical 3D modes (`"ogcm_3d"` and `"ogcm_only"`), setting `ocean_glevel > glevel` runs an independent higher-resolution Voronoi ocean mesh.
 
 | `ocean_mode` | Vertical Structure | Advantages | Limitations & Considerations |
 | :--- | :--- | :--- | :--- |
 | `"ekman_sw"` | 1.5-layer (mixed layer + reduced-gravity thermocline) | Reproduces equatorial upwelling, Rossby/Kelvin waves, and subtropical gyres without prescribed $Q$-fluxes at minimal cost, equilibrating within a few years. | Cannot represent salinity, deep-water formation, thermohaline circulation (AMOC), deep-ocean heat uptake, or 3D marine biogeochemistry. |
-| `"ogcm_3d"` *(default)* | 3D multi-layer (default 18 layers / $6000\ \mathrm{m}$) | Self-consistently simulates temperature, salinity, sea-surface height, AMOC/ACC, KPP/tidal mixing, GM90/submesoscale eddies, and 3D marine BGC over real bathymetry, with optional `ocean_glevel > glevel` refinement. | Deep-ocean thermohaline equilibrium requires centuries to millennia of spin-up, and barotropic sub-cycling plus 3D advection–diffusion increases computational cost. |
-| `"prescribed_sst"` | Atmospheric boundary condition (monthly HadISST1, gridded NPZ, or analytic climatology) | Isolates atmospheric, cloud, radiation, aerosol, and land-surface responses under observed SST and sea-ice evolution (CMIP7 DECK AMIP). | Ocean heat uptake and ocean–atmosphere dynamical feedbacks are suppressed by prescribed surface boundary conditions. |
+| `"ogcm_3d"` *(default)* | 3D multi-layer (default 64 layers / $6000\ \mathrm{m}$) | Self-consistently simulates temperature, salinity, sea-surface height, AMOC/ACC, KPP/tidal mixing, GM90/submesoscale eddies, and 3D marine BGC over real bathymetry, with optional `ocean_glevel > glevel` refinement. | Deep-ocean thermohaline equilibrium requires centuries to millennia of spin-up, and barotropic sub-cycling plus 3D advection–diffusion increases computational cost. |
+| `"prescribed_sst"` | AGCM standalone (HadISST1, AOBA Zarr output, gridded NPZ, or analytic climatology + uniform `amip_sst_offset_k`) | Isolates atmospheric, cloud, radiation, aerosol, and land-surface responses under observed SST and sea-ice evolution (CMIP7 DECK AMIP and AMIP+4K). | Ocean heat uptake and ocean–atmosphere dynamical feedbacks are suppressed by prescribed surface boundary conditions. |
+| `"ogcm_only"` | Standalone 3D OGCM + EVP–ITD sea ice + waves + FlexPFT marine BGC (OMIP-style atmospheric forcing) | Advances the 3D ocean, sea ice, and marine biogeochemistry at minimal cost using prescribed surface air temperature, humidity, 10 m winds, radiation, precipitation, runoff, and optional surface salinity restoring (`ogcm_sss_restore_days`), bypassing 3D atmospheric dynamics, CRM/OSSP, radiation, and land biosphere. | Atmospheric temperature, storm-track variability, and hydrological feedbacks are fixed by the prescribed boundary state (`ogcm_forcing_path` or analytic seasonal forcing). |
+
+In standalone ocean mode (`"ogcm_only"`), surface air–sea turbulent and radiative fluxes are computed by `step_surface` from the prescribed surface atmospheric state $\big(T_a, q_a, \mathbf{u}_{10}, p_s, \mathrm{SW}_\downarrow, \mathrm{LW}_\downarrow, P_{\mathrm{rain}}, P_{\mathrm{snow}}, R_{\mathrm{runoff}}\big)$ relative to the prognostic surface ocean current $\mathbf{u}_o$, and when `ogcm_sss_restore_days` ($\tau_{\mathrm{SSS}} > 0$) is active, top-layer salinity $S_1$ is relaxed toward the reference sea-surface salinity $S_{\mathrm{ref}}$ by exact exponential integration on wet ocean cells:
+
+$$
+S_1^{n+1} = S_1^* + \Big[1 - \exp\!\Big(-\frac{\Delta t_{\mathrm{ocn}}}{\tau_{\mathrm{SSS}}}\Big)\Big]\,\big(S_{\mathrm{ref}} - S_1^*\big) \tag{9.1d}
+$$
+
+where $S_1^*$ is the top-layer salinity after precipitation–evaporation–runoff freshwater forcing, 3D advection, and KPP/GM90 mixing over step $\Delta t_{\mathrm{ocn}}$, and $\tau_{\mathrm{SSS}} = 86400\ \text{ogcm\_sss\_restore\_days}\ [\mathrm{s}]$.
 
 ![Figure 9.1: Selectable Ocean Modes, Surface Waves, EVP-ITD Sea Ice & FlexPFT Marine Biogeochemistry](assets/fig_06_ocean_ice_bgc.svg)
 

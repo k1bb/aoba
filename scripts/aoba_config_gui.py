@@ -1545,15 +1545,30 @@ class RunManager:
                 self._meta_cache.clear()
                 return {"ok": False, "error": "GUI 管理下の稼働中ジョブはありません（外部ジョブは保護のためここから停止できません）。"}
             pid = self.proc.pid
+            out_dir = Path(self.proc_out_dir) if getattr(self, "proc_out_dir", "") else None
+            if out_dir is not None and out_dir.exists():
+                try:
+                    (out_dir / "STOP_NOW").touch()
+                except Exception:
+                    pass
             self.proc.terminate()
             try:
-                self.proc.wait(timeout=5.0)
+                self.proc.wait(timeout=45.0)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=2.0)
+            saved_rst = ""
+            if out_dir is not None and out_dir.exists():
+                cands = sorted(
+                    list(out_dir.glob("year_*/restart_mid.pt")) + list(out_dir.glob("year_*/restart.pt")),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if cands:
+                    saved_rst = str(cands[0])
             self._meta_cache.clear()
-            print(f"[AOBA Studio] Stopped run (PID {pid})", flush=True)
-            return {"ok": True, "pid": pid}
+            print(f"[AOBA Studio] Stopped run (PID {pid}) | saved_restart={saved_rst or 'none'}", flush=True)
+            return {"ok": True, "pid": pid, "saved_restart": bool(saved_rst), "restart_path": saved_rst}
 
     def build_monitor_payload(
         self,
@@ -2070,6 +2085,28 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .kpi .k-title { font-size: 11px; color: var(--muted); }
   .kpi .k-val { font-size: 15px; font-weight: 700; color: var(--accent); font-family: var(--mono); }
   .preset-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  .template-bar {
+    background: rgba(15,23,42,0.78); border-bottom: 1px solid var(--border);
+    padding: 8px 20px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  }
+  .scope-badge {
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid #334155; background: #0f172a; color: #94a3b8; white-space: nowrap;
+  }
+  .mode-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .mode-seg-btn {
+    text-align: left; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(15,23,42,0.7); color: var(--text); cursor: pointer; transition: all 0.14s;
+  }
+  .mode-seg-btn:hover { border-color: var(--accent); }
+  .mode-seg-btn.active { background: rgba(14,165,233,0.16); border-color: #38bdf8; box-shadow: inset 0 0 0 1px rgba(56,189,248,0.35); }
+  .mode-seg-title { font-size: 12.5px; font-weight: 700; display: block; }
+  .mode-seg-sub { font-size: 11px; color: var(--muted); display: block; margin-top: 2px; }
+  .sub-panel {
+    margin: 8px 0 10px 0; padding: 10px 12px;
+    background: rgba(15,23,42,0.55); border: 1px solid #334155; border-radius: 8px;
+  }
+  .dimmed-group { opacity: 0.48; transition: opacity 0.15s; }
   .cmd-box {
     background: #0a0e14; border: 1px solid var(--border); border-radius: 8px;
     padding: 10px 12px; font-family: var(--mono); font-size: 12px; color: #a5f3fc;
@@ -2225,9 +2262,31 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 </header>
 
+<div class="template-bar research-only" id="global-template-bar">
+  <span class="scope-badge" style="border-color:#0284c7; color:#7dd3fc;" data-i18n="tpl_scope_badge">🧪 全体実験テンプレート (格子＋境界外力＋出力を一括読込)</span>
+  <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
+  <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">軽量スピンアップ (AG4z64+OG7z64 90km)</button>
+  <button onclick="applyFullPreset('cmip7_deck_amip')" style="border-color:#a855f7; color:#e9d5ff;" data-i18n="pre_tpl_agcm">☁️ AGCM 大気単体 (AMIP G4)</button>
+  <button onclick="applyStandaloneOGCMPreset()" style="border-color:#06b6d4; color:#a5f3fc;" data-i18n="pre_tpl_ogcm">🌊 OGCM 海洋単体 (OMIP OG7)</button>
+  <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:300px;">
+    <option value="">-- Presets (Default + 9 Experiments) --</option>
+    <option value="default_ag6">Default ALL-ESM (AG6z64+OG7z64 piControl)</option>
+    <option value="spinup_ag4">Spin-up ALL-ESM (AG4z64+OG7z64 piControl)</option>
+    <option value="paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup">6ka Green Sahara Spin-up (AG4z64+OG7z64)</option>
+    <option value="paleo_g6z64_g7z64_all_esm_green_sahara_6ka">6ka Green Sahara Production (AG6z64+OG7z64)</option>
+    <option value="pangaea_g4z64_g7z64_all_esm_spinup">250Ma Pangaea Spin-up (AG4z64+OG7z64)</option>
+    <option value="pangaea_g6z64_g7z64_all_esm">250Ma Pangaea Production (AG6z64+OG7z64)</option>
+    <option value="cmip7_historical">CMIP7 Historical (1850-2023)</option>
+    <option value="cmip7_deck_1pctco2">CMIP7 DECK 1pctCO2</option>
+    <option value="cmip7_deck_abrupt4xco2">CMIP7 DECK abrupt-4xCO2</option>
+    <option value="cmip7_deck_amip">CMIP7 DECK AMIP (prescribed_sst)</option>
+  </select>
+  <span id="hw-badge" class="pill" style="font-size:11px; margin-left:auto;"></span>
+</div>
+
 <div class="tabs research-only">
-  <button class="tab-btn active" onclick="switchTab('grid', this)" data-i18n="tab_grid">1. 格子・Glevel可視化</button>
-  <button class="tab-btn" onclick="switchTab('forcing', this)" data-i18n="tab_forcing">2. 惑星外力・動的氷床</button>
+  <button class="tab-btn active" onclick="switchTab('grid', this)" data-i18n="tab_grid">1. モデル構成・格子・陸面共有</button>
+  <button class="tab-btn" onclick="switchTab('forcing', this)" data-i18n="tab_forcing">2. 境界条件・外力・氷床</button>
   <button class="tab-btn" onclick="switchTab('output', this)" data-i18n="tab_output">3. 出力ファイル・間隔</button>
   <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全物理パラメタ (<span id="tab-param-total">329</span>)</button>
   <button class="tab-btn" onclick="switchTab('monitor', this)" data-i18n="tab_monitor">5. 実行・監視＆6地球プレビュー 🌍</button>
@@ -2236,12 +2295,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 </div>
 
 <main class="research-only">
-  <!-- TAB 1: GRID & VISUAL DIAGRAM -->
+  <!-- TAB 1: MODEL MODE, MESH & CRM LAND SHARING -->
   <div id="tab-grid" class="tab-pane active">
     <div class="grid-2">
       <div class="card">
         <h2 data-i18n="g_canvas_title">全球正20面体 SCVT 格子 &amp; 埋め込み CRM スケール図</h2>
-        <p class="sub" data-i18n="g_canvas_sub">Glevel に応じた全球 Voronoi セル分割と、埋め込まれる周期 CRM 領域・鉛直ストレッチ層をリアルタイム描画します。</p>
+        <p class="sub" data-i18n="g_canvas_sub">Glevel に応じた全球 Voronoi セル分割と、埋め込まれる周期 CRM 領域・MAML 陸面タイル共有・鉛直ストレッチ層をリアルタイム描画します。</p>
         <canvas id="gridCanvas" width="760" height="440"></canvas>
         <div class="kpi-strip">
           <div class="kpi"><div class="k-title" data-i18n="kpi_ncell">全球セル数 N<sub>cell</sub></div><div class="k-val" id="kpi-ncell">-</div></div>
@@ -2252,30 +2311,38 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="card">
-        <h2 data-i18n="g_ctrl_title">水平解像度 (SCVT) &amp; 子領域 CRM 設定</h2>
+        <h2 data-i18n="g_ctrl_title">実行モード・水平解像度 (SCVT) &amp; CRM–陸面共有設定</h2>
+        <div class="sub-panel" id="tab1-exec-mode-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <span class="field-label" data-i18n="exec_mode_title">モデル結合・単体モード (<code>ocean_mode</code>)</span>
+            <button class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="switchTab('forcing', document.querySelectorAll('.tab-btn')[1])" data-i18n="btn_goto_boundary">2. 境界条件タブで詳細設定 →</button>
+          </div>
+          <div class="mode-seg" id="tab1-mode-seg">
+            <button type="button" class="mode-seg-btn" data-exec-kind="coupled" onclick="setExecutionKind('coupled')">
+              <span class="mode-seg-title" data-i18n="m_coupled_t">🌍 大気海洋結合 Coupled</span>
+              <span class="mode-seg-sub" data-i18n="m_coupled_s">大気・CRM・3D OGCM 双方向結合</span>
+            </button>
+            <button type="button" class="mode-seg-btn" data-exec-kind="agcm" onclick="setExecutionKind('agcm')">
+              <span class="mode-seg-title" data-i18n="m_agcm_t">☁️ AGCM 大気単体</span>
+              <span class="mode-seg-sub" data-i18n="m_agcm_s">規定 SST・海氷 (AMIP 境界)</span>
+            </button>
+            <button type="button" class="mode-seg-btn" data-exec-kind="ogcm" onclick="setExecutionKind('ogcm')">
+              <span class="mode-seg-title" data-i18n="m_ogcm_t">🌊 OGCM 海洋単体</span>
+              <span class="mode-seg-sub" data-i18n="m_ogcm_s">規定大気外力で海洋・海氷・BGCのみ</span>
+            </button>
+          </div>
+          <div id="tab1-mode-summary" class="field-desc" style="margin-top:6px; color:#cbd5e1;"></div>
+        </div>
         <div class="preset-bar">
-          <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
-          <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">軽量スピンアップ (AG4z64+OG7z64 90km)</button>
+          <span class="scope-badge" data-i18n="grid_scope_badge">格子・解像度のみ変更 (外力・CO₂は維持)</span>
+          <button onclick="applyGridOnlyPreset('ag6_og7')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_grid_ag6">AG6z64 + OG7z64 (本番90km)</button>
+          <button onclick="applyGridOnlyPreset('ag4_og7')" data-i18n="pre_grid_ag4">AG4z64 + OG7z64 (軽量)</button>
           <button onclick="applyGCRMPreset()" style="border-color:#f59e0b; color:#fde68a;" data-i18n="pre_gcrm">⚡ GCRM (SP OFF・陽的雲解像)</button>
-          <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:290px;">
-            <option value="">-- Presets (Default + 9 Experiments) --</option>
-            <option value="default_ag6">Default ALL-ESM (AG6z64+OG7z64 piControl)</option>
-            <option value="spinup_ag4">Spin-up ALL-ESM (AG4z64+OG7z64 piControl)</option>
-            <option value="paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup">6ka Green Sahara Spin-up (AG4z64+OG7z64)</option>
-            <option value="paleo_g6z64_g7z64_all_esm_green_sahara_6ka">6ka Green Sahara Production (AG6z64+OG7z64)</option>
-            <option value="pangaea_g4z64_g7z64_all_esm_spinup">250Ma Pangaea Spin-up (AG4z64+OG7z64)</option>
-            <option value="pangaea_g6z64_g7z64_all_esm">250Ma Pangaea Production (AG6z64+OG7z64)</option>
-            <option value="cmip7_historical">CMIP7 Historical (1850-2023)</option>
-            <option value="cmip7_deck_1pctco2">CMIP7 DECK 1pctCO2</option>
-            <option value="cmip7_deck_abrupt4xco2">CMIP7 DECK abrupt-4xCO2</option>
-            <option value="cmip7_deck_amip">CMIP7 DECK AMIP (prescribed_sst)</option>
-          </select>
           <button onclick="applyGridPreset(3, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g3">成層圏標準 (G3, 44層 48km)</button>
           <button onclick="applyGridPreset(4, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g4">成層圏気候 (G4, 44層 48km)</button>
           <button onclick="applyGridPreset(5, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g5">成層圏高解像 (G5, 44層 48km)</button>
           <button onclick="applyGridPreset(5, 8, 1, 4000, 32, 720, 24000, 17500)" data-i18n="pre_g5_fast">高速対流圏 (G5, 32層 24km)</button>
           <button onclick="applyGridPreset(4, 8, 8, 4000, 44, 600, 48000, 36000)" data-i18n="pre_3dcrm">3D CRM (G4, 8×8, 48km)</button>
-          <span id="hw-badge" class="pill" style="font-size:11px;"></span>
         </div>
         <div class="field-row">
           <div>
@@ -2284,28 +2351,43 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           </div>
           <input type="number" id="inp-grid-glevel" min="0" max="15" step="1" onchange="setKey('grid','glevel',parseInt(this.value))" />
         </div>
-        <div class="field-row">
+        <div class="field-row" id="grp-ocean-glevel">
           <div>
             <div class="field-label">ocean_glevel <span class="field-desc" data-i18n="ocean_glevel_desc">(海洋 OGCM 分割レベル: 0=大気と同等, 1〜15=独立設定)</span> <span id="ocean-glevel-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
             <input type="range" id="rng-ocean-glevel" min="0" max="15" step="1" oninput="setKey('forcing','ocean_glevel',parseInt(this.value))" />
           </div>
           <input type="number" id="inp-forcing-ocean_glevel" min="0" max="15" step="1" onchange="setKey('forcing','ocean_glevel',parseInt(this.value))" />
         </div>
-        <div style="margin:8px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
+        <div class="sub-panel" id="grp-sp-mode">
           <div class="field-label" style="margin-bottom:4px;"><code>enable_superparam</code> <span class="field-desc" id="lbl-quick-sp-mode">大気対流モード</span> <span id="quick-sp-mode-info" class="field-desc" style="color:#f59e0b; margin-left:4px;"></span></div>
           <select id="sel-quick-sp-mode" style="width:100%;" onchange="setQuickSPMode(this.value === 'true')"></select>
         </div>
+        <div class="sub-panel" id="crm-sfc-share-panel">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+            <div class="field-label"><code>crm_sfc_tiles</code> <span class="field-desc" id="lbl-quick-crm-share">CRM大気カラム・陸面共有設定 (MAML)</span></div>
+            <span id="crm-sfc-share-info" class="field-desc" style="color:#34d399; font-family:var(--mono);"></span>
+          </div>
+          <div style="display:grid; grid-template-columns:1.35fr 1fr 82px; gap:8px; align-items:center;">
+            <select id="sel-quick-crm-sfc-share" style="width:100%;" onchange="setQuickCrmSfcShareMode(this.value)"></select>
+            <select id="sel-quick-crm-sfc-count" style="width:100%;" onchange="setKey('forcing','crm_sfc_tiles',parseInt(this.value))"></select>
+            <input type="number" id="inp-quick-crm-sfc-tiles" min="0" max="4096" step="1" style="width:100%;" onchange="setKey('forcing','crm_sfc_tiles',Math.max(0,parseInt(this.value)||0))" />
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:14px; margin-top:7px; font-size:11.5px; color:#cbd5e1;">
+            <label class="switch" style="font-size:11.5px;"><input type="checkbox" id="chk-quick-maml-topo" onchange="setKey('forcing','enable_maml_subgrid_topo',this.checked)" /> <span id="lbl-quick-maml-topo">MAML サブグリッド地形・日射斜度補正</span></label>
+            <label class="switch" style="font-size:11.5px;"><input type="checkbox" id="chk-quick-maml-wet" onchange="setKey('forcing','enable_maml_wetlands_lakes',this.checked)" /> <span id="lbl-quick-maml-wet">MAML 氾濫原・湿地タイル</span></label>
+          </div>
+        </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:8px 0 10px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
-          <div>
+          <div id="grp-atmos-grid">
             <div class="field-label" style="margin-bottom:4px;"><code>atmos_grid_mode</code> <span class="field-desc" id="lbl-quick-atmos-grid">大気水平グリッド</span></div>
             <select id="sel-quick-atmos-grid" style="width:100%;" onchange="setKey('grid','atmos_grid_mode',this.value)"></select>
           </div>
-          <div>
+          <div id="grp-ocean-grid">
             <div class="field-label" style="margin-bottom:4px;"><code>ocean_grid_mode</code> <span class="field-desc" id="lbl-quick-ocean-grid">海洋水平グリッド (3D OGCM)</span></div>
             <select id="sel-quick-ocean-grid" style="width:100%;" onchange="setKey('forcing','ocean_grid_mode',this.value)"></select>
           </div>
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0 0 10px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
+        <div id="grp-ocean-strides" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0 0 10px 0; padding:10px 12px; background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:8px;">
           <div>
             <div class="field-label" style="margin-bottom:4px;"><code>ocean_stride</code> <span class="field-desc" id="lbl-quick-ocean-stride">海洋タイムステップ倍率</span> <span id="quick-dt-ocn-info" class="field-desc" style="color:#38bdf8; margin-left:4px;"></span></div>
             <input type="number" id="inp-quick-ocean-stride" min="1" max="48" step="1" style="width:100%;" onchange="setKey('forcing','ocean_stride',Math.max(1,parseInt(this.value)||1))" />
@@ -2320,10 +2402,32 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- TAB 2: FORCING & DYNAMIC ICESHEET -->
+  <!-- TAB 2: BOUNDARY CONDITIONS, FORCING & DYNAMIC ICESHEET -->
   <div id="tab-forcing" class="tab-pane">
+    <div class="card" id="tab2-boundary-mode-card" style="margin-bottom:14px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <h2 style="margin:0;" data-i18n="bc_card_title">結合モード ＆ 大気／海洋 下部・上部境界条件</h2>
+        <span class="scope-badge" style="border-color:#06b6d4; color:#67e8f9;" data-i18n="bc_sync_badge">タブ1と双方向同期</span>
+      </div>
+      <div class="mode-seg" id="tab2-mode-seg" style="margin-bottom:10px;">
+        <button type="button" class="mode-seg-btn" data-exec-kind="coupled" onclick="setExecutionKind('coupled')">
+          <span class="mode-seg-title" data-i18n="m_coupled_t">🌍 大気海洋結合 Coupled</span>
+          <span class="mode-seg-sub" data-i18n="m_coupled_s">大気・CRM・3D OGCM 双方向結合</span>
+        </button>
+        <button type="button" class="mode-seg-btn" data-exec-kind="agcm" onclick="setExecutionKind('agcm')">
+          <span class="mode-seg-title" data-i18n="m_agcm_t">☁️ AGCM 大気単体</span>
+          <span class="mode-seg-sub" data-i18n="m_agcm_s">規定 SST・海氷 (AMIP 境界)</span>
+        </button>
+        <button type="button" class="mode-seg-btn" data-exec-kind="ogcm" onclick="setExecutionKind('ogcm')">
+          <span class="mode-seg-title" data-i18n="m_ogcm_t">🌊 OGCM 海洋単体</span>
+          <span class="mode-seg-sub" data-i18n="m_ogcm_s">規定大気外力で海洋・海氷・BGCのみ</span>
+        </button>
+      </div>
+      <div id="tab2-boundary-detail" class="sub-panel" style="margin:0;"></div>
+    </div>
     <div class="preset-bar">
-      <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
+      <span class="scope-badge" data-i18n="forcing_scope_badge">外力・惑星設定のみ変更 (格子・結合モードは維持)</span>
+      <button onclick="applyForcingPreset('pi_1850')" data-i18n="pre_pi1850">産業革命前 (1850, 284.3 ppmv)</button>
       <button onclick="applyForcingPreset('present')" data-i18n="pre_present">現代気候 (400 ppmv, 1×Ω)</button>
       <button onclick="applyForcingPreset('full_esm')" style="border-color:var(--accent); color:var(--accent);" data-i18n="pre_full_esm">🌍 Full-ESM + RRTMGP</button>
       <button onclick="applyForcingPreset('half_omega')" data-i18n="pre_half_w">自転半減実験 (0.5×Ω)</button>
@@ -3001,23 +3105,37 @@ const I18N = {
     btn_reset: "初期値に戻す",
     btn_save: "TOML保存",
     btn_launch: "▶ この設定で実行＆監視",
-    tab_grid: "1. 格子・Glevel可視化",
-    tab_forcing: "2. 惑星外力・動的氷床",
+    tab_grid: "1. モデル構成・格子・陸面共有",
+    tab_forcing: "2. 境界条件・外力・氷床",
     tab_output: "3. 出力ファイル・間隔",
     tab_registry: '4. 全物理パラメタ (<span id="tab-param-total">329</span>)',
     tab_monitor: "5. 実行・監視＆6地球プレビュー 🌍",
     tab_toml: "6. TOML・CLI",
     tab_docs: "7. ドキュメント 📖",
     g_canvas_title: "全球正20面体 SCVT 格子 & 埋め込み CRM スケール図",
-    g_canvas_sub: "Glevel に応じた全球 Voronoi セル分割と、埋め込まれる周期 CRM 領域・鉛直ストレッチ層をリアルタイム描画します。",
+    g_canvas_sub: "Glevel に応じた全球 Voronoi セル分割と、埋め込まれる周期 CRM 領域・MAML 陸面タイル共有・鉛直ストレッチ層をリアルタイム描画します。",
     kpi_ncell: "全球セル数 N<sub>cell</sub>",
     kpi_dx: "ホスト平均格子幅 Δx",
     kpi_crmw: "CRM ドメイン幅",
     kpi_subcols: "全球総サブカラム数",
     kpi_pts: "総3D格子点 (×nz)",
-    g_ctrl_title: "水平解像度 (SCVT) & 子領域 CRM 設定",
+    g_ctrl_title: "実行モード・水平解像度 (SCVT) & CRM–陸面共有設定",
+    tpl_scope_badge: "🧪 全体実験テンプレート (格子＋境界外力＋出力を一括読込)",
     pre_flagship: "標準 Full-ESM (AG6z64+OG7z64 90km)",
     pre_spinup: "軽量スピンアップ (AG4z64+OG7z64 90km)",
+    pre_tpl_agcm: "☁️ AGCM 大気単体 (AMIP G4)",
+    pre_tpl_ogcm: "🌊 OGCM 海洋単体 (OMIP OG7)",
+    exec_mode_title: "モデル結合・単体モード (<code>ocean_mode</code>)",
+    btn_goto_boundary: "2. 境界条件タブで詳細設定 →",
+    m_coupled_t: "🌍 大気海洋結合 Coupled",
+    m_coupled_s: "大気・CRM・3D OGCM 双方向結合",
+    m_agcm_t: "☁️ AGCM 大気単体",
+    m_agcm_s: "規定 SST・海氷 (AMIP 境界)",
+    m_ogcm_t: "🌊 OGCM 海洋単体",
+    m_ogcm_s: "規定大気外力で海洋・海氷・BGCのみ",
+    grid_scope_badge: "格子・解像度のみ変更 (外力・CO₂は維持)",
+    pre_grid_ag6: "AG6z64 + OG7z64 (本番90km)",
+    pre_grid_ag4: "AG4z64 + OG7z64 (軽量)",
     pre_gcrm: "⚡ GCRM (SP OFF・陽的雲解像)",
     pre_g3: "成層圏標準 (G3, 44層 48km)",
     pre_g4: "成層圏気候 (G4, 44層 48km)",
@@ -3026,6 +3144,10 @@ const I18N = {
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
     glevel_desc: "(大気 正20面体再帰分割レベル: 0〜15)",
     ocean_glevel_desc: "(海洋 OGCM 分割レベル: 0=大気と同等, 1〜15=独立設定)",
+    bc_card_title: "結合モード ＆ 大気／海洋 下部・上部境界条件",
+    bc_sync_badge: "タブ1と双方向同期",
+    forcing_scope_badge: "外力・惑星設定のみ変更 (格子・結合モードは維持)",
+    pre_pi1850: "産業革命前 (1850, 284.3 ppmv)",
     pre_present: "現代気候 (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "自転半減実験 (0.5×Ω)",
@@ -3217,23 +3339,37 @@ const I18N = {
     btn_reset: "Reset Defaults",
     btn_save: "Save TOML",
     btn_launch: "▶ Launch & Monitor",
-    tab_grid: "1. Grid & Glevel",
-    tab_forcing: "2. Forcing & Ice Sheet",
+    tab_grid: "1. Mode, Mesh & Land Sharing",
+    tab_forcing: "2. Boundaries, Forcing & Ice",
     tab_output: "3. Output & Cadence",
     tab_registry: '4. All Parameters (<span id="tab-param-total">329</span>)',
     tab_monitor: "5. Run, Monitor & 6 Globes 🌍",
     tab_toml: "6. TOML & CLI",
     tab_docs: "7. Documentation 📖",
     g_canvas_title: "Global Icosahedral SCVT Mesh & Embedded CRM Scale Diagram",
-    g_canvas_sub: "Live visualization of recursive icosahedral Voronoi cells, nested periodic CRM domain, and stretched vertical levels.",
+    g_canvas_sub: "Live visualization of recursive icosahedral Voronoi cells, nested periodic CRM domain, MAML land-tile sharing, and vertical levels.",
     kpi_ncell: "Global Cells N<sub>cell</sub>",
     kpi_dx: "Host Cell Width Δx",
     kpi_crmw: "CRM Domain Width",
     kpi_subcols: "Total Subcolumns",
     kpi_pts: "Total 3D Points (×nz)",
-    g_ctrl_title: "Horizontal Resolution (SCVT) & Subgrid CRM Settings",
+    g_ctrl_title: "Execution Mode, Horizontal Resolution (SCVT) & CRM–Land Sharing",
+    tpl_scope_badge: "🧪 Full Experiment Templates (Sets Grid + Forcing + Output)",
     pre_flagship: "Default Full-ESM (AG6z64+OG7z64 90km)",
     pre_spinup: "Fast Spin-up (AG4z64+OG7z64 90km)",
+    pre_tpl_agcm: "☁️ AGCM Standalone (AMIP G4)",
+    pre_tpl_ogcm: "🌊 OGCM Standalone (OMIP OG7)",
+    exec_mode_title: "Coupling / Standalone Execution Mode (<code>ocean_mode</code>)",
+    btn_goto_boundary: "Configure Boundaries in Tab 2 →",
+    m_coupled_t: "🌍 Coupled ESM",
+    m_coupled_s: "Two-way Atmos + CRM + 3D OGCM",
+    m_agcm_t: "☁️ AGCM Standalone",
+    m_agcm_s: "Prescribed SST & Sea Ice (AMIP)",
+    m_ogcm_t: "🌊 OGCM Standalone",
+    m_ogcm_s: "Ocean, Ice & BGC under Air Forcing",
+    grid_scope_badge: "Grid & Resolution Only (Keeps Forcing & CO₂)",
+    pre_grid_ag6: "AG6z64 + OG7z64 (Prod 90km)",
+    pre_grid_ag4: "AG4z64 + OG7z64 (Fast)",
     pre_gcrm: "⚡ GCRM (SP OFF · Explicit)",
     pre_g3: "Stratosphere Std (G3, 44L 48km)",
     pre_g4: "Stratosphere Clim (G4, 44L 48km)",
@@ -3242,6 +3378,10 @@ const I18N = {
     pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
     glevel_desc: "(Atmosphere icosahedral recursion level: 0–15)",
     ocean_glevel_desc: "(Ocean OGCM recursion level: 0=match atmos, 1–15=independent)",
+    bc_card_title: "Coupling Mode & Surface Boundary Conditions",
+    bc_sync_badge: "Synced with Tab 1",
+    forcing_scope_badge: "Forcing & Planet Only (Keeps Mesh & Execution Mode)",
+    pre_pi1850: "Pre-industrial (1850, 284.3 ppmv)",
     pre_present: "Present Day (400 ppmv, 1×Ω)",
     pre_full_esm: "🌍 Full-ESM + RRTMGP",
     pre_half_w: "Half Rotation (0.5×Ω)",
@@ -3449,7 +3589,10 @@ const PARAM_DOCS = {
   ch4_ppmv: { ja: "大気 CH₄ 濃度 [ppmv] (1850 piControl: 0.80825, 現代: 1.803)", en: "Atmospheric CH4 concentration [ppmv] (1850 piControl: 0.80825)" },
   n2o_ppmv: { ja: "大気 N₂O 濃度 [ppmv] (1850 piControl: 0.27302, 現代: 0.332)", en: "Atmospheric N2O concentration [ppmv] (1850 piControl: 0.27302)" },
   rad_scheme: { ja: "放射伝達スキーム (four_band: 4バンド / ckd: 16バンド50g点 / ckd_hd: 29バンド111g点 / rrtmgp: HITRAN 240g点)", en: "Radiative transfer scheme (four_band / ckd / ckd_hd / rrtmgp)" },
-  ocean_mode: { ja: "海洋モデル選択 (ogcm_3d: 3次元多層OGCM / ekman_sw: 1.5層浅水エクマン / prescribed_sst: AMIP規定SST・海氷)", en: "Ocean model mode (ogcm_3d 3D multi-layer OGCM / ekman_sw 1.5-layer shallow water / prescribed_sst AMIP)" },
+  ocean_mode: { ja: "結合・実行モード選択 (ogcm_3d: 大気+3D OGCM結合 / ekman_sw: 1.5層浅水結合 / prescribed_sst: AGCM大気単体 / ogcm_only: OGCM海洋単体)", en: "Execution mode (ogcm_3d coupled 3D OGCM / ekman_sw coupled 1.5-layer / prescribed_sst AGCM / ogcm_only standalone 3D OGCM)" },
+  amip_sst_offset_k: { ja: "AGCM モード (prescribed_sst) 時の外洋 SST 一律加算オフセット [K] (例: +4.0 で AMIP+4K)", en: "Uniform open-ocean SST perturbation [K] in AGCM prescribed_sst mode (e.g. +4.0 for AMIP+4K)" },
+  ogcm_forcing_path: { ja: "OGCM 単体モード (ogcm_only) 時の大気境界ファイル / AOBA Zarr 出力パス (空欄=解析的季節気候値)", en: "Atmospheric surface forcing source (AOBA run dir/monthly.zarr or NPZ; blank=analytic) for ogcm_only" },
+  ogcm_sss_restore_days: { ja: "OGCM 単体モード (ogcm_only) 時の海面塩分 (SSS) 緩和時定数 [days] (<=0 で無効)", en: "Surface salinity restoring timescale [days] in ogcm_only mode (<=0 disables restoring)" },
   ocean_grid_mode: { ja: "3D海洋OGCMの水平速度グリッド配置 (c: Voronoi C-grid TRiSK [既定] / b: 双対頂点 B-grid / bc: Helmholtz結合 B-C グリッド)", en: "3D OGCM horizontal velocity grid (c: Voronoi C-grid TRiSK [default] / b: dual-vertex B-grid / bc: Helmholtz-coupled B-C grid)" },
   ocean_nz: { ja: "3D OGCM の鉛直層数 (ocean_mode='ogcm_3d' 時; 既定18層 0〜6000 m)", en: "Number of 3D OGCM vertical z-levels (default 18 covering 0-6000 m)" },
   ocean_stride: { ja: "3D OGCM 更新間隔 [大気ステップ数] (dt_ocn = dt_host × ocean_stride)", en: "Conservative asynchronous 3D OGCM coupling interval [host steps] (dt_ocn = dt_host * ocean_stride)" },
@@ -3715,6 +3858,12 @@ async function fetchInitial() {
   renderAll();
   await autoTuneChunks(true);
   fetchCO2Catalog();
+  fetch("/api/runs/discover").then(r => r.json()).then(d => {
+    if (d && Array.isArray(d.discovered_dirs)) {
+      MON.discoveredDirs = d.discovered_dirs;
+      renderTab2BoundaryDetail();
+    }
+  }).catch(() => {});
   const qsInit = new URLSearchParams(window.location.search);
   const urlTab = qsInit.get("tab") || window.location.hash.replace(/^#/, "");
   if (STATE.default_education_mode || qsInit.get("mode") === "edu" || urlTab === "edu") {
@@ -3863,9 +4012,10 @@ function buildFieldRow(sec, key, skipKeys = []) {
     </select>`;
   } else if (key === "ocean_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>${ja?"ogcm_3d (3次元多層OGCM: 海底地形・塩分・GM90・海氷移流)":"ogcm_3d (3D multi-layer OGCM: bathymetry, salinity, GM90, sea-ice drift)"}</option>
-      <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>${ja?"ekman_sw (高速1.5層浅水・風成エクマン海洋)":"ekman_sw (fast 1.5-layer shallow-water Ekman ocean)"}</option>
-      <option value="prescribed_sst" ${cur==="prescribed_sst"?"selected":""}>${ja?"prescribed_sst (AMIP 規定海面水温・海氷)":"prescribed_sst (AMIP prescribed SST / sea ice)"}</option>
+      <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>${ja?"ogcm_3d (Coupled: 3次元多層OGCM・海底地形・塩分・GM90)":"ogcm_3d (Coupled: 3D multi-layer OGCM, salinity, GM90)"}</option>
+      <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>${ja?"ekman_sw (Coupled: 高速1.5層浅水・風成エクマン海洋)":"ekman_sw (Coupled: fast 1.5-layer Ekman ocean)"}</option>
+      <option value="prescribed_sst" ${cur==="prescribed_sst"?"selected":""}>${ja?"prescribed_sst (AGCM大気単体: AMIP 規定海面水温・海氷)":"prescribed_sst (AGCM standalone: prescribed SST / sea ice)"}</option>
+      <option value="ogcm_only" ${cur==="ogcm_only"?"selected":""}>${ja?"ogcm_only (OGCM海洋単体: 規定大気外力 OMIP 海洋・海氷・BGC)":"ogcm_only (OGCM standalone: OMIP prescribed air forcing)"}</option>
     </select>`;
   } else if (key === "ghg_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
@@ -4099,12 +4249,307 @@ function _syncOceanGlevelUI() {
   }
 }
 
+function resolveCrmSfcTileGridJS(ny, nx, req) {
+  const nyI = Math.max(1, Math.round(ny || 1));
+  const nxI = Math.max(1, Math.round(nx || 1));
+  const nCrm = nyI * nxI;
+  const reqI = Math.round(req ?? 0);
+  if (reqI <= 0 || reqI >= nCrm) return [nyI, nxI];
+  const divY = [], divX = [];
+  for (let d = 1; d <= nyI; d++) if (nyI % d === 0) divY.push(d);
+  for (let d = 1; d <= nxI; d++) if (nxI % d === 0) divX.push(d);
+  let best = [1, 1], bestKey = null;
+  const targetY = nyI * Math.sqrt(reqI / nCrm);
+  for (const dy of divY) {
+    for (const dx of divX) {
+      const prod = dy * dx;
+      if (prod > reqI) continue;
+      const by = nyI / dy, bx = nxI / dx;
+      const key = [-prod, Math.abs(Math.log(by / bx)), Math.abs(dy - targetY)];
+      if (!bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])))) {
+        bestKey = key;
+        best = [dy, dx];
+      }
+    }
+  }
+  return best;
+}
+
+function getExecutionKind() {
+  const om = String(STATE.config.forcing?.ocean_mode || "ogcm_3d").trim().toLowerCase();
+  if (om === "prescribed_sst") return "agcm";
+  if (om === "ogcm_only") return "ogcm";
+  return "coupled";
+}
+
+function setExecutionKind(kind) {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  if (kind === "agcm") {
+    f.ocean_mode = "prescribed_sst";
+  } else if (kind === "ogcm") {
+    f.ocean_mode = "ogcm_only";
+    f.enable_crm_self_distill = false;
+    f.enable_rad_self_distill = false;
+  } else {
+    const cur = String(f.ocean_mode || "ogcm_3d").trim().toLowerCase();
+    if (cur !== "ogcm_3d" && cur !== "ekman_sw") f.ocean_mode = "ogcm_3d";
+  }
+  renderAll();
+  autoTuneChunks(true);
+}
+
+function _detectBoundarySrcKind(pathVal) {
+  const p = String(pathVal || "").trim();
+  if (!p) return "analytic";
+  const pl = p.toLowerCase();
+  if (pl.endsWith(".npz")) return "npz";
+  if (pl.includes("hadisst")) return "hadisst";
+  return "aoba_zarr";
+}
+
+function _applyBoundarySrcSelect(fieldKey, kind) {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  const dirs = MON.discoveredDirs || [];
+  if (kind === "analytic") {
+    f[fieldKey] = "";
+  } else if (kind === "aoba_zarr") {
+    if (!String(f[fieldKey] || "").trim() || String(f[fieldKey]).toLowerCase().endsWith(".npz") || String(f[fieldKey]).toLowerCase().includes("hadisst")) {
+      f[fieldKey] = dirs.length ? dirs[0] : (MON.outDir || "aoba_outputs/PROD_AG6_PI_CTRL");
+    }
+  } else if (kind === "hadisst") {
+    if (!String(f[fieldKey] || "").toLowerCase().includes("hadisst")) f[fieldKey] = "data/hadisst1";
+  } else if (kind === "npz") {
+    if (!String(f[fieldKey] || "").toLowerCase().endsWith(".npz")) f[fieldKey] = "path/to/forcing.npz";
+  }
+  renderAll();
+}
+
+function renderTab2BoundaryDetail() {
+  const el = document.getElementById("tab2-boundary-detail");
+  if (!el || !STATE.config?.forcing) return;
+  const ja = LANG === "ja";
+  const f = STATE.config.forcing;
+  const kind = getExecutionKind();
+  const dirs = MON.discoveredDirs || [];
+  const esc = (s) => String(s || "").replace(/"/g, "&quot;");
+
+  if (kind === "coupled") {
+    const om = String(f.ocean_mode || "ogcm_3d").toLowerCase();
+    el.innerHTML = `<div style="display:grid; grid-template-columns:1.2fr 1.8fr; gap:12px; align-items:center;">
+      <div>
+        <div class="field-label" style="margin-bottom:4px;">${ja ? "結合海洋モデル選択" : "Coupled Ocean Physics"}</div>
+        <select style="width:100%;" onchange="setKey('forcing','ocean_mode',this.value)">
+          <option value="ogcm_3d" ${om==="ogcm_3d"?"selected":""}>ogcm_3d (${ja?"3次元多層 OGCM + 海氷EVP + BGC":"3D multi-layer OGCM + EVP ice + BGC"})</option>
+          <option value="ekman_sw" ${om==="ekman_sw"?"selected":""}>ekman_sw (${ja?"高速 1.5層 浅水エクマン海洋":"Fast 1.5-layer Ekman shallow-water"})</option>
+        </select>
+      </div>
+      <div class="field-desc" style="color:#cbd5e1;">
+        ${ja
+          ? "🌍 <strong>双方向大気–海洋–海氷–陸面結合モード</strong>です。海面フラックス・降水流出・風応力は各ステップで自動交換されます（SST や大気外力の処方は不要）。"
+          : "🌍 <strong>Interactive Atmosphere–Ocean–Ice–Land Coupled Mode</strong>. Air–sea heat, water, salt, and momentum fluxes are exchanged internally with zero prescribed SST/atmospheric maps."}
+      </div>
+    </div>`;
+  } else if (kind === "agcm") {
+    const curPath = String(f.amip_sst_path || "");
+    const srcKind = window._agcmUiKind || _detectBoundarySrcKind(curPath);
+    const runOpts = dirs.map(d => `<option value="${esc(d)}" ${curPath===d?"selected":""}>${esc(d)}</option>`).join("");
+    const offK = Number(f.amip_sst_offset_k ?? 0.0);
+    el.innerHTML = `<div style="display:grid; grid-template-columns:1fr 1.6fr 1fr; gap:12px; align-items:end;">
+      <div>
+        <div class="field-label" style="margin-bottom:4px;">${ja ? "AGCM 海洋境界データ種別" : "AGCM SST/Sea-Ice Source"}</div>
+        <select id="sel-agcm-source-kind" style="width:100%;" onchange="window._agcmUiKind=this.value;_applyBoundarySrcSelect('amip_sst_path',this.value)">
+          <option value="analytic" ${srcKind==="analytic"?"selected":""}>${ja?"解析的季節気候値 (外部ファイル不要)":"Analytic Seasonal Climatology"}</option>
+          <option value="aoba_zarr" ${srcKind==="aoba_zarr"?"selected":""}>${ja?"既存 AOBA 結合ラン出力 (monthly.zarr)":"Existing AOBA Run Output (monthly.zarr)"}</option>
+          <option value="hadisst" ${srcKind==="hadisst"?"selected":""}>${ja?"HadISST1 ディレクトリ (1×1°)":"HadISST1 Directory (1×1°)"}</option>
+          <option value="npz" ${srcKind==="npz"?"selected":""}>${ja?"カスタム格子ファイル (.npz)":"Custom Gridded File (.npz)"}</option>
+        </select>
+      </div>
+      <div>
+        <div class="field-label" style="margin-bottom:4px;"><code>amip_sst_path</code> <span class="field-desc">${ja?"境界ソース指定":"Path / Run Dir"}</span></div>
+        ${srcKind === "aoba_zarr" && dirs.length > 0 ? `<select id="sel-agcm-zarr-run" style="width:100%; margin-bottom:5px;" onchange="setKey('forcing','amip_sst_path',this.value)"><option value="">-- ${ja?"既存ランを選択":"Pick existing run"} --</option>${runOpts}</select>` : ""}
+        <input type="text" style="width:100%;" value="${esc(curPath)}" placeholder="${ja?"空欄で解析気候値 / パス入力":"Blank = analytic / path or run dir"}" onchange="window._agcmUiKind=_detectBoundarySrcKind(this.value);setKey('forcing','amip_sst_path',this.value)" />
+      </div>
+      <div>
+        <div class="field-label" style="margin-bottom:4px;"><code>amip_sst_offset_k</code> <span class="field-desc">${ja?"一律 SST 摂動 [K]":"Uniform SST ΔT [K]"}</span></div>
+        <div style="display:flex; gap:5px; align-items:center;">
+          <input type="number" step="0.5" style="width:80px;" value="${offK}" onchange="setKey('forcing','amip_sst_offset_k',parseFloat(this.value)||0)" />
+          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',0)">0K</button>
+          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',4)">+4K</button>
+          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',-2)">-2K</button>
+        </div>
+      </div>
+    </div>`;
+  } else {
+    const curPath = String(f.ogcm_forcing_path || "");
+    const srcKind = window._ogcmUiKind || (curPath ? (_detectBoundarySrcKind(curPath) === "npz" ? "npz" : "aoba_zarr") : "analytic");
+    const runOpts = dirs.map(d => `<option value="${esc(d)}" ${curPath===d?"selected":""}>${esc(d)}</option>`).join("");
+    const tauDays = Number(f.ogcm_sss_restore_days ?? 30.0);
+    el.innerHTML = `<div style="display:grid; grid-template-columns:1fr 1.6fr 1fr; gap:12px; align-items:end;">
+      <div>
+        <div class="field-label" style="margin-bottom:4px;">${ja ? "OGCM 大気境界外力種別" : "OGCM Air Forcing Source"}</div>
+        <select id="sel-ogcm-source-kind" style="width:100%;" onchange="window._ogcmUiKind=this.value;_applyBoundarySrcSelect('ogcm_forcing_path',this.value)">
+          <option value="analytic" ${srcKind==="analytic"?"selected":""}>${ja?"解析的季節海上大気 (OMIP型・地図不要)":"Analytic Seasonal OMIP (Map-free)"}</option>
+          <option value="aoba_zarr" ${srcKind==="aoba_zarr"?"selected":""}>${ja?"既存 AOBA ラン出力 (monthly.zarr)":"Existing AOBA Run Output (monthly.zarr)"}</option>
+          <option value="npz" ${srcKind==="npz"?"selected":""}>${ja?"外部大気強制ファイル (.npz: CORE/JRA等)":"Custom Gridded Air File (.npz)"}</option>
+        </select>
+      </div>
+      <div>
+        <div class="field-label" style="margin-bottom:4px;"><code>ogcm_forcing_path</code> <span class="field-desc">${ja?"境界外力ソース":"Forcing Path / Run Dir"}</span></div>
+        ${srcKind === "aoba_zarr" && dirs.length > 0 ? `<select id="sel-ogcm-zarr-run" style="width:100%; margin-bottom:5px;" onchange="setKey('forcing','ogcm_forcing_path',this.value)"><option value="">-- ${ja?"既存ランを選択":"Pick existing run"} --</option>${runOpts}</select>` : ""}
+        <input type="text" style="width:100%;" value="${esc(curPath)}" placeholder="${ja?"空欄で解析OMIP大気 / パス入力":"Blank = analytic / path or run dir"}" onchange="window._ogcmUiKind=(this.value.trim()?(_detectBoundarySrcKind(this.value)==='npz'?'npz':'aoba_zarr'):'analytic');setKey('forcing','ogcm_forcing_path',this.value)" />
+      </div>
+      <div>
+        <div class="field-label" style="margin-bottom:4px;"><code>ogcm_sss_restore_days</code> <span class="field-desc">${ja?"SSS 緩和時定数 [日]":"SSS Restoring τ [d]"}</span></div>
+        <div style="display:flex; gap:5px; align-items:center;">
+          <input type="number" step="5" min="0" style="width:76px;" value="${tauDays}" onchange="setKey('forcing','ogcm_sss_restore_days',parseFloat(this.value)||0)" />
+          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',0)">OFF</button>
+          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',30)">30d</button>
+          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',60)">60d</button>
+        </div>
+      </div>
+    </div>`;
+  }
+}
+
+function syncExecutionModeUI() {
+  const ja = LANG === "ja";
+  const kind = getExecutionKind();
+  const f = STATE.config.forcing || {};
+  document.querySelectorAll(".mode-seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-exec-kind") === kind);
+  });
+  const tab1Sum = document.getElementById("tab1-mode-summary");
+  if (tab1Sum) {
+    if (kind === "agcm") {
+      const p = String(f.amip_sst_path || "").trim();
+      const off = Number(f.amip_sst_offset_k ?? 0);
+      tab1Sum.textContent = ja
+        ? `☁️ AGCM 単体: 3D海洋OGCMは停止中 · 境界SST=${p || "解析季節気候値"}${off ? ` (ΔSST=${off>0?"+":""}${off}K)` : ""}`
+        : `☁️ AGCM Mode: 3D OGCM inactive · SST=${p || "analytic seasonal"}${off ? ` (ΔSST=${off>0?"+":""}${off}K)` : ""}`;
+    } else if (kind === "ogcm") {
+      const p = String(f.ogcm_forcing_path || "").trim();
+      const tau = Number(f.ogcm_sss_restore_days ?? 30);
+      tab1Sum.textContent = ja
+        ? `🌊 OGCM 単体: 大気3D力学・CRM・放射・陸面をスキップし、海洋+海氷+BGCのみ積分 · 外力=${p || "解析OMIP"} / SSS緩和=${tau>0?tau+"日":"OFF"}`
+        : `🌊 OGCM Mode: Atmos 3D/CRM/Rad/Land bypassed; stepping Ocean+Ice+BGC · Air=${p || "analytic OMIP"} / SSS τ=${tau>0?tau+"d":"OFF"}`;
+    } else {
+      const om = String(f.ocean_mode || "ogcm_3d");
+      tab1Sum.textContent = ja
+        ? `🌍 大気海洋結合: 全ドメイン双方向結合 (${om})`
+        : `🌍 Coupled ESM: Full interactive coupling (${om})`;
+    }
+  }
+  const dimOcn = (kind === "agcm");
+  const dimAtm = (kind === "ogcm");
+  ["grp-ocean-glevel", "grp-ocean-grid", "grp-ocean-strides"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("dimmed-group", dimOcn);
+  });
+  ["grp-sp-mode", "crm-sfc-share-panel", "grp-atmos-grid"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("dimmed-group", dimAtm);
+  });
+  renderTab2BoundaryDetail();
+}
+
+function setQuickCrmSfcShareMode(mode) {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  const g = STATE.config.grid || {};
+  const ny = Math.max(1, Math.round(g.crm_ny ?? 1));
+  const nx = Math.max(1, Math.round(g.crm_nx ?? 1));
+  const nCrm = ny * nx;
+  if (mode === "uniform_1") {
+    f.crm_sfc_tiles = 1;
+  } else if (mode === "one_to_one") {
+    f.crm_sfc_tiles = 0;
+  } else {
+    f.crm_sfc_tiles = Math.min(nCrm, Math.max(2, Math.min(8, nCrm >= 8 ? 8 : Math.max(2, Math.floor(nCrm / 2)))));
+  }
+  renderAll();
+  autoTuneChunks(true);
+}
+
+function syncQuickCrmShareUI() {
+  const ja = LANG === "ja";
+  const g = STATE.config.grid || {};
+  const f = STATE.config.forcing || {};
+  const spOn = Boolean(f.enable_superparam ?? true);
+  const ny = spOn ? Math.max(1, Math.round(g.crm_ny ?? 1)) : 1;
+  const nx = spOn ? Math.max(1, Math.round(g.crm_nx ?? 1)) : 1;
+  const nCrm = ny * nx;
+  const rawReq = Math.max(0, Math.round(f.crm_sfc_tiles ?? 8));
+  const [nyT, nxT] = resolveCrmSfcTileGridJS(ny, nx, rawReq);
+  const nTiles = nyT * nxT;
+  const colsPerTile = Math.max(1, Math.round(nCrm / Math.max(nTiles, 1)));
+
+  const lb = document.getElementById("lbl-quick-crm-share");
+  if (lb) lb.textContent = ja ? "CRM大気カラム・陸面共有設定 (MAML)" : "CRM Column – Land Surface Sharing";
+  const lTopo = document.getElementById("lbl-quick-maml-topo");
+  if (lTopo) lTopo.textContent = ja ? "MAML サブグリッド地形・日射斜度補正" : "MAML Subgrid Orography & Slope Rad";
+  const lWet = document.getElementById("lbl-quick-maml-wet");
+  if (lWet) lWet.textContent = ja ? "MAML 氾濫原・湿地タイル" : "MAML Floodplain & Wetland Tiles";
+  const cTopo = document.getElementById("chk-quick-maml-topo");
+  if (cTopo) cTopo.checked = Boolean(f.enable_maml_subgrid_topo ?? true);
+  const cWet = document.getElementById("chk-quick-maml-wet");
+  if (cWet) cWet.checked = Boolean(f.enable_maml_wetlands_lakes ?? true);
+
+  const shareMode = (nCrm === 1 || nTiles === 1)
+    ? "uniform_1"
+    : ((rawReq === 0 || nTiles >= nCrm) ? "one_to_one" : "block_maml");
+  const sMode = document.getElementById("sel-quick-crm-sfc-share");
+  if (sMode) {
+    sMode.innerHTML = [
+      ["uniform_1", ja ? "単一陸面を全CRMで共有 (1タイル = 1)" : "Single Shared Land Surface (1 tile)"],
+      ["block_maml", ja ? "ブロック共有 MAML (複数CRM/タイル)" : "Block-Shared MAML Tiles"],
+      ["one_to_one", ja ? "1:1 個別結合 (各CRMに独立陸面 = 0)" : "1:1 Dedicated Land per CRM (0)"],
+    ].map(([v, txt]) => `<option value="${v}" ${shareMode===v?"selected":""}>${txt}</option>`).join("");
+  }
+
+  const divProducts = new Map();
+  for (let dy = 1; dy <= ny; dy++) {
+    if (ny % dy !== 0) continue;
+    for (let dx = 1; dx <= nx; dx++) {
+      if (nx % dx !== 0) continue;
+      const p = dy * dx;
+      if (!divProducts.has(p)) divProducts.set(p, [dy, dx]);
+    }
+  }
+  const sortedProds = Array.from(divProducts.keys()).sort((a, b) => a - b);
+  const sCnt = document.getElementById("sel-quick-crm-sfc-count");
+  if (sCnt) {
+    sCnt.innerHTML = sortedProds.map(p => {
+      const [dy, dx] = divProducts.get(p);
+      const val = (p === nCrm && rawReq === 0) ? 0 : p;
+      const cpt = Math.round(nCrm / p);
+      const sel = (val === rawReq || (rawReq > 0 && p === nTiles && !(rawReq === 0 && p === nCrm))) ? "selected" : "";
+      const label = p === 1
+        ? (ja ? `1 タイル (${nCrm} CRM共有)` : `1 tile (all ${nCrm} CRM)`)
+        : `${dx}×${dy} = ${p} (${cpt} CRM/${ja?"タイル":"tile"})`;
+      return `<option value="${val}" ${sel}>${label}</option>`;
+    }).join("");
+  }
+  const nInp = document.getElementById("inp-quick-crm-sfc-tiles");
+  if (nInp) nInp.value = rawReq;
+
+  const info = document.getElementById("crm-sfc-share-info");
+  if (info) {
+    const crmDxKm = Number(g.crm_dx ?? 2000) / 1000.0;
+    const wTileKm = (nx / nxT) * crmDxKm;
+    const hTileKm = (ny / nyT) * crmDxKm;
+    info.textContent = nTiles === 1
+      ? (ja ? `1×1 均一陸面 (${nCrm} CRM共有)` : `1×1 single land (${nCrm} CRM shared)`)
+      : `${nxT}×${nyT} = ${nTiles} (${colsPerTile} CRM/tile · ${wTileKm.toFixed(0)}×${hTileKm.toFixed(0)} km)`;
+  }
+}
+
 function renderAll() {
   const g = Math.max(0, Math.min(15, Math.round(STATE.config.grid?.glevel ?? 3)));
   document.getElementById("rng-glevel").value = g;
   document.getElementById("inp-grid-glevel").value = g;
   _syncOceanGlevelUI();
+  syncExecutionModeUI();
   syncQuickSPModeUI();
+  syncQuickCrmShareUI();
   syncQuickGridSelectors();
   renderSectionContainer("grid", "grid-fields", ["glevel", "atmos_grid_mode"]);
   renderSectionContainer("forcing", "forcing-fields");
@@ -4124,7 +4569,9 @@ function updateBadgesAndDiagrams() {
   document.getElementById("rng-glevel").value = g;
   document.getElementById("inp-grid-glevel").value = g;
   _syncOceanGlevelUI();
+  syncExecutionModeUI();
   syncQuickSPModeUI();
+  syncQuickCrmShareUI();
   syncQuickGridSelectors();
   syncQuickOceanTimeUI();
   drawGridCanvas();
@@ -4132,6 +4579,46 @@ function updateBadgesAndDiagrams() {
   drawCO2Canvas();
   updateOutputEstimates();
   updateRunCmd();
+}
+
+function applyGridOnlyPreset(kind) {
+  const g = STATE.config.grid || (STATE.config.grid = {});
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  if (kind === "ag6_og7") {
+    Object.assign(g, { glevel: 6, nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0, crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 720.0 });
+    Object.assign(f, { ocean_glevel: 7, ocean_nz: 64, ocean_stride: 4, ocean_bgc_stride: 2, enable_superparam: true });
+    if (f.crm_sfc_tiles === undefined) f.crm_sfc_tiles = 8;
+    showToast(LANG === "ja" ? "格子解像度 AG6z64 + OG7z64 を適用（外力・CO₂設定は維持）" : "Applied AG6z64 + OG7z64 mesh (forcing unchanged)");
+  } else if (kind === "ag4_og7") {
+    Object.assign(g, { glevel: 4, nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0, crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 900.0 });
+    Object.assign(f, { ocean_glevel: 7, ocean_nz: 64, ocean_stride: 4, ocean_bgc_stride: 2, enable_superparam: true });
+    showToast(LANG === "ja" ? "格子解像度 AG4z64 + OG7z64 を適用（外力・CO₂設定は維持）" : "Applied AG4z64 + OG7z64 mesh (forcing unchanged)");
+  }
+  renderAll();
+  autoTuneChunks(true);
+}
+
+function applyStandaloneOGCMPreset() {
+  const g = STATE.config.grid || (STATE.config.grid = {});
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  Object.assign(g, { glevel: 4, dt_host: 900.0 });
+  Object.assign(f, {
+    ocean_mode: "ogcm_only",
+    ocean_glevel: 7,
+    ocean_nz: 64,
+    ocean_grid_mode: "bc",
+    ocean_stride: 4,
+    ocean_bgc_stride: 2,
+    enable_seaice_evp_itd: true,
+    enable_ocean_bgc: true,
+    enable_wave_coupling: true,
+    ogcm_sss_restore_days: 30.0,
+    enable_crm_self_distill: false,
+    enable_rad_self_distill: false,
+  });
+  renderAll();
+  autoTuneChunks(true);
+  showToast(LANG === "ja" ? "🌊 OGCM 海洋単体テンプレート (OG7z64 + 海氷 + BGC) を適用しました" : "🌊 Applied Standalone OGCM (OG7z64 + Sea Ice + BGC)");
 }
 
 function applyGridPreset(g, nx, ny, dx, nz, dt, ztop = 48000, zsp = 36000) {
@@ -4162,7 +4649,7 @@ async function applyFullPreset(name) {
     renderAll();
     await autoTuneChunks(true);
     refreshTomlPreview();
-    showToast((LANG === "ja" ? "プリセット適用: " : "Loaded preset: ") + (data.label || name));
+    showToast((LANG === "ja" ? "全体テンプレート読込: " : "Loaded full template: ") + (data.label || name));
   } catch (e) {
     showToast(LANG === "ja" ? "プリセット読込通信エラー" : "Network error while loading preset");
   }
@@ -4173,7 +4660,11 @@ function applyForcingPreset(kind) {
   f.co2_mode = "constant";
   f.planet_preset = "earth";
   f.enable_tidal_lock = false;
-  if (kind === "present") {
+  if (kind === "pi_1850") {
+    f.co2_ppmv = 284.3; f.ch4_ppmv = 0.80825; f.n2o_ppmv = 0.27302; f.cfc12eq_ppbv = 0.0;
+    f.solar_constant = 1361.0; f.omega = 7.292115e-5; f.obliquity_deg = 23.44; f.eccentricity = 0.0167;
+    ic.enable_dynamic_icesheet = false;
+  } else if (kind === "present") {
     f.co2_ppmv = 400.0; f.solar_constant = 1361.0; f.omega = 7.292115e-5; f.obliquity_deg = 23.44;
     ic.enable_dynamic_icesheet = false;
   } else if (kind === "full_esm") {
@@ -4414,7 +4905,20 @@ function drawGridCanvas() {
   ctx.closePath(); ctx.fillStyle = "rgba(16,185,129,0.14)"; ctx.fill(); ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2; ctx.stroke();
 
   const fmtCrmKm = (v) => (v < 10 ? v.toFixed(1) : v.toFixed(0));
-  if (spOn) {
+  const execKind = getExecutionKind();
+  const rawShareReq = Math.round((STATE.config.forcing || {}).crm_sfc_tiles ?? 8);
+  const [nyT, nxT] = resolveCrmSfcTileGridJS(spOn ? crmNy : 1, spOn ? crmNx : 1, rawShareReq);
+  const nTiles = nyT * nxT;
+  const colsPerTile = Math.max(1, Math.round((crmNx * crmNy) / Math.max(nTiles, 1)));
+  if (execKind === "ogcm") {
+    ctx.fillStyle = "#38bdf8"; ctx.font = "bold 12px sans-serif";
+    ctx.fillText(LANG === "ja" ? "🌊 OGCM 海洋単体モード (OMIP型)" : "🌊 OGCM Standalone Mode (OMIP)", 392, 26);
+    ctx.fillStyle = "#94a3b8"; ctx.font = "11.5px monospace";
+    ctx.fillText("Atmos 3D / CRM / Rad / Land: BYPASSED", 392, 45);
+    ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
+    ctx.fillText(`${LANG==="ja"?"ホスト参照幅":"Ref Mesh"}: ~${_formatGridScaleKm(dxHostKm)}`, 410, 328);
+    ctx.fillText(LANG==="ja"?"海面境界: 規定大気外力 + SSS緩和":"Sfc Forcing: Air + SSS restoring", 410, 346);
+  } else if (spOn) {
     const rawBoxW = crmWKm * pxPerKm;
     const rawBoxH = crmHKm * pxPerKm;
     const boxW = Math.max(3.0, rawBoxW);
@@ -4452,6 +4956,25 @@ function drawGridCanvas() {
     }
     ctx.stroke();
 
+    // Emerald-green MAML Land-Surface Tile Sharing Boundaries
+    ctx.save();
+    ctx.strokeStyle = "#10b981";
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(bx0, by0, boxW, boxH);
+    if (nxT > 1 || nyT > 1) {
+      ctx.beginPath();
+      for (let tx = 1; tx < nxT; tx++) {
+        const x = bx0 + boxW * (tx / nxT);
+        ctx.moveTo(x, by0); ctx.lineTo(x, by0 + boxH);
+      }
+      for (let ty = 1; ty < nyT; ty++) {
+        const y = by0 + boxH * (ty / nyT);
+        ctx.moveTo(bx0, y); ctx.lineTo(bx0 + boxW, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
     ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px sans-serif";
     ctx.fillText(LANG === "ja" ? "埋め込み CRM (MAML+ICA)" : "Embedded CRM (MAML+ICA)", 400, 26);
     ctx.fillStyle = crmOverflows ? "#fca5a5" : "#38bdf8"; ctx.font = "12px monospace";
@@ -4459,13 +4982,20 @@ function drawGridCanvas() {
     ctx.fillStyle = "#cbd5e1"; ctx.font = "11.5px monospace";
     ctx.fillText(`${LANG==="ja"?"ホスト幅":"Host"}: ~${_formatGridScaleKm(dxHostKm)}`, 415, 328);
     ctx.fillText(`${LANG==="ja"?"CRM 域":"CRM"}: ${fmtCrmKm(crmWKm)}×${fmtCrmKm(crmHKm)} km`, 415, 346);
+    ctx.fillStyle = "#34d399"; ctx.font = "bold 11px monospace";
+    ctx.fillText(
+      nTiles === 1
+        ? (LANG === "ja" ? `陸面共有: 1×1 均一 (${crmNx*crmNy} CRM/陸面)` : `Land Share: 1×1 uniform (${crmNx*crmNy} CRM)`)
+        : (LANG === "ja" ? `陸面タイル: ${nxT}×${nyT} (${colsPerTile} CRM/タイル)` : `Land Tiles: ${nxT}×${nyT} (${colsPerTile} CRM/tile)`),
+      392, 366
+    );
     if (crmOverflows) {
       const ratioMax = Math.max(crmWKm, crmHKm) / Math.max(dxHostKm, 1e-6);
       const ratioStr = ratioMax >= 10 ? ratioMax.toFixed(0) : ratioMax.toFixed(1);
       ctx.fillStyle = "#f87171"; ctx.font = "bold 11px sans-serif";
       ctx.fillText(
         LANG === "ja" ? `⚠ 子領域 > 親セル (${ratioStr}×) · GCRM推奨` : `⚠ CRM > Host cell (${ratioStr}×) · Use GCRM`,
-        396, 365
+        396, 312
       );
     }
   } else {
@@ -4480,8 +5010,13 @@ function drawGridCanvas() {
   const ogLbl = String((STATE.config.forcing || {}).ocean_grid_mode || "c").toUpperCase();
   const ogCfg = Number((STATE.config.forcing || {}).ocean_glevel ?? 0);
   const ogEff = ogCfg > 0 ? ogCfg : g;
-  ctx.fillStyle = "#38bdf8"; ctx.font = "bold 11.5px monospace";
-  ctx.fillText(`Atmos: G${g} (${agLbl}) | Ocean: G${ogEff} (${ogLbl})`, 392, 385);
+  ctx.fillStyle = execKind === "agcm" ? "#c084fc" : "#38bdf8"; ctx.font = "bold 11.5px monospace";
+  ctx.fillText(
+    execKind === "agcm"
+      ? `AGCM: G${g} (${agLbl}) | SST: prescribed_sst`
+      : (execKind === "ogcm" ? `OGCM Only: G${ogEff} (${ogLbl}) | OMIP` : `Atmos: G${g} (${agLbl}) | Ocean: G${ogEff} (${ogLbl})`),
+    392, 385
+  );
 
   const vx = 640, vw = 85, vyTop = 62, vyBot = 380, vH = vyBot - vyTop;
   const spRatio = Math.max(0, Math.min(1, 1.0 - zSponge / Math.max(zTop, 1)));
@@ -4850,18 +5385,23 @@ async function launchFromStudio() {
 }
 
 async function stopManagedRun() {
-  if (!confirm(LANG==="ja" ? "この GUI から起動したジョブを停止しますか？" : "Stop the job launched from this GUI?")) return;
+  if (!confirm(LANG==="ja" ? "この GUI から起動したジョブを停止し、その時点のリスタートを保存しますか？" : "Stop the GUI run cleanly and save a restart checkpoint now?")) return;
   const btnStop = document.getElementById("btn-stop-run");
   const btnStart = document.getElementById("btn-start-run");
   if (btnStop) {
     btnStop.disabled = true;
-    btnStop.textContent = LANG === "ja" ? "停止中..." : "Stopping...";
+    btnStop.textContent = LANG === "ja" ? "停止・リスタート保存中..." : "Stopping & saving restart...";
   }
   try {
     const res = await fetch("/api/run/stop", { method: "POST" });
     const data = await res.json();
     if (data.ok) {
-      showToast(LANG==="ja" ? `PID ${data.pid} を停止しました` : `Stopped PID ${data.pid}`);
+      if (data.saved_restart && data.restart_path) {
+        const tail = String(data.restart_path).split("/").slice(-2).join("/");
+        showToast(LANG==="ja" ? `PID ${data.pid} を停止しリスタート (${tail}) を保存しました` : `Stopped PID ${data.pid} and saved restart (${tail})`);
+      } else {
+        showToast(LANG==="ja" ? `PID ${data.pid} を停止しました` : `Stopped PID ${data.pid}`);
+      }
     } else if (data.error) {
       showToast(data.error);
     }
@@ -5057,6 +5597,7 @@ async function fetchMonitorOnce() {
     // Update directory picker
     const dirSel = document.getElementById("watch-dir-select");
     const dirs = data.discovered_dirs || [];
+    MON.discoveredDirs = dirs.slice();
     if (MON.outDir && !dirs.includes(MON.outDir)) dirs.unshift(MON.outDir);
     dirSel.innerHTML = dirs.length
       ? dirs.map(d => `<option value="${d}" ${d===MON.outDir?"selected":""}>${d}</option>`).join("")

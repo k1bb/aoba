@@ -48,7 +48,7 @@ def test_toml_roundtrip_and_module_sync() -> None:
     defaults = default_config_dict()
     loaded = load_aoba_toml(toml_p)
     assert len(defaults) == 24
-    assert sum(len(v) for v in defaults.values()) == 430
+    assert sum(len(v) for v in defaults.values()) == 433
     assert set(loaded.keys()) == set(defaults.keys())
     for sec in defaults:
         assert set(loaded[sec].keys()) == set(defaults[sec].keys()), f"Key mismatch in [{sec}]"
@@ -131,7 +131,7 @@ def test_gui_server_endpoints() -> None:
             assert len(m_resp["verts_on_cell_b64"]) > 0 and len(m_resp["surf_type_b64"]) > 0
 
         state = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
-        assert state["param_count"] == 430
+        assert state["param_count"] == 433
         assert "grid" in state["config"]
         assert state["config"]["grid"]["atmos_grid_mode"] == "ac"
         assert state["config"]["forcing"]["ocean_grid_mode"] == "bc"
@@ -139,6 +139,9 @@ def test_gui_server_endpoints() -> None:
         assert 'id="rng-glevel" min="0" max="15"' in html and 'id="inp-grid-glevel" min="0" max="15"' in html
         assert 'id="inp-quick-ocean-stride"' in html and 'id="inp-quick-ocean-bgc-stride"' in html
         assert 'id="sel-quick-sp-mode"' in html and 'applyGCRMPreset' in html
+        assert 'id="sel-quick-crm-sfc-share"' in html and 'id="sel-quick-crm-sfc-count"' in html
+        assert 'id="full-preset-select"' in html and 'id="tab1-mode-seg"' in html and 'id="tab2-mode-seg"' in html
+        assert 'value="ogcm_only"' in html and "applyStandaloneOGCMPreset" in html
 
         co2_cat = json.loads(urllib.request.urlopen(f"{base}/api/co2_catalog").read().decode("utf-8"))
         assert len(co2_cat["scenarios"]) >= 20
@@ -582,7 +585,7 @@ def test_textbook_docs_param_coverage_and_studio_math() -> None:
         st = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
         assert set(st["param_docs"].keys()) == all_keys
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
-        for opt in ("ckd_hd", "rrtmgp", "six_class_2m", "explicit_bulk", "prognostic", "trappist1e", "snowball_earth"):
+        for opt in ("ckd_hd", "rrtmgp", "six_class_2m", "explicit_bulk", "prognostic", "trappist1e", "snowball_earth", "ogcm_only"):
             assert f'value="{opt}"' in html, f"Missing Studio dropdown option: {opt}"
         svg_resp = urllib.request.urlopen(f"{base}/docs/assets/{svg_files[0].name}").read().decode("utf-8")
         assert "<svg" in svg_resp

@@ -38,9 +38,55 @@ class PrescribedOceanState:
     lat_rad: torch.Tensor             # [N_cells] cell latitude [rad]
     is_ocean: torch.Tensor            # [N_cells] bool ocean mask
     source_desc: str = "analytic"
+    is_climatology: bool = False      # Wrap 12-month cycle periodically across years
     _cached_day_bin: int = -999999
     _cached_sst: torch.Tensor | None = None
     _cached_sic: torch.Tensor | None = None
+
+
+def map_nearest_valid_sphere(
+    dst_lat_deg: np.ndarray,
+    dst_lon_deg: np.ndarray,
+    src_lat_deg: np.ndarray,
+    src_lon_deg: np.ndarray,
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Map unstructured `(lat, lon)` points to nearest valid source index on the sphere."""
+    if valid_mask is not None:
+        v_idx = np.nonzero(np.asarray(valid_mask, dtype=bool).reshape(-1))[0]
+        if v_idx.size == 0:
+            v_idx = np.arange(src_lat_deg.size, dtype=np.int64)
+    else:
+        v_idx = np.arange(src_lat_deg.size, dtype=np.int64)
+
+    s_lat = np.deg2rad(np.asarray(src_lat_deg, dtype=np.float64).reshape(-1)[v_idx])
+    s_lon = np.deg2rad(np.asarray(src_lon_deg, dtype=np.float64).reshape(-1)[v_idx])
+    s_xyz = np.stack([np.cos(s_lat) * np.cos(s_lon), np.cos(s_lat) * np.sin(s_lon), np.sin(s_lat)], axis=1)
+
+    d_lat = np.deg2rad(np.asarray(dst_lat_deg, dtype=np.float64).reshape(-1))
+    d_lon = np.deg2rad(np.asarray(dst_lon_deg, dtype=np.float64).reshape(-1))
+    d_xyz = np.stack([np.cos(d_lat) * np.cos(d_lon), np.cos(d_lat) * np.sin(d_lon), np.sin(d_lat)], axis=1)
+
+    out = np.empty(d_xyz.shape[0], dtype=np.int64)
+    blk = 1024
+    for i0 in range(0, d_xyz.shape[0], blk):
+        i1 = min(i0 + blk, d_xyz.shape[0])
+        dots = d_xyz[i0:i1] @ s_xyz.T
+        out[i0:i1] = v_idx[np.argmax(dots, axis=1)]
+    return out
+
+
+def resolve_aoba_zarr_stores(cp: Path) -> list[Path]:
+    """Return sorted `monthly.zarr` store path(s) from an AOBA run directory, year dir, or zarr path."""
+    if (cp.is_dir() and (cp / "zarr.json").exists()) or cp.suffix.lower() == ".zarr":
+        return [cp] if cp.exists() else []
+    if (cp / "monthly.zarr").is_dir():
+        return [cp / "monthly.zarr"]
+    year_stores = sorted(p for p in cp.glob("year_*/monthly.zarr") if p.is_dir())
+    if year_stores:
+        return year_stores
+    cmip_stores = sorted(p for p in cp.glob("year_*/cmip7_monthly.zarr") if p.is_dir())
+    return cmip_stores
 
 
 def _nearest_valid_ocean_indices(
@@ -220,7 +266,77 @@ def init_prescribed_ocean_state(
             lat_rad=mesh.lat_cell.to(dev),
             is_ocean=is_ocn,
             source_desc=f"NPZ({cp.name}, {t_yr.size} mo)",
+            is_climatology=(int(t_yr.size) == 12),
         )
+
+    if cp is not None and cp.exists():
+        z_stores = resolve_aoba_zarr_stores(cp)
+        if z_stores:
+            import zarr
+
+            t_list: list[np.ndarray] = []
+            sst_list: list[np.ndarray] = []
+            sic_list: list[np.ndarray] = []
+            nn_idx: np.ndarray | None = None
+            t_offset_yr = 0.0
+            for zs in z_stores:
+                zg = zarr.open_group(str(zs), mode="r")
+                keys = set(zg.keys())
+                use_ocn_mesh = ("ocn_temp" in keys) and ("lat_cell_ocn" in keys) and ("lon_cell_ocn" in keys)
+                if use_ocn_mesh:
+                    s_lat = np.asarray(zg["lat_cell_ocn"][:], dtype=np.float64)
+                    s_lon = np.asarray(zg["lon_cell_ocn"][:], dtype=np.float64)
+                    sst_raw = np.asarray(zg["ocn_temp"][:, 0, :], dtype=np.float32)
+                    if "siconc" in keys and np.asarray(zg["siconc"]).shape[-1] == s_lat.size:
+                        sic_raw = np.clip(np.asarray(zg["siconc"][:], dtype=np.float32) * 0.01, 0.0, 1.0)
+                    else:
+                        sic_raw = np.where(sst_raw <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+                elif "t_ocean_ml" in keys and "lat_cell" in keys and "lon_cell" in keys:
+                    s_lat = np.asarray(zg["lat_cell"][:], dtype=np.float64)
+                    s_lon = np.asarray(zg["lon_cell"][:], dtype=np.float64)
+                    sst_raw = np.asarray(zg["t_ocean_ml"][:], dtype=np.float32)
+                    if "siconc" in keys:
+                        sic_raw = np.clip(np.asarray(zg["siconc"][:], dtype=np.float32) * 0.01, 0.0, 1.0)
+                    elif "m_seaice" in keys:
+                        sic_raw = np.clip(np.asarray(zg["m_seaice"][:], dtype=np.float32) / float(MC_SEAICE_CRIT), 0.0, 1.0)
+                    else:
+                        sic_raw = np.where(sst_raw <= C.T_FREEZE_OCEAN + 0.15, 0.85, 0.0).astype(np.float32)
+                else:
+                    continue
+                if float(np.nanmax(np.abs(s_lat))) <= 3.2:
+                    s_lat = np.rad2deg(s_lat)
+                    s_lon = np.rad2deg(s_lon)
+                if nn_idx is None:
+                    valid_src = np.isfinite(sst_raw[0]) & (sst_raw[0] > 250.0)
+                    if "surf_type" in keys and not use_ocn_mesh:
+                        valid_src = valid_src & (np.asarray(zg["surf_type"][:], dtype=np.int32) == SURF_OCEAN)
+                    nn_idx = map_nearest_valid_sphere(c_lat, c_lon, s_lat, s_lon, valid_src)
+                n_t = int(sst_raw.shape[0])
+                t_raw = (
+                    (np.asarray(zg["time"][:], dtype=np.float64) / C.DAYS_PER_YEAR)
+                    if "time" in keys
+                    else (t_offset_yr + (np.arange(n_t, dtype=np.float64) + 0.5) / 12.0)
+                )
+                base_y = float(start_year) if start_year is not None else 2000.0
+                if float(t_raw[0]) < 1000.0:
+                    t_raw = base_y + t_raw
+                t_list.append(t_raw)
+                t_offset_yr += float(n_t) / 12.0
+                sst_list.append(np.clip(sst_raw[:, nn_idx], C.T_FREEZE_OCEAN, 318.0).astype(np.float32))
+                sic_list.append(np.clip(np.nan_to_num(sic_raw[:, nn_idx], nan=0.0), 0.0, 1.0).astype(np.float32))
+            if sst_list:
+                t_all = np.concatenate(t_list, axis=0)
+                sst_all = np.concatenate(sst_list, axis=0)
+                sic_all = np.concatenate(sic_list, axis=0)
+                return PrescribedOceanState(
+                    time_yr=t_all,
+                    sst_k=sst_all,
+                    sic=sic_all,
+                    lat_rad=mesh.lat_cell.to(dev),
+                    is_ocean=is_ocn,
+                    source_desc=f"AOBA_Zarr({cp.name}, {t_all.size} mo)",
+                    is_climatology=(int(t_all.size) == 12),
+                )
 
     return PrescribedOceanState(
         time_yr=None,
@@ -229,6 +345,7 @@ def init_prescribed_ocean_state(
         lat_rad=mesh.lat_cell.to(dev),
         is_ocean=is_ocn,
         source_desc="analytic_seasonal",
+        is_climatology=True,
     )
 
 
@@ -236,6 +353,7 @@ def step_prescribed_ocean(
     state: PrescribedOceanState,
     sfc,
     decimal_year: float,
+    sst_offset_k: float = 0.0,
 ) -> None:
     """Update `sfc.t_ocean_ml`, `sfc.m_seaice`, and `sfc.swe_seaice` to prescribed AMIP fields."""
     dev = sfc.t_ocean_ml.device
@@ -247,7 +365,16 @@ def step_prescribed_ocean(
     elif state.time_yr is not None and state.sst_k is not None and state.sic is not None and state.time_yr.size > 0:
         yr = float(decimal_year)
         t_arr = state.time_yr
-        if yr <= t_arr[0]:
+        if bool(getattr(state, "is_climatology", False)) and t_arr.size == 12:
+            # Periodic wrap across 12 monthly climatology midpoints (including Dec -> Jan)
+            frac = yr - math.floor(yr)
+            m_pos = frac * 12.0 - 0.5
+            i0 = int(math.floor(m_pos)) % 12
+            i1 = (i0 + 1) % 12
+            w = float(m_pos - math.floor(m_pos))
+            sst_np = (1.0 - w) * state.sst_k[i0] + w * state.sst_k[i1]
+            sic_np = (1.0 - w) * state.sic[i0] + w * state.sic[i1]
+        elif yr <= t_arr[0]:
             sst_np, sic_np = state.sst_k[0], state.sic[0]
         elif yr >= t_arr[-1]:
             sst_np, sic_np = state.sst_k[-1], state.sic[-1]
@@ -274,6 +401,15 @@ def step_prescribed_ocean(
         state._cached_day_bin = day_bin
         state._cached_sst = sst_t
         state._cached_sic = sic_t
+
+    d_off = float(sst_offset_k)
+    if abs(d_off) > 1.0e-7:
+        open_mask = (sic_t < 0.15) & (sst_t > float(C.T_FREEZE_OCEAN) + 0.15)
+        sst_t = torch.where(
+            open_mask,
+            torch.clamp(sst_t + d_off, min=float(C.T_FREEZE_OCEAN), max=320.0),
+            sst_t,
+        )
 
     is_ocn = state.is_ocean.to(device=dev)
     m_ice_prev = sfc.m_seaice

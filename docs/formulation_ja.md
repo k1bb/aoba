@@ -1839,13 +1839,22 @@ $$
 
 ### 9.1 選択制海洋モード (`ocean_mode`)
 
-`[forcing] ocean_mode` により 3 つの海洋表現モードから選択でき、3 次元力学海洋モードでは `ocean_glevel > glevel` により独立した高解像度海洋ボロノイ格子を結合できる。
+`[forcing] ocean_mode` により 4 つの実行モードから選択でき、3 次元力学海洋を含むモード（`"ogcm_3d"` および `"ogcm_only"`）では `ocean_glevel > glevel` により独立した高解像度海洋ボロノイ格子を使用できる。
 
-| `ocean_mode` | 鉛直構造 | 利点 | 制約・留意点 |
+| `ocean_mode` | 鉛直構造・実行対象 | 利点 | 制約・留意点 |
 | :--- | :--- | :--- | :--- |
 | `"ekman_sw"` | 1.5 層（混合層＋還元重力躍層） | 処方 $Q$ フラックスなしで赤道湧昇・ロスビー/ケルビン波・亜熱帯還流を極めて高速に再現でき、数年で平衡に達する。 | 塩分・深層水形成・熱塩循環 (AMOC)・深海熱吸収および 3D 海洋生物地球化学を表現できない。 |
-| `"ogcm_3d"` *(既定)* | 3 次元多層（既定 18 層 / $6000\ \mathrm{m}$） | 実海底地形上の水温・塩分・海面高度・AMOC/ACC・KPP/潮汐混合・GM90/サブメソ・海洋 BGC を一貫して再現でき、`ocean_glevel > glevel` で高解像化も可能。 | 深海熱塩平衡には数百年〜千年規模のスピンアップを要し、順圧サブサイクルおよび 3D 移流拡散に伴う計算負荷が大きい。 |
-| `"prescribed_sst"` | 大気下部境界処方（月別 HadISST1・格子 NPZ・解析気候値） | 観測海面水温・海氷被覆のもとで大気・雲・放射・エアロゾル・陸面応答を純粋に分離評価できる（CMIP7 DECK AMIP）。 | 境界水温・海氷が固定されるため海洋熱吸収および海洋–大気双方向フィードバックは作用しない。 |
+| `"ogcm_3d"` *(既定)* | 3 次元多層（既定 64 層 / $6000\ \mathrm{m}$） | 実海底地形上の水温・塩分・海面高度・AMOC/ACC・KPP/潮汐混合・GM90/サブメソ・海洋 BGC を一貫して再現でき、`ocean_glevel > glevel` で高解像化も可能。 | 深海熱塩平衡には数百年〜千年規模のスピンアップを要し、順圧サブサイクルおよび 3D 移流拡散に伴う計算負荷が大きい。 |
+| `"prescribed_sst"` | AGCM 大気単体（HadISST1・AOBA Zarr 出力・格子 NPZ・解析気候値＋一律摂動 `amip_sst_offset_k`） | 観測や結合ランの海面水温・海氷被覆のもとで大気・雲・放射・エアロゾル・陸面応答を純粋に分離評価できる（CMIP7 DECK AMIP および AMIP+4K）。 | 境界水温・海氷が固定されるため海洋熱吸収および海洋–大気双方向フィードバックは作用しない。 |
+| `"ogcm_only"` | OGCM 海洋・海氷・波浪・海洋 BGC 単体（OMIP 型規定大気境界強制） | 3 次元大気力学・CRM/OSSP・放射・陸面をスキップし、規定海上大気・放射・降水・流出・海面塩分緩和（`ogcm_sss_restore_days`）のもとで 3D 海洋スピンアップや感度実験を高速実行できる。 | 大気気温・暴風帯・降水応答などの大気側フィードバックは `ogcm_forcing_path` または解析的季節気候値に固定される。 |
+
+海洋単体モード（`"ogcm_only"`）では、規定された海上大気状態 $\big(T_a, q_a, \mathbf{u}_{10}, p_s, \mathrm{SW}_\downarrow, \mathrm{LW}_\downarrow, P_{\mathrm{rain}}, P_{\mathrm{snow}}, R_{\mathrm{runoff}}\big)$ と海洋表層流 $\mathbf{u}_o$ の相対風から `step_surface` で界面熱・運動量・淡水フラックスを評価し、`ogcm_sss_restore_days` ($\tau_{\mathrm{SSS}} > 0$) が正のときは海洋湿潤セル上の最表層塩分 $S_1$ を参照海面塩分 $S_{\mathrm{ref}}$ へ厳密指数積分で緩和する：
+
+$$
+S_1^{n+1} = S_1^* + \Big[1 - \exp\!\Big(-\frac{\Delta t_{\mathrm{ocn}}}{\tau_{\mathrm{SSS}}}\Big)\Big]\,\big(S_{\mathrm{ref}} - S_1^*\big) \tag{9.1d}
+$$
+
+ここで $S_1^*$ はステップ $\Delta t_{\mathrm{ocn}}$ の降水・蒸発・河川流出・3 次元移流・KPP/GM90 混合後の最表層塩分、$\tau_{\mathrm{SSS}} = 86400\ \text{ogcm\_sss\_restore\_days}\ [\mathrm{s}]$ である。
 
 ![図 9.1: 選択制海洋モデル・波浪・EVP-ITD 海氷・FlexPFT 海洋生物地球化学](assets/fig_06_ocean_ice_bgc.svg)
 

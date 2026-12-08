@@ -259,8 +259,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Ocean mixed-layer thickness [m] for `ekman_sw` or reference surface thickness scale for `ogcm_3d` (default 10 m).",
     },
     "ocean_mode": {
-        "ja": "海洋モデル選択: ogcm_3d(3次元多層OGCM・海底地形・塩分・GM90) / ekman_sw(高速1.5層浅水エクマン海洋) / prescribed_sst(AMIP 規定海面水温・海氷境界)。",
-        "en": "Ocean model selector: 'ogcm_3d' (3D multi-layer SCVT OGCM), 'ekman_sw' (fast 1.5-layer shallow-water Ekman), or 'prescribed_sst' (AMIP prescribed SST and sea ice).",
+        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
+        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
     },
     "ocean_grid_mode": {
         "ja": "3D海洋OGCMの水平速度配置モード: 'bc' (既定: Helmholtz結合 B-C グリッド・TRiSKフリー), 'c' (標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow)。",
@@ -403,8 +403,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Optional custom (year, tsi_wm2, uv_scale) CSV path when solar_mode='csv'.",
     },
     "amip_sst_path": {
-        "ja": "ocean_mode='prescribed_sst'（AMIP モード）時に読み込む HadISST1 ディレクトリまたは月別 SST/海氷 NPZ パス。",
-        "en": "HadISST1 directory or monthly gridded SST/SIC NPZ path used when ocean_mode='prescribed_sst' (AMIP mode).",
+        "ja": "ocean_mode='prescribed_sst'（AGCM / AMIP モード）時に読み込む HadISST1 ディレクトリ、AOBA 結合ラン出力ディレクトリ/monthly.zarr、または月別 SST/海氷 NPZ パス。空欄時は解析的季節気候値を使用。",
+        "en": "HadISST1 directory, AOBA coupled run directory / monthly.zarr, or monthly gridded SST/SIC NPZ path used when ocean_mode='prescribed_sst' (AGCM/AMIP mode). Blank uses analytic seasonal climatology.",
+    },
+    "amip_sst_offset_k": {
+        "ja": "ocean_mode='prescribed_sst'（AGCM モード）時に外洋域の海面水温へ一律に加算する摂動量 [K]（既定 0.0 K）。例: +4.0 で CMIP AMIP+4K 温暖化実験、海氷域および融点は自動保護される。",
+        "en": "Uniform open-ocean SST perturbation [K] added in ocean_mode='prescribed_sst' (AGCM/AMIP mode; default 0.0 K). Positive values (e.g., +4.0) configure uniform-warming AMIP+4K sensitivity experiments while freezing point/sea-ice bounds remain protected.",
+    },
+    "ogcm_forcing_path": {
+        "ja": "ocean_mode='ogcm_only'（OGCM 海洋単体モード）時に海上大気境界外力（気温・比湿・10m風・下向き短波/長波放射・降水・河川流出・参照SSS）を読み込む AOBA ラン出力ディレクトリ/monthly.zarr または月別 NPZ パス。空欄時は地図不要の解析的季節大気外力を使用。",
+        "en": "Surface atmospheric boundary forcing source (AOBA run directory/monthly.zarr or gridded monthly NPZ providing air temperature, specific humidity, 10 m winds, downward SW/LW radiation, precipitation, runoff, and reference SSS) for ocean_mode='ogcm_only'. Blank uses map-free analytic seasonal forcing.",
+    },
+    "ogcm_sss_restore_days": {
+        "ja": "ocean_mode='ogcm_only'（OGCM 海洋単体モード）時の海面塩分（SSS）緩和時定数 τ [days]（既定 30.0 日）。厳密指数緩和 exp(-Δt/τ) でモデル drift を抑制し、値を大きくすると自由度が増し、0 以下で塩分緩和を無効化する。",
+        "en": "Surface salinity (SSS) restoring relaxation timescale tau [days] in ocean_mode='ogcm_only' (default 30.0 days). Applied via exact exponential integration (1 - exp(-dt/tau)); larger values weaken restoring toward reference SSS, and <= 0 disables salinity restoring.",
     },
     "enable_anthro_ndep": {
         "ja": "人為起源大気窒素沈着（NOₓ + NH₃）を陸域炭素窒素循環および海洋 BGC へ供給する。",

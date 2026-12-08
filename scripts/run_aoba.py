@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -3708,6 +3709,24 @@ def main() -> None:
             if p.exists():
                 shutil.rmtree(p)
 
+    stop_requested_reason: list[str] = []
+
+    def _on_stop_signal(signum: int, _frame: Any) -> None:
+        if not stop_requested_reason:
+            try:
+                sig_name = signal.Signals(signum).name
+            except Exception:
+                sig_name = f"sig{signum}"
+            stop_requested_reason.append(sig_name)
+        if signum == signal.SIGINT:
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _on_stop_signal)
+        except Exception:
+            pass
+
     stop_by_end_date = False
     for year in range(start_year, years + 1):
         cal_yr_days = days_in_year(model.calendar.start_year + year - 1, model.calendar.calendar_type)
@@ -4829,14 +4848,14 @@ def main() -> None:
                         snap_zarr,
                     )
 
-            cur_cal_month = model.calendar.date_at(model.sim_time_sec).month
-            if getattr(out_cfg, "restart_monthly", True) and cur_cal_month != prev_cal_month and step_in_yr < steps_per_year:
+            def _write_mid_restart() -> Path:
                 _flush_highfreq_buffers()
                 _flush_shadow_csv()
                 _flush_live_preview_writer()
+                mid_p = y_dir / "restart_mid.pt"
                 _save_restart_atomic(
                     model,
-                    y_dir / "restart_mid.pt",
+                    mid_p,
                     extra={
                         "resume_step_in_yr": step_in_yr,
                         "resume_m_idx": m_idx,
@@ -4852,13 +4871,28 @@ def main() -> None:
                         "applied_config": applied_cfg_snapshot,
                     },
                 )
+                return mid_p
+
+            cur_cal_month = model.calendar.date_at(model.sim_time_sec).month
+            if getattr(out_cfg, "restart_monthly", True) and cur_cal_month != prev_cal_month and step_in_yr < steps_per_year:
+                mid_p = _write_mid_restart()
                 print(f"[Saved mid-year restart at {diag.date_str} (step {step_in_yr}/{steps_per_year})]", flush=True)
                 stop_flag = out_root / "STOP_AFTER_MONTH"
                 if stop_flag.exists():
                     stop_flag.unlink(missing_ok=True)
-                    print(f"[Graceful STOP_AFTER_MONTH requested; exiting cleanly after saving {y_dir / 'restart_mid.pt'}]", flush=True)
+                    print(f"[Graceful STOP_AFTER_MONTH requested; exiting cleanly after saving {mid_p}]", flush=True)
                     return
             prev_cal_month = cur_cal_month
+
+            if stop_requested_reason or (out_root / "STOP_NOW").exists():
+                (out_root / "STOP_NOW").unlink(missing_ok=True)
+                reason_lbl = stop_requested_reason[0] if stop_requested_reason else "STOP_NOW"
+                mid_p = _write_mid_restart()
+                print(
+                    f"[Graceful immediate stop ({reason_lbl}); exiting cleanly after saving {mid_p} (step {step_in_yr}/{steps_per_year})]",
+                    flush=True,
+                )
+                return
 
             if max_total_steps is not None and model.step_count >= max_total_steps:
                 stop_by_end_date = True
