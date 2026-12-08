@@ -264,3 +264,46 @@ def test_ogcm_static_cache_helpers_match_direct_formulas() -> None:
     tau_ref = (tau_w_e / h_e_safe) * wet_ef
     assert torch.allclose(tau_w, tau_ref, atol=1.0e-7, rtol=1.0e-6)
 
+
+def test_compact_gpu_bc_static_cache_matches_full_and_upgrades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify chunked `compact_gpu_bc=True` matches `False` and upgrades cleanly when full keys are requested."""
+    from types import SimpleNamespace
+
+    from aoba.ocean_bc_grid import _ensure_scvt_bgrid_vert_cache, _prepare_bgrid_static_cache
+
+    monkeypatch.setenv("AOBA_OUTPUT_DIR", str(tmp_path / "out_bc_compact"))
+    mesh = build_scvt_mesh(glevel=2, n_lloyd_iter=4, use_earth2014=False, device=torch.device("cpu"))
+    _ensure_scvt_bgrid_vert_cache(mesh, torch.device("cpu"), torch.float32)
+
+    nzo, ne = 10, mesh.n_edges
+    torch.manual_seed(11)
+    h_e = torch.rand((nzo, ne), dtype=torch.float32) * 50.0 + 10.0
+    wet_ef = (torch.rand((nzo, ne)) > 0.25).to(torch.float32)
+    wet_int_ef = wet_ef[:-1] * wet_ef[1:]
+    h_e_safe = torch.clamp(h_e, min=1.0)
+    dz_int_e = 0.5 * (h_e_safe[:-1] + h_e_safe[1:])
+    tau_w_over_h_e = wet_ef / h_e_safe
+
+    ogcm = SimpleNamespace(h_e=h_e)
+    cache_cmp: dict = {"dz_int_e": dz_int_e}
+    cache_full: dict = {"dz_int_e": dz_int_e}
+
+    bcs_cmp = _prepare_bgrid_static_cache(
+        mesh, ogcm, cache_cmp, wet_ef, wet_int_ef, h_e_safe, tau_w_over_h_e, 2.5e-3, compact_gpu_bc=True
+    )
+    bcs_full = _prepare_bgrid_static_cache(
+        mesh, ogcm, cache_full, wet_ef, wet_int_ef, h_e_safe, tau_w_over_h_e, 2.5e-3, compact_gpu_bc=False
+    )
+    assert bcs_cmp["compact_gpu_bc"] is True
+    assert "n_wet" not in bcs_cmp and "alpha_cor_e" not in bcs_cmp and "wet_vf_any" not in bcs_cmp
+    assert "n_wet" in bcs_full and "alpha_cor_e" in bcs_full and "wet_vf_any" in bcs_full
+    for k in ("h_v_safe", "dz_int_v", "wet_int_vf", "is_bot_vf", "w_e_skew", "inv_skew_v"):
+        assert torch.allclose(bcs_cmp[k], bcs_full[k], atol=1.0e-7, rtol=1.0e-6)
+
+    bcs_upgraded = _prepare_bgrid_static_cache(
+        mesh, ogcm, cache_cmp, wet_ef, wet_int_ef, h_e_safe, tau_w_over_h_e, 2.5e-3, compact_gpu_bc=False
+    )
+    assert bcs_upgraded["compact_gpu_bc"] is False
+    assert torch.equal(bcs_upgraded["n_wet"], bcs_full["n_wet"])
+
+

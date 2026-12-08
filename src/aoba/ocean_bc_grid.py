@@ -405,38 +405,67 @@ def _prepare_bgrid_static_cache(
     h_e_safe: torch.Tensor,
     tau_w_over_h_e: torch.Tensor,
     c_drag_bot: float,
-) -> dict[str, torch.Tensor]:
+    *,
+    compact_gpu_bc: bool = False,
+) -> dict[str, Any]:
     _ = h_e_safe
     bc_static = cache.get("bc_static")
-    if bc_static is not None and bc_static["h_v_safe"].device == wet_ef.device:
+    if (
+        bc_static is not None
+        and bc_static["h_v_safe"].device == wet_ef.device
+        and (compact_gpu_bc or not bc_static.get("compact_gpu_bc", False))
+    ):
         return bc_static
 
     vc = _ensure_scvt_bgrid_vert_cache(mesh, wet_ef.device, wet_ef.dtype)
     eov = mesh.edges_on_vert
-    w_ve = wet_ef[:, eov]
-    n_wet = w_ve.sum(dim=-1)
-    n_wet_safe = torch.clamp(n_wet, min=1.0)
-    wet_vf_any = (n_wet > 0.5).to(wet_ef.dtype).contiguous()
-    wet_vf_int = (n_wet > 2.5).to(wet_ef.dtype).contiguous()
-    wet_vf_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).to(wet_ef.dtype).contiguous()
-
-    h_v_mean = (ogcm.h_e.to(wet_ef.dtype)[:, eov] * w_ve).sum(dim=-1) / n_wet_safe
-    h_v_safe = torch.clamp(h_v_mean, min=1.0).contiguous()
-
-    w_int_ve = wet_int_ef[:, eov]
-    n_int_wet = w_int_ve.sum(dim=-1)
-    wet_int_vf = (n_int_wet > 0.5).to(wet_ef.dtype).contiguous()
+    nzo = int(wet_ef.shape[0])
+    nv = int(eov.shape[0])
+    dev = wet_ef.device
+    dt = wet_ef.dtype
+    h_e_dt = ogcm.h_e.to(dt)
     dz_int_e = cache["dz_int_e"]
-    dz_int_v = torch.where(
-        n_int_wet > 0.5,
-        (dz_int_e[:, eov] * w_int_ve).sum(dim=-1) / torch.clamp(n_int_wet, min=1.0),
-        torch.ones_like(n_int_wet),
-    ).contiguous()
 
-    is_bot_v = torch.zeros_like(wet_vf_any)
-    is_bot_v[:-1] = wet_vf_any[:-1] * (1.0 - wet_vf_any[1:])
-    is_bot_v[-1] = wet_vf_any[-1]
+    h_v_safe = torch.empty((nzo, nv), device=dev, dtype=dt)
+    n_wet: torch.Tensor | None = torch.empty((nzo, nv), device=dev, dtype=dt) if not compact_gpu_bc else None
+    wet_vf_any: torch.Tensor | None = torch.empty((nzo, nv), device=dev, dtype=dt) if not compact_gpu_bc else None
+    wet_vf_int: torch.Tensor | None = torch.empty((nzo, nv), device=dev, dtype=dt) if not compact_gpu_bc else None
+    wet_vf_coast: torch.Tensor | None = torch.empty((nzo, nv), device=dev, dtype=dt) if not compact_gpu_bc else None
+    is_bot_v = torch.zeros((nzo, nv), device=dev, dtype=dt)
+
+    for k0 in range(0, nzo, 4):
+        k1 = min(k0 + 4, nzo)
+        w_ve_c = wet_ef[k0:k1, eov]
+        nw_c = w_ve_c.sum(dim=-1)
+        nw_safe_c = torch.clamp(nw_c, min=1.0)
+        h_v_safe[k0:k1] = torch.clamp((h_e_dt[k0:k1, eov] * w_ve_c).sum(dim=-1) / nw_safe_c, min=1.0)
+        is_bot_c = (nw_c > 0.5).to(dt)
+        is_bot_v[k0:k1] = is_bot_c
+        if not compact_gpu_bc:
+            assert n_wet is not None and wet_vf_any is not None and wet_vf_int is not None and wet_vf_coast is not None
+            n_wet[k0:k1] = nw_c
+            wet_vf_any[k0:k1] = is_bot_c
+            wet_vf_int[k0:k1] = (nw_c > 2.5).to(dt)
+            wet_vf_coast[k0:k1] = ((nw_c > 0.5) & (nw_c <= 2.5)).to(dt)
+
+    if nzo > 1:
+        is_bot_v[:-1] = is_bot_v[:-1] * (1.0 - is_bot_v[1:])
     is_bot_vf = (is_bot_v * (float(c_drag_bot) / h_v_safe)).contiguous()
+    del is_bot_v
+
+    n_int = max(nzo - 1, 0)
+    wet_int_vf = torch.empty((n_int, nv), device=dev, dtype=dt)
+    dz_int_v = torch.empty((n_int, nv), device=dev, dtype=dt)
+    for k0 in range(0, n_int, 4):
+        k1 = min(k0 + 4, n_int)
+        w_int_c = wet_int_ef[k0:k1, eov]
+        ni_c = w_int_c.sum(dim=-1)
+        wet_int_vf[k0:k1] = (ni_c > 0.5).to(dt)
+        dz_int_v[k0:k1] = torch.where(
+            ni_c > 0.5,
+            (dz_int_e[k0:k1, eov] * w_int_c).sum(dim=-1) / torch.clamp(ni_c, min=1.0),
+            torch.ones_like(ni_c),
+        )
 
     # Exact W_e-adjoint dual-vertex skew-symmetric Coriolis weights (`Float64` setup; AOBA Formulation Eq. (9.6a))
     g64 = getattr(mesh, "_bgrid_vert_cpu64_v2")
@@ -477,30 +506,31 @@ def _prepare_bgrid_static_cache(
     S_v = 0.5 * (tr_G + torch.sqrt(torch.clamp(tr_G * tr_G - 4.0 * det_G, min=0.0)))
     valid_skew = (n_wet_cpu > 2.5) & (det_G > 1.0e-12 * tr_G * tr_G) & (S_v > 1.0e-15)
     inv_skew_v64 = torch.where(valid_skew, 1.0 / torch.clamp(S_v, min=1.0e-15), torch.zeros_like(S_v))
-    w_e_skew = w_e_skew64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
-    inv_skew_v = inv_skew_v64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
-    alpha_cor_e = alpha_cor_e64.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous()
+    w_e_skew = w_e_skew64.to(device=dev, dtype=dt).contiguous()
+    inv_skew_v = inv_skew_v64.to(device=dev, dtype=dt).contiguous()
 
-    bc_static = {
-        "n_wet": n_wet.contiguous(),
-        "wet_vf_any": wet_vf_any,
-        "wet_vf_int": wet_vf_int,
-        "wet_vf_coast": wet_vf_coast,
+    bc_static: dict[str, Any] = {
         "wet_int_vf": wet_int_vf,
         "h_v_safe": h_v_safe,
         "dz_int_v": dz_int_v,
         "is_bot_vf": is_bot_vf,
         "w_e_skew": w_e_skew,
         "inv_skew_v": inv_skew_v,
-        "alpha_cor_e": alpha_cor_e,
-        "f_vert": mesh.f_vert.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous(),
-        "inv_area_v": (1.0 / torch.clamp(mesh.area_vert.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
-        "inv_dv_e": (1.0 / torch.clamp(mesh.dv_edge.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
-        "area_c": mesh.area_cell.to(device=wet_ef.device, dtype=wet_ef.dtype).contiguous(),
-        "inv_dc_e": (1.0 / torch.clamp(mesh.dc_edge.to(device=wet_ef.device, dtype=wet_ef.dtype), min=1.0)).contiguous(),
+        "f_vert": mesh.f_vert.to(device=dev, dtype=dt).contiguous(),
+        "inv_area_v": (1.0 / torch.clamp(mesh.area_vert.to(device=dev, dtype=dt), min=1.0)).contiguous(),
+        "inv_dv_e": (1.0 / torch.clamp(mesh.dv_edge.to(device=dev, dtype=dt), min=1.0)).contiguous(),
+        "area_c": mesh.area_cell.to(device=dev, dtype=dt).contiguous(),
+        "inv_dc_e": (1.0 / torch.clamp(mesh.dc_edge.to(device=dev, dtype=dt), min=1.0)).contiguous(),
         "tau_w_over_h_e": tau_w_over_h_e.contiguous(),
         "vc": vc,
+        "compact_gpu_bc": bool(compact_gpu_bc),
     }
+    if not compact_gpu_bc:
+        bc_static["n_wet"] = n_wet
+        bc_static["wet_vf_any"] = wet_vf_any
+        bc_static["wet_vf_int"] = wet_vf_int
+        bc_static["wet_vf_coast"] = wet_vf_coast
+        bc_static["alpha_cor_e"] = alpha_cor_e64.to(device=dev, dtype=dt).contiguous()
     cache["bc_static"] = bc_static
     return bc_static
 
@@ -780,16 +810,19 @@ def step_ogcm_bc_baroclinic_momentum(
     f_fixed_c_fn: Any,
     rk3_update_c_fn: Any,
     rk3_update_c_lamb_fn: Any = None,
+    release_c_ws_fn: Any = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance Helmholtz-coupled B-C grid (`"bc"`) 3D baroclinic momentum with ZERO TRiSK."""
     _ = a_div
+    use_gpu = _can_use_ogcm_vert_gpu(u_edge_cur)
     bcs = _prepare_bgrid_static_cache(
-        mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_w_over_h_e, c_drag_bot
+        mesh, ogcm, cache, wet_ef, wet_int_ef, h_e_safe, tau_w_over_h_e, c_drag_bot,
+        compact_gpu_bc=bool(use_gpu and rk3_update_c_lamb_fn is not None),
     )
     vc = bcs["vc"]
     if ogcm.u_vert_xyz is None:
         ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, u_edge_cur, wet_ef)
-    if _can_use_ogcm_vert_gpu(ogcm.u_vert_xyz):
+    if use_gpu:
         u_v0 = project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef)
     else:
         u_v0 = _clamp_vert_speed(project_vert_tangent_xyz(mesh, ogcm.u_vert_xyz, wet_ef))
@@ -800,7 +833,6 @@ def step_ogcm_bc_baroclinic_momentum(
     visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd)
 
     _, p_bern_c = f_fixed_c_fn()
-    use_gpu = _can_use_ogcm_vert_gpu(u_v0)
     if use_gpu:
         f_fixed_v, _ = dispatch_ogcm_bgrid_f_fixed_metal(
             mesh,
@@ -822,12 +854,14 @@ def step_ogcm_bc_baroclinic_momentum(
         f_fixed_v, _ = _compute_bgrid_fixed_forcing_pytorch(
             mesh, u_v0, p_bern_c, visc_v, tau_n_e, ogcm.w_vel, wet_ef, bcs, dt
         )
+    visc_v = p_bern_c = None  # type: ignore[assignment]
 
     u_cs = u_c0
     u_vs = u_v0
-    n_wet = bcs["n_wet"]
-    is_int = (n_wet > 2.5).unsqueeze(0)
-    is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
+    if not use_gpu:
+        n_wet = bcs["n_wet"]
+        is_int = (n_wet > 2.5).unsqueeze(0)
+        is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
     for stage_i, rk_dt in enumerate((dt / 3.0, 0.5 * dt, dt)):
         if use_gpu:
             u_vs_next, lamb_v = dispatch_ogcm_bgrid_rk3_stage_metal(
@@ -853,6 +887,7 @@ def step_ogcm_bc_baroclinic_momentum(
                     * (2.0 * bcs["alpha_cor_e"])
                 )
                 u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
+            lamb_v = None  # type: ignore[assignment]
         else:
             eov = mesh.edges_on_vert
             v0 = mesh.verts_on_edge[:, 0]
@@ -887,6 +922,9 @@ def step_ogcm_bc_baroclinic_momentum(
 
         u_cs = u_cs_next
         u_vs = u_vs_next
+    f_fixed_v = u_v0 = u_c0 = u_cs_next = u_vs_next = None  # type: ignore[assignment]
+    if release_c_ws_fn is not None:
+        release_c_ws_fn()
 
     nzo = int(u_cs.shape[0])
     if 1 <= nzo <= 64 and use_gpu:
@@ -910,12 +948,15 @@ def step_ogcm_bc_baroclinic_momentum(
         d_m = torch.cat([-c_mom / h_e_safe[:-1], z_row], dim=0)
         b_m = 1.0 - a_m - d_m
         u_c_vdiff = solve_tridiagonal_batched(a_m, b_m, d_m, u_cs)
+    u_cs = None  # type: ignore[assignment]
 
     u_v_vdiff = _solve_bgrid_vert_vdiff(mesh, u_vs, av_diag, wet_ef, bcs, dt)
+    u_vs = None  # type: ignore[assignment]
 
     u_c_coupled, u_v_coupled = couple_ogcm_bc_helmholtz(
-        mesh, u_c_vdiff * wet_ef, u_v_vdiff, wet_cf, wet_ef, bcs
+        mesh, u_c_vdiff.mul_(wet_ef), u_v_vdiff, wet_cf, wet_ef, bcs
     )
+    u_c_vdiff = u_v_vdiff = None  # type: ignore[assignment]
     return u_c_coupled, u_v_coupled
 
 

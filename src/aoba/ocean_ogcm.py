@@ -2508,6 +2508,7 @@ def _step_ogcm_voronoi_impl(
         is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
         if use_gpu_ogcm:
             wet_vf = _get_wet_vf(cache, wet_ef, mesh.edges_on_vert, dtype)
+            pin_bc_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
             ws_bc = _get_ogcm_mom_ws(dev, dtype, nzo, nc, ne, int(mesh.n_verts), need_c_trisk=False)
 
             def _f_fixed_c_gpu() -> tuple[torch.Tensor, torch.Tensor]:
@@ -2531,6 +2532,10 @@ def _step_ogcm_voronoi_impl(
                     u_cur=u, w_vel=ogcm.w_vel, dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
                     tau_w_over_h_e=tau_w_over_h_e,
                 )
+                if not pin_bc_ws:
+                    ws_bc.pop("div_u", None)
+                    ws_bc.pop("div", None)
+                    ws_bc.pop("zeta", None)
                 return ff, p_b
 
             u_seq_bc = (ws_bc["u_a"], ws_bc["u_b"], ws_bc["u_a"])
@@ -2550,14 +2555,20 @@ def _step_ogcm_voronoi_impl(
                     rk_dt=rk_dt, r_rayleigh=R_RAYLEIGH_OCN, out=u_seq_bc[stage_i],
                 )
 
+            def _release_c_ws_gpu() -> None:
+                if not pin_bc_ws and isinstance(ws_bc, dict):
+                    for k_ws in ("f_fixed", "lap2", "lap4", "u_a", "u_b"):
+                        ws_bc.pop(k_ws, None)
+
             u_star_raw, u_vert_star = step_ogcm_bc_baroclinic_momentum(
                 mesh, ogcm, cache, u, p_baroc, p_bt0, tau_n_e, av_diag,
                 h_e_safe, wet_cf, wet_ef, wet_int_ef, tau_w_over_h_e,
                 dc2, a_h_nd, nu_4_nd, a_div, C_DRAG_BOT, R_RAYLEIGH_OCN, dt,
                 _f_fixed_c_gpu, _rk3_upd_c_gpu,
                 rk3_update_c_lamb_fn=_rk3_upd_c_lamb_gpu,
+                release_c_ws_fn=_release_c_ws_gpu,
             )
-            ws_bc = u_seq_bc = _f_fixed_c_gpu = _rk3_upd_c_gpu = _rk3_upd_c_lamb_gpu = None  # type: ignore[assignment]
+            ws_bc = u_seq_bc = _f_fixed_c_gpu = _rk3_upd_c_gpu = _rk3_upd_c_lamb_gpu = _release_c_ws_gpu = None  # type: ignore[assignment]
         else:
             ff_holder: list[torch.Tensor] = []
 
