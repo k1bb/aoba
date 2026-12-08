@@ -896,7 +896,7 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_eq + 0.50 * (1.0 - om_eq)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    q_crit = om_eq * 5.0e-4 + (1.0 - om_eq) * 1.8e-4
+    q_crit = om_eq * 6.0e-4 + (1.0 - om_eq) * 1.8e-4
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     lam_auto = om_eq * 1.2 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_eq) * 0.45 * (-torch.expm1(-(r_c * r_c)))
     alpha_amp = om_eq * 1.8 + (1.0 - om_eq) * 0.8
