@@ -307,3 +307,25 @@ def test_compact_gpu_bc_static_cache_matches_full_and_upgrades(tmp_path: Path, m
     assert torch.equal(bcs_upgraded["n_wet"], bcs_full["n_wet"])
 
 
+def test_lazy_ogcm_bc_workspace_allocates_only_used_keys() -> None:
+    """Verify `_LazyOGCMBCWorkspace` + `_pick_bc_buf` avoids allocating unused buffers and respects `avoid`."""
+    from aoba.kernels_ac_grid import _LazyOGCMBCWorkspace, _pick_bc_buf
+
+    ws = _LazyOGCMBCWorkspace(torch.device("cpu"), nzo=4, nc=8, ne=12, nv=6)
+    assert len(ws) == 0
+
+    b1 = _pick_bc_buf(ws, ("v0", "v1", "v4"))
+    assert b1.shape == (3, 4, 6)
+    assert set(ws.keys()) == {"v0"}
+
+    # Reuses `v0` once caller drops no-longer-aliased tensor, or allocates `v1` while `b1` is in `avoid`.
+    b2 = _pick_bc_buf(ws, ("v0", "v1", "v4"), b1)
+    assert b2.data_ptr() != b1.data_ptr()
+    assert set(ws.keys()) == {"v0", "v1"}
+
+    b3 = _pick_bc_buf(ws, ("v0", "v1", "v4"), b2)
+    assert b3.data_ptr() == b1.data_ptr()
+    assert set(ws.keys()) == {"v0", "v1"}
+
+
+

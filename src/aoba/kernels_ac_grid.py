@@ -2860,7 +2860,51 @@ def _pick_buf(cands: tuple[torch.Tensor, ...], *avoid: torch.Tensor | None) -> t
     return cands[0]
 
 
+class _LazyOGCMBCWorkspace(dict):
+    """On-demand GPU buffer bank for high-resolution OGCM B/BC runs (allocates only used keys)."""
+
+    def __init__(self, dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> None:
+        super().__init__()
+        self._dev = dev
+        self._nzo = nzo
+        self._nc = nc
+        self._ne = ne
+        self._nv = nv
+
+    def __missing__(self, key: str) -> Any:
+        if key in ("v0", "v1", "v2", "v3", "v4", "v5"):
+            val: Any = torch.zeros((3, self._nzo, self._nv), device=self._dev, dtype=torch.float32)
+        elif key in ("e0", "e1", "e2", "e3", "pgf_e", "force_e"):
+            val = torch.zeros((self._nzo, self._ne), device=self._dev, dtype=torch.float32)
+        elif key == "lamb_dummy":
+            val = torch.zeros((1,), device=self._dev, dtype=torch.float32)
+        elif key == "psi_v":
+            val = torch.zeros((self._nzo, self._nv), device=self._dev, dtype=torch.float32)
+        elif key == "d_div_c":
+            val = torch.zeros((self._nzo, self._nc), device=self._dev, dtype=torch.float32)
+        else:
+            raise KeyError(key)
+        self[key] = val
+        return val
+
+
+def _pick_bc_buf(ws: dict[str, Any], keys: tuple[str, ...], *avoid: torch.Tensor | None) -> torch.Tensor:
+    """Select an unaliased buffer from `ws`, reusing allocated lazy keys before creating a new one."""
+    if not isinstance(ws, _LazyOGCMBCWorkspace):
+        return _pick_buf(tuple(ws[k] for k in keys), *avoid)
+    avoid_ptrs = {int(t.data_ptr()) for t in avoid if t is not None}
+    for k in keys:
+        if k in ws and int(ws[k].data_ptr()) not in avoid_ptrs:
+            return ws[k]
+    for k in keys:
+        if k not in ws:
+            return ws[k]
+    return ws[keys[0]]
+
+
 def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> dict[str, Any]:
+    if not should_pin_gpu_workspace(dev, nzo * nc):
+        return _LazyOGCMBCWorkspace(dev, nzo, nc, ne, nv)
     key = (dev.type, resolve_device_index(dev), nzo, nc, ne, nv)
     ws = _OGCM_BC_WS_CACHE.get(key)
     if ws is None:
@@ -2881,8 +2925,7 @@ def _get_ogcm_bc_ws(dev: torch.device, nzo: int, nc: int, ne: int, nv: int) -> d
             "psi_v": torch.zeros((nzo, nv), device=dev, dtype=torch.float32),
             "d_div_c": torch.zeros((nzo, nc), device=dev, dtype=torch.float32),
         }
-        if should_pin_gpu_workspace(dev, nzo * nc):
-            _OGCM_BC_WS_CACHE[key] = ws
+        _OGCM_BC_WS_CACHE[key] = ws
     return ws
 
 
@@ -2943,7 +2986,7 @@ def run_ogcm_reconstruct_vert_metal(
     if has_base:
         assert u_base is not None
         base_c = u_base.contiguous()
-        out = _pick_buf((ws["v4"], ws["v2"], ws["v1"]), base_c)
+        out = _pick_bc_buf(ws, ("v4", "v2", "v1"), base_c)
     else:
         base_c = ws["lamb_dummy"]
         if ws.get("_rec_flip", False):
@@ -2991,8 +3034,8 @@ def run_ogcm_bgrid_biharm_metal(
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
     u_v_in = u_vert_xyz.contiguous()
-    lap2 = _pick_buf((ws["v1"], ws["v4"]), u_v_in)
-    visc = _pick_buf((ws["v2"], ws["v4"], ws["v1"]), u_v_in, lap2)
+    lap2 = _pick_bc_buf(ws, ("v1", "v4"), u_v_in)
+    visc = _pick_bc_buf(ws, ("v2", "v4", "v1"), u_v_in, lap2)
     n_wet_v = vw["n_wet_v"]
     if n_wet_v == 0:
         return visc
@@ -3031,7 +3074,7 @@ def run_ogcm_project_vert_tangent_metal(
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_xyz.device, nzo, nc, ne, nv)
     u_in = u_vert_xyz.contiguous()
-    out = _pick_buf((ws["v0"], ws["v1"], ws["v4"]), u_in)
+    out = _pick_bc_buf(ws, ("v0", "v1", "v4"), u_in)
     n_wet_v = vw["n_wet_v"]
     if n_wet_v > 0:
         from aoba.autotune import launch_1d_tuned
@@ -3079,7 +3122,7 @@ def run_ogcm_bgrid_f_fixed_metal(
     ws = _get_ogcm_bc_ws(u_vert_0.device, nzo, nc, ne, nv)
     u0_c = u_vert_0.contiguous()
     visc_c = visc_v.contiguous()
-    f_fixed_v = _pick_buf((ws["v3"], ws["v4"]), u0_c, visc_c)
+    f_fixed_v = _pick_bc_buf(ws, ("v3", "v4"), u0_c, visc_c)
     wet_e_c = wet_ef.contiguous()
     inv_rho = float(1.0 / C.RHO_SEAWATER)
     n_wet_v = vw["n_wet_v"]
@@ -3173,7 +3216,7 @@ def run_ogcm_bc_sync_post_barotropic_metal(
     ws = _get_ogcm_bc_ws(u_vert_star.device, nzo, nc, ne, nv)
     uv_c = u_vert_star.contiguous()
     # Keep persistent output in `v5` (never overwritten by transient RK3/Helmholtz scratch `v0..v4`)
-    u_v_out = _pick_buf((ws["v5"], ws["v4"]), uv_c)
+    u_v_out = _pick_bc_buf(ws, ("v5", "v4"), uv_c)
     n_wet_v = vw["n_wet_v"]
     if n_wet_v > 0:
         from aoba.autotune import launch_1d_tuned
@@ -3215,8 +3258,8 @@ def run_ogcm_bgrid_rk3_stage_metal(
     u0_c = u_vert_0.contiguous()
     u_s_c = u_vert_s.contiguous()
     f_c = f_fixed_v.contiguous()
-    u_out = _pick_buf((ws["v1"], ws["v2"], ws["v4"]), u0_c, u_s_c, f_c)
-    lamb_buf = _pick_buf((ws["v4"], ws["v2"], ws["v1"]), u0_c, u_s_c, f_c, u_out) if need_lamb else ws["lamb_dummy"]
+    u_out = _pick_bc_buf(ws, ("v1", "v2", "v4"), u0_c, u_s_c, f_c)
+    lamb_buf = _pick_bc_buf(ws, ("v4", "v2", "v1"), u0_c, u_s_c, f_c, u_out) if need_lamb else ws["lamb_dummy"]
     if need_lamb:
         assert w_e_skew is not None and inv_skew_v is not None
     w_skew_buf = w_e_skew.contiguous() if w_e_skew is not None else ws["lamb_dummy"]
@@ -3264,7 +3307,7 @@ def run_ogcm_bgrid_mom_vdiff_metal(
     nc = int(mc["n_cells"])
     ws = _get_ogcm_bc_ws(u_vert_star.device, nzo, nc, ne, nv)
     uv_in = u_vert_star.contiguous()
-    u_out = _pick_buf((ws["v0"], ws["v2"], ws["v4"]), uv_in)
+    u_out = _pick_bc_buf(ws, ("v0", "v2", "v4"), uv_in)
     t256, gs = _launch_1d_256(nv)
     lib.ogcm_bgrid_mom_vdiff_vert(
         uv_in, av_diag.contiguous(), h_v_safe.contiguous(), dz_int_v.contiguous(),
@@ -3321,8 +3364,8 @@ def run_ogcm_bc_helmholtz_metal(
         [nzo, nc, ne, 0], threads=tc256, group_size=gs,
     )
 
-    u_c_out = _pick_buf((ws["e0"], ws["e1"], ws["e2"], ws["e3"]), uc_c, ub_c)
-    du_b_div_e = _pick_buf((ws["e2"], ws["e3"], ws["e1"], ws["e0"]), uc_c, ub_c, u_c_out)
+    u_c_out = _pick_bc_buf(ws, ("e0", "e1", "e2", "e3"), uc_c, ub_c)
+    du_b_div_e = _pick_bc_buf(ws, ("e2", "e3", "e1", "e0"), uc_c, ub_c, u_c_out)
     if n_wet_e > 0:
         lib.ogcm_bc_helmholtz_edge(
             vw["wet_e_idx"],
@@ -3332,17 +3375,28 @@ def run_ogcm_bc_helmholtz_metal(
             [nzo, nv, ne, nc], [n_wet_e, 0, 0, 0], [float(gamma_rot), float(gamma_div), 0.0, 0.0],
             threads=te256, group_size=gs,
         )
+    if isinstance(ws, _LazyOGCMBCWorkspace):
+        ws.pop("psi_v", None)
+        ws.pop("d_div_c", None)
 
     uv_c = u_v_star.contiguous()
-    u_cand_v = _pick_buf((ws["v1"], ws["v2"], ws["v4"]), uv_c)
-    u_cand_e = _pick_buf((ws["e3"], ws["e2"], ws["e1"], ws["e0"]), u_c_out, du_b_div_e)
-    u_v_out = _pick_buf((ws["v3"], ws["v4"], ws["v2"]), uv_c, u_cand_v)
+    u_cand_v = _pick_bc_buf(ws, ("v1", "v2", "v4"), uv_c)
     if n_wet_v > 0:
         lib.ogcm_reconstruct_vert_xyz(
             vw["wet_v_idx"],
             du_b_div_e, wet_e_c, vw["vert_kind"], uv_c, ext["eov"], ext["vert_recon"], ext["n_tan_ve"],
             u_cand_v, [nzo, nv, ne, 1 | (n_wet_v << 1)], threads=tv256, group_size=gs,
         )
+    if isinstance(ws, _LazyOGCMBCWorkspace):
+        for ek in ("e0", "e1", "e2", "e3"):
+            if ek in ws and ws[ek] is du_b_div_e:
+                ws.pop(ek)
+                break
+        du_b_div_e = None  # type: ignore[assignment]
+        u_cand_e = _pick_bc_buf(ws, ("e3", "e2", "e1", "e0"), u_c_out)
+    else:
+        u_cand_e = _pick_bc_buf(ws, ("e3", "e2", "e1", "e0"), u_c_out, du_b_div_e)
+    u_v_out = _pick_bc_buf(ws, ("v3", "v4", "v2"), uv_c, u_cand_v)
     if n_wet_e > 0:
         lib.ogcm_project_vert_edge(
             vw["wet_e_idx"],
