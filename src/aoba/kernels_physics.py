@@ -7155,14 +7155,14 @@ kernel void crm_distill_closure_col(
                               qs_eq, om_eq, le_eq, gam_eq);
 
             float rh_tr = qn_tr / max(qs0, 1.0e-7f);
-            float rh_c0 = (k == 0u) ? 0.88f : 0.85f;
+            float rh_c0 = (k == 0u) ? 0.85f : 0.78f;
             float rh_lin = clamp((rh_tr - rh_c0) / (1.0f - rh_c0), 0.0f, 1.0f);
             float rh_gate = rh_lin * rh_lin;
             float f_cond_log = RP_LOAD(3u, k);
             float q_sub_max = min(max(qn_tr - q_eq, 0.0f), (0.12f * qs_eq) / gam_eq);
             float q_sub_env = s_conv * rh_gate * aoba_sigmoid(f_cond_log - 2.0f) * q_sub_max;
 
-            float tau_mix = om_eq * 600.0f + (1.0f - om_eq) * 1600.0f;
+            float tau_mix = om_eq * 1200.0f + (1.0f - om_eq) * 1600.0f;
             float decay_pre = exp(-(dt / tau_mix) * clamp(1.0f - rh_tr, 0.0f, 1.0f));
             float q_cld_avail = min(max(qn_tr - q_eq, 0.0f), decay_pre * (qc0 + qi0) + q_cld_pl_k);
             float rh_surv_0 = om_eq * 0.45f + (1.0f - om_eq) * 0.15f;
@@ -7178,7 +7178,7 @@ kernel void crm_distill_closure_col(
             float f_cld_min = 0.20f * om_eq + 0.50f * (1.0f - om_eq);
             float f_cld_eff = clamp(max(max(f_cld_nn_raw, q_cond_tot * 1.0e3f), f_cld_min), 0.0f, 1.0f);
             float q_in = q_cond_tot / f_cld_eff;
-            float q_crit = om_eq * 6.0e-4f + (1.0f - om_eq) * 1.8e-4f;
+            float q_crit = om_eq * 7.2e-4f + (1.0f - om_eq) * 1.8e-4f;
             float r_c = clamp(q_in / q_crit, 0.0f, 5.0f);
             float lam_auto_liq = 1.2f * _aoba_neg_expm1_neg(r_c * r_c * r_c);
             float lam_auto_ice = 0.45f * _aoba_neg_expm1_neg(r_c * r_c);
@@ -7216,7 +7216,7 @@ kernel void crm_distill_closure_col(
 
             float f_cld_rad_raw = s_conv * aoba_sigmoid(RP_LOAD(7u, k) - 1.5f);
             float f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + 1.0e-5f));
-            float f_cld_fl = (q_cld > 1.0e-6f) ? clamp(q_cld * 5.0e2f, 0.0f, 1.0f) : 0.0f;
+            float f_cld_fl = (q_cld > 1.0e-6f) ? clamp(q_cld * 9.0e2f, 0.0f, 1.0f) : 0.0f;
             out_prof[8u * plane + idx] = max(f_cld_nn, f_cld_fl);
         } else {
             if (k < 64u) {

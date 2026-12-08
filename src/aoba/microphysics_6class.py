@@ -48,10 +48,10 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (~7930) -> 4 km CRM (~11060).
-KK00_6C_SCALE_EXP: float = 0.48
+KK00_6C_SCALE_EXP: float = 0.36
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
-# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.16x at 2 km CRM -> ~2.83x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 0.75
+# enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.00x at 2 km CRM -> ~2.58x at 4 km CRM.
+KK00_6C_ACCR_COEF: float = 0.65
 KK00_6C_ACCR_EXP: float = 0.65
 
 
