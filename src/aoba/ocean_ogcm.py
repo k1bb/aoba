@@ -2673,7 +2673,7 @@ def _step_ogcm_voronoi_impl(
     h_max = cache["h_max"]
     c_bt = math.sqrt(C.GRAVITY * max(h_max, 50.0))
     dt_bt_cfl = 0.35 * dc_min / max(c_bt, 10.0)
-    n_bt = max(1, min(int(math.ceil(dt / max(dt_bt_cfl, 1.0))), 192))
+    n_bt = max(1, min(int(math.ceil(dt / max(dt_bt_cfl, 1.0))), 512))
     dt_bt = dt / float(n_bt)
 
     u_prev_baro = (u * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f

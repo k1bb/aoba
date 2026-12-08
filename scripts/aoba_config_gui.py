@@ -3594,6 +3594,7 @@ const PARAM_DOCS = {
   ogcm_forcing_path: { ja: "OGCM 単体モード (ogcm_only) 時の大気境界ファイル / AOBA Zarr 出力パス (空欄=解析的季節気候値)", en: "Atmospheric surface forcing source (AOBA run dir/monthly.zarr or NPZ; blank=analytic) for ogcm_only" },
   ogcm_sss_restore_days: { ja: "OGCM 単体モード (ogcm_only) 時の海面塩分 (SSS) 緩和時定数 [days] (<=0 で無効)", en: "Surface salinity restoring timescale [days] in ogcm_only mode (<=0 disables restoring)" },
   ocean_grid_mode: { ja: "3D海洋OGCMの水平速度グリッド配置 (c: Voronoi C-grid TRiSK [既定] / b: 双対頂点 B-grid / bc: Helmholtz結合 B-C グリッド)", en: "3D OGCM horizontal velocity grid (c: Voronoi C-grid TRiSK [default] / b: dual-vertex B-grid / bc: Helmholtz-coupled B-C grid)" },
+  ocean_device: { ja: "3D OGCM の実行GPU配置 (same: 大気と同一 / auto: 2GPU時に自動オフロード / cuda:1 / cuda:0 / cpu)", en: "3D OGCM execution device (same: share atmosphere GPU / auto: offload on multi-GPU / cuda:1 / cuda:0 / cpu)" },
   ocean_nz: { ja: "3D OGCM の鉛直層数 (ocean_mode='ogcm_3d' 時; 既定18層 0〜6000 m)", en: "Number of 3D OGCM vertical z-levels (default 18 covering 0-6000 m)" },
   ocean_stride: { ja: "3D OGCM 更新間隔 [大気ステップ数] (dt_ocn = dt_host × ocean_stride)", en: "Conservative asynchronous 3D OGCM coupling interval [host steps] (dt_ocn = dt_host * ocean_stride)" },
   ocean_bgc_stride: { ja: "3D 海洋 BGC 更新間隔 [OGCMステップ数] (dt_bgc = dt_ocn × ocean_bgc_stride)", en: "Exact z*-conservative marine BGC sub-stepping stride [OGCM steps] (dt_bgc = dt_ocn * ocean_bgc_stride)" },
@@ -4092,6 +4093,14 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="c" ${cur==="c"?"selected":""}>${ja?"c — Voronoi C-grid (TRiSK 標準)":"c — Voronoi C-grid (TRiSK standard)"}</option>
       <option value="b" ${cur==="b"?"selected":""}>${ja?"b — 双対頂点 3D 接デカルト B-grid (+ Rhie-Chow)":"b — Dual-Vertex 3D B-grid (+ Rhie-Chow)"}</option>
       <option value="bc" ${cur==="bc"?"selected":""}>${ja?"bc — Helmholtz結合 B–C グリッド (TRiSKフリー)":"bc — Helmholtz-coupled B–C grid (zero TRiSK)"}</option>
+    </select>`;
+  } else if (key === "ocean_device") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="same" ${cur==="same"?"selected":""}>${ja?"same — 大気と同一デバイス (1GPU 標準)":"same — Share atmosphere device (1-GPU default)"}</option>
+      <option value="auto" ${cur==="auto"?"selected":""}>${ja?"auto — 2GPU以上検出時に第2GPUへ自動オフロード":"auto — Auto-offload ocean onto secondary CUDA GPU"}</option>
+      <option value="cuda:1" ${cur==="cuda:1"?"selected":""}>${ja?"cuda:1 — 第2 NVIDIA GPU に海洋を専用配置":"cuda:1 — Dedicate 2nd NVIDIA GPU to Ocean"}</option>
+      <option value="cuda:0" ${cur==="cuda:0"?"selected":""}>cuda:0</option>
+      <option value="cpu" ${cur==="cpu"?"selected":""}>cpu</option>
     </select>`;
   } else if (key === "insolation_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">

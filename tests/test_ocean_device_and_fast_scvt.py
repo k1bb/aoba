@@ -1,0 +1,184 @@
+"""Tests for multi-device 3D OGCM split (`ocean_device`) and vectorized SCVT mesh generation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import time
+
+import pytest
+import torch
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "src"))
+if str(_REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "scripts"))
+
+from aoba.cmip7_diag import CMIP7MonthlyAccumulator
+from aoba.coupled_model import AOBAConfig, init_aoba_model, resolve_ocean_device, step_aoba_model
+from aoba.scvt_mesh import build_scvt_mesh
+from run_aoba import _load_restart_into_model, _save_restart_atomic
+
+
+def test_vectorized_scvt_mesh_invariants_and_speed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify vectorized SCVT C-grid topology invariants and rapid build timing at glevel=5."""
+    monkeypatch.setenv("AOBA_OUTPUT_DIR", str(tmp_path / "out_g5"))
+    t0 = time.perf_counter()
+    mesh = build_scvt_mesh(
+        glevel=5,
+        n_lloyd_iter=4,
+        use_earth2014=False,
+        device=torch.device("cpu"),
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 3.0, f"Expected vectorized g=5 build < 3.0 s, got {elapsed:.2f} s"
+
+    from aoba import constants as C
+
+    sphere_area = 4.0 * 3.141592653589793 * (float(C.EARTH_RADIUS) ** 2)
+    rel_area_err = abs(float(mesh.area_cell.to(torch.float64).sum().item()) - sphere_area) / sphere_area
+    assert rel_area_err < 1.0e-5
+
+    # Verify TRiSK energy-conserving matrix M_{e,e'} = A_e w_{e,e'} = 0.5 * d_e * l_e * w_{e,e'} is skew-symmetric
+    w_tr = mesh.trisk_weights.to(torch.float64)
+    idx_tr = mesh.trisk_edges
+    g_edge = (mesh.dv_edge.to(torch.float64) * mesh.dc_edge.to(torch.float64))
+    m_mat = w_tr * g_edge.unsqueeze(-1)
+    g_mean = float(g_edge.mean().item())
+    e_cnt = torch.arange(mesh.n_edges).unsqueeze(-1).expand_as(idx_tr)
+    valid = (idx_tr >= 0) & (w_tr != 0.0)
+    src_e = e_cnt[valid]
+    dst_e = idx_tr[valid]
+    val = m_mat[valid] / g_mean
+    edge_pair = dict(zip(zip(src_e.tolist(), dst_e.tolist()), val.tolist()))
+    max_asym = max(abs(edge_pair[(s, d)] + edge_pair[(d, s)]) for (s, d) in edge_pair if (d, s) in edge_pair)
+    assert max_asym < 1.0e-5
+
+
+def test_resolve_ocean_device_modes() -> None:
+    """Check resolution of `ocean_device` across modes and ocean configurations."""
+    cfg_same = AOBAConfig(glevel=2, ocean_mode="ogcm_3d", ocean_device="same")
+    assert resolve_ocean_device(cfg_same, torch.device("cpu")) == torch.device("cpu")
+
+    cfg_cpu = AOBAConfig(glevel=2, ocean_mode="ogcm_3d", ocean_device="cpu")
+    assert resolve_ocean_device(cfg_cpu, torch.device("mps")) == torch.device("cpu")
+
+    cfg_ogcm_only = AOBAConfig(glevel=2, ocean_mode="ogcm_only", ocean_device="cpu")
+    assert resolve_ocean_device(cfg_ogcm_only, torch.device("cuda:0")) == torch.device("cuda:0")
+
+    cfg_auto_cpu = AOBAConfig(glevel=2, ocean_mode="ogcm_3d", ocean_device="auto")
+    assert resolve_ocean_device(cfg_auto_cpu, torch.device("cpu")) == torch.device("cpu")
+
+
+@pytest.mark.parametrize(
+    ("atm_dev_str", "ocn_dev_str", "ocn_glevel"),
+    [
+        ("cpu", "cpu", 2),
+        ("cpu", "cpu", 3),
+        pytest.param(
+            "mps",
+            "cpu",
+            3,
+            marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable"),
+        ),
+    ],
+)
+def test_coupled_ocean_device_step_cmip7_and_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    atm_dev_str: str,
+    ocn_dev_str: str,
+    ocn_glevel: int,
+) -> None:
+    """Verify multi-step coupling, CMIP7 sampling, and restart round-trip with `ocean_device`."""
+    monkeypatch.setenv("AOBA_OUTPUT_DIR", str(tmp_path / f"out_{atm_dev_str}_{ocn_glevel}"))
+    cfg = AOBAConfig(
+        glevel=2,
+        nz=12,
+        crm_ny=1,
+        crm_nx=4,
+        crm_sfc_tiles=1,
+        ocean_mode="ogcm_3d",
+        ocean_grid_mode="c",
+        ocean_glevel=ocn_glevel,
+        ocean_nz=8,
+        ocean_stride=2,
+        ocean_device=ocn_dev_str,
+        enable_ocean_bgc=False,
+        enable_seaice_evp_itd=False,
+        enable_wave_coupling=True,
+        enable_current_rel_wind=True,
+        use_earth2014=False,
+        rad_scheme="four_band",
+        o3_mode="latitude_seasonal",
+        rad_stride=1,
+        dt_host=360.0,
+    )
+    model = init_aoba_model(cfg, device=atm_dev_str)
+    atm_dev = model.mesh.area_cell.device
+    expected_ocn_dev = torch.device(ocn_dev_str)
+    assert model.ogcm is not None
+    assert model.ogcm.temp.device.type == expected_ocn_dev.type
+    if expected_ocn_dev != atm_dev:
+        assert model.ocn_mesh is not None and model.ocn_mesh.area_cell.device.type == expected_ocn_dev.type
+        assert model.ocn_sfc is not None and model.ocn_sfc.t_ocean_ml.device.type == expected_ocn_dev.type
+        assert model.ocn_coupler is not None
+
+    acc = CMIP7MonthlyAccumulator()
+    for _ in range(3):
+        step_aoba_model(model)
+        acc.sample(model)
+        assert torch.isfinite(model.atmos.theta_m).all()
+        assert torch.isfinite(model.ogcm.temp).all()
+
+    ds_month = acc.to_xarray(model)
+    assert "tas" in ds_month and "tos" in ds_month and "zostoga" in ds_month
+
+    ckpt_path = tmp_path / "restart_2dev.pt"
+    _save_restart_atomic(model, ckpt_path)
+
+    model2 = init_aoba_model(cfg, device=atm_dev_str)
+    _load_restart_into_model(model2, ckpt_path, atm_dev)
+    assert model2.step_count == 3
+    assert model2.sim_time_sec == pytest.approx(3.0 * cfg.dt_host)
+    assert model2.ogcm is not None
+    assert model2.ogcm.temp.device.type == expected_ocn_dev.type
+    if isinstance(model2.ocn_flux_accum.get("langmuir"), torch.Tensor):
+        assert model2.ocn_flux_accum["langmuir"].device.type == expected_ocn_dev.type
+    step_aoba_model(model2)
+    assert model2.step_count == 4
+    assert torch.isfinite(model2.ogcm.temp).all()
+
+
+def test_coupled_ocean_device_with_bgc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify cross-device coupling works cleanly when 3D Ocean BGC deposition is enabled."""
+    atm_dev = "mps" if torch.backends.mps.is_available() else "cpu"
+    monkeypatch.setenv("AOBA_OUTPUT_DIR", str(tmp_path / "out_bgc"))
+    cfg = AOBAConfig(
+        glevel=2,
+        nz=12,
+        crm_ny=1,
+        crm_nx=4,
+        crm_sfc_tiles=1,
+        ocean_mode="ogcm_3d",
+        ocean_grid_mode="c",
+        ocean_glevel=3,
+        ocean_nz=8,
+        ocean_stride=2,
+        ocean_device="cpu",
+        enable_ocean_bgc=True,
+        enable_seaice_evp_itd=False,
+        use_earth2014=False,
+        rad_scheme="four_band",
+        o3_mode="latitude_seasonal",
+        rad_stride=1,
+        dt_host=360.0,
+    )
+    model = init_aoba_model(cfg, device=atm_dev)
+    assert model.ogcm is not None and model.ogcm.bgc is not None
+    assert model.ogcm.bgc.dic.device.type == "cpu"
+    for _ in range(2):
+        step_aoba_model(model)
+    assert torch.isfinite(model.ogcm.bgc.dic).all()
+    assert torch.isfinite(model.ogcm.temp).all()

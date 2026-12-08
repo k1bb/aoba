@@ -552,22 +552,22 @@ def sample_cmip7_fields(
         rho_ref_denom = float(C.RHO_SEAWATER) + rho_anom_init_val
         if tas.device.type == "mps":
             rho_thermo_anom = compute_seawater_density_anomaly(og.temp, sal_ref, og.z_c.unsqueeze(1))
-            area_raw = ocn_mesh.area_cell.to(device=tas.device, dtype=torch.float32)
+            area_raw = ocn_mesh.area_cell.to(device=og.temp.device, dtype=torch.float32)
             area_mean = torch.clamp(area_raw.mean(), min=1.0)
             ocn_area_norm = (area_raw / area_mean).unsqueeze(0)
-            wet_area_norm = torch.clamp((wet0_f.to(torch.float32) * ocn_area_norm[0]).sum(), min=1.0e-12)
+            wet_area_norm = torch.clamp((wet0_f.to(device=og.temp.device, dtype=torch.float32) * ocn_area_norm[0]).sum(), min=1.0e-12)
             steric_vol_norm = (
                 og.h_c.to(torch.float32)
                 * (rho_anom_init_val - rho_thermo_anom.to(torch.float32))
                 * og.wet_c.to(torch.float32)
                 * ocn_area_norm
             ).sum()
-            fields["zostoga"] = (steric_vol_norm / (rho_ref_denom * wet_area_norm)).to(tas.dtype)
+            fields["zostoga"] = (steric_vol_norm / (rho_ref_denom * wet_area_norm)).to(device=tas.device, dtype=tas.dtype)
         else:
             rho_thermo_anom64 = compute_seawater_density_anomaly(
                 og.temp.to(torch.float64), sal_ref.to(torch.float64), og.z_c.to(torch.float64).unsqueeze(1),
             )
-            ocn_area_2d64 = ocn_mesh.area_cell.to(device=tas.device, dtype=torch.float64).unsqueeze(0)
+            ocn_area_2d64 = ocn_mesh.area_cell.to(device=og.temp.device, dtype=torch.float64).unsqueeze(0)
             wet0_64 = og.wet_c[0].to(torch.float64)
             wet_area_64 = torch.clamp((wet0_64 * ocn_area_2d64[0]).sum(), min=1.0)
             steric_vol64 = (
@@ -576,7 +576,7 @@ def sample_cmip7_fields(
                 * og.wet_c.to(torch.float64)
                 * ocn_area_2d64
             ).sum()
-            fields["zostoga"] = (steric_vol64 / (rho_ref_denom * wet_area_64)).to(tas.dtype)
+            fields["zostoga"] = (steric_vol64 / (rho_ref_denom * wet_area_64)).to(device=tas.device, dtype=tas.dtype)
         del S_REF_PSU
         hfds_raw = (rsds - rsus) + (rlds - rlus) - hfss - hfls
         q_calve_c = C.L_F0 * (_s2c(sd.runoff_ice) if sd is not None else torch.zeros_like(tas))

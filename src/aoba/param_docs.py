@@ -270,6 +270,10 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "独立高解像度海洋グリッドの分割レベル [-]。0 で大気と同一格子、>0（例: 6〜7）で細密海洋格子を結合。",
         "en": "Independent fine ocean SCVT glevel [-] (0 = match atmosphere grid; >0 enables fine-ocean coupling).",
     },
+    "ocean_device": {
+        "ja": "3D OGCM・EVP-ITD海氷・波浪の実行デバイス選択（'same': 大気と同一デバイス / 'auto': 2基以上のCUDA GPU検出時に自動オフロード / 'cuda:1' / 'cuda:0' / 'cpu'）。AG8+OG8/OG9 の 2GPU 並列分割に使用する。",
+        "en": "Execution device placement for the 3D OGCM, EVP-ITD sea ice, and ocean waves ('same': share atmosphere device, 'auto': offload to secondary CUDA GPU when available, 'cuda:1', 'cuda:0', or 'cpu'). Enables asynchronous 2-GPU atmosphere–ocean split.",
+    },
     "ocean_nz": {
         "ja": "3D OGCM の鉛直層数 [-]（既定 64 層、表層 2 m〜深海 6000 m）。",
         "en": "Number of vertical depth layers [-] in the 3D OGCM (default 64 layers spanning 2 m top to 6000 m abyss).",

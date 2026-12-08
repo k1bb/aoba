@@ -314,6 +314,7 @@ def compute_optimal_chunks(
     ocean_nz: int = 0,
     ocean_mode: str = "ekman_sw",
     crm_sfc_tiles: int = 8,
+    ocean_on_same_device: bool = True,
 ) -> dict[str, Any]:
     """Compute fastest memory-safe `crm_col_chunk` and `rad_col_chunk` scaled to resident state and device VRAM."""
     if hw is None:
@@ -327,7 +328,7 @@ def compute_optimal_chunks(
 
     # Estimate permanent device-resident model state + caches [bytes] across resolved grids
     resident_bytes = float((150 * nz_safe + 140 * nz_safe * tiles_eff) * n_cells)
-    if str(ocean_mode).strip().lower() in ("ogcm_3d", "ogcm_only"):
+    if ocean_on_same_device and str(ocean_mode).strip().lower() in ("ogcm_3d", "ogcm_only"):
         g_ocn = int(ocean_glevel) if int(ocean_glevel) > 0 else int(glevel)
         nz_ocn = int(ocean_nz) if int(ocean_nz) > 0 else 18
         n_ocn = 10 * (4 ** max(g_ocn, 0)) + 2
@@ -399,11 +400,29 @@ def resolve_runtime_chunks(
     cfg: Any,
     device: torch.device | str | None = None,
     hw: HardwareProfile | None = None,
+    ocean_on_same_device: bool | None = None,
 ) -> dict[str, Any]:
     """Auto-fill (`<= 0`) and safely clamp `cfg.crm_col_chunk` and `cfg.rad_col_chunk` for `device`."""
     dev = torch.device(device) if device is not None else None
     if hw is None:
         hw = detect_hardware_profile(dev)
+    if ocean_on_same_device is None:
+        od_spec = str(getattr(cfg, "ocean_device", "same") or "same").strip().lower()
+        om_spec = str(getattr(cfg, "ocean_mode", "ekman_sw") or "ekman_sw").strip().lower()
+        if om_spec != "ogcm_3d" or od_spec in ("", "same"):
+            ocean_on_same_device = True
+        elif od_spec == "auto":
+            ocean_on_same_device = not (
+                dev is not None and dev.type == "cuda" and torch.cuda.is_available() and torch.cuda.device_count() >= 2
+            )
+        elif od_spec == "cpu":
+            ocean_on_same_device = (dev is not None and dev.type == "cpu")
+        elif od_spec.startswith("cuda"):
+            o_idx = int(od_spec.split(":")[1]) if ":" in od_spec else 0
+            a_idx = resolve_device_index(dev) if (dev is not None and dev.type == "cuda") else -1
+            ocean_on_same_device = (dev is not None and dev.type == "cuda" and o_idx == a_idx)
+        else:
+            ocean_on_same_device = True
     if dev is not None and dev.type == "cpu" and hw.backend != "cpu":
         hw_eff = HardwareProfile(
             chip_name=hw.chip_name,
@@ -427,6 +446,7 @@ def resolve_runtime_chunks(
         ocean_nz=int(getattr(cfg, "ocean_nz", 0)),
         ocean_mode=str(getattr(cfg, "ocean_mode", "ekman_sw")),
         crm_sfc_tiles=int(getattr(cfg, "crm_sfc_tiles", 8)),
+        ocean_on_same_device=bool(ocean_on_same_device),
     )
     if int(cfg.crm_col_chunk) <= 0:
         cfg.crm_col_chunk = int(opt["crm_col_chunk"])

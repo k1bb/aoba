@@ -146,31 +146,35 @@ def _icosahedron_generators(glevel: int) -> np.ndarray:
         dtype=np.int64,
     )
 
-    v_list = verts.tolist()
     for _ in range(glevel):
-        edge_mid: dict[tuple[int, int], int] = {}
-        new_faces = []
-        for i0, i1, i2 in faces:
-            def _mid(a: int, b: int) -> int:
-                key = (min(a, b), max(a, b))
-                if key not in edge_mid:
-                    m = 0.5 * (np.array(v_list[a]) + np.array(v_list[b]))
-                    m /= np.linalg.norm(m)
-                    edge_mid[key] = len(v_list)
-                    v_list.append(m.tolist())
-                return edge_mid[key]
+        n_v_prev = verts.shape[0]
+        e_pairs = np.sort(
+            np.stack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=1).reshape(-1, 2),
+            axis=1,
+        )
+        uniq_edges, inv = np.unique(e_pairs, axis=0, return_inverse=True)
+        inv = inv.reshape(-1, 3)
 
-            m01 = _mid(i0, i1)
-            m12 = _mid(i1, i2)
-            m20 = _mid(i2, i0)
-            new_faces.extend(
-                [[i0, m01, m20], [i1, m12, m01], [i2, m20, m12], [m01, m12, m20]]
-            )
-        faces = np.array(new_faces, dtype=np.int64)
+        mids = verts[uniq_edges[:, 0]] + verts[uniq_edges[:, 1]]
+        mids /= np.maximum(np.linalg.norm(mids, axis=1, keepdims=True), 1.0e-15)
+        verts = np.vstack([verts, mids])
 
-    pts = np.array(v_list, dtype=np.float64)
-    pts /= np.linalg.norm(pts, axis=1, keepdims=True)
-    return pts
+        i0, i1, i2 = faces[:, 0], faces[:, 1], faces[:, 2]
+        m01 = n_v_prev + inv[:, 0]
+        m12 = n_v_prev + inv[:, 1]
+        m20 = n_v_prev + inv[:, 2]
+        faces = np.concatenate(
+            [
+                np.column_stack([i0, m01, m20]),
+                np.column_stack([i1, m12, m01]),
+                np.column_stack([i2, m20, m12]),
+                np.column_stack([m01, m12, m20]),
+            ],
+            axis=0,
+        )
+
+    verts /= np.maximum(np.linalg.norm(verts, axis=1, keepdims=True), 1.0e-15)
+    return verts
 
 
 def _spherical_triangle_area_unit(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
@@ -259,190 +263,188 @@ def _build_voronoi_cgrid_topology(
     )
     area_vert = area_vert_unit * (radius * radius)
 
-    # Map each Delaunay edge (min(c0, c1), max(c0, c1)) -> two incident vertices (v_left, v_right)
-    edge_to_verts: dict[tuple[int, int], list[int]] = {}
-    for v_idx, (c0, c1, c2) in enumerate(tris):
-        for a, b in ((c0, c1), (c1, c2), (c2, c0)):
-            key = (min(int(a), int(b)), max(int(a), int(b)))
-            edge_to_verts.setdefault(key, []).append(int(v_idx))
+    # Vectorized Delaunay edge -> two incident dual vertices (v_left, v_right)
+    raw_a = tris[:, [0, 1, 2]].ravel()
+    raw_b = tris[:, [1, 2, 0]].ravel()
+    raw_v = np.repeat(np.arange(n_verts, dtype=np.int64), 3)
+    c_lo = np.minimum(raw_a, raw_b)
+    c_hi = np.maximum(raw_a, raw_b)
+    ord_e = np.lexsort((raw_v, c_hi, c_lo))
 
-    edge_keys = sorted(edge_to_verts.keys())
-    n_edges = len(edge_keys)
-    cells_on_edge = np.zeros((n_edges, 2), dtype=np.int64)
-    verts_on_edge = np.zeros((n_edges, 2), dtype=np.int64)
-    xyz_edge = np.zeros((n_edges, 3), dtype=np.float64)
-    dc_edge = np.zeros(n_edges, dtype=np.float64)
-    dv_edge = np.zeros(n_edges, dtype=np.float64)
-    east_normal = np.zeros(n_edges, dtype=np.float64)
-    north_normal = np.zeros(n_edges, dtype=np.float64)
+    n_edges = (3 * n_verts) // 2
+    c0 = c_lo[ord_e].reshape(n_edges, 2)[:, 0].copy()
+    c1 = c_hi[ord_e].reshape(n_edges, 2)[:, 0].copy()
+    v_pair = raw_v[ord_e].reshape(n_edges, 2)
+    v0 = v_pair[:, 0].copy()
+    v1 = v_pair[:, 1].copy()
 
-    cell_edges_list: list[list[tuple[float, int, float]]] = [[] for _ in range(n_cells)]
-    vert_edges_list: list[list[tuple[int, float]]] = [[] for _ in range(n_verts)]
+    # Edge midpoint on Voronoi segment
+    re = xyz_vert[v0] + xyz_vert[v1]
+    re /= np.maximum(np.linalg.norm(re, axis=1, keepdims=True), 1.0e-15)
+    xyz_edge = re
 
-    for e_idx, (c0, c1) in enumerate(edge_keys):
-        v_pair = edge_to_verts[(c0, c1)]
-        v0, v1 = v_pair[0], v_pair[1]
+    # Unit normal n_e tangent to sphere at re pointing from c0 -> c1
+    r0 = xyz_cell[c0]
+    r1 = xyz_cell[c1]
+    n_raw = r1 - r0
+    n_raw = n_raw - np.einsum("ij,ij->i", n_raw, re)[:, None] * re
+    n_e = n_raw / np.maximum(np.linalg.norm(n_raw, axis=1, keepdims=True), 1.0e-15)
 
-        r0 = xyz_cell[c0]
-        r1 = xyz_cell[c1]
-        # Edge midpoint on Voronoi segment
-        re = xyz_vert[v0] + xyz_vert[v1]
-        re /= max(np.linalg.norm(re), 1.0e-15)
-        xyz_edge[e_idx] = re
+    # Right-handed tangential unit vector t_e = r_e x n_e (so n_e x t_e = +r_e outward)
+    t_e = np.cross(re, n_e)
+    swap = np.einsum("ij,ij->i", xyz_vert[v1] - xyz_vert[v0], t_e) < 0.0
+    v0_sw = v0[swap]
+    v0[swap] = v1[swap]
+    v1[swap] = v0_sw
 
-        # Unit normal n_e tangent to sphere at re pointing from c0 -> c1
-        n_raw = r1 - r0
-        n_raw = n_raw - np.dot(n_raw, re) * re
-        n_e = n_raw / max(np.linalg.norm(n_raw), 1.0e-15)
+    cells_on_edge = np.column_stack([c0, c1])
+    verts_on_edge = np.column_stack([v0, v1])
 
-        # Right-handed tangential unit vector t_e = r_e x n_e (so n_e x t_e = +r_e outward!)
-        t_e = np.cross(re, n_e)
-        if np.dot(xyz_vert[v1] - xyz_vert[v0], t_e) < 0.0:
-            v0, v1 = v1, v0
+    # Great-circle lengths dc_edge and dv_edge [m]
+    dc_edge = radius * np.arccos(np.clip(np.einsum("ij,ij->i", r0, r1), -1.0, 1.0))
+    dv_edge = radius * np.arccos(np.clip(np.einsum("ij,ij->i", xyz_vert[v0], xyz_vert[v1]), -1.0, 1.0))
 
-        cells_on_edge[e_idx] = [c0, c1]
-        verts_on_edge[e_idx] = [v0, v1]
+    # Local eastward & northward unit vectors at edge midpoint
+    lon_e = np.arctan2(re[:, 1], re[:, 0])
+    lat_e = np.arcsin(np.clip(re[:, 2], -1.0, 1.0))
+    sin_lon_e = np.sin(lon_e)
+    cos_lon_e = np.cos(lon_e)
+    sin_lat_e = np.sin(lat_e)
+    cos_lat_e = np.cos(lat_e)
+    east_normal = n_e[:, 0] * (-sin_lon_e) + n_e[:, 1] * cos_lon_e
+    north_normal = (
+        n_e[:, 0] * (-sin_lat_e * cos_lon_e)
+        + n_e[:, 1] * (-sin_lat_e * sin_lon_e)
+        + n_e[:, 2] * cos_lat_e
+    )
 
-        # Great-circle lengths dc_edge and dv_edge [m]
-        dc_edge[e_idx] = radius * math.acos(max(-1.0, min(1.0, float(np.dot(r0, r1)))))
-        dv_edge[e_idx] = radius * math.acos(max(-1.0, min(1.0, float(np.dot(xyz_vert[v0], xyz_vert[v1])))))
+    # Vectorized CCW edge ordering around each cell (+1 outward for c0, -1 inward for c1)
+    e_arange = np.arange(n_edges, dtype=np.int64)
+    he_cell = np.concatenate([c0, c1])
+    he_edge = np.concatenate([e_arange, e_arange])
+    he_sgn = np.concatenate([np.ones(n_edges, dtype=np.float64), -np.ones(n_edges, dtype=np.float64)])
+    he_side = np.concatenate([np.zeros(n_edges, dtype=np.int64), np.ones(n_edges, dtype=np.int64)])
 
-        # Local eastward & northward unit vectors at edge midpoint
-        lon_e = math.atan2(re[1], re[0])
-        lat_e = math.asin(max(-1.0, min(1.0, re[2])))
-        e_east = np.array([-math.sin(lon_e), math.cos(lon_e), 0.0])
-        e_north = np.array([-math.sin(lat_e) * math.cos(lon_e), -math.sin(lat_e) * math.sin(lon_e), math.cos(lat_e)])
-        east_normal[e_idx] = float(np.dot(n_e, e_east))
-        north_normal[e_idx] = float(np.dot(n_e, e_north))
+    lon_c = np.arctan2(xyz_cell[:, 1], xyz_cell[:, 0])
+    lat_c = np.arcsin(np.clip(xyz_cell[:, 2], -1.0, 1.0))
+    sin_lon_c = np.sin(lon_c)
+    cos_lon_c = np.cos(lon_c)
+    sin_lat_c = np.sin(lat_c)
+    cos_lat_c = np.cos(lat_c)
+    ex_c = np.column_stack([-sin_lon_c, cos_lon_c, np.zeros(n_cells, dtype=np.float64)])
+    ey_c = np.column_stack([-sin_lat_c * cos_lon_c, -sin_lat_c * sin_lon_c, cos_lat_c])
 
-        # Record CCW-sorted angle around each incident cell c0 (+1 outward) and c1 (-1 inward)
-        for c_id, sgn in ((c0, 1.0), (c1, -1.0)):
-            rc = xyz_cell[c_id]
-            # Local tangent basis at cell center for CCW ordering around +rc
-            lon_c = math.atan2(rc[1], rc[0])
-            lat_c = math.asin(max(-1.0, min(1.0, rc[2])))
-            ex_c = np.array([-math.sin(lon_c), math.cos(lon_c), 0.0])
-            ey_c = np.array([-math.sin(lat_c) * math.cos(lon_c), -math.sin(lat_c) * math.sin(lon_c), math.cos(lat_c)])
-            diff = re - rc
-            ang = math.atan2(float(np.dot(diff, ey_c)), float(np.dot(diff, ex_c)))
-            cell_edges_list[c_id].append((ang, e_idx, sgn))
+    diff_he = xyz_edge[he_edge] - xyz_cell[he_cell]
+    ang_he = np.arctan2(
+        np.einsum("ij,ij->i", diff_he, ey_c[he_cell]),
+        np.einsum("ij,ij->i", diff_he, ex_c[he_cell]),
+    )
+    he_ord = np.lexsort((ang_he, he_cell))
+    he_cell_s = he_cell[he_ord]
+    he_edge_s = he_edge[he_ord]
+    he_sgn_s = he_sgn[he_ord]
+    he_side_s = he_side[he_ord]
 
-        # Stokes curl around v1 (+n_e circulates CCW around v0 or v1?):
-        # Since t_e points v0 -> v1, along boundary of dual triangle v0, n_e points CCW/CW:
-        # Specifically, for dual triangle centered at v, edge e connects two cell centers (c0 -> c1 along n_e).
-        # Around v, circulation along Delaunay boundary in CCW direction around +r_v has tangent tau_v = r_v x (r_mid - r_v).
-        for v_id in (v0, v1):
-            rv = xyz_vert[v_id]
-            tau_ccw = np.cross(rv, re - rv)
-            sgn_v = 1.0 if np.dot(n_e, tau_ccw) > 0.0 else -1.0
-            vert_edges_list[v_id].append((e_idx, sgn_v))
+    n_edges_on_cell = np.bincount(he_cell_s, minlength=n_cells).astype(np.int64)
+    cell_starts = np.cumsum(n_edges_on_cell) - n_edges_on_cell
+    slot_k = np.arange(2 * n_edges, dtype=np.int64) - np.repeat(cell_starts, n_edges_on_cell)
+    valid_k = slot_k < 6
 
-    # Build padded cell-edge arrays [n_cells, 6] and exact spherical Voronoi areas A_i [m^2]
     edges_on_cell = np.zeros((n_cells, 6), dtype=np.int64)
     edge_sign_on_cell = np.zeros((n_cells, 6), dtype=np.float64)
-    n_edges_on_cell = np.zeros(n_cells, dtype=np.int64)
-    area_cell = np.zeros(n_cells, dtype=np.float64)
-    # Also store partial Kite areas R_{i, v} (area of sub-sector inside cell i around vertex v) for TRiSK!
-    kite_area: dict[tuple[int, int], float] = {}
+    edges_on_cell[he_cell_s[valid_k], slot_k[valid_k]] = he_edge_s[valid_k]
+    edge_sign_on_cell[he_cell_s[valid_k], slot_k[valid_k]] = he_sgn_s[valid_k]
 
-    for i in range(n_cells):
-        sorted_ce = sorted(cell_edges_list[i], key=lambda x: x[0])
-        deg = len(sorted_ce)
-        n_edges_on_cell[i] = deg
-        rc = xyz_cell[i]
-        # Ordered Voronoi vertices around cell i in CCW order:
-        # For outward edge (sgn=+1), t_e = rc x n_e goes v0 -> v1 CCW around rc!
-        v_ring = []
-        for k, (_, e_id, sgn) in enumerate(sorted_ce):
-            edges_on_cell[i, k] = e_id
-            edge_sign_on_cell[i, k] = sgn
-            va, vb = int(verts_on_edge[e_id, 0]), int(verts_on_edge[e_id, 1])
-            # Start vertex in CCW order along edge k
-            v_start = va if sgn > 0.0 else vb
-            v_end = vb if sgn > 0.0 else va
-            v_ring.append((e_id, v_start, v_end))
+    pos_in_c0 = np.zeros(n_edges, dtype=np.int64)
+    pos_in_c1 = np.zeros(n_edges, dtype=np.int64)
+    is_s0 = he_side_s == 0
+    is_s1 = he_side_s == 1
+    pos_in_c0[he_edge_s[is_s0]] = slot_k[is_s0]
+    pos_in_c1[he_edge_s[is_s1]] = slot_k[is_s1]
 
-        # Exact spherical Voronoi area = sum of spherical triangles (rc, v_start, v_end)
-        for e_id, vs, ve in v_ring:
-            re = xyz_edge[e_id]
-            a1 = float(_spherical_triangle_area_unit(rc[None, :], xyz_vert[vs][None, :], re[None, :])[0]) * (radius ** 2)
-            a2 = float(_spherical_triangle_area_unit(rc[None, :], re[None, :], xyz_vert[ve][None, :])[0]) * (radius ** 2)
-            area_cell[i] += a1 + a2
-            kite_area[(i, vs)] = kite_area.get((i, vs), 0.0) + a1
-            kite_area[(i, ve)] = kite_area.get((i, ve), 0.0) + a2
+    # Exact spherical Voronoi cell area & per-corner kite sub-sector areas R_{i, v}
+    active_slot = np.arange(6, dtype=np.int64)[None, :] < n_edges_on_cell[:, None]
+    v_start_arr = np.where(edge_sign_on_cell > 0.0, v0[edges_on_cell], v1[edges_on_cell])
+    v_end_arr = np.where(edge_sign_on_cell > 0.0, v1[edges_on_cell], v0[edges_on_cell])
+    a1_arr = np.zeros((n_cells, 6), dtype=np.float64)
+    a2_arr = np.zeros((n_cells, 6), dtype=np.float64)
+    for k in range(6):
+        act = active_slot[:, k]
+        if not np.any(act):
+            continue
+        rc_k = xyz_cell[act]
+        re_k = xyz_edge[edges_on_cell[act, k]]
+        vs_k = xyz_vert[v_start_arr[act, k]]
+        ve_k = xyz_vert[v_end_arr[act, k]]
+        a1_arr[act, k] = _spherical_triangle_area_unit(rc_k, vs_k, re_k) * (radius * radius)
+        a2_arr[act, k] = _spherical_triangle_area_unit(rc_k, re_k, ve_k) * (radius * radius)
 
-    edges_on_vert = np.zeros((n_verts, 3), dtype=np.int64)
-    edge_sign_on_vert = np.zeros((n_verts, 3), dtype=np.float64)
-    for v_id in range(n_verts):
-        for k, (e_id, sgn_v) in enumerate(vert_edges_list[v_id][:3]):
-            edges_on_vert[v_id, k] = e_id
-            edge_sign_on_vert[v_id, k] = sgn_v
+    area_cell = (a1_arr + a2_arr).sum(axis=1)
+    kite_at_vend = np.zeros((n_cells, 6), dtype=np.float64)
+    for m in range(6):
+        act_m = active_slot[:, m : m + 1]
+        kite_at_vend += np.where(act_m & (v_start_arr[:, m : m + 1] == v_end_arr), a1_arr[:, m : m + 1], 0.0)
+        kite_at_vend += np.where(act_m & (v_end_arr[:, m : m + 1] == v_end_arr), a2_arr[:, m : m + 1], 0.0)
+
+    # Dual vertex incident edge connectivity & CCW curl orientation
+    ve_seq = np.concatenate([2 * e_arange, 2 * e_arange + 1])
+    ve_v = np.concatenate([v0, v1])
+    ve_e = np.concatenate([e_arange, e_arange])
+    tau_ccw = np.cross(xyz_vert[ve_v], xyz_edge[ve_e] - xyz_vert[ve_v])
+    ve_sgn = np.where(np.einsum("ij,ij->i", n_e[ve_e], tau_ccw) > 0.0, 1.0, -1.0)
+    ve_ord = np.lexsort((ve_seq, ve_v))
+    edges_on_vert = ve_e[ve_ord].reshape(n_verts, 3)
+    edge_sign_on_vert = ve_sgn[ve_ord].reshape(n_verts, 3)
 
     # --- Exact TRiSK Tangential Reconstruction Weights w_{e, e'} (Thuburn et al., 2009, Eqs. 33-38;
     #     Ringler et al., 2010, Eq. 23) ---
-    # On each cell i sharing edge e, walk CCW from e around cell i's boundary edges e_1, ..., e_{deg-1}:
-    # Accumulate R_{i, v_k} / A_i from 0.5 down by kite_area[(i, v_k)] / area_cell[i] so that:
-    #   d_e * u_perp(e) = sum_{e' in EC(e)} w_{e,e'} * l_{e'} * u_normal(e')
-    # with exact skew-symmetry: d_e * l_e * w_{e,e'} + d_{e'} * l_{e'} * w_{e',e} == 0!
     trisk_edges = np.zeros((n_edges, 10), dtype=np.int64)
     trisk_weights = np.zeros((n_edges, 10), dtype=np.float64)
+    slot_cur = np.zeros(n_edges, dtype=np.int64)
+    de_safe = np.maximum(dc_edge, 1.0)
+    dv_safe = np.maximum(dv_edge, 1.0)
 
-    for e_idx in range(n_edges):
-        c0, c1 = int(cells_on_edge[e_idx, 0]), int(cells_on_edge[e_idx, 1])
-        de = max(dc_edge[e_idx], 1.0)
-        slot = 0
-        # For cell c0 (where n_e is outward, sgn_e = +1) and cell c1 (where n_e is inward, sgn_e = -1):
-        for c_id, sgn_e in ((c0, 1.0), (c1, -1.0)):
-            deg = int(n_edges_on_cell[c_id])
-            ce_ids = [int(edges_on_cell[c_id, k]) for k in range(deg)]
-            ce_sgns = [float(edge_sign_on_cell[c_id, k]) for k in range(deg)]
-            pos_e = ce_ids.index(e_idx)
-
-            # Walk CCW starting from the vertex at the CCW-head of edge e around cell c_id
-            # Let alpha_0 = 0.5, and at each step m = 1..deg-1 subtract kite_area[(c_id, v_between)] / area_cell[c_id]
-            running_t = 0.5
-            for step in range(1, deg):
-                prev_k = (pos_e + step - 1) % deg
-                curr_k = (pos_e + step) % deg
-                e_prev = ce_ids[prev_k]
-                sgn_prev = ce_sgns[prev_k]
-                # CCW end vertex of e_prev around c_id is verts_on_edge[e_prev, 1] if sgn_prev > 0 else [0]
-                v_corner = int(verts_on_edge[e_prev, 1] if sgn_prev > 0.0 else verts_on_edge[e_prev, 0])
-                running_t -= kite_area.get((c_id, v_corner), area_cell[c_id] / deg) / area_cell[c_id]
-
-                ep = ce_ids[curr_k]
-                sgn_ep = ce_sgns[curr_k]
-                # Thuburn et al. (2009, Eq. 35-38): weight factor guaranteeing exact skew-symmetry!
-                # Check orientation: for uniform plane hexagon with n_e east, t_e north:
-                # walking CCW around left cell c0 (center west of e): e is at east face; CCW goes NE -> NW -> W -> SW -> SE
-                # running_t takes values (+1/3, +1/6, 0, -1/6, -1/3). At NE face, outward normal is (+1/2, +sqrt(3)/2);
-                # to reconstruct +v_north at e from outward flux (-sgn_ep * u_ep), sign is -sgn_e * sgn_ep * running_t!
-                le_p = max(dv_edge[ep], 1.0)
-                w_raw = sgn_e * sgn_ep * running_t * (le_p / de)
-                if slot < 10:
-                    trisk_edges[e_idx, slot] = ep
-                    trisk_weights[e_idx, slot] = w_raw
-                    slot += 1
+    for c_arr, pos_arr, sgn_e_val in ((c0, pos_in_c0, 1.0), (c1, pos_in_c1, -1.0)):
+        deg_c = np.minimum(n_edges_on_cell[c_arr], 6)
+        area_c = np.maximum(area_cell[c_arr], 1.0e-15)
+        running_t = np.full(n_edges, 0.5, dtype=np.float64)
+        for step in range(1, 6):
+            act = step < deg_c
+            prev_k = (pos_arr + step - 1) % deg_c
+            curr_k = (pos_arr + step) % deg_c
+            running_t = np.where(act, running_t - kite_at_vend[c_arr, prev_k] / area_c, running_t)
+            ep = edges_on_cell[c_arr, curr_k]
+            sgn_ep = edge_sign_on_cell[c_arr, curr_k]
+            w_raw = sgn_e_val * sgn_ep * running_t * (dv_safe[ep] / de_safe)
+            put = act & (slot_cur < 10)
+            idx_put = np.flatnonzero(put)
+            trisk_edges[idx_put, slot_cur[idx_put]] = ep[idx_put]
+            trisk_weights[idx_put, slot_cur[idx_put]] = w_raw[idx_put]
+            slot_cur[idx_put] += 1
 
     # Symmetrize pair weights (w_{e,e'}*de*le - w_{e',e}*de'*le') / 2 to eliminate 1e-15 FP asymmetry
-    pair_map: dict[tuple[int, int], tuple[int, float]] = {}
-    for e_idx in range(n_edges):
-        for s in range(10):
-            ep = int(trisk_edges[e_idx, s])
-            w = float(trisk_weights[e_idx, s])
-            if abs(w) > 0.0 or ep != 0:
-                pair_map[(e_idx, ep)] = (s, w)
-
-    for (e1, e2), (s1, w1) in list(pair_map.items()):
-        if e1 < e2 and (e2, e1) in pair_map:
-            s2, w2 = pair_map[(e2, e1)]
-            # Note: our w_raw already included (le_p / de) so u_tan(e) = sum w_{e,ep} * u_norm(ep);
-            # exact energy conservation requires dv[e1]*dc[e1]*w1 + dv[e2]*dc[e2]*w2 == 0!
-            g1 = dv_edge[e1] * dc_edge[e1]
-            g2 = dv_edge[e2] * dc_edge[e2]
-            anti = 0.5 * (g1 * w1 - g2 * w2)
-            trisk_weights[e1, s1] = anti / max(g1, 1.0)
-            trisk_weights[e2, s2] = -anti / max(g2, 1.0)
+    mask_s = np.arange(10, dtype=np.int64)[None, :] < slot_cur[:, None]
+    e1_f = np.broadcast_to(e_arange[:, None], (n_edges, 10))[mask_s]
+    s1_f = np.broadcast_to(np.arange(10, dtype=np.int64)[None, :], (n_edges, 10))[mask_s]
+    e2_f = trisk_edges[mask_s]
+    w1_f = trisk_weights[mask_s]
+    key_fwd = e1_f * n_edges + e2_f
+    ord_f = np.argsort(key_fwd)
+    keys_sorted = key_fwd[ord_f]
+    upper = np.flatnonzero(e1_f < e2_f)
+    if upper.size > 0 and keys_sorted.size > 0:
+        key_rev_u = e2_f[upper] * n_edges + e1_f[upper]
+        pos_u = np.minimum(np.searchsorted(keys_sorted, key_rev_u), keys_sorted.size - 1)
+        hit = keys_sorted[pos_u] == key_rev_u
+        matched = upper[hit]
+        peer = ord_f[pos_u[hit]]
+        e1_m = e1_f[matched]
+        e2_m = e2_f[matched]
+        g1 = dv_edge[e1_m] * dc_edge[e1_m]
+        g2 = dv_edge[e2_m] * dc_edge[e2_m]
+        anti = 0.5 * (g1 * w1_f[matched] - g2 * w1_f[peer])
+        trisk_weights[e1_m, s1_f[matched]] = anti / np.maximum(g1, 1.0)
+        trisk_weights[e2_m, s1_f[peer]] = -anti / np.maximum(g2, 1.0)
 
     area_edge = 0.5 * dc_edge * dv_edge
     lat_cell = np.arcsin(np.clip(xyz_cell[:, 2], -1.0, 1.0))
@@ -652,17 +654,17 @@ def _aggregate_earth2014_to_scvt(
 
     # Klemp (2011) 2-pass conservative Laplacian terrain smoothing for numerical metric smoothness
     z_smooth = z_topo.copy()
+    cell_ids = np.arange(n_cells, dtype=np.int64)
+    deg_safe = np.maximum(n_edges_on_cell, 1).astype(np.float64)
     for _ in range(2):
-        z_next = z_smooth.copy()
-        for i in range(n_cells):
-            deg = int(n_edges_on_cell[i])
-            nb_sum = 0.0
-            for k in range(deg):
-                e_id = int(edges_on_cell[i, k])
-                c0, c1 = int(cells_on_edge[e_id, 0]), int(cells_on_edge[e_id, 1])
-                nb = c1 if c0 == i else c0
-                nb_sum += z_smooth[nb]
-            z_next[i] = 0.75 * z_smooth[i] + 0.25 * (nb_sum / max(deg, 1))
+        nb_sum = np.zeros(n_cells, dtype=np.float64)
+        for k in range(6):
+            act_k = k < n_edges_on_cell
+            e_k = edges_on_cell[:, k]
+            c0_k, c1_k = cells_on_edge[e_k, 0], cells_on_edge[e_k, 1]
+            nb_k = np.where(c0_k == cell_ids, c1_k, c0_k)
+            nb_sum += np.where(act_k, z_smooth[nb_k], 0.0)
+        z_next = 0.75 * z_smooth + 0.25 * (nb_sum / deg_safe)
         z_smooth = np.where(surf_type == 0, 0.0, z_next)
 
     # Nearest ocean cell index on unit sphere for conservative river & glacial runoff routing
@@ -814,7 +816,7 @@ def build_scvt_mesh(
     use_cache: bool | None = None,
     planet_preset: str = "earth",
 ) -> SCVTMesh:
-    """Build complete SCVT Voronoi C-grid mesh (`glevel = 0..8`) on `device` with Zarr v3 disk cache."""
+    """Build complete SCVT Voronoi C-grid mesh (`glevel = 0..9`) on `device` with Zarr v3 disk cache."""
     import os
 
     omega = float(C.OMEGA_EARTH if omega is None else omega)

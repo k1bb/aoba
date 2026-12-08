@@ -19,6 +19,7 @@ AOBA Formulation Reference: Sec. 1.1 Eqs. (1.1)-(1.4), Sec. 8.6 Eq. (8.13) & Sec
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from dataclasses import dataclass, field, fields
 import math
@@ -133,6 +134,7 @@ class AOBAConfig:
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (coupled 3D OGCM), "ekman_sw" (1.5-layer SW), "prescribed_sst" (AGCM), or "ogcm_only" (standalone OGCM)
     ocean_grid_mode: str = "bc"              # 3D OGCM horizontal velocity staggering: "bc" (Helmholtz-coupled B-C grid, default), "c" (Voronoi C-grid), or "b" (dual-vertex B-grid)
     ocean_glevel: int = 7                    # Independent ocean SCVT glevel (default 7 -> 163842 cells; 0 = share host glevel)
+    ocean_device: str = "same"               # Device for ocean_mode="ogcm_3d": "same", "auto" (2nd CUDA GPU when >=2 GPUs exist), "cuda:1", "cuda:0", or "cpu"
     ocean_nz: int = 64                       # Vertical z-levels when ocean_mode="ogcm_3d" (0..6000 m, 2 m top)
     ocean_stride: int = 4                    # Conservative async 3D OGCM coupling interval [host steps] (default 4 -> dt_ocn=48m; 1=every step)
     ocean_bgc_stride: int = 2                # Exact z*-conservative FlexPFT marine BGC sub-stepping stride [OGCM steps] (1=every OGCM step, 2=every 2nd)
@@ -1398,6 +1400,38 @@ def compute_orbital_insolation(
     return mu0, s_toa, hour_angle
 
 
+def _device_ctx(dev: torch.device):
+    """Context manager selecting `dev` on CUDA backends while preserving active device on exit."""
+    return torch.cuda.device(dev) if dev.type == "cuda" else contextlib.nullcontext()
+
+
+def _default_lloyd_iters(glevel: int) -> int:
+    """Choose default Lloyd smoothing iterations preserving glevel<=7 caches while accelerating g>=8."""
+    g = int(glevel)
+    if g <= 7:
+        return 10
+    if g == 8:
+        return 4
+    return 2
+
+
+def resolve_ocean_device(cfg: AOBAConfig, atm_device: torch.device | str) -> torch.device:
+    """Resolve the compute device for the 3D OGCM and ocean coupler from `cfg.ocean_device`."""
+    atm_dev = torch.device(atm_device)
+    if str(getattr(cfg, "ocean_mode", "ogcm_3d")).strip().lower() != "ogcm_3d":
+        return atm_dev
+    raw = str(getattr(cfg, "ocean_device", "same") or "same").strip().lower()
+    if raw in ("", "same", "host", "inherit"):
+        return atm_dev
+    if raw == "auto":
+        if atm_dev.type == "cuda" and torch.cuda.is_available() and torch.cuda.device_count() > 1:
+            atm_idx = atm_dev.index if atm_dev.index is not None else 0
+            ocn_idx = (atm_idx + 1) % int(torch.cuda.device_count())
+            return torch.device(f"cuda:{ocn_idx}")
+        return atm_dev
+    return torch.device(raw)
+
+
 # ---------------------------------------------------------------------------
 # 2. Model Initialization
 # ---------------------------------------------------------------------------
@@ -1419,7 +1453,7 @@ def init_aoba_model(
 
     mesh = build_scvt_mesh(
         glevel=cfg.glevel,
-        n_lloyd_iter=10,
+        n_lloyd_iter=_default_lloyd_iters(cfg.glevel),
         use_earth2014=cfg.use_earth2014,
         earth2014_dir=cfg.earth2014_dir,
         earth2014_stride=cfg.earth2014_stride,
@@ -1511,61 +1545,62 @@ def init_aoba_model(
     ocn_mesh: SCVTMesh | None = None
     ocn_sfc: SurfaceState | None = None
     ocn_coupler: object | None = None
-    use_indep_ocn = (
-        _is_ogcm_3d_mode(cfg.ocean_mode)
-        and int(cfg.ocean_glevel) > 0
-        and int(cfg.ocean_glevel) != int(cfg.glevel)
+    ocn_dev = resolve_ocean_device(cfg, dev)
+    eff_ocn_glevel = int(cfg.ocean_glevel) if int(cfg.ocean_glevel) > 0 else int(cfg.glevel)
+    use_indep_ocn = _is_ogcm_3d_mode(cfg.ocean_mode) and (
+        (int(cfg.ocean_glevel) > 0 and eff_ocn_glevel != int(cfg.glevel)) or (ocn_dev != dev)
     )
     if use_indep_ocn:
         from aoba.ocean_coupler import build_ocean_atmos_coupler, ocn_to_atm_mean
 
-        ocn_mesh = build_scvt_mesh(
-            glevel=int(cfg.ocean_glevel),
-            n_lloyd_iter=10,
-            use_earth2014=cfg.use_earth2014,
-            earth2014_dir=cfg.earth2014_dir,
-            earth2014_stride=cfg.earth2014_stride,
-            omega=cfg.omega,
-            device=dev,
-            dtype=dtype,
-            planet_preset=cfg.planet_preset,
-        )
-        ocn_coupler = build_ocean_atmos_coupler(mesh, ocn_mesh, device=dev)
-        t_ocn_lat = 301.0 - 40.0 * (torch.sin(ocn_mesh.lat_cell) ** 2) - 0.0065 * torch.clamp(ocn_mesh.z_topo, min=0.0)
-        ocn_sfc = init_surface_state(
-            ocn_mesh.surf_type, z_topo=ocn_mesh.z_topo, t_init=293.15,
-            sigma_topo=ocn_mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
-        )
-        s2_f = torch.sin(ocn_mesh.lat_cell) ** 2
-        t_ocn_raw_f = 301.85 - 23.5 * s2_f - 18.5 * (s2_f * s2_f) / (0.23 + s2_f)
-        polar_ocn = (ocn_mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_f < C.T_FREEZE_OCEAN)
-        ocn_sfc.t_ocean_ml = torch.where(
-            polar_ocn,
-            torch.full_like(t_ocn_raw_f, C.T_FREEZE_OCEAN),
-            torch.where(
-                ocn_mesh.surf_type == SURF_OCEAN,
-                torch.clamp(t_ocn_raw_f, min=C.T_FREEZE_OCEAN + 0.2),
-                ocn_sfc.t_ocean_ml,
-            ),
-        )
-        ocn_sfc.m_seaice = torch.where(
-            polar_ocn,
-            torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_f) * 950.0, min=460.0, max=2800.0),
-            torch.zeros_like(t_ocn_raw_f),
-        )
-        if str(cfg.planet_preset).strip().lower() != "earth":
-            from aoba.planetary_presets import apply_planet_initial_surface
+        with _device_ctx(ocn_dev):
+            ocn_mesh = build_scvt_mesh(
+                glevel=eff_ocn_glevel,
+                n_lloyd_iter=_default_lloyd_iters(eff_ocn_glevel),
+                use_earth2014=cfg.use_earth2014,
+                earth2014_dir=cfg.earth2014_dir,
+                earth2014_stride=cfg.earth2014_stride,
+                omega=cfg.omega,
+                device=ocn_dev,
+                dtype=dtype,
+                planet_preset=cfg.planet_preset,
+            )
+            ocn_coupler = build_ocean_atmos_coupler(mesh, ocn_mesh, device=ocn_dev)
+            t_ocn_lat = 301.0 - 40.0 * (torch.sin(ocn_mesh.lat_cell) ** 2) - 0.0065 * torch.clamp(ocn_mesh.z_topo, min=0.0)
+            ocn_sfc = init_surface_state(
+                ocn_mesh.surf_type, z_topo=ocn_mesh.z_topo, t_init=293.15,
+                sigma_topo=ocn_mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
+            )
+            s2_f = torch.sin(ocn_mesh.lat_cell) ** 2
+            t_ocn_raw_f = 301.85 - 23.5 * s2_f - 18.5 * (s2_f * s2_f) / (0.23 + s2_f)
+            polar_ocn = (ocn_mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_f < C.T_FREEZE_OCEAN)
+            ocn_sfc.t_ocean_ml = torch.where(
+                polar_ocn,
+                torch.full_like(t_ocn_raw_f, C.T_FREEZE_OCEAN),
+                torch.where(
+                    ocn_mesh.surf_type == SURF_OCEAN,
+                    torch.clamp(t_ocn_raw_f, min=C.T_FREEZE_OCEAN + 0.2),
+                    ocn_sfc.t_ocean_ml,
+                ),
+            )
+            ocn_sfc.m_seaice = torch.where(
+                polar_ocn,
+                torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_f) * 950.0, min=460.0, max=2800.0),
+                torch.zeros_like(t_ocn_raw_f),
+            )
+            if str(cfg.planet_preset).strip().lower() != "earth":
+                from aoba.planetary_presets import apply_planet_initial_surface
 
-            apply_planet_initial_surface(ocn_sfc, cfg.planet_preset)
-        ogcm = init_ogcm_state(ocn_sfc, ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
-        if bool(cfg.enable_ocean_bgc):
-            from aoba.ocean_bgc import init_ocean_bgc_state
+                apply_planet_initial_surface(ocn_sfc, cfg.planet_preset)
+            ogcm = init_ogcm_state(ocn_sfc, ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=cfg.ocean_grid_mode)
+            if bool(cfg.enable_ocean_bgc):
+                from aoba.ocean_bgc import init_ocean_bgc_state
 
-            ogcm.bgc = init_ocean_bgc_state(ogcm.wet_c, ogcm.h_c, ogcm.z_c, ocn_mesh.area_cell)
-        if bool(cfg.enable_seaice_evp_itd):
-            from aoba.seaice_evp import init_seaice_evp_state
+                ogcm.bgc = init_ocean_bgc_state(ogcm.wet_c, ogcm.h_c, ogcm.z_c, ocn_mesh.area_cell)
+            if bool(cfg.enable_seaice_evp_itd):
+                from aoba.seaice_evp import init_seaice_evp_state
 
-            ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc, ocn_mesh)
+                ogcm.seaice_evp = init_seaice_evp_state(ocn_sfc, ocn_mesh)
         # Synchronize initial host SST & sea ice with exact area-weighted fine-ocean mean
         sfc.t_ocean_ml = ocn_to_atm_mean(ocn_coupler, ocn_sfc.t_ocean_ml, fallback_atm=sfc.t_ocean_ml)
         sfc.m_seaice = ocn_to_atm_mean(ocn_coupler, ocn_sfc.m_seaice, fallback_atm=sfc.m_seaice)
@@ -3916,14 +3951,15 @@ def step_aoba_model(
         else:
             ocn_m_rw = model.ocn_mesh if has_indep_ocn else mesh
             assert ocn_m_rw is not None
-            uo0, vo0 = reconstruct_cell_winds(
-                ocn_m_rw, (model.ogcm.u_edge[0:1] * model.ogcm.wet_e[0:1].to(model.ogcm.u_edge.dtype))
-            )
+            with _device_ctx(ocn_m_rw.area_cell.device):
+                uo0, vo0 = reconstruct_cell_winds(
+                    ocn_m_rw, (model.ogcm.u_edge[0:1] * model.ogcm.wet_e[0:1].to(model.ogcm.u_edge.dtype))
+                )
             uo_c, vo_c = uo0[0], vo0[0]
             if has_indep_ocn:
                 from aoba.ocean_coupler import ocn_to_atm_mean_batch
 
-                z_atm2 = torch.zeros((2, nc), device=uo_c.device, dtype=uo_c.dtype)
+                z_atm2 = torch.zeros((2, nc), device=temp_sub_0.device, dtype=uo_c.dtype)
                 uv_atm = ocn_to_atm_mean_batch(model.ocn_coupler, torch.stack([uo_c, vo_c], dim=0), fallback_atm=z_atm2)
                 uo_c, vo_c = uv_atm[0], uv_atm[1]
             model.rad_cache["_ocn_uv_sfc_c"] = (ogcm_gen, uo_c, vo_c)
@@ -4137,8 +4173,10 @@ def step_aoba_model(
         active_w_mesh = model.ocn_mesh if (str(cfg.ocean_mode).strip().lower() == "ogcm_3d" and has_indep_ocn) else mesh
         active_w_sfc = model.ocn_sfc if (str(cfg.ocean_mode).strip().lower() == "ogcm_3d" and has_indep_ocn) else sfc
         assert active_w_mesh is not None and active_w_sfc is not None
+        w_dev = active_w_mesh.area_cell.device
         if model.ocean_waves is None:
-            model.ocean_waves = init_ocean_wave_state(active_w_mesh.n_cells, temp_sub_0.device, temp_sub_0.dtype)
+            with _device_ctx(w_dev):
+                model.ocean_waves = init_ocean_wave_state(active_w_mesh.n_cells, w_dev, temp_sub_0.dtype)
         # Align prognostic ocean-wave integration (tau = 6..72 h) with ocean_stride when 3D OGCM is active
         w_stride = max(int(cfg.ocean_stride), 1) if (str(cfg.ocean_mode).strip().lower() == "ogcm_3d") else 1
         u10_w_cell = _sub_to_cell(u10_rel_sub, nc, n_sub)
@@ -4152,12 +4190,15 @@ def step_aoba_model(
             else:
                 u10_w_in = u10_w_cell
                 fice_w_in = fice_w_cell
-            step_ocean_waves(model.ocean_waves, u10_w_in, fice_w_in, active_w_sfc.surf_type == SURF_OCEAN, dt, mesh=active_w_mesh)
+            with _device_ctx(w_dev):
+                step_ocean_waves(model.ocean_waves, u10_w_in, fice_w_in, active_w_sfc.surf_type == SURF_OCEAN, dt, mesh=active_w_mesh)
             drag_c = model.ocean_waves.drag_mod
             if active_w_mesh is not mesh and model.ocn_coupler is not None:
                 from aoba.ocean_coupler import ocn_to_atm_mean
 
-                drag_c = ocn_to_atm_mean(model.ocn_coupler, drag_c, fallback_atm=torch.ones(nc, device=drag_c.device, dtype=drag_c.dtype))
+                drag_c = ocn_to_atm_mean(
+                    model.ocn_coupler, drag_c, fallback_atm=torch.ones(nc, device=temp_sub_0.device, dtype=drag_c.dtype)
+                )
         else:
             w_acc_n = int(model.rad_cache.get("_wave_acc_n", 0)) + 1
             if w_acc_n == 1:
@@ -4180,14 +4221,15 @@ def step_aoba_model(
                 else:
                     u10_w_in = u10_avg
                     fice_w_in = fice_avg
-                step_ocean_waves(
-                    model.ocean_waves, u10_w_in, fice_w_in, active_w_sfc.surf_type == SURF_OCEAN,
-                    dt * float(w_acc_n), mesh=active_w_mesh,
-                )
+                with _device_ctx(w_dev):
+                    step_ocean_waves(
+                        model.ocean_waves, u10_w_in, fice_w_in, active_w_sfc.surf_type == SURF_OCEAN,
+                        dt * float(w_acc_n), mesh=active_w_mesh,
+                    )
                 drag_c = model.ocean_waves.drag_mod
                 if active_w_mesh is not mesh and model.ocn_coupler is not None:
                     drag_c = ocn_to_atm_mean(
-                        model.ocn_coupler, drag_c, fallback_atm=torch.ones(nc, device=drag_c.device, dtype=drag_c.dtype)
+                        model.ocn_coupler, drag_c, fallback_atm=torch.ones(nc, device=temp_sub_0.device, dtype=drag_c.dtype)
                     )
                 model.rad_cache["_wave_drag_c"] = drag_c
                 model.rad_cache["_wave_acc_n"] = 0
@@ -4266,26 +4308,29 @@ def step_aoba_model(
             )
 
     pending_ocean_stream = None
+    pending_2gpu_ocn: dict[str, Any] | None = None
     did_sync_sfc_sub = False
     _defer_ocn_reclaim = False
     if str(cfg.ocean_mode).strip().lower() == "ogcm_3d":
         active_ocn_mesh = model.ocn_mesh if has_indep_ocn else mesh
         active_ocn_sfc = model.ocn_sfc if has_indep_ocn else sfc
         assert active_ocn_mesh is not None and active_ocn_sfc is not None
-        if model.ogcm is None:
-            model.ogcm = init_ogcm_state(
-                active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "bc")
-            )
-        else:
-            ensure_ogcm_grid_state(active_ocn_mesh, model.ogcm, getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
-        if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
-            from aoba.ocean_bgc import init_ocean_bgc_state
+        ocn_dev = active_ocn_mesh.area_cell.device
+        with _device_ctx(ocn_dev):
+            if model.ogcm is None:
+                model.ogcm = init_ogcm_state(
+                    active_ocn_sfc, active_ocn_mesh, nz_ocn=cfg.ocean_nz, grid_mode=getattr(cfg, "ocean_grid_mode", "bc")
+                )
+            else:
+                ensure_ogcm_grid_state(active_ocn_mesh, model.ogcm, getattr(cfg, "ocean_grid_mode", model.ogcm.grid_mode))
+            if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
+                from aoba.ocean_bgc import init_ocean_bgc_state
 
-            model.ogcm.bgc = init_ocean_bgc_state(model.ogcm.wet_c, model.ogcm.h_c, model.ogcm.z_c, active_ocn_mesh.area_cell)
-        if bool(cfg.enable_seaice_evp_itd) and model.ogcm.seaice_evp is None:
-            from aoba.seaice_evp import init_seaice_evp_state
+                model.ogcm.bgc = init_ocean_bgc_state(model.ogcm.wet_c, model.ogcm.h_c, model.ogcm.z_c, active_ocn_mesh.area_cell)
+            if bool(cfg.enable_seaice_evp_itd) and model.ogcm.seaice_evp is None:
+                from aoba.seaice_evp import init_seaice_evp_state
 
-            model.ogcm.seaice_evp = init_seaice_evp_state(active_ocn_sfc, active_ocn_mesh)
+                model.ogcm.seaice_evp = init_seaice_evp_state(active_ocn_sfc, active_ocn_mesh)
         sw_abs_ocn_sub = (1.0 - torch.clamp(sfc_diag_sub.f_seaice, 0.0, 1.0)) * (
             sw1_dir_sub * (1.0 - sfc_diag_sub.alb_vis_dir)
             + sw1_dif_sub * (1.0 - sfc_diag_sub.alb_vis_dif)
@@ -4374,6 +4419,14 @@ def step_aoba_model(
         runoff_ice_ocn = runoff_ice_cell
         river_mouth_ocn = river_mouth_flux
 
+        atm_dev = atmos.rho_d.device
+        is_cross_cuda = (
+            has_indep_ocn
+            and (atm_dev.type == "cuda")
+            and (ocn_dev.type == "cuda")
+            and (ocn_dev != atm_dev)
+        )
+
         if has_indep_ocn:
             from aoba.ocean_coupler import (
                 apply_atm_surface_increments_to_ocn_sfc,
@@ -4382,19 +4435,25 @@ def step_aoba_model(
                 atm_to_ocn_intensive,
                 atm_to_ocn_intensive_batch,
                 ocn_to_atm_mean,
+                ocn_to_atm_mean_batch,
             )
 
             coupler = model.ocn_coupler
-            apply_atm_surface_increments_to_ocn_sfc(
-                coupler,
-                active_ocn_sfc,
-                t1_cell_before - t_ml_pre_sfc,
-                m_ice_cell_before - m_ice_pre_sfc,
-                swe_ice_cell_before - swe_ice_pre_sfc,
-                t_ml_atm_ref=t_ml_pre_sfc,
-                h_ml_atm=sfc.h_ocean_ml,
-                dt=dt,
-            )
+            dt_ml_atm = t1_cell_before - t_ml_pre_sfc
+            dm_ice_atm = m_ice_cell_before - m_ice_pre_sfc
+            dswe_ice_atm = swe_ice_cell_before - swe_ice_pre_sfc
+            if not is_cross_cuda:
+                with _device_ctx(ocn_dev):
+                    apply_atm_surface_increments_to_ocn_sfc(
+                        coupler,
+                        active_ocn_sfc,
+                        dt_ml_atm,
+                        dm_ice_atm,
+                        dswe_ice_atm,
+                        t_ml_atm_ref=t_ml_pre_sfc,
+                        h_ml_atm=sfc.h_ocean_ml,
+                        dt=dt,
+                    )
 
         ocn_stride = max(int(getattr(cfg, "ocean_stride", 1)), 1)
         if ocn_stride > 1:
@@ -4450,8 +4509,23 @@ def step_aoba_model(
             dt_ocn = dt
             langmuir_use = langmuir_ocn
 
+        if is_cross_cuda and not do_step_ogcm:
+            with _device_ctx(ocn_dev):
+                apply_atm_surface_increments_to_ocn_sfc(
+                    coupler,
+                    active_ocn_sfc,
+                    dt_ml_atm,
+                    dm_ice_atm,
+                    dswe_ice_atm,
+                    t_ml_atm_ref=t_ml_pre_sfc,
+                    h_ml_atm=sfc.h_ocean_ml,
+                    dt=dt,
+                )
+
         if do_step_ogcm:
-            maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.70)
+            maybe_reclaim_device_cache(atm_dev, threshold_frac=0.70)
+            if ocn_dev != atm_dev:
+                maybe_reclaim_device_cache(ocn_dev, threshold_frac=0.70)
             bgc_stride_val = max(int(getattr(cfg, "ocean_bgc_stride", 1)), 1)
 
             def _run_ogcm_and_sync() -> None:
@@ -4459,63 +4533,63 @@ def step_aoba_model(
                 nonlocal sw_par_ocn, u10_ocn, precip_ocn, runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn
                 nonlocal did_sync_sfc_sub
                 if has_indep_ocn:
-                    _int_list = [tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn]
-                    if sw_par_ocn is not None:
-                        _int_list.append(sw_par_ocn)
-                    if u10_ocn is not None:
-                        _int_list.append(u10_ocn)
-                    _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list, dim=0))
-                    tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn = (
-                        _int_ocn[0], _int_ocn[1], _int_ocn[2], _int_ocn[3], _int_ocn[4],
+                    with _device_ctx(ocn_dev):
+                        _int_list = [tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn]
+                        if sw_par_ocn is not None:
+                            _int_list.append(sw_par_ocn)
+                        if u10_ocn is not None:
+                            _int_list.append(u10_ocn)
+                        _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list, dim=0))
+                        tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn = (
+                            _int_ocn[0], _int_ocn[1], _int_ocn[2], _int_ocn[3], _int_ocn[4],
+                        )
+                        _ii = 5
+                        if sw_par_ocn is not None:
+                            sw_par_ocn = _int_ocn[_ii]
+                            _ii += 1
+                        if u10_ocn is not None:
+                            u10_ocn = _int_ocn[_ii]
+                        precip_ocn = atm_to_ocn_intensive(coupler, precip_ocn, ocean_only_source=False)
+                        runoff_tot_ocn, runoff_ice_ocn = atm_to_ocn_conservative_flux_batch(
+                            coupler,
+                            torch.stack([runoff_tot_ocn, runoff_ice_ocn], dim=0),
+                            ocean_only_source=False,
+                            non_negative=True,
+                        ).unbind(dim=0)
+                        if river_mouth_ocn is not None:
+                            river_mouth_ocn = atm_to_ocn_conservative_flux(coupler, river_mouth_ocn, ocean_only_source=True, non_negative=True)
+                        if getattr(sfc, "f_pond", None) is not None and sfc.f_pond is not None and getattr(active_ocn_sfc, "f_pond", None) is not None:
+                            active_ocn_sfc.f_pond = atm_to_ocn_intensive(coupler, sfc.f_pond, ocean_only_source=True)
+
+                with _device_ctx(ocn_dev):
+                    step_ogcm_voronoi(
+                        ogcm=model.ogcm,
+                        sfc=active_ocn_sfc,
+                        mesh=active_ocn_mesh,
+                        tau_x_sfc=tau_x_ocn,
+                        tau_y_sfc=tau_y_ocn,
+                        f_seaice=f_ice_ocn,
+                        evap_cell=evap_ocn,
+                        precip_cell=precip_ocn,
+                        runoff_total=runoff_tot_ocn,
+                        runoff_glacier=runoff_ice_ocn,
+                        dt=dt_ocn,
+                        enable_seaice_drift=bool(cfg.enable_seaice_drift),
+                        sw_net_ocn=sw_net_ocn,
+                        sw_par_ocn=sw_par_ocn,
+                        u10_ocn=u10_ocn,
+                        co2_ppmv=model.current_co2_ppmv(),
+                        river_mouth_flux=river_mouth_ocn,
+                        enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+                        enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
+                        enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
+                        enable_submeso=bool(cfg.enable_ogcm_submeso),
+                        enable_tidal_mixing=bool(cfg.enable_ogcm_tidal_mixing),
+                        enable_o2_omz=bool(cfg.enable_ocean_o2_omz),
+                        langmuir_fac=langmuir_use,
+                        bgc_stride=bgc_stride_val,
                     )
-                    _ii = 5
-                    if sw_par_ocn is not None:
-                        sw_par_ocn = _int_ocn[_ii]
-                        _ii += 1
-                    if u10_ocn is not None:
-                        u10_ocn = _int_ocn[_ii]
-                    precip_ocn = atm_to_ocn_intensive(coupler, precip_ocn, ocean_only_source=False)
-                    runoff_tot_ocn, runoff_ice_ocn = atm_to_ocn_conservative_flux_batch(
-                        coupler,
-                        torch.stack([runoff_tot_ocn, runoff_ice_ocn], dim=0),
-                        ocean_only_source=False,
-                        non_negative=True,
-                    ).unbind(dim=0)
-                    if river_mouth_ocn is not None:
-                        river_mouth_ocn = atm_to_ocn_conservative_flux(coupler, river_mouth_ocn, ocean_only_source=True, non_negative=True)
-                    if getattr(sfc, "f_pond", None) is not None and sfc.f_pond is not None and getattr(active_ocn_sfc, "f_pond", None) is not None:
-                        active_ocn_sfc.f_pond = atm_to_ocn_intensive(coupler, sfc.f_pond, ocean_only_source=True)
-
-                step_ogcm_voronoi(
-                    ogcm=model.ogcm,
-                    sfc=active_ocn_sfc,
-                    mesh=active_ocn_mesh,
-                    tau_x_sfc=tau_x_ocn,
-                    tau_y_sfc=tau_y_ocn,
-                    f_seaice=f_ice_ocn,
-                    evap_cell=evap_ocn,
-                    precip_cell=precip_ocn,
-                    runoff_total=runoff_tot_ocn,
-                    runoff_glacier=runoff_ice_ocn,
-                    dt=dt_ocn,
-                    enable_seaice_drift=bool(cfg.enable_seaice_drift),
-                    sw_net_ocn=sw_net_ocn,
-                    sw_par_ocn=sw_par_ocn,
-                    u10_ocn=u10_ocn,
-                    co2_ppmv=model.current_co2_ppmv(),
-                    river_mouth_flux=river_mouth_ocn,
-                    enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
-                    enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
-                    enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
-                    enable_submeso=bool(cfg.enable_ogcm_submeso),
-                    enable_tidal_mixing=bool(cfg.enable_ogcm_tidal_mixing),
-                    enable_o2_omz=bool(cfg.enable_ocean_o2_omz),
-                    langmuir_fac=langmuir_use,
-                    bgc_stride=bgc_stride_val,
-                )
                 if has_indep_ocn:
-                    from aoba.ocean_coupler import ocn_to_atm_mean_batch
-
                     ocn_fields = [
                         active_ocn_sfc.t_ocean_ml,
                         active_ocn_sfc.m_seaice,
@@ -4539,11 +4613,12 @@ def step_aoba_model(
                         assert active_ocn_sfc.f_pond is not None and sfc.f_pond is not None
                         ocn_fields.append(active_ocn_sfc.f_pond)
                         fb_fields.append(sfc.f_pond)
-                    atm_mapped = ocn_to_atm_mean_batch(
-                        model.ocn_coupler,
-                        torch.stack(ocn_fields, dim=0),
-                        fallback_atm=torch.stack(fb_fields, dim=0),
-                    )
+                    with _device_ctx(ocn_dev):
+                        atm_mapped = ocn_to_atm_mean_batch(
+                            model.ocn_coupler,
+                            torch.stack(ocn_fields, dim=0),
+                            fallback_atm=torch.stack(fb_fields, dim=0),
+                        )
                     sfc.t_ocean_ml, sfc.m_seaice, sfc.swe_seaice, sfc.h_ocean_ml = (
                         atm_mapped[0], atm_mapped[1], atm_mapped[2], atm_mapped[3]
                     )
@@ -4556,67 +4631,234 @@ def step_aoba_model(
                 _sync_sfc_sub_from_ocean()
                 did_sync_sfc_sub = True
 
-            min_stream_step = max(4, 3 * ocn_stride * bgc_stride_val)
-            ossp_warmup_active = (
-                (bool(cfg.enable_crm_self_distill) or bool(cfg.enable_rad_self_distill))
-                and model.step_count <= int(cfg.crm_distill_warmup_steps) + 4
-            )
-            ocean_stream = (
-                get_cuda_aux_stream("ocean", atmos.rho_d.device)
-                if (
-                    can_use_cuda_stream_overlap(atmos.rho_d.device)
-                    and model.step_count >= min_stream_step
-                    and not ossp_warmup_active
-                )
-                else None
-            )
-            if ocean_stream is not None:
-                default_stream = torch.cuda.current_stream(atmos.rho_d.device)
-                ocean_stream.wait_stream(default_stream)
-                _dev_idx_ocn = atmos.rho_d.device.index if atmos.rho_d.device.index is not None else 0
-                _seen_in_rec: set[int] = set()
-                _record_cuda_tensors_on_stream(
-                    (
-                        tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, precip_ocn, sw_net_ocn,
-                        runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn, sw_par_ocn, u10_ocn, langmuir_use,
-                        t1_cell_before, m_ice_cell_before, swe_ice_cell_before, is_ocn_sub,
-                        sfc, sfc_sub, active_ocn_sfc, model.ogcm,
-                    ),
-                    ocean_stream,
-                    _seen_in_rec,
-                )
-                # Keep warmup-allocated OGCM/sea-ice workspace caches valid while `ocean_stream` executes
-                from aoba import kernels_physics as _kp_ocn
-                from aoba.kernels_ac_grid import _OGCM_BC_WS_CACHE
-                from aoba.ocean_ogcm import _OGCM_MOM_WS_CACHE
+            if is_cross_cuda:
+                # Asynchronous cross-GPU 3D OGCM execution: batch atmosphere->ocean inputs into one
+                # contiguous `[K, nc]` P2P transfer, execute OGCM + coupler on `ocn_dev` concurrently
+                # with Host+CRM on `atm_dev`, and synchronize at post-dynamics join below.
+                atm_stream = torch.cuda.current_stream(atm_dev)
+                ocn_stream = model.rad_cache.get("_2gpu_ocn_stream")
+                if ocn_stream is None:
+                    ocn_stream = torch.cuda.Stream(device=ocn_dev)
+                    model.rad_cache["_2gpu_ocn_stream"] = ocn_stream
+                ev_in = model.rad_cache.get("_2gpu_ev_in")
+                if ev_in is None:
+                    ev_in = torch.cuda.Event()
+                    model.rad_cache["_2gpu_ev_in"] = ev_in
+                ev_ocn_calc = model.rad_cache.get("_2gpu_ev_out")
+                if ev_ocn_calc is None:
+                    ev_ocn_calc = torch.cuda.Event()
+                    model.rad_cache["_2gpu_ev_out"] = ev_ocn_calc
+                ev_ocn_read = model.rad_cache.get("_2gpu_ev_read")
+                if ev_ocn_read is None:
+                    ev_ocn_read = torch.cuda.Event()
+                    model.rad_cache["_2gpu_ev_read"] = ev_ocn_read
 
-                for _ws_cache in (
-                    _kp_ocn._EVP_WS_CACHE,
-                    _kp_ocn._BT_WS_CACHE,
-                    _kp_ocn._OGCM_FCT_WS_CACHE,
-                    _kp_ocn._OGCM_GM_WS_CACHE,
-                    _kp_ocn._ITD_ADV_WS_CACHE,
-                    _kp_ocn._WAVE_SWELL_WS_CACHE,
-                    _OGCM_BC_WS_CACHE,
-                    _OGCM_MOM_WS_CACHE,
-                ):
-                    for _wk, _wv in _ws_cache.items():
-                        if isinstance(_wk, tuple) and len(_wk) >= 2 and _wk[0] == "cuda" and _wk[1] == _dev_idx_ocn:
-                            _record_cuda_tensors_on_stream(_wv, ocean_stream, _seen_in_rec)
-                with torch.cuda.stream(ocean_stream):
-                    _run_ogcm_and_sync()
-                _record_cuda_tensors_on_stream(
-                    (sfc, sfc_sub, active_ocn_sfc, model.ogcm),
-                    default_stream,
+                has_sw_par = sw_par_ocn is not None
+                has_u10 = u10_ocn is not None
+                has_river_m = river_mouth_ocn is not None
+                has_f_pond = (
+                    getattr(sfc, "f_pond", None) is not None
+                    and sfc.f_pond is not None
+                    and getattr(active_ocn_sfc, "f_pond", None) is not None
                 )
-                pending_ocean_stream = ocean_stream
-            else:
-                _run_ogcm_and_sync()
-            model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
-            if pending_ocean_stream is None:
-                maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
-            else:
+                sync_sal = (
+                    getattr(active_ocn_sfc, "s_ocean_ml", None) is not None
+                    and getattr(sfc, "s_ocean_ml", None) is not None
+                )
+                sync_pond = has_f_pond
+
+                in_rows = [
+                    dt_ml_atm, dm_ice_atm, dswe_ice_atm, t_ml_pre_sfc, sfc.h_ocean_ml,
+                    tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn, precip_ocn, runoff_tot_ocn, runoff_ice_ocn,
+                ]
+                if has_sw_par:
+                    assert sw_par_ocn is not None
+                    in_rows.append(sw_par_ocn)
+                if has_u10:
+                    assert u10_ocn is not None
+                    in_rows.append(u10_ocn)
+                if has_river_m:
+                    assert river_mouth_ocn is not None
+                    in_rows.append(river_mouth_ocn)
+                if has_f_pond:
+                    assert sfc.f_pond is not None
+                    in_rows.append(sfc.f_pond)
+                in_atm = torch.stack(in_rows, dim=0).contiguous()
+                ev_in.record(atm_stream)
+
+                with _device_ctx(ocn_dev):
+                    ocn_def_stream = torch.cuda.current_stream(ocn_dev)
+                in_ocn = model.rad_cache.get("_2gpu_in_ocn")
+                with _device_ctx(ocn_dev), torch.cuda.stream(ocn_stream):
+                    ocn_stream.wait_event(ev_in)
+                    ocn_stream.wait_stream(ocn_def_stream)
+                    if in_ocn is None or tuple(in_ocn.shape) != tuple(in_atm.shape) or in_ocn.dtype != in_atm.dtype:
+                        in_ocn = torch.empty(in_atm.shape, device=ocn_dev, dtype=in_atm.dtype)
+                        model.rad_cache["_2gpu_in_ocn"] = in_ocn
+                    in_ocn.copy_(in_atm, non_blocking=True)
+
+                    apply_atm_surface_increments_to_ocn_sfc(
+                        coupler,
+                        active_ocn_sfc,
+                        in_ocn[0],
+                        in_ocn[1],
+                        in_ocn[2],
+                        t_ml_atm_ref=in_ocn[3],
+                        h_ml_atm=in_ocn[4],
+                        dt=dt,
+                    )
+                    r_idx = 13
+                    _int_list_ocn = [in_ocn[5], in_ocn[6], in_ocn[7], in_ocn[8], in_ocn[9]]
+                    if has_sw_par:
+                        _int_list_ocn.append(in_ocn[r_idx])
+                        r_idx += 1
+                    if has_u10:
+                        _int_list_ocn.append(in_ocn[r_idx])
+                        r_idx += 1
+                    _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list_ocn, dim=0))
+                    _tx_o, _ty_o, _fi_o, _ev_o, _sw_o = _int_ocn[0], _int_ocn[1], _int_ocn[2], _int_ocn[3], _int_ocn[4]
+                    _oi = 5
+                    _par_o = _int_ocn[_oi] if has_sw_par else None
+                    if has_sw_par:
+                        _oi += 1
+                    _u10_o = _int_ocn[_oi] if has_u10 else None
+                    _pr_o = atm_to_ocn_intensive(coupler, in_ocn[10], ocean_only_source=False)
+                    _rt_o, _ri_o = atm_to_ocn_conservative_flux_batch(
+                        coupler,
+                        in_ocn[11:13],
+                        ocean_only_source=False,
+                        non_negative=True,
+                    ).unbind(dim=0)
+                    _rm_o = None
+                    if has_river_m:
+                        _rm_o = atm_to_ocn_conservative_flux(coupler, in_ocn[r_idx], ocean_only_source=True, non_negative=True)
+                        r_idx += 1
+                    if has_f_pond:
+                        active_ocn_sfc.f_pond = atm_to_ocn_intensive(coupler, in_ocn[r_idx], ocean_only_source=True)
+                        r_idx += 1
+
+                    step_ogcm_voronoi(
+                        ogcm=model.ogcm,
+                        sfc=active_ocn_sfc,
+                        mesh=active_ocn_mesh,
+                        tau_x_sfc=_tx_o,
+                        tau_y_sfc=_ty_o,
+                        f_seaice=_fi_o,
+                        evap_cell=_ev_o,
+                        precip_cell=_pr_o,
+                        runoff_total=_rt_o,
+                        runoff_glacier=_ri_o,
+                        dt=dt_ocn,
+                        enable_seaice_drift=bool(cfg.enable_seaice_drift),
+                        sw_net_ocn=_sw_o,
+                        sw_par_ocn=_par_o,
+                        u10_ocn=_u10_o,
+                        co2_ppmv=model.current_co2_ppmv(),
+                        river_mouth_flux=_rm_o,
+                        enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+                        enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
+                        enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
+                        enable_submeso=bool(cfg.enable_ogcm_submeso),
+                        enable_tidal_mixing=bool(cfg.enable_ogcm_tidal_mixing),
+                        enable_o2_omz=bool(cfg.enable_ocean_o2_omz),
+                        langmuir_fac=langmuir_use,
+                        bgc_stride=bgc_stride_val,
+                    )
+                    ocn_fields = [
+                        active_ocn_sfc.t_ocean_ml,
+                        active_ocn_sfc.m_seaice,
+                        active_ocn_sfc.swe_seaice,
+                        active_ocn_sfc.h_ocean_ml,
+                    ]
+                    if sync_sal:
+                        assert active_ocn_sfc.s_ocean_ml is not None
+                        ocn_fields.append(active_ocn_sfc.s_ocean_ml)
+                    if sync_pond:
+                        assert active_ocn_sfc.f_pond is not None
+                        ocn_fields.append(active_ocn_sfc.f_pond)
+                    out_ocn = ocn_to_atm_mean_batch(
+                        coupler,
+                        torch.stack(ocn_fields, dim=0),
+                        fallback_atm=None,
+                        out_device=ocn_dev,
+                    ).contiguous()
+                    ev_ocn_calc.record(ocn_stream)
+
+                pending_2gpu_ocn = {
+                    "ev_out": ev_ocn_calc,
+                    "ev_read": ev_ocn_read,
+                    "out_ocn": out_ocn,
+                    "in_atm_ref": in_atm,
+                    "ocn_dev": ocn_dev,
+                    "sync_sal": sync_sal,
+                    "sync_pond": sync_pond,
+                }
                 _defer_ocn_reclaim = True
+            else:
+                min_stream_step = max(4, 3 * ocn_stride * bgc_stride_val)
+                ossp_warmup_active = (
+                    (bool(cfg.enable_crm_self_distill) or bool(cfg.enable_rad_self_distill))
+                    and model.step_count <= int(cfg.crm_distill_warmup_steps) + 4
+                )
+                ocean_stream = (
+                    get_cuda_aux_stream("ocean", atm_dev)
+                    if (
+                        (not has_indep_ocn or ocn_dev == atm_dev)
+                        and can_use_cuda_stream_overlap(atm_dev)
+                        and model.step_count >= min_stream_step
+                        and not ossp_warmup_active
+                    )
+                    else None
+                )
+                if ocean_stream is not None:
+                    default_stream = torch.cuda.current_stream(atm_dev)
+                    ocean_stream.wait_stream(default_stream)
+                    _dev_idx_ocn = atm_dev.index if atm_dev.index is not None else 0
+                    _seen_in_rec: set[int] = set()
+                    _record_cuda_tensors_on_stream(
+                        (
+                            tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, precip_ocn, sw_net_ocn,
+                            runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn, sw_par_ocn, u10_ocn, langmuir_use,
+                            t1_cell_before, m_ice_cell_before, swe_ice_cell_before, is_ocn_sub,
+                            sfc, sfc_sub, active_ocn_sfc, model.ogcm,
+                        ),
+                        ocean_stream,
+                        _seen_in_rec,
+                    )
+                    # Keep warmup-allocated OGCM/sea-ice workspace caches valid while `ocean_stream` executes
+                    from aoba import kernels_physics as _kp_ocn
+                    from aoba.kernels_ac_grid import _OGCM_BC_WS_CACHE
+                    from aoba.ocean_ogcm import _OGCM_MOM_WS_CACHE
+
+                    for _ws_cache in (
+                        _kp_ocn._EVP_WS_CACHE,
+                        _kp_ocn._BT_WS_CACHE,
+                        _kp_ocn._OGCM_FCT_WS_CACHE,
+                        _kp_ocn._OGCM_GM_WS_CACHE,
+                        _kp_ocn._ITD_ADV_WS_CACHE,
+                        _kp_ocn._WAVE_SWELL_WS_CACHE,
+                        _OGCM_BC_WS_CACHE,
+                        _OGCM_MOM_WS_CACHE,
+                    ):
+                        for _wk, _wv in _ws_cache.items():
+                            if isinstance(_wk, tuple) and len(_wk) >= 2 and _wk[0] == "cuda" and _wk[1] == _dev_idx_ocn:
+                                _record_cuda_tensors_on_stream(_wv, ocean_stream, _seen_in_rec)
+                    with torch.cuda.stream(ocean_stream):
+                        _run_ogcm_and_sync()
+                    _record_cuda_tensors_on_stream(
+                        (sfc, sfc_sub, active_ocn_sfc, model.ogcm),
+                        default_stream,
+                    )
+                    pending_ocean_stream = ocean_stream
+                else:
+                    _run_ogcm_and_sync()
+                model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
+                if pending_ocean_stream is None:
+                    maybe_reclaim_device_cache(atm_dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+                    if ocn_dev != atm_dev:
+                        maybe_reclaim_device_cache(ocn_dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="ocean")
+                else:
+                    _defer_ocn_reclaim = True
     else:
         if bool(cfg.enable_river_routing):
             from aoba.river_routing import init_river_routing_state, step_river_routing_voronoi
@@ -7502,6 +7744,35 @@ def step_aoba_model(
         _, volc_sad_3d = compute_volcanic_rad_optics_and_sad(model.volcanic_solar, pres_host_vs, atmos.dz_c)
         model.rad_cache["_volc_sad_3d_prev"] = volc_sad_3d
 
+    if pending_2gpu_ocn is not None:
+        _atm_cur_stream = torch.cuda.current_stream(atmos.rho_d.device)
+        _atm_cur_stream.wait_event(pending_2gpu_ocn["ev_out"])
+        _out_atm = pending_2gpu_ocn["out_ocn"].to(device=atmos.rho_d.device, non_blocking=True)
+        pending_2gpu_ocn["ev_read"].record(_atm_cur_stream)
+        _p_ocn_dev = pending_2gpu_ocn["ocn_dev"]
+        with _device_ctx(_p_ocn_dev):
+            torch.cuda.current_stream(_p_ocn_dev).wait_event(pending_2gpu_ocn["ev_read"])
+        _ocn_mask_atm = mesh.surf_type == SURF_OCEAN
+        sfc.t_ocean_ml = torch.where(_ocn_mask_atm, _out_atm[0], sfc.t_ocean_ml)
+        sfc.m_seaice = torch.where(_ocn_mask_atm, _out_atm[1], sfc.m_seaice)
+        sfc.swe_seaice = torch.where(_ocn_mask_atm, _out_atm[2], sfc.swe_seaice)
+        sfc.h_ocean_ml = torch.where(_ocn_mask_atm, _out_atm[3], sfc.h_ocean_ml)
+        _p_idx = 4
+        if pending_2gpu_ocn["sync_sal"]:
+            assert sfc.s_ocean_ml is not None
+            sfc.s_ocean_ml = torch.where(_ocn_mask_atm, _out_atm[_p_idx], sfc.s_ocean_ml)
+            _p_idx += 1
+        if pending_2gpu_ocn["sync_pond"]:
+            assert sfc.f_pond is not None
+            sfc.f_pond = torch.where(_ocn_mask_atm, _out_atm[_p_idx], sfc.f_pond)
+        _sync_sfc_sub_from_ocean()
+        did_sync_sfc_sub = True
+        model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
+        pending_2gpu_ocn = None
+        if _defer_ocn_reclaim:
+            _defer_ocn_reclaim = False
+            maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+            maybe_reclaim_device_cache(_p_ocn_dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="ocean")
     if pending_ocean_stream is not None:
         torch.cuda.current_stream(atmos.rho_d.device).wait_stream(pending_ocean_stream)
         pending_ocean_stream = None
@@ -8805,66 +9076,67 @@ def step_aoba_model(
                 if alk_bgc is not None: alk_bgc = alk_bgc * inv_dn
                 dep_acc["n"] = 0
         if dep_dt > 0.0:
-            if has_indep_ocn:
-                from aoba.ocean_coupler import (
-                    atm_to_ocn_conservative_flux,
-                    atm_to_ocn_conservative_flux_batch,
-                    atm_to_ocn_intensive_batch,
-                )
-
-                _dep_int: list[torch.Tensor] = []
-                _dep_names: list[str] = []
-                for _nm, _val in (("du", du_bgc), ("bc", bc_bgc), ("ln", ln_bgc), ("fire", fire_n_bgc)):
-                    if _val is not None:
-                        _dep_names.append(_nm)
-                        _dep_int.append(_val)
-                if _dep_int:
-                    _mapped_int = atm_to_ocn_intensive_batch(model.ocn_coupler, torch.stack(_dep_int, dim=0)).unbind(dim=0)
-                    _dmap = dict(zip(_dep_names, _mapped_int))
-                    du_bgc = _dmap.get("du", du_bgc)
-                    bc_bgc = _dmap.get("bc", bc_bgc)
-                    ln_bgc = _dmap.get("ln", ln_bgc)
-                    fire_n_bgc = _dmap.get("fire", fire_n_bgc)
-
-                _alk_ocn_only = bool(cfg.enable_river_routing) and model.river is not None
-                _riv_list: list[torch.Tensor] = []
-                _riv_names: list[str] = []
-                for _nm, _val in (("rn", riv_n_bgc), ("rc", riv_c_bgc), ("rf", riv_fe_bgc)):
-                    if _val is not None:
-                        _riv_names.append(_nm)
-                        _riv_list.append(_val)
-                if alk_bgc is not None and _alk_ocn_only:
-                    _riv_names.append("alk")
-                    _riv_list.append(alk_bgc)
-                if _riv_list:
-                    _mapped_riv = atm_to_ocn_conservative_flux_batch(
-                        model.ocn_coupler,
-                        torch.stack(_riv_list, dim=0),
-                        ocean_only_source=True,
-                        non_negative=True,
-                    ).unbind(dim=0)
-                    _rmap = dict(zip(_riv_names, _mapped_riv))
-                    riv_n_bgc = _rmap.get("rn", riv_n_bgc)
-                    riv_c_bgc = _rmap.get("rc", riv_c_bgc)
-                    riv_fe_bgc = _rmap.get("rf", riv_fe_bgc)
-                    if "alk" in _rmap:
-                        alk_bgc = _rmap["alk"]
-                if alk_bgc is not None and not _alk_ocn_only:
-                    alk_bgc = atm_to_ocn_conservative_flux(
-                        model.ocn_coupler, alk_bgc, ocean_only_source=False, non_negative=True
+            with _device_ctx(model.ogcm.temp.device):
+                if has_indep_ocn:
+                    from aoba.ocean_coupler import (
+                        atm_to_ocn_conservative_flux,
+                        atm_to_ocn_conservative_flux_batch,
+                        atm_to_ocn_intensive_batch,
                     )
-            elif alk_bgc is not None and not (bool(cfg.enable_river_routing) and model.river is not None):
-                w0 = model.ogcm.wet_c[0].to(alk_bgc.dtype)
-                a_ocn_sum = torch.clamp((mesh.area_cell * w0).sum(), min=1.0)
-                alk_tot = (alk_bgc * mesh.area_cell).sum()
-                alk_bgc = (alk_tot / a_ocn_sum) * w0
-            apply_atmospheric_bgc_deposition(
-                model.ogcm.bgc, model.ogcm, du_bgc, ln_bgc, alk_bgc, dep_dt,
-                bc_dep_kgm2s=bc_bgc, fire_n_dep_kgn_m2s=fire_n_bgc,
-                river_n_kgn_m2s=riv_n_bgc, river_c_kgc_m2s=riv_c_bgc, river_fe_mol_m2s=riv_fe_bgc,
-                balance_caco3_burial=not bool(cfg.enable_silicate_weathering),
-                area_cell=(model.ocn_mesh if has_indep_ocn else mesh).area_cell,
-            )
+
+                    _dep_int: list[torch.Tensor] = []
+                    _dep_names: list[str] = []
+                    for _nm, _val in (("du", du_bgc), ("bc", bc_bgc), ("ln", ln_bgc), ("fire", fire_n_bgc)):
+                        if _val is not None:
+                            _dep_names.append(_nm)
+                            _dep_int.append(_val)
+                    if _dep_int:
+                        _mapped_int = atm_to_ocn_intensive_batch(model.ocn_coupler, torch.stack(_dep_int, dim=0)).unbind(dim=0)
+                        _dmap = dict(zip(_dep_names, _mapped_int))
+                        du_bgc = _dmap.get("du", du_bgc)
+                        bc_bgc = _dmap.get("bc", bc_bgc)
+                        ln_bgc = _dmap.get("ln", ln_bgc)
+                        fire_n_bgc = _dmap.get("fire", fire_n_bgc)
+
+                    _alk_ocn_only = bool(cfg.enable_river_routing) and model.river is not None
+                    _riv_list: list[torch.Tensor] = []
+                    _riv_names: list[str] = []
+                    for _nm, _val in (("rn", riv_n_bgc), ("rc", riv_c_bgc), ("rf", riv_fe_bgc)):
+                        if _val is not None:
+                            _riv_names.append(_nm)
+                            _riv_list.append(_val)
+                    if alk_bgc is not None and _alk_ocn_only:
+                        _riv_names.append("alk")
+                        _riv_list.append(alk_bgc)
+                    if _riv_list:
+                        _mapped_riv = atm_to_ocn_conservative_flux_batch(
+                            model.ocn_coupler,
+                            torch.stack(_riv_list, dim=0),
+                            ocean_only_source=True,
+                            non_negative=True,
+                        ).unbind(dim=0)
+                        _rmap = dict(zip(_riv_names, _mapped_riv))
+                        riv_n_bgc = _rmap.get("rn", riv_n_bgc)
+                        riv_c_bgc = _rmap.get("rc", riv_c_bgc)
+                        riv_fe_bgc = _rmap.get("rf", riv_fe_bgc)
+                        if "alk" in _rmap:
+                            alk_bgc = _rmap["alk"]
+                    if alk_bgc is not None and not _alk_ocn_only:
+                        alk_bgc = atm_to_ocn_conservative_flux(
+                            model.ocn_coupler, alk_bgc, ocean_only_source=False, non_negative=True
+                        )
+                elif alk_bgc is not None and not (bool(cfg.enable_river_routing) and model.river is not None):
+                    w0 = model.ogcm.wet_c[0].to(alk_bgc.dtype)
+                    a_ocn_sum = torch.clamp((mesh.area_cell * w0).sum(), min=1.0)
+                    alk_tot = (alk_bgc * mesh.area_cell).sum()
+                    alk_bgc = (alk_tot / a_ocn_sum) * w0
+                apply_atmospheric_bgc_deposition(
+                    model.ogcm.bgc, model.ogcm, du_bgc, ln_bgc, alk_bgc, dep_dt,
+                    bc_dep_kgm2s=bc_bgc, fire_n_dep_kgn_m2s=fire_n_bgc,
+                    river_n_kgn_m2s=riv_n_bgc, river_c_kgc_m2s=riv_c_bgc, river_fe_mol_m2s=riv_fe_bgc,
+                    balance_caco3_burial=not bool(cfg.enable_silicate_weathering),
+                    area_cell=(model.ocn_mesh if has_indep_ocn else mesh).area_cell,
+                )
     # 8b-5. Prognostic Natural CH4 & N2O Cycles
     if bool(cfg.enable_prognostic_ch4_n2o):
         from aoba.trace_gas_cycle import init_trace_gas_cycle_state, step_trace_gas_cycle
@@ -8917,7 +9189,7 @@ def step_aoba_model(
         if fg_ocn_c is not None and has_indep_ocn and model.ocn_coupler is not None:
             from aoba.ocean_coupler import ocn_to_atm_mean
 
-            z_fg_fb = torch.zeros((nc,), device=fg_ocn_c.device, dtype=fg_ocn_c.dtype)
+            z_fg_fb = torch.zeros((nc,), device=atmos.rho_d.device, dtype=fg_ocn_c.dtype)
             fg_host_c = ocn_to_atm_mean(model.ocn_coupler, fg_ocn_c, fallback_atm=z_fg_fb)
         weath_sink = float(model.weathering.weath_co2_pgc_yr) if (bool(cfg.enable_silicate_weathering) and model.weathering is not None) else 0.0
         volc_src = float(cfg.volcanic_co2_pgc_yr) if bool(cfg.enable_silicate_weathering) else 0.0
