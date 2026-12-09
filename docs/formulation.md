@@ -1210,13 +1210,13 @@ A_{0,\mathrm{fav}} &= A_{0,\mathrm{day}}\,\beta_{\mathrm{opt}}
 \end{aligned} \tag{7.22}
 $$
 
-**1. Annual Ceiling $\mathrm{fAPAR}_{\max}$ and $L_{\max}$ (Cai et al., 2025, Eqs. 1–2, 12; Zhou et al., 2025, Eq. 6)**: From aridity index $\mathrm{AI} = \mathrm{PET}_{\mathrm{yr}}/P_{\mathrm{yr}}$ and usable precipitation fraction $f_0(\mathrm{AI})$, water-limited $\mathrm{fAPAR}_w$ and energy-limited $\mathrm{fAPAR}_c$ (solving marginal profit $\partial[A_{0,\mathrm{yr}}(1 - e^{-k L}) - z_{\mathrm{eff}} L]/\partial L = 0$) combine via smooth log-sum-exp minimum ($K_{\mathrm{lse}} = 10$):
+**1. Annual Ceiling $\mathrm{fAPAR}_{\max}$ and $L_{\max}$ (Cai et al., 2025, Eqs. 1–2, 12; Zhou et al., 2025, Eq. 6)**: From aridity index $\mathrm{AI} = \mathrm{PET}_{\mathrm{yr}}/P_{\mathrm{yr}}$, effective seasonal drought duration $d_{\mathrm{eff}} = \max(D_{\max}, \operatorname{clamp}(D_{\mathrm{cum}}/E_{\mathrm{pot}}, 0, 200))$ combining PET-referenced dry spells and cumulative deficit, and usable precipitation fraction $f_0(\mathrm{AI}, d_{\mathrm{eff}})$, water-limited $\mathrm{fAPAR}_w$ and energy-limited $\mathrm{fAPAR}_c$ (solving marginal profit $\partial[A_{0,\mathrm{yr}}(1 - e^{-k L}) - z_{\mathrm{eff}} L]/\partial L = 0$) combine via smooth log-sum-exp minimum ($K_{\mathrm{lse}} = 10$):
 
 $$
 \begin{aligned}
-\mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \\
-f_0(\mathrm{AI}) &= 0.80\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
-\mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{eff,yr}})}{1.6\,D\,A_{0,\mathrm{yr}}}, \qquad \mathrm{fAPAR}_c = 1 - \frac{z_{\mathrm{eff}}}{k A_{0,\mathrm{yr}}}
+\mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \qquad f_{\mathrm{seas}} = 1 - 0.42\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 55.0}{18.0}\right), \\
+f_0(\mathrm{AI}, d_{\mathrm{eff}}) &= 0.80\,f_{\mathrm{seas}}\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
+\mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI}, d_{\mathrm{eff}})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{eff,yr}})}{1.6\,D\,A_{0,\mathrm{yr}}}, \qquad \mathrm{fAPAR}_c = 1 - \frac{z_{\mathrm{eff}}}{k A_{0,\mathrm{yr}}}
 \end{aligned} \tag{7.23}
 $$
 
@@ -1254,12 +1254,12 @@ c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)\big], \qquad c
 \end{aligned} \tag{7.27}
 $$
 
-Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), dry-season hydraulic-embolism maintenance stress $S_{\mathrm{drought}}$ combining annual aridity above $\mathrm{AI} = 1.6$ and warm-climate dry-spell persistence $D_{\max}$ exceeding 45 days (with $C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Choat et al., 2012), and a 25-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$:
+Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), dry-season hydraulic-embolism maintenance stress $S_{\mathrm{drought}}$ combining annual aridity above $\mathrm{AI} = 1.6$ and warm-climate effective dry-season duration $d_{\mathrm{eff}}$ exceeding 45 days (with $C_{\mathrm{drought}} = 14.0\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Choat et al., 2012), and a 25-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$:
 
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.6)\big)(1 - f_{\mathrm{gsl}}),\ 0.75\,\sigma\!\left(\frac{D_{\max} - 45.0}{12.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\right), \\
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.6)\big)(1 - f_{\mathrm{gsl}}),\ 0.85\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 45.0}{12.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\right), \\
 g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 11.0\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{25}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{4(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)
@@ -1285,13 +1285,13 @@ S_{R,\mathrm{tgt}} &= \operatorname{clamp}\!\big(50 + 1.35\,D_{\mathrm{cum}},\ 5
 \end{aligned} \tag{7.30}
 $$
 
-**5. Available Water-Balance Index, Canopy Closure, Woody Cover & Thermal Treeline Canopy Height $h_c$ (Kempes et al., 2011; Körner, 2012; Paulsen & Körner, 2014)**: Potential canopy height combines hydraulic water supply (moisture index $\mathrm{MI}$ saturating at $1.30$), canopy leaf closure ($\mathrm{fAPAR}_{\max}$), annual thermal carbon supply ($\mathrm{PI} = \operatorname{clamp}(A_{0,\mathrm{yr}}/202, 0, 1.35)$), woody-versus-$\mathrm{C}_4$ herbaceous cover ($f_{\mathrm{wood}} = \operatorname{clamp}(1 - 0.85 f_{\mathrm{C4}}, 0.12, 1.0)$), and the growing-season thermal and duration xylogenesis treeline threshold ($\sigma(0.167(A_{0,\mathrm{yr}} - 80.0))\,\sigma(20.0(f_{\mathrm{gsl}} - 0.30))$), updated via a 1-year EMA:
+**5. Available Water-Balance Index, Hydraulic VPD/Drought Scaling, Canopy Closure, Woody Cover & Thermal Treeline Canopy Height $h_c$ (Kempes et al., 2011; Körner, 2012; Paulsen & Körner, 2014)**: Grid-mean potential canopy height combines hydraulic water supply (moisture index $\mathrm{MI}$ saturating at $1.30$), canopy leaf closure ($\mathrm{fAPAR}_{\max}$), favorable-season carbon supply ($\mathrm{PI} = \operatorname{clamp}(A_{0,\mathrm{fav,yr}}/202, 0, 1.25)$), woody-versus-$\mathrm{C}_4$ herbaceous cover ($f_{\mathrm{wood}} = \operatorname{clamp}(1 - 0.85 f_{\mathrm{C4}}, 0.12, 1.0)$), VPD and dry-season xylem hydraulic tension factors ($f_{\mathrm{VPD}}, f_{\mathrm{dr}}$), and the favorable-season xylogenesis treeline threshold ($\sigma(0.12(A_{0,\mathrm{fav,yr}} - 115.0))\,\sigma(24.0(f_{\mathrm{gsl}} - 0.28))$), updated via a 1-year EMA:
 
 $$
 \begin{aligned}
-\mathrm{MI} &= \operatorname{clamp}\!\left(\frac{P_{\mathrm{yr}}}{\max(\mathrm{PET}_{\mathrm{yr}},\ 50.0)},\ 0,\ 1.30\right), \qquad \mathrm{PI} = \operatorname{clamp}\!\left(\frac{A_{0,\mathrm{yr}}}{202.0},\ 0,\ 1.35\right), \\
-f_{\mathrm{wood}} &= \operatorname{clamp}\!\big(1 - 0.85\,f_{\mathrm{C4}},\ 0.12,\ 1.0\big), \\
-h_{c,\mathrm{tgt}} &= \operatorname{clamp}\!\Big(38.0\,\left(\frac{\mathrm{MI}}{1.25}\right)^{0.75}\,\mathrm{fAPAR}_{\max}^{0.90}\,\mathrm{PI}^{0.35}\,f_{\mathrm{wood}}\,\sigma\big(0.167(A_{0,\mathrm{yr}} - 80.0)\big)\,\sigma\big(20.0(f_{\mathrm{gsl}} - 0.30)\big),\ 0.05,\ 40.0\Big)\ [\mathrm{m}]
+\mathrm{MI} &= \operatorname{clamp}\!\left(\frac{P_{\mathrm{yr}}}{\max(\mathrm{PET}_{\mathrm{yr}},\ 50.0)},\ 0,\ 1.30\right), \qquad \mathrm{PI} = \operatorname{clamp}\!\left(\frac{A_{0,\mathrm{fav,yr}}}{202.0},\ 0,\ 1.25\right), \\
+f_{\mathrm{wood}} &= \operatorname{clamp}\!\big(1 - 0.85\,f_{\mathrm{C4}},\ 0.12,\ 1.0\big), \qquad f_{\mathrm{VPD}} = \sqrt{\frac{850.0}{\operatorname{clamp}(D_{\mathrm{ann}}, 550.0, 3500.0)}}, \qquad f_{\mathrm{dr}} = 1 - 0.45\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 60.0}{18.0}\right), \\
+h_{c,\mathrm{tgt}} &= \operatorname{clamp}\!\Big(30.5\,\left(\frac{\mathrm{MI}}{1.25}\right)^{0.75}\,\mathrm{fAPAR}_{\max}^{0.90}\,\mathrm{PI}^{0.25}\,f_{\mathrm{wood}}\,f_{\mathrm{VPD}}\,f_{\mathrm{dr}}\,\sigma\big(0.12(A_{0,\mathrm{fav,yr}} - 115.0)\big)\,\sigma\big(24.0(f_{\mathrm{gsl}} - 0.28)\big),\ 0.05,\ 35.0\Big)\ [\mathrm{m}]
 \end{aligned} \tag{7.31}
 $$
 
@@ -1466,7 +1466,8 @@ $$
 \begin{aligned}
 \Delta C_{\mathrm{flush}} &= \min\!\Big[\big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(\mathrm{LMA}_{\mathrm{eff}}\,L - C_l,\ 0\big),\ 0.025\big(1 - e^{-\Delta t / 1\ \mathrm{d}}\big)C_r\Big], \\
 \Delta N_{\mathrm{flush}} &= \min\!\left(\frac{\Delta C_{\mathrm{flush}}}{30.0},\ 0.50\,N_r\right), \qquad C_l' = C_l + \Delta C_{\mathrm{flush}}, \\
-\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \\
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad C_{w,\mathrm{cap}} = 0.52\,h_c^{1.25}\operatorname{clamp}\!\left(0.08 + 0.92\frac{L}{1.5},\ 0.08,\ 1.0\right), \\
+\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 180\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ \operatorname{clamp}\!\left[\left(\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.18}\right)^{0.80},\ 0.50,\ 35.0\right]\right), \\
 \Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l'}N_l', \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l' - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
 \end{aligned} \tag{7.44b}
 $$

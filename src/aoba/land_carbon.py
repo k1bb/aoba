@@ -441,7 +441,32 @@ def _sync_lai_and_shed_excess_leaf(
     lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, -d_c_shed, lc.c_leaf_comp)
     lc.c_lit_fast, lc.c_lit_fast_comp = _kahan_add(lc.c_lit_fast, d_c_shed, lc.c_lit_fast_comp)
 
-    # Downward-only leaf-carbon cap on EEO LAI with pioneer seedling germination floor up to LAI = 0.08
+    # Structural woody allometry & dieback self-thinning (strict C & N conservation into slow woody litter)
+    hc_cur = torch.clamp(bio.h_canopy, min=0.05)
+    c_wood_cap = (0.52 * torch.pow(hc_cur, 1.25)) * torch.clamp(
+        0.08 + 0.92 * (torch.clamp(bio.lai, min=0.0) / 1.5), 0.08, 1.0
+    )
+    relax_wd = -math.expm1(-float(dt) / (180.0 * 86400.0))
+    c_wood_cur = torch.clamp(lc.c_wood, min=0.0)
+    d_c_wdie = relax_wd * torch.clamp(c_wood_cur - c_wood_cap, min=0.0) * is_land_f
+    if enable_nitrogen and lc.n_wood is not None and lc.n_lit_slow is not None:
+        assert lc.n_wood_comp is not None and lc.n_lit_slow_comp is not None
+        n_wood_cur = torch.clamp(lc.n_wood, min=0.0)
+        d_n_wdie = torch.where(
+            c_wood_cur > 1.0e-8,
+            (d_c_wdie / torch.clamp(c_wood_cur, min=1.0e-8)) * n_wood_cur,
+            torch.zeros_like(d_c_wdie),
+        ) * is_land_f
+        lc.n_wood, lc.n_wood_comp = _kahan_add(lc.n_wood, -d_n_wdie, lc.n_wood_comp)
+        lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, d_n_wdie, lc.n_lit_slow_comp)
+    lc.c_wood, lc.c_wood_comp = _kahan_add(lc.c_wood, -d_c_wdie, lc.c_wood_comp)
+    lc.c_lit_slow, lc.c_lit_slow_comp = _kahan_add(lc.c_lit_slow, d_c_wdie, lc.c_lit_slow_comp)
+
+    # Downward-only leaf-carbon cap on EEO LAI (up to seedling floor 0.08) & wood-biomass cap on height
+    h_from_wood = torch.clamp(torch.pow(torch.clamp(lc.c_wood, min=0.0) / 0.18, 0.80), min=0.50, max=35.0)
+    h_tgt = torch.minimum(bio.h_canopy, h_from_wood)
+    bio.h_canopy = torch.where(is_land_b, bio.h_canopy + relax_lc * (h_tgt - bio.h_canopy), bio.h_canopy)
+
     lai_from_c = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / lma_eff, 0.0, 8.0)
     lai_eff_cap = torch.maximum(lai_from_c, torch.minimum(bio.lai, torch.full_like(lai_from_c, 0.08)))
     lai_tgt = torch.minimum(bio.lai, lai_eff_cap)

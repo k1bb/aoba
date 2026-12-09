@@ -729,7 +729,7 @@ def init_biosphere_state(
         r25_c4=_f(0.50) * veg,
         f_c4=_f(0.15) * veg,
         lai=_f(2.0) * veg,
-        h_canopy=_f(6.0) * veg,
+        h_canopy=_f(2.0) * veg,
         s_root_cap=_f(150.0) * veg + _f(20.0) * (1.0 - veg),
         ema_ann_precip=_f(900.0),
         ema_ann_pet=_f(1100.0),
@@ -965,9 +965,10 @@ def update_daily_acclimation_smith(
     an_c3_mid = aj_opt_c3 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c3
     an_c4_mid = al_opt_c4 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c4
     adv_c4 = (an_c4_mid - an_c3_mid) / torch.clamp(torch.abs(an_c3_mid) + 1.0, min=1.0)
-    # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed forests (Luo et al., 2024; Still et al., 2003)
-    # Use woody canopy closure (height-gated LAI) so productive open grasslands/savannas do not shade themselves out of C4 dominance.
-    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 8.0) / 3.0)
+    # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed evergreen forests (Luo et al., 2024; Still et al., 2003).
+    # Weight shading by evergreen habit so seasonal deciduous savannas preserve open light windows for C4 grasses.
+    fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
+    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 8.0) / 3.0) * (0.35 + 0.65 * fevg_sh)
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0) * f_woody_shade)
     f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.04))
     # Slow ecological turnover (~60-day smoothing)
@@ -1492,13 +1493,16 @@ def update_daily_lai_root_height(
     a0_day = lue_c3 * torch.clamp(daily_ppfd_mol_m2, min=0.0) * cold_gate
 
     # Update growing-season drydown length D_max & daily PET for Holtzman et al. (2024) tau
-    is_dry = (daily_precip_mm < 0.5) & (daily_temp_k > C.T_FREEZE)
+    # Use PET-referenced dry threshold so minor subgrid drizzle does not artificially reset tropical dry spells.
+    p_dry_thresh = torch.clamp(0.35 * daily_pet_mm, min=0.5, max=2.5)
+    is_dry = (daily_precip_mm < p_dry_thresh) & (daily_temp_k > C.T_FREEZE)
+    wet_erode = daily_precip_mm / torch.clamp(0.50 * daily_pet_mm, min=2.5)
     dry_cur = bio.dry_spell_days if bio.dry_spell_days is not None else torch.zeros_like(daily_precip_mm)
     ann_max = bio.ann_max_dry_days if bio.ann_max_dry_days is not None else torch.full_like(daily_precip_mm, 15.0)
     ema_dmax = bio.ema_dmax_days if bio.ema_dmax_days is not None else torch.full_like(daily_precip_mm, 20.0)
     ema_pet = bio.ema_pet_day if bio.ema_pet_day is not None else torch.full_like(daily_precip_mm, 3.0)
 
-    dry_next = torch.where(is_dry, dry_cur + 1.0, torch.zeros_like(dry_cur))
+    dry_next = torch.where(is_dry, dry_cur + 1.0, torch.clamp(dry_cur - wet_erode, min=0.0))
     ann_max_next = torch.maximum(ann_max * (1.0 - alpha_yr), dry_next)
     bio.dry_spell_days = torch.where(veg, dry_next, torch.zeros_like(dry_next))
     bio.ann_max_dry_days = torch.where(veg, ann_max_next, torch.zeros_like(ann_max_next))
@@ -1538,12 +1542,14 @@ def update_daily_lai_root_height(
     bio.ema_tmin_k = ema_tmin_next
 
     # 2. Annual hydroclimatic water limit fAPAR_w & baseline canopy assimilation a_leaf
-    # In energy-limited climates (AI <= 1.9), humid-canopy usable precipitation fraction saturates
-    # at f_0 = 0.80 (calibrated from Zhou et al., 2025, Eq. 6 for pre-industrial CO2), declining
-    # smoothly as AI increases beyond 1.9 into water-limited regimes.
+    # In humid aseasonal climates, usable precipitation fraction reaches f_0 = 0.80 (Zhou et al., 2025, Eq. 6),
+    # tapering under strong wet/dry seasonality (monsoon runoff + dry-season canopy closure limits) and high aridity.
     ai = torch.clamp(bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0), 0.05, 50.0)
     ai_arid = torch.clamp(ai, min=1.9)
-    f0 = 0.80 * torch.exp(-0.604169 * (torch.log(ai_arid / 1.9) ** 2))  # Zhou et al. (2025, Eq. 6)
+    d_hyd_days = torch.clamp(bio.cum_deficit / torch.clamp(bio.ema_pet_day, min=1.0), 0.0, 200.0)
+    d_eff_days = torch.maximum(bio.ema_dmax_days, d_hyd_days)
+    f_seas = 1.0 - 0.42 * torch.sigmoid((d_eff_days - 55.0) / 18.0)
+    f0 = 0.80 * f_seas * torch.exp(-0.604169 * (torch.log(ai_arid / 1.9) ** 2))  # Zhou et al. (2025, Eq. 6)
     p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
     a0_yr = torch.clamp(bio.ema_ann_a0, min=1.0e-2)
 
@@ -1607,7 +1613,7 @@ def update_daily_lai_root_height(
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
     drought_stress = torch.maximum(
         torch.sigmoid(5.0 * (ai - 1.6)) * (1.0 - f_gsl),
-        0.75 * torch.sigmoid((bio.ema_dmax_days - 45.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+        0.85 * torch.sigmoid((d_eff_days - 45.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
 
@@ -1714,22 +1720,26 @@ def update_daily_lai_root_height(
     )
 
     # 5. Potential canopy height h_c [m] from vascular hydraulic balance (Kempes et al., 2011, Eqs. 2-5),
-    #    canopy closure fAPAR_max, woody-vs-C4 herbaceous partition (1 - 0.85 * f_c4), and universal
-    #    growing-season thermal & duration treeline (Körner, 2012, Ch. 3; Paulsen & Körner, 2014).
+    #    VPD & seasonal-drought xylem constraints, canopy closure fAPAR_max, woody-vs-C4 cover, and
+    #    favorable-season thermal & duration treeline (Körner, 2012, Ch. 3; Paulsen & Körner, 2014).
     #    AOBA Formulation Eq. (7.31).
     moisture_idx = torch.clamp(bio.ema_ann_precip / torch.clamp(bio.ema_ann_pet, min=50.0), 0.0, 1.30)
-    prod_idx = torch.clamp(a0_yr / 202.0, 0.0, 1.35)
+    prod_idx = torch.clamp(a0_fav_yr / 202.0, 0.0, 1.25)
     woody_fac = torch.clamp(1.0 - 0.85 * bio.f_c4, 0.12, 1.0)
-    treeline_th = torch.sigmoid(0.167 * (a0_yr - 80.0)) * torch.sigmoid(20.0 * (f_gsl - 0.30))
+    vpd_hyd = torch.sqrt(850.0 / torch.clamp(d_s_ann, min=550.0, max=3500.0))
+    drought_hyd = 1.0 - 0.45 * torch.sigmoid((d_eff_days - 60.0) / 18.0)
+    treeline_th = torch.sigmoid(0.12 * (a0_fav_yr - 115.0)) * torch.sigmoid(24.0 * (f_gsl - 0.28))
     hc_target = torch.clamp(
-        38.0
+        30.5
         * torch.pow(moisture_idx / 1.25, 0.75)
         * torch.pow(torch.clamp(fapar_max, min=0.0), 0.90)
-        * torch.pow(prod_idx, 0.35)
+        * torch.pow(prod_idx, 0.25)
         * woody_fac
+        * vpd_hyd
+        * drought_hyd
         * treeline_th,
         0.05,
-        40.0,
+        35.0,
     )
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(hc_target)
