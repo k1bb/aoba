@@ -1568,6 +1568,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_riv = ckpt["river"]
         if not needs_hremap:
             for k, v in ck_riv.items():
+                if k in _STATIC_RIVER_KEYS:
+                    continue
                 if hasattr(model.river, k):
                     setattr(model.river, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
         else:
@@ -1590,6 +1592,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_lk = ckpt["lakes"]
         if not needs_hremap:
             for k, v in ck_lk.items():
+                if k in _STATIC_LAKE_KEYS:
+                    continue
                 if hasattr(model.lakes, k):
                     setattr(model.lakes, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
         else:
@@ -1605,7 +1609,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 if isinstance(v, torch.Tensor) and int(v.shape[0]) == nc_old and hasattr(model.lakes, k):
                     setattr(model.lakes, k, _remap_horizontal_tensor(v.cpu(), atm_h_idx, nc_old).to(device=device))
             model.lakes.h_ml = torch.minimum(model.lakes.h_ml, torch.clamp(model.lakes.h_cap, min=1.0))
-        model.lakes.v_lake_m3 = torch.minimum(torch.clamp(model.lakes.v_lake_m3, min=0.0), model.lakes.v_cap_m3)
+        v_raw_lk = torch.clamp(model.lakes.v_lake_m3, min=0.0)
+        v_clamped_lk = torch.minimum(v_raw_lk, model.lakes.v_cap_m3)
+        if not needs_hremap and model.river is not None:
+            v_excess_lk = torch.clamp(v_raw_lk - v_clamped_lk, min=0.0)
+            model.river.storage_kg = model.river.storage_kg + v_excess_lk * 1000.0
+        model.lakes.v_lake_m3 = v_clamped_lk
         update_lake_hypsometry(model.lakes, model.mesh.area_cell)
 
     # 7b. Explicit bulk lightning charge state & optional OSSP lightning distillation head
@@ -2442,7 +2451,8 @@ def _build_monthly_mean_xarray(
         # Complete-optimality EEO vegetation & cloud/sea-ice diagnostics for spin-up & paper verification
         "h_canopy": "m", "f_evg": "1", "f_c4": "1", "s_root_cap": "kg m-2",
         "vcmax25": "umol m-2 s-1", "chi_leaf": "1",
-        "clt": "%", "lwp": "kg m-2", "iwp": "kg m-2", "prw": "kg m-2",
+        "clt": "%", "cll": "%", "clm": "%", "clh": "%",
+        "lwp": "kg m-2", "iwp": "kg m-2", "prw": "kg m-2",
         "siconc": "%", "sithick": "m",
         "tau_ngwd_col": "Pa", "tau_ogwd_col": "Pa",
         # Material cycles: terrestrial C/N, aerosols/dust, isotopes, trace gases, lightning/TLEs
@@ -2456,10 +2466,11 @@ def _build_monthly_mean_xarray(
         "aod_ss": "1", "aod_so4": "1", "aod_bc": "1", "aod_oc": "1",
         "ccn_aero_m3": "m-3", "dust_col_kgm2": "kg m-2",
         "emis_ss_kgm2s": "kg m-2 s-1", "emis_so4_kgm2s": "kg m-2 s-1",
-        "o3_sfc_ppbv": "ppbv", "o3_drydep": "kg m-2 s-1",
+        "o3_sfc_ppbv": "ppbv", "o3_tropo_du": "DU", "o3_drydep": "kg m-2 s-1",
         "co2_sfc_ppmv": "ppmv",
         "d18o_precip_permil": "permil", "d18o_snow_permil": "permil",
-        "f_wetland": "1", "f_lake": "1", "weath_alk_flux": "mol m-2 s-1",
+        "f_wetland": "1", "f_lake": "1", "h_lake": "m", "weath_alk_flux": "mol m-2 s-1",
+        "t_sfc_sub_std": "K", "lai_sub_std": "m2 m-2", "lai_sub_max": "m2 m-2",
         "flash_tot_rate": "fl m-2 s-1", "flash_cg_rate": "fl m-2 s-1",
         "sprite_rate": "sprites m-2 s-1", "elves_rate": "elves m-2 s-1", "nlc_frac": "1",
     }
@@ -2468,6 +2479,8 @@ def _build_monthly_mean_xarray(
         "ocn_sss": "psu",
         "ocn_h_bl": "m",
         "ocn_chl_sfc": "mg m-3",
+        "ocn_chl_dcm_max": "mg m-3",
+        "ocn_chl_dcm_depth": "m",
         "ocn_intpp": "mol C m-2 s-1",
         "ocn_epc100": "mol C m-2 s-1",
         "ocn_fgco2": "mol C m-2 s-1",
@@ -4180,7 +4193,11 @@ def main() -> None:
                 or (m_idx + 1 < len(mean_bounds) and step_in_yr >= mean_bounds[m_idx + 1])
             ):
                 sample: dict[str, torch.Tensor] = {}
+                pres_c = temp_c = None
+                if out_cfg.monthly_mean_include_2d or out_cfg.monthly_mean_include_3d:
+                    pres_c, _, temp_c = diagnose_pressure_temperature(model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v)
                 if out_cfg.monthly_mean_include_2d:
+                    assert pres_c is not None
                     rain = model.rad_cache.get("rain", torch.zeros_like(model.sfc.t_ocean_ml))
                     snow = model.rad_cache.get("snow", torch.zeros_like(model.sfc.t_ocean_ml))
                     evap = model.rad_cache.get("evap", torch.zeros_like(model.sfc.t_ocean_ml))
@@ -4193,11 +4210,19 @@ def main() -> None:
                     vcmax_m = (1.0 - fc4_m) * bio_m.vcmax25_c3 + fc4_m * bio_m.vcmax25_c4
                     chi_m = bio_m.chi_leaf if bio_m.chi_leaf is not None else torch.zeros_like(fc4_m)
                     dz_4m = model.atmos.dz_c[:, :, None, None]
-                    lwp_sub_m = (model.crm.rho_d * model.crm.q_c * dz_4m).sum(dim=0)
-                    iwp_sub_m = (model.crm.rho_d * model.crm.q_i * dz_4m).sum(dim=0)
+                    lwp_4d = model.crm.rho_d * model.crm.q_c * dz_4m
+                    qs_4m = model.crm.q_s if getattr(model.crm, "q_s", None) is not None else None
+                    iwp_4d = model.crm.rho_d * (model.crm.q_i + (0.5 * qs_4m if qs_4m is not None else 0.0)) * dz_4m
+                    lwp_sub_m = lwp_4d.sum(dim=0)
+                    iwp_sub_m = iwp_4d.sum(dim=0)
                     nc_m = model.mesh.n_cells
                     # COSP ISCCP/MODIS optical-depth threshold tau ~ 0.30 (~2.0 g m^-2 condensate path; Bodas-Salcedo et al., 2011)
                     clt_m = (((lwp_sub_m + iwp_sub_m) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    cwp_4d = lwp_4d + iwp_4d
+                    p4 = pres_c[: cwp_4d.shape[0], :, None, None]
+                    cll_m = ((cwp_4d.masked_fill(p4 <= 68000.0, 0.0).sum(dim=0) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    clm_m = ((cwp_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0), 0.0).sum(dim=0) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    clh_m = ((cwp_4d.masked_fill(p4 >= 44000.0, 0.0).sum(dim=0) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)
@@ -4226,6 +4251,9 @@ def main() -> None:
                         "vcmax25": vcmax_m,
                         "chi_leaf": chi_m,
                         "clt": clt_m,
+                        "cll": cll_m,
+                        "clm": clm_m,
+                        "clh": clh_m,
                         "lwp": lwp_m,
                         "iwp": iwp_m,
                         "prw": prw_m,
@@ -4233,14 +4261,21 @@ def main() -> None:
                         "sithick": sithick_m,
                     })
                     if model.ogcm is not None:
+                        from aoba.ocean_ogcm import diagnose_ocean_mld_003
+
                         og = model.ogcm
                         sample["ocn_eta"] = og.eta
                         sample["ocn_sss"] = og.sal[0]
                         if og.h_bl is not None:
                             sample["ocn_h_bl"] = og.h_bl
+                        sample["ocn_mld"] = diagnose_ocean_mld_003(og)
                         if og.bgc is not None:
                             bg = og.bgc
                             sample["ocn_chl_sfc"] = bg.chl[0]
+                            chl_dcm_max, chl_dcm_idx = bg.chl.max(dim=0)
+                            z_lvl_abs = torch.abs(og.z_c) if hasattr(og, "z_c") and og.z_c is not None else (torch.cumsum(og.h_k, dim=0) - 0.5 * og.h_k)
+                            sample["ocn_chl_dcm_max"] = chl_dcm_max
+                            sample["ocn_chl_dcm_depth"] = z_lvl_abs.to(dtype=chl_dcm_max.dtype)[chl_dcm_idx]
                             sample["ocn_intpp"] = bg.intpp
                             sample["ocn_epc100"] = bg.epc100
                             sample["ocn_fgco2"] = bg.fgco2
@@ -4275,6 +4310,10 @@ def main() -> None:
                     if model.ozone is not None:
                         sample["o3_tco_du"] = model.ozone.tco_du
                         sample["o3_sfc_ppbv"] = model.ozone.o3_sfc_ppbv
+                        # Tropospheric column ozone (WMO/OMI-MLS 150 ppbv ozonopause below 100 hPa)
+                        dn_air_o3 = (model.atmos.rho_d * model.atmos.dz_c / 0.0289647) * 6.02214076e23 * 1.0e-4
+                        trop_mask = ((model.ozone.o3_vmr < 150.0e-9) & (pres_c > 10000.0)).to(model.ozone.o3_vmr.dtype)
+                        sample["o3_tropo_du"] = (model.ozone.o3_vmr * dn_air_o3 * trop_mask).sum(dim=0) / 2.6867e16
                     if model.land_carbon is not None:
                         lc_s = model.land_carbon
                         nc_lc = model.mesh.n_cells
@@ -4316,6 +4355,14 @@ def main() -> None:
                         sample["f_wetland"] = model.maml_land.f_wetland.reshape(model.mesh.n_cells, -1).mean(dim=-1)
                     if getattr(model, "lakes", None) is not None:
                         sample["f_lake"] = model.lakes.f_lake
+                        sample["h_lake"] = model.lakes.h_lake
+                    if model.sfc_sub is not None:
+                        ss_d = model.sfc_sub
+                        t_sub_2d = ss_d.t_ocean_ml.where(ss_d.surf_type == SURF_OCEAN, ss_d.t_canopy).reshape(nc_m, -1)
+                        lai_sub_2d = ss_d.bio.lai.reshape(nc_m, -1)
+                        sample["t_sfc_sub_std"] = t_sub_2d.std(dim=-1, unbiased=False)
+                        sample["lai_sub_std"] = lai_sub_2d.std(dim=-1, unbiased=False)
+                        sample["lai_sub_max"] = lai_sub_2d.max(dim=-1).values
                     if getattr(model, "weathering", None) is not None and model.weathering.alk_flux_mol_m2s is not None:
                         sample["weath_alk_flux"] = model.weathering.alk_flux_mol_m2s
                     _du_ng = model.rad_cache.get("_du_ngwd", None)
@@ -4334,8 +4381,8 @@ def main() -> None:
                         sample["h_ice"] = model.icesheet.h_ice
                         sample["z_topo_dyn"] = model.mesh.z_topo
                 if out_cfg.monthly_mean_include_3d:
+                    assert pres_c is not None and temp_c is not None
                     u_c, v_c = get_atmos_cell_winds(model.mesh, model.atmos)
-                    pres_c, _, temp_c = diagnose_pressure_temperature(model.atmos.rho_d, model.atmos.theta_m, model.atmos.q_v)
                     sample.update({
                         "temp": temp_c,
                         "pres": pres_c,

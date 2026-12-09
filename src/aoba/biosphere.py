@@ -106,7 +106,7 @@ RHO_CD_PAR: float = 0.036          # Diffuse canopy-top PAR reflectance rho_cd [
 # Prognostic EEO LAI constants (Cai et al., 2025, Eq. 12; Zhou et al., 2025, Eqs. 6, 10, 15-20)
 Z_FOLIAGE_COST: float = 3.7        # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
 K_BEER_LAI: float = 0.50           # Canopy extinction coefficient k [-] (Cai et al., 2025; Zhou et al., 2025)
-SIGMA_ZHOU: float = 0.771          # Seasonal LAI-GPP shape factor sigma [-] (Zhou et al., 2025, Eq. 20)
+SIGMA_ZHOU: float = 1.0            # Legacy seasonal LAI-GPP shape factor kept for param compatibility [-]
 ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory) [-] (Mengoli et al., 2022; Zhou et al., 2025)
 
 # Evergreen vs. Deciduous leaf-habit EEO constants (Kikuzawa, 1991, Eqs. 1-5; Givnish, 2002;
@@ -773,7 +773,7 @@ def compute_optimal_soil_water_beta(
         bio.ema_pet_day if bio.ema_pet_day is not None else torch.full_like(w_root, 3.0),
         min=0.2,
     )
-    w_demand = torch.maximum(tau_days * pet_d, 0.10 * s_cap)
+    w_demand = torch.clamp(tau_days * pet_d, min=0.10 * s_cap, max=0.85 * s_cap)
     return torch.clamp(torch.sqrt(torch.clamp(w_eff - w_c, min=0.0) / w_demand), 0.0, 1.0)
 
 
@@ -896,9 +896,14 @@ def update_daily_acclimation_smith(
     fr_mid = torch.clamp(heskel_respiration_scale(tg), min=0.05)
 
     lai_scale = torch.clamp(lai_exposed, min=1.0)
-    vc25_c3_tgt = torch.minimum(torch.clamp(vcmax_opt_c3 / fv_c3, min=0.0), 300.0 * lai_scale)
-    jm25_c3_tgt = torch.minimum(torch.clamp(jmax_opt_c3 / fj_c3, min=0.0), 700.0 * lai_scale)
-    r25_c3_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c3 / fr_mid, min=0.0), 10.0 * lai_scale)
+    n_photo_scale = (
+        0.48 + 0.52 * torch.clamp(bio.n_avail_fac, min=0.15, max=1.0)
+        if bio.n_avail_fac is not None
+        else 1.0
+    )
+    vc25_c3_tgt = torch.minimum(torch.clamp(vcmax_opt_c3 / fv_c3, min=0.0), 300.0 * lai_scale) * n_photo_scale
+    jm25_c3_tgt = torch.minimum(torch.clamp(jmax_opt_c3 / fj_c3, min=0.0), 700.0 * lai_scale) * n_photo_scale
+    r25_c3_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c3 / fr_mid, min=0.0), 10.0 * lai_scale) * n_photo_scale
 
     # 4. C4 Non-Rectangular-Hyperbola Optimality (Scott & Smith, 2022, Eqs. 1-25; von Caemmerer & Furbank, 1999)
     gamma_c4 = _arrhenius(GAMMA_STAR25_C4, DHA_GAMMA, tg) * (pres_sfc / 101325.0)
@@ -930,10 +935,10 @@ def update_daily_acclimation_smith(
     vcmax_opt_c4 = al_opt_c4 * (cbs_c4 + km_c4) / torch.clamp(cbs_c4 - gamma_c4, min=1.0)    # Eq. 24
 
     fp_c4 = torch.clamp(peaked_arrhenius(tg, tg, HA_VPMAX, is_jmax=False), min=0.05)
-    vc25_c4_tgt = torch.minimum(torch.clamp(vcmax_opt_c4 / fv_c3, min=0.0), 300.0 * lai_scale)
-    jm25_c4_tgt = torch.minimum(torch.clamp(jmax_opt_c4 / fj_c3, min=0.0), 700.0 * lai_scale)
-    vp25_c4_tgt = torch.minimum(torch.clamp(vpmax_opt_c4 / fp_c4, min=0.0), 400.0 * lai_scale)
-    r25_c4_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c4 / fr_mid, min=0.0), 10.0 * lai_scale)
+    vc25_c4_tgt = torch.minimum(torch.clamp(vcmax_opt_c4 / fv_c3, min=0.0), 300.0 * lai_scale) * n_photo_scale
+    jm25_c4_tgt = torch.minimum(torch.clamp(jmax_opt_c4 / fj_c3, min=0.0), 700.0 * lai_scale) * n_photo_scale
+    vp25_c4_tgt = torch.minimum(torch.clamp(vpmax_opt_c4 / fp_c4, min=0.0), 400.0 * lai_scale) * n_photo_scale
+    r25_c4_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c4 / fr_mid, min=0.0), 10.0 * lai_scale) * n_photo_scale
 
     # Update capacity pools with EMA filter (Mengoli et al., 2022; Ren et al., 2025)
     def _upd_pool(cur: torch.Tensor, tgt: torch.Tensor, rate: float = alpha_ema) -> torch.Tensor:
@@ -1555,17 +1560,23 @@ def update_daily_lai_root_height(
     else:
         d_s_ann = (1.0 - ALPHA_EMA_ACCLIM) * d_s_prev + ALPHA_EMA_ACCLIM * d_s
     bio.ema_vpd_day = d_s_ann
+    eta_ann = water_viscosity_rel(t_home_ann)
     gamma3_ann = _arrhenius(GAMMA_STAR25_C3, DHA_GAMMA, t_home_ann) * (pres_sfc / 101325.0)
     km3_ann = _arrhenius(KC25_C3, DHA_KC_C3, t_home_ann) * (
         1.0 + oi_pa / _arrhenius(KO25_C3, DHA_KO_C3, t_home_ann)
     )
-    xi3_ann = torch.sqrt(BETA_C3 * (km3_ann + gamma3_ann) / (1.6 * water_viscosity_rel(t_home_ann)))
+    xi3_ann = torch.sqrt(BETA_C3 * (km3_ann + gamma3_ann) / (1.6 * eta_ann))
     chi3_ann = torch.clamp(
         gamma3_ann / ca_pa + (1.0 - gamma3_ann / ca_pa) * (xi3_ann / (xi3_ann + torch.sqrt(d_s_ann))),
         0.05,
         0.95,
     )
-    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi3_ann) / torch.clamp(1.6 * d_s_ann * a0_yr, min=1.0)
+    kp_c4_ann = _arrhenius(KP25_UMOL_C4 * 1.0e-6 * 101325.0, DHA_KP_C4, t_home_ann)
+    xi4_ann = torch.sqrt(BETA_C4 * kp_c4_ann / (1.6 * eta_ann))
+    chi4_ann = torch.clamp(xi4_ann / (xi4_ann + torch.sqrt(d_s_ann)), 0.05, 0.92)
+    fc4_ann = torch.clamp(bio.f_c4, 0.0, 1.0)
+    chi_eff_ann = (1.0 - fc4_ann) * chi3_ann + fc4_ann * chi4_ann
+    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi_eff_ann) / torch.clamp(1.6 * d_s_ann * a0_yr, min=1.0)
     fapar_c0 = 1.0 - Z_FOLIAGE_COST / (K_BEER_LAI * a0_yr)
     fapar_max0 = torch.clamp(_lse_min(fapar_w, fapar_c0), 0.0, 0.96)
     lai_max0 = -torch.log(1.0 - fapar_max0) / K_BEER_LAI
@@ -1652,7 +1663,7 @@ def update_daily_lai_root_height(
 
     # 3. Dual-timescale prognostic LAI: evergreen persistence + Zhou et al. (2025) deciduous phenology
     gsl_days = torch.clamp(f_gsl * 365.2425, min=15.0)
-    m_alloc = SIGMA_ZHOU * gsl_days * lai_max / torch.clamp(a0_fav_yr * fapar_max, min=0.1)
+    m_alloc = gsl_days * lai_max / torch.clamp(a0_fav_yr * fapar_max, min=0.1)
     mu_lai = m_alloc * a0_day_fav
     u_lai = K_BEER_LAI * mu_lai
     arg_w = -u_lai * torch.exp(-torch.clamp(u_lai, max=40.0))

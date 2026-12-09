@@ -145,8 +145,8 @@ weathering_accel_factor = 1.0
 enable_milankovitch_orbit = false
 milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
-re_liq_um = 12.4
-re_ice_um = 75.0
+re_liq_um = 10.5
+re_ice_um = 60.0
 cloud_sw_inhomog = 0.82
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "historical"
@@ -342,7 +342,7 @@ kd_prime_par = 0.719
 rho_cd_par = 0.036
 z_foliage_cost = 3.6
 k_beer_lai = 0.5
-sigma_zhou = 0.771
+sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.35
 evg_cost_ratio_cold = 0.55
@@ -451,8 +451,8 @@ rain_ratio_caco3 = 0.07
 o2_suboxic_mmol = 20.0
 n2fix_max_mmol_m3_d = 0.012
 no3_global_mean = 30.5
-dic_global_mean = 2255.0
-alk_global_mean = 2365.0
+dic_global_mean = 2311.0
+alk_global_mean = 2424.0
 
 # --- Autonomous Chapman-NOx-HOx-ClOx Stratospheric & Tropospheric Ozone Parameters ---
 [ozone_chemistry]
@@ -500,4 +500,4 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 19
+crm_distill_closure_version = 20

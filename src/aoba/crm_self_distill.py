@@ -138,7 +138,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 19  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 20  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -907,7 +907,7 @@ def apply_exact_conservation_closure(
     q_out_strat = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
     q_cld = torch.clamp(q_cond_tot - q_out_strat, min=0.0)
     f_ice_nn = torch.sigmoid(f_ice_logit)
-    f_ice_gate = torch.clamp((273.15 - t_eq) / 12.0, min=0.0, max=1.0)
+    f_ice_gate = torch.pow(torch.clamp((273.15 - t_eq) / 28.0, min=0.0, max=1.0), 1.6)
     f_ice = torch.where(t_eq <= C.T_ICE_ALL, torch.ones_like(f_ice_nn), f_ice_gate * f_ice_nn)
     qc_new = torch.where(in_conv, q_cld * (1.0 - f_ice), qc0)
     qi_new = torch.where(in_conv, q_cld * f_ice, qi0)
@@ -924,7 +924,7 @@ def apply_exact_conservation_closure(
     p_fall = dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)
 
     f_cld_rad_raw = s_conv * torch.sigmoid(rp[7] - 1.5)
-    f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + 1.0e-5))
+    f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + 2.0e-6))
     f_cld_floor = torch.where(q_cld > 1.0e-6, torch.clamp(q_cld * 9.0e2, min=0.0, max=1.0), torch.zeros_like(q_cld))
     f_cld_pred = torch.where(in_conv, torch.maximum(f_cld_nn, f_cld_floor), torch.zeros_like(f_cld_nn))
     rh_evap_gate = torch.clamp((qv_new / torch.clamp(qs_eq, min=1.0e-7) - 0.85) / 0.15, min=0.0, max=1.0)
@@ -1166,16 +1166,13 @@ def reconstruct_subgrid_heterogeneity(
     f_min = 1.0 / float(n_sub)
     f_c_phys = torch.maximum(f_cld, (q_c_col + q_i_col) / 0.006)
     f_c_eff = torch.clamp(f_c_phys, min=f_min, max=1.0)                        # [nz, N_s]
-    # AOBA Formulation Sec. 8.7: Two-band random-maximum overlap decorrelates
-    # shallow boundary-layer cloudiness (k < nz/4, <2.6 km) from a vertically
-    # coherent free-tropospheric convective/frontal column (k >= nz/4).
-    k_low = max(nz // 4, 1)
-    b_k = (torch.arange(nz, device=dev, dtype=torch.int64) >= k_low).to(torch.int64).view(nz, 1)
-    cid_i = cell_ids.to(device=dev, dtype=torch.int64).view(1, n_s) & 0xFFFFFFFF
+    # AOBA Formulation Sec. 8.7: Vertical decorrelation-length maximum-random overlap (~1.5-2 km bands; Barker, 2008).
+    band_k = (torch.arange(nz, device=dev, dtype=torch.int64) // 3).view(nz, 1) & 0xFFFFFFFF
+    cid_i = (cell_ids.to(device=dev, dtype=torch.int64).view(1, n_s) & 0xFFFFFFFF)
     st_i = (int(step_count) // 12) & 0xFFFFFFFF
-    h_ov = ((cid_i * 1103515245) & 0xFFFFFFFF) ^ ((st_i * 1013904223) & 0xFFFFFFFF) ^ 374761393
+    h_ov = ((cid_i * 1103515245) & 0xFFFFFFFF) ^ ((band_k * 2654435761) & 0xFFFFFFFF) ^ ((st_i * 1013904223) & 0xFFFFFFFF)
     h_ov = ((h_ov ^ (h_ov >> 16)) * 668265263) & 0xFFFFFFFF
-    reg_shift_k = torch.where(b_k == 0, torch.zeros_like(h_ov), (h_ov >> 16) % n_sub).to(dtype).unsqueeze(-1)
+    reg_shift_k = ((h_ov >> 16) % n_sub).to(dtype).unsqueeze(-1)
     rank_cld_3 = (torch.round(rank_cld).unsqueeze(0) + reg_shift_k) % float(n_sub)
     w_cld = torch.clamp(f_c_eff.unsqueeze(-1) * float(n_sub) - rank_cld_3, min=0.0, max=1.0)
     m_cld = w_cld / torch.clamp(w_cld.mean(dim=-1, keepdim=True), min=1.0e-6)  # exact mean == 1.0

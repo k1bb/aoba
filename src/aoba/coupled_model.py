@@ -687,6 +687,13 @@ def _combine_ice_snow_for_radiation(
     return qi_tot, re_eff
 
 
+def _scale_aware_cloud_sw_inhomog(base_chi: float, dx_rad_m: float) -> float:
+    """Scale SW cloud optical inhomogeneity chi_SW with radiation column spacing (Cahalan et al., 1994)."""
+    chi0 = min(max(float(base_chi), 0.1), 1.0)
+    dx_km = max(float(dx_rad_m) * 1.0e-3, 0.05)
+    return min(0.96, chi0 + (1.0 - chi0) * math.exp(-dx_km / 8.0))
+
+
 def _get_tile_snow_for_rad(
     crm: CRMState,
     temp_c: torch.Tensor,
@@ -1238,6 +1245,7 @@ def _train_and_shadow_rad_distill_from_teachers(
     shadow_fn: Any,
     pack_fn: Any,
     train_fn: Any,
+    cloud_sw_inhomog_use: float | None = None,
 ) -> None:
     """Extract optically scaled features, shadow-eval, and train `rad_distill` on matched 1D-ICA targets."""
     m_tot = int(pres_t.shape[1])
@@ -1283,7 +1291,8 @@ def _train_and_shadow_rad_distill_from_teachers(
                 t_sfc=t_rad_s, albedo_vis=alb_vd_s, albedo_nir=alb_nd_s,
                 mu0=mu0_s, s_toa=s_toa_s, co2_ppmv=co2_rad_now, emiss_sfc=emiss_s,
                 albedo_vis_dif=alb_vf_s, albedo_nir_dif=alb_nf_s, col_chunk=cfg.rad_col_chunk,
-                re_liq_um=re_l_s, re_ice_um=re_i_s, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                re_liq_um=re_l_s, re_ice_um=re_i_s,
+                cloud_sw_inhomog=(float(cloud_sw_inhomog_use) if cloud_sw_inhomog_use is not None else cfg.cloud_sw_inhomog),
                 q_dust_c=qd_s, o3_vmr_c=o3_s, o3_lw_coupling=cfg.o3_lw_coupling,
                 rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now,
                 cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_s, allow_cuda_graph=False,
@@ -3036,6 +3045,16 @@ def step_aoba_model(
                 and str(cfg.ghg_mode).strip().lower() == "constant"
                 and not bool(cfg.enable_silicate_weathering)
             )
+            dx_host_rad_m = getattr(mesh, "_dc_edge_mean_m", None)
+            if dx_host_rad_m is None:
+                dx_host_rad_m = float(mesh.dc_edge.mean().item()) if hasattr(mesh, "dc_edge") else float(cfg.crm_dx)
+                setattr(mesh, "_dc_edge_mean_m", dx_host_rad_m)
+            chi_rad_full = _scale_aware_cloud_sw_inhomog(
+                cfg.cloud_sw_inhomog, float(cfg.crm_dx) if n_crm_full > 1 else float(dx_host_rad_m)
+            )
+            chi_rad_sub = _scale_aware_cloud_sw_inhomog(
+                cfg.cloud_sw_inhomog, float(cfg.crm_dx) if (n_sub > 1 or n_crm > 1) else float(dx_host_rad_m)
+            )
             use_rad_distill = bool(cfg.enable_rad_self_distill)
             if use_rad_distill and model.rad_distill is None:
                 from aoba.crm_self_distill import init_rad_self_distill_state
@@ -3143,7 +3162,7 @@ def step_aoba_model(
                         t_sfc=t_rad_t, albedo_vis=alb_vd_t, albedo_nir=alb_nd_t,
                         mu0=mu0_t, s_toa=s_toa_t, co2_ppmv=co2_rad_now, emiss_sfc=emiss_t,
                         albedo_vis_dif=alb_vf_t, albedo_nir_dif=alb_nf_t, col_chunk=cfg.rad_col_chunk,
-                        re_liq_um=re_l_t, re_ice_um=re_i_t, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                        re_liq_um=re_l_t, re_ice_um=re_i_t, cloud_sw_inhomog=chi_rad_full,
                         q_dust_c=qd_t, o3_vmr_c=o3_t, o3_lw_coupling=cfg.o3_lw_coupling,
                         rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_t,
                         qc_sw_c=qc_sw_t, qi_sw_c=qi_sw_t, re_liq_sw_um=re_l_sw_t, re_ice_sw_um=re_i_sw_t,
@@ -3214,6 +3233,7 @@ def step_aoba_model(
                         shadow_fn=evaluate_rad_shadow_on_teachers,
                         pack_fn=pack_rad_teacher_context_and_targets,
                         train_fn=train_rad_student_online,
+                        cloud_sw_inhomog_use=chi_rad_full,
                     )
 
                     if _r_ready:
@@ -3349,7 +3369,7 @@ def step_aoba_model(
                                 t_sfc=t_rad_in[s_sfc], albedo_vis=alb_vd[s_sfc], albedo_nir=alb_nd[s_sfc],
                                 mu0=mu0_sub[s_sfc], s_toa=s_toa_sub[s_sfc], co2_ppmv=co2_rad_now, emiss_sfc=emiss_in[s_sfc],
                                 albedo_vis_dif=alb_vf[s_sfc], albedo_nir_dif=alb_nf[s_sfc], col_chunk=cfg.rad_col_chunk,
-                                re_liq_um=re_l_sw_stu, re_ice_um=re_i_sw_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                                re_liq_um=re_l_sw_stu, re_ice_um=re_i_sw_eff, cloud_sw_inhomog=chi_rad_sub,
                                 q_dust_c=qd_sw, o3_vmr_c=o3_sw, o3_lw_coupling=cfg.o3_lw_coupling,
                                 rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_sw,
                                 allow_cuda_graph=allow_rad_cg,
@@ -3425,7 +3445,7 @@ def step_aoba_model(
                             t_sfc=t_rad_in[s_sfc], albedo_vis=alb_vd[s_sfc], albedo_nir=alb_nd[s_sfc],
                             mu0=mu0_sub[s_sfc], s_toa=s_toa_sub[s_sfc], co2_ppmv=co2_rad_now, emiss_sfc=emiss_in[s_sfc],
                             albedo_vis_dif=alb_vf[s_sfc], albedo_nir_dif=alb_nf[s_sfc], col_chunk=cfg.rad_col_chunk,
-                            re_liq_um=re_l_s_stu, re_ice_um=re_i_s_eff, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                            re_liq_um=re_l_s_stu, re_ice_um=re_i_s_eff, cloud_sw_inhomog=chi_rad_sub,
                             q_dust_c=qd_s, o3_vmr_c=o3_s, o3_lw_coupling=cfg.o3_lw_coupling,
                             rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_s,
                             allow_cuda_graph=allow_rad_cg,
@@ -3506,7 +3526,7 @@ def step_aoba_model(
                         t_sfc=t_rad_t, albedo_vis=alb_vd_t, albedo_nir=alb_nd_t,
                         mu0=mu0_t, s_toa=s_toa_t, co2_ppmv=co2_rad_now, emiss_sfc=emiss_t,
                         albedo_vis_dif=alb_vf_t, albedo_nir_dif=alb_nf_t, col_chunk=cfg.rad_col_chunk,
-                        re_liq_um=re_l_t, re_ice_um=re_i_t, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                        re_liq_um=re_l_t, re_ice_um=re_i_t, cloud_sw_inhomog=chi_rad_sub,
                         q_dust_c=qd_t, o3_vmr_c=o3_t, o3_lw_coupling=cfg.o3_lw_coupling,
                         rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_t,
                         qc_sw_c=qc_sw_t, qi_sw_c=qi_sw_t, re_liq_sw_um=re_l_sw_t, re_ice_sw_um=re_i_sw_t,
@@ -3559,6 +3579,7 @@ def step_aoba_model(
                     shadow_fn=evaluate_rad_shadow_on_teachers,
                     pack_fn=pack_rad_teacher_context_and_targets,
                     train_fn=train_rad_student_online,
+                    cloud_sw_inhomog_use=chi_rad_sub,
                 )
 
                 # 3b. Student cells: fast per-surface-tile (`n_sub`) RadSelfDistillNet inference
@@ -3684,8 +3705,13 @@ def step_aoba_model(
                         if use_2m_re
                         else cfg.re_liq_um
                     )
+                    has_crm_stu_s = bool(cfg.enable_crm_self_distill) and (model.crm_distill is not None)
+                    qs_s = _get_tile_snow_for_rad(
+                        crm, temp_s, s_sfc, nz, has_crm_stu=has_crm_stu_s,
+                    )
+                    qi_lw_s, re_is_stu = _combine_ice_snow_for_radiation(qi_s, qs_s, cfg.re_ice_um)
                     qc_eff_s, qi_eff_s = _scale_cloud_for_rad_distill(
-                        qc_s, qi_s, re_ls_stu, cfg.re_ice_um
+                        qc_s, qi_lw_s, re_ls_stu, re_is_stu
                     )
                     x_rs, cp_rs, s_inc_rs = extract_rad_distill_features(
                         pres_s, temp_s, dz_s, rho_s, qv_s, qc_eff_s, qi_eff_s,
@@ -3782,7 +3808,7 @@ def step_aoba_model(
                         t_sfc=t_rad_crm, albedo_vis=alb_vd_crm, albedo_nir=alb_nd_crm,
                         mu0=mu0_crm, s_toa=s_toa_crm, co2_ppmv=co2_rad_now, emiss_sfc=emiss_crm,
                         albedo_vis_dif=alb_vf_crm, albedo_nir_dif=alb_nf_crm, col_chunk=cfg.rad_col_chunk,
-                        re_liq_um=re_liq_rad, re_ice_um=re_ice_rad, cloud_sw_inhomog=cfg.cloud_sw_inhomog,
+                        re_liq_um=re_liq_rad, re_ice_um=re_ice_rad, cloud_sw_inhomog=chi_rad_sub,
                         q_dust_c=q_dust_rad, o3_vmr_c=o3_vmr_rad, o3_lw_coupling=cfg.o3_lw_coupling,
                         rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=aero_opt_rad,
                         qc_sw_c=qc_sw_crm, qi_sw_c=qi_sw_crm, re_liq_sw_um=re_liq_sw_rad, re_ice_sw_um=re_ice_sw_rad,
@@ -3821,6 +3847,7 @@ def step_aoba_model(
                         shadow_fn=evaluate_rad_shadow_on_teachers,
                         pack_fn=pack_rad_teacher_context_and_targets,
                         train_fn=train_rad_student_online,
+                        cloud_sw_inhomog_use=chi_rad_sub,
                     )
                     model.rad_distill.teacher_frac_last = 1.0
                     model.rad_distill.steps_seen += 1
@@ -4964,8 +4991,8 @@ def step_aoba_model(
                 torch.zeros_like(sfc_sub.f_pond),
                 sfc_sub.f_pond,
             )
-        f_sub_prev = torch.clamp(torch.clamp(m_sub_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
-        f_sub_new = torch.clamp(torch.clamp(m_sub_new, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0)
+        f_sub_prev = torch.sqrt(torch.clamp(torch.clamp(m_sub_prev, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0))
+        f_sub_new = torch.sqrt(torch.clamp(torch.clamp(m_sub_new, min=0.0) / max(float(MC_SEAICE_CRIT), 1.0), 0.0, 1.0))
         swe_sub_keep = sfc_sub.swe_seaice * torch.clamp(f_sub_new / torch.clamp(f_sub_prev, min=1.0e-4), max=1.0)
         swe_sub_init = _cell_to_sub(sfc.swe_seaice, nc, n_sub)
         sfc_sub.swe_seaice = torch.where(
@@ -9215,6 +9242,7 @@ def step_aoba_model(
             volcanic_pgc_yr=volc_src,
             weathering_pgc_yr=weath_sink,
             ch4_net_co2_pgc_yr=ch4_co2_src,
+            river_outgas_kgc_m2s=(getattr(model.river, "outgas_c_kgc_m2s", None) if model.river is not None else None),
             rho_d=atmos.rho_d,
             dz_c=atmos.dz_c,
             lat_cell=mesh.lat_cell,

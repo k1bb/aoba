@@ -312,7 +312,7 @@ def init_seaice_evp_state(sfc: SurfaceState, mesh) -> SeaIceEVPState:
     a_cat = torch.zeros((N_ITD_CAT, nc), device=dev, dtype=dtype)
     v_cat = torch.zeros((N_ITD_CAT, nc), device=dev, dtype=dtype)
     v_tot = torch.clamp(sfc.m_seaice / C.RHO_SEAICE, min=0.0) * is_ocean.to(dtype)
-    a_tot = torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0) * is_ocean.to(dtype)
+    a_tot = torch.sqrt(torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0)) * is_ocean.to(dtype)
     h_mean = v_tot / torch.clamp(a_tot, min=1.0e-5)
 
     # Place initial ice into its matching ITD thickness category

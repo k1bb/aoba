@@ -495,9 +495,10 @@ def compute_bare_soil_albedo_moisture(w_liq_top: torch.Tensor) -> tuple[torch.Te
     `Delta = max(0.11 - 0.40 * w_liq_top, 0)` down to wet soil `(VIS = 0.14, NIR = 0.28)`.
     """
     wetness = torch.clamp(w_liq_top / SOIL_POROSITY, 0.0, 1.0)
-    # Continuous smooth reduction from dry desert sand to moist soil
-    alb_vis = 0.14 + 0.14 * torch.pow(1.0 - wetness, 1.5)
-    alb_nir = 0.28 + 0.22 * torch.pow(1.0 - wetness, 1.5)
+    # Continuous smooth reduction from dry desert sand (broadband ~0.317) to moist soil (~0.169)
+    dry_fac = torch.pow(1.0 - wetness, 1.5)
+    alb_vis = 0.11 + 0.11 * dry_fac
+    alb_nir = 0.22 + 0.18 * dry_fac
     return alb_vis, alb_nir
 
 
@@ -623,10 +624,10 @@ def compute_surface_albedos(
         l_nir_dir = (1.0 - f_sn_can) * l_nir_dir + f_sn_can * sn_nir_dir
         l_nir_dif = (1.0 - f_sn_can) * l_nir_dif + f_sn_can * sn_nir_dif
 
-    # 2. Ocean + Hibler (1979) linear demarcation-thickness fractional sea ice (Briegleb et al., 1986)
+    # 2. Ocean + subgrid thin-ice fractional sea-ice area sqrt(M_i / M_crit)
     f_ice = torch.where(
         is_ocean,
-        torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0),
+        torch.sqrt(torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0)),
         torch.zeros_like(mu0),
     )
     ocn_dir, ocn_dif = compute_ocean_albedo_briegleb(mu0)

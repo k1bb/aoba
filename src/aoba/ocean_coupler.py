@@ -574,9 +574,14 @@ def apply_atm_surface_increments_to_ocn_sfc(
     c_ml_ocn = C.CP_SEAWATER * C.RHO_SEAWATER * h_ocn_safe
     if h_ml_atm is not None:
         c_ml_atm = C.CP_SEAWATER * C.RHO_SEAWATER * torch.clamp(h_ml_atm, min=1.0)
-        de_atm = c_ml_atm * dt_ml_atm - C.L_F0 * dm_ice_atm
-        # Local coastal-preserving enthalpy transfer via limited linear gradient + local orphan routing
-        de_ocn = atm_to_ocn_conservative_flux(coupler, de_atm, ocean_only_source=True)
+        de_ml_atm = c_ml_atm * dt_ml_atm
+        de_ice_atm = -C.L_F0 * dm_ice_atm
+        # Map sensible ocean heating and sea-ice latent increments separately before slope limiting
+        # so subcell winter MIZ freezing is preserved alongside coastal enthalpy closure.
+        de_mapped = atm_to_ocn_conservative_flux_batch(
+            coupler, torch.stack([de_ml_atm, de_ice_atm], dim=0), ocean_only_source=True
+        )
+        de_ocn = de_mapped[0] + de_mapped[1]
     else:
         dt_ocn = atm_to_ocn_intensive(coupler, dt_ml_atm)
         dm_ocn = atm_to_ocn_intensive(coupler, dm_ice_atm)
@@ -615,7 +620,10 @@ def apply_atm_surface_increments_to_ocn_sfc(
     )
     t_eff = (t_prov - t_freeze_loc) + comp_k
     e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
-    e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0), torch.zeros_like(t_prov))
+    # Rate-limit ocean-to-ice basal melt via McPhee (1992) turbulent exchange timescale (tau = 6 h)
+    # so warm upper-ocean excursions do not annihilate thin MIZ sea ice within a single host step.
+    f_basal = -math.expm1(-max(float(dt), 1.0) / 21600.0) if float(dt) > 0.0 else 1.0
+    e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
     m_ice_old = torch.clamp(ocn_sfc.m_seaice, min=0.0)
     m_melt = torch.minimum(e_excess / C.L_F0, m_ice_old)

@@ -116,7 +116,9 @@ def _derive_basin_capacities(
     z_valley = getattr(mesh, "z_min_land", None)
     if z_valley is None:
         z_valley = mesh.z_topo
-    d_pf_np = compute_priority_flood_depressions(z_valley, mesh.surf_type, mesh.cells_on_edge)
+    d_pf_np = compute_priority_flood_depressions(
+        z_valley, mesh.surf_type, mesh.cells_on_edge, area_cell=mesh.area_cell
+    )
     d_pf = torch.as_tensor(d_pf_np, device=dev, dtype=dtype) * is_land_f
 
     f_pf = float(max_frac) * d_pf / (d_pf + torch.clamp(sigma_c, min=SIGMA_PF_SCALE_M))

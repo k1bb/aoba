@@ -657,7 +657,7 @@ def sample_cmip7_fields(
     if model.ogcm is not None and getattr(model.ogcm, "seaice_evp", None) is not None:
         f_ice_o = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
     else:
-        f_ice_o = torch.clamp(torch.clamp(ocn_sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0)
+        f_ice_o = torch.sqrt(torch.clamp(torch.clamp(ocn_sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT, 0.0, 1.0))
     sivol = (torch.clamp(ocn_sfc.m_seaice, min=0.0) / C.RHO_SEAICE) * is_ocn_of
     siconc = f_ice_o * 100.0 * is_ocn_of
     has_ice = is_ocn_o & (f_ice_o > 1.0e-3)

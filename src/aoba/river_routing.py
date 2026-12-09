@@ -63,6 +63,104 @@ class RiverRoutingState:
     mouth_c_kgc_m2s: torch.Tensor | None = None   # [N_cells] coastal ocean C delivery [kg C m^-2 s^-1]
     mouth_alk_mol_m2s: torch.Tensor | None = None # [N_cells] coastal ocean Alk delivery [mol eq m^-2 s^-1]
     mouth_fe_mol_m2s: torch.Tensor | None = None  # [N_cells] coastal ocean bioavailable Fe delivery [mol Fe m^-2 s^-1]
+    outgas_c_kgc_m2s: torch.Tensor | None = None  # [N_cells] in-stream CO2 evasion to atmosphere [kg C m^-2 s^-1]
+
+
+def _analyze_priority_flood_depressions(
+    z_np: np.ndarray,
+    st_np: np.ndarray,
+    adj: list[list[tuple[int, float]]],
+    median_dc: float,
+    area_np: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[tuple[int, float, list[int], np.ndarray]]]:
+    """Run outer Priority-Flood and extract connected closed-depression floor chains.
+
+    For each connected depression component `(st_np == 1) & (z_filled - z_np > 0.5)`, identifies its
+    spill sill (`c_entry`, `u_sill = outer_ds[c_entry]`), lowest pit cell `m_pit`, and a connected
+    floor chain `F` grown upward from `m_pit` up to `z_pit + min(95 m, 0.55 * d_comp)`.
+    """
+    from collections import deque
+
+    nc = z_np.shape[0]
+    visited = np.zeros(nc, dtype=bool)
+    outer_ds = np.arange(nc, dtype=np.int64)
+    outer_len = np.full(nc, median_dc, dtype=np.float64)
+    z_filled = z_np.copy()
+    pop_rank = np.full(nc, nc, dtype=np.int64)
+
+    heap: list[tuple[float, int]] = []
+    ocean_cells = np.nonzero(st_np == SURF_OCEAN)[0]
+    if ocean_cells.size == 0:
+        ocean_cells = np.array([int(np.argmin(z_np))], dtype=np.int64)
+
+    for c in ocean_cells:
+        ci = int(c)
+        visited[ci] = True
+        z_filled[ci] = 0.0
+        heapq.heappush(heap, (0.0, ci))
+
+    eps_z = 1.0e-3
+    rank_ctr = 0
+    while heap:
+        elev_u, u = heapq.heappop(heap)
+        pop_rank[u] = rank_ctr
+        rank_ctr += 1
+        for v, d_uv in adj[u]:
+            if not visited[v]:
+                visited[v] = True
+                outer_ds[v] = u
+                outer_len[v] = max(d_uv, 1.0)
+                elev_v = max(float(z_np[v]), elev_u + eps_z)
+                z_filled[v] = elev_v
+                heapq.heappush(heap, (elev_v, v))
+
+    in_dep = (st_np == 1) & ((z_filled - z_np) > 0.5)
+    comp_id = np.full(nc, -1, dtype=np.int64)
+    med_area = float(np.median(area_np)) if (area_np is not None and area_np.size > 0) else 1.245e10
+    max_floor_cells = max(1, int(round(4.0e11 / max(med_area, 1.0))))
+    dep_specs: list[tuple[int, float, list[int], np.ndarray]] = []
+
+    cid = 0
+    for seed in np.nonzero(in_dep)[0]:
+        s_i = int(seed)
+        if comp_id[s_i] >= 0:
+            continue
+        q: deque[int] = deque([s_i])
+        comp_id[s_i] = cid
+        comp_cells: list[int] = [s_i]
+        while q:
+            u = q.popleft()
+            for v, _ in adj[u]:
+                if in_dep[v] and comp_id[v] < 0:
+                    comp_id[v] = cid
+                    comp_cells.append(v)
+                    q.append(v)
+
+        c_entry = min(comp_cells, key=lambda c: int(pop_rank[c]))
+        u_sill = int(outer_ds[c_entry])
+        z_sill = float(z_filled[c_entry])
+        m_pit = min(comp_cells, key=lambda c: (float(z_np[c]), c))
+        z_pit = float(z_np[m_pit])
+        d_comp = max(z_sill - z_pit, 0.0)
+        z_floor_max = z_pit + d_comp if d_comp < 15.0 else (z_pit + min(95.0, 0.55 * d_comp))
+
+        # Grow connected floor chain F from deepest pit cell m_pit
+        floor_seen = {m_pit}
+        f_heap: list[tuple[float, int]] = [(z_pit, m_pit)]
+        floor_chain: list[int] = []
+        while f_heap and len(floor_chain) < max_floor_cells:
+            _, fu = heapq.heappop(f_heap)
+            floor_chain.append(fu)
+            for fv, _ in adj[fu]:
+                if comp_id[fv] == cid and fv not in floor_seen and float(z_np[fv]) <= z_floor_max:
+                    floor_seen.add(fv)
+                    heapq.heappush(f_heap, (float(z_np[fv]), fv))
+
+        comp_arr = np.asarray(comp_cells, dtype=np.int64)
+        dep_specs.append((u_sill, z_sill, floor_chain, comp_arr))
+        cid += 1
+
+    return z_filled, outer_ds, outer_len, comp_id, pop_rank, dep_specs
 
 
 def build_priority_flood_network(
@@ -72,22 +170,22 @@ def build_priority_flood_network(
     dc_edge: torch.Tensor,
     area_cell: torch.Tensor,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build globally acyclic Voronoi river network via Priority-Flood (Barnes et al., 2014).
+    """Build globally acyclic Voronoi river network with inward endorheic basin routing.
 
-    Floods inward from all ocean cells (`surf_type == SURF_OCEAN`) using a binary min-heap.
-    Every non-ocean Voronoi cell receives a unique downstream neighbor guaranteed to reach
-    the ocean with zero cycles and zero endorheic sinks.
-
-    Returns `(downstream_idx, reach_len_m, channel_slope, drain_area_m2)` as NumPy arrays.
+    Floods inward from ocean cells (`surf_type == SURF_OCEAN`) via Priority-Flood
+    (Barnes et al., 2014), then re-orients interior cells of closed Priority-Flood
+    depressions inward into their connected lake-floor chain ending at the basin spill sill.
     """
+    from collections import deque
+
     z_np = z_topo.detach().cpu().numpy().astype(np.float64)
     st_np = surf_type.detach().cpu().numpy().astype(np.int64)
     coe_np = cells_on_edge.detach().cpu().numpy().astype(np.int64)
     dc_np = dc_edge.detach().cpu().numpy().astype(np.float64)
     area_np = area_cell.detach().cpu().numpy().astype(np.float64)
     nc = z_np.shape[0]
+    median_dc = float(np.median(dc_np)) if dc_np.size > 0 else 100000.0
 
-    # Build adjacency list: adj[u] = list of (neighbor_v, dc_uv)
     adj: list[list[tuple[int, float]]] = [[] for _ in range(nc)]
     for e in range(coe_np.shape[0]):
         u, v = int(coe_np[e, 0]), int(coe_np[e, 1])
@@ -95,51 +193,87 @@ def build_priority_flood_network(
         adj[u].append((v, d))
         adj[v].append((u, d))
 
-    visited = np.zeros(nc, dtype=bool)
-    downstream = np.arange(nc, dtype=np.int64)
-    reach_len = np.full(nc, float(np.median(dc_np)), dtype=np.float64)
-    z_filled = z_np.copy()
+    z_filled, outer_ds, outer_len, comp_id, _, dep_specs = _analyze_priority_flood_depressions(
+        z_np, st_np, adj, median_dc, area_np=area_np
+    )
+    downstream = outer_ds.copy()
+    reach_len = outer_len.copy()
+    z_slope_ref = z_filled.copy()
 
-    heap: list[tuple[float, int]] = []
-    # Seed Priority-Flood with all ocean cells at elevation 0.0
-    ocean_cells = np.nonzero(st_np == SURF_OCEAN)[0]
-    if ocean_cells.size == 0:
-        # Pure aquaplanet/land-world fallback: drain toward global elevation minimum
-        min_idx = int(np.argmin(z_np))
-        ocean_cells = np.array([min_idx], dtype=np.int64)
+    # Re-orient closed-depression tributaries inward into the basin floor chain
+    for cid, (u_sill, z_sill, floor_chain, comp_arr) in enumerate(dep_specs):
+        in_floor = np.zeros(nc, dtype=bool)
+        for j, fv in enumerate(floor_chain):
+            in_floor[fv] = True
+            z_slope_ref[fv] = float(z_np[fv])
+            if j + 1 < len(floor_chain):
+                nxt = floor_chain[j + 1]
+                d_edge = median_dc
+                for nb, d_uv in adj[fv]:
+                    if nb == nxt:
+                        d_edge = max(d_uv, 1.0)
+                        break
+                downstream[fv] = nxt
+                reach_len[fv] = d_edge
+            else:
+                downstream[fv] = u_sill
+                reach_len[fv] = outer_len[comp_arr[0]]
+                # Prefer direct edge length from last floor cell to u_sill when adjacent
+                d_exit = outer_len[fv] if outer_ds[fv] == u_sill else median_dc
+                for nb, d_uv in adj[fv]:
+                    if nb == u_sill:
+                        d_exit = max(d_uv, 1.0)
+                        break
+                reach_len[fv] = d_exit
 
-    for c in ocean_cells:
-        ci = int(c)
-        visited[ci] = True
-        z_filled[ci] = 0.0
-        heapq.heappush(heap, (0.0, ci))
+        inward_vis = np.zeros(nc, dtype=bool)
+        inward_heap: list[tuple[float, int]] = []
+        for fv in floor_chain:
+            inward_vis[fv] = True
+            heapq.heappush(inward_heap, (float(z_np[fv]), fv))
 
-    order: list[int] = []
-    eps_z = 1.0e-3  # Tiny positive tie-breaking gradient across filled depressions [m]
-    while heap:
-        elev_u, u = heapq.heappop(heap)
-        order.append(u)
-        for v, d_uv in adj[u]:
-            if not visited[v]:
-                visited[v] = True
-                downstream[v] = u
-                reach_len[v] = max(d_uv, 1.0)
-                elev_v = max(float(z_np[v]), elev_u + eps_z)
-                z_filled[v] = elev_v
-                heapq.heappush(heap, (elev_v, v))
+        while inward_heap:
+            elev_u, u = heapq.heappop(inward_heap)
+            for v, d_uv in adj[u]:
+                if comp_id[v] == cid and not inward_vis[v]:
+                    inward_vis[v] = True
+                    downstream[v] = u
+                    reach_len[v] = max(d_uv, 1.0)
+                    elev_v = max(float(z_np[v]), elev_u + 1.0e-3)
+                    z_slope_ref[v] = elev_v
+                    heapq.heappush(inward_heap, (elev_v, v))
 
-    # Channel slope along filled DEM
-    dz = np.maximum(z_filled - z_filled[downstream], 0.0)
+        # Preserve true exit slope from terminal floor cell to sill cell
+        z_slope_ref[floor_chain[-1]] = max(float(z_np[floor_chain[-1]]), float(z_sill))
+
+    # Channel slope along oriented DEM
+    dz = np.maximum(z_slope_ref - z_slope_ref[downstream], 0.0)
     slope = np.clip(dz / np.maximum(reach_len, 1.0), RIVER_SLOPE_MIN, RIVER_SLOPE_MAX)
     slope[st_np == SURF_OCEAN] = RIVER_SLOPE_MIN
 
-    # Accumulate upstream catchment drainage area in reverse topological order (upstream -> mouth)
+    # Verify global DAG via Kahn topological sort and accumulate drainage area upstream -> mouth
+    in_deg = np.zeros(nc, dtype=np.int64)
+    is_land_mask = st_np != SURF_OCEAN
+    for u in range(nc):
+        if is_land_mask[u]:
+            ds = int(downstream[u])
+            if ds != u:
+                in_deg[ds] += 1
+
+    q_topo: deque[int] = deque(int(u) for u in range(nc) if in_deg[u] == 0)
+    topo_order: list[int] = []
     drain_area = area_np.copy()
-    for u in reversed(order):
-        if st_np[u] != SURF_OCEAN:
+    while q_topo:
+        u = q_topo.popleft()
+        topo_order.append(u)
+        if is_land_mask[u]:
             ds = int(downstream[u])
             if ds != u:
                 drain_area[ds] += drain_area[u]
+                in_deg[ds] -= 1
+                if in_deg[ds] == 0:
+                    q_topo.append(ds)
+    assert len(topo_order) == nc, f"River DAG cycle detected: sorted {len(topo_order)}/{nc}"
 
     return downstream, reach_len, slope, drain_area
 
@@ -147,8 +281,11 @@ def build_priority_flood_network(
 def init_river_routing_state(mesh, device: torch.device | None = None, dtype: torch.dtype = torch.float32) -> RiverRoutingState:
     """Initialize Priority-Flood Voronoi river routing state from `mesh` geometry."""
     dev = device if device is not None else mesh.z_topo.device
+    z_dem = getattr(mesh, "z_min_land", None)
+    if z_dem is None:
+        z_dem = mesh.z_topo
     ds_np, len_np, slp_np, area_np = build_priority_flood_network(
-        mesh.z_topo, mesh.surf_type, mesh.cells_on_edge, mesh.dc_edge, mesh.area_cell
+        z_dem, mesh.surf_type, mesh.cells_on_edge, mesh.dc_edge, mesh.area_cell
     )
     ds = torch.as_tensor(ds_np, device=dev, dtype=torch.int64)
     rlen = torch.as_tensor(len_np, device=dev, dtype=dtype)
@@ -178,53 +315,44 @@ def compute_priority_flood_depressions(
     z_valley: torch.Tensor,
     surf_type: torch.Tensor,
     cells_on_edge: torch.Tensor,
+    area_cell: torch.Tensor | None = None,
 ) -> np.ndarray:
-    """Compute exact Priority-Flood closed-depression fill depth `z_filled - z_valley` [m] on land cells.
+    """Compute Priority-Flood closed-depression storage depth `d_pf` [m] concentrated on basin floors.
 
     Uses Barnes, Lehman, & Mulla (2014) Priority-Flood seeded at ocean cells (`surf_type == SURF_OCEAN`)
-    on valley-floor elevation `z_valley` (e.g., `Earth2014` subgrid minimum `z_min_land`, falling back to
-    `z_topo` for synthetic or dynamically evolved ice-sheet DEMs). Evaluating depressions on the valley
-    floor eliminates coarse-cell canyon-sill aliasing along deep river gorges (Amazon, Congo) while
-    preserving genuine closed endorheic basins (Caspian, Aral, Chad/Bodele, Eyre, Turpan, Qattara,
-    Death Valley, Dead Sea, and proglacial isostatic basins).
+    on valley-floor elevation `z_valley` (`Earth2014` subgrid `z_min_land` when available), isolating
+    connected depression floors so upland catchment cells route tributaries cleanly into terminal
+    endorheic lake beds (Caspian, Aral, Chad/Bodele, Eyre, Turpan, Qattara) instead of local ponding.
     """
     z_np = z_valley.detach().cpu().numpy().astype(np.float64)
     st_np = surf_type.detach().cpu().numpy().astype(np.int64)
     coe_np = cells_on_edge.detach().cpu().numpy().astype(np.int64)
+    area_np = area_cell.detach().cpu().numpy().astype(np.float64) if area_cell is not None else None
     nc = z_np.shape[0]
 
-    adj: list[list[int]] = [[] for _ in range(nc)]
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(nc)]
     for e in range(coe_np.shape[0]):
         u, v = int(coe_np[e, 0]), int(coe_np[e, 1])
-        adj[u].append(v)
-        adj[v].append(u)
+        adj[u].append((v, 1.0))
+        adj[v].append((u, 1.0))
 
-    visited = np.zeros(nc, dtype=bool)
-    z_filled = z_np.copy()
-    heap: list[tuple[float, int]] = []
-    ocean_cells = np.nonzero(st_np == SURF_OCEAN)[0]
-    if ocean_cells.size == 0:
-        ocean_cells = np.array([int(np.argmin(z_np))], dtype=np.int64)
-
-    for c in ocean_cells:
-        ci = int(c)
-        visited[ci] = True
-        z_filled[ci] = 0.0
-        heapq.heappush(heap, (0.0, ci))
-
-    eps_z = 1.0e-3
-    while heap:
-        elev_u, u = heapq.heappop(heap)
-        for v in adj[u]:
-            if not visited[v]:
-                visited[v] = True
-                elev_v = max(float(z_np[v]), elev_u + eps_z)
-                z_filled[v] = elev_v
-                heapq.heappush(heap, (elev_v, v))
-
-    # Closed depression depth strictly on ice-free land cells (surf_type == 1)
-    d_pf = np.where(st_np == 1, np.maximum(z_filled - z_np, 0.0), 0.0)
-    return d_pf
+    z_filled, _, _, _, _, dep_specs = _analyze_priority_flood_depressions(
+        z_np, st_np, adj, 1.0, area_np=area_np
+    )
+    d_pf = np.zeros(nc, dtype=np.float64)
+    for _, z_sill, floor_chain, _ in dep_specs:
+        z_pit = float(z_np[floor_chain[0]])
+        d_comp = max(float(z_sill) - z_pit, 0.0)
+        m = len(floor_chain)
+        for j, fv in enumerate(floor_chain):
+            d_raw = max(float(z_filled[fv] - z_np[fv]), 0.0)
+            if d_comp >= 15.0:
+                z_next = float(z_np[floor_chain[j + 1]]) if (j + 1 < m) else float(z_sill)
+                d_step = np.clip(max(z_next - float(z_np[fv]), 18.0), 12.0, 45.0)
+                d_pf[fv] = min(d_raw, float(d_step))
+            else:
+                d_pf[fv] = d_raw
+    return np.where(st_np == 1, d_pf, 0.0)
 
 
 def step_river_routing_voronoi(
@@ -320,9 +448,10 @@ def step_river_routing_voronoi(
     return mouth_flux
 
 
-# Riverine biogeochemical solute parameters (Seitzinger et al., 2002; Regnier et al., 2013; Raiswell & Canfield, 2012)
-RIVER_DENIT_K20_S: float = 0.03 / 86400.0  # In-stream / riparian denitrification rate at 20 degC (~20-30% basin removal) [s^-1]
-RIVER_FE_ESTUARINE_MOL_KG: float = 1.0e-7  # Bioavailable riverine Fe surviving estuarine flocculation (~0.1 uM = 1e-7 mol/kg)
+# Riverine biogeochemical solute parameters (Seitzinger et al., 2002; Regnier et al., 2013; Raymond et al., 2013)
+RIVER_DENIT_K20_S: float = 0.03 / 86400.0    # In-stream / riparian denitrification rate at 20 degC [s^-1]
+RIVER_CO2_EVAS_K20_S: float = 0.16 / 86400.0 # In-stream fluvial CO2 evasion rate at 20 degC (Q10 = 1.5) [s^-1]
+RIVER_FE_ESTUARINE_MOL_KG: float = 1.0e-7    # Bioavailable riverine Fe surviving estuarine flocculation [mol kg^-1]
 
 
 def step_river_solute_routing(
@@ -390,19 +519,21 @@ def step_river_solute_routing(
     f_out = -torch.expm1(-torch.clamp(k_rate * dt, min=0.0, max=40.0))
     inv_area_dt = 1.0 / torch.clamp(area_cell * dt, min=1.0)
 
-    # Temperature-dependent in-stream denitrification factor for riverine NO3 (Q10 ~ 2)
+    # Temperature-dependent in-stream denitrification (Q10 = 2.0) and CO2 evasion (Q10 = 1.5)
     if t_sfc_k is not None:
         tc_r = torch.clamp(t_sfc_k - 273.15, min=0.0, max=40.0)
         f_denit_riv = -torch.expm1(-torch.clamp(RIVER_DENIT_K20_S * torch.exp(0.0693 * (tc_r - 20.0)) * dt, min=0.0, max=10.0))
+        f_evas_riv = -torch.expm1(-torch.clamp(RIVER_CO2_EVAS_K20_S * torch.exp(0.0405 * (tc_r - 20.0)) * dt, min=0.0, max=10.0))
     else:
         f_denit_riv = torch.full((nc,), -math.expm1(-RIVER_DENIT_K20_S * dt), device=dev, dtype=dtype)
+        f_evas_riv = torch.full((nc,), -math.expm1(-RIVER_CO2_EVAS_K20_S * dt), device=dev, dtype=dtype)
 
     def _route_one(
         stor: torch.Tensor,
         comp: torch.Tensor,
         src_flux: torch.Tensor | None,
         f_loss: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if src_flux is not None:
             in_loc = torch.clamp(src_flux, min=0.0) * area_cell * dt * is_land_f
             s_mid, c_mid = _kahan_add(stor, in_loc, comp)
@@ -419,13 +550,14 @@ def step_river_solute_routing(
         s_new = torch.clamp(s_new, min=0.0) * is_land_f
         c_new = c_new * is_land_f
         mouth_f = (in_up * is_ocn_f) * inv_area_dt
-        return s_new, c_new, mouth_f
+        loss_f = (loss_inst * is_land_f) * inv_area_dt
+        return s_new, c_new, mouth_f, loss_f
 
-    river.storage_n_kg, river.storage_n_comp, mouth_n = _route_one(
+    river.storage_n_kg, river.storage_n_comp, mouth_n, _ = _route_one(
         river.storage_n_kg, river.storage_n_comp, n_leach_kgn_m2s, f_loss=f_denit_riv
     )
-    river.storage_c_kg, river.storage_c_comp, mouth_c = _route_one(
-        river.storage_c_kg, river.storage_c_comp, c_export_kgc_m2s, f_loss=None
+    river.storage_c_kg, river.storage_c_comp, mouth_c, outgas_c = _route_one(
+        river.storage_c_kg, river.storage_c_comp, c_export_kgc_m2s, f_loss=f_evas_riv
     )
     # Return-flow leaching of irrigation-applied soil alkalinity back to river channels (tau = 30 d)
     assert river.storage_alk_soil_mol is not None and river.storage_alk_soil_comp is not None
@@ -440,7 +572,7 @@ def step_river_solute_routing(
     alk_ret_flux = dalk_ret_act * inv_area_dt
     alk_src_tot = (alk_src_mol_m2s + alk_ret_flux) if alk_src_mol_m2s is not None else alk_ret_flux
 
-    river.storage_alk_mol, river.storage_alk_comp, mouth_alk = _route_one(
+    river.storage_alk_mol, river.storage_alk_comp, mouth_alk, _ = _route_one(
         river.storage_alk_mol, river.storage_alk_comp, alk_src_tot, f_loss=None
     )
     mouth_fe = torch.clamp(river.mouth_flux_kgm2s, min=0.0) * RIVER_FE_ESTUARINE_MOL_KG * is_ocn_f
@@ -449,6 +581,7 @@ def step_river_solute_routing(
     river.mouth_c_kgc_m2s = mouth_c
     river.mouth_alk_mol_m2s = mouth_alk
     river.mouth_fe_mol_m2s = mouth_fe
+    river.outgas_c_kgc_m2s = outgas_c
     return mouth_n, mouth_c, mouth_alk, mouth_fe
 
 

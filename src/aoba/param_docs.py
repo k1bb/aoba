@@ -1039,7 +1039,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Unit foliage carbon construction/maintenance cost z [mol C m⁻² yr⁻¹] (3.60) setting optimal LAI.",
     },
     "k_beer_lai": {"ja": "Beer–Lambert 法則の標準樹冠光消散係数 k [-]（0.50、球面葉群分布）。", "en": "Beer–Lambert canopy light extinction coefficient k [-] (0.50, spherical leaf angle)."},
-    "sigma_zhou": {"ja": "Zhou et al. 最適 LAI における水制限指数 σ [-]（0.771）。乾燥域の植生限界を決定。", "en": "Zhou et al. moisture-limitation scaling exponent σ [-] (0.771) governing arid-zone LAI."},
+    "sigma_zhou": {"ja": "Zhou et al. 最適 LAI における水制限指数 σ [-]（既定 1.0）。", "en": "Zhou et al. moisture-limitation scaling factor σ [-] (default 1.0) in optimal LAI allocation."},
     "alpha_ema_acclim": {
         "ja": "光合成順化（Vcmax25/Jmax25 最適再調整）の日次 EMA 係数 [-]（0.067 ≈ 15 日時定数）。",
         "en": "Daily EMA acclimation rate [-] for photosynthetic enzyme adjustment (0.067 ≈ 15-day memory).",
@@ -1159,8 +1159,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "o2_suboxic_mmol": {"ja": "酸素極小層 (OMZ) 脱窒が立ち上がる貧酸素閾値 [mmol O₂ m⁻³]（20.0）。", "en": "Hypoxic oxygen threshold [mmol O₂ m⁻³] (20.0) initiating water-column denitrification."},
     "n2fix_max_mmol_m3_d": {"ja": "高温・低硝酸域における表層海洋窒素固定菌の最大固定速度 [mmol N m⁻³ d⁻¹]（0.012）。", "en": "Maximum warm-oligotrophic marine diazotroph N₂ fixation rate [mmol N m⁻³ d⁻¹] (0.012)."},
     "no3_global_mean": {"ja": "海洋 BGC 初期場における全球平均溶存硝酸塩濃度 [mmol N m⁻³]（30.5）。", "en": "Initial global mean oceanic dissolved nitrate concentration [mmol N m⁻³] (30.5)."},
-    "dic_global_mean": {"ja": "海洋 BGC 初期場における全球平均溶存無機炭素 (DIC) 濃度 [mmol C m⁻³]（2255.0）。", "en": "Initial global mean oceanic dissolved inorganic carbon (DIC) [mmol C m⁻³] (2255.0)."},
-    "alk_global_mean": {"ja": "海洋 BGC 初期場における全球平均全アルカリ度 (Alk) 濃度 [mmol eq m⁻³]（2365.0）。", "en": "Initial global mean oceanic total alkalinity (Alk) [mmol eq m⁻³] (2365.0)."},
+    "dic_global_mean": {"ja": "海洋 BGC 初期場における体積濃度基準の全球平均溶存無機炭素 (DIC) 濃度 [mmol C m⁻³]（2311.0）。", "en": "Initial global mean oceanic volumetric dissolved inorganic carbon (DIC) [mmol C m⁻³] (2311.0)."},
+    "alk_global_mean": {"ja": "海洋 BGC 初期場における体積濃度基準の全球平均全アルカリ度 (Alk) 濃度 [mmol eq m⁻³]（2424.0）。", "en": "Initial global mean oceanic volumetric total alkalinity (Alk) [mmol eq m⁻³] (2424.0)."},
 
     # =========================================================================
     # [ozone_chemistry] (7)

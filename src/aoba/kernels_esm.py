@@ -1558,10 +1558,17 @@ inline void esm_sat_adj(
 
 inline void esm_sat_adj_subgrid(
     float t_li, float pres, float qn, float delta_rh, float t_frz, float t_ice, float eps_w, float lv0, float ls0, float cpd,
+    bool liquid_only,
     thread float& T_out, thread float& qv_out, thread float& qc_out, thread float& qi_out
 ) {
+    float t_liq = t_frz + 0.01f;
     float qsat0, dq0;
-    esm_qsat_mix(t_li, pres, t_frz, t_ice, eps_w, qsat0, dq0);
+    if (liquid_only) {
+        float ew0 = 611.2f * exp(clamp(17.67f * (t_li - t_frz) / max(t_li - 29.65f, 20.0f), -30.0f, 15.0f));
+        qsat0 = eps_w * ew0 / max(pres - ew0, 0.05f * pres);
+    } else {
+        esm_qsat_mix(t_li, pres, t_frz, t_ice, eps_w, qsat0, dq0);
+    }
     if (qn <= (1.0f - delta_rh) * qsat0) {
         T_out = t_li;
         qv_out = qn;
@@ -1570,12 +1577,20 @@ inline void esm_sat_adj_subgrid(
         return;
     }
     bool has_pdf = delta_rh > 1.0e-6f;
-    float t_liq = t_frz + 0.01f;
     float T = t_li;
-    float t_hi = t_li + (ls0 / cpd) * qn;
+    float t_hi = t_li + ((liquid_only ? lv0 : ls0) / cpd) * qn;
     for (int it = 0; it < 4; ++it) {
         float qsat, dqsat;
-        esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat, dqsat);
+        if (liquid_only) {
+            float ew = 611.2f * exp(clamp(17.67f * (T - t_frz) / max(T - 29.65f, 20.0f), -30.0f, 15.0f));
+            float den_w = max(pres - ew, 0.05f * pres);
+            qsat = eps_w * ew / den_w;
+            float t_w = max(T, 160.0f);
+            float dew = ew * (17.67f * 243.50f) / ((t_w - t_frz + 243.50f) * (t_w - t_frz + 243.50f));
+            dqsat = eps_w * pres * dew / (den_w * den_w);
+        } else {
+            esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat, dqsat);
+        }
         float s = qn - qsat;
         float q_cond = 0.0f;
         float dq_dqs = 0.0f;
@@ -1606,15 +1621,20 @@ inline void esm_sat_adj_subgrid(
             q_cond = max(s, 0.0f);
             dq_dqs = (s > 0.0f) ? -1.0f : 0.0f;
         }
-        float om = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
+        float om = liquid_only ? 1.0f : clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
         float leff = om * lv0 + (1.0f - om) * ls0;
         float res = T - t_li - (leff / cpd) * q_cond;
-        float dl = (T > t_ice && T < t_liq) ? ((lv0 - ls0) / max(t_liq - t_ice, 1.0f)) : 0.0f;
+        float dl = (!liquid_only && T > t_ice && T < t_liq) ? ((lv0 - ls0) / max(t_liq - t_ice, 1.0f)) : 0.0f;
         float df = max(1.0f - (leff / cpd) * dq_dqs * dqsat - (dl / cpd) * q_cond, 1.0f);
         T = clamp(T - clamp(res / df, -40.0f, 40.0f), t_li, t_hi);
     }
     float qsat_f, dqf;
-    esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat_f, dqf);
+    if (liquid_only) {
+        float ewf = 611.2f * exp(clamp(17.67f * (T - t_frz) / max(T - 29.65f, 20.0f), -30.0f, 15.0f));
+        qsat_f = eps_w * ewf / max(pres - ewf, 0.05f * pres);
+    } else {
+        esm_qsat_mix(T, pres, t_frz, t_ice, eps_w, qsat_f, dqf);
+    }
     float s_f = qn - qsat_f;
     float qcond = 0.0f;
     if (has_pdf) {
@@ -1635,7 +1655,7 @@ inline void esm_sat_adj_subgrid(
     } else {
         qcond = max(s_f, 0.0f);
     }
-    float om_f = clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
+    float om_f = liquid_only ? 1.0f : clamp((T - t_ice) / max(t_liq - t_ice, 1.0f), 0.0f, 1.0f);
     T_out = T;
     qv_out = qn - qcond;
     qc_out = om_f * qcond;
@@ -1875,10 +1895,11 @@ kernel void microphysics_6class_col(
         float q_sat_i = clamp(EPS_W * e_sat_i / max(pres - e_sat_i, 100.0f), 1.0e-6f, 0.15f);
         float wb_den_i = 1.0f + (L_S0 * L_S0 * q_sat_i) / (CP_D * R_V * t_wb * t_wb);
 
-        // 3f. WBF ice vapor deposition
+        // 3f. Capacitance-aware 2-moment WBF ice vapor deposition
         if (temp < T_FREEZE && qi > 1.0e-8f && qv > q_sat_i) {
             float sup_i = qv - q_sat_i;
-            float k_wbf = 0.020f * pow(max(qi, 1.0e-8f), 0.33333334f) * (sup_i / max(q_sat_i, 1.0e-6f));
+            float ni_m3 = clamp(ni_cur * rd, 10.0f, 2.0e6f);
+            float k_wbf = 2.2e-5f * pow(ni_m3, 0.66666667f) * pow(max(qi * rd, 1.0e-9f), 0.33333334f) * (sup_i / max(q_sat_i, 1.0e-6f));
             float dq_wbf = (-esm_expm1(-min(k_wbf * dt, 5.0f))) * (sup_i / wb_den_i);
             qv -= dq_wbf;
             qi += dq_wbf;
@@ -2027,24 +2048,54 @@ kernel void microphysics_6class_col(
             }
         }
 
-        // 6. Final mixed-phase saturation adjustment (with scale-aware Smith 1990 lower-tropospheric subgrid condensation)
+        // 6. Final saturation adjustment: preserve prognostic supercooled liquid above T_HOM = 235.15 K
+        // while keeping Smith (1990) lower-tropospheric subgrid condensation
         float t_li_f = temp_mid - (L_V0 * qc + L_S0 * qi_new) / CP_D;
         float th_li_f = t_li_f / max(pi_ex, 0.005f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
         float f_cold_sub = clamp((t_li_f - 243.15f) / 15.0f, 0.50f, 1.0f);
         float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
         float drh_k = (k > 0u) ? (SUBGRID_DRH * f_p_sub * f_th_sub) : 0.0f;
+        bool warm_hom = (temp_mid > 235.15f);
         float qsat_chk, dqc;
-        esm_qsat_mix(temp_mid, pres, T_FREEZE, T_ICE_ALL, EPS_W, qsat_chk, dqc);
+        if (warm_hom) {
+            float ew_c = 611.2f * exp(clamp(17.67f * (temp_mid - T_FREEZE) / max(temp_mid - 29.65f, 20.0f), -30.0f, 15.0f));
+            qsat_chk = EPS_W * ew_c / max(pres - ew_c, 0.05f * pres);
+        } else {
+            esm_qsat_mix(temp_mid, pres, T_FREEZE, T_ICE_ALL, EPS_W, qsat_chk, dqc);
+        }
         bool need_adj = (qc > 0.0f) || (qi_new > 0.0f) || (qv > (1.0f - drh_k) * qsat_chk)
                      || (fabs(temp_mid - temp) > 0.0f) || (fabs(qv - qv_in) > 1.0e-12f);
         float qv_out_v = qv, qc_out_v = qc, qi_out_v = qi_new;
         if (need_adj) {
-            float qn_f = max(qv + qc + qi_new, 0.0f);
-            float t_sa;
-            esm_sat_adj_subgrid(t_li_f, pres, qn_f, drh_k, T_FREEZE, T_ICE_ALL, EPS_W, L_V0, L_S0, CP_D, t_sa, qv_out_v, qc_out_v, qi_out_v);
-            float temp_new = clamp(t_sa, 120.0f, 500.0f);
-            theta_m[idx] = clamp((temp_new / max(pi_ex, 0.005f)) * (1.0f + RV_OVER_RD * qv_out_v), 150.0f, 50000.0f);
+            if (warm_hom) {
+                float t_l_f = temp_mid - (L_V0 * qc) / CP_D;
+                float qn_liq = max(qv + qc, 0.0f);
+                float t_sa, qi_dummy;
+                esm_sat_adj_subgrid(t_l_f, pres, qn_liq, drh_k, T_FREEZE, T_ICE_ALL, EPS_W, L_V0, L_S0, CP_D, true, t_sa, qv_out_v, qc_out_v, qi_dummy);
+                qi_out_v = qi_new;
+                if (qc_out_v <= 1.0e-12f && qi_out_v > 0.0f) {
+                    float t_wb_sa = max(t_sa, 150.0f);
+                    float e_sat_i_sa = E_TRIPLE * exp(clamp(21.875f * (t_sa - T_FREEZE) / max(t_sa - 7.66f, 20.0f), -35.0f, 15.0f));
+                    float q_sat_i_sa = clamp(EPS_W * e_sat_i_sa / max(pres - e_sat_i_sa, 100.0f), 1.0e-6f, 0.15f);
+                    float q_sub_tgt = (1.0f - drh_k) * q_sat_i_sa;
+                    if (qv_out_v < q_sub_tgt) {
+                        float wb_den_sa = 1.0f + (L_S0 * L_S0 * q_sat_i_sa) / (CP_D * R_V * t_wb_sa * t_wb_sa);
+                        float dq_sub_i = min(qi_out_v, (q_sub_tgt - qv_out_v) / wb_den_sa);
+                        qi_out_v -= dq_sub_i;
+                        qv_out_v += dq_sub_i;
+                        t_sa -= (L_S0 / CP_D) * dq_sub_i;
+                    }
+                }
+                float temp_new = clamp(t_sa, 120.0f, 500.0f);
+                theta_m[idx] = clamp((temp_new / max(pi_ex, 0.005f)) * (1.0f + RV_OVER_RD * qv_out_v), 150.0f, 50000.0f);
+            } else {
+                float qn_f = max(qv + qc + qi_new, 0.0f);
+                float t_sa;
+                esm_sat_adj_subgrid(t_li_f, pres, qn_f, drh_k, T_FREEZE, T_ICE_ALL, EPS_W, L_V0, L_S0, CP_D, false, t_sa, qv_out_v, qc_out_v, qi_out_v);
+                float temp_new = clamp(t_sa, 120.0f, 500.0f);
+                theta_m[idx] = clamp((temp_new / max(pi_ex, 0.005f)) * (1.0f + RV_OVER_RD * qv_out_v), 150.0f, 50000.0f);
+            }
         }
 
         // Activate newly condensed cloud droplets proportionally onto n_c (AOBA Eq. 5.15a)
