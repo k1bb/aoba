@@ -316,6 +316,8 @@ def step_microphysics_six_class_2m(
     pres, pi_ex, temp = diagnose_pressure_temperature(rho_d, theta_m, q_v)
     qc = torch.clamp(q_c, min=0.0)
     qi = torch.clamp(q_i, min=0.0)
+    pi_ex0_init = torch.clamp(pi_ex[0:1], min=0.005)
+    th_li0_mp = (temp[0:1] - (C.L_V0 * qc[0:1] + C.L_S0 * qi[0:1]) / C.CP_D) / pi_ex0_init
     qr = torch.clamp(q_r, min=0.0)
     qs = torch.clamp(q_s, min=0.0)
     qg = torch.clamp(q_g, min=0.0)
@@ -380,7 +382,7 @@ def step_microphysics_six_class_2m(
         w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
         while w_t4.ndim < rho_d.ndim:
             w_t4 = w_t4.unsqueeze(0)
-        f_up_kk = 0.55 + 0.45 * torch.sigmoid((w_t4 - 0.30) / 0.15)
+        f_up_kk = 0.20 + 0.80 * torch.sigmoid((w_t4 - 0.35) / 0.15)
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
@@ -700,7 +702,7 @@ def step_microphysics_six_class_2m(
     qsat_chk = torch.where(warm_hom, qsat_liq_chk, qsat_mixed_val(temp_mid, pres))
     pi_ex0 = torch.clamp(pi_ex[0:1], min=0.005)
     dex_mp = torch.clamp(pi_ex0 - pi_ex, min=0.0)
-    f_lcl_mp = torch.clamp((dex_mp - 0.004 * pi_ex0) / (0.011 * pi_ex0), min=0.0, max=1.0)
+    f_lcl_mp = torch.clamp((dex_mp - 0.0025 * pi_ex0) / (0.0055 * pi_ex0), min=0.0, max=1.0)
     f_lcl_mp = f_lcl_mp.clone()
     f_lcl_mp[0] = 0.0
     f_p_sub = torch.clamp((pres - 55000.0) / 25000.0, 0.0, 1.0)
@@ -716,7 +718,55 @@ def step_microphysics_six_class_2m(
     f_inv_sub = 1.0 + 10.0 * torch.clamp(grad_th_abv - 0.015, min=0.0, max=0.030)
     f_cold_sub = torch.clamp((t_li_final - 243.15) / 15.0, 0.50, 1.0)
     f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
-    drh_4d = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
+    drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
+    f_scale_mp = min(max(float(subgrid_drh) / 0.105, 0.0), 1.5)
+    if nz >= 3 and f_scale_mp > 0.0:
+        rh_chk = torch.clamp(qn_final / torch.clamp(qsat_chk, min=1.0e-7), min=0.0, max=1.5)
+        in_mft_mp = (pi_ex <= 0.905 * pi_ex0) & (pi_ex >= 0.815 * pi_ex0)
+        w_mft_mp = torch.where(in_mft_mp, m_k, torch.zeros_like(m_k))
+        mft_num_s = torch.flip(torch.cumsum(torch.flip(w_mft_mp * rh_chk, dims=[0]), dim=0), dims=[0])
+        mft_den_s = torch.flip(torch.cumsum(torch.flip(w_mft_mp, dims=[0]), dim=0), dims=[0])
+        rh_mft_s = mft_num_s / torch.clamp(mft_den_s, min=1.0e-6)
+        w_dry_mp = torch.where(
+            mft_den_s > 1.0e-5,
+            torch.clamp((0.50 - rh_mft_s) / 0.22, min=0.0, max=1.0),
+            torch.zeros_like(rh_mft_s),
+        )
+        in_700_mp = (pi_ex <= 0.915 * pi_ex0) & (pi_ex >= 0.885 * pi_ex0)
+        w_700_mp = torch.where(in_700_mp, m_k, torch.zeros_like(m_k))
+        th700_num_s = torch.flip(torch.cumsum(torch.flip(w_700_mp * th_li_final, dims=[0]), dim=0), dims=[0])
+        th700_den_s = torch.flip(torch.cumsum(torch.flip(w_700_mp, dims=[0]), dim=0), dims=[0])
+        lts_s = (th700_num_s / torch.clamp(th700_den_s, min=1.0e-6)) - th_li0_mp
+        w_lts_mp = torch.where(
+            th700_den_s > 1.0e-5,
+            torch.clamp((lts_s - 12.0) / 4.5, min=0.0, max=1.0),
+            torch.zeros_like(lts_s),
+        )
+        w_sc_mp = f_scale_mp * w_dry_mp * w_lts_mp
+        k_mp = torch.arange(nz, device=rho_d.device).view(nz, 1, 1, 1)
+        valid_mp = (k_mp >= 1) & (k_mp < (nz - 1))
+        wz_mp = torch.where(
+            valid_mp,
+            torch.clamp((dex_mp - 0.0035 * pi_ex0) / (0.0045 * pi_ex0), min=0.0, max=1.0)
+            * torch.clamp((0.056 * pi_ex0 - dex_mp) / (0.014 * pi_ex0), min=0.0, max=1.0),
+            torch.zeros_like(dex_mp),
+        )
+        dz_cap_mp = torch.where(
+            dex_mp <= 0.060 * pi_ex0,
+            torch.clamp(dz_4d.expand_as(dex_mp), min=0.0, max=2000.0),
+            torch.zeros_like(dex_mp),
+        )
+        z_cap_mp = torch.clamp(torch.cumsum(dz_cap_mp, dim=0) - dz_cap_mp, min=0.0, max=14000.0)
+        suf_cap_mp = torch.flip(
+            torch.cummax(torch.flip((wz_mp * grad_th_abv) * torch.exp(-z_cap_mp / 450.0), dims=[0]), dim=0).values,
+            dims=[0],
+        )
+        cap_here_mp = torch.where(valid_mp, suf_cap_mp * torch.exp(z_cap_mp / 450.0), torch.zeros_like(dex_mp))
+        w_warm_mp = torch.clamp((t_li_final - 276.0) / 9.0, min=0.0, max=1.0)
+        drh_sc = wz_mp * w_warm_mp * w_sc_mp * torch.clamp(28.0 * torch.clamp(cap_here_mp - 0.0065, min=0.0), max=0.24)
+        drh_4d = torch.clamp(drh_base + drh_sc, max=0.34)
+    else:
+        drh_4d = drh_base
     need_adj = (
         (qc > 0.0)
         | (qi > 0.0)

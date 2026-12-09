@@ -914,8 +914,8 @@ def apply_exact_conservation_closure(
     den_700 = w_700.sum(dim=0)
     thl_700 = (thl_tr * w_700).sum(dim=0) / torch.clamp(den_700, min=1.0e-6)
     lts_col = torch.where(den_700 > 1.0e-5, thl_700 - thl_tr[0], torch.zeros_like(thl_tr[0]))
-    w_lts_col = torch.clamp((lts_col - 12.5) / 4.5, min=0.0, max=1.0)
-    w_sc_col = w_dry_ft_col * (0.25 + 0.75 * w_lts_col)
+    w_lts_col = torch.clamp((lts_col - 12.0) / 4.5, min=0.0, max=1.0)
+    w_sc_col = w_dry_ft_col * w_lts_col
     if nz_tr >= 3:
         dz_mid = torch.clamp(0.5 * (dz_c[1:] + dz_c[:-1]), min=20.0)
         grad_thl = (thl_tr[1:] - thl_tr[:-1]) / dz_mid
@@ -925,7 +925,7 @@ def apply_exact_conservation_closure(
     else:
         jump_pad = torch.zeros_like(thl_tr)
         grad_abv_pad = torch.zeros_like(thl_tr)
-    stab_pad = torch.maximum(jump_pad, 0.65 * torch.clamp(grad_abv_pad - 0.006, min=0.0))
+    stab_pad = torch.maximum(jump_pad, 0.80 * torch.clamp(grad_abv_pad - 0.0115, min=0.0))
     w_z_sc = (
         torch.clamp((dex_tr - 0.0035 * ex0_tr) / (0.0045 * ex0_tr), min=0.0, max=1.0)
         * torch.clamp((0.056 * ex0_tr - dex_tr) / (0.014 * ex0_tr), min=0.0, max=1.0)
@@ -933,7 +933,7 @@ def apply_exact_conservation_closure(
     if nz_tr >= 3:
         k_idx_sc = torch.arange(nz_tr, device=thl_tr.device).unsqueeze(1)
         valid_cap = (k_idx_sc >= 1) & (k_idx_sc < (min(nz_tr, 64) - 1))
-        grad_cap_src = torch.where(valid_cap, w_z_sc * torch.clamp(grad_abv_pad, min=0.0), torch.zeros_like(thl_tr))
+        grad_cap_src = torch.where(valid_cap, w_z_sc * stab_pad, torch.zeros_like(thl_tr))
         dz_cap = torch.where(
             dex_tr <= 0.060 * ex0_tr,
             torch.clamp(dz_c, min=0.0, max=2000.0),
@@ -941,19 +941,19 @@ def apply_exact_conservation_closure(
         )
         z_cap_low = torch.clamp(torch.cumsum(dz_cap, dim=0) - dz_cap, min=0.0, max=14000.0)
         suf_max = torch.flip(
-            torch.cummax(torch.flip(grad_cap_src * torch.exp(-z_cap_low / 350.0), dims=[0]), dim=0).values,
+            torch.cummax(torch.flip(grad_cap_src * torch.exp(-z_cap_low / 450.0), dims=[0]), dim=0).values,
             dims=[0],
         )
-        cap_above = torch.where(valid_cap, suf_max * torch.exp(z_cap_low / 350.0), torch.zeros_like(thl_tr))
+        cap_above = torch.where(valid_cap, suf_max * torch.exp(z_cap_low / 450.0), torch.zeros_like(thl_tr))
     else:
         cap_above = torch.zeros_like(thl_tr)
-    stab_sc = torch.maximum(stab_pad, 0.85 * cap_above)
+    stab_sc = torch.maximum(stab_pad, cap_above)
     w_warm_inv = torch.clamp((t_li_star - 276.0) / 9.0, min=0.0, max=1.0)
     k_idx_inv = torch.arange(nz_tr, device=thl_tr.device).unsqueeze(1)
     valid_inv = (k_idx_inv >= 1) & (k_idx_inv < (min(nz_tr, 64) - 1))
     inv_drop = torch.where(
         valid_inv,
-        w_z_sc * w_warm_inv * w_sc_col.unsqueeze(0) * torch.clamp(22.0 * torch.clamp(stab_sc - 0.0050, min=0.0), max=0.33),
+        w_z_sc * w_warm_inv * w_sc_col.unsqueeze(0) * torch.clamp(28.0 * torch.clamp(stab_sc - 0.0030, min=0.0), max=0.33),
         torch.zeros_like(thl_tr),
     )
     inv_fac = inv_drop * (1.0 / 0.33)
@@ -962,13 +962,15 @@ def apply_exact_conservation_closure(
     rh_gate = rh_lin * (rh_lin + inv_fac * (1.0 - rh_lin))
     cond_gate = rh_gate
     q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), ((0.12 + 0.24 * inv_fac) * qs_eq) / gamma_eq)
-    q_sub_env = s_conv * cond_gate * torch.sigmoid(f_cond_logit - (1.8 - 2.3 * inv_fac)) * q_sub_max
+    w_cond_nn = torch.maximum(torch.sigmoid(f_cond_logit - (1.8 - 2.3 * inv_fac)), 0.38 * inv_fac)
+    q_sub_env = s_conv * cond_gate * w_cond_nn * q_sub_max
 
     tau_mix = om_eq * 1050.0 + (1.0 - om_eq) * 750.0
     decay_pre = torch.exp(-(dt / tau_mix) * torch.clamp(1.0 - rh_tr, min=0.0, max=1.0))
     q_cld_avail = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), decay_pre * (qc0 + qi0) + q_cld_plume)
     rh_surv_0 = om_eq * 0.50 + (1.0 - om_eq) * 0.42
-    f_surv_cld = torch.sigmoid(f_cond_logit + 0.5) * torch.clamp((rh_tr - rh_surv_0) / 0.30, min=0.0, max=1.0)
+    w_surv_nn = torch.maximum(torch.sigmoid(f_cond_logit + 0.5), 0.85 * inv_fac)
+    f_surv_cld = w_surv_nn * torch.clamp((rh_tr - rh_surv_0) / 0.30, min=0.0, max=1.0)
     q_sub_cld = s_conv * f_surv_cld * q_cld_avail
     q_sub = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), q_sub_env + q_sub_cld)
 
@@ -1037,7 +1039,11 @@ def apply_exact_conservation_closure(
     f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + q_cld_half))
     f_cld_scale = 6.2e2 * om_cld + 2.6e2 * (1.0 - om_cld)
     f_cld_floor = torch.where(q_cld > 2.5e-6, torch.clamp(q_cld * f_cld_scale, min=0.0, max=1.0), torch.zeros_like(q_cld))
-    f_cld_inv = 0.88 * inv_fac * torch.clamp((qc_new - 3.0e-6) / 2.2e-5, min=0.0, max=1.0)
+    f_cld_inv = (
+        0.90
+        * torch.clamp(1.8 * inv_fac, min=0.0, max=1.0)
+        * torch.clamp((qc_new - 2.0e-6) / 1.4e-5, min=0.0, max=1.0)
+    )
     f_cld_pred = torch.where(
         in_conv,
         torch.maximum(torch.maximum(f_cld_nn, f_cld_floor), f_cld_inv),

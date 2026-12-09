@@ -1762,6 +1762,15 @@ kernel void microphysics_6class_col(
     float dz_above = 0.0f;
     float arg0 = max(R_D * rho_d[col] * theta_m[col] / P_REF, 1.0e-8f);
     float pi_ex0 = max(pow(arg0, R_OVER_CV), 0.005f);
+    float qv0_mp = max(q_v[col], 0.0f);
+    float qc0_mp = max(q_c[col], 0.0f);
+    float qi0_mp = max(q_i[col], 0.0f);
+    float temp0_mp = pi_ex0 * (theta_m[col] / (1.0f + RV_OVER_RD * qv0_mp));
+    float th_li0_mp = (temp0_mp - (L_V0 * qc0_mp + L_S0 * qi0_mp) / CP_D) / pi_ex0;
+    float mft_num_mp = 0.0f, mft_den_mp = 0.0f;
+    float th700_num_mp = 0.0f, th700_den_mp = 0.0f;
+    float cap_mp = 0.0f;
+    float f_scale_mp = clamp(SUBGRID_DRH / 0.105f, 0.0f, 1.5f);
 
     for (int ik = int(nz) - 1; ik >= 0; --ik) {
         uint k = uint(ik);
@@ -1827,7 +1836,7 @@ kernel void microphysics_6class_col(
             float rv_um = 620.35f * pow(max(rd * qc, 1.0e-12f) / nc_cm3, 1.0f / 3.0f);
             float f_r6_gate = 0.50f + 0.50f / (1.0f + exp(clamp(5.5f - rv_um, -20.0f, 20.0f)));
             float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
-            float f_up_kk = has_weff ? (0.55f + 0.45f / (1.0f + exp(clamp((0.30f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
+            float f_up_kk = has_weff ? (0.20f + 0.80f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
             float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
             float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
             float k_accr = (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
@@ -2066,13 +2075,6 @@ kernel void microphysics_6class_col(
         float grad_th_abv = (k + 1u < nz) ? (max(th_li_above - th_li_f, 0.0f) / dz_mid_abv) : 0.0f;
         th_li_above = th_li_f;
         dz_above = dzk;
-        float f_inv_sub = 1.0f + 10.0f * clamp(grad_th_abv - 0.015f, 0.0f, 0.030f);
-        float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
-        float f_cold_sub = clamp((t_li_f - 243.15f) / 15.0f, 0.50f, 1.0f);
-        float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
-        float dex_mp = max(pi_ex0 - pi_ex, 0.0f);
-        float f_lcl_mp = (k > 0u) ? clamp((dex_mp - 0.004f * pi_ex0) / (0.011f * pi_ex0), 0.0f, 1.0f) : 0.0f;
-        float drh_k = min(SUBGRID_DRH * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, 0.20f);
         bool warm_hom = (temp_mid > 235.15f);
         float qsat_chk, dqc;
         if (warm_hom) {
@@ -2080,6 +2082,40 @@ kernel void microphysics_6class_col(
             qsat_chk = EPS_W * ew_c / max(pres - ew_c, 0.05f * pres);
         } else {
             esm_qsat_mix(temp_mid, pres, T_FREEZE, T_ICE_ALL, EPS_W, qsat_chk, dqc);
+        }
+        float f_inv_sub = 1.0f + 10.0f * clamp(grad_th_abv - 0.015f, 0.0f, 0.030f);
+        float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
+        float f_cold_sub = clamp((t_li_f - 243.15f) / 15.0f, 0.50f, 1.0f);
+        float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
+        float dex_mp = max(pi_ex0 - pi_ex, 0.0f);
+        float f_lcl_mp = (k > 0u) ? clamp((dex_mp - 0.0025f * pi_ex0) / (0.0055f * pi_ex0), 0.0f, 1.0f) : 0.0f;
+        float drh_k = min(SUBGRID_DRH * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, 0.20f);
+        if (nz >= 3u && f_scale_mp > 0.0f) {
+            float qn_chk_k = max(qv + qc + qi_new, 0.0f);
+            float rh_chk_k = clamp(qn_chk_k / max(qsat_chk, 1.0e-7f), 0.0f, 1.5f);
+            if (pi_ex <= 0.905f * pi_ex0 && pi_ex >= 0.815f * pi_ex0) {
+                mft_num_mp += mk * rh_chk_k;
+                mft_den_mp += mk;
+            }
+            if (pi_ex <= 0.915f * pi_ex0 && pi_ex >= 0.885f * pi_ex0) {
+                th700_num_mp += mk * th_li_f;
+                th700_den_mp += mk;
+            }
+            float wz_mp = (k > 0u && k + 1u < nz)
+                        ? (clamp((dex_mp - 0.0035f * pi_ex0) / (0.0045f * pi_ex0), 0.0f, 1.0f)
+                         * clamp((0.056f * pi_ex0 - dex_mp) / (0.014f * pi_ex0), 0.0f, 1.0f))
+                        : 0.0f;
+            float dz_cap_mp = (dex_mp <= 0.060f * pi_ex0) ? clamp(dzk, 0.0f, 2000.0f) : 0.0f;
+            cap_mp = max(wz_mp * grad_th_abv, cap_mp * exp(-dz_cap_mp / 450.0f));
+            if (wz_mp > 0.0f) {
+                float w_dry_mp = (mft_den_mp > 1.0e-5f) ? clamp((0.50f - (mft_num_mp / max(mft_den_mp, 1.0e-6f))) / 0.22f, 0.0f, 1.0f) : 0.0f;
+                float lts_mp = (th700_num_mp / max(th700_den_mp, 1.0e-6f)) - th_li0_mp;
+                float w_lts_mp = (th700_den_mp > 1.0e-5f) ? clamp((lts_mp - 12.0f) / 4.5f, 0.0f, 1.0f) : 0.0f;
+                float w_sc_mp = f_scale_mp * w_dry_mp * w_lts_mp;
+                float w_warm_mp = clamp((t_li_f - 276.0f) * (1.0f / 9.0f), 0.0f, 1.0f);
+                float drh_sc_k = wz_mp * w_warm_mp * w_sc_mp * min(0.24f, 28.0f * max(cap_mp - 0.0065f, 0.0f));
+                drh_k = min(drh_k + drh_sc_k, 0.34f);
+            }
         }
         bool need_adj = (qc > 0.0f) || (qi_new > 0.0f) || (qv > (1.0f - drh_k) * qsat_chk)
                      || (fabs(temp_mid - temp) > 0.0f) || (fabs(qv - qv_in) > 1.0e-12f);
