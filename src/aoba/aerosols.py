@@ -37,7 +37,7 @@ from aoba.surface import SURF_OCEAN
 SEASALT_C0: float = 5.0e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] (~8000 Tg/yr global)
 SEASALT_V_SETTLE: float = 0.004    # Effective gravitational settling speed [m s^-1]
 SEASALT_V_DRY: float = 0.005       # Surface dry deposition velocity [m s^-1]
-SEASALT_WET_SCAV: float = 0.80     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010; matches dust.py)
+SEASALT_WET_SCAV: float = 0.45     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010; matches dust.py)
 
 # Marine DMS -> SO4 emission & oxidation (Kloster et al., 2006; Orr et al., 2017 Table 1)
 DMS_SC_A: float = 2855.7
@@ -46,11 +46,11 @@ DMS_SC_C: float = 6.0438
 DMS_SC_D: float = -0.11645
 DMS_SC_E: float = 0.00094743
 DMS_KW_COEFF: float = 6.97e-7      # Wanninkhof (2014) transfer prefactor [m s^-1 / (m/s)^2]
-DMS_TO_SO4_YIELD: float = 0.45     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
+DMS_TO_SO4_YIELD: float = 0.75     # Fraction of oxidized marine DMS yielding nss-SO4 particles (Kloster et al., 2006; Quinn et al., 2017) [-]
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
-SO4_V_DRY: float = 0.0015          # Sulfate dry deposition velocity [m s^-1]
-SO4_WET_SCAV: float = 0.60         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
+SO4_V_DRY: float = 0.0004          # Sulfate dry deposition velocity [m s^-1]
+SO4_WET_SCAV: float = 0.35         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
 
 # Wildfire BC & OC removal (fine carbonaceous smoke)
 BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
@@ -59,11 +59,11 @@ BC_WET_SCAV: float = 0.30          # Hydrophobic->aged BC wet scavenging [m^2 kg
 BC_AGE_TAU_S: float = 1.5 * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
 BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic fraction [-]
-OC_WET_SCAV: float = 0.50          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
+OC_WET_SCAV: float = 0.32          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
 # At typical marine RH = 80%, hygroscopic growth f(RH) raises effective wet MEE to ~3465 (SS), ~7220 (SO4), ~4416 (OC).
-MEE_SS_550: float = 325.0          # Dry sea salt (mass-weighted 6% film + 94% coarse jet mode, Kinne et al., 2006)
+MEE_SS_550: float = 820.0          # Dry sea salt (accumulation + coarse mode mass-weighted, Kinne et al., 2006)
 MEE_SO4_550: float = 3800.0        # Dry sulfate (hygroscopic scattering, SSA_dry ~ 0.99)
 MEE_BC_550: float = 10000.0        # Black carbon (hydrophobic, strongly absorbing, SSA ~ 0.25)
 MEE_OC_550: float = 3200.0         # Dry organic carbon / SOA (moderately hygroscopic, SSA_dry ~ 0.92)
@@ -102,7 +102,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 1.1e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
+BVOC_SOA_BASE_KGM2S: float = 2.4e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
 
 
 @dataclass

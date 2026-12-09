@@ -60,7 +60,7 @@ from aoba.kernels import (
 # ---------------------------------------------------------------------------
 THETA_NRH: float = 0.85            # Non-rectangular hyperbola curvature theta [-] (Smith et al., 2019, Eq. 9)
 COST_C_SMITH: float = 0.05336251   # Marginal cost of J_max investment c [-] (Smith et al., 2019, Eq. 11)
-PHI_PSII_REF_C3: float = 0.185     # Realized canopy-scale PSII quantum yield at 20 degC [mol e^- mol^-1 photon] (Stocker et al., 2020)
+PHI_PSII_REF_C3: float = 0.222     # Realized canopy-scale PSII quantum yield at 20 degC [mol e^- mol^-1 photon] (Stocker et al., 2020)
 
 BETA_C3: float = 146.0             # Carboxylation/transpiration cost ratio for C3 [-] (Smith et al., 2019, Eq. 2)
 BETA_C4: float = 166.0             # Carboxylation/transpiration cost ratio for C4 [-] (Scott & Smith, 2022, Eq. 2)
@@ -104,7 +104,7 @@ KD_PRIME_PAR: float = 0.719        # Diffuse PAR attenuation coefficient k_d' [-
 RHO_CD_PAR: float = 0.036          # Diffuse canopy-top PAR reflectance rho_cd [-] (de Pury & Farquhar, 1997)
 
 # Prognostic EEO LAI constants (Cai et al., 2025, Eq. 12; Zhou et al., 2025, Eqs. 6, 10, 15-20)
-Z_FOLIAGE_COST: float = 3.7        # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
+Z_FOLIAGE_COST: float = 4.45       # Deciduous annual foliage carbon cost z [mol C m^-2 yr^-1] (co-scaled with canopy phi_PSII; Zhou et al., 2025)
 K_BEER_LAI: float = 0.50           # Canopy extinction coefficient k [-] (Cai et al., 2025; Zhou et al., 2025)
 SIGMA_ZHOU: float = 1.0            # Legacy seasonal LAI-GPP shape factor kept for param compatibility [-]
 ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory) [-] (Mengoli et al., 2022; Zhou et al., 2025)
@@ -112,10 +112,10 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 # Evergreen vs. Deciduous leaf-habit EEO constants (Kikuzawa, 1991, Eqs. 1-5; Givnish, 2002;
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
 EVG_COST_RATIO_BASE: float = 1.35  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
-EVG_COST_RATIO_COLD: float = 0.55  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.08 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COST_RATIO_COLD: float = 0.48  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
+EVG_COLD_EFF_PENALTY: float = 0.09 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
-DECID_FLUSH_DAYS: float = 25.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
+DECID_FLUSH_DAYS: float = 27.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 11.5 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 226.15   # Deep supercooling winter frost-damage threshold (-47 degC) [K]
 EVG_FROST_COST: float = 8.0        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
@@ -1649,13 +1649,16 @@ def update_daily_lai_root_height(
     # In humid aseasonal climates, usable precipitation fraction reaches f_0 = 0.80 (Zhou et al., 2025, Eq. 6),
     # tapering under strong wet/dry seasonality (monsoon runoff + dry-season canopy closure limits) and high aridity.
     ai = torch.clamp(bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0), 0.05, 50.0)
-    ai_arid = torch.clamp(ai, min=1.9)
     d_hyd_days = torch.clamp(bio.cum_deficit / torch.clamp(bio.ema_pet_day, min=1.0), 0.0, 200.0)
     d_eff_days = torch.maximum(bio.ema_dmax_days, d_hyd_days)
-    f_seas = 1.0 - 0.42 * torch.sigmoid(4.0 * (ai - 1.05)) * torch.sigmoid((d_eff_days - 55.0) / 18.0)
-    f0 = 0.80 * f_seas * torch.exp(-0.604169 * (torch.log(ai_arid / 1.9) ** 2))  # Zhou et al. (2025, Eq. 6)
-    p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
+    f_gsl = torch.clamp(bio.ema_gsl_frac, 0.05, 1.0)
     a0_yr = torch.clamp(bio.ema_ann_a0, min=1.0e-2)
+    a0_fav_yr = torch.clamp(bio.ema_ann_a0_fav, min=1.0e-2)
+    f_hyper = torch.sigmoid((bio.ema_ann_precip - 95.0) / 22.0)
+    f_seas = 1.0 - 0.35 * torch.sigmoid(3.5 * (ai - 1.10)) * torch.sigmoid((d_eff_days - 50.0) / 18.0)
+    ai_exc = torch.clamp(ai - 1.10, min=0.0)
+    f0 = 0.80 * f_hyper * f_seas / (1.0 + 0.22 * torch.pow(ai_exc, 1.15))
+    p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
 
     k_lse = 35.0
 
@@ -1686,15 +1689,16 @@ def update_daily_lai_root_height(
     chi4_ann = torch.clamp(xi4_ann / (xi4_ann + torch.sqrt(d_s_ann)), 0.05, 0.92)
     fc4_ann = torch.clamp(bio.f_c4, 0.0, 1.0)
     chi_eff_ann = (1.0 - fc4_ann) * chi3_ann + fc4_ann * chi4_ann
-    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi_eff_ann) / torch.clamp(1.6 * d_s_ann * a0_yr, min=1.0)
-    fapar_c0 = 1.0 - Z_FOLIAGE_COST / (K_BEER_LAI * a0_yr)
+    f_evg_cur = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(a0_yr, 0.5)
+    a0_can_yr = torch.maximum(f_evg_cur * a0_yr + (1.0 - f_evg_cur) * a0_fav_yr, 0.22 * a0_yr)
+    d_s_grow = d_s_ann * (0.60 + 0.40 * f_gsl)
+    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi_eff_ann) / torch.clamp(1.6 * d_s_grow * a0_can_yr, min=1.0)
+    fapar_c0 = 1.0 - Z_FOLIAGE_COST / (K_BEER_LAI * torch.maximum(a0_fav_yr, 0.35 * a0_yr))
     fapar_max0 = torch.clamp(_lse_min(fapar_w, fapar_c0), 0.0, 0.96)
     lai_max0 = -torch.log(1.0 - fapar_max0) / K_BEER_LAI
 
     # 2b. Autonomous Evergreen vs. Deciduous Leaf-Habit Optimality (Kikuzawa, 1991; Givnish, 2002;
     #     Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
-    f_gsl = torch.clamp(bio.ema_gsl_frac, 0.05, 1.0)
-    a0_fav_yr = torch.clamp(bio.ema_ann_a0_fav, min=1.0e-2)
     a_leaf = torch.clamp(a0_fav_yr * fapar_max0 / torch.clamp(lai_max0, min=0.50), min=1.0)
     # Cold-hardening & nutrient-conservation structural LMA investment & efficiency trade-off
     # (Wright et al., 2004 LES; Givnish, 2002; Kikuzawa, 1991; Wang et al., 2023):
@@ -1717,7 +1721,7 @@ def update_daily_lai_root_height(
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
     drought_stress = torch.maximum(
         torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-        1.25 * torch.sigmoid((d_eff_days - 28.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+        1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
 
@@ -1758,7 +1762,8 @@ def update_daily_lai_root_height(
         * cold_soil_cost
         * n_cost_mult
     )
-    fapar_c = 1.0 - z_eff / (K_BEER_LAI * a0_yr)
+    a0_can_c = torch.maximum(bio.f_evg * a0_yr + (1.0 - bio.f_evg) * a0_fav_yr, 0.30 * a0_yr)
+    fapar_c = 1.0 - z_eff / (K_BEER_LAI * a0_can_c)
     fapar_max = torch.clamp(_lse_min(fapar_w, fapar_c), 0.0, 0.96)
     lai_max = -torch.log(1.0 - fapar_max) / K_BEER_LAI
     if f_managed is not None:
@@ -1809,14 +1814,15 @@ def update_daily_lai_root_height(
     # 4. Optimal drought-bridging root-zone storage S_R [kg m^-2] (Gao et al., 2014)
     daily_demand = fapar_max * daily_pet_mm
     bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - 0.5 * alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 800.0)
-    sr_target = torch.clamp(50.0 + 1.35 * bio.cum_deficit, 50.0, 650.0)
+    f_recharge = torch.exp(-1.6 * (torch.clamp(ai - 1.05, min=0.0) ** 2))
+    sr_target = torch.clamp(50.0 + 1.35 * bio.cum_deficit * f_recharge, 50.0, 650.0)
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(sr_target)
         fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(sr_target)
         f_nat = torch.clamp(1.0 - fc_0 - fp_0, 0.0, 1.0)
         sr_target = f_nat * sr_target + fc_0 * torch.clamp(sr_target, max=120.0) + fp_0 * torch.clamp(sr_target, max=100.0)
     # Slow structural root adaptation (~1-year memory; rapid upward ratchet during dry spells)
-    alpha_sr = torch.where(sr_target > bio.s_root_cap, 10.0 * alpha_yr, alpha_yr)
+    alpha_sr = torch.where(sr_target > bio.s_root_cap, 10.0 * alpha_yr, 3.0 * alpha_yr)
     bio.s_root_cap = torch.where(
         veg,
         (1.0 - alpha_sr) * bio.s_root_cap + alpha_sr * sr_target,

@@ -1432,7 +1432,7 @@ kernel void ogcm_bgrid_rk3_stage_vert(
     float rk_dt = f_par.x;
     float r_ray = f_par.y;
     float u_mag = sqrt(max(fma(usx, usx, fma(usy, usy, usz * usz)), 0.0f));
-    float r_coast = (write_lamb == 0u && kind == 1u) ? (1.5e-4f + 2.5e-3f * u_mag) : 0.0f;
+    float r_coast = (write_lamb == 0u && kind == 1u) ? (2.5e-2f * sqrt(max(inv_area_v[v], 0.0f)) * max(u_mag, 0.10f)) : 0.0f;
     float r_tot = r_ray + r_coast + is_bot_vf[gid] * max(u_mag, 0.05f);
     float inv_d = 1.0f / (1.0f + rk_dt * r_tot);
 

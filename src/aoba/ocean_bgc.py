@@ -64,9 +64,9 @@ from aoba.surface import _kahan_add
 # ---------------------------------------------------------------------------
 # 1. FlexPFT Optimality & Ecosystem Constants (Sasai et al., 2022, Table 1; Smith et al., 2016)
 # ---------------------------------------------------------------------------
-FLEXPFT_MU_MAX_D: float = 1.4          # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
-FLEXPFT_V0_HAT_D: float = 1.0          # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
-FLEXPFT_A0_HAT: float = 1.0            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
+FLEXPFT_MU_MAX_D: float = 2.1          # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
+FLEXPFT_V0_HAT_D: float = 1.7          # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
+FLEXPFT_A0_HAT: float = 1.7            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
 FLEXPFT_ALPHA_I: float = 0.48          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1] (1.2 m^2/E * 0.395 E d^-1/W)
 FLEXPFT_Q_S: float = 0.0195            # Structural minimum N:C cell quota Q_s = Q_0 / 2 [mol N (mol C)^-1]
 FLEXPFT_ZETA_N: float = 0.60           # Respiratory cost of inorganic N assimilation [mol C (mol N)^-1]
@@ -84,14 +84,14 @@ PAR_FRAC_SW: float = 0.43              # PAR fraction of net surface shortwave i
 
 # NPZD food-web & detritus export parameters (Aumont et al., 2015; Sasai et al., 2022)
 ZOO_G_MAX_D: float = 1.0               # Max zooplankton grazing rate at T_ref [d^-1]
-ZOO_K_GRAZE: float = 0.28              # Holling Type III half-saturation biomass [mmol N m^-3]
+ZOO_K_GRAZE: float = 0.65              # Holling Type III half-saturation biomass [mmol N m^-3]
 ZOO_ASSIM_EFF: float = 0.70            # Zooplankton N assimilation efficiency [-]
-ZOO_EXCR_D: float = 0.05               # Zooplankton linear excretion to NO3/DIC [d^-1]
-ZOO_MORT_QUAD_D: float = 0.15          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
-PHY_MORT_LIN_D: float = 0.03           # Phytoplankton linear mortality [d^-1]
+ZOO_EXCR_D: float = 0.07               # Zooplankton linear excretion to NO3/DIC [d^-1]
+ZOO_MORT_QUAD_D: float = 0.38          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
+PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
-DET_REMIN_D: float = 0.12              # Detritus remineralization rate at T_ref (z* ~ 125 m) [d^-1]
-DET_W_SINK_M_D: float = 15.0           # Particulate detritus sinking speed [m d^-1]
+DET_REMIN_D: float = 0.16              # Detritus remineralization rate at T_ref (z* ~ 125 m) [d^-1]
+DET_W_SINK_M_D: float = 11.0           # Particulate detritus sinking speed [m d^-1]
 F_DET_EXPORT: float = 0.68             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
@@ -122,9 +122,9 @@ FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
 R_FE_TO_C: float = 0.0045              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 4.5 umol Fe : 1 mol C)
 FE_HALF_SAT_NM: float = 0.28           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
-FE_LIGAND_NM: float = 0.40             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
-FE_SCAV_EXCESS_D: float = 0.018        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
-FE_SCAV_BG_D: float = 0.002            # Slow background particle/colloidal Fe scavenging [d^-1]
+FE_LIGAND_NM: float = 0.55             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
+FE_SCAV_EXCESS_D: float = 0.045        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
+FE_SCAV_BG_D: float = 0.0001           # Slow background particle/colloidal Fe scavenging [d^-1]
 FE_SED_FLUX_BG: float = 0.08           # Deep hydrothermal/benthic background dissolved Fe flux [umol Fe m^-2 d^-1]
 FE_SED_FLUX_SURF: float = 1.75         # Shelf/upper-slope reducing-sediment Fe flux e-folding over 600 m [umol Fe m^-2 d^-1]
 
@@ -175,7 +175,7 @@ R_O2_TO_C: float = 138.0 / 106.0       # Anderson & Sarmiento (1994) photosynthe
 O2_SUBOXIC_MMOL: float = 20.0          # OMZ hypoxia threshold [mmol O2 m^-3] (Paulmier & Ruiz-Pino, 2009)
 O2_HALF_SAT_MMOL: float = 5.0          # Monod half-saturation for aerobic remineralization [mmol m^-3]
 R_DENIT_N_PER_O2: float = 0.8          # Stoichiometric NO3 consumed per O2-equivalent in denitrification [-]
-N2FIX_MAX_MMOL_M3_D: float = 0.012     # Warm-oligotrophic diazotroph N2 fixation rate (~120 Tg N/yr globally; Monteiro et al., 2011)
+N2FIX_MAX_MMOL_M3_D: float = 0.025     # Warm-oligotrophic diazotroph N2 fixation rate (~120 Tg N/yr globally; Monteiro et al., 2011)
 N2FIX_KN_INHIB: float = 1.5            # NO3 half-inhibition for N2 fixation [mmol N m^-3]
 
 
@@ -803,13 +803,14 @@ def _bgc_ecosystem_core(
 
     # 2. FlexPFT Optimal Growth, Quota Q, Photoacclimation theta_hat, & Variable C:N + 3D Fe co-limitation
     mu_fl, q_quota, theta_hat, f_v, f_temp = compute_flexpft_rates(no3, par_layer, temp_k, wet_cf)
+    p_pos = torch.clamp(phy, min=0.0) * wet_cf
     fe_pos = torch.clamp(fe, min=0.0) * wet_cf
-    f_fe_3d = fe_pos / (fe_pos + FE_HALF_SAT_NM)
+    fe_k_eff = FE_HALF_SAT_NM * (0.20 + 0.80 * (p_pos / (p_pos + 0.25)))
+    f_fe_3d = fe_pos / (fe_pos + fe_k_eff)
     mu_fl = mu_fl * f_fe_3d
     c_to_n_up = torch.clamp(1.0 / q_quota, max=12.0)  # Bounded optimal uptake C:N [mol C (mol N)^-1] (Martiny et al., 2013)
 
     # 3. Strictly Conservative NPZD + Prognostic Flexible Carbon Reactions
-    p_pos = torch.clamp(phy, min=0.0) * wet_cf
     pc_pos = torch.clamp(phy_c, min=0.0) * wet_cf
     # Cellular C:N ratio from prognostic (phy_c / phy) ensures exact C conservation across mortality/grazing
     c_to_n_cell = torch.where(
@@ -851,9 +852,10 @@ def _bgc_ecosystem_core(
     dc_remin = f_remin * dc_pos
 
     # Update nitrogen pools with rapid upper-ocean microbial-loop DOM recycling (EXACT sum(dno3 + dphy + dzoo + ddet_n) == 0!)
-    dn_mort_det = F_DET_EXPORT * dn_pmort
+    f_det_exp = 0.16 + 0.52 * (p_pos / (p_pos + 0.25))
+    dn_mort_det = f_det_exp * dn_pmort
     dn_fecal_tot = (1.0 - ZOO_ASSIM_EFF) * dn_graze
-    dn_fecal_det = F_DET_EXPORT * dn_fecal_tot
+    dn_fecal_det = f_det_exp * dn_fecal_tot
     dn_dom = (dn_pmort + dn_fecal_tot) - (dn_mort_det + dn_fecal_det)
     d_no3 = (-dn_up + dn_zexcr + dn_remin + dn_dom) * wet_cf
     d_phy = (dn_up - dn_graze - dn_pmort) * wet_cf
@@ -868,8 +870,8 @@ def _bgc_ecosystem_core(
     # - CaCO3 rain ratio (export & remineralization balanced via alkalinity: 2 eq / mol CaCO3)
     dc_pmort = dn_pmort * c_to_n_cell
     dc_fecal = dn_fecal_tot * c_to_n_cell
-    dc_pmort_det = F_DET_EXPORT * dc_pmort
-    dc_fecal_det = F_DET_EXPORT * dc_fecal
+    dc_pmort_det = f_det_exp * dc_pmort
+    dc_fecal_det = f_det_exp * dc_fecal
     dc_dom = (dc_pmort + dc_fecal) - (dc_pmort_det + dc_fecal_det)
     dc_zoo_resp = ZOO_ASSIM_EFF * dn_graze * (c_to_n_cell - R_CN_ZOO) + dn_zexcr * R_CN_ZOO
     dc_zmort = dn_zmort * R_CN_ZOO

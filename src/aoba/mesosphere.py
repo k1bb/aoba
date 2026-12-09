@@ -77,11 +77,11 @@ EINSTEIN_A_CO2_15UM: float = 1.35        # Spontaneous emission rate of CO2 (01^
 T_VIB_CO2_15UM_K: float = 960.0          # Vibrational excitation temperature h*nu/k_B for 667 cm^-1 [K]
 K_CO2_AIR_CM3S: float = 2.5e-15          # Collisional quenching rate CO2-N2/O2 near 200 K [cm^3 s^-1]
 K_CO2_O_CM3S: float = 3.0e-12            # Fast collisional quenching rate CO2-O(3P) [cm^3 s^-1]
-Q_CO2_NLTE_SCALE_KS: float = 6.2e-3      # Calibration prefactor reproducing ~3-8 K/day at 55-85 km [K s^-1]
+Q_CO2_NLTE_SCALE_KS: float = 4.2e-3      # Calibration prefactor reproducing ~3-8 K/day at 55-85 km [K s^-1]
 
 # Strobel (1978) & Mlynczak & Solomon (1993) UV heating constants
 Q_UV_O3_HARTLEY_KS: float = 1.3e-4       # Hartley O3 UV heating scale at stratopause (~11 K/d peak) [K s^-1]
-Q_UV_O2_SR_KS: float = 4.5e-5            # O2 Schumann-Runge & Lyman-alpha UV heating near 80-90 km [K s^-1]
+Q_UV_O2_SR_KS: float = 2.2e-5            # O2 Schumann-Runge & Lyman-alpha UV heating near 80-90 km [K s^-1]
 
 # Prognostic NOx chemistry constants (Brasseur & Solomon, 2005; Sentman et al., 2008)
 N2O_PI_PPMV: float = 0.273

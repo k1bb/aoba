@@ -85,8 +85,8 @@ ECL_REF_PPBV: float = 3.5                # Late-20th-century CFC peak equivalent
 PSC_TEMP_K: float = 195.0                # NAT/ice polar stratospheric cloud threshold temperature [K]
 PSC_LOSS_RATE_S: float = 1.0 / (12.0 * C.SECONDS_PER_DAY)  # Sunlit PSC catalytic loss at eCl = 3.5 ppbv [s^-1]
 
-TROP_BG_PROD_S: float = 1.8e-14          # Clean pre-industrial background tropospheric P_O3 at mu0=1 (~20-35 ppbv) [mol/mol s^-1]
-TROP_HO2_SINK_S: float = 1.9e-7          # Background tropospheric HO2 + O3 loss (~61-day ceiling lifetime) [s^-1]
+TROP_BG_PROD_S: float = 1.15e-14         # Clean pre-industrial background tropospheric P_O3 at mu0=1 (~20-35 ppbv) [mol/mol s^-1]
+TROP_HO2_SINK_S: float = 2.8e-7          # Background tropospheric HO2 + O3 loss (~41-day ceiling lifetime) [s^-1]
 LNOX_O3_PROD_EFF: float = 10.0           # Net O3 molecules produced per LNOx N molecule in free troposphere [-]
 FIRE_O3_PROD_EFF: float = 0.04           # Net O3 mol per mol wildfire C (via CO/NOx/VOC precursors) [-]
 

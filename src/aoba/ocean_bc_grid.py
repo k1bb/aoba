@@ -699,7 +699,8 @@ def step_ogcm_bgrid_baroclinic_momentum(
             r_v = vc["r_vert"].unsqueeze(1)
             lamb_v = -om_v * torch.linalg.cross(r_v.expand(u_vs.shape), u_vs, dim=0)
             u_mag = torch.sqrt(torch.clamp((u_vs * u_vs).sum(dim=0), min=0.0))
-            r_coast = is_coast_f * (1.5e-4 + 2.5e-3 * u_mag)
+            inv_dx_v = torch.sqrt(torch.clamp(bcs["inv_area_v"], min=0.0)).unsqueeze(0)
+            r_coast = is_coast_f * (2.5e-2 * inv_dx_v * torch.clamp(u_mag, min=0.10))
             r_tot = float(r_rayleigh) + r_coast + bcs["is_bot_vf"] * torch.clamp(u_mag, min=0.05)
             inv_d = (1.0 / (1.0 + float(rk_dt) * r_tot)).unsqueeze(0)
             u_raw = (u_v0 + float(rk_dt) * (f_vert + lamb_v)) * inv_d

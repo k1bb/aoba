@@ -123,7 +123,7 @@ PSI_AIR_MM: float = 1.0e7          # Air-dry matric potential Psi_air [mm] (CLM5
 
 # Snow & albedo constants (MATSIRO6 Ch. 8; Yang et al., 1997)
 RHO_SNOWPACK: float = 250.0        # Representative bulk snowpack density [kg m^-3]
-SWE_GLACIER_MAX: float = 1000.0    # Maximum SWE before glacier calving/runoff [kg m^-2] (MATSIRO6 Eq. 8.44)
+SWE_GLACIER_MAX: float = 200.0    # Maximum SWE before glacier calving/runoff [kg m^-2] (MATSIRO6 Eq. 8.44)
 TAU_SNOW_AGE: float = 1.0e6        # Snow aging timescale tau_age [s] (Yang et al., 1997; MATSIRO6 Eq. 8.60)
 ALB_SNOW_VIS_NEW: float = 0.90     # Fresh snow visible albedo [-] (MATSIRO6 Sec. 8.8.1)
 ALB_SNOW_NIR_NEW: float = 0.72     # Fresh snow near-IR albedo [-] (MATSIRO6 Sec. 8.8.1)
@@ -1865,14 +1865,15 @@ def _land_post_newton_core(
     g_into_soil = sw_abs + lw_down - lw_up_l - shf_l - lhf_l - C.L_F0 * (melt_tot + bare_ice_melt_pot) - s_can
     swe_after_melt = torch.clamp(swe_mid - melt_tot * dt, min=0.0)
 
+    f_glac_calve = -math.expm1(-min(max(float(dt) / (90.0 * 86400.0), 0.0), 10.0))
     if dynamic_icesheet_active:
         glacier_runoff = torch.where(
             is_ice,
             torch.zeros_like(swe_after_melt),
-            torch.clamp(swe_after_melt - SWE_GLACIER_MAX, min=0.0) / dt,
+            (torch.clamp(swe_after_melt - SWE_GLACIER_MAX, min=0.0) * f_glac_calve) / dt,
         )
     else:
-        glacier_runoff = torch.clamp(swe_after_melt - SWE_GLACIER_MAX, min=0.0) / dt
+        glacier_runoff = (torch.clamp(swe_after_melt - SWE_GLACIER_MAX, min=0.0) * f_glac_calve) / dt
     swe_next = swe_after_melt - glacier_runoff * dt
     smb_ice_land = torch.where(
         is_terrestrial,

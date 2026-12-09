@@ -217,7 +217,7 @@ KPP_RI_CRIT: float = 0.36           # KPP critical bulk Richardson number (Large
 KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coefficient C_s [-]
 KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
 SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]
-SHEAR_NU_0: float = 7.5e-3          # Peak interior shear diffusivity/viscosity at Ri -> 0 [m^2 s^-1]
+SHEAR_NU_0: float = 5.0e-3          # Peak interior shear diffusivity/viscosity at Ri -> 0 [m^2 s^-1]
 TIDAL_E0_WM2: float = 2.8e-3        # Reference internal-tide energy flux over ridge slope (Simmons 2004) [W m^-2]
 TIDAL_SLOPE_REF: float = 4.0e-3     # Reference topographic slope |grad H| for tidal drag [-]
 TIDAL_ZETA_M: float = 500.0         # Vertical e-folding decay scale above seafloor [m]
@@ -676,10 +676,10 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
         frac_sub[1:] = torch.where(wet_c[1:], f_raw[1:], torch.zeros_like(f_raw[1:]))
     frac_out_0 = frac_sub[1:].sum(dim=0)
 
-    # Static upper-25m coastal river/calving plume distribution weights
+    # Static upper-40m coastal river/calving plume distribution weights
     z_bot_c = torch.cumsum(h_c_safe, dim=0)
     z_top_c = z_bot_c - h_c_safe
-    ov_riv = torch.clamp(torch.clamp(z_bot_c, max=25.0) - z_top_c, min=0.0) * wet_cf
+    ov_riv = torch.clamp(torch.clamp(z_bot_c, max=40.0) - z_top_c, min=0.0) * wet_cf
     ov_r_sum = ov_riv.sum(dim=0, keepdim=True)
     w_riv_c = torch.where(ov_r_sum > 1.0e-6, ov_riv / torch.clamp(ov_r_sum, min=1.0e-6), torch.zeros_like(ov_riv))
     w_riv_c[0] = torch.where(ov_r_sum[0] <= 1.0e-6, wet_cf[0], w_riv_c[0])
@@ -939,10 +939,10 @@ def _ogcm_pre_kpp_core(
     s0_prev = ogcm_sal[0]
     t0_in = torch.where(is_ocean, sfc_t_ocean_ml, t0_prev)
 
-    # Distribute coastal river runoff and glacier calving latent cooling over the upper 0-25 m plume
+    # Distribute coastal river runoff and glacier calving latent cooling over the upper 0-40 m plume
     z_bot_r = torch.cumsum(h_c_safe, dim=0)
     z_top_r = z_bot_r - h_c_safe
-    ov_riv = torch.clamp(torch.clamp(z_bot_r, max=25.0) - z_top_r, min=0.0) * wet_cf
+    ov_riv = torch.clamp(torch.clamp(z_bot_r, max=40.0) - z_top_r, min=0.0) * wet_cf
     ov_r_sum = ov_riv.sum(dim=0, keepdim=True)
     w_riv = torch.where(ov_r_sum > 1.0e-6, ov_riv / torch.clamp(ov_r_sum, min=1.0e-6), torch.zeros_like(ov_riv))
     w_riv[0] = torch.where(ov_r_sum[0] <= 1.0e-6, is_ocn_f, w_riv[0])
