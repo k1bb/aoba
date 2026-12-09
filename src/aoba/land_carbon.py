@@ -222,7 +222,7 @@ def init_land_carbon_state(
     c_leaf = (0.085 * lai) * is_land
     c_root = (0.08 * lai + 0.05 * hc) * is_land
     f_cr0 = 1.0 - torch.exp(-0.5 * lai)
-    c_wood = (0.22 * f_cr0 * torch.pow(hc, 1.30)) * is_land
+    c_wood = (0.16 * f_cr0 * torch.pow(hc, 1.30)) * is_land
     c_lit_fast = (0.25 * lai) * is_land
     c_lit_slow = (0.15 * c_wood) * is_land
 
@@ -447,7 +447,7 @@ def _sync_lai_and_shed_excess_leaf(
     # trunks never experience spurious dormant-season dieback.
     hc_cur = torch.clamp(bio.h_canopy, min=0.05)
     f_crown_h = hc_cur / (hc_cur + 1.5)
-    c_wood_cap = (1.35 * 0.22) * f_crown_h * torch.pow(hc_cur, 1.30)
+    c_wood_cap = (1.35 * 0.16) * f_crown_h * torch.pow(hc_cur, 1.30)
     relax_wd = -math.expm1(-float(dt) / (180.0 * 86400.0))
     c_wood_cur = torch.clamp(lc.c_wood, min=0.0)
     d_c_wdie = relax_wd * torch.clamp(c_wood_cur - c_wood_cap, min=0.0) * is_land_f
@@ -468,7 +468,7 @@ def _sync_lai_and_shed_excess_leaf(
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
     h_herb_cur = 0.05 + 0.35 * (lai_cur_pos / (lai_cur_pos + 1.5))
     h_from_wood = h_herb_cur + torch.pow(
-        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.14 * f_crown_h, min=1.0e-3),
+        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.10 * f_crown_h, min=1.0e-3),
         1.0 / 1.30,
     )
     h_tgt = torch.minimum(bio.h_canopy, h_from_wood)
@@ -775,7 +775,7 @@ def step_land_carbon_and_fire(
     # 2. Functional-Balance Carbon Allocation (Stocker & Prentice, 2024; height + nitrogen sufficiency)
     hc_pos = torch.clamp(h_canopy, min=0.0)
     hc_sq = hc_pos * hc_pos
-    f_wood_base = 0.50 * (hc_sq / (hc_sq + 9.0))
+    f_wood_base = 0.38 * (hc_sq / (hc_sq + 16.0))
     f_root_base = 0.45 * (1.0 - f_wood_base)
     phi_prev = torch.clamp(lc.phi_n, 0.15, 1.0) if (enable_nitrogen and lc.phi_n is not None) else torch.ones_like(hc_pos)
     if enable_nitrogen:

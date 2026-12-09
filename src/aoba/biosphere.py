@@ -1449,25 +1449,29 @@ def solve_darcy_pipe_canopy_height(
     f_gsl: torch.Tensor,
     d_eff_days: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Solve limiter-free Darcy-gravity-pipe steady-state canopy height (h_c_tgt, h_woody) [m].
+    """Solve limiter-free cohesion-tension & Darcy-pipe steady-state canopy height (h_c_tgt, h_woody) [m].
 
-    Balances asymmetric-light-competition woody carbon supply attenuated by hydrostatic gravity
-    (rho_w * g = 9.80665e-3 MPa m^-1; Koch et al., 2004) and Hagen-Poiseuille xylem path resistance
-    against Shinozaki (1964) pipe-model sapwood maintenance respiration and Niklas-Euler stand
-    stem turnover (a_w = 0.22 kgC m^-2 m^-1.30, tau_w = 40 yr), with zero artificial height clamps.
+    Subtracts root-zone soil matric tension Psi_soil = 0.30 * AI^1.35 * (1 + d_eff/75) and hydrostatic
+    gravity rho_w * g * h (9.80665e-3 MPa m^-1; Koch et al., 2004) from the xylem cavitation margin
+    Delta_Psi_crit = 2.4 MPa (Choat et al., 2012), balancing crown-overlap woody carbon supply against
+    Shinozaki (1964) pipe-model sapwood respiration and Niklas-Euler stem turnover (a_w = 0.16, tau_w = 40 yr)
+    with zero artificial height ceiling clamps.
     """
     rho_g_mpa_m = 9.80665e-3
-    dpsi_0_mpa = 2.4
-    a_w = 0.22
+    dpsi_crit_mpa = 2.4
+    psi_fc_mpa = 0.30
+    beta_psi = 1.35
+    a_w = 0.16
     theta_w = 1.30
     tau_w = 40.0
     a_sap = 0.045
     r_sap = 0.022
 
-    p_pos = torch.clamp(ann_precip_mm, min=0.0)
+    p_pos = torch.clamp(ann_precip_mm, min=1.0)
     pet_pos = torch.clamp(ann_pet_mm, min=10.0)
-    phi_seas = torch.rsqrt(1.0 + torch.square(torch.clamp(d_eff_days, min=0.0) / 70.0))
-    theta_hyd = torch.clamp((p_pos / (p_pos + pet_pos)) * phi_seas, min=1.0e-4)
+    ai = pet_pos / p_pos
+    psi_soil = psi_fc_mpa * torch.pow(ai, beta_psi) * (1.0 + torch.clamp(d_eff_days, min=0.0) / 75.0)
+    dpsi_0 = torch.clamp(dpsi_crit_mpa - psi_soil, min=0.0)
 
     eta_w = water_viscosity_rel(torch.clamp(t_home_k, 250.0, 320.0))
     phi_xylog = (
@@ -1476,9 +1480,15 @@ def solve_darcy_pipe_canopy_height(
     )
     f_woody = torch.clamp(1.0 - 0.88 * torch.clamp(f_c4, 0.0, 1.0), 0.0, 1.0) * phi_xylog
 
-    fapar_pos = torch.clamp(fapar_max, min=0.0)
+    fapar_pos = torch.clamp(fapar_max, min=0.0, max=1.0)
     lai_pos = torch.clamp(lai_max, min=0.0)
-    s_crown0 = 0.42 * f_woody * (0.012011 * torch.clamp(a0_fav_yr, min=0.0)) * torch.pow(fapar_pos, 1.25)
+    s_crown0 = (
+        0.34
+        * f_woody
+        * (0.012011 * torch.clamp(a0_fav_yr, min=0.0))
+        * torch.pow(fapar_pos, 2.4)
+        * (dpsi_0 / dpsi_crit_mpa)
+    )
 
     t_c = torch.clamp(t_home_k - C.T_FREEZE, -30.0, 45.0)
     q10 = torch.pow(torch.full_like(t_c, 2.0), 0.1 * (t_c - 25.0))
@@ -1486,25 +1496,26 @@ def solve_darcy_pipe_canopy_height(
     c_pipe = 0.55 * r_sap * q10 * a_sap * lai_crown
     c_turn = a_w / tau_w
     k_visc = (1.0 / 50.0) * eta_w * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
-    h_grav = torch.clamp((dpsi_0_mpa * theta_hyd) / rho_g_mpa_m, min=1.0e-3)
-    inv_h_grav = 1.0 / h_grav
+    h_grav = dpsi_0 / rho_g_mpa_m
+    hg_safe = torch.clamp(h_grav, min=1.0e-3)
+    inv_hg = 1.0 / hg_safe
 
     h = torch.minimum(
-        0.5 * h_grav,
+        0.5 * hg_safe,
         torch.pow(torch.clamp(s_crown0 / c_turn, min=0.0), 1.0 / theta_w),
     )
     for _ in range(6):
-        num = torch.clamp(1.0 - h * inv_h_grav, min=0.0)
+        num = torch.clamp(1.0 - h * inv_hg, min=0.0)
         den = 1.0 + k_visc * h
         inv_den = 1.0 / den
         s_val = s_crown0 * num * inv_den
-        ds_dh = s_crown0 * (-inv_h_grav * den - num * k_visc) * (inv_den * inv_den)
+        ds_dh = s_crown0 * (-inv_hg * den - num * k_visc) * (inv_den * inv_den)
         h_pos = torch.clamp(h, min=1.0e-4)
         h_pow_m1 = torch.pow(h_pos, theta_w - 1.0)
         l_val = c_pipe * h + c_turn * (h_pos * h_pow_m1)
         dl_dh = c_pipe + (theta_w * c_turn) * h_pow_m1
         step = (s_val - l_val) / torch.minimum(ds_dh - dl_dh, torch.full_like(dl_dh, -1.0e-8))
-        h = torch.minimum(torch.clamp(h - step, min=0.0), h_grav)
+        h = torch.minimum(torch.clamp(h - step, min=0.0), hg_safe)
 
     active_wood = (s_crown0 > 1.0e-7) & (fapar_pos > 1.0e-4) & (h_grav > 0.05)
     h_woody = torch.where(active_wood, h, torch.zeros_like(h))
