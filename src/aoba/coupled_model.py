@@ -206,9 +206,9 @@ class AOBAConfig:
     enable_milankovitch_orbit: bool = False  # Analytical Berger (1978) / Laskar (2004) Milankovitch orbital evolution
     milankovitch_start_kyr: float = 0.0      # Starting orbital epoch relative to J2000 [kyr] (e.g. -21.0 for LGM)
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
-    re_liq_um: float = 10.5                  # Fallback/1M cloud liquid droplet effective radius [um]
+    re_liq_um: float = 9.5                   # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.82           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.90           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 32                         # Embedded CRM x-grid points per SCVT cell (default 2D 32x1 = 64 km curtain)
     crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac/HPC climate runs)
@@ -4342,6 +4342,13 @@ def step_aoba_model(
                 if getattr(sfc_sub, "f_pond", None) is not None
                 else fp_sub_c
             )
+        if getattr(sfc, "f_ice_prog", None) is not None and sfc.f_ice_prog is not None:
+            fi_sub_c = _cell_to_sub(sfc.f_ice_prog, nc, n_sub)
+            sfc_sub.f_ice_prog = (
+                torch.where(is_ocn_sub, torch.where(sfc_sub.m_seaice > 1.0e-6, fi_sub_c, torch.zeros_like(fi_sub_c)), sfc_sub.f_ice_prog)
+                if getattr(sfc_sub, "f_ice_prog", None) is not None
+                else torch.where(is_ocn_sub & (sfc_sub.m_seaice > 1.0e-6), fi_sub_c, torch.zeros_like(fi_sub_c))
+            )
 
     pending_ocean_stream = None
     pending_2gpu_ocn: dict[str, Any] | None = None
@@ -4570,22 +4577,26 @@ def step_aoba_model(
                 nonlocal did_sync_sfc_sub
                 if has_indep_ocn:
                     with _device_ctx(ocn_dev):
-                        _int_list = [tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn]
+                        _tau_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack([tau_x_ocn, tau_y_ocn], dim=0), linear_recon=True)
+                        tau_x_ocn, tau_y_ocn = _tau_ocn[0], _tau_ocn[1]
+                        _int_list = [f_ice_ocn, sw_net_ocn]
                         if sw_par_ocn is not None:
                             _int_list.append(sw_par_ocn)
                         if u10_ocn is not None:
                             _int_list.append(u10_ocn)
                         _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list, dim=0))
-                        tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn = (
-                            _int_ocn[0], _int_ocn[1], _int_ocn[2], _int_ocn[3], _int_ocn[4],
-                        )
-                        _ii = 5
+                        f_ice_ocn, sw_net_ocn = _int_ocn[0], _int_ocn[1]
+                        _ii = 2
                         if sw_par_ocn is not None:
                             sw_par_ocn = _int_ocn[_ii]
                             _ii += 1
                         if u10_ocn is not None:
                             u10_ocn = _int_ocn[_ii]
-                        precip_ocn = atm_to_ocn_intensive(coupler, precip_ocn, ocean_only_source=False)
+                        evap_ocn, precip_ocn = atm_to_ocn_conservative_flux_batch(
+                            coupler,
+                            torch.stack([evap_ocn, precip_ocn], dim=0),
+                            ocean_only_source=True,
+                        ).unbind(dim=0)
                         runoff_tot_ocn, runoff_ice_ocn = atm_to_ocn_conservative_flux_batch(
                             coupler,
                             torch.stack([runoff_tot_ocn, runoff_ice_ocn], dim=0),
@@ -4625,6 +4636,8 @@ def step_aoba_model(
                         langmuir_fac=langmuir_use,
                         bgc_stride=bgc_stride_val,
                     )
+                    if getattr(model.ogcm, "seaice_evp", None) is not None and model.ogcm.seaice_evp is not None:
+                        active_ocn_sfc.f_ice_prog = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
                 if has_indep_ocn:
                     ocn_fields = [
                         active_ocn_sfc.t_ocean_ml,
@@ -4641,6 +4654,7 @@ def step_aoba_model(
                         getattr(active_ocn_sfc, "f_pond", None) is not None
                         and getattr(sfc, "f_pond", None) is not None
                     )
+                    sync_fice = getattr(active_ocn_sfc, "f_ice_prog", None) is not None
                     if sync_sal:
                         assert active_ocn_sfc.s_ocean_ml is not None and sfc.s_ocean_ml is not None
                         ocn_fields.append(active_ocn_sfc.s_ocean_ml)
@@ -4649,6 +4663,14 @@ def step_aoba_model(
                         assert active_ocn_sfc.f_pond is not None and sfc.f_pond is not None
                         ocn_fields.append(active_ocn_sfc.f_pond)
                         fb_fields.append(sfc.f_pond)
+                    if sync_fice:
+                        assert active_ocn_sfc.f_ice_prog is not None
+                        ocn_fields.append(active_ocn_sfc.f_ice_prog)
+                        fb_fields.append(
+                            sfc.f_ice_prog
+                            if getattr(sfc, "f_ice_prog", None) is not None and sfc.f_ice_prog is not None
+                            else torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / 460.0, 0.0, 1.0)
+                        )
                     with _device_ctx(ocn_dev):
                         atm_mapped = ocn_to_atm_mean_batch(
                             model.ocn_coupler,
@@ -4664,6 +4686,9 @@ def step_aoba_model(
                         m_idx += 1
                     if sync_pond:
                         sfc.f_pond = atm_mapped[m_idx]
+                        m_idx += 1
+                    if sync_fice:
+                        sfc.f_ice_prog = atm_mapped[m_idx]
                 _sync_sfc_sub_from_ocean()
                 did_sync_sfc_sub = True
 
@@ -4703,6 +4728,7 @@ def step_aoba_model(
                 )
                 sync_pond = has_f_pond
 
+                sync_fice = getattr(model.ogcm, "seaice_evp", None) is not None
                 in_rows = [
                     dt_ml_atm, dm_ice_atm, dswe_ice_atm, t_ml_pre_sfc, sfc.h_ocean_ml,
                     tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn, precip_ocn, runoff_tot_ocn, runoff_ice_ocn,
@@ -4743,8 +4769,10 @@ def step_aoba_model(
                         h_ml_atm=in_ocn[4],
                         dt=dt,
                     )
+                    _tau_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack([in_ocn[5], in_ocn[6]], dim=0), linear_recon=True)
+                    _tx_o, _ty_o = _tau_ocn[0], _tau_ocn[1]
                     r_idx = 13
-                    _int_list_ocn = [in_ocn[5], in_ocn[6], in_ocn[7], in_ocn[8], in_ocn[9]]
+                    _int_list_ocn = [in_ocn[7], in_ocn[9]]
                     if has_sw_par:
                         _int_list_ocn.append(in_ocn[r_idx])
                         r_idx += 1
@@ -4752,13 +4780,17 @@ def step_aoba_model(
                         _int_list_ocn.append(in_ocn[r_idx])
                         r_idx += 1
                     _int_ocn = atm_to_ocn_intensive_batch(coupler, torch.stack(_int_list_ocn, dim=0))
-                    _tx_o, _ty_o, _fi_o, _ev_o, _sw_o = _int_ocn[0], _int_ocn[1], _int_ocn[2], _int_ocn[3], _int_ocn[4]
-                    _oi = 5
+                    _fi_o, _sw_o = _int_ocn[0], _int_ocn[1]
+                    _oi = 2
                     _par_o = _int_ocn[_oi] if has_sw_par else None
                     if has_sw_par:
                         _oi += 1
                     _u10_o = _int_ocn[_oi] if has_u10 else None
-                    _pr_o = atm_to_ocn_intensive(coupler, in_ocn[10], ocean_only_source=False)
+                    _ev_o, _pr_o = atm_to_ocn_conservative_flux_batch(
+                        coupler,
+                        torch.stack([in_ocn[8], in_ocn[10]], dim=0),
+                        ocean_only_source=True,
+                    ).unbind(dim=0)
                     _rt_o, _ri_o = atm_to_ocn_conservative_flux_batch(
                         coupler,
                         in_ocn[11:13],
@@ -4800,6 +4832,8 @@ def step_aoba_model(
                         langmuir_fac=langmuir_use,
                         bgc_stride=bgc_stride_val,
                     )
+                    if getattr(model.ogcm, "seaice_evp", None) is not None and model.ogcm.seaice_evp is not None:
+                        active_ocn_sfc.f_ice_prog = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
                     ocn_fields = [
                         active_ocn_sfc.t_ocean_ml,
                         active_ocn_sfc.m_seaice,
@@ -4812,6 +4846,10 @@ def step_aoba_model(
                     if sync_pond:
                         assert active_ocn_sfc.f_pond is not None
                         ocn_fields.append(active_ocn_sfc.f_pond)
+                    if sync_fice and active_ocn_sfc.f_ice_prog is not None:
+                        ocn_fields.append(active_ocn_sfc.f_ice_prog)
+                    else:
+                        sync_fice = False
                     out_ocn = ocn_to_atm_mean_batch(
                         coupler,
                         torch.stack(ocn_fields, dim=0),
@@ -4828,6 +4866,7 @@ def step_aoba_model(
                     "ocn_dev": ocn_dev,
                     "sync_sal": sync_sal,
                     "sync_pond": sync_pond,
+                    "sync_fice": sync_fice,
                 }
                 _defer_ocn_reclaim = True
             else:
@@ -5025,12 +5064,15 @@ def step_aoba_model(
         # f_SP = 1 / (1 + (dx_host / (2 L_gw))^2). Applied strictly to divergent momentum (u_div);
         # scalar, vapor, theta_m, and cloud mixing remain at the native grid scale 0.25 * dx so
         # boundary-layer moisture is not dispersed horizontally out of tropical convergence zones.
+        # Keep 2nd-order gray-zone divergence damping weak (~0.0085 / dt_dyn) so synoptic/ITCZ
+        # convergence and equatorial Kelvin waves remain undamped, while shifting grid-scale
+        # filtering to 4th-order hyper-divergence in scvt_dynamics/scvt_ac_grid.
         l_gw_m = min(50.0 * 3600.0, 0.03 * float(r_planet_m))
         f_sp_gray = 1.0 / (1.0 + (float(dx_host_m) / max(2.0 * l_gw_m, 1.0)) ** 2)
-        sp_div_len_m = 2.0 * l_gw_m * f_sp_gray
+        sp_div_len_m = 1.0 * float(dx_host_m) * f_sp_gray
         sp_qv_len_m = 0.0
         sp_th_len_m = 0.0
-        nu_div_sp = f_sp_gray * (l_gw_m * l_gw_m) / (4.0 * 3600.0)
+        nu_div_sp = f_sp_gray * (dc_min * dc_min) / (max(dt, 1.0) * 6.0)
     else:
         sp_div_len_m = 0.0
         sp_qv_len_m = 0.0
@@ -7801,6 +7843,9 @@ def step_aoba_model(
         if pending_2gpu_ocn["sync_pond"]:
             assert sfc.f_pond is not None
             sfc.f_pond = torch.where(_ocn_mask_atm, _out_atm[_p_idx], sfc.f_pond)
+            _p_idx += 1
+        if pending_2gpu_ocn.get("sync_fice", False):
+            sfc.f_ice_prog = torch.where(_ocn_mask_atm, _out_atm[_p_idx], torch.zeros_like(sfc.m_seaice))
         _sync_sfc_sub_from_ocean()
         did_sync_sfc_sub = True
         model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1

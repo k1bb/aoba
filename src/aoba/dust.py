@@ -213,14 +213,17 @@ def step_dust_column(
     # 1. Surface emission injection into lowest layer
     q_cur[0] = q_cur[0] + dt * torch.clamp(f_dust_emit, min=0.0) / m_k[0]
 
-    # 2. Fast PBL turbulent mixing across lowest ~1.5 km (two-pass symmetric relaxation)
+    # 2. Convective-gusty dry-PBL dust turbulent mixing across 1.2-2.4 km
     z_rel = torch.clamp(z_c - z_c[0:1] + 0.5 * dz_c[0:1], min=10.0)
-    h_pbl = 1200.0
-    for k in range(min(6, nz - 1)):
+    u_star_pos = torch.clamp(u_star_cell, min=0.05)
+    dry_gust = torch.clamp((u_star_pos - 0.20) / 0.35, 0.0, 1.0) * (1.0 - torch.clamp(precip_rate * 1.0e5, 0.0, 1.0))
+    h_pbl = 1200.0 + 1200.0 * dry_gust
+    turb_enh = 1.0 + 1.5 * dry_gust
+    for k in range(min(10, nz - 1)):
         z_int = 0.5 * (z_rel[k] + z_rel[k + 1])
         k_z = torch.where(
             z_int < h_pbl,
-            0.4 * torch.clamp(u_star_cell, min=0.05) * z_int * ((1.0 - z_int / h_pbl) ** 2),
+            0.4 * u_star_pos * z_int * ((1.0 - z_int / h_pbl) ** 2) * turb_enh,
             torch.zeros_like(z_int),
         )
         dz_int = torch.clamp(z_c[k + 1] - z_c[k], min=10.0)

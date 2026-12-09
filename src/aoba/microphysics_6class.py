@@ -372,9 +372,19 @@ def step_microphysics_six_class_2m(
     ns_cur = torch.clamp(n_s, min=0.0)
     ng_cur = torch.clamp(n_g, min=0.0)
 
-    # 2. Scale-aware warm-rain KK00 autoconversion & accretion (only autoconversion creates new raindrops)
+    # 2. Scale-aware warm-rain KK00 autoconversion & accretion (Liu-Daum droplet radius threshold + weak-updraft stratiform guard)
     nc_cm3 = torch.clamp(nc_cur * rho_d * 1.0e-6, min=10.0, max=800.0)
-    k_auto = kk00_coef * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
+    rv_um = 620.35 * torch.pow(torch.clamp(rho_d * qc, min=1.0e-12) / nc_cm3, 1.0 / 3.0)
+    f_r6_gate = torch.sigmoid((rv_um - 7.5) / 1.0)
+    if w_eff is not None:
+        w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
+        while w_t4.ndim < rho_d.ndim:
+            w_t4 = w_t4.unsqueeze(0)
+        f_up_kk = 0.35 + 0.65 * torch.sigmoid((w_t4 - 0.35) / 0.15)
+    else:
+        f_up_kk = 0.5
+    kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
+    k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
     k_accr = (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
@@ -384,9 +394,9 @@ def step_microphysics_six_class_2m(
     qr = qr + dq_c2r
     nr_cur = nr_cur + dq_auto_only / 2.5e-7
 
-    # 3a. Ice crystal aggregation (q_i -> q_s)
-    k_agg = _mp.RATE_ICE_AGGREG * torch.exp(torch.clamp(0.025 * (temp - C.T_FREEZE), min=-3.0, max=0.0))
-    qi_exc = torch.clamp(qi - _mp.QI_AGGREG_THRESH, min=0.0)
+    # 3a. Ice crystal aggregation (q_i -> q_s, cold-phase sticking efficiency preserving supercooled clouds)
+    k_agg = _mp.RATE_ICE_AGGREG * torch.exp(torch.clamp(0.05 * (temp - C.T_FREEZE), min=-4.0, max=0.0))
+    qi_exc = torch.clamp(qi - max(_mp.QI_AGGREG_THRESH, 4.5e-5), min=0.0)
     dq_i2s = (-torch.expm1(-torch.clamp(k_agg * dt, max=5.0))) * qi_exc
     ni_cur = torch.where(qi > 1.0e-9, ni_cur * torch.clamp(1.0 - dq_i2s / torch.clamp(qi, min=1.0e-12), 0.0, 1.0), torch.zeros_like(ni_cur))
     qi = qi - dq_i2s
@@ -508,7 +518,7 @@ def step_microphysics_six_class_2m(
 
         t_k = temp_mid[k]
         f_habit = 0.40 + 0.60 * torch.sigmoid((t_k - 243.15) / 7.0)
-        vi_scale = max(float(_mp.VT_CLOUD_ICE) / 0.22, 0.1) * f_habit
+        vi_scale = max(float(_mp.VT_CLOUD_ICE) / 1.15, 0.25) * f_habit
         vr_scale = (float(_mp.A_FALL_RAIN) / 842.0) * ((1000.0 / max(float(_mp.RHO_RAIN), 100.0)) ** 0.14)
         vs_scale = (float(_mp.A_FALL_SNOW) / 4.84) * ((100.0 / max(float(_mp.RHO_SNOW), 20.0)) ** 0.10)
         vg_scale = (float(_mp.A_FALL_GRAUPEL) / 94.5) * ((400.0 / max(float(_mp.RHO_GRAUPEL), 50.0)) ** 0.18)
@@ -692,9 +702,18 @@ def step_microphysics_six_class_2m(
     k_aloft[0] = 0.0
     f_p_sub = torch.clamp((pres - 55000.0) / 25000.0, 0.0, 1.0)
     th_li_final = t_li_final / torch.clamp(pi_ex, min=0.005)
+    if nz > 1:
+        dz_mid_abv = torch.clamp(0.5 * (dz_4d[1:] + dz_4d[:-1]), min=20.0)
+        grad_th_abv = torch.cat(
+            [torch.clamp(th_li_final[1:] - th_li_final[:-1], min=0.0) / dz_mid_abv, torch.zeros_like(th_li_final[-1:])],
+            dim=0,
+        )
+    else:
+        grad_th_abv = torch.zeros_like(th_li_final)
+    f_inv_sub = 1.0 + 20.0 * torch.clamp(grad_th_abv - 0.014, min=0.0, max=0.045)
     f_cold_sub = torch.clamp((t_li_final - 243.15) / 15.0, 0.50, 1.0)
     f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
-    drh_4d = float(subgrid_drh) * k_aloft * f_p_sub * f_th_sub
+    drh_4d = torch.clamp(float(subgrid_drh) * k_aloft * f_p_sub * f_th_sub * f_inv_sub, max=0.28)
     need_adj = (
         (qc > 0.0)
         | (qi > 0.0)

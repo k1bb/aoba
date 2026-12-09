@@ -169,6 +169,7 @@ def build_priority_flood_network(
     cells_on_edge: torch.Tensor,
     dc_edge: torch.Tensor,
     area_cell: torch.Tensor,
+    z_topo_mean: torch.Tensor | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build globally acyclic Voronoi river network with inward endorheic basin routing.
 
@@ -246,8 +247,11 @@ def build_priority_flood_network(
         # Preserve true exit slope from terminal floor cell to sill cell
         z_slope_ref[floor_chain[-1]] = max(float(z_np[floor_chain[-1]]), float(z_sill))
 
-    # Channel slope along oriented DEM
+    # Channel slope along oriented DEM (falling back to catchment-mean elevation relief on coarse cells)
     dz = np.maximum(z_slope_ref - z_slope_ref[downstream], 0.0)
+    if z_topo_mean is not None:
+        zm_np = z_topo_mean.detach().cpu().numpy().astype(np.float64)
+        dz = np.maximum(dz, np.maximum(zm_np - zm_np[downstream], 0.0))
     slope = np.clip(dz / np.maximum(reach_len, 1.0), RIVER_SLOPE_MIN, RIVER_SLOPE_MAX)
     slope[st_np == SURF_OCEAN] = RIVER_SLOPE_MIN
 
@@ -285,7 +289,8 @@ def init_river_routing_state(mesh, device: torch.device | None = None, dtype: to
     if z_dem is None:
         z_dem = mesh.z_topo
     ds_np, len_np, slp_np, area_np = build_priority_flood_network(
-        z_dem, mesh.surf_type, mesh.cells_on_edge, mesh.dc_edge, mesh.area_cell
+        z_dem, mesh.surf_type, mesh.cells_on_edge, mesh.dc_edge, mesh.area_cell,
+        z_topo_mean=mesh.z_topo,
     )
     ds = torch.as_tensor(ds_np, device=dev, dtype=torch.int64)
     rlen = torch.as_tensor(len_np, device=dev, dtype=dtype)

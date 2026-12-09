@@ -772,40 +772,7 @@ def step_land_carbon_and_fire(
     ra = r_maint + r_growth
     npp = gpp - ra
 
-    # 2. Functional-Balance Carbon Allocation (Stocker & Prentice, 2024; height + nitrogen sufficiency)
-    hc_pos = torch.clamp(h_canopy, min=0.0)
-    hc_sq = hc_pos * hc_pos
-    f_wood_base = 0.38 * (hc_sq / (hc_sq + 16.0))
-    f_root_base = 0.45 * (1.0 - f_wood_base)
-    phi_prev = torch.clamp(lc.phi_n, 0.15, 1.0) if (enable_nitrogen and lc.phi_n is not None) else torch.ones_like(hc_pos)
-    if enable_nitrogen:
-        # Under N scarcity (phi_N < 1), shift C allocation dynamically into fine roots to forage for soil N
-        f_root = torch.clamp(f_root_base + 0.35 * (1.0 - phi_prev), 0.15, 0.72)
-        rem_abg = 1.0 - f_root
-        abg_base = torch.clamp(1.0 - f_root_base, min=0.10)
-        f_wood = rem_abg * (f_wood_base / abg_base)
-        f_leaf = rem_abg - f_wood
-    else:
-        f_wood = f_wood_base
-        f_leaf = 0.55 * (1.0 - f_wood)
-        f_root = 1.0 - f_wood - f_leaf
-    lc.f_root_alloc = f_root
-
-    d_npp = npp * dt
-    live_tot = torch.clamp(lc.c_leaf + lc.c_wood + lc.c_root, min=1.0e-8)
-    neg_draw = torch.clamp(-d_npp, min=0.0)
-    neg_capped = torch.minimum(neg_draw, 0.5 * live_tot)
-    ra_eff = ra - (neg_draw - neg_capped) * inv_dt
-    pos_in = torch.clamp(d_npp, min=0.0)
-
-    # 3. Tissue Turnover (exact exponential fractions) & Leaf/Root N Retranslocation
-    # Under N scarcity (phi_N < 1), thicker high-LMA leaves extend leaf lifespan and reduce leaf N turnover (Wright et al., 2004 LES)
-    tau_leaf_eff = TAU_LEAF_YR * (1.0 + 0.80 * (1.0 - phi_prev))
-    f_turn_l = -torch.expm1(-dt_yr / tau_leaf_eff)
-    f_turn_r = -math.expm1(-dt_yr / TAU_ROOT_YR)
-    f_turn_w = -math.expm1(-dt_yr / TAU_WOOD_YR)
-
-    # Compute topsoil environment once for soil C/N decomposition and N uptake/BNF
+    # 1b. Topsoil environment computed first so root-zone moisture stress informs C allocation & wood turnover
     dz_key = (dev.type, resolve_device_index(dev), dtype)
     dz = _LC_SOIL_DZ_CACHE.get(dz_key)
     if dz is None:
@@ -820,6 +787,42 @@ def step_land_carbon_and_fire(
     sat_frac = torch.clamp(w_liq_soil / SOIL_POROSITY, 0.0, 1.0)
     f_moist = torch.clamp(0.15 + 0.85 * torch.sin(math.pi * torch.clamp(sat_frac, 0.0, 0.95)), 0.10, 1.0)
     env_soil = f_t_soil * f_freeze * f_moist * is_land.unsqueeze(0)
+    f_mst_root = 0.5 * (f_moist[0] + f_moist[1])
+
+    # 2. Functional-Balance Carbon Allocation (Stocker & Prentice, 2024; height + N sufficiency + moisture stress)
+    hc_pos = torch.clamp(h_canopy, min=0.0)
+    hc_sq = hc_pos * hc_pos
+    f_wood_base = 0.38 * (hc_sq / (hc_sq + 16.0))
+    f_root_base = 0.45 * (1.0 - f_wood_base)
+    phi_prev = torch.clamp(lc.phi_n, 0.15, 1.0) if (enable_nitrogen and lc.phi_n is not None) else torch.ones_like(hc_pos)
+    d_mst_shift = 0.16 * (1.0 - f_mst_root)
+    if enable_nitrogen:
+        # Under N or water scarcity, shift C allocation into fine roots to forage for soil resources
+        f_root = torch.clamp(f_root_base + 0.35 * (1.0 - phi_prev) + d_mst_shift, 0.15, 0.72)
+        rem_abg = 1.0 - f_root
+        abg_base = torch.clamp(1.0 - f_root_base, min=0.10)
+        f_wood = rem_abg * (f_wood_base / abg_base)
+        f_leaf = rem_abg - f_wood
+    else:
+        f_wood = f_wood_base
+        f_root = torch.clamp(f_root_base + d_mst_shift, 0.15, 0.72)
+        f_leaf = torch.clamp(1.0 - f_wood - f_root, min=0.05)
+    lc.f_root_alloc = f_root
+
+    d_npp = npp * dt
+    live_tot = torch.clamp(lc.c_leaf + lc.c_wood + lc.c_root, min=1.0e-8)
+    neg_draw = torch.clamp(-d_npp, min=0.0)
+    neg_capped = torch.minimum(neg_draw, 0.5 * live_tot)
+    ra_eff = ra - (neg_draw - neg_capped) * inv_dt
+    pos_in = torch.clamp(d_npp, min=0.0)
+
+    # 3. Tissue Turnover (exact exponential fractions) & Leaf/Root N Retranslocation
+    # Under N scarcity (phi_N < 1), thicker high-LMA leaves extend leaf lifespan; under dry stress, woody mortality rises
+    tau_leaf_eff = TAU_LEAF_YR * (1.0 + 0.80 * (1.0 - phi_prev))
+    tau_wood_eff = TAU_WOOD_YR * (0.55 + 0.45 * f_mst_root)
+    f_turn_l = -torch.expm1(-dt_yr / tau_leaf_eff)
+    f_turn_r = -math.expm1(-dt_yr / TAU_ROOT_YR)
+    f_turn_w = -torch.expm1(-dt_yr / tau_wood_eff)
 
     # 3b. Stocker CN-Model Optimal Leaf N Demand, Soil Solute-Transport N Uptake & FUN/Houlton BNF
     c_bnf_spent = torch.zeros_like(pos_in)
@@ -852,8 +855,8 @@ def step_land_carbon_and_fire(
         nturn_l_lit = nturn_l_tot - N_RETRANS_LEAF * nturn_l_tot
         nturn_r_lit = nturn_r_tot - N_RETRANS_ROOT * nturn_r_tot
 
-        # Gross & net plant N demand: daytime new-growth demand + 24h continuous organ stoichiometric deficit uptake
-        f_upt = -math.expm1(-float(dt) / (5.0 * C.SECONDS_PER_DAY))
+        # Gross & net plant N demand: daytime new-growth demand + smooth 12-day organ stoichiometric deficit uptake
+        f_upt = -math.expm1(-float(dt) / (12.0 * C.SECONDS_PER_DAY))
         d_nl_def = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / cn_leaf_opt - torch.clamp(lc.n_leaf, min=0.0), min=0.0) * f_upt
         d_nr_def = torch.clamp(torch.clamp(lc.c_root, min=0.0) / CN_ROOT_TARGET - torch.clamp(lc.n_root, min=0.0), min=0.0) * f_upt
         d_nw_def = torch.clamp(torch.clamp(lc.c_wood, min=0.0) / CN_WOOD_TARGET - torch.clamp(lc.n_wood, min=0.0), min=0.0) * f_upt

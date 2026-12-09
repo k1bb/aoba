@@ -309,8 +309,9 @@ def compute_surface_transfer(
     z0h_s = torch.minimum(torch.clamp(z0h, min=1.0e-7), 0.45 * z_safe)
     z0q_s = torch.minimum(torch.clamp(z0q, min=1.0e-7), 0.45 * z_safe)
 
-    # Include minimum subgrid convective gustiness velocity 0.5 m s^-1 (Miller et al., 1992)
-    wind = torch.sqrt(u_1 * u_1 + v_1 * v_1 + 0.25)
+    # Include convective boundary-layer gustiness (Beljaars, 1995; Miller et al., 1992)
+    wind_gust2 = 0.25 + torch.clamp(2.2 * (theta_vsfc - theta_v1), min=0.0, max=16.0)
+    wind = torch.sqrt(u_1 * u_1 + v_1 * v_1 + wind_gust2)
     theta_bar = 0.5 * (theta_v1 + theta_vsfc)
     ri_b = torch.clamp(
         C.GRAVITY * z_safe * (theta_v1 - theta_vsfc) / (torch.clamp(theta_bar, min=200.0) * wind * wind),
@@ -482,8 +483,9 @@ def step_mynn_level25(
         theta_int * C.L_V0 / (temp_int * C.CP_D)
     ) - (1.0 + C.ZVIR) * theta_int
 
-    # First estimate of N^2 using grid-scale cloud fraction to evaluate master length scale L
-    r_grid = (qc_int > 1.0e-6).to(rho_d.dtype)
+    # Continuous Sommeria-Deardorff / Smith (1990) partial-condensation moist buoyancy fraction R
+    r_sub = torch.clamp((qn_int - 0.865 * qsl) / torch.clamp(0.270 * qsl, min=1.0e-7), min=0.0, max=1.0)
+    r_grid = torch.maximum((qc_int > 1.0e-6).to(rho_d.dtype), r_sub)
     beta_th0 = 1.0 + C.ZVIR * qn_int - (1.0 + C.ZVIR) * qc_int - 0.5 * r_grid * a_cond * b_cond * c_cond
     beta_q0 = C.ZVIR * theta_int + 0.5 * r_grid * a_cond * c_cond
     n2_init = (C.GRAVITY / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz)

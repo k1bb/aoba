@@ -62,8 +62,8 @@ SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 
 # Photolysis parameters (Brasseur & Solomon, 2005, Ch. 4-5)
 J_O2_HZ_0: float = 1.55e-9               # Herzberg continuum (200-242 nm) unattenuated rate [s^-1]
-SIGMA_O2_HZ: float = 5.0e-24             # O2 Herzberg absorption cross-section [cm^2]
-SIGMA_O3_HZ: float = 7.5e-19             # O3 shielding cross-section in Herzberg window [cm^2]
+SIGMA_O2_HZ: float = 6.2e-24             # O2 Herzberg absorption cross-section [cm^2]
+SIGMA_O3_HZ: float = 9.0e-19             # O3 shielding cross-section in Herzberg window [cm^2]
 J_O2_SR_0: float = 4.2e-10               # Schumann-Runge (175-205 nm) effective rate [s^-1]
 SIGMA_O2_SR: float = 2.5e-22             # O2 Schumann-Runge cross-section [cm^2]
 SIGMA_O3_SR: float = 4.5e-19             # O3 shielding cross-section in SR window [cm^2]

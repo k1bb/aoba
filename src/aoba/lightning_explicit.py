@@ -65,7 +65,7 @@ RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^
 E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
-Q_CHARGE_PER_FLASH_C: float = 10.0      # Typical bipolar charge neutralized per lightning flash (10 C; Rakov & Uman, 2003; Mansell et al., 2005) [C flash^-1]
+Q_CHARGE_PER_FLASH_C: float = 8.0       # Typical bipolar charge neutralized per lightning flash (8 C; Rakov & Uman, 2003; Mansell et al., 2005) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.0             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 1.8       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
@@ -638,7 +638,7 @@ def step_explicit_bulk_lightning_and_lnox(
     # Neutralize fraction f_neut inside discharge channel; for pure IC discharges (not grounded),
     # equalize positive and negative bipolar charge integrals (Q_pair = min(Q_+, Q_-)) so net
     # IC space-charge transfer is strictly zero-sum, polarity-preserving, and shrinkage-only.
-    neut_eff = torch.clamp(DISCHARGE_NEUT_FRAC * torch.clamp(domain_max_ratio, min=1.0, max=3.0).view(1, nc, 1, 1), max=0.80)
+    neut_eff = torch.clamp(DISCHARGE_NEUT_FRAC * torch.clamp(domain_max_ratio, min=1.0, max=6.0).view(1, nc, 1, 1), max=0.85)
     chan_f = in_channel.to(dtype)
     q_tot_vox = q_chg.sum(dim=0)  # [nz, nc, ny, nx]
     cell_vol = dz_4d * (dx_m * dy_m)

@@ -251,8 +251,10 @@ def _sync_itd_from_total_mass(
     da0_lat = torch.minimum(dv_lat / 0.25, torch.where(has_ice, f_open, torch.ones_like(f_open)))
     a_new[0] = torch.clamp(a_new[0] + da0_lat, 0.0, 1.0) * is_ocn_f
     melt_ratio = torch.where(v_cat > 1.0e-7, torch.clamp(v_new / torch.clamp(v_cat, min=1.0e-7), 0.0, 1.0), torch.ones_like(v_cat))
-    a_new = torch.where(dv.unsqueeze(0) < 0.0, a_new * melt_ratio, a_new)
+    a_new = torch.where(dv.unsqueeze(0) < 0.0, a_new * torch.pow(melt_ratio, 0.18), a_new)
     a_new = torch.where(v_new > 1.0e-12, a_new, torch.zeros_like(a_new))
+    thin_cap = torch.clamp(v_new / 0.05, max=1.0)
+    a_new = torch.where((v_new > 1.0e-12) & (a_new > 1.0e-8) & (v_new / torch.clamp(a_new, min=1.0e-12) < 0.05), thin_cap, a_new)
     a_new = torch.where((v_new > 1.0e-12) & (a_new <= 1.0e-11), torch.clamp(v_new / 0.25, 1.0e-12, 1.0), a_new)
 
     # Exact category rebinning whenever thickness h_n = v_n / a_n crosses ITD_BOUNDS_M

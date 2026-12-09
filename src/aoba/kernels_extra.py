@@ -571,7 +571,7 @@ kernel void crm_sgs_eddy_uv(
         d_sgs  = (cs_lam2_s / pr_n) * stab_fac * (1.0f - g_coef * ri);
     }
 
-    float nu_bg = 0.004f * (dx * dy) / 10.0f;
+    float nu_bg = 0.001f * (dx * dy) / 10.0f;
     if (nu_max > 0.0f) {
         nu_sgs = min(nu_sgs, max(nu_max - nu_bg, 0.0f));
         d_sgs  = min(d_sgs, nu_max);
@@ -622,7 +622,7 @@ kernel void crm_sgs_heat_w(
     float dy = f_p.y;
     float inv_dx = 1.0f / dx;
     float inv_dy = 1.0f / dy;
-    float nu_bg = 0.004f * (dx * dy) / 10.0f;
+    float nu_bg = 0.001f * (dx * dy) / 10.0f;
 
     uint base_k = k * M + col * stride_c;
     uint idx_xm1 = base_k + iy * nx + ix_m1;
@@ -1962,7 +1962,8 @@ kernel void crm_mynn_col(
             float b_cond = (temp_int / theta_int) * dqsl;
             float c_cond = (1.0f + zvir * qn_int - (1.0f + zvir) * qc_int) * (theta_int * lv0 / (temp_int * cp_d)) - (1.0f + zvir) * theta_int;
 
-            float r_grid = (qc_int > 1.0e-6f) ? 1.0f : 0.0f;
+            float r_sub = clamp((qn_int - 0.865f * qsl) / max(0.270f * qsl, 1.0e-7f), 0.0f, 1.0f);
+            float r_grid = max((qc_int > 1.0e-6f) ? 1.0f : 0.0f, r_sub);
             float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - 0.5f * r_grid * a_cond * b_cond * c_cond;
             float beta_q0 = zvir * theta_int + 0.5f * r_grid * a_cond * c_cond;
             float n2_init = (gravity / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz);
@@ -4768,7 +4769,7 @@ kernel void crm_2d_sgs_simd(
     float gravity = f_p.z;
     float inv_dx = 1.0f / dx;
     float inv_dx2 = inv_dx * inv_dx;
-    float nu_bg = 0.004f * (dx * dy) / 10.0f;
+    float nu_bg = 0.001f * (dx * dy) / 10.0f;
 
     float u_cur = u[tid];
     float v_cur = v[tid];
@@ -7458,7 +7459,9 @@ kernel void surface_land_post_newton_elem(
     float w_sn_can = has_sn_can ? max(w_sn_can_in[i], 0.0f) : 0.0f;
     float e_sn_can = (has_sn_can && has_veg && !is_ice) ? min(max(e_in_pos - e_inter, 0.0f), w_sn_can * inv_dt) : 0.0f;
 
-    float sw_max_rate = (1.05f / 3600.0f) * wstress_in[i] * (s_root_in[i] * (1.0f / 150.0f));
+    float f_veg_r_s = has_veg ? f_veg_rad : 0.0f;
+    float lai_vasc = -log(max(1.0f - f_veg_r_s, 0.002f));
+    float sw_max_rate = (1.05f / 3600.0f) * wstress_in[i] * (0.60f + 0.35f * clamp(lai_vasc, 0.0f, 6.2f));
     float e_trans = min(e_tr_pos, sw_max_rate);
     if (is_terr) e_trans = min(e_trans, w_avail_in[i] * inv_dt);
 
@@ -8553,7 +8556,8 @@ kernel void crm_mynn_col_128(
             float b_cond = (temp_int / theta_int) * dqsl;
             float c_cond = (1.0f + zvir * qn_int - (1.0f + zvir) * qc_int) * (theta_int * lv0 / (temp_int * cp_d)) - (1.0f + zvir) * theta_int;
 
-            float r_grid = (qc_int > 1.0e-6f) ? 1.0f : 0.0f;
+            float r_sub = clamp((qn_int - 0.865f * qsl) / max(0.270f * qsl, 1.0e-7f), 0.0f, 1.0f);
+            float r_grid = max((qc_int > 1.0e-6f) ? 1.0f : 0.0f, r_sub);
             float beta_th0 = 1.0f + zvir * qn_int - (1.0f + zvir) * qc_int - 0.5f * r_grid * a_cond * b_cond * c_cond;
             float beta_q0 = zvir * theta_int + 0.5f * r_grid * a_cond * c_cond;
             float n2_init = (gravity / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz);

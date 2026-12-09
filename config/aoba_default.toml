@@ -152,9 +152,9 @@ weathering_accel_factor = 1.0
 enable_milankovitch_orbit = false
 milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
-re_liq_um = 10.5
+re_liq_um = 9.5
 re_ice_um = 60.0
-cloud_sw_inhomog = 0.82
+cloud_sw_inhomog = 0.90
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -372,10 +372,10 @@ enable_shallow_water_ocn = true
 kappa_gm = 800.0
 kappa_redi_horiz = 500.0
 enable_full_redi = true
-kpp_ri_crit = 0.3
+kpp_ri_crit = 0.36
 kpp_cs_nonlocal = 6.33
-shear_nu_0 = 0.005
-tidal_e0_wm2 = 0.008
+shear_nu_0 = 0.0075
+tidal_e0_wm2 = 0.0028
 sw_pen_zeta2_m = 23.0
 kappa_v_bg = 1.5e-05
 kappa_v_abyss = 3e-05
@@ -490,7 +490,7 @@ lnox_local_dep_frac = 0.5
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
 [mesosphere]
-q_co2_nlte_scale_ks = 0.005
+q_co2_nlte_scale_ks = 0.0062
 q_uv_o3_hartley_ks = 0.00013
 q_uv_o2_sr_ks = 4.5e-05
 j_no_phot_max_s = 4.5e-06
@@ -507,4 +507,4 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 20
+crm_distill_closure_version = 21

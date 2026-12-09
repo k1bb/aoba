@@ -136,7 +136,8 @@ def build_vertical_grid(
     # Rayleigh wave-absorbing sponge (Klemp et al., 2008; Skamarock et al., 2012):
     # gamma_r(zeta) = (1 / tau_min) * sin^2(0.5 * pi * (zeta - z_s) / (z_top - z_s)) for zeta > z_s
     def _sponge(z: torch.Tensor) -> torch.Tensor:
-        xi = torch.clamp((z - z_sponge_base) / max(z_top - z_sponge_base, 1.0), 0.0, 1.0)
+        z_sp_eff = min(z_sponge_base, 0.86 * z_top)
+        xi = torch.clamp((z - z_sp_eff) / max(z_top - z_sp_eff, 1.0), 0.0, 1.0)
         return (1.0 / tau_sponge_min) * torch.sin(0.5 * math.pi * xi) ** 2
 
     sponge_w64 = _sponge(zeta_w64)

@@ -355,12 +355,18 @@ def atm_to_ocn_intensive_batch(
     fields_atm: torch.Tensor,
     *,
     ocean_only_source: bool = True,
+    linear_recon: bool = False,
 ) -> torch.Tensor:
     """Batched gather of `[K, N_atm]` intensive atmospheric surface fields onto `[K, N_ocn]` in 1 launch."""
     c_dev = coupler.ocn_to_atm_idx.device
     src = fields_atm.to(device=c_dev, non_blocking=True) if fields_atm.device != c_dev else fields_atm
     idx = coupler.ocn_to_atm_ocn_idx if ocean_only_source else coupler.ocn_to_atm_idx
-    return src.index_select(1, idx)
+    out = src.index_select(1, idx)
+    if linear_recon:
+        out = out + _limited_linear_child_delta_batch(
+            coupler, src, ocean_only_source=ocean_only_source, non_negative=False
+        )
+    return out
 
 
 def atm_to_ocn_conservative_flux_batch(
@@ -573,22 +579,25 @@ def apply_atm_surface_increments_to_ocn_sfc(
     is_wet = coupler.ocn_wet_mask
     h_ocn_safe = torch.clamp(ocn_sfc.h_ocean_ml, min=1.0)
     c_ml_ocn = C.CP_SEAWATER * C.RHO_SEAWATER * h_ocn_safe
+    m_ice_old = torch.clamp(ocn_sfc.m_seaice, min=0.0)
     if h_ml_atm is not None:
         c_ml_atm = C.CP_SEAWATER * C.RHO_SEAWATER * torch.clamp(h_ml_atm, min=1.0)
         de_ml_atm = c_ml_atm * dt_ml_atm
-        de_ice_atm = -C.L_F0 * dm_ice_atm
-        # Map sensible ocean heating and sea-ice latent increments separately before slope limiting
-        # so subcell winter MIZ freezing is preserved alongside coastal enthalpy closure.
-        de_mapped = atm_to_ocn_conservative_flux_batch(
-            coupler, torch.stack([de_ml_atm, de_ice_atm], dim=0), ocean_only_source=True
+        # Map sensible ocean heating and atmospheric top-surface ice mass change separately
+        # so top-ice melt updates fine sea-ice mass directly without passing through basal melt throttling.
+        mapped = atm_to_ocn_conservative_flux_batch(
+            coupler, torch.stack([de_ml_atm, dm_ice_atm], dim=0), ocean_only_source=True
         )
-        de_ocn = de_mapped[0] + de_mapped[1]
+        de_ml_mapped = mapped[0]
+        dm_ice_mapped = mapped[1]
     else:
-        dt_ocn = atm_to_ocn_intensive(coupler, dt_ml_atm)
-        dm_ocn = atm_to_ocn_intensive(coupler, dm_ice_atm)
-        de_ocn = c_ml_ocn * dt_ocn - C.L_F0 * dm_ocn
+        de_ml_mapped = c_ml_ocn * atm_to_ocn_intensive(coupler, dt_ml_atm)
+        dm_ice_mapped = atm_to_ocn_intensive(coupler, dm_ice_atm)
 
-    de_tot = de_ocn
+    m_raw_atm = m_ice_old + dm_ice_mapped
+    m_after_atm = torch.where(is_wet, torch.clamp(m_raw_atm, min=0.0), m_ice_old)
+    dm_rem_neg = torch.where(is_wet, torch.clamp(-m_raw_atm, min=0.0), torch.zeros_like(m_raw_atm))
+    de_tot = de_ml_mapped + C.L_F0 * dm_rem_neg
     if t_ml_atm_ref is not None and dt > 0.0 and lambda_airsea_wm2k > 0.0:
         # Strictly zero-sum per-coarse-cell subgrid SST relaxation: only damp fine wet cells
         # sharing an ocean parent cell toward that parent cell's own area-weighted mean,
@@ -599,10 +608,10 @@ def apply_atm_surface_increments_to_ocn_sfc(
         de_fb_raw = torch.where(
             parent_is_ocn,
             -c_ml_ocn * r_fb * (ocn_sfc.t_ocean_ml - t_parent_mean),
-            torch.zeros_like(de_ocn),
+            torch.zeros_like(de_tot),
         )
         de_fb_mean = ocn_to_atm_mean(coupler, de_fb_raw, out_device=c_dev).index_select(0, coupler.ocn_to_atm_idx)
-        de_tot = de_tot + torch.where(parent_is_ocn, de_fb_raw - de_fb_mean, torch.zeros_like(de_ocn))
+        de_tot = de_tot + torch.where(parent_is_ocn, de_fb_raw - de_fb_mean, torch.zeros_like(de_tot))
 
     # Partition total enthalpy increment conservatively between fine-grid SST and sea ice with Kahan summation
     comp0 = (
@@ -621,21 +630,18 @@ def apply_atm_surface_increments_to_ocn_sfc(
     )
     t_eff = (t_prov - t_freeze_loc) + comp_k
     e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
-    # Rate-limit ocean-to-ice basal melt via McPhee (1992) turbulent exchange timescale (tau = 6 h)
-    # so warm upper-ocean excursions do not annihilate thin MIZ sea ice within a single host step.
-    f_basal = -math.expm1(-max(float(dt), 1.0) / 21600.0) if float(dt) > 0.0 else 1.0
+    # Rate-limit ocean-to-ice basal melt via concentration-scaled McPhee (1992) turbulent exchange
+    f_ice_fine = torch.clamp(m_after_atm / 460.0, 0.0, 1.0)
+    f_basal = f_ice_fine * (-math.expm1(-max(float(dt), 1.0) / 43200.0) if float(dt) > 0.0 else 1.0)
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
-    m_ice_old = torch.clamp(ocn_sfc.m_seaice, min=0.0)
-    m_melt = torch.minimum(e_excess / C.L_F0, m_ice_old)
-    m_next = torch.clamp(m_ice_old + m_freeze - m_melt, min=0.0)
+    m_melt = torch.minimum(e_excess / C.L_F0, m_after_atm)
+    m_next = torch.clamp(m_after_atm + m_freeze - m_melt, min=0.0)
 
-    # Apply melt latent cooling with Kahan summation; only zero comp_k when pinning at freezing (freeze
-    # or incomplete basal melt with remaining ice) or upper SST cap 313.15 K.
+    # Apply melt latent cooling with Kahan summation without discarding surviving open-lead mixed-layer heat
     melt_only = is_wet & (m_melt > 0.0) & (m_freeze == 0.0)
-    partial_melt = melt_only & (m_next > 1.0e-12)
     t_melt, comp_melt = _kahan_add(t_prov, -(C.L_F0 * m_melt) / c_ml_ocn, comp_k)
-    pin_freeze = (m_freeze > 0.0) | partial_melt
+    pin_freeze = is_wet & (m_freeze > 0.0)
     t_frz_tensor = (
         t_freeze_loc
         if isinstance(t_freeze_loc, torch.Tensor)

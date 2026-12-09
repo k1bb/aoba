@@ -443,7 +443,7 @@ def _compute_3d_sgs_tendencies(
     n2[1:] += 0.5 * n2_int
 
     nu_sgs, d_sgs = compute_smagorinsky_lilly_3d(strain_mag, n2, dx, dy, dz)
-    nu_bg = 0.004 * (dx * dy) / 10.0  # background horizontal numerical filter
+    nu_bg = 0.001 * (dx * dy) / 10.0  # light background horizontal numerical filter (preserves nascent 2-km thermals)
     if nu_max > 0.0:
         nu_sgs = torch.clamp(nu_sgs, max=max(nu_max - nu_bg, 0.0))
         d_sgs = torch.clamp(d_sgs, max=nu_max)
@@ -1355,18 +1355,25 @@ def step_crm_physics_and_dynamics(
         else:
             b_pos = torch.clamp(b_sfc.reshape(n_col, ny, nx), min=0.0).mean(dim=(-2, -1), keepdim=True).unsqueeze(0)
         dx_eff = max(float(crm.dx), float(crm.dy) if ny > 1 else float(crm.dx))
-        f_gz = min(max(dx_eff / 4000.0, 0.0), 1.0)
+        f_gz = min(max((dx_eff * dx_eff) / (dx_eff * dx_eff + 1.0e6), 0.0), 1.0)
         if f_gz > 0.0:
             w_star = torch.pow(b_pos * 1000.0, 1.0 / 3.0)
             th_star = (b_pos * (300.0 / C.GRAVITY)) / torch.clamp(w_star, min=0.10)
-            target_std = torch.clamp(0.8 * f_gz * th_star, max=0.60)
+            ev_p = (
+                torch.clamp(sfc_fluxes.evap, min=0.0).view(1, n_col, 1, 1)
+                if sfc_fluxes.evap.ndim == 1 and int(sfc_fluxes.evap.numel()) == n_col
+                else torch.clamp(sfc_fluxes.evap.reshape(n_col, ny, nx), min=0.0).mean(dim=(-2, -1), keepdim=True).unsqueeze(0)
+            )
+            qv_star = (ev_p / torch.clamp(crm.rho_d[0:1], min=0.1)) / torch.clamp(w_star, min=0.10)
+            target_std = torch.clamp(1.2 * f_gz * th_star, max=0.80)
             cur_std = crm.theta_m[0:1].std(dim=(-2, -1), keepdim=True, unbiased=False)
             sigma_th = torch.clamp(target_std - cur_std, min=0.0)
-            k_pbl = min(3, nz)
+            sigma_qv = torch.clamp(0.8 * f_gz * qv_star, max=1.5e-3)
+            k_pbl = min(8, nz)
             wz_key = (k_pbl, crm.theta_m.device.type, resolve_device_index(crm.theta_m.device), crm.theta_m.dtype)
             w_z = _CRM_PBL_WZ_CACHE.get(wz_key)
             if w_z is None:
-                w_z_vals = (1.0, 0.65, 0.35)[:k_pbl]
+                w_z_vals = (1.0, 0.90, 0.80, 0.68, 0.55, 0.42, 0.30, 0.18)[:k_pbl]
                 w_z = torch.tensor(w_z_vals, device=crm.theta_m.device, dtype=crm.theta_m.dtype).view(k_pbl, 1, 1, 1)
                 _CRM_PBL_WZ_CACHE[wz_key] = w_z
             eta = torch.randn((k_pbl, n_col, ny, nx), device=crm.theta_m.device, dtype=crm.theta_m.dtype)
@@ -1374,7 +1381,16 @@ def step_crm_physics_and_dynamics(
             rho_eta_mean = (rho_p * eta).mean(dim=(-2, -1), keepdim=True) / torch.clamp(
                 rho_p.mean(dim=(-2, -1), keepdim=True), min=1.0e-8
             )
-            crm.theta_m[:k_pbl].add_((sigma_th * w_z) * (eta - rho_eta_mean))
+            eta_zm = eta - rho_eta_mean
+            crm.theta_m[:k_pbl].add_((sigma_th * w_z) * eta_zm)
+            dqv_seed = (sigma_qv * w_z) * eta_zm
+            qv_cand = torch.clamp(crm.q_v[:k_pbl] + dqv_seed, min=0.0)
+            dqv_act = qv_cand - crm.q_v[:k_pbl]
+            dqv_act = dqv_act - (rho_p * dqv_act).mean(dim=(-2, -1), keepdim=True) / torch.clamp(
+                rho_p.mean(dim=(-2, -1), keepdim=True), min=1.0e-8
+            )
+            crm.q_v[:k_pbl] = torch.clamp(crm.q_v[:k_pbl] + dqv_act, min=0.0)
+            crm.q_n[:k_pbl] = torch.clamp(crm.q_v[:k_pbl] + crm.q_c[:k_pbl] + crm.q_i[:k_pbl], min=0.0)
 
     if can_use_cuda_graph(crm.rho_d.device) and can_use_crm_metal(crm.rho_d):
         _opt_crm_names = ("f_coriolis", "n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g")
@@ -2000,6 +2016,7 @@ def _step_crm_physics_and_dynamics_impl(
             evap_sfc=_bcast_sfc(sfc_fluxes.evap),
             dt=dt_crm,
             return_hydrometeors=True,
+            do_sat_adj=False,
         )
         crm.u = u_f.reshape(nz, n_col, ny, nx)
         crm.v = v_f.reshape(nz, n_col, ny, nx)

@@ -282,7 +282,7 @@ class CPUGlobePreviewEngine:
         ody[1:, :] = o_land[1:, :] != o_land[:-1, :]
         ocn_coast[(odx | ody)] = 1
 
-        spd_max = 25.0 if ocn_is_wind else 1.2
+        spd_max = 30.0 if ocn_is_wind else 1.2
         extra_b64: dict[str, Any] = {}
         if lwp_gm2 is not None and lwp_gm2.shape[0] == lat_deg.shape[0]:
             lwp_g = (lwp_gm2[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
@@ -335,9 +335,9 @@ class CPUGlobePreviewEngine:
             wu_g = (u10_u[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             wv_g = (u10_v[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             wspd_g = np.hypot(wu_g, wv_g)
-            extra_b64["wind_u_b64"] = self._quantize_u8(wu_g, -25.0, 25.0)
-            extra_b64["wind_v_b64"] = self._quantize_u8(wv_g, -25.0, 25.0)
-            extra_b64["wind_spd_b64"] = self._quantize_u8(wspd_g, 0.0, 25.0)
+            extra_b64["wind_u_b64"] = self._quantize_u8(wu_g, -30.0, 30.0)
+            extra_b64["wind_v_b64"] = self._quantize_u8(wv_g, -30.0, 30.0)
+            extra_b64["wind_spd_b64"] = self._quantize_u8(wspd_g, 0.0, 30.0)
         if u250_u is not None and u250_v is not None and u250_u.shape[0] == lat_deg.shape[0]:
             ju_g = (u250_u[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
             jv_g = (u250_v[idxs] * w).sum(axis=1).reshape(self.GRID_H, self.GRID_W)
@@ -649,6 +649,24 @@ def _load_zarr_frame_payload(
         else:
             soil_wet = None
         wave_hs_m = np.asarray(ds["wave_hs_m"].isel(time=idx).values, dtype=np.float32) if "wave_hs_m" in ds else None
+        u850_u = u850_v = u850_ms = u250_u = u250_v = None
+        if "u_zonal" in ds and "v_merid" in ds:
+            u3 = np.asarray(ds["u_zonal"].isel(time=idx).values, dtype=np.float32)
+            v3 = np.asarray(ds["v_merid"].isel(time=idx).values, dtype=np.float32)
+            if u3.ndim == 2 and u3.shape[1] == n_cell:
+                nz_u = u3.shape[0]
+                if "pres" in ds:
+                    p_prof = np.nanmean(np.asarray(ds["pres"].isel(time=idx).values, dtype=np.float32), axis=-1)
+                    k_850 = int(np.argmin(np.abs(p_prof - 85000.0)))
+                    k_250 = int(np.argmin(np.abs(p_prof - 25000.0)))
+                else:
+                    k_850 = min(6, nz_u - 1)
+                    k_250 = min(18, nz_u - 1)
+                u850_u = u3[k_850]
+                u850_v = v3[k_850]
+                u850_ms = np.hypot(u850_u, u850_v)
+                u250_u = u3[k_250]
+                u250_v = v3[k_250]
         lgt_km2yr, _ = _extract_esm("lightning_flash_rate")
         spr_km2yr, _ = _extract_esm("sprite_rate")
         elv_km2yr, _ = _extract_esm("elves_rate")
@@ -678,6 +696,11 @@ def _load_zarr_frame_payload(
             "h_canopy": h_canopy,
             "soil_wet": soil_wet,
             "wave_hs_m": wave_hs_m,
+            "u850_u": u850_u,
+            "u850_v": u850_v,
+            "u850_ms": u850_ms,
+            "u250_u": u250_u,
+            "u250_v": u250_v,
             "lightning_km2yr": lgt_km2yr,
             "sprite_km2yr": spr_km2yr,
             "elves_km2yr": elv_km2yr,
@@ -1738,8 +1761,8 @@ class RunManager:
                         h_canopy = np.asarray(zf["h_canopy"], dtype=np.float32) if "h_canopy" in zfiles else None
                         soil_wet = np.asarray(zf["soil_wet"], dtype=np.float32) if "soil_wet" in zfiles else None
                         wave_hs_m = np.asarray(zf["wave_hs_m"], dtype=np.float32) if "wave_hs_m" in zfiles else None
-                        u10_u = np.asarray(zf["u10_u"], dtype=np.float32) if "u10_u" in zfiles else None
-                        u10_v = np.asarray(zf["u10_v"], dtype=np.float32) if "u10_v" in zfiles else None
+                        u850_u = np.asarray(zf["u850_u"], dtype=np.float32) if "u850_u" in zfiles else (np.asarray(zf["u10_u"], dtype=np.float32) if "u10_u" in zfiles else None)
+                        u850_v = np.asarray(zf["u850_v"], dtype=np.float32) if "u850_v" in zfiles else (np.asarray(zf["u10_v"], dtype=np.float32) if "u10_v" in zfiles else None)
                         u250_u = np.asarray(zf["u250_u"], dtype=np.float32) if "u250_u" in zfiles else None
                         u250_v = np.asarray(zf["u250_v"], dtype=np.float32) if "u250_v" in zfiles else None
                         lgt_km2yr = (
@@ -1784,7 +1807,7 @@ class RunManager:
                             ocn_lat_deg = ocn_lon_deg = ocn_wet = ocn_depth_m = ocn_u_ms = ocn_v_ms = None
                             sst_c = np.asarray(zf["sst_c"], dtype=np.float32) if "sst_c" in zfiles else t2_c
                             seaice = np.asarray(zf["seaice_frac"], dtype=np.float32) if "seaice_frac" in zfiles else np.zeros_like(t2_c)
-                            ocn_spd = np.asarray(zf["u10_ms"], dtype=np.float32) if "u10_ms" in zfiles else np.zeros_like(t2_c)
+                            ocn_spd = np.asarray(zf["u850_ms"], dtype=np.float32) if "u850_ms" in zfiles else (np.asarray(zf["u10_ms"], dtype=np.float32) if "u10_ms" in zfiles else np.zeros_like(t2_c))
                             ocn_is_wind = True
 
                         avail_esm = [k for k in _ESM_GLOBE_SPECS if k in zfiles]
@@ -1832,7 +1855,7 @@ class RunManager:
                         ocn_lat_deg=ocn_lat_deg, ocn_lon_deg=ocn_lon_deg, ocn_wet=ocn_wet,
                         ocn_is_wind=ocn_is_wind,
                         lwp_gm2=lwp_gm2, iwp_gm2=iwp_gm2, swe_land=swe_land, z_topo=z_topo,
-                        h_canopy=h_canopy, soil_wet=soil_wet, wave_hs_m=wave_hs_m, u10_u=u10_u, u10_v=u10_v,
+                        h_canopy=h_canopy, soil_wet=soil_wet, wave_hs_m=wave_hs_m, u10_u=u850_u, u10_v=u850_v,
                         u250_u=u250_u, u250_v=u250_v,
                         ocn_u_ms=ocn_u_ms, ocn_v_ms=ocn_v_ms, ocn_depth_m=ocn_depth_m,
                         lightning_km2yr=lgt_km2yr, sprite_km2yr=spr_km2yr,
@@ -1884,10 +1907,13 @@ class RunManager:
                         zdat["lat_deg"], zdat["lon_deg"], zdat["t2_c"], zdat["precip"], zdat["f3"], zdat["surf_type"],
                         esm_range=(spec[1], spec[2]), esm_mask_mode=spec[3],
                         olr=zdat["olr"], sst_c=zdat["sst_c"], seaice_frac=zdat["seaice"],
+                        ocn_speed_ms=zdat.get("u850_ms"),
                         ocn_lat_deg=zdat["ocn_lat_deg"], ocn_lon_deg=zdat["ocn_lon_deg"], ocn_wet=zdat["ocn_wet"],
                         ocn_is_wind=True,
                         lwp_gm2=zdat["lwp_gm2"], iwp_gm2=zdat["iwp_gm2"], swe_land=zdat["swe_land"],
                         z_topo=zdat["z_topo"], h_canopy=zdat["h_canopy"], soil_wet=zdat["soil_wet"], wave_hs_m=zdat["wave_hs_m"],
+                        u10_u=zdat.get("u850_u"), u10_v=zdat.get("u850_v"),
+                        u250_u=zdat.get("u250_u"), u250_v=zdat.get("u250_v"),
                         lightning_km2yr=zdat["lightning_km2yr"], sprite_km2yr=zdat["sprite_km2yr"],
                         elves_km2yr=zdat["elves_km2yr"], blue_jet_km2yr=zdat["blue_jet_km2yr"],
                         gigantic_jet_km2yr=zdat["gigantic_jet_km2yr"],
@@ -2654,7 +2680,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <h3 id="g-t2-title" data-i18n="g_t2_title">地表付近気温 T<sub>2</sub> [°C]</h3>
             <div style="display:flex; align-items:center; gap:5px;">
               <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;">
-                <input type="checkbox" id="t2-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_wind10">💨10m風</span>
+                <input type="checkbox" id="t2-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_wind10">💨850hPa風</span>
               </label>
               <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
             </div>
@@ -2707,7 +2733,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <div style="display:flex; align-items:center; gap:5px;">
               <select id="ocn-panel-mode" onchange="onOcnPanelModeChange()" style="font-size:11px; padding:2px 5px; width:auto;">
                 <option value="ocean" data-i18n="opt_ocn_cur" selected>🌊 海流</option>
-                <option value="wind" data-i18n="opt_ocn_wind">💨 10m風</option>
+                <option value="wind" data-i18n="opt_ocn_wind">💨 850hPa風</option>
               </select>
               <label style="display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); cursor:pointer;">
                 <input type="checkbox" id="ocn-stream-mini" checked onchange="resetStreamParticles()" /> <span data-i18n="lbl_stream">🌀流線</span>
@@ -2921,7 +2947,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="globe-card">
         <div class="globe-head">
-          <h3 data-i18n="edu_g_t2_wind">🌡️ 地表気温 T<sub>2</sub> [°C] ＆ 10m風</h3>
+          <h3 data-i18n="edu_g_t2_wind">🌡️ 地表気温 T<sub>2</sub> [°C] ＆ 850hPa風</h3>
           <button class="globe-fs-btn" onclick="openGlobeTheater('t2')" title="全画面表示 / Fullscreen">⛶</button>
         </div>
         <div style="position:relative; width:100%; max-width:310px; aspect-ratio:1/1; margin:0 auto;">
@@ -3216,7 +3242,7 @@ const I18N = {
     edu_globes_title: "🌏 リアルタイム地球儀（ドラッグで回転・クリックで任意地点を選択）",
     edu_btn_tokyo: "📍 東京に戻す",
     edu_g_rgb: "🛰️ ひまわり True-Color RGB",
-    edu_g_t2_wind: "🌡️ 地表気温 T₂ [°C] ＆ 10m風",
+    edu_g_t2_wind: "🌡️ 地表気温 T₂ [°C] ＆ 850hPa風",
     edu_g_precip_jet: "🌧️ 降水量 ＆ 250 hPa風",
     edu_g_sst_flow: "🌊 海面水温 SST [°C] ＆ 海流",
     edu_chart_t2_title: "🌡️ 気温の推移（全球平均 vs 選択地点）[°C]",
@@ -3290,9 +3316,9 @@ const I18N = {
     g_ocn_title: "表層海流速 |u<sub>ocn</sub>|",
     g_lai_title: "葉面積指数 LAI [m² m⁻²]",
     opt_ocn_cur: "🌊 海流",
-    opt_ocn_wind: "💨 10m風",
+    opt_ocn_wind: "💨 850hPa風",
     lbl_stream: "🌀流線",
-    lbl_wind10: "💨10m風",
+    lbl_wind10: "💨850hPa風",
     lbl_jet250: "✈️250hPa風",
     esm_lai: "LAI (植生)",
     esm_h_canopy: "樹高 H_c [m]",
@@ -3450,7 +3476,7 @@ const I18N = {
     edu_globes_title: "🌏 Live Earth Globes (Drag to rotate · Click anywhere to pin location)",
     edu_btn_tokyo: "📍 Reset to Tokyo",
     edu_g_rgb: "🛰️ Himawari True-Color RGB",
-    edu_g_t2_wind: "🌡️ Surface Temp T₂ & 10m Wind",
+    edu_g_t2_wind: "🌡️ Surface Temp T₂ & 850 hPa Wind",
     edu_g_precip_jet: "🌧️ Precip & 250 hPa Wind",
     edu_g_sst_flow: "🌊 Sea Surface Temp & Currents",
     edu_chart_t2_title: "🌡️ Temperature History (Global Mean vs Pinned Point) [°C]",
@@ -3524,9 +3550,9 @@ const I18N = {
     g_ocn_title: "Ocean Current |u<sub>ocn</sub>|",
     g_lai_title: "Leaf Area Index LAI [m² m⁻²]",
     opt_ocn_cur: "🌊 Currents",
-    opt_ocn_wind: "💨 10m Wind",
+    opt_ocn_wind: "💨 850 hPa Wind",
     lbl_stream: "🌀Lines",
-    lbl_wind10: "💨10m Wind",
+    lbl_wind10: "💨850 hPa Wind",
     lbl_jet250: "✈️250hPa Jet",
     esm_lai: "LAI (Vegetation)",
     esm_h_canopy: "Canopy Height H_c [m]",
@@ -6532,8 +6558,8 @@ function onOcnPanelModeChange(doReset = true) {
   const ocnL = document.getElementById("g-ocn-cbar-labels");
   const showWind = (mode === "wind") || (MON.raster && MON.raster.ocn_is_wind);
   if (showWind) {
-    if (ocnT) ocnT.innerHTML = LANG === "ja" ? "地表10m風速 |u<sub>10</sub>|" : "Surface Wind |u<sub>10</sub>|";
-    if (ocnL) ocnL.innerHTML = "<span>0</span><span>6</span><span>12</span><span>18</span><span>25+ m/s</span>";
+    if (ocnT) ocnT.innerHTML = LANG === "ja" ? "850hPa風速 |u<sub>850</sub>|" : "850 hPa Wind |u<sub>850</sub>|";
+    if (ocnL) ocnL.innerHTML = "<span>0</span><span>7.5</span><span>15</span><span>22.5</span><span>30+ m/s</span>";
   } else {
     if (ocnT) ocnT.innerHTML = LANG === "ja" ? "表層海流速 |u<sub>ocn</sub>|" : "Ocean Current |u<sub>ocn</sub>|";
     if (ocnL) ocnL.innerHTML = "<span>0.0</span><span>0.3</span><span>0.6</span><span>0.9</span><span>1.2+ m/s</span>";
@@ -6990,13 +7016,13 @@ function animateGlobes(ts) {
       const tGeo = (_theaterOpen && _theaterPanel === "ocn") ? getTheaterGeo() : null;
       const sSize = tGeo ? tGeo.size : 300;
       const sR = tGeo ? tGeo.R : 132;
-      _stepStreamCanvas(targetStreamId, STREAM_STATE.mini, uArr, vArr, isOcnM ? 1.2 : 25.0, isOcnM, sSize, sR, dt);
+      _stepStreamCanvas(targetStreamId, STREAM_STATE.mini, uArr, vArr, isOcnM ? 1.2 : 30.0, isOcnM, sSize, sR, dt);
     } else {
       const c = document.getElementById(targetStreamId);
       if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
     }
   }
-  // Smooth 60 FPS 10m wind streamlines on Surface Temperature (T2) globe (Monitor, Theater, & Education)
+  // Smooth 60 FPS 850 hPa wind streamlines on Surface Temperature (T2) globe (Monitor, Theater, & Education)
   if (MON.raster && (!_theaterOpen || _theaterPanel === "t2")) {
     const isT2Th = _theaterOpen && _theaterPanel === "t2";
     const t2On = eduOn && !_theaterOpen ? true : (isT2Th ? (document.getElementById("theater-stream-chk")?.checked ?? true) : (document.getElementById("t2-stream-mini")?.checked ?? true));
@@ -7004,7 +7030,7 @@ function animateGlobes(ts) {
     if (t2On && MON.rawWindU && MON.rawWindV) {
       if (STREAM_STATE.wind.length === 0) resetStreamParticles();
       const tGeo = isT2Th ? getTheaterGeo() : null;
-      _stepStreamCanvas(t2Target, STREAM_STATE.wind, MON.rawWindU, MON.rawWindV, 25.0, false, tGeo ? tGeo.size : 300, tGeo ? tGeo.R : 132, dt);
+      _stepStreamCanvas(t2Target, STREAM_STATE.wind, MON.rawWindU, MON.rawWindV, 30.0, false, tGeo ? tGeo.size : 300, tGeo ? tGeo.R : 132, dt);
     } else {
       const c = document.getElementById(t2Target);
       if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
@@ -7855,9 +7881,10 @@ function bindGlobeInteractions() {
       const irv = MON.rawIR ? (110 + (MON.rawIR[idx]/255) * 210) : 240;
       const precipv = (MON.rawOLR[idx]/255) * 25.0;
       const sstv = MON.rawSST ? (-2 + (MON.rawSST[idx]/255) * 34) : t2v;
+      const showW = (document.getElementById("ocn-panel-mode")?.value === "wind") || MON.raster.ocn_is_wind;
       const spdMax = (MON.raster.ocn_spd_range && MON.raster.ocn_spd_range[1]) || 1.2;
-      const spdv = MON.rawOcnSpd ? ((MON.rawOcnSpd[idx]/255) * spdMax) : 0.0;
-      const spdLbl = MON.raster.ocn_is_wind ? "u₁₀" : "|u_ocn|";
+      const spdv = showW && MON.rawWindSpd ? ((MON.rawWindSpd[idx]/255) * 30.0) : (MON.rawOcnSpd ? ((MON.rawOcnSpd[idx]/255) * spdMax) : 0.0);
+      const spdLbl = showW ? "|u₈₅₀|" : "|u_ocn|";
       const r3 = MON.raster.lai_range || [0.0, 7.0];
       const v3 = r3[0] + (MON.rawLAI[idx]/255) * (r3[1] - r3[0]);
       const lbl3 = MON.esmLabel || "LAI [m² m⁻²]";

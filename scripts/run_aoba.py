@@ -2939,11 +2939,16 @@ def _write_live_preview_atomic(
     lwp_gm2 = (model.crm.rho_d * torch.clamp(model.crm.q_c, min=0.0) * dz_c4).sum(dim=0).mean(dim=(-2, -1)) * 1.0e3
     iwp_gm2 = (model.crm.rho_d * torch.clamp(model.crm.q_i, min=0.0) * dz_c4).sum(dim=0).mean(dim=(-2, -1)) * 1.0e3
 
-    # Lowest-layer wind vector (u10_u, u10_v) & speed [m s^-1] + significant wave height H_s [m]
+    # Lowest-layer wind for wave-height diagnostic + 850 hPa (~1.5 km) wind vector (u850_u, u850_v) for GUI streamlines
     u_prev_all, v_prev_all = get_atmos_cell_winds(mesh, model.atmos)
-    u10_u = u_prev_all[0]
-    u10_v = v_prev_all[0]
-    u10_ms = torch.sqrt(torch.clamp(u10_u * u10_u + u10_v * u10_v, min=0.0))
+    u_sfc_ms = torch.sqrt(torch.clamp(u_prev_all[0] * u_prev_all[0] + v_prev_all[0] * v_prev_all[0], min=0.0))
+    k_850 = getattr(mesh, "_live_preview_k_850", None)
+    if k_850 is None:
+        k_850 = int(torch.argmin(torch.abs(model.vgrid.zeta_c - 1500.0)).item())
+        mesh._live_preview_k_850 = k_850
+    u850_u = u_prev_all[k_850]
+    u850_v = v_prev_all[k_850]
+    u850_ms = torch.sqrt(torch.clamp(u850_u * u850_u + u850_v * u850_v, min=0.0))
     # Upper-tropospheric jet stream / westerlies (~250 hPa / ~10 km)
     k_jet = getattr(mesh, "_live_preview_k_jet", None)
     if k_jet is None:
@@ -2956,9 +2961,9 @@ def _write_live_preview_atomic(
         if hs_raw.shape[0] == mesh.n_cells:
             wave_hs_m = torch.clamp(hs_raw, min=0.0, max=15.0)
         else:
-            wave_hs_m = torch.clamp(0.0246 * u10_ms * u10_ms, min=0.0, max=12.0) * (mesh.surf_type == SURF_OCEAN).to(u10_ms.dtype)
+            wave_hs_m = torch.clamp(0.0246 * u_sfc_ms * u_sfc_ms, min=0.0, max=12.0) * (mesh.surf_type == SURF_OCEAN).to(u_sfc_ms.dtype)
     else:
-        wave_hs_m = torch.clamp(0.0246 * u10_ms * u10_ms, min=0.0, max=12.0) * (mesh.surf_type == SURF_OCEAN).to(u10_ms.dtype)
+        wave_hs_m = torch.clamp(0.0246 * u_sfc_ms * u_sfc_ms, min=0.0, max=12.0) * (mesh.surf_type == SURF_OCEAN).to(u_sfc_ms.dtype)
 
     # Exact solar declination & subsolar longitude for Himawari solar incidence angle
     cal_dt = model.calendar.date_at(model.sim_time_sec)
@@ -2992,9 +2997,12 @@ def _write_live_preview_atomic(
         "h_ice": h_ice,
         "sst_c": sst_c_host,
         "seaice_frac": seaice_host,
-        "u10_ms": u10_ms,
-        "u10_u": u10_u,
-        "u10_v": u10_v,
+        "u850_ms": u850_ms,
+        "u850_u": u850_u,
+        "u850_v": u850_v,
+        "u10_ms": u850_ms,
+        "u10_u": u850_u,
+        "u10_v": u850_v,
         "u250_u": u250_u,
         "u250_v": u250_v,
         "lwp_gm2": lwp_gm2,

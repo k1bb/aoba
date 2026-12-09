@@ -214,7 +214,7 @@ def _propagate_spectral_batched(
     sat_prefac = 0.5 * k_h * inv_nb
     sat_base_all = sat_prefac * (rho_w_all / n_w_all).view(1, nz, 1, n_cells)  # [1, Nz, 1, N_cells]
     eff_view = effgw_b.view(n_axes, 1, 1)
-    inv_cds = 1.0 / 22.0
+    inv_cds = 1.0 / 14.0
 
     c_min_crit = 2.0
     inv_2dt = 0.5 / max(dt, 1.0)
@@ -228,7 +228,7 @@ def _propagate_spectral_batched(
         c_hat = c_bins_b - u_w_all[:, k].unsqueeze(1)          # [A, M, N_cells]
         crit = (c_hat * sgn_m) <= c_min_crit
         ac = torch.abs(c_hat)
-        # Hines (1997) / Scinocca (2003) Doppler-spread spectral-bin saturation (c_ds = 22 m/s)
+        # Hines (1997) / Scinocca (2003) Doppler-spread spectral-bin saturation (c_ds = 14 m/s)
         c_eff = ac / (1.0 + ac * inv_cds)
         tau_sat = sat_base_all[:, k] * (c_eff * c_eff * c_eff)
         tau_out = torch.where(crit, torch.zeros_like(tau_in), torch.minimum(tau_in, tau_sat))

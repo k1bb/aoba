@@ -84,7 +84,7 @@ PAR_FRAC_SW: float = 0.43              # PAR fraction of net surface shortwave i
 
 # NPZD food-web & detritus export parameters (Aumont et al., 2015; Sasai et al., 2022)
 ZOO_G_MAX_D: float = 1.0               # Max zooplankton grazing rate at T_ref [d^-1]
-ZOO_K_GRAZE: float = 0.5               # Holling Type III half-saturation biomass [mmol N m^-3]
+ZOO_K_GRAZE: float = 0.28              # Holling Type III half-saturation biomass [mmol N m^-3]
 ZOO_ASSIM_EFF: float = 0.70            # Zooplankton N assimilation efficiency [-]
 ZOO_EXCR_D: float = 0.05               # Zooplankton linear excretion to NO3/DIC [d^-1]
 ZOO_MORT_QUAD_D: float = 0.15          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
@@ -122,8 +122,8 @@ FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
 R_FE_TO_C: float = 0.0025              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 2.5 umol Fe : 1 mol C)
 FE_HALF_SAT_NM: float = 0.08           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
-FE_LIGAND_NM: float = 0.65             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
-FE_SCAV_EXCESS_D: float = 0.012        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
+FE_LIGAND_NM: float = 0.55             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
+FE_SCAV_EXCESS_D: float = 0.018        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
 FE_SCAV_BG_D: float = 0.0              # Complexed FeL is protected against background scavenging (Parekh et al., 2004) [d^-1]
 FE_SED_FLUX_BG: float = 0.25           # Deep hydrothermal/benthic background dissolved Fe flux [umol Fe m^-2 d^-1]
 FE_SED_FLUX_SURF: float = 1.75         # Shelf/upper-slope reducing-sediment Fe flux e-folding over 600 m [umol Fe m^-2 d^-1]

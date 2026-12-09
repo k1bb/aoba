@@ -119,7 +119,7 @@ DECID_FLUSH_DAYS: float = 25.0     # Deciduous seasonal canopy-flush photosynthe
 EVG_OFFSEASON_RESP25: float = 11.5 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 226.15   # Deep supercooling winter frost-damage threshold (-47 degC) [K]
 EVG_FROST_COST: float = 8.0        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
-EVG_DROUGHT_COST: float = 14.0     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
+EVG_DROUGHT_COST: float = 18.0     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
 
 # ---------------------------------------------------------------------------
@@ -968,9 +968,9 @@ def update_daily_acclimation_smith(
     # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed evergreen forests (Luo et al., 2024; Still et al., 2003).
     # Weight shading by evergreen habit so seasonal deciduous savannas preserve open light windows for C4 grasses.
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
-    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 8.0) / 3.0) * (0.35 + 0.65 * fevg_sh)
+    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 10.0) / 3.5) * (0.25 + 0.75 * fevg_sh)
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0) * f_woody_shade)
-    f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.04))
+    f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.01))
     # Slow ecological turnover (~60-day smoothing)
     alpha_f4 = 0.25 * alpha_ema
     bio.f_c4 = _upd_pool(bio.f_c4, f4_target, rate=alpha_f4)
@@ -1707,7 +1707,7 @@ def update_daily_lai_root_height(
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
     drought_stress = torch.maximum(
         torch.sigmoid(5.0 * (ai - 1.6)) * (1.0 - f_gsl),
-        0.85 * torch.sigmoid((d_eff_days - 45.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+        1.05 * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
 

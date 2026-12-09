@@ -85,7 +85,7 @@ def equilibrium_fractionation_factors(
     a_id_eq = torch.exp(16288.0 * inv_t2 - 0.0934)
 
     # Jouzel & Merlivat (1984) supersaturation kinetic factor for ice crystal deposition
-    s_ice = 1.0 + 0.003 * torch.clamp(C.T_FREEZE - t, min=0.0, max=60.0)
+    s_ice = 1.0 + 0.0042 * torch.clamp(C.T_FREEZE - t, min=0.0, max=60.0)
     a_i18 = a_i18_eq * (s_ice / (1.0 + a_i18_eq * (s_ice - 1.0) * DIFF_RATIO_18O))
     a_id = a_id_eq * (s_ice / (1.0 + a_id_eq * (s_ice - 1.0) * DIFF_RATIO_HDO))
 
@@ -210,11 +210,11 @@ def _step_water_isotopes_core(
         has_cond = (cond_mass > 1.0e-6).unsqueeze(0)
         w_cond_c = (dq_cond * dm) / torch.clamp(cond_mass, min=1.0e-6).unsqueeze(0)
         w_cond = torch.where(has_cond, w_cond_c, w_cond_p)
-        f_rem_k = torch.where(has_cond, torch.clamp(qv_pos / qv_prev, min=0.05, max=1.0), f_rem_p.unsqueeze(0))
-        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_k, min=0.05, max=1.0)), torch.zeros_like(q_v))
+        f_rem_k = torch.where(has_cond, torch.clamp(qv_pos / qv_prev, min=0.015, max=1.0), f_rem_p.unsqueeze(0))
+        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_k, min=0.015, max=1.0)), torch.zeros_like(q_v))
     else:
         w_cond = w_cond_p
-        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_p, min=0.05, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
+        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_p, min=0.015, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
 
     r18_cond_col = (w_cond * r18 * a18_eff).sum(dim=0)
     rd_cond_col = (w_cond * rd * ad_eff).sum(dim=0)
