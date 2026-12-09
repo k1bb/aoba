@@ -18,6 +18,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+from typing import Any
 import urllib.request
 import uuid
 import torch
@@ -845,7 +846,7 @@ def run_cuda_graph_cached(
         return body_fn(live_inputs)
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
     if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
-        return train_body_fn(live_inputs)
+        return body_fn(live_inputs)
     scoped_key = (dev_idx,) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):

@@ -33,6 +33,7 @@ AOBA Formulation Reference: Sec. 9.5, Eq. (9.8) (Independent Fine Ocean Grid Vor
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import torch
 
 from aoba import constants as C

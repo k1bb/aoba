@@ -2887,6 +2887,7 @@ def _step_surface_compacted_impl(
         pre_bio_fn = maybe_cuda_compile(_surface_land_newton_pre_bio_core, device=dev)
         jac_fn = maybe_cuda_compile(_land_newton_jacobian_core, device=dev)
 
+    q_af = qv_1_t
     for _eb_it in range(n_eb_iter):
         t_eff_mo = torch.where(
             has_veg_t,
@@ -3423,6 +3424,7 @@ def step_surface(
         pre_bio_fn = maybe_cuda_compile(_surface_land_newton_pre_bio_core, device=dev_l)
         jac_fn = maybe_cuda_compile(_land_newton_jacobian_core, device=dev_l)
 
+    q_af = qv_1
     for _eb_it in range(n_eb_iter):
         # 1. Surface-layer RSL aerodynamic transfer g_a evaluated at composite radiative/canopy-air temperature
         t_eff_mo = torch.where(

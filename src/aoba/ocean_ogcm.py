@@ -54,7 +54,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import TYPE_CHECKING
 import torch
+
+if TYPE_CHECKING:
+    import numpy as np
 
 from aoba import constants as C
 from aoba.kernels import (
