@@ -1214,7 +1214,7 @@ $$
 
 $$
 \begin{aligned}
-\mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \qquad f_{\mathrm{seas}} = 1 - 0.42\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 55.0}{18.0}\right), \\
+\mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \qquad f_{\mathrm{seas}} = 1 - 0.42\,\sigma\!\big(4(\mathrm{AI} - 1.05)\big)\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 55.0}{18.0}\right), \\
 f_0(\mathrm{AI}, d_{\mathrm{eff}}) &= 0.80\,f_{\mathrm{seas}}\exp\!\left(-0.604169\left[\ln\frac{\max(\mathrm{AI},\ 1.9)}{1.9}\right]^2\right), \\
 \mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI}, d_{\mathrm{eff}})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{eff,yr}})}{1.6\,D\,A_{0,\mathrm{yr}}}, \qquad \mathrm{fAPAR}_c = 1 - \frac{z_{\mathrm{eff}}}{k A_{0,\mathrm{yr}}}
 \end{aligned} \tag{7.23}
@@ -1289,8 +1289,8 @@ $$
 
 $$
 \begin{aligned}
-\Psi_{\mathrm{soil}} &= 0.30\,\left(\frac{\max(\mathrm{PET}_{\mathrm{yr}}, 10)}{\max(P_{\mathrm{yr}}, 1)}\right)^{1.35}\left(1 + \frac{d_{\mathrm{eff}}}{75}\right), \qquad \Delta\Psi_0 = \max(2.4 - \Psi_{\mathrm{soil}},\ 0), \qquad h_{\mathrm{grav}} = \frac{\Delta\Psi_0}{\rho_w g}, \\
-\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 48}{10}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.24}{0.035}\right), \qquad S_{\mathrm{crown},0} = 0.34\,(1 - 0.88 f_{\mathrm{C4}})\,\phi_{\mathrm{xylog}}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{2.4}\,\frac{\Delta\Psi_0}{2.4}, \\
+\Psi_{\mathrm{soil}} &= 0.30\,\left(\frac{\max(\mathrm{PET}_{\mathrm{yr}}, 10)}{\max(P_{\mathrm{yr}}, 1)}\right)^{1.35}\left(1 + \frac{d_{\mathrm{eff}}\,\sigma\big(4(\mathrm{AI} - 1.05)\big)}{75}\right), \qquad \Delta\Psi_0 = \max(2.4 - \Psi_{\mathrm{soil}},\ 0), \qquad h_{\mathrm{grav}} = \frac{\Delta\Psi_0}{\rho_w g}, \\
+\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{T_{\mathrm{home}} - 284.65}{1.8}\right)\sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 70}{12}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.28}{0.035}\right), \qquad S_{\mathrm{crown},0} = 0.35\,(1 - 0.88 f_{\mathrm{C4}})\,\phi_{\mathrm{xylog}}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{2.2}\,\frac{\Delta\Psi_0}{2.4}, \\
 k_v &= \frac{\eta_w(T_{\mathrm{home}})}{50}\sqrt{\frac{D_{\mathrm{ann}} + 150}{1000}}, \qquad c_{\mathrm{pipe}} = 0.55\,r_{\mathrm{sap}}\,Q_{10}\,(0.045)\,\frac{L_{\max}}{\max(\mathrm{fAPAR}_{\max}, 0.10)}, \\
 S_{\mathrm{crown},0}&\frac{\max(1 - h_w^* / h_{\mathrm{grav}}, 0)}{1 + k_v h_w^*} = c_{\mathrm{pipe}}\,h_w^* + \frac{a_w}{\tau_w}\,(h_w^*)^{1.30}, \qquad h_{\mathrm{herb}} = 0.05 + 0.35\,\frac{L_{\max}}{L_{\max} + 1.5}, \qquad h_{c,\mathrm{tgt}} = \max(h_w^*, h_{\mathrm{herb}})\ [\mathrm{m}]
 \end{aligned} \tag{7.31}

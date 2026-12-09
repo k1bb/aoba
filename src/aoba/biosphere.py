@@ -1470,23 +1470,27 @@ def solve_darcy_pipe_canopy_height(
     p_pos = torch.clamp(ann_precip_mm, min=1.0)
     pet_pos = torch.clamp(ann_pet_mm, min=10.0)
     ai = pet_pos / p_pos
-    psi_soil = psi_fc_mpa * torch.pow(ai, beta_psi) * (1.0 + torch.clamp(d_eff_days, min=0.0) / 75.0)
+    seas_gate = torch.sigmoid(4.0 * (ai - 1.05))
+    d_eff_net = torch.clamp(d_eff_days, min=0.0) * seas_gate
+    psi_soil = psi_fc_mpa * torch.pow(ai, beta_psi) * (1.0 + d_eff_net / 75.0)
     dpsi_0 = torch.clamp(dpsi_crit_mpa - psi_soil, min=0.0)
 
-    eta_w = water_viscosity_rel(torch.clamp(t_home_k, 250.0, 320.0))
+    t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
+    eta_w = water_viscosity_rel(t_home_c)
     phi_xylog = (
-        torch.sigmoid((a0_fav_yr - 48.0) / 10.0)
-        * torch.sigmoid((f_gsl - 0.24) / 0.035)
+        torch.sigmoid((t_home_c - 284.65) / 1.8)
+        * torch.sigmoid((a0_fav_yr - 70.0) / 12.0)
+        * torch.sigmoid((f_gsl - 0.28) / 0.035)
     )
     f_woody = torch.clamp(1.0 - 0.88 * torch.clamp(f_c4, 0.0, 1.0), 0.0, 1.0) * phi_xylog
 
     fapar_pos = torch.clamp(fapar_max, min=0.0, max=1.0)
     lai_pos = torch.clamp(lai_max, min=0.0)
     s_crown0 = (
-        0.34
+        0.35
         * f_woody
         * (0.012011 * torch.clamp(a0_fav_yr, min=0.0))
-        * torch.pow(fapar_pos, 2.4)
+        * torch.pow(fapar_pos, 2.2)
         * (dpsi_0 / dpsi_crit_mpa)
     )
 
@@ -1638,7 +1642,7 @@ def update_daily_lai_root_height(
     ai_arid = torch.clamp(ai, min=1.9)
     d_hyd_days = torch.clamp(bio.cum_deficit / torch.clamp(bio.ema_pet_day, min=1.0), 0.0, 200.0)
     d_eff_days = torch.maximum(bio.ema_dmax_days, d_hyd_days)
-    f_seas = 1.0 - 0.42 * torch.sigmoid((d_eff_days - 55.0) / 18.0)
+    f_seas = 1.0 - 0.42 * torch.sigmoid(4.0 * (ai - 1.05)) * torch.sigmoid((d_eff_days - 55.0) / 18.0)
     f0 = 0.80 * f_seas * torch.exp(-0.604169 * (torch.log(ai_arid / 1.9) ** 2))  # Zhou et al. (2025, Eq. 6)
     p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
     a0_yr = torch.clamp(bio.ema_ann_a0, min=1.0e-2)
