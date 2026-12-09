@@ -3950,6 +3950,7 @@ def step_aoba_model(
             model.rad_cache["lw_dn"] = _sub_to_cell(lw_dn_sub, nc, n_sub)
             model.rad_cache["olr"] = _sub_to_cell(olr_sub, nc, n_sub)
             model.rad_cache["asr"] = _sub_to_cell(asr_sub, nc, n_sub)
+            model.rad_cache["sw_toa"] = s_toa * mu0
 
         _eval_radiation_into_cache()
         maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.70)
@@ -8471,7 +8472,7 @@ def step_aoba_model(
         model.rad_cache["shf"] = shf_cell
         model.rad_cache["gpp"] = gpp_cell
         model.last_sfc_diag_sub = sfc_diag_sub
-        model.last_s_toa = s_toa
+        model.last_s_toa = model.rad_cache.get("sw_toa", s_toa * mu0)
         clim_sub.day_steps += 1
     else:
         if _do_sprites:
@@ -8559,7 +8560,7 @@ def step_aoba_model(
         model.rad_cache["shf"] = shf_cell
         model.rad_cache["gpp"] = gpp_cell
         model.last_sfc_diag_sub = sfc_diag_sub
-        model.last_s_toa = s_toa
+        model.last_s_toa = model.rad_cache.get("sw_toa", s_toa * mu0)
 
         # 8. Subgrid Solar Noon EEO Acclimation, Daily LAI/Root Phenology, Host Sync, & Monthly Köppen
         rho_post_0 = _c2s(crm.rho_d[0].reshape(m_crm))

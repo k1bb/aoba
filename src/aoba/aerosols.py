@@ -102,7 +102,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 7.0e-11  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
+BVOC_SOA_BASE_KGM2S: float = 1.1e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
 
 
 @dataclass
@@ -170,8 +170,8 @@ def _get_arg00_mode_consts(dev: torch.device, dtype: torch.dtype, has_dust: bool
         return hit
     # (kappa, r_g [m], sigma_g, rho_p [kg m^-3]): bimodal sea spray (film + jet), sulfate, organic carbon, black carbon
     specs = [
-        (1.10, 0.85e-7, 1.6, 2165.0),
-        (1.10, 5.0e-7, 2.0, 2165.0),
+        (1.10, 0.95e-7, 1.6, 2165.0),
+        (1.10, 7.5e-7, 2.0, 2165.0),
         (0.65, 7.0e-8, 1.8, 1770.0),
         (0.16, 4.5e-8, 1.8, 1400.0),
         (0.10, 4.0e-8, 1.8, 1800.0),
@@ -300,8 +300,8 @@ def compute_arg00_ccn_m3(
     f_phil = torch.clamp(f_bc_phil, 0.0, 1.0) if f_bc_phil is not None else 0.5
     q_ss_pos = torch.clamp(q_ss, min=0.0)
     q_bc_eff = torch.clamp(q_bc, min=0.0) * f_phil
-    # Bimodal sea-spray partitioning (O'Dowd et al., 1997; Gong, 2003): 6% film-drop accumulation + 94% coarse jet-drop
-    q_list = [0.06 * q_ss_pos, 0.94 * q_ss_pos, q_so4, q_oc, q_bc_eff]
+    # Bimodal sea-spray partitioning (Quinn et al., 2017; Grythe et al., 2014): 0.6% film-drop accumulation + 99.4% coarse jet-drop
+    q_list = [0.006 * q_ss_pos, 0.994 * q_ss_pos, q_so4, q_oc, q_bc_eff]
     has_dust = q_dust is not None
     if q_dust is not None:
         q_list.append(q_dust)
@@ -740,7 +740,7 @@ def step_natural_aerosols_column(
     pbl_w = (z_rel <= 1200.0).to(ccn_3d.dtype)
     ccn_pbl = (ccn_3d * pbl_w).sum(dim=0, keepdim=True) / torch.clamp(pbl_w.sum(dim=0, keepdim=True), min=1.0)
     ccn_loft = ccn_pbl * torch.exp(-torch.clamp(z_rel / 6500.0, min=0.0, max=20.0))
-    ccn_3d_eff = torch.clamp(torch.maximum(ccn_3d, ccn_loft) + 1.0e7, min=1.5e7, max=5.0e9)
+    ccn_3d_eff = torch.clamp(torch.maximum(ccn_3d, ccn_loft) + 6.0e6, min=1.2e7, max=5.0e9)
     aero.ccn_aero_3d_m3 = ccn_3d_eff
     aero.ccn_aero_m3 = ccn_3d_eff[0]
     aero.inp_bc_3d = torch.clamp(aero.q_bc * 5.0e8, min=0.0, max=2.0)

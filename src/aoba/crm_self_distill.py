@@ -895,7 +895,7 @@ def apply_exact_conservation_closure(
     rh_tr = qn_trans / torch.clamp(qs0, min=1.0e-7)
     nz_tr = int(qn_trans.shape[0])
     rh_c0 = _cached_loss_weights(
-        f"crm_rh_c0_v19_{nz_tr}", (0.85,) + (0.78,) * max(nz_tr - 1, 0), (nz_tr, 1), qn_trans.device, qn_trans.dtype
+        f"crm_rh_c0_v22_2_{nz_tr}", (0.88,) + (0.83,) * max(nz_tr - 1, 0), (nz_tr, 1), qn_trans.device, qn_trans.dtype
     )
     thl_tr = t_li_star / ex_safe
     if nz_tr >= 3:
@@ -908,15 +908,16 @@ def apply_exact_conservation_closure(
         jump_pad = torch.zeros_like(thl_tr)
         grad_abv_pad = torch.zeros_like(thl_tr)
     stab_pad = torch.maximum(jump_pad, 0.65 * torch.clamp(grad_abv_pad - 0.006, min=0.0))
+    w_warm_inv = torch.clamp((t_li_star - 276.0) / 10.0, min=0.0, max=1.0)
     inv_drop = torch.where(
-        (p_env > 65000.0) & (t_li_star > 260.0),
-        torch.clamp(14.0 * torch.clamp(stab_pad - 0.004, min=0.0), max=0.30),
+        p_env > 70000.0,
+        w_warm_inv * torch.clamp(12.0 * torch.clamp(stab_pad - 0.006, min=0.0), max=0.26),
         torch.zeros_like(thl_tr),
     )
     if nz_tr > 0:
         inv_drop[0] = 0.0
         inv_drop[-1] = 0.0
-    inv_fac = inv_drop * (1.0 / 0.30)
+    inv_fac = inv_drop * (1.0 / 0.26)
     rh_c0_eff = torch.clamp(rh_c0 - inv_drop, min=0.48)
     rh_lin = torch.clamp((rh_tr - rh_c0_eff) / (1.0 - rh_c0_eff), min=0.0, max=1.0)
     rh_gate = rh_lin * (rh_lin + inv_fac * (1.0 - rh_lin))
@@ -936,7 +937,7 @@ def apply_exact_conservation_closure(
     qv_conv = torch.clamp(qn_trans - q_cond_tot, min=0.0)
 
     t_ice_g = torch.clamp((273.15 - t_eq) / max(273.15 - float(C.T_ICE_ALL), 1.0), min=0.0, max=1.0)
-    f_ice_base = torch.pow(t_ice_g, 1.45)
+    f_ice_base = torch.pow(t_ice_g, 1.15)
     f_ice_mod = f_ice_base * (0.65 + 0.70 * torch.sigmoid(f_ice_logit))
     f_ice = torch.where(
         t_eq <= C.T_ICE_ALL,
@@ -949,12 +950,12 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_cld + 0.50 * (1.0 - om_cld)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    q_crit = om_cld * (4.8e-4 + 3.4e-4 * inv_fac) + (1.0 - om_cld) * 1.1e-4
+    q_crit = om_cld * (2.8e-4 + 3.0e-4 * inv_fac) + (1.0 - om_cld) * 9.0e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     lam_auto = om_cld * 1.2 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_cld) * 0.45 * (-torch.expm1(-(r_c * r_c)))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0045 * (1.0 - 0.85 * inv_fac)
+    lam_liq_base = 0.0085 * (1.0 - 0.80 * inv_fac)
     if nz_tr > 0:
         lam_liq_base[0] = 0.0
     lam_base = om_cld * lam_liq_base + (1.0 - om_cld) * 0.055
@@ -962,26 +963,42 @@ def apply_exact_conservation_closure(
     f_fall = s_conv * (-torch.expm1(-(dt / 720.0) * lam_tot))
     q_out_strat = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
     q_cld = torch.clamp(q_cond_tot - q_out_strat, min=0.0)
-    qc_new = torch.where(in_conv, q_cld * (1.0 - f_ice), qc0)
-    qi_new = torch.where(in_conv, q_cld * f_ice, qi0)
-    qv_new = torch.where(in_conv, qv_conv, qv0)
-    qn_new = torch.where(in_conv, qv_new + qc_new + qi_new, qn0)
+
+    q_c0_tot = qc0 + qi0
+    qs_str = torch.clamp(qs0, min=1.0e-7)
+    subsat_str = torch.clamp(qs_str - qv0, min=0.0)
+    rh_str = torch.clamp(qv0 / qs_str, min=0.0, max=1.0)
+    f_sub_str = (-math.expm1(-float(dt) / 1800.0)) * (1.0 - rh_str)
+    dq_sub_str = torch.minimum(f_sub_str * q_c0_tot, 0.5 * subsat_str)
+    frac_rm_str = torch.where(
+        q_c0_tot > 1.0e-12,
+        dq_sub_str / torch.clamp(q_c0_tot, min=1.0e-12),
+        torch.zeros_like(q_c0_tot),
+    )
+    qc_str = qc0 * (1.0 - frac_rm_str)
+    qi_str = qi0 * (1.0 - frac_rm_str)
+    qv_str = qv0 + dq_sub_str
+
+    qc_new = torch.where(in_conv, q_cld * (1.0 - f_ice), qc_str)
+    qi_new = torch.where(in_conv, q_cld * f_ice, qi_str)
+    qv_new = torch.where(in_conv, qv_conv, qv_str)
+    qn_new = qv_new + qc_new + qi_new
 
     q_out_all = q_out_strat + q_out_plume
     qp_avail = q_out_all + qp0
     beta_sed = torch.exp(1.2 * torch.tanh(0.30 * raw_scal[:, 0])).unsqueeze(0)
-    rate_sed = om_eq * (1.0 / 1500.0) + (1.0 - om_eq) * (1.0 / 2400.0)
+    rate_sed = om_eq * (1.0 / 1100.0) + (1.0 - om_eq) * (1.0 / 1800.0)
     f_susp = torch.exp(-(beta_sed * dt) * rate_sed)
     qp_conv = s_conv * f_susp * qp_avail
     qp_new = torch.where(in_conv, qp_conv, qp0)
     p_fall = dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)
 
     f_cld_rad_raw = s_conv * torch.sigmoid(rp[7] - 1.5)
-    q_cld_half = 2.0e-6 * om_cld + 1.2e-5 * (1.0 - om_cld)
+    q_cld_half = 8.0e-6 * om_cld + 1.8e-5 * (1.0 - om_cld)
     f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + q_cld_half))
-    f_cld_scale = 9.0e2 * om_cld + 3.2e2 * (1.0 - om_cld)
-    f_cld_floor = torch.where(q_cld > 1.0e-6, torch.clamp(q_cld * f_cld_scale, min=0.0, max=1.0), torch.zeros_like(q_cld))
-    f_cld_inv = 0.88 * inv_fac * torch.clamp((qc_new - 5.0e-6) / 3.5e-5, min=0.0, max=1.0)
+    f_cld_scale = 5.0e2 * om_cld + 2.5e2 * (1.0 - om_cld)
+    f_cld_floor = torch.where(q_cld > 3.0e-6, torch.clamp(q_cld * f_cld_scale, min=0.0, max=1.0), torch.zeros_like(q_cld))
+    f_cld_inv = 0.82 * inv_fac * torch.clamp((qc_new - 8.0e-6) / 4.5e-5, min=0.0, max=1.0)
     f_cld_pred = torch.where(
         in_conv,
         torch.maximum(torch.maximum(f_cld_nn, f_cld_floor), f_cld_inv),
@@ -1025,10 +1042,15 @@ def apply_exact_conservation_closure(
     q_cond_net = (q_cond_tot + q_out_plume) - dq_evap
     dq_sub_ice = dq_evap * (1.0 - om_eq)
     q_ice_out = conv_f * (q_out_strat * f_ice + q_out_plume * (1.0 - om_eq)) - dq_sub_ice
-    d_temp_lat = conv_f * (
+    d_temp_lat_conv = (
         C.L_V0 * (q_cond_net - (qc0 + qi0))
         + C.L_F0 * ((qi_new - qi0) + q_ice_out)
     ) / C.CP_D
+    d_temp_lat_str = (
+        C.L_V0 * ((qc_new + qi_new) - (qc0 + qi0))
+        + C.L_F0 * (qi_new - qi0)
+    ) / C.CP_D
+    d_temp_lat = torch.where(in_conv, d_temp_lat_conv, d_temp_lat_str)
 
     p_ice_out_mass = (dm * q_ice_out).sum(dim=0)
     dh_net = C.L_F0 * (p_tot_mass * f_snow - p_ice_out_mass)

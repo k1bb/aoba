@@ -408,7 +408,7 @@ def sample_cmip7_fields(
     hfss = rc.get("shf", torch.zeros_like(tas))
     olr = rc.get("olr", torch.zeros_like(tas))
     asr = rc.get("asr", torch.zeros_like(tas))
-    rsdt = model.last_s_toa if model.last_s_toa is not None else torch.zeros_like(tas)
+    rsdt = rc["sw_toa"] if "sw_toa" in rc else (model.last_s_toa if model.last_s_toa is not None else torch.zeros_like(tas))
     rsut = torch.clamp(rsdt - asr, min=0.0)
 
     sw1_dir = rc.get("sw1_dir", torch.zeros_like(tas))

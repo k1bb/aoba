@@ -71,12 +71,24 @@ def test_exact_column_conservation_closure() -> None:
     rel_h_err = float(((dh_actual - dh_expected).abs() / torch.clamp(dh_expected.abs(), min=1.0e6)).max())
     assert rel_h_col < 1.0e-6 and rel_h_err < 2.0e-4, f"Enthalpy conservation error too large: rel_col={rel_h_col}, rel_dh={rel_h_err}"
 
-    # 2b. Exact stratosphere/mesosphere invariance (exner <= 0.50)
+    # 2b. Stratosphere/mesosphere (exner <= 0.50): sublimates unsaturated condensate while
+    # preserving total water & winds, and remains bit-exact invariant when condensate-free.
     strat = exner <= 0.50
     assert bool(strat.any())
-    assert float((out["theta_m"][strat] - thm_post_ls[strat]).abs().max()) == 0.0
-    assert float((out["q_n"][strat] - qn_post_ls[strat]).abs().max()) == 0.0
-    assert float((out["q_v"][strat] - qv_pre[strat]).abs().max()) == 0.0
+    assert float((out["q_n"][strat] - qn_post_ls[strat]).abs().max()) < 1.0e-7
+    assert float((out["u"][strat] - u_pre[strat]).abs().max()) == 0.0
+    assert float((out["v"][strat] - v_pre[strat]).abs().max()) == 0.0
+    assert bool(((out["q_c"][strat] + out["q_i"][strat]) < (qc_pre[strat] + qi_pre[strat])).any())
+    qc_dry = qc_pre.masked_fill(strat, 0.0)
+    qi_dry = qi_pre.masked_fill(strat, 0.0)
+    qv_dry_pre = torch.clamp(qn_post_ls - qc_dry - qi_dry, min=0.0)
+    out_dry = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls,
+        qp_pre, qc_dry, qi_dry, u_pre, v_pre, shf, evap, tau_x, tau_y, dt,
+    )
+    assert float((out_dry["theta_m"][strat] - thm_post_ls[strat]).abs().max()) == 0.0
+    assert float((out_dry["q_n"][strat] - qn_post_ls[strat]).abs().max()) == 0.0
+    assert float((out_dry["q_v"][strat] - qv_dry_pre[strat]).abs().max()) == 0.0
 
     # 3. Exact horizontal momentum impulse conservation
     du_imp = (dm * (out["u"] - u_pre)).sum(dim=0)
