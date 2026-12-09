@@ -729,7 +729,7 @@ def init_biosphere_state(
         r25_c4=_f(0.50) * veg,
         f_c4=_f(0.15) * veg,
         lai=_f(2.0) * veg,
-        h_canopy=_f(2.0) * veg,
+        h_canopy=_f(1.5) * veg,
         s_root_cap=_f(150.0) * veg + _f(20.0) * (1.0 - veg),
         ema_ann_precip=_f(900.0),
         ema_ann_pet=_f(1100.0),
@@ -1437,6 +1437,85 @@ def lambert_w0(x: torch.Tensor, n_iter: int = 5) -> torch.Tensor:
     return w
 
 
+def solve_darcy_pipe_canopy_height(
+    ann_precip_mm: torch.Tensor,
+    ann_pet_mm: torch.Tensor,
+    a0_fav_yr: torch.Tensor,
+    fapar_max: torch.Tensor,
+    lai_max: torch.Tensor,
+    d_s_ann_pa: torch.Tensor,
+    t_home_k: torch.Tensor,
+    f_c4: torch.Tensor,
+    f_gsl: torch.Tensor,
+    d_eff_days: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Solve limiter-free Darcy-gravity-pipe steady-state canopy height (h_c_tgt, h_woody) [m].
+
+    Balances asymmetric-light-competition woody carbon supply attenuated by hydrostatic gravity
+    (rho_w * g = 9.80665e-3 MPa m^-1; Koch et al., 2004) and Hagen-Poiseuille xylem path resistance
+    against Shinozaki (1964) pipe-model sapwood maintenance respiration and Niklas-Euler stand
+    stem turnover (a_w = 0.22 kgC m^-2 m^-1.30, tau_w = 40 yr), with zero artificial height clamps.
+    """
+    rho_g_mpa_m = 9.80665e-3
+    dpsi_0_mpa = 2.4
+    a_w = 0.22
+    theta_w = 1.30
+    tau_w = 40.0
+    a_sap = 0.045
+    r_sap = 0.022
+
+    p_pos = torch.clamp(ann_precip_mm, min=0.0)
+    pet_pos = torch.clamp(ann_pet_mm, min=10.0)
+    phi_seas = torch.rsqrt(1.0 + torch.square(torch.clamp(d_eff_days, min=0.0) / 70.0))
+    theta_hyd = torch.clamp((p_pos / (p_pos + pet_pos)) * phi_seas, min=1.0e-4)
+
+    eta_w = water_viscosity_rel(torch.clamp(t_home_k, 250.0, 320.0))
+    phi_xylog = (
+        torch.sigmoid((a0_fav_yr - 48.0) / 10.0)
+        * torch.sigmoid((f_gsl - 0.24) / 0.035)
+    )
+    f_woody = torch.clamp(1.0 - 0.88 * torch.clamp(f_c4, 0.0, 1.0), 0.0, 1.0) * phi_xylog
+
+    fapar_pos = torch.clamp(fapar_max, min=0.0)
+    lai_pos = torch.clamp(lai_max, min=0.0)
+    s_crown0 = 0.42 * f_woody * (0.012011 * torch.clamp(a0_fav_yr, min=0.0)) * torch.pow(fapar_pos, 1.25)
+
+    t_c = torch.clamp(t_home_k - C.T_FREEZE, -30.0, 45.0)
+    q10 = torch.pow(torch.full_like(t_c, 2.0), 0.1 * (t_c - 25.0))
+    lai_crown = lai_pos / torch.clamp(fapar_pos, min=0.10)
+    c_pipe = 0.55 * r_sap * q10 * a_sap * lai_crown
+    c_turn = a_w / tau_w
+    k_visc = (1.0 / 50.0) * eta_w * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
+    h_grav = torch.clamp((dpsi_0_mpa * theta_hyd) / rho_g_mpa_m, min=1.0e-3)
+    inv_h_grav = 1.0 / h_grav
+
+    h = torch.minimum(
+        0.5 * h_grav,
+        torch.pow(torch.clamp(s_crown0 / c_turn, min=0.0), 1.0 / theta_w),
+    )
+    for _ in range(6):
+        num = torch.clamp(1.0 - h * inv_h_grav, min=0.0)
+        den = 1.0 + k_visc * h
+        inv_den = 1.0 / den
+        s_val = s_crown0 * num * inv_den
+        ds_dh = s_crown0 * (-inv_h_grav * den - num * k_visc) * (inv_den * inv_den)
+        h_pos = torch.clamp(h, min=1.0e-4)
+        h_pow_m1 = torch.pow(h_pos, theta_w - 1.0)
+        l_val = c_pipe * h + c_turn * (h_pos * h_pow_m1)
+        dl_dh = c_pipe + (theta_w * c_turn) * h_pow_m1
+        step = (s_val - l_val) / torch.minimum(ds_dh - dl_dh, torch.full_like(dl_dh, -1.0e-8))
+        h = torch.minimum(torch.clamp(h - step, min=0.0), h_grav)
+
+    active_wood = (s_crown0 > 1.0e-7) & (fapar_pos > 1.0e-4) & (h_grav > 0.05)
+    h_woody = torch.where(active_wood, h, torch.zeros_like(h))
+    h_herb = torch.where(
+        lai_pos > 0.02,
+        0.05 + 0.35 * (lai_pos / (lai_pos + 1.5)),
+        torch.full_like(lai_pos, 0.05),
+    )
+    return torch.maximum(h_woody, h_herb), h_woody
+
+
 def update_daily_lai_root_height(
     bio: BiosphereState,
     daily_precip_mm: torch.Tensor,
@@ -1719,27 +1798,20 @@ def update_daily_lai_root_height(
         torch.full_like(sr_target, 20.0),
     )
 
-    # 5. Potential canopy height h_c [m] from vascular hydraulic balance (Kempes et al., 2011, Eqs. 2-5),
-    #    VPD & seasonal-drought xylem constraints, canopy closure fAPAR_max, woody-vs-C4 cover, and
-    #    favorable-season thermal & duration treeline (Körner, 2012, Ch. 3; Paulsen & Körner, 2014).
+    # 5. Potential canopy height h_c [m] from limiter-free Darcy-gravity-pipe steady-state balance
+    #    (Koch et al., 2004; Shinozaki et al., 1964; Kempes et al., 2011; Paulsen & Körner, 2014).
     #    AOBA Formulation Eq. (7.31).
-    moisture_idx = torch.clamp(bio.ema_ann_precip / torch.clamp(bio.ema_ann_pet, min=50.0), 0.0, 1.30)
-    prod_idx = torch.clamp(a0_fav_yr / 202.0, 0.0, 1.25)
-    woody_fac = torch.clamp(1.0 - 0.85 * bio.f_c4, 0.12, 1.0)
-    vpd_hyd = torch.sqrt(850.0 / torch.clamp(d_s_ann, min=550.0, max=3500.0))
-    drought_hyd = 1.0 - 0.45 * torch.sigmoid((d_eff_days - 60.0) / 18.0)
-    treeline_th = torch.sigmoid(0.12 * (a0_fav_yr - 115.0)) * torch.sigmoid(24.0 * (f_gsl - 0.28))
-    hc_target = torch.clamp(
-        30.5
-        * torch.pow(moisture_idx / 1.25, 0.75)
-        * torch.pow(torch.clamp(fapar_max, min=0.0), 0.90)
-        * torch.pow(prod_idx, 0.25)
-        * woody_fac
-        * vpd_hyd
-        * drought_hyd
-        * treeline_th,
-        0.05,
-        35.0,
+    hc_target, _ = solve_darcy_pipe_canopy_height(
+        ann_precip_mm=bio.ema_ann_precip,
+        ann_pet_mm=bio.ema_ann_pet,
+        a0_fav_yr=a0_fav_yr,
+        fapar_max=fapar_max,
+        lai_max=lai_max,
+        d_s_ann_pa=d_s_ann,
+        t_home_k=t_home_ann,
+        f_c4=bio.f_c4,
+        f_gsl=f_gsl,
+        d_eff_days=d_eff_days,
     )
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(hc_target)

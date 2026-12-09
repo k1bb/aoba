@@ -1285,13 +1285,14 @@ S_{R,\mathrm{tgt}} &= \operatorname{clamp}\!\big(50 + 1.35\,D_{\mathrm{cum}},\ 5
 \end{aligned} \tag{7.30}
 $$
 
-**5. 利用可能水収支指数・水理 VPD/乾燥制限・樹冠閉鎖度・木本割合および熱的森林限界による潜在樹高 $h_c$（Kempes et al., 2011; Körner, 2012; Paulsen & Körner, 2014）**：格子平均の潜在樹高は、維管束水輸送を支える水収支余裕度（湿潤指数 $\mathrm{MI}$：$1.30$ で飽和）、樹冠葉面積閉鎖度 $\mathrm{fAPAR}_{\max}$、好適季炭素供給指数 $\mathrm{PI} = \operatorname{clamp}(A_{0,\mathrm{fav,yr}}/202, 0, 1.25)$、$\mathrm{C}_4$ 草本を差し引いた木本被覆割合 $f_{\mathrm{wood}} = \operatorname{clamp}(1 - 0.85 f_{\mathrm{C4}}, 0.12, 1.0)$、飽差・乾季木部水理張力因子 $(f_{\mathrm{VPD}}, f_{\mathrm{dr}})$、および形成層木部細胞分裂の好適季積算生産量・期間森林限界ゲート（$\sigma(0.12(A_{0,\mathrm{fav,yr}} - 115.0))\,\sigma(24.0(f_{\mathrm{gsl}} - 0.28))$）の積で定まり、1 年時定数 EMA で更新する：
+**5. 上限リミッタを用いない Darcy–重力–パイプモデル定常収支による潜在樹高 $h_c$（Koch et al., 2004; Shinozaki et al., 1964; Kempes et al., 2011; Paulsen & Körner, 2014）**：林冠投影面積当たりの木本幹炭素供給 $S_{\mathrm{crown}}(h)$ と、維持呼吸・幹枯死回転損失 $L_{\mathrm{crown}}(h)$ の自己制限的平衡から潜在樹高 $h_w^*$ を上限リミッタなしで解く。水収支余裕度 $\Theta_{\mathrm{hyd}}$ が静水圧重力限界高度 $h_{\mathrm{grav}} = \Delta\Psi_0 \Theta_{\mathrm{hyd}} / (\rho_w g)$（$\rho_w g = 9.80665\times 10^{-3}\ \mathrm{MPa\ m^{-1}}$, $\Delta\Psi_0 = 2.4\ \mathrm{MPa}$）を定め、道管粘性・飽差抵抗（$k_v \propto \eta_w \sqrt{(D_{\mathrm{ann}}+150)/1000}$）および形成層木化限界ゲート $\phi_{\mathrm{xylog}}$ と、Shinozaki パイプモデル辺材呼吸・Niklas–Euler 幹回転（$a_w = 0.22\ \mathrm{kg\ C\ m^{-2}\ m^{-1.30}}$, $\tau_w = 40\ \mathrm{yr}$）の交点として実樹高が決まり、草本高 $h_{\mathrm{herb}}$ と結合して 1 年時定数 EMA で更新する：
 
 $$
 \begin{aligned}
-\mathrm{MI} &= \operatorname{clamp}\!\left(\frac{P_{\mathrm{yr}}}{\max(\mathrm{PET}_{\mathrm{yr}},\ 50.0)},\ 0,\ 1.30\right), \qquad \mathrm{PI} = \operatorname{clamp}\!\left(\frac{A_{0,\mathrm{fav,yr}}}{202.0},\ 0,\ 1.25\right), \\
-f_{\mathrm{wood}} &= \operatorname{clamp}\!\big(1 - 0.85\,f_{\mathrm{C4}},\ 0.12,\ 1.0\big), \qquad f_{\mathrm{VPD}} = \sqrt{\frac{850.0}{\operatorname{clamp}(D_{\mathrm{ann}}, 550.0, 3500.0)}}, \qquad f_{\mathrm{dr}} = 1 - 0.45\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 60.0}{18.0}\right), \\
-h_{c,\mathrm{tgt}} &= \operatorname{clamp}\!\Big(30.5\,\left(\frac{\mathrm{MI}}{1.25}\right)^{0.75}\,\mathrm{fAPAR}_{\max}^{0.90}\,\mathrm{PI}^{0.25}\,f_{\mathrm{wood}}\,f_{\mathrm{VPD}}\,f_{\mathrm{dr}}\,\sigma\big(0.12(A_{0,\mathrm{fav,yr}} - 115.0)\big)\,\sigma\big(24.0(f_{\mathrm{gsl}} - 0.28)\big),\ 0.05,\ 35.0\Big)\ [\mathrm{m}]
+\Theta_{\mathrm{hyd}} &= \max\!\left(\frac{P_{\mathrm{yr}}}{P_{\mathrm{yr}} + \max(\mathrm{PET}_{\mathrm{yr}}, 10)}\frac{1}{\sqrt{1 + (d_{\mathrm{eff}}/70)^2}},\ 10^{-4}\right), \qquad h_{\mathrm{grav}} = \frac{\Delta\Psi_0\,\Theta_{\mathrm{hyd}}}{\rho_w g}, \\
+\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 48}{10}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.24}{0.035}\right), \qquad S_{\mathrm{crown},0} = 0.42\,(1 - 0.88 f_{\mathrm{C4}})\,\phi_{\mathrm{xylog}}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{1.25}, \\
+k_v &= \frac{\eta_w(T_{\mathrm{home}})}{50}\sqrt{\frac{D_{\mathrm{ann}} + 150}{1000}}, \qquad c_{\mathrm{pipe}} = 0.55\,r_{\mathrm{sap}}\,Q_{10}\,(0.045)\,\frac{L_{\max}}{\max(\mathrm{fAPAR}_{\max}, 0.10)}, \\
+S_{\mathrm{crown},0}&\frac{\max(1 - h_w^* / h_{\mathrm{grav}}, 0)}{1 + k_v h_w^*} = c_{\mathrm{pipe}}\,h_w^* + \frac{a_w}{\tau_w}\,(h_w^*)^{1.30}, \qquad h_{\mathrm{herb}} = 0.05 + 0.35\,\frac{L_{\max}}{L_{\max} + 1.5}, \qquad h_{c,\mathrm{tgt}} = \max(h_w^*, h_{\mathrm{herb}})\ [\mathrm{m}]
 \end{aligned} \tag{7.31}
 $$
 
@@ -1434,7 +1435,7 @@ $$
 
 $$
 \begin{aligned}
-f_{w0} &= 0.05 + 0.42\,\frac{h_c}{h_c + 4.0}, \qquad C_{\mathrm{sap}} = \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \\
+f_{w0} &= 0.50\,\frac{h_c^2}{h_c^2 + 9.0}, \qquad C_{\mathrm{sap}} = \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \\
 f_{\mathrm{root}} &= \operatorname{clamp}\!\big(0.45(1 - f_{w0}) + 0.35(1 - \phi_N),\ 0.15,\ 0.72\big)
 \end{aligned} \tag{7.42}
 $$
@@ -1466,8 +1467,8 @@ $$
 \begin{aligned}
 \Delta C_{\mathrm{flush}} &= \min\!\Big[\big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(\mathrm{LMA}_{\mathrm{eff}}\,L - C_l,\ 0\big),\ 0.025\big(1 - e^{-\Delta t / 1\ \mathrm{d}}\big)C_r\Big], \\
 \Delta N_{\mathrm{flush}} &= \min\!\left(\frac{\Delta C_{\mathrm{flush}}}{30.0},\ 0.50\,N_r\right), \qquad C_l' = C_l + \Delta C_{\mathrm{flush}}, \\
-\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad C_{w,\mathrm{cap}} = 0.52\,h_c^{1.25}\operatorname{clamp}\!\left(0.08 + 0.92\frac{L}{1.5},\ 0.08,\ 1.0\right), \\
-\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 180\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ \operatorname{clamp}\!\left[\left(\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.18}\right)^{0.80},\ 0.50,\ 35.0\right]\right), \\
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad f_{\mathrm{crown},h} = \frac{h_c}{h_c + 1.5}, \qquad C_{w,\mathrm{cap}} = 1.35\times 0.22\,f_{\mathrm{crown},h}\,h_c^{1.30}, \\
+\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 180\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ h_{\mathrm{herb}}(L) + \left[\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.14\,f_{\mathrm{crown},h}}\right]^{1/1.30}\right), \\
 \Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l'}N_l', \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l' - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
 \end{aligned} \tag{7.44b}
 $$

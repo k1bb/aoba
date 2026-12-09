@@ -8836,7 +8836,8 @@ kernel void land_carbon_cn_fire_prep_tile(
     float ra = r_maint + 0.20f * surplus;
     float npp = gpp - ra;
 
-    float f_wood_base = 0.05f + 0.42f * (h_canopy / (h_canopy + 4.0f));
+    float hc_sq = h_canopy * h_canopy;
+    float f_wood_base = 0.50f * (hc_sq / (hc_sq + 9.0f));
     float f_root_base = 0.45f * (1.0f - f_wood_base);
     float phi_prev = enable_n ? clamp(aux_io[i], 0.15f, 1.0f) : 1.0f;
     float f_root, f_wood, f_leaf;

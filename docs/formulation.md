@@ -1285,13 +1285,14 @@ S_{R,\mathrm{tgt}} &= \operatorname{clamp}\!\big(50 + 1.35\,D_{\mathrm{cum}},\ 5
 \end{aligned} \tag{7.30}
 $$
 
-**5. Available Water-Balance Index, Hydraulic VPD/Drought Scaling, Canopy Closure, Woody Cover & Thermal Treeline Canopy Height $h_c$ (Kempes et al., 2011; Körner, 2012; Paulsen & Körner, 2014)**: Grid-mean potential canopy height combines hydraulic water supply (moisture index $\mathrm{MI}$ saturating at $1.30$), canopy leaf closure ($\mathrm{fAPAR}_{\max}$), favorable-season carbon supply ($\mathrm{PI} = \operatorname{clamp}(A_{0,\mathrm{fav,yr}}/202, 0, 1.25)$), woody-versus-$\mathrm{C}_4$ herbaceous cover ($f_{\mathrm{wood}} = \operatorname{clamp}(1 - 0.85 f_{\mathrm{C4}}, 0.12, 1.0)$), VPD and dry-season xylem hydraulic tension factors ($f_{\mathrm{VPD}}, f_{\mathrm{dr}}$), and the favorable-season xylogenesis treeline threshold ($\sigma(0.12(A_{0,\mathrm{fav,yr}} - 115.0))\,\sigma(24.0(f_{\mathrm{gsl}} - 0.28))$), updated via a 1-year EMA:
+**5. Limiter-Free Darcy–Gravity–Pipe-Model Steady-State Canopy Height $h_c$ (Koch et al., 2004; Shinozaki et al., 1964; Kempes et al., 2011; Paulsen & Körner, 2014)**: Stand potential woody height $h_w^*$ is determined without an upper ceiling limiter as the self-limiting equilibrium of per-crown stem carbon supply $S_{\mathrm{crown}}(h)$ and maintenance plus structural stem turnover loss $L_{\mathrm{crown}}(h)$. Hydroclimatic availability $\Theta_{\mathrm{hyd}}$ lowers the hydrostatic gravitational ceiling $h_{\mathrm{grav}} = \Delta\Psi_0 \Theta_{\mathrm{hyd}} / (\rho_w g)$ ($\rho_w g = 9.80665\times 10^{-3}\ \mathrm{MPa\ m^{-1}}$, $\Delta\Psi_0 = 2.4\ \mathrm{MPa}$), Hagen–Poiseuille xylem resistance ($k_v \propto \eta_w \sqrt{(D_{\mathrm{ann}}+150)/1000}$) attenuates height growth under elevated viscosity and vapor pressure deficit, favorable-season cambial xylogenesis ($\phi_{\mathrm{xylog}}$) suppresses trees below the polar/alpine treeline, and Shinozaki pipe-model sapwood maintenance plus Niklas–Euler allometric turnover ($a_w = 0.22\ \mathrm{kg\ C\ m^{-2}\ m^{-1.30}}$, $\tau_w = 40\ \mathrm{yr}$) impose an endogenous structural sink, blended smoothly toward herbaceous stature $h_{\mathrm{herb}}$ and updated via a 1-year EMA:
 
 $$
 \begin{aligned}
-\mathrm{MI} &= \operatorname{clamp}\!\left(\frac{P_{\mathrm{yr}}}{\max(\mathrm{PET}_{\mathrm{yr}},\ 50.0)},\ 0,\ 1.30\right), \qquad \mathrm{PI} = \operatorname{clamp}\!\left(\frac{A_{0,\mathrm{fav,yr}}}{202.0},\ 0,\ 1.25\right), \\
-f_{\mathrm{wood}} &= \operatorname{clamp}\!\big(1 - 0.85\,f_{\mathrm{C4}},\ 0.12,\ 1.0\big), \qquad f_{\mathrm{VPD}} = \sqrt{\frac{850.0}{\operatorname{clamp}(D_{\mathrm{ann}}, 550.0, 3500.0)}}, \qquad f_{\mathrm{dr}} = 1 - 0.45\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 60.0}{18.0}\right), \\
-h_{c,\mathrm{tgt}} &= \operatorname{clamp}\!\Big(30.5\,\left(\frac{\mathrm{MI}}{1.25}\right)^{0.75}\,\mathrm{fAPAR}_{\max}^{0.90}\,\mathrm{PI}^{0.25}\,f_{\mathrm{wood}}\,f_{\mathrm{VPD}}\,f_{\mathrm{dr}}\,\sigma\big(0.12(A_{0,\mathrm{fav,yr}} - 115.0)\big)\,\sigma\big(24.0(f_{\mathrm{gsl}} - 0.28)\big),\ 0.05,\ 35.0\Big)\ [\mathrm{m}]
+\Theta_{\mathrm{hyd}} &= \max\!\left(\frac{P_{\mathrm{yr}}}{P_{\mathrm{yr}} + \max(\mathrm{PET}_{\mathrm{yr}}, 10)}\frac{1}{\sqrt{1 + (d_{\mathrm{eff}}/70)^2}},\ 10^{-4}\right), \qquad h_{\mathrm{grav}} = \frac{\Delta\Psi_0\,\Theta_{\mathrm{hyd}}}{\rho_w g}, \\
+\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 48}{10}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.24}{0.035}\right), \qquad S_{\mathrm{crown},0} = 0.42\,(1 - 0.88 f_{\mathrm{C4}})\,\phi_{\mathrm{xylog}}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{1.25}, \\
+k_v &= \frac{\eta_w(T_{\mathrm{home}})}{50}\sqrt{\frac{D_{\mathrm{ann}} + 150}{1000}}, \qquad c_{\mathrm{pipe}} = 0.55\,r_{\mathrm{sap}}\,Q_{10}\,(0.045)\,\frac{L_{\max}}{\max(\mathrm{fAPAR}_{\max}, 0.10)}, \\
+S_{\mathrm{crown},0}&\frac{\max(1 - h_w^* / h_{\mathrm{grav}}, 0)}{1 + k_v h_w^*} = c_{\mathrm{pipe}}\,h_w^* + \frac{a_w}{\tau_w}\,(h_w^*)^{1.30}, \qquad h_{\mathrm{herb}} = 0.05 + 0.35\,\frac{L_{\max}}{L_{\max} + 1.5}, \qquad h_{c,\mathrm{tgt}} = \max(h_w^*, h_{\mathrm{herb}})\ [\mathrm{m}]
 \end{aligned} \tag{7.31}
 $$
 
@@ -1434,7 +1435,7 @@ $$
 
 $$
 \begin{aligned}
-f_{w0} &= 0.05 + 0.42\,\frac{h_c}{h_c + 4.0}, \qquad C_{\mathrm{sap}} = \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \\
+f_{w0} &= 0.50\,\frac{h_c^2}{h_c^2 + 9.0}, \qquad C_{\mathrm{sap}} = \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \\
 f_{\mathrm{root}} &= \operatorname{clamp}\!\big(0.45(1 - f_{w0}) + 0.35(1 - \phi_N),\ 0.15,\ 0.72\big)
 \end{aligned} \tag{7.42}
 $$
@@ -1466,8 +1467,8 @@ $$
 \begin{aligned}
 \Delta C_{\mathrm{flush}} &= \min\!\Big[\big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(\mathrm{LMA}_{\mathrm{eff}}\,L - C_l,\ 0\big),\ 0.025\big(1 - e^{-\Delta t / 1\ \mathrm{d}}\big)C_r\Big], \\
 \Delta N_{\mathrm{flush}} &= \min\!\left(\frac{\Delta C_{\mathrm{flush}}}{30.0},\ 0.50\,N_r\right), \qquad C_l' = C_l + \Delta C_{\mathrm{flush}}, \\
-\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad C_{w,\mathrm{cap}} = 0.52\,h_c^{1.25}\operatorname{clamp}\!\left(0.08 + 0.92\frac{L}{1.5},\ 0.08,\ 1.0\right), \\
-\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 180\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ \operatorname{clamp}\!\left[\left(\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.18}\right)^{0.80},\ 0.50,\ 35.0\right]\right), \\
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad f_{\mathrm{crown},h} = \frac{h_c}{h_c + 1.5}, \qquad C_{w,\mathrm{cap}} = 1.35\times 0.22\,f_{\mathrm{crown},h}\,h_c^{1.30}, \\
+\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 180\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ h_{\mathrm{herb}}(L) + \left[\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.14\,f_{\mathrm{crown},h}}\right]^{1/1.30}\right), \\
 \Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l'}N_l', \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l' - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
 \end{aligned} \tag{7.44b}
 $$

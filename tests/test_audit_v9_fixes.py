@@ -125,8 +125,8 @@ def test_b01_no_hotpath_sync_in_bgc_and_co2() -> None:
     )
     assert torch.isfinite(bgc.alk).all()
     a64 = mesh.area_cell.to(torch.float64)
-    h64 = ogcm.h_c[0].to(torch.float64)
-    net_alk_mol = float(((bgc.alk[0] - alk0[0]).to(torch.float64) * h64 * a64).sum())
+    h3d = ogcm.h_c.to(torch.float64)
+    net_alk_mol = float((((bgc.alk - alk0).to(torch.float64) * h3d).sum(dim=0) * a64).sum())
     gross_alk_mol = float((alk_in.to(torch.float64) * 1800.0 * 1.0e3 * a64).sum())
     assert abs(net_alk_mol) < 1.0e-3 * gross_alk_mol
 
@@ -256,10 +256,10 @@ def test_b15_p4_fluvial_c_split_and_caco3_burial_conservation() -> None:
         river_c_kgc_m2s=riv_c, balance_caco3_burial=True, area_cell=mesh.area_cell,
     )
     a64 = mesh.area_cell.to(torch.float64)
-    h64 = ogcm.h_c[0].to(torch.float64)
-    tot_dalk = float(((bgc.alk[0] - alk0[0]).to(torch.float64) * h64 * a64).sum())
+    h3d = ogcm.h_c.to(torch.float64)
+    tot_dalk = float((((bgc.alk - alk0).to(torch.float64) * h3d).sum(dim=0) * a64).sum())
     gross_alk = float((alk_w.to(torch.float64) * 1800.0 * 1.0e3 * a64).sum())
-    tot_ddic = float(((bgc.dic[0] - dic0[0]).to(torch.float64) * h64 * a64).sum())
+    tot_ddic = float((((bgc.dic - dic0).to(torch.float64) * h3d).sum(dim=0) * a64).sum())
     expected_ddic = float(((riv_c.to(torch.float64) * 1800.0 / 0.012011) * 1.0e3 * a64).sum())
     assert abs(tot_dalk) < 1.0e-3 * gross_alk
     assert abs(tot_ddic - expected_ddic) / expected_ddic < 1.0e-3
