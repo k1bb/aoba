@@ -465,6 +465,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
+                "lgt_version": 2,
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -734,6 +735,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
+                "lgt_version": 2,
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -1664,7 +1666,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        ck_net = ck_ld.get("net_state")
+        if int(ck_ld.get("lgt_version", 1)) != 2:
+            print("  [RESTART] Resetting lightning_distill student weights for lgt_version=2 calibration.")
+            ck_net = None
+        else:
+            ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
         ld_dim_match = isinstance(ck_w, torch.Tensor) and tuple(ck_w.shape) == tuple(cur_w.shape)

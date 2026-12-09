@@ -2990,7 +2990,7 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
     float c_clump = dx_eff / DX_CORE_REF;
-    float w_half = clamp(1.8f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 3.4f);
+    float w_half = clamp(3.6f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 6.0f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
@@ -3067,15 +3067,15 @@ kernel void explicit_lightning_charge_col(
             float lwc_f = lwc / (lwc + 0.15f);
             float t_gate = esm_sigmoid((t_c + 40.0f) / 3.0f) * esm_sigmoid(-t_c / 1.5f);
             float rar = lwc * vtg;
-            float rar_g = (rar * rar) / (rar * rar + 1.0f);
+            float rar_g = (rar * rar) / (rar * rar + 2.56f);
             float w_up = max(0.5f * (w_stag[idx] + w_stag[idx + M_u]), 0.0f);
             float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 1.3e8f;
-                float x_nc2 = x_nc * x_nc;
-                f_drop = clamp(1.5f + (22.5f * x_nc2) / (1.0f + x_nc2), 0.0f, 24.0f);
+                float x_nc = nc_stp / 2.2e8f;
+                float x_nc3 = x_nc * x_nc * x_nc;
+                f_drop = clamp(0.08f + (2.42f * x_nc3) / (1.0f + x_nc3), 0.0f, 2.50f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;

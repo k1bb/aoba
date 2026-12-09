@@ -213,7 +213,7 @@ def _step_ocean_o2_omz_column(
     o2_sat = compute_o2_saturation_mmol_m3(ogcm.temp[0], ogcm.sal[0])
     sc_o2 = torch.clamp(1920.4 - 135.6 * t_c[0] + 5.2122 * (t_c[0] ** 2) - 0.10939 * (t_c[0] ** 3) + 0.00093777 * (t_c[0] ** 4), min=150.0, max=2500.0)
     # k_w [m s^-1] = 0.251 [cm/h / (m/s)^2] * (0.01/3600) * u10^2 * sqrt(660/Sc)
-    kw_o2 = (0.251 * (0.01 / 3600.0)) * (torch.clamp(u10_ocn, min=0.0, max=40.0) ** 2) * torch.sqrt(660.0 / sc_o2) * (1.0 - torch.clamp(f_seaice, 0.0, 1.0)) * wet0
+    kw_o2 = (0.251 * (0.01 / 3600.0)) * (torch.clamp(u10_ocn, min=0.0, max=40.0) ** 2) * torch.sqrt(660.0 / sc_o2) * torch.clamp(1.0 - 0.97 * torch.clamp(f_seaice, 0.0, 1.0), 0.03, 1.0) * wet0
     h0_safe = torch.clamp(h0_new, min=10.0)
     k_ex = kw_o2 / h0_safe
     f_ex = -torch.expm1(-torch.clamp(k_ex * float(dt), min=0.0, max=20.0))
@@ -992,7 +992,7 @@ def _bgc_ecosystem_core(
     # Wanninkhof (2014) CO2 Schmidt number & gas-transfer velocity k_w [m s^-1] (Orr et al., 2017, Eq. 11)
     tc_c = torch.clamp(t0_c, min=-2.0, max=40.0)
     sc_co2 = SC_CO2_A + tc_c * (SC_CO2_B + tc_c * (SC_CO2_C + tc_c * (SC_CO2_D + tc_c * SC_CO2_E)))
-    open_ocn = 1.0 - torch.clamp(f_seaice, 0.0, 1.0)
+    open_ocn = torch.clamp(1.0 - 0.97 * torch.clamp(f_seaice, 0.0, 1.0), 0.03, 1.0)
     kw_ms = open_ocn * WANNINKHOF_A_MS * (u10_ocn * u10_ocn) * torch.sqrt(660.0 / torch.clamp(sc_co2, min=50.0))
 
     # Air-sea CO2 flux [mol C m^-2 s^-1], positive INTO ocean (CMIP7 `fgco2` sign convention)
