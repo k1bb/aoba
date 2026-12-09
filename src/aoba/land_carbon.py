@@ -385,27 +385,52 @@ def _sync_lai_and_shed_excess_leaf(
 
     # NSC root-reserve remobilization during spring/wet-season leaf flush (strict C & N conservation)
     # Pioneer seedling germination unlock (eliminates c_root == 0 -> LAI == 0 absorbing desert deadlock;
-    # transfers <= 1e-3 kgC m^-2 conservatively from c_lit_fast into pioneer leaves & fine roots)
+    # transfers <= 1e-3 kgC m^-2 conservatively from c_lit_fast or surface c_soil into pioneer leaves & fine roots)
     c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
     c_lit_pos = torch.clamp(lc.c_lit_fast, min=0.0)
-    pioneer_need = is_land_b & (torch.clamp(lc.c_root, min=0.0) < 5.0e-3) & (c_lit_pos > 2.0e-3) & (bio.lai > 1.0e-3)
-    d_c_germ = torch.where(
-        pioneer_need,
+    c_soil0_pos = torch.clamp(lc.c_soil[0], min=0.0)
+    pioneer_need = is_land_b & (torch.clamp(lc.c_root, min=0.0) < 8.0e-3) & (bio.lai > 1.0e-3)
+    from_lit = pioneer_need & (c_lit_pos > 2.0e-3)
+    from_soil = pioneer_need & (~from_lit) & (c_soil0_pos > 2.0e-3)
+    d_c_lit = torch.where(
+        from_lit,
         torch.minimum(torch.full_like(c_leaf_cur, 1.0e-3), 0.25 * c_lit_pos),
         torch.zeros_like(c_leaf_cur),
     ) * is_land_f
-    lc.c_lit_fast, lc.c_lit_fast_comp = _kahan_add(lc.c_lit_fast, -d_c_germ, lc.c_lit_fast_comp)
+    d_c_soil = torch.where(
+        from_soil,
+        torch.minimum(torch.full_like(c_leaf_cur, 1.0e-3), 0.25 * c_soil0_pos),
+        torch.zeros_like(c_leaf_cur),
+    ) * is_land_f
+    d_c_germ = d_c_lit + d_c_soil
+    lc.c_lit_fast, lc.c_lit_fast_comp = _kahan_add(lc.c_lit_fast, -d_c_lit, lc.c_lit_fast_comp)
+    c_s0_new, c_s0_comp_new = _kahan_add(lc.c_soil[0], -d_c_soil, lc.c_soil_comp[0])
+    lc.c_soil = torch.cat([c_s0_new.unsqueeze(0), lc.c_soil[1:]], dim=0)
+    lc.c_soil_comp = torch.cat([c_s0_comp_new.unsqueeze(0), lc.c_soil_comp[1:]], dim=0)
     lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, 0.5 * d_c_germ, lc.c_leaf_comp)
     lc.c_root, lc.c_root_comp = _kahan_add(lc.c_root, 0.5 * d_c_germ, lc.c_root_comp)
     if enable_nitrogen and lc.n_leaf is not None and lc.n_root is not None and lc.n_lit_fast is not None:
         assert lc.n_leaf_comp is not None and lc.n_root_comp is not None and lc.n_lit_fast_comp is not None
         n_lit_pos = torch.clamp(lc.n_lit_fast, min=0.0)
-        d_n_germ = torch.where(
-            pioneer_need & (c_lit_pos > 1.0e-8),
-            (d_c_germ / torch.clamp(c_lit_pos, min=1.0e-8)) * n_lit_pos,
-            torch.zeros_like(d_c_germ),
+        d_n_lit = torch.where(
+            from_lit & (c_lit_pos > 1.0e-8),
+            (d_c_lit / torch.clamp(c_lit_pos, min=1.0e-8)) * n_lit_pos,
+            torch.zeros_like(d_c_lit),
         ) * is_land_f
-        lc.n_lit_fast, lc.n_lit_fast_comp = _kahan_add(lc.n_lit_fast, -d_n_germ, lc.n_lit_fast_comp)
+        lc.n_lit_fast, lc.n_lit_fast_comp = _kahan_add(lc.n_lit_fast, -d_n_lit, lc.n_lit_fast_comp)
+        if lc.n_soil is not None and lc.n_soil_comp is not None:
+            n_s0_pos = torch.clamp(lc.n_soil[0], min=0.0)
+            d_n_soil = torch.where(
+                from_soil & (c_soil0_pos > 1.0e-8),
+                (d_c_soil / torch.clamp(c_soil0_pos, min=1.0e-8)) * n_s0_pos,
+                torch.zeros_like(d_c_soil),
+            ) * is_land_f
+            n_s0_new, n_s0_comp_new = _kahan_add(lc.n_soil[0], -d_n_soil, lc.n_soil_comp[0])
+            lc.n_soil = torch.cat([n_s0_new.unsqueeze(0), lc.n_soil[1:]], dim=0)
+            lc.n_soil_comp = torch.cat([n_s0_comp_new.unsqueeze(0), lc.n_soil_comp[1:]], dim=0)
+        else:
+            d_n_soil = torch.zeros_like(d_n_lit)
+        d_n_germ = d_n_lit + d_n_soil
         lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, 0.5 * d_n_germ, lc.n_leaf_comp)
         lc.n_root, lc.n_root_comp = _kahan_add(lc.n_root, 0.5 * d_n_germ, lc.n_root_comp)
 
@@ -414,7 +439,7 @@ def _sync_lai_and_shed_excess_leaf(
     relax_day = -math.expm1(-float(dt) / 86400.0)
     d_c_flush = torch.minimum(
         relax_lc * torch.clamp(c_target_bio - c_leaf_cur, min=0.0),
-        0.025 * relax_day * torch.clamp(lc.c_root, min=0.0),
+        0.045 * relax_day * torch.clamp(lc.c_root, min=0.0),
     ) * is_land_f
     lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, d_c_flush, lc.c_leaf_comp)
     lc.c_root, lc.c_root_comp = _kahan_add(lc.c_root, -d_c_flush, lc.c_root_comp)
@@ -475,7 +500,7 @@ def _sync_lai_and_shed_excess_leaf(
     bio.h_canopy = torch.where(is_land_b, bio.h_canopy + relax_lc * (h_tgt - bio.h_canopy), bio.h_canopy)
 
     lai_from_c = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / lma_eff, 0.0, 8.0)
-    lai_eff_cap = torch.maximum(lai_from_c, torch.minimum(bio.lai, torch.full_like(lai_from_c, 0.08)))
+    lai_eff_cap = torch.maximum(lai_from_c, torch.minimum(bio.lai, torch.full_like(lai_from_c, 0.22)))
     lai_tgt = torch.minimum(bio.lai, lai_eff_cap)
     lai_blend = bio.lai + relax_lc * (lai_tgt - bio.lai)
     lai_scale = lai_blend / torch.clamp(bio.lai, min=1.0e-4)

@@ -170,7 +170,7 @@ def compute_mesospheric_nlte_radiation(
     # Smooth log-pressure blend centered at 0.35 hPa (~57 km): strictly < 1e-4 below 40 km (> 3 hPa),
     # > 0.97 above 67 km (< 0.08 hPa), keeping troposphere & stratosphere LTE radiation untouched.
     log10_p = torch.log10(torch.clamp(p_hpa, min=1.0e-4))
-    w_nlte = torch.sigmoid((-0.45593 - log10_p) / 0.18) * torch.sigmoid((2.5 - p_hpa) / 0.35)
+    w_nlte = torch.sigmoid((-0.32 - log10_p) / 0.20) * torch.sigmoid((2.5 - p_hpa) / 0.35)
 
     t_k = torch.clamp(temp_s, min=110.0, max=330.0)
     m_cm3 = (p_pa / (K_BOLTZMANN * t_k)) * 1.0e-6  # [molec cm^-3]
@@ -194,7 +194,7 @@ def compute_mesospheric_nlte_radiation(
     boltz_loc = torch.exp(-T_VIB_CO2_15UM_K / t_k)
     # Effective exchange radiative equilibrium near ~185 K in optically thin upper mesosphere
     # so mid-latitudes remain >160 K while GWD-driven summer polar upwelling cools to 130-145 K (NLC)
-    boltz_exch = 0.42 * torch.exp(torch.full_like(t_k, -T_VIB_CO2_15UM_K / 215.0)) * torch.sigmoid((-1.30 - log10_p) / 0.45)
+    boltz_exch = 0.50 * torch.exp(torch.full_like(t_k, -T_VIB_CO2_15UM_K / 220.0)) * torch.sigmoid((-1.05 - log10_p) / 0.45)
     q_co2_cool = -Q_CO2_NLTE_SCALE_KS * co2_fac * phi_esc * lambda_nlte * (boltz_loc - boltz_exch)
 
     # 2. Strobel (1978) & Mlynczak-Solomon (1993) Mesospheric UV Heating (O3 Hartley + O2 Schumann-Runge)
@@ -227,7 +227,7 @@ def compute_mesospheric_nlte_radiation(
     # O2 Schumann-Runge continuum & bands heating (dominates above ~78 km)
     tau_o2_sr = torch.clamp(2.0e-21 * s_o2, max=50.0)
     q_uv_o2 = is_day * float(uv_solar_scale) * 0.65 * Q_UV_O2_SR_KS * torch.exp(-tau_o2_sr) * torch.sigmoid(
-        (-1.50 - log10_p) / 0.45
+        (-1.15 - log10_p) / 0.45
     )
 
     q_rad_meso = torch.clamp(q_co2_cool + q_uv_o3 + q_uv_o2, min=-6.0e-4, max=6.0e-4)  # +-52 K/day physical ceiling

@@ -214,7 +214,7 @@ def _propagate_spectral_batched(
     sat_prefac = 0.5 * k_h * inv_nb
     sat_base_all = sat_prefac * (rho_w_all / n_w_all).view(1, nz, 1, n_cells)  # [1, Nz, 1, N_cells]
     eff_view = effgw_b.view(n_axes, 1, 1)
-    inv_cds = 1.0 / 14.0
+    inv_cds = 1.0 / 26.0
 
     c_min_crit = 2.0
     inv_2dt = 0.5 / max(dt, 1.0)
@@ -551,7 +551,7 @@ def _compute_nonorographic_gwd_impl(
         # with zero latitude/geographic tables, closing the winter mesospheric polar-night jet.
         for axis_bg, u_bg_src in ((u_cell, u_fr), (v_cell, v_fr)):
             c_rel_bg = c_bins.unsqueeze(1) - u_bg_src.unsqueeze(0)
-            g_bg = torch.exp(-((c_rel_bg / cw) ** 2))
+            g_bg = torch.exp(-((c_bins.unsqueeze(1) / cw) ** 2)).expand_as(c_rel_bg)
             g_bg = torch.where(torch.abs(c_rel_bg) > 2.0, g_bg, torch.zeros_like(g_bg))
             norm_bg = torch.clamp(g_bg.sum(dim=0, keepdim=True), min=1.0e-6)
             tau_bg_m = front_tau0_eff * (g_bg / norm_bg)

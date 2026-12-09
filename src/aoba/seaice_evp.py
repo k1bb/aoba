@@ -50,7 +50,7 @@ EVP_DELTA_MIN: float = 2.0e-9    # Strain-rate regularization floor Delta_min [s
 EVP_C_WATER: float = 5.5e-3      # Quadratic ice-ocean drag coefficient C_w [-]
 EVP_N_SUBCYCLES: int = 24        # Fast elastic EVP subcycles per host ocean step
 EVP_U_MAX_MS: float = 0.60       # Physical sea-ice speed safety cap [m s^-1]
-EVP_DIFF_H: float = 250.0        # Mild lateral diffusion [m^2 s^-1]
+EVP_DIFF_H: float = 40.0         # Weak lateral diffusion [m^2 s^-1] (preserves MIZ sharpness)
 
 
 @dataclass

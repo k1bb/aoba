@@ -342,6 +342,8 @@ def export_aoba_snapshot_xarray(
                 data_vars["wave_hs_m"] = (("time", ocn_dim), _c1(model.ocean_waves.hs_m), {"units": "m"})
             if og.h_bl is not None:
                 data_vars["ocn_h_bl"] = (("time", ocn_dim), _c1(og.h_bl), {"units": "m"})
+            from aoba.ocean_ogcm import diagnose_ocean_mld_003
+            data_vars["ocn_mld"] = (("time", ocn_dim), _c1(diagnose_ocean_mld_003(og)), {"units": "m"})
     if include_3d:
         from aoba.scvt_ac_grid import get_atmos_cell_winds
 

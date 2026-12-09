@@ -151,7 +151,7 @@ def _get_tau_w_over_h_e(cache: dict, h_e_safe: torch.Tensor, wet_ef: torch.Tenso
     if tau_w_over_h_e is None:
         z_bot_e = torch.cumsum(h_e_safe, dim=0)
         z_top_e = z_bot_e - h_e_safe
-        ov_tau = torch.clamp(torch.clamp(z_bot_e, max=20.0) - z_top_e, min=0.0) * wet_ef
+        ov_tau = torch.clamp(torch.clamp(z_bot_e, max=12.0) - z_top_e, min=0.0) * wet_ef
         ov_sum = ov_tau.sum(dim=0, keepdim=True)
         tau_w_e = torch.where(ov_sum > 1.0e-6, ov_tau / torch.clamp(ov_sum, min=1.0e-6), torch.zeros_like(ov_tau))
         tau_w_e[0] = torch.where(ov_sum[0] <= 1.0e-6, wet_ef[0], tau_w_e[0])
@@ -207,7 +207,7 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 800.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_GM: float = 500.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
 KAPPA_REDI_HORIZ: float = 500.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
@@ -823,14 +823,19 @@ def _ogcm_kpp_mixing_core(
     # KPP bulk buoyancy difference uses surface-referenced potential density at z_c[0] (Large et al., 1994, Eq. 21)
     rho_sfc_ref = compute_seawater_density_anomaly(T, S, z_c_2d[0:1])
     db_k = (C.GRAVITY / C.RHO_SEAWATER) * (rho_sfc_ref - rho_sfc_ref[0:1])
-    dv2_k = (u_cell - u_cell[0:1]) ** 2 + (v_cell - v_cell[0:1]) ** 2
+    dv_edge_step = torch.sqrt(torch.clamp(s2_int, min=0.0)) * dz_c_int
+    dv_edge_acc = torch.cat([torch.zeros_like(u_cell[0:1]), torch.cumsum(dv_edge_step, dim=0)], dim=0)
+    dv2_k = torch.maximum(
+        (u_cell - u_cell[0:1]) ** 2 + (v_cell - v_cell[0:1]) ** 2,
+        0.5 * dv_edge_acc * dv_edge_acc,
+    )
     n2_cell = torch.cat([n2_int[0:1], 0.5 * (n2_int[:-1] + n2_int[1:]), n2_int[-1:]], dim=0)
     w_star_est = torch.pow(torch.clamp(-b0_sfc, min=0.0) * h_col_kpp, 1.0 / 3.0)
     w_s0 = C.VON_KARMAN * torch.pow(u_star_o ** 3 + 2.0 * (w_star_est ** 3) + 1.0e-12, 1.0 / 3.0)
-    # Large et al. (1994, Eq. 23) unresolved turbulent shear + surface-wave/Langmuir TKE shear
+    # Large et al. (1994, Eq. 23) unresolved turbulent shear + McWilliams-Sullivan (2000) Langmuir TKE shear
     vt2_k = (
-        5.0 * torch.sqrt(torch.clamp(n2_cell, min=0.0)) * z_c_2d * w_s0.unsqueeze(0)
-        + 40.0 * (u_star_o * u_star_o).unsqueeze(0)
+        5.0 * torch.sqrt(torch.clamp(n2_cell, min=0.0)) * z_c_2d * (1.45 * w_s0).unsqueeze(0)
+        + 85.0 * (u_star_o * u_star_o).unsqueeze(0)
     )
     ri_b = (db_k * z_c_2d) / (dv2_k + vt2_k + 1.0e-6)
 
@@ -3650,9 +3655,16 @@ def diagnose_ocean_mld_003(ogcm: OceanOGCMState) -> torch.Tensor:
     if nzo < 2:
         return torch.where(wet0, ogcm.h_c[0], torch.zeros(nc, device=ogcm.temp.device, dtype=ogcm.temp.dtype))
     z_2d = ogcm.z_c.to(device=ogcm.temp.device, dtype=ogcm.temp.dtype).unsqueeze(1)
-    # Surface-referenced potential density anomaly sigma_0 [kg m^-3] relative to Layer 0 (5 m)
-    rho_0 = compute_seawater_density_anomaly(ogcm.temp, ogcm.sal, z_2d[0:1])
-    drho = (rho_0 - rho_0[0:1])
+    # Surface-referenced potential density anomaly sigma_0 [kg m^-3] relative to z_ref = 10 m (de Boyer Montegut et al., 2004)
+    dz01 = torch.clamp(z_2d[1:2] - z_2d[0:1], min=1.0)
+    w_10 = torch.clamp((10.0 - z_2d[0:1]) / dz01, min=0.0, max=1.0)
+    w_10_eff = torch.where((z_2d[0:1] < 10.0) & wet[1:2], w_10, torch.zeros_like(w_10))
+    t_ref10 = (1.0 - w_10_eff) * ogcm.temp[0:1] + w_10_eff * ogcm.temp[1:2]
+    s_ref10 = (1.0 - w_10_eff) * ogcm.sal[0:1] + w_10_eff * ogcm.sal[1:2]
+    z_ref10 = (1.0 - w_10_eff) * z_2d[0:1] + w_10_eff * z_2d[1:2]
+    rho_ref = compute_seawater_density_anomaly(t_ref10, s_ref10, z_ref10)
+    rho_0 = compute_seawater_density_anomaly(ogcm.temp, ogcm.sal, z_ref10)
+    drho = rho_0 - rho_ref
     thresh = 0.03
     in_mld = wet & (drho < thresh)
     in_contig = torch.cumprod(in_mld.to(torch.int32), dim=0)

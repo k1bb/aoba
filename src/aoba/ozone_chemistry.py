@@ -61,7 +61,7 @@ DU_MOLEC_CM2: float = 2.6867e16          # 1 Dobson Unit [molecules cm^-2]
 SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 
 # Photolysis parameters (Brasseur & Solomon, 2005, Ch. 4-5)
-J_O2_HZ_0: float = 1.55e-9               # Herzberg continuum (200-242 nm) unattenuated rate [s^-1]
+J_O2_HZ_0: float = 8.2e-10               # Herzberg continuum (200-242 nm) unattenuated rate [s^-1]
 SIGMA_O2_HZ: float = 6.2e-24             # O2 Herzberg absorption cross-section [cm^2]
 SIGMA_O3_HZ: float = 9.0e-19             # O3 shielding cross-section in Herzberg window [cm^2]
 J_O2_SR_0: float = 4.2e-10               # Schumann-Runge (175-205 nm) effective rate [s^-1]
@@ -86,7 +86,7 @@ PSC_TEMP_K: float = 195.0                # NAT/ice polar stratospheric cloud thr
 PSC_LOSS_RATE_S: float = 1.0 / (12.0 * C.SECONDS_PER_DAY)  # Sunlit PSC catalytic loss at eCl = 3.5 ppbv [s^-1]
 
 TROP_BG_PROD_S: float = 1.8e-14          # Clean pre-industrial background tropospheric P_O3 at mu0=1 (~20-35 ppbv) [mol/mol s^-1]
-TROP_HO2_SINK_S: float = 3.5e-7          # Background tropospheric HO2 + O3 loss (~33-day ceiling lifetime) [s^-1]
+TROP_HO2_SINK_S: float = 1.9e-7          # Background tropospheric HO2 + O3 loss (~61-day ceiling lifetime) [s^-1]
 LNOX_O3_PROD_EFF: float = 10.0           # Net O3 molecules produced per LNOx N molecule in free troposphere [-]
 FIRE_O3_PROD_EFF: float = 0.04           # Net O3 mol per mol wildfire C (via CO/NOx/VOC precursors) [-]
 
@@ -279,8 +279,9 @@ def step_prognostic_ozone(
     h2o_vmr = torch.clamp(q_v * (28.9647 / 18.015), min=1.0e-6)
     h2o_strat = torch.clamp(h2o_vmr, min=4.5e-6)
     k_ho2_o = 3.0e-11 * torch.exp(200.0 / t_k)
+    k_ho2_o3 = 1.1e-14 * torch.exp(-490.0 / t_k)
     ho2_vmr = 2.5e-10 * torch.sqrt(torch.clamp((h2o_strat / 5.0e-6) * (j_o1d_ht / 1.0e-4), min=0.0)) * f_strat
-    l1_hox = 2.0 * k_ho2_o * (ho2_vmr * m_cm3) * o_over_o3
+    l1_hox = (2.0 * k_ho2_o * o_over_o3 + 2.0 * k_ho2_o3) * (ho2_vmr * m_cm3)
 
     # Polar Stratospheric Cloud (PSC) heterogeneous halocarbon loss (polar vortex p <= 90 hPa, T < 195 K, sunlit)
     ecl_ratio = (torch.clamp(ecl_val, min=0.0) / ECL_REF_PPBV) if isinstance(ecl_val, torch.Tensor) else (max(float(ecl_val), 0.0) / ECL_REF_PPBV)

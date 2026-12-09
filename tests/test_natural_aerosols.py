@@ -34,7 +34,7 @@ def test_hygroscopic_optics_fire_plume_and_two_mode_dust() -> None:
 
     # 1. Hygroscopic optical growth f(RH): wet SS/SO4 extinction >> dry, BC unchanged, dry absorption invariant
     aero = init_natural_aerosol_state(nz, nc, torch.device("cpu"))
-    aero.q_ss.fill_(1.0e-8)
+    aero.q_ss.fill_(3.0e-8)
     aero.q_so4.fill_(1.0e-8)
     aero.q_bc.fill_(2.0e-9)
     aero.q_oc.fill_(1.0e-8)

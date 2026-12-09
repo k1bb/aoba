@@ -491,13 +491,18 @@ def step_mynn_level25(
     n2_init = (C.GRAVITY / theta_int) * (beta_th0 * dthl_dz + beta_q0 * dqn_dz)
 
     # Master turbulent length scale 1/L = 1/L_S + 1/L_T + 1/L_B (SCALE-RM Eqs. 8.143-8.149)
+    # Include cloud-top LW radiative cooling buoyancy `b_rad` from PBL liquid water path so
+    # subtropical stratocumulus and marine stratus decks sustain top-down mixing even when b_sfc >= 0.
+    z_rel_c = z_c - z_w[0:1]
+    lwp_pbl = (rho_d * torch.clamp(q_c, min=0.0) * dz_c * (z_rel_c <= 2500.0).to(rho_d.dtype)).sum(dim=0)
+    b_rad = 1.6e-3 * (-torch.expm1(-40.0 * lwp_pbl))
+    b_eff = sfc_buoy_flux + b_rad
     us_safe = torch.clamp(u_star, min=0.02)
-    # Monin-Obukhov length L_M = -u_*^3 / (kappa * B_sfc) where B_sfc = (g/theta_0)*<w'theta_v'>_sfc
-    b_sfc = sfc_buoy_flux
+    # Monin-Obukhov length L_M = -u_*^3 / (kappa * B_eff) where B_eff = B_sfc + B_rad
     b_sfc_nz = torch.where(
-        torch.abs(b_sfc) < 1.0e-9,
-        torch.full_like(b_sfc, 1.0e-9),
-        b_sfc,
+        torch.abs(b_eff) < 1.0e-9,
+        torch.full_like(b_eff, 1.0e-9),
+        b_eff,
     )
     l_mo = -(us_safe ** 3) / (C.VON_KARMAN * b_sfc_nz)
     zeta_int = torch.clamp(z_int / l_mo.unsqueeze(0), -10.0, 5.0)
@@ -514,15 +519,14 @@ def step_mynn_level25(
     # Boundary-layer integral scale L_T = 0.23 * int(q_exc * z dz) / int(q_exc dz) (Eq. 8.145)
     # Subtract background floor q_min and restrict to the PBL envelope (z <= 4 km) so high-top
     # stratospheric layers (z up to 65 km) do not bias L_T to its upper clamp.
-    z_rel_c = z_c - z_w[0:1]
     q_min_vel = math.sqrt(2.0 * TKE_MIN)
     q_exc = torch.clamp(q_vel - q_min_vel, min=0.0) * (z_rel_c <= 4000.0).to(q_vel.dtype)
     l_t_col = 0.23 * (q_exc * z_rel_c * dz_c).sum(dim=0) / torch.clamp((q_exc * dz_c).sum(dim=0), min=1.0e-4)
     l_t_col = torch.clamp(l_t_col, min=20.0, max=500.0)
     l_t = l_t_col.unsqueeze(0).expand_as(q_int)
 
-    # Convective velocity scale q_c = (B_sfc^+ * L_T)^(1/3) and buoyancy scale L_B (Eqs. 8.146, 8.149)
-    q_conv = torch.pow(torch.clamp(b_sfc, min=0.0) * l_t_col, 1.0 / 3.0).unsqueeze(0)
+    # Convective velocity scale q_c = (B_eff^+ * L_T)^(1/3) and buoyancy scale L_B (Eqs. 8.146, 8.149)
+    q_conv = torch.pow(torch.clamp(b_eff, min=0.0) * l_t_col, 1.0 / 3.0).unsqueeze(0)
     n_bv = torch.sqrt(torch.clamp(n2_init, min=1.0e-8))
     lb_base = q_int / n_bv
     lb_conv = (1.0 + 5.0 * torch.sqrt(q_conv / torch.clamp(l_t * n_bv, min=1.0e-6))) * lb_base

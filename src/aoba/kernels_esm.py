@@ -2294,7 +2294,7 @@ kernel void ozone_chem_col(
         float s_o3 = n_o3_abv[k] * amf;
 
         float j_o2 = UV_SCALE * is_day * (
-            1.55e-9f * exp(-min(6.2e-24f * s_o2 + 9.0e-19f * s_o3, 60.0f))
+            8.2e-10f * exp(-min(6.2e-24f * s_o2 + 9.0e-19f * s_o3, 60.0f))
           + 4.2e-10f * exp(-min(2.5e-22f * s_o2 + 4.5e-19f * s_o3, 60.0f))
         );
         float j_o3 = is_day * (
@@ -2321,7 +2321,7 @@ kernel void ozone_chem_col(
         float h2o_vmr = max(q_v[idx] * (28.9647f / 18.015f), 1.0e-6f);
         float h2o_st = max(h2o_vmr, 4.5e-6f);
         float ho2_vmr = 2.5e-10f * sqrt(max((h2o_st / 5.0e-6f) * (j_o1d_ht / 1.0e-4f), 0.0f)) * f_strat;
-        float l1_hox = 2.0f * (3.0e-11f * exp(200.0f / tk)) * (ho2_vmr * m_cm3) * o_over_o3;
+        float l1_hox = (2.0f * (3.0e-11f * exp(200.0f / tk)) * o_over_o3 + 2.0f * (1.1e-14f * exp(-490.0f / tk))) * (ho2_vmr * m_cm3);
 
         float psc_p = esm_sigmoid((90.0f - ph) / 10.0f) * esm_sigmoid((ph - 8.0f) / 3.0f);
         float psc_t = esm_sigmoid((PSC_T_K - tk) / 2.0f);
@@ -3073,9 +3073,9 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 3.9e8f;
-                float x_nc3 = x_nc * x_nc * x_nc;
-                f_drop = clamp((24.0f * x_nc3) / (1.0f + x_nc3), 0.0f, 24.0f);
+                float x_nc = nc_stp / 1.3e8f;
+                float x_nc2 = x_nc * x_nc;
+                f_drop = clamp(1.5f + (22.5f * x_nc2) / (1.0f + x_nc2), 0.0f, 24.0f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;

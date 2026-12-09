@@ -631,8 +631,18 @@ def apply_atm_surface_increments_to_ocn_sfc(
     t_eff = (t_prov - t_freeze_loc) + comp_k
     e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
     # Rate-limit ocean-to-ice basal melt via concentration-scaled McPhee (1992) turbulent exchange
-    f_ice_fine = torch.clamp(m_after_atm / 460.0, 0.0, 1.0)
-    f_basal = f_ice_fine * (-math.expm1(-max(float(dt), 1.0) / 43200.0) if float(dt) > 0.0 else 1.0)
+    # consistent with surface.py (C_H = 0.0012, u_star_min = 0.004 m/s -> tau ~ h_ml / 4.8e-6 s)
+    f_prog = getattr(ocn_sfc, "f_ice_prog", None)
+    f_ice_fine = (
+        torch.clamp(f_prog.to(device=c_dev, dtype=t_prov.dtype), 0.0, 1.0)
+        if f_prog is not None
+        else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
+    )
+    if float(dt) > 0.0:
+        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0012 * 0.004)
+        f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
+    else:
+        f_basal = f_ice_fine
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum(e_excess / C.L_F0, m_after_atm)

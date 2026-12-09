@@ -168,8 +168,8 @@ def _step_water_isotopes_core(
     r18_evap_ocn = torch.clamp(((1.0 / a18_sfc - h_rel * r18[0]) / one_m_h) * (1.0 - k18_ocn), 0.94, 1.01)
     rd_evap_ocn = torch.clamp(((1.0 / ad_sfc - h_rel * rd[0]) / one_m_h) * (1.0 - kd_ocn), 0.72, 1.05)
 
-    r18_soil = torch.clamp(1.0 + d18o_precip * 1.0e-3, 0.92, 1.02)
-    rd_soil = torch.clamp(1.0 + dd_precip * 1.0e-3, 0.45, 1.08)
+    r18_soil = torch.clamp(1.0 + 0.85 * d18o_precip * 1.0e-3, 0.965, 1.01)
+    rd_soil = torch.clamp(1.0 + 0.85 * dd_precip * 1.0e-3, 0.72, 1.05)
     if lai_cell is not None:
         f_bare = torch.exp(-0.5 * torch.clamp(lai_cell, min=0.0))
         r18_bare = torch.clamp(((r18_soil / a18_sfc - h_rel * r18[0]) / one_m_h) * (1.0 - K_KIN_18O_SOIL), 0.90, 1.02)
@@ -197,24 +197,23 @@ def _step_water_isotopes_core(
     is_trop = z_mid < 14000.0
     is_trop_f = is_trop.to(dtype)
 
+    if qv_old is not None and int(qv_pos.shape[0]) > 1:
+        z_sc = torch.clamp(z_mid[1:] / 4000.0, 0.0, 1.2)
+        r18_up = torch.clamp(r18_0.unsqueeze(0) * torch.exp(-(a18_l[0:1] - 1.0) * z_sc), 0.92, 1.01)
+        rd_up = torch.clamp(rd_0.unsqueeze(0) * torch.exp(-(ad_l[0:1] - 1.0) * z_sc), 0.45, 1.05)
+        add_m = (qv_pos[1:] > qv_prev[1:]) & is_trop[1:]
+        f_add = torch.where(add_m, (qv_pos[1:] - qv_prev[1:]) / torch.clamp(qv_pos[1:], min=1.0e-8), torch.zeros_like(qv_pos[1:]))
+        r18 = torch.cat([r18_0.unsqueeze(0), r18[1:] + (r18_up - r18[1:]) * f_add], dim=0)
+        rd = torch.cat([rd_0.unsqueeze(0), rd[1:] + (rd_up - rd[1:]) * f_add], dim=0)
+
     rain_pos = torch.clamp(rain_cell, min=0.0)
     snow_pos = torch.clamp(snow_cell, min=0.0)
     precip_tot = rain_pos + snow_pos
     cwv_trop = torch.clamp((qv_pos * dm * is_trop_f).sum(dim=0), min=1.0e-3)
     f_rem_p = torch.exp(-torch.clamp((precip_tot * float(dt)) / cwv_trop, min=0.0, max=2.0))
-    w_cond_p = (qv_pos * dm * is_trop_f) / cwv_trop.unsqueeze(0)
-
-    if qv_old is not None:
-        dq_cond = torch.clamp(qv_prev - qv_pos, min=0.0) * is_trop_f
-        cond_mass = (dq_cond * dm).sum(dim=0)
-        has_cond = (cond_mass > 1.0e-6).unsqueeze(0)
-        w_cond_c = (dq_cond * dm) / torch.clamp(cond_mass, min=1.0e-6).unsqueeze(0)
-        w_cond = torch.where(has_cond, w_cond_c, w_cond_p)
-        f_rem_k = torch.where(has_cond, torch.clamp(qv_pos / qv_prev, min=0.015, max=1.0), f_rem_p.unsqueeze(0))
-        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_k, min=0.015, max=1.0)), torch.zeros_like(q_v))
-    else:
-        w_cond = w_cond_p
-        ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_p, min=0.015, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
+    qm_w = qv_pos * dm * is_trop_f * torch.clamp(z_mid / 1500.0, 0.2, 1.0) * torch.exp(-z_mid / 6000.0)
+    w_cond = qm_w / torch.clamp(qm_w.sum(dim=0), min=1.0e-3).unsqueeze(0)
+    ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_p, min=0.015, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
 
     r18_cond_col = (w_cond * r18 * a18_eff).sum(dim=0)
     rd_cond_col = (w_cond * rd * ad_eff).sum(dim=0)

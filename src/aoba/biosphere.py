@@ -825,12 +825,13 @@ def update_daily_acclimation_smith(
         upd_ema, (1.0 - alpha_ema) * bio.ema_temp_night + alpha_ema * night_temp, bio.ema_temp_night
     )
     # Multi-year map-free climatological thermal-home adaptation T_home (Kumarathunge et al., 2019; Schneider et al., 2025)
-    alpha_home = 1.0 / (3.0 * 365.2425)
+    alpha_home = 1.0 / (1.5 * 365.2425)
     thome_prev = bio.ema_temp_home if bio.ema_temp_home is not None else bio.ema_temp_mid.clone()
-    is_warm_grow = midday_temp > C.T_FREEZE
+    t_day_est = 0.5 * (midday_temp + night_temp)
+    is_warm_grow = t_day_est > C.T_FREEZE
     bio.ema_temp_home = torch.where(
         upd & is_warm_grow,
-        (1.0 - alpha_home) * thome_prev + alpha_home * midday_temp,
+        (1.0 - alpha_home) * thome_prev + alpha_home * t_day_est,
         thome_prev,
     )
 
@@ -921,7 +922,7 @@ def update_daily_acclimation_smith(
     # von Caemmerer, 2000; Scott & Smith, 2022, Eqs. 6 & 22; Ehleringer et al., 1997 crossover ~23-25 C at 284 ppmv).
     c4_qy_eff = 0.80 * (1.0 - PHI_LEAK_C4)
     chill_c4 = torch.sigmoid(0.35 * ((tg - C.T_FREEZE) - 12.0))
-    gbs_canopy = GBS_C4 * torch.clamp(lai_exposed, min=0.1)
+    gbs_canopy = GBS_C4 * torch.clamp(lai_exposed, min=0.02)
     cbs_c4 = cm_c4 + 250.0  # Initial bundle-sheath estimate [Pa], refined by 2 fixed-point steps
     for _ in range(2):
         m_c4 = c4_qy_eff * chill_c4 * torch.clamp((cbs_c4 - gamma_c4) / torch.clamp(cbs_c4 + 2.0 * gamma_c4, min=0.1), min=0.0)
@@ -970,7 +971,13 @@ def update_daily_acclimation_smith(
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
     f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 10.0) / 3.5) * (0.25 + 0.75 * fevg_sh)
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0) * f_woody_shade)
-    f4_target = herb_openness * chill_c4 * torch.sigmoid(8.0 * (adv_c4 - 0.01))
+    f4_target = (
+        herb_openness
+        * chill_c4
+        * torch.sigmoid(8.0 * (adv_c4 - 0.01))
+        * torch.sigmoid((torch.maximum(an_c3_mid, an_c4_mid) - 0.35) / 0.20)
+        * (1.0 - torch.exp(-torch.clamp(bio.lai, min=0.0) / 0.08))
+    )
     # Slow ecological turnover (~60-day smoothing)
     alpha_f4 = 0.25 * alpha_ema
     bio.f_c4 = _upd_pool(bio.f_c4, f4_target, rate=alpha_f4)
@@ -1448,6 +1455,7 @@ def solve_darcy_pipe_canopy_height(
     f_c4: torch.Tensor,
     f_gsl: torch.Tensor,
     d_eff_days: torch.Tensor,
+    n_avail_fac: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Solve limiter-free cohesion-tension & Darcy-pipe steady-state canopy height (h_c_tgt, h_woody) [m].
 
@@ -1478,7 +1486,7 @@ def solve_darcy_pipe_canopy_height(
     t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
     eta_w = water_viscosity_rel(t_home_c)
     phi_xylog = (
-        torch.sigmoid((t_home_c - 284.65) / 1.8)
+        torch.sigmoid((t_home_c - 280.65) / 1.8)
         * torch.sigmoid((a0_fav_yr - 70.0) / 12.0)
         * torch.sigmoid((f_gsl - 0.28) / 0.035)
     )
@@ -1486,9 +1494,11 @@ def solve_darcy_pipe_canopy_height(
 
     fapar_pos = torch.clamp(fapar_max, min=0.0, max=1.0)
     lai_pos = torch.clamp(lai_max, min=0.0)
+    n_sc_h = (0.35 + 0.65 * torch.clamp(n_avail_fac, 0.15, 1.0)) if n_avail_fac is not None else 1.0
     s_crown0 = (
         0.35
         * f_woody
+        * n_sc_h
         * (0.012011 * torch.clamp(a0_fav_yr, min=0.0))
         * torch.pow(fapar_pos, 2.2)
         * (dpsi_0 / dpsi_crit_mpa)
@@ -1647,7 +1657,7 @@ def update_daily_lai_root_height(
     p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
     a0_yr = torch.clamp(bio.ema_ann_a0, min=1.0e-2)
 
-    k_lse = 10.0
+    k_lse = 35.0
 
     def _lse_min(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         mp = torch.minimum(x, y)
@@ -1694,7 +1704,7 @@ def update_daily_lai_root_height(
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
     c_dec = Z_FOLIAGE_COST
-    c_dec_eff = c_dec * (1.0 + 0.80 * n_scarcity)
+    c_dec_eff = c_dec * (1.0 + 0.40 * n_scarcity)
     c_evg = (EVG_COST_RATIO_BASE + EVG_COST_RATIO_COLD * f_cold + 0.80 * n_scarcity) * c_dec
     eta_evg = torch.clamp(1.0 - EVG_COLD_EFF_PENALTY * f_cold, min=0.40)
     # Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan tau_evg [yr] (lengthens under cold or N scarcity)
@@ -1706,8 +1716,8 @@ def update_daily_lai_root_height(
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.20 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
     drought_stress = torch.maximum(
-        torch.sigmoid(5.0 * (ai - 1.6)) * (1.0 - f_gsl),
-        1.05 * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+        torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
+        1.25 * torch.sigmoid((d_eff_days - 28.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
 
@@ -1722,7 +1732,7 @@ def update_daily_lai_root_height(
         - tundra_pen
         - drought_pen
     )
-    f_evg_target = torch.sigmoid(4.0 * (g_evg - g_dec) / max(c_dec, 1.0))
+    f_evg_target = torch.sigmoid(6.0 * (g_evg - g_dec) / max(c_dec, 1.0)) * (1.0 - 0.75 * torch.clamp(bio.f_c4, 0.0, 1.0))
     f_crop_eff = torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else None
     f_past_eff = torch.clamp(f_pasture, 0.0, 1.0) if f_pasture is not None else None
     if f_crop_eff is not None or f_past_eff is not None:
@@ -1741,7 +1751,7 @@ def update_daily_lai_root_height(
     # Effective amortized annual foliage cost z_eff lowers carbon barrier for long-lived evergreen canopies,
     # floored at 0.55 * c_dec, elevated in permafrost/alpine short-GSL soils (Wang et al., 2023; Körner, 2012),
     # and modulated by CN-model nitrogen scarcity (Stocker & Prentice, 2024; n_cost_mult = 1.0 when N-replete).
-    cold_soil_cost = 1.0 + 1.5 * torch.sigmoid(20.0 * (0.28 - f_gsl))
+    cold_soil_cost = 1.0 + 1.5 * torch.sigmoid(20.0 * (0.28 - f_gsl)) * torch.sigmoid((280.15 - t_home_ann) / 2.5)
     n_cost_mult = 1.0 + 0.80 * n_scarcity
     z_eff = (
         torch.clamp((1.0 - bio.f_evg) * c_dec + bio.f_evg * (c_evg / tau_evg), min=0.55 * c_dec)
@@ -1827,6 +1837,7 @@ def update_daily_lai_root_height(
         f_c4=bio.f_c4,
         f_gsl=f_gsl,
         d_eff_days=d_eff_days,
+        n_avail_fac=bio.n_avail_fac,
     )
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(hc_target)

@@ -73,7 +73,7 @@ FLEXPFT_ZETA_N: float = 0.60           # Respiratory cost of inorganic N assimil
 FLEXPFT_ZETA_CHL: float = 0.60         # Biosynthetic cost of chlorophyll [mol C (g Chl)^-1] (Pahlow et al., 2013)
 FLEXPFT_RM_CHL_D: float = 0.05         # Chlorophyll maintenance respiration rate R_M^Chl [d^-1]
 FLEXPFT_THETA_MAX: float = 1.0         # Physiological cap on chloroplast Chl:C [g Chl (mol C)^-1]
-FLEXPFT_EA_J_MOL: float = 4.8e4        # Arrhenius activation energy E_a (Q10 ~ 2.0) [J mol^-1]
+FLEXPFT_EA_J_MOL: float = 3.2e4        # Arrhenius activation energy E_a (Eppley 1972 Q10 ~ 1.58) [J mol^-1]
 FLEXPFT_T_REF_K: float = 293.15        # Reference temperature T_ref = 20 C [K]
 R_GAS_J_MOL_K: float = 8.314462618     # Universal gas constant R [J mol^-1 K^-1]
 
@@ -120,12 +120,12 @@ ALK_GLOBAL_MEAN: float = 2424.0        # [mmol eq m^-3] (~2365 umol kg^-1 * 1.02
 FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe [nM = umol Fe m^-3]
 
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
-R_FE_TO_C: float = 0.0025              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 2.5 umol Fe : 1 mol C)
-FE_HALF_SAT_NM: float = 0.08           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
-FE_LIGAND_NM: float = 0.55             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
+R_FE_TO_C: float = 0.0045              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 4.5 umol Fe : 1 mol C)
+FE_HALF_SAT_NM: float = 0.28           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
+FE_LIGAND_NM: float = 0.40             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
 FE_SCAV_EXCESS_D: float = 0.018        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
-FE_SCAV_BG_D: float = 0.0              # Complexed FeL is protected against background scavenging (Parekh et al., 2004) [d^-1]
-FE_SED_FLUX_BG: float = 0.25           # Deep hydrothermal/benthic background dissolved Fe flux [umol Fe m^-2 d^-1]
+FE_SCAV_BG_D: float = 0.002            # Slow background particle/colloidal Fe scavenging [d^-1]
+FE_SED_FLUX_BG: float = 0.08           # Deep hydrothermal/benthic background dissolved Fe flux [umol Fe m^-2 d^-1]
 FE_SED_FLUX_SURF: float = 1.75         # Shelf/upper-slope reducing-sediment Fe flux e-folding over 600 m [umol Fe m^-2 d^-1]
 
 
@@ -521,6 +521,7 @@ def compute_flexpft_rates(
     # Arrhenius temperature scaling F(T) (Sasai et al., 2022, Eq. 3, Q10 ~ 2.0)
     f_temp = torch.exp(-(FLEXPFT_EA_J_MOL / R_GAS_J_MOL_K) * (1.0 / t_safe - 1.0 / FLEXPFT_T_REF_K))
     v0 = FLEXPFT_MU_MAX_D * f_temp  # [d^-1]
+    v0_chl = FLEXPFT_MU_MAX_D * torch.sqrt(torch.clamp(f_temp, min=0.04))
 
     # Optimal chloroplast Chl:C ratio theta_hat(I, T) (Pahlow et al., 2013; Smith et al., 2016)
     # Threshold irradiance I_0 = zeta_Chl * R_M^Chl / alpha_I below which Chl cost exceeds gain.
@@ -528,11 +529,11 @@ def compute_flexpft_rates(
     i_thresh = (FLEXPFT_ZETA_CHL * FLEXPFT_RM_CHL_D) / FLEXPFT_ALPHA_I
     above_i0 = i_pos > i_thresh
     i_safe = torch.clamp(i_pos, min=i_thresh + 1.0e-6)
-    x_light = (FLEXPFT_ALPHA_I * i_safe) / (FLEXPFT_ZETA_CHL * v0)
+    x_light = (FLEXPFT_ALPHA_I * i_safe) / (FLEXPFT_ZETA_CHL * v0_chl)
     r_maint = (FLEXPFT_RM_CHL_D * f_temp) / v0  # = R_M^Chl / mu_max (temperature-coherent)
     y_arg = torch.log(1.0 + r_maint) + 1.0 + x_light
     w_val = _lambert_w0_exp(y_arg)
-    theta_raw = (1.0 / FLEXPFT_ZETA_CHL) + (v0 / (FLEXPFT_ALPHA_I * i_safe)) * (1.0 - w_val)
+    theta_raw = (1.0 / FLEXPFT_ZETA_CHL) + (v0_chl / (FLEXPFT_ALPHA_I * i_safe)) * (1.0 - w_val)
     theta_hat = torch.where(
         above_i0,
         torch.clamp(theta_raw, min=0.0, max=FLEXPFT_THETA_MAX),
@@ -947,7 +948,10 @@ def _bgc_ecosystem_core(
     b_lig = fe_pos - FE_LIGAND_NM - 0.01  # K_FeL = 100 nM^-1 -> 1/K = 0.01 nM
     fe_free = 0.5 * (b_lig + torch.sqrt(b_lig * b_lig + 0.04 * fe_pos))
     k_scav_eff = FE_SCAV_EXCESS_D * (0.35 + 0.65 * torch.clamp(dc_pos / 2.0, min=0.0, max=3.0))
-    dfe_scav = -fe_free * (-torch.expm1(-torch.clamp(k_scav_eff * dt_day, max=10.0)))
+    dfe_scav = (
+        -fe_free * (-torch.expm1(-torch.clamp(k_scav_eff * dt_day, max=10.0)))
+        - fe_pos * (-math.expm1(-min(max(FE_SCAV_BG_D * dt_day, 0.0), 1.0)))
+    )
     is_bot_f = is_deepest_c.to(fe.dtype)
     fe_sed_flux = FE_SED_FLUX_BG + FE_SED_FLUX_SURF * torch.exp(-torch.clamp(z_bot_c / 600.0, max=20.0))
     dfe_sed = (fe_sed_flux * dt_day / h_eff) * is_bot_f
@@ -1021,7 +1025,12 @@ def _bgc_ecosystem_core(
         torch.clamp(phy_c_new / torch.clamp(phy_new, min=1.0e-6), min=4.0, max=40.0),
         c_to_n_up,
     )
-    o2_c_sink_3d = (torch.clamp(dc_zoo_resp, min=0.0) + torch.clamp(dc_remin, min=0.0) + torch.clamp(benth_c, min=0.0)) * wet_cf
+    o2_c_sink_3d = (
+        torch.clamp(dc_zoo_resp, min=0.0)
+        + torch.clamp(dc_remin, min=0.0)
+        + torch.clamp(dc_dom, min=0.0)
+        + torch.clamp(benth_c, min=0.0)
+    ) * wet_cf
 
     return (
         no3_new, phy_new, phy_c_new, zoo_new, det_n_new, det_c_new, dic_new, alk_new, fe_new,

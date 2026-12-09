@@ -251,8 +251,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable map-free wind-driven mineral dust emission, 3D FCT transport, radiative forcing, and INP coupling.",
     },
     "dust_emis_factor": {
-        "ja": "鉱物ダスト放出スケーリング係数 [kg s² m⁻⁵]。裸地摩擦速度 u* に比例するダスト光学的厚さを調整する。",
-        "en": "Global mineral dust emission scaling factor [kg s² m⁻⁵] controlling bare-soil dust aerosol optical depth.",
+        "ja": "鉱物ダスト放出スケーリング係数 [kg s² m⁻⁵]（既定 3.5×10⁻⁵）。裸地摩擦速度 u* に比例するダスト光学的厚さを調整する。",
+        "en": "Global mineral dust emission scaling factor [kg s² m⁻⁵] (default 3.5e-5) controlling bare-soil dust aerosol optical depth.",
     },
     "h_ml_ocean": {
         "ja": "1.5層エクマン海洋 (`ekman_sw`) の混合層厚、または 3D OGCM の基準海面混合層厚 [m]（既定 10 m）。",
@@ -1063,7 +1063,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "g_prime_ocn": {"ja": "1.5層浅水海洋の還元重力 g' [m s⁻²]（0.03）。エルニーニョ型赤道波の位相速度を決定。", "en": "Reduced gravity g' [m s⁻²] (0.03) governing baroclinic Kelvin/Rossby wave speeds."},
     "tau_sw_drag_days": {"ja": "1.5層浅水海洋の地衡流運動量減衰時定数 [日]（180.0 日）。", "en": "Linear drag timescale [days] (180.0 days) damping geostrophic currents in 1.5-layer ocean."},
     "enable_shallow_water_ocn": {"ja": "1.5層エクマン海洋で浅水波動力学（傾圧ロスビー・ケルビン波）を有効化する。", "en": "Enable 1.5-layer shallow-water baroclinic wave dynamics in 'ekman_sw' ocean mode."},
-    "kappa_gm": {"ja": "3D OGCM の Gent–McWilliams (1990) 等密度面平坦化渦輸送係数 κ_GM [m² s⁻¹]（既定 800）。", "en": "Gent–McWilliams (1990) isopycnal thickness diffusivity κ_GM [m² s⁻¹] (default 800) in 3D OGCM."},
+    "kappa_gm": {"ja": "3D OGCM の Gent–McWilliams (1990) 等密度面平坦化渦輸送係数 κ_GM [m² s⁻¹]（既定 500）。", "en": "Gent–McWilliams (1990) isopycnal thickness diffusivity κ_GM [m² s⁻¹] (default 500) in 3D OGCM."},
     "kappa_redi_horiz": {"ja": "3D OGCM の Redi (1982) 等密度面トレーサ拡散係数 κ_Redi [m² s⁻¹]（既定 500）。", "en": "Redi (1982) along-isopycnal tracer diffusivity κ_Redi [m² s⁻¹] (default 500) in 3D OGCM."},
     "enable_full_redi": {"ja": "完全な等密度面回転拡散テンソル (Redi) を有効化する（false で水平拡散近似）。", "en": "Enable full rotated isopycnal Redi diffusion tensor in 3D OGCM (false = horizontal fallback)."},
     "kpp_ri_crit": {"ja": "KPP 海洋境界層深さ (MLD) を決める臨界バルクリチャードソン数 Ri_c [-]（既定 0.30）。", "en": "Critical bulk Richardson number Ri_c [-] (0.30) determining KPP ocean mixed-layer depth."},
@@ -1128,7 +1128,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # =========================================================================
     "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（2.5×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (2.5e-13)."},
     "dms_to_so4_yield": {"ja": "海洋 DMS 酸化から非海塩硫酸塩 (nss-SO₄) へのモル変換収率 [-]（0.45）。", "en": "Molar conversion yield [-] (0.45) from marine DMS oxidation to nss-sulfate aerosol."},
-    "mee_ss_550": {"ja": "乾燥海塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（1500.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (1500.0) for sea-salt aerosol."},
+    "mee_ss_550": {"ja": "乾燥海塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（325.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (325.0) for sea-salt aerosol."},
     "mee_so4_550": {"ja": "乾燥硫酸塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（3800.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3800.0) for sulfate aerosol."},
     "mee_bc_550": {"ja": "黒色炭素 (BC) エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（10000.0）。", "en": "550 nm mass extinction efficiency [m² kg⁻¹] (10000.0) for black carbon aerosol."},
     "mee_oc_550": {"ja": "乾燥有機炭素 (OC / SOA) の 550 nm 質量消散効率 [m² kg⁻¹]（3200.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3200.0) for organic carbon and SOA."},
@@ -1167,7 +1167,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # =========================================================================
     "psc_temp_k": {"ja": "極成層圏雲 (PSC) による不均一塩素活性化・オゾンホール破壊の臨界気温 [K]（195.0 K）。", "en": "Critical polar stratospheric cloud (PSC) threshold temperature [K] (195.0 K) for ozone destruction."},
     "trop_bg_prod_s": {"ja": "清浄対流圏における光化学オゾン背景生成率 [VMR s⁻¹]（1.8×10⁻¹⁴）。", "en": "Background clean tropospheric photochemical ozone production scale [VMR s⁻¹] (1.8e-14)."},
-    "trop_ho2_sink_s": {"ja": "対流圏における HO₂/HOₓ 系オゾン光化学消失率 [s⁻¹]（3.5×10⁻⁷）。", "en": "Background tropospheric HO₂ photochemical ozone sink rate [s⁻¹] (3.5e-7)."},
+    "trop_ho2_sink_s": {"ja": "対流圏における HO₂/HOₓ 系オゾン光化学消失率 [s⁻¹]（1.9×10⁻⁷）。", "en": "Background tropospheric HO₂ photochemical ozone sink rate [s⁻¹] (1.9e-7)."},
     "lnox_o3_prod_eff": {"ja": "自由対流圏における雷起源 LNOₓ 窒素 1 分子あたりの正味オゾン生成効率 [-]（10.0）。", "en": "Net tropospheric ozone production efficiency [-] (10.0 mol O₃ / mol N) per LNOₓ molecule."},
     "fire_o3_prod_eff": {"ja": "森林火災起源 CO/NOₓ/VOC からの炭素 1 モルあたりオゾン生成効率 [-]（0.04）。", "en": "Net tropospheric ozone yield [-] (0.04 mol O₃ / mol C) from wildfire precursor emissions."},
     "vd_o3_ocean": {"ja": "外洋および海氷面における地表面オゾン乾性沈着速度 [m s⁻¹]（0.0005）。", "en": "Surface ozone dry deposition velocity [m s⁻¹] (0.0005) over open ocean and sea ice."},

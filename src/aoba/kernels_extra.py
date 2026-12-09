@@ -1877,9 +1877,10 @@ kernel void crm_mynn_col(
     float q_min_vel = sqrt(q2_floor);
     float zw0 = z_w[col_dz];
 
-    // Pass 1 (zero local arrays, early break at 4 km): turbulent length scale l_t_col
+    // Pass 1 (zero local arrays, early break at 4 km): turbulent length scale l_t_col + PBL LWP for top-down cooling
     float num_lt = 0.0f;
     float den_lt = 0.0f;
+    float lwp_pbl = 0.0f;
     for (uint k = 0u; k < nz; ++k) {
         uint dz_idx = k * dz_cols + col_dz;
         float zrel = z_c[dz_idx] - zw0;
@@ -1889,13 +1890,19 @@ kernel void crm_mynn_col(
         float dzc = dz_c[dz_idx];
         num_lt += q_exc * zrel * dzc;
         den_lt += q_exc * dzc;
+        if (zrel <= 2500.0f) {
+            lwp_pbl += rho_d[k * M + m] * max(qc_in[k * M + m], 0.0f) * dzc;
+        }
     }
 
     float l_t_col = clamp(0.23f * num_lt / max(den_lt, 1.0e-4f), 20.0f, 500.0f);
+    float u_brad = min(40.0f * lwp_pbl, 40.0f);
+    float b_rad = 1.6e-3f * ((u_brad < 1.0e-3f) ? (u_brad * (1.0f - 0.5f * u_brad)) : (1.0f - exp(-u_brad)));
+    float b_eff = sfc_buoy + b_rad;
     float us_safe = max(u_star, 0.02f);
-    float b_sfc_nz = (fabs(sfc_buoy) < 1.0e-9f) ? 1.0e-9f : sfc_buoy;
+    float b_sfc_nz = (fabs(b_eff) < 1.0e-9f) ? 1.0e-9f : b_eff;
     float l_mo = -(us_safe * us_safe * us_safe) / (kappa_vk * b_sfc_nz);
-    float q_conv = (sfc_buoy > 0.0f) ? exp2((1.0f / 3.0f) * log2(sfc_buoy * l_t_col)) : 0.0f;
+    float q_conv = (b_eff > 0.0f) ? exp2((1.0f / 3.0f) * log2(b_eff * l_t_col)) : 0.0f;
     float af_ratio = (A1 * F1) / (A2 * F2);
     float inv_af_ratio = 1.0f / af_ratio;
 
@@ -7197,8 +7204,8 @@ kernel void surface_land_pre_newton_elem(
 
     float wet = clamp(wl0 / soil_por, 0.0f, 1.0f);
     float dry15 = pow(1.0f - wet, 1.5f);
-    float soil_v = 0.14f + 0.14f * dry15;
-    float soil_n = 0.28f + 0.22f * dry15;
+    float soil_v = 0.11f + 0.11f * dry15;
+    float soil_n = 0.22f + 0.18f * dry15;
     float ag_vd = (1.0f - a_sn) * soil_v + a_sn * sn_vd;
     float ag_vf = (1.0f - a_sn) * soil_v + a_sn * sn_vf;
     float ag_nd = (1.0f - a_sn) * soil_n + a_sn * sn_nd;
@@ -8471,9 +8478,10 @@ kernel void crm_mynn_col_128(
     float q_min_vel = sqrt(q2_floor);
     float zw0 = z_w[col_dz];
 
-    // Pass 1 (zero local arrays, early break at 4 km): turbulent length scale l_t_col
+    // Pass 1 (zero local arrays, early break at 4 km): turbulent length scale l_t_col + PBL LWP for top-down cooling
     float num_lt = 0.0f;
     float den_lt = 0.0f;
+    float lwp_pbl = 0.0f;
     for (uint k = 0u; k < nz; ++k) {
         uint dz_idx = k * dz_cols + col_dz;
         float zrel = z_c[dz_idx] - zw0;
@@ -8483,13 +8491,19 @@ kernel void crm_mynn_col_128(
         float dzc = dz_c[dz_idx];
         num_lt += q_exc * zrel * dzc;
         den_lt += q_exc * dzc;
+        if (zrel <= 2500.0f) {
+            lwp_pbl += rho_d[k * M + m] * max(qc_in[k * M + m], 0.0f) * dzc;
+        }
     }
 
     float l_t_col = clamp(0.23f * num_lt / max(den_lt, 1.0e-4f), 20.0f, 500.0f);
+    float u_brad = min(40.0f * lwp_pbl, 40.0f);
+    float b_rad = 1.6e-3f * ((u_brad < 1.0e-3f) ? (u_brad * (1.0f - 0.5f * u_brad)) : (1.0f - exp(-u_brad)));
+    float b_eff = sfc_buoy + b_rad;
     float us_safe = max(u_star, 0.02f);
-    float b_sfc_nz = (fabs(sfc_buoy) < 1.0e-9f) ? 1.0e-9f : sfc_buoy;
+    float b_sfc_nz = (fabs(b_eff) < 1.0e-9f) ? 1.0e-9f : b_eff;
     float l_mo = -(us_safe * us_safe * us_safe) / (kappa_vk * b_sfc_nz);
-    float q_conv = (sfc_buoy > 0.0f) ? exp2((1.0f / 3.0f) * log2(sfc_buoy * l_t_col)) : 0.0f;
+    float q_conv = (b_eff > 0.0f) ? exp2((1.0f / 3.0f) * log2(b_eff * l_t_col)) : 0.0f;
     float af_ratio = (A1 * F1) / (A2 * F2);
     float inv_af_ratio = 1.0f / af_ratio;
 

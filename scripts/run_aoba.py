@@ -4224,13 +4224,15 @@ def main() -> None:
                     lwp_sub_m = lwp_4d.sum(dim=0)
                     iwp_sub_m = iwp_4d.sum(dim=0)
                     nc_m = model.mesh.n_cells
-                    # COSP ISCCP/MODIS optical-depth threshold tau ~ 0.30 (~2.0 g m^-2 condensate path; Bodas-Salcedo et al., 2011)
-                    clt_m = (((lwp_sub_m + iwp_sub_m) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    cwp_4d = lwp_4d + iwp_4d
-                    p4 = pres_c[: cwp_4d.shape[0], :, None, None]
-                    cll_m = ((cwp_4d.masked_fill(p4 <= 68000.0, 0.0).sum(dim=0) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    clm_m = ((cwp_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0), 0.0).sum(dim=0) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    clh_m = ((cwp_4d.masked_fill(p4 >= 44000.0, 0.0).sum(dim=0) > 2.0e-3).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 (Bodas-Salcedo et al., 2011)
+                    tau_4d = 150.0 * lwp_4d + 38.0 * (model.crm.rho_d * model.crm.q_i * dz_4m)
+                    if qs_4m is not None:
+                        tau_4d = tau_4d + 6.5 * (model.crm.rho_d * qs_4m * dz_4m)
+                    clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    p4 = pres_c[: tau_4d.shape[0], :, None, None]
+                    cll_m = ((tau_4d.masked_fill(p4 <= 68000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    clh_m = ((tau_4d.masked_fill(p4 >= 44000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)

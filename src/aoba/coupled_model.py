@@ -274,7 +274,7 @@ class AOBAConfig:
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
     crm_distill_replay_size: int = 65536     # GPU-resident stratified replay buffer capacity [columns]
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
-    dust_emis_factor: float = 5.0e-6         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1; AeroCom AOD ~ 0.03) [-]
+    dust_emis_factor: float = 3.5e-5         # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
     icesheet_ema_years: float = 5.0          # EMA smoothing timescale for annual SMB [years]
     icesheet_accel_factor: float = 100.0     # Initial ice-sheet spinup acceleration multiplier [-]
@@ -664,7 +664,7 @@ def _combine_ice_snow_for_radiation(
     qs: torch.Tensor | None,
     re_i: float | torch.Tensor,
     re_snow_um: float = 150.0,
-    snow_rad_scale: float = 0.50,
+    snow_rad_scale: float = 0.18,
 ) -> tuple[torch.Tensor, float | torch.Tensor]:
     """Combine cloud ice (`q_i, r_e,i`) and prognostic snow (`q_s, r_e,s`) preserving total optical cross-section.
 
@@ -5891,6 +5891,13 @@ def step_aoba_model(
                         k_top_crm=k_top_crm_sp,
                     )
                     sub_c.f_coriolis = mesh.f_cell[t_idx_i]
+                    smaps_t_pre = extract_subgrid_spatial_maps(
+                        shf_tl.index_select(0, t_idx_i), lhf_tl.index_select(0, t_idx_i),
+                        trad_tl.index_select(0, t_idx_i), albv_tl.index_select(0, t_idx_i),
+                        _crm4d_to_tile4d(sub_c.q_n, from_full=True), _crm4d_to_tile4d(sub_c.w, from_full=True),
+                        thm0_3d=_crm3d_to_tile3d(sub_c.theta_m[0], from_full=True),
+                        qv0_3d=_crm3d_to_tile3d(sub_c.q_v[0], from_full=True),
+                    )
 
                     dthm_t_ls = _shadow_ls_scale * dthm_i[:, t_idx_i]
                     dqn_t_ls = _shadow_ls_scale * dqn_i[:, t_idx_i]
@@ -6053,7 +6060,7 @@ def step_aoba_model(
                     return [
                         buoy_cp, x_all, smaps, ex_all,
                         u_m, v_m, thm_m, qn_m, qke_m, qv_m, qc_m, qi_m, pres_m, ex_m, temp_m, z_sfc,
-                        x_t, cp_t, cs_t, tp_t, ts_t, tmaps_t, hmap_t,
+                        x_t, cp_t, cs_t, tp_t, ts_t, tmaps_t, hmap_t, smaps_t_pre,
                         rn_tl, sn_tl, th0_tl, qv0_tl,
                         thm_po, qn_po, qc_po, qi_po, u_po, v_po, pr_r_cg, pr_s_cg, f_cl_t,
                         rho_tp, ex_mt, temp_mt[0], thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -6084,16 +6091,16 @@ def step_aoba_model(
                     buoy_cell_pre_sd, x_all_sd, sub_maps_all_sd, exner_all_sd,
                     u_mynn_sd, v_mynn_sd, thm_mynn_sd, qn_mynn_sd, qke_mynn_sd,
                     qv_mynn_sd, qc_mynn_sd, qi_mynn_sd, pres_mynn_sd, exner_mynn_sd, temp_mynn_sd, zero_sfc_sd,
-                    x_train_t, ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t, tgt_maps_t, has_map_t,
+                    x_train_t, ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t, tgt_maps_t, has_map_t, sub_maps_t_pre,
                     rain_t_tile, snow_t_tile, thm0_t_tile, qv0_t_tile,
                     thm_t_post, qn_t_post, qc_t_post, qi_t_post, u_t_post, v_t_post, sp_t_rain, sp_t_snow, f_cld_t,
                     rho_ctx_t, ex_ctx_t, t0_ctx_t, thm_ctx_t, qn_ctx_t, qp_ctx_t, qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t,
-                ) = ossp_t_out[:46]
+                ) = ossp_t_out[:47]
                 (
                     pool.crm.rho_d, pool.crm.u, pool.crm.v, pool.crm.w, pool.crm.theta_m,
                     pool.crm.q_n, pool.crm.q_p, pool.crm.q_v, pool.crm.q_c, pool.crm.q_i, pool.crm.qke,
-                ) = ossp_t_out[46:57]
-                _write_back_obj_tensors(pool.crm, _opt_crm_keys, ossp_t_out[57 : 57 + len(_opt_crm_keys)])
+                ) = ossp_t_out[47:58]
+                _write_back_obj_tensors(pool.crm, _opt_crm_keys, ossp_t_out[58 : 58 + len(_opt_crm_keys)])
                 sub_crm_t = pool.crm
                 rho_pre_sd = atmos.rho_d
                 qp_pre_sd = atmos.q_p
@@ -6261,6 +6268,20 @@ def step_aoba_model(
                         drho_t = (atmos.rho_d[:, t_idx] - mean_2d(sub_crm_t.rho_d)).unsqueeze(-1).unsqueeze(-1)
                         sub_crm_t.rho_d = torch.clamp(sub_crm_t.rho_d + drho_t, min=1.0e-8)
                     sub_crm_t.f_coriolis = mesh.f_cell[t_idx]
+                    sub_maps_t_pre = (
+                        extract_subgrid_spatial_maps(
+                            sfc_diag_tile["shf"].index_select(0, t_idx),
+                            sfc_diag_tile["lhf"].index_select(0, t_idx),
+                            sfc_diag_tile["t_rad_sfc"].index_select(0, t_idx),
+                            sfc_diag_tile["alb_vis_dir"].index_select(0, t_idx),
+                            _crm4d_to_tile4d(sub_crm_t.q_n, from_full=has_pool),
+                            _crm4d_to_tile4d(sub_crm_t.w, from_full=has_pool),
+                            thm0_3d=_crm3d_to_tile3d(sub_crm_t.theta_m[0], from_full=has_pool),
+                            qv0_3d=_crm3d_to_tile3d(sub_crm_t.q_v[0], from_full=has_pool),
+                        )
+                        if sub_maps_all_sd is not None
+                        else None
+                    )
                     q_rad_t_in = (
                         pool.q_rad[:, :n_t]
                         if pool.q_rad_valid
@@ -6426,6 +6447,7 @@ def step_aoba_model(
                                     setattr(pool.crm, opt_attr, p_dst)
                                 p_dst[:, :n_t] = src_f
                 else:
+                    sub_maps_t_pre = sub_maps_all_sd[t_idx] if sub_maps_all_sd is not None else None
                     rho_crm_t = crm.rho_d[:, t_idx]
                     drho_t = (atmos.rho_d[:, t_idx] - mean_2d(rho_crm_t)).unsqueeze(-1).unsqueeze(-1)
                     sub_crm_t = CRMState(
@@ -6627,7 +6649,7 @@ def step_aoba_model(
                         u_t_post=u_t_post.index_select(1, _sh_loc), v_t_post=v_t_post.index_select(1, _sh_loc),
                         rain_t_cell=sp_t.precip_rain.index_select(0, _sh_loc), snow_t_cell=sp_t.precip_snow.index_select(0, _sh_loc),
                         f_cld_t=f_cld_t.index_select(1, _sh_loc),
-                        sub_maps_t=(sub_maps_all_sd.index_select(0, _sh_t) if sub_maps_all_sd is not None else None),
+                        sub_maps_t=(sub_maps_t_pre.index_select(0, _sh_loc) if sub_maps_t_pre is not None else None),
                         rain_t_tile=rain_t_tile.index_select(0, _sh_loc), snow_t_tile=snow_t_tile.index_select(0, _sh_loc),
                         thm0_t_tile=thm0_t_tile.index_select(0, _sh_loc), qv0_t_tile=qv0_t_tile.index_select(0, _sh_loc),
                         wind0_t_tile=wind0_t_tile.index_select(0, _sh_loc),
@@ -6647,7 +6669,7 @@ def step_aoba_model(
                         thm_t_post=thm_t_post, qn_t_post=qn_t_post, qc_t_post=qc_t_post, qi_t_post=qi_t_post,
                         u_t_post=u_t_post, v_t_post=v_t_post,
                         rain_t_cell=sp_t.precip_rain, snow_t_cell=sp_t.precip_snow, f_cld_t=f_cld_t,
-                        sub_maps_t=(sub_maps_all_sd.index_select(0, t_idx) if sub_maps_all_sd is not None else None),
+                        sub_maps_t=sub_maps_t_pre,
                         rain_t_tile=rain_t_tile, snow_t_tile=snow_t_tile,
                         thm0_t_tile=thm0_t_tile, qv0_t_tile=qv0_t_tile, wind0_t_tile=wind0_t_tile,
                         land_mask_tile=land_mask_t_tile,
@@ -6678,7 +6700,7 @@ def step_aoba_model(
                     tgt_s_t.index_select(0, _m_loc),
                     dt,
                     n_grad_steps=n_cgrad,
-                    sub_maps_fresh=(sub_maps_all_sd.index_select(0, _tr_t) if sub_maps_all_sd is not None else None),
+                    sub_maps_fresh=(sub_maps_t_pre.index_select(0, _m_loc) if sub_maps_t_pre is not None else None),
                     tgt_maps_fresh=(tgt_maps_t.index_select(0, _m_loc) if tgt_maps_t is not None else None),
                     tgt_has_map_fresh=(has_map_t.index_select(0, _m_loc) if has_map_t is not None else None),
                 )
@@ -6686,7 +6708,7 @@ def step_aoba_model(
                 train_student_online(
                     model.crm_distill, x_train_t, ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t, dt,
                     n_grad_steps=n_cgrad,
-                    sub_maps_fresh=(sub_maps_all_sd.index_select(0, t_idx) if sub_maps_all_sd is not None else None),
+                    sub_maps_fresh=sub_maps_t_pre,
                     tgt_maps_fresh=tgt_maps_t,
                     tgt_has_map_fresh=has_map_t,
                 )
@@ -6836,7 +6858,7 @@ def step_aoba_model(
                         step_count=model.step_count,
                         dt=dt,
                     )
-                    crm.w.mul_(0.85)
+                    crm.w.mul_(0.94)
                     crm.qke.copy_(qke_mynn_sd.unsqueeze(-1).unsqueeze(-1))
                 else:
                     all_ids = torch.arange(nc, device=atmos.rho_d.device, dtype=torch.int64)
@@ -6880,7 +6902,7 @@ def step_aoba_model(
                         )
                         crm.u[0] = _tile3d_to_crm3d(u0_cp)
                         crm.v[0] = _tile3d_to_crm3d(v0_cp)
-                    crm.w.mul_(0.85)
+                    crm.w.mul_(0.94)
                     crm.qke.copy_(qke_mynn_sd.unsqueeze(-1).unsqueeze(-1))
 
                 model.crm_distill.last_uncertainty = stu_unc

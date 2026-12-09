@@ -63,7 +63,7 @@ OC_WET_SCAV: float = 0.50          # Partially hydrophilic OC wet scavenging [m^
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
 # At typical marine RH = 80%, hygroscopic growth f(RH) raises effective wet MEE to ~3465 (SS), ~7220 (SO4), ~4416 (OC).
-MEE_SS_550: float = 1500.0         # Dry sea salt (hygroscopic scattering, SSA_dry ~ 0.99)
+MEE_SS_550: float = 325.0          # Dry sea salt (mass-weighted 6% film + 94% coarse jet mode, Kinne et al., 2006)
 MEE_SO4_550: float = 3800.0        # Dry sulfate (hygroscopic scattering, SSA_dry ~ 0.99)
 MEE_BC_550: float = 10000.0        # Black carbon (hydrophobic, strongly absorbing, SSA ~ 0.25)
 MEE_OC_550: float = 3200.0         # Dry organic carbon / SOA (moderately hygroscopic, SSA_dry ~ 0.92)
@@ -75,7 +75,7 @@ HYGRO_GAMMA_SS: float = 0.52       # f_ss(80%) = 2.31, f_ss(90%) = 3.31, cap 4.5
 HYGRO_GAMMA_SO4: float = 0.40      # f_so4(80%) = 1.90, f_so4(90%) = 2.51, cap 3.2
 HYGRO_GAMMA_BC: float = 0.00       # Hydrophobic fresh/aged BC: f_bc = 1.0
 HYGRO_GAMMA_OC: float = 0.20       # f_oc(80%) = 1.38, f_oc(90%) = 1.58, cap 1.9
-HYGRO_MAX_SS: float = 4.5
+HYGRO_MAX_SS: float = 3.2
 HYGRO_MAX_SO4: float = 3.2
 HYGRO_MAX_BC: float = 1.0
 HYGRO_MAX_OC: float = 1.9

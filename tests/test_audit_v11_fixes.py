@@ -168,7 +168,7 @@ def test_phase3_sp_lid_gw_flux_handoff() -> None:
 
 
 def test_phase4_coupler_gradient_remap_and_ocean_constants() -> None:
-    assert abs(SHEAR_NU_0 - 5.0e-3) < 1e-9
+    assert abs(SHEAR_NU_0 - 7.5e-3) < 1e-9
     assert abs(SHEAR_RI_0 - 0.70) < 1e-9
     assert abs(GM_SLOPE_MAX - 1.0e-2) < 1e-9
     assert "zostoga" in CMIP7_META
@@ -397,8 +397,8 @@ def test_phase5_fire_accum_lai_cleaf_and_maml_crop_wetland() -> None:
 def test_phase6_constants_dsl_and_live_ha_vcmax() -> None:
     assert abs(C.GRAVITY - 9.80665) < 1e-6
     assert abs(DSL_DMAX_MM - 15.0) < 1e-6
-    assert abs(AOBAConfig().cloud_sw_inhomog - 0.82) < 1e-6
-    assert abs(default_config_dict()["forcing"]["cloud_sw_inhomog"] - 0.82) < 1e-6
+    assert abs(AOBAConfig().cloud_sw_inhomog - 0.85) < 1e-6
+    assert abs(default_config_dict()["forcing"]["cloud_sw_inhomog"] - 0.85) < 1e-6
     assert abs(default_config_dict()["constants"]["gravity"] - 9.80665) < 1e-6
 
     # DSL cap strictly <= 0.015 m (15 mm) even for completely dry soil
