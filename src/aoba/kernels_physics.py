@@ -6789,18 +6789,16 @@ kernel void crm_distill_extract_col(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // Group B (5 kinematics/forcing features: 8=u, 9=v, 10=dthm_ls, 11=dqn_ls, 6=log1p(q_p*1e3); 12=0)
+        // Group B (5 kinematics/forcing features: 8=u, 9=v, 10=dthm_ls, 11=dqn_ls, 6=log1p(q_p*1e3))
         if (active) {
             for (uint dk = 0u; dk < klen; ++dk) {
                 ulong idx = ulong(k0 + dk) * N_u + c_u;
                 uint s_off = lane * 33u + dk;
-    float q_rad_k = clamp(q_rad[idx] * 86400.0f, -30.0f, 30.0f) * 0.1f;
                 sm_t[0u * s_str + s_off] = clamp(u_in[idx] * (1.0f / 30.0f), -4.0f, 4.0f);
                 sm_t[1u * s_str + s_off] = clamp(v_in[idx] * (1.0f / 30.0f), -4.0f, 4.0f);
                 sm_t[2u * s_str + s_off] = clamp(dthm_ls[idx] * dt, -10.0f, 10.0f);
                 sm_t[3u * s_str + s_off] = clamp(dqn_ls[idx] * dt * 1.0e3f, -10.0f, 10.0f);
                 sm_t[4u * s_str + s_off] = aoba_log1p(max(q_p[idx], 0.0f) * 1.0e3f);
-                sm_t[5u * s_str + s_off] = q_rad_k;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -6814,22 +6812,27 @@ kernel void crm_distill_extract_col(
                 x_out[xb + 9ul * nz_u]  = sm_t[1u * s_str + rs];
                 x_out[xb + 10ul * nz_u] = sm_t[2u * s_str + rs];
                 x_out[xb + 11ul * nz_u] = sm_t[3u * s_str + rs];
-                x_out[xb + 12ul * nz_u] = sm_t[5u * s_str + rs];
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // Group C (1 feature: 13=log(dz_c))
+        // Group C (2 features: 12=q_rad scaled, 13=log(dz_c))
         if (active) {
             for (uint dk = 0u; dk < klen; ++dk) {
-                sm_t[lane * 33u + dk] = log(max(dz_c[ulong(k0 + dk) * N_u + c_u], 10.0f) * 2.0e-3f);
+                ulong idx = ulong(k0 + dk) * N_u + c_u;
+                uint s_off = lane * 33u + dk;
+                sm_t[0u * s_str + s_off] = log(max(dz_c[idx], 10.0f) * 2.0e-3f);
+                sm_t[1u * s_str + s_off] = clamp(q_rad[idx] * 86400.0f, -30.0f, 30.0f) * 0.1f;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (lane < klen) {
-            ulong fcol = 13ul * nz_u + ulong(k0 + lane);
+            ulong k_col = ulong(k0 + lane);
             for (uint r = 0u; r < n_valid; ++r) {
-                x_out[(c0_u + ulong(r)) * d_in_u + fcol] = sm_t[r * 33u + lane];
+                ulong xb = (c0_u + ulong(r)) * d_in_u + k_col;
+                uint rs = r * 33u + lane;
+                x_out[xb + 12ul * nz_u] = sm_t[1u * s_str + rs];
+                x_out[xb + 13ul * nz_u] = sm_t[0u * s_str + rs];
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
