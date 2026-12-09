@@ -6869,6 +6869,7 @@ def step_aoba_model(
                         all_ids, ny_t, nx_t, step_count=model.step_count,
                         score_cld=stu_out.get("score_cld"),
                         score_prec=stu_out.get("score_prec"),
+                        rho_thm_col=atmos.rho_d * stu_out["theta_m"],
                     )
                     rain_3d = rain_3s
                     snow_3d = snow_3s
@@ -6942,6 +6943,7 @@ def step_aoba_model(
                     s_idx, ny_t, nx_t, step_count=model.step_count,
                     score_cld=stu_out.get("score_cld"),
                     score_prec=stu_out.get("score_prec"),
+                    rho_thm_col=atmos.rho_d.index_select(1, s_idx) * stu_out["theta_m"],
                 )
                 rain_3d.index_copy_(0, s_idx, rain_3s)
                 snow_3d.index_copy_(0, s_idx, snow_3s)

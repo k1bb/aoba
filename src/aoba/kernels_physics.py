@@ -5906,10 +5906,11 @@ kernel void crm_student_tile_update_col(
         float thm_old = crm_thm[idx];
         float u_old   = crm_u[idx];
         float v_old   = crm_v[idx];
-        uint band_k = k / 3u;
+        float rt_k = rho_c * thm_c;
+        uint band_k = (rt_k > 264.4f) ? 0u : ((rt_k >= 193.8f) ? 1u : 2u);
         uint h_ov = (c_s * 1103515245u) ^ (band_k * 2654435761u) ^ (step_shift * 1013904223u);
         h_ov = (h_ov ^ (h_ov >> 16u)) * 668265263u;
-        uint reg_shift = (h_ov >> 16u) % n_sub;
+        uint reg_shift = (band_k == 0u) ? 0u : ((h_ov >> 16u) % n_sub);
         float rank_k  = float((uint(rank_cld_s + 0.5f) + reg_shift) % n_sub);
         float wc_s    = clamp(fc_n - rank_k, 0.0f, 1.0f);
         float m_thm, m_u, m_v, inv_wc;
@@ -7307,19 +7308,26 @@ kernel void crm_distill_closure_col(
                               qs_eq, om_eq, le_eq, gam_eq);
 
             float rh_tr = qn_tr / max(qs0, 1.0e-7f);
-            float rh_c0 = (k == 0u) ? 0.88f : 0.83f;
+            float dex_k = max(ex0 - ex_safe, 0.0f);
+            float f_lcl_k = clamp((dex_k - 0.004f * ex0) / (0.011f * ex0), 0.0f, 1.0f);
+            float rh_c0 = 0.83f + 0.12f * (1.0f - f_lcl_k);
             float inv_fac = 0.0f;
-            if (k > 0u && k + 1u < nz_c && p_env > 70000.0f) {
-                float dz_abv = max(0.5f * (dz_c[ulong(k + 1u) * N_u + c_u] + dz_c[idx]), 20.0f);
-                float dz_bel = max(0.5f * (dz_c[idx] + dz_c[ulong(k - 1u) * N_u + c_u]), 20.0f);
-                float grad_abv = (thl_tr_col[k + 1u] - thl_tr_col[k]) / dz_abv;
-                float grad_bel = (thl_tr_col[k] - thl_tr_col[k - 1u]) / dz_bel;
-                float jump_int = max(grad_abv - max(grad_bel, 0.0f), 0.0f);
-                float stab_k = max(jump_int, 0.65f * max(grad_abv - 0.006f, 0.0f));
-                float w_warm_inv = clamp((t_li_star - 276.0f) * 0.1f, 0.0f, 1.0f);
-                float inv_d = w_warm_inv * min(0.26f, 12.0f * max(stab_k - 0.006f, 0.0f));
-                rh_c0 = max(0.48f, rh_c0 - inv_d);
-                inv_fac = inv_d * (1.0f / 0.26f);
+            if (k > 0u && k + 1u < nz_c) {
+                float w_z_sc = clamp((dex_k - 0.009f * ex0) / (0.009f * ex0), 0.0f, 1.0f)
+                             * clamp((0.060f * ex0 - dex_k) / (0.014f * ex0), 0.0f, 1.0f);
+                if (w_z_sc > 0.0f) {
+                    float dz_abv = max(0.5f * (dz_c[ulong(k + 1u) * N_u + c_u] + dz_c[idx]), 20.0f);
+                    float dz_bel = max(0.5f * (dz_c[idx] + dz_c[ulong(k - 1u) * N_u + c_u]), 20.0f);
+                    float grad_abv = (thl_tr_col[k + 1u] - thl_tr_col[k]) / dz_abv;
+                    float grad_bel = (thl_tr_col[k] - thl_tr_col[k - 1u]) / dz_bel;
+                    float jump_int = max(grad_abv - max(grad_bel, 0.0f), 0.0f);
+                    float stab_k = max(jump_int, 0.65f * max(grad_abv - 0.006f, 0.0f));
+                    float w_warm_inv = clamp((t_li_star - 276.0f) * (1.0f / 9.0f), 0.0f, 1.0f);
+                    float w_dry_ft = 1.0f - col_rh_gate;
+                    float inv_d = w_z_sc * w_warm_inv * w_dry_ft * min(0.26f, 13.0f * max(stab_k - 0.006f, 0.0f));
+                    rh_c0 = max(0.48f, rh_c0 - inv_d);
+                    inv_fac = inv_d * (1.0f / 0.26f);
+                }
             }
             float rh_lin = clamp((rh_tr - rh_c0) / (1.0f - rh_c0), 0.0f, 1.0f);
             float rh_gate = rh_lin * (rh_lin + inv_fac * (1.0f - rh_lin));

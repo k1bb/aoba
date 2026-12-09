@@ -894,9 +894,10 @@ def apply_exact_conservation_closure(
 
     rh_tr = qn_trans / torch.clamp(qs0, min=1.0e-7)
     nz_tr = int(qn_trans.shape[0])
-    rh_c0 = _cached_loss_weights(
-        f"crm_rh_c0_v22_2_{nz_tr}", (0.88,) + (0.83,) * max(nz_tr - 1, 0), (nz_tr, 1), qn_trans.device, qn_trans.dtype
-    )
+    ex0_tr = torch.clamp(ex_safe[0:1], min=0.10)
+    dex_tr = torch.clamp(ex0_tr - ex_safe, min=0.0)
+    f_lcl_tr = torch.clamp((dex_tr - 0.004 * ex0_tr) / (0.011 * ex0_tr), min=0.0, max=1.0)
+    rh_c0 = 0.83 + 0.12 * (1.0 - f_lcl_tr)
     thl_tr = t_li_star / ex_safe
     if nz_tr >= 3:
         dz_mid = torch.clamp(0.5 * (dz_c[1:] + dz_c[:-1]), min=20.0)
@@ -908,12 +909,13 @@ def apply_exact_conservation_closure(
         jump_pad = torch.zeros_like(thl_tr)
         grad_abv_pad = torch.zeros_like(thl_tr)
     stab_pad = torch.maximum(jump_pad, 0.65 * torch.clamp(grad_abv_pad - 0.006, min=0.0))
-    w_warm_inv = torch.clamp((t_li_star - 276.0) / 10.0, min=0.0, max=1.0)
-    inv_drop = torch.where(
-        p_env > 70000.0,
-        w_warm_inv * torch.clamp(12.0 * torch.clamp(stab_pad - 0.006, min=0.0), max=0.26),
-        torch.zeros_like(thl_tr),
+    w_z_sc = (
+        torch.clamp((dex_tr - 0.009 * ex0_tr) / (0.009 * ex0_tr), min=0.0, max=1.0)
+        * torch.clamp((0.060 * ex0_tr - dex_tr) / (0.014 * ex0_tr), min=0.0, max=1.0)
     )
+    w_warm_inv = torch.clamp((t_li_star - 276.0) / 9.0, min=0.0, max=1.0)
+    w_dry_ft = (1.0 - col_rh_gate).unsqueeze(0)
+    inv_drop = w_z_sc * w_warm_inv * w_dry_ft * torch.clamp(13.0 * torch.clamp(stab_pad - 0.006, min=0.0), max=0.26)
     if nz_tr > 0:
         inv_drop[0] = 0.0
         inv_drop[-1] = 0.0
@@ -1205,6 +1207,7 @@ def reconstruct_subgrid_heterogeneity(
     *,
     score_cld: torch.Tensor | None = None,   # [N_s, ny, nx] learned cloud spatial preference
     score_prec: torch.Tensor | None = None,  # [N_s, ny, nx] learned precip spatial preference
+    rho_thm_col: torch.Tensor | None = None,  # [nz, N_s] dry density * theta_m for ISCCP pressure regimes
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Reconstruct exact mass-conserving clear/cloudy & dry/rainy subcolumns `[nz, N_s, ny, nx]`.
 
@@ -1248,13 +1251,21 @@ def reconstruct_subgrid_heterogeneity(
     f_min = 1.0 / float(n_sub)
     f_c_phys = torch.maximum(f_cld, (q_c_col + q_i_col) / 0.006)
     f_c_eff = torch.clamp(f_c_phys, min=f_min, max=1.0)                        # [nz, N_s]
-    # AOBA Formulation Sec. 8.7: Vertical decorrelation-length maximum-random overlap (~1.5-2 km bands; Barker, 2008).
-    band_k = (torch.arange(nz, device=dev, dtype=torch.int64) // 3).view(nz, 1) & 0xFFFFFFFF
+    # AOBA Formulation Sec. 8.7: ISCCP 3-regime vertical overlap (Barker, 2008): coherent low clouds.
+    if rho_thm_col is not None:
+        band_k = torch.where(
+            rho_thm_col > 264.4,
+            0,
+            torch.where(rho_thm_col >= 193.8, 1, 2),
+        ).to(dtype=torch.int64) & 0xFFFFFFFF
+    else:
+        band_k = ((torch.arange(nz, device=dev, dtype=torch.int64) * 3) // max(nz, 1)).view(nz, 1) & 0xFFFFFFFF
     cid_i = (cell_ids.to(device=dev, dtype=torch.int64).view(1, n_s) & 0xFFFFFFFF)
     st_i = (int(step_count) // 12) & 0xFFFFFFFF
     h_ov = ((cid_i * 1103515245) & 0xFFFFFFFF) ^ ((band_k * 2654435761) & 0xFFFFFFFF) ^ ((st_i * 1013904223) & 0xFFFFFFFF)
     h_ov = ((h_ov ^ (h_ov >> 16)) * 668265263) & 0xFFFFFFFF
-    reg_shift_k = ((h_ov >> 16) % n_sub).to(dtype).unsqueeze(-1)
+    reg_shift_raw = ((h_ov >> 16) % n_sub).to(dtype).unsqueeze(-1)
+    reg_shift_k = torch.where((band_k == 0).unsqueeze(-1), torch.zeros_like(reg_shift_raw), reg_shift_raw)
     rank_cld_3 = (torch.round(rank_cld).unsqueeze(0) + reg_shift_k) % float(n_sub)
     w_cld = torch.clamp(f_c_eff.unsqueeze(-1) * float(n_sub) - rank_cld_3, min=0.0, max=1.0)
     m_cld = w_cld / torch.clamp(w_cld.mean(dim=-1, keepdim=True), min=1.0e-6)  # exact mean == 1.0

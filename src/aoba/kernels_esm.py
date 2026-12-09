@@ -1760,6 +1760,8 @@ kernel void microphysics_6class_col(
     float fq_g = 0.0f, fn_g = 0.0f;
     float th_li_above = 0.0f;
     float dz_above = 0.0f;
+    float arg0 = max(R_D * rho_d[col] * theta_m[col] / P_REF, 1.0e-8f);
+    float pi_ex0 = max(pow(arg0, R_OVER_CV), 0.005f);
 
     for (int ik = int(nz) - 1; ik >= 0; --ik) {
         uint k = uint(ik);
@@ -2068,7 +2070,9 @@ kernel void microphysics_6class_col(
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
         float f_cold_sub = clamp((t_li_f - 243.15f) / 15.0f, 0.50f, 1.0f);
         float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
-        float drh_k = (k > 0u) ? min(SUBGRID_DRH * f_p_sub * f_th_sub * f_inv_sub, 0.20f) : 0.0f;
+        float dex_mp = max(pi_ex0 - pi_ex, 0.0f);
+        float f_lcl_mp = (k > 0u) ? clamp((dex_mp - 0.004f * pi_ex0) / (0.011f * pi_ex0), 0.0f, 1.0f) : 0.0f;
+        float drh_k = min(SUBGRID_DRH * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, 0.20f);
         bool warm_hom = (temp_mid > 235.15f);
         float qsat_chk, dqc;
         if (warm_hom) {

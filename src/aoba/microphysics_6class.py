@@ -49,10 +49,10 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (~7930) -> 4 km CRM (~11060).
-KK00_6C_SCALE_EXP: float = 0.36
+KK00_6C_SCALE_EXP: float = 0.48
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.00x at 2 km CRM -> ~2.58x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 0.65
+KK00_6C_ACCR_COEF: float = 0.80
 KK00_6C_ACCR_EXP: float = 0.65
 
 
@@ -80,9 +80,9 @@ def compute_kk00_accr_enhance_6c(dx_m: float = 4000.0) -> float:
 
 
 def compute_subgrid_rh_halfwidth_6c(dx_m: float = 4000.0) -> float:
-    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.135 base at >=2 km CRM)."""
+    """Scale-aware Smith (1990) triangular-PDF subgrid RH half-width (0 at <=100 m LES, 0.105 base at >=2 km CRM)."""
     f_gz = min(max((float(dx_m) - 100.0) / 1900.0, 0.0), 1.0)
-    return 0.135 * f_gz
+    return 0.105 * f_gz
 
 
 def _smith_qcond_and_deriv(
@@ -698,8 +698,11 @@ def step_microphysics_six_class_2m(
     warm_hom = temp_mid > 235.15
     qsat_liq_chk, _ = _qsat_liquid_only(temp_mid, pres)
     qsat_chk = torch.where(warm_hom, qsat_liq_chk, qsat_mixed_val(temp_mid, pres))
-    k_aloft = torch.ones((nz, 1, 1, 1), device=rho_d.device, dtype=dtype)
-    k_aloft[0] = 0.0
+    pi_ex0 = torch.clamp(pi_ex[0:1], min=0.005)
+    dex_mp = torch.clamp(pi_ex0 - pi_ex, min=0.0)
+    f_lcl_mp = torch.clamp((dex_mp - 0.004 * pi_ex0) / (0.011 * pi_ex0), min=0.0, max=1.0)
+    f_lcl_mp = f_lcl_mp.clone()
+    f_lcl_mp[0] = 0.0
     f_p_sub = torch.clamp((pres - 55000.0) / 25000.0, 0.0, 1.0)
     th_li_final = t_li_final / torch.clamp(pi_ex, min=0.005)
     if nz > 1:
@@ -713,7 +716,7 @@ def step_microphysics_six_class_2m(
     f_inv_sub = 1.0 + 10.0 * torch.clamp(grad_th_abv - 0.015, min=0.0, max=0.030)
     f_cold_sub = torch.clamp((t_li_final - 243.15) / 15.0, 0.50, 1.0)
     f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
-    drh_4d = torch.clamp(float(subgrid_drh) * k_aloft * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
+    drh_4d = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
     need_adj = (
         (qc > 0.0)
         | (qi > 0.0)
