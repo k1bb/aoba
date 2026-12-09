@@ -603,16 +603,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Orbital acceleration factor [-] for paleoclimate transient runs (e.g., 100 compresses 10 kyr into 100 model yr).",
     },
     "re_liq_um": {
-        "ja": "1 モーメント微物理時（またはフォールバック時）の液雲有効半径 r_e [μm]（既定 9.5 μm）。",
-        "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 9.5 μm).",
+        "ja": "1 モーメント微物理時（またはフォールバック時）の液雲有効半径 r_e [μm]（既定 10.0 μm）。",
+        "en": "Fallback / 1-moment liquid cloud droplet effective radius r_e [μm] (default 10.0 μm).",
     },
     "re_ice_um": {
         "ja": "1 モーメント微物理時（またはフォールバック時）の氷雲有効半径 r_e [μm]（既定 60.0 μm）。",
         "en": "Fallback / 1-moment ice cloud crystal effective radius r_e [μm] (default 60.0 μm).",
     },
     "cloud_sw_inhomog": {
-        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.90）。小さいほど雲アルベド低下。",
-        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.90).",
+        "ja": "雲内部のサブグリッド短波光学的不均一性係数 χ_SW [-]（Cahalan et al., 1994; 既定 0.85）。小さいほど雲アルベド低下。",
+        "en": "Subgrid shortwave cloud optical inhomogeneity factor χ_SW [-] (Cahalan et al., 1994; default 0.85).",
     },
     "microphysics_scheme": {
         "ja": "雲微物理スキーム選択: one_moment(1M SAM) / two_moment(2M KK00) / six_class_2m(既定: 6種2M Morrison雨雪霰)。",

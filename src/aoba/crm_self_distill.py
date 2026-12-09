@@ -912,8 +912,8 @@ def apply_exact_conservation_closure(
     rh_lin = torch.clamp((rh_tr - rh_c0_eff) / (1.0 - rh_c0_eff), min=0.0, max=1.0)
     rh_gate = rh_lin * rh_lin
     cond_gate = rh_gate
-    q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), (0.24 * qs_eq) / gamma_eq)
-    q_sub_env = s_conv * cond_gate * torch.sigmoid(f_cond_logit) * q_sub_max
+    q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), (0.13 * qs_eq) / gamma_eq)
+    q_sub_env = s_conv * cond_gate * torch.sigmoid(f_cond_logit - 1.7) * q_sub_max
 
     tau_mix = om_eq * 1200.0 + (1.0 - om_eq) * 1600.0
     decay_pre = torch.exp(-(dt / tau_mix) * torch.clamp(1.0 - rh_tr, min=0.0, max=1.0))
@@ -926,8 +926,8 @@ def apply_exact_conservation_closure(
     q_cond_tot = torch.minimum(qn_trans, q_eq + q_sub)
     qv_conv = torch.clamp(qn_trans - q_cond_tot, min=0.0)
 
-    f_ice_nn = torch.sigmoid(f_ice_logit - 1.0)
-    f_ice_gate = torch.pow(torch.clamp((273.15 - t_eq) / 35.0, min=0.0, max=1.0), 2.5)
+    f_ice_nn = torch.sigmoid(f_ice_logit - 0.5)
+    f_ice_gate = torch.pow(torch.clamp((273.15 - t_eq) / 30.0, min=0.0, max=1.0), 1.8)
     f_ice = torch.where(t_eq <= C.T_ICE_ALL, torch.ones_like(f_ice_nn), f_ice_gate * f_ice_nn)
     om_cld = 1.0 - f_ice
 
@@ -940,7 +940,8 @@ def apply_exact_conservation_closure(
     lam_auto = om_cld * 1.2 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_cld) * 0.45 * (-torch.expm1(-(r_c * r_c)))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_tot = alpha_nn * lam_auto
+    lam_base = om_cld * 0.004 + (1.0 - om_cld) * 0.025
+    lam_tot = alpha_nn * (lam_base + lam_auto)
     f_fall = s_conv * (-torch.expm1(-(dt / 720.0) * lam_tot))
     q_out_strat = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
     q_cld = torch.clamp(q_cond_tot - q_out_strat, min=0.0)
@@ -982,7 +983,7 @@ def apply_exact_conservation_closure(
             subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
             dq_wb_k = subsat_k / gamma_eq[k_ev]
             rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
-            k_evap_k = 3.2e-5 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
+            k_evap_k = 4.5e-6 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
             r_prec_k = torch.clamp(p_down / dt, min=0.0)
             dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
             dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
@@ -1199,11 +1200,10 @@ def reconstruct_subgrid_heterogeneity(
     # Decorrelate across low/mid/high cloud altitude bands (Hogan & Illingworth, 2000; Barker, 2008)
     # while enforcing the physical in-cloud condensate ceiling (<= 6 g/kg).
     f_min = 1.0 / float(n_sub)
-    f_c_sheet = torch.where(
-        (q_c_col > 1.0e-5) & (q_i_col < 0.25 * q_c_col),
-        torch.clamp(torch.sqrt(torch.clamp(q_c_col, min=0.0) / 1.2e-4), min=0.0, max=0.90),
-        torch.zeros_like(f_cld),
-    )
+    k_low = (torch.arange(nz, device=dev) < max(1, nz // 4)).to(dtype).view(nz, 1)
+    w_qc_sh = torch.clamp((q_c_col - 1.0e-5) / 6.0e-5, min=0.0, max=1.0)
+    w_no_ice = torch.clamp(1.0 - q_i_col / torch.clamp(0.10 * q_c_col, min=1.0e-9), min=0.0, max=1.0)
+    f_c_sheet = 0.68 * k_low * w_qc_sh * w_no_ice
     f_c_phys = torch.maximum(torch.maximum(f_cld, (q_c_col + q_i_col) / 0.006), f_c_sheet)
     f_c_eff = torch.clamp(f_c_phys, min=f_min, max=1.0)                        # [nz, N_s]
     # AOBA Formulation Sec. 8.7: Vertical decorrelation-length maximum-random overlap (~1.5-2 km bands; Barker, 2008).

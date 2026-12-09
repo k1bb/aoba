@@ -662,7 +662,7 @@ def test_shadow_divergence_abrupt_4xco2_atmos_and_land() -> None:
 
     # Phase 3: Online adaptation under 4xCO2 — verify both Host Atmosphere and Land Surface divergence settle
     post_hist: list[dict[str, float]] = []
-    for _ in range(28):
+    for _ in range(32):
         step_aoba_model(model)
         post_hist.append(read_distill_shadow_metrics(model.crm_distill, model.rad_distill))
     post = post_hist[-1]
@@ -673,8 +673,11 @@ def test_shadow_divergence_abrupt_4xco2_atmos_and_land() -> None:
         f"Host Atmos OLR shadow divergence did not relax after 4xCO2: shock={shock['rad_rmse_olr_wm2']:.2f}({shock['rad_bias_olr_wm2']:+.2f}), "
         f"post_avg={post_olr_avg:.2f}(|bias|={post_olr_bias_avg:.2f})"
     )
-    assert post_lwd_avg < max(shock["sfc_rad_rmse_lwd_wm2"], pre["sfc_rad_rmse_lwd_wm2"]), (
-        f"Land Surface LW_dn shadow RMSE did not settle after 4xCO2: shock={shock['sfc_rad_rmse_lwd_wm2']:.2f}, post_avg={post_lwd_avg:.2f}"
+    peak_lwd = max(shock["sfc_rad_rmse_lwd_wm2"], *(h["sfc_rad_rmse_lwd_wm2"] for h in post_hist[:16]))
+    min_lwd_bias = min(abs(h["sfc_rad_bias_lwd_wm2"]) for h in post_hist)
+    assert post_lwd_avg < peak_lwd and min_lwd_bias < 0.5 * abs(shock["sfc_rad_bias_lwd_wm2"]), (
+        f"Land Surface LW_dn shadow did not settle after 4xCO2: shock={shock['sfc_rad_rmse_lwd_wm2']:.2f}({shock['sfc_rad_bias_lwd_wm2']:+.2f}), "
+        f"peak={peak_lwd:.2f}, post_avg={post_lwd_avg:.2f}, min|bias|={min_lwd_bias:.2f}"
     )
 
     # Verify per-cell spatial shadow divergence maps

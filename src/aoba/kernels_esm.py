@@ -1734,7 +1734,7 @@ kernel void microphysics_6class_col(
     float E_RC_VAL  = f_p4.z;
     float E_SC_VAL  = f_p4.w;
     float E_GC_VAL  = f_p5.x;
-    float VI_SCALE  = max(f_p5.y / 1.15f, 0.25f);
+    float VI_SCALE  = max(f_p5.y / 0.35f, 0.20f);
     float E_TRIPLE  = (f_p5.z > 0.0f) ? f_p5.z : 611.2f;
     float T00_PREC  = (f_p5.w > 100.0f) ? f_p5.w : 268.16f;
     float VR_SCALE  = (f_p6.x > 0.0f) ? f_p6.x : 1.0f;
@@ -1823,9 +1823,9 @@ kernel void microphysics_6class_col(
         if (qc > 1.0e-6f) {
             float nc_cm3 = clamp(nc_cur * rd * 1.0e-6f, 10.0f, 800.0f);
             float rv_um = 620.35f * pow(max(rd * qc, 1.0e-12f) / nc_cm3, 1.0f / 3.0f);
-            float f_r6_gate = 1.0f / (1.0f + exp(clamp(7.5f - rv_um, -20.0f, 20.0f)));
+            float f_r6_gate = 0.50f + 0.50f / (1.0f + exp(clamp(5.5f - rv_um, -20.0f, 20.0f)));
             float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
-            float f_up_kk = 0.35f + 0.65f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)));
+            float f_up_kk = has_weff ? (0.55f + 0.45f / (1.0f + exp(clamp((0.30f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
             float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
             float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
             float k_accr = (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
@@ -1837,10 +1837,10 @@ kernel void microphysics_6class_col(
             nr_cur += dq_auto_only / 2.5e-7f;
         }
 
-        // 3a. Ice crystal aggregation (q_i -> q_s, cold-phase sticking efficiency preserving supercooled clouds)
-        float qi_agg_eff = max(QI_AGG_TH, 4.5e-5f);
+        // 3a. Ice crystal aggregation (q_i -> q_s)
+        float qi_agg_eff = max(QI_AGG_TH, 1.8e-5f);
         if (qi > qi_agg_eff) {
-            float k_agg = RATE_AGG * exp(clamp(0.05f * (temp - T_FREEZE), -4.0f, 0.0f));
+            float k_agg = RATE_AGG * exp(clamp(0.025f * (temp - T_FREEZE), -3.0f, 0.0f));
             float dq_i2s = (-esm_expm1(-min(k_agg * dt, 5.0f))) * (qi - qi_agg_eff);
             ni_cur *= clamp(1.0f - dq_i2s / max(qi, 1.0e-12f), 0.0f, 1.0f);
             qi -= dq_i2s;
@@ -1923,7 +1923,7 @@ kernel void microphysics_6class_col(
         float qg_eff = max(qg, fq_g / (rd_safe * 3.0f));
 
         float rho_fac = sqrt(clamp(1.2f / rd_safe, 0.5f, 6.0f));
-        float f_habit = 0.40f + 0.60f / (1.0f + exp(clamp((243.15f - temp_mid) / 7.0f, -20.0f, 20.0f)));
+        float f_habit = 0.75f + 0.25f / (1.0f + exp(clamp((243.15f - temp_mid) / 7.0f, -20.0f, 20.0f)));
         float vi_sc_eff = VI_SCALE * f_habit;
         float vi = clamp((0.08f + 0.24f * pow(max(qi_eff / 1.0e-4f, 0.0f), 0.25f)) * vi_sc_eff, 0.06f * vi_sc_eff, 0.45f * vi_sc_eff);
         float vr = clamp(6.5f * VR_SCALE * pow(max(rd * qr_eff * 1.0e3f, 1.0e-6f), 0.14f) * rho_fac, 1.0f * VR_SCALE, 9.5f * VR_SCALE);
@@ -2064,11 +2064,11 @@ kernel void microphysics_6class_col(
         float grad_th_abv = (k + 1u < nz) ? (max(th_li_above - th_li_f, 0.0f) / dz_mid_abv) : 0.0f;
         th_li_above = th_li_f;
         dz_above = dzk;
-        float f_inv_sub = 1.0f + 20.0f * clamp(grad_th_abv - 0.014f, 0.0f, 0.045f);
+        float f_inv_sub = 1.0f + 10.0f * clamp(grad_th_abv - 0.015f, 0.0f, 0.030f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
         float f_cold_sub = clamp((t_li_f - 243.15f) / 15.0f, 0.50f, 1.0f);
         float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
-        float drh_k = (k > 0u) ? min(SUBGRID_DRH * f_p_sub * f_th_sub * f_inv_sub, 0.28f) : 0.0f;
+        float drh_k = (k > 0u) ? min(SUBGRID_DRH * f_p_sub * f_th_sub * f_inv_sub, 0.20f) : 0.0f;
         bool warm_hom = (temp_mid > 235.15f);
         float qsat_chk, dqc;
         if (warm_hom) {
@@ -4001,7 +4001,7 @@ kernel void crm_evap_scan_fwd(
         float subsat = max(qs_eq[idx] - qv_new[idx], 0.0f);
         float dq_wb = subsat / gamma_eq[idx];
         float rh_def = clamp(subsat / qs, 0.0f, 1.0f);
-        float k_ev = 3.2e-5f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.5f * (1.0f - om_eq[idx]));
+        float k_ev = 4.5e-6f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.5f * (1.0f - om_eq[idx]));
         float r_prec = max(pb * inv_dt, 0.0f);
         float dq_raw = k_ev * rh_def * sqrt(r_prec) * dt;
         float dmk = dm[idx];
@@ -4061,7 +4061,7 @@ kernel void crm_evap_scan_bwd(
         float ratio = subsat / qs;
         float rh_def = clamp(ratio, 0.0f, 1.0f);
         float om_fac = om + 0.5f * (1.0f - om);
-        float k_ev = 3.2e-5f * (1.0f - fcld) * om_fac;
+        float k_ev = 4.5e-6f * (1.0f - fcld) * om_fac;
         float r_prec = max(pb * inv_dt, 0.0f);
         float sqrt_r = sqrt(r_prec);
         float dq_raw = k_ev * rh_def * sqrt_r * dt;
@@ -4108,8 +4108,8 @@ kernel void crm_evap_scan_bwd(
             g_pb += 0.5f * g_raw * k_ev * rh_def / sqrt_r;
         }
 
-        g_f_cld_pred[idx] = -g_k_ev * 2.1e-6f * om_fac;
-        g_om_eq[idx] = g_k_ev * 2.1e-6f * (1.0f - fcld) * 0.5f;
+        g_f_cld_pred[idx] = -g_k_ev * 4.5e-6f * om_fac;
+        g_om_eq[idx] = g_k_ev * 4.5e-6f * (1.0f - fcld) * 0.5f;
         g_gamma_eq[idx] = -g_dq_wb * (subsat / (gam * gam));
 
         float g_ratio = (ratio > 0.0f && ratio < 1.0f) ? g_rh_def : 0.0f;

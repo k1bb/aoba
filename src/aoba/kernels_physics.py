@@ -7312,8 +7312,8 @@ kernel void crm_distill_closure_col(
             float rh_lin = clamp((rh_tr - rh_c0) / (1.0f - rh_c0), 0.0f, 1.0f);
             float rh_gate = rh_lin * rh_lin;
             float f_cond_log = RP_LOAD(3u, k);
-            float q_sub_max = min(max(qn_tr - q_eq, 0.0f), (0.24f * qs_eq) / gam_eq);
-            float q_sub_env = s_conv * rh_gate * aoba_sigmoid(f_cond_log) * q_sub_max;
+            float q_sub_max = min(max(qn_tr - q_eq, 0.0f), (0.13f * qs_eq) / gam_eq);
+            float q_sub_env = s_conv * rh_gate * aoba_sigmoid(f_cond_log - 1.7f) * q_sub_max;
 
             float tau_mix = om_eq * 1200.0f + (1.0f - om_eq) * 1600.0f;
             float decay_pre = exp(-(dt / tau_mix) * clamp(1.0f - rh_tr, 0.0f, 1.0f));
@@ -7327,9 +7327,9 @@ kernel void crm_distill_closure_col(
             qv_n = max(qn_tr - q_cond_tot, 0.0f);
 
             float rp2_k = RP_LOAD(2u, k);
-            float f_ice_nn = aoba_sigmoid(RP_LOAD(4u, k) - 1.0f);
-            float t_ice_g = clamp((t_frz - t_eq) / 35.0f, 0.0f, 1.0f);
-            float f_ice_gate = pow(t_ice_g, 2.5f);
+            float f_ice_nn = aoba_sigmoid(RP_LOAD(4u, k) - 0.5f);
+            float t_ice_g = clamp((t_frz - t_eq) / 30.0f, 0.0f, 1.0f);
+            float f_ice_gate = pow(t_ice_g, 1.8f);
             float f_ice = (t_eq <= t_ice_all) ? 1.0f : (f_ice_gate * f_ice_nn);
             float om_cld = 1.0f - f_ice;
 
@@ -7344,7 +7344,8 @@ kernel void crm_distill_closure_col(
             float lam_auto = om_cld * lam_auto_liq + (1.0f - om_cld) * lam_auto_ice;
             float alpha_amp = om_cld * 1.8f + (1.0f - om_cld) * 0.8f;
             float alpha_nn = exp(alpha_amp * tanh(0.35f * rp2_k));
-            float lam_tot = alpha_nn * lam_auto;
+            float lam_base = om_cld * 0.004f + (1.0f - om_cld) * 0.025f;
+            float lam_tot = alpha_nn * (lam_base + lam_auto);
             float f_fall = s_conv * _aoba_neg_expm1_neg((dt / 720.0f) * lam_tot);
             float q_out_strat = f_fall * q_cond_tot;
             float q_cld = max(q_cond_tot - q_out_strat, 0.0f);
@@ -7394,7 +7395,7 @@ kernel void crm_distill_closure_col(
         out_prof[5u * plane + idx] = qi_n;
     }
 
-    // Pass 2b: top-down sub-cloud precipitation evaporation & snow sublimation (k_evap = 5e-6)
+    // Pass 2b: top-down sub-cloud precipitation evaporation & snow sublimation (k_evap = 4.5e-6)
     float p_down = 0.0f;
     for (int ki = int(nz_c) - 1; ki >= 0; --ki) {
         uint k = uint(ki);
@@ -7416,7 +7417,7 @@ kernel void crm_distill_closure_col(
             float subsat_k = max(qs_eq - qv_k, 0.0f);
             float dq_wb_k = subsat_k / gam_eq;
             float rh_def_k = clamp(subsat_k / max(qs_eq, 1.0e-7f), 0.0f, 1.0f);
-            float k_evap_k = 3.2e-5f * (1.0f - f_cld_evap) * (om_eq + 0.5f * (1.0f - om_eq));
+            float k_evap_k = 4.5e-6f * (1.0f - f_cld_evap) * (om_eq + 0.5f * (1.0f - om_eq));
             float dq_evap_raw = k_evap_k * rh_def_k * sqrt(max(p_down / dt, 0.0f)) * dt;
             float dq_evap_k = min(min(p_down / dm_c_col[k], 0.5f * dq_wb_k), dq_evap_raw);
             p_down = max(p_down - dm_c_col[k] * dq_evap_k, 0.0f);
