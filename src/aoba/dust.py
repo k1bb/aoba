@@ -77,9 +77,9 @@ def _dry_threshold_coefficient() -> float:
 V_SETTLE_DUST: float = 4.0e-3        # Legacy single-mode settling velocity (~1.5 um radius) [m s^-1]
 V_DEP_DUST: float = 6.0e-3           # Legacy single-mode dry deposition velocity [m s^-1]
 ALPHA_WET_SCAV: float = 0.50         # Legacy single-mode wet scavenging coefficient [m^2 kg^-1]
-# 2-mode size-segregated removal speeds (Zender et al., 2003; Mahowald et al., 2006)
-V_SETTLE_DUST_FINE: float = 5.0e-4   # Fine mode (0.1-2.5 um): long-range intercontinental transport [m s^-1]
-V_DEP_DUST_FINE: float = 1.5e-3      # Fine mode surface dry deposition velocity [m s^-1]
+# 2-mode size-segregated removal speeds (Zender et al., 2003; Mahowald et al., 2006; Kok et al., 2021)
+V_SETTLE_DUST_FINE: float = 1.4e-3   # Fine mode (0.1-2.5 um): ~5.5 d global / ~8-9 d desert CBL residence [m s^-1]
+V_DEP_DUST_FINE: float = 3.5e-3      # Fine mode surface dry deposition velocity [m s^-1]
 ALPHA_WET_SCAV_FINE: float = 0.40    # Fine mode precipitation washout [m^2 kg^-1]
 V_SETTLE_DUST_COARSE: float = 8.0e-3 # Coarse mode (2.5-10 um): rapid near-source settling [m s^-1]
 V_DEP_DUST_COARSE: float = 1.2e-2    # Coarse mode surface dry deposition velocity [m s^-1]

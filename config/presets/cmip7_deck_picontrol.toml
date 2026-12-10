@@ -72,7 +72,7 @@ crm_distill_dwell_steps = 60
 crm_distill_hidden_dim = 256
 crm_distill_replay_size = 65536
 enable_dust = true
-dust_emis_factor = 2.4e-05
+dust_emis_factor = 1.05e-05
 h_ml_ocean = 10.0
 ocean_mode = "ogcm_3d"
 ocean_grid_mode = "bc"
@@ -413,7 +413,7 @@ h_ice_max_m = 6000.0
 [dust]
 dust_vai_mbl_thr = 0.3
 dust_clay_frac = 0.2
-v_settle_dust_fine = 0.0005
+v_settle_dust_fine = 0.0014
 v_settle_dust_coarse = 0.008
 alpha_wet_scav_fine = 0.4
 alpha_wet_scav_coarse = 0.65
@@ -451,7 +451,7 @@ fire_max_rate_yr = 0.45
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]
-flexpft_mu_max_d = 1.85
+flexpft_mu_max_d = 2.15
 det_remin_d = 0.16
 det_w_sink_m_d = 11.0
 rain_ratio_caco3 = 0.07
@@ -507,4 +507,4 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 23
+crm_distill_closure_version = 24

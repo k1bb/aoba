@@ -766,12 +766,12 @@ def step_microphysics_six_class_2m(
         eis_s = lts_s - gamma_m_850_mp * torch.clamp(z_700_mp - z_lcl_mp, min=0.0)
         w_eis_mp = torch.where(
             th700_den_s > 1.0e-5,
-            torch.clamp((eis_s - 3.2) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 279.0) / 7.5, min=0.0, max=1.0),
+            torch.clamp((eis_s - 2.6) / 3.8, min=0.0, max=1.0) * torch.clamp((t_0_mp - 270.15) / 6.0, min=0.0, max=1.0),
             torch.zeros_like(eis_s),
         )
         dz01_mp = torch.clamp(0.5 * (dz_4d[1:2] + dz_4d[0:1]), min=20.0)
         w_coupled_mp = torch.clamp((0.025 - (th_li_final[1:2] - th_li_final[0:1]) / dz01_mp) / 0.015, min=0.0, max=1.0)
-        w_dry_sc_mp = w_dry_mp
+        w_dry_sc_mp = 0.25 + 0.75 * w_dry_mp
         w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp
         k_mp = torch.arange(nz, device=rho_d.device).view(nz, 1, 1, 1)
         valid_mp = (k_mp >= 1) & (k_mp < (nz - 1))
@@ -793,7 +793,7 @@ def step_microphysics_six_class_2m(
             dims=[0],
         )
         cap_here_mp = torch.where(valid_mp, suf_cap_mp * torch.exp(z_cap_mp / 450.0), torch.zeros_like(dex_mp))
-        w_liq_top_mp = torch.clamp((t_li_final - 273.15) / 7.5, min=0.0, max=1.0)
+        w_liq_top_mp = torch.clamp((t_li_final - 258.15) / 10.0, min=0.0, max=1.0)
         drh_sc = wz_mp * w_liq_top_mp * w_sc_mp * torch.clamp(68.0 * torch.clamp(cap_here_mp - 0.0018, min=0.0), max=0.30)
         drh_4d = torch.clamp(drh_base + drh_sc, max=0.34)
     else:

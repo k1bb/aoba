@@ -871,10 +871,12 @@ def _ogcm_kpp_mixing_core(
         6.0,
     )
     has_wind = (u_star_o > 1.5e-3).to(dtype)
+    n2_top = n2_int[1] if int(n2_int.shape[0]) >= 2 else (n2_int[0] if int(n2_int.shape[0]) == 1 else torch.zeros_like(u_star_o))
+    strat_damp = torch.rsqrt(1.0 + 400.0 * torch.clamp(n2_top, min=0.0))
     h_wind_floor = h_c[0] + has_wind * torch.clamp(
-        (0.55 * u_star_o / torch.clamp(f_abs, min=2.5e-5)) * torch.rsqrt(1.0 + 1.5 * zeta_10),
+        (0.50 * u_star_o / torch.clamp(f_abs, min=2.5e-5)) * torch.rsqrt(1.0 + 1.5 * zeta_10) * strat_damp,
         min=0.0,
-        max=24.0,
+        max=15.0,
     )
     h_bl = torch.clamp(torch.maximum(h_bl, h_wind_floor), min=h_c[0], max=h_col_safe) * is_ocn_f
 

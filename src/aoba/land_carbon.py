@@ -473,7 +473,7 @@ def _sync_lai_and_shed_excess_leaf(
     hc_cur = torch.clamp(bio.h_canopy, min=0.05)
     f_crown_h = hc_cur / (hc_cur + 1.5)
     c_wood_cap = (1.35 * 0.16) * f_crown_h * torch.pow(hc_cur, 1.30)
-    relax_wd = -math.expm1(-float(dt) / (180.0 * 86400.0))
+    relax_wd = -math.expm1(-float(dt) / (95.0 * 86400.0))
     c_wood_cur = torch.clamp(lc.c_wood, min=0.0)
     d_c_wdie = relax_wd * torch.clamp(c_wood_cur - c_wood_cap, min=0.0) * is_land_f
     if enable_nitrogen and lc.n_wood is not None and lc.n_lit_slow is not None:
@@ -493,7 +493,7 @@ def _sync_lai_and_shed_excess_leaf(
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
     h_herb_cur = 0.05 + 0.35 * (lai_cur_pos / (lai_cur_pos + 1.5))
     h_from_wood = h_herb_cur + torch.pow(
-        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.10 * f_crown_h, min=1.0e-3),
+        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.024 * f_crown_h, min=1.0e-3),
         1.0 / 1.30,
     )
     h_tgt = torch.minimum(bio.h_canopy, h_from_wood)

@@ -1526,8 +1526,8 @@ def solve_darcy_pipe_canopy_height(
     q10 = torch.pow(torch.full_like(t_c, 2.0), 0.1 * (t_c - 25.0))
     lai_crown = lai_pos / torch.clamp(fapar_pos, min=0.10)
     c_pipe = 0.55 * r_sap * q10 * a_sap * lai_crown
-    c_turn = a_w / tau_w
-    k_visc = (1.0 / 50.0) * eta_w * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
+    c_turn = (a_w / tau_w) * (1.0 + 1.6 * seas_gate * torch.sigmoid((d_eff_days - 25.0) / 15.0))
+    k_visc = (1.0 / 50.0) * eta_w * (1.0 + 2.0 * seas_gate) * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
     h_grav = dpsi_0 / rho_g_mpa_m
     hg_safe = torch.clamp(h_grav, min=1.0e-3)
     inv_hg = 1.0 / hg_safe
@@ -1787,9 +1787,17 @@ def update_daily_lai_root_height(
     # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.13 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
+    mcwd_stress = (
+        torch.sigmoid((bio.cum_deficit - 180.0) / 45.0)
+        * torch.sigmoid((ai - 1.08) / 0.18)
+        * torch.sigmoid((t_home_ann - 291.15) / 3.0)
+    )
     drought_stress = torch.maximum(
-        torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-        1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+        torch.maximum(
+            torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
+            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+        ),
+        0.88 * mcwd_stress,
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
 
@@ -1807,16 +1815,21 @@ def update_daily_lai_root_height(
     f_evg_target = torch.sigmoid(6.0 * (g_evg - g_dec) / max(c_dec, 1.0)) * (1.0 - 0.75 * torch.clamp(bio.f_c4, 0.0, 1.0))
     f_crop_eff = torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else None
     f_past_eff = torch.clamp(f_pasture, 0.0, 1.0) if f_pasture is not None else None
+    f_evg_prev = bio.f_evg if bio.f_evg is not None else (0.5 * veg.to(daily_temp_k.dtype))
+    alpha_evg_nat = torch.where(
+        torch.abs(f_evg_target - f_evg_prev) > 0.30,
+        torch.full_like(f_evg_target, 2.5 * alpha_yr),
+        torch.full_like(f_evg_target, alpha_yr),
+    )
     if f_crop_eff is not None or f_past_eff is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(f_evg_target)
         fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(f_evg_target)
         f_managed = torch.clamp(fc_0 + fp_0, 0.0, 1.0)
         f_evg_target = f_evg_target * (1.0 - f_managed)
-        alpha_evg_lulcc = torch.where(f_managed > 1.0e-3, torch.full_like(f_evg_target, max(alpha_yr, 0.05)), torch.full_like(f_evg_target, alpha_yr))
+        alpha_evg_lulcc = torch.where(f_managed > 1.0e-3, torch.full_like(f_evg_target, max(alpha_yr, 0.05)), alpha_evg_nat)
     else:
         f_managed = None
-        alpha_evg_lulcc = alpha_yr
-    f_evg_prev = bio.f_evg if bio.f_evg is not None else (0.5 * veg.to(daily_temp_k.dtype))
+        alpha_evg_lulcc = alpha_evg_nat
     f_evg_new = torch.where(veg, (1.0 - alpha_evg_lulcc) * f_evg_prev + alpha_evg_lulcc * f_evg_target, torch.zeros_like(f_evg_target))
     bio.f_evg = torch.clamp(f_evg_new, 0.0, 1.0)
 
@@ -1930,11 +1943,11 @@ def update_daily_lai_root_height(
         hc_target = f_nat * hc_target + fc_0 * torch.clamp(hc_target, max=1.2) + fp_0 * torch.clamp(hc_target, max=0.5)
     alpha_hc_base = torch.where(
         hc_target > bio.h_canopy,
-        torch.full_like(hc_target, 2.5 * alpha_yr),
+        torch.full_like(hc_target, 3.5 * alpha_yr),
         torch.where(
-            ws_b < 0.35,
-            torch.full_like(hc_target, 3.0 * alpha_yr),
-            torch.full_like(hc_target, 1.5 * alpha_yr),
+            (ws_b < 0.35) | (bio.h_canopy > hc_target + 4.0),
+            torch.full_like(hc_target, 4.5 * alpha_yr),
+            torch.full_like(hc_target, 2.2 * alpha_yr),
         ),
     )
     if f_managed is not None:
