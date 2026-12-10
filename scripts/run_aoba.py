@@ -933,7 +933,7 @@ def _build_same_res_edge_perm(
     nc = int(xyz_old.shape[0])
     ne = int(new_mesh.n_edges)
     hull = ConvexHull(xyz_old)
-    tris_old = hull.simplices
+    tris_old = hull.simplices.astype(np.int64)
     if int(tris_old.shape[0]) * 3 != 2 * ne:
         return None, None
     raw_a = tris_old[:, [0, 1, 2]].ravel()
@@ -2031,9 +2031,25 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     if not isinstance(v, torch.Tensor):
                         setattr(model.land_carbon, k, v)
                     elif k.endswith("_comp"):
-                        tgt = getattr(model.land_carbon, k)
-                        if isinstance(tgt, torch.Tensor):
-                            tgt.zero_()
+                        if (
+                            is_same_res_atm_perm
+                            and not needs_subremap
+                            and isinstance(v, torch.Tensor)
+                            and v.ndim >= 1
+                            and int(v.shape[-1]) == lc_old_n
+                        ):
+                            rm = _remap_horizontal_tensor(v.cpu(), atm_h_idx, nc_old, lc_sub_old, lc_sub_new)
+                            setattr(model.land_carbon, k, rm.to(device=device))
+                        else:
+                            tgt = getattr(model.land_carbon, k)
+                            if isinstance(tgt, torch.Tensor):
+                                tgt.zero_()
+                            elif isinstance(v, torch.Tensor) and v.ndim >= 1 and int(v.shape[-1]) == lc_old_n:
+                                setattr(
+                                    model.land_carbon,
+                                    k,
+                                    torch.zeros((*(v.shape[:-1]), lc_new_n), device=device, dtype=v.dtype),
+                                )
                     elif v.ndim >= 1 and int(v.shape[-1]) == lc_old_n:
                         rm = _remap_horizontal_tensor(v.cpu(), atm_h_idx, nc_old, lc_sub_old, lc_sub_new)
                         setattr(model.land_carbon, k, rm.to(device=device))
@@ -2210,9 +2226,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ow = ckpt["ocean_waves"]
         ck_ow_nc = int(ck_ow["hs_m"].shape[0]) if isinstance(ck_ow.get("hs_m"), torch.Tensor) else -1
         if ck_ow_nc == int(w_mesh_act.n_cells):
+            _ow_perm = ckpt.get("_same_res_ocn_perm") if model.ocn_mesh is not None else (atm_h_idx if is_same_res_atm_perm else None)
+            _use_ow_perm = isinstance(_ow_perm, torch.Tensor) and int(_ow_perm.numel()) == ck_ow_nc
             for k, v in ck_ow.items():
                 if hasattr(model.ocean_waves, k):
-                    setattr(model.ocean_waves, k, v.to(device=w_dev) if isinstance(v, torch.Tensor) else v)
+                    if _use_ow_perm and isinstance(v, torch.Tensor) and v.ndim == 1 and int(v.shape[0]) == ck_ow_nc:
+                        setattr(model.ocean_waves, k, v.cpu().index_select(0, _ow_perm).to(device=w_dev))
+                    else:
+                        setattr(model.ocean_waves, k, v.to(device=w_dev) if isinstance(v, torch.Tensor) else v)
         elif ck_ow_nc > 0:
             from aoba.scvt_mesh import build_scvt_mesh
 

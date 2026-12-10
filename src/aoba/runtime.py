@@ -105,16 +105,26 @@ def get_cache_dir(subdir: str | None = None) -> Path:
     return target
 
 
+def _has_all_earth2014_layers(d: Path) -> bool:
+    return d.is_dir() and all((d / f"Earth2014.{layer}.5min.geod.bin").is_file() for layer in EARTH2014_REQUIRED_LAYERS)
+
+
 def resolve_earth2014_dir(earth2014_dir: str | Path | None = None) -> Path:
     """Resolve `earth2014_dir` cleanly relative to repo root / `AOBA_DATA_DIR`."""
     default_dir = get_data_dir() / "boundary" / "earth2014_5min"
     if earth2014_dir is None or str(earth2014_dir).strip() == "":
         return default_dir
     p = Path(earth2014_dir).expanduser()
-    if p.is_absolute() or p.exists():
+    if p.is_absolute() or _has_all_earth2014_layers(p):
         return p
     repo_rel = Path(__file__).resolve().parents[2] / p
-    return repo_rel if (repo_rel.exists() or str(p) == "data/boundary/earth2014_5min") else default_dir
+    if _has_all_earth2014_layers(repo_rel):
+        return repo_rel
+    if str(p) == "data/boundary/earth2014_5min":
+        if _has_all_earth2014_layers(default_dir) or os.environ.get("AOBA_DATA_DIR", "").strip() != "":
+            return default_dir
+        return repo_rel
+    return default_dir
 
 
 def _download_file(url: str, dst: Path, *, prefer_wget: bool = False) -> None:

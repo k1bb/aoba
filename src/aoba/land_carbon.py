@@ -1475,6 +1475,7 @@ def apply_lulcc_carbon_fluxes(
 
     if lc.c_wood_prod is None:
         lc.c_wood_prod = torch.zeros_like(lc.c_wood)
+    if lc.c_wood_prod_comp is None:
         lc.c_wood_prod_comp = torch.zeros_like(lc.c_wood)
     assert lc.c_wood_prod_comp is not None
 

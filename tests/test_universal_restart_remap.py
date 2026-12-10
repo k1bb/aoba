@@ -173,6 +173,10 @@ def test_same_res_v3_to_v4_lossless_velocity_and_zarr_alignment(tmp_path: Path) 
         ocean_nz=6,
         enable_ocean_bgc=False,
         enable_seaice_evp_itd=True,
+        enable_land_carbon=True,
+        enable_lulcc=True,
+        lulcc_scenario="constant_1850",
+        enable_wave_coupling=True,
         use_earth2014=False,
     )
     model = init_aoba_model(cfg, device=device)
@@ -237,8 +241,27 @@ def test_same_res_v3_to_v4_lossless_velocity_and_zarr_alignment(tmp_path: Path) 
     raw["mesh_coords"]["ocn_xyz"] = torch.from_numpy(xyz_v3)
     raw["mesh_coords"].pop("ocn_u_cell", None)
     raw["mesh_coords"].pop("ocn_v_cell", None)
+    if isinstance(raw.get("land_carbon"), dict):
+        for _lk, _lv in list(raw["land_carbon"].items()):
+            if isinstance(_lv, torch.Tensor) and _lv.ndim >= 1 and int(_lv.shape[-1]) == model.mesh.n_cells:
+                raw["land_carbon"][_lk] = _lv.index_select(_lv.ndim - 1, v4_of_v3)
+    if isinstance(raw.get("ocean_waves"), dict):
+        for _wk, _wv in list(raw["ocean_waves"].items()):
+            if isinstance(_wv, torch.Tensor) and _wv.ndim == 1 and int(_wv.shape[0]) == model.mesh.n_cells:
+                raw["ocean_waves"][_wk] = _wv.index_select(0, v4_of_v3)
     torch.save(raw, ckpt_path)
 
+    dst = init_aoba_model(cfg, device=device)
+    dst.ogcm.u_edge.zero_()
+    dst.ogcm.u_baro.zero_()
+    dst.ogcm.seaice_evp.u_ice_e.zero_()
+    meta = runner._load_restart_into_model(dst, ckpt_path, device)
+    assert meta.get("_same_res_atm_perm") is not None
+    assert dst.land_carbon is not None and dst.land_carbon.c_wood_prod_comp is not None
+    diag_after = step_aoba_model(dst)
+    assert torch.isfinite(torch.tensor(diag_after.global_mean_t_sfc_k))
+    assert runner._inspect_nonfinite_state(dst) == []
+    # Re-load cleanly for exact step-0 velocity comparison
     dst = init_aoba_model(cfg, device=device)
     dst.ogcm.u_edge.zero_()
     dst.ogcm.u_baro.zero_()
@@ -260,6 +283,18 @@ def test_same_res_v3_to_v4_lossless_velocity_and_zarr_alignment(tmp_path: Path) 
         export_aoba_snapshot_xarray(dst, include_2d=True, include_3d=False), atm_idx, ocn_idx
     )
     assert float(np.max(np.abs(snap_aligned["lat_cell"].values - mesh_ds_v3["lat_cell"].values))) < 1.0e-4
+
+    # Verify glevel=7 (nc=163842, nc^2 > 2^31 - 1) avoids int32 edge-key overflow in _build_same_res_edge_perm
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    m_g7 = build_scvt_mesh(7, use_earth2014=False, device=device)
+    inv_p7 = torch.from_numpy(np.random.default_rng(7).permutation(m_g7.n_cells))
+    xyz_g7_v3 = m_g7.xyz_cell[inv_p7].clone()
+    _, nn_g7 = cKDTree(xyz_g7_v3.numpy().astype(np.float64)).query(m_g7.xyz_cell.numpy().astype(np.float64), k=1)
+    g7_e_idx, g7_e_sgn = runner._build_same_res_edge_perm(
+        xyz_g7_v3, m_g7, torch.from_numpy(np.asarray(nn_g7, dtype=np.int64))
+    )
+    assert g7_e_idx is not None and g7_e_sgn is not None and tuple(g7_e_idx.shape) == (int(m_g7.n_edges),)
 
 
 if __name__ == "__main__":
