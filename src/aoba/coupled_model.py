@@ -5805,6 +5805,7 @@ def step_aoba_model(
                 _has_ccn3d_t = ccn_aero_3d is not None
                 _has_inp_bc_t = inp_bc_3d is not None
                 _conv_mem_in = get_convective_memory_features(model.crm_distill, _sub_to_cell(sfc_diag_sub.buoy_flux, nc, n_sub))
+                m_org_sd = torch.clamp(_conv_mem_in[:, 1] / 2.5, min=0.0, max=1.0)
 
                 def _super_ossp_pre_teacher_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                     (
@@ -6576,11 +6577,8 @@ def step_aoba_model(
                     rho_ctx_t, ex_ctx_t, t0_ctx_t = rho_pre_sd[:, t_idx], exner_mynn_sd[:, t_idx], temp_mynn_sd[0, t_idx]
                     thm_ctx_t, qn_ctx_t, qp_ctx_t = thm_mynn_sd[:, t_idx], qn_mynn_sd[:, t_idx], qp_pre_sd[:, t_idx]
                     qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t = qc_mynn_sd[:, t_idx], qi_mynn_sd[:, t_idx], u_mynn_sd[:, t_idx], v_mynn_sd[:, t_idx]
-                if not _can_super_ossp_t:
-                    conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
-                    m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
-                else:
-                    m_org_sd = torch.clamp(_conv_mem_in[:, 1] / 2.5, min=0.0, max=1.0)
+                conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
+                m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
                 ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t = pack_teacher_context_and_targets(
                     rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
                     thm_ctx_t, qn_ctx_t, qp_ctx_t,
