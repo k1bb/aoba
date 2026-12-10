@@ -86,7 +86,12 @@ def _ocn_state_summary(
     t_mean = float((og["temp"].double() * h3).sum().item()) * a_ocn_val / max(vol, 1.0) - 273.15
     m_si = ckpt["ocn_sfc"]["m_seaice"].double()
     wet0 = og["wet_c"][0]
-    if lat_ocn is not None and len(lat_ocn) == len(m_si):
+    _ocn_xyz = (ckpt.get("mesh_coords") or {}).get("ocn_xyz")
+    if isinstance(_ocn_xyz, torch.Tensor) and int(_ocn_xyz.shape[0]) == len(m_si):
+        nh_mask = _ocn_xyz[:, 2].double() >= 0.0
+        nh_ice = float(((m_si > 1.0) & wet0 & nh_mask).sum().item()) * a_ocn_val * 1e-12
+        sh_ice = float(((m_si > 1.0) & wet0 & (~nh_mask)).sum().item()) * a_ocn_val * 1e-12
+    elif lat_ocn is not None and len(lat_ocn) == len(m_si):
         lat_t = torch.as_tensor(lat_ocn, dtype=torch.float64)
         nh_ice = float(((m_si > 1.0) & wet0 & (lat_t >= 0)).sum().item()) * a_ocn_val * 1e-12
         sh_ice = float(((m_si > 1.0) & wet0 & (lat_t < 0)).sum().item()) * a_ocn_val * 1e-12
