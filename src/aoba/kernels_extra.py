@@ -9473,17 +9473,18 @@ def run_crm_sgs_metal(
             "dThm": torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32),
             "cs_lam2": None,
             "cs_meta": None,
-            "dz_ref": None,
+            "dz_ptr": -1,
             "dz_ver": -1,
         }
         _cache_put(_SGS_WS_CACHE, key, ws)
 
-    dz_ver = getattr(dz_c, "_version", 0)
-    cs_meta = (float(dx), float(dy), float(c_s))
-    if ws["cs_lam2"] is None or ws["cs_meta"] != cs_meta or ws["dz_ref"] is not dz_c or ws["dz_ver"] != dz_ver:
+    dz_ptr = int(dz_c.data_ptr())
+    dz_ver = int(getattr(dz_c, "_version", 0))
+    cs_meta = (float(dx), float(dy), float(c_s), int(dz_cols))
+    if ws["cs_lam2"] is None or ws["cs_meta"] != cs_meta or ws.get("dz_ptr") != dz_ptr or ws["dz_ver"] != dz_ver:
         ws["cs_lam2"] = _scotti_cs_lam2(dz_2d, dx, dy, c_s)
         ws["cs_meta"] = cs_meta
-        ws["dz_ref"] = dz_c
+        ws["dz_ptr"] = dz_ptr
         ws["dz_ver"] = dz_ver
 
     grav_eff = float(C.GRAVITY if gravity is None else gravity)

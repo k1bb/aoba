@@ -528,17 +528,36 @@ def compute_flexpft_rates(
     i_pos = torch.clamp(par_wm2, min=0.0)
     i_thresh = (FLEXPFT_ZETA_CHL * FLEXPFT_RM_CHL_D) / FLEXPFT_ALPHA_I
     above_i0 = i_pos > i_thresh
-    i_safe = torch.clamp(i_pos, min=i_thresh + 1.0e-6)
-    x_light = (FLEXPFT_ALPHA_I * i_safe) / (FLEXPFT_ZETA_CHL * v0_chl)
-    r_maint = (FLEXPFT_RM_CHL_D * f_temp) / v0  # = R_M^Chl / mu_max (temperature-coherent)
-    y_arg = torch.log(1.0 + r_maint) + 1.0 + x_light
-    w_val = _lambert_w0_exp(y_arg)
-    theta_raw = (1.0 / FLEXPFT_ZETA_CHL) + (v0_chl / (FLEXPFT_ALPHA_I * i_safe)) * (1.0 - w_val)
-    theta_hat = torch.where(
-        above_i0,
-        torch.clamp(theta_raw, min=0.0, max=FLEXPFT_THETA_MAX),
-        torch.zeros_like(i_pos),
-    ) * wet_cf
+    _dyn_ok = not (
+        (par_wm2.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
+        or (hasattr(torch, "compiler") and torch.compiler.is_compiling())
+    )
+    if _dyn_ok:
+        lit_mask = above_i0 & (wet_cf > 0.5)
+        theta_hat = torch.zeros_like(i_pos)
+        if bool(lit_mask.any()):
+            i_lit = torch.clamp(i_pos[lit_mask], min=i_thresh + 1.0e-6)
+            v0_lit = v0[lit_mask]
+            v0c_lit = v0_chl[lit_mask]
+            ft_lit = f_temp[lit_mask]
+            x_light = (FLEXPFT_ALPHA_I * i_lit) / (FLEXPFT_ZETA_CHL * v0c_lit)
+            r_maint = (FLEXPFT_RM_CHL_D * ft_lit) / v0_lit
+            y_arg = torch.log(1.0 + r_maint) + 1.0 + x_light
+            w_val = _lambert_w0_exp(y_arg)
+            theta_raw = (1.0 / FLEXPFT_ZETA_CHL) + (v0c_lit / (FLEXPFT_ALPHA_I * i_lit)) * (1.0 - w_val)
+            theta_hat[lit_mask] = torch.clamp(theta_raw, min=0.0, max=FLEXPFT_THETA_MAX) * wet_cf[lit_mask]
+    else:
+        i_safe = torch.clamp(i_pos, min=i_thresh + 1.0e-6)
+        x_light = (FLEXPFT_ALPHA_I * i_safe) / (FLEXPFT_ZETA_CHL * v0_chl)
+        r_maint = (FLEXPFT_RM_CHL_D * f_temp) / v0  # = R_M^Chl / mu_max (temperature-coherent)
+        y_arg = torch.log(1.0 + r_maint) + 1.0 + x_light
+        w_val = _lambert_w0_exp(y_arg)
+        theta_raw = (1.0 / FLEXPFT_ZETA_CHL) + (v0_chl / (FLEXPFT_ALPHA_I * i_safe)) * (1.0 - w_val)
+        theta_hat = torch.where(
+            above_i0,
+            torch.clamp(theta_raw, min=0.0, max=FLEXPFT_THETA_MAX),
+            torch.zeros_like(i_pos),
+        ) * wet_cf
 
     # Light limitation S(I, T) = 1 - exp(-alpha * theta_hat * I / (mu_max * F(T))) (Eq. 2)
     # Using -expm1 for float32 accuracy as I -> 0.
@@ -1042,6 +1061,61 @@ def _bgc_ecosystem_core(
     )
 
 
+# Compact 4-bit nibble mapping from BGC tracer slot (0..9) -> q_comp slot (0..4, 15 = no compensation):
+# 0:no3->0, 1:phy->15, 2:phy_c->15, 3:zoo->15, 4:det_n->15, 5:det_c->15, 6:dic->1, 7:alk->2, 8:fe->3, 9:o2->4
+_BGC_Q_CORE_ATTRS: tuple[str, ...] = ("no3", "phy", "phy_c", "zoo", "det_n", "det_c", "dic", "alk", "fe")
+_BGC_C_CORE_ATTRS: tuple[str, ...] = ("no3_comp", "dic_comp", "alk_comp", "fe_comp")
+_BGC_COMP_SLOTS: tuple[int, ...] = (0, 15, 15, 15, 15, 15, 1, 2, 3, 4)
+
+
+def _pack_bgc_kahan_map(slots: tuple[int, ...]) -> int:
+    kmap = 0
+    for idx, s in enumerate(slots):
+        kmap |= (int(s) & 0xF) << (4 * idx)
+    return kmap
+
+
+def _ensure_bgc_packed_views(
+    bgc: OceanBGCState,
+    use_o2: bool,
+    persistent_gpu: bool,
+) -> tuple[torch.Tensor, torch.Tensor, bool]:
+    """Return `(qt [nt, nzo, nc], ct [nc_comp, nzo, nc], is_persistent)` without zero_c padding."""
+    q_attrs = _BGC_Q_CORE_ATTRS + (("o2",) if use_o2 else ())
+    c_attrs = _BGC_C_CORE_ATTRS + (("o2_comp",) if use_o2 else ())
+    if not persistent_gpu:
+        qt = torch.stack([getattr(bgc, a) for a in q_attrs], dim=0)
+        ct = torch.stack([getattr(bgc, a) for a in c_attrs], dim=0)
+        return qt, ct, False
+
+    dev = bgc.dic.device
+    dtype = bgc.dic.dtype
+    nzo, nc = bgc.dic.shape
+    qt_buf = getattr(bgc, "_qt_buf", None)
+    if qt_buf is None or qt_buf.shape != (10, nzo, nc) or qt_buf.device != dev or qt_buf.dtype != dtype:
+        qt_buf = torch.zeros((10, nzo, nc), device=dev, dtype=dtype)
+        setattr(bgc, "_qt_buf", qt_buf)
+    ct_buf = getattr(bgc, "_ct_buf", None)
+    if ct_buf is None or ct_buf.shape != (5, nzo, nc) or ct_buf.device != dev or ct_buf.dtype != dtype:
+        ct_buf = torch.zeros((5, nzo, nc), device=dev, dtype=dtype)
+        setattr(bgc, "_ct_buf", ct_buf)
+
+    for idx, attr in enumerate(q_attrs):
+        cur = getattr(bgc, attr)
+        sl = qt_buf[idx]
+        if cur.data_ptr() != sl.data_ptr() or cur.shape != sl.shape or not cur.is_contiguous():
+            sl.copy_(cur)
+            setattr(bgc, attr, sl)
+    bgc.fe_sfc = bgc.fe[0]
+    for idx, attr in enumerate(c_attrs):
+        cur = getattr(bgc, attr)
+        sl = ct_buf[idx]
+        if cur.data_ptr() != sl.data_ptr() or cur.shape != sl.shape or not cur.is_contiguous():
+            sl.copy_(cur)
+            setattr(bgc, attr, sl)
+    return qt_buf[: len(q_attrs)], ct_buf[: len(c_attrs)], True
+
+
 def step_ocean_bgc_flexpft(
     bgc: OceanBGCState,
     ogcm,
@@ -1141,8 +1215,14 @@ def step_ocean_bgc_flexpft(
         dfe_margin = (FE_SED_FLUX_SURF * (dt / C.SECONDS_PER_DAY) / torch.clamp(h_eff, min=1.0)) * f_margin_wall
         fe_m, fe_mc = _kahan_add(bgc.fe, dfe_margin, bgc.fe_comp)
         fe_in_m = (fe_m >= 1.0e-4) & (fe_m <= 10.0) & (wet_cf > 0.5)
-        bgc.fe = torch.clamp(fe_m, min=1.0e-4, max=10.0) * wet_cf
-        bgc.fe_comp = torch.where(fe_in_m, fe_mc, torch.zeros_like(fe_mc)) * wet_cf
+        fe_upd = torch.clamp(fe_m, min=1.0e-4, max=10.0) * wet_cf
+        fe_c_upd = torch.where(fe_in_m, fe_mc, torch.zeros_like(fe_mc)) * wet_cf
+        if getattr(bgc, "_qt_buf", None) is not None and not ((dev.type == "cuda") and torch.cuda.is_current_stream_capturing()):
+            bgc.fe.copy_(fe_upd)
+            bgc.fe_comp.copy_(fe_c_upd)
+        else:
+            bgc.fe = fe_upd
+            bgc.fe_comp = fe_c_upd
         bgc.fe_sfc = bgc.fe[0]
 
     # Lazily allocate 3D dissolved O2 with map-free AOU-consistent vertical OMZ profile
@@ -1177,6 +1257,7 @@ def step_ocean_bgc_flexpft(
 
     use_o2 = enable_o2_omz and bgc.o2 is not None and bgc.o2_comp is not None
     nt = 10 if use_o2 else 9
+    k_idx_comp = [0, 6, 7, 8, 9] if use_o2 else [0, 6, 7, 8]
 
     # 1. Conservative 3D Advection + Full Rotated Redi Diffusion
     ref_key = f"bgc_ref_b_{nt}"
@@ -1187,20 +1268,15 @@ def step_ocean_bgc_flexpft(
             ref_vals.append(O2_GLOBAL_MEAN)
         bgc_ref = torch.tensor(ref_vals, device=dev, dtype=dtype).view(nt, 1, 1)
         cache[ref_key] = bgc_ref
-    zero_c = cache.get("bgc_zero_c")
-    if zero_c is None or zero_c.shape != (nzo, nc):
-        zero_c = torch.zeros((nzo, nc), device=dev, dtype=dtype)
-        cache["bgc_zero_c"] = zero_c
-
-    q_list = [bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe]
-    c_list = [bgc.no3_comp, zero_c, zero_c, zero_c, zero_c, zero_c, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp]
-    if use_o2:
-        q_list.append(bgc.o2)
-        c_list.append(bgc.o2_comp)
-    qt = torch.stack(q_list, dim=0)
-    ct = torch.stack(c_list, dim=0)
 
     on_gpu_f32 = get_active_gpu_backend(dev) in ("mps", "cuda") and dtype == torch.float32
+    _capturing_cg = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+    use_gpu_vdiff = on_gpu_f32 and (2 <= nzo <= 64)
+    qt, ct, is_persistent = _ensure_bgc_packed_views(
+        bgc, use_o2=use_o2, persistent_gpu=(use_gpu_vdiff and not _capturing_cg)
+    )
+    kmap_all = _pack_bgc_kahan_map(_BGC_COMP_SLOTS[:nt])
+
     use_gpu_fct = (
         use_gpu_ogcm
         and on_gpu_f32
@@ -1236,18 +1312,13 @@ def step_ocean_bgc_flexpft(
                 bgc_batch = min(nt, 2)
         else:
             bgc_batch = nt if _nzo_nc <= 2_500_000 else (min(nt, 5) if _nzo_nc <= 3_500_000 else min(nt, 2))
-        znl_k = f"bgc_zero_nl_{bgc_batch}"
-        zero_nl_b = cache.get(znl_k)
-        if zero_nl_b is None or zero_nl_b.shape != (bgc_batch, nzo - 1, nc):
-            zero_nl_b = torch.zeros((bgc_batch, nzo - 1, nc), device=dev, dtype=dtype)
-            cache[znl_k] = zero_nl_b
         for i0 in range(0, nt, bgc_batch):
             i1 = min(i0 + bgc_batch, nt)
-            bi = i1 - i0
+            kmap_sub = _pack_bgc_kahan_map(_BGC_COMP_SLOTS[i0:i1])
             dispatch_ogcm_fct_zstar_metal(
                 q=qt[i0:i1],
-                q_comp=ct[i0:i1],
-                f_nl_q=zero_nl_b[:bi],
+                q_comp=ct,
+                f_nl_q=None,
                 h_u_edge=h_u_edge,
                 sx_int=sx_int,
                 w_star=w_star,
@@ -1271,46 +1342,54 @@ def step_ocean_bgc_flexpft(
                 kappa_redi=float(KAPPA_REDI_HORIZ),
                 enable_full_redi=bool(enable_full_redi),
                 in_place=True,
+                kahan_map=kmap_sub,
             )
     else:
-        znl_key = f"bgc_zero_nl_{nt}"
-        zero_nl = cache.get(znl_key)
-        if zero_nl is None or zero_nl.shape != (nt, nzo - 1, nc):
-            zero_nl = torch.zeros((nt, nzo - 1, nc), device=dev, dtype=dtype)
-            cache[znl_key] = zero_nl
         adv_b_fn = maybe_cuda_compile(_ogcm_advect_redi_batch, device=dev)
-        qt, ct = adv_b_fn(
-            qt, ct, zero_nl, h_u_edge, sx_int, w_vel, h_e, h_c_safe, h0_new, dh0_eff,
+        qt_adv, dq_adv = adv_b_fn(
+            qt, None, None, h_u_edge, sx_int, w_vel, h_e, h_c_safe, h0_new, dh0_eff,
             dz_c_int, inv_dc_edge, wet_cf, wet_ef, wet_int_cf, wet_int_ef,
             c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
             bgc_ref, dt, enable_full_redi,
         )
+        qt_k_sub, ct_upd = _kahan_add(qt[k_idx_comp], dq_adv[k_idx_comp], ct)
+        if is_persistent:
+            qt.copy_(qt_adv)
+            qt[k_idx_comp] = qt_k_sub
+            ct.copy_(ct_upd)
+        else:
+            qt = qt_adv.clone()
+            qt[k_idx_comp] = qt_k_sub
+            ct = ct_upd
 
     # 2. Strictly Conservative Flux-Increment Implicit Vertical Mixing
-    if on_gpu_f32 and 2 <= nzo <= 64:
+    if use_gpu_vdiff:
         # Factor shared tridiagonal ONCE per ocean column across all B tracers (zero temp 3D buffers)
         clamp_mask = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 8) | ((1 << 9) if use_o2 else 0)
         qt, ct = dispatch_ogcm_multi_vdiff_metal(
-            q=qt, q_comp=ct, c_dif=c_dif, h_eff=h_eff, wet_cf=wet_cf, clamp_nonneg_mask=clamp_mask
+            q=qt,
+            q_comp=ct,
+            c_dif=c_dif,
+            h_eff=h_eff,
+            wet_cf=wet_cf,
+            clamp_nonneg_mask=clamp_mask,
+            kahan_map=kmap_all,
         )
-        # Clone slices out of batched (nt, nzo, nc) storage when executing eagerly so unused
-        # buffers can be freed immediately; during CUDA Graph capture keep slices inside the graph pool.
-        _capturing_cg = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
-
-        def _slice_out(t: torch.Tensor) -> torch.Tensor:
-            return t if _capturing_cg else t.clone()
-
-        bgc.no3, bgc.no3_comp = _slice_out(qt[0]), _slice_out(ct[0])
-        bgc.phy = _slice_out(qt[1])
-        bgc.phy_c = _slice_out(qt[2])
-        bgc.zoo = _slice_out(qt[3])
-        bgc.det_n = _slice_out(qt[4])
-        bgc.det_c = _slice_out(qt[5])
-        bgc.dic, bgc.dic_comp = _slice_out(qt[6]), _slice_out(ct[6])
-        bgc.alk, bgc.alk_comp = _slice_out(qt[7]), _slice_out(ct[7])
-        bgc.fe, bgc.fe_comp = torch.clamp(qt[8], min=1.0e-4) * wet_cf, ct[8] * wet_cf
-        if use_o2:
-            bgc.o2, bgc.o2_comp = _slice_out(qt[9]), _slice_out(ct[9])
+        if is_persistent:
+            qt[8].clamp_(min=1.0e-4).mul_(wet_cf)
+            ct[3].mul_(wet_cf)
+        else:
+            bgc.no3, bgc.no3_comp = qt[0], ct[0]
+            bgc.phy = qt[1]
+            bgc.phy_c = qt[2]
+            bgc.zoo = qt[3]
+            bgc.det_n = qt[4]
+            bgc.det_c = qt[5]
+            bgc.dic, bgc.dic_comp = qt[6], ct[1]
+            bgc.alk, bgc.alk_comp = qt[7], ct[2]
+            bgc.fe, bgc.fe_comp = torch.clamp(qt[8], min=1.0e-4) * wet_cf, ct[3] * wet_cf
+            if use_o2:
+                bgc.o2, bgc.o2_comp = qt[9], ct[4]
         del qt, ct
     else:
         if a_t is None or b_t is None or d_t is None:
@@ -1332,19 +1411,19 @@ def step_ocean_bgc_flexpft(
         f_imp = c_dif_b * (q_diff + (dq_imp[:, 1:] - dq_imp[:, :-1]))
         dq_cons = ((torch.cat([f_imp, z_row], dim=1) - torch.cat([z_row, f_imp], dim=1)) / h_eff_b) * wet_cf.unsqueeze(0)
 
-        qt_k, ct_k = _kahan_add(qt, dq_cons, ct)
-        bgc.no3, bgc.no3_comp = qt_k[0].clone(), ct_k[0].clone()
+        qt_k_sub, ct_k = _kahan_add(qt[k_idx_comp], dq_cons[k_idx_comp], ct)
+        bgc.no3, bgc.no3_comp = qt_k_sub[0].clone(), ct_k[0].clone()
         bgc.phy = torch.clamp(qt[1] + dq_cons[1], min=0.0) * wet_cf
         bgc.phy_c = torch.clamp(qt[2] + dq_cons[2], min=0.0) * wet_cf
         bgc.zoo = torch.clamp(qt[3] + dq_cons[3], min=0.0) * wet_cf
         bgc.det_n = torch.clamp(qt[4] + dq_cons[4], min=0.0) * wet_cf
         bgc.det_c = torch.clamp(qt[5] + dq_cons[5], min=0.0) * wet_cf
-        bgc.dic, bgc.dic_comp = qt_k[6].clone(), ct_k[6].clone()
-        bgc.alk, bgc.alk_comp = qt_k[7].clone(), ct_k[7].clone()
-        bgc.fe, bgc.fe_comp = torch.clamp(qt_k[8], min=1.0e-4) * wet_cf, ct_k[8] * wet_cf
+        bgc.dic, bgc.dic_comp = qt_k_sub[1].clone(), ct_k[1].clone()
+        bgc.alk, bgc.alk_comp = qt_k_sub[2].clone(), ct_k[2].clone()
+        bgc.fe, bgc.fe_comp = torch.clamp(qt_k_sub[3], min=1.0e-4) * wet_cf, ct_k[3] * wet_cf
         if use_o2:
-            bgc.o2, bgc.o2_comp = torch.clamp(qt_k[9], min=0.0) * wet_cf, ct_k[9].clone() * wet_cf
-        del qt, ct, qt_k, ct_k
+            bgc.o2, bgc.o2_comp = torch.clamp(qt_k_sub[4], min=0.0) * wet_cf, ct_k[4].clone() * wet_cf
+        del qt, ct, qt_k_sub, ct_k
 
     # 3. FlexPFT Ecosystem Reactions, 3D Fe, Implicit Sinking, O2/OMZ+Diazotrophy, & OMIP/mocsy Air-Sea CO2 Exchange
     k_epc100 = cache.get("k_epc100")

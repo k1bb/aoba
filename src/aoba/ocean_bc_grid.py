@@ -477,37 +477,48 @@ def _prepare_bgrid_static_cache(
     dc_mean = max(float(dc64.mean().item()), 1.0)
     h_e64 = h_e_safe.detach().cpu().to(torch.float64)
     wet_e64 = wet_ef.detach().cpu().to(torch.float64)
-    n_wet_cpu = wet_e64[:, eov_cpu].sum(dim=-1)
-    is_int_v64 = (n_wet_cpu > 2.5).to(torch.float64)
-    n_int_v_e64 = is_int_v64[:, v0_cpu] + is_int_v64[:, v1_cpu]
-    alpha_cor_e64 = torch.where(
-        n_int_v_e64 > 0.5,
-        1.0 / torch.clamp(n_int_v_e64, min=1.0),
-        torch.zeros_like(n_int_v_e64),
-    )
-    w_e_skew64 = (
-        0.25 * h_e64 * ((dc64 / dc_mean) * (dv64 / dc_mean)).unsqueeze(0) * wet_e64 * alpha_cor_e64
-    )
-    w_ve64 = w_e_skew64[:, eov_cpu]
-
+    ge_norm64 = ((dc64 / dc_mean) * (dv64 / dc_mean)).unsqueeze(0)
     r_v64 = g64["r_vert"]
     n_ve64 = g64["n_xyz_e"][:, eov_cpu]
     n_proj64 = n_ve64 - (n_ve64 * r_v64.unsqueeze(-1)).sum(dim=0, keepdim=True) * r_v64.unsqueeze(-1)
     np_sq64 = (n_proj64 * n_proj64).sum(dim=0)
-    tr_G = (w_ve64 * np_sq64.unsqueeze(0)).sum(dim=-1)
     s01 = (torch.linalg.cross(n_proj64[:, :, 0], n_proj64[:, :, 1], dim=0) * r_v64).sum(dim=0).pow(2)
     s12 = (torch.linalg.cross(n_proj64[:, :, 1], n_proj64[:, :, 2], dim=0) * r_v64).sum(dim=0).pow(2)
     s20 = (torch.linalg.cross(n_proj64[:, :, 2], n_proj64[:, :, 0], dim=0) * r_v64).sum(dim=0).pow(2)
-    det_G = (
-        w_ve64[:, :, 0] * w_ve64[:, :, 1] * s01.unsqueeze(0)
-        + w_ve64[:, :, 1] * w_ve64[:, :, 2] * s12.unsqueeze(0)
-        + w_ve64[:, :, 2] * w_ve64[:, :, 0] * s20.unsqueeze(0)
+    del n_ve64, n_proj64
+
+    w_e_skew = torch.empty((nzo, int(dc64.shape[0])), device=dev, dtype=dt)
+    inv_skew_v = torch.empty((nzo, nv), device=dev, dtype=dt)
+    alpha_cor_e_out: torch.Tensor | None = (
+        torch.empty((nzo, int(dc64.shape[0])), device=dev, dtype=dt) if not compact_gpu_bc else None
     )
-    S_v = 0.5 * (tr_G + torch.sqrt(torch.clamp(tr_G * tr_G - 4.0 * det_G, min=0.0)))
-    valid_skew = (n_wet_cpu > 2.5) & (det_G > 1.0e-12 * tr_G * tr_G) & (S_v > 1.0e-15)
-    inv_skew_v64 = torch.where(valid_skew, 1.0 / torch.clamp(S_v, min=1.0e-15), torch.zeros_like(S_v))
-    w_e_skew = w_e_skew64.to(device=dev, dtype=dt).contiguous()
-    inv_skew_v = inv_skew_v64.to(device=dev, dtype=dt).contiguous()
+    # Chunk over vertical slabs of 4 levels to cut peak host RAM by 16x at Glevel 7-9 (~8 GB -> ~0.5 GB)
+    for k0 in range(0, nzo, 4):
+        k1 = min(k0 + 4, nzo)
+        we_sl = wet_e64[k0:k1]
+        nw_sl = we_sl[:, eov_cpu].sum(dim=-1)
+        is_int_sl = (nw_sl > 2.5).to(torch.float64)
+        n_int_ve_sl = is_int_sl[:, v0_cpu] + is_int_sl[:, v1_cpu]
+        alpha_sl = torch.where(
+            n_int_ve_sl > 0.5,
+            1.0 / torch.clamp(n_int_ve_sl, min=1.0),
+            torch.zeros_like(n_int_ve_sl),
+        )
+        w_skew_sl = 0.25 * h_e64[k0:k1] * ge_norm64 * we_sl * alpha_sl
+        w_ve_sl = w_skew_sl[:, eov_cpu]
+        tr_g_sl = (w_ve_sl * np_sq64.unsqueeze(0)).sum(dim=-1)
+        det_g_sl = (
+            w_ve_sl[:, :, 0] * w_ve_sl[:, :, 1] * s01.unsqueeze(0)
+            + w_ve_sl[:, :, 1] * w_ve_sl[:, :, 2] * s12.unsqueeze(0)
+            + w_ve_sl[:, :, 2] * w_ve_sl[:, :, 0] * s20.unsqueeze(0)
+        )
+        s_v_sl = 0.5 * (tr_g_sl + torch.sqrt(torch.clamp(tr_g_sl * tr_g_sl - 4.0 * det_g_sl, min=0.0)))
+        valid_sl = (nw_sl > 2.5) & (det_g_sl > 1.0e-12 * tr_g_sl * tr_g_sl) & (s_v_sl > 1.0e-15)
+        inv_s_sl = torch.where(valid_sl, 1.0 / torch.clamp(s_v_sl, min=1.0e-15), torch.zeros_like(s_v_sl))
+        w_e_skew[k0:k1] = w_skew_sl.to(device=dev, dtype=dt)
+        inv_skew_v[k0:k1] = inv_s_sl.to(device=dev, dtype=dt)
+        if alpha_cor_e_out is not None:
+            alpha_cor_e_out[k0:k1] = alpha_sl.to(device=dev, dtype=dt)
 
     bc_static: dict[str, Any] = {
         "wet_int_vf": wet_int_vf,
@@ -526,11 +537,12 @@ def _prepare_bgrid_static_cache(
         "compact_gpu_bc": bool(compact_gpu_bc),
     }
     if not compact_gpu_bc:
+        assert alpha_cor_e_out is not None
         bc_static["n_wet"] = n_wet
         bc_static["wet_vf_any"] = wet_vf_any
         bc_static["wet_vf_int"] = wet_vf_int
         bc_static["wet_vf_coast"] = wet_vf_coast
-        bc_static["alpha_cor_e"] = alpha_cor_e64.to(device=dev, dtype=dt).contiguous()
+        bc_static["alpha_cor_e"] = alpha_cor_e_out.contiguous()
     cache["bc_static"] = bc_static
     return bc_static
 

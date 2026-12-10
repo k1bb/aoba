@@ -241,6 +241,86 @@ def _lloyd_relax_scvt(pts: np.ndarray, n_iter: int = 12) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # 2. Complete Topology, Spherical Areas, & Skew-Symmetric TRiSK Weights
 # ---------------------------------------------------------------------------
+def _spherical_hilbert_order(xyz: np.ndarray) -> np.ndarray:
+    """Return deterministic 64-bit cubed-sphere Hilbert space-filling curve permutation for `[N, 3]` points.
+
+    Co-locates Voronoi cells, dual vertices, and edges in GPU L1/L2 cache lines across Glevel 0..9.
+    """
+    n = int(xyz.shape[0])
+    if n <= 1:
+        return np.arange(n, dtype=np.int64)
+    x = xyz[:, 0]
+    y = xyz[:, 1]
+    z = xyz[:, 2]
+    ax = np.abs(x)
+    ay = np.abs(y)
+    az = np.abs(z)
+    dom_x = (ax >= ay) & (ax >= az)
+    dom_y = (~dom_x) & (ay >= az)
+
+    # Hamiltonian face cycle: 0:+X, 1:+Y, 2:-X, 3:-Y, 4:+Z, 5:-Z
+    face = np.empty(n, dtype=np.uint64)
+    u = np.empty(n, dtype=np.float64)
+    v = np.empty(n, dtype=np.float64)
+
+    px = dom_x & (x >= 0.0)
+    nx = dom_x & (~px)
+    py = dom_y & (y >= 0.0)
+    ny = dom_y & (~py)
+    dom_z = ~(dom_x | dom_y)
+    pz = dom_z & (z >= 0.0)
+    nz_m = dom_z & (~pz)
+
+    face[px] = 0
+    u[px] = y[px] / np.maximum(ax[px], 1.0e-15)
+    v[px] = z[px] / np.maximum(ax[px], 1.0e-15)
+
+    face[py] = 1
+    u[py] = -x[py] / np.maximum(ay[py], 1.0e-15)
+    v[py] = z[py] / np.maximum(ay[py], 1.0e-15)
+
+    face[nx] = 2
+    u[nx] = -y[nx] / np.maximum(ax[nx], 1.0e-15)
+    v[nx] = z[nx] / np.maximum(ax[nx], 1.0e-15)
+
+    face[ny] = 3
+    u[ny] = x[ny] / np.maximum(ay[ny], 1.0e-15)
+    v[ny] = z[ny] / np.maximum(ay[ny], 1.0e-15)
+
+    face[pz] = 4
+    u[pz] = y[pz] / np.maximum(az[pz], 1.0e-15)
+    v[pz] = -x[pz] / np.maximum(az[pz], 1.0e-15)
+
+    face[nz_m] = 5
+    u[nz_m] = y[nz_m] / np.maximum(az[nz_m], 1.0e-15)
+    v[nz_m] = x[nz_m] / np.maximum(az[nz_m], 1.0e-15)
+
+    # Equiangular projection -> 16-bit integer grid [0, 65535]
+    inv_pi4 = 4.0 / np.pi
+    xi = np.clip(0.5 * (1.0 + np.arctan(u) * inv_pi4), 0.0, 1.0 - 1.0e-12)
+    yi = np.clip(0.5 * (1.0 + np.arctan(v) * inv_pi4), 0.0, 1.0 - 1.0e-12)
+    ix = (xi * 65536.0).astype(np.uint64)
+    iy = (yi * 65536.0).astype(np.uint64)
+
+    # Vectorized 16-bit 2D Hilbert curve index h32 in [0, 2^32 - 1]
+    h32 = np.zeros(n, dtype=np.uint64)
+    for bit in range(15, -1, -1):
+        s = np.uint64(1 << bit)
+        rx = (ix >> np.uint64(bit)) & np.uint64(1)
+        ry = (iy >> np.uint64(bit)) & np.uint64(1)
+        h32 += (s * s) * ((np.uint64(3) * rx) ^ ry)
+        rot = ry == 0
+        flip = rot & (rx == 1)
+        ix = np.where(flip, (s - np.uint64(1)) - ix, ix)
+        iy = np.where(flip, (s - np.uint64(1)) - iy, iy)
+        ix_sw = np.where(rot, iy, ix)
+        iy_sw = np.where(rot, ix, iy)
+        ix, iy = ix_sw, iy_sw
+
+    key64 = (face << np.uint64(32)) | h32
+    return np.argsort(key64, kind="mergesort").astype(np.int64)
+
+
 def _build_voronoi_cgrid_topology(
     xyz_cell: np.ndarray,
     radius: float,
@@ -252,6 +332,10 @@ def _build_voronoi_cgrid_topology(
     n_verts = tris.shape[0]
 
     xyz_vert = _circumcenters_on_sphere(xyz_cell, tris)
+    # Order dual vertices along the Spherical Hilbert curve for L1/L2 cache locality
+    ord_v = _spherical_hilbert_order(xyz_vert)
+    tris = tris[ord_v].copy()
+    xyz_vert = xyz_vert[ord_v].copy()
     # Orient every Delaunay triangle CCW around outward `xyz_vert`
     p0, p1, p2 = xyz_cell[tris[:, 0]], xyz_cell[tris[:, 1]], xyz_cell[tris[:, 2]]
     neg = np.einsum("ij,ij->i", np.cross(p1 - p0, p2 - p0), xyz_vert) < 0.0
@@ -278,9 +362,15 @@ def _build_voronoi_cgrid_topology(
     v0 = v_pair[:, 0].copy()
     v1 = v_pair[:, 1].copy()
 
-    # Edge midpoint on Voronoi segment
+    # Edge midpoint on Voronoi segment, sorted along the Spherical Hilbert curve
     re = xyz_vert[v0] + xyz_vert[v1]
     re /= np.maximum(np.linalg.norm(re, axis=1, keepdims=True), 1.0e-15)
+    ord_eh = _spherical_hilbert_order(re)
+    c0 = c0[ord_eh].copy()
+    c1 = c1[ord_eh].copy()
+    v0 = v0[ord_eh].copy()
+    v1 = v1[ord_eh].copy()
+    re = re[ord_eh].copy()
     xyz_edge = re
 
     # Unit normal n_e tangent to sphere at re pointing from c0 -> c1
@@ -695,7 +785,7 @@ def _aggregate_earth2014_to_scvt(
     }
 
 
-_SCVT_CACHE_SCHEMA_VERSION = 3
+_SCVT_CACHE_SCHEMA_VERSION = 4
 
 _SCVT_TOPO_KEYS: tuple[str, ...] = (
     "lat_cell", "lon_cell", "xyz_cell", "area_cell",
@@ -856,7 +946,8 @@ def build_scvt_mesh(
         n_verts = int(topo["area_vert"].shape[0])
     else:
         pts0 = _icosahedron_generators(glevel)
-        xyz_cell = _lloyd_relax_scvt(pts0, n_iter=n_lloyd_iter) if n_lloyd_iter > 0 else pts0
+        xyz_raw = _lloyd_relax_scvt(pts0, n_iter=n_lloyd_iter) if n_lloyd_iter > 0 else pts0
+        xyz_cell = xyz_raw[_spherical_hilbert_order(xyz_raw)].copy()
         topo = _build_voronoi_cgrid_topology(xyz_cell, radius=radius)
 
         n_cells = xyz_cell.shape[0]

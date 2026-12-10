@@ -97,7 +97,11 @@ def _get_wave_swell_geom(mesh: Any, dev: torch.device, dtype: torch.dtype) -> tu
 
 
 def _get_wave_ocn_idx(mesh: Any, is_ocean: torch.Tensor, dev: torch.device) -> tuple[torch.Tensor, int]:
-    key = (int(is_ocean.data_ptr()), int(is_ocean.numel()), dev.type, dev.index)
+    st = getattr(mesh, "surf_type", None) if mesh is not None else None
+    if isinstance(st, torch.Tensor) and int(st.numel()) == int(is_ocean.numel()):
+        key = ("st", int(st.data_ptr()), int(getattr(st, "_version", 0)), int(st.numel()), dev.type, dev.index)
+    else:
+        key = ("io", int(is_ocean.data_ptr()), int(is_ocean.numel()), dev.type, dev.index)
     idx_cache = getattr(mesh, "_wave_ocn_idx_cache", None)
     if idx_cache is not None and key in idx_cache:
         return idx_cache[key]
@@ -106,6 +110,8 @@ def _get_wave_ocn_idx(mesh: Any, is_ocean: torch.Tensor, dev: torch.device) -> t
     if idx_cache is None:
         idx_cache = {}
         setattr(mesh, "_wave_ocn_idx_cache", idx_cache)
+    elif len(idx_cache) >= 8:
+        idx_cache.clear()
     idx_cache[key] = res
     return res
 

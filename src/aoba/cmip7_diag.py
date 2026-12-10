@@ -806,6 +806,7 @@ class CMIP7MonthlyAccumulator:
 
     include_plev19: bool = True
     include_ocean_3d: bool = True
+    acc_device: torch.device | None = None
     sums: dict[str, torch.Tensor] = field(default_factory=dict)
     counts: dict[str, torch.Tensor] = field(default_factory=dict)
     sample_count: int = 0
@@ -850,7 +851,7 @@ class CMIP7MonthlyAccumulator:
             self.sample_count += 1
             return
         src_dev = next(iter(fields.values())).device
-        acc_dev = _resolve_cmip7_acc_device(src_dev)
+        acc_dev = self.acc_device if self.acc_device is not None else _resolve_cmip7_acc_device(src_dev)
         if self.sample_count == 0:
             self.sums = {}
             for k, v in fields.items():
@@ -1058,7 +1059,7 @@ class CMIP7MonthlyAccumulator:
         }
 
     def load_state_dict(self, state: dict[str, Any], device: torch.device) -> None:
-        acc_dev = _resolve_cmip7_acc_device(device)
+        acc_dev = self.acc_device if self.acc_device is not None else _resolve_cmip7_acc_device(device)
         self.sums = {k: v.to(device=acc_dev) for k, v in (state.get("sums") or {}).items()}
         self.counts = {k: v.to(device=acc_dev) for k, v in (state.get("counts") or {}).items()}
         self.sample_count = int(state.get("sample_count", 0))

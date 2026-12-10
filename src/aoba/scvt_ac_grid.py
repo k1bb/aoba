@@ -719,7 +719,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
     alpha_rc: float = 1.0,
     nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence, resolve_c_div_coeff
+    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence, resolve_c_div_coeff, resolve_rk3_stage_n_ac
 
     assert state.u_xyz is not None
     c0 = mesh.cells_on_edge[:, 0]
@@ -782,7 +782,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
 
     if _can_use_hevi_gpu(u0_rc):
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
-            n_ac = max(1, int(math.ceil(dtau / dt_ac_max)))
+            n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
             dt_ac = dtau / float(n_ac)
             (
                 edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top,
@@ -862,7 +862,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
             wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau / 0.45) / dz_c[1:], min=1.0)
             tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
 
-            n_ac = max(1, int(math.ceil(dtau / dt_ac_max)))
+            n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
             dt_ac = dtau / float(n_ac)
 
             rho_dw = 0.5 * (rho_s[:-1] + rho_s[1:])
@@ -1163,6 +1163,7 @@ def _step_scvt_ac_rk3_hevi_impl(
         compute_scvt_divergence,
         compute_vector_laplacian_edge,
         resolve_c_div_coeff,
+        resolve_rk3_stage_n_ac,
     )
 
     assert state.u_xyz is not None
@@ -1267,7 +1268,7 @@ def _step_scvt_ac_rk3_hevi_impl(
 
     if _can_use_hevi_gpu(u0_c):
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
-            n_ac = max(1, int(math.ceil(dtau / dt_ac_max)))
+            n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
             dt_ac = dtau / float(n_ac)
             (
                 edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top,
@@ -1359,7 +1360,7 @@ def _step_scvt_ac_rk3_hevi_impl(
             wn_w_eff = wn_w / torch.clamp((-wn_w) * (dtau / 0.45) / dz_c[1:], min=1.0)
             tend_w_slow = adv_w_h - (wp_w_eff * dw_dz_dn + wn_w_eff * dw_dz_up)
 
-            n_ac = max(1, int(math.ceil(dtau / dt_ac_max)))
+            n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
             dt_ac = dtau / float(n_ac)
 
             rho_dw = 0.5 * (rho_s[:-1] + rho_s[1:])

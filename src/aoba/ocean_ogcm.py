@@ -1104,6 +1104,9 @@ def _ogcm_baroclinic_rk3_core(
     return u_star, a_m, b_m, d_m
 
 
+GAMMA_BT_FB: float = 0.10
+
+
 def _ogcm_barotropic_rk3_core(
     u_star_raw: torch.Tensor,
     u_prev_baro: torch.Tensor,
@@ -1124,34 +1127,33 @@ def _ogcm_barotropic_rk3_core(
     dt_bt: float,
     dt: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure-tensor barotropic mode projection + 2D Wicker-Skamarock RK3 loop (CUDA-compilable)."""
+    """Pure-tensor barotropic mode projection + 2D Generalized Forward-Backward solver (ROMS/MPAS-O).
+
+    Replaces 3-stage RK3 (6 sweeps/substep at CFL=0.35) with Generalized Forward-Backward
+    (`eta_fb = (1 + gamma_fb) * eta^{m+1} - gamma_fb * eta^m`, `gamma_fb = 0.10`, 2 sweeps/substep
+    at CFL=0.62 -> ~5.3x fewer sweeps) with `|mu|^2 = 1 - gamma_fb * lambda^2 <= 1` selective
+    2-dx gravity-wave noise damping and exact steady geostrophic invariance.
+    """
     u_star = u_star_raw * wet_ef
     u_star_baro = (u_star * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
-    # Depth-averaged slow tendency minus the barotropic PGF already integrated inside Step 4
-    # (`p_bt0 = rho_0 * g * eta_old` in `p_bern` eliminates the O(f*dt*g*grad(eta)) split-explicit
-    # Coriolis truncation error over ocean fronts & steep bathymetry; Shchepetkin & McWilliams, 2005;
-    # Ringler et al., 2013), plus implicit fast-fluctuation damping `-r_pert*(u_stage - u_prev_baro)`
-    # with `r_pert = 1/dt` (zero drag on steady geostrophic currents).
     r_bt_pert = 1.0 / max(dt, 1.0)
     pgf_bt0 = g_inv_dc * (eta_old[c1] - eta_old[c0]) * ocn_e0f
     f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) - pgf_bt0 + r_bt_pert * u_prev_baro
     u_bt = u_baro_prev * ocn_e0f
-    eta_bt = eta_old
+    eta_bt = eta_old * is_ocn_f
     u_bt_acc = torch.zeros_like(u_bt)
-    dt1 = dt_bt / 3.0
-    dt2 = 0.5 * dt_bt
-    dt3 = dt_bt
+    inv_damp = 1.0 / (1.0 + dt_bt * r_bt_pert)
+    c_fb1 = 1.0 + GAMMA_BT_FB
+    c_fb0 = GAMMA_BT_FB
+    flux_bt = h_col_e * u_bt
     for _ in range(n_bt):
-        u0_bt = u_bt
-        eta0_bt = eta_bt
-        for rk_dt in (dt1, dt2, dt3):
-            inv_damp = 1.0 / (1.0 + rk_dt * r_bt_pert)
-            pgf_bt = g_inv_dc * (eta_bt[c1] - eta_bt[c0])
-            u_stage = torch.clamp(((u0_bt + rk_dt * (pgf_bt + f_baro)) * inv_damp) * ocn_e0f, -2.5, 2.5)
-            flux_bt = h_col_e * u_stage
-            deta = -(flux_bt[eoc] * div_w).sum(dim=-1) * is_ocn_f
-            eta_bt = torch.clamp((eta0_bt + rk_dt * deta) * is_ocn_f, -5.0, 5.0)
-            u_bt = u_stage
+        div_f = (flux_bt[eoc] * div_w).sum(dim=-1)
+        eta_next = torch.clamp((eta_bt - dt_bt * div_f) * is_ocn_f, -5.0, 5.0)
+        eta_fb = c_fb1 * eta_next - c_fb0 * eta_bt
+        eta_bt = eta_next
+        pgf_bt = g_inv_dc * (eta_fb[c1] - eta_fb[c0])
+        u_bt = torch.clamp(((u_bt + dt_bt * (pgf_bt + f_baro)) * inv_damp) * ocn_e0f, -2.5, 2.5)
+        flux_bt = h_col_e * u_bt
         u_bt_acc = u_bt_acc + u_bt
     return u_star, u_star_baro, u_bt, u_bt_acc / float(n_bt)
 
@@ -1730,8 +1732,8 @@ def _ogcm_advect_fct_zstar_batch(
 
 def _ogcm_advect_redi_batch(
     q: torch.Tensor,
-    q_comp: torch.Tensor,
-    f_nl_q: torch.Tensor,
+    q_comp: torch.Tensor | None,
+    f_nl_q: torch.Tensor | None,
     h_u_edge: torch.Tensor,
     sx_int: torch.Tensor,
     w_vel: torch.Tensor,
@@ -1767,6 +1769,9 @@ def _ogcm_advect_redi_batch(
     dq_dx = ((qp[:, :, c1] - qp[:, :, c0]) * inv_dc_edge.unsqueeze(0).unsqueeze(0)) * wet_ef_b
     f_adv = torch.clamp(hu_b, min=0.0) * qp[:, :, c0] + torch.clamp(hu_b, max=0.0) * qp[:, :, c1]
 
+    w_int = w_vel[1:-1].unsqueeze(0)
+    f_v_int = torch.where(w_int >= 0.0, w_int * qp[:, 1:], w_int * qp[:, :-1]) * wet_ic_b
+
     if enable_full_redi:
         dq_dz_c = ((qp[:, 1:] - qp[:, :-1]) / dz_c_int.unsqueeze(0)) * wet_ic_b
         dq_dz_e = 0.5 * (dq_dz_c[:, :, c0] + dq_dz_c[:, :, c1]) * wet_ie_b
@@ -1780,28 +1785,27 @@ def _ogcm_advect_redi_batch(
         dq_dx_int = 0.5 * (dq_dx[:, :-1] + dq_dx[:, 1:]) * wet_ie_b
         s_dqdx_ew = (sx_int.unsqueeze(0) * dq_dx_int) * w_vor_edge.unsqueeze(0).unsqueeze(0)
         s_dot_gradq = (s_dqdx_ew[:, :, eoc] * active_eoc.unsqueeze(0).unsqueeze(0)).sum(dim=-1) * inv_area_c.unsqueeze(0).unsqueeze(0)
-        f_v_redi_cross = (KAPPA_REDI_HORIZ * s_dot_gradq) * wet_ic_b
+        f_v_int = f_v_int + (KAPPA_REDI_HORIZ * s_dot_gradq) * wet_ic_b
     else:
         f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * dq_dx * wet_ef_b
-        f_v_redi_cross = torch.zeros_like(f_nl_q)
 
     f_tot = f_adv + f_dif
     div_h = (f_tot[:, :, eoc] * div_w.unsqueeze(0).unsqueeze(0)).sum(dim=-1) * wet_cf_b
 
-    w_int = w_vel[1:-1].unsqueeze(0)
-    f_v_adv = torch.where(w_int >= 0.0, w_int * qp[:, 1:], w_int * qp[:, :-1]) * wet_ic_b
-    h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:]).unsqueeze(0)
-    q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
-    f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_ic_b
+    if f_nl_q is not None:
+        h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:]).unsqueeze(0)
+        q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
+        f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+        f_v_int = f_v_int + torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_ic_b
 
-    f_v_int = f_v_adv + f_v_redi_cross + f_nl_lim
     z_cell = torch.zeros_like(q[:, 0:1])
     v_inflow = torch.cat([f_v_int, z_cell], dim=1) - torch.cat([z_cell, f_v_int], dim=1)
 
     dq_sub = (dt / h_c_safe[1:].unsqueeze(0)) * (-div_h[:, 1:] + v_inflow[:, 1:])
     dq_0 = (dt * (-div_h[:, 0] + v_inflow[:, 0]) - dh0_eff.unsqueeze(0) * qp[:, 0]) / h0_new.unsqueeze(0)
     dq_adv = torch.cat([dq_0.unsqueeze(1), dq_sub], dim=1) * wet_cf_b
+    if q_comp is None:
+        return q + dq_adv, dq_adv
     return _kahan_add(q, dq_adv, q_comp)
 
 
@@ -2857,12 +2861,12 @@ def _step_ogcm_voronoi_impl(
         )
         u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
 
-    # 5. Split-Explicit 2D Barotropic Free-Surface Mode (Wicker-Skamarock RK3)
+    # 5. Split-Explicit 2D Barotropic Free-Surface Mode (Generalized Forward-Backward, Shchepetkin & McWilliams 2005)
     h_col_e_safe = cache["h_col_e_safe"]
     ocn_e0f = cache["ocn_e0f"]
     h_max = cache["h_max"]
     c_bt = math.sqrt(C.GRAVITY * max(h_max, 50.0))
-    dt_bt_cfl = 0.35 * dc_min / max(c_bt, 10.0)
+    dt_bt_cfl = 0.62 * dc_min / max(c_bt, 10.0)
     n_bt = max(1, min(int(math.ceil(dt / max(dt_bt_cfl, 1.0))), 512))
     dt_bt = dt / float(n_bt)
 
@@ -3534,65 +3538,88 @@ def _build_atlantic_arctic_mask(mesh: SCVTMesh, wet0: torch.Tensor) -> torch.Ten
     return out
 
 
-def _voronoi_meridional_cut_moc_oht(
+def _eval_ogcm_moc_oht_edge_fields(
     ogcm: OceanOGCMState,
     mesh: SCVTMesh,
-    lat_targets_deg: list[float],
-    basin_mask: torch.Tensor | None = None,
-) -> list[tuple[torch.Tensor | None, float]]:
-    """Evaluate exact Voronoi edge-cut MOC [Sv] & total OHT [PW] (Eulerian + GM bolus + Redi diffusion)."""
+    edge_idx: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute 3D `(u_tot, a_face, t_face, q_diff_e, c0, c1)` strictly on `edge_idx` (or all edges if `None`)."""
+    dev = ogcm.u_edge.device
+    dt_w = torch.float32 if dev.type == "mps" else torch.float64
     nzo = int(ogcm.nz_ocn)
-    u64 = ogcm.u_edge.detach().cpu().to(torch.float64)
-    h_c64 = torch.clamp(ogcm.h_c.detach().cpu().to(torch.float64), min=0.0)
-    h_e64 = torch.clamp(ogcm.h_e.detach().cpu().to(torch.float64), min=0.0)
-    wet_c = ogcm.wet_c.detach().cpu()
-    wet_e = ogcm.wet_e.detach().cpu()
-    wet_cf = wet_c.to(torch.float64)
-    wet_ef = wet_e.to(torch.float64)
-    eta64 = ogcm.eta.detach().cpu().to(torch.float64)
-    h_col64 = torch.clamp(h_c64.sum(dim=0), min=1.0)
-    zstar_fac = torch.where(wet_c[0], torch.clamp(1.0 + eta64 / h_col64, min=0.5, max=1.5), torch.zeros_like(eta64))
 
-    c0 = mesh.cells_on_edge[:, 0].detach().cpu()
-    c1 = mesh.cells_on_edge[:, 1].detach().cpu()
-    h_e_eff = h_e64 * (0.5 * (zstar_fac[c0] + zstar_fac[c1])).unsqueeze(0) * wet_ef
-    t64 = ogcm.temp.detach().cpu().to(torch.float64) + ogcm.t_comp.detach().cpu().to(torch.float64)
-    s64 = ogcm.sal.detach().cpu().to(torch.float64) + ogcm.s_comp.detach().cpu().to(torch.float64)
-    dc_e = torch.clamp(mesh.dc_edge.detach().cpu().to(torch.float64), min=100.0)
-    dv_e = mesh.dv_edge.detach().cpu().to(torch.float64)
-    lat_deg = torch.rad2deg(mesh.lat_cell.detach().cpu().to(torch.float64))
+    e_sel = edge_idx.to(device=dev) if edge_idx is not None else None
+    u_w = (ogcm.u_edge.index_select(1, e_sel) if e_sel is not None else ogcm.u_edge).detach().to(device=dev, dtype=dt_w)
+    h_e_src = ogcm.h_e.index_select(1, e_sel) if e_sel is not None else ogcm.h_e
+    h_e_w = torch.clamp(h_e_src.detach().to(device=dev, dtype=dt_w), min=0.0)
+    wet_e = (ogcm.wet_e.index_select(1, e_sel) if e_sel is not None else ogcm.wet_e).detach().to(device=dev)
+    wet_ef = wet_e.to(dtype=dt_w)
 
-    # Include GM90 + Hallberg scale-aware + Fox-Kemper bolus velocity consistent with _ogcm_gm_and_w_core
-    u_gm64 = torch.zeros_like(u64)
-    f_edge = 0.5 * (mesh.f_cell[c0] + mesh.f_cell[c1]).detach().cpu().to(torch.float64)
-    h_col_e_s = torch.clamp(ogcm.h_col_e.detach().cpu().to(torch.float64), min=1.0)
+    coe_src = mesh.cells_on_edge.index_select(0, e_sel) if e_sel is not None else mesh.cells_on_edge
+    c0 = coe_src[:, 0].detach().to(device=dev)
+    c1 = coe_src[:, 1].detach().to(device=dev)
+
+    h_c0 = torch.clamp(ogcm.h_c.index_select(1, c0).detach().to(device=dev, dtype=dt_w), min=0.0)
+    h_c1 = torch.clamp(ogcm.h_c.index_select(1, c1).detach().to(device=dev, dtype=dt_w), min=0.0)
+    wet_c0 = ogcm.wet_c.index_select(1, c0).detach().to(device=dev)
+    wet_c1 = ogcm.wet_c.index_select(1, c1).detach().to(device=dev)
+    eta0 = ogcm.eta.index_select(0, c0).detach().to(device=dev, dtype=dt_w)
+    eta1 = ogcm.eta.index_select(0, c1).detach().to(device=dev, dtype=dt_w)
+    zstar0 = torch.where(wet_c0[0], torch.clamp(1.0 + eta0 / torch.clamp(h_c0.sum(dim=0), min=1.0), min=0.5, max=1.5), torch.zeros_like(eta0))
+    zstar1 = torch.where(wet_c1[0], torch.clamp(1.0 + eta1 / torch.clamp(h_c1.sum(dim=0), min=1.0), min=0.5, max=1.5), torch.zeros_like(eta1))
+    h_e_eff = h_e_w * (0.5 * (zstar0 + zstar1)).unsqueeze(0) * wet_ef
+
+    t0 = ogcm.temp.index_select(1, c0).detach().to(device=dev, dtype=dt_w) + ogcm.t_comp.index_select(1, c0).detach().to(device=dev, dtype=dt_w)
+    t1 = ogcm.temp.index_select(1, c1).detach().to(device=dev, dtype=dt_w) + ogcm.t_comp.index_select(1, c1).detach().to(device=dev, dtype=dt_w)
+    s0 = ogcm.sal.index_select(1, c0).detach().to(device=dev, dtype=dt_w) + ogcm.s_comp.index_select(1, c0).detach().to(device=dev, dtype=dt_w)
+    s1 = ogcm.sal.index_select(1, c1).detach().to(device=dev, dtype=dt_w) + ogcm.s_comp.index_select(1, c1).detach().to(device=dev, dtype=dt_w)
+
+    dc_src = mesh.dc_edge.index_select(0, e_sel) if e_sel is not None else mesh.dc_edge
+    dv_src = mesh.dv_edge.index_select(0, e_sel) if e_sel is not None else mesh.dv_edge
+    dc_e = torch.clamp(dc_src.detach().to(device=dev, dtype=dt_w), min=100.0)
+    dv_e = dv_src.detach().to(device=dev, dtype=dt_w)
+
+    f_edge = 0.5 * (mesh.f_cell.index_select(0, c0) + mesh.f_cell.index_select(0, c1)).detach().to(device=dev, dtype=dt_w)
+    hcol_src = ogcm.h_col_e.index_select(0, e_sel) if e_sel is not None else ogcm.h_col_e
+    h_col_e_s = torch.clamp(hcol_src.detach().to(device=dev, dtype=dt_w), min=1.0)
     c1_bc_e = 2.2 * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0))
     beta_e = 2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS
-    f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(2.0 * beta_e * c1_bc_e))
+    f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(torch.tensor(2.0 * beta_e, device=dev, dtype=dt_w) * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
     gm_scale_e = 1.0 / (1.0 + (ld_edge / dc_e) ** 2)
+    tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
+    f_abs_e = torch.abs(f_edge)
+    lf_e = torch.clamp(0.25 / torch.clamp(f_abs_e, min=1.0e-6), min=1000.0, max=15000.0)
+    fk_coef_e = 0.06 * torch.clamp(dc_e / lf_e, min=1.0, max=8.0) * (f_abs_e / (f_edge * f_edge + tau_sub_inv * tau_sub_inv))
+
+    u_gm_w = torch.zeros_like(u_w)
     if nzo >= 2:
-        z_c64 = ogcm.z_c.detach().cpu().to(torch.float64).unsqueeze(1)
-        z_int_m = ogcm.z_w[1:-1].detach().cpu().to(torch.float64).unsqueeze(1)
-        h_c_s = torch.clamp(h_c64, min=1.0)
-        h_e_s = torch.clamp(h_e64, min=1.0)
-        dz_c_int = 0.5 * (h_c_s[:-1] + h_c_s[1:])
-        wet_int_cf = (wet_c[:-1] & wet_c[1:]).to(torch.float64)
-        wet_int_ef = (wet_e[:-1] & wet_e[1:]).to(torch.float64)
-        rho_a64 = compute_seawater_density_anomaly(t64, s64, z_c64) * wet_cf
-        drho_dx = ((rho_a64[:, c1] - rho_a64[:, c0]) / dc_e.unsqueeze(0)) * wet_ef
-        drho_loc = (rho_a64[1:] - rho_a64[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * (z_c64[1:] - z_c64[:-1]) * (0.5 * (t64[:-1] + t64[1:]) - T_REF_EOS_K)
-        drho_dz_c = (drho_loc / dz_c_int) * wet_int_cf
-        drho_dz_e = 0.5 * (drho_dz_c[:, c0] + drho_dz_c[:, c1])
+        z_c_w = ogcm.z_c.detach().to(device=dev, dtype=dt_w).unsqueeze(1)
+        z_int_m = ogcm.z_w[1:-1].detach().to(device=dev, dtype=dt_w).unsqueeze(1)
+        h_c0_s = torch.clamp(h_c0, min=1.0)
+        h_c1_s = torch.clamp(h_c1, min=1.0)
+        h_e_s = torch.clamp(h_e_w, min=1.0)
+        dz_c0_int = 0.5 * (h_c0_s[:-1] + h_c0_s[1:])
+        dz_c1_int = 0.5 * (h_c1_s[:-1] + h_c1_s[1:])
+        wet_int_c0f = (wet_c0[:-1] & wet_c0[1:]).to(dtype=dt_w)
+        wet_int_c1f = (wet_c1[:-1] & wet_c1[1:]).to(dtype=dt_w)
+        wet_int_ef = (wet_e[:-1] & wet_e[1:]).to(dtype=dt_w)
+        rho0 = compute_seawater_density_anomaly(t0, s0, z_c_w) * wet_c0.to(dtype=dt_w)
+        rho1 = compute_seawater_density_anomaly(t1, s1, z_c_w) * wet_c1.to(dtype=dt_w)
+        drho_dx = ((rho1 - rho0) / dc_e.unsqueeze(0)) * wet_ef
+        dz_z = z_c_w[1:] - z_c_w[:-1]
+        drho_loc0 = (rho0[1:] - rho0[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (t0[:-1] + t0[1:]) - T_REF_EOS_K)
+        drho_loc1 = (rho1[1:] - rho1[:-1]) + (C.RHO_SEAWATER * EOS_ALPHA_Z) * dz_z * (0.5 * (t1[:-1] + t1[1:]) - T_REF_EOS_K)
+        drho_dz_e = 0.5 * ((drho_loc0 / dz_c0_int) * wet_int_c0f + (drho_loc1 / dz_c1_int) * wet_int_c1f)
         slope_raw = torch.clamp(-(0.5 * (drho_dx[:-1] + drho_dx[1:])) / torch.clamp(drho_dz_e, min=1.0e-5), -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
-        h_bl64 = ogcm.h_bl.detach().cpu().to(torch.float64) if ogcm.h_bl is not None else h_c_s[0]
-        h_bl_e = torch.clamp(0.5 * (h_bl64[c0] + h_bl64[c1]), min=1.0).unsqueeze(0)
+        if ogcm.h_bl is not None:
+            h_bl0 = ogcm.h_bl.index_select(0, c0).detach().to(device=dev, dtype=dt_w)
+            h_bl1 = ogcm.h_bl.index_select(0, c1).detach().to(device=dev, dtype=dt_w)
+        else:
+            h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
+        h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
         sx_int = slope_raw * torch.clamp(z_int_m / h_bl_e, 0.0, 1.0)
         psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * sx_int
-        tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
-        f_abs_e = torch.abs(f_edge)
-        lf_e = torch.clamp(0.25 / torch.clamp(f_abs_e, min=1.0e-6), min=1000.0, max=15000.0)
-        fk_coef_e = 0.06 * torch.clamp(dc_e / lf_e, min=1.0, max=8.0) * (f_abs_e / (f_edge * f_edge + tau_sub_inv * tau_sub_inv))
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)
         xi = 2.0 * torch.clamp(z_norm, 0.0, 1.0) - 1.0
@@ -3600,48 +3627,94 @@ def _voronoi_meridional_cut_moc_oht(
         psi_int = psi_int + torch.clamp(fk_coef_e.unsqueeze(0) * (h_bl_e * h_bl_e) * db_dx_ml * mu_fk, -2.5, 2.5) * wet_int_ef
         psi_cap = 0.15 * torch.minimum(h_e_s[:-1], h_e_s[1:])
         psi_int = torch.clamp(psi_int, min=-psi_cap, max=psi_cap) * wet_int_ef
-        z_e = torch.zeros_like(u64[0:1])
+        z_e = torch.zeros_like(u_w[0:1])
         dpsi = torch.cat([psi_int, z_e], dim=0) - torch.cat([z_e, psi_int], dim=0)
-        u_gm64 = (-dpsi / h_e_s) * wet_ef
+        u_gm_w = (-dpsi / h_e_s) * wet_ef
 
-    u_tot = (u64 + u_gm64) * wet_ef
-    q_diff_e = -(KAPPA_REDI_HORIZ * gm_scale_e.unsqueeze(0) * h_e_eff * (dv_e / dc_e).unsqueeze(0)) * (t64[:, c1] - t64[:, c0]) * wet_ef
+    u_tot = (u_w + u_gm_w) * wet_ef
+    q_diff_e = -(KAPPA_REDI_HORIZ * gm_scale_e.unsqueeze(0) * h_e_eff * (dv_e / dc_e).unsqueeze(0)) * (t1 - t0) * wet_ef
+    a_face_all = h_e_eff * dv_e.unsqueeze(0)
+    t_face_all = 0.5 * (t0 + t1)
+    return u_tot, a_face_all, t_face_all, q_diff_e, c0, c1
 
-    edge_valid = wet_e[0]
+
+def _integrate_cut_sections_cpu(
+    u_cut_all: torch.Tensor,
+    a_cut_all: torch.Tensor,
+    t_cut_all: torch.Tensor,
+    q_cut_all: torch.Tensor,
+    specs: list[tuple[torch.Tensor, torch.Tensor] | None],
+) -> list[tuple[torch.Tensor | None, float]]:
+    results: list[tuple[torch.Tensor | None, float]] = []
+    for sp in specs:
+        if sp is None:
+            results.append((None, 0.0))
+            continue
+        loc_idx, s_e = sp
+        a_face = a_cut_all.index_select(1, loc_idx)
+        a_tot = float(a_face.sum().item())
+        if a_tot <= 0.0:
+            results.append((None, 0.0))
+            continue
+        u_cut = u_cut_all.index_select(1, loc_idx) * s_e
+        vol_layer = (u_cut * a_face).sum(dim=1)
+        v_baro = vol_layer.sum() / a_tot
+        vol_oc = vol_layer - v_baro * a_face.sum(dim=1)
+        psi_sv = torch.cumsum(vol_oc, dim=0) * 1.0e-6
+
+        t_face = t_cut_all.index_select(1, loc_idx)
+        t_sec_mean = (t_face * a_face).sum() / a_tot
+        oht_adv = ((u_cut - v_baro) * (t_face - t_sec_mean) * a_face).sum()
+        oht_diff = (q_cut_all.index_select(1, loc_idx) * s_e).sum()
+        oht_pw = float((C.RHO_SEAWATER * C.CP_SEAWATER * (oht_adv + oht_diff)).item() * 1.0e-15)
+        results.append((psi_sv, oht_pw))
+    return results
+
+
+def _voronoi_meridional_cut_moc_oht(
+    ogcm: OceanOGCMState,
+    mesh: SCVTMesh,
+    lat_targets_deg: list[float],
+    basin_mask: torch.Tensor | None = None,
+) -> list[tuple[torch.Tensor | None, float]]:
+    """Evaluate exact Voronoi edge-cut MOC [Sv] & total OHT [PW] (Eulerian + GM bolus + Redi diffusion)."""
+    c0 = mesh.cells_on_edge[:, 0].detach().cpu()
+    c1 = mesh.cells_on_edge[:, 1].detach().cpu()
+    lat_deg = torch.rad2deg(mesh.lat_cell.detach().cpu().to(torch.float64))
+    edge_valid = ogcm.wet_e[0].detach().cpu()
     if basin_mask is not None:
         bm = basin_mask.detach().cpu().to(torch.bool)
         edge_valid = edge_valid & bm[c0] & bm[c1]
     lat_c0 = lat_deg[c0]
     lat_c1 = lat_deg[c1]
 
-    results: list[tuple[torch.Tensor | None, float]] = []
+    raw_cuts: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+    idx_chunks: list[torch.Tensor] = []
     for lat_f in lat_targets_deg:
         c_pos = edge_valid & (lat_c0 < lat_f) & (lat_c1 >= lat_f)
         c_neg = edge_valid & (lat_c1 < lat_f) & (lat_c0 >= lat_f)
-        sel = c_pos | c_neg
-        if not bool(sel.any()):
-            results.append((None, 0.0))
+        idx_e = torch.nonzero(c_pos | c_neg, as_tuple=False).squeeze(-1)
+        if int(idx_e.numel()) == 0:
+            raw_cuts.append(None)
             continue
-        idx_e = torch.nonzero(sel, as_tuple=False).squeeze(-1)
-        s_e = torch.where(c_pos[idx_e], 1.0, -1.0).unsqueeze(0)
-        a_face = h_e_eff[:, idx_e] * dv_e[idx_e].unsqueeze(0)
-        a_tot = float(a_face.sum().item())
-        if a_tot <= 0.0:
-            results.append((None, 0.0))
-            continue
-        u_cut = u_tot[:, idx_e] * s_e
-        vol_layer = (u_cut * a_face).sum(dim=1)
-        v_baro = vol_layer.sum() / a_tot
-        vol_oc = vol_layer - v_baro * a_face.sum(dim=1)
-        psi_sv = torch.cumsum(vol_oc, dim=0) * 1.0e-6
-
-        t_face = 0.5 * (t64[:, c0[idx_e]] + t64[:, c1[idx_e]])
-        t_sec_mean = (t_face * a_face).sum() / a_tot
-        oht_adv = ((u_cut - v_baro) * (t_face - t_sec_mean) * a_face).sum()
-        oht_diff = (q_diff_e[:, idx_e] * s_e).sum()
-        oht_pw = float((C.RHO_SEAWATER * C.CP_SEAWATER * (oht_adv + oht_diff)).item() * 1.0e-15)
-        results.append((psi_sv, oht_pw))
-    return results
+        s_e = torch.where(c_pos[idx_e], 1.0, -1.0).to(torch.float64).unsqueeze(0)
+        raw_cuts.append((idx_e, s_e))
+        idx_chunks.append(idx_e)
+    if not idx_chunks:
+        return [(None, 0.0) for _ in lat_targets_deg]
+    uniq_idx, inv_all = torch.unique(torch.cat(idx_chunks, dim=0), sorted=True, return_inverse=True)
+    specs: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+    off = 0
+    for rc in raw_cuts:
+        if rc is None:
+            specs.append(None)
+        else:
+            n_e = int(rc[0].numel())
+            specs.append((inv_all[off : off + n_e], rc[1]))
+            off += n_e
+    u_tot, a_face_all, t_face_all, q_diff_e, _, _ = _eval_ogcm_moc_oht_edge_fields(ogcm, mesh, edge_idx=uniq_idx)
+    packed = torch.stack([u_tot, a_face_all, t_face_all, q_diff_e], dim=0).cpu().to(torch.float64)
+    return _integrate_cut_sections_cpu(packed[0], packed[1], packed[2], packed[3], specs)
 
 
 def compute_moc_and_oht_profiles(
@@ -3649,24 +3722,110 @@ def compute_moc_and_oht_profiles(
     mesh: SCVTMesh,
     lat_step_deg: float = 4.0,
 ) -> dict[str, np.ndarray]:
-    """Compute Atlantic & Global Voronoi edge-cut overturning streamfunction [Sv] and OHT [PW]."""
+    """Compute Atlantic & Global Voronoi edge-cut overturning streamfunction [Sv] and OHT [PW].
+
+    Evaluates 3D GM/Fox-Kemper/Redi edge transports strictly on the ~4% unique latitude-crossing edges
+    on `ogcm.u_edge.device` and transfers only those crossing edges once to CPU.
+    """
     import numpy as np
 
+    dev = ogcm.u_edge.device
     nzo = int(ogcm.nz_ocn)
     lat_bins = np.arange(-76.0, 76.1, lat_step_deg, dtype=np.float32)
     n_lat = len(lat_bins)
     lat_list = [float(lc) for lc in lat_bins]
-
-    wet0 = ogcm.wet_c[0].detach().cpu()
-    atl_mask = _build_atlantic_arctic_mask(mesh, wet0)
-    glob_cuts = _voronoi_meridional_cut_moc_oht(ogcm, mesh, lat_list, basin_mask=None)
     atl_lats_idx = [j for j, lf in enumerate(lat_list) if -34.0 <= lf <= 70.0]
-    atl_cuts = _voronoi_meridional_cut_moc_oht(ogcm, mesh, [lat_list[j] for j in atl_lats_idx], basin_mask=atl_mask)
+
+    cache_key = (round(float(lat_step_deg), 5), int(ogcm.wet_e.shape[1]))
+    cut_cache = getattr(mesh, "_moc_cut_pack_cache", None)
+    if cut_cache is not None and cut_cache[0] == cache_key:
+        _, uniq_idx_cpu, glob_specs, atl_specs = cut_cache
+    else:
+        wet0 = ogcm.wet_c[0].detach().cpu()
+        atl_mask = _build_atlantic_arctic_mask(mesh, wet0).to(torch.bool)
+        c0 = mesh.cells_on_edge[:, 0].detach().cpu()
+        c1 = mesh.cells_on_edge[:, 1].detach().cpu()
+        lat_deg = torch.rad2deg(mesh.lat_cell.detach().cpu().to(torch.float64))
+        lat_c0 = lat_deg[c0]
+        lat_c1 = lat_deg[c1]
+        ev_glob = ogcm.wet_e[0].detach().cpu()
+        ev_atl = ev_glob & atl_mask[c0] & atl_mask[c1]
+
+        raw_glob: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+        raw_atl: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+        idx_chunks: list[torch.Tensor] = []
+        for lat_f in lat_list:
+            c_pos = ev_glob & (lat_c0 < lat_f) & (lat_c1 >= lat_f)
+            c_neg = ev_glob & (lat_c1 < lat_f) & (lat_c0 >= lat_f)
+            idx_e = torch.nonzero(c_pos | c_neg, as_tuple=False).squeeze(-1)
+            if int(idx_e.numel()) == 0:
+                raw_glob.append(None)
+            else:
+                s_e = torch.where(c_pos[idx_e], 1.0, -1.0).to(torch.float64).unsqueeze(0)
+                raw_glob.append((idx_e, s_e))
+                idx_chunks.append(idx_e)
+        for j in atl_lats_idx:
+            lat_f = lat_list[j]
+            c_pos = ev_atl & (lat_c0 < lat_f) & (lat_c1 >= lat_f)
+            c_neg = ev_atl & (lat_c1 < lat_f) & (lat_c0 >= lat_f)
+            idx_e = torch.nonzero(c_pos | c_neg, as_tuple=False).squeeze(-1)
+            if int(idx_e.numel()) == 0:
+                raw_atl.append(None)
+            else:
+                s_e = torch.where(c_pos[idx_e], 1.0, -1.0).to(torch.float64).unsqueeze(0)
+                raw_atl.append((idx_e, s_e))
+                idx_chunks.append(idx_e)
+        if idx_chunks:
+            uniq_idx_cpu, inv_all = torch.unique(torch.cat(idx_chunks, dim=0), sorted=True, return_inverse=True)
+            glob_specs = []
+            atl_specs = []
+            off = 0
+            for rc in raw_glob:
+                if rc is None:
+                    glob_specs.append(None)
+                else:
+                    n_e = int(rc[0].numel())
+                    glob_specs.append((inv_all[off : off + n_e], rc[1]))
+                    off += n_e
+            for rc in raw_atl:
+                if rc is None:
+                    atl_specs.append(None)
+                else:
+                    n_e = int(rc[0].numel())
+                    atl_specs.append((inv_all[off : off + n_e], rc[1]))
+                    off += n_e
+        else:
+            uniq_idx_cpu = torch.empty(0, dtype=torch.long)
+            glob_specs = [None for _ in lat_list]
+            atl_specs = [None for _ in atl_lats_idx]
+        setattr(mesh, "_moc_cut_pack_cache", (cache_key, uniq_idx_cpu, glob_specs, atl_specs))
 
     msftmz_atl = np.full((n_lat, nzo), np.nan, dtype=np.float32)
     msftmz_glob = np.full((n_lat, nzo), np.nan, dtype=np.float32)
     oht_atl = np.full((n_lat,), np.nan, dtype=np.float32)
     oht_glob = np.full((n_lat,), np.nan, dtype=np.float32)
+
+    if int(uniq_idx_cpu.numel()) == 0:
+        return {
+            "lat_moc": lat_bins,
+            "msftmz_atl": msftmz_atl,
+            "msftmz_glob": msftmz_glob,
+            "oht_atl": oht_atl,
+            "oht_glob": oht_glob,
+        }
+
+    uniq_idx_dev_cache = getattr(mesh, "_moc_cut_idx_dev_cache", None)
+    if uniq_idx_dev_cache is not None and uniq_idx_dev_cache[0] == (cache_key, dev.type, dev.index):
+        uniq_idx = uniq_idx_dev_cache[1]
+    else:
+        uniq_idx = uniq_idx_cpu.to(device=dev)
+        setattr(mesh, "_moc_cut_idx_dev_cache", ((cache_key, dev.type, dev.index), uniq_idx))
+
+    u_tot, a_face_all, t_face_all, q_diff_e, _, _ = _eval_ogcm_moc_oht_edge_fields(ogcm, mesh, edge_idx=uniq_idx)
+    packed = torch.stack([u_tot, a_face_all, t_face_all, q_diff_e], dim=0).cpu().to(torch.float64)
+
+    glob_cuts = _integrate_cut_sections_cpu(packed[0], packed[1], packed[2], packed[3], glob_specs)
+    atl_cuts = _integrate_cut_sections_cpu(packed[0], packed[1], packed[2], packed[3], atl_specs)
 
     for j, (psi_sv, oht_pw) in enumerate(glob_cuts):
         if psi_sv is not None:
