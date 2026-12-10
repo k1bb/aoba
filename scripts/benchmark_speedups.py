@@ -11,7 +11,7 @@ Usage (run in native terminal outside sandbox so Metal MPS / NVIDIA CUDA attache
 from __future__ import annotations
 
 import argparse
-from dataclasses import fields
+from dataclasses import fields, replace
 import sys
 import time
 import tomllib
@@ -45,6 +45,13 @@ def _select_default_device() -> torch.device:
 
 def _load_aoba_cfg_from_toml(toml_path: Path, use_earth2014_override: bool | None = None) -> AOBAConfig:
     raw = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    if "grid" in raw or "forcing" in raw or "output" in raw:
+        from aoba.params import build_configs_from_dict, load_aoba_toml
+
+        cfg, _ = build_configs_from_dict(load_aoba_toml(toml_path), apply_modules=True)
+        if use_earth2014_override is not None:
+            cfg = replace(cfg, use_earth2014=bool(use_earth2014_override))
+        return cfg
     model_sec = dict(raw.get("model", raw))
     valid_names = {f.name for f in fields(AOBAConfig) if not f.name.startswith("_")}
     kw = {k: v for k, v in model_sec.items() if k in valid_names}
