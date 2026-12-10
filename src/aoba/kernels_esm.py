@@ -1767,7 +1767,7 @@ kernel void microphysics_6class_col(
     float qi0_mp = max(q_i[col], 0.0f);
     float temp0_mp = pi_ex0 * (theta_m[col] / (1.0f + RV_OVER_RD * qv0_mp));
     float th_li0_mp = (temp0_mp - (L_V0 * qc0_mp + L_S0 * qi0_mp) / CP_D) / pi_ex0;
-    float grad_pbl0_mp = 0.0f;
+    float grad_pbl0_mp = 0.0055f;
     if (nz >= 2u) {
         uint idx1_mp = M + col;
         float arg1_mp = max(R_D * rho_d[idx1_mp] * theta_m[idx1_mp] / P_REF, 1.0e-8f);
@@ -1778,7 +1778,7 @@ kernel void microphysics_6class_col(
         float temp1_mp = pi_ex1_mp * (theta_m[idx1_mp] / (1.0f + RV_OVER_RD * qv1_mp));
         float th_li1_mp = (temp1_mp - (L_V0 * qc1_mp + L_S0 * qi1_mp) / CP_D) / pi_ex1_mp;
         float dz01_mp = max(0.5f * (dz_c[dz_col] + dz_c[dz_stride + dz_col]), 20.0f);
-        grad_pbl0_mp = max((th_li1_mp - th_li0_mp) / dz01_mp, 0.0f);
+        grad_pbl0_mp = max((th_li1_mp - th_li0_mp) / dz01_mp, 0.0055f);
     }
     float mft_num_mp = 0.0f, mft_den_mp = 0.0f;
     float th700_num_mp = 0.0f, th700_den_mp = 0.0f;
@@ -2122,10 +2122,10 @@ kernel void microphysics_6class_col(
             float stab_abv_mp = max(grad_th_abv - grad_pbl0_mp, 0.0f);
             cap_mp = max(wz_mp * stab_abv_mp, cap_mp * exp(-dz_cap_mp / 450.0f));
             if (wz_mp > 0.0f) {
-                float w_dry_mp = (mft_den_mp > 1.0e-5f) ? clamp((0.54f - (mft_num_mp / max(mft_den_mp, 1.0e-6f))) / 0.24f, 0.0f, 1.0f) : 0.0f;
+                float w_dry_mp = (mft_den_mp > 1.0e-5f) ? clamp((0.58f - (mft_num_mp / max(mft_den_mp, 1.0e-6f))) / 0.24f, 0.0f, 1.0f) : 0.0f;
                 float lts_mp = (th700_num_mp / max(th700_den_mp, 1.0e-6f)) - th_li0_mp;
-                float w_lts_mp = (th700_den_mp > 1.0e-5f) ? clamp((lts_mp - 9.0f) / 4.5f, 0.0f, 1.0f) : 0.0f;
-                float w_sc_mp = f_scale_mp * w_dry_mp * w_lts_mp;
+                float w_lts_mp = (th700_den_mp > 1.0e-5f) ? clamp((lts_mp - 10.5f) / 4.5f, 0.0f, 1.0f) : 0.0f;
+                float w_sc_mp = is_ocn * f_scale_mp * w_dry_mp * w_lts_mp;
                 float w_warm_mp = clamp((t_li_f - 276.0f) * (1.0f / 9.0f), 0.0f, 1.0f);
                 float drh_sc_k = wz_mp * w_warm_mp * w_sc_mp * min(0.26f, 55.0f * max(cap_mp - 0.0020f, 0.0f));
                 drh_k = min(drh_k + drh_sc_k, 0.34f);
@@ -3793,7 +3793,7 @@ kernel void crm_plume_scan_fwd(
         float dq_cond_u = clamp(dq_cond1 + ((q_u_mix - dq_cond1) - qs1) / gam1, 0.0f, q_u_mix);
 
         float z_pg = clamp((ex0_c - ex_k1 - 0.055f * ex0_c) / (0.08f * ex0_c), 0.0f, 1.0f);
-        float f_prec_u = z_pg * (0.44f * om1 + 0.72f * (1.0f - om1));
+        float f_prec_u = z_pg * (0.44f * om1 + 0.52f * (1.0f - om1));
         float dq_out_u = f_prec_u * dq_cond_u;
         float dq_det_u = (1.0f - f_prec_u) * dq_cond_u;
         float q_u_next = max(q_u_mix - dq_out_u, 0.0f);
@@ -3907,7 +3907,7 @@ kernel void crm_plume_scan_bwd(
         float dq_cond_u = clamp(dq2_raw, 0.0f, q_u_mix);
 
         float z_pg = clamp((ex0_c - ex_k1 - 0.055f * ex0_c) / (0.08f * ex0_c), 0.0f, 1.0f);
-        float f_prec_u = z_pg * (0.44f * om1 + 0.72f * (1.0f - om1));
+        float f_prec_u = z_pg * (0.44f * om1 + 0.52f * (1.0f - om1));
         float dq_out_u = f_prec_u * dq_cond_u;
         float dq_det_u = (1.0f - f_prec_u) * dq_cond_u;
         float qun_raw = q_u_mix - dq_out_u;
@@ -3954,7 +3954,7 @@ kernel void crm_plume_scan_bwd(
         float g_le1 = (adj_th_un * dq_out_u) * inv_cp_ex1;
 
         float g_dq_cond_u = g_dq_out_u * f_prec_u + g_dq_det_u * (1.0f - f_prec_u);
-        float g_om1 = (z_pg * (-0.28f)) * ((g_dq_out_u - g_dq_det_u) * dq_cond_u);
+        float g_om1 = (z_pg * (-0.08f)) * ((g_dq_out_u - g_dq_det_u) * dq_cond_u);
 
         float g_dq2_raw = 0.0f;
         if (dq2_raw >= q_u_mix) {

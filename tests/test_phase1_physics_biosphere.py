@@ -563,6 +563,41 @@ def test_crm_curtain_orientation_modes_and_rotational_invariance(device: str) ->
     assert torch.allclose(crm_rot.v, crm_base.u, atol=1.0e-3, rtol=1.0e-3)
 
 
+def test_c4_offseason_dormancy_retention(device: str = "cpu") -> None:
+    """Established C4 savannas retain C4 abundance through dry/cold dormancy while cool C3 forests stay C3."""
+    dev = torch.device(device)
+    veg = torch.tensor([True, True], device=dev)
+    bio = init_biosphere_state((2,), veg, device=dev)
+    bio.h_canopy = torch.tensor([2.5, 22.0], device=dev)
+    bio.f_evg = torch.tensor([0.02, 0.30], device=dev)
+    bio.lai = torch.tensor([1.8, 3.5], device=dev)
+
+    vis_b = torch.tensor([360.0, 220.0], device=dev)
+    vis_d = torch.tensor([90.0, 80.0], device=dev)
+    mu0 = torch.tensor([0.85, 0.65], device=dev)
+    t_mid = torch.tensor([273.15 + 32.0, 273.15 + 16.0], device=dev)
+    vpd = torch.tensor([2200.0, 800.0], device=dev)
+    t_night = torch.tensor([273.15 + 24.0, 273.15 + 10.0], device=dev)
+    pres = torch.tensor([100500.0, 101000.0], device=dev)
+
+    # 1. Active growing season: warm savanna converges to high C4, cool forest stays C3
+    for _ in range(180):
+        update_daily_acclimation_smith(
+            bio, vis_b, vis_d, mu0, t_mid, vpd, t_night, pres, 284.7, bio.lai, veg,
+        )
+    assert float(bio.f_c4[0]) > 0.60, f"Savanna active f_c4={float(bio.f_c4[0]):.3f} too low"
+    assert float(bio.f_c4[1]) < 0.15, f"Cool forest f_c4={float(bio.f_c4[1]):.3f} too high"
+
+    # 2. 120-day dry-season dormancy (LAI=0.04, high T/dry or cool): established savanna f_c4 must be preserved
+    lai_dorm = torch.tensor([0.04, 3.0], device=dev)
+    t_dorm = torch.tensor([273.15 + 20.0, 273.15 + 14.0], device=dev)
+    for _ in range(120):
+        update_daily_acclimation_smith(
+            bio, vis_b, vis_d, mu0, t_dorm, vpd, t_night, pres, 284.7, lai_dorm, veg,
+        )
+    assert float(bio.f_c4[0]) > 0.50, f"Savanna f_c4 decayed excessively during dormancy: {float(bio.f_c4[0]):.3f}"
+
+
 if __name__ == "__main__":
     for dev in _available_devices():
         print(f"Running Phase 1 Physics/Turbulence/Biosphere/Surface tests on device={dev}...")
@@ -573,5 +608,6 @@ if __name__ == "__main__":
         test_coare35_ocean_roughness_and_gpu_parity(dev)
         test_unified_cmt_conservation_clear_sky_and_shear(dev)
         test_crm_curtain_orientation_modes_and_rotational_invariance(dev)
+        test_c4_offseason_dormancy_retention(dev)
     print("ALL PHASE 1 PHYSICS, TURBULENCE, BIOSPHERE & SURFACE TESTS PASSED!")
 

@@ -322,9 +322,9 @@ def step_microphysics_six_class_2m(
         pi_ex1_init = torch.clamp(pi_ex[1:2], min=0.005)
         th_li1_mp = (temp[1:2] - (C.L_V0 * qc[1:2] + C.L_S0 * qi[1:2]) / C.CP_D) / pi_ex1_init
         dz01_mp = torch.clamp(0.5 * (dz_4d[0:1] + dz_4d[1:2]), min=20.0)
-        grad_pbl0_mp = torch.clamp((th_li1_mp - th_li0_mp) / dz01_mp, min=0.0)
+        grad_pbl0_mp = torch.clamp((th_li1_mp - th_li0_mp) / dz01_mp, min=0.0055)
     else:
-        grad_pbl0_mp = torch.zeros_like(th_li0_mp)
+        grad_pbl0_mp = torch.full_like(th_li0_mp, 0.0055)
     qr = torch.clamp(q_r, min=0.0)
     qs = torch.clamp(q_s, min=0.0)
     qg = torch.clamp(q_g, min=0.0)
@@ -736,7 +736,7 @@ def step_microphysics_six_class_2m(
         rh_mft_s = mft_num_s / torch.clamp(mft_den_s, min=1.0e-6)
         w_dry_mp = torch.where(
             mft_den_s > 1.0e-5,
-            torch.clamp((0.54 - rh_mft_s) / 0.24, min=0.0, max=1.0),
+            torch.clamp((0.58 - rh_mft_s) / 0.24, min=0.0, max=1.0),
             torch.zeros_like(rh_mft_s),
         )
         in_700_mp = (pi_ex <= 0.915 * pi_ex0) & (pi_ex >= 0.885 * pi_ex0)
@@ -746,10 +746,10 @@ def step_microphysics_six_class_2m(
         lts_s = (th700_num_s / torch.clamp(th700_den_s, min=1.0e-6)) - th_li0_mp
         w_lts_mp = torch.where(
             th700_den_s > 1.0e-5,
-            torch.clamp((lts_s - 9.0) / 4.5, min=0.0, max=1.0),
+            torch.clamp((lts_s - 10.5) / 4.5, min=0.0, max=1.0),
             torch.zeros_like(lts_s),
         )
-        w_sc_mp = f_scale_mp * w_dry_mp * w_lts_mp
+        w_sc_mp = is_ocn * f_scale_mp * w_dry_mp * w_lts_mp
         k_mp = torch.arange(nz, device=rho_d.device).view(nz, 1, 1, 1)
         valid_mp = (k_mp >= 1) & (k_mp < (nz - 1))
         wz_mp = torch.where(

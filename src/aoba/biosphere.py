@@ -978,9 +978,18 @@ def update_daily_acclimation_smith(
         * torch.sigmoid((torch.maximum(an_c3_mid, an_c4_mid) - 0.35) / 0.20)
         * (1.0 - torch.exp(-torch.clamp(bio.lai, min=0.0) / 0.08))
     )
-    # Slow ecological turnover (~60-day smoothing)
-    alpha_f4 = 0.25 * alpha_ema
-    bio.f_c4 = _upd_pool(bio.f_c4, f4_target, rate=alpha_f4)
+    # Slow ecological turnover (~43-day active-season smoothing) gated by active assimilation & foliage
+    # so dry-season dormancy or winter freeze retains the established C3/C4 community composition.
+    f_active_c4 = (
+        torch.sigmoid((torch.maximum(an_c3_mid, an_c4_mid) - 1.0) / 0.5)
+        * (1.0 - torch.exp(-torch.clamp(lai_exposed, min=0.0) / 0.25))
+    )
+    rate_f4 = (0.35 * alpha_ema) * (0.02 + 0.98 * f_active_c4)
+    bio.f_c4 = torch.where(
+        upd,
+        (1.0 - rate_f4) * bio.f_c4 + rate_f4 * f4_target,
+        torch.where(veg, bio.f_c4, torch.zeros_like(tg)),
+    )
 
 
 @dataclass

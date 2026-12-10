@@ -5579,6 +5579,7 @@ def step_aoba_model(
             from aoba.crm_self_distill import (
                 apply_subgrid_coldpool_outflow,
                 apply_subgrid_surface_microclimate,
+                augment_subgrid_gust_with_org,
                 compute_pool_org_invariants,
                 compute_subgrid_structure_features,
                 evaluate_crm_shadow_on_teachers,
@@ -6842,7 +6843,11 @@ def step_aoba_model(
                         evap_tile=sfc_diag_tile["evap"],
                         dthm_cp=stu_out.get("dthm_cp"),
                         dqv_cp=stu_out.get("dqv_cp"),
-                        u_gust=stu_out.get("u_gust"),
+                        u_gust=(
+                            augment_subgrid_gust_with_org(stu_out["u_gust"], model.crm_distill)
+                            if stu_out.get("u_gust") is not None
+                            else None
+                        ),
                         crm_rho=crm.rho_d,
                         crm_thm=crm.theta_m,
                         crm_qn=crm.q_n,
@@ -6899,7 +6904,8 @@ def step_aoba_model(
                     if stu_out.get("dthm_cp") is not None and stu_out.get("u_gust") is not None:
                         u0_cp, v0_cp = apply_subgrid_coldpool_outflow(
                             u_stu_mean[0], v_stu_mean[0],
-                            stu_out["dthm_cp"], stu_out["u_gust"],
+                            stu_out["dthm_cp"],
+                            augment_subgrid_gust_with_org(stu_out["u_gust"], model.crm_distill),
                             all_ids, step_count=model.step_count,
                         )
                         crm.u[0] = _tile3d_to_crm3d(u0_cp)
@@ -6979,7 +6985,8 @@ def step_aoba_model(
                 if stu_out.get("dthm_cp") is not None and stu_out.get("u_gust") is not None:
                     u0_cp, v0_cp = apply_subgrid_coldpool_outflow(
                         u_stu_s[0], v_stu_s[0],
-                        stu_out["dthm_cp"], stu_out["u_gust"],
+                        stu_out["dthm_cp"],
+                        augment_subgrid_gust_with_org(stu_out["u_gust"], model.crm_distill, s_idx),
                         s_idx, step_count=model.step_count,
                     )
                     crm_u_upd[0] = _tile3d_to_crm3d(u0_cp)
@@ -7615,6 +7622,10 @@ def step_aoba_model(
             (rain_new + snow_new) * C.SECONDS_PER_DAY,
             buoy_cell_pre_sd,
             dt,
+            mesh=mesh,
+            u_edge=atmos.u_edge,
+            z_c=atmos.z_c,
+            dz_c=atmos.dz_c,
         )
 
     # 7b. Map-free CRM Non-Inductive Charging Lightning & Natural LNOx Deposition

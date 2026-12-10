@@ -64,7 +64,7 @@ from aoba.surface import _kahan_add
 # ---------------------------------------------------------------------------
 # 1. FlexPFT Optimality & Ecosystem Constants (Sasai et al., 2022, Table 1; Smith et al., 2016)
 # ---------------------------------------------------------------------------
-FLEXPFT_MU_MAX_D: float = 2.1          # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
+FLEXPFT_MU_MAX_D: float = 1.85         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
 FLEXPFT_V0_HAT_D: float = 1.7          # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
 FLEXPFT_A0_HAT: float = 1.7            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
 FLEXPFT_ALPHA_I: float = 0.48          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1] (1.2 m^2/E * 0.395 E d^-1/W)
@@ -87,7 +87,7 @@ ZOO_G_MAX_D: float = 1.0               # Max zooplankton grazing rate at T_ref [
 ZOO_K_GRAZE: float = 0.65              # Holling Type III half-saturation biomass [mmol N m^-3]
 ZOO_ASSIM_EFF: float = 0.70            # Zooplankton N assimilation efficiency [-]
 ZOO_EXCR_D: float = 0.07               # Zooplankton linear excretion to NO3/DIC [d^-1]
-ZOO_MORT_QUAD_D: float = 0.38          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
+ZOO_MORT_QUAD_D: float = 0.28          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
 PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
 DET_REMIN_D: float = 0.16              # Detritus remineralization rate at T_ref (z* ~ 125 m) [d^-1]

@@ -672,8 +672,8 @@ def apply_exact_conservation_closure(
     mft_den = w_mft.sum(dim=0)
     rh_mft = (rh_pre * w_mft).sum(dim=0) / torch.clamp(mft_den, min=1.0e-6)
     rh_mft_eff = torch.where(mft_den > 1.0e-5, rh_mft, rh_lft_eff)
-    w_dry_ft_col = torch.clamp((0.54 - rh_mft_eff) / 0.24, min=0.0, max=1.0)
-    col_rh_gate = torch.clamp((rh_lft_eff - 0.35) / 0.32, min=0.0, max=1.0)
+    w_dry_ft_col = torch.clamp((0.58 - rh_mft_eff) / 0.24, min=0.0, max=1.0)
+    col_rh_gate = torch.clamp((rh_lft_eff - 0.38) / 0.30, min=0.0, max=1.0)
 
     k_pbl_d = min(2, max(int(th_e.shape[0]) - 1, 0))
     dth_e_raw = torch.clamp(1.5 * torch.clamp(th_e[0:1] - th_e[k_pbl_d : k_pbl_d + 1], min=0.0), min=0.0, max=2.5)
@@ -686,7 +686,14 @@ def apply_exact_conservation_closure(
         buoy_raw = th_e_max[:-1] - th_es[1:]
         buoy_int = torch.clamp(buoy_raw / 5.0, min=0.0, max=1.0)
         cin_gate = torch.exp(-torch.clamp(-buoy_raw, min=0.0, max=12.0) / 1.5)
-        buoy_surf_max = (th_e[0:1] - th_es[1:]).amax(dim=0)
+        is_low_cape = (exner[1:] <= 0.965 * ex0) & (exner[1:] >= 0.855 * ex0)
+        buoy_all = th_e[0:1] - th_es[1:]
+        buoy_low = torch.where(is_low_cape, buoy_all, torch.full_like(buoy_all, -1.0e9))
+        buoy_surf_max = torch.where(
+            is_low_cape.any(dim=0, keepdim=True),
+            buoy_low.amax(dim=0, keepdim=True),
+            buoy_all.amax(dim=0, keepdim=True),
+        ).squeeze(0)
         cape_true = torch.clamp((buoy_surf_max - 2.5) / 6.0, min=0.0, max=1.0)
     else:
         buoy_int = torch.zeros_like(qn0[:0])
@@ -720,14 +727,16 @@ def apply_exact_conservation_closure(
         int_active = (s_conv[1:] > 0.0).to(dm.dtype)
         col_cape = buoy_int.amax(dim=0, keepdim=True)
         buoy_int_eff = torch.maximum(buoy_int, lfc_gate[:-1] * cin_gate * col_cape)
-        m_raw_base = m_max * s_conv[:-1] * col_rh_plume.unsqueeze(0) * buoy_int_eff * int_active
+        ex_int = 0.5 * (exner[:-1] + exner[1:])
+        w_congestus_lvl = torch.clamp((ex_int - 0.82 * ex0) / (0.07 * ex0), min=0.0, max=1.0)
+        deep_pen_gate = (1.0 - w_dry_ft_col).unsqueeze(0) + w_dry_ft_col.unsqueeze(0) * w_congestus_lvl
+        m_raw_base = m_max * s_conv[:-1] * col_rh_plume.unsqueeze(0) * buoy_int_eff * deep_pen_gate * int_active
         th_l = t_li0 / ex_safe
         th_l_eff = th_l.clone()
         th_l_eff[: k_pbl_d + 1] = th_l_eff[: k_pbl_d + 1] + 0.55 * dth_e_pbl
         th_env = t_post_ls / ex_safe
-        eps_z = (2.5e-4 + 7.5e-4 * pbl_gate) * (1.35 - 0.70 * torch.clamp(rh_pre, min=0.0, max=1.0))
+        eps_z = (2.8e-4 + 8.2e-4 * pbl_gate) * (1.45 - 0.80 * torch.clamp(rh_pre, min=0.0, max=1.0))
         alpha_ent = -torch.expm1(-torch.clamp(eps_z * dz_c, min=0.0, max=20.0))
-        ex_int = 0.5 * (exner[:-1] + exner[1:])
         mid_init = torch.clamp((ex_safe[:-1] - 0.86) / 0.08, min=0.0, max=1.0) * 0.15 * buoy_int
         init_gate = torch.maximum(pbl_gate_pl[:-1], mid_init)
 
@@ -850,7 +859,7 @@ def apply_exact_conservation_closure(
                     min=torch.zeros_like(q_u_mix), max=q_u_mix,
                 )
 
-                f_prec_u = z_prec_gate[k_pl + 1] * (0.44 * om_u1 + 0.72 * (1.0 - om_u1))
+                f_prec_u = z_prec_gate[k_pl + 1] * (0.44 * om_u1 + 0.52 * (1.0 - om_u1))
                 dq_out_u = f_prec_u * dq_cond_u
                 dq_det_u = (1.0 - f_prec_u) * dq_cond_u
                 q_u_next = torch.clamp(q_u_mix - dq_out_u, min=0.0)
@@ -920,17 +929,17 @@ def apply_exact_conservation_closure(
     den_700 = w_700.sum(dim=0)
     thl_700 = (thl_tr * w_700).sum(dim=0) / torch.clamp(den_700, min=1.0e-6)
     lts_col = torch.where(den_700 > 1.0e-5, thl_700 - thl_tr[0], torch.zeros_like(thl_tr[0]))
-    w_lts_col = torch.clamp((lts_col - 9.0) / 4.5, min=0.0, max=1.0)
+    w_lts_col = torch.clamp((lts_col - 10.5) / 4.5, min=0.0, max=1.0)
     w_sc_col = w_dry_ft_col * w_lts_col
     if nz_tr >= 3:
         dz_mid = torch.clamp(0.5 * (dz_c[1:] + dz_c[:-1]), min=20.0)
         grad_thl = (thl_tr[1:] - thl_tr[:-1]) / dz_mid
-        grad_pbl0 = torch.clamp(grad_thl[0:1], min=0.0)
+        grad_pbl0 = torch.clamp(grad_thl[0:1], min=0.0055)
         jump_int = torch.clamp(grad_thl[1:] - torch.clamp(grad_thl[:-1], min=0.0), min=0.0)
         jump_pad = torch.cat([torch.zeros_like(thl_tr[:1]), jump_int, torch.zeros_like(thl_tr[-1:])], dim=0)
         grad_abv_pad = torch.cat([grad_thl, torch.zeros_like(thl_tr[-1:])], dim=0)
     else:
-        grad_pbl0 = torch.zeros_like(thl_tr[:1])
+        grad_pbl0 = torch.full_like(thl_tr[:1], 0.0055)
         jump_pad = torch.zeros_like(thl_tr)
         grad_abv_pad = torch.zeros_like(thl_tr)
     stab_pad = torch.maximum(jump_pad, torch.clamp(grad_abv_pad - grad_pbl0, min=0.0))
@@ -1005,10 +1014,12 @@ def apply_exact_conservation_closure(
     lam_auto = om_cld * 1.2 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_cld) * 0.45 * (-torch.expm1(-(r_c * r_c)))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0085 * (1.0 - 0.80 * inv_fac)
+    lam_liq_base = 0.0100 * (1.0 - 0.84 * inv_fac)
     if nz_tr > 0:
         lam_liq_base[0] = 0.0
-    lam_base = om_cld * lam_liq_base + (1.0 - om_cld) * 0.055
+    w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)
+    lam_ice_base = 0.055 - 0.025 * w_moist_anvil
+    lam_base = om_cld * lam_liq_base + (1.0 - om_cld) * lam_ice_base
     lam_tot = alpha_nn * (lam_base + lam_auto)
     f_fall = s_conv * (-torch.expm1(-(dt / 720.0) * lam_tot))
     q_out_strat = torch.where(in_conv, f_fall * q_cond_tot, torch.zeros_like(q_cond_tot))
@@ -2000,6 +2011,7 @@ class CRMSelfDistillState:
     _last_lr: float = 1.5e-3
     ema_net: CRMSelfDistillNet | None = None
     ema_decay: float = 0.94
+    _scvt_adv_cache: dict[tuple[int, int, str], tuple[torch.Tensor, ...]] | None = None
 
 
 @torch.no_grad()
@@ -2101,21 +2113,84 @@ def get_convective_memory_features(
     state: CRMSelfDistillState,
     buoy_flux_cell: torch.Tensor,
 ) -> torch.Tensor:
-    """Return `[n_cells, 4]` train-test-invariant diurnal surface-buoyancy memory features.
+    """Return `[n_cells, 4]` SCVT-advected convective organization & diurnal surface-buoyancy memory.
 
-    Cols 0–1 (previously non-advected Eulerian precipitation EMAs) are zeroed to eliminate
-    cell-fixed autoregressive precipitation locking while retaining purely external diurnal
-    surface-buoyancy forcing in cols 2–3.
+    Cols 0–1 supply the horizontal-wind-advected convective organization scalars `M_org`
+    (`tau = 3 h` cold-pool/gust memory and `tau = 10 h` MCS/moisture-mode memory, thresholded
+    above light trade drizzle so only organized precipitation systems are transported downwind
+    across Voronoi cells without Eulerian cell-locking). Cols 2–3 carry diurnal surface buoyancy.
     """
-    _, _, mb_s = _ensure_convective_memory(state, buoy_flux_cell)
+    mp_f, mp_s, mb_s = _ensure_convective_memory(state, buoy_flux_cell)
     b_pos = torch.clamp(buoy_flux_cell, min=0.0)
-    z0 = torch.zeros_like(b_pos)
     return torch.stack([
-        z0,
-        z0,
+        torch.clamp(mp_f * 0.15, 0.0, 5.0),
+        torch.clamp(mp_s * 0.15, 0.0, 5.0),
         torch.clamp(mb_s * 200.0, 0.0, 5.0),
         torch.clamp((b_pos - mb_s) * 200.0, -5.0, 5.0),
     ], dim=1).contiguous()
+
+
+def advect_convective_memory_scvt(
+    state: CRMSelfDistillState,
+    mesh: Any,
+    u_edge: torch.Tensor,
+    z_c: torch.Tensor,
+    dz_c: torch.Tensor,
+    dt: float,
+) -> None:
+    """Advect scalar convective organization memory across SCVT Voronoi cells by lower-mid steering wind."""
+    dt_f = max(float(dt), 0.0)
+    if dt_f <= 0.0:
+        return
+    mp_f, mp_s, _ = _ensure_convective_memory(state, u_edge)
+    nz = int(u_edge.shape[0])
+    nc = int(state.n_cells)
+    dev_key = (nz, nc, str(u_edge.device))
+    cache = getattr(state, "_scvt_adv_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(state, "_scvt_adv_cache", cache)
+    entry = cache.get(dev_key)
+    if entry is None:
+        e_idx = mesh.edges_on_cell.to(device=u_edge.device, dtype=torch.int64)
+        sgn = mesh.edge_sign_on_cell.to(device=u_edge.device, dtype=u_edge.dtype)
+        cells_e = mesh.cells_on_edge.to(device=u_edge.device, dtype=torch.int64)
+        nb_cells = torch.where(sgn > 0.0, cells_e[:, 1][e_idx], cells_e[:, 0][e_idx])
+        valid_e = (sgn != 0.0).to(u_edge.dtype)
+        dv_over_a = (
+            mesh.dv_edge.to(device=u_edge.device, dtype=u_edge.dtype)[e_idx] * valid_e
+        ) / torch.clamp(mesh.area_cell.to(device=u_edge.device, dtype=u_edge.dtype).unsqueeze(-1), min=1.0)
+        z_agl_0 = z_c[:, 0] - z_c[0, 0]
+        w_raw = dz_c[:, 0] * ((z_agl_0 >= 800.0) & (z_agl_0 <= 5200.0)).to(z_c.dtype)
+        w_fb = torch.zeros((nz,), device=z_c.device, dtype=z_c.dtype)
+        k_fb = min(nz, 4)
+        w_fb[:k_fb] = torch.clamp(dz_c[:k_fb, 0], min=1.0)
+        w_sel = torch.where(w_raw.sum() > 1.0e-6, w_raw, w_fb)
+        w_k_steer = (w_sel / torch.clamp(w_sel.sum(), min=1.0e-6)).to(u_edge.dtype).unsqueeze(-1)
+        entry = (e_idx, sgn, nb_cells, dv_over_a, w_k_steer)
+        cache[dev_key] = entry
+
+    e_idx, sgn, nb_cells, dv_over_a, w_k_steer = entry
+    u_e_steer = (w_k_steer * u_edge).sum(dim=0)
+    r_in = torch.clamp(-sgn * u_e_steer[e_idx], min=0.0) * dv_over_a
+    cfl = dt_f * r_in.sum(dim=-1, keepdim=True)
+    w_nb = (dt_f * torch.clamp(0.85 / torch.clamp(cfl, min=1.0e-6), max=1.0)) * r_in
+    # Increment/anomaly form preserves uniform fields to 0 ULP and guarantees min-max monotonicity
+    mp_f.add_((w_nb * (mp_f[nb_cells] - mp_f.unsqueeze(-1))).sum(dim=-1))
+    mp_s.add_((w_nb * (mp_s[nb_cells] - mp_s.unsqueeze(-1))).sum(dim=-1))
+
+
+def augment_subgrid_gust_with_org(
+    u_gust: torch.Tensor,
+    state: CRMSelfDistillState | None,
+    cell_idx: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Combine student cold-pool gust speed with SCVT-advected organization gustiness (`<= 3.12 m/s` floor)."""
+    if state is None or state.mem_prec_slow is None:
+        return u_gust
+    mp_s = state.mem_prec_slow.index_select(0, cell_idx) if cell_idx is not None else state.mem_prec_slow
+    ug_org = (2.6 * torch.clamp(mp_s / 18.0, 0.0, 1.2)).to(device=u_gust.device, dtype=u_gust.dtype)
+    return torch.hypot(u_gust, ug_org.view(-1, 1, 1))
 
 
 def update_convective_memory(
@@ -2123,16 +2198,25 @@ def update_convective_memory(
     precip_mm_day_cell: torch.Tensor,
     buoy_flux_cell: torch.Tensor,
     dt: float,
+    *,
+    mesh: Any = None,
+    u_edge: torch.Tensor | None = None,
+    z_c: torch.Tensor | None = None,
+    dz_c: torch.Tensor | None = None,
 ) -> None:
-    """Advance prognostic convective lifecycle memory via exact exponential integration (`-expm1(-dt/tau)`)."""
+    """Advect organization memory with steering wind and advance lifecycle via exact exponential integration."""
+    if mesh is not None and u_edge is not None and z_c is not None and dz_c is not None:
+        advect_convective_memory_scvt(state, mesh, u_edge, z_c, dz_c, dt)
     mp_f, mp_s, mb_s = _ensure_convective_memory(state, buoy_flux_cell)
     p_cur = torch.clamp(precip_mm_day_cell, min=0.0, max=500.0)
+    # Threshold light trade-wind drizzle (<= 2.5 mm/d) so only organized systems accumulate memory
+    p_org_src = torch.clamp(p_cur - 2.5, min=0.0, max=500.0)
     b_pos = torch.clamp(buoy_flux_cell, min=0.0)
-    a_pf = -math.expm1(-max(float(dt), 0.0) / 5400.0)
-    a_ps = -math.expm1(-max(float(dt), 0.0) / 14400.0)
+    a_pf = -math.expm1(-max(float(dt), 0.0) / 10800.0)
+    a_ps = -math.expm1(-max(float(dt), 0.0) / 36000.0)
     a_bs = -math.expm1(-max(float(dt), 0.0) / 10800.0)
-    mp_f.add_(a_pf * (p_cur - mp_f))
-    mp_s.add_(a_ps * (p_cur - mp_s))
+    mp_f.add_(a_pf * (p_org_src - mp_f))
+    mp_s.add_(a_ps * (p_org_src - mp_s))
     mb_s.add_(a_bs * (b_pos - mb_s))
 
 

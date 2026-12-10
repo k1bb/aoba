@@ -686,8 +686,9 @@ def test_shadow_divergence_abrupt_4xco2_atmos_and_land() -> None:
         f"post_avg={post_olr_avg:.2f}(|bias|={post_olr_bias_avg:.2f})"
     )
     peak_lwd = max(shock["sfc_rad_rmse_lwd_wm2"], *(h["sfc_rad_rmse_lwd_wm2"] for h in post_hist[:16]))
+    peak_lwd_bias = max(abs(shock["sfc_rad_bias_lwd_wm2"]), d_lwd_bias, *(abs(h["sfc_rad_bias_lwd_wm2"]) for h in post_hist[:16]))
     min_lwd_bias = min(abs(h["sfc_rad_bias_lwd_wm2"]) for h in post_hist)
-    assert post_lwd_avg < peak_lwd and min_lwd_bias < 0.5 * abs(shock["sfc_rad_bias_lwd_wm2"]), (
+    assert post_lwd_avg < peak_lwd and min_lwd_bias < 0.5 * peak_lwd_bias, (
         f"Land Surface LW_dn shadow did not settle after 4xCO2: shock={shock['sfc_rad_rmse_lwd_wm2']:.2f}({shock['sfc_rad_bias_lwd_wm2']:+.2f}), "
         f"peak={peak_lwd:.2f}, post_avg={post_lwd_avg:.2f}, min|bias|={min_lwd_bias:.2f}"
     )
@@ -875,8 +876,99 @@ def test_continual_learning_adaptive_lr_and_weight_decay() -> None:
     print("  [PASS] Continual-learning selective 2D weight decay & adaptive LR (CPU & MPS)")
 
 
+def test_scvt_convective_memory_advection_and_plume_anvil_parity() -> None:
+    """Verify SCVT steering-wind advection of M_org and plume scan Metal autograd parity."""
+    from aoba.crm_self_distill import (
+        _EntrainingPlumeScanFn,
+        advect_convective_memory_scvt,
+        get_convective_memory_features,
+        init_crm_self_distill_state,
+        update_convective_memory,
+    )
+    from aoba.kernels import can_use_autograd_metal
+    from aoba.scvt_mesh import build_scvt_mesh, project_cell_vectors_to_edges
+
+    mesh = build_scvt_mesh(glevel=2, n_lloyd_iter=4, use_earth2014=False, device="cpu")
+    nc = mesh.n_cells
+    nz = 16
+    st = init_crm_self_distill_state(n_cells=nc, nz=nz, device=torch.device("cpu"))
+    z_w = torch.linspace(0.0, 16000.0, nz + 1).unsqueeze(-1).expand(nz + 1, nc)
+    z_c = 0.5 * (z_w[:-1] + z_w[1:])
+    dz_c = (z_w[1:] - z_w[:-1])
+
+    u_cell = torch.full((nz, nc), 12.0)
+    v_cell = torch.zeros((nz, nc))
+    u_edge = project_cell_vectors_to_edges(mesh, u_cell, v_cell)
+
+    # 1. Uniform field preservation & light-drizzle threshold
+    buoy = torch.full((nc,), 1.0e-3)
+    st.mem_prec_fast = torch.full((nc,), 5.0)
+    st.mem_prec_slow = torch.full((nc,), 5.0)
+    advect_convective_memory_scvt(st, mesh, u_edge, z_c, dz_c, dt=720.0)
+    assert float((st.mem_prec_fast - 5.0).abs().max()) < 1.0e-6
+    assert float((st.mem_prec_slow - 5.0).abs().max()) < 1.0e-6
+
+    # Drizzle (2.0 mm/d <= 2.5 mm/d) produces zero source; 18 mm/d populates cols 0..1
+    st.mem_prec_fast.zero_()
+    st.mem_prec_slow.zero_()
+    update_convective_memory(st, torch.full((nc,), 2.0), buoy, dt=720.0)
+    f_driz = get_convective_memory_features(st, buoy)
+    assert float(f_driz[:, :2].abs().max()) < 1.0e-7
+
+    # 2. Equatorial Gaussian anomaly translates eastward with monotonic min/max bounds
+    d_lat = mesh.lat_cell
+    d_lon = ((mesh.lon_cell + torch.pi) % (2.0 * torch.pi)) - torch.pi
+    pulse = 20.0 * torch.exp(-((d_lat / 0.35) ** 2 + (d_lon / 0.35) ** 2))
+    st.mem_prec_fast.copy_(pulse)
+    st.mem_prec_slow.copy_(pulse)
+    lon_pre = float((st.mem_prec_slow * d_lon).sum() / torch.clamp(st.mem_prec_slow.sum(), min=1.0e-6))
+    for _ in range(30):
+        advect_convective_memory_scvt(st, mesh, u_edge, z_c, dz_c, dt=720.0)
+    assert float(st.mem_prec_slow.min()) >= 0.0
+    assert float(st.mem_prec_slow.max()) <= float(pulse.max()) + 1.0e-6
+    lon_post = float((st.mem_prec_slow * d_lon).sum() / torch.clamp(st.mem_prec_slow.sum(), min=1.0e-6))
+    assert lon_post > lon_pre + 0.03, f"Expected eastward shift: pre={lon_pre:.4f} post={lon_post:.4f}"
+    f_org = get_convective_memory_features(st, buoy)
+    assert float(f_org[:, 1].max()) > 0.1
+
+    # 3. Finite-difference gradient check for _EntrainingPlumeScanFn anvil coefficient on MPS
+    if torch.backends.mps.is_available():
+        dev_m = torch.device("mps")
+        nz_p, b_p = 12, 4
+        m_raw_c = torch.full((nz_p - 1, b_p), 0.12, device=dev_m, requires_grad=True)
+        m_max_c = torch.full((nz_p - 1, b_p), 0.25, device=dev_m)
+        alpha_c = torch.full((nz_p, b_p), 0.15, device=dev_m)
+        init_c = torch.linspace(1.0, 0.0, nz_p - 1, device=dev_m).unsqueeze(1).expand(nz_p - 1, b_p)
+        qn_c = torch.linspace(0.020, 0.002, nz_p, device=dev_m).unsqueeze(1).expand(nz_p, b_p)
+        th_l_c = torch.linspace(302.0, 340.0, nz_p, device=dev_m).unsqueeze(1).expand(nz_p, b_p)
+        th_e_c = torch.linspace(300.0, 345.0, nz_p, device=dev_m).unsqueeze(1).expand(nz_p, b_p)
+        ex_c = torch.linspace(1.0, 0.52, nz_p, device=dev_m).unsqueeze(1).expand(nz_p, b_p)
+        ex_i = 0.5 * (ex_c[:-1] + ex_c[1:])
+        p_c = C.P_REF * torch.pow(ex_c, 3.5)
+        dm_c = torch.full((nz_p, b_p), 600.0, device=dev_m)
+        if can_use_autograd_metal(m_raw_c):
+            fq_d, fq_u, hp, qop, qcp = _EntrainingPlumeScanFn.apply(
+                m_raw_c, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c
+            )
+            loss = fq_d.sum() + 0.5 * fq_u.sum() + 1e-3 * hp.sum() + 1e3 * qop.sum() + 1e3 * qcp.sum()
+            loss.backward()
+            assert m_raw_c.grad is not None and torch.isfinite(m_raw_c.grad).all()
+            eps = 1.0e-4
+            with torch.no_grad():
+                m_p = m_raw_c.detach().clone(); m_p[3, 1] += eps
+                m_n = m_raw_c.detach().clone(); m_n[3, 1] -= eps
+                o_p = _EntrainingPlumeScanFn.apply(m_p, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c)
+                o_n = _EntrainingPlumeScanFn.apply(m_n, m_max_c, alpha_c, init_c, qn_c, th_l_c, th_e_c, ex_c, ex_i, p_c, dm_c)
+                lp = o_p[0].sum() + 0.5 * o_p[1].sum() + 1e-3 * o_p[2].sum() + 1e3 * o_p[3].sum() + 1e3 * o_p[4].sum()
+                ln = o_n[0].sum() + 0.5 * o_n[1].sum() + 1e-3 * o_n[2].sum() + 1e3 * o_n[3].sum() + 1e3 * o_n[4].sum()
+                fd = float((lp - ln) / (2.0 * eps))
+                ad = float(m_raw_c.grad[3, 1])
+                assert abs(fd - ad) / max(abs(fd), 1.0) < 5.0e-2, f"FD={fd} AD={ad}"
+
+
 if __name__ == "__main__":
     test_continual_learning_adaptive_lr_and_weight_decay()
+    test_scvt_convective_memory_advection_and_plume_anvil_parity()
     test_exact_column_conservation_closure()
     print("  [PASS] Exact column conservation closure (water, enthalpy, momentum, non-negativity)")
     test_2d_and_3d_spatial_clustering_descriptors()

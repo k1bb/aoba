@@ -451,7 +451,7 @@ fire_max_rate_yr = 0.45
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]
-flexpft_mu_max_d = 2.1
+flexpft_mu_max_d = 1.85
 det_remin_d = 0.16
 det_w_sink_m_d = 11.0
 rain_ratio_caco3 = 0.07
