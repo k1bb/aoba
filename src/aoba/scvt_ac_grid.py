@@ -814,7 +814,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
-            del edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_a_slow, tend_u_c_slow, tend_w_slow, uh_acc, om_acc
+            del edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_a_tot, tend_w_slow, uh_acc, om_acc
     else:
         gamma = C.GAMMA_D
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
