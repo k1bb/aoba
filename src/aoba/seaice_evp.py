@@ -34,7 +34,7 @@ from aoba.kernels import (
     dispatch_seaice_itd_sync_metal,
     get_active_gpu_backend,
 )
-from aoba.runtime import maybe_cuda_compile
+from aoba.runtime import is_in_cuda_graph_capture_or_prep, maybe_cuda_compile
 from aoba.surface import MC_SEAICE_CRIT, SURF_OCEAN, SurfaceState, _kahan_add
 
 # 5-category ITD lower thickness bounds [m] (CICE / MPAS-Seaice standard; Turner et al., 2022)
@@ -560,7 +560,7 @@ def step_seaice_evp_itd_voronoi(
         e2_inv = 1.0 / (EVP_ECCENT * EVP_ECCENT)
         has_ice_e = (m_ice_e > 1.0).to(dtype) * mask_e
         pre_compact = None
-        is_capturing = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+        is_capturing = is_in_cuda_graph_capture_or_prep(dev)
         if (not is_capturing) and (cache is not None):
             # Cache 3-Voronoi-ring-dilated active sea-ice + near-freezing (< T_FREEZE + 2 K) compaction for 16 ocean steps:
             # mathematically bit-identical to per-step compaction (kernels early-exit on zero-strength/zero-ice halo items)

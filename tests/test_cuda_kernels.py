@@ -642,3 +642,50 @@ def test_scvt_fct_and_ac_helmholtz_gpu_parity() -> None:
     assert (st_g2.w - st_gpu.w).abs().max().item() < 1.0e-6
     assert (uh_l2 - uh_g_step).abs().max().item() < 1.0e-6
     assert (om_l2 - om_g_step).abs().max().item() < 1.0e-6
+
+
+def test_ogcm_voronoi_and_waves_cuda_graph_capture_no_fallback() -> None:
+    """Verify `ogcm_voronoi` and `ocean_waves` CUDA Graphs capture with zero stream-capture fallbacks."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA GPU required")
+    from aoba.runtime import _CUDA_GRAPH_CACHE, can_use_cuda_graph, clear_cuda_graph_cache
+
+    dev = torch.device("cuda:0")
+    clear_cuda_graph_cache(dev.index or 0)
+    cfg = AOBAConfig(
+        glevel=2,
+        nz=12,
+        z_top=36000.0,
+        dz_min=150.0,
+        z_sponge_base=28000.0,
+        crm_nx=2,
+        crm_ny=1,
+        dt_host=360.0,
+        rad_stride=1,
+        rad_scheme="four_band",
+        microphysics_scheme="two_moment",
+        ocean_mode="ogcm_3d",
+        ocean_glevel=2,
+        ocean_nz=8,
+        ocean_stride=2,
+        ocean_bgc_stride=2,
+        enable_ocean_bgc=True,
+        enable_ocean_o2_omz=True,
+        enable_seaice_evp_itd=True,
+        enable_wave_coupling=True,
+        use_earth2014=False,
+    )
+    model = init_aoba_model(cfg, device=dev)
+    for _ in range(14):
+        step_aoba_model(model, compute_diagnostics=False, sync_host_surface=False)
+    torch.cuda.synchronize(dev)
+
+    if can_use_cuda_graph(dev):
+        vor_slots = [v for k, v in _CUDA_GRAPH_CACHE.items() if len(k) >= 2 and k[1] == "ogcm_voronoi"]
+        wav_slots = [v for k, v in _CUDA_GRAPH_CACHE.items() if len(k) >= 2 and k[1] == "ocean_waves"]
+        assert vor_slots and any(s.get("graph") is not None for s in vor_slots)
+        assert wav_slots and any(s.get("graph") is not None for s in wav_slots)
+        failed = [k for k, v in _CUDA_GRAPH_CACHE.items() if bool(v.get("failed", False))]
+        assert failed == [], f"CUDA Graph capture failed for: {failed}"
+    assert torch.isfinite(model.atmos.theta_m).all()
+    assert model.ogcm is not None and torch.isfinite(model.ogcm.temp).all()

@@ -58,7 +58,7 @@ from aoba.kernels import (
     get_active_gpu_backend,
     solve_tridiagonal_batched,
 )
-from aoba.runtime import maybe_cuda_compile
+from aoba.runtime import is_in_cuda_graph_capture_or_prep, maybe_cuda_compile
 from aoba.surface import _kahan_add
 
 # ---------------------------------------------------------------------------
@@ -1217,7 +1217,7 @@ def step_ocean_bgc_flexpft(
         fe_in_m = (fe_m >= 1.0e-4) & (fe_m <= 10.0) & (wet_cf > 0.5)
         fe_upd = torch.clamp(fe_m, min=1.0e-4, max=10.0) * wet_cf
         fe_c_upd = torch.where(fe_in_m, fe_mc, torch.zeros_like(fe_mc)) * wet_cf
-        if getattr(bgc, "_qt_buf", None) is not None and not ((dev.type == "cuda") and torch.cuda.is_current_stream_capturing()):
+        if getattr(bgc, "_qt_buf", None) is not None and not is_in_cuda_graph_capture_or_prep(dev):
             bgc.fe.copy_(fe_upd)
             bgc.fe_comp.copy_(fe_c_upd)
         else:
@@ -1270,7 +1270,7 @@ def step_ocean_bgc_flexpft(
         cache[ref_key] = bgc_ref
 
     on_gpu_f32 = get_active_gpu_backend(dev) in ("mps", "cuda") and dtype == torch.float32
-    _capturing_cg = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+    _capturing_cg = is_in_cuda_graph_capture_or_prep(dev)
     use_gpu_vdiff = on_gpu_f32 and (2 <= nzo <= 64)
     qt, ct, is_persistent = _ensure_bgc_packed_views(
         bgc, use_o2=use_o2, persistent_gpu=(use_gpu_vdiff and not _capturing_cg)

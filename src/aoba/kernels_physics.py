@@ -7,7 +7,12 @@ from typing import Any
 import torch
 
 from aoba import constants as C
-from aoba.runtime import clear_cuda_graph_cache, resolve_device_index, should_pin_gpu_workspace
+from aoba.runtime import (
+    clear_cuda_graph_cache,
+    is_in_cuda_graph_capture_or_prep,
+    resolve_device_index,
+    should_pin_gpu_workspace,
+)
 
 
 _SCVT_FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
@@ -11382,8 +11387,24 @@ def run_seaice_evp_subcycle_metal(
     geta_c = grad_eta_e.contiguous()
     cor_c = cor_w.contiguous()
 
-    is_capturing = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
-    if not is_capturing:
+    raw_capturing = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+    in_cg_mode = is_in_cuda_graph_capture_or_prep(dev)
+    evp_e_key = (
+        dev.type,
+        resolve_device_index(dev),
+        ne,
+        int(is_ocn_c.data_ptr()),
+        int(getattr(is_ocn_c, "_version", 0)),
+        int(c0_i32.data_ptr()),
+    )
+    if (dev.type == "cuda") and (not raw_capturing):
+        _get_ocn_cell_idx(is_ocn_c)
+        if _OCN_EDGE_IDX_CACHE.get(evp_e_key) is None:
+            evp_e_mask = (is_ocn_c.index_select(0, c0_i32.long()) > 0.5) & (is_ocn_c.index_select(0, c1_i32.long()) > 0.5)
+            evp_e_idx = torch.nonzero(evp_e_mask, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+            _cache_put(_OCN_EDGE_IDX_CACHE, evp_e_key, (evp_e_idx, int(evp_e_idx.numel())))
+
+    if not in_cg_mode:
         # Active sea-ice domain compaction: cells with ice strength or residual stress, edges with ice.
         # Mathematically bit-identical because `p_strength` and `has_ice_e` are invariant across EVP subcycles.
         act_c_mask = (is_ocn_c > 0.5) & ((p_str_c > 0.0) | (s1 != 0.0) | (s2 != 0.0) | (s12 != 0.0))
@@ -11399,7 +11420,6 @@ def run_seaice_evp_subcycle_metal(
             return u_cur, s1, s2, s12, ss
     else:
         ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_c)
-        evp_e_key = (dev.type, resolve_device_index(dev), ne, int(is_ocn_c.data_ptr()), int(getattr(is_ocn_c, "_version", 0)), int(c0_i32.data_ptr()))
         evp_e_hit = _OCN_EDGE_IDX_CACHE.get(evp_e_key)
         if evp_e_hit is None:
             evp_e_mask = (is_ocn_c.index_select(0, c0_i32.long()) > 0.5) & (is_ocn_c.index_select(0, c1_i32.long()) > 0.5)
@@ -11417,9 +11437,8 @@ def run_seaice_evp_subcycle_metal(
         )
         _cache_put(_EVP_WS_CACHE, key, ws)
     u_half, f_ext = ws
-    if not is_capturing:
-        # Ensure inactive edges read 0.0f from u_half in TRiSK Coriolis gathers
-        u_half.zero_()
+    # Ensure inactive edges read 0.0f from u_half in TRiSK Coriolis gathers (`cudaMemsetAsync` is stream-capturable)
+    u_half.zero_()
 
     from aoba.autotune import launch_1d_tuned
 
