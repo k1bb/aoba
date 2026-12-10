@@ -56,7 +56,7 @@ All changes below strictly preserve physical conservation laws (dry-air mass, mo
     - `src/aoba/coupled_model.py`: Replaced 18 temporary full-4D `[Nz, Nc, 1, 8]` allocations in OSSP student `crm.n_c` / `crm.n_i` relaxation (`~1.5 GB/step` at G6) with fused in-place updates.
     - `src/aoba/aerosols.py` (`step_natural_aerosols_column`): Restricted 5-mode 3D `compute_arg00_ccn_m3` vapor-competition evaluation to liquid-capable layers `z_bot < 22 km` (`~29/64` layers on 90 km grids, `>2.2x` faster, saving `~0.75 GB/step`) and scalarized `alpha_age_bc`.
     - `src/aoba/ozone_chemistry.py` (`step_stratospheric_ch4_oxidation`): Skipped identically-zero tropospheric layers `z_max < 11 km` and updated 4D `crm.q_v`, `crm.q_n`, `crm.theta_m` in-place (eliminating `~336 MB/step` of 4D allocations at G6).
-    - `src/aoba/crm_self_distill.py` & `src/aoba/lightning_explicit.py`: Fused dual epistemic output heads `[head_a; head_b]` into a single `._version`-tracked `F.linear` GEMM under `@torch.no_grad()` student inference (`CRMSelfDistillNet` & `RadSelfDistillNet`) and enabled `foreach=True` in `clip_grad_norm_` on both `cuda` and `mps`.
+    - `src/aoba/crm_self_distill.py` & `src/aoba/lightning_explicit.py`: Fused dual epistemic output heads `[head_a; head_b]` into a single `._version`-tracked `F.linear` GEMM under `@torch.no_grad()` student inference (`CRMSelfDistillNet` & `RadSelfDistillNet`), keeping `clip_grad_norm_` at `foreach=None` so CUDA uses `_foreach_norm`/`_foreach_mul_` automatically while MPS avoids PyTorch's `foreach=True` guard error.
 
 ---
 

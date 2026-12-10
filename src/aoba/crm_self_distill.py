@@ -2800,9 +2800,7 @@ def train_student_online(
         if _grads:
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
-        torch.nn.utils.clip_grad_norm_(
-            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type in ("cuda", "mps")),
-        )
+        torch.nn.utils.clip_grad_norm_(state.net.parameters(), max_norm=2.0)
         state.optimizer.step()
         return [loss_i.detach(), r_thm_i.detach(), r_qn_i.detach()]
 
@@ -4390,9 +4388,7 @@ def train_rad_student_online(
         if _grads:
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
-        torch.nn.utils.clip_grad_norm_(
-            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type in ("cuda", "mps")),
-        )
+        torch.nn.utils.clip_grad_norm_(state.net.parameters(), max_norm=2.0)
         state.optimizer.step()
         return [loss_i.detach(), r_olr_i.detach(), r_asr_i.detach()]
 

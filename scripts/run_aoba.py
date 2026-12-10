@@ -393,7 +393,8 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
     if opt is None or not isinstance(ck_opt, dict):
         return
     try:
-        is_cap = bool(getattr(opt, "defaults", {}).get("capturable", False))
+        _defs = getattr(opt, "defaults", {})
+        is_cap = bool(_defs.get("capturable", False) or _defs.get("fused", False))
         state_out: dict[Any, Any] = {}
         for k, v in ck_opt.get("state", {}).items():
             if isinstance(v, dict):
