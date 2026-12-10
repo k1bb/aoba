@@ -1096,19 +1096,41 @@ def _build_education_config(
     if kind == "picontrol":
         f["co2_mode"] = "constant"
         f["co2_ppmv"] = 284.3
+        f["ch4_ppmv"] = 0.80825
+        f["n2o_ppmv"] = 0.27302
+        f["cfc12eq_ppbv"] = 0.0
+        f["o3_ecl_ppbv"] = 0.55
+        f["solar_constant"] = 1360.75
+        f["obliquity_deg"] = 23.459
+        f["eccentricity"] = 0.016764
+        f["perihelion_deg"] = 280.33
         f["co2_emissions_csv_path"] = ""
-        f["enable_anthro_aerosols"] = False
-        f["anthro_aerosol_scenario"] = "historical"
-        f["enable_volcanic_aerosols"] = False
-        f["volcanic_mode"] = "pulse"
-        f["start_date"] = "0850-01-01"
+        f["enable_anthro_aerosols"] = True
+        f["anthro_aerosol_scenario"] = "constant_1850"
+        f["enable_anthro_ndep"] = True
+        f["enable_lulcc"] = True
+        f["lulcc_scenario"] = "constant_1850"
+        f["enable_volcanic_aerosols"] = True
+        f["volcanic_mode"] = "cmip7_background"
+        f["start_date"] = "1850-01-01"
     elif kind == "historical":
         f["co2_mode"] = "scenario"
         f["co2_scenario"] = "obs_historical_noaa"
         f["co2_ppmv"] = 284.3
+        f["ch4_ppmv"] = 0.80825
+        f["n2o_ppmv"] = 0.27302
+        f["cfc12eq_ppbv"] = 0.0
+        f["o3_ecl_ppbv"] = 0.55
+        f["solar_constant"] = 1360.75
+        f["obliquity_deg"] = 23.459
+        f["eccentricity"] = 0.016764
+        f["perihelion_deg"] = 280.33
         f["co2_emissions_csv_path"] = ""
         f["enable_anthro_aerosols"] = True
         f["anthro_aerosol_scenario"] = "historical"
+        f["enable_anthro_ndep"] = True
+        f["enable_lulcc"] = True
+        f["lulcc_scenario"] = "historical"
         f["enable_volcanic_aerosols"] = True
         f["volcanic_mode"] = "cmip7_historical"
         f["start_date"] = "1850-01-01"
@@ -3610,7 +3632,7 @@ const PARAM_DOCS = {
   co2_mode: { ja: "CO₂ 強制モード (constant: 固定 / scenario: CMIP・観測・古気候 / 1pct_co2: 年率1%増 / csv: 独自CSV / prognostic: 排出駆動予報)", en: "CO2 forcing mode (constant / scenario / 1pct_co2 / csv / prognostic)" },
   co2_scenario: { ja: "CO₂ シナリオ名 (NOAA観測 / CMIP5 RCP / CMIP6 SSP / 80万年氷床コア)", en: "CO2 scenario key (NOAA Obs / CMIP5 RCP / CMIP6 SSP / 800ka Ice Core)" },
   co2_csv_path: { ja: "独自 CO₂ 時系列 CSV パス (year, co2_ppmv 列; co2_mode='csv' 時)", en: "Custom (year, co2_ppmv) CSV path when co2_mode='csv'" },
-  volcanic_mode: { ja: "火山噴火モード (pulse: 単発パルス / cmip7_historical: CMIP7 v2.2.1 歴史噴火 1750-2023 / csv: 独自CSV)", en: "Volcanic forcing mode (pulse / cmip7_historical CMIP7 v2.2.1 1750-2023 / csv)" },
+  volcanic_mode: { ja: "火山噴火モード (pulse: 単発 / cmip7_historical: 歴史噴火 1750-2023 / cmip7_background: 定常背景 SAOD=0.0135 / csv: 独自CSV)", en: "Volcanic forcing mode (pulse / cmip7_historical 1750-2023 / cmip7_background steady SAOD=0.0135 / csv)" },
   volcanic_csv_path: { ja: "独自火山噴火カタログ CSV パス (volcanic_mode='csv' 時)", en: "Custom volcanic eruption CSV path when volcanic_mode='csv'" },
   ch4_ppmv: { ja: "大気 CH₄ 濃度 [ppmv] (1850 piControl: 0.80825, 現代: 1.803)", en: "Atmospheric CH4 concentration [ppmv] (1850 piControl: 0.80825)" },
   n2o_ppmv: { ja: "大気 N₂O 濃度 [ppmv] (1850 piControl: 0.27302, 現代: 0.332)", en: "Atmospheric N2O concentration [ppmv] (1850 piControl: 0.27302)" },
@@ -4020,6 +4042,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="pulse" ${cur==="pulse"?"selected":""}>${ja?"pulse (単発噴火パルス)":"pulse (single eruption pulse)"}</option>
       <option value="cmip7_historical" ${cur==="cmip7_historical"?"selected":""}>${ja?"cmip7_historical (CMIP7 v2.2.1 歴史噴火 1750-2023)":"cmip7_historical (CMIP7 v2.2.1 1750-2023 catalog)"}</option>
+      <option value="cmip7_background" ${cur==="cmip7_background"?"selected":""}>${ja?"cmip7_background (CMIP7 定常背景 SAOD=0.0135)":"cmip7_background (CMIP7 steady background SAOD=0.0135)"}</option>
       <option value="csv" ${cur==="csv"?"selected":""}>${ja?"csv (独自 CSV ファイル)":"csv (custom CSV file)"}</option>
     </select>`;
   } else if (key === "co2_scenario") {
@@ -4066,6 +4089,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245</option>
       <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585</option>
       <option value="co2_coupled" ${cur==="co2_coupled"?"selected":""}>co2_coupled</option>
+      <option value="constant_1850" ${cur==="constant_1850"?"selected":""}>constant_1850</option>
       <option value="constant_2020" ${cur==="constant_2020"?"selected":""}>constant_2020</option>
     </select>`;
   } else if (key === "solar_mode") {
@@ -4696,8 +4720,12 @@ function applyForcingPreset(kind) {
   f.planet_preset = "earth";
   f.enable_tidal_lock = false;
   if (kind === "pi_1850") {
-    f.co2_ppmv = 284.3; f.ch4_ppmv = 0.80825; f.n2o_ppmv = 0.27302; f.cfc12eq_ppbv = 0.0;
-    f.solar_constant = 1361.0; f.omega = 7.292115e-5; f.obliquity_deg = 23.44; f.eccentricity = 0.0167;
+    f.co2_ppmv = 284.3; f.ch4_ppmv = 0.80825; f.n2o_ppmv = 0.27302; f.cfc12eq_ppbv = 0.0; f.o3_ecl_ppbv = 0.55;
+    f.solar_constant = 1360.75; f.omega = 7.292115e-5; f.obliquity_deg = 23.459; f.eccentricity = 0.016764; f.perihelion_deg = 280.33;
+    f.start_date = "1850-01-01";
+    f.enable_lulcc = true; f.lulcc_scenario = "constant_1850";
+    f.enable_anthro_aerosols = true; f.anthro_aerosol_scenario = "constant_1850"; f.enable_anthro_ndep = true;
+    f.enable_volcanic_aerosols = true; f.volcanic_mode = "cmip7_background";
     ic.enable_dynamic_icesheet = false;
   } else if (kind === "present") {
     f.co2_ppmv = 400.0; f.solar_constant = 1361.0; f.omega = 7.292115e-5; f.obliquity_deg = 23.44;

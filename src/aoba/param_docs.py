@@ -359,8 +359,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable anthropogenic aerosol boundary emissions (SO2->SO4, BC, OC), automatically coupled to direct radiation, CCN, and snow BC darkening.",
     },
     "anthro_aerosol_scenario": {
-        "ja": "人為エアロゾル排出シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'co2_coupled' / 'constant_2020'）。",
-        "en": "Anthropogenic aerosol emission scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'co2_coupled', or 'constant_2020').",
+        "ja": "人為エアロゾル排出シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'co2_coupled' / 'constant_1850' / 'constant_2020'）。",
+        "en": "Anthropogenic aerosol emission scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'co2_coupled', 'constant_1850', or 'constant_2020').",
     },
     "anthro_aerosol_path": {
         "ja": "独自の人為エアロゾル排出境界ファイル（地域別 CSV または 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7/CEDS データベースを使用。",
@@ -427,16 +427,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable anthropogenic atmospheric reactive-N (NOx + NH3) deposition into terrestrial C-N and marine BGC cycles.",
     },
     "cmip_experiment_id": {
-        "ja": "CMIP7 CV 準拠の実験識別子（'piControl' / 'historical' / '1pctCO2' / 'abrupt-4xCO2' / 'amip' 等）。",
-        "en": "CMIP7 Controlled Vocabulary experiment_id metadata ('piControl', 'historical', '1pctCO2', 'abrupt-4xCO2', 'amip', etc.).",
+        "ja": "CMIP7 CV 準拠の実験識別子（'piControl-spinup' / 'piControl' / 'historical' / '1pctCO2' / 'abrupt-4xCO2' / 'amip' 等）。",
+        "en": "CMIP7 Controlled Vocabulary experiment_id metadata ('piControl-spinup', 'piControl', 'historical', '1pctCO2', 'abrupt-4xCO2', 'amip', etc.).",
     },
     "cmip_variant_label": {
         "ja": "CMIP7 アンサンブル識別子 variant_label（既定 'r1i1p1f1'）。",
         "en": "CMIP7 ensemble variant_label metadata (default 'r1i1p1f1').",
     },
     "cmip_parent_experiment_id": {
-        "ja": "親実験の experiment_id（既定 'piControl'、AMIP 等は 'no parent'）。",
-        "en": "Parent experiment_id metadata (default 'piControl'; 'no parent' for AMIP).",
+        "ja": "親実験の experiment_id（既定 'piControl'、スピンアップ・AMIP 等は 'no parent'）。",
+        "en": "Parent experiment_id metadata (default 'piControl'; 'no parent' for initial spinup or AMIP).",
     },
     "cmip_branch_time_in_parent": {
         "ja": "親実験からの分岐時刻 branch_time_in_parent [days]（既定 0.0）。",
@@ -487,8 +487,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable stratospheric volcanic SO₂ → H₂SO₄ aerosol life cycle coupled to SW/LW radiation and heterogeneous O₃ loss.",
     },
     "volcanic_mode": {
-        "ja": "火山噴火強制モード（pulse: 単発噴火パルス / cmip7_historical: CMIP7 v2.2.1 歴史噴火カタログ 1750–2023 / csv: 独自CSV）。",
-        "en": "Volcanic eruption forcing mode (pulse: single pulse / cmip7_historical: bundled CMIP7 v2.2.1 1750-2023 catalog / csv: custom CSV).",
+        "ja": "火山噴火強制モード（pulse: 単発噴火パルス / cmip7_historical: CMIP7 v2.2.1 歴史噴火カタログ 1750–2023 / cmip7_background: CMIP7 1850–2021平均 定常背景 SAOD=0.0135 / csv: 独自CSV）。",
+        "en": "Volcanic eruption forcing mode (pulse: single pulse / cmip7_historical: bundled CMIP7 v2.2.1 1750-2023 catalog / cmip7_background: CMIP7 1850-2021 mean steady SAOD=0.0135 / csv: custom CSV).",
     },
     "volcanic_csv_path": {
         "ja": "独自火山噴火カタログ CSV パス（decimal_year または year/month/day, lat_deg, so2_tg 列; volcanic_mode='csv' 時）。",

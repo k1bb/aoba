@@ -89,6 +89,13 @@ def days_in_year(year: int, calendar_type: str = "gregorian") -> int:
     return 366 if is_leap_year(year, calendar_type) else 365
 
 
+def month_lengths_for_year(year: int, calendar_type: str = "gregorian") -> tuple[int, ...]:
+    """Return 12-element tuple of days per month for ``year`` under ``calendar_type``."""
+    if calendar_type == "360_day":
+        return (30,) * 12
+    return _MONTH_DAYS_LEAP if is_leap_year(year, calendar_type) else _MONTH_DAYS_NOLEAP
+
+
 def _day_of_year_0based(year: int, month: int, day: int, calendar_type: str) -> int:
     m = max(1, min(12, month))
     d_max = days_in_month(year, m, calendar_type)

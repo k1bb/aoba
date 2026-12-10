@@ -157,7 +157,7 @@ class AOBAConfig:
     enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active whenever 3D OGCM is enabled)
     enable_natural_aerosols: bool = True     # Map-free sea-salt, marine DMS sulfate, & wildfire BC/OC aerosols
     enable_anthro_aerosols: bool = False     # Anthropogenic SO2->SO4, BC, & OC boundary emissions (CEDS/CMIP7 or custom)
-    anthro_aerosol_scenario: str = "ssp245"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", or "constant_2020"
+    anthro_aerosol_scenario: str = "ssp245"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", "constant_1850", or "constant_2020"
     anthro_aerosol_path: str = ""            # Optional custom regional CSV or gridded lat-lon NPZ boundary file
     enable_anthro_ndep: bool = False         # Anthropogenic atmospheric reactive-N (NOx+NH3) deposition to land & ocean BGC
     enable_aerosol_rad_forcing: bool = True  # Direct SW+LW radiative forcing of BC/OC/SO4/sea-salt aerosols
@@ -171,7 +171,7 @@ class AOBAConfig:
     co2_emissions_csv_path: str = ""         # Optional time-varying emissions CSV (year, pgc_yr or gtco2_yr) for prognostic CO2
     enable_ocean_o2_omz: bool = True         # Prognostic 3D dissolved O2, OMZ hypoxia, & marine anaerobic denitrification
     enable_volcanic_aerosols: bool = False   # Stratospheric SO2 -> H2SO4 volcanic/SAI aerosols coupled to radiation & O3
-    volcanic_mode: str = "pulse"             # "pulse" (single eruption), "cmip7_historical" (CMIP7 v2.2.1 1750-2023), or "csv"
+    volcanic_mode: str = "pulse"             # "pulse", "cmip7_historical" (1750-2023), "cmip7_background" (SAOD=0.0135), or "csv"
     volcanic_csv_path: str = ""              # Custom volcanic eruption CSV path when volcanic_mode="csv"
     volcanic_eruption_year: float = -1.0     # Simulation year to trigger discrete eruption pulse (< 0 disables pulse)
     volcanic_so2_tg: float = 0.0             # Discrete eruption SO2 mass [Tg SO2] (e.g. 15.0 for Mt. Pinatubo)
@@ -2806,10 +2806,20 @@ def step_aoba_model(
     s0_eff = float(cfg.solar_constant)
     uv_j_o2_scale = 1.0
     if bool(cfg.enable_solar_cycle) or bool(cfg.enable_volcanic_aerosols):
-        from aoba.volcanic_solar import compute_solar_cycle_modulation, init_volcanic_solar_state
+        from aoba.volcanic_solar import (
+            compute_solar_cycle_modulation,
+            ensure_cmip7_background_volcanic_state,
+            init_volcanic_solar_state,
+        )
 
         if model.volcanic_solar is None:
             model.volcanic_solar = init_volcanic_solar_state(nc, atmos.rho_d.device, atmos.rho_d.dtype)
+        if bool(cfg.enable_volcanic_aerosols) and str(getattr(cfg, "volcanic_mode", "pulse") or "pulse").strip().lower() in (
+            "cmip7_background",
+            "pi_background",
+            "constant_1850",
+        ):
+            ensure_cmip7_background_volcanic_state(model.volcanic_solar)
         if bool(cfg.enable_solar_cycle):
             _smode = str(getattr(cfg, "solar_mode", "analytic") or "analytic").strip().lower()
             if _smode not in ("", "analytic", "sine", "schwabe"):

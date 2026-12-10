@@ -585,7 +585,7 @@ def test_textbook_docs_param_coverage_and_studio_math() -> None:
         st = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
         assert set(st["param_docs"].keys()) == all_keys
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
-        for opt in ("ckd_hd", "rrtmgp", "six_class_2m", "explicit_bulk", "prognostic", "trappist1e", "snowball_earth", "ogcm_only"):
+        for opt in ("ckd_hd", "rrtmgp", "six_class_2m", "explicit_bulk", "prognostic", "trappist1e", "snowball_earth", "ogcm_only", "cmip7_background", "constant_1850"):
             assert f'value="{opt}"' in html, f"Missing Studio dropdown option: {opt}"
         svg_resp = urllib.request.urlopen(f"{base}/docs/assets/{svg_files[0].name}").read().decode("utf-8")
         assert "<svg" in svg_resp
@@ -615,6 +615,108 @@ for (const p of ["docs/formulation.md", "docs/formulation_ja.md"]) {
         assert proc.returncode == 0, f"Studio JS LaTeX render failed: {proc.stderr}"
 
 
+def test_cmip7_picontrol_boundary_conditions_and_calendar_rebase() -> None:
+    """Verify CMIP7 piControl 1850 boundary modes (anthro_aerosols, volcanic SAOD, LULCC, calendar bounds & rebase)."""
+    import numpy as np
+    import torch
+    import xarray as xr
+    import zarr
+
+    from aoba.anthro_aerosols import (
+        SO2_TO_SO4_MASS_FACTOR,
+        TG_YR_TO_KG_S,
+        eval_anthro_aerosol_fluxes,
+        eval_anthro_ndep_flux,
+        init_anthro_aerosol_inventory,
+    )
+    from aoba.calendar import AobaCalendar
+    from aoba.io_zarr import save_zarr
+    from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.volcanic_solar import (
+        CMIP7_BG_SAOD_550,
+        ensure_cmip7_background_volcanic_state,
+        init_volcanic_solar_state,
+        step_volcanic_aerosols,
+    )
+    from run_aoba import _compute_calendar_bounds, _rebase_calendar_start_date_on_resume
+
+    mesh = build_scvt_mesh(2, use_earth2014=False, device=torch.device("cpu"))
+    area = mesh.area_cell.double()
+
+    # 1. Anthropogenic aerosols "constant_1850"
+    inv_ant = init_anthro_aerosol_inventory(mesh, scenario="constant_1850", device=torch.device("cpu"))
+    for yr in (1850.0, 1868.5, 2025.0):
+        s4, bc, oc = eval_anthro_aerosol_fluxes(inv_ant, yr, torch.device("cpu"))
+        nd = eval_anthro_ndep_flux(inv_ant, yr, torch.device("cpu"))
+        so2_tg = float((s4.double() * area).sum().item()) / (TG_YR_TO_KG_S * SO2_TO_SO4_MASS_FACTOR)
+        bc_tg = float((bc.double() * area).sum().item()) / TG_YR_TO_KG_S
+        oc_tg = float((oc.double() * area).sum().item()) / TG_YR_TO_KG_S
+        assert abs(so2_tg - 2.20) < 0.05, f"Unexpected 1850 SO2={so2_tg}"
+        assert abs(bc_tg - 1.02) < 0.03, f"Unexpected 1850 BC={bc_tg}"
+        assert abs(oc_tg - 4.22) < 0.10, f"Unexpected 1850 OC={oc_tg}"
+        assert float((nd.double() * area).sum().item()) > 0.0
+
+    # 2. Volcanic steady background SAOD_550 = 0.0135
+    vs = init_volcanic_solar_state(mesh.n_cells, torch.device("cpu"))
+    ensure_cmip7_background_volcanic_state(vs)
+    assert abs(vs.aod_volc_mean - CMIP7_BG_SAOD_550) < 1.0e-7
+    for step_i in range(6):
+        step_volcanic_aerosols(
+            vs, mesh, sim_time_days=step_i * 5.0, dt=432000.0, volcanic_mode="cmip7_background"
+        )
+        assert abs(vs.aod_volc_mean - CMIP7_BG_SAOD_550) < 1.0e-5, f"Background SAOD drifted to {vs.aod_volc_mean}"
+
+    # 3. LULCC "constant_1850"
+    from aoba.surface import SURF_LAND
+    mesh_land = build_scvt_mesh(2, use_earth2014=False, device=torch.device("cpu"))
+    mesh_land.surf_type.fill_(SURF_LAND)
+    inv_lu = init_lulcc_inventory(mesh_land, scenario="constant_1850", device=torch.device("cpu"))
+    fc, fp, fi, _ = eval_lulcc_fields(inv_lu, 1868.5, torch.device("cpu"))
+    crop_mkm2 = float((fc.double() * area).sum().item()) * 1.0e-12
+    past_mkm2 = float((fp.double() * area).sum().item()) * 1.0e-12
+    assert 5.4 < crop_mkm2 < 6.0 and 10.8 < past_mkm2 < 11.8
+
+    # 4. Exact calendar-month bounds + seasonal-phase-preserving start_date rebase + Zarr time shift
+    cal_pi = AobaCalendar(start_date="1850-01-01", calendar_type="gregorian")
+    cal_old = AobaCalendar(start_date="2000-03-20", calendar_type="gregorian")
+    bounds_1850 = _compute_calendar_bounds(cal_pi, 1850, 43800, 12, 720.0, 365.0)
+    assert bounds_1850 == [d * 120 for d in (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365)]
+
+    t_2018_jul1 = float(cal_old.days_until("2018-07-01")) * 86400.0
+    m_cfg = AOBAConfig(glevel=1, nz=8, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, use_earth2014=False, start_date="1850-01-01", dt_host=720.0)
+    model = init_aoba_model(m_cfg, device="cpu")
+    model.sim_time_sec = t_2018_jul1
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_root = Path(tmpdir)
+        y19_dir = out_root / "year_0019"
+        ds_dummy = xr.Dataset(
+            {"x": ("time", np.array([6603.4, 6633.9, 6664.3], dtype=np.float32))},
+            coords={"time": ("time", np.array([6603.4, 6633.9, 6664.3], dtype=np.float64), {"units": "days since 2000-03-20 00:00:00", "calendar": "gregorian"})},
+        )
+        save_zarr(ds_dummy, y19_dir / "monthly.zarr", overwrite=True)
+
+        old_cfg = AOBAConfig(glevel=1, nz=8, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8, use_earth2014=False, start_date="2000-03-20", dt_host=720.0)
+        delta_s, step_rb, m_idx_rb, clr_p = _rebase_calendar_start_date_on_resume(
+            model,
+            ckpt_obj={"cfg": old_cfg},
+            start_year=19,
+            out_root=out_root,
+            resumed_existing=True,
+            resume_step_in_yr=12360,
+            resume_m_idx=3,
+        )
+        assert model.calendar.date_at(model.sim_time_sec).iso_datetime == "1868-07-01 00:00:00"
+        assert step_rb == 182 * 120 and m_idx_rb == 6 and clr_p is True
+        t_seas_old, t_diur_old = cal_old.orbital_times_sec(t_2018_jul1, C.DAYS_PER_YEAR * C.SECONDS_PER_DAY)
+        t_seas_new, t_diur_new = model.calendar.orbital_times_sec(model.sim_time_sec, C.DAYS_PER_YEAR * C.SECONDS_PER_DAY)
+        assert abs(t_seas_new - t_seas_old) < C.SECONDS_PER_DAY and abs(t_diur_new - t_diur_old) < 1.0e-3
+        grp = zarr.open_group(y19_dir / "monthly.zarr", mode="r")
+        assert grp["time"].attrs["units"] == "days since 1850-01-01 00:00:00"
+        assert abs(float(grp["time"][-1]) - (6664.3 + delta_s / 86400.0)) < 1.0e-5
+
+
 def test_preset_physical_constants_invariants() -> None:
     """Ensure no preset TOML accidentally corrupts fundamental thermodynamic constants."""
     presets_dir = _REPO_ROOT / "config" / "presets"
@@ -635,6 +737,7 @@ if __name__ == "__main__":
     test_snapshot_variable_filtering()
     test_gui_server_endpoints()
     test_textbook_docs_param_coverage_and_studio_math()
+    test_cmip7_picontrol_boundary_conditions_and_calendar_rebase()
     test_co2_forcing_modes_and_calendar()
     test_ozone_forcing_modes_and_high_top()
     test_nonorographic_gwd_and_stratosphere_high_top()

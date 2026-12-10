@@ -33,7 +33,7 @@ import torch
 import xarray as xr
 
 from aoba import __version__, constants as C, get_aoba_provenance
-from aoba.calendar import days_in_year
+from aoba.calendar import AobaCalendar, days_in_month, days_in_year, month_lengths_for_year
 from aoba.coupled_model import (
     AOBAConfig,
     AOBAState,
@@ -1941,7 +1941,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             )
         _MAML_STATIC = {"dz_sub_m", "slope_sw_fac", "valley_weight"}
         for k, v in ckpt["maml_land"].items():
-            if not hasattr(model.maml_land, k):
+            if not hasattr(model.maml_land, k) or v is None:
                 continue
             if (needs_hremap or needs_sfc_remap) and k in _MAML_STATIC:
                 continue
@@ -1953,6 +1953,35 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             elif v.ndim == 1 and int(v.shape[0]) == nc_old:
                 rm = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v
                 setattr(model.maml_land, k, rm.to(device=device))
+        if bool(getattr(model.cfg, "enable_lulcc", False)) and getattr(model.maml_land, "f_crop", None) is None:
+            from aoba.coupled_model import _sub_to_cell
+            from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
+            from aoba.maml_land_subgrid import distribute_lulcc_to_maml_tiles
+
+            if model.lulcc_inventory is None:
+                model.lulcc_inventory = init_lulcc_inventory(
+                    model.mesh,
+                    scenario=str(model.cfg.lulcc_scenario),
+                    custom_path=str(model.cfg.lulcc_path),
+                    sigma_topo_cell=model.mesh.sigma_topo,
+                    device=device,
+                    dtype=model.atmos.q_n.dtype,
+                )
+            _fc_r, _fp_r, _fi_r, _nf_r = eval_lulcc_fields(
+                model.lulcc_inventory,
+                decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+                device=device,
+                dtype=model.atmos.q_n.dtype,
+            )
+            distribute_lulcc_to_maml_tiles(
+                model.maml_land,
+                _fc_r, _fp_r, _fi_r, _nf_r,
+                model.sfc_sub.surf_type, nc_new, n_sfc_new,
+            )
+            model.sfc_sub.f_crop = model.maml_land.f_crop
+            model.sfc_sub.f_pasture = model.maml_land.f_pasture
+            model.sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc_new, n_sfc_new) if model.maml_land.f_crop is not None else None
+            model.sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc_new, n_sfc_new) if model.maml_land.f_pasture is not None else None
 
     # 10. Climate accumulators (`clim`, `clim_sub`)
     for k, v in ckpt["clim"].items():
@@ -3356,6 +3385,133 @@ def _record_tuning_history(
     return cur_cfg
 
 
+def _compute_calendar_bounds(
+    cal: AobaCalendar,
+    cal_year: int,
+    steps_per_year: int,
+    n_mean_periods: int,
+    dt_host: float,
+    eff_days_per_year: float,
+) -> list[int]:
+    """Return step boundaries for `n_mean_periods`, aligned to exact calendar months when starting on Jan 1."""
+    if (
+        n_mean_periods == 12
+        and cal.start_month == 1
+        and cal.start_day == 1
+        and abs(eff_days_per_year - float(days_in_year(cal_year, cal.calendar_type))) < 1.0e-3
+    ):
+        mlens = month_lengths_for_year(cal_year, cal.calendar_type)
+        cum_d = [0]
+        for md in mlens:
+            cum_d.append(cum_d[-1] + md)
+        bounds = [int(round(d * C.SECONDS_PER_DAY / dt_host)) for d in cum_d]
+        bounds[-1] = steps_per_year
+        return bounds
+    return [int(round(m * steps_per_year / float(n_mean_periods))) for m in range(n_mean_periods + 1)]
+
+
+def _rebase_calendar_start_date_on_resume(
+    model: AOBAState,
+    *,
+    ckpt_obj: dict[str, Any] | None,
+    start_year: int,
+    out_root: Path,
+    resumed_existing: bool,
+    resume_step_in_yr: int,
+    resume_m_idx: int,
+) -> tuple[float, int, int, bool]:
+    """Preserve seasonal & diurnal orbital phase when `start_date` changes on a checkpoint resume."""
+    if ckpt_obj is None:
+        return 0.0, resume_step_in_yr, resume_m_idx, False
+    ck_cfg = ckpt_obj.get("cfg")
+    ck_app = ckpt_obj.get("applied_config")
+    old_sd = ""
+    old_ct = model.calendar.calendar_type
+    if ck_cfg is not None:
+        old_sd = str(getattr(ck_cfg, "start_date", "") or "").strip()
+        old_ct = str(getattr(ck_cfg, "calendar_type", old_ct) or old_ct).strip()
+    elif isinstance(ck_app, dict):
+        old_sd = str(ck_app.get("start_date", "") or "").strip()
+        old_ct = str(ck_app.get("calendar_type", old_ct) or old_ct).strip()
+    if not old_sd:
+        return 0.0, resume_step_in_yr, resume_m_idx, False
+
+    old_cal = AobaCalendar(
+        start_date=old_sd,
+        calendar_type=old_ct,
+        insolation_mode=model.calendar.insolation_mode,
+        fixed_insolation_date=model.calendar.fixed_insolation_date,
+        diurnal_cycle=model.calendar.diurnal_cycle,
+        seconds_per_day=model.calendar.seconds_per_day,
+    )
+    new_cal = model.calendar
+    if old_cal.start_date == new_cal.start_date:
+        return 0.0, resume_step_in_yr, resume_m_idx, False
+
+    old_sim_time_sec = float(model.sim_time_sec)
+    old_dt = old_cal.date_at(old_sim_time_sec)
+    spd = max(float(new_cal.seconds_per_day), 1.0)
+    sec_in_day = ((old_sim_time_sec % spd) + spd) % spd
+
+    target_cal_yr = new_cal.start_year + max(int(start_year) - 1, 0)
+    mlens_tgt = month_lengths_for_year(target_cal_yr, new_cal.calendar_type)
+    target_day = min(old_dt.day, mlens_tgt[old_dt.month - 1])
+    if (target_cal_yr, old_dt.month, target_day) < (new_cal.start_year, new_cal.start_month, new_cal.start_day):
+        target_cal_yr += 1
+        mlens_tgt = month_lengths_for_year(target_cal_yr, new_cal.calendar_type)
+        target_day = min(old_dt.day, mlens_tgt[old_dt.month - 1])
+
+    days_from_origin = 0
+    for y_k in range(new_cal.start_year, target_cal_yr):
+        days_from_origin += days_in_year(y_k, new_cal.calendar_type)
+    mlens_orig = month_lengths_for_year(new_cal.start_year, new_cal.calendar_type)
+    orig_doy0 = sum(mlens_orig[: new_cal.start_month - 1]) + (new_cal.start_day - 1)
+    tgt_doy0 = sum(mlens_tgt[: old_dt.month - 1]) + (target_day - 1)
+    days_from_origin += tgt_doy0 - orig_doy0
+
+    new_sim_time_sec = float(days_from_origin) * spd + sec_in_day
+    delta_sec = new_sim_time_sec - old_sim_time_sec
+    model.sim_time_sec = new_sim_time_sec
+
+    rebased_step = resume_step_in_yr
+    rebased_m_idx = resume_m_idx
+    clear_partial = False
+    if new_cal.start_month == 1 and new_cal.start_day == 1:
+        dt_host = max(float(model.cfg.dt_host), 1.0)
+        rebased_step = int(round((float(tgt_doy0) * spd + sec_in_day) / dt_host))
+        rebased_m_idx = old_dt.month - 1
+        clear_partial = (target_day == 1) and (sec_in_day < dt_host)
+
+    if resumed_existing and abs(delta_sec) > 1.0e-6:
+        y_dir = out_root / f"year_{start_year:04d}"
+        delta_days = delta_sec / spd
+        try:
+            import zarr as _zarr
+
+            for z_name in ("monthly.zarr", "cmip7_monthly.zarr", "snapshots.zarr", "highfreq.zarr", "zonal_waves.zarr"):
+                z_p = y_dir / z_name
+                if not z_p.exists():
+                    continue
+                grp = _zarr.open_group(z_p, mode="r+")
+                if "time" not in grp:
+                    continue
+                t_units = str(grp["time"].attrs.get("units", ""))
+                if t_units.startswith(f"days since {old_cal.start_date}"):
+                    t_arr = np.asarray(grp["time"][:], dtype=np.float64)
+                    grp["time"][:] = (t_arr + delta_days).astype(grp["time"].dtype, copy=False)
+                    grp["time"].attrs["units"] = f"days since {new_cal.start_date} 00:00:00"
+        except Exception as exc:
+            print(f"  [Calendar Rebase] Warning: unable to shift existing Zarr timestamps in {y_dir}: {exc}", flush=True)
+
+    print(
+        f"  [Calendar Rebase] Rebased start_date '{old_cal.start_date}' -> '{new_cal.start_date}' "
+        f"preserving seasonal/diurnal phase: {old_dt.iso_datetime} -> {new_cal.date_at(model.sim_time_sec).iso_datetime} "
+        f"(step_in_yr={rebased_step}, m_idx={rebased_m_idx}, clear_partial={clear_partial})",
+        flush=True,
+    )
+    return delta_sec, rebased_step, rebased_m_idx, clear_partial
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-year AOBA climate integration (TOML-configurable Zarr v3 output)")
     parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file")
@@ -3531,12 +3687,14 @@ def main() -> None:
     resumed_existing = False
     loaded_ckpt_path = ""
     loaded_ckpt_cfg: dict[str, Any] | None = None
+    loaded_ckpt_obj: dict[str, Any] | None = None
     if not args.no_resume:
         for y in range(years, 0, -1):
             y_dir = out_root / f"year_{y:04d}"
             if (y_dir / "_COMPLETE").exists() and (y_dir / "restart.pt").exists():
                 print(f"Resuming from completed Year {y:04d} ({y_dir / 'restart.pt'})...", flush=True)
                 ckpt_yr = _load_restart_into_model(model, y_dir / "restart.pt", dev)
+                loaded_ckpt_obj = ckpt_yr
                 loaded_ckpt_path = str(y_dir / "restart.pt")
                 loaded_ckpt_cfg = ckpt_yr.get("applied_config", None)
                 prev_ohc_j = ckpt_yr.get("prev_ohc_j", None)
@@ -3549,6 +3707,7 @@ def main() -> None:
             if mid_pt.exists():
                 print(f"Resuming mid-year from {mid_pt}...", flush=True)
                 ckpt_mid = _load_restart_into_model(model, mid_pt, dev)
+                loaded_ckpt_obj = ckpt_mid
                 loaded_ckpt_path = str(mid_pt)
                 loaded_ckpt_cfg = ckpt_mid.get("applied_config", None)
                 start_year = y
@@ -3580,6 +3739,7 @@ def main() -> None:
         else:
             print(f"Warm-starting from external restart checkpoint: {init_pt}...", flush=True)
             ckpt_ext = _load_restart_into_model(model, init_pt, dev)
+        loaded_ckpt_obj = ckpt_ext
         loaded_ckpt_path = str(init_pt)
         loaded_ckpt_cfg = ckpt_ext.get("applied_config", None)
         if args.reset_clock:
@@ -3599,6 +3759,28 @@ def main() -> None:
                 f"(start_year={start_year:04d}/{years:04d})",
                 flush=True,
             )
+
+    if loaded_ckpt_obj is not None and (resumed_existing or not args.reset_clock):
+        _rebase_delta_s, resume_step_in_yr, resume_m_idx, _clear_partial = _rebase_calendar_start_date_on_resume(
+            model,
+            ckpt_obj=loaded_ckpt_obj,
+            start_year=start_year,
+            out_root=out_root,
+            resumed_existing=resumed_existing,
+            resume_step_in_yr=resume_step_in_yr,
+            resume_m_idx=resume_m_idx,
+        )
+        if prev_ohc_time_sec is not None and abs(_rebase_delta_s) > 1.0e-6:
+            prev_ohc_time_sec = float(prev_ohc_time_sec) + _rebase_delta_s
+        if _clear_partial:
+            resume_m_cnt = 0
+            resume_m_sums = {}
+            resume_mon_accum = None
+            resume_mon_cnt = 0
+            resume_mon_esm_sums = {}
+            resume_mon_esm_cnt = 0
+            if cmip7_acc is not None:
+                cmip7_acc.reset()
 
     if args.reset_ossp:
         if getattr(model, "crm_distill", None) is not None:
@@ -3788,7 +3970,8 @@ def main() -> None:
 
     stop_by_end_date = False
     for year in range(start_year, years + 1):
-        cal_yr_days = days_in_year(model.calendar.start_year + year - 1, model.calendar.calendar_type)
+        cal_yr_cur = model.calendar.start_year + year - 1
+        cal_yr_days = days_in_year(cal_yr_cur, model.calendar.calendar_type)
         if args.days_per_year is not None:
             eff_days_per_year = float(args.days_per_year)
         elif float(out_cfg.days_per_year) > 0.0 and abs(float(out_cfg.days_per_year) - C.DAYS_PER_YEAR) > 1.0e-3:
@@ -3797,7 +3980,9 @@ def main() -> None:
             eff_days_per_year = float(cal_yr_days)
         steps_per_year = max(int(round(eff_days_per_year * C.SECONDS_PER_DAY / cfg.dt_host)), 12)
         n_mean_periods = max(int(out_cfg.monthly_mean_periods_per_year), 1)
-        mean_bounds = [int(round(m * steps_per_year / float(n_mean_periods))) for m in range(n_mean_periods + 1)]
+        mean_bounds = _compute_calendar_bounds(
+            model.calendar, cal_yr_cur, steps_per_year, n_mean_periods, cfg.dt_host, eff_days_per_year
+        )
         n_snap_periods = max(int(out_cfg.snapshots_periods_per_year), 1)
         snap_steps = {int(round(s * steps_per_year / float(n_snap_periods))) for s in range(1, n_snap_periods + 1)}
 

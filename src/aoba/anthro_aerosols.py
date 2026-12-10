@@ -9,7 +9,7 @@ for AOBA's prognostic 3D aerosol module (`aerosols.py`), coupling directly into:
 
 Supported boundary sources:
 1. **Bundled CEDS / CMIP6–CMIP7 Regional Inventory** (`assets/anthro_aerosols_cmip7.csv`,
-   1850–2025 historical + SSP1-1.9 / SSP2-4.5 / SSP5-8.5 / `co2_coupled` / `constant_2020`):
+   1850–2025 historical + SSP1-1.9 / SSP2-4.5 / SSP5-8.5 / `co2_coupled` / `constant_1850` / `constant_2020`):
    - 8 major industrial & shipping regions projected onto any SCVT mesh (`G3`–`G8`) using
      exact area-normalized spatial kernels (`sum(w_r * area_cell) == 1.0`), guaranteeing
      resolution-independent global and regional emission integrals in `Tg yr^-1`.
@@ -306,10 +306,20 @@ def eval_anthro_aerosol_fluxes(
     co2_anthro_pgc_yr: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return `(emis_so4, emis_bc, emis_oc)` surface mass fluxes `[N_cells]` [kg m^-2 s^-1]."""
-    yr_eff = 2020.0 if inv.scenario in ("constant_2020", "const_2020") else float(decimal_year)
-    # Quantize cache key to monthly bins and evaluate at bin midpoint (yr_bin + 0.5) / 12
-    yr_bin = int(math.floor(yr_eff * 12.0))
-    yr_eval = 2020.0 if inv.scenario in ("constant_2020", "const_2020") else (float(yr_bin) + 0.5) / 12.0
+    scen_l = str(inv.scenario or "").strip().lower()
+    if scen_l in ("constant_1850", "const_1850", "picontrol"):
+        yr_eff = 1850.0
+        yr_bin = 1850 * 12
+        yr_eval = 1850.0
+    elif scen_l in ("constant_2020", "const_2020"):
+        yr_eff = 2020.0
+        yr_bin = 2020 * 12
+        yr_eval = 2020.0
+    else:
+        yr_eff = float(decimal_year)
+        # Quantize cache key to monthly bins and evaluate at bin midpoint (yr_bin + 0.5) / 12
+        yr_bin = int(math.floor(yr_eff * 12.0))
+        yr_eval = (float(yr_bin) + 0.5) / 12.0
     co2_bin = int(round(float(co2_anthro_pgc_yr) * 10.0)) if (inv.scenario == "co2_coupled" and co2_anthro_pgc_yr is not None) else -9999
     cache_key = (yr_bin, co2_bin, 0)
     if inv._cached_key == cache_key and inv._cached_fluxes is not None:

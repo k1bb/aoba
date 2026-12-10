@@ -47,7 +47,8 @@ K_ABS_LW_M2_KG: float = 135.0                      # Broadband LW IR absorption 
 # Surface area density conversion: ~1.8e4 um^2 cm^-3 per (kg H2SO4 m^-3) -> Pinatubo peak ~30-40 um^2/cm^3
 SAD_PER_KG_M3: float = 1.8e9
 
-VOLCANIC_MODES: tuple[str, ...] = ("pulse", "cmip7_historical", "csv")
+VOLCANIC_MODES: tuple[str, ...] = ("pulse", "cmip7_historical", "cmip7_background", "csv")
+CMIP7_BG_SAOD_550: float = 0.0135                   # CMIP7 1850-2021 mean background 550 nm SAOD (Aubry et al., 2026)
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,7 @@ def resolve_volcanic_catalog(
 ) -> VolcanicEruptionCatalog | None:
     """Resolve the active volcanic eruption catalog from `AOBAConfig` settings."""
     mode = str(volcanic_mode or "pulse").strip().lower()
-    if mode in ("pulse", "", "none"):
+    if mode in ("pulse", "cmip7_background", "pi_background", "constant_1850", "", "none"):
         return None
     if mode in ("cmip7_historical", "cmip7", "historical"):
         return load_volcanic_eruption_catalog(bundled_volcanic_table_path())
@@ -215,6 +216,29 @@ class VolcanicSolarState:
     last_eruption_name: str = ""       # Name of most recently injected catalog eruption
     last_eruption_so2_tg: float = 0.0  # SO2 mass [Tg] of most recently injected catalog eruption
     n_eruptions_fired: int = 0         # Cumulative number of catalog eruptions injected
+    bg_initialized: bool = False       # Whether cmip7_background steady loading has been initialized
+
+
+def _cmip7_background_eq_columns() -> tuple[float, float]:
+    """Return equilibrium `(so2_eq_kgm2, h2so4_eq_kgm2)` maintaining `SAOD_550 == CMIP7_BG_SAOD_550`."""
+    a_eq = CMIP7_BG_SAOD_550 / K_EXT_SW_M2_KG
+    k1 = 1.0 / TAU_SO2_OX_S
+    k2 = 1.0 / TAU_H2SO4_SET_S
+    s_eq = (k2 / (M_H2SO4_OVER_SO2 * k1)) * a_eq
+    return s_eq, a_eq
+
+
+def ensure_cmip7_background_volcanic_state(vs: VolcanicSolarState) -> None:
+    """Initialize steady CMIP7 pre-industrial background SAOD (`0.0135`) on zero/cold-start states."""
+    if getattr(vs, "bg_initialized", False):
+        return
+    s_eq, a_eq = _cmip7_background_eq_columns()
+    max_a = float(vs.h2so4_strat_kgm2.detach().max().item()) if int(vs.h2so4_strat_kgm2.numel()) > 0 else 0.0
+    if max_a <= 1.0e-12:
+        vs.so2_strat_kgm2.fill_(s_eq)
+        vs.h2so4_strat_kgm2.fill_(a_eq)
+        vs.aod_volc_mean = CMIP7_BG_SAOD_550
+    vs.bg_initialized = True
 
 
 def init_volcanic_solar_state(
@@ -333,9 +357,12 @@ def step_volcanic_aerosols(
     area = mesh.area_cell.to(device=dev, dtype=dtype)
     width_deg = max(float(eruption_width_deg), 5.0)
 
-    # 1. Explosive volcanic eruption injection (CMIP7/CSV multi-eruption catalog OR single pulse)
+    # 1. Explosive volcanic eruption injection (CMIP7/CSV multi-eruption catalog, steady background, OR single pulse)
     mode = str(volcanic_mode or "pulse").strip().lower()
-    if mode in ("cmip7_historical", "cmip7", "historical", "csv"):
+    is_cmip7_bg = mode in ("cmip7_background", "pi_background", "constant_1850")
+    if is_cmip7_bg:
+        ensure_cmip7_background_volcanic_state(vs)
+    elif mode in ("cmip7_historical", "cmip7", "historical", "csv"):
         if (
             volcanic_catalog is not None
             and prev_decimal_year is not None
@@ -380,7 +407,7 @@ def step_volcanic_aerosols(
         vs.so2_strat_kgm2 = vs.so2_strat_kgm2 + (kg_step / denom) * w_sai
 
     # 3. Exact 2-stage Bateman analytical solution for:
-    #    dS/dt = -k1 * S,   dA/dt = alpha * k1 * S - k2 * A
+    #    dS/dt = q_bg - k1 * S,   dA/dt = alpha * k1 * S - k2 * A
     k1 = 1.0 / TAU_SO2_OX_S
     k2 = 1.0 / TAU_H2SO4_SET_S
     e1 = math.exp(-k1 * float(dt))
@@ -391,6 +418,13 @@ def step_volcanic_aerosols(
     # Exact Bateman transfer factor (cancellation-free since k1 >> k2)
     bateman = M_H2SO4_OVER_SO2 * (k1 / (k1 - k2)) * (e2 - e1)
     a_new = a0 * e2 + s0 * bateman
+    if is_cmip7_bg:
+        s_eq, a_eq = _cmip7_background_eq_columns()
+        # Exact inhomogeneous Bateman integral for constant background source q_bg = k1 * s_eq
+        s_bg_src = s_eq * (-math.expm1(-k1 * float(dt)))
+        a_bg_src = a_eq * (-math.expm1(-k2 * float(dt))) - s_eq * bateman
+        s_new = s_new + s_bg_src
+        a_new = a_new + a_bg_src
 
     # 4. Meridional Brewer-Dobson horizontal eddy diffusion of both SO2 and H2SO4 (stability-bounded by min dc_edge)
     dx_min = getattr(mesh, "_volc_dx_min", None)
