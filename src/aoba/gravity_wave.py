@@ -55,7 +55,7 @@ NGWD_FRONT_THRESH: float = 1.25e-15    # 0.045 K^2 (100 km)^-2 h^-1 [K^2 m^-2 s^
 NGWD_FRONT_LAUNCH_HPA: float = 600.0   # Reference steering pressure for frontogenesis [hPa]
 NGWD_FRONT_TAU0: float = 1.5e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
 NGWD_FRONT_CW: float = 30.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
-NGWD_FRONT_EFF: float = 0.10           # Frontal intermittency efficiency effgw_front [-]
+NGWD_FRONT_EFF: float = 0.28           # Frontal intermittency efficiency effgw_front [-]
 
 NGWD_CONV_TAU0: float = 2.0e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
 NGWD_CONV_QREF: float = 2.0e-4         # Reference peak convective heating rate (~17.3 K d^-1) [K s^-1]
@@ -535,7 +535,7 @@ def _compute_nonorographic_gwd_impl(
 
         cw = max(NGWD_FRONT_CW, 5.0)
         c_rel = c_bins.unsqueeze(1) - spd_fr.unsqueeze(0)
-        gauss = torch.exp(-((c_rel / cw) ** 2))
+        gauss = torch.exp(-((c_bins.unsqueeze(1) / cw) ** 2)).expand_as(c_rel)
         gauss = torch.where(torch.abs(c_rel) > 2.0, gauss, torch.zeros_like(gauss))
         norm_g = torch.clamp(gauss.sum(dim=0, keepdim=True), min=1.0e-6)
         tau_fr_m = (front_tau0_eff * fr_active).unsqueeze(0) * (gauss / norm_g)
@@ -560,7 +560,7 @@ def _compute_nonorographic_gwd_impl(
             tau_list.append(tau_bg_m)
             k_launch_list.append(k_fr_idx)
             u_src_list.append(u_bg_src)
-            eff_list.append(1.0)
+            eff_list.append(0.30 * NGWD_FRONT_EFF)
 
     if use_conv:
         assert q_conv_c is not None

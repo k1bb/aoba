@@ -49,7 +49,7 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (~7930) -> 4 km CRM (~11060).
-KK00_6C_SCALE_EXP: float = 0.48
+KK00_6C_SCALE_EXP: float = 0.54
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.00x at 2 km CRM -> ~2.58x at 4 km CRM.
 KK00_6C_ACCR_COEF: float = 0.80
@@ -389,7 +389,7 @@ def step_microphysics_six_class_2m(
         w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
         while w_t4.ndim < rho_d.ndim:
             w_t4 = w_t4.unsqueeze(0)
-        f_up_kk = 0.20 + 0.80 * torch.sigmoid((w_t4 - 0.35) / 0.15)
+        f_up_kk = 0.35 + 0.65 * torch.sigmoid((w_t4 - 0.35) / 0.15)
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
@@ -723,7 +723,7 @@ def step_microphysics_six_class_2m(
     else:
         grad_th_abv = torch.zeros_like(th_li_final)
     f_inv_sub = 1.0 + 10.0 * torch.clamp(grad_th_abv - 0.015, min=0.0, max=0.030)
-    f_cold_sub = torch.clamp((t_li_final - 243.15) / 15.0, 0.50, 1.0)
+    f_cold_sub = torch.clamp((t_li_final - 248.15) / 18.0, 0.12, 1.0)
     f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
     drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
     f_scale_mp = min(max(float(subgrid_drh) / 0.105, 0.0), 1.5)
@@ -743,23 +743,46 @@ def step_microphysics_six_class_2m(
         w_700_mp = torch.where(in_700_mp, m_k, torch.zeros_like(m_k))
         th700_num_s = torch.flip(torch.cumsum(torch.flip(w_700_mp * th_li_final, dims=[0]), dim=0), dims=[0])
         th700_den_s = torch.flip(torch.cumsum(torch.flip(w_700_mp, dims=[0]), dim=0), dims=[0])
-        lts_s = (th700_num_s / torch.clamp(th700_den_s, min=1.0e-6)) - th_li0_mp
-        w_lts_mp = torch.where(
-            th700_den_s > 1.0e-5,
-            torch.clamp((lts_s - 10.5) / 4.5, min=0.0, max=1.0),
-            torch.zeros_like(lts_s),
+        t700_num_s = torch.flip(torch.cumsum(torch.flip(w_700_mp * t_li_final, dims=[0]), dim=0), dims=[0])
+        z_rel_mp = torch.cumsum(dz_4d.expand_as(dex_mp), dim=0) - 0.5 * dz_4d.expand_as(dex_mp)
+        z700_num_s = torch.flip(torch.cumsum(torch.flip(w_700_mp * z_rel_mp, dims=[0]), dim=0), dims=[0])
+        z_700_mp = z700_num_s / torch.clamp(th700_den_s, min=1.0e-6)
+        t_700_mp = torch.clamp(t700_num_s / torch.clamp(th700_den_s, min=1.0e-6), min=180.0, max=320.0)
+        t_0_mp = torch.clamp(t_li_final[0:1], min=200.0, max=330.0)
+        t_850_mp = 0.5 * (t_0_mp + t_700_mp)
+        p_850_mp = 0.85 * pres[0:1]
+        es_850_mp = 611.2 * torch.exp(torch.clamp(17.67 * (t_850_mp - C.T_FREEZE) / torch.clamp(t_850_mp - 29.65, min=20.0), -25.0, 12.0))
+        qs_850_mp = torch.clamp(C.EPS_WATER * es_850_mp / torch.clamp(p_850_mp - es_850_mp, min=100.0), min=1.0e-7, max=0.10)
+        gamma_m_850_mp = (C.GRAVITY / C.CP_D) * (
+            1.0
+            - (1.0 + (C.L_V0 * qs_850_mp) / (C.R_D * t_850_mp))
+            / (1.0 + (C.EPS_WATER * C.L_V0 * C.L_V0 * qs_850_mp) / (C.CP_D * C.R_D * t_850_mp * t_850_mp))
         )
-        w_sc_mp = is_ocn * f_scale_mp * w_dry_mp * w_lts_mp
+        z_lcl_mp = 125.0 * torch.clamp(
+            (t_0_mp * t_0_mp / 5420.0) * (-torch.log(torch.clamp(rh_chk[0:1], min=0.05, max=1.0))),
+            min=0.0, max=4000.0,
+        )
+        lts_s = (th700_num_s / torch.clamp(th700_den_s, min=1.0e-6)) - th_li0_mp
+        eis_s = lts_s - gamma_m_850_mp * torch.clamp(z_700_mp - z_lcl_mp, min=0.0)
+        w_eis_mp = torch.where(
+            th700_den_s > 1.0e-5,
+            torch.clamp((eis_s - 2.5) / 4.0, min=0.0, max=1.0),
+            torch.zeros_like(eis_s),
+        )
+        dz01_mp = torch.clamp(0.5 * (dz_4d[1:2] + dz_4d[0:1]), min=20.0)
+        w_coupled_mp = torch.clamp((0.006 - (th_li_final[1:2] - th_li_final[0:1]) / dz01_mp) / 0.005, min=0.0, max=1.0)
+        w_dry_sc_mp = 0.35 + 0.65 * w_dry_mp
+        w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp
         k_mp = torch.arange(nz, device=rho_d.device).view(nz, 1, 1, 1)
         valid_mp = (k_mp >= 1) & (k_mp < (nz - 1))
         wz_mp = torch.where(
             valid_mp,
             torch.clamp((dex_mp - 0.0035 * pi_ex0) / (0.0045 * pi_ex0), min=0.0, max=1.0)
-            * torch.clamp((0.056 * pi_ex0 - dex_mp) / (0.014 * pi_ex0), min=0.0, max=1.0),
+            * torch.clamp((0.070 * pi_ex0 - dex_mp) / (0.016 * pi_ex0), min=0.0, max=1.0),
             torch.zeros_like(dex_mp),
         )
         dz_cap_mp = torch.where(
-            dex_mp <= 0.060 * pi_ex0,
+            dex_mp <= 0.074 * pi_ex0,
             torch.clamp(dz_4d.expand_as(dex_mp), min=0.0, max=2000.0),
             torch.zeros_like(dex_mp),
         )
@@ -770,8 +793,8 @@ def step_microphysics_six_class_2m(
             dims=[0],
         )
         cap_here_mp = torch.where(valid_mp, suf_cap_mp * torch.exp(z_cap_mp / 450.0), torch.zeros_like(dex_mp))
-        w_warm_mp = torch.clamp((t_li_final - 276.0) / 9.0, min=0.0, max=1.0)
-        drh_sc = wz_mp * w_warm_mp * w_sc_mp * torch.clamp(55.0 * torch.clamp(cap_here_mp - 0.0020, min=0.0), max=0.26)
+        w_liq_top_mp = torch.clamp((t_li_final - 248.0) / 10.0, min=0.0, max=1.0)
+        drh_sc = wz_mp * w_liq_top_mp * w_sc_mp * torch.clamp(55.0 * torch.clamp(cap_here_mp - 0.0020, min=0.0), max=0.26)
         drh_4d = torch.clamp(drh_base + drh_sc, max=0.34)
     else:
         drh_4d = drh_base

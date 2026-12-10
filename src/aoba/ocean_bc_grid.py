@@ -906,10 +906,15 @@ def step_ogcm_bc_baroclinic_momentum(
             fw = (bcs["w_e_skew"] * u_cs)[:, eov]
             f_v = (vc["n_xyz_e"][:, eov].unsqueeze(1) * fw.unsqueeze(0)).sum(dim=-1)
             lamb_c = -(om_v * bcs["inv_skew_v"].unsqueeze(0)) * torch.linalg.cross(r_v.expand(f_v.shape), f_v, dim=0)
-            cor_3d_bc = (
-                (bcs["alpha_cor_e"].unsqueeze(0) * (lamb_c[:, :, v0] + lamb_c[:, :, v1]) * vc["n_xyz_e"].unsqueeze(1)).sum(dim=0)
-                * wet_ef
-            )
+            # Coastal planetary Coriolis fallback on strait/bight edges touching two coastal vertices (n_int == 0)
+            u_c_rec_cl = _clamp_vert_speed(u_c_rec)
+            lamb_int_only = torch.where(is_int, lamb_c, torch.zeros_like(lamb_c))
+            lamb_coast_v = -(bcs["f_vert"].view(1, 1, -1)) * torch.linalg.cross(r_v.expand(u_c_rec_cl.shape), u_c_rec_cl, dim=0)
+            is_coast_only_e = (n_wet[:, v0] <= 2.5) & (n_wet[:, v1] <= 2.5) & (n_wet[:, v0] > 0.5) & (n_wet[:, v1] > 0.5)
+            cor_int_e = bcs["alpha_cor_e"].unsqueeze(0) * (lamb_int_only[:, :, v0] + lamb_int_only[:, :, v1])
+            cor_cst_e = 0.5 * (lamb_coast_v[:, :, v0] + lamb_coast_v[:, :, v1])
+            cor_vec_e = torch.where(is_coast_only_e.unsqueeze(0), cor_cst_e, cor_int_e)
+            cor_3d_bc = (cor_vec_e * vc["n_xyz_e"].unsqueeze(1)).sum(dim=0) * wet_ef
             u_cs_next = rk3_update_c_fn(u_cs, cor_3d_bc, rk_dt, stage_i)
 
             lamb_b = -om_v * torch.linalg.cross(r_v.expand(u_vs_safe.shape), u_vs_safe, dim=0)

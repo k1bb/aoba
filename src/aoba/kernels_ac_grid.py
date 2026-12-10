@@ -1399,15 +1399,17 @@ kernel void ogcm_bgrid_rk3_stage_vert(
 
     float u_max = max(f_par.z, 0.5f);
     if (write_lamb != 0u && kind == 1u) {
-        lamb_v_out[gid] = 0.0f;
-        lamb_v_out[vol + gid] = 0.0f;
-        lamb_v_out[2u * vol + gid] = 0.0f;
         float ox = ucx, oy = ucy, oz = ucz;
         float spd2 = fma(ox, ox, fma(oy, oy, oz * oz));
         if (spd2 > u_max * u_max) {
             float sc = u_max * rsqrt(max(spd2, 1.0e-12f));
             ox *= sc; oy *= sc; oz *= sc;
         }
+        // Planetary Coriolis vector at coastal vertex for coastal-strait edges (n_int == 0)
+        float fv = f_vert[v];
+        lamb_v_out[gid] = -fv * (ry * oz - rz * oy);
+        lamb_v_out[vol + gid] = -fv * (rz * ox - rx * oz);
+        lamb_v_out[2u * vol + gid] = -fv * (rx * oy - ry * ox);
         u_vert_out[gid] = ox;
         u_vert_out[vol + gid] = oy;
         u_vert_out[2u * vol + gid] = oz;
@@ -2025,11 +2027,21 @@ kernel void ogcm_bc_rk3_edge_from_lamb(
     uint i1 = k * nv + uint(v1[e]);
 
     int n_int = int(vert_kind[i0] == 2u) + int(vert_kind[i1] == 2u);
-    float alpha_e = (n_int == 2) ? 0.5f : ((n_int == 1) ? 1.0f : 0.0f);
-    float lx = alpha_e * (lamb_v[i0] + lamb_v[i1]);
-    float ly = alpha_e * (lamb_v[vol + i0] + lamb_v[vol + i1]);
-    float lz = alpha_e * (lamb_v[2u * vol + i0] + lamb_v[2u * vol + i1]);
-    float cor_3d = fma(lx, n_xyz_e[e], fma(ly, n_xyz_e[ne + e], lz * n_xyz_e[2u * ne + e]));
+    float cor_3d = 0.0f;
+    if (n_int > 0) {
+        float alpha_e = (n_int == 2) ? 0.5f : 1.0f;
+        float w0 = (vert_kind[i0] == 2u) ? alpha_e : 0.0f;
+        float w1 = (vert_kind[i1] == 2u) ? alpha_e : 0.0f;
+        float lx = w0 * lamb_v[i0] + w1 * lamb_v[i1];
+        float ly = w0 * lamb_v[vol + i0] + w1 * lamb_v[vol + i1];
+        float lz = w0 * lamb_v[2u * vol + i0] + w1 * lamb_v[2u * vol + i1];
+        cor_3d = fma(lx, n_xyz_e[e], fma(ly, n_xyz_e[ne + e], lz * n_xyz_e[2u * ne + e]));
+    } else if (vert_kind[i0] == 1u && vert_kind[i1] == 1u) {
+        float lx = 0.5f * (lamb_v[i0] + lamb_v[i1]);
+        float ly = 0.5f * (lamb_v[vol + i0] + lamb_v[vol + i1]);
+        float lz = 0.5f * (lamb_v[2u * vol + i0] + lamb_v[2u * vol + i1]);
+        cor_3d = fma(lx, n_xyz_e[e], fma(ly, n_xyz_e[ne + e], lz * n_xyz_e[2u * ne + e]));
+    }
 
     float rk_dt = f_par.x;
     float r_drag = f_par.y + is_bot_f[gid] * fabs(u_s[gid]);

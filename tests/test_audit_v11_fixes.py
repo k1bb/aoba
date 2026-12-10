@@ -168,7 +168,7 @@ def test_phase3_sp_lid_gw_flux_handoff() -> None:
 
 
 def test_phase4_coupler_gradient_remap_and_ocean_constants() -> None:
-    assert abs(SHEAR_NU_0 - 7.5e-3) < 1e-9
+    assert abs(SHEAR_NU_0 - 5.0e-3) < 1e-9
     assert abs(SHEAR_RI_0 - 0.70) < 1e-9
     assert abs(GM_SLOPE_MAX - 1.0e-2) < 1e-9
     assert "zostoga" in CMIP7_META

@@ -5599,6 +5599,7 @@ def step_aoba_model(
                 get_convective_memory_features,
                 pack_teacher_context_and_targets,
                 predict_student_columns,
+                reconstruct_student_crm_w,
                 reconstruct_subgrid_heterogeneity,
                 select_teacher_indices,
                 train_student_online,
@@ -6046,6 +6047,7 @@ def step_aoba_model(
                         rn_tl = pr_r_cg.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                         sn_tl = pr_s_cg.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                         f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_i.dtype)
+                    m_org_cp = torch.clamp(conv_m_i[:, 1] / 2.5, min=0.0, max=1.0)
                     f_cl_t = mean_2d(((sub_c.q_c + sub_c.q_i) > 1.0e-6).to(aqn_i.dtype))
                     cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                         rho_tp, atmos.dz_c[:, t_idx_i], ex_mt, temp_mt[0],
@@ -6053,6 +6055,8 @@ def step_aoba_model(
                         z_sfc[t_idx_i], z_sfc[t_idx_i], z_sfc[t_idx_i], z_sfc[t_idx_i],
                         thm_po, qn_po, qp_po, qc_po, qi_po, u_po, v_po,
                         pr_r_cg, pr_s_cg, f_cl_t, f_pr_t,
+                        buoy_flux_sfc=buoy_cp[t_idx_i],
+                        m_org=m_org_cp[t_idx_i],
                     )
                     th0_tl = _crm3d_to_tile3d(sub_c.theta_m[0], from_full=True)
                     qv0_tl = _crm3d_to_tile3d(sub_c.q_v[0], from_full=True)
@@ -6172,6 +6176,7 @@ def step_aoba_model(
                         qv0_3d=_crm3d_to_tile3d(crm.q_v[0]),
                     )
                 conv_mem_sd = get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
+                m_org_sd = torch.clamp(conv_mem_sd[:, 1] / 2.5, min=0.0, max=1.0)
                 x_all_sd, exner_all_sd, temp_all_sd = extract_crm_distill_features(
                     rho_pre_sd, thm_pre_sd, qv_pre_sd, qc_pre_sd, qi_pre_sd, qp_pre_sd,
                     u_host_new, v_host_new, atmos.dz_c, dthm_ls, dqn_ls, q_rad_cell_pre,
@@ -6571,6 +6576,11 @@ def step_aoba_model(
                     rho_ctx_t, ex_ctx_t, t0_ctx_t = rho_pre_sd[:, t_idx], exner_mynn_sd[:, t_idx], temp_mynn_sd[0, t_idx]
                     thm_ctx_t, qn_ctx_t, qp_ctx_t = thm_mynn_sd[:, t_idx], qn_mynn_sd[:, t_idx], qp_pre_sd[:, t_idx]
                     qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t = qc_mynn_sd[:, t_idx], qi_mynn_sd[:, t_idx], u_mynn_sd[:, t_idx], v_mynn_sd[:, t_idx]
+                if not _can_super_ossp_t:
+                    conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
+                    m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
+                else:
+                    m_org_sd = torch.clamp(_conv_mem_in[:, 1] / 2.5, min=0.0, max=1.0)
                 ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t = pack_teacher_context_and_targets(
                     rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
                     thm_ctx_t, qn_ctx_t, qp_ctx_t,
@@ -6578,6 +6588,8 @@ def step_aoba_model(
                     zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx], zero_sfc_sd[t_idx],
                     thm_t_post, qn_t_post, qp_t_post, qc_t_post, qi_t_post, u_t_post, v_t_post,
                     sp_t.precip_rain, sp_t.precip_snow, f_cld_t, f_prec_t,
+                    buoy_flux_sfc=buoy_cell_pre_sd[t_idx],
+                    m_org=m_org_sd[t_idx],
                 )
                 thm0_t_tile = _crm3d_to_tile3d(sub_crm_t.theta_m[0], from_full=has_pool)
                 qv0_t_tile = _crm3d_to_tile3d(sub_crm_t.q_v[0], from_full=has_pool)
@@ -6669,6 +6681,8 @@ def step_aoba_model(
                         shf_tile=sfc_diag_tile["shf"].index_select(0, _sh_t), evap_tile=sfc_diag_tile["evap"].index_select(0, _sh_t),
                         t_cell_idx=_sh_t,
                         step_count=model.step_count,
+                        buoy_flux_sfc=buoy_cell_pre_sd.index_select(0, _sh_t),
+                        m_org=m_org_sd.index_select(0, _sh_t),
                     )
                 else:
                     evaluate_crm_shadow_on_teachers(
@@ -6688,6 +6702,8 @@ def step_aoba_model(
                         shf_tile=sfc_diag_tile["shf"].index_select(0, t_idx), evap_tile=sfc_diag_tile["evap"].index_select(0, t_idx),
                         t_cell_idx=t_idx,
                         step_count=model.step_count,
+                        buoy_flux_sfc=buoy_cell_pre_sd[t_idx],
+                        m_org=m_org_sd[t_idx],
                     )
             if (has_pool or sparse_warmup_crm) and model.crm_distill.steps_seen < model.crm_distill.warmup_steps:
                 n_cgrad = 4
@@ -6784,6 +6800,7 @@ def step_aoba_model(
                 snow_new_sub = snow_3d.reshape(m_sub)
                 model.crm_distill.last_uncertainty.zero_()
             elif use_contig_stu:
+                m_org_stu_all = m_org_sd if _can_super_ossp_t else torch.clamp(get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)[:, 1] / 2.5, min=0.0, max=1.0)
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
                     x_all_sd,
@@ -6793,6 +6810,8 @@ def step_aoba_model(
                     zero_sfc_sd, zero_sfc_sd, zero_sfc_sd, zero_sfc_sd,
                     dt,
                     sub_maps_stu=sub_maps_all_sd,
+                    buoy_flux_sfc=buoy_cell_pre_sd,
+                    m_org=m_org_stu_all,
                 )
                 atmos.theta_m = stu_out["theta_m"]
                 atmos.q_n = stu_out["q_n"]
@@ -6874,7 +6893,11 @@ def step_aoba_model(
                         step_count=model.step_count,
                         dt=dt,
                     )
-                    crm.w.mul_(0.94)
+                    crm.w.copy_(
+                        reconstruct_student_crm_w(
+                            crm.w, crm.q_c, crm.q_i, crm.q_p, rain_3d, snow_3d, buoy_cell_pre_sd, atmos.z_c, dt,
+                        )
+                    )
                     crm.qke.copy_(qke_mynn_sd.unsqueeze(-1).unsqueeze(-1))
                 else:
                     all_ids = torch.arange(nc, device=atmos.rho_d.device, dtype=torch.int64)
@@ -6920,12 +6943,17 @@ def step_aoba_model(
                         )
                         crm.u[0] = _tile3d_to_crm3d(u0_cp)
                         crm.v[0] = _tile3d_to_crm3d(v0_cp)
-                    crm.w.mul_(0.94)
+                    crm.w.copy_(
+                        reconstruct_student_crm_w(
+                            crm.w, crm.q_c, crm.q_i, crm.q_p, rain_3d, snow_3d, buoy_cell_pre_sd, atmos.z_c, dt,
+                        )
+                    )
                     crm.qke.copy_(qke_mynn_sd.unsqueeze(-1).unsqueeze(-1))
 
                 model.crm_distill.last_uncertainty = stu_unc
                 model.crm_distill.last_uncertainty.index_fill_(0, t_idx, 0.0)
             else:
+                m_org_s_idx = torch.clamp(get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)[:, 1] / 2.5, min=0.0, max=1.0).index_select(0, s_idx)
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
                     x_all_sd.index_select(0, s_idx),
@@ -6938,6 +6966,8 @@ def step_aoba_model(
                     zero_sfc_sd.index_select(0, s_idx), zero_sfc_sd.index_select(0, s_idx),
                     dt,
                     sub_maps_stu=(sub_maps_all_sd.index_select(0, s_idx) if sub_maps_all_sd is not None else None),
+                    buoy_flux_sfc=buoy_cell_pre_sd.index_select(0, s_idx),
+                    m_org=m_org_s_idx,
                 )
                 atmos.theta_m.index_copy_(1, s_idx, stu_out["theta_m"])
                 atmos.q_n.index_copy_(1, s_idx, stu_out["q_n"])
@@ -7003,7 +7033,20 @@ def step_aoba_model(
                     crm_v_upd[0] = _tile3d_to_crm3d(v0_cp)
                 crm.u.index_copy_(1, s_idx, crm_u_upd)
                 crm.v.index_copy_(1, s_idx, crm_v_upd)
-                crm.w.index_copy_(1, s_idx, 0.85 * crm.w.index_select(1, s_idx))
+                crm.w.index_copy_(
+                    1, s_idx,
+                    reconstruct_student_crm_w(
+                        crm.w.index_select(1, s_idx),
+                        crm.q_c.index_select(1, s_idx),
+                        crm.q_i.index_select(1, s_idx),
+                        crm.q_p.index_select(1, s_idx),
+                        rain_3d.index_select(0, s_idx),
+                        snow_3d.index_select(0, s_idx),
+                        buoy_cell_pre_sd.index_select(0, s_idx),
+                        atmos.z_c.index_select(1, s_idx),
+                        dt,
+                    ),
+                )
                 crm.qke.index_copy_(
                     1, s_idx,
                     qke_mynn_sd.index_select(1, s_idx).unsqueeze(-1).unsqueeze(-1).expand(-1, -1, ny, nx).contiguous(),
@@ -7316,7 +7359,8 @@ def step_aoba_model(
             )
             # Advance exact same operator-split host 1D MYNN baseline (do_sat_adj=False) on warmup samples
             # so warmup replay targets are 100% consistent with post-warmup student inference (zero double-mixing).
-            buoy_cell_w = _sub_to_cell(sfc_diag_sub.buoy_flux, nc, n_sub)[w_idx]
+            buoy_cell_all_w = _sub_to_cell(sfc_diag_sub.buoy_flux, nc, n_sub)
+            buoy_cell_w = buoy_cell_all_w[w_idx]
             (
                 u_mynn_w, v_mynn_w, thm_mynn_w, qn_mynn_w, _,
                 _, _, qv_mynn_w, qc_mynn_w, qi_mynn_w,
@@ -7345,6 +7389,7 @@ def step_aoba_model(
             )
             _, exner_mynn_w, temp_mynn_w = diagnose_pressure_temperature(rho_pre_sd[:, w_idx], thm_mynn_w, qv_mynn_w)
             zero_sfc_w = torch.zeros_like(shf_cell_pre[w_idx])
+            m_org_w = torch.clamp(get_convective_memory_features(model.crm_distill, buoy_cell_all_w)[w_idx, 1] / 2.5, min=0.0, max=1.0)
             ctx_p_w, ctx_s_w, tgt_p_w, tgt_s_w = pack_teacher_context_and_targets(
                 rho_pre_sd[:, w_idx], atmos.dz_c[:, w_idx], exner_mynn_w, temp_mynn_w[0],
                 thm_mynn_w, qn_mynn_w, qp_pre_sd[:, w_idx],
@@ -7353,6 +7398,8 @@ def step_aoba_model(
                 atmos.theta_m[:, w_idx], atmos.q_n[:, w_idx], atmos.q_p[:, w_idx],
                 atmos.q_c[:, w_idx], atmos.q_i[:, w_idx], u_post_w, v_post_w,
                 rain_cell_w[w_idx], snow_cell_w[w_idx], f_cld_w, f_prec_w,
+                buoy_flux_sfc=buoy_cell_w,
+                m_org=m_org_w,
             )
             rain_w_tile = rain_new_sub.reshape(nc, ny_t, nx_t)[w_idx]
             snow_w_tile = snow_new_sub.reshape(nc, ny_t, nx_t)[w_idx]
@@ -7395,6 +7442,8 @@ def step_aoba_model(
                     shf_tile=sfc_diag_tile["shf"][w_idx], evap_tile=sfc_diag_tile["evap"][w_idx],
                     t_cell_idx=w_idx,
                     step_count=model.step_count,
+                    buoy_flux_sfc=buoy_cell_w,
+                    m_org=m_org_w,
                 )
             train_student_online(
                 model.crm_distill, x_all_sd[w_idx], ctx_p_w, ctx_s_w, tgt_p_w, tgt_s_w, dt,

@@ -50,7 +50,7 @@ DMS_TO_SO4_YIELD: float = 0.75     # Fraction of oxidized marine DMS yielding ns
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
 SO4_V_DRY: float = 0.0004          # Sulfate dry deposition velocity [m s^-1]
-SO4_WET_SCAV: float = 0.35         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
+SO4_WET_SCAV: float = 0.22         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
 
 # Wildfire BC & OC removal (fine carbonaceous smoke)
 BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
@@ -63,7 +63,7 @@ OC_WET_SCAV: float = 0.32          # Partially hydrophilic OC wet scavenging [m^
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
 # At typical marine RH = 80%, hygroscopic growth f(RH) raises effective wet MEE to ~3465 (SS), ~7220 (SO4), ~4416 (OC).
-MEE_SS_550: float = 820.0          # Dry sea salt (accumulation + coarse mode mass-weighted, Kinne et al., 2006)
+MEE_SS_550: float = 1350.0         # Dry sea salt (accumulation + coarse mode mass-weighted, Kinne et al., 2006)
 MEE_SO4_550: float = 3800.0        # Dry sulfate (hygroscopic scattering, SSA_dry ~ 0.99)
 MEE_BC_550: float = 10000.0        # Black carbon (hydrophobic, strongly absorbing, SSA ~ 0.25)
 MEE_OC_550: float = 3200.0         # Dry organic carbon / SOA (moderately hygroscopic, SSA_dry ~ 0.92)
@@ -75,7 +75,7 @@ HYGRO_GAMMA_SS: float = 0.52       # f_ss(80%) = 2.31, f_ss(90%) = 3.31, cap 4.5
 HYGRO_GAMMA_SO4: float = 0.40      # f_so4(80%) = 1.90, f_so4(90%) = 2.51, cap 3.2
 HYGRO_GAMMA_BC: float = 0.00       # Hydrophobic fresh/aged BC: f_bc = 1.0
 HYGRO_GAMMA_OC: float = 0.20       # f_oc(80%) = 1.38, f_oc(90%) = 1.58, cap 1.9
-HYGRO_MAX_SS: float = 3.2
+HYGRO_MAX_SS: float = 4.2
 HYGRO_MAX_SO4: float = 3.2
 HYGRO_MAX_BC: float = 1.0
 HYGRO_MAX_OC: float = 1.9
@@ -428,7 +428,7 @@ def compute_seasalt_and_dms_emissions(
     is_ocn = (surf_type == SURF_OCEAN).to(sst_k.dtype)
     open_ocn = is_ocn * (1.0 - torch.clamp(f_seaice, 0.0, 1.0))
     tc = torch.clamp(sst_k - 273.15, min=-2.0, max=35.0)
-    u_safe = torch.clamp(u10_ms, min=0.0, max=40.0)
+    u_safe = torch.clamp(torch.hypot(u10_ms, torch.full_like(u10_ms, 1.2)), min=0.0, max=40.0)
 
     # 1. Jaeglé et al. (2011, Eq. 4) SST-dependent sea-salt source [kg m^-2 s^-1]
     f_sst = torch.clamp(0.3 + tc * (0.1 + tc * (-0.0076 + 0.00021 * tc)), min=0.1, max=4.0)

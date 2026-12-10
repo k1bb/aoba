@@ -66,7 +66,7 @@ from aoba.surface import _kahan_add
 # ---------------------------------------------------------------------------
 FLEXPFT_MU_MAX_D: float = 1.85         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
 FLEXPFT_V0_HAT_D: float = 1.7          # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
-FLEXPFT_A0_HAT: float = 1.7            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
+FLEXPFT_A0_HAT: float = 3.8            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
 FLEXPFT_ALPHA_I: float = 0.48          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1] (1.2 m^2/E * 0.395 E d^-1/W)
 FLEXPFT_Q_S: float = 0.0195            # Structural minimum N:C cell quota Q_s = Q_0 / 2 [mol N (mol C)^-1]
 FLEXPFT_ZETA_N: float = 0.60           # Respiratory cost of inorganic N assimilation [mol C (mol N)^-1]
@@ -90,8 +90,8 @@ ZOO_EXCR_D: float = 0.07               # Zooplankton linear excretion to NO3/DIC
 ZOO_MORT_QUAD_D: float = 0.28          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
 PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
-DET_REMIN_D: float = 0.16              # Detritus remineralization rate at T_ref (z* ~ 125 m) [d^-1]
-DET_W_SINK_M_D: float = 11.0           # Particulate detritus sinking speed [m d^-1]
+DET_REMIN_D: float = 0.105             # Detritus remineralization rate at T_ref (z* ~ 210 m) [d^-1]
+DET_W_SINK_M_D: float = 22.0           # Particulate detritus sinking speed [m d^-1]
 F_DET_EXPORT: float = 0.68             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
@@ -115,7 +115,7 @@ WEISS_B3: float = 0.0053407
 
 # Global reference initial BGC inventories (WOA/GLODAP volumetric mmol m^-3 = 1.025 * umol kg^-1; strictly map-free)
 NO3_GLOBAL_MEAN: float = 30.5          # [mmol N m^-3]
-DIC_GLOBAL_MEAN: float = 2311.0        # [mmol C m^-3] (~2255 umol kg^-1 * 1.025)
+DIC_GLOBAL_MEAN: float = 2250.0        # [mmol C m^-3] (~2195 umol kg^-1 * 1.025)
 ALK_GLOBAL_MEAN: float = 2424.0        # [mmol eq m^-3] (~2365 umol kg^-1 * 1.025)
 FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe [nM = umol Fe m^-3]
 
@@ -276,9 +276,9 @@ def _step_ocean_o2_omz_column(
     f_t_fix = torch.clamp((t0_f - 18.0) / 10.0, 0.0, 1.0) ** 2
     f_n_inhib = N2FIX_KN_INHIB / (N2FIX_KN_INHIB + torch.clamp(bgc.no3[0], min=0.0))
     f_fe_fix = (
-        torch.clamp(bgc.fe_sfc, min=0.0) / (torch.clamp(bgc.fe_sfc, min=0.0) + 0.20)
+        torch.clamp(bgc.fe_sfc, min=0.0) / (torch.clamp(bgc.fe_sfc, min=0.0) + 0.08)
         if bgc.fe_sfc is not None
-        else torch.full_like(t0_f, 0.65)
+        else torch.full_like(t0_f, 0.78)
     )
     f_ice_open = 1.0 - torch.clamp(f_seaice, 0.0, 1.0)
     dno3_fix = (N2FIX_MAX_MMOL_M3_D * (float(dt) / C.SECONDS_PER_DAY)) * f_t_fix * f_n_inhib * f_fe_fix * f_ice_open * wet0
@@ -838,9 +838,9 @@ def _bgc_ecosystem_core(
     dn_graze = (g_rate * dt_day) * scale_p * wet_cf
     dn_pmort = (m_p_rate * dt_day) * scale_p * wet_cf
 
-    # Zooplankton excretion & quadratic mortality (capped to available Z)
+    # Zooplankton excretion & temperature-scaled quadratic mortality (capped to available Z)
     z_excr_r = (ZOO_EXCR_D * f_temp) * z_pos
-    z_mort_r = ZOO_MORT_QUAD_D * z_pos * z_pos
+    z_mort_r = (ZOO_MORT_QUAD_D * f_temp) * z_pos * z_pos
     tot_z_loss = (z_excr_r + z_mort_r) * dt_day
     scale_z = torch.where(tot_z_loss > 0.8 * z_pos, (0.8 * z_pos) / torch.clamp(tot_z_loss, min=1.0e-12), torch.ones_like(z_pos))
     dn_zexcr = (z_excr_r * dt_day) * scale_z * wet_cf

@@ -820,7 +820,7 @@ def step_land_carbon_and_fire(
     f_wood_base = 0.38 * (hc_sq / (hc_sq + 16.0))
     f_root_base = 0.45 * (1.0 - f_wood_base)
     phi_prev = torch.clamp(lc.phi_n, 0.15, 1.0) if (enable_nitrogen and lc.phi_n is not None) else torch.ones_like(hc_pos)
-    d_mst_shift = 0.16 * (1.0 - f_mst_root)
+    d_mst_shift = 0.24 * (1.0 - f_mst_root)
     if enable_nitrogen:
         # Under N or water scarcity, shift C allocation into fine roots to forage for soil resources
         f_root = torch.clamp(f_root_base + 0.35 * (1.0 - phi_prev) + d_mst_shift, 0.15, 0.72)
@@ -865,8 +865,9 @@ def step_land_carbon_and_fire(
         # Optimal leaf C:N from Dong et al. (2022), Wright et al. (2004 LES) & Stocker & Prentice (2024):
         # N_area = n_rub*Vcmax25 + n_struct*LMA, with LMA increasing under evergreen habit, cold, or N scarcity
         fevg_v = torch.clamp(f_evg, 0.0, 1.0) if f_evg is not None else torch.full_like(hc_pos, 0.5)
+        fc4_n = torch.clamp(f_c4, 0.0, 1.0) if f_c4 is not None else torch.zeros_like(hc_pos)
         f_cold_n = torch.sigmoid((-t0_c) / 5.0)
-        lma_kgc = 0.045 + 0.055 * fevg_v + 0.025 * f_cold_n + 0.035 * (1.0 - phi_prev)
+        lma_kgc = 0.045 + 0.055 * fevg_v + 0.025 * f_cold_n + 0.035 * (1.0 - phi_prev) + 0.018 * fc4_n * (1.0 - f_mst_root)
         vc25_tot = torch.clamp(vcmax25_eff, min=5.0, max=400.0) if vcmax25_eff is not None else torch.full_like(hc_pos, 45.0)
         vc25 = torch.clamp(vc25_tot / torch.clamp(lai, min=0.25), min=5.0, max=200.0)
         n_area_opt = N_RUBISCO_SLOPE * vc25 + N_STRUCT_SLOPE * lma_kgc

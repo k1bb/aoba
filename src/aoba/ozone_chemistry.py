@@ -273,8 +273,11 @@ def step_prognostic_ozone(
     f_trop = 1.0 - f_strat
     n2o_fac = (torch.clamp(n2o_val, min=0.01) / N2O_PI_PPMV) if isinstance(n2o_val, torch.Tensor) else (max(float(n2o_val), 0.01) / N2O_PI_PPMV)
     noy_vmr = 12.0e-9 * n2o_fac * torch.exp(-((torch.log(torch.clamp(p_hpa, min=0.3) / 6.0)) / 1.65) ** 2) * f_strat
+    k_no_o3 = 3.0e-12 * torch.exp(-1500.0 / t_k)
+    j_no2 = is_day * 8.5e-3 * torch.exp(-torch.clamp(0.06 * amf, max=20.0))
+    f_no2 = 0.55 * torch.clamp((k_no_o3 * chi0 * m_cm3) / (k_no_o3 * chi0 * m_cm3 + j_no2 + 1.0e-12), 0.08, 0.65)
     k_no2_o = 5.1e-12 * torch.exp(210.0 / t_k)
-    l1_nox = 2.0 * k_no2_o * (0.45 * noy_vmr * m_cm3) * o_over_o3
+    l1_nox = 2.0 * k_no2_o * (f_no2 * noy_vmr * m_cm3) * o_over_o3
 
     h2o_vmr = torch.clamp(q_v * (28.9647 / 18.015), min=1.0e-6)
     h2o_strat = torch.clamp(h2o_vmr, min=4.5e-6)
@@ -317,7 +320,8 @@ def step_prognostic_ozone(
         p_trop = p_trop + p_fire * is_day
 
     f_o1d_h2o = (7.0 * h2o_vmr) / (1.0 + 7.0 * h2o_vmr)
-    l1_trop = f_trop * (j_o1d * f_o1d_h2o + TROP_HO2_SINK_S * (0.3 + 0.7 * mu0_pos))
+    f_ho2_t = torch.exp(-600.0 * (1.0 / t_k - 1.0 / 298.15))
+    l1_trop = f_trop * (j_o1d * f_o1d_h2o + TROP_HO2_SINK_S * f_ho2_t * (0.3 + 0.7 * mu0_pos))
 
     # 5. Surface dry deposition in k = 0 (Wesely, 1989) coupled to EEO LAI & snow/sea-ice
     is_land = (surf_type == SURF_LAND).to(dtype)

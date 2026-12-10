@@ -580,24 +580,60 @@ def apply_atm_surface_increments_to_ocn_sfc(
     h_ocn_safe = torch.clamp(ocn_sfc.h_ocean_ml, min=1.0)
     c_ml_ocn = C.CP_SEAWATER * C.RHO_SEAWATER * h_ocn_safe
     m_ice_old = torch.clamp(ocn_sfc.m_seaice, min=0.0)
+    p_idx = coupler.ocn_to_atm_idx
+    ocn_wet_a = coupler.ocn_wet_area.to(t_next_dtype := dt_ml_atm.dtype)
+    src_mask_f = coupler.atm_ocn_mask.to(t_next_dtype)
+    atm_area_f = coupler.atm_area.to(t_next_dtype)
     if h_ml_atm is not None:
         c_ml_atm = C.CP_SEAWATER * C.RHO_SEAWATER * torch.clamp(h_ml_atm, min=1.0)
-        de_ml_atm = c_ml_atm * dt_ml_atm
-        # Map sensible ocean heating and atmospheric top-surface ice mass change separately
-        # so top-ice melt updates fine sea-ice mass directly without passing through basal melt throttling.
-        mapped = atm_to_ocn_conservative_flux_batch(
-            coupler, torch.stack([de_ml_atm, dm_ice_atm], dim=0), ocean_only_source=True
+        de_tot_atm = c_ml_atm * dt_ml_atm - C.L_F0 * dm_ice_atm
+        has_ice_old = is_wet & (m_ice_old > 1.0e-6)
+        ice_area_old_p = torch.zeros(coupler.n_atm, device=c_dev, dtype=t_next_dtype)
+        ice_area_old_p.scatter_add_(0, p_idx, torch.where(has_ice_old, ocn_wet_a, torch.zeros_like(ocn_wet_a)))
+        ocn_area_old_p = torch.zeros(coupler.n_atm, device=c_dev, dtype=t_next_dtype)
+        ocn_area_old_p.scatter_add_(0, p_idx, torch.where(is_wet, ocn_wet_a, torch.zeros_like(ocn_wet_a)))
+        f_ice_p = torch.clamp(ice_area_old_p / torch.clamp(ocn_area_old_p, min=1.0), 0.0, 1.0)
+        e_top_atm = torch.minimum(
+            f_ice_p * torch.clamp(de_tot_atm, min=0.0),
+            C.L_F0 * torch.clamp(-dm_ice_atm, min=0.0),
         )
-        de_ml_mapped = mapped[0]
-        dm_ice_mapped = mapped[1]
+        ice_mass_old_p = torch.zeros(coupler.n_atm, device=c_dev, dtype=t_next_dtype)
+        ice_mass_old_p.scatter_add_(0, p_idx, torch.where(has_ice_old, m_ice_old * ocn_wet_a, torch.zeros_like(ocn_wet_a)))
+        ice_mass_sum_c = ice_mass_old_p.index_select(0, p_idx)
+        e_top_mass_p = e_top_atm * atm_area_f * src_mask_f
+        e_top_fine = torch.where(
+            has_ice_old & (ice_mass_sum_c > 1.0e-6),
+            e_top_mass_p.index_select(0, p_idx) * (m_ice_old / torch.clamp(ice_mass_sum_c, min=1.0e-6)),
+            torch.zeros_like(m_ice_old),
+        )
+        m_top_melt = torch.where(
+            has_ice_old,
+            torch.minimum(e_top_fine / C.L_F0, m_ice_old),
+            torch.zeros_like(m_ice_old),
+        )
+        m_after_atm = torch.where(is_wet, m_ice_old - m_top_melt, m_ice_old)
+        e_top_used_p = torch.zeros(coupler.n_atm, device=c_dev, dtype=t_next_dtype)
+        e_top_used_p.scatter_add_(0, p_idx, C.L_F0 * m_top_melt * ocn_wet_a)
+        de_rem_atm = de_tot_atm - e_top_used_p / torch.clamp(atm_area_f, min=1.0)
+        de_tot = atm_to_ocn_conservative_flux(
+            coupler, de_rem_atm, ocean_only_source=True
+        )
     else:
-        de_ml_mapped = c_ml_ocn * atm_to_ocn_intensive(coupler, dt_ml_atm)
-        dm_ice_mapped = atm_to_ocn_intensive(coupler, dm_ice_atm)
+        has_ice_old = is_wet & (m_ice_old > 1.0e-6)
+        f_ice_fine_old = has_ice_old.to(t_next_dtype)
+        de_tot_i = (
+            c_ml_ocn * atm_to_ocn_intensive(coupler, dt_ml_atm)
+            - C.L_F0 * atm_to_ocn_intensive(coupler, dm_ice_atm)
+        )
+        e_top_i = torch.minimum(
+            f_ice_fine_old * torch.clamp(de_tot_i, min=0.0),
+            C.L_F0 * torch.clamp(-atm_to_ocn_intensive(coupler, dm_ice_atm), min=0.0),
+        )
+        m_top_melt = torch.where(has_ice_old, torch.minimum(e_top_i / C.L_F0, m_ice_old), torch.zeros_like(m_ice_old))
+        m_after_atm = torch.where(is_wet, m_ice_old - m_top_melt, m_ice_old)
+        de_tot = de_tot_i - C.L_F0 * m_top_melt
 
-    m_raw_atm = m_ice_old + dm_ice_mapped
-    m_after_atm = torch.where(is_wet, torch.clamp(m_raw_atm, min=0.0), m_ice_old)
-    dm_rem_neg = torch.where(is_wet, torch.clamp(-m_raw_atm, min=0.0), torch.zeros_like(m_raw_atm))
-    de_tot = de_ml_mapped + C.L_F0 * dm_rem_neg
+    de_tot = torch.where(is_wet, de_tot, torch.zeros_like(de_tot))
     if t_ml_atm_ref is not None and dt > 0.0 and lambda_airsea_wm2k > 0.0:
         # Strictly zero-sum per-coarse-cell subgrid SST relaxation: only damp fine wet cells
         # sharing an ocean parent cell toward that parent cell's own area-weighted mean,

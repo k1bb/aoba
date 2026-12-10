@@ -379,7 +379,10 @@ def sample_cmip7_fields(
     dz_4 = atmos.dz_c[:, :, None, None]
     prw = (atmos.rho_d * atmos.q_v * atmos.dz_c).sum(dim=0)
     lwp_sub = (crm.rho_d * crm.q_c * dz_4).sum(dim=0)
-    iwp_sub = (crm.rho_d * crm.q_i * dz_4).sum(dim=0)
+    qs_4 = getattr(crm, "q_s", None)
+    if qs_4 is None:
+        qs_4 = torch.where(temp_c[:, :, None, None] < 263.15, crm.q_p, torch.zeros_like(crm.q_p))
+    iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
     clwvi = (lwp_sub + iwp_sub).reshape(nc, -1).mean(dim=-1)
     clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
     # COSP ISCCP/MODIS optical-depth threshold tau ~ 0.30 (~2.0 g m^-2 condensate path; Bodas-Salcedo et al., 2011)

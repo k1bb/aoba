@@ -229,6 +229,11 @@ def _restore_surface(
         sfc_target.bio.n_avail_fac = torch.ones_like(sfc_target.bio.lai)
     if "chi_leaf" not in bio_payload or sfc_target.bio.chi_leaf is None:
         sfc_target.bio.chi_leaf = torch.zeros_like(sfc_target.bio.lai)
+    if "ema_a0_day_max" not in bio_payload or getattr(sfc_target.bio, "ema_a0_day_max", None) is None:
+        gsl_d = torch.clamp(sfc_target.bio.ema_gsl_frac * 365.2425, min=45.0)
+        sfc_target.bio.ema_a0_day_max = torch.clamp(sfc_target.bio.ema_ann_a0_fav / gsl_d, min=0.05, max=4.0)
+    if "ema_drought_frac" not in bio_payload or getattr(sfc_target.bio, "ema_drought_frac", None) is None:
+        sfc_target.bio.ema_drought_frac = torch.clamp(sfc_target.bio.f_c4, 0.0, 1.0) * 0.5
     if hasattr(sfc_target, "invalidate_surface_type_caches"):
         sfc_target.invalidate_surface_type_caches()
 
@@ -2094,9 +2099,13 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             if ck_ver != int(_CRM_CLOS_VER):
                 print(
                     f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
-                    f"resetting CRM OSSP student for clean warmup (host & ocean states preserved).",
+                    f"resetting CRM OSSP student for clean warmup (convective memory & host/ocean states preserved).",
                     flush=True,
                 )
+                for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
+                    _mv = ck_cd.get(_mk)
+                    if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
+                        setattr(model.crm_distill, _mk, _mv.to(device=device))
             else:
                 try:
                     model.crm_distill.net.load_state_dict(
@@ -2554,7 +2563,13 @@ def _build_monthly_mean_xarray(
         kg30, kg5 = diagnose_model_koppen_geiger(model)
         for name, unit in units_2d.items():
             if name in sums:
-                arr = (sums[name] * inv).detach().cpu().numpy()[None, :]
+                if name == "d18o_precip_permil" and "_d18o_p_wnum" in sums and "precip_mm_day" in sums:
+                    p_den = sums["precip_mm_day"] * inv
+                    arith = sums[name] * inv
+                    wt_val = sums["_d18o_p_wnum"] / torch.clamp(sums["precip_mm_day"], min=1.0e-6)
+                    arr = torch.where(p_den > 0.05, wt_val, arith).detach().cpu().numpy()[None, :]
+                else:
+                    arr = (sums[name] * inv).detach().cpu().numpy()[None, :]
                 data_vars[name] = (("time", "n_cell"), arr, {"units": unit})
         if model.ozone is not None and "o3_tco_du" in sums:
             data_vars["o3_tco_du"] = (("time", "n_cell"), (sums["o3_tco_du"] * inv).detach().cpu().numpy()[None, :], {"units": "DU"})
@@ -4411,14 +4426,17 @@ def main() -> None:
                     dz_4m = model.atmos.dz_c[:, :, None, None]
                     lwp_4d = model.crm.rho_d * model.crm.q_c * dz_4m
                     qs_4m = model.crm.q_s if getattr(model.crm, "q_s", None) is not None else None
-                    iwp_4d = model.crm.rho_d * (model.crm.q_i + (0.5 * qs_4m if qs_4m is not None else 0.0)) * dz_4m
+                    qs_4m_eff = (
+                        qs_4m
+                        if qs_4m is not None
+                        else torch.where(temp_c[: lwp_4d.shape[0], :, None, None] < 263.15, model.crm.q_p, torch.zeros_like(model.crm.q_p))
+                    )
+                    iwp_4d = model.crm.rho_d * (model.crm.q_i + 0.5 * qs_4m_eff) * dz_4m
                     lwp_sub_m = lwp_4d.sum(dim=0)
                     iwp_sub_m = iwp_4d.sum(dim=0)
                     nc_m = model.mesh.n_cells
                     # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 (Bodas-Salcedo et al., 2011)
-                    tau_4d = 150.0 * lwp_4d + 38.0 * (model.crm.rho_d * model.crm.q_i * dz_4m)
-                    if qs_4m is not None:
-                        tau_4d = tau_4d + 6.5 * (model.crm.rho_d * qs_4m * dz_4m)
+                    tau_4d = 150.0 * lwp_4d + 38.0 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * (model.crm.rho_d * qs_4m_eff * dz_4m)
                     clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     p4 = pres_c[: tau_4d.shape[0], :, None, None]
                     cll_m = ((tau_4d.masked_fill(p4 <= 68000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
@@ -4549,6 +4567,7 @@ def main() -> None:
                         sample["dust_col_kgm2"] = (model.atmos.rho_d * model.atmos.q_dust * model.atmos.dz_c).sum(dim=0)
                     if getattr(model, "water_isotopes", None) is not None:
                         sample["d18o_precip_permil"] = model.water_isotopes.d18o_precip_permil
+                        sample["_d18o_p_wnum"] = sample["precip_mm_day"] * model.water_isotopes.d18o_precip_permil
                         sample["d18o_snow_permil"] = model.water_isotopes.d18o_snow_permil
                     if getattr(model, "prognostic_co2", None) is not None and model.prognostic_co2.co2_vmr is not None:
                         sample["co2_sfc_ppmv"] = model.prognostic_co2.co2_vmr[0] * 1.0e6

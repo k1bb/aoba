@@ -198,7 +198,7 @@ def _step_water_isotopes_core(
     is_trop_f = is_trop.to(dtype)
 
     if qv_old is not None and int(qv_pos.shape[0]) > 1:
-        z_sc = torch.clamp(z_mid[1:] / 4000.0, 0.0, 1.2)
+        z_sc = 0.20 * torch.clamp(z_mid[1:] / 4000.0, 0.0, 1.2)
         r18_up = torch.clamp(r18_0.unsqueeze(0) * torch.exp(-(a18_l[0:1] - 1.0) * z_sc), 0.92, 1.01)
         rd_up = torch.clamp(rd_0.unsqueeze(0) * torch.exp(-(ad_l[0:1] - 1.0) * z_sc), 0.45, 1.05)
         add_m = (qv_pos[1:] > qv_prev[1:]) & is_trop[1:]
@@ -213,7 +213,7 @@ def _step_water_isotopes_core(
     f_rem_p = torch.exp(-torch.clamp((precip_tot * float(dt)) / cwv_trop, min=0.0, max=2.0))
     qm_w = qv_pos * dm * is_trop_f * torch.clamp(z_mid / 1500.0, 0.2, 1.0) * torch.exp(-z_mid / 6000.0)
     w_cond = qm_w / torch.clamp(qm_w.sum(dim=0), min=1.0e-3).unsqueeze(0)
-    ln_f = torch.where(is_trop, torch.log(torch.clamp(f_rem_p, min=0.015, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
+    ln_f = torch.where(is_trop, 0.65 * torch.log(torch.clamp(f_rem_p, min=0.015, max=1.0)).unsqueeze(0), torch.zeros_like(q_v))
 
     r18_cond_col = (w_cond * r18 * a18_eff).sum(dim=0)
     rd_cond_col = (w_cond * rd * ad_eff).sum(dim=0)

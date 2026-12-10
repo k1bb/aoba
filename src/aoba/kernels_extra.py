@@ -7525,7 +7525,7 @@ kernel void surface_land_post_newton_elem(
     float g_into_soil = sw_abs_in[i] + lw_down - lw_up_l - shf_l - lhf_l - l_f0 * (melt_tot + bare_melt_pot) - s_can;
     float swe_after = max(swe_mid - melt_tot * dt, 0.0f);
 
-    float x_calv = clamp(dt / (90.0f * 86400.0f), 0.0f, 10.0f);
+    float x_calv = clamp(dt / (1825.0f * 86400.0f), 0.0f, 10.0f);
     float f_calv = (x_calv < 1.0e-3f) ? (x_calv * (1.0f - 0.5f * x_calv)) : (1.0f - exp(-x_calv));
     float glac_runoff = (is_ice && dyn_ice) ? 0.0f : ((max(swe_after - swe_glac, 0.0f) * f_calv) * inv_dt);
     float swe_next = (is_ice && dyn_ice) ? swe_after : (swe_after - glac_runoff * dt);
@@ -7779,7 +7779,8 @@ kernel void soil_hydro_5layer_col(
     float f_sat_wet = has_aq ? (0.70f * s4 + 0.30f * f_aq * f_aq) : s4;
     float f_imp = 1.0f - f_ice[0];
     float f_sat = f_imp + (1.0f - f_imp) * f_sat_wet;
-    float f_macro = 1.0f + 2.5f * clamp((z_root - 0.25f) / 2.0f, 0.0f, 1.0f);
+    float fo_top = has_org ? clamp(f_org_in[i], 0.0f, 0.85f) : 0.0f;
+    float f_macro = (1.0f + 3.5f * clamp((z_root - 0.18f) / 1.8f, 0.0f, 1.0f)) * (1.0f + 0.6f * fo_top);
     float q_infil_cap = rho_w * f_ice[0] * (ksat_k[0] * f_macro) * clamp(
         1.0f + (psi_sat - psi[0]) / (0.5f * dz[0]), 1.0f, 1.0e4f
     );

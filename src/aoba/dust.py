@@ -117,7 +117,10 @@ def _compute_dust_emission_sub_core(
     is_land = (surf_type == _sfc.SURF_LAND).to(dtype)
 
     # Mobilizable bare fraction f_m = (1 - f_sno)(1 - f_v)(1 - f_water) * liquid fraction (Eqs. 31.2-31.3)
-    f_v = torch.clamp(torch.clamp(lai, min=0.0) / DUST_VAI_MBL_THR, 0.0, 1.0)
+    # Include standing dead stem & litter cover VAI = LAI + 0.35*(1 - exp(-LAI/0.35)) so emerging Sahel vegetation stabilizes soil
+    lai_pos = torch.clamp(lai, min=0.0)
+    vai = lai_pos + 0.35 * (-torch.expm1(-lai_pos / 0.35))
+    f_v = torch.clamp(vai / DUST_VAI_MBL_THR, 0.0, 1.0)
     f_w_mask = (1.0 - torch.clamp(f_water_sub, 0.0, 1.0)) if f_water_sub is not None else 1.0
     w_liq = torch.clamp(w_liq_soil_top, min=0.0)
     w_ice = torch.clamp(w_ice_soil_top, min=0.0)
