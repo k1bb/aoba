@@ -434,7 +434,7 @@ A_{\mathrm{wv}}(y) &= \frac{2.9\,y}{(1 + 141.5\,y)^{0.635} + 5.925\,y}
 \end{aligned} \tag{4.10}
 $$
 
-雲の短波光学特性は Slingo (1989) の液雲および Ebert & Curry (1992) の氷雲パラメータに、放射カラム間隔 $\Delta x_{\mathrm{rad}}$ に応じた Cahalan et al. (1994) のスケール対応サブグリッド雲不均一性低減係数 $\chi_{\mathrm{SW}}(\Delta x_{\mathrm{rad}})$（$\chi_0 = \operatorname{clamp}(\chi_{\mathrm{base}}, 0.1, 1.0)$、既定 `cloud_sw_inhomog = 0.79`）を乗じて計算する（$W$ は雲水路 $\mathrm{LWP}$ または雲氷路 $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$、$r_e$ は有効半径 $[\mu\mathrm{m}]$）：
+雲の短波光学特性は Slingo (1989) の液雲および Ebert & Curry (1992) の氷雲パラメータに、放射カラムの面積等価代表間隔 $\Delta x_{\mathrm{rad}}$（2D カーテン CRM では $\sqrt{\Delta x_{\mathrm{CRM}}\Delta x_{\mathrm{host}}}$、サブグリッド放射タイルでは $\Delta x_{\mathrm{host}}/\sqrt{N_{\mathrm{sub}}}$）に応じた Cahalan et al. (1994) のスケール対応サブグリッド雲不均一性低減係数 $\chi_{\mathrm{SW}}(\Delta x_{\mathrm{rad}})$（$\chi_0 = \operatorname{clamp}(\chi_{\mathrm{base}}, 0.1, 1.0)$、既定 `cloud_sw_inhomog = 0.79`）を乗じて計算する（$W$ は雲水路 $\mathrm{LWP}$ または雲氷路 $\mathrm{IWP}\ [\mathrm{g\ m^{-2}}]$、$r_e$ は有効半径 $[\mu\mathrm{m}]$）：
 
 $$
 \begin{aligned}
@@ -1250,13 +1250,13 @@ $$
 $$
 \begin{aligned}
 f_{\mathrm{cold}} &= \sigma\!\left(\frac{273.15 - T_{\min,\mathrm{yr}}}{5.0}\right), \qquad \tau_{\mathrm{evg}} = \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\sigma\!\big(4.0(\mathrm{AI} - 1.05)\big),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 145}{40}\right)\sigma\!\left(\frac{\mathrm{AI} - 0.85}{0.16}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 289.15}{3.0}\right)\right), \\
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\sigma\!\big(4.0(\mathrm{AI} - 1.05)\big),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 175}{40}\right)\sigma\!\left(\frac{\mathrm{AI} - 0.98}{0.14}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 289.15}{3.0}\right)\right), \\
 c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)(1 - S_{\mathrm{drought}})\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.18\,f_{\mathrm{cold}} + 0.15(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.09\,f_{\mathrm{cold}}, \\
 \mathrm{frost}_{\mathrm{pen}} &= 8.0\,\sigma\!\left(\frac{226.15 - T_{\min,\mathrm{yr}}}{4.0}\right)
 \end{aligned} \tag{7.27}
 $$
 
-Kikuzawa (1991, Eq. 5) の最適常緑葉寿命 $\tau_{\mathrm{evg}}$（葉老化時定数 $b = 15\ \mathrm{yr}$）、非生育期維持呼吸 $f_{\mathrm{resp,off}}$（$Q_{10}\approx 2$）、年乾燥指数 $\mathrm{AI} = 1.35$ 超の乾燥ストレスと温暖気候下（$T_{\mathrm{hom}} > 285\ \mathrm{K}$）での 35 日超の実効連続乾燥日数 $d_{\mathrm{eff}}$ および $145\ \mathrm{mm}$ 超（$\mathrm{AI} > 0.85, T_{\mathrm{hom}} > 289.15\ \mathrm{K}$）の累積水分不足量 $D_{\mathrm{cum}}$ に伴う木部水理塞栓維持ストレス $S_{\mathrm{drought}}$（ペナルティ尺度 $C_{\mathrm{drought}} = 14.5\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Malhi et al., 2009; Choat et al., 2012; Hirota et al., 2011）、および落葉展葉遅延（27 日）を用いて常緑・落葉の年間純炭素利得 $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ と常緑優占度目標 $f_{\mathrm{evg,tgt}}$ を評価する（$c_{\mathrm{dec,eff}}$ の貧窒素ペナルティは熱帯サバンナ・セラードの乾季落葉維持のため非乾燥域 $(1 - S_{\mathrm{drought}})$ に限定する）：
+Kikuzawa (1991, Eq. 5) の最適常緑葉寿命 $\tau_{\mathrm{evg}}$（葉老化時定数 $b = 15\ \mathrm{yr}$）、非生育期維持呼吸 $f_{\mathrm{resp,off}}$（$Q_{10}\approx 2$）、年乾燥指数 $\mathrm{AI} = 1.35$ 超の乾燥ストレスと温暖気候下（$T_{\mathrm{hom}} > 285\ \mathrm{K}$）での 35 日超の実効連続乾燥日数 $d_{\mathrm{eff}}$ および $175\ \mathrm{mm}$ 超（$\mathrm{AI} > 0.98, T_{\mathrm{hom}} > 289.15\ \mathrm{K}$）の累積水分不足量 $D_{\mathrm{cum}}$ に伴う木部水理塞栓維持ストレス $S_{\mathrm{drought}}$（ペナルティ尺度 $C_{\mathrm{drought}} = 14.5\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Malhi et al., 2009; Choat et al., 2012; Hirota et al., 2011）、および落葉展葉遅延（27 日）を用いて常緑・落葉の年間純炭素利得 $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ と常緑優占度目標 $f_{\mathrm{evg,tgt}}$ を評価する（$c_{\mathrm{dec,eff}}$ の貧窒素ペナルティは熱帯サバンナ・セラードの乾季落葉維持のため非乾燥域 $(1 - S_{\mathrm{drought}})$ に限定する）：
 
 $$
 \begin{aligned}

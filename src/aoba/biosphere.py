@@ -1776,8 +1776,8 @@ def update_daily_lai_root_height(
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
     mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 145.0) / 40.0)
-        * torch.sigmoid((ai - 0.85) / 0.16)
+        torch.sigmoid((bio.cum_deficit - 175.0) / 40.0)
+        * torch.sigmoid((ai - 0.98) / 0.14)
         * torch.sigmoid((t_home_ann - 289.15) / 3.0)
     )
     drought_stress = torch.maximum(

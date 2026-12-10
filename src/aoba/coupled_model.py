@@ -3060,12 +3060,19 @@ def step_aoba_model(
             if dx_host_rad_m is None:
                 dx_host_rad_m = float(mesh.dc_edge.mean().item()) if hasattr(mesh, "dc_edge") else float(cfg.crm_dx)
                 setattr(mesh, "_dc_edge_mean_m", dx_host_rad_m)
-            chi_rad_full = _scale_aware_cloud_sw_inhomog(
-                cfg.cloud_sw_inhomog, float(cfg.crm_dx) if n_crm_full > 1 else float(dx_host_rad_m)
+            dx_crm_eff_m = (
+                float(cfg.crm_dx)
+                if int(cfg.crm_ny) > 1
+                else math.sqrt(max(float(cfg.crm_dx), 1.0) * max(float(dx_host_rad_m), float(cfg.crm_dx)))
             )
-            chi_rad_sub = _scale_aware_cloud_sw_inhomog(
-                cfg.cloud_sw_inhomog, float(cfg.crm_dx) if (n_sub > 1 or n_crm > 1) else float(dx_host_rad_m)
+            dx_rad_full_m = dx_crm_eff_m if n_crm_full > 1 else float(dx_host_rad_m)
+            dx_rad_sub_m = (
+                float(dx_host_rad_m) / math.sqrt(float(max(n_sub, 1)))
+                if n_sub > 1
+                else (dx_crm_eff_m if n_crm > 1 else float(dx_host_rad_m))
             )
+            chi_rad_full = _scale_aware_cloud_sw_inhomog(cfg.cloud_sw_inhomog, dx_rad_full_m)
+            chi_rad_sub = _scale_aware_cloud_sw_inhomog(cfg.cloud_sw_inhomog, dx_rad_sub_m)
             use_rad_distill = bool(cfg.enable_rad_self_distill)
             if use_rad_distill and model.rad_distill is None:
                 from aoba.crm_self_distill import init_rad_self_distill_state
