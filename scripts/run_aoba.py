@@ -393,8 +393,22 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
     if opt is None or not isinstance(ck_opt, dict):
         return
     try:
+        is_cap = bool(getattr(opt, "defaults", {}).get("capturable", False))
+        state_out: dict[Any, Any] = {}
+        for k, v in ck_opt.get("state", {}).items():
+            if isinstance(v, dict):
+                state_out[k] = {
+                    sk: (
+                        sv.detach().cpu()
+                        if (sk == "step" and isinstance(sv, torch.Tensor) and not is_cap)
+                        else _tensor_tree_to_device(sv, device)
+                    )
+                    for sk, sv in v.items()
+                }
+            else:
+                state_out[k] = _tensor_tree_to_device(v, device)
         sd = {
-            "state": {k: _tensor_tree_to_device(v, device) for k, v in ck_opt.get("state", {}).items()},
+            "state": state_out,
             "param_groups": ck_opt.get("param_groups", []),
         }
         opt.load_state_dict(sd)
@@ -639,7 +653,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             "surf_type": model.mesh.surf_type.detach().cpu(),
         },
         "mesh_coords": (
-            lambda u_c_s, v_c_s: {
+            lambda u_c_s, v_c_s, ocn_uv: {
                 "atm_xyz": model.mesh.xyz_cell.detach().cpu(),
                 "atm_st": model.mesh.surf_type.detach().cpu(),
                 "atm_u_cell": u_c_s.detach().cpu(),
@@ -647,8 +661,15 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 "ocn_xyz": (model.ocn_mesh if model.ocn_mesh is not None else model.mesh).xyz_cell.detach().cpu(),
                 "ocn_z_c": model.ogcm.z_c.detach().cpu() if model.ogcm is not None else None,
                 "ocn_wet0": model.ogcm.wet_c[0].detach().cpu() if model.ogcm is not None else None,
+                "ocn_u_cell": ocn_uv[0].detach().cpu() if ocn_uv is not None else None,
+                "ocn_v_cell": ocn_uv[1].detach().cpu() if ocn_uv is not None else None,
             }
-        )(*get_atmos_cell_winds(model.mesh, model.atmos)),
+        )(
+            *get_atmos_cell_winds(model.mesh, model.atmos),
+            get_ogcm_cell_winds(model.ocn_mesh if model.ocn_mesh is not None else model.mesh, model.ogcm)
+            if model.ogcm is not None
+            else None,
+        ),
         "rad_cache": {
             **{
                 k: v.detach().cpu()
@@ -1024,6 +1045,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         and int(old_atm_xyz.shape[0]) == nc_new
         and float((old_atm_xyz.cpu() - model.mesh.xyz_cell.cpu()).abs().max().item()) > 1.0e-4
     )
+    is_same_res_atm_perm = (nc_old == nc_new) and _atm_xyz_perm
     needs_hremap = (nc_old != nc_new) or _atm_xyz_perm
     needs_subremap = (ny_old != ny_new) or (nx_old != nx_new)
     if nz_old == nz_new:
@@ -1035,8 +1057,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     needs_vremap = (nz_old != nz_new) or (abs(z_top_old_val - z_top_new_val) > 50.0) or (_vgrid_prof_diff > 50.0)
     needs_atm_remap = needs_hremap or needs_vremap or needs_subremap
 
-    # Build spherical surface-type-aware remap index for atmosphere if horizontal mesh changed
+    # Build spherical remap index (exact 1-to-1 bijection on same-res SFC permutation; surface-aware NN otherwise)
     atm_h_idx: torch.Tensor | None = None
+    inv_atm_h_idx: torch.Tensor | None = None
     old_atm_st: torch.Tensor | None = mesh_coords.get("atm_st")
     if old_atm_st is None and isinstance(ckpt.get("sfc"), dict):
         old_atm_st = ckpt["sfc"].get("surf_type")
@@ -1051,9 +1074,20 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             g_old = _infer_glevel_from_ncells(nc_old)
             old_atm_mesh_rebuilt = build_scvt_mesh(g_old, use_earth2014=False, device=torch.device("cpu"))
             old_atm_xyz = old_atm_mesh_rebuilt.xyz_cell.cpu()
-        atm_h_idx = _build_surface_aware_remap_idx(
-            old_atm_xyz, old_atm_st, model.mesh.xyz_cell.cpu(), model.mesh.surf_type.cpu()
-        )
+        if is_same_res_atm_perm:
+            from scipy.spatial import cKDTree
+
+            _, _perm_nn = cKDTree(old_atm_xyz.detach().cpu().numpy().astype(np.float64)).query(
+                model.mesh.xyz_cell.detach().cpu().numpy().astype(np.float64), k=1
+            )
+            atm_h_idx = torch.from_numpy(np.asarray(_perm_nn, dtype=np.int64))
+            if int(torch.unique(atm_h_idx).numel()) == nc_new:
+                inv_atm_h_idx = torch.empty_like(atm_h_idx)
+                inv_atm_h_idx[atm_h_idx] = torch.arange(nc_new, dtype=torch.int64)
+        if atm_h_idx is None:
+            atm_h_idx = _build_surface_aware_remap_idx(
+                old_atm_xyz, old_atm_st, model.mesh.xyz_cell.cpu(), model.mesh.surf_type.cpu()
+            )
 
     if not needs_atm_remap:
         for k, v in ck_atmos.__dict__.items():
@@ -1181,7 +1215,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.atmos.u_xyz = None
         ensure_atmos_grid_state(model.mesh, model.atmos, target_atm_mode)
 
-        if needs_hremap:
+        if is_same_res_atm_perm and not needs_vremap:
+            model.atmos.w = _h_atm(ck_atmos.w).to(device=device)
+        elif needs_hremap:
             model.atmos.w = torch.zeros_like(model.atmos.w)
         else:
             w_interp = _interp_vertical_batch(z_old_w_h, _h_atm(ck_atmos.w), z_new_w)
@@ -1233,7 +1269,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         taper_sub = torch.exp(-torch.clamp(zn_sub - zo_sub[-1:], min=0.0) / 12000.0)
         c_u = _interp_vertical_batch(zo_sub, _hs_crm(ck_crm.u), zn_sub) * taper_sub
         c_v = _interp_vertical_batch(zo_sub, _hs_crm(ck_crm.v), zn_sub) * taper_sub
-        if needs_hremap:
+        if is_same_res_atm_perm and not needs_vremap and not needs_subremap:
+            c_w = _hs_crm(ck_crm.w)
+        elif needs_hremap:
             c_w = torch.zeros_like(znw_sub, dtype=ck_crm.w.dtype)
         else:
             c_w_i = _interp_vertical_batch(zow_sub, _hs_crm(ck_crm.w), znw_sub)
@@ -1424,6 +1462,85 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             setattr(sub_target, bk, bv.to(device=ocn_dev) if isinstance(bv, torch.Tensor) else bv)
                     continue
                 setattr(model.ogcm, k, v.to(device=ocn_dev) if isinstance(v, torch.Tensor) else v)
+            model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            wet0_mask = model.ogcm.wet_c[0] > 0.5
+            ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
+            ocn_sfc_act.t_ocean_ml.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
+            with _ocn_ctx:
+                ensure_ogcm_grid_state(ocn_mesh_act, model.ogcm, getattr(model.cfg, "ocean_grid_mode", "c"))
+        elif (
+            ck_og is not None
+            and ck_og_nz == model.ogcm.nz_ocn
+            and ck_og_nc == ocn_nc_new
+            and ck_og_z_same
+            and _ocn_xyz_perm
+            and isinstance(_ck_ocn_xyz_saved, torch.Tensor)
+        ):
+            from scipy.spatial import cKDTree
+            from aoba.scvt_mesh import project_cell_vectors_to_edges
+
+            print(
+                f"  [Ocean OGCM Permutation] Losslessly permuting 3D OGCM + BGC + EVP-ITD "
+                f"(nc={ocn_nc_new}, nz={model.ogcm.nz_ocn}) onto Hilbert SFC ordering...",
+                flush=True,
+            )
+            _, _og_nn = cKDTree(_ck_ocn_xyz_saved.detach().cpu().numpy().astype(np.float64)).query(
+                ocn_mesh_act.xyz_cell.detach().cpu().numpy().astype(np.float64), k=1
+            )
+            og_perm_idx = torch.from_numpy(np.asarray(_og_nn, dtype=np.int64))
+            for _ok in ("temp", "sal", "sal_init", "t_comp", "s_comp", "w_vel"):
+                _ov = ck_og.get(_ok)
+                if isinstance(_ov, torch.Tensor) and _ov.ndim == 2 and int(_ov.shape[1]) == ocn_nc_new:
+                    setattr(model.ogcm, _ok, _ov.cpu().index_select(1, og_perm_idx).to(device=ocn_dev))
+            for _ok1 in ("eta", "h_bl", "m_seaice_prev", "swe_seaice_prev"):
+                _ov1 = ck_og.get(_ok1)
+                if isinstance(_ov1, torch.Tensor) and _ov1.ndim == 1 and int(_ov1.shape[0]) == ocn_nc_new:
+                    setattr(model.ogcm, _ok1, _ov1.cpu().index_select(0, og_perm_idx).to(device=ocn_dev))
+            for _oks in ("eta_eustatic_m_t", "eta_eustatic_comp_t"):
+                _ovs = ck_og.get(_oks)
+                _tgts = getattr(model.ogcm, _oks, None)
+                if isinstance(_ovs, torch.Tensor) and _tgts is not None:
+                    _tgts.copy_(_ovs.reshape(1).to(device=ocn_dev, dtype=_tgts.dtype))
+            for _osf in ("rho_mean_init", "rho_anom_thermo_init_mean"):
+                if ck_og.get(_osf, 0.0):
+                    setattr(model.ogcm, _osf, float(ck_og[_osf]))
+            _ou_c = mesh_coords.get("ocn_u_cell")
+            _ov_c = mesh_coords.get("ocn_v_cell")
+            if isinstance(_ou_c, torch.Tensor) and isinstance(_ov_c, torch.Tensor) and int(_ou_c.shape[1]) == ocn_nc_new:
+                _ou_p = _ou_c.cpu().index_select(1, og_perm_idx).to(device=ocn_dev)
+                _ov_p = _ov_c.cpu().index_select(1, og_perm_idx).to(device=ocn_dev)
+                with _ocn_ctx:
+                    model.ogcm.u_edge = project_cell_vectors_to_edges(ocn_mesh_act, _ou_p, _ov_p) * model.ogcm.wet_e.to(model.ogcm.u_edge.dtype)
+                    if getattr(model.ogcm, "u_vert_xyz", None) is not None:
+                        model.ogcm.u_vert_xyz = None
+                    _he_w = model.ogcm.h_e * model.ogcm.wet_e.to(model.ogcm.h_e.dtype)
+                    model.ogcm.u_baro = (model.ogcm.u_edge * _he_w).sum(dim=0) / torch.clamp(_he_w.sum(dim=0), min=1.0)
+            else:
+                model.ogcm.u_edge.zero_()
+                if getattr(model.ogcm, "u_vert_xyz", None) is not None and model.ogcm.u_vert_xyz is not None:
+                    model.ogcm.u_vert_xyz.zero_()
+                model.ogcm.u_baro.zero_()
+            ck_bgc_p = ck_og.get("bgc")
+            if ck_bgc_p is not None and model.ogcm.bgc is not None:
+                _bgc_it = ck_bgc_p.items() if isinstance(ck_bgc_p, dict) else ck_bgc_p.__dict__.items()
+                for bk, bv in _bgc_it:
+                    if isinstance(bv, torch.Tensor) and hasattr(model.ogcm.bgc, bk):
+                        if bv.ndim == 2 and int(bv.shape[1]) == ocn_nc_new:
+                            setattr(model.ogcm.bgc, bk, bv.cpu().index_select(1, og_perm_idx).to(device=ocn_dev))
+                        elif bv.ndim == 1 and int(bv.shape[0]) == ocn_nc_new:
+                            setattr(model.ogcm.bgc, bk, bv.cpu().index_select(0, og_perm_idx).to(device=ocn_dev))
+            ck_evp_p = ck_og.get("seaice_evp")
+            if ck_evp_p is not None and model.ogcm.seaice_evp is not None:
+                _evp_it = ck_evp_p.items() if isinstance(ck_evp_p, dict) else ck_evp_p.__dict__.items()
+                for ek, ev in _evp_it:
+                    if not isinstance(ev, torch.Tensor) or not hasattr(model.ogcm.seaice_evp, ek):
+                        continue
+                    if ev.ndim == 2 and int(ev.shape[1]) == ocn_nc_new:
+                        setattr(model.ogcm.seaice_evp, ek, ev.cpu().index_select(1, og_perm_idx).to(device=ocn_dev))
+                    elif ev.ndim == 1 and int(ev.shape[0]) == ocn_nc_new:
+                        setattr(model.ogcm.seaice_evp, ek, ev.cpu().index_select(0, og_perm_idx).to(device=ocn_dev))
+                    elif ek == "u_ice_e":
+                        model.ogcm.seaice_evp.u_ice_e.zero_()
             model.ogcm.temp.clamp_(min=C.T_FREEZE_OCEAN, max=313.15)
             wet0_mask = model.ogcm.wet_c[0] > 0.5
             ocn_sfc_act.t_ocean_ml = torch.where(wet0_mask, model.ogcm.temp[0], ocn_sfc_act.t_ocean_ml)
@@ -1641,8 +1758,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ckpt.get("explicit_lightning") is not None
         and bool(getattr(model.cfg, "enable_lightning", False))
         and str(getattr(model.cfg, "lightning_scheme", "diagnostic")).strip().lower() == "explicit_bulk"
-        and not needs_hremap
+        and (not needs_hremap or is_same_res_atm_perm)
         and not needs_vremap
+        and not needs_subremap
     ):
         ck_lt = ckpt["explicit_lightning"]
         q_old = ck_lt.get("q_chg")
@@ -1668,15 +1786,24 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         dtype=model.atmos.rho_d.dtype,
                     )
             if getattr(model, "explicit_lightning", None) is not None and tuple(q_old.shape) == tuple(model.explicit_lightning.q_chg.shape):
+                _perm_lt_full = is_same_res_atm_perm and atm_h_idx is not None and int(q_old.shape[2]) == nc_new
                 for k, v in ck_lt.items():
                     if hasattr(model.explicit_lightning, k):
-                        setattr(model.explicit_lightning, k, v.to(device=device) if isinstance(v, torch.Tensor) else v)
+                        if isinstance(v, torch.Tensor):
+                            if _perm_lt_full and v.ndim == 5 and int(v.shape[2]) == nc_new:
+                                v = v.cpu().index_select(2, atm_h_idx)
+                            elif _perm_lt_full and v.ndim == 4 and int(v.shape[1]) == nc_new:
+                                v = v.cpu().index_select(1, atm_h_idx)
+                            setattr(model.explicit_lightning, k, v.to(device=device))
+                        else:
+                            setattr(model.explicit_lightning, k, v)
     if (
         ckpt.get("lightning_distill") is not None
         and bool(getattr(model.cfg, "enable_lightning", False))
         and bool(getattr(model.cfg, "enable_crm_self_distill", False))
-        and not needs_hremap
+        and (not needs_hremap or is_same_res_atm_perm)
         and not needs_vremap
+        and not needs_subremap
     ):
         from aoba.lightning_explicit import init_lightning_self_distill_state
 
@@ -1699,6 +1826,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             for _lk in ("slot_cell_ids", "slot_dwell_age"):
                 _lv = ck_ld.get(_lk)
                 if isinstance(_lv, torch.Tensor):
+                    if _lk == "slot_cell_ids" and is_same_res_atm_perm:
+                        _lv_c = _lv.cpu().to(torch.int64)
+                        if inv_atm_h_idx is not None:
+                            _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
+                        else:
+                            _lv = torch.full_like(_lv_c, -1)
                     setattr(model.lightning_distill, _lk, _lv.to(device=device))
             model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
             model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
@@ -2124,8 +2257,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.crm_distill.ema_net.load_state_dict(
                             {k: v.to(device=device) for k, v in _ema_src_c.items()}, strict=True
                         )
-                    if needs_hremap or needs_subremap:
-                        # Same vertical grid, new horizontal/CRM resolution: keep warm weights
+                    if (nc_old != nc_new) or needs_subremap:
+                        # Genuine horizontal/CRM resolution change: keep warm weights
                         # but reset schedule & EMA RMSE so full warmup + fast adaptation runs.
                         model.crm_distill.steps_seen = 0
                         model.crm_distill.grad_updates = 0
@@ -2145,10 +2278,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             _cv = ck_cd.get(_ck_arr)
                             _cur_v = getattr(model.crm_distill, _ck_arr, None)
                             if isinstance(_cv, torch.Tensor) and (_cur_v is None or tuple(_cv.shape) == tuple(_cur_v.shape)):
+                                if is_same_res_atm_perm and atm_h_idx is not None and int(_cv.shape[-1]) == nc_old:
+                                    _cv = _remap_horizontal_tensor(_cv.cpu(), atm_h_idx, nc_old)
                                 setattr(model.crm_distill, _ck_arr, _cv.to(device=device))
                         for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
                             _mv = ck_cd.get(_mk)
                             if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
+                                if is_same_res_atm_perm and atm_h_idx is not None:
+                                    _mv = _mv.cpu().index_select(0, atm_h_idx)
                                 setattr(model.crm_distill, _mk, _mv.to(device=device))
                 except Exception:
                     # Architecture width changed: start student fresh with warmup automatically
@@ -2172,7 +2309,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         model.rad_distill.ema_net.load_state_dict(
                             {k: v.to(device=device) for k, v in _ema_src_r.items()}, strict=True
                         )
-                    if needs_hremap or needs_subremap:
+                    if (nc_old != nc_new) or needs_subremap:
                         model.rad_distill.steps_seen = 0
                         model.rad_distill.grad_updates = 0
                         model.rad_distill.ema_loss = 1.0
@@ -2191,17 +2328,101 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             _rv = ck_rd.get(_rk_arr)
                             _cur_r = getattr(model.rad_distill, _rk_arr, None)
                             if isinstance(_rv, torch.Tensor) and (_cur_r is None or tuple(_rv.shape) == tuple(_cur_r.shape)):
+                                if is_same_res_atm_perm and atm_h_idx is not None and int(_rv.shape[-1]) == nc_old:
+                                    _rv = _remap_horizontal_tensor(_rv.cpu(), atm_h_idx, nc_old)
                                 setattr(model.rad_distill, _rk_arr, _rv.to(device=device))
                 except Exception:
                     pass
+        # Self-heal OSSP schedule/metrics if an earlier same-resolution Hilbert remap reset `steps_seen`/`ema_val_rmse_*`
+        # while an adjacent monthly `ossp_weights_M*.pt` snapshot in the same year directory holds converged active metrics.
+        if not needs_vremap and (nc_old == nc_new) and not needs_subremap:
+            _rd_h = getattr(model, "rad_distill", None)
+            _cd_h = getattr(model, "crm_distill", None)
+            _ld_h = getattr(model, "lightning_distill", None)
+            _need_rad_heal = (
+                _rd_h is not None
+                and int(getattr(_rd_h, "steps_seen", 0)) < 500
+                and (
+                    float(getattr(_rd_h, "ema_val_rmse_olr", 99.0)) > 4.0
+                    or float(getattr(_rd_h, "ema_val_rmse_asr", 99.0)) > 6.0
+                )
+            )
+            _need_lgt_heal = _ld_h is not None and int(getattr(_ld_h, "grad_updates", 0)) < 50
+            if (_need_rad_heal or _need_lgt_heal) and path.parent.exists():
+                _snaps = sorted(path.parent.glob("ossp_weights_M*.pt"))
+                if _snaps:
+                    try:
+                        _snap = torch.load(_snaps[-1], map_location="cpu", weights_only=False)
+                        _healed_parts: list[str] = []
+                        _s_rd = _snap.get("rad_distill") if isinstance(_snap, dict) else None
+                        if (
+                            _need_rad_heal
+                            and _rd_h is not None
+                            and isinstance(_s_rd, dict)
+                            and int(_s_rd.get("feature_version", 1)) == int(getattr(_rd_h, "feature_version", 2))
+                            and int(_s_rd.get("grad_updates", 0)) >= 1000
+                            and float(_s_rd.get("ema_val_rmse_olr", 99.0)) <= 6.0
+                        ):
+                            _rd_h.steps_seen = max(int(_rd_h.steps_seen), int(_s_rd["steps_seen"]))
+                            _rd_h.grad_updates = max(int(_rd_h.grad_updates), int(_s_rd["grad_updates"]))
+                            _rd_h.ema_loss = float(_s_rd.get("ema_loss", _rd_h.ema_loss))
+                            _rd_h.ema_val_rmse_olr = min(float(_rd_h.ema_val_rmse_olr), float(_s_rd["ema_val_rmse_olr"]))
+                            _rd_h.ema_val_rmse_asr = min(float(_rd_h.ema_val_rmse_asr), float(_s_rd["ema_val_rmse_asr"]))
+                            _healed_parts.append(
+                                f"Rad(steps={_rd_h.steps_seen}, OLR={_rd_h.ema_val_rmse_olr:.2f}, ASR={_rd_h.ema_val_rmse_asr:.2f})"
+                            )
+                        _s_cd = _snap.get("crm_distill") if isinstance(_snap, dict) else None
+                        if (
+                            _cd_h is not None
+                            and int(getattr(_cd_h, "steps_seen", 0)) < 500
+                            and isinstance(_s_cd, dict)
+                            and int(_s_cd.get("grad_updates", 0)) >= 500
+                        ):
+                            _cd_h.steps_seen = max(int(_cd_h.steps_seen), int(_s_cd["steps_seen"]))
+                            _cd_h.grad_updates = max(int(_cd_h.grad_updates), int(_s_cd["grad_updates"]))
+                            _cd_h.ema_val_rmse_thm = min(float(_cd_h.ema_val_rmse_thm), float(_s_cd.get("ema_val_rmse_thm", 1.0)))
+                            _healed_parts.append(f"CRM(steps={_cd_h.steps_seen}, dTh={_cd_h.ema_val_rmse_thm:.3f}K)")
+                        _s_ld = _snap.get("lightning_distill") if isinstance(_snap, dict) else None
+                        if (
+                            _need_lgt_heal
+                            and _ld_h is not None
+                            and isinstance(_s_ld, dict)
+                            and int(_s_ld.get("lgt_version", 1)) == 3
+                            and int(_s_ld.get("grad_updates", 0)) >= 200
+                            and isinstance(_s_ld.get("net_state"), dict)
+                        ):
+                            _ld_h.net.load_state_dict({k: v.to(device=device) for k, v in _s_ld["net_state"].items()}, strict=False)
+                            _ld_h.steps_seen = int(_s_ld.get("steps_seen", 0))
+                            _ld_h.grad_updates = int(_s_ld.get("grad_updates", 0))
+                            _ld_h.teacher_frac_last = float(_s_ld.get("teacher_frac_last", 1.0))
+                            _ld_h.ema_loss = float(_s_ld.get("ema_loss", 0.0))
+                            _ld_h.ema_val_corr = float(_s_ld.get("ema_val_corr", 0.0))
+                            if getattr(_ld_h, "ema_val_corr_gpu", None) is not None and _ld_h.ema_val_corr != 0.0:
+                                _ld_h.ema_val_corr_gpu.fill_(_ld_h.ema_val_corr)
+                                if getattr(_ld_h, "ema_val_corr_valid_gpu", None) is not None:
+                                    _ld_h.ema_val_corr_valid_gpu.fill_(1.0)
+                            if "ema_tea_fl" in _s_ld and getattr(_ld_h, "ema_tea_fl_gpu", None) is not None:
+                                _ld_h.ema_tea_fl_gpu.fill_(float(_s_ld.get("ema_tea_fl", 0.0)))
+                            if "ema_stu_fl" in _s_ld and getattr(_ld_h, "ema_stu_fl_gpu", None) is not None:
+                                _ld_h.ema_stu_fl_gpu.fill_(float(_s_ld.get("ema_stu_fl", 0.0)))
+                            _healed_parts.append(f"Lgt(grad={_ld_h.grad_updates}, r={_ld_h.ema_val_corr:.2f})")
+                        if _healed_parts:
+                            print(
+                                f"  [OSSP Self-Heal] Recovered converged OSSP state from {_snaps[-1].name}: "
+                                + ", ".join(_healed_parts),
+                                flush=True,
+                            )
+                    except Exception:
+                        pass
     if getattr(model, "sparse_crm_pool", None) is not None:
         pool_dst = model.sparse_crm_pool
         ck_sp = ckpt.get("sparse_crm_pool")
         restored_pool = False
         if (
             ck_sp is not None
-            and not needs_hremap
+            and (not needs_hremap or is_same_res_atm_perm)
             and not needs_vremap
+            and not needs_subremap
             and int(ck_sp.get("ny_full", -1)) == int(pool_dst.ny_full)
             and int(ck_sp.get("nx_full", -1)) == int(pool_dst.nx_full)
             and int(ck_sp.get("n_pool", -1)) == int(pool_dst.n_pool)
@@ -2213,8 +2434,14 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     else:
                         setattr(pool_dst.crm, k, v)
                 pool_dst.q_rad = ck_sp["q_rad"].to(device=device)
-                pool_dst.slot_cell_ids = ck_sp["slot_cell_ids"].to(device=device, dtype=torch.int64)
-                pool_dst.q_rad_valid = bool(ck_sp.get("q_rad_valid", False))
+                _sp_sids = ck_sp["slot_cell_ids"].cpu().to(torch.int64)
+                if is_same_res_atm_perm:
+                    if inv_atm_h_idx is not None:
+                        _sp_sids = torch.where(_sp_sids >= 0, inv_atm_h_idx[_sp_sids.clamp(min=0)], _sp_sids)
+                    else:
+                        _sp_sids = torch.full_like(_sp_sids, -1)
+                pool_dst.slot_cell_ids = _sp_sids.to(device=device, dtype=torch.int64)
+                pool_dst.q_rad_valid = bool(ck_sp.get("q_rad_valid", False)) and bool((_sp_sids >= 0).any())
                 restored_pool = True
             except Exception:
                 restored_pool = False

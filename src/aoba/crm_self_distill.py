@@ -1572,8 +1572,20 @@ class CRMSelfDistillNet(nn.Module):
         """Return `(prof_a, scal_a, prof_b, scal_b, h_latent)`."""
         b = int(x.shape[0])
         h = self.encode(x)
-        ya = self.head_a(h)
-        yb = self.head_b(h)
+        if not torch.is_grad_enabled():
+            wa, ba = self.head_a.weight, self.head_a.bias
+            wb, bb = self.head_b.weight, self.head_b.bias
+            vkey = (wa._version, ba._version, wb._version, bb._version, int(wa.data_ptr()), int(wb.data_ptr()))
+            fc = getattr(self, "_fused_ab_cache", None)
+            if fc is None or fc[0] != vkey:
+                fc = (vkey, torch.cat([wa, wb], dim=0), torch.cat([ba, bb], dim=0))
+                self._fused_ab_cache = fc
+            yab = F.linear(h, fc[1], fc[2])
+            ya = yab[:, : self.d_out]
+            yb = yab[:, self.d_out :]
+        else:
+            ya = self.head_a(h)
+            yb = self.head_b(h)
         n_p = _N_PROF_OUT * self.nz
         return (
             ya[:, :n_p].reshape(b, _N_PROF_OUT, self.nz),
@@ -2789,7 +2801,7 @@ def train_student_online(
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(
-            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type == "cuda"),
+            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type in ("cuda", "mps")),
         )
         state.optimizer.step()
         return [loss_i.detach(), r_thm_i.detach(), r_qn_i.detach()]
@@ -3877,8 +3889,20 @@ class RadSelfDistillNet(nn.Module):
         h = F.silu(self.in_proj(x))
         h = h + self.fc2(F.silu(self.fc1(self.norm1(h))))
         h = h + self.fc4(F.silu(self.fc3(self.norm2(h))))
-        ya = self.head_a(h)
-        yb = self.head_b(h)
+        if not torch.is_grad_enabled():
+            wa, ba = self.head_a.weight, self.head_a.bias
+            wb, bb = self.head_b.weight, self.head_b.bias
+            vkey = (wa._version, ba._version, wb._version, bb._version, int(wa.data_ptr()), int(wb.data_ptr()))
+            fc = getattr(self, "_fused_ab_cache", None)
+            if fc is None or fc[0] != vkey:
+                fc = (vkey, torch.cat([wa, wb], dim=0), torch.cat([ba, bb], dim=0))
+                self._fused_ab_cache = fc
+            yab = F.linear(h, fc[1], fc[2])
+            ya = yab[:, : self.d_out]
+            yb = yab[:, self.d_out :]
+        else:
+            ya = self.head_a(h)
+            yb = self.head_b(h)
         return ya[:, : self.nz], ya[:, self.nz :], yb[:, : self.nz], yb[:, self.nz :]
 
 
@@ -4367,7 +4391,7 @@ def train_rad_student_online(
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(
-            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type == "cuda"),
+            state.net.parameters(), max_norm=2.0, foreach=(x_fresh.device.type in ("cuda", "mps")),
         )
         state.optimizer.step()
         return [loss_i.detach(), r_olr_i.detach(), r_asr_i.detach()]

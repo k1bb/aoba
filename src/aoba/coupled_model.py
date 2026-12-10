@@ -88,6 +88,7 @@ from aoba.scvt_ac_grid import (
 )
 from aoba.scvt_dynamics import (
     GlobalAtmosState,
+    _compute_fct_horiz_nsub,
     apply_scvt_storm_smagorinsky,
     fct_advect_scvt,
     fct_advect_scvt_batch,
@@ -5094,12 +5095,12 @@ def step_aoba_model(
     u_cfl_cap = 180.0 if float(cfg.z_top) >= 68000.0 else 120.0
     _use_cg_hdyn = can_use_cuda_graph(atmos.rho_d.device)
     if not _use_cg_hdyn:
-        # Sample actual peak edge wind every 4 steps (+22% headroom) under RK3 CFL <= 0.98
+        # Sample actual peak edge wind every 12 steps (+22% headroom) under RK3 CFL <= 0.98
         # (Wicker & Skamarock 2002 RK3 linear limit = 1.61 -> ~2.0x total safety margin),
-        # avoiding artificial n_hdyn=2 doubling on Glevel 6 when actual jets are <= 115 m/s.
+        # avoiding artificial n_hdyn=2 doubling and per-step GPU->CPU `.item()` syncs on Glevel 6.
         _step_h_cnt = int(getattr(model, "step_count", 0))
         _u_samp = model.rad_cache.get("_u_max_hdyn_sample")
-        if _u_samp is None or abs(_step_h_cnt - int(_u_samp[0])) >= 4:
+        if _u_samp is None or abs(_step_h_cnt - int(_u_samp[0])) >= 12:
             _u_now = float(atmos.u_edge.abs().max().item())
             if not math.isfinite(_u_now):
                 _u_now = u_cfl_cap
@@ -5350,14 +5351,16 @@ def step_aoba_model(
                 _iq_scan += 2
             full_idx = [i for i in range(len(adv_l)) if i not in trop_set]
             trop_idx = [i for i in range(len(adv_l)) if i in trop_set]
+            _nsub_adv = _compute_fct_horiz_nsub(mesh, uh_bar, m_old_h, dt)
             q_full_out = fct_advect_scvt_batch(
-                mesh, torch.stack([adv_l[i] for i in full_idx], dim=0), m_old_h, m_new_h, uh_bar, om_bar, dt
+                mesh, torch.stack([adv_l[i] for i in full_idx], dim=0), m_old_h, m_new_h, uh_bar, om_bar, dt,
+                _n_sub=_nsub_adv,
             )
             q_trop_in = torch.stack([adv_l[i] for i in trop_idx], dim=0)
             om_trop = torch.cat([om_bar[:k_trop_adv], torch.zeros_like(om_bar[:1])], dim=0)
             q_trop_lo = fct_advect_scvt_batch(
                 mesh, q_trop_in[:, :k_trop_adv], m_old_h[:k_trop_adv], m_new_h[:k_trop_adv],
-                uh_bar[:k_trop_adv], om_trop, dt,
+                uh_bar[:k_trop_adv], om_trop, dt, _n_sub=_nsub_adv,
             )
             q_trop_hi = q_trop_in[:, k_trop_adv:] * (
                 m_old_h[k_trop_adv:] / torch.clamp(m_new_h[k_trop_adv:], min=1.0e-5)
@@ -7143,26 +7146,19 @@ def step_aoba_model(
                     inp_bc=(model.aerosols.inp_bc_3d if model.aerosols is not None else None),
                 )
                 alpha_n_sd = float(-math.expm1(-dt / 1800.0))
-                nc_tgt = torch.where(
-                    crm.q_c > 1.0e-7,
-                    n_act_n.unsqueeze(-1).unsqueeze(-1).expand_as(crm.q_c),
-                    torch.zeros_like(crm.q_c),
-                )
-                ni_tgt = torch.where(
-                    crm.q_i > 1.0e-8,
-                    n_inp_n.unsqueeze(-1).unsqueeze(-1).expand_as(crm.q_i),
-                    torch.zeros_like(crm.q_i),
-                )
-                crm.n_c = torch.clamp(
-                    torch.maximum(crm.n_c + alpha_n_sd * (nc_tgt - crm.n_c), crm.q_c / 4.2e-12),
-                    min=0.0,
-                    max=1.0e10,
-                )
-                crm.n_i = torch.clamp(
-                    torch.maximum(crm.n_i + alpha_n_sd * (ni_tgt - crm.n_i), crm.q_i / 1.6e-10),
-                    min=0.0,
-                    max=1.0e9,
-                )
+                keep_n_sd = 1.0 - alpha_n_sd
+                if (not crm.n_c.is_contiguous()) or crm.n_c._base is not None:
+                    crm.n_c = crm.n_c.contiguous().clone()
+                if (not crm.n_i.is_contiguous()) or crm.n_i._base is not None:
+                    crm.n_i = crm.n_i.contiguous().clone()
+                n_act_4d = (alpha_n_sd * n_act_n).unsqueeze(-1).unsqueeze(-1)
+                crm.n_c.mul_(keep_n_sd).add_(torch.where(crm.q_c > 1.0e-7, n_act_4d, 0.0))
+                torch.maximum(crm.n_c, crm.q_c * (1.0 / 4.2e-12), out=crm.n_c)
+                crm.n_c.clamp_(min=0.0, max=1.0e10)
+                n_inp_4d = (alpha_n_sd * n_inp_n).unsqueeze(-1).unsqueeze(-1)
+                crm.n_i.mul_(keep_n_sd).add_(torch.where(crm.q_i > 1.0e-8, n_inp_4d, 0.0))
+                torch.maximum(crm.n_i, crm.q_i * (1.0 / 1.6e-10), out=crm.n_i)
+                crm.n_i.clamp_(min=0.0, max=1.0e9)
 
             # Commit exact genuine teacher state onto active `t_idx` columns only when NOT in
             # shadow-coupled SparseCRMPool mode (in shadow mode, all host cells evolve homogeneously

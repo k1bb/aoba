@@ -559,6 +559,35 @@ def step_seaice_evp_itd_voronoi(
         inv_1pa = 1.0 / (1.0 + alpha_e)
         e2_inv = 1.0 / (EVP_ECCENT * EVP_ECCENT)
         has_ice_e = (m_ice_e > 1.0).to(dtype) * mask_e
+        pre_compact = None
+        is_capturing = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+        if (not is_capturing) and (cache is not None):
+            # Cache 3-Voronoi-ring-dilated active sea-ice + near-freezing (< T_FREEZE + 2 K) compaction for 16 ocean steps:
+            # mathematically bit-identical to per-step compaction (kernels early-exit on zero-strength/zero-ice halo items)
+            # while eliminating 30 of 32 GPU->CPU `torch.nonzero` sync stalls across every 16 ocean steps.
+            cc_hit = cache.get("_evp_compact_cache")
+            if cc_hit is not None and int(cc_hit[4]) > 0:
+                cache["_evp_compact_cache"] = (cc_hit[0], cc_hit[1], cc_hit[2], cc_hit[3], int(cc_hit[4]) - 1)
+                pre_compact = (cc_hit[0], cc_hit[1], cc_hit[2], cc_hit[3])
+            else:
+                cold_c = is_ocean & (
+                    (p_strength > 0.0)
+                    | (evp.sigma_1 != 0.0)
+                    | (evp.sigma_2 != 0.0)
+                    | (evp.sigma_12 != 0.0)
+                    | (sfc.m_seaice > 0.0)
+                    | (sfc.t_ocean_ml < (C.T_FREEZE + 2.0))
+                )
+                dil_c = cold_c
+                for _ in range(3):
+                    e_hit = dil_c[c0] | dil_c[c1]
+                    dil_c = (dil_c | e_hit[eoc].any(dim=-1)) & is_ocean
+                e_mask_d = (dil_c[c0] | dil_c[c1]) & (mask_e > 0.5)
+                ocn_c_i = torch.nonzero(dil_c, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+                ocn_e_i = torch.nonzero(e_mask_d, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+                n_ci, n_ei = int(ocn_c_i.numel()), int(ocn_e_i.numel())
+                cache["_evp_compact_cache"] = (ocn_c_i, n_ci, ocn_e_i, n_ei, 15)
+                pre_compact = (ocn_c_i, n_ci, ocn_e_i, n_ei)
         evp.u_ice_e, evp.sigma_1, evp.sigma_2, evp.sigma_12, evp.sigma_s = dispatch_seaice_evp_subcycle_metal(
             u_ice_e=evp.u_ice_e,
             sigma_1=evp.sigma_1,
@@ -592,6 +621,7 @@ def step_seaice_evp_itd_voronoi(
             rho_sw_cw=C.RHO_SEAWATER * EVP_C_WATER,
             gravity=C.GRAVITY,
             n_sub=EVP_N_SUBCYCLES,
+            pre_compact=pre_compact,
         )
     else:
         evp_fn = maybe_cuda_compile(_evp_subcycle_core, device=dev)

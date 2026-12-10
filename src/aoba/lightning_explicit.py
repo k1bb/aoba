@@ -1278,7 +1278,7 @@ def step_ossp_distilled_lightning(
                 distill_state.opt.zero_grad(set_to_none=False)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(
-                    distill_state.net.parameters(), 2.0, foreach=(dev.type == "cuda"),
+                    distill_state.net.parameters(), 2.0, foreach=(dev.type in ("cuda", "mps")),
                 )
                 distill_state.opt.step()
                 return [loss.detach()]

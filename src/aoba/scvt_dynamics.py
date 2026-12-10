@@ -477,6 +477,19 @@ def _compute_fct_horiz_nsub(
     if is_capturing:
         return max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
 
+    # Sample horizontal outflow Courant periodically (every 12 calls with 1.15x safety margin) on GPU
+    # to eliminate 2x/step Metal/CUDA `.item()` pipeline flushes and 6-neighbor edge gathers.
+    on_gpu = uh_edge.device.type in ("mps", "cuda")
+    if on_gpu:
+        nsub_cache = getattr(mesh, "_fct_nsub_gpu_cache", None)
+        if (
+            nsub_cache is not None
+            and nsub_cache[0] == round(dt_abs, 3)
+            and nsub_cache[1] > 0
+        ):
+            setattr(mesh, "_fct_nsub_gpu_cache", (nsub_cache[0], nsub_cache[1] - 1, nsub_cache[2]))
+            return int(nsub_cache[2])
+
     ow_cache = getattr(mesh, "_fct_outflow_w", None)
     if ow_cache is None or ow_cache.device != uh_edge.device or ow_cache.dtype != uh_edge.dtype:
         ow_cache = (
@@ -487,8 +500,13 @@ def _compute_fct_horiz_nsub(
     out_fl = torch.clamp(uh_edge[:, mesh.edges_on_cell] * ow_cache.unsqueeze(0), min=0.0).sum(dim=-1)
     cfl_h_max = float((dt_abs * out_fl / torch.clamp(mass_old, min=1.0e-4)).max().item())
     if not math.isfinite(cfl_h_max):
-        return max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
-    return max(1, int(math.ceil(cfl_h_max / 0.85)))
+        n_sub_ret = max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
+    else:
+        safety = 1.15 if on_gpu else 1.0
+        n_sub_ret = max(1, int(math.ceil((safety * cfl_h_max) / 0.85)))
+    if on_gpu:
+        setattr(mesh, "_fct_nsub_gpu_cache", (round(dt_abs, 3), 11, n_sub_ret))
+    return n_sub_ret
 
 
 def resolve_rk3_stage_n_ac(stage_idx: int, dtau: float, dt_ac_max: float) -> int:

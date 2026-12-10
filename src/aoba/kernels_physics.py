@@ -11294,6 +11294,7 @@ def run_seaice_evp_subcycle_metal(
     rho_sw_cw: float,
     gravity: float,
     n_sub: int,
+    pre_compact: tuple[torch.Tensor, int, torch.Tensor, int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     dev = u_ice_e.device
     nc = sigma_1.shape[0]
@@ -11328,10 +11329,13 @@ def run_seaice_evp_subcycle_metal(
         # Mathematically bit-identical because `p_strength` and `has_ice_e` are invariant across EVP subcycles.
         act_c_mask = (is_ocn_c > 0.5) & ((p_str_c > 0.0) | (s1 != 0.0) | (s2 != 0.0) | (s12 != 0.0))
         ss = torch.where(act_c_mask, ss, torch.zeros_like(ss)).contiguous()
-        ocn_c_idx = torch.nonzero(act_c_mask, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
-        n_ocn_c = int(ocn_c_idx.numel())
-        ocn_e_idx = torch.nonzero(hi_c > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
-        n_ocn_e = int(ocn_e_idx.numel())
+        if pre_compact is not None:
+            ocn_c_idx, n_ocn_c, ocn_e_idx, n_ocn_e = pre_compact
+        else:
+            ocn_c_idx = torch.nonzero(act_c_mask, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+            n_ocn_c = int(ocn_c_idx.numel())
+            ocn_e_idx = torch.nonzero(hi_c > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+            n_ocn_e = int(ocn_e_idx.numel())
         if n_ocn_c == 0 and n_ocn_e == 0:
             return u_cur, s1, s2, s12, ss
     else:

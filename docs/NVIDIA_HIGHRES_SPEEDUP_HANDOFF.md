@@ -42,6 +42,22 @@ All changes below strictly preserve physical conservation laws (dry-air mass, mo
 8. **Ocean B–C Grid Static Cache Peak-RAM Reduction (`src/aoba/ocean_bc_grid.py`)**
    - Chunked the `float64` skew-symmetric dual-vertex Coriolis metric construction (`w_e_skew`, `inv_skew_v`) in `_prepare_bgrid_static_cache` into 4-layer vertical slabs, cutting startup host peak RAM by `16x` (`~8.0 GB -> ~0.5 GB` at Ocean Glevel 9).
 
+### Phase 4: Production `glevel6_10yr` Resume-Regression Fixes, Zero-Sync GPU Pipeline & Subgrid/Physics Bandwidth Reductions
+9. **Lossless Same-Resolution Hilbert SFC (`v3 -> v4`) Checkpoint Permutation & OSSP Self-Healing (`scripts/run_aoba.py`)**
+   - When resuming a `v3` checkpoint onto a `v4` Hilbert-reordered mesh at the same `n_cells`, `_load_restart_into_model` now applies an exact `cKDTree` bijection across **all** prognostic subsystems (`atmos.w`, `crm.w`, `ogcm` 3D `T/S/w/eta/h_bl/Kahan`, 10-tracer `bgc` + Kahan, 5-category `seaice_evp` ITD, `sparse_crm_pool`, `explicit_lightning`, and `crm_distill` / `rad_distill` / `lightning_distill` converged metrics, replay buffers, and optimizers) instead of falling back to cross-resolution IDW remap (which previously reset `rad_distill` to `CONVERGING(tf=100%)` full 3D RRTMGP across all `327,696` subgrid tiles).
+   - Added automatic `[OSSP Self-Heal]` recovery from adjacent `ossp_weights_M*.pt` if an intermediate `restart_mid.pt` was written during a transient `Rad=CONVERGING` state.
+   - Fixed `_opt_state_load_device` so PyTorch `AdamW` `"step"` state tensors remain on CPU whenever `not opt.defaults.get("capturable", False)` (essential on `mps`, where moving `"step"` to GPU caused `_multi_tensor_adam` to trigger `100+` synchronous `.item()` pipeline flushes every training step after resume).
+10. **Elimination of Steady-State GPU→CPU Sync Stalls & Redundant Workspace Rebuilds**
+    - `src/aoba/kernels_extra.py` (`run_crm_sgs_metal`): Keyed `_scotti_cs_lam2` workspace cache by `(int(dz_c.data_ptr()), dz_cols)` instead of Python view identity (`is not dz_c`), eliminating `432` redundant Aten kernel launches per coupled step.
+    - `src/aoba/ocean_waves.py` (`_get_wave_ocn_idx`): Keyed ocean-cell index cache by persistent `mesh.surf_type.data_ptr()` + `_version` instead of a temporary boolean mask pointer (fixing 100% cache-miss + `torch.nonzero` GPU→CPU sync + cache growth).
+    - `src/aoba/scvt_dynamics.py` (`_compute_fct_horiz_nsub`) & `src/aoba/coupled_model.py`: Cached horizontal outflow Courant `n_sub` across 12 host steps (`1.15x` safety margin, shared between `q_full_out` and `q_trop_lo`) and extended `_u_max_hdyn_sample` interval to 12 steps.
+    - `src/aoba/seaice_evp.py` & `src/aoba/kernels_physics.py` (`run_seaice_evp_subcycle_metal`): Cached 3-Voronoi-ring-dilated active sea-ice + near-freezing (`< T_FREEZE + 2 K`) cell/edge compaction indices for 16 ocean steps, cutting `torch.nonzero` syncs by `16x` with bit-identical EVP subcycling.
+11. **3D/4D Subgrid & Physics DRAM Bandwidth Reductions + OSSP Dual-Head GEMM Fusion**
+    - `src/aoba/coupled_model.py`: Replaced 18 temporary full-4D `[Nz, Nc, 1, 8]` allocations in OSSP student `crm.n_c` / `crm.n_i` relaxation (`~1.5 GB/step` at G6) with fused in-place updates.
+    - `src/aoba/aerosols.py` (`step_natural_aerosols_column`): Restricted 5-mode 3D `compute_arg00_ccn_m3` vapor-competition evaluation to liquid-capable layers `z_bot < 22 km` (`~29/64` layers on 90 km grids, `>2.2x` faster, saving `~0.75 GB/step`) and scalarized `alpha_age_bc`.
+    - `src/aoba/ozone_chemistry.py` (`step_stratospheric_ch4_oxidation`): Skipped identically-zero tropospheric layers `z_max < 11 km` and updated 4D `crm.q_v`, `crm.q_n`, `crm.theta_m` in-place (eliminating `~336 MB/step` of 4D allocations at G6).
+    - `src/aoba/crm_self_distill.py` & `src/aoba/lightning_explicit.py`: Fused dual epistemic output heads `[head_a; head_b]` into a single `._version`-tracked `F.linear` GEMM under `@torch.no_grad()` student inference (`CRMSelfDistillNet` & `RadSelfDistillNet`) and enabled `foreach=True` in `clip_grad_norm_` on both `cuda` and `mps`.
+
 ---
 
 ## 2. Immediate Verification Protocol on the NVIDIA Environment
