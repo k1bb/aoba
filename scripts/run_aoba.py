@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, fields, is_dataclass
 from datetime import datetime, timezone
 import json
 import math
@@ -432,49 +432,51 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         sys.exit(2)
     if getattr(model, "lightning_distill", None) is not None and hasattr(model.lightning_distill, "sync_cpu_metrics"):
         model.lightning_distill.sync_cpu_metrics()
+    def _pub_dict_cpu(obj: Any) -> dict[str, Any]:
+        return {
+            k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
+            for k, v in obj.__dict__.items()
+            if not k.startswith("_")
+        }
+
+    def _dc_clone_cpu(obj: Any) -> Any:
+        fnames = {f.name for f in fields(obj)}
+        kw = {
+            k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
+            for k, v in obj.__dict__.items()
+            if k in fnames
+        }
+        return _move_obj_tensors(type(obj)(**kw), torch.device("cpu"))
+
     payload = {
         "aoba_version": __version__,
         "provenance": get_aoba_provenance(),
         "cfg": model.cfg,
         "sim_time_sec": model.sim_time_sec,
         "step_count": model.step_count,
-        "atmos": _move_obj_tensors(
-            type(model.atmos)(**{k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.atmos.__dict__.items()}),
-            torch.device("cpu"),
-        ),
-        "crm": _move_obj_tensors(
-            type(model.crm)(**{k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.crm.__dict__.items()}),
-            torch.device("cpu"),
-        ),
+        "atmos": _dc_clone_cpu(model.atmos),
+        "crm": _dc_clone_cpu(model.crm),
         "sfc": _serialize_surface(model.sfc),
         "sfc_sub": _serialize_surface(model.sfc_sub) if model.sfc_sub is not None else None,
         "ocn_sfc": _serialize_surface(model.ocn_sfc) if model.ocn_sfc is not None else None,
-        "ocn": {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.ocn.__dict__.items()},
+        "ocn": _pub_dict_cpu(model.ocn),
         "ogcm": (
             {
                 k: (
-                    {bk: bv.detach().cpu() if isinstance(bv, torch.Tensor) else bv for bk, bv in v.__dict__.items()}
+                    _pub_dict_cpu(v)
                     if k in ("bgc", "seaice_evp") and v is not None
                     else (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
                 )
                 for k, v in model.ogcm.__dict__.items()
-                if k != "_static_cache"
+                if not k.startswith("_")
             }
             if model.ogcm is not None
             else None
         ),
-        "river": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.river.__dict__.items()}
-            if model.river is not None
-            else None
-        ),
-        "lakes": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.lakes.__dict__.items()}
-            if getattr(model, "lakes", None) is not None
-            else None
-        ),
+        "river": _pub_dict_cpu(model.river) if model.river is not None else None,
+        "lakes": _pub_dict_cpu(model.lakes) if getattr(model, "lakes", None) is not None else None,
         "explicit_lightning": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.explicit_lightning.__dict__.items()}
+            _pub_dict_cpu(model.explicit_lightning)
             if getattr(model, "explicit_lightning", None) is not None
             else None
         ),
@@ -565,10 +567,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "sparse_crm_pool": (
             {
-                "crm": {
-                    k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
-                    for k, v in model.sparse_crm_pool.crm.__dict__.items()
-                },
+                "crm": _pub_dict_cpu(model.sparse_crm_pool.crm),
                 "q_rad": model.sparse_crm_pool.q_rad.detach().cpu(),
                 "slot_cell_ids": model.sparse_crm_pool.slot_cell_ids.detach().cpu(),
                 "ny_full": int(model.sparse_crm_pool.ny_full),
@@ -579,75 +578,31 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
             if getattr(model, "sparse_crm_pool", None) is not None
             else None
         ),
-        "land_carbon": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.land_carbon.__dict__.items()}
-            if model.land_carbon is not None
-            else None
-        ),
-        "aerosols": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.aerosols.__dict__.items()}
-            if model.aerosols is not None
-            else None
-        ),
-        "ozone": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.ozone.__dict__.items()}
-            if model.ozone is not None
-            else None
-        ),
-        "meso_nox": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.meso_nox.__dict__.items()}
-            if getattr(model, "meso_nox", None) is not None
-            else None
-        ),
+        "land_carbon": _pub_dict_cpu(model.land_carbon) if model.land_carbon is not None else None,
+        "aerosols": _pub_dict_cpu(model.aerosols) if model.aerosols is not None else None,
+        "ozone": _pub_dict_cpu(model.ozone) if model.ozone is not None else None,
+        "meso_nox": _pub_dict_cpu(model.meso_nox) if getattr(model, "meso_nox", None) is not None else None,
         "trace_gas": (
-            {k: v for k, v in model.trace_gas.__dict__.items()}
+            {k: v for k, v in model.trace_gas.__dict__.items() if not k.startswith("_")}
             if model.trace_gas is not None
             else None
         ),
-        "weathering": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.weathering.__dict__.items()}
-            if model.weathering is not None
-            else None
-        ),
+        "weathering": _pub_dict_cpu(model.weathering) if model.weathering is not None else None,
         "prognostic_co2": (
             (lambda _pco2: (
                 __import__("aoba.prognostic_co2", fromlist=["sync_prognostic_co2_scalars"]).sync_prognostic_co2_scalars(_pco2),
-                {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in _pco2.__dict__.items()},
+                _pub_dict_cpu(_pco2),
             )[1])(model.prognostic_co2)
             if getattr(model, "prognostic_co2", None) is not None
             else None
         ),
-        "volcanic_solar": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.volcanic_solar.__dict__.items()}
-            if getattr(model, "volcanic_solar", None) is not None
-            else None
-        ),
-        "water_isotopes": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.water_isotopes.__dict__.items()}
-            if getattr(model, "water_isotopes", None) is not None
-            else None
-        ),
-        "ocean_waves": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.ocean_waves.__dict__.items()}
-            if getattr(model, "ocean_waves", None) is not None
-            else None
-        ),
-        "maml_land": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.maml_land.__dict__.items()}
-            if getattr(model, "maml_land", None) is not None
-            else None
-        ),
-        "clim": {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.clim.__dict__.items()},
-        "clim_sub": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.clim_sub.__dict__.items()}
-            if model.clim_sub is not None
-            else None
-        ),
-        "icesheet": (
-            {k: v.detach().cpu() if isinstance(v, torch.Tensor) else v for k, v in model.icesheet.__dict__.items()}
-            if model.icesheet is not None
-            else None
-        ),
+        "volcanic_solar": _pub_dict_cpu(model.volcanic_solar) if getattr(model, "volcanic_solar", None) is not None else None,
+        "water_isotopes": _pub_dict_cpu(model.water_isotopes) if getattr(model, "water_isotopes", None) is not None else None,
+        "ocean_waves": _pub_dict_cpu(model.ocean_waves) if getattr(model, "ocean_waves", None) is not None else None,
+        "maml_land": _pub_dict_cpu(model.maml_land) if getattr(model, "maml_land", None) is not None else None,
+        "clim": _pub_dict_cpu(model.clim),
+        "clim_sub": _pub_dict_cpu(model.clim_sub) if model.clim_sub is not None else None,
+        "icesheet": _pub_dict_cpu(model.icesheet) if model.icesheet is not None else None,
         "mesh_dynamic": {
             "z_topo": model.mesh.z_topo.detach().cpu(),
             "z_topo_smooth": model.mesh.z_topo_smooth.detach().cpu(),
@@ -3875,12 +3830,19 @@ def main() -> None:
             dev = torch.device(f"cuda:{torch.cuda.current_device()}")
         torch.cuda.set_device(dev)
     hw = apply_runtime_tuning(dev)
-    m_sums_dev = (
-        torch.device("cpu")
-        if (dev.type == "mps" or (dev.type == "cuda" and float(hw.device_mem_gb) <= 48.0))
-        else dev
-    )
     opt = resolve_runtime_chunks(cfg, device=dev, hw=hw)
+    # Keep monthly & CMIP7 3D accumulators on GPU when >=8 GB VRAM headroom exists (on Apple Silicon
+    # Unified Memory this uses zero extra physical RAM and avoids ~180 GPU->CPU 3D copies every 5 sim-hours).
+    has_acc_headroom = float(opt.get("headroom_gb", 0.0)) >= 8.0
+    m_sums_dev = (
+        dev
+        if has_acc_headroom
+        else (
+            torch.device("cpu")
+            if (dev.type == "mps" or (dev.type == "cuda" and float(hw.device_mem_gb) <= 48.0))
+            else dev
+        )
+    )
     from aoba.coupled_model import resolve_ocean_device
 
     ocn_dev_resolved = resolve_ocean_device(cfg, dev)
@@ -3916,6 +3878,7 @@ def main() -> None:
         cmip7_acc = CMIP7MonthlyAccumulator(
             include_plev19=bool(getattr(out_cfg, "cmip7_include_plev19", True)),
             include_ocean_3d=bool(getattr(out_cfg, "cmip7_include_ocean_3d", True)),
+            acc_device=m_sums_dev,
         )
 
     start_year = 1
