@@ -7204,8 +7204,8 @@ kernel void surface_land_pre_newton_elem(
 
     float wet = clamp(wl0 / soil_por, 0.0f, 1.0f);
     float dry15 = pow(1.0f - wet, 1.5f);
-    float soil_v = 0.11f + 0.11f * dry15;
-    float soil_n = 0.22f + 0.18f * dry15;
+    float soil_v = 0.11f + 0.16f * dry15;
+    float soil_n = 0.22f + 0.24f * dry15;
     float ag_vd = (1.0f - a_sn) * soil_v + a_sn * sn_vd;
     float ag_vf = (1.0f - a_sn) * soil_v + a_sn * sn_vf;
     float ag_nd = (1.0f - a_sn) * soil_n + a_sn * sn_nd;

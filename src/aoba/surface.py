@@ -491,15 +491,14 @@ def compute_ocean_albedo_briegleb(mu0: torch.Tensor) -> tuple[torch.Tensor, torc
 def compute_bare_soil_albedo_moisture(w_liq_top: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Map-free moisture-dependent bare-soil VIS & NIR albedo (Oleson et al., 2013, CLM4.5 Sec. 3.2).
 
-    Dry hyper-arid sand/mineral soil reaches `(VIS = 0.28, NIR = 0.50)` (sustaining subtropical
-    desert radiative cooling; Charney, 1975), darkening smoothly with volumetric topsoil water
-    `Delta = max(0.11 - 0.40 * w_liq_top, 0)` down to wet soil `(VIS = 0.14, NIR = 0.28)`.
+    Dry hyper-arid sand/mineral soil reaches `(VIS = 0.27, NIR = 0.46)` (broadband ~0.373,
+    sustaining subtropical desert radiative cooling; Charney, 1975), darkening smoothly with
+    topsoil water down to saturated dark soil `(VIS = 0.11, NIR = 0.22)`.
     """
     wetness = torch.clamp(w_liq_top / SOIL_POROSITY, 0.0, 1.0)
-    # Continuous smooth reduction from dry desert sand (broadband ~0.317) to moist soil (~0.169)
     dry_fac = torch.pow(1.0 - wetness, 1.5)
-    alb_vis = 0.11 + 0.11 * dry_fac
-    alb_nir = 0.22 + 0.18 * dry_fac
+    alb_vis = 0.11 + 0.16 * dry_fac
+    alb_nir = 0.22 + 0.24 * dry_fac
     return alb_vis, alb_nir
 
 

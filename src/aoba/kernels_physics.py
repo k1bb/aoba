@@ -2024,8 +2024,8 @@ kernel void surface_albedos_col(
 
         float wet = clamp(w_liq_top[col] / SOIL_POR, 0.0f, 1.0f);
         float dry_pow = (1.0f - wet) * sqrt(max(1.0f - wet, 0.0f));
-        float soil_vis = 0.11f + 0.11f * dry_pow;
-        float soil_nir = 0.22f + 0.18f * dry_pow;
+        float soil_vis = 0.11f + 0.16f * dry_pow;
+        float soil_nir = 0.22f + 0.24f * dry_pow;
 
         float gv_dir = (1.0f - a_sn) * soil_vis + a_sn * sn_vd;
         float gv_dif = (1.0f - a_sn) * soil_vis + a_sn * sn_vf;
