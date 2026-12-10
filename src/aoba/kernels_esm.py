@@ -1785,7 +1785,7 @@ kernel void microphysics_6class_col(
         float dz01_mp = max(0.5f * (dz_c[dz_col] + dz_c[dz_stride + dz_col]), 20.0f);
         float dth01_dz_mp = (th_li1_mp - th_li0_mp) / dz01_mp;
         grad_pbl0_mp = max(dth01_dz_mp, 0.0055f);
-        w_coupled_mp = clamp((0.006f - dth01_dz_mp) / 0.005f, 0.0f, 1.0f);
+        w_coupled_mp = clamp((0.025f - dth01_dz_mp) / 0.015f, 0.0f, 1.0f);
     }
     float z_rel_mp[64];
     float z_acc_mp = 0.0f;
@@ -2113,7 +2113,7 @@ kernel void microphysics_6class_col(
         }
         float f_inv_sub = 1.0f + 10.0f * clamp(grad_th_abv - 0.015f, 0.0f, 0.030f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
-        float f_cold_sub = clamp((t_li_f - 248.15f) / 18.0f, 0.12f, 1.0f);
+        float f_cold_sub = clamp((t_li_f - 253.15f) / 18.0f, 0.20f, 1.0f);
         float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
         float dex_mp = max(pi_ex0 - pi_ex, 0.0f);
         float f_lcl_mp = (k > 0u) ? clamp((dex_mp - 0.0025f * pi_ex0) / (0.0055f * pi_ex0), 0.0f, 1.0f) : 0.0f;
@@ -2152,11 +2152,13 @@ kernel void microphysics_6class_col(
                 float gamma_m_850_mp = (9.80665f / CP_D) * (1.0f - (1.0f + (L_V0 * qs_850_mp) / (R_D * t_850_mp)) / (1.0f + (EPS_W * L_V0 * L_V0 * qs_850_mp) / (CP_D * R_D * t_850_mp * t_850_mp)));
                 float z_lcl_mp = 125.0f * clamp((t_0_mp * t_0_mp / 5420.0f) * (-log(rh0_mp)), 0.0f, 4000.0f);
                 float eis_mp = lts_mp - gamma_m_850_mp * max(z_700_mp - z_lcl_mp, 0.0f);
-                float w_eis_mp = (th700_den_mp > 1.0e-5f) ? clamp((eis_mp - 2.5f) / 4.0f, 0.0f, 1.0f) : 0.0f;
-                float w_dry_sc_mp = 0.35f + 0.65f * w_dry_mp;
+                float w_eis_mp = (th700_den_mp > 1.0e-5f)
+                    ? (clamp((eis_mp - 3.2f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 279.0f) / 7.5f, 0.0f, 1.0f))
+                    : 0.0f;
+                float w_dry_sc_mp = w_dry_mp;
                 float w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp;
-                float w_liq_top_mp = clamp((t_li_f - 248.0f) / 10.0f, 0.0f, 1.0f);
-                float drh_sc_k = wz_mp * w_liq_top_mp * w_sc_mp * min(0.26f, 55.0f * max(cap_mp - 0.0020f, 0.0f));
+                float w_liq_top_mp = clamp((t_li_f - 273.15f) / 7.5f, 0.0f, 1.0f);
+                float drh_sc_k = wz_mp * w_liq_top_mp * w_sc_mp * min(0.30f, 68.0f * max(cap_mp - 0.0018f, 0.0f));
                 drh_k = min(drh_k + drh_sc_k, 0.34f);
             }
         }
@@ -2398,7 +2400,7 @@ kernel void ozone_chem_col(
         float f_trop = 1.0f - f_strat;
 
         float lp = log(max(ph, 0.3f) / 6.0f) / 1.65f;
-        float noy_vmr = 12.0e-9f * n2o_fac * exp(-lp * lp) * f_strat;
+        float noy_vmr = 10.2e-9f * n2o_fac * exp(-lp * lp) * f_strat;
         float k_no_o3 = 3.0e-12f * exp(-1500.0f / tk);
         float j_no2 = is_day * 8.5e-3f * exp(-min(0.06f * amf, 20.0f));
         float r_leighton = (k_no_o3 * c0 * m_cm3) / (k_no_o3 * c0 * m_cm3 + j_no2 + 1.0e-12f);

@@ -207,7 +207,7 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 500.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_GM: float = 320.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
 KAPPA_REDI_HORIZ: float = 900.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
@@ -228,7 +228,7 @@ KAPPA_V_ABYSS: float = 3.0e-5       # Background abyssal floor (supplemented by 
 KAPPA_V_CONV: float = 1.0           # Convective adjustment diffusivity when drho/dz < 0 [m^2 s^-1]
 A_V_MOM: float = 1.0e-4             # Background interior vertical momentum viscosity [m^2 s^-1]
 C_DRAG_BOT: float = 2.5e-3          # Quadratic bottom friction drag coefficient [-]
-R_RAYLEIGH_OCN: float = 1.0 / (120.0 * C.SECONDS_PER_DAY)  # Weak background drag [s^-1]
+R_RAYLEIGH_OCN: float = 1.0 / (1800.0 * C.SECONDS_PER_DAY)  # Weak background drag [s^-1]
 BETA_MUNK_OGCM: float = 2.28e-11    # Equatorial beta for scale-aware Munk viscosity [m^-1 s^-1]
 
 # Penetrative shortwave solar absorption (Paulson & Simpson, 1977, Jerlov Type I clear open ocean)
@@ -872,9 +872,9 @@ def _ogcm_kpp_mixing_core(
     )
     has_wind = (u_star_o > 1.5e-3).to(dtype)
     h_wind_floor = h_c[0] + has_wind * torch.clamp(
-        (0.45 * u_star_o / torch.clamp(f_abs, min=2.5e-5)) * torch.rsqrt(1.0 + 2.0 * zeta_10),
+        (0.55 * u_star_o / torch.clamp(f_abs, min=2.5e-5)) * torch.rsqrt(1.0 + 1.5 * zeta_10),
         min=0.0,
-        max=16.0,
+        max=24.0,
     )
     h_bl = torch.clamp(torch.maximum(h_bl, h_wind_floor), min=h_c[0], max=h_col_safe) * is_ocn_f
 
@@ -2607,7 +2607,7 @@ def _step_ogcm_voronoi_impl(
         setattr(mesh, "_dc_edge_min_m", dc_min)
     delta_m4 = 0.65 * dc_min
     nu_4 = min(BETA_MUNK_OGCM * (delta_m4 ** 5), 0.0010 * (dc_min ** 4) / max(dt, 1.0))
-    delta_m2 = 0.25 * dc_min
+    delta_m2 = 0.16 * dc_min
     a_h = min(BETA_MUNK_OGCM * (delta_m2 ** 3), 0.04 * (dc_min ** 2) / max(dt, 1.0))
     # Scale-aware divergence damping `a_div * grad(div u)` (Skamarock & Klemp, 1992; Gassmann, 2013;
     # Ringler et al., 2013): strictly negative-semidefinite (-a_div ||div u||^2 <= 0) and invisible to

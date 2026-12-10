@@ -123,7 +123,7 @@ PSI_AIR_MM: float = 1.0e7          # Air-dry matric potential Psi_air [mm] (CLM5
 
 # Snow & albedo constants (MATSIRO6 Ch. 8; Yang et al., 1997)
 RHO_SNOWPACK: float = 250.0        # Representative bulk snowpack density [kg m^-3]
-SWE_GLACIER_MAX: float = 1000.0   # Maximum SWE before glacier calving/runoff [kg m^-2] (MATSIRO6 Eq. 8.44)
+SWE_GLACIER_MAX: float = 200.0    # Maximum SWE before glacier calving/runoff [kg m^-2] (MATSIRO6 Eq. 8.44)
 TAU_SNOW_AGE: float = 1.0e6        # Snow aging timescale tau_age [s] (Yang et al., 1997; MATSIRO6 Eq. 8.60)
 ALB_SNOW_VIS_NEW: float = 0.90     # Fresh snow visible albedo [-] (MATSIRO6 Sec. 8.8.1)
 ALB_SNOW_NIR_NEW: float = 0.72     # Fresh snow near-IR albedo [-] (MATSIRO6 Sec. 8.8.1)
@@ -134,8 +134,8 @@ EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [
 
 # Fractional-lead sea-ice constants (Hibler, 1979; Semtner, 1976; McPhee, 1992)
 MC_SEAICE_CRIT: float = 460.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.50 m) [kg m^-2]
-ALB_SEAICE_VIS: float = 0.73       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
-ALB_SEAICE_NIR: float = 0.36       # Bare melting sea-ice near-IR albedo [-]
+ALB_SEAICE_VIS: float = 0.71       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
+ALB_SEAICE_NIR: float = 0.34       # Bare melting sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
 C_H_ICE_OCN: float = 0.0012        # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
@@ -1865,7 +1865,7 @@ def _land_post_newton_core(
     g_into_soil = sw_abs + lw_down - lw_up_l - shf_l - lhf_l - C.L_F0 * (melt_tot + bare_ice_melt_pot) - s_can
     swe_after_melt = torch.clamp(swe_mid - melt_tot * dt, min=0.0)
 
-    f_glac_calve = -math.expm1(-min(max(float(dt) / (1825.0 * 86400.0), 0.0), 10.0))
+    f_glac_calve = -math.expm1(-min(max(float(dt) / (60.0 * 86400.0), 0.0), 10.0))
     if dynamic_icesheet_active:
         glacier_runoff = torch.where(
             is_ice,
@@ -2066,10 +2066,11 @@ def _ocean_seaice_post_core(
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
     else:
         imp_mult = 1.0
-    fp0 = torch.clamp(f_pond, 0.0, 0.26) if f_pond is not None else torch.zeros_like(f_sn_ice)
+    pond_cap = 0.26 * (0.15 + 0.85 * torch.clamp((f_ice - 0.35) / 0.50, 0.0, 1.0))
+    fp0 = torch.minimum(torch.clamp(f_pond, min=0.0), pond_cap) if f_pond is not None else torch.zeros_like(f_sn_ice)
     w_wet_sn = torch.clamp((t_seaice - (C.T_FREEZE - 1.5)) / 1.5, 0.0, 1.0)
-    alb_sn_v_ice = ALB_SNOW_VIS_NEW - 0.12 * w_wet_sn
-    alb_sn_n_ice = ALB_SNOW_NIR_NEW - 0.15 * w_wet_sn
+    alb_sn_v_ice = ALB_SNOW_VIS_NEW - 0.16 * w_wet_sn
+    alb_sn_n_ice = ALB_SNOW_NIR_NEW - 0.24 * w_wet_sn
     bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
     bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_v_ice) * imp_mult
@@ -2214,7 +2215,7 @@ def _ocean_seaice_post_core(
         drain_fac = torch.exp(-max(float(dt), 1.0) / tau_drain)
         f_pond_next = torch.where(
             m_si_next > 1.0e-6,
-            torch.clamp(fp0 * drain_fac + df_melt, 0.0, 0.26),
+            torch.minimum(torch.clamp(fp0 * drain_fac + df_melt, min=0.0), pond_cap),
             torch.zeros_like(fp0),
         )
         return res + (f_pond_next,)

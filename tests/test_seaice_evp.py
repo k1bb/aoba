@@ -99,7 +99,7 @@ def test_hibler_linear_seaice_fraction_and_meltpond_cap() -> None:
     assert abs(float(alb[7][0]) - 0.50) < 1.0e-5
     assert abs(float(alb[7][1]) - 1.00) < 1.0e-5
 
-    # Check melt-pond cap 0.12 in sea-ice post step
+    # Check melt-pond cap 0.26 in sea-ice post step
     res = _ocean_seaice_post_core(
         torch.full((1,), 271.35), torch.zeros(1), torch.full((1,), 50.0),
         torch.full((1,), 920.0), torch.full((1,), 273.15), torch.zeros(1), torch.ones(1),
@@ -109,4 +109,4 @@ def test_hibler_linear_seaice_fraction_and_meltpond_cap() -> None:
         torch.full((1,), 320.0), torch.zeros(1), torch.full((1,), 0.5),
         dt=1800.0, f_pond=torch.full((1,), 0.25), return_f_pond=True,
     )
-    assert float(res[-1][0]) <= 0.12 + 1.0e-6
+    assert float(res[-1][0]) <= 0.26 + 1.0e-6

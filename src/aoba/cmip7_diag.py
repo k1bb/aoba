@@ -360,8 +360,13 @@ def sample_cmip7_fields(
     dz0 = atmos.z_c[0] - atmos.z_w[0]
     p_sfc = pres_c[0] + C.GRAVITY * atmos.rho_d[0] * (1.0 + atmos.q_v[0]) * dz0
     tv0 = temp_c[0] * (1.0 + C.ZVIR * atmos.q_v[0])
-    # WMO hypsometric sea-level pressure reduction
-    psl = p_sfc * torch.exp((C.GRAVITY * atmos.z_w[0]) / (C.R_D * torch.clamp(tv0 + 0.5 * 0.0065 * atmos.z_w[0], min=180.0)))
+    # WMO / ECMWF Shuell high-plateau virtual-temperature sea-level pressure reduction (Trenberth et al., 1993)
+    z_s = torch.clamp(atmos.z_w[0], min=0.0)
+    tv_sfc = torch.where(tv0 < 255.0, 0.5 * (255.0 + tv0), tv0)
+    tv_msl = torch.minimum(tv_sfc + 0.0065 * z_s, torch.full_like(tv_sfc, 290.5))
+    tv_sfc = torch.where(tv_sfc > 290.5, 0.5 * (290.5 + tv_sfc), tv_sfc)
+    t_col_psl = torch.clamp(0.5 * (tv_sfc + tv_msl), min=180.0)
+    psl = p_sfc * torch.exp((C.GRAVITY * z_s) / (C.R_D * t_col_psl))
 
     sd = model.last_sfc_diag_sub
     if sd is not None and getattr(sd, "t_rad_sfc", None) is not None:
@@ -852,30 +857,31 @@ class CMIP7MonthlyAccumulator:
             return
         src_dev = next(iter(fields.values())).device
         acc_dev = self.acc_device if self.acc_device is not None else _resolve_cmip7_acc_device(src_dev)
+        def _own_acc_tensor(t: torch.Tensor) -> torch.Tensor:
+            # Materialize contiguous owned storage so expanded 0-stride masks (e.g. `tsl`)
+            # never trigger self-overlapping in-place accumulation errors across devices.
+            return t.detach().contiguous().to(acc_dev).clone()
+
         if self.sample_count == 0:
             self.sums = {}
             for k, v in fields.items():
                 if k in masks:
-                    self.sums[k] = (torch.nan_to_num(v, nan=0.0) * masks[k]).detach().to(acc_dev)
+                    self.sums[k] = _own_acc_tensor(torch.nan_to_num(v, nan=0.0) * masks[k])
                 else:
-                    self.sums[k] = v.detach().to(acc_dev) if acc_dev != v.device else v.detach().clone()
-            self.counts = {
-                k: (m.detach().to(acc_dev) if acc_dev != m.device else m.detach().clone())
-                for k, m in masks.items()
-            }
+                    self.sums[k] = _own_acc_tensor(v)
+            self.counts = {k: _own_acc_tensor(m) for k, m in masks.items()}
         else:
             for k, v in fields.items():
                 v_clean = (torch.nan_to_num(v, nan=0.0) * masks[k] if k in masks else v).detach().to(acc_dev)
                 if k in self.sums:
                     self.sums[k] += v_clean
                 else:
-                    self.sums[k] = v_clean.clone() if acc_dev == v.device else v_clean
+                    self.sums[k] = _own_acc_tensor(v_clean)
             for k, m in masks.items():
-                m_acc = m.detach().to(acc_dev)
                 if k in self.counts:
-                    self.counts[k] += m_acc
+                    self.counts[k] += m.detach().to(acc_dev)
                 else:
-                    self.counts[k] = m_acc.clone() if acc_dev == m.device else m_acc
+                    self.counts[k] = _own_acc_tensor(m)
         self.sample_count += 1
         if model.ogcm is not None:
             from aoba.ocean_ogcm import compute_moc_and_oht_profiles

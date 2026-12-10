@@ -7525,7 +7525,7 @@ kernel void surface_land_post_newton_elem(
     float g_into_soil = sw_abs_in[i] + lw_down - lw_up_l - shf_l - lhf_l - l_f0 * (melt_tot + bare_melt_pot) - s_can;
     float swe_after = max(swe_mid - melt_tot * dt, 0.0f);
 
-    float x_calv = clamp(dt / (1825.0f * 86400.0f), 0.0f, 10.0f);
+    float x_calv = clamp(dt / (60.0f * 86400.0f), 0.0f, 10.0f);
     float f_calv = (x_calv < 1.0e-3f) ? (x_calv * (1.0f - 0.5f * x_calv)) : (1.0f - exp(-x_calv));
     float glac_runoff = (is_ice && dyn_ice) ? 0.0f : ((max(swe_after - swe_glac, 0.0f) * f_calv) * inv_dt);
     float swe_next = (is_ice && dyn_ice) ? swe_after : (swe_after - glac_runoff * dt);

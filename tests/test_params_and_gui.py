@@ -731,9 +731,41 @@ def test_preset_physical_constants_invariants() -> None:
                 )
 
 
+def test_cmip7_monthly_accumulator_tsl_stride_and_psl_shuell() -> None:
+    """Verify two-sample CMIP7 accumulation works cleanly without 0-stride aliasing errors on `tsl`."""
+    import torch
+    from aoba.cmip7_diag import CMIP7MonthlyAccumulator
+
+    devs = ["cpu"]
+    if torch.backends.mps.is_available():
+        devs.append("mps")
+    for dev in devs:
+        m_cfg = AOBAConfig(
+            glevel=1,
+            nz=8,
+            crm_nx=2,
+            crm_ny=1,
+            crm_sfc_tiles=0,
+            ocean_glevel=0,
+            ocean_nz=8,
+            use_earth2014=False,
+            dt_host=720.0,
+        )
+        model = init_aoba_model(m_cfg, device=dev)
+        acc = CMIP7MonthlyAccumulator(acc_device=torch.device("cpu"))
+        acc.sample(model)
+        acc.sample(model)
+        assert acc.sample_count == 2
+        assert "tsl" in acc.counts and "tsl" in acc.sums
+        assert tuple(acc.counts["tsl"].shape) == (5, model.mesh.n_cells)
+        assert acc.counts["tsl"].is_contiguous()
+        assert torch.isfinite(acc.sums["tsl"]).all()
+
+
 if __name__ == "__main__":
     test_toml_roundtrip_and_module_sync()
     test_preset_physical_constants_invariants()
+    test_cmip7_monthly_accumulator_tsl_stride_and_psl_shuell()
     test_snapshot_variable_filtering()
     test_gui_server_endpoints()
     test_textbook_docs_param_coverage_and_studio_math()

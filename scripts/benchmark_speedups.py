@@ -5,8 +5,8 @@ Supports benchmarking either an explicit production TOML configuration (e.g. `gl
 in steady-state `ACTIVE` OSSP mode (`tf=1.6%`, matching multi-year climate runs) or custom CLI flags.
 
 Usage (run in native terminal outside sandbox so Metal MPS / NVIDIA CUDA attaches directly):
-    PYTHONPATH=src /Users/andrew/miniforge/envs/myenv/bin/python scripts/benchmark_speedups.py --config /Users/andrew/aoba_outputs/glevel6_10yr/run_config_resolved.toml
-    PYTHONPATH=src /Users/andrew/miniforge/envs/myenv/bin/python scripts/benchmark_speedups.py --glevel 6 --ocean-glevel 7 --steps 20
+    PYTHONPATH=src python scripts/benchmark_speedups.py --config ~/aoba_outputs/glevel6_10yr/run_config_resolved.toml
+    PYTHONPATH=src python scripts/benchmark_speedups.py --glevel 6 --ocean-glevel 7 --steps 20
 """
 from __future__ import annotations
 
@@ -139,10 +139,10 @@ def main() -> None:
     t_init = time.perf_counter() - t_init0
 
     c0_a, c1_a = model.mesh.cells_on_edge[:, 0], model.mesh.cells_on_edge[:, 1]
-    jmp_a = (c1_a - c0_a).abs().to(torch.float64)
+    jmp_a = (c1_a - c0_a).abs().cpu().to(torch.float64)
     ocn_mesh = model.ocn_mesh if model.ocn_mesh is not None else model.mesh
     c0_o, c1_o = ocn_mesh.cells_on_edge[:, 0], ocn_mesh.cells_on_edge[:, 1]
-    jmp_o = (c1_o - c0_o).abs().to(torch.float64)
+    jmp_o = (c1_o - c0_o).abs().cpu().to(torch.float64)
     print(
         f"[AOBA Benchmark] Init finished in {t_init:.2f}s | "
         f"Atmos Hilbert median|c1-c0|={jmp_a.median().item():.1f} (mean={jmp_a.mean().item():.1f}) | "

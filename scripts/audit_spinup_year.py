@@ -35,6 +35,11 @@ DEFAULT_RUNS_AG6: list[tuple[str, str]] = [
     ("GreenSahara", "SPINUP_AG6z64_OG7z64_ALLESM_GREEN_SAHARA_6ka_30yr"),
     ("Pangaea", "SPINUP_AG6z64_OG7z64_ALLESM_PANGAEA_250Ma_30yr"),
 ]
+DEFAULT_RUNS_PROD_AG6: list[tuple[str, str]] = [
+    ("piControl", "PROD_AG6_PI_CTRL"),
+    ("GreenSahara", "PROD_AG6_GS6KA"),
+    ("Pangaea", "PROD_AG6_PANGAEA_250MA"),
+]
 
 VEG_REGIONS: list[tuple[str, tuple[float, float, float, float]]] = [
     ("Amazon", (-15.0, 5.0, -75.0, -48.0)),
@@ -377,18 +382,26 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AOBA spin-up standardized annual audit")
     parser.add_argument("--base-dir", default=DEFAULT_ES4_BASE)
     parser.add_argument("--year", type=int, default=None, help="Specific year to audit (default: latest _COMPLETE)")
-    parser.add_argument("--suite", choices=["auto", "ag4", "ag6"], default="auto", help="Resolution suite")
+    parser.add_argument("--suite", choices=["auto", "ag4", "ag6", "prod_ag6"], default="auto", help="Resolution suite")
     parser.add_argument("--skip-ckpt", action="store_true", help="Skip loading restart.pt for fast Zarr-only check")
     args = parser.parse_args()
 
-    runs = DEFAULT_RUNS_AG6 if args.suite == "ag6" else DEFAULT_RUNS
+    if args.suite == "prod_ag6":
+        runs = DEFAULT_RUNS_PROD_AG6
+    elif args.suite == "ag6":
+        runs = DEFAULT_RUNS_AG6
+    else:
+        runs = DEFAULT_RUNS
     if args.suite == "auto":
-        ag6_yrs = [
-            _latest_complete_year(os.path.join(args.base_dir, sub)) or 0
-            for _, sub in DEFAULT_RUNS_AG6
-        ]
-        if any(y >= 16 for y in ag6_yrs):
-            runs = DEFAULT_RUNS_AG6
+        if os.path.isdir(os.path.join(args.base_dir, DEFAULT_RUNS_PROD_AG6[0][1])):
+            runs = DEFAULT_RUNS_PROD_AG6
+        else:
+            ag6_yrs = [
+                _latest_complete_year(os.path.join(args.base_dir, sub)) or 0
+                for _, sub in DEFAULT_RUNS_AG6
+            ]
+            if any(y >= 16 for y in ag6_yrs):
+                runs = DEFAULT_RUNS_AG6
 
     for label, sub in runs:
         run_dir = os.path.join(args.base_dir, sub)

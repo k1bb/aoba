@@ -747,19 +747,19 @@ Both lightning schemes operate on the embedded CRM hydrometeor and vertical-velo
 
 #### 5.6.1 Diagnostic Non-Inductive Charging Scheme (`lightning_scheme = "diagnostic"`, `src/aoba/lightning.py`)
 
-From CRM-resolved updrafts $w_+ = \max(\bar{w}_k, 0)$ and graupel mixing ratio $q_g$, a mixed-phase Gaussian weight $W_T(T)$ centered on the $-15^\circ\mathrm{C}$ ice–graupel charge-separation zone determines the McCaul et al. (2009) / Saunders et al. (1991) non-inductive charging metrics $(G_{\max}, G_{\mathrm{chg}})$ and total flash rate $\mathcal{F}_{\mathrm{tot}}$ (global calibration $c_{\mathrm{cal}} = 3.6$):
+From CRM-resolved updrafts $w_+ = \max(\bar{w}_k, 0)$ and graupel mixing ratio $q_g$, a mixed-phase Gaussian weight $W_T(T)$ centered on the $-15^\circ\mathrm{C}$ ice–graupel charge-separation zone determines the McCaul et al. (2009) / Saunders et al. (1991) non-inductive charging metrics $(G_{\max}, G_{\mathrm{chg}})$ and total flash rate $\mathcal{F}_{\mathrm{tot}}$ (global calibration $c_{\mathrm{cal}} = 4.0$):
 
 $$
 \begin{aligned}
 W_T(T) &= \exp\!\left(-\left(\frac{T - 258.15}{7.0}\right)^2\right), \\
 G_{\max} &= \max_k\!\big[W_T(T_k)\,\rho_{d,k}\,w_{+,k}\,(10^3 q_{g,k})\big], \\
-G_{\mathrm{chg}} &= \max_k\!\big[W_T(T_k)\,\rho_{d,k}\,w_{+,k}^{1.25}\,(10^3 q_{g,k})\big]
+G_{\mathrm{chg}} &= \max_k\!\big[W_T(T_k)\,\rho_{d,k}\,w_{+,k}^{1.65}\,(10^3 q_{g,k})\big]
 \end{aligned} \tag{5.16}
 $$
 
 $$
 \begin{aligned}
-F_1 &= 0.042\,G_{\mathrm{chg}}, \qquad F_2 = 0.20\,\mathrm{IWP}_{\mathrm{tot}}\left(\frac{G_{\max}}{G_{\max} + 1.0}\right)^2, \\
+F_1 &= 0.042\,G_{\mathrm{chg}}, \qquad F_2 = 0.20\,\mathrm{IWP}_{\mathrm{tot}}\left(\frac{G_{\max}}{G_{\max} + 1.8}\right)^2, \\
 \mathcal{F}_{\mathrm{tot}} &= \frac{c_{\mathrm{cal}}(0.95 F_1 + 0.05 F_2)}{300\times 10^6}\ [\mathrm{flashes\ m^{-2}\ s^{-1}}]
 \end{aligned} \tag{5.17}
 $$
@@ -1250,7 +1250,7 @@ For $u = k\mu \le 1$, $W_0(-u e^{-u}) = -u$ gives $L_s \equiv 0$ (dormancy/arid 
 $$
 \begin{aligned}
 f_{\mathrm{cold}} &= \sigma\!\left(\frac{273.15 - T_{\min,\mathrm{yr}}}{5.0}\right), \\
-c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.40(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.25\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.09\,f_{\mathrm{cold}}, \\
+c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.40(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.18\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.09\,f_{\mathrm{cold}}, \\
 \mathrm{frost}_{\mathrm{pen}} &= 8.0\,\sigma\!\left(\frac{226.15 - T_{\min,\mathrm{yr}}}{4.0}\right)
 \end{aligned} \tag{7.27}
 $$
@@ -1261,7 +1261,7 @@ $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
 S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\right), \\
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 12.8\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.20 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 13.8\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.13 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{27}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{6(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)\big(1 - 0.75\,f_{\mathrm{C4}}\big)
 \end{aligned} \tag{7.28}
@@ -1272,7 +1272,7 @@ Amortized evergreen cost, woody-stem fraction $f_{\mathrm{wood,st}} = h_c / (h_c
 $$
 \begin{aligned}
 f_{\mathrm{wood,st}} &= \frac{h_c}{h_c + 2.5}, \qquad z_{\mathrm{herb}} = 1 - 0.50\,f_{\mathrm{C4}}(1 - f_{\mathrm{wood,st}})\sigma\!\left(\frac{\mathrm{AI} - 1.35}{0.5}\right), \\
-c_{\mathrm{cold,soil}} &= 1 + 1.1\,\sigma\!\big(20(0.18 - f_{\mathrm{gsl}})\big)\sigma\!\left(\frac{278.65 - T_{\mathrm{home}}}{2.5}\right), \qquad c_{\mathrm{sav,dr}} = 1 + 0.45\,f_{\mathrm{dr,yr}}\,\sigma\!\left(\frac{T_{\mathrm{home}} - 288.15}{3.0}\right)(0.4 + 0.6\,f_{\mathrm{C4}})f_{\mathrm{wood,st}}, \\
+c_{\mathrm{cold,soil}} &= 1 + 1.1\,\sigma\!\big(20(0.12 - f_{\mathrm{gsl}})\big)\sigma\!\left(\frac{278.65 - T_{\mathrm{home}}}{2.5}\right), \qquad c_{\mathrm{sav,dr}} = 1 + 0.45\,f_{\mathrm{dr,yr}}\,\sigma\!\left(\frac{T_{\mathrm{home}} - 288.15}{3.0}\right)(0.4 + 0.6\,f_{\mathrm{C4}})f_{\mathrm{wood,st}}, \\
 z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}}z_{\mathrm{herb}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.45\,c_{\mathrm{dec}}\right)c_{\mathrm{cold,soil}}\,c_{\mathrm{sav,dr}}\big[1 + 0.80(1 - \phi_N)\big], \\
 \alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{8}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
 \alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{3}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
@@ -1294,8 +1294,8 @@ $$
 \begin{aligned}
 \mathrm{AI}_{\mathrm{wet}} &= \mathrm{AI}\,\operatorname{clamp}(0.32 + 0.68 f_{\mathrm{gsl}},\ 0.32,\ 1.0), \qquad \Delta\Psi_{\mathrm{crit}} = 2.4 + 0.85\,\sigma\big(4(\mathrm{AI} - 1.05)\big), \\
 \Psi_{\mathrm{soil}} &= 0.30\,\mathrm{AI}_{\mathrm{wet}}^{1.20}\left(1 + \frac{d_{\mathrm{eff}}\,\sigma\big(4(\mathrm{AI} - 1.05)\big)}{140}\right), \qquad \Delta\Psi_0 = \max(\Delta\Psi_{\mathrm{crit}} - \Psi_{\mathrm{soil}},\ 0), \qquad h_{\mathrm{grav}} = \frac{\Delta\Psi_0}{\rho_w g}, \\
-\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{T_{\mathrm{home}} - 278.65}{2.6}\right)\sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 22}{10}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.16}{0.04}\right), \\
-S_{\mathrm{crown},0} &= 0.35\,\left[1 - 0.42\,f_{\mathrm{C4}}\,\sigma\!\left(\frac{\mathrm{AI} - 1.8}{0.9}\right)\right]\phi_{\mathrm{xylog}}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{2.05}\,\frac{\Delta\Psi_0}{\Delta\Psi_{\mathrm{crit}}}, \\
+\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{T_{\mathrm{home}} - 276.65}{2.4}\right)\sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 16}{8}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.12}{0.035}\right), \\
+S_{\mathrm{crown},0} &= 0.42\,\left[1 - 0.42\,f_{\mathrm{C4}}\,\sigma\!\left(\frac{\mathrm{AI} - 1.8}{0.9}\right)\right]\phi_{\mathrm{xylog}}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{1.35}\,\frac{\Delta\Psi_0}{\Delta\Psi_{\mathrm{crit}}}, \\
 k_v &= \frac{\eta_w(T_{\mathrm{home}})}{50}\sqrt{\frac{D_{\mathrm{ann}} + 150}{1000}}, \qquad c_{\mathrm{pipe}} = 0.55\,r_{\mathrm{sap}}\,Q_{10}\,(0.045)\,\frac{L_{\max}}{\max(\mathrm{fAPAR}_{\max}, 0.10)}, \\
 S_{\mathrm{crown},0}&\frac{\max(1 - h_w^* / h_{\mathrm{grav}}, 0)}{1 + k_v h_w^*} = c_{\mathrm{pipe}}\,h_w^* + \frac{a_w}{\tau_w}\,(h_w^*)^{1.30}, \qquad h_{\mathrm{herb}} = 0.05 + 0.35\,\frac{L_{\max}}{L_{\max} + 1.5}, \qquad h_{c,\mathrm{tgt}} = \max(h_w^*, h_{\mathrm{herb}})\ [\mathrm{m}]
 \end{aligned} \tag{7.31}
@@ -1370,7 +1370,7 @@ $$
 \Delta \mathrm{SHF} = \lambda_{\mathrm{int}}\big(E_{\mathrm{int}}^+ - E_{\mathrm{int}}\big) + L_{v0}\big(E_{\mathrm{tr}}^+ - E_{\mathrm{tr}} + E_{\mathrm{soil}}^+ - E_{\mathrm{soil}}\big) + L_{s0}\big(E_{\mathrm{sn}}^+ - E_{\mathrm{sn}}\big) \tag{7.35c}
 $$
 
-During snowmelt, $T_{\mathrm{gnd}}$ is clamped at $273.15\ \mathrm{K}$ with excess energy routed conservatively to melt; snowpack exceeding $S_{\max} = 1000\ \mathrm{kg\ m^{-2}}$ calves as glacial runoff while recording climatic surface mass balance $\mathrm{SMB}$.
+During snowmelt, $T_{\mathrm{gnd}}$ is clamped at $273.15\ \mathrm{K}$ with excess energy routed conservatively to melt; snowpack exceeding $S_{\max} = 200\ \mathrm{kg\ m^{-2}}$ calves over a 60-day timescale as glacial runoff while recording climatic surface mass balance $\mathrm{SMB}$.
 
 **Dynamic Root Depth, Organic Peat, 5-Layer Implicit Richards Hydrology, Unconfined Aquifer & Deep Bedrock Conduction**: Across 5 vertical soil layers ($0.05, 0.15, 0.40, 0.80, 1.60\ \mathrm{m}$), organic peat fraction $f_{\mathrm{org},k} = \operatorname{clamp}(C_{s,k}/(130\,\Delta z_k), 0, 0.85)$ blends mineral loam ($w_{\mathrm{sat}} = 0.43, b = 5.39, K_{\mathrm{sat}} = 7.0\times 10^{-6}\ \mathrm{m\ s^{-1}}$) with organic matter ($w_{\mathrm{sat,org}} = 0.90, b_{\mathrm{org}} = 2.7, K_{\mathrm{sat,org}} = 10^{-4}\ \mathrm{m\ s^{-1}}$; Lawrence & Slater, 2008). Dynamic rooting depth $z_{\mathrm{root}}$, ice-impedance factor $f_{\mathrm{ice}}$ (Swenson et al., 2012; CLM5 Eq. 7.89), top-$0.60\ \mathrm{m}$ soil wetness $S_{\mathrm{top3}}$ combined with aquifer storage to form TOPMODEL saturated-area runoff fraction $f_{\mathrm{sat}}$, and root-channel macropore conductivity enhancement $f_{\mathrm{macro}}$ are:
 
@@ -1720,7 +1720,7 @@ $$
 
 When `enable_nonoro_gwd = true`, a $N_{\mathrm{bins}} = 17$ phase-speed spectrum ($c_m \in [-80, +80]\ \mathrm{m\ s^{-1}}$, horizontal wavelength $\lambda_h = 200\ \mathrm{km}$) is launched with gray-zone scaling $f_{\mathrm{gz,ng}}(\Delta x) = (\Delta x / L_{0,\mathrm{ng}})^2 / [1 + (\Delta x / L_{0,\mathrm{ng}})^2]$ ($L_{0,\mathrm{ng}} = 50\ \mathrm{km}$) from two purely physical sources without latitude-tuned source tables (Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010):
 
-1. **Frontal and isotropic background source (near $600\ \mathrm{hPa}$)**: Evaluates the 2D Hoskins (1982) frontogenesis function $F$ via Gauss–Green gradients, launching a zero-phase-speed-centered directional frontal Gaussian spectrum (width $c_w = 30\ \mathrm{m\ s^{-1}}$, intermittency factor $\mathrm{eff}_{\mathrm{front}} = 0.28$) with amplitude $A_{\mathrm{fr}}$ where $F > 0.5 F_{\mathrm{th}}$ ($F_{\mathrm{th}} = 1.25\times 10^{-15}\ \mathrm{K^2\ m^{-2}\ s^{-1}}$) alongside a spatially uniform, map-free isotropic 4-azimuth background spectrum ($\tau_{0,\mathrm{bg}} = \tau_{0,\mathrm{front}}$ along zonal and meridional axes, scaled by $\mathrm{eff}_{\mathrm{bg}} = 0.30\,\mathrm{eff}_{\mathrm{front}}$; Scinocca, 2003; Orr et al., 2010):
+1. **Frontal and isotropic background source (near $600\ \mathrm{hPa}$)**: Evaluates the 2D Hoskins (1982) frontogenesis function $F$ via Gauss–Green gradients, launching a zero-phase-speed-centered directional frontal Gaussian spectrum (width $c_w = 30\ \mathrm{m\ s^{-1}}$, intermittency factor $\mathrm{eff}_{\mathrm{front}} = 0.42$) with amplitude $A_{\mathrm{fr}}$ where $F > 0.5 F_{\mathrm{th}}$ ($F_{\mathrm{th}} = 1.25\times 10^{-15}\ \mathrm{K^2\ m^{-2}\ s^{-1}}$) alongside a spatially uniform, map-free isotropic 4-azimuth background spectrum ($\tau_{0,\mathrm{bg}} = \tau_{0,\mathrm{front}}$ along zonal and meridional axes, scaled by $\mathrm{eff}_{\mathrm{bg}} = 0.30\,\mathrm{eff}_{\mathrm{front}}$; Scinocca, 2003; Orr et al., 2010):
 
 $$
 \begin{aligned}
@@ -1878,13 +1878,13 @@ where $S_1^*$ is the top-layer salinity after precipitation–evaporation–runo
 
 ### 9.2 Sea-Surface Albedo, Mixed-Layer Heat Budget & Thermodynamic Sea Ice with Leads (`src/aoba/surface.py`)
 
-Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), square-root Hibler (1979) demarcation sea-ice fractional cover $f_i$ ($M_{\mathrm{crit}} = 460\ \mathrm{kg\ m^{-2}} \approx 0.50\ \mathrm{m}$, representing unresolved subgrid ice ridging and lead opening at thin ice), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and ridged-ice bare melt-pond fraction $f_{\mathrm{pond}} \in [0, 0.12]$ ($\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.82\to 0.27$ and NIR $0.54\to 0.08$, then snow VIS $0.90$ / NIR $0.72$) are:
+Open-ocean direct albedo $\alpha_{\mathrm{dir}}(\mu_0)$ (Briegleb et al., 1986, Eq. 11; diffuse albedo $0.06$, MIROC6 Sec. 3.8.1.1), square-root Hibler (1979) demarcation sea-ice fractional cover $f_i$ ($M_{\mathrm{crit}} = 460\ \mathrm{kg\ m^{-2}} \approx 0.50\ \mathrm{m}$, representing unresolved subgrid ice ridging and lead opening at thin ice), local snow cover over ice fraction $f_{\mathrm{sn,ice}}$ ($\mathrm{SWE}_{\mathrm{on\text{-}ice}} = \mathrm{SWE}_{\mathrm{ice}} / \max(f_i, 10^{-3})$), and lead-drainage-capped melt-pond fraction $f_{\mathrm{pond}} \in [0, f_{\mathrm{pond,cap}}(f_i)]$ ($f_{\mathrm{pond,cap}} = 0.26\big[0.15 + 0.85\operatorname{clamp}((f_i - 0.35)/0.50, 0, 1)\big]$, $\tau_{\mathrm{drain}} = 3\ \mathrm{d}$ below $271.65\ \mathrm{K}$ and $6\ \mathrm{d}$ above; Perovich et al., 2002; blending bare-ice VIS $0.71\to 0.27$ and NIR $0.34\to 0.08$, then wet/dry snow VIS $0.90\text{–}0.74$ / NIR $0.72\text{–}0.48$) are:
 
 $$
 \begin{aligned}
 \alpha_{\mathrm{dir}}(\mu_0) &= \frac{0.026}{\mu_0^{1.7} + 0.065} + 0.15(\mu_0 - 0.1)(\mu_0 - 0.5)(\mu_0 - 1.0), \\
 f_i &= \sqrt{\operatorname{clamp}\!\left(\frac{m_{\mathrm{ice}}}{460},\ 0,\ 1\right)}, \qquad f_{\mathrm{sn,ice}} = \tanh\!\left(\frac{\mathrm{SWE}_{\mathrm{ice}}}{15\max(f_i, 10^{-3})}\right), \\
-f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ 0.12\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
+f_{\mathrm{pond}}^{n+1} &= \operatorname{clamp}\!\left(f_{\mathrm{pond}}^n\,e^{-\Delta t/\tau_{\mathrm{drain}}} + \frac{\Delta m_{\mathrm{melt}}}{600},\ 0,\ f_{\mathrm{pond,cap}}(f_i)\right), \qquad T_{f,\mathrm{ocn}}(S) = T_0 - 0.054\,S
 \end{aligned} \tag{9.1}
 $$
 
@@ -2008,7 +2008,7 @@ $$
 
 where $n_{\mathrm{int},v}(e)$ counts wet three-edge interior vertices among $\{v_0(e), v_1(e)\}$ and $S_v$ is the dominant eigenvalue of the dual-vertex metric tensor $\sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,\mathbf{n}_{\perp,e}\mathbf{n}_{\perp,e}^T$.
 
-5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 800\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 500\ \mathrm{m^2\ s^{-1}}$, multiplied by the same Hallberg resolution factor as GM90 by default via `enable_ogcm_scale_aware_redi = true` so equatorial and eddy-permitting diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ does not erode resolved tropical thermoclines), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
+5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 320\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$, multiplied by the same Hallberg resolution factor as GM90 by default via `enable_ogcm_scale_aware_redi = true` so equatorial and eddy-permitting diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ does not erode resolved tropical thermoclines), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
 
 $$
 \begin{aligned}
@@ -2121,7 +2121,7 @@ Q &= Q_s\left(1 + \sqrt{1 + \frac{1}{Q_s(V_L/\hat{V}^N + \zeta^N)}}\right), \\
 \end{aligned} \tag{9.13}
 $$
 
-Holling Type III zooplankton grazing, linear and temperature-scaled quadratic mortality ($0.28\,F(T)\,Z^2$) partitioned between sinking particulate detritus ($f_{\mathrm{det}} = 0.68$) and rapid microbial DOM recycling ($1 - f_{\mathrm{det}} = 0.32$ returned directly to $\mathrm{NO}_3$ and $\mathrm{DIC}$; Aumont et al., 2015), $\mathrm{CaCO}_3$ rain ratio $r_{\mathrm{CaCO_3}} = 0.07$ ($-2\ \mathrm{eq/mol\ CaCO}_3$ alkalinity), exponential detritus remineralization ($r_{\mathrm{remin}}(T_0) = 0.105\ \mathrm{d^{-1}}$), and unconditionally stable implicit sinking with depth-increasing Kriest & Oschlies (2008) Martin-curve speed ($w_{s,0} = 22.0\ \mathrm{m\ d^{-1}}$, $w_s(z) = \min(w_{s,0} + (r_{\mathrm{remin}}(T)/0.858)z,\ 180\ \mathrm{m\ d^{-1}})$, with instantaneous benthic remineralization including seafloor $\mathrm{CaCO}_3$ dissolution `benth_caco3 = r_CaCO3 * benth_c` restoring `+benth_caco3` to $\mathrm{DIC}$ and `+2 * benth_caco3` to $\mathrm{Alk}$ for exact mass conservation) are integrated in a fused GPU kernel. Surface atmospheric and riverine nitrate inputs adjust $\mathrm{Alk}$ by $-\Delta\mathrm{NO}_3$, and riverine fluvial carbon $F_{C,\mathrm{riv}}$ (split cleanly from terrestrial $R_h$; Eq. 7.41) enters surface $\mathrm{DIC}$. When silicate weathering is inactive (`balance_caco3_burial = true`), riverine alkalinity delivery $\Delta\mathrm{Alk}_{\mathrm{riv}}$ is offset by export-weighted (`epc100`) seafloor (`is_bot`) $\mathrm{CaCO}_3$ burial $\Delta\mathrm{Alk}_{\mathrm{bur}}$ with zero global integral:
+Holling Type III zooplankton grazing, linear and temperature-scaled quadratic mortality ($0.28\,F(T)\,Z^2$) partitioned between phytoplankton-biomass-dependent sinking particulate detritus ($f_{\mathrm{det}}(P) = 0.16 + 0.44\,P/(P + 0.25)$, up to $f_{\mathrm{det}} = 0.60$) and rapid microbial DOM recycling ($1 - f_{\mathrm{det}}$ returned directly to $\mathrm{NO}_3$ and $\mathrm{DIC}$; Aumont et al., 2015), $\mathrm{CaCO}_3$ rain ratio $r_{\mathrm{CaCO_3}} = 0.07$ ($-2\ \mathrm{eq/mol\ CaCO}_3$ alkalinity), exponential detritus remineralization ($r_{\mathrm{remin}}(T_0) = 0.105\ \mathrm{d^{-1}}$), and unconditionally stable implicit sinking with depth-increasing Kriest & Oschlies (2008) Martin-curve speed ($w_{s,0} = 22.0\ \mathrm{m\ d^{-1}}$, $w_s(z) = \min(w_{s,0} + (r_{\mathrm{remin}}(T)/0.858)z,\ 180\ \mathrm{m\ d^{-1}})$, with instantaneous benthic remineralization including seafloor $\mathrm{CaCO}_3$ dissolution `benth_caco3 = r_CaCO3 * benth_c` restoring `+benth_caco3` to $\mathrm{DIC}$ and `+2 * benth_caco3` to $\mathrm{Alk}$ for exact mass conservation) are integrated in a fused GPU kernel (with size-aware iron limitation $K_{\mathrm{Fe}}(P) = 0.38\,\big[0.20 + 0.80\,P/(P + 0.25)\big]\ \mathrm{nM}$). Surface atmospheric $\mathrm{HNO}_3$ nitrate deposition adjusts $\mathrm{Alk}$ by $-\Delta\mathrm{NO}_3$, estuarine-filtered ($0.28\times$; Seitzinger et al., 2006) charge-balanced riverine DIN supplies surface $\mathrm{NO}_3$, and riverine fluvial carbon $F_{C,\mathrm{riv}}$ (split cleanly from terrestrial $R_h$; Eq. 7.41) enters surface $\mathrm{DIC}$. When silicate weathering is inactive (`balance_caco3_burial = true`), riverine alkalinity delivery $\Delta\mathrm{Alk}_{\mathrm{riv}}$ is offset by export-weighted (`epc100`) seafloor (`is_bot`) $\mathrm{CaCO}_3$ burial $\Delta\mathrm{Alk}_{\mathrm{bur}}$ with zero global integral:
 
 $$
 \Delta\mathrm{Alk}_{\mathrm{net}} = \Delta\mathrm{Alk}_{\mathrm{riv}} - \Delta\mathrm{Alk}_{\mathrm{bur}}, \qquad \Delta\mathrm{DIC}_{\mathrm{bur}} = 0.5\,\Delta\mathrm{Alk}_{\mathrm{net}} \tag{9.13b}
@@ -2138,7 +2138,7 @@ k_w &= (1 - f_{\mathrm{ice}})\cdot 6.97\times 10^{-7}\,U_{10}^2\sqrt{\frac{660}{
 \end{aligned} \tag{9.14}
 $$
 
-3. **3D Dissolved Oxygen $\mathrm{O}_2$ & OMZ Anaerobic Denitrification**: When `enable_ocean_o2_omz = true`, $\mathrm{O}_2$ is prognosed using Garcia & Gordon (1992) saturation solubility and Anderson & Sarmiento (1994) stoichiometry $R_{\mathrm{O_2:C}} = 138/106$. Inside oxygen minimum zones ($\mathrm{O}_2 < 20\ \mathrm{mmol\ m^{-3}}$), remineralization transitions smoothly from aerobic respiration to nitrate-reducing anaerobic denitrification ($R_{\mathrm{denit}} = 0.8\ \mathrm{mol\ N / mol\ O_2}$, $K_{\mathrm{O_2}} = 5.0\ \mathrm{mmol\ m^{-3}}$), coupling to marine $\mathrm{N}_2\mathrm{O}$ emissions (Section 10.6):
+3. **3D Dissolved Oxygen $\mathrm{O}_2$, OMZ & Shallow-Shelf Benthic Denitrification**: When `enable_ocean_o2_omz = true`, $\mathrm{O}_2$ is prognosed using Garcia & Gordon (1992) saturation solubility and Anderson & Sarmiento (1994) stoichiometry $R_{\mathrm{O_2:C}} = 138/106$. Inside oxygen minimum zones ($\mathrm{O}_2 < 20\ \mathrm{mmol\ m^{-3}}$) and at the benthic seafloor boundary (depth-attenuated shallow-shelf/eutrophic sediment denitrification following Middelburg et al., 1996, restoring $+1\ \mathrm{eq\ Alk / mol\ NO_3}$), remineralization transitions smoothly from aerobic respiration to nitrate-reducing anaerobic denitrification ($R_{\mathrm{denit}} = 0.8\ \mathrm{mol\ N / mol\ O_2}$, $K_{\mathrm{O_2}} = 5.0\ \mathrm{mmol\ m^{-3}}$), coupling to marine $\mathrm{N}_2\mathrm{O}$ emissions (Section 10.6):
 
 $$
 \begin{aligned}
@@ -2147,13 +2147,13 @@ f_{\mathrm{denit}} &= \frac{1}{1 + (\mathrm{O}_2/5.0)^2}
 \end{aligned} \tag{9.15}
 $$
 
-To close the centennial-to-millennial marine fixed-nitrogen budget against OMZ denitrification, warm ($T_c > 18\ ^\circ\mathrm{C}$), nitrate-depleted, iron-modulated surface marine diazotrophic $\mathrm{N}_2$ fixation (Monteiro et al., 2011; Landolfi et al., 2017) adds $\Delta\mathrm{NO}_{3,\mathrm{fix}}$ to Layer 0 with compensating nitrification alkalinity change $-\Delta\mathrm{NO}_{3,\mathrm{fix}}$:
+To close the centennial-to-millennial marine fixed-nitrogen budget against OMZ and benthic shelf denitrification, warm ($T_c > 18\ ^\circ\mathrm{C}$), nitrate-depleted, iron-modulated surface marine diazotrophic $\mathrm{N}_2$ fixation (Monteiro et al., 2011; Landolfi et al., 2017) adds $\Delta\mathrm{NO}_{3,\mathrm{fix}}$ to Layer 0 with compensating nitrification alkalinity change $-\Delta\mathrm{NO}_{3,\mathrm{fix}}$:
 
 $$
 \Delta\mathrm{NO}_{3,\mathrm{fix}} = r_{\mathrm{fix},\max}\,\frac{\Delta t}{86400}\left[\operatorname{clamp}\!\left(\frac{T_{c,0} - 18}{10},\ 0,\ 1\right)\right]^2 \frac{K_{N,\mathrm{inh}}}{K_{N,\mathrm{inh}} + \mathrm{NO}_{3,0}}\,\frac{\mathrm{Fe}_{\mathrm{sfc}}}{\mathrm{Fe}_{\mathrm{sfc}} + 0.08}\,(1 - f_{\mathrm{ice}}) \tag{9.15b}
 $$
 
-with $r_{\mathrm{fix},\max} = 0.012\ \mathrm{mmol\ N\ m^{-3}\ d^{-1}}$ and $K_{N,\mathrm{inh}} = 1.5\ \mathrm{mmol\ N\ m^{-3}}$.
+with $r_{\mathrm{fix},\max} = 0.038\ \mathrm{mmol\ N\ m^{-3}\ d^{-1}}$ and $K_{N,\mathrm{inh}} = 1.5\ \mathrm{mmol\ N\ m^{-3}}$.
 
 ---
 

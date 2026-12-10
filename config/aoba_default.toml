@@ -72,7 +72,7 @@ crm_distill_dwell_steps = 60
 crm_distill_hidden_dim = 256
 crm_distill_replay_size = 65536
 enable_dust = true
-dust_emis_factor = 3.5e-05
+dust_emis_factor = 2.4e-05
 h_ml_ocean = 10.0
 ocean_mode = "ogcm_3d"
 ocean_grid_mode = "bc"
@@ -304,7 +304,7 @@ f_wet_max = 0.25
 dsl_dmax_mm = 15.0
 land_eb_iterations = 3
 rho_snowpack = 250.0
-swe_glacier_max = 1000.0
+swe_glacier_max = 200.0
 tau_snow_age = 1000000.0
 alb_snow_vis_new = 0.9
 alb_snow_nir_new = 0.72
@@ -313,8 +313,8 @@ alb_snow_nir_old = 0.48
 emissivity_land = 0.98
 emissivity_ocean = 0.985
 mc_seaice_crit = 460.0
-alb_seaice_vis = 0.73
-alb_seaice_nir = 0.36
+alb_seaice_vis = 0.71
+alb_seaice_nir = 0.34
 
 # --- Two-Leaf Non-Rectangular-Hyperbola EEO Biosphere Parameters ---
 [biosphere]
@@ -352,11 +352,11 @@ k_beer_lai = 0.5
 sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.31
-evg_cost_ratio_cold = 0.25
+evg_cost_ratio_cold = 0.18
 evg_cold_eff_penalty = 0.09
 leaf_aging_b_yr = 15.0
 decid_flush_days = 27.0
-evg_offseason_resp25 = 12.8
+evg_offseason_resp25 = 13.8
 evg_frost_crit_k = 226.15
 evg_frost_cost = 8.0
 
@@ -369,7 +369,7 @@ kappa_ocn_vert = 2e-05
 g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
-kappa_gm = 500.0
+kappa_gm = 320.0
 kappa_redi_horiz = 900.0
 enable_full_redi = true
 kpp_ri_crit = 0.36
@@ -393,7 +393,7 @@ ngwd_front_thresh = 1.25e-15
 ngwd_front_launch_hpa = 600.0
 ngwd_front_tau0 = 0.0015
 ngwd_front_cw = 30.0
-ngwd_front_eff = 0.28
+ngwd_front_eff = 0.42
 ngwd_conv_tau0 = 0.002
 ngwd_conv_qref = 0.0002
 ngwd_conv_eff = 0.25
@@ -456,7 +456,7 @@ det_remin_d = 0.105
 det_w_sink_m_d = 22.0
 rain_ratio_caco3 = 0.07
 o2_suboxic_mmol = 20.0
-n2fix_max_mmol_m3_d = 0.025
+n2fix_max_mmol_m3_d = 0.038
 no3_global_mean = 30.5
 dic_global_mean = 2250.0
 alk_global_mean = 2424.0
@@ -464,8 +464,8 @@ alk_global_mean = 2424.0
 # --- Autonomous Chapman-NOx-HOx-ClOx Stratospheric & Tropospheric Ozone Parameters ---
 [ozone_chemistry]
 psc_temp_k = 195.0
-trop_bg_prod_s = 1.15e-14
-trop_ho2_sink_s = 2.8e-07
+trop_bg_prod_s = 1.85e-14
+trop_ho2_sink_s = 2.2e-07
 lnox_o3_prod_eff = 10.0
 fire_o3_prod_eff = 0.04
 vd_o3_ocean = 0.0005
@@ -482,7 +482,7 @@ gamma_w_ice_lake = 5e-05
 
 # --- Explicit & CAPE-Proxy Lightning NOx Emissions & Red Sprites Parameters ---
 [lightning]
-lightning_cal_factor = 3.6
+lightning_cal_factor = 4.0
 lightning_t_charge_k = 258.15
 lightning_t_sigma_k = 7.0
 lnox_kg_n_per_flash = 3.5
@@ -507,4 +507,4 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 22
+crm_distill_closure_version = 23

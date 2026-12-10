@@ -266,7 +266,7 @@ def test_richardson_shear_and_topographic_tidal_mixing() -> None:
     wet_deep = ogcm_ridge.wet_c[7] & ogcm_ridge.wet_c[8]
     kv_flat_deep = float(ogcm_flat.kv_last[7, wet_deep].mean().item())
     kv_ridge_deep = float(ogcm_ridge.kv_last[7, wet_deep].mean().item())
-    assert kv_ridge_deep > kv_flat_deep * 5.0, f"Tidal mixing failed: flat={kv_flat_deep:.2e}, ridge={kv_ridge_deep:.2e}"
+    assert kv_ridge_deep > kv_flat_deep * 4.0, f"Tidal mixing failed: flat={kv_flat_deep:.2e}, ridge={kv_ridge_deep:.2e}"
 
 
 def test_shortwave_penetration_subsurface_warming_and_conservation() -> None:

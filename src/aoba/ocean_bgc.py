@@ -92,7 +92,7 @@ PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
 DET_REMIN_D: float = 0.105             # Detritus remineralization rate at T_ref (z* ~ 210 m) [d^-1]
 DET_W_SINK_M_D: float = 22.0           # Particulate detritus sinking speed [m d^-1]
-F_DET_EXPORT: float = 0.68             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
+F_DET_EXPORT: float = 0.60             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
 
@@ -121,7 +121,7 @@ FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe
 
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
 R_FE_TO_C: float = 0.0045              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 4.5 umol Fe : 1 mol C)
-FE_HALF_SAT_NM: float = 0.28           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
+FE_HALF_SAT_NM: float = 0.38           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
 FE_LIGAND_NM: float = 0.55             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
 FE_SCAV_EXCESS_D: float = 0.045        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
 FE_SCAV_BG_D: float = 0.0001           # Slow background particle/colloidal Fe scavenging [d^-1]
@@ -175,7 +175,7 @@ R_O2_TO_C: float = 138.0 / 106.0       # Anderson & Sarmiento (1994) photosynthe
 O2_SUBOXIC_MMOL: float = 20.0          # OMZ hypoxia threshold [mmol O2 m^-3] (Paulmier & Ruiz-Pino, 2009)
 O2_HALF_SAT_MMOL: float = 5.0          # Monod half-saturation for aerobic remineralization [mmol m^-3]
 R_DENIT_N_PER_O2: float = 0.8          # Stoichiometric NO3 consumed per O2-equivalent in denitrification [-]
-N2FIX_MAX_MMOL_M3_D: float = 0.025     # Warm-oligotrophic diazotroph N2 fixation rate (~120 Tg N/yr globally; Monteiro et al., 2011)
+N2FIX_MAX_MMOL_M3_D: float = 0.038     # Warm-oligotrophic diazotroph N2 fixation rate (~120 Tg N/yr globally; Monteiro et al., 2011)
 N2FIX_KN_INHIB: float = 1.5            # NO3 half-inhibition for N2 fixation [mmol N m^-3]
 
 
@@ -247,11 +247,23 @@ def _step_ocean_o2_omz_column(
     bgc.o2 = torch.clamp(o2_new, min=0.0, max=500.0) * wet_cf
     bgc.o2_comp = torch.where(o2_unclamped, o2_comp_new, torch.zeros_like(o2_comp_new)) * wet_cf
 
-    # Anaerobic denitrification in suboxic OMZs (O2 < 20 mmol m^-3): consumes NO3-, adds +1 eq Alk
+    # Anaerobic denitrification in suboxic OMZs (O2 < 20 mmol m^-3) and shallow/eutrophic benthic sediments
+    # (Middelburg et al., 1996): consumes NO3-, returns +1 eq Alk per mol NO3 denitrified.
+    h_eff = ogcm.h_c.clone()
+    h_eff[0] = h0_safe * wet0
+    wet_below = torch.cat([wet_cf[1:], torch.zeros_like(wet_cf[:1])], dim=0)
+    is_bot_f = wet_cf * (1.0 - wet_below)
+    z_bot_3d = torch.cumsum(h_eff * wet_cf, dim=0)
+    f_shelf_z = torch.exp(-torch.clamp(z_bot_3d / 350.0, max=20.0))
+
     omz_gate = torch.clamp((O2_SUBOXIC_MMOL - bgc.o2) / O2_SUBOXIC_MMOL, 0.0, 1.0) * wet_cf
     no3_pos = torch.clamp(bgc.no3, min=0.0)
-    denit_rate = R_DENIT_N_PER_O2 * o2_dem_rate * (1.0 - f_ox) * omz_gate  # mmol N m^-3 s^-1
-    k_denit = denit_rate / torch.clamp(no3_pos, min=1.0e-4)
+    denit_omz_r = R_DENIT_N_PER_O2 * o2_dem_rate * (1.0 - f_ox) * omz_gate  # mmol N m^-3 s^-1
+    denit_sed_r = is_bot_f * (
+        0.32 * R_DENIT_N_PER_O2 * o2_dem_rate * (0.25 + 0.75 * f_shelf_z) * (no3_pos / (no3_pos + 12.0))
+    )
+    k_eutro = is_bot_f * (3.5e-7 * f_shelf_z * torch.clamp((no3_pos - 32.0) / 32.0, min=0.0, max=4.0))
+    k_denit = ((denit_omz_r + denit_sed_r) / torch.clamp(no3_pos, min=1.0e-4)) + k_eutro
     dno3_denit = no3_pos * (-torch.expm1(-torch.clamp(k_denit * float(dt), min=0.0, max=10.0)))
     no3_pre_den = bgc.no3
     no3_new, no3_comp_new = _kahan_add(no3_pre_den, -dno3_denit * wet_cf, bgc.no3_comp)
@@ -263,8 +275,6 @@ def _step_ocean_o2_omz_column(
     bgc.alk = alk_d * wet_cf
     bgc.alk_comp = alk_dc * wet_cf
 
-    h_eff = ogcm.h_c.clone()
-    h_eff[0] = h0_safe * wet0
     # Column-integrated marine denitrification [mol N m^-2 s^-1]
     bgc.denit_moln_m2s = ((dno3_act * h_eff).sum(dim=0) * 1.0e-3) / max(float(dt), 1.0)
     h_tot = torch.clamp((h_eff * wet_cf).sum(dim=0), min=1.0)
@@ -349,17 +359,21 @@ def apply_atmospheric_bgc_deposition(
     bgc.fe_comp[0] = torch.where(fe0_in_b, fe0_cmp, torch.zeros_like(fe0_cmp)) * wet0
     bgc.fe_sfc = bgc.fe[0]
 
-    # 2. Atmospheric (LNOx + wildfire) & riverine N delivery -> surface NO3 [mmol N m^-3] via Kahan summation
-    n_tot_kgn = None
-    for n_src in (lnox_dep_kgn_m2s, fire_n_dep_kgn_m2s, river_n_kgn_m2s):
+    # 2. Atmospheric (LNOx + wildfire) HNO3 & estuarine-filtered (0.28x) charge-balanced riverine DIN -> NO3[0]
+    n_atm_kgn = None
+    for n_src in (lnox_dep_kgn_m2s, fire_n_dep_kgn_m2s):
         if n_src is not None:
             v_pos = torch.clamp(n_src, min=0.0)
-            n_tot_kgn = v_pos if n_tot_kgn is None else (n_tot_kgn + v_pos)
-    if n_tot_kgn is not None:
-        dno3 = ((n_tot_kgn * float(dt) / 0.014007) * 1.0e3 / h0) * wet0
-        bgc.no3[0], bgc.no3_comp[0] = _kahan_add(bgc.no3[0], dno3, bgc.no3_comp[0])
-        # Nitrogen input as NO3- decreases total alkalinity by 1 eq / mol N (Wolf-Gladrow et al., 2007)
-        bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], -dno3, bgc.alk_comp[0])
+            n_atm_kgn = v_pos if n_atm_kgn is None else (n_atm_kgn + v_pos)
+    if n_atm_kgn is not None:
+        dno3_atm = ((n_atm_kgn * float(dt) / 0.014007) * 1.0e3 / h0) * wet0
+        bgc.no3[0], bgc.no3_comp[0] = _kahan_add(bgc.no3[0], dno3_atm, bgc.no3_comp[0])
+        # Atmospheric HNO3 deposition decreases total alkalinity by 1 eq / mol N (Wolf-Gladrow et al., 2007)
+        bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], -dno3_atm, bgc.alk_comp[0])
+    if river_n_kgn_m2s is not None:
+        # 72% estuarine/shelf pre-ocean retention/denitrification (Seitzinger et al., 2006); cation-balanced in runoff
+        dno3_riv = ((0.28 * torch.clamp(river_n_kgn_m2s, min=0.0) * float(dt) / 0.014007) * 1.0e3 / h0) * wet0
+        bgc.no3[0], bgc.no3_comp[0] = _kahan_add(bgc.no3[0], dno3_riv, bgc.no3_comp[0])
 
     # 3. Riverine fluvial carbon (post-evasion DIC+DOC -> surface DIC [mmol C m^-3])
     if river_c_kgc_m2s is not None:
@@ -871,7 +885,7 @@ def _bgc_ecosystem_core(
     dc_remin = f_remin * dc_pos
 
     # Update nitrogen pools with rapid upper-ocean microbial-loop DOM recycling (EXACT sum(dno3 + dphy + dzoo + ddet_n) == 0!)
-    f_det_exp = 0.16 + 0.52 * (p_pos / (p_pos + 0.25))
+    f_det_exp = 0.16 + (F_DET_EXPORT - 0.16) * (p_pos / (p_pos + 0.25))
     dn_mort_det = f_det_exp * dn_pmort
     dn_fecal_tot = (1.0 - ZOO_ASSIM_EFF) * dn_graze
     dn_fecal_det = f_det_exp * dn_fecal_tot

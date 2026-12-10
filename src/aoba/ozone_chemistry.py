@@ -85,8 +85,8 @@ ECL_REF_PPBV: float = 3.5                # Late-20th-century CFC peak equivalent
 PSC_TEMP_K: float = 195.0                # NAT/ice polar stratospheric cloud threshold temperature [K]
 PSC_LOSS_RATE_S: float = 1.0 / (12.0 * C.SECONDS_PER_DAY)  # Sunlit PSC catalytic loss at eCl = 3.5 ppbv [s^-1]
 
-TROP_BG_PROD_S: float = 1.15e-14         # Clean pre-industrial background tropospheric P_O3 at mu0=1 (~20-35 ppbv) [mol/mol s^-1]
-TROP_HO2_SINK_S: float = 2.8e-7          # Background tropospheric HO2 + O3 loss (~41-day ceiling lifetime) [s^-1]
+TROP_BG_PROD_S: float = 1.85e-14         # Clean pre-industrial background tropospheric P_O3 at mu0=1 (~25-35 ppbv) [mol/mol s^-1]
+TROP_HO2_SINK_S: float = 2.2e-7          # Background tropospheric HO2 + O3 loss (~53-day ceiling lifetime) [s^-1]
 LNOX_O3_PROD_EFF: float = 10.0           # Net O3 molecules produced per LNOx N molecule in free troposphere [-]
 FIRE_O3_PROD_EFF: float = 0.04           # Net O3 mol per mol wildfire C (via CO/NOx/VOC precursors) [-]
 
@@ -272,7 +272,7 @@ def step_prognostic_ozone(
     f_strat = torch.sigmoid((130.0 - p_hpa) / 25.0)
     f_trop = 1.0 - f_strat
     n2o_fac = (torch.clamp(n2o_val, min=0.01) / N2O_PI_PPMV) if isinstance(n2o_val, torch.Tensor) else (max(float(n2o_val), 0.01) / N2O_PI_PPMV)
-    noy_vmr = 12.0e-9 * n2o_fac * torch.exp(-((torch.log(torch.clamp(p_hpa, min=0.3) / 6.0)) / 1.65) ** 2) * f_strat
+    noy_vmr = 10.2e-9 * n2o_fac * torch.exp(-((torch.log(torch.clamp(p_hpa, min=0.3) / 6.0)) / 1.65) ** 2) * f_strat
     k_no_o3 = 3.0e-12 * torch.exp(-1500.0 / t_k)
     j_no2 = is_day * 8.5e-3 * torch.exp(-torch.clamp(0.06 * amf, max=20.0))
     f_no2 = 0.55 * torch.clamp((k_no_o3 * chi0 * m_cm3) / (k_no_o3 * chi0 * m_cm3 + j_no2 + 1.0e-12), 0.08, 0.65)
