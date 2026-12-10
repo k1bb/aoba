@@ -1776,8 +1776,8 @@ def update_daily_lai_root_height(
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
     c_dec = Z_FOLIAGE_COST
-    c_dec_eff = c_dec * (1.0 + 0.40 * n_scarcity)
-    c_evg = (EVG_COST_RATIO_BASE + EVG_COST_RATIO_COLD * f_cold + 0.80 * n_scarcity) * c_dec
+    c_dec_eff = c_dec * (1.0 + 0.75 * n_scarcity)
+    c_evg = (EVG_COST_RATIO_BASE + EVG_COST_RATIO_COLD * f_cold + 0.15 * n_scarcity) * c_dec
     eta_evg = torch.clamp(1.0 - EVG_COLD_EFF_PENALTY * f_cold, min=0.40)
     # Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan tau_evg [yr] (lengthens under cold or N scarcity)
     tau_evg = torch.clamp(torch.sqrt(2.0 * LEAF_AGING_B_YR * c_evg / torch.clamp(eta_evg * a_leaf, min=1.0)), 1.0, 8.0)
@@ -1841,7 +1841,7 @@ def update_daily_lai_root_height(
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st
     )
-    n_cost_mult = 1.0 + 0.80 * n_scarcity
+    n_cost_mult = 1.0 + 0.30 * n_scarcity
     z_eff = (
         torch.clamp((1.0 - bio.f_evg) * (c_dec * z_herb_fac) + bio.f_evg * (c_evg / tau_evg), min=0.45 * c_dec)
         * cold_soil_cost

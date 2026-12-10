@@ -1250,7 +1250,7 @@ For $u = k\mu \le 1$, $W_0(-u e^{-u}) = -u$ gives $L_s \equiv 0$ (dormancy/arid 
 $$
 \begin{aligned}
 f_{\mathrm{cold}} &= \sigma\!\left(\frac{273.15 - T_{\min,\mathrm{yr}}}{5.0}\right), \\
-c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.40(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.18\,f_{\mathrm{cold}} + 0.80(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.09\,f_{\mathrm{cold}}, \\
+c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.75(1 - \phi_N)\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.18\,f_{\mathrm{cold}} + 0.15(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.09\,f_{\mathrm{cold}}, \\
 \mathrm{frost}_{\mathrm{pen}} &= 8.0\,\sigma\!\left(\frac{226.15 - T_{\min,\mathrm{yr}}}{4.0}\right)
 \end{aligned} \tag{7.27}
 $$
@@ -1273,7 +1273,7 @@ $$
 \begin{aligned}
 f_{\mathrm{wood,st}} &= \frac{h_c}{h_c + 2.5}, \qquad z_{\mathrm{herb}} = 1 - 0.50\,f_{\mathrm{C4}}(1 - f_{\mathrm{wood,st}})\sigma\!\left(\frac{\mathrm{AI} - 1.35}{0.5}\right), \\
 c_{\mathrm{cold,soil}} &= 1 + 1.1\,\sigma\!\big(20(0.12 - f_{\mathrm{gsl}})\big)\sigma\!\left(\frac{278.65 - T_{\mathrm{home}}}{2.5}\right), \qquad c_{\mathrm{sav,dr}} = 1 + 0.45\,f_{\mathrm{dr,yr}}\,\sigma\!\left(\frac{T_{\mathrm{home}} - 288.15}{3.0}\right)(0.4 + 0.6\,f_{\mathrm{C4}})f_{\mathrm{wood,st}}, \\
-z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}}z_{\mathrm{herb}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.45\,c_{\mathrm{dec}}\right)c_{\mathrm{cold,soil}}\,c_{\mathrm{sav,dr}}\big[1 + 0.80(1 - \phi_N)\big], \\
+z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}}z_{\mathrm{herb}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.45\,c_{\mathrm{dec}}\right)c_{\mathrm{cold,soil}}\,c_{\mathrm{sav,dr}}\big[1 + 0.30(1 - \phi_N)\big], \\
 \alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{8}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
 \alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{3}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
 \end{aligned} \tag{7.29}
@@ -1457,12 +1457,12 @@ k_{\mathrm{diff}} &= 180.0\,f_{\mathrm{moist}}\,f_{\mathrm{freeze}}\,\frac{C_r}{
 \end{aligned} \tag{7.43}
 $$
 
-Remaining demand invests up to $3.6\%$ of positive NPP, attenuated by available mineral nitrogen ($K_{\mathrm{BNF}} = 0.005\ \mathrm{kg\ N\ m^{-2}}$), into symbiotic BNF at the Houlton et al. (2008) / Fisher et al. (2010, FUN Eq. 6) temperature-dependent carbon cost ($\mathrm{BNF\_COST\_S} = 10.0$, minimum cost floor $6.2\ \mathrm{kg\ C / kg\ N}$ around $25.15^\circ\mathrm{C}$, rising steeply at cold temperatures, added to $R_{a,\mathrm{eff}}$), updating nitrogen sufficiency $\phi_N$ strictly during daytime active growth demand ($\mathrm{NPP}_{\mathrm{in}} > 0$):
+Remaining demand invests up to $8.5\%$ of positive NPP, attenuated by available mineral nitrogen ($K_{\mathrm{BNF}} = 0.005\ \mathrm{kg\ N\ m^{-2}}$), into symbiotic BNF at the Houlton et al. (2008) / Fisher et al. (2010, FUN Eq. 6) temperature-dependent carbon cost ($\mathrm{BNF\_COST\_S} = 10.0$, minimum cost floor $6.2\ \mathrm{kg\ C / kg\ N}$ around $25.15^\circ\mathrm{C}$, rising steeply at cold temperatures, added to $R_{a,\mathrm{eff}}$), updating nitrogen sufficiency $\phi_N$ strictly during daytime active growth demand ($\mathrm{NPP}_{\mathrm{in}} > 0$):
 
 $$
 \begin{aligned}
 \mathrm{cost}_{\mathrm{BNF}}(T_C) &= \max\!\left(6.2,\ 10.0\,\exp\!\left(-\left[-3.62 + 0.27\,T_C\left(1 - \frac{T_C}{50.30}\right)\right]\right)\right), \\
-C_{\mathrm{BNF,cap}} &= \frac{0.036\,\max(\mathrm{NPP}_{\mathrm{in}}, 0)}{1 + N_{\min,\mathrm{avail}} / 0.005}, \qquad \mathrm{BNF}_{\mathrm{sym}} = \min\!\big(D_{N,\mathrm{rem}},\ C_{\mathrm{BNF,cap}} / \mathrm{cost}_{\mathrm{BNF}}(T_C)\big), \\
+C_{\mathrm{BNF,cap}} &= \frac{0.085\,\max(\mathrm{NPP}_{\mathrm{in}}, 0)}{1 + N_{\min,\mathrm{avail}} / 0.005}, \qquad \mathrm{BNF}_{\mathrm{sym}} = \min\!\big(D_{N,\mathrm{rem}},\ C_{\mathrm{BNF,cap}} / \mathrm{cost}_{\mathrm{BNF}}(T_C)\big), \\
 \phi_N^{\mathrm{inst}} &= \operatorname{clamp}\!\left(\frac{N_{\mathrm{retrans}} + u_{\mathrm{soil}} + \mathrm{BNF}_{\mathrm{sym}}}{D_{N,\mathrm{gross}}},\ 0.15,\ 1.0\right)
 \end{aligned} \tag{7.44}
 $$
@@ -1473,13 +1473,13 @@ $$
 \begin{aligned}
 \Delta C_{\mathrm{flush}} &= \min\!\Big[\big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(\mathrm{LMA}_{\mathrm{eff}}\,L - C_l,\ 0\big),\ 0.025\big(1 - e^{-\Delta t / 1\ \mathrm{d}}\big)C_r\Big], \\
 \Delta N_{\mathrm{flush}} &= \min\!\left(\frac{\Delta C_{\mathrm{flush}}}{30.0},\ 0.50\,N_r\right), \qquad C_l' = C_l + \Delta C_{\mathrm{flush}}, \\
-\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad f_{\mathrm{crown},h} = \frac{h_c}{h_c + 1.5}, \qquad C_{w,\mathrm{cap}} = 1.35\times 0.16\,f_{\mathrm{crown},h}\,h_c^{1.30}, \\
-\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 180\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ h_{\mathrm{herb}}(L) + \left[\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.10\,f_{\mathrm{crown},h}}\right]^{1/1.30}\right), \\
+\Delta C_{\mathrm{shed}} &= \big(1 - e^{-\Delta t / \tau_{\mathrm{shed}}}\big)\max\!\big(C_l' - 1.10\,\mathrm{LMA}_{\mathrm{eff}}\,L,\ 0\big), \qquad f_{\mathrm{crown},h} = \frac{h_c}{h_c + 1.5}, \qquad C_{w,\mathrm{cap}} = 1.12\times 0.16\,f_{\mathrm{crown},h}\,h_c^{1.30}, \\
+\Delta C_{w,\mathrm{die}} &= \big(1 - e^{-\Delta t / 45\ \mathrm{d}}\big)\max\!\big(C_w - C_{w,\mathrm{cap}},\ 0\big), \qquad h_{\mathrm{tgt}} = \min\!\left(h_c,\ h_{\mathrm{herb}}(L) + \left[\frac{C_w - \Delta C_{w,\mathrm{die}}}{0.10\,f_{\mathrm{crown},h}}\right]^{1/1.30}\right), \\
 \Delta N_{\mathrm{shed}} &= \frac{\Delta C_{\mathrm{shed}}}{C_l'}N_l', \qquad L_{\mathrm{tgt}} = \min\!\left(L,\ \operatorname{clamp}\!\left(\frac{C_l' - \Delta C_{\mathrm{shed}}}{\mathrm{LMA}_{\mathrm{eff}}},\ 0,\ 8\right)\right)
 \end{aligned} \tag{7.44b}
 $$
 
-Asymbiotic BNF, lightning $\mathrm{LNO}_x$ deposition, mineralization/immobilization, wet leaching ($0.60\ \mathrm{yr^{-1}}$), and anaerobic denitrification ($0.80\ \mathrm{yr^{-1}}$) close the $N_{\min}$ budget.
+Asymbiotic BNF ($4.5\times 10^{-4}\ \mathrm{kg\ N\ m^{-2}\ yr^{-1}}$ at $25^\circ\mathrm{C}$), lightning $\mathrm{LNO}_x$ deposition, mineralization/immobilization, wet leaching ($0.22\ \mathrm{yr^{-1}}$), and anaerobic denitrification ($0.28\ \mathrm{yr^{-1}}$) close the $N_{\min}$ budget.
 
 3. **Five-layer permafrost soil C/N (Koven et al., 2013)**: Layer decomposition includes depth attenuation $\exp(-z_{\mathrm{mid},k}/0.50\ \mathrm{m})$, root-zone profile weighting $\exp(-z_{\mathrm{mid},k}/0.28\ \mathrm{m})$, $Q_{10}=2.0$, moisture scaling, frozen-soil permafrost suppression ($0.05$), and conservative vertical cryoturbation ($D_{\mathrm{cryo}} = 5.0\times 10^{-4}\ \mathrm{m^2\ yr^{-1}}$).
 
@@ -1721,7 +1721,7 @@ $$
 
 When `enable_nonoro_gwd = true`, a $N_{\mathrm{bins}} = 17$ phase-speed spectrum ($c_m \in [-80, +80]\ \mathrm{m\ s^{-1}}$, horizontal wavelength $\lambda_h = 200\ \mathrm{km}$) is launched with gray-zone scaling $f_{\mathrm{gz,ng}}(\Delta x) = (\Delta x / L_{0,\mathrm{ng}})^2 / [1 + (\Delta x / L_{0,\mathrm{ng}})^2]$ ($L_{0,\mathrm{ng}} = 50\ \mathrm{km}$) from two purely physical sources without latitude-tuned source tables (Charron & Manzini, 2002; Beres et al., 2004, 2005; Richter et al., 2010):
 
-1. **Frontal and isotropic background source (near $600\ \mathrm{hPa}$)**: Evaluates the 2D Hoskins (1982) frontogenesis function $F$ via Gauss–Green gradients, launching a zero-phase-speed-centered directional frontal Gaussian spectrum (width $c_w = 30\ \mathrm{m\ s^{-1}}$, intermittency factor $\mathrm{eff}_{\mathrm{front}} = 0.42$) with amplitude $A_{\mathrm{fr}}$ where $F > 0.5 F_{\mathrm{th}}$ ($F_{\mathrm{th}} = 1.25\times 10^{-15}\ \mathrm{K^2\ m^{-2}\ s^{-1}}$) alongside a spatially uniform, map-free isotropic 4-azimuth background spectrum ($\tau_{0,\mathrm{bg}} = \tau_{0,\mathrm{front}}$ along zonal and meridional axes, scaled by $\mathrm{eff}_{\mathrm{bg}} = 0.30\,\mathrm{eff}_{\mathrm{front}}$; Scinocca, 2003; Orr et al., 2010):
+1. **Frontal and isotropic background source (near $600\ \mathrm{hPa}$)**: Evaluates the 2D Hoskins (1982) frontogenesis function $F$ via Gauss–Green gradients, launching a zero-phase-speed-centered directional frontal Gaussian spectrum ($\tau_{0,\mathrm{front}} = 2.2\times 10^{-3}\ \mathrm{Pa}$, width $c_w = 30\ \mathrm{m\ s^{-1}}$, intermittency factor $\mathrm{eff}_{\mathrm{front}} = 0.68$) with amplitude $A_{\mathrm{fr}}$ where $F > 0.5 F_{\mathrm{th}}$ ($F_{\mathrm{th}} = 1.25\times 10^{-15}\ \mathrm{K^2\ m^{-2}\ s^{-1}}$) alongside a spatially uniform, map-free isotropic 4-azimuth background spectrum ($\tau_{0,\mathrm{bg}} = \tau_{0,\mathrm{front}}$ along zonal and meridional axes, scaled by $\mathrm{eff}_{\mathrm{bg}} = 0.30\,\mathrm{eff}_{\mathrm{front}}$; Scinocca, 2003; Orr et al., 2010):
 
 $$
 \begin{aligned}
@@ -2009,11 +2009,11 @@ $$
 
 where $n_{\mathrm{int},v}(e)$ counts wet three-edge interior vertices among $\{v_0(e), v_1(e)\}$ and $S_v$ is the dominant eigenvalue of the dual-vertex metric tensor $\sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,\mathbf{n}_{\perp,e}\mathbf{n}_{\perp,e}^T$.
 
-5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered quadratically across the boundary layer), Hallberg (2013) Rossby-radius-aware and Ferreira et al. (2005) / Danabasoglu & Marshall (2007) stratification-scaled GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 500\ \mathrm{m^2\ s^{-1}}$, $N_{\mathrm{ref}}^2 = 4.0\times 10^{-5}\ \mathrm{s^{-2}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$, multiplied by the same Hallberg resolution factor as GM90 by default via `enable_ogcm_scale_aware_redi = true` so equatorial and eddy-permitting diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ does not erode resolved tropical thermoclines), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
+5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered quadratically across the boundary layer), Hallberg (2013) Rossby-radius-aware and Visbeck et al. (1997) baroclinic-slope-scaled GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 550\ \mathrm{m^2\ s^{-1}}$, $S_{\mathrm{ref}} = 4.0\times 10^{-3}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with two-substep ($\Delta t > 1800\ \mathrm{s}$) anomaly-form Zalesak FCT advection (wet-stencil monotonicity clamp on $q_{\mathrm{td}}$), full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$ with symmetric interface cross-flux limiting and Hallberg scaling via `enable_ogcm_scale_aware_redi = true`), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
 
 $$
 \begin{aligned}
-\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\,f_{\mathrm{strat,GM}}(N^2)\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad f_{\mathrm{strat,GM}}(N^2) = \operatorname{clamp}\!\left(\frac{N^2}{N_{\mathrm{ref}}^2},\ 0.35,\ 2.20\right), \\
+\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\,f_{\mathrm{slope,GM}}(S_{\mathrm{raw}})\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad f_{\mathrm{slope,GM}}(S_{\mathrm{raw}}) = 0.70 + 1.20\,\operatorname{clamp}\!\left(\frac{|S_{\mathrm{raw}}|}{0.004},\ 0,\ 1\right), \\
 K_{\mathrm{Redi},e} &= \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \qquad \Psi_{\mathrm{MLE}} = C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
 u_{\mathrm{GM},k} &= -\frac{\Psi_{k+1/2} - \Psi_{k-1/2}}{h_{e,k}}, \qquad h^*_k = h_{c,k}\left(1 + \frac{\eta}{H}\right), \qquad (I + L)\Delta q = -L q
 \end{aligned} \tag{9.7}

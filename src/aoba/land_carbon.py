@@ -94,11 +94,11 @@ BNF_COST_S: float = 10.0           # FUN/Houlton BNF base carbon cost factor [kg
 BNF_COST_A: float = -3.62          # Houlton et al. (2008) nitrogenase temperature curve intercept [-]
 BNF_COST_B: float = 0.27           # Houlton et al. (2008) nitrogenase temperature slope [C^-1]
 BNF_COST_C: float = 25.15          # Houlton et al. (2008) nitrogenase optimum temperature [C]
-BNF_MAX_NPP_FRAC: float = 0.036    # Max fraction of daytime positive NPP allocatable to symbiotic BNF (Fisher et al., 2010) [-]
+BNF_MAX_NPP_FRAC: float = 0.085    # Max fraction of daytime positive NPP allocatable to symbiotic BNF (Fisher et al., 2010) [-]
 BNF_NMIN_HALF_INHIB: float = 0.005 # Soil mineral-N half-inhibition scale for symbiotic N2 fixation [kg N m^-2] (Fisher et al., 2010 FUN)
-BNF_ASYM_MAX_YR: float = 2.0e-4    # Asymbiotic free-living BNF max rate at 25 C [kg N m^-2 yr^-1] (~15-25 Tg N/yr)
-N_LEACH_RATE_YR: float = 0.60      # Mineral-N leaching rate constant under wet soil drainage [yr^-1]
-N_DENIT_RATE_YR: float = 0.80      # Anaerobic denitrification rate constant under waterlogging [yr^-1]
+BNF_ASYM_MAX_YR: float = 4.5e-4    # Asymbiotic free-living BNF max rate at 25 C [kg N m^-2 yr^-1]
+N_LEACH_RATE_YR: float = 0.22      # Mineral-N leaching rate constant under wet soil drainage [yr^-1]
+N_DENIT_RATE_YR: float = 0.28      # Anaerobic denitrification rate constant under waterlogging [yr^-1]
 N_MIN_INIT: float = 0.0025         # Map-free initial soil mineral N stock (~2.5 g N m^-2, ~0.3 Pg N globally) [kg N m^-2]
 PHI_N_EMA_DAYS: float = 15.0       # Smoothing timescale for N sufficiency factor phi_N [days]
 
@@ -905,7 +905,7 @@ def step_land_carbon_and_fire(
         u_mass = f_mass * n_min_avail
 
         root_eff = torch.clamp(lc.c_root, min=0.0) / (torch.clamp(lc.c_root, min=0.0) + N_ROOT_HALF_SAT)
-        k_diff = N_UPTAKE_K_YR * f_moist[0] * f_freeze[0] * root_eff
+        k_diff = N_UPTAKE_K_YR * (0.5 * (f_moist[0] * f_freeze[0] + f_moist[1] * f_freeze[1])) * root_eff
         f_diff = -torch.expm1(-torch.clamp(k_diff * dt_yr, max=20.0))
         u_diff = f_diff * torch.clamp(n_min_avail - u_mass, min=0.0)
         u_soil_pot = u_mass + u_diff

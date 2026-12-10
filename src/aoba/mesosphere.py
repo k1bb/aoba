@@ -81,7 +81,7 @@ Q_CO2_NLTE_SCALE_KS: float = 4.2e-3      # Calibration prefactor reproducing ~3-
 
 # Strobel (1978) & Mlynczak & Solomon (1993) UV heating constants
 Q_UV_O3_HARTLEY_KS: float = 1.3e-4       # Hartley O3 UV heating scale at stratopause (~11 K/d peak) [K s^-1]
-Q_UV_O2_SR_KS: float = 2.2e-5            # O2 Schumann-Runge & Lyman-alpha UV heating near 80-90 km [K s^-1]
+Q_UV_O2_SR_KS: float = 8.5e-5            # O2 Schumann-Runge & Lyman-alpha UV + chemical heating near 75-90 km [K s^-1]
 
 # Prognostic NOx chemistry constants (Brasseur & Solomon, 2005; Sentman et al., 2008)
 N2O_PI_PPMV: float = 0.273
@@ -194,7 +194,7 @@ def compute_mesospheric_nlte_radiation(
     boltz_loc = torch.exp(-T_VIB_CO2_15UM_K / t_k)
     # Effective exchange radiative equilibrium near ~185 K in optically thin upper mesosphere
     # so mid-latitudes remain >160 K while GWD-driven summer polar upwelling cools to 130-145 K (NLC)
-    boltz_exch = 0.50 * torch.exp(torch.full_like(t_k, -T_VIB_CO2_15UM_K / 220.0)) * torch.sigmoid((-1.05 - log10_p) / 0.45)
+    boltz_exch = 0.62 * torch.exp(torch.full_like(t_k, -T_VIB_CO2_15UM_K / 230.0)) * torch.sigmoid((-1.05 - log10_p) / 0.45)
     q_co2_cool = -Q_CO2_NLTE_SCALE_KS * co2_fac * phi_esc * lambda_nlte * (boltz_loc - boltz_exch)
 
     # 2. Strobel (1978) & Mlynczak-Solomon (1993) Mesospheric UV Heating (O3 Hartley + O2 Schumann-Runge)

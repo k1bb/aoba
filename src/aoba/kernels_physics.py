@@ -3349,12 +3349,17 @@ kernel void ogcm_fct_cell_td(
         ulong qidx = b_u * vol + loc_u;
         ulong qbase = b_u * vol + k_u * nc_u;
         float q0 = qp[qidx];
+        float q_st_min = q0;
+        float q_st_max = q0;
 
         float div_fl_h = 0.0f;
         for (uint d = 0u; d < 6u; ++d) {
             float uo = u_out[d];
             if (uo != 0.0f) {
-                div_fl_h += (uo >= 0.0f) ? (uo * q0) : (uo * qp[qbase + ulong(nb[d])]);
+                float qnb = qp[qbase + ulong(nb[d])];
+                q_st_min = min(q_st_min, qnb);
+                q_st_max = max(q_st_max, qnb);
+                div_fl_h += (uo >= 0.0f) ? (uo * q0) : (uo * qnb);
             }
         }
 
@@ -3362,13 +3367,22 @@ kernel void ogcm_fct_cell_td(
         float fl_above = 0.0f;
         if (k + 1u < nzo) {
             float q_p1 = qp[qidx + nc_u];
+            if (wic_b > 0.5f) {
+                q_st_min = min(q_st_min, q_p1);
+                q_st_max = max(q_st_max, q_p1);
+            }
             fl_below = ((w_b >= 0.0f) ? (w_b * q_p1) : (w_b * q0)) * wic_b;
         }
         if (k > 0u) {
             float q_m1 = qp[qidx - nc_u];
+            if (wic_a > 0.5f) {
+                q_st_min = min(q_st_min, q_m1);
+                q_st_max = max(q_st_max, q_m1);
+            }
             fl_above = ((w_a >= 0.0f) ? (w_a * q0) : (w_a * q_m1)) * wic_a;
         }
         float qtd = (h_old_s * q0 + dt * (-div_fl_h + (fl_below - fl_above))) * inv_h_new;
+        qtd = clamp(qtd, q_st_min, q_st_max);
         qp_td2_out[qidx] = float2(q0, qtd);
     }
 }
@@ -3610,6 +3624,8 @@ kernel void ogcm_fct_limit_kahan(
             float cv_b = (av_b >= 0.0f) ? min(rpm_b.y, rp0) : min(rpm_b.x, rm0);
             float f_adv_v = fa_b + cv_b * av_b;
 
+            float q_span_b = fabs(q_dn - qp0) + 0.5f;
+            float cap_b = 0.35f * h_min_b * q_span_b * inv_dt_safe;
             float f_redi_b = 0.0f;
             if (full_redi) {
                 ulong se_k = se_base + ke_base;
@@ -3619,12 +3635,10 @@ kernel void ogcm_fct_limit_kahan(
                         sdg = fma(aw[d], s_dqdx_ew[se_k + ulong(eid[d])], sdg);
                     }
                 }
-                f_redi_b = kappa * sdg;
+                f_redi_b = clamp(kappa * sdg, -cap_b, cap_b);
             }
             float fnl_b = 0.0f;
             if (!skip_nl) {
-                float q_span_b = fabs(q_dn - qp0) + 0.5f;
-                float cap_b = 0.35f * h_min_b * q_span_b * inv_dt_safe;
                 fnl_b = clamp(f_nl_q[vi], -cap_b, cap_b);
             }
             fv_below = f_adv_v + f_redi_b + fnl_b;
@@ -3640,6 +3654,8 @@ kernel void ogcm_fct_limit_kahan(
             float cv_a = (av_a >= 0.0f) ? min(rm0, rpm_a.x) : min(rp0, rpm_a.y);
             float f_adv_v = fa_a + cv_a * av_a;
 
+            float q_span_a = fabs(qp0 - q_up) + 0.5f;
+            float cap_a = 0.35f * h_min_a * q_span_a * inv_dt_safe;
             float f_redi_a = 0.0f;
             if (full_redi) {
                 ulong se_km1 = se_base + (k_u - 1ul) * ne_u;
@@ -3649,12 +3665,10 @@ kernel void ogcm_fct_limit_kahan(
                         sdg = fma(aw[d], s_dqdx_ew[se_km1 + ulong(eid[d])], sdg);
                     }
                 }
-                f_redi_a = kappa * sdg;
+                f_redi_a = clamp(kappa * sdg, -cap_a, cap_a);
             }
             float fnl_a = 0.0f;
             if (!skip_nl) {
-                float q_span_a = fabs(qp0 - q_up) + 0.5f;
-                float cap_a = 0.35f * h_min_a * q_span_a * inv_dt_safe;
                 fnl_a = clamp(f_nl_q[vi], -cap_a, cap_a);
             }
             fv_above = f_adv_v + f_redi_a + fnl_a;
@@ -5562,8 +5576,8 @@ kernel void ogcm_gm_slope_psi_edge(
     float slope_raw = clamp(-drho_dx_int / max(drho_dz_e, 1.0e-5f), -smax, smax) * wie;
     float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
     float sx = slope_raw * (t_bl * t_bl);
-    float f_strat_gm = clamp((f_p0.z * max(drho_dz_e, 0.0f)) * 25000.0f, 0.35f, 2.20f);
-    float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_strat_gm;
+    float f_slope_gm = 0.70f + 1.20f * clamp(fabs(slope_raw) * 250.0f, 0.0f, 1.0f);
+    float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_slope_gm;
     float psi_k = kgm * sx;
 
     if (use_submeso) {
@@ -9329,7 +9343,7 @@ kernel void land_carbon_cn_fire_prep_tile(
         float u_mass = f_mass * nmin_av;
         float cr_pos = max(c_root, 0.0f);
         float root_eff = cr_pos / (cr_pos + 0.25f);
-        float k_diff = 180.0f * f_mst[0] * f_frz[0] * root_eff;
+        float k_diff = 180.0f * (0.5f * (f_mst[0] * f_frz[0] + f_mst[1] * f_frz[1])) * root_eff;
         float f_diff = _aoba_neg_expm1_neg(min(k_diff * dt_yr, 20.0f));
         float u_diff = f_diff * max(nmin_av - u_mass, 0.0f);
         u_soil = min(d_n_net, u_mass + u_diff);
@@ -9339,11 +9353,11 @@ kernel void land_carbon_cn_fire_prep_tile(
         float ex_b = clamp(-3.62f + 0.27f * tc_bnf * (1.0f - 0.5f * tc_bnf / 25.15f), -10.0f, 2.0f);
         float cost_fix = clamp(10.0f / max(exp(ex_b), 1.0e-3f), 6.2f, 5000.0f);
         float f_nmin_inhib = 1.0f / (1.0f + nmin_av / 0.005f);
-        float c_bnf_cap = (0.036f * pos_in) * f_nmin_inhib;
+        float c_bnf_cap = (0.085f * pos_in) * f_nmin_inhib;
         bnf_sym = min(d_n_rem, c_bnf_cap / cost_fix);
         float c_bnf_spent = bnf_sym * cost_fix;
         float f_t_bnf = clamp(10.0f / cost_fix, 0.0f, 1.0f);
-        bnf_asym = (2.0e-4f * dt_yr) * f_t_bnf * f_mst[0] * f_frz[0];
+        bnf_asym = (4.5e-4f * dt_yr) * f_t_bnf * f_mst[0] * f_frz[0];
 
         float n_sup = n_retrans + u_soil + bnf_sym;
         bool has_day_dem = (pos_in > 1.0e-12f && d_n_gross > 1.0e-12f);
@@ -9518,8 +9532,8 @@ kernel void land_carbon_cn_fire_prep_tile(
         { float d=dn_bio+nminc; float t=nmin+d; nminc=(fabs(nmin)>=fabs(d))?((nmin-t)+d):((d-t)+nmin); nmin=t; }
 
         float nmin_pos = max(nmin, 0.0f);
-        float k_leach = 0.60f * clamp((sat_0 - 0.35f) / 0.65f, 0.0f, 1.0f) * f_frz[0];
-        float k_denit = 0.80f * clamp((sat_0 - 0.65f) / 0.35f, 0.0f, 1.0f) * f_t_s[0] * f_frz[0];
+        float k_leach = 0.22f * clamp((sat_0 - 0.35f) / 0.65f, 0.0f, 1.0f) * f_frz[0];
+        float k_denit = 0.28f * clamp((sat_0 - 0.65f) / 0.35f, 0.0f, 1.0f) * f_t_s[0] * f_frz[0];
         float k_ltot = k_leach + k_denit;
         float n_loss = _aoba_neg_expm1_neg(min(k_ltot * dt_yr, 20.0f)) * nmin_pos;
         float n_leach = (k_ltot > 1.0e-12f) ? (n_loss * (k_leach / max(k_ltot, 1.0e-12f))) : 0.0f;
@@ -11631,6 +11645,71 @@ def run_ogcm_fct_zstar_metal(
     kahan_map: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Execute batched `[B, nzo, nc]` OGCM Zalesak FCT + z* + Redi + Kahan on GPU (Metal/CUDA)."""
+    if abs(float(dt)) > 1800.0:
+        dt_half = 0.5 * float(dt)
+        h_mid_z = 0.5 * (h_old_z + h_new_z)
+        q1, qc1 = run_ogcm_fct_zstar_metal(
+            lib,
+            q=q,
+            q_comp=q_comp,
+            f_nl_q=f_nl_q,
+            h_u_edge=h_u_edge,
+            sx_int=sx_int,
+            w_star=w_star,
+            h_e=h_e,
+            h_old_z=h_old_z,
+            h_new_z=h_mid_z,
+            dz_c_int=dz_c_int,
+            inv_dc_edge=inv_dc_edge,
+            wet_cf=wet_cf,
+            wet_ef=wet_ef,
+            wet_int_cf=wet_int_cf,
+            wet_int_ef=wet_int_ef,
+            c0_i32=c0_i32,
+            c1_i32=c1_i32,
+            eoc_i32=eoc_i32,
+            div_w=div_w,
+            w_vor_edge=w_vor_edge,
+            active_w=active_w,
+            q_ref=q_ref,
+            dt=dt_half,
+            kappa_redi=kappa_redi,
+            enable_full_redi=enable_full_redi,
+            in_place=in_place,
+            max_batch=max_batch,
+            kahan_map=kahan_map,
+        )
+        return run_ogcm_fct_zstar_metal(
+            lib,
+            q=q1,
+            q_comp=qc1,
+            f_nl_q=f_nl_q,
+            h_u_edge=h_u_edge,
+            sx_int=sx_int,
+            w_star=w_star,
+            h_e=h_e,
+            h_old_z=h_mid_z,
+            h_new_z=h_new_z,
+            dz_c_int=dz_c_int,
+            inv_dc_edge=inv_dc_edge,
+            wet_cf=wet_cf,
+            wet_ef=wet_ef,
+            wet_int_cf=wet_int_cf,
+            wet_int_ef=wet_int_ef,
+            c0_i32=c0_i32,
+            c1_i32=c1_i32,
+            eoc_i32=eoc_i32,
+            div_w=div_w,
+            w_vor_edge=w_vor_edge,
+            active_w=active_w,
+            q_ref=q_ref,
+            dt=dt_half,
+            kappa_redi=kappa_redi,
+            enable_full_redi=enable_full_redi,
+            in_place=True,
+            max_batch=max_batch,
+            kahan_map=kahan_map,
+        )
     B, nzo, nc = q.shape
     ne = int(h_u_edge.shape[-1])
     dev = q.device

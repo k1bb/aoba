@@ -53,9 +53,9 @@ _NGWD_EFF_CACHE: dict[tuple[str, int, torch.dtype, tuple[float, ...]], torch.Ten
 # Flow-dependent non-orographic GWD global parameters (synchronized via `[gravity_wave]` in TOML)
 NGWD_FRONT_THRESH: float = 1.25e-15    # 0.045 K^2 (100 km)^-2 h^-1 [K^2 m^-2 s^-1] (Richter et al., 2010)
 NGWD_FRONT_LAUNCH_HPA: float = 600.0   # Reference steering pressure for frontogenesis [hPa]
-NGWD_FRONT_TAU0: float = 1.5e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
+NGWD_FRONT_TAU0: float = 2.2e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
 NGWD_FRONT_CW: float = 30.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
-NGWD_FRONT_EFF: float = 0.42           # Frontal intermittency efficiency effgw_front [-]
+NGWD_FRONT_EFF: float = 0.68           # Frontal intermittency efficiency effgw_front [-]
 
 NGWD_CONV_TAU0: float = 2.0e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
 NGWD_CONV_QREF: float = 2.0e-4         # Reference peak convective heating rate (~17.3 K d^-1) [K s^-1]

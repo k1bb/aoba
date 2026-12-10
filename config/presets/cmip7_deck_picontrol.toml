@@ -369,7 +369,7 @@ kappa_ocn_vert = 2e-05
 g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
-kappa_gm = 500.0
+kappa_gm = 550.0
 kappa_redi_horiz = 500.0
 enable_full_redi = true
 kpp_ri_crit = 0.36
@@ -391,9 +391,9 @@ g_wave = 0.8
 [gravity_wave]
 ngwd_front_thresh = 1.25e-15
 ngwd_front_launch_hpa = 600.0
-ngwd_front_tau0 = 0.0015
+ngwd_front_tau0 = 0.0022
 ngwd_front_cw = 30.0
-ngwd_front_eff = 0.42
+ngwd_front_eff = 0.68
 ngwd_conv_tau0 = 0.002
 ngwd_conv_qref = 0.0002
 ngwd_conv_eff = 0.25
@@ -492,7 +492,7 @@ lnox_local_dep_frac = 0.5
 [mesosphere]
 q_co2_nlte_scale_ks = 0.0042
 q_uv_o3_hartley_ks = 0.00013
-q_uv_o2_sr_ks = 2.2e-05
+q_uv_o2_sr_ks = 8.5e-05
 j_no_phot_max_s = 4.5e-06
 epp_nox_polar_mol_m2s = 1200000000000.0
 
