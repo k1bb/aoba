@@ -674,34 +674,49 @@ def apply_atm_surface_increments_to_ocn_sfc(
         if f_prog is not None
         else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
     )
+    has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < 0.90)
+    e_frazil_ocn = torch.where(
+        has_lead_frz_ocn,
+        torch.clamp(
+            torch.minimum(
+                c_ml_ocn * (0.90 - t_eff),
+                -de_tot * 0.55 * (1.0 - f_ice_fine) * (1.0 - t_eff / 0.90),
+            ),
+            min=0.0,
+        ),
+        torch.zeros_like(t_prov),
+    )
+    e_freeze = e_freeze + e_frazil_ocn
     if float(dt) > 0.0:
         tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0012 * 0.004)
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
+    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 1.20, 0.15, 1.0), torch.ones_like(t_eff))
+    f_basal = f_basal * basal_shield
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
-    m_melt = torch.minimum(e_excess / C.L_F0, m_after_atm)
+    m_melt = torch.minimum(e_excess / C.L_F0, m_after_atm + m_freeze)
     m_next = torch.clamp(m_after_atm + m_freeze - m_melt, min=0.0)
 
-    # Apply melt latent cooling with Kahan summation without discarding surviving open-lead mixed-layer heat
-    melt_only = is_wet & (m_melt > 0.0) & (m_freeze == 0.0)
-    t_melt, comp_melt = _kahan_add(t_prov, -(C.L_F0 * m_melt) / c_ml_ocn, comp_k)
-    pin_freeze = is_wet & (m_freeze > 0.0)
+    # Exact Kahan water+ice enthalpy closure (reduces to T_f under supercooling, preserves frazil latent heat when t_eff > 0)
+    has_phase_chg = is_wet & ((m_freeze > 0.0) | (m_melt > 0.0))
+    t_adj, comp_adj = _kahan_add(t_prov, (C.L_F0 * (m_freeze - m_melt)) / c_ml_ocn, comp_k)
+    pin_supercool = is_wet & (t_eff < 0.0) & (m_melt == 0.0)
     t_frz_tensor = (
         t_freeze_loc
         if isinstance(t_freeze_loc, torch.Tensor)
         else torch.full_like(t_prov, float(t_freeze_loc))
     )
     t_raw = torch.where(
-        pin_freeze,
+        pin_supercool,
         t_frz_tensor,
-        torch.where(melt_only, t_melt, t_prov),
+        torch.where(has_phase_chg, t_adj, t_prov),
     )
     comp_raw = torch.where(
-        pin_freeze,
+        pin_supercool,
         torch.zeros_like(comp_k),
-        torch.where(melt_only, comp_melt, comp_k),
+        torch.where(has_phase_chg, comp_adj, comp_k),
     )
     t_raw_eff = t_raw + comp_raw
     pin_low = is_wet & (t_raw_eff < t_frz_tensor)

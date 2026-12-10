@@ -2153,9 +2153,9 @@ kernel void microphysics_6class_col(
                 float z_lcl_mp = 125.0f * clamp((t_0_mp * t_0_mp / 5420.0f) * (-log(rh0_mp)), 0.0f, 4000.0f);
                 float eis_mp = lts_mp - gamma_m_850_mp * max(z_700_mp - z_lcl_mp, 0.0f);
                 float w_eis_mp = (th700_den_mp > 1.0e-5f)
-                    ? (clamp((eis_mp - 2.6f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 270.15f) / 6.0f, 0.0f, 1.0f))
+                    ? (clamp((eis_mp - 3.1f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 271.15f) / 6.0f, 0.0f, 1.0f))
                     : 0.0f;
-                float w_dry_sc_mp = 0.25f + 0.75f * w_dry_mp;
+                float w_dry_sc_mp = 0.12f + 0.88f * w_dry_mp;
                 float w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp;
                 float w_liq_top_mp = clamp((t_li_f - 258.15f) / 10.0f, 0.0f, 1.0f);
                 float drh_sc_k = wz_mp * w_liq_top_mp * w_sc_mp * min(0.30f, 68.0f * max(cap_mp - 0.0018f, 0.0f));

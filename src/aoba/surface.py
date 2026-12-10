@@ -489,16 +489,15 @@ def compute_ocean_albedo_briegleb(mu0: torch.Tensor) -> tuple[torch.Tensor, torc
 
 
 def compute_bare_soil_albedo_moisture(w_liq_top: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Map-free moisture-dependent bare-soil VIS & NIR albedo (Oleson et al., 2013, CLM4.5 Sec. 3.2).
+    """Map-free moisture-dependent bare-soil VIS & NIR albedo (Oleson et al., 2013; Lawrence & Chase, 2007).
 
-    Dry hyper-arid sand/mineral soil reaches `(VIS = 0.27, NIR = 0.46)` (broadband ~0.373,
-    sustaining subtropical desert radiative cooling; Charney, 1975), darkening smoothly with
-    topsoil water down to saturated dark soil `(VIS = 0.11, NIR = 0.22)`.
+    Dry mineral regolith/soil reaches `(VIS = 0.20, NIR = 0.36)` (broadband ~0.286, MODIS bare-soil
+    median), darkening smoothly with topsoil water down to saturated dark soil `(VIS = 0.10, NIR = 0.20)`.
     """
     wetness = torch.clamp(w_liq_top / SOIL_POROSITY, 0.0, 1.0)
     dry_fac = torch.pow(1.0 - wetness, 1.5)
-    alb_vis = 0.11 + 0.16 * dry_fac
-    alb_nir = 0.22 + 0.24 * dry_fac
+    alb_vis = 0.10 + 0.10 * dry_fac
+    alb_nir = 0.20 + 0.16 * dry_fac
     return alb_vis, alb_nir
 
 
@@ -2144,13 +2143,13 @@ def _ocean_seaice_post_core(
 
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
-    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < 0.40)
+    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < 0.90)
     e_frazil = torch.where(
         has_lead_frazil,
         torch.clamp(
             torch.minimum(
-                cw_ml * (0.40 - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * 0.35 * (1.0 - dt_ml_pos / 0.40),
+                cw_ml * (0.90 - dt_ml_pos),
+                -float(dt) * (1.0 - f_ice) * g_down_ow0 * 0.55 * (1.0 - dt_ml_pos / 0.90),
             ),
             min=0.0,
         ),

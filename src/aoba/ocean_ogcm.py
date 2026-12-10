@@ -201,7 +201,8 @@ S_SEAICE_PSU: float = 4.0           # Bulk salinity retained in sea ice [psu]
 T_REF_EOS_K: float = 283.15         # Reference potential temperature for EOS (10 degC) [K]
 # Roquet et al. (2015, Table 1) simplified TEOS-10 Boussinesq EOS coefficients
 EOS_ALPHA0: float = 1.67e-4         # Linear thermal expansion at 10 C [K^-1]
-EOS_ALPHA_T: float = 5.00e-6        # Quadratic cabbeling density coefficient (0.5 * c_b, c_b = 1.0e-5 K^-2) [K^-2]
+EOS_ALPHA_T: float = 5.45e-6        # Quadratic cabbeling density coefficient (0.5 * c_b) [K^-2]
+EOS_ALPHA_T2: float = 4.50e-8       # Cubic polar thermal-expansion reduction coefficient (Roquet et al., 2015) [K^-3]
 EOS_ALPHA_Z: float = 1.60e-8        # Thermobaric depth-temperature coefficient [m^-1 K^-1]
 EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu^-1]
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
@@ -279,7 +280,7 @@ def compute_seawater_density_anomaly(
     """
     dt = temp_k - T_REF_EOS_K
     ds = sal_psu - S_REF_PSU
-    alpha_eff = EOS_ALPHA0 + EOS_ALPHA_T * dt + EOS_ALPHA_Z * depth_m + EOS_ALPHA_S * ds
+    alpha_eff = EOS_ALPHA0 + (EOS_ALPHA_T - EOS_ALPHA_T2 * dt) * dt + EOS_ALPHA_Z * depth_m + EOS_ALPHA_S * ds
     return C.RHO_SEAWATER * (-alpha_eff * dt + EOS_BETA0 * ds)
 
 
