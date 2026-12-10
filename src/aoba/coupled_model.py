@@ -207,9 +207,9 @@ class AOBAConfig:
     enable_milankovitch_orbit: bool = False  # Analytical Berger (1978) / Laskar (2004) Milankovitch orbital evolution
     milankovitch_start_kyr: float = 0.0      # Starting orbital epoch relative to J2000 [kyr] (e.g. -21.0 for LGM)
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
-    re_liq_um: float = 10.0                  # Fallback/1M cloud liquid droplet effective radius [um]
+    re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.85           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.79           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 32                         # Embedded CRM x-grid points per SCVT cell (default 2D 32x1 = 64 km curtain)
     crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac/HPC climate runs)
@@ -733,9 +733,9 @@ def _compute_four_band_radiation_chunked(
     albedo_vis_dif: torch.Tensor,
     albedo_nir_dif: torch.Tensor,
     col_chunk: int,
-    re_liq_um: float | torch.Tensor = 10.0,
+    re_liq_um: float | torch.Tensor = 10.8,
     re_ice_um: float | torch.Tensor = 48.0,
-    cloud_sw_inhomog: float = 0.85,
+    cloud_sw_inhomog: float = 0.79,
     q_dust_c: torch.Tensor | None = None,
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = False,

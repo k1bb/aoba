@@ -397,8 +397,8 @@ def test_phase5_fire_accum_lai_cleaf_and_maml_crop_wetland() -> None:
 def test_phase6_constants_dsl_and_live_ha_vcmax() -> None:
     assert abs(C.GRAVITY - 9.80665) < 1e-6
     assert abs(DSL_DMAX_MM - 15.0) < 1e-6
-    assert abs(AOBAConfig().cloud_sw_inhomog - 0.85) < 1e-6
-    assert abs(default_config_dict()["forcing"]["cloud_sw_inhomog"] - 0.85) < 1e-6
+    assert abs(AOBAConfig().cloud_sw_inhomog - 0.79) < 1e-6
+    assert abs(default_config_dict()["forcing"]["cloud_sw_inhomog"] - 0.79) < 1e-6
     assert abs(default_config_dict()["constants"]["gravity"] - 9.80665) < 1e-6
 
     # DSL cap strictly <= 0.015 m (15 mm) even for completely dry soil

@@ -1070,7 +1070,7 @@ def apply_exact_conservation_closure(
     lam_auto = om_cld * 1.2 * (-torch.expm1(-(r_c * r_c * r_c))) + (1.0 - om_cld) * 0.25 * (-torch.expm1(-(r_c * r_c)))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0150 * (1.0 - 0.78 * inv_fac)
+    lam_liq_base = 0.0220 * (1.0 - 0.85 * inv_fac)
     if nz_tr > 0:
         lam_liq_base[0] = 0.0080
     w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)

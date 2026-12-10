@@ -1775,8 +1775,21 @@ def update_daily_lai_root_height(
     f_cold = torch.sigmoid((C.T_FREEZE - ema_tmin_next) / 5.0)
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
+    mcwd_stress = (
+        torch.sigmoid((bio.cum_deficit - 145.0) / 40.0)
+        * torch.sigmoid((ai - 0.85) / 0.16)
+        * torch.sigmoid((t_home_ann - 289.15) / 3.0)
+    )
+    drought_stress = torch.maximum(
+        torch.maximum(
+            torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
+            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.05)),
+        ),
+        0.88 * mcwd_stress,
+    )
+    drought_pen = EVG_DROUGHT_COST * drought_stress
     c_dec = Z_FOLIAGE_COST
-    c_dec_eff = c_dec * (1.0 + 0.75 * n_scarcity)
+    c_dec_eff = c_dec * (1.0 + 0.80 * n_scarcity * (1.0 - torch.clamp(drought_stress, 0.0, 1.0)))
     c_evg = (EVG_COST_RATIO_BASE + EVG_COST_RATIO_COLD * f_cold + 0.15 * n_scarcity) * c_dec
     eta_evg = torch.clamp(1.0 - EVG_COLD_EFF_PENALTY * f_cold, min=0.40)
     # Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan tau_evg [yr] (lengthens under cold or N scarcity)
@@ -1787,19 +1800,6 @@ def update_daily_lai_root_height(
     # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
     tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.13 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
-    mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 180.0) / 45.0)
-        * torch.sigmoid((ai - 1.08) / 0.18)
-        * torch.sigmoid((t_home_ann - 291.15) / 3.0)
-    )
-    drought_stress = torch.maximum(
-        torch.maximum(
-            torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.05)),
-        ),
-        0.88 * mcwd_stress,
-    )
-    drought_pen = EVG_DROUGHT_COST * drought_stress
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)

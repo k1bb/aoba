@@ -881,8 +881,8 @@ def step_land_carbon_and_fire(
         nturn_l_lit = nturn_l_tot - N_RETRANS_LEAF * nturn_l_tot
         nturn_r_lit = nturn_r_tot - N_RETRANS_ROOT * nturn_r_tot
 
-        # Gross & net plant N demand: daytime new-growth demand + smooth 12-day organ stoichiometric deficit uptake
-        f_upt = -math.expm1(-float(dt) / (12.0 * C.SECONDS_PER_DAY))
+        # Gross & net plant N demand: daytime new-growth demand + smooth 60-day organ stoichiometric deficit uptake
+        f_upt = -math.expm1(-float(dt) / (60.0 * C.SECONDS_PER_DAY))
         d_nl_def = torch.clamp(torch.clamp(lc.c_leaf, min=0.0) / cn_leaf_opt - torch.clamp(lc.n_leaf, min=0.0), min=0.0) * f_upt
         d_nr_def = torch.clamp(torch.clamp(lc.c_root, min=0.0) / CN_ROOT_TARGET - torch.clamp(lc.n_root, min=0.0), min=0.0) * f_upt
         d_nw_def = torch.clamp(torch.clamp(lc.c_wood, min=0.0) / CN_WOOD_TARGET - torch.clamp(lc.n_wood, min=0.0), min=0.0) * f_upt
@@ -890,6 +890,7 @@ def step_land_carbon_and_fire(
         w_nr = (pos_in * (f_root / CN_ROOT_TARGET) + d_nr_def) * is_land
         w_nw = (pos_in * (f_wood / CN_WOOD_TARGET) + d_nw_def) * is_land
         d_n_gross = w_nl + w_nr + w_nw
+        d_n_new = pos_in * (f_leaf / cn_leaf_opt + f_root / CN_ROOT_TARGET + f_wood / CN_WOOD_TARGET) * is_land
         d_n_net = torch.clamp(d_n_gross - n_retrans, min=0.0)
 
         # First-principles soil solute-transport N uptake (Stocker & Prentice, 2024):
@@ -923,12 +924,20 @@ def step_land_carbon_and_fire(
         f_t_bnf = torch.clamp(BNF_COST_S / cost_fix, 0.0, 1.0)
         bnf_asym = (BNF_ASYM_MAX_YR * dt_yr) * f_t_bnf * f_moist[0] * f_freeze[0] * is_land
 
-        # Update N sufficiency EMA phi_N in [0.15, 1.0] strictly during daytime active growth demand (pos_in > 0)
+        # Update N sufficiency EMA phi_N in [0.15, 1.0] from daytime new-growth supply + foliar stoichiometry
         n_supply_tot = n_retrans + u_soil + bnf_sym
-        has_demand = (pos_in > 1.0e-12) & (d_n_gross > 1.0e-12)
+        c_leaf_pos = torch.clamp(lc.c_leaf, min=0.0)
+        n_leaf_pos = torch.clamp(lc.n_leaf, min=0.0)
+        cn_ratio_fac = torch.where(
+            c_leaf_pos > 1.0e-3,
+            torch.clamp(cn_leaf_opt / torch.clamp(c_leaf_pos / torch.clamp(n_leaf_pos, min=1.0e-6), min=15.0), 0.20, 1.0),
+            torch.ones_like(c_leaf_pos),
+        )
+        has_demand = (pos_in > 1.0e-8) & (d_n_new > 1.0e-12)
+        phi_sup = torch.clamp(n_supply_tot / torch.clamp(d_n_new, min=1.0e-12), 0.0, 1.0)
         phi_inst = torch.where(
             has_demand,
-            torch.clamp(n_supply_tot / torch.clamp(d_n_gross, min=1.0e-12), 0.15, 1.0),
+            torch.clamp(0.70 * phi_sup + 0.30 * cn_ratio_fac, 0.15, 1.0),
             phi_prev,
         )
         alpha_phi = -math.expm1(-dt / (PHI_N_EMA_DAYS * C.SECONDS_PER_DAY))

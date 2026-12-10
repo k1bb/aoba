@@ -1216,7 +1216,7 @@ def _ogcm_gm_and_w_core(
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.70 + 1.20 * torch.clamp(torch.abs(slope_raw) / 0.004, 0.0, 1.0)
+    f_slope_gm = 0.70 + 1.80 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
     psi_int = kappa_gm_eff * sx_int
     if enable_submeso and fk_coef_e is not None:
@@ -3658,6 +3658,7 @@ def _eval_ogcm_moc_oht_edge_fields(
     fk_coef_e = 0.06 * torch.clamp(dc_e / lf_e, min=1.0, max=8.0) * (f_abs_e / (f_edge * f_edge + tau_sub_inv * tau_sub_inv))
 
     u_gm_w = torch.zeros_like(u_w)
+    sx_int = torch.zeros_like(u_w[:-1]) if nzo >= 2 else torch.zeros((0, u_w.shape[1]), device=dev, dtype=dt_w)
     if nzo >= 2:
         z_c_w = ogcm.z_c.detach().to(device=dev, dtype=dt_w).unsqueeze(1)
         z_int_m = ogcm.z_w[1:-1].detach().to(device=dev, dtype=dt_w).unsqueeze(1)
@@ -3683,8 +3684,8 @@ def _eval_ogcm_moc_oht_edge_fields(
         else:
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
-        sx_int = slope_raw * torch.clamp(z_int_m / h_bl_e, 0.0, 1.0)
-        f_slope_gm = 0.70 + 1.20 * torch.clamp(torch.abs(slope_raw) / 0.004, 0.0, 1.0)
+        sx_int = slope_raw * (torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2)
+        f_slope_gm = 0.70 + 1.80 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
         psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * sx_int
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)
@@ -3698,7 +3699,25 @@ def _eval_ogcm_moc_oht_edge_fields(
         u_gm_w = (-dpsi / h_e_s) * wet_ef
 
     u_tot = (u_w + u_gm_w) * wet_ef
-    q_diff_e = -(KAPPA_REDI_HORIZ * gm_scale_e.unsqueeze(0) * h_e_eff * (dv_e / dc_e).unsqueeze(0)) * (t1 - t0) * wet_ef
+    dt_dx = ((t1 - t0) / dc_e.unsqueeze(0)) * wet_ef
+    if nzo >= 2:
+        dt_dz_e = 0.5 * (
+            ((t0[1:] - t0[:-1]) / dz_c0_int) * wet_int_c0f
+            + ((t1[1:] - t1[:-1]) / dz_c1_int) * wet_int_c1f
+        )
+        sx_dt_int = (sx_int * dt_dz_e) * wet_int_ef
+        z_pad = torch.zeros_like(dt_dx[0:1])
+        w_pad = torch.zeros_like(wet_int_ef[0:1])
+        has_both = (torch.cat([w_pad, wet_int_ef], dim=0) > 0.5) & (torch.cat([wet_int_ef, w_pad], dim=0) > 0.5)
+        sx_dt_lay = torch.where(
+            has_both,
+            0.5 * (torch.cat([z_pad, sx_dt_int], dim=0) + torch.cat([sx_dt_int, z_pad], dim=0)),
+            torch.zeros_like(dt_dx),
+        )
+        grad_t_redi = (dt_dx + sx_dt_lay) * wet_ef
+    else:
+        grad_t_redi = dt_dx
+    q_diff_e = -(KAPPA_REDI_HORIZ * gm_scale_e.unsqueeze(0) * h_e_eff * dv_e.unsqueeze(0)) * grad_t_redi
     a_face_all = h_e_eff * dv_e.unsqueeze(0)
     t_face_all = 0.5 * (t0 + t1)
     return u_tot, a_face_all, t_face_all, q_diff_e, c0, c1

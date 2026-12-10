@@ -5576,7 +5576,7 @@ kernel void ogcm_gm_slope_psi_edge(
     float slope_raw = clamp(-drho_dx_int / max(drho_dz_e, 1.0e-5f), -smax, smax) * wie;
     float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
     float sx = slope_raw * (t_bl * t_bl);
-    float f_slope_gm = 0.70f + 1.20f * clamp(fabs(slope_raw) * 250.0f, 0.0f, 1.0f);
+    float f_slope_gm = 0.70f + 1.80f * clamp(fabs(slope_raw) * (1.0f / 0.0018f), 0.0f, 1.0f);
     float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_slope_gm;
     float psi_k = kgm * sx;
 
@@ -7589,7 +7589,7 @@ kernel void crm_distill_closure_col(
             float lam_auto = om_cld * lam_auto_liq + (1.0f - om_cld) * lam_auto_ice;
             float alpha_amp = om_cld * 1.8f + (1.0f - om_cld) * 0.8f;
             float alpha_nn = exp(alpha_amp * tanh(0.35f * rp2_k));
-            float lam_liq_b = (k == 0u) ? 0.0080f : (0.0150f * (1.0f - 0.78f * inv_fac));
+            float lam_liq_b = (k == 0u) ? 0.0080f : (0.0220f * (1.0f - 0.85f * inv_fac));
             float w_moist_anvil = (1.0f - w_low_ice) * (1.0f - w_dry_ft_col);
             float lam_ice_b = 0.030f - 0.014f * w_moist_anvil;
             float lam_base = om_cld * lam_liq_b + (1.0f - om_cld) * lam_ice_b;
@@ -9328,7 +9328,7 @@ kernel void land_carbon_cn_fire_prep_tile(
         nturn_l_lit = 0.50f * nturn_l_tot;
         nturn_r_lit = 0.75f * nturn_r_tot;
 
-        float f_upt = _aoba_neg_expm1_neg(dt / (12.0f * 86400.0f));
+        float f_upt = _aoba_neg_expm1_neg(dt / (60.0f * 86400.0f));
         float d_nl_def = max(max(c_leaf, 0.0f) / cn_leaf_opt - max(nl, 0.0f), 0.0f) * f_upt;
         float d_nr_def = max(max(c_root, 0.0f) / 45.0f - max(nr, 0.0f), 0.0f) * f_upt;
         float d_nw_def = max(max(c_wood, 0.0f) / 250.0f - max(nw, 0.0f), 0.0f) * f_upt;
@@ -9336,6 +9336,7 @@ kernel void land_carbon_cn_fire_prep_tile(
         float w_nr = pos_in * (f_root / 45.0f) + d_nr_def;
         float w_nw = pos_in * (f_wood / 250.0f) + d_nw_def;
         float d_n_gross = w_nl + w_nr + w_nw;
+        float d_n_new = pos_in * (f_leaf / cn_leaf_opt + f_root / 45.0f + f_wood / 250.0f);
         float d_n_net = max(d_n_gross - n_retrans, 0.0f);
 
         float nmin_av = max(nmin, 0.0f);
@@ -9360,9 +9361,15 @@ kernel void land_carbon_cn_fire_prep_tile(
         bnf_asym = (4.5e-4f * dt_yr) * f_t_bnf * f_mst[0] * f_frz[0];
 
         float n_sup = n_retrans + u_soil + bnf_sym;
-        bool has_day_dem = (pos_in > 1.0e-12f && d_n_gross > 1.0e-12f);
+        float c_l_pos = max(c_leaf, 0.0f);
+        float n_l_pos = max(nl, 0.0f);
+        float cn_ratio_fac = (c_l_pos > 1.0e-3f)
+            ? clamp(cn_leaf_opt / max(c_l_pos / max(n_l_pos, 1.0e-6f), 15.0f), 0.20f, 1.0f)
+            : 1.0f;
+        bool has_day_dem = (pos_in > 1.0e-8f && d_n_new > 1.0e-12f);
         if (has_day_dem) {
-            float phi_inst = clamp(n_sup / max(d_n_gross, 1.0e-12f), 0.15f, 1.0f);
+            float phi_sup = clamp(n_sup / max(d_n_new, 1.0e-12f), 0.0f, 1.0f);
+            float phi_inst = clamp(0.70f * phi_sup + 0.30f * cn_ratio_fac, 0.15f, 1.0f);
             float a_phi = _aoba_neg_expm1_neg(dt / (15.0f * 86400.0f));
             aux_io[i] = clamp((1.0f - a_phi) * phi_prev + a_phi * phi_inst, 0.15f, 1.0f);
         } else {
