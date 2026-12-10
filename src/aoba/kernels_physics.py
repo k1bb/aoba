@@ -5562,7 +5562,8 @@ kernel void ogcm_gm_slope_psi_edge(
     float slope_raw = clamp(-drho_dx_int / max(drho_dz_e, 1.0e-5f), -smax, smax) * wie;
     float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
     float sx = slope_raw * (t_bl * t_bl);
-    float kgm = use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x;
+    float f_strat_gm = clamp((f_p0.z * max(drho_dz_e, 0.0f)) * 25000.0f, 0.35f, 2.20f);
+    float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_strat_gm;
     float psi_k = kgm * sx;
 
     if (use_submeso) {
@@ -9255,8 +9256,9 @@ kernel void land_carbon_cn_fire_prep_tile(
     w_root_col = max(w_root_col, 15.0f);
     float f_mst_root = 0.5f * (f_mst[0] + f_mst[1]);
 
-    float hc_sq = h_canopy * h_canopy;
-    float f_wood_base = 0.38f * (hc_sq / (hc_sq + 16.0f));
+    float hc_pos = max(h_canopy, 0.0f);
+    float f_xylo_w = 1.0f / (1.0f + exp(-(t0_c - 5.0f) * 0.5f));
+    float f_wood_base = f_xylo_w * (0.08f + 0.30f * (hc_pos / (hc_pos + 3.5f)));
     float f_root_base = 0.45f * (1.0f - f_wood_base);
     float phi_prev = enable_n ? clamp(aux_io[i], 0.15f, 1.0f) : 1.0f;
     float d_mst_shift = 0.24f * (1.0f - f_mst_root);

@@ -1135,12 +1135,12 @@ V_{c\max,\mathrm{opt}}^{\mathrm{C4}} &= A_{l,\mathrm{opt}}^{\mathrm{C4}}\,\frac{
 \end{aligned} \tag{7.15}
 $$
 
-自律 $\mathrm{C}_4$ 優占度 $F_4$（Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026）は、南中純同化速度の相対優位度 $\Delta A_{\mathrm{rel}}$ に、生育期低温ゲート $f_{\mathrm{chill,C4}} = \sigma(0.35(T_g - 285.15))$ および木本上層林冠による被陰のみを反映する Beer–Lambert ギャップ透過率 $\exp(-k L\, f_{\mathrm{woody}})$（$k = 0.50$、木本閉鎖係数 $f_{\mathrm{woody}} = \sigma((h_c - 8)/3)$）を乗じた目標値 $F_{4,\mathrm{tgt}}$ へ約 60 日時定数（$0.25\alpha_{\mathrm{EMA}}$）で緩和する。これにより閉鎖高木林下では $\mathrm{C}_4$ 草本が排除されつつ、草地・サバンナの自家被陰が抑止される：
+自律 $\mathrm{C}_4$ 優占度 $F_4$（Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026）は、南中純同化速度の相対優位度 $\Delta A_{\mathrm{rel}}$ に、生育期低温ゲート $f_{\mathrm{chill,C4}} = \sigma(0.35(T_g - 285.15))$ および木本上層林冠による被陰を反映する Beer–Lambert ギャップ透過率 $\exp(-k L\, f_{\mathrm{woody}})$（$k = 0.50$、木本閉鎖係数 $f_{\mathrm{woody}} = \sigma((h_c - 5.5)/2.5)(0.35 + 0.65 f_{\mathrm{evg}})$）を乗じた目標値 $F_{4,\mathrm{tgt}}$ へ約 60 日時定数（$0.25\alpha_{\mathrm{EMA}}$）で緩和する。これにより閉鎖高木林下では $\mathrm{C}_4$ 草本が排除されつつ、開放サバンナの自家被陰が抑止される：
 
 $$
 \begin{aligned}
 \Delta A_{\mathrm{rel}} &= \frac{A_{n,\mathrm{C4}}^{\mathrm{mid}} - A_{n,\mathrm{C3}}^{\mathrm{mid}}}{|A_{n,\mathrm{C3}}^{\mathrm{mid}}| + 1.0}, \\
-f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 8.0}{3.0}\right), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
+f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 5.5}{2.5}\right)(0.35 + 0.65 f_{\mathrm{evg}}), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
 F_{4,\mathrm{tgt}} &= \exp(-k L\,f_{\mathrm{woody}})\,f_{\mathrm{chill,C4}}\,\sigma\!\big(8(\Delta A_{\mathrm{rel}} - 0.04)\big)
 \end{aligned} \tag{7.16}
 $$
@@ -1260,7 +1260,7 @@ Kikuzawa (1991, Eq. 5) の最適常緑葉寿命 $\tau_{\mathrm{evg}}$（葉老�
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 180}{45}\right)\sigma\!\left(\frac{\mathrm{AI} - 1.08}{0.18}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 291.15}{3.0}\right)\right), \\
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\sigma\!\big(4.0(\mathrm{AI} - 1.05)\big),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 180}{45}\right)\sigma\!\left(\frac{\mathrm{AI} - 1.08}{0.18}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 291.15}{3.0}\right)\right), \\
 g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 13.8\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.13 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{27}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{6(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)\big(1 - 0.75\,f_{\mathrm{C4}}\big)
@@ -1436,11 +1436,12 @@ R_{h,\mathrm{atm}} &= (1 - f_{\mathrm{fluv}})R_h, \qquad F_{C,\mathrm{riv}} = f_
 \end{aligned} \tag{7.41}
 $$
 
-1. **独立栄養呼吸および機能均衡動的炭素配分**：活性辺材バイオマス（$C_{\mathrm{sap}} = \min[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)]$, $r_{\mathrm{sap}} = 0.022\ \mathrm{yr^{-1}}$）・細根（$0.14\ \mathrm{yr^{-1}}$）の $Q_{10}=2.0$ 維持呼吸と葉暗呼吸 $R_{\mathrm{leaf}}$ の和に対し正の余剰へ成長呼吸 $20\%$（Clark et al., 2011）を加える。新成長炭素の配分では樹高依存の基本木部配分 $f_{w0}$ に加え、窒素制限時（$\phi_N < 1$）に細根配分を自律増加させる機能均衡則（Stocker & Prentice, 2024）を適用する：
+1. **独立栄養呼吸および機能均衡動的炭素配分**：活性辺材バイオマス（$C_{\mathrm{sap}} = \min[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)]$, $r_{\mathrm{sap}} = 0.022\ \mathrm{yr^{-1}}$）・細根（$0.14\ \mathrm{yr^{-1}}$）の $Q_{10}=2.0$ 維持呼吸と葉暗呼吸 $R_{\mathrm{leaf}}$ の和に対し正の余剰へ成長呼吸 $20\%$（Clark et al., 2011）を加える。新成長炭素の配分では木部形成温度ゲート付き基本木部配分 $f_{w0}$・アロメトリー自己間引き上限（$1.12 \times 0.16$、45 日時定数で難分解木質リターへ移送）に加え、窒素制限時（$\phi_N < 1$）に細根配分を自律増加させる機能均衡則（Stocker & Prentice, 2024）を適用する：
 
 $$
 \begin{aligned}
-f_{w0} &= 0.38\,\frac{h_c^2}{h_c^2 + 16.0}, \qquad C_{\mathrm{sap}} = \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \\
+f_{w0} &= f_{\mathrm{xylo}}(T_{s,0})\left(0.08 + 0.30\,\frac{h_c}{h_c + 3.5}\right), \qquad f_{\mathrm{xylo}}(T_{s,0}) = \sigma\!\left(\frac{T_{s,0} - 278.15}{2.0}\right), \\
+C_{\mathrm{sap}} &= \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \qquad C_{w,\mathrm{cap}} = (1.12 \times 0.16)\,\frac{h_c}{h_c + 1.5}\,h_c^{1.30}, \\
 f_{\mathrm{root}} &= \operatorname{clamp}\!\big(0.45(1 - f_{w0}) + 0.35(1 - \phi_N) + 0.24(1 - f_{\mathrm{moist,root}}),\ 0.15,\ 0.72\big)
 \end{aligned} \tag{7.42}
 $$
@@ -2008,12 +2009,12 @@ $$
 
 ここで $n_{\mathrm{int},v}(e)$ は辺端点 $\{v_0(e), v_1(e)\}$ のうち 3 辺すべてが湿潤な双対頂点の数、$S_v$ は双対頂点計量テンソル $\sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,\mathbf{n}_{\perp,e}\mathbf{n}_{\perp,e}^T$ の最大固有値である。
 
-5. **解像度適応 GM90・Fox-Kemper サブメソ再成層・FCT-$z^*$ 移流・回転 Redi 拡散・増分陰的鉛直拡散**：中立面勾配 $S_x$（$|S_x| \le 10^{-2}$、境界層内線形テーパ）に対し、Hallberg (2013) のロスビー変形半径 $L_d$ 適応 GM90 流れ関数 $\Psi_{\mathrm{GM}}$（$\kappa_{\mathrm{GM}} = 320\ \mathrm{m^2\ s^{-1}}$）と Fox-Kemper et al. (2008, Eq. 5; 2011) の混合層サブメソ渦流れ関数 $\Psi_{\mathrm{MLE}}$ の和からボーラス速度 $u_{\mathrm{GM},k}$ を得る。トレーサ輸送は $z^*$ 座標（層厚 $h^*_k$・相対鉛直流 $w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017）上の偏差形式 Zalesak FCT 移流および完全回転 Redi 等密度面拡散（$\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$、既定 `enable_ogcm_scale_aware_redi = true` により GM90 と同じ Hallberg 因子を乗算し、赤道・渦許容格子での対角鉛直項 $K_{v,\mathrm{Redi}} \propto S_x^2$ による熱帯水温躍層の過剰浸食を抑制）で積分し、鉛直拡散は float32 桁落ちドリフトを完全排除する増分形式＋厳密テレスコーピングフラックス再構成＋Neumaier/Kahan 加算で解く：
+5. **解像度適応 GM90・Fox-Kemper サブメソ再成層・FCT-$z^*$ 移流・回転 Redi 拡散・増分陰的鉛直拡散**：中立面勾配 $S_x$（$|S_x| \le 10^{-2}$、境界層内 2 次テーパ）に対し、Hallberg (2013) のロスビー変形半径 $L_d$ 適応および Ferreira et al. (2005) / Danabasoglu & Marshall (2007) の成層強度適応 GM90 流れ関数 $\Psi_{\mathrm{GM}}$（$\kappa_{\mathrm{GM}} = 500\ \mathrm{m^2\ s^{-1}}$、基準浮力振動数二乗 $N_{\mathrm{ref}}^2 = 4.0\times 10^{-5}\ \mathrm{s^{-2}}$）と Fox-Kemper et al. (2008, Eq. 5; 2011) の混合層サブメソ渦流れ関数 $\Psi_{\mathrm{MLE}}$ の和からボーラス速度 $u_{\mathrm{GM},k}$ を得る。トレーサ輸送は $z^*$ 座標（層厚 $h^*_k$・相対鉛直流 $w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017）上の偏差形式 Zalesak FCT 移流および完全回転 Redi 等密度面拡散（$\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$、既定 `enable_ogcm_scale_aware_redi = true` により GM90 と同じ Hallberg 因子を乗算し、赤道・渦許容格子での対角鉛直項 $K_{v,\mathrm{Redi}} \propto S_x^2$ による熱帯水温躍層の過剰浸食を抑制）で積分し、鉛直拡散は float32 桁落ちドリフトを完全排除する増分形式＋厳密テレスコーピングフラックス再構成＋Neumaier/Kahan 加算で解く：
 
 $$
 \begin{aligned}
-\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad K_{\mathrm{Redi},e} = \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \\
-\Psi_{\mathrm{MLE}} &= C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
+\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\,f_{\mathrm{strat,GM}}(N^2)\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad f_{\mathrm{strat,GM}}(N^2) = \operatorname{clamp}\!\left(\frac{N^2}{N_{\mathrm{ref}}^2},\ 0.35,\ 2.20\right), \\
+K_{\mathrm{Redi},e} &= \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \qquad \Psi_{\mathrm{MLE}} = C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
 u_{\mathrm{GM},k} &= -\frac{\Psi_{k+1/2} - \Psi_{k-1/2}}{h_{e,k}}, \qquad h^*_k = h_{c,k}\left(1 + \frac{\eta}{H}\right), \qquad (I + L)\Delta q = -L q
 \end{aligned} \tag{9.7}
 $$

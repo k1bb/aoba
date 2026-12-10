@@ -1135,12 +1135,12 @@ V_{c\max,\mathrm{opt}}^{\mathrm{C4}} &= A_{l,\mathrm{opt}}^{\mathrm{C4}}\,\frac{
 \end{aligned} \tag{7.15}
 $$
 
-Autonomous $\mathrm{C}_4$ dominance $F_4$ (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026) relaxes on an approximately 60-day ecological turnover timescale ($0.25\alpha_{\mathrm{EMA}}$) toward the midday relative net-assimilation advantage $\Delta A_{\mathrm{rel}}$ gated by a growing-season chilling factor $f_{\mathrm{chill,C4}} = \sigma(0.35(T_g - 285.15))$ and woody-overstory Beer-Lambert shading $f_{\mathrm{open}} = \exp(-k L\, f_{\mathrm{woody}})$, where $f_{\mathrm{woody}} = \sigma((h_c - 8)/3)$ prevents productive open grasslands and savannas from shading out their own $\mathrm{C}_4$ fraction while still excluding $\mathrm{C}_4$ understory beneath tall closed forests:
+Autonomous $\mathrm{C}_4$ dominance $F_4$ (Scott & Smith, 2022, Eq. 26; Luo et al., 2024; Lavergne et al., 2026) relaxes on an approximately 60-day ecological turnover timescale ($0.25\alpha_{\mathrm{EMA}}$) toward the midday relative net-assimilation advantage $\Delta A_{\mathrm{rel}}$ gated by a growing-season chilling factor $f_{\mathrm{chill,C4}} = \sigma(0.35(T_g - 285.15))$ and woody-overstory Beer-Lambert shading $f_{\mathrm{open}} = \exp(-k L\, f_{\mathrm{woody}})$, where $f_{\mathrm{woody}} = \sigma((h_c - 5.5)/2.5)(0.35 + 0.65 f_{\mathrm{evg}})$ prevents productive open savannas from shading out their own $\mathrm{C}_4$ fraction while excluding $\mathrm{C}_4$ understory beneath tall closed forests:
 
 $$
 \begin{aligned}
 \Delta A_{\mathrm{rel}} &= \frac{A_{n,\mathrm{C4}}^{\mathrm{mid}} - A_{n,\mathrm{C3}}^{\mathrm{mid}}}{|A_{n,\mathrm{C3}}^{\mathrm{mid}}| + 1.0}, \\
-f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 8.0}{3.0}\right), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
+f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 5.5}{2.5}\right)(0.35 + 0.65 f_{\mathrm{evg}}), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
 F_{4,\mathrm{tgt}} &= \exp(-k L\,f_{\mathrm{woody}})\,f_{\mathrm{chill,C4}}\,\sigma\!\big(8(\Delta A_{\mathrm{rel}} - 0.04)\big)
 \end{aligned} \tag{7.16}
 $$
@@ -1260,7 +1260,7 @@ Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b
 $$
 \begin{aligned}
 \tau_{\mathrm{evg}} &= \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 180}{45}\right)\sigma\!\left(\frac{\mathrm{AI} - 1.08}{0.18}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 291.15}{3.0}\right)\right), \\
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\sigma\!\big(4.0(\mathrm{AI} - 1.05)\big),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 180}{45}\right)\sigma\!\left(\frac{\mathrm{AI} - 1.08}{0.18}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 291.15}{3.0}\right)\right), \\
 g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 13.8\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.13 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{27}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
 f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{6(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)\big(1 - 0.75\,f_{\mathrm{C4}}\big)
@@ -1436,11 +1436,12 @@ R_{h,\mathrm{atm}} &= (1 - f_{\mathrm{fluv}})R_h, \qquad F_{C,\mathrm{riv}} = f_
 \end{aligned} \tag{7.41}
 $$
 
-1. **Autotrophic respiration & functional-balance dynamic allocation**: Combines leaf respiration, $Q_{10}=2.0$ maintenance respiration over active sapwood biomass ($C_{\mathrm{sap}} = \min[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)]$, $r_{\mathrm{sap}} = 0.022\ \mathrm{yr^{-1}}$) and fine roots ($0.14\ \mathrm{yr^{-1}}$), and $20\%$ growth respiration (Clark et al., 2011). Height-dependent baseline wood allocation $f_{w0}$ and nitrogen-responsive fine-root functional balance (Stocker & Prentice, 2024) shift carbon into roots under N scarcity ($\phi_N < 1$):
+1. **Autotrophic respiration & functional-balance dynamic allocation**: Combines leaf respiration, $Q_{10}=2.0$ maintenance respiration over active sapwood biomass ($C_{\mathrm{sap}} = \min[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)]$, $r_{\mathrm{sap}} = 0.022\ \mathrm{yr^{-1}}$) and fine roots ($0.14\ \mathrm{yr^{-1}}$), and $20\%$ growth respiration (Clark et al., 2011). Height- and xylogenesis-dependent baseline wood allocation $f_{w0}$, structural allometric wood thinning cap ($1.12 \times 0.16$, 45-day relaxation into slow woody litter), and nitrogen-responsive fine-root functional balance (Stocker & Prentice, 2024) shift carbon into roots under N scarcity ($\phi_N < 1$):
 
 $$
 \begin{aligned}
-f_{w0} &= 0.38\,\frac{h_c^2}{h_c^2 + 16.0}, \qquad C_{\mathrm{sap}} = \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \\
+f_{w0} &= f_{\mathrm{xylo}}(T_{s,0})\left(0.08 + 0.30\,\frac{h_c}{h_c + 3.5}\right), \qquad f_{\mathrm{xylo}}(T_{s,0}) = \sigma\!\left(\frac{T_{s,0} - 278.15}{2.0}\right), \\
+C_{\mathrm{sap}} &= \min\!\big[C_w,\ (0.045\,L_{\mathrm{eff}} + 0.015)\max(h_c,\ 0.5)\big], \qquad C_{w,\mathrm{cap}} = (1.12 \times 0.16)\,\frac{h_c}{h_c + 1.5}\,h_c^{1.30}, \\
 f_{\mathrm{root}} &= \operatorname{clamp}\!\big(0.45(1 - f_{w0}) + 0.35(1 - \phi_N) + 0.24(1 - f_{\mathrm{moist,root}}),\ 0.15,\ 0.72\big)
 \end{aligned} \tag{7.42}
 $$
@@ -2008,12 +2009,12 @@ $$
 
 where $n_{\mathrm{int},v}(e)$ counts wet three-edge interior vertices among $\{v_0(e), v_1(e)\}$ and $S_v$ is the dominant eigenvalue of the dual-vertex metric tensor $\sum_{e\in\mathcal{E}(v)} w_{\mathrm{skew},e}\,\mathbf{n}_{\perp,e}\mathbf{n}_{\perp,e}^T$.
 
-5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered linearly across the boundary layer), Hallberg (2013) Rossby-radius-aware GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 320\ \mathrm{m^2\ s^{-1}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$, multiplied by the same Hallberg resolution factor as GM90 by default via `enable_ogcm_scale_aware_redi = true` so equatorial and eddy-permitting diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ does not erode resolved tropical thermoclines), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
+5. **Resolution-Aware GM90, Fox-Kemper Submesoscale Restratification, FCT-$z^*$ Advection, Rotated Redi Diffusion & Increment Implicit Vertical Diffusion**: From neutral slopes $S_x$ ($|S_x| \le 10^{-2}$, tapered quadratically across the boundary layer), Hallberg (2013) Rossby-radius-aware and Ferreira et al. (2005) / Danabasoglu & Marshall (2007) stratification-scaled GM90 streamfunction $\Psi_{\mathrm{GM}}$ ($\kappa_{\mathrm{GM}} = 500\ \mathrm{m^2\ s^{-1}}$, $N_{\mathrm{ref}}^2 = 4.0\times 10^{-5}\ \mathrm{s^{-2}}$) and Fox-Kemper et al. (2008, Eq. 5; 2011) mixed-layer eddy streamfunction $\Psi_{\mathrm{MLE}}$ yield bolus velocity $u_{\mathrm{GM},k}$. Tracers advance in $z^*$ coordinates ($h^*_k, w^*_{k+1/2}$; Adcroft & Campin, 2004; Danilov et al., 2017) with anomaly-form Zalesak FCT advection, full rotated Redi diffusion ($\kappa_{\mathrm{Redi}} = 900\ \mathrm{m^2\ s^{-1}}$, multiplied by the same Hallberg resolution factor as GM90 by default via `enable_ogcm_scale_aware_redi = true` so equatorial and eddy-permitting diagonal $K_{v,\mathrm{Redi}} \propto S_x^2$ does not erode resolved tropical thermoclines), and increment-form implicit vertical diffusion with telescoping flux reconstruction and Neumaier/Kahan summation:
 
 $$
 \begin{aligned}
-\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad K_{\mathrm{Redi},e} = \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \\
-\Psi_{\mathrm{MLE}} &= C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
+\Psi_{\mathrm{GM}} &= \kappa_{\mathrm{GM}}\,f_{\mathrm{strat,GM}}(N^2)\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1} S_x, \qquad f_{\mathrm{strat,GM}}(N^2) = \operatorname{clamp}\!\left(\frac{N^2}{N_{\mathrm{ref}}^2},\ 0.35,\ 2.20\right), \\
+K_{\mathrm{Redi},e} &= \kappa_{\mathrm{Redi}}\left[1 + \left(\frac{L_d}{\Delta c_e}\right)^2\right]^{-1}, \qquad \Psi_{\mathrm{MLE}} = C_{\mathrm{FK}}\,h_{\mathrm{BL}}^2\,(\partial_x b_{\mathrm{ml}})\,(1 - \xi^2)\left(1 + \frac{5}{21}\xi^2\right), \\
 u_{\mathrm{GM},k} &= -\frac{\Psi_{k+1/2} - \Psi_{k-1/2}}{h_{e,k}}, \qquad h^*_k = h_{c,k}\left(1 + \frac{\eta}{H}\right), \qquad (I + L)\Delta q = -L q
 \end{aligned} \tag{9.7}
 $$

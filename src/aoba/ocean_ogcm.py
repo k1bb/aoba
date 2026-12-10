@@ -208,7 +208,7 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 320.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_GM: float = 500.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
 KAPPA_REDI_HORIZ: float = 900.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
@@ -1214,7 +1214,10 @@ def _ogcm_gm_and_w_core(
     taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2
     sx_int = slope_raw * taper_bl
 
-    kappa_gm_eff = (KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM
+    # Stratification-dependent GM diffusivity (Ferreira et al., 2005; Danabasoglu & Marshall, 2007):
+    # N^2 / N_ref^2 scaling with N_ref^2 = 4e-5 s^-2 (1/N_ref^2 = 25000 s^2) in [0.35, 2.20].
+    f_strat_gm = torch.clamp(((C.GRAVITY / C.RHO_SEAWATER) * torch.clamp(drho_dz_e, min=0.0)) * 25000.0, 0.35, 2.20)
+    kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_strat_gm
     psi_int = kappa_gm_eff * sx_int
     if enable_submeso and fk_coef_e is not None:
         # Fox-Kemper et al. (2008, JPO, Eq. 5) mixed-layer baroclinic eddy overturning streamfunction
@@ -3622,7 +3625,8 @@ def _eval_ogcm_moc_oht_edge_fields(
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
         sx_int = slope_raw * torch.clamp(z_int_m / h_bl_e, 0.0, 1.0)
-        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * sx_int
+        f_strat_gm = torch.clamp(((C.GRAVITY / C.RHO_SEAWATER) * torch.clamp(drho_dz_e, min=0.0)) * 25000.0, 0.35, 2.20)
+        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_strat_gm * sx_int
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)
         xi = 2.0 * torch.clamp(z_norm, 0.0, 1.0) - 1.0

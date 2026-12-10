@@ -974,7 +974,7 @@ def update_daily_acclimation_smith(
     # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed evergreen forests (Luo et al., 2024; Still et al., 2003).
     # Weight shading by evergreen habit so seasonal deciduous savannas preserve open light windows for C4 grasses.
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
-    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 10.0) / 3.5) * (0.25 + 0.75 * fevg_sh)
+    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 5.5) / 2.5) * (0.35 + 0.65 * fevg_sh)
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0) * f_woody_shade)
     f4_target = (
         herb_openness
@@ -1795,7 +1795,7 @@ def update_daily_lai_root_height(
     drought_stress = torch.maximum(
         torch.maximum(
             torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0),
+            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.05)),
         ),
         0.88 * mcwd_stress,
     )
@@ -1817,9 +1817,9 @@ def update_daily_lai_root_height(
     f_past_eff = torch.clamp(f_pasture, 0.0, 1.0) if f_pasture is not None else None
     f_evg_prev = bio.f_evg if bio.f_evg is not None else (0.5 * veg.to(daily_temp_k.dtype))
     alpha_evg_nat = torch.where(
-        torch.abs(f_evg_target - f_evg_prev) > 0.30,
-        torch.full_like(f_evg_target, 2.5 * alpha_yr),
-        torch.full_like(f_evg_target, alpha_yr),
+        torch.abs(f_evg_target - f_evg_prev) > 0.18,
+        torch.full_like(f_evg_target, 3.5 * alpha_yr),
+        torch.full_like(f_evg_target, 1.5 * alpha_yr),
     )
     if f_crop_eff is not None or f_past_eff is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(f_evg_target)
@@ -1943,11 +1943,11 @@ def update_daily_lai_root_height(
         hc_target = f_nat * hc_target + fc_0 * torch.clamp(hc_target, max=1.2) + fp_0 * torch.clamp(hc_target, max=0.5)
     alpha_hc_base = torch.where(
         hc_target > bio.h_canopy,
-        torch.full_like(hc_target, 3.5 * alpha_yr),
+        torch.full_like(hc_target, 5.0 * alpha_yr),
         torch.where(
-            (ws_b < 0.35) | (bio.h_canopy > hc_target + 4.0),
-            torch.full_like(hc_target, 4.5 * alpha_yr),
-            torch.full_like(hc_target, 2.2 * alpha_yr),
+            (ws_b < 0.35) | (bio.h_canopy > hc_target + 3.0),
+            torch.full_like(hc_target, 6.0 * alpha_yr),
+            torch.full_like(hc_target, 2.5 * alpha_yr),
         ),
     )
     if f_managed is not None:
