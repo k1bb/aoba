@@ -451,6 +451,63 @@ def apply_scvt_storm_smagorinsky(
 # ---------------------------------------------------------------------------
 # 3. Positive-Definite Zalesak FCT Tracer Advection on SCVT Voronoi Grid
 # ---------------------------------------------------------------------------
+def _compute_fct_horiz_nsub(
+    mesh: SCVTMesh,
+    uh_edge: torch.Tensor,
+    mass_old: torch.Tensor,
+    dt: float,
+) -> int:
+    """Return minimum stable horizontal FCT substep count from actual cell-outflow Courant number.
+
+    Vertical FCT predictor is unconditionally monotone via implicit Thomas sweep on both CPU and GPU,
+    so only horizontal explicit donor-cell outflow Courant `C_h <= 0.85` constrains `n_sub`.
+    Falls back to a static upper bound during CUDA Graph capture / torch.compile.
+    """
+    dx_min = getattr(mesh, "_dc_edge_min_m", None)
+    if dx_min is None:
+        dx_min = float(mesh.dc_edge.min().item())
+        setattr(mesh, "_dc_edge_min_m", dx_min)
+    dt_abs = abs(float(dt))
+    if dt_abs <= 0.0:
+        return 1
+    is_capturing = (
+        (uh_edge.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
+        or (hasattr(torch, "compiler") and torch.compiler.is_compiling())
+    )
+    if is_capturing:
+        return max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
+
+    ow_cache = getattr(mesh, "_fct_outflow_w", None)
+    if ow_cache is None or ow_cache.device != uh_edge.device or ow_cache.dtype != uh_edge.dtype:
+        ow_cache = (
+            (mesh.dv_edge[mesh.edges_on_cell] * mesh.edge_sign_on_cell)
+            / torch.clamp(mesh.area_cell.unsqueeze(-1), min=1.0)
+        ).to(device=uh_edge.device, dtype=uh_edge.dtype).contiguous()
+        setattr(mesh, "_fct_outflow_w", ow_cache)
+    out_fl = torch.clamp(uh_edge[:, mesh.edges_on_cell] * ow_cache.unsqueeze(0), min=0.0).sum(dim=-1)
+    cfl_h_max = float((dt_abs * out_fl / torch.clamp(mass_old, min=1.0e-4)).max().item())
+    if not math.isfinite(cfl_h_max):
+        return max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
+    return max(1, int(math.ceil(cfl_h_max / 0.85)))
+
+
+def resolve_rk3_stage_n_ac(stage_idx: int, dtau: float, dt_ac_max: float) -> int:
+    """MPAS/Klemp-Skamarock asymmetric RK3 acoustic substep count.
+
+    Predictor Stages 0 (`dt/3`) and 1 (`dt/2`) start fresh from `U^0` and only supply slow tendencies
+    to the next stage, allowing mild acoustic Courant relaxation while final Stage 2 (`dt`) enforces
+    the full terrain-following `dt_ac_max` limit for exact time-averaged mass-flux conservation.
+    """
+    dt_ac_lim = max(float(dt_ac_max), 0.1)
+    if stage_idx == 0:
+        fac = 1.18
+    elif stage_idx == 1:
+        fac = 1.12
+    else:
+        fac = 1.00
+    return max(1, int(math.ceil(abs(float(dtau)) / (fac * dt_ac_lim))))
+
+
 def fct_advect_scvt_batch(
     mesh: SCVTMesh,
     q_batch: torch.Tensor,
@@ -461,12 +518,10 @@ def fct_advect_scvt_batch(
     dt: float,
     *,
     max_batch: int | None = None,
+    _n_sub: int | None = None,
 ) -> torch.Tensor:
     """Batched positive-definite SCVT Zalesak FCT over `[B, Nz, N_cells]`."""
-    dx_min = getattr(mesh, "_dc_edge_min_m", None)
-    if dx_min is None:
-        dx_min = float(mesh.dc_edge.min().item())
-        setattr(mesh, "_dc_edge_min_m", dx_min)
+    n_sub = _n_sub if _n_sub is not None else _compute_fct_horiz_nsub(mesh, uh_edge, mass_old, dt)
     if q_batch.ndim == 3:
         b_tot = int(q_batch.shape[0])
         b_max = (
@@ -479,13 +534,12 @@ def fct_advect_scvt_batch(
                 [
                     fct_advect_scvt_batch(
                         mesh, q_batch[b0 : min(b0 + b_max, b_tot)], mass_old, mass_new, uh_edge, omega_z, dt,
-                        max_batch=b_max,
+                        max_batch=b_max, _n_sub=n_sub,
                     )
                     for b0 in range(0, b_tot, b_max)
                 ],
                 dim=0,
             )
-    n_sub = max(1, int(math.ceil(dt * 150.0 / (0.85 * max(dx_min, 1.0)))))
     if q_batch.ndim == 3 and can_use_crm_metal(q_batch[0], max_nz=128):
         if n_sub == 1:
             return dispatch_scvt_fct_advect_metal(
@@ -515,7 +569,7 @@ def fct_advect_scvt_batch(
         return cur
     return torch.stack(
         [
-            fct_advect_scvt(mesh, q_batch[b], mass_old, mass_new, uh_edge, omega_z, dt)
+            fct_advect_scvt(mesh, q_batch[b], mass_old, mass_new, uh_edge, omega_z, dt, _n_sub=n_sub)
             for b in range(q_batch.shape[0])
         ],
         dim=0,
@@ -633,6 +687,8 @@ def fct_advect_scvt(
     uh_edge: torch.Tensor,
     omega_z: torch.Tensor,
     dt: float,
+    *,
+    _n_sub: int | None = None,
 ) -> torch.Tensor:
     """Advect non-negative scalar `q` `[Nz, N_cells]` with exact mass conservation & positivity.
 
@@ -655,17 +711,9 @@ def fct_advect_scvt(
             uh_edge=uh_edge,
             omega_z=omega_z,
             dt=dt,
+            _n_sub=_n_sub,
         ).squeeze(0)
-    if q.device.type != "cpu":
-        dx_min = getattr(mesh, "_dc_edge_min_m", None)
-        if dx_min is None:
-            dx_min = float(mesh.dc_edge.min().item())
-            setattr(mesh, "_dc_edge_min_m", dx_min)
-        n_sub = max(1, int(math.ceil(dt * 150.0 / (0.85 * max(dx_min, 1.0)))))
-    else:
-        out_fl = torch.clamp((uh_edge * mesh.dv_edge)[:, mesh.edges_on_cell] * mesh.edge_sign_on_cell, min=0.0).sum(dim=-1) / mesh.area_cell
-        cfl_h_max = float((dt * out_fl / torch.clamp(mass_old, min=1.0e-4)).max().item())
-        n_sub = max(1, int(math.ceil(cfl_h_max / 0.85)))
+    n_sub = _n_sub if _n_sub is not None else _compute_fct_horiz_nsub(mesh, uh_edge, mass_old, dt)
     if n_sub == 1:
         return _fct_advect_scvt_single(mesh, q, mass_old, mass_new, uh_edge, omega_z, dt)
     cur = q
@@ -1171,7 +1219,7 @@ def _step_scvt_rk3_hevi_impl(
             eta_pair = 0.5 * (eta_e.unsqueeze(-1) + eta_e[:, ep_idx])
             rot_acc = (w_trisk * eta_pair * u_s[:, ep_idx]).sum(dim=-1)
 
-        n_ac = max(1, int(math.ceil(dtau / dt_ac_max)))
+        n_ac = resolve_rk3_stage_n_ac(stage_idx, dtau, dt_ac_max)
         dt_ac = dtau / float(n_ac)
         edge_c4 = cell_c4 = hevi_a4 = hevi_b4 = p_cell_pre = k_slope_top_pre = tend_w_slow = None
         pres_s = dp_dThm_s = m_edge = thm_e = rtot_e = fac_z0 = fac_z1 = None

@@ -119,69 +119,84 @@ def _get_evp_geom_cache(
     dw_c0_np = np.zeros((ne, 3), dtype=np.float64)
     dw_c1_np = np.zeros((ne, 3), dtype=np.float64)
 
-    # Track slot index m of edge e in c0 and c1 for skew-adjoint pairing
+    # Vectorized Galilean-invariant least-squares strain-rate & skew-adjoint divergence weights (zero Python cell/edge loops)
+    xy_n = np.hypot(xyz_c[:, 0], xyz_c[:, 1])
+    has_xy = xy_n > 1.0e-6
+    xy_safe = np.where(has_xy, xy_n, 1.0)
+    e1 = np.zeros_like(xyz_c)
+    e1[:, 0] = np.where(has_xy, -xyz_c[:, 1] / xy_safe, 1.0)
+    e1[:, 1] = np.where(has_xy, xyz_c[:, 0] / xy_safe, 0.0)
+    e2 = np.cross(xyz_c, e1)
+    e2 /= np.maximum(np.linalg.norm(e2, axis=-1, keepdims=True), 1.0e-15)
+
+    l_c = np.sqrt(np.maximum(area_np, 1.0))
+    valid_ce = esgn_np != 0.0
+    eoc_safe = np.where(valid_ce, eoc_np, 0)
+    ne_ce = n_e[eoc_safe]
+    re_ce = re[eoc_safe]
+
+    nx_ce = np.einsum("cmi,ci->cm", ne_ce, e1) * valid_ce
+    ny_ce = np.einsum("cmi,ci->cm", ne_ce, e2) * valid_ce
+    diff_ce = re_ce - xyz_c[:, None, :]
+    dx_s = ((r_eff * np.einsum("cmi,ci->cm", diff_ce, e1)) / l_c[:, None]) * valid_ce
+    dy_s = ((r_eff * np.einsum("cmi,ci->cm", diff_ce, e2)) / l_c[:, None]) * valid_ce
+
+    mat = np.stack(
+        [nx_ce, ny_ce, nx_ce * dx_s, ny_ce * dy_s, nx_ce * dy_s + ny_ce * dx_s],
+        axis=-1,
+    )
+    w_sqrt = np.where(
+        valid_ce,
+        np.sqrt(np.maximum(dv_np[eoc_safe] / np.maximum(dc_np[eoc_safe], 1.0), 1.0e-6)),
+        0.0,
+    )
+    pinv_w = np.linalg.pinv(mat * w_sqrt[:, :, None], rcond=1.0e-12) * w_sqrt[:, None, :]
+    inv_lc = (1.0 / l_c)[:, None]
+    w11_np = pinv_w[:, 2, :] * inv_lc
+    w22_np = pinv_w[:, 3, :] * inv_lc
+    w12_np = pinv_w[:, 4, :] * inv_lc
+
+    # Track slot index m of edge e in c0 and c1 for skew-adjoint pairing (loop only over max_eoc=6)
     slot_c0 = np.full(ne, -1, dtype=np.int64)
     slot_c1 = np.full(ne, -1, dtype=np.int64)
+    for m in range(max_eoc):
+        c_m = np.flatnonzero(valid_ce[:, m])
+        if c_m.size == 0:
+            continue
+        e_m = eoc_np[c_m, m]
+        m_is0 = c0_np[e_m] == c_m
+        if np.any(m_is0):
+            slot_c0[e_m[m_is0]] = m
+        m_is1 = (~m_is0) & (c1_np[e_m] == c_m)
+        if np.any(m_is1):
+            slot_c1[e_m[m_is1]] = m
 
-    for c in range(nc):
-        rc = xyz_c[c]
-        xy_n = math.hypot(rc[0], rc[1])
-        if xy_n > 1.0e-6:
-            e1 = np.array([-rc[1] / xy_n, rc[0] / xy_n, 0.0], dtype=np.float64)
-        else:
-            e1 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-        e2 = np.cross(rc, e1)
-        e2 /= max(float(np.linalg.norm(e2)), 1.0e-15)
-
-        l_c = math.sqrt(max(area_np[c], 1.0))
-        mat = np.zeros((max_eoc, 5), dtype=np.float64)
-        w_sqrt = np.zeros(max_eoc, dtype=np.float64)
-        for m in range(max_eoc):
-            if esgn_np[c, m] == 0.0:
-                continue
-            e = int(eoc_np[c, m])
-            if c0_np[e] == c:
-                slot_c0[e] = m
-            elif c1_np[e] == c:
-                slot_c1[e] = m
-            nx = float(np.dot(n_e[e], e1))
-            ny = float(np.dot(n_e[e], e2))
-            diff = re[e] - rc
-            dx_s = (r_eff * float(np.dot(diff, e1))) / l_c
-            dy_s = (r_eff * float(np.dot(diff, e2))) / l_c
-            mat[m, 0] = nx
-            mat[m, 1] = ny
-            mat[m, 2] = nx * dx_s
-            mat[m, 3] = ny * dy_s
-            mat[m, 4] = nx * dy_s + ny * dx_s
-            w_sqrt[m] = math.sqrt(max(dv_np[e] / max(dc_np[e], 1.0), 1.0e-6))
-
-        pinv_w = np.linalg.pinv(mat * w_sqrt[:, None], rcond=1.0e-12) * w_sqrt[None, :]
-        w11_np[c] = pinv_w[2] / l_c
-        w22_np[c] = pinv_w[3] / l_c
-        w12_np[c] = pinv_w[4] / l_c
-
-    for e in range(ne):
-        ic0 = int(c0_np[e])
-        ic1 = int(c1_np[e])
-        m0 = int(slot_c0[e])
-        m1 = int(slot_c1[e])
-        if m0 >= 0:
-            fac0 = -(area_np[ic0] / area_e[e])
-            g11 = fac0 * w11_np[ic0, m0]
-            g22 = fac0 * w22_np[ic0, m0]
-            g12 = fac0 * 2.0 * w12_np[ic0, m0]
-            dw_c0_np[e, 0] = 0.5 * (g11 + g22)
-            dw_c0_np[e, 1] = 0.5 * (g11 - g22)
-            dw_c0_np[e, 2] = g12
-        if m1 >= 0:
-            fac1 = -(area_np[ic1] / area_e[e])
-            g11 = fac1 * w11_np[ic1, m1]
-            g22 = fac1 * w22_np[ic1, m1]
-            g12 = fac1 * 2.0 * w12_np[ic1, m1]
-            dw_c1_np[e, 0] = 0.5 * (g11 + g22)
-            dw_c1_np[e, 1] = 0.5 * (g11 - g22)
-            dw_c1_np[e, 2] = g12
+    dw_c0_np = np.zeros((ne, 3), dtype=np.float64)
+    dw_c1_np = np.zeros((ne, 3), dtype=np.float64)
+    v0_m = slot_c0 >= 0
+    if np.any(v0_m):
+        e0_i = np.flatnonzero(v0_m)
+        ic0 = c0_np[e0_i]
+        m0 = slot_c0[e0_i]
+        fac0 = -(area_np[ic0] / area_e[e0_i])
+        g11_0 = fac0 * w11_np[ic0, m0]
+        g22_0 = fac0 * w22_np[ic0, m0]
+        g12_0 = fac0 * 2.0 * w12_np[ic0, m0]
+        dw_c0_np[e0_i, 0] = 0.5 * (g11_0 + g22_0)
+        dw_c0_np[e0_i, 1] = 0.5 * (g11_0 - g22_0)
+        dw_c0_np[e0_i, 2] = g12_0
+    v1_m = slot_c1 >= 0
+    if np.any(v1_m):
+        e1_i = np.flatnonzero(v1_m)
+        ic1 = c1_np[e1_i]
+        m1 = slot_c1[e1_i]
+        fac1 = -(area_np[ic1] / area_e[e1_i])
+        g11_1 = fac1 * w11_np[ic1, m1]
+        g22_1 = fac1 * w22_np[ic1, m1]
+        g12_1 = fac1 * 2.0 * w12_np[ic1, m1]
+        dw_c1_np[e1_i, 0] = 0.5 * (g11_1 + g22_1)
+        dw_c1_np[e1_i, 1] = 0.5 * (g11_1 - g22_1)
+        dw_c1_np[e1_i, 2] = g12_1
 
     res = (
         torch.tensor(w11_np, device=dev, dtype=dtype).contiguous(),

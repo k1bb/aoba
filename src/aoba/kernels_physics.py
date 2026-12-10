@@ -3104,13 +3104,14 @@ kernel void ogcm_bt_vel_edge(
 
 kernel void ogcm_bt_eta_cell(
     device const int* ocn_c_idx     [[buffer(0)]],  // [n_ocn_c]
-    device const float* eta0_bt     [[buffer(1)]],  // [nc]
-    device const float* flux_bt     [[buffer(2)]],  // [ne]
+    device const float* eta0_bt     [[buffer(1)]],  // [nc] eta^m
+    device const float* flux_bt     [[buffer(2)]],  // [ne] H * u^m
     device const int* eoc           [[buffer(3)]],  // [nc, max_eoc]
     device const float* div_w       [[buffer(4)]],  // [nc, max_eoc]
-    device float* eta_out           [[buffer(5)]],  // [nc]
-    constant ulong4& u_dim          [[buffer(6)]],  // [n_ocn_c, max_eoc, 0, 0]
-    constant float& rk_dt           [[buffer(7)]],
+    device float* eta_out           [[buffer(5)]],  // [nc] eta^{m+1}
+    device float* eta_fb_out        [[buffer(6)]],  // [nc] (1 + gamma_fb)*eta^{m+1} - gamma_fb*eta^m
+    constant ulong4& u_dim          [[buffer(7)]],  // [n_ocn_c, max_eoc, 0, 0]
+    constant float4& f_eta          [[buffer(8)]],  // [dt_bt, gamma_fb, 0, 0]
     uint gid                        [[thread_position_in_grid]])
 {
     uint n_ocn = uint(u_dim.x);
@@ -3122,7 +3123,10 @@ kernel void ogcm_bt_eta_cell(
     for (uint m = 0u; m < max_eoc; ++m) {
         div_f = fma(flux_bt[uint(eoc[base + m])], div_w[base + m], div_f);
     }
-    eta_out[c] = clamp(eta0_bt[c] - rk_dt * div_f, -5.0f, 5.0f);
+    float eta_m = eta0_bt[c];
+    float eta_np1 = clamp(eta_m - f_eta.x * div_f, -5.0f, 5.0f);
+    eta_out[c] = eta_np1;
+    eta_fb_out[c] = (1.0f + f_eta.y) * eta_np1 - f_eta.y * eta_m;
 }
 
 // =========================================================================
@@ -3492,9 +3496,9 @@ kernel void ogcm_fct_limit_kahan(
     device const float* wet_ef      [[buffer(14)]],  // [nzo, ne]
     device const float* wet_int_cf  [[buffer(15)]],  // [nzo-1, nc]
     device float* q_out             [[buffer(16)]],  // [B, nzo, nc]
-    device float* q_comp_out        [[buffer(17)]],  // [B, nzo, nc]
+    device float* q_comp_out        [[buffer(17)]],  // [N_comp, nzo, nc]
     constant ulong4& u_dim          [[buffer(18)]],  // [B, nzo, nc, ne]
-    constant ulong4& u_dim2         [[buffer(19)]],  // [n_wet_c, 0, 0, 0]
+    constant ulong4& u_dim2         [[buffer(19)]],  // [n_wet_c, skip_nl_flux, kahan_map, 0]
     constant float4& f_p            [[buffer(20)]],  // [dt, kappa_redi, enable_redi, 0]
     uint gid [[thread_position_in_grid]])
 {
@@ -3503,6 +3507,8 @@ kernel void ogcm_fct_limit_kahan(
     ulong nc_u = ulong(u_dim.z);
     ulong ne_u = ulong(u_dim.w);
     ulong n_wet_u = ulong(u_dim2.x);
+    bool skip_nl = (uint(u_dim2.y) != 0u);
+    ulong kahan_map = ulong(u_dim2.z);
     if (ulong(gid) >= n_wet_u) return;
 
     ulong vol = nzo_u * nc_u;
@@ -3610,9 +3616,12 @@ kernel void ogcm_fct_limit_kahan(
                 }
                 f_redi_b = kappa * sdg;
             }
-            float q_span_b = fabs(q_dn - qp0) + 0.5f;
-            float cap_b = 0.35f * h_min_b * q_span_b * inv_dt_safe;
-            float fnl_b = clamp(f_nl_q[vi], -cap_b, cap_b);
+            float fnl_b = 0.0f;
+            if (!skip_nl) {
+                float q_span_b = fabs(q_dn - qp0) + 0.5f;
+                float cap_b = 0.35f * h_min_b * q_span_b * inv_dt_safe;
+                fnl_b = clamp(f_nl_q[vi], -cap_b, cap_b);
+            }
             fv_below = f_adv_v + f_redi_b + fnl_b;
         }
 
@@ -3637,20 +3646,29 @@ kernel void ogcm_fct_limit_kahan(
                 }
                 f_redi_a = kappa * sdg;
             }
-            float q_span_a = fabs(qp0 - q_up) + 0.5f;
-            float cap_a = 0.35f * h_min_a * q_span_a * inv_dt_safe;
-            float fnl_a = clamp(f_nl_q[vi], -cap_a, cap_a);
+            float fnl_a = 0.0f;
+            if (!skip_nl) {
+                float q_span_a = fabs(qp0 - q_up) + 0.5f;
+                float cap_a = 0.35f * h_min_a * q_span_a * inv_dt_safe;
+                fnl_a = clamp(f_nl_q[vi], -cap_a, cap_a);
+            }
             fv_above = f_adv_v + f_redi_a + fnl_a;
         }
 
         float dq_fct = (dt * (-div_h + (fv_below - fv_above)) - dh_z * qp0) * inv_h_new;
 
         float q_old = q_out[qidx];
-        float y = dq_fct + q_comp_out[qidx];
-        float t = q_old + y;
-        float new_comp = (fabs(q_old) >= fabs(y)) ? ((q_old - t) + y) : ((y - t) + q_old);
-        q_out[qidx] = t;
-        q_comp_out[qidx] = new_comp;
+        uint c_nib = (kahan_map == 0ul) ? uint(b_u) : uint((kahan_map >> (4u * uint(b_u))) & 15ul);
+        if (c_nib == 15u) {
+            q_out[qidx] = q_old + dq_fct;
+        } else {
+            ulong cidx = ulong(c_nib) * vol + loc_u;
+            float y = dq_fct + q_comp_out[cidx];
+            float t = q_old + y;
+            float new_comp = (fabs(q_old) >= fabs(y)) ? ((q_old - t) + y) : ((y - t) + q_old);
+            q_out[qidx] = t;
+            q_comp_out[cidx] = new_comp;
+        }
     }
 }
 
@@ -4718,20 +4736,19 @@ kernel void ogcm_mom_vdiff_col(
     device const float* dz_int_e    [[buffer(5)]],   // [nzo-1, ne]
     device const float* wet_ef      [[buffer(6)]],   // [nzo, ne]
     device const float* wet_int_ef  [[buffer(7)]],   // [nzo-1, ne]
-    device float* u_out             [[buffer(8)]],   // [nzo, ne]
-    constant ulong4& u_dim          [[buffer(9)]],   // [nzo, nc, ne, 0]
+    device float* u_out             [[buffer(8)]],   // [nzo, ne] (pre-zeroed)
+    constant ulong4& u_dim          [[buffer(9)]],   // [nzo, nc, ne, n_wet_e0]
     constant float& dt              [[buffer(10)]],
-    uint e                          [[thread_position_in_grid]]
+    device const int* wet_e0_idx    [[buffer(11)]],  // [n_wet_e0]
+    uint gid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nc = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    if (e >= ne || nzo == 0u || nzo > 64u) return;
-
-    if (wet_ef[e] <= 0.0f) {
-        for (uint k = 0u; k < nzo; ++k) u_out[k * ne + e] = 0.0f;
-        return;
-    }
+    uint n_wet = uint(u_dim.w);
+    if (gid >= n_wet || nzo == 0u || nzo > 64u) return;
+    uint e = uint(wet_e0_idx[gid]);
+    if (wet_ef[e] <= 0.0f) return;
     if (nzo == 1u) {
         u_out[e] = u_star[e];
         return;
@@ -4744,9 +4761,12 @@ kernel void ogcm_mom_vdiff_col(
     float c_mom_prev = 0.0f;
     float c_prev = 0.0f;
     float d_prev = 0.0f;
+    uint k_bot = 0u;
 
     for (uint k = 0u; k < nzo; ++k) {
         uint idx = k * ne + e;
+        if (k > 0u && wet_ef[idx] <= 0.0f) break;
+        k_bot = k;
         float h_k = h_e_safe[idx];
         float a_k = (k > 0u) ? (-c_mom_prev / h_k) : 0.0f;
         float c_mom_k = 0.0f;
@@ -4769,9 +4789,9 @@ kernel void ogcm_mom_vdiff_col(
         c_mom_prev = c_mom_k;
     }
 
-    float x_next = d_st[nzo - 1u];
-    u_out[(nzo - 1u) * ne + e] = x_next;
-    for (int k = int(nzo) - 2; k >= 0; --k) {
+    float x_next = d_st[k_bot];
+    u_out[k_bot * ne + e] = x_next;
+    for (int k = int(k_bot) - 1; k >= 0; --k) {
         uint uk = uint(k);
         x_next = d_st[uk] - c_st[uk] * x_next;
         u_out[uk * ne + e] = x_next;
@@ -4858,8 +4878,11 @@ kernel void ogcm_tracer_vdiff_freeze_col(
     float dt_prev = 0.0f;
     float ds_prev = 0.0f;
 
+    uint k_bot = 0u;
     for (uint k = 0u; k < nzo; ++k) {
         uint idx = k * nc + c;
+        if (k > 0u && wet_cf[idx] <= 0.5f) break;
+        k_bot = k;
         float h_k = (k == 0u) ? h0_new[c] : h_c_safe[idx];
         float c_dif_k = 0.0f;
         float f_exp_t_k = 0.0f;
@@ -4869,11 +4892,11 @@ kernel void ogcm_tracer_vdiff_freeze_col(
         float S_next = S_cur;
         if (k + 1u < nzo) {
             uint nidx = (k + 1u) * nc + c;
-            T_next = T_in[nidx];
-            S_next = S_in[nidx];
             float wic = wet_int_cf[idx];
             float kv_k = 0.0f;
             if (wic > 0.5f) {
+                T_next = T_in[nidx];
+                S_next = S_in[nidx];
                 float dz_i = dz_c_int[idx];
                 float z_mid = 0.5f * (z_c[k] + z_c[k + 1u]);
                 float dTc = T_cur - t_ref_eos;
@@ -4914,10 +4937,10 @@ kernel void ogcm_tracer_vdiff_freeze_col(
         S_cur = S_next;
     }
 
-    // Back-substitution in-place into dt_st[], ds_st[]
-    float xt = dt_st[nzo - 1u];
-    float xs = ds_st[nzo - 1u];
-    for (int k = int(nzo) - 2; k >= 0; --k) {
+    // Back-substitution in-place into dt_st[], ds_st[] up to k_bot
+    float xt = dt_st[k_bot];
+    float xs = ds_st[k_bot];
+    for (int k = int(k_bot) - 1; k >= 0; --k) {
         uint uk = uint(k);
         xt = dt_st[uk] - c_st[uk] * xt;
         xs = ds_st[uk] - c_st[uk] * xs;
@@ -4930,6 +4953,14 @@ kernel void ogcm_tracer_vdiff_freeze_col(
     float f_imp_s_prev = 0.0f;
     for (uint k = 0u; k < nzo; ++k) {
         uint idx = k * nc + c;
+        if (k > k_bot) {
+            T_out[idx] = T_in[idx];
+            t_comp_out[idx] = t_comp_in[idx];
+            S_out[idx] = S_in[idx];
+            s_comp_out[idx] = s_comp_in[idx];
+            if (k + 1u < nzo) kv_out[idx] = 0.0f;
+            continue;
+        }
         float wcf = wet_cf[idx];
         float h_k = (k == 0u) ? h0_new[c] : h_c_safe[idx];
         float Tk = T_in[idx];
@@ -5101,8 +5132,9 @@ kernel void ogcm_kpp_vdiff_col(
     float v_prev = v0;
     for (uint m = 0u; m < nzo - 1u; ++m) {
         uint midx = m * nc + c;
-        uint nidx = (m + 1u) * nc + c;
         float wic = wet_int_cf[midx];
+        if (wic <= 0.5f) break;
+        uint nidx = (m + 1u) * nc + c;
         float T_n = T_in[nidx];
         float S_n = S_in[nidx];
         float u_n = u_cell[nidx];
@@ -5315,20 +5347,26 @@ kernel void ogcm_pre_kpp_col(
     float w_riv[64];
     float z_acc_r = 0.0f;
     float ov_sum_r = 0.0f;
+    uint kr_lim = 0u;
     for (uint kr = 0u; kr < nzo && kr < 64u; ++kr) {
+        if (z_acc_r >= 40.0f) break;
         uint ridx = kr * nc + c;
+        float wkr = wet_cf[ridx];
+        if (wkr <= 0.5f) break;
         float hkr = h_c_safe[ridx];
         float z_top_kr = z_acc_r;
         z_acc_r += hkr;
-        float ov = max(min(z_acc_r, 40.0f) - z_top_kr, 0.0f) * wet_cf[ridx];
+        float ov = max(min(z_acc_r, 40.0f) - z_top_kr, 0.0f) * wkr;
         w_riv[kr] = ov;
         ov_sum_r += ov;
+        kr_lim = kr + 1u;
     }
     if (ov_sum_r > 1.0e-6f) {
         float inv_ov = 1.0f / ov_sum_r;
-        for (uint kr = 0u; kr < nzo && kr < 64u; ++kr) w_riv[kr] *= inv_ov;
+        for (uint kr = 0u; kr < kr_lim; ++kr) w_riv[kr] *= inv_ov;
     } else {
-        for (uint kr = 0u; kr < nzo && kr < 64u; ++kr) w_riv[kr] = (kr == 0u) ? 1.0f : 0.0f;
+        w_riv[0] = 1.0f;
+        kr_lim = 1u;
     }
 
     float dm_ice = sfc_m_ice[c] - m_ice_prev[c];
@@ -5340,8 +5378,17 @@ kernel void ogcm_pre_kpp_col(
     for (uint k = 0u; k < nzo; ++k) {
         uint idx = k * nc + c;
         float wcf = wet_cf[idx];
+        if (k > 0u && wcf <= 0.5f) {
+            T_out[idx] = T_in[idx];
+            S_out[idx] = S_in[idx];
+            t_comp_out[idx] = t_comp_in[idx];
+            s_comp_out[idx] = s_comp_in[idx];
+            rho_anom_out[idx] = 0.0f;
+            p_baroc_out[idx] = p_cum;
+            continue;
+        }
         float hk = h_c_safe[idx];
-        float wr = (k < 64u) ? w_riv[k] : 0.0f;
+        float wr = (k < kr_lim) ? w_riv[k] : 0.0f;
         float Tk_base = (k == 0u) ? t0_in : T_in[idx];
         float Sk_base = S_in[idx];
         float tck = t_comp_in[idx];
@@ -8769,7 +8816,7 @@ kernel void ogcm_multi_vdiff_col(
     device const float* h_eff       [[buffer(4)]],  // [nzo, nc]
     device const float* wet_cf      [[buffer(5)]],  // [nzo, nc]
     constant ulong4& u_dim          [[buffer(6)]],  // [B, nzo, nc, clamp_nonneg_mask]
-    constant ulong4& u_dim2         [[buffer(7)]],  // [n_wet_c0, 0, 0, 0]
+    constant ulong4& u_dim2         [[buffer(7)]],  // [n_wet_c0, 0, kahan_map, 0]
     uint gid                        [[thread_position_in_grid]])
 {
     uint B = uint(u_dim.x);
@@ -8777,6 +8824,7 @@ kernel void ogcm_multi_vdiff_col(
     uint nc = uint(u_dim.z);
     uint clamp_mask = uint(u_dim.w);
     uint n_wet = uint(u_dim2.x);
+    ulong kahan_map = ulong(u_dim2.z);
     if (gid >= n_wet || nzo < 2u || nzo > 64u || B == 0u) return;
     uint c = uint(wet_c0_idx[gid]);
 
@@ -8812,6 +8860,8 @@ kernel void ogcm_multi_vdiff_col(
     for (uint b = 0u; b < B; ++b) {
         uint base = b * stride_b;
         bool do_clamp = ((clamp_mask & (1u << b)) != 0u);
+        uint c_nib = (kahan_map == 0ul) ? b : uint((kahan_map >> (4u * b)) & 15ul);
+        uint c_base = c_nib * stride_b;
 
         // Forward Thomas sweep for increment dq
         float q_cur = q_io[base + c];
@@ -8819,7 +8869,6 @@ kernel void ogcm_multi_vdiff_col(
         float f_p = 0.0f;
         float x_prev = 0.0f;
         for (uint k = 0u; k <= k_bot; ++k) {
-            uint idx = k * nc + c;
             float h_inv = h_inv_loc[k];
             float cd_k = (k < k_bot) ? cd_loc[k] : 0.0f;
             float q_next = (k < k_bot) ? q_io[base + (k + 1u) * nc + c] : q_cur;
@@ -8839,7 +8888,7 @@ kernel void ogcm_multi_vdiff_col(
             x_next = dq_st[uk] - c_st[uk] * x_next;
             dq_st[uk] = x_next;
         }
-        // Telescoping flux reconstruction + Neumaier/Kahan update
+        // Telescoping flux reconstruction + optional mapped Neumaier/Kahan update
         float f_imp_p = 0.0f;
         float qk = q_io[base + c];
         for (uint k = 0u; k <= k_bot; ++k) {
@@ -8848,12 +8897,17 @@ kernel void ogcm_multi_vdiff_col(
             float q_n = (k < k_bot) ? q_io[base + (k + 1u) * nc + c] : qk;
             float f_imp_k = (k < k_bot) ? (cd_loc[k] * ((q_n - qk) + (dq_st[k + 1u] - dq_st[k]))) : 0.0f;
             float dq_cons = (f_imp_k - f_imp_p) * h_inv;
-            float qc_old = q_comp_io[base + idx];
-            float d_eff = dq_cons + qc_old;
-            float q_new = qk + d_eff;
-            float qc_new = (fabs(qk) >= fabs(d_eff)) ? ((qk - q_new) + d_eff) : ((d_eff - q_new) + qk);
-            q_io[base + idx] = do_clamp ? max(q_new, 0.0f) : q_new;
-            q_comp_io[base + idx] = qc_new;
+            if (c_nib == 15u) {
+                float q_new = qk + dq_cons;
+                q_io[base + idx] = do_clamp ? max(q_new, 0.0f) : q_new;
+            } else {
+                float qc_old = q_comp_io[c_base + idx];
+                float d_eff = dq_cons + qc_old;
+                float q_new = qk + d_eff;
+                float qc_new = (fabs(qk) >= fabs(d_eff)) ? ((qk - q_new) + d_eff) : ((d_eff - q_new) + qk);
+                q_io[base + idx] = do_clamp ? max(q_new, 0.0f) : q_new;
+                q_comp_io[c_base + idx] = qc_new;
+            }
             f_imp_p = f_imp_k;
             qk = q_n;
         }
@@ -11254,28 +11308,8 @@ def run_seaice_evp_subcycle_metal(
     s12 = (sigma_12 * is_ocn_c).contiguous()
     ss = (sigma_s * is_ocn_c).contiguous()
 
-    ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_c)
-
-    evp_e_key = (dev.type, resolve_device_index(dev), ne, int(is_ocn_c.data_ptr()), int(getattr(is_ocn_c, "_version", 0)), int(c0_i32.data_ptr()))
-    evp_e_hit = _OCN_EDGE_IDX_CACHE.get(evp_e_key)
-    if evp_e_hit is None:
-        evp_e_mask = (is_ocn_c.index_select(0, c0_i32.long()) > 0.5) & (is_ocn_c.index_select(0, c1_i32.long()) > 0.5)
-        evp_e_idx = torch.nonzero(evp_e_mask, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
-        evp_e_hit = (evp_e_idx, int(evp_e_idx.numel()))
-        _cache_put(_OCN_EDGE_IDX_CACHE, evp_e_key, evp_e_hit)
-    ocn_e_idx, n_ocn_e = evp_e_hit
-
-    key = (dev.type, resolve_device_index(dev), ne)
-    ws = _EVP_WS_CACHE.get(key)
-    if ws is None:
-        ws = (
-            torch.zeros(ne, dtype=u_cur.dtype, device=dev),
-            torch.zeros(ne, dtype=u_cur.dtype, device=dev),
-        )
-        _cache_put(_EVP_WS_CACHE, key, ws)
-    u_half, f_ext = ws
-
     p_str_c = p_strength.contiguous()
+    hi_c = has_ice_e.contiguous()
     w11_c = w11.contiguous()
     w22_c = w22.contiguous()
     w12_c = w12.contiguous()
@@ -11286,8 +11320,45 @@ def run_seaice_evp_subcycle_metal(
     tau_c = tau_air_e.contiguous()
     uo_c = u_ocn_e.contiguous()
     geta_c = grad_eta_e.contiguous()
-    hi_c = has_ice_e.contiguous()
     cor_c = cor_w.contiguous()
+
+    is_capturing = (dev.type == "cuda") and torch.cuda.is_current_stream_capturing()
+    if not is_capturing:
+        # Active sea-ice domain compaction: cells with ice strength or residual stress, edges with ice.
+        # Mathematically bit-identical because `p_strength` and `has_ice_e` are invariant across EVP subcycles.
+        act_c_mask = (is_ocn_c > 0.5) & ((p_str_c > 0.0) | (s1 != 0.0) | (s2 != 0.0) | (s12 != 0.0))
+        ss = torch.where(act_c_mask, ss, torch.zeros_like(ss)).contiguous()
+        ocn_c_idx = torch.nonzero(act_c_mask, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+        n_ocn_c = int(ocn_c_idx.numel())
+        ocn_e_idx = torch.nonzero(hi_c > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+        n_ocn_e = int(ocn_e_idx.numel())
+        if n_ocn_c == 0 and n_ocn_e == 0:
+            return u_cur, s1, s2, s12, ss
+    else:
+        ocn_c_idx, n_ocn_c = _get_ocn_cell_idx(is_ocn_c)
+        evp_e_key = (dev.type, resolve_device_index(dev), ne, int(is_ocn_c.data_ptr()), int(getattr(is_ocn_c, "_version", 0)), int(c0_i32.data_ptr()))
+        evp_e_hit = _OCN_EDGE_IDX_CACHE.get(evp_e_key)
+        if evp_e_hit is None:
+            evp_e_mask = (is_ocn_c.index_select(0, c0_i32.long()) > 0.5) & (is_ocn_c.index_select(0, c1_i32.long()) > 0.5)
+            evp_e_idx = torch.nonzero(evp_e_mask, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+            evp_e_hit = (evp_e_idx, int(evp_e_idx.numel()))
+            _cache_put(_OCN_EDGE_IDX_CACHE, evp_e_key, evp_e_hit)
+        ocn_e_idx, n_ocn_e = evp_e_hit
+
+    key = (dev.type, resolve_device_index(dev), ne)
+    ws = _EVP_WS_CACHE.get(key)
+    if ws is None:
+        ws = (
+            torch.zeros(ne, dtype=u_cur.dtype, device=dev),
+            torch.zeros(ne, dtype=u_cur.dtype, device=dev),
+        )
+        _cache_put(_EVP_WS_CACHE, key, ws)
+    u_half, f_ext = ws
+    if not is_capturing:
+        # Ensure inactive edges read 0.0f from u_half in TRiSK Coriolis gathers
+        u_half.zero_()
+
+    from aoba.autotune import launch_1d_tuned
 
     u_cell_dim = [n_ocn_c, max_eoc, 0, 0]
     f_cell_p = [float(alpha_e), float(inv_1pa), float(e2_inv), float(delta_min)]
@@ -11295,21 +11366,24 @@ def run_seaice_evp_subcycle_metal(
     f_s1_p = [float(dt_e), float(u_cap), float(rho_sw_cw), float(gravity)]
     f_s2_p = [float(dt_e), float(u_cap), float(rho_sw_cw), 0.0]
 
+    tc_t, tc_gs = launch_1d_tuned(max(n_ocn_c, 1), "seaice_evp_stress_cell", 256, dev)
+    te_t, te_gs = launch_1d_tuned(max(n_ocn_e, 1), "seaice_evp_vel_s1_edge", 256, dev)
+
     for _ in range(n_sub):
         if n_ocn_c > 0:
             lib.seaice_evp_stress_cell(
                 ocn_c_idx, u_cur, p_str_c, eoc_i32, w11_c, w22_c, w12_c,
-                s1, s2, s12, ss, u_cell_dim, f_cell_p, threads=n_ocn_c,
+                s1, s2, s12, ss, u_cell_dim, f_cell_p, threads=tc_t, group_size=tc_gs,
             )
         if n_ocn_e > 0:
             lib.seaice_evp_vel_s1_edge(
                 ocn_e_idx, u_cur, s1, s2, s12, m_e_c, a_e_c, tau_c, uo_c, geta_c, hi_c,
                 dw0_c, dw1_c, c0_i32, c1_i32, ep_idx_i32, cor_c, u_half, f_ext,
-                u_edge_dim, f_s1_p, threads=n_ocn_e,
+                u_edge_dim, f_s1_p, threads=te_t, group_size=te_gs,
             )
             lib.seaice_evp_vel_s2_edge(
                 ocn_e_idx, u_cur, u_half, f_ext, m_e_c, a_e_c, uo_c, hi_c,
-                ep_idx_i32, cor_c, u_edge_dim, f_s2_p, threads=n_ocn_e,
+                ep_idx_i32, cor_c, u_edge_dim, f_s2_p, threads=te_t, group_size=te_gs,
             )
     return u_cur, s1, s2, s12, ss
 
@@ -11342,42 +11416,42 @@ def run_ogcm_barotropic_rk3_metal(
 
     key = (dev.type, resolve_device_index(dev), ne, nc)
     ws = _BT_WS_CACHE.get(key)
-    if ws is None:
+    if ws is None or len(ws) != 6:
         ws = (
             torch.zeros(ne, dtype=u_bt_init.dtype, device=dev),
             torch.zeros(ne, dtype=u_bt_init.dtype, device=dev),
             torch.zeros(ne, dtype=u_bt_init.dtype, device=dev),
             torch.zeros(nc, dtype=eta_init.dtype, device=dev),
             torch.zeros(nc, dtype=eta_init.dtype, device=dev),
+            torch.zeros(nc, dtype=eta_init.dtype, device=dev),
         )
         _cache_put(_BT_WS_CACHE, key, ws)
-    u_bt_a, u_bt_b, flux_bt, eta_a, eta_b = ws
+    u_bt_a, u_bt_b, flux_bt, eta_a, eta_b, eta_fb = ws
+    f_b = f_baro.contiguous()
+    g_i = g_inv_dc.contiguous()
+    hc_e = h_col_e.contiguous()
+    dw = div_w.contiguous()
+
     u_bt_a.copy_(u_bt_init * oe)
     eta_a.copy_(eta_init * io)
     u_bt_b.zero_()
-    flux_bt.zero_()
+    flux_bt.copy_(hc_e * u_bt_a)
     eta_b.zero_()
+    eta_fb.zero_()
     u_bt_acc = torch.zeros_like(u_bt_a)
 
     if n_ocn_e == 0 or n_ocn_c == 0:
         return u_bt_a.clone(), u_bt_acc
 
-    f_b = f_baro.contiguous()
-    g_i = g_inv_dc.contiguous()
-    hc_e = h_col_e.contiguous()
-    dw = div_w.contiguous()
     u_cell_dim = [n_ocn_c, max_eoc, 0, 0]
-    u_vel_noacc = [n_ocn_e, 0, 0, 0]
     u_vel_acc = [n_ocn_e, 1, 0, 0]
 
     dt_total = max(float(n_bt) * float(dt_bt), 1.0)
     r_bt_pert = 1.0 / dt_total
-    dt1 = float(dt_bt) / 3.0
-    dt2 = 0.5 * float(dt_bt)
-    dt3 = float(dt_bt)
-    p_dt1 = [dt1, 1.0 / (1.0 + dt1 * r_bt_pert), 0.0, 0.0]
-    p_dt2 = [dt2, 1.0 / (1.0 + dt2 * r_bt_pert), 0.0, 0.0]
-    p_dt3 = [dt3, 1.0 / (1.0 + dt3 * r_bt_pert), 0.0, 0.0]
+    dt_f = float(dt_bt)
+    gamma_fb = 0.10
+    p_eta = [dt_f, gamma_fb, 0.0, 0.0]
+    p_vel = [dt_f, 1.0 / (1.0 + dt_f * r_bt_pert), 0.0, 0.0]
 
     from aoba.autotune import launch_1d_tuned
 
@@ -11386,15 +11460,9 @@ def run_ogcm_barotropic_rk3_metal(
     te256, gse = launch_1d_tuned(n_ocn_e, "ogcm_bt_vel_edge", 256, dev)
     tc256, gsc = launch_1d_tuned(n_ocn_c, "ogcm_bt_eta_cell", 256, dev)
     for _ in range(n_bt):
-        # Stage 1: (u_cur, eta_cur) -> (u_nxt, eta_nxt)
-        lib.ogcm_bt_vel_edge(ocn_e_idx, u_cur, eta_cur, f_b, g_i, hc_e, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_noacc, p_dt1, threads=te256, group_size=gse)
-        lib.ogcm_bt_eta_cell(ocn_c_idx, eta_cur, flux_bt, eoc_i32, dw, eta_nxt, u_cell_dim, dt1, threads=tc256, group_size=gsc)
-        # Stage 2: (u_cur, eta_nxt) -> (u_nxt, eta_nxt)
-        lib.ogcm_bt_vel_edge(ocn_e_idx, u_cur, eta_nxt, f_b, g_i, hc_e, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_noacc, p_dt2, threads=te256, group_size=gse)
-        lib.ogcm_bt_eta_cell(ocn_c_idx, eta_cur, flux_bt, eoc_i32, dw, eta_nxt, u_cell_dim, dt2, threads=tc256, group_size=gsc)
-        # Stage 3: (u_cur, eta_nxt) -> (u_nxt, eta_nxt) + fused u_bt_acc += u_nxt, then ping-pong (zero copy_!)
-        lib.ogcm_bt_vel_edge(ocn_e_idx, u_cur, eta_nxt, f_b, g_i, hc_e, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_acc, p_dt3, threads=te256, group_size=gse)
-        lib.ogcm_bt_eta_cell(ocn_c_idx, eta_cur, flux_bt, eoc_i32, dw, eta_nxt, u_cell_dim, dt3, threads=tc256, group_size=gsc)
+        # Generalized Forward-Backward (2 launches/substep): eta^{m+1} + eta_fb -> u^{m+1} + flux_bt + u_bt_acc
+        lib.ogcm_bt_eta_cell(ocn_c_idx, eta_cur, flux_bt, eoc_i32, dw, eta_nxt, eta_fb, u_cell_dim, p_eta, threads=tc256, group_size=gsc)
+        lib.ogcm_bt_vel_edge(ocn_e_idx, u_cur, eta_fb, f_b, g_i, hc_e, c0_i32, c1_i32, u_nxt, flux_bt, u_bt_acc, u_vel_acc, p_vel, threads=te256, group_size=gse)
         u_cur, u_nxt = u_nxt, u_cur
         eta_cur, eta_nxt = eta_nxt, eta_cur
 
@@ -11419,7 +11487,7 @@ def run_ogcm_fct_zstar_metal(
     lib: Any,
     q: torch.Tensor,
     q_comp: torch.Tensor,
-    f_nl_q: torch.Tensor,
+    f_nl_q: torch.Tensor | None,
     h_u_edge: torch.Tensor,
     sx_int: torch.Tensor,
     w_star: torch.Tensor,
@@ -11444,6 +11512,7 @@ def run_ogcm_fct_zstar_metal(
     enable_full_redi: bool,
     in_place: bool = False,
     max_batch: int | None = None,
+    kahan_map: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Execute batched `[B, nzo, nc]` OGCM Zalesak FCT + z* + Redi + Kahan on GPU (Metal/CUDA)."""
     B, nzo, nc = q.shape
@@ -11457,6 +11526,10 @@ def run_ogcm_fct_zstar_metal(
         outs_q: list[torch.Tensor] = []
         outs_qc: list[torch.Tensor] = []
         can_in_place = bool(in_place and q.is_contiguous() and q_comp.is_contiguous())
+        if int(kahan_map) != 0 and not can_in_place:
+            q_comp = q_comp.clone()
+            q = q.clone()
+            can_in_place = True
         for b in range(B):
             if qr_numel == B * nzo * nc:
                 qref_b = q_ref.reshape(B, nzo, nc)[b : b + 1]
@@ -11464,11 +11537,22 @@ def run_ogcm_fct_zstar_metal(
                 qref_b = q_ref.reshape(B)[b : b + 1]
             else:
                 qref_b = q_ref
+            if int(kahan_map) == 0:
+                qcb_in = q_comp[b : b + 1]
+                kmap_b = 0
+            else:
+                nib_b = (int(kahan_map) >> (4 * b)) & 0xF
+                if nib_b == 0xF:
+                    qcb_in = q_comp[:1]
+                    kmap_b = 0xF
+                else:
+                    qcb_in = q_comp[nib_b : nib_b + 1]
+                    kmap_b = 0
             qb_out, qcb_out = run_ogcm_fct_zstar_metal(
                 lib,
                 q=q[b : b + 1],
-                q_comp=q_comp[b : b + 1],
-                f_nl_q=f_nl_q[b : b + 1],
+                q_comp=qcb_in,
+                f_nl_q=(f_nl_q[b : b + 1] if f_nl_q is not None else None),
                 h_u_edge=h_u_edge,
                 sx_int=sx_int,
                 w_star=w_star,
@@ -11493,6 +11577,7 @@ def run_ogcm_fct_zstar_metal(
                 enable_full_redi=enable_full_redi,
                 in_place=can_in_place,
                 max_batch=max_batch,
+                kahan_map=kmap_b,
             )
             if not can_in_place:
                 outs_q.append(qb_out)
@@ -11588,7 +11673,14 @@ def run_ogcm_fct_zstar_metal(
         [B, nzo, nc, qr_mode], [n_wet_c, 0, 0, 0],
         threads=t_prep, group_size=gs_prep,
     )
-    fnl_c = f_nl_q.contiguous()
+    if f_nl_q is None:
+        skip_nl = 1
+        if "dummy_fnl" not in ws:
+            ws["dummy_fnl"] = torch.zeros(1, device=dev, dtype=dtype)
+        fnl_c = ws["dummy_fnl"]
+    else:
+        skip_nl = 0
+        fnl_c = f_nl_q.contiguous()
     hu_c = h_u_edge.contiguous()
     he_c = h_e.contiguous()
     ho_c = h_old_z.contiguous()
@@ -11632,7 +11724,7 @@ def run_ogcm_fct_zstar_metal(
         qp, fnl_c, ho_c, hn_c, hu_c, ws_c, f_dif, s_dqdx_ew,
         r_pm2, wef_c, wic_c,
         q_out, q_comp_out,
-        u_dim, [n_wet_c, 0, 0, 0], [float(dt), float(kappa_redi), redi_f, 0.0],
+        u_dim, [n_wet_c, skip_nl, int(kahan_map), 0], [float(dt), float(kappa_redi), redi_f, 0.0],
         threads=tc256, group_size=gs256,
     )
     return q_out, q_comp_out
@@ -11773,11 +11865,12 @@ def run_ocean_bgc_column_metal(
 def run_ogcm_multi_vdiff_metal(
     lib: Any,
     q: torch.Tensor,        # [B, nzo, nc]
-    q_comp: torch.Tensor,   # [B, nzo, nc]
+    q_comp: torch.Tensor,   # [N_comp, nzo, nc]
     c_dif: torch.Tensor,    # [nzo-1, nc]
     h_eff: torch.Tensor,    # [nzo, nc]
     wet_cf: torch.Tensor,   # [nzo, nc]
     clamp_nonneg_mask: int = 0,
+    kahan_map: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused GPU multi-tracer OGCM flux-increment vertical diffusion (shared Thomas factorization)."""
     B, nzo, nc = q.shape
@@ -11793,7 +11886,7 @@ def run_ogcm_multi_vdiff_metal(
     lib.ogcm_multi_vdiff_col(
         wet_c0_idx, q_io, qc_io,
         c_dif.contiguous(), h_eff.contiguous(), wcf_c,
-        [B, nzo, nc, int(clamp_nonneg_mask)], [n_wet_c0, 0, 0, 0],
+        [B, nzo, nc, int(clamp_nonneg_mask)], [n_wet_c0, 0, int(kahan_map), 0],
         threads=t128, group_size=gs128,
     )
     return q_io, qc_io
@@ -12384,16 +12477,23 @@ def run_ogcm_mom_vdiff_metal(
     wet_int_ef: torch.Tensor,
     dt: float,
 ) -> torch.Tensor:
+    from aoba.autotune import launch_1d_tuned
+
     nzo, ne = u_star.shape
     nc = int(av_diag.shape[1])
-    u_out = torch.empty_like(u_star)
-    te128, gs128 = _launch_1d_128(ne)
+    wef_c = wet_ef.contiguous()
+    wet_e0_idx, n_wet_e0 = _get_ocn_edge_idx(wef_c[0])
+    u_out = torch.zeros_like(u_star)
+    if n_wet_e0 == 0:
+        return u_out
+    te128, gs128 = launch_1d_tuned(n_wet_e0, "ogcm_mom_vdiff_col", 128, u_star.device)
     lib.ogcm_mom_vdiff_col(
         mc["c0"], mc["c1"],
         u_star.contiguous(), av_diag.contiguous(), h_e_safe.contiguous(),
-        dz_int_e.contiguous(), wet_ef.contiguous(), wet_int_ef.contiguous(),
+        dz_int_e.contiguous(), wef_c, wet_int_ef.contiguous(),
         u_out,
-        [nzo, nc, ne, 0], float(dt),
+        [nzo, nc, ne, n_wet_e0], float(dt),
+        wet_e0_idx,
         threads=te128, group_size=gs128,
     )
     return u_out
@@ -12451,7 +12551,7 @@ def run_ogcm_tracer_vdiff_freeze_metal(
         [float(C.T_FREEZE_OCEAN), float(t_ref_eos), float(s_ref_psu), float(s_seaice_psu)],
         [float(eos_a0), float(eos_at), float(eos_az), float(eos_as)],
         [float(eos_b0), float(kappa_v_conv), float(C.T_FREEZE), 0.0],
-        threads=_launch_1d_128(nc)[0], group_size=128,
+        threads=_launch_1d_128(nc)[0], group_size=_launch_1d_128(nc)[1],
     )
     return T_out, t_comp_out, S_out, s_comp_out, kv_out, t_ml_out, m_ice_out
 

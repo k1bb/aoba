@@ -1018,7 +1018,13 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
 
     z_top_old_val = float(ck_atmos.z_w[-1].mean().item())
     z_top_new_val = float(model.atmos.z_w[-1].mean().item())
-    needs_hremap = nc_old != nc_new
+    old_atm_xyz: torch.Tensor | None = mesh_coords.get("atm_xyz")
+    _atm_xyz_perm = (
+        isinstance(old_atm_xyz, torch.Tensor)
+        and int(old_atm_xyz.shape[0]) == nc_new
+        and float((old_atm_xyz.cpu() - model.mesh.xyz_cell.cpu()).abs().max().item()) > 1.0e-4
+    )
+    needs_hremap = (nc_old != nc_new) or _atm_xyz_perm
     needs_subremap = (ny_old != ny_new) or (nx_old != nx_new)
     if nz_old == nz_new:
         _h_agl_old = (ck_atmos.z_c - ck_atmos.z_w[:1]).mean(dim=1).cpu()
@@ -1031,7 +1037,6 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
 
     # Build spherical surface-type-aware remap index for atmosphere if horizontal mesh changed
     atm_h_idx: torch.Tensor | None = None
-    old_atm_xyz: torch.Tensor | None = mesh_coords.get("atm_xyz")
     old_atm_st: torch.Tensor | None = mesh_coords.get("atm_st")
     if old_atm_st is None and isinstance(ckpt.get("sfc"), dict):
         old_atm_st = ckpt["sfc"].get("surf_type")
@@ -1352,13 +1357,25 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     ocn_dev = ocn_mesh_act.area_cell.device
     ocn_nc_new = int(ocn_mesh_act.n_cells)
     ck_ocn_sfc = ckpt.get("ocn_sfc")
+    _ck_ocn_xyz_saved = mesh_coords.get("ocn_xyz")
+    _ocn_xyz_perm = (
+        isinstance(_ck_ocn_xyz_saved, torch.Tensor)
+        and int(_ck_ocn_xyz_saved.shape[0]) == ocn_nc_new
+        and float((_ck_ocn_xyz_saved.cpu() - ocn_mesh_act.xyz_cell.cpu()).abs().max().item()) > 1.0e-4
+    )
     if model.ocn_sfc is not None:
         src_sfc = ck_ocn_sfc if ck_ocn_sfc is not None else ckpt["sfc"]
         src_n_ocn = int(src_sfc["t_ocean_ml"].shape[-1])
-        if src_n_ocn == ocn_nc_new:
+        src_xyz_cand = _ck_ocn_xyz_saved if ck_ocn_sfc is not None else old_atm_xyz
+        src_perm = (
+            isinstance(src_xyz_cand, torch.Tensor)
+            and int(src_xyz_cand.shape[0]) == ocn_nc_new
+            and float((src_xyz_cand.cpu() - ocn_mesh_act.xyz_cell.cpu()).abs().max().item()) > 1.0e-4
+        )
+        if src_n_ocn == ocn_nc_new and not src_perm:
             _restore_surface(model.ocn_sfc, src_sfc, ocn_dev)
         else:
-            src_xyz = mesh_coords.get("ocn_xyz") if ck_ocn_sfc is not None else old_atm_xyz
+            src_xyz = src_xyz_cand
             if src_xyz is None or int(src_xyz.shape[0]) != src_n_ocn:
                 from aoba.scvt_mesh import build_scvt_mesh
 
@@ -1395,7 +1412,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             and int(ck_og_zc.numel()) == model.ogcm.nz_ocn
             and float(torch.abs(ck_og_zc.cpu() - model.ogcm.z_c.cpu()).max().item()) < 0.5
         )
-        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new and ck_og_z_same:
+        if ck_og is not None and ck_og_nz == model.ogcm.nz_ocn and ck_og_nc == ocn_nc_new and ck_og_z_same and not _ocn_xyz_perm:
             for k, v in ck_og.items():
                 if k == "_static_cache":
                     continue
@@ -1434,7 +1451,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 wet0_old = wet_old[0]
             og_h_idx = (
                 _build_wet_ocean_remap_idx(ocn_xyz_old, wet0_old, ocn_mesh_act.xyz_cell.cpu())
-                if ck_og_nc != ocn_nc_new
+                if (ck_og_nc != ocn_nc_new or _ocn_xyz_perm)
                 else None
             )
             z_old_ocn = ck_og.get("z_c")

@@ -1076,6 +1076,9 @@ def _ogcm_baroclinic_rk3_core(
     return u_star, a_m, b_m, d_m
 
 
+GAMMA_BT_FB: float = 0.10
+
+
 def _ogcm_barotropic_rk3_core(
     u_star_raw: torch.Tensor,
     u_prev_baro: torch.Tensor,
@@ -1096,34 +1099,33 @@ def _ogcm_barotropic_rk3_core(
     dt_bt: float,
     dt: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure-tensor barotropic mode projection + 2D Wicker-Skamarock RK3 loop (CUDA-compilable)."""
+    """Pure-tensor barotropic mode projection + 2D Generalized Forward-Backward solver (ROMS/MPAS-O).
+
+    Replaces 3-stage RK3 (6 sweeps/substep at CFL=0.35) with Generalized Forward-Backward
+    (`eta_fb = (1 + gamma_fb) * eta^{m+1} - gamma_fb * eta^m`, `gamma_fb = 0.10`, 2 sweeps/substep
+    at CFL=0.62 -> ~5.3x fewer sweeps) with `|mu|^2 = 1 - gamma_fb * lambda^2 <= 1` selective
+    2-dx gravity-wave noise damping and exact steady geostrophic invariance.
+    """
     u_star = u_star_raw * wet_ef
     u_star_baro = (u_star * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
-    # Depth-averaged slow tendency minus the barotropic PGF already integrated inside Step 4
-    # (`p_bt0 = rho_0 * g * eta_old` in `p_bern` eliminates the O(f*dt*g*grad(eta)) split-explicit
-    # Coriolis truncation error over ocean fronts & steep bathymetry; Shchepetkin & McWilliams, 2005;
-    # Ringler et al., 2013), plus implicit fast-fluctuation damping `-r_pert*(u_stage - u_prev_baro)`
-    # with `r_pert = 1/dt` (zero drag on steady geostrophic currents).
     r_bt_pert = 1.0 / max(dt, 1.0)
     pgf_bt0 = g_inv_dc * (eta_old[c1] - eta_old[c0]) * ocn_e0f
     f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) - pgf_bt0 + r_bt_pert * u_prev_baro
     u_bt = u_baro_prev * ocn_e0f
-    eta_bt = eta_old
+    eta_bt = eta_old * is_ocn_f
     u_bt_acc = torch.zeros_like(u_bt)
-    dt1 = dt_bt / 3.0
-    dt2 = 0.5 * dt_bt
-    dt3 = dt_bt
+    inv_damp = 1.0 / (1.0 + dt_bt * r_bt_pert)
+    c_fb1 = 1.0 + GAMMA_BT_FB
+    c_fb0 = GAMMA_BT_FB
+    flux_bt = h_col_e * u_bt
     for _ in range(n_bt):
-        u0_bt = u_bt
-        eta0_bt = eta_bt
-        for rk_dt in (dt1, dt2, dt3):
-            inv_damp = 1.0 / (1.0 + rk_dt * r_bt_pert)
-            pgf_bt = g_inv_dc * (eta_bt[c1] - eta_bt[c0])
-            u_stage = torch.clamp(((u0_bt + rk_dt * (pgf_bt + f_baro)) * inv_damp) * ocn_e0f, -2.5, 2.5)
-            flux_bt = h_col_e * u_stage
-            deta = -(flux_bt[eoc] * div_w).sum(dim=-1) * is_ocn_f
-            eta_bt = torch.clamp((eta0_bt + rk_dt * deta) * is_ocn_f, -5.0, 5.0)
-            u_bt = u_stage
+        div_f = (flux_bt[eoc] * div_w).sum(dim=-1)
+        eta_next = torch.clamp((eta_bt - dt_bt * div_f) * is_ocn_f, -5.0, 5.0)
+        eta_fb = c_fb1 * eta_next - c_fb0 * eta_bt
+        eta_bt = eta_next
+        pgf_bt = g_inv_dc * (eta_fb[c1] - eta_fb[c0])
+        u_bt = torch.clamp(((u_bt + dt_bt * (pgf_bt + f_baro)) * inv_damp) * ocn_e0f, -2.5, 2.5)
+        flux_bt = h_col_e * u_bt
         u_bt_acc = u_bt_acc + u_bt
     return u_star, u_star_baro, u_bt, u_bt_acc / float(n_bt)
 
@@ -1701,8 +1703,8 @@ def _ogcm_advect_fct_zstar_batch(
 
 def _ogcm_advect_redi_batch(
     q: torch.Tensor,
-    q_comp: torch.Tensor,
-    f_nl_q: torch.Tensor,
+    q_comp: torch.Tensor | None,
+    f_nl_q: torch.Tensor | None,
     h_u_edge: torch.Tensor,
     sx_int: torch.Tensor,
     w_vel: torch.Tensor,
@@ -1738,6 +1740,9 @@ def _ogcm_advect_redi_batch(
     dq_dx = ((qp[:, :, c1] - qp[:, :, c0]) * inv_dc_edge.unsqueeze(0).unsqueeze(0)) * wet_ef_b
     f_adv = torch.clamp(hu_b, min=0.0) * qp[:, :, c0] + torch.clamp(hu_b, max=0.0) * qp[:, :, c1]
 
+    w_int = w_vel[1:-1].unsqueeze(0)
+    f_v_int = torch.where(w_int >= 0.0, w_int * qp[:, 1:], w_int * qp[:, :-1]) * wet_ic_b
+
     if enable_full_redi:
         dq_dz_c = ((qp[:, 1:] - qp[:, :-1]) / dz_c_int.unsqueeze(0)) * wet_ic_b
         dq_dz_e = 0.5 * (dq_dz_c[:, :, c0] + dq_dz_c[:, :, c1]) * wet_ie_b
@@ -1751,28 +1756,27 @@ def _ogcm_advect_redi_batch(
         dq_dx_int = 0.5 * (dq_dx[:, :-1] + dq_dx[:, 1:]) * wet_ie_b
         s_dqdx_ew = (sx_int.unsqueeze(0) * dq_dx_int) * w_vor_edge.unsqueeze(0).unsqueeze(0)
         s_dot_gradq = (s_dqdx_ew[:, :, eoc] * active_eoc.unsqueeze(0).unsqueeze(0)).sum(dim=-1) * inv_area_c.unsqueeze(0).unsqueeze(0)
-        f_v_redi_cross = (KAPPA_REDI_HORIZ * s_dot_gradq) * wet_ic_b
+        f_v_int = f_v_int + (KAPPA_REDI_HORIZ * s_dot_gradq) * wet_ic_b
     else:
         f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * dq_dx * wet_ef_b
-        f_v_redi_cross = torch.zeros_like(f_nl_q)
 
     f_tot = f_adv + f_dif
     div_h = (f_tot[:, :, eoc] * div_w.unsqueeze(0).unsqueeze(0)).sum(dim=-1) * wet_cf_b
 
-    w_int = w_vel[1:-1].unsqueeze(0)
-    f_v_adv = torch.where(w_int >= 0.0, w_int * qp[:, 1:], w_int * qp[:, :-1]) * wet_ic_b
-    h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:]).unsqueeze(0)
-    q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
-    f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_ic_b
+    if f_nl_q is not None:
+        h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:]).unsqueeze(0)
+        q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
+        f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+        f_v_int = f_v_int + torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_ic_b
 
-    f_v_int = f_v_adv + f_v_redi_cross + f_nl_lim
     z_cell = torch.zeros_like(q[:, 0:1])
     v_inflow = torch.cat([f_v_int, z_cell], dim=1) - torch.cat([z_cell, f_v_int], dim=1)
 
     dq_sub = (dt / h_c_safe[1:].unsqueeze(0)) * (-div_h[:, 1:] + v_inflow[:, 1:])
     dq_0 = (dt * (-div_h[:, 0] + v_inflow[:, 0]) - dh0_eff.unsqueeze(0) * qp[:, 0]) / h0_new.unsqueeze(0)
     dq_adv = torch.cat([dq_0.unsqueeze(1), dq_sub], dim=1) * wet_cf_b
+    if q_comp is None:
+        return q + dq_adv, dq_adv
     return _kahan_add(q, dq_adv, q_comp)
 
 
@@ -2817,12 +2821,12 @@ def _step_ogcm_voronoi_impl(
         )
         u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
 
-    # 5. Split-Explicit 2D Barotropic Free-Surface Mode (Wicker-Skamarock RK3)
+    # 5. Split-Explicit 2D Barotropic Free-Surface Mode (Generalized Forward-Backward, Shchepetkin & McWilliams 2005)
     h_col_e_safe = cache["h_col_e_safe"]
     ocn_e0f = cache["ocn_e0f"]
     h_max = cache["h_max"]
     c_bt = math.sqrt(C.GRAVITY * max(h_max, 50.0))
-    dt_bt_cfl = 0.35 * dc_min / max(c_bt, 10.0)
+    dt_bt_cfl = 0.62 * dc_min / max(c_bt, 10.0)
     n_bt = max(1, min(int(math.ceil(dt / max(dt_bt_cfl, 1.0))), 512))
     dt_bt = dt / float(n_bt)
 

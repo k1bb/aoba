@@ -5089,9 +5089,31 @@ def step_aoba_model(
         sp_qv_len_m = 0.0
         sp_th_len_m = 0.0
         nu_div_sp = 0.0
-    u_cfl_ref = 160.0 if float(cfg.z_top) >= 68000.0 else 100.0
-    dt_adv_host = min(900.0, 0.60 * dc_min / u_cfl_ref)
+    from aoba.scvt_dynamics import resolve_rk3_stage_n_ac
+
+    u_cfl_cap = 180.0 if float(cfg.z_top) >= 68000.0 else 120.0
+    _use_cg_hdyn = can_use_cuda_graph(atmos.rho_d.device)
+    if not _use_cg_hdyn:
+        # Sample actual peak edge wind every 4 steps (+22% headroom) under RK3 CFL <= 0.98
+        # (Wicker & Skamarock 2002 RK3 linear limit = 1.61 -> ~2.0x total safety margin),
+        # avoiding artificial n_hdyn=2 doubling on Glevel 6 when actual jets are <= 115 m/s.
+        _step_h_cnt = int(getattr(model, "step_count", 0))
+        _u_samp = model.rad_cache.get("_u_max_hdyn_sample")
+        if _u_samp is None or abs(_step_h_cnt - int(_u_samp[0])) >= 4:
+            _u_now = float(atmos.u_edge.abs().max().item())
+            if not math.isfinite(_u_now):
+                _u_now = u_cfl_cap
+            _u_samp = (_step_h_cnt, _u_now)
+            model.rad_cache["_u_max_hdyn_sample"] = _u_samp
+        u_cfl_eff = min(u_cfl_cap, max(85.0, 1.22 * float(_u_samp[1])))
+        dt_adv_host = min(900.0, 0.98 * dc_min / u_cfl_eff)
+    else:
+        u_cfl_ref = 160.0 if float(cfg.z_top) >= 68000.0 else 100.0
+        dt_adv_host = min(900.0, 0.90 * dc_min / u_cfl_ref)
     if not bool(cfg.enable_superparam):
+        # Vertical acoustic/buoyancy modes are implicit HEVI and RK3 vertical momentum advection is
+        # locally CFL-bounded (`scvt_dynamics.py:906-930`); only throttle `dt_adv_host` when real
+        # nonhydrostatic updrafts (`|w| > 1.5 m/s`) actually develop on storm-resolving grids.
         dz_trop_min = model.rad_cache.get("_dz_trop_min_m")
         if dz_trop_min is None:
             zc_c = vgrid.zeta_c.detach().cpu()
@@ -5099,8 +5121,38 @@ def step_aoba_model(
             trop_m = (zc_c >= 500.0) & (zc_c <= 18000.0)
             dz_trop_min = float((dz_c_v[trop_m].min() if bool(trop_m.any()) else dz_c_v.min()).item())
             model.rad_cache["_dz_trop_min_m"] = dz_trop_min
-        dt_adv_host = min(dt_adv_host, 0.45 * max(float(dz_trop_min), 10.0) / 25.0)
-    n_hdyn = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(dt_adv_host, 1.0))))
+        if not _use_cg_hdyn:
+            _step_w_cnt = int(getattr(model, "step_count", 0))
+            _w_samp = model.rad_cache.get("_w_max_hdyn_sample")
+            if _w_samp is None or abs(_step_w_cnt - int(_w_samp[0])) >= 2:
+                _w_now = float(atmos.w.abs().max().item())
+                if not math.isfinite(_w_now):
+                    _w_now = 25.0
+                _w_samp = (_step_w_cnt, _w_now)
+                model.rad_cache["_w_max_hdyn_sample"] = _w_samp
+            _w_eff = 1.30 * float(_w_samp[1])
+            if _w_eff > 1.5:
+                dt_adv_host = min(dt_adv_host, 0.75 * max(float(dz_trop_min), 10.0) / _w_eff)
+        elif dc_min < 20000.0:
+            dt_adv_host = min(dt_adv_host, 0.65 * max(float(dz_trop_min), 10.0) / 18.0)
+    n_hdyn_min = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(dt_adv_host, 1.0))))
+    if n_hdyn_min >= 2:
+        # Acoustic-aligned substep snapping eliminates fractional ceil(dtau / dt_ac_max) jumps at G7-G9.
+        dt_ac_host_lim = min(max(0.16 * dc_min / 350.0, 1.0), 300.0)
+        best_nh = n_hdyn_min
+        best_nh_cost = float("inf")
+        for nh_cand in range(n_hdyn_min, min(n_hdyn_min + 4, 24)):
+            dt_c = dt / float(nh_cand)
+            na0 = resolve_rk3_stage_n_ac(0, dt_c / 3.0, dt_ac_host_lim)
+            na1 = resolve_rk3_stage_n_ac(1, 0.5 * dt_c, dt_ac_host_lim)
+            na2 = resolve_rk3_stage_n_ac(2, dt_c, dt_ac_host_lim)
+            c_tot = float(nh_cand) * (float(na0 + na1 + na2) + 3.5)
+            if c_tot < best_nh_cost - 1.0e-6:
+                best_nh_cost = c_tot
+                best_nh = nh_cand
+        n_hdyn = best_nh
+    else:
+        n_hdyn = n_hdyn_min
     dt_hdyn = dt / float(n_hdyn)
 
     has_dust_adv = bool(cfg.enable_dust and (atmos.q_dust is not None or atmos.q_dust_fine is not None))
@@ -5158,6 +5210,17 @@ def step_aoba_model(
             k_top_crm_sp = None
         model.rad_cache["_k_top_crm_sp"] = k_top_crm_sp
     has_sp_gw = bool(cfg.enable_superparam and cfg.enable_nonoro_gwd and (k_top_crm_sp is not None))
+
+    k_trop_adv: int = model.rad_cache.get("_k_trop_adv", -1)
+    if k_trop_adv < 0:
+        if float(vgrid.z_top) > 40000.0:
+            zw_cpu_adv = vgrid.zeta_w.detach().cpu()
+            idx_tr = torch.nonzero(zw_cpu_adv >= 30000.0, as_tuple=False)
+            k_cand_tr = int(idx_tr[0].item()) if int(idx_tr.numel()) > 0 else nz
+            k_trop_adv = k_cand_tr if 16 <= k_cand_tr <= (nz - 8) else nz
+        else:
+            k_trop_adv = nz
+        model.rad_cache["_k_trop_adv"] = k_trop_adv
 
     has_u_xyz = atmos_mode in ("a", "ac")
     has_ac_rms = atmos_mode == "ac"
@@ -5258,9 +5321,56 @@ def step_aoba_model(
 
         inv_nh = 1.0 / float(n_hdyn)
         m_new_h = at_s.rho_d * at_s.dz_c
+        uh_bar = uh_acc * inv_nh
+        om_bar = om_acc * inv_nh
         adv_l = [at_s.q_n, at_s.q_p, at_s.q_c, at_s.q_i] + list(opt_in)
-        q_adv_t = fct_advect_scvt_batch(mesh, torch.stack(adv_l, dim=0), m_old_h, m_new_h, uh_acc * inv_nh, om_acc * inv_nh, dt)
-        q_adv = list(q_adv_t.unbind(dim=0))
+        if k_trop_adv < nz:
+            # Partition full-column tracers vs strictly tropospheric/lower-stratospheric hydrometeors & dust
+            # (z <= 30 km, saving ~33% vertical FCT work on 90 km high-top meshes with exact 3D mass conservation).
+            trop_set = {1, 2, 3}
+            _iq_scan = 4
+            if has_dust_adv:
+                trop_set.update((_iq_scan, _iq_scan + 1))
+                _iq_scan += 2
+            if has_aero_adv:
+                _iq_scan += 4
+            if has_o3_adv:
+                _iq_scan += 1
+            if has_nox_adv:
+                _iq_scan += 1
+            if has_co2_adv:
+                _iq_scan += 1
+            if has_iso_adv:
+                _iq_scan += 2
+            if has_gcrm_6c_adv:
+                trop_set.update(range(_iq_scan, _iq_scan + 6))
+                _iq_scan += 6
+            if has_gcrm_2m_adv:
+                trop_set.update((_iq_scan, _iq_scan + 1))
+                _iq_scan += 2
+            full_idx = [i for i in range(len(adv_l)) if i not in trop_set]
+            trop_idx = [i for i in range(len(adv_l)) if i in trop_set]
+            q_full_out = fct_advect_scvt_batch(
+                mesh, torch.stack([adv_l[i] for i in full_idx], dim=0), m_old_h, m_new_h, uh_bar, om_bar, dt
+            )
+            q_trop_in = torch.stack([adv_l[i] for i in trop_idx], dim=0)
+            om_trop = torch.cat([om_bar[:k_trop_adv], torch.zeros_like(om_bar[:1])], dim=0)
+            q_trop_lo = fct_advect_scvt_batch(
+                mesh, q_trop_in[:, :k_trop_adv], m_old_h[:k_trop_adv], m_new_h[:k_trop_adv],
+                uh_bar[:k_trop_adv], om_trop, dt,
+            )
+            q_trop_hi = q_trop_in[:, k_trop_adv:] * (
+                m_old_h[k_trop_adv:] / torch.clamp(m_new_h[k_trop_adv:], min=1.0e-5)
+            ).unsqueeze(0)
+            q_trop_out = torch.cat([q_trop_lo, q_trop_hi], dim=1)
+            q_adv = [adv_l[0]] * len(adv_l)
+            for pos, orig_i in enumerate(full_idx):
+                q_adv[orig_i] = q_full_out[pos]
+            for pos, orig_i in enumerate(trop_idx):
+                q_adv[orig_i] = q_trop_out[pos]
+        else:
+            q_adv_t = fct_advect_scvt_batch(mesh, torch.stack(adv_l, dim=0), m_old_h, m_new_h, uh_bar, om_bar, dt)
+            q_adv = list(q_adv_t.unbind(dim=0))
         at_s.q_n = q_adv[0]
         at_s.q_p = q_adv[1]
         _n_tail_gcrm = (6 if has_gcrm_6c_adv else 0) + (2 if has_gcrm_2m_adv else 0)
