@@ -390,7 +390,7 @@ def _opt_state_to_cpu(opt: torch.optim.Optimizer | None) -> dict[str, Any] | Non
     sd = opt.state_dict()
     return {
         "state": {k: _tensor_tree_to_cpu(v) for k, v in sd.get("state", {}).items()},
-        "param_groups": sd.get("param_groups", []),
+        "param_groups": _tensor_tree_to_cpu(sd.get("param_groups", [])),
     }
 
 
@@ -413,9 +413,21 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
                 }
             else:
                 state_out[k] = _tensor_tree_to_device(v, device)
+        pg_out: list[dict[str, Any]] = []
+        for pg in ck_opt.get("param_groups", []):
+            if isinstance(pg, dict):
+                pg_copy = dict(pg)
+                if "lr" in pg_copy:
+                    lr_val = float(pg_copy["lr"].item() if isinstance(pg_copy["lr"], torch.Tensor) else pg_copy["lr"])
+                    pg_copy["lr"] = (
+                        torch.tensor(lr_val, device=device, dtype=torch.float32)
+                        if (is_cap and device.type == "cuda")
+                        else lr_val
+                    )
+                pg_out.append(pg_copy)
         sd = {
             "state": state_out,
-            "param_groups": ck_opt.get("param_groups", []),
+            "param_groups": pg_out,
         }
         opt.load_state_dict(sd)
     except Exception:
@@ -2457,6 +2469,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         if ck_cd.get("replay_state") is not None:
                             model.crm_distill.replay.load_state_dict(ck_cd["replay_state"])
                         _opt_state_load_device(getattr(model.crm_distill, "optimizer", None), ck_cd.get("opt_state"), device)
+                        if getattr(model.crm_distill, "optimizer", None) is not None and model.crm_distill.optimizer.param_groups:
+                            model.crm_distill._last_lr = float(model.crm_distill.optimizer.param_groups[0]["lr"])
                         for _ck_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
                             _cv = ck_cd.get(_ck_arr)
                             _cur_v = getattr(model.crm_distill, _ck_arr, None)
@@ -2507,6 +2521,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                         if ck_rd.get("replay_state") is not None:
                             model.rad_distill.replay.load_state_dict(ck_rd["replay_state"])
                         _opt_state_load_device(getattr(model.rad_distill, "optimizer", None), ck_rd.get("opt_state"), device)
+                        if getattr(model.rad_distill, "optimizer", None) is not None and model.rad_distill.optimizer.param_groups:
+                            model.rad_distill._last_lr = float(model.rad_distill.optimizer.param_groups[0]["lr"])
                         for _rk_arr in ("cohort_id", "last_uncertainty", "shadow_map_sum", "shadow_map_cnt"):
                             _rv = ck_rd.get(_rk_arr)
                             _cur_r = getattr(model.rad_distill, _rk_arr, None)
