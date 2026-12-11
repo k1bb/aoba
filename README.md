@@ -85,6 +85,8 @@ aoba/
 
 ## Quick Start
 
+> For a 5-minute interactive walkthrough covering bootstrap, **AOBA Studio** (**EN / JA** toggle), laptop **Education Mode**, fast `glevel = 4` runs, and paper/paleoclimate presets, see **[TUTORIAL.md](TUTORIAL.md)** ([日本語版](TUTORIAL_ja.md)).
+
 ### Zero-Python Quick Launch with `uv` (macOS / Linux Recommended)
 
 Even on machines without Python or PyTorch preinstalled, installing [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv` or standalone binary) automatically provisions Python 3.12, an isolated `.venv`, PyTorch, all dependencies, `Earth2014` topography/bathymetry, GPU autotuning, and verification tests before launching `AOBA Studio`.
