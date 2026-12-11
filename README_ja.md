@@ -85,6 +85,8 @@ aoba/
 
 ## クイックスタート
 
+> 初回セットアップから **AOBA Studio**（**EN / JA** 切替）・ノート PC 向け **教育モード**・高速 `glevel = 4` 実行・論文掲載プリセットまでを約 5 分で体験できるガイドは **[TUTORIAL_ja.md](TUTORIAL_ja.md)**（[English](TUTORIAL.md)）を参照してください。
+
 ### Python 未導入環境からの最速起動（`uv` 自動環境構築・macOS / Linux 推奨）
 
 Python や PyTorch が入っていない環境でも、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（単一バイナリ、Homebrew の場合は `brew install uv`）だけ導入すれば、リポジトリ内で以下を実行するだけで **Python 3.12 本体・隔離仮想環境 `.venv`・PyTorch ほか全依存ライブラリ・Earth2014 地形データ・GPU 自動チューニング・基本検証テスト** まで自動実行され、ブラウザで `AOBA Studio` が立ち上がります（初回のみ数分、2 回目以降は即起動）。
