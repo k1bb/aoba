@@ -70,6 +70,7 @@ aoba/
 ├── docs/
 │   ├── architecture.md       # System architecture & literature traceability (EN/JA)
 │   ├── configurations.md     # Experiment presets, OSSP & GPU guidelines (EN/JA)
+│   ├── development_history.md # Development history & human-agent workflow (EN)
 │   ├── formulation.md        # Complete mathematical model description (EN/JA)
 │   ├── roadmap.md            # Development roadmap (EN/JA)
 │   └── assets/               # Icon & 9 schematic SVG diagrams

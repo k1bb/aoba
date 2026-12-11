@@ -70,6 +70,7 @@ aoba/
 ├── docs/
 │   ├── architecture.md       # 支配構成・根拠文献トレーサビリティ仕様書（EN/JA）
 │   ├── configurations.md     # 実験構成ガイド・OSSP ＆ GPU 運用指針（EN/JA）
+│   ├── development_history.md # 開発履歴・人間–AI協働プロセス記録（EN）
 │   ├── formulation.md        # 数理定式化モデル記述書（EN/JA）
 │   ├── roadmap.md            # 開発ロードマップ（EN/JA）
 │   └── assets/               # アイコン ＆ 概念図 SVG 9 点
