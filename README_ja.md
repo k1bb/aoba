@@ -27,7 +27,7 @@
    - **教師・生徒オンライン蒸留（`src/aoba/crm_self_distill.py`）**: 空間層化＋認識的不確実性（2-head アンサンブル）により選定された教師コラム群（`1 / crm_distill_stride`、対流記憶を保持する連続滞在ウィンドウ＋50% 永続アンカー群）でのみ本物の 2D/3D 非静力学 CRM および ICA/3D-TICA 放射を実行し、残余コラムを軽量残差 MLP（`CRMSelfDistillNet`, `RadSelfDistillNet`, ハードル型 `LightningSelfDistillNet`）で推論しつつ、GPU 常駐の二層リプレイバッファ（容量を短期 FIFO リング 50% と長期 Vitter リザーバ 50% に分割し、バッチの 75%/25% を各々挿入）から常時オンライン更新します。
    - **厳密保存クロージャとサブグリッド組織化結合**: 緯度経度に依存しない局所熱力学プロファイル、SCVT 移流スカラー対流組織化記憶 $M_{\mathrm{org}}$、予報日周地表浮力記憶 $M_{B,\mathrm{slow}}$（Mapes & Neale, 2011; Colin et al., 2019）、および 16 種の周期 2D/3D 地表面不均一性・対流記憶不変量（Moran の $I$、パッチ長スケール $L_{\mathrm{patch}}$、$\rho(\mathrm{SHF}, \mathrm{LHF})$；Patton et al., 2005）を入力します。選択的 2D 重み減衰と適応学習率を備えた継続学習 AdamW により長期重みノルムドリフトを防ぎつつ、融合 GPU クロージャカーネルがコラム水質量・顕熱/潜熱エンタルピー・水平運動量・サブコラムごとの TOA–大気–地表面放射収支を機械精度で厳密保存し（Beucler et al., 2021）、周期 `SubgridSpatialHead` を通じてゼロ平均コールドプール微気候およびガスト流出を MAML 陸面タイルへ結合します。
    - **教師専用 `SparseCRMPool` と逐次シャドウ乖離診断**: 表面タイルを独立解像する大規模 3D CRM（例：`64 × 16` `RCE_large`）では、`SparseCRMPool` が活性教師スロットのみに 3D CRM 状態メモリを確保します（`~37 GB` → `~0.15 GB`）。`enable_distill_shadow_diag = true` を有効化すると、毎回のオンライン勾配更新直前に教師コラム上で代理モデルをシャドウ評価し、急激な $\mathrm{CO}_2$ 4倍増などのレジーム遷移におけるホスト大気・陸面タイル双方の out-of-sample 乖離を無バイアスに記録します。
-   - **実測スループット**: 全 17 ESM 要素を完全結合した本番構成（`AG6z64 + OG7z64`：90 km 高トップ Helmholtz A–C 大気 ＋ `32 × 1` `2 km` CRM ＋ Helmholtz B–C 海洋、`RRTMGP + 3D-TICA`、`six_class_2m`、予報 $\mathrm{O}_3/\mathrm{NO}_x$、FlexPFT 海洋 BGC/Fe/$\mathrm{O}_2$、EVP-ITD 海氷、8 タイル MAML EEO 陸面、C/N/火災、エアロゾル、水同位体）において、単一 NVIDIA A100-40GB 上で定常 **`8.10 SYPD`**（Zarr v3・シャドウ出力込みで **`7.37 SYPD`**）、Apple M4 Pro Mac mini（48 GB）上で **`1.52 SYPD`** を達成しています。2-GPU 非同期大気・海洋デバイス分割による渦解像 `AG8 + OG9` 構成では **`0.50 SYPD`**（90 km 上端 48 層では `0.29 SYPD`）で動作します。
+   - **実測スループット**: 全 17 ESM 要素を完全結合した本番構成（`AG6z64 + OG7z64`：90 km 高トップ Helmholtz A–C 大気 ＋ `32 × 1` `2 km` CRM ＋ Helmholtz B–C 海洋、`RRTMGP + 3D-TICA`、`six_class_2m`、予報 $\mathrm{O}_3/\mathrm{NO}_x$、FlexPFT 海洋 BGC/Fe/$\mathrm{O}_2$、EVP-ITD 海氷、8 タイル MAML EEO 陸面、C/N/火災、エアロゾル、水同位体）において、単一 NVIDIA A100-40GB 上で定常 **`8.10 SYPD`**（Zarr v3・シャドウ出力込みで **`7.37 SYPD`**）、Apple M4 Pro Mac mini（48 GB）上で **`1.92 SYPD`**（ピーク `2.01 SYPD`）を達成しています。2-GPU 非同期大気・海洋デバイス分割による渦解像 `AG8 + OG9` 構成では **`0.50 SYPD`**（90 km 上端 48 層では `0.29 SYPD`）で動作します。
 
 2. **直交 C-grid / Helmholtz A–C × Charney–Phillips 統一圧縮性非静力学力学（SCVT ホスト ＋ 2D/3D CRM）**:
    - **全球ホスト力学コア（`src/aoba/scvt_dynamics.py`）**: 球面重心ボロノイ格子（SCVT、`Glevel-4`〜`Glevel-8+`）上で選択式の **Helmholtz 結合 A–C 格子**（`atmos_grid_mode = "ac"`：五角形渦度ノイズを抑えつつ C-grid 分散を維持）、TRiSK C-grid、または共点 A-grid を備え、Charney–Phillips 鉛直配置（`nz = 32`〜`64`、中間圏解像の上端 `z_top = 90 km` まで対応）、平滑化地形追従座標（Klemp, 2011）、RK3-HEVI 鉛直陰解法、正値保存 Zalesak FCT 移流、Lott & Miller (1997) サブグリッド地形性ブロッキング/重力波ドラッグ、およびマップ不要の流れ依存非地形性重力波ドラッグ（`src/aoba/gravity_wave.py`）を統合しています（Ringler et al., 2008, 2010; Thuburn et al., 2009; Skamarock et al., 2012; Gassmann, 2013; Nishizawa et al., 2025）。
@@ -87,48 +87,41 @@ aoba/
 
 ### Python 未導入環境からの最速起動（`uv` 自動環境構築・macOS / Linux 推奨）
 
-Python や PyTorch が入っていない Mac でも、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（単一バイナリ、Homebrew の場合は `brew install uv`）だけ導入すれば、リポジトリ内で以下を実行するだけで **Python 3.12 本体・隔離仮想環境 `.venv`・PyTorch ほか全依存ライブラリ・Earth2014 地形データ** が自動構築され、ブラウザで `AOBA Studio` が立ち上がります（初回のみ 1〜2 分、2 回目以降は即起動）。
+Python や PyTorch が入っていない環境でも、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（単一バイナリ、Homebrew の場合は `brew install uv`）だけ導入すれば、リポジトリ内で以下を実行するだけで **Python 3.12 本体・隔離仮想環境 `.venv`・PyTorch ほか全依存ライブラリ・Earth2014 地形データ・GPU 自動チューニング・基本検証テスト** まで自動実行され、ブラウザで `AOBA Studio` が立ち上がります（初回のみ数分、2 回目以降は即起動）。
 
 ```bash
-# 初回のみ: Earth2014 地形データの取得と環境確認（テスト省略）
-uv run --python 3.12 setup_aoba.py --skip-tests --skip-smoke
+# 1. 初回セットアップ（Python 3.12 + 依存導入・Earth2014 取得・GPU 自動最適化・検証テスト＆スモークラン）
+uv run --python 3.12 setup_aoba.py
 
-# 日英対話型 Web ワークベンチ（AOBA Studio）の起動（ブラウザが自動で開きます）
-uv run --python 3.12 scripts/aoba_config_gui.py --toml config/presets/cmip7_deck_picontrol.toml
+# 2. 日英対話型 Web ワークベンチ（AOBA Studio）の起動（ブラウザが自動で開きます）
+uv run --python 3.12 scripts/aoba_config_gui.py
 ```
 
-### 既存の Python 環境から実行する場合
+### 既存の Python（>= 3.10）環境から実行する場合
 
 ```bash
-# 1. 一括セットアップ（依存確認・Earth2014 地形データ取得・基本テスト）
+# 1. 一括セットアップ（依存確認・Earth2014 地形データ取得・GPU 自動チューニング・コアテスト＆スモークラン）
 python setup_aoba.py
 
-# （任意）editable インストール（不要でも scripts/tests は自動パス解決＆自動DL）
-pip install --no-build-isolation --no-deps -e .
+# 2. 日英対話型 Web ワークベンチ（AOBA Studio）の起動（--education 指定で教育モード直接起動）
+python scripts/aoba_config_gui.py
 
-# 主要検証・OSSP・GPU カーネル・保存則テストの実行
-python tests/test_phase1_foundation.py
-python tests/test_phase1_physics_biosphere.py
-python tests/test_phase2_phase3_global.py
-python tests/test_crm_self_distill.py
-python tests/test_esm_kernels.py
-python tests/test_ogcm_fct_zstar.py
-python tests/test_params_and_gui.py
-
-# 日英対話型 Web ワークベンチ（AOBA Studio）の起動
-python scripts/aoba_config_gui.py --toml config/aoba_default.toml
-
-# プリセット実行（G4/G7 スピンアップ / CMIP7 piControl / 6 ka 緑のサハラ）
+# 3. CUI での結合計算実行（無指定時は config/aoba_default.toml の標準 AG6+OG7 piControl を実行）
+python -u scripts/run_aoba.py
 python -u scripts/run_aoba.py --config config/presets/earth_g4z64_g7z64_all_esm_spinup.toml
-python -u scripts/run_aoba.py --config config/presets/cmip7_deck_picontrol.toml
+python -u scripts/run_aoba.py --config config/presets/cmip7_deck_abrupt4xco2.toml
 python -u scripts/run_aoba.py --config config/presets/paleo_g6z64_g7z64_all_esm_green_sahara_6ka.toml
 # （任意）チェックポイント再開時に --reset-ossp を指定すると OSSP 生徒重みを初期化し最新クロージャでクリーンに再ウォームアップ可能
 
-# Phase-2 自己強制オフライン 3D OGCM + FlexPFT BGC + EVP-ITD 深海スピンアップ加速
+# （任意）自己強制オフライン 3D OGCM + FlexPFT BGC + EVP-ITD 深海スピンアップ加速
 python -u scripts/run_offline_ogcm_spinup.py \
   --coupled-dir ~/aoba_outputs/<phase1_run> \
   --out-dir ~/aoba_outputs/<phase2_offline> \
   --years 1000 --stop-deep-drift 0.01
+
+# （任意）editable インストールまたは開発者向け全 43 スイート実行
+pip install --no-build-isolation --no-deps -e .
+pytest tests/
 ```
 
 ## 計算出力フォーマット

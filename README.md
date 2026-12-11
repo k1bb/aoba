@@ -27,7 +27,7 @@
    - **Teacher–Student Online Distillation (`src/aoba/crm_self_distill.py`)**: Executes the genuine 2D/3D nonhydrostatic CRM and full ICA/3D-TICA radiative transfer on a rotating stratified + high-epistemic-uncertainty cohort (`1 / crm_distill_stride`, with continuous convective-memory dwell and a 50% persistent anchor cohort) while two-head epistemic residual MLPs (`CRMSelfDistillNet`, `RadSelfDistillNet`, plus hurdle `LightningSelfDistillNet`) predict tendencies on the remaining columns and train continuously online from GPU-resident dual-zone replay buffers (50%/50% recency-ring and long-horizon Vitter reservoir capacity, with 75%/25% batch insertion).
    - **Exact Conservation & Subgrid Organization Coupling**: Uses strictly local, map-free thermodynamic profiles, SCVT-advected scalar convective organization memory $M_{\mathrm{org}}$, prognostic diurnal surface-buoyancy memory $M_{B,\mathrm{slow}}$ (Mapes & Neale, 2011; Colin et al., 2019), and 16 periodic 2D/3D surface-heterogeneity and memory descriptors (Moran's $I$, patch length scale $L_{\mathrm{patch}}$, $\rho(\mathrm{SHF}, \mathrm{LHF})$; Patton et al., 2005). Continual-learning AdamW with selective 2D weight decay and adaptive LR prevents multi-year weight-norm drift, while fused GPU closure kernels enforce exact algebraic column water-mass, sensible/latent enthalpy, horizontal momentum, and per-subcolumn TOA–atmosphere–surface radiative energy closure to machine precision (Beucler et al., 2021), paired with a periodic `SubgridSpatialHead` for zero-mean cold-pool microclimate and gust-outflow coupling to MAML surface tiles.
    - **Teacher-Only `SparseCRMPool` & Prequential Shadow Diagnostics**: For large 3D CRMs with decoupled surface tiles (e.g., `64 × 16` `RCE_large`), `SparseCRMPool` allocates full 3D CRM state strictly on active teacher slots (`~0.15 GB` instead of `~37 GB`). Enabling `enable_distill_shadow_diag = true` evaluates both surrogates on active teacher columns strictly prior to each online gradient update, producing unbiased out-of-sample host-atmosphere and land-tile divergence metrics across abrupt forcing transitions.
-   - **Measured Accelerator Throughput**: Delivers **`8.10 SYPD`** steady state (**`7.37 SYPD`** end-to-end with online CMIP7 Zarr v3 and shadow I/O) on a single NVIDIA A100-40GB GPU and **`1.52 SYPD`** on an Apple M4 Pro Mac mini (48 GB) for the full 17-component production ESM configuration (`AG6z64 + OG7z64`, Helmholtz A–C atmosphere to 90 km + `32 × 1` `2 km` CRM + Helmholtz B–C ocean, `RRTMGP + 3D-TICA`, `six_class_2m`, prognostic $\mathrm{O}_3$/$\mathrm{NO}_x$, FlexPFT BGC/Fe/$\mathrm{O}_2$, EVP-ITD sea ice, 8-tile MAML EEO land, C/N/fire, aerosols, isotopes), and **`0.50 SYPD`** (`0.29 SYPD` at 90 km 48L) at eddy-resolving `AG8 + OG9` via asynchronous 2-GPU atmosphere–ocean device splitting.
+   - **Measured Accelerator Throughput**: Delivers **`8.10 SYPD`** steady state (**`7.37 SYPD`** end-to-end with online CMIP7 Zarr v3 and shadow I/O) on a single NVIDIA A100-40GB GPU and **`1.92 SYPD`** (`2.01 SYPD` peak) on an Apple M4 Pro Mac mini (48 GB) for the full 17-component production ESM configuration (`AG6z64 + OG7z64`, Helmholtz A–C atmosphere to 90 km + `32 × 1` `2 km` CRM + Helmholtz B–C ocean, `RRTMGP + 3D-TICA`, `six_class_2m`, prognostic $\mathrm{O}_3$/$\mathrm{NO}_x$, FlexPFT BGC/Fe/$\mathrm{O}_2$, EVP-ITD sea ice, 8-tile MAML EEO land, C/N/fire, aerosols, isotopes), and **`0.50 SYPD`** (`0.29 SYPD` at 90 km 48L) at eddy-resolving `AG8 + OG9` via asynchronous 2-GPU atmosphere–ocean device splitting.
 
 2. **Unified Compressible Nonhydrostatic Dynamics on Helmholtz A–C / C-Grids (SCVT Host + 2D/3D CRM)**:
    - **Global Host Core (`src/aoba/scvt_dynamics.py`)**: Solves 3D flux-form compressible nonhydrostatic Euler equations on a **Spherical Centroidal Voronoi Tessellation (SCVT)** mesh (`Glevel-4` to `Glevel-8+`) with selectable **Helmholtz-coupled A–C** (`atmos_grid_mode = "ac"`, suppressing pentagon vorticity noise while keeping C-grid dispersion), TRiSK C-grid, or collocated A-grid modes, **Charney–Phillips** vertical staggering (`nz = 32` to `64`, up to mesosphere-resolving `z_top = 90 km`), height-smoothed terrain-following coordinates (Klemp, 2011), RK3-HEVI implicit vertical acoustics, positive-definite Zalesak FCT advection, Lott & Miller (1997) subgrid orographic blocking/GWD, and map-free flow-dependent frontal/convective non-orographic GWD (`src/aoba/gravity_wave.py`; Ringler et al., 2008, 2010; Thuburn et al., 2009; Skamarock et al., 2012; Gassmann, 2013; Nishizawa et al., 2025).
@@ -85,36 +85,43 @@ aoba/
 
 ## Quick Start
 
+### Zero-Python Quick Launch with `uv` (macOS / Linux Recommended)
+
+Even on machines without Python or PyTorch preinstalled, installing [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv` or standalone binary) automatically provisions Python 3.12, an isolated `.venv`, PyTorch, all dependencies, `Earth2014` topography/bathymetry, GPU autotuning, and verification tests before launching `AOBA Studio`.
+
 ```bash
-# 1. Automated environment bootstrap (verifies dependencies, downloads Earth2014 grids, smoke tests)
+# 1. All-in-one bootstrap (Python 3.12 + dependencies, Earth2014 grids, GPU autotune, verification & smoke tests)
+uv run --python 3.12 setup_aoba.py
+
+# 2. Launch interactive bilingual Web workbench (AOBA Studio; opens browser automatically)
+uv run --python 3.12 scripts/aoba_config_gui.py
+```
+
+### Running from an Existing Python (>= 3.10) Environment
+
+```bash
+# 1. All-in-one bootstrap (verifies dependencies, downloads Earth2014 grids, GPU autotune, core tests & smoke run)
 python setup_aoba.py
 
-# Optional editable install (scripts/tests also auto-resolve src/ and auto-fetch Earth2014)
-pip install --no-build-isolation --no-deps -e .
+# 2. Launch interactive bilingual Web workbench (AOBA Studio; pass --education for Education Mode)
+python scripts/aoba_config_gui.py
 
-# Run core verification & OSSP / kernel / conservation test suites
-python tests/test_phase1_foundation.py
-python tests/test_phase1_physics_biosphere.py
-python tests/test_phase2_phase3_global.py
-python tests/test_crm_self_distill.py
-python tests/test_esm_kernels.py
-python tests/test_ogcm_fct_zstar.py
-python tests/test_params_and_gui.py
-
-# Launch interactive bilingual TOML/Grid GUI workbench (AOBA Studio)
-python scripts/aoba_config_gui.py --toml config/aoba_default.toml
-
-# Run presets (G4/G7 spin-up, CMIP7 piControl, or 6 ka / 250 Ma paleoclimate)
+# 3. Run coupled simulations via CLI (defaults to standard AG6+OG7 piControl in config/aoba_default.toml)
+python -u scripts/run_aoba.py
 python -u scripts/run_aoba.py --config config/presets/earth_g4z64_g7z64_all_esm_spinup.toml
-python -u scripts/run_aoba.py --config config/presets/cmip7_deck_picontrol.toml
+python -u scripts/run_aoba.py --config config/presets/cmip7_deck_abrupt4xco2.toml
 python -u scripts/run_aoba.py --config config/presets/paleo_g6z64_g7z64_all_esm_green_sahara_6ka.toml
 # Optional: pass --reset-ossp when resuming from a checkpoint to clear OSSP student weights for clean re-warmup
 
-# Phase-2 self-forced offline 3D OGCM + FlexPFT BGC + EVP-ITD deep-ocean acceleration
+# (Optional) Self-forced offline 3D OGCM + FlexPFT BGC + EVP-ITD deep-ocean spin-up acceleration
 python -u scripts/run_offline_ogcm_spinup.py \
   --coupled-dir ~/aoba_outputs/<phase1_run> \
   --out-dir ~/aoba_outputs/<phase2_offline> \
   --years 1000 --stop-deep-drift 0.01
+
+# (Optional) Editable package install or full 43-suite developer test run
+pip install --no-build-isolation --no-deps -e .
+pytest tests/
 ```
 
 ## Simulation Output Format
