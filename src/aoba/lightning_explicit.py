@@ -1406,10 +1406,12 @@ def step_ossp_distilled_lightning(
     # 7. Insert exact 2 km teacher CRM fields onto t_idx only when NOT in shadow-coupled pool mode
     #    (in detached-dwell pool mode, student predictions cover all host cells seamlessly without 1-cell dots)
     if not has_pool or distill_state.grad_updates < 20:
+        from aoba.crm_self_distill import resample_tile_2d
+
         def _map_teacher_3d(arr: torch.Tensor) -> torch.Tensor:
             if arr.shape[-2] == ny_out and arr.shape[-1] == nx_out:
                 return arr
-            return F.adaptive_avg_pool2d(arr.unsqueeze(1), (ny_out, nx_out)).squeeze(1)
+            return resample_tile_2d(arr, ny_out, nx_out)
 
         flash_tot_sub.index_copy_(0, t_idx, _map_teacher_3d(diag_t.flash_tot_sub))
         flash_cg_sub.index_copy_(0, t_idx, _map_teacher_3d(diag_t.flash_cg_sub))

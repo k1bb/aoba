@@ -968,7 +968,46 @@ def test_scvt_convective_memory_advection_and_plume_anvil_parity() -> None:
                 assert abs(fd - ad) / max(abs(fd), 1.0) < 5.0e-2, f"FD={fd} AD={ad}"
 
 
+def test_reconstruct_student_crm_w_non_divisible_mps_and_cpu() -> None:
+    from aoba.crm_self_distill import reconstruct_student_crm_w
+
+    devs = [torch.device("cpu")]
+    if torch.backends.mps.is_available():
+        devs.append(torch.device("mps"))
+    for dev in devs:
+        nz, ns = 16, 4
+        for (ny_t, nx_t), (ny_w, nx_w) in [((1, 8), (1, 32)), ((1, 6), (1, 16)), ((1, 32), (1, 8))]:
+            w_cur = torch.zeros((nz + 1, ns, ny_w, nx_w), device=dev)
+            qc = torch.full((nz, ns, ny_w, nx_w), 2.0e-4, device=dev)
+            qi = torch.zeros((nz, ns, ny_w, nx_w), device=dev)
+            qp = torch.zeros((nz, ns, ny_w, nx_w), device=dev)
+            rain = torch.linspace(0.0, 2.0e-4, ns * ny_t * nx_t, device=dev).reshape(ns, ny_t, nx_t)
+            snow = torch.zeros_like(rain)
+            buoy = torch.full((ns,), 5.0e-4, device=dev)
+            z_c = torch.linspace(50.0, 22000.0, nz, device=dev).unsqueeze(1).expand(nz, ns)
+            out = reconstruct_student_crm_w(w_cur, qc, qi, qp, rain, snow, buoy, z_c, dt=600.0)
+            assert out.shape == (nz + 1, ns, ny_w, nx_w)
+            assert torch.isfinite(out).all()
+
+
+def test_mps_monthly_accumulator_no_storage_aliasing() -> None:
+    src_dev = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+    acc_dev = torch.device("cpu") if src_dev.type == "mps" else torch.device("cpu")
+    live = torch.full((64, 1024), 33.88, device=src_dev, dtype=torch.float32)
+    snapshot = live.detach().cpu().clone()
+
+    acc = torch.empty(live.shape, dtype=live.dtype, device=acc_dev)
+    acc.copy_(live.detach())
+    for _ in range(5):
+        acc += live.detach().to(acc_dev)
+
+    assert torch.equal(live.detach().cpu(), snapshot)
+    assert float((acc[0, 0] / 6.0 - snapshot[0, 0]).abs().item()) < 1.0e-4
+
+
 if __name__ == "__main__":
+    test_reconstruct_student_crm_w_non_divisible_mps_and_cpu()
+    test_mps_monthly_accumulator_no_storage_aliasing()
     test_continual_learning_adaptive_lr_and_weight_decay()
     test_scvt_convective_memory_advection_and_plume_anvil_parity()
     test_exact_column_conservation_closure()
