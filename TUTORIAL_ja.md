@@ -1,4 +1,4 @@
-# AOBA v1.1.1 対話的クイックスタート・チュートリアル
+# AOBA v1.1.2 対話的クイックスタート・チュートリアル
 
 本チュートリアルでは、手元のパーソナルコンピュータ（ユニファイドメモリ 16 GB 以上の Apple Silicon Mac、VRAM 12 GB 以上の NVIDIA CUDA GPU 搭載 Linux/Windows マシン、または低解像度デモ用の CPU 環境）において、新規クローンから約 5 分以内に結合地球システムモデル AOBA と **AOBA Studio** を起動して対話的に操作する手順を示します。
 
@@ -13,10 +13,10 @@
 
 ## Step 1: 初期セットアップ・GPU 判定・Earth2014 境界データ自動取得（約 2 分）
 
-`v1.1.1` タグをクローンし、リポジトリ直下でブートストラップスクリプトを実行します。
+`v1.1.2` タグをクローンし、リポジトリ直下でブートストラップスクリプトを実行します。
 
 ```bash
-git clone --branch v1.1.1 https://github.com/k1bb/aoba.git
+git clone --branch v1.1.2 https://github.com/k1bb/aoba.git
 cd aoba
 python setup_aoba.py --install-deps --skip-autotune --skip-tests
 ```
