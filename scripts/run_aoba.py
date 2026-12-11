@@ -4066,18 +4066,27 @@ def main() -> None:
         torch.cuda.set_device(dev)
     hw = apply_runtime_tuning(dev)
     opt = resolve_runtime_chunks(cfg, device=dev, hw=hw)
-    # Keep monthly & CMIP7 3D accumulators on GPU when >=8 GB VRAM headroom exists (on Apple Silicon
-    # Unified Memory this uses zero extra physical RAM and avoids ~180 GPU->CPU 3D copies every 5 sim-hours).
+    # Keep monthly 3D accumulators off Metal/MPS unified-memory heaps: PyTorch MPSHeapAllocator can alias
+    # freshly allocated multi-GB accumulator buffers onto live BGC/state slabs above the 70% watermark.
     has_acc_headroom = float(opt.get("headroom_gb", 0.0)) >= 8.0
     m_sums_dev = (
-        dev
-        if has_acc_headroom
+        torch.device("cpu")
+        if dev.type == "mps"
         else (
-            torch.device("cpu")
-            if (dev.type == "mps" or (dev.type == "cuda" and float(hw.device_mem_gb) <= 48.0))
-            else dev
+            dev
+            if has_acc_headroom
+            else (
+                torch.device("cpu")
+                if (dev.type == "cuda" and float(hw.device_mem_gb) <= 48.0)
+                else dev
+            )
         )
     )
+
+    def _clone_owned(t: torch.Tensor, target_dev: torch.device) -> torch.Tensor:
+        out = torch.empty(t.shape, dtype=t.dtype, device=target_dev)
+        out.copy_(t.detach())
+        return out
     from aoba.coupled_model import resolve_ocean_device
 
     ocn_dev_resolved = resolve_ocean_device(cfg, dev)
@@ -4704,13 +4713,14 @@ def main() -> None:
                 _esm_step["oz_dep"] = model.ozone.o3_drydep_kgm2s
             if _esm_step:
                 if mon_esm_cnt == 0:
-                    mon_esm_sums = {k: v.detach().clone() for k, v in _esm_step.items()}
+                    mon_esm_sums = {k: _clone_owned(v, m_sums_dev) for k, v in _esm_step.items()}
                 else:
                     for k, v in _esm_step.items():
+                        v_acc = v.detach().to(m_sums_dev)
                         if k in mon_esm_sums:
-                            mon_esm_sums[k] += v.detach()
+                            mon_esm_sums[k] += v_acc
                         else:
-                            mon_esm_sums[k] = v.detach().clone()
+                            mon_esm_sums[k] = _clone_owned(v_acc, m_sums_dev)
                 mon_esm_cnt += 1
             if cmip7_acc is not None:
                 cmip7_acc.update_step_extrema(
@@ -5087,17 +5097,14 @@ def main() -> None:
                     sample.update({k: val for k, (val, _) in diagnose_subgrid_2d_fields(model).items()})
 
                 if m_cnt == 0:
-                    m_sums = {
-                        k: (v.detach().to(m_sums_dev) if m_sums_dev != v.device else v.detach().clone())
-                        for k, v in sample.items()
-                    }
+                    m_sums = {k: _clone_owned(v, m_sums_dev) for k, v in sample.items()}
                 else:
                     for k, v in sample.items():
                         v_acc = v.detach().to(m_sums_dev)
                         if k in m_sums:
                             m_sums[k] += v_acc
                         else:
-                            m_sums[k] = v_acc.clone() if m_sums_dev == v.device else v_acc
+                            m_sums[k] = _clone_owned(v_acc, m_sums_dev)
                 m_cnt += 1
                 if cmip7_acc is not None:
                     cmip7_acc.sample(model)

@@ -1509,6 +1509,24 @@ def apply_subgrid_coldpool_outflow(
     return u_out, v_out
 
 
+def resample_tile_2d(x: torch.Tensor, ny: int, nx: int) -> torch.Tensor:
+    """Resize `[..., ny_in, nx_in]` to `[..., ny, nx]` without triggering non-divisible MPS adaptive-pool errors."""
+    ny_in, nx_in = int(x.shape[-2]), int(x.shape[-1])
+    if ny_in == ny and nx_in == nx:
+        return x
+    if ny >= ny_in and nx >= nx_in and (ny % ny_in == 0) and (nx % nx_in == 0):
+        out = x.repeat_interleave(ny // ny_in, dim=-2) if ny != ny_in else x
+        return out.repeat_interleave(nx // nx_in, dim=-1) if nx != nx_in else out
+    if ny_in >= ny and nx_in >= nx and (ny_in % ny == 0) and (nx_in % nx == 0):
+        prefix = x.shape[:-2]
+        return x.reshape(*prefix, ny, ny_in // ny, nx, nx_in // nx).mean(dim=(-3, -1))
+    x_4d = x.reshape(-1, 1, ny_in, nx_in) if x.ndim != 4 else x
+    out_4d = F.interpolate(x_4d.float(), size=(ny, nx), mode="bilinear", align_corners=False).to(x.dtype)
+    if x.ndim == 4:
+        return out_4d
+    return out_4d.reshape(*x.shape[:-2], ny, nx)
+
+
 def reconstruct_student_crm_w(
     w_cur: torch.Tensor,         # [nz or nz+1, N_s, ny_w, nx_w]
     qc: torch.Tensor,            # [nz, N_s, ny_q, nx_q]
@@ -1532,7 +1550,7 @@ def reconstruct_student_crm_w(
     )
     p_mmd = torch.clamp(rain_tile + snow_tile, min=0.0) * 86400.0
     if p_mmd.shape[1] != ny_w or p_mmd.shape[2] != nx_w:
-        p_mmd = F.adaptive_avg_pool2d(p_mmd.unsqueeze(1), (ny_w, nx_w)).squeeze(1)
+        p_mmd = resample_tile_2d(p_mmd, ny_w, nx_w)
     w_star = torch.pow(1000.0 * torch.clamp(buoy_cell, min=0.0), 1.0 / 3.0).view(n_s, 1, 1)
     w_b_fac = 0.40 + 0.88 * torch.clamp(w_star / 1.5, min=0.0, max=1.8)
     w_scale = torch.clamp(
@@ -1541,9 +1559,7 @@ def reconstruct_student_crm_w(
     )
     q_tot = torch.clamp(qc, min=0.0) + torch.clamp(qi, min=0.0) + 0.5 * torch.clamp(qp, min=0.0)
     if q_tot.shape[2] != ny_w or q_tot.shape[3] != nx_w:
-        q_tot = F.adaptive_avg_pool2d(
-            q_tot.reshape(nz_c * n_s, 1, q_tot.shape[2], q_tot.shape[3]), (ny_w, nx_w)
-        ).reshape(nz_c, n_s, ny_w, nx_w)
+        q_tot = resample_tile_2d(q_tot, ny_w, nx_w)
     active = ((q_tot > 2.0e-6) | (p_mmd.unsqueeze(0) > 1.5)).to(w_cur.dtype)
     w_raw = w_scale.unsqueeze(0) * z_prof * (0.25 + 0.75 * torch.clamp(q_tot / 1.5e-4, min=0.0, max=1.0)) * active
     w_anom = w_raw - mean_2d(w_raw, keepdim=True)
@@ -1790,10 +1806,10 @@ def extract_spatial_targets(
 
 
 def _resize_spatial_for_buffer(t: torch.Tensor, ny_b: int, nx_b: int, *, is_prob: bool = False) -> torch.Tensor:
-    """Optionally pool very large 3D CRM maps (`ny > 32` or `nx > 32`) to keep replay VRAM bounded."""
+    """Optionally resize large 3D CRM maps (`ny > 32` or `nx > 32`) to keep replay VRAM bounded."""
     if int(t.shape[-2]) == ny_b and int(t.shape[-1]) == nx_b:
         return t
-    out = F.adaptive_avg_pool2d(t.float(), (ny_b, nx_b))
+    out = resample_tile_2d(t.float(), ny_b, nx_b)
     if is_prob:
         n_prob = min(2, int(out.shape[1]))
         out[:, :n_prob] = out[:, :n_prob] / torch.clamp(sum_2d(out[:, :n_prob], keepdim=True), min=1.0e-8)
