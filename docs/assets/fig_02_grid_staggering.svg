@@ -34,10 +34,10 @@
   <text class="box-t" x="38" y="98">A. Horizontal SCVT Voronoi Cell &amp; Embedded CRM (MAML)</text>
   <polygon points="150,128 228,128 266,192 228,256 150,256 112,192" fill="#e0f2fe" stroke="#0284c7" stroke-width="2.2"/>
   <circle cx="189" cy="192" r="4" fill="#0369a1"/>
-  <text class="mono" x="189" y="118" text-anchor="middle">Host SCVT Cell i (dx ~ 220 km at G5)</text>
-  <text class="lbl" x="274" y="196">Normal wind u_e</text>
+  <text class="mono" x="189" y="118" text-anchor="middle">Host SCVT Cell i (dx ~ 110 km at G6)</text>
+  <text class="lbl" x="274" y="196">Edge u_C,e</text>
   <line x1="247" y1="192" x2="270" y2="192" stroke="#dc2626" stroke-width="2" marker-end="url(#arr-red)"/>
-  <text class="lbl" x="189" y="211" text-anchor="middle">Scalar center (rho, theta_m, q)</text>
+  <text class="lbl" x="189" y="211" text-anchor="middle">Cell center u_A,c, rho, q</text>
   <line x1="189" y1="258" x2="189" y2="284" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-blue)"/>
   <text class="lbl" x="198" y="275">Embedded CRM (nx x ny cols, configurable crm_dx)</text>
   <rect x="46" y="290" width="346" height="44" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
@@ -62,7 +62,7 @@
   <text class="box-t" x="448" y="98">B. Vertical Charney-Phillips Staggering &amp; Klemp STF</text>
   <rect x="456" y="116" width="220" height="52" fill="#fee2e2" stroke="#ef4444" stroke-dasharray="4 3"/>
   <text class="lbl" x="566" y="138" text-anchor="middle">Rayleigh Sponge Layer (z &gt; z_sp)</text>
-  <text class="box-s" x="566" y="154" text-anchor="middle">48 km top (~0.85 hPa), absorbs gravity waves</text>
+  <text class="box-s" x="566" y="154" text-anchor="middle">90 km top (0.002 hPa, 64L; CRM lid 28 km)</text>
   <rect x="456" y="168" width="220" height="150" fill="#f8fafc" stroke="#94a3b8"/>
   <line x1="456" y1="200" x2="676" y2="200" stroke="#0284c7" stroke-width="1.6"/>
   <line x1="456" y1="242" x2="676" y2="242" stroke="#0284c7" stroke-width="1.6"/>
@@ -85,5 +85,5 @@
   <text class="box-s" x="710" y="282">q_v, q_c, q_i, u, v, q^2</text>
   <text class="mono" x="694" y="316">dz_min = 60 m</text>
   <text class="box-s" x="694" y="332">Geometric stretch</text>
-  <text class="box-s" x="694" y="346">up to z_top = 48 km</text>
+  <text class="box-s" x="694" y="346">up to z_top = 90 km (64L)</text>
 </svg>

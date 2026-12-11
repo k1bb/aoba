@@ -409,7 +409,8 @@ def test_mineral_dust_emission_transport_and_radiation(device: str) -> None:
 
     f_emit = _emit(w_liq, w_ice, u_star)
     assert float(f_emit[0].item()) > 0.0
-    assert abs(float(f_emit[1].item()) - 0.5 * float(f_emit[0].item())) < 1.0e-3 * float(f_emit[0].item())  # f_v = L/0.3
+    expected_f1 = 1.0 - (0.15 + 0.35 * (1.0 - math.exp(-0.15 / 0.35))) / 0.3  # Eq. (8.10) VAI attenuation
+    assert abs(float(f_emit[1].item()) - expected_f1 * float(f_emit[0].item())) < 1.0e-3 * float(f_emit[0].item())
     assert float(f_emit[2].item()) == 0.0  # LAI >= 0.3 shuts mobilization off (CLM5 Eq. 31.3)
     assert float(f_emit[3].item()) == 0.0  # Snow cover suppresses emission
     assert float(f_emit[4].item()) == 0.0  # Ocean emits 0
@@ -664,7 +665,7 @@ def test_multilayer_richards_hydrology_and_dynamic_roots(device: str) -> None:
     assert float(w_cur[0, 0].item()) < float(w_cur[3, 0].item()) - 0.10
 
     # Dynamic rooting depth z_root(S_R): deep roots (S_R=450) access deep water when top layers dry
-    w_dry_top = torch.tensor([[0.05, 0.05], [0.10, 0.10], [0.28, 0.28], [0.28, 0.28], [0.28, 0.28]], device=dev)
+    w_dry_top = torch.tensor([[0.05, 0.05], [0.10, 0.10], [0.13, 0.13], [0.28, 0.28], [0.28, 0.28]], device=dev)
     bio = init_biosphere_state((2,), torch.tensor([True, True], device=dev), device=dev)
     bio.s_root_cap = torch.tensor([50.0, 450.0], device=dev)
     w_av, _, _ = compute_root_zone_weights_and_water(w_dry_top, bio.s_root_cap)

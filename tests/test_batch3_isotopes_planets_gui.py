@@ -285,8 +285,9 @@ def test_coupled_batch3_cpu_mps_and_gui_esm_monitor() -> None:
             html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
             assert "esm-globe-field" in html
             assert "obs-benchmark-box" in html
-            assert "applyForcingPreset('full_esm')" in html
-            assert "applyForcingPreset('trappist1e')" in html
+            assert "applyScenarioPreset('esm_hist')" in html
+            assert "applyScenarioPreset('trappist1e')" in html
+            assert "applyForcingPreset" in html
 
             for field in ("o3_tco_du", "d18o_precip_permil", "wave_hs_m", "f_wetland"):
                 url = (

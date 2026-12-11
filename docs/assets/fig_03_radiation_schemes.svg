@@ -58,9 +58,9 @@
   <text class="box-s" x="402" y="152">Zero lookup tables; ideal for teaching, aquaplanets, &amp; rapid prototyping</text>
   <text class="box-s" x="402" y="168">Gases: H2O, CO2, O3 (UV/9.6um)  |  Fastest throughput</text>
   <rect x="390" y="184" width="430" height="62" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
-  <rect x="749" y="191" width="63" height="17" rx="8" fill="#0284c7"/>
-  <text class="badge" x="780.5" y="203" text-anchor="middle">DEFAULT</text>
-  <text class="box-t" x="402" y="206">2. &quot;ckd&quot; — 16-Band / 50 g-pt Correlated-k (Default)</text>
+  <rect x="749" y="191" width="63" height="17" rx="8" fill="#475569"/>
+  <text class="badge" x="780.5" y="203" text-anchor="middle">MID-COST</text>
+  <text class="box-t" x="402" y="206">2. &quot;ckd&quot; — 16-Band / 50 g-pt Correlated-k</text>
   <text class="box-s" x="402" y="224">Self-contained deterministic k-distributions; exact H2O/CO2/CH4/N2O/O3</text>
   <text class="box-s" x="402" y="240">Fused Metal/CUDA kernel; balanced accuracy &amp; multi-decadal speed</text>
   <rect x="390" y="256" width="430" height="62" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
@@ -68,11 +68,11 @@
   <text class="badge" x="777.0" y="275" text-anchor="middle">HIGH-RES</text>
   <text class="box-t" x="402" y="278">3. &quot;ckd_hd&quot; — 29-Band / 111 g-pt MSTRN11-Class CKD</text>
   <text class="box-s" x="402" y="296">Chou LW cloud scattering + 5-species aerosols + fine H2O/CO2 overlap</text>
-  <text class="box-s" x="402" y="312">Fused GPU kernel (15x speedup); zero external files required</text>
+  <text class="box-s" x="402" y="312">Fused GPU kernel (zero external files required)</text>
   <rect x="390" y="328" width="430" height="66" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.6"/>
-  <rect x="756" y="335" width="56" height="17" rx="8" fill="#6d28d9"/>
-  <text class="badge" x="784.0" y="347" text-anchor="middle">HITRAN</text>
-  <text class="box-t" x="402" y="350">4. &quot;rrtmgp&quot; — Official HITRAN / MT_CKD 4.1 (240 g-pts)</text>
-  <text class="box-s" x="402" y="368">Auto-fetches BSD-3 RRTMGP tables (128 LW + 112 SW g-pts); 2-gas eta</text>
-  <text class="box-s" x="402" y="384">Benchmark CMIP-grade accuracy; fused GPU kernel (110-168x speedup)</text>
+  <rect x="749" y="335" width="63" height="17" rx="8" fill="#0284c7"/>
+  <text class="badge" x="780.5" y="347" text-anchor="middle">DEFAULT</text>
+  <text class="box-t" x="402" y="350">4. &quot;rrtmgp&quot; — HITRAN / MT_CKD 4.1 (240 g-pts, Default)</text>
+  <text class="box-s" x="402" y="368">BSD-3 RRTMGP tables (128 LW + 112 SW g-pts); 10 gases + cloud LUT</text>
+  <text class="box-s" x="402" y="384">CMIP-grade accuracy paired with online OSSP radiation surrogate</text>
 </svg>

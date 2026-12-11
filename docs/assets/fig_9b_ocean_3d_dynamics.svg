@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 440" width="860" height="440" role="img" aria-label="3D OGCM Vertical Geometry, Partial Bottom Steps, and Hybrid B-C Horizontal Grid">
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; rx: 14; }
+      .title { font: 700 17px "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", sans-serif; fill: #0f172a; }
+      .sub { font: 400 12px "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", sans-serif; fill: #475569; }
+      .box-t { font: 700 13px "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", sans-serif; fill: #0f172a; }
+      .box-s { font: 400 11px "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", sans-serif; fill: #334155; }
+      .mono { font: 600 10.5px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: #0f172a; }
+      .lbl { font: 600 11px "IBM Plex Sans", "IBM Plex Sans JP", "Hiragino Sans", sans-serif; fill: #1e293b; }
+      .badge { font: 700 9.5px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: #ffffff; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#15803d"/>
+    </marker>
+  </defs>
+  <rect class="bg" x="2" y="2" width="856" height="436" rx="14"/>
+  <text class="title" x="24" y="32">3D OGCM Vertical Geometry (z*, Partial Bottom Steps) &amp; Hybrid B–C Horizontal Grid</text>
+  <text class="sub" x="24" y="50">Stretched 64-level Earth2014 partial-step bathymetry coupled with coastal-exact dual-vertex/edge B–C ocean dynamics</text>
+  <line x1="24" y1="62" x2="836" y2="62" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- Left Panel: Vertical z* and Bathymetry -->
+  <rect x="24" y="76" width="398" height="346" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text class="box-t" x="38" y="98">A. Stretched z* Levels &amp; Earth2014 Partial Bottom Steps</text>
+
+  <!-- Free surface wave -->
+  <path d="M 44 126 Q 110 116 176 126 T 310 126 T 404 126" fill="none" stroke="#0284c7" stroke-width="2.4"/>
+  <text class="mono" x="224" y="115" text-anchor="middle">z* free surface eta(x,y,t): h*_k = h_c,k (1 + eta/H)</text>
+
+  <!-- Water column z-levels -->
+  <rect x="44" y="126" width="360" height="22" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="0.9"/>
+  <text class="box-s" x="52" y="141">k=0 (10 m): KPP, cool skin, 0-20 m tau_w, 0-25 m melt, 0-40 m river plume</text>
+  <rect x="44" y="148" width="360" height="30" fill="#bae6fd" stroke="#7dd3fc" stroke-width="0.9"/>
+  <text class="box-s" x="52" y="167">Euphotic / Upper Pycnocline: Manizza Chl-SW + direct edge shear S^2</text>
+  <rect x="44" y="178" width="360" height="44" fill="#93c5fd" stroke="#60a5fa" stroke-width="0.9"/>
+  <text class="box-s" x="52" y="204">Thermocline / Interior: Hallberg+Visbeck GM90, Redi, K_v,bg, z* FCT</text>
+  <rect x="44" y="222" width="360" height="58" fill="#60a5fa" stroke="#3b82f6" stroke-width="0.9"/>
+
+  <!-- Partial bottom steps on bathymetry -->
+  <rect x="44" y="280" width="90" height="60" fill="#78716c" stroke="#44403c" stroke-width="1.2"/>
+  <rect x="134" y="264" width="90" height="76" fill="#78716c" stroke="#44403c" stroke-width="1.2"/>
+  <rect x="224" y="246" width="90" height="24" fill="#a8a29e" stroke="#44403c" stroke-dasharray="3 2" stroke-width="1.2"/>
+  <rect x="224" y="270" width="90" height="70" fill="#78716c" stroke="#44403c" stroke-width="1.2"/>
+  <rect x="314" y="294" width="90" height="46" fill="#78716c" stroke="#44403c" stroke-width="1.2"/>
+
+  <text class="mono" x="269" y="262" text-anchor="middle">Partial step</text>
+  <text class="lbl" x="224" y="314" text-anchor="middle" fill="#ffffff">Earth2014 BED2014 Bathymetry (down to 5500 m)</text>
+  <text class="box-s" x="224" y="330" text-anchor="middle" fill="#f5f5f4">C_d,bot = 2.5e-3 + St. Laurent internal tidal mixing + benthic BGC</text>
+
+  <!-- Summary notes -->
+  <rect x="44" y="348" width="360" height="62" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+  <text class="box-s" x="54" y="365">• Geometric stretch sum h_ml0 r^k = H_max (64L: 10 m to 5500 m)</text>
+  <text class="box-s" x="54" y="380">• Partial cell floor h_min,k = min(20 m, 0.35 dz_nom,k); wet masks monotonic</text>
+  <text class="box-s" x="54" y="395">• Nominal-z_c hydrostatic PGF =&gt; zero spurious pressure error over steps</text>
+
+  <!-- Right Panel: Hybrid B-C Ocean Grid -->
+  <rect x="438" y="76" width="398" height="346" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text class="box-t" x="452" y="98">B. Coastal-Exact Dual-Vertex/Edge B–C Ocean Grid ("bc")</text>
+
+  <!-- Dry land cell on left, wet ocean Voronoi cell on right -->
+  <polygon points="480,145 538,118 575,168 548,224 480,214" fill="#e7e5e4" stroke="#78716c" stroke-width="1.8"/>
+  <text class="lbl" x="524" y="176" text-anchor="middle">Land Cell</text>
+  <polygon points="575,168 638,122 708,144 714,214 646,246 548,224" fill="#dbeafe" stroke="#0284c7" stroke-width="2.2"/>
+  <circle cx="634" cy="184" r="4.5" fill="#0369a1"/>
+  <text class="mono" x="634" y="201" text-anchor="middle">Wet Cell (T, S, eta)</text>
+
+  <!-- B-grid dual vertices: interior (n_wet=3) vs coastal (n_wet=1..2) -->
+  <circle cx="708" cy="144" r="6" fill="#15803d"/>
+  <circle cx="714" cy="214" r="6" fill="#15803d"/>
+  <circle cx="575" cy="168" r="6" fill="#d97706"/>
+  <circle cx="548" cy="224" r="6" fill="#d97706"/>
+
+  <!-- Normal C-edge arrow -->
+  <line x1="711" y1="179" x2="740" y2="176" stroke="#dc2626" stroke-width="2.2" marker-end="url(#arr-red)"/>
+  <text class="lbl" x="745" y="179">u_C,e (FCT +</text>
+  <text class="box-s" x="745" y="193">512 GFB BT)</text>
+
+  <!-- Coastal tangent arrow -->
+  <line x1="575" y1="168" x2="559" y2="196" stroke="#d97706" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Legend boxes -->
+  <circle cx="468" cy="252" r="5" fill="#15803d"/>
+  <text class="box-s" x="480" y="256">Interior dual vertex (n_wet=3): u_B,v, Lamb Cor_BC, S_v = lambda_max(G_v)</text>
+  <circle cx="468" cy="272" r="5" fill="#d97706"/>
+  <text class="box-s" x="480" y="276">Coastal vertex (n_wet=1..2): 1D free-slip tangent; strait fallback n_int=0</text>
+
+  <rect x="454" y="288" width="368" height="122" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+  <text class="box-t" x="466" y="307">Coupling, Stabilization &amp; Diagnostics ("bc" / "c" / "b")</text>
+  <text class="box-s" x="466" y="324">• Exact W_e-adjoint Coriolis: &lt;u_C, Cor_BC(u_C)&gt;_W = 0 at coasts &amp; interior</text>
+  <text class="box-s" x="466" y="339">• Coastal Hodge-Helmholtz: non-div streamfn (0.04) + irrot div (0.06)</text>
+  <text class="box-s" x="466" y="354">• Ker(P_v-&gt;e) nullspace damper (alpha=0.02) + post-barotropic vertex lift</text>
+  <text class="box-s" x="466" y="369">• Split-explicit GFB barotropic (N_bt &lt;= 512) + telescoping z* FCT stride</text>
+  <text class="box-s" x="466" y="384">• Exact Voronoi edge-cut AMOC (msftmz) &amp; OHT (hfbasin) + 10-tracer BGC</text>
+</svg>

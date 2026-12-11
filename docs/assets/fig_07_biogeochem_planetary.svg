@@ -42,7 +42,7 @@
   <text class="box-s" x="36" y="198">Volcanic SO2-&gt;H2SO4 (Bateman) &amp; 11-yr Schwabe Solar Cycle</text>
   <rect x="440" y="78" width="396" height="148" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
   <rect x="751" y="85" width="77" height="17" rx="8" fill="#0369a1"/>
-  <text class="badge" x="789.5" y="97" text-anchor="middle">Sec. 10.5</text>
+  <text class="badge" x="789.5" y="97" text-anchor="middle">Sec. 10.7</text>
   <text class="box-t" x="452" y="100">2. Stable Water Isotopes (H2^18O, HDO) &amp; Ice Cores</text>
   <text class="box-s" x="452" y="118">enable_water_isotopes: 3D VSMOW-normalized q_v_18o, q_v_hdo</text>
   <text class="box-s" x="452" y="134">Ocean evaporation: Craig-Gordon (1965) kinetic fractionation</text>
@@ -56,12 +56,12 @@
   <text class="box-t" x="36" y="268">3. Dynamic Ice Sheet &amp; Milankovitch Paleoclimate</text>
   <text class="box-s" x="36" y="286">enable_dynamic_icesheet: Glen n=3 SIA + Bedrock Isostasy</text>
   <text class="box-s" x="36" y="302">Optional 10x-100x ice-sheet acceleration + vertical grid remap</text>
-  <text class="box-s" x="36" y="318">enable_milankovitch_orbit: Berger (1978) / Laskar (2004)</text>
+  <text class="box-s" x="36" y="318">enable_milankovitch_orbit: Berger (1978) 19/15-term</text>
   <text class="box-s" x="36" y="334">  continuous eccentricity, obliquity, &amp; precession evolution</text>
   <text class="box-s" x="36" y="350">enable_silicate_weathering: Walker (1981) geologic thermostat</text>
   <rect x="440" y="246" width="396" height="134" rx="10" fill="#f3e8ff" stroke="#7e22ce" stroke-width="1.6"/>
   <rect x="751" y="253" width="77" height="17" rx="8" fill="#6b21a8"/>
-  <text class="badge" x="789.5" y="265" text-anchor="middle">Sec. 11.4</text>
+  <text class="badge" x="789.5" y="265" text-anchor="middle">Sec. 11.2</text>
   <text class="box-t" x="452" y="268">4. Universal Planetary &amp; Exoplanet Presets</text>
   <text class="box-s" x="452" y="286">planet_preset (100% map-free universal equations):</text>
   <text class="box-s" x="452" y="302">  &quot;earth&quot;           : Modern / Paleo Earth (Earth2014)</text>

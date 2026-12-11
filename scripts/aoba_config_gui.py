@@ -818,7 +818,7 @@ def _discover_active_processes() -> list[dict[str, Any]]:
             timeout=2.0,
         )
         for line in res.stdout.splitlines():
-            if ("run_aoba.py" not in line and "run_g5_30yr.py" not in line) or "grep" in line:
+            if "run_aoba.py" not in line or "grep" in line:
                 continue
             parts = line.strip().split(None, 3)
             if len(parts) < 4:
@@ -2133,6 +2133,27 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .kpi .k-title { font-size: 11px; color: var(--muted); }
   .kpi .k-val { font-size: 15px; font-weight: 700; color: var(--accent); font-family: var(--mono); }
   .preset-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  .preset-group-box {
+    background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .preset-btn {
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    padding: 6px 11px; font-size: 12.5px; font-weight: 600; border-radius: 7px;
+    cursor: pointer; transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .preset-btn:hover:not(:disabled) { background: #243043; border-color: #475569; }
+  .preset-btn.active {
+    background: rgba(14, 165, 233, 0.22); border-color: var(--accent); color: #e0f2fe;
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.38);
+  }
+  .preset-btn.active.bgc-off {
+    background: rgba(148, 163, 184, 0.20); border-color: #94a3b8; color: #f1f5f9;
+    box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.35);
+  }
+  .preset-btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
   .template-bar {
     background: rgba(15,23,42,0.78); border-bottom: 1px solid var(--border);
     padding: 8px 20px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
@@ -2274,7 +2295,9 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .edu-charts-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   @media (max-width: 960px) { .edu-charts-2 { grid-template-columns: 1fr; } }
   .edu-preset-btn { padding: 4px 10px; font-size: 11.5px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); cursor: pointer; }
-  .edu-preset-btn:hover { border-color: var(--accent); color: #fff; }
+  .edu-preset-btn:hover { border-color: #475569; color: #fff; }
+  .edu-preset-btn.active { background: rgba(14, 165, 233, 0.22); border-color: var(--accent); color: #e0f2fe; font-weight: 700; }
+  #btn-edu-toggle.active { background: rgba(16, 185, 129, 0.22); border-color: #34d399; color: #d1fae5; }
   .edu-spec-bar { font-size: 11.5px; color: #a5f3fc; background: rgba(14, 165, 233, 0.10); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 8px; padding: 7px 10px; margin-bottom: 10px; line-height: 1.45; }
   .edu-pin-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12.5px; color: #cbd5e1; }
 </style>
@@ -2311,11 +2334,11 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 </header>
 
 <div class="template-bar research-only" id="global-template-bar">
-  <span class="scope-badge" style="border-color:#0284c7; color:#7dd3fc;" data-i18n="tpl_scope_badge">🧪 全体実験テンプレート (格子＋境界外力＋出力を一括読込)</span>
-  <button onclick="applyFullPreset('default_ag6')" style="background:linear-gradient(135deg,#0284c7,#4f46e5); color:#fff; border:none; font-weight:700;" data-i18n="pre_flagship">標準 Full-ESM (AG6z64+OG7z64 90km)</button>
-  <button onclick="applyFullPreset('spinup_ag4')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_spinup">軽量スピンアップ (AG4z64+OG7z64 90km)</button>
-  <button onclick="applyFullPreset('cmip7_deck_amip')" style="border-color:#a855f7; color:#e9d5ff;" data-i18n="pre_tpl_agcm">☁️ AGCM 大気単体 (AMIP G4)</button>
-  <button onclick="applyStandaloneOGCMPreset()" style="border-color:#06b6d4; color:#a5f3fc;" data-i18n="pre_tpl_ogcm">🌊 OGCM 海洋単体 (OMIP OG7)</button>
+  <span class="scope-badge" data-i18n="tpl_scope_badge">🧪 全体実験テンプレート (格子＋境界外力＋出力を一括読込)</span>
+  <button class="preset-btn" data-tpl-preset="default_ag6" onclick="applyFullPreset('default_ag6')" data-i18n="pre_flagship">AG6 OG7 OSSP (標準 Full-ESM)</button>
+  <button class="preset-btn" data-tpl-preset="spinup_ag4" onclick="applyFullPreset('spinup_ag4')" data-i18n="pre_spinup">AG4 OG7 (スピンアップ)</button>
+  <button class="preset-btn" data-tpl-preset="cmip7_deck_amip" onclick="applyFullPreset('cmip7_deck_amip')" data-i18n="pre_tpl_agcm">☁️ AGCM 大気単体 (AMIP)</button>
+  <button class="preset-btn" data-tpl-preset="ogcm_only" onclick="applyStandaloneOGCMPreset()" data-i18n="pre_tpl_ogcm">🌊 OGCM 海洋単体 (OMIP)</button>
   <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:300px;">
     <option value="">-- Presets (Default + 9 Experiments) --</option>
     <option value="default_ag6">Default ALL-ESM (AG6z64+OG7z64 piControl)</option>
@@ -2381,16 +2404,21 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           </div>
           <div id="tab1-mode-summary" class="field-desc" style="margin-top:6px; color:#cbd5e1;"></div>
         </div>
-        <div class="preset-bar">
-          <span class="scope-badge" data-i18n="grid_scope_badge">格子・解像度のみ変更 (外力・CO₂は維持)</span>
-          <button onclick="applyGridOnlyPreset('ag6_og7')" style="border-color:#38bdf8; color:#bae6fd;" data-i18n="pre_grid_ag6">AG6z64 + OG7z64 (本番90km)</button>
-          <button onclick="applyGridOnlyPreset('ag4_og7')" data-i18n="pre_grid_ag4">AG4z64 + OG7z64 (軽量)</button>
-          <button onclick="applyGCRMPreset()" style="border-color:#f59e0b; color:#fde68a;" data-i18n="pre_gcrm">⚡ GCRM (SP OFF・陽的雲解像)</button>
-          <button onclick="applyGridPreset(3, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g3">成層圏標準 (G3, 44層 48km)</button>
-          <button onclick="applyGridPreset(4, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g4">成層圏気候 (G4, 44層 48km)</button>
-          <button onclick="applyGridPreset(5, 8, 1, 4000, 44, 720, 48000, 36000)" data-i18n="pre_g5">成層圏高解像 (G5, 44層 48km)</button>
-          <button onclick="applyGridPreset(5, 8, 1, 4000, 32, 720, 24000, 17500)" data-i18n="pre_g5_fast">高速対流圏 (G5, 32層 24km)</button>
-          <button onclick="applyGridPreset(4, 8, 8, 4000, 44, 600, 48000, 36000)" data-i18n="pre_3dcrm">3D CRM (G4, 8×8, 48km)</button>
+        <div class="preset-group-box" id="res-preset-bar">
+          <div class="preset-row">
+            <span class="scope-badge" data-i18n="grid_scope_badge">解像度・構成プリセット (外力・シナリオは維持)</span>
+            <button type="button" class="preset-btn" data-res-preset="ag6_og7_ossp" onclick="applyResolutionPreset('ag6_og7_ossp')" data-i18n="pre_res_ag6_og7">AG6 OG7 OSSP (本番)</button>
+            <button type="button" class="preset-btn" data-res-preset="ag5_og5_ossp" onclick="applyResolutionPreset('ag5_og5_ossp')" data-i18n="pre_res_ag5_og5">AG5 OG5 OSSP (中解像度)</button>
+            <button type="button" class="preset-btn" data-res-preset="ag4_og7_spinup" onclick="applyResolutionPreset('ag4_og7_spinup')" data-i18n="pre_res_ag4_og7">AG4 OG7 (海洋スピンアップ)</button>
+            <button type="button" class="preset-btn" data-res-preset="gcrm" onclick="applyGCRMPreset()" data-i18n="pre_res_gcrm">GCRM (SP OFF・陽的雲解像)</button>
+            <button type="button" class="preset-btn" data-res-preset="edu_light" onclick="applyResolutionPreset('edu_light')" data-i18n="pre_res_edu">教育用・軽量 (AG4 OG4)</button>
+          </div>
+          <div class="preset-row">
+            <span class="scope-badge" data-i18n="bgc_scope_badge">物質循環 BGC (海洋BGC + 陸域C/N + Fe/LNOx)</span>
+            <button type="button" class="preset-btn" data-bgc-state="on" onclick="setBgcEnabled(true)" data-i18n="btn_bgc_on">BGC ON</button>
+            <button type="button" class="preset-btn bgc-off" data-bgc-state="off" onclick="setBgcEnabled(false)" data-i18n="btn_bgc_off">BGC OFF</button>
+            <span class="field-desc" id="tab1-bgc-status" style="margin-left:4px;"></span>
+          </div>
         </div>
         <div class="field-row">
           <div>
@@ -2455,7 +2483,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card" id="tab2-boundary-mode-card" style="margin-bottom:14px;">
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
         <h2 style="margin:0;" data-i18n="bc_card_title">結合モード ＆ 大気／海洋 下部・上部境界条件</h2>
-        <span class="scope-badge" style="border-color:#06b6d4; color:#67e8f9;" data-i18n="bc_sync_badge">タブ1と双方向同期</span>
+        <span class="scope-badge" data-i18n="bc_sync_badge">タブ1と双方向同期</span>
       </div>
       <div class="mode-seg" id="tab2-mode-seg" style="margin-bottom:10px;">
         <button type="button" class="mode-seg-btn" data-exec-kind="coupled" onclick="setExecutionKind('coupled')">
@@ -2473,18 +2501,48 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div id="tab2-boundary-detail" class="sub-panel" style="margin:0;"></div>
     </div>
-    <div class="preset-bar">
-      <span class="scope-badge" data-i18n="forcing_scope_badge">外力・惑星設定のみ変更 (格子・結合モードは維持)</span>
-      <button onclick="applyForcingPreset('pi_1850')" data-i18n="pre_pi1850">産業革命前 (1850, 284.3 ppmv)</button>
-      <button onclick="applyForcingPreset('present')" data-i18n="pre_present">現代気候 (400 ppmv, 1×Ω)</button>
-      <button onclick="applyForcingPreset('full_esm')" style="border-color:var(--accent); color:var(--accent);" data-i18n="pre_full_esm">🌍 Full-ESM + RRTMGP</button>
-      <button onclick="applyForcingPreset('half_omega')" data-i18n="pre_half_w">自転半減実験 (0.5×Ω)</button>
-      <button onclick="applyForcingPreset('slow_rot')" data-i18n="pre_slow_w">超低速自転 (0.25×Ω)</button>
-      <button onclick="applyForcingPreset('lgm')" data-i18n="pre_lgm">氷期実験 (185 ppmv + 動的氷床)</button>
-      <button onclick="applyForcingPreset('4xco2')" data-i18n="pre_4co2">4×CO₂ 温暖化 + 動的氷床</button>
-      <button onclick="applyForcingPreset('aquaplanet')" data-i18n="pre_aqua">💧 水惑星 (Aquaplanet)</button>
-      <button onclick="applyForcingPreset('snowball')" data-i18n="pre_snowball">❄️ 全球凍結 (Snowball Earth)</button>
-      <button onclick="applyForcingPreset('trappist1e')" data-i18n="pre_trappist">🪐 TRAPPIST-1e (潮汐固定)</button>
+    <div class="preset-group-box" id="scenario-preset-box">
+      <div class="preset-row" style="justify-content:space-between; border-bottom:1px solid #1e2837; padding-bottom:8px;">
+        <div class="preset-row" style="gap:7px;">
+          <span class="scope-badge" data-i18n="bgc_scope_badge">物質循環 BGC (海洋BGC + 陸域C/N + Fe/LNOx)</span>
+          <button type="button" class="preset-btn" data-bgc-state="on" onclick="setBgcEnabled(true)" data-i18n="btn_bgc_on">BGC ON</button>
+          <button type="button" class="preset-btn bgc-off" data-bgc-state="off" onclick="setBgcEnabled(false)" data-i18n="btn_bgc_off">BGC OFF</button>
+          <span class="field-desc" id="tab2-bgc-status" style="margin-left:4px;"></span>
+        </div>
+        <span class="scope-badge" data-i18n="forcing_scope_badge">シナリオ設定のみ変更 (格子・結合モードは維持)</span>
+      </div>
+      <div class="preset-row">
+        <span class="scope-badge" data-i18n="scen_grp_conc">濃度駆動 CMIP7</span>
+        <button type="button" class="preset-btn" data-scen-preset="picontrol" onclick="applyScenarioPreset('picontrol')" data-i18n="scen_picontrol">piControl (1850)</button>
+        <button type="button" class="preset-btn" data-scen-preset="historical" onclick="applyScenarioPreset('historical')" data-i18n="scen_historical">historical</button>
+        <button type="button" class="preset-btn" data-scen-preset="ssp119" onclick="applyScenarioPreset('ssp119')">SSP1-1.9</button>
+        <button type="button" class="preset-btn" data-scen-preset="ssp126" onclick="applyScenarioPreset('ssp126')">SSP1-2.6</button>
+        <button type="button" class="preset-btn" data-scen-preset="ssp245" onclick="applyScenarioPreset('ssp245')">SSP2-4.5</button>
+        <button type="button" class="preset-btn" data-scen-preset="ssp370" onclick="applyScenarioPreset('ssp370')">SSP3-7.0</button>
+        <button type="button" class="preset-btn" data-scen-preset="ssp585" onclick="applyScenarioPreset('ssp585')">SSP5-8.5</button>
+        <button type="button" class="preset-btn" data-scen-preset="abrupt4xco2" onclick="applyScenarioPreset('abrupt4xco2')" data-i18n="scen_4xco2">abrupt-4×CO₂</button>
+        <button type="button" class="preset-btn" data-scen-preset="1pctco2" onclick="applyScenarioPreset('1pctco2')" data-i18n="scen_1pctco2">1pctCO₂</button>
+      </div>
+      <div class="preset-row">
+        <span class="scope-badge" data-i18n="scen_grp_paleo">古気候・惑星</span>
+        <button type="button" class="preset-btn" data-scen-preset="green_sahara_6ka" onclick="applyScenarioPreset('green_sahara_6ka')" data-i18n="scen_gs6ka">6 ka 緑のサハラ</button>
+        <button type="button" class="preset-btn" data-scen-preset="lgm" onclick="applyScenarioPreset('lgm')" data-i18n="scen_lgm">21 ka 最終氷期 (LGM)</button>
+        <button type="button" class="preset-btn" data-scen-preset="pangaea" onclick="applyScenarioPreset('pangaea')" data-i18n="scen_pangaea">250 Ma パンゲア</button>
+        <button type="button" class="preset-btn" data-scen-preset="snowball" onclick="applyScenarioPreset('snowball')" data-i18n="scen_snowball">全球凍結 (Snowball)</button>
+        <button type="button" class="preset-btn" data-scen-preset="aquaplanet" onclick="applyScenarioPreset('aquaplanet')" data-i18n="scen_aqua">水惑星 (Aquaplanet)</button>
+        <button type="button" class="preset-btn" data-scen-preset="trappist1e" onclick="applyScenarioPreset('trappist1e')" data-i18n="scen_trappist">TRAPPIST-1e</button>
+      </div>
+      <div class="preset-row">
+        <span class="scope-badge" data-i18n="scen_grp_emis">排出量駆動 (BGC ON時のみ)</span>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_picontrol" onclick="applyScenarioPreset('esm_picontrol')">esm-piControl</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_hist" onclick="applyScenarioPreset('esm_hist')">esm-hist</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp119" onclick="applyScenarioPreset('esm_ssp119')">esm-SSP1-1.9</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp126" onclick="applyScenarioPreset('esm_ssp126')">esm-SSP1-2.6</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp245" onclick="applyScenarioPreset('esm_ssp245')">esm-SSP2-4.5</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp370" onclick="applyScenarioPreset('esm_ssp370')">esm-SSP3-7.0</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp585" onclick="applyScenarioPreset('esm_ssp585')">esm-SSP5-8.5</button>
+        <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_zec" onclick="applyScenarioPreset('esm_zec')">esm-ZEC</button>
+      </div>
     </div>
     <div class="grid-2">
       <div class="card">
@@ -2610,7 +2668,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <p class="sub" style="margin:2px 0 0;" data-i18n="hima_sub">太陽入射角・レイリー散乱・薄明・海洋サングリント・植生・積雪/海氷・LWP/IWP 雲の物理合成地球儀（クリックで全画面表示）。</p>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-          <button onclick="openGlobeTheater('himawari')" style="font-size:12px; padding:5px 12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none;" data-i18n="btn_fullscreen">⛶ 全画面表示</button>
+          <button class="preset-btn" onclick="openGlobeTheater('himawari')" style="font-size:12px; padding:5px 12px;" data-i18n="btn_fullscreen">⛶ 全画面表示</button>
         </div>
       </div>
       <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; justify-content:center;">
@@ -2679,7 +2737,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
           <div style="display:inline-flex; align-items:center; gap:8px; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:4px 10px;">
-            <button id="btn-rot-day" onclick="toggleDaySideRot()" style="padding:3px 9px; font-size:12px; border-radius:6px; background:rgba(14,165,233,0.22); border-color:#38bdf8; color:#e0f2fe;"><span id="lbl-sync-day" data-i18n="lbl_rot_day">☀️ 昼半球</span></button>
+            <button id="btn-rot-day" class="preset-btn active" onclick="toggleDaySideRot()" style="padding:3px 9px; font-size:12px; border-radius:6px;"><span id="lbl-sync-day" data-i18n="lbl_rot_day">☀️ 昼半球</span></button>
             <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);">
               <span id="lbl-rot-still" data-i18n="lbl_rot_still" onclick="setGlobeRotMode('still', 0)" style="cursor:pointer; font-size:11.5px;">静止</span>
               <input type="range" id="globe-speed" min="0" max="45" step="1" value="0" style="width:96px; opacity:0.55;" oninput="onGlobeSpeedInput(this.value)" onmousedown="if(GLOBE_VIEW.rotMode==='day' && Number(this.value)===0) setGlobeRotMode('still', 0)" />
@@ -2862,10 +2920,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card doc-sidebar">
         <h2 data-i18n="docs_menu_title">モデルドキュメント</h2>
         <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:12px;">
-          <button onclick="loadDoc('formulation')" id="docbtn-formulation" class="primary" data-i18n="doc_formulation">数理定式化モデル記述書 (全12章)</button>
-          <button onclick="loadDoc('configurations')" id="docbtn-configurations" data-i18n="doc_configurations">実験構成例 (Configurations)</button>
-          <button onclick="loadDoc('architecture')" id="docbtn-architecture" data-i18n="doc_architecture">アーキテクチャ ＆ 根拠文献</button>
-          <button onclick="loadDoc('readme')" id="docbtn-readme" data-i18n="doc_readme">概要・クイックスタート (README)</button>
+          <button onclick="loadDoc('formulation')" id="docbtn-formulation" class="preset-btn active" data-i18n="doc_formulation">数理定式化モデル記述書 (全12章)</button>
+          <button onclick="loadDoc('configurations')" id="docbtn-configurations" class="preset-btn" data-i18n="doc_configurations">実験構成例 (Configurations)</button>
+          <button onclick="loadDoc('architecture')" id="docbtn-architecture" class="preset-btn" data-i18n="doc_architecture">アーキテクチャ ＆ 根拠文献</button>
+          <button onclick="loadDoc('readme')" id="docbtn-readme" class="preset-btn" data-i18n="doc_readme">概要・クイックスタート (README)</button>
         </div>
         <div style="font-size:11.5px; color:var(--muted); margin-bottom:6px;" id="doc-filename-badge">-</div>
         <hr style="border:none; border-top:1px solid var(--border); margin:10px 0;" />
@@ -2891,11 +2949,11 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
           <div style="display:inline-flex; border:1px solid var(--border); border-radius:999px; overflow:hidden; background:var(--panel-2);">
             <button id="edu-emis-span-all" class="edu-preset-btn" style="border:none; border-radius:0;" onclick="setEduEmisSpan(true)" data-i18n="edu_span_all">過去＋未来</button>
-            <button id="edu-emis-span-fut" class="edu-preset-btn" style="border:none; border-radius:0; background:rgba(14,165,233,0.25); color:#e0f2fe; font-weight:700;" onclick="setEduEmisSpan(false)" data-i18n="edu_span_fut">未来のみ</button>
+            <button id="edu-emis-span-fut" class="edu-preset-btn active" style="border:none; border-radius:0;" onclick="setEduEmisSpan(false)" data-i18n="edu_span_fut">未来のみ</button>
           </div>
-          <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp119')" data-i18n="edu_ssp119">🌿 脱炭素 (SSP1-1.9)</button>
-          <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp245')" data-i18n="edu_ssp245">⚖️ 中庸 (SSP2-4.5)</button>
-          <button class="edu-preset-btn" onclick="applyEduSspPreset('ssp585')" data-i18n="edu_ssp585">🔥 高排出 (SSP5-8.5)</button>
+          <button class="edu-preset-btn" data-edu-ssp="ssp119" onclick="applyEduSspPreset('ssp119')" data-i18n="edu_ssp119">🌿 脱炭素 (SSP1-1.9)</button>
+          <button class="edu-preset-btn" data-edu-ssp="ssp245" onclick="applyEduSspPreset('ssp245')" data-i18n="edu_ssp245">⚖️ 中庸 (SSP2-4.5)</button>
+          <button class="edu-preset-btn" data-edu-ssp="ssp585" onclick="applyEduSspPreset('ssp585')" data-i18n="edu_ssp585">🔥 高排出 (SSP5-8.5)</button>
         </div>
       </div>
       <canvas id="eduEmisCanvas" width="1040" height="220" style="width:100%; height:210px; cursor:ns-resize;"></canvas>
@@ -2926,7 +2984,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div style="display:flex; flex-direction:column; gap:7px;">
           <button class="primary" id="edu-btn-launch-future" onclick="runEducationReplayThenFuture()" style="padding:10px 14px; font-size:13.5px; font-weight:700;" data-i18n="edu_btn_future">▶ 過去アニメ再生 → 未来シナリオを実行</button>
-          <button id="edu-btn-skip-replay" onclick="skipEduReplayToFuture()" style="display:none; padding:6px 12px; font-size:12px; border-color:#38bdf8; color:#bae6fd;" data-i18n="edu_btn_skip">⏭ 再生をスキップしてすぐ未来を実行</button>
+          <button id="edu-btn-skip-replay" onclick="skipEduReplayToFuture()" style="display:none; padding:6px 12px; font-size:12px;" data-i18n="edu_btn_skip">⏭ 再生をスキップしてすぐ未来を実行</button>
           <details style="margin-top:2px; background:rgba(15,23,42,0.55); border:1px solid var(--border); border-radius:8px; padding:6px 10px;">
             <summary style="cursor:pointer; font-size:11.5px; color:var(--muted); user-select:none;" data-i18n="edu_admin_summary">🔧 業務用：基準データ準備 (piControl 850–1850 → Historical 1850–今年)</summary>
             <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
@@ -3169,10 +3227,10 @@ const I18N = {
     kpi_pts: "総3D格子点 (×nz)",
     g_ctrl_title: "実行モード・水平解像度 (SCVT) & CRM–陸面共有設定",
     tpl_scope_badge: "🧪 全体実験テンプレート (格子＋境界外力＋出力を一括読込)",
-    pre_flagship: "標準 Full-ESM (AG6z64+OG7z64 90km)",
-    pre_spinup: "軽量スピンアップ (AG4z64+OG7z64 90km)",
-    pre_tpl_agcm: "☁️ AGCM 大気単体 (AMIP G4)",
-    pre_tpl_ogcm: "🌊 OGCM 海洋単体 (OMIP OG7)",
+    pre_flagship: "AG6 OG7 OSSP (標準 Full-ESM)",
+    pre_spinup: "AG4 OG7 (スピンアップ)",
+    pre_tpl_agcm: "☁️ AGCM 大気単体 (AMIP)",
+    pre_tpl_ogcm: "🌊 OGCM 海洋単体 (OMIP)",
     exec_mode_title: "モデル結合・単体モード (<code>ocean_mode</code>)",
     btn_goto_boundary: "2. 境界条件タブで詳細設定 →",
     m_coupled_t: "🌍 大気海洋結合 Coupled",
@@ -3181,30 +3239,36 @@ const I18N = {
     m_agcm_s: "規定 SST・海氷 (AMIP 境界)",
     m_ogcm_t: "🌊 OGCM 海洋単体",
     m_ogcm_s: "規定大気外力で海洋・海氷・BGCのみ",
-    grid_scope_badge: "格子・解像度のみ変更 (外力・CO₂は維持)",
+    grid_scope_badge: "解像度・構成プリセット (外力・シナリオは維持)",
+    pre_res_ag6_og7: "AG6 OG7 OSSP (本番)",
+    pre_res_ag5_og5: "AG5 OG5 OSSP (中解像度)",
+    pre_res_ag4_og7: "AG4 OG7 (海洋スピンアップ)",
+    pre_res_gcrm: "GCRM (SP OFF・陽的雲解像)",
+    pre_res_edu: "教育用・軽量 (AG4 OG4)",
+    bgc_scope_badge: "物質循環 BGC (海洋BGC + 陸域C/N + Fe/LNOx)",
+    btn_bgc_on: "BGC ON",
+    btn_bgc_off: "BGC OFF",
     pre_grid_ag6: "AG6z64 + OG7z64 (本番90km)",
     pre_grid_ag4: "AG4z64 + OG7z64 (軽量)",
     pre_gcrm: "⚡ GCRM (SP OFF・陽的雲解像)",
-    pre_g3: "成層圏標準 (G3, 44層 48km)",
-    pre_g4: "成層圏気候 (G4, 44層 48km)",
-    pre_g5: "成層圏高解像 (G5, 44層 48km)",
-    pre_g5_fast: "高速対流圏 (G5, 32層 24km)",
-    pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
     glevel_desc: "(大気 正20面体再帰分割レベル: 0〜15)",
     ocean_glevel_desc: "(海洋 OGCM 分割レベル: 0=大気と同等, 1〜15=独立設定)",
     bc_card_title: "結合モード ＆ 大気／海洋 下部・上部境界条件",
     bc_sync_badge: "タブ1と双方向同期",
-    forcing_scope_badge: "外力・惑星設定のみ変更 (格子・結合モードは維持)",
-    pre_pi1850: "産業革命前 (1850, 284.3 ppmv)",
-    pre_present: "現代気候 (400 ppmv, 1×Ω)",
-    pre_full_esm: "🌍 Full-ESM + RRTMGP",
-    pre_half_w: "自転半減実験 (0.5×Ω)",
-    pre_slow_w: "超低速自転 (0.25×Ω)",
-    pre_lgm: "氷期実験 (185 ppmv + 動的氷床)",
-    pre_4co2: "4×CO₂ 温暖化 + 動的氷床",
-    pre_aqua: "💧 水惑星 (Aquaplanet)",
-    pre_snowball: "❄️ 全球凍結 (Snowball Earth)",
-    pre_trappist: "🪐 TRAPPIST-1e (潮汐固定)",
+    forcing_scope_badge: "シナリオ設定のみ変更 (格子・結合モードは維持)",
+    scen_grp_conc: "濃度駆動 CMIP7",
+    scen_picontrol: "piControl (1850)",
+    scen_historical: "historical",
+    scen_4xco2: "abrupt-4×CO₂",
+    scen_1pctco2: "1pctCO₂",
+    scen_grp_paleo: "古気候・惑星",
+    scen_gs6ka: "6 ka 緑のサハラ",
+    scen_lgm: "21 ka 最終氷期 (LGM)",
+    scen_pangaea: "250 Ma パンゲア",
+    scen_snowball: "全球凍結 (Snowball)",
+    scen_aqua: "水惑星 (Aquaplanet)",
+    scen_trappist: "TRAPPIST-1e",
+    scen_grp_emis: "排出量駆動 (BGC ON時のみ)",
     f_title: "惑星・軌道・大気境界外力 (Forcing)",
     co2_card_title: "大気 CO₂ 強制シナリオ ＆ 外部データ更新",
     btn_noaa: "🌐 NOAA最新取得",
@@ -3403,10 +3467,10 @@ const I18N = {
     kpi_pts: "Total 3D Points (×nz)",
     g_ctrl_title: "Execution Mode, Horizontal Resolution (SCVT) & CRM–Land Sharing",
     tpl_scope_badge: "🧪 Full Experiment Templates (Sets Grid + Forcing + Output)",
-    pre_flagship: "Default Full-ESM (AG6z64+OG7z64 90km)",
-    pre_spinup: "Fast Spin-up (AG4z64+OG7z64 90km)",
-    pre_tpl_agcm: "☁️ AGCM Standalone (AMIP G4)",
-    pre_tpl_ogcm: "🌊 OGCM Standalone (OMIP OG7)",
+    pre_flagship: "AG6 OG7 OSSP (Default ESM)",
+    pre_spinup: "AG4 OG7 (Spin-up)",
+    pre_tpl_agcm: "☁️ AGCM Standalone (AMIP)",
+    pre_tpl_ogcm: "🌊 OGCM Standalone (OMIP)",
     exec_mode_title: "Coupling / Standalone Execution Mode (<code>ocean_mode</code>)",
     btn_goto_boundary: "Configure Boundaries in Tab 2 →",
     m_coupled_t: "🌍 Coupled ESM",
@@ -3415,30 +3479,36 @@ const I18N = {
     m_agcm_s: "Prescribed SST & Sea Ice (AMIP)",
     m_ogcm_t: "🌊 OGCM Standalone",
     m_ogcm_s: "Ocean, Ice & BGC under Air Forcing",
-    grid_scope_badge: "Grid & Resolution Only (Keeps Forcing & CO₂)",
+    grid_scope_badge: "Resolution & Model Config (Keeps Scenario)",
+    pre_res_ag6_og7: "AG6 OG7 OSSP (Prod)",
+    pre_res_ag5_og5: "AG5 OG5 OSSP (Medium)",
+    pre_res_ag4_og7: "AG4 OG7 (Ocean Spin-up)",
+    pre_res_gcrm: "GCRM (SP OFF · Explicit)",
+    pre_res_edu: "Educational (AG4 OG4)",
+    bgc_scope_badge: "Biogeochemistry BGC (Ocean BGC + Land C/N + Fe/LNOx)",
+    btn_bgc_on: "BGC ON",
+    btn_bgc_off: "BGC OFF",
     pre_grid_ag6: "AG6z64 + OG7z64 (Prod 90km)",
     pre_grid_ag4: "AG4z64 + OG7z64 (Fast)",
     pre_gcrm: "⚡ GCRM (SP OFF · Explicit)",
-    pre_g3: "Stratosphere Std (G3, 44L 48km)",
-    pre_g4: "Stratosphere Clim (G4, 44L 48km)",
-    pre_g5: "Stratosphere HiRes (G5, 44L 48km)",
-    pre_g5_fast: "Fast Troposphere (G5, 32L 24km)",
-    pre_3dcrm: "3D CRM (G4, 8×8, 48km)",
     glevel_desc: "(Atmosphere icosahedral recursion level: 0–15)",
     ocean_glevel_desc: "(Ocean OGCM recursion level: 0=match atmos, 1–15=independent)",
     bc_card_title: "Coupling Mode & Surface Boundary Conditions",
     bc_sync_badge: "Synced with Tab 1",
-    forcing_scope_badge: "Forcing & Planet Only (Keeps Mesh & Execution Mode)",
-    pre_pi1850: "Pre-industrial (1850, 284.3 ppmv)",
-    pre_present: "Present Day (400 ppmv, 1×Ω)",
-    pre_full_esm: "🌍 Full-ESM + RRTMGP",
-    pre_half_w: "Half Rotation (0.5×Ω)",
-    pre_slow_w: "Slow Rotation (0.25×Ω)",
-    pre_lgm: "LGM (185 ppmv + Dynamic Ice)",
-    pre_4co2: "4×CO₂ + Dynamic Ice Sheet",
-    pre_aqua: "💧 Aquaplanet",
-    pre_snowball: "❄️ Snowball Earth",
-    pre_trappist: "🪐 TRAPPIST-1e (Tidally Locked)",
+    forcing_scope_badge: "Scenario & Planet Only (Keeps Mesh & Mode)",
+    scen_grp_conc: "Concentration-Driven CMIP7",
+    scen_picontrol: "piControl (1850)",
+    scen_historical: "historical",
+    scen_4xco2: "abrupt-4×CO₂",
+    scen_1pctco2: "1pctCO₂",
+    scen_grp_paleo: "Paleoclimate & Planetary",
+    scen_gs6ka: "6 ka Green Sahara",
+    scen_lgm: "21 ka LGM",
+    scen_pangaea: "250 Ma Pangaea",
+    scen_snowball: "Snowball Earth",
+    scen_aqua: "Aquaplanet",
+    scen_trappist: "TRAPPIST-1e",
+    scen_grp_emis: "Emissions-Driven (BGC ON Only)",
     f_title: "Planetary, Orbital & Atmospheric Forcing",
     co2_card_title: "Atmospheric CO₂ Forcing Scenarios & External Data",
     btn_noaa: "🌐 Fetch Latest NOAA",
@@ -3854,6 +3924,37 @@ function drawCO2Canvas() {
     ctx.fillText(`Constant Mode: ${val.toFixed(1)} ppmv`, padL + 12, padT + ph * 0.5 - 10);
     return;
   }
+  if (mode === "1pct_co2") {
+    const c0 = Number(f.co2_ppmv || 284.3);
+    const ys = [], xs = [];
+    for (let yr = 0; yr <= 140; yr += 5) { xs.push(yr); ys.push(c0 * Math.pow(1.01, yr)); }
+    const yMin = c0 * 0.9, yMax = ys[ys.length - 1] * 1.05;
+    ctx.strokeStyle = "#34d399"; ctx.lineWidth = 2.2; ctx.beginPath();
+    xs.forEach((x, i) => {
+      const px = padL + (x / 140) * pw;
+      const py = padT + (1 - (ys[i] - yMin) / Math.max(yMax - yMin, 1)) * ph;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.fillStyle = "#e2e8f0"; ctx.font = "12px system-ui";
+    ctx.fillText(`1pctCO₂: ${c0.toFixed(1)} → ${ys[ys.length - 1].toFixed(1)} ppmv (+1%/yr, 140 yr)`, padL + 8, padT + 18);
+    ctx.fillStyle = "#94a3b8"; ctx.font = "10px monospace";
+    ctx.fillText("Year 0", padL, H - 8); ctx.fillText("Year 140", W - padR - 46, H - 8);
+    return;
+  }
+  if (mode === "prognostic") {
+    const c0 = Number(f.co2_ppmv || 284.3);
+    const csvP = String(f.co2_emissions_csv_path || "").trim();
+    const rate = Number(f.co2_anthro_pgc_yr || 0.0);
+    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(padL, padT + ph * 0.55); ctx.lineTo(W - padR, padT + ph * 0.55); ctx.stroke();
+    ctx.fillStyle = "#e0f2fe"; ctx.font = "12.5px system-ui";
+    const srcDesc = csvP ? `Emissions: ${csvP}` : `Constant Emissions: ${rate.toFixed(2)} PgC/yr`;
+    ctx.fillText(`Prognostic CO₂ (Init ${c0.toFixed(1)} ppmv · 3D=${Boolean(f.enable_co2_3d_transport)})`, padL + 8, padT + 22);
+    ctx.fillStyle = "#94a3b8"; ctx.font = "11.5px monospace";
+    ctx.fillText(srcDesc, padL + 8, padT + ph * 0.55 - 10);
+    return;
+  }
   const scn = (CO2_CATALOG.scenarios || []).find(s => s.key === f.co2_scenario);
   if (!scn || !scn.preview_years || scn.preview_years.length < 2) {
     ctx.fillStyle = "#94a3b8"; ctx.font = "12px system-ui";
@@ -4212,20 +4313,7 @@ function setQuickSPMode(enableSp) {
 }
 
 function applyGCRMPreset() {
-  const f = STATE.config.forcing || (STATE.config.forcing = {});
-  const g = STATE.config.grid || (STATE.config.grid = {});
-  f.enable_superparam = false;
-  f.enable_crm_self_distill = false;
-  f.crm_sfc_tiles = 1;
-  g.crm_nx = 1;
-  g.crm_ny = 1;
-  renderAll();
-  autoTuneChunks(true);
-  showToast(
-    LANG === "ja"
-      ? "GCRM モード (SP OFF) を適用しました。全球雲解像実行では glevel（例: G9〜G12）も調整してください。"
-      : "Applied GCRM mode (SP OFF). Adjust glevel (e.g. G9–G12) for global cloud-resolving runs."
-  );
+  applyResolutionPreset("gcrm");
 }
 
 function syncQuickGridSelectors() {
@@ -4432,9 +4520,9 @@ function renderTab2BoundaryDetail() {
         <div class="field-label" style="margin-bottom:4px;"><code>amip_sst_offset_k</code> <span class="field-desc">${ja?"一律 SST 摂動 [K]":"Uniform SST ΔT [K]"}</span></div>
         <div style="display:flex; gap:5px; align-items:center;">
           <input type="number" step="0.5" style="width:80px;" value="${offK}" onchange="setKey('forcing','amip_sst_offset_k',parseFloat(this.value)||0)" />
-          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',0)">0K</button>
-          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',4)">+4K</button>
-          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',-2)">-2K</button>
+          <button type="button" class="preset-btn ${Math.abs(offK)<1e-6?"active":""}" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',0)">0K</button>
+          <button type="button" class="preset-btn ${Math.abs(offK-4)<1e-6?"active":""}" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',4)">+4K</button>
+          <button type="button" class="preset-btn ${Math.abs(offK+2)<1e-6?"active":""}" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','amip_sst_offset_k',-2)">-2K</button>
         </div>
       </div>
     </div>`;
@@ -4461,9 +4549,9 @@ function renderTab2BoundaryDetail() {
         <div class="field-label" style="margin-bottom:4px;"><code>ogcm_sss_restore_days</code> <span class="field-desc">${ja?"SSS 緩和時定数 [日]":"SSS Restoring τ [d]"}</span></div>
         <div style="display:flex; gap:5px; align-items:center;">
           <input type="number" step="5" min="0" style="width:76px;" value="${tauDays}" onchange="setKey('forcing','ogcm_sss_restore_days',parseFloat(this.value)||0)" />
-          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',0)">OFF</button>
-          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',30)">30d</button>
-          <button type="button" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',60)">60d</button>
+          <button type="button" class="preset-btn ${tauDays<=0?"active":""}" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',0)">OFF</button>
+          <button type="button" class="preset-btn ${Math.abs(tauDays-30)<1e-6?"active":""}" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',30)">30d</button>
+          <button type="button" class="preset-btn ${Math.abs(tauDays-60)<1e-6?"active":""}" style="padding:4px 7px; font-size:11px;" onclick="setKey('forcing','ogcm_sss_restore_days',60)">60d</button>
         </div>
       </div>
     </div>`;
@@ -4633,6 +4721,7 @@ function updateBadgesAndDiagrams() {
   syncQuickCrmShareUI();
   syncQuickGridSelectors();
   syncQuickOceanTimeUI();
+  syncPresetActiveStates();
   drawGridCanvas();
   drawIceCanvas();
   drawCO2Canvas();
@@ -4640,21 +4729,210 @@ function updateBadgesAndDiagrams() {
   updateRunCmd();
 }
 
-function applyGridOnlyPreset(kind) {
+function isBgcEnabled() {
+  const f = STATE.config?.forcing || {};
+  return Boolean(f.enable_ocean_bgc && f.enable_land_carbon);
+}
+
+function setBgcEnabled(on) {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  const en = Boolean(on);
+  f.enable_ocean_bgc = en;
+  f.enable_ocean_o2_omz = en;
+  f.enable_land_carbon = en;
+  f.enable_land_nitrogen = en;
+  f.enable_bgc_fe_lnox_coupling = en;
+  let revertedCo2 = false;
+  if (!en) {
+    f.enable_prognostic_ch4_n2o = false;
+    f.enable_co2_3d_transport = false;
+    if (f.co2_mode === "prognostic") {
+      f.co2_mode = "constant";
+      f.co2_emissions_csv_path = "";
+      f.co2_anthro_pgc_yr = 0.0;
+      revertedCo2 = true;
+    }
+  }
+  renderAll();
+  if (revertedCo2) {
+    showToast(
+      LANG === "ja"
+        ? "BGC OFF: 排出量駆動シナリオは BGC ON が必要なため定数 CO₂ モードへ切替えました"
+        : "BGC OFF: switched prognostic CO₂ to constant mode (emissions-driven runs require BGC ON)"
+    );
+  } else {
+    showToast(
+      en
+        ? (LANG === "ja" ? "物質循環 BGC を ON にしました（排出量駆動シナリオ有効）" : "Biogeochemistry BGC ON (emissions-driven scenarios enabled)")
+        : (LANG === "ja" ? "物質循環 BGC を OFF にしました（生物物理・植生は維持）" : "Biogeochemistry BGC OFF (biogeophysics remains active)")
+    );
+  }
+}
+
+function detectActiveResolutionPreset() {
+  const g = STATE.config?.grid || {};
+  const f = STATE.config?.forcing || {};
+  const gl = Number(g.glevel ?? 6);
+  const ogl = Number(f.ocean_glevel ?? 0) > 0 ? Number(f.ocean_glevel) : gl;
+  const nz = Number(g.nz ?? 64);
+  const onz = Number(f.ocean_nz ?? 64);
+  const sp = Boolean(f.enable_superparam ?? true);
+  if (!sp || (Number(g.crm_nx ?? 32) <= 1 && Number(g.crm_ny ?? 1) <= 1)) return "gcrm";
+  if (gl === 4 && ogl === 4 && nz <= 28 && onz <= 20) return "edu_light";
+  if (gl === 6 && ogl === 7 && nz === 64) return "ag6_og7_ossp";
+  if (gl === 5 && ogl === 5 && nz === 64) return "ag5_og5_ossp";
+  if (gl === 4 && ogl === 7 && nz === 64) return "ag4_og7_spinup";
+  return "";
+}
+
+function detectActiveScenarioPreset() {
+  const f = STATE.config?.forcing || {};
+  const ic = STATE.config?.icesheet || {};
+  const pl = String(f.planet_preset || "earth").toLowerCase();
+  if (pl === "pangaea") return "pangaea";
+  if (pl === "snowball_earth") return "snowball";
+  if (pl === "aquaplanet") return "aquaplanet";
+  if (pl === "trappist1e") return "trappist1e";
+  const cmode = String(f.co2_mode || "constant").toLowerCase();
+  const csc = String(f.co2_scenario || "").toLowerCase();
+  const cpp = Number(f.co2_ppmv ?? 284.3);
+  const obl = Number(f.obliquity_deg ?? 23.459);
+  const emCsv = String(f.co2_emissions_csv_path || "").toLowerCase();
+  if (cmode === "prognostic") {
+    if (emCsv.includes("esm_hist")) return "esm_hist";
+    if (emCsv.includes("esm_ssp119")) return "esm_ssp119";
+    if (emCsv.includes("esm_ssp126")) return "esm_ssp126";
+    if (emCsv.includes("esm_ssp245")) return "esm_ssp245";
+    if (emCsv.includes("esm_ssp370")) return "esm_ssp370";
+    if (emCsv.includes("esm_ssp585")) return "esm_ssp585";
+    if (Math.abs(cpp - 284.3) < 2.0 && Number(f.co2_anthro_pgc_yr ?? 0) === 0) return "esm_picontrol";
+    if (cpp >= 350.0 && Number(f.co2_anthro_pgc_yr ?? 0) === 0 && !emCsv) return "esm_zec";
+    return "";
+  }
+  if (cmode === "1pct_co2") return "1pctco2";
+  if (cmode === "scenario") {
+    if (csc.includes("ssp119")) return "ssp119";
+    if (csc.includes("ssp126")) return "ssp126";
+    if (csc.includes("ssp245")) return "ssp245";
+    if (csc.includes("ssp370")) return "ssp370";
+    if (csc.includes("ssp585")) return "ssp585";
+    if (csc.includes("hist")) return "historical";
+    return "";
+  }
+  if (Math.abs(obl - 24.105) < 0.05 && Math.abs(cpp - 264.4) < 5.0) return "green_sahara_6ka";
+  if ((Math.abs(obl - 22.95) < 0.1 || Boolean(ic.enable_dynamic_icesheet)) && cpp <= 200.0) return "lgm";
+  if (cpp > 900.0) return "abrupt4xco2";
+  if (Math.abs(cpp - 284.3) < 2.0) return "picontrol";
+  return "";
+}
+
+function syncPresetActiveStates() {
+  const ja = LANG === "ja";
+  const resKey = detectActiveResolutionPreset();
+  document.querySelectorAll("[data-res-preset]").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-res-preset") === resKey);
+  });
+
+  const bgcOn = isBgcEnabled();
+  document.querySelectorAll("[data-bgc-state]").forEach(btn => {
+    const want = btn.getAttribute("data-bgc-state") === "on";
+    btn.classList.toggle("active", want === bgcOn);
+  });
+  const bgcText = bgcOn
+    ? (ja ? "ON（海洋BGC・陸域C/N・Fe/LNOx結合・排出量駆動有効）" : "ON (Ocean BGC, Land C/N, Fe/LNOx & emissions-driven enabled)")
+    : (ja ? "OFF（高速モード・植生生物物理のみ・排出量駆動無効）" : "OFF (Fast mode; land biophysics only; emissions-driven disabled)");
+  ["tab1-bgc-status", "tab2-bgc-status"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = bgcText;
+  });
+
+  const scenKey = detectActiveScenarioPreset();
+  document.querySelectorAll("[data-scen-preset]").forEach(btn => {
+    const isEmis = btn.getAttribute("data-emis-driven") === "1";
+    btn.disabled = isEmis && !bgcOn;
+    if (isEmis && !bgcOn) {
+      btn.title = ja ? "排出量駆動シナリオを使うには BGC ON にしてください" : "Enable BGC ON to use emissions-driven scenarios";
+    } else {
+      btn.title = "";
+    }
+    btn.classList.toggle("active", (!btn.disabled) && (btn.getAttribute("data-scen-preset") === scenKey));
+  });
+
+  const execKind = getExecutionKind();
+  let tplKey = "";
+  if (execKind === "ogcm") tplKey = "ogcm_only";
+  else if (execKind === "agcm") tplKey = "cmip7_deck_amip";
+  else if (resKey === "ag6_og7_ossp") tplKey = "default_ag6";
+  else if (resKey === "ag4_og7_spinup") tplKey = "spinup_ag4";
+  document.querySelectorAll("[data-tpl-preset]").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-tpl-preset") === tplKey);
+  });
+}
+
+function applyResolutionPreset(kind) {
   const g = STATE.config.grid || (STATE.config.grid = {});
   const f = STATE.config.forcing || (STATE.config.forcing = {});
-  if (kind === "ag6_og7") {
-    Object.assign(g, { glevel: 6, nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0, crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 720.0 });
-    Object.assign(f, { ocean_glevel: 7, ocean_nz: 64, ocean_stride: 4, ocean_bgc_stride: 2, enable_superparam: true });
-    if (f.crm_sfc_tiles === undefined) f.crm_sfc_tiles = 8;
-    showToast(LANG === "ja" ? "格子解像度 AG6z64 + OG7z64 を適用（外力・CO₂設定は維持）" : "Applied AG6z64 + OG7z64 mesh (forcing unchanged)");
-  } else if (kind === "ag4_og7") {
-    Object.assign(g, { glevel: 4, nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0, crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 900.0 });
-    Object.assign(f, { ocean_glevel: 7, ocean_nz: 64, ocean_stride: 4, ocean_bgc_stride: 2, enable_superparam: true });
-    showToast(LANG === "ja" ? "格子解像度 AG4z64 + OG7z64 を適用（外力・CO₂設定は維持）" : "Applied AG4z64 + OG7z64 mesh (forcing unchanged)");
+  if (kind === "ag6_og7_ossp" || kind === "ag6_og7") {
+    Object.assign(g, {
+      glevel: 6, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
+      crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 720.0, n_crm_dyn_substeps: 12, rad_stride: 5,
+    });
+    Object.assign(f, {
+      ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      crm_sfc_tiles: 8, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 64,
+      enable_nonoro_gwd: true, enable_red_sprites: true,
+    });
+    showToast(LANG === "ja" ? "解像度プリセット AG6 OG7 OSSP を適用しました" : "Applied AG6 OG7 OSSP resolution preset");
+  } else if (kind === "ag5_og5_ossp") {
+    Object.assign(g, {
+      glevel: 5, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
+      crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 720.0, n_crm_dyn_substeps: 12, rad_stride: 5,
+    });
+    Object.assign(f, {
+      ocean_glevel: 5, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      crm_sfc_tiles: 8, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 32,
+      enable_nonoro_gwd: true, enable_red_sprites: true,
+    });
+    showToast(LANG === "ja" ? "解像度プリセット AG5 OG5 OSSP を適用しました" : "Applied AG5 OG5 OSSP resolution preset");
+  } else if (kind === "ag4_og7_spinup" || kind === "ag4_og7") {
+    Object.assign(g, {
+      glevel: 4, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
+      crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 900.0, n_crm_dyn_substeps: 15, rad_stride: 4,
+    });
+    Object.assign(f, {
+      ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      crm_sfc_tiles: 8, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 16,
+      enable_nonoro_gwd: true, enable_red_sprites: true,
+    });
+    showToast(LANG === "ja" ? "解像度プリセット AG4 OG7 (海洋スピンアップ) を適用しました" : "Applied AG4 OG7 (Ocean Spin-up) preset");
+  } else if (kind === "gcrm") {
+    Object.assign(g, {
+      glevel: 8, atmos_grid_mode: "ac", nz: 48, z_top: 48000.0, dz_min: 60.0, z_sponge_base: 36000.0,
+      crm_nx: 1, crm_ny: 1, crm_dx: 2000.0, dt_host: 90.0, n_crm_dyn_substeps: 1, rad_stride: 10,
+    });
+    Object.assign(f, {
+      ocean_glevel: 8, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 16, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      crm_sfc_tiles: 1, enable_superparam: false, enable_crm_self_distill: false,
+    });
+    showToast(LANG === "ja" ? "GCRM (SP OFF・陽的雲解像) を適用しました" : "Applied GCRM (SP OFF · Explicit Cloud-Resolving) preset");
+  } else if (kind === "edu_light") {
+    Object.assign(g, {
+      glevel: 4, atmos_grid_mode: "ac", nz: 24, z_top: 24000.0, dz_min: 75.0, z_sponge_base: 17500.0,
+      crm_nx: 4, crm_ny: 1, crm_dx: 2000.0, dt_host: 900.0, n_crm_dyn_substeps: 12, rad_stride: 6,
+    });
+    Object.assign(f, {
+      ocean_glevel: 4, ocean_nz: 12, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 4, h_ml_ocean: 15.0,
+      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 16,
+      enable_nonoro_gwd: false, enable_red_sprites: false,
+    });
+    showToast(LANG === "ja" ? "教育用・軽量プリセット (AG4z24 + OG4z12) を適用しました" : "Applied Educational Lightweight preset (AG4z24 + OG4z12)");
   }
   renderAll();
   autoTuneChunks(true);
+}
+
+function applyGridOnlyPreset(kind) {
+  applyResolutionPreset(kind);
 }
 
 function applyStandaloneOGCMPreset() {
@@ -4714,23 +4992,141 @@ async function applyFullPreset(name) {
   }
 }
 
-function applyForcingPreset(kind) {
-  const f = STATE.config.forcing, ic = STATE.config.icesheet;
-  f.co2_mode = "constant";
+function applyScenarioPreset(kind) {
+  const f = STATE.config.forcing || (STATE.config.forcing = {});
+  const ic = STATE.config.icesheet || (STATE.config.icesheet = {});
+  const key = String(kind || "").toLowerCase();
+
+  if (key.startsWith("esm_") && !isBgcEnabled()) {
+    showToast(LANG === "ja" ? "排出量駆動シナリオを有効にするには先に BGC ON に切り替えてください" : "Turn BGC ON first to select emissions-driven scenarios");
+    return;
+  }
+
+  // Baseline Earth reset so switching out of paleo/exoplanet restores standard geometry
   f.planet_preset = "earth";
+  f.use_earth2014 = true;
   f.enable_tidal_lock = false;
-  if (kind === "pi_1850") {
-    f.co2_ppmv = 284.3; f.ch4_ppmv = 0.80825; f.n2o_ppmv = 0.27302; f.cfc12eq_ppbv = 0.0; f.o3_ecl_ppbv = 0.55;
-    f.solar_constant = 1360.75; f.omega = 7.292115e-5; f.obliquity_deg = 23.459; f.eccentricity = 0.016764; f.perihelion_deg = 280.33;
+  f.omega = 7.292115e-5;
+  f.obliquity_deg = 23.459;
+  f.eccentricity = 0.016764;
+  f.perihelion_deg = 280.33;
+  f.solar_constant = 1360.75;
+  f.co2_anthro_pgc_yr = 0.0;
+  f.co2_emissions_csv_path = "";
+  f.enable_co2_3d_transport = false;
+  f.volcanic_eruption_year = -1.0;
+  f.volcanic_so2_tg = 0.0;
+  ic.enable_dynamic_icesheet = false;
+
+  const set1850Base = () => {
+    f.co2_mode = "constant"; f.co2_ppmv = 284.3;
+    f.ch4_ppmv = 0.80825; f.n2o_ppmv = 0.27302; f.cfc12eq_ppbv = 0.0; f.o3_ecl_ppbv = 0.55;
+    f.ghg_mode = "constant"; f.ghg_scenario = "constant_1850";
     f.start_date = "1850-01-01";
     f.enable_lulcc = true; f.lulcc_scenario = "constant_1850";
     f.enable_anthro_aerosols = true; f.anthro_aerosol_scenario = "constant_1850"; f.enable_anthro_ndep = true;
     f.enable_volcanic_aerosols = true; f.volcanic_mode = "cmip7_background";
-    ic.enable_dynamic_icesheet = false;
-  } else if (kind === "present") {
-    f.co2_ppmv = 400.0; f.solar_constant = 1361.0; f.omega = 7.292115e-5; f.obliquity_deg = 23.44;
-    ic.enable_dynamic_icesheet = false;
-  } else if (kind === "full_esm") {
+    f.enable_solar_cycle = false; f.solar_mode = "analytic";
+  };
+
+  const auxMap = { ssp119: "ssp119", ssp126: "ssp245", ssp245: "ssp245", ssp370: "ssp245", ssp585: "ssp585" };
+
+  if (key === "picontrol" || key === "pi_1850") {
+    set1850Base();
+    f.cmip_experiment_id = "piControl"; f.cmip_parent_experiment_id = "piControl";
+  } else if (key === "historical") {
+    set1850Base();
+    f.co2_mode = "scenario"; f.co2_scenario = "obs_historical_noaa";
+    f.ghg_mode = "scenario"; f.ghg_scenario = "historical";
+    f.lulcc_scenario = "historical"; f.anthro_aerosol_scenario = "historical";
+    f.volcanic_mode = "cmip7_historical";
+    f.enable_solar_cycle = true; f.solar_mode = "cmip7_historical";
+    f.cmip_experiment_id = "historical"; f.cmip_parent_experiment_id = "piControl";
+  } else if (key in auxMap) {
+    set1850Base();
+    const aux = auxMap[key];
+    f.co2_mode = "scenario"; f.co2_scenario = "cmip6_" + key;
+    f.co2_ppmv = 400.0; f.start_date = "2015-01-01";
+    f.ghg_mode = "scenario"; f.ghg_scenario = aux;
+    f.lulcc_scenario = aux; f.anthro_aerosol_scenario = aux;
+    f.volcanic_mode = "cmip7_historical";
+    f.enable_solar_cycle = true; f.solar_mode = "cmip7_historical";
+    f.cmip_experiment_id = key; f.cmip_parent_experiment_id = "historical";
+  } else if (key === "abrupt4xco2" || key === "4xco2") {
+    set1850Base();
+    f.co2_ppmv = 1137.2;
+    f.cmip_experiment_id = "abrupt-4xCO2"; f.cmip_parent_experiment_id = "piControl";
+  } else if (key === "1pctco2") {
+    set1850Base();
+    f.co2_mode = "1pct_co2"; f.co2_ppmv = 284.3;
+    f.cmip_experiment_id = "1pctCO2"; f.cmip_parent_experiment_id = "piControl";
+  } else if (key === "green_sahara_6ka") {
+    set1850Base();
+    f.co2_ppmv = 264.4; f.ch4_ppmv = 0.597; f.n2o_ppmv = 0.262;
+    f.obliquity_deg = 24.105; f.eccentricity = 0.018682; f.perihelion_deg = 180.87;
+    f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
+    f.cmip_experiment_id = "midHolocene"; f.cmip_parent_experiment_id = "piControl";
+  } else if (key === "lgm") {
+    set1850Base();
+    f.co2_ppmv = 185.0; f.ch4_ppmv = 0.350; f.n2o_ppmv = 0.200;
+    f.obliquity_deg = 22.95; f.eccentricity = 0.018994; f.perihelion_deg = 294.42;
+    f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
+    ic.enable_dynamic_icesheet = true; ic.icesheet_accel_factor = 100.0;
+    f.cmip_experiment_id = "lgm"; f.cmip_parent_experiment_id = "piControl";
+  } else if (key === "pangaea") {
+    set1850Base();
+    f.planet_preset = "pangaea"; f.use_earth2014 = false;
+    f.co2_ppmv = 1137.2; f.solar_constant = 1333.0; f.obliquity_deg = 23.44; f.eccentricity = 0.0167;
+    f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false; f.enable_volcanic_aerosols = false;
+    f.cmip_experiment_id = "pangaea-250Ma"; f.cmip_parent_experiment_id = "no parent";
+  } else if (key === "snowball") {
+    set1850Base();
+    f.planet_preset = "snowball_earth"; f.solar_constant = 1280.0; f.co2_ppmv = 100.0;
+    f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
+    f.cmip_experiment_id = "snowball-earth"; f.cmip_parent_experiment_id = "no parent";
+  } else if (key === "aquaplanet") {
+    set1850Base();
+    f.planet_preset = "aquaplanet"; f.use_earth2014 = false;
+    f.solar_constant = 1361.0; f.obliquity_deg = 0.0; f.eccentricity = 0.0;
+    f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
+    f.cmip_experiment_id = "aqua"; f.cmip_parent_experiment_id = "no parent";
+  } else if (key === "trappist1e") {
+    set1850Base();
+    f.planet_preset = "trappist1e"; f.use_earth2014 = false; f.enable_tidal_lock = true;
+    f.co2_ppmv = 400.0; f.solar_constant = 900.0; f.omega = 1.19e-5; f.obliquity_deg = 0.0; f.eccentricity = 0.0;
+    f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
+    f.cmip_experiment_id = "trappist1e"; f.cmip_parent_experiment_id = "no parent";
+  } else if (key === "esm_picontrol") {
+    set1850Base();
+    f.co2_mode = "prognostic"; f.enable_co2_3d_transport = true; f.co2_ppmv = 284.3;
+    f.cmip_experiment_id = "esm-piControl"; f.cmip_parent_experiment_id = "esm-piControl-spinup";
+  } else if (key === "esm_hist") {
+    set1850Base();
+    f.co2_mode = "prognostic"; f.enable_co2_3d_transport = true; f.co2_ppmv = 284.3;
+    f.co2_emissions_csv_path = "bundled:esm_hist";
+    f.ghg_mode = "scenario"; f.ghg_scenario = "historical";
+    f.lulcc_scenario = "historical"; f.anthro_aerosol_scenario = "historical";
+    f.volcanic_mode = "cmip7_historical";
+    f.enable_solar_cycle = true; f.solar_mode = "cmip7_historical";
+    f.cmip_experiment_id = "esm-hist"; f.cmip_parent_experiment_id = "esm-piControl";
+  } else if (key.startsWith("esm_ssp")) {
+    const sub = key.slice(4);
+    const aux = auxMap[sub] || "ssp245";
+    set1850Base();
+    f.co2_mode = "prognostic"; f.enable_co2_3d_transport = true; f.co2_ppmv = 400.0;
+    f.start_date = "2015-01-01";
+    f.co2_emissions_csv_path = "bundled:" + key;
+    f.ghg_mode = "scenario"; f.ghg_scenario = aux;
+    f.lulcc_scenario = aux; f.anthro_aerosol_scenario = aux;
+    f.volcanic_mode = "cmip7_historical";
+    f.enable_solar_cycle = true; f.solar_mode = "cmip7_historical";
+    f.cmip_experiment_id = "esm-" + sub; f.cmip_parent_experiment_id = "esm-hist";
+  } else if (key === "esm_zec") {
+    set1850Base();
+    f.co2_mode = "prognostic"; f.enable_co2_3d_transport = true; f.co2_ppmv = 450.0;
+    f.cmip_experiment_id = "esm-1pct-brch-1000PgC"; f.cmip_parent_experiment_id = "esm-piControl";
+  } else if (key === "full_esm") {
+    set1850Base();
     f.co2_ppmv = 400.0; f.co2_mode = "prognostic"; f.enable_co2_3d_transport = true;
     f.rad_scheme = "rrtmgp"; f.microphysics_scheme = "six_class_2m"; f.o3_mode = "prognostic";
     f.enable_ocean_bgc = true; f.enable_ocean_o2_omz = true; f.enable_land_carbon = true; f.enable_land_nitrogen = true;
@@ -4739,15 +5135,17 @@ function applyForcingPreset(kind) {
     f.enable_bvoc_soa = true; f.enable_prognostic_ch4_n2o = true; f.enable_volcanic_aerosols = true;
     f.enable_solar_cycle = true; f.enable_maml_subgrid_topo = true; f.enable_maml_wetlands_lakes = true;
     f.enable_wave_coupling = true; f.enable_water_isotopes = true;
-  } else if (kind === "half_omega") { f.co2_ppmv = 400.0; f.omega = 7.292115e-5 * 0.5; }
-  else if (kind === "slow_rot") { f.co2_ppmv = 400.0; f.omega = 7.292115e-5 * 0.25; }
-  else if (kind === "lgm") { f.co2_ppmv = 185.0; f.obliquity_deg = 22.95; f.eccentricity = 0.018994; ic.enable_dynamic_icesheet = true; ic.icesheet_accel_factor = 100.0; }
-  else if (kind === "4xco2") { f.co2_ppmv = 1600.0; ic.enable_dynamic_icesheet = true; ic.icesheet_accel_factor = 50.0; }
-  else if (kind === "aquaplanet") { f.planet_preset = "aquaplanet"; f.obliquity_deg = 0.0; f.eccentricity = 0.0; f.co2_ppmv = 400.0; }
-  else if (kind === "snowball") { f.planet_preset = "snowball_earth"; f.solar_constant = 1280.0; f.co2_ppmv = 100.0; }
-  else if (kind === "trappist1e") { f.planet_preset = "trappist1e"; f.enable_tidal_lock = true; f.solar_constant = 900.0; f.omega = 1.19e-5; f.obliquity_deg = 0.0; f.eccentricity = 0.0; }
+  } else if (key === "present") {
+    set1850Base(); f.co2_ppmv = 400.0; f.solar_constant = 1361.0; f.obliquity_deg = 23.44;
+  } else if (key === "half_omega") { f.co2_ppmv = 400.0; f.omega = 7.292115e-5 * 0.5; }
+  else if (key === "slow_rot") { f.co2_ppmv = 400.0; f.omega = 7.292115e-5 * 0.25; }
+
   renderAll();
-  showToast(LANG === "ja" ? `プリセット (${kind}) を適用しました` : `Applied preset (${kind})`);
+  showToast(LANG === "ja" ? `シナリオ (${kind}) を適用しました` : `Applied scenario (${kind})`);
+}
+
+function applyForcingPreset(kind) {
+  applyScenarioPreset(kind);
 }
 
 /* --- TAB 1 CANVAS: REAL SCVT VORONOI MESH + CRM + VERTICAL --- */
@@ -6269,17 +6667,17 @@ function renderHimawariGlobe(geo, targetCanvasId = "globeHimawari") {
       // Physical two-stream cloud reflectance R = tau / (tau + 7.7) (Bohren 1987, g ~ 0.87),
       // matching Himawari-8/9 TrueColor transparency over subtropical clear-sky oceans while
       // capping peak cloud luminance below pure white so dayside lightning flashes stay clearly visible.
-      const reflLin = tau / (tau + 7.7);
-      alphaCld = Math.min(0.84, reflLin * 0.92);
+      const reflLin = tau / (tau + 6.8);
+      alphaCld = Math.min(0.91, reflLin * 0.97);
       cirrusFrac = tau > 0.05 ? (tauI / tau) : 0.0;
     } else if (irRaw !== null) {
       const olrV = 110.0 + (irRaw / 255.0) * 210.0;
-      alphaCld = Math.min(0.80, Math.max(0.0, (255.0 - olrV) / 120.0));
+      alphaCld = Math.min(0.88, Math.max(0.0, (255.0 - olrV) / 115.0));
       cirrusFrac = 0.35;
     }
-    const cldR = 0.78 - 0.04 * cirrusFrac;
-    const cldG = 0.80 - 0.01 * cirrusFrac;
-    const cldB = 0.84;
+    const cldR = 0.91 - 0.04 * cirrusFrac;
+    const cldG = 0.93 - 0.01 * cirrusFrac;
+    const cldB = 0.96;
 
     // Combine surface (+ glint attenuated by clouds) and clouds
     const oneMinusC = 1.0 - alphaCld;
@@ -7092,15 +7490,7 @@ function updateGlobeRotUI() {
     dayLbl.textContent = (LANG === "ja" ? "☀️ 昼半球" : "☀️ Day-Side") + rate;
   }
   if (btnDay) {
-    if (mode === "day") {
-      btnDay.style.background = "rgba(14,165,233,0.22)";
-      btnDay.style.borderColor = "#38bdf8";
-      btnDay.style.color = "#e0f2fe";
-    } else {
-      btnDay.style.background = "transparent";
-      btnDay.style.borderColor = "var(--border)";
-      btnDay.style.color = "var(--muted)";
-    }
+    btnDay.classList.toggle("active", mode === "day");
   }
   if (slider) {
     slider.value = mode === "const" ? String(GLOBE_VIEW.spinSpeed) : "0";
@@ -7154,33 +7544,18 @@ function setEduEmisSpan(showHist) {
   EDU.emisShowHistory = !!showHist;
   const bF = document.getElementById("edu-emis-span-fut");
   const bA = document.getElementById("edu-emis-span-all");
-  if (bF) {
-    bF.style.background = !EDU.emisShowHistory ? "rgba(14,165,233,0.25)" : "transparent";
-    bF.style.color = !EDU.emisShowHistory ? "#e0f2fe" : "var(--muted)";
-    bF.style.fontWeight = !EDU.emisShowHistory ? "700" : "400";
-  }
-  if (bA) {
-    bA.style.background = EDU.emisShowHistory ? "rgba(14,165,233,0.25)" : "transparent";
-    bA.style.color = EDU.emisShowHistory ? "#e0f2fe" : "var(--muted)";
-    bA.style.fontWeight = EDU.emisShowHistory ? "700" : "400";
-  }
+  if (bF) bF.classList.toggle("active", !EDU.emisShowHistory);
+  if (bA) bA.classList.toggle("active", EDU.emisShowHistory);
   drawEduEmisEditor();
 }
 
 function updateEduModeButton() {
   const btn = document.getElementById("btn-edu-toggle");
   if (!btn) return;
-  if (EDU.active) {
-    btn.textContent = LANG === "ja" ? "🎓 教育モード (ON) → 研究モードへ" : "🎓 Education (ON) → Research";
-    btn.style.background = "rgba(16,185,129,0.22)";
-    btn.style.borderColor = "#34d399";
-    btn.style.color = "#d1fae5";
-  } else {
-    btn.textContent = LANG === "ja" ? "🎓 教育モード" : "🎓 Education Mode";
-    btn.style.background = "";
-    btn.style.borderColor = "";
-    btn.style.color = "";
-  }
+  btn.classList.toggle("active", Boolean(EDU.active));
+  btn.textContent = EDU.active
+    ? (LANG === "ja" ? "🎓 教育モード (ON) → 研究モードへ" : "🎓 Education (ON) → Research")
+    : (LANG === "ja" ? "🎓 教育モード" : "🎓 Education Mode");
 }
 
 function toggleEducationMode() { setEducationMode(!EDU.active); }
@@ -7213,6 +7588,9 @@ function applyEduSspPreset(key) {
   const g = EDU.sspGuides[key];
   if (!g) return;
   EDU.gtco2 = g.gtco2.slice();
+  document.querySelectorAll("[data-edu-ssp]").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-edu-ssp") === key);
+  });
   drawEduEmisEditor();
 }
 
@@ -8353,7 +8731,7 @@ async function loadDoc(base) {
   CURRENT_DOC_BASE = base || "formulation";
   ["formulation","configurations","architecture","readme"].forEach(b => {
     const btn = document.getElementById("docbtn-" + b);
-    if (btn) btn.className = b === CURRENT_DOC_BASE ? "primary" : "";
+    if (btn) btn.className = b === CURRENT_DOC_BASE ? "preset-btn active" : "preset-btn";
   });
   const docKey = `${CURRENT_DOC_BASE}_${LANG}`;
   const res = await fetch("/api/docs?name=" + encodeURIComponent(docKey));

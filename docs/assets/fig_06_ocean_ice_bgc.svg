@@ -44,8 +44,8 @@
   <text class="badge" x="234.5" y="233" text-anchor="middle">DEFAULT</text>
   <text class="box-t" x="36" y="236">Option B: &quot;ogcm_3d&quot; (Default)</text>
   <text class="box-s" x="36" y="254">Full 3D Multi-Layer SCVT OGCM</text>
-  <text class="box-s" x="36" y="270">Earth2014 bathymetry, 18+ layers</text>
-  <text class="box-s" x="36" y="286">Zalesak FCT T/S + z* free surface</text>
+  <text class="box-s" x="36" y="270">Earth2014 bathymetry, 64L (5500 m)</text>
+  <text class="box-s" x="36" y="286">Coastal-exact B-C grid + z* FCT T/S</text>
   <text class="box-s" x="36" y="302">Scale-aware GM90 + Redi + Submeso</text>
   <text class="box-s" x="36" y="318">KPP mixed layer + tidal mixing</text>
   <text class="box-s" x="36" y="334">Independent Fine Grid (ocean_glevel)</text>
@@ -67,7 +67,7 @@
   <text class="box-s" x="310" y="272">enable_seaice_evp_itd:</text>
   <text class="box-s" x="310" y="288">5-category thickness distribution</text>
   <text class="box-s" x="310" y="304">Elastic-Viscous-Plastic rheology</text>
-  <text class="box-s" x="310" y="320">Fused GPU 60-subcycle EVP kernel</text>
+  <text class="box-s" x="310" y="320">Fused GPU 24-subcycle EVP + frazil</text>
   <text class="box-s" x="310" y="336">Snow cover + SNICAR BC darkening</text>
   <text class="box-s" x="310" y="352">Brine rejection -&gt; deep convection</text>
   <rect x="582" y="78" width="254" height="302" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.6"/>
@@ -76,8 +76,8 @@
   <text class="box-t" x="594" y="100">FlexPFT Marine BGC &amp; O2/OMZ</text>
   <text class="box-s" x="594" y="118">enable_ocean_bgc (+ enable_ocean_o2_omz):</text>
   <text class="box-s" x="594" y="134"></text>
-  <text class="box-s" x="594" y="150">• 3D Prognostic Pools:</text>
-  <text class="box-s" x="594" y="166">  NO3, PO4, dFe, DIC, Alk, O2, POC</text>
+  <text class="box-s" x="594" y="150">• 10 3D Prognostic Pools:</text>
+  <text class="box-s" x="594" y="166">  NO3, PhyN/C, Zoo, DetN/C, DIC, Alk, Fe, O2</text>
   <text class="box-s" x="594" y="182">• Emergent FlexPFT Phytoplankton:</text>
   <text class="box-s" x="594" y="198">  Dynamic Chl:C &amp; optimal size/light</text>
   <text class="box-s" x="594" y="214">• Dust Fe &amp; LNOx + River nutrients</text>

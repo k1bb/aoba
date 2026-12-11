@@ -40,18 +40,18 @@
   <text class="box-s" x="36" y="164">  liquid/ice &amp; rain/snow/graupel.</text>
   <text class="box-s" x="36" y="180">Lowest memory &amp; compute cost.</text>
   <rect x="302" y="76" width="256" height="108" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
-  <rect x="487" y="83" width="63" height="17" rx="8" fill="#0284c7"/>
-  <text class="badge" x="518.5" y="95" text-anchor="middle">DEFAULT</text>
-  <text class="box-t" x="314" y="98">2. &quot;two_moment&quot; (Default KK00)</text>
+  <rect x="487" y="83" width="63" height="17" rx="8" fill="#475569"/>
+  <text class="badge" x="518.5" y="95" text-anchor="middle">2-MOMENT</text>
+  <text class="box-t" x="314" y="98">2. &quot;two_moment&quot; (KK00 2M)</text>
   <text class="box-s" x="314" y="116">Adds prognostic N_c &amp; N_i.</text>
   <text class="box-s" x="314" y="132">Aerosol-aware CCN/INP activation</text>
-  <text class="box-s" x="314" y="148">  (Dust, SeaSalt, SO4, SOA).</text>
+  <text class="box-s" x="314" y="148">  (Dust, SeaSalt, SO4, OC, BC).</text>
   <text class="box-s" x="314" y="164">Khairoutdinov-Kogan autoconversion</text>
   <text class="box-s" x="314" y="180">  &amp; prognostic r_e -&gt; Radiation.</text>
   <rect x="580" y="76" width="256" height="108" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.6"/>
-  <rect x="744" y="83" width="84" height="17" rx="8" fill="#6d28d9"/>
-  <text class="badge" x="786.0" y="95" text-anchor="middle">6-CLASS 2M</text>
-  <text class="box-t" x="592" y="98">3. &quot;six_class_2m&quot; (Morrison)</text>
+  <rect x="744" y="83" width="84" height="17" rx="8" fill="#0284c7"/>
+  <text class="badge" x="786.0" y="95" text-anchor="middle">DEFAULT 6C</text>
+  <text class="box-t" x="592" y="98">3. &quot;six_class_2m&quot; (Default)</text>
   <text class="box-s" x="592" y="116">Full 6-class 2-moment hydrometeors:</text>
   <text class="box-s" x="592" y="132">  Cloud (q_c,N_c), Ice (q_i,N_i),</text>
   <text class="box-s" x="592" y="148">  Rain (q_r,N_r), Snow (q_s,N_s),</text>

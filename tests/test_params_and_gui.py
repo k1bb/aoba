@@ -139,6 +139,13 @@ def test_gui_server_endpoints() -> None:
         assert 'id="rng-glevel" min="0" max="15"' in html and 'id="inp-grid-glevel" min="0" max="15"' in html
         assert 'id="inp-quick-ocean-stride"' in html and 'id="inp-quick-ocean-bgc-stride"' in html
         assert 'id="sel-quick-sp-mode"' in html and 'applyGCRMPreset' in html
+        assert 'applyResolutionPreset' in html and 'ag6_og7_ossp' in html and 'ag5_og5_ossp' in html
+        assert 'ag4_og7_spinup' in html and 'edu_light' in html
+        assert 'setBgcEnabled' in html and 'applyScenarioPreset' in html and 'esm_ssp245' in html
+        assert 'data-emis-driven="1"' in html
+        import re as _re
+        for btn_tag in _re.findall(r"<button\b[^>]*>", html):
+            assert "linear-gradient" not in btn_tag, f"Flashy gradient button found: {btn_tag}"
         assert 'id="sel-quick-crm-sfc-share"' in html and 'id="sel-quick-crm-sfc-count"' in html
         assert 'id="full-preset-select"' in html and 'id="tab1-mode-seg"' in html and 'id="tab2-mode-seg"' in html
         assert 'value="ogcm_only"' in html and "applyStandaloneOGCMPreset" in html
@@ -374,6 +381,12 @@ def test_co2_forcing_modes_and_calendar() -> None:
     )
     model = init_aoba_model(cfg, device="cpu")
     assert abs(model.current_co2_ppmv() - s_ssp.evaluate(2050.0)) < 0.1
+
+    from aoba.prognostic_co2 import load_co2_emissions_csv
+    for b_key, exp_range in (("esm_hist", (5.0, 12.0)), ("esm_ssp245", (2.0, 13.0)), ("esm_ssp585", (30.0, 38.0))):
+        ser_b = load_co2_emissions_csv(f"bundled:{b_key}")
+        yr_probe = 2000.0 if b_key == "esm_hist" else 2085.0
+        assert exp_range[0] <= ser_b.evaluate(yr_probe) <= exp_range[1]
 
     # 4. Custom CSV mode
     with tempfile.TemporaryDirectory() as tmpdir:

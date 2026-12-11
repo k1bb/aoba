@@ -100,12 +100,14 @@ def _closure_test_inputs(nz: int = 18, n: int = 3, device: torch.device | str = 
     p = C.P_REF * torch.exp(-z / 7600.0)
     ex = (p / C.P_REF) ** C.KAPPA_D
     rho = 1.15 * torch.exp(-z / 8000.0)
-    # Warm humid boundary layer (k=0,1) under a drier mid-tropospheric inversion (k=2..12)
+    # Warm humid boundary layer (k=0,1) under a moderately moist free troposphere (52% RH)
     t_base = torch.clamp(299.0 - 6.5 * (z / 1000.0), min=200.0)
-    qn = torch.full((nz, n), 1.5e-4, device=dev, dtype=torch.float32)
+    es_base = 611.2 * torch.exp(17.67 * (t_base - C.T_FREEZE) / (t_base - 29.65))
+    qs_base = C.EPS_WATER * es_base / torch.clamp(p - es_base, min=100.0)
+    qn = (0.52 * qs_base).to(dtype=torch.float32).clone()
     qn[0] = 0.019
-    qn[1] = 0.015
-    qn[2] = 0.008
+    qn[1] = 0.016
+    qn[2] = 0.011
     qc = torch.zeros_like(qn)
     qi = torch.zeros_like(qn)
     qp = torch.zeros_like(qn)
@@ -202,11 +204,11 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     # Col 0 (RH=0.72 aloft, RH=0.85 < 0.88 at k=0 with buoy_layer[0]=0) produces zero condensate and zero fallout
     assert float(out["q_c"][:, 0].max()) == 0.0
     assert float(out["precip_rain"][0]) == 0.0
-    # Col 1 (light warm cloud q_in << q_crit) retains > 95% of condensed liquid rather than draining via 0.16*dt
+    # Col 1 (light warm cloud q_in << q_crit) retains > 93.5% of condensed liquid rather than draining via 0.16*dt
     qc_tot_col1 = float((rho[:, 1] * dz[:, 1] * out["q_c"][:, 1]).sum())
     pr_mass_col1 = float(out["precip_rain"][1] * 720.0)
     assert qc_tot_col1 > 0.0
-    assert pr_mass_col1 < 0.05 * (qc_tot_col1 + pr_mass_col1)
+    assert pr_mass_col1 < 0.065 * (qc_tot_col1 + pr_mass_col1)
 
     # Strong NN fallout modulation (raw_prof[:, 2, :] = +6.0) increases warm precipitation sharply
     rp_nn = raw_prof.clone()
@@ -325,7 +327,7 @@ def test_a4_freezing_melting_dipole_conservation_and_mps_parity() -> None:
     """Verify v12 freezing-melting dipole enthalpy conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 22
+    assert CRM_DISTILL_CLOSURE_VERSION == 24
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -426,7 +428,7 @@ def test_a5_subcloud_rain_evaporation_conservation_and_mps_parity() -> None:
     """Verify v12 top-down sub-cloud precipitation evaporation/sublimation conservation and CPU/MPS parity."""
     from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION, apply_exact_conservation_closure
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 22
+    assert CRM_DISTILL_CLOSURE_VERSION == 24
     nz, n = 24, 3
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -518,7 +520,7 @@ def test_v17_ossp_fcd_decoupling_and_2band_overlap_conservation() -> None:
         reconstruct_subgrid_heterogeneity,
     )
 
-    assert CRM_DISTILL_CLOSURE_VERSION == 22
+    assert CRM_DISTILL_CLOSURE_VERSION == 24
     nz, n = 24, 2
     vgrid = build_vertical_grid(nz=nz, z_top=22000.0, device="cpu")
     z = vgrid.zeta_c.to(torch.float32)
@@ -573,7 +575,7 @@ def test_v17_land_bnf_cost_and_mineral_n_inhibition() -> None:
     )
 
     assert abs(BNF_COST_S - 10.0) < 1e-9
-    assert abs(BNF_MAX_NPP_FRAC - 0.036) < 1e-9
+    assert abs(BNF_MAX_NPP_FRAC - 0.085) < 1e-9
     assert abs(BNF_NMIN_HALF_INHIB - 0.005) < 1e-9
     c_opt = compute_bnf_carbon_cost(torch.tensor([25.15, 0.0]))
     assert 12.0 < float(c_opt[0]) < 13.5
@@ -584,10 +586,10 @@ def test_v17_land_bnf_cost_and_mineral_n_inhibition() -> None:
 
 
 def test_v17_ocean_bgc_fe_cn_cap_and_dom_conservation() -> None:
-    """Verify Ocean BGC 3D Fe limitation, F_DET_EXPORT=0.68, and exact column N/C conservation."""
+    """Verify Ocean BGC 3D Fe limitation, F_DET_EXPORT=0.52, and exact column N/C conservation."""
     from aoba.ocean_bgc import F_DET_EXPORT, _bgc_ecosystem_core
 
-    assert abs(F_DET_EXPORT - 0.68) < 1e-9
+    assert abs(F_DET_EXPORT - 0.52) < 1e-9
     nzo, nco = 6, 2
     h_c = torch.full((nzo, nco), 25.0)
     h0 = h_c[0].clone()

@@ -64,9 +64,38 @@ class CO2EmissionsSeries:
         return float(v0 + frac * (v1 - v0))
 
 
+BUNDLED_CO2_EMISSION_SCENARIOS: tuple[str, ...] = (
+    "esm_hist",
+    "esm_ssp119",
+    "esm_ssp126",
+    "esm_ssp245",
+    "esm_ssp370",
+    "esm_ssp585",
+)
+_BUNDLED_CO2_EMISSIONS_CSV: Path = Path(__file__).resolve().parent / "assets" / "co2_emissions_cmip7.csv"
+
+
 def load_co2_emissions_csv(csv_path: str | Path) -> CO2EmissionsSeries:
-    """Load time-varying anthropogenic CO2 emissions from CSV (`year, pgc_yr` or `year, gtco2_yr`)."""
-    path = Path(csv_path).expanduser()
+    """Load time-varying anthropogenic CO2 emissions from CSV (`year, pgc_yr` or `year, gtco2_yr`), or bundled `bundled:esm_*`."""
+    raw_str = str(csv_path or "").strip()
+    norm_key = raw_str.lower()
+    if norm_key.startswith("bundled:"):
+        norm_key = norm_key[len("bundled:"):].strip()
+    norm_key = norm_key.replace("-", "_")
+
+    scen_filter: str | None = None
+    if norm_key in BUNDLED_CO2_EMISSION_SCENARIOS:
+        path = _BUNDLED_CO2_EMISSIONS_CSV
+        scen_filter = norm_key
+        src_label = f"bundled:{norm_key}"
+    else:
+        path = Path(raw_str).expanduser()
+        if not path.is_file() and not path.is_absolute():
+            alt = Path(__file__).resolve().parents[2] / path
+            if alt.is_file():
+                path = alt
+        src_label = str(path)
+
     if not path.is_file():
         raise FileNotFoundError(f"CO2 emissions CSV not found: {path}")
     pts: list[tuple[float, float]] = []
@@ -78,11 +107,16 @@ def load_co2_emissions_csv(csv_path: str | Path) -> CO2EmissionsSeries:
         yr_col = cols.get("year") or cols.get("decimal_year")
         pgc_col = cols.get("pgc_yr") or cols.get("co2_anthro_pgc_yr")
         gt_col = cols.get("gtco2_yr") or cols.get("co2_gt_yr") or cols.get("emissions_gtco2_yr")
+        scen_col = cols.get("scenario")
         if not yr_col or (not pgc_col and not gt_col):
             raise ValueError(
                 f"CO2 emissions CSV must contain 'year' and either 'pgc_yr' or 'gtco2_yr': {path}"
             )
         for row in reader:
+            if scen_filter is not None and scen_col:
+                r_scen = (row.get(scen_col) or "").strip().lower().replace("-", "_")
+                if r_scen != scen_filter:
+                    continue
             y_s = (row.get(yr_col) or "").strip()
             if not y_s:
                 continue
@@ -100,7 +134,7 @@ def load_co2_emissions_csv(csv_path: str | Path) -> CO2EmissionsSeries:
     return CO2EmissionsSeries(
         years=tuple(p[0] for p in pts),
         pgc_yr=tuple(p[1] for p in pts),
-        source=str(path),
+        source=src_label,
     )
 
 
