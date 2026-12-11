@@ -2333,36 +2333,15 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 </header>
 
-<div class="template-bar research-only" id="global-template-bar">
-  <span class="scope-badge" data-i18n="tpl_scope_badge">🧪 全体実験テンプレート (格子＋境界外力＋出力を一括読込)</span>
-  <button class="preset-btn" data-tpl-preset="default_ag6" onclick="applyFullPreset('default_ag6')" data-i18n="pre_flagship">AG6 OG7 OSSP (標準 Full-ESM)</button>
-  <button class="preset-btn" data-tpl-preset="spinup_ag4" onclick="applyFullPreset('spinup_ag4')" data-i18n="pre_spinup">AG4 OG7 (スピンアップ)</button>
-  <button class="preset-btn" data-tpl-preset="cmip7_deck_amip" onclick="applyFullPreset('cmip7_deck_amip')" data-i18n="pre_tpl_agcm">☁️ AGCM 大気単体 (AMIP)</button>
-  <button class="preset-btn" data-tpl-preset="ogcm_only" onclick="applyStandaloneOGCMPreset()" data-i18n="pre_tpl_ogcm">🌊 OGCM 海洋単体 (OMIP)</button>
-  <select id="full-preset-select" onchange="if(this.value)applyFullPreset(this.value)" style="max-width:300px;">
-    <option value="">-- Presets (Default + 9 Experiments) --</option>
-    <option value="default_ag6">Default ALL-ESM (AG6z64+OG7z64 piControl)</option>
-    <option value="spinup_ag4">Spin-up ALL-ESM (AG4z64+OG7z64 piControl)</option>
-    <option value="paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup">6ka Green Sahara Spin-up (AG4z64+OG7z64)</option>
-    <option value="paleo_g6z64_g7z64_all_esm_green_sahara_6ka">6ka Green Sahara Production (AG6z64+OG7z64)</option>
-    <option value="pangaea_g4z64_g7z64_all_esm_spinup">250Ma Pangaea Spin-up (AG4z64+OG7z64)</option>
-    <option value="pangaea_g6z64_g7z64_all_esm">250Ma Pangaea Production (AG6z64+OG7z64)</option>
-    <option value="cmip7_historical">CMIP7 Historical (1850-2023)</option>
-    <option value="cmip7_deck_1pctco2">CMIP7 DECK 1pctCO2</option>
-    <option value="cmip7_deck_abrupt4xco2">CMIP7 DECK abrupt-4xCO2</option>
-    <option value="cmip7_deck_amip">CMIP7 DECK AMIP (prescribed_sst)</option>
-  </select>
-  <span id="hw-badge" class="pill" style="font-size:11px; margin-left:auto;"></span>
-</div>
-
-<div class="tabs research-only">
+<div class="tabs research-only" style="align-items:center;">
   <button class="tab-btn active" onclick="switchTab('grid', this)" data-i18n="tab_grid">1. モデル構成・格子・陸面共有</button>
   <button class="tab-btn" onclick="switchTab('forcing', this)" data-i18n="tab_forcing">2. 境界条件・外力・氷床</button>
   <button class="tab-btn" onclick="switchTab('output', this)" data-i18n="tab_output">3. 出力ファイル・間隔</button>
-  <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全物理パラメタ (<span id="tab-param-total">329</span>)</button>
+  <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全物理パラメタ (<span id="tab-param-total">250</span>)</button>
   <button class="tab-btn" onclick="switchTab('monitor', this)" data-i18n="tab_monitor">5. 実行・監視＆6地球プレビュー 🌍</button>
   <button class="tab-btn" onclick="switchTab('toml', this)" data-i18n="tab_toml">6. TOML・CLI</button>
   <button class="tab-btn" onclick="switchTab('docs', this)" data-i18n="tab_docs">7. ドキュメント 📖</button>
+  <span id="hw-badge" class="pill" style="font-size:11px; margin-left:auto;"></span>
 </div>
 
 <main class="research-only">
@@ -2386,7 +2365,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div class="sub-panel" id="tab1-exec-mode-card">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
             <span class="field-label" data-i18n="exec_mode_title">モデル結合・単体モード (<code>ocean_mode</code>)</span>
-            <button class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="switchTab('forcing', document.querySelectorAll('.tab-btn')[1])" data-i18n="btn_goto_boundary">2. 境界条件タブで詳細設定 →</button>
           </div>
           <div class="mode-seg" id="tab1-mode-seg">
             <button type="button" class="mode-seg-btn" data-exec-kind="coupled" onclick="setExecutionKind('coupled')">
@@ -2403,22 +2381,29 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             </button>
           </div>
           <div id="tab1-mode-summary" class="field-desc" style="margin-top:6px; color:#cbd5e1;"></div>
+          <div id="exec-boundary-detail" style="margin-top:10px; padding-top:10px; border-top:1px solid #1e293b;"></div>
         </div>
         <div class="preset-group-box" id="res-preset-bar">
           <div class="preset-row">
             <span class="scope-badge" data-i18n="grid_scope_badge">解像度・構成プリセット (外力・シナリオは維持)</span>
-            <button type="button" class="preset-btn" data-res-preset="ag6_og7_ossp" onclick="applyResolutionPreset('ag6_og7_ossp')" data-i18n="pre_res_ag6_og7">AG6 OG7 OSSP (本番)</button>
+            <button type="button" class="preset-btn" data-res-preset="ag6_og7_ossp" onclick="applyResolutionPreset('ag6_og7_ossp')" data-i18n="pre_res_ag6_og7">AG6 OG7 OSSP (標準)</button>
             <button type="button" class="preset-btn" data-res-preset="ag5_og5_ossp" onclick="applyResolutionPreset('ag5_og5_ossp')" data-i18n="pre_res_ag5_og5">AG5 OG5 OSSP (中解像度)</button>
             <button type="button" class="preset-btn" data-res-preset="ag4_og7_spinup" onclick="applyResolutionPreset('ag4_og7_spinup')" data-i18n="pre_res_ag4_og7">AG4 OG7 (海洋スピンアップ)</button>
             <button type="button" class="preset-btn" data-res-preset="gcrm" onclick="applyGCRMPreset()" data-i18n="pre_res_gcrm">GCRM (SP OFF・陽的雲解像)</button>
             <button type="button" class="preset-btn" data-res-preset="edu_light" onclick="applyResolutionPreset('edu_light')" data-i18n="pre_res_edu">教育用・軽量 (AG4 OG4)</button>
           </div>
+        </div>
+        <div class="preset-group-box" id="bgc-toggle-box">
           <div class="preset-row">
             <span class="scope-badge" data-i18n="bgc_scope_badge">物質循環 BGC (海洋BGC + 陸域C/N + Fe/LNOx)</span>
             <button type="button" class="preset-btn" data-bgc-state="on" onclick="setBgcEnabled(true)" data-i18n="btn_bgc_on">BGC ON</button>
             <button type="button" class="preset-btn bgc-off" data-bgc-state="off" onclick="setBgcEnabled(false)" data-i18n="btn_bgc_off">BGC OFF</button>
             <span class="field-desc" id="tab1-bgc-status" style="margin-left:4px;"></span>
           </div>
+          <details id="bgc-details-collapse" style="margin-top:6px;">
+            <summary style="cursor:pointer; font-size:11.5px; color:var(--muted); user-select:none;" data-i18n="bgc_detail_summary">▶ 個別 BGC スイッチを展開・編集</summary>
+            <div id="bgc-detail-fields" style="margin-top:8px;"></div>
+          </details>
         </div>
         <div class="field-row">
           <div>
@@ -2480,37 +2465,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 
   <!-- TAB 2: BOUNDARY CONDITIONS, FORCING & DYNAMIC ICESHEET -->
   <div id="tab-forcing" class="tab-pane">
-    <div class="card" id="tab2-boundary-mode-card" style="margin-bottom:14px;">
-      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
-        <h2 style="margin:0;" data-i18n="bc_card_title">結合モード ＆ 大気／海洋 下部・上部境界条件</h2>
-        <span class="scope-badge" data-i18n="bc_sync_badge">タブ1と双方向同期</span>
-      </div>
-      <div class="mode-seg" id="tab2-mode-seg" style="margin-bottom:10px;">
-        <button type="button" class="mode-seg-btn" data-exec-kind="coupled" onclick="setExecutionKind('coupled')">
-          <span class="mode-seg-title" data-i18n="m_coupled_t">🌍 大気海洋結合 Coupled</span>
-          <span class="mode-seg-sub" data-i18n="m_coupled_s">大気・CRM・3D OGCM 双方向結合</span>
-        </button>
-        <button type="button" class="mode-seg-btn" data-exec-kind="agcm" onclick="setExecutionKind('agcm')">
-          <span class="mode-seg-title" data-i18n="m_agcm_t">☁️ AGCM 大気単体</span>
-          <span class="mode-seg-sub" data-i18n="m_agcm_s">規定 SST・海氷 (AMIP 境界)</span>
-        </button>
-        <button type="button" class="mode-seg-btn" data-exec-kind="ogcm" onclick="setExecutionKind('ogcm')">
-          <span class="mode-seg-title" data-i18n="m_ogcm_t">🌊 OGCM 海洋単体</span>
-          <span class="mode-seg-sub" data-i18n="m_ogcm_s">規定大気外力で海洋・海氷・BGCのみ</span>
-        </button>
-      </div>
-      <div id="tab2-boundary-detail" class="sub-panel" style="margin:0;"></div>
-    </div>
     <div class="preset-group-box" id="scenario-preset-box">
-      <div class="preset-row" style="justify-content:space-between; border-bottom:1px solid #1e2837; padding-bottom:8px;">
-        <div class="preset-row" style="gap:7px;">
-          <span class="scope-badge" data-i18n="bgc_scope_badge">物質循環 BGC (海洋BGC + 陸域C/N + Fe/LNOx)</span>
-          <button type="button" class="preset-btn" data-bgc-state="on" onclick="setBgcEnabled(true)" data-i18n="btn_bgc_on">BGC ON</button>
-          <button type="button" class="preset-btn bgc-off" data-bgc-state="off" onclick="setBgcEnabled(false)" data-i18n="btn_bgc_off">BGC OFF</button>
-          <span class="field-desc" id="tab2-bgc-status" style="margin-left:4px;"></span>
-        </div>
-        <span class="scope-badge" data-i18n="forcing_scope_badge">シナリオ設定のみ変更 (格子・結合モードは維持)</span>
-      </div>
       <div class="preset-row">
         <span class="scope-badge" data-i18n="scen_grp_conc">濃度駆動 CMIP7</span>
         <button type="button" class="preset-btn" data-scen-preset="picontrol" onclick="applyScenarioPreset('picontrol')" data-i18n="scen_picontrol">piControl (1850)</button>
@@ -2522,6 +2477,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <button type="button" class="preset-btn" data-scen-preset="ssp585" onclick="applyScenarioPreset('ssp585')">SSP5-8.5</button>
         <button type="button" class="preset-btn" data-scen-preset="abrupt4xco2" onclick="applyScenarioPreset('abrupt4xco2')" data-i18n="scen_4xco2">abrupt-4×CO₂</button>
         <button type="button" class="preset-btn" data-scen-preset="1pctco2" onclick="applyScenarioPreset('1pctco2')" data-i18n="scen_1pctco2">1pctCO₂</button>
+        <span class="scope-badge" data-i18n="forcing_scope_badge" style="margin-left:auto;">シナリオ設定のみ変更 (格子・結合モードは維持)</span>
       </div>
       <div class="preset-row">
         <span class="scope-badge" data-i18n="scen_grp_paleo">古気候・惑星</span>
@@ -2542,6 +2498,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp370" onclick="applyScenarioPreset('esm_ssp370')">esm-SSP3-7.0</button>
         <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_ssp585" onclick="applyScenarioPreset('esm_ssp585')">esm-SSP5-8.5</button>
         <button type="button" class="preset-btn" data-emis-driven="1" data-scen-preset="esm_zec" onclick="applyScenarioPreset('esm_zec')">esm-ZEC</button>
+        <span class="field-desc" id="tab2-emis-hint" style="margin-left:auto;"></span>
       </div>
     </div>
     <div class="grid-2">
@@ -3188,6 +3145,19 @@ let STATE = { defaults: {}, config: {}, section_meta: {}, toml_path: "", param_c
 let LANG = "ja";
 let CURRENT_DOC_BASE = "formulation";
 let ACTIVE_REG_SEC = "constants";
+const TAB1_OWNED_FORCING_KEYS = [
+  "ocean_mode", "amip_sst_path", "amip_sst_offset_k", "ogcm_forcing_path", "ogcm_sss_restore_days",
+  "enable_superparam", "crm_sfc_tiles",
+  "ocean_glevel", "ocean_grid_mode", "ocean_stride", "ocean_bgc_stride",
+  "enable_maml_subgrid_topo", "enable_maml_wetlands_lakes",
+  "enable_ocean_bgc", "enable_ocean_o2_omz", "enable_land_carbon",
+  "enable_land_nitrogen", "enable_bgc_fe_lnox_coupling",
+];
+const BGC_DETAIL_KEYS = [
+  "enable_ocean_bgc", "enable_ocean_o2_omz", "enable_land_carbon",
+  "enable_land_nitrogen", "enable_bgc_fe_lnox_coupling",
+];
+const TAB123_SECTIONS = new Set(["grid", "forcing", "icesheet", "output"]);
 let MON = {
   raster: null, rawT2: null, rawOLR: null, rawLAI: null, rawHCanopy: null, rawSoilWet: null, rawSurf: null, rawCoast: null,
   rawLight: null, rawSprite: null, esmField: "lai", esmLabel: "LAI [m² m⁻²]", esmMissing: false,
@@ -3214,7 +3184,7 @@ const I18N = {
     tab_grid: "1. モデル構成・格子・陸面共有",
     tab_forcing: "2. 境界条件・外力・氷床",
     tab_output: "3. 出力ファイル・間隔",
-    tab_registry: '4. 全物理パラメタ (<span id="tab-param-total">329</span>)',
+    tab_registry: '4. 全物理パラメタ (<span id="tab-param-total">250</span>)',
     tab_monitor: "5. 実行・監視＆6地球プレビュー 🌍",
     tab_toml: "6. TOML・CLI",
     tab_docs: "7. ドキュメント 📖",
@@ -3240,7 +3210,7 @@ const I18N = {
     m_ogcm_t: "🌊 OGCM 海洋単体",
     m_ogcm_s: "規定大気外力で海洋・海氷・BGCのみ",
     grid_scope_badge: "解像度・構成プリセット (外力・シナリオは維持)",
-    pre_res_ag6_og7: "AG6 OG7 OSSP (本番)",
+    pre_res_ag6_og7: "AG6 OG7 OSSP (標準)",
     pre_res_ag5_og5: "AG5 OG5 OSSP (中解像度)",
     pre_res_ag4_og7: "AG4 OG7 (海洋スピンアップ)",
     pre_res_gcrm: "GCRM (SP OFF・陽的雲解像)",
@@ -3248,7 +3218,8 @@ const I18N = {
     bgc_scope_badge: "物質循環 BGC (海洋BGC + 陸域C/N + Fe/LNOx)",
     btn_bgc_on: "BGC ON",
     btn_bgc_off: "BGC OFF",
-    pre_grid_ag6: "AG6z64 + OG7z64 (本番90km)",
+    bgc_detail_summary: "▶ 個別 BGC スイッチを展開・編集",
+    pre_grid_ag6: "AG6z64 + OG7z64 (標準90km)",
     pre_grid_ag4: "AG4z64 + OG7z64 (軽量)",
     pre_gcrm: "⚡ GCRM (SP OFF・陽的雲解像)",
     glevel_desc: "(大気 正20面体再帰分割レベル: 0〜15)",
@@ -3454,7 +3425,7 @@ const I18N = {
     tab_grid: "1. Mode, Mesh & Land Sharing",
     tab_forcing: "2. Boundaries, Forcing & Ice",
     tab_output: "3. Output & Cadence",
-    tab_registry: '4. All Parameters (<span id="tab-param-total">329</span>)',
+    tab_registry: '4. All Parameters (<span id="tab-param-total">250</span>)',
     tab_monitor: "5. Run, Monitor & 6 Globes 🌍",
     tab_toml: "6. TOML & CLI",
     tab_docs: "7. Documentation 📖",
@@ -3480,7 +3451,7 @@ const I18N = {
     m_ogcm_t: "🌊 OGCM Standalone",
     m_ogcm_s: "Ocean, Ice & BGC under Air Forcing",
     grid_scope_badge: "Resolution & Model Config (Keeps Scenario)",
-    pre_res_ag6_og7: "AG6 OG7 OSSP (Prod)",
+    pre_res_ag6_og7: "AG6 OG7 OSSP (Standard)",
     pre_res_ag5_og5: "AG5 OG5 OSSP (Medium)",
     pre_res_ag4_og7: "AG4 OG7 (Ocean Spin-up)",
     pre_res_gcrm: "GCRM (SP OFF · Explicit)",
@@ -3488,7 +3459,8 @@ const I18N = {
     bgc_scope_badge: "Biogeochemistry BGC (Ocean BGC + Land C/N + Fe/LNOx)",
     btn_bgc_on: "BGC ON",
     btn_bgc_off: "BGC OFF",
-    pre_grid_ag6: "AG6z64 + OG7z64 (Prod 90km)",
+    bgc_detail_summary: "▶ Expand individual BGC switches",
+    pre_grid_ag6: "AG6z64 + OG7z64 (Standard 90km)",
     pre_grid_ag4: "AG4z64 + OG7z64 (Fast)",
     pre_gcrm: "⚡ GCRM (SP OFF · Explicit)",
     glevel_desc: "(Atmosphere icosahedral recursion level: 0–15)",
@@ -3766,7 +3738,7 @@ function applyLanguage() {
   const totalEl = document.getElementById("param-total");
   if (totalEl && STATE.param_count) totalEl.textContent = STATE.param_count;
   const tabTotalEl = document.getElementById("tab-param-total");
-  if (tabTotalEl && STATE.param_count) tabTotalEl.textContent = STATE.param_count;
+  if (tabTotalEl && STATE.param_count) tabTotalEl.textContent = getRegistryParamCount();
   const sb = document.getElementById("search-box");
   if (sb) sb.placeholder = LANG === "ja" ? "パラメタ名で検索 (例: v_cmax, albedo, sia, mynn...)" : "Search parameter keys (e.g. v_cmax, albedo, sia, mynn...)";
   updateCO2StatusLabel();
@@ -3996,13 +3968,20 @@ function updateHwBadge() {
   if (el) el.textContent = `${h.chip_name} · ${gpuTxt} · ${h.total_ram_gb} GB · ${h.perf_cores} P-cores · ${autoTxt}`;
 }
 
+function getRegistryParamCount() {
+  if (!STATE.config) return STATE.param_count || 0;
+  return Object.keys(STATE.config)
+    .filter(sec => !TAB123_SECTIONS.has(sec))
+    .reduce((acc, sec) => acc + Object.keys(STATE.config[sec] || {}).length, 0);
+}
+
 async function fetchInitial() {
   const res = await fetch("/api/state");
   STATE = await res.json();
   const ptEl = document.getElementById("param-total");
   if (ptEl) ptEl.textContent = STATE.param_count;
   const tptEl = document.getElementById("tab-param-total");
-  if (tptEl) tptEl.textContent = STATE.param_count;
+  if (tptEl) tptEl.textContent = getRegistryParamCount();
   document.getElementById("toml-path-input").value = STATE.toml_path;
   updateHwBadge();
   renderAll();
@@ -4011,7 +3990,7 @@ async function fetchInitial() {
   fetch("/api/runs/discover").then(r => r.json()).then(d => {
     if (d && Array.isArray(d.discovered_dirs)) {
       MON.discoveredDirs = d.discovered_dirs;
-      renderTab2BoundaryDetail();
+      renderExecBoundaryDetail();
     }
   }).catch(() => {});
   const qsInit = new URLSearchParams(window.location.search);
@@ -4278,7 +4257,11 @@ function buildFieldRow(sec, key, skipKeys = []) {
 
 function renderSectionContainer(sec, containerId, skipKeys = []) {
   const el = document.getElementById(containerId);
-  if (el && STATE.config[sec]) el.innerHTML = Object.keys(STATE.config[sec]).map(k => buildFieldRow(sec, k, skipKeys)).join("");
+  if (!el || !STATE.config[sec]) return;
+  const effectiveSkip = (sec === "forcing" && containerId === "forcing-fields" && skipKeys.length === 0)
+    ? TAB1_OWNED_FORCING_KEYS
+    : skipKeys;
+  el.innerHTML = Object.keys(STATE.config[sec]).map(k => buildFieldRow(sec, k, effectiveSkip)).join("");
 }
 
 function syncQuickSPModeUI() {
@@ -4471,8 +4454,8 @@ function _applyBoundarySrcSelect(fieldKey, kind) {
   renderAll();
 }
 
-function renderTab2BoundaryDetail() {
-  const el = document.getElementById("tab2-boundary-detail");
+function renderExecBoundaryDetail() {
+  const el = document.getElementById("exec-boundary-detail");
   if (!el || !STATE.config?.forcing) return;
   const ja = LANG === "ja";
   const f = STATE.config.forcing;
@@ -4596,7 +4579,7 @@ function syncExecutionModeUI() {
     const el = document.getElementById(id);
     if (el) el.classList.toggle("dimmed-group", dimAtm);
   });
-  renderTab2BoundaryDetail();
+  renderExecBoundaryDetail();
 }
 
 function setQuickCrmSfcShareMode(mode) {
@@ -4699,6 +4682,13 @@ function renderAll() {
   syncQuickCrmShareUI();
   syncQuickGridSelectors();
   renderSectionContainer("grid", "grid-fields", ["glevel", "atmos_grid_mode"]);
+  const bgcDetEl = document.getElementById("bgc-detail-fields");
+  if (bgcDetEl && STATE.config.forcing) {
+    bgcDetEl.innerHTML = BGC_DETAIL_KEYS
+      .filter(k => Object.prototype.hasOwnProperty.call(STATE.config.forcing, k))
+      .map(k => buildFieldRow("forcing", k, []))
+      .join("");
+  }
   renderSectionContainer("forcing", "forcing-fields");
   renderSectionContainer("icesheet", "icesheet-fields");
   renderSectionContainer("output", "output-fields");
@@ -4841,10 +4831,14 @@ function syncPresetActiveStates() {
   const bgcText = bgcOn
     ? (ja ? "ON（海洋BGC・陸域C/N・Fe/LNOx結合・排出量駆動有効）" : "ON (Ocean BGC, Land C/N, Fe/LNOx & emissions-driven enabled)")
     : (ja ? "OFF（高速モード・植生生物物理のみ・排出量駆動無効）" : "OFF (Fast mode; land biophysics only; emissions-driven disabled)");
-  ["tab1-bgc-status", "tab2-bgc-status"].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = bgcText;
-  });
+  const bgcStatusEl = document.getElementById("tab1-bgc-status");
+  if (bgcStatusEl) bgcStatusEl.textContent = bgcText;
+  const emisHintEl = document.getElementById("tab2-emis-hint");
+  if (emisHintEl) {
+    emisHintEl.textContent = bgcOn
+      ? (ja ? "BGC ON のため選択可" : "Unlocked (BGC ON)")
+      : (ja ? "タブ1「物質循環 BGC」を ON にすると選択可" : "Enable BGC ON in Tab 1 to unlock");
+  }
 
   const scenKey = detectActiveScenarioPreset();
   document.querySelectorAll("[data-scen-preset]").forEach(btn => {
@@ -4856,16 +4850,6 @@ function syncPresetActiveStates() {
       btn.title = "";
     }
     btn.classList.toggle("active", (!btn.disabled) && (btn.getAttribute("data-scen-preset") === scenKey));
-  });
-
-  const execKind = getExecutionKind();
-  let tplKey = "";
-  if (execKind === "ogcm") tplKey = "ogcm_only";
-  else if (execKind === "agcm") tplKey = "cmip7_deck_amip";
-  else if (resKey === "ag6_og7_ossp") tplKey = "default_ag6";
-  else if (resKey === "ag4_og7_spinup") tplKey = "spinup_ag4";
-  document.querySelectorAll("[data-tpl-preset]").forEach(btn => {
-    btn.classList.toggle("active", btn.getAttribute("data-tpl-preset") === tplKey);
   });
 }
 
@@ -5557,7 +5541,9 @@ function updateOutputEstimates() {
 
 function renderSectionButtons() {
   const el = document.getElementById("sec-buttons");
-  el.innerHTML = Object.keys(STATE.config).map(sec => {
+  const regSecs = Object.keys(STATE.config).filter(sec => !TAB123_SECTIONS.has(sec));
+  if (!regSecs.includes(ACTIVE_REG_SEC) && regSecs.length > 0) ACTIVE_REG_SEC = regSecs[0];
+  el.innerHTML = regSecs.map(sec => {
     const meta = STATE.section_meta[sec] || { ja: sec, en: sec };
     const lbl = meta[LANG] || meta.ja || sec;
     return `<button class="${sec===ACTIVE_REG_SEC?"active":""}" onclick="selectRegSec('${sec}')"><span>${lbl}</span><span style="font-size:11px;opacity:.75">${Object.keys(STATE.config[sec]||{}).length}</span></button>`;
@@ -9184,7 +9170,7 @@ _PRESET_FILES: dict[str, tuple[str, Path]] = {
         _REPO_ROOT / "config" / "presets" / "paleo_g4z64_g7z64_all_esm_green_sahara_6ka_spinup.toml",
     ),
     "paleo_g6z64_g7z64_all_esm_green_sahara_6ka": (
-        "完新世中期 6ka 緑のサハラ ALL-ESM 本番 (AG6z64 + OG7z64)",
+        "完新世中期 6ka 緑のサハラ ALL-ESM 標準 (AG6z64 + OG7z64)",
         _REPO_ROOT / "config" / "presets" / "paleo_g6z64_g7z64_all_esm_green_sahara_6ka.toml",
     ),
     "pangaea_g4z64_g7z64_all_esm_spinup": (
@@ -9192,7 +9178,7 @@ _PRESET_FILES: dict[str, tuple[str, Path]] = {
         _REPO_ROOT / "config" / "presets" / "pangaea_g4z64_g7z64_all_esm_spinup.toml",
     ),
     "pangaea_g6z64_g7z64_all_esm": (
-        "250Ma パンゲア ALL-ESM 本番 (AG6z64 + OG7z64)",
+        "250Ma パンゲア ALL-ESM 標準 (AG6z64 + OG7z64)",
         _REPO_ROOT / "config" / "presets" / "pangaea_g6z64_g7z64_all_esm.toml",
     ),
     "cmip7_deck_1pctco2": (

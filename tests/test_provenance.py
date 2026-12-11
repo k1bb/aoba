@@ -27,14 +27,14 @@ from aoba.params import load_aoba_toml
 def test_version_matches_pyproject() -> None:
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    assert data["project"]["version"] == "1.0.0"
-    assert aoba.__version__ == "1.0.0"
-    assert __version__ == "1.0.0"
+    assert data["project"]["version"] == "1.1.0"
+    assert aoba.__version__ == "1.1.0"
+    assert __version__ == "1.1.0"
 
 
 def test_git_provenance_and_non_git_fallback(tmp_path: Path) -> None:
     prov = get_aoba_provenance(refresh=True)
-    assert prov["aoba_version"] == "1.0.0"
+    assert prov["aoba_version"] == "1.1.0"
     assert isinstance(prov["git_commit"], str)
     assert re.fullmatch(r"[0-9a-f]{40}", prov["git_commit"]) is not None
     assert isinstance(prov["git_commit_short"], str) and len(prov["git_commit_short"]) >= 7
@@ -43,7 +43,7 @@ def test_git_provenance_and_non_git_fallback(tmp_path: Path) -> None:
 
     # Non-git directory outside any repository (test via /tmp or isolated subdir with GIT_CEILING_DIRECTORIES)
     fallback = get_aoba_provenance(Path("/nonexistent_aoba_repo_for_fallback_test"), refresh=True)
-    assert fallback["aoba_version"] == "1.0.0"
+    assert fallback["aoba_version"] == "1.1.0"
     assert fallback["git_commit"] == "unknown"
     assert fallback["git_commit_short"] == "unknown"
     assert fallback["git_branch"] == "unknown"
@@ -65,7 +65,7 @@ def test_save_and_append_zarr_embed_provenance_attrs(tmp_path: Path) -> None:
     append_zarr(ds1, store)
 
     opened = load_zarr(store)
-    assert opened.attrs["aoba_version"] == "1.0.0"
+    assert opened.attrs["aoba_version"] == "1.1.0"
     assert isinstance(opened.attrs["git_commit"], str) and len(opened.attrs["git_commit"]) >= 7
     assert "git_branch" in opened.attrs
     assert "git_dirty" in opened.attrs
@@ -91,7 +91,7 @@ def test_snapshot_zarr_and_resolved_toml_provenance(tmp_path: Path) -> None:
     save_zarr(ds, zpath, overwrite=True)
 
     opened = load_zarr(zpath)
-    assert opened.attrs["aoba_version"] == "1.0.0"
+    assert opened.attrs["aoba_version"] == "1.1.0"
     assert re.fullmatch(r"[0-9a-f]{40}", str(opened.attrs["git_commit"])) is not None
     parsed_cfg = json.loads(opened.attrs["config_json"])
     assert parsed_cfg["grid"]["glevel"] == 2
@@ -100,9 +100,9 @@ def test_snapshot_zarr_and_resolved_toml_provenance(tmp_path: Path) -> None:
 
     toml_path = write_run_provenance_toml(tmp_path, cfg, device="cpu")
     raw_text = toml_path.read_text(encoding="utf-8")
-    assert "# aoba_version = 1.0.0" in raw_text
+    assert "# aoba_version = 1.1.0" in raw_text
     assert "# git_commit = " in raw_text
     loaded = load_aoba_toml(toml_path)
     assert loaded["grid"]["glevel"] == 2
     assert loaded["forcing"]["co2_ppmv"] == 315.0
-    assert build_output_provenance_attrs(cfg, device="cpu")["aoba_version"] == "1.0.0"
+    assert build_output_provenance_attrs(cfg, device="cpu")["aoba_version"] == "1.1.0"

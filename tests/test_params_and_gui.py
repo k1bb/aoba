@@ -147,7 +147,11 @@ def test_gui_server_endpoints() -> None:
         for btn_tag in _re.findall(r"<button\b[^>]*>", html):
             assert "linear-gradient" not in btn_tag, f"Flashy gradient button found: {btn_tag}"
         assert 'id="sel-quick-crm-sfc-share"' in html and 'id="sel-quick-crm-sfc-count"' in html
-        assert 'id="full-preset-select"' in html and 'id="tab1-mode-seg"' in html and 'id="tab2-mode-seg"' in html
+        assert 'id="global-template-bar"' not in html and 'id="full-preset-select"' not in html
+        assert 'id="tab1-mode-seg"' in html and 'id="tab2-mode-seg"' not in html
+        assert 'id="exec-boundary-detail"' in html and 'id="bgc-toggle-box"' in html
+        assert html.count('data-bgc-state="on"') == 1 and html.count('data-bgc-state="off"') == 1
+        assert "本番" not in html and "AG6 OG7 OSSP (標準)" in html
         assert 'value="ogcm_only"' in html and "applyStandaloneOGCMPreset" in html
 
         co2_cat = json.loads(urllib.request.urlopen(f"{base}/api/co2_catalog").read().decode("utf-8"))
