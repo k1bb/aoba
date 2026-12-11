@@ -17,7 +17,7 @@
 
 ## 2. 統一格子解像度階層とマルチ GPU 並列化
 
-現行 AOBA は 122 融合カーネルと Super-Block CUDA Graphs により単一 GPU（Apple Silicon `mps` / NVIDIA A100・H100 `cuda`）のメモリ帯域を飽和させており、1 GPU（A100）で 3D `8×8` `OSSP + OG7` を **`~25.4 SYPD`**、全 17 要素 `AG4z64 + OG7z64 ALL-ESM` を **`~10.0 SYPD`** で実行できます。さらに渦解像海洋（`OG8–OG9`）および全球直接雲解像（`1 × 1`, `G10–G11`）へ展開するため、2 段階のマルチ GPU 並列化を計画しています。
+現行 AOBA は 122 融合カーネルと Super-Block CUDA Graphs により単一 GPU（Apple Silicon `mps` / NVIDIA A100・H100 `cuda`）のメモリ帯域を飽和させており、1 GPU（A100）で 3D `8×8` `OSSP + OG7` を **`~25 SYPD`**、全 17 要素 `AG4z64 + OG7z64 ALL-ESM` を **`~10 SYPD`** で実行できます。さらに渦解像海洋（`OG8–OG9`）および全球直接雲解像（`1 × 1`, `G10–G11`）へ展開するため、2 段階のマルチ GPU 並列化を計画しています。
 
 | 格子レベル | 全球セル数 | 格子間隔 $\Delta x$ | 結合・海洋レジーム | 想定並列構成 |
 |---|---:|---:|---|---|

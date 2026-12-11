@@ -17,7 +17,7 @@ The immediate scientific milestone is completing and evaluating the full 17-comp
 
 ## 2. Unified-Grid Resolution Hierarchy & Multi-GPU Parallelization
 
-AOBA currently achieves single-GPU saturation across Apple Silicon (`mps`) and NVIDIA A100/H100 (`cuda`) via 122 fused kernels and Super-Block CUDA Graphs (`~25.4 SYPD` for 3D `8×8` `OSSP + OG7` and `~10.0 SYPD` for full 17-component `AG4z64 + OG7z64 ALL-ESM` on 1 A100). Scaling further to eddy-resolving oceans (`OG8–OG9`) and direct global cloud-resolving (`1 × 1`, `G10–G11`) integrations motivates a two-stage multi-GPU architecture:
+AOBA currently achieves single-GPU saturation across Apple Silicon (`mps`) and NVIDIA A100/H100 (`cuda`) via 122 fused kernels and Super-Block CUDA Graphs (`~25 SYPD` for 3D `8×8` `OSSP + OG7` and `~10 SYPD` for full 17-component `AG4z64 + OG7z64 ALL-ESM` on 1 A100). Scaling further to eddy-resolving oceans (`OG8–OG9`) and direct global cloud-resolving (`1 × 1`, `G10–G11`) integrations motivates a two-stage multi-GPU architecture:
 
 | Grid Level | Global Cells | Spacing $\Delta x$ | Coupled / Ocean Regime | Target Parallelization |
 |---|---:|---:|---|---|
