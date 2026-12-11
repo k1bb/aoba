@@ -1005,7 +1005,97 @@ def test_mps_monthly_accumulator_no_storage_aliasing() -> None:
     assert float((acc[0, 0] / 6.0 - snapshot[0, 0]).abs().item()) < 1.0e-4
 
 
+def test_ema_head_inplace_update_no_stale_cache() -> None:
+    """Verify in-place `_update_ema_weights` never leaves stale output-head predictions in CRM or Rad students."""
+    import copy
+    from aoba.crm_self_distill import (
+        RadSelfDistillNet,
+        _update_ema_weights,
+        init_crm_self_distill_state,
+        init_rad_self_distill_state,
+        predict_rad_student_columns,
+        predict_student_columns,
+    )
+
+    torch.manual_seed(42)
+    nz, n_col = 16, 8
+    devs = [torch.device("cpu")]
+    if torch.backends.mps.is_available():
+        devs.append(torch.device("mps"))
+
+    for dev in devs:
+        # 1. Convective student: forward pass -> in-place EMA head update -> verify exact match with fresh copy
+        crm_st = init_crm_self_distill_state(n_col, nz, dev, stride=2, warmup_steps=2, dwell_steps=2, hidden_dim=32)
+        crm_st.steps_seen = 10
+        x_c = torch.randn(n_col, crm_st.net.d_in, device=dev) * 0.2
+        rho_d = torch.linspace(1.2, 0.1, nz, device=dev).unsqueeze(1).expand(nz, n_col).clone()
+        dz_c = torch.full((nz, n_col), 500.0, device=dev)
+        exner = torch.linspace(1.0, 0.4, nz, device=dev).unsqueeze(1).expand(nz, n_col).clone()
+        temp_sfc = torch.full((n_col,), 295.0, device=dev)
+        thm = torch.linspace(295.0, 500.0, nz, device=dev).unsqueeze(1).expand(nz, n_col).clone()
+        qn = torch.full((nz, n_col), 5.0e-3, device=dev)
+        qp = torch.zeros((nz, n_col), device=dev)
+        qc = torch.full((nz, n_col), 1.0e-4, device=dev)
+        qi = torch.zeros((nz, n_col), device=dev)
+        u = torch.zeros((nz, n_col), device=dev)
+        v = torch.zeros((nz, n_col), device=dev)
+        z4 = torch.zeros(n_col, device=dev)
+
+        _ = predict_student_columns(
+            crm_st, x_c, rho_d, dz_c, exner, temp_sfc, thm, qn, qp, qc, qi, u, v, z4, z4, z4, z4, dt=600.0,
+            use_cuda_graph=False,
+        )
+        with torch.no_grad():
+            crm_st.net.head_a.weight.add_(0.25)
+            crm_st.net.head_a.bias.add_(0.15)
+            crm_st.net.head_b.weight.add_(-0.20)
+            crm_st.net.head_b.bias.add_(-0.10)
+        _update_ema_weights(crm_st.ema_net, crm_st.net, decay=0.0)
+        out_crm_updated, _ = predict_student_columns(
+            crm_st, x_c, rho_d, dz_c, exner, temp_sfc, thm, qn, qp, qc, qi, u, v, z4, z4, z4, z4, dt=600.0,
+            use_cuda_graph=False,
+        )
+        crm_fresh = copy.deepcopy(crm_st)
+        out_crm_fresh, _ = predict_student_columns(
+            crm_fresh, x_c, rho_d, dz_c, exner, temp_sfc, thm, qn, qp, qc, qi, u, v, z4, z4, z4, z4, dt=600.0,
+            use_cuda_graph=False,
+        )
+        diff_thm = float((out_crm_updated["theta_m"] - out_crm_fresh["theta_m"]).abs().max().item())
+        assert diff_thm < 1.0e-5, f"CRM EMA head stale on {dev}: {diff_thm}"
+
+        # 2. Radiation student: forward pass -> in-place EMA head update -> verify exact match with fresh copy
+        rad_st = init_rad_self_distill_state(n_col, nz, dev, stride=2, warmup_steps=2, dwell_steps=2, hidden_dim=32)
+        rad_st.steps_seen = 10
+        assert isinstance(rad_st.net, RadSelfDistillNet)
+        x_r = torch.randn(n_col, rad_st.net.d_in, device=dev) * 0.2
+        cp_l = torch.full((nz, n_col), 5.0e5, device=dev)
+        s_inc = torch.full((n_col,), 500.0, device=dev)
+        alb = torch.full((n_col,), 0.15, device=dev)
+        em = torch.ones(n_col, device=dev)
+        mu0 = torch.full((n_col,), 0.5, device=dev)
+
+        _ = predict_rad_student_columns(
+            rad_st, x_r, cp_l, s_inc, alb, alb, alb, alb, em, temp_sfc, mu0=mu0, use_cuda_graph=False,
+        )
+        with torch.no_grad():
+            rad_st.net.head_a.weight.add_(0.35)
+            rad_st.net.head_a.bias.add_(0.25)
+            rad_st.net.head_b.weight.add_(-0.30)
+            rad_st.net.head_b.bias.add_(-0.20)
+        _update_ema_weights(rad_st.ema_net, rad_st.net, decay=0.0)
+        out_rad_updated, _ = predict_rad_student_columns(
+            rad_st, x_r, cp_l, s_inc, alb, alb, alb, alb, em, temp_sfc, mu0=mu0, use_cuda_graph=False,
+        )
+        rad_fresh = copy.deepcopy(rad_st)
+        out_rad_fresh, _ = predict_rad_student_columns(
+            rad_fresh, x_r, cp_l, s_inc, alb, alb, alb, alb, em, temp_sfc, mu0=mu0, use_cuda_graph=False,
+        )
+        diff_olr = float((out_rad_updated["olr"] - out_rad_fresh["olr"]).abs().max().item())
+        assert diff_olr < 1.0e-4, f"Rad EMA head stale on {dev}: {diff_olr}"
+
+
 if __name__ == "__main__":
+    test_ema_head_inplace_update_no_stale_cache()
     test_reconstruct_student_crm_w_non_divisible_mps_and_cpu()
     test_mps_monthly_accumulator_no_storage_aliasing()
     test_continual_learning_adaptive_lr_and_weight_decay()

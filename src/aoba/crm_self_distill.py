@@ -1691,20 +1691,8 @@ class CRMSelfDistillNet(nn.Module):
         """Return `(prof_a, scal_a, prof_b, scal_b, h_latent)`."""
         b = int(x.shape[0])
         h = self.encode(x)
-        if not torch.is_grad_enabled():
-            wa, ba = self.head_a.weight, self.head_a.bias
-            wb, bb = self.head_b.weight, self.head_b.bias
-            vkey = (wa._version, ba._version, wb._version, bb._version, int(wa.data_ptr()), int(wb.data_ptr()))
-            fc = getattr(self, "_fused_ab_cache", None)
-            if fc is None or fc[0] != vkey:
-                fc = (vkey, torch.cat([wa, wb], dim=0), torch.cat([ba, bb], dim=0))
-                self._fused_ab_cache = fc
-            yab = F.linear(h, fc[1], fc[2])
-            ya = yab[:, : self.d_out]
-            yb = yab[:, self.d_out :]
-        else:
-            ya = self.head_a(h)
-            yb = self.head_b(h)
+        ya = self.head_a(h)
+        yb = self.head_b(h)
         n_p = _N_PROF_OUT * self.nz
         return (
             ya[:, :n_p].reshape(b, _N_PROF_OUT, self.nz),
@@ -4030,20 +4018,8 @@ class RadSelfDistillNet(nn.Module):
         h = F.silu(self.in_proj(x))
         h = h + self.fc2(F.silu(self.fc1(self.norm1(h))))
         h = h + self.fc4(F.silu(self.fc3(self.norm2(h))))
-        if not torch.is_grad_enabled():
-            wa, ba = self.head_a.weight, self.head_a.bias
-            wb, bb = self.head_b.weight, self.head_b.bias
-            vkey = (wa._version, ba._version, wb._version, bb._version, int(wa.data_ptr()), int(wb.data_ptr()))
-            fc = getattr(self, "_fused_ab_cache", None)
-            if fc is None or fc[0] != vkey:
-                fc = (vkey, torch.cat([wa, wb], dim=0), torch.cat([ba, bb], dim=0))
-                self._fused_ab_cache = fc
-            yab = F.linear(h, fc[1], fc[2])
-            ya = yab[:, : self.d_out]
-            yb = yab[:, self.d_out :]
-        else:
-            ya = self.head_a(h)
-            yb = self.head_b(h)
+        ya = self.head_a(h)
+        yb = self.head_b(h)
         return ya[:, : self.nz], ya[:, self.nz :], yb[:, : self.nz], yb[:, self.nz :]
 
 
