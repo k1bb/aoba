@@ -1,4 +1,4 @@
-# AOBA v1.1.2 Quick-Start Tutorial for Interactive Trial
+# AOBA v1.1.3 Quick-Start Tutorial for Interactive Trial
 
 This five-minute tutorial reproduces a coupled Earth system simulation inside **AOBA Studio** from a fresh clone on a personal computer (an Apple Silicon Mac with ≥ 16 GB unified memory, a Linux/Windows workstation with an NVIDIA CUDA GPU of ≥ 12 GB VRAM, or a CPU fallback for low-resolution demonstration).
 
@@ -6,17 +6,17 @@ This five-minute tutorial reproduces a coupled Earth system simulation inside **
 
 ## Prerequisites
 
-- **Python ≥ 3.10** (or [`uv`](https://docs.astral.sh/uv/getting-started/installation/))
+- **Python ≥ 3.11** (or [`uv`](https://docs.astral.sh/uv/getting-started/installation/))
 - Internet access during first-time setup to download public `Earth2014` 5-arc-minute global elevation/bathymetry grids (~74 MB total) and inspect packages (`torch`, `numpy`, `scipy`, `xarray`, `zarr`, `netcdf4`, `matplotlib`; optional `cartopy`).
 
 ---
 
 ## Step 1: Bootstrap, GPU Detection & Earth2014 Data (~2 min)
 
-Clone the `v1.1.2` release and run the single-command bootstrap script from the repository root:
+Clone the `v1.1.3` release and run the single-command bootstrap script from the repository root:
 
 ```bash
-git clone --branch v1.1.2 https://github.com/k1bb/aoba.git
+git clone --branch v1.1.3 https://github.com/k1bb/aoba.git
 cd aoba
 python setup_aoba.py --install-deps --skip-autotune --skip-tests
 ```

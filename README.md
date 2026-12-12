@@ -89,7 +89,7 @@ aoba/
 
 ### Zero-Python Quick Launch with `uv` (macOS / Linux Recommended)
 
-Even on machines without Python or PyTorch preinstalled, installing [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv` or standalone binary) automatically provisions Python 3.12, an isolated `.venv`, PyTorch, all dependencies, `Earth2014` topography/bathymetry, GPU autotuning, and verification tests before launching `AOBA Studio`.
+Even on machines without Python or PyTorch preinstalled, installing [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (`brew install uv` or standalone binary) automatically provisions Python (3.11–3.14; e.g. `--python 3.12`), an isolated `.venv`, PyTorch, all dependencies, `Earth2014` topography/bathymetry, GPU autotuning, and verification tests before launching `AOBA Studio`.
 
 ```bash
 # 1. All-in-one bootstrap (Python 3.12 + dependencies, Earth2014 grids, GPU autotune, verification & smoke tests)
@@ -99,7 +99,7 @@ uv run --python 3.12 setup_aoba.py
 uv run --python 3.12 scripts/aoba_config_gui.py
 ```
 
-### Running from an Existing Python (>= 3.10) Environment
+### Running from an Existing Python (>= 3.11) Environment
 
 ```bash
 # 1. All-in-one bootstrap (verifies dependencies, downloads Earth2014 grids, GPU autotune, core tests & smoke run)

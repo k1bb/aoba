@@ -89,7 +89,7 @@ aoba/
 
 ### Python 未導入環境からの最速起動（`uv` 自動環境構築・macOS / Linux 推奨）
 
-Python や PyTorch が入っていない環境でも、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（単一バイナリ、Homebrew の場合は `brew install uv`）だけ導入すれば、リポジトリ内で以下を実行するだけで **Python 3.12 本体・隔離仮想環境 `.venv`・PyTorch ほか全依存ライブラリ・Earth2014 地形データ・GPU 自動チューニング・基本検証テスト** まで自動実行され、ブラウザで `AOBA Studio` が立ち上がります（初回のみ数分、2 回目以降は即起動）。
+Python や PyTorch が入っていない環境でも、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（単一バイナリ、Homebrew の場合は `brew install uv`）だけ導入すれば、リポジトリ内で以下を実行するだけで **Python 本体（3.11〜3.14 対応、`--python 3.12` や `--python 3.14` 指定可）・隔離仮想環境 `.venv`・PyTorch ほか全依存ライブラリ・Earth2014 地形データ・GPU 自動チューニング・基本検証テスト** まで自動実行され、ブラウザで `AOBA Studio` が立ち上がります（初回のみ数分、2 回目以降は即起動）。
 
 ```bash
 # 1. 初回セットアップ（Python 3.12 + 依存導入・Earth2014 取得・GPU 自動最適化・検証テスト＆スモークラン）
@@ -99,7 +99,7 @@ uv run --python 3.12 setup_aoba.py
 uv run --python 3.12 scripts/aoba_config_gui.py
 ```
 
-### 既存の Python（>= 3.10）環境から実行する場合
+### 既存の Python（>= 3.11）環境から実行する場合
 
 ```bash
 # 1. 一括セットアップ（依存確認・Earth2014 地形データ取得・GPU 自動チューニング・コアテスト＆スモークラン）

@@ -2,7 +2,7 @@
 """All-in-one AOBA bootstrap script for fresh clones & new machines.
 
 Performs end-to-end setup:
-  1. Verifies Python >= 3.10, required scientific libraries (`torch`, `numpy`, `scipy`,
+  1. Verifies Python >= 3.11, required scientific libraries (`torch`, `numpy`, `scipy`,
      `xarray`, `zarr`, `netcdf4`, `matplotlib`), and GPU backend (`mps` / `cuda` / `cpu`).
   2. Verifies or downloads 5-arc-min Earth2014 topography / ice-sheet / bedrock binaries
      (`SUR2014`, `ICE2014`, `TBI2014`, `BED2014`) into `data/boundary/earth2014_5min/`.
@@ -40,7 +40,7 @@ REQUIRED_MODULES: tuple[tuple[str, str], ...] = (
     ("torch", "torch>=2.2"),
     ("scipy", "scipy>=1.10"),
     ("xarray", "xarray>=2025.1"),
-    ("zarr", "zarr>=3.0"),
+    ("zarr", "zarr>=3.0.8"),
     ("netCDF4", "netcdf4>=1.6"),
     ("matplotlib", "matplotlib>=3.7"),
 )
@@ -52,8 +52,8 @@ OPTIONAL_MODULES: tuple[tuple[str, str], ...] = (
 def check_dependencies(*, install_missing: bool = False, editable: bool = False) -> None:
     """Inspect Python, required libraries, and GPU backend availability."""
     print("=== [Step 1/5] Checking Python & Dependencies ===", flush=True)
-    if sys.version_info < (3, 10):
-        raise RuntimeError(f"Python >= 3.10 is required (found {sys.version.split()[0]}).")
+    if sys.version_info < (3, 11):
+        raise RuntimeError(f"Python >= 3.11 is required (found {sys.version.split()[0]}).")
     print(f"Python: {sys.version.split()[0]} ({sys.executable})", flush=True)
 
     missing_pkgs: list[str] = []
