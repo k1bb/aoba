@@ -18,6 +18,7 @@ dist/
 .venv/
 venv/
 env/
+uv.lock
 
 # OS / CloudStorage metadata
 .DS_Store
