@@ -779,12 +779,73 @@ def test_cmip7_monthly_accumulator_tsl_stride_and_psl_shuell() -> None:
         assert torch.isfinite(acc.sums["tsl"]).all()
 
 
+def test_gui_initial_language_options_and_tab_labels() -> None:
+    """Verify `--lang {auto,en,ja}`, `/api/state` `default_lang`, browser locale detection, and Tab 4/5 labels."""
+    import re
+    import shutil
+    from aoba_config_gui import _normalize_default_lang
+
+    assert _normalize_default_lang(None) == "auto"
+    assert _normalize_default_lang("auto") == "auto"
+    assert _normalize_default_lang("en-GB") == "en"
+    assert _normalize_default_lang("ja-JP") == "ja"
+
+    for req_lang in ("auto", "en", "ja"):
+        srv = create_gui_server(default_toml_path(), host="127.0.0.1", port=0, default_lang=req_lang)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            st = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
+            assert st["default_lang"] == req_lang
+            if req_lang == "auto":
+                html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
+                assert "4. 全パラメタ" in html and "4. 全物理パラメタ" not in html
+                assert "5. 監視＆7地球プレビュー 🌍" in html and "5. Monitor & 7 Globes 🌍" in html
+                assert "5. Run, Monitor" not in html
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    help_proc = subprocess.run(
+        [sys.executable, str(_REPO_ROOT / "scripts" / "aoba_config_gui.py"), "--help"],
+        cwd=str(_REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--lang {auto,en,ja}" in help_proc.stdout
+
+    if shutil.which("node"):
+        gui_src = (_REPO_ROOT / "scripts" / "aoba_config_gui.py").read_text(encoding="utf-8")
+        m = re.search(r"(function normalizeExplicitLang[\s\S]*?function resolveInitialLang\([\s\S]*?\n\})", gui_src)
+        assert m is not None
+        js_test = m.group(1) + """
+global.window = { location: { search: "" } };
+global.navigator = { languages: ["en-GB", "en"], language: "en-GB" };
+if (resolveInitialLang("auto") !== "en") process.exit(1);
+global.navigator = { languages: ["fr-FR"], language: "fr-FR" };
+if (resolveInitialLang("auto") !== "en") process.exit(2);
+global.navigator = { languages: ["ja-JP", "en-US"], language: "ja-JP" };
+if (resolveInitialLang("auto") !== "ja") process.exit(3);
+if (resolveInitialLang("en") !== "en") process.exit(4);
+global.window = { location: { search: "?lang=ja" } };
+if (resolveInitialLang("en") !== "ja") process.exit(5);
+global.window = { location: { search: "?lang=en" } };
+if (resolveInitialLang("ja") !== "en") process.exit(6);
+"""
+        proc = subprocess.run(["node", "-e", js_test], cwd=str(_REPO_ROOT), capture_output=True, text=True)
+        assert proc.returncode == 0, f"JS resolveInitialLang test failed (rc={proc.returncode}): {proc.stderr}"
+
+
 if __name__ == "__main__":
     test_toml_roundtrip_and_module_sync()
     test_preset_physical_constants_invariants()
     test_cmip7_monthly_accumulator_tsl_stride_and_psl_shuell()
     test_snapshot_variable_filtering()
     test_gui_server_endpoints()
+    test_gui_initial_language_options_and_tab_labels()
     test_textbook_docs_param_coverage_and_studio_math()
     test_cmip7_picontrol_boundary_conditions_and_calendar_rebase()
     test_co2_forcing_modes_and_calendar()

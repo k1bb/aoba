@@ -95,7 +95,7 @@ Even on machines without Python or PyTorch preinstalled, installing [`uv`](https
 # 1. All-in-one bootstrap (Python 3.12 + dependencies, Earth2014 grids, GPU autotune, verification & smoke tests)
 uv run --python 3.12 setup_aoba.py
 
-# 2. Launch interactive bilingual Web workbench (AOBA Studio; opens browser automatically)
+# 2. Launch interactive bilingual Web workbench (AOBA Studio; auto-detects browser language, or pass --lang en / --lang ja)
 uv run --python 3.12 scripts/aoba_config_gui.py
 ```
 

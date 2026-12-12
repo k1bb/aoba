@@ -45,20 +45,20 @@ Start the zero-dependency interactive Web workbench against the centralized 433-
 python scripts/aoba_config_gui.py --toml config/aoba_default.toml
 ```
 
-Open the printed local URL (`http://127.0.0.1:8765`) in a web browser. Use the top-right **EN / JA** toggle at any time to switch all controls, tooltips, 433 parameter descriptions, and documentation between English and Japanese in real time.
+Open the printed local URL (`http://127.0.0.1:8765`) in a web browser. AOBA Studio automatically selects English or Japanese from your browser locale (or force an initial language via `--lang en` / `--lang ja` or `?lang=en` / `?lang=ja`), and you can use the top-right **EN / JA** toggle at any time to switch all controls, tooltips, 433 parameter descriptions, and documentation in real time.
 
 ---
 
 ## Step 3: Explore Live Coupled Simulations Interactively (~2 min)
 
 ### A. Interactive Education Mode (Immediate Multi-Day/Minute Laptop Experience)
-1. Switch to tab **5. Run, Monitor & 6 Globes** (or launch directly with `python scripts/aoba_config_gui.py --education`).
-2. Click **Education Mode** (`Glevel-4`, 16 layers, 6-tile MAML + 3D ocean + BGC + lightning).
+1. Click **Education Mode** in the top bar (or launch directly with `python scripts/aoba_config_gui.py --education`).
+2. Education Mode configures a lightweight coupled setup (`Glevel-4`, 16 layers, 6-tile MAML + 3D ocean + BGC + lightning).
 3. Drag control points on the decadal future $\mathrm{CO}_2$ emissions curve and click **Start**: the coupled Earth system advances at multiple simulated days per minute while updating the synthetic geostationary True-Color RGB Earth globe (clouds, lightning flashes, land greenness, snow/sea-ice cover, and city/biome contrasts) and the six synchronized orthographic 3D globes.
 
 ### B. Full 17-Subsystem Laptop Coupled Run (`glevel = 4`, ~20–30 s / sim-day on Apple Silicon)
 1. In the top configuration bar (or tab **1. Mode, Mesh & Land Sharing**), select **Educational (AG4 OG4)** or set `glevel = 4` (~450 km atmosphere, 64 layers to 90 km).
-2. Open tab **5. Run, Monitor & 6 Globes** and click **Start**. Rotate the True-Color RGB geostationary globe and switch the sixth diagnostic globe across emergent EEO leaf area index (LAI), canopy height ($h_c$), evergreen vs. deciduous fraction, $\mathrm{C}_4$ grass fraction, column $\mathrm{O}_3$, lightning flash rate, TLE sprites, surface chlorophyll-a, and significant wave height alongside live observational benchmark cards and OSSP prequential shadow RMSE charts.
+2. Open tab **5. Monitor & 7 Globes** and click **▶ Launch & Monitor** in the top bar. Rotate the True-Color RGB geostationary globe and switch the sixth diagnostic globe across emergent EEO leaf area index (LAI), canopy height ($h_c$), evergreen vs. deciduous fraction, $\mathrm{C}_4$ grass fraction, column $\mathrm{O}_3$, lightning flash rate, TLE sprites, surface chlorophyll-a, and significant wave height alongside live observational benchmark cards and OSSP prequential shadow RMSE charts.
 
 ### C. Coupled Pre-Industrial, Paleoclimate & Planetary Presets
 In the top configuration preset selector, choose **AG6 OG7 OSSP (Standard)** (or load a TOML file under **6. TOML & CLI**), combine with any **Scenario** preset and the standalone **Biogeochemistry** toggle box, and click **Start** (or run headless via CLI below):
