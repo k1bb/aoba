@@ -828,17 +828,25 @@ class CMIP7MonthlyAccumulator:
     def update_step_extrema(self, model: "AOBAState", *, end_of_day: bool) -> None:
         """Track daily max/min of 2-m air temperature for CMIP7 `tasmax` and `tasmin`."""
         tas = _diagnose_tas_cell(model)
-        if self.day_tas_max is None:
+        if self.day_tas_max is None or self.day_tas_min is None:
             self.day_tas_max = tas.clone()
             self.day_tas_min = tas.clone()
         else:
+            if self.day_tas_max.device != tas.device:
+                self.day_tas_max = self.day_tas_max.to(device=tas.device)
+            if self.day_tas_min.device != tas.device:
+                self.day_tas_min = self.day_tas_min.to(device=tas.device)
             self.day_tas_max = torch.maximum(self.day_tas_max, tas)
             self.day_tas_min = torch.minimum(self.day_tas_min, tas)
         if end_of_day:
-            if self.tasmax_sum is None:
+            if self.tasmax_sum is None or self.tasmin_sum is None:
                 self.tasmax_sum = self.day_tas_max.clone()
                 self.tasmin_sum = self.day_tas_min.clone()
             else:
+                if self.tasmax_sum.device != self.day_tas_max.device:
+                    self.tasmax_sum = self.tasmax_sum.to(device=self.day_tas_max.device)
+                if self.tasmin_sum.device != self.day_tas_min.device:
+                    self.tasmin_sum = self.tasmin_sum.to(device=self.day_tas_min.device)
                 self.tasmax_sum += self.day_tas_max
                 self.tasmin_sum += self.day_tas_min
             self.day_extrema_count += 1
@@ -1066,8 +1074,14 @@ class CMIP7MonthlyAccumulator:
 
     def load_state_dict(self, state: dict[str, Any], device: torch.device) -> None:
         acc_dev = self.acc_device if self.acc_device is not None else _resolve_cmip7_acc_device(device)
-        self.sums = {k: v.to(device=acc_dev) for k, v in (state.get("sums") or {}).items()}
-        self.counts = {k: v.to(device=acc_dev) for k, v in (state.get("counts") or {}).items()}
+        self.sums = {
+            k: v.detach().contiguous().to(device=acc_dev).clone()
+            for k, v in (state.get("sums") or {}).items()
+        }
+        self.counts = {
+            k: v.detach().contiguous().to(device=acc_dev).clone()
+            for k, v in (state.get("counts") or {}).items()
+        }
         self.sample_count = int(state.get("sample_count", 0))
         self.day_tas_max = state["day_tas_max"].to(device=device) if state.get("day_tas_max") is not None else None
         self.day_tas_min = state["day_tas_min"].to(device=device) if state.get("day_tas_min") is not None else None

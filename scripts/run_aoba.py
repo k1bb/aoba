@@ -4195,11 +4195,11 @@ def main() -> None:
                     resume_m_idx = int(ckpt_mid.get("resume_m_idx", 0))
                     resume_m_cnt = int(ckpt_mid.get("resume_m_cnt", 0))
                     raw_msums = ckpt_mid.get("resume_m_sums", {}) or {}
-                    resume_m_sums = {k: v.to(device=m_sums_dev) for k, v in raw_msums.items()}
+                    resume_m_sums = {k: _clone_owned(v, m_sums_dev) for k, v in raw_msums.items()}
                     resume_mon_accum = ckpt_mid.get("resume_mon_accum", None)
                     resume_mon_cnt = int(ckpt_mid.get("resume_mon_cnt", 0))
                     raw_mesm = ckpt_mid.get("resume_mon_esm_sums", {}) or {}
-                    resume_mon_esm_sums = {k: v.to(device=dev) for k, v in raw_mesm.items()}
+                    resume_mon_esm_sums = {k: _clone_owned(v, m_sums_dev) for k, v in raw_mesm.items()}
                     resume_mon_esm_cnt = int(ckpt_mid.get("resume_mon_esm_cnt", 0))
                     if cmip7_acc is not None and ckpt_mid.get("resume_cmip7_state") is not None:
                         cmip7_acc.load_state_dict(ckpt_mid["resume_cmip7_state"], dev)
@@ -4618,6 +4618,8 @@ def main() -> None:
         resume_m_sums = {}
         resume_mon_accum = None
         resume_mon_cnt = 0
+        resume_mon_esm_sums = {}
+        resume_mon_esm_cnt = 0
         t_day0 = time.perf_counter()
         last_log_wall_t = t_day0
         prev_cal_month = model.calendar.date_at(model.sim_time_sec).month
@@ -4734,6 +4736,8 @@ def main() -> None:
                     for k, v in _esm_step.items():
                         v_acc = v.detach().to(m_sums_dev)
                         if k in mon_esm_sums:
+                            if mon_esm_sums[k].device != m_sums_dev:
+                                mon_esm_sums[k] = _clone_owned(mon_esm_sums[k], m_sums_dev)
                             mon_esm_sums[k] += v_acc
                         else:
                             mon_esm_sums[k] = _clone_owned(v_acc, m_sums_dev)
@@ -5118,6 +5122,8 @@ def main() -> None:
                     for k, v in sample.items():
                         v_acc = v.detach().to(m_sums_dev)
                         if k in m_sums:
+                            if m_sums[k].device != m_sums_dev:
+                                m_sums[k] = _clone_owned(m_sums[k], m_sums_dev)
                             m_sums[k] += v_acc
                         else:
                             m_sums[k] = _clone_owned(v_acc, m_sums_dev)
