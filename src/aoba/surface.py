@@ -967,19 +967,31 @@ def _soil_hydro_core(
     # Inline root-zone depth & weights (compute before TOPMODEL infiltration so z_root drives macropores)
     z_tot = sum(SOIL_LAYER_DEPTHS)
     if f_org_soil is not None:
-        theta_fc_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
+        s_fc_k = torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
+        theta_fc_k = por_k * s_fc_k
         theta_wp_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 150.0), 1.0 / b_k)
         dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
     else:
-        theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
+        s_fc_k = (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
+        theta_fc = SOIL_POROSITY * s_fc_k
         theta_wp_k = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
         dtheta_paw_eff = max(theta_fc - theta_wp_k, 0.05)
     z_root = torch.clamp(torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw_eff), min=0.15, max=z_tot)
     alpha_root = torch.clamp((z_root.unsqueeze(0) - z_top) / dz, 0.0, 1.0)
 
-    s_int = 0.5 * (s_eff[:-1] + s_eff[1:])
+    # Coarse-grid wetting-front upstream weighting + root-channel macropore percolation (Beven & Germann, 1982;
+    # Fan et al., 2017; AOBA Formulation Eq. 7.37) so wet-season recharge penetrates past thin top layers.
+    s_up = s_eff[:-1]
+    s_dn = s_eff[1:]
+    s_int = torch.where(s_up > s_dn, 0.75 * s_up + 0.25 * s_dn, 0.50 * (s_up + s_dn))
+    if isinstance(s_fc_k, torch.Tensor):
+        s_fc_up = s_fc_k[:-1]
+        fc_exc = torch.clamp((s_up - s_fc_up) / torch.clamp(1.0 - s_fc_up, min=0.05), 0.0, 1.0)
+    else:
+        fc_exc = torch.clamp((s_up - s_fc_k) / max(1.0 - s_fc_k, 0.05), 0.0, 1.0)
+    f_macro_int = 1.0 + 3.5 * alpha_root[1:] * fc_exc
     f_ice_int = torch.minimum(f_ice[:-1], f_ice[1:])
-    k_int = f_ice_int * ksat_mid * torch.pow(s_int, exp_k_mid)
+    k_int = f_ice_int * ksat_mid * f_macro_int * torch.pow(s_int, exp_k_mid)
     q_int = k_int * (1.0 + (psi[:-1] - psi[1:]) / dz_int)
 
     k_bot = f_ice[-1] * ksat_bot * torch.pow(s_eff[-1], exp_k_bot)

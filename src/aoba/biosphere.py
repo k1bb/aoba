@@ -113,12 +113,12 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
 EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
 EVG_COST_RATIO_COLD: float = 0.18  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.09 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COLD_EFF_PENALTY: float = 0.11 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 27.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 226.15   # Deep supercooling winter frost-damage threshold (-47 degC) [K]
-EVG_FROST_COST: float = 8.0        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
+EVG_FROST_CRIT_K: float = 234.15   # Continental winter supercooling frost-damage threshold (-39 degC climatological min) [K]
+EVG_FROST_COST: float = 8.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
 
@@ -971,10 +971,13 @@ def update_daily_acclimation_smith(
     an_c3_mid = aj_opt_c3 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c3
     an_c4_mid = al_opt_c4 - (1.0 - KOK_LIGHT_INHIB) * B_RESP_REN * vcmax_opt_c4
     adv_c4 = (an_c4_mid - an_c3_mid) / torch.clamp(torch.abs(an_c3_mid) + 1.0, min=1.0)
-    # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed evergreen forests (Luo et al., 2024; Still et al., 2003).
-    # Weight shading by evergreen habit so seasonal deciduous savannas preserve open light windows for C4 grasses.
+    # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed forests (Sankaran et al., 2005; Luo et al., 2024; Still et al., 2003).
+    # Humid forests (AI < 1.05) retain closed overstory shade regardless of deciduous habit, while dry savannas preserve seasonal light gaps.
+    ai_sh = bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0)
+    f_sav_gap = torch.sigmoid(4.0 * (ai_sh - 1.05))
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
-    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 5.5) / 2.5) * (0.35 + 0.65 * fevg_sh)
+    f_crown_sh = (1.0 - f_sav_gap) * (0.78 + 0.22 * fevg_sh) + f_sav_gap * (0.30 + 0.70 * fevg_sh)
+    f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 5.5) / 2.5) * f_crown_sh
     herb_openness = torch.exp(-K_BEER_LAI * torch.clamp(bio.lai, min=0.0) * f_woody_shade)
     f4_target = (
         herb_openness
@@ -1470,6 +1473,7 @@ def solve_darcy_pipe_canopy_height(
     f_gsl: torch.Tensor,
     d_eff_days: torch.Tensor,
     n_avail_fac: torch.Tensor | None = None,
+    t_off_k: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Solve limiter-free cohesion-tension & Darcy-pipe steady-state canopy height (h_c_tgt, h_woody) [m].
 
@@ -1502,10 +1506,12 @@ def solve_darcy_pipe_canopy_height(
 
     t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
     eta_w = water_viscosity_rel(t_home_c)
+    f_toff_tl = torch.sigmoid((torch.clamp(t_off_k, 220.0, 320.0) - 258.15) / 4.0) if t_off_k is not None else 1.0
     phi_xylog = (
-        torch.sigmoid((t_home_c - 276.65) / 2.4)
-        * torch.sigmoid((a0_fav_yr - 16.0) / 8.0)
-        * torch.sigmoid((f_gsl_c - 0.12) / 0.035)
+        torch.sigmoid((t_home_c - 278.15) / 2.2)
+        * torch.sigmoid((a0_fav_yr - 22.0) / 8.0)
+        * torch.sigmoid((f_gsl_c - 0.24) / 0.035)
+        * f_toff_tl
     )
     fc4_c = torch.clamp(f_c4, 0.0, 1.0)
     f_woody = torch.clamp(1.0 - 0.42 * fc4_c * torch.sigmoid((ai - 1.8) / 0.9), 0.0, 1.0) * phi_xylog
@@ -1758,7 +1764,10 @@ def update_daily_lai_root_height(
         torch.clamp(0.75 * f_gsl, min=0.05, max=0.22) * a0_yr,
     )
     d_s_grow = d_s_ann * (0.65 + 0.35 * f_gsl)
-    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi_eff_ann) / torch.clamp(1.6 * d_s_grow * a0_can_yr, min=1.0)
+    # Warm humid-forest aerodynamic boundary-layer decoupling (Jarvis & McNaughton, 1986; AOBA Formulation Eq. 7.23)
+    f_warm_humid = torch.sigmoid(4.0 * (1.05 - ai)) * torch.sigmoid((t_home_ann - 295.15) / 2.5)
+    d_leaf_eff = d_s_grow / (1.0 + 0.45 * f_warm_humid * torch.clamp(d_s_grow - 900.0, min=0.0) / 1000.0)
+    fapar_w = f0 * p_mol_yr * ca_pa * (1.0 - chi_eff_ann) / torch.clamp(1.6 * d_leaf_eff * a0_can_yr, min=1.0)
     f_wood_st = torch.clamp(bio.h_canopy / (bio.h_canopy + 2.5), 0.0, 1.0)
     z_herb_fac = 1.0 - 0.50 * fc4_ann * (1.0 - f_wood_st) * torch.sigmoid((ai - 1.35) / 0.5)
     fapar_c0 = 1.0 - (Z_FOLIAGE_COST * z_herb_fac) / (K_BEER_LAI * torch.maximum(a0_fav_yr, 0.35 * a0_yr))
@@ -1775,15 +1784,16 @@ def update_daily_lai_root_height(
     f_cold = torch.sigmoid((C.T_FREEZE - ema_tmin_next) / 5.0)
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
+    # Malhi et al. (2009, PNAS) MCWD = 290-300 mm & AI > 1.04 warm tropical rainforest-savanna embolism boundary
     mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 175.0) / 40.0)
-        * torch.sigmoid((ai - 0.98) / 0.14)
-        * torch.sigmoid((t_home_ann - 289.15) / 3.0)
+        torch.sigmoid((bio.cum_deficit - 290.0) / 45.0)
+        * torch.sigmoid((ai - 1.04) / 0.12)
+        * torch.sigmoid((t_home_ann - 292.15) / 3.0)
     )
     drought_stress = torch.maximum(
         torch.maximum(
             torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 35.0) / 10.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.05)),
+            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 55.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.08)),
         ),
         0.88 * mcwd_stress,
     )
@@ -1796,10 +1806,10 @@ def update_daily_lai_root_height(
     tau_evg = torch.clamp(torch.sqrt(2.0 * LEAF_AGING_B_YR * c_evg / torch.clamp(eta_evg * a_leaf, min=1.0)), 1.0, 8.0)
     # Temperature-dependent off-season maintenance/stress cost (Q10 ~ 2.0, Heskel et al., 2016)
     f_resp_off = torch.exp(torch.clamp(0.0693 * (bio.ema_offseason_temp - 298.15), min=-6.0, max=3.0))
-    # Extreme continental winter frost-damage penalty (Sakai & Larcher, 1987; Givnish, 2002; Larix belt)
-    # and subarctic/alpine tundra winter snow-burial penalty below the thermal xylogenesis treeline (Körner, 2012)
-    frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 4.0)
-    tundra_pen = 10.0 * torch.sigmoid(25.0 * (0.13 - f_gsl)) * torch.sigmoid(0.15 * (68.4 - a0_yr))
+    # Continental winter frost-damage penalty (Sakai & Larcher, 1987; Larix belt)
+    # and subarctic/alpine tundra penalty below Paulsen & Körner (2014) 90-day thermal treeline (f_gsl < 0.24)
+    frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 2.5)
+    tundra_pen = 11.0 * torch.sigmoid(22.0 * (0.24 - f_gsl)) * torch.sigmoid((261.15 - bio.ema_offseason_temp) / 3.5)
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)
@@ -1812,7 +1822,9 @@ def update_daily_lai_root_height(
         - tundra_pen
         - drought_pen
     )
-    f_evg_target = torch.sigmoid(6.0 * (g_evg - g_dec) / max(c_dec, 1.0)) * (1.0 - 0.75 * torch.clamp(bio.f_c4, 0.0, 1.0))
+    f_evg_target = torch.sigmoid(6.0 * (g_evg - g_dec) / max(c_dec, 1.0)) * (
+        1.0 - 0.75 * torch.clamp(bio.f_c4, 0.0, 1.0) * (1.0 - f_wood_st)
+    )
     f_crop_eff = torch.clamp(f_crop, 0.0, 1.0) if f_crop is not None else None
     f_past_eff = torch.clamp(f_pasture, 0.0, 1.0) if f_pasture is not None else None
     f_evg_prev = bio.f_evg if bio.f_evg is not None else (0.5 * veg.to(daily_temp_k.dtype))
@@ -1836,7 +1848,11 @@ def update_daily_lai_root_height(
     # Effective amortized annual foliage cost z_eff lowers carbon barrier for long-lived evergreen canopies,
     # floored at 0.55 * c_dec, elevated in permafrost/alpine short-GSL soils (Wang et al., 2023; Körner, 2012),
     # and modulated by CN-model nitrogen scarcity (Stocker & Prentice, 2024; n_cost_mult = 1.0 when N-replete).
-    cold_soil_cost = 1.0 + 1.1 * torch.sigmoid(20.0 * (0.12 - f_gsl)) * torch.sigmoid((278.65 - t_home_ann) / 2.5)
+    # Stand-level cold-climate clumped-crown / low-angle solar path extinction k_eff (Stenberg, 1996; Chen et al., 1997)
+    # and belowground root/mycorrhizal maintenance & nutrient-acquisition support cost in cold soils (Reich et al., 2014).
+    f_cold_reg = torch.sigmoid((279.15 - bio.ema_offseason_temp) / 4.5)
+    k_can_eff = K_BEER_LAI * (1.0 + 0.90 * f_cold_reg * (0.35 + 0.95 * (1.0 - f_gsl)))
+    cold_soil_cost = 1.0 + 3.5 * f_cold_reg * (0.25 + 1.20 * (1.0 - f_gsl))
     savanna_drought_cost = (
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st
@@ -1852,9 +1868,9 @@ def update_daily_lai_root_height(
         bio.f_evg * a0_yr + (1.0 - bio.f_evg) * a0_fav_yr,
         torch.clamp(0.85 * f_gsl, min=0.08, max=0.30) * a0_yr,
     )
-    fapar_c = 1.0 - z_eff / (K_BEER_LAI * a0_can_c)
+    fapar_c = 1.0 - z_eff / (k_can_eff * a0_can_c)
     fapar_max = torch.clamp(_lse_min(fapar_w, fapar_c), 0.0, 0.96)
-    lai_max = -torch.log(1.0 - fapar_max) / K_BEER_LAI
+    lai_max = -torch.log(1.0 - fapar_max) / k_can_eff
     if f_managed is not None:
         fc_l = f_crop_eff if f_crop_eff is not None else torch.zeros_like(lai_max)
         fp_l = f_past_eff if f_past_eff is not None else torch.zeros_like(lai_max)
@@ -1871,9 +1887,9 @@ def update_daily_lai_root_height(
     m_alloc = gsl_days * lai_max / torch.clamp(a0_peak_ref * fapar_max, min=0.1)
     a0_day_drive = torch.maximum(a0_day_fav, 0.25 * is_fav.to(a0_day_fav.dtype) * bio.ema_a0_day_max)
     mu_lai = m_alloc * a0_day_drive
-    u_lai = K_BEER_LAI * mu_lai
+    u_lai = k_can_eff * mu_lai
     arg_w = -u_lai * torch.exp(-torch.clamp(u_lai, max=40.0))
-    ls_raw = mu_lai + lambert_w0(arg_w) / K_BEER_LAI
+    ls_raw = mu_lai + lambert_w0(arg_w) / k_can_eff
     l_steady = torch.clamp(torch.minimum(ls_raw, lai_max), min=0.0)
 
     lai_evg_prev = bio.lai_evg if bio.lai_evg is not None else (bio.f_evg * bio.lai)
@@ -1882,9 +1898,9 @@ def update_daily_lai_root_height(
     lai_evg_target = bio.f_evg * lai_max
     alpha_evg_turn = 1.0 / (365.2425 * tau_evg)
     # Multi-year evergreen retention in winter; thermal & moisture-gated crown build-up, drought/excess dieback,
-    # and acute winter frost-kill mortality when T_min falls below EVG_FROST_CRIT_K (-40 degC)
+    # and acute winter frost-kill mortality when T_min falls below EVG_FROST_CRIT_K
     grow_gate = cold_gate * torch.clamp(ws_b, 0.0, 1.0)
-    alpha_frost = 0.025 * torch.sigmoid((EVG_FROST_CRIT_K - t_min_in) / 4.0)
+    alpha_frost = 0.025 * torch.sigmoid((EVG_FROST_CRIT_K - t_min_in) / 2.5)
     alpha_drought = 0.020 * torch.clamp((0.25 - ws_b) / 0.25, 0.0, 1.0)
     alpha_evg_up = torch.clamp(8.0 * alpha_evg_turn, max=ALPHA_EMA_ACCLIM) * grow_gate
     alpha_evg_down = torch.maximum(torch.maximum(3.0 * alpha_evg_turn, alpha_frost), alpha_drought)
@@ -1935,6 +1951,7 @@ def update_daily_lai_root_height(
         f_gsl=f_gsl,
         d_eff_days=d_eff_days,
         n_avail_fac=bio.n_avail_fac,
+        t_off_k=bio.ema_offseason_temp,
     )
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(hc_target)
