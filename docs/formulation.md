@@ -1580,7 +1580,8 @@ Autonomous $\mathrm{C}_4$ dominance $F_4$ (Scott & Smith, 2022, Eq. 26; Luo et a
 $$
 \begin{aligned}
 A_{n,k}^{\mathrm{mid}} &= A_{\mathrm{opt},k} - (1 - 0.30)b_{\mathrm{resp}}V_{c\max,\mathrm{opt}}^k, \qquad \Delta A_{\mathrm{rel}} = \frac{A_{n,\mathrm{C4}}^{\mathrm{mid}} - A_{n,\mathrm{C3}}^{\mathrm{mid}}}{|A_{n,\mathrm{C3}}^{\mathrm{mid}}| + 1.0}, \\
-f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 5.5}{2.5}\right)(0.35 + 0.65 f_{\mathrm{evg}}), \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
+f_{\mathrm{sav,gap}} &= \sigma\big(4.0(\mathrm{AI} - 1.05)\big), \qquad f_{\mathrm{crown}} = (1 - f_{\mathrm{sav,gap}})(0.78 + 0.22\,f_{\mathrm{evg}}) + f_{\mathrm{sav,gap}}(0.30 + 0.70\,f_{\mathrm{evg}}), \\
+f_{\mathrm{woody}} &= \sigma\!\left(\frac{h_c - 5.5}{2.5}\right) f_{\mathrm{crown}}, \qquad f_{\mathrm{chill,C4}} = \sigma\!\big(0.35(T_g - 285.15)\big), \\
 F_{4,\mathrm{tgt}} &= \exp(-k L\,f_{\mathrm{woody}})\,f_{\mathrm{chill,C4}}\,\sigma\!\big(8(\Delta A_{\mathrm{rel}} - 0.01)\big)\,\sigma\!\left(\frac{\max(A_{n,\mathrm{C3}}^{\mathrm{mid}}, A_{n,\mathrm{C4}}^{\mathrm{mid}}) - 0.35}{0.20}\right)\big(1 - e^{-L/0.08}\big), \\
 f_{\mathrm{act,C4}} &= \sigma\!\left(\frac{\max(A_{n,\mathrm{C3}}^{\mathrm{mid}}, A_{n,\mathrm{C4}}^{\mathrm{mid}}) - 1.0}{0.5}\right)\big(1 - e^{-L_{\mathrm{exp}}/0.25}\big), \qquad \alpha_{F_4} = 0.35\,\alpha_{\mathrm{EMA}}\,(0.02 + 0.98\,f_{\mathrm{act,C4}})
 \end{aligned} \tag{7.16}
@@ -1671,18 +1672,20 @@ $$
 $$
 \begin{aligned}
 \mathrm{AI} &= \frac{\mathrm{PET}_{\mathrm{yr}}}{\max(P_{\mathrm{yr}},\ 1.0)}, \qquad f_{\mathrm{hyper}} = \sigma\!\left(\frac{P_{\mathrm{yr}} - 62.0}{20.0}\right), \qquad f_{\mathrm{seas}} = 1 - 0.16\,\sigma\!\big(3.5(\mathrm{AI} - 1.15)\big)\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 60.0}{20.0}\right), \\
-f_0(\mathrm{AI}, d_{\mathrm{eff}}) &= \frac{0.80\,f_{\mathrm{hyper}}\,f_{\mathrm{seas}}}{1 + 0.11\,\max(\mathrm{AI} - 1.10,\ 0)^{1.05}}, \\
+f_0(\mathrm{AI}, d_{\mathrm{eff}}) &= \frac{0.80\,f_{\mathrm{hyper}}\,f_{\mathrm{seas}}}{1 + 0.11\,\max(\mathrm{AI} - 1.10,\ 0)^{1.05}}, \qquad f_{\mathrm{wh}} = \sigma\big(4.0(1.05 - \mathrm{AI})\big)\,\sigma\!\left(\frac{T_{\mathrm{hom}} - 295.15}{2.5}\right), \\
+D_{\mathrm{leaf,eff}} &= \frac{D_{\mathrm{grow}}}{1 + 0.45\,f_{\mathrm{wh}}\,\max(D_{\mathrm{grow}} - 900.0,\ 0)/1000.0}, \\
 A_{0,\mathrm{can,yr}} &= \max\!\big[f_{\mathrm{evg}} A_{0,\mathrm{yr}} + (1 - f_{\mathrm{evg}}) A_{0,\mathrm{fav,yr}},\ \operatorname{clamp}(0.75 f_{\mathrm{gsl}},\ 0.05,\ 0.22)\,A_{0,\mathrm{yr}}\big], \\
-\mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI}, d_{\mathrm{eff}})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{eff,yr}})}{1.6\,D_{\mathrm{grow}}\,A_{0,\mathrm{can,yr}}}, \qquad \mathrm{fAPAR}_{c0} = 1 - \frac{z_{\mathrm{dec}} z_{\mathrm{herb}}}{k \max(A_{0,\mathrm{fav,yr}}, 0.35 A_{0,\mathrm{yr}})}
+\mathrm{fAPAR}_w &= \frac{f_0(\mathrm{AI}, d_{\mathrm{eff}})\,P_{\mathrm{mol,yr}}\,c_a(1 - \chi_{\mathrm{eff,yr}})}{1.6\,D_{\mathrm{leaf,eff}}\,A_{0,\mathrm{can,yr}}}, \qquad \mathrm{fAPAR}_{c0} = 1 - \frac{z_{\mathrm{dec}} z_{\mathrm{herb}}}{k \max(A_{0,\mathrm{fav,yr}}, 0.35 A_{0,\mathrm{yr}})}
 \end{aligned} \tag{7.23}
 $$
 
-Once $f_{\mathrm{evg}}$ and the effective amortized foliage cost $z_{\mathrm{eff}}$ are updated in Eqs. (7.28)–(7.29), the final energy-limited ceiling $\mathrm{fAPAR}_c$ (solving marginal profit $\partial[A_{0,\mathrm{can,c}}(1 - e^{-k L}) - z_{\mathrm{eff}} L]/\partial L = 0$) replaces $\mathrm{fAPAR}_{c0}$:
+Once $f_{\mathrm{evg}}$ and the effective amortized foliage cost $z_{\mathrm{eff}}$ are updated in Eqs. (7.28)–(7.29), stand-level cold-climate clumped-crown and slant-path light extinction $k_{\mathrm{eff}}$ (Stenberg, 1996; Chen et al., 1997; parameterized via cold off-season regime $f_{\mathrm{cold,reg}} = \sigma((279.15 - T_{\mathrm{off}})/4.5)$) replaces bare leaf extinction $k$, and the final energy-limited ceiling $\mathrm{fAPAR}_c$ (solving marginal profit $\partial[A_{0,\mathrm{can,c}}(1 - e^{-k_{\mathrm{eff}} L}) - z_{\mathrm{eff}} L]/\partial L = 0$) replaces $\mathrm{fAPAR}_{c0}$:
 
 $$
 \begin{aligned}
+f_{\mathrm{cold,reg}} &= \sigma\!\left(\frac{279.15 - T_{\mathrm{off}}}{4.5}\right), \qquad k_{\mathrm{eff}} = k\big[1 + 0.90\,f_{\mathrm{cold,reg}}\big(0.35 + 0.95(1 - f_{\mathrm{gsl}})\big)\big], \\
 A_{0,\mathrm{can,c}} &= \max\!\big[f_{\mathrm{evg}} A_{0,\mathrm{yr}} + (1 - f_{\mathrm{evg}}) A_{0,\mathrm{fav,yr}},\ \operatorname{clamp}(0.85 f_{\mathrm{gsl}},\ 0.08,\ 0.30)\,A_{0,\mathrm{yr}}\big], \\
-\mathrm{fAPAR}_c &= 1 - \frac{z_{\mathrm{eff}}}{k\,A_{0,\mathrm{can,c}}}
+\mathrm{fAPAR}_c &= 1 - \frac{z_{\mathrm{eff}}}{k_{\mathrm{eff}}\,A_{0,\mathrm{can,c}}}
 \end{aligned} \tag{7.23b}
 $$
 
@@ -1691,45 +1694,45 @@ Water-limited and energy-limited ceilings combine via smooth log-sum-exp minimum
 $$
 \begin{aligned}
 \mathrm{fAPAR}_{\max} &= \operatorname{clamp}\!\Big(\operatorname{lsemin}_{K=35}(\mathrm{fAPAR}_w,\ \mathrm{fAPAR}_c),\ 0,\ 0.96\Big), \\
-L_{\max} &= -\frac{1}{k}\ln(1 - \mathrm{fAPAR}_{\max})
+L_{\max} &= -\frac{1}{k_{\mathrm{eff}}}\ln(1 - \mathrm{fAPAR}_{\max})
 \end{aligned} \tag{7.24}
 $$
 
-**2. Seasonal Steady-State Deciduous LAI $L_s$ & Lambert-$W_0$ Derivation (Zhou et al., 2025, Eqs. 15–20)**: Seasonal leaf-area carbon balance equates daily leaf production (daily assimilation $A_{0,\mathrm{fav}}(1 - e^{-k L_s})$ times allocation efficiency $m_{\mathrm{alloc}}$ with $\sigma_{\mathrm{Zhou}} = 1.0$) to foliage turnover:
+**2. Seasonal Steady-State Deciduous LAI $L_s$ & Lambert-$W_0$ Derivation (Zhou et al., 2025, Eqs. 15–20)**: Seasonal leaf-area carbon balance equates daily leaf production (daily assimilation $A_{0,\mathrm{fav}}(1 - e^{-k_{\mathrm{eff}} L_s})$ times allocation efficiency $m_{\mathrm{alloc}}$ with $\sigma_{\mathrm{Zhou}} = 1.0$) to foliage turnover:
 
 $$
 \begin{aligned}
 m_{\mathrm{alloc}} &= \frac{\sigma_{\mathrm{Zhou}}\,\mathrm{GSL}\,L_{\max}}{\max\big(A_{0,\mathrm{fav,yr}},\ 0.60\,A_{0,\mathrm{day,max}}\,\mathrm{GSL}\big)\,\mathrm{fAPAR}_{\max}}, \qquad \mu = m_{\mathrm{alloc}}\max\!\big(A_{0,\mathrm{day}}\beta_{\mathrm{opt}},\ 0.25\,\mathbb{I}_{\mathrm{fav}} A_{0,\mathrm{day,max}}\big), \\
-L_s &= \mu\left(1 - e^{-k L_s}\right)
+L_s &= \mu\left(1 - e^{-k_{\mathrm{eff}} L_s}\right)
 \end{aligned} \tag{7.25}
 $$
 
-Rewriting Eq. (7.25) as $k(L_s - \mu) = -k\mu e^{-k L_s} = -k\mu e^{-k\mu} e^{-k(L_s - \mu)}$, i.e., $[-k(L_s - \mu)]e^{-k(L_s - \mu)} = -k\mu e^{-k\mu}$, yields the closed-form solution via the principal Lambert-$W$ branch $W_0$ ($W_0(x)e^{W_0(x)} = x$, evaluated by five cubic Halley iterations):
+Rewriting Eq. (7.25) as $k_{\mathrm{eff}}(L_s - \mu) = -k_{\mathrm{eff}}\mu e^{-k_{\mathrm{eff}} L_s} = -k_{\mathrm{eff}}\mu e^{-k_{\mathrm{eff}}\mu} e^{-k_{\mathrm{eff}}(L_s - \mu)}$, i.e., $[-k_{\mathrm{eff}}(L_s - \mu)]e^{-k_{\mathrm{eff}}(L_s - \mu)} = -k_{\mathrm{eff}}\mu e^{-k_{\mathrm{eff}}\mu}$, yields the closed-form solution via the principal Lambert-$W$ branch $W_0$ ($W_0(x)e^{W_0(x)} = x$, evaluated by five cubic Halley iterations):
 
 $$
-L_s = \min\!\left(\mu + \frac{1}{k} W_0\!\left(-k\mu e^{-k\mu}\right),\ L_{\max}\right) \tag{7.26}
+L_s = \min\!\left(\mu + \frac{1}{k_{\mathrm{eff}}} W_0\!\left(-k_{\mathrm{eff}}\mu e^{-k_{\mathrm{eff}}\mu}\right),\ L_{\max}\right) \tag{7.26}
 $$
 
-For $u = k\mu \le 1$, $W_0(-u e^{-u}) = -u$ gives $L_s \equiv 0$ (dormancy or arid threshold), whereas for $u > 1$, $W_0(-u e^{-u}) \in (-1, 0) > -u$ produces a positive leaf area $L_s > 0$.
+For $u = k_{\mathrm{eff}}\mu \le 1$, $W_0(-u e^{-u}) = -u$ gives $L_s \equiv 0$ (dormancy or arid threshold), whereas for $u > 1$, $W_0(-u e^{-u}) \in (-1, 0) > -u$ produces a positive leaf area $L_s > 0$.
 
-**3. Autonomous Evergreen–Deciduous Habit $f_{\mathrm{evg}}$ & Nitrogen/Cold-Coupled Cost $z_{\mathrm{eff}}$ (Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023)**: Relative to deciduous cost $c_{\mathrm{dec}} = 4.45\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$, climatological minimum annual temperature $T_{\min,\mathrm{yr}}$ sets cold-hardening factor $f_{\mathrm{cold}}$, evergreen leaf cost $c_{\mathrm{evg}}$, needle efficiency $\eta_{\mathrm{evg}}$, and severe-frost damage $\mathrm{frost}_{\mathrm{pen}}$ below $-47^\circ\mathrm{C}$ ($226.15\ \mathrm{K}$):
+**3. Autonomous Evergreen–Deciduous Habit $f_{\mathrm{evg}}$ & Nitrogen/Cold-Coupled Cost $z_{\mathrm{eff}}$ (Kikuzawa, 1991; Givnish, 2002; Sakai & Larcher, 1987; Wang et al., 2023)**: Relative to deciduous cost $c_{\mathrm{dec}} = 4.45\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$, climatological minimum annual temperature $T_{\min,\mathrm{yr}}$ sets cold-hardening factor $f_{\mathrm{cold}}$, evergreen leaf cost $c_{\mathrm{evg}}$, needle efficiency $\eta_{\mathrm{evg}}$, and severe continental frost damage $\mathrm{frost}_{\mathrm{pen}}$ below $-39^\circ\mathrm{C}$ ($234.15\ \mathrm{K}$):
 
 $$
 \begin{aligned}
 f_{\mathrm{cold}} &= \sigma\!\left(\frac{273.15 - T_{\min,\mathrm{yr}}}{5.0}\right), \qquad \tau_{\mathrm{evg}} = \operatorname{clamp}\!\left(\sqrt{\frac{2 b\, c_{\mathrm{evg}}}{\eta_{\mathrm{evg}} a_{\mathrm{leaf}}}},\ 1,\ 8\right), \\
-S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 35.0}{10.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\sigma\!\big(4.0(\mathrm{AI} - 1.05)\big),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 175}{40}\right)\sigma\!\left(\frac{\mathrm{AI} - 0.98}{0.14}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 289.15}{3.0}\right)\right), \\
-c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)(1 - S_{\mathrm{drought}})\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.18\,f_{\mathrm{cold}} + 0.15(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.09\,f_{\mathrm{cold}}, \\
-\mathrm{frost}_{\mathrm{pen}} &= 8.0\,\sigma\!\left(\frac{226.15 - T_{\min,\mathrm{yr}}}{4.0}\right)
+S_{\mathrm{drought}} &= \max\!\left(\sigma\!\big(5.0(\mathrm{AI} - 1.35)\big)(1 - f_{\mathrm{gsl}}),\ 1.25(1 - f_{\mathrm{gsl}})\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 55.0}{12.0}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 285.0}{4.0}\right)\sigma\!\big(4.0(\mathrm{AI} - 1.08)\big),\ 0.88\,\sigma\!\left(\frac{D_{\mathrm{cum}} - 290}{45}\right)\sigma\!\left(\frac{\mathrm{AI} - 1.04}{0.12}\right)\sigma\!\left(\frac{T_{\mathrm{hom}} - 292.15}{3.0}\right)\right), \\
+c_{\mathrm{dec,eff}} &= c_{\mathrm{dec}}\big[1 + 0.80(1 - \phi_N)(1 - S_{\mathrm{drought}})\big], \qquad c_{\mathrm{evg}} = \big[1.31 + 0.18\,f_{\mathrm{cold}} + 0.15(1 - \phi_N)\big]\,c_{\mathrm{dec}}, \qquad \eta_{\mathrm{evg}} = 1 - 0.11\,f_{\mathrm{cold}}, \\
+\mathrm{frost}_{\mathrm{pen}} &= 8.5\,\sigma\!\left(\frac{234.15 - T_{\min,\mathrm{yr}}}{2.5}\right)
 \end{aligned} \tag{7.27}
 $$
 
-Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), dry-season hydraulic-embolism maintenance stress $S_{\mathrm{drought}}$ combining annual aridity above $\mathrm{AI} = 1.35$, warm-climate effective dry-season duration $d_{\mathrm{eff}}$ exceeding 35 days, and cumulative dry-season water deficit $D_{\mathrm{cum}}$ above $175\ \mathrm{mm}$ ($\mathrm{AI} > 0.98, T_{\mathrm{hom}} > 289.15\ \mathrm{K}$, with $C_{\mathrm{drought}} = 14.5\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Malhi et al., 2009; Choat et al., 2012; Hirota et al., 2011), and a 27-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$ (the N-scarcity penalty on $c_{\mathrm{dec,eff}}$ is gated by $1 - S_{\mathrm{drought}}$ so seasonally dry savannas retain deciduous canopies):
+Kikuzawa (1991, Eq. 5) optimal evergreen leaf lifespan $\tau_{\mathrm{evg}}$ ($b = 15\ \mathrm{yr}$), off-season maintenance respiration $f_{\mathrm{resp,off}}$ ($Q_{10}\approx 2$), dry-season hydraulic-embolism maintenance stress $S_{\mathrm{drought}}$ combining annual aridity above $\mathrm{AI} = 1.35$, warm-climate effective dry-season duration $d_{\mathrm{eff}}$ exceeding 55 days ($\mathrm{AI} > 1.08$), and cumulative dry-season water deficit $D_{\mathrm{cum}}$ above $290\ \mathrm{mm}$ ($\mathrm{AI} > 1.04, T_{\mathrm{hom}} > 292.15\ \mathrm{K}$, with $C_{\mathrm{drought}} = 14.5\ \mathrm{mol\ C\ m^{-2}\ yr^{-1}}$; Malhi et al., 2009; Choat et al., 2012; Hirota et al., 2011), subarctic tundra exclusion below the Paulsen & Körner (2014) 90-day growing-season treeline ($f_{\mathrm{gsl}} < 0.24$), and a 27-day deciduous leaf-out lag determine annual net carbon gains $(g_{\mathrm{evg}}, g_{\mathrm{dec}})$ and target evergreen fraction $f_{\mathrm{evg,tgt}}$ (the herbaceous $\mathrm{C}_4$ penalty acts solely through non-woody canopy gaps $(1 - f_{\mathrm{wood,st}})$ so tall closed rainforests do not experience artificial savanna-state hysteresis):
 
 $$
 \begin{aligned}
-g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 13.8\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 10\,\sigma\!\big(25(0.13 - f_{\mathrm{gsl}})\big)\sigma\!\big(0.15(68.4 - A_{0,\mathrm{yr}})\big) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
+g_{\mathrm{evg}} &= \eta_{\mathrm{evg}}\!\left(1 - \frac{\tau_{\mathrm{evg}}}{2b}\right)a_{\mathrm{leaf}} - \frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}} - 13.8\,f_{\mathrm{resp,off}}(1 - f_{\mathrm{gsl}}) - \mathrm{frost}_{\mathrm{pen}} - 11\,\sigma\!\big(22(0.24 - f_{\mathrm{gsl}})\big)\sigma\!\left(\frac{261.15 - T_{\mathrm{off}}}{3.5}\right) - C_{\mathrm{drought}}\,S_{\mathrm{drought}}, \\
 g_{\mathrm{dec}} &= \left(1 - \frac{27}{365.2425 f_{\mathrm{gsl}}}\right)\!\left(1 - \frac{f_{\mathrm{gsl}}}{2 b_{\mathrm{dec}}}\right)a_{\mathrm{leaf}} - c_{\mathrm{dec,eff}}, \\
-f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{6(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)\big(1 - 0.75\,f_{\mathrm{C4}}\big)
+f_{\mathrm{evg,tgt}} &= \sigma\!\left(\frac{6(g_{\mathrm{evg}} - g_{\mathrm{dec}})}{c_{\mathrm{dec}}}\right)\big[1 - 0.75\,f_{\mathrm{C4}}(1 - f_{\mathrm{wood,st}})\big]
 \end{aligned} \tag{7.28}
 $$
 
@@ -1742,15 +1745,15 @@ f_{\mathrm{resp,off}} &= \exp\!\Big(\operatorname{clamp}\big(0.0693(T_{\mathrm{o
 \end{aligned} \tag{7.28b}
 $$
 
-Amortized evergreen cost, woody-stem fraction $f_{\mathrm{wood,st}} = h_c / (h_c + 2.5)$, higher-SLA herbaceous $\mathrm{C}_4$ foliage construction scaling $z_{\mathrm{herb}} = 1 - 0.50\,f_{\mathrm{C4}}(1 - f_{\mathrm{wood,st}})\sigma((\mathrm{AI}-1.35)/0.5)$, short-season cold-soil penalty, warm-season drought fraction penalty ($f_{\mathrm{dr,yr}}$), and nitrogen sufficiency $\phi_N \in [0.25, 1.0]$ from the terrestrial CN model (Section 7.8; Stocker & Prentice, 2024) form the effective leaf cost $z_{\mathrm{eff}}$, prognosing total $L = L_{\mathrm{evg}} + L_{\mathrm{dec}}$ across dual timescales (thermal- and moisture-gated growth with drought dieback and $-47^\circ\mathrm{C}$ acute frost-kill for $L_{\mathrm{evg}}$; 15-day EMA for $L_{\mathrm{dec}}$):
+Amortized evergreen cost, woody-stem fraction $f_{\mathrm{wood,st}} = h_c / (h_c + 2.5)$, higher-SLA herbaceous $\mathrm{C}_4$ foliage construction scaling $z_{\mathrm{herb}} = 1 - 0.50\,f_{\mathrm{C4}}(1 - f_{\mathrm{wood,st}})\sigma((\mathrm{AI}-1.35)/0.5)$, cold-soil fine-root and mycorrhizal maintenance support penalty $c_{\mathrm{cold,soil}}$ (Reich et al., 2014; Wang et al., 2023), warm-season drought fraction penalty ($f_{\mathrm{dr,yr}}$), and nitrogen sufficiency $\phi_N \in [0.25, 1.0]$ from the terrestrial CN model (Section 7.8; Stocker & Prentice, 2024) form the effective leaf cost $z_{\mathrm{eff}}$, prognosing total $L = L_{\mathrm{evg}} + L_{\mathrm{dec}}$ across dual timescales (thermal- and moisture-gated growth with drought dieback and acute frost-kill below $T_{\mathrm{frost}} = 234.15\ \mathrm{K}$ for $L_{\mathrm{evg}}$; 15-day EMA for $L_{\mathrm{dec}}$):
 
 $$
 \begin{aligned}
 f_{\mathrm{wood,st}} &= \frac{h_c}{h_c + 2.5}, \qquad z_{\mathrm{herb}} = 1 - 0.50\,f_{\mathrm{C4}}(1 - f_{\mathrm{wood,st}})\sigma\!\left(\frac{\mathrm{AI} - 1.35}{0.5}\right), \\
-c_{\mathrm{cold,soil}} &= 1 + 1.1\,\sigma\!\big(20(0.12 - f_{\mathrm{gsl}})\big)\sigma\!\left(\frac{278.65 - T_{\mathrm{home}}}{2.5}\right), \qquad c_{\mathrm{sav,dr}} = 1 + 0.45\,f_{\mathrm{dr,yr}}\,\sigma\!\left(\frac{T_{\mathrm{home}} - 288.15}{3.0}\right)(0.4 + 0.6\,f_{\mathrm{C4}})f_{\mathrm{wood,st}}, \\
+c_{\mathrm{cold,soil}} &= 1 + 3.5\,f_{\mathrm{cold,reg}}\big(0.25 + 1.20(1 - f_{\mathrm{gsl}})\big), \qquad c_{\mathrm{sav,dr}} = 1 + 0.45\,f_{\mathrm{dr,yr}}\,\sigma\!\left(\frac{T_{\mathrm{home}} - 288.15}{3.0}\right)(0.4 + 0.6\,f_{\mathrm{C4}})f_{\mathrm{wood,st}}, \\
 z_{\mathrm{eff}} &= \max\!\left((1 - f_{\mathrm{evg}})c_{\mathrm{dec}}z_{\mathrm{herb}} + f_{\mathrm{evg}}\frac{c_{\mathrm{evg}}}{\tau_{\mathrm{evg}}},\ 0.45\,c_{\mathrm{dec}}\right)c_{\mathrm{cold,soil}}\,c_{\mathrm{sav,dr}}\big[1 + 0.30(1 - \phi_N)\big], \\
 \alpha_{\mathrm{evg,up}} &= \min\!\left(\frac{8}{\tau_{\mathrm{evg}} \cdot 365.2425},\ \alpha_{\mathrm{EMA}}\right)\sigma\big(0.5(T_C - 5)\big)\beta_{\mathrm{opt}}, \\
-\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{3}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{4}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
+\alpha_{\mathrm{evg,dn}} &= \max\!\left(\frac{3}{\tau_{\mathrm{evg}}\cdot 365.2425},\ 0.025\,\sigma\!\left(\frac{T_{\mathrm{frost}} - T_{\min}}{2.5}\right),\ 0.020\,\operatorname{clamp}\!\left(\frac{0.25 - \beta_{\mathrm{opt}}}{0.25},\ 0,\ 1\right)\right)
 \end{aligned} \tag{7.29}
 $$
 
@@ -1769,7 +1772,7 @@ $$
 \begin{aligned}
 \mathrm{AI}_{\mathrm{wet}} &= \mathrm{AI}\,\operatorname{clamp}(0.32 + 0.68 f_{\mathrm{gsl}},\ 0.32,\ 1.0), \qquad s_{\mathrm{seas}} = \sigma\big(4(\mathrm{AI} - 1.05)\big), \qquad \Delta\Psi_{\mathrm{crit}} = 2.4 + 0.85\,s_{\mathrm{seas}}, \\
 \Psi_{\mathrm{soil}} &= 0.30\,\mathrm{AI}_{\mathrm{wet}}^{1.20}\left(1 + \frac{d_{\mathrm{eff}}\,s_{\mathrm{seas}}}{140}\right), \qquad \Delta\Psi_0 = \max(\Delta\Psi_{\mathrm{crit}} - \Psi_{\mathrm{soil}},\ 0), \qquad h_{\mathrm{grav}} = \frac{\Delta\Psi_0}{\rho_w g}, \\
-\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{T_{\mathrm{home}} - 276.65}{2.4}\right)\sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 16}{8}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.12}{0.035}\right), \qquad n_{\mathrm{sc},h} = 0.35 + 0.65\operatorname{clamp}(\phi_N,\ 0.15,\ 1.0), \\
+\phi_{\mathrm{xylog}} &= \sigma\!\left(\frac{T_{\mathrm{home}} - 278.15}{2.2}\right)\sigma\!\left(\frac{A_{0,\mathrm{fav,yr}} - 22}{8}\right)\sigma\!\left(\frac{f_{\mathrm{gsl}} - 0.24}{0.035}\right)\sigma\!\left(\frac{T_{\mathrm{off}} - 258.15}{4.0}\right), \qquad n_{\mathrm{sc},h} = 0.35 + 0.65\operatorname{clamp}(\phi_N,\ 0.15,\ 1.0), \\
 S_{\mathrm{crown},0} &= 0.42\,\left[1 - 0.42\,f_{\mathrm{C4}}\,\sigma\!\left(\frac{\mathrm{AI} - 1.8}{0.9}\right)\right]\phi_{\mathrm{xylog}}\,n_{\mathrm{sc},h}\,(0.012011\,A_{0,\mathrm{fav,yr}})\,\mathrm{fAPAR}_{\max}^{1.35}\,\frac{\Delta\Psi_0}{\Delta\Psi_{\mathrm{crit}}}, \\
 k_v &= \frac{\eta_w(T_{\mathrm{home}})(1 + 2\,s_{\mathrm{seas}})}{50}\sqrt{\frac{D_{\mathrm{ann}} + 150}{1000}}, \qquad c_{\mathrm{pipe}} = 0.55\,r_{\mathrm{sap}}\,Q_{10}\,(0.045)\,\frac{L_{\max}}{\max(\mathrm{fAPAR}_{\max}, 0.10)}, \qquad c_{\mathrm{turn}} = \frac{a_w}{\tau_w}\!\left[1 + 1.6\,s_{\mathrm{seas}}\,\sigma\!\left(\frac{d_{\mathrm{eff}} - 25}{15}\right)\right], \\
 S_{\mathrm{crown},0}&\frac{\max(1 - h_w^* / h_{\mathrm{grav}}, 0)}{1 + k_v h_w^*} = c_{\mathrm{pipe}}\,h_w^* + c_{\mathrm{turn}}\,(h_w^*)^{1.30}, \qquad h_{\mathrm{herb}} = 0.05 + 0.35\,\frac{L_{\max}}{L_{\max} + 1.5}, \qquad h_{c,\mathrm{tgt}} = \max(h_w^*, h_{\mathrm{herb}})\ [\mathrm{m}], \\
@@ -1916,11 +1919,12 @@ W_{\mathrm{avail}} &= \sum_{k=0}^{4}\rho_w\Delta z_k\alpha_{\mathrm{root},k}\max
 \end{aligned} \tag{7.36b}
 $$
 
-Linearized implicit tridiagonal Richards transport feeds bottom gravitational drainage ($q_{\mathrm{drain}} = K_{\mathrm{bot}}$) into a bounded unconfined groundwater aquifer reservoir $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$ (Niu et al., 2007) that releases subsurface baseflow $q_{\mathrm{sub}}$ exponentially at $\tau_{\mathrm{bf}} = 90\ \mathrm{d}$ and returns deep-root capillary moisture $m_{\mathrm{cap}}$ into unsaturated deep soil Layer 4 ($\Delta z_4 = 1.60\ \mathrm{m}$, scaled by unfrozen bottom impedance $f_{\mathrm{ice},4}$, deep-root overlap $\alpha_{\mathrm{root},4}$, and timescale $\tau_{\mathrm{cap}} = 15\ \mathrm{d}$; Fan et al., 2017; Nepstad et al., 1994) without creating or destroying mass:
+Linearized implicit tridiagonal Richards transport uses coarse-grid upstream wetting-front saturation weighting ($s_{\mathrm{int},k} = 0.75\,s_k + 0.25\,s_{k+1}$ for downward flow $s_k > s_{k+1}$) and root-channel preferential macropore percolation $f_{\mathrm{macro},k}$ (Beven & Germann, 1982; Fan et al., 2017) so intense tropical storms recharge deep soil layers, feeding bottom gravitational drainage ($q_{\mathrm{drain}} = K_{\mathrm{bot}}$) into a bounded unconfined groundwater aquifer reservoir $W_{\mathrm{aq}} \in [0, 5000]\ \mathrm{mm}$ (Niu et al., 2007) that releases subsurface baseflow $q_{\mathrm{sub}}$ exponentially at $\tau_{\mathrm{bf}} = 90\ \mathrm{d}$ and returns deep-root capillary moisture $m_{\mathrm{cap}}$ into unsaturated deep soil Layer 4 ($\Delta z_4 = 1.60\ \mathrm{m}$, scaled by unfrozen bottom impedance $f_{\mathrm{ice},4}$, deep-root overlap $\alpha_{\mathrm{root},4}$, and timescale $\tau_{\mathrm{cap}} = 15\ \mathrm{d}$; Nepstad et al., 1994) without creating or destroying mass:
 
 $$
 \begin{aligned}
-\frac{\partial \theta_\ell}{\partial t} &= \frac{\partial}{\partial z}\left[f_{\mathrm{ice}} K_{\mathrm{sat},k}\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{2b_k+3}\left(\frac{\partial \psi(\theta_\ell)}{\partial z} + 1\right)\right] - S_{\mathrm{root}}, \qquad \psi(\theta_\ell) = \psi_s\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{-b_k}, \\
+s_{\mathrm{int},k} &= \begin{cases} 0.75\,s_k + 0.25\,s_{k+1}, & s_k > s_{k+1}, \\ 0.50\,(s_k + s_{k+1}), & \text{otherwise}, \end{cases} \qquad f_{\mathrm{macro},k} = 1 + 3.5\,\alpha_{\mathrm{root},k+1}\operatorname{clamp}\!\left(\frac{s_k - s_{\mathrm{fc},k}}{\max(1 - s_{\mathrm{fc},k},\ 0.05)},\ 0,\ 1\right), \\
+\frac{\partial \theta_\ell}{\partial t} &= \frac{\partial}{\partial z}\left[f_{\mathrm{ice}} K_{\mathrm{sat},k} f_{\mathrm{macro},k}\, s_{\mathrm{int},k}^{2b_k+3}\left(\frac{\partial \psi(\theta_\ell)}{\partial z} + 1\right)\right] - S_{\mathrm{root}}, \qquad \psi(\theta_\ell) = \psi_s\left(\frac{\theta_\ell}{w_{\mathrm{sat},k}}\right)^{-b_k}, \\
 W_{\mathrm{aq,mid}} &= W_{\mathrm{aq}}^n + q_{\mathrm{drain}}\Delta t, \qquad q_{\mathrm{sub}} = \frac{\max(W_{\mathrm{aq,mid}} - W_{\mathrm{aq},\max}, 0) + \min(W_{\mathrm{aq,mid}}, W_{\mathrm{aq},\max})(1 - e^{-f_{\mathrm{ice},4}\Delta t/\tau_{\mathrm{bf}}})}{\Delta t}, \\
 W_{\mathrm{aq}}^* &= W_{\mathrm{aq,cap}} - B_{\mathrm{bf}}, \qquad x_{\mathrm{cap}} = f_{\mathrm{ice},4}(0.15 + 0.85\,\alpha_{\mathrm{root},4})\operatorname{clamp}\!\left(\frac{W_{\mathrm{aq}}^*}{400},\ 0,\ 1\right)\frac{\Delta t}{\tau_{\mathrm{cap}}}, \\
 m_{\mathrm{cap}} &= \min\!\Big(\rho_w\Delta z_4\max\!\big(\min(\theta_{\mathrm{fc},4}, w_{\mathrm{max},4}) - \theta_{\ell,4}^*,\,0\big)(1 - e^{-x_{\mathrm{cap}}}),\ W_{\mathrm{aq}}^*\Big), \qquad W_{\mathrm{aq}}^{n+1} = W_{\mathrm{aq}}^* - m_{\mathrm{cap}}

@@ -32,9 +32,11 @@ from aoba.surface import (
     SURF_ICESHEET,
     SURF_LAND,
     SURF_OCEAN,
+    SOIL_LAYER_DEPTHS,
     compute_ocean_albedo_briegleb,
     compute_surface_albedos,
     init_surface_state,
+    step_multilayer_soil_hydrology,
     step_multilayer_soil_thermodynamics,
     step_surface,
 )
@@ -598,6 +600,108 @@ def test_c4_offseason_dormancy_retention(device: str = "cpu") -> None:
     assert float(bio.f_c4[0]) > 0.50, f"Savanna f_c4 decayed excessively during dormancy: {float(bio.f_c4[0]):.3f}"
 
 
+def test_soil_recharge_macropore_parity_and_mass(device: str = "cpu") -> None:
+    """Verify upstream wetting-front + root macropore recharge, mass conservation, and GPU kernel parity."""
+    dev = torch.device(device)
+    w_liq = torch.tensor(
+        [[0.36, 0.34], [0.33, 0.31], [0.28, 0.27], [0.16, 0.16], [0.14, 0.14]],
+        device=dev, dtype=torch.float32,
+    )
+    w_ice = torch.zeros_like(w_liq)
+    rain = torch.tensor([6.0e-4, 6.0e-4], device=dev)
+    z0 = torch.zeros(2, device=dev)
+    s_root = torch.tensor([360.0, 260.0], device=dev)
+    is_ice = torch.zeros(2, dtype=torch.bool, device=dev)
+    w_aq = torch.tensor([25.0, 10.0], device=dev)
+    f_org = torch.tensor(
+        [[0.25, 0.0], [0.15, 0.0], [0.05, 0.0], [0.0, 0.0], [0.0, 0.0]],
+        device=dev, dtype=torch.float32,
+    )
+    dz = torch.tensor(SOIL_LAYER_DEPTHS, device=dev).unsqueeze(1)
+    dt = 1800.0
+
+    wl_n, sfc_r, sub_r, aq_n = step_multilayer_soil_hydrology(
+        w_liq, w_ice, rain, z0, z0, z0, z0, s_root, is_ice, dt,
+        w_aquifer_mm=w_aq, f_org_soil=f_org, return_aquifer=True,
+    )
+    m0 = (1000.0 * dz * w_liq).sum(dim=0) + w_aq
+    m1 = (1000.0 * dz * wl_n).sum(dim=0) + aq_n
+    net_in = (rain - sfc_r - sub_r) * dt
+    assert torch.allclose(m1 - m0, net_in, atol=2.0e-3, rtol=1.0e-4)
+    assert (wl_n[3] > w_liq[3]).all(), "Layer 3 did not recharge from wet top layers"
+
+    if device != "cpu":
+        wl_cpu, sfc_cpu, sub_cpu, aq_cpu = step_multilayer_soil_hydrology(
+            w_liq.cpu(), w_ice.cpu(), rain.cpu(), z0.cpu(), z0.cpu(), z0.cpu(), z0.cpu(),
+            s_root.cpu(), is_ice.cpu(), dt, w_aquifer_mm=w_aq.cpu(), f_org_soil=f_org.cpu(), return_aquifer=True,
+        )
+        assert torch.allclose(wl_n.cpu(), wl_cpu, atol=2.0e-5, rtol=1.0e-4)
+        assert torch.allclose(sfc_r.cpu(), sfc_cpu, atol=1.0e-8, rtol=1.0e-4)
+        assert torch.allclose(sub_r.cpu(), sub_cpu, atol=1.0e-8, rtol=1.0e-4)
+        assert torch.allclose(aq_n.cpu(), aq_cpu, atol=2.0e-4, rtol=1.0e-4)
+
+
+def test_amazon_hysteresis_escape_and_boreal_lai_bounds(device: str = "cpu") -> None:
+    """Verify seasonal humid Amazonia escapes C4-deciduous hysteresis and boreal/tundra LAI stay bounded."""
+    dev = torch.device(device)
+    veg3 = torch.ones(3, dtype=torch.bool, device=dev)
+    p3 = torch.full((3,), 101325.0, device=dev)
+    bio = init_biosphere_state((3,), veg3, device=dev)
+    # Index 0: Southern Amazonia seeded in degraded deciduous/C4 state; 1: Boreal Taiga seeded high; 2: High Tundra
+    bio.f_evg = torch.tensor([0.10, 0.80, 0.80], device=dev)
+    bio.f_c4 = torch.tensor([0.58, 0.02, 0.01], device=dev)
+    bio.lai_evg = torch.tensor([0.35, 3.80, 3.60], device=dev)
+    bio.lai = torch.tensor([2.50, 3.90, 3.70], device=dev)
+    bio.h_canopy = torch.tensor([20.0, 14.0, 12.0], device=dev)
+
+    t_mean = torch.tensor([27.0, -3.5, -10.5], device=dev)
+    t_amp = torch.tensor([1.8, 18.5, 18.0], device=dev)
+    p_ann = torch.tensor([2250.0, 550.0, 400.0], device=dev)
+    pet_ann = torch.tensor([1990.0, 520.0, 360.0], device=dev)
+    ppfd_m = torch.tensor([41.0, 18.0, 15.0], device=dev)
+    ppfd_a = torch.tensor([4.5, 17.5, 14.5], device=dev)
+    vpd_base = torch.tensor([1350.0, 400.0, 280.0], device=dev)
+    lai_sum = torch.zeros(3, device=dev)
+    n_sum = 0
+    for yr in range(7):
+        for doy in range(365):
+            c_s = -math.cos(2.0 * math.pi * doy / 365.0)
+            t_d = C.T_FREEZE + t_mean + t_amp * c_s
+            tmin_d = t_d - torch.tensor([4.5, 6.5, 6.0], device=dev)
+            in_dry = c_s < -math.cos(math.pi * 2.5 / 12.0)
+            p_d = p_ann / 365.0
+            p_d = p_d.clone()
+            if in_dry:
+                p_d[0] = (p_ann[0] / 365.0) * 0.20
+            else:
+                p_d[0] = (p_ann[0] / 365.0) * (1.0 - (2.5 / 12.0) * 0.20) / (9.5 / 12.0)
+            pet_d = torch.clamp((pet_ann / 365.0) * (1.0 + 0.55 * c_s * torch.clamp(t_amp / 15.0, max=1.2)), min=0.05)
+            ppfd_d = torch.clamp(ppfd_m + ppfd_a * c_s, min=0.2)
+            vpd_d = vpd_base * (1.25 if in_dry else 0.90)
+            ws_b = torch.tensor([0.72 if in_dry else 0.95, 0.92, 0.90], device=dev)
+            vis_b = ppfd_d * 1000.0 / (86400.0 * 0.45 * 4.57) * 1.6
+            update_daily_acclimation_smith(
+                bio, vis_b, vis_b * 0.35, torch.tensor([0.85, 0.45, 0.35], device=dev),
+                t_d + 3.0, vpd_d, t_d - 3.0, p3, 284.3, bio.lai, veg3,
+            )
+            update_daily_lai_root_height(
+                bio, p_d, pet_d, ppfd_d, t_d, vpd_d, p3, 284.3,
+                water_stress_beta=ws_b, is_vegetated_land=veg3, daily_t_min_k=tmin_d,
+            )
+            if yr == 6:
+                lai_sum = lai_sum + bio.lai
+                n_sum += 1
+
+    lai_ann = lai_sum / float(n_sum)
+    assert float(bio.f_evg[0]) > 0.75, f"Southern Amazon failed evergreen recovery: f_evg={float(bio.f_evg[0]):.3f}"
+    assert float(bio.f_c4[0]) < 0.15, f"Southern Amazon remained C4-locked: f_c4={float(bio.f_c4[0]):.3f}"
+    assert float(lai_ann[0]) > 4.5, f"Southern Amazon LAI too low: {float(lai_ann[0]):.2f}"
+    assert 1.0 < float(lai_ann[1]) < 2.8, f"Boreal Taiga LAI out of bounds: {float(lai_ann[1]):.2f}"
+    assert float(lai_ann[2]) < 1.0 and float(bio.h_canopy[2]) < 4.0, (
+        f"High Tundra overgrown: LAI={float(lai_ann[2]):.2f}, hc={float(bio.h_canopy[2]):.2f}"
+    )
+
+
 if __name__ == "__main__":
     for dev in _available_devices():
         print(f"Running Phase 1 Physics/Turbulence/Biosphere/Surface tests on device={dev}...")
@@ -609,5 +713,7 @@ if __name__ == "__main__":
         test_unified_cmt_conservation_clear_sky_and_shear(dev)
         test_crm_curtain_orientation_modes_and_rotational_invariance(dev)
         test_c4_offseason_dormancy_retention(dev)
+        test_soil_recharge_macropore_parity_and_mass(dev)
+        test_amazon_hysteresis_escape_and_boreal_lai_bounds(dev)
     print("ALL PHASE 1 PHYSICS, TURBULENCE, BIOSPHERE & SURFACE TESTS PASSED!")
 

@@ -353,12 +353,12 @@ sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.31
 evg_cost_ratio_cold = 0.18
-evg_cold_eff_penalty = 0.09
+evg_cold_eff_penalty = 0.11
 leaf_aging_b_yr = 15.0
 decid_flush_days = 27.0
 evg_offseason_resp25 = 13.8
-evg_frost_crit_k = 226.15
-evg_frost_cost = 8.0
+evg_frost_crit_k = 234.15
+evg_frost_cost = 8.5
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
 [ocean_ekman]

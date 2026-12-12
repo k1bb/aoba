@@ -1046,12 +1046,12 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     },
     "evg_cost_ratio_base": {"ja": "温暖気候での常緑葉対落葉葉の相対建設コスト比 [-]（1.31）。", "en": "Warm-climate evergreen-to-deciduous leaf construction cost ratio [-] (1.31)."},
     "evg_cost_ratio_cold": {"ja": "寒冷気候での針葉樹（常緑）コスト優位係数 [-]（0.25）。北方針葉樹林の自律出現に寄与。", "en": "Cold-climate evergreen needleleaf cost advantage factor [-] (0.25) enabling emergent boreal forests."},
-    "evg_cold_eff_penalty": {"ja": "低温下での常緑葉光合成効率ペナルティ係数 [-]（0.08）。", "en": "Cold-season photosynthetic efficiency penalty [-] for evergreen foliage (0.08)."},
+    "evg_cold_eff_penalty": {"ja": "低温下での常緑葉光合成効率ペナルティ係数 [-]（0.11）。", "en": "Cold-season photosynthetic efficiency penalty [-] for evergreen foliage (0.11)."},
     "leaf_aging_b_yr": {"ja": "葉齢進行に伴う光合成能力低下スケール [yr]（15.0）。", "en": "Leaf-aging photosynthetic decline timescale [yr] (15.0)."},
     "decid_flush_days": {"ja": "落葉樹が春に展葉・展開完了するまでの日数 [日]（27.0 日）。", "en": "Spring leaf-flush duration [days] for deciduous phenology (27.0 days)."},
-    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（12.8）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (12.8)."},
-    "evg_frost_crit_k": {"ja": "常緑樹が深刻な凍害コストを受ける臨界最低気温 [K]（233.15 K = -40 °C）。シベリア落葉針葉樹帯の境界。", "en": "Critical extreme-frost threshold [K] (233.15 K = -40 °C) favoring cold-deciduous taiga over evergreens."},
-    "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（10.0）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (10.0)."},
+    "evg_offseason_resp25": {"ja": "非成長期（冬・乾季）における常緑葉の維持呼吸コスト基準値 [mol C m⁻² yr⁻¹]（13.8）。", "en": "Off-season baseline maintenance respiration cost [mol C m⁻² yr⁻¹] for evergreen foliage (13.8)."},
+    "evg_frost_crit_k": {"ja": "常緑樹が深刻な凍害コストを受ける臨界最低気温 [K]（234.15 K = -39 °C）。シベリア落葉針葉樹帯の境界。", "en": "Critical extreme-frost threshold [K] (234.15 K = -39 °C) favoring cold-deciduous taiga over evergreens."},
+    "evg_frost_cost": {"ja": "極寒凍害ペナルティの強度係数 [mol C m⁻² yr⁻¹]（8.5）。", "en": "Strength coefficient [mol C m⁻² yr⁻¹] of extreme-frost damage cost on evergreen foliage (8.5)."},
 
     # =========================================================================
     # [ocean_ekman] (18)
