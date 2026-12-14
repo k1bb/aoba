@@ -53,3 +53,7 @@ GEMINI.md
 
 # Local user GUI config overrides
 config/local/
+
+# Static textbook web build artifacts & local build dependency cache
+/site/
+/.build_deps/

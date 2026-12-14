@@ -73,6 +73,7 @@ aoba/
 │   ├── development_history.md # Development history & human-agent workflow (EN)
 │   ├── formulation.md        # Complete mathematical model description (EN/JA)
 │   ├── roadmap.md            # Development roadmap (EN/JA)
+│   ├── textbook/             # Japanese ESM textbook Markdown & 22 vector SVG figures
 │   └── assets/               # Icon & 9 schematic SVG diagrams
 ├── data/                     # Local Earth2014 topography/bathymetry & validation caches
 ├── src/

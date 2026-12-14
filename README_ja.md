@@ -73,6 +73,7 @@ aoba/
 │   ├── development_history.md # 開発履歴・人間–AI協働プロセス記録（EN）
 │   ├── formulation.md        # 数理定式化モデル記述書（EN/JA）
 │   ├── roadmap.md            # 開発ロードマップ（EN/JA）
+│   ├── textbook/             # 日本語 ESM 教科書 Markdown 原稿・ベクター図版 SVG 22 点
 │   └── assets/               # アイコン ＆ 概念図 SVG 9 点
 ├── data/                     # Earth2014 地形・検証データ（ローカル専用）
 ├── src/
