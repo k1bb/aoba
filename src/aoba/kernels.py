@@ -2562,7 +2562,8 @@ def run_crm_rk3_hevi_metal(
     n_int = nz - 1
 
     use_2d_tg_loop = (ny == 1 and 1 < nx <= 128 and nz <= 64 and (128 % nx == 0))
-    use_3d_tg_loop = (ny > 1 and nx > 1 and (ny * nx) <= 64 and nz <= 64)
+    use_3d_fused_tg = (ny > 1 and nx > 1 and (ny * nx) <= 256 and 2 <= nz <= 64)
+    use_3d_tg_loop = False
     if use_2d_tg_loop:
         fx_acc.zero_()
         fy_acc.zero_()
@@ -2579,6 +2580,36 @@ def run_crm_rk3_hevi_metal(
         n_ac = max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
         dt_ac = dtau / float(n_ac)
         inv_nac = 1.0 / float(n_ac)
+
+        if use_3d_fused_tg:
+            grp = ny * nx
+            dst = pp0 if (stage_idx != 1) else pp1
+            accum_i = 1 if (stage_idx == 2) else 0
+            f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
+            lib.crm_3d_stage_prep_tg(
+                rho_s, Thm_s, u_s, v_s, w_s, ql_c, du_s_c, dv_s_c, dw_s_c,
+                dzc_c, dzw_c, spc_c, spw_c, fcor_c,
+                ws["prep_c0"], ws["prep_c1"], ws["prep_w"], Thm_ref,
+                u_dim4, u_suv_flg,
+                [float(p_ref), float(r_d), float(gamma_d), float(dx)],
+                [float(dy), float(dtau), float(dt_ac), float(beta_hevi)],
+                [float(gravity), 0.0, 0.0, 0.0],
+                threads=(n_col * grp,), group_size=(grp,),
+            )
+            lib.crm_3d_fast_hevi_tg(
+                rho0_c, Thm0_c, u0_c, v0_c, w0_c,
+                dst[0], dst[1], dst[2], dst[3], dst[4],
+                ws["prep_c0"], ws["prep_c1"], ws["prep_w"],
+                ql_c, tTh_c, dzc_c, dzw_c, spw_c, Thm_ref,
+                fx_acc, fy_acc, fz_acc,
+                [nz, n_col, (ny << 16) | nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i],
+                f_hevi4, [float(dy), float(inv_nac), 0.0, 0.0],
+                threads=(n_col * grp,), group_size=(grp,),
+            )
+            rho_s, Thm_s, u_s, v_s, w_s = dst
+            if accum_i:
+                fx_final, fy_final, fz_final = fx_acc, fy_acc, fz_acc
+            continue
 
         lib.crm_stage_thermo(rho_s, Thm_s, ql_c, thm_s, a_p_s, dp_dThm_s, rho_tot_s, total_pts, f_th4, Thm_ref, threads=total_pts)
         if k_sp0 < nz:

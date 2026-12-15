@@ -1,0 +1,239 @@
+"""Tests for threadgroup-fused 3D CRM Zalesak FCT, RK3-HEVI, lightning horizontal advection, and CUDA Graph lifecycle."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+import pytest
+import torch
+
+from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
+from aoba.crm import build_discrete_hydrostatic_rcemip_crm, fct_advect_3d, step_crm_rk3_hevi
+from aoba.kernels import _all_shader_src, _get_gpu_lib, dispatch_crm_fct_multi_metal
+from aoba.kernels_cuda import transpile_metal_to_cuda
+from aoba.kernels_esm import run_explicit_bulk_lightning_metal
+from aoba.vertical_grid import build_vertical_grid
+
+
+def _gpu_devices() -> list[str]:
+    devs: list[str] = []
+    if torch.cuda.is_available():
+        devs.append("cuda")
+    if torch.backends.mps.is_available():
+        devs.append("mps")
+    return devs
+
+
+def test_metal_to_cuda_transpilation_3dcrm() -> None:
+    """Verify all new 3D CRM & lightning kernels transpile cleanly with <= 30 buffers."""
+    cuda_src, specs = transpile_metal_to_cuda(_all_shader_src())
+    spec_map = {s.name: s for s in specs}
+    for name in (
+        "crm_3d_fct_11_tg",
+        "crm_3d_stage_prep_tg",
+        "crm_3d_fast_hevi_tg",
+        "explicit_lightning_hadv_tg_3d",
+    ):
+        assert name in spec_map, f"Missing transpiled kernel {name}"
+        spec = spec_map[name]
+        assert len(spec.params) <= 30, f"{name} exceeds 30 Metal buffer slots: {len(spec.params)}"
+        assert spec.uses_shared, f"{name} should mark uses_shared=True"
+        assert f"void {name}(" in cuda_src
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (18, 18)])
+def test_3d_fct_11_gpu_cpu_parity_and_conservation(device: str, shape_xy: tuple[int, int]) -> None:
+    """Verify 3D FCT GPU kernel matches CPU reference and preserves mass & positivity."""
+    ny, nx = shape_xy
+    nz, ncol = 24, 2
+    dx = dy = 4000.0
+    dt = 10.0
+    torch.manual_seed(42)
+
+    dz_c = torch.linspace(80.0, 600.0, nz)
+    rho0 = torch.exp(-torch.linspace(0.0, 1.5, nz)).view(nz, 1, 1, 1).expand(nz, ncol, ny, nx).clone()
+    fx = 0.75 * torch.randn(nz, ncol, ny, nx)
+    fy = 0.75 * torch.randn(nz, ncol, ny, nx)
+    fz = torch.zeros((nz + 1, ncol, ny, nx))
+    fz[1:-1] = 0.20 * torch.randn(nz - 1, ncol, ny, nx)
+
+    div_f = (
+        (fx - torch.roll(fx, 1, -1)) / dx
+        + (fy - torch.roll(fy, 1, -2)) / dy
+        + (fz[1:] - fz[:-1]) / dz_c.view(nz, 1, 1, 1)
+    )
+    rho1 = rho0 - dt * div_f
+    assert (rho1 > 0.1).all()
+
+    qs_cpu = tuple(torch.clamp(torch.randn(nz, ncol, ny, nx) * 2.0e-3 + 1.0e-3, min=0.0) for _ in range(11))
+    qs_cpu[0][:, :, 0, 0] = 0.0  # Keep exact boundary zeros
+
+    ref = tuple(fct_advect_3d(q, rho0, rho1, fx, fy, fz, dx, dy, dz_c, dt) for q in qs_cpu)
+
+    ro_g, rn_g = rho0.to(device), rho1.to(device)
+    fx_g, fy_g, fz_g = fx.to(device), fy.to(device), fz.to(device)
+    dz_g = dz_c.to(device)
+
+    # First verify clone_out=True path
+    got_clone = dispatch_crm_fct_multi_metal(
+        tuple(q.to(device) for q in qs_cpu), ro_g, rn_g, fx_g, fy_g, fz_g, dx, dy, dz_g, dt, clone_out=True
+    )
+    assert len(got_clone) == 11
+    dz4 = dz_c.view(nz, 1, 1, 1)
+    for idx, (g, r) in enumerate(zip(got_clone, ref)):
+        g_cpu = g.cpu()
+        assert (g_cpu >= 0.0).all(), f"Negative tracer at index {idx}"
+        assert (g_cpu - r).abs().max().item() < 1.0e-5, f"Parity mismatch at index {idx}"
+        m0 = (rho0 * qs_cpu[idx] * dz4).sum(dim=(0, 2, 3))
+        m1 = (rho1 * g_cpu * dz4).sum(dim=(0, 2, 3))
+        rel_mass = ((m1 - m0).abs() / torch.clamp(m0.abs(), min=1.0e-12)).max().item()
+        assert rel_mass < 1.0e-5, f"Mass conservation drift {rel_mass} at index {idx}"
+
+    # Verify ping-pong clone_out=False across two consecutive invocations
+    got_pp = tuple(q.to(device) for q in qs_cpu)
+    ref_pp = list(qs_cpu)
+    for _ in range(2):
+        got_pp = dispatch_crm_fct_multi_metal(
+            got_pp, ro_g, rn_g, fx_g, fy_g, fz_g, dx, dy, dz_g, dt, clone_out=False
+        )
+        ref_pp = [fct_advect_3d(q, rho0, rho1, fx, fy, fz, dx, dy, dz_c, dt) for q in ref_pp]
+    max_pp_err = max((g.cpu() - r).abs().max().item() for g, r in zip(got_pp, ref_pp))
+    assert max_pp_err < 1.5e-5
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6)])
+@pytest.mark.parametrize("with_coriolis", [False, True])
+def test_3d_rk3_hevi_gpu_cpu_parity(
+    device: str, shape_xy: tuple[int, int], with_coriolis: bool
+) -> None:
+    """Verify fused 3D stage-prep & HEVI acoustic kernels match CPU RK3-HEVI across substeps."""
+    ny, nx = shape_xy
+    nz, ncol = 24, 3
+    dx = dy = 4000.0
+    torch.manual_seed(123)
+
+    vg_cpu = build_vertical_grid(nz=nz, z_top=24000.0, dz_min=80.0, z_sponge_base=16000.0, device="cpu")
+    vg_gpu = build_vertical_grid(nz=nz, z_top=24000.0, dz_min=80.0, z_sponge_base=16000.0, device=device)
+
+    crm_cpu = build_discrete_hydrostatic_rcemip_crm(
+        vg_cpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy
+    )
+    crm_cpu.u = crm_cpu.u + 4.0 * torch.randn_like(crm_cpu.u)
+    crm_cpu.v = crm_cpu.v + 4.0 * torch.randn_like(crm_cpu.v)
+    crm_cpu.w[1:-1] = crm_cpu.w[1:-1] + 1.2 * torch.randn_like(crm_cpu.w[1:-1])
+    crm_cpu.theta_m = crm_cpu.theta_m + 0.7 * torch.randn_like(crm_cpu.theta_m)
+    crm_cpu.q_n = 0.008 * torch.rand_like(crm_cpu.q_n)
+    crm_cpu.q_p = 0.002 * torch.rand_like(crm_cpu.q_p)
+    crm_cpu.f_coriolis = torch.tensor([1.0e-4, -4.0e-5, 8.0e-5]) if with_coriolis else None
+
+    crm_gpu = build_discrete_hydrostatic_rcemip_crm(
+        vg_gpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy
+    )
+    for fld in ("rho_d", "theta_m", "u", "v", "w", "q_v", "q_c", "q_i", "q_n", "q_p", "f_coriolis"):
+        val = getattr(crm_cpu, fld)
+        setattr(crm_gpu, fld, val.to(device).clone() if val is not None else None)
+
+    for _ in range(2):
+        fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, 15.0, clone_out=False)
+        fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, 15.0, clone_out=False)
+
+    assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 5.0e-5
+    assert (crm_gpu.theta_m.cpu() - crm_cpu.theta_m).abs().max().item() < 5.0e-4
+    assert (crm_gpu.u.cpu() - crm_cpu.u).abs().max().item() < 3.0e-4
+    assert (crm_gpu.v.cpu() - crm_cpu.v).abs().max().item() < 3.0e-4
+    assert (crm_gpu.w.cpu() - crm_cpu.w).abs().max().item() < 3.0e-4
+    assert (fx_g.cpu() - fx_c).abs().max().item() < 3.0e-4
+    assert (fy_g.cpu() - fy_c).abs().max().item() < 3.0e-4
+    assert (fz_g.cpu() - fz_c).abs().max().item() < 3.0e-4
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16)])
+def test_3d_explicit_lightning_hadv_gpu_parity(device: str, shape_xy: tuple[int, int]) -> None:
+    """Verify fused 3D lightning horizontal advection matches per-step fallback kernel."""
+    ny, nx = shape_xy
+    nz, nc = 16, 2
+    dx = dy = 4000.0
+    dt = 120.0
+    torch.manual_seed(7)
+
+    dev = torch.device(device)
+    lib = _get_gpu_lib(dev)
+    assert lib is not None
+
+    q_in = torch.randn((5, nz, nc, ny, nx), device=dev, dtype=torch.float32) * 1.0e-9
+    u_b = torch.randn((nz, nc, ny, nx), device=dev, dtype=torch.float32) * 12.0
+    v_b = torch.randn((nz, nc, ny, nx), device=dev, dtype=torch.float32) * 12.0
+
+    cfl_lim = 0.225
+    n_sub = max(1, min(32, int((dt * 45.0) / (cfl_lim * min(dx, dy)) + 0.999999)))
+    dt_sub = dt / float(n_sub)
+    c_max_x = cfl_lim * dx / max(dt_sub, 1.0e-3)
+    c_max_y = cfl_lim * dy / max(dt_sub, 1.0e-3)
+
+    q_fused = torch.empty_like(q_in)
+    n_rows = 5 * nz * nc
+    grp = ny * nx
+    lib.explicit_lightning_hadv_tg_3d(
+        q_in,
+        q_fused,
+        u_b,
+        v_b,
+        [nz, nc, (ny << 16) | nx, n_sub],
+        [dt_sub / dx, dt_sub / dy, c_max_x, c_max_y],
+        threads=(n_rows * grp,),
+        group_size=(grp,),
+    )
+
+    q_ping = q_in.clone()
+    q_pong = torch.empty_like(q_in)
+    tot_h = 5 * nz * nc * ny * nx
+    for _ in range(n_sub):
+        lib.explicit_lightning_hadv_step(
+            q_ping,
+            q_pong,
+            u_b,
+            v_b,
+            [nz, nc, ny, nx],
+            [3, 0, 0, 0],
+            [dt_sub, c_max_x, c_max_y, 1.0 / dx],
+            [1.0 / dy, 0.0, 0.0, 0.0],
+            threads=tot_h,
+        )
+        q_ping, q_pong = q_pong, q_ping
+
+    err = (q_fused - q_ping).abs().max().item()
+    assert err < 1.0e-12
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_sequential_model_reinit_safety_with_3dcrm(device: str) -> None:
+    """Verify sequential `init_aoba_model` runs with 3D OSSP CRM never reuse stale CUDA Graphs."""
+    for stride in (2, 3):
+        cfg = AOBAConfig(
+            glevel=2,
+            nz=16,
+            crm_nx=4,
+            crm_ny=4,
+            crm_dx=4000.0,
+            use_earth2014=False,
+            enable_superparam=True,
+            enable_crm_self_distill=True,
+            crm_distill_stride=stride,
+            crm_distill_warmup_steps=1,
+            rad_scheme="four_band",
+            o3_mode="rcemip",
+        )
+        state = init_aoba_model(cfg, device=device)
+        for _ in range(3):
+            step_aoba_model(state, cfg)
+        assert torch.isfinite(state.atmos.theta_m).all()
+        assert torch.isfinite(state.crm.theta_m).all()
+        del state

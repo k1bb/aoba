@@ -69,6 +69,7 @@ from aoba.radiation import compute_four_band_radiation
 from aoba.radiation_ckd import CH4_PREIND_PPMV, N2O_PREIND_PPMV, compute_ckd_radiation
 from aoba.runtime import (
     can_use_cuda_graph,
+    clear_cuda_graph_cache,
     can_use_cuda_stream_overlap,
     configure_highres_device_policy,
     get_cuda_aux_stream,
@@ -1460,6 +1461,8 @@ def init_aoba_model(
         cfg = resolve_planet_preset_config(cfg)
     apply_planet_constants(cfg.planet_preset)
     dev = torch.device(device)
+    if dev.type == "cuda":
+        clear_cuda_graph_cache(dev.index)
     resolve_runtime_chunks(cfg, device=dev)
 
     mesh = build_scvt_mesh(

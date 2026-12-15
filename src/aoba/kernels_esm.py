@@ -2997,6 +2997,67 @@ kernel void explicit_lightning_hadv_simd_2d(
     }
 }
 
+// Shared-memory fused 3D CRM lightning horizontal donor-cell advection across all n_sub substeps.
+// Launches 1 kernel instead of n_sub ping-pong kernels when ny > 1 and nx > 1 and (ny * nx) <= 256.
+kernel void explicit_lightning_hadv_tg_3d(
+    device const float* q_chg_in  [[buffer(0)]], // [5, nz, nc, ny, nx]
+    device float* q_chg_out       [[buffer(1)]], // [5, nz, nc, ny, nx]
+    device const float* u_opt     [[buffer(2)]], // [nz, nc, ny, nx]
+    device const float* v_opt     [[buffer(3)]], // [nz, nc, ny, nx]
+    constant ulong4& u_p0         [[buffer(4)]], // [nz, nc, (ny<<16)|nx, n_sub]
+    constant float4& f_p0         [[buffer(5)]], // [dt_sub*inv_dx, dt_sub*inv_dy, c_max_x, c_max_y]
+    uint lid                      [[thread_position_in_threadgroup]],
+    uint row_id                   [[threadgroup_position_in_grid]]
+) {
+    ulong nz = ulong(u_p0.x);
+    ulong nc = ulong(u_p0.y);
+    uint ny = uint(u_p0.z >> 16);
+    uint nx = uint(u_p0.z & 0xFFFFul);
+    uint n_sub = uint(u_p0.w);
+    uint stride_c = ny * nx;
+    if (nz == 0ul || nc == 0ul || ny <= 1u || nx <= 1u || stride_c > 256u || lid >= stride_c) return;
+
+    ulong n_rows = 5ul * nz * nc;
+    ulong row_u = ulong(row_id);
+    if (row_u >= n_rows) return;
+    ulong k_c = row_u % (nz * nc);
+    ulong idx = row_u * ulong(stride_c) + ulong(lid);
+    ulong kc_idx = k_c * ulong(stride_c) + ulong(lid);
+
+    uint iy = lid / nx;
+    uint ix = lid - iy * nx;
+    uint l_xp1 = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+    uint l_xm1 = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+    uint l_yp1 = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+    uint l_ym1 = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+
+    float dt_inv_dx = f_p0.x;
+    float dt_inv_dy = f_p0.y;
+    float c_max_x = f_p0.z;
+    float c_max_y = f_p0.w;
+
+    float q = q_chg_in[idx];
+    float u_r = clamp(u_opt[kc_idx], -c_max_x, c_max_x);
+    float v_u = clamp(v_opt[kc_idx], -c_max_y, c_max_y);
+
+    threadgroup float sm_q[256];
+    threadgroup float sm_fx[256];
+    threadgroup float sm_fy[256];
+
+    for (uint sub = 0u; sub < n_sub; ++sub) {
+        sm_q[lid] = q;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float fx_r = max(u_r, 0.0f) * q + min(u_r, 0.0f) * sm_q[l_xp1];
+        float fy_u = max(v_u, 0.0f) * q + min(v_u, 0.0f) * sm_q[l_yp1];
+        sm_fx[lid] = fx_r;
+        sm_fy[lid] = fy_u;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        q -= dt_inv_dx * (fx_r - sm_fx[l_xm1]) + dt_inv_dy * (fy_u - sm_fy[l_ym1]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    q_chg_out[idx] = q;
+}
+
 // -------------------------------------------------------------------------
 // 20e. SCALE-LT Explicit Bulk Lightning: Fused Charging, Implicit
 //      Sedimentation, Melting, Ionic Relaxation, & Poisson RHS (1 thread / subcol)
@@ -5338,6 +5399,20 @@ def run_explicit_bulk_lightning_metal(
                 [float(dt_sub / max(dx, 1.0)), float(c_max_x), 0.0, 0.0],
                 threads=(n_tg * 32,),
                 group_size=(32,),
+            )
+            q_charge_in = q_pong
+        elif hadv_flags == 3 and ny > 1 and nx > 1 and (ny * nx) <= 256:
+            n_rows = 5 * nz * nc
+            grp = ny * nx
+            lib.explicit_lightning_hadv_tg_3d(
+                q_in,
+                q_pong,
+                u_b,
+                v_b,
+                [int(nz), int(nc), (int(ny) << 16) | int(nx), int(n_sub)],
+                [float(dt_sub / max(dx, 1.0)), float(dt_sub / max(dy, 1.0)), float(c_max_x), float(c_max_y)],
+                threads=(n_rows * grp,),
+                group_size=(grp,),
             )
             q_charge_in = q_pong
         else:

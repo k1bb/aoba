@@ -753,9 +753,8 @@ def step_crm_rk3_hevi(
     use_3d_pert_cor = (nx > 1) and (ny > 1) and (crm.f_coriolis is not None)
     f_col_3d = crm.f_coriolis.view(1, -1, 1, 1) if use_3d_pert_cor else None
 
-    is_2d_crm = (ny == 1) ^ (nx == 1)
-    cfl_ac = 0.85 if is_2d_crm else 0.45
-    dt_ac_max = cfl_ac * min(dx, dy) / 350.0 if (ny > 1 or nx > 1) else dt_dyn
+    inv_h_ac = math.hypot(1.0 / dx, 1.0 / dy) if (nx > 1 and ny > 1) else (1.0 / dx if nx > 1 else (1.0 / dy if ny > 1 else 0.0))
+    dt_ac_max = 0.85 / max(350.0 * inv_h_ac, 1.0e-12) if inv_h_ac > 0.0 else dt_dyn
     if can_use_crm_metal(rho0):
         rho_s, Thm_s, u_s, v_s, w_s, fx_final, fy_final, fz_final = run_crm_rk3_hevi_metal(
             dt_dyn, beta_hevi, dt_ac_max,
@@ -1726,8 +1725,8 @@ def _step_crm_physics_and_dynamics_impl(
         # Universal acoustic-aligned substep snapping: searching a small window n >= n_sub_min
         # (strictly smaller/more stable dt_sub) eliminates fractional ceil(dtau / dt_ac_max)
         # acoustic-substep jumps across all resolutions and host timesteps.
-        cfl_ac_snap = 0.85 if is_2d_crm else 0.45
-        dt_ac_snap = cfl_ac_snap * min(crm.dx, crm.dy) / 350.0
+        inv_h_ac = math.hypot(1.0 / crm.dx, 1.0 / crm.dy) if (nx > 1 and ny > 1) else (1.0 / crm.dx if nx > 1 else 1.0 / crm.dy)
+        dt_ac_snap = 0.85 / max(350.0 * inv_h_ac, 1.0e-12)
         best_n = n_sub_min
         best_cost = float("inf")
         for n_cand in range(n_sub_min, n_sub_min + 8):
@@ -1744,9 +1743,10 @@ def _step_crm_physics_and_dynamics_impl(
     dz_fct = dz_c_col if dz_c_col is not None else vgrid.dzeta_c
 
     # Group acoustic substeps into advective super-steps so explicit donor-cell FCT obeys CFL <= 1.
-    adv_group = max(1, min(n_sub, int(math.floor(dt_cfl_max / max(dt_sub, 1.0e-3))))) if is_2d_crm else 1
-    sgs_stride = max(1, int(math.floor(120.0 / max(dt_sub, 1.0e-3)))) if is_2d_crm else 1
-    if is_2d_crm and adv_group > 1 and sgs_stride >= adv_group:
+    has_horiz_crm = (nx > 1) or (ny > 1)
+    adv_group = max(1, min(n_sub, int(math.floor(dt_cfl_max / max(dt_sub, 1.0e-3))))) if has_horiz_crm else 1
+    sgs_stride = max(1, int(math.floor(120.0 / max(dt_sub, 1.0e-3)))) if has_horiz_crm else 1
+    if has_horiz_crm and adv_group > 1 and sgs_stride >= adv_group:
         # Align SGS stride to an integer multiple of adv_group so fused substep groups never split
         sgs_stride = (sgs_stride // adv_group) * adv_group
     use_metal_crm = can_use_crm_metal(crm.rho_d)
