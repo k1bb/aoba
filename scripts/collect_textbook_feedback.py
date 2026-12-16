@@ -281,6 +281,25 @@ def format_digest_markdown(repo: str, issues: list[dict], items: list[dict]) -> 
     return "\n".join(lines) + "\n"
 
 
+def close_collected_issues(repo: str, issues: list[dict], comment: str) -> int:
+    gh = shutil.which("gh")
+    closed = 0
+    for iss in issues:
+        num = int(iss.get("number") or 0)
+        if num <= 0:
+            continue
+        if gh:
+            cmd = [gh, "issue", "close", str(num), "--repo", repo]
+            if comment:
+                cmd.extend(["--comment", comment])
+            res = subprocess.run(cmd, text=True, capture_output=True)
+            if res.returncode == 0:
+                closed += 1
+            else:
+                print(f"[feedback] Warning: failed to close issue #{num}: {res.stderr.strip()}")
+    return closed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Collect and group AOBA ESM Textbook feedback issues from GitHub.")
     ap.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo (default: k1bb/aoba)")
@@ -289,6 +308,16 @@ def main() -> None:
     ap.add_argument("--from-json", type=Path, default=None, help="Load issues or exported feedback cart from JSON")
     ap.add_argument("--out", type=Path, default=None, help="Optional output Markdown file path")
     ap.add_argument("--json-out", type=Path, default=None, help="Optional structured JSON output path")
+    ap.add_argument(
+        "--close-issues",
+        action="store_true",
+        help="Automatically close collected GitHub feedback issues via gh CLI after writing digest",
+    )
+    ap.add_argument(
+        "--close-comment",
+        default="教科書の改訂用ダイジェストへ取り込み完了したためクローズします。フィードバックをありがとうございました。",
+        help="Comment posted when closing collected issues with --close-issues",
+    )
     args = ap.parse_args()
 
     if not REPO_RE.match(args.repo):
@@ -316,6 +345,10 @@ def main() -> None:
         print(f"[feedback] Wrote digest ({len(items)} items from {len(issues)} issues) -> {args.out}")
     else:
         print(digest)
+
+    if args.close_issues and args.from_json is None and issues:
+        n_closed = close_collected_issues(args.repo, issues, args.close_comment)
+        print(f"[feedback] Closed {n_closed}/{len(issues)} collected GitHub issues on {args.repo}.")
 
 
 if __name__ == "__main__":

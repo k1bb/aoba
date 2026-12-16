@@ -267,6 +267,18 @@ def enhance_html_structure(body_html: str):
         plain = html.unescape(re.sub(r"<[^>]+>", "", inner)).strip()
         hid = unique_id(slugify_heading(plain))
         heading_records.append({"level": level, "id": hid, "title": plain})
+        if level == 1 and inner.startswith("【ベータ版】"):
+            clean_inner = inner[len("【ベータ版】"):].strip()
+            return (
+                f'<h1 id="{hid}">'
+                f'<span class="h1-beta-row">'
+                f'<span class="h1-beta-stamp">ベータ版</span>'
+                f'<span class="h1-beta-note">BETA EDITION ／ 公開査読・改善要望受付中</span>'
+                f'</span>'
+                f'<span class="h1-title-main">{clean_inner}'
+                f'<a class="anchor-link" href="#{hid}" title="この節へのリンク">#</a></span>'
+                f'</h1>'
+            )
         if level == 2 and re.match(r"^\d+\.", plain):
             toc_chapters.append({"id": hid, "title": plain, "subs": []})
         elif level == 3 and re.match(r"^\d+\.\d+", plain) and toc_chapters:
@@ -1203,6 +1215,9 @@ async function loadEngine(engineKey) {
   if (!tf) {
     self.postMessage({ type: "status", text: "Transformers.js v4.3.2 ランタイムを読み込み中..." });
     tf = await verifyAndLoadTfjs();
+    if (tf.env && tf.env.backends && tf.env.backends.onnx && tf.env.backends.onnx.wasm && !self.crossOriginIsolated) {
+      tf.env.backends.onnx.wasm.numThreads = 1;
+    }
   }
   if (tf.InterruptableStoppingCriteria) {
     stopCriteria = new tf.InterruptableStoppingCriteria();
@@ -2119,6 +2134,9 @@ APP_JS_TEMPLATE = r"""
       if (!tf) {
         emit({ type: "status", text: "Transformers.js v4.3.2 を読み込み中 (file:// 直接モード)..." });
         tf = await verifyAndLoadMainTfjs();
+        if (tf.env && tf.env.backends && tf.env.backends.onnx && tf.env.backends.onnx.wasm && !window.crossOriginIsolated) {
+          tf.env.backends.onnx.wasm.numThreads = 1;
+        }
       }
       if (tf.InterruptableStoppingCriteria) stopCriteria = new tf.InterruptableStoppingCriteria();
       model = null; processor = null; tokenizer = null;
@@ -2935,7 +2953,27 @@ APP_JS_TEMPLATE = r"""
     } catch {}
   }
 
+  function finalizeCartClearAfterIssueOpen(msgEl, backupItems, backupSummary, statusText) {
+    saveCart([]);
+    const sumEl = document.getElementById("fbSummaryInput");
+    if (sumEl) sumEl.value = "";
+    msgEl.className = "fb-result-msg";
+    msgEl.textContent = "";
+    msgEl.appendChild(document.createTextNode(statusText + " "));
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "chat-mini-btn";
+    undoBtn.textContent = "送信キャンセル時はトレイに戻す";
+    undoBtn.addEventListener("click", () => {
+      saveCart(backupItems);
+      if (sumEl) sumEl.value = backupSummary || "";
+      msgEl.textContent = "送信前の要望メモをトレイに復元しました。";
+    });
+    msgEl.appendChild(undoBtn);
+  }
+
   function openPrefilledGitHubIssueFallback(items, reporter, summaryNote) {
+    const backupItems = items.map((it) => Object.assign({}, it));
     const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(feedbackApiInfo.repo) ? feedbackApiInfo.repo : GITHUB_REPO;
     const title = buildFeedbackIssueTitle(items, summaryNote);
     const fullMd = formatCartAsMarkdown(items, reporter, summaryNote);
@@ -2948,14 +2986,12 @@ APP_JS_TEMPLATE = r"""
     if (encodeURIComponent(fullMd).length <= 6200) {
       ghParams.set("body", fullMd);
       window.open(`https://github.com/${repo}/issues/new?${ghParams.toString()}`, "_blank", "noopener,noreferrer");
-      msgEl.className = "fb-result-msg";
-      msgEl.textContent = "GitHub Issue 作成画面を新しいタブで開きました。内容を確認して「Submit new issue」を押してください。";
+      finalizeCartClearAfterIssueOpen(msgEl, backupItems, summaryNote, "GitHub Issue 作成画面を開き、送信済みとしてトレイを空にしました（GitHub側で Submit new issue を押して完了してください）。");
     } else {
       if (navigator.clipboard) navigator.clipboard.writeText(fullMd);
       ghParams.set("body", "（件数が多いため全文 Markdown をクリップボードにコピーしました。このまま本文欄にペーストして送信してください）");
       window.open(`https://github.com/${repo}/issues/new?${ghParams.toString()}`, "_blank", "noopener,noreferrer");
-      msgEl.className = "fb-result-msg";
-      msgEl.textContent = "全文 Markdown をクリップボードにコピーし、GitHub Issue 作成画面を開きました（本文欄に貼り付けて送信してください）。";
+      finalizeCartClearAfterIssueOpen(msgEl, backupItems, summaryNote, "全文 Markdown をコピーして GitHub Issue 作成画面を開き、トレイを空にしました（本文欄に貼り付けて送信してください）。");
     }
   }
 
@@ -3136,8 +3172,8 @@ def build_html_document(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の公開教科書（ローカル Gemma AI チューター搭載）">
-<title>地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
+<meta name="description" content="【ベータ版】地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の公開教科書（ローカル Gemma AI チューター搭載）">
+<title>【ベータ版】地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
 <link rel="icon" type="image/svg+xml" href="assets/aoba_icon.svg">
 {katex_head_tag}
 <style>
@@ -3196,6 +3232,22 @@ body {{
   height: 28px;
   border-radius: 6px;
   flex-shrink: 0;
+}}
+.topbar-beta-pill {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+  color: #ffffff;
+  font-size: 0.80rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid #fdba74;
+  box-shadow: 0 1px 6px rgba(234, 88, 12, 0.35);
+  flex-shrink: 0;
+  line-height: 1.25;
 }}
 .brand-sub {{
   color: #94a3b8;
@@ -3362,6 +3414,48 @@ h1 {{
   padding-bottom: 18px;
   border-bottom: 3px solid var(--accent);
   letter-spacing: -0.01em;
+}}
+.h1-beta-row {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}}
+.h1-beta-stamp {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+  color: #ffffff;
+  font-size: 1.42rem;
+  font-weight: 900;
+  letter-spacing: 0.10em;
+  padding: 6px 20px;
+  border-radius: 10px;
+  border: 2px solid #fdba74;
+  box-shadow: 0 4px 14px rgba(234, 88, 12, 0.28);
+  line-height: 1.2;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}}
+.h1-beta-note {{
+  display: inline-flex;
+  align-items: center;
+  background: #fffbeb;
+  color: #b45309;
+  border: 1.5px solid #fcd34d;
+  font-size: 0.90rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  padding: 5px 14px;
+  border-radius: 999px;
+  line-height: 1.25;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}}
+.h1-title-main {{
+  display: block;
 }}
 h2 {{
   font-size: 1.46rem;
@@ -3612,6 +3706,7 @@ tbody tr:hover {{ background: #f0fdfa; }}
 <header class="topbar">
   <div class="brand">
     {brand_icon_html}
+    <span class="topbar-beta-pill">ベータ版</span>
     <span>地球システムモデル入門</span>
     <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装（全14章・ローカルGemma搭載）</span>
   </div>
@@ -3658,14 +3753,16 @@ tbody tr:hover {{ background: #f0fdfa; }}
 
 
 def write_cloudflare_headers(out_dir: Path) -> None:
+    loopback_http = f"{'http'}://localhost:11434 {'http'}://127.0.0.1:11434"
     csp = "; ".join([
         "default-src 'self'",
-        "script-src 'self' 'wasm-unsafe-eval' cdn.jsdelivr.net challenges.cloudflare.com",
+        "script-src 'self' blob: 'wasm-unsafe-eval' cdn.jsdelivr.net challenges.cloudflare.com",
         "worker-src 'self' blob:",
+        "child-src 'self' blob: challenges.cloudflare.com",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self' data:",
-        "connect-src 'self' cdn.jsdelivr.net huggingface.co *.hf.co *.huggingface.co challenges.cloudflare.com localhost:11434 127.0.0.1:11434",
+        f"connect-src 'self' data: blob: cdn.jsdelivr.net huggingface.co *.huggingface.co *.hf.co *.xethub.hf.co *.cdn.hf.co *.aws.cdn.hf.co *.gcp.cdn.hf.co challenges.cloudflare.com {loopback_http}",
         "frame-src challenges.cloudflare.com",
         "frame-ancestors 'none'",
         "object-src 'none'",
