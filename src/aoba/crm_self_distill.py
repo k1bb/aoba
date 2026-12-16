@@ -72,9 +72,11 @@ from aoba.kernels import (
 )
 from aoba.runtime import (
     can_use_cuda_graph,
+    get_obj_cuda_graph_uid,
     resolve_device_index,
     run_cuda_graph_cached,
     run_cuda_graph_train_step,
+    step_optimizer_zero_sync,
 )
 from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed_val
 
@@ -233,6 +235,7 @@ def _compute_subgrid_structure_core(
     dy: float | None,
     dxs: float,
     dys: float | None,
+    skip_atmo_org: bool = False,
 ) -> torch.Tensor:
     n_col = int(shf_3d.shape[0])
     sfc_stack = torch.cat([shf_3d, lhf_3d, t_rad_3d, alb_vis_3d], dim=0)
@@ -251,9 +254,19 @@ def _compute_subgrid_structure_core(
         torch.zeros_like(cov_sl),
     )
 
-    qn_col_3d = qn_4d.mean(dim=0)
-    qn_std, qn_mi, qn_lp = compute_periodic_spatial_stats(qn_col_3d, dx, dy)
-    w_rms = torch.sqrt(torch.clamp(mean_2d(w_4d * w_4d).mean(dim=0), min=0.0))
+    if skip_atmo_org:
+        z_org = torch.zeros_like(shf_std)
+        qn_std_f = z_org
+        qn_mi = z_org
+        qn_lp_f = z_org
+        w_rms_f = z_org
+    else:
+        qn_col_3d = qn_4d.mean(dim=0)
+        qn_std, qn_mi, qn_lp = compute_periodic_spatial_stats(qn_col_3d, dx, dy)
+        w_rms = torch.sqrt(torch.clamp(mean_2d(w_4d * w_4d).mean(dim=0), min=0.0))
+        qn_std_f = torch.log1p(torch.clamp(qn_std, min=0.0) * 1.0e3)
+        qn_lp_f = torch.log1p(torch.clamp(qn_lp, 0.0, 200.0))
+        w_rms_f = torch.clamp(w_rms, 0.0, 10.0)
 
     return torch.stack([
         torch.clamp(shf_std * 0.01, 0.0, 5.0),
@@ -268,10 +281,10 @@ def _compute_subgrid_structure_core(
         torch.log1p(torch.clamp(tr_lp, 0.0, 200.0)),
         torch.clamp(alb_std * 5.0, 0.0, 5.0),
         alb_mi,
-        torch.log1p(torch.clamp(qn_std, min=0.0) * 1.0e3),
+        qn_std_f,
         qn_mi,
-        torch.log1p(torch.clamp(qn_lp, 0.0, 200.0)),
-        torch.clamp(w_rms, 0.0, 10.0),
+        qn_lp_f,
+        w_rms_f,
     ], dim=1).contiguous()
 
 
@@ -287,6 +300,7 @@ def compute_subgrid_structure_features(
     *,
     dx_sfc: float | None = None,
     dy_sfc: float | None = None,
+    skip_atmo_org: bool = False,
 ) -> torch.Tensor:
     """Build universal `[N, 16]` dimensionless 2D/3D surface-heterogeneity & organization features."""
     from aoba.kernels import dispatch_ossp_subgrid_struct_metal
@@ -302,9 +316,10 @@ def compute_subgrid_structure_features(
         return dispatch_ossp_subgrid_struct_metal(
             shf_3d=shf_3d, lhf_3d=lhf_3d, t_rad_3d=t_rad_3d, alb_vis_3d=alb_vis_3d,
             qn_4d=qn_4d, w_4d=w_4d, dx=dx, dy=dy, dxs=dxs, dys=dys,
+            skip_atmo_org=skip_atmo_org,
         )
     fn = maybe_cuda_compile(_compute_subgrid_structure_core, device=shf_3d.device)
-    return fn(shf_3d, lhf_3d, t_rad_3d, alb_vis_3d, qn_4d, w_4d, dx, dy, dxs, dys)
+    return fn(shf_3d, lhf_3d, t_rad_3d, alb_vis_3d, qn_4d, w_4d, dx, dy, dxs, dys, skip_atmo_org)
 
 
 def extract_crm_distill_features(
@@ -2020,19 +2035,32 @@ class GPUReplayBuffer:
             ], dim=1) if int(tm_res.shape[1]) > 2 else torch.clamp(tm_res, 0.0, 1.0)
             tm_f16 = tm_res.to(torch.float16)
 
-        # 1. Insert 75% into rolling recency ring [0, ring_cap)
+        # 1. Insert 75% into rolling recency ring [0, ring_cap) via contiguous slices
         n_ring = max(1, (3 * b) // 4)
-        idx_ring = (torch.arange(n_ring, device=self.device) + self.write_ptr) % self.ring_cap
-        self.x.index_copy_(0, idx_ring, x_f16[:n_ring])
-        self.ctx_p.index_copy_(0, idx_ring, ctx_p[:n_ring])
-        self.ctx_s.index_copy_(0, idx_ring, ctx_s[:n_ring])
-        self.tgt_p.index_copy_(0, idx_ring, tgt_p[:n_ring])
-        self.tgt_s.index_copy_(0, idx_ring, tgt_s[:n_ring])
+        w0 = int(self.write_ptr)
+        first_chunk = min(n_ring, self.ring_cap - w0)
+        rem_chunk = n_ring - first_chunk
+        w1 = w0 + first_chunk
+        self.x[w0:w1].copy_(x_f16[:first_chunk])
+        self.ctx_p[w0:w1].copy_(ctx_p[:first_chunk])
+        self.ctx_s[w0:w1].copy_(ctx_s[:first_chunk])
+        self.tgt_p[w0:w1].copy_(tgt_p[:first_chunk])
+        self.tgt_s[w0:w1].copy_(tgt_s[:first_chunk])
         if use_sp:
-            self.sub_maps.index_copy_(0, idx_ring, sm_f16[:n_ring])
-            self.tgt_maps.index_copy_(0, idx_ring, tm_f16[:n_ring])
-            self.tgt_has_map.index_copy_(0, idx_ring, tgt_has_map[:n_ring])
-        self.write_ptr = (self.write_ptr + n_ring) % self.ring_cap
+            self.sub_maps[w0:w1].copy_(sm_f16[:first_chunk])
+            self.tgt_maps[w0:w1].copy_(tm_f16[:first_chunk])
+            self.tgt_has_map[w0:w1].copy_(tgt_has_map[:first_chunk])
+        if rem_chunk > 0:
+            self.x[0:rem_chunk].copy_(x_f16[first_chunk:n_ring])
+            self.ctx_p[0:rem_chunk].copy_(ctx_p[first_chunk:n_ring])
+            self.ctx_s[0:rem_chunk].copy_(ctx_s[first_chunk:n_ring])
+            self.tgt_p[0:rem_chunk].copy_(tgt_p[first_chunk:n_ring])
+            self.tgt_s[0:rem_chunk].copy_(tgt_s[first_chunk:n_ring])
+            if use_sp:
+                self.sub_maps[0:rem_chunk].copy_(sm_f16[first_chunk:n_ring])
+                self.tgt_maps[0:rem_chunk].copy_(tm_f16[first_chunk:n_ring])
+                self.tgt_has_map[0:rem_chunk].copy_(tgt_has_map[first_chunk:n_ring])
+        self.write_ptr = (w0 + n_ring) % self.ring_cap
         self.ring_size = min(self.ring_cap, self.ring_size + n_ring)
 
         # 2. Insert 25% into long-horizon uniform reservoir [ring_cap, capacity)
@@ -2453,7 +2481,7 @@ def _select_hybrid_teacher_indices(
             return cohort_members[c_id]
         return torch.nonzero(cohort_id == c_id, as_tuple=False).squeeze(-1)
 
-    n_ood = max(1, n_teach // 6) if (n_teach >= 12 and not in_warmup) else 0
+    n_ood = 0
     if in_warmup:
         # Fast stratified global sweep during sparse warmup while preserving persistent anchor slots
         dwell_w = max(warmup_steps // 4, 1)
@@ -2530,9 +2558,7 @@ def select_teacher_indices(
         bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup)
     else:
         coh_bucket = (state.steps_seen - state.warmup_steps) // state.dwell_steps
-        ood_dwell = min(state.dwell_steps, 12)
-        ood_bucket = (state.steps_seen - state.warmup_steps) // max(ood_dwell, 1)
-        bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup)
+        bucket = ("s", coh_bucket, allow_sparse_warmup)
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
         return cached[1]
@@ -2924,7 +2950,7 @@ def train_student_online(
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(state.net.parameters(), max_norm=2.0)
-        state.optimizer.step()
+        step_optimizer_zero_sync(state.optimizer)
         return [loss_i.detach(), r_thm_i.detach(), r_qn_i.detach()]
 
     use_cg_train = can_use_cuda_graph(x_fresh.device)
@@ -2962,14 +2988,16 @@ def train_student_online(
         if use_cg_train:
             g_key = (
                 "crm_ml_train",
-                id(state.net),
+                get_obj_cuda_graph_uid(state.net),
                 int(xb.shape[0]),
                 int(xb.shape[1]),
                 bool(has_sp_batch),
                 tuple(step_in[5].shape) if has_sp_batch else (),
                 round(float(dt), 6),
             )
-            loss, r_thm, r_qn = run_cuda_graph_train_step(g_key, step_in, _one_grad_step, warmup_calls=3)
+            loss, r_thm, r_qn = run_cuda_graph_train_step(
+                g_key, step_in, _one_grad_step, warmup_calls=0, optimizer=state.optimizer,
+            )
         else:
             loss, r_thm, r_qn = _one_grad_step(step_in)
         state.grad_updates += 1
@@ -2984,8 +3012,9 @@ def train_student_online(
             ema_d = float(state.ema_decay)
         _update_ema_weights(state.ema_net, state.net, ema_d)
 
-    # Update scalar telemetry only every 16 steps via single batched GPU->CPU transfer!
-    if last_loss is not None and (state.steps_seen % 16 == 0 or state.steps_seen == state.warmup_steps - 1):
+    # Update scalar telemetry via single batched GPU->CPU transfer every 16 steps (64 in steady state)!
+    _crm_sync_every = 64 if state.steps_seen >= max(state.warmup_steps + 32, 64) else 16
+    if last_loss is not None and (state.steps_seen % _crm_sync_every == 0 or state.steps_seen == state.warmup_steps - 1):
         lv, rt, rq = torch.stack([last_loss.detach(), last_rthm.detach(), last_rqn.detach()]).cpu().tolist()
         if math.isfinite(lv) and math.isfinite(rt) and math.isfinite(rq):
             alpha = 0.2
@@ -3016,7 +3045,7 @@ def predict_student_columns(
     dt: float,
     *,
     sub_maps_stu: torch.Tensor | None = None,  # [N_s, 6, ny, nx] optional spatial maps for placement
-    chunk_size: int = 65536,
+    chunk_size: int = 196608,
     use_cuda_graph: bool = True,
     buoy_flux_sfc: torch.Tensor | None = None,  # [N_s] surface kinematic buoyancy flux [m^2 s^-3]
     m_org: torch.Tensor | None = None,          # [N_s] SCVT-advected organization index [0, 1]
@@ -3049,7 +3078,9 @@ def predict_student_columns(
             sa_all = torch.empty((n_s, _N_SCAL_OUT), device=dev, dtype=torch.float32)
             pb_all = torch.empty((n_s, _N_PROF_OUT, nz), device=dev, dtype=torch.float32)
             sb_all = torch.empty((n_s, _N_SCAL_OUT), device=dev, dtype=torch.float32)
-        if want_sp and sm_i is not None:
+        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
+        single_chunk = n_s <= chunk_size
+        if want_sp and sm_i is not None and not single_chunk:
             ny_s, nx_s = int(sm_i.shape[-2]), int(sm_i.shape[-1])
             sc_all = torch.empty((n_s, ny_s, nx_s), device=dev, dtype=torch.float32)
             sp_all = torch.empty((n_s, ny_s, nx_s), device=dev, dtype=torch.float32)
@@ -3059,52 +3090,78 @@ def predict_student_columns(
         else:
             sc_all = sp_all = dt_cp_all = dq_cp_all = ug_all = None
 
-        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
-        for i0 in range(0, n_s, chunk_size):
-            i1 = min(i0 + chunk_size, n_s)
-            if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
-                i1 = n_s
+        if single_chunk:
+            x_c = x_i
+            sm_c = sm_i
             if amp_dtype is not None:
                 with torch.amp.autocast(dev.type, dtype=amp_dtype):
-                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
-                    if want_sp and sm_i is not None:
-                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_c)
+                    if want_sp and sm_c is not None:
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_c)
                 pa, sa = pa.float(), sa.float()
                 pb, sb = pb.float(), sb.float()
             else:
-                pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
-                if want_sp and sm_i is not None:
-                    sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
-            for _out_t in (pa, sa, pb, sb):
-                torch.nan_to_num_(_out_t, nan=0.0, posinf=0.0, neginf=0.0)
-            if want_sp and sm_i is not None:
-                sc_c = sc_c.float()
-                sp_c = sp_c.float()
-                dtc_c = dtc_c.float()
-                dqc_c = dqc_c.float()
-                ugc_c = ugc_c.float()
-                for _sp_t in (sc_c, sp_c, dtc_c, dqc_c, ugc_c):
-                    torch.nan_to_num_(_sp_t, nan=0.0, posinf=0.0, neginf=0.0)
+                pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_c)
+                if want_sp and sm_c is not None:
+                    sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_c)
+            torch.nan_to_num_(pa, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(sa, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(pb, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(sb, nan=0.0, posinf=0.0, neginf=0.0)
+            if want_sp and sm_c is not None:
+                sc_all = torch.nan_to_num(sc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                sp_all = torch.nan_to_num(sp_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                dt_cp_all = torch.nan_to_num(dtc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                dq_cp_all = torch.nan_to_num(dqc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                ug_all = torch.nan_to_num(ugc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
             if use_fused_ens:
                 assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
                 dispatch_crm_ens_mean_unc_transpose_metal(
                     pa=pa, sa=sa, pb=pb, sb=sb,
-                    p_mean_soa=p_mean_soa, s_mean=s_mean_all, unc_out=unc_v, col_off=i0,
+                    p_mean_soa=p_mean_soa, s_mean=s_mean_all, unc_out=unc_v, col_off=0,
                 )
             else:
-                assert pa_all is not None and sa_all is not None and pb_all is not None and sb_all is not None
-                pa_all[i0:i1] = pa.float()
-                sa_all[i0:i1] = sa.float()
-                pb_all[i0:i1] = pb.float()
-                sb_all[i0:i1] = sb.float()
-            if want_sp and sc_all is not None and sp_all is not None and dt_cp_all is not None and dq_cp_all is not None and ug_all is not None:
-                sc_all[i0:i1] = sc_c
-                sp_all[i0:i1] = sp_c
-                dt_cp_all[i0:i1] = dtc_c
-                dq_cp_all[i0:i1] = dqc_c
-                ug_all[i0:i1] = ugc_c
-            if i1 >= n_s:
-                break
+                pa_all, sa_all, pb_all, sb_all = pa, sa, pb, sb
+        else:
+            for i0 in range(0, n_s, chunk_size):
+                i1 = min(i0 + chunk_size, n_s)
+                if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
+                    i1 = n_s
+                if amp_dtype is not None:
+                    with torch.amp.autocast(dev.type, dtype=amp_dtype):
+                        pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
+                        if want_sp and sm_i is not None:
+                            sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                    pa, sa = pa.float(), sa.float()
+                    pb, sb = pb.float(), sb.float()
+                else:
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
+                    if want_sp and sm_i is not None:
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                torch.nan_to_num_(pa, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sa, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(pb, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sb, nan=0.0, posinf=0.0, neginf=0.0)
+                if want_sp and sc_all is not None and sp_all is not None and dt_cp_all is not None and dq_cp_all is not None and ug_all is not None:
+                    sc_all[i0:i1] = torch.nan_to_num(sc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    sp_all[i0:i1] = torch.nan_to_num(sp_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    dt_cp_all[i0:i1] = torch.nan_to_num(dtc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    dq_cp_all[i0:i1] = torch.nan_to_num(dqc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    ug_all[i0:i1] = torch.nan_to_num(ugc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                if use_fused_ens:
+                    assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
+                    dispatch_crm_ens_mean_unc_transpose_metal(
+                        pa=pa, sa=sa, pb=pb, sb=sb,
+                        p_mean_soa=p_mean_soa, s_mean=s_mean_all, unc_out=unc_v, col_off=i0,
+                    )
+                else:
+                    assert pa_all is not None and sa_all is not None and pb_all is not None and sb_all is not None
+                    pa_all[i0:i1] = pa
+                    sa_all[i0:i1] = sa
+                    pb_all[i0:i1] = pb
+                    sb_all[i0:i1] = sb
+                if i1 >= n_s:
+                    break
 
         if use_fused_ens:
             assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
@@ -3148,7 +3205,7 @@ def predict_student_columns(
     if use_cuda_graph and can_use_cuda_graph(dev):
         g_key = (
             "crm_ml_predict",
-            id(infer_net),
+            get_obj_cuda_graph_uid(infer_net),
             n_s,
             nz,
             int(x_stu.shape[1]),
@@ -3157,7 +3214,7 @@ def predict_student_columns(
             round(float(dt), 6),
             int(chunk_size),
         )
-        res_t = run_cuda_graph_cached(g_key, live_in, _pred_core, warmup_calls=2, clone_outputs=True)
+        res_t = run_cuda_graph_cached(g_key, live_in, _pred_core, warmup_calls=0, clone_outputs=False, pool_tag="crm_ml_predict")
     else:
         res_t = _pred_core(live_in)
 
@@ -4519,7 +4576,7 @@ def train_rad_student_online(
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(state.net.parameters(), max_norm=2.0)
-        state.optimizer.step()
+        step_optimizer_zero_sync(state.optimizer)
         return [loss_i.detach(), r_olr_i.detach(), r_asr_i.detach()]
 
     use_cg_rad = can_use_cuda_graph(x_fresh.device)
@@ -4537,8 +4594,10 @@ def train_rad_student_online(
 
         step_in = [xb, cpb, csb, tqb, tsb]
         if use_cg_rad:
-            g_key = ("rad_ml_train", id(state.net), int(xb.shape[0]), int(xb.shape[1]), int(cpb.shape[0]))
-            loss, r_olr, r_asr = run_cuda_graph_train_step(g_key, step_in, _one_rad_grad_step, warmup_calls=3)
+            g_key = ("rad_ml_train", get_obj_cuda_graph_uid(state.net), int(xb.shape[0]), int(xb.shape[1]), int(cpb.shape[0]))
+            loss, r_olr, r_asr = run_cuda_graph_train_step(
+                g_key, step_in, _one_rad_grad_step, warmup_calls=0, optimizer=state.optimizer,
+            )
         else:
             loss, r_olr, r_asr = _one_rad_grad_step(step_in)
         state.grad_updates += 1
@@ -4547,7 +4606,7 @@ def train_rad_student_online(
     if last_loss is not None and state.ema_net is not None:
         _update_ema_weights(state.ema_net, state.net, rad_ema_d)
 
-    sync_every = 4 if not is_rad_ready else 16
+    sync_every = 4 if not is_rad_ready else (64 if state.steps_seen >= max(state.warmup_steps + 32, 64) else 16)
     need_rmse_sync = (
         state.steps_seen == state.warmup_steps - 1
         or (state.ema_val_rmse_olr >= 98.0 and state.ema_val_rmse_asr >= 98.0)
@@ -4587,7 +4646,7 @@ def predict_rad_student_columns(
     alb_nf: torch.Tensor,       # [M_s]
     emiss_sfc: torch.Tensor,    # [M_s]
     t_sfc: torch.Tensor,        # [M_s]
-    chunk_size: int = 32768,
+    chunk_size: int = 196608,
     mu0: torch.Tensor | None = None,  # [M_s]
     use_cuda_graph: bool = True,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
@@ -4601,6 +4660,24 @@ def predict_rad_student_columns(
 
     def _rad_pred_core(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         x_i, cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i, mu0_i = inp
+        if m_s <= chunk_size:
+            qa, sa, qb, sb = infer_net(x_i)
+            qa_f, sa_f = qa.float(), sa.float()
+            qb_f, sb_f = qb.float(), sb.float()
+            torch.nan_to_num_(qa_f, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(sa_f, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(qb_f, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(sb_f, nan=0.0, posinf=0.0, neginf=0.0)
+            out_c = apply_exact_rad_conservation_closure(
+                0.5 * (qa_f + qb_f), 0.5 * (sa_f + sb_f),
+                cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i, mu0=mu0_i,
+            )
+            unc_v = (qa_f - qb_f).abs().mean(dim=1) + (sa_f - sb_f).abs().mean(dim=1)
+            return [
+                out_c["q_rad"], out_c["sw1_dir"], out_c["sw1_dif"], out_c["sw2_dir"],
+                out_c["sw2_dif"], out_c["lw_dn"], out_c["olr"], out_c["asr"], unc_v,
+            ]
+
         q_rad_out = torch.empty((nz, m_s), device=dev, dtype=torch.float32)
         sw1d_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         sw1f_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
@@ -4611,18 +4688,15 @@ def predict_rad_student_columns(
         asr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         unc_v = torch.empty((m_s,), device=dev, dtype=torch.float32)
 
-        amp_dtype = None
         for i0 in range(0, m_s, chunk_size):
             i1 = min(i0 + chunk_size, m_s)
-            if amp_dtype is not None:
-                with torch.amp.autocast(dev.type, dtype=amp_dtype):
-                    qa, sa, qb, sb = infer_net(x_i[i0:i1])
-            else:
-                qa, sa, qb, sb = infer_net(x_i[i0:i1])
+            qa, sa, qb, sb = infer_net(x_i[i0:i1])
             qa_f, sa_f = qa.float(), sa.float()
             qb_f, sb_f = qb.float(), sb.float()
-            for _out_r in (qa_f, sa_f, qb_f, sb_f):
-                torch.nan_to_num_(_out_r, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(qa_f, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(sa_f, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(qb_f, nan=0.0, posinf=0.0, neginf=0.0)
+            torch.nan_to_num_(sb_f, nan=0.0, posinf=0.0, neginf=0.0)
             q_mean_c = 0.5 * (qa_f + qb_f)
             s_mean_c = 0.5 * (sa_f + sb_f)
             out_c = apply_exact_rad_conservation_closure(
@@ -4648,8 +4722,8 @@ def predict_rad_student_columns(
 
     live_in = [x_stu, cp_layer, s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, mu0_eff]
     if use_cuda_graph and can_use_cuda_graph(dev):
-        g_key = ("rad_ml_predict", id(infer_net), m_s, nz, int(x_stu.shape[1]))
-        res_t = run_cuda_graph_cached(g_key, live_in, _rad_pred_core, warmup_calls=2, clone_outputs=True)
+        g_key = ("rad_ml_predict", get_obj_cuda_graph_uid(infer_net), m_s, nz, int(x_stu.shape[1]))
+        res_t = run_cuda_graph_cached(g_key, live_in, _rad_pred_core, warmup_calls=0, clone_outputs=False, pool_tag="rad_ml_predict")
     else:
         res_t = _rad_pred_core(live_in)
 

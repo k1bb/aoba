@@ -610,6 +610,7 @@ def test_scvt_fct_and_ac_helmholtz_gpu_parity() -> None:
     st_gpu = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
     for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
         getattr(st_gpu, attr).copy_(getattr(st_cpu, attr).to(dev))
+    init_snap = {attr: getattr(st_gpu, attr).clone() for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p")}
 
     u_c_in = 8.0 * torch.randn((32, int(mesh_cpu.n_edges)), dtype=torch.float32)
     u_a_in = 8.0 * torch.randn((3, 32, nc_f), dtype=torch.float32)  # deliberately non-tangent
@@ -626,15 +627,17 @@ def test_scvt_fct_and_ac_helmholtz_gpu_parity() -> None:
     assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 1.0e-4
     assert (st_gpu.u_xyz.cpu() - st_cpu.u_xyz).abs().max().item() < 1.0e-4
     assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 1.0e-4
-    assert (uh_g_step.cpu() - uh_c_step).abs().max().item() < 1.0e-3
+    m_cell_ref = st_cpu.rho_d * vg_cpu.dzeta_c.unsqueeze(-1)
+    m_edge_ref = 0.5 * (m_cell_ref[:, c0] + m_cell_ref[:, c1])
+    assert ((uh_g_step.cpu() - uh_c_step).abs() / m_edge_ref).max().item() < 1.0e-5
     assert (om_g_step.cpu() - om_c_step).abs().max().item() < 1.0e-4
 
     # 3. Verify scvt_fast_cell_hevi L2 stackless variant matches 768B stack variant < 1e-6
     from aoba.autotune import override_autotune_config
 
     st_g2 = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
-    for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
-        getattr(st_g2, attr).copy_(getattr(st_cpu, attr).to(dev))
+    for attr, val in init_snap.items():
+        getattr(st_g2, attr).copy_(val)
     with override_autotune_config({"block_sizes": {}, "flags": {"use_scvt_hevi_l2_stack": True}}):
         uh_l2, om_l2 = step_scvt_ac_rk3_hevi(st_g2, mesh_gpu, vg_gpu, dt_dyn=360.0)
     assert (st_g2.rho_d - st_gpu.rho_d).abs().max().item() < 1.0e-6

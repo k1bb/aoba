@@ -45,6 +45,17 @@ inline float esm_expm1(float x) {
     return exp(x) - 1.0f;
 }
 
+inline float esm_erfc(float x) {
+    float z = min(fabs(x), 12.0f);
+    float t = 1.0f / (1.0f + 0.5f * z);
+    float poly = t * exp(
+        -z * z - 1.26551223f + t * (1.00002368f + t * (0.37409196f + t * (0.09678418f
+        + t * (-0.18628806f + t * (0.27886807f + t * (-1.13520398f + t * (1.48851587f
+        + t * (-0.82215223f + t * 0.17087277f))))))))
+    );
+    return (x >= 0.0f) ? poly : (2.0f - poly);
+}
+
 inline float esm_warp_sum(float v) {
     v += simd_shuffle_xor(v, ushort(16));
     v += simd_shuffle_xor(v, ushort(8));
@@ -2997,7 +3008,7 @@ kernel void explicit_lightning_hadv_simd_2d(
 }
 
 // Shared-memory fused 3D CRM lightning horizontal donor-cell advection across all n_sub substeps.
-// Uses Y-folded multi-point mapping (1..4 cols/thread) so 8x8..32x32 (ny*nx <= 1024) run in 1 kernel with 12 KB SMEM.
+// Uses Y-folded multi-point mapping (1..4 cols/thread) so 8x8..40x40 (ny*nx <= 1600) run in 1 kernel with <=19.2 KB SMEM.
 kernel void explicit_lightning_hadv_tg_3d(
     device const float* q_chg_in  [[buffer(0)]], // [5, nz, nc, ny, nx]
     device float* q_chg_out       [[buffer(1)]], // [5, nz, nc, ny, nx]
@@ -3014,8 +3025,8 @@ kernel void explicit_lightning_hadv_tg_3d(
     uint nx = uint(u_p0.z & 0xFFFFul);
     uint n_sub = uint(u_p0.w);
     uint stride_c = ny * nx;
-    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : 256u);
-    if (nz == 0ul || nc == 0ul || ny <= 1u || nx <= 1u || stride_c > 1024u || lid >= bdim) return;
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : ((stride_c <= 1024u) ? 256u : 416u));
+    if (nz == 0ul || nc == 0ul || ny <= 1u || nx <= 1u || stride_c > 1600u || lid >= bdim) return;
 
     ulong n_rows = 5ul * nz * nc;
     ulong row_u = ulong(row_id);
@@ -3053,9 +3064,9 @@ kernel void explicit_lightning_hadv_tg_3d(
         }
     }
 
-    threadgroup float sm_q[1024];
-    threadgroup float sm_fx[1024];
-    threadgroup float sm_fy[1024];
+    threadgroup float sm_q[1600];
+    threadgroup float sm_fx[1600];
+    threadgroup float sm_fy[1600];
 
     for (uint sub = 0u; sub < n_sub; ++sub) {
         #pragma unroll
@@ -4307,6 +4318,228 @@ kernel void crm_evap_scan_bwd(
         adj_p_down = g_pb;
     }
 }
+
+// -------------------------------------------------------------------------
+// 20b. Fused Hydrophobic->Hydrophilic BC Aging, BC Deposition & 5/6-Mode ARG00 CCN
+//      1 thread per atmospheric column (zero [6, 40, nc] temporary allocations)
+// -------------------------------------------------------------------------
+kernel void aerosol_bc_aging_arg00_ccn_col(
+    device const float* rho_d         [[buffer(0)]],   // [nz, nc]
+    device const float* dz_c          [[buffer(1)]],   // [nz, dz_cols]
+    device const float* q_ss          [[buffer(2)]],   // [nz, nc]
+    device const float* q_so4         [[buffer(3)]],   // [nz, nc]
+    device const float* q_bc          [[buffer(4)]],   // [nz, nc] (post-step)
+    device const float* q_oc          [[buffer(5)]],   // [nz, nc]
+    device const float* q_dust        [[buffer(6)]],   // [nz, nc] or dummy[1]
+    device const float* temp_3d       [[buffer(7)]],   // [nz, nc] or dummy[1]
+    device const float* pres_3d       [[buffer(8)]],   // [nz, nc] or dummy[1]
+    device const float* w_eff         [[buffer(9)]],   // [nz, nc], [nc], or dummy[1]
+    device const float* q_bc_pre      [[buffer(10)]],  // [nz, nc]
+    device const float* f_phil_in     [[buffer(11)]],  // [nz, nc]
+    device const float* emis_bc       [[buffer(12)]],  // [nc]
+    device const float* emis_bc_fire  [[buffer(13)]],  // [nc]
+    device const float* plume_top_m   [[buffer(14)]],  // [nc]
+    device float* f_phil_out          [[buffer(15)]],  // [nz, nc]
+    device float* ccn_3d_out          [[buffer(16)]],  // [nz, nc]
+    device float* ccn_0_out           [[buffer(17)]],  // [nc]
+    device float* inp_bc_out          [[buffer(18)]],  // [nz, nc]
+    device float* dep_bc_out          [[buffer(19)]],  // [nc]
+    constant ulong4& u_p0             [[buffer(20)]],  // [nz, nc, dz_cols, flags]
+    constant float4& f_p0             [[buffer(21)]],  // [dt, alpha_age_bc, bc_fire_phil_init, bc_anthro_phil_init]
+    constant float4& f_p1             [[buffer(22)]],  // [T_FREEZE, R_D, EPS_WATER, L_V0]
+    constant float4& f_p2             [[buffer(23)]],  // [GRAVITY, CP_D, w_scalar, max_ccn_m3]
+    uint col                          [[thread_position_in_grid]])
+{
+    const uint nz = uint(u_p0.x);
+    const uint nc = uint(u_p0.y);
+    if (col >= nc || nz == 0u) return;
+
+    const uint dz_cols = max(uint(u_p0.z), 1u);
+    const uint dz_col = (dz_cols > 1u) ? col : 0u;
+    const uint flags = uint(u_p0.w);
+    const bool has_dust = (flags & 1u) != 0u;
+    const bool has_temp = (flags & 2u) != 0u;
+    const bool has_pres = (flags & 4u) != 0u;
+    const uint w_mode = (flags >> 3u) & 3u;
+
+    const float dt = f_p0.x;
+    const float alpha_age = f_p0.y;
+    const float f_fire_init = f_p0.z;
+    const float f_anthro_init = f_p0.w;
+    const float T_FREEZE = f_p1.x;
+    const float R_D = f_p1.y;
+    const float EPS_WATER = f_p1.z;
+    const float L_V0 = f_p1.w;
+    const float GRAVITY = f_p2.x;
+    const float CP_D = f_p2.y;
+    const float w_scalar = f_p2.z;
+    const float max_ccn_m3 = f_p2.w;
+
+    const float r_v = R_D / EPS_WATER;
+    const float rho_w = 1000.0f;
+    const uint n_modes = has_dust ? 6u : 5u;
+
+    const float c_m_part_inv[6] = {4.75954653e+16f, 3.00821091e+13f, 8.30688158e+16f, 3.95311846e+17f, 4.37776986e+17f, 2.41824315e+14f};
+    const float c_sm_coef[6] = {1.25333268e+10f, 5.65014868e+08f, 2.57777125e+10f, 1.00802047e+11f, 1.52145155e+11f, 1.07321175e+10f};
+    const float c_f1[6] = {8.68586022e-01f, 1.66193960e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.66193960e+00f};
+    const float c_f2[6] = {1.11750091e+00f, 1.17328680e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.17328680e+00f};
+    const float c_inv_sig_den[6] = {1.00298060e+00f, 6.80092964e-01f, 8.01999346e-01f, 8.01999346e-01f, 8.01999346e-01f, 6.80092964e-01f};
+
+    const float e_bc = emis_bc[col];
+    const float e_fire = emis_bc_fire[col];
+    const float e_anthro = max(e_bc - e_fire, 0.0f);
+    const float zp_raw = plume_top_m[col];
+    const float zp = (zp_raw > 0.0f) ? zp_raw : 0.0f;
+    const float fire_loft = (zp > 0.0f) ? e_fire : 0.0f;
+    const float e_grd = e_anthro + (e_fire - fire_loft);
+    const float f_grd_src = (e_grd > 1.0e-30f)
+        ? ((f_fire_init * (e_fire - fire_loft) + f_anthro_init * e_anthro) / max(e_grd, 1.0e-30f))
+        : 0.0f;
+
+    float z_cov = 1.0f;
+    if (zp > 0.0f && fire_loft > 0.0f) {
+        float z_sum = 0.0f;
+        float zb = 0.0f;
+        for (uint k = 0u; k < nz; ++k) {
+            float dz_k = dz_c[k * dz_cols + dz_col];
+            float zt = zb + dz_k;
+            z_sum += max(min(zt, zp) - zb, 0.0f);
+            zb = zt;
+        }
+        z_cov = max(z_sum, 1.0f);
+    }
+
+    float bc_before_sum = 0.0f;
+    float bc_after_sum = 0.0f;
+    float pbl_sum = 0.0f;
+    float pbl_cnt = 0.0f;
+    float z_bot = 0.0f;
+
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        float dz_k = dz_c[k * dz_cols + dz_col];
+        float z_top = z_bot + dz_k;
+        float z_rel = z_top - 0.5f * dz_k;
+
+        float rho_k = rho_d[idx];
+        float mass_k = max(rho_k * dz_k, 0.0f);
+        float qbc_pre_k = max(q_bc_pre[idx], 0.0f);
+        float qbc_post_k = max(q_bc[idx], 0.0f);
+        bc_before_sum += mass_k * qbc_pre_k;
+        bc_after_sum += mass_k * qbc_post_k;
+
+        float mass_safe = max(mass_k, 1.0e-5f);
+        float dq_grd = (k == 0u) ? ((dt * e_grd) / mass_safe) : 0.0f;
+        float dz_ov = (zp > 0.0f) ? max(min(z_top, zp) - z_bot, 0.0f) : 0.0f;
+        float dq_pl = (zp > 0.0f && dz_ov > 0.0f) ? ((dt * fire_loft * (dz_ov / z_cov)) / mass_safe) : 0.0f;
+        float q_tot_src = qbc_pre_k + dq_pl + dq_grd;
+        float f_num = qbc_pre_k * clamp(f_phil_in[idx], 0.0f, 1.0f) + dq_pl * f_fire_init + dq_grd * f_grd_src;
+        float f_dil = (q_tot_src > 1.0e-20f) ? (f_num / max(q_tot_src, 1.0e-20f)) : 0.0f;
+        float f_phil_new = clamp(f_dil + alpha_age * (1.0f - f_dil), 0.0f, 1.0f);
+        f_phil_out[idx] = f_phil_new;
+        inp_bc_out[idx] = clamp(q_bc[idx] * 5.0e8f, 0.0f, 2.0f);
+
+        if (z_bot < 22000.0f) {
+            float t_c = has_temp ? clamp(temp_3d[idx], 200.0f, 340.0f) : 285.0f;
+            float p_c = has_pres ? clamp(pres_3d[idx], 5000.0f, 120000.0f) : clamp(rho_k * R_D * t_c, 5000.0f, 120000.0f);
+            float w_k = (w_mode == 2u) ? max(w_eff[idx], 0.05f) : ((w_mode == 1u) ? max(w_eff[col], 0.05f) : max(w_scalar, 0.05f));
+            w_k = min(w_k, 20.0f);
+
+            float rho_a = max(rho_k, 0.02f);
+            float tc_c = t_c - T_FREEZE;
+            float es = 611.2f * exp(clamp(17.67f * tc_c / max(t_c - 29.65f, 20.0f), -30.0f, 10.0f));
+            float a_kel = (2.0f * 0.075f) / (rho_w * r_v * t_c);
+            float dv = 2.11e-5f * pow(t_c / T_FREEZE, 1.94f) * (101325.0f / p_c);
+            float ka = 2.4e-2f + 7.5e-5f * tc_c;
+            float g_grow = 1.0f / (
+                (rho_w * r_v * t_c) / max(es * dv, 1.0e-12f)
+                + (L_V0 * rho_w / (ka * t_c)) * ((L_V0 / (r_v * t_c)) - 1.0f)
+            );
+            float alpha_w = max(
+                (GRAVITY * L_V0 / (CP_D * r_v * t_c * t_c) - GRAVITY / (R_D * t_c)) * w_k,
+                1.0e-8f
+            );
+            float gamma_arg = ((p_c / max(EPS_WATER * es, 1.0e-6f)) + (L_V0 * L_V0) / (CP_D * r_v * t_c * t_c)) / rho_a;
+            float aw_over_g = alpha_w / max(g_grow, 1.0e-15f);
+            float zeta = (2.0f / 3.0f) * a_kel * sqrt(aw_over_g);
+            float eta_num = (aw_over_g * sqrt(aw_over_g)) / (2.0f * 3.14159265f * rho_w * gamma_arg);
+            float a_kel_32 = a_kel * sqrt(a_kel);
+
+            float qss_p = max(q_ss[idx], 0.0f);
+            float qm[6];
+            qm[0] = 0.006f * qss_p;
+            qm[1] = 0.994f * qss_p;
+            qm[2] = max(q_so4[idx], 0.0f);
+            qm[3] = max(q_oc[idx], 0.0f);
+            qm[4] = qbc_post_k * f_phil_new;
+            qm[5] = has_dust ? max(q_dust[idx], 0.0f) : 0.0f;
+
+            float n_i_arr[6];
+            float sm_i_arr[6];
+            float inv_smax2 = 0.0f;
+            #pragma unroll
+            for (uint m = 0u; m < 6u; ++m) {
+                float ni = ((m < n_modes) ? ((rho_k * qm[m]) * c_m_part_inv[m]) : 0.0f);
+                n_i_arr[m] = ni;
+                float smi = c_sm_coef[m] * a_kel_32;
+                sm_i_arr[m] = smi;
+                if (ni > 1.0f) {
+                    float sm_sq = max(smi * smi, 1.0e-12f);
+                    float eta_i = eta_num / max(ni, 1.0e-3f);
+                    float z_over_eta = zeta / eta_i;
+                    float term_1 = c_f1[m] * (z_over_eta * sqrt(z_over_eta));
+                    float r_s = sm_sq / (eta_i + 3.0f * zeta);
+                    float term_2 = c_f2[m] * sqrt(r_s * sqrt(r_s));
+                    inv_smax2 += (term_1 + term_2) / sm_sq;
+                }
+            }
+
+            float ccn_raw = 0.0f;
+            if (inv_smax2 > 1.0e-6f) {
+                float s_max = rsqrt(max(inv_smax2, 1.0e-6f));
+                float s_max_safe = max(s_max, 1.0e-8f);
+                float n_act = 0.0f;
+                #pragma unroll
+                for (uint m = 0u; m < 6u; ++m) {
+                    float ni = n_i_arr[m];
+                    if (ni > 1.0f) {
+                        float u_i = log(clamp(sm_i_arr[m] / s_max_safe, 1.0e-4f, 1.0e4f)) * c_inv_sig_den[m];
+                        float frac_i = 0.5f * esm_erfc(u_i);
+                        n_act += ni * frac_i;
+                    }
+                }
+                ccn_raw = clamp(n_act, 0.0f, max_ccn_m3);
+            }
+            ccn_3d_out[idx] = ccn_raw;
+            if (z_rel <= 1200.0f) {
+                pbl_sum += ccn_raw;
+                pbl_cnt += 1.0f;
+            }
+        } else {
+            ccn_3d_out[idx] = 0.0f;
+        }
+        z_bot = z_top;
+    }
+
+    dep_bc_out[col] = max((bc_before_sum + dt * e_bc - bc_after_sum) / max(dt, 1.0f), 0.0f);
+    float ccn_pbl = pbl_sum / max(pbl_cnt, 1.0f);
+
+    z_bot = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        float dz_k = dz_c[k * dz_cols + dz_col];
+        float z_top = z_bot + dz_k;
+        float z_rel = z_top - 0.5f * dz_k;
+        float ccn_loft = ccn_pbl * exp(-clamp(z_rel / 6500.0f, 0.0f, 20.0f));
+        float ccn_base = (z_bot < 22000.0f) ? max(ccn_3d_out[idx], ccn_loft) : ccn_loft;
+        float ccn_eff = clamp(ccn_base + 6.0e6f, 1.2e7f, 5.0e9f);
+        ccn_3d_out[idx] = ccn_eff;
+        if (k == 0u) {
+            ccn_0_out[col] = ccn_eff;
+        }
+        z_bot = z_top;
+    }
+}
 """
 
 
@@ -5451,10 +5684,10 @@ def run_explicit_bulk_lightning_metal(
                 group_size=(32,),
             )
             q_charge_in = q_pong
-        elif hadv_flags == 3 and ny > 1 and nx > 1 and (ny * nx) <= 1024:
+        elif hadv_flags == 3 and ny > 1 and nx > 1 and (ny * nx) <= 1600:
             n_rows = 5 * nz * nc
             stride_c = ny * nx
-            grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else 256)
+            grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else (256 if stride_c <= 1024 else 416))
             lib.explicit_lightning_hadv_tg_3d(
                 q_in,
                 q_pong,
@@ -5692,3 +5925,93 @@ def run_crm_evap_scan_bwd_metal(
         threads=b_cnt,
     )
     return g_p_fall, g_qs_eq, g_qv_new, g_gamma_eq, g_f_cld_pred, g_om_eq
+
+
+def run_aerosol_bc_aging_arg00_ccn_metal(
+    lib: Any,
+    *,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    q_ss: torch.Tensor,
+    q_so4: torch.Tensor,
+    q_bc: torch.Tensor,
+    q_oc: torch.Tensor,
+    q_bc_pre: torch.Tensor,
+    f_bc_phil: torch.Tensor,
+    emis_bc: torch.Tensor,
+    emis_bc_fire: torch.Tensor,
+    plume_top_m: torch.Tensor,
+    dt: float,
+    alpha_age_bc: float,
+    bc_fire_phil_init: float,
+    bc_anthro_phil_init: float,
+    q_dust_3d: torch.Tensor | None = None,
+    temp_3d: torch.Tensor | None = None,
+    pres_3d: torch.Tensor | None = None,
+    w_eff: float | torch.Tensor = 0.4,
+    max_ccn_m3: float = 5.0e9,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Execute fused BC hydrophilic aging, BC deposition, and 5/6-mode ARG00 CCN activation on Metal/CUDA."""
+    nz, nc = int(rho_d.shape[0]), int(rho_d.shape[1])
+    dev = rho_d.device
+    dz_2d = dz_c.view(nz, -1).contiguous()
+    dz_cols = int(dz_2d.shape[1])
+    dummy = torch.zeros((1,), dtype=torch.float32, device=dev)
+
+    has_dust = q_dust_3d is not None
+    has_temp = temp_3d is not None
+    has_pres = pres_3d is not None
+    if isinstance(w_eff, torch.Tensor):
+        if w_eff.shape == rho_d.shape:
+            w_mode = 2
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).contiguous()
+        elif w_eff.ndim == 1 and int(w_eff.shape[0]) == nc:
+            w_mode = 1
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).contiguous()
+        elif w_eff.ndim == 2 and w_eff.shape == (1, nc):
+            w_mode = 1
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).reshape(nc).contiguous()
+        else:
+            w_mode = 2
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).expand(nz, nc).contiguous()
+        w_scalar = 0.4
+    else:
+        w_mode = 0
+        w_buf = dummy
+        w_scalar = float(w_eff)
+
+    flags = (1 if has_dust else 0) | (2 if has_temp else 0) | (4 if has_pres else 0) | (w_mode << 3)
+    f_phil_out = torch.empty_like(rho_d)
+    ccn_3d_out = torch.empty_like(rho_d)
+    ccn_0_out = torch.empty((nc,), dtype=rho_d.dtype, device=dev)
+    inp_bc_out = torch.empty_like(rho_d)
+    dep_bc_out = torch.empty((nc,), dtype=rho_d.dtype, device=dev)
+
+    lib.aerosol_bc_aging_arg00_ccn_col(
+        rho_d.contiguous(),
+        dz_2d,
+        q_ss.contiguous(),
+        q_so4.contiguous(),
+        q_bc.contiguous(),
+        q_oc.contiguous(),
+        q_dust_3d.contiguous() if q_dust_3d is not None else dummy,
+        temp_3d.contiguous() if temp_3d is not None else dummy,
+        pres_3d.contiguous() if pres_3d is not None else dummy,
+        w_buf,
+        q_bc_pre.contiguous(),
+        f_bc_phil.contiguous(),
+        emis_bc.reshape(nc).contiguous(),
+        emis_bc_fire.reshape(nc).contiguous(),
+        plume_top_m.reshape(nc).contiguous(),
+        f_phil_out,
+        ccn_3d_out,
+        ccn_0_out,
+        inp_bc_out,
+        dep_bc_out,
+        [nz, nc, dz_cols, flags],
+        [float(dt), float(alpha_age_bc), float(bc_fire_phil_init), float(bc_anthro_phil_init)],
+        [float(C.T_FREEZE), float(C.R_D), float(C.EPS_WATER), float(C.L_V0)],
+        [float(C.GRAVITY), float(C.CP_D), w_scalar, float(max_ccn_m3)],
+        threads=nc,
+    )
+    return f_phil_out, ccn_3d_out, ccn_0_out, inp_bc_out, dep_bc_out

@@ -80,6 +80,7 @@ from aoba.kernels import (
     solve_tridiagonal_batched,
 )
 from aoba.runtime import (
+    _foreach_copy_grouped,
     can_use_cuda_graph,
     maybe_cuda_compile,
     maybe_reclaim_device_cache,
@@ -745,6 +746,11 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     h_max = float(ogcm.h_col.max().item()) if bool(is_ocean.any()) else 100.0
     f_abs = torch.clamp(torch.abs(mesh.f_cell.to(dtype)), min=1.0e-5)
     h_col_kpp = torch.clamp(ogcm.h_col, min=50.0, max=500.0)
+    if getattr(ogcm, "z_w", None) is not None and len(ogcm.z_w) > 1:
+        z_bot_epc = ogcm.z_w[1:].detach().cpu().abs()
+    else:
+        z_bot_epc = torch.cumsum(h_c_safe.max(dim=1).values.detach().cpu(), dim=0)
+    k_epc100 = int(torch.argmin((z_bot_epc - 100.0).abs()).item())
 
     cache = {
         "device": dev,
@@ -783,6 +789,7 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
         "f_abs": f_abs,
         "h_col_kpp": h_col_kpp,
         "inv_dc_edge": inv_dc_edge,
+        "k_epc100": k_epc100,
     }
     setattr(ogcm, "_static_cache", cache)
     return cache
@@ -2335,97 +2342,92 @@ def step_ogcm_voronoi(
             return res
 
         out = run_cuda_graph_cached(
-            g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False, pool_tag="ocean",
+            g_key, live_in, _cg_body, warmup_calls=(2 if has_bgc else 0), clone_outputs=False, pool_tag="ocean",
+            reuse_warmup_outputs=True,
         )
-        ogcm.temp.copy_(out[0])
-        ogcm.sal.copy_(out[1])
-        ogcm.t_comp.copy_(out[2])
-        ogcm.s_comp.copy_(out[3])
-        ogcm.u_edge.copy_(out[4])
-        ogcm.u_baro.copy_(out[5])
-        ogcm.eta.copy_(out[6])
-        ogcm.m_seaice_prev.copy_(out[7])
+        cp_dst: list[torch.Tensor] = [
+            ogcm.temp, ogcm.sal, ogcm.t_comp, ogcm.s_comp,
+            ogcm.u_edge, ogcm.u_baro, ogcm.eta, ogcm.m_seaice_prev,
+            sfc.t_ocean_ml, sfc.m_seaice, sfc.swe_seaice,
+            ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t, ogcm.swe_seaice_prev,
+        ]
+        cp_src: list[torch.Tensor] = [
+            out[0], out[1], out[2], out[3],
+            out[4], out[5], out[6], out[7],
+            out[11], out[12], out[13],
+            out[-3], out[-2], out[-1],
+        ]
         if ogcm.h_bl is not None and ogcm.h_bl.shape == out[8].shape:
-            ogcm.h_bl.copy_(out[8])
+            cp_dst.append(ogcm.h_bl)
+            cp_src.append(out[8])
         else:
             ogcm.h_bl = out[8].clone()
         if ogcm.w_vel.shape == out[9].shape:
-            ogcm.w_vel.copy_(out[9])
+            cp_dst.append(ogcm.w_vel)
+            cp_src.append(out[9])
         else:
             ogcm.w_vel = out[9].clone()
         if ogcm.kv_last is not None and ogcm.kv_last.shape == out[10].shape:
-            ogcm.kv_last.copy_(out[10])
+            cp_dst.append(ogcm.kv_last)
+            cp_src.append(out[10])
         else:
             ogcm.kv_last = out[10].clone()
-        sfc.t_ocean_ml.copy_(out[11])
-        if getattr(sfc, "s_ocean_ml", None) is not None and sfc.s_ocean_ml is not None:
-            sfc.s_ocean_ml.copy_(torch.where(ogcm.wet_c[0], out[1][0], sfc.s_ocean_ml))
-        sfc.m_seaice.copy_(out[12])
-        sfc.swe_seaice.copy_(out[13])
         o_idx = 14
         if has_evp and ogcm.seaice_evp is not None:
-            ogcm.seaice_evp.a_cat.copy_(out[o_idx])
-            ogcm.seaice_evp.v_cat.copy_(out[o_idx + 1])
-            ogcm.seaice_evp.u_ice_e.copy_(out[o_idx + 2])
-            ogcm.seaice_evp.sigma_1.copy_(out[o_idx + 3])
-            ogcm.seaice_evp.sigma_s.copy_(out[o_idx + 4])
-            ogcm.seaice_evp.m_seaice_sync.copy_(out[o_idx + 5])
+            cp_dst.extend([
+                ogcm.seaice_evp.a_cat, ogcm.seaice_evp.v_cat, ogcm.seaice_evp.u_ice_e,
+                ogcm.seaice_evp.sigma_1, ogcm.seaice_evp.sigma_s, ogcm.seaice_evp.m_seaice_sync,
+            ])
+            cp_src.extend(out[o_idx : o_idx + 6])
             if ogcm.seaice_evp.sigma_2 is not None:
-                ogcm.seaice_evp.sigma_2.copy_(out[o_idx + 6])
+                cp_dst.append(ogcm.seaice_evp.sigma_2)
+                cp_src.append(out[o_idx + 6])
             if ogcm.seaice_evp.sigma_12 is not None:
-                ogcm.seaice_evp.sigma_12.copy_(out[o_idx + 7])
+                cp_dst.append(ogcm.seaice_evp.sigma_12)
+                cp_src.append(out[o_idx + 7])
             if ogcm.seaice_evp.v_cat_comp is not None:
-                ogcm.seaice_evp.v_cat_comp.copy_(out[o_idx + 8])
+                cp_dst.append(ogcm.seaice_evp.v_cat_comp)
+                cp_src.append(out[o_idx + 8])
             o_idx += 9
         if has_bgc and ogcm.bgc is not None:
             b_dst = ogcm.bgc
-            b_dst.no3.copy_(out[o_idx])
-            b_dst.phy.copy_(out[o_idx + 1])
-            b_dst.zoo.copy_(out[o_idx + 2])
-            b_dst.det_n.copy_(out[o_idx + 3])
-            b_dst.det_c.copy_(out[o_idx + 4])
-            b_dst.dic.copy_(out[o_idx + 5])
-            b_dst.alk.copy_(out[o_idx + 6])
-            b_dst.no3_comp.copy_(out[o_idx + 7])
-            b_dst.dic_comp.copy_(out[o_idx + 8])
-            b_dst.alk_comp.copy_(out[o_idx + 9])
-            b_dst.chl.copy_(out[o_idx + 10])
-            b_dst.npp_c.copy_(out[o_idx + 11])
-            b_dst.c_to_n_phy.copy_(out[o_idx + 12])
-            b_dst.fgco2.copy_(out[o_idx + 13])
-            b_dst.spco2_uatm.copy_(out[o_idx + 14])
-            b_dst.ph_sfc.copy_(out[o_idx + 15])
-            b_dst.intpp.copy_(out[o_idx + 16])
-            b_dst.epc100.copy_(out[o_idx + 17])
+            cp_dst.extend([
+                b_dst.no3, b_dst.phy, b_dst.zoo, b_dst.det_n, b_dst.det_c,
+                b_dst.dic, b_dst.alk, b_dst.no3_comp, b_dst.dic_comp, b_dst.alk_comp,
+                b_dst.chl, b_dst.npp_c, b_dst.c_to_n_phy, b_dst.fgco2,
+                b_dst.spco2_uatm, b_dst.ph_sfc, b_dst.intpp, b_dst.epc100,
+            ])
+            cp_src.extend(out[o_idx : o_idx + 18])
             if b_dst.phy_c is not None:
-                b_dst.phy_c.copy_(out[o_idx + 18])
+                cp_dst.append(b_dst.phy_c)
+                cp_src.append(out[o_idx + 18])
             o_idx += 19
             if has_bgc_fe and b_dst.fe is not None and b_dst.fe_comp is not None and b_dst.omega_calc_bot is not None:
-                b_dst.fe.copy_(out[o_idx])
-                b_dst.fe_comp.copy_(out[o_idx + 1])
-                b_dst.omega_calc_bot.copy_(out[o_idx + 2])
-                b_dst.fe_sfc = b_dst.fe[0]
+                cp_dst.extend([b_dst.fe, b_dst.fe_comp, b_dst.omega_calc_bot])
+                cp_src.extend(out[o_idx : o_idx + 3])
                 o_idx += 3
             if has_bgc_o2 and b_dst.o2 is not None and b_dst.o2_comp is not None:
                 assert b_dst.fgo2 is not None and b_dst.denit_moln_m2s is not None
                 assert b_dst.omz_col_frac is not None and b_dst.n2fix_moln_m2s is not None
-                b_dst.o2.copy_(out[o_idx])
-                b_dst.o2_comp.copy_(out[o_idx + 1])
-                b_dst.fgo2.copy_(out[o_idx + 2])
-                b_dst.denit_moln_m2s.copy_(out[o_idx + 3])
-                b_dst.omz_col_frac.copy_(out[o_idx + 4])
-                b_dst.n2fix_moln_m2s.copy_(out[o_idx + 5])
+                cp_dst.extend([
+                    b_dst.o2, b_dst.o2_comp, b_dst.fgo2,
+                    b_dst.denit_moln_m2s, b_dst.omz_col_frac, b_dst.n2fix_moln_m2s,
+                ])
+                cp_src.extend(out[o_idx : o_idx + 6])
                 o_idx += 6
         if ret_bgc_acc and acc_store is not None:
-            for _ai in range(10):
-                acc_store[_ai].copy_(out[o_idx + _ai])
+            cp_dst.extend(acc_store)
+            cp_src.extend(out[o_idx : o_idx + 10])
             o_idx += 10
         if has_u_vert and ogcm.u_vert_xyz is not None:
-            ogcm.u_vert_xyz.copy_(out[o_idx])
+            cp_dst.append(ogcm.u_vert_xyz)
+            cp_src.append(out[o_idx])
             o_idx += 1
-        ogcm.eta_eustatic_m_t.copy_(out[-3])
-        ogcm.eta_eustatic_comp_t.copy_(out[-2])
-        ogcm.swe_seaice_prev.copy_(out[-1])
+        _foreach_copy_grouped(cp_dst, cp_src)
+        if has_bgc and ogcm.bgc is not None and has_bgc_fe and ogcm.bgc.fe is not None:
+            ogcm.bgc.fe_sfc = ogcm.bgc.fe[0]
+        if getattr(sfc, "s_ocean_ml", None) is not None and sfc.s_ocean_ml is not None:
+            sfc.s_ocean_ml.copy_(torch.where(ogcm.wet_c[0], out[1][0], sfc.s_ocean_ml))
         if bgc_active_any and bgc_stride_k > 1:
             setattr(ogcm, "_bgc_stride_phase", 0 if do_bgc_now else (phase + 1))
         return
@@ -2452,8 +2454,7 @@ def step_ogcm_voronoi(
         bgc_stride_k=bgc_stride_k,
     )
     if acc_out is not None and acc_store is not None:
-        for _ai in range(10):
-            acc_store[_ai].copy_(acc_out[_ai])
+        torch._foreach_copy_(list(acc_store), list(acc_out[:10]))
     if bgc_active_any and bgc_stride_k > 1:
         setattr(ogcm, "_bgc_stride_phase", 0 if do_bgc_now else (phase + 1))
 

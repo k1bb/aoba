@@ -49,6 +49,7 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "ngwd_propagate_col",
     "dust_column_col",
     "natural_aerosol_4sp_col",
+    "aerosol_bc_aging_arg00_ccn_col",
     "ocean_bgc_column_col",
     "two_leaf_gas_exchange_col",
     "surface_transfer_col",
@@ -60,7 +61,36 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "dynamic_lake_step_col",
     "ogcm_multi_vdiff_col",
     "conv_cmt_col",
+    "crm_distill_closure_col",
+    "crm_3d_fct_quad_flux_td_col",
+    "ogcm_fct_limit_kahan_col",
+    "ogcm_fct_limit_kahan_k8",
 })
+
+_KERNEL_MAX_THREADS: dict[str, int] = {
+    "crm_3d_fct_11_tg": 416,
+    "crm_3d_stage_prep_tg": 416,
+    "crm_3d_fast_hevi_tg": 416,
+    "crm_3d_rk3_stage0_nav1_tg": 416,
+    "explicit_lightning_hadv_tg_3d": 416,
+    "crm_pool_reanchor_pre_tg": 512,
+    "ossp_subgrid_struct_col": 64,
+    "ngwd_full_col": 32,
+    "crm_fast_uv_hevi_tile8x4x12": 384,
+    "crm_fast_uv_hevi_tile8x4x16": 512,
+    "scvt_fast_cell_hevi_tz16": 512,
+}
+
+_KERNEL_MIN_BLOCKS: dict[str, int] = {
+    "crm_fast_uv_hevi_tile8x4x8": 2,
+    "crm_fast_uv_hevi_tile8x4x8_64": 1,
+    "crm_fast_uv_hevi_tile8x4x12": 1,
+    "crm_fast_uv_hevi_tile8x4x16": 1,
+    "crm_3d_fct_quad_flux_td_tz8": 2,
+    "scvt_fast_cell_hevi_tz8": 2,
+    "scvt_fast_cell_hevi_tz16": 1,
+    "scvt_fct_cell_td_tz8": 2,
+}
 
 
 @dataclass(frozen=True)
@@ -90,8 +120,8 @@ def _strip_comments(text: str) -> str:
     return text
 
 
-def _find_matching_brace(src: str, open_idx: int) -> int:
-    """Return index of '}' matching '{' at `open_idx`, ignoring comments and strings."""
+def _find_matching_delim(src: str, open_idx: int, open_ch: str = "{", close_ch: str = "}") -> int:
+    """Return index of `close_ch` matching `open_ch` at `open_idx`, ignoring comments."""
     depth = 0
     i = open_idx
     n = len(src)
@@ -107,14 +137,19 @@ def _find_matching_brace(src: str, open_idx: int) -> int:
                 end = src.find("*/", i + 2)
                 i = n if end < 0 else end + 2
                 continue
-        if ch == "{":
+        if ch == open_ch:
             depth += 1
-        elif ch == "}":
+        elif ch == close_ch:
             depth -= 1
             if depth == 0:
                 return i
         i += 1
-    raise ValueError(f"Unmatched '{{' at offset {open_idx}")
+    raise ValueError(f"Unmatched {open_ch!r} at offset {open_idx}")
+
+
+def _find_matching_brace(src: str, open_idx: int) -> int:
+    """Return index of '}' matching '{' at `open_idx`, ignoring comments."""
+    return _find_matching_delim(src, open_idx, "{", "}")
 
 
 def _parse_buffer_param(decl_no_attr: str, buf_idx: int) -> KernelParam:
@@ -224,6 +259,7 @@ _CUDA_PREAMBLE = r"""
 #include <cstring>
 #ifdef __CUDACC__
 #include <cuda_fp16.h>
+#include <cooperative_groups.h>
 #endif
 
 namespace aoba_k {
@@ -243,10 +279,14 @@ struct aoba_ulong4 {
 #ifdef __CUDACC__
 using half = ::__half;
 #define AOBA_GLOBAL __global__
+#define AOBA_LAUNCH_BOUNDS(mx) __launch_bounds__(mx, 1)
+#define AOBA_LAUNCH_BOUNDS2(mx, mb) __launch_bounds__(mx, mb)
 #define AOBA_DEVICE __device__ __forceinline__
 #define AOBA_SHARED __shared__
 #define AOBA_SYNCTHREADS() __syncthreads()
 #define AOBA_SYNCWARP() __syncwarp()
+#define AOBA_WARP_SYNC() __syncwarp()
+#define AOBA_UNROLL _Pragma("unroll")
 
 AOBA_DEVICE float h2f(half h) { return __half2float(h); }
 AOBA_DEVICE half f2h(float f) { return __float2half_rn(f); }
@@ -331,18 +371,9 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
         out_chunks.append(_transform_non_kernel_chunk(prefix))
 
         kname = m.group(1)
-        # Find matching ')' for parameter list
+        # Find matching ')' for parameter list, ignoring line/block comments
         p_open = m.end() - 1
-        depth = 0
-        p_close = p_open
-        while p_close < n:
-            if cleaned[p_close] == "(":
-                depth += 1
-            elif cleaned[p_close] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            p_close += 1
+        p_close = _find_matching_delim(cleaned, p_open, "(", ")")
         params_raw = cleaned[p_open + 1:p_close]
 
         brace_open = cleaned.find("{", p_close)
@@ -412,8 +443,14 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
 
         param_sig = ",\n    ".join(_cuda_param_decl(p) for p in buf_params)
         id_block = "\n".join(id_inits) + ("\n" if id_inits else "")
+        if kname in _KERNEL_MAX_THREADS or kname in _KERNEL_MIN_BLOCKS:
+            mx = _KERNEL_MAX_THREADS.get(kname, 256)
+            mb = _KERNEL_MIN_BLOCKS.get(kname, 1)
+            lb_attr = f" AOBA_LAUNCH_BOUNDS2({mx}, {mb})"
+        else:
+            lb_attr = ""
         out_chunks.append(
-            f"\nAOBA_GLOBAL void {kname}(\n    {param_sig}\n) {{\n{id_block}{body_cuda}\n}}\n"
+            f"\nAOBA_GLOBAL{lb_attr} void {kname}(\n    {param_sig}\n) {{\n{id_block}{body_cuda}\n}}\n"
         )
         specs.append(
             KernelSpec(
@@ -425,6 +462,94 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
             )
         )
         pos = brace_close + 1
+
+    if "AOBA_CRM_FAST_UV_HEVI_TILE8X4X8_BODY" in msl_src:
+        out_chunks.append(
+            r"""
+#ifdef __CUDACC__
+struct CoopHeviSharedPtrs {
+    const float* cur[5];
+    float* nxt[5];
+    unsigned long long acc_m;
+};
+#define AOBA_CRM_FAST_UV_HEVI_COOP_KERNEL(KNAME, MIN_BLK, S_MAX) \
+AOBA_GLOBAL AOBA_LAUNCH_BOUNDS2(256, MIN_BLK) void KNAME( \
+    const float* __restrict__ rho_in, const float* __restrict__ Thm_in, \
+    const float* __restrict__ u_in, const float* __restrict__ v_in, const float* __restrict__ w_in, \
+    float* rho_b0, float* Thm_b0, float* u_b0, float* v_b0, float* w_b0, \
+    float* rho_b1, float* Thm_b1, float* u_b1, float* v_b1, float* w_b1, \
+    const float4* __restrict__ uv_flux4, const float2* __restrict__ rho_xy2, \
+    const float4* __restrict__ cell_slow4, const float2* __restrict__ th_lin2, \
+    const float4* __restrict__ hevi_w0_4, const float2* __restrict__ hevi_w1_2, \
+    const float* __restrict__ dz_c, const float* __restrict__ dz_w_int, const float* __restrict__ sponge_w, \
+    float* fx_acc, float* fy_acc, float* fz_acc, \
+    aoba_ulong4 u_dim, aoba_ulong4 u_coop, float4 f_p0, float4 f_p1 \
+) { \
+    ::cooperative_groups::grid_group _coop_grid = ::cooperative_groups::this_grid(); \
+    __shared__ float sm_p[480]; \
+    __shared__ float sm_fx[288]; \
+    __shared__ float sm_fThx[288]; \
+    __shared__ float sm_fy[320]; \
+    __shared__ float sm_fThy[320]; \
+    __shared__ float sm_scan0[256]; \
+    __shared__ float sm_scan1[256]; \
+    __shared__ float sm_scan2[256]; \
+    __shared__ CoopHeviSharedPtrs _sm_ptrs; \
+    const uint _n_ac = static_cast<uint>(u_coop.y >> 2ULL); \
+    const uint _first_acc = static_cast<uint>(u_coop.y & 3ULL); \
+    _Pragma("unroll 1") \
+    for (uint _ac_i = 0u; _ac_i < _n_ac; ++_ac_i) { \
+        if (threadIdx.x == 0u) { \
+            _sm_ptrs.cur[0] = (_ac_i == 0u) ? rho_in : (((_ac_i & 1u) != 0u) ? rho_b0 : rho_b1); \
+            _sm_ptrs.cur[1] = (_ac_i == 0u) ? Thm_in : (((_ac_i & 1u) != 0u) ? Thm_b0 : Thm_b1); \
+            _sm_ptrs.cur[2] = (_ac_i == 0u) ? u_in   : (((_ac_i & 1u) != 0u) ? u_b0   : u_b1); \
+            _sm_ptrs.cur[3] = (_ac_i == 0u) ? v_in   : (((_ac_i & 1u) != 0u) ? v_b0   : v_b1); \
+            _sm_ptrs.cur[4] = (_ac_i == 0u) ? w_in   : (((_ac_i & 1u) != 0u) ? w_b0   : w_b1); \
+            _sm_ptrs.nxt[0] = ((_ac_i & 1u) == 0u) ? rho_b0 : rho_b1; \
+            _sm_ptrs.nxt[1] = ((_ac_i & 1u) == 0u) ? Thm_b0 : Thm_b1; \
+            _sm_ptrs.nxt[2] = ((_ac_i & 1u) == 0u) ? u_b0   : u_b1; \
+            _sm_ptrs.nxt[3] = ((_ac_i & 1u) == 0u) ? v_b0   : v_b1; \
+            _sm_ptrs.nxt[4] = ((_ac_i & 1u) == 0u) ? w_b0   : w_b1; \
+            _sm_ptrs.acc_m = (_first_acc == 0u) ? 0ULL : ((_ac_i == 0u) ? static_cast<unsigned long long>(_first_acc) : 2ULL); \
+        } \
+        __syncthreads(); \
+        const uint ltid = AOBA_LOCAL_LID(); \
+        const uint tg_id = AOBA_GROUP_ID(); \
+        const aoba_ulong4 u_flg{u_coop.x, _sm_ptrs.acc_m, u_coop.z, u_coop.w}; \
+        { \
+            AOBA_CRM_FAST_UV_HEVI_TILE8X4X8_BODY(S_MAX) \
+        } \
+        if (_ac_i + 1u < _n_ac) { \
+            _coop_grid.sync(); \
+        } \
+    } \
+}
+#define rho_cur (_sm_ptrs.cur[0])
+#define Thm_cur (_sm_ptrs.cur[1])
+#define u_cur   (_sm_ptrs.cur[2])
+#define v_cur   (_sm_ptrs.cur[3])
+#define w_cur   (_sm_ptrs.cur[4])
+#define rho_nxt (_sm_ptrs.nxt[0])
+#define Thm_nxt (_sm_ptrs.nxt[1])
+#define u_nxt   (_sm_ptrs.nxt[2])
+#define v_nxt   (_sm_ptrs.nxt[3])
+#define w_nxt   (_sm_ptrs.nxt[4])
+AOBA_CRM_FAST_UV_HEVI_COOP_KERNEL(crm_fast_uv_hevi_coop_tile8x4x8, 2, 6u)
+AOBA_CRM_FAST_UV_HEVI_COOP_KERNEL(crm_fast_uv_hevi_coop_tile8x4x8_64, 1, 8u)
+#undef w_nxt
+#undef v_nxt
+#undef u_nxt
+#undef Thm_nxt
+#undef rho_nxt
+#undef w_cur
+#undef v_cur
+#undef u_cur
+#undef Thm_cur
+#undef rho_cur
+#undef AOBA_CRM_FAST_UV_HEVI_COOP_KERNEL
+#endif
+"""
+        )
 
     out_chunks.append("\n} // namespace aoba_k\n")
     return "".join(out_chunks), specs
@@ -508,6 +633,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
     cuda_launchers: list[str] = [
         "#include <array>\n",
         "#include <atomic>\n",
+        "#include <cstdlib>\n",
         "#include <ATen/cuda/CUDAContext.h>\n",
         "#include <c10/cuda/CUDAGuard.h>\n",
         "#include <c10/cuda/CUDAException.h>\n",
@@ -592,6 +718,953 @@ void launch_{spec.name}({sig_str}) {{
     const int64_t block = (group_size > 0) ? group_size : {default_block};
     const int64_t grid = (total_threads + block - 1) / block;
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();{launch_body}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}}
+"""
+        )
+
+    spec_names = {s.name for s in specs}
+
+    if {"seaice_evp_stress_cell", "seaice_evp_vel_s1_edge", "seaice_evp_vel_s2_edge"} <= spec_names:
+        _evp_sig = (
+            "const torch::Tensor& ocn_c_idx, const torch::Tensor& ocn_e_idx, "
+            "const torch::Tensor& u_cur, const torch::Tensor& p_str_c, "
+            "const torch::Tensor& eoc_i32, const torch::Tensor& w11_c, const torch::Tensor& w22_c, const torch::Tensor& w12_c, "
+            "const torch::Tensor& s1, const torch::Tensor& s2, const torch::Tensor& s12, const torch::Tensor& ss, "
+            "const torch::Tensor& m_e_c, const torch::Tensor& a_e_c, const torch::Tensor& tau_c, const torch::Tensor& uo_c, "
+            "const torch::Tensor& geta_c, const torch::Tensor& hi_c, const torch::Tensor& dw0_c, const torch::Tensor& dw1_c, "
+            "const torch::Tensor& c0_i32, const torch::Tensor& c1_i32, const torch::Tensor& ep_idx_i32, const torch::Tensor& cor_c, "
+            "const torch::Tensor& u_half, const torch::Tensor& f_ext, "
+            "const std::array<int64_t, 4>& u_cell_dim, const std::array<double, 4>& f_cell_p, "
+            "const std::array<int64_t, 4>& u_edge_dim, const std::array<double, 4>& f_s1_p, const std::array<double, 4>& f_s2_p, "
+            "int64_t n_sub, int64_t n_ocn_c, int64_t n_ocn_e, "
+            "int64_t tc_t, int64_t tc_gs, int64_t te_t, int64_t te_gs"
+        )
+        cpp_decls.append(f"void launch_seaice_evp_subcycle_loop({_evp_sig});\n")
+        pybind_defs.append('    m.def("seaice_evp_subcycle_loop", &launch_seaice_evp_subcycle_loop);\n')
+        cuda_launchers.append(
+            f"""
+void launch_seaice_evp_subcycle_loop({_evp_sig}) {{
+    if (n_sub <= 0) return;
+    for (const auto* tp : {{&u_cur, &p_str_c, &w11_c, &w22_c, &w12_c, &s1, &s2, &s12, &ss, &m_e_c, &a_e_c, &tau_c, &uo_c, &geta_c, &hi_c, &dw0_c, &dw1_c, &cor_c, &u_half, &f_ext}}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "seaice_evp_subcycle_loop: float32 tensor invalid");
+    }}
+    for (const auto* ip : {{&ocn_c_idx, &ocn_e_idx, &eoc_i32, &c0_i32, &c1_i32, &ep_idx_i32}}) {{
+        TORCH_CHECK(ip->is_cuda() && ip->is_contiguous() && ip->scalar_type() == torch::kInt32, "seaice_evp_subcycle_loop: int32 tensor invalid");
+    }}
+    const c10::cuda::CUDAGuard device_guard(u_cur.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const int* oc_p = ocn_c_idx.data_ptr<int32_t>();
+    const int* oe_p = ocn_e_idx.data_ptr<int32_t>();
+    float* ucur_p = u_cur.data_ptr<float>();
+    const float* pstr_p = p_str_c.data_ptr<float>();
+    const int* eoc_p = eoc_i32.data_ptr<int32_t>();
+    const float* w11_p = w11_c.data_ptr<float>();
+    const float* w22_p = w22_c.data_ptr<float>();
+    const float* w12_p = w12_c.data_ptr<float>();
+    float* s1_p = s1.data_ptr<float>();
+    float* s2_p = s2.data_ptr<float>();
+    float* s12_p = s12.data_ptr<float>();
+    float* ss_p = ss.data_ptr<float>();
+    const float* me_p = m_e_c.data_ptr<float>();
+    const float* ae_p = a_e_c.data_ptr<float>();
+    const float* tau_p = tau_c.data_ptr<float>();
+    const float* uo_p = uo_c.data_ptr<float>();
+    const float* geta_p = geta_c.data_ptr<float>();
+    const float* hi_p = hi_c.data_ptr<float>();
+    const float* dw0_p = dw0_c.data_ptr<float>();
+    const float* dw1_p = dw1_c.data_ptr<float>();
+    const int* c0_p = c0_i32.data_ptr<int32_t>();
+    const int* c1_p = c1_i32.data_ptr<int32_t>();
+    const int* ep_p = ep_idx_i32.data_ptr<int32_t>();
+    const float* cor_p = cor_c.data_ptr<float>();
+    float* uhalf_p = u_half.data_ptr<float>();
+    float* fext_p = f_ext.data_ptr<float>();
+    const aoba_k::aoba_ulong4 ucd{{static_cast<unsigned long long>(u_cell_dim[0]), static_cast<unsigned long long>(u_cell_dim[1]), static_cast<unsigned long long>(u_cell_dim[2]), static_cast<unsigned long long>(u_cell_dim[3])}};
+    const float4 fcp = make_float4(static_cast<float>(f_cell_p[0]), static_cast<float>(f_cell_p[1]), static_cast<float>(f_cell_p[2]), static_cast<float>(f_cell_p[3]));
+    const aoba_k::aoba_ulong4 ued{{static_cast<unsigned long long>(u_edge_dim[0]), static_cast<unsigned long long>(u_edge_dim[1]), static_cast<unsigned long long>(u_edge_dim[2]), static_cast<unsigned long long>(u_edge_dim[3])}};
+    const float4 fs1p = make_float4(static_cast<float>(f_s1_p[0]), static_cast<float>(f_s1_p[1]), static_cast<float>(f_s1_p[2]), static_cast<float>(f_s1_p[3]));
+    const float4 fs2p = make_float4(static_cast<float>(f_s2_p[0]), static_cast<float>(f_s2_p[1]), static_cast<float>(f_s2_p[2]), static_cast<float>(f_s2_p[3]));
+    const unsigned int blk_c = static_cast<unsigned int>((tc_gs > 0) ? tc_gs : 256);
+    const unsigned int grd_c = static_cast<unsigned int>((tc_t + blk_c - 1) / blk_c);
+    const unsigned int blk_e = static_cast<unsigned int>((te_gs > 0) ? te_gs : 256);
+    const unsigned int grd_e = static_cast<unsigned int>((te_t + blk_e - 1) / blk_e);
+    for (int64_t s = 0; s < n_sub; ++s) {{
+        if (n_ocn_c > 0 && tc_t > 0) {{
+            aoba_k::seaice_evp_stress_cell<<<grd_c, blk_c, 0, stream>>>(
+                oc_p, ucur_p, pstr_p, eoc_p, w11_p, w22_p, w12_p,
+                s1_p, s2_p, s12_p, ss_p, ucd, fcp
+            );
+        }}
+        if (n_ocn_e > 0 && te_t > 0) {{
+            aoba_k::seaice_evp_vel_s1_edge<<<grd_e, blk_e, 0, stream>>>(
+                oe_p, ucur_p, s1_p, s2_p, s12_p, me_p, ae_p, tau_p, uo_p, geta_p, hi_p,
+                dw0_p, dw1_p, c0_p, c1_p, ep_p, cor_p, uhalf_p, fext_p, ued, fs1p
+            );
+            aoba_k::seaice_evp_vel_s2_edge<<<grd_e, blk_e, 0, stream>>>(
+                oe_p, ucur_p, uhalf_p, fext_p, me_p, ae_p, uo_p, hi_p,
+                ep_p, cor_p, ued, fs2p
+            );
+        }}
+    }}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}}
+"""
+        )
+
+    if {"ogcm_bt_eta_cell", "ogcm_bt_vel_edge"} <= spec_names:
+        _bt_sig = (
+            "const torch::Tensor& ocn_c_idx, const torch::Tensor& ocn_e_idx, "
+            "const torch::Tensor& eta_a, const torch::Tensor& eta_b, const torch::Tensor& eta_fb, "
+            "const torch::Tensor& u_bt_a, const torch::Tensor& u_bt_b, const torch::Tensor& flux_bt, const torch::Tensor& u_bt_acc, "
+            "const torch::Tensor& eoc_i32, const torch::Tensor& dw, "
+            "const torch::Tensor& f_b, const torch::Tensor& g_i, const torch::Tensor& hc_e, "
+            "const torch::Tensor& c0_i32, const torch::Tensor& c1_i32, "
+            "const std::array<int64_t, 4>& u_cell_dim, const std::array<double, 4>& p_eta, "
+            "const std::array<int64_t, 4>& u_vel_acc, const std::array<double, 4>& p_vel, "
+            "int64_t n_bt, int64_t tc_t, int64_t tc_gs, int64_t te_t, int64_t te_gs"
+        )
+        cpp_decls.append(f"int64_t launch_ogcm_bt_subcycle_loop({_bt_sig});\n")
+        pybind_defs.append('    m.def("ogcm_bt_subcycle_loop", &launch_ogcm_bt_subcycle_loop);\n')
+        cuda_launchers.append(
+            f"""
+int64_t launch_ogcm_bt_subcycle_loop({_bt_sig}) {{
+    if (n_bt <= 0) return 0;
+    for (const auto* tp : {{&eta_a, &eta_b, &eta_fb, &u_bt_a, &u_bt_b, &flux_bt, &u_bt_acc, &dw, &f_b, &g_i, &hc_e}}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "ogcm_bt_subcycle_loop: float32 tensor invalid");
+    }}
+    for (const auto* ip : {{&ocn_c_idx, &ocn_e_idx, &eoc_i32, &c0_i32, &c1_i32}}) {{
+        TORCH_CHECK(ip->is_cuda() && ip->is_contiguous() && ip->scalar_type() == torch::kInt32, "ogcm_bt_subcycle_loop: int32 tensor invalid");
+    }}
+    const c10::cuda::CUDAGuard device_guard(eta_a.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const int* oc_p = ocn_c_idx.data_ptr<int32_t>();
+    const int* oe_p = ocn_e_idx.data_ptr<int32_t>();
+    float* eta_cur_p = eta_a.data_ptr<float>();
+    float* eta_nxt_p = eta_b.data_ptr<float>();
+    float* etafb_p = eta_fb.data_ptr<float>();
+    float* u_cur_p = u_bt_a.data_ptr<float>();
+    float* u_nxt_p = u_bt_b.data_ptr<float>();
+    float* flux_p = flux_bt.data_ptr<float>();
+    float* uacc_p = u_bt_acc.data_ptr<float>();
+    const int* eoc_p = eoc_i32.data_ptr<int32_t>();
+    const float* dw_p = dw.data_ptr<float>();
+    const float* fb_p = f_b.data_ptr<float>();
+    const float* gi_p = g_i.data_ptr<float>();
+    const float* hce_p = hc_e.data_ptr<float>();
+    const int* c0_p = c0_i32.data_ptr<int32_t>();
+    const int* c1_p = c1_i32.data_ptr<int32_t>();
+    const aoba_k::aoba_ulong4 ucd{{static_cast<unsigned long long>(u_cell_dim[0]), static_cast<unsigned long long>(u_cell_dim[1]), static_cast<unsigned long long>(u_cell_dim[2]), static_cast<unsigned long long>(u_cell_dim[3])}};
+    const aoba_k::aoba_ulong4 uva{{static_cast<unsigned long long>(u_vel_acc[0]), static_cast<unsigned long long>(u_vel_acc[1]), static_cast<unsigned long long>(u_vel_acc[2]), static_cast<unsigned long long>(u_vel_acc[3])}};
+    const float4 feta = make_float4(static_cast<float>(p_eta[0]), static_cast<float>(p_eta[1]), static_cast<float>(p_eta[2]), static_cast<float>(p_eta[3]));
+    const float4 fvel = make_float4(static_cast<float>(p_vel[0]), static_cast<float>(p_vel[1]), static_cast<float>(p_vel[2]), static_cast<float>(p_vel[3]));
+    const unsigned int blk_c = static_cast<unsigned int>((tc_gs > 0) ? tc_gs : 256);
+    const unsigned int grd_c = static_cast<unsigned int>((tc_t + blk_c - 1) / blk_c);
+    const unsigned int blk_e = static_cast<unsigned int>((te_gs > 0) ? te_gs : 256);
+    const unsigned int grd_e = static_cast<unsigned int>((te_t + blk_e - 1) / blk_e);
+    for (int64_t s = 0; s < n_bt; ++s) {{
+        if (tc_t > 0) {{
+            aoba_k::ogcm_bt_eta_cell<<<grd_c, blk_c, 0, stream>>>(
+                oc_p, eta_cur_p, flux_p, eoc_p, dw_p, eta_nxt_p, etafb_p, ucd, feta
+            );
+        }}
+        if (te_t > 0) {{
+            aoba_k::ogcm_bt_vel_edge<<<grd_e, blk_e, 0, stream>>>(
+                oe_p, u_cur_p, etafb_p, fb_p, gi_p, hce_p, c0_p, c1_p, u_nxt_p, flux_p, uacc_p, uva, fvel
+            );
+        }}
+        float* tu = u_cur_p; u_cur_p = u_nxt_p; u_nxt_p = tu;
+        float* te = eta_cur_p; eta_cur_p = eta_nxt_p; eta_nxt_p = te;
+    }}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return (n_bt & 1LL);
+}}
+"""
+        )
+
+    if "ocean_wave_swell_step" in spec_names:
+        _sw_sig = (
+            "const torch::Tensor& ocn_c_idx, const torch::Tensor& eoc_c, const torch::Tensor& nb_c, "
+            "const torch::Tensor& act_c, const torch::Tensor& inv_a, const torch::Tensor& ce_c, const torch::Tensor& of_c, "
+            "const torch::Tensor& e_a, const torch::Tensor& p_a, const torch::Tensor& e_b, const torch::Tensor& p_b, "
+            "const std::array<int64_t, 4>& u_dim, int64_t n_sub, int64_t t256, int64_t gs256"
+        )
+        cpp_decls.append(f"int64_t launch_ocean_wave_swell_loop({_sw_sig});\n")
+        pybind_defs.append('    m.def("ocean_wave_swell_loop", &launch_ocean_wave_swell_loop);\n')
+        cuda_launchers.append(
+            f"""
+int64_t launch_ocean_wave_swell_loop({_sw_sig}) {{
+    if (n_sub <= 0 || t256 <= 0) return 0;
+    for (const auto* tp : {{&act_c, &inv_a, &ce_c, &of_c, &e_a, &p_a, &e_b, &p_b}}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "ocean_wave_swell_loop: float32 tensor invalid");
+    }}
+    for (const auto* ip : {{&ocn_c_idx, &eoc_c, &nb_c}}) {{
+        TORCH_CHECK(ip->is_cuda() && ip->is_contiguous() && ip->scalar_type() == torch::kInt32, "ocean_wave_swell_loop: int32 tensor invalid");
+    }}
+    const c10::cuda::CUDAGuard device_guard(e_a.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const int* oc_p = ocn_c_idx.data_ptr<int32_t>();
+    const int* eoc_p = eoc_c.data_ptr<int32_t>();
+    const int* nb_p = nb_c.data_ptr<int32_t>();
+    const float* act_p = act_c.data_ptr<float>();
+    const float* inva_p = inv_a.data_ptr<float>();
+    const float* ce_p = ce_c.data_ptr<float>();
+    const float* of_p = of_c.data_ptr<float>();
+    float* e_cur_p = e_a.data_ptr<float>();
+    float* p_cur_p = p_a.data_ptr<float>();
+    float* e_nxt_p = e_b.data_ptr<float>();
+    float* p_nxt_p = p_b.data_ptr<float>();
+    const aoba_k::aoba_ulong4 udim{{static_cast<unsigned long long>(u_dim[0]), static_cast<unsigned long long>(u_dim[1]), static_cast<unsigned long long>(u_dim[2]), static_cast<unsigned long long>(u_dim[3])}};
+    const unsigned int blk = static_cast<unsigned int>((gs256 > 0) ? gs256 : 256);
+    const unsigned int grd = static_cast<unsigned int>((t256 + blk - 1) / blk);
+    for (int64_t s = 0; s < n_sub; ++s) {{
+        aoba_k::ocean_wave_swell_step<<<grd, blk, 0, stream>>>(
+            oc_p, eoc_p, nb_p, act_p, inva_p, ce_p, of_p, e_cur_p, p_cur_p, e_nxt_p, p_nxt_p, udim
+        );
+        float* te = e_cur_p; e_cur_p = e_nxt_p; e_nxt_p = te;
+        float* tp = p_cur_p; p_cur_p = p_nxt_p; p_nxt_p = tp;
+    }}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return (n_sub & 1LL);
+}}
+"""
+        )
+
+    if {"scvt_fast_edge", "scvt_fast_edge_k4", "scvt_fast_cell_hevi", "scvt_fast_cell_hevi_l2", "scvt_fast_cell_hevi_128", "scvt_fast_cell_hevi_128_l2", "scvt_fast_cell_hevi_tz8", "scvt_fast_cell_hevi_tz16"} <= spec_names:
+        _scvt_sig = (
+            "const torch::Tensor& c0_i32, const torch::Tensor& c1_i32, const torch::Tensor& eoc_i32, "
+            "const torch::Tensor& div_w, const torch::Tensor& uz_w, const torch::Tensor& zw_c, "
+            "const torch::Tensor& z0_c, const torch::Tensor& spc_c, const torch::Tensor& spw_c, "
+            "const torch::Tensor& edge_c4, const torch::Tensor& cell_c4, const torch::Tensor& hevi_a4, const torch::Tensor& hevi_b4, "
+            "const torch::Tensor& tu_c, const torch::Tensor& tth_c, const torch::Tensor& tw_c, const torch::Tensor& k_slope_top, "
+            "const torch::Tensor& m0, const torch::Tensor& Thm0, const torch::Tensor& u0, const torch::Tensor& w0, const torch::Tensor& udotz0, "
+            "const torch::Tensor& m_a, const torch::Tensor& Thm_a, const torch::Tensor& u_a, const torch::Tensor& w_a, const torch::Tensor& udz_a, "
+            "const torch::Tensor& m_b, const torch::Tensor& Thm_b, const torch::Tensor& u_b, const torch::Tensor& w_b, const torch::Tensor& udz_b, "
+            "const torch::Tensor& uh_fTh, const torch::Tensor& uh_acc, const torch::Tensor& om_acc, const torch::Tensor& p_cell, "
+            "const std::array<int64_t, 4>& u_p_edge, const std::array<double, 4>& f_p, "
+            "int64_t n_ac, int64_t accum_u, int64_t hevi_variant, "
+            "int64_t t_fe, int64_t gs_fe, int64_t t_fh, int64_t gs_fh"
+        )
+        cpp_decls.append(f"int64_t launch_scvt_fast_acoustic_loop({_scvt_sig});\n")
+        pybind_defs.append('    m.def("scvt_fast_acoustic_loop", &launch_scvt_fast_acoustic_loop);\n')
+        cuda_launchers.append(
+            f"""
+int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
+    if (n_ac <= 0) return -1;
+    for (const auto* tp : {{&div_w, &uz_w, &zw_c, &z0_c, &spc_c, &spw_c, &edge_c4, &cell_c4, &hevi_a4, &hevi_b4, &tu_c, &tth_c, &tw_c, &k_slope_top, &m0, &Thm0, &u0, &w0, &udotz0, &m_a, &Thm_a, &u_a, &w_a, &udz_a, &m_b, &Thm_b, &u_b, &w_b, &udz_b, &uh_fTh, &uh_acc, &om_acc, &p_cell}}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "scvt_fast_acoustic_loop: float32 tensor invalid");
+    }}
+    for (const auto* ip : {{&c0_i32, &c1_i32, &eoc_i32}}) {{
+        TORCH_CHECK(ip->is_cuda() && ip->is_contiguous() && ip->scalar_type() == torch::kInt32, "scvt_fast_acoustic_loop: int32 tensor invalid");
+    }}
+    const c10::cuda::CUDAGuard device_guard(m0.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const int* c0_p = c0_i32.data_ptr<int32_t>();
+    const int* c1_p = c1_i32.data_ptr<int32_t>();
+    const int* eoc_p = eoc_i32.data_ptr<int32_t>();
+    const float* divw_p = div_w.data_ptr<float>();
+    const float* uzw_p = uz_w.data_ptr<float>();
+    const float* zwc_p = zw_c.data_ptr<float>();
+    const float* z0c_p = z0_c.data_ptr<float>();
+    const float* spcc_p = spc_c.data_ptr<float>();
+    const float* spwc_p = spw_c.data_ptr<float>();
+    const float4* ec4_p = reinterpret_cast<const float4*>(edge_c4.data_ptr<float>());
+    const float4* cc4_p = reinterpret_cast<const float4*>(cell_c4.data_ptr<float>());
+    const float4* ha4_p = reinterpret_cast<const float4*>(hevi_a4.data_ptr<float>());
+    const float4* hb4_p = reinterpret_cast<const float4*>(hevi_b4.data_ptr<float>());
+    const float* tuc_p = tu_c.data_ptr<float>();
+    const float* tthc_p = tth_c.data_ptr<float>();
+    const float* twc_p = tw_c.data_ptr<float>();
+    const float* kst_p = k_slope_top.data_ptr<float>();
+    float2* uhf_p = reinterpret_cast<float2*>(uh_fTh.data_ptr<float>());
+    float* uha_p = uh_acc.data_ptr<float>();
+    float* oma_p = om_acc.data_ptr<float>();
+    float* pc_p = p_cell.data_ptr<float>();
+    const float* mc_p = m0.data_ptr<float>();
+    const float* Tc_p = Thm0.data_ptr<float>();
+    const float* uc_p = u0.data_ptr<float>();
+    const float* wc_p = w0.data_ptr<float>();
+    const float* uzc_p = udotz0.data_ptr<float>();
+    float* m_bank[2] = {{m_a.data_ptr<float>(), m_b.data_ptr<float>()}};
+    float* T_bank[2] = {{Thm_a.data_ptr<float>(), Thm_b.data_ptr<float>()}};
+    float* u_bank[2] = {{u_a.data_ptr<float>(), u_b.data_ptr<float>()}};
+    float* w_bank[2] = {{w_a.data_ptr<float>(), w_b.data_ptr<float>()}};
+    float* uz_bank[2] = {{udz_a.data_ptr<float>(), udz_b.data_ptr<float>()}};
+    const aoba_k::aoba_ulong4 uedge{{static_cast<unsigned long long>(u_p_edge[0]), static_cast<unsigned long long>(u_p_edge[1]), static_cast<unsigned long long>(u_p_edge[2]), static_cast<unsigned long long>(u_p_edge[3])}};
+    const float4 fp4 = make_float4(static_cast<float>(f_p[0]), static_cast<float>(f_p[1]), static_cast<float>(f_p[2]), static_cast<float>(f_p[3]));
+    const unsigned int blk_fe = static_cast<unsigned int>((gs_fe > 0) ? gs_fe : 128);
+    const unsigned int grd_fe = static_cast<unsigned int>((t_fe + blk_fe - 1) / blk_fe);
+    const unsigned int blk_fh = static_cast<unsigned int>((gs_fh > 0) ? gs_fh : 128);
+    const unsigned int grd_fh = static_cast<unsigned int>((t_fh + blk_fh - 1) / blk_fh);
+    const int64_t use_edge_k4 = (hevi_variant >> 8) & 1;
+    const int64_t hv_base = hevi_variant & 0xff;
+    int64_t cur_idx = -1;
+    int64_t nxt_idx = 0;
+    for (int64_t ac_i = 0; ac_i < n_ac; ++ac_i) {{
+        float* mn_p = m_bank[nxt_idx];
+        float* Tn_p = T_bank[nxt_idx];
+        float* un_p = u_bank[nxt_idx];
+        float* wn_p = w_bank[nxt_idx];
+        float* uzn_p = uz_bank[nxt_idx];
+        const unsigned long long wp_flags = (static_cast<unsigned long long>((ac_i + 1 < n_ac) ? 1 : 0) << 1) | static_cast<unsigned long long>(accum_u);
+        const aoba_k::aoba_ulong4 ucell{{uedge.x, uedge.y, uedge.z, wp_flags}};
+        if (t_fe > 0) {{
+            if (use_edge_k4) {{
+                aoba_k::scvt_fast_edge_k4<<<grd_fe, blk_fe, 0, stream>>>(
+                    c0_p, c1_p, ec4_p, tuc_p, spcc_p, pc_p, uc_p, un_p, uhf_p, uha_p, uedge, fp4
+                );
+            }} else {{
+                aoba_k::scvt_fast_edge<<<grd_fe, blk_fe, 0, stream>>>(
+                    c0_p, c1_p, ec4_p, tuc_p, spcc_p, pc_p, uc_p, un_p, uhf_p, uha_p, uedge, fp4
+                );
+            }}
+        }}
+        if (t_fh > 0) {{
+            if (hv_base == 5) {{
+                aoba_k::scvt_fast_cell_hevi_tz16<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }} else if (hv_base == 4) {{
+                aoba_k::scvt_fast_cell_hevi_tz8<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }} else if (hv_base == 3) {{
+                aoba_k::scvt_fast_cell_hevi_128_l2<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }} else if (hv_base == 2) {{
+                aoba_k::scvt_fast_cell_hevi_128<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }} else if (hv_base == 1) {{
+                aoba_k::scvt_fast_cell_hevi_l2<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }} else {{
+                aoba_k::scvt_fast_cell_hevi<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }}
+        }}
+        mc_p = mn_p; Tc_p = Tn_p; uc_p = un_p; wc_p = wn_p; uzc_p = uzn_p;
+        int64_t next_free = (cur_idx == 0) ? 0 : 1;
+        cur_idx = nxt_idx;
+        nxt_idx = next_free;
+    }}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return cur_idx;
+}}
+"""
+        )
+
+    if {"crm_stage_thermo_pack", "crm_uv_col_mean_tg", "crm_stage_uv_pack", "crm_stage_w_hevi_pack", "crm_stage_hevi_factor_pack", "crm_stage_thermo_chunk", "crm_uv_col_mean_chunk", "crm_stage_uv_tile16x8", "crm_stage_w_hevi_tile16x8", "crm_fast_uv_hevi_tile8x8", "crm_fast_uv_hevi_tile8x4x8", "crm_fast_uv_hevi_tile8x4x8_64", "crm_fast_uv_hevi_tile8x4x12", "crm_fast_uv_hevi_tile8x4x16"} <= spec_names:
+        _crm_sm_sig = (
+            "const torch::Tensor& rho0_c, const torch::Tensor& Thm0_c, const torch::Tensor& u0_c, const torch::Tensor& v0_c, const torch::Tensor& w0_c, "
+            "const torch::Tensor& rho_a, const torch::Tensor& Thm_a, const torch::Tensor& u_a, const torch::Tensor& v_a, const torch::Tensor& w_a, "
+            "const torch::Tensor& rho_b, const torch::Tensor& Thm_b, const torch::Tensor& u_b, const torch::Tensor& v_b, const torch::Tensor& w_b, "
+            "const torch::Tensor& rho_c, const torch::Tensor& Thm_c, const torch::Tensor& u_c, const torch::Tensor& v_c, const torch::Tensor& w_c, "
+            "const torch::Tensor& ql_c, const torch::Tensor& du_s, const torch::Tensor& dv_s, const torch::Tensor& dw_s, const torch::Tensor& tTh_c, "
+            "const torch::Tensor& dzc_c, const torch::Tensor& dzw_c, const torch::Tensor& spc_c, const torch::Tensor& spw_c, const torch::Tensor& fcor_c, "
+            "const torch::Tensor& thm_s, const torch::Tensor& a_p_s, const torch::Tensor& rho_tot_s, const torch::Tensor& th_lin2, "
+            "const torch::Tensor& u_mean, const torch::Tensor& v_mean, "
+            "const torch::Tensor& uv_flux4, const torch::Tensor& rho_xy2, const torch::Tensor& cell_slow4, "
+            "const torch::Tensor& hevi_w0_4, const torch::Tensor& hevi_w1_4, "
+            "const torch::Tensor& fx_acc, const torch::Tensor& fy_acc, const torch::Tensor& fz_acc, "
+            "const std::array<int64_t, 4>& u_dim, const std::array<int64_t, 4>& u_suv_flg, "
+            "const std::array<double, 4>& f_p0, const std::array<double, 4>& f_p1, "
+            "const std::array<int64_t, 4>& stage_cfg, int64_t init_slot, "
+            "int64_t t_th, int64_t gs_th, int64_t t_uv, int64_t gs_uv, "
+            "int64_t t_wh, int64_t gs_wh, int64_t t_hf, int64_t gs_hf, "
+            "int64_t t_tile, int64_t gs_tile"
+        )
+        cpp_decls.append(f"int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig});\n")
+        pybind_defs.append('    m.def("crm_rk3_hevi_sm_loop", &launch_crm_rk3_hevi_sm_loop);\n')
+        cuda_launchers.append(
+            f"""
+int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
+    for (const auto* tp : {{
+        &rho0_c, &Thm0_c, &u0_c, &v0_c, &w0_c,
+        &rho_a, &Thm_a, &u_a, &v_a, &w_a,
+        &rho_b, &Thm_b, &u_b, &v_b, &w_b,
+        &rho_c, &Thm_c, &u_c, &v_c, &w_c,
+        &ql_c, &du_s, &dv_s, &dw_s, &tTh_c,
+        &dzc_c, &dzw_c, &spc_c, &spw_c, &fcor_c,
+        &thm_s, &a_p_s, &rho_tot_s, &th_lin2, &u_mean, &v_mean,
+        &uv_flux4, &rho_xy2, &cell_slow4, &hevi_w0_4, &hevi_w1_4,
+        &fx_acc, &fy_acc, &fz_acc
+    }}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "crm_rk3_hevi_sm_loop: float32 tensor invalid");
+    }}
+    const c10::cuda::CUDAGuard device_guard(rho0_c.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+
+    float* rho_s_arr[4] = {{rho_a.data_ptr<float>(), rho_b.data_ptr<float>(), rho_c.data_ptr<float>(), rho0_c.data_ptr<float>()}};
+    float* Thm_s_arr[4] = {{Thm_a.data_ptr<float>(), Thm_b.data_ptr<float>(), Thm_c.data_ptr<float>(), Thm0_c.data_ptr<float>()}};
+    float* u_s_arr[4]   = {{u_a.data_ptr<float>(),   u_b.data_ptr<float>(),   u_c.data_ptr<float>(),   u0_c.data_ptr<float>()}};
+    float* v_s_arr[4]   = {{v_a.data_ptr<float>(),   v_b.data_ptr<float>(),   v_c.data_ptr<float>(),   v0_c.data_ptr<float>()}};
+    float* w_s_arr[4]   = {{w_a.data_ptr<float>(),   w_b.data_ptr<float>(),   w_c.data_ptr<float>(),   w0_c.data_ptr<float>()}};
+
+    const float* ql_p   = ql_c.data_ptr<float>();
+    const float* dus_p  = du_s.data_ptr<float>();
+    const float* dvs_p  = dv_s.data_ptr<float>();
+    const float* dws_p  = dw_s.data_ptr<float>();
+    const float* tTh_p  = tTh_c.data_ptr<float>();
+    const float* dzc_p  = dzc_c.data_ptr<float>();
+    const float* dzw_p  = dzw_c.data_ptr<float>();
+    const float* spc_p  = spc_c.data_ptr<float>();
+    const float* spw_p  = spw_c.data_ptr<float>();
+    const float* fcor_p = fcor_c.data_ptr<float>();
+
+    float* thms_p = thm_s.data_ptr<float>();
+    float* aps_p  = a_p_s.data_ptr<float>();
+    float* rts_p  = rho_tot_s.data_ptr<float>();
+    float2* thl_p = reinterpret_cast<float2*>(th_lin2.data_ptr<float>());
+    float* um_p   = u_mean.data_ptr<float>();
+    float* vm_p   = v_mean.data_ptr<float>();
+    float4* uvf_p = reinterpret_cast<float4*>(uv_flux4.data_ptr<float>());
+    float2* rxy_p = reinterpret_cast<float2*>(rho_xy2.data_ptr<float>());
+    float4* cs4_p = reinterpret_cast<float4*>(cell_slow4.data_ptr<float>());
+    float4* hw0_p = reinterpret_cast<float4*>(hevi_w0_4.data_ptr<float>());
+    float2* hw1_p = reinterpret_cast<float2*>(hevi_w1_4.data_ptr<float>());
+    float* fxa_p  = fx_acc.data_ptr<float>();
+    float* fya_p  = fy_acc.data_ptr<float>();
+    float* fza_p  = fz_acc.data_ptr<float>();
+
+    const int64_t nz = u_dim[0];
+    const int64_t n_col = u_dim[1];
+    const int64_t ny = u_dim[2];
+    const int64_t nx = u_dim[3];
+    const int64_t stride_c = ny * nx;
+    const int64_t M = n_col * stride_c;
+    const int64_t total_pts = nz * M;
+    const int64_t n_int = nz - 1;
+    const int64_t dz_cols = u_suv_flg[0];
+    const int64_t k_sp0 = u_suv_flg[2];
+
+    const aoba_k::aoba_ulong4 udim4{{static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(ny), static_cast<unsigned long long>(nx)}};
+    const aoba_k::aoba_ulong4 usuv4{{static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(u_suv_flg[1]), static_cast<unsigned long long>(k_sp0), static_cast<unsigned long long>(u_suv_flg[3])}};
+    const float p_ref = static_cast<float>(f_p0[0]);
+    const float r_d = static_cast<float>(f_p0[1]);
+    const float gamma_d = static_cast<float>(f_p0[2]);
+    const float dx = static_cast<float>(f_p0[3]);
+    const float dy = static_cast<float>(f_p1[0]);
+    const double dt_dyn = f_p1[1];
+    const float beta_hevi = static_cast<float>(f_p1[2]);
+    const float gravity = static_cast<float>(f_p1[3]);
+    const float inv_dx = 1.0f / dx;
+    const float inv_dy = 1.0f / dy;
+    const float4 fth4 = make_float4(p_ref, r_d, gamma_d, 0.0f);
+
+    const double rk_taus[3] = {{dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn}};
+    const int64_t n_grp = (stage_cfg[3] > 0) ? stage_cfg[3] : 1;
+    const double inv_ngrp = 1.0 / static_cast<double>(n_grp);
+
+    const unsigned int blk_th = static_cast<unsigned int>((gs_th > 0) ? gs_th : 256);
+    const unsigned int grd_th = static_cast<unsigned int>((t_th + blk_th - 1) / blk_th);
+    const unsigned int blk_uv = static_cast<unsigned int>((gs_uv > 0) ? gs_uv : 256);
+    const unsigned int grd_uv = static_cast<unsigned int>((t_uv + blk_uv - 1) / blk_uv);
+    const unsigned int blk_wh = static_cast<unsigned int>((gs_wh > 0) ? gs_wh : 256);
+    const unsigned int grd_wh = static_cast<unsigned int>((t_wh + blk_wh - 1) / blk_wh);
+    const unsigned int blk_hf = (M <= 6400) ? 32u : static_cast<unsigned int>((gs_hf > 0) ? gs_hf : 256);
+    const unsigned int grd_hf = (M <= 6400) ? static_cast<unsigned int>((M + 31) / 32) : static_cast<unsigned int>((t_hf + blk_hf - 1) / blk_hf);
+    const unsigned int blk_tl = static_cast<unsigned int>((gs_tile > 0) ? gs_tile : 64);
+    const unsigned int grd_tl = static_cast<unsigned int>((t_tile + blk_tl - 1) / blk_tl);
+
+    const int64_t safe_init = (init_slot >= 0 && init_slot <= 3) ? init_slot : 3;
+    int64_t out_slot = safe_init;
+
+    if (ny >= 2 && nx >= 2 && nz >= 2 && nz <= 64) {{
+        static int s_l2_bytes[32] = {{}};
+        static int s_sm_cnt[32] = {{}};
+        static int s_coop_ok[32] = {{}};
+        static int s_coop_bps48[32] = {{}};
+        static int s_coop_bps64[32] = {{}};
+        static int s_h16_bps[32] = {{}};
+        static int s_h12_bps[32] = {{}};
+        static int s_h8_bps[32] = {{}};
+        const int dev_id = static_cast<int>(device_guard.current_device().index());
+        int l2_bytes = (dev_id >= 0 && dev_id < 32) ? s_l2_bytes[dev_id] : 0;
+        int sm_cnt = (dev_id >= 0 && dev_id < 32) ? s_sm_cnt[dev_id] : 0;
+        int coop_ok = (dev_id >= 0 && dev_id < 32) ? s_coop_ok[dev_id] : -1;
+        int bps48 = (dev_id >= 0 && dev_id < 32) ? s_coop_bps48[dev_id] : 0;
+        int bps64 = (dev_id >= 0 && dev_id < 32) ? s_coop_bps64[dev_id] : 0;
+        int h16_bps = (dev_id >= 0 && dev_id < 32) ? s_h16_bps[dev_id] : 0;
+        int h12_bps = (dev_id >= 0 && dev_id < 32) ? s_h12_bps[dev_id] : 0;
+        int h8_bps = (dev_id >= 0 && dev_id < 32) ? s_h8_bps[dev_id] : 0;
+        if (l2_bytes <= 0 || sm_cnt <= 0 || coop_ok < 0) {{
+            cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, dev_id);
+            cudaDeviceGetAttribute(&sm_cnt, cudaDevAttrMultiProcessorCount, dev_id);
+            cudaDeviceGetAttribute(&coop_ok, cudaDevAttrCooperativeLaunch, dev_id);
+            if (l2_bytes <= 0) l2_bytes = 6 * 1024 * 1024;
+            if (sm_cnt <= 0) sm_cnt = 108;
+            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h16_bps, aoba_k::crm_fast_uv_hevi_tile8x4x16, 512, 0) != cudaSuccess) h16_bps = 1;
+            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h12_bps, aoba_k::crm_fast_uv_hevi_tile8x4x12, 384, 0) != cudaSuccess) h12_bps = 1;
+            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h8_bps, aoba_k::crm_fast_uv_hevi_tile8x4x8, 256, 0) != cudaSuccess) h8_bps = 2;
+            if (coop_ok > 0) {{
+                if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps48, aoba_k::crm_fast_uv_hevi_coop_tile8x4x8, 256, 0) != cudaSuccess) bps48 = 0;
+                if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps64, aoba_k::crm_fast_uv_hevi_coop_tile8x4x8_64, 256, 0) != cudaSuccess) bps64 = 0;
+            }}
+            if (dev_id >= 0 && dev_id < 32) {{
+                s_l2_bytes[dev_id] = l2_bytes;
+                s_sm_cnt[dev_id] = sm_cnt;
+                s_coop_ok[dev_id] = (coop_ok > 0) ? 1 : 0;
+                s_coop_bps48[dev_id] = bps48;
+                s_coop_bps64[dev_id] = bps64;
+                s_h16_bps[dev_id] = h16_bps;
+                s_h12_bps[dev_id] = h12_bps;
+                s_h8_bps[dev_id] = h8_bps;
+            }}
+        }}
+        const char* ev = std::getenv("AOBA_CRM_L2_CHUNK_COLS");
+        const int64_t env_b = (ev && *ev) ? static_cast<int64_t>(std::atoi(ev)) : 0;
+        const char* evc = std::getenv("AOBA_ENABLE_COOP_HEVI");
+        const char* evd = std::getenv("AOBA_DISABLE_COOP_HEVI");
+        const int enable_coop = (evc && *evc == '1' && !(evd && *evd == '1')) ? 1 : 0;
+        const char* evw = std::getenv("AOBA_CRM_HEVI_WARPS_Z");
+        const int wv = (evw && *evw) ? std::atoi(evw) : 16;
+        const int hevi_wz = (wv == 8 || wv == 12 || wv == 16) ? wv : 16;
+        const int64_t tiles_x8 = (nx + 7) / 8;
+        const int64_t tiles_y4 = (ny + 3) / 4;
+        const int64_t tiles_per_col_hevi = tiles_x8 * tiles_y4;
+        const int bps = (nz <= 48) ? bps48 : bps64;
+        const int64_t max_coop_cols = (coop_ok > 0 && enable_coop > 0 && bps > 0) ? ((static_cast<int64_t>(bps) * static_cast<int64_t>(sm_cnt)) / tiles_per_col_hevi) : 0;
+        int64_t b_col = n_col;
+        bool use_coop = false;
+        if (max_coop_cols >= 1) {{
+            use_coop = true;
+            const int64_t l2_max_c = std::max<int64_t>(1, static_cast<int64_t>(0.85 * static_cast<double>(l2_bytes)) / std::max<int64_t>(nz * stride_c * 112LL, 1LL));
+            int64_t cap_b = (env_b > 0) ? std::min<int64_t>(max_coop_cols, env_b) : std::min<int64_t>(max_coop_cols, l2_max_c);
+            cap_b = std::max<int64_t>(1, std::min<int64_t>(n_col, cap_b));
+            const int64_t n_chunks = (n_col + cap_b - 1) / cap_b;
+            b_col = (n_col + n_chunks - 1) / n_chunks;
+        }} else if (env_b < 0) {{
+            b_col = n_col;
+        }} else if (env_b > 0) {{
+            b_col = std::min<int64_t>(n_col, env_b);
+        }} else {{
+            const int bps_h = (nz <= 48) ? ((hevi_wz == 16) ? h16_bps : ((hevi_wz == 12) ? h12_bps : h8_bps)) : 1;
+            const int64_t col_ws_bytes = nz * stride_c * 112LL;
+            if (l2_bytes > 0 && bps_h > 0 && sm_cnt > 0 && tiles_per_col_hevi > 0 &&
+                n_col * col_ws_bytes > static_cast<int64_t>(0.65 * static_cast<double>(l2_bytes))) {{
+                const int64_t wave_blocks = static_cast<int64_t>(bps_h) * static_cast<int64_t>(sm_cnt);
+                const int64_t wave1_cols = wave_blocks / tiles_per_col_hevi;
+                const int64_t l2_fit_cols = std::max<int64_t>(
+                    1, static_cast<int64_t>(0.55 * static_cast<double>(l2_bytes)) / std::max<int64_t>(col_ws_bytes, 1LL));
+                int64_t cap_b = n_col;
+                if (wave1_cols >= 1 && (wave1_cols * tiles_per_col_hevi * 4 >= wave_blocks * 3)) {{
+                    cap_b = std::max<int64_t>(1, std::min<int64_t>(wave1_cols, l2_fit_cols));
+                }} else if (l2_fit_cols < n_col) {{
+                    cap_b = l2_fit_cols;
+                }}
+                if (cap_b < n_col) {{
+                    const int64_t n_chunks = (n_col + cap_b - 1) / cap_b;
+                    b_col = (n_col + n_chunks - 1) / n_chunks;
+                }}
+            }}
+        }}
+        const unsigned int tiles_uv = static_cast<unsigned int>(((nx + 15) / 16) * ((ny + 7) / 8));
+        for (int64_t col_0 = 0; col_0 < n_col; col_0 += b_col) {{
+            const int64_t cur_b = std::min<int64_t>(b_col, n_col - col_0);
+            const int64_t M_s = cur_b * stride_c;
+            const int64_t total_chunk = nz * M_s;
+            const unsigned int grd_th_c = static_cast<unsigned int>((total_chunk + 255) / 256);
+            const unsigned int grd_uv_c = static_cast<unsigned int>(nz * cur_b) * tiles_uv;
+            const unsigned int grd_wh_c = static_cast<unsigned int>(n_int * cur_b) * tiles_uv;
+            const unsigned int grd_hf_c = static_cast<unsigned int>((M_s + 31) / 32);
+            const unsigned int grd_tl_c = static_cast<unsigned int>(cur_b * tiles_per_col_hevi);
+            const aoba_k::aoba_ulong4 udim_th_c{{static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(stride_c), static_cast<unsigned long long>(col_0)}};
+            const aoba_k::aoba_ulong4 usuv_c{{static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(u_suv_flg[1]), static_cast<unsigned long long>(k_sp0), static_cast<unsigned long long>((col_0 << 16) | cur_b)}};
+            const aoba_k::aoba_ulong4 uwh_c{{static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(col_0), static_cast<unsigned long long>(cur_b), 0ULL}};
+
+            int64_t cur_slot = safe_init;
+            for (int64_t sub_i = 0; sub_i < n_grp; ++sub_i) {{
+                int64_t b0 = (cur_slot == 0) ? 1 : 0;
+                int64_t b1 = (cur_slot == 2) ? 1 : 2;
+                if (cur_slot == 1) {{ b0 = 0; b1 = 2; }}
+                const int64_t s_in = cur_slot;
+                int64_t s_stage = cur_slot;
+                for (int stage_idx = 0; stage_idx < 3; ++stage_idx) {{
+                    const double dtau = rk_taus[stage_idx];
+                    const int64_t n_ac = (stage_cfg[stage_idx] > 0) ? stage_cfg[stage_idx] : 1;
+                    const double dt_ac = dtau / static_cast<double>(n_ac);
+                    const float dt_ac_f = static_cast<float>(dt_ac);
+                    const float dtau_f = static_cast<float>(dtau);
+                    const float flux_scale = static_cast<float>((1.0 / static_cast<double>(n_ac)) * inv_ngrp);
+
+                    const float* r_st = rho_s_arr[s_stage];
+                    const float* T_st = Thm_s_arr[s_stage];
+                    const float* u_st = u_s_arr[s_stage];
+                    const float* v_st = v_s_arr[s_stage];
+                    const float* w_st = w_s_arr[s_stage];
+
+                    aoba_k::crm_stage_thermo_chunk<<<grd_th_c, 256u, 0, stream>>>(
+                        r_st, T_st, ql_p, thms_p, aps_p, rts_p, thl_p,
+                        udim_th_c, static_cast<aoba_k::uint>(cur_b), fth4
+                    );
+                    if (k_sp0 < nz) {{
+                        const int64_t n_ksp = nz - k_sp0;
+                        const aoba_k::aoba_ulong4 umean_dim{{static_cast<unsigned long long>(k_sp0), static_cast<unsigned long long>(n_ksp), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(stride_c)}};
+                        const aoba_k::aoba_ulong4 umean_chk{{static_cast<unsigned long long>(col_0), static_cast<unsigned long long>(cur_b), 0ULL, 0ULL}};
+                        aoba_k::crm_uv_col_mean_chunk<<<static_cast<unsigned int>(n_ksp * cur_b), 256u, 0, stream>>>(
+                            u_st, v_st, um_p, vm_p, umean_dim, umean_chk
+                        );
+                    }}
+                    const float4 fsuv = make_float4(dx, dy, dtau_f, 0.0f);
+                    aoba_k::crm_stage_uv_tile16x8<<<grd_uv_c, 128u, 0, stream>>>(
+                        r_st, rts_p, thms_p, aps_p, ql_p, u_st, v_st, w_st, dus_p, dvs_p, tTh_p,
+                        um_p, vm_p, dzw_p, spc_p, fcor_p, uvf_p, rxy_p, cs4_p, udim4, usuv_c, fsuv
+                    );
+                    const float4 fwh0 = make_float4(dt_ac_f, beta_hevi, gravity, dx);
+                    const float4 fwh1 = make_float4(dy, dtau_f, 0.0f, 0.0f);
+                    aoba_k::crm_stage_w_hevi_tile16x8<<<grd_wh_c, 128u, 0, stream>>>(
+                        r_st, rts_p, thms_p, aps_p, thl_p, cs4_p, u_st, v_st, w_st, dws_p,
+                        dzc_p, dzw_p, spw_p, hw0_p, hw1_p, udim4, uwh_c, fwh0, fwh1
+                    );
+                    aoba_k::crm_stage_hevi_factor_pack<<<grd_hf_c, 32u, 0, stream>>>(
+                        hw0_p, hw1_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M_s)
+                    );
+
+                    const bool accum_st = (stage_idx == 2);
+                    const float4 ft0 = make_float4(dt_ac_f, beta_hevi, 0.0f, 0.0f);
+                    const float4 ft1 = make_float4(inv_dx, inv_dy, flux_scale, 0.0f);
+                    if (use_coop && n_ac >= 2) {{
+                        const unsigned long long first_acc_mode = accum_st ? ((sub_i == 0) ? 1ULL : 2ULL) : 0ULL;
+                        const float* p_rin = rho_s_arr[s_in];
+                        const float* p_Tin = Thm_s_arr[s_in];
+                        const float* p_uin = u_s_arr[s_in];
+                        const float* p_vin = v_s_arr[s_in];
+                        const float* p_win = w_s_arr[s_in];
+                        float* p_rb0 = rho_s_arr[b0];
+                        float* p_Tb0 = Thm_s_arr[b0];
+                        float* p_ub0 = u_s_arr[b0];
+                        float* p_vb0 = v_s_arr[b0];
+                        float* p_wb0 = w_s_arr[b0];
+                        float* p_rb1 = rho_s_arr[b1];
+                        float* p_Tb1 = Thm_s_arr[b1];
+                        float* p_ub1 = u_s_arr[b1];
+                        float* p_vb1 = v_s_arr[b1];
+                        float* p_wb1 = w_s_arr[b1];
+                        aoba_k::aoba_ulong4 udim_arg = udim4;
+                        aoba_k::aoba_ulong4 ucoop_arg{{
+                            static_cast<unsigned long long>(dz_cols),
+                            (static_cast<unsigned long long>(n_ac) << 2ULL) | first_acc_mode,
+                            static_cast<unsigned long long>(col_0),
+                            static_cast<unsigned long long>(cur_b)
+                        }};
+                        float4 ft0_arg = ft0;
+                        float4 ft1_arg = ft1;
+                        void* coop_args[] = {{
+                            &p_rin, &p_Tin, &p_uin, &p_vin, &p_win,
+                            &p_rb0, &p_Tb0, &p_ub0, &p_vb0, &p_wb0,
+                            &p_rb1, &p_Tb1, &p_ub1, &p_vb1, &p_wb1,
+                            &uvf_p, &rxy_p, &cs4_p, &thl_p, &hw0_p, &hw1_p,
+                            &dzc_p, &dzw_p, &spw_p,
+                            &fxa_p, &fya_p, &fza_p,
+                            &udim_arg, &ucoop_arg, &ft0_arg, &ft1_arg
+                        }};
+                        void* coop_fn = (nz <= 48)
+                            ? reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x4x8)
+                            : reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x4x8_64);
+                        cudaError_t cerr = cudaLaunchCooperativeKernel(coop_fn, dim3(grd_tl_c), dim3(256u), coop_args, 0, stream);
+                        TORCH_CHECK(cerr == cudaSuccess, "crm_fast_uv_hevi_coop launch failed: ", cudaGetErrorString(cerr));
+                        s_stage = ((n_ac & 1) != 0) ? b0 : b1;
+                    }} else {{
+                        int64_t cur_ac = s_in;
+                        int64_t nxt_ac = b0;
+                        for (int64_t ac_i = 0; ac_i < n_ac; ++ac_i) {{
+                            const unsigned long long acc_mode = accum_st ? ((sub_i == 0 && ac_i == 0) ? 1ULL : 2ULL) : 0ULL;
+                            const aoba_k::aoba_ulong4 utflg{{static_cast<unsigned long long>(dz_cols), acc_mode, static_cast<unsigned long long>(col_0), static_cast<unsigned long long>(cur_b)}};
+                            if (nz <= 48) {{
+                                if (hevi_wz == 16) {{
+                                    aoba_k::crm_fast_uv_hevi_tile8x4x16<<<grd_tl_c, 512u, 0, stream>>>(
+                                        rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                        uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                        rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                        fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                    );
+                                }} else if (hevi_wz == 12) {{
+                                    aoba_k::crm_fast_uv_hevi_tile8x4x12<<<grd_tl_c, 384u, 0, stream>>>(
+                                        rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                        uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                        rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                        fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                    );
+                                }} else {{
+                                    aoba_k::crm_fast_uv_hevi_tile8x4x8<<<grd_tl_c, 256u, 0, stream>>>(
+                                        rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                        uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                        rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                        fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                    );
+                                }}
+                            }} else {{
+                                aoba_k::crm_fast_uv_hevi_tile8x4x8_64<<<grd_tl_c, 256u, 0, stream>>>(
+                                    rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                    uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                    rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                    fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                );
+                            }}
+                            cur_ac = nxt_ac;
+                            nxt_ac = (cur_ac == b0) ? b1 : b0;
+                        }}
+                        s_stage = cur_ac;
+                    }}
+                }}
+                cur_slot = s_stage;
+            }}
+            out_slot = cur_slot;
+        }}
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+        return out_slot;
+    }}
+
+    int64_t cur_slot = safe_init;
+    for (int64_t sub_i = 0; sub_i < n_grp; ++sub_i) {{
+        int64_t b0 = (cur_slot == 0) ? 1 : 0;
+        int64_t b1 = (cur_slot == 2) ? 1 : 2;
+        if (cur_slot == 1) {{ b0 = 0; b1 = 2; }}
+        const int64_t s_in = cur_slot;
+        int64_t s_stage = cur_slot;
+        for (int stage_idx = 0; stage_idx < 3; ++stage_idx) {{
+            const double dtau = rk_taus[stage_idx];
+            const int64_t n_ac = (stage_cfg[stage_idx] > 0) ? stage_cfg[stage_idx] : 1;
+            const double dt_ac = dtau / static_cast<double>(n_ac);
+            const float dt_ac_f = static_cast<float>(dt_ac);
+            const float dtau_f = static_cast<float>(dtau);
+            const float flux_scale = static_cast<float>((1.0 / static_cast<double>(n_ac)) * inv_ngrp);
+
+            const float* r_st = rho_s_arr[s_stage];
+            const float* T_st = Thm_s_arr[s_stage];
+            const float* u_st = u_s_arr[s_stage];
+            const float* v_st = v_s_arr[s_stage];
+            const float* w_st = w_s_arr[s_stage];
+
+            aoba_k::crm_stage_thermo_pack<<<grd_th, blk_th, 0, stream>>>(
+                r_st, T_st, ql_p, thms_p, aps_p, rts_p, thl_p,
+                static_cast<aoba_k::uint>(total_pts), fth4
+            );
+            if (k_sp0 < nz) {{
+                const int64_t n_ksp = nz - k_sp0;
+                const aoba_k::aoba_ulong4 umean_dim{{static_cast<unsigned long long>(k_sp0), static_cast<unsigned long long>(n_ksp), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(ny * nx)}};
+                aoba_k::crm_uv_col_mean_tg<<<static_cast<unsigned int>(n_ksp * n_col), 256u, 0, stream>>>(
+                    u_st, v_st, um_p, vm_p, umean_dim
+                );
+            }}
+            const float4 fsuv = make_float4(dx, dy, dtau_f, 0.0f);
+            aoba_k::crm_stage_uv_pack<<<grd_uv, blk_uv, 0, stream>>>(
+                r_st, rts_p, thms_p, aps_p, ql_p, u_st, v_st, w_st, dus_p, dvs_p, tTh_p,
+                um_p, vm_p, dzw_p, spc_p, fcor_p, uvf_p, rxy_p, cs4_p, udim4, usuv4, fsuv
+            );
+            const float4 fwh0 = make_float4(dt_ac_f, beta_hevi, gravity, dx);
+            const float4 fwh1 = make_float4(dy, dtau_f, 0.0f, 0.0f);
+            aoba_k::crm_stage_w_hevi_pack<<<grd_wh, blk_wh, 0, stream>>>(
+                r_st, rts_p, thms_p, aps_p, thl_p, cs4_p, u_st, v_st, w_st, dws_p,
+                dzc_p, dzw_p, spw_p, hw0_p, hw1_p, udim4, static_cast<aoba_k::uint>(dz_cols), fwh0, fwh1
+            );
+            aoba_k::crm_stage_hevi_factor_pack<<<grd_hf, blk_hf, 0, stream>>>(
+                hw0_p, hw1_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M)
+            );
+
+            int64_t cur_ac = s_in;
+            int64_t nxt_ac = b0;
+            const bool accum_st = (stage_idx == 2);
+            const float4 ft0 = make_float4(dt_ac_f, beta_hevi, 0.0f, 0.0f);
+            const float4 ft1 = make_float4(inv_dx, inv_dy, flux_scale, 0.0f);
+            for (int64_t ac_i = 0; ac_i < n_ac; ++ac_i) {{
+                const unsigned long long acc_mode = accum_st ? ((sub_i == 0 && ac_i == 0) ? 1ULL : 2ULL) : 0ULL;
+                const aoba_k::aoba_ulong4 utflg{{static_cast<unsigned long long>(dz_cols), acc_mode, 0ULL, 0ULL}};
+                aoba_k::crm_fast_uv_hevi_tile8x8<<<grd_tl, blk_tl, 0, stream>>>(
+                    rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                    uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                    rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                    fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                );
+                cur_ac = nxt_ac;
+                nxt_ac = (cur_ac == b0) ? b1 : b0;
+            }}
+            s_stage = cur_ac;
+        }}
+        cur_slot = s_stage;
+    }}
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return cur_slot;
+}}
+"""
+        )
+
+    if {"crm_3d_fct_cstar_prep", "crm_3d_fct_td_prep4", "crm_3d_fct_quad_flux_td_col", "crm_3d_fct_quad_flux_td_tz8", "crm_3d_fct_quad_bounds_ratios", "crm_3d_fct_quad_limit_apply"} <= spec_names:
+        _fct_sm_sig = (
+            "const torch::Tensor& q0_i, const torch::Tensor& q1_i, const torch::Tensor& q2_i, const torch::Tensor& q3_i, "
+            "const torch::Tensor& q4_i, const torch::Tensor& q5_i, const torch::Tensor& q6_i, const torch::Tensor& q7_i, "
+            "const torch::Tensor& q8_i, const torch::Tensor& q9_i, const torch::Tensor& q10_i, "
+            "const torch::Tensor& rho_old, const torch::Tensor& rho_new, const torch::Tensor& fx, const torch::Tensor& fy, "
+            "const torch::Tensor& fz, const torch::Tensor& dz_c, const torch::Tensor& c_star, "
+            "const torch::Tensor& ax, const torch::Tensor& ay, const torch::Tensor& az, const torch::Tensor& q_td, const torch::Tensor& r_pm, "
+            "const torch::Tensor& q0_o, const torch::Tensor& q1_o, const torch::Tensor& q2_o, const torch::Tensor& q3_o, "
+            "const torch::Tensor& q4_o, const torch::Tensor& q5_o, const torch::Tensor& q6_o, const torch::Tensor& q7_o, "
+            "const torch::Tensor& q8_o, const torch::Tensor& q9_o, const torch::Tensor& q10_o, "
+            "const std::array<int64_t, 4>& u_prep, const std::array<int64_t, 4>& u_meta, const std::array<double, 4>& f_p, "
+            "int64_t t_p, int64_t gs_p, int64_t gs_c, int64_t gs_r, int64_t gs_l"
+        )
+        cpp_decls.append(f"void launch_crm_3d_fct_11_sm({_fct_sm_sig});\n")
+        pybind_defs.append('    m.def("crm_3d_fct_11_sm", &launch_crm_3d_fct_11_sm);\n')
+        cuda_launchers.append(
+            f"""
+void launch_crm_3d_fct_11_sm({_fct_sm_sig}) {{
+    for (const auto* tp : {{
+        &q0_i, &q1_i, &q2_i, &q3_i, &q4_i, &q5_i, &q6_i, &q7_i, &q8_i, &q9_i, &q10_i,
+        &rho_old, &rho_new, &fx, &fy, &fz, &dz_c, &c_star,
+        &ax, &ay, &az, &q_td, &r_pm,
+        &q0_o, &q1_o, &q2_o, &q3_o, &q4_o, &q5_o, &q6_o, &q7_o, &q8_o, &q9_o, &q10_o
+    }}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "crm_3d_fct_11_sm: float32 tensor invalid");
+    }}
+    const c10::cuda::CUDAGuard device_guard(rho_new.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+
+    const float* qi_arr[11] = {{
+        q0_i.data_ptr<float>(), q1_i.data_ptr<float>(), q2_i.data_ptr<float>(), q3_i.data_ptr<float>(),
+        q4_i.data_ptr<float>(), q5_i.data_ptr<float>(), q6_i.data_ptr<float>(), q7_i.data_ptr<float>(),
+        q8_i.data_ptr<float>(), q9_i.data_ptr<float>(), q10_i.data_ptr<float>()
+    }};
+    float* qo_arr[11] = {{
+        q0_o.data_ptr<float>(), q1_o.data_ptr<float>(), q2_o.data_ptr<float>(), q3_o.data_ptr<float>(),
+        q4_o.data_ptr<float>(), q5_o.data_ptr<float>(), q6_o.data_ptr<float>(), q7_o.data_ptr<float>(),
+        q8_o.data_ptr<float>(), q9_o.data_ptr<float>(), q10_o.data_ptr<float>()
+    }};
+
+    const float* ro_p = rho_old.data_ptr<float>();
+    const float* rn_p = rho_new.data_ptr<float>();
+    const float* fx_p = fx.data_ptr<float>();
+    const float* fy_p = fy.data_ptr<float>();
+    const float* fz_p = fz.data_ptr<float>();
+    const float* dz_p = dz_c.data_ptr<float>();
+    float* cs_p = c_star.data_ptr<float>();
+    float* ax_p = ax.data_ptr<float>();
+    float* ay_p = ay.data_ptr<float>();
+    float* az_p = az.data_ptr<float>();
+    float* qtd_p = q_td.data_ptr<float>();
+    float2* rpm_p = reinterpret_cast<float2*>(r_pm.data_ptr<float>());
+
+    const int64_t n_col = u_prep[0];
+    const int64_t dz_cols = u_prep[1];
+    const int64_t nz = u_prep[2];
+    const int64_t stride_c = u_prep[3];
+    const int64_t n_tr = u_meta[0];
+    const int64_t ny = u_meta[1];
+    const int64_t nx = u_meta[2];
+    if (n_tr <= 0) return;
+
+    const aoba_k::aoba_ulong4 uprep4{{static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(nz), static_cast<unsigned long long>(stride_c)}};
+    const float4 fp4 = make_float4(static_cast<float>(f_p[0]), static_cast<float>(f_p[1]), static_cast<float>(f_p[2]), static_cast<float>(f_p[3]));
+    const unsigned int blk_p = static_cast<unsigned int>((gs_p > 0) ? gs_p : 256);
+    const unsigned int grd_p = static_cast<unsigned int>((t_p + blk_p - 1) / blk_p);
+    if (t_p > 0) {{
+        if (nz <= 64) {{
+            aoba_k::crm_3d_fct_td_prep4<<<grd_p, blk_p, 0, stream>>>(rn_p, fz_p, dz_p, reinterpret_cast<float4*>(cs_p), uprep4, fp4);
+        }} else {{
+            aoba_k::crm_3d_fct_cstar_prep<<<grd_p, blk_p, 0, stream>>>(rn_p, fz_p, dz_p, cs_p, uprep4, fp4);
+        }}
+    }}
+
+    const int64_t M = n_col * stride_c;
+    const unsigned int blk_c = static_cast<unsigned int>((gs_c > 0) ? gs_c : 128);
+    const unsigned int blk_r = static_cast<unsigned int>((gs_r > 0) ? gs_r : 256);
+    const unsigned int blk_l = static_cast<unsigned int>((gs_l > 0) ? gs_l : 256);
+
+    if (nz <= 64 && ny >= 2 && nx >= 2) {{
+        static int s_fct_l2[32] = {{}};
+        const int dev_id = static_cast<int>(device_guard.current_device().index());
+        int l2_bytes = (dev_id >= 0 && dev_id < 32) ? s_fct_l2[dev_id] : 0;
+        if (l2_bytes <= 0) {{
+            cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, dev_id);
+            if (l2_bytes <= 0) l2_bytes = 6 * 1024 * 1024;
+            if (dev_id >= 0 && dev_id < 32) s_fct_l2[dev_id] = l2_bytes;
+        }}
+        static int64_t env_bf = -2;
+        if (env_bf == -2) {{
+            const char* ev = std::getenv("AOBA_CRM_FCT_L2_CHUNK_COLS");
+            env_bf = (ev && *ev) ? std::max<int64_t>(std::atoi(ev), 0) : 0;
+        }}
+        const int64_t bytes_per_fct_col = nz * stride_c * (std::min<int64_t>(4, n_tr) * 28LL + 36LL);
+        const int64_t l2_budget = static_cast<int64_t>(0.62 * static_cast<double>(l2_bytes));
+        int64_t b_col = n_col;
+        if (env_bf > 0) {{
+            b_col = std::min<int64_t>(n_col, env_bf);
+        }} else if (n_col * bytes_per_fct_col > l2_budget) {{
+            const int64_t max_b = std::max<int64_t>(1, l2_budget / std::max<int64_t>(bytes_per_fct_col, 1LL));
+            const int64_t n_chunks = (n_col + max_b - 1) / max_b;
+            b_col = (n_col + n_chunks - 1) / n_chunks;
+        }}
+        for (int64_t col_0 = 0; col_0 < n_col; col_0 += b_col) {{
+            const int64_t cur_b = std::min<int64_t>(b_col, n_col - col_0);
+            const int64_t M_s = cur_b * stride_c;
+            const int64_t vol_s = nz * M_s;
+            const aoba_k::aoba_ulong4 u1{{static_cast<unsigned long long>(nx), static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(col_0), static_cast<unsigned long long>(cur_b)}};
+            for (int64_t s = 0; s < n_tr; s += 4) {{
+                const int64_t b_c = std::min<int64_t>(4, n_tr - s);
+                const float* qi0 = qi_arr[s];
+                const float* qi1 = (b_c > 1) ? qi_arr[s + 1] : qi0;
+                const float* qi2 = (b_c > 2) ? qi_arr[s + 2] : qi0;
+                const float* qi3 = (b_c > 3) ? qi_arr[s + 3] : qi0;
+                float* qo0 = qo_arr[s];
+                float* qo1 = (b_c > 1) ? qo_arr[s + 1] : qo0;
+                float* qo2 = (b_c > 2) ? qo_arr[s + 2] : qo0;
+                float* qo3 = (b_c > 3) ? qo_arr[s + 3] : qo0;
+
+                const aoba_k::aoba_ulong4 u0{{static_cast<unsigned long long>(b_c), static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(ny)}};
+                const unsigned int grd_tz8 = static_cast<unsigned int>((b_c * M_s + 31) / 32);
+                const unsigned int grd_r = static_cast<unsigned int>((vol_s + blk_r - 1) / blk_r);
+                const unsigned int grd_l = static_cast<unsigned int>((vol_s + blk_l - 1) / blk_l);
+                aoba_k::crm_3d_fct_quad_flux_td_tz8<<<grd_tz8, 256u, 0, stream>>>(
+                    qi0, qi1, qi2, qi3, ro_p, rn_p, fx_p, fy_p, fz_p, dz_p, reinterpret_cast<const float4*>(cs_p),
+                    ax_p, ay_p, az_p, qtd_p, u0, u1, fp4
+                );
+                aoba_k::crm_3d_fct_quad_bounds_ratios<<<grd_r, blk_r, 0, stream>>>(
+                    qi0, qi1, qi2, qi3, qtd_p, rn_p, ax_p, ay_p, az_p, dz_p, rpm_p, u0, u1, fp4
+                );
+                aoba_k::crm_3d_fct_quad_limit_apply<<<grd_l, blk_l, 0, stream>>>(
+                    qtd_p, rn_p, ax_p, ay_p, az_p, rpm_p, dz_p, qo0, qo1, qo2, qo3, u0, u1, fp4
+                );
+            }}
+        }}
+    }} else {{
+        const int64_t vol_pts = nz * M;
+        const aoba_k::aoba_ulong4 u1{{static_cast<unsigned long long>(nx), static_cast<unsigned long long>(dz_cols), 0ULL, 0ULL}};
+        for (int64_t s = 0; s < n_tr; s += 4) {{
+            const int64_t b_c = std::min<int64_t>(4, n_tr - s);
+            const float* qi0 = qi_arr[s];
+            const float* qi1 = (b_c > 1) ? qi_arr[s + 1] : qi0;
+            const float* qi2 = (b_c > 2) ? qi_arr[s + 2] : qi0;
+            const float* qi3 = (b_c > 3) ? qi_arr[s + 3] : qi0;
+            float* qo0 = qo_arr[s];
+            float* qo1 = (b_c > 1) ? qo_arr[s + 1] : qo0;
+            float* qo2 = (b_c > 2) ? qo_arr[s + 2] : qo0;
+            float* qo3 = (b_c > 3) ? qo_arr[s + 3] : qo0;
+
+            const aoba_k::aoba_ulong4 u0{{static_cast<unsigned long long>(b_c), static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(ny)}};
+            const unsigned int grd_c = static_cast<unsigned int>((b_c * M + blk_c - 1) / blk_c);
+            const unsigned int grd_r = static_cast<unsigned int>((vol_pts + blk_r - 1) / blk_r);
+            const unsigned int grd_l = static_cast<unsigned int>((vol_pts + blk_l - 1) / blk_l);
+            aoba_k::crm_3d_fct_quad_flux_td_col<<<grd_c, blk_c, 0, stream>>>(
+                qi0, qi1, qi2, qi3, ro_p, rn_p, fx_p, fy_p, fz_p, dz_p, cs_p,
+                ax_p, ay_p, az_p, qtd_p, u0, u1, fp4
+            );
+            aoba_k::crm_3d_fct_quad_bounds_ratios<<<grd_r, blk_r, 0, stream>>>(
+                qi0, qi1, qi2, qi3, qtd_p, rn_p, ax_p, ay_p, az_p, dz_p, rpm_p, u0, u1, fp4
+            );
+            aoba_k::crm_3d_fct_quad_limit_apply<<<grd_l, blk_l, 0, stream>>>(
+                qtd_p, rn_p, ax_p, ay_p, az_p, rpm_p, dz_p, qo0, qo1, qo2, qo3, u0, u1, fp4
+            );
+        }}
+    }}
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }}
 """
@@ -707,6 +1780,16 @@ class _CUDALibProxy:
         self._specs = {s.name: s for s in specs}
         for s in specs:
             setattr(self, s.name, _CUDAKernelCallable(getattr(ext_module, s.name), s, dev_idx=dev_idx))
+        for helper_name in (
+            "seaice_evp_subcycle_loop",
+            "ogcm_bt_subcycle_loop",
+            "ocean_wave_swell_loop",
+            "scvt_fast_acoustic_loop",
+            "crm_rk3_hevi_sm_loop",
+            "crm_3d_fct_11_sm",
+        ):
+            if hasattr(ext_module, helper_name):
+                setattr(self, helper_name, getattr(ext_module, helper_name))
 
     @property
     def kernel_names(self) -> tuple[str, ...]:
@@ -725,7 +1808,7 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
     return target
 
 
-_CUDA_BACKEND_REV = "v7_hevi_rk3_pipe"
+_CUDA_BACKEND_REV = "v20_fctk8_crmfct4_ogcmwarm2"
 _CUDA_HASH_CACHE: dict[tuple[bool, int, int], tuple[str, str]] = {}
 
 
@@ -816,6 +1899,7 @@ _HOST_CPP_SHIM = r"""
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -847,8 +1931,8 @@ struct BlockCtx {
     uint64_t block_idx;
     uint32_t block_dim;
     SpinBarrier* block_barrier;
-    SpinBarrier* warp_barriers[8];
-    float warp_buf[8][32];
+    SpinBarrier* warp_barriers[16];
+    float warp_buf[16][32];
 };
 
 thread_local uint32_t tl_tid = 0;
@@ -876,10 +1960,14 @@ def build_host_cpp_verification_source(msl_src: str) -> tuple[str, list[KernelSp
     host_math_block = r"""
 #ifndef __CUDACC__
 #define AOBA_GLOBAL inline
+#define AOBA_LAUNCH_BOUNDS(mx)
+#define AOBA_LAUNCH_BOUNDS2(mx, mb)
 #define AOBA_DEVICE inline
 #define AOBA_SHARED static
 #define AOBA_SYNCTHREADS() aoba_sim::tl_ctx->block_barrier->wait()
 #define AOBA_SYNCWARP() aoba_sim::tl_ctx->warp_barriers[aoba_sim::tl_tid >> 5u]->wait()
+#define AOBA_WARP_SYNC() aoba_sim::tl_ctx->warp_barriers[aoba_sim::tl_tid >> 5u]->wait()
+#define AOBA_UNROLL
 
 struct half { uint16_t bits; };
 AOBA_DEVICE float h2f(half h) {
@@ -1079,19 +2167,20 @@ AOBA_DEVICE bool isinf(float x) { return std::isinf(x); }
             c_wrappers.append(
                 f"""
 void host_run_{spec.name}({c_sig}) {{
-    const uint32_t bdim = std::min<uint32_t>(256u, (group_size > 0) ? static_cast<uint32_t>(group_size) : 64u);
+    const uint32_t bdim = std::min<uint32_t>(512u, (group_size > 0) ? static_cast<uint32_t>(group_size) : 64u);
     const uint64_t n_blocks = static_cast<uint64_t>((total_threads + static_cast<int64_t>(bdim) - 1) / static_cast<int64_t>(bdim));
     for (uint64_t blk = 0u; blk < n_blocks; ++blk) {{
         aoba_sim::SpinBarrier b_bar(static_cast<int>(bdim));
-        aoba_sim::SpinBarrier w_bar0(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 0)));
-        aoba_sim::SpinBarrier w_bar1(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 32)));
-        aoba_sim::SpinBarrier w_bar2(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 64)));
-        aoba_sim::SpinBarrier w_bar3(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 96)));
-        aoba_sim::SpinBarrier w_bar4(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 128)));
-        aoba_sim::SpinBarrier w_bar5(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 160)));
-        aoba_sim::SpinBarrier w_bar6(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 192)));
-        aoba_sim::SpinBarrier w_bar7(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - 224)));
-        aoba_sim::BlockCtx ctx{{blk, bdim, &b_bar, {{&w_bar0, &w_bar1, &w_bar2, &w_bar3, &w_bar4, &w_bar5, &w_bar6, &w_bar7}}, {{}}}};
+        std::array<std::unique_ptr<aoba_sim::SpinBarrier>, 16> w_bars;
+        aoba_sim::SpinBarrier* w_ptrs[16];
+        for (int wi = 0; wi < 16; ++wi) {{
+            w_bars[wi] = std::make_unique<aoba_sim::SpinBarrier>(std::min<int>(32, std::max<int>(1, static_cast<int>(bdim) - wi * 32)));
+            w_ptrs[wi] = w_bars[wi].get();
+        }}
+        aoba_sim::BlockCtx ctx{{blk, bdim, &b_bar, {{
+            w_ptrs[0], w_ptrs[1], w_ptrs[2], w_ptrs[3], w_ptrs[4], w_ptrs[5], w_ptrs[6], w_ptrs[7],
+            w_ptrs[8], w_ptrs[9], w_ptrs[10], w_ptrs[11], w_ptrs[12], w_ptrs[13], w_ptrs[14], w_ptrs[15]
+        }}, {{}}}};
         std::vector<std::thread> workers;
         workers.reserve(bdim);
         for (uint32_t tid = 0u; tid < bdim; ++tid) {{
@@ -1114,7 +2203,7 @@ void host_run_{spec.name}({c_sig}) {{
     // Deliberately round up to block=128 just like CUDA to test every kernel's gid bounds guard!
     const uint32_t bdim = 128u;
     const uint64_t n_blocks = static_cast<uint64_t>((total_threads + static_cast<int64_t>(bdim) - 1) / static_cast<int64_t>(bdim));
-    aoba_sim::BlockCtx ctx{{0u, bdim, nullptr, {{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}}, {{}}}};
+    aoba_sim::BlockCtx ctx{{0u, bdim, nullptr, {{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}}, {{}}}};
     aoba_sim::tl_ctx = &ctx;
     for (uint64_t blk = 0u; blk < n_blocks; ++blk) {{
         ctx.block_idx = blk;

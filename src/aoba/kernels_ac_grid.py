@@ -7,6 +7,7 @@ Metal Shading Language source string `AC_GRID_METAL_SHADER_SRC`.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 import torch
 
@@ -2618,6 +2619,7 @@ def run_scvt_agrid_fast_acoustic_metal(
     Thm_ref: torch.Tensor,
     z0_slope_e: torch.Tensor,
     tend_w_slow: torch.Tensor,
+    clone_out: bool = True,
 ) -> tuple[torch.Tensor, ...]:
     ext = get_ac_gpu_mesh_ext(mesh, mc)
     nz, nc = m0.shape
@@ -2692,12 +2694,19 @@ def run_scvt_agrid_fast_acoustic_metal(
 
     p_cell = p_cell_init
     f_hevi = [float(dt_ac), float(beta_hevi), float(gravity), 0.0]
-    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", False, dev))
+    use_tz8_scvt = (2 <= nz <= 64) and (dev.type == "cuda" or os.environ.get("AOBA_FORCE_SCVT_TZ8") == "1")
+    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", dev.type == "cuda", dev))
     hevi_fn = (
-        (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
-        if nz > 64
-        else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+        lib.scvt_fast_cell_hevi_tz8
+        if use_tz8_scvt
+        else (
+            (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
+            if nz > 64
+            else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+        )
     )
+    hevi_thr = (((nc + 31) // 32) * 256) if use_tz8_scvt else nc
+    hevi_grp = 256 if use_tz8_scvt else None
 
     for ac_i in range(n_ac):
         mc_s, Tc, uxc, urcc, wc, uzc = cur
@@ -2724,7 +2733,8 @@ def run_scvt_agrid_fast_acoustic_metal(
             cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
             mn_s, Tn, wn, uzn, ws["om_acc"], p_cell,
             [nz, nc, ne, (write_p << 1) | accum_u], f_hevi, z0_c, tw_c,
-            threads=nc,
+            threads=hevi_thr,
+            **({"group_size": hevi_grp} if hevi_grp is not None else {}),
         )
         if ac_i == 0:
             cur, nxt = nxt, alt
@@ -2732,7 +2742,7 @@ def run_scvt_agrid_fast_acoustic_metal(
             cur, nxt = nxt, cur
 
     mc_s, Tc, uxc, urcc, wc, _ = cur
-    if accum_fluxes:
+    if accum_fluxes and clone_out:
         return (
             mc_s.clone(),
             Tc.clone(),

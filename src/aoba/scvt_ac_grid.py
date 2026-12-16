@@ -63,7 +63,7 @@ from aoba.kernels import (
     dispatch_scvt_reconstruct_xyz_metal,
     solve_tridiagonal_batched,
 )
-from aoba.runtime import can_use_cuda_graph, run_cuda_graph_cached
+from aoba.runtime import can_use_cuda_graph, get_obj_cuda_graph_uid, run_cuda_graph_cached
 from aoba.scvt_mesh import (
     SCVTMesh,
     project_cell_vectors_to_edges,
@@ -656,6 +656,9 @@ def step_scvt_agrid_rk3_hevi(
 
         g_key = (
             "scvt_rk3_hevi_agrid",
+            get_obj_cuda_graph_uid(mesh),
+            get_obj_cuda_graph_uid(vgrid),
+            int(state.z_c.data_ptr()),
             int(state.rho_d.shape[0]),
             int(mesh.n_cells),
             int(mesh.n_edges),
@@ -693,7 +696,7 @@ def step_scvt_agrid_rk3_hevi(
             assert st_v.u_xyz is not None
             return [st_v.rho_d, st_v.u_edge, st_v.u_xyz, st_v.w, st_v.theta_m, uh_f, om_f]
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False)
         state.rho_d.copy_(out[0])
         state.u_edge.copy_(out[1])
         state.u_xyz.copy_(out[2])
@@ -809,8 +812,10 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 tend_a_slow=tend_a_tot, tend_Thm_slow=tend_Thm_slow,
                 sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
                 Thm_ref=Thm_s, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow,
+                clone_out=False,
             )
             if is_last:
+                u_rc_s = u_rc_s.clone()
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
@@ -1087,6 +1092,9 @@ def step_scvt_ac_rk3_hevi(
 
         g_key = (
             "scvt_rk3_hevi_ac",
+            get_obj_cuda_graph_uid(mesh),
+            get_obj_cuda_graph_uid(vgrid),
+            int(state.z_c.data_ptr()),
             int(state.rho_d.shape[0]),
             int(mesh.n_cells),
             int(mesh.n_edges),
@@ -1128,7 +1136,7 @@ def step_scvt_ac_rk3_hevi(
                 ac_rms = torch.zeros((), device=inp[0].device, dtype=inp[0].dtype)
             return [st_v.rho_d, st_v.u_edge, st_v.u_xyz, st_v.w, st_v.theta_m, uh_f, om_f, ac_rms]
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False)
         state.rho_d.copy_(out[0])
         state.u_edge.copy_(out[1])
         state.u_xyz.copy_(out[2])
@@ -1293,11 +1301,12 @@ def _step_scvt_ac_rk3_hevi_impl(
                 tend_u_slow=tend_u_c_slow, tend_Thm_slow=tend_Thm_slow,
                 sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
                 Thm_ref=Thm_s, mesh=mesh, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow,
+                clone_out=False,
             )
             u_a_s = _closed_form_ac_stage_u_xyz(
                 mesh, u0_a, tend_u_a_slow, u0_c, u_c_new, tend_u_c_slow, sponge_c, dt_ac, n_ac
             )
-            u_c_s = u_c_new
+            u_c_s = u_c_new.clone() if is_last else u_c_new
             if is_last:
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac

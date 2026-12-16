@@ -394,7 +394,7 @@ def compute_nonorographic_gwd(
             )
             return [du_o, dv_o]
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=True)
+        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=True)
         return out[0], out[1]
 
     return _compute_nonorographic_gwd_impl(

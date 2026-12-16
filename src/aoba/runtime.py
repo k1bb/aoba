@@ -9,6 +9,8 @@ References
 from __future__ import annotations
 
 import fcntl
+import itertools
+import math
 import os
 import platform
 import re
@@ -632,11 +634,24 @@ def maybe_reclaim_mps_cache(
 from collections import OrderedDict
 
 _CUDA_COMPILED_FN_CACHE: dict[int, object] = {}
+_NEXT_CG_OBJ_UID = itertools.count(1)
+
+
+def get_obj_cuda_graph_uid(obj: Any) -> int:
+    """Return a process-monotonic unique integer ID attached to `obj` (never recycled after GC)."""
+    uid = getattr(obj, "_aoba_cg_uid", None)
+    if uid is None:
+        uid = next(_NEXT_CG_OBJ_UID)
+        object.__setattr__(obj, "_aoba_cg_uid", uid)
+    return int(uid)
+
+
 _CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
 _CUDA_GRAPH_MAX_ENTRIES: int = 128
 _CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, str], object] = {}
 _CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
 _CUDA_AUX_STREAMS: dict[tuple[int, str], object] = {}
+_CUDA_CAPTURE_STREAMS: dict[int, object] = {}
 _CUDA_HIGHRES_STREAMING_DEVS: set[int] = set()
 HIGHRES_3D_ELEMS_THRESHOLD: int = 20_000_000
 _OUTER_CG_TLS = threading.local()
@@ -760,6 +775,7 @@ def clear_cuda_graph_cache(device_index: int | None = None) -> None:
         _CUDA_GRAPH_POOL_BY_DEV.clear()
         _CUDA_GRAPH_TRAIN_POOL_BY_DEV.clear()
         _CUDA_AUX_STREAMS.clear()
+        _CUDA_CAPTURE_STREAMS.clear()
     else:
         idx = int(device_index)
         if torch.cuda.is_available():
@@ -770,7 +786,23 @@ def clear_cuda_graph_cache(device_index: int | None = None) -> None:
             _CUDA_GRAPH_POOL_BY_DEV.pop(pk, None)
         for sk in [sk for sk in _CUDA_AUX_STREAMS if sk[0] == idx]:
             _CUDA_AUX_STREAMS.pop(sk, None)
+        _CUDA_CAPTURE_STREAMS.pop(idx, None)
         _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(idx, None)
+        import sys
+
+        kp = sys.modules.get("aoba.kernels_physics")
+        if kp is not None:
+            ws_fct = getattr(kp, "_OGCM_FCT_WS_CACHE", None)
+            if isinstance(ws_fct, dict):
+                for wk in [wk for wk in ws_fct if isinstance(wk, tuple) and len(wk) >= 2 and wk[0] == "cuda" and wk[1] == idx]:
+                    ws_fct.pop(wk, None)
+        kac = sys.modules.get("aoba.kernels_ac_grid")
+        if kac is not None:
+            for attr in ("_AGRID_ACOUSTIC_WS_CACHE", "_OGCM_BC_WS_CACHE"):
+                ws_ac = getattr(kac, attr, None)
+                if isinstance(ws_ac, dict):
+                    for wk in [wk for wk in ws_ac if isinstance(wk, tuple) and len(wk) >= 2 and wk[0] == "cuda" and wk[1] == idx]:
+                        ws_ac.pop(wk, None)
 
 
 def can_use_cuda_stream_overlap(device: torch.device | torch.Tensor | str | int | None = None) -> bool:
@@ -791,11 +823,21 @@ def can_use_cuda_stream_overlap(device: torch.device | torch.Tensor | str | int 
     try:
         from aoba.autotune import get_tuned_flag
 
-        if not bool(get_tuned_flag("enable_cuda_streams", False, device)):
+        if not bool(get_tuned_flag("enable_cuda_streams", True, device)):
             return False
     except Exception:
         pass
     return True
+
+
+def _get_cuda_capture_stream(dev_idx: int):
+    """Return a reusable device-scoped CUDA stream for graph capture."""
+    stream = _CUDA_CAPTURE_STREAMS.get(dev_idx)
+    if stream is None:
+        with torch.cuda.device(dev_idx):
+            stream = torch.cuda.Stream(device=dev_idx)
+        _CUDA_CAPTURE_STREAMS[dev_idx] = stream
+    return stream
 
 
 def get_cuda_aux_stream(tag: str, device: torch.device | str | int | None = None):
@@ -887,15 +929,104 @@ def _clone_list_grouped(tensors: list[torch.Tensor]) -> list[torch.Tensor]:
     return outs
 
 
+def step_optimizer_zero_sync(optimizer: torch.optim.Optimizer) -> None:
+    """Advance `optimizer` with zero CPU-GPU `.item()` syncs on Apple Silicon MPS AdamW.
+
+    Delegates directly to `optimizer.step()` on CUDA/CPU or non-AdamW optimizers. On MPS
+    `torch.optim.AdamW`, runs the exact decoupled-weight-decay update across parameter groups
+    using batched `torch._foreach_*` kernels and a Python step counter, avoiding the per-parameter
+    `.item()` pipeline flushes inside PyTorch's eager MPS optimizer loop.
+    """
+    if not isinstance(optimizer, torch.optim.AdamW):
+        optimizer.step()
+        return
+    has_mps = any(
+        p.device.type == "mps"
+        for g in optimizer.param_groups
+        for p in g["params"]
+        if p.grad is not None
+    )
+    if (not has_mps) or any(
+        bool(g.get("amsgrad", False)) or bool(g.get("maximize", False)) or bool(g.get("differentiable", False))
+        for g in optimizer.param_groups
+    ):
+        optimizer.step()
+        return
+
+    with torch.no_grad():
+        for group in optimizer.param_groups:
+            params: list[torch.Tensor] = []
+            grads: list[torch.Tensor] = []
+            exp_avgs: list[torch.Tensor] = []
+            exp_avg_sqs: list[torch.Tensor] = []
+            step_int: int | None = None
+
+            lr = float(group["lr"])
+            beta1, beta2 = group["betas"]
+            b1 = float(beta1)
+            b2 = float(beta2)
+            eps = float(group["eps"])
+            wd = float(group["weight_decay"])
+
+            for p in group["params"]:
+                g_t = p.grad
+                if g_t is None:
+                    continue
+                if p.device.type != "mps" or g_t.is_sparse or p.is_complex():
+                    optimizer.step()
+                    return
+                st = optimizer.state[p]
+                if len(st) == 0:
+                    st["step"] = torch.tensor(0.0, dtype=torch.float32)
+                    st["_mps_step"] = 0
+                    st["exp_avg"] = torch.zeros_like(p, memory_format=torch.preserve_format)
+                    st["exp_avg_sq"] = torch.zeros_like(p, memory_format=torch.preserve_format)
+                cur_s = st.get("_mps_step")
+                if cur_s is None:
+                    cur_s = int(st["step"].item()) if "step" in st else 0
+                nxt_s = int(cur_s) + 1
+                st["_mps_step"] = nxt_s
+                if isinstance(st.get("step"), torch.Tensor) and st["step"].device.type == "cpu":
+                    st["step"].fill_(float(nxt_s))
+                else:
+                    st["step"] = torch.tensor(float(nxt_s), dtype=torch.float32)
+                if step_int is None:
+                    step_int = nxt_s
+
+                params.append(p)
+                grads.append(g_t)
+                exp_avgs.append(st["exp_avg"])
+                exp_avg_sqs.append(st["exp_avg_sq"])
+
+            if not params or step_int is None:
+                continue
+            if wd != 0.0:
+                torch._foreach_mul_(params, 1.0 - lr * wd)
+            torch._foreach_lerp_(exp_avgs, grads, 1.0 - b1)
+            torch._foreach_mul_(exp_avg_sqs, b2)
+            torch._foreach_addcmul_(exp_avg_sqs, grads, grads, value=1.0 - b2)
+
+            bias_corr1 = 1.0 - (b1 ** step_int)
+            bias_corr2 = 1.0 - (b2 ** step_int)
+            step_size = [-(lr / bias_corr1)] * len(params)
+            bias_corr2_sqrt = [bias_corr2 ** 0.5] * len(params)
+
+            denom = torch._foreach_sqrt(exp_avg_sqs)
+            torch._foreach_div_(denom, bias_corr2_sqrt)
+            torch._foreach_add_(denom, eps)
+            torch._foreach_addcdiv_(params, exp_avgs, denom, step_size)
+
+
 def run_cuda_graph_cached(
     key: tuple,
     live_inputs: list[torch.Tensor],
     body_fn,
     *,
-    warmup_calls: int = 2,
+    warmup_calls: int = 0,
     clone_outputs: bool = True,
     suppress_inner_graphs: bool = False,
     pool_tag: str = "default",
+    reuse_warmup_outputs: bool = False,
 ) -> list[torch.Tensor]:
     """Execute `body_fn(inputs) -> list[Tensor]` via a lazily captured device-scoped CUDA Graph.
 
@@ -938,23 +1069,39 @@ def run_cuda_graph_cached(
                     pool = torch.cuda.graphs.graph_pool_handle()
                     _CUDA_GRAPH_POOL_BY_DEV[pool_key] = pool
                 with torch.no_grad():
-                    static_in = [t.detach().clone() for t in live_inputs]
+                    static_in = _clone_list_grouped([t.detach() for t in live_inputs])
                     torch.cuda.synchronize(dev_idx)
-                    cap_stream = torch.cuda.Stream(device=dev_idx)
+                    cap_stream = _get_cuda_capture_stream(dev_idx)
                     cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
                     with torch.cuda.stream(cap_stream), cuda_graph_capture_prep_region():
+                        n_comp_before = len(_CUDA_COMPILED_FN_CACHE)
+                        saved_eager_out: list[torch.Tensor] | None = None
                         if suppress_inner_graphs:
                             with outer_cuda_graph_region():
-                                _tmp_in = [t.clone() for t in static_in]
-                                _ = body_fn(_tmp_in)
+                                _tmp_in = _clone_list_grouped(static_in)
+                                _eager_out = body_fn(_tmp_in)
                                 del _tmp_in
+                                if len(_CUDA_COMPILED_FN_CACHE) != n_comp_before:
+                                    _tmp_in2 = _clone_list_grouped(static_in)
+                                    _eager_out = body_fn(_tmp_in2)
+                                    del _tmp_in2
+                                if reuse_warmup_outputs:
+                                    saved_eager_out = _clone_list_grouped(_eager_out)
+                                del _eager_out
                                 g = torch.cuda.CUDAGraph()
                                 with torch.cuda.graph(g, pool=pool):
                                     static_out = body_fn(static_in)
                         else:
-                            _tmp_in = [t.clone() for t in static_in]
-                            _ = body_fn(_tmp_in)
+                            _tmp_in = _clone_list_grouped(static_in)
+                            _eager_out = body_fn(_tmp_in)
                             del _tmp_in
+                            if len(_CUDA_COMPILED_FN_CACHE) != n_comp_before:
+                                _tmp_in2 = _clone_list_grouped(static_in)
+                                _eager_out = body_fn(_tmp_in2)
+                                del _tmp_in2
+                            if reuse_warmup_outputs:
+                                saved_eager_out = _clone_list_grouped(_eager_out)
+                            del _eager_out
                             g = torch.cuda.CUDAGraph()
                             with torch.cuda.graph(g, pool=pool):
                                 static_out = body_fn(static_in)
@@ -962,6 +1109,8 @@ def run_cuda_graph_cached(
                     slot["graph"] = g
                     slot["static_in"] = static_in
                     slot["static_out"] = static_out
+                    if saved_eager_out is not None:
+                        return saved_eager_out
                     g.replay()
                     return _clone_list_grouped(static_out) if clone_outputs else list(static_out)
         except Exception as exc:
@@ -982,14 +1131,17 @@ def run_cuda_graph_train_step(
     live_inputs: list[torch.Tensor],
     train_body_fn,
     *,
-    warmup_calls: int = 3,
+    warmup_calls: int = 1,
+    optimizer: Any = None,
 ) -> list[torch.Tensor]:
     """Execute one autograd + optimizer training step via a lazily captured device-scoped CUDA Graph.
 
     Runs `warmup_calls` real eager training steps first so fused AdamW state buffers and cuDNN
-    convolution heuristics are fully initialized on GPU before stream capture. Because CUDA Graph
-    capture only records kernels without executing them, calling `g.replay()` immediately after
-    capture applies the exact single gradient update for the capture step with zero extra steps.
+    convolution heuristics are fully initialized on GPU before stream capture (or performs one
+    uncaptured snapshot-restored warmup pass inside the capture call when `optimizer` is given).
+    Because CUDA Graph capture only records kernels without executing them, calling `g.replay()`
+    immediately after capture applies the exact single gradient update for the capture step with
+    zero extra steps.
     """
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
     if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
@@ -1013,10 +1165,11 @@ def run_cuda_graph_train_step(
     if slot["graph"] is None:
         seen = int(slot["seen"])
         cap_stream = slot["stream"]
-        if seen < warmup_calls:
+        eff_warmup = 0 if optimizer is not None else int(warmup_calls)
+        if seen < eff_warmup:
             with torch.cuda.device(dev_idx):
                 if seen == 0:
-                    torch.backends.cudnn.benchmark = True
+                    pass
                 slot["seen"] = seen + 1
                 cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
                 with torch.cuda.stream(cap_stream):
@@ -1029,9 +1182,44 @@ def run_cuda_graph_train_step(
                 if pool is None:
                     pool = torch.cuda.graphs.graph_pool_handle()
                     _CUDA_GRAPH_TRAIN_POOL_BY_DEV[dev_idx] = pool
-                static_in = [t.detach().clone() for t in live_inputs]
+                static_in = _clone_list_grouped([t.detach() for t in live_inputs])
                 torch.cuda.synchronize(dev_idx)
                 cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
+                if seen == 0 and optimizer is not None:
+                    p_list = [
+                        p
+                        for pg in optimizer.param_groups
+                        for p in pg.get("params", ())
+                        if isinstance(p, torch.Tensor)
+                    ]
+                    p_saved = _clone_list_grouped([p.detach() for p in p_list])
+                    opt_saved = {
+                        id(p): {
+                            k: v.detach().clone()
+                            for k, v in optimizer.state[p].items()
+                            if isinstance(v, torch.Tensor)
+                        }
+                        for p in p_list
+                        if p in optimizer.state
+                    }
+                    with torch.cuda.stream(cap_stream), cuda_graph_capture_prep_region():
+                        _tmp_tr_in = _clone_list_grouped([t.detach() for t in static_in])
+                        _ = train_body_fn(_tmp_tr_in)
+                        del _tmp_tr_in
+                        with torch.no_grad():
+                            _foreach_copy_grouped([p.data for p in p_list], p_saved)
+                            for p in p_list:
+                                st_p = optimizer.state.get(p)
+                                if not st_p:
+                                    continue
+                                sv_p = opt_saved.get(id(p))
+                                for k, v in st_p.items():
+                                    if isinstance(v, torch.Tensor):
+                                        if sv_p is not None and k in sv_p:
+                                            v.copy_(sv_p[k])
+                                        else:
+                                            v.zero_()
+                    del p_saved, opt_saved
                 with torch.cuda.stream(cap_stream):
                     g = torch.cuda.CUDAGraph()
                     with torch.cuda.graph(g, pool=pool):
@@ -1114,6 +1302,11 @@ def apply_runtime_tuning(device: torch.device | str | None = None) -> HardwarePr
         torch.backends.cudnn.allow_tf32 = allow_tf32
         try:
             torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
+        except Exception:
+            pass
+        try:
+            torch._dynamo.config.recompile_limit = max(int(getattr(torch._dynamo.config, "recompile_limit", 8)), 64)
+            torch._dynamo.config.cache_size_limit = max(int(getattr(torch._dynamo.config, "cache_size_limit", 8)), 64)
         except Exception:
             pass
     return hw

@@ -397,7 +397,12 @@ def test_ac_grid_geostrophic_pgf_split_cpu_gpu_parity_and_baroclinic_growth() ->
             assert float((st_g.u_edge.cpu() - st_c.u_edge).abs().max().item()) < 1.0e-4
             assert st_g.u_xyz is not None and st_c.u_xyz is not None
             assert float((st_g.u_xyz.cpu() - st_c.u_xyz).abs().max().item()) < 1.0e-4
-            assert float((uh_g.cpu() - uh_c).abs().max().item()) < 1.0e-3
+            c0_e = mesh_cpu.cells_on_edge[:, 0]
+            c1_e = mesh_cpu.cells_on_edge[:, 1]
+            m_cell_c = st_c.rho_d * st_c.dz_c
+            m_edge_c = 0.5 * (m_cell_c[:, c0_e] + m_cell_c[:, c1_e])
+            assert float(((uh_g.cpu() - uh_c).abs() / m_edge_c.clamp(min=1.0)).max().item()) < 1.0e-4
+            assert float((uh_g.cpu() - uh_c).abs().max().item()) < 5.0e-5 * float(uh_c.abs().max().item())
             assert float((om_g.cpu() - om_c).abs().max().item()) < 1.0e-3
 
     # 3. Held-Suarez baroclinic wave & EKE preservation in 'ac' vs 'c' (prevents geostrophic collapse)

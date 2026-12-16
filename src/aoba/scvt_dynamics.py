@@ -45,7 +45,7 @@ from aoba.kernels import (
     dispatch_scvt_vorticity_metal,
     solve_tridiagonal_batched,
 )
-from aoba.runtime import can_use_cuda_graph, maybe_cuda_compile, run_cuda_graph_cached
+from aoba.runtime import can_use_cuda_graph, get_obj_cuda_graph_uid, maybe_cuda_compile, run_cuda_graph_cached
 from aoba.scvt_mesh import SCVTMesh, project_cell_vectors_to_edges, reconstruct_cell_winds
 from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed, rcemip_analytic_sounding
 from aoba.vertical_grid import VerticalGrid, compute_stf_heights
@@ -572,9 +572,12 @@ def fct_advect_scvt_batch(
         cur = q_batch
         dm = mass_new - mass_old
         dt_sub = dt / float(n_sub)
+        m0_s = torch.empty_like(mass_old)
+        m1_s = torch.empty_like(mass_old)
+        inv_ns = 1.0 / float(n_sub)
         for s in range(n_sub):
-            m0_s = mass_old + (float(s) / float(n_sub)) * dm
-            m1_s = mass_old + (float(s + 1) / float(n_sub)) * dm
+            torch.add(mass_old, dm, alpha=float(s) * inv_ns, out=m0_s)
+            torch.add(mass_old, dm, alpha=float(s + 1) * inv_ns, out=m1_s)
             cur = dispatch_scvt_fct_advect_metal(
                 mesh=mesh,
                 q_batch=cur,
@@ -1088,7 +1091,7 @@ def step_scvt_rk3_hevi(
             live_in.append(dtheta_m_phys)
         key = (
             "scvt_rk3_hevi",
-            id(mesh), id(vgrid), int(state.z_c.data_ptr()),
+            get_obj_cuda_graph_uid(mesh), get_obj_cuda_graph_uid(vgrid), int(state.z_c.data_ptr()),
             tuple(tuple(t.shape) for t in live_in),
             tuple(t.dtype for t in live_in),
             float(dt_dyn), float(beta_hevi), round(float(nu_div_floor), 1), has_du, has_dth,
@@ -1110,7 +1113,7 @@ def step_scvt_rk3_hevi(
             )
             return [tmp_state.rho_d, tmp_state.u_edge, tmp_state.w, tmp_state.theta_m, uh_f, om_f]
 
-        outs = run_cuda_graph_cached(key, live_in, _body, warmup_calls=2, clone_outputs=True)
+        outs = run_cuda_graph_cached(key, live_in, _body, warmup_calls=0, clone_outputs=True)
         state.rho_d, state.u_edge, state.w, state.theta_m = outs[0], outs[1], outs[2], outs[3]
         return outs[4], outs[5]
 
@@ -1346,7 +1349,10 @@ def _step_scvt_rk3_hevi_impl(
                 mesh=mesh,
                 z0_slope_e=z0_slope_e,
                 tend_w_slow=tend_w_slow,
+                clone_out=False,
             )
+            if stage_idx == 2:
+                u_s = u_s.clone()
         else:
             m_k = m0
             Thm_k = Thm0

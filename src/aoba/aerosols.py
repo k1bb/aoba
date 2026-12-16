@@ -30,7 +30,12 @@ from dataclasses import dataclass
 import torch
 
 from aoba import constants as C
-from aoba.kernels import dispatch_natural_aerosol_4sp_metal, get_active_gpu_backend
+from aoba.kernels import (
+    can_use_elem_metal,
+    dispatch_aerosol_bc_aging_arg00_ccn_metal,
+    dispatch_natural_aerosol_4sp_metal,
+    get_active_gpu_backend,
+)
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
@@ -605,9 +610,17 @@ def step_natural_aerosols_column(
 
     if getattr(aero, "f_bc_phil", None) is None:
         aero.f_bc_phil = torch.zeros_like(aero.q_bc)
+    assert aero.f_bc_phil is not None
     q_bc_pre = torch.clamp(aero.q_bc, min=0.0)
     mass_c_pre = torch.clamp(rho_d * dz_c, min=0.0)
-    bc_col_before = (mass_c_pre * q_bc_pre).sum(dim=0)
+    use_fused_bc_arg00 = (
+        can_use_elem_metal(rho_d)
+        and can_use_elem_metal(q_bc_pre)
+        and rho_d.ndim == 2
+        and get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda")
+        and not aero.q_ss.requires_grad
+    )
+    bc_col_before = None if use_fused_bc_arg00 else (mass_c_pre * q_bc_pre).sum(dim=0)
     u_st = (
         torch.clamp(u_star_cell, min=0.05)
         if u_star_cell is not None
@@ -678,9 +691,43 @@ def step_natural_aerosols_column(
             aero.aod_bc = MEE_BC_550 * (mass_c * aero.q_bc).sum(dim=0)
             aero.aod_oc = MEE_OC_550 * (mass_c * aero.q_oc).sum(dim=0)
 
-    # Prognostic hydrophobic -> hydrophilic BC aging (tau ~ 1.5 d) diluted by fresh surface + plume emissions
+    # Prognostic hydrophobic -> hydrophilic BC aging (tau ~ 1.5 d), BC deposition, & ARG00 CCN activation
     import math as _math
 
+    alpha_age_bc = float(-_math.expm1(-min(max(float(dt) / BC_AGE_TAU_S, 0.0), 20.0)))
+    aero.emis_ss_kgm2s = emis_ss
+    aero.emis_so4_kgm2s = emis_so4
+
+    if use_fused_bc_arg00:
+        f_phil_out, ccn_3d_eff, ccn_0_eff, inp_bc_out, dep_bc_out = dispatch_aerosol_bc_aging_arg00_ccn_metal(
+            rho_d=rho_d,
+            dz_c=dz_c,
+            q_ss=aero.q_ss,
+            q_so4=aero.q_so4,
+            q_bc=aero.q_bc,
+            q_oc=aero.q_oc,
+            q_bc_pre=q_bc_pre,
+            f_bc_phil=aero.f_bc_phil,
+            emis_bc=emis_bc,
+            emis_bc_fire=emis_bc_fire,
+            plume_top_m=plume_top_m,
+            dt=float(dt),
+            alpha_age_bc=alpha_age_bc,
+            bc_fire_phil_init=float(BC_FIRE_PHIL_INIT),
+            bc_anthro_phil_init=float(BC_ANTHRO_PHIL_INIT),
+            q_dust_3d=q_dust_3d,
+            temp_3d=temp_3d,
+            pres_3d=pres_3d,
+            w_eff=w_eff,
+        )
+        aero.f_bc_phil = f_phil_out
+        aero.dep_bc_kgm2s = dep_bc_out
+        aero.ccn_aero_3d_m3 = ccn_3d_eff
+        aero.ccn_aero_m3 = ccn_0_eff
+        aero.inp_bc_3d = inp_bc_out
+        return
+
+    assert bc_col_before is not None
     nz_a = int(rho_d.shape[0])
     z_top_l = torch.cumsum(dz_c, dim=0)
     z_bot_l = z_top_l - dz_c
@@ -715,11 +762,8 @@ def step_natural_aerosols_column(
         f_phil_num / torch.clamp(q_bc_tot_src, min=1.0e-20),
         torch.zeros_like(q_bc_pre),
     )
-    alpha_age_bc = float(-_math.expm1(-min(max(float(dt) / BC_AGE_TAU_S, 0.0), 20.0)))
     aero.f_bc_phil = torch.clamp(f_bc_dil + alpha_age_bc * (1.0 - f_bc_dil), 0.0, 1.0)
 
-    aero.emis_ss_kgm2s = emis_ss
-    aero.emis_so4_kgm2s = emis_so4
     # Exact column-conserved BC wet+dry deposition flux [kg BC m^-2 s^-1] for snow/sea-ice darkening
     bc_col_after = (mass_c_pre * torch.clamp(aero.q_bc, min=0.0)).sum(dim=0)
     aero.dep_bc_kgm2s = torch.clamp((bc_col_before + float(dt) * emis_bc - bc_col_after) / max(float(dt), 1.0), min=0.0)
