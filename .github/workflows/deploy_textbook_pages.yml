@@ -1,0 +1,70 @@
+name: Build & Deploy ESM Textbook (Cloudflare Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/textbook/**"
+      - "docs/assets/**"
+      - "scripts/build_textbook_site.py"
+      - "scripts/cloudflare_build_textbook.sh"
+      - ".github/workflows/deploy_textbook_pages.yml"
+  pull_request:
+    paths:
+      - "docs/textbook/**"
+      - "docs/assets/**"
+      - "scripts/build_textbook_site.py"
+      - "scripts/cloudflare_build_textbook.sh"
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build & audit static textbook site
+        run: bash scripts/cloudflare_build_textbook.sh
+
+      - name: Upload built static site artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aoba-esm-textbook-site
+          path: site/
+          retention-days: 14
+
+      - name: Check Cloudflare credentials
+        id: cf_creds
+        if: github.event_name != 'pull_request'
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not set; skipping Wrangler upload (use Cloudflare Dashboard Git integration or add secrets)."
+          fi
+
+      - name: Deploy to Cloudflare Pages
+        if: steps.cf_creds.outputs.enabled == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy site --project-name=${{ vars.CLOUDFLARE_PROJECT_NAME || 'aoba-textbook' }} --branch=main

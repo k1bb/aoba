@@ -73,6 +73,7 @@ aoba/
 │   ├── development_history.md # 開発履歴・人間–AI協働プロセス記録（EN）
 │   ├── formulation.md        # 数理定式化モデル記述書（EN/JA）
 │   ├── roadmap.md            # 開発ロードマップ（EN/JA）
+│   ├── textbook/             # 日本語 ESM 教科書 Markdown 原稿・ベクター図版 SVG 22 点
 │   └── assets/               # アイコン ＆ 概念図 SVG 9 点
 ├── data/                     # Earth2014 地形・検証データ（ローカル専用）
 ├── src/
@@ -95,7 +96,7 @@ Python や PyTorch が入っていない環境でも、[`uv`](https://docs.astra
 # 1. 初回セットアップ（Python 3.12 + 依存導入・Earth2014 取得・GPU 自動最適化・検証テスト＆スモークラン）
 uv run --python 3.12 setup_aoba.py
 
-# 2. 日英対話型 Web ワークベンチ（AOBA Studio）の起動（ブラウザが自動で開きます）
+# 2. 日英対話型 Web ワークベンチ（AOBA Studio）の起動（ブラウザ言語を自動判定／--lang en または --lang ja で明示指定可）
 uv run --python 3.12 scripts/aoba_config_gui.py
 ```
 

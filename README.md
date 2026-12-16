@@ -73,6 +73,7 @@ aoba/
 │   ├── development_history.md # Development history & human-agent workflow (EN)
 │   ├── formulation.md        # Complete mathematical model description (EN/JA)
 │   ├── roadmap.md            # Development roadmap (EN/JA)
+│   ├── textbook/             # Japanese ESM textbook Markdown & 22 vector SVG figures
 │   └── assets/               # Icon & 9 schematic SVG diagrams
 ├── data/                     # Local Earth2014 topography/bathymetry & validation caches
 ├── src/
@@ -95,7 +96,7 @@ Even on machines without Python or PyTorch preinstalled, installing [`uv`](https
 # 1. All-in-one bootstrap (Python 3.12 + dependencies, Earth2014 grids, GPU autotune, verification & smoke tests)
 uv run --python 3.12 setup_aoba.py
 
-# 2. Launch interactive bilingual Web workbench (AOBA Studio; opens browser automatically)
+# 2. Launch interactive bilingual Web workbench (AOBA Studio; auto-detects browser language, or pass --lang en / --lang ja)
 uv run --python 3.12 scripts/aoba_config_gui.py
 ```
 

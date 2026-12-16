@@ -158,10 +158,10 @@ class AOBAConfig:
     enable_ogcm_tidal_mixing: bool = True    # St. Laurent et al. (2002) bathymetric roughness internal tidal mixing
     enable_current_rel_wind: bool = True     # Air-sea fluxes using wind relative to ocean current (active whenever 3D OGCM is enabled)
     enable_natural_aerosols: bool = True     # Map-free sea-salt, marine DMS sulfate, & wildfire BC/OC aerosols
-    enable_anthro_aerosols: bool = False     # Anthropogenic SO2->SO4, BC, & OC boundary emissions (CEDS/CMIP7 or custom)
-    anthro_aerosol_scenario: str = "ssp245"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", "constant_1850", or "constant_2020"
+    enable_anthro_aerosols: bool = True      # Anthropogenic SO2->SO4, BC, & OC boundary emissions (CEDS/CMIP7 or custom)
+    anthro_aerosol_scenario: str = "constant_1850"  # "historical", "ssp119", "ssp245", "ssp585", "co2_coupled", "constant_1850", or "constant_2020"
     anthro_aerosol_path: str = ""            # Optional custom regional CSV or gridded lat-lon NPZ boundary file
-    enable_anthro_ndep: bool = False         # Anthropogenic atmospheric reactive-N (NOx+NH3) deposition to land & ocean BGC
+    enable_anthro_ndep: bool = True          # Anthropogenic atmospheric reactive-N (NOx+NH3) deposition to land & ocean BGC
     enable_aerosol_rad_forcing: bool = True  # Direct SW+LW radiative forcing of BC/OC/SO4/sea-salt aerosols
     enable_snow_bc_darkening: bool = True    # SNICAR snow & sea-ice visible albedo darkening by BC & dust deposition
     enable_bgc_fe_lnox_coupling: bool = True # Dust Fe ocean fertilization & LNOx marine NO3 deposition into FlexPFT
@@ -172,8 +172,8 @@ class AOBAConfig:
     co2_anthro_pgc_yr: float = 0.0           # Prescribed anthropogenic CO2 emission rate [Pg C yr^-1] (co2_mode="prognostic")
     co2_emissions_csv_path: str = ""         # Optional time-varying emissions CSV (year, pgc_yr or gtco2_yr) for prognostic CO2
     enable_ocean_o2_omz: bool = True         # Prognostic 3D dissolved O2, OMZ hypoxia, & marine anaerobic denitrification
-    enable_volcanic_aerosols: bool = False   # Stratospheric SO2 -> H2SO4 volcanic/SAI aerosols coupled to radiation & O3
-    volcanic_mode: str = "pulse"             # "pulse", "cmip7_historical" (1750-2023), "cmip7_background" (SAOD=0.0135), or "csv"
+    enable_volcanic_aerosols: bool = True    # Stratospheric SO2 -> H2SO4 volcanic/SAI aerosols coupled to radiation & O3
+    volcanic_mode: str = "cmip7_background"  # "pulse", "cmip7_historical" (1750-2023), "cmip7_background" (SAOD=0.0135), or "csv"
     volcanic_csv_path: str = ""              # Custom volcanic eruption CSV path when volcanic_mode="csv"
     volcanic_eruption_year: float = -1.0     # Simulation year to trigger discrete eruption pulse (< 0 disables pulse)
     volcanic_so2_tg: float = 0.0             # Discrete eruption SO2 mass [Tg SO2] (e.g. 15.0 for Mt. Pinatubo)
@@ -189,8 +189,8 @@ class AOBAConfig:
     solar_cycle_phase_yr: float = 0.0        # Solar cycle reference phase year [yr]
     enable_maml_subgrid_topo: bool = True    # MAML subgrid elevation lapse-rate & slope microclimate downscaling
     enable_maml_wetlands_lakes: bool = True  # Dynamic MAML inundated wetlands/floodplains/lakes -> CH4 & evaporation
-    enable_lulcc: bool = False               # Anthropogenic LULCC (cropland, pasture, irrigation, N fertilizer) via MAML water-filling
-    lulcc_scenario: str = "historical"       # "historical", "ssp119", "ssp245", "ssp585", "constant_1850", or "constant_2020"
+    enable_lulcc: bool = True                # Anthropogenic LULCC (cropland, pasture, irrigation, N fertilizer) via MAML water-filling
+    lulcc_scenario: str = "constant_1850"    # "historical", "ssp119", "ssp245", "ssp585", "constant_1850", or "constant_2020"
     lulcc_path: str = ""                     # Optional custom regional CSV or gridded lat-lon LUH2/LUH3 NPZ boundary file
     enable_lulcc_irrigation: bool = True     # Mass-conserving river-channel irrigation withdrawal onto irrigated cropland tiles
     enable_dynamic_lakes: bool = True        # Map-free dynamic lakes (Earth2014/Priority-Flood basins + 2-layer FLake + ice)
@@ -229,7 +229,7 @@ class AOBAConfig:
     n2o_ppmv: float = N2O_PREIND_PPMV        # Well-mixed atmospheric N2O [ppmv] (1850 piControl = 0.27302)
     cfc12eq_ppbv: float = 0.0                # Aggregated halocarbon CFC-12 equivalent concentration [ppbv] (0.0=1850, 1.12=2000)
     ghg_mode: str = "constant"               # Non-CO2 WMGHG & EESC mode: "constant", "scenario" (bundled CMIP7 CSV), or "csv"
-    ghg_scenario: str = "historical"         # Scenario when ghg_mode="scenario" (historical/ssp119/ssp245/ssp585/constant_1850/constant_2020)
+    ghg_scenario: str = "constant_1850"      # Scenario when ghg_mode="scenario" (historical/ssp119/ssp245/ssp585/constant_1850/constant_2020)
     ghg_csv_path: str = ""                   # Optional custom (year, ch4_ppmv, n2o_ppmv, cfc12eq_ppbv, eesc_ppbv) CSV path
     amip_sst_path: str = ""                  # HadISST1 dir, AOBA run/monthly.zarr, or monthly NPZ path when ocean_mode="prescribed_sst" (AGCM)
     amip_sst_offset_k: float = 0.0           # Uniform open-ocean SST perturbation [K] for AMIP+4K/sensitivity runs when ocean_mode="prescribed_sst"
@@ -248,12 +248,12 @@ class AOBAConfig:
     enable_strat_ch4_h2o: bool = True        # Stratospheric CH4 -> 2 H2O oxidation & mesospheric Lyman-alpha H2O photolysis sink
     enable_oro_gwd: bool = True              # Lott & Miller (1997) subgrid orographic blocking & mountain-wave drag
     enable_nonoro_gwd: bool = True           # Map-free flow-dependent convective + frontal non-orographic GWD
-    solar_constant: float = C.SOLAR_CONSTANT # Total solar irradiance S_0 [W m^-2]
+    solar_constant: float = 1360.75          # Total solar irradiance S_0 [W m^-2] (CMIP7 1850 piControl)
     omega: float = C.OMEGA_EARTH             # Planetary rotation rate [rad s^-1]
-    obliquity_deg: float = C.OBLIQUITY_DEG   # Axial tilt [deg]
-    eccentricity: float = C.ECCENTRICITY     # Orbital eccentricity [-]
-    perihelion_deg: float = C.PERIHELION_LON_DEG
-    start_date: str = "2000-03-20"           # Calendar start date (YYYY-MM-DD; default Vernal Equinox)
+    obliquity_deg: float = 23.459            # Axial tilt [deg] (1850 piControl)
+    eccentricity: float = 0.016764           # Orbital eccentricity [-] (1850 piControl)
+    perihelion_deg: float = 280.33           # Longitude of perihelion [deg] (1850 piControl)
+    start_date: str = "1850-01-01"           # Calendar start date (YYYY-MM-DD; CMIP7 1850 piControl)
     calendar_type: str = "gregorian"         # "gregorian" (leap years), "noleap" (365d), or "360_day"
     insolation_mode: str = "seasonal"        # "seasonal" or "perpetual_date"
     fixed_insolation_date: str = "2000-03-20"  # Fixed orbital date for perpetual insolation experiments

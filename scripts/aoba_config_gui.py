@@ -2337,8 +2337,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   <button class="tab-btn active" onclick="switchTab('grid', this)" data-i18n="tab_grid">1. モデル構成・格子・陸面共有</button>
   <button class="tab-btn" onclick="switchTab('forcing', this)" data-i18n="tab_forcing">2. 境界条件・外力・氷床</button>
   <button class="tab-btn" onclick="switchTab('output', this)" data-i18n="tab_output">3. 出力ファイル・間隔</button>
-  <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全物理パラメタ (<span id="tab-param-total">250</span>)</button>
-  <button class="tab-btn" onclick="switchTab('monitor', this)" data-i18n="tab_monitor">5. 実行・監視＆6地球プレビュー 🌍</button>
+  <button class="tab-btn" onclick="switchTab('registry', this)" data-i18n="tab_registry">4. 全パラメタ (<span id="tab-param-total">250</span>)</button>
+  <button class="tab-btn" onclick="switchTab('monitor', this)" data-i18n="tab_monitor">5. 監視＆7地球プレビュー 🌍</button>
   <button class="tab-btn" onclick="switchTab('toml', this)" data-i18n="tab_toml">6. TOML・CLI</button>
   <button class="tab-btn" onclick="switchTab('docs', this)" data-i18n="tab_docs">7. ドキュメント 📖</button>
   <span id="hw-badge" class="pill" style="font-size:11px; margin-left:auto;"></span>
@@ -2574,12 +2574,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- TAB 5: RUN, MONITOR & 3 ROTATING ORTHOGRAPHIC GLOBES -->
+  <!-- TAB 5: LIVE MONITOR & 7 INTERACTIVE GLOBES -->
   <div id="tab-monitor" class="tab-pane">
     <div class="card">
       <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between;">
         <div>
-          <h2 style="margin:0;" data-i18n="mon_ctrl_title">実行コントロール ＆ CPU リアルタイム監視</h2>
+          <h2 style="margin:0;" data-i18n="mon_ctrl_title">リアルタイム監視 ＆ 表示ソース</h2>
           <p class="sub" style="margin:2px 0 0;" data-i18n="mon_ctrl_sub">MPS GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。</p>
         </div>
       </div>
@@ -3141,8 +3141,34 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script>
-let STATE = { defaults: {}, config: {}, section_meta: {}, toml_path: "", param_count: 0 };
-let LANG = "ja";
+let STATE = { defaults: {}, config: {}, section_meta: {}, toml_path: "", param_count: 0, default_lang: "auto" };
+function normalizeExplicitLang(val) {
+  const v = String(val || "").trim().toLowerCase();
+  if (v === "en" || v.startsWith("en-") || v.startsWith("en_")) return "en";
+  if (v === "ja" || v === "jp" || v.startsWith("ja-") || v.startsWith("ja_")) return "ja";
+  return "";
+}
+function detectBrowserLang() {
+  const cands = (typeof navigator !== "undefined" && Array.isArray(navigator.languages) && navigator.languages.length)
+    ? navigator.languages
+    : [typeof navigator !== "undefined" ? (navigator.language || "") : ""];
+  for (const raw of cands) {
+    const tag = String(raw || "").trim().toLowerCase();
+    if (!tag) continue;
+    return tag.startsWith("ja") ? "ja" : "en";
+  }
+  return "en";
+}
+function resolveInitialLang(serverDefaultLang) {
+  try {
+    const qsLang = normalizeExplicitLang(new URLSearchParams(window.location.search).get("lang"));
+    if (qsLang) return qsLang;
+  } catch (e) { /* ignore */ }
+  const srvLang = normalizeExplicitLang(serverDefaultLang);
+  if (srvLang) return srvLang;
+  return detectBrowserLang();
+}
+let LANG = resolveInitialLang("");
 let CURRENT_DOC_BASE = "formulation";
 let ACTIVE_REG_SEC = "constants";
 const TAB1_OWNED_FORCING_KEYS = [
@@ -3184,8 +3210,8 @@ const I18N = {
     tab_grid: "1. モデル構成・格子・陸面共有",
     tab_forcing: "2. 境界条件・外力・氷床",
     tab_output: "3. 出力ファイル・間隔",
-    tab_registry: '4. 全物理パラメタ (<span id="tab-param-total">250</span>)',
-    tab_monitor: "5. 実行・監視＆6地球プレビュー 🌍",
+    tab_registry: '4. 全パラメタ (<span id="tab-param-total">250</span>)',
+    tab_monitor: "5. 監視＆7地球プレビュー 🌍",
     tab_toml: "6. TOML・CLI",
     tab_docs: "7. ドキュメント 📖",
     g_canvas_title: "全球正20面体 SCVT 格子 & 埋め込み CRM スケール図",
@@ -3257,7 +3283,7 @@ const I18N = {
     out_struct_lbl: "生成されるディレクトリ構造",
     lbl_filter_mod: "変更された項目のみ表示",
     reg_sync_sub: "保存された TOML から起動時に各モジュール定数・GPU カーネル定数へ自動同期されます。",
-    mon_ctrl_title: "実行コントロール ＆ リアルタイム監視",
+    mon_ctrl_title: "リアルタイム監視 ＆ 表示ソース",
     mon_ctrl_sub: "GPU 上で稼働中の計算（既存の外部ジョブやこの画面から起動した実験）を邪魔せず、CPU バックグラウンド処理でリアルタイムプレビューを生成します。",
     btn_load_flagship: "標準 Full-ESM 読込",
     btn_edu_mode: "🎓 教育モード",
@@ -3426,7 +3452,7 @@ const I18N = {
     tab_forcing: "2. Boundaries, Forcing & Ice",
     tab_output: "3. Output & Cadence",
     tab_registry: '4. All Parameters (<span id="tab-param-total">250</span>)',
-    tab_monitor: "5. Run, Monitor & 6 Globes 🌍",
+    tab_monitor: "5. Monitor & 7 Globes 🌍",
     tab_toml: "6. TOML & CLI",
     tab_docs: "7. Documentation 📖",
     g_canvas_title: "Global Icosahedral SCVT Mesh & Embedded CRM Scale Diagram",
@@ -3498,8 +3524,8 @@ const I18N = {
     out_struct_lbl: "Generated Directory Structure",
     lbl_filter_mod: "Show modified keys only",
     reg_sync_sub: "Saved TOML values synchronize automatically to module constants and GPU kernel parameters at startup.",
-    mon_ctrl_title: "Run Control & Live Monitor",
-    mon_ctrl_sub: "Spawns runs or attaches to active runs without disturbing GPU compute; regrids 6-globe previews strictly on CPU.",
+    mon_ctrl_title: "Live Monitor & Data Source",
+    mon_ctrl_sub: "Monitors active or completed runs without disturbing GPU compute, regridding live globe previews strictly on CPU.",
     btn_load_flagship: "Load Default Full-ESM",
     btn_edu_mode: "🎓 Education Mode",
     btn_research_mode: "🔬 Research Mode",
@@ -3728,7 +3754,7 @@ const PARAM_DOCS = {
 
 function tKey(k) { return I18N[LANG]?.[k] ?? I18N.ja[k] ?? k; }
 
-function applyLanguage() {
+function applyStaticDomLanguage() {
   document.documentElement.lang = LANG;
   if (I18N[LANG]?.page_title) document.title = I18N[LANG].page_title;
   document.querySelectorAll("[data-i18n]").forEach(el => {
@@ -3741,13 +3767,25 @@ function applyLanguage() {
   if (tabTotalEl && STATE.param_count) tabTotalEl.textContent = getRegistryParamCount();
   const sb = document.getElementById("search-box");
   if (sb) sb.placeholder = LANG === "ja" ? "パラメタ名で検索 (例: v_cmax, albedo, sia, mynn...)" : "Search parameter keys (e.g. v_cmax, albedo, sia, mynn...)";
+  if (typeof updateRestartBadge === "function") updateRestartBadge();
+  if (typeof updateGlobeRotUI === "function") updateGlobeRotUI();
+  if (typeof EDU !== "undefined" && typeof updateEduModeButton === "function") updateEduModeButton();
+}
+
+function applyLanguage() {
+  applyStaticDomLanguage();
   updateCO2StatusLabel();
   fetchOzoneStatus();
   onOcnPanelModeChange(false);
-  updateGlobeRotUI();
   updateHwBadge();
   renderAll();
   markHeroDirty();
+  if (typeof EDU !== "undefined" && EDU.active) {
+    updateEduPinBadge();
+    drawEduEmisEditor();
+    drawEduClimateCharts();
+    renderEduGlossary();
+  }
   if (document.getElementById("tab-monitor")?.classList.contains("active")) {
     MON.lastMtime = 0;
     fetchMonitorOnce();
@@ -3758,11 +3796,6 @@ function applyLanguage() {
 function toggleLang() {
   LANG = LANG === "ja" ? "en" : "ja";
   applyLanguage();
-  updateRestartBadge();
-  if (typeof EDU !== "undefined") {
-    updateEduModeButton();
-    if (EDU.active) { updateEduPinBadge(); drawEduEmisEditor(); drawEduClimateCharts(); renderEduGlossary(); }
-  }
   showToast(LANG === "ja" ? "表示言語を日本語に切り替えました" : "Switched UI language to English");
 }
 
@@ -3978,6 +4011,9 @@ function getRegistryParamCount() {
 async function fetchInitial() {
   const res = await fetch("/api/state");
   STATE = await res.json();
+  LANG = resolveInitialLang(STATE.default_lang);
+  applyStaticDomLanguage();
+  onOcnPanelModeChange(false);
   const ptEl = document.getElementById("param-total");
   if (ptEl) ptEl.textContent = STATE.param_count;
   const tptEl = document.getElementById("tab-param-total");
@@ -9046,6 +9082,7 @@ function animateHeaderIcon(now) {
   requestAnimationFrame(animateHeaderIcon);
 }
 
+if (LANG !== "ja") applyStaticDomLanguage();
 fetchInitial();
 initOthelloIcon();
 bindGlobeInteractions();
@@ -9244,6 +9281,7 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                 "param_count": sum(len(v) for v in defaults.values()),
                 "hardware": detect_hardware_profile().to_dict(),
                 "default_education_mode": bool(getattr(self.server, "default_education_mode", False)),
+                "default_lang": str(getattr(self.server, "default_lang", "auto")),
             })
             return
 
@@ -9736,13 +9774,27 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
 
+def _normalize_default_lang(lang: str | None) -> str:
+    """Normalize AOBA Studio initial UI language setting to `'auto'`, `'en'`, or `'ja'`."""
+    v = str(lang or "auto").strip().lower()
+    if v in ("", "auto"):
+        return "auto"
+    if v == "en" or v.startswith(("en-", "en_")):
+        return "en"
+    if v in ("ja", "jp") or v.startswith(("ja-", "ja_")):
+        return "ja"
+    raise ValueError(f"Unsupported language {lang!r}; expected one of ('auto', 'en', 'ja').")
+
+
 def create_gui_server(
     toml_path: str | Path | None = None,
     host: str = "127.0.0.1",
     port: int = 8765,
     education_mode: bool = False,
+    default_lang: str = "auto",
 ) -> ThreadingHTTPServer:
     """Create and bind an interactive AOBA Studio HTTP server."""
+    norm_lang = _normalize_default_lang(default_lang)
     if toml_path:
         target = Path(toml_path).expanduser()
         if not target.is_absolute():
@@ -9762,6 +9814,7 @@ def create_gui_server(
     server.preview_engine = CPUGlobePreviewEngine()  # type: ignore[attr-defined]
     server.run_manager = RunManager(server.preview_engine)  # type: ignore[attr-defined]
     server.default_education_mode = bool(education_mode)  # type: ignore[attr-defined]
+    server.default_lang = norm_lang  # type: ignore[attr-defined]
     init_out_dir = str((cfg.get("output") or {}).get("out_dir", "")).strip()
     if init_out_dir:
         server.run_manager.last_watch_dir = str(Path(init_out_dir).expanduser())  # type: ignore[attr-defined]
@@ -9769,20 +9822,40 @@ def create_gui_server(
 
 
 def main() -> None:
+    env_lang_raw = os.environ.get("AOBA_STUDIO_LANG", "auto")
+    try:
+        env_default_lang = _normalize_default_lang(env_lang_raw)
+    except ValueError:
+        env_default_lang = "auto"
+
     parser = argparse.ArgumentParser(description="Launch AOBA Studio Web GUI (Config, Run, Monitor, Live Globe Preview & Education Mode).")
     parser.add_argument("--toml", type=str, default=str(default_toml_path()), help="TOML configuration file path")
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--lang",
+        type=str,
+        choices=("auto", "en", "ja"),
+        default=env_default_lang,
+        help="Initial UI language: 'auto' (follow browser locale; default), 'en' (English), or 'ja' (Japanese)",
+    )
     parser.add_argument("--education", action="store_true", help="Launch directly into simplified Education Mode (G4/16L)")
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open a web browser")
     args = parser.parse_args()
 
-    server = create_gui_server(args.toml, host=args.host, port=args.port, education_mode=bool(args.education))
-    url = f"http://{server.server_address[0]}:{server.server_address[1]}/"
-    print(f"AOBA Studio running at {url}", flush=True)
+    server = create_gui_server(
+        args.toml,
+        host=args.host,
+        port=args.port,
+        education_mode=bool(args.education),
+        default_lang=args.lang,
+    )
+    base_url = f"http://{server.server_address[0]}:{server.server_address[1]}/"
+    open_url = f"{base_url}?lang={server.default_lang}" if server.default_lang in ("en", "ja") else base_url  # type: ignore[attr-defined]
+    print(f"AOBA Studio running at {open_url}", flush=True)
     print(f"Loaded TOML: {server.toml_path}", flush=True)  # type: ignore[attr-defined]
     if not args.no_browser:
-        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.3, lambda: webbrowser.open(open_url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -360,9 +360,10 @@ def step_volcanic_aerosols(
     # 1. Explosive volcanic eruption injection (CMIP7/CSV multi-eruption catalog, steady background, OR single pulse)
     mode = str(volcanic_mode or "pulse").strip().lower()
     is_cmip7_bg = mode in ("cmip7_background", "pi_background", "constant_1850")
+    is_hist_cat = mode in ("cmip7_historical", "cmip7", "historical", "csv")
     if is_cmip7_bg:
         ensure_cmip7_background_volcanic_state(vs)
-    elif mode in ("cmip7_historical", "cmip7", "historical", "csv"):
+    if is_hist_cat:
         if (
             volcanic_catalog is not None
             and prev_decimal_year is not None
@@ -384,7 +385,7 @@ def step_volcanic_aerosols(
                 vs.last_eruption_name = ev.volcano_name
                 vs.last_eruption_so2_tg = float(ev.so2_tg)
     else:
-        # Single discrete volcanic eruption pulse (supports both relative years < 1000 and calendar years >= 1000)
+        # Single discrete volcanic eruption pulse (active in both "pulse" and "cmip7_background" modes when specified)
         use_calendar = float(eruption_year) >= 1000.0 and curr_decimal_year is not None
         yr_cmp = float(curr_decimal_year) if use_calendar else (float(sim_time_days) / C.DAYS_PER_YEAR)
         if (
