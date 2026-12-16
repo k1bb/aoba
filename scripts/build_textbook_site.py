@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -108,6 +109,8 @@ def slugify_heading(text: str) -> str:
     clean = re.sub(r"`([^`]*)`", r"\1", clean)
     clean = re.sub(r"\$([^$]*)\$", r"\1", clean)
     clean = re.sub(r"[\\{}]", "", clean)
+    if clean.strip().startswith("参考文献"):
+        return "references"
     m = re.match(r"^(\d+(?:\.\d+)*)", clean.strip())
     if m:
         num = m.group(1).replace(".", "-")
@@ -273,13 +276,13 @@ def enhance_html_structure(body_html: str):
                 f'<h1 id="{hid}">'
                 f'<span class="h1-beta-row">'
                 f'<span class="h1-beta-stamp">ベータ版</span>'
-                f'<span class="h1-beta-note">BETA EDITION ／ 公開査読・改善要望受付中</span>'
+                f'<span class="h1-beta-note">BETA EDITION ／ 改善要望受付中</span>'
                 f'</span>'
                 f'<span class="h1-title-main">{clean_inner}'
                 f'<a class="anchor-link" href="#{hid}" title="この節へのリンク">#</a></span>'
                 f'</h1>'
             )
-        if level == 2 and re.match(r"^\d+\.", plain):
+        if level == 2 and (re.match(r"^\d+\.", plain) or plain.startswith("参考文献")):
             toc_chapters.append({"id": hid, "title": plain, "subs": []})
         elif level == 3 and re.match(r"^\d+\.\d+", plain) and toc_chapters:
             toc_chapters[-1]["subs"].append({"id": hid, "title": plain})
@@ -321,6 +324,132 @@ def enhance_html_structure(body_html: str):
         return f'<blockquote class="{cls}">{inner}</blockquote>'
 
     body_html = re.sub(r"<blockquote>([\s\S]*?)</blockquote>", bq_repl, body_html)
+
+    def ext_link_repl(m: re.Match[str]) -> str:
+        attrs = m.group(1)
+        href = m.group(2)
+        extra = ""
+        if "target=" not in attrs:
+            extra += ' target="_blank" rel="noopener noreferrer"'
+        if "doi.org/" in href and "class=" not in attrs:
+            extra += ' class="doi-link"'
+        return f'<a{attrs}{extra}>'
+
+    body_html = re.sub(r'<a(\s+[^>]*?href="(https?://[^"]+)"[^>]*)>', ext_link_repl, body_html)
+
+    ref_split_marker = '<h2 id="references">'
+    if ref_split_marker in body_html:
+        prose_part, refs_tail = body_html.split(ref_split_marker, 1)
+        refs_part = ref_split_marker + refs_tail
+        refs_part = re.sub(
+            r'<li>\s*(<span\s+id="(ref-[^"]+)")',
+            r'<li class="ref-item">\1',
+            refs_part,
+        )
+        cite_key_to_id: dict[str, str] = {}
+        for rm in re.finditer(r'<span[^>]*\bid="(ref-[^"]+)"[^>]*\bdata-cite-key="([^"]+)"[^>]*>', refs_part):
+            rid, ckeys = rm.group(1), rm.group(2)
+            for ck in ckeys.split(","):
+                ck_s = ck.strip()
+                if ck_s:
+                    cite_key_to_id[ck_s] = rid
+
+        if cite_key_to_id:
+            def _norm_ascii(s: str) -> str:
+                s = html.unescape(s)
+                s = s.replace("ø", "o").replace("Ø", "O").replace("æ", "ae").replace("Æ", "AE").replace("ß", "ss")
+                n = unicodedata.normalize("NFKD", s)
+                return "".join(ch for ch in n if not unicodedata.combining(ch))
+
+            def _resolve_cite_id(auth_raw: str, yr: str) -> str | None:
+                a_asc = _norm_ascii(auth_raw).strip().lower()
+                if "standard atmosphere" in a_asc:
+                    return cite_key_to_id.get(f"us_standard_atmosphere|{yr}")
+                if a_asc.startswith("betts") and "miller" in a_asc and yr == "1986":
+                    return cite_key_to_id.get("betts_miller|1986") or cite_key_to_id.get("betts|1986")
+                fk = ""
+                for pref in (
+                    "de boyer ", "de pury", "de ridder", "von caemmerer", "van wagner",
+                    "van genuchten", "st. laurent", "st laurent", "val martin", "le meur",
+                ):
+                    if a_asc.startswith(pref):
+                        head = a_asc.split("&")[0].split(" and ")[0].split(" et al")[0].split(",")[0].strip()
+                        fk = re.sub(r"[^a-z0-9]+", "_", head).strip("_")
+                        break
+                if not fk:
+                    fk = re.split(r"[\s,&]+", a_asc)[0].strip(".,")
+                return cite_key_to_id.get(f"{fk}|{yr}") or cite_key_to_id.get(f"{fk}|{yr.rstrip('ab')}")
+
+            stash_map: dict[str, str] = {}
+            stash_idx = [0]
+
+            def _stash_str(raw_s: str) -> str:
+                k = f"CITESTASH{stash_idx[0]:06d}END"
+                stash_idx[0] += 1
+                stash_map[k] = raw_s
+                return k
+
+            def _stash_m(m: re.Match[str]) -> str:
+                return _stash_str(m.group(0))
+
+            work = re.sub(r"<(pre|code|a|h[1-4])\b[\s\S]*?</\1>", _stash_m, prose_part, flags=re.I)
+            work = re.sub(r"<[^>]+>", _stash_m, work)
+
+            work = re.sub(
+                r"U\.S\.\s+Standard\s+Atmosphere\s*\(1976\)",
+                lambda m: _stash_str(f'<a href="#{cite_key_to_id["us_standard_atmosphere|1976"]}" class="cite-link">{m.group(0)}</a>')
+                if "us_standard_atmosphere|1976" in cite_key_to_id else m.group(0),
+                work,
+            )
+
+            auth_word = r"(?:(?:de\s+Boyer|de|von|van|De|Von|Van|St\.?|Le|Val)\s+)?[A-Z\u00C0-\u00D6\u00D8-\u00DE][A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF'\-]+"
+            full_auth = rf"{auth_word}(?:(?:,\s*{auth_word})*(?:,?\s*(?:&amp;|&|and)\s*{auth_word})|\s+et\s+al\.)?"
+            yr_tok = r"(?:1[89]\d{2}|20[0-2]\d)[a-z]?"
+            pat_narr = re.compile(rf"(?<![A-Za-z\u00C0-\u00FF])({full_auth})\s*\(({yr_tok}(?:\s*[,/]\s*{yr_tok})*)((?:\s*;\s*[A-Za-z0-9\-]+)?)\)")
+            pat_par = re.compile(rf"(?<![A-Za-z\u00C0-\u00FF])({full_auth}),\s*({yr_tok}(?:\s*[,/]\s*{yr_tok})*)\b")
+
+            def _repl_narr(m: re.Match[str]) -> str:
+                a_str, yrs_s, suffix_s = m.group(1), m.group(2), m.group(3)
+                yrs = re.findall(yr_tok, yrs_s)
+                resolved = [(y, _resolve_cite_id(a_str, y)) for y in yrs]
+                valid = [rid for _, rid in resolved if rid]
+                if not valid:
+                    return m.group(0)
+                if len(yrs) == 1 and resolved[0][1] and not suffix_s:
+                    return _stash_str(f'<a href="#{resolved[0][1]}" class="cite-link">{m.group(0)}</a>')
+                a_linked = _stash_str(f'<a href="#{valid[0]}" class="cite-link">{a_str}</a>')
+                yrs_linked = yrs_s
+                for y, rid in resolved:
+                    if rid:
+                        yrs_linked = re.sub(rf"\b{re.escape(y)}\b", lambda _, y=y, rid=rid: _stash_str(f'<a href="#{rid}" class="cite-link">{y}</a>'), yrs_linked, count=1)
+                return f"{a_linked} ({yrs_linked}{suffix_s})"
+
+            def _repl_par(m: re.Match[str]) -> str:
+                a_str, yrs_s = m.group(1), m.group(2)
+                yrs = re.findall(yr_tok, yrs_s)
+                resolved = [(y, _resolve_cite_id(a_str, y)) for y in yrs]
+                valid = [rid for _, rid in resolved if rid]
+                if not valid:
+                    return m.group(0)
+                if len(yrs) == 1 and resolved[0][1]:
+                    return _stash_str(f'<a href="#{resolved[0][1]}" class="cite-link">{m.group(0)}</a>')
+                a_linked = _stash_str(f'<a href="#{valid[0]}" class="cite-link">{a_str}</a>')
+                yrs_linked = yrs_s
+                for y, rid in resolved:
+                    if rid:
+                        yrs_linked = re.sub(rf"\b{re.escape(y)}\b", lambda _, y=y, rid=rid: _stash_str(f'<a href="#{rid}" class="cite-link">{y}</a>'), yrs_linked, count=1)
+                return f"{a_linked}, {yrs_linked}"
+
+            work = pat_narr.sub(_repl_narr, work)
+            work = pat_par.sub(_repl_par, work)
+
+            for k in reversed(list(stash_map.keys())):
+                work = work.replace(k, stash_map[k])
+            assert "CITESTASH" not in work, "Unrestored CITESTASH placeholder"
+            prose_part = work
+
+        body_html = prose_part + refs_part
+
     return body_html, toc_chapters, heading_records
 
 
@@ -365,7 +494,7 @@ def build_rag_corpus(md_text: str, heading_records: list[dict]) -> dict:
     started_ch0 = False
     cur_chapter_title = "序文"
     for line_idx, lvl, hid, plain_title in aligned_headings:
-        if lvl == 2 and re.match(r"^\d+\.", plain_title):
+        if lvl == 2 and (re.match(r"^\d+\.", plain_title) or plain_title.startswith("参考文献")):
             started_ch0 = True
             cur_chapter_title = plain_title
             sec_starts.append((line_idx, hid, cur_chapter_title, plain_title))
@@ -443,6 +572,7 @@ def build_rag_corpus(md_text: str, heading_records: list[dict]) -> dict:
                     }
 
         clean_sec = re.sub(r"<details[\s\S]*?</details>", "", raw_sec)
+        clean_sec = re.sub(r"<span[^>]*></span>", "", clean_sec)
         clean_sec = re.sub(r"```python[\s\S]*?```", "（Python ハンズオン演習コード収録）", clean_sec)
         clean_sec = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"【図版: \1】", clean_sec)
         clean_sec = re.sub(r"\n{3,}", "\n\n", clean_sec).strip()
@@ -1167,11 +1297,33 @@ const TFJS_URL = __TFJS_URL_JSON__;
 const TFJS_EXPECTED_SHA384 = __TFJS_SHA384_JSON__;
 
 let tf = null;
+let retainedTfjsBlobUrl = null;
 let engineKind = null;
 let processor = null;
 let tokenizer = null;
 let model = null;
 let stopCriteria = null;
+
+function configureWebGpuEnv(tfMod) {
+  if (!tfMod || !tfMod.env) return;
+  tfMod.env.useWasmCache = false;
+  tfMod.env.allowLocalModels = false;
+  const onnxEnv = tfMod.env.backends && tfMod.env.backends.onnx;
+  if (onnxEnv && onnxEnv.wasm) {
+    onnxEnv.wasm.proxy = false;
+    onnxEnv.wasm.numThreads = 1;
+    const ortVer = onnxEnv.versions && onnxEnv.versions.web;
+    const cdnPrefix = ortVer
+      ? ("https://cdn.jsdelivr.net/npm/onnxruntime-web@" + ortVer + "/dist/")
+      : "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/";
+    const wp = onnxEnv.wasm.wasmPaths;
+    if (typeof wp === "string" && wp.startsWith("blob:")) {
+      onnxEnv.wasm.wasmPaths = cdnPrefix;
+    } else if (wp && typeof wp === "object" && typeof wp.mjs === "string" && wp.mjs.startsWith("blob:")) {
+      onnxEnv.wasm.wasmPaths = cdnPrefix;
+    }
+  }
+}
 
 async function verifyAndLoadTfjs() {
   if (TFJS_EXPECTED_SHA384) {
@@ -1186,12 +1338,10 @@ async function verifyAndLoadTfjs() {
     if (actualSri !== TFJS_EXPECTED_SHA384) {
       throw new Error("Transformers.js の SHA-384 整合性検証に失敗しました。");
     }
-    const blobUrl = URL.createObjectURL(new Blob([buf], { type: "application/javascript" }));
-    try {
-      return await import(blobUrl);
-    } finally {
-      URL.revokeObjectURL(blobUrl);
+    if (!retainedTfjsBlobUrl) {
+      retainedTfjsBlobUrl = URL.createObjectURL(new Blob([buf], { type: "application/javascript" }));
     }
+    return await import(retainedTfjsBlobUrl);
   }
   return await import(TFJS_URL);
 }
@@ -1215,9 +1365,7 @@ async function loadEngine(engineKey) {
   if (!tf) {
     self.postMessage({ type: "status", text: "Transformers.js v4.3.2 ランタイムを読み込み中..." });
     tf = await verifyAndLoadTfjs();
-    if (tf.env && tf.env.backends && tf.env.backends.onnx && tf.env.backends.onnx.wasm && !self.crossOriginIsolated) {
-      tf.env.backends.onnx.wasm.numThreads = 1;
-    }
+    configureWebGpuEnv(tf);
   }
   if (tf.InterruptableStoppingCriteria) {
     stopCriteria = new tf.InterruptableStoppingCriteria();
@@ -2094,7 +2242,27 @@ APP_JS_TEMPLATE = r"""
         try { fn(ev); } catch (e) { console.error(e); }
       }
     };
-    let tf = null, engineKind = null, processor = null, tokenizer = null, model = null, stopCriteria = null;
+    let tf = null, retainedMainTfjsBlobUrl = null, engineKind = null, processor = null, tokenizer = null, model = null, stopCriteria = null;
+    function configureMainWebGpuEnv(tfMod) {
+      if (!tfMod || !tfMod.env) return;
+      tfMod.env.useWasmCache = false;
+      tfMod.env.allowLocalModels = false;
+      const onnxEnv = tfMod.env.backends && tfMod.env.backends.onnx;
+      if (onnxEnv && onnxEnv.wasm) {
+        onnxEnv.wasm.proxy = false;
+        onnxEnv.wasm.numThreads = 1;
+        const ortVer = onnxEnv.versions && onnxEnv.versions.web;
+        const cdnPrefix = ortVer
+          ? ("https://cdn.jsdelivr.net/npm/onnxruntime-web@" + ortVer + "/dist/")
+          : "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/";
+        const wp = onnxEnv.wasm.wasmPaths;
+        if (typeof wp === "string" && wp.startsWith("blob:")) {
+          onnxEnv.wasm.wasmPaths = cdnPrefix;
+        } else if (wp && typeof wp === "object" && typeof wp.mjs === "string" && wp.mjs.startsWith("blob:")) {
+          onnxEnv.wasm.wasmPaths = cdnPrefix;
+        }
+      }
+    }
     async function verifyAndLoadMainTfjs() {
       if (TFJS_EXPECTED_SHA384) {
         const resp = await fetch(TFJS_URL);
@@ -2107,12 +2275,10 @@ APP_JS_TEMPLATE = r"""
         if ("sha384-" + btoa(bin) !== TFJS_EXPECTED_SHA384) {
           throw new Error("Transformers.js の SHA-384 整合性検証に失敗しました。");
         }
-        const blobUrl = URL.createObjectURL(new Blob([buf], { type: "application/javascript" }));
-        try {
-          return await import(blobUrl);
-        } finally {
-          URL.revokeObjectURL(blobUrl);
+        if (!retainedMainTfjsBlobUrl) {
+          retainedMainTfjsBlobUrl = URL.createObjectURL(new Blob([buf], { type: "application/javascript" }));
         }
+        return await import(retainedMainTfjsBlobUrl);
       }
       return await import(TFJS_URL);
     }
@@ -2134,9 +2300,7 @@ APP_JS_TEMPLATE = r"""
       if (!tf) {
         emit({ type: "status", text: "Transformers.js v4.3.2 を読み込み中 (file:// 直接モード)..." });
         tf = await verifyAndLoadMainTfjs();
-        if (tf.env && tf.env.backends && tf.env.backends.onnx && tf.env.backends.onnx.wasm && !window.crossOriginIsolated) {
-          tf.env.backends.onnx.wasm.numThreads = 1;
-        }
+        configureMainWebGpuEnv(tf);
       }
       if (tf.InterruptableStoppingCriteria) stopCriteria = new tf.InterruptableStoppingCriteria();
       model = null; processor = null; tokenizer = null;
@@ -3142,10 +3306,12 @@ def build_app_js(
     tfjs_url: str,
     tfjs_sha384: str,
     worker_js_code: str,
+    worker_ver: str = "",
+    rag_ver: str = "",
 ) -> str:
     katex_js_url = "" if is_standalone else "katex/katex.min.js"
-    rag_json_url = "" if is_standalone else "textbook_rag.json"
-    worker_script_url = "" if is_standalone else "gemma-worker.js"
+    rag_json_url = "" if is_standalone else (f"textbook_rag.json?v={rag_ver}" if rag_ver else "textbook_rag.json")
+    worker_script_url = "" if is_standalone else (f"gemma-worker.js?v={worker_ver}" if worker_ver else "gemma-worker.js")
     embedded_worker_src = worker_js_code if is_standalone else ""
     out = APP_JS_TEMPLATE
     out = out.replace("__GITHUB_REPO_JSON__", json.dumps(github_repo))
@@ -3538,6 +3704,54 @@ pre code {{
 .math-display .katex-display {{
   margin: 0.2em 0;
 }}
+.math-display .katex-display > .katex {{
+  display: inline-block;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 0 4.6em;
+}}
+a.cite-link {{
+  color: #0f5f59;
+  text-decoration: none;
+  border-bottom: 1px dotted #0d9488;
+  transition: background-color 0.15s, color 0.15s;
+}}
+a.cite-link:hover {{
+  color: #0f766e;
+  background: #f0fdfa;
+  border-bottom-style: solid;
+}}
+a.doi-link {{
+  display: inline-block;
+  padding: 1px 7px;
+  margin-left: 4px;
+  border-radius: 5px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 0.82em;
+  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  text-decoration: none;
+  word-break: break-all;
+}}
+a.doi-link:hover {{
+  background: #dbeafe;
+  border-color: #60a5fa;
+}}
+.ref-anchor {{
+  display: inline-block;
+  scroll-margin-top: 84px;
+}}
+li.ref-item {{
+  scroll-margin-top: 84px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  transition: background-color 0.25s;
+}}
+li.ref-item:has(> .ref-anchor:target) {{
+  background: #fef9c3;
+  box-shadow: 0 0 0 2px #fde047;
+}}
 
 blockquote.callout {{
   margin: 18px 0 22px;
@@ -3722,7 +3936,7 @@ tbody tr:hover {{ background: #f0fdfa; }}
   <aside class="sidebar" aria-label="教科書目次">
     <input type="search" id="tocSearch" class="toc-search" placeholder="章・節タイトルで絞り込み...">
     <div class="toc-controls">
-      <span>全 14 章 ナビゲーション</span>
+      <span>全 14 章 ＋ 参考文献</span>
       <span>
         <button type="button" id="btnTocExpandAll">すべて展開</button> /
         <button type="button" id="btnTocCollapseAll">折りたたむ</button>
@@ -3757,6 +3971,7 @@ def write_cloudflare_headers(out_dir: Path) -> None:
     csp = "; ".join([
         "default-src 'self'",
         "script-src 'self' blob: 'wasm-unsafe-eval' cdn.jsdelivr.net challenges.cloudflare.com",
+        "script-src-elem 'self' blob: cdn.jsdelivr.net challenges.cloudflare.com",
         "worker-src 'self' blob:",
         "child-src 'self' blob: challenges.cloudflare.com",
         "style-src 'self' 'unsafe-inline'",
@@ -3775,6 +3990,12 @@ def write_cloudflare_headers(out_dir: Path) -> None:
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   Content-Security-Policy: {csp}
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
 
 /katex/fonts/*
   Cache-Control: public, max-age=31536000, immutable
@@ -3978,8 +4199,14 @@ def main() -> None:
         tfjs_url_web = PINNED_TFJS_CDN_URL
         tfjs_sha384_web = env_tfjs_sha384
 
+    rag_json_str = json.dumps(rag_corpus, ensure_ascii=False)
+    rag_path = out_dir / "textbook_rag.json"
+    rag_path.write_text(rag_json_str, encoding="utf-8")
+    rag_ver = hashlib.sha256(rag_json_str.encode("utf-8")).hexdigest()[:10]
+
     worker_js_code = build_worker_js(tfjs_url_web, tfjs_sha384_web)
     (out_dir / "gemma-worker.js").write_text(worker_js_code, encoding="utf-8")
+    worker_ver = hashlib.sha256(worker_js_code.encode("utf-8")).hexdigest()[:10]
 
     app_js_code = build_app_js(
         args.github_repo,
@@ -3987,15 +4214,15 @@ def main() -> None:
         tfjs_url=tfjs_url_web,
         tfjs_sha384=tfjs_sha384_web,
         worker_js_code="",
+        worker_ver=worker_ver,
+        rag_ver=rag_ver,
     )
     (out_dir / "app.js").write_text(app_js_code, encoding="utf-8")
-
-    rag_path = out_dir / "textbook_rag.json"
-    rag_path.write_text(json.dumps(rag_corpus, ensure_ascii=False), encoding="utf-8")
+    app_ver = hashlib.sha256(app_js_code.encode("utf-8")).hexdigest()[:10]
 
     katex_link = '<link rel="stylesheet" href="katex/katex.min.css">'
     brand_icon = '<img src="assets/aoba_icon.svg" alt="AOBA" class="brand-icon">'
-    app_script_tag = '<script src="app.js" defer></script>'
+    app_script_tag = f'<script src="app.js?v={app_ver}" defer></script>'
     full_html = build_html_document(structured_html, sidebar_html, katex_link, brand_icon, app_script_tag)
 
     index_path = out_dir / "index.html"
