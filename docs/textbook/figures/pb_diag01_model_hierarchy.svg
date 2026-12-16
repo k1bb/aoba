@@ -2,6 +2,7 @@
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <svg xmlns:xlink="http://www.w3.org/1999/xlink" width="910.08pt" height="516.24pt" viewBox="0 0 910.08 516.24" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ 
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -16,578 +17,821 @@ z
   </g>
   <g id="axes_1">
    <g id="patch_2">
-    <path d="M 42.67 482.65 
-L 214.54 482.65 
-Q 229.05 482.65 229.05 468.23 
-L 229.05 84.03 
-Q 229.05 69.62 214.54 69.62 
-L 42.67 69.62 
-Q 28.17 69.62 28.17 84.03 
-L 28.17 468.23 
-Q 28.17 482.65 42.67 482.65 
+    <path d="M 40.446 325.7568 
+L 206.73 325.7568 
+Q 219.006 325.7568 219.006 313.56 
+L 219.006 79.6032 
+Q 219.006 67.4064 206.73 67.4064 
+L 40.446 67.4064 
+Q 28.17 67.4064 28.17 79.6032 
+L 28.17 313.56 
+Q 28.17 325.7568 40.446 325.7568 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #fff9e6; stroke: #d9a404; stroke-width: 1.7; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #fff9e6; stroke: #d9a404; stroke-width: 1.65; stroke-linejoin: miter"/>
    </g>
    <g id="patch_3">
-    <path d="M 260.29 482.65 
-L 432.16 482.65 
-Q 446.67 482.65 446.67 468.23 
-L 446.67 84.03 
-Q 446.67 69.62 432.16 69.62 
-L 260.29 69.62 
-Q 245.79 69.62 245.79 84.03 
-L 245.79 468.23 
-Q 245.79 482.65 260.29 482.65 
+    <path d="M 246.906 325.7568 
+L 446.67 325.7568 
+Q 458.946 325.7568 458.946 313.56 
+L 458.946 79.6032 
+Q 458.946 67.4064 446.67 67.4064 
+L 246.906 67.4064 
+Q 234.63 67.4064 234.63 79.6032 
+L 234.63 313.56 
+Q 234.63 325.7568 246.906 325.7568 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #eaf3ff; stroke: #3b82c4; stroke-width: 1.7; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #eaf3ff; stroke: #3b82c4; stroke-width: 1.65; stroke-linejoin: miter"/>
    </g>
    <g id="patch_4">
-    <path d="M 477.91 482.65 
-L 649.78 482.65 
-Q 664.29 482.65 664.29 468.23 
-L 664.29 84.03 
-Q 664.29 69.62 649.78 69.62 
-L 477.91 69.62 
-Q 463.41 69.62 463.41 84.03 
-L 463.41 468.23 
-Q 463.41 482.65 477.91 482.65 
+    <path d="M 486.846 325.7568 
+L 663.174 325.7568 
+Q 675.45 325.7568 675.45 313.56 
+L 675.45 79.6032 
+Q 675.45 67.4064 663.174 67.4064 
+L 486.846 67.4064 
+Q 474.57 67.4064 474.57 79.6032 
+L 474.57 313.56 
+Q 474.57 325.7568 486.846 325.7568 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #f4ecf8; stroke: #8c62b8; stroke-width: 1.7; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #f4ecf8; stroke: #8c62b8; stroke-width: 1.65; stroke-linejoin: miter"/>
    </g>
    <g id="patch_5">
-    <path d="M 695.53 482.65 
-L 867.40 482.65 
-Q 881.91 482.65 881.91 468.23 
-L 881.91 84.03 
-Q 881.91 69.62 867.40 69.62 
-L 695.53 69.62 
-Q 681.03 69.62 681.03 84.03 
-L 681.03 468.23 
-Q 681.03 482.65 695.53 482.65 
+    <path d="M 703.35 325.7568 
+L 869.634 325.7568 
+Q 881.91 325.7568 881.91 313.56 
+L 881.91 79.6032 
+Q 881.91 67.4064 869.634 67.4064 
+L 703.35 67.4064 
+Q 691.074 67.4064 691.074 79.6032 
+L 691.074 313.56 
+Q 691.074 325.7568 703.35 325.7568 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #e3f5f1; stroke: #218c7e; stroke-width: 1.7; stroke-linejoin: miter"/>
-   </g>
-   <g id="text_1">
-    <text style="font-weight: 700; font-size: 17px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="455.04" y="36.16" transform="rotate(-0 455.04 36.16)">気候・地球システムモデル（ESM）の階層構造と目的に応じた使い分け</text>
-   </g>
-   <g id="text_2">
-    <text style="font-size: 10.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="455.04" y="55.98" transform="rotate(-0 455.04 55.98)">単純なモデルほど因果関係の解釈が明快であり、複雑なモデルほどフィードバックの自由度と計算コストが増す</text>
-   </g>
-   <g id="text_3">
-    <text style="font-weight: 700; font-size: 12px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #8c6800" x="128.61" y="125.18" transform="rotate(-0 128.61 125.18)">0次元・1次元 エネルギー収支</text>
-   </g>
-   <g id="text_4">
-    <text style="font-size: 9.1px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="128.61" y="142.93" transform="rotate(-0 128.61 142.93)">全球平均温度とアルベドの基本則</text>
-   </g>
-   <g id="text_5">
-    <text style="font-weight: 700; font-size: 12px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1b4f82" x="346.23" y="125.18" transform="rotate(-0 346.23 125.18)">1次元 放射対流平衡モデル</text>
-   </g>
-   <g id="text_6">
-    <text style="font-size: 9.1px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="346.23" y="142.93" transform="rotate(-0 346.23 142.93)">温室効果と鉛直温度構造の理解</text>
-   </g>
-   <g id="text_7">
-    <text style="font-weight: 700; font-size: 12px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #533278" x="563.85" y="125.18" transform="rotate(-0 563.85 125.18)">3次元 大気海洋結合モデル</text>
-   </g>
-   <g id="text_8">
-    <text style="font-size: 9.1px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="563.85" y="142.93" transform="rotate(-0 563.85 142.93)">風・海流による熱と水の3次元輸送</text>
-   </g>
-   <g id="text_9">
-    <text style="font-weight: 700; font-size: 12px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="781.47" y="124.85" transform="rotate(-0 781.47 124.85)">地球システムモデル (ESM)</text>
-   </g>
-   <g id="text_10">
-    <text style="font-size: 9.1px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="781.47" y="142.93" transform="rotate(-0 781.47 142.93)">生態系・炭素窒素循環・化学・氷床の結合</text>
+" clip-path="url(#pb2592aaddc)" style="fill: #e3f5f1; stroke: #218c7e; stroke-width: 1.65; stroke-linejoin: miter"/>
    </g>
    <g id="patch_6">
-    <path d="M 49.93 316.33 
-L 207.28 316.33 
-Q 216.21 316.33 216.21 307.46 
-L 216.21 163.31 
-Q 216.21 154.44 207.28 154.44 
-L 49.93 154.44 
-Q 41.00 154.44 41.00 163.31 
-L 41.00 307.46 
-Q 41.00 316.33 49.93 316.33 
+    <path d="M 40.446 484.3152 
+L 869.634 484.3152 
+Q 881.91 484.3152 881.91 472.1184 
+L 881.91 351.2592 
+Q 881.91 339.0624 869.634 339.0624 
+L 40.446 339.0624 
+Q 28.17 339.0624 28.17 351.2592 
+L 28.17 472.1184 
+Q 28.17 484.3152 40.446 484.3152 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #d9a404; stroke-width: 1.2; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #f3f5f8; stroke: #7a8899; stroke-width: 1.6; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 16.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="455.04" y="34.9064" transform="rotate(-0 455.04 34.9064)">気候・地球システムモデルの階層と空間解像度・サブグリッド過程</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 9.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="455.04" y="53.906" transform="rotate(-0 455.04 53.906)">上段：左から右へ残す空間次元と結合過程を広げる代表的な構成（各段階の間にも多様な中間的モデルが連続的に存在する）</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #8c6800" x="123.588" y="117.425906" transform="rotate(-0 123.588 117.425906)">0次元 エネルギー収支 (0D EBM)</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="123.588" y="133.648" transform="rotate(-0 123.588 133.648)">空間座標なし・全球平均の放射釣合</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1b4f82" x="346.788" y="117.425906" transform="rotate(-0 346.788 117.425906)">水平(緯度)1次元 / 鉛直(高度)1次元</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="346.788" y="133.648" transform="rotate(-0 346.788 133.648)">着目する1軸を残し他方向を平均化</text>
+   </g>
+   <g id="text_7">
+    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #533278" x="575.01" y="117.425906" transform="rotate(-0 575.01 117.425906)">大気・海洋大循環 (AGCM/AOGCM)</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="575.01" y="133.648" transform="rotate(-0 575.01 133.648)">回転球面＋鉛直3次元の流体・熱水輸送</text>
+   </g>
+   <g id="text_9">
+    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="786.492" y="117.425906" transform="rotate(-0 786.492 117.425906)">地球システムモデル (ESM)</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="786.492" y="133.648" transform="rotate(-0 786.492 133.648)">物理気候＋生態系・物質循環・化学・氷床</text>
    </g>
    <g id="patch_7">
-    <path d="M 49.37 467.68 
-L 207.84 467.68 
-Q 216.21 467.68 216.21 459.36 
-L 216.21 338.50 
-Q 216.21 330.19 207.84 330.19 
-L 49.37 330.19 
-Q 41.00 330.19 41.00 338.50 
-L 41.00 459.36 
-Q 41.00 467.68 49.37 467.68 
+    <path d="M 45.468 314.6688 
+L 201.708 314.6688 
+Q 209.52 314.6688 209.52 306.9072 
+L 209.52 149.4576 
+Q 209.52 141.696 201.708 141.696 
+L 45.468 141.696 
+Q 37.656 141.696 37.656 149.4576 
+L 37.656 306.9072 
+Q 37.656 314.6688 45.468 314.6688 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #fffbeb; stroke: #d9a404; stroke-width: 1.1; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #d9a404; stroke-width: 1.15; stroke-linejoin: miter"/>
    </g>
    <g id="patch_8">
-    <path d="M 267.55 316.33 
-L 424.90 316.33 
-Q 433.83 316.33 433.83 307.46 
-L 433.83 163.31 
-Q 433.83 154.44 424.90 154.44 
-L 267.55 154.44 
-Q 258.62 154.44 258.62 163.31 
-L 258.62 307.46 
-Q 258.62 316.33 267.55 316.33 
+    <path d="M 251.37 223.7472 
+L 442.206 223.7472 
+Q 449.46 223.7472 449.46 216.54 
+L 449.46 148.9032 
+Q 449.46 141.696 442.206 141.696 
+L 251.37 141.696 
+Q 244.116 141.696 244.116 148.9032 
+L 244.116 216.54 
+Q 244.116 223.7472 251.37 223.7472 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #3b82c4; stroke-width: 1.2; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #3b82c4; stroke-width: 1.15; stroke-linejoin: miter"/>
    </g>
    <g id="patch_9">
-    <path d="M 266.99 467.68 
-L 425.46 467.68 
-Q 433.83 467.68 433.83 459.36 
-L 433.83 338.50 
-Q 433.83 330.19 425.46 330.19 
-L 266.99 330.19 
-Q 258.62 330.19 258.62 338.50 
-L 258.62 459.36 
-Q 258.62 467.68 266.99 467.68 
+    <path d="M 251.37 314.6688 
+L 442.206 314.6688 
+Q 449.46 314.6688 449.46 307.4616 
+L 449.46 238.716 
+Q 449.46 231.5088 442.206 231.5088 
+L 251.37 231.5088 
+Q 244.116 231.5088 244.116 238.716 
+L 244.116 307.4616 
+Q 244.116 314.6688 251.37 314.6688 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #eff6ff; stroke: #3b82c4; stroke-width: 1.1; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #3b82c4; stroke-width: 1.15; stroke-linejoin: miter"/>
    </g>
    <g id="patch_10">
-    <path d="M 485.17 316.33 
-L 642.52 316.33 
-Q 651.45 316.33 651.45 307.46 
-L 651.45 163.31 
-Q 651.45 154.44 642.52 154.44 
-L 485.17 154.44 
-Q 476.24 154.44 476.24 163.31 
-L 476.24 307.46 
-Q 476.24 316.33 485.17 316.33 
+    <path d="M 491.31 314.6688 
+L 658.71 314.6688 
+Q 666.522 314.6688 666.522 306.9072 
+L 666.522 149.4576 
+Q 666.522 141.696 658.71 141.696 
+L 491.31 141.696 
+Q 483.498 141.696 483.498 149.4576 
+L 483.498 306.9072 
+Q 483.498 314.6688 491.31 314.6688 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #8c62b8; stroke-width: 1.2; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #8c62b8; stroke-width: 1.15; stroke-linejoin: miter"/>
    </g>
    <g id="patch_11">
-    <path d="M 484.61 467.68 
-L 643.08 467.68 
-Q 651.45 467.68 651.45 459.36 
-L 651.45 338.50 
-Q 651.45 330.19 643.08 330.19 
-L 484.61 330.19 
-Q 476.24 330.19 476.24 338.50 
-L 476.24 459.36 
-Q 476.24 467.68 484.61 467.68 
+    <path d="M 707.814 314.6688 
+L 865.17 314.6688 
+Q 872.982 314.6688 872.982 306.9072 
+L 872.982 149.4576 
+Q 872.982 141.696 865.17 141.696 
+L 707.814 141.696 
+Q 700.002 141.696 700.002 149.4576 
+L 700.002 306.9072 
+Q 700.002 314.6688 707.814 314.6688 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #faf5ff; stroke: #8c62b8; stroke-width: 1.1; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_12">
-    <path d="M 701.67 316.33 
-L 861.26 316.33 
-Q 870.19 316.33 870.19 307.46 
-L 870.19 163.31 
-Q 870.19 154.44 861.26 154.44 
-L 701.67 154.44 
-Q 692.74 154.44 692.74 163.31 
-L 692.74 307.46 
-Q 692.74 316.33 701.67 316.33 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #218c7e; stroke-width: 1.25; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_13">
-    <path d="M 701.11 467.68 
-L 861.82 467.68 
-Q 870.19 467.68 870.19 459.36 
-L 870.19 338.50 
-Q 870.19 330.19 861.82 330.19 
-L 701.11 330.19 
-Q 692.74 330.19 692.74 338.50 
-L 692.74 459.36 
-Q 692.74 467.68 701.11 467.68 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #f0fdfa; stroke: #218c7e; stroke-width: 1.1; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_14">
-    <path d="M 82.29 248.69 
-C 88.95 248.69 95.34 246.06 100.05 241.38 
-C 104.76 236.70 107.40 230.36 107.40 223.74 
-C 107.40 217.13 104.76 210.78 100.05 206.10 
-C 95.34 201.42 88.95 198.79 82.29 198.79 
-C 75.63 198.79 69.24 201.42 64.54 206.10 
-C 59.83 210.78 57.18 217.13 57.18 223.74 
-C 57.18 230.36 59.83 236.70 64.54 241.38 
-C 69.24 246.06 75.63 248.69 82.29 248.69 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #bae6fd; stroke: #0284c7; stroke-width: 1.4; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_15">
-    <path d="M 278.71 294.15 
-L 312.19 294.15 
-Q 315.54 294.15 315.54 290.82 
-L 315.54 194.91 
-Q 315.54 191.59 312.19 191.59 
-L 278.71 191.59 
-Q 275.36 191.59 275.36 194.91 
-L 275.36 290.82 
-Q 275.36 294.15 278.71 294.15 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #e0f2fe; stroke: #0284c7; stroke-width: 1.2; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_16">
-    <path d="M 492.98 221.52 
-L 634.71 221.52 
-Q 640.29 221.52 640.29 215.98 
-L 640.29 196.02 
-Q 640.29 190.48 634.71 190.48 
-L 492.98 190.48 
-Q 487.40 190.48 487.40 196.02 
-L 487.40 215.98 
-Q 487.40 221.52 492.98 221.52 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #faf5ff; stroke: #8c62b8; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_17">
-    <path d="M 492.98 262.55 
-L 634.71 262.55 
-Q 640.29 262.55 640.29 257.01 
-L 640.29 237.05 
-Q 640.29 231.50 634.71 231.50 
-L 492.98 231.50 
-Q 487.40 231.50 487.40 237.05 
-L 487.40 257.01 
-Q 487.40 262.55 492.98 262.55 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #faf5ff; stroke: #8c62b8; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_18">
-    <path d="M 492.98 303.58 
-L 634.71 303.58 
-Q 640.29 303.58 640.29 298.03 
-L 640.29 278.07 
-Q 640.29 272.53 634.71 272.53 
-L 492.98 272.53 
-Q 487.40 272.53 487.40 278.07 
-L 487.40 298.03 
-Q 487.40 303.58 492.98 303.58 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #faf5ff; stroke: #8c62b8; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_19">
-    <path d="M 708.37 215.98 
-L 854.56 215.98 
-Q 860.14 215.98 860.14 210.44 
-L 860.14 192.70 
-Q 860.14 187.15 854.56 187.15 
-L 708.37 187.15 
-Q 702.79 187.15 702.79 192.70 
-L 702.79 210.44 
-Q 702.79 215.98 708.37 215.98 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #f0fdfa; stroke: #218c7e; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_20">
-    <path d="M 708.37 252.57 
-L 854.56 252.57 
-Q 860.14 252.57 860.14 247.03 
-L 860.14 229.29 
-Q 860.14 223.74 854.56 223.74 
-L 708.37 223.74 
-Q 702.79 223.74 702.79 229.29 
-L 702.79 247.03 
-Q 702.79 252.57 708.37 252.57 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #f0fdfa; stroke: #218c7e; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_21">
-    <path d="M 708.37 289.16 
-L 854.56 289.16 
-Q 860.14 289.16 860.14 283.62 
-L 860.14 265.88 
-Q 860.14 260.33 854.56 260.33 
-L 708.37 260.33 
-Q 702.79 260.33 702.79 265.88 
-L 702.79 283.62 
-Q 702.79 289.16 708.37 289.16 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #f0fdfa; stroke: #218c7e; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_22">
-    <path d="M 100.87 98.45 
-L 156.34 98.45 
-Q 164.88 98.45 164.88 89.97 
-L 164.88 88.08 
-Q 164.88 79.60 156.34 79.60 
-L 100.87 79.60 
-Q 92.34 79.60 92.34 88.08 
-L 92.34 89.97 
-Q 92.34 98.45 100.87 98.45 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #d9a404; stroke-width: 1.2; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_23">
-    <path d="M 318.49 98.45 
-L 373.96 98.45 
-Q 382.5 98.45 382.5 89.97 
-L 382.5 88.08 
-Q 382.5 79.60 373.96 79.60 
-L 318.49 79.60 
-Q 309.96 79.60 309.96 88.08 
-L 309.96 89.97 
-Q 309.96 98.45 318.49 98.45 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #3b82c4; stroke-width: 1.2; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_24">
-    <path d="M 536.11 98.45 
-L 591.58 98.45 
-Q 600.12 98.45 600.12 89.97 
-L 600.12 88.08 
-Q 600.12 79.60 591.58 79.60 
-L 536.11 79.60 
-Q 527.58 79.60 527.58 88.08 
-L 527.58 89.97 
-Q 527.58 98.45 536.11 98.45 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #8c62b8; stroke-width: 1.2; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_25">
-    <path d="M 753.73 98.45 
-L 809.20 98.45 
-Q 817.74 98.45 817.74 89.97 
-L 817.74 88.08 
-Q 817.74 79.60 809.20 79.60 
-L 753.73 79.60 
-Q 745.2 79.60 745.2 88.08 
-L 745.2 89.97 
-Q 745.2 98.45 753.73 98.45 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ffffff; stroke: #218c7e; stroke-width: 1.2; stroke-linejoin: miter"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #218c7e; stroke-width: 1.2; stroke-linejoin: miter"/>
    </g>
    <g id="text_11">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #8c6800" x="128.61" y="92.63" transform="rotate(-0 128.61 92.63)">LEVEL 1</text>
+    <text style="font-weight: 700; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #2c3846" x="563.85" y="359.0764" transform="rotate(-0 563.85 359.0764)">高解像度化で「直接解像する境界」は細かくなるが、それ以下の微細過程には常にパラメタリゼーションが必要</text>
    </g>
-   <g id="text_12">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1b4f82" x="346.23" y="92.63" transform="rotate(-0 346.23 92.63)">LEVEL 2</text>
+   <g id="patch_12">
+    <path d="M 73.368 208.224 
+C 78.547417 208.224 83.515395 206.179472 87.177795 202.5407 
+C 90.840196 198.901928 92.898 193.966001 92.898 188.82 
+C 92.898 183.673999 90.840196 178.738072 87.177795 175.0993 
+C 83.515395 171.460528 78.547417 169.416 73.368 169.416 
+C 68.188583 169.416 63.220605 171.460528 59.558205 175.0993 
+C 55.895804 178.738072 53.838 183.673999 53.838 188.82 
+C 53.838 193.966001 55.895804 198.901928 59.558205 202.5407 
+C 63.220605 206.179472 68.188583 208.224 73.368 208.224 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #bae6fd; stroke: #0284c7; stroke-width: 1.3; stroke-linejoin: miter"/>
    </g>
-   <g id="text_13">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #533278" x="563.85" y="92.63" transform="rotate(-0 563.85 92.63)">LEVEL 3</text>
+   <g id="line2d_1">
+    <path d="M 253.044 207.1152 
+L 313.308 207.1152 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #475569; stroke-width: 1.2; stroke-linecap: square"/>
    </g>
-   <g id="text_14">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="781.47" y="92.63" transform="rotate(-0 781.47 92.63)">LEVEL 4</text>
+   <g id="patch_13">
+    <path d="M 264.762 305.7984 
+L 287.082 305.7984 
+Q 289.872 305.7984 289.872 303.0264 
+L 289.872 258.6744 
+Q 289.872 255.9024 287.082 255.9024 
+L 264.762 255.9024 
+Q 261.972 255.9024 261.972 258.6744 
+L 261.972 303.0264 
+Q 261.972 305.7984 264.762 305.7984 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #e0f2fe; stroke: #0284c7; stroke-width: 1.1; stroke-linejoin: miter"/>
    </g>
-   <g id="text_15">
-    <text style="font-weight: 700; font-size: 10.4px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="128.61" y="173.36" transform="rotate(-0 128.61 173.36)">太陽入射 ＝ 地球赤外放射</text>
+   <g id="patch_14">
+    <path d="M 494.658 182.7216 
+L 655.362 182.7216 
+Q 660.384 182.7216 660.384 177.732 
+L 660.384 157.7736 
+Q 660.384 152.784 655.362 152.784 
+L 494.658 152.784 
+Q 489.636 152.784 489.636 157.7736 
+L 489.636 177.732 
+Q 489.636 182.7216 494.658 182.7216 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #faf5ff; stroke: #8c62b8; stroke-width: 0.95; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 494.658 221.5296 
+L 655.362 221.5296 
+Q 660.384 221.5296 660.384 216.54 
+L 660.384 196.5816 
+Q 660.384 191.592 655.362 191.592 
+L 494.658 191.592 
+Q 489.636 191.592 489.636 196.5816 
+L 489.636 216.54 
+Q 489.636 221.5296 494.658 221.5296 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #faf5ff; stroke: #8c62b8; stroke-width: 0.95; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 494.658 260.3376 
+L 655.362 260.3376 
+Q 660.384 260.3376 660.384 255.348 
+L 660.384 235.3896 
+Q 660.384 230.4 655.362 230.4 
+L 494.658 230.4 
+Q 489.636 230.4 489.636 235.3896 
+L 489.636 255.348 
+Q 489.636 260.3376 494.658 260.3376 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #faf5ff; stroke: #8c62b8; stroke-width: 0.95; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 711.162 182.7216 
+L 861.822 182.7216 
+Q 866.844 182.7216 866.844 177.732 
+L 866.844 157.7736 
+Q 866.844 152.784 861.822 152.784 
+L 711.162 152.784 
+Q 706.14 152.784 706.14 157.7736 
+L 706.14 177.732 
+Q 706.14 182.7216 711.162 182.7216 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #f0fdfa; stroke: #218c7e; stroke-width: 0.95; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 711.162 221.5296 
+L 861.822 221.5296 
+Q 866.844 221.5296 866.844 216.54 
+L 866.844 196.5816 
+Q 866.844 191.592 861.822 191.592 
+L 711.162 191.592 
+Q 706.14 191.592 706.14 196.5816 
+L 706.14 216.54 
+Q 706.14 221.5296 711.162 221.5296 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #f0fdfa; stroke: #218c7e; stroke-width: 0.95; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 711.162 260.3376 
+L 861.822 260.3376 
+Q 866.844 260.3376 866.844 255.348 
+L 866.844 235.3896 
+Q 866.844 230.4 861.822 230.4 
+L 711.162 230.4 
+Q 706.14 230.4 706.14 235.3896 
+L 706.14 255.348 
+Q 706.14 260.3376 711.162 260.3376 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #f0fdfa; stroke: #218c7e; stroke-width: 0.95; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 56.07 397.8288 
+L 854.01 397.8288 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #334155; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 60.534 447.7248 
+L 260.856 447.7248 
+Q 265.32 447.7248 265.32 443.2896 
+L 265.32 428.8752 
+Q 265.32 424.44 260.856 424.44 
+L 60.534 424.44 
+Q 56.07 424.44 56.07 428.8752 
+L 56.07 443.2896 
+Q 56.07 447.7248 60.534 447.7248 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_21">
+    <path d="M 275.364 447.7248 
+L 849.546 447.7248 
+Q 854.01 447.7248 854.01 443.2896 
+L 854.01 428.8752 
+Q 854.01 424.44 849.546 424.44 
+L 275.364 424.44 
+Q 270.9 424.44 270.9 428.8752 
+L 270.9 443.2896 
+Q 270.9 447.7248 275.364 447.7248 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_22">
+    <path d="M 60.534 477.108 
+L 478.476 477.108 
+Q 482.94 477.108 482.94 472.6728 
+L 482.94 458.2584 
+Q 482.94 453.8232 478.476 453.8232 
+L 60.534 453.8232 
+Q 56.07 453.8232 56.07 458.2584 
+L 56.07 472.6728 
+Q 56.07 477.108 60.534 477.108 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_23">
+    <path d="M 492.984 477.108 
+L 849.546 477.108 
+Q 854.01 477.108 854.01 472.6728 
+L 854.01 458.2584 
+Q 854.01 453.8232 849.546 453.8232 
+L 492.984 453.8232 
+Q 488.52 453.8232 488.52 458.2584 
+L 488.52 472.6728 
+Q 488.52 477.108 492.984 477.108 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #fce7f3; stroke: #db2777; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_24">
+    <path d="M 85.5882 94.0176 
+L 161.5878 94.0176 
+Q 169.623 94.0176 169.623 86.03424 
+L 169.623 84.26016 
+Q 169.623 76.2768 161.5878 76.2768 
+L 85.5882 76.2768 
+Q 77.553 76.2768 77.553 84.26016 
+L 77.553 86.03424 
+Q 77.553 94.0176 85.5882 94.0176 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #d9a404; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_25">
+    <path d="M 273.0762 94.0176 
+L 420.4998 94.0176 
+Q 428.535 94.0176 428.535 86.03424 
+L 428.535 84.26016 
+Q 428.535 76.2768 420.4998 76.2768 
+L 273.0762 76.2768 
+Q 265.041 76.2768 265.041 84.26016 
+L 265.041 86.03424 
+Q 265.041 94.0176 273.0762 94.0176 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #3b82c4; stroke-width: 1.2; stroke-linejoin: miter"/>
    </g>
    <g id="patch_26">
-    <path d="M 48.04 194.06 
-Q 55.51 201.01 61.17 206.29 
-" clip-path="url(#p11ddff2d5c)" style="fill: none; stroke: #d97706; stroke-width: 2.2; stroke-linecap: round"/>
-    <path d="M 59.14 200.84 
-L 61.17 206.29 
-L 55.60 204.65 
+    <path d="M 520.2702 94.0176 
+L 629.7498 94.0176 
+Q 637.785 94.0176 637.785 86.03424 
+L 637.785 84.26016 
+Q 637.785 76.2768 629.7498 76.2768 
+L 520.2702 76.2768 
+Q 512.235 76.2768 512.235 84.26016 
+L 512.235 86.03424 
+Q 512.235 94.0176 520.2702 94.0176 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #d97706; stroke: #d97706; stroke-width: 2.2; stroke-linecap: round"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #8c62b8; stroke-width: 1.2; stroke-linejoin: miter"/>
    </g>
    <g id="patch_27">
-    <path d="M 101.52 207.50 
-Q 106.64 196.71 115.31 192.34 
-" clip-path="url(#p11ddff2d5c)" style="fill: none; stroke: #dc2626; stroke-width: 2; stroke-linecap: round"/>
-    <path d="M 109.50 192.35 
-L 115.31 192.34 
-L 111.84 197.00 
+    <path d="M 736.4952 94.0176 
+L 836.4888 94.0176 
+Q 844.524 94.0176 844.524 86.03424 
+L 844.524 84.26016 
+Q 844.524 76.2768 836.4888 76.2768 
+L 736.4952 76.2768 
+Q 728.46 76.2768 728.46 84.26016 
+L 728.46 86.03424 
+Q 728.46 94.0176 736.4952 94.0176 
 z
-" clip-path="url(#p11ddff2d5c)" style="fill: #dc2626; stroke: #dc2626; stroke-width: 2; stroke-linecap: round"/>
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #218c7e; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 253.044 171.6336 
+L 254.589231 171.658779 
+L 256.134462 171.734274 
+L 257.679692 171.859963 
+L 259.224923 172.035643 
+L 260.770154 172.261028 
+L 262.315385 172.535752 
+L 263.860615 172.85937 
+L 265.405846 173.231358 
+L 266.951077 173.651112 
+L 268.496308 174.11795 
+L 270.041538 174.631116 
+L 271.586769 175.189778 
+L 273.132 175.793029 
+L 274.677231 176.439891 
+L 276.222462 177.129314 
+L 277.767692 177.86018 
+L 279.312923 178.631305 
+L 280.858154 179.441436 
+L 282.403385 180.28926 
+L 283.948615 181.173403 
+L 285.493846 182.092429 
+L 287.039077 183.044848 
+L 288.584308 184.029115 
+L 290.129538 185.043635 
+L 291.674769 186.08676 
+L 293.22 187.1568 
+L 294.765231 188.252019 
+L 296.310462 189.370639 
+L 297.855692 190.510848 
+L 299.400923 191.670795 
+L 300.946154 192.848599 
+L 302.491385 194.042349 
+L 304.036615 195.25011 
+L 305.581846 196.469922 
+L 307.127077 197.699807 
+L 308.672308 198.93777 
+L 310.217538 200.181803 
+L 311.762769 201.429888 
+L 313.308 202.68 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #ea580c; stroke-width: 1.8; stroke-linecap: square"/>
+   </g>
+   <g id="patch_28">
+    <path d="M 275.922 297.461843 
+Q 275.922 280.848063 275.922 264.234282 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #ea580c; stroke-width: 1.7; stroke-linecap: round"/>
+    <path d="M 277.922 293.461843 
+L 275.922 297.461843 
+L 273.922 293.461843 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #ea580c; stroke: #ea580c; stroke-width: 1.7; stroke-linecap: round"/>
+    <path d="M 273.922 268.234282 
+L 275.922 264.234282 
+L 277.922 268.234282 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #ea580c; stroke: #ea580c; stroke-width: 1.7; stroke-linecap: round"/>
+   </g>
+   <g id="patch_29">
+    <path d="M 50.1552 364.5648 
+L 226.5948 364.5648 
+Q 234.63 364.5648 234.63 356.58144 
+L 234.63 354.80736 
+Q 234.63 346.824 226.5948 346.824 
+L 50.1552 346.824 
+Q 42.12 346.824 42.12 354.80736 
+L 42.12 356.58144 
+Q 42.12 364.5648 50.1552 364.5648 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #ffffff; stroke: #7a8899; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_4">
+    <path d="M 89.55 402.264 
+L 89.55 393.3936 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #0f172a; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_5">
+    <path d="M 265.32 402.264 
+L 265.32 393.3936 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #0f172a; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_6">
+    <path d="M 449.46 402.264 
+L 449.46 393.3936 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #0f172a; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_7">
+    <path d="M 633.6 402.264 
+L 633.6 393.3936 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #0f172a; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_8">
+    <path d="M 801 402.264 
+L 801 393.3936 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #0f172a; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #8c6800" x="123.588" y="88.4912" transform="rotate(-0 123.588 88.4912)">0次元モデル</text>
+   </g>
+   <g id="text_13">
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1b4f82" x="346.788" y="88.4912" transform="rotate(-0 346.788 88.4912)">1次元モデル（残す軸の選択）</text>
+   </g>
+   <g id="text_14">
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #533278" x="575.01" y="88.4912" transform="rotate(-0 575.01 88.4912)">3次元物理気候モデル</text>
+   </g>
+   <g id="text_15">
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="786.492" y="88.4912" transform="rotate(-0 786.492 88.4912)">地球システムモデル</text>
+   </g>
+   <g id="patch_30">
+    <path d="M 43.653683 170.705359 
+Q 49.375876 175.515977 53.386487 178.887677 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #d97706; stroke-width: 2; stroke-linecap: round"/>
+    <path d="M 51.434247 174.372286 
+L 53.386487 178.887677 
+L 48.60283 177.740235 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #d97706; stroke: #d97706; stroke-width: 2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_31">
+    <path d="M 91.675332 179.258224 
+Q 98.478214 173.85103 103.618145 169.765613 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #dc2626; stroke-width: 1.9; stroke-linecap: round"/>
+    <path d="M 98.804766 170.781179 
+L 103.618145 169.765613 
+L 101.54257 174.225657 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #dc2626; stroke: #dc2626; stroke-width: 1.9; stroke-linecap: round"/>
    </g>
    <g id="text_16">
-    <!-- $\frac{S_0(1-\alpha_p)}{4} = \sigma_{\mathrm{SB}} T_e^4$ -->
-    <g style="fill: #1e293b" transform="translate(119.88 219.96)">
+    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(111.078766 182.4698)">地球全体を1点に縮約</text>
+    <!-- $\frac{S_0(1-\alpha_p)}{4} = \sigma_{\mathrm{SB}}T_e^4$ -->
+    <g style="fill: #1e293b" transform="translate(124.482 196.6598)">
      <text>
-      <tspan x="0.7" y="-6.70" style="font-style: italic; font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">S</tspan>
-      <tspan x="22.73" y="-6.70" style="font-style: italic; font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">α</tspan>
-      <tspan x="67.49" y="2.90" style="font-style: italic; font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">e</tspan>
-      <tspan x="4.61" y="-5.53" style="font-size: 5.48px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
-      <tspan x="7.70" y="-6.70" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">(</tspan>
-      <tspan x="10.31" y="-6.70" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
-      <tspan x="14.7" y="2.98" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">4</tspan>
-      <tspan x="15.80" y="-6.70" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">−</tspan>
-      <tspan x="30.17" y="-6.70" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">)</tspan>
-      <tspan x="51.19" y="1.12" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">S</tspan>
-      <tspan x="55.54" y="1.12" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">B</tspan>
-      <tspan x="68.67" y="-5.18" style="font-size: 7.84px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">4</tspan>
-      <tspan x="27.05" y="-5.53" style="font-style: italic; font-size: 5.48px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">p</tspan>
-      <tspan x="35.71" y="-0.55" style="font-size: 11.2px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">=</tspan>
-      <tspan x="45.62" y="-0.55" style="font-style: italic; font-size: 11.2px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">σ</tspan>
-      <tspan x="61.27" y="-0.55" style="font-style: italic; font-size: 11.2px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">T</tspan>
+      <tspan x="0.5375" y="-4.93125" style="font-style: italic; font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">S</tspan>
+      <tspan x="17.461494" y="-4.93125" style="font-style: italic; font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">α</tspan>
+      <tspan x="51.844832" y="2.450556" style="font-style: italic; font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">e</tspan>
+      <tspan x="3.545334" y="-4.02825" style="font-size: 4.214px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="5.921718" y="-4.93125" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">(</tspan>
+      <tspan x="7.924936" y="-4.93125" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="11.5375" y="2.518156" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">4</tspan>
+      <tspan x="12.13677" y="-4.93125" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">−</tspan>
+      <tspan x="23.175358" y="-4.93125" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">)</tspan>
+      <tspan x="39.322534" y="1.083156" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">S</tspan>
+      <tspan x="42.66724" y="1.083156" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">B</tspan>
+      <tspan x="52.751901" y="-3.758644" style="font-size: 6.02px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">4</tspan>
+      <tspan x="20.782136" y="-4.02825" style="font-style: italic; font-size: 4.214px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">p</tspan>
+      <tspan x="27.436076" y="-0.206844" style="font-size: 8.6px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">=</tspan>
+      <tspan x="35.042825" y="-0.206844" style="font-style: italic; font-size: 8.6px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">σ</tspan>
+      <tspan x="47.066679" y="-0.206844" style="font-style: italic; font-size: 8.6px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">T</tspan>
      </text>
-     <rect x="0.7" y="-4.00" width="32.07" height="0.7"/>
+     <rect x="0.5375" y="-3.088094" width="24.641076" height="0.5375"/>
     </g>
    </g>
    <g id="text_17">
-    <!-- • 有効放射温度 $T_e \approx 255\,\mathrm{K}$ -->
-    <g style="fill: #1e293b" transform="translate(77.83 269.47)">
+    <!-- • 有効放射温度 $T_e$ と気候感度の -->
+    <g style="fill: #1e293b" transform="translate(66.028 246.3264)">
      <text>
-      <tspan x="0" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">•</tspan>
-      <tspan x="4.21" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
-      <tspan x="7.14" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">有</tspan>
-      <tspan x="15.94" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">効</tspan>
-      <tspan x="24.73" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">放</tspan>
-      <tspan x="33.53" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">射</tspan>
-      <tspan x="42.33" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">温</tspan>
-      <tspan x="51.12" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">度</tspan>
-      <tspan x="59.92" y="-0.56" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
-      <tspan x="62.85" y="-0.56" style="font-style: italic; font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">T</tspan>
-      <tspan x="67.74" y="0.75" style="font-style: italic; font-size: 6.16px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">e</tspan>
-      <tspan x="72.63" y="-0.56" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">≈</tspan>
-      <tspan x="80.42" y="-0.56" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">2</tspan>
-      <tspan x="84.81" y="-0.56" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">5</tspan>
-      <tspan x="89.21" y="-0.56" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">5</tspan>
-      <tspan x="95.08" y="-0.56" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">K</tspan>
+      <tspan x="0" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">•</tspan>
+      <tspan x="3.831955" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
+      <tspan x="6.495926" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">有</tspan>
+      <tspan x="14.495819" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">効</tspan>
+      <tspan x="22.495712" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">放</tspan>
+      <tspan x="30.495605" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">射</tspan>
+      <tspan x="38.495499" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">温</tspan>
+      <tspan x="46.495392" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">度</tspan>
+      <tspan x="54.495285" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
+      <tspan x="64.453562" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
+      <tspan x="67.117533" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">と</tspan>
+      <tspan x="75.117426" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">気</tspan>
+      <tspan x="83.11732" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">候</tspan>
+      <tspan x="91.117213" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">感</tspan>
+      <tspan x="99.117106" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">度</tspan>
+      <tspan x="107.116999" y="-0.1875" style="font-weight: 400; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">の</tspan>
+      <tspan x="57.159256" y="-0.1875" style="font-style: italic; font-size: 8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">T</tspan>
+      <tspan x="61.607193" y="1.0125" style="font-style: italic; font-size: 5.6px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">e</tspan>
      </text>
     </g>
-    <!-- • 氷雪アルベド $\alpha_p(T)$ を入れると -->
-    <g style="fill: #1e293b" transform="translate(64.15 283.02)">
-     <text>
-      <tspan x="0" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">•</tspan>
-      <tspan x="4.21" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
-      <tspan x="7.14" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">氷</tspan>
-      <tspan x="15.94" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">雪</tspan>
-      <tspan x="24.73" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">ア</tspan>
-      <tspan x="33.53" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">ル</tspan>
-      <tspan x="42.33" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">ベ</tspan>
-      <tspan x="51.12" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">ド</tspan>
-      <tspan x="59.92" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
-      <tspan x="81.95" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b"> </tspan>
-      <tspan x="84.88" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">を</tspan>
-      <tspan x="93.68" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">入</tspan>
-      <tspan x="102.48" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">れ</tspan>
-      <tspan x="111.27" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">る</tspan>
-      <tspan x="120.07" y="-0.79" style="font-weight: 400; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">と</tspan>
-      <tspan x="62.85" y="-0.79" style="font-style: italic; font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">α</tspan>
-      <tspan x="74.13" y="-0.79" style="font-style: italic; font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">T</tspan>
-      <tspan x="67.71" y="0.52" style="font-style: italic; font-size: 6.16px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">p</tspan>
-      <tspan x="71.20" y="-0.79" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">(</tspan>
-      <tspan x="79.03" y="-0.79" style="font-size: 8.8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">)</tspan>
-     </text>
-    </g>
-    <text style="font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(55.27 297.80)">  温暖気候と全球凍結の多重解が出現</text>
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(69.28425 258.6464)">  基本オーダーを手計算で把握</text>
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(64.339875 270.6464)">• 空間分布（緯度差・高度差）や</text>
+    <text style="font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(65.04425 282.6464)">  風・海流による輸送は含まない</text>
    </g>
    <g id="text_18">
-    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #8c6800" x="128.61" y="349.43" transform="rotate(-0 128.61 349.43)">得意なこと・限界</text>
+    <!-- ① 水平（緯度 $\phi$）1次元 EBM -->
+    <g style="fill: #1b4f82" transform="translate(285.5115 156.8743)">
+     <text>
+      <tspan x="0" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">①</tspan>
+      <tspan x="8.890625" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="11.851212" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">水</tspan>
+      <tspan x="20.741837" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">平</tspan>
+      <tspan x="29.632462" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">（</tspan>
+      <tspan x="38.523087" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">緯</tspan>
+      <tspan x="47.413712" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">度</tspan>
+      <tspan x="56.304337" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="64.83934" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">）</tspan>
+      <tspan x="73.729965" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">1</tspan>
+      <tspan x="80.060089" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">次</tspan>
+      <tspan x="88.950714" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">元</tspan>
+      <tspan x="97.841339" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="100.801926" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">E</tspan>
+      <tspan x="106.892014" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">B</tspan>
+      <tspan x="113.595551" y="-0.359375" style="font-weight: 600; font-size: 8.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">M</tspan>
+      <tspan x="59.264923" y="-0.359375" style="font-style: italic; font-size: 8.9px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1b4f82">ϕ</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="patch_32">
+    <path d="M 263.968049 188.82 
+Q 282.058317 188.82 298.359732 188.82 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #0284c7; stroke-width: 1.6; stroke-linecap: round"/>
+    <path d="M 294.359732 186.82 
+L 298.359732 188.82 
+L 294.359732 190.82 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #0284c7; stroke: #0284c7; stroke-width: 1.6; stroke-linecap: round"/>
    </g>
    <g id="text_19">
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(62.89 391.72)">◎ 手計算や数行のコードで解け、</text>
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(56.94 404.62)">  気候感度の骨格を直観的に把握可能</text>
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(49.90 417.52)">△ 大気の鉛直構造・雲・風や海流による</text>
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(74.14 430.42)">  地域的な気候差は扱えない</text>
+    <text style="font-size: 7.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: start; fill: #475569" x="254.16" y="218.2052" transform="rotate(-0 254.16 218.2052)">赤道</text>
    </g>
    <g id="text_20">
-    <text style="font-weight: 700; font-size: 10.4px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1b4f82" x="346.23" y="173.36" transform="rotate(-0 346.23 173.36)">鉛直1次元の気柱熱収支</text>
-   </g>
-   <g id="patch_28">
-    <path d="M 295.45 280.60 
-Q 295.45 245.09 295.45 209.58 
-" clip-path="url(#p11ddff2d5c)" style="fill: none; stroke: #ea580c; stroke-width: 1.9; stroke-linecap: round"/>
-    <path d="M 297.85 275.80 
-L 295.45 280.60 
-L 293.05 275.80 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ea580c; stroke: #ea580c; stroke-width: 1.9; stroke-linecap: round"/>
-    <path d="M 293.05 214.38 
-L 295.45 209.58 
-L 297.85 214.38 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #ea580c; stroke: #ea580c; stroke-width: 1.9; stroke-linecap: round"/>
+    <text style="font-size: 7.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: end; fill: #475569" x="312.192" y="218.2052" transform="rotate(-0 312.192 218.2052)">極</text>
    </g>
    <g id="text_21">
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(320.02 211.73)">• 気体の赤外吸収だけでは</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(316.39 224.48)">  地表付近が過熱し不安定化</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(307.40 237.23)">• 対流による上方への熱・水蒸気</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(312.48 249.98)">  輸送を加えて鉛直減率を決定</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(311.52 262.73)">• 対流圏温暖化と成層圏寒冷化</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(329.14 275.48)">  のメカニズムを説明</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(318.668 180.7504)">鉛直・経度を平均し緯度軸のみ残す</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(334.79168 192.3004)">• 赤道→極の南北熱輸送と</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(331.504141 203.8504)">  雪氷線の前進・後退を解析</text>
    </g>
    <g id="text_22">
-    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1b4f82" x="346.23" y="349.43" transform="rotate(-0 346.23 349.43)">得意なこと・限界</text>
+    <!-- ② 鉛直（高度 $z$）1次元 放射対流平衡 (RCE) -->
+    <g style="fill: #1b4f82" transform="translate(257.613 246.7506)">
+     <text>
+      <tspan x="0" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">②</tspan>
+      <tspan x="8.6875" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="11.580429" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">鉛</tspan>
+      <tspan x="20.267929" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">直</tspan>
+      <tspan x="28.955429" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">（</tspan>
+      <tspan x="37.642929" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">高</tspan>
+      <tspan x="46.330429" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">度</tspan>
+      <tspan x="55.017929" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="61.290298" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">）</tspan>
+      <tspan x="69.977798" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">1</tspan>
+      <tspan x="76.1633" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">次</tspan>
+      <tspan x="84.8508" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">元</tspan>
+      <tspan x="93.5383" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="96.431229" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">放</tspan>
+      <tspan x="105.118729" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">射</tspan>
+      <tspan x="113.806229" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">対</tspan>
+      <tspan x="122.493729" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">流</tspan>
+      <tspan x="131.181229" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">平</tspan>
+      <tspan x="139.868729" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">衡</tspan>
+      <tspan x="148.556229" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82"> </tspan>
+      <tspan x="151.449158" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">(</tspan>
+      <tspan x="154.976288" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">R</tspan>
+      <tspan x="161.691727" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">C</tspan>
+      <tspan x="168.580917" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">E</tspan>
+      <tspan x="174.531845" y="-0.53125" style="font-weight: 600; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1b4f82">)</tspan>
+      <tspan x="57.910858" y="-0.53125" style="font-style: italic; font-size: 8.7px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1b4f82">z</tspan>
+     </text>
+    </g>
    </g>
    <g id="text_23">
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(276.55 391.72)">◎ 放射スキームや雲微物理のテスト</text>
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(269.70 404.62)">  （AOBA 単独 RCE モード等）に好適</text>
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(275.99 417.52)">△ 赤道から極への大規模な熱輸送や</text>
-    <text style="font-size: 8.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(275.46 430.42)">  温帯低気圧・モンスーンは表現不可</text>
+    <!-- $z$ -->
+    <g style="fill: #1b4f82" transform="translate(296.568 264.4864)">
+     <text>
+      <tspan x="0" y="-0.578125" style="font-style: italic; font-size: 8px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1b4f82">z</tspan>
+     </text>
+    </g>
    </g>
    <g id="text_24">
-    <text style="font-weight: 700; font-size: 10.2px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #533278" x="563.85" y="173.29" transform="rotate(-0 563.85 173.29)">回転球面上の流体力学＋物理過程</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(325.252 271.672)">水平面を平均し高度軸のみ残す</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(325.97568 283.222)">• 放射伝達と鉛直対流混合から</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(318.838141 294.772)">  対流圏・成層圏の温度構造を決定</text>
    </g>
    <g id="text_25">
-    <text style="font-weight: 700; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="563.85" y="209.06" transform="rotate(-0 563.85 209.06)">大気力学コア (静水圧 / 非静力学)</text>
+    <text style="font-weight: 700; font-size: 7.25px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="575.01" y="170.305027" transform="rotate(-0 575.01 170.305027)">3次元 大気大循環 (AGCM) / 海洋 (OGCM)</text>
    </g>
    <g id="text_26">
-    <text style="font-weight: 700; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="563.85" y="250.09" transform="rotate(-0 563.85 250.09)">サブグリッド物理 (放射・雲・乱流)</text>
+    <text style="font-weight: 700; font-size: 7.25px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="575.01" y="209.113027" transform="rotate(-0 575.01 209.113027)">大気海洋結合モデル (AOGCM)・海氷・陸面</text>
    </g>
    <g id="text_27">
-    <text style="font-weight: 700; font-size: 8.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="563.85" y="291.36" transform="rotate(-0 563.85 291.36)">海洋大循環・海氷・陸面水文の結合</text>
+    <text style="font-weight: 700; font-size: 7.25px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="575.01" y="247.921027" transform="rotate(-0 575.01 247.921027)">中間構成：混合層海洋結合・中程度複雑系 (EMIC)</text>
    </g>
    <g id="text_28">
-    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #533278" x="563.85" y="349.43" transform="rotate(-0 563.85 349.43)">得意なこと・限界</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(492.30418 287.4262)">• 偏西風ジェット・モンスーン・エルニーニョや</text>
+    <text style="font-size: 7.7px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(504.46657 298.9762)">  海洋深層循環を3次元流体方程式で再現</text>
    </g>
    <g id="text_29">
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(482.19 391.91)">◎ ジェット気流・降水帯・エルニーニョ・</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(497.26 404.66)">  海洋深層循環の物理的再現が可能</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(498.68 417.41)">△ 温室効果ガス濃度や植生分布を</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(480.39 430.16)">  外部から与える場合は炭素循環が閉じない</text>
+    <text style="font-weight: 700; font-size: 7.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="786.492" y="170.6408" transform="rotate(-0 786.492 170.6408)">陸域生態系・土壌炭素窒素循環・山火事</text>
    </g>
    <g id="text_30">
-    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="781.47" y="173.14" transform="rotate(-0 781.47 173.14)">物理気候 ＋ 生物圏・化学圏の閉ループ</text>
+    <text style="font-weight: 700; font-size: 7.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="786.492" y="209.4488" transform="rotate(-0 786.492 209.4488)">海洋生態系・炭酸化学平衡・ガス交換</text>
    </g>
    <g id="text_31">
-    <text style="font-weight: 700; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="781.47" y="204.49" transform="rotate(-0 781.47 204.49)">陸域生態系 (光合成・LAI・土壌 C/N・火災)</text>
+    <text style="font-weight: 700; font-size: 7.6px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="786.492" y="248.2568" transform="rotate(-0 786.492 248.2568)">大気化学・エアロゾル・水同位体・氷床</text>
    </g>
    <g id="text_32">
-    <text style="font-weight: 700; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="781.47" y="241.08" transform="rotate(-0 781.47 241.08)">海洋物質循環 (プランクトン・炭酸化学)</text>
+    <text style="font-size: 7.65px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(707.42148 287.4447)">• 温室効果ガスや植生・氷床を外部固定せず、</text>
+    <text style="font-size: 7.65px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(707.444789 298.9197)">  物理気候と物質循環の双方向相互作用を解く</text>
+   </g>
+   <g id="patch_33">
+    <path d="M 222.119684 199.908 
+Q 226.816779 199.908 229.277807 199.908 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #334155; stroke-width: 2; stroke-linecap: round"/>
+    <path d="M 224.077807 197.308 
+L 229.277807 199.908 
+L 224.077807 202.508 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #334155; stroke: #334155; stroke-width: 2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_34">
+    <path d="M 462.059684 199.908 
+Q 466.756779 199.908 469.217807 199.908 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #334155; stroke-width: 2; stroke-linecap: round"/>
+    <path d="M 464.017807 197.308 
+L 469.217807 199.908 
+L 464.017807 202.508 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #334155; stroke: #334155; stroke-width: 2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_35">
+    <path d="M 678.563684 199.908 
+Q 683.260779 199.908 685.721807 199.908 
+" clip-path="url(#pb2592aaddc)" style="fill: none; stroke: #334155; stroke-width: 2; stroke-linecap: round"/>
+    <path d="M 680.521807 197.308 
+L 685.721807 199.908 
+L 680.521807 202.508 
+z
+" clip-path="url(#pb2592aaddc)" style="fill: #334155; stroke: #334155; stroke-width: 2; stroke-linecap: round"/>
    </g>
    <g id="text_33">
-    <text style="font-weight: 700; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e293b" x="781.47" y="277.90" transform="rotate(-0 781.47 277.90)">大気化学・エアロゾル・同位体・氷床</text>
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #2c3846" x="138.375" y="359.0384" transform="rotate(-0 138.375 359.0384)">空間解像度 Δx とサブグリッド過程</text>
    </g>
    <g id="text_34">
-    <text style="font-size: 7.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="781.47" y="308.80" transform="rotate(-0 781.47 308.80)">※ 本書では AOBA の実装を題材に各要素を学ぶ</text>
+    <!-- $10^3$–$10^4\ \mathrm{km}$ -->
+    <g style="fill: #1e293b" transform="translate(69.049 384.3923)">
+     <text>
+      <tspan x="0" y="-0.645537" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="4.148483" y="-0.645537" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="15.853613" y="-0.645537" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="20.002096" y="-0.645537" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="30.325382" y="-0.645537" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">k</tspan>
+      <tspan x="34.473865" y="-0.645537" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="8.427692" y="-4.073437" style="font-size: 5.81px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">3</tspan>
+      <tspan x="24.281305" y="-4.073437" style="font-size: 5.81px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">4</tspan>
+      <tspan x="11.70513" y="-0.645537" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">–</tspan>
+     </text>
+    </g>
    </g>
    <g id="text_35">
-    <text style="font-weight: 700; font-size: 9.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #11594f" x="781.47" y="349.43" transform="rotate(-0 781.47 349.43)">得意なこと・留意点</text>
+    <text style="font-size: 7.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="89.55" y="415.2072" transform="rotate(-0 89.55 415.2072)">惑星波・温帯低気圧</text>
    </g>
    <g id="text_36">
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(712.05 391.91)">◎ 気候と炭素循環・生態系の双方向</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(711.27 404.66)">  フィードバックを一貫して追跡可能</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(699.43 417.41)">△ 結合要素が増えるほど誤差の切り分けや</text>
-    <text style="font-size: 8.5px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b" transform="translate(706.64 430.16)">  長期スピンアップの設計に注意が必要</text>
+    <!-- $50$–$200\ \mathrm{km}$ -->
+    <g style="fill: #1e293b" transform="translate(246.147 384.3508)">
+     <text>
+      <tspan x="0" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">5</tspan>
+      <tspan x="4.148483" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="12.44545" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">2</tspan>
+      <tspan x="16.593933" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="20.742416" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="27.657539" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">k</tspan>
+      <tspan x="31.806022" y="-0.296875" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="8.296967" y="-0.296875" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">–</tspan>
+     </text>
+    </g>
    </g>
-   <g id="patch_29">
-    <path d="M 232.16 274.75 
-Q 237.42 274.75 240.10 274.75 
-" clip-path="url(#p11ddff2d5c)" style="fill: none; stroke: #334155; stroke-width: 2.3; stroke-linecap: round"/>
-    <path d="M 233.70 271.55 
-L 240.10 274.75 
-L 233.70 277.95 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #334155; stroke: #334155; stroke-width: 2.3; stroke-linecap: round"/>
+   <g id="text_37">
+    <text style="font-size: 7.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="265.32" y="415.2072" transform="rotate(-0 265.32 415.2072)">標準的な全球格子幅</text>
    </g>
-   <g id="patch_30">
-    <path d="M 449.78 274.75 
-Q 455.04 274.75 457.72 274.75 
-" clip-path="url(#p11ddff2d5c)" style="fill: none; stroke: #334155; stroke-width: 2.3; stroke-linecap: round"/>
-    <path d="M 451.32 271.55 
-L 457.72 274.75 
-L 451.32 277.95 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #334155; stroke: #334155; stroke-width: 2.3; stroke-linecap: round"/>
+   <g id="text_38">
+    <!-- $1$–$10\ \mathrm{km}$ -->
+    <g style="fill: #1e293b" transform="translate(434.437 384.3508)">
+     <text>
+      <tspan x="0" y="-0.328125" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="8.296967" y="-0.328125" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="12.44545" y="-0.328125" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="19.360572" y="-0.328125" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">k</tspan>
+      <tspan x="23.509055" y="-0.328125" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="4.148483" y="-0.328125" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">–</tspan>
+     </text>
+    </g>
    </g>
-   <g id="patch_31">
-    <path d="M 667.40 274.75 
-Q 672.66 274.75 675.34 274.75 
-" clip-path="url(#p11ddff2d5c)" style="fill: none; stroke: #334155; stroke-width: 2.3; stroke-linecap: round"/>
-    <path d="M 668.94 271.55 
-L 675.34 274.75 
-L 668.94 277.95 
-z
-" clip-path="url(#p11ddff2d5c)" style="fill: #334155; stroke: #334155; stroke-width: 2.3; stroke-linecap: round"/>
+   <g id="text_39">
+    <text style="font-size: 7.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="449.46" y="415.2072" transform="rotate(-0 449.46 415.2072)">積乱雲・メソ対流系</text>
+   </g>
+   <g id="text_40">
+    <!-- $10$–$100\ \mathrm{m}$ -->
+    <g style="fill: #1e293b" transform="translate(616.502 384.3508)">
+     <text>
+      <tspan x="0" y="-0.390625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="4.148483" y="-0.390625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="12.44545" y="-0.390625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">1</tspan>
+      <tspan x="16.593933" y="-0.390625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="20.742416" y="-0.390625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">0</tspan>
+      <tspan x="27.657539" y="-0.390625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="8.296967" y="-0.390625" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">–</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_41">
+    <text style="font-size: 7.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="633.6" y="415.2072" transform="rotate(-0 633.6 415.2072)">境界層乱流渦・浅い積雲</text>
+   </g>
+   <g id="text_42">
+    <!-- $\mu\mathrm{m}$–$\mathrm{mm}$・分子 -->
+    <g style="fill: #1e293b" transform="translate(774.606 383.9773)">
+     <text>
+      <tspan x="0" y="-0.0625" style="font-style: italic; font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">μ</tspan>
+      <tspan x="4.364212" y="-0.0625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="14.967743" y="-0.0625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="21.422791" y="-0.0625" style="font-size: 8.3px; font-family: 'STIX Two Math', 'STIXGeneral', 'Cambria Math', 'Latin Modern Math', 'Times New Roman', Georgia, serif; fill: #1e293b">m</tspan>
+      <tspan x="10.81926" y="-0.0625" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">–</tspan>
+      <tspan x="27.877838" y="-0.0625" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">・</tspan>
+      <tspan x="36.174805" y="-0.0625" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">分</tspan>
+      <tspan x="44.471771" y="-0.0625" style="font-weight: 600; font-size: 8.3px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; fill: #1e293b">子</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_43">
+    <text style="font-size: 7.8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #475569" x="801" y="415.2072" transform="rotate(-0 801 415.2072)">雲微物理・放射・気孔</text>
+   </g>
+   <g id="text_44">
+    <text style="font-weight: 700; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #1e40af" x="160.416" y="438.950525" transform="rotate(-0 160.416 438.950525)">通常の GCM / ESM：格子で直接解像</text>
+   </g>
+   <g id="text_45">
+    <text style="font-weight: 700; font-size: 8px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #92400e" x="562.176" y="438.950525" transform="rotate(-0 562.176 438.950525)">通常の GCM / ESM でパラメタリゼーションが担う領域（積雲対流 ＋ 乱流・雲微物理・放射・地表面過程）</text>
+   </g>
+   <g id="text_46">
+    <text style="font-weight: 700; font-size: 7.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #115e59" x="269.226" y="468.246647" transform="rotate(-0 269.226 468.246647)">超パラメタリゼーション(SP)の埋め込みCRM / 全球雲解像モデル(GCRM)：積乱雲の鉛直流まで陽に解像</text>
+   </g>
+   <g id="text_47">
+    <text style="font-weight: 700; font-size: 7.9px; font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif; text-anchor: middle; fill: #9d174d" x="670.986" y="468.4676" transform="rotate(-0 670.986 468.4676)">SP や GCRM でも依然としてパラメタリゼーションが不可欠（乱流渦・雲微物理・放射・地表面）</text>
    </g>
   </g>
  </g>
  <defs>
-  <clipPath id="p11ddff2d5c">
+  <clipPath id="pb2592aaddc">
    <rect x="8.64" y="8.64" width="892.8" height="498.96"/>
   </clipPath>
  </defs>

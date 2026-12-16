@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build the static web site (Cloudflare Pages / GitHub Pages ready) for the AOBA ESM Textbook.
+"""Build the static web site (Cloudflare Pages / GitHub Pages ready) for the AOBA ESM Textbook,
+with embedded browser-local Gemma WebGPU AI Tutor (Transformers.js v4.3.2 + Hybrid Textbook RAG)
+and hardened Improvement Request Cart (Cloudflare Pages Function /api/feedback + GitHub Issues).
 
-Reads:
-  - docs/textbook/ESM_Textbook_AOBA.md
-  - docs/textbook/figures/*.svg (22 pure-Unicode vector diagrams & quantitative plots)
-  - docs/assets/*.svg (9 AOBA architectural vector diagrams + brand icon)
-
-Outputs (default: --out-dir site):
-  - site/index.html        (100% server-side pre-rendered KaTeX HTML, zero client-side math JS lag)
-  - site/figures/*.svg     (22 vector SVG figures)
-  - site/assets/*.svg      (9 architectural vector SVGs + aoba_icon.svg)
-  - site/katex/katex.min.css + site/katex/fonts/*.woff2
-  - site/_headers          (Cloudflare Pages caching & security headers)
-
-Optional single-file offline export:
-  python3 scripts/build_textbook_site.py --standalone ESM_Textbook_AOBA.html
+Security-hardened architecture:
+  - Build-time & client-side KaTeX run with `trust: false` and explicit `maxExpand`/`maxSize` caps.
+  - Zero inline `on*` event handler attributes anywhere in HTML or dynamically rendered chat/cart DOM.
+  - `--out-dir` emits external `site/app.js` and `site/gemma-worker.js` (zero inline executable scripts),
+    enabling a strict `Content-Security-Policy` without `'unsafe-inline'` or `'unsafe-eval'` in `script-src`,
+    alongside `X-Frame-Options: DENY` and `Permissions-Policy`.
+  - Pinned `@huggingface/transformers@4.3.2` (with automatic same-origin `site/vendor/` bundling + SHA-384
+    Web Crypto integrity check when local npm package or `AOBA_TFJS_SHA384` is provided).
+  - Loopback-only (`localhost` / `127.0.0.1` / `[::1]`) host allowlist for optional Ollama bridge, with
+    origin-scoped `OLLAMA_ORIGINS` guidance (never `"*"`).
+  - Full Cloudflare Turnstile frontend widget integration, safe `createElement`/`textContent` DOM rendering,
+    strict GitHub Issue URL validation, `@mention` defanging, dynamic code fences, unicode-escaped
+    HTML comment JSON blocks, and opt-in-only shared-PC `localStorage` name persistence.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import glob
+import hashlib
 import html
 import json
 import os
@@ -36,6 +38,9 @@ from markdown_it import MarkdownIt
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MD = REPO_ROOT / "docs" / "textbook" / "ESM_Textbook_AOBA.md"
 DEFAULT_OUT_DIR = REPO_ROOT / "site"
+DEFAULT_GITHUB_REPO = os.environ.get("GITHUB_FEEDBACK_REPO", "k1bb/aoba")
+PINNED_TFJS_CDN_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2"
+TURNSTILE_API_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js"
 CLOUDFLARE_MAX_FILE_BYTES = 25 * 1024 * 1024  # 25 MiB per-file limit on Cloudflare Pages
 
 
@@ -77,6 +82,26 @@ def find_katex_dir(node_bin: str) -> Path:
     )
 
 
+def resolve_optional_local_tfjs() -> Path | None:
+    env_p = os.environ.get("AOBA_TFJS_LOCAL_PATH")
+    candidates = []
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.extend([
+        REPO_ROOT / ".build_deps" / "node_modules" / "@huggingface" / "transformers" / "dist" / "transformers.min.js",
+        REPO_ROOT / "node_modules" / "@huggingface" / "transformers" / "dist" / "transformers.min.js",
+    ])
+    for c in candidates:
+        if c.is_file() and c.stat().st_size > 0:
+            return c
+    return None
+
+
+def compute_sha384_sri(data: bytes) -> str:
+    digest = base64.b64encode(hashlib.sha384(data).digest()).decode("ascii")
+    return f"sha384-{digest}"
+
+
 def slugify_heading(text: str) -> str:
     clean = re.sub(r"<[^>]+>", "", text)
     clean = html.unescape(clean)
@@ -92,7 +117,7 @@ def slugify_heading(text: str) -> str:
 
 
 def prepare_katex_web_assets(katex_dir: Path, out_dir: Path) -> None:
-    """Copy KaTeX CSS (woff2-only for lean footprint) and WOFF2 fonts into out_dir/katex/."""
+    """Copy KaTeX CSS (woff2-only), katex.min.js (for live AI chat math), and WOFF2 fonts."""
     katex_out = out_dir / "katex"
     fonts_out = katex_out / "fonts"
     fonts_out.mkdir(parents=True, exist_ok=True)
@@ -104,6 +129,11 @@ def prepare_katex_web_assets(katex_dir: Path, out_dir: Path) -> None:
         css_text,
     )
     (katex_out / "katex.min.css").write_text(css_woff2, encoding="utf-8")
+
+    katex_min_js = katex_dir / "dist" / "katex.min.js"
+    if not katex_min_js.is_file():
+        katex_min_js = katex_dir / "dist" / "katex.js"
+    shutil.copy2(katex_min_js, katex_out / "katex.min.js")
 
     for woff2 in sorted((katex_dir / "dist" / "fonts").glob("*.woff2")):
         shutil.copy2(woff2, fonts_out / woff2.name)
@@ -195,7 +225,9 @@ for (let i = 0; i < input.length; i++) {
       output: outputMode,
       throwOnError: true,
       strict: false,
-      trust: true,
+      trust: false,
+      maxExpand: 1000,
+      maxSize: 25,
       macros: Object.assign({}, macros)
     });
     results.push([key, html]);
@@ -219,6 +251,7 @@ fs.writeFileSync(process.argv[4], JSON.stringify({results, errors}), 'utf8');
 
 def enhance_html_structure(body_html: str):
     toc_chapters = []
+    heading_records = []
     used_ids: dict[str, int] = {}
 
     def unique_id(base_id: str) -> str:
@@ -233,6 +266,7 @@ def enhance_html_structure(body_html: str):
         inner = m.group(2).strip()
         plain = html.unescape(re.sub(r"<[^>]+>", "", inner)).strip()
         hid = unique_id(slugify_heading(plain))
+        heading_records.append({"level": level, "id": hid, "title": plain})
         if level == 2 and re.match(r"^\d+\.", plain):
             toc_chapters.append({"id": hid, "title": plain, "subs": []})
         elif level == 3 and re.match(r"^\d+\.\d+", plain) and toc_chapters:
@@ -250,10 +284,15 @@ def enhance_html_structure(body_html: str):
         src_m = re.search(r'src="([^"]*)"', img_tag)
         caption = alt_m.group(1) if alt_m else ""
         src = src_m.group(1) if src_m else ""
+        fig_lbl_m = re.match(r"^(図\s*\d+(?:\.\d+)*[a-z]?)", html.unescape(caption).strip())
+        fig_lbl = fig_lbl_m.group(1) if fig_lbl_m else ""
+        data_attrs = f' data-fig-src="{html.escape(src)}"'
+        if fig_lbl:
+            data_attrs += f' data-fig-label="{html.escape(fig_lbl)}"'
         is_pb = "pb_diag" in src or "pb_plot" in src
         badge = '<span class="fig-badge pb">図解</span>' if is_pb else '<span class="fig-badge aoba">構造図</span>'
         cap_html = f"<figcaption>{badge} {caption}</figcaption>" if caption else ""
-        return f'<figure class="book-figure">{img_tag}{cap_html}</figure>'
+        return f'<figure class="book-figure"{data_attrs}>{img_tag}{cap_html}</figure>'
 
     body_html = re.sub(r"<p>\s*(<img\s+[^>]+>)\s*</p>", fig_repl, body_html)
     body_html = body_html.replace("<table>", '<div class="table-wrap"><table>').replace("</table>", "</table></div>")
@@ -270,7 +309,192 @@ def enhance_html_structure(body_html: str):
         return f'<blockquote class="{cls}">{inner}</blockquote>'
 
     body_html = re.sub(r"<blockquote>([\s\S]*?)</blockquote>", bq_repl, body_html)
-    return body_html, toc_chapters
+    return body_html, toc_chapters, heading_records
+
+
+def build_rag_corpus(md_text: str, heading_records: list[dict]) -> dict:
+    """Build anchor-aligned RAG corpus (chunks, per-line equations, figures) for local Gemma."""
+    lines = md_text.splitlines()
+    in_code = False
+    md_headings = []
+    for line_idx, ln in enumerate(lines):
+        if ln.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        mh = re.match(r"^(#{1,4})\s+(.+)$", ln)
+        if mh:
+            md_headings.append((line_idx, len(mh.group(1)), mh.group(2).strip()))
+
+    used_ids: dict[str, int] = {}
+
+    def next_uid(raw_title: str) -> str:
+        plain = re.sub(r"\*\*([^*]+)\*\*", r"\1", raw_title)
+        plain = re.sub(r"`([^`]*)`", r"\1", plain)
+        base = slugify_heading(plain)
+        if base not in used_ids:
+            used_ids[base] = 1
+            return base
+        used_ids[base] += 1
+        return f"{base}-{used_ids[base]}"
+
+    aligned_headings = []
+    for idx_h, (line_idx, lvl, raw_title) in enumerate(md_headings):
+        if idx_h < len(heading_records):
+            hid = heading_records[idx_h]["id"]
+            plain_title = heading_records[idx_h]["title"]
+        else:
+            hid = next_uid(raw_title)
+            plain_title = raw_title
+        aligned_headings.append((line_idx, lvl, hid, plain_title))
+
+    sec_starts = []
+    started_ch0 = False
+    cur_chapter_title = "序文"
+    for line_idx, lvl, hid, plain_title in aligned_headings:
+        if lvl == 2 and re.match(r"^\d+\.", plain_title):
+            started_ch0 = True
+            cur_chapter_title = plain_title
+            sec_starts.append((line_idx, hid, cur_chapter_title, plain_title))
+        elif started_ch0 and lvl == 3 and re.match(r"^\d+\.\d+", plain_title):
+            sec_starts.append((line_idx, hid, cur_chapter_title, plain_title))
+
+    chunks = []
+    equations_map: dict[str, dict] = {}
+    figures_map: dict[str, dict] = {}
+
+    for s_i, (start_ln, sec_id, ch_title, sec_title) in enumerate(sec_starts):
+        end_ln = sec_starts[s_i + 1][0] if s_i + 1 < len(sec_starts) else len(lines)
+        raw_sec = "\n".join(lines[start_ln:end_ln]).strip()
+
+        sec_figs = []
+        for fm in re.finditer(r"!\[([^\]]*)\]\(([^)]+)\)", raw_sec):
+            cap = fm.group(1).strip()
+            src = fm.group(2).strip().replace("../assets/", "assets/")
+            lm = re.match(r"^(図\s*(\d+(?:\.\d+)*[a-z]?))", cap)
+            lbl = lm.group(1) if lm else cap[:16]
+            num_key = lm.group(2) if lm else ""
+            f_entry = {
+                "label": lbl,
+                "caption": cap,
+                "src": src,
+                "sec_id": sec_id,
+                "sec_title": sec_title,
+            }
+            sec_figs.append({"label": lbl, "caption": cap, "src": src})
+            if num_key:
+                figures_map[num_key] = f_entry
+                figures_map[f"図{num_key}"] = f_entry
+                figures_map[f"図 {num_key}"] = f_entry
+
+        sec_eq_tags = []
+        no_code_sec = re.sub(r"```[\s\S]*?```", "", raw_sec)
+        math_matches = list(re.finditer(r"\$\$([\s\S]*?)\$\$", no_code_sec))
+        for m_idx, mm in enumerate(math_matches):
+            mb = mm.group(1).strip()
+            tags_in_blk = re.findall(r"\\tag\{([^}]+)\}", mb)
+            if not tags_in_blk:
+                continue
+            sec_eq_tags.extend(tags_in_blk)
+
+            next_pos = math_matches[m_idx + 1].start() if m_idx + 1 < len(math_matches) else len(no_code_sec)
+            after_txt = no_code_sec[mm.end(): min(mm.end() + 1200, next_pos)].strip()
+            note_m = re.match(r"^>\s*([^\n]+(?:\n>\s*[^\n]+)*)", after_txt)
+            note_clean = re.sub(r"^>\s*", "", note_m.group(0), flags=re.M).strip() if note_m else after_txt[:420]
+
+            m_al = re.match(r"^\\begin\{align\}([\s\S]*?)\\end\{align\}$", mb)
+            if m_al:
+                eq_rows = [r.strip() for r in re.split(r"\\\\\s*\n", m_al.group(1).strip()) if r.strip()]
+                acc_lines = []
+                for r in eq_rows:
+                    acc_lines.append(r)
+                    tm = re.search(r"\\tag\{([^}]+)\}", r)
+                    if tm:
+                        t_val = tm.group(1).strip()
+                        clean_ltx = re.sub(r"\\tag\{[^}]+\}", "", "\n".join(acc_lines)).replace("&", "").strip()
+                        equations_map[t_val] = {
+                            "sec_id": sec_id,
+                            "sec_title": sec_title,
+                            "latex": clean_ltx[:900],
+                            "note": note_clean[:520],
+                        }
+                        acc_lines = []
+            else:
+                for t_val in tags_in_blk:
+                    clean_ltx = re.sub(r"\\tag\{[^}]+\}", "", mb).strip()
+                    equations_map[t_val.strip()] = {
+                        "sec_id": sec_id,
+                        "sec_title": sec_title,
+                        "latex": clean_ltx[:900],
+                        "note": note_clean[:520],
+                    }
+
+        clean_sec = re.sub(r"<details[\s\S]*?</details>", "", raw_sec)
+        clean_sec = re.sub(r"```python[\s\S]*?```", "（Python ハンズオン演習コード収録）", clean_sec)
+        clean_sec = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"【図版: \1】", clean_sec)
+        clean_sec = re.sub(r"\n{3,}", "\n\n", clean_sec).strip()
+
+        max_chunk_chars = 2800
+        if len(clean_sec) <= max_chunk_chars:
+            chunks.append(
+                {
+                    "id": f"{sec_id}-p1",
+                    "sec_id": sec_id,
+                    "chapter": ch_title,
+                    "title": sec_title,
+                    "eq_tags": sec_eq_tags,
+                    "figures": sec_figs,
+                    "text": clean_sec,
+                }
+            )
+        else:
+            paras = clean_sec.split("\n\n")
+            buf: list[str] = []
+            buf_len = 0
+            part_no = 1
+            for p in paras:
+                if buf and buf_len + len(p) > max_chunk_chars:
+                    part_txt = "\n\n".join(buf)
+                    chunks.append(
+                        {
+                            "id": f"{sec_id}-p{part_no}",
+                            "sec_id": sec_id,
+                            "chapter": ch_title,
+                            "title": f"{sec_title} (part {part_no})",
+                            "eq_tags": re.findall(r"\\tag\{([^}]+)\}", part_txt),
+                            "figures": sec_figs if part_no == 1 else [],
+                            "text": part_txt,
+                        }
+                    )
+                    part_no += 1
+                    buf = [buf[-1][:320], p] if len(buf[-1]) <= 600 else [p]
+                    buf_len = sum(len(x) for x in buf)
+                else:
+                    buf.append(p)
+                    buf_len += len(p)
+            if buf:
+                part_txt = "\n\n".join(buf)
+                chunks.append(
+                    {
+                        "id": f"{sec_id}-p{part_no}",
+                        "sec_id": sec_id,
+                        "chapter": ch_title,
+                        "title": f"{sec_title} (part {part_no})" if part_no > 1 else sec_title,
+                        "eq_tags": re.findall(r"\\tag\{([^}]+)\}", part_txt),
+                        "figures": sec_figs if part_no == 1 else [],
+                        "text": part_txt,
+                    }
+                )
+
+    return {
+        "schema": "aoba_textbook_rag_v1",
+        "chunk_count": len(chunks),
+        "equation_count": len(equations_map),
+        "chunks": chunks,
+        "equations": equations_map,
+        "figures": figures_map,
+    }
 
 
 def build_sidebar_html(toc_chapters) -> str:
@@ -293,9 +517,15 @@ def build_sidebar_html(toc_chapters) -> str:
     return "\n".join(items)
 
 
-def audit_html(full_html: str, article_html: str, base_dir: Path) -> int:
-    assert "katex-error" not in full_html, "Found katex-error in rendered HTML"
-    assert "MATHBLOCK" not in full_html and "MATHSPAN" not in full_html and "CODESTASH" not in full_html
+def audit_html(full_html: str, article_html: str, base_dir: Path, check_no_inline_handlers: bool = True) -> int:
+    assert "katex-error" not in article_html, "Found katex-error in rendered article HTML"
+    assert "MATHBLOCK" not in article_html and "MATHSPAN" not in article_html and "CODESTASH" not in article_html
+
+    if check_no_inline_handlers:
+        html_without_scripts_styles = re.sub(r"<(script|style)[\s\S]*?</\1>", "", full_html, flags=re.I)
+        inline_ev = re.findall(r"\son[a-z]+\s*=", html_without_scripts_styles, flags=re.I)
+        if inline_ev:
+            raise RuntimeError(f"Security audit failed: found inline event handler attributes: {inline_ev[:5]}")
 
     stripped = re.sub(r"<pre[\s\S]*?</pre>", "", article_html)
     stripped = re.sub(r"<code[\s\S]*?</code>", "", stripped)
@@ -308,16 +538,2589 @@ def audit_html(full_html: str, article_html: str, base_dir: Path) -> int:
         raise RuntimeError("Found unexpanded '```' code fence in visible HTML")
 
     html_ids = set(re.findall(r'\bid="([^"]+)"', full_html))
-    missing_anchors = [a for a in re.findall(r'href="#([^"]+)"', full_html) if a not in html_ids]
+    missing_anchors = [a for a in re.findall(r'href="#([^"]+)"', article_html) if a not in html_ids]
     if missing_anchors:
         raise RuntimeError(f"Broken #anchor links in HTML: {missing_anchors[:10]}")
 
-    img_srcs = [s for s in re.findall(r'<img[^>]+src="([^"]+)"', full_html) if not s.startswith("data:")]
+    img_srcs = [s for s in re.findall(r'<img[^>]+src="([^"]+)"', article_html) if not s.startswith("data:")]
     for src in img_srcs:
         p = base_dir / src
         if not p.is_file() or p.stat().st_size == 0:
             raise RuntimeError(f"Missing or empty image referenced in HTML: {p}")
-    return len(set(img_srcs))
+    fig_srcs = re.findall(r'data-fig-src="([^"]+)"', article_html)
+    return len(set(img_srcs) | set(fig_srcs))
+
+
+AI_AND_FEEDBACK_CSS = r"""
+/* === Intelligent Textbook: Gemma AI Tutor + Improvement Request Cart === */
+:root {
+  --drawer-w: 420px;
+}
+
+.btn-tool.ai-btn {
+  background: linear-gradient(135deg, #0f766e 0%, #0369a1 100%);
+  border-color: #38bdf8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-tool.ai-btn:hover { filter: brightness(1.08); }
+
+.btn-tool.fb-btn {
+  background: #1e293b;
+  border-color: #475569;
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-tool.fb-btn:hover { background: #334155; }
+
+.fb-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #0f172a;
+  font-size: 0.73rem;
+  font-weight: 800;
+}
+.fb-count-badge.empty {
+  background: #475569;
+  color: #e2e8f0;
+}
+
+.math-display, figure.book-figure {
+  position: relative;
+}
+.inline-widget-bar {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+  z-index: 8;
+}
+.math-display:hover .inline-widget-bar,
+figure.book-figure:hover .inline-widget-bar,
+.inline-widget-bar:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+.iw-pill {
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  white-space: nowrap;
+}
+.iw-pill:hover {
+  background: #0f766e;
+  border-color: #2dd4bf;
+}
+
+.sel-popover {
+  position: fixed;
+  z-index: 95;
+  display: none;
+  gap: 6px;
+  padding: 5px 7px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.35);
+}
+.sel-popover.visible { display: inline-flex; }
+.sel-popover button {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sel-popover button.primary {
+  background: #0f766e;
+  border-color: #14b8a6;
+}
+.sel-popover button:hover { filter: brightness(1.1); }
+
+@media (min-width: 1360px) {
+  body.drawer-open .main-wrap {
+    padding-right: calc(var(--drawer-w) + 24px);
+  }
+}
+
+.assist-drawer {
+  position: fixed;
+  top: 56px;
+  right: 0;
+  width: min(var(--drawer-w), 100vw);
+  height: calc(100vh - 56px);
+  background: #ffffff;
+  border-left: 1px solid #cbd5e1;
+  box-shadow: -8px 0 30px rgba(15, 23, 42, 0.12);
+  z-index: 85;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(102%);
+  transition: transform 0.22s ease;
+}
+.assist-drawer.open { transform: translateX(0); }
+
+.drawer-tabs {
+  display: flex;
+  align-items: center;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 6px 8px 0;
+  gap: 4px;
+  border-bottom: 1px solid #1e293b;
+}
+.drawer-tab {
+  flex: 1;
+  background: transparent;
+  color: #94a3b8;
+  border: none;
+  border-bottom: 2.5px solid transparent;
+  padding: 8px 8px 9px;
+  font-size: 0.80rem;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+}
+.drawer-tab.active {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom-color: #14b8a6;
+}
+.drawer-close {
+  background: transparent;
+  color: #94a3b8;
+  border: none;
+  font-size: 1rem;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.drawer-close:hover { color: #ffffff; }
+
+.drawer-pane {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.drawer-pane.active { display: flex; }
+
+.engine-bar {
+  padding: 10px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.77rem;
+}
+.engine-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.engine-select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 0.76rem;
+  color: #0f172a;
+}
+.ollama-cfg {
+  display: none;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ollama-cfg.visible { display: flex; }
+.ollama-cfg input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 0.74rem;
+}
+.model-status-wrap { margin-top: 7px; }
+.status-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  color: #475569;
+  font-size: 0.73rem;
+}
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.status-dot.loading { background: #f59e0b; }
+.status-dot.ready { background: #10b981; }
+.status-dot.error { background: #ef4444; }
+
+.dl-progress {
+  display: none;
+  height: 5px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 5px;
+}
+.dl-progress.visible { display: block; }
+.dl-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #0f766e, #0ea5e9);
+  transition: width 0.15s ease;
+}
+
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #f8fafc;
+}
+.chat-msg {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.83rem;
+  line-height: 1.62;
+  max-width: 96%;
+  word-break: break-word;
+}
+.chat-msg p { margin: 0 0 8px; text-align: left; }
+.chat-msg p:last-child { margin-bottom: 0; }
+.chat-msg.user {
+  align-self: flex-end;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #064e3b;
+}
+.chat-msg.assistant {
+  align-self: flex-start;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #1e293b;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+.ai-thought {
+  margin-bottom: 8px;
+  padding: 6px 9px;
+  background: #f1f5f9;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  color: #475569;
+}
+.ai-thought summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #0f766e;
+}
+.chat-rag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed #e2e8f0;
+}
+.rag-chip {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  color: #0f766e;
+  font-size: 0.71rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.rag-chip:hover { background: #ccfbf1; }
+
+.chat-msg-actions {
+  margin-top: 7px;
+  display: flex;
+  justify-content: flex-end;
+}
+.chat-mini-btn {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chat-mini-btn:hover { background: #e2e8f0; }
+
+.pin-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #f0fdfa;
+  border-top: 1px solid #99f6e4;
+  font-size: 0.74rem;
+  color: #115e59;
+}
+.pin-banner.visible { display: flex; }
+.pin-info {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.chat-composer {
+  padding: 9px 11px 11px;
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+}
+.composer-opts {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.72rem;
+  color: #64748b;
+  margin-bottom: 6px;
+}
+.chat-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+.chat-textarea {
+  flex: 1;
+  min-height: 54px;
+  max-height: 140px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  font-family: inherit;
+  font-size: 0.82rem;
+  resize: vertical;
+}
+.chat-textarea:focus {
+  outline: none;
+  border-color: #0f766e;
+}
+
+.btn-sm {
+  background: #0f766e;
+  color: #ffffff;
+  border: 1px solid #0d9488;
+  border-radius: 6px;
+  padding: 6px 11px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-sm:hover { background: #115e59; }
+.btn-sm:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-sm.outline {
+  background: #ffffff;
+  color: #334155;
+  border-color: #cbd5e1;
+}
+.btn-sm.outline:hover { background: #f1f5f9; }
+.btn-sm.danger {
+  background: #dc2626;
+  border-color: #b91c1c;
+}
+.btn-sm.primary-wide {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 0.81rem;
+}
+
+.fb-header-box {
+  padding: 10px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.76rem;
+  color: #475569;
+}
+.fb-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  background: #f8fafc;
+}
+.fb-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 0.78rem;
+}
+.fb-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.fb-type-tag {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.fb-sec-link {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #0f766e;
+  font-weight: 700;
+  text-decoration: none;
+  font-size: 0.76rem;
+}
+.fb-quote {
+  background: #f1f5f9;
+  color: #475569;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 0.73rem;
+  margin-bottom: 6px;
+  max-height: 62px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.fb-comment-edit {
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  resize: vertical;
+}
+
+.fb-footer {
+  padding: 10px 12px 12px;
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fb-meta-inputs {
+  display: flex;
+  gap: 6px;
+}
+.fb-meta-inputs input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 0.75rem;
+}
+.fb-remember-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+.fb-turnstile-box {
+  display: none;
+  justify-content: center;
+  margin: 2px 0;
+}
+.fb-turnstile-box.visible { display: flex; }
+.fb-submit-row {
+  display: flex;
+  gap: 6px;
+}
+.fb-result-msg {
+  font-size: 0.74rem;
+  color: #0f766e;
+  line-height: 1.45;
+}
+.fb-result-msg.err { color: #dc2626; }
+
+.fb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: rgba(15, 23, 42, 0.62);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.fb-modal-backdrop.active { display: flex; }
+.fb-modal {
+  width: min(520px, 96vw);
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.35);
+  border: 1px solid #cbd5e1;
+}
+.fb-modal h4 {
+  margin: 0 0 10px;
+  color: #0f172a;
+  font-size: 0.98rem;
+}
+.fb-modal-target {
+  font-size: 0.77rem;
+  color: #334155;
+  background: #f1f5f9;
+  padding: 7px 10px;
+  border-radius: 7px;
+  margin-bottom: 10px;
+  max-height: 95px;
+  overflow-y: auto;
+}
+.fb-modal textarea {
+  width: 100%;
+  min-height: 92px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-family: inherit;
+  font-size: 0.85rem;
+  margin-bottom: 10px;
+  resize: vertical;
+}
+.fb-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.flash-highlight {
+  animation: aobaFlash 1.8s ease;
+}
+@keyframes aobaFlash {
+  0% { box-shadow: 0 0 0 4px rgba(20, 184, 166, 0.65); }
+  100% { box-shadow: 0 0 0 0 rgba(20, 184, 166, 0); }
+}
+
+@media print {
+  .assist-drawer, .sel-popover, .inline-widget-bar, .fb-modal-backdrop, .no-print {
+    display: none !important;
+  }
+}
+"""
+
+
+GEMMA_WORKER_TEMPLATE_JS = r"""
+const TFJS_URL = __TFJS_URL_JSON__;
+const TFJS_EXPECTED_SHA384 = __TFJS_SHA384_JSON__;
+
+let tf = null;
+let engineKind = null;
+let processor = null;
+let tokenizer = null;
+let model = null;
+let stopCriteria = null;
+
+async function verifyAndLoadTfjs() {
+  if (TFJS_EXPECTED_SHA384) {
+    const resp = await fetch(TFJS_URL);
+    if (!resp.ok) throw new Error("Transformers.js 取得失敗: HTTP " + resp.status);
+    const buf = await resp.arrayBuffer();
+    const hashBuf = await crypto.subtle.digest("SHA-384", buf);
+    const bytes = new Uint8Array(hashBuf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const actualSri = "sha384-" + btoa(bin);
+    if (actualSri !== TFJS_EXPECTED_SHA384) {
+      throw new Error("Transformers.js の SHA-384 整合性検証に失敗しました。");
+    }
+    const blobUrl = URL.createObjectURL(new Blob([buf], { type: "application/javascript" }));
+    try {
+      return await import(blobUrl);
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  }
+  return await import(TFJS_URL);
+}
+
+function reportProgress(info) {
+  if (!info) return;
+  if (info.status === "progress") {
+    const fname = (info.file || "").split("/").pop();
+    self.postMessage({ type: "progress", file: fname, progress: info.progress || 0 });
+  } else if (info.status === "initiate" || info.status === "download") {
+    const fname = (info.file || "").split("/").pop();
+    self.postMessage({ type: "status", text: fname ? (fname + " を取得中...") : "モデルを準備中..." });
+  }
+}
+
+async function loadEngine(engineKey) {
+  if (model && engineKind === engineKey) {
+    self.postMessage({ type: "ready", engineKey });
+    return;
+  }
+  if (!tf) {
+    self.postMessage({ type: "status", text: "Transformers.js v4.3.2 ランタイムを読み込み中..." });
+    tf = await verifyAndLoadTfjs();
+  }
+  if (tf.InterruptableStoppingCriteria) {
+    stopCriteria = new tf.InterruptableStoppingCriteria();
+  }
+  model = null;
+  processor = null;
+  tokenizer = null;
+
+  if (engineKey === "gemma4-e2b") {
+    const mid = "onnx-community/gemma-4-E2B-it-ONNX";
+    self.postMessage({ type: "status", text: "Gemma 4 E2B プロセッサを初期化中..." });
+    processor = await tf.AutoProcessor.from_pretrained(mid, { progress_callback: reportProgress });
+    self.postMessage({ type: "status", text: "Gemma 4 E2B (q4f16 WebGPU) をロード中..." });
+    model = await tf.Gemma4ForConditionalGeneration.from_pretrained(mid, {
+      dtype: "q4f16",
+      device: "webgpu",
+      progress_callback: reportProgress,
+    });
+  } else {
+    const mid = "onnx-community/gemma-3-1b-it-ONNX-GQA";
+    self.postMessage({ type: "status", text: "Gemma 3 1B トークナイザを初期化中..." });
+    tokenizer = await tf.AutoTokenizer.from_pretrained(mid, { progress_callback: reportProgress });
+    self.postMessage({ type: "status", text: "Gemma 3 1B (q4f16 WebGPU) をロード中..." });
+    model = await tf.AutoModelForCausalLM.from_pretrained(mid, {
+      dtype: "q4f16",
+      device: "webgpu",
+      progress_callback: reportProgress,
+    });
+  }
+  engineKind = engineKey;
+  self.postMessage({ type: "ready", engineKey });
+}
+
+async function runGenerate(payload) {
+  const { engineKey, messages, imageDataUrl, enableThinking, maxNewTokens } = payload;
+  await loadEngine(engineKey);
+  if (stopCriteria) stopCriteria.reset();
+
+  let fullText = "";
+  const tok = processor ? processor.tokenizer : tokenizer;
+  const streamer = new tf.TextStreamer(tok, {
+    skip_prompt: true,
+    skip_special_tokens: false,
+    callback_function: (chunk) => {
+      fullText += chunk;
+      self.postMessage({ type: "token", chunk, fullText });
+    },
+  });
+
+  let inputs;
+  if (engineKind === "gemma4-e2b") {
+    let imgObj = null;
+    const formattedMsgs = messages.map((m, idx) => {
+      if (idx === messages.length - 1 && m.role === "user" && imageDataUrl) {
+        return { role: "user", content: [{ type: "image" }, { type: "text", text: m.content }] };
+      }
+      return { role: m.role, content: m.content };
+    });
+    if (imageDataUrl && tf.load_image) {
+      imgObj = await tf.load_image(imageDataUrl);
+    }
+    const prompt = processor.apply_chat_template(formattedMsgs, {
+      enable_thinking: Boolean(enableThinking),
+      add_generation_prompt: true,
+    });
+    inputs = imgObj
+      ? await processor(prompt, imgObj, null, { add_special_tokens: false })
+      : await processor(prompt, null, null, { add_special_tokens: false });
+  } else {
+    inputs = tokenizer.apply_chat_template(messages, {
+      add_generation_prompt: true,
+      return_dict: true,
+    });
+  }
+
+  const genOpts = {
+    ...inputs,
+    max_new_tokens: maxNewTokens || 640,
+    do_sample: false,
+    streamer,
+  };
+  if (stopCriteria) genOpts.stopping_criteria = [stopCriteria];
+
+  await model.generate(genOpts);
+  self.postMessage({ type: "done", fullText });
+}
+
+self.onmessage = async (ev) => {
+  const msg = ev.data || {};
+  try {
+    if (msg.type === "init") {
+      await loadEngine(msg.engineKey);
+    } else if (msg.type === "generate") {
+      await runGenerate(msg);
+    } else if (msg.type === "stop") {
+      if (stopCriteria) stopCriteria.interrupt();
+    }
+  } catch (err) {
+    self.postMessage({ type: "error", message: err && err.message ? err.message : String(err) });
+  }
+};
+"""
+
+
+ASSISTANT_WIDGET_HTML = r"""
+<!-- Floating Text Selection Action Bar -->
+<div class="sel-popover no-print" id="selPopover">
+  <button type="button" class="primary" id="btnSelAsk">🤖 Gemmaに質問</button>
+  <button type="button" id="btnSelFeedback">📝 改善要望メモ</button>
+</div>
+
+<!-- Quick Improvement Request Modal -->
+<div class="fb-modal-backdrop no-print" id="fbModalBackdrop">
+  <div class="fb-modal" role="dialog" aria-modal="true" aria-labelledby="fbModalTitle">
+    <h4 id="fbModalTitle">📝 記述・数式・図版の改善要望メモを追加</h4>
+    <div class="fb-modal-target" id="fbModalTargetInfo"></div>
+    <textarea id="fbModalComment" maxlength="2500" placeholder="気になった点・誤植・分かりにくい表現・追加してほしい図解や説明などを自由にお書きください（後でトレイからまとめて送信できます）"></textarea>
+    <div class="fb-modal-actions">
+      <button type="button" class="btn-sm outline" id="btnCancelFbModal">キャンセル</button>
+      <button type="button" class="btn-sm" id="btnConfirmFbModal">要望トレイに追加</button>
+    </div>
+  </div>
+</div>
+
+<!-- Right-hand Intelligent Tutor & Feedback Drawer -->
+<aside class="assist-drawer no-print" id="assistDrawer" aria-label="ローカルGemma AIチューター・改善要望トレイ">
+  <div class="drawer-tabs">
+    <button type="button" class="drawer-tab active" id="tabBtnChat">🤖 Gemma 質問チャット</button>
+    <button type="button" class="drawer-tab" id="tabBtnFb">📝 改善要望トレイ (<span id="tabFbCount">0</span>)</button>
+    <button type="button" class="drawer-close" id="btnCloseDrawer" title="閉じる">✕</button>
+  </div>
+
+  <!-- PANE 1: Local Gemma WebGPU Tutor -->
+  <div class="drawer-pane active" id="paneChat">
+    <div class="engine-bar">
+      <div class="engine-row">
+        <select id="gemmaEngineSelect" class="engine-select">
+          <option value="gemma4-e2b">Gemma 4 E2B (WebGPU・標準・図の視覚読解対応)</option>
+          <option value="gemma3-1b">Gemma 3 1B (WebGPU・軽量省メモリ ~0.7GB)</option>
+          <option value="ollama">ローカル Ollama (localhost 限定接続)</option>
+        </select>
+        <button type="button" class="btn-sm" id="btnLoadModel">AI起動</button>
+      </div>
+      <div class="ollama-cfg" id="ollamaCfgRow">
+        <input type="text" id="ollamaUrlInput" value="localhost:11434" placeholder="localhost:11434">
+        <input type="text" id="ollamaModelInput" value="gemma4:e4b" placeholder="モデル名 (例: gemma4:e4b)">
+      </div>
+      <div class="model-status-wrap">
+        <div class="status-line">
+          <span><span class="status-dot" id="modelStatusDot"></span><span id="modelStatusText">未起動（初回のみブラウザにモデルをキャッシュします）</span></span>
+          <button type="button" class="chat-mini-btn" id="btnClearChat" title="会話をリセット">履歴クリア</button>
+        </div>
+        <div class="dl-progress" id="dlProgressWrap"><div class="dl-progress-bar" id="dlProgressBar"></div></div>
+      </div>
+    </div>
+
+    <div class="chat-messages" id="chatMessages">
+      <div class="chat-msg assistant">
+        <p><strong>ローカル Gemma 教科書チューター</strong>へようこそ。ブラウザ内の WebGPU（サーバー送信なし）と全 14 章の教科書インデックス（RAG）を組み合わせて質問に答えます。</p>
+        <p>本文のドラッグ選択や、各式・各図の右上に現れる <strong>「🤖 式/図を質問」</strong> からもピンポイントで質問できます。記述が分かりにくい箇所があれば、回答下のボタンからそのまま <strong>改善要望トレイ</strong> に記録できます。</p>
+      </div>
+    </div>
+
+    <div class="pin-banner" id="chatPinBanner">
+      <div class="pin-info" id="chatPinText"></div>
+      <label id="chatVisionToggleWrap" style="display:none;align-items:center;gap:3px;white-space:nowrap;cursor:pointer;">
+        <input type="checkbox" id="chatVisionCheck" checked> 図を視覚入力
+      </label>
+      <button type="button" class="chat-mini-btn" id="btnClearPin">解除</button>
+    </div>
+
+    <div class="chat-composer">
+      <div class="composer-opts">
+        <span id="activeSecIndicator">📖 閲覧中: 序章</span>
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Gemma 4 のステップバイステップ思考モード">
+          <input type="checkbox" id="gemmaThinkToggle"> 思考モード
+        </label>
+      </div>
+      <div class="chat-input-row">
+        <textarea id="chatInput" class="chat-textarea" maxlength="2000" placeholder="例: 式 (8.111) の運動量フラックス抽出高度が 18–21 km なのはなぜ？"></textarea>
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <button type="button" class="btn-sm" id="btnSendChat">送信</button>
+          <button type="button" class="btn-sm danger" id="btnStopChat" style="display:none;">停止</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PANE 2: Improvement Request Cart -> GitHub Issues -->
+  <div class="drawer-pane" id="paneFeedback">
+    <div class="fb-header-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span>読み進めながら気になった箇所を溜めておき、最後にまとめて GitHub Issue として送信できます。</span>
+        <button type="button" class="btn-sm outline" id="btnNewManualFb">＋ 新規追加</button>
+      </div>
+    </div>
+
+    <div class="fb-list" id="fbCartList"></div>
+
+    <div class="fb-footer">
+      <input type="text" id="fbHoneypot" style="display:none" tabindex="-1" autocomplete="off">
+      <div class="fb-meta-inputs">
+        <input type="text" id="fbReporterInput" maxlength="100" placeholder="お名前 / GitHub ID（任意）">
+        <input type="text" id="fbSummaryInput" maxlength="300" placeholder="全体の補足・まとめタイトル（任意）">
+      </div>
+      <label class="fb-remember-row">
+        <input type="checkbox" id="fbRememberReporter"> 名前をこのブラウザに記憶する（共用PCではオフ推奨）
+      </label>
+      <div class="fb-turnstile-box" id="fbTurnstileBox"></div>
+      <div class="fb-submit-row">
+        <button type="button" class="btn-sm primary-wide" id="btnSubmitGithub">🐙 GitHub Issue として一括送信</button>
+      </div>
+      <div class="fb-submit-row">
+        <button type="button" class="btn-sm outline" style="flex:1" id="btnCopyFbMd">📋 Markdownをコピー</button>
+        <button type="button" class="btn-sm outline" style="flex:1" id="btnDownloadFbJson">💾 JSON保存</button>
+        <button type="button" class="btn-sm outline" id="btnClearAllFb">全削除</button>
+      </div>
+      <div class="fb-result-msg" id="fbResultMsg"></div>
+    </div>
+  </div>
+</aside>
+"""
+
+
+APP_JS_TEMPLATE = r"""
+(function() {
+  "use strict";
+
+  const GITHUB_REPO = __GITHUB_REPO_JSON__;
+  const KATEX_JS_URL = __KATEX_JS_URL_JSON__;
+  const RAG_JSON_URL = __RAG_JSON_URL_JSON__;
+  const WORKER_SCRIPT_URL = __WORKER_SCRIPT_URL_JSON__;
+  const TFJS_URL = __TFJS_URL_JSON__;
+  const TFJS_EXPECTED_SHA384 = __TFJS_SHA384_JSON__;
+  const TURNSTILE_SCRIPT_BASE = __TURNSTILE_URL_JSON__;
+  const GEMMA_WORKER_SOURCE = __GEMMA_WORKER_SOURCE_JSON__;
+
+  const CART_STORAGE_KEY = "aoba_textbook_feedback_cart_v1";
+  const REPORTER_STORAGE_KEY = "aoba_textbook_reporter_v1";
+  const SEC_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+  let ragCorpus = null;
+  let ragLoadPromise = null;
+  let bm25Index = null;
+  let katexLoadPromise = null;
+
+  let currentSecId = "sec-0";
+  let currentSecTitle = "0. 序章";
+  let currentPin = null;
+  let pendingModalItem = null;
+
+  let llmWorker = null;
+  let loadedEngineKey = null;
+  let isGenerating = false;
+  let chatHistory = [];
+  let abortOllamaCtrl = null;
+
+  let feedbackApiInfo = { checked: false, configured: false, repo: GITHUB_REPO, turnstile_site_key: null };
+  let turnstileScriptPromise = null;
+  let turnstileWidgetId = null;
+  let latestTurnstileToken = "";
+
+  function escHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function sanitizeSecId(val) {
+    const s = String(val || "").trim();
+    return SEC_ID_RE.test(s) ? s : "";
+  }
+
+  function defangForGitHubMarkdown(val, maxLen = 2500) {
+    return String(val || "")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+      .trim()
+      .slice(0, maxLen)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/@(?=[A-Za-z0-9_-])/g, "@\u200b")
+      .replace(/!\[/g, "!\u200b[")
+      .replace(/\]\(/g, "]\u200b(");
+  }
+
+  function wrapDynamicCodeFence(content, lang = "text") {
+    const clean = String(content || "")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+      .trim()
+      .slice(0, 2500)
+      .replace(/@(?=[A-Za-z0-9_-])/g, "@\u200b");
+    const runs = clean.match(/`+/g);
+    let maxTicks = 3;
+    if (runs) {
+      for (const r of runs) {
+        if (r.length >= maxTicks) maxTicks = r.length + 1;
+      }
+    }
+    const fence = "`".repeat(Math.max(4, maxTicks));
+    return fence + lang + "\n" + clean + "\n" + fence;
+  }
+
+  function serializeSafeCommentJson(payload) {
+    return JSON.stringify(payload, null, 2)
+      .replace(/</g, "\\u003c")
+      .replace(/>/g, "\\u003e")
+      .replace(/@/g, "\\u0040")
+      .replace(/--/g, "-\\u002d");
+  }
+
+  function isSafeGitHubIssueUrl(urlStr) {
+    if (typeof urlStr !== "string") return false;
+    try {
+      const u = new URL(urlStr.trim());
+      return u.protocol === "https:" && u.hostname === "github.com" && /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+$/.test(u.pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  function validateLoopbackOllamaUrl(raw) {
+    let candidate = String(raw || "").trim();
+    if (!candidate) candidate = "localhost:11434";
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+      candidate = "http" + "://" + candidate;
+    }
+    let parsed;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new Error("Ollama 接続先の形式が不正です（例: localhost:11434）。");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Ollama URL は http / https スキームのみ指定できます。");
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error("Ollama URL に認証情報を含めることはできません。");
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]" && host !== "::1") {
+      throw new Error("セキュリティ保護のため、Ollama 接続先はローカルループバック（localhost / 127.0.0.1）に限定されています。");
+    }
+    return parsed.origin;
+  }
+
+  function getSafeOllamaOriginHint() {
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      return 'OLLAMA_ORIGINS="' + window.location.origin + '" ollama serve';
+    }
+    return 'OLLAMA_ORIGINS="<公開サイトのオリジン>" ollama serve（※ワイルドカード "*" は他サイトから悪用されるため設定しないでください）';
+  }
+
+  function toggleAllToc(openState) {
+    document.querySelectorAll("#tocNav details.toc-ch").forEach((d) => { d.open = openState; });
+  }
+
+  function filterToc(q) {
+    const term = String(q || "").trim().toLowerCase();
+    document.querySelectorAll("#tocNav details.toc-ch").forEach((d) => {
+      if (!term) {
+        d.style.display = "";
+        d.querySelectorAll("li").forEach((li) => { li.style.display = ""; });
+        return;
+      }
+      const chLink = d.querySelector(".toc-ch-link");
+      const chMatch = chLink && chLink.textContent.toLowerCase().includes(term);
+      let anySub = false;
+      d.querySelectorAll("li").forEach((li) => {
+        const m = li.textContent.toLowerCase().includes(term);
+        li.style.display = (chMatch || m) ? "" : "none";
+        if (m) anySub = true;
+      });
+      d.style.display = (chMatch || anySub) ? "" : "none";
+      if (chMatch || anySub) d.open = true;
+    });
+  }
+
+  function bindStaticPageControls() {
+    const btnOpenAi = document.getElementById("btnTopOpenAi");
+    if (btnOpenAi) btnOpenAi.addEventListener("click", () => toggleAssistDrawer(true, "chat"));
+    const btnOpenFb = document.getElementById("btnTopOpenFb");
+    if (btnOpenFb) btnOpenFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
+    const btnSerif = document.getElementById("btnTopToggleSerif");
+    if (btnSerif) btnSerif.addEventListener("click", () => document.body.classList.toggle("serif-mode"));
+    const btnPrint = document.getElementById("btnTopPrint");
+    if (btnPrint) btnPrint.addEventListener("click", () => window.print());
+
+    const tocSearch = document.getElementById("tocSearch");
+    if (tocSearch) tocSearch.addEventListener("input", () => filterToc(tocSearch.value));
+    const btnExpandToc = document.getElementById("btnTocExpandAll");
+    if (btnExpandToc) btnExpandToc.addEventListener("click", () => toggleAllToc(true));
+    const btnCollapseToc = document.getElementById("btnTocCollapseAll");
+    if (btnCollapseToc) btnCollapseToc.addEventListener("click", () => toggleAllToc(false));
+
+    const lb = document.getElementById("lightbox");
+    const lbImg = document.getElementById("lightboxImg");
+    if (lb) {
+      lb.addEventListener("click", () => lb.classList.remove("active"));
+    }
+    document.querySelectorAll("figure.book-figure img").forEach((img) => {
+      img.addEventListener("click", () => {
+        if (lb && lbImg) {
+          lbImg.src = img.getAttribute("src") || "";
+          lb.classList.add("active");
+        }
+      });
+    });
+
+    document.getElementById("tabBtnChat").addEventListener("click", () => switchDrawerTab("chat"));
+    document.getElementById("tabBtnFb").addEventListener("click", () => switchDrawerTab("feedback"));
+    document.getElementById("btnCloseDrawer").addEventListener("click", () => toggleAssistDrawer(false));
+    document.getElementById("gemmaEngineSelect").addEventListener("change", onEngineChange);
+    document.getElementById("btnLoadModel").addEventListener("click", initSelectedEngine);
+    document.getElementById("btnClearChat").addEventListener("click", clearChatHistory);
+    document.getElementById("btnClearPin").addEventListener("click", clearChatPin);
+    document.getElementById("btnSendChat").addEventListener("click", handleSendChat);
+    document.getElementById("btnStopChat").addEventListener("click", stopGeneration);
+
+    document.getElementById("btnCancelFbModal").addEventListener("click", closeFeedbackModal);
+    document.getElementById("btnConfirmFbModal").addEventListener("click", confirmAddFeedbackModal);
+    document.getElementById("btnNewManualFb").addEventListener("click", openManualFeedbackModal);
+    document.getElementById("btnSubmitGithub").addEventListener("click", submitFeedbackToGitHub);
+    document.getElementById("btnCopyFbMd").addEventListener("click", copyFeedbackMarkdown);
+    document.getElementById("btnDownloadFbJson").addEventListener("click", downloadFeedbackJson);
+    document.getElementById("btnClearAllFb").addEventListener("click", clearAllFeedback);
+
+    const rememberCb = document.getElementById("fbRememberReporter");
+    rememberCb.addEventListener("change", () => {
+      if (!rememberCb.checked) {
+        try { localStorage.removeItem(REPORTER_STORAGE_KEY); } catch {}
+      } else {
+        const v = document.getElementById("fbReporterInput").value.trim();
+        if (v) {
+          try { localStorage.setItem(REPORTER_STORAGE_KEY, v); } catch {}
+        }
+      }
+    });
+
+    document.getElementById("chatMessages").addEventListener("click", (ev) => {
+      const chip = ev.target.closest("[data-jump-target]");
+      if (chip) {
+        ev.preventDefault();
+        scrollToEquationOrSection(chip.getAttribute("data-jump-target") || "");
+      }
+    });
+  }
+
+  function findNearestSection(node) {
+    let el = node && (node.nodeType === 1 ? node : node.parentElement);
+    while (el && el !== document.body) {
+      if (/^H[234]$/.test(el.tagName) && el.id) {
+        return { id: el.id, title: el.textContent.replace(/#$/, "").trim() };
+      }
+      let prev = el.previousElementSibling;
+      while (prev) {
+        if (/^H[234]$/.test(prev.tagName) && prev.id) {
+          return { id: prev.id, title: prev.textContent.replace(/#$/, "").trim() };
+        }
+        const innerH = prev.querySelector && prev.querySelector("h2[id], h3[id]");
+        if (innerH) {
+          return { id: innerH.id, title: innerH.textContent.replace(/#$/, "").trim() };
+        }
+        prev = prev.previousElementSibling;
+      }
+      el = el.parentElement;
+    }
+    return { id: currentSecId, title: currentSecTitle };
+  }
+
+  function updateActiveSectionOnScroll() {
+    const headings = document.querySelectorAll(".paper h2[id], .paper h3[id]");
+    let best = null;
+    for (const h of headings) {
+      const rect = h.getBoundingClientRect();
+      if (rect.top <= 130) best = h;
+      else break;
+    }
+    if (best) {
+      currentSecId = best.id;
+      currentSecTitle = best.textContent.replace(/#$/, "").trim();
+      const ind = document.getElementById("activeSecIndicator");
+      if (ind) ind.textContent = "📖 閲覧中: " + currentSecTitle.slice(0, 26);
+    }
+  }
+  window.addEventListener("scroll", updateActiveSectionOnScroll, { passive: true });
+
+  function attachInlineWidgets() {
+    document.querySelectorAll(".paper .math-display").forEach((mb) => {
+      const tagsAttr = mb.getAttribute("data-eq-tags") || "";
+      const texAttr = mb.getAttribute("data-tex") || "";
+      const tags = tagsAttr ? tagsAttr.split(",").filter(Boolean) : [];
+      const label = tags.length === 0 ? "数式" : (tags.length === 1 ? ("式 (" + tags[0] + ")") : ("式 (" + tags[0] + ")〜(" + tags[tags.length - 1] + ")"));
+
+      const bar = document.createElement("div");
+      bar.className = "inline-widget-bar no-print";
+      const bAsk = document.createElement("button");
+      bAsk.type = "button";
+      bAsk.className = "iw-pill";
+      bAsk.textContent = "🤖 式を質問";
+      bAsk.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const sec = findNearestSection(mb);
+        pinContextForChat({
+          target_type: "equation",
+          sec_id: sec.id,
+          sec_title: sec.title,
+          target_label: label,
+          quote: texAttr || mb.textContent.trim().slice(0, 600),
+          fig_src: "",
+          img_el: null
+        });
+      });
+
+      const bFb = document.createElement("button");
+      bFb.type = "button";
+      bFb.className = "iw-pill";
+      bFb.textContent = "📝 改善要望";
+      bFb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const sec = findNearestSection(mb);
+        openFeedbackModal({
+          target_type: "equation",
+          sec_id: sec.id,
+          sec_title: sec.title,
+          target_label: label,
+          quote: texAttr || mb.textContent.trim().slice(0, 600),
+          fig_src: ""
+        });
+      });
+
+      bar.appendChild(bAsk);
+      bar.appendChild(bFb);
+      mb.appendChild(bar);
+    });
+
+    document.querySelectorAll(".paper figure.book-figure").forEach((fig) => {
+      const img = fig.querySelector("img");
+      const capEl = fig.querySelector("figcaption");
+      const src = fig.getAttribute("data-fig-src") || (img ? img.getAttribute("src") : "");
+      const lbl = fig.getAttribute("data-fig-label") || "図版";
+      const capText = capEl ? capEl.textContent.replace(/^(図解|構造図)\s*/, "").trim() : lbl;
+
+      const bar = document.createElement("div");
+      bar.className = "inline-widget-bar no-print";
+      const bAsk = document.createElement("button");
+      bAsk.type = "button";
+      bAsk.className = "iw-pill";
+      bAsk.textContent = "🤖 図を質問";
+      bAsk.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const sec = findNearestSection(fig);
+        pinContextForChat({
+          target_type: "figure",
+          sec_id: sec.id,
+          sec_title: sec.title,
+          target_label: lbl,
+          quote: capText,
+          fig_src: src,
+          img_el: img
+        });
+      });
+
+      const bFb = document.createElement("button");
+      bFb.type = "button";
+      bFb.className = "iw-pill";
+      bFb.textContent = "📝 図の改善要望";
+      bFb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const sec = findNearestSection(fig);
+        openFeedbackModal({
+          target_type: "figure",
+          sec_id: sec.id,
+          sec_title: sec.title,
+          target_label: lbl,
+          quote: capText,
+          fig_src: src
+        });
+      });
+
+      bar.appendChild(bAsk);
+      bar.appendChild(bFb);
+      fig.appendChild(bar);
+    });
+  }
+
+  const selPopover = document.getElementById("selPopover");
+  let pendingSelection = null;
+
+  document.addEventListener("mouseup", (ev) => {
+    if (selPopover.contains(ev.target)) return;
+    setTimeout(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) {
+        selPopover.classList.remove("visible");
+        pendingSelection = null;
+        return;
+      }
+      const txt = sel.toString().trim();
+      if (txt.length < 4 || txt.length > 1600) {
+        selPopover.classList.remove("visible");
+        return;
+      }
+      const paper = document.querySelector(".paper");
+      if (!paper || !paper.contains(sel.anchorNode)) {
+        selPopover.classList.remove("visible");
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      const sec = findNearestSection(sel.anchorNode);
+      pendingSelection = {
+        target_type: "prose",
+        sec_id: sec.id,
+        sec_title: sec.title,
+        target_label: "本文抜粋",
+        quote: txt,
+        fig_src: ""
+      };
+      const top = Math.max(62, rect.top - 42);
+      const left = Math.min(window.innerWidth - 250, Math.max(12, rect.left + rect.width / 2 - 110));
+      selPopover.style.top = top + "px";
+      selPopover.style.left = left + "px";
+      selPopover.classList.add("visible");
+    }, 15);
+  });
+
+  document.getElementById("btnSelAsk").addEventListener("click", () => {
+    if (!pendingSelection) return;
+    pinContextForChat(Object.assign({ img_el: null }, pendingSelection));
+    selPopover.classList.remove("visible");
+    if (window.getSelection) window.getSelection().removeAllRanges();
+  });
+
+  document.getElementById("btnSelFeedback").addEventListener("click", () => {
+    if (!pendingSelection) return;
+    openFeedbackModal(pendingSelection);
+    selPopover.classList.remove("visible");
+    if (window.getSelection) window.getSelection().removeAllRanges();
+  });
+
+  function toggleAssistDrawer(forceOpen, tabName) {
+    const dr = document.getElementById("assistDrawer");
+    const next = typeof forceOpen === "boolean" ? forceOpen : !dr.classList.contains("open");
+    dr.classList.toggle("open", next);
+    document.body.classList.toggle("drawer-open", next);
+    if (next && tabName) switchDrawerTab(tabName);
+    if (next) {
+      ensureRagLoaded();
+      ensureKatexJsLoaded();
+      probeFeedbackEndpoint();
+    }
+  }
+
+  function switchDrawerTab(tabName) {
+    const isChat = tabName === "chat";
+    document.getElementById("tabBtnChat").classList.toggle("active", isChat);
+    document.getElementById("tabBtnFb").classList.toggle("active", !isChat);
+    document.getElementById("paneChat").classList.toggle("active", isChat);
+    document.getElementById("paneFeedback").classList.toggle("active", !isChat);
+    if (!isChat) probeFeedbackEndpoint();
+  }
+
+  function pinContextForChat(pinObj) {
+    currentPin = pinObj;
+    const banner = document.getElementById("chatPinBanner");
+    const txt = document.getElementById("chatPinText");
+    const visWrap = document.getElementById("chatVisionToggleWrap");
+    const labelStr = "[" + pinObj.sec_title.slice(0, 20) + "] " + pinObj.target_label + ": " + pinObj.quote.replace(/\s+/g, " ").slice(0, 50);
+    txt.textContent = "📌 " + labelStr;
+    const isGemma4 = document.getElementById("gemmaEngineSelect").value === "gemma4-e2b";
+    visWrap.style.display = (pinObj.target_type === "figure" && pinObj.img_el && isGemma4) ? "inline-flex" : "none";
+    banner.classList.add("visible");
+    toggleAssistDrawer(true, "chat");
+    document.getElementById("chatInput").focus();
+  }
+
+  function clearChatPin() {
+    currentPin = null;
+    document.getElementById("chatPinBanner").classList.remove("visible");
+  }
+
+  function ensureKatexJsLoaded() {
+    if (window.katex) return Promise.resolve(window.katex);
+    if (!KATEX_JS_URL) return Promise.resolve(null);
+    if (katexLoadPromise) return katexLoadPromise;
+    katexLoadPromise = new Promise((resolve) => {
+      const s = document.createElement("script");
+      s.src = KATEX_JS_URL;
+      s.onload = () => resolve(window.katex || null);
+      s.onerror = () => resolve(null);
+      document.head.appendChild(s);
+    });
+    return katexLoadPromise;
+  }
+
+  function tokenizeForBm25(text) {
+    const norm = String(text || "").toLowerCase();
+    const tokens = [];
+    const asciiMatches = norm.match(/[a-z][a-z0-9_]{1,24}|\d+\.\d+[a-z]?/g);
+    if (asciiMatches) tokens.push(...asciiMatches);
+    const cjkSeqs = norm.match(/[\u3040-\u30ff\u4e00-\u9fff]{2,}/g);
+    if (cjkSeqs) {
+      for (const seq of cjkSeqs) {
+        for (let i = 0; i < seq.length - 1; i++) {
+          tokens.push(seq.slice(i, i + 2));
+        }
+      }
+    }
+    return tokens;
+  }
+
+  function buildBm25(corpus) {
+    const docs = corpus.chunks;
+    const N = docs.length;
+    const df = new Map();
+    const docTfs = [];
+    let totalLen = 0;
+
+    for (const ch of docs) {
+      const toks = tokenizeForBm25(ch.title + " " + ch.title + " " + ch.text);
+      totalLen += toks.length;
+      const tf = new Map();
+      for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
+      for (const t of tf.keys()) df.set(t, (df.get(t) || 0) + 1);
+      docTfs.push({ len: toks.length, tf });
+    }
+    return { N, avgdl: totalLen / Math.max(1, N), df, docTfs };
+  }
+
+  function ensureRagLoaded() {
+    if (ragCorpus) return Promise.resolve(ragCorpus);
+    if (ragLoadPromise) return ragLoadPromise;
+    ragLoadPromise = (async () => {
+      const inlineEl = document.getElementById("aoba-rag-inline");
+      if (inlineEl) {
+        ragCorpus = JSON.parse(inlineEl.textContent);
+      } else if (RAG_JSON_URL) {
+        const r = await fetch(RAG_JSON_URL);
+        ragCorpus = await r.json();
+      }
+      if (ragCorpus) bm25Index = buildBm25(ragCorpus);
+      return ragCorpus;
+    })().catch((err) => {
+      console.warn("RAG load failed:", err);
+      return null;
+    });
+    return ragLoadPromise;
+  }
+
+  function retrieveContext(query) {
+    if (!ragCorpus || !bm25Index) return { contextText: "", refs: [] };
+    const refs = [];
+    const blocks = [];
+    const seenSecs = new Set();
+
+    if (currentPin) {
+      blocks.push("【読者が選択中の対象 (" + currentPin.sec_title + " / " + currentPin.target_label + ")】\n" + currentPin.quote);
+      refs.push({ label: currentPin.target_label, sec_id: currentPin.sec_id });
+    }
+
+    const eqMentions = [...query.matchAll(/(?:式\s*)?[（(]?(\d+\.\d+)[）)]?/g)].map((m) => m[1]);
+    for (const tag of eqMentions.slice(0, 4)) {
+      const eq = ragCorpus.equations[tag];
+      if (eq) {
+        blocks.push("【式 (" + tag + ") (" + eq.sec_title + ")】\n$$" + eq.latex + " \\tag{" + tag + "}$$\n解説: " + eq.note);
+        refs.push({ label: "式 (" + tag + ")", sec_id: eq.sec_id });
+      }
+    }
+
+    const figMentions = [...query.matchAll(/図\s*(\d+(?:\.\d+)*[a-z]?)/gi)].map((m) => m[1]);
+    for (const fk of figMentions.slice(0, 3)) {
+      const fg = ragCorpus.figures[fk];
+      if (fg) {
+        blocks.push("【" + fg.label + " (" + fg.sec_title + ")】\nキャプション: " + fg.caption);
+        refs.push({ label: fg.label, sec_id: fg.sec_id });
+      }
+    }
+
+    const qToks = tokenizeForBm25(query + (currentPin ? " " + currentPin.quote.slice(0, 120) : ""));
+    const k1 = 1.5, b = 0.75;
+    const scores = ragCorpus.chunks.map((ch, idx) => {
+      const { len, tf } = bm25Index.docTfs[idx];
+      let s = 0;
+      for (const qt of qToks) {
+        const f = tf.get(qt) || 0;
+        if (!f) continue;
+        const n_q = bm25Index.df.get(qt) || 0;
+        const idf = Math.log(1 + (bm25Index.N - n_q + 0.5) / (n_q + 0.5));
+        s += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (len / bm25Index.avgdl))));
+      }
+      if (currentPin && ch.sec_id === currentPin.sec_id) s += 8.0;
+      else if (ch.sec_id === currentSecId) s += 3.2;
+      return { idx, s };
+    });
+
+    scores.sort((a, b2) => b2.s - a.s);
+    let charBudget = 5200;
+    for (const item of scores.slice(0, 4)) {
+      if (item.s <= 0.1 && blocks.length > 0) break;
+      const ch = ragCorpus.chunks[item.idx];
+      const snippet = ch.text.slice(0, Math.min(2200, charBudget));
+      if (!snippet) continue;
+      blocks.push("【教科書抜粋: " + ch.title + "】\n" + snippet);
+      charBudget -= snippet.length;
+      if (!seenSecs.has(ch.sec_id)) {
+        seenSecs.add(ch.sec_id);
+        refs.push({ label: ch.title.slice(0, 24), sec_id: ch.sec_id });
+      }
+      if (charBudget <= 400) break;
+    }
+
+    return { contextText: blocks.join("\n\n"), refs: refs.slice(0, 5) };
+  }
+
+  function rasterizeImgToPngDataUrl(imgEl, maxDim = 1120) {
+    return new Promise((resolve) => {
+      try {
+        if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) return resolve(null);
+        const w0 = imgEl.naturalWidth || 1200;
+        const h0 = imgEl.naturalHeight || 675;
+        const scale = Math.min(1, maxDim / Math.max(w0, h0));
+        const w = Math.max(64, Math.round(w0 * scale));
+        const h = Math.max(64, Math.round(h0 * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(imgEl, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/png"));
+      } catch (e) {
+        console.warn("SVG rasterize fallback:", e);
+        resolve(null);
+      }
+    });
+  }
+
+  function setModelStatus(state, text, pct) {
+    const dot = document.getElementById("modelStatusDot");
+    const lbl = document.getElementById("modelStatusText");
+    const wrap = document.getElementById("dlProgressWrap");
+    const bar = document.getElementById("dlProgressBar");
+    dot.className = "status-dot" + (state ? " " + state : "");
+    lbl.textContent = text;
+    if (typeof pct === "number" && pct >= 0 && pct < 100) {
+      wrap.classList.add("visible");
+      bar.style.width = Math.round(pct) + "%";
+    } else {
+      wrap.classList.remove("visible");
+    }
+  }
+
+  function onEngineChange() {
+    const val = document.getElementById("gemmaEngineSelect").value;
+    document.getElementById("ollamaCfgRow").classList.toggle("visible", val === "ollama");
+    const visWrap = document.getElementById("chatVisionToggleWrap");
+    if (visWrap) {
+      visWrap.style.display = (currentPin && currentPin.target_type === "figure" && currentPin.img_el && val === "gemma4-e2b") ? "inline-flex" : "none";
+    }
+    if (loadedEngineKey && loadedEngineKey !== val) {
+      setModelStatus("", "エンジン切替済み（「AI起動」または質問送信でロードします）");
+    }
+  }
+
+  function createMainThreadBridge() {
+    const listeners = new Set();
+    const emit = (data) => {
+      const ev = { data };
+      for (const fn of Array.from(listeners)) {
+        try { fn(ev); } catch (e) { console.error(e); }
+      }
+    };
+    let tf = null, engineKind = null, processor = null, tokenizer = null, model = null, stopCriteria = null;
+    async function verifyAndLoadMainTfjs() {
+      if (TFJS_EXPECTED_SHA384) {
+        const resp = await fetch(TFJS_URL);
+        if (!resp.ok) throw new Error("Transformers.js 取得失敗: HTTP " + resp.status);
+        const buf = await resp.arrayBuffer();
+        const hashBuf = await crypto.subtle.digest("SHA-384", buf);
+        const bytes = new Uint8Array(hashBuf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        if ("sha384-" + btoa(bin) !== TFJS_EXPECTED_SHA384) {
+          throw new Error("Transformers.js の SHA-384 整合性検証に失敗しました。");
+        }
+        const blobUrl = URL.createObjectURL(new Blob([buf], { type: "application/javascript" }));
+        try {
+          return await import(blobUrl);
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      }
+      return await import(TFJS_URL);
+    }
+    const reportProgress = (info) => {
+      if (!info) return;
+      if (info.status === "progress") {
+        const fname = (info.file || "").split("/").pop();
+        emit({ type: "progress", file: fname, progress: info.progress || 0 });
+      } else if (info.status === "initiate" || info.status === "download") {
+        const fname = (info.file || "").split("/").pop();
+        emit({ type: "status", text: fname ? (fname + " を取得中...") : "モデルを準備中..." });
+      }
+    };
+    async function loadEngine(engineKey) {
+      if (model && engineKind === engineKey) {
+        emit({ type: "ready", engineKey });
+        return;
+      }
+      if (!tf) {
+        emit({ type: "status", text: "Transformers.js v4.3.2 を読み込み中 (file:// 直接モード)..." });
+        tf = await verifyAndLoadMainTfjs();
+      }
+      if (tf.InterruptableStoppingCriteria) stopCriteria = new tf.InterruptableStoppingCriteria();
+      model = null; processor = null; tokenizer = null;
+      if (engineKey === "gemma4-e2b") {
+        const mid = "onnx-community/gemma-4-E2B-it-ONNX";
+        emit({ type: "status", text: "Gemma 4 E2B プロセッサを初期化中..." });
+        processor = await tf.AutoProcessor.from_pretrained(mid, { progress_callback: reportProgress });
+        emit({ type: "status", text: "Gemma 4 E2B (q4f16 WebGPU) をロード中..." });
+        model = await tf.Gemma4ForConditionalGeneration.from_pretrained(mid, {
+          dtype: "q4f16", device: "webgpu", progress_callback: reportProgress,
+        });
+      } else {
+        const mid = "onnx-community/gemma-3-1b-it-ONNX-GQA";
+        emit({ type: "status", text: "Gemma 3 1B トークナイザを初期化中..." });
+        tokenizer = await tf.AutoTokenizer.from_pretrained(mid, { progress_callback: reportProgress });
+        emit({ type: "status", text: "Gemma 3 1B (q4f16 WebGPU) をロード中..." });
+        model = await tf.AutoModelForCausalLM.from_pretrained(mid, {
+          dtype: "q4f16", device: "webgpu", progress_callback: reportProgress,
+        });
+      }
+      engineKind = engineKey;
+      emit({ type: "ready", engineKey });
+    }
+    async function runGenerate(payload) {
+      const { engineKey, messages, imageDataUrl, enableThinking, maxNewTokens } = payload;
+      await loadEngine(engineKey);
+      if (stopCriteria) stopCriteria.reset();
+      let fullText = "";
+      const tok = processor ? processor.tokenizer : tokenizer;
+      const streamer = new tf.TextStreamer(tok, {
+        skip_prompt: true,
+        skip_special_tokens: false,
+        callback_function: (chunk) => {
+          fullText += chunk;
+          emit({ type: "token", chunk, fullText });
+        },
+      });
+      let inputs;
+      if (engineKind === "gemma4-e2b") {
+        let imgObj = null;
+        const formattedMsgs = messages.map((m, idx) => {
+          if (idx === messages.length - 1 && m.role === "user" && imageDataUrl) {
+            return { role: "user", content: [{ type: "image" }, { type: "text", text: m.content }] };
+          }
+          return { role: m.role, content: m.content };
+        });
+        if (imageDataUrl && tf.load_image) imgObj = await tf.load_image(imageDataUrl);
+        const prompt = processor.apply_chat_template(formattedMsgs, {
+          enable_thinking: Boolean(enableThinking),
+          add_generation_prompt: true,
+        });
+        inputs = imgObj
+          ? await processor(prompt, imgObj, null, { add_special_tokens: false })
+          : await processor(prompt, null, null, { add_special_tokens: false });
+      } else {
+        inputs = tokenizer.apply_chat_template(messages, { add_generation_prompt: true, return_dict: true });
+      }
+      const genOpts = { ...inputs, max_new_tokens: maxNewTokens || 640, do_sample: false, streamer };
+      if (stopCriteria) genOpts.stopping_criteria = [stopCriteria];
+      await model.generate(genOpts);
+      emit({ type: "done", fullText });
+    }
+    return {
+      addEventListener(type, fn) { if (type === "message") listeners.add(fn); },
+      removeEventListener(type, fn) { if (type === "message") listeners.delete(fn); },
+      postMessage(msg) {
+        (async () => {
+          try {
+            if (msg.type === "init") await loadEngine(msg.engineKey);
+            else if (msg.type === "generate") await runGenerate(msg);
+            else if (msg.type === "stop" && stopCriteria) stopCriteria.interrupt();
+          } catch (err) {
+            emit({ type: "error", message: err && err.message ? err.message : String(err) });
+          }
+        })();
+      },
+    };
+  }
+
+  function ensureWorker() {
+    if (llmWorker) return llmWorker;
+    if (window.location.protocol !== "file:") {
+      try {
+        if (WORKER_SCRIPT_URL) {
+          llmWorker = new Worker(WORKER_SCRIPT_URL, { type: "module" });
+          return llmWorker;
+        }
+        const blob = new Blob([GEMMA_WORKER_SOURCE], { type: "application/javascript" });
+        llmWorker = new Worker(URL.createObjectURL(blob), { type: "module" });
+        return llmWorker;
+      } catch (e) {
+        console.warn("Module Worker blocked; falling back to main-thread WebGPU bridge:", e);
+      }
+    }
+    llmWorker = createMainThreadBridge();
+    return llmWorker;
+  }
+
+  async function initSelectedEngine() {
+    const engineKey = document.getElementById("gemmaEngineSelect").value;
+    const btn = document.getElementById("btnLoadModel");
+
+    if (engineKey === "ollama") {
+      let base;
+      try {
+        base = validateLoopbackOllamaUrl(document.getElementById("ollamaUrlInput").value);
+      } catch (urlErr) {
+        setModelStatus("error", urlErr.message);
+        return;
+      }
+      setModelStatus("loading", "ローカル Ollama を確認中...");
+      try {
+        const r = await fetch(base + "/api/tags");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json();
+        const names = (data.models || []).map((m) => m.name);
+        if (names.length > 0) {
+          const gemmaHit = names.find((n) => /gemma/i.test(n));
+          if (gemmaHit) document.getElementById("ollamaModelInput").value = gemmaHit;
+        }
+        loadedEngineKey = "ollama";
+        setModelStatus("ready", "Ollama 接続完了 (" + document.getElementById("ollamaModelInput").value + ")");
+      } catch {
+        setModelStatus("error", "Ollama 未接続（" + getSafeOllamaOriginHint() + " を確認）");
+      }
+      return;
+    }
+
+    if (!navigator.gpu) {
+      setModelStatus("error", "このブラウザは WebGPU 非対応です（Chrome / Edge / Safari 最新版をご利用ください）");
+      return;
+    }
+
+    const worker = ensureWorker();
+    btn.disabled = true;
+    setModelStatus("loading", "WebGPU モデルを初期化しています...", 2);
+
+    return new Promise((resolve, reject) => {
+      const handler = (ev) => {
+        const d = ev.data || {};
+        if (d.type === "progress") {
+          setModelStatus("loading", (d.file || "weights") + " をダウンロード中 (" + Math.round(d.progress) + "%)", d.progress);
+        } else if (d.type === "status") {
+          setModelStatus("loading", d.text, 8);
+        } else if (d.type === "ready") {
+          worker.removeEventListener("message", handler);
+          loadedEngineKey = d.engineKey;
+          btn.disabled = false;
+          btn.textContent = "準備完了";
+          setModelStatus("ready", d.engineKey === "gemma4-e2b" ? "Gemma 4 E2B (WebGPU) 準備完了" : "Gemma 3 1B (WebGPU) 準備完了");
+          resolve();
+        } else if (d.type === "error") {
+          worker.removeEventListener("message", handler);
+          btn.disabled = false;
+          setModelStatus("error", "エラー: " + d.message);
+          reject(new Error(d.message));
+        }
+      };
+      worker.addEventListener("message", handler);
+      worker.postMessage({ type: "init", engineKey });
+    });
+  }
+
+  function stripSpecialAndSplitThought(rawText) {
+    let txt = String(rawText || "");
+    let thought = "";
+    const thMatch = txt.match(/<\|channel>thought\n([\s\S]*?)(?:<channel\|>|$)/);
+    if (thMatch) {
+      thought = thMatch[1].trim();
+      if (txt.includes("<channel|>")) {
+        txt = txt.replace(/<\|channel>thought\n[\s\S]*?<channel\|>/, "");
+      } else {
+        txt = "";
+      }
+    }
+    txt = txt.replace(/<\|?(?:turn|bos|eos|end_of_turn|start_of_turn|eot_id)[^>]*\|?>/g, "").trim();
+    return { thought, answer: txt };
+  }
+
+  function scrollToEquationOrSection(target) {
+    if (!target) return;
+    if (target.startsWith("sec-") && SEC_ID_RE.test(target)) {
+      const el = document.getElementById(target);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.classList.remove("flash-highlight");
+        void el.offsetWidth;
+        el.classList.add("flash-highlight");
+      }
+      return;
+    }
+    if (!/^\d+\.\d+$/.test(target)) return;
+    const blocks = document.querySelectorAll(".paper .math-display[data-eq-tags]");
+    for (const b of blocks) {
+      const tags = (b.getAttribute("data-eq-tags") || "").split(",");
+      if (tags.includes(target)) {
+        b.scrollIntoView({ behavior: "smooth", block: "center" });
+        b.classList.remove("flash-highlight");
+        void b.offsetWidth;
+        b.classList.add("flash-highlight");
+        return;
+      }
+    }
+  }
+
+  function renderRichReplyHtml(rawText) {
+    const { thought, answer } = stripSpecialAndSplitThought(rawText);
+    const mathSlots = [];
+
+    let work = escHtml(answer);
+    work = work.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => {
+      const idx = mathSlots.length;
+      mathSlots.push({ tex, display: true });
+      return "@@MATH_" + idx + "@@";
+    });
+    work = work.replace(/\$([^\$\n]+?)\$/g, (_, tex) => {
+      const idx = mathSlots.length;
+      mathSlots.push({ tex, display: false });
+      return "@@MATH_" + idx + "@@";
+    });
+
+    work = work.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, "<pre><code>$2</code></pre>");
+    work = work.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    work = work.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+
+    work = work.replace(/式\s*\((\d+\.\d+)\)/g, (_, tag) => {
+      return '<a href="#eq-' + tag + '" class="rag-chip" data-jump-target="' + tag + '">式 (' + tag + ')</a>';
+    });
+
+    const paras = work.split(/\n{2,}/).map((p) => "<p>" + p.replace(/\n/g, "<br>") + "</p>").join("");
+
+    let finalHtml = paras.replace(/@@MATH_(\d+)@@/g, (_, iStr) => {
+      const slot = mathSlots[Number(iStr)];
+      const rawTex = slot.tex
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"');
+      if (window.katex) {
+        try {
+          return window.katex.renderToString(rawTex, {
+            displayMode: slot.display,
+            throwOnError: false,
+            strict: false,
+            trust: false,
+            maxExpand: 500,
+            maxSize: 20,
+          });
+        } catch {
+          return "<code>" + slot.tex + "</code>";
+        }
+      }
+      return slot.display ? "<pre><code>" + slot.tex + "</code></pre>" : "<code>" + slot.tex + "</code>";
+    });
+
+    if (thought) {
+      finalHtml = '<details class="ai-thought"><summary>思考プロセスを表示</summary><p>' + escHtml(thought).replace(/\n/g, "<br>") + "</p></details>" + finalHtml;
+    }
+    return { html: finalHtml || "<p>...</p>", cleanAnswer: answer };
+  }
+
+  function stopGeneration() {
+    if (llmWorker) llmWorker.postMessage({ type: "stop" });
+    if (abortOllamaCtrl) abortOllamaCtrl.abort();
+  }
+
+  function clearChatHistory() {
+    chatHistory = [];
+    const box = document.getElementById("chatMessages");
+    box.textContent = "";
+    const msg = document.createElement("div");
+    msg.className = "chat-msg assistant";
+    const p = document.createElement("p");
+    p.textContent = "会話履歴をクリアしました。新しい質問をどうぞ。";
+    msg.appendChild(p);
+    box.appendChild(msg);
+  }
+
+  async function handleSendChat() {
+    if (isGenerating) return;
+    const inp = document.getElementById("chatInput");
+    const userQ = inp.value.trim().slice(0, 2000);
+    if (!userQ) return;
+
+    await ensureRagLoaded();
+    await ensureKatexJsLoaded();
+
+    const engineKey = document.getElementById("gemmaEngineSelect").value;
+    const enableThinking = document.getElementById("gemmaThinkToggle").checked;
+    const pinSnap = currentPin ? Object.assign({}, currentPin) : null;
+    const useVision = Boolean(
+      pinSnap &&
+      pinSnap.target_type === "figure" &&
+      pinSnap.img_el &&
+      engineKey === "gemma4-e2b" &&
+      document.getElementById("chatVisionCheck").checked
+    );
+
+    inp.value = "";
+    const msgBox = document.getElementById("chatMessages");
+
+    const userDiv = document.createElement("div");
+    userDiv.className = "chat-msg user";
+    if (pinSnap) {
+      const pinNoteEl = document.createElement("div");
+      pinNoteEl.style.cssText = "font-size:0.72rem;color:#0f766e;margin-bottom:4px;";
+      pinNoteEl.textContent = "📌 " + pinSnap.target_label + (useVision ? " (図の視覚入力ON)" : "");
+      userDiv.appendChild(pinNoteEl);
+    }
+    const userPara = document.createElement("p");
+    userPara.style.whiteSpace = "pre-wrap";
+    userPara.textContent = userQ;
+    userDiv.appendChild(userPara);
+    msgBox.appendChild(userDiv);
+
+    const botDiv = document.createElement("div");
+    botDiv.className = "chat-msg assistant";
+    const botBody = document.createElement("div");
+    const initP = document.createElement("p");
+    initP.textContent = "教科書コンテキストを検索中...";
+    botBody.appendChild(initP);
+    botDiv.appendChild(botBody);
+    msgBox.appendChild(botDiv);
+    msgBox.scrollTop = msgBox.scrollHeight;
+
+    const { contextText, refs } = retrieveContext(userQ);
+    let imageDataUrl = null;
+    if (useVision) {
+      imageDataUrl = await rasterizeImgToPngDataUrl(pinSnap.img_el);
+    }
+
+    const sysPrompt =
+      "あなたは地球システムモデル教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』に埋め込まれた専門AIチューター（Gemma）です。\n" +
+      "以下の【教科書コンテキスト】に記載された物理法則・数式・式番号・図版に厳密に基づいて、日本語で分かりやすく正確に回答してください。\n" +
+      "数式を書く際は $...$ または $$...$$ の LaTeX 記法を用い、引用する式番号は「式 (8.111)」のように明記してください。教科書に記載がない事項を推測で断定しないでください。\n\n" +
+      "【教科書コンテキスト】\n" + (contextText || "（該当抜粋なし）");
+
+    const messages = [
+      { role: "system", content: sysPrompt },
+      ...chatHistory.slice(-4),
+      { role: "user", content: userQ },
+    ];
+
+    isGenerating = true;
+    document.getElementById("btnSendChat").style.display = "none";
+    document.getElementById("btnStopChat").style.display = "inline-block";
+
+    let finalCleanAnswer = "";
+
+    try {
+      if (engineKey === "ollama") {
+        const base = validateLoopbackOllamaUrl(document.getElementById("ollamaUrlInput").value);
+        const modelName = document.getElementById("ollamaModelInput").value.trim().slice(0, 80) || "gemma4:e4b";
+        abortOllamaCtrl = new AbortController();
+        setModelStatus("loading", "Ollama (" + modelName + ") で推論中...");
+        const resp = await fetch(base + "/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: modelName, messages, stream: true }),
+          signal: abortOllamaCtrl.signal,
+        });
+        if (!resp.ok) throw new Error("Ollama HTTP " + resp.status);
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let acc = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const lines = dec.decode(value, { stream: true }).split("\n").filter(Boolean);
+          for (const ln of lines) {
+            try {
+              const obj = JSON.parse(ln);
+              if (obj.message && obj.message.content) {
+                acc += obj.message.content;
+                const rendered = renderRichReplyHtml(acc);
+                botBody.innerHTML = rendered.html;
+                finalCleanAnswer = rendered.cleanAnswer;
+                msgBox.scrollTop = msgBox.scrollHeight;
+              }
+            } catch {}
+          }
+        }
+        setModelStatus("ready", "Ollama (" + modelName + ") 準備完了");
+      } else {
+        if (loadedEngineKey !== engineKey) {
+          botBody.textContent = "";
+          const lp = document.createElement("p");
+          lp.textContent = "初回モデルロードを実行中です（上部プログレスバーをご覧ください）...";
+          botBody.appendChild(lp);
+          await initSelectedEngine();
+        }
+        const worker = ensureWorker();
+        if (!worker) throw new Error("WebGPU 推論エンジンを起動できませんでした。");
+        botBody.textContent = "";
+        const tp = document.createElement("p");
+        tp.textContent = "Gemma が思考中...";
+        botBody.appendChild(tp);
+
+        await new Promise((resolve, reject) => {
+          const onMsg = (ev) => {
+            const d = ev.data || {};
+            if (d.type === "token") {
+              const rendered = renderRichReplyHtml(d.fullText);
+              botBody.innerHTML = rendered.html;
+              finalCleanAnswer = rendered.cleanAnswer;
+              msgBox.scrollTop = msgBox.scrollHeight;
+            } else if (d.type === "done") {
+              worker.removeEventListener("message", onMsg);
+              const rendered = renderRichReplyHtml(d.fullText);
+              botBody.innerHTML = rendered.html;
+              finalCleanAnswer = rendered.cleanAnswer;
+              resolve();
+            } else if (d.type === "error") {
+              worker.removeEventListener("message", onMsg);
+              reject(new Error(d.message));
+            }
+          };
+          worker.addEventListener("message", onMsg);
+          worker.postMessage({
+            type: "generate",
+            engineKey,
+            messages,
+            imageDataUrl,
+            enableThinking,
+            maxNewTokens: enableThinking ? 1024 : 640,
+          });
+        });
+      }
+
+      if (finalCleanAnswer) {
+        chatHistory.push({ role: "user", content: userQ });
+        chatHistory.push({ role: "assistant", content: finalCleanAnswer });
+      }
+
+      if (refs.length > 0) {
+        const chipRow = document.createElement("div");
+        chipRow.className = "chat-rag-chips";
+        for (const rf of refs) {
+          const safeId = sanitizeSecId(rf.sec_id);
+          if (!safeId) continue;
+          const a = document.createElement("a");
+          a.href = "#" + safeId;
+          a.className = "rag-chip";
+          a.setAttribute("data-jump-target", safeId);
+          a.textContent = "📖 " + rf.label;
+          chipRow.appendChild(a);
+        }
+        botDiv.appendChild(chipRow);
+      }
+
+      const actRow = document.createElement("div");
+      actRow.className = "chat-msg-actions";
+      const btnToFb = document.createElement("button");
+      btnToFb.type = "button";
+      btnToFb.className = "chat-mini-btn";
+      btnToFb.textContent = "📝 この疑問・改善点を要望トレイに記録";
+      btnToFb.addEventListener("click", () => {
+        const secId = pinSnap ? pinSnap.sec_id : currentSecId;
+        const secTitle = pinSnap ? pinSnap.sec_title : currentSecTitle;
+        openFeedbackModal({
+          target_type: pinSnap ? pinSnap.target_type : "chat",
+          sec_id: secId,
+          sec_title: secTitle,
+          target_label: pinSnap ? pinSnap.target_label : "AI質問からの改善提案",
+          quote: pinSnap ? pinSnap.quote : "",
+          fig_src: pinSnap ? pinSnap.fig_src : "",
+          prefill_comment: "【読者の疑問】" + userQ + "\n【改善要望メモ】この点について本文または図解で補足があると分かりやすい。",
+          chat_context: "Q: " + userQ + "\nA: " + finalCleanAnswer.slice(0, 700)
+        });
+      });
+      actRow.appendChild(btnToFb);
+      botDiv.appendChild(actRow);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        const abP = document.createElement("p");
+        const em = document.createElement("em");
+        em.textContent = "（生成を停止しました）";
+        abP.appendChild(em);
+        botBody.appendChild(abP);
+      } else {
+        botBody.textContent = "";
+        const errP = document.createElement("p");
+        errP.style.color = "#dc2626";
+        errP.textContent = "推論エラー: " + (err && err.message ? err.message : String(err));
+        botBody.appendChild(errP);
+      }
+    } finally {
+      isGenerating = false;
+      document.getElementById("btnSendChat").style.display = "inline-block";
+      document.getElementById("btnStopChat").style.display = "none";
+      msgBox.scrollTop = msgBox.scrollHeight;
+    }
+  }
+
+  document.getElementById("chatInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      handleSendChat();
+    }
+  });
+
+  function loadCart() {
+    try {
+      const raw = localStorage.getItem(CART_STORAGE_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.slice(0, 25) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCart(items) {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items.slice(0, 25)));
+    } catch {}
+    renderCart();
+  }
+
+  const TYPE_BADGES = {
+    prose: "本文記述",
+    equation: "数式・記号",
+    figure: "図版・プロット",
+    chat: "AI質問からの気づき",
+    general: "全体・その他",
+  };
+
+  function renderCart() {
+    const items = loadCart();
+    const n = items.length;
+    document.getElementById("tabFbCount").textContent = String(n);
+    const topBadge = document.getElementById("topFbCountBadge");
+    if (topBadge) {
+      topBadge.textContent = String(n);
+      topBadge.classList.toggle("empty", n === 0);
+    }
+
+    const listEl = document.getElementById("fbCartList");
+    listEl.textContent = "";
+
+    if (n === 0) {
+      const emptyBox = document.createElement("div");
+      emptyBox.style.cssText = "padding:22px 12px;text-align:center;color:#64748b;font-size:0.81rem;line-height:1.7;white-space:pre-line;";
+      emptyBox.textContent =
+        "まだ改善要望メモはありません。\n" +
+        "・本文をドラッグ選択して「📝 改善要望メモ」\n" +
+        "・各式や各図の右上の「📝 改善要望」\n" +
+        "・Gemma チャット回答下の「📝 要望トレイに記録」\n" +
+        "から気になった箇所を溜めておき、最後にまとめて GitHub へ送信できます。";
+      listEl.appendChild(emptyBox);
+      return;
+    }
+
+    items.forEach((it, idx) => {
+      const card = document.createElement("div");
+      card.className = "fb-card";
+
+      const head = document.createElement("div");
+      head.className = "fb-card-head";
+
+      const tagSpan = document.createElement("span");
+      tagSpan.className = "fb-type-tag";
+      tagSpan.textContent = TYPE_BADGES[it.target_type] || TYPE_BADGES.general;
+      head.appendChild(tagSpan);
+
+      const safeSec = sanitizeSecId(it.sec_id);
+      const locTxt = (String(it.sec_title || "該当節")) + (it.target_label ? (" / " + String(it.target_label)) : "");
+      const secLink = document.createElement("a");
+      secLink.className = "fb-sec-link";
+      secLink.href = safeSec ? ("#" + safeSec) : "#";
+      secLink.title = locTxt;
+      secLink.textContent = locTxt;
+      head.appendChild(secLink);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "chat-mini-btn";
+      delBtn.textContent = "削除";
+      delBtn.addEventListener("click", () => {
+        const cur = loadCart();
+        cur.splice(idx, 1);
+        saveCart(cur);
+      });
+      head.appendChild(delBtn);
+      card.appendChild(head);
+
+      if (it.quote) {
+        const qDiv = document.createElement("div");
+        qDiv.className = "fb-quote";
+        qDiv.textContent = String(it.quote);
+        card.appendChild(qDiv);
+      }
+
+      const ta = document.createElement("textarea");
+      ta.className = "fb-comment-edit";
+      ta.maxLength = 2500;
+      ta.placeholder = "改善要望の内容";
+      ta.value = String(it.comment || "");
+      ta.addEventListener("change", () => {
+        const cur = loadCart();
+        if (cur[idx]) {
+          cur[idx].comment = ta.value.slice(0, 2500);
+          try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cur)); } catch {}
+        }
+      });
+      card.appendChild(ta);
+
+      listEl.appendChild(card);
+    });
+  }
+
+  function openFeedbackModal(item) {
+    pendingModalItem = item;
+    const info = document.getElementById("fbModalTargetInfo");
+    const ta = document.getElementById("fbModalComment");
+    info.textContent = "";
+
+    const headStrong = document.createElement("strong");
+    headStrong.textContent =
+      "[" + (TYPE_BADGES[item.target_type] || "メモ") + "] " +
+      (item.sec_title || "") +
+      (item.target_label ? (" — " + item.target_label) : "");
+    info.appendChild(headStrong);
+
+    if (item.quote) {
+      info.appendChild(document.createElement("br"));
+      const qSpan = document.createElement("span");
+      qSpan.style.color = "#475569";
+      qSpan.textContent = "“" + String(item.quote).slice(0, 220) + "”";
+      info.appendChild(qSpan);
+    }
+
+    ta.value = item.prefill_comment || "";
+    document.getElementById("fbModalBackdrop").classList.add("active");
+    setTimeout(() => ta.focus(), 20);
+  }
+
+  function openManualFeedbackModal() {
+    openFeedbackModal({
+      target_type: "general",
+      sec_id: currentSecId,
+      sec_title: currentSecTitle,
+      target_label: "閲覧中の節への要望",
+      quote: "",
+      fig_src: ""
+    });
+  }
+
+  function closeFeedbackModal() {
+    pendingModalItem = null;
+    document.getElementById("fbModalBackdrop").classList.remove("active");
+  }
+
+  function confirmAddFeedbackModal() {
+    if (!pendingModalItem) return;
+    const comment = document.getElementById("fbModalComment").value.trim().slice(0, 2500);
+    if (!comment) {
+      document.getElementById("fbModalComment").focus();
+      return;
+    }
+    const cur = loadCart();
+    if (cur.length >= 25) {
+      alert("一度に保持できる要望メモは最大 25 件です。先に送信または不要な項目を削除してください。");
+      return;
+    }
+    cur.push({
+      target_type: pendingModalItem.target_type || "prose",
+      sec_id: sanitizeSecId(pendingModalItem.sec_id || currentSecId),
+      sec_title: String(pendingModalItem.sec_title || currentSecTitle).slice(0, 180),
+      target_label: String(pendingModalItem.target_label || "").slice(0, 140),
+      quote: String(pendingModalItem.quote || "").slice(0, 1500),
+      fig_src: String(pendingModalItem.fig_src || "").slice(0, 240),
+      chat_context: String(pendingModalItem.chat_context || "").slice(0, 1800),
+      comment,
+      added_at: new Date().toISOString()
+    });
+    saveCart(cur);
+    closeFeedbackModal();
+    toggleAssistDrawer(true, "feedback");
+  }
+
+  function clearAllFeedback() {
+    const hasCart = loadCart().length > 0;
+    let hasSavedName = false;
+    try { hasSavedName = Boolean(localStorage.getItem(REPORTER_STORAGE_KEY)); } catch {}
+    if (!hasCart && !hasSavedName) return;
+    if (confirm("要望トレイ内の下書き（および記憶した投稿者名）をすべて削除しますか？")) {
+      saveCart([]);
+      try { localStorage.removeItem(REPORTER_STORAGE_KEY); } catch {}
+      document.getElementById("fbRememberReporter").checked = false;
+      document.getElementById("fbResultMsg").textContent = "";
+    }
+  }
+
+  function formatCartAsMarkdown(items, reporter, summaryNote) {
+    const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
+    const pageBase = isHttp ? (window.location.origin + window.location.pathname) : "";
+    const nowIso = new Date().toISOString();
+    const safeReporter = defangForGitHubMarkdown(reporter, 100).replace(/[\r\n]+/g, " ") || "匿名読者";
+    const safeSummary = defangForGitHubMarkdown(summaryNote, 1500);
+
+    const lines = [
+      "## 教科書 改善要望レポート（AOBA ESM Textbook Feedback）",
+      "",
+      "- **投稿者**: " + safeReporter,
+      "- **作成日時 (UTC)**: `" + nowIso + "`",
+      "- **件数**: " + items.length + " 件",
+    ];
+    if (pageBase) lines.push("- **閲覧URL**: " + pageBase);
+    if (safeSummary) lines.push("", "### 全体メモ", "", safeSummary);
+    lines.push("", "### 指摘・改善要望一覧", "");
+
+    items.forEach((it, idx) => {
+      const tJa = TYPE_BADGES[it.target_type] || "その他";
+      const safeSec = sanitizeSecId(it.sec_id);
+      const safeTitle = defangForGitHubMarkdown(it.sec_title, 180).replace(/[\r\n`[\]()]/g, " ") || "該当節";
+      const safeLabel = defangForGitHubMarkdown(it.target_label, 140).replace(/[\r\n`[\]()]/g, " ");
+      const link = (pageBase && safeSec)
+        ? ("[" + safeTitle + "](" + pageBase + "#" + safeSec + ")")
+        : (safeTitle + (safeSec ? (" (`#" + safeSec + "`)") : ""));
+      lines.push("#### " + (idx + 1) + ". [" + tJa + "] " + link + (safeLabel ? (" — **" + safeLabel + "**") : ""));
+      lines.push("", "**要望内容**:", defangForGitHubMarkdown(it.comment, 2500), "");
+      if (it.quote) {
+        lines.push("**対象箇所の引用 / 数式**:", wrapDynamicCodeFence(it.quote, "text"), "");
+      }
+      if (it.fig_src && /^[A-Za-z0-9_./-]+$/.test(it.fig_src)) {
+        lines.push("- **対象図ファイル**: `" + it.fig_src + "`", "");
+      }
+      if (it.chat_context) {
+        lines.push("**関連チャット履歴**:", wrapDynamicCodeFence(it.chat_context, "text"), "");
+      }
+    });
+
+    const meta = {
+      schema: "aoba_textbook_feedback_v1",
+      created_utc: nowIso,
+      reporter: String(reporter || "匿名読者").slice(0, 100),
+      summary_note: String(summaryNote || "").slice(0, 1500),
+      items
+    };
+    lines.push(
+      "<!-- AOBA_TEXTBOOK_FEEDBACK_JSON_START",
+      serializeSafeCommentJson(meta),
+      "AOBA_TEXTBOOK_FEEDBACK_JSON_END -->"
+    );
+    return lines.join("\n");
+  }
+
+  function buildFeedbackIssueTitle(items, summaryNote) {
+    const clean = (s, n) => String(s || "").replace(/@(?=[A-Za-z0-9_-])/g, "@\u200b").replace(/\s+/g, " ").trim().slice(0, n);
+    if (items.length === 1) {
+      const it = items[0];
+      const loc = clean(it.target_label || it.sec_title || "全体", 40);
+      return "[Textbook Feedback] " + loc + ": " + clean(it.comment, 44);
+    }
+    return "[Textbook Feedback] 教科書改善要望まとめ (" + items.length + "件)" + (summaryNote ? (": " + clean(summaryNote, 36)) : "");
+  }
+
+  function ensureTurnstileWidget(siteKey) {
+    if (!siteKey) return Promise.resolve();
+    const box = document.getElementById("fbTurnstileBox");
+    box.classList.add("visible");
+    if (turnstileWidgetId !== null && window.turnstile) return Promise.resolve();
+
+    if (!turnstileScriptPromise) {
+      turnstileScriptPromise = new Promise((resolve, reject) => {
+        if (window.turnstile) return resolve();
+        const s = document.createElement("script");
+        const tsUrl = new URL(TURNSTILE_SCRIPT_BASE);
+        tsUrl.searchParams.set("render", "explicit");
+        s.src = tsUrl.toString();
+        s.async = true;
+        s.defer = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("Turnstile script load failed"));
+        document.head.appendChild(s);
+      });
+    }
+
+    return turnstileScriptPromise.then(() => {
+      if (turnstileWidgetId === null && window.turnstile) {
+        turnstileWidgetId = window.turnstile.render(box, {
+          sitekey: siteKey,
+          theme: "light",
+          callback: (token) => { latestTurnstileToken = token || ""; },
+          "expired-callback": () => { latestTurnstileToken = ""; },
+          "error-callback": () => { latestTurnstileToken = ""; },
+        });
+      }
+    }).catch((err) => {
+      console.warn("Turnstile unavailable:", err);
+    });
+  }
+
+  async function probeFeedbackEndpoint() {
+    if (feedbackApiInfo.checked || window.location.protocol === "file:") return;
+    feedbackApiInfo.checked = true;
+    try {
+      const r = await fetch("/api/feedback", { method: "GET" });
+      if (r.ok) {
+        const d = await r.json();
+        feedbackApiInfo.configured = Boolean(d.configured);
+        if (d.repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(d.repo)) {
+          feedbackApiInfo.repo = d.repo;
+        }
+        feedbackApiInfo.turnstile_site_key = d.turnstile_site_key || null;
+        const btn = document.getElementById("btnSubmitGithub");
+        if (btn && feedbackApiInfo.configured) {
+          btn.textContent = "🚀 GitHub Issue へ1クリック送信（ログイン不要）";
+        }
+        if (feedbackApiInfo.configured && feedbackApiInfo.turnstile_site_key) {
+          await ensureTurnstileWidget(feedbackApiInfo.turnstile_site_key);
+        }
+      }
+    } catch {}
+  }
+
+  function openPrefilledGitHubIssueFallback(items, reporter, summaryNote) {
+    const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(feedbackApiInfo.repo) ? feedbackApiInfo.repo : GITHUB_REPO;
+    const title = buildFeedbackIssueTitle(items, summaryNote);
+    const fullMd = formatCartAsMarkdown(items, reporter, summaryNote);
+    const msgEl = document.getElementById("fbResultMsg");
+
+    const ghParams = new URLSearchParams();
+    ghParams.set("labels", "textbook-feedback");
+    ghParams.set("title", title);
+
+    if (encodeURIComponent(fullMd).length <= 6200) {
+      ghParams.set("body", fullMd);
+      window.open(`https://github.com/${repo}/issues/new?${ghParams.toString()}`, "_blank", "noopener,noreferrer");
+      msgEl.className = "fb-result-msg";
+      msgEl.textContent = "GitHub Issue 作成画面を新しいタブで開きました。内容を確認して「Submit new issue」を押してください。";
+    } else {
+      if (navigator.clipboard) navigator.clipboard.writeText(fullMd);
+      ghParams.set("body", "（件数が多いため全文 Markdown をクリップボードにコピーしました。このまま本文欄にペーストして送信してください）");
+      window.open(`https://github.com/${repo}/issues/new?${ghParams.toString()}`, "_blank", "noopener,noreferrer");
+      msgEl.className = "fb-result-msg";
+      msgEl.textContent = "全文 Markdown をクリップボードにコピーし、GitHub Issue 作成画面を開きました（本文欄に貼り付けて送信してください）。";
+    }
+  }
+
+  async function submitFeedbackToGitHub() {
+    const items = loadCart();
+    const msgEl = document.getElementById("fbResultMsg");
+    if (items.length === 0) {
+      msgEl.className = "fb-result-msg err";
+      msgEl.textContent = "送信する要望メモがありません。";
+      return;
+    }
+    const reporter = document.getElementById("fbReporterInput").value.trim().slice(0, 100);
+    const summaryNote = document.getElementById("fbSummaryInput").value.trim().slice(0, 300);
+    const remember = document.getElementById("fbRememberReporter").checked;
+    try {
+      if (remember && reporter) localStorage.setItem(REPORTER_STORAGE_KEY, reporter);
+      else localStorage.removeItem(REPORTER_STORAGE_KEY);
+    } catch {}
+
+    await probeFeedbackEndpoint();
+    if (feedbackApiInfo.configured) {
+      if (feedbackApiInfo.turnstile_site_key && !latestTurnstileToken) {
+        await ensureTurnstileWidget(feedbackApiInfo.turnstile_site_key);
+        msgEl.className = "fb-result-msg err";
+        msgEl.textContent = "送信ボタン上の Turnstile ボット確認チェックを完了してから再度押してください。";
+        return;
+      }
+
+      const btn = document.getElementById("btnSubmitGithub");
+      btn.disabled = true;
+      msgEl.className = "fb-result-msg";
+      msgEl.textContent = "GitHub Issue を自動作成しています...";
+      try {
+        const r = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reporter,
+            summary_note: summaryNote,
+            page_url: window.location.origin + window.location.pathname,
+            website_hp: document.getElementById("fbHoneypot").value,
+            turnstile_token: latestTurnstileToken,
+            items
+          })
+        });
+        const data = await r.json();
+        if (turnstileWidgetId !== null && window.turnstile) {
+          latestTurnstileToken = "";
+          window.turnstile.reset(turnstileWidgetId);
+        }
+        if (r.ok && data && data.ok) {
+          saveCart([]);
+          document.getElementById("fbSummaryInput").value = "";
+          msgEl.className = "fb-result-msg";
+          msgEl.textContent = "";
+          msgEl.appendChild(document.createTextNode("送信完了: GitHub Issue "));
+          if (isSafeGitHubIssueUrl(data.issue_url)) {
+            const a = document.createElement("a");
+            a.href = data.issue_url.trim();
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = "#" + String(Number(data.issue_number) || "");
+            msgEl.appendChild(a);
+          } else {
+            msgEl.appendChild(document.createTextNode("#" + String(Number(data.issue_number) || "")));
+          }
+          msgEl.appendChild(document.createTextNode(" に記録されました。ありがとうございます。"));
+          btn.disabled = false;
+          return;
+        }
+        if (r.status === 403 || r.status === 429) {
+          msgEl.className = "fb-result-msg err";
+          msgEl.textContent = (data && data.error) ? String(data.error) : "送信が制限されました。";
+          btn.disabled = false;
+          return;
+        }
+        btn.disabled = false;
+        openPrefilledGitHubIssueFallback(items, reporter, summaryNote);
+      } catch {
+        btn.disabled = false;
+        openPrefilledGitHubIssueFallback(items, reporter, summaryNote);
+      }
+    } else {
+      openPrefilledGitHubIssueFallback(items, reporter, summaryNote);
+    }
+  }
+
+  async function copyFeedbackMarkdown() {
+    const items = loadCart();
+    const msgEl = document.getElementById("fbResultMsg");
+    if (items.length === 0) return;
+    const md = formatCartAsMarkdown(
+      items,
+      document.getElementById("fbReporterInput").value.trim(),
+      document.getElementById("fbSummaryInput").value.trim()
+    );
+    await navigator.clipboard.writeText(md);
+    msgEl.className = "fb-result-msg";
+    msgEl.textContent = "全 " + items.length + " 件の構造化 Markdown をクリップボードにコピーしました。";
+  }
+
+  function downloadFeedbackJson() {
+    const items = loadCart();
+    if (items.length === 0) return;
+    const payload = {
+      schema: "aoba_textbook_feedback_v1",
+      exported_utc: new Date().toISOString(),
+      reporter: document.getElementById("fbReporterInput").value.trim().slice(0, 100) || "匿名読者",
+      summary_note: document.getElementById("fbSummaryInput").value.trim().slice(0, 300),
+      items
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "aoba_textbook_feedback_" + new Date().toISOString().slice(0, 10) + ".json";
+    a.click();
+  }
+
+  try {
+    const savedRep = localStorage.getItem(REPORTER_STORAGE_KEY);
+    if (savedRep) {
+      document.getElementById("fbReporterInput").value = savedRep.slice(0, 100);
+      document.getElementById("fbRememberReporter").checked = true;
+    }
+  } catch {}
+
+  bindStaticPageControls();
+  attachInlineWidgets();
+  renderCart();
+  updateActiveSectionOnScroll();
+})();
+"""
+
+
+def build_worker_js(tfjs_url: str, tfjs_sha384: str) -> str:
+    return (
+        GEMMA_WORKER_TEMPLATE_JS
+        .replace("__TFJS_URL_JSON__", json.dumps(tfjs_url))
+        .replace("__TFJS_SHA384_JSON__", json.dumps(tfjs_sha384))
+        .strip()
+        + "\n"
+    )
+
+
+def build_app_js(
+    github_repo: str,
+    is_standalone: bool,
+    tfjs_url: str,
+    tfjs_sha384: str,
+    worker_js_code: str,
+) -> str:
+    katex_js_url = "" if is_standalone else "katex/katex.min.js"
+    rag_json_url = "" if is_standalone else "textbook_rag.json"
+    worker_script_url = "" if is_standalone else "gemma-worker.js"
+    embedded_worker_src = worker_js_code if is_standalone else ""
+    out = APP_JS_TEMPLATE
+    out = out.replace("__GITHUB_REPO_JSON__", json.dumps(github_repo))
+    out = out.replace("__KATEX_JS_URL_JSON__", json.dumps(katex_js_url))
+    out = out.replace("__RAG_JSON_URL_JSON__", json.dumps(rag_json_url))
+    out = out.replace("__WORKER_SCRIPT_URL_JSON__", json.dumps(worker_script_url))
+    out = out.replace("__TFJS_URL_JSON__", json.dumps(tfjs_url))
+    out = out.replace("__TFJS_SHA384_JSON__", json.dumps(tfjs_sha384))
+    out = out.replace("__TURNSTILE_URL_JSON__", json.dumps(TURNSTILE_API_URL))
+    out = out.replace("__GEMMA_WORKER_SOURCE_JSON__", json.dumps(embedded_worker_src))
+    return out.strip() + "\n"
 
 
 def build_html_document(
@@ -325,13 +3128,15 @@ def build_html_document(
     sidebar_html: str,
     katex_head_tag: str,
     brand_icon_html: str,
+    app_script_tag: str,
+    inline_rag_script: str = "",
 ) -> str:
     return f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の公開教科書">
+<meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の公開教科書（ローカル Gemma AI チューター搭載）">
 <title>地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
 <link rel="icon" type="image/svg+xml" href="assets/aoba_icon.svg">
 {katex_head_tag}
@@ -366,7 +3171,7 @@ body {{
 .topbar {{
   position: sticky;
   top: 0;
-  z-index: 40;
+  z-index: 70;
   height: 56px;
   background: rgba(15, 23, 42, 0.96);
   backdrop-filter: blur(8px);
@@ -404,7 +3209,7 @@ body {{
 .topbar-actions {{
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }}
 .btn-tool {{
@@ -412,8 +3217,8 @@ body {{
   color: #ffffff;
   border: 1px solid #14b8a6;
   border-radius: 7px;
-  padding: 6px 13px;
-  font-size: 0.82rem;
+  padding: 6px 12px;
+  font-size: 0.80rem;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s;
@@ -529,6 +3334,7 @@ body {{
   flex: 1;
   min-width: 0;
   padding: 36px 28px 80px;
+  transition: padding-right 0.22s ease;
 }}
 .paper {{
   max-width: 980px;
@@ -772,6 +3578,8 @@ tbody tr:hover {{ background: #f0fdfa; }}
   box-shadow: 0 12px 48px rgba(0,0,0,0.45);
 }}
 
+{AI_AND_FEEDBACK_CSS}
+
 @media (max-width: 1024px) {{
   .sidebar {{ display: none; }}
   .brand-sub {{ display: none; }}
@@ -783,7 +3591,7 @@ tbody tr:hover {{ background: #f0fdfa; }}
   body {{ background: #ffffff; font-size: 10.2pt; line-height: 1.65; }}
   .topbar, .sidebar, .anchor-link, .lightbox {{ display: none !important; }}
   .layout {{ display: block; }}
-  .main-wrap {{ padding: 0; }}
+  .main-wrap {{ padding: 0 !important; }}
   .paper {{
     max-width: none;
     padding: 0;
@@ -805,22 +3613,24 @@ tbody tr:hover {{ background: #f0fdfa; }}
   <div class="brand">
     {brand_icon_html}
     <span>地球システムモデル入門</span>
-    <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装（全14章・ベクター図版）</span>
+    <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装（全14章・ローカルGemma搭載）</span>
   </div>
   <div class="topbar-actions">
-    <button class="btn-tool secondary" onclick="document.body.classList.toggle('serif-mode')">明朝 / ゴシック切替</button>
-    <button class="btn-tool" onclick="window.print()">PDFとして印刷 / 保存</button>
+    <button type="button" class="btn-tool ai-btn" id="btnTopOpenAi">🤖 Gemma AI チューター</button>
+    <button type="button" class="btn-tool fb-btn" id="btnTopOpenFb">📝 改善要望 <span class="fb-count-badge empty" id="topFbCountBadge">0</span></button>
+    <button type="button" class="btn-tool secondary" id="btnTopToggleSerif">明朝 / ゴシック</button>
+    <button type="button" class="btn-tool secondary" id="btnTopPrint">印刷 / PDF</button>
   </div>
 </header>
 
 <div class="layout">
   <aside class="sidebar" aria-label="教科書目次">
-    <input type="search" id="tocSearch" class="toc-search" placeholder="章・節タイトルで絞り込み..." oninput="filterToc(this.value)">
+    <input type="search" id="tocSearch" class="toc-search" placeholder="章・節タイトルで絞り込み...">
     <div class="toc-controls">
       <span>全 14 章 ナビゲーション</span>
       <span>
-        <button onclick="toggleAllToc(true)">すべて展開</button> /
-        <button onclick="toggleAllToc(false)">折りたたむ</button>
+        <button type="button" id="btnTocExpandAll">すべて展開</button> /
+        <button type="button" id="btnTocCollapseAll">折りたたむ</button>
       </span>
     </div>
     <nav id="tocNav">
@@ -835,56 +3645,57 @@ tbody tr:hover {{ background: #f0fdfa; }}
   </main>
 </div>
 
-<div class="lightbox" id="lightbox" onclick="this.classList.remove('active')">
+<div class="lightbox" id="lightbox">
   <img id="lightboxImg" src="" alt="">
 </div>
 
-<script>
-function toggleAllToc(openState) {{
-  document.querySelectorAll('#tocNav details.toc-ch').forEach(d => {{ d.open = openState; }});
-}}
-function filterToc(q) {{
-  const term = q.trim().toLowerCase();
-  document.querySelectorAll('#tocNav details.toc-ch').forEach(d => {{
-    if (!term) {{
-      d.style.display = '';
-      d.querySelectorAll('li').forEach(li => li.style.display = '');
-      return;
-    }}
-    const chMatch = d.querySelector('.toc-ch-link').textContent.toLowerCase().includes(term);
-    let anySub = false;
-    d.querySelectorAll('li').forEach(li => {{
-      const m = li.textContent.toLowerCase().includes(term);
-      li.style.display = (chMatch || m) ? '' : 'none';
-      if (m) anySub = true;
-    }});
-    d.style.display = (chMatch || anySub) ? '' : 'none';
-    if (chMatch || anySub) d.open = true;
-  }});
-}}
-document.querySelectorAll('figure.book-figure img').forEach(img => {{
-  img.addEventListener('click', () => {{
-    const lb = document.getElementById('lightbox');
-    document.getElementById('lightboxImg').src = img.getAttribute('src');
-    lb.classList.add('active');
-  }});
-}});
-</script>
+{inline_rag_script}
+{ASSISTANT_WIDGET_HTML}
+{app_script_tag}
 </body>
 </html>
 """
 
 
 def write_cloudflare_headers(out_dir: Path) -> None:
-    headers = """/*
+    csp = "; ".join([
+        "default-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval' cdn.jsdelivr.net challenges.cloudflare.com",
+        "worker-src 'self' blob:",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self' cdn.jsdelivr.net huggingface.co *.hf.co *.huggingface.co challenges.cloudflare.com localhost:11434 127.0.0.1:11434",
+        "frame-src challenges.cloudflare.com",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+    ])
+    headers = f"""/*
   X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Content-Security-Policy: {csp}
 
 /katex/fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
 /katex/*.css
   Cache-Control: public, max-age=604800
+
+/katex/*.js
+  Cache-Control: public, max-age=604800
+
+/app.js
+  Cache-Control: public, max-age=3600
+
+/gemma-worker.js
+  Cache-Control: public, max-age=3600
+
+/textbook_rag.json
+  Cache-Control: public, max-age=3600
 
 /figures/*.svg
   Cache-Control: public, max-age=86400
@@ -896,11 +3707,15 @@ def write_cloudflare_headers(out_dir: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Build the AOBA ESM Textbook static web site.")
+    ap = argparse.ArgumentParser(description="Build the AOBA ESM Textbook static web site with local Gemma AI Tutor.")
     ap.add_argument("--md", type=Path, default=DEFAULT_MD, help="Input Markdown file path")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output static site directory")
     ap.add_argument("--standalone", type=Path, default=None, help="Optional single-file offline HTML output path")
+    ap.add_argument("--github-repo", default=DEFAULT_GITHUB_REPO, help="Target GitHub owner/repo for feedback issues")
     args = ap.parse_args()
+
+    if not re.match(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$", args.github_repo):
+        raise ValueError(f"Invalid --github-repo format: {args.github_repo!r}")
 
     md_path: Path = args.md.resolve()
     if not md_path.is_file():
@@ -909,8 +3724,8 @@ def main() -> None:
     node_bin = find_node_binary()
     katex_dir = find_katex_dir(node_bin)
 
-    md_text = md_path.read_text(encoding="utf-8")
-    md_text = re.sub(r"(<details[^>]*>)\n(?!\n)", r"\1\n", md_text)
+    raw_md_text = md_path.read_text(encoding="utf-8")
+    md_text = re.sub(r"(<details[^>]*>)\n(?!\n)", r"\1\n", raw_md_text)
     md_text = re.sub(r"(</summary>)\n(?!\n)", r"\1\n\n", md_text)
     md_text = re.sub(r"(?<!\n)\n(</details>)", r"\n\n\1", md_text)
 
@@ -932,7 +3747,13 @@ def main() -> None:
         k: re.sub(r"\\(?:mathrm|mathbf|mathcal|operatorname)\{([^}]*)\}", r"\1", tex).replace("\\", "")
         for k, tex, _ in math_items
     }
-    structured_html, toc_chapters = enhance_html_structure(raw_html)
+    math_raw_tex = {k: tex for k, tex, _ in math_items}
+
+    structured_html, toc_chapters, heading_records = enhance_html_structure(raw_html)
+    for rec in heading_records:
+        for k, ptxt in math_plain.items():
+            if k in rec["title"]:
+                rec["title"] = rec["title"].replace(k, ptxt)
     for ch in toc_chapters:
         for k, ptxt in math_plain.items():
             if k in ch["title"]:
@@ -944,28 +3765,92 @@ def main() -> None:
 
     for key, khtml in rendered_math.items():
         if key.startswith("MATHBLOCK"):
-            wrapper = f'<div class="math-display">{khtml}</div>'
+            raw_tex = math_raw_tex.get(key, "")
+            eq_tags = ",".join(re.findall(r"\\tag\{([^}]+)\}", raw_tex))
+            tex_preview = html.escape(raw_tex[:750])
+            attrs = f' data-eq-tags="{html.escape(eq_tags)}" data-tex="{tex_preview}"' if eq_tags else f' data-tex="{tex_preview}"'
+            wrapper = f'<div class="math-display"{attrs}>{khtml}</div>'
             structured_html = structured_html.replace(f"<p>{key}</p>", wrapper)
             structured_html = structured_html.replace(key, wrapper)
         else:
             structured_html = structured_html.replace(key, khtml)
 
+    rag_corpus = build_rag_corpus(raw_md_text, heading_records)
+    print(
+        f"[textbook] Built RAG corpus: {rag_corpus['chunk_count']} chunks, "
+        f"{rag_corpus['equation_count']:,} indexed equations, {len(rag_corpus['figures']) // 3} indexed figures."
+    )
+
     sidebar_html = build_sidebar_html(toc_chapters)
+    local_tfjs = resolve_optional_local_tfjs()
+    env_tfjs_sha384 = os.environ.get("AOBA_TFJS_SHA384", "").strip()
 
     if args.standalone is not None:
         out_file = args.standalone.resolve()
         out_file.parent.mkdir(parents=True, exist_ok=True)
-        inline_css = f"<style>\n{build_inline_katex_css(katex_dir)}\n</style>"
+
+        def _inline_img_src(m: re.Match[str]) -> str:
+            rel_src = m.group(1)
+            if rel_src.startswith("data:"):
+                return m.group(0)
+            candidates = [
+                md_path.parent / rel_src,
+                md_path.parent.parent / rel_src,
+                REPO_ROOT / "docs" / rel_src,
+                out_file.parent / rel_src,
+            ]
+            for cand in candidates:
+                if cand.is_file():
+                    mime = "image/svg+xml" if cand.suffix.lower() == ".svg" else "image/png"
+                    b64_img = base64.b64encode(cand.read_bytes()).decode("ascii")
+                    return f'src="data:{mime};base64,{b64_img}"'
+            raise FileNotFoundError(f"Standalone image asset not found for {rel_src}")
+
+        structured_standalone = re.sub(r'(?<=\s)src="([^"]+)"', _inline_img_src, structured_html)
+
+        katex_js_path = katex_dir / "dist" / "katex.min.js"
+        if not katex_js_path.is_file():
+            katex_js_path = katex_dir / "dist" / "katex.js"
+        katex_js_inline = katex_js_path.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
+        inline_head = f"<style>\n{build_inline_katex_css(katex_dir)}\n</style>\n<script>\n{katex_js_inline}\n</script>"
         icon_svg = REPO_ROOT / "docs" / "assets" / "aoba_icon.svg"
         if icon_svg.is_file():
             b64 = base64.b64encode(icon_svg.read_bytes()).decode("ascii")
             brand_icon = f'<img src="data:image/svg+xml;base64,{b64}" alt="AOBA" class="brand-icon">'
         else:
             brand_icon = ""
-        full_html = build_html_document(structured_html, sidebar_html, inline_css, brand_icon)
-        n_imgs = audit_html(full_html, structured_html, out_file.parent)
+
+        rag_json_safe = (
+            json.dumps(rag_corpus, ensure_ascii=False)
+            .replace("</script>", "<\\/script>")
+            .replace("<!--", "<\\!--")
+        )
+        inline_rag = f'<script id="aoba-rag-inline" type="application/json">{rag_json_safe}</script>'
+
+        worker_js_code = build_worker_js(PINNED_TFJS_CDN_URL, env_tfjs_sha384)
+        app_js_code = build_app_js(
+            args.github_repo,
+            is_standalone=True,
+            tfjs_url=PINNED_TFJS_CDN_URL,
+            tfjs_sha384=env_tfjs_sha384,
+            worker_js_code=worker_js_code,
+        ).replace("</script>", "<\\/script>")
+        app_script_tag = f"<script>\n{app_js_code}\n</script>"
+
+        full_html = build_html_document(
+            structured_standalone,
+            sidebar_html,
+            inline_head,
+            brand_icon,
+            app_script_tag,
+            inline_rag_script=inline_rag,
+        )
+        n_imgs = audit_html(full_html, structured_standalone, out_file.parent, check_no_inline_handlers=True)
         out_file.write_text(full_html, encoding="utf-8")
-        print(f"[textbook] Built standalone HTML: {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MB, {n_imgs} vector figures)")
+        print(
+            f"[textbook] Built hardened standalone HTML: {out_file} "
+            f"({out_file.stat().st_size / 1024 / 1024:.2f} MB, {n_imgs} vector figures)"
+        )
         return
 
     out_dir: Path = args.out_dir.resolve()
@@ -985,13 +3870,44 @@ def main() -> None:
     prepare_katex_web_assets(katex_dir, out_dir)
     write_cloudflare_headers(out_dir)
 
+    if local_tfjs is not None:
+        vendor_dir = out_dir / "vendor"
+        vendor_dir.mkdir(parents=True, exist_ok=True)
+        dest_tfjs = vendor_dir / "transformers.min.js"
+        shutil.copy2(local_tfjs, dest_tfjs)
+        tfjs_url_web = "./vendor/transformers.min.js"
+        tfjs_sha384_web = compute_sha384_sri(dest_tfjs.read_bytes())
+    else:
+        tfjs_url_web = PINNED_TFJS_CDN_URL
+        tfjs_sha384_web = env_tfjs_sha384
+
+    worker_js_code = build_worker_js(tfjs_url_web, tfjs_sha384_web)
+    (out_dir / "gemma-worker.js").write_text(worker_js_code, encoding="utf-8")
+
+    app_js_code = build_app_js(
+        args.github_repo,
+        is_standalone=False,
+        tfjs_url=tfjs_url_web,
+        tfjs_sha384=tfjs_sha384_web,
+        worker_js_code="",
+    )
+    (out_dir / "app.js").write_text(app_js_code, encoding="utf-8")
+
+    rag_path = out_dir / "textbook_rag.json"
+    rag_path.write_text(json.dumps(rag_corpus, ensure_ascii=False), encoding="utf-8")
+
     katex_link = '<link rel="stylesheet" href="katex/katex.min.css">'
     brand_icon = '<img src="assets/aoba_icon.svg" alt="AOBA" class="brand-icon">'
-    full_html = build_html_document(structured_html, sidebar_html, katex_link, brand_icon)
+    app_script_tag = '<script src="app.js" defer></script>'
+    full_html = build_html_document(structured_html, sidebar_html, katex_link, brand_icon, app_script_tag)
 
     index_path = out_dir / "index.html"
     index_path.write_text(full_html, encoding="utf-8")
-    n_imgs = audit_html(full_html, structured_html, out_dir)
+    n_imgs = audit_html(full_html, structured_html, out_dir, check_no_inline_handlers=True)
+
+    inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", full_html, flags=re.I)
+    if inline_scripts:
+        raise RuntimeError(f"CSP audit failed: unexpected inline <script> tag in site/index.html: {inline_scripts}")
 
     total_bytes = 0
     for fpath in out_dir.rglob("*"):
@@ -1003,10 +3919,11 @@ def main() -> None:
                     f"File {fpath} ({sz / 1024 / 1024:.2f} MiB) exceeds Cloudflare Pages 25 MiB limit!"
                 )
 
-    print("=== AOBA ESM TEXTBOOK STATIC SITE BUILT & VERIFIED ===")
+    print("=== AOBA HARDENED INTELLIGENT ESM TEXTBOOK SITE BUILT & VERIFIED ===")
     print(f"Output directory : {out_dir}")
     print(f"index.html size  : {index_path.stat().st_size / 1024 / 1024:.2f} MiB (limit: 25.00 MiB)")
-    print(f"Total site size  : {total_bytes / 1024 / 1024:.2f} MiB across all HTML, vector SVGs, and WOFF2 fonts")
+    print(f"RAG corpus size  : {rag_path.stat().st_size / 1024:.1f} KiB ({rag_corpus['chunk_count']} chunks, {rag_corpus['equation_count']:,} equations)")
+    print(f"Total site size  : {total_bytes / 1024 / 1024:.2f} MiB across all HTML, external JS, RAG JSON, vector SVGs, and KaTeX assets")
     print(f"Chapters / Secs  : {len(toc_chapters)} chapters, {sum(len(c['subs']) for c in toc_chapters)} subsections, {n_imgs} vector SVGs")
 
 
