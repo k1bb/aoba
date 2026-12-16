@@ -130,6 +130,7 @@ def build_discrete_hydrostatic_rcemip_crm(
     f_coriolis: float = 0.0,
     pert_amplitude_k: float = 0.05,
     seed: int = 42,
+    microphysics_scheme: str = "one_moment",
 ) -> CRMState:
     """Initialize a discretely hydrostatic RCEMIP 3D CRM state on `vgrid.device`.
 
@@ -191,7 +192,10 @@ def build_discrete_hydrostatic_rcemip_crm(
     zeros = torch.zeros(shape4, device=dev, dtype=dtype)
     w = torch.zeros((nz + 1, n_col, ny, nx), device=dev, dtype=dtype)
     qke = torch.full(shape4, 2.0 * TKE_MIN, device=dev, dtype=dtype)
-    f_cor = torch.full((n_col,), f_coriolis, device=dev, dtype=dtype)
+    f_cor = None if abs(float(f_coriolis)) <= 1.0e-12 else torch.full((n_col,), f_coriolis, device=dev, dtype=dtype)
+    mp_key = str(microphysics_scheme).strip().lower()
+    use_2m = mp_key in ("two_moment", "six_class_2m")
+    use_6c = mp_key == "six_class_2m"
 
     return CRMState(
         rho_d=rho_d,
@@ -208,6 +212,14 @@ def build_discrete_hydrostatic_rcemip_crm(
         dx=dx,
         dy=dy,
         f_coriolis=f_cor,
+        n_c=zeros.clone() if use_2m else None,
+        n_i=zeros.clone() if use_2m else None,
+        q_r=zeros.clone() if use_6c else None,
+        q_s=zeros.clone() if use_6c else None,
+        q_g=zeros.clone() if use_6c else None,
+        n_r=zeros.clone() if use_6c else None,
+        n_s=zeros.clone() if use_6c else None,
+        n_g=zeros.clone() if use_6c else None,
     )
 
 
@@ -2170,6 +2182,10 @@ def step_coupled_crm_rce(
     n_dyn_substeps: int = 2,
     rad_stride: int = 1,
     cached_rad_cache: dict[str, torch.Tensor] | None = None,
+    rad_scheme: str = "four_band",
+    microphysics_scheme: str = "one_moment",
+    fixed_sst_k: float | None = None,
+    compute_max_w: bool = True,
 ) -> RCEDiagnostics:
     """Advance coupled 3D CRM + Radiation + Surface + Two-Leaf Biosphere by `dt_crm` [s].
 
@@ -2208,7 +2224,11 @@ def step_coupled_crm_rce(
     v1_in = v0_sub if is_subgrid_sfc else _mean_sub(v0_sub)
     z_ref_rel = torch.clamp(vgrid.zeta_c[0] - sfc.bio.h_canopy.reshape(-1) * 0.65, min=5.0)
 
-    # 2. Subcolumn surface albedos & ICA 4-band radiative transfer across all [Nz, m_sub]
+    if fixed_sst_k is not None:
+        sfc.t_ocean_ml.fill_(float(fixed_sst_k))
+        sfc.m_seaice.zero_()
+
+    # 2. Subcolumn surface albedos & ICA radiative transfer across all [Nz, m_sub]
     alb_vd, alb_vf, alb_nd, alb_nf, _, lai_exp, _, _ = compute_surface_albedos(
         sfc, mu0_sfc.reshape(sfc.surf_type.shape)
     )
@@ -2232,25 +2252,99 @@ def step_coupled_crm_rce(
         temp_w[-1] = temp_sub[-1]
 
         s_toa = torch.full_like(mu0_sub, solar_constant)
-        rad = compute_four_band_radiation(
-            pres_c=pres_sub,
-            pres_w=pres_w,
-            temp_c=temp_sub,
-            temp_w=temp_w,
-            dz_c=vgrid.dzeta_c.view(nz, 1).expand(nz, m_sub),
-            rho_d_c=rho_sub,
-            qv_c=qv_sub,
-            qc_c=qc_sub,
-            qi_c=qi_sub,
-            t_sfc=t_rad_in,
-            albedo_vis=alb_vd_sub,
-            albedo_nir=alb_nd_sub,
-            mu0=mu0_sub,
-            s_toa=s_toa,
-            co2_ppmv=co2_ppmv,
-            albedo_vis_dif=alb_vf_sub,
-            albedo_nir_dif=alb_nf_sub,
-        )
+        rkey = str(rad_scheme).strip().lower()
+        if rkey == "four_band":
+            rad = compute_four_band_radiation(
+                pres_c=pres_sub,
+                pres_w=pres_w,
+                temp_c=temp_sub,
+                temp_w=temp_w,
+                dz_c=vgrid.dzeta_c.view(nz, 1).expand(nz, m_sub),
+                rho_d_c=rho_sub,
+                qv_c=qv_sub,
+                qc_c=qc_sub,
+                qi_c=qi_sub,
+                t_sfc=t_rad_in,
+                albedo_vis=alb_vd_sub,
+                albedo_nir=alb_nd_sub,
+                mu0=mu0_sub,
+                s_toa=s_toa,
+                co2_ppmv=co2_ppmv,
+                albedo_vis_dif=alb_vf_sub,
+                albedo_nir_dif=alb_nf_sub,
+            )
+        else:
+            from aoba.microphysics import diagnose_cloud_effective_radii
+            from aoba.ozone_forcing import resolve_ozone_provider
+            from aoba.surface import EMISSIVITY_OCEAN
+
+            re_l_3d, re_i_3d = diagnose_cloud_effective_radii(
+                rho_sub,
+                qc_sub,
+                qi_sub,
+                crm.n_c.reshape(nz, m_sub) if crm.n_c is not None else None,
+                crm.n_i.reshape(nz, m_sub) if crm.n_i is not None else None,
+                re_liq_fallback=10.8,
+                re_ice_fallback=60.0,
+            )
+            if crm.q_s is not None:
+                qi_pos = torch.clamp(qi_sub, min=0.0)
+                qs_pos = 0.18 * torch.clamp(crm.q_s.reshape(nz, m_sub), min=0.0)
+                qi_rad = qi_pos + qs_pos
+                inv_re = (qi_pos / torch.clamp(re_i_3d, min=10.0) + qs_pos / 150.0) / torch.clamp(qi_rad, min=1.0e-12)
+                rei_rad = torch.where(
+                    qi_rad > 1.0e-9,
+                    torch.clamp(1.0 / torch.clamp(inv_re, min=1.0 / 150.0), min=10.0, max=150.0),
+                    re_i_3d,
+                )
+            else:
+                qi_rad = qi_sub
+                rei_rad = re_i_3d
+
+            chi_sw = min(0.96, 0.79 + 0.21 * math.exp(-max(float(crm.dx) * 1.0e-3, 0.05) / 8.0))
+            o3_prov = cached_rad_cache.get("_o3_prov") if cached_rad_cache is not None else None
+            if o3_prov is None:
+                o3_prov = resolve_ozone_provider("rcemip")
+                if cached_rad_cache is not None:
+                    cached_rad_cache["_o3_prov"] = o3_prov  # type: ignore[assignment]
+            o3_vmr = o3_prov.compute_vmr(pres_sub)
+            dz_rad = vgrid.dzeta_c.view(nz, 1).expand(nz, m_sub)
+            if rkey == "rrtmgp":
+                from aoba.radiation_rrtmgp import compute_rrtmgp_radiation
+
+                rad = compute_rrtmgp_radiation(
+                    pres_c=pres_sub, pres_w=pres_w, temp_c=temp_sub, temp_w=temp_w,
+                    dz_c=dz_rad, rho_d_c=rho_sub, qv_c=qv_sub, qc_c=qc_sub, qi_c=qi_rad,
+                    t_sfc=t_rad_in, albedo_vis=alb_vd_sub, albedo_nir=alb_nd_sub,
+                    mu0=mu0_sub, s_toa=s_toa, co2_ppmv=co2_ppmv, emiss_sfc=EMISSIVITY_OCEAN,
+                    re_liq_um=re_l_3d, re_ice_um=rei_rad, cloud_sw_inhomog=chi_sw,
+                    albedo_vis_dif=alb_vf_sub, albedo_nir_dif=alb_nf_sub,
+                    o3_vmr_c=o3_vmr, o3_lw_coupling=True,
+                )
+            elif rkey == "ckd_hd":
+                from aoba.radiation_hd import compute_ckd_hd_radiation
+
+                rad = compute_ckd_hd_radiation(
+                    pres_c=pres_sub, pres_w=pres_w, temp_c=temp_sub, temp_w=temp_w,
+                    dz_c=dz_rad, rho_d_c=rho_sub, qv_c=qv_sub, qc_c=qc_sub, qi_c=qi_rad,
+                    t_sfc=t_rad_in, albedo_vis=alb_vd_sub, albedo_nir=alb_nd_sub,
+                    mu0=mu0_sub, s_toa=s_toa, co2_ppmv=co2_ppmv, emiss_sfc=EMISSIVITY_OCEAN,
+                    re_liq_um=re_l_3d, re_ice_um=rei_rad, cloud_sw_inhomog=chi_sw,
+                    albedo_vis_dif=alb_vf_sub, albedo_nir_dif=alb_nf_sub,
+                    o3_vmr_c=o3_vmr, o3_lw_coupling=True,
+                )
+            else:
+                from aoba.radiation_ckd import compute_ckd_radiation
+
+                rad = compute_ckd_radiation(
+                    pres_c=pres_sub, pres_w=pres_w, temp_c=temp_sub, temp_w=temp_w,
+                    dz_c=dz_rad, rho_d_c=rho_sub, qv_c=qv_sub, qc_c=qc_sub, qi_c=qi_rad,
+                    t_sfc=t_rad_in, albedo_vis=alb_vd_sub, albedo_nir=alb_nd_sub,
+                    mu0=mu0_sub, s_toa=s_toa, co2_ppmv=co2_ppmv, emiss_sfc=EMISSIVITY_OCEAN,
+                    re_liq_um=re_l_3d, re_ice_um=rei_rad, cloud_sw_inhomog=chi_sw,
+                    albedo_vis_dif=alb_vf_sub, albedo_nir_dif=alb_nf_sub,
+                    o3_vmr_c=o3_vmr, o3_lw_coupling=True,
+                )
         dt_rad = rad.q_rad_net.reshape(nz, n_col, ny, nx)
         sw1_dir_sub, sw1_dif_sub = rad.sfc_sw1_dir_dn, rad.sfc_sw1_dif_dn
         sw2_dir_sub, sw2_dif_sub = rad.sfc_sw2_dir_dn, rad.sfc_sw2_dif_dn
@@ -2305,7 +2399,22 @@ def step_coupled_crm_rce(
         dt=dt_crm,
     )
 
-    # 4. 3D CRM Dynamics + Zalesak FCT + MYNN 2.5 + SAM Microphysics
+    if fixed_sst_k is not None:
+        sfc.t_ocean_ml.fill_(float(fixed_sst_k))
+        sfc.m_seaice.zero_()
+
+    is_ocean_sub = cached_rad_cache.get("_is_ocn_sub") if cached_rad_cache is not None else None
+    if is_ocean_sub is None:
+        st_flat = sfc.surf_type.reshape(-1) == 0
+        is_ocean_sub = (
+            st_flat.reshape(n_col, ny, nx)
+            if is_subgrid_sfc
+            else st_flat.view(n_col, 1, 1).expand(n_col, ny, nx)
+        )
+        if cached_rad_cache is not None:
+            cached_rad_cache["_is_ocn_sub"] = is_ocean_sub
+
+    # 4. 3D CRM Dynamics + Zalesak FCT + MYNN 2.5 + Microphysics
     sp_out = step_crm_physics_and_dynamics(
         crm=crm,
         vgrid=vgrid,
@@ -2313,6 +2422,9 @@ def step_coupled_crm_rce(
         n_dyn_substeps=n_dyn_substeps,
         sfc_fluxes=sfc_diag,
         rad_heating_k_s=dt_rad,
+        microphysics_scheme=microphysics_scheme,
+        is_ocean_sub=is_ocean_sub,
+        u_sfc_sub=torch.hypot(u0_sub, v0_sub).reshape(n_col, ny, nx),
     )
     rain_next_in = sp_out.precip_rain_sub.reshape(m_sub) if (is_subgrid_sfc and sp_out.precip_rain_sub is not None) else sp_out.precip_rain
     snow_next_in = sp_out.precip_snow_sub.reshape(m_sub) if (is_subgrid_sfc and sp_out.precip_snow_sub is not None) else sp_out.precip_snow
@@ -2321,46 +2433,47 @@ def step_coupled_crm_rce(
         cached_rad_cache["snow"] = snow_next_in
 
     # 5. Daily EEO acclimation & LAI update once per simulated solar day
-    steps_per_day = max(int(round(C.SECONDS_PER_DAY / dt_crm)), 1)
-    has_veg_rce = cached_rad_cache.get("_has_veg_bool") if cached_rad_cache is not None else None
-    if has_veg_rce is None:
-        has_veg_rce = bool((sfc.surf_type == 1).any().item())
-        if cached_rad_cache is not None:
-            cached_rad_cache["_has_veg_bool"] = has_veg_rce  # type: ignore[assignment]
-    if (step_idx + 1) % steps_per_day == 0 and has_veg_rce:
-        is_veg = sfc.surf_type == 1
-        es_1 = 611.2 * torch.exp(17.67 * (temp1_in - C.T_FREEZE) / torch.clamp(temp1_in - 29.65, min=10.0))
-        e_1 = qv1_in * pres1_in / (C.EPS_WATER + (1.0 - C.EPS_WATER) * qv1_in)
-        vpd_1 = torch.clamp(es_1 - e_1, min=50.0)
-        update_daily_acclimation_smith(
-            bio=sfc.bio,
-            midday_vis_beam=sw1_dir,
-            midday_vis_diff=sw1_dif,
-            midday_mu0=torch.clamp(mu0_sfc, min=0.1),
-            midday_temp=temp1_in + 1.5,
-            midday_vpd=vpd_1,
-            night_temp=temp1_in - 3.0,
-            pres_sfc=pres_sfc_in,
-            co2_ppmv=co2_ppmv,
-            lai_exposed=lai_exp,
-            is_vegetated_land=is_veg,
-        )
-        precip_mm_day = (rain_next_in + snow_next_in) * C.SECONDS_PER_DAY
-        pet_mm_day = torch.clamp((sw1_dir + sw1_dif + sw2_dir + sw2_dif) * C.SECONDS_PER_DAY / C.L_V0, min=0.1)
-        ppfd_mol_day = (4.57 * sw1_dir + 4.24 * sw1_dif) * 1.0e-6 * C.SECONDS_PER_DAY
-        ws_beta = compute_optimal_soil_water_beta(sfc.w_root, sfc.bio)
-        update_daily_lai_root_height(
-            bio=sfc.bio,
-            daily_precip_mm=precip_mm_day,
-            daily_pet_mm=pet_mm_day,
-            daily_ppfd_mol_m2=ppfd_mol_day,
-            daily_temp_k=temp1_in,
-            daily_vpd_pa=vpd_1,
-            pres_sfc=pres_sfc_in,
-            co2_ppmv=co2_ppmv,
-            water_stress_beta=ws_beta,
-            is_vegetated_land=is_veg,
-        )
+    if fixed_sst_k is None:
+        steps_per_day = max(int(round(C.SECONDS_PER_DAY / dt_crm)), 1)
+        has_veg_rce = cached_rad_cache.get("_has_veg_bool") if cached_rad_cache is not None else None
+        if has_veg_rce is None:
+            has_veg_rce = bool((sfc.surf_type == 1).any().item())
+            if cached_rad_cache is not None:
+                cached_rad_cache["_has_veg_bool"] = has_veg_rce  # type: ignore[assignment]
+        if (step_idx + 1) % steps_per_day == 0 and has_veg_rce:
+            is_veg = sfc.surf_type == 1
+            es_1 = 611.2 * torch.exp(17.67 * (temp1_in - C.T_FREEZE) / torch.clamp(temp1_in - 29.65, min=10.0))
+            e_1 = qv1_in * pres1_in / (C.EPS_WATER + (1.0 - C.EPS_WATER) * qv1_in)
+            vpd_1 = torch.clamp(es_1 - e_1, min=50.0)
+            update_daily_acclimation_smith(
+                bio=sfc.bio,
+                midday_vis_beam=sw1_dir,
+                midday_vis_diff=sw1_dif,
+                midday_mu0=torch.clamp(mu0_sfc, min=0.1),
+                midday_temp=temp1_in + 1.5,
+                midday_vpd=vpd_1,
+                night_temp=temp1_in - 3.0,
+                pres_sfc=pres_sfc_in,
+                co2_ppmv=co2_ppmv,
+                lai_exposed=lai_exp,
+                is_vegetated_land=is_veg,
+            )
+            precip_mm_day = (rain_next_in + snow_next_in) * C.SECONDS_PER_DAY
+            pet_mm_day = torch.clamp((sw1_dir + sw1_dif + sw2_dir + sw2_dif) * C.SECONDS_PER_DAY / C.L_V0, min=0.1)
+            ppfd_mol_day = (4.57 * sw1_dir + 4.24 * sw1_dif) * 1.0e-6 * C.SECONDS_PER_DAY
+            ws_beta = compute_optimal_soil_water_beta(sfc.w_root, sfc.bio)
+            update_daily_lai_root_height(
+                bio=sfc.bio,
+                daily_precip_mm=precip_mm_day,
+                daily_pet_mm=pet_mm_day,
+                daily_ppfd_mol_m2=ppfd_mol_day,
+                daily_temp_k=temp1_in,
+                daily_vpd_pa=vpd_1,
+                pres_sfc=pres_sfc_in,
+                co2_ppmv=co2_ppmv,
+                water_stress_beta=ws_beta,
+                is_vegetated_land=is_veg,
+            )
 
     shf_out = _mean_sub(sfc_diag.shf) if is_subgrid_sfc else sfc_diag.shf
     lhf_out = _mean_sub(sfc_diag.lhf) if is_subgrid_sfc else sfc_diag.lhf
@@ -2373,5 +2486,5 @@ def step_coupled_crm_rce(
         shf=shf_out,
         lhf=lhf_out,
         gpp=gpp_out,
-        max_w=float(crm.w.abs().max().item()),
+        max_w=float(crm.w.abs().max().item()) if compute_max_w else 0.0,
     )

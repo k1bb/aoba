@@ -13,10 +13,17 @@ import pytest
 import torch
 
 from aoba.coupled_model import AOBAConfig, init_aoba_model, step_aoba_model
-from aoba.crm import build_discrete_hydrostatic_rcemip_crm, fct_advect_3d, step_crm_rk3_hevi
+from aoba.crm import (
+    _get_crm_lid_vgrid,
+    build_discrete_hydrostatic_rcemip_crm,
+    fct_advect_3d,
+    step_coupled_crm_rce,
+    step_crm_rk3_hevi,
+)
 from aoba.kernels import _all_shader_src, _get_gpu_lib, dispatch_crm_fct_multi_metal
 from aoba.kernels_cuda import transpile_metal_to_cuda
 from aoba.kernels_esm import run_explicit_bulk_lightning_metal
+from aoba.surface import SURF_OCEAN, init_surface_state
 from aoba.vertical_grid import build_vertical_grid
 
 
@@ -47,7 +54,7 @@ def test_metal_to_cuda_transpilation_3dcrm() -> None:
 
 
 @pytest.mark.parametrize("device", _gpu_devices())
-@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (18, 18)])
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (18, 18), (24, 24)])
 def test_3d_fct_11_gpu_cpu_parity_and_conservation(device: str, shape_xy: tuple[int, int]) -> None:
     """Verify 3D FCT GPU kernel matches CPU reference and preserves mass & positivity."""
     ny, nx = shape_xy
@@ -237,3 +244,58 @@ def test_sequential_model_reinit_safety_with_3dcrm(device: str) -> None:
         assert torch.isfinite(state.atmos.theta_m).all()
         assert torch.isfinite(state.crm.theta_m).all()
         del state
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_coupled_3d_rce_production_physics_step(device: str) -> None:
+    """Verify standalone 3D RCE step with RRTMGP, 6-class 2M microphysics, & fixed SST=300K."""
+    dev = torch.device(device)
+    vg_full = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=dev)
+    kl = int(torch.nonzero(vg_full.zeta_w.cpu() >= 28000.0, as_tuple=False)[0].item())
+    vgrid = _get_crm_lid_vgrid(vg_full, kl)
+
+    n_xy = 8
+    crm = build_discrete_hydrostatic_rcemip_crm(
+        vgrid,
+        n_col=1,
+        ny=n_xy,
+        nx=n_xy,
+        dx=4000.0,
+        dy=4000.0,
+        t_sfc=300.0,
+        f_coriolis=0.0,
+        pert_amplitude_k=0.10,
+        microphysics_scheme="six_class_2m",
+    )
+    assert crm.f_coriolis is None
+    assert crm.q_r is not None and crm.n_c is not None
+
+    sfc = init_surface_state(
+        torch.full((n_xy * n_xy,), SURF_OCEAN, device=dev, dtype=torch.int64),
+        t_init=300.0,
+    )
+    mu0 = torch.tensor([0.7426], device=dev)
+    rad_cache: dict[str, torch.Tensor] = {}
+    for step_idx in range(3):
+        diag = step_coupled_crm_rce(
+            crm=crm,
+            sfc=sfc,
+            vgrid=vgrid,
+            dt_crm=120.0,
+            step_idx=step_idx,
+            cos_zenith=mu0,
+            solar_constant=551.58,
+            co2_ppmv=348.0,
+            n_dyn_substeps=1,
+            rad_stride=5,
+            cached_rad_cache=rad_cache,
+            rad_scheme="rrtmgp",
+            microphysics_scheme="six_class_2m",
+            fixed_sst_k=300.0,
+            compute_max_w=False,
+        )
+    assert torch.allclose(sfc.t_ocean_ml, torch.full_like(sfc.t_ocean_ml, 300.0))
+    assert (sfc.m_seaice == 0.0).all()
+    assert torch.isfinite(diag.olr).all() and torch.isfinite(diag.asr).all()
+    assert torch.isfinite(diag.precip_tot).all()
+    assert torch.isfinite(crm.theta_m).all() and (crm.q_v >= 0.0).all()

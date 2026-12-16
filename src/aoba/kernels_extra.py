@@ -10378,26 +10378,79 @@ def run_crm_fct_multi_metal(
         fx_c = fx.contiguous()
         fy_c = fy.contiguous()
         fz_c = fz.contiguous()
+        vol_pts = nz * n_col * ny * nx
+        max_elems = 160_000_000 if (q0.device.type == "cuda" and n_col == 1) else 45_000_000
+        b_chunk = n_tr if (n_tr * vol_pts <= max_elems) else (4 if (4 * vol_pts <= max_elems) else 1)
         if clone_out:
+            if b_chunk == n_tr:
+                q_all = run_crm_fct_advect_metal(
+                    lib, torch.stack(list(qs), dim=0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt
+                )
+                return tuple(q_all[i] for i in range(n_tr))
+            if b_chunk > 1:
+                chunks = [
+                    run_crm_fct_advect_metal(
+                        lib, torch.stack(list(qs[s : s + b_chunk]), dim=0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt
+                    )
+                    for s in range(0, n_tr, b_chunk)
+                ]
+                return tuple(c[j] for c in chunks for j in range(c.shape[0]))
             outs = tuple(
                 run_crm_fct_advect_metal(lib, q.unsqueeze(0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt)[0]
                 for q in qs
             )
             return outs
         dev = q0.device
-        ws_k = (dev.type, resolve_device_index(dev), n_tr, nz, n_col, ny, nx)
+        ws_k = (dev.type, resolve_device_index(dev), n_tr, nz, n_col, ny, nx, "bank")
         banks = _FCT_MULTI_WS_CACHE.get(ws_k)
         if banks is None:
-            b0 = tuple(torch.empty_like(q0) for _ in range(n_tr))
-            b1 = tuple(torch.empty_like(q0) for _ in range(n_tr))
-            banks = (b0, b1)
+            bank0 = torch.empty((n_tr, nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+            bank1 = torch.empty((n_tr, nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+            b0 = tuple(bank0[i] for i in range(n_tr))
+            b1 = tuple(bank1[i] for i in range(n_tr))
+            banks = (bank0, bank1, b0, b1)  # type: ignore[assignment]
             _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
-        b0, b1 = banks
-        outs = b1 if q0.data_ptr() == b0[0].data_ptr() else b0
+        bank0, bank1, b0, b1 = banks  # type: ignore[misc]
+        use_b1 = q0.data_ptr() == b0[0].data_ptr()
+        bank_out = bank1 if use_b1 else bank0
+        outs = b1 if use_b1 else b0
+        if b_chunk == n_tr:
+            in_is_b0 = all(qs[i].data_ptr() == b0[i].data_ptr() and qs[i].is_contiguous() for i in range(n_tr))
+            in_is_b1 = (not in_is_b0) and all(
+                qs[i].data_ptr() == b1[i].data_ptr() and qs[i].is_contiguous() for i in range(n_tr)
+            )
+            if in_is_b0:
+                q_in = bank0
+                bank_out = bank1
+                outs = b1
+            elif in_is_b1:
+                q_in = bank1
+                bank_out = bank0
+                outs = b0
+            else:
+                q_in_src = bank1 if (bank_out is bank0) else bank0
+                if not any(q.data_ptr() == q_in_src[i].data_ptr() for q in qs for i in range(n_tr)):
+                    torch.stack(list(qs), dim=0, out=q_in_src)
+                    q_in = q_in_src
+                else:
+                    q_in = torch.stack(list(qs), dim=0)
+            run_crm_fct_advect_metal(
+                lib, q_in, ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt,
+                q_out=bank_out,
+            )
+            return outs
+        if b_chunk > 1:
+            for s in range(0, n_tr, b_chunk):
+                k = min(b_chunk, n_tr - s)
+                run_crm_fct_advect_metal(
+                    lib, torch.stack(list(qs[s : s + k]), dim=0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt,
+                    q_out=bank_out[s : s + k],
+                )
+            return outs
         for i, q in enumerate(qs):
             run_crm_fct_advect_metal(
                 lib, q.unsqueeze(0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt,
-                q_out=outs[i].unsqueeze(0),
+                q_out=bank_out[i : i + 1],
             )
         return outs
     q_all = run_crm_fct_advect_metal(
