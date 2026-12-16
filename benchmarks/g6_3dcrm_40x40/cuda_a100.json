@@ -1,0 +1,392 @@
+{
+  "device": "cuda:0",
+  "chip_name": "NVIDIA A100-SXM4-40GB",
+  "gpu_cores": 108,
+  "device_mem_gb": 39.5,
+  "grid": {
+    "glevel": 6,
+    "nc": 40962,
+    "ocean_glevel": 7,
+    "nz": 64,
+    "dt_host": 720.0,
+    "crm_nx": 40,
+    "crm_ny": 40,
+    "crm_dx": 1250.0,
+    "crm_sfc_tiles": 4,
+    "rad_stride": 5
+  },
+  "suite1_throughput": [
+    {
+      "label": "N08_6c2m",
+      "n_pool_target": 8,
+      "n_pool_actual": 8,
+      "stride": 5121,
+      "microphysics": "six_class_2m",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 193.072,
+      "sypd": 10.217,
+      "peak_vram_gb": 23.922,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N12_6c2m",
+      "n_pool_target": 12,
+      "n_pool_actual": 12,
+      "stride": 3414,
+      "microphysics": "six_class_2m",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 231.732,
+      "sypd": 8.512,
+      "peak_vram_gb": 24.609,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N16_6c2m",
+      "n_pool_target": 16,
+      "n_pool_actual": 16,
+      "stride": 2561,
+      "microphysics": "six_class_2m",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 270.735,
+      "sypd": 7.286,
+      "peak_vram_gb": 25.443,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N24_6c2m",
+      "n_pool_target": 24,
+      "n_pool_actual": 24,
+      "stride": 1707,
+      "microphysics": "six_class_2m",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 354.183,
+      "sypd": 5.569,
+      "peak_vram_gb": 26.747,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N32_6c2m",
+      "n_pool_target": 32,
+      "n_pool_actual": 32,
+      "stride": 1281,
+      "microphysics": "six_class_2m",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 435.661,
+      "sypd": 4.528,
+      "peak_vram_gb": 28.408,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N12_2m",
+      "n_pool_target": 12,
+      "n_pool_actual": 12,
+      "stride": 3414,
+      "microphysics": "two_moment",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 220.474,
+      "sypd": 8.947,
+      "peak_vram_gb": 27.029,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N16_2m",
+      "n_pool_target": 16,
+      "n_pool_actual": 16,
+      "stride": 2561,
+      "microphysics": "two_moment",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 255.657,
+      "sypd": 7.716,
+      "peak_vram_gb": 27.261,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N24_2m",
+      "n_pool_target": 24,
+      "n_pool_actual": 24,
+      "stride": 1707,
+      "microphysics": "two_moment",
+      "moist_subcycles_env": null,
+      "timed_steps": 15,
+      "ms_per_step": 331.074,
+      "sypd": 5.958,
+      "peak_vram_gb": 27.692,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    },
+    {
+      "label": "N16_2m_moist2",
+      "n_pool_target": 16,
+      "n_pool_actual": 16,
+      "stride": 2561,
+      "microphysics": "two_moment",
+      "moist_subcycles_env": 2,
+      "timed_steps": 15,
+      "ms_per_step": 255.757,
+      "sypd": 7.713,
+      "peak_vram_gb": 27.42,
+      "est_resident_gb": 12.24,
+      "finite_ok": true,
+      "status": "ok"
+    }
+  ],
+  "suite2_breakdown": [
+    {
+      "microphysics": "six_class_2m",
+      "stride": 2561,
+      "n_pool_actual": 16,
+      "timed_steps": 10,
+      "wall_ms_per_step_sync": 341.017,
+      "components": {
+        "Surface_EEO": {
+          "inc_ms_per_step": 9.655,
+          "exc_ms_per_step": 9.655,
+          "calls_per_step": 1.0
+        },
+        "Ocean_3D_OGCM_SeaIce_BGC": {
+          "inc_ms_per_step": 31.719,
+          "exc_ms_per_step": 31.719,
+          "calls_per_step": 0.3
+        },
+        "Host_Oro_GWD": {
+          "inc_ms_per_step": 0.367,
+          "exc_ms_per_step": 0.367,
+          "calls_per_step": 1.0
+        },
+        "Host_NonOro_GWD": {
+          "inc_ms_per_step": 3.55,
+          "exc_ms_per_step": 3.55,
+          "calls_per_step": 1.0
+        },
+        "Host_SCVT_Dycore": {
+          "inc_ms_per_step": 27.83,
+          "exc_ms_per_step": 27.83,
+          "calls_per_step": 1.0
+        },
+        "Host_SCVT_FCT": {
+          "inc_ms_per_step": 4.486,
+          "exc_ms_per_step": 4.486,
+          "calls_per_step": 2.0
+        },
+        "CRM_3D_SGS": {
+          "inc_ms_per_step": 2.179,
+          "exc_ms_per_step": 2.179,
+          "calls_per_step": 6.0
+        },
+        "CRM_RK3_HEVI_Dyn": {
+          "inc_ms_per_step": 137.462,
+          "exc_ms_per_step": 137.462,
+          "calls_per_step": 24.0
+        },
+        "CRM_3D_FCT_Metal": {
+          "inc_ms_per_step": 26.936,
+          "exc_ms_per_step": 26.936,
+          "calls_per_step": 24.0
+        },
+        "CRM_MYNN25": {
+          "inc_ms_per_step": 1.415,
+          "exc_ms_per_step": 1.415,
+          "calls_per_step": 2.0
+        },
+        "CRM_MP_6Class2M": {
+          "inc_ms_per_step": 0.599,
+          "exc_ms_per_step": 0.599,
+          "calls_per_step": 2.0
+        },
+        "Teacher_3D_CRM": {
+          "inc_ms_per_step": 179.515,
+          "exc_ms_per_step": 10.924,
+          "calls_per_step": 1.0
+        },
+        "CRM_Student_Predict": {
+          "inc_ms_per_step": 5.585,
+          "exc_ms_per_step": 5.585,
+          "calls_per_step": 1.4
+        },
+        "CRM_Shadow_Eval": {
+          "inc_ms_per_step": 1.744,
+          "exc_ms_per_step": 1.114,
+          "calls_per_step": 0.4
+        },
+        "CRM_Student_Train": {
+          "inc_ms_per_step": 0.42,
+          "exc_ms_per_step": 0.42,
+          "calls_per_step": 1.0
+        },
+        "Lightning_OSSP": {
+          "inc_ms_per_step": 11.771,
+          "exc_ms_per_step": 11.771,
+          "calls_per_step": 1.0
+        },
+        "TOTAL_STEP": {
+          "inc_ms_per_step": 340.996,
+          "exc_ms_per_step": 55.038,
+          "calls_per_step": 1.0
+        },
+        "Rad_3D_TICA_Prep": {
+          "inc_ms_per_step": 0.332,
+          "exc_ms_per_step": 0.332,
+          "calls_per_step": 0.2
+        },
+        "Rad_Full_RRTMGP": {
+          "inc_ms_per_step": 6.153,
+          "exc_ms_per_step": 6.153,
+          "calls_per_step": 0.4
+        },
+        "Rad_Student_Predict": {
+          "inc_ms_per_step": 1.262,
+          "exc_ms_per_step": 1.262,
+          "calls_per_step": 0.4
+        },
+        "Rad_Shadow_Eval": {
+          "inc_ms_per_step": 0.385,
+          "exc_ms_per_step": 0.23,
+          "calls_per_step": 0.2
+        },
+        "Rad_Student_Train": {
+          "inc_ms_per_step": 1.969,
+          "exc_ms_per_step": 1.969,
+          "calls_per_step": 0.2
+        }
+      },
+      "status": "ok"
+    },
+    {
+      "microphysics": "two_moment",
+      "stride": 2561,
+      "n_pool_actual": 16,
+      "timed_steps": 10,
+      "wall_ms_per_step_sync": 320.584,
+      "components": {
+        "Surface_EEO": {
+          "inc_ms_per_step": 9.513,
+          "exc_ms_per_step": 9.513,
+          "calls_per_step": 1.0
+        },
+        "Ocean_3D_OGCM_SeaIce_BGC": {
+          "inc_ms_per_step": 31.829,
+          "exc_ms_per_step": 31.829,
+          "calls_per_step": 0.3
+        },
+        "Host_Oro_GWD": {
+          "inc_ms_per_step": 0.365,
+          "exc_ms_per_step": 0.365,
+          "calls_per_step": 1.0
+        },
+        "Host_NonOro_GWD": {
+          "inc_ms_per_step": 3.582,
+          "exc_ms_per_step": 3.582,
+          "calls_per_step": 1.0
+        },
+        "Host_SCVT_Dycore": {
+          "inc_ms_per_step": 27.827,
+          "exc_ms_per_step": 27.827,
+          "calls_per_step": 1.0
+        },
+        "Host_SCVT_FCT": {
+          "inc_ms_per_step": 4.481,
+          "exc_ms_per_step": 4.481,
+          "calls_per_step": 2.0
+        },
+        "CRM_3D_SGS": {
+          "inc_ms_per_step": 2.271,
+          "exc_ms_per_step": 2.271,
+          "calls_per_step": 6.0
+        },
+        "CRM_RK3_HEVI_Dyn": {
+          "inc_ms_per_step": 137.437,
+          "exc_ms_per_step": 137.437,
+          "calls_per_step": 24.0
+        },
+        "CRM_MYNN25": {
+          "inc_ms_per_step": 1.432,
+          "exc_ms_per_step": 1.432,
+          "calls_per_step": 2.0
+        },
+        "CRM_MP_2Moment": {
+          "inc_ms_per_step": 0.924,
+          "exc_ms_per_step": 0.924,
+          "calls_per_step": 2.0
+        },
+        "Teacher_3D_CRM": {
+          "inc_ms_per_step": 160.535,
+          "exc_ms_per_step": 18.47,
+          "calls_per_step": 1.0
+        },
+        "CRM_Student_Predict": {
+          "inc_ms_per_step": 5.571,
+          "exc_ms_per_step": 5.571,
+          "calls_per_step": 1.4
+        },
+        "CRM_Shadow_Eval": {
+          "inc_ms_per_step": 1.725,
+          "exc_ms_per_step": 1.108,
+          "calls_per_step": 0.4
+        },
+        "CRM_Student_Train": {
+          "inc_ms_per_step": 0.42,
+          "exc_ms_per_step": 0.42,
+          "calls_per_step": 1.0
+        },
+        "Lightning_OSSP": {
+          "inc_ms_per_step": 11.246,
+          "exc_ms_per_step": 11.246,
+          "calls_per_step": 1.0
+        },
+        "TOTAL_STEP": {
+          "inc_ms_per_step": 320.564,
+          "exc_ms_per_step": 54.308,
+          "calls_per_step": 1.0
+        },
+        "Rad_3D_TICA_Prep": {
+          "inc_ms_per_step": 0.256,
+          "exc_ms_per_step": 0.256,
+          "calls_per_step": 0.2
+        },
+        "Rad_Full_RRTMGP": {
+          "inc_ms_per_step": 6.143,
+          "exc_ms_per_step": 6.143,
+          "calls_per_step": 0.4
+        },
+        "Rad_Student_Predict": {
+          "inc_ms_per_step": 1.264,
+          "exc_ms_per_step": 1.264,
+          "calls_per_step": 0.4
+        },
+        "Rad_Shadow_Eval": {
+          "inc_ms_per_step": 0.382,
+          "exc_ms_per_step": 0.226,
+          "calls_per_step": 0.2
+        },
+        "Rad_Student_Train": {
+          "inc_ms_per_step": 1.89,
+          "exc_ms_per_step": 1.89,
+          "calls_per_step": 0.2
+        }
+      },
+      "status": "ok"
+    }
+  ]
+}

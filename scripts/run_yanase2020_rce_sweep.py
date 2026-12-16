@@ -270,7 +270,11 @@ def run_single_case(
             "day45_50_pw_mean": d45_pw_mean,
             "day45_50_pw_std": d45_pw_std,
             "day45_50_pw_iqr": d45_pw_iqr,
-            "aggregated": (d45_pw_lt_30 >= 0.10) if (completed and d45_pw_lt_30 is not None) else None,
+            "aggregated": (
+                bool(d45_pw_lt_30 >= 0.04 and d45_pw_std is not None and d45_pw_std >= 4.0)
+                if (completed and d45_pw_lt_30 is not None)
+                else None
+            ),
             "series": series,
         }
 

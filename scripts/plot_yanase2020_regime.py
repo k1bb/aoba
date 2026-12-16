@@ -34,12 +34,25 @@ MH12_BOUNDARY = np.array([
     [4000.0, 188.0],
 ])
 
+AGG_PW_LT_30_THRESHOLD = 0.04
+AGG_PW_STD_THRESHOLD = 4.0
+
+
+def _classify_aggregated(d: dict) -> bool:
+    """Classify Day 45-50 CSA onset: persistent dry fraction >= 0.04 and spatial std >= 4.0 kg m^-2."""
+    pw30 = d.get("day45_50_pw_lt_30")
+    pw_std = d.get("day45_50_pw_std")
+    if pw30 is None or pw_std is None:
+        return bool(d.get("aggregated", False))
+    return bool(float(pw30) >= AGG_PW_LT_30_THRESHOLD and float(pw_std) >= AGG_PW_STD_THRESHOLD)
+
 
 def _load_results(res_dir: Path) -> list[dict]:
     items: list[dict] = []
     for p in sorted(res_dir.glob("*.json")):
         d = json.loads(p.read_text(encoding="utf-8"))
         if d.get("completed", False):
+            d["aggregated"] = _classify_aggregated(d)
             items.append(d)
     items.sort(key=lambda d: (d["h_m"], -d["l_km"]))
     return items
@@ -52,6 +65,7 @@ def _load_all_results(res_dir: Path) -> tuple[list[dict], list[dict]]:
     for p in sorted(res_dir.glob("*.json")):
         d = json.loads(p.read_text(encoding="utf-8"))
         if d.get("completed", False):
+            d["aggregated"] = _classify_aggregated(d)
             completed.append(d)
         elif d.get("series", {}).get("t_day"):
             pending.append(d)
@@ -110,6 +124,7 @@ def plot_fig2_counterpart(
     *,
     pending_items: list[dict] | None = None,
     proposal_point: tuple[float, float, str] | None = None,
+    dpi: int = 300,
 ) -> None:
     """Render two-panel Yanase et al. (2020) Fig. 2 counterpart for AOBA 3D CRM."""
     pending_items = pending_items or []
@@ -158,7 +173,13 @@ def plot_fig2_counterpart(
             linewidth=1.3, alpha=0.9, label=f"{d['name']} (d{cur_day})"
         )
 
-    ax_a.axhline(0.10, color="#666666", linestyle=":", linewidth=0.9, label="Threshold (0.10)")
+    ax_a.axhline(
+        AGG_PW_LT_30_THRESHOLD,
+        color="#666666",
+        linestyle=":",
+        linewidth=0.9,
+        label=f"Threshold ({AGG_PW_LT_30_THRESHOLD:.2f})",
+    )
     ax_a.set_xlim(0.0, 50.0)
     ax_a.set_ylim(0.0, 0.85)
     ax_a.set_xlabel("Time (day)")
@@ -230,7 +251,7 @@ def plot_fig2_counterpart(
     elif len(bh) == 1:
         ax_b.plot(
             [bh[0] - 200.0, bh[0] + 150.0], [bl[0], bl[0]],
-            "k-", linewidth=2.2, zorder=4, label=f"AOBA Line III ({int(bl[0])} km at {int(bh[0])} m)"
+            "k-", linewidth=2.2, zorder=4, label=f"AOBA boundary ({int(bl[0])} km at {int(bh[0])} m)"
         )
 
     ax_b.plot(
@@ -290,7 +311,7 @@ def plot_fig2_counterpart(
 
     fig.subplots_adjust(left=0.06, right=0.98, top=0.92, bottom=0.33, wspace=0.20)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -301,6 +322,7 @@ def plot_diagnostics_figure(
     *,
     pending_items: list[dict] | None = None,
     proposal_point: tuple[float, float, str] | None = None,
+    dpi: int = 300,
 ) -> None:
     """Render PW spatial standard deviation regime map and representative Day-50 PW snapshots."""
     pending_items = pending_items or []
@@ -351,7 +373,7 @@ def plot_diagnostics_figure(
     if len(bh) >= 2:
         ax_map.plot(bh, bl, "k-", linewidth=1.6, label="AOBA boundary")
     elif len(bh) == 1:
-        ax_map.plot([bh[0] - 200.0, bh[0] + 150.0], [bl[0], bl[0]], "k-", linewidth=1.8, label="AOBA Line III")
+        ax_map.plot([bh[0] - 200.0, bh[0] + 150.0], [bl[0], bl[0]], "k-", linewidth=1.8, label="AOBA boundary")
     if proposal_point is not None:
         ax_map.scatter(
             [proposal_point[0]], [proposal_point[1]],
@@ -367,7 +389,7 @@ def plot_diagnostics_figure(
     ax_map.legend(loc="upper left", frameon=True, framealpha=0.92, edgecolor="#bbbbbb", fontsize=6.8)
 
     # Pick 6 representative snapshots across small-box pocket, scattered window, large-domain CSA, and fine-H wet regimes
-    preferred = ["H4000L96", "H4000L192", "H4000L384", "H3000L96", "H2000L384", "H1500L576"]
+    preferred = ["H1000L560", "H1500L576", "H1750L378", "H2000L384", "H2000L96", "H4000L384"]
     item_map = {d["name"]: d for d in items}
     chosen = [item_map[k] for k in preferred if k in item_map and (snap_dir / f"{k}_pw_day50.npy").exists()]
     if len(chosen) < 6:
@@ -411,7 +433,7 @@ def plot_diagnostics_figure(
         cax.axis("off")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -425,6 +447,7 @@ def main() -> None:
         default=None,
         help="Optional 'H_m,L_km[,Label]' marker to highlight proposed 3D CRM settings.",
     )
+    parser.add_argument("--dpi", type=int, default=300, help="Output figure DPI (default: 300).")
     args = parser.parse_args()
 
     work_dir = Path(args.work_dir).expanduser().resolve()
@@ -436,11 +459,11 @@ def main() -> None:
     prop = _parse_proposal_point(args.proposal_point)
     plot_fig2_counterpart(
         items, out_dir / "yanase2020_fig2_aoba.png",
-        pending_items=pending_items, proposal_point=prop,
+        pending_items=pending_items, proposal_point=prop, dpi=args.dpi,
     )
     plot_diagnostics_figure(
         items, work_dir / "snapshots", out_dir / "yanase2020_rce_diagnostics.png",
-        pending_items=pending_items, proposal_point=prop,
+        pending_items=pending_items, proposal_point=prop, dpi=args.dpi,
     )
     print(f"Rendered {len(items)} completed (+ {len(pending_items)} in-progress) cases -> {out_dir}")
 
