@@ -822,12 +822,13 @@ def test_gui_initial_language_options_and_tab_labels() -> None:
         m = re.search(r"(function normalizeExplicitLang[\s\S]*?function resolveInitialLang\([\s\S]*?\n\})", gui_src)
         assert m is not None
         js_test = m.group(1) + """
+const setNav = (nav) => Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
 global.window = { location: { search: "" } };
-global.navigator = { languages: ["en-GB", "en"], language: "en-GB" };
+setNav({ languages: ["en-GB", "en"], language: "en-GB" });
 if (resolveInitialLang("auto") !== "en") process.exit(1);
-global.navigator = { languages: ["fr-FR"], language: "fr-FR" };
+setNav({ languages: ["fr-FR"], language: "fr-FR" });
 if (resolveInitialLang("auto") !== "en") process.exit(2);
-global.navigator = { languages: ["ja-JP", "en-US"], language: "ja-JP" };
+setNav({ languages: ["ja-JP", "en-US"], language: "ja-JP" });
 if (resolveInitialLang("auto") !== "ja") process.exit(3);
 if (resolveInitialLang("en") !== "en") process.exit(4);
 global.window = { location: { search: "?lang=ja" } };

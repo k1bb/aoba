@@ -61,7 +61,7 @@ enable_superparam = true
 crm_sfc_tiles = 8
 enable_2d_crm_cmt = false
 enable_conv_cmt = true
-cmt_pg_factor = 0.30
+cmt_pg_factor = 0.3
 crm_orientation_mode = "shear"
 enable_crm_self_distill = true
 enable_rad_self_distill = true
@@ -77,7 +77,11 @@ h_ml_ocean = 10.0
 ocean_mode = "ogcm_3d"
 ocean_grid_mode = "bc"
 amip_sst_path = ""
+amip_sst_offset_k = 0.0
+ogcm_forcing_path = ""
+ogcm_sss_restore_days = 30.0
 ocean_glevel = 7
+ocean_device = "same"
 ocean_nz = 64
 ocean_stride = 4
 ocean_bgc_stride = 2
@@ -316,7 +320,7 @@ alb_seaice_nir = 0.34
 [biosphere]
 theta_nrh = 0.85
 cost_c_smith = 0.05336251
-phi_psii_ref_c3 = 0.185
+phi_psii_ref_c3 = 0.222
 beta_c3 = 146.0
 beta_c4 = 166.0
 gamma_star25_c3 = 4.332
@@ -340,10 +344,10 @@ ha_vpmax = 55000.0
 hd_enzyme = 200000.0
 b_resp_ren = 0.0115
 leaf_scat_vis = 0.15
-leaf_scat_nir = 0.8
+leaf_scat_nir = 0.66
 kd_prime_par = 0.719
 rho_cd_par = 0.036
-z_foliage_cost = 3.7
+z_foliage_cost = 4.45
 k_beer_lai = 0.5
 sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
@@ -351,7 +355,7 @@ evg_cost_ratio_base = 1.31
 evg_cost_ratio_cold = 0.18
 evg_cold_eff_penalty = 0.11
 leaf_aging_b_yr = 15.0
-decid_flush_days = 25.0
+decid_flush_days = 27.0
 evg_offseason_resp25 = 13.8
 evg_frost_crit_k = 234.15
 evg_frost_cost = 8.5
@@ -366,12 +370,12 @@ g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
 kappa_gm = 550.0
-kappa_redi_horiz = 500.0
+kappa_redi_horiz = 900.0
 enable_full_redi = true
-kpp_ri_crit = 0.3
+kpp_ri_crit = 0.36
 kpp_cs_nonlocal = 6.33
 shear_nu_0 = 0.005
-tidal_e0_wm2 = 0.008
+tidal_e0_wm2 = 0.0028
 sw_pen_zeta2_m = 23.0
 kappa_v_bg = 1.5e-05
 kappa_v_abyss = 3e-05
@@ -424,15 +428,15 @@ dust_k_abs_lw2 = 150.0
 # --- Interactive Natural Sea-Salt, DMS-SO4, BC/OC & BVOC-SOA Parameters ---
 [aerosols]
 seasalt_c0 = 5e-13
-dms_to_so4_yield = 0.45
-mee_ss_550 = 1500.0
+dms_to_so4_yield = 0.75
+mee_ss_550 = 1350.0
 mee_so4_550 = 3800.0
 mee_bc_550 = 10000.0
 mee_oc_550 = 3200.0
-seasalt_wet_scav = 0.8
-so4_wet_scav = 0.6
+seasalt_wet_scav = 0.45
+so4_wet_scav = 0.22
 bc_wet_scav = 0.3
-oc_wet_scav = 0.5
+oc_wet_scav = 0.32
 
 # --- Coupled Terrestrial C-N Pools & SPITFIRE Wildfire Parameters ---
 [land_carbon]
@@ -442,19 +446,19 @@ tau_wood_yr = 40.0
 tau_soil_base_yr = 35.0
 soil_q10 = 2.0
 soil_frozen_suppress = 0.05
-fire_ignit_eff = 0.12
-fire_max_rate_yr = 1.5
+fire_ignit_eff = 0.03
+fire_max_rate_yr = 0.45
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]
 flexpft_mu_max_d = 2.15
-det_remin_d = 0.12
-det_w_sink_m_d = 15.0
+det_remin_d = 0.105
+det_w_sink_m_d = 22.0
 rain_ratio_caco3 = 0.07
 o2_suboxic_mmol = 20.0
 n2fix_max_mmol_m3_d = 0.038
 no3_global_mean = 30.5
-dic_global_mean = 2311.0
+dic_global_mean = 2250.0
 alk_global_mean = 2424.0
 
 # --- Autonomous Chapman-NOx-HOx-ClOx Stratospheric & Tropospheric Ozone Parameters ---
@@ -486,7 +490,7 @@ lnox_local_dep_frac = 0.5
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
 [mesosphere]
-q_co2_nlte_scale_ks = 0.005
+q_co2_nlte_scale_ks = 0.0042
 q_uv_o3_hartley_ks = 0.00013
 q_uv_o2_sr_ks = 8.5e-05
 j_no_phot_max_s = 4.5e-06
