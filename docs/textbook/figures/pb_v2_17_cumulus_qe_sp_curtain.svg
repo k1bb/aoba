@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 530" width="980" height="530" role="img" aria-label="積雲パラメタリゼーション（準平衡・Tokioka 制約）から超パラメタリゼーション（2D CRM カーテン回転）への飛躍">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#334155"/></marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#0f766e"/></marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#1d4ed8"/></marker>
+    <marker id="arr-sky" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#0284c7"/></marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#d97706"/></marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#dc2626"/></marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#7c3aed"/></marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#15803d"/></marker>
+    <marker id="arr-white" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#ffffff"/></marker>
+    <linearGradient id="grad-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e0f2fe"/><stop offset="100%" stop-color="#f8fafc"/></linearGradient>
+    <linearGradient id="grad-ocean" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#bae6fd"/><stop offset="45%" stop-color="#0284c7"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+    <linearGradient id="grad-soil" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fef3c7"/><stop offset="45%" stop-color="#d97706"/><stop offset="100%" stop-color="#78350f"/></linearGradient>
+    <linearGradient id="grad-warm" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#fde68a"/><stop offset="100%" stop-color="#ef4444"/></linearGradient>
+    <linearGradient id="grad-ice" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#bae6fd"/></linearGradient>
+  </defs>
+  <rect x="2.0" y="2.0" width="976.0" height="526.0" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.50" rx="14.0"/>
+  <rect x="14.0" y="12.0" width="952.0" height="52.0" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.20" rx="10.0"/>
+  <text x="28.0" y="35.0" text-anchor="start" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:16.5px;font-weight:700;font-style:normal">積雲パラメタリゼーション（準平衡・Tokioka 制約）から超パラメタリゼーション（2D CRM カーテン回転）への飛躍</text>
+  <text x="28.0" y="54.0" text-anchor="start" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:11.5px;font-weight:400;font-style:normal">Arakawa–Schubert スペクトル雲アンサンブル仮定の限界と埋め込み非静力学 CRM 双方向結合・運動量輸送（第8.6節）</text>
+  <rect x="16.0" y="76.0" width="466.0" height="438.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.40" rx="11.0"/>
+  <rect x="28.0" y="86.0" width="66.6" height="21.0" fill="#d97706" stroke="none" stroke-width="1.20" rx="10.5"/>
+  <text x="61.3" y="100.5" text-anchor="middle" fill="#ffffff" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.5px;font-weight:700;font-style:normal">Panel A</text>
+  <text x="102.6" y="101.0" text-anchor="start" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:13.0px;font-weight:700;font-style:normal">古典的積雲スキーム：準平衡と Tokioka エントレインメント制約</text>
+  <rect x="38.0" y="404.0" width="422.0" height="34.0" fill="#fef3c7" stroke="#d97706" stroke-width="1.20"/>
+  <text x="249.0" y="425.0" text-anchor="middle" fill="#92400e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.6px;font-weight:700;font-style:normal">境界層混合層 h_PBL（Tokioka 最小混合率 ε_min = α_Tok / h_PBL）</text>
+  <polygon points="88.0,404.0 76.0,332.0 116.0,332.0 104.0,404.0" fill="#bae6fd" stroke="#0284c7" stroke-width="1.50" stroke-linejoin="round"/>
+  <ellipse cx="96.0" cy="326.0" rx="28.0" ry="16.0" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.50"/>
+  <text x="96.0" y="300.0" text-anchor="middle" fill="#0369a1" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.4px;font-weight:700;font-style:normal">高 ε (浅い積雲)</text>
+  <polygon points="212.0,404.0 194.0,248.0 244.0,248.0 228.0,404.0" fill="#99f6e4" stroke="#0d9488" stroke-width="1.60" stroke-linejoin="round"/>
+  <ellipse cx="219.0" cy="238.0" rx="36.0" ry="20.0" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.60"/>
+  <text x="219.0" y="208.0" text-anchor="middle" fill="#0f766e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:700;font-style:normal">中 ε (雄大積雲)</text>
+  <text x="219.0" y="193.0" text-anchor="middle" fill="#0f766e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:8.9px;font-weight:500;font-style:normal">中層湿潤化で前駆条件形成</text>
+  <polygon points="354.0,404.0 328.0,152.0 396.0,152.0 372.0,404.0" fill="#fee2e2" stroke="#dc2626" stroke-width="1.70" stroke-linejoin="round"/>
+  <ellipse cx="362.0" cy="144.0" rx="48.0" ry="18.0" fill="#fecaca" stroke="#dc2626" stroke-width="1.70"/>
+  <text x="362.0" y="120.0" text-anchor="middle" fill="#b91c1c" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:700;font-style:normal">低 ε &lt; ε_min (無希釈深層塔)</text>
+  <line x1="302.0" y1="350.0" x2="335.0" y2="350.0" stroke="#dc2626" stroke-width="1.60" marker-end="url(#arr-red)"/>
+  <line x1="302.0" y1="290.0" x2="335.0" y2="290.0" stroke="#dc2626" stroke-width="1.60" marker-end="url(#arr-red)"/>
+  <line x1="302.0" y1="230.0" x2="335.0" y2="230.0" stroke="#dc2626" stroke-width="1.60" marker-end="url(#arr-red)"/>
+  <text x="312.0" y="268.0" text-anchor="end" fill="#991b1b" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:8.9px;font-weight:700;font-style:normal">乾燥空気混入</text>
+  <text x="249.0" y="468.0" text-anchor="middle" fill="#1e293b" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">準平衡（dA/dt ≈ 0）単体では正午直後に低 ε プルームが早発発火するバイアスが生じるため、</text>
+  <text x="249.0" y="486.0" text-anchor="middle" fill="#92400e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:600;font-style:normal">Tokioka 制約で ε &lt; α/D を棄却するが、冷気外出流・メソ組織化・記憶効果は表現できない。</text>
+  <rect x="496.0" y="76.0" width="468.0" height="438.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.40" rx="11.0"/>
+  <rect x="508.0" y="86.0" width="66.6" height="21.0" fill="#0f766e" stroke="none" stroke-width="1.20" rx="10.5"/>
+  <text x="541.3" y="100.5" text-anchor="middle" fill="#ffffff" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.5px;font-weight:700;font-style:normal">Panel B</text>
+  <text x="582.6" y="101.0" text-anchor="start" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:13.0px;font-weight:700;font-style:normal">超パラメタリゼーション：周期 2D CRM カーテン回転と双方向結合</text>
+  <polygon points="862.0,256.0 796.0,335.7 664.0,335.7 598.0,256.0 664.0,176.3 796.0,176.3" fill="#f0fdfa" stroke="#0f766e" stroke-width="2.00" stroke-linejoin="round"/>
+  <line x1="635.0" y1="301.0" x2="825.0" y2="211.0" stroke="#94a3b8" stroke-width="2.00" stroke-dasharray="5,4"/>
+  <text x="818.0" y="202.0" text-anchor="middle" fill="#64748b" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.2px;font-weight:500;font-style:normal">前ステップ方位 θ^{(n-1)}</text>
+  <polygon points="626.0,270.0 834.0,270.0 834.0,160.0 626.0,160.0" fill="#e0f2fe" stroke="#0284c7" stroke-width="2.20" stroke-linejoin="round" opacity="0.92"/>
+  <ellipse cx="708.0" cy="260.0" rx="44.0" ry="10.0" fill="#bae6fd" stroke="#0369a1" stroke-width="1.30"/>
+  <text x="708.0" y="263.0" text-anchor="middle" fill="#0c4a6e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:8.8px;font-weight:700;font-style:normal">冷気プール</text>
+  <polygon points="740.0,264.0 726.0,184.0 776.0,174.0 758.0,198.0 756.0,264.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.50" stroke-linejoin="round"/>
+  <line x1="746.0" y1="258.0" x2="742.0" y2="188.0" stroke="#dc2626" stroke-width="2.30" marker-end="url(#arr-red)"/>
+  <text x="784.0" y="220.0" text-anchor="start" fill="#b91c1c" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.2px;font-weight:700;font-style:normal">非静力学上昇流 w&#x27;</text>
+  <path d="M 834 214 C 858 214, 858 144, 730 144 C 602 144, 602 214, 626 214" fill="none" stroke="#0d9488" stroke-width="1.50" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4,3" marker-end="url(#arr-teal)"/>
+  <text x="730.0" y="138.0" text-anchor="middle" fill="#0f766e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.4px;font-weight:700;font-style:normal">周期境界 x ∈ [0, L_CRM) ＋ 方位角回転 θ^{(n)} で異方性バイアスを除去</text>
+  <rect x="516.0" y="372.0" width="428.0" height="80.0" fill="#ffffff" stroke="#5eead4" stroke-width="1.30" rx="8.0"/>
+  <text x="530.0" y="393.0" text-anchor="start" fill="#0f766e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.2px;font-weight:700;font-style:normal">GCM ⇄ CRM 双方向傾向結合（式 8.118〜8.134）：</text>
+  <text x="530.0" y="413.0" text-anchor="start" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.4px;font-weight:500;font-style:normal">・GCM → CRM：大規模移流・圧力勾配傾向 (∂T/∂t)_LS, (∂q/∂t)_LS を一様強制として注入</text>
+  <text x="530.0" y="433.0" text-anchor="start" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.4px;font-weight:500;font-style:normal">・CRM → GCM：領域平均との差 (⟨T_CRM⟩ - T_GCM)/Δt、降水、放射雲量、対流運動量輸送 (CMT) を還元</text>
+  <text x="730.0" y="488.0" text-anchor="middle" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:600;font-style:normal">※ 積雲準平衡を仮定せず対流のライフサイクル・組織化・日変化位相を陽に解くが計算量は 10〜50 倍となる</text>
+</svg>

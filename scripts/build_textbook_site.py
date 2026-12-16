@@ -304,7 +304,7 @@ def enhance_html_structure(body_html: str):
         data_attrs = f' data-fig-src="{html.escape(src)}"'
         if fig_lbl:
             data_attrs += f' data-fig-label="{html.escape(fig_lbl)}"'
-        is_pb = "pb_diag" in src or "pb_plot" in src
+        is_pb = "pb_diag" in src or "pb_plot" in src or "pb_v2_" in src
         badge = '<span class="fig-badge pb">図解</span>' if is_pb else '<span class="fig-badge aoba">構造図</span>'
         cap_html = f"<figcaption>{badge} {caption}</figcaption>" if caption else ""
         return f'<figure class="book-figure"{data_attrs}>{img_tag}{cap_html}</figure>'
@@ -529,6 +529,29 @@ def build_rag_corpus(md_text: str, heading_records: list[dict]) -> dict:
                 figures_map[f"図{num_key}"] = f_entry
                 figures_map[f"図 {num_key}"] = f_entry
 
+        for sm in re.finditer(r'<div\s+class="aoba-sim"([^>]*)>[\s\S]*?</div>', raw_sec):
+            attrs_s = sm.group(1)
+            lbl_m = re.search(r'data-sim-label="([^"]+)"', attrs_s)
+            tit_m = re.search(r'data-sim-title="([^"]+)"', attrs_s)
+            key_m = re.search(r'data-sim="([^"]+)"', attrs_s)
+            s_lbl = html.unescape(lbl_m.group(1)).strip() if lbl_m else "対話型アニメーション"
+            s_tit = html.unescape(tit_m.group(1)).strip() if tit_m else ""
+            s_key = key_m.group(1).strip() if key_m else ""
+            s_entry = {
+                "label": s_lbl,
+                "caption": f"{s_lbl}: {s_tit}",
+                "src": f"sim:{s_key}",
+                "sec_id": sec_id,
+                "sec_title": sec_title,
+            }
+            sec_figs.append({"label": s_lbl, "caption": f"{s_lbl}: {s_tit}", "src": f"sim:{s_key}"})
+            num_sm = re.search(r"(\d+\.\d+[a-z]?)", s_lbl)
+            if num_sm:
+                nk = num_sm.group(1)
+                figures_map[f"アニメ{nk}"] = s_entry
+                figures_map[f"アニメ {nk}"] = s_entry
+                figures_map[s_lbl] = s_entry
+
         sec_eq_tags = []
         no_code_sec = re.sub(r"```[\s\S]*?```", "", raw_sec)
         math_matches = list(re.finditer(r"\$\$([\s\S]*?)\$\$", no_code_sec))
@@ -574,6 +597,11 @@ def build_rag_corpus(md_text: str, heading_records: list[dict]) -> dict:
         clean_sec = re.sub(r"<details[\s\S]*?</details>", "", raw_sec)
         clean_sec = re.sub(r"<span[^>]*></span>", "", clean_sec)
         clean_sec = re.sub(r"```python[\s\S]*?```", "（Python ハンズオン演習コード収録）", clean_sec)
+        clean_sec = re.sub(
+            r'<div\s+class="aoba-sim"[^>]*data-sim-label="([^"]+)"[^>]*data-sim-title="([^"]+)"[^>]*>[\s\S]*?</div>',
+            r"【\1: \2】",
+            clean_sec,
+        )
         clean_sec = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"【図版: \1】", clean_sec)
         clean_sec = re.sub(r"\n{3,}", "\n\n", clean_sec).strip()
 
@@ -1284,9 +1312,182 @@ figure.book-figure:hover .inline-widget-bar,
   100% { box-shadow: 0 0 0 0 rgba(20, 184, 166, 0); }
 }
 
+/* === Interactive Physics Animations (.aoba-sim) === */
+.aoba-sim {
+  margin: 26px 0;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border: 1.5px solid #99f6e4;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(15, 118, 110, 0.08);
+  overflow: hidden;
+}
+.aoba-sim-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, #0f172a 0%, #134e4a 100%);
+  color: #f8fafc;
+}
+.aoba-sim-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.aoba-sim-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(20, 184, 166, 0.25);
+  border: 1px solid #2dd4bf;
+  color: #5eead4;
+  font-size: 0.73rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.aoba-sim-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.38;
+}
+.aoba-sim-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.sim-btn {
+  background: rgba(255, 255, 255, 0.10);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+.sim-btn:hover { background: rgba(255, 255, 255, 0.22); }
+.sim-btn.primary { background: #0f766e; border-color: #2dd4bf; }
+.sim-btn.primary:hover { background: #0d9488; }
+.sim-btn.accent { background: #7c3aed; border-color: #c4b5fd; }
+.sim-btn.accent:hover { background: #6d28d9; }
+.sim-btn.tutor { background: #0369a1; border-color: #7dd3fc; }
+.sim-btn.tutor:hover { background: #0284c7; }
+.aoba-sim-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  background: #f0fdfa;
+  border-bottom: 1px solid #ccfbf1;
+  font-size: 0.75rem;
+}
+.preset-prefix {
+  font-weight: 700;
+  color: #115e59;
+  margin-right: 2px;
+}
+.sim-preset-chip {
+  background: #ffffff;
+  color: #0f766e;
+  border: 1px solid #5eead4;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sim-preset-chip:hover {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+.aoba-sim-canvas-wrap {
+  padding: 10px 12px 6px;
+  background: #f8fafc;
+  text-align: center;
+}
+.aoba-sim-canvas {
+  width: 100%;
+  max-width: 880px;
+  height: auto;
+  aspect-ratio: 880 / 404;
+  display: block;
+  margin: 0 auto;
+  border-radius: 8px;
+  background: #f8fafc;
+  touch-action: none;
+}
+.aoba-sim-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 8px 14px;
+  padding: 9px 14px 10px;
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+}
+.sim-ctrl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.76rem;
+  color: #334155;
+  cursor: pointer;
+}
+.sim-ctrl-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.sim-ctrl-val {
+  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  color: #0f766e;
+  font-weight: 700;
+  font-size: 0.75rem;
+}
+.sim-ctrl-item input[type="range"] {
+  width: 100%;
+  accent-color: #0f766e;
+  cursor: pointer;
+  margin: 0;
+}
+.aoba-sim-readout {
+  padding: 7px 14px 9px;
+  background: #f1f5f9;
+  border-top: 1px solid #e2e8f0;
+  font-family: "SFMono-Regular", "Hiragino Kaku Gothic ProN", monospace, sans-serif;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #0f172a;
+  line-height: 1.45;
+}
+.sim-fallback {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 0.85rem;
+  color: #475569;
+}
+
 @media print {
   .assist-drawer, .sel-popover, .inline-widget-bar, .fb-modal-backdrop, .no-print {
     display: none !important;
+  }
+  .aoba-sim {
+    break-inside: avoid;
+    border-color: #cbd5e1;
+    box-shadow: none;
   }
 }
 """
@@ -2186,9 +2387,11 @@ APP_JS_TEMPLATE = r"""
   function rasterizeImgToPngDataUrl(imgEl, maxDim = 1120) {
     return new Promise((resolve) => {
       try {
-        if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) return resolve(null);
-        const w0 = imgEl.naturalWidth || 1200;
-        const h0 = imgEl.naturalHeight || 675;
+        const isCanvas = Boolean(imgEl && imgEl.tagName === "CANVAS" && imgEl.width > 0 && imgEl.height > 0);
+        const isImg = Boolean(imgEl && imgEl.tagName === "IMG" && imgEl.complete && imgEl.naturalWidth > 0);
+        if (!isCanvas && !isImg) return resolve(null);
+        const w0 = isCanvas ? imgEl.width : (imgEl.naturalWidth || 1200);
+        const h0 = isCanvas ? imgEl.height : (imgEl.naturalHeight || 675);
         const scale = Math.min(1, maxDim / Math.max(w0, h0));
         const w = Math.max(64, Math.round(w0 * scale));
         const h = Math.max(64, Math.round(h0 * scale));
@@ -2823,6 +3026,7 @@ APP_JS_TEMPLATE = r"""
     prose: "本文記述",
     equation: "数式・記号",
     figure: "図版・プロット",
+    simulation: "対話型アニメーション",
     chat: "AI質問からの気づき",
     general: "全体・その他",
   };
@@ -3281,6 +3485,32 @@ APP_JS_TEMPLATE = r"""
       document.getElementById("fbRememberReporter").checked = true;
     }
   } catch {}
+
+  window.AOBA_TEXTBOOK_HOOKS = {
+    askAboutSim(node, label, quote, canvasEl) {
+      const sec = findNearestSection(node);
+      pinContextForChat({
+        target_type: "figure",
+        sec_id: sec.id,
+        sec_title: sec.title,
+        target_label: label || "対話型アニメーション",
+        quote: quote || "",
+        fig_src: "",
+        img_el: canvasEl || null
+      });
+    },
+    feedbackOnSim(node, label, quote) {
+      const sec = findNearestSection(node);
+      openFeedbackModal({
+        target_type: "simulation",
+        sec_id: sec.id,
+        sec_title: sec.title,
+        target_label: label || "対話型アニメーション",
+        quote: quote || "",
+        fig_src: ""
+      });
+    }
+  };
 
   bindStaticPageControls();
   attachInlineWidgets();
@@ -4009,6 +4239,9 @@ def write_cloudflare_headers(out_dir: Path) -> None:
 /app.js
   Cache-Control: public, max-age=3600
 
+/sims.js
+  Cache-Control: public, max-age=3600
+
 /gemma-worker.js
   Cache-Control: public, max-age=3600
 
@@ -4146,6 +4379,8 @@ def main() -> None:
         inline_rag = f'<script id="aoba-rag-inline" type="application/json">{rag_json_safe}</script>'
 
         worker_js_code = build_worker_js(PINNED_TFJS_CDN_URL, env_tfjs_sha384)
+        sims_src_path = REPO_ROOT / "scripts" / "aoba_textbook_sims.js"
+        sims_js_inline = sims_src_path.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
         app_js_code = build_app_js(
             args.github_repo,
             is_standalone=True,
@@ -4153,7 +4388,7 @@ def main() -> None:
             tfjs_sha384=env_tfjs_sha384,
             worker_js_code=worker_js_code,
         ).replace("</script>", "<\\/script>")
-        app_script_tag = f"<script>\n{app_js_code}\n</script>"
+        app_script_tag = f"<script>\n{app_js_code}\n{sims_js_inline}\n</script>"
 
         full_html = build_html_document(
             structured_standalone,
@@ -4220,9 +4455,16 @@ def main() -> None:
     (out_dir / "app.js").write_text(app_js_code, encoding="utf-8")
     app_ver = hashlib.sha256(app_js_code.encode("utf-8")).hexdigest()[:10]
 
+    sims_js_code = (REPO_ROOT / "scripts" / "aoba_textbook_sims.js").read_text(encoding="utf-8")
+    (out_dir / "sims.js").write_text(sims_js_code, encoding="utf-8")
+    sims_ver = hashlib.sha256(sims_js_code.encode("utf-8")).hexdigest()[:10]
+
     katex_link = '<link rel="stylesheet" href="katex/katex.min.css">'
     brand_icon = '<img src="assets/aoba_icon.svg" alt="AOBA" class="brand-icon">'
-    app_script_tag = f'<script src="app.js?v={app_ver}" defer></script>'
+    app_script_tag = (
+        f'<script src="app.js?v={app_ver}" defer></script>\n'
+        f'<script src="sims.js?v={sims_ver}" defer></script>'
+    )
     full_html = build_html_document(structured_html, sidebar_html, katex_link, brand_icon, app_script_tag)
 
     index_path = out_dir / "index.html"
@@ -4248,7 +4490,8 @@ def main() -> None:
     print(f"index.html size  : {index_path.stat().st_size / 1024 / 1024:.2f} MiB (limit: 25.00 MiB)")
     print(f"RAG corpus size  : {rag_path.stat().st_size / 1024:.1f} KiB ({rag_corpus['chunk_count']} chunks, {rag_corpus['equation_count']:,} equations)")
     print(f"Total site size  : {total_bytes / 1024 / 1024:.2f} MiB across all HTML, external JS, RAG JSON, vector SVGs, and KaTeX assets")
-    print(f"Chapters / Secs  : {len(toc_chapters)} chapters, {sum(len(c['subs']) for c in toc_chapters)} subsections, {n_imgs} vector SVGs")
+    n_sims = len(re.findall(r'<div\s+class="aoba-sim"', structured_html))
+    print(f"Chapters / Secs  : {len(toc_chapters)} chapters, {sum(len(c['subs']) for c in toc_chapters)} subsections, {n_imgs} vector SVGs, {n_sims} interactive animations")
 
 
 if __name__ == "__main__":

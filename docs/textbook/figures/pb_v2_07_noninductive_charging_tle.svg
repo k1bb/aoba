@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 540" width="980" height="540" role="img" aria-label="非誘導霰–氷晶衝突帯電（三極電荷構造）・雷起源 LNOₓ・超高層発光現象（TLE: スプライト/ブルージェット/エルブス）">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#334155"/></marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#0f766e"/></marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#1d4ed8"/></marker>
+    <marker id="arr-sky" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#0284c7"/></marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#d97706"/></marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#dc2626"/></marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#7c3aed"/></marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#15803d"/></marker>
+    <marker id="arr-white" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 z" fill="#ffffff"/></marker>
+    <linearGradient id="grad-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e0f2fe"/><stop offset="100%" stop-color="#f8fafc"/></linearGradient>
+    <linearGradient id="grad-ocean" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#bae6fd"/><stop offset="45%" stop-color="#0284c7"/><stop offset="100%" stop-color="#0f172a"/></linearGradient>
+    <linearGradient id="grad-soil" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fef3c7"/><stop offset="45%" stop-color="#d97706"/><stop offset="100%" stop-color="#78350f"/></linearGradient>
+    <linearGradient id="grad-warm" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#fde68a"/><stop offset="100%" stop-color="#ef4444"/></linearGradient>
+    <linearGradient id="grad-ice" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#bae6fd"/></linearGradient>
+    <linearGradient id="grad-tle" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#090d16"/><stop offset="45%" stop-color="#1e1b4b"/><stop offset="78%" stop-color="#1e3a8a"/><stop offset="100%" stop-color="#bae6fd"/></linearGradient>
+  </defs>
+  <rect x="2.0" y="2.0" width="976.0" height="536.0" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.50" rx="14.0"/>
+  <rect x="14.0" y="12.0" width="952.0" height="52.0" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.20" rx="10.0"/>
+  <text x="28.0" y="35.0" text-anchor="start" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:16.5px;font-weight:700;font-style:normal">非誘導霰–氷晶衝突帯電（三極電荷構造）・雷起源 LNOₓ・超高層発光現象（TLE: スプライト/ブルージェット/エルブス）</text>
+  <text x="28.0" y="54.0" text-anchor="start" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:11.5px;font-weight:400;font-style:normal">帯電逆転温度 T_rev ≈ -15℃ による三極空間電荷形成からメソスフェア準静電破壊・EMP 発光までの鉛直結合（第5.6節）</text>
+  <rect x="16.0" y="76.0" width="464.0" height="448.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.40" rx="11.0"/>
+  <rect x="28.0" y="86.0" width="66.6" height="21.0" fill="#d97706" stroke="none" stroke-width="1.20" rx="10.5"/>
+  <text x="61.3" y="100.5" text-anchor="middle" fill="#ffffff" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.5px;font-weight:700;font-style:normal">Panel A</text>
+  <text x="102.6" y="101.0" text-anchor="start" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:13.0px;font-weight:700;font-style:normal">非誘導衝突帯電逆転と積乱雲の三極電荷・C字型 LNOₓ</text>
+  <polygon points="105.0,420.0 88.0,375.0 92.0,315.0 84.0,250.0 74.0,195.0 56.0,165.0 68.0,146.0 265.0,142.0 290.0,158.0 242.0,185.0 228.0,255.0 235.0,330.0 222.0,420.0" fill="#f1f5f9" stroke="#64748b" stroke-width="1.80" stroke-linejoin="round"/>
+  <rect x="44.0" y="456.0" width="250.0" height="16.0" fill="#dcfce7" stroke="#15803d" stroke-width="1.20"/>
+  <text x="169.0" y="468.0" text-anchor="middle" fill="#166534" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:700;font-style:normal">地表面（落雷 CG / 誘導正電荷）</text>
+  <ellipse cx="160.0" cy="180.0" rx="68.0" ry="24.0" fill="#fee2e2" stroke="#dc2626" stroke-width="1.50"/>
+  <text x="160.0" y="184.0" text-anchor="middle" fill="#b91c1c" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.8px;font-weight:700;font-style:normal">上層正電荷 (+): 氷晶が上昇 (+q)</text>
+  <line x1="54.0" y1="248.0" x2="280.0" y2="248.0" stroke="#7c3aed" stroke-width="1.50" stroke-dasharray="5,4"/>
+  <text x="282.0" y="244.0" text-anchor="end" fill="#6d28d9" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:700;font-style:normal">T_rev ≈ -15℃</text>
+  <ellipse cx="160.0" cy="284.0" rx="64.0" ry="26.0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.60"/>
+  <text x="160.0" y="288.0" text-anchor="middle" fill="#1e40af" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.8px;font-weight:700;font-style:normal">主負電荷層 (−): 霰が負帯電 (−q)</text>
+  <ellipse cx="160.0" cy="368.0" rx="48.0" ry="18.0" fill="#ffedd5" stroke="#ea580c" stroke-width="1.40"/>
+  <text x="160.0" y="372.0" text-anchor="middle" fill="#c2410c" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.3px;font-weight:700;font-style:normal">下層小正電荷 (+): 霰が正帯電</text>
+  <polyline points="158.0,308.0 144.0,355.0 162.0,385.0 140.0,425.0 154.0,456.0" fill="none" stroke="#eab308" stroke-width="3.00" stroke-linejoin="round" stroke-linecap="round"/>
+  <polyline points="166.0,258.0 182.0,228.0 168.0,204.0" fill="none" stroke="#f59e0b" stroke-width="2.40" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="336.0" y="146.0" width="122.0" height="310.0" fill="#ffffff" stroke="#94a3b8" stroke-width="1.10"/>
+  <line x1="336.0" y1="456.0" x2="336.0" y2="460.0" stroke="#475569" stroke-width="1.10"/>
+  <text x="336.0" y="472.0" text-anchor="middle" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">0</text>
+  <line x1="397.0" y1="146.0" x2="397.0" y2="456.0" stroke="#e2e8f0" stroke-width="0.90"/>
+  <line x1="397.0" y1="456.0" x2="397.0" y2="460.0" stroke="#475569" stroke-width="1.10"/>
+  <text x="397.0" y="472.0" text-anchor="middle" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">7</text>
+  <line x1="458.0" y1="456.0" x2="458.0" y2="460.0" stroke="#475569" stroke-width="1.10"/>
+  <text x="458.0" y="472.0" text-anchor="middle" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">14</text>
+  <line x1="332.0" y1="456.0" x2="336.0" y2="456.0" stroke="#475569" stroke-width="1.10"/>
+  <text x="329.0" y="459.5" text-anchor="end" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">0</text>
+  <line x1="336.0" y1="352.7" x2="458.0" y2="352.7" stroke="#e2e8f0" stroke-width="0.90"/>
+  <line x1="332.0" y1="352.7" x2="336.0" y2="352.7" stroke="#475569" stroke-width="1.10"/>
+  <text x="329.0" y="356.2" text-anchor="end" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">5</text>
+  <line x1="336.0" y1="249.3" x2="458.0" y2="249.3" stroke="#e2e8f0" stroke-width="0.90"/>
+  <line x1="332.0" y1="249.3" x2="336.0" y2="249.3" stroke="#475569" stroke-width="1.10"/>
+  <text x="329.0" y="252.8" text-anchor="end" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">10</text>
+  <line x1="332.0" y1="146.0" x2="336.0" y2="146.0" stroke="#475569" stroke-width="1.10"/>
+  <text x="329.0" y="149.5" text-anchor="end" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.0px;font-weight:500;font-style:normal">15</text>
+  <text x="397.0" y="489.0" text-anchor="middle" fill="#1e293b" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:11.0px;font-weight:600;font-style:normal">LNOₓ 配分 [% km⁻¹]</text>
+  <text x="300.0" y="301.0" text-anchor="middle" fill="#1e293b" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:11.0px;font-weight:600;font-style:normal" transform="rotate(-90.0 300.0 301.0)">高度 z [km]</text>
+  <polyline points="392.2,456.0 398.8,452.1 405.5,448.2 411.9,444.2 417.7,440.3 422.6,436.4 426.3,432.5 428.6,428.5 429.2,424.6 428.3,420.7 425.7,416.8 421.7,412.8 416.6,408.9 410.6,405.0 404.1,401.1 397.4,397.1 390.9,393.2 384.6,389.3 379.0,385.4 374.0,381.4 369.7,377.5 366.1,373.6 363.3,369.7 361.0,365.7 359.3,361.8 358.0,357.9 357.1,354.0 356.5,350.1 356.1,346.1 355.8,342.2 355.7,338.3 355.6,334.4 355.7,330.4 355.8,326.5 356.1,322.6 356.5,318.7 357.0,314.7 357.7,310.8 358.6,306.9 359.8,303.0 361.4,299.0 363.4,295.1 365.8,291.2 368.8,287.3 372.3,283.3 376.5,279.4 381.2,275.5 386.5,271.6 392.4,267.6 398.7,263.7 405.3,259.8 412.1,255.9 418.8,251.9 425.2,248.0 431.2,244.1 436.5,240.2 440.8,236.3 444.0,232.3 446.0,228.4 446.7,224.5 446.0,220.6 444.0,216.6 440.7,212.7 436.3,208.8 431.0,204.9 425.1,200.9 418.6,197.0 411.9,193.1 405.1,189.2 398.5,185.2 392.2,181.3 386.4,177.4 381.1,173.5 376.4,169.5 372.2,165.6 368.7,161.7 365.8,157.8 363.3,153.8 361.4,149.9 359.8,146.0" fill="none" stroke="#0f766e" stroke-width="2.60" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="397.0" y="134.0" text-anchor="middle" fill="#0f766e" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.2px;font-weight:700;font-style:normal">C字型 LNOₓ 生成</text>
+  <text x="248.0" y="505.0" text-anchor="middle" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.6px;font-weight:500;font-style:normal">※ 過冷却雲水量 LWC と温度 T に応じ霰・氷晶間の電荷移動符号が反転（Takahashi, 1978）</text>
+  <rect x="494.0" y="76.0" width="470.0" height="448.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.40" rx="11.0"/>
+  <rect x="506.0" y="86.0" width="66.6" height="21.0" fill="#1d4ed8" stroke="none" stroke-width="1.20" rx="10.5"/>
+  <text x="539.3" y="100.5" text-anchor="middle" fill="#ffffff" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.5px;font-weight:700;font-style:normal">Panel B</text>
+  <text x="580.6" y="101.0" text-anchor="start" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:13.0px;font-weight:700;font-style:normal">対流圏から下部熱圏（0–100 km）の超高層発光現象（TLE）</text>
+  <rect x="560.0" y="124.0" width="240.0" height="352.0" fill="url(#grad-tle)" stroke="#334155" stroke-width="1.40" rx="8.0"/>
+  <line x1="555.0" y1="476.0" x2="800.0" y2="476.0" stroke="#94a3b8" stroke-width="0.80" stroke-dasharray="3,3" opacity="0.60"/>
+  <text x="552.0" y="479.5" text-anchor="end" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">0</text>
+  <line x1="555.0" y1="423.2" x2="800.0" y2="423.2" stroke="#94a3b8" stroke-width="0.80" stroke-dasharray="3,3" opacity="0.60"/>
+  <text x="552.0" y="426.7" text-anchor="end" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">15</text>
+  <line x1="555.0" y1="300.0" x2="800.0" y2="300.0" stroke="#94a3b8" stroke-width="0.80" stroke-dasharray="3,3" opacity="0.60"/>
+  <text x="552.0" y="303.5" text-anchor="end" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">50</text>
+  <line x1="555.0" y1="176.8" x2="800.0" y2="176.8" stroke="#94a3b8" stroke-width="0.80" stroke-dasharray="3,3" opacity="0.60"/>
+  <text x="552.0" y="180.3" text-anchor="end" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">85</text>
+  <line x1="555.0" y1="124.0" x2="800.0" y2="124.0" stroke="#94a3b8" stroke-width="0.80" stroke-dasharray="3,3" opacity="0.60"/>
+  <text x="552.0" y="127.5" text-anchor="end" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">100</text>
+  <text x="522.0" y="300.0" text-anchor="middle" fill="#1e293b" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:10.8px;font-weight:700;font-style:normal" transform="rotate(-90.0 522.0 300.0)">高度 z [km]</text>
+  <ellipse cx="680.0" cy="447.8" rx="58.0" ry="22.0" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.20"/>
+  <text x="680.0" y="451.8" text-anchor="middle" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.4px;font-weight:700;font-style:normal">積乱雲 (+CG 放電)</text>
+  <polygon points="680.0,423.2 658.0,321.1 702.0,321.1" fill="#38bdf8" stroke="#7dd3fc" stroke-width="1.00" stroke-linejoin="round" opacity="0.72"/>
+  <ellipse cx="680.0" cy="215.5" rx="34.0" ry="16.0" fill="#ef4444" stroke="#fca5a5" stroke-width="1.20" opacity="0.88"/>
+  <line x1="666.8" y1="233.1" x2="658.0" y2="300.0" stroke="#f87171" stroke-width="1.80"/>
+  <line x1="669.0" y1="197.9" x2="662.4" y2="166.2" stroke="#fb7185" stroke-width="1.50"/>
+  <line x1="674.0" y1="233.1" x2="670.0" y2="300.0" stroke="#f87171" stroke-width="1.80"/>
+  <line x1="675.0" y1="197.9" x2="672.0" y2="166.2" stroke="#fb7185" stroke-width="1.50"/>
+  <line x1="680.0" y1="233.1" x2="680.0" y2="300.0" stroke="#f87171" stroke-width="1.80"/>
+  <line x1="680.0" y1="197.9" x2="680.0" y2="166.2" stroke="#fb7185" stroke-width="1.50"/>
+  <line x1="686.6" y1="233.1" x2="691.0" y2="300.0" stroke="#f87171" stroke-width="1.80"/>
+  <line x1="685.5" y1="197.9" x2="688.8" y2="166.2" stroke="#fb7185" stroke-width="1.50"/>
+  <line x1="693.8" y1="233.1" x2="703.0" y2="300.0" stroke="#f87171" stroke-width="1.80"/>
+  <line x1="691.5" y1="197.9" x2="698.4" y2="166.2" stroke="#fb7185" stroke-width="1.50"/>
+  <ellipse cx="680.0" cy="152.2" rx="96.0" ry="9.0" fill="none" stroke="#f43f5e" stroke-width="3.20" opacity="0.92"/>
+  <ellipse cx="680.0" cy="152.2" rx="72.0" ry="5.0" fill="none" stroke="#fda4af" stroke-width="1.60"/>
+  <rect x="810.0" y="141.6" width="142.0" height="44.0" fill="#fff1f2" stroke="#e11d48" stroke-width="1.40" rx="8.0"/>
+  <text x="881.0" y="160.5" text-anchor="middle" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.8px;font-weight:700;font-style:normal">エルブス (ELVES)</text>
+  <text x="881.0" y="173.8" text-anchor="middle" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.0px;font-weight:500;font-style:normal">85–95 km: 雷 EMP 球面波</text>
+  <rect x="810.0" y="208.5" width="142.0" height="52.0" fill="#fef2f2" stroke="#dc2626" stroke-width="1.40" rx="8.0"/>
+  <text x="881.0" y="231.3" text-anchor="middle" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.8px;font-weight:700;font-style:normal">スプライト (Sprite)</text>
+  <text x="881.0" y="244.7" text-anchor="middle" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.0px;font-weight:500;font-style:normal">50–85 km: +CG 準静電場 E &gt; E_k</text>
+  <rect x="810.0" y="342.2" width="142.0" height="50.0" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.40" rx="8.0"/>
+  <text x="881.0" y="364.1" text-anchor="middle" fill="#0f172a" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.8px;font-weight:700;font-style:normal">ブルージェット</text>
+  <text x="881.0" y="377.4" text-anchor="middle" fill="#334155" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.0px;font-weight:500;font-style:normal">15–45 km: 雲頂ストリーマ上向き進展</text>
+  <text x="728.0" y="505.0" text-anchor="middle" fill="#475569" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.5px;font-weight:500;font-style:normal">※ 絶縁破壊閾値 E_k(z) ∝ N_air(z) が高度とともに指数減衰するため中間圏で放電再点火が生じる</text>
+</svg>
