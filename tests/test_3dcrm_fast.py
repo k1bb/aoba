@@ -54,7 +54,7 @@ def test_metal_to_cuda_transpilation_3dcrm() -> None:
 
 
 @pytest.mark.parametrize("device", _gpu_devices())
-@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (18, 18), (24, 24)])
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (18, 18), (24, 24), (32, 32)])
 def test_3d_fct_11_gpu_cpu_parity_and_conservation(device: str, shape_xy: tuple[int, int]) -> None:
     """Verify 3D FCT GPU kernel matches CPU reference and preserves mass & positivity."""
     ny, nx = shape_xy
@@ -115,7 +115,7 @@ def test_3d_fct_11_gpu_cpu_parity_and_conservation(device: str, shape_xy: tuple[
 
 
 @pytest.mark.parametrize("device", _gpu_devices())
-@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6)])
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (6, 6), (24, 24), (32, 32)])
 @pytest.mark.parametrize("with_coriolis", [False, True])
 def test_3d_rk3_hevi_gpu_cpu_parity(
     device: str, shape_xy: tuple[int, int], with_coriolis: bool
@@ -162,7 +162,7 @@ def test_3d_rk3_hevi_gpu_cpu_parity(
 
 
 @pytest.mark.parametrize("device", _gpu_devices())
-@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16)])
+@pytest.mark.parametrize("shape_xy", [(8, 8), (16, 16), (24, 24), (32, 32)])
 def test_3d_explicit_lightning_hadv_gpu_parity(device: str, shape_xy: tuple[int, int]) -> None:
     """Verify fused 3D lightning horizontal advection matches per-step fallback kernel."""
     ny, nx = shape_xy
@@ -187,7 +187,8 @@ def test_3d_explicit_lightning_hadv_gpu_parity(device: str, shape_xy: tuple[int,
 
     q_fused = torch.empty_like(q_in)
     n_rows = 5 * nz * nc
-    grp = ny * nx
+    stride_c = ny * nx
+    grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else 256)
     lib.explicit_lightning_hadv_tg_3d(
         q_in,
         q_fused,
@@ -298,4 +299,51 @@ def test_coupled_3d_rce_production_physics_step(device: str) -> None:
     assert (sfc.m_seaice == 0.0).all()
     assert torch.isfinite(diag.olr).all() and torch.isfinite(diag.asr).all()
     assert torch.isfinite(diag.precip_tot).all()
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_3d_crm_720s_moist_cadence_conservation(device: str) -> None:
+    """Verify 24x24 3D CRM step at dt_crm=720s uses _n_moist=3 (240s) six_class_2m cleanly."""
+    from aoba.crm import step_crm_physics_and_dynamics
+
+    dev = torch.device(device)
+    vg = build_vertical_grid(nz=24, z_top=28000.0, dz_min=80.0, z_sponge_base=18000.0, device=dev)
+    crm = build_discrete_hydrostatic_rcemip_crm(
+        vg,
+        n_col=1,
+        ny=24,
+        nx=24,
+        dx=4000.0,
+        dy=4000.0,
+        t_sfc=300.0,
+        f_coriolis=0.0,
+        pert_amplitude_k=0.20,
+        microphysics_scheme="six_class_2m",
+    )
+    crm.q_v = crm.q_v + 1.5e-3 * torch.rand_like(crm.q_v)
+    crm.q_n = crm.q_v + crm.q_c + crm.q_i
+    dz4 = vg.dzeta_c.view(24, 1, 1, 1)
+    q_total_before = (
+        crm.rho_d * (crm.q_n + crm.q_p) * dz4
+    ).sum().item()
+
+    dt_crm = 720.0
+    out = step_crm_physics_and_dynamics(
+        crm=crm,
+        vgrid=vg,
+        dt_crm=dt_crm,
+        n_dyn_substeps=1,
+        sfc_fluxes=None,
+        microphysics_scheme="six_class_2m",
+    )
+    assert out.precip_rain.shape == (1,) and torch.isfinite(out.precip_rain).all()
+    assert torch.isfinite(crm.rho_d).all() and torch.isfinite(crm.theta_m).all()
+    assert (crm.q_n >= 0.0).all() and (crm.q_p >= 0.0).all()
+    assert (crm.q_r >= 0.0).all() and (crm.q_s >= 0.0).all() and (crm.q_g >= 0.0).all()
+    rain_mass = ((out.precip_rain + out.precip_snow) * (24 * 24) * dt_crm).sum().item()
+    q_total_after = (
+        crm.rho_d * (crm.q_n + crm.q_p) * dz4
+    ).sum().item()
+    rel_err = abs((q_total_after + rain_mass) - q_total_before) / max(q_total_before, 1.0)
+    assert rel_err < 2.0e-3, f"3D 720s moisture mass residual {rel_err:.4e} exceeded threshold"
     assert torch.isfinite(crm.theta_m).all() and (crm.q_v >= 0.0).all()

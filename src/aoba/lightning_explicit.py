@@ -1024,6 +1024,10 @@ def step_ossp_distilled_lightning(
     rain_t_3d: torch.Tensor | None = None,  # [n_t, ny_t, nx_t] detached-dwell teacher precip
     snow_t_3d: torch.Tensor | None = None,  # [n_t, ny_t, nx_t] detached-dwell teacher snow
     ccn_cell: torch.Tensor | None = None,   # [nc] cell-level aerosol CCN concentration [m^-3]
+    teacher_post_means: tuple[
+        torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+    ] | None = None,                        # optional precomputed (rho, thm, qv, qc, qi, qp) [nz, n_t]
+    any_slot_rotated: bool = True,          # False skips 5D q_chg scatter/gather when pool did not rotate
 ) -> tuple[LightningDiagnostics, ExplicitLightningState | None]:
     """Run genuine full-res 2 km CRM lightning on OSSP teacher cells & distill onto student cells.
 
@@ -1040,7 +1044,18 @@ def step_ossp_distilled_lightning(
 
     # 1. Zero-sync GPU cell-to-slot continuity: preserve charge across slot reordering, reset new cells
     prev_ids = distill_state.slot_cell_ids
-    if prev_ids is None or int(prev_ids.numel()) != n_t or distill_state.slot_dwell_age is None:
+    _unrotated_fast = (
+        not bool(any_slot_rotated)
+        and prev_ids is not None
+        and int(prev_ids.numel()) == n_t
+        and distill_state.slot_dwell_age is not None
+    )
+    if _unrotated_fast:
+        assert distill_state.slot_dwell_age is not None
+        distill_state.slot_dwell_age.add_(1)
+        kept = torch.ones((n_t,), device=dev, dtype=torch.bool)
+        src_slot = torch.empty((0,), device=dev, dtype=torch.int64)
+    elif prev_ids is None or int(prev_ids.numel()) != n_t or distill_state.slot_dwell_age is None:
         distill_state.slot_cell_ids = t_idx.detach().clone()
         distill_state.slot_dwell_age = torch.ones((n_t,), device=dev, dtype=torch.int32)
         kept = torch.zeros((n_t,), device=dev, dtype=torch.bool)
@@ -1072,7 +1087,7 @@ def step_ossp_distilled_lightning(
             explicit_state = init_explicit_lightning_state(
                 nz=nz, n_cells=n_t, ny=ny_full, nx=nx_full, device=dev, dtype=dtype,
             )
-        else:
+        elif not _unrotated_fast:
             # Zero-sync unconditional slot gather + mask: shifted dwelling cells follow their host cell ID
             keep_mask = kept.to(dtype).view(1, 1, n_t, 1, 1)
             explicit_state.q_chg = explicit_state.q_chg.index_select(2, src_slot) * keep_mask
@@ -1130,16 +1145,24 @@ def step_ossp_distilled_lightning(
         k_top_trop=k_top_trop, ccn_cell=ccn_cell,
     )
     if has_pool and rain_t_3d is not None and snow_t_3d is not None:
-        rho_tm = teacher_crm.rho_d.mean(dim=(-2, -1))
-        inv_rtm = 1.0 / torch.clamp(rho_tm, min=1.0e-8)
+        if teacher_post_means is not None:
+            rho_tm, thm_tm, qv_tm, qc_tm, qi_tm, qp_tm = teacher_post_means
+        else:
+            rho_tm = teacher_crm.rho_d.mean(dim=(-2, -1))
+            inv_rtm = 1.0 / torch.clamp(rho_tm, min=1.0e-8)
+            thm_tm = (teacher_crm.rho_d * teacher_crm.theta_m).mean(dim=(-2, -1)) * inv_rtm
+            qv_tm = (teacher_crm.rho_d * teacher_crm.q_v).mean(dim=(-2, -1)) * inv_rtm
+            qc_tm = (teacher_crm.rho_d * teacher_crm.q_c).mean(dim=(-2, -1)) * inv_rtm
+            qi_tm = (teacher_crm.rho_d * teacher_crm.q_i).mean(dim=(-2, -1)) * inv_rtm
+            qp_tm = (teacher_crm.rho_d * teacher_crm.q_p).mean(dim=(-2, -1)) * inv_rtm
         ccn_t = ccn_cell.index_select(0, t_idx) if ccn_cell is not None else None
         x_t_full, conv_gate_t = extract_lightning_distill_features(
             rho_tm,
-            (teacher_crm.rho_d * teacher_crm.theta_m).mean(dim=(-2, -1)) * inv_rtm,
-            (teacher_crm.rho_d * teacher_crm.q_v).mean(dim=(-2, -1)) * inv_rtm,
-            (teacher_crm.rho_d * teacher_crm.q_c).mean(dim=(-2, -1)) * inv_rtm,
-            (teacher_crm.rho_d * teacher_crm.q_i).mean(dim=(-2, -1)) * inv_rtm,
-            (teacher_crm.rho_d * teacher_crm.q_p).mean(dim=(-2, -1)) * inv_rtm,
+            thm_tm,
+            qv_tm,
+            qc_tm,
+            qi_tm,
+            qp_tm,
             z_c_t,
             dz_c_t,
             rain_t_3d,

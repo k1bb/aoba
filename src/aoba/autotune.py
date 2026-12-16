@@ -29,7 +29,7 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 6
+AUTOTUNE_SCHEMA_VERSION: int = 7
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
@@ -1096,10 +1096,12 @@ def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dic
         with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
             return _fwd().float()
 
+    from aoba.crm_self_distill import _can_use_bf16_amp
+
     cands: list[tuple[str, Callable[[], Any], dict[str, Any]]] = [
         ("fp32", lambda: _run_amp("fp32"), {"amp": "fp32"}),
     ]
-    if dev.type == "cuda" and torch.cuda.is_bf16_supported():
+    if _can_use_bf16_amp(dev):
         cands.append(("bf16", lambda: _run_amp("bf16"), {"amp": "bf16"}))
 
     _, amp_info = _bench_candidates(

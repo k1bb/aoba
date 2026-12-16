@@ -326,6 +326,9 @@ def compute_optimal_chunks(
     ocean_mode: str = "ekman_sw",
     crm_sfc_tiles: int = 8,
     ocean_on_same_device: bool = True,
+    enable_crm_self_distill: bool = False,
+    ossp_teacher_frac: float = 1.0,
+    enable_rad_self_distill: bool = False,
 ) -> dict[str, Any]:
     """Compute fastest memory-safe `crm_col_chunk` and `rad_col_chunk` scaled to resident state and device VRAM."""
     if hw is None:
@@ -336,9 +339,17 @@ def compute_optimal_chunks(
     m_sub = n_cells * n_sub
     nz_safe = max(int(nz), 1)
     tiles_eff = min(n_sub, max(int(crm_sfc_tiles), 1))
+    has_ossp_pool = bool(enable_crm_self_distill) and (int(crm_ny) > 1 and int(crm_nx) > 1) and (tiles_eff < n_sub)
+    n_pool_est = (
+        max(1, min(n_cells, int(round(max(float(ossp_teacher_frac), 0.01) * n_cells))))
+        if has_ossp_pool
+        else n_cells
+    )
 
     # Estimate permanent device-resident model state + caches [bytes] across resolved grids
     resident_bytes = float((150 * nz_safe + 140 * nz_safe * tiles_eff) * n_cells)
+    if has_ossp_pool:
+        resident_bytes += float(140 * nz_safe * n_sub * n_pool_est)
     if ocean_on_same_device and str(ocean_mode).strip().lower() in ("ogcm_3d", "ogcm_only"):
         g_ocn = int(ocean_glevel) if int(ocean_glevel) > 0 else int(glevel)
         nz_ocn = int(ocean_nz) if int(ocean_nz) > 0 else 18
@@ -359,8 +370,9 @@ def compute_optimal_chunks(
         mem_frac = 0.45
     budget_bytes = headroom_bytes * mem_frac
 
-    # Calibrated Float32 working memory peaks: ~240 * nz * n_sub bytes/host-cell (CRM), ~1200 * nz bytes/subcol (CKD/RRTMGP)
-    crm_bytes_per_cell = 240.0 * nz_safe * n_sub
+    # Calibrated Float32 working memory peaks: ~240 * nz * active_crm_cols bytes/cell, ~1200 * nz bytes/subcol (CKD/RRTMGP)
+    crm_cols_per_cell = tiles_eff if has_ossp_pool else n_sub
+    crm_bytes_per_cell = 240.0 * nz_safe * crm_cols_per_cell
     rad_bytes_per_col = 1200.0 * nz_safe
 
     max_crm = max(512, int(budget_bytes / max(crm_bytes_per_cell, 1.0)))
@@ -466,6 +478,9 @@ def resolve_runtime_chunks(
         ocean_mode=str(getattr(cfg, "ocean_mode", "ekman_sw")),
         crm_sfc_tiles=int(getattr(cfg, "crm_sfc_tiles", 8)),
         ocean_on_same_device=bool(ocean_on_same_device),
+        enable_crm_self_distill=bool(getattr(cfg, "enable_crm_self_distill", False)),
+        ossp_teacher_frac=float(getattr(cfg, "ossp_teacher_frac", 0.125)),
+        enable_rad_self_distill=bool(getattr(cfg, "enable_rad_self_distill", False)),
     )
     if int(cfg.crm_col_chunk) <= 0:
         cfg.crm_col_chunk = int(opt["crm_col_chunk"])

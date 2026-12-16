@@ -1787,12 +1787,9 @@ kernel void microphysics_6class_col(
         grad_pbl0_mp = max(dth01_dz_mp, 0.0055f);
         w_coupled_mp = clamp((0.025f - dth01_dz_mp) / 0.015f, 0.0f, 1.0f);
     }
-    float z_rel_mp[64];
-    float z_acc_mp = 0.0f;
-    for (uint kp = 0u; kp < nz && kp < 64u; ++kp) {
-        float dzk_p = dz_c[kp * dz_stride + dz_col];
-        z_rel_mp[kp] = z_acc_mp + 0.5f * dzk_p;
-        z_acc_mp += dzk_p;
+    float z_rem_mp = 0.0f;
+    for (uint kp = 0u; kp < nz; ++kp) {
+        z_rem_mp += dz_c[kp * dz_stride + dz_col];
     }
     float mft_num_mp = 0.0f, mft_den_mp = 0.0f;
     float th700_num_mp = 0.0f, th700_den_mp = 0.0f;
@@ -1807,6 +1804,8 @@ kernel void microphysics_6class_col(
         float rd = rho_d[idx];
         float rd_safe = max(rd, 0.05f);
         float dzk = dz_c[k * dz_stride + dz_col];
+        z_rem_mp -= dzk;
+        float z_rel_k = z_rem_mp + 0.5f * dzk;
         float mk = max(rd * dzk, 1.0e-4f);
 
         float thm = theta_m[idx];
@@ -2128,7 +2127,7 @@ kernel void microphysics_6class_col(
             if (pi_ex <= 0.915f * pi_ex0 && pi_ex >= 0.885f * pi_ex0) {
                 th700_num_mp += mk * th_li_f;
                 t700_num_mp += mk * t_li_f;
-                z700_num_mp += mk * ((k < 64u) ? z_rel_mp[k] : 3000.0f);
+                z700_num_mp += mk * z_rel_k;
                 th700_den_mp += mk;
             }
             float wz_mp = (k > 0u && k + 1u < nz)
@@ -2998,7 +2997,7 @@ kernel void explicit_lightning_hadv_simd_2d(
 }
 
 // Shared-memory fused 3D CRM lightning horizontal donor-cell advection across all n_sub substeps.
-// Launches 1 kernel instead of n_sub ping-pong kernels when ny > 1 and nx > 1 and (ny * nx) <= 256.
+// Uses Y-folded multi-point mapping (1..4 cols/thread) so 8x8..32x32 (ny*nx <= 1024) run in 1 kernel with 12 KB SMEM.
 kernel void explicit_lightning_hadv_tg_3d(
     device const float* q_chg_in  [[buffer(0)]], // [5, nz, nc, ny, nx]
     device float* q_chg_out       [[buffer(1)]], // [5, nz, nc, ny, nx]
@@ -3015,47 +3014,81 @@ kernel void explicit_lightning_hadv_tg_3d(
     uint nx = uint(u_p0.z & 0xFFFFul);
     uint n_sub = uint(u_p0.w);
     uint stride_c = ny * nx;
-    if (nz == 0ul || nc == 0ul || ny <= 1u || nx <= 1u || stride_c > 256u || lid >= stride_c) return;
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : 256u);
+    if (nz == 0ul || nc == 0ul || ny <= 1u || nx <= 1u || stride_c > 1024u || lid >= bdim) return;
 
     ulong n_rows = 5ul * nz * nc;
     ulong row_u = ulong(row_id);
     if (row_u >= n_rows) return;
     ulong k_c = row_u % (nz * nc);
-    ulong idx = row_u * ulong(stride_c) + ulong(lid);
-    ulong kc_idx = k_c * ulong(stride_c) + ulong(lid);
+    ulong row_base = row_u * ulong(stride_c);
+    ulong kc_base = k_c * ulong(stride_c);
 
-    uint iy = lid / nx;
-    uint ix = lid - iy * nx;
-    uint l_xp1 = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
-    uint l_xm1 = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
-    uint l_yp1 = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
-    uint l_ym1 = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
-
+    uint n_pts = (stride_c + bdim - 1u) / bdim;
     float dt_inv_dx = f_p0.x;
     float dt_inv_dy = f_p0.y;
     float c_max_x = f_p0.z;
     float c_max_y = f_p0.w;
 
-    float q = q_chg_in[idx];
-    float u_r = clamp(u_opt[kc_idx], -c_max_x, c_max_x);
-    float v_u = clamp(v_opt[kc_idx], -c_max_y, c_max_y);
+    uint c_p[4];
+    uint l_xp1[4], l_xm1[4], l_yp1[4], l_ym1[4];
+    float q_p[4], ur_p[4], vu_p[4];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        c_p[p] = lid + p * bdim;
+        if (p < n_pts && c_p[p] < stride_c) {
+            uint cp = c_p[p];
+            uint iy = cp / nx;
+            uint ix = cp - iy * nx;
+            l_xp1[p] = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+            l_xm1[p] = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+            l_yp1[p] = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+            l_ym1[p] = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+            q_p[p] = q_chg_in[row_base + ulong(cp)];
+            ur_p[p] = clamp(u_opt[kc_base + ulong(cp)], -c_max_x, c_max_x);
+            vu_p[p] = clamp(v_opt[kc_base + ulong(cp)], -c_max_y, c_max_y);
+        } else {
+            l_xp1[p] = 0u; l_xm1[p] = 0u; l_yp1[p] = 0u; l_ym1[p] = 0u;
+            q_p[p] = 0.0f; ur_p[p] = 0.0f; vu_p[p] = 0.0f;
+        }
+    }
 
-    threadgroup float sm_q[256];
-    threadgroup float sm_fx[256];
-    threadgroup float sm_fy[256];
+    threadgroup float sm_q[1024];
+    threadgroup float sm_fx[1024];
+    threadgroup float sm_fy[1024];
 
     for (uint sub = 0u; sub < n_sub; ++sub) {
-        sm_q[lid] = q;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            if (p < n_pts && c_p[p] < stride_c) {
+                sm_q[c_p[p]] = q_p[p];
+            }
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        float fx_r = max(u_r, 0.0f) * q + min(u_r, 0.0f) * sm_q[l_xp1];
-        float fy_u = max(v_u, 0.0f) * q + min(v_u, 0.0f) * sm_q[l_yp1];
-        sm_fx[lid] = fx_r;
-        sm_fy[lid] = fy_u;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            if (p < n_pts && c_p[p] < stride_c) {
+                uint cp = c_p[p];
+                sm_fx[cp] = max(ur_p[p], 0.0f) * q_p[p] + min(ur_p[p], 0.0f) * sm_q[l_xp1[p]];
+                sm_fy[cp] = max(vu_p[p], 0.0f) * q_p[p] + min(vu_p[p], 0.0f) * sm_q[l_yp1[p]];
+            }
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        q -= dt_inv_dx * (fx_r - sm_fx[l_xm1]) + dt_inv_dy * (fy_u - sm_fy[l_ym1]);
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            if (p < n_pts && c_p[p] < stride_c) {
+                uint cp = c_p[p];
+                q_p[p] -= dt_inv_dx * (sm_fx[cp] - sm_fx[l_xm1[p]]) + dt_inv_dy * (sm_fy[cp] - sm_fy[l_ym1[p]]);
+            }
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    q_chg_out[idx] = q;
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        if (p < n_pts && c_p[p] < stride_c) {
+            q_chg_out[row_base + ulong(c_p[p])] = q_p[p];
+        }
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -4561,14 +4594,6 @@ def run_rad_rrtmgp_metal(
         dim=0,
     ).contiguous()
 
-    lw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    lw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    q_lw = torch.empty((nz, M), dtype=torch.float32, device=dev)
-    sw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    sw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    q_sw = torch.empty((nz, M), dtype=torch.float32, device=dev)
-    sfc_out = torch.empty((5, M), dtype=torch.float32, device=dev)
-
     u_p0 = [int(nz), int(M), int(dz_2d.shape[1]), int(flags)]
     f_p0 = [
         max(float(co2_ppmv), 0.0) * 1.0e-6,
@@ -4579,7 +4604,11 @@ def run_rad_rrtmgp_metal(
     f_p1 = [float(re_l_sc), float(re_i_sc), 1.0e-7, 0.78084]
     f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, 0.0, 0.0, 0.0]
 
+    z0 = None if (do_lw and do_sw) else torch.zeros((1,), dtype=torch.float32, device=dev)
     if do_lw:
+        lw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        lw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        q_lw = torch.empty((nz, M), dtype=torch.float32, device=dev)
         lib.rad_rrtmgp_lw_grp(
             pc_f, tc_f, tw_f, dz_2d, rd_f, qv_f, qc_f, qi_f,
             o3_buf, dust_buf, re_l_buf, re_i_buf, a_tlw, sfc_in,
@@ -4590,11 +4619,20 @@ def run_rad_rrtmgp_metal(
             threads=(M * 128,),
             group_size=(128,),
         )
+        lw_up_out = lw_up.reshape((nz + 1,) + col_shape)
+        lw_dn_out = lw_dn.reshape((nz + 1,) + col_shape)
+        q_lw_out = q_lw.reshape((nz,) + col_shape)
     else:
-        lw_up.zero_()
-        lw_dn.zero_()
-        q_lw.zero_()
+        assert z0 is not None
+        lw_up_out = z0.view((1,) * (1 + len(col_shape))).expand((nz + 1,) + col_shape)
+        lw_dn_out = lw_up_out
+        q_lw_out = z0.view((1,) * (1 + len(col_shape))).expand((nz,) + col_shape)
+
     if do_sw:
+        sw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        sw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        q_sw = torch.empty((nz, M), dtype=torch.float32, device=dev)
+        sfc_out = torch.empty((5, M), dtype=torch.float32, device=dev)
         lib.rad_rrtmgp_sw_grp(
             pc_f, tc_f, dz_2d, rd_f, qv_f, qc_f, qi_f,
             o3_buf, dust_buf, re_l_buf, re_i_buf, a_tsw, a_ssw, a_asw, sfc_in,
@@ -4605,19 +4643,25 @@ def run_rad_rrtmgp_metal(
             threads=(M * 128,),
             group_size=(128,),
         )
+        sw_up_out = sw_up.reshape((nz + 1,) + col_shape)
+        sw_dn_out = sw_dn.reshape((nz + 1,) + col_shape)
+        q_sw_out = q_sw.reshape((nz,) + col_shape)
+        sfc_out_res = sfc_out.reshape((5,) + col_shape)
     else:
-        sw_up.zero_()
-        sw_dn.zero_()
-        q_sw.zero_()
-        sfc_out.zero_()
+        assert z0 is not None
+        sw_up_out = z0.view((1,) * (1 + len(col_shape))).expand((nz + 1,) + col_shape)
+        sw_dn_out = sw_up_out
+        q_sw_out = z0.view((1,) * (1 + len(col_shape))).expand((nz,) + col_shape)
+        sfc_out_res = z0.view((1,) * (1 + len(col_shape))).expand((5,) + col_shape)
+
     return (
-        sw_up.reshape((nz + 1,) + col_shape),
-        sw_dn.reshape((nz + 1,) + col_shape),
-        lw_up.reshape((nz + 1,) + col_shape),
-        lw_dn.reshape((nz + 1,) + col_shape),
-        q_sw.reshape((nz,) + col_shape),
-        q_lw.reshape((nz,) + col_shape),
-        sfc_out.reshape((5,) + col_shape),
+        sw_up_out,
+        sw_dn_out,
+        lw_up_out,
+        lw_dn_out,
+        q_sw_out,
+        q_lw_out,
+        sfc_out_res,
     )
 
 
@@ -4907,6 +4951,7 @@ def run_microphysics_6class_metal(
     kk00_auto_coef: float = 13500.0,
     accr_enhance: float = 1.0,
     subgrid_rh_halfwidth: float = 0.0,
+    inplace: bool = False,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
@@ -4919,18 +4964,23 @@ def run_microphysics_6class_metal(
     M = nc * sub_per_cell
     dev = rho_d.device
 
-    th_o = theta_m.reshape(nz, M).contiguous().clone()
-    qv_o = q_v.reshape(nz, M).contiguous().clone()
-    qc_o = q_c.reshape(nz, M).contiguous().clone()
-    qi_o = q_i.reshape(nz, M).contiguous().clone()
-    qr_o = q_r.reshape(nz, M).contiguous().clone()
-    qs_o = q_s.reshape(nz, M).contiguous().clone()
-    qg_o = q_g.reshape(nz, M).contiguous().clone()
-    nc_o = n_c.reshape(nz, M).contiguous().clone()
-    ni_o = n_i.reshape(nz, M).contiguous().clone()
-    nr_o = n_r.reshape(nz, M).contiguous().clone()
-    ns_o = n_s.reshape(nz, M).contiguous().clone()
-    ng_o = n_g.reshape(nz, M).contiguous().clone()
+    def _prep_io(t: torch.Tensor) -> torch.Tensor:
+        if inplace and t.is_contiguous() and t.dtype == torch.float32:
+            return t.reshape(nz, M)
+        return t.reshape(nz, M).contiguous().clone()
+
+    th_o = _prep_io(theta_m)
+    qv_o = _prep_io(q_v)
+    qc_o = _prep_io(q_c)
+    qi_o = _prep_io(q_i)
+    qr_o = _prep_io(q_r)
+    qs_o = _prep_io(q_s)
+    qg_o = _prep_io(q_g)
+    nc_o = _prep_io(n_c)
+    ni_o = _prep_io(n_i)
+    nr_o = _prep_io(n_r)
+    ns_o = _prep_io(n_s)
+    ng_o = _prep_io(n_g)
 
     rd_f = rho_d.reshape(nz, M).contiguous()
     dummy = rd_f[0]
@@ -5401,9 +5451,10 @@ def run_explicit_bulk_lightning_metal(
                 group_size=(32,),
             )
             q_charge_in = q_pong
-        elif hadv_flags == 3 and ny > 1 and nx > 1 and (ny * nx) <= 256:
+        elif hadv_flags == 3 and ny > 1 and nx > 1 and (ny * nx) <= 1024:
             n_rows = 5 * nz * nc
-            grp = ny * nx
+            stride_c = ny * nx
+            grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else 256)
             lib.explicit_lightning_hadv_tg_3d(
                 q_in,
                 q_pong,

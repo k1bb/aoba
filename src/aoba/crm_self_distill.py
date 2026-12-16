@@ -94,18 +94,29 @@ _BF16_AMP_CACHE: dict[tuple[str, int], bool] = {}
 
 
 def _can_use_bf16_amp(dev: torch.device) -> bool:
-    """Return whether `torch.amp.autocast(dev.type, bfloat16)` runs cleanly on `dev` (CUDA only)."""
+    """Return whether `torch.amp.autocast(dev.type, bfloat16)` runs cleanly on `dev` (CUDA & MPS)."""
     key = (dev.type, resolve_device_index(dev))
     cached = _BF16_AMP_CACHE.get(key)
     if cached is not None:
         return cached
-    ok = (dev.type == "cuda") and bool(torch.cuda.is_bf16_supported())
+    ok = False
+    if dev.type == "cuda":
+        ok = bool(torch.cuda.is_bf16_supported())
+    elif dev.type == "mps" and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        try:
+            with torch.no_grad(), torch.amp.autocast("mps", dtype=torch.bfloat16):
+                _a = torch.ones((2, 4), device=dev, dtype=torch.float32)
+                _b = torch.ones((4, 2), device=dev, dtype=torch.float32)
+                _y = torch.nn.functional.silu(_a @ _b)
+                ok = (_y.dtype == torch.bfloat16)
+        except Exception:
+            ok = False
     _BF16_AMP_CACHE[key] = ok
     return ok
 
 
 def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> torch.dtype | None:
-    """Return optimal autocast dtype for OSSP ML layers (`bf16` on supported CUDA, or `None` for fp32)."""
+    """Return optimal autocast dtype for OSSP ML layers (`bf16` on supported CUDA/MPS, or `None` for fp32)."""
     mode = "auto"
     try:
         from aoba.autotune import get_tuned_flag
@@ -116,8 +127,8 @@ def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> tor
     if mode in ("fp32", "float32", "off", "none"):
         return None
     if mode in ("fp16", "float16"):
-        # IEEE fp16 is disallowed for physical ESM ML emulators; use bf16 on supported CUDA or fp32 elsewhere.
-        return torch.bfloat16 if _can_use_bf16_amp(dev) else None
+        # IEEE fp16 is disallowed for physical ESM ML emulators; keep bf16 strictly on CUDA for legacy fp16 flags.
+        return torch.bfloat16 if (dev.type == "cuda" and _can_use_bf16_amp(dev)) else None
     if mode in ("bf16", "bfloat16", "auto"):
         return torch.bfloat16 if _can_use_bf16_amp(dev) else None
     return None
@@ -3005,7 +3016,7 @@ def predict_student_columns(
     dt: float,
     *,
     sub_maps_stu: torch.Tensor | None = None,  # [N_s, 6, ny, nx] optional spatial maps for placement
-    chunk_size: int = 16384,
+    chunk_size: int = 65536,
     use_cuda_graph: bool = True,
     buoy_flux_sfc: torch.Tensor | None = None,  # [N_s] surface kinematic buoyancy flux [m^2 s^-3]
     m_org: torch.Tensor | None = None,          # [N_s] SCVT-advected organization index [0, 1]
@@ -4476,7 +4487,7 @@ def train_rad_student_online(
 
     b_fresh = int(x_fresh.shape[0])
     half_b = min(fresh_target, b_fresh)
-    amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
+    amp_dtype = None
 
     def _one_rad_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tqb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
@@ -4600,7 +4611,7 @@ def predict_rad_student_columns(
         asr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         unc_v = torch.empty((m_s,), device=dev, dtype=torch.float32)
 
-        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
+        amp_dtype = None
         for i0 in range(0, m_s, chunk_size):
             i1 = min(i0 + chunk_size, m_s)
             if amp_dtype is not None:
@@ -4810,6 +4821,7 @@ def sync_sparse_crm_pool(
         n_act = int(getattr(pool, "_sync_cache_n", min(int(t_idx.numel()), pool.n_pool)))
         for s in range(n_act):
             pool.slot_age_cpu[s] += 1
+        pool._rotated_last_sync = False  # type: ignore[attr-defined]
         return pool.slot_cell_ids[:n_act], n_act
 
     req_list = [int(c) for c in t_idx.detach().cpu().tolist()]
@@ -4917,6 +4929,7 @@ def sync_sparse_crm_pool(
     pool._sync_cache_ref = t_idx  # type: ignore[attr-defined]
     pool._sync_cache_slots_ptr = int(pool.slot_cell_ids.data_ptr())  # type: ignore[attr-defined]
     pool._sync_cache_n = n_t  # type: ignore[attr-defined]
+    pool._rotated_last_sync = bool(entering_cells)  # type: ignore[attr-defined]
     return pool.slot_cell_ids[:n_t], n_t
 
 

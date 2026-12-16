@@ -80,6 +80,7 @@ class KernelSpec:
     params: tuple[KernelParam, ...]
     uses_simd: bool
     uses_shared: bool
+    shared_bytes: int = 0
 
 
 def _strip_comments(text: str) -> str:
@@ -386,6 +387,16 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
             or any("AOBA_SIMD_LANE()" in x for x in id_inits)
         )
         uses_shared = ("AOBA_SHARED" in body_nc) or ("AOBA_SYNCTHREADS()" in body_nc) or ("_smem" in kname)
+        _smem_type_bytes = {
+            "float4": 16, "ulong2": 16, "float2": 8, "double": 8, "ulong": 8,
+            "float": 4, "int": 4, "uint": 4, "ushort": 2, "uchar": 1, "char": 1,
+        }
+        shared_bytes = 0
+        for _sm in re.finditer(
+            r"\bAOBA_SHARED\s+(float4|ulong2|float2|double|ulong|float|int|uint|ushort|uchar|char)\s+[A-Za-z_]\w*\s*\[\s*(\d+)u?\s*\]",
+            body_nc,
+        ):
+            shared_bytes += _smem_type_bytes.get(_sm.group(1), 4) * int(_sm.group(2))
 
         param_sig = ",\n    ".join(_cuda_param_decl(p) for p in buf_params)
         id_block = "\n".join(id_inits) + ("\n" if id_inits else "")
@@ -398,6 +409,7 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
                 params=tuple(buf_params),
                 uses_simd=uses_simd,
                 uses_shared=uses_shared,
+                shared_bytes=shared_bytes,
             )
         )
         pos = brace_close + 1
@@ -535,7 +547,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
         default_block = 128 if spec.name in _HEAVY_COL_KERNELS else 256
         call_args = ",\n        ".join(_cuda_call_arg(p) for p in spec.params)
         carveout_code = ""
-        if spec.uses_shared:
+        if spec.uses_shared and spec.shared_bytes > 24576:
             carveout_code = (
                 f"\n    static std::atomic<bool> _smem_cfg_{spec.name}[32]{{}};"
                 f"\n    const int _dev_id = static_cast<int>(device_guard.current_device().index());"

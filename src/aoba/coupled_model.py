@@ -751,6 +751,8 @@ def _compute_four_band_radiation_chunked(
     tica_sw_inv_fn: Any = None,
     cfc12eq_ppbv: float = 0.0,
     allow_cuda_graph: bool = True,
+    do_lw: bool = True,
+    q_rad_lw_out: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Evaluate 1D ICA radiative transfer across `[nz, m_sub]`, chunking when `m_sub > col_chunk`."""
     nz, m_sub = pres_c.shape
@@ -852,7 +854,7 @@ def _compute_four_band_radiation_chunked(
 
     tica_split = qc_sw_c is not None and qi_sw_c is not None
     if chunk >= m_sub and not tica_split:
-        if allow_cuda_graph and can_use_cuda_graph(pres_c.device):
+        if allow_cuda_graph and do_lw and can_use_cuda_graph(pres_c.device):
             has_rel_t = isinstance(re_liq_um, torch.Tensor)
             has_rei_t = isinstance(re_ice_um, torch.Tensor)
             has_qd_r = q_dust_c is not None
@@ -992,9 +994,9 @@ def _compute_four_band_radiation_chunked(
             )
             return tuple(cg_rad)  # type: ignore[return-value]
 
-        rad = _run_one_pass(None, qc_c, qi_c, re_liq_um, re_ice_um, True, True)
+        rad = _run_one_pass(None, qc_c, qi_c, re_liq_um, re_ice_um, True, bool(do_lw))
         return (
-            rad.q_rad_net,
+            rad.q_rad_net if do_lw else rad.q_rad_sw,
             rad.sfc_sw1_dir_dn,
             rad.sfc_sw1_dif_dn,
             rad.sfc_sw2_dir_dn,
@@ -1022,21 +1024,28 @@ def _compute_four_band_radiation_chunked(
         i1 = min(i0 + chunk, m_sub)
         sl = slice(i0, i1)
         if tica_split:
-            rad_lw = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, False, True)
+            if do_lw:
+                rad_lw = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, False, True)
+                q_rad[:, sl] = rad_lw.q_rad_lw
+                if q_rad_lw_out is not None:
+                    q_rad_lw_out[:, sl] = rad_lw.q_rad_lw
+                lw_dn[sl] = rad_lw.lw_flux_dn[0]
+                olr[sl] = rad_lw.toa_olr
+            else:
+                q_rad[:, sl] = 0.0
+                lw_dn[sl] = 0.0
+                olr[sl] = 0.0
             rad_sw = _run_one_pass(sl, qc_sw_c, qi_sw_c, rel_sw, rei_sw, True, False)  # type: ignore[arg-type]
             assert q_rad_sw_buf is not None
-            q_rad[:, sl] = rad_lw.q_rad_lw
             q_rad_sw_buf[:, sl] = rad_sw.q_rad_sw
             sw1_dir[sl] = rad_sw.sfc_sw1_dir_dn
             sw1_dif[sl] = rad_sw.sfc_sw1_dif_dn
             sw2_dir[sl] = rad_sw.sfc_sw2_dir_dn
             sw2_dif[sl] = rad_sw.sfc_sw2_dif_dn
-            lw_dn[sl] = rad_lw.lw_flux_dn[0]
-            olr[sl] = rad_lw.toa_olr
             asr[sl] = rad_sw.toa_asr
         else:
-            rad = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, True, True)
-            q_rad[:, sl] = rad.q_rad_net
+            rad = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, True, bool(do_lw))
+            q_rad[:, sl] = rad.q_rad_net if do_lw else rad.q_rad_sw
             sw1_dir[sl] = rad.sfc_sw1_dir_dn
             sw1_dif[sl] = rad.sfc_sw1_dif_dn
             sw2_dir[sl] = rad.sfc_sw2_dir_dn
@@ -1248,11 +1257,18 @@ def _train_and_shadow_rad_distill_from_teachers(
     pack_fn: Any,
     train_fn: Any,
     cloud_sw_inhomog_use: float | None = None,
+    q_rad_lw_t: torch.Tensor | None = None,
 ) -> None:
     """Extract optically scaled features, shadow-eval, and train `rad_distill` on matched 1D-ICA targets."""
     m_tot = int(pres_t.shape[1])
     if m_tot > max_tr:
-        tr_s: Any = torch.randperm(m_tot, device=pres_t.device)[:max_tr]
+        stride_p = max(1, (m_tot // max_tr) | 1)
+        while math.gcd(stride_p, m_tot) > 1:
+            stride_p += 2
+        tr_s: Any = (
+            int(step_count) * 1315423911
+            + torch.arange(max_tr, device=pres_t.device, dtype=torch.int64) * stride_p
+        ) % m_tot
     else:
         tr_s = slice(None)
 
@@ -1286,7 +1302,8 @@ def _train_and_shadow_rad_distill_from_teachers(
     # Recompute exact 1D-ICA targets on the subsampled training columns so single-column inputs and
     # targets stay physically consistent while teacher CRM cells keep full 3D-TICA radiative heating.
     if has_tica:
-        qr_tgt, s1d_tgt, s1f_tgt, s2d_tgt, s2f_tgt, lwd_tgt, olr_tgt, asr_tgt = (
+        use_lw_reuse = q_rad_lw_t is not None
+        qr_t_run, s1d_tgt, s1f_tgt, s2d_tgt, s2f_tgt, lwd_t_run, olr_t_run, asr_tgt = (
             _compute_four_band_radiation_chunked(
                 pres_c=pres_s, pres_w=pres_w_t[:, tr_s], temp_c=temp_s, temp_w=temp_w_t[:, tr_s],
                 dz_c=dz_s, rho_d_c=rho_s, qv_c=qv_s, qc_c=qc_s, qi_c=qi_lw_s,
@@ -1298,8 +1315,15 @@ def _train_and_shadow_rad_distill_from_teachers(
                 q_dust_c=qd_s, o3_vmr_c=o3_s, o3_lw_coupling=cfg.o3_lw_coupling,
                 rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now,
                 cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_s, allow_cuda_graph=False,
+                do_lw=(not use_lw_reuse),
             )
         )
+        if use_lw_reuse:
+            assert q_rad_lw_t is not None
+            qr_tgt = q_rad_lw_t[:, tr_s] + qr_t_run
+            lwd_tgt, olr_tgt = lwd_t[tr_s], olr_t[tr_s]
+        else:
+            qr_tgt, lwd_tgt, olr_tgt = qr_t_run, lwd_t_run, olr_t_run
     else:
         qr_tgt, s1d_tgt, s1f_tgt = q_rad_t[:, tr_s], sw1d_t[tr_s], sw1f_t[tr_s]
         s2d_tgt, s2f_tgt, lwd_tgt = sw2d_t[tr_s], sw2f_t[tr_s], lwd_t[tr_s]
@@ -3176,6 +3200,11 @@ def step_aoba_model(
                 else:
                     o3_t = None
 
+                q_rad_lw_t = (
+                    torch.empty_like(pres_t)
+                    if (tica_inv_t is not None and use_rad_distill and model.rad_distill is not None)
+                    else None
+                )
                 q_rad_t, sw1d_t, sw1f_t, sw2d_t, sw2f_t, lwd_t, olr_t, asr_t = (
                     _compute_four_band_radiation_chunked(
                         pres_c=pres_t, pres_w=pres_w_t, temp_c=temp_t, temp_w=temp_w_t,
@@ -3188,6 +3217,7 @@ def step_aoba_model(
                         rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_t,
                         qc_sw_c=qc_sw_t, qi_sw_c=qi_sw_t, re_liq_sw_um=re_l_sw_t, re_ice_sw_um=re_i_sw_t,
                         tica_sw_inv_fn=tica_inv_t, allow_cuda_graph=allow_rad_cg,
+                        q_rad_lw_out=q_rad_lw_t,
                     )
                 )
                 pool.q_rad[:, :n_tr] = q_rad_t.reshape(nz, n_tr, ny_full, nx_full)
@@ -3255,6 +3285,7 @@ def step_aoba_model(
                         pack_fn=pack_rad_teacher_context_and_targets,
                         train_fn=train_rad_student_online,
                         cloud_sw_inhomog_use=chi_rad_full,
+                        q_rad_lw_t=q_rad_lw_t,
                     )
 
                     if _r_ready:
@@ -3540,6 +3571,7 @@ def step_aoba_model(
                 else:
                     o3_t = None
 
+                q_rad_lw_d = torch.empty_like(pres_t) if (tica_inv_t is not None) else None
                 q_rad_t, sw1d_t, sw1f_t, sw2d_t, sw2f_t, lwd_t, olr_t, asr_t = (
                     _compute_four_band_radiation_chunked(
                         pres_c=pres_t, pres_w=pres_w_t, temp_c=temp_t, temp_w=temp_w_t,
@@ -3552,6 +3584,7 @@ def step_aoba_model(
                         rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_t,
                         qc_sw_c=qc_sw_t, qi_sw_c=qi_sw_t, re_liq_sw_um=re_l_sw_t, re_ice_sw_um=re_i_sw_t,
                         tica_sw_inv_fn=tica_inv_t, allow_cuda_graph=allow_rad_cg,
+                        q_rad_lw_out=q_rad_lw_d,
                     )
                 )
                 from aoba.crm_self_distill import (
@@ -3601,6 +3634,7 @@ def step_aoba_model(
                     pack_fn=pack_rad_teacher_context_and_targets,
                     train_fn=train_rad_student_online,
                     cloud_sw_inhomog_use=chi_rad_sub,
+                    q_rad_lw_t=q_rad_lw_d,
                 )
 
                 # 3b. Student cells: fast per-surface-tile (`n_sub`) RadSelfDistillNet inference
@@ -3822,6 +3856,11 @@ def step_aoba_model(
                 else:
                     o3_vmr_rad = None
 
+                q_rad_lw_w = (
+                    torch.empty_like(pres_crm)
+                    if (tica_inv_crm is not None and use_rad_distill and model.rad_distill is not None)
+                    else None
+                )
                 q_rad_sub, sw1d_c, sw1f_c, sw2d_c, sw2f_c, lwd_c, olr_c, asr_c = (
                     _compute_four_band_radiation_chunked(
                         pres_c=pres_crm, pres_w=pres_w_crm, temp_c=temp_crm, temp_w=temp_w_crm,
@@ -3834,6 +3873,7 @@ def step_aoba_model(
                         rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=aero_opt_rad,
                         qc_sw_c=qc_sw_crm, qi_sw_c=qi_sw_crm, re_liq_sw_um=re_liq_sw_rad, re_ice_sw_um=re_ice_sw_rad,
                         tica_sw_inv_fn=tica_inv_crm, allow_cuda_graph=allow_rad_cg,
+                        q_rad_lw_out=q_rad_lw_w,
                     )
                 )
                 if use_rad_distill and model.rad_distill is not None:
@@ -3869,6 +3909,7 @@ def step_aoba_model(
                         pack_fn=pack_rad_teacher_context_and_targets,
                         train_fn=train_rad_student_online,
                         cloud_sw_inhomog_use=chi_rad_sub,
+                        q_rad_lw_t=q_rad_lw_w,
                     )
                     model.rad_distill.teacher_frac_last = 1.0
                     model.rad_distill.steps_seen += 1
@@ -5119,8 +5160,8 @@ def step_aoba_model(
         u_cfl_eff = min(u_cfl_cap, max(85.0, 1.22 * float(_u_samp[1])))
         dt_adv_host = min(900.0, 0.98 * dc_min / u_cfl_eff)
     else:
-        u_cfl_ref = 160.0 if float(cfg.z_top) >= 68000.0 else 100.0
-        dt_adv_host = min(900.0, 0.90 * dc_min / u_cfl_ref)
+        u_cfl_ref = 140.0 if float(cfg.z_top) >= 68000.0 else 100.0
+        dt_adv_host = min(900.0, 0.98 * dc_min / u_cfl_ref)
     if not bool(cfg.enable_superparam):
         # Vertical acoustic/buoyancy modes are implicit HEVI and RK3 vertical momentum advection is
         # locally CFL-bounded (`scvt_dynamics.py:906-930`); only throttle `dt_adv_host` when real
@@ -6159,6 +6200,7 @@ def step_aoba_model(
                     thm_po = mean_2d(sub_c.rho_d * sub_c.theta_m) * irt
                     qn_po = mean_2d(sub_c.rho_d * sub_c.q_n) * irt
                     qp_po = mean_2d(sub_c.rho_d * sub_c.q_p) * irt
+                    qv_po = mean_2d(sub_c.rho_d * sub_c.q_v) * irt
                     qc_po = mean_2d(sub_c.rho_d * sub_c.q_c) * irt
                     qi_po = mean_2d(sub_c.rho_d * sub_c.q_i) * irt
                     u_po = mean_2d(sub_c.u)
@@ -6204,7 +6246,7 @@ def step_aoba_model(
                         rn_tl, sn_tl, th0_tl, qv0_tl,
                         thm_po, qn_po, qc_po, qi_po, u_po, v_po, pr_r_cg, pr_s_cg, f_cl_t,
                         rho_tp, ex_mt, temp_mt[0], thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
-                    ] + p_core_out + p_opt_out + [gw_tx_t_cg, gw_ty_t_cg]
+                    ] + p_core_out + p_opt_out + [rt_m, qp_po, qv_po, gw_tx_t_cg, gw_ty_t_cg]
 
                 ossp_t_in = [
                     q_rad_sub, sfc_diag_sub.shf, sfc_diag_sub.lhf, sfc_diag_sub.evap, sfc_diag_sub.buoy_flux, sfc_diag_sub.u_star,
@@ -6225,7 +6267,7 @@ def step_aoba_model(
                 )
                 ossp_t_out = run_cuda_graph_cached(
                     ossp_t_key, ossp_t_in, _super_ossp_pre_teacher_body,
-                    warmup_calls=2, clone_outputs=True, suppress_inner_graphs=True,
+                    warmup_calls=2, clone_outputs=False, suppress_inner_graphs=True, pool_tag="ossp_pre_teacher",
                 )
                 (
                     buoy_cell_pre_sd, x_all_sd, sub_maps_all_sd, exner_all_sd,
@@ -6236,17 +6278,18 @@ def step_aoba_model(
                     thm_t_post, qn_t_post, qc_t_post, qi_t_post, u_t_post, v_t_post, sp_t_rain, sp_t_snow, f_cld_t,
                     rho_ctx_t, ex_ctx_t, t0_ctx_t, thm_ctx_t, qn_ctx_t, qp_ctx_t, qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t,
                 ) = ossp_t_out[:47]
-                (
+                _pool_dst = [
                     pool.crm.rho_d, pool.crm.u, pool.crm.v, pool.crm.w, pool.crm.theta_m,
                     pool.crm.q_n, pool.crm.q_p, pool.crm.q_v, pool.crm.q_c, pool.crm.q_i, pool.crm.qke,
-                ) = ossp_t_out[47:58]
-                _write_back_obj_tensors(pool.crm, _opt_crm_keys, ossp_t_out[58 : 58 + len(_opt_crm_keys)])
+                ] + _opt_crm_vals
+                torch._foreach_copy_(_pool_dst, list(ossp_t_out[47 : 58 + len(_opt_crm_keys)]))
+                rho_t_mean, qp_t_post, qv_t_post, _gw_tx_t, _gw_ty_t = ossp_t_out[-5:]
                 sub_crm_t = pool.crm
                 rho_pre_sd = atmos.rho_d
                 qp_pre_sd = atmos.q_p
                 sp_t = type("_SpT", (), {
                     "precip_rain": sp_t_rain, "precip_snow": sp_t_snow,
-                    "gw_tau_x": ossp_t_out[-2], "gw_tau_y": ossp_t_out[-1],
+                    "gw_tau_x": _gw_tx_t, "gw_tau_y": _gw_ty_t,
                 })()
             else:
                 q_rad_cell_pre = _sub_to_cell(q_rad_sub, nc, n_crm)
@@ -6321,6 +6364,7 @@ def step_aoba_model(
         lt_s_idx = None
         lt_rain_t = None
         lt_snow_t = None
+        lt_post_means = None
         if distill_sel is not None and model.crm_distill is not None:
             if not _can_super_ossp_t:
                 t_idx, s_idx = distill_sel
@@ -7271,6 +7315,7 @@ def step_aoba_model(
             lt_s_idx = s_idx
             lt_rain_t = rain_t_tile
             lt_snow_t = snow_t_tile
+            lt_post_means = (rho_t_mean, thm_t_post, qv_t_post, qc_t_post, qi_t_post, qp_t_post)
         else:
             # High-top subtropical/stratospheric jets below ~28 km can exceed ~60 m/s; scale RK3 CRM substeps automatically from cfg without GPU sync.
             n_crm_dyn_eff = (
@@ -7909,6 +7954,8 @@ def step_aoba_model(
                 has_pool=has_pool,
                 k_top_trop=k_trop_lt,
                 ccn_cell=ccn_aero_cell,
+                teacher_post_means=lt_post_means,
+                any_slot_rotated=(bool(getattr(pool, "_rotated_last_sync", True)) if has_pool else True),
             )
         elif _lscheme == "explicit_bulk":
             from aoba.lightning_explicit import (

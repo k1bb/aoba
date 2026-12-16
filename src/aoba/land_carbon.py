@@ -601,13 +601,36 @@ def step_land_carbon_and_fire(
             ],
             dim=0,
         ).contiguous()
-        c_1d_io = torch.stack(
-            [
-                lc.c_leaf, lc.c_root, lc.c_wood, lc.c_lit_fast, lc.c_lit_slow,
-                lc.c_leaf_comp, lc.c_root_comp, lc.c_wood_comp, lc.c_lit_fast_comp, lc.c_lit_slow_comp,
-            ],
-            dim=0,
-        ).contiguous()
+        c_fields = (
+            lc.c_leaf, lc.c_root, lc.c_wood, lc.c_lit_fast, lc.c_lit_slow,
+            lc.c_leaf_comp, lc.c_root_comp, lc.c_wood_comp, lc.c_lit_fast_comp, lc.c_lit_slow_comp,
+        )
+        m_c = int(lc.c_leaf.shape[0])
+        elem_b = int(lc.c_leaf.element_size())
+        c_buf = getattr(lc, "_c_1d_buf", None)
+        _reuse_c = (
+            isinstance(c_buf, torch.Tensor)
+            and tuple(c_buf.shape) == (10, m_c)
+            and c_buf.device == dev
+            and c_buf.dtype == dtype
+            and c_buf.is_contiguous()
+            and all(
+                f.device == dev
+                and f.dtype == dtype
+                and tuple(f.shape) == (m_c,)
+                and f.is_contiguous()
+                and f.untyped_storage().data_ptr() == c_buf.untyped_storage().data_ptr()
+                and (f.storage_offset() - c_buf.storage_offset()) == i * m_c
+                and elem_b == c_buf.element_size()
+                for i, f in enumerate(c_fields)
+            )
+        )
+        if _reuse_c:
+            assert c_buf is not None
+            c_1d_io = c_buf
+        else:
+            c_1d_io = torch.stack(c_fields, dim=0).contiguous()
+            lc._c_1d_buf = c_1d_io  # type: ignore[attr-defined]
         c_soil_io = lc.c_soil.contiguous()
         c_soil_comp_io = lc.c_soil_comp.contiguous()
 
@@ -617,14 +640,34 @@ def step_land_carbon_and_fire(
             assert lc.n_soil is not None and lc.n_soil_comp is not None
             assert lc.n_leaf_comp is not None and lc.n_root_comp is not None and lc.n_wood_comp is not None
             assert lc.n_lit_fast_comp is not None and lc.n_lit_slow_comp is not None and lc.n_min_comp is not None
-            n_1d_io = torch.stack(
-                [
-                    lc.n_leaf, lc.n_root, lc.n_wood, lc.n_lit_fast, lc.n_lit_slow, lc.n_min,
-                    lc.n_leaf_comp, lc.n_root_comp, lc.n_wood_comp,
-                    lc.n_lit_fast_comp, lc.n_lit_slow_comp, lc.n_min_comp,
-                ],
-                dim=0,
-            ).contiguous()
+            n_fields = (
+                lc.n_leaf, lc.n_root, lc.n_wood, lc.n_lit_fast, lc.n_lit_slow, lc.n_min,
+                lc.n_leaf_comp, lc.n_root_comp, lc.n_wood_comp,
+                lc.n_lit_fast_comp, lc.n_lit_slow_comp, lc.n_min_comp,
+            )
+            n_buf = getattr(lc, "_n_1d_buf", None)
+            _reuse_n = (
+                isinstance(n_buf, torch.Tensor)
+                and tuple(n_buf.shape) == (12, m_c)
+                and n_buf.device == dev
+                and n_buf.dtype == dtype
+                and n_buf.is_contiguous()
+                and all(
+                    f.device == dev
+                    and f.dtype == dtype
+                    and tuple(f.shape) == (m_c,)
+                    and f.is_contiguous()
+                    and f.untyped_storage().data_ptr() == n_buf.untyped_storage().data_ptr()
+                    and (f.storage_offset() - n_buf.storage_offset()) == i * m_c
+                    for i, f in enumerate(n_fields)
+                )
+            )
+            if _reuse_n:
+                assert n_buf is not None
+                n_1d_io = n_buf
+            else:
+                n_1d_io = torch.stack(n_fields, dim=0).contiguous()
+                lc._n_1d_buf = n_1d_io  # type: ignore[attr-defined]
             n_soil_io = lc.n_soil.contiguous()
             n_soil_comp_io = lc.n_soil_comp.contiguous()
         else:
@@ -632,6 +675,7 @@ def step_land_carbon_and_fire(
             n_1d_io = dummy_n
             n_soil_io = dummy_n
             n_soil_comp_io = dummy_n
+            _reuse_n = False
 
         phi_in = lc.phi_n if lc.phi_n is not None else torch.ones_like(lc.c_leaf)
         fa_in = lc.fire_accum if lc.fire_accum is not None else torch.zeros_like(lc.c_leaf)
@@ -677,17 +721,18 @@ def step_land_carbon_and_fire(
             fire_accum_comp_io=fa_comp_io,
         )
 
-        # Unpack updated pools & diagnostics
-        lc.c_leaf = c_1d_io[0]
-        lc.c_root = c_1d_io[1]
-        lc.c_wood = c_1d_io[2]
-        lc.c_lit_fast = c_1d_io[3]
-        lc.c_lit_slow = c_1d_io[4]
-        lc.c_leaf_comp = c_1d_io[5]
-        lc.c_root_comp = c_1d_io[6]
-        lc.c_wood_comp = c_1d_io[7]
-        lc.c_lit_fast_comp = c_1d_io[8]
-        lc.c_lit_slow_comp = c_1d_io[9]
+        # Unpack updated pools & diagnostics (skip rebinding when persistent row views are active)
+        if not _reuse_c:
+            lc.c_leaf = c_1d_io[0]
+            lc.c_root = c_1d_io[1]
+            lc.c_wood = c_1d_io[2]
+            lc.c_lit_fast = c_1d_io[3]
+            lc.c_lit_slow = c_1d_io[4]
+            lc.c_leaf_comp = c_1d_io[5]
+            lc.c_root_comp = c_1d_io[6]
+            lc.c_wood_comp = c_1d_io[7]
+            lc.c_lit_fast_comp = c_1d_io[8]
+            lc.c_lit_slow_comp = c_1d_io[9]
         lc.c_soil = c_soil_io
         lc.c_soil_comp = c_soil_comp_io
 
@@ -713,18 +758,19 @@ def step_land_carbon_and_fire(
         fire_c_flux = fire_cn[0]
 
         if enable_nitrogen:
-            lc.n_leaf = n_1d_io[0]
-            lc.n_root = n_1d_io[1]
-            lc.n_wood = n_1d_io[2]
-            lc.n_lit_fast = n_1d_io[3]
-            lc.n_lit_slow = n_1d_io[4]
-            lc.n_min = n_1d_io[5]
-            lc.n_leaf_comp = n_1d_io[6]
-            lc.n_root_comp = n_1d_io[7]
-            lc.n_wood_comp = n_1d_io[8]
-            lc.n_lit_fast_comp = n_1d_io[9]
-            lc.n_lit_slow_comp = n_1d_io[10]
-            lc.n_min_comp = n_1d_io[11]
+            if not _reuse_n:
+                lc.n_leaf = n_1d_io[0]
+                lc.n_root = n_1d_io[1]
+                lc.n_wood = n_1d_io[2]
+                lc.n_lit_fast = n_1d_io[3]
+                lc.n_lit_slow = n_1d_io[4]
+                lc.n_min = n_1d_io[5]
+                lc.n_leaf_comp = n_1d_io[6]
+                lc.n_root_comp = n_1d_io[7]
+                lc.n_wood_comp = n_1d_io[8]
+                lc.n_lit_fast_comp = n_1d_io[9]
+                lc.n_lit_slow_comp = n_1d_io[10]
+                lc.n_min_comp = n_1d_io[11]
             lc.n_soil = n_soil_io
             lc.n_soil_comp = n_soil_comp_io
             lc.bnf_kgn_m2s = n_diag_out[0]

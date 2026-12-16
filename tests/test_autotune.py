@@ -300,7 +300,7 @@ def test_ossp_never_selects_fp16_on_mps_or_legacy_cache() -> None:
     assert flags_cpu["ossp_amp_dtype"] == "fp32"
     if torch.backends.mps.is_available():
         flags_mps, _ = _probe_ossp_backend(torch.device("mps"), hw_device_mem_gb=25.0)
-        assert flags_mps["ossp_amp_dtype"] == "fp32"
+        assert flags_mps["ossp_amp_dtype"] in ("bf16", "fp32")
     elif torch.cuda.is_available():
         flags_cuda, _ = _probe_ossp_backend(torch.device("cuda"), hw_device_mem_gb=40.0)
         assert flags_cuda["ossp_amp_dtype"] in ("bf16", "fp32")

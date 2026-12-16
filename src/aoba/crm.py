@@ -1572,6 +1572,7 @@ def _step_crm_physics_and_dynamics_impl(
     inp_bc_sub: torch.Tensor | None = None,
     enable_2d_crm_cmt: bool = False,
     _in_moist_subcycle: bool = False,
+    _detach_ws_out: bool = True,
 ) -> SPTendencies:
     nz, n_col, ny, nx = crm.rho_d.shape
     m_sub = n_col * ny * nx
@@ -1580,8 +1581,16 @@ def _step_crm_physics_and_dynamics_impl(
     use_2m_mp = mp_key == "two_moment"
 
     _moist_env = os.environ.get("AOBA_CRM_MOIST_SUBCYCLES", "").strip()
-    _n_moist = int(_moist_env) if _moist_env else max(1, int(round(float(dt_crm) / 120.0)))
-    if _n_moist > 1 and not _in_moist_subcycle and (nx > 1 or ny > 1) and float(dt_crm) > 150.0:
+    if _moist_env:
+        _n_moist = int(_moist_env)
+        _dt_moist_thr = 150.0
+    elif ny > 1 and nx > 1:
+        _n_moist = max(1, int(math.ceil(float(dt_crm) / 240.0)))
+        _dt_moist_thr = 240.0
+    else:
+        _n_moist = max(1, int(round(float(dt_crm) / 120.0)))
+        _dt_moist_thr = 150.0
+    if _n_moist > 1 and not _in_moist_subcycle and (nx > 1 or ny > 1) and float(dt_crm) > _dt_moist_thr:
         dt_m = float(dt_crm) / float(_n_moist)
         n_dyn_m = max(1, int(round(float(n_dyn_substeps) / float(_n_moist))))
         thm_mean_0 = mean_2d(crm.theta_m)
@@ -1600,7 +1609,7 @@ def _step_crm_physics_and_dynamics_impl(
             v_t_i = v_host_target
             tau_i = float(tau_sp_mom)
             if u_t_i is not None and v_t_i is not None:
-                alpha_m_i = min(dt_m / max(tau_i, dt_m), 1.0)
+                alpha_m_i = -math.expm1(-dt_m / max(tau_i, 1.0e-6))
                 du_step = alpha_m_i * (u_t_i - mean_2d(crm.u))
                 dv_step = alpha_m_i * (v_t_i - mean_2d(crm.v))
                 du_relax_tot = du_relax_tot + du_step
@@ -1629,6 +1638,7 @@ def _step_crm_physics_and_dynamics_impl(
                 inp_bc_sub=inp_bc_sub,
                 enable_2d_crm_cmt=enable_2d_crm_cmt,
                 _in_moist_subcycle=True,
+                _detach_ws_out=(m_i == _n_moist - 1),
             )
             pr_r_acc = sp_i.precip_rain if pr_r_acc is None else (pr_r_acc + sp_i.precip_rain)
             pr_s_acc = sp_i.precip_snow if pr_s_acc is None else (pr_s_acc + sp_i.precip_snow)
@@ -1707,7 +1717,7 @@ def _step_crm_physics_and_dynamics_impl(
     du_relax_col = torch.zeros_like(u_mean_0)
     dv_relax_col = torch.zeros_like(v_mean_0)
     if u_host_target is not None and v_host_target is not None:
-        alpha_m = min(dt_crm / max(tau_sp_mom, dt_crm), 1.0)
+        alpha_m = -math.expm1(-float(dt_crm) / max(float(tau_sp_mom), 1.0e-6))
         du_relax = alpha_m * (u_host_target.view(nz, n_col, 1, 1) - mean_2d(crm.u, keepdim=True))
         dv_relax = alpha_m * (v_host_target.view(nz, n_col, 1, 1) - mean_2d(crm.v, keepdim=True))
         crm.u = crm.u + du_relax
@@ -1946,7 +1956,7 @@ def _step_crm_physics_and_dynamics_impl(
                 crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
                 crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
             s_idx += k_cnt
-        if no_clone_pp:
+        if no_clone_pp and _detach_ws_out:
             # Detach CRM tensors from shared RK3-HEVI & FCT workspace buffers once after all substeps finish
             crm.rho_d = crm.rho_d.clone()
             crm.w = crm.w.clone()
@@ -2073,6 +2083,7 @@ def _step_crm_physics_and_dynamics_impl(
             inp_bc_sub=inp_bc_sub,
             w_eff=torch.clamp(0.5 * (crm.w[:-1] + crm.w[1:]), min=0.0) + 0.7 * torch.sqrt(0.5 * torch.clamp(crm.qke, min=0.0)),
             dx_m=float(crm.dx),
+            inplace=True,
         )
         crm.q_n = crm.q_v + crm.q_c + crm.q_i
         crm.q_p = crm.q_r + crm.q_s + crm.q_g

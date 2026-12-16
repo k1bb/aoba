@@ -2562,7 +2562,7 @@ def run_crm_rk3_hevi_metal(
     n_int = nz - 1
 
     use_2d_tg_loop = (ny == 1 and 1 < nx <= 128 and nz <= 64 and (128 % nx == 0))
-    use_3d_fused_tg = (ny > 1 and nx > 1 and (ny * nx) <= 256 and 2 <= nz <= 64)
+    use_3d_fused_tg = (ny > 1 and nx > 1 and (ny * nx) <= 1024 and 2 <= nz <= 64)
     use_3d_tg_loop = False
     if use_2d_tg_loop:
         fx_acc.zero_()
@@ -2582,7 +2582,8 @@ def run_crm_rk3_hevi_metal(
         inv_nac = 1.0 / float(n_ac)
 
         if use_3d_fused_tg:
-            grp = ny * nx
+            stride_c = ny * nx
+            grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else 256)
             dst = pp0 if (stage_idx != 1) else pp1
             accum_i = 1 if (stage_idx == 2) else 0
             f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
