@@ -460,19 +460,45 @@ def _compute_3d_sgs_tendencies(
         nu_sgs = torch.clamp(nu_sgs, max=max(nu_max - nu_bg, 0.0))
         d_sgs = torch.clamp(d_sgs, max=nu_max)
 
-    # Horizontal eddy flux divergences (vertical PBL turbulence is handled implicitly by MYNN 2.5)
-    lap_u = (torch.roll(u, -1, -1) - 2.0 * u + torch.roll(u, 1, -1)) / (dx * dx) + (
-        torch.roll(u, -1, -2) - 2.0 * u + torch.roll(u, 1, -2)
-    ) / (dy * dy)
-    lap_v = (torch.roll(v, -1, -1) - 2.0 * v + torch.roll(v, 1, -1)) / (dx * dx) + (
-        torch.roll(v, -1, -2) - 2.0 * v + torch.roll(v, 1, -2)
-    ) / (dy * dy)
+    # Conservative C-grid eddy stress divergences (vertical PBL turbulence is handled implicitly by MYNN 2.5)
+    nu_tot = nu_sgs + nu_bg
+    nu_xp1 = torch.roll(nu_tot, -1, -1)
+    nu_yp1 = torch.roll(nu_tot, -1, -2) if ny > 1 else nu_tot
+    nu_xy = 0.25 * (nu_tot + nu_xp1 + nu_yp1 + (torch.roll(nu_xp1, -1, -2) if ny > 1 else nu_xp1))
 
-    w_lap = (torch.roll(w, -1, -1) - 2.0 * w + torch.roll(w, 1, -1)) / (dx * dx) + (
-        torch.roll(w, -1, -2) - 2.0 * w + torch.roll(w, 1, -2)
-    ) / (dy * dy)
-    nu_w = torch.zeros_like(w)
-    nu_w[1:-1] = 0.5 * (nu_sgs[:-1] + nu_sgs[1:])
+    du_sgs = (
+        nu_xp1 * (torch.roll(u, -1, -1) - u)
+        - nu_tot * (u - torch.roll(u, 1, -1))
+    ) / (dx * dx)
+    if ny > 1:
+        du_sgs = du_sgs + (
+            nu_xy * (torch.roll(u, -1, -2) - u)
+            - torch.roll(nu_xy, 1, -2) * (u - torch.roll(u, 1, -2))
+        ) / (dy * dy)
+
+    dv_sgs = (
+        nu_xy * (torch.roll(v, -1, -1) - v)
+        - torch.roll(nu_xy, 1, -1) * (v - torch.roll(v, 1, -1))
+    ) / (dx * dx)
+    if ny > 1:
+        dv_sgs = dv_sgs + (
+            nu_yp1 * (torch.roll(v, -1, -2) - v)
+            - nu_tot * (v - torch.roll(v, 1, -2))
+        ) / (dy * dy)
+
+    nu_w_int = 0.5 * (nu_sgs[:-1] + nu_sgs[1:]) + nu_bg
+    nu_wx = 0.5 * (nu_w_int + torch.roll(nu_w_int, -1, -1))
+    w_int = w[1:-1]
+    dw_int = (
+        nu_wx * (torch.roll(w_int, -1, -1) - w_int)
+        - torch.roll(nu_wx, 1, -1) * (w_int - torch.roll(w_int, 1, -1))
+    ) / (dx * dx)
+    if ny > 1:
+        nu_wy = 0.5 * (nu_w_int + torch.roll(nu_w_int, -1, -2))
+        dw_int = dw_int + (
+            nu_wy * (torch.roll(w_int, -1, -2) - w_int)
+            - torch.roll(nu_wy, 1, -2) * (w_int - torch.roll(w_int, 1, -2))
+        ) / (dy * dy)
 
     # Conservative horizontal scalar SGS flux for Theta_m
     d_x = 0.5 * (d_sgs + torch.roll(d_sgs, -1, -1))
@@ -483,11 +509,8 @@ def _compute_3d_sgs_tendencies(
     fth_y = -rho_y * d_y * (torch.roll(theta_m, -1, -2) - theta_m) / dy
     d_Thm_sgs = -(fth_x - torch.roll(fth_x, 1, -1)) / dx - (fth_y - torch.roll(fth_y, 1, -2)) / dy
 
-    # Background + capped Smagorinsky-Lilly horizontal eddy viscosity
-    du_sgs = (nu_sgs + nu_bg) * lap_u
-    dv_sgs = (nu_sgs + nu_bg) * lap_v
     dw_sgs = torch.zeros_like(w)
-    dw_sgs[1:-1] = (nu_w[1:-1] + nu_bg) * w_lap[1:-1]
+    dw_sgs[1:-1] = dw_int
 
     return du_sgs, dv_sgs, dw_sgs, d_Thm_sgs
 
@@ -1317,6 +1340,10 @@ def step_crm_physics_and_dynamics(
             k1_gw = max(kl - 1, k0_gw + 1)
             u_gs = sub_crm.u[k0_gw:k1_gw]
             v_gs = sub_crm.v[k0_gw:k1_gw]
+            if nx > 1:
+                u_gs = 0.5 * (u_gs + torch.roll(u_gs, 1, dims=-1))
+            if ny > 1:
+                v_gs = 0.5 * (v_gs + torch.roll(v_gs, 1, dims=-2))
             w_gs = 0.5 * (sub_crm.w[k0_gw:k1_gw] + sub_crm.w[k0_gw + 1 : k1_gw + 1])
             rho_gs = sub_crm.rho_d[k0_gw:k1_gw]
             u_gp = u_gs - mean_2d(u_gs, keepdim=True)
@@ -2011,7 +2038,7 @@ def _step_crm_physics_and_dynamics_impl(
         else vgrid.dzeta_c.view(nz, 1)
     )
 
-    # 3. Implicit MYNN Level 2.5 vertical boundary-layer turbulence
+    # 3. Implicit MYNN Level 2.5 vertical boundary-layer turbulence (de-stagger C-grid winds to cell centers)
     if sfc_fluxes is not None:
         # Broadcast host/column surface fluxes `[N_col]` or `[N_col, Ny, Nx]` across `[N_col * Ny * Nx]`
         def _bcast_sfc(arr: torch.Tensor) -> torch.Tensor:
@@ -2019,10 +2046,12 @@ def _step_crm_physics_and_dynamics_impl(
                 return arr.view(n_col, 1, 1).expand(n_col, ny, nx).reshape(m_sub)
             return arr.reshape(m_sub)
 
+        u_mynn_in = 0.5 * (crm.u + torch.roll(crm.u, 1, dims=-1)) if nx > 1 else crm.u
+        v_mynn_in = 0.5 * (crm.v + torch.roll(crm.v, 1, dims=-2)) if ny > 1 else crm.v
         u_f, v_f, thm_f, qn_f, qke_f, _, _, qv_f, qc_f, qi_f = step_mynn_level25(
             rho_d=crm.rho_d.reshape(nz, m_sub),
-            u=crm.u.reshape(nz, m_sub),
-            v=crm.v.reshape(nz, m_sub),
+            u=u_mynn_in.reshape(nz, m_sub),
+            v=v_mynn_in.reshape(nz, m_sub),
             theta_m_c=crm.theta_m.reshape(nz, m_sub),
             q_n=crm.q_n.reshape(nz, m_sub),
             q_v=crm.q_v.reshape(nz, m_sub),
@@ -2042,8 +2071,10 @@ def _step_crm_physics_and_dynamics_impl(
             return_hydrometeors=True,
             do_sat_adj=False,
         )
-        crm.u = u_f.reshape(nz, n_col, ny, nx)
-        crm.v = v_f.reshape(nz, n_col, ny, nx)
+        du_mynn_c = u_f.reshape(nz, n_col, ny, nx) - u_mynn_in
+        dv_mynn_c = v_f.reshape(nz, n_col, ny, nx) - v_mynn_in
+        crm.u = crm.u + (0.5 * (du_mynn_c + torch.roll(du_mynn_c, -1, dims=-1)) if nx > 1 else du_mynn_c)
+        crm.v = crm.v + (0.5 * (dv_mynn_c + torch.roll(dv_mynn_c, -1, dims=-2)) if ny > 1 else dv_mynn_c)
         crm.theta_m = thm_f.reshape(nz, n_col, ny, nx)
         crm.q_n = qn_f.reshape(nz, n_col, ny, nx)
         crm.qke = qke_f.reshape(nz, n_col, ny, nx)

@@ -5689,6 +5689,12 @@ def step_aoba_model(
             .contiguous()
         )
 
+    def _center_crm_uv0(u0: torch.Tensor, v0: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """De-stagger Arakawa C-grid CRM surface winds `[N_col, Ny, Nx]` onto scalar cell centers."""
+        uc = 0.5 * (u0 + torch.roll(u0, 1, dims=-1)) if u0.shape[-1] > 1 else u0
+        vc = 0.5 * (v0 + torch.roll(v0, 1, dims=-2)) if v0.shape[-2] > 1 else v0
+        return uc, vc
+
     def _crm3d_to_tile3d(t: torch.Tensor, *, from_full: bool = False) -> torch.Tensor:
         ny_i, nx_i = (ny_full, nx_full) if from_full else (ny, nx)
         by_i, bx_i = (by_full, bx_full) if from_full else (by_crm, bx_crm)
@@ -6301,8 +6307,9 @@ def step_aoba_model(
                     )
                     th0_tl = _crm3d_to_tile3d(sub_c.theta_m[0], from_full=True)
                     qv0_tl = _crm3d_to_tile3d(sub_c.q_v[0], from_full=True)
-                    u0_tl = _crm3d_to_tile3d(sub_c.u[0], from_full=True)
-                    v0_tl = _crm3d_to_tile3d(sub_c.v[0], from_full=True)
+                    u0_c_tl, v0_c_tl = _center_crm_uv0(sub_c.u[0], sub_c.v[0])
+                    u0_tl = _crm3d_to_tile3d(u0_c_tl, from_full=True)
+                    v0_tl = _crm3d_to_tile3d(v0_c_tl, from_full=True)
                     tmaps_t, hmap_t = extract_spatial_targets(
                         _crm4d_to_tile4d(sub_c.q_c, from_full=True),
                         _crm4d_to_tile4d(sub_c.q_i, from_full=True),
@@ -6820,8 +6827,9 @@ def step_aoba_model(
                 )
                 thm0_t_tile = _crm3d_to_tile3d(sub_crm_t.theta_m[0], from_full=has_pool)
                 qv0_t_tile = _crm3d_to_tile3d(sub_crm_t.q_v[0], from_full=has_pool)
-                u0_t_tile = _crm3d_to_tile3d(sub_crm_t.u[0], from_full=has_pool)
-                v0_t_tile = _crm3d_to_tile3d(sub_crm_t.v[0], from_full=has_pool)
+                u0_t_c, v0_t_c = _center_crm_uv0(sub_crm_t.u[0], sub_crm_t.v[0])
+                u0_t_tile = _crm3d_to_tile3d(u0_t_c, from_full=has_pool)
+                v0_t_tile = _crm3d_to_tile3d(v0_t_c, from_full=has_pool)
                 tgt_maps_t, has_map_t = (
                     extract_spatial_targets(
                         _crm4d_to_tile4d(sub_crm_t.q_c, from_full=has_pool),
@@ -6881,7 +6889,7 @@ def step_aoba_model(
 
             if not _skip_shadow_immature and bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
                 wind0_t_tile = _crm3d_to_tile3d(
-                    torch.hypot(sub_crm_t.u[0], sub_crm_t.v[0]), from_full=has_pool
+                    torch.hypot(u0_t_c, v0_t_c), from_full=has_pool
                 )
                 land_mask_t_tile = (sfc_sub.surf_type.reshape(nc, ny_t, nx_t)[t_idx] == SURF_LAND)
                 if _sh_loc is not None:
@@ -7679,8 +7687,9 @@ def step_aoba_model(
             snow_w_tile = snow_new_sub.reshape(nc, ny_t, nx_t)[w_idx]
             thm0_w_tile = _crm3d_to_tile3d(crm.theta_m[0, w_idx])
             qv0_w_tile = _crm3d_to_tile3d(crm.q_v[0, w_idx])
-            u0_w_tile = _crm3d_to_tile3d(crm.u[0, w_idx])
-            v0_w_tile = _crm3d_to_tile3d(crm.v[0, w_idx])
+            u0_w_c, v0_w_c = _center_crm_uv0(crm.u[0, w_idx], crm.v[0, w_idx])
+            u0_w_tile = _crm3d_to_tile3d(u0_w_c)
+            v0_w_tile = _crm3d_to_tile3d(v0_w_c)
             tgt_maps_w, has_map_w = (
                 extract_spatial_targets(
                     _crm4d_to_tile4d(crm.q_c[:, w_idx]), _crm4d_to_tile4d(crm.q_i[:, w_idx]),
@@ -7696,7 +7705,7 @@ def step_aoba_model(
                 else (None, None)
             )
             if bool(cfg.enable_distill_shadow_diag) and (model.step_count < 8 or (model.step_count % 4 == 0)):
-                wind0_w_tile = _crm3d_to_tile3d(torch.hypot(crm.u[0, w_idx], crm.v[0, w_idx]))
+                wind0_w_tile = _crm3d_to_tile3d(torch.hypot(u0_w_c, v0_w_c))
                 land_mask_w_tile = (sfc_sub.surf_type.reshape(nc, ny_t, nx_t)[w_idx] == SURF_LAND)
                 evaluate_crm_shadow_on_teachers(
                     model.crm_distill, x_all_sd[w_idx],

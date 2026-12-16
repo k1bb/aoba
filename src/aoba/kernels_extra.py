@@ -432,11 +432,9 @@ kernel void crm_sgs_eddy_uv(
     device const float* cs_lam2_b  [[buffer(6)]],   // [nz, dz_cols] precomputed (c_s * lam)^2
     device float* nu_sgs_out       [[buffer(7)]],
     device float* d_sgs_out        [[buffer(8)]],
-    device float* du_sgs_out       [[buffer(9)]],
-    device float* dv_sgs_out       [[buffer(10)]],
-    constant ulong4& u_p0          [[buffer(11)]],  // [nz, n_col, ny, nx]
-    constant uint& dz_cols         [[buffer(12)]],
-    constant float4& f_p           [[buffer(13)]],  // [dx, dy, gravity, c_s]
+    constant ulong4& u_p0          [[buffer(9)]],   // [nz, n_col, ny, nx]
+    constant uint& dz_cols         [[buffer(10)]],
+    constant float4& f_p           [[buffer(11)]],  // [dx, dy, gravity, nu_max]
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_p0.x);
@@ -471,7 +469,6 @@ kernel void crm_sgs_eddy_uv(
 
     float u0 = u[gid];
     float u_xm1 = u[idx_xm1];
-    float u_xp1 = u[idx_xp1];
     float v0 = v[gid];
     float v_xm1 = v[idx_xm1];
     float v_xp1 = v[idx_xp1];
@@ -480,8 +477,6 @@ kernel void crm_sgs_eddy_uv(
     float dv_dy = 0.0f;
     float du_dy = 0.0f;
     float dv_dx = 0.5f * (v_xp1 - v_xm1) * inv_dx;
-    float u_lap_y = 0.0f;
-    float v_lap_y = 0.0f;
 
     float uc_0 = 0.5f * (u0 + u_xm1);
     float vc_0 = v0;
@@ -498,7 +493,6 @@ kernel void crm_sgs_eddy_uv(
         float u_ym1 = u[idx_ym1];
         float u_yp1 = u[idx_yp1];
         float v_ym1 = v[idx_ym1];
-        float v_yp1 = v[idx_yp1];
 
         dv_dy = (v0 - v_ym1) * inv_dy;
         float uc_yp1 = 0.5f * (u_yp1 + u[idx_yp1_xm1]);
@@ -509,9 +503,6 @@ kernel void crm_sgs_eddy_uv(
         float vc_xp1 = 0.5f * (v_xp1 + v[idx_ym1_xp1]);
         float vc_xm1 = 0.5f * (v_xm1 + v[idx_ym1_xm1]);
         dv_dx = 0.5f * (vc_xp1 - vc_xm1) * inv_dx;
-
-        u_lap_y = (u_yp1 - 2.0f * u0 + u_ym1) * (inv_dy * inv_dy);
-        v_lap_y = (v_yp1 - 2.0f * v0 + v_ym1) * (inv_dy * inv_dy);
     }
 
     float dz = dz_c[k * dz_cols + col_dz];
@@ -579,25 +570,22 @@ kernel void crm_sgs_eddy_uv(
 
     nu_sgs_out[gid] = nu_sgs;
     d_sgs_out[gid] = d_sgs;
-
-    float nu_eff = nu_sgs + nu_bg;
-    float lap_u = (u_xp1 - 2.0f * u0 + u_xm1) * (inv_dx * inv_dx) + u_lap_y;
-    float lap_v = (v_xp1 - 2.0f * v0 + v_xm1) * (inv_dx * inv_dx) + v_lap_y;
-
-    du_sgs_out[gid] = nu_eff * lap_u;
-    dv_sgs_out[gid] = nu_eff * lap_v;
 }
 
 kernel void crm_sgs_heat_w(
     device const float* rho_d      [[buffer(0)]],
-    device const float* w          [[buffer(1)]],
-    device const float* theta_m    [[buffer(2)]],
-    device const float* nu_sgs     [[buffer(3)]],
-    device const float* d_sgs      [[buffer(4)]],
-    device float* dw_sgs_out       [[buffer(5)]],
-    device float* dThm_sgs_out     [[buffer(6)]],
-    constant ulong4& u_p0          [[buffer(7)]],
-    constant float4& f_p           [[buffer(8)]],
+    device const float* u          [[buffer(1)]],
+    device const float* v          [[buffer(2)]],
+    device const float* w          [[buffer(3)]],
+    device const float* theta_m    [[buffer(4)]],
+    device const float* nu_sgs     [[buffer(5)]],
+    device const float* d_sgs      [[buffer(6)]],
+    device float* du_sgs_out       [[buffer(7)]],
+    device float* dv_sgs_out       [[buffer(8)]],
+    device float* dw_sgs_out       [[buffer(9)]],
+    device float* dThm_sgs_out     [[buffer(10)]],
+    constant ulong4& u_p0          [[buffer(11)]],
+    constant float4& f_p           [[buffer(12)]],
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_p0.x);
@@ -622,41 +610,82 @@ kernel void crm_sgs_heat_w(
     float dy = f_p.y;
     float inv_dx = 1.0f / dx;
     float inv_dy = 1.0f / dy;
+    float inv_dx2 = inv_dx * inv_dx;
+    float inv_dy2 = inv_dy * inv_dy;
     float nu_bg = 0.001f * (dx * dy) / 10.0f;
 
     uint base_k = k * M + col * stride_c;
     uint idx_xm1 = base_k + iy * nx + ix_m1;
     uint idx_xp1 = base_k + iy * nx + ix_p1;
 
-    float w_lap_y = 0.0f;
-    float div_fth_y = 0.0f;
+    float u0 = u[gid];
+    float v0 = v[gid];
+    float nu0 = nu_sgs[gid] + nu_bg;
+    float nu_xp1 = nu_sgs[idx_xp1] + nu_bg;
+    float nu_xm1 = nu_sgs[idx_xm1] + nu_bg;
     float th0 = theta_m[gid];
     float d0  = d_sgs[gid];
     float r0  = rho_d[gid];
+
+    float du_v = (nu_xp1 * (u[idx_xp1] - u0) - nu0 * (u0 - u[idx_xm1])) * inv_dx2;
+    float dv_v = 0.0f;
+    float div_fth_y = 0.0f;
 
     if (ny > 1u) {
         uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
         uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
         uint idx_ym1 = base_k + iy_m1 * nx + ix;
         uint idx_yp1 = base_k + iy_p1 * nx + ix;
-        if (k > 0u) {
+        uint idx_yp1_xp1 = base_k + iy_p1 * nx + ix_p1;
+        uint idx_yp1_xm1 = base_k + iy_p1 * nx + ix_m1;
+        uint idx_ym1_xp1 = base_k + iy_m1 * nx + ix_p1;
+
+        float nu_yp1 = nu_sgs[idx_yp1] + nu_bg;
+        float nu_ym1 = nu_sgs[idx_ym1] + nu_bg;
+        float nu_xy_pp = 0.25f * (nu0 + nu_xp1 + nu_yp1 + (nu_sgs[idx_yp1_xp1] + nu_bg));
+        float nu_xy_mp = 0.25f * (nu_ym1 + (nu_sgs[idx_ym1_xp1] + nu_bg) + nu0 + nu_xp1);
+        float nu_xy_pm = 0.25f * (nu_xm1 + nu0 + (nu_sgs[idx_yp1_xm1] + nu_bg) + nu_yp1);
+
+        du_v += (nu_xy_pp * (u[idx_yp1] - u0) - nu_xy_mp * (u0 - u[idx_ym1])) * inv_dy2;
+        dv_v = (nu_xy_pp * (v[idx_xp1] - v0) - nu_xy_pm * (v0 - v[idx_xm1])) * inv_dx2
+             + (nu_yp1 * (v[idx_yp1] - v0) - nu0 * (v0 - v[idx_ym1])) * inv_dy2;
+
+        if (k == 0u) {
+            dw_sgs_out[tid] = 0.0f;
+            dw_sgs_out[nz * M + tid] = 0.0f;
+        } else {
             float w0 = w[gid];
-            w_lap_y = (w[idx_yp1] - 2.0f * w0 + w[idx_ym1]) * (inv_dy * inv_dy);
+            float nu_w_0 = 0.5f * (nu_sgs[gid - M] + nu_sgs[gid]) + nu_bg;
+            float nu_w_xp1 = 0.5f * (nu_sgs[idx_xp1 - M] + nu_sgs[idx_xp1]) + nu_bg;
+            float nu_w_xm1 = 0.5f * (nu_sgs[idx_xm1 - M] + nu_sgs[idx_xm1]) + nu_bg;
+            float nu_w_yp1 = 0.5f * (nu_sgs[idx_yp1 - M] + nu_sgs[idx_yp1]) + nu_bg;
+            float nu_w_ym1 = 0.5f * (nu_sgs[idx_ym1 - M] + nu_sgs[idx_ym1]) + nu_bg;
+            float dw_v = (0.5f * (nu_w_0 + nu_w_xp1) * (w[idx_xp1] - w0) - 0.5f * (nu_w_xm1 + nu_w_0) * (w0 - w[idx_xm1])) * inv_dx2
+                       + (0.5f * (nu_w_0 + nu_w_yp1) * (w[idx_yp1] - w0) - 0.5f * (nu_w_ym1 + nu_w_0) * (w0 - w[idx_ym1])) * inv_dy2;
+            dw_sgs_out[gid] = dw_v;
         }
         float fth_yp = -0.5f * (r0 + rho_d[idx_yp1]) * 0.5f * (d0 + d_sgs[idx_yp1]) * (theta_m[idx_yp1] - th0) * inv_dy;
         float fth_ym = -0.5f * (rho_d[idx_ym1] + r0) * 0.5f * (d_sgs[idx_ym1] + d0) * (th0 - theta_m[idx_ym1]) * inv_dy;
         div_fth_y = (fth_yp - fth_ym) * inv_dy;
+    } else {
+        float nu_xy_pp = 0.5f * (nu0 + nu_xp1);
+        float nu_xy_pm = 0.5f * (nu_xm1 + nu0);
+        dv_v = (nu_xy_pp * (v[idx_xp1] - v0) - nu_xy_pm * (v0 - v[idx_xm1])) * inv_dx2;
+
+        if (k == 0u) {
+            dw_sgs_out[tid] = 0.0f;
+            dw_sgs_out[nz * M + tid] = 0.0f;
+        } else {
+            float w0 = w[gid];
+            float nu_w_0 = 0.5f * (nu_sgs[gid - M] + nu_sgs[gid]) + nu_bg;
+            float nu_w_xp1 = 0.5f * (nu_sgs[idx_xp1 - M] + nu_sgs[idx_xp1]) + nu_bg;
+            float nu_w_xm1 = 0.5f * (nu_sgs[idx_xm1 - M] + nu_sgs[idx_xm1]) + nu_bg;
+            dw_sgs_out[gid] = (0.5f * (nu_w_0 + nu_w_xp1) * (w[idx_xp1] - w0) - 0.5f * (nu_w_xm1 + nu_w_0) * (w0 - w[idx_xm1])) * inv_dx2;
+        }
     }
 
-    if (k == 0u) {
-        dw_sgs_out[tid] = 0.0f;
-        dw_sgs_out[nz * M + tid] = 0.0f;
-    } else {
-        float w0 = w[gid];
-        float w_lap = (w[idx_xp1] - 2.0f * w0 + w[idx_xm1]) * (inv_dx * inv_dx) + w_lap_y;
-        float nu_w = 0.5f * (nu_sgs[gid - M] + nu_sgs[gid]) + nu_bg;
-        dw_sgs_out[gid] = nu_w * w_lap;
-    }
+    du_sgs_out[gid] = du_v;
+    dv_sgs_out[gid] = dv_v;
 
     float th_x1 = theta_m[idx_xp1];
     float th_xm = theta_m[idx_xm1];
@@ -4853,12 +4882,17 @@ kernel void crm_2d_sgs_simd(
         }
 
         float nu_eff = nu_sgs + nu_bg;
-        float du_v = nu_eff * (u_xp1 - 2.0f * u_cur + u_xm1) * inv_dx2;
-        float dv_v = nu_eff * (v_xp1 - 2.0f * v_cur + v_xm1) * inv_dx2;
+        float nu_xp1 = simd_shuffle(nu_eff, l_xp1);
+        float nu_xm1 = simd_shuffle(nu_eff, l_xm1);
+        float du_v = (nu_xp1 * (u_xp1 - u_cur) - nu_eff * (u_cur - u_xm1)) * inv_dx2;
+        float dv_v = (0.5f * (nu_eff + nu_xp1) * (v_xp1 - v_cur) - 0.5f * (nu_xm1 + nu_eff) * (v_cur - v_xm1)) * inv_dx2;
 
         float w_xm1 = simd_shuffle(w_cur, l_xm1);
         float w_xp1 = simd_shuffle(w_cur, l_xp1);
-        float dw_v = (0.5f * (nu_prev + nu_sgs) + nu_bg) * (w_xp1 - 2.0f * w_cur + w_xm1) * inv_dx2;
+        float nu_w = 0.5f * (nu_prev + nu_sgs) + nu_bg;
+        float nu_w_xp1 = simd_shuffle(nu_w, l_xp1);
+        float nu_w_xm1 = simd_shuffle(nu_w, l_xm1);
+        float dw_v = (0.5f * (nu_w + nu_w_xp1) * (w_xp1 - w_cur) - 0.5f * (nu_w_xm1 + nu_w) * (w_cur - w_xm1)) * inv_dx2;
 
         float r_cur = rho_d[idx];
         float r_xp1 = simd_shuffle(r_cur, l_xp1);
@@ -12100,12 +12134,12 @@ def run_crm_sgs_metal(
 
     lib.crm_sgs_eddy_uv(
         u_c, v_c, w_c, th_v, dz_2d, dzw_2d, ws["cs_lam2"],
-        ws["nu"], ws["d"], ws["du"], ws["dv"],
+        ws["nu"], ws["d"],
         u_p0, int(dz_cols), f_p, threads=total_pts,
     )
     lib.crm_sgs_heat_w(
-        r_c, w_c, th_c, ws["nu"], ws["d"],
-        ws["dw"], ws["dThm"],
+        r_c, u_c, v_c, w_c, th_c, ws["nu"], ws["d"],
+        ws["du"], ws["dv"], ws["dw"], ws["dThm"],
         u_p0, f_p, threads=total_pts,
     )
     return ws["du"], ws["dv"], ws["dw"], ws["dThm"]
