@@ -536,6 +536,7 @@ def step_stratospheric_ch4_oxidation(
     dt: float,
     sparse_crm_pool: object | None = None,
     mu0: torch.Tensor | None = None,
+    k_top_pool: int | None = None,
 ) -> None:
     """Advance sunlit stratospheric CH4 -> 2 H2O oxidation and mesospheric Lyman-alpha H2O photolysis.
 
@@ -643,14 +644,18 @@ def step_stratospheric_ch4_oxidation(
 
     if sparse_crm_pool is not None and getattr(sparse_crm_pool, "crm", None) is not None:
         pool_crm = sparse_crm_pool.crm
-        slot_c = sparse_crm_pool.slot_cell_ids
-        slot_safe = torch.clamp(slot_c, min=0)
-        mask_s = (slot_c >= 0).to(dtype).view(1, -1, 1, 1)
-        dq_p = mask_s * dq_v[:, slot_safe].unsqueeze(-1).unsqueeze(-1)
-        dth_p = mask_s * d_thm[:, slot_safe].unsqueeze(-1).unsqueeze(-1)
-        pqv_sl = pool_crm.q_v[sl]
-        pqn_sl = pool_crm.q_n[sl]
-        pqn_sl.sub_(pqv_sl)
-        pqv_sl.add_(dq_p).clamp_(min=1.0e-10)
-        pqn_sl.add_(pqv_sl).clamp_(min=0.0)
-        pool_crm.theta_m[sl].add_(dth_p)
+        k_hi_p = nz_c if k_top_pool is None else min(max(int(k_top_pool), 0), nz_c)
+        if k_ch4_bot < k_hi_p:
+            sl_p = slice(k_ch4_bot, k_hi_p)
+            n_ch4_p = k_hi_p - k_ch4_bot
+            slot_c = sparse_crm_pool.slot_cell_ids
+            slot_safe = torch.clamp(slot_c, min=0)
+            mask_s = (slot_c >= 0).to(dtype).view(1, -1, 1, 1)
+            dq_p = mask_s * dq_v[:n_ch4_p, slot_safe].unsqueeze(-1).unsqueeze(-1)
+            dth_p = mask_s * d_thm[:n_ch4_p, slot_safe].unsqueeze(-1).unsqueeze(-1)
+            pqv_sl = pool_crm.q_v[sl_p]
+            pqn_sl = pool_crm.q_n[sl_p]
+            pqn_sl.sub_(pqv_sl)
+            pqv_sl.add_(dq_p).clamp_(min=1.0e-10)
+            pqn_sl.add_(pqv_sl).clamp_(min=0.0)
+            pool_crm.theta_m[sl_p].add_(dth_p)

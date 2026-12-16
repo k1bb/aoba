@@ -341,7 +341,7 @@ def compute_optimal_chunks(
     tiles_eff = min(n_sub, max(int(crm_sfc_tiles), 1))
     has_ossp_pool = bool(enable_crm_self_distill) and (int(crm_ny) > 1 and int(crm_nx) > 1) and (tiles_eff < n_sub)
     n_pool_est = (
-        max(1, min(n_cells, int(round(max(float(ossp_teacher_frac), 0.01) * n_cells))))
+        max(1, min(n_cells, int(round(max(float(ossp_teacher_frac), 0.001) * n_cells))))
         if has_ossp_pool
         else n_cells
     )
@@ -467,6 +467,17 @@ def resolve_runtime_chunks(
     else:
         hw_eff = hw
 
+    if hasattr(cfg, "ossp_teacher_frac"):
+        ossp_frac = float(getattr(cfg, "ossp_teacher_frac"))
+    elif bool(getattr(cfg, "enable_crm_self_distill", False)):
+        from aoba.coupled_model import resolve_effective_crm_distill_stride
+
+        n_c_est = 10 * (4 ** max(int(cfg.glevel), 0)) + 2
+        st_eff = max(resolve_effective_crm_distill_stride(cfg, n_c_est), 1)
+        ossp_frac = 1.0 / float(st_eff)
+    else:
+        ossp_frac = 0.125
+
     opt = compute_optimal_chunks(
         int(cfg.glevel),
         int(cfg.nz),
@@ -479,7 +490,7 @@ def resolve_runtime_chunks(
         crm_sfc_tiles=int(getattr(cfg, "crm_sfc_tiles", 8)),
         ocean_on_same_device=bool(ocean_on_same_device),
         enable_crm_self_distill=bool(getattr(cfg, "enable_crm_self_distill", False)),
-        ossp_teacher_frac=float(getattr(cfg, "ossp_teacher_frac", 0.125)),
+        ossp_teacher_frac=ossp_frac,
         enable_rad_self_distill=bool(getattr(cfg, "enable_rad_self_distill", False)),
     )
     if int(cfg.crm_col_chunk) <= 0:

@@ -129,6 +129,8 @@ def _parse_buffer_param(decl_no_attr: str, buf_idx: int) -> KernelParam:
     mapping = {
         "device const float*": "f32_const_ptr",
         "device float*": "f32_ptr",
+        "device const half*": "f16_const_ptr",
+        "device half*": "f16_ptr",
         "device const float2*": "f32x2_const_ptr",
         "device float2*": "f32x2_ptr",
         "device const float4*": "f32x4_const_ptr",
@@ -153,6 +155,8 @@ def _cuda_param_decl(p: KernelParam) -> str:
     decls = {
         "f32_const_ptr": f"const float* __restrict__ {p.name}",
         "f32_ptr": f"float* {p.name}",
+        "f16_const_ptr": f"const half* __restrict__ {p.name}",
+        "f16_ptr": f"half* {p.name}",
         "f32x2_const_ptr": f"const float2* __restrict__ {p.name}",
         "f32x2_ptr": f"float2* {p.name}",
         "f32x4_const_ptr": f"const float4* __restrict__ {p.name}",
@@ -217,6 +221,10 @@ def _transform_body_code(code: str) -> str:
 _CUDA_PREAMBLE = r"""
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#ifdef __CUDACC__
+#include <cuda_fp16.h>
+#endif
 
 namespace aoba_k {
 
@@ -233,11 +241,15 @@ struct aoba_ulong4 {
 };
 
 #ifdef __CUDACC__
+using half = ::__half;
 #define AOBA_GLOBAL __global__
 #define AOBA_DEVICE __device__ __forceinline__
 #define AOBA_SHARED __shared__
 #define AOBA_SYNCTHREADS() __syncthreads()
 #define AOBA_SYNCWARP() __syncwarp()
+
+AOBA_DEVICE float h2f(half h) { return __half2float(h); }
+AOBA_DEVICE half f2h(float f) { return __float2half_rn(f); }
 
 AOBA_DEVICE float2 aoba_float2(float x, float y) { return make_float2(x, y); }
 AOBA_DEVICE float2 aoba_float2(float v) { return make_float2(v, v); }
@@ -389,11 +401,11 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
         uses_shared = ("AOBA_SHARED" in body_nc) or ("AOBA_SYNCTHREADS()" in body_nc) or ("_smem" in kname)
         _smem_type_bytes = {
             "float4": 16, "ulong2": 16, "float2": 8, "double": 8, "ulong": 8,
-            "float": 4, "int": 4, "uint": 4, "ushort": 2, "uchar": 1, "char": 1,
+            "float": 4, "int": 4, "uint": 4, "half": 2, "ushort": 2, "uchar": 1, "char": 1,
         }
         shared_bytes = 0
         for _sm in re.finditer(
-            r"\bAOBA_SHARED\s+(float4|ulong2|float2|double|ulong|float|int|uint|ushort|uchar|char)\s+[A-Za-z_]\w*\s*\[\s*(\d+)u?\s*\]",
+            r"\bAOBA_SHARED\s+(float4|ulong2|float2|double|ulong|float|int|uint|half|ushort|uchar|char)\s+[A-Za-z_]\w*\s*\[\s*(\d+)u?\s*\]",
             body_nc,
         ):
             shared_bytes += _smem_type_bytes.get(_sm.group(1), 4) * int(_sm.group(2))
@@ -423,13 +435,13 @@ def _transform_non_kernel_chunk(chunk: str) -> str:
     if not chunk.strip():
         return chunk
     # Convert MSL `inline <ret> <name>(` to `AOBA_DEVICE <ret> <name>(`
-    chunk = re.sub(r"\binline\s+((?:void|float|float2|float4|int|uint|bool)\s+[A-Za-z_]\w*\s*\()", r"AOBA_DEVICE \1", chunk)
+    chunk = re.sub(r"\binline\s+((?:void|float|float2|float4|half|int|uint|bool)\s+[A-Za-z_]\w*\s*\()", r"AOBA_DEVICE \1", chunk)
     return _transform_body_code(chunk)
 
 
 def _cpp_wrapper_param(p: KernelParam) -> str:
     """Return C++ pybind11 launcher parameter type for `p`."""
-    if p.kind in ("f32_const_ptr", "f32_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr"):
+    if p.kind in ("f32_const_ptr", "f32_ptr", "f16_const_ptr", "f16_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr"):
         return f"const torch::Tensor& {p.name}"
     if p.kind in ("uint", "ulong"):
         return f"int64_t {p.name}"
@@ -448,6 +460,10 @@ def _cuda_call_arg(p: KernelParam) -> str:
         return f"{p.name}.data_ptr<float>()"
     if p.kind == "f32_ptr":
         return f"{p.name}.data_ptr<float>()"
+    if p.kind == "f16_const_ptr":
+        return f"reinterpret_cast<const aoba_k::half*>({p.name}.data_ptr<at::Half>())"
+    if p.kind == "f16_ptr":
+        return f"reinterpret_cast<aoba_k::half*>({p.name}.data_ptr<at::Half>())"
     if p.kind == "f32x2_const_ptr":
         return f"reinterpret_cast<const float2*>({p.name}.data_ptr<float>())"
     if p.kind == "f32x2_ptr":
@@ -515,7 +531,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
 
         first_tensor = next(
             p.name for p in spec.params
-            if p.kind in ("f32_const_ptr", "f32_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr")
+            if p.kind in ("f32_const_ptr", "f32_ptr", "f16_const_ptr", "f16_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr")
         )
         checks: list[str] = []
         for p in spec.params:
@@ -524,6 +540,12 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
                     f'    TORCH_CHECK({p.name}.is_cuda() && {p.name}.is_contiguous() '
                     f'&& {p.name}.scalar_type() == torch::kFloat32, '
                     f'"{spec.name}: {p.name} must be contiguous CUDA float32");'
+                )
+            elif p.kind in ("f16_const_ptr", "f16_ptr"):
+                checks.append(
+                    f'    TORCH_CHECK({p.name}.is_cuda() && {p.name}.is_contiguous() '
+                    f'&& {p.name}.scalar_type() == torch::kFloat16, '
+                    f'"{spec.name}: {p.name} must be contiguous CUDA float16");'
                 )
             elif p.kind == "i32_const_ptr":
                 checks.append(
@@ -589,6 +611,12 @@ def _conv_f32(t: torch.Tensor) -> torch.Tensor:
     return t if t.is_contiguous() else t.contiguous()
 
 
+def _conv_f16(t: torch.Tensor) -> torch.Tensor:
+    if t.dtype != torch.float16:
+        t = t.to(dtype=torch.float16)
+    return t if t.is_contiguous() else t.contiguous()
+
+
 def _conv_i32(t: torch.Tensor) -> torch.Tensor:
     if t.dtype != torch.int32:
         t = t.to(dtype=torch.int32)
@@ -618,6 +646,8 @@ def _conv_float4(val: Any) -> list[float]:
 _CONVERTER_BY_KIND = {
     "f32_const_ptr": _conv_f32,
     "f32_ptr": _conv_f32,
+    "f16_const_ptr": _conv_f16,
+    "f16_ptr": _conv_f16,
     "f32x2_const_ptr": _conv_f32,
     "f32x2_ptr": _conv_f32,
     "f32x4_const_ptr": _conv_f32,
@@ -851,6 +881,76 @@ def build_host_cpp_verification_source(msl_src: str) -> tuple[str, list[KernelSp
 #define AOBA_SYNCTHREADS() aoba_sim::tl_ctx->block_barrier->wait()
 #define AOBA_SYNCWARP() aoba_sim::tl_ctx->warp_barriers[aoba_sim::tl_tid >> 5u]->wait()
 
+struct half { uint16_t bits; };
+AOBA_DEVICE float h2f(half h) {
+    uint32_t x = static_cast<uint32_t>(h.bits);
+    uint32_t sign = (x & 0x8000u) << 16;
+    uint32_t exp = (x >> 10) & 0x1Fu;
+    uint32_t mant = x & 0x03FFu;
+    uint32_t fbits = 0u;
+    if (exp == 0u) {
+        if (mant != 0u) {
+            int e = -14;
+            while ((mant & 0x0400u) == 0u) { mant <<= 1; --e; }
+            mant &= 0x03FFu;
+            fbits = sign | (static_cast<uint32_t>(e + 127) << 23) | (mant << 13);
+        } else {
+            fbits = sign;
+        }
+    } else if (exp == 31u) {
+        fbits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        fbits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &fbits, sizeof(out));
+    return out;
+}
+AOBA_DEVICE half f2h(float f) {
+    uint32_t u = 0u;
+    std::memcpy(&u, &f, sizeof(u));
+    uint32_t sign = (u >> 16) & 0x8000u;
+    int32_t exp = static_cast<int32_t>((u >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = u & 0x007FFFFFu;
+    uint16_t bits = 0u;
+    if (((u >> 23) & 0xFFu) == 0xFFu) {
+        if (mant == 0u) {
+            bits = static_cast<uint16_t>(sign | 0x7C00u);
+        } else {
+            uint16_t nan_m = static_cast<uint16_t>(mant >> 13);
+            if (nan_m == 0u) nan_m = 1u;
+            bits = static_cast<uint16_t>(sign | 0x7C00u | nan_m);
+        }
+    } else if (exp >= 31) {
+        bits = static_cast<uint16_t>(sign | 0x7C00u);
+    } else if (exp <= 0) {
+        if (exp < -10) {
+            bits = static_cast<uint16_t>(sign);
+        } else {
+            mant = (mant | 0x00800000u) >> static_cast<uint32_t>(1 - exp);
+            uint32_t round_bit = 0x00001000u;
+            if ((mant & round_bit) != 0u && ((mant & (round_bit - 1u)) != 0u || (mant & (round_bit << 1)) != 0u)) {
+                mant += round_bit;
+            }
+            bits = static_cast<uint16_t>(sign | (mant >> 13));
+        }
+    } else {
+        uint32_t round_bit = 0x00001000u;
+        if ((mant & round_bit) != 0u && ((mant & (round_bit - 1u)) != 0u || (mant & (round_bit << 1)) != 0u)) {
+            mant += round_bit;
+            if ((mant & 0x00800000u) != 0u) {
+                mant = 0u;
+                exp += 1;
+            }
+        }
+        if (exp >= 31) {
+            bits = static_cast<uint16_t>(sign | 0x7C00u);
+        } else {
+            bits = static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | (mant >> 13));
+        }
+    }
+    return half{bits};
+}
 AOBA_DEVICE float2 aoba_float2(float x, float y) { return make_float2(x, y); }
 AOBA_DEVICE float2 aoba_float2(float v) { return make_float2(v, v); }
 AOBA_DEVICE float4 aoba_float4(float x, float y, float z, float w) { return make_float4(x, y, z, w); }
@@ -923,6 +1023,12 @@ AOBA_DEVICE bool isinf(float x) { return std::isinf(x); }
             elif p.kind == "f32_ptr":
                 c_params.append(f"float* {p.name}")
                 call_args.append(p.name)
+            elif p.kind == "f16_const_ptr":
+                c_params.append(f"const uint16_t* {p.name}")
+                call_args.append(f"reinterpret_cast<const aoba_k::half*>({p.name})")
+            elif p.kind == "f16_ptr":
+                c_params.append(f"uint16_t* {p.name}")
+                call_args.append(f"reinterpret_cast<aoba_k::half*>({p.name})")
             elif p.kind == "f32x2_const_ptr":
                 c_params.append(f"const float* {p.name}")
                 call_args.append(f"reinterpret_cast<const float2*>({p.name})")

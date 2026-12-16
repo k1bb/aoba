@@ -50,6 +50,8 @@ from aoba.kernels_extra import (
     run_crm_microphysics_2m_metal,
     run_crm_microphysics_metal,
     run_crm_mynn_metal,
+    run_crm_pool_reanchor_pre_metal,
+    run_crm_pool_sanitize_post_metal,
     run_crm_sgs_metal,
     run_lgt_extract_feat_metal,
     run_ossp_subgrid_struct_metal,
@@ -169,6 +171,11 @@ _CRM_WS_CACHE: dict[tuple[str, int, int, int, int, int, int], dict[str, torch.Te
 _METAL_THOMAS_SRC = """
 #include <metal_stdlib>
 using namespace metal;
+
+#ifdef __METAL_VERSION__
+inline float h2f(half h) { return float(h); }
+inline half f2h(float f) { return half(f); }
+#endif
 
 kernel void batched_thomas(
     device const float* dl  [[buffer(0)]],
@@ -1979,6 +1986,20 @@ def dispatch_conv_cmt_metal(**kwargs: Any) -> tuple[torch.Tensor, torch.Tensor, 
     return run_conv_cmt_metal(lib, **kwargs)
 
 
+def dispatch_crm_pool_reanchor_pre_metal(sub_crm: Any, *args: Any, **kwargs: Any) -> tuple[torch.Tensor, ...] | None:
+    lib = _get_gpu_lib(sub_crm.rho_d.device)
+    if lib is None:
+        return None
+    return run_crm_pool_reanchor_pre_metal(lib, sub_crm, *args, **kwargs)
+
+
+def dispatch_crm_pool_sanitize_post_metal(sub_crm: Any, *args: Any, **kwargs: Any) -> tuple[Any, ...] | None:
+    lib = _get_gpu_lib(sub_crm.rho_d.device)
+    if lib is None:
+        return None
+    return run_crm_pool_sanitize_post_metal(lib, sub_crm, *args, **kwargs)
+
+
 _WEIGHTED_EDGE_SUM_UP_CACHE: dict[tuple[str, int, int, int, int], torch.Tensor] = {}
 
 
@@ -2586,27 +2607,44 @@ def run_crm_rk3_hevi_metal(
             grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else 256)
             dst = pp0 if (stage_idx != 1) else pp1
             accum_i = 1 if (stage_idx == 2) else 0
-            f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
-            lib.crm_3d_stage_prep_tg(
-                rho_s, Thm_s, u_s, v_s, w_s, ql_c, du_s_c, dv_s_c, dw_s_c,
-                dzc_c, dzw_c, spc_c, spw_c, fcor_c,
-                ws["prep_c0"], ws["prep_c1"], ws["prep_w"], Thm_ref,
-                u_dim4, u_suv_flg,
-                [float(p_ref), float(r_d), float(gamma_d), float(dx)],
-                [float(dy), float(dtau), float(dt_ac), float(beta_hevi)],
-                [float(gravity), 0.0, 0.0, 0.0],
-                threads=(n_col * grp,), group_size=(grp,),
-            )
-            lib.crm_3d_fast_hevi_tg(
-                rho0_c, Thm0_c, u0_c, v0_c, w0_c,
-                dst[0], dst[1], dst[2], dst[3], dst[4],
-                ws["prep_c0"], ws["prep_c1"], ws["prep_w"],
-                ql_c, tTh_c, dzc_c, dzw_c, spw_c, Thm_ref,
-                fx_acc, fy_acc, fz_acc,
-                [nz, n_col, (ny << 16) | nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i],
-                f_hevi4, [float(dy), float(inv_nac), 0.0, 0.0],
-                threads=(n_col * grp,), group_size=(grp,),
-            )
+            if stage_idx == 0 and n_ac == 1:
+                lib.crm_3d_rk3_stage0_nav1_tg(
+                    rho0_c, Thm0_c, u0_c, v0_c, w0_c,
+                    dst[0], dst[1], dst[2], dst[3], dst[4],
+                    ql_c, du_s_c, dv_s_c, dw_s_c, tTh_c, ws["prep_c0"],
+                    dzc_c, dzw_c, spc_c, spw_c, fcor_c,
+                    u_dim4, u_suv_flg,
+                    [float(p_ref), float(r_d), float(gamma_d), float(dx)],
+                    [float(dy), float(dt_ac), float(beta_hevi), float(gravity)],
+                    threads=(n_col * grp,), group_size=(grp,),
+                )
+            else:
+                if "prep_scale" not in ws:
+                    ws["prep_scale"] = torch.empty((2, nz, n_col), device=dev, dtype=torch.float32)
+                    ws["prep_c1_f16"] = torch.empty((6, nz, n_col, ny, nx), device=dev, dtype=torch.float16)
+                    ws["prep_w_f16"] = torch.empty((3, nz - 1, n_col, ny, nx), device=dev, dtype=torch.float16)
+                    ws["prep_w_trid"] = torch.empty((4, nz - 1, n_col, ny, nx), device=dev, dtype=torch.float32)
+                f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
+                lib.crm_3d_stage_prep_tg(
+                    rho_s, Thm_s, u_s, v_s, w_s, ql_c, du_s_c, dv_s_c, dw_s_c,
+                    dzc_c, dzw_c, spc_c, spw_c, fcor_c,
+                    ws["prep_c0"], ws["prep_scale"], ws["prep_c1_f16"], ws["prep_w_f16"], ws["prep_w_trid"], Thm_ref,
+                    u_dim4, u_suv_flg,
+                    [float(p_ref), float(r_d), float(gamma_d), float(dx)],
+                    [float(dy), float(dtau), float(dt_ac), float(beta_hevi)],
+                    [float(gravity), 0.0, 0.0, 0.0],
+                    threads=(n_col * grp,), group_size=(grp,),
+                )
+                lib.crm_3d_fast_hevi_tg(
+                    rho0_c, Thm0_c, u0_c, v0_c, w0_c,
+                    dst[0], dst[1], dst[2], dst[3], dst[4],
+                    ws["prep_c0"], ws["prep_scale"], ws["prep_c1_f16"], ws["prep_w_f16"], ws["prep_w_trid"],
+                    ql_c, tTh_c, dzc_c, dzw_c, spw_c, Thm_ref,
+                    fx_acc, fy_acc, fz_acc,
+                    [nz, n_col, (ny << 16) | nx, (int(dz_cols) << 16) | (int(n_ac) << 1) | accum_i],
+                    f_hevi4, [float(dy), float(inv_nac), float(gamma_d), 0.0],
+                    threads=(n_col * grp,), group_size=(grp,),
+                )
             rho_s, Thm_s, u_s, v_s, w_s = dst
             if accum_i:
                 fx_final, fy_final, fz_final = fx_acc, fy_acc, fz_acc
