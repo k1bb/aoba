@@ -653,6 +653,9 @@ def step_scvt_agrid_rk3_hevi(
         has_du_e = du_phys_edge is not None
         has_du_x = du_phys_xyz is not None
         has_dth = dtheta_m_phys is not None
+        has_qv = state.q_v is not None
+        has_qc = state.q_c is not None
+        has_qi = state.q_i is not None
         live_in: list[torch.Tensor] = [
             state.rho_d, state.u_edge, state.u_xyz, state.w, state.theta_m, state.q_n, state.q_p,
         ]
@@ -665,6 +668,15 @@ def step_scvt_agrid_rk3_hevi(
         if has_dth:
             assert dtheta_m_phys is not None
             live_in.append(dtheta_m_phys)
+        if has_qv:
+            assert state.q_v is not None
+            live_in.append(state.q_v)
+        if has_qc:
+            assert state.q_c is not None
+            live_in.append(state.q_c)
+        if has_qi:
+            assert state.q_i is not None
+            live_in.append(state.q_i)
 
         g_key = (
             "scvt_rk3_hevi_agrid",
@@ -684,6 +696,9 @@ def step_scvt_agrid_rk3_hevi(
             has_du_e,
             has_du_x,
             has_dth,
+            has_qv,
+            has_qc,
+            has_qi,
         )
 
         def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -695,9 +710,15 @@ def step_scvt_agrid_rk3_hevi(
             du_x_i = inp[idx] if has_du_x else None
             idx += int(has_du_x)
             dth_i = inp[idx] if has_dth else None
+            idx += int(has_dth)
+            qv_i = inp[idx] if has_qv else None
+            idx += int(has_qv)
+            qc_i = inp[idx] if has_qc else None
+            idx += int(has_qc)
+            qi_i = inp[idx] if has_qi else None
             st_v = GlobalAtmosState(
                 rho_d=inp[0], u_edge=inp[1], w=inp[3], theta_m=inp[4],
-                q_n=inp[5], q_p=inp[6], q_v=state.q_v, q_c=state.q_c, q_i=state.q_i,
+                q_n=inp[5], q_p=inp[6], q_v=qv_i, q_c=qc_i, q_i=qi_i,
                 z_w=state.z_w, z_c=state.z_c, dz_c=state.dz_c,
                 grid_mode="a", u_xyz=inp[2],
             )
@@ -1108,6 +1129,9 @@ def step_scvt_ac_rk3_hevi(
         has_du_e = du_phys_edge is not None
         has_du_x = du_phys_xyz is not None
         has_dth = dtheta_m_phys is not None
+        has_qv = state.q_v is not None
+        has_qc = state.q_c is not None
+        has_qi = state.q_i is not None
         live_in: list[torch.Tensor] = [
             state.rho_d, state.u_edge, state.u_xyz, state.w, state.theta_m, state.q_n, state.q_p,
         ]
@@ -1120,6 +1144,15 @@ def step_scvt_ac_rk3_hevi(
         if has_dth:
             assert dtheta_m_phys is not None
             live_in.append(dtheta_m_phys)
+        if has_qv:
+            assert state.q_v is not None
+            live_in.append(state.q_v)
+        if has_qc:
+            assert state.q_c is not None
+            live_in.append(state.q_c)
+        if has_qi:
+            assert state.q_i is not None
+            live_in.append(state.q_i)
 
         g_key = (
             "scvt_rk3_hevi_ac",
@@ -1140,6 +1173,9 @@ def step_scvt_ac_rk3_hevi(
             has_du_e,
             has_du_x,
             has_dth,
+            has_qv,
+            has_qc,
+            has_qi,
             bool(du_phys_xyz_is_tangent),
             bool(compute_rms),
         )
@@ -1153,9 +1189,15 @@ def step_scvt_ac_rk3_hevi(
             du_x_i = inp[idx] if has_du_x else None
             idx += int(has_du_x)
             dth_i = inp[idx] if has_dth else None
+            idx += int(has_dth)
+            qv_i = inp[idx] if has_qv else None
+            idx += int(has_qv)
+            qc_i = inp[idx] if has_qc else None
+            idx += int(has_qc)
+            qi_i = inp[idx] if has_qi else None
             st_v = GlobalAtmosState(
                 rho_d=inp[0], u_edge=inp[1], w=inp[3], theta_m=inp[4],
-                q_n=inp[5], q_p=inp[6], q_v=state.q_v, q_c=state.q_c, q_i=state.q_i,
+                q_n=inp[5], q_p=inp[6], q_v=qv_i, q_c=qc_i, q_i=qi_i,
                 z_w=state.z_w, z_c=state.z_c, dz_c=state.dz_c,
                 grid_mode="ac", u_xyz=inp[2],
             )
