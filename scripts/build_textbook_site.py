@@ -476,7 +476,262 @@ def enhance_html_structure(body_html: str):
         refs_sidebar_html = f'<div id="references" class="refs-master-list">{refs_clean}</div>'
         body_html = prose_part
 
+    badge_specs = [
+        (
+            "普遍物理定数",
+            "univ",
+            "普遍物理定数：自然界の基本法則や純物質物性により定まり変更できない物理量",
+        ),
+        (
+            "地球定数",
+            "earth",
+            "地球定数：現代地球に関して固定される惑星・天体・大気海水組成定数",
+        ),
+        (
+            "調整パラメタ",
+            "param",
+            "調整パラメタ：サブグリッド過程・数値安定化の調整可能なグローバルパラメタ",
+        ),
+    ]
+    for b_label, b_cls, b_tip in badge_specs:
+        pill = f'<span class="const-badge {b_cls}" title="{b_tip}">{b_label}</span>'
+        body_html = body_html.replace(f"<strong>[{b_label}]</strong>", pill)
+        body_html = body_html.replace(f"[{b_label}]", pill)
+
     return body_html, refs_sidebar_html, ref_count, toc_chapters, heading_records
+
+
+# Chapter-aware (base, subscript) -> (category_cls, tooltip, allowed_chapters_or_None)
+_SUBSCRIPT_CONST_RULES: dict[tuple[str, str], tuple[str, str, set[int] | None]] = {
+    # 1. Universal Physical Constants (k-const-univ)
+    ("σ", "SB"): ("k-const-univ", "普遍物理定数: シュテファン・ボルツマン定数 σ_SB", None),
+    ("k", "B"): ("k-const-univ", "普遍物理定数: ボルツマン定数 k_B", None),
+    ("N", "A"): ("k-const-univ", "普遍物理定数: アボガドロ定数 N_A", None),
+    ("c", "2"): ("k-const-univ", "普遍物理定数: 第2放射定数 hc/k_B", {4}),
+    ("R", "v"): ("k-const-univ", "普遍物理定数: 純水蒸気の気体定数 R_v", None),
+    ("c", "pv"): ("k-const-univ", "普遍物理定数: 水蒸気の定圧比熱 c_pv", None),
+    ("T", "freeze"): ("k-const-univ", "普遍物理定数: 純水の常圧氷点 273.15 K", None),
+    ("T", "0"): ("k-const-univ", "普遍物理定数: 水の三重点温度 273.16 K", {1, 3, 5}),
+    ("e", "0"): ("k-const-univ", "普遍物理定数: 三重点飽和水蒸気圧 611.2 Pa", {1, 3}),
+    ("L", "v0"): ("k-const-univ", "普遍物理定数: 水の基準蒸発潜熱 L_v0", None),
+    ("L", "f0"): ("k-const-univ", "普遍物理定数: 水の基準融解潜熱 L_f0", None),
+    ("L", "s0"): ("k-const-univ", "普遍物理定数: 水の基準昇華潜熱 L_s0", None),
+    ("ρ", "ice"): ("k-const-univ", "普遍物理定数: 純氷の基準密度 ρ_ice", None),
+    ("ρ", "i"): ("k-const-univ", "普遍物理定数: 氷密度 ρ_i", {11}),
+    ("ε", "0"): ("k-const-univ", "普遍物理定数: 真空誘電率 ε_0", {5}),
+    # 2. Earth / Planetary Constants (k-const-earth)
+    ("R", "E"): ("k-const-earth", "地球定数: 地球平均半径 R_E", None),
+    ("R", "p"): ("k-const-earth", "地球・惑星定数: 惑星半径 R_p", {8, 11, 12}),
+    ("Ω", "E"): ("k-const-earth", "地球定数: 地球自転角速度 Ω_E", None),
+    ("T", "day"): ("k-const-earth", "地球定数: 1太陽日の長さ T_day", None),
+    ("N", "yr"): ("k-const-earth", "地球定数: 1回帰年の日数 N_yr", None),
+    ("d", "VE"): ("k-const-earth", "地球定数: 春分通日オフセット d_VE", {1}),
+    ("S", "0"): ("k-const-earth", "地球定数: 全太陽放射照度（太陽定数）S_0", None),
+    ("R", "d"): ("k-const-earth", "地球定数: 乾燥空気の気体定数 R_d", None),
+    ("c", "pd"): ("k-const-earth", "地球定数: 乾燥空気の定圧比熱 c_pd", None),
+    ("c", "vd"): ("k-const-earth", "地球定数: 乾燥空気の定積比熱 c_vd", None),
+    ("κ", "d"): ("k-const-earth", "地球定数: 乾燥空気ポアソン指数 R_d/c_pd", None),
+    ("γ", "d"): ("k-const-earth", "地球定数: 乾燥空気比熱比 c_pd/c_vd", None),
+    ("ε", "w"): ("k-const-earth", "地球定数: 水蒸気・乾燥空気分子量比 R_d/R_v", None),
+    ("δ", "v"): ("k-const-earth", "地球定数: 仮温度浮力係数 R_v/R_d - 1", None),
+    ("p", "0"): ("k-const-earth", "地球定数: 温位基準地上気圧 10^5 Pa", {1, 3, 4, 6, 8}),
+    ("X", "O2"): ("k-const-earth", "地球定数: 乾燥大気酸素体積混合比 X_O2", None),
+    ("ρ", "sw"): ("k-const-earth", "地球定数: 標準海水基準密度 ρ_sw", None),
+    ("c", "p,sw"): ("k-const-earth", "地球定数: 標準海水定圧比熱 c_p,sw", None),
+    ("T", "f,ocn"): ("k-const-earth", "地球定数: 標準海水凝固点 T_f,ocn", None),
+    ("ρ", "0"): ("k-const-earth", "地球定数: 基準流体密度 ρ_0", {5, 9}),
+    ("ρ", "m"): ("k-const-earth", "地球定数: 上部マントル基準密度 ρ_m", {11}),
+    ("ψ", "0"): ("k-const-earth", "地球定数: 一般歳差角速度 ψ_0", {11}),
+    ("f", "SW1"): ("k-const-earth", "地球定数: 太陽スペクトル紫外・可視帯配分率", {4}),
+    ("f", "SW2"): ("k-const-earth", "地球定数: 太陽スペクトル近赤外帯配分率", {4}),
+    # 3. Tunable Global / Subgrid Model Parameters (k-const-param)
+    ("k", "ice"): ("k-const-param", "調整パラメタ: 海氷の有効熱伝導率 k_ice", None),
+    ("k", "snow"): ("k-const-param", "調整パラメタ: 積雪層の有効熱伝導率 k_snow", None),
+    ("T", "00n"): ("k-const-param", "調整パラメタ: 混合相雲の完全氷化下限温度 T_00n", {3, 5}),
+    ("T", "0n"): ("k-const-param", "調整パラメタ: 混合相雲の完全液水化上限温度 T_0n", {3, 5}),
+    ("T", "00p"): ("k-const-param", "調整パラメタ: 降水液体割合の遷移下限温度 T_00p", {5}),
+    ("T", "0p"): ("k-const-param", "調整パラメタ: 降水液体割合の遷移上限温度 T_0p", {5}),
+    ("T", "00g"): ("k-const-param", "調整パラメタ: 霰割合の遷移下限温度 T_00g", {5}),
+    ("T", "0g"): ("k-const-param", "調整パラメタ: 霰割合の遷移上限温度 T_0g", {5}),
+    ("N", "0m"): ("k-const-param", "調整パラメタ: Marshall–Palmer 粒径分布切片定数", {5}),
+    ("N", "d"): ("k-const-param", "調整パラメタ: 1モーメント規定雲粒数濃度 N_d", {5}),
+    ("q", "io"): ("k-const-param", "調整パラメタ: 氷晶凝集開始臨界混合比 q_io", {5}),
+    ("q", "c0"): ("k-const-param", "調整パラメタ: 暖雲自動変換臨界混合比 q_c0", {5}),
+    ("T", "rev"): ("k-const-param", "調整パラメタ: 非誘導衝突帯電の極性逆転温度 T_rev", {5}),
+    ("TKE", "min"): ("k-const-param", "調整パラメタ: 背景最小乱流運動エネルギー TKE_min", {6}),
+    ("B", "1"): ("k-const-param", "調整パラメタ: MYNN 乱流散逸クロージャ定数 B_1", {6}),
+    ("B", "2"): ("k-const-param", "調整パラメタ: MYNN 温度分散散逸定数 B_2", {6}),
+    ("C", "2"): ("k-const-param", "調整パラメタ: MYNN 圧力再配分クロージャ定数 C_2", {6}),
+    ("C", "3"): ("k-const-param", "調整パラメタ: MYNN 浮力圧力再配分定数 C_3", {6}),
+    ("C", "5"): ("k-const-param", "調整パラメタ: MYNN 圧力再配分定数 C_5", {6}),
+    ("β", "C3"): ("k-const-param", "調整パラメタ: C3光合成の水維持対酵素コスト比 β_C3", {7}),
+    ("β", "C4"): ("k-const-param", "調整パラメタ: C4光合成の水維持対酵素コスト比 β_C4", {7}),
+    ("b", "resp"): ("k-const-param", "調整パラメタ: 暗呼吸対Vcmax基準比例係数 b_resp", {7}),
+    ("ϕ", "L"): ("k-const-param", "調整パラメタ: C4維管束鞘CO2逆漏出率 ϕ_L", {7}),
+    ("φ", "L"): ("k-const-param", "調整パラメタ: C4維管束鞘CO2逆漏出率 φ_L", {7}),
+    ("g", "bs"): ("k-const-param", "調整パラメタ: C4維管束鞘コンダクタンス g_bs", {7}),
+    ("Q", "10"): ("k-const-param", "調整パラメタ: 微生物呼吸・分解の温度係数 Q_10", {7, 9, 10}),
+    ("K", "sat"): ("k-const-param", "調整パラメタ: 土壌飽和透水係数 K_sat", {7}),
+    ("τ", "conv"): ("k-const-param", "調整パラメタ: 対流重力波調節時定数 τ_conv", {8}),
+    ("ν", "4"): ("k-const-param", "調整パラメタ: 4階超粘性係数 ν_4", {8, 9}),
+    ("ν", "4,div"): ("k-const-param", "調整パラメタ: 4階発散超粘性係数 ν_4,div", {8}),
+    ("ν", "4,s"): ("k-const-param", "調整パラメタ: 4階スカラー超拡散係数 ν_4,s", {8}),
+    ("c", "s,sc"): ("k-const-param", "調整パラメタ: スカラーSmagorinsky混合係数", {8}),
+    ("α", "RC"): ("k-const-param", "調整パラメタ: Rhie–Chow圧力安定化係数 α_RC", {8}),
+    ("α", "null"): ("k-const-param", "調整パラメタ: A格子零空間モード減衰係数", {8}),
+    ("H", "nc"): ("k-const-param", "調整パラメタ: 山岳ブロッキング臨界逆フルード数 H_nc", {8}),
+    ("M", "max"): ("k-const-param", "調整パラメタ: OSSP上限プルーム質量フラックス M_max", {8}),
+    ("κ", "GM"): ("k-const-param", "調整パラメタ: Gent–McWilliams 中規模渦ボーラス拡散係数", {9}),
+    ("κ", "Redi"): ("k-const-param", "調整パラメタ: Redi 等密度面渦拡散係数", {9}),
+    ("A", "h"): ("k-const-param", "調整パラメタ: 水平2階渦粘性係数 A_h", {9}),
+    ("g", "1"): ("k-const-param", "調整パラメタ: 解析オゾン分布振幅パラメータ g_1", {10}),
+    ("g", "2"): ("k-const-param", "調整パラメタ: 解析オゾン分布べき指数パラメータ g_2", {10}),
+    ("g", "3"): ("k-const-param", "調整パラメタ: 解析オゾン分布スケール気圧 g_3", {10}),
+    ("A", "Glen"): ("k-const-param", "調整パラメタ: グレン氷床非線形流動係数 A_Glen", {11, 12}),
+    ("τ", "iso"): ("k-const-param", "調整パラメタ: 地殻アイソスタシー粘性緩和時定数 τ_iso", {11}),
+    ("τ", "EMA"): ("k-const-param", "調整パラメタ: 氷床表面質量収支の平滑時定数 τ_EMA", {11}),
+}
+
+_STANDALONE_CONST_RULES: dict[str, tuple[str, str, set[int]]] = {
+    "σ": ("k-const-univ", "普遍物理定数: シュテファン・ボルツマン定数 σ", {0}),
+    "g": ("k-const-earth", "地球定数: 表面重力加速度 g (9.80665 m s⁻²)", {1, 3, 6, 7, 8, 9, 10, 11}),
+    "κ": ("k-const-param", "調整パラメタ: カルマン乱流定数 κ (0.40)", {1, 6}),
+}
+
+_SPAN_TOKEN_RE = re.compile(r"<span\b[^>]*>|</span>")
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+
+def _plain_katex_text(fragment: str) -> str:
+    return html.unescape(_TAG_STRIP_RE.sub("", fragment)).replace("\u200b", "").strip()
+
+
+def tag_constants_in_katex_html(khtml: str, ch_idx: int) -> str:
+    """Attach semantic CSS classes & hover tooltips to unambiguous constants in KaTeX HTML."""
+    nodes: list[list] = []
+    stack: list[int] = []
+    for m in _SPAN_TOKEN_RE.finditer(khtml):
+        tok = m.group(0)
+        if tok != "</span>":
+            idx = len(nodes)
+            parent = stack[-1] if stack else -1
+            nodes.append([m.start(), m.end(), 0, 0, tok, parent, []])
+            if parent >= 0:
+                nodes[parent][6].append(idx)
+            stack.append(idx)
+        elif stack:
+            idx = stack.pop()
+            nodes[idx][2] = m.start()
+            nodes[idx][3] = m.end()
+
+    if not nodes:
+        return khtml
+
+    # Map open_start -> (cls_to_add, title_tip)
+    injections: dict[int, tuple[str, str]] = {}
+    claimed_subtrees: set[int] = set()
+
+    def _mark_claimed(n_idx: int) -> None:
+        claimed_subtrees.add(n_idx)
+        for c_idx in nodes[n_idx][6]:
+            _mark_claimed(c_idx)
+
+    # Pass 1: Compound <span class="mord"> with base + <span class="msupsub">
+    for idx, nd in enumerate(nodes):
+        if idx in claimed_subtrees or nd[4] != '<span class="mord">':
+            continue
+        kids = nd[6]
+        if len(kids) != 2:
+            continue
+        base_idx, sup_idx = kids[0], kids[1]
+        if 'class="msupsub"' not in nodes[sup_idx][4]:
+            continue
+        base_txt = _plain_katex_text(khtml[nodes[base_idx][0] : nodes[base_idx][3]])
+        if not base_txt:
+            continue
+        sup_html = khtml[nodes[sup_idx][0] : nodes[sup_idx][3]]
+        has_sub = "vlist-t2" in sup_html
+
+        if not has_sub:
+            sup_txt = _plain_katex_text(sup_html)
+            if base_txt == "R" and sup_txt in {"∗", "*"}:
+                injections[nd[0]] = ("k-const-univ", "普遍物理定数: 普遍気体定数 R* (8.31446 J mol⁻¹ K⁻¹)")
+                _mark_claimed(idx)
+            elif base_txt == "P" and sup_txt in {"∗", "*"} and ch_idx == 9:
+                injections[nd[0]] = ("k-const-param", "調整パラメタ: EVP海氷圧縮強度定数 P*")
+                _mark_claimed(idx)
+            continue
+
+        # Locate the vlist inside vlist-t2; its first child span is always the subscript
+        sub_span_idx = -1
+        for desc in range(sup_idx + 1, len(nodes)):
+            if nodes[desc][0] >= nodes[sup_idx][2]:
+                break
+            if 'class="vlist"' in nodes[desc][4] and nodes[desc][6]:
+                sub_span_idx = nodes[desc][6][0]
+                break
+        if sub_span_idx < 0:
+            continue
+        sub_txt = _plain_katex_text(khtml[nodes[sub_span_idx][0] : nodes[sub_span_idx][3]])
+        rule = _SUBSCRIPT_CONST_RULES.get((base_txt, sub_txt))
+        if rule is None:
+            continue
+        c_cls, c_tip, allowed_chs = rule
+        if allowed_chs is not None and ch_idx not in allowed_chs:
+            continue
+
+        # Check if vlist also has a second child (superscript exponent like R_E^2)
+        vlist_parent = nodes[sub_span_idx][5]
+        has_extra_exponent = len(nodes[vlist_parent][6]) >= 2
+        if has_extra_exponent:
+            injections[nodes[base_idx][0]] = (c_cls, c_tip)
+            injections[nodes[sub_span_idx][0]] = (c_cls, c_tip)
+        else:
+            injections[nd[0]] = (c_cls, c_tip)
+        _mark_claimed(idx)
+
+    # Pass 2: Standalone single-letter constants (never inside msupsub / mtight / mathrm words)
+    for idx, nd in enumerate(nodes):
+        if idx in claimed_subtrees or nd[6]:
+            continue
+        open_tag = nd[4]
+        if "mord" not in open_tag or "mtight" in open_tag or "mathrm" in open_tag:
+            continue
+        # Ensure no ancestor is msupsub or mathrm
+        anc = nd[5]
+        in_sub_or_rm = False
+        while anc >= 0:
+            anc_tag = nodes[anc][4]
+            if "msupsub" in anc_tag or "mathrm" in anc_tag or "mop" in anc_tag:
+                in_sub_or_rm = True
+                break
+            anc = nodes[anc][5]
+        if in_sub_or_rm:
+            continue
+        ch_txt = khtml[nd[1] : nd[2]].strip()
+        s_rule = _STANDALONE_CONST_RULES.get(ch_txt)
+        if s_rule is None:
+            continue
+        c_cls, c_tip, allowed_chs = s_rule
+        if ch_idx in allowed_chs:
+            injections[nd[0]] = (c_cls, c_tip)
+
+    if not injections:
+        return khtml
+
+    # Apply attribute injections from right to left so offsets stay valid
+    out = khtml
+    for open_pos in sorted(injections.keys(), reverse=True):
+        c_cls, c_tip = injections[open_pos]
+        end_pos = out.find(">", open_pos)
+        tag_str = out[open_pos : end_pos + 1]
+        safe_tip = html.escape(c_tip, quote=True)
+        if 'class="' in tag_str:
+            new_tag = tag_str.replace('class="', f'title="{safe_tip}" class="{c_cls} ', 1)
+        else:
+            new_tag = tag_str[:-1] + f' class="{c_cls}" title="{safe_tip}">'
+        out = out[:open_pos] + new_tag + out[end_pos + 1 :]
+    return out
 
 
 def extract_sim_specs_source(sims_js_text: str) -> dict[str, str]:
@@ -2165,6 +2420,118 @@ figure.book-figure:hover .inline-widget-bar,
   background: #f0fdfa;
   box-shadow: 0 0 0 1.5px rgba(20, 184, 166, 0.35);
 }
+
+/* === 3-Tier Constant & Parameter Classification Badges + Toggleable Equation Ink === */
+.const-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.const-badge::before {
+  content: "";
+  display: inline-block;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+}
+.const-badge.univ {
+  background: #eff6ff;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+}
+.const-badge.univ::before { background: #1d4ed8; }
+.const-badge.earth {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+.const-badge.earth::before { background: #047857; }
+.const-badge.param {
+  background: #fffbeb;
+  color: #9a3412;
+  border: 1px solid #fde68a;
+}
+.const-badge.param::before { background: #b45309; }
+
+.btn-tool.const-toggle-btn.active {
+  background: #1e293b;
+  border-color: #93c5fd;
+  color: #f8fafc;
+}
+.const-legend-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 22px;
+  padding: 8px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  font-size: 0.78rem;
+  color: #334155;
+}
+body.const-color-mode .const-legend-bar {
+  display: flex;
+}
+.const-legend-label {
+  font-weight: 700;
+  color: #0f172a;
+}
+.const-legend-hint {
+  color: #64748b;
+  font-size: 0.74rem;
+}
+.const-legend-off {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.73rem;
+  color: #475569;
+  cursor: pointer;
+}
+.const-legend-off:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+body.const-color-mode .katex .k-const-univ,
+body.const-color-mode .katex .k-const-univ * {
+  color: #1e40af;
+}
+body.const-color-mode .katex .k-const-earth,
+body.const-color-mode .katex .k-const-earth * {
+  color: #047857;
+}
+body.const-color-mode .katex .k-const-param,
+body.const-color-mode .katex .k-const-param * {
+  color: #b45309;
+}
+body.const-color-mode .katex .k-const-univ,
+body.const-color-mode .katex .k-const-earth,
+body.const-color-mode .katex .k-const-param {
+  cursor: help;
+  border-radius: 2px;
+  transition: background-color 0.12s ease;
+}
+body.const-color-mode .katex .k-const-univ:hover {
+  background-color: rgba(30, 64, 175, 0.09);
+}
+body.const-color-mode .katex .k-const-earth:hover {
+  background-color: rgba(4, 120, 87, 0.09);
+}
+body.const-color-mode .katex .k-const-param:hover {
+  background-color: rgba(180, 83, 9, 0.10);
+}
 """
 
 
@@ -2328,7 +2695,7 @@ async function prepareOpfsLazyExternalData(tfMod, mid, dataFileName) {
   try {
     let curSize = syncHandle.getSize();
     if (!expectedBytes || curSize !== expectedBytes) {
-      self.postMessage({ type: "status", text: dataFileName + " を OPFS へ省メモリストリーミング保存中..." });
+      self.postMessage({ type: "status", text: dataFileName + " をダウンロード中..." });
       const resp = await fetch(url);
       if (!resp.ok || !resp.body) {
         throw new Error(dataFileName + " download failed: HTTP " + resp.status);
@@ -2371,7 +2738,7 @@ async function prepareOpfsLazyExternalData(tfMod, mid, dataFileName) {
       }
       self.postMessage({ type: "progress", file: dataFileName, progress: 100 });
     } else {
-      self.postMessage({ type: "status", text: dataFileName + " を OPFS キャッシュから省メモリ展開中..." });
+      self.postMessage({ type: "status", text: dataFileName + " を読み込み中..." });
     }
 
     const totalSize = curSize;
@@ -2458,7 +2825,7 @@ async function loadGemma3CausalModel(mid, humanLabel) {
 
   if (opfsExt) {
     try {
-      self.postMessage({ type: "status", text: humanLabel + " (WebGPU OPFS省メモリモード) セッションを構築中..." });
+      self.postMessage({ type: "status", text: humanLabel + " を初期化中..." });
       return await tf.AutoModelForCausalLM.from_pretrained(mid, {
         dtype: "q4f16",
         device: "webgpu",
@@ -2473,7 +2840,7 @@ async function loadGemma3CausalModel(mid, humanLabel) {
     }
   }
 
-  self.postMessage({ type: "status", text: humanLabel + " (q4f16 WebGPU) をロード中..." });
+  self.postMessage({ type: "status", text: humanLabel + " をロード中..." });
   return await tf.AutoModelForCausalLM.from_pretrained(mid, {
     dtype: "q4f16",
     device: "webgpu",
@@ -2487,7 +2854,7 @@ async function loadEngine(engineKey) {
     return;
   }
   if (!tf) {
-    self.postMessage({ type: "status", text: "Transformers.js v4.3.2 ランタイムを読み込み中..." });
+    self.postMessage({ type: "status", text: "推論ランタイムを読み込み中..." });
     tf = await verifyAndLoadTfjs();
     configureWebGpuEnv(tf);
   }
@@ -2612,9 +2979,9 @@ ASSISTANT_WIDGET_HTML = r"""
 </div>
 
 <!-- Right-hand Intelligent Tutor, Cited References & Feedback Drawer -->
-<aside class="assist-drawer no-print" id="assistDrawer" aria-label="ローカルGemma AIチューター・引用文献・改善要望トレイ">
+<aside class="assist-drawer no-print" id="assistDrawer" aria-label="質問チャット・引用文献・改善要望トレイ">
   <div class="drawer-tabs">
-    <button type="button" class="drawer-tab active" id="tabBtnChat">🤖 Gemma 質問</button>
+    <button type="button" class="drawer-tab active" id="tabBtnChat">🤖 AI 質問</button>
     <button type="button" class="drawer-tab" id="tabBtnRefs">📚 引用文献 (__REF_COUNT__)</button>
     <button type="button" class="drawer-tab" id="tabBtnFb">📝 改善要望 (<span id="tabFbCount">0</span>)</button>
     <button type="button" class="drawer-close" id="btnCloseDrawer" title="閉じる">✕</button>
@@ -2625,10 +2992,10 @@ ASSISTANT_WIDGET_HTML = r"""
     <div class="engine-bar">
       <div class="engine-row">
         <select id="gemmaEngineSelect" class="engine-select">
-          <option value="gemma4-e2b">Gemma 4 E2B (WebGPU・PC標準・図の視覚読解対応 ~3.3GB)</option>
-          <option value="gemma3-1b">Gemma 3 1B (WebGPU・iPad Pro推奨 OPFS省メモリ ~0.7GB)</option>
-          <option value="gemma3-270m">Gemma 3 270M (WebGPU・iPad/モバイル超軽量高速 ~0.27GB)</option>
-          <option value="ollama">ローカル Ollama (localhost 限定接続)</option>
+          <option value="gemma4-e2b">Gemma 4 E2B（標準・図の視覚入力対応）</option>
+          <option value="gemma3-1b">Gemma 3 1B（軽量）</option>
+          <option value="gemma3-270m">Gemma 3 270M（超軽量）</option>
+          <option value="ollama">Ollama（ローカル接続）</option>
         </select>
         <button type="button" class="btn-sm" id="btnLoadModel">AI起動</button>
       </div>
@@ -2638,7 +3005,7 @@ ASSISTANT_WIDGET_HTML = r"""
       </div>
       <div class="model-status-wrap">
         <div class="status-line">
-          <span><span class="status-dot" id="modelStatusDot"></span><span id="modelStatusText">未起動（初回のみブラウザにモデルをキャッシュします）</span></span>
+          <span><span class="status-dot" id="modelStatusDot"></span><span id="modelStatusText">未起動</span></span>
           <button type="button" class="chat-mini-btn" id="btnClearChat" title="会話をリセット">履歴クリア</button>
         </div>
         <div class="dl-progress" id="dlProgressWrap"><div class="dl-progress-bar" id="dlProgressBar"></div></div>
@@ -2647,8 +3014,7 @@ ASSISTANT_WIDGET_HTML = r"""
 
     <div class="chat-messages" id="chatMessages">
       <div class="chat-msg assistant">
-        <p><strong>ローカル Gemma 教科書＆AOBAコードチューター</strong>へようこそ。ブラウザ内の WebGPU（サーバー送信なし）と、<strong>全14章の教科書・対話型アニメーションJS実装・AOBA正式定式化仕様書（<code>formulation_ja.md</code>）・AOBA Python/GPUソースコード（<code>src/aoba/*.py</code>）</strong>の4層インデックス（RAG）を組み合わせて回答します。</p>
-        <p>本文のドラッグ選択や、各式・各図・各アニメーション・引用文献の <strong>「🤖 質問」</strong> からもピンポイントで質問できます。iPad Pro / iOS では省メモリ OPFS ストリーミング読込に対応した <strong>Gemma 3 1B / 270M</strong> を自動選択します。</p>
+        <p>本文・数式・図・アニメーションの疑問点や、AOBA の支配方程式・実装コードについて質問できます。本文の範囲選択や、各式・図・アニメーション・引用文献の「質問」ボタンからも対象を指定できます。</p>
       </div>
     </div>
 
@@ -2663,12 +3029,12 @@ ASSISTANT_WIDGET_HTML = r"""
     <div class="chat-composer">
       <div class="composer-opts">
         <span id="activeSecIndicator">📖 閲覧中: 序章</span>
-        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Gemma 4 のステップバイステップ思考モード">
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="ステップバイステップ思考モード">
           <input type="checkbox" id="gemmaThinkToggle"> 思考モード
         </label>
       </div>
       <div class="chat-input-row">
-        <textarea id="chatInput" class="chat-textarea" maxlength="2000" placeholder="例: アニメーション 1.1 の赤い丸は何？ / scvt_mesh.py の細分アルゴリズムは？ / 式 (8.111) の定式化は？"></textarea>
+        <textarea id="chatInput" class="chat-textarea" maxlength="2000" placeholder="質問を入力（例: 式 (8.3) の各項の意味は？ / C格子で圧力振動が起きない理由は？）"></textarea>
         <div style="display:flex;flex-direction:column;gap:5px;">
           <button type="button" class="btn-sm" id="btnSendChat">送信</button>
           <button type="button" class="btn-sm danger" id="btnStopChat" style="display:none;">停止</button>
@@ -2902,10 +3268,6 @@ APP_JS_TEMPLATE = r"""
     if (IS_APPLE_MOBILE) {
       const mem = Number(navigator.deviceMemory || 0);
       sel.value = (mem > 0 && mem <= 4) ? "gemma3-270m" : "gemma3-1b";
-      const st = document.getElementById("modelStatusText");
-      if (st) {
-        st.textContent = "iPad / iOS 最適化: OPFS省メモリ読込の Gemma 3 を自動選択しました";
-      }
     }
   }
 
@@ -3032,8 +3394,8 @@ APP_JS_TEMPLATE = r"""
       const btnNext = nav.querySelector('[data-pager-dir="next"]');
       if (badge) {
         badge.textContent = idx >= 0
-          ? ("章別軽量表示 (" + (idx + 1) + " / " + chs.length + ")")
-          : "章別軽量表示";
+          ? ((idx + 1) + " / " + chs.length + " 章")
+          : "";
       }
       if (titleEl) titleEl.textContent = curMeta.title || "";
       if (btnPrev) {
@@ -3133,10 +3495,7 @@ APP_JS_TEMPLATE = r"""
       return;
     }
     if (IS_APPLE_MOBILE) {
-      const ok = confirm(
-        "全 14 章を一括展開します（印刷・ブラウザ内全文検索用）。\n" +
-        "iPad / iOS ではタブのメモリ消費が増えるため、ローカル Gemma WebGPU を使う際は「📖 章別表示に戻す」を推奨します。続行しますか？"
-      );
+      const ok = confirm("全 14 章を 1 ページに一括展開します（通常閲覧時は章ごとの表示を推奨します）。続行しますか？");
       if (!ok) return;
     }
     const btnFull = document.getElementById("btnTopFullMode");
@@ -3241,6 +3600,28 @@ APP_JS_TEMPLATE = r"""
     if (btnOpenFb) btnOpenFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
     const btnFull = document.getElementById("btnTopFullMode");
     if (btnFull) btnFull.addEventListener("click", () => toggleFullBookMode());
+    const btnConstColor = document.getElementById("btnTopToggleConstColor");
+    const btnOffConst = document.getElementById("btnTurnOffConstColor");
+    const applyConstColorState = (enabled) => {
+      document.body.classList.toggle("const-color-mode", enabled);
+      if (btnConstColor) {
+        btnConstColor.classList.toggle("active", enabled);
+        btnConstColor.textContent = enabled ? "🎨 定数色分け" : "🎨 定数色分け (OFF)";
+      }
+      try { localStorage.setItem("aoba_const_color_mode", enabled ? "1" : "0"); } catch {}
+    };
+    try {
+      const savedConstMode = localStorage.getItem("aoba_const_color_mode");
+      if (savedConstMode === "0") applyConstColorState(false);
+    } catch {}
+    if (btnConstColor) {
+      btnConstColor.addEventListener("click", () => {
+        applyConstColorState(!document.body.classList.contains("const-color-mode"));
+      });
+    }
+    if (btnOffConst) {
+      btnOffConst.addEventListener("click", () => applyConstColorState(false));
+    }
     const btnSerif = document.getElementById("btnTopToggleSerif");
     if (btnSerif) btnSerif.addEventListener("click", () => document.body.classList.toggle("serif-mode"));
     const btnPrint = document.getElementById("btnTopPrint");
@@ -3756,9 +4137,7 @@ APP_JS_TEMPLATE = r"""
     const banner = document.getElementById("chatPinBanner");
     const txt = document.getElementById("chatPinText");
     const visWrap = document.getElementById("chatVisionToggleWrap");
-    const hasSimCode = Boolean(pinObj.sim_meta && (pinObj.sim_meta.simKey || pinObj.sim_meta.runtimeSource));
-    const codeTag = hasSimCode ? " [JS実装コード参照ON]" : "";
-    const labelStr = "[" + pinObj.sec_title.slice(0, 18) + "] " + pinObj.target_label + codeTag + ": " + pinObj.quote.replace(/\s+/g, " ").slice(0, 44);
+    const labelStr = "[" + pinObj.sec_title.slice(0, 18) + "] " + pinObj.target_label + ": " + pinObj.quote.replace(/\s+/g, " ").slice(0, 46);
     txt.textContent = "📌 " + labelStr;
     const isGemma4 = document.getElementById("gemmaEngineSelect").value === "gemma4-e2b";
     const canVision = (pinObj.target_type === "figure" || pinObj.target_type === "simulation") && pinObj.img_el && isGemma4;
@@ -4168,9 +4547,9 @@ APP_JS_TEMPLATE = r"""
   }
 
   function getEngineHumanName(engineKey) {
-    if (engineKey === "gemma4-e2b") return "Gemma 4 E2B (WebGPU)";
-    if (engineKey === "gemma3-270m") return "Gemma 3 270M (WebGPU 超軽量)";
-    if (engineKey === "gemma3-1b") return "Gemma 3 1B (WebGPU)";
+    if (engineKey === "gemma4-e2b") return "Gemma 4 E2B";
+    if (engineKey === "gemma3-270m") return "Gemma 3 270M";
+    if (engineKey === "gemma3-1b") return "Gemma 3 1B";
     return engineKey;
   }
 
@@ -4183,13 +4562,13 @@ APP_JS_TEMPLATE = r"""
       visWrap.style.display = canVis ? "inline-flex" : "none";
     }
     if (IS_APPLE_MOBILE && val === "gemma4-e2b") {
-      setModelStatus("loading", "注意: iPad / iOS Safari はタブメモリ上限 (~2GB) により Gemma 4 E2B (~3.3GB) で落ちる場合があります。Gemma 3 1B / 270M を推奨します。");
+      setModelStatus("loading", "モバイル端末では軽量な Gemma 3 1B / 270M の利用を推奨します");
       return;
     }
     if (loadedEngineKey && loadedEngineKey !== val) {
       const btn = document.getElementById("btnLoadModel");
       if (btn) btn.textContent = "AI切替";
-      setModelStatus("", "エンジン切替済み（「AI切替」または質問送信でロードします）");
+      setModelStatus("", "モデル切替済み（「AI切替」または質問送信で読み込みます）");
     }
   }
 
@@ -4384,9 +4763,8 @@ APP_JS_TEMPLATE = r"""
 
     if (IS_APPLE_MOBILE && engineKey === "gemma4-e2b") {
       const proceed = confirm(
-        "iPadOS / iOS の Safari (WebKit) には 1 タブあたり約 2 GB のプロセス＋WebGPUメモリ上限があり、Gemma 4 E2B（約 3.3 GB）をロードするとタブが強制再読み込みされる可能性が高いです。\n\n" +
-        "「キャンセル」を押すと、iPad Pro 向けに OPFS ストリーミング省メモリ化した Gemma 3 1B（推奨）へ切り替えて起動します。\n" +
-        "このまま Gemma 4 E2B のロードを試行しますか？"
+        "モバイル端末ではメモリ上限により Gemma 4 E2B の読み込み時にページが再読み込みされる場合があります。\n" +
+        "「キャンセル」を押すと軽量な Gemma 3 1B に切り替えて起動します。このまま続行しますか？"
       );
       if (!proceed) {
         engineKey = "gemma3-1b";
@@ -4579,8 +4957,7 @@ APP_JS_TEMPLATE = r"""
     if (pinSnap) {
       const pinNoteEl = document.createElement("div");
       pinNoteEl.style.cssText = "font-size:0.72rem;color:#0f766e;margin-bottom:4px;";
-      const codeNote = (pinSnap.sim_meta && pinSnap.sim_meta.simKey) ? " (JS実装コード参照ON)" : "";
-      pinNoteEl.textContent = "📌 " + pinSnap.target_label + codeNote + (useVision ? " (視覚入力ON)" : "");
+      pinNoteEl.textContent = "📌 " + pinSnap.target_label;
       userDiv.appendChild(pinNoteEl);
     }
     const userPara = document.createElement("p");
@@ -5369,8 +5746,8 @@ def build_html_document(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="【ベータ版】地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の公開教科書（ローカル Gemma AI チューター搭載）">
-<title>【ベータ版】地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
+<meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の教科書">
+<title>地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
 <link rel="icon" type="image/svg+xml" href="assets/aoba_icon.svg">
 {katex_head_tag}
 <style>
@@ -5946,20 +6323,20 @@ tbody tr:hover {{ background: #f0fdfa; }}
 }}
 </style>
 </head>
-<body>
+<body class="const-color-mode">
 
 <header class="topbar">
   <div class="brand">
     {brand_icon_html}
-    <span class="topbar-beta-pill">ベータ版</span>
     <span>地球システムモデル入門</span>
-    <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装（全14章・ローカルGemma搭載）</span>
+    <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装</span>
   </div>
   <div class="topbar-actions">
-    <button type="button" class="btn-tool ai-btn" id="btnTopOpenAi">🤖 Gemma AI チューター</button>
+    <button type="button" class="btn-tool ai-btn" id="btnTopOpenAi">🤖 AI 質問</button>
     <button type="button" class="btn-tool ref-btn" id="btnTopOpenRefs" title="引用文献一覧を右サイドバーで開く">📚 引用文献 <span class="fb-count-badge ref-badge">{ref_count}</span></button>
     <button type="button" class="btn-tool fb-btn" id="btnTopOpenFb">📝 改善要望 <span class="fb-count-badge empty" id="topFbCountBadge">0</span></button>
-    <button type="button" class="btn-tool secondary mode-btn" id="btnTopFullMode" title="全章一括表示と章別軽量表示を切り替え">📄 全章一括表示</button>
+    <button type="button" class="btn-tool secondary const-toggle-btn active" id="btnTopToggleConstColor" title="数式中の普遍物理定数・地球定数・調整パラメタの色分けを切り替え">🎨 定数色分け</button>
+    <button type="button" class="btn-tool secondary mode-btn" id="btnTopFullMode" title="全章一括表示と章別表示を切り替え">📄 全章一括表示</button>
     <button type="button" class="btn-tool secondary" id="btnTopToggleSerif">明朝 / ゴシック</button>
     <button type="button" class="btn-tool secondary" id="btnTopPrint">印刷 / PDF</button>
   </div>
@@ -5982,6 +6359,14 @@ tbody tr:hover {{ background: #f0fdfa; }}
 
   <main class="main-wrap">
     <article class="paper" id="paperArticle">
+      <div class="const-legend-bar no-print" id="constLegendBar">
+        <span class="const-legend-label">数式・表の定数区分：</span>
+        <span class="const-badge univ" title="自然界の基本法則や純物質物性により定まり変更できない物理量">普遍物理定数（変更不可）</span>
+        <span class="const-badge earth" title="現代地球に関して定数である惑星・天体・大気海水組成量">地球定数（惑星固有）</span>
+        <span class="const-badge param" title="サブグリッド過程・数値安定化のための調整可能なグローバルパラメタ">調整パラメタ</span>
+        <span class="const-legend-hint">（数式内の色付き記号にカーソルを合わせると説明を表示）</span>
+        <button type="button" class="const-legend-off" id="btnTurnOffConstColor">単色に戻す</button>
+      </div>
       <div id="bookPreamble">{preamble_html}</div>
       {chapter_pager_top_html}
       <div id="chapterMount">{initial_chapter_html}</div>
@@ -6147,21 +6532,46 @@ def main() -> None:
                 if k in s["title"]:
                     s["title"] = s["title"].replace(k, ptxt)
 
-    for key, khtml in rendered_math.items():
+    ch_bounds: list[tuple[int, int]] = []
+    for hm in re.finditer(r'<h2 id="sec-(\d+)(?:-\d+)?">', structured_html):
+        ch_bounds.append((hm.start(), int(hm.group(1))))
+
+    def _chapter_at_pos(pos: int) -> int:
+        cur = -1
+        for b_pos, c_num in ch_bounds:
+            if b_pos <= pos:
+                cur = c_num
+            else:
+                break
+        return cur
+
+    math_token_pat = re.compile(r"<p>(MATHBLOCK\d{6}END)</p>|(MATH(?:BLOCK|SPAN)\d{6}END)")
+
+    def _expand_math_in_prose(m: re.Match[str]) -> str:
+        key = m.group(1) or m.group(2)
+        khtml = rendered_math.get(key)
+        if khtml is None:
+            return m.group(0)
+        ch_num = _chapter_at_pos(m.start())
+        tagged_khtml = tag_constants_in_katex_html(khtml, ch_num)
         if key.startswith("MATHBLOCK"):
             raw_tex = math_raw_tex.get(key, "")
             eq_tags = ",".join(re.findall(r"\\tag\{([^}]+)\}", raw_tex))
             tex_preview = html.escape(raw_tex[:750])
-            attrs = f' data-eq-tags="{html.escape(eq_tags)}" data-tex="{tex_preview}"' if eq_tags else f' data-tex="{tex_preview}"'
-            wrapper = f'<div class="math-display"{attrs}>{khtml}</div>'
-            structured_html = structured_html.replace(f"<p>{key}</p>", wrapper)
-            structured_html = structured_html.replace(key, wrapper)
-            if refs_sidebar_html and key in refs_sidebar_html:
-                refs_sidebar_html = refs_sidebar_html.replace(f"<p>{key}</p>", wrapper).replace(key, wrapper)
-        else:
-            structured_html = structured_html.replace(key, khtml)
-            if refs_sidebar_html and key in refs_sidebar_html:
-                refs_sidebar_html = refs_sidebar_html.replace(key, khtml)
+            attrs = (
+                f' data-eq-tags="{html.escape(eq_tags)}" data-tex="{tex_preview}"'
+                if eq_tags
+                else f' data-tex="{tex_preview}"'
+            )
+            return f'<div class="math-display"{attrs}>{tagged_khtml}</div>'
+        return tagged_khtml
+
+    structured_html = math_token_pat.sub(_expand_math_in_prose, structured_html)
+    if refs_sidebar_html:
+        refs_sidebar_html = math_token_pat.sub(
+            lambda m: rendered_math.get(m.group(1) or m.group(2), m.group(0)),
+            refs_sidebar_html,
+        )
 
     sims_src_path = REPO_ROOT / "scripts" / "aoba_textbook_sims.js"
     sims_js_code = sims_src_path.read_text(encoding="utf-8")
