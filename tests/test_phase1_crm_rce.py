@@ -152,6 +152,8 @@ def test_crm_trop_lid_substep_and_shear_conservation() -> None:
         vg_lid = _get_crm_lid_vgrid(vg_full, 46)
         assert float(_crm_mod._resolve_crm_adv_dt_cap(True, float(vg_lid.zeta_w[46].item()), 2000.0)) == 24.0
         assert float(_crm_mod._resolve_crm_adv_dt_cap(True, float(vg_full.zeta_w[64].item()), 2000.0)) < 16.0
+        assert abs(float(_crm_mod._resolve_crm_adv_dt_cap(False, 28000.0, 1250.0)) - 24.0) < 1.0e-6
+        assert float(_crm_mod._resolve_crm_adv_dt_cap(False, 90000.0, 1250.0)) < 16.0
 
         crm = build_discrete_hydrostatic_rcemip_crm(
             vg_lid, n_col=2, ny=1, nx=32, dx=2000.0, dy=2000.0, pert_amplitude_k=0.15

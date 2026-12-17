@@ -10283,6 +10283,7 @@ kernel void sp_lid_gw_deposit_col(
 
     float tx = sp_tau_x[c];
     float ty = sp_tau_y[c];
+    if (isnan(tx) || isinf(tx) || isnan(ty) || isinf(ty)) return;
     float tau0 = clamp(sqrt(tx * tx + ty * ty), 0.0f, 0.30f);
     if (tau0 <= 1.0e-12f) return;
 

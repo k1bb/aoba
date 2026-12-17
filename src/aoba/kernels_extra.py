@@ -12940,15 +12940,19 @@ kernel void crm_pool_check_finite_tg(
 }
 
 kernel void crm_pool_check_finite_kz_tg(
-    device const float* theta_m  [[buffer(0)]],
-    device const float* q_n      [[buffer(1)]],
-    device const float* q_c      [[buffer(2)]],
-    device const float* q_i      [[buffer(3)]],
-    device const float* w        [[buffer(4)]],
-    device const float* rain_col [[buffer(5)]],
-    device const float* snow_col [[buffer(6)]],
-    device uchar* ok_kz          [[buffer(7)]], // [nz * n_pool]
-    constant ulong4& u_p0        [[buffer(8)]], // [nz, n_pool, stride_c, 0]
+    device const float* rho_d    [[buffer(0)]],
+    device const float* theta_m  [[buffer(1)]],
+    device const float* q_n      [[buffer(2)]],
+    device const float* q_p      [[buffer(3)]],
+    device const float* q_c      [[buffer(4)]],
+    device const float* q_i      [[buffer(5)]],
+    device const float* u        [[buffer(6)]],
+    device const float* v        [[buffer(7)]],
+    device const float* w        [[buffer(8)]],
+    device const float* rain_col [[buffer(9)]],
+    device const float* snow_col [[buffer(10)]],
+    device uchar* ok_kz          [[buffer(11)]], // [nz * n_pool]
+    constant ulong4& u_p0        [[buffer(12)]], // [nz, n_pool, stride_c, 0]
     uint lid                     [[thread_position_in_threadgroup]],
     uint tg_id                   [[threadgroup_position_in_grid]])
 {
@@ -12971,19 +12975,27 @@ kernel void crm_pool_check_finite_kz_tg(
     }
     for (uint loc = lid; loc < stride_c; loc += bdim) {
         ulong idx = k_off + ulong(loc);
+        float rv = rho_d[idx];
         float tv = theta_m[idx];
         float qnv = q_n[idx];
+        float qpv = q_p[idx];
         float qcv = q_c[idx];
         float qiv = q_i[idx];
+        float uv = u[idx];
+        float vv = v[idx];
         float wv = w[idx];
-        if (isnan(tv) || isinf(tv) || !(tv > 100.0f && tv < 1.0e5f)
-            || isnan(qnv) || isinf(qnv) || isnan(qcv) || isinf(qcv)
-            || isnan(qiv) || isinf(qiv) || isnan(wv) || isinf(wv)) {
+        if (isnan(rv) || isinf(rv) || !(rv > 1.0e-7f && rv < 20.0f)
+            || isnan(tv) || isinf(tv) || !(tv > 100.0f && tv < 1.0e5f)
+            || isnan(qnv) || isinf(qnv) || isnan(qpv) || isinf(qpv)
+            || isnan(qcv) || isinf(qcv) || isnan(qiv) || isinf(qiv)
+            || isnan(uv) || isinf(uv) || !(fabs(uv) < 350.0f)
+            || isnan(vv) || isinf(vv) || !(fabs(vv) < 350.0f)
+            || isnan(wv) || isinf(wv) || !(fabs(wv) < 120.0f)) {
             ok_loc = 0u;
         }
         if (k == nz - 1u) {
             float wtop = w[ulong(nz) * M_u + slot_off + ulong(loc)];
-            if (isnan(wtop) || isinf(wtop)) ok_loc = 0u;
+            if (isnan(wtop) || isinf(wtop) || !(fabs(wtop) < 120.0f)) ok_loc = 0u;
         }
     }
 
@@ -13053,7 +13065,7 @@ kernel void crm_pool_finalize_finite_tg(
 }
 
 kernel void crm_pool_post_apply_mean_tg(
-    device const float* rho_d    [[buffer(0)]],
+    device float* rho_d          [[buffer(0)]],
     device float* theta_m        [[buffer(1)]],
     device float* q_n            [[buffer(2)]],
     device float* q_p            [[buffer(3)]],
@@ -13063,17 +13075,18 @@ kernel void crm_pool_post_apply_mean_tg(
     device float* u              [[buffer(7)]],
     device float* v              [[buffer(8)]],
     device float* w              [[buffer(9)]],
-    device const float* thm_fb   [[buffer(10)]],
-    device const float* qn_fb    [[buffer(11)]],
-    device const float* qp_fb    [[buffer(12)]],
-    device const float* qv_fb    [[buffer(13)]],
-    device const float* qc_fb    [[buffer(14)]],
-    device const float* qi_fb    [[buffer(15)]],
-    device const float* u_fb     [[buffer(16)]],
-    device const float* v_fb     [[buffer(17)]],
-    device const uchar* ok_in    [[buffer(18)]],
-    device float* post_means_out [[buffer(19)]], // [10, nz, n_pool]
-    constant ulong4& u_p0        [[buffer(20)]], // [nz, n_pool, stride_c, 0]
+    device const float* rho_fb   [[buffer(10)]],
+    device const float* thm_fb   [[buffer(11)]],
+    device const float* qn_fb    [[buffer(12)]],
+    device const float* qp_fb    [[buffer(13)]],
+    device const float* qv_fb    [[buffer(14)]],
+    device const float* qc_fb    [[buffer(15)]],
+    device const float* qi_fb    [[buffer(16)]],
+    device const float* u_fb     [[buffer(17)]],
+    device const float* v_fb     [[buffer(18)]],
+    device const uchar* ok_in    [[buffer(19)]],
+    device float* post_means_out [[buffer(20)]], // [10, nz, n_pool]
+    constant ulong4& u_p0        [[buffer(21)]], // [nz, n_pool, stride_c, 0]
     uint lid                     [[thread_position_in_threadgroup]],
     uint tg_id                   [[threadgroup_position_in_grid]])
 {
@@ -13101,9 +13114,9 @@ kernel void crm_pool_post_apply_mean_tg(
         uint loc = lid + p * bdim;
         if (loc < stride_c) {
             ulong idx = k_off + ulong(loc);
-            float rv = rho_d[idx];
-            float tv, qnv, qpv, qvv, qcv, qiv, uv, vv;
+            float rv, tv, qnv, qpv, qvv, qcv, qiv, uv, vv;
             if (is_ok) {
+                rv = rho_d[idx];
                 tv = theta_m[idx];
                 qnv = q_n[idx];
                 qpv = q_p[idx];
@@ -13113,6 +13126,7 @@ kernel void crm_pool_post_apply_mean_tg(
                 uv = u[idx];
                 vv = v[idx];
             } else {
+                rv = rho_fb[hk]; rho_d[idx] = rv;
                 tv = thm_fb[hk]; theta_m[idx] = tv;
                 qnv = qn_fb[hk]; q_n[idx] = qnv;
                 qpv = qp_fb[hk]; q_p[idx] = qpv;
@@ -15445,7 +15459,10 @@ def run_crm_pool_sanitize_post_metal(
     snow_col: torch.Tensor,
     rain_sub: torch.Tensor | None,
     snow_sub: torch.Tensor | None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, tuple[torch.Tensor, ...]] | None:
+    *,
+    rho_fb: torch.Tensor | None = None,
+    return_ok: bool = False,
+) -> tuple[Any, ...] | None:
     """Fused post-CRM finiteness check, fallback restoration, precip sanitization, and `[10, nz, n_pool]` means."""
     dev = sub_crm.rho_d.device
     if dev.type not in ("mps", "cuda"):
@@ -15476,8 +15493,14 @@ def run_crm_pool_sanitize_post_metal(
     bdim = stride_c if stride_c <= 256 else 256
     rain_col_c = rain_col.contiguous()
     snow_col_c = snow_col.contiguous()
+    rho_fb_c = (
+        rho_fb.contiguous()
+        if rho_fb is not None
+        else torch.clamp(torch.nan_to_num(sub_crm.rho_d, nan=1.0, posinf=1.0, neginf=1.0).mean(dim=(-2, -1)), min=1.0e-6).contiguous()
+    )
     lib.crm_pool_check_finite_kz_tg(
-        sub_crm.theta_m, sub_crm.q_n, sub_crm.q_c, sub_crm.q_i, sub_crm.w,
+        sub_crm.rho_d, sub_crm.theta_m, sub_crm.q_n, sub_crm.q_p, sub_crm.q_c, sub_crm.q_i,
+        sub_crm.u, sub_crm.v, sub_crm.w,
         rain_col_c, snow_col_c, ok_kz,
         [nz, n_pool, stride_c, 0],
         threads=(nz * n_pool * bdim,),
@@ -15493,13 +15516,59 @@ def run_crm_pool_sanitize_post_metal(
     lib.crm_pool_post_apply_mean_tg(
         sub_crm.rho_d, sub_crm.theta_m, sub_crm.q_n, sub_crm.q_p, sub_crm.q_v,
         sub_crm.q_c, sub_crm.q_i, sub_crm.u, sub_crm.v, sub_crm.w,
-        thm_fb.contiguous(), qn_fb.contiguous(), qp_fb.contiguous(), qv_fb.contiguous(),
+        rho_fb_c, thm_fb.contiguous(), qn_fb.contiguous(), qp_fb.contiguous(), qv_fb.contiguous(),
         qc_fb.contiguous(), qi_fb.contiguous(), u_fb.contiguous(), v_fb.contiguous(),
         ok_buf, post_means_out,
         [nz, n_pool, stride_c, 0],
         threads=(nz * n_pool * bdim,),
         group_size=(bdim,),
     )
+    ok_1d = ok_buf != 0
+    ok_4d = ok_1d.view(1, n_pool, 1, 1)
+    qke_t = getattr(sub_crm, "qke", None)
+    if isinstance(qke_t, torch.Tensor):
+        sub_crm.qke = torch.where(
+            ok_4d,
+            torch.clamp(torch.nan_to_num(qke_t, nan=0.0, posinf=50.0, neginf=0.0), 0.0, 100.0),
+            torch.zeros_like(qke_t),
+        )
+    qr_t = getattr(sub_crm, "q_r", None)
+    qs_t = getattr(sub_crm, "q_s", None)
+    qg_t = getattr(sub_crm, "q_g", None)
+    if isinstance(qr_t, torch.Tensor) and isinstance(qs_t, torch.Tensor) and isinstance(qg_t, torch.Tensor):
+        warm_fb = (thm_fb > 273.15).to(qp_fb.dtype).unsqueeze(-1).unsqueeze(-1)
+        qp_fb_4d = torch.clamp(qp_fb, min=0.0).unsqueeze(-1).unsqueeze(-1)
+        sub_crm.q_r = torch.where(
+            ok_4d, torch.clamp(torch.nan_to_num(qr_t, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * warm_fb
+        )
+        sub_crm.q_s = torch.where(
+            ok_4d, torch.clamp(torch.nan_to_num(qs_t, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * (1.0 - warm_fb)
+        )
+        sub_crm.q_g = torch.where(
+            ok_4d, torch.clamp(torch.nan_to_num(qg_t, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), torch.zeros_like(qg_t)
+        )
+    for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
+        _nt = getattr(sub_crm, _na, None)
+        if isinstance(_nt, torch.Tensor):
+            _cap_n = 1.0e10 if _na == "n_c" else 1.0e9
+            setattr(
+                sub_crm,
+                _na,
+                torch.where(
+                    ok_4d,
+                    torch.clamp(torch.nan_to_num(_nt, nan=0.0, posinf=_cap_n, neginf=0.0), 0.0, _cap_n),
+                    torch.zeros_like(_nt),
+                ),
+            )
+    if return_ok:
+        return (
+            rain_c_out,
+            snow_c_out,
+            (rain_s_out if has_sub else None),
+            (snow_s_out if has_sub else None),
+            post_means_out.unbind(dim=0),
+            ok_1d,
+        )
     return (
         rain_c_out,
         snow_c_out,

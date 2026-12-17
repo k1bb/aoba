@@ -7145,22 +7145,33 @@ def step_aoba_model(
                 snow_col: torch.Tensor,
                 rain_sub: torch.Tensor | None,
                 snow_sub: torch.Tensor | None,
-            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+                rho_fb: torch.Tensor | None = None,
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
                 """Zero-sync GPU finiteness & physical-bounds guard preventing any blown-up teacher slot from poisoning pool or NN."""
                 # Note: at z_top = 90 km (p ~ 0.1 Pa, T ~ 300 K), physical potential temperature
                 # theta_m = T * (p0/p)^(R/cp) naturally reaches ~15,000-30,000 K, so the upper
                 # blow-up bound must be 1.0e5 K (not 4000 K, which rejected 100% of 64L teachers).
                 ok_1d = (
-                    torch.isfinite(sub_crm.theta_m).all(dim=(0, 2, 3))
+                    torch.isfinite(sub_crm.rho_d).all(dim=(0, 2, 3))
+                    & ((sub_crm.rho_d > 1.0e-7) & (sub_crm.rho_d < 20.0)).all(dim=(0, 2, 3))
+                    & torch.isfinite(sub_crm.theta_m).all(dim=(0, 2, 3))
                     & ((sub_crm.theta_m > 100.0) & (sub_crm.theta_m < 1.0e5)).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_n).all(dim=(0, 2, 3))
+                    & torch.isfinite(sub_crm.q_p).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_c).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.q_i).all(dim=(0, 2, 3))
+                    & torch.isfinite(sub_crm.u).all(dim=(0, 2, 3))
+                    & (sub_crm.u.abs() < 350.0).all(dim=(0, 2, 3))
+                    & torch.isfinite(sub_crm.v).all(dim=(0, 2, 3))
+                    & (sub_crm.v.abs() < 350.0).all(dim=(0, 2, 3))
                     & torch.isfinite(sub_crm.w).all(dim=(0, 2, 3))
+                    & (sub_crm.w.abs() < 120.0).all(dim=(0, 2, 3))
                     & torch.isfinite(rain_col)
                     & torch.isfinite(snow_col)
                 )
                 ok_4d = ok_1d.view(1, -1, 1, 1)
+                if rho_fb is not None:
+                    sub_crm.rho_d = torch.where(ok_4d, sub_crm.rho_d, rho_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.theta_m = torch.where(ok_4d, sub_crm.theta_m, thm_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.q_n = torch.where(ok_4d, sub_crm.q_n, qn_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.q_p = torch.where(ok_4d, sub_crm.q_p, qp_fb.unsqueeze(-1).unsqueeze(-1))
@@ -7170,11 +7181,49 @@ def step_aoba_model(
                 sub_crm.u = torch.where(ok_4d, sub_crm.u, u_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.v = torch.where(ok_4d, sub_crm.v, v_fb.unsqueeze(-1).unsqueeze(-1))
                 sub_crm.w = torch.where(ok_4d, sub_crm.w, torch.zeros_like(sub_crm.w))
+                if getattr(sub_crm, "qke", None) is not None and sub_crm.qke is not None:
+                    sub_crm.qke = torch.where(
+                        ok_4d,
+                        torch.clamp(torch.nan_to_num(sub_crm.qke, nan=0.0, posinf=50.0, neginf=0.0), 0.0, 100.0),
+                        torch.zeros_like(sub_crm.qke),
+                    )
+                if (
+                    getattr(sub_crm, "q_r", None) is not None
+                    and getattr(sub_crm, "q_s", None) is not None
+                    and getattr(sub_crm, "q_g", None) is not None
+                    and sub_crm.q_r is not None
+                    and sub_crm.q_s is not None
+                    and sub_crm.q_g is not None
+                ):
+                    warm_fb = (thm_fb > 273.15).to(qp_fb.dtype).unsqueeze(-1).unsqueeze(-1)
+                    qp_fb_4d = torch.clamp(qp_fb, min=0.0).unsqueeze(-1).unsqueeze(-1)
+                    sub_crm.q_r = torch.where(
+                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_r, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * warm_fb
+                    )
+                    sub_crm.q_s = torch.where(
+                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_s, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), qp_fb_4d * (1.0 - warm_fb)
+                    )
+                    sub_crm.q_g = torch.where(
+                        ok_4d, torch.clamp(torch.nan_to_num(sub_crm.q_g, nan=0.0, posinf=0.02, neginf=0.0), 0.0, 0.02), torch.zeros_like(sub_crm.q_g)
+                    )
+                for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
+                    _nt = getattr(sub_crm, _na, None)
+                    if isinstance(_nt, torch.Tensor):
+                        _cap_n = 1.0e10 if _na == "n_c" else 1.0e9
+                        setattr(
+                            sub_crm,
+                            _na,
+                            torch.where(
+                                ok_4d,
+                                torch.clamp(torch.nan_to_num(_nt, nan=0.0, posinf=_cap_n, neginf=0.0), 0.0, _cap_n),
+                                torch.zeros_like(_nt),
+                            ),
+                        )
                 rain_c_out = torch.where(ok_1d, rain_col, torch.zeros_like(rain_col))
                 snow_c_out = torch.where(ok_1d, snow_col, torch.zeros_like(snow_col))
                 rain_s_out = torch.where(ok_1d.view(-1, 1, 1), rain_sub, torch.zeros_like(rain_sub)) if rain_sub is not None else None
                 snow_s_out = torch.where(ok_1d.view(-1, 1, 1), snow_sub, torch.zeros_like(snow_sub)) if snow_sub is not None else None
-                return rain_c_out, snow_c_out, rain_s_out, snow_s_out
+                return rain_c_out, snow_c_out, rain_s_out, snow_s_out, ok_1d
 
             def _reanchor_and_pre_means_shadow_crm(
                 sub_crm: CRMState,
@@ -7229,30 +7278,51 @@ def step_aoba_model(
                 snow_col: torch.Tensor,
                 rain_sub: torch.Tensor | None,
                 snow_sub: torch.Tensor | None,
-            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, tuple[torch.Tensor, ...]]:
+                rho_fb: torch.Tensor | None = None,
+                gw_tx: torch.Tensor | None = None,
+                gw_ty: torch.Tensor | None = None,
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, tuple[torch.Tensor, ...], torch.Tensor | None, torch.Tensor | None]:
                 post_res = dispatch_crm_pool_sanitize_post_metal(
                     sub_crm,
                     thm_fb, qn_fb, qp_fb, qv_fb, qc_fb, qi_fb, u_fb, v_fb,
                     rain_col, snow_col, rain_sub, snow_sub,
+                    rho_fb=rho_fb,
+                    return_ok=True,
                 )
                 if post_res is not None:
-                    return post_res
-                rc_out, sc_out, rs_out, ss_out = _sanitize_shadow_crm_post(
-                    sub_crm, thm_fb, qn_fb, qp_fb, qv_fb, qc_fb, qi_fb, u_fb, v_fb,
-                    rain_col, snow_col, rain_sub, snow_sub,
-                )
-                rt_m = mean_2d(sub_crm.rho_d)
-                irt = 1.0 / torch.clamp(rt_m, min=1.0e-8)
-                thm_po = mean_2d(sub_crm.rho_d * sub_crm.theta_m) * irt
-                qn_po = mean_2d(sub_crm.rho_d * sub_crm.q_n) * irt
-                qp_po = mean_2d(sub_crm.rho_d * sub_crm.q_p) * irt
-                qv_po = mean_2d(sub_crm.rho_d * sub_crm.q_v) * irt
-                qc_po = mean_2d(sub_crm.rho_d * sub_crm.q_c) * irt
-                qi_po = mean_2d(sub_crm.rho_d * sub_crm.q_i) * irt
-                u_po = mean_2d(sub_crm.u)
-                v_po = mean_2d(sub_crm.v)
-                f_cl_t = mean_2d(((sub_crm.q_c + sub_crm.q_i) > 1.0e-6).to(sub_crm.q_n.dtype))
-                return rc_out, sc_out, rs_out, ss_out, (rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t)
+                    rc_out, sc_out, rs_out, ss_out, post_m, ok_1d = post_res
+                else:
+                    rc_out, sc_out, rs_out, ss_out, ok_1d = _sanitize_shadow_crm_post(
+                        sub_crm, thm_fb, qn_fb, qp_fb, qv_fb, qc_fb, qi_fb, u_fb, v_fb,
+                        rain_col, snow_col, rain_sub, snow_sub, rho_fb=rho_fb,
+                    )
+                    rt_m = mean_2d(sub_crm.rho_d)
+                    irt = 1.0 / torch.clamp(rt_m, min=1.0e-8)
+                    thm_po = mean_2d(sub_crm.rho_d * sub_crm.theta_m) * irt
+                    qn_po = mean_2d(sub_crm.rho_d * sub_crm.q_n) * irt
+                    qp_po = mean_2d(sub_crm.rho_d * sub_crm.q_p) * irt
+                    qv_po = mean_2d(sub_crm.rho_d * sub_crm.q_v) * irt
+                    qc_po = mean_2d(sub_crm.rho_d * sub_crm.q_c) * irt
+                    qi_po = mean_2d(sub_crm.rho_d * sub_crm.q_i) * irt
+                    u_po = mean_2d(sub_crm.u)
+                    v_po = mean_2d(sub_crm.v)
+                    f_cl_t = mean_2d(((sub_crm.q_c + sub_crm.q_i) > 1.0e-6).to(sub_crm.q_n.dtype))
+                    post_m = (rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t)
+                gw_tx_out = gw_tx
+                gw_ty_out = gw_ty
+                if gw_tx is not None and gw_ty is not None:
+                    gw_ok = ok_1d & torch.isfinite(gw_tx) & torch.isfinite(gw_ty)
+                    gw_tx_out = torch.where(
+                        gw_ok,
+                        torch.clamp(torch.nan_to_num(gw_tx, nan=0.0, posinf=0.0, neginf=0.0), -0.25, 0.25),
+                        torch.zeros_like(gw_tx),
+                    )
+                    gw_ty_out = torch.where(
+                        gw_ok,
+                        torch.clamp(torch.nan_to_num(gw_ty, nan=0.0, posinf=0.0, neginf=0.0), -0.25, 0.25),
+                        torch.zeros_like(gw_ty),
+                    )
+                return rc_out, sc_out, rs_out, ss_out, post_m, gw_tx_out, gw_ty_out
 
             _has_stu_2d_cache = bool(
                 has_pool
@@ -7518,10 +7588,13 @@ def step_aoba_model(
                     )
                     gw_tx_t_cg = sp_t_cg.gw_tau_x if sp_t_cg.gw_tau_x is not None else torch.zeros_like(sp_t_cg.precip_rain)
                     gw_ty_t_cg = sp_t_cg.gw_tau_y if sp_t_cg.gw_tau_y is not None else torch.zeros_like(sp_t_cg.precip_rain)
-                    pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg, _post_m_cg = _sanitize_and_post_means_shadow_crm(
+                    pr_r_cg, pr_s_cg, pr_rs_cg, pr_ss_cg, _post_m_cg, gw_tx_t_cg, gw_ty_t_cg = _sanitize_and_post_means_shadow_crm(
                         sub_c, thm_mt, qn_mt, qp_tp, qv_mt, qc_mt, qi_mt, u_mt, v_mt,
                         sp_t_cg.precip_rain, sp_t_cg.precip_snow,
                         sp_t_cg.precip_rain_sub, sp_t_cg.precip_snow_sub,
+                        rho_fb=rho_tp,
+                        gw_tx=gw_tx_t_cg,
+                        gw_ty=gw_ty_t_cg,
                     )
                     rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t = _post_m_cg
                     if pr_rs_cg is not None and pr_ss_cg is not None:
@@ -7923,12 +7996,15 @@ def step_aoba_model(
                     )
                     _post_m_noncg = None
                     if shadow_pool:
-                        sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub, _post_m_noncg = (
+                        sp_t.precip_rain, sp_t.precip_snow, sp_t.precip_rain_sub, sp_t.precip_snow_sub, _post_m_noncg, sp_t.gw_tau_x, sp_t.gw_tau_y = (
                             _sanitize_and_post_means_shadow_crm(
                                 sub_crm_t, thm_mynn_t, qn_mynn_t, qp_t_pre,
                                 qv_mynn_t, qc_mynn_t, qi_mynn_t, u_mynn_t, v_mynn_t,
                                 sp_t.precip_rain, sp_t.precip_snow,
                                 sp_t.precip_rain_sub, sp_t.precip_snow_sub,
+                                rho_fb=rho_t_pre,
+                                gw_tx=sp_t.gw_tau_x,
+                                gw_ty=sp_t.gw_tau_y,
                             )
                         )
                     if n_t < pool.n_pool:
@@ -8254,8 +8330,8 @@ def step_aoba_model(
                     _gw_tx_full = torch.zeros((nc,), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype)
                     _gw_ty_full = torch.zeros_like(_gw_tx_full)
                     _gw_mask_full = torch.zeros_like(_gw_tx_full)
-                    _gw_tx_full.index_copy_(0, t_idx, _gw_tx_s.detach())
-                    _gw_ty_full.index_copy_(0, t_idx, _gw_ty_s.detach())
+                    _gw_tx_full.index_copy_(0, t_idx, torch.nan_to_num(_gw_tx_s.detach(), nan=0.0, posinf=0.0, neginf=0.0))
+                    _gw_ty_full.index_copy_(0, t_idx, torch.nan_to_num(_gw_ty_s.detach(), nan=0.0, posinf=0.0, neginf=0.0))
                     _gw_mask_full.index_fill_(0, t_idx, 1.0)
                     model.rad_cache["_sp_gw_tx"] = _gw_tx_full
                     model.rad_cache["_sp_gw_ty"] = _gw_ty_full
@@ -9004,8 +9080,8 @@ def step_aoba_model(
                     rain_new_sub = _cell_to_sub(sp.precip_rain, nc, n_sub)
                     snow_new_sub = _cell_to_sub(sp.precip_snow, nc, n_sub)
                 if k_top_crm_sp is not None and sp.gw_tau_x is not None and sp.gw_tau_y is not None:
-                    model.rad_cache["_sp_gw_tx"] = sp.gw_tau_x.detach()
-                    model.rad_cache["_sp_gw_ty"] = sp.gw_tau_y.detach()
+                    model.rad_cache["_sp_gw_tx"] = torch.nan_to_num(sp.gw_tau_x.detach(), nan=0.0, posinf=0.0, neginf=0.0)
+                    model.rad_cache["_sp_gw_ty"] = torch.nan_to_num(sp.gw_tau_y.detach(), nan=0.0, posinf=0.0, neginf=0.0)
                     model.rad_cache["_sp_gw_mask"] = torch.ones_like(sp.gw_tau_x)
             else:
                 rain_3d = rain_new_sub.reshape(nc, ny_t, nx_t)
@@ -9122,8 +9198,8 @@ def step_aoba_model(
                         rain_3d[sl] = sp.precip_rain.unsqueeze(-1).unsqueeze(-1)
                         snow_3d[sl] = sp.precip_snow.unsqueeze(-1).unsqueeze(-1)
                     if _gw_tx_acc is not None and _gw_ty_acc is not None and sp.gw_tau_x is not None and sp.gw_tau_y is not None:
-                        _gw_tx_acc[sl] = sp.gw_tau_x.detach()
-                        _gw_ty_acc[sl] = sp.gw_tau_y.detach()
+                        _gw_tx_acc[sl] = torch.nan_to_num(sp.gw_tau_x.detach(), nan=0.0, posinf=0.0, neginf=0.0)
+                        _gw_ty_acc[sl] = torch.nan_to_num(sp.gw_tau_y.detach(), nan=0.0, posinf=0.0, neginf=0.0)
                 if _gw_tx_acc is not None and _gw_ty_acc is not None:
                     model.rad_cache["_sp_gw_tx"] = _gw_tx_acc
                     model.rad_cache["_sp_gw_ty"] = _gw_ty_acc

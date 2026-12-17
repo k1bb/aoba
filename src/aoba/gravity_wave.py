@@ -264,6 +264,8 @@ def _deposit_sp_lid_gw_flux(
     if kl < 2 or kl >= nz - 1:
         return du_out, dv_out
 
+    sp_gw_tau_x = torch.nan_to_num(sp_gw_tau_x, nan=0.0, posinf=0.0, neginf=0.0)
+    sp_gw_tau_y = torch.nan_to_num(sp_gw_tau_y, nan=0.0, posinf=0.0, neginf=0.0)
     tau_0 = torch.clamp(torch.hypot(sp_gw_tau_x, sp_gw_tau_y), min=0.0, max=0.30)
     ex = torch.where(tau_0 > 1.0e-12, sp_gw_tau_x / torch.clamp(tau_0, min=1.0e-12), torch.zeros_like(tau_0))
     ey = torch.where(tau_0 > 1.0e-12, sp_gw_tau_y / torch.clamp(tau_0, min=1.0e-12), torch.zeros_like(tau_0))
