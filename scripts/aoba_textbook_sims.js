@@ -271,6 +271,7 @@
       ctx.font = "700 10.5px " + FONT_UI;
       ctx.fillStyle = "#b45309"; ctx.fillText("― 吸収短波 R_in(T)", 546, 70);
       ctx.fillStyle = "#1d4ed8"; ctx.fillText("― 射出長波 R_out(T)", 546, 86);
+      ctx.fillStyle = "#dc2626"; ctx.fillText("● 現在の全球気温状態 T_s", 546, 102);
       ctx.restore();
 
       const net = (st.Rin || 0) - (st.Rout || 0);
@@ -365,15 +366,18 @@
       ctx.strokeStyle = "#fda4af"; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.moveTo(0, -gr - 6); ctx.lineTo(0, gr + 6); ctx.stroke();
       ctx.restore();
+      const latStr = p.lat >= 0 ? (p.lat + "°N") : ((-p.lat) + "°S");
       const phiObsRad = (p.lat * Math.PI) / 180;
-      ctx.strokeStyle = "#fde047"; ctx.lineWidth = 1.6;
+      ctx.strokeStyle = "#fde047"; ctx.lineWidth = 1.8;
       ctx.beginPath();
       const ly = gy - gr * Math.sin(phiObsRad);
       const lw = gr * Math.cos(phiObsRad);
       ctx.moveTo(gx - lw, ly); ctx.lineTo(gx + lw, ly); ctx.stroke();
 
+      ctx.fillStyle = "#fde047"; ctx.font = "600 10.2px " + FONT_UI;
+      ctx.fillText("黄線: 注目緯度 φ = " + latStr, 122, 326);
       ctx.fillStyle = "#e2e8f0"; ctx.font = "600 10.5px " + FONT_UI;
-      ctx.fillText("太陽赤緯 δ = " + ((dec * 180) / Math.PI).toFixed(1) + "°", 122, 344);
+      ctx.fillText("太陽赤緯 δ = " + ((dec * 180) / Math.PI).toFixed(1) + "°", 122, 345);
       ctx.fillText("距離比 r/a = " + rRatio.toFixed(3) + " (強度 ×" + (1 / (rRatio * rRatio)).toFixed(2) + ")", 122, 364);
       ctx.fillStyle = "#94a3b8";
       ctx.fillText("近日点", ocx + aPx * (1 - e) - 18, ocy - 12);
@@ -387,7 +391,8 @@
         return (1361 / Math.PI) * (1 / (rr * rr)) * (H0 * Math.sin(phiRad) * Math.sin(decRad) + Math.cos(phiRad) * Math.cos(decRad) * Math.sin(H0));
       }
 
-      // Right top: Current Q_TOA(phi) vs latitude; Right bottom: Annual cycle at selected latitude p.lat
+      // Right top (ax1): Instantaneous daily-mean Q_TOA(phi) vs latitude phi;
+      // Red dot & dashed guide mark the active slider latitude phi = p.lat at current orbital position!
       const ax1 = drawAxes(
         ctx, 518, 48, 336, 134, [-90, 90], [0, 650],
         [[-90, "90°S"], [-45, "45°S"], [0, "赤道"], [45, "45°N"], [90, "90°N"]],
@@ -395,6 +400,10 @@
         "緯度 φ", "Q_TOA [W/m²]"
       );
       ctx.save();
+      const pxLat = ax1.mapX(p.lat);
+      ctx.strokeStyle = "rgba(220, 38, 38, 0.45)"; ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(pxLat, ax1.ay); ctx.lineTo(pxLat, ax1.ay + ax1.ah); ctx.stroke();
+      ctx.setLineDash([]);
       ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 2.5;
       ctx.beginPath();
       for (let deg = -89.5; deg <= 89.5; deg += 2) {
@@ -405,16 +414,30 @@
       ctx.stroke();
       const qObsNow = dailyInsol(phiObsRad, dec, rRatio);
       ctx.fillStyle = "#dc2626";
-      ctx.beginPath(); ctx.arc(ax1.mapX(p.lat), ax1.mapY(clamp(qObsNow, 0, 650)), 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(pxLat, ax1.mapY(clamp(qObsNow, 0, 650)), 5.4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke();
+
+      ctx.fillStyle = "rgba(255, 255, 255, 0.84)";
+      ctx.fillRect(523, 52, 214, 30);
+      ctx.font = "700 9.6px " + FONT_UI;
+      ctx.fillStyle = "#0f766e"; ctx.fillText("― 現時点の緯度分布 Q_TOA(φ)", 527, 64);
+      ctx.fillStyle = "#dc2626"; ctx.fillText("● 注目緯度 φ (" + latStr + ") の現在日射量", 527, 78);
       ctx.restore();
 
+      // Right bottom (ax2): Full-year seasonal Q_TOA curve at selected latitude phi = p.lat vs solar longitude lambda_s;
+      // Red dot & dashed cursor mark the planet's current orbital season phase lambda_s = curLsDeg!
       const ax2 = drawAxes(
         ctx, 518, 232, 336, 124, [0, 360], [0, 650],
         [[0, "春分"], [90, "夏至"], [180, "秋分"], [270, "冬至"], [360, "360°"]],
         [[0, "0"], [250, "250"], [500, "500"]],
-        "太陽黄経 λ_s [°]（季節進行）", "注目緯度日射"
+        "太陽黄経 λ_s [°]（季節進行）", "Q_TOA(φ) [W/m²]"
       );
       ctx.save();
+      const curLsDeg = (((lamS * 180) / Math.PI) % 360 + 360) % 360;
+      const pxLs = ax2.mapX(curLsDeg);
+      ctx.strokeStyle = "rgba(220, 38, 38, 0.45)"; ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(pxLs, ax2.ay); ctx.lineTo(pxLs, ax2.ay + ax2.ah); ctx.stroke();
+      ctx.setLineDash([]);
       ctx.strokeStyle = "#7c3aed"; ctx.lineWidth = 2.4;
       ctx.beginPath();
       for (let lsDeg = 0; lsDeg <= 360; lsDeg += 4) {
@@ -427,13 +450,19 @@
         if (lsDeg === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
       ctx.stroke();
-      const curLsDeg = (((lamS * 180) / Math.PI) % 360 + 360) % 360;
       ctx.fillStyle = "#dc2626";
-      ctx.beginPath(); ctx.arc(ax2.mapX(curLsDeg), ax2.mapY(clamp(qObsNow, 0, 650)), 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(pxLs, ax2.mapY(clamp(qObsNow, 0, 650)), 5.4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke();
+
+      ctx.fillStyle = "rgba(255, 255, 255, 0.84)";
+      ctx.fillRect(523, 236, 224, 30);
+      ctx.font = "700 9.6px " + FONT_UI;
+      ctx.fillStyle = "#7c3aed"; ctx.fillText("― 注目緯度 φ (" + latStr + ") の年間日射曲線", 527, 248);
+      ctx.fillStyle = "#dc2626"; ctx.fillText("● 現在の公転季節位相 (λ_s = " + curLsDeg.toFixed(0) + "°)", 527, 262);
       ctx.restore();
 
       return "太陽黄経 λ_s = " + curLsDeg.toFixed(0) + "° ｜ 太陽赤緯 δ = " + ((dec * 180) / Math.PI).toFixed(1) +
-             "° ｜ 注目緯度 (" + (p.lat >= 0 ? p.lat + "°N" : (-p.lat) + "°S") + ") 日平均日射 = " + qObsNow.toFixed(1) + " W/m²";
+             "° ｜ 注目緯度 (" + latStr + ") 日平均日射 = " + qObsNow.toFixed(1) + " W/m²";
     }
   };
 
@@ -586,11 +615,13 @@
       const cg = (activeFn(clamp(p.k0 + dk, 0, 1)) - activeFn(clamp(p.k0 - dk, 0, 1))) / (2 * dk * Math.PI);
       ctx.fillStyle = isC ? "#0f766e" : "#dc2626";
       ctx.beginPath(); ctx.arc(axD.mapX(p.k0), axD.mapY(clamp(wCur, 0, 3.28)), 5.8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.4; ctx.stroke();
 
       ctx.font = "700 10px " + FONT_UI;
       ctx.fillStyle = "#64748b"; ctx.fillText("--- 連続解析解", 564, 74);
       ctx.fillStyle = "#0f766e"; ctx.fillText("― C / A–C 格子 (単調 c_g > 0)", 564, 90);
       ctx.fillStyle = "#dc2626"; ctx.fillText("― A 格子 (kΔx>π/2 で折返し逆進!)", 564, 106);
+      ctx.fillStyle = isC ? "#0f766e" : "#dc2626"; ctx.fillText("● 選択中の中心波数 kΔx", 564, 122);
 
       return (isC ? "C / A–C 格子" : "A 格子") + " ｜ 中心波数 kΔx = " + p.k0.toFixed(2) + "π ｜ 離散振動数 ω = " + wCur.toFixed(2) +
              " ｜ 群速度 c_g / c₀ = " + (cg >= 0 ? "+" : "") + cg.toFixed(2) + (cg < -0.02 ? " 【警告：偽の逆向きエネルギー伝播！】" : "");
@@ -749,7 +780,10 @@
       }
       ctx.stroke();
       ctx.fillStyle = "#dc2626";
-      ctx.beginPath(); ctx.arc(axB.mapX(clamp(Tp[kIdx] - Te[kIdx], -8, 10)), axB.mapY(st.zParcel), 4.8, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(axB.mapX(clamp(Tp[kIdx] - Te[kIdx], -8, 10)), axB.mapY(st.zParcel), 5.0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.font = "700 9.6px " + FONT_UI;
+      ctx.fillStyle = "#dc2626"; ctx.fillText("● 上昇気塊の現在高度", 500, 68);
       ctx.restore();
 
       const axQ = drawAxes(
@@ -1614,6 +1648,7 @@
       ctx.fillStyle = "#d97706"; ctx.fillText("--- A_j (電子伝達)", 504, 88);
       ctx.fillStyle = "#15803d"; ctx.fillText("― 共律速曲線 A(c_i)", 504, 104);
       ctx.fillStyle = "#dc2626"; ctx.fillText("― EEO 気孔供給線 (傾き -g_sc)", 504, 120);
+      ctx.fillStyle = "#dc2626"; ctx.fillText("● EEO 最適動作点 (c_i*, A*)", 504, 136);
       ctx.restore();
 
       const wue = Astar / Math.max(0.05, Etrans);
@@ -2431,6 +2466,9 @@
       ctx.beginPath(); ctx.moveTo(curPx, axO.ay); ctx.lineTo(curPx, axO.ay + axO.ah); ctx.stroke();
       ctx.fillStyle = "#0f766e";
       ctx.beginPath(); ctx.arc(curPx, axO.mapY(o3Now), 5.2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.font = "700 9.6px " + FONT_UI;
+      ctx.fillStyle = "#0f766e"; ctx.fillText("● 現在の季節位相・全オゾン量", 510, 70);
       ctx.restore();
 
       const minO3 = Math.min(...o3_arr);
@@ -2577,10 +2615,14 @@
       }
       ctx.fillStyle = "#dc2626";
       ctx.beginPath(); ctx.arc(axH.mapX(p.ELA), axH.mapY(clamp(st.vol || 0, 0, 3780)), 5.8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.4; ctx.stroke();
       ctx.font = "600 10px " + FONT_UI;
       ctx.fillStyle = "#475569";
       ctx.fillText("ELA を上下させて成長経路と退氷経路の", 570, 76);
       ctx.fillText("非可逆ヒステリシス（標高–質量収支効果）を確認", 570, 93);
+      ctx.font = "700 9.8px " + FONT_UI;
+      ctx.fillStyle = "#dc2626";
+      ctx.fillText("● 現在の氷床状態 (ELA, 体積)", 570, 110);
       ctx.restore();
 
       const maxDep = Math.max(...st.b0.map((v, i) => v - st.b[i]));
@@ -2820,11 +2862,87 @@
   // =========================================================================
   // DOM Hydration, Controls, Retina Canvas & IntersectionObserver Engine
   // =========================================================================
-  function mountAllSimulators() {
-    const nodes = document.querySelectorAll(".aoba-sim[data-sim]");
+  const instances = [];
+  let sharedIo = null;
+  let rafStarted = false;
+
+  function ensureIntersectionObserver() {
+    if (sharedIo || !("IntersectionObserver" in window)) return sharedIo;
+    sharedIo = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        const found = instances.find((it) => it.container === en.target);
+        if (found) {
+          found.inViewport = en.isIntersecting;
+          found.lastTs = 0;
+        }
+      }
+    }, { rootMargin: "120px 0px" });
+    return sharedIo;
+  }
+
+  function releaseSimulatorInstance(inst) {
+    if (!inst) return;
+    inst.playing = false;
+    inst.inViewport = false;
+    if (sharedIo && inst.container) {
+      try { sharedIo.unobserve(inst.container); } catch {}
+    }
+    if (inst.cleanupListeners) {
+      try { inst.cleanupListeners(); } catch {}
+    }
+    if (inst.state) {
+      if (inst.state.offCanvas) { inst.state.offCanvas.width = 1; inst.state.offCanvas.height = 1; }
+      if (inst.state.gwCanvas) { inst.state.gwCanvas.width = 1; inst.state.gwCanvas.height = 1; }
+    }
+    if (inst.canvas) {
+      inst.canvas.width = 1;
+      inst.canvas.height = 1;
+    }
+    if (inst.container) {
+      inst.container.classList.remove("aoba-sim-mounted");
+    }
+    inst.state = {};
+  }
+
+  function unmountSimulators(rootEl) {
+    for (let i = instances.length - 1; i >= 0; i--) {
+      const it = instances[i];
+      if (!rootEl || !it.container.isConnected || rootEl.contains(it.container)) {
+        releaseSimulatorInstance(it);
+        instances.splice(i, 1);
+      }
+    }
+  }
+
+  function tickAll(ts) {
+    for (let i = instances.length - 1; i >= 0; i--) {
+      const it = instances[i];
+      if (!it.container.isConnected) {
+        releaseSimulatorInstance(it);
+        instances.splice(i, 1);
+        continue;
+      }
+      if (!it.playing || !it.inViewport) continue;
+      const dt = it.lastTs ? Math.min(0.05, (ts - it.lastTs) / 1000) : 0.016;
+      it.lastTs = ts;
+      it.spec.step(it.state, it.params, dt);
+      it.renderOnce();
+    }
+    window.requestAnimationFrame(tickAll);
+  }
+
+  function mountAllSimulators(rootEl) {
+    for (let i = instances.length - 1; i >= 0; i--) {
+      if (!instances[i].container.isConnected) {
+        releaseSimulatorInstance(instances[i]);
+        instances.splice(i, 1);
+      }
+    }
+    const scope = (rootEl && rootEl.querySelectorAll) ? rootEl : document;
+    const nodes = scope.querySelectorAll(".aoba-sim[data-sim]:not(.aoba-sim-mounted)");
     if (!nodes.length) return;
 
-    const instances = [];
+    const io = ensureIntersectionObserver();
 
     nodes.forEach((container) => {
       const simKey = container.getAttribute("data-sim") || "";
@@ -2993,9 +3111,10 @@
         params,
         state: {},
         playing: true,
-        inViewport: false,
+        inViewport: !io,
         lastTs: 0,
         lastReadoutText: "",
+        cleanupListeners: null,
         renderOnce() {
           ctx.save();
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -3023,14 +3142,18 @@
           spec.onPointer(inst.state, nx, ny, dx, dy);
           if (!inst.playing) inst.renderOnce();
         };
+        const onMove = (e) => { if (dragging) handlePtr(e.clientX, e.clientY, false); };
+        const onUp = () => { dragging = false; };
         canvas.addEventListener("pointerdown", (e) => {
           dragging = true;
           handlePtr(e.clientX, e.clientY, true);
         });
-        window.addEventListener("pointermove", (e) => {
-          if (dragging) handlePtr(e.clientX, e.clientY, false);
-        });
-        window.addEventListener("pointerup", () => { dragging = false; });
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        inst.cleanupListeners = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
       }
 
       btnPlay.addEventListener("click", () => {
@@ -3048,7 +3171,27 @@
       btnAsk.addEventListener("click", () => {
         const hooks = window.AOBA_TEXTBOOK_HOOKS;
         if (hooks && hooks.askAboutSim) {
-          hooks.askAboutSim(container, simLabel, simTitle + " (" + inst.lastReadoutText + ")", canvas);
+          const paramLines = spec.controls.map((c) => c.label + " = " + c.fmt(inst.params[c.key]));
+          const runtimeCode = [
+            "// SIM_SPECS[\"" + simKey + "\"] implementation",
+            spec.init ? String(spec.init) : "",
+            spec.step ? String(spec.step) : "",
+            spec.draw ? String(spec.draw) : ""
+          ].filter(Boolean).join("\n\n");
+          hooks.askAboutSim(
+            container,
+            simLabel,
+            simTitle + " (" + inst.lastReadoutText + ")",
+            canvas,
+            {
+              simKey,
+              simLabel,
+              simTitle,
+              readout: inst.lastReadoutText,
+              paramSummary: paramLines.join(" ／ "),
+              runtimeSource: runtimeCode
+            }
+          );
         }
       });
 
@@ -3063,40 +3206,33 @@
       spec.step(inst.state, inst.params, 0.001);
       inst.renderOnce();
       instances.push(inst);
+      if (io) io.observe(container);
     });
 
-    // Viewport IntersectionObserver: animate ONLY visible simulators to keep 60 FPS & cool battery
-    if ("IntersectionObserver" in window) {
-      const io = new IntersectionObserver((entries) => {
-        for (const en of entries) {
-          const found = instances.find((it) => it.container === en.target);
-          if (found) {
-            found.inViewport = en.isIntersecting;
-            found.lastTs = 0;
-          }
-        }
-      }, { rootMargin: "120px 0px" });
-      instances.forEach((it) => io.observe(it.container));
-    } else {
-      instances.forEach((it) => { it.inViewport = true; });
-    }
-
-    function tickAll(ts) {
-      for (const it of instances) {
-        if (!it.playing || !it.inViewport) continue;
-        const dt = it.lastTs ? Math.min(0.05, (ts - it.lastTs) / 1000) : 0.016;
-        it.lastTs = ts;
-        it.spec.step(it.state, it.params, dt);
-        it.renderOnce();
-      }
+    if (!rafStarted) {
+      rafStarted = true;
       window.requestAnimationFrame(tickAll);
     }
-    window.requestAnimationFrame(tickAll);
   }
 
+  window.AOBA_SIMS = {
+    mount(rootEl) {
+      for (let i = instances.length - 1; i >= 0; i--) {
+        if (!instances[i].container.isConnected) {
+          releaseSimulatorInstance(instances[i]);
+          instances.splice(i, 1);
+        }
+      }
+      mountAllSimulators(rootEl);
+    },
+    unmount(rootEl) {
+      unmountSimulators(rootEl || document);
+    }
+  };
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", mountAllSimulators);
+    document.addEventListener("DOMContentLoaded", () => mountAllSimulators(document));
   } else {
-    mountAllSimulators();
+    mountAllSimulators(document);
   }
 })();
