@@ -1115,6 +1115,60 @@ def test_ogcm_steric_balance_init_reduces_deep_pgf_and_preserves_zero_mean() -> 
     assert rms_flat > 20.0 * max(rms_ster, 1.0e-12), f"Deep PGF reduction insufficient: flat={rms_flat:.3e}, ster={rms_ster:.3e}"
 
 
+def test_round6_ogcm_bgc_packed_views_and_pure_helpers() -> None:
+    """Verify persistent packed BGC buffers `(9, nzo, nc)` and pure SW/continuity helpers across devices."""
+    from aoba.ocean_bgc import _ensure_bgc_packed_views, init_ocean_bgc_state
+    from aoba.ocean_ogcm import _ogcm_chl_sw_atten_pure, _ogcm_continuity_eta_gauge_pure
+
+    devs = ["cpu"]
+    if torch.cuda.is_available():
+        devs.append("cuda")
+    elif torch.backends.mps.is_available():
+        devs.append("mps")
+
+    for dev_str in devs:
+        dev = torch.device(dev_str)
+        mesh, sfc = _make_basin_mesh_and_sfc(device=dev_str)
+        og = init_ogcm_state(sfc, mesh, nz_ocn=18, grid_mode="bc")
+        og.bgc = init_ocean_bgc_state(og.wet_c, og.h_c, og.z_c, mesh.area_cell)
+
+        qt, ct, is_p = _ensure_bgc_packed_views(og.bgc, use_o2=False, persistent_gpu=True)
+        assert is_p and qt.shape == (9, og.nz_ocn, mesh.n_cells) and ct.shape == (4, og.nz_ocn, mesh.n_cells)
+        assert og.bgc.no3.data_ptr() == qt[0].data_ptr()
+        assert og.bgc.fe.data_ptr() == qt[8].data_ptr()
+        assert og.bgc.fe_comp.data_ptr() == ct[3].data_ptr()
+
+        # Run 2 OGCM+BGC steps (exercises CUDA Graph capture+replay + persistent packed BGC on CUDA)
+        tau_x = torch.full((mesh.n_cells,), 0.05, device=dev)
+        tau_y = torch.zeros((mesh.n_cells,), device=dev)
+        sw_net = torch.full((mesh.n_cells,), 180.0, device=dev)
+        zeros = torch.zeros((mesh.n_cells,), device=dev)
+        for _ in range(2):
+            step_ogcm_voronoi(
+                og, sfc, mesh, tau_x, tau_y, zeros, zeros, zeros, zeros, zeros,
+                dt=900.0, sw_net_ocn=sw_net, sw_par_ocn=0.45 * sw_net, enable_fct_zstar=True, step_bgc=True,
+            )
+        assert torch.all(torch.isfinite(og.temp)) and torch.all(torch.isfinite(og.bgc.dic))
+
+    # Compare pure Chl-SW and float64-gauge continuity helpers against analytic expectations
+    z_w_col = torch.linspace(0.0, 4000.0, 19).unsqueeze(1)
+    is_deep = torch.zeros((18, 8), dtype=torch.bool)
+    is_deep[-1] = True
+    wet_cf = torch.ones((18, 8))
+    chl0 = torch.full((8,), 0.4)
+    f_sub, f_out0 = _ogcm_chl_sw_atten_pure(chl0, z_w_col, is_deep, wet_cf)
+    assert torch.allclose(f_sub[1:].sum(dim=0), f_out0, atol=1.0e-6)
+    div_hu = torch.zeros((18, 8))
+    div_hu[0] = 1.0e-4
+    a_w64 = torch.ones((8,), dtype=torch.float64)
+    w_vel, eta_n, h0_n, dh0, d_eu = _ogcm_continuity_eta_gauge_pure(
+        div_hu, wet_cf, torch.zeros(8), torch.full((8,), 20.0), torch.ones(8),
+        a_w64, torch.tensor(8.0, dtype=torch.float64), torch.zeros(8), torch.zeros(8), torch.zeros(8), 900.0,
+    )
+    assert torch.allclose(eta_n, torch.zeros(8), atol=1.0e-6)
+    assert torch.all(torch.isfinite(w_vel)) and torch.all(torch.isfinite(h0_n)) and torch.all(torch.isfinite(dh0)) and torch.all(torch.isfinite(d_eu))
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

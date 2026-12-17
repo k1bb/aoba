@@ -2676,7 +2676,7 @@ def _step_surface_compacted(
                 sfc_v.w_snow_canopy, sfc_v.t_soil_deep, sfc_v.w_aquifer_mm,
             ]
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False)
         sfc.t_soil.copy_(out[0])
         sfc.w_liq_soil.copy_(out[1])
         sfc.w_ice_soil.copy_(out[2])

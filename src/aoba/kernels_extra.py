@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Any
 
 import torch
 
 from aoba import constants as C
-from aoba.runtime import clear_cuda_graph_cache, resolve_device_index, should_pin_gpu_workspace
+from aoba.runtime import clear_cuda_graph_cache, is_in_cuda_graph_capture_or_prep, resolve_device_index, should_pin_gpu_workspace
 
 _MAX_WS_CACHE: int = 32
 _FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
@@ -432,11 +433,11 @@ kernel void crm_sgs_eddy_uv(
     device const float* cs_lam2_b  [[buffer(6)]],   // [nz, dz_cols] precomputed (c_s * lam)^2
     device float* nu_sgs_out       [[buffer(7)]],
     device float* d_sgs_out        [[buffer(8)]],
-    device float* du_sgs_out       [[buffer(9)]],
-    device float* dv_sgs_out       [[buffer(10)]],
-    constant ulong4& u_p0          [[buffer(11)]],  // [nz, n_col, ny, nx]
-    constant uint& dz_cols         [[buffer(12)]],
-    constant float4& f_p           [[buffer(13)]],  // [dx, dy, gravity, c_s]
+    constant ulong4& u_p0          [[buffer(9)]],   // [nz, n_col, ny, nx]
+    constant uint& dz_cols         [[buffer(10)]],
+    constant float4& f_p           [[buffer(11)]],  // [dx, dy, gravity, nu_max]
+    device const float* rho_d      [[buffer(12)]],
+    device const float* q_n        [[buffer(13)]],
     uint gid [[thread_position_in_grid]])
 {
     uint nz = uint(u_p0.x);
@@ -453,7 +454,10 @@ kernel void crm_sgs_eddy_uv(
     uint rem = tid - col * stride_c;
     uint iy = rem / nx;
     uint ix = rem - iy * nx;
-    uint col_dz = (dz_cols > 1u) ? col : 0u;
+    uint dz_c_n = dz_cols & 0x0FFFFFFFu;
+    bool has_qn = (dz_cols & 0x10000000u) != 0u;
+    bool thm_coupled = (dz_cols & 0x20000000u) != 0u;
+    uint col_dz = (dz_c_n > 1u) ? col : 0u;
 
     uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
     uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
@@ -471,7 +475,6 @@ kernel void crm_sgs_eddy_uv(
 
     float u0 = u[gid];
     float u_xm1 = u[idx_xm1];
-    float u_xp1 = u[idx_xp1];
     float v0 = v[gid];
     float v_xm1 = v[idx_xm1];
     float v_xp1 = v[idx_xp1];
@@ -480,8 +483,6 @@ kernel void crm_sgs_eddy_uv(
     float dv_dy = 0.0f;
     float du_dy = 0.0f;
     float dv_dx = 0.5f * (v_xp1 - v_xm1) * inv_dx;
-    float u_lap_y = 0.0f;
-    float v_lap_y = 0.0f;
 
     float uc_0 = 0.5f * (u0 + u_xm1);
     float vc_0 = v0;
@@ -498,7 +499,6 @@ kernel void crm_sgs_eddy_uv(
         float u_ym1 = u[idx_ym1];
         float u_yp1 = u[idx_yp1];
         float v_ym1 = v[idx_ym1];
-        float v_yp1 = v[idx_yp1];
 
         dv_dy = (v0 - v_ym1) * inv_dy;
         float uc_yp1 = 0.5f * (u_yp1 + u[idx_yp1_xm1]);
@@ -509,21 +509,20 @@ kernel void crm_sgs_eddy_uv(
         float vc_xp1 = 0.5f * (v_xp1 + v[idx_ym1_xp1]);
         float vc_xm1 = 0.5f * (v_xm1 + v[idx_ym1_xm1]);
         dv_dx = 0.5f * (vc_xp1 - vc_xm1) * inv_dx;
-
-        u_lap_y = (u_yp1 - 2.0f * u0 + u_ym1) * (inv_dy * inv_dy);
-        v_lap_y = (v_yp1 - 2.0f * v0 + v_ym1) * (inv_dy * inv_dy);
     }
 
-    float dz = dz_c[k * dz_cols + col_dz];
+    float dz = dz_c[k * dz_c_n + col_dz];
     float dw_dz = (w[(k + 1u) * M + tid] - w[k * M + tid]) / dz;
 
     float du_dz = 0.0f;
     float dv_dz = 0.0f;
     float n2 = 0.0f;
     float th0 = theta_m[gid];
+    if (thm_coupled) th0 /= rho_d[gid];
+    if (has_qn) th0 /= max(1.0f + q_n[gid], 1.0f);
 
     if (k + 1u < nz) {
-        float dzw = dz_w_int[k * dz_cols + col_dz];
+        float dzw = dz_w_int[k * dz_c_n + col_dz];
         uint kp1_base = (k + 1u) * M + col * stride_c;
         float uc_kp1 = 0.5f * (u[kp1_base + iy * nx + ix] + u[kp1_base + iy * nx + ix_m1]);
         float vc_kp1 = (ny > 1u)
@@ -531,11 +530,14 @@ kernel void crm_sgs_eddy_uv(
             : v[kp1_base + ix];
         du_dz += 0.5f * (uc_kp1 - uc_0) / dzw;
         dv_dz += 0.5f * (vc_kp1 - vc_0) / dzw;
-        float th_kp1 = theta_m[(k + 1u) * M + tid];
+        uint idx_kp1 = (k + 1u) * M + tid;
+        float th_kp1 = theta_m[idx_kp1];
+        if (thm_coupled) th_kp1 /= rho_d[idx_kp1];
+        if (has_qn) th_kp1 /= max(1.0f + q_n[idx_kp1], 1.0f);
         n2 += 0.5f * (gravity / max(0.5f * (th_kp1 + th0), 200.0f)) * ((th_kp1 - th0) / dzw);
     }
     if (k > 0u) {
-        float dzw = dz_w_int[(k - 1u) * dz_cols + col_dz];
+        float dzw = dz_w_int[(k - 1u) * dz_c_n + col_dz];
         uint km1_base = (k - 1u) * M + col * stride_c;
         float uc_km1 = 0.5f * (u[km1_base + iy * nx + ix] + u[km1_base + iy * nx + ix_m1]);
         float vc_km1 = (ny > 1u)
@@ -543,7 +545,10 @@ kernel void crm_sgs_eddy_uv(
             : v[km1_base + ix];
         du_dz += 0.5f * (uc_0 - uc_km1) / dzw;
         dv_dz += 0.5f * (vc_0 - vc_km1) / dzw;
-        float th_km1 = theta_m[(k - 1u) * M + tid];
+        uint idx_km1 = (k - 1u) * M + tid;
+        float th_km1 = theta_m[idx_km1];
+        if (thm_coupled) th_km1 /= rho_d[idx_km1];
+        if (has_qn) th_km1 /= max(1.0f + q_n[idx_km1], 1.0f);
         n2 += 0.5f * (gravity / max(0.5f * (th0 + th_km1), 200.0f)) * ((th0 - th_km1) / dzw);
     }
 
@@ -552,7 +557,7 @@ kernel void crm_sgs_eddy_uv(
              + du_dz * du_dz + dv_dz * dv_dz;
     float strain_mag = sqrt(max(s2, 1.0e-12f));
 
-    float cs_lam2_s = cs_lam2_b[k * dz_cols + col_dz] * strain_mag;
+    float cs_lam2_s = cs_lam2_b[k * dz_c_n + col_dz] * strain_mag;
 
     float ri = max(n2 / max(strain_mag * strain_mag, 1.0e-10f), -50.0f);
     float pr_n = 0.70f;
@@ -579,28 +584,26 @@ kernel void crm_sgs_eddy_uv(
 
     nu_sgs_out[gid] = nu_sgs;
     d_sgs_out[gid] = d_sgs;
-
-    float nu_eff = nu_sgs + nu_bg;
-    float lap_u = (u_xp1 - 2.0f * u0 + u_xm1) * (inv_dx * inv_dx) + u_lap_y;
-    float lap_v = (v_xp1 - 2.0f * v0 + v_xm1) * (inv_dx * inv_dx) + v_lap_y;
-
-    du_sgs_out[gid] = nu_eff * lap_u;
-    dv_sgs_out[gid] = nu_eff * lap_v;
 }
 
 kernel void crm_sgs_heat_w(
     device const float* rho_d      [[buffer(0)]],
-    device const float* w          [[buffer(1)]],
-    device const float* theta_m    [[buffer(2)]],
-    device const float* nu_sgs     [[buffer(3)]],
-    device const float* d_sgs      [[buffer(4)]],
-    device float* dw_sgs_out       [[buffer(5)]],
-    device float* dThm_sgs_out     [[buffer(6)]],
-    constant ulong4& u_p0          [[buffer(7)]],
-    constant float4& f_p           [[buffer(8)]],
+    device const float* u          [[buffer(1)]],
+    device const float* v          [[buffer(2)]],
+    device const float* w          [[buffer(3)]],
+    device const float* theta_m    [[buffer(4)]],
+    device const float* nu_sgs     [[buffer(5)]],
+    device const float* d_sgs      [[buffer(6)]],
+    device float* du_sgs_out       [[buffer(7)]],
+    device float* dv_sgs_out       [[buffer(8)]],
+    device float* dw_sgs_out       [[buffer(9)]],
+    device float* dThm_sgs_out     [[buffer(10)]],
+    constant ulong4& u_p0          [[buffer(11)]],
+    constant float4& f_p           [[buffer(12)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint nz = uint(u_p0.x);
+    uint nz = uint(u_p0.x) & 0xFFFFu;
+    bool thm_coupled = (uint(u_p0.x) & 0x10000u) != 0u;
     uint n_col = uint(u_p0.y);
     uint ny = uint(u_p0.z);
     uint nx = uint(u_p0.w);
@@ -622,48 +625,93 @@ kernel void crm_sgs_heat_w(
     float dy = f_p.y;
     float inv_dx = 1.0f / dx;
     float inv_dy = 1.0f / dy;
+    float inv_dx2 = inv_dx * inv_dx;
+    float inv_dy2 = inv_dy * inv_dy;
     float nu_bg = 0.001f * (dx * dy) / 10.0f;
 
     uint base_k = k * M + col * stride_c;
     uint idx_xm1 = base_k + iy * nx + ix_m1;
     uint idx_xp1 = base_k + iy * nx + ix_p1;
 
-    float w_lap_y = 0.0f;
-    float div_fth_y = 0.0f;
-    float th0 = theta_m[gid];
-    float d0  = d_sgs[gid];
+    float u0 = u[gid];
+    float v0 = v[gid];
+    float nu0 = nu_sgs[gid] + nu_bg;
+    float nu_xp1 = nu_sgs[idx_xp1] + nu_bg;
+    float nu_xm1 = nu_sgs[idx_xm1] + nu_bg;
     float r0  = rho_d[gid];
+    float th0 = thm_coupled ? (theta_m[gid] / r0) : theta_m[gid];
+    float d0  = d_sgs[gid];
+
+    float du_v = (nu_xp1 * (u[idx_xp1] - u0) - nu0 * (u0 - u[idx_xm1])) * inv_dx2;
+    float dv_v = 0.0f;
+    float div_fth_y = 0.0f;
 
     if (ny > 1u) {
         uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
         uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
         uint idx_ym1 = base_k + iy_m1 * nx + ix;
         uint idx_yp1 = base_k + iy_p1 * nx + ix;
-        if (k > 0u) {
+        uint idx_yp1_xp1 = base_k + iy_p1 * nx + ix_p1;
+        uint idx_yp1_xm1 = base_k + iy_p1 * nx + ix_m1;
+        uint idx_ym1_xp1 = base_k + iy_m1 * nx + ix_p1;
+
+        float nu_yp1 = nu_sgs[idx_yp1] + nu_bg;
+        float nu_ym1 = nu_sgs[idx_ym1] + nu_bg;
+        float nu_xy_pp = 0.25f * (nu0 + nu_xp1 + nu_yp1 + (nu_sgs[idx_yp1_xp1] + nu_bg));
+        float nu_xy_mp = 0.25f * (nu_ym1 + (nu_sgs[idx_ym1_xp1] + nu_bg) + nu0 + nu_xp1);
+        float nu_xy_pm = 0.25f * (nu_xm1 + nu0 + (nu_sgs[idx_yp1_xm1] + nu_bg) + nu_yp1);
+
+        du_v += (nu_xy_pp * (u[idx_yp1] - u0) - nu_xy_mp * (u0 - u[idx_ym1])) * inv_dy2;
+        dv_v = (nu_xy_pp * (v[idx_xp1] - v0) - nu_xy_pm * (v0 - v[idx_xm1])) * inv_dx2
+             + (nu_yp1 * (v[idx_yp1] - v0) - nu0 * (v0 - v[idx_ym1])) * inv_dy2;
+
+        if (k == 0u) {
+            dw_sgs_out[tid] = 0.0f;
+            dw_sgs_out[nz * M + tid] = 0.0f;
+        } else {
             float w0 = w[gid];
-            w_lap_y = (w[idx_yp1] - 2.0f * w0 + w[idx_ym1]) * (inv_dy * inv_dy);
+            float nu_w_0 = 0.5f * (nu_sgs[gid - M] + nu_sgs[gid]) + nu_bg;
+            float nu_w_xp1 = 0.5f * (nu_sgs[idx_xp1 - M] + nu_sgs[idx_xp1]) + nu_bg;
+            float nu_w_xm1 = 0.5f * (nu_sgs[idx_xm1 - M] + nu_sgs[idx_xm1]) + nu_bg;
+            float nu_w_yp1 = 0.5f * (nu_sgs[idx_yp1 - M] + nu_sgs[idx_yp1]) + nu_bg;
+            float nu_w_ym1 = 0.5f * (nu_sgs[idx_ym1 - M] + nu_sgs[idx_ym1]) + nu_bg;
+            float dw_v = (0.5f * (nu_w_0 + nu_w_xp1) * (w[idx_xp1] - w0) - 0.5f * (nu_w_xm1 + nu_w_0) * (w0 - w[idx_xm1])) * inv_dx2
+                       + (0.5f * (nu_w_0 + nu_w_yp1) * (w[idx_yp1] - w0) - 0.5f * (nu_w_ym1 + nu_w_0) * (w0 - w[idx_ym1])) * inv_dy2;
+            dw_sgs_out[gid] = dw_v;
         }
-        float fth_yp = -0.5f * (r0 + rho_d[idx_yp1]) * 0.5f * (d0 + d_sgs[idx_yp1]) * (theta_m[idx_yp1] - th0) * inv_dy;
-        float fth_ym = -0.5f * (rho_d[idx_ym1] + r0) * 0.5f * (d_sgs[idx_ym1] + d0) * (th0 - theta_m[idx_ym1]) * inv_dy;
+        float r_yp1 = rho_d[idx_yp1];
+        float r_ym1 = rho_d[idx_ym1];
+        float th_yp1 = thm_coupled ? (theta_m[idx_yp1] / r_yp1) : theta_m[idx_yp1];
+        float th_ym1 = thm_coupled ? (theta_m[idx_ym1] / r_ym1) : theta_m[idx_ym1];
+        float fth_yp = -0.5f * (r0 + r_yp1) * 0.5f * (d0 + d_sgs[idx_yp1]) * (th_yp1 - th0) * inv_dy;
+        float fth_ym = -0.5f * (r_ym1 + r0) * 0.5f * (d_sgs[idx_ym1] + d0) * (th0 - th_ym1) * inv_dy;
         div_fth_y = (fth_yp - fth_ym) * inv_dy;
-    }
-
-    if (k == 0u) {
-        dw_sgs_out[tid] = 0.0f;
-        dw_sgs_out[nz * M + tid] = 0.0f;
     } else {
-        float w0 = w[gid];
-        float w_lap = (w[idx_xp1] - 2.0f * w0 + w[idx_xm1]) * (inv_dx * inv_dx) + w_lap_y;
-        float nu_w = 0.5f * (nu_sgs[gid - M] + nu_sgs[gid]) + nu_bg;
-        dw_sgs_out[gid] = nu_w * w_lap;
+        float nu_xy_pp = 0.5f * (nu0 + nu_xp1);
+        float nu_xy_pm = 0.5f * (nu_xm1 + nu0);
+        dv_v = (nu_xy_pp * (v[idx_xp1] - v0) - nu_xy_pm * (v0 - v[idx_xm1])) * inv_dx2;
+
+        if (k == 0u) {
+            dw_sgs_out[tid] = 0.0f;
+            dw_sgs_out[nz * M + tid] = 0.0f;
+        } else {
+            float w0 = w[gid];
+            float nu_w_0 = 0.5f * (nu_sgs[gid - M] + nu_sgs[gid]) + nu_bg;
+            float nu_w_xp1 = 0.5f * (nu_sgs[idx_xp1 - M] + nu_sgs[idx_xp1]) + nu_bg;
+            float nu_w_xm1 = 0.5f * (nu_sgs[idx_xm1 - M] + nu_sgs[idx_xm1]) + nu_bg;
+            dw_sgs_out[gid] = (0.5f * (nu_w_0 + nu_w_xp1) * (w[idx_xp1] - w0) - 0.5f * (nu_w_xm1 + nu_w_0) * (w0 - w[idx_xm1])) * inv_dx2;
+        }
     }
 
-    float th_x1 = theta_m[idx_xp1];
-    float th_xm = theta_m[idx_xm1];
-    float d_x1 = d_sgs[idx_xp1];
-    float d_xm = d_sgs[idx_xm1];
+    du_sgs_out[gid] = du_v;
+    dv_sgs_out[gid] = dv_v;
+
     float r_x1 = rho_d[idx_xp1];
     float r_xm = rho_d[idx_xm1];
+    float th_x1 = thm_coupled ? (theta_m[idx_xp1] / r_x1) : theta_m[idx_xp1];
+    float th_xm = thm_coupled ? (theta_m[idx_xm1] / r_xm) : theta_m[idx_xm1];
+    float d_x1 = d_sgs[idx_xp1];
+    float d_xm = d_sgs[idx_xm1];
 
     float fth_xp = -0.5f * (r0 + r_x1) * 0.5f * (d0 + d_x1) * (th_x1 - th0) * inv_dx;
     float fth_xm = -0.5f * (r_xm + r0) * 0.5f * (d_xm + d0) * (th0 - th_xm) * inv_dx;
@@ -782,7 +830,7 @@ kernel void crm_microphysics_col(
     if (m >= M || nz > 64u) return;
 
     uint col = m / stride_c;
-    uint col_dz = (dz_cols > 1u) ? col : 0u;
+    uint col_dz = (dz_cols == n_col) ? col : ((dz_cols > 1u) ? (m / max(M / dz_cols, 1u)) : 0u);
 
     float p_ref     = mp[0];
     float r_d       = mp[1];
@@ -1096,7 +1144,7 @@ kernel void crm_microphysics_2m_col(
     bool has_ccn_aero = (flags & 8u) != 0u;
     bool has_ccn_3d   = (flags & 16u) != 0u;
     bool has_inp_bc   = (flags & 32u) != 0u;
-    uint col_dz = (dz_cols > 1u) ? m : 0u;
+    uint col_dz = (dz_cols == M) ? m : ((dz_cols > 1u) ? (m / max(M / dz_cols, 1u)) : 0u);
 
     float p_ref     = mp[0];
     float r_d       = mp[1];
@@ -1506,7 +1554,113 @@ kernel void scvt_fast_edge(
     }
 }
 
-#define AOBA_SCVT_FAST_CELL_HEVI_BODY(MAX_NZ, HEVI_MD, HEVI_TD) \
+kernel void scvt_fast_edge_k4(
+    device const int* c0_arr       [[buffer(0)]],   // [N_edges]
+    device const int* c1_arr       [[buffer(1)]],   // [N_edges]
+    device const float4* edge_c4   [[buffer(2)]],   // [nz, N_edges]
+    device const float* tend_u_sl  [[buffer(3)]],   // [nz, N_edges]
+    device const float* sponge_c   [[buffer(4)]],   // [nz]
+    device const float* p_cell     [[buffer(5)]],   // [nz, N_cells]
+    device const float* u_c        [[buffer(6)]],   // [nz, N_edges]
+    device float* u_n              [[buffer(7)]],   // [nz, N_edges]
+    device float2* uh_fTh          [[buffer(8)]],   // [nz, N_edges] float2(uh, fTh)
+    device float* uh_accum         [[buffer(9)]],   // [nz, N_edges]
+    constant ulong4& u_p           [[buffer(10)]],  // [nz, N_cells, N_edges, accum]
+    constant float4& f_p           [[buffer(11)]],  // [dt_ac, beta_hevi, gravity, 0]
+    uint gid [[thread_position_in_grid]])
+{
+    uint nz = uint(u_p.x);
+    uint n_cells = uint(u_p.y);
+    uint n_edges = uint(u_p.z);
+    uint accum = uint(u_p.w);
+    uint n_kz = (nz + 3u) >> 2u;
+    if (gid >= n_kz * n_edges) return;
+
+    uint kz = gid / n_edges;
+    uint e = gid - kz * n_edges;
+    uint k0 = kz << 2u;
+    uint k1 = min(nz, k0 + 4u);
+    uint c0 = uint(c0_arr[e]);
+    uint c1 = uint(c1_arr[e]);
+    float dt_ac = f_p.x;
+
+    AOBA_UNROLL
+    for (uint s = 0u; s < 4u; ++s) {
+        uint k = k0 + s;
+        if (k < k1) {
+            uint egid = k * n_edges + e;
+            uint cbase = k * n_cells;
+            float p0 = p_cell[cbase + c0];
+            float p1 = p_cell[cbase + c1];
+            float4 ec = edge_c4[egid];
+            float pgf = -fma(ec.x, (p1 - p0), ec.y * (0.5f * (p1 + p0)));
+            float u0 = u_c[egid];
+            float inv_sp = 1.0f / (1.0f + dt_ac * sponge_c[k]);
+            float un = (u0 + dt_ac * (tend_u_sl[egid] + pgf)) * inv_sp;
+            float uh = ec.z * (1.10f * un - 0.10f * u0);
+            u_n[egid] = un;
+            uh_fTh[egid] = float2(uh, uh * ec.w);
+            if (accum != 0u) {
+                uh_accum[egid] += uh;
+            }
+        }
+    }
+}
+
+kernel void scvt_fast_edge_k8(
+    device const int* c0_arr       [[buffer(0)]],   // [N_edges]
+    device const int* c1_arr       [[buffer(1)]],   // [N_edges]
+    device const float4* edge_c4   [[buffer(2)]],   // [nz, N_edges]
+    device const float* tend_u_sl  [[buffer(3)]],   // [nz, N_edges]
+    device const float* sponge_c   [[buffer(4)]],   // [nz]
+    device const float* p_cell     [[buffer(5)]],   // [nz, N_cells]
+    device const float* u_c        [[buffer(6)]],   // [nz, N_edges]
+    device float* u_n              [[buffer(7)]],   // [nz, N_edges]
+    device float2* uh_fTh          [[buffer(8)]],   // [nz, N_edges] float2(uh, fTh)
+    device float* uh_accum         [[buffer(9)]],   // [nz, N_edges]
+    constant ulong4& u_p           [[buffer(10)]],  // [nz, N_cells, N_edges, accum]
+    constant float4& f_p           [[buffer(11)]],  // [dt_ac, beta_hevi, gravity, 0]
+    uint gid [[thread_position_in_grid]])
+{
+    uint nz = uint(u_p.x);
+    uint n_cells = uint(u_p.y);
+    uint n_edges = uint(u_p.z);
+    uint accum = uint(u_p.w);
+    uint n_kz = (nz + 7u) >> 3u;
+    if (gid >= n_kz * n_edges) return;
+
+    uint kz = gid / n_edges;
+    uint e = gid - kz * n_edges;
+    uint k0 = kz << 3u;
+    uint k1 = min(nz, k0 + 8u);
+    uint c0 = uint(c0_arr[e]);
+    uint c1 = uint(c1_arr[e]);
+    float dt_ac = f_p.x;
+
+    AOBA_UNROLL
+    for (uint s = 0u; s < 8u; ++s) {
+        uint k = k0 + s;
+        if (k < k1) {
+            uint egid = k * n_edges + e;
+            uint cbase = k * n_cells;
+            float p0 = p_cell[cbase + c0];
+            float p1 = p_cell[cbase + c1];
+            float4 ec = edge_c4[egid];
+            float pgf = -fma(ec.x, (p1 - p0), ec.y * (0.5f * (p1 + p0)));
+            float u0 = u_c[egid];
+            float inv_sp = 1.0f / (1.0f + dt_ac * sponge_c[k]);
+            float un = (u0 + dt_ac * (tend_u_sl[egid] + pgf)) * inv_sp;
+            float uh = ec.z * (1.10f * un - 0.10f * u0);
+            u_n[egid] = un;
+            uh_fTh[egid] = float2(uh, uh * ec.w);
+            if (accum != 0u) {
+                uh_accum[egid] += uh;
+            }
+        }
+    }
+}
+
+#define AOBA_SCVT_FAST_CELL_HEVI_BODY(MAX_NZ, HEVI_MD, HEVI_TD, HEVI_DP_DECL, HEVI_DP) \
     uint nz = uint(u_p.x); \
     uint n_cells = uint(u_p.y); \
     uint n_edges = uint(u_p.z); \
@@ -1526,7 +1680,7 @@ kernel void scvt_fast_edge(
         div_w[d] = div_w_in[c * 6u + d]; \
         uz_w[d] = (k_top > 0u) ? uz_w_in[c * 6u + d] : 0.0f; \
     } \
-    float dp[MAX_NZ]; \
+    HEVI_DP_DECL; \
     float m_0   = m_c[c]; \
     float T_0   = Thm_c[c]; \
     float m_p1  = (nz > 1u) ? m_c[n_cells + c] : m_0; \
@@ -1623,7 +1777,7 @@ kernel void scvt_fast_edge(
                         - ha_dn.z * (rtot_blend_prev + rtot_blend_k) \
                         - (dt_ac * sponge_w[m]) * (rdw_dn * w_c[cidx]); \
             d_prev = (m == 0u) ? (rhs * inv_piv) : ((rhs - ha_dn.w * d_prev) * inv_piv); \
-            dp[m] = d_prev; \
+            HEVI_DP(m, cidx) = d_prev; \
         } \
         om_dn = om_up; \
         thw_dn = thw_up; \
@@ -1658,7 +1812,7 @@ kernel void scvt_fast_edge(
             uint m = k - 1u; \
             uint midx = m * n_cells + c; \
             float4 hb = hevi_b4[midx]; \
-            dom_dn = dp[m] - hb.y * dom_up; \
+            dom_dn = HEVI_DP(m, cidx) - hb.y * dom_up; \
             thw_dn = hb.z; \
             float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f; \
             float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f; \
@@ -1715,9 +1869,13 @@ kernel void scvt_fast_cell_hevi(
     float T_dag[64];
 #define _HEVI_MD64(k, cidx) (m_dag[(k)])
 #define _HEVI_TD64(k, cidx) (T_dag[(k)])
-    AOBA_SCVT_FAST_CELL_HEVI_BODY(64u, _HEVI_MD64, _HEVI_TD64)
+#define _HEVI_DP64_DECL float dp[64]
+#define _HEVI_DP64(m, cidx) (dp[(m)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(64u, _HEVI_MD64, _HEVI_TD64, _HEVI_DP64_DECL, _HEVI_DP64)
 #undef _HEVI_MD64
 #undef _HEVI_TD64
+#undef _HEVI_DP64_DECL
+#undef _HEVI_DP64
 }
 
 kernel void scvt_fast_cell_hevi_l2(
@@ -1751,9 +1909,532 @@ kernel void scvt_fast_cell_hevi_l2(
 {
 #define _HEVI_MD64_L2(k, cidx) (m_n[(cidx)])
 #define _HEVI_TD64_L2(k, cidx) (Thm_n[(cidx)])
-    AOBA_SCVT_FAST_CELL_HEVI_BODY(64u, _HEVI_MD64_L2, _HEVI_TD64_L2)
+#define _HEVI_DP64_L2_DECL typedef float _aoba_dp_l2_64_t
+#define _HEVI_DP64_L2(m, cidx) (w_n[(cidx)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(64u, _HEVI_MD64_L2, _HEVI_TD64_L2, _HEVI_DP64_L2_DECL, _HEVI_DP64_L2)
 #undef _HEVI_MD64_L2
 #undef _HEVI_TD64_L2
+#undef _HEVI_DP64_L2_DECL
+#undef _HEVI_DP64_L2
+}
+
+#ifdef __CUDACC__
+#define _SCVT_HEVI_DECL_SMEM(TG_SIZE) \
+    threadgroup float sm_s0[(TG_SIZE)]; \
+    threadgroup float sm_s1[(TG_SIZE)]; \
+    threadgroup float sm_thw[2016]; \
+    threadgroup float sm_rdw[2016]; \
+    threadgroup float sm_mdag[2048]; \
+    threadgroup float sm_Tdag[2048]; \
+    threadgroup float sm_alpha[2048]
+#define _SCVT_HEVI_DECL_DAG(MAX_S)
+#define _SCVT_HEVI_INIT_DAG(s) ((void)0)
+#define _SCVT_HEVI_DECL_AG(MAX_S)
+#define _SCVT_HEVI_INIT_AG(s) ((void)0)
+#define _SCVT_HEVI_STORE_DAG(s, k, tx, md_v, Td_v) \
+    sm_mdag[(k) * 32u + (tx)] = (md_v); \
+    sm_Tdag[(k) * 32u + (tx)] = (Td_v)
+#define _SCVT_HEVI_LOAD_MDAG(s, k, tx) (sm_mdag[(k) * 32u + (tx)])
+#define _SCVT_HEVI_LOAD_TDAG(s, k, tx) (sm_Tdag[(k) * 32u + (tx)])
+#define _SCVT_HEVI_STORE_ALPHA(s, k, tx, val) sm_alpha[(k) * 32u + (tx)] = (val)
+#define _SCVT_HEVI_LOAD_ALPHA(s, k, tx) (sm_alpha[(k) * 32u + (tx)])
+#define _SCVT_HEVI_STORE_GAMMA(s, val) ((void)(val))
+#define _SCVT_HEVI_LOAD_GAMMA(s, um, n_int, n_cells, c, hb_p) \
+    (((um) + 1u >= (n_int)) ? 0.0f : (-(hb_p)[(um) * (n_cells) + (c)].y))
+#define _SCVT_HEVI_SAVE_SMEM(um, tx, thw_v, rdw_v) \
+    sm_thw[(um) * 32u + (tx)] = (thw_v); \
+    sm_rdw[(um) * 32u + (tx)] = (rdw_v)
+#define _SCVT_HEVI_SAVE_THW_K0(um0, tx, thw_v, thw_k0_var) \
+    sm_thw[(um0) * 32u + (tx)] = (thw_v)
+#define _SCVT_HEVI_WRITE_S2(ltid, active, lz, k0, nz, thw_k0_var) ((void)(thw_k0_var))
+#define _SCVT_HEVI_THW_UP(k1, nz, lz, WARPS_Z, tx) \
+    (((k1) < (nz)) ? sm_thw[((k1) - 1u) * 32u + (tx)] : 0.0f)
+#define _SCVT_HEVI_LOAD_M(m, midx, tx, ha_p, hb_p, rdw_out, thw_out) \
+    rdw_out = sm_rdw[(m) * 32u + (tx)]; \
+    thw_out = sm_thw[(m) * 32u + (tx)]
+#else
+#define _SCVT_HEVI_DECL_SMEM(TG_SIZE) \
+    threadgroup float sm_s0[(TG_SIZE)]; \
+    threadgroup float sm_s1[(TG_SIZE)]; \
+    threadgroup float sm_s2[(TG_SIZE)]
+#define _SCVT_HEVI_DECL_DAG(MAX_S) \
+    float m_dag[(MAX_S)]; \
+    float T_dag[(MAX_S)];
+#define _SCVT_HEVI_INIT_DAG(s) \
+    m_dag[(s)] = 1.0f; \
+    T_dag[(s)] = 300.0f
+#define _SCVT_HEVI_DECL_AG(MAX_S) \
+    float alpha_r[(MAX_S)]; \
+    float gamma_r[(MAX_S)];
+#define _SCVT_HEVI_INIT_AG(s) \
+    alpha_r[(s)] = 0.0f; \
+    gamma_r[(s)] = 1.0f
+#define _SCVT_HEVI_STORE_DAG(s, k, tx, md_v, Td_v) \
+    m_dag[(s)] = (md_v); \
+    T_dag[(s)] = (Td_v)
+#define _SCVT_HEVI_LOAD_MDAG(s, k, tx) (m_dag[(s)])
+#define _SCVT_HEVI_LOAD_TDAG(s, k, tx) (T_dag[(s)])
+#define _SCVT_HEVI_STORE_ALPHA(s, k, tx, val) alpha_r[(s)] = (val)
+#define _SCVT_HEVI_LOAD_ALPHA(s, k, tx) (alpha_r[(s)])
+#define _SCVT_HEVI_STORE_GAMMA(s, val) gamma_r[(s)] = (val)
+#define _SCVT_HEVI_LOAD_GAMMA(s, um, n_int, n_cells, c, hb_p) (gamma_r[(s)])
+#define _SCVT_HEVI_SAVE_SMEM(um, tx, thw_v, rdw_v) ((void)0)
+#define _SCVT_HEVI_SAVE_THW_K0(um0, tx, thw_v, thw_k0_var) \
+    (thw_k0_var) = (thw_v)
+#define _SCVT_HEVI_WRITE_S2(ltid, active, lz, k0, nz, thw_k0_var) \
+    sm_s2[(ltid)] = ((active) && (lz) > 0u && (k0) < (nz)) ? (thw_k0_var) : 0.0f
+#define _SCVT_HEVI_THW_UP(k1, nz, lz, WARPS_Z, tx) \
+    (((k1) < (nz) && (lz) + 1u < (WARPS_Z)) ? sm_s2[((lz) + 1u) * 32u + (tx)] : 0.0f)
+#define _SCVT_HEVI_LOAD_M(m, midx, tx, ha_p, hb_p, rdw_out, thw_out) \
+    rdw_out = (ha_p)[(midx)].x; \
+    thw_out = (hb_p)[(midx)].z
+#endif
+
+#define AOBA_SCVT_FAST_CELL_HEVI_TZ_BODY(WARPS_Z, MAX_S, TG_SIZE, LAST_SI) \
+    uint nz = uint(u_p.x); \
+    uint n_cells = uint(u_p.y); \
+    uint n_edges = uint(u_p.z); \
+    uint flags = uint(u_p.w); \
+    uint accum = flags & 1u; \
+    bool write_p = ((flags >> 1u) != 0u); \
+    if (nz < 2u || nz > 64u) return; \
+    uint n_int = nz - 1u; \
+    uint tx = ltid & 31u; \
+    uint lz = ltid >> 5u; \
+    uint c = tg_id * 32u + tx; \
+    bool active = (c < n_cells); \
+    uint S = (nz + (WARPS_Z) - 1u) / (WARPS_Z); \
+    uint k0 = lz * S; \
+    uint k1 = min(nz, k0 + S); \
+    float dt_ac = f_p.x; \
+    float beta = f_p.y; \
+    uint k_top = active ? uint(max(int(k_slope_top[c] + 0.5f), 0)) : 0u; \
+    threadgroup uint sm_eid[192]; \
+    threadgroup float sm_divw[192]; \
+    threadgroup float sm_uzw[192]; \
+    if (lz < 6u) { \
+        uint sm_idx = lz * 32u + tx; \
+        if (active) { \
+            uint g_off = c * 6u + lz; \
+            sm_eid[sm_idx] = uint(eoc[g_off]); \
+            sm_divw[sm_idx] = div_w_in[g_off]; \
+            sm_uzw[sm_idx] = (k_top > 0u) ? uz_w_in[g_off] : 0.0f; \
+        } else { \
+            sm_eid[sm_idx] = 0u; \
+            sm_divw[sm_idx] = 0.0f; \
+            sm_uzw[sm_idx] = 0.0f; \
+        } \
+    } \
+    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    _SCVT_HEVI_DECL_DAG(MAX_S) \
+    _SCVT_HEVI_DECL_AG(MAX_S) \
+    float beta_r[(MAX_S)]; \
+    AOBA_UNROLL \
+    for (uint s = 0u; s < (MAX_S); ++s) { \
+        _SCVT_HEVI_INIT_DAG(s); \
+        _SCVT_HEVI_INIT_AG(s); \
+        beta_r[s] = 1.0f; \
+    } \
+    _SCVT_HEVI_DECL_SMEM(TG_SIZE); \
+    float duz_k0_dn = 0.0f; \
+    float thw_k0_dn = 0.0f; \
+    float p_blend_prev = 0.0f; \
+    float rtot_blend_prev = 0.0f; \
+    float p_blend_0 = 0.0f; \
+    float rtot_blend_0 = 0.0f; \
+    { \
+        float m_0 = 1.0f, T_0 = 300.0f, m_p1 = 1.0f, T_p1 = 300.0f; \
+        float th_m1 = 300.0f, th_0 = 300.0f, th_p1 = 300.0f, th_p2 = 300.0f; \
+        float om_dn = 0.0f, thw_dn = 0.0f, uz_next_dn = 0.0f, uz_old_dn = 0.0f; \
+        float4 ha_dn = float4(0.0f); \
+        float u_prev_e[6]; \
+        AOBA_UNROLL \
+        for (uint d = 0u; d < 6u; ++d) u_prev_e[d] = 0.0f; \
+        if (active && k0 < nz) { \
+            uint idx0 = k0 * n_cells + c; \
+            m_0 = m_c[idx0]; \
+            T_0 = Thm_c[idx0]; \
+            m_p1 = (k0 + 1u < nz) ? m_c[(k0 + 1u) * n_cells + c] : m_0; \
+            T_p1 = (k0 + 1u < nz) ? Thm_c[(k0 + 1u) * n_cells + c] : T_0; \
+            float m_p2_i = (k0 + 2u < nz) ? m_c[(k0 + 2u) * n_cells + c] : m_p1; \
+            float T_p2_i = (k0 + 2u < nz) ? Thm_c[(k0 + 2u) * n_cells + c] : T_p1; \
+            th_0 = T_0 / max(m_0, 1.0e-5f); \
+            th_p1 = T_p1 / max(m_p1, 1.0e-5f); \
+            th_p2 = T_p2_i / max(m_p2_i, 1.0e-5f); \
+            if (k0 == 0u) { \
+                th_m1 = th_0; \
+                float w0_sfc = 0.0f; \
+                if (k_top > 0u) { \
+                    AOBA_UNROLL \
+                    for (uint d = 0u; d < 6u; ++d) { \
+                        float uzw_d = sm_uzw[d * 32u + tx]; \
+                        if (uzw_d != 0.0f) { \
+                            uint eid = sm_eid[d * 32u + tx]; \
+                            float u0e = u_n[eid]; \
+                            u_prev_e[d] = u0e; \
+                            w0_sfc = fma(uzw_d, u0e * z0_slope_e[eid], w0_sfc); \
+                        } \
+                    } \
+                } \
+                w_n[c] = w0_sfc; \
+                w_n[nz * n_cells + c] = 0.0f; \
+            } else { \
+                uint m_bot = k0 - 1u; \
+                uint idx_m1 = m_bot * n_cells + c; \
+                float m_m1 = m_c[idx_m1]; \
+                float T_m1 = Thm_c[idx_m1]; \
+                th_m1 = T_m1 / max(m_m1, 1.0e-5f); \
+                if (m_bot < k_top) { \
+                    float uz_sum = 0.0f; \
+                    uint eb_m = m_bot * n_edges; \
+                    uint eb_0 = k0 * n_edges; \
+                    AOBA_UNROLL \
+                    for (uint d = 0u; d < 6u; ++d) { \
+                        float uzw_d = sm_uzw[d * 32u + tx]; \
+                        if (uzw_d != 0.0f) { \
+                            uint eid = sm_eid[d * 32u + tx]; \
+                            float u_lo = u_n[eb_m + eid]; \
+                            float u_hi = u_n[eb_0 + eid]; \
+                            u_prev_e[d] = u_hi; \
+                            float u_int = 0.5f * (u_lo + u_hi); \
+                            uz_sum = fma(uzw_d, u_int * zw_slope_e[eb_m + eid], uz_sum); \
+                        } \
+                    } \
+                    uz_next_dn = uz_sum; \
+                    uz_old_dn = udotz_c[idx_m1]; \
+                } else if (k0 < k_top) { \
+                    uint eb_0 = k0 * n_edges; \
+                    AOBA_UNROLL \
+                    for (uint d = 0u; d < 6u; ++d) { \
+                        if (sm_uzw[d * 32u + tx] != 0.0f) u_prev_e[d] = u_n[eb_0 + sm_eid[d * 32u + tx]]; \
+                    } \
+                } \
+                ha_dn = hevi_a4[idx_m1]; \
+                om_dn = ha_dn.x * (w_c[idx0] - uz_old_dn); \
+                if (m_bot >= 1u && m_bot + 2u < nz) { \
+                    uint idx_m2 = (k0 - 2u) * n_cells + c; \
+                    float th_m2 = Thm_c[idx_m2] / max(m_c[idx_m2], 1.0e-5f); \
+                    float sgn = (om_dn > 0.0f) ? 1.0f : ((om_dn < 0.0f) ? -1.0f : 0.0f); \
+                    float th_c4 = (7.0f * (th_m1 + th_0) - (th_m2 + th_p1)) * (1.0f / 12.0f); \
+                    float th_d3 = (3.0f * (th_0 - th_m1) - (th_p1 - th_m2)) * (1.0f / 12.0f); \
+                    thw_dn = th_c4 - 0.25f * sgn * th_d3; \
+                } else { \
+                    thw_dn = 0.5f * (th_m1 + th_0); \
+                } \
+            } \
+        } \
+        duz_k0_dn = uz_next_dn - uz_old_dn; \
+        AOBA_UNROLL \
+    for (uint s = 0u; s < (MAX_S); ++s) { \
+        uint k = k0 + s; \
+        if (active && k < k1) { \
+            uint cidx = k * n_cells + c; \
+            uint ebase = k * n_edges; \
+            float om_up = 0.0f; \
+            float thw_up = 0.0f; \
+            float uz_next_up = 0.0f; \
+            float uz_old_up = 0.0f; \
+            float4 ha_up = float4(0.0f); \
+            if (k < n_int) { \
+                if (k < k_top) { \
+                    float uz_sum = 0.0f; \
+                    uint eb1 = (k + 1u) * n_edges; \
+                    AOBA_UNROLL \
+                    for (uint d = 0u; d < 6u; ++d) { \
+                        float uzw_d = sm_uzw[d * 32u + tx]; \
+                        if (uzw_d != 0.0f) { \
+                            uint eid = sm_eid[d * 32u + tx]; \
+                            float u_hi = u_n[eb1 + eid]; \
+                            float u_int = 0.5f * (u_prev_e[d] + u_hi); \
+                            u_prev_e[d] = u_hi; \
+                            uz_sum = fma(uzw_d, u_int * zw_slope_e[ebase + eid], uz_sum); \
+                        } \
+                    } \
+                    uz_next_up = uz_sum; \
+                    udotz_n[cidx] = uz_sum; \
+                    uz_old_up = udotz_c[cidx]; \
+                } \
+                ha_up = hevi_a4[cidx]; \
+                om_up = ha_up.x * (w_c[(k + 1u) * n_cells + c] - uz_old_up); \
+                if (k >= 1u && k + 2u < nz) { \
+                    float sgn = (om_up > 0.0f) ? 1.0f : ((om_up < 0.0f) ? -1.0f : 0.0f); \
+                    float th_c4 = (7.0f * (th_0 + th_p1) - (th_m1 + th_p2)) * (1.0f / 12.0f); \
+                    float th_d3 = (3.0f * (th_p1 - th_0) - (th_p2 - th_m1)) * (1.0f / 12.0f); \
+                    thw_up = th_c4 - 0.25f * sgn * th_d3; \
+                } else { \
+                    thw_up = 0.5f * (th_0 + th_p1); \
+                } \
+            } \
+            float d_m = 0.0f; \
+            float d_Th = 0.0f; \
+            AOBA_UNROLL \
+            for (uint d = 0u; d < 6u; ++d) { \
+                float dw = sm_divw[d * 32u + tx]; \
+                if (dw != 0.0f) { \
+                    float2 uf = uh_fTh[ebase + sm_eid[d * 32u + tx]]; \
+                    d_m  = fma(dw, uf.x, d_m); \
+                    d_Th = fma(dw, uf.y, d_Th); \
+                } \
+            } \
+            float4 cc = cell_c4[cidx]; \
+            float mk = m_0; \
+            float Thmk = T_0; \
+            float md = mk - dt_ac * (d_m + (om_up - om_dn)); \
+            float Td = Thmk + dt_ac * (-d_Th - (thw_up * om_up - thw_dn * om_dn) + tend_Thm[cidx]); \
+            _SCVT_HEVI_STORE_DAG(s, k, tx, md, Td); \
+            float tr_k = cc.z; \
+            float p_blend_k = fma(cc.y, (1.0f - beta) * (Thmk - tr_k) + beta * (Td - tr_k), cc.x); \
+            float rtot_blend_k = ((1.0f - beta) * mk + beta * md) * cc.w; \
+            if (s == 0u) { \
+                p_blend_0 = p_blend_k; \
+                rtot_blend_0 = rtot_blend_k; \
+            } else { \
+                uint um = k - 1u; \
+                uint midx = um * n_cells + c; \
+                float4 hb = hevi_b4[midx]; \
+                float rdw_dn = ha_dn.x; \
+                _SCVT_HEVI_SAVE_SMEM(um, tx, hb.z, rdw_dn); \
+                float rhs = -rdw_dn * (uz_next_dn - uz_old_dn) \
+                            + (dt_ac * rdw_dn) * tend_w_sl[midx] \
+                            - ha_dn.y * (p_blend_k - p_blend_prev) \
+                            - ha_dn.z * (rtot_blend_prev + rtot_blend_k) \
+                            - (dt_ac * sponge_w[um]) * (rdw_dn * w_c[cidx]); \
+                _SCVT_HEVI_STORE_ALPHA(s, k, tx, rhs * hb.x); \
+                beta_r[s] = (um == 0u) ? 0.0f : (-ha_dn.w * hb.x); \
+                _SCVT_HEVI_STORE_GAMMA(s, (um + 1u >= n_int) ? 0.0f : (-hb.y)); \
+            } \
+            om_dn = om_up; \
+            thw_dn = thw_up; \
+            uz_next_dn = uz_next_up; \
+            uz_old_dn = uz_old_up; \
+            ha_dn = ha_up; \
+            p_blend_prev = p_blend_k; \
+            rtot_blend_prev = rtot_blend_k; \
+            m_0 = m_p1; T_0 = T_p1; \
+            if (k + 2u < nz) { \
+                uint idx2 = (k + 2u) * n_cells + c; \
+                m_p1 = m_c[idx2]; \
+                T_p1 = Thm_c[idx2]; \
+            } \
+            th_m1 = th_0; \
+            th_0 = th_p1; \
+            th_p1 = th_p2; \
+            if (k + 3u < nz) { \
+                uint idx3 = (k + 3u) * n_cells + c; \
+                th_p2 = Thm_c[idx3] / max(m_c[idx3], 1.0e-5f); \
+            } \
+        } \
+    } \
+    } \
+    sm_s0[ltid] = p_blend_prev; \
+    sm_s1[ltid] = rtot_blend_prev; \
+    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    if (active && lz > 0u && k0 < nz) { \
+        uint prev_u = (lz - 1u) * 32u + tx; \
+        float p_prev = sm_s0[prev_u]; \
+        float rt_prev = sm_s1[prev_u]; \
+        uint um0 = k0 - 1u; \
+        uint midx0 = um0 * n_cells + c; \
+        float4 ha_k0_dn = hevi_a4[midx0]; \
+        float4 hb0 = hevi_b4[midx0]; \
+        float rdw_dn0 = ha_k0_dn.x; \
+        _SCVT_HEVI_SAVE_SMEM(um0, tx, hb0.z, rdw_dn0); \
+        _SCVT_HEVI_SAVE_THW_K0(um0, tx, hb0.z, thw_k0_dn); \
+        float rhs0 = -rdw_dn0 * duz_k0_dn \
+                     + (dt_ac * rdw_dn0) * tend_w_sl[midx0] \
+                     - ha_k0_dn.y * (p_blend_0 - p_prev) \
+                     - ha_k0_dn.z * (rt_prev + rtot_blend_0) \
+                     - (dt_ac * sponge_w[um0]) * (rdw_dn0 * w_c[k0 * n_cells + c]); \
+        _SCVT_HEVI_STORE_ALPHA(0u, k0, tx, rhs0 * hb0.x); \
+        beta_r[0] = (um0 == 0u) ? 0.0f : (-ha_k0_dn.w * hb0.x); \
+        _SCVT_HEVI_STORE_GAMMA(0u, (um0 + 1u >= n_int) ? 0.0f : (-hb0.y)); \
+    } \
+    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    float A_loc = 1.0f; \
+    float B_loc = 0.0f; \
+    AOBA_UNROLL \
+    for (uint s = 0u; s < (MAX_S); ++s) { \
+        uint k = k0 + s; \
+        if (active && k >= 1u && k < k1) { \
+            A_loc = beta_r[s] * A_loc; \
+            B_loc = fma(beta_r[s], B_loc, _SCVT_HEVI_LOAD_ALPHA(s, k, tx)); \
+        } \
+    } \
+    sm_s0[ltid] = A_loc; \
+    sm_s1[ltid] = B_loc; \
+    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    float d_run = 0.0f; \
+    for (uint p = 0u; p < lz; ++p) { \
+        uint up = p * 32u + tx; \
+        d_run = fma(sm_s0[up], d_run, sm_s1[up]); \
+    } \
+    AOBA_UNROLL \
+    for (uint s = 0u; s < (MAX_S); ++s) { \
+        uint k = k0 + s; \
+        if (active && k >= 1u && k < k1) { \
+            d_run = fma(beta_r[s], d_run, _SCVT_HEVI_LOAD_ALPHA(s, k, tx)); \
+            _SCVT_HEVI_STORE_ALPHA(s, k, tx, d_run); \
+        } else if (active && k < k1) { \
+            _SCVT_HEVI_STORE_ALPHA(s, k, tx, 0.0f); \
+        } \
+    } \
+    float C_loc = 1.0f; \
+    float D_loc = 0.0f; \
+    AOBA_UNROLL \
+    for (int si = (LAST_SI); si >= 0; --si) { \
+        uint s = uint(si); \
+        uint k = k0 + s; \
+        if (active && k >= 1u && k < k1) { \
+            float g_k = _SCVT_HEVI_LOAD_GAMMA(s, k - 1u, n_int, n_cells, c, hevi_b4); \
+            C_loc = g_k * C_loc; \
+            D_loc = fma(g_k, D_loc, _SCVT_HEVI_LOAD_ALPHA(s, k, tx)); \
+        } \
+    } \
+    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    sm_s0[ltid] = C_loc; \
+    sm_s1[ltid] = D_loc; \
+    _SCVT_HEVI_WRITE_S2(ltid, active, lz, k0, nz, thw_k0_dn); \
+    threadgroup_barrier(mem_flags::mem_threadgroup); \
+    if (!active || k0 >= nz) return; \
+    float dom_up = 0.0f; \
+    for (int pi = int((WARPS_Z) - 1u); pi > int(lz); --pi) { \
+        uint up = uint(pi) * 32u + tx; \
+        dom_up = fma(sm_s0[up], dom_up, sm_s1[up]); \
+    } \
+    float thw_up = _SCVT_HEVI_THW_UP(k1, nz, lz, WARPS_Z, tx); \
+    float b_dt = beta * dt_ac; \
+    AOBA_UNROLL \
+    for (int si = (LAST_SI); si >= 0; --si) { \
+        uint s = uint(si); \
+        uint k = k0 + s; \
+        if (k < k1) { \
+            uint cidx = k * n_cells + c; \
+            float dom_dn = 0.0f; \
+            float thw_dn_v = 0.0f; \
+            if (k > 0u) { \
+                uint m = k - 1u; \
+                uint midx = m * n_cells + c; \
+                float rdw_m = 0.0f; \
+                _SCVT_HEVI_LOAD_M(m, midx, tx, hevi_a4, hevi_b4, rdw_m, thw_dn_v); \
+                dom_dn = fma(_SCVT_HEVI_LOAD_GAMMA(s, m, n_int, n_cells, c, hevi_b4), dom_up, _SCVT_HEVI_LOAD_ALPHA(s, k, tx)); \
+                float uz_old = (m < k_top) ? udotz_c[midx] : 0.0f; \
+                float uz_nxt = (m < k_top) ? udotz_n[midx] : 0.0f; \
+                float w_rel = w_c[cidx] - uz_old; \
+                w_n[cidx] = uz_nxt + (w_rel + dom_dn / max(rdw_m, 1.0e-8f)); \
+                if (accum != 0u) { \
+                    float om_old_m = rdw_m * w_rel; \
+                    om_accum[cidx] += om_old_m + beta * dom_dn; \
+                } \
+            } \
+            m_n[cidx] = max(_SCVT_HEVI_LOAD_MDAG(s, k, tx) - b_dt * (dom_up - dom_dn), 1.0e-5f); \
+            float T_fin = _SCVT_HEVI_LOAD_TDAG(s, k, tx) - b_dt * (thw_up * dom_up - thw_dn_v * dom_dn); \
+            Thm_n[cidx] = T_fin; \
+            if (write_p) { \
+                float4 cc = cell_c4[cidx]; \
+                p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
+            } \
+            dom_up = dom_dn; \
+            thw_up = thw_dn_v; \
+        } \
+    }
+
+kernel void scvt_fast_cell_hevi_tz8(
+    device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
+    uint ltid  [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    AOBA_SCVT_FAST_CELL_HEVI_TZ_BODY(8u, 8u, 256, 7)
+}
+
+kernel void scvt_fast_cell_hevi_tz12(
+    device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
+    uint ltid  [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    AOBA_SCVT_FAST_CELL_HEVI_TZ_BODY(12u, 6u, 384, 5)
+}
+
+kernel void scvt_fast_cell_hevi_tz16(
+    device const int* eoc          [[buffer(0)]],   // [N_cells, 6]
+    device const float* div_w_in   [[buffer(1)]],   // [N_cells, 6]
+    device const float* uz_w_in    [[buffer(2)]],   // [N_cells, 6]
+    device const float* zw_slope_e [[buffer(3)]],   // [nz-1, N_edges]
+    device const float* u_n        [[buffer(4)]],   // [nz, N_edges]
+    device const float2* uh_fTh    [[buffer(5)]],   // [nz, N_edges] float2(uh, fTh)
+    device const float* m_c        [[buffer(6)]],   // [nz, N_cells]
+    device const float* Thm_c      [[buffer(7)]],   // [nz, N_cells]
+    device const float* w_c        [[buffer(8)]],   // [nz+1, N_cells]
+    device const float* udotz_c    [[buffer(9)]],   // [nz-1, N_cells]
+    device const float4* cell_c4   [[buffer(10)]],  // [nz, N_cells]: (pres_s, dp_dThm_s, Thm_s, q_odz)
+    device const float* tend_Thm   [[buffer(11)]],  // [nz, N_cells]
+    device const float4* hevi_a4   [[buffer(12)]],  // [nz-1, N_cells]: (rdw, dt*rr*idw, dt*0.5*g*rr, dl)
+    device const float4* hevi_b4   [[buffer(13)]],  // [nz-1, N_cells]: (inv_piv, cp, thw, inv_rdw)
+    device const float* sponge_w   [[buffer(14)]],  // [nz-1]
+    device const float* k_slope_top [[buffer(15)]], // [N_cells]
+    device float* m_n              [[buffer(16)]],  // [nz, N_cells]
+    device float* Thm_n            [[buffer(17)]],  // [nz, N_cells]
+    device float* w_n              [[buffer(18)]],  // [nz+1, N_cells]
+    device float* udotz_n          [[buffer(19)]],  // [nz-1, N_cells]
+    device float* om_accum         [[buffer(20)]],  // [nz+1, N_cells]
+    device float* p_cell_n         [[buffer(21)]],  // [nz, N_cells]
+    constant ulong4& u_p           [[buffer(22)]],  // [nz, N_cells, N_edges, (write_p<<1)|accum]
+    constant float4& f_p           [[buffer(23)]],  // [dt_ac, beta_hevi, gravity, 0]
+    device const float* z0_slope_e [[buffer(24)]],  // [N_edges] dz_topo / dc
+    device const float* tend_w_sl  [[buffer(25)]],  // [nz-1, N_cells]
+    uint ltid  [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    AOBA_SCVT_FAST_CELL_HEVI_TZ_BODY(16u, 4u, 512, 3)
 }
 
 // =========================================================================
@@ -1826,7 +2507,7 @@ kernel void crm_mynn_col(
     uint M = uint(u_dim.y);
     uint dz_cols = uint(u_dim.z);
     if (m >= M || nz < 2u || nz > 64u) return;
-    uint col_dz = (dz_cols > 1u) ? m : 0u;
+    uint col_dz = (dz_cols == M) ? m : ((dz_cols > 1u) ? (m / max(M / dz_cols, 1u)) : 0u);
     uint n_int = nz - 1u;
     bool no_sat_adj = (u_dim.w != 0u);
 
@@ -1906,9 +2587,18 @@ kernel void crm_mynn_col(
     float af_ratio = (A1 * F1) / (A2 * F2);
     float inv_af_ratio = 1.0f / af_ratio;
 
-    // Compact 8x[64] stack (2,048 B vs 36x[64] = 9,216 B): eliminates register spills!
-    float km_a[64], kh_a[64], prod_c[64], l_c[64];
-    float cp_a[64], invp_a[64], dp0_a[64], dp1_a[64];
+    // Compact 4x[nz] dynamic SMEM (CUDA, STACK=0) / 4x[64] stack (Metal)
+#ifdef __CUDACC__
+    const uint _sm_str = blockDim.x;
+    const uint _sm_off = threadIdx.x;
+    const _AobaSmemColArr prod_c {(0u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr l_c    {(1u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr cp_a   {(2u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr dp0_a  {(3u * nz) * _sm_str + _sm_off, _sm_str};
+#else
+    float prod_c[64], l_c[64];
+    float cp_a[64], dp0_a[64];
+#endif
 
     // Pass 2 (streaming 2-scalar sliding window): diagnose Km, Kh, l_c, prod_c
     float u_p = 0.0f, v_p = 0.0f, qn_p = 0.0f, qci_p = 0.0f;
@@ -2028,8 +2718,6 @@ kernel void crm_mynn_col(
 
             float km = clamp(l_master * q_int * s_m, 0.0f, 500.0f);
             float kh = clamp(l_master * q_int * s_h, 0.0f, 500.0f);
-            km_a[i] = km;
-            kh_a[i] = kh;
             km_out[i * M + m] = km;
             kh_out[i * M + m] = kh;
 
@@ -2060,7 +2748,7 @@ kernel void crm_mynn_col(
             if (k < n_int) {
                 rd_nxt = rho_d[(k + 1u) * M + m];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * 3.0f * (0.5f * (rd_cur + rd_nxt)) * km_a[k] / max(zc_nxt - zc_cur, 1.0f);
+                fc_up = dt * 3.0f * (0.5f * (rd_cur + rd_nxt)) * km_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
             }
             float dl_k = -fc_dn * inv_mass;
             float du_k = -fc_up * inv_mass;
@@ -2122,7 +2810,7 @@ kernel void crm_mynn_col(
                 uint idx_n = (k + 1u) * M + m;
                 rd_nxt = rho_d[idx_n];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * km_a[k] / max(zc_nxt - zc_cur, 1.0f);
+                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * km_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
                 u_up = u_in[idx_n];
                 v_up = v_in[idx_n];
             }
@@ -2143,8 +2831,8 @@ kernel void crm_mynn_col(
             float ip_v = 1.0f / max((k == 0u) ? diag_v : (diag_v - dl_k * cpv), 1.0e-12f);
             cpv = du_k * ip_v;
             dpv = ((k == 0u) ? rhs_v : (rhs_v - dl_k * dpv)) * ip_v;
-            invp_a[k] = cpv;
-            dp1_a[k] = dpv;
+            prod_c[k] = cpv;
+            l_c[k] = dpv;
 
             fc_dn = fc_up;
             rd_cur = rd_nxt;
@@ -2155,19 +2843,19 @@ kernel void crm_mynn_col(
             v_cur = v_up;
         }
         float xu = dp0_a[n_int];
-        float xv = dp1_a[n_int];
+        float xv = l_c[n_int];
         dp0_a[n_int] = xu;
-        dp1_a[n_int] = xv;
+        l_c[n_int] = xv;
         for (int ki = int(n_int) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             xu = dp0_a[k] - cp_a[k] * xu;
-            xv = dp1_a[k] - invp_a[k] * xv;
+            xv = l_c[k] - prod_c[k] * xv;
             dp0_a[k] = xu;
-            dp1_a[k] = xv;
+            l_c[k] = xv;
         }
         // Pass 4b: telescoping flux reconstruction + exact discrete KE frictional dissipation
         float tx_eff = rem_u - r_u * (u0 + dp0_a[0]);
-        float ty_eff = rem_v - r_v * (v0 + dp1_a[0]);
+        float ty_eff = rem_v - r_v * (v0 + l_c[0]);
         float rd_f = rho_d[m];
         float zc_f = z_c[col_dz];
         float u_ic = u0;
@@ -2185,9 +2873,9 @@ kernel void crm_mynn_col(
                 zc_n = z_c[(k + 1u) * dz_cols + col_dz];
                 u_in_n = u_in[idx_n];
                 v_in_n = v_in[idx_n];
-                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 fu_up = fc_m * ((u_in_n - u_ic) + (dp0_a[k + 1u] - dp0_a[k]));
-                fv_up = fc_m * ((v_in_n - v_ic) + (dp1_a[k + 1u] - dp1_a[k]));
+                fv_up = fc_m * ((v_in_n - v_ic) + (l_c[k + 1u] - l_c[k]));
             }
             u_out[idx] = u_ic + (fu_up - fu_dn + ((k == 0u) ? (dt * tx_eff) : 0.0f)) * inv_mass;
             v_out[idx] = v_ic + (fv_up - fv_dn + ((k == 0u) ? (dt * ty_eff) : 0.0f)) * inv_mass;
@@ -2215,7 +2903,7 @@ kernel void crm_mynn_col(
                 float zc_n = z_c[(k + 1u) * dz_cols + col_dz];
                 float u_n = u_out[(k + 1u) * M + m];
                 float v_n = v_out[(k + 1u) * M + m];
-                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 float du_i = u_n - u_f;
                 float dv_i = v_n - v_f;
                 de_up_half = 0.5f * fc_m * (du_i * du_i + dv_i * dv_i);
@@ -2225,13 +2913,13 @@ kernel void crm_mynn_col(
                 u_f = u_n;
                 v_f = v_n;
             }
-            invp_a[k] = clamp(de_k / (cp_d * mass_k), 0.0f, 2.0f);
+            thm_out[idx] = clamp(de_k / (cp_d * mass_k), 0.0f, 2.0f);
             de_dn_half = de_up_half;
         }
     }
 
     // Pass 5: single-factorization fused scalar (theta / q) increment-form tridiagonal solve
-    // + telescoping flux reconstruction (reuses dead km_a/prod_c/l_c -> 0 extra stack arrays!)
+    // + telescoping flux reconstruction (reuses 4 SMEM arrays + write-only output staging -> 0 extra stack arrays!)
     float cp_eff0 = cp_d + cp_v * qv0;
     float shf_num = dt * (shf_sfc / (cp_eff0 * exn0));
     float evap_num = dt * evap_sfc;
@@ -2242,23 +2930,9 @@ kernel void crm_mynn_col(
     float cp_prev = 0.0f;
 
     if (!no_sat_adj) {
-        for (uint k = 0u; k < nz; ++k) {
-            uint idx = k * M + m;
-            float rd = rho_d[idx];
-            float thm = thm_in[idx];
-            float qv = max(qv_in[idx], 0.0f);
-            float qc = qc_in[idx];
-            float qi = qi_in[idx];
-            float arg = max(rd * thm * inv_pref_rd, 1.0e-8f);
-            float exner = exp2(gk * log2(arg));
-            float pres = p_ref * arg * exner;
-            float theta = thm / (1.0f + rv_ov_rd * qv);
-            prod_c[k] = theta - (lv0 * qc + ls0 * qi) / (cp_d * exner);
-            km_a[k] = exner;
-            l_c[k] = pres;
-        }
+        float thl0 = (thm_in[m] / (1.0f + rv_ov_rd * qv0)) - (lv0 * qc_in[m] + ls0 * qi_in[m]) / (cp_d * exn0);
         float d_thl = 0.0f, d_qn = 0.0f;
-        float thl_dn = prod_c[0], thl_cur = thl_dn;
+        float thl_dn = thl0, thl_cur = thl0;
         float qn_dn = qn_in[m], qn_cur = qn_dn;
         for (uint k = 0u; k < nz; ++k) {
             float inv_mass = 1.0f / (rd_cur * dz_c[k * dz_cols + col_dz]);
@@ -2271,8 +2945,14 @@ kernel void crm_mynn_col(
                 uint idx_n = (k + 1u) * M + m;
                 rd_nxt = rho_d[idx_n];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_a[k] / max(zc_nxt - zc_cur, 1.0f);
-                thl_up = prod_c[k + 1u];
+                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
+                float thm_n = thm_in[idx_n];
+                float qv_n = max(qv_in[idx_n], 0.0f);
+                float qc_n = qc_in[idx_n];
+                float qi_n = qi_in[idx_n];
+                float arg_n = max(rd_nxt * thm_n * inv_pref_rd, 1.0e-8f);
+                float exn_n = exp2(gk * log2(arg_n));
+                thl_up = (thm_n / (1.0f + rv_ov_rd * qv_n)) - (lv0 * qc_n + ls0 * qi_n) / (cp_d * exn_n);
                 qn_up = qn_in[idx_n];
             }
             float dl_k = -fc_dn * inv_mass;
@@ -2287,7 +2967,7 @@ kernel void crm_mynn_col(
             d_thl = ((k == 0u) ? rhs_thl : (rhs_thl - dl_k * d_thl)) * inv_p;
             d_qn  = ((k == 0u) ? rhs_qn  : (rhs_qn  - dl_k * d_qn))  * inv_p;
             dp0_a[k] = d_thl;
-            dp1_a[k] = d_qn;
+            l_c[k]   = d_qn;
 
             fc_dn = fc_up;
             rd_cur = rd_nxt;
@@ -2298,42 +2978,52 @@ kernel void crm_mynn_col(
             qn_cur = qn_up;
         }
         float x_thl = dp0_a[n_int];
-        float x_qn  = dp1_a[n_int];
+        float x_qn  = l_c[n_int];
         dp0_a[n_int] = x_thl;
-        dp1_a[n_int] = x_qn;
+        l_c[n_int]   = x_qn;
         for (int ki = int(n_int) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             float cpk = cp_a[k];
             x_thl = dp0_a[k] - cpk * x_thl;
-            x_qn  = dp1_a[k] - cpk * x_qn;
+            x_qn  = l_c[k]   - cpk * x_qn;
             dp0_a[k] = x_thl;
-            dp1_a[k] = x_qn;
+            l_c[k]   = x_qn;
         }
         float rd_f = rho_d[m];
         float zc_f = z_c[col_dz];
         float f_thl_dn = 0.0f, f_qn_dn = 0.0f;
-        float thl_f = prod_c[0], qn_f = qn_in[m];
+        float thl_f = thl0, qn_f = qn_in[m];
+        float arg_f = max(rd_f * thm_in[m] * inv_pref_rd, 1.0e-8f);
+        float exn_k = exn0;
         for (uint k = 0u; k < nz; ++k) {
             uint idx = k * M + m;
             float inv_mass = 1.0f / (rd_f * dz_c[k * dz_cols + col_dz]);
             float rd_n = 0.0f, zc_n = zc_f, thl_n = thl_f, qn_n = qn_f;
+            float arg_n = arg_f, exn_n = exn_k;
             float f_thl_up = 0.0f, f_qn_up = 0.0f;
             if (k < n_int) {
                 uint idx_n = (k + 1u) * M + m;
                 rd_n = rho_d[idx_n];
                 zc_n = z_c[(k + 1u) * dz_cols + col_dz];
-                thl_n = prod_c[k + 1u];
+                float thm_n = thm_in[idx_n];
+                float qv_n = max(qv_in[idx_n], 0.0f);
+                float qc_n = qc_in[idx_n];
+                float qi_n = qi_in[idx_n];
+                arg_n = max(rd_n * thm_n * inv_pref_rd, 1.0e-8f);
+                exn_n = exp2(gk * log2(arg_n));
+                thl_n = (thm_n / (1.0f + rv_ov_rd * qv_n)) - (lv0 * qc_n + ls0 * qi_n) / (cp_d * exn_n);
                 qn_n = qn_in[idx_n];
-                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 f_thl_up = fc_k * ((thl_n - thl_f) + (dp0_a[k + 1u] - dp0_a[k]));
-                f_qn_up  = fc_k * ((qn_n  - qn_f)  + (dp1_a[k + 1u] - dp1_a[k]));
+                f_qn_up  = fc_k * ((qn_n  - qn_f)  + (l_c[k + 1u]   - l_c[k]));
             }
             float thl_new = thl_f + (f_thl_up - f_thl_dn + ((k == 0u) ? shf_num : 0.0f)) * inv_mass;
             float qn_new  = max(qn_f + (f_qn_up - f_qn_dn + ((k == 0u) ? evap_num : 0.0f)) * inv_mass, 0.0f);
-            float exn_k = km_a[k];
-            float thl_f_h = thl_new + invp_a[k] / max(exn_k, 0.005f);
+            float pres_k = p_ref * arg_f * exn_k;
+            float dT_fric_k = thm_out[idx];
+            float thl_f_h = thl_new + dT_fric_k / max(exn_k, 0.005f);
             float t_new, qv_new, qc_new, qi_new, qsat_u;
-            mp_sat_adj(thl_f_h * exn_k, l_c[k], qn_new, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
+            mp_sat_adj(thl_f_h * exn_k, pres_k, qn_new, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
             qn_out[idx]  = qn_new;
             qv_out[idx]  = qv_new;
             qc_out[idx]  = qc_new;
@@ -2345,6 +3035,8 @@ kernel void crm_mynn_col(
             zc_f = zc_n;
             thl_f = thl_n;
             qn_f = qn_n;
+            arg_f = arg_n;
+            exn_k = exn_n;
         }
     } else {
         float th_dn, qv_dn, qc_dn, qi_dn;
@@ -2376,7 +3068,7 @@ kernel void crm_mynn_col(
                 uint idx_n = (k + 1u) * M + m;
                 rd_nxt = rho_d[idx_n];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_a[k] / max(zc_nxt - zc_cur, 1.0f);
+                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
                 float thm_u = thm_in[idx_n];
                 float qv_ru = max(qv_in[idx_n], 0.0f);
                 th_up = thm_u / (1.0f + rv_ov_rd * qv_ru);
@@ -2401,7 +3093,7 @@ kernel void crm_mynn_col(
             float thm_k = thm_in[idx];
             float arg_k = max(rd_cur * thm_k * inv_pref_rd, 1.0e-8f);
             float exn_k = exp2(gk * log2(arg_k));
-            invp_a[k] = invp_a[k] / max(exn_k, 0.005f);  // Convert dT_fric [K] -> dtheta_fric [K]
+            thm_out[idx] = thm_out[idx] / max(exn_k, 0.005f);  // Convert dT_fric [K] -> dtheta_fric [K]
 
             float rhs_th = (fc_up * (th_up - th_cur) - fc_dn * (th_cur - th_dn) + ((k == 0u) ? shf_num : 0.0f)) * inv_mass;
             float rhs_qv = (fc_up * (qv_up - qv_cur) - fc_dn * (qv_cur - qv_dn) + ((k == 0u) ? evap_num : 0.0f)) * inv_mass;
@@ -2411,10 +3103,10 @@ kernel void crm_mynn_col(
             d_qv = ((k == 0u) ? rhs_qv : (rhs_qv - dl_k * d_qv)) * inv_p;
             d_qc = ((k == 0u) ? rhs_qc : (rhs_qc - dl_k * d_qc)) * inv_p;
             d_qi = ((k == 0u) ? rhs_qi : (rhs_qi - dl_k * d_qi)) * inv_p;
-            dp0_a[k]  = d_th;
-            dp1_a[k]  = d_qv;
-            prod_c[k] = d_qc;
-            l_c[k]    = d_qi;
+            dp0_a[k]   = d_th;
+            l_c[k]     = d_qv;
+            prod_c[k]  = d_qc;
+            qi_out[idx] = d_qi;
 
             fc_dn = fc_up;
             rd_cur = rd_nxt;
@@ -2422,16 +3114,16 @@ kernel void crm_mynn_col(
             th_dn = th_cur; qv_dn = qv_cur; qc_dn = qc_cur; qi_dn = qi_cur;
             th_cur = th_up; qv_cur = qv_up; qc_cur = qc_up; qi_cur = qi_up;
         }
-        float x_th = dp0_a[n_int], x_qv = dp1_a[n_int], x_qc = prod_c[n_int], x_qi = l_c[n_int];
-        dp0_a[n_int] = x_th; dp1_a[n_int] = x_qv; prod_c[n_int] = x_qc; l_c[n_int] = x_qi;
+        float x_th = dp0_a[n_int], x_qv = l_c[n_int], x_qc = prod_c[n_int], x_qi = qi_out[n_int * M + m];
+        dp0_a[n_int] = x_th; l_c[n_int] = x_qv; prod_c[n_int] = x_qc; qi_out[n_int * M + m] = x_qi;
         for (int ki = int(n_int) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             float cpk = cp_a[k];
-            x_th = dp0_a[k]  - cpk * x_th;
-            x_qv = dp1_a[k]  - cpk * x_qv;
-            x_qc = prod_c[k] - cpk * x_qc;
-            x_qi = l_c[k]    - cpk * x_qi;
-            dp0_a[k] = x_th; dp1_a[k] = x_qv; prod_c[k] = x_qc; l_c[k] = x_qi;
+            x_th = dp0_a[k]        - cpk * x_th;
+            x_qv = l_c[k]          - cpk * x_qv;
+            x_qc = prod_c[k]       - cpk * x_qc;
+            x_qi = qi_out[k * M + m] - cpk * x_qi;
+            dp0_a[k] = x_th; l_c[k] = x_qv; prod_c[k] = x_qc; qi_out[k * M + m] = x_qi;
         }
         float rd_f = rho_d[m];
         float zc_f = z_c[col_dz];
@@ -2452,16 +3144,19 @@ kernel void crm_mynn_col(
             }
             qv_f = max(qn_k - qc_f - qi_f, 0.0f);
         }
+        float d_qi_cur = qi_out[m];
         for (uint k = 0u; k < nz; ++k) {
             uint idx = k * M + m;
             float inv_mass = 1.0f / (rd_f * dz_c[k * dz_cols + col_dz]);
             float rd_n = 0.0f, zc_n = zc_f;
             float th_n = th_f, qv_n = qv_f, qc_n = qc_f, qi_n = qi_f;
+            float d_qi_nxt = d_qi_cur;
             float f_th_up = 0.0f, f_qv_up = 0.0f, f_qc_up = 0.0f, f_qi_up = 0.0f;
             if (k < n_int) {
                 uint idx_n = (k + 1u) * M + m;
                 rd_n = rho_d[idx_n];
                 zc_n = z_c[(k + 1u) * dz_cols + col_dz];
+                d_qi_nxt = qi_out[idx_n];
                 float thm_u = thm_in[idx_n];
                 float qv_ru = max(qv_in[idx_n], 0.0f);
                 th_n = thm_u / (1.0f + rv_ov_rd * qv_ru);
@@ -2475,24 +3170,26 @@ kernel void crm_mynn_col(
                     qi_n *= sc;
                 }
                 qv_n = max(qn_u - qc_n - qi_n, 0.0f);
-                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 f_th_up = fc_k * ((th_n - th_f) + (dp0_a[k + 1u]  - dp0_a[k]));
-                f_qv_up = fc_k * ((qv_n - qv_f) + (dp1_a[k + 1u]  - dp1_a[k]));
+                f_qv_up = fc_k * ((qv_n - qv_f) + (l_c[k + 1u]    - l_c[k]));
                 f_qc_up = fc_k * ((qc_n - qc_f) + (prod_c[k + 1u] - prod_c[k]));
-                f_qi_up = fc_k * ((qi_n - qi_f) + (l_c[k + 1u]    - l_c[k]));
+                f_qi_up = fc_k * ((qi_n - qi_f) + (d_qi_nxt       - d_qi_cur));
             }
             float th_new = th_f + (f_th_up - f_th_dn + ((k == 0u) ? shf_num : 0.0f)) * inv_mass;
             float qv_new = max(qv_f + (f_qv_up - f_qv_dn + ((k == 0u) ? evap_num : 0.0f)) * inv_mass, 0.0f);
             float qc_new = max(qc_f + (f_qc_up - f_qc_dn) * inv_mass, 0.0f);
             float qi_new = max(qi_f + (f_qi_up - f_qi_dn) * inv_mass, 0.0f);
+            float dth_fric_k = thm_out[idx];
             qv_out[idx]  = qv_new;
             qc_out[idx]  = qc_new;
             qi_out[idx]  = qi_new;
             qn_out[idx]  = qv_new + qc_new + qi_new;
-            thm_out[idx] = (th_new + invp_a[k]) * (1.0f + rv_ov_rd * qv_new);
+            thm_out[idx] = (th_new + dth_fric_k) * (1.0f + rv_ov_rd * qv_new);
             f_th_dn = f_th_up; f_qv_dn = f_qv_up; f_qc_dn = f_qc_up; f_qi_dn = f_qi_up;
             rd_f = rd_n; zc_f = zc_n;
             th_f = th_n; qv_f = qv_n; qc_f = qc_n; qi_f = qi_n;
+            d_qi_cur = d_qi_nxt;
         }
     }
 }
@@ -4853,12 +5550,17 @@ kernel void crm_2d_sgs_simd(
         }
 
         float nu_eff = nu_sgs + nu_bg;
-        float du_v = nu_eff * (u_xp1 - 2.0f * u_cur + u_xm1) * inv_dx2;
-        float dv_v = nu_eff * (v_xp1 - 2.0f * v_cur + v_xm1) * inv_dx2;
+        float nu_xp1 = simd_shuffle(nu_eff, l_xp1);
+        float nu_xm1 = simd_shuffle(nu_eff, l_xm1);
+        float du_v = (nu_xp1 * (u_xp1 - u_cur) - nu_eff * (u_cur - u_xm1)) * inv_dx2;
+        float dv_v = (0.5f * (nu_eff + nu_xp1) * (v_xp1 - v_cur) - 0.5f * (nu_xm1 + nu_eff) * (v_cur - v_xm1)) * inv_dx2;
 
         float w_xm1 = simd_shuffle(w_cur, l_xm1);
         float w_xp1 = simd_shuffle(w_cur, l_xp1);
-        float dw_v = (0.5f * (nu_prev + nu_sgs) + nu_bg) * (w_xp1 - 2.0f * w_cur + w_xm1) * inv_dx2;
+        float nu_w = 0.5f * (nu_prev + nu_sgs) + nu_bg;
+        float nu_w_xp1 = simd_shuffle(nu_w, l_xp1);
+        float nu_w_xm1 = simd_shuffle(nu_w, l_xm1);
+        float dw_v = (0.5f * (nu_w + nu_w_xp1) * (w_xp1 - w_cur) - 0.5f * (nu_w_xm1 + nu_w) * (w_cur - w_xm1)) * inv_dx2;
 
         float r_cur = rho_d[idx];
         float r_xp1 = simd_shuffle(r_cur, l_xp1);
@@ -6454,6 +7156,123 @@ kernel void red_sprites_col(
 }
 
 // 2. Fused 16-Feature Periodic Subgrid Structure & Organization Invariants (OSSP)
+#define AOBA_OSSP_SFC_STRUCT_BODY \
+    uint o = c * 16u; \
+    uint ny_s = uint(u_p0.z) >> 16u; \
+    uint nx_s = uint(u_p0.z) & 0xFFFFu; \
+    uint n_s = ny_s * nx_s; \
+    float inv_dxs2 = f_p0.z; \
+    float inv_dys2 = f_p0.w; \
+    float inv_ns = 1.0f / float(max(n_s, 1u)); \
+    uint s_base = c * n_s; \
+    float m_shf = 0.0f, m_lhf = 0.0f, m_tr = 0.0f, m_al = 0.0f; \
+    for (uint i = 0u; i < n_s; ++i) { \
+        m_shf += shf_in[s_base + i]; \
+        m_lhf += lhf_in[s_base + i]; \
+        m_tr  += trad_in[s_base + i]; \
+        m_al  += alb_in[s_base + i]; \
+    } \
+    m_shf *= inv_ns; m_lhf *= inv_ns; m_tr *= inv_ns; m_al *= inv_ns; \
+    float v_shf = 0.0f, v_lhf = 0.0f, v_tr = 0.0f, v_al = 0.0f, cov_sl = 0.0f; \
+    for (uint i = 0u; i < n_s; ++i) { \
+        float ds = shf_in[s_base + i] - m_shf; \
+        float dl = lhf_in[s_base + i] - m_lhf; \
+        float dt = trad_in[s_base + i] - m_tr; \
+        float da = alb_in[s_base + i] - m_al; \
+        v_shf += ds * ds; v_lhf += dl * dl; v_tr += dt * dt; v_al += da * da; \
+        cov_sl += ds * dl; \
+    } \
+    v_shf *= inv_ns; v_lhf *= inv_ns; v_tr *= inv_ns; v_al *= inv_ns; cov_sl *= inv_ns; \
+    float shf_std = sqrt(max(v_shf, 0.0f)); \
+    float lhf_std = sqrt(max(v_lhf, 0.0f)); \
+    float tr_std = sqrt(max(v_tr, 0.0f)); \
+    float alb_std = sqrt(max(v_al, 0.0f)); \
+    float den_sl = shf_std * lhf_std; \
+    float rho_sl = (den_sl > 1.0e-4f) ? clamp(cov_sl / max(den_sl, 1.0e-4f), -1.0f, 1.0f) : 0.0f; \
+    float cs_shf = 0.0f, gs_shf = 0.0f; \
+    float cs_lhf = 0.0f, gs_lhf = 0.0f; \
+    float cs_tr = 0.0f, gs_tr = 0.0f; \
+    float cs_al = 0.0f; \
+    uint n_ax_s = ((nx_s > 1u) ? 1u : 0u) + ((ny_s > 1u) ? 1u : 0u); \
+    if (n_ax_s > 0u) { \
+        float inv_ax = inv_ns / float(n_ax_s); \
+        for (uint iy = 0u; iy < ny_s; ++iy) { \
+            uint iyn = (iy + 1u < ny_s) ? (iy + 1u) : 0u; \
+            for (uint ix = 0u; ix < nx_s; ++ix) { \
+                uint idx = iy * nx_s + ix; \
+                float ds0 = shf_in[s_base + idx] - m_shf; \
+                float dl0 = lhf_in[s_base + idx] - m_lhf; \
+                float dt0 = trad_in[s_base + idx] - m_tr; \
+                float da0 = alb_in[s_base + idx] - m_al; \
+                if (nx_s > 1u) { \
+                    uint ixn = (ix + 1u < nx_s) ? (ix + 1u) : 0u; \
+                    uint inx = iy * nx_s + ixn; \
+                    float ds1 = shf_in[s_base + inx] - m_shf; \
+                    float dl1 = lhf_in[s_base + inx] - m_lhf; \
+                    float dt1 = trad_in[s_base + inx] - m_tr; \
+                    float da1 = alb_in[s_base + inx] - m_al; \
+                    cs_shf += ds0 * ds1; gs_shf += (ds1 - ds0) * (ds1 - ds0) * inv_dxs2; \
+                    cs_lhf += dl0 * dl1; gs_lhf += (dl1 - dl0) * (dl1 - dl0) * inv_dxs2; \
+                    cs_tr  += dt0 * dt1; gs_tr  += (dt1 - dt0) * (dt1 - dt0) * inv_dxs2; \
+                    cs_al  += da0 * da1; \
+                } \
+                if (ny_s > 1u) { \
+                    uint iny = iyn * nx_s + ix; \
+                    float ds1 = shf_in[s_base + iny] - m_shf; \
+                    float dl1 = lhf_in[s_base + iny] - m_lhf; \
+                    float dt1 = trad_in[s_base + iny] - m_tr; \
+                    float da1 = alb_in[s_base + iny] - m_al; \
+                    cs_shf += ds0 * ds1; gs_shf += (ds1 - ds0) * (ds1 - ds0) * inv_dys2; \
+                    cs_lhf += dl0 * dl1; gs_lhf += (dl1 - dl0) * (dl1 - dl0) * inv_dys2; \
+                    cs_tr  += dt0 * dt1; gs_tr  += (dt1 - dt0) * (dt1 - dt0) * inv_dys2; \
+                    cs_al  += da0 * da1; \
+                } \
+            } \
+        } \
+        cs_shf *= inv_ax; gs_shf *= inv_ax; \
+        cs_lhf *= inv_ax; gs_lhf *= inv_ax; \
+        cs_tr  *= inv_ax; gs_tr  *= inv_ax; \
+        cs_al  *= inv_ax; \
+    } \
+    float shf_mi = (v_shf > 1.0e-12f && n_s > 1u) ? clamp(cs_shf / max(v_shf, 1.0e-12f), -1.0f, 1.0f) : 0.0f; \
+    float lhf_mi = (v_lhf > 1.0e-12f && n_s > 1u) ? clamp(cs_lhf / max(v_lhf, 1.0e-12f), -1.0f, 1.0f) : 0.0f; \
+    float tr_mi  = (v_tr  > 1.0e-12f && n_s > 1u) ? clamp(cs_tr  / max(v_tr,  1.0e-12f), -1.0f, 1.0f) : 0.0f; \
+    float alb_mi = (v_al  > 1.0e-12f && n_s > 1u) ? clamp(cs_al  / max(v_al,  1.0e-12f), -1.0f, 1.0f) : 0.0f; \
+    float shf_lp = (v_shf > 1.0e-12f && gs_shf > 1.0e-24f && n_s > 1u) ? (sqrt(max(2.0f * v_shf / gs_shf, 0.0f)) * 1.0e-3f) : 0.0f; \
+    float lhf_lp = (v_lhf > 1.0e-12f && gs_lhf > 1.0e-24f && n_s > 1u) ? (sqrt(max(2.0f * v_lhf / gs_lhf, 0.0f)) * 1.0e-3f) : 0.0f; \
+    float tr_lp  = (v_tr  > 1.0e-12f && gs_tr  > 1.0e-24f && n_s > 1u) ? (sqrt(max(2.0f * v_tr  / gs_tr,  0.0f)) * 1.0e-3f) : 0.0f; \
+    out16[o + 0u]  = clamp(shf_std * 0.01f, 0.0f, 5.0f); \
+    out16[o + 1u]  = shf_mi; \
+    out16[o + 2u]  = aoba_log1p_f(clamp(shf_lp, 0.0f, 200.0f)); \
+    out16[o + 3u]  = clamp(lhf_std * 0.01f, 0.0f, 5.0f); \
+    out16[o + 4u]  = lhf_mi; \
+    out16[o + 5u]  = aoba_log1p_f(clamp(lhf_lp, 0.0f, 200.0f)); \
+    out16[o + 6u]  = rho_sl; \
+    out16[o + 7u]  = clamp(tr_std * 0.2f, 0.0f, 5.0f); \
+    out16[o + 8u]  = tr_mi; \
+    out16[o + 9u]  = aoba_log1p_f(clamp(tr_lp, 0.0f, 200.0f)); \
+    out16[o + 10u] = clamp(alb_std * 5.0f, 0.0f, 5.0f); \
+    out16[o + 11u] = alb_mi;
+
+kernel void ossp_subgrid_struct_sfc_col(
+    device const float* shf_in        [[buffer(0)]],   // [N, n_s]
+    device const float* lhf_in        [[buffer(1)]],   // [N, n_s]
+    device const float* trad_in       [[buffer(2)]],   // [N, n_s]
+    device const float* alb_in        [[buffer(3)]],   // [N, n_s]
+    device float* out16               [[buffer(4)]],   // [N, 16]
+    constant ulong4& u_p0             [[buffer(5)]],   // [N, 0, nys_nxs_pack, ny_nx_pack]
+    constant float4& f_p0             [[buffer(6)]],   // [inv_dx2, inv_dy2, inv_dxs2, inv_dys2]
+    uint c [[thread_position_in_grid]])
+{
+    uint nc = uint(u_p0.x);
+    if (c >= nc) return;
+    AOBA_OSSP_SFC_STRUCT_BODY
+    out16[o + 12u] = 0.0f;
+    out16[o + 13u] = 0.0f;
+    out16[o + 14u] = 0.0f;
+    out16[o + 15u] = 0.0f;
+}
+
 kernel void ossp_subgrid_struct_col(
     device const float* shf_in        [[buffer(0)]],   // [N, n_s]
     device const float* lhf_in        [[buffer(1)]],   // [N, n_s]
@@ -6462,188 +7281,94 @@ kernel void ossp_subgrid_struct_col(
     device const float* qn_4d         [[buffer(4)]],   // [nz, N, n_c]
     device const float* w_4d          [[buffer(5)]],   // [nz+1, N, n_c]
     device float* out16               [[buffer(6)]],   // [N, 16]
-    constant ulong4& u_p0             [[buffer(7)]],   // [N, nz, (ny_s<<16)|nx_s, (ny<<16)|nx]
+    constant ulong4& u_p0             [[buffer(7)]],   // [N, nz, nys_nxs_pack, ny_nx_pack]
     constant float4& f_p0             [[buffer(8)]],   // [inv_dx2, inv_dy2, inv_dxs2, inv_dys2]
-    uint c [[thread_position_in_grid]])
+    uint lid   [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
 {
     uint nc = uint(u_p0.x);
+    uint c = tg_id * 64u + lid;
     if (c >= nc) return;
     uint nz = uint(u_p0.y);
-    uint ny_s = uint(u_p0.z) >> 16u;
-    uint nx_s = uint(u_p0.z) & 0xFFFFu;
     uint ny = uint(u_p0.w) >> 16u;
     uint nx = uint(u_p0.w) & 0xFFFFu;
-    uint n_s = ny_s * nx_s;
     uint n_c = ny * nx;
+    if (n_c > 64u) return;
 
     float inv_dx2 = f_p0.x;
     float inv_dy2 = f_p0.y;
-    float inv_dxs2 = f_p0.z;
-    float inv_dys2 = f_p0.w;
+    AOBA_OSSP_SFC_STRUCT_BODY
 
-    float shf_a[64];
-    float lhf_a[64];
-    float tr_a[64];
-    float al_a[64];
-    float qn_a[64];
-
-    float inv_ns = 1.0f / float(max(n_s, 1u));
-    uint s_base = c * n_s;
-    float m_shf = 0.0f, m_lhf = 0.0f, m_tr = 0.0f, m_al = 0.0f;
-    for (uint i = 0u; i < n_s; ++i) {
-        float vs = shf_in[s_base + i];
-        float vl = lhf_in[s_base + i];
-        float vt = trad_in[s_base + i];
-        float va = alb_in[s_base + i];
-        shf_a[i] = vs; lhf_a[i] = vl; tr_a[i] = vt; al_a[i] = va;
-        m_shf += vs; m_lhf += vl; m_tr += vt; m_al += va;
-    }
-    m_shf *= inv_ns; m_lhf *= inv_ns; m_tr *= inv_ns; m_al *= inv_ns;
-
-    float v_shf = 0.0f, v_lhf = 0.0f, v_tr = 0.0f, v_al = 0.0f, cov_sl = 0.0f;
-    for (uint i = 0u; i < n_s; ++i) {
-        float ds = shf_a[i] - m_shf;
-        float dl = lhf_a[i] - m_lhf;
-        float dt = tr_a[i] - m_tr;
-        float da = al_a[i] - m_al;
-        shf_a[i] = ds; lhf_a[i] = dl; tr_a[i] = dt; al_a[i] = da;
-        v_shf += ds * ds; v_lhf += dl * dl; v_tr += dt * dt; v_al += da * da;
-        cov_sl += ds * dl;
-    }
-    v_shf *= inv_ns; v_lhf *= inv_ns; v_tr *= inv_ns; v_al *= inv_ns; cov_sl *= inv_ns;
-    float shf_std = sqrt(max(v_shf, 0.0f));
-    float lhf_std = sqrt(max(v_lhf, 0.0f));
-    float tr_std = sqrt(max(v_tr, 0.0f));
-    float alb_std = sqrt(max(v_al, 0.0f));
-    float den_sl = shf_std * lhf_std;
-    float rho_sl = (den_sl > 1.0e-4f) ? clamp(cov_sl / max(den_sl, 1.0e-4f), -1.0f, 1.0f) : 0.0f;
-
-    float cs_shf = 0.0f, gs_shf = 0.0f;
-    float cs_lhf = 0.0f, gs_lhf = 0.0f;
-    float cs_tr = 0.0f, gs_tr = 0.0f;
-    float cs_al = 0.0f;
-    uint n_ax_s = ((nx_s > 1u) ? 1u : 0u) + ((ny_s > 1u) ? 1u : 0u);
-    if (n_ax_s > 0u) {
-        float inv_ax = inv_ns / float(n_ax_s);
-        for (uint iy = 0u; iy < ny_s; ++iy) {
-            uint iyn = (iy + 1u < ny_s) ? (iy + 1u) : 0u;
-            for (uint ix = 0u; ix < nx_s; ++ix) {
-                uint idx = iy * nx_s + ix;
-                if (nx_s > 1u) {
-                    uint ixn = (ix + 1u < nx_s) ? (ix + 1u) : 0u;
-                    uint inx = iy * nx_s + ixn;
-                    float ds0 = shf_a[idx], ds1 = shf_a[inx];
-                    float dl0 = lhf_a[idx], dl1 = lhf_a[inx];
-                    float dt0 = tr_a[idx],  dt1 = tr_a[inx];
-                    float da0 = al_a[idx],  da1 = al_a[inx];
-                    cs_shf += ds0 * ds1; gs_shf += (ds1 - ds0) * (ds1 - ds0) * inv_dxs2;
-                    cs_lhf += dl0 * dl1; gs_lhf += (dl1 - dl0) * (dl1 - dl0) * inv_dxs2;
-                    cs_tr  += dt0 * dt1; gs_tr  += (dt1 - dt0) * (dt1 - dt0) * inv_dxs2;
-                    cs_al  += da0 * da1;
-                }
-                if (ny_s > 1u) {
-                    uint iny = iyn * nx_s + ix;
-                    float ds0 = shf_a[idx], ds1 = shf_a[iny];
-                    float dl0 = lhf_a[idx], dl1 = lhf_a[iny];
-                    float dt0 = tr_a[idx],  dt1 = tr_a[iny];
-                    float da0 = al_a[idx],  da1 = al_a[iny];
-                    cs_shf += ds0 * ds1; gs_shf += (ds1 - ds0) * (ds1 - ds0) * inv_dys2;
-                    cs_lhf += dl0 * dl1; gs_lhf += (dl1 - dl0) * (dl1 - dl0) * inv_dys2;
-                    cs_tr  += dt0 * dt1; gs_tr  += (dt1 - dt0) * (dt1 - dt0) * inv_dys2;
-                    cs_al  += da0 * da1;
-                }
+    threadgroup float sm_qn[64 * 64];
+    uint q_off = lid * 64u;
+    float qn_std = 0.0f, qn_mi = 0.0f, qn_lp = 0.0f, w_rms = 0.0f;
+    if (nz > 0u) {
+        // Column-mean q_n [n_c] and w_rms across [nz+1, n_c]
+        for (uint i = 0u; i < n_c; ++i) sm_qn[q_off + i] = 0.0f;
+        float w2_sum = 0.0f;
+        uint stride_k = nc * n_c;
+        uint c_off = c * n_c;
+        for (uint k = 0u; k < nz; ++k) {
+            uint kb = k * stride_k + c_off;
+            for (uint i = 0u; i < n_c; ++i) {
+                sm_qn[q_off + i] += qn_4d[kb + i];
+                float wv = w_4d[kb + i];
+                w2_sum += wv * wv;
             }
         }
-        cs_shf *= inv_ax; gs_shf *= inv_ax;
-        cs_lhf *= inv_ax; gs_lhf *= inv_ax;
-        cs_tr  *= inv_ax; gs_tr  *= inv_ax;
-        cs_al  *= inv_ax;
-    }
-
-    float shf_mi = (v_shf > 1.0e-12f && n_s > 1u) ? clamp(cs_shf / max(v_shf, 1.0e-12f), -1.0f, 1.0f) : 0.0f;
-    float lhf_mi = (v_lhf > 1.0e-12f && n_s > 1u) ? clamp(cs_lhf / max(v_lhf, 1.0e-12f), -1.0f, 1.0f) : 0.0f;
-    float tr_mi  = (v_tr  > 1.0e-12f && n_s > 1u) ? clamp(cs_tr  / max(v_tr,  1.0e-12f), -1.0f, 1.0f) : 0.0f;
-    float alb_mi = (v_al  > 1.0e-12f && n_s > 1u) ? clamp(cs_al  / max(v_al,  1.0e-12f), -1.0f, 1.0f) : 0.0f;
-    float shf_lp = (v_shf > 1.0e-12f && gs_shf > 1.0e-24f && n_s > 1u) ? (sqrt(max(2.0f * v_shf / gs_shf, 0.0f)) * 1.0e-3f) : 0.0f;
-    float lhf_lp = (v_lhf > 1.0e-12f && gs_lhf > 1.0e-24f && n_s > 1u) ? (sqrt(max(2.0f * v_lhf / gs_lhf, 0.0f)) * 1.0e-3f) : 0.0f;
-    float tr_lp  = (v_tr  > 1.0e-12f && gs_tr  > 1.0e-24f && n_s > 1u) ? (sqrt(max(2.0f * v_tr  / gs_tr,  0.0f)) * 1.0e-3f) : 0.0f;
-
-    // Column-mean q_n [n_c] and w_rms across [nz+1, n_c]
-    for (uint i = 0u; i < n_c; ++i) qn_a[i] = 0.0f;
-    float w2_sum = 0.0f;
-    uint stride_k = nc * n_c;
-    uint c_off = c * n_c;
-    for (uint k = 0u; k < nz; ++k) {
-        uint kb = k * stride_k + c_off;
+        uint kb_top = nz * stride_k + c_off;
         for (uint i = 0u; i < n_c; ++i) {
-            qn_a[i] += qn_4d[kb + i];
-            float wv = w_4d[kb + i];
+            float wv = w_4d[kb_top + i];
             w2_sum += wv * wv;
         }
-    }
-    uint kb_top = nz * stride_k + c_off;
-    for (uint i = 0u; i < n_c; ++i) {
-        float wv = w_4d[kb_top + i];
-        w2_sum += wv * wv;
-    }
-    float inv_nz = 1.0f / float(max(nz, 1u));
-    float inv_nc = 1.0f / float(max(n_c, 1u));
-    float w_rms = sqrt(max(w2_sum / float(max((nz + 1u) * n_c, 1u)), 0.0f));
+        float inv_nz = 1.0f / float(max(nz, 1u));
+        float inv_nc = 1.0f / float(max(n_c, 1u));
+        w_rms = sqrt(max(w2_sum / float(max((nz + 1u) * n_c, 1u)), 0.0f));
 
-    float m_qn = 0.0f;
-    for (uint i = 0u; i < n_c; ++i) {
-        qn_a[i] *= inv_nz;
-        m_qn += qn_a[i];
-    }
-    m_qn *= inv_nc;
-    float v_qn = 0.0f;
-    for (uint i = 0u; i < n_c; ++i) {
-        float dq = qn_a[i] - m_qn;
-        qn_a[i] = dq;
-        v_qn += dq * dq;
-    }
-    v_qn *= inv_nc;
-    float qn_std = sqrt(max(v_qn, 0.0f));
-    float cs_qn = 0.0f, gs_qn = 0.0f;
-    uint n_ax_c = ((nx > 1u) ? 1u : 0u) + ((ny > 1u) ? 1u : 0u);
-    if (n_ax_c > 0u) {
-        float inv_ax = inv_nc / float(n_ax_c);
-        for (uint iy = 0u; iy < ny; ++iy) {
-            uint iyn = (iy + 1u < ny) ? (iy + 1u) : 0u;
-            for (uint ix = 0u; ix < nx; ++ix) {
-                uint idx = iy * nx + ix;
-                if (nx > 1u) {
-                    uint ixn = (ix + 1u < nx) ? (ix + 1u) : 0u;
-                    float d0 = qn_a[idx], d1 = qn_a[iy * nx + ixn];
-                    cs_qn += d0 * d1;
-                    gs_qn += (d1 - d0) * (d1 - d0) * inv_dx2;
-                }
-                if (ny > 1u) {
-                    float d0 = qn_a[idx], d1 = qn_a[iyn * nx + ix];
-                    cs_qn += d0 * d1;
-                    gs_qn += (d1 - d0) * (d1 - d0) * inv_dy2;
+        float m_qn = 0.0f;
+        for (uint i = 0u; i < n_c; ++i) {
+            float qm = sm_qn[q_off + i] * inv_nz;
+            sm_qn[q_off + i] = qm;
+            m_qn += qm;
+        }
+        m_qn *= inv_nc;
+        float v_qn = 0.0f;
+        for (uint i = 0u; i < n_c; ++i) {
+            float dq = sm_qn[q_off + i] - m_qn;
+            sm_qn[q_off + i] = dq;
+            v_qn += dq * dq;
+        }
+        v_qn *= inv_nc;
+        qn_std = sqrt(max(v_qn, 0.0f));
+        float cs_qn = 0.0f, gs_qn = 0.0f;
+        uint n_ax_c = ((nx > 1u) ? 1u : 0u) + ((ny > 1u) ? 1u : 0u);
+        if (n_ax_c > 0u) {
+            float inv_ax = inv_nc / float(n_ax_c);
+            for (uint iy = 0u; iy < ny; ++iy) {
+                uint iyn = (iy + 1u < ny) ? (iy + 1u) : 0u;
+                for (uint ix = 0u; ix < nx; ++ix) {
+                    uint idx = iy * nx + ix;
+                    float d0 = sm_qn[q_off + idx];
+                    if (nx > 1u) {
+                        uint ixn = (ix + 1u < nx) ? (ix + 1u) : 0u;
+                        float d1 = sm_qn[q_off + iy * nx + ixn];
+                        cs_qn += d0 * d1;
+                        gs_qn += (d1 - d0) * (d1 - d0) * inv_dx2;
+                    }
+                    if (ny > 1u) {
+                        float d1 = sm_qn[q_off + iyn * nx + ix];
+                        cs_qn += d0 * d1;
+                        gs_qn += (d1 - d0) * (d1 - d0) * inv_dy2;
+                    }
                 }
             }
+            cs_qn *= inv_ax;
+            gs_qn *= inv_ax;
         }
-        cs_qn *= inv_ax;
-        gs_qn *= inv_ax;
+        qn_mi = (v_qn > 1.0e-12f && n_c > 1u) ? clamp(cs_qn / max(v_qn, 1.0e-12f), -1.0f, 1.0f) : 0.0f;
+        qn_lp = (v_qn > 1.0e-12f && gs_qn > 1.0e-24f && n_c > 1u) ? (sqrt(max(2.0f * v_qn / gs_qn, 0.0f)) * 1.0e-3f) : 0.0f;
     }
-    float qn_mi = (v_qn > 1.0e-12f && n_c > 1u) ? clamp(cs_qn / max(v_qn, 1.0e-12f), -1.0f, 1.0f) : 0.0f;
-    float qn_lp = (v_qn > 1.0e-12f && gs_qn > 1.0e-24f && n_c > 1u) ? (sqrt(max(2.0f * v_qn / gs_qn, 0.0f)) * 1.0e-3f) : 0.0f;
 
-    uint o = c * 16u;
-    out16[o + 0u]  = clamp(shf_std * 0.01f, 0.0f, 5.0f);
-    out16[o + 1u]  = shf_mi;
-    out16[o + 2u]  = aoba_log1p_f(clamp(shf_lp, 0.0f, 200.0f));
-    out16[o + 3u]  = clamp(lhf_std * 0.01f, 0.0f, 5.0f);
-    out16[o + 4u]  = lhf_mi;
-    out16[o + 5u]  = aoba_log1p_f(clamp(lhf_lp, 0.0f, 200.0f));
-    out16[o + 6u]  = rho_sl;
-    out16[o + 7u]  = clamp(tr_std * 0.2f, 0.0f, 5.0f);
-    out16[o + 8u]  = tr_mi;
-    out16[o + 9u]  = aoba_log1p_f(clamp(tr_lp, 0.0f, 200.0f));
-    out16[o + 10u] = clamp(alb_std * 5.0f, 0.0f, 5.0f);
-    out16[o + 11u] = alb_mi;
     out16[o + 12u] = aoba_log1p_f(max(qn_std, 0.0f) * 1.0e3f);
     out16[o + 13u] = qn_mi;
     out16[o + 14u] = aoba_log1p_f(clamp(qn_lp, 0.0f, 200.0f));
@@ -8366,9 +9091,13 @@ kernel void scvt_fast_cell_hevi_128(
     float T_dag[128];
 #define _HEVI_MD128(k, cidx) (m_dag[(k)])
 #define _HEVI_TD128(k, cidx) (T_dag[(k)])
-    AOBA_SCVT_FAST_CELL_HEVI_BODY(128u, _HEVI_MD128, _HEVI_TD128)
+#define _HEVI_DP128_DECL float dp[128]
+#define _HEVI_DP128(m, cidx) (dp[(m)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(128u, _HEVI_MD128, _HEVI_TD128, _HEVI_DP128_DECL, _HEVI_DP128)
 #undef _HEVI_MD128
 #undef _HEVI_TD128
+#undef _HEVI_DP128_DECL
+#undef _HEVI_DP128
 }
 
 kernel void scvt_fast_cell_hevi_128_l2(
@@ -8402,9 +9131,13 @@ kernel void scvt_fast_cell_hevi_128_l2(
 {
 #define _HEVI_MD128_L2(k, cidx) (m_n[(cidx)])
 #define _HEVI_TD128_L2(k, cidx) (Thm_n[(cidx)])
-    AOBA_SCVT_FAST_CELL_HEVI_BODY(128u, _HEVI_MD128_L2, _HEVI_TD128_L2)
+#define _HEVI_DP128_L2_DECL typedef float _aoba_dp_l2_128_t
+#define _HEVI_DP128_L2(m, cidx) (w_n[(cidx)])
+    AOBA_SCVT_FAST_CELL_HEVI_BODY(128u, _HEVI_MD128_L2, _HEVI_TD128_L2, _HEVI_DP128_L2_DECL, _HEVI_DP128_L2)
 #undef _HEVI_MD128_L2
 #undef _HEVI_TD128_L2
+#undef _HEVI_DP128_L2_DECL
+#undef _HEVI_DP128_L2
 }
 
 kernel void crm_mynn_col_128(
@@ -8440,7 +9173,7 @@ kernel void crm_mynn_col_128(
     uint M = uint(u_dim.y);
     uint dz_cols = uint(u_dim.z);
     if (m >= M || nz < 2u || nz > 128u) return;
-    uint col_dz = (dz_cols > 1u) ? m : 0u;
+    uint col_dz = (dz_cols == M) ? m : ((dz_cols > 1u) ? (m / max(M / dz_cols, 1u)) : 0u);
     uint n_int = nz - 1u;
     bool no_sat_adj = (u_dim.w != 0u);
 
@@ -8520,8 +9253,8 @@ kernel void crm_mynn_col_128(
     float af_ratio = (A1 * F1) / (A2 * F2);
     float inv_af_ratio = 1.0f / af_ratio;
 
-    // Compact 8x[64] stack (2,048 B vs 36x[64] = 9,216 B): eliminates register spills!
-    float km_a[128], kh_a[128], prod_c[128], l_c[128];
+    // Compact 6x[128] stack (3,072 B): eliminates register spills!
+    float prod_c[128], l_c[128];
     float cp_a[128], invp_a[128], dp0_a[128], dp1_a[128];
 
     // Pass 2 (streaming 2-scalar sliding window): diagnose Km, Kh, l_c, prod_c
@@ -8642,8 +9375,6 @@ kernel void crm_mynn_col_128(
 
             float km = clamp(l_master * q_int * s_m, 0.0f, 500.0f);
             float kh = clamp(l_master * q_int * s_h, 0.0f, 500.0f);
-            km_a[i] = km;
-            kh_a[i] = kh;
             km_out[i * M + m] = km;
             kh_out[i * M + m] = kh;
 
@@ -8674,7 +9405,7 @@ kernel void crm_mynn_col_128(
             if (k < n_int) {
                 rd_nxt = rho_d[(k + 1u) * M + m];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * 3.0f * (0.5f * (rd_cur + rd_nxt)) * km_a[k] / max(zc_nxt - zc_cur, 1.0f);
+                fc_up = dt * 3.0f * (0.5f * (rd_cur + rd_nxt)) * km_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
             }
             float dl_k = -fc_dn * inv_mass;
             float du_k = -fc_up * inv_mass;
@@ -8736,7 +9467,7 @@ kernel void crm_mynn_col_128(
                 uint idx_n = (k + 1u) * M + m;
                 rd_nxt = rho_d[idx_n];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * km_a[k] / max(zc_nxt - zc_cur, 1.0f);
+                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * km_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
                 u_up = u_in[idx_n];
                 v_up = v_in[idx_n];
             }
@@ -8757,8 +9488,8 @@ kernel void crm_mynn_col_128(
             float ip_v = 1.0f / max((k == 0u) ? diag_v : (diag_v - dl_k * cpv), 1.0e-12f);
             cpv = du_k * ip_v;
             dpv = ((k == 0u) ? rhs_v : (rhs_v - dl_k * dpv)) * ip_v;
-            invp_a[k] = cpv;
-            dp1_a[k] = dpv;
+            prod_c[k] = cpv;
+            l_c[k] = dpv;
 
             fc_dn = fc_up;
             rd_cur = rd_nxt;
@@ -8769,19 +9500,19 @@ kernel void crm_mynn_col_128(
             v_cur = v_up;
         }
         float xu = dp0_a[n_int];
-        float xv = dp1_a[n_int];
+        float xv = l_c[n_int];
         dp0_a[n_int] = xu;
-        dp1_a[n_int] = xv;
+        l_c[n_int] = xv;
         for (int ki = int(n_int) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             xu = dp0_a[k] - cp_a[k] * xu;
-            xv = dp1_a[k] - invp_a[k] * xv;
+            xv = l_c[k] - prod_c[k] * xv;
             dp0_a[k] = xu;
-            dp1_a[k] = xv;
+            l_c[k] = xv;
         }
         // Pass 4b: telescoping flux reconstruction + exact discrete KE frictional dissipation
         float tx_eff = rem_u - r_u * (u0 + dp0_a[0]);
-        float ty_eff = rem_v - r_v * (v0 + dp1_a[0]);
+        float ty_eff = rem_v - r_v * (v0 + l_c[0]);
         float rd_f = rho_d[m];
         float zc_f = z_c[col_dz];
         float u_ic = u0;
@@ -8799,9 +9530,9 @@ kernel void crm_mynn_col_128(
                 zc_n = z_c[(k + 1u) * dz_cols + col_dz];
                 u_in_n = u_in[idx_n];
                 v_in_n = v_in[idx_n];
-                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 fu_up = fc_m * ((u_in_n - u_ic) + (dp0_a[k + 1u] - dp0_a[k]));
-                fv_up = fc_m * ((v_in_n - v_ic) + (dp1_a[k + 1u] - dp1_a[k]));
+                fv_up = fc_m * ((v_in_n - v_ic) + (l_c[k + 1u] - l_c[k]));
             }
             u_out[idx] = u_ic + (fu_up - fu_dn + ((k == 0u) ? (dt * tx_eff) : 0.0f)) * inv_mass;
             v_out[idx] = v_ic + (fv_up - fv_dn + ((k == 0u) ? (dt * ty_eff) : 0.0f)) * inv_mass;
@@ -8829,7 +9560,7 @@ kernel void crm_mynn_col_128(
                 float zc_n = z_c[(k + 1u) * dz_cols + col_dz];
                 float u_n = u_out[(k + 1u) * M + m];
                 float v_n = v_out[(k + 1u) * M + m];
-                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_m = dt * (0.5f * (rd_f + rd_n)) * km_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 float du_i = u_n - u_f;
                 float dv_i = v_n - v_f;
                 de_up_half = 0.5f * fc_m * (du_i * du_i + dv_i * dv_i);
@@ -8839,13 +9570,13 @@ kernel void crm_mynn_col_128(
                 u_f = u_n;
                 v_f = v_n;
             }
-            invp_a[k] = clamp(de_k / (cp_d * mass_k), 0.0f, 2.0f);
+            thm_out[idx] = clamp(de_k / (cp_d * mass_k), 0.0f, 2.0f);
             de_dn_half = de_up_half;
         }
     }
 
     // Pass 5: single-factorization fused scalar (theta / q) increment-form tridiagonal solve
-    // + telescoping flux reconstruction (reuses dead km_a/prod_c/l_c -> 0 extra stack arrays!)
+    // + telescoping flux reconstruction (reuses 4 SMEM arrays + write-only output staging -> 0 extra stack arrays!)
     float cp_eff0 = cp_d + cp_v * qv0;
     float shf_num = dt * (shf_sfc / (cp_eff0 * exn0));
     float evap_num = dt * evap_sfc;
@@ -8856,23 +9587,9 @@ kernel void crm_mynn_col_128(
     float cp_prev = 0.0f;
 
     if (!no_sat_adj) {
-        for (uint k = 0u; k < nz; ++k) {
-            uint idx = k * M + m;
-            float rd = rho_d[idx];
-            float thm = thm_in[idx];
-            float qv = max(qv_in[idx], 0.0f);
-            float qc = qc_in[idx];
-            float qi = qi_in[idx];
-            float arg = max(rd * thm * inv_pref_rd, 1.0e-8f);
-            float exner = exp2(gk * log2(arg));
-            float pres = p_ref * arg * exner;
-            float theta = thm / (1.0f + rv_ov_rd * qv);
-            prod_c[k] = theta - (lv0 * qc + ls0 * qi) / (cp_d * exner);
-            km_a[k] = exner;
-            l_c[k] = pres;
-        }
+        float thl0 = (thm_in[m] / (1.0f + rv_ov_rd * qv0)) - (lv0 * qc_in[m] + ls0 * qi_in[m]) / (cp_d * exn0);
         float d_thl = 0.0f, d_qn = 0.0f;
-        float thl_dn = prod_c[0], thl_cur = thl_dn;
+        float thl_dn = thl0, thl_cur = thl0;
         float qn_dn = qn_in[m], qn_cur = qn_dn;
         for (uint k = 0u; k < nz; ++k) {
             float inv_mass = 1.0f / (rd_cur * dz_c[k * dz_cols + col_dz]);
@@ -8885,8 +9602,14 @@ kernel void crm_mynn_col_128(
                 uint idx_n = (k + 1u) * M + m;
                 rd_nxt = rho_d[idx_n];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_a[k] / max(zc_nxt - zc_cur, 1.0f);
-                thl_up = prod_c[k + 1u];
+                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
+                float thm_n = thm_in[idx_n];
+                float qv_n = max(qv_in[idx_n], 0.0f);
+                float qc_n = qc_in[idx_n];
+                float qi_n = qi_in[idx_n];
+                float arg_n = max(rd_nxt * thm_n * inv_pref_rd, 1.0e-8f);
+                float exn_n = exp2(gk * log2(arg_n));
+                thl_up = (thm_n / (1.0f + rv_ov_rd * qv_n)) - (lv0 * qc_n + ls0 * qi_n) / (cp_d * exn_n);
                 qn_up = qn_in[idx_n];
             }
             float dl_k = -fc_dn * inv_mass;
@@ -8901,7 +9624,7 @@ kernel void crm_mynn_col_128(
             d_thl = ((k == 0u) ? rhs_thl : (rhs_thl - dl_k * d_thl)) * inv_p;
             d_qn  = ((k == 0u) ? rhs_qn  : (rhs_qn  - dl_k * d_qn))  * inv_p;
             dp0_a[k] = d_thl;
-            dp1_a[k] = d_qn;
+            l_c[k]   = d_qn;
 
             fc_dn = fc_up;
             rd_cur = rd_nxt;
@@ -8912,42 +9635,52 @@ kernel void crm_mynn_col_128(
             qn_cur = qn_up;
         }
         float x_thl = dp0_a[n_int];
-        float x_qn  = dp1_a[n_int];
+        float x_qn  = l_c[n_int];
         dp0_a[n_int] = x_thl;
-        dp1_a[n_int] = x_qn;
+        l_c[n_int]   = x_qn;
         for (int ki = int(n_int) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             float cpk = cp_a[k];
             x_thl = dp0_a[k] - cpk * x_thl;
-            x_qn  = dp1_a[k] - cpk * x_qn;
+            x_qn  = l_c[k]   - cpk * x_qn;
             dp0_a[k] = x_thl;
-            dp1_a[k] = x_qn;
+            l_c[k]   = x_qn;
         }
         float rd_f = rho_d[m];
         float zc_f = z_c[col_dz];
         float f_thl_dn = 0.0f, f_qn_dn = 0.0f;
-        float thl_f = prod_c[0], qn_f = qn_in[m];
+        float thl_f = thl0, qn_f = qn_in[m];
+        float arg_f = max(rd_f * thm_in[m] * inv_pref_rd, 1.0e-8f);
+        float exn_k = exn0;
         for (uint k = 0u; k < nz; ++k) {
             uint idx = k * M + m;
             float inv_mass = 1.0f / (rd_f * dz_c[k * dz_cols + col_dz]);
             float rd_n = 0.0f, zc_n = zc_f, thl_n = thl_f, qn_n = qn_f;
+            float arg_n = arg_f, exn_n = exn_k;
             float f_thl_up = 0.0f, f_qn_up = 0.0f;
             if (k < n_int) {
                 uint idx_n = (k + 1u) * M + m;
                 rd_n = rho_d[idx_n];
                 zc_n = z_c[(k + 1u) * dz_cols + col_dz];
-                thl_n = prod_c[k + 1u];
+                float thm_n = thm_in[idx_n];
+                float qv_n = max(qv_in[idx_n], 0.0f);
+                float qc_n = qc_in[idx_n];
+                float qi_n = qi_in[idx_n];
+                arg_n = max(rd_n * thm_n * inv_pref_rd, 1.0e-8f);
+                exn_n = exp2(gk * log2(arg_n));
+                thl_n = (thm_n / (1.0f + rv_ov_rd * qv_n)) - (lv0 * qc_n + ls0 * qi_n) / (cp_d * exn_n);
                 qn_n = qn_in[idx_n];
-                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 f_thl_up = fc_k * ((thl_n - thl_f) + (dp0_a[k + 1u] - dp0_a[k]));
-                f_qn_up  = fc_k * ((qn_n  - qn_f)  + (dp1_a[k + 1u] - dp1_a[k]));
+                f_qn_up  = fc_k * ((qn_n  - qn_f)  + (l_c[k + 1u]   - l_c[k]));
             }
             float thl_new = thl_f + (f_thl_up - f_thl_dn + ((k == 0u) ? shf_num : 0.0f)) * inv_mass;
             float qn_new  = max(qn_f + (f_qn_up - f_qn_dn + ((k == 0u) ? evap_num : 0.0f)) * inv_mass, 0.0f);
-            float exn_k = km_a[k];
-            float thl_f_h = thl_new + invp_a[k] / max(exn_k, 0.005f);
+            float pres_k = p_ref * arg_f * exn_k;
+            float dT_fric_k = thm_out[idx];
+            float thl_f_h = thl_new + dT_fric_k / max(exn_k, 0.005f);
             float t_new, qv_new, qc_new, qi_new, qsat_u;
-            mp_sat_adj(thl_f_h * exn_k, l_c[k], qn_new, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
+            mp_sat_adj(thl_f_h * exn_k, pres_k, qn_new, e_tr, t_frz, t_ice, t_liq, eps_w, lv0, ls0, cp_d, t_new, qv_new, qc_new, qi_new, qsat_u);
             qn_out[idx]  = qn_new;
             qv_out[idx]  = qv_new;
             qc_out[idx]  = qc_new;
@@ -8959,6 +9692,8 @@ kernel void crm_mynn_col_128(
             zc_f = zc_n;
             thl_f = thl_n;
             qn_f = qn_n;
+            arg_f = arg_n;
+            exn_k = exn_n;
         }
     } else {
         float th_dn, qv_dn, qc_dn, qi_dn;
@@ -8990,7 +9725,7 @@ kernel void crm_mynn_col_128(
                 uint idx_n = (k + 1u) * M + m;
                 rd_nxt = rho_d[idx_n];
                 zc_nxt = z_c[(k + 1u) * dz_cols + col_dz];
-                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_a[k] / max(zc_nxt - zc_cur, 1.0f);
+                fc_up = dt * (0.5f * (rd_cur + rd_nxt)) * kh_out[k * M + m] / max(zc_nxt - zc_cur, 1.0f);
                 float thm_u = thm_in[idx_n];
                 float qv_ru = max(qv_in[idx_n], 0.0f);
                 th_up = thm_u / (1.0f + rv_ov_rd * qv_ru);
@@ -9015,7 +9750,7 @@ kernel void crm_mynn_col_128(
             float thm_k = thm_in[idx];
             float arg_k = max(rd_cur * thm_k * inv_pref_rd, 1.0e-8f);
             float exn_k = exp2(gk * log2(arg_k));
-            invp_a[k] = invp_a[k] / max(exn_k, 0.005f);  // Convert dT_fric [K] -> dtheta_fric [K]
+            thm_out[idx] = thm_out[idx] / max(exn_k, 0.005f);  // Convert dT_fric [K] -> dtheta_fric [K]
 
             float rhs_th = (fc_up * (th_up - th_cur) - fc_dn * (th_cur - th_dn) + ((k == 0u) ? shf_num : 0.0f)) * inv_mass;
             float rhs_qv = (fc_up * (qv_up - qv_cur) - fc_dn * (qv_cur - qv_dn) + ((k == 0u) ? evap_num : 0.0f)) * inv_mass;
@@ -9025,10 +9760,10 @@ kernel void crm_mynn_col_128(
             d_qv = ((k == 0u) ? rhs_qv : (rhs_qv - dl_k * d_qv)) * inv_p;
             d_qc = ((k == 0u) ? rhs_qc : (rhs_qc - dl_k * d_qc)) * inv_p;
             d_qi = ((k == 0u) ? rhs_qi : (rhs_qi - dl_k * d_qi)) * inv_p;
-            dp0_a[k]  = d_th;
-            dp1_a[k]  = d_qv;
-            prod_c[k] = d_qc;
-            l_c[k]    = d_qi;
+            dp0_a[k]   = d_th;
+            l_c[k]     = d_qv;
+            prod_c[k]  = d_qc;
+            qi_out[idx] = d_qi;
 
             fc_dn = fc_up;
             rd_cur = rd_nxt;
@@ -9036,16 +9771,16 @@ kernel void crm_mynn_col_128(
             th_dn = th_cur; qv_dn = qv_cur; qc_dn = qc_cur; qi_dn = qi_cur;
             th_cur = th_up; qv_cur = qv_up; qc_cur = qc_up; qi_cur = qi_up;
         }
-        float x_th = dp0_a[n_int], x_qv = dp1_a[n_int], x_qc = prod_c[n_int], x_qi = l_c[n_int];
-        dp0_a[n_int] = x_th; dp1_a[n_int] = x_qv; prod_c[n_int] = x_qc; l_c[n_int] = x_qi;
+        float x_th = dp0_a[n_int], x_qv = l_c[n_int], x_qc = prod_c[n_int], x_qi = qi_out[n_int * M + m];
+        dp0_a[n_int] = x_th; l_c[n_int] = x_qv; prod_c[n_int] = x_qc; qi_out[n_int * M + m] = x_qi;
         for (int ki = int(n_int) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             float cpk = cp_a[k];
-            x_th = dp0_a[k]  - cpk * x_th;
-            x_qv = dp1_a[k]  - cpk * x_qv;
-            x_qc = prod_c[k] - cpk * x_qc;
-            x_qi = l_c[k]    - cpk * x_qi;
-            dp0_a[k] = x_th; dp1_a[k] = x_qv; prod_c[k] = x_qc; l_c[k] = x_qi;
+            x_th = dp0_a[k]        - cpk * x_th;
+            x_qv = l_c[k]          - cpk * x_qv;
+            x_qc = prod_c[k]       - cpk * x_qc;
+            x_qi = qi_out[k * M + m] - cpk * x_qi;
+            dp0_a[k] = x_th; l_c[k] = x_qv; prod_c[k] = x_qc; qi_out[k * M + m] = x_qi;
         }
         float rd_f = rho_d[m];
         float zc_f = z_c[col_dz];
@@ -9066,16 +9801,19 @@ kernel void crm_mynn_col_128(
             }
             qv_f = max(qn_k - qc_f - qi_f, 0.0f);
         }
+        float d_qi_cur = qi_out[m];
         for (uint k = 0u; k < nz; ++k) {
             uint idx = k * M + m;
             float inv_mass = 1.0f / (rd_f * dz_c[k * dz_cols + col_dz]);
             float rd_n = 0.0f, zc_n = zc_f;
             float th_n = th_f, qv_n = qv_f, qc_n = qc_f, qi_n = qi_f;
+            float d_qi_nxt = d_qi_cur;
             float f_th_up = 0.0f, f_qv_up = 0.0f, f_qc_up = 0.0f, f_qi_up = 0.0f;
             if (k < n_int) {
                 uint idx_n = (k + 1u) * M + m;
                 rd_n = rho_d[idx_n];
                 zc_n = z_c[(k + 1u) * dz_cols + col_dz];
+                d_qi_nxt = qi_out[idx_n];
                 float thm_u = thm_in[idx_n];
                 float qv_ru = max(qv_in[idx_n], 0.0f);
                 th_n = thm_u / (1.0f + rv_ov_rd * qv_ru);
@@ -9089,25 +9827,3498 @@ kernel void crm_mynn_col_128(
                     qi_n *= sc;
                 }
                 qv_n = max(qn_u - qc_n - qi_n, 0.0f);
-                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_a[k] / max(zc_n - zc_f, 1.0f);
+                float fc_k = dt * (0.5f * (rd_f + rd_n)) * kh_out[k * M + m] / max(zc_n - zc_f, 1.0f);
                 f_th_up = fc_k * ((th_n - th_f) + (dp0_a[k + 1u]  - dp0_a[k]));
-                f_qv_up = fc_k * ((qv_n - qv_f) + (dp1_a[k + 1u]  - dp1_a[k]));
+                f_qv_up = fc_k * ((qv_n - qv_f) + (l_c[k + 1u]    - l_c[k]));
                 f_qc_up = fc_k * ((qc_n - qc_f) + (prod_c[k + 1u] - prod_c[k]));
-                f_qi_up = fc_k * ((qi_n - qi_f) + (l_c[k + 1u]    - l_c[k]));
+                f_qi_up = fc_k * ((qi_n - qi_f) + (d_qi_nxt       - d_qi_cur));
             }
             float th_new = th_f + (f_th_up - f_th_dn + ((k == 0u) ? shf_num : 0.0f)) * inv_mass;
             float qv_new = max(qv_f + (f_qv_up - f_qv_dn + ((k == 0u) ? evap_num : 0.0f)) * inv_mass, 0.0f);
             float qc_new = max(qc_f + (f_qc_up - f_qc_dn) * inv_mass, 0.0f);
             float qi_new = max(qi_f + (f_qi_up - f_qi_dn) * inv_mass, 0.0f);
+            float dth_fric_k = thm_out[idx];
             qv_out[idx]  = qv_new;
             qc_out[idx]  = qc_new;
             qi_out[idx]  = qi_new;
             qn_out[idx]  = qv_new + qc_new + qi_new;
-            thm_out[idx] = (th_new + invp_a[k]) * (1.0f + rv_ov_rd * qv_new);
+            thm_out[idx] = (th_new + dth_fric_k) * (1.0f + rv_ov_rd * qv_new);
             f_th_dn = f_th_up; f_qv_dn = f_qv_up; f_qc_dn = f_qc_up; f_qi_dn = f_qi_up;
             rd_f = rd_n; zc_f = zc_n;
             th_f = th_n; qv_f = qv_n; qc_f = qc_n; qi_f = qi_n;
+            d_qi_cur = d_qi_nxt;
         }
+    }
+}
+
+// =========================================================================
+// 21. Threadgroup-Fused 3D CRM FCT & RK3-HEVI Kernels
+//     Supports ny > 1, nx > 1, ny * nx <= 1600, nz <= 64 (4x4 .. 40x40)
+// =========================================================================
+
+kernel void crm_3d_fct_cstar_prep(
+    device const float* rho_new [[buffer(0)]],
+    device const float* fz      [[buffer(1)]],
+    device const float* dz_c    [[buffer(2)]],
+    device float* c_star_out    [[buffer(3)]], // [nz, M]
+    constant ulong4& u_p0       [[buffer(4)]], // [n_col, dz_cols, nz, stride_c]
+    constant float4& f_p        [[buffer(5)]], // [dt, 0, 0, 0]
+    uint tid                    [[thread_position_in_grid]])
+{
+    ulong n_col_u = u_p0.x;
+    ulong dz_cols_u = u_p0.y;
+    uint nz = uint(u_p0.z);
+    uint stride_c = uint(u_p0.w);
+    ulong M_u = n_col_u * ulong(stride_c);
+    ulong tid_u = ulong(tid);
+    if (tid_u >= M_u || nz == 0u || stride_c == 0u) return;
+
+    ulong col_u = tid_u / ulong(stride_c);
+    ulong col_dz_u = (dz_cols_u > 1ul) ? col_u : 0ul;
+    float dt = f_p.x;
+    float fz_dn = 0.0f;
+    float c_prev = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        ulong loc = ulong(k) * M_u + tid_u;
+        float fz_up = (k + 1u < nz) ? fz[ulong(k + 1u) * M_u + tid_u] : 0.0f;
+        float dz_k = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+        float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f;
+        float c_k = (k + 1u < nz) ? (dt * min(fz_up, 0.0f)) : 0.0f;
+        float b_k = max(rho_new[loc], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f));
+        fz_dn = fz_up;
+        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev);
+        c_prev = (k + 1u < nz) ? (c_k / max(den, 1.0e-20f)) : 0.0f;
+        c_star_out[loc] = c_prev;
+    }
+}
+
+kernel void crm_3d_fct_td_prep4(
+    device const float* rho_new [[buffer(0)]],
+    device const float* fz      [[buffer(1)]],
+    device const float* dz_c    [[buffer(2)]],
+    device float4* td_p_out     [[buffer(3)]], // [nz, M]: (beta, gamma, inv_den, 0)
+    constant ulong4& u_p0       [[buffer(4)]], // [n_col, dz_cols, nz, stride_c]
+    constant float4& f_p        [[buffer(5)]], // [dt, 0, 0, 0]
+    uint tid                    [[thread_position_in_grid]])
+{
+    ulong n_col_u = u_p0.x;
+    ulong dz_cols_u = u_p0.y;
+    uint nz = uint(u_p0.z);
+    uint stride_c = uint(u_p0.w);
+    ulong M_u = n_col_u * ulong(stride_c);
+    ulong tid_u = ulong(tid);
+    if (tid_u >= M_u || nz == 0u || stride_c == 0u) return;
+
+    ulong col_u = tid_u / ulong(stride_c);
+    ulong col_dz_u = (dz_cols_u > 1ul) ? col_u : 0ul;
+    float dt = f_p.x;
+    float fz_dn = 0.0f;
+    float c_prev = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        ulong loc = ulong(k) * M_u + tid_u;
+        float fz_up = (k + 1u < nz) ? fz[ulong(k + 1u) * M_u + tid_u] : 0.0f;
+        float dz_k = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+        float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f;
+        float c_k = (k + 1u < nz) ? (dt * min(fz_up, 0.0f)) : 0.0f;
+        float b_k = max(rho_new[loc], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f));
+        fz_dn = fz_up;
+        float den = (k == 0u) ? b_k : (b_k - a_k * c_prev);
+        float inv_den = 1.0f / max(den, 1.0e-20f);
+        float beta_k = (k > 0u) ? ((-a_k) * inv_den) : 0.0f;
+        c_prev = (k + 1u < nz) ? (c_k * inv_den) : 0.0f;
+        float gamma_k = (k + 1u < nz) ? (-c_prev) : 0.0f;
+        td_p_out[loc] = float4(beta_k, gamma_k, inv_den, 0.0f);
+    }
+}
+
+kernel void crm_3d_fct_quad_flux_td_col(
+    device const float* q0_in     [[buffer(0)]],
+    device const float* q1_in     [[buffer(1)]],
+    device const float* q2_in     [[buffer(2)]],
+    device const float* q3_in     [[buffer(3)]],
+    device const float* rho_old   [[buffer(4)]],
+    device const float* rho_new   [[buffer(5)]],
+    device const float* fx        [[buffer(6)]],
+    device const float* fy        [[buffer(7)]],
+    device const float* fz        [[buffer(8)]],
+    device const float* dz_c      [[buffer(9)]],
+    device const float* c_star_in [[buffer(10)]],
+    device float* ax_out          [[buffer(11)]],
+    device float* ay_out          [[buffer(12)]],
+    device float* az_out          [[buffer(13)]],
+    device float* q_td            [[buffer(14)]],
+    constant ulong4& u_p0         [[buffer(15)]], // [B, nz, n_col, ny]
+    constant ulong4& u_p1         [[buffer(16)]], // [nx, dz_cols, 0, 0]
+    constant float4& f_p          [[buffer(17)]], // [dt, dx, dy, 0]
+    uint gid [[thread_position_in_grid]])
+{
+    ulong B_u = u_p0.x;
+    ulong nz_u = u_p0.y;
+    ulong n_col_u = u_p0.z;
+    ulong ny_u = u_p0.w;
+    ulong nx_u = u_p1.x;
+    ulong dz_cols_u = u_p1.y;
+    ulong gid_u = ulong(gid);
+    uint nz = uint(nz_u);
+
+    ulong stride_c = ny_u * nx_u;
+    ulong M_u = n_col_u * stride_c;
+    if (gid_u >= B_u * M_u || nz < 1u || nz > 128u || nx_u < 2u || ny_u < 2u) return;
+
+    ulong b_u = gid_u / M_u;
+    ulong tid_u = gid_u - b_u * M_u;
+    ulong col_u = tid_u / stride_c;
+    ulong rem_u = tid_u - col_u * stride_c;
+    ulong iy_u = rem_u / nx_u;
+    ulong ix_u = rem_u - iy_u * nx_u;
+    ulong col_dz_u = (dz_cols_u > 1ul) ? col_u : 0ul;
+    uint ny = uint(ny_u);
+    uint nx = uint(nx_u);
+    uint ix = uint(ix_u);
+    uint iy = uint(iy_u);
+
+    device const float* q = q0_in;
+    switch (uint(b_u)) {
+        case 1u: q = q1_in; break;
+        case 2u: q = q2_in; break;
+        case 3u: q = q3_in; break;
+        default: break;
+    }
+
+    ulong ix_m1 = ulong((ix > 0u) ? (ix - 1u) : (nx - 1u));
+    ulong ix_p1 = ulong((ix + 1u < nx) ? (ix + 1u) : 0u);
+    ulong ix_p2 = ulong((ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx));
+    ulong iy_m1 = ulong((iy > 0u) ? (iy - 1u) : (ny - 1u));
+    ulong iy_p1 = ulong((iy + 1u < ny) ? (iy + 1u) : 0u);
+    ulong iy_p2 = ulong((iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny));
+
+    ulong vol_pts = nz_u * M_u;
+    ulong q_b_base = b_u * vol_pts;
+    ulong az_base = b_u * (nz_u + 1ul) * M_u;
+    float dt = f_p.x;
+    float inv_dx = 1.0f / f_p.y;
+    float inv_dy = 1.0f / f_p.z;
+
+    float q_km1 = 0.0f;
+    float q0 = q[tid_u];
+    float q_kp1 = (nz > 1u) ? q[M_u + tid_u] : q0;
+    float q_kp2 = (nz > 2u) ? q[2ul * M_u + tid_u] : q_kp1;
+    float fz_dn = 0.0f;
+    float d_prev = 0.0f;
+
+    az_out[az_base + tid_u] = 0.0f;
+    az_out[az_base + nz_u * M_u + tid_u] = 0.0f;
+
+    for (uint k = 0u; k < nz; ++k) {
+        ulong loc = ulong(k) * M_u + tid_u;
+        ulong qidx = q_b_base + loc;
+        ulong f_k_base = ulong(k) * M_u + col_u * stride_c;
+
+        float q_xm1 = q[f_k_base + iy_u * nx_u + ix_m1];
+        float q_xp1 = q[f_k_base + iy_u * nx_u + ix_p1];
+        float q_xp2 = q[f_k_base + iy_u * nx_u + ix_p2];
+        float fx_self = fx[loc];
+        float fx_xm1  = fx[f_k_base + iy_u * nx_u + ix_m1];
+        float fl_x_self = max(fx_self, 0.0f) * q0    + min(fx_self, 0.0f) * q_xp1;
+        float fl_x_xm1  = max(fx_xm1,  0.0f) * q_xm1 + min(fx_xm1,  0.0f) * q0;
+        float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q0 + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f));
+        ax_out[qidx] = fh_x_self - fl_x_self;
+
+        float q_ym1 = q[f_k_base + iy_m1 * nx_u + ix_u];
+        float q_yp1 = q[f_k_base + iy_p1 * nx_u + ix_u];
+        float q_yp2 = q[f_k_base + iy_p2 * nx_u + ix_u];
+        float fy_self = fy[loc];
+        float fy_ym1  = fy[f_k_base + iy_m1 * nx_u + ix_u];
+        float fl_y_self = max(fy_self, 0.0f) * q0    + min(fy_self, 0.0f) * q_yp1;
+        float fl_y_ym1  = max(fy_ym1,  0.0f) * q_ym1 + min(fy_ym1,  0.0f) * q0;
+        float fh_y_self = fy_self * ((-q_ym1 + 7.0f * q0 + 7.0f * q_yp1 - q_yp2) * (1.0f / 12.0f));
+        ay_out[qidx] = fh_y_self - fl_y_self;
+
+        float fz_up = 0.0f;
+        if (k + 1u < nz) {
+            uint m = k + 1u;
+            fz_up = fz[ulong(m) * M_u + tid_u];
+            float fh_z;
+            if (nz >= 4u && m >= 2u && m <= nz - 2u) {
+                fh_z = fz_up * ((-q_km1 + 7.0f * q0 + 7.0f * q_kp1 - q_kp2) * (1.0f / 12.0f));
+            } else {
+                fh_z = fz_up * (0.5f * (q0 + q_kp1));
+            }
+            az_out[az_base + ulong(m) * M_u + tid_u] = fh_z;
+        }
+
+        float dz_k = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+        float div_fl_h = (fl_x_self - fl_x_xm1) * inv_dx + (fl_y_self - fl_y_ym1) * inv_dy;
+        float rhs_k = max(rho_old[loc] * dz_k * q0 - dt * dz_k * div_fl_h, 0.0f);
+        float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f;
+        float b_k = max(rho_new[loc], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f));
+        float den = (k == 0u) ? b_k : (b_k - a_k * c_star_in[loc - M_u]);
+        d_prev = (k == 0u) ? (rhs_k / max(den, 1.0e-20f)) : ((rhs_k - a_k * d_prev) / max(den, 1.0e-20f));
+        q_td[qidx] = d_prev;
+        fz_dn = fz_up;
+
+        q_km1 = q0;
+        q0 = q_kp1;
+        q_kp1 = q_kp2;
+        q_kp2 = (k + 3u < nz) ? q[ulong(k + 3u) * M_u + tid_u] : q_kp1;
+    }
+
+    float q_next = 0.0f;
+    for (int ki = int(nz) - 1; ki >= 0; --ki) {
+        uint k = uint(ki);
+        float q_above = q_next;
+        ulong loc = ulong(k) * M_u + tid_u;
+        ulong qidx = q_b_base + loc;
+        float d_k = q_td[qidx];
+        float sol = (ki == int(nz) - 1) ? d_k : (d_k - c_star_in[loc] * q_next);
+        q_next = max(sol, 0.0f);
+        q_td[qidx] = q_next;
+        if (k + 1u < nz) {
+            float fz_m = fz[loc + M_u];
+            float fl_z_impl = max(fz_m, 0.0f) * q_next + min(fz_m, 0.0f) * q_above;
+            az_out[az_base + ulong(k + 1u) * M_u + tid_u] -= fl_z_impl;
+        }
+    }
+}
+
+kernel void crm_3d_fct_quad_flux_td_tz8(
+    device const float* q0_in     [[buffer(0)]],
+    device const float* q1_in     [[buffer(1)]],
+    device const float* q2_in     [[buffer(2)]],
+    device const float* q3_in     [[buffer(3)]],
+    device const float* rho_old   [[buffer(4)]],
+    device const float* rho_new   [[buffer(5)]],
+    device const float* fx        [[buffer(6)]],
+    device const float* fy        [[buffer(7)]],
+    device const float* fz        [[buffer(8)]],
+    device const float* dz_c      [[buffer(9)]],
+    device const float4* td_p     [[buffer(10)]],
+    device float* ax_out          [[buffer(11)]],
+    device float* ay_out          [[buffer(12)]],
+    device float* az_out          [[buffer(13)]],
+    device float* q_td            [[buffer(14)]],
+    constant ulong4& u_p0         [[buffer(15)]], // [B, nz, n_col, ny]
+    constant ulong4& u_p1         [[buffer(16)]], // [nx, dz_cols, col_0, cur_b]
+    constant float4& f_p          [[buffer(17)]], // [dt, dx, dy, 0]
+    uint ltid  [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    (void)rho_new;
+    uint B = uint(u_p0.x);
+    uint nz = uint(u_p0.y);
+    uint n_col = uint(u_p0.z);
+    uint ny = uint(u_p0.w);
+    uint nx = uint(u_p1.x);
+    uint dz_cols = uint(u_p1.y);
+    uint col_0 = (u_p1.w > 0ul) ? uint(u_p1.z) : 0u;
+    uint b_col = (u_p1.w > 0ul) ? uint(u_p1.w) : n_col;
+    if (nz < 1u || nz > 64u || nx < 2u || ny < 2u) return;
+
+    uint tx = ltid & 31u;
+    uint lz = ltid >> 5u;
+    uint gid_c = tg_id * 32u + tx;
+    uint stride_c = ny * nx;
+    uint M_full = n_col * stride_c;
+    uint M_s = b_col * stride_c;
+    bool active = (gid_c < B * M_s);
+
+    uint b_u = active ? (gid_c / M_s) : 0u;
+    uint tid_s = active ? (gid_c - b_u * M_s) : 0u;
+    uint col_loc = active ? (tid_s / stride_c) : 0u;
+    uint rem = tid_s - col_loc * stride_c;
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+    uint col = col_0 + col_loc;
+    uint col_dz = (dz_cols > 1u) ? col : 0u;
+    uint tid_full = col * stride_c + rem;
+
+    device const float* q = q0_in;
+    switch (b_u) {
+        case 1u: q = q1_in; break;
+        case 2u: q = q2_in; break;
+        case 3u: q = q3_in; break;
+        default: break;
+    }
+
+    uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+    uint ix_p2 = (ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx);
+    uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+    uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+    uint iy_p2 = (iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny);
+
+    uint vol_s = nz * M_s;
+    uint q_b_base = b_u * vol_s;
+    uint az_base = b_u * (nz + 1u) * M_s;
+    float dt = f_p.x;
+    float inv_dx = 1.0f / f_p.y;
+    float inv_dy = 1.0f / f_p.z;
+
+    uint S = (nz + 7u) >> 3u;
+    uint k0 = lz * S;
+    uint k1 = min(nz, k0 + S);
+
+    float alpha_r[8];
+    float beta_r[8];
+    float gamma_r[8];
+    float rhs_r[8];
+    float fh_z_r[8];
+    #pragma unroll
+    for (uint s = 0u; s < 8u; ++s) {
+        alpha_r[s] = 0.0f;
+        beta_r[s] = 1.0f;
+        gamma_r[s] = 1.0f;
+        rhs_r[s] = 0.0f;
+        fh_z_r[s] = 0.0f;
+    }
+
+    float q_km1 = 0.0f;
+    float q0 = 0.0f;
+    float q_kp1 = 0.0f;
+    float q_kp2 = 0.0f;
+    if (active && k0 < nz) {
+        q_km1 = (k0 > 0u) ? q[(k0 - 1u) * M_full + tid_full] : 0.0f;
+        q0 = q[k0 * M_full + tid_full];
+        q_kp1 = (k0 + 1u < nz) ? q[(k0 + 1u) * M_full + tid_full] : q0;
+        q_kp2 = (k0 + 2u < nz) ? q[(k0 + 2u) * M_full + tid_full] : q_kp1;
+    }
+
+    uint has_q = 0u;
+    #pragma unroll
+    for (uint s = 0u; s < 8u; ++s) {
+        uint k = k0 + s;
+        if (active && k < k1) {
+            uint loc_f = k * M_full + tid_full;
+            uint qidx_s = q_b_base + k * M_s + tid_s;
+            uint f_k_base = k * M_full + col * stride_c;
+
+            float q_xm1 = q[f_k_base + iy * nx + ix_m1];
+            float q_xp1 = q[f_k_base + iy * nx + ix_p1];
+            float q_xp2 = q[f_k_base + iy * nx + ix_p2];
+            float q_ym1 = q[f_k_base + iy_m1 * nx + ix];
+            float q_yp1 = q[f_k_base + iy_p1 * nx + ix];
+            float q_yp2 = q[f_k_base + iy_p2 * nx + ix];
+
+            if (q0 == 0.0f && q_km1 == 0.0f && q_kp1 == 0.0f && q_kp2 == 0.0f
+                && q_xm1 == 0.0f && q_xp1 == 0.0f && q_xp2 == 0.0f
+                && q_ym1 == 0.0f && q_yp1 == 0.0f && q_yp2 == 0.0f) {
+                ax_out[qidx_s] = 0.0f;
+                ay_out[qidx_s] = 0.0f;
+                fh_z_r[s] = 0.0f;
+                rhs_r[s] = 0.0f;
+            } else {
+                has_q = 1u;
+                float fx_self = fx[loc_f];
+                float fx_xm1  = fx[f_k_base + iy * nx + ix_m1];
+                float fl_x_self = max(fx_self, 0.0f) * q0    + min(fx_self, 0.0f) * q_xp1;
+                float fl_x_xm1  = max(fx_xm1,  0.0f) * q_xm1 + min(fx_xm1,  0.0f) * q0;
+                float fh_x_self = fx_self * ((-q_xm1 + 7.0f * q0 + 7.0f * q_xp1 - q_xp2) * (1.0f / 12.0f));
+                ax_out[qidx_s] = fh_x_self - fl_x_self;
+
+                float fy_self = fy[loc_f];
+                float fy_ym1  = fy[f_k_base + iy_m1 * nx + ix];
+                float fl_y_self = max(fy_self, 0.0f) * q0    + min(fy_self, 0.0f) * q_yp1;
+                float fl_y_ym1  = max(fy_ym1,  0.0f) * q_ym1 + min(fy_ym1,  0.0f) * q0;
+                float fh_y_self = fy_self * ((-q_ym1 + 7.0f * q0 + 7.0f * q_yp1 - q_yp2) * (1.0f / 12.0f));
+                ay_out[qidx_s] = fh_y_self - fl_y_self;
+
+                float fh_z = 0.0f;
+                if (k + 1u < nz) {
+                    uint m = k + 1u;
+                    float fz_up = fz[m * M_full + tid_full];
+                    if (nz >= 4u && m >= 2u && m <= nz - 2u) {
+                        fh_z = fz_up * ((-q_km1 + 7.0f * q0 + 7.0f * q_kp1 - q_kp2) * (1.0f / 12.0f));
+                    } else {
+                        fh_z = fz_up * (0.5f * (q0 + q_kp1));
+                    }
+                }
+                fh_z_r[s] = fh_z;
+
+                float dz_k = dz_c[k * dz_cols + col_dz];
+                float div_fl_h = (fl_x_self - fl_x_xm1) * inv_dx + (fl_y_self - fl_y_ym1) * inv_dy;
+                rhs_r[s] = max(rho_old[loc_f] * dz_k * q0 - dt * dz_k * div_fl_h, 0.0f);
+            }
+
+            q_km1 = q0;
+            q0 = q_kp1;
+            q_kp1 = q_kp2;
+            q_kp2 = (k + 3u < nz) ? q[(k + 3u) * M_full + tid_full] : q_kp1;
+        }
+    }
+
+    threadgroup float sm_s0[256];
+    threadgroup float sm_s1[256];
+
+    sm_s0[ltid] = float(has_q);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float col_any = 0.0f;
+    #pragma unroll
+    for (uint p = 0u; p < 8u; ++p) {
+        col_any += sm_s0[p * 32u + tx];
+    }
+    bool col_wet = (active && col_any > 0.0f);
+    if (col_wet) {
+        #pragma unroll
+        for (uint s = 0u; s < 8u; ++s) {
+            uint k = k0 + s;
+            if (k < k1) {
+                float4 td = td_p[k * M_full + tid_full];
+                alpha_r[s] = rhs_r[s] * td.z;
+                beta_r[s] = td.x;
+                gamma_r[s] = td.y;
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float A_loc = 1.0f;
+    float B_loc = 0.0f;
+    if (col_wet) {
+        #pragma unroll
+        for (uint s = 0u; s < 8u; ++s) {
+            if (k0 + s < k1) {
+                A_loc = beta_r[s] * A_loc;
+                B_loc = fma(beta_r[s], B_loc, alpha_r[s]);
+            }
+        }
+    }
+    sm_s0[ltid] = A_loc;
+    sm_s1[ltid] = B_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (!active || k0 >= nz) return;
+    if (!col_wet) {
+        if (lz == 0u) {
+            az_out[az_base + tid_s] = 0.0f;
+            az_out[az_base + nz * M_s + tid_s] = 0.0f;
+        }
+        for (uint s = 0u; s < 8u; ++s) {
+            uint k = k0 + s;
+            if (k < k1) {
+                q_td[q_b_base + k * M_s + tid_s] = 0.0f;
+                if (k + 1u < nz) {
+                    az_out[az_base + (k + 1u) * M_s + tid_s] = 0.0f;
+                }
+            }
+        }
+        return;
+    }
+
+    float d_run = 0.0f;
+    for (uint p = 0u; p < lz; ++p) {
+        uint up = p * 32u + tx;
+        d_run = fma(sm_s0[up], d_run, sm_s1[up]);
+    }
+    #pragma unroll
+    for (uint s = 0u; s < 8u; ++s) {
+        if (k0 + s < k1) {
+            d_run = fma(beta_r[s], d_run, alpha_r[s]);
+            alpha_r[s] = d_run;
+        } else {
+            alpha_r[s] = 0.0f;
+        }
+    }
+
+    float C_loc = 1.0f;
+    float D_loc = 0.0f;
+    #pragma unroll
+    for (int si = 7; si >= 0; --si) {
+        uint s = uint(si);
+        if (k0 + s < k1) {
+            C_loc = gamma_r[s] * C_loc;
+            D_loc = fma(gamma_r[s], D_loc, alpha_r[s]);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm_s0[ltid] = C_loc;
+    sm_s1[ltid] = D_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (!active || k0 >= nz) return;
+
+    if (lz == 0u) {
+        az_out[az_base + tid_s] = 0.0f;
+        az_out[az_base + nz * M_s + tid_s] = 0.0f;
+    }
+    float q_above = 0.0f;
+    for (int pi = 7; pi > int(lz); --pi) {
+        uint up = uint(pi) * 32u + tx;
+        q_above = fma(sm_s0[up], q_above, sm_s1[up]);
+    }
+    q_above = max(q_above, 0.0f);
+    #pragma unroll
+    for (int si = 7; si >= 0; --si) {
+        uint s = uint(si);
+        uint k = k0 + s;
+        if (k < k1) {
+            uint qidx_s = q_b_base + k * M_s + tid_s;
+            float q_cur_sol = max(fma(gamma_r[s], q_above, alpha_r[s]), 0.0f);
+            q_td[qidx_s] = q_cur_sol;
+            if (k + 1u < nz) {
+                float fz_m = fz[(k + 1u) * M_full + tid_full];
+                float fl_z_impl = max(fz_m, 0.0f) * q_cur_sol + min(fz_m, 0.0f) * q_above;
+                az_out[az_base + (k + 1u) * M_s + tid_s] = fh_z_r[s] - fl_z_impl;
+            }
+            q_above = q_cur_sol;
+        }
+    }
+}
+
+kernel void crm_3d_fct_quad_bounds_ratios(
+    device const float* q0_in     [[buffer(0)]],
+    device const float* q1_in     [[buffer(1)]],
+    device const float* q2_in     [[buffer(2)]],
+    device const float* q3_in     [[buffer(3)]],
+    device const float* q_td      [[buffer(4)]],
+    device const float* rho_new   [[buffer(5)]],
+    device const float* ax        [[buffer(6)]],
+    device const float* ay        [[buffer(7)]],
+    device const float* az        [[buffer(8)]],
+    device const float* dz_c      [[buffer(9)]],
+    device uint* r_pm             [[buffer(10)]],
+    constant ulong4& u_p0         [[buffer(11)]],
+    constant ulong4& u_p1         [[buffer(12)]], // [nx, dz_cols, col_0, cur_b]
+    constant float4& f_p          [[buffer(13)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint B = uint(u_p0.x);
+    uint nz = uint(u_p0.y);
+    uint n_col = uint(u_p0.z);
+    uint ny = uint(u_p0.w);
+    uint nx = uint(u_p1.x);
+    uint dz_cols = uint(u_p1.y);
+    uint col_0 = (u_p1.w > 0ul) ? uint(u_p1.z) : 0u;
+    uint b_col = (u_p1.w > 0ul) ? uint(u_p1.w) : n_col;
+    uint gid_u = uint(gid);
+
+    uint stride_c = ny * nx;
+    uint M_full = n_col * stride_c;
+    uint M_s = b_col * stride_c;
+    uint vol_s = nz * M_s;
+    if (gid_u >= vol_s) return;
+
+    uint k = gid_u / M_s;
+    uint tid_s = gid_u - k * M_s;
+    uint col_loc = tid_s / stride_c;
+    uint rem = tid_s - col_loc * stride_c;
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+    uint col = col_0 + col_loc;
+    uint col_dz = (dz_cols > 1u) ? col : 0u;
+    uint tid_full = col * stride_c + rem;
+    uint loc_full = k * M_full + tid_full;
+
+    uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+    uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+    uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+    uint km1 = (k > 0u) ? (k - 1u) : 0u;
+    uint kp1 = (k + 1u < nz) ? (k + 1u) : (nz - 1u);
+
+    uint k_loc_f = k * M_full + col * stride_c;
+    uint f_xm1 = k_loc_f + iy * nx + ix_m1;
+    uint f_xp1 = k_loc_f + iy * nx + ix_p1;
+    uint f_ym1 = k_loc_f + iy_m1 * nx + ix;
+    uint f_yp1 = k_loc_f + iy_p1 * nx + ix;
+    uint f_km1 = km1 * M_full + tid_full;
+    uint f_kp1 = kp1 * M_full + tid_full;
+
+    uint k_loc_s0 = k * M_s + col_loc * stride_c;
+    uint s_xm1_0 = k_loc_s0 + iy * nx + ix_m1;
+    uint s_xp1_0 = k_loc_s0 + iy * nx + ix_p1;
+    uint s_ym1_0 = k_loc_s0 + iy_m1 * nx + ix;
+    uint s_yp1_0 = k_loc_s0 + iy_p1 * nx + ix;
+    uint s_km1_0 = km1 * M_s + tid_s;
+    uint s_kp1_0 = kp1 * M_s + tid_s;
+
+    float dt = f_p.x;
+    float inv_dx = 1.0f / f_p.y;
+    float inv_dy = 1.0f / f_p.z;
+    float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz];
+    float rho_safe = max(rho_new[loc_full], 1.0e-8f);
+    float eps = 1.0e-20f;
+    uint az_stride_s = (nz + 1u) * M_s;
+    uint az_k0_s = k * M_s + tid_s;
+    uint az_k1_s = (k + 1u) * M_s + tid_s;
+
+    #pragma unroll
+    for (uint b_u = 0u; b_u < 4u; ++b_u) {
+        if (b_u >= B) break;
+        device const float* q = (b_u == 0u) ? q0_in : ((b_u == 1u) ? q1_in : ((b_u == 2u) ? q2_in : q3_in));
+        uint q_base_s = b_u * vol_s;
+        uint loc_s_b = q_base_s + gid_u;
+
+        float q0 = q[loc_full];
+        float qtd0 = q_td[loc_s_b];
+        float q_max = max(q0, qtd0);
+        float q_min = min(q0, qtd0);
+
+        float q_fxm1 = q[f_xm1]; float t_sxm1 = q_td[q_base_s + s_xm1_0];
+        float q_fxp1 = q[f_xp1]; float t_sxp1 = q_td[q_base_s + s_xp1_0];
+        float q_fym1 = q[f_ym1]; float t_sym1 = q_td[q_base_s + s_ym1_0];
+        float q_fyp1 = q[f_yp1]; float t_syp1 = q_td[q_base_s + s_yp1_0];
+        float q_fkm1 = q[f_km1]; float t_skm1 = q_td[q_base_s + s_km1_0];
+        float q_fkp1 = q[f_kp1]; float t_skp1 = q_td[q_base_s + s_kp1_0];
+
+        q_max = max(q_max, max(q_fxm1, t_sxm1));
+        q_max = max(q_max, max(q_fxp1, t_sxp1));
+        q_max = max(q_max, max(q_fym1, t_sym1));
+        q_max = max(q_max, max(q_fyp1, t_syp1));
+        q_max = max(q_max, max(q_fkm1, t_skm1));
+        q_max = max(q_max, max(q_fkp1, t_skp1));
+
+        q_min = min(q_min, min(q_fxm1, t_sxm1));
+        q_min = min(q_min, min(q_fxp1, t_sxp1));
+        q_min = min(q_min, min(q_fym1, t_sym1));
+        q_min = min(q_min, min(q_fyp1, t_syp1));
+        q_min = min(q_min, min(q_fkm1, t_skm1));
+        q_min = min(q_min, min(q_fkp1, t_skp1));
+
+        if (q_max == 0.0f && q_min == 0.0f) {
+            r_pm[loc_s_b] = 0u;
+            continue;
+        }
+
+        float ax_s = ax[loc_s_b];
+        float ax_m = ax[q_base_s + s_xm1_0];
+        float ay_s = ay[loc_s_b];
+        float ay_m = ay[q_base_s + s_ym1_0];
+        uint az_base_s = b_u * az_stride_s;
+        float az_dn = az[az_base_s + az_k0_s];
+        float az_up = az[az_base_s + az_k1_s];
+
+        float p_plus = dt * (
+            (max(ax_m, 0.0f) - min(ax_s, 0.0f)) * inv_dx
+            + (max(ay_m, 0.0f) - min(ay_s, 0.0f)) * inv_dy
+            + (max(az_dn, 0.0f) - min(az_up, 0.0f)) * inv_dz
+        );
+        float p_minus = dt * (
+            (max(ax_s, 0.0f) - min(ax_m, 0.0f)) * inv_dx
+            + (max(ay_s, 0.0f) - min(ay_m, 0.0f)) * inv_dy
+            + (max(az_up, 0.0f) - min(az_dn, 0.0f)) * inv_dz
+        );
+
+        float q_plus = rho_safe * max(q_max - qtd0, 0.0f);
+        float q_minus = rho_safe * max(qtd0 - q_min, 0.0f);
+        float rp = (p_plus  > eps) ? clamp(q_plus  / (p_plus  + eps), 0.0f, 1.0f) : 1.0f;
+        float rm = (p_minus > eps) ? clamp(q_minus / (p_minus + eps), 0.0f, 1.0f) : 1.0f;
+        r_pm[loc_s_b] = pack_u16_2(rp, rm);
+    }
+}
+
+kernel void crm_3d_fct_quad_limit_apply(
+    device const float* q_td      [[buffer(0)]],
+    device const float* rho_new   [[buffer(1)]],
+    device const float* ax        [[buffer(2)]],
+    device const float* ay        [[buffer(3)]],
+    device const float* az        [[buffer(4)]],
+    device const uint* r_pm       [[buffer(5)]],
+    device const float* dz_c      [[buffer(6)]],
+    device float* q0_out          [[buffer(7)]],
+    device float* q1_out          [[buffer(8)]],
+    device float* q2_out          [[buffer(9)]],
+    device float* q3_out          [[buffer(10)]],
+    constant ulong4& u_p0         [[buffer(11)]],
+    constant ulong4& u_p1         [[buffer(12)]], // [nx, dz_cols, col_0, cur_b]
+    constant float4& f_p          [[buffer(13)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint B = uint(u_p0.x);
+    uint nz = uint(u_p0.y);
+    uint n_col = uint(u_p0.z);
+    uint ny = uint(u_p0.w);
+    uint nx = uint(u_p1.x);
+    uint dz_cols = uint(u_p1.y);
+    uint col_0 = (u_p1.w > 0ul) ? uint(u_p1.z) : 0u;
+    uint b_col = (u_p1.w > 0ul) ? uint(u_p1.w) : n_col;
+    uint gid_u = uint(gid);
+
+    uint stride_c = ny * nx;
+    uint M_full = n_col * stride_c;
+    uint M_s = b_col * stride_c;
+    uint vol_s = nz * M_s;
+    if (gid_u >= vol_s) return;
+
+    uint k = gid_u / M_s;
+    uint tid_s = gid_u - k * M_s;
+    uint col_loc = tid_s / stride_c;
+    uint rem = tid_s - col_loc * stride_c;
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+    uint col = col_0 + col_loc;
+    uint col_dz = (dz_cols > 1u) ? col : 0u;
+    uint loc_full = k * M_full + col * stride_c + rem;
+
+    uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+    uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+    uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+
+    uint base_k_s0 = k * M_s + col_loc * stride_c;
+    uint s_xm1_0 = base_k_s0 + iy * nx + ix_m1;
+    uint s_xp1_0 = base_k_s0 + iy * nx + ix_p1;
+    uint s_ym1_0 = base_k_s0 + iy_m1 * nx + ix;
+    uint s_yp1_0 = base_k_s0 + iy_p1 * nx + ix;
+
+    float dt = f_p.x;
+    float inv_dx = 1.0f / f_p.y;
+    float inv_dy = 1.0f / f_p.z;
+    float inv_dz = 1.0f / dz_c[k * dz_cols + col_dz];
+    float rho_safe = max(rho_new[loc_full], 1.0e-8f);
+    float dt_inv_rho = dt / rho_safe;
+    uint az_stride_s = (nz + 1u) * M_s;
+    uint az_k0_s = k * M_s + tid_s;
+    uint az_k1_s = (k + 1u) * M_s + tid_s;
+    bool has_dn = (k > 0u);
+    bool has_up = (k + 1u < nz);
+
+    #pragma unroll
+    for (uint b_u = 0u; b_u < 4u; ++b_u) {
+        if (b_u >= B) break;
+        device float* q_out = (b_u == 0u) ? q0_out : ((b_u == 1u) ? q1_out : ((b_u == 2u) ? q2_out : q3_out));
+        uint q_base_s = b_u * vol_s;
+        uint loc_s_b = q_base_s + gid_u;
+
+        uint rpm0_u = r_pm[loc_s_b];
+        if (rpm0_u == 0u) {
+            q_out[loc_full] = max(q_td[loc_s_b], 0.0f);
+            continue;
+        }
+        float2 rpm0 = unpack_u16_2(rpm0_u);
+        float rp_0 = rpm0.x;
+        float rm_0 = rpm0.y;
+
+        uint idx_xm1 = q_base_s + s_xm1_0;
+        uint idx_xp1 = q_base_s + s_xp1_0;
+        uint idx_ym1 = q_base_s + s_ym1_0;
+        uint idx_yp1 = q_base_s + s_yp1_0;
+
+        float ax_s = ax[loc_s_b];
+        float ax_m = ax[idx_xm1];
+        float2 rpm_xp1 = unpack_u16_2(r_pm[idx_xp1]);
+        float2 rpm_xm1 = unpack_u16_2(r_pm[idx_xm1]);
+        float cx_s = (ax_s >= 0.0f) ? min(rm_0, rpm_xp1.x) : min(rp_0, rpm_xp1.y);
+        float cx_m = (ax_m >= 0.0f) ? min(rpm_xm1.y, rp_0) : min(rpm_xm1.x, rm_0);
+
+        float ay_s = ay[loc_s_b];
+        float ay_m = ay[idx_ym1];
+        float2 rpm_yp1 = unpack_u16_2(r_pm[idx_yp1]);
+        float2 rpm_ym1 = unpack_u16_2(r_pm[idx_ym1]);
+        float cy_s = (ay_s >= 0.0f) ? min(rm_0, rpm_yp1.x) : min(rp_0, rpm_yp1.y);
+        float cy_m = (ay_m >= 0.0f) ? min(rpm_ym1.y, rp_0) : min(rpm_ym1.x, rm_0);
+
+        uint az_base = b_u * az_stride_s;
+        float az_dn_lim = 0.0f;
+        float az_up_lim = 0.0f;
+        if (has_dn) {
+            float az_dn = az[az_base + az_k0_s];
+            float2 rpm_km1 = unpack_u16_2(r_pm[loc_s_b - M_s]);
+            float cz_dn = (az_dn >= 0.0f) ? min(rpm_km1.y, rp_0) : min(rpm_km1.x, rm_0);
+            az_dn_lim = cz_dn * az_dn;
+        }
+        if (has_up) {
+            float az_up = az[az_base + az_k1_s];
+            float2 rpm_kp1 = unpack_u16_2(r_pm[loc_s_b + M_s]);
+            float cz_up = (az_up >= 0.0f) ? min(rm_0, rpm_kp1.x) : min(rp_0, rpm_kp1.y);
+            az_up_lim = cz_up * az_up;
+        }
+
+        float div_anti = (cx_s * ax_s - cx_m * ax_m) * inv_dx
+                       + (cy_s * ay_s - cy_m * ay_m) * inv_dy
+                       + (az_up_lim - az_dn_lim) * inv_dz;
+        q_out[loc_full] = max(q_td[loc_s_b] - dt_inv_rho * div_anti, 0.0f);
+    }
+}
+
+kernel void crm_3d_fct_11_tg(
+    device const float* q0_in     [[buffer(0)]],  device const float* q1_in   [[buffer(1)]],
+    device const float* q2_in     [[buffer(2)]],  device const float* q3_in   [[buffer(3)]],
+    device const float* q4_in     [[buffer(4)]],  device const float* q5_in   [[buffer(5)]],
+    device const float* q6_in     [[buffer(6)]],  device const float* q7_in   [[buffer(7)]],
+    device const float* q8_in     [[buffer(8)]],  device const float* q9_in   [[buffer(9)]],
+    device const float* q10_in    [[buffer(10)]],
+    device const float* rho_old   [[buffer(11)]], device const float* rho_new [[buffer(12)]],
+    device const float* fx        [[buffer(13)]], device const float* fy      [[buffer(14)]],
+    device const float* fz        [[buffer(15)]], device const float* dz_c    [[buffer(16)]],
+    device const float* c_star_in [[buffer(17)]],
+    device float* q0_out          [[buffer(18)]], device float* q1_out        [[buffer(19)]],
+    device float* q2_out          [[buffer(20)]], device float* q3_out        [[buffer(21)]],
+    device float* q4_out          [[buffer(22)]], device float* q5_out        [[buffer(23)]],
+    device float* q6_out          [[buffer(24)]], device float* q7_out        [[buffer(25)]],
+    device float* q8_out          [[buffer(26)]], device float* q9_out        [[buffer(27)]],
+    device float* q10_out         [[buffer(28)]],
+    constant ulong4& u_p0         [[buffer(29)]], // [(n_col<<32)|dz_cols, (nz<<40)|(n_tr<<32)|(ny<<16)|nx, (dt_bits<<32)|dx_bits, dy_bits]
+    uint lid                      [[thread_position_in_threadgroup]],
+    uint tg_id                    [[threadgroup_position_in_grid]])
+{
+    ulong n_col_u = u_p0.x >> 32;
+    ulong dz_cols_u = u_p0.x & 0xfffffffful;
+    uint nz = uint((u_p0.y >> 40) & 0xfful);
+    uint n_tr = uint((u_p0.y >> 32) & 0xfful);
+    uint ny = uint((u_p0.y >> 16) & 0xfffful);
+    uint nx = uint(u_p0.y & 0xfffful);
+    uint stride_c = ny * nx;
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : ((stride_c <= 1024u) ? 256u : 416u));
+    if (lid >= bdim || nz == 0u || nz > 64u || ny < 2u || nx < 2u || stride_c > 1600u) return;
+
+    ulong tg_u = ulong(tg_id);
+    ulong col_u = tg_u / ulong(n_tr);
+    uint b = uint(tg_u - col_u * ulong(n_tr));
+    if (col_u >= n_col_u || b >= n_tr) return;
+
+    device const float* q_in = q0_in;
+    device float* q_out = q0_out;
+    switch (b) {
+        case 1u:  q_in = q1_in;  q_out = q1_out;  break;
+        case 2u:  q_in = q2_in;  q_out = q2_out;  break;
+        case 3u:  q_in = q3_in;  q_out = q3_out;  break;
+        case 4u:  q_in = q4_in;  q_out = q4_out;  break;
+        case 5u:  q_in = q5_in;  q_out = q5_out;  break;
+        case 6u:  q_in = q6_in;  q_out = q6_out;  break;
+        case 7u:  q_in = q7_in;  q_out = q7_out;  break;
+        case 8u:  q_in = q8_in;  q_out = q8_out;  break;
+        case 9u:  q_in = q9_in;  q_out = q9_out;  break;
+        case 10u: q_in = q10_in; q_out = q10_out; break;
+        default: break;
+    }
+
+    ulong M_u = n_col_u * ulong(stride_c);
+    ulong col_base_u = col_u * ulong(stride_c);
+    ulong col_dz_u = (dz_cols_u > 1ul) ? col_u : 0ul;
+
+    union { uint u; float f; } c_dt, c_dx, c_dy;
+    c_dt.u = uint(u_p0.z >> 32);
+    c_dx.u = uint(u_p0.z & 0xfffffffful);
+    c_dy.u = uint(u_p0.w & 0xfffffffful);
+    float dt = c_dt.f;
+    float inv_dx = 1.0f / c_dx.f;
+    float inv_dy = 1.0f / c_dy.f;
+    float eps = 1.0e-20f;
+
+    threadgroup float sm0[1600];
+    threadgroup float sm1[1600];
+    threadgroup float sm2[1600];
+    threadgroup float sm3[1600];
+    threadgroup float sm4[1600];
+
+    if (b >= 1u) {
+        uint has_nz = 0u;
+        for (uint k = 0u; k < nz; ++k) {
+            ulong k_off = ulong(k) * M_u + col_base_u;
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint cp = lid + p * bdim;
+                if (cp < stride_c && q_in[k_off + ulong(cp)] != 0.0f) {
+                    has_nz = 1u;
+                }
+            }
+        }
+        sm0[lid] = float(has_nz);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint st = 256u; st >= 1u; st >>= 1u) {
+            if (lid < st && lid + st < bdim) {
+                sm0[lid] += sm0[lid + st];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        bool col_zero = (sm0[0] == 0.0f);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (col_zero) {
+            for (uint k = 0u; k < nz; ++k) {
+                ulong k_off = ulong(k) * M_u + col_base_u;
+                #pragma unroll
+                for (uint p = 0u; p < 4u; ++p) {
+                    uint cp = lid + p * bdim;
+                    if (cp < stride_c) {
+                        q_out[k_off + ulong(cp)] = 0.0f;
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    uint lx_mp[4], lx_p2y[4], ly_p12[4];
+    float fz_dn_p[4], d_prev_p[4];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint cp = lid + p * bdim;
+        fz_dn_p[p] = 0.0f;
+        d_prev_p[p] = 0.0f;
+        if (cp < stride_c) {
+            uint iy = cp / nx;
+            uint ix = cp - iy * nx;
+            uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+            uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+            uint ix_p2 = (ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx);
+            uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+            uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+            uint iy_p2 = (iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny);
+            lx_mp[p] = ((iy * nx + ix_m1) & 0xFFFFu) | (((iy * nx + ix_p1) & 0xFFFFu) << 16);
+            lx_p2y[p] = ((iy * nx + ix_p2) & 0xFFFFu) | (((iy_m1 * nx + ix) & 0xFFFFu) << 16);
+            ly_p12[p] = ((iy_p1 * nx + ix) & 0xFFFFu) | (((iy_p2 * nx + ix) & 0xFFFFu) << 16);
+        } else {
+            lx_mp[p] = 0u; lx_p2y[p] = 0u; ly_p12[p] = 0u;
+        }
+    }
+
+    // Pass 1: 3D donor-cell horizontal flux + implicit vertical Thomas forward sweep (d_prev stored in q_out)
+    for (uint k = 0u; k < nz; ++k) {
+        ulong k_off = ulong(k) * M_u + col_base_u;
+        float dz_k = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                sm0[cp] = q_in[k_off + ulong(cp)];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                ulong loc = k_off + ulong(cp);
+                float q_k = sm0[cp];
+                float fx_s = fx[loc];
+                float fy_s = fy[loc];
+                sm1[cp] = max(fx_s, 0.0f) * q_k + min(fx_s, 0.0f) * sm0[lx_mp[p] >> 16];
+                sm2[cp] = max(fy_s, 0.0f) * q_k + min(fy_s, 0.0f) * sm0[ly_p12[p] & 0xFFFFu];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                ulong loc = k_off + ulong(cp);
+                float q_k = sm0[cp];
+                float div_fl_h = (sm1[cp] - sm1[lx_mp[p] & 0xFFFFu]) * inv_dx
+                               + (sm2[cp] - sm2[lx_p2y[p] >> 16]) * inv_dy;
+                float fz_dn = fz_dn_p[p];
+                float fz_up = (k + 1u < nz) ? fz[loc + M_u] : 0.0f;
+                float rhs_k = max(rho_old[loc] * dz_k * q_k - dt * dz_k * div_fl_h, 0.0f);
+                float a_k = (k > 0u) ? (-dt * max(fz_dn, 0.0f)) : 0.0f;
+                float b_k = max(rho_new[loc], 1.0e-8f) * dz_k + dt * (max(fz_up, 0.0f) - min(fz_dn, 0.0f));
+                float den = (k == 0u) ? b_k : (b_k - a_k * c_star_in[loc - M_u]);
+                float dp_v = (k == 0u) ? (rhs_k / max(den, 1.0e-20f)) : ((rhs_k - a_k * d_prev_p[p]) / max(den, 1.0e-20f));
+                fz_dn_p[p] = fz_up;
+                d_prev_p[p] = dp_v;
+                q_out[loc] = dp_v;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Pass 2: Column backward Thomas sweep -> q_out stores q_td temporarily
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        d_prev_p[p] = 0.0f; // reuse as q_next
+    }
+    for (int ki = int(nz) - 1; ki >= 0; --ki) {
+        uint k = uint(ki);
+        ulong k_off = ulong(k) * M_u + col_base_u;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                ulong loc = k_off + ulong(cp);
+                float sol = (ki == int(nz) - 1) ? q_out[loc] : (q_out[loc] - c_star_in[loc] * d_prev_p[p]);
+                float q_td = max(sol, 0.0f);
+                d_prev_p[p] = q_td;
+                q_out[loc] = q_td;
+            }
+        }
+    }
+
+    // Pass 3: Zero-local-array 1-layer lagged Zalesak 3D bounds/ratios + limited antidiffusive update
+    float qhi_prev_p[4], qlo_prev_p[4], rp_prev_p[4], rm_prev_p[4];
+    float ax0_prev_p[4], ay0_prev_p[4], q_td_prev_p[4], rho_safe_prev_p[4], inv_dz_prev_p[4];
+    float az_dn_p[4], az_lim_dn_p[4];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint cp = lid + p * bdim;
+        if (cp < stride_c) {
+            ulong loc0 = col_base_u + ulong(cp);
+            float qo0 = q_in[loc0];
+            float qt0 = q_out[loc0];
+            qhi_prev_p[p] = max(qo0, qt0);
+            qlo_prev_p[p] = min(qo0, qt0);
+        } else {
+            qhi_prev_p[p] = 0.0f; qlo_prev_p[p] = 0.0f;
+        }
+        rp_prev_p[p] = 1.0f; rm_prev_p[p] = 1.0f;
+        ax0_prev_p[p] = 0.0f; ay0_prev_p[p] = 0.0f;
+        q_td_prev_p[p] = 0.0f; rho_safe_prev_p[p] = 1.0f; inv_dz_prev_p[p] = 1.0f;
+        az_dn_p[p] = 0.0f; az_lim_dn_p[p] = 0.0f;
+    }
+
+    for (uint k = 0u; k < nz; ++k) {
+        ulong k_off = ulong(k) * M_u + col_base_u;
+        float inv_dz_cur = 1.0f / dz_c[ulong(k) * dz_cols_u + col_dz_u];
+        float qo_p[4], qtd_p[4], az_up_p[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                ulong loc = k_off + ulong(cp);
+                float qo = q_in[loc];
+                float qt = q_out[loc];
+                qo_p[p] = qo;
+                qtd_p[p] = qt;
+                sm0[cp] = max(qo, qt);
+                sm1[cp] = min(qo, qt);
+                sm2[cp] = qo;
+                if (k >= 1u) {
+                    sm3[cp] = rp_prev_p[p];
+                    sm4[cp] = rm_prev_p[p];
+                }
+            } else {
+                qo_p[p] = 0.0f; qtd_p[p] = 0.0f;
+            }
+            az_up_p[p] = 0.0f;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float ax0_p[4], ay0_p[4], ax_lim_p[4], ay_lim_p[4], q_max_p[4], q_min_p[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                ulong loc = k_off + ulong(cp);
+                uint lxm = lx_mp[p] & 0xFFFFu;
+                uint lxp = lx_mp[p] >> 16;
+                uint lxp2 = lx_p2y[p] & 0xFFFFu;
+                uint lym = lx_p2y[p] >> 16;
+                uint lyp = ly_p12[p] & 0xFFFFu;
+                uint lyp2 = ly_p12[p] >> 16;
+
+                float qhi_next = sm0[cp];
+                float qlo_next = sm1[cp];
+                if (k + 1u < nz) {
+                    ulong loc1 = loc + M_u;
+                    float qo1 = q_in[loc1];
+                    float qt1 = q_out[loc1];
+                    qhi_next = max(qo1, qt1);
+                    qlo_next = min(qo1, qt1);
+                    float fzm = fz[loc1];
+                    uint m = k + 1u;
+                    if (nz >= 4u && m >= 2u && m <= nz - 2u) {
+                        float qom1 = q_in[loc - M_u];
+                        float qo2 = q_in[loc1 + M_u];
+                        az_up_p[p] = fzm * ((-qom1 + 7.0f * qo_p[p] + 7.0f * qo1 - qo2) * (1.0f / 12.0f))
+                                   - (max(fzm, 0.0f) * qtd_p[p] + min(fzm, 0.0f) * qt1);
+                    } else {
+                        az_up_p[p] = fzm * (0.5f * (qo_p[p] + qo1))
+                                   - (max(fzm, 0.0f) * qtd_p[p] + min(fzm, 0.0f) * qt1);
+                    }
+                }
+                float qmx = max(sm0[cp], max(qhi_prev_p[p], qhi_next));
+                qmx = max(qmx, max(max(sm0[lxm], sm0[lxp]), max(sm0[lym], sm0[lyp])));
+                float qmn = min(sm1[cp], min(qlo_prev_p[p], qlo_next));
+                qmn = min(qmn, min(min(sm1[lxm], sm1[lxp]), min(sm1[lym], sm1[lyp])));
+                q_max_p[p] = qmx;
+                q_min_p[p] = qmn;
+
+                float qo = qo_p[p];
+                float qo_xm1 = sm2[lxm]; float qo_xp1 = sm2[lxp]; float qo_xp2 = sm2[lxp2];
+                float qo_ym1 = sm2[lym]; float qo_yp1 = sm2[lyp]; float qo_yp2 = sm2[lyp2];
+                float fxs = fx[loc];
+                float fys = fy[loc];
+                ax0_p[p] = fxs * ((-qo_xm1 + 7.0f * qo + 7.0f * qo_xp1 - qo_xp2) * (1.0f / 12.0f))
+                         - (max(fxs, 0.0f) * qo + min(fxs, 0.0f) * qo_xp1);
+                ay0_p[p] = fys * ((-qo_ym1 + 7.0f * qo + 7.0f * qo_yp1 - qo_yp2) * (1.0f / 12.0f))
+                         - (max(fys, 0.0f) * qo + min(fys, 0.0f) * qo_yp1);
+
+                ax_lim_p[p] = 0.0f;
+                ay_lim_p[p] = 0.0f;
+                if (k >= 1u) {
+                    float cx = (ax0_prev_p[p] >= 0.0f) ? min(rm_prev_p[p], sm3[lxp]) : min(rp_prev_p[p], sm4[lxp]);
+                    float cy = (ay0_prev_p[p] >= 0.0f) ? min(rm_prev_p[p], sm3[lyp]) : min(rp_prev_p[p], sm4[lyp]);
+                    ax_lim_p[p] = cx * ax0_prev_p[p];
+                    ay_lim_p[p] = cy * ay0_prev_p[p];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                sm0[cp] = ax0_p[p];
+                sm1[cp] = ay0_p[p];
+                if (k >= 1u) {
+                    sm2[cp] = ax_lim_p[p];
+                    sm3[cp] = ay_lim_p[p];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint cp = lid + p * bdim;
+            if (cp < stride_c) {
+                ulong loc = k_off + ulong(cp);
+                uint lxm = lx_mp[p] & 0xFFFFu;
+                uint lym = lx_p2y[p] >> 16;
+
+                float ax_m = sm0[lxm];
+                float ay_m = sm1[lym];
+                float az_dn = az_dn_p[p];
+                float az_up = az_up_p[p];
+                float p_plus = dt * (
+                    (max(ax_m, 0.0f) - min(ax0_p[p], 0.0f)) * inv_dx
+                    + (max(ay_m, 0.0f) - min(ay0_p[p], 0.0f)) * inv_dy
+                    + (max(az_dn, 0.0f) - min(az_up, 0.0f)) * inv_dz_cur
+                );
+                float p_minus = dt * (
+                    (max(ax0_p[p], 0.0f) - min(ax_m, 0.0f)) * inv_dx
+                    + (max(ay0_p[p], 0.0f) - min(ay_m, 0.0f)) * inv_dy
+                    + (max(az_up, 0.0f) - min(az_dn, 0.0f)) * inv_dz_cur
+                );
+                float rho_safe_cur = max(rho_new[loc], 1.0e-8f);
+                float q_td_cur = qtd_p[p];
+                float rp_cur = (p_plus > eps) ? clamp((rho_safe_cur * max(q_max_p[p] - q_td_cur, 0.0f)) / (p_plus + eps), 0.0f, 1.0f) : 1.0f;
+                float rm_cur = (p_minus > eps) ? clamp((rho_safe_cur * max(q_td_cur - q_min_p[p], 0.0f)) / (p_minus + eps), 0.0f, 1.0f) : 1.0f;
+
+                float qhi_cur = max(qo_p[p], q_td_cur);
+                float qlo_cur = min(qo_p[p], q_td_cur);
+                if (k >= 1u) {
+                    float cz = (az_dn >= 0.0f) ? min(rm_prev_p[p], rp_cur) : min(rp_prev_p[p], rm_cur);
+                    float az_lim_up = cz * az_dn;
+                    float div_anti = (ax_lim_p[p] - sm2[lxm]) * inv_dx
+                                   + (ay_lim_p[p] - sm3[lym]) * inv_dy
+                                   + (az_lim_up - az_lim_dn_p[p]) * inv_dz_prev_p[p];
+                    q_out[loc - M_u] = max(q_td_prev_p[p] - (dt / rho_safe_prev_p[p]) * div_anti, 0.0f);
+                    az_lim_dn_p[p] = az_lim_up;
+                }
+                qhi_prev_p[p] = qhi_cur;
+                qlo_prev_p[p] = qlo_cur;
+                rp_prev_p[p] = rp_cur;
+                rm_prev_p[p] = rm_cur;
+                ax0_prev_p[p] = ax0_p[p];
+                ay0_prev_p[p] = ay0_p[p];
+                q_td_prev_p[p] = q_td_cur;
+                rho_safe_prev_p[p] = rho_safe_cur;
+                inv_dz_prev_p[p] = inv_dz_cur;
+                az_dn_p[p] = az_up;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Final top layer k = nz - 1
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint cp = lid + p * bdim;
+        if (cp < stride_c) {
+            sm0[cp] = rp_prev_p[p];
+            sm1[cp] = rm_prev_p[p];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float ax_top_p[4], ay_top_p[4];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint cp = lid + p * bdim;
+        if (cp < stride_c) {
+            uint lxp = lx_mp[p] >> 16;
+            uint lyp = ly_p12[p] & 0xFFFFu;
+            float cx_top = (ax0_prev_p[p] >= 0.0f) ? min(rm_prev_p[p], sm0[lxp]) : min(rp_prev_p[p], sm1[lxp]);
+            float cy_top = (ay0_prev_p[p] >= 0.0f) ? min(rm_prev_p[p], sm0[lyp]) : min(rp_prev_p[p], sm1[lyp]);
+            ax_top_p[p] = cx_top * ax0_prev_p[p];
+            ay_top_p[p] = cy_top * ay0_prev_p[p];
+            sm2[cp] = ax_top_p[p];
+            sm3[cp] = ay_top_p[p];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint cp = lid + p * bdim;
+        if (cp < stride_c) {
+            uint lxm = lx_mp[p] & 0xFFFFu;
+            uint lym = lx_p2y[p] >> 16;
+            float div_anti_top = (ax_top_p[p] - sm2[lxm]) * inv_dx
+                               + (ay_top_p[p] - sm3[lym]) * inv_dy
+                               - az_lim_dn_p[p] * inv_dz_prev_p[p];
+            q_out[ulong(nz - 1u) * M_u + col_base_u + ulong(cp)] = max(
+                q_td_prev_p[p] - (dt / rho_safe_prev_p[p]) * div_anti_top, 0.0f
+            );
+        }
+    }
+}
+
+kernel void crm_3d_stage_prep_tg(
+    device const float* rho_s      [[buffer(0)]],
+    device const float* Thm_s      [[buffer(1)]],
+    device const float* u_s        [[buffer(2)]],
+    device const float* v_s        [[buffer(3)]],
+    device const float* w_s        [[buffer(4)]],
+    device const float* q_load     [[buffer(5)]],
+    device const float* du_sgs     [[buffer(6)]],
+    device const float* dv_sgs     [[buffer(7)]],
+    device const float* dw_sgs     [[buffer(8)]],
+    device const float* dz_c       [[buffer(9)]],
+    device const float* dz_w_int   [[buffer(10)]],
+    device const float* sponge_c   [[buffer(11)]],
+    device const float* sponge_w   [[buffer(12)]],
+    device const float* f_cor      [[buffer(13)]],
+    device float* prep_c0          [[buffer(14)]], // [4, nz, M]: [x, a_p_s, tend_u_slow, tend_v_slow] (fp32)
+    device float* prep_scale       [[buffer(15)]], // [2, nz, n_col]: [rho_ref_col, thm_ref_col]
+    device half* prep_c1_f16       [[buffer(16)]], // [6, nz, M]: rel anomalies (rho_x, rho_y, rtot_x_inv, rtot_y_inv, thm_x, thm_y)
+    device half* prep_w_f16        [[buffer(17)]], // [3, nz-1, M]: drho_dw, dq_w_inv, dthm_w
+    device float* prep_w_trid      [[buffer(18)]], // [4, nz-1, M]: tend_w_slow, dl, diag, du (fp32)
+    device float* Thm_ref          [[buffer(19)]],
+    constant ulong4& u_p0          [[buffer(20)]], // [nz, n_col, ny, nx]
+    constant ulong4& u_p1          [[buffer(21)]], // [dz_cols, has_cor, k_sp0, 0]
+    constant float4& f_p0          [[buffer(22)]], // [p_ref, r_d, gamma_d, dx]
+    constant float4& f_p1          [[buffer(23)]], // [dy, dtau, dt_ac, beta_hevi]
+    constant float4& f_p2          [[buffer(24)]], // [gravity, 0, 0, 0]
+    uint lid                       [[thread_position_in_threadgroup]],
+    uint col                       [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_col = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    ulong dz_cols_u = u_p1.x;
+    uint has_cor = uint(u_p1.y);
+    uint k_sp0 = uint(u_p1.z);
+    uint stride_c = ny * nx;
+    if (col >= n_col || nz < 2u || stride_c > 1600u) return;
+
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : ((stride_c <= 1024u) ? 256u : 416u));
+    if (lid >= bdim) return;
+
+    ulong M_u = ulong(n_col) * ulong(stride_c);
+    ulong base_tid = ulong(col) * ulong(stride_c);
+    ulong col_dz_u = (dz_cols_u > 1ul) ? ulong(col) : 0ul;
+    ulong tot_u = ulong(nz) * M_u;
+    ulong nint_u = ulong(nz - 1u) * M_u;
+
+    float p_ref = f_p0.x;
+    float r_d = f_p0.y;
+    float gamma_d = f_p0.z;
+    float inv_dx = 1.0f / f_p0.w;
+    float inv_dy = 1.0f / f_p1.x;
+    float dtau = f_p1.y;
+    float dt_ac = f_p1.z;
+    float beta = f_p1.w;
+    float gravity = f_p2.x;
+    float bdt2 = (beta * dt_ac) * (beta * dt_ac);
+    float inv_sc = 1.0f / float(stride_c);
+    float fc = (has_cor != 0u) ? f_cor[col] : 0.0f;
+
+    device float* a_p_s           = prep_c0 + tot_u;
+    device float* tend_u_slow     = prep_c0 + 2ul * tot_u;
+    device float* tend_v_slow     = prep_c0 + 3ul * tot_u;
+    device half* rho_x_f16        = prep_c1_f16;
+    device half* rho_y_f16        = prep_c1_f16 + tot_u;
+    device half* rtot_x_inv_f16   = prep_c1_f16 + 2ul * tot_u;
+    device half* rtot_y_inv_f16   = prep_c1_f16 + 3ul * tot_u;
+    device half* thm_x_eff_f16    = prep_c1_f16 + 4ul * tot_u;
+    device half* thm_y_eff_f16    = prep_c1_f16 + 5ul * tot_u;
+
+    device half* rho_dw_f16       = prep_w_f16;
+    device half* rho_tot_w_f16    = prep_w_f16 + nint_u;
+    device half* thm_w_f16        = prep_w_f16 + 2ul * nint_u;
+    device float* tend_w_slow     = prep_w_trid;
+    device float* dl_out          = prep_w_trid + nint_u;
+    device float* diag_out        = prep_w_trid + 2ul * nint_u;
+    device float* du_out          = prep_w_trid + 3ul * nint_u;
+
+    threadgroup float sm0[1600];
+    threadgroup float sm1[1600];
+    threadgroup float sm2[1600];
+    threadgroup float sm3[1600];
+
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            ulong tid_p = base_tid + ulong(loc);
+            float T0 = Thm_s[tid_p];
+            float p0 = p_ref * pow(max((r_d * T0) / p_ref, 1.0e-7f), gamma_d);
+            a_p_s[tid_p] = p0;
+            Thm_ref[tid_p] = T0;
+        }
+    }
+
+    float w_ux_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_vy_dn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float thw_prev_m[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float c_prev[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint n_int = nz - 1u;
+
+    for (uint k = 0u; k < nz; ++k) {
+        ulong k_off = ulong(k) * M_u + base_tid;
+        ulong kn_off = k_off + M_u;
+
+        // Phase 1: load (rho, rho*q_load, thm) into sm0..sm2 and precompute thermo for k+1
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                float r_c = rho_s[idx];
+                float T_c = Thm_s[idx];
+                float q_c = q_load[idx];
+                sm0[loc] = r_c;
+                sm1[loc] = r_c * q_c;
+                sm2[loc] = T_c / max(r_c, 1.0e-8f);
+                if (k + 1u < nz) {
+                    ulong idx_n = kn_off + ulong(loc);
+                    float Tn = Thm_s[idx_n];
+                    float pn = p_ref * pow(max((r_d * Tn) / p_ref, 1.0e-7f), gamma_d);
+                    a_p_s[idx_n] = pn;
+                    Thm_ref[idx_n] = Tn;
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float r_ref_k = max(sm0[0], 1.0e-8f);
+        float th_ref_k = max(sm2[0], 1.0f);
+        float inv_r_ref = 1.0f / r_ref_k;
+        float inv_th_ref = 1.0f / th_ref_k;
+        if (lid == 0u) {
+            prep_scale[ulong(k) * ulong(n_col) + ulong(col)] = r_ref_k;
+            prep_scale[ulong(nz + k) * ulong(n_col) + ulong(col)] = th_ref_k;
+        }
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                uint iy = loc / nx;
+                uint ix = loc - iy * nx;
+                uint l_xm1 = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+                uint l_xp1 = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+                uint l_xp2 = iy * nx + ((ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx));
+                uint l_ym1 = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+                uint l_yp1 = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+                uint l_yp2 = ((iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny)) * nx + ix;
+
+                float r_c = sm0[loc];
+                float rtot_c = sm1[loc];
+                float thm_c = sm2[loc];
+                float rx_v = 0.5f * (r_c + sm0[l_xp1]);
+                float ry_v = 0.5f * (r_c + sm0[l_yp1]);
+                float rtx_inv = 1.0f / max(0.5f * (rtot_c + sm1[l_xp1]), 1.0e-8f);
+                float rty_inv = 1.0f / max(0.5f * (rtot_c + sm1[l_yp1]), 1.0e-8f);
+                rho_x_f16[idx]      = f2h((rx_v - r_ref_k) * inv_r_ref);
+                rho_y_f16[idx]      = f2h((ry_v - r_ref_k) * inv_r_ref);
+                rtot_x_inv_f16[idx] = f2h(r_ref_k * rtx_inv - 1.0f);
+                rtot_y_inv_f16[idx] = f2h(r_ref_k * rty_inv - 1.0f);
+
+                float u_c = u_s[idx];
+                float v_c = v_s[idx];
+                float th_xm1 = sm2[l_xm1]; float th_xp1 = sm2[l_xp1]; float th_xp2 = sm2[l_xp2];
+                float th_ym1 = sm2[l_ym1]; float th_yp1 = sm2[l_yp1]; float th_yp2 = sm2[l_yp2];
+                float sgn_u = (u_c > 0.0f) ? 1.0f : ((u_c < 0.0f) ? -1.0f : 0.0f);
+                float sgn_v = (v_c > 0.0f) ? 1.0f : ((v_c < 0.0f) ? -1.0f : 0.0f);
+                float tx_e = ((-th_xm1 + 7.0f * thm_c + 7.0f * th_xp1 - th_xp2) + 0.25f * sgn_u * (th_xp2 - 3.0f * th_xp1 + 3.0f * thm_c - th_xm1)) / 12.0f;
+                float ty_e = ((-th_ym1 + 7.0f * thm_c + 7.0f * th_yp1 - th_yp2) + 0.25f * sgn_v * (th_yp2 - 3.0f * th_yp1 + 3.0f * thm_c - th_ym1)) / 12.0f;
+                thm_x_eff_f16[idx] = f2h((tx_e - th_ref_k) * inv_th_ref);
+                thm_y_eff_f16[idx] = f2h((ty_e - th_ref_k) * inv_th_ref);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Phase 2: load (u_cur, v_cur, u_next, v_next) into sm0..sm3
+        float u_sum = 0.0f;
+        float v_sum = 0.0f;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                float uc = u_s[idx];
+                float vc = v_s[idx];
+                u_sum += uc;
+                v_sum += vc;
+                sm0[loc] = uc;
+                sm1[loc] = vc;
+                if (k + 1u < nz) {
+                    ulong idx_n = kn_off + ulong(loc);
+                    sm2[loc] = u_s[idx_n];
+                    sm3[loc] = v_s[idx_n];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float adv_u_p[4];
+        float adv_v_p[4];
+        float v_at_u_p[4];
+        float u_at_v_p[4];
+        float uwl_p[4];
+        float vwb_p[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                uint iy = loc / nx;
+                uint ix = loc - iy * nx;
+                uint ix_m2 = (ix >= 2u) ? (ix - 2u) : (ix + nx - 2u);
+                uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+                uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+                uint ix_p2 = (ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx);
+                uint iy_m2 = (iy >= 2u) ? (iy - 2u) : (iy + ny - 2u);
+                uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+                uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+                uint iy_p2 = (iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny);
+
+                uint l_xm2 = iy * nx + ix_m2;
+                uint l_xm1 = iy * nx + ix_m1;
+                uint l_xp1 = iy * nx + ix_p1;
+                uint l_xp2 = iy * nx + ix_p2;
+                uint l_ym2 = iy_m2 * nx + ix;
+                uint l_ym1 = iy_m1 * nx + ix;
+                uint l_yp1 = iy_p1 * nx + ix;
+                uint l_yp2 = iy_p2 * nx + ix;
+                uint l_ym1_xp1 = iy_m1 * nx + ix_p1;
+                uint l_yp1_xm1 = iy_p1 * nx + ix_m1;
+
+                float u_c = sm0[loc];
+                float u_xm2 = sm0[l_xm2]; float u_xm1 = sm0[l_xm1]; float u_xp1 = sm0[l_xp1]; float u_xp2 = sm0[l_xp2];
+                float u_ym2 = sm0[l_ym2]; float u_ym1 = sm0[l_ym1]; float u_yp1 = sm0[l_yp1]; float u_yp2 = sm0[l_yp2];
+                float u_yp1_xm1 = sm0[l_yp1_xm1];
+
+                float v_c = sm1[loc];
+                float v_xm2 = sm1[l_xm2]; float v_xm1 = sm1[l_xm1]; float v_xp1 = sm1[l_xp1]; float v_xp2 = sm1[l_xp2];
+                float v_ym2 = sm1[l_ym2]; float v_ym1 = sm1[l_ym1]; float v_yp1 = sm1[l_yp1]; float v_yp2 = sm1[l_yp2];
+                float v_ym1_xp1 = sm1[l_ym1_xp1];
+
+                float u_c_left  = 0.5f * (u_c + u_xm1);
+                float u_c_right = 0.5f * (u_c + u_xp1);
+                float v_u_bot   = 0.5f * (v_ym1 + v_ym1_xp1);
+                float v_u_top   = 0.5f * (v_c + v_xp1);
+                float u_v_left  = 0.5f * (u_xm1 + u_yp1_xm1);
+                float u_v_right = 0.5f * (u_c + u_yp1);
+                float v_c_bot   = 0.5f * (v_c + v_ym1);
+                float v_c_top   = 0.5f * (v_c + v_yp1);
+
+                adv_u_p[p] =
+                    -(u_c_right * (ws3_face(u_xm1, u_c, u_xp1, u_xp2, u_c_right) - u_c)
+                      - u_c_left * (ws3_face(u_xm2, u_xm1, u_c, u_xp1, u_c_left) - u_c)) * inv_dx
+                    - (v_u_top * (ws3_face(u_ym1, u_c, u_yp1, u_yp2, v_u_top) - u_c)
+                       - v_u_bot * (ws3_face(u_ym2, u_ym1, u_c, u_yp1, v_u_bot) - u_c)) * inv_dy;
+                adv_v_p[p] =
+                    -(u_v_right * (ws3_face(v_xm1, v_c, v_xp1, v_xp2, u_v_right) - v_c)
+                      - u_v_left * (ws3_face(v_xm2, v_xm1, v_c, v_xp1, u_v_left) - v_c)) * inv_dx
+                    - (v_c_top * (ws3_face(v_ym1, v_c, v_yp1, v_yp2, v_c_top) - v_c)
+                       - v_c_bot * (ws3_face(v_ym2, v_ym1, v_c, v_yp1, v_c_bot) - v_c)) * inv_dy;
+                v_at_u_p[p] = 0.5f * (v_u_bot + v_u_top);
+                u_at_v_p[p] = 0.5f * (u_v_left + u_v_right);
+
+                if (k + 1u < nz) {
+                    uwl_p[p] = 0.5f * (u_xm1 + sm2[l_xm1]);
+                    vwb_p[p] = 0.5f * (v_ym1 + sm3[l_ym1]);
+                } else {
+                    uwl_p[p] = 0.0f;
+                    vwb_p[p] = 0.0f;
+                }
+            }
+        }
+
+        float sp = sponge_c[k];
+        bool need_mean = ((has_cor != 0u || sp > 0.0f) && k >= k_sp0);
+        float um_k = 0.0f, vm_k = 0.0f;
+        if (need_mean) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            sm0[lid] = u_sum;
+            sm1[lid] = v_sum;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            uint red_s = (bdim > 256u) ? 256u : ((bdim > 128u) ? 128u : ((bdim > 64u) ? 64u : ((bdim > 32u) ? 32u : 16u)));
+            for (uint s = red_s; s > 0u; s >>= 1u) {
+                if (lid < s && (lid + s) < bdim) {
+                    sm0[lid] += sm0[lid + s];
+                    sm1[lid] += sm1[lid + s];
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            um_k = sm0[0] * inv_sc;
+            vm_k = sm1[0] * inv_sc;
+        }
+
+        // Phase 3: w_cur horizontal stencil (if k+1 < nz) + prep_w + tend_u_slow/tend_v_slow
+        if (k + 1u < nz) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    sm0[loc] = w_s[kn_off + ulong(loc)];
+                }
+            }
+            if (lid == 0u) {
+                float r_n0 = max(rho_s[kn_off], 1.0e-8f);
+                float th_n0 = max(Thm_s[kn_off] / r_n0, 1.0f);
+                sm1[0] = 0.5f * (r_ref_k + r_n0);
+                sm1[1] = 0.5f * (th_ref_k + th_n0);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            float rw_ref = sm1[0];
+            float thw_ref = sm1[1];
+            float inv_rw_ref = 1.0f / max(rw_ref, 1.0e-8f);
+            float inv_thw_ref = 1.0f / max(thw_ref, 1.0f);
+            float dz_cur = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+            float dz_next = dz_c[ulong(k + 1u) * dz_cols_u + col_dz_u];
+            float dz_wm = dz_w_int[ulong(k) * dz_cols_u + col_dz_u];
+            float sp_w = sponge_w[k];
+
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    ulong idx_n = kn_off + ulong(loc);
+                    uint iy = loc / nx;
+                    uint ix = loc - iy * nx;
+                    uint l_xm2 = iy * nx + ((ix >= 2u) ? (ix - 2u) : (ix + nx - 2u));
+                    uint l_xm1 = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+                    uint l_xp1 = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+                    uint l_xp2 = iy * nx + ((ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx));
+                    uint l_ym2 = ((iy >= 2u) ? (iy - 2u) : (iy + ny - 2u)) * nx + ix;
+                    uint l_ym1 = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+                    uint l_yp1 = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+                    uint l_yp2 = ((iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny)) * nx + ix;
+
+                    float w_c = sm0[loc];
+                    float w_xm2 = sm0[l_xm2]; float w_xm1 = sm0[l_xm1]; float w_xp1 = sm0[l_xp1]; float w_xp2 = sm0[l_xp2];
+                    float w_ym2 = sm0[l_ym2]; float w_ym1 = sm0[l_ym1]; float w_yp1 = sm0[l_yp1]; float w_yp2 = sm0[l_yp2];
+                    float w_ux_up = 0.5f * (w_c + w_xp1);
+                    float w_vy_up = 0.5f * (w_c + w_yp1);
+
+                    float u_c = u_s[idx];
+                    float v_c = v_s[idx];
+                    float u_next = u_s[idx_n];
+                    float v_next = v_s[idx_n];
+                    float u_w_right = 0.5f * (u_c + u_next);
+                    float v_w_top = 0.5f * (v_c + v_next);
+                    float u_w_left = uwl_p[p];
+                    float v_w_bot = vwb_p[p];
+                    float adv_w_h =
+                        -(u_w_right * (ws3_face(w_xm1, w_c, w_xp1, w_xp2, u_w_right) - w_c)
+                          - u_w_left * (ws3_face(w_xm2, w_xm1, w_c, w_xp1, u_w_left) - w_c)) * inv_dx
+                        - (v_w_top * (ws3_face(w_ym1, w_c, w_yp1, w_yp2, v_w_top) - w_c)
+                           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_c, w_yp1, v_w_bot) - w_c)) * inv_dy;
+
+                    float w_below = w_s[idx];
+                    float w_next = w_s[idx_n + M_u];
+                    float dw_dz_dn = (w_c - w_below) / dz_cur;
+                    float dw_dz_up = (w_next - w_c) / dz_next;
+                    float w_pos = max(w_c, 0.0f);
+                    float w_neg = min(w_c, 0.0f);
+                    float lim_pos = (dtau > 0.0f) ? max(1.0f, w_pos * (dtau / 0.50f) / dz_cur) : 1.0f;
+                    float lim_neg = (dtau > 0.0f) ? max(1.0f, (-w_neg) * (dtau / 0.50f) / dz_next) : 1.0f;
+                    float adv_w_v = -((w_pos / lim_pos) * dw_dz_dn + (w_neg / lim_neg) * dw_dz_up);
+
+                    float tw_s = adv_w_h + adv_w_v + dw_sgs[idx_n];
+                    tend_w_slow[idx] = tw_s;
+
+                    float r_c = rho_s[idx];
+                    float r_n = rho_s[idx_n];
+                    float q_c = q_load[idx];
+                    float q_n = q_load[idx_n];
+                    float thm_c = Thm_s[idx] / max(r_c, 1.0e-8f);
+                    float thm_n = Thm_s[idx_n] / max(r_n, 1.0e-8f);
+                    float dp_c = gamma_d * a_p_s[idx] / max(Thm_ref[idx], 1.0e-6f);
+                    float dp_n = gamma_d * a_p_s[idx_n] / max(Thm_ref[idx_n], 1.0e-6f);
+                    float rdw = 0.5f * (r_c + r_n);
+                    float rtw = 0.5f * (r_c * q_c + r_n * q_n);
+                    float thw = 0.5f * (thm_c + thm_n);
+                    rho_dw_f16[idx]    = f2h((rdw - rw_ref) * inv_rw_ref);
+                    rho_tot_w_f16[idx] = f2h((rdw / max(rtw, 1.0e-8f)) - 1.0f);
+                    thm_w_f16[idx]     = f2h((thw - thw_ref) * inv_thw_ref);
+
+                    float fac_p = bdt2 * (rdw / (rtw * dz_wm));
+                    float fac_g = bdt2 * (0.5f * gravity * (rdw / rtw));
+                    float c_dn = dp_c / dz_cur;
+                    float c_up = dp_n / dz_next;
+                    float diag_m = max(1.0f + dt_ac * sp_w + fac_p * thw * (c_up + c_dn) + fac_g * (q_n / dz_next - q_c / dz_cur), 0.5f);
+                    float dl_m = (k > 0u) ? (-fac_p * c_dn * thw_prev_m[p] + fac_g * (q_c / dz_cur)) : 0.0f;
+                    float du_m = 0.0f;
+                    if (k + 1u < n_int) {
+                        ulong idx_p2 = idx_n + M_u;
+                        float thm_kp2 = Thm_s[idx_p2] / max(rho_s[idx_p2], 1.0e-8f);
+                        float thw_next = 0.5f * (thm_n + thm_kp2);
+                        du_m = -fac_p * c_up * thw_next - fac_g * (q_n / dz_next);
+                    }
+                    float inv_den = (k == 0u) ? (1.0f / diag_m) : (1.0f / (diag_m - dl_m * c_prev[p]));
+                    c_prev[p] = (k + 1u < n_int) ? (du_m * inv_den) : 0.0f;
+                    dl_out[idx] = dl_m;
+                    diag_out[idx] = inv_den;
+                    du_out[idx] = c_prev[p];
+                    thw_prev_m[p] = thw;
+
+                    float vadv_u = 0.0f, vadv_v = 0.0f;
+                    if (w_ux_up < 0.0f) {
+                        float lim = (dtau > 0.0f) ? max(1.0f, (-w_ux_up) * (dtau / 0.45f) / dz_wm) : 1.0f;
+                        vadv_u += (-w_ux_up / lim) * (u_next - u_c) / dz_wm;
+                    }
+                    if (w_vy_up < 0.0f) {
+                        float lim = (dtau > 0.0f) ? max(1.0f, (-w_vy_up) * (dtau / 0.45f) / dz_wm) : 1.0f;
+                        vadv_v += (-w_vy_up / lim) * (v_next - v_c) / dz_wm;
+                    }
+                    if (k > 0u) {
+                        float dzw_dn = dz_w_int[ulong(k - 1u) * dz_cols_u + col_dz_u];
+                        if (w_ux_dn[p] > 0.0f) {
+                            float lim = (dtau > 0.0f) ? max(1.0f, w_ux_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                            vadv_u += (-w_ux_dn[p] / lim) * (u_c - u_s[idx - M_u]) / dzw_dn;
+                        }
+                        if (w_vy_dn[p] > 0.0f) {
+                            float lim = (dtau > 0.0f) ? max(1.0f, w_vy_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                            vadv_v += (-w_vy_dn[p] / lim) * (v_c - v_s[idx - M_u]) / dzw_dn;
+                        }
+                    }
+
+                    float damp_u = (sp > 0.0f) ? (sp * (u_c - um_k)) : 0.0f;
+                    float damp_v = (sp > 0.0f) ? (sp * (v_c - vm_k)) : 0.0f;
+                    float cor_u = (has_cor != 0u) ? (fc * (v_at_u_p[p] - vm_k)) : 0.0f;
+                    float cor_v = (has_cor != 0u) ? (-fc * (u_at_v_p[p] - um_k)) : 0.0f;
+                    float tu_s = adv_u_p[p] + vadv_u + cor_u + du_sgs[idx] - damp_u;
+                    float tv_s = adv_v_p[p] + vadv_v + cor_v + dv_sgs[idx] - damp_v;
+                    tend_u_slow[idx] = tu_s;
+                    tend_v_slow[idx] = tv_s;
+                    w_ux_dn[p] = w_ux_up;
+                    w_vy_dn[p] = w_vy_up;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else {
+            float dzw_dn = dz_w_int[ulong(k - 1u) * dz_cols_u + col_dz_u];
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    float u_c = u_s[idx];
+                    float v_c = v_s[idx];
+                    float vadv_u = 0.0f, vadv_v = 0.0f;
+                    if (w_ux_dn[p] > 0.0f) {
+                        float lim = (dtau > 0.0f) ? max(1.0f, w_ux_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                        vadv_u = (-w_ux_dn[p] / lim) * (u_c - u_s[idx - M_u]) / dzw_dn;
+                    }
+                    if (w_vy_dn[p] > 0.0f) {
+                        float lim = (dtau > 0.0f) ? max(1.0f, w_vy_dn[p] * (dtau / 0.45f) / dzw_dn) : 1.0f;
+                        vadv_v = (-w_vy_dn[p] / lim) * (v_c - v_s[idx - M_u]) / dzw_dn;
+                    }
+                    float damp_u = (sp > 0.0f) ? (sp * (u_c - um_k)) : 0.0f;
+                    float damp_v = (sp > 0.0f) ? (sp * (v_c - vm_k)) : 0.0f;
+                    float cor_u = (has_cor != 0u) ? (fc * (v_at_u_p[p] - vm_k)) : 0.0f;
+                    float cor_v = (has_cor != 0u) ? (-fc * (u_at_v_p[p] - um_k)) : 0.0f;
+                    float tu_s = adv_u_p[p] + vadv_u + cor_u + du_sgs[idx] - damp_u;
+                    float tv_s = adv_v_p[p] + vadv_v + cor_v + dv_sgs[idx] - damp_v;
+                    tend_u_slow[idx] = tu_s;
+                    tend_v_slow[idx] = tv_s;
+                }
+            }
+        }
+    }
+}
+
+kernel void crm_3d_fast_hevi_tg(
+    device const float* rho_in        [[buffer(0)]],
+    device const float* Thm_in        [[buffer(1)]],
+    device const float* u_in          [[buffer(2)]],
+    device const float* v_in          [[buffer(3)]],
+    device const float* w_in          [[buffer(4)]],
+    device float* rho_out             [[buffer(5)]],
+    device float* Thm_out             [[buffer(6)]],
+    device float* u_out               [[buffer(7)]],
+    device float* v_out               [[buffer(8)]],
+    device float* w_out               [[buffer(9)]],
+    device float* prep_c0             [[buffer(10)]], // [4, nz, M]: [ds_buf, a_p_s, tend_u_slow, tend_v_slow]
+    device const float* prep_scale    [[buffer(11)]], // [2, nz, n_col]: [rho_ref_col, thm_ref_col]
+    device const half* prep_c1_f16    [[buffer(12)]], // [6, nz, M]
+    device const half* prep_w_f16     [[buffer(13)]], // [3, nz-1, M]
+    device const float* prep_w_trid   [[buffer(14)]], // [4, nz-1, M]: [tend_w_slow, dl, diag, du]
+    device const float* q_load        [[buffer(15)]],
+    device const float* tend_Thm_slow [[buffer(16)]],
+    device const float* dz_c          [[buffer(17)]],
+    device const float* dz_w_int      [[buffer(18)]],
+    device const float* sponge_w      [[buffer(19)]],
+    device const float* Thm_ref       [[buffer(20)]],
+    device float* fx_acc              [[buffer(21)]],
+    device float* fy_acc              [[buffer(22)]],
+    device float* fz_acc              [[buffer(23)]],
+    constant ulong4& u_pack           [[buffer(24)]], // [nz, n_col, (ny<<16)|nx, (dz_cols<<16)|(n_ac<<2)|accum_mode]
+    constant float4& f_p0             [[buffer(25)]], // [dt_ac, beta, gravity, dx]
+    constant float4& f_p1             [[buffer(26)]], // [dy, flux_scale, gamma_d, 0]
+    uint lid                          [[thread_position_in_threadgroup]],
+    uint col                          [[threadgroup_position_in_grid]])
+{
+    uint K = uint(u_pack.x);
+    uint n_col = uint(u_pack.y);
+    uint ny = uint(u_pack.z >> 16);
+    uint nx = uint(u_pack.z & 0xFFFFu);
+    ulong dz_cols_u = u_pack.w >> 16;
+    uint n_ac = uint((u_pack.w >> 2) & 0x3FFFu);
+    uint accum_mode = uint(u_pack.w & 3u);
+    uint stride_c = ny * nx;
+    if (col >= n_col || K < 2u || K > 64u || stride_c > 1600u) return;
+
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : ((stride_c <= 1024u) ? 256u : 416u));
+    if (lid >= bdim) return;
+
+    ulong M_u = ulong(n_col) * ulong(stride_c);
+    ulong base_tid = ulong(col) * ulong(stride_c);
+    ulong col_dz_u = (dz_cols_u > 1ul) ? ulong(col) : 0ul;
+    ulong tot_u = ulong(K) * M_u;
+    ulong nint_u = ulong(K - 1u) * M_u;
+
+    device float* ds_buf                 = prep_c0;
+    device const float* a_p_s            = prep_c0 + tot_u;
+    device const float* tend_u_slow      = prep_c0 + 2ul * tot_u;
+    device const float* tend_v_slow      = prep_c0 + 3ul * tot_u;
+    device const half* rho_x_f16         = prep_c1_f16;
+    device const half* rho_y_f16         = prep_c1_f16 + tot_u;
+    device const half* rtot_x_inv_f16    = prep_c1_f16 + 2ul * tot_u;
+    device const half* rtot_y_inv_f16    = prep_c1_f16 + 3ul * tot_u;
+    device const half* thm_x_eff_f16     = prep_c1_f16 + 4ul * tot_u;
+    device const half* thm_y_eff_f16     = prep_c1_f16 + 5ul * tot_u;
+
+    device const half* rho_dw_f16        = prep_w_f16;
+    device const half* rho_tot_w_f16     = prep_w_f16 + nint_u;
+    device const half* thm_w_f16         = prep_w_f16 + 2ul * nint_u;
+    device const float* tend_w_slow      = prep_w_trid;
+    device const float* dl               = prep_w_trid + nint_u;
+    device const float* diag             = prep_w_trid + 2ul * nint_u;
+    device const float* du               = prep_w_trid + 3ul * nint_u;
+
+    float dt_ac = f_p0.x;
+    float beta = f_p0.y;
+    float gravity = f_p0.z;
+    float inv_dx = 1.0f / f_p0.w;
+    float inv_dy = 1.0f / f_p1.x;
+    float inv_nac = f_p1.y;
+    float gamma_d = f_p1.z;
+
+    threadgroup float sm0[1600];
+    threadgroup float sm1[1600];
+    threadgroup float sm2[1600];
+    threadgroup float sm3[1600];
+
+    for (uint ac = 0u; ac < n_ac; ++ac) {
+        device const float* r_src = (ac == 0u) ? rho_in : rho_out;
+        device const float* T_src = (ac == 0u) ? Thm_in : Thm_out;
+        device const float* u_src = (ac == 0u) ? u_in   : u_out;
+        device const float* v_src = (ac == 0u) ? v_in   : v_out;
+        device const float* w_src = (ac == 0u) ? w_in   : w_out;
+
+        float r_cur[4];
+        float T_cur[4];
+        float thm_km[4];
+        float thm_k[4];
+        float p_prev[4];
+        float rt_prev[4];
+        float d_prev[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong tid_p = base_tid + ulong(loc);
+                float r0 = r_src[tid_p];
+                float T0 = T_src[tid_p];
+                r_cur[p] = r0;
+                T_cur[p] = T0;
+                thm_km[p] = 0.0f;
+                thm_k[p] = T0 / max(r0, 1.0e-8f);
+                p_prev[p] = 0.0f;
+                rt_prev[p] = 0.0f;
+                d_prev[p] = 0.0f;
+            }
+        }
+
+        float r_ref_prev = 0.0f;
+        float r_ref_k = prep_scale[ulong(col)];
+        float th_ref_k = prep_scale[ulong(K) * ulong(n_col) + ulong(col)];
+
+        for (uint k = 0u; k < K; ++k) {
+            ulong k_off = ulong(k) * M_u + base_tid;
+            float r_ref_next = (k + 1u < K) ? prep_scale[ulong(k + 1u) * ulong(n_col) + ulong(col)] : 0.0f;
+            float th_ref_next = (k + 1u < K) ? prep_scale[ulong(K + k + 1u) * ulong(n_col) + ulong(col)] : 0.0f;
+            float inv_r_ref = 1.0f / max(r_ref_k, 1.0e-8f);
+
+            float p_self_p[4];
+            float ap_p[4];
+            float dp_p[4];
+            float Tref_p[4];
+            float fx_p[4];
+            float fy_p[4];
+            float tx_p[4];
+            float ty_p[4];
+
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    float ap_k = a_p_s[idx];
+                    float Tref_k = Thm_ref[idx];
+                    float dp_k = gamma_d * ap_k / max(Tref_k, 1.0e-6f);
+                    float p_self = fma(dp_k, T_cur[p] - Tref_k, ap_k);
+                    sm0[loc] = p_self;
+                    p_self_p[p] = p_self;
+                    ap_p[p] = ap_k;
+                    dp_p[p] = dp_k;
+                    Tref_p[p] = Tref_k;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    uint iy = loc / nx;
+                    uint ix = loc - iy * nx;
+                    uint l_xp = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+                    uint l_yp = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+
+                    float p_xp = sm0[l_xp];
+                    float p_yp = sm0[l_yp];
+                    float p_self = p_self_p[p];
+                    float rtx_inv_v = (1.0f + h2f(rtot_x_inv_f16[idx])) * inv_r_ref;
+                    float rty_inv_v = (1.0f + h2f(rtot_y_inv_f16[idx])) * inv_r_ref;
+                    float pgf_u = -(p_xp - p_self) * inv_dx * rtx_inv_v;
+                    float pgf_v = -(p_yp - p_self) * inv_dy * rty_inv_v;
+
+                    float u0_v = u_src[idx];
+                    float v0_v = v_src[idx];
+                    float u1_v = u0_v + dt_ac * (tend_u_slow[idx] + pgf_u);
+                    float v1_v = v0_v + dt_ac * (tend_v_slow[idx] + pgf_v);
+                    float rx_v = r_ref_k * (1.0f + h2f(rho_x_f16[idx]));
+                    float ry_v = r_ref_k * (1.0f + h2f(rho_y_f16[idx]));
+                    float fx_v = rx_v * (1.10f * u1_v - 0.10f * u0_v);
+                    float fy_v = ry_v * (1.10f * v1_v - 0.10f * v0_v);
+                    u_out[idx] = u1_v;
+                    v_out[idx] = v1_v;
+                    if (accum_mode != 0u) {
+                        if (accum_mode == 1u && ac == 0u) {
+                            fx_acc[idx] = fx_v * inv_nac;
+                            fy_acc[idx] = fy_v * inv_nac;
+                        } else {
+                            fx_acc[idx] += fx_v * inv_nac;
+                            fy_acc[idx] += fy_v * inv_nac;
+                        }
+                    }
+                    fx_p[p] = fx_v;
+                    fy_p[p] = fy_v;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    float tx_k = th_ref_k * (1.0f + h2f(thm_x_eff_f16[idx]));
+                    float ty_k = th_ref_k * (1.0f + h2f(thm_y_eff_f16[idx]));
+                    sm0[loc] = fx_p[p];
+                    sm1[loc] = fy_p[p];
+                    sm2[loc] = fx_p[p] * tx_k;
+                    sm3[loc] = fy_p[p] * ty_k;
+                    tx_p[p] = tx_k;
+                    ty_p[p] = ty_k;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            float dz_val = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+            float dz_wd = (k > 0u) ? dz_w_int[ulong(k - 1u) * dz_cols_u + col_dz_u] : 1.0f;
+            float dz_wu = (k + 1u < K) ? dz_w_int[ulong(k) * dz_cols_u + col_dz_u] : 1.0f;
+            float sp_m = (k > 0u) ? sponge_w[k - 1u] : 0.0f;
+            float rw_ref_m = 0.5f * (r_ref_prev + r_ref_k);
+            float rw_ref_p = 0.5f * (r_ref_k + r_ref_next);
+
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong tid_p = base_tid + ulong(loc);
+                    ulong idx = k_off + ulong(loc);
+                    uint iy = loc / nx;
+                    uint ix = loc - iy * nx;
+                    uint l_xm = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+                    uint l_ym = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+
+                    float fx_v = fx_p[p];
+                    float fy_v = fy_p[p];
+                    float div_h_rho = (fx_v - sm0[l_xm]) * inv_dx + (fy_v - sm1[l_ym]) * inv_dy;
+                    float div_h_Thm = (fx_v * tx_p[p] - sm2[l_xm]) * inv_dx + (fy_v * ty_p[p] - sm3[l_ym]) * inv_dy;
+
+                    float r_next = 0.0f, T_next = 0.0f, thm_kp = 0.0f;
+                    if (k + 1u < K) {
+                        ulong idx_p1 = idx + M_u;
+                        r_next = r_src[idx_p1];
+                        T_next = T_src[idx_p1];
+                        thm_kp = T_next / max(r_next, 1.0e-8f);
+                    }
+
+                    float fz_old_below = 0.0f, thm_w_below = 0.0f;
+                    float rdw_m_v = 0.0f;
+                    if (k > 0u) {
+                        ulong idx_m_w = ulong(k - 1u) * M_u + tid_p;
+                        rdw_m_v = rw_ref_m * (1.0f + h2f(rho_dw_f16[idx_m_w]));
+                        float w_dn = w_src[idx];
+                        fz_old_below = rdw_m_v * w_dn;
+                        float sgn_dn = (w_dn > 0.0f) ? 1.0f : ((w_dn < 0.0f) ? -1.0f : 0.0f);
+                        float beta_dn = clamp((fabs(w_dn) * (dt_ac / max(dz_wd, 1.0f)) - 0.15f) * 4.0f, 0.0f, 1.0f);
+                        thm_w_below = 0.5f * (thm_km[p] + thm_k[p]) - 0.5f * beta_dn * sgn_dn * (thm_k[p] - thm_km[p]);
+                    }
+                    float fz_old_above = 0.0f, thm_w_above = 0.0f;
+                    if (k + 1u < K) {
+                        float rdw_p_v = rw_ref_p * (1.0f + h2f(rho_dw_f16[idx]));
+                        float w_up = w_src[idx + M_u];
+                        fz_old_above = rdw_p_v * w_up;
+                        float sgn_up = (w_up > 0.0f) ? 1.0f : ((w_up < 0.0f) ? -1.0f : 0.0f);
+                        float beta_up = clamp((fabs(w_up) * (dt_ac / max(dz_wu, 1.0f)) - 0.15f) * 4.0f, 0.0f, 1.0f);
+                        thm_w_above = 0.5f * (thm_k[p] + thm_kp) - 0.5f * beta_up * sgn_up * (thm_kp - thm_k[p]);
+                    }
+
+                    float r_dag = r_cur[p] - dt_ac * (div_h_rho + (fz_old_above - fz_old_below) / dz_val);
+                    float T_dag = T_cur[p] + dt_ac * (
+                        -div_h_Thm
+                        - (thm_w_above * fz_old_above - thm_w_below * fz_old_below) / dz_val
+                        + tend_Thm_slow[idx]
+                    );
+                    rho_out[idx] = r_dag;
+                    Thm_out[idx] = T_dag;
+
+                    float T_blend = (1.0f - beta) * T_cur[p] + beta * T_dag;
+                    float p_blend = fma(dp_p[p], T_blend - Tref_p[p], ap_p[p]);
+                    float rt_blend = ((1.0f - beta) * r_cur[p] + beta * r_dag) * q_load[idx];
+
+                    if (k > 0u) {
+                        uint um = k - 1u;
+                        ulong idx_m = ulong(um) * M_u + tid_p;
+                        float nh_imb = (p_blend - p_prev[p]) / dz_wd + 0.5f * (rt_blend + rt_prev[p]) * gravity;
+                        float rdw_ov_rtw_m = 1.0f + h2f(rho_tot_w_f16[idx_m]);
+                        float rhs_m = dt_ac * (rdw_m_v * tend_w_slow[idx_m] - rdw_ov_rtw_m * nh_imb - sp_m * fz_old_below);
+                        float d_val = (um == 0u) ? (rhs_m * diag[idx_m]) : ((rhs_m - dl[idx_m] * d_prev[p]) * diag[idx_m]);
+                        d_prev[p] = d_val;
+                        ds_buf[idx_m] = d_val;
+                    }
+
+                    p_prev[p] = p_blend;
+                    rt_prev[p] = rt_blend;
+                    thm_km[p] = thm_k[p];
+                    thm_k[p] = thm_kp;
+                    r_cur[p] = r_next;
+                    T_cur[p] = T_next;
+                }
+            }
+            r_ref_prev = r_ref_k;
+            r_ref_k = r_ref_next;
+            th_ref_k = th_ref_next;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        // Backward Thomas sweep + implicit vertical flux update (100% column-local)
+        float thm_w_above_p[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float r_ref_top = prep_scale[ulong(K - 1u) * ulong(n_col) + ulong(col)];
+        float th_ref_top = prep_scale[ulong(2u * K - 1u) * ulong(n_col) + ulong(col)];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong tid_p = base_tid + ulong(loc);
+                w_out[tid_p] = 0.0f;
+                w_out[ulong(K) * M_u + tid_p] = 0.0f;
+                if (accum_mode == 1u && ac == 0u) {
+                    fz_acc[tid_p] = 0.0f;
+                    fz_acc[ulong(K) * M_u + tid_p] = 0.0f;
+                }
+            }
+        }
+        float dfz_above_p[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (int ki = int(K) - 1; ki >= 0; --ki) {
+            uint k = uint(ki);
+            float dz_val = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+            float r_ref_b = (k > 0u) ? prep_scale[ulong(k - 1u) * ulong(n_col) + ulong(col)] : 0.0f;
+            float th_ref_b = (k > 0u) ? prep_scale[ulong(K + k - 1u) * ulong(n_col) + ulong(col)] : 0.0f;
+            float rw_ref_m = 0.5f * (r_ref_b + r_ref_top);
+            float thw_ref_m = 0.5f * (th_ref_b + th_ref_top);
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc >= stride_c) continue;
+                ulong tid_p = base_tid + ulong(loc);
+                ulong idx = ulong(k) * M_u + tid_p;
+                float dfz_below = 0.0f;
+                float thm_w_below = 0.0f;
+                if (k > 0u) {
+                    uint um = k - 1u;
+                    ulong idx_m = ulong(um) * M_u + tid_p;
+                    float ds_m = ds_buf[idx_m];
+                    dfz_below = (k == K - 1u) ? ds_m : (ds_m - du[idx_m] * dfz_above_p[p]);
+                    float rdw_m = rw_ref_m * (1.0f + h2f(rho_dw_f16[idx_m]));
+                    thm_w_below = thw_ref_m * (1.0f + h2f(thm_w_f16[idx_m]));
+                    float fz_old_m = rdw_m * w_src[idx];
+                    w_out[idx] = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f);
+                    if (accum_mode != 0u) {
+                        float fz_bar = (fz_old_m + beta * dfz_below) * inv_nac;
+                        if (accum_mode == 1u && ac == 0u) {
+                            fz_acc[idx] = fz_bar;
+                        } else {
+                            fz_acc[idx] += fz_bar;
+                        }
+                    }
+                }
+                float thm_w_above = thm_w_above_p[p];
+                float dfz_above = dfz_above_p[p];
+                rho_out[idx] = max(rho_out[idx] - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f);
+                Thm_out[idx] = Thm_out[idx] - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below * dfz_below) / dz_val;
+                dfz_above_p[p] = dfz_below;
+                thm_w_above_p[p] = thm_w_below;
+            }
+            r_ref_top = r_ref_b;
+            th_ref_top = th_ref_b;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+kernel void crm_3d_rk3_stage0_nav1_tg(
+    device const float* rho0          [[buffer(0)]],
+    device const float* Thm0          [[buffer(1)]],
+    device const float* u0            [[buffer(2)]],
+    device const float* v0            [[buffer(3)]],
+    device const float* w0            [[buffer(4)]],
+    device float* rho_out             [[buffer(5)]],
+    device float* Thm_out             [[buffer(6)]],
+    device float* u_out               [[buffer(7)]],
+    device float* v_out               [[buffer(8)]],
+    device float* w_out               [[buffer(9)]],
+    device const float* q_load        [[buffer(10)]],
+    device const float* du_sgs        [[buffer(11)]],
+    device const float* dv_sgs        [[buffer(12)]],
+    device const float* dw_sgs        [[buffer(13)]],
+    device const float* tend_Thm_slow [[buffer(14)]],
+    device float* prep_c0             [[buffer(15)]], // [4, nz, M]: [ds_buf, c_buf, rdw_buf, thw_buf]
+    device const float* dz_c          [[buffer(16)]],
+    device const float* dz_w_int      [[buffer(17)]],
+    device const float* sponge_c      [[buffer(18)]],
+    device const float* sponge_w      [[buffer(19)]],
+    device const float* f_cor         [[buffer(20)]],
+    constant ulong4& u_p0             [[buffer(21)]], // [nz, n_col, ny, nx]
+    constant ulong4& u_p1             [[buffer(22)]], // [dz_cols, has_cor, k_sp0, 0]
+    constant float4& f_p0             [[buffer(23)]], // [p_ref, r_d, gamma_d, dx]
+    constant float4& f_p1             [[buffer(24)]], // [dy, dt_ac, beta_hevi, gravity]
+    uint lid                          [[thread_position_in_threadgroup]],
+    uint col                          [[threadgroup_position_in_grid]])
+{
+    uint K = uint(u_p0.x);
+    uint n_col = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    ulong dz_cols_u = u_p1.x;
+    uint has_cor = uint(u_p1.y);
+    uint k_sp0 = uint(u_p1.z);
+    uint stride_c = ny * nx;
+    if (col >= n_col || K < 2u || K > 64u || stride_c > 1600u) return;
+
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : ((stride_c <= 1024u) ? 256u : 416u));
+    if (lid >= bdim) return;
+
+    ulong M_u = ulong(n_col) * ulong(stride_c);
+    ulong base_tid = ulong(col) * ulong(stride_c);
+    ulong col_dz_u = (dz_cols_u > 1ul) ? ulong(col) : 0ul;
+    ulong tot_u = ulong(K) * M_u;
+    uint n_int = K - 1u;
+
+    float p_ref = f_p0.x;
+    float r_d = f_p0.y;
+    float gamma_d = f_p0.z;
+    float inv_dx = 1.0f / f_p0.w;
+    float inv_dy = 1.0f / f_p1.x;
+    float dt_ac = f_p1.y;
+    float beta = f_p1.z;
+    float gravity = f_p1.w;
+    float bdt2 = (beta * dt_ac) * (beta * dt_ac);
+    float inv_sc = 1.0f / float(stride_c);
+    float fc = (has_cor != 0u) ? f_cor[col] : 0.0f;
+
+    device float* ds_buf  = prep_c0;
+    device float* c_buf   = prep_c0 + tot_u;
+    device float* rdw_buf = prep_c0 + 2ul * tot_u;
+    device float* thw_buf = prep_c0 + 3ul * tot_u;
+
+    threadgroup float sm0[1600];
+    threadgroup float sm1[1600];
+    threadgroup float sm2[1600];
+    threadgroup float sm3[1600];
+
+    float r_cur[4], T_cur[4], q_cur[4];
+    float r_prev[4], q_prev[4], dp_prev[4], p_prev[4], rt_prev[4];
+    float thm_km[4], thm_k[4];
+    float w_ux_dn[4], w_vy_dn[4], u_prev[4], v_prev[4];
+    float adv_w_h_um[4], thw_prev_m[4], c_prev_tr[4], d_prev_tr[4];
+
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            ulong tid_p = base_tid + ulong(loc);
+            float r0 = rho0[tid_p];
+            float T0 = Thm0[tid_p];
+            r_cur[p] = r0;
+            T_cur[p] = T0;
+            q_cur[p] = q_load[tid_p];
+            r_prev[p] = r0;
+            q_prev[p] = q_cur[p];
+            dp_prev[p] = 0.0f;
+            p_prev[p] = 0.0f;
+            rt_prev[p] = 0.0f;
+            thm_km[p] = 0.0f;
+            thm_k[p] = T0 / max(r0, 1.0e-8f);
+            w_ux_dn[p] = 0.0f;
+            w_vy_dn[p] = 0.0f;
+            u_prev[p] = 0.0f;
+            v_prev[p] = 0.0f;
+            adv_w_h_um[p] = 0.0f;
+            thw_prev_m[p] = 0.0f;
+            c_prev_tr[p] = 0.0f;
+            d_prev_tr[p] = 0.0f;
+        }
+    }
+
+    for (uint k = 0u; k < K; ++k) {
+        ulong k_off = ulong(k) * M_u + base_tid;
+        ulong kn_off = k_off + M_u;
+        float dz_val = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+        float dz_prev = (k > 0u) ? dz_c[ulong(k - 1u) * dz_cols_u + col_dz_u] : dz_val;
+        float dz_wd = (k > 0u) ? dz_w_int[ulong(k - 1u) * dz_cols_u + col_dz_u] : 1.0f;
+        float dz_wu = (k + 1u < K) ? dz_w_int[ulong(k) * dz_cols_u + col_dz_u] : 1.0f;
+        float sp = sponge_c[k];
+        float sp_m = (k > 0u) ? sponge_w[k - 1u] : 0.0f;
+
+        // Phase 1: load (rho, rho*q_load, thm, a_p_s) into sm0..sm3
+        float ap_p[4], dp_p[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                float r_c = r_cur[p];
+                float T_c = T_cur[p];
+                float q_c = q_cur[p];
+                float ap_k = p_ref * pow(max((r_d * T_c) / p_ref, 1.0e-7f), gamma_d);
+                ap_p[p] = ap_k;
+                dp_p[p] = gamma_d * ap_k / max(T_c, 1.0e-6f);
+                sm0[loc] = r_c;
+                sm1[loc] = r_c * q_c;
+                sm2[loc] = thm_k[p];
+                sm3[loc] = ap_k;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float rho_x_p[4], rho_y_p[4], pgf_u_p[4], pgf_v_p[4], tx_p[4], ty_p[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                uint iy = loc / nx;
+                uint ix = loc - iy * nx;
+                uint l_xm1 = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+                uint l_xp1 = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+                uint l_xp2 = iy * nx + ((ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx));
+                uint l_ym1 = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+                uint l_yp1 = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+                uint l_yp2 = ((iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny)) * nx + ix;
+
+                float r_c = sm0[loc];
+                float rtot_c = sm1[loc];
+                float thm_c = sm2[loc];
+                float p_self = sm3[loc];
+                rho_x_p[p] = 0.5f * (r_c + sm0[l_xp1]);
+                rho_y_p[p] = 0.5f * (r_c + sm0[l_yp1]);
+                float rtx_inv = 1.0f / max(0.5f * (rtot_c + sm1[l_xp1]), 1.0e-8f);
+                float rty_inv = 1.0f / max(0.5f * (rtot_c + sm1[l_yp1]), 1.0e-8f);
+                pgf_u_p[p] = -(sm3[l_xp1] - p_self) * inv_dx * rtx_inv;
+                pgf_v_p[p] = -(sm3[l_yp1] - p_self) * inv_dy * rty_inv;
+
+                float u_c = u0[idx];
+                float v_c = v0[idx];
+                float th_xm1 = sm2[l_xm1]; float th_xp1 = sm2[l_xp1]; float th_xp2 = sm2[l_xp2];
+                float th_ym1 = sm2[l_ym1]; float th_yp1 = sm2[l_yp1]; float th_yp2 = sm2[l_yp2];
+                float sgn_u = (u_c > 0.0f) ? 1.0f : ((u_c < 0.0f) ? -1.0f : 0.0f);
+                float sgn_v = (v_c > 0.0f) ? 1.0f : ((v_c < 0.0f) ? -1.0f : 0.0f);
+                tx_p[p] = ((-th_xm1 + 7.0f * thm_c + 7.0f * th_xp1 - th_xp2) + 0.25f * sgn_u * (th_xp2 - 3.0f * th_xp1 + 3.0f * thm_c - th_xm1)) / 12.0f;
+                ty_p[p] = ((-th_ym1 + 7.0f * thm_c + 7.0f * th_yp1 - th_yp2) + 0.25f * sgn_v * (th_yp2 - 3.0f * th_yp1 + 3.0f * thm_c - th_ym1)) / 12.0f;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Phase 2: load (u0[k], v0[k], u0[k+1], v0[k+1]) into sm0..sm3
+        float u_sum = 0.0f;
+        float v_sum = 0.0f;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                float uc = u0[idx];
+                float vc = v0[idx];
+                u_sum += uc;
+                v_sum += vc;
+                sm0[loc] = uc;
+                sm1[loc] = vc;
+                if (k + 1u < K) {
+                    ulong idx_n = kn_off + ulong(loc);
+                    sm2[loc] = u0[idx_n];
+                    sm3[loc] = v0[idx_n];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float adv_u_p[4], adv_v_p[4], v_at_u_p[4], u_at_v_p[4], uwl_p[4], vwb_p[4];
+        float uc_p[4], vc_p[4], un_p[4], vn_p[4];
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                uint iy = loc / nx;
+                uint ix = loc - iy * nx;
+                uint ix_m2 = (ix >= 2u) ? (ix - 2u) : (ix + nx - 2u);
+                uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+                uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+                uint ix_p2 = (ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx);
+                uint iy_m2 = (iy >= 2u) ? (iy - 2u) : (iy + ny - 2u);
+                uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+                uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+                uint iy_p2 = (iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny);
+
+                uint l_xm2 = iy * nx + ix_m2;
+                uint l_xm1 = iy * nx + ix_m1;
+                uint l_xp1 = iy * nx + ix_p1;
+                uint l_xp2 = iy * nx + ix_p2;
+                uint l_ym2 = iy_m2 * nx + ix;
+                uint l_ym1 = iy_m1 * nx + ix;
+                uint l_yp1 = iy_p1 * nx + ix;
+                uint l_yp2 = iy_p2 * nx + ix;
+                uint l_ym1_xp1 = iy_m1 * nx + ix_p1;
+                uint l_yp1_xm1 = iy_p1 * nx + ix_m1;
+
+                float u_c = sm0[loc];
+                float u_xm2 = sm0[l_xm2]; float u_xm1 = sm0[l_xm1]; float u_xp1 = sm0[l_xp1]; float u_xp2 = sm0[l_xp2];
+                float u_ym2 = sm0[l_ym2]; float u_ym1 = sm0[l_ym1]; float u_yp1 = sm0[l_yp1]; float u_yp2 = sm0[l_yp2];
+                float u_yp1_xm1 = sm0[l_yp1_xm1];
+
+                float v_c = sm1[loc];
+                float v_xm2 = sm1[l_xm2]; float v_xm1 = sm1[l_xm1]; float v_xp1 = sm1[l_xp1]; float v_xp2 = sm1[l_xp2];
+                float v_ym2 = sm1[l_ym2]; float v_ym1 = sm1[l_ym1]; float v_yp1 = sm1[l_yp1]; float v_yp2 = sm1[l_yp2];
+                float v_ym1_xp1 = sm1[l_ym1_xp1];
+
+                float u_c_left  = 0.5f * (u_c + u_xm1);
+                float u_c_right = 0.5f * (u_c + u_xp1);
+                float v_u_bot   = 0.5f * (v_ym1 + v_ym1_xp1);
+                float v_u_top   = 0.5f * (v_c + v_xp1);
+                float u_v_left  = 0.5f * (u_xm1 + u_yp1_xm1);
+                float u_v_right = 0.5f * (u_c + u_yp1);
+                float v_c_bot   = 0.5f * (v_c + v_ym1);
+                float v_c_top   = 0.5f * (v_c + v_yp1);
+
+                adv_u_p[p] =
+                    -(u_c_right * (ws3_face(u_xm1, u_c, u_xp1, u_xp2, u_c_right) - u_c)
+                      - u_c_left * (ws3_face(u_xm2, u_xm1, u_c, u_xp1, u_c_left) - u_c)) * inv_dx
+                    - (v_u_top * (ws3_face(u_ym1, u_c, u_yp1, u_yp2, v_u_top) - u_c)
+                       - v_u_bot * (ws3_face(u_ym2, u_ym1, u_c, u_yp1, v_u_bot) - u_c)) * inv_dy;
+                adv_v_p[p] =
+                    -(u_v_right * (ws3_face(v_xm1, v_c, v_xp1, v_xp2, u_v_right) - v_c)
+                      - u_v_left * (ws3_face(v_xm2, v_xm1, v_c, v_xp1, u_v_left) - v_c)) * inv_dx
+                    - (v_c_top * (ws3_face(v_ym1, v_c, v_yp1, v_yp2, v_c_top) - v_c)
+                       - v_c_bot * (ws3_face(v_ym2, v_ym1, v_c, v_yp1, v_c_bot) - v_c)) * inv_dy;
+                v_at_u_p[p] = 0.5f * (v_u_bot + v_u_top);
+                u_at_v_p[p] = 0.5f * (u_v_left + u_v_right);
+                uc_p[p] = u_c;
+                vc_p[p] = v_c;
+                if (k + 1u < K) {
+                    un_p[p] = sm2[loc];
+                    vn_p[p] = sm3[loc];
+                    uwl_p[p] = 0.5f * (u_xm1 + sm2[l_xm1]);
+                    vwb_p[p] = 0.5f * (v_ym1 + sm3[l_ym1]);
+                } else {
+                    un_p[p] = 0.0f; vn_p[p] = 0.0f;
+                    uwl_p[p] = 0.0f; vwb_p[p] = 0.0f;
+                }
+            }
+        }
+
+        bool need_mean = ((has_cor != 0u || sp > 0.0f) && k >= k_sp0);
+        float um_k = 0.0f, vm_k = 0.0f;
+        if (need_mean) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            sm0[lid] = u_sum;
+            sm1[lid] = v_sum;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            uint red_s = (bdim > 256u) ? 256u : ((bdim > 128u) ? 128u : ((bdim > 64u) ? 64u : ((bdim > 32u) ? 32u : 16u)));
+            for (uint s = red_s; s > 0u; s >>= 1u) {
+                if (lid < s && (lid + s) < bdim) {
+                    sm0[lid] += sm0[lid + s];
+                    sm1[lid] += sm1[lid + s];
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            um_k = sm0[0] * inv_sc;
+            vm_k = sm1[0] * inv_sc;
+        }
+
+        // Phase 3a: load w0[k+1] into sm0 (when k+1 < K), compute w_ux_up/adv_w_h[k] & u1_v/v1_v & fx/fy
+        float fx_p[4], fy_p[4], adv_wh_next[4];
+        if (k + 1u < K) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    sm0[loc] = w0[kn_off + ulong(loc)];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    uint iy = loc / nx;
+                    uint ix = loc - iy * nx;
+                    uint l_xm2 = iy * nx + ((ix >= 2u) ? (ix - 2u) : (ix + nx - 2u));
+                    uint l_xm1 = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+                    uint l_xp1 = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+                    uint l_xp2 = iy * nx + ((ix + 2u < nx) ? (ix + 2u) : (ix + 2u - nx));
+                    uint l_ym2 = ((iy >= 2u) ? (iy - 2u) : (iy + ny - 2u)) * nx + ix;
+                    uint l_ym1 = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+                    uint l_yp1 = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+                    uint l_yp2 = ((iy + 2u < ny) ? (iy + 2u) : (iy + 2u - ny)) * nx + ix;
+
+                    float w_c = sm0[loc];
+                    float w_xm2 = sm0[l_xm2]; float w_xm1 = sm0[l_xm1]; float w_xp1 = sm0[l_xp1]; float w_xp2 = sm0[l_xp2];
+                    float w_ym2 = sm0[l_ym2]; float w_ym1 = sm0[l_ym1]; float w_yp1 = sm0[l_yp1]; float w_yp2 = sm0[l_yp2];
+                    float w_ux_up = 0.5f * (w_c + w_xp1);
+                    float w_vy_up = 0.5f * (w_c + w_yp1);
+
+                    float u_c = uc_p[p];
+                    float v_c = vc_p[p];
+                    float u_next = un_p[p];
+                    float v_next = vn_p[p];
+                    float u_w_right = 0.5f * (u_c + u_next);
+                    float v_w_top = 0.5f * (v_c + v_next);
+                    adv_wh_next[p] =
+                        -(u_w_right * (ws3_face(w_xm1, w_c, w_xp1, w_xp2, u_w_right) - w_c)
+                          - uwl_p[p] * (ws3_face(w_xm2, w_xm1, w_c, w_xp1, uwl_p[p]) - w_c)) * inv_dx
+                        - (v_w_top * (ws3_face(w_ym1, w_c, w_yp1, w_yp2, v_w_top) - w_c)
+                           - vwb_p[p] * (ws3_face(w_ym2, w_ym1, w_c, w_yp1, vwb_p[p]) - w_c)) * inv_dy;
+
+                    float vadv_u = 0.0f, vadv_v = 0.0f;
+                    if (w_ux_up < 0.0f) {
+                        float lim = (dt_ac > 0.0f) ? max(1.0f, (-w_ux_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f;
+                        vadv_u += (-w_ux_up / lim) * (u_next - u_c) / dz_wu;
+                    }
+                    if (w_vy_up < 0.0f) {
+                        float lim = (dt_ac > 0.0f) ? max(1.0f, (-w_vy_up) * (dt_ac / 0.45f) / dz_wu) : 1.0f;
+                        vadv_v += (-w_vy_up / lim) * (v_next - v_c) / dz_wu;
+                    }
+                    if (k > 0u) {
+                        if (w_ux_dn[p] > 0.0f) {
+                            float lim = (dt_ac > 0.0f) ? max(1.0f, w_ux_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                            vadv_u += (-w_ux_dn[p] / lim) * (u_c - u_prev[p]) / dz_wd;
+                        }
+                        if (w_vy_dn[p] > 0.0f) {
+                            float lim = (dt_ac > 0.0f) ? max(1.0f, w_vy_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                            vadv_v += (-w_vy_dn[p] / lim) * (v_c - v_prev[p]) / dz_wd;
+                        }
+                    }
+
+                    float damp_u = (sp > 0.0f) ? (sp * (u_c - um_k)) : 0.0f;
+                    float damp_v = (sp > 0.0f) ? (sp * (v_c - vm_k)) : 0.0f;
+                    float cor_u = (has_cor != 0u) ? (fc * (v_at_u_p[p] - vm_k)) : 0.0f;
+                    float cor_v = (has_cor != 0u) ? (-fc * (u_at_v_p[p] - um_k)) : 0.0f;
+                    float tu_s = adv_u_p[p] + vadv_u + cor_u + du_sgs[idx] - damp_u;
+                    float tv_s = adv_v_p[p] + vadv_v + cor_v + dv_sgs[idx] - damp_v;
+                    float u1_v = u_c + dt_ac * (tu_s + pgf_u_p[p]);
+                    float v1_v = v_c + dt_ac * (tv_s + pgf_v_p[p]);
+                    u_out[idx] = u1_v;
+                    v_out[idx] = v1_v;
+                    fx_p[p] = rho_x_p[p] * (1.10f * u1_v - 0.10f * u_c);
+                    fy_p[p] = rho_y_p[p] * (1.10f * v1_v - 0.10f * v_c);
+                    w_ux_dn[p] = w_ux_up;
+                    w_vy_dn[p] = w_vy_up;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else {
+            #pragma unroll
+            for (uint p = 0u; p < 4u; ++p) {
+                uint loc = lid + p * bdim;
+                if (loc < stride_c) {
+                    ulong idx = k_off + ulong(loc);
+                    float u_c = uc_p[p];
+                    float v_c = vc_p[p];
+                    float vadv_u = 0.0f, vadv_v = 0.0f;
+                    if (w_ux_dn[p] > 0.0f) {
+                        float lim = (dt_ac > 0.0f) ? max(1.0f, w_ux_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                        vadv_u = (-w_ux_dn[p] / lim) * (u_c - u_prev[p]) / dz_wd;
+                    }
+                    if (w_vy_dn[p] > 0.0f) {
+                        float lim = (dt_ac > 0.0f) ? max(1.0f, w_vy_dn[p] * (dt_ac / 0.45f) / dz_wd) : 1.0f;
+                        vadv_v = (-w_vy_dn[p] / lim) * (v_c - v_prev[p]) / dz_wd;
+                    }
+                    float damp_u = (sp > 0.0f) ? (sp * (u_c - um_k)) : 0.0f;
+                    float damp_v = (sp > 0.0f) ? (sp * (v_c - vm_k)) : 0.0f;
+                    float cor_u = (has_cor != 0u) ? (fc * (v_at_u_p[p] - vm_k)) : 0.0f;
+                    float cor_v = (has_cor != 0u) ? (-fc * (u_at_v_p[p] - um_k)) : 0.0f;
+                    float tu_s = adv_u_p[p] + vadv_u + cor_u + du_sgs[idx] - damp_u;
+                    float tv_s = adv_v_p[p] + vadv_v + cor_v + dv_sgs[idx] - damp_v;
+                    float u1_v = u_c + dt_ac * (tu_s + pgf_u_p[p]);
+                    float v1_v = v_c + dt_ac * (tv_s + pgf_v_p[p]);
+                    u_out[idx] = u1_v;
+                    v_out[idx] = v1_v;
+                    fx_p[p] = rho_x_p[p] * (1.10f * u1_v - 0.10f * u_c);
+                    fy_p[p] = rho_y_p[p] * (1.10f * v1_v - 0.10f * v_c);
+                    adv_wh_next[p] = 0.0f;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        // Phase 3b: exchange fx, fy, fx*tx, fy*ty via sm0..sm3
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                sm0[loc] = fx_p[p];
+                sm1[loc] = fy_p[p];
+                sm2[loc] = fx_p[p] * tx_p[p];
+                sm3[loc] = fy_p[p] * ty_p[p];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong tid_p = base_tid + ulong(loc);
+                ulong idx = k_off + ulong(loc);
+                uint iy = loc / nx;
+                uint ix = loc - iy * nx;
+                uint l_xm = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+                uint l_ym = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+
+                float fx_v = fx_p[p];
+                float fy_v = fy_p[p];
+                float div_h_rho = (fx_v - sm0[l_xm]) * inv_dx + (fy_v - sm1[l_ym]) * inv_dy;
+                float div_h_Thm = (fx_v * tx_p[p] - sm2[l_xm]) * inv_dx + (fy_v * ty_p[p] - sm3[l_ym]) * inv_dy;
+
+                float r_c = r_cur[p];
+                float T_c = T_cur[p];
+                float q_c = q_cur[p];
+                float r_next = 0.0f, T_next = 0.0f, q_next = 0.0f, thm_kp = 0.0f;
+                if (k + 1u < K) {
+                    ulong idx_p1 = idx + M_u;
+                    r_next = rho0[idx_p1];
+                    T_next = Thm0[idx_p1];
+                    q_next = q_load[idx_p1];
+                    thm_kp = T_next / max(r_next, 1.0e-8f);
+                }
+
+                float rdw_m = 0.0f;
+                float thw_m = 0.0f;
+                float fz_old_below = 0.0f, thm_w_below = 0.0f;
+                float w_c_m = 0.0f;
+                if (k > 0u) {
+                    w_c_m = w0[idx];
+                    rdw_m = 0.5f * (r_prev[p] + r_c);
+                    thw_m = 0.5f * (thm_km[p] + thm_k[p]);
+                    fz_old_below = rdw_m * w_c_m;
+                    float sgn_dn = (w_c_m > 0.0f) ? 1.0f : ((w_c_m < 0.0f) ? -1.0f : 0.0f);
+                    float beta_dn = clamp((fabs(w_c_m) * (dt_ac / max(dz_wd, 1.0f)) - 0.15f) * 4.0f, 0.0f, 1.0f);
+                    thm_w_below = thw_m - 0.5f * beta_dn * sgn_dn * (thm_k[p] - thm_km[p]);
+                }
+                float fz_old_above = 0.0f, thm_w_above = 0.0f;
+                float w_up_k = 0.0f;
+                if (k + 1u < K) {
+                    w_up_k = w0[idx + M_u];
+                    float rdw_p = 0.5f * (r_c + r_next);
+                    fz_old_above = rdw_p * w_up_k;
+                    float sgn_up = (w_up_k > 0.0f) ? 1.0f : ((w_up_k < 0.0f) ? -1.0f : 0.0f);
+                    float beta_up = clamp((fabs(w_up_k) * (dt_ac / max(dz_wu, 1.0f)) - 0.15f) * 4.0f, 0.0f, 1.0f);
+                    thm_w_above = 0.5f * (thm_k[p] + thm_kp) - 0.5f * beta_up * sgn_up * (thm_kp - thm_k[p]);
+                }
+
+                float r_dag = r_c - dt_ac * (div_h_rho + (fz_old_above - fz_old_below) / dz_val);
+                float T_dag = T_c + dt_ac * (
+                    -div_h_Thm
+                    - (thm_w_above * fz_old_above - thm_w_below * fz_old_below) / dz_val
+                    + tend_Thm_slow[idx]
+                );
+                rho_out[idx] = r_dag;
+                Thm_out[idx] = T_dag;
+
+                float T_blend = (1.0f - beta) * T_c + beta * T_dag;
+                float p_blend = fma(dp_p[p], T_blend - T_c, ap_p[p]);
+                float rt_blend = ((1.0f - beta) * r_c + beta * r_dag) * q_c;
+
+                if (k > 0u) {
+                    uint um = k - 1u;
+                    ulong idx_m = ulong(um) * M_u + tid_p;
+                    float rtw_m = 0.5f * (r_prev[p] * q_prev[p] + r_c * q_c);
+                    float fac_p = bdt2 * (rdw_m / (rtw_m * dz_wd));
+                    float fac_g = bdt2 * (0.5f * gravity * (rdw_m / rtw_m));
+                    float c_dn = dp_prev[p] / dz_prev;
+                    float c_up = dp_p[p] / dz_val;
+                    float diag_m = max(1.0f + dt_ac * sp_m + fac_p * thw_m * (c_up + c_dn) + fac_g * (q_c / dz_val - q_prev[p] / dz_prev), 0.5f);
+                    float dl_m = (um > 0u) ? (-fac_p * c_dn * thw_prev_m[p] + fac_g * (q_prev[p] / dz_prev)) : 0.0f;
+                    float du_m = 0.0f;
+                    if (um + 1u < n_int) {
+                        float thw_next = 0.5f * (thm_k[p] + thm_kp);
+                        du_m = -fac_p * c_up * thw_next - fac_g * (q_c / dz_val);
+                    }
+                    float inv_den = (um == 0u) ? (1.0f / diag_m) : (1.0f / (diag_m - dl_m * c_prev_tr[p]));
+                    float c_m = (um + 1u < n_int) ? (du_m * inv_den) : 0.0f;
+                    c_prev_tr[p] = c_m;
+
+                    float w_below_m = w0[idx - M_u];
+                    float dw_dz_dn = (w_c_m - w_below_m) / dz_prev;
+                    float dw_dz_up = (w_up_k - w_c_m) / dz_val;
+                    float w_pos = max(w_c_m, 0.0f);
+                    float w_neg = min(w_c_m, 0.0f);
+                    float lim_pos = (dt_ac > 0.0f) ? max(1.0f, w_pos * (dt_ac / 0.50f) / dz_prev) : 1.0f;
+                    float lim_neg = (dt_ac > 0.0f) ? max(1.0f, (-w_neg) * (dt_ac / 0.50f) / dz_val) : 1.0f;
+                    float adv_w_v = -((w_pos / lim_pos) * dw_dz_dn + (w_neg / lim_neg) * dw_dz_up);
+                    float tw_s = adv_w_h_um[p] + adv_w_v + dw_sgs[idx];
+
+                    float nh_imb = (p_blend - p_prev[p]) / dz_wd + 0.5f * (rt_blend + rt_prev[p]) * gravity;
+                    float rhs_m = dt_ac * (rdw_m * tw_s - (rdw_m / max(rtw_m, 1.0e-8f)) * nh_imb - sp_m * fz_old_below);
+                    float d_val = (um == 0u) ? (rhs_m * inv_den) : ((rhs_m - dl_m * d_prev_tr[p]) * inv_den);
+                    d_prev_tr[p] = d_val;
+                    ds_buf[idx_m] = d_val;
+                    c_buf[idx_m] = c_m;
+                    rdw_buf[idx_m] = rdw_m;
+                    thw_buf[idx_m] = thw_m;
+                    thw_prev_m[p] = thw_m;
+                }
+
+                r_prev[p] = r_c;
+                q_prev[p] = q_c;
+                dp_prev[p] = dp_p[p];
+                p_prev[p] = p_blend;
+                rt_prev[p] = rt_blend;
+                thm_km[p] = thm_k[p];
+                thm_k[p] = thm_kp;
+                r_cur[p] = r_next;
+                T_cur[p] = T_next;
+                q_cur[p] = q_next;
+                u_prev[p] = uc_p[p];
+                v_prev[p] = vc_p[p];
+                adv_w_h_um[p] = adv_wh_next[p];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Backward Thomas sweep + implicit vertical flux update (100% column-local)
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc >= stride_c) continue;
+        ulong tid_p = base_tid + ulong(loc);
+        w_out[tid_p] = 0.0f;
+        w_out[ulong(K) * M_u + tid_p] = 0.0f;
+        float dfz_above = 0.0f;
+        float thm_w_above = 0.0f;
+        for (int ki = int(K) - 1; ki >= 0; --ki) {
+            uint k = uint(ki);
+            ulong idx = ulong(k) * M_u + tid_p;
+            float dfz_below = 0.0f;
+            float thm_w_below = 0.0f;
+            if (k > 0u) {
+                uint um = k - 1u;
+                ulong idx_m = ulong(um) * M_u + tid_p;
+                float ds_m = ds_buf[idx_m];
+                dfz_below = (k == K - 1u) ? ds_m : (ds_m - c_buf[idx_m] * dfz_above);
+                float rdw_m = rdw_buf[idx_m];
+                thm_w_below = thw_buf[idx_m];
+                float fz_old_m = rdw_m * w0[idx];
+                w_out[idx] = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f);
+            }
+            float dz_val = dz_c[ulong(k) * dz_cols_u + col_dz_u];
+            rho_out[idx] = max(rho_out[idx] - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f);
+            Thm_out[idx] = Thm_out[idx] - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below * dfz_below) / dz_val;
+            dfz_above = dfz_below;
+            thm_w_above = thm_w_below;
+        }
+    }
+}
+
+// =========================================================================
+// 22. Fused Shadow-Pool Pre-CRM Reanchor+Mean & Post-CRM Sanitize+Mean
+// =========================================================================
+
+inline float aoba_sane(float x, float nan_v, float ninf_v, float pinf_v) {
+    if (isnan(x)) return nan_v;
+    if (isinf(x)) return (x < 0.0f) ? ninf_v : pinf_v;
+    return x;
+}
+
+kernel void crm_pool_reanchor_pre_tg(
+    device float* rho_d          [[buffer(0)]],
+    device float* theta_m        [[buffer(1)]],
+    device float* q_v            [[buffer(2)]],
+    device float* q_c            [[buffer(3)]],
+    device float* q_i            [[buffer(4)]],
+    device float* q_n            [[buffer(5)]],
+    device float* q_p            [[buffer(6)]],
+    device float* u              [[buffer(7)]],
+    device float* v              [[buffer(8)]],
+    device float* w              [[buffer(9)]],
+    device const float* qke      [[buffer(10)]],
+    device float* q_r            [[buffer(11)]],
+    device float* q_s            [[buffer(12)]],
+    device float* q_g            [[buffer(13)]],
+    device float* n_c            [[buffer(14)]],
+    device float* n_i            [[buffer(15)]],
+    device const float* rho_h    [[buffer(16)]],
+    device const float* thm_h    [[buffer(17)]],
+    device const float* qv_h     [[buffer(18)]],
+    device const float* qc_h     [[buffer(19)]],
+    device const float* qi_h     [[buffer(20)]],
+    device const float* u_h      [[buffer(21)]],
+    device const float* v_h      [[buffer(22)]],
+    device const float* dthm_ls  [[buffer(23)]],
+    device const float* dqn_ls   [[buffer(24)]],
+    device float* pre_means_out  [[buffer(25)]], // [8, nz, n_pool]
+    constant ulong4& u_p0        [[buffer(26)]], // [nz, n_pool, stride_c, (flags<<16)|k_top_crm]
+    constant float4& f_p0        [[buffer(27)]], // [alpha_nudg, dt, 0, 0]
+    uint lid                     [[thread_position_in_threadgroup]],
+    uint tg_id                   [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_pool = uint(u_p0.y);
+    uint stride_c = uint(u_p0.z);
+    uint k_top_crm = uint(u_p0.w & 0xFFFFu);
+    uint flags = uint(u_p0.w >> 16);
+    uint k = tg_id / n_pool;
+    uint slot = tg_id - k * n_pool;
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c <= 1024u) ? 256u : 512u);
+    if (k >= nz || slot >= n_pool || stride_c == 0u || stride_c > 2048u || lid >= bdim) return;
+    uint red_s = (bdim > 256u) ? 256u : 128u;
+
+    ulong M_u = ulong(n_pool) * ulong(stride_c);
+    ulong k_off = ulong(k) * M_u + ulong(slot) * ulong(stride_c);
+    ulong hk = ulong(k) * ulong(n_pool) + ulong(slot);
+    ulong pk_tot = ulong(nz) * ulong(n_pool);
+    float inv_sc = 1.0f / float(stride_c);
+    float alpha_nudg = f_p0.x;
+    float dt = f_p0.y;
+    bool has_ktop = (k_top_crm > 0u && k_top_crm < nz);
+    bool is_locked = (has_ktop && k >= k_top_crm);
+
+    threadgroup float sm0[512];
+    threadgroup float sm1[512];
+    threadgroup float sm2[512];
+    threadgroup float sm3[512];
+
+    // 1. Shift rho_d mean toward rho_h and sanitize core scalars
+    float r_sum_orig = 0.0f;
+    float r_v[4], thm_v[4], qv_v[4], qc_v[4], qi_v[4], qp_v[4];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            float rv = rho_d[k_off + ulong(loc)];
+            r_v[p] = rv;
+            r_sum_orig += rv;
+        } else {
+            r_v[p] = 0.0f;
+        }
+    }
+    sm0[lid] = r_sum_orig;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = red_s; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) sm0[lid] += sm0[lid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float drho_t = rho_h[hk] - sm0[0] * inv_sc;
+
+    float sum_r = 0.0f, sum_rthm = 0.0f, sum_rqci = 0.0f, sum_rqvc = 0.0f;
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            ulong idx = k_off + ulong(loc);
+            float rv = max(aoba_sane(r_v[p] + drho_t, 1.0f, -3.4e38f, 3.4e38f), 1.0e-8f);
+            rho_d[idx] = rv;
+            r_v[p] = rv;
+
+            float tv = aoba_sane(theta_m[idx], 300.0f, 150.0f, 600.0f);
+            float qvv = aoba_sane(q_v[idx], 0.0f, 0.0f, 0.06f);
+            float qcv = aoba_sane(q_c[idx], 0.0f, 0.0f, 0.015f);
+            float qiv = aoba_sane(q_i[idx], 0.0f, 0.0f, 0.015f);
+            thm_v[p] = tv;
+            qv_v[p] = qvv;
+            qc_v[p] = qcv;
+            qi_v[p] = qiv;
+            q_c[idx] = qcv;
+            q_i[idx] = qiv;
+
+            float qpv;
+            if ((flags & 1u) != 0u) {
+                float qrv = clamp(aoba_sane(q_r[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f, 0.02f);
+                float qsv = clamp(aoba_sane(q_s[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f, 0.02f);
+                float qgv = clamp(aoba_sane(q_g[idx], 0.0f, -3.4e38f, 3.4e38f), 0.0f, 0.02f);
+                q_r[idx] = qrv; q_s[idx] = qsv; q_g[idx] = qgv;
+                qpv = qrv + qsv + qgv;
+                q_p[idx] = qpv;
+            } else {
+                qpv = aoba_sane(q_p[idx], 0.0f, 0.0f, 0.02f);
+                q_p[idx] = qpv;
+            }
+            qp_v[p] = qpv;
+
+            if ((flags & 2u) != 0u) {
+                float ncv = clamp(max(aoba_sane(n_c[idx], 0.0f, -3.4e38f, 3.4e38f), qcv / 4.2e-12f), 0.0f, 1.0e10f);
+                n_c[idx] = ncv;
+            }
+            if ((flags & 4u) != 0u) {
+                float niv = clamp(max(aoba_sane(n_i[idx], 0.0f, -3.4e38f, 3.4e38f), qiv / 1.6e-10f), 0.0f, 1.0e9f);
+                n_i[idx] = niv;
+            }
+
+            if (has_ktop && k >= k_top_crm + 1u) {
+                w[idx] = 0.0f;
+            } else {
+                w[idx] = clamp(aoba_sane(w[idx], 0.0f, -35.0f, 35.0f), -35.0f, 35.0f);
+            }
+            if (k == nz - 1u) {
+                ulong top_idx = ulong(nz) * M_u + ulong(slot) * ulong(stride_c) + ulong(loc);
+                w[top_idx] = has_ktop ? 0.0f : clamp(aoba_sane(w[top_idx], 0.0f, -35.0f, 35.0f), -35.0f, 35.0f);
+            }
+
+            sum_r += rv;
+            sum_rthm += rv * tv;
+            sum_rqci += rv * (qcv + qiv);
+            sum_rqvc += rv * clamp(qvv, 0.0f, 0.06f);
+        } else {
+            thm_v[p] = 0.0f; qv_v[p] = 0.0f; qc_v[p] = 0.0f; qi_v[p] = 0.0f; qp_v[p] = 0.0f;
+        }
+    }
+
+    // 2. Nudge theta_m and q_v (or apply host lock above k_top_crm)
+    float qn_v[4];
+    if (is_locked) {
+        float th_l = thm_h[hk];
+        float qv_l = qv_h[hk];
+        float qc_l = qc_h[hk];
+        float qi_l = qi_h[hk];
+        float qn_l = qv_l + qc_l + qi_l;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                theta_m[idx] = th_l; thm_v[p] = th_l;
+                q_v[idx] = qv_l;     qv_v[p] = qv_l;
+                q_c[idx] = qc_l;     qc_v[p] = qc_l;
+                q_i[idx] = qi_l;     qi_v[p] = qi_l;
+                q_n[idx] = qn_l;     qn_v[p] = qn_l;
+            }
+        }
+    } else {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        sm0[lid] = sum_r;
+        sm1[lid] = sum_rthm;
+        sm2[lid] = sum_rqci;
+        sm3[lid] = sum_rqvc;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = red_s; s > 0u; s >>= 1u) {
+            if (lid < s && (lid + s) < bdim) {
+                sm0[lid] += sm0[lid + s];
+                sm1[lid] += sm1[lid + s];
+                sm2[lid] += sm2[lid + s];
+                sm3[lid] += sm3[lid + s];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        float r_mean = sm0[0] * inv_sc;
+        float inv_rt = 1.0f / max(r_mean, 1.0e-8f);
+        float thm_cm = sm1[0] * inv_sc * inv_rt;
+        float q_cond_tea = sm2[0] * inv_sc * inv_rt;
+        float qv_cm = sm3[0] * inv_sc * inv_rt;
+
+        float thm_an[4], qv_an[4];
+        float sum_ran = 0.0f;
+        float my_min = 1.0e30f;
+        float my_max = -1.0e30f;
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                float ta = clamp(thm_v[p] - thm_cm, -12.0f, 12.0f);
+                float qa = clamp(qv_v[p], 0.0f, 0.06f) - qv_cm;
+                thm_an[p] = ta;
+                qv_an[p] = qa;
+                sum_ran += r_v[p] * ta;
+                my_min = min(my_min, qa);
+                my_max = max(my_max, qa);
+            } else {
+                thm_an[p] = 0.0f; qv_an[p] = 0.0f;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        sm0[lid] = sum_ran;
+        sm1[lid] = my_min;
+        sm2[lid] = my_max;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = red_s; s > 0u; s >>= 1u) {
+            if (lid < s && (lid + s) < bdim) {
+                sm0[lid] += sm0[lid + s];
+                sm1[lid] = min(sm1[lid], sm1[lid + s]);
+                sm2[lid] = max(sm2[lid], sm2[lid + s]);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        float thm_tgt = thm_cm + alpha_nudg * (thm_h[hk] - thm_cm);
+        float thm_an_mean = sm0[0] * inv_sc * inv_rt;
+        float qn_h_k = clamp(qv_h[hk], 0.0f, 0.06f) + clamp(qc_h[hk], 0.0f, 0.015f) + clamp(qi_h[hk], 0.0f, 0.015f);
+        float qv_tgt_tea = max(qn_h_k - q_cond_tea, 0.0f);
+        float tb = clamp(qv_cm + alpha_nudg * (clamp(qv_tgt_tea, 0.0f, 0.06f) - qv_cm), 0.0f, 0.06f);
+        float min_an = sm1[0];
+        float max_an = sm2[0];
+        float alpha_lo = (min_an < -1.0e-12f) ? clamp(tb / max(-min_an, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
+        float alpha_hi = (max_an >  1.0e-12f) ? clamp((0.06f - tb) / max(max_an, 1.0e-12f), 0.0f, 1.0f) : 1.0f;
+        float alpha_c = min(alpha_lo, alpha_hi);
+
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            uint loc = lid + p * bdim;
+            if (loc < stride_c) {
+                ulong idx = k_off + ulong(loc);
+                float th_n = max(thm_tgt + (thm_an[p] - thm_an_mean), 100.0f);
+                float qv_n = clamp(tb + alpha_c * qv_an[p], 0.0f, 0.06f);
+                float qn_n = qv_n + qc_v[p] + qi_v[p];
+                theta_m[idx] = th_n; thm_v[p] = th_n;
+                q_v[idx] = qv_n;     qv_v[p] = qv_n;
+                q_n[idx] = qn_n;     qn_v[p] = qn_n;
+            }
+        }
+    }
+
+    // 3. Variance-contracting horizontal wind nudging
+    float u_v[4], v_v[4];
+    float sum_u = 0.0f, sum_v = 0.0f;
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            ulong idx = k_off + ulong(loc);
+            float uv = aoba_sane(u[idx], 0.0f, -150.0f, 150.0f);
+            float vv = aoba_sane(v[idx], 0.0f, -150.0f, 150.0f);
+            u_v[p] = uv; v_v[p] = vv;
+            sum_u += uv; sum_v += vv;
+        } else {
+            u_v[p] = 0.0f; v_v[p] = 0.0f;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm0[lid] = sum_u;
+    sm1[lid] = sum_v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = red_s; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s];
+            sm1[lid] += sm1[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float u_cm = sm0[0] * inv_sc;
+    float v_cm = sm1[0] * inv_sc;
+    float u_an[4], v_an[4];
+    float sum_ua = 0.0f, sum_va = 0.0f;
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            float ua = clamp(u_v[p] - u_cm, -25.0f, 25.0f);
+            float va = clamp(v_v[p] - v_cm, -25.0f, 25.0f);
+            u_an[p] = ua; v_an[p] = va;
+            sum_ua += ua; sum_va += va;
+        } else {
+            u_an[p] = 0.0f; v_an[p] = 0.0f;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm0[lid] = sum_ua;
+    sm1[lid] = sum_va;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = red_s; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s];
+            sm1[lid] += sm1[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float u_an_m = sm0[0] * inv_sc;
+    float v_an_m = sm1[0] * inv_sc;
+    float u_tgt = u_cm + alpha_nudg * (u_h[hk] - u_cm);
+    float v_tgt = v_cm + alpha_nudg * (v_h[hk] - v_cm);
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            ulong idx = k_off + ulong(loc);
+            u[idx] = u_tgt + (u_an[p] - u_an_m);
+            v[idx] = v_tgt + (v_an[p] - v_an_m);
+        }
+    }
+
+    // 4. Compute pre-CRM mass-weighted column means [rho_tp, thm_tp, qn_tp, qp_tp, qc_tp, qi_tp, qv_tp, qke_tp]
+    float sr = 0.0f, srt = 0.0f, srn = 0.0f, srp = 0.0f, src = 0.0f, sri = 0.0f, sqke = 0.0f;
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            float rv = r_v[p];
+            sr += rv;
+            srt += rv * thm_v[p];
+            srn += rv * qn_v[p];
+            srp += rv * qp_v[p];
+            src += rv * qc_v[p];
+            sri += rv * qi_v[p];
+            sqke += qke[k_off + ulong(loc)];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm0[lid] = sr;
+    sm1[lid] = srt;
+    sm2[lid] = srn;
+    sm3[lid] = srp;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = red_s; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s];
+            sm1[lid] += sm1[lid + s];
+            sm2[lid] += sm2[lid + s];
+            sm3[lid] += sm3[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float rho_tp = sm0[0] * inv_sc;
+    float inv_rtp = 1.0f / max(rho_tp, 1.0e-8f);
+    float thm_tp = (sm1[0] * inv_sc) * inv_rtp + dt * dthm_ls[hk];
+    float qn_tp = max((sm2[0] * inv_sc) * inv_rtp + dt * dqn_ls[hk], 0.0f);
+    float qp_tp = max((sm3[0] * inv_sc) * inv_rtp, 0.0f);
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm0[lid] = src;
+    sm1[lid] = sri;
+    sm2[lid] = sqke;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = red_s; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s];
+            sm1[lid] += sm1[lid + s];
+            sm2[lid] += sm2[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) {
+        float qc_tp = max((sm0[0] * inv_sc) * inv_rtp, 0.0f);
+        float qi_tp = max((sm1[0] * inv_sc) * inv_rtp, 0.0f);
+        float qci_tp = qc_tp + qi_tp;
+        if (qci_tp > qn_tp) {
+            float sc = qn_tp / max(qci_tp, 1.0e-12f);
+            qc_tp *= sc;
+            qi_tp *= sc;
+        }
+        float qv_tp = max(qn_tp - qc_tp - qi_tp, 0.0f);
+        float qke_tp = sm2[0] * inv_sc;
+        pre_means_out[hk]                = rho_tp;
+        pre_means_out[pk_tot + hk]       = thm_tp;
+        pre_means_out[2ul * pk_tot + hk] = qn_tp;
+        pre_means_out[3ul * pk_tot + hk] = qp_tp;
+        pre_means_out[4ul * pk_tot + hk] = qc_tp;
+        pre_means_out[5ul * pk_tot + hk] = qi_tp;
+        pre_means_out[6ul * pk_tot + hk] = qv_tp;
+        pre_means_out[7ul * pk_tot + hk] = qke_tp;
+    }
+}
+
+kernel void crm_pool_check_finite_tg(
+    device const float* theta_m  [[buffer(0)]],
+    device const float* q_n      [[buffer(1)]],
+    device const float* q_c      [[buffer(2)]],
+    device const float* q_i      [[buffer(3)]],
+    device const float* w        [[buffer(4)]],
+    device const float* rain_col [[buffer(5)]],
+    device const float* snow_col [[buffer(6)]],
+    device const float* rain_sub [[buffer(7)]],
+    device const float* snow_sub [[buffer(8)]],
+    device uchar* ok_out         [[buffer(9)]],
+    device float* rain_c_out     [[buffer(10)]],
+    device float* snow_c_out     [[buffer(11)]],
+    device float* rain_s_out     [[buffer(12)]],
+    device float* snow_s_out     [[buffer(13)]],
+    constant ulong4& u_p0        [[buffer(14)]], // [nz, n_pool, stride_c, has_sub_pr]
+    uint lid                     [[thread_position_in_threadgroup]],
+    uint slot                    [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_pool = uint(u_p0.y);
+    uint stride_c = uint(u_p0.z);
+    uint has_sub = uint(u_p0.w);
+    uint bdim = (stride_c <= 256u) ? stride_c : 256u;
+    if (slot >= n_pool || stride_c == 0u || lid >= bdim) return;
+
+    ulong M_u = ulong(n_pool) * ulong(stride_c);
+    ulong slot_off = ulong(slot) * ulong(stride_c);
+    uint ok_loc = 1u;
+    if (lid == 0u) {
+        float rc = rain_col[slot];
+        float sc = snow_col[slot];
+        if (isnan(rc) || isinf(rc) || isnan(sc) || isinf(sc)) ok_loc = 0u;
+    }
+    for (uint k = 0u; k < nz; ++k) {
+        ulong k_off = ulong(k) * M_u + slot_off;
+        for (uint loc = lid; loc < stride_c; loc += bdim) {
+            ulong idx = k_off + ulong(loc);
+            float tv = theta_m[idx];
+            float qnv = q_n[idx];
+            float qcv = q_c[idx];
+            float qiv = q_i[idx];
+            float wv = w[idx];
+            if (isnan(tv) || isinf(tv) || !(tv > 100.0f && tv < 1.0e5f)
+                || isnan(qnv) || isinf(qnv) || isnan(qcv) || isinf(qcv)
+                || isnan(qiv) || isinf(qiv) || isnan(wv) || isinf(wv)) {
+                ok_loc = 0u;
+            }
+            if (k == nz - 1u) {
+                float wtop = w[ulong(nz) * M_u + slot_off + ulong(loc)];
+                if (isnan(wtop) || isinf(wtop)) ok_loc = 0u;
+            }
+        }
+    }
+
+    threadgroup uint sm_ok[256];
+    sm_ok[lid] = ok_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm_ok[lid] &= sm_ok[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    uint all_ok = sm_ok[0];
+    if (lid == 0u) {
+        ok_out[slot] = uchar(all_ok);
+        rain_c_out[slot] = all_ok ? rain_col[slot] : 0.0f;
+        snow_c_out[slot] = all_ok ? snow_col[slot] : 0.0f;
+    }
+    if (has_sub != 0u) {
+        for (uint loc = lid; loc < stride_c; loc += bdim) {
+            ulong idx_s = slot_off + ulong(loc);
+            rain_s_out[idx_s] = all_ok ? rain_sub[idx_s] : 0.0f;
+            snow_s_out[idx_s] = all_ok ? snow_sub[idx_s] : 0.0f;
+        }
+    }
+}
+
+kernel void crm_pool_check_finite_kz_tg(
+    device const float* theta_m  [[buffer(0)]],
+    device const float* q_n      [[buffer(1)]],
+    device const float* q_c      [[buffer(2)]],
+    device const float* q_i      [[buffer(3)]],
+    device const float* w        [[buffer(4)]],
+    device const float* rain_col [[buffer(5)]],
+    device const float* snow_col [[buffer(6)]],
+    device uchar* ok_kz          [[buffer(7)]], // [nz * n_pool]
+    constant ulong4& u_p0        [[buffer(8)]], // [nz, n_pool, stride_c, 0]
+    uint lid                     [[thread_position_in_threadgroup]],
+    uint tg_id                   [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_pool = uint(u_p0.y);
+    uint stride_c = uint(u_p0.z);
+    uint k = tg_id / n_pool;
+    uint slot = tg_id - k * n_pool;
+    uint bdim = (stride_c <= 256u) ? stride_c : 256u;
+    if (k >= nz || slot >= n_pool || stride_c == 0u || lid >= bdim) return;
+
+    ulong M_u = ulong(n_pool) * ulong(stride_c);
+    ulong slot_off = ulong(slot) * ulong(stride_c);
+    ulong k_off = ulong(k) * M_u + slot_off;
+    uint ok_loc = 1u;
+    if (k == 0u && lid == 0u) {
+        float rc = rain_col[slot];
+        float sc = snow_col[slot];
+        if (isnan(rc) || isinf(rc) || isnan(sc) || isinf(sc)) ok_loc = 0u;
+    }
+    for (uint loc = lid; loc < stride_c; loc += bdim) {
+        ulong idx = k_off + ulong(loc);
+        float tv = theta_m[idx];
+        float qnv = q_n[idx];
+        float qcv = q_c[idx];
+        float qiv = q_i[idx];
+        float wv = w[idx];
+        if (isnan(tv) || isinf(tv) || !(tv > 100.0f && tv < 1.0e5f)
+            || isnan(qnv) || isinf(qnv) || isnan(qcv) || isinf(qcv)
+            || isnan(qiv) || isinf(qiv) || isnan(wv) || isinf(wv)) {
+            ok_loc = 0u;
+        }
+        if (k == nz - 1u) {
+            float wtop = w[ulong(nz) * M_u + slot_off + ulong(loc)];
+            if (isnan(wtop) || isinf(wtop)) ok_loc = 0u;
+        }
+    }
+
+    threadgroup uint sm_ok[256];
+    sm_ok[lid] = ok_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm_ok[lid] &= sm_ok[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) {
+        ok_kz[tg_id] = uchar(sm_ok[0]);
+    }
+}
+
+kernel void crm_pool_finalize_finite_tg(
+    device const uchar* ok_kz    [[buffer(0)]], // [nz * n_pool]
+    device const float* rain_col [[buffer(1)]],
+    device const float* snow_col [[buffer(2)]],
+    device const float* rain_sub [[buffer(3)]],
+    device const float* snow_sub [[buffer(4)]],
+    device uchar* ok_out         [[buffer(5)]],
+    device float* rain_c_out     [[buffer(6)]],
+    device float* snow_c_out     [[buffer(7)]],
+    device float* rain_s_out     [[buffer(8)]],
+    device float* snow_s_out     [[buffer(9)]],
+    constant ulong4& u_p0        [[buffer(10)]], // [nz, n_pool, stride_c, has_sub_pr]
+    uint lid                     [[thread_position_in_threadgroup]],
+    uint slot                    [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_pool = uint(u_p0.y);
+    uint stride_c = uint(u_p0.z);
+    uint has_sub = uint(u_p0.w);
+    uint bdim = (stride_c <= 256u) ? stride_c : 256u;
+    if (slot >= n_pool || stride_c == 0u || lid >= bdim) return;
+
+    uint ok_loc = 1u;
+    for (uint k = lid; k < nz; k += bdim) {
+        if (ok_kz[k * n_pool + slot] == 0u) ok_loc = 0u;
+    }
+    threadgroup uint sm_ok[256];
+    sm_ok[lid] = ok_loc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm_ok[lid] &= sm_ok[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    uint all_ok = sm_ok[0];
+    if (lid == 0u) {
+        ok_out[slot] = uchar(all_ok);
+        rain_c_out[slot] = all_ok ? rain_col[slot] : 0.0f;
+        snow_c_out[slot] = all_ok ? snow_col[slot] : 0.0f;
+    }
+    if (has_sub != 0u) {
+        ulong slot_off = ulong(slot) * ulong(stride_c);
+        for (uint loc = lid; loc < stride_c; loc += bdim) {
+            ulong idx_s = slot_off + ulong(loc);
+            rain_s_out[idx_s] = all_ok ? rain_sub[idx_s] : 0.0f;
+            snow_s_out[idx_s] = all_ok ? snow_sub[idx_s] : 0.0f;
+        }
+    }
+}
+
+kernel void crm_pool_post_apply_mean_tg(
+    device const float* rho_d    [[buffer(0)]],
+    device float* theta_m        [[buffer(1)]],
+    device float* q_n            [[buffer(2)]],
+    device float* q_p            [[buffer(3)]],
+    device float* q_v            [[buffer(4)]],
+    device float* q_c            [[buffer(5)]],
+    device float* q_i            [[buffer(6)]],
+    device float* u              [[buffer(7)]],
+    device float* v              [[buffer(8)]],
+    device float* w              [[buffer(9)]],
+    device const float* thm_fb   [[buffer(10)]],
+    device const float* qn_fb    [[buffer(11)]],
+    device const float* qp_fb    [[buffer(12)]],
+    device const float* qv_fb    [[buffer(13)]],
+    device const float* qc_fb    [[buffer(14)]],
+    device const float* qi_fb    [[buffer(15)]],
+    device const float* u_fb     [[buffer(16)]],
+    device const float* v_fb     [[buffer(17)]],
+    device const uchar* ok_in    [[buffer(18)]],
+    device float* post_means_out [[buffer(19)]], // [10, nz, n_pool]
+    constant ulong4& u_p0        [[buffer(20)]], // [nz, n_pool, stride_c, 0]
+    uint lid                     [[thread_position_in_threadgroup]],
+    uint tg_id                   [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_pool = uint(u_p0.y);
+    uint stride_c = uint(u_p0.z);
+    uint k = tg_id / n_pool;
+    uint slot = tg_id - k * n_pool;
+    uint bdim = (stride_c <= 256u) ? stride_c : 256u;
+    if (k >= nz || slot >= n_pool || stride_c == 0u || lid >= bdim) return;
+
+    uint n_pts = (stride_c + bdim - 1u) / bdim;
+    ulong M_u = ulong(n_pool) * ulong(stride_c);
+    ulong slot_off = ulong(slot) * ulong(stride_c);
+    ulong k_off = ulong(k) * M_u + slot_off;
+    ulong hk = ulong(k) * ulong(n_pool) + ulong(slot);
+    ulong pk_tot = ulong(nz) * ulong(n_pool);
+    float inv_sc = 1.0f / float(stride_c);
+    bool is_ok = (ok_in[slot] != 0u);
+
+    float sr = 0.0f, srt = 0.0f, srn = 0.0f, srp = 0.0f;
+    float srv = 0.0f, src = 0.0f, sri = 0.0f, sfcl = 0.0f;
+    float su = 0.0f, sv = 0.0f;
+    for (uint p = 0u; p < n_pts; ++p) {
+        uint loc = lid + p * bdim;
+        if (loc < stride_c) {
+            ulong idx = k_off + ulong(loc);
+            float rv = rho_d[idx];
+            float tv, qnv, qpv, qvv, qcv, qiv, uv, vv;
+            if (is_ok) {
+                tv = theta_m[idx];
+                qnv = q_n[idx];
+                qpv = q_p[idx];
+                qvv = q_v[idx];
+                qcv = q_c[idx];
+                qiv = q_i[idx];
+                uv = u[idx];
+                vv = v[idx];
+            } else {
+                tv = thm_fb[hk]; theta_m[idx] = tv;
+                qnv = qn_fb[hk]; q_n[idx] = qnv;
+                qpv = qp_fb[hk]; q_p[idx] = qpv;
+                qvv = qv_fb[hk]; q_v[idx] = qvv;
+                qcv = qc_fb[hk]; q_c[idx] = qcv;
+                qiv = qi_fb[hk]; q_i[idx] = qiv;
+                uv = u_fb[hk];   u[idx] = uv;
+                vv = v_fb[hk];   v[idx] = vv;
+                w[idx] = 0.0f;
+                if (k == nz - 1u) w[ulong(nz) * M_u + slot_off + ulong(loc)] = 0.0f;
+            }
+            sr += rv;
+            srt += rv * tv;
+            srn += rv * qnv;
+            srp += rv * qpv;
+            srv += rv * qvv;
+            src += rv * qcv;
+            sri += rv * qiv;
+            sfcl += ((qcv + qiv) > 1.0e-6f) ? 1.0f : 0.0f;
+            su += uv;
+            sv += vv;
+        }
+    }
+
+    threadgroup float sm0[256];
+    threadgroup float sm1[256];
+    threadgroup float sm2[256];
+    threadgroup float sm3[256];
+
+    sm0[lid] = sr; sm1[lid] = srt; sm2[lid] = srn; sm3[lid] = srp;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s]; sm1[lid] += sm1[lid + s];
+            sm2[lid] += sm2[lid + s]; sm3[lid] += sm3[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float rt_m = sm0[0] * inv_sc;
+    float irt = 1.0f / max(rt_m, 1.0e-8f);
+    float thm_po = (sm1[0] * inv_sc) * irt;
+    float qn_po = (sm2[0] * inv_sc) * irt;
+    float qp_po = (sm3[0] * inv_sc) * irt;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm0[lid] = srv; sm1[lid] = src; sm2[lid] = sri; sm3[lid] = sfcl;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s]; sm1[lid] += sm1[lid + s];
+            sm2[lid] += sm2[lid + s]; sm3[lid] += sm3[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float qv_po = (sm0[0] * inv_sc) * irt;
+    float qc_po = (sm1[0] * inv_sc) * irt;
+    float qi_po = (sm2[0] * inv_sc) * irt;
+    float f_cl_t = sm3[0] * inv_sc;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm0[lid] = su; sm1[lid] = sv;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s && (lid + s) < bdim) {
+            sm0[lid] += sm0[lid + s]; sm1[lid] += sm1[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) {
+        post_means_out[hk]                = rt_m;
+        post_means_out[pk_tot + hk]       = thm_po;
+        post_means_out[2ul * pk_tot + hk] = qn_po;
+        post_means_out[3ul * pk_tot + hk] = qp_po;
+        post_means_out[4ul * pk_tot + hk] = qv_po;
+        post_means_out[5ul * pk_tot + hk] = qc_po;
+        post_means_out[6ul * pk_tot + hk] = qi_po;
+        post_means_out[7ul * pk_tot + hk] = sm0[0] * inv_sc;
+        post_means_out[8ul * pk_tot + hk] = sm1[0] * inv_sc;
+        post_means_out[9ul * pk_tot + hk] = f_cl_t;
+    }
+}
+
+kernel void crm_post_dyn_pre_mynn(
+    device const float* rho_d     [[buffer(0)]],
+    device const float* Thm_cur   [[buffer(1)]],
+    device const float* u_stag_in [[buffer(2)]],
+    device const float* v_stag_in [[buffer(3)]],
+    device const float* q_n       [[buffer(4)]],
+    device const float* q_c_in    [[buffer(5)]],
+    device const float* q_i_in    [[buffer(6)]],
+    device const float* u_gal     [[buffer(7)]],
+    device const float* v_gal     [[buffer(8)]],
+    device float* theta_m_out     [[buffer(9)]],
+    device float* q_c_out         [[buffer(10)]],
+    device float* q_i_out         [[buffer(11)]],
+    device float* q_v_out         [[buffer(12)]],
+    device float* u_stag_out      [[buffer(13)]],
+    device float* v_stag_out      [[buffer(14)]],
+    device float* u_mynn_out      [[buffer(15)]],
+    device float* v_mynn_out      [[buffer(16)]],
+    constant ulong4& u_p0         [[buffer(17)]], // [nz, n_col, ny, nx]
+    constant ulong4& u_p1         [[buffer(18)]], // [flags, 0, 0, 0]
+    uint gid                      [[thread_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_col = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    uint stride_c = ny * nx;
+    ulong M_u = ulong(n_col) * ulong(stride_c);
+    ulong tot = ulong(nz) * M_u;
+    if (ulong(gid) >= tot || stride_c == 0u) return;
+
+    uint flags = uint(u_p1.x);
+    bool has_ugal = (flags & 1u) != 0u;
+    bool has_vgal = (flags & 2u) != 0u;
+    bool want_mynn = (flags & 4u) != 0u;
+
+    ulong k = ulong(gid) / M_u;
+    ulong tid = ulong(gid) - k * M_u;
+    uint col = uint(tid / ulong(stride_c));
+    uint rem = uint(tid - ulong(col) * ulong(stride_c));
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+
+    float ug = has_ugal ? u_gal[col] : 0.0f;
+    float vg = has_vgal ? v_gal[col] : 0.0f;
+    float u0 = u_stag_in[gid] + ug;
+    float v0 = v_stag_in[gid] + vg;
+    u_stag_out[gid] = u0;
+    v_stag_out[gid] = v0;
+
+    if (want_mynn) {
+        ulong k_col_off = k * M_u + ulong(col) * ulong(stride_c);
+        uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+        uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+        float um = (nx > 1u) ? (0.5f * ((u_stag_in[k_col_off + ulong(iy * nx + ix_m1)] + ug) + u0)) : u0;
+        float vm = (ny > 1u) ? (0.5f * ((v_stag_in[k_col_off + ulong(iy_m1 * nx + ix)] + vg) + v0)) : v0;
+        u_mynn_out[gid] = um;
+        v_mynn_out[gid] = vm;
+    }
+
+    float rd = rho_d[gid];
+    theta_m_out[gid] = Thm_cur[gid] / rd;
+    float qnv = q_n[gid];
+    float qcv = q_c_in[gid];
+    float qiv = q_i_in[gid];
+    float qci = qcv + qiv;
+    if (qci > qnv) {
+        float sc = qnv / max(qci, 1.0e-12f);
+        qcv *= sc;
+        qiv *= sc;
+    }
+    q_c_out[gid] = qcv;
+    q_i_out[gid] = qiv;
+    q_v_out[gid] = max(qnv - qcv - qiv, 0.0f);
+}
+
+kernel void crm_post_mynn_pre_mp(
+    device const float* u_f       [[buffer(0)]],
+    device const float* v_f       [[buffer(1)]],
+    device const float* u_mynn_in [[buffer(2)]],
+    device const float* v_mynn_in [[buffer(3)]],
+    device const float* u_stag_in [[buffer(4)]],
+    device const float* v_stag_in [[buffer(5)]],
+    device const float* w_stag    [[buffer(6)]],
+    device const float* qke       [[buffer(7)]],
+    device float* u_stag_out      [[buffer(8)]],
+    device float* v_stag_out      [[buffer(9)]],
+    device float* w_eff_out       [[buffer(10)]],
+    constant ulong4& u_p0         [[buffer(11)]], // [nz, n_col, ny, nx]
+    constant ulong4& u_p1         [[buffer(12)]], // [flags, 0, 0, 0]
+    uint gid                      [[thread_position_in_grid]])
+{
+    uint nz = uint(u_p0.x);
+    uint n_col = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    uint stride_c = ny * nx;
+    ulong M_u = ulong(n_col) * ulong(stride_c);
+    ulong tot = ulong(nz) * M_u;
+    if (ulong(gid) >= tot || stride_c == 0u) return;
+
+    uint flags = uint(u_p1.x);
+    bool do_uv = (flags & 1u) != 0u;
+    bool want_weff = (flags & 2u) != 0u;
+
+    if (do_uv) {
+        ulong k = ulong(gid) / M_u;
+        ulong tid = ulong(gid) - k * M_u;
+        uint col = uint(tid / ulong(stride_c));
+        uint rem = uint(tid - ulong(col) * ulong(stride_c));
+        uint iy = rem / nx;
+        uint ix = rem - iy * nx;
+        ulong k_col_off = k * M_u + ulong(col) * ulong(stride_c);
+        uint ix_p1 = (ix + 1u < nx) ? (ix + 1u) : 0u;
+        uint iy_p1 = (iy + 1u < ny) ? (iy + 1u) : 0u;
+        float du0 = u_f[gid] - u_mynn_in[gid];
+        float dv0 = v_f[gid] - v_mynn_in[gid];
+        float du_adj = (nx > 1u) ? (0.5f * ((u_f[k_col_off + ulong(iy * nx + ix_p1)] - u_mynn_in[k_col_off + ulong(iy * nx + ix_p1)]) + du0)) : du0;
+        float dv_adj = (ny > 1u) ? (0.5f * ((v_f[k_col_off + ulong(iy_p1 * nx + ix)] - v_mynn_in[k_col_off + ulong(iy_p1 * nx + ix)]) + dv0)) : dv0;
+        u_stag_out[gid] = u_stag_in[gid] + du_adj;
+        v_stag_out[gid] = v_stag_in[gid] + dv_adj;
+    }
+    if (want_weff) {
+        w_eff_out[gid] = max(0.5f * (w_stag[gid] + w_stag[ulong(gid) + M_u]), 0.0f) + 0.7f * sqrt(0.5f * max(qke[gid], 0.0f));
     }
 }
 """
@@ -9160,6 +13371,8 @@ def run_crm_fct_advect_metal(
     dy: float,
     dz_c: torch.Tensor,
     dt: float,
+    *,
+    q_out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Execute batched 3D Zalesak FCT across `[B, nz, n_col, ny, nx]` on Metal GPU."""
     B, nz, n_col, ny, nx = q_batch.shape
@@ -9217,7 +13430,8 @@ def run_crm_fct_advect_metal(
     fx_c = fx.contiguous()
     fy_c = fy.contiguous()
     fz_c = fz.contiguous()
-    q_out = torch.empty_like(q_c)
+    if q_out is None:
+        q_out = torch.empty_like(q_c)
     u_p0 = [B, nz, n_col, ny]
     u_p1 = [nx, dz_cols, 0, 0]
     f_p = [float(dt), float(dx), float(dy), 0.0]
@@ -9252,6 +13466,8 @@ def run_crm_fct_pair_metal(
     dy: float,
     dz_c: torch.Tensor,
     dt: float,
+    *,
+    clone_out: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Zero-stack L2-coherent 2-tracer Zalesak FCT on GPU for `(q_n, q_p)`."""
     nz, n_col, ny, nx = q0.shape
@@ -9279,6 +13495,12 @@ def run_crm_fct_pair_metal(
             threads=(2 * n_tg * tg_sz,), group_size=(tg_sz,),
         )
         return q0_out, q1_out
+    if ny > 1 and nx > 1 and (ny * nx) <= 1600 and 1 <= nz <= 64:
+        return run_crm_fct_multi_metal(lib, (q0, q1), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=clone_out)
+    if (ny * nx) > 1600:
+        o0 = run_crm_fct_advect_metal(lib, q0.unsqueeze(0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt)[0]
+        o1 = run_crm_fct_advect_metal(lib, q1.unsqueeze(0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt)[0]
+        return o0, o1
     q_np = run_crm_fct_advect_metal(
         lib, torch.stack([q0, q1], dim=0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
     )
@@ -9344,6 +13566,16 @@ def run_crm_fct_quad_metal(
             threads=(4 * n_tg * tg_sz,), group_size=(tg_sz,),
         )
         return q0_out, q1_out, q2_out, q3_out
+    if ny > 1 and nx > 1 and (ny * nx) <= 1600 and 1 <= nz <= 64:
+        return run_crm_fct_multi_metal(
+            lib, (q0, q1, q2, q3), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt, clone_out=clone_out
+        )
+    if (ny * nx) > 1600:
+        outs = [
+            run_crm_fct_advect_metal(lib, qt.unsqueeze(0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt)[0]
+            for qt in (q0, q1, q2, q3)
+        ]
+        return outs[0], outs[1], outs[2], outs[3]
     q_all = run_crm_fct_advect_metal(
         lib, torch.stack([q0, q1, q2, q3], dim=0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
     )
@@ -9440,6 +13672,249 @@ def run_crm_fct_multi_metal(
             group_size=(gs,),
         )
         return outs
+    if ny > 1 and nx > 1 and (ny * nx) <= 1600 and 1 <= nz <= 64:
+        dev = q0.device
+        from aoba.kernels import _cuda_sm_count
+
+        force_sm_fct = os.environ.get("AOBA_FORCE_CRM_3D_FCT_SM") == "1"
+        use_sm_fct = force_sm_fct or (dev.type == "cuda" and (n_col * n_tr) < 4 * _cuda_sm_count(dev))
+        if use_sm_fct:
+            dz_2d = dz_c.view(nz, -1).contiguous()
+            dz_cols = dz_2d.shape[1]
+            stride_c = ny * nx
+            m_sub = n_col * stride_c
+            ro_c = rho_old.contiguous()
+            rn_c = rho_new.contiguous()
+            fx_c = fx.contiguous()
+            fy_c = fy.contiguous()
+            fz_c = fz.contiguous()
+            b_ws = min(4, n_tr)
+            ws_quad_k = ("fct_quad_sm_u16" if nz <= 64 else "fct_quad_sm_u16_big", dev.type, resolve_device_index(dev), b_ws, nz, n_col, ny, nx)
+            ws_q = _FCT_WS_CACHE.get(ws_quad_k)
+            if ws_q is None:
+                ws_q = {
+                    "ax": torch.empty((b_ws, nz, n_col, ny, nx), device=dev, dtype=torch.float32),
+                    "ay": torch.empty((b_ws, nz, n_col, ny, nx), device=dev, dtype=torch.float32),
+                    "az": torch.empty((b_ws, nz + 1, n_col, ny, nx), device=dev, dtype=torch.float32),
+                    "q_td": torch.empty((b_ws, nz, n_col, ny, nx), device=dev, dtype=torch.float32),
+                    "r_pm": torch.empty((b_ws, nz, n_col, ny, nx), device=dev, dtype=torch.int32),
+                    "c_star": torch.empty((nz, n_col, ny, nx, 4) if nz <= 64 else (nz, n_col, ny, nx), device=dev, dtype=torch.float32),
+                }
+                _cache_put(_FCT_WS_CACHE, ws_quad_k, ws_q)
+            if clone_out:
+                outs = tuple(torch.empty_like(q0) for _ in range(n_tr))
+            else:
+                ws_k = (dev.type, resolve_device_index(dev), n_tr, nz, n_col, ny, nx)
+                banks = _FCT_MULTI_WS_CACHE.get(ws_k)
+                if banks is None:
+                    b0 = tuple(torch.empty_like(q0) for _ in range(n_tr))
+                    b1 = tuple(torch.empty_like(q0) for _ in range(n_tr))
+                    c_star_ws = ws_q["c_star"]
+                    banks = (b0, b1, c_star_ws)  # type: ignore[assignment]
+                    _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
+                b0, b1, _ = banks  # type: ignore[misc]
+                b0_ptrs = {t.data_ptr() for t in b0}
+                outs = b1 if any(q.data_ptr() in b0_ptrs for q in qs) else b0
+            qs_c = tuple(q.contiguous() for q in qs)
+            fct_sm_fn = getattr(lib, "crm_3d_fct_11_sm", None) if dev.type == "cuda" else None
+            if fct_sm_fn is not None:
+                from aoba.autotune import launch_1d_tuned
+
+                t_p, gs_p = launch_1d_tuned(m_sub, "crm_3d_fct_cstar_prep", 256, dev)
+                t_c, gs_c = launch_1d_tuned(b_ws * m_sub, "crm_3d_fct_quad_flux_td_col", 128, dev)
+                t_r, gs_r = launch_1d_tuned(nz * m_sub, "crm_3d_fct_quad_bounds_ratios", 256, dev)
+                t_l, gs_l = launch_1d_tuned(nz * m_sub, "crm_3d_fct_quad_limit_apply", 256, dev)
+                in_11 = qs_c + (qs_c[0],) * (11 - n_tr)
+                out_11 = outs + (outs[0],) * (11 - n_tr)
+                fct_sm_fn(
+                    *in_11,
+                    ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, ws_q["c_star"],
+                    ws_q["ax"], ws_q["ay"], ws_q["az"], ws_q["q_td"], ws_q["r_pm"],
+                    *out_11,
+                    [n_col, dz_cols, int(nz), int(stride_c)],
+                    [int(n_tr), int(ny), int(nx), 0],
+                    [float(dt), float(dx), float(dy), 0.0],
+                    int(t_p[0] if isinstance(t_p, (tuple, list)) else t_p), int(gs_p),
+                    int(gs_c), int(gs_r), int(gs_l),
+                )
+                return outs
+            if nz <= 64:
+                lib.crm_3d_fct_td_prep4(
+                    rn_c, fz_c, dz_2d, ws_q["c_star"],
+                    [n_col, dz_cols, int(nz), int(stride_c)], [float(dt), 0.0, 0.0, 0.0],
+                    threads=m_sub,
+                )
+            else:
+                lib.crm_3d_fct_cstar_prep(
+                    rn_c, fz_c, dz_2d, ws_q["c_star"],
+                    [n_col, dz_cols, int(nz), int(stride_c)], [float(dt), 0.0, 0.0, 0.0],
+                    threads=m_sub,
+                )
+            f_p_sm = [float(dt), float(dx), float(dy), 0.0]
+            for s in range(0, n_tr, 4):
+                b_c = min(4, n_tr - s)
+                q_in_4 = tuple(qs_c[s + j] if j < b_c else qs_c[s] for j in range(4))
+                q_out_4 = tuple(outs[s + j] if j < b_c else outs[s] for j in range(4))
+                u_p0 = [b_c, nz, n_col, ny]
+                u_p1 = [nx, dz_cols, 0, 0]
+                if nz <= 64:
+                    n_cb_tiles = (b_c * m_sub + 31) // 32
+                    lib.crm_3d_fct_quad_flux_td_tz8(
+                        *q_in_4, ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, ws_q["c_star"],
+                        ws_q["ax"], ws_q["ay"], ws_q["az"], ws_q["q_td"], u_p0, u_p1, f_p_sm,
+                        threads=(n_cb_tiles * 256,), group_size=(256,),
+                    )
+                else:
+                    lib.crm_3d_fct_quad_flux_td_col(
+                        *q_in_4, ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, ws_q["c_star"],
+                        ws_q["ax"], ws_q["ay"], ws_q["az"], ws_q["q_td"], u_p0, u_p1, f_p_sm,
+                        threads=b_c * m_sub,
+                    )
+                lib.crm_3d_fct_quad_bounds_ratios(
+                    *q_in_4, ws_q["q_td"], rn_c, ws_q["ax"], ws_q["ay"], ws_q["az"], dz_2d, ws_q["r_pm"],
+                    u_p0, u_p1, f_p_sm, threads=nz * m_sub,
+                )
+                lib.crm_3d_fct_quad_limit_apply(
+                    ws_q["q_td"], rn_c, ws_q["ax"], ws_q["ay"], ws_q["az"], ws_q["r_pm"], dz_2d, *q_out_4,
+                    u_p0, u_p1, f_p_sm, threads=nz * m_sub,
+                )
+            return outs
+        dz_2d = dz_c.view(nz, -1).contiguous()
+        dz_cols = dz_2d.shape[1]
+        stride_c = ny * nx
+        grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else (256 if stride_c <= 1024 else 416))
+        ro_c = rho_old.contiguous()
+        rn_c = rho_new.contiguous()
+        fx_c = fx.contiguous()
+        fy_c = fy.contiguous()
+        fz_c = fz.contiguous()
+        if clone_out:
+            outs = tuple(torch.empty_like(q0) for _ in range(n_tr))
+            c_star_ws = torch.empty_like(rn_c)
+        else:
+            dev = q0.device
+            ws_k = (dev.type, resolve_device_index(dev), n_tr, nz, n_col, ny, nx)
+            banks = _FCT_MULTI_WS_CACHE.get(ws_k)
+            if banks is None:
+                b0 = tuple(torch.empty_like(q0) for _ in range(n_tr))
+                b1 = tuple(torch.empty_like(q0) for _ in range(n_tr))
+                c_star_ws = torch.empty_like(rn_c)
+                banks = (b0, b1, c_star_ws)  # type: ignore[assignment]
+                _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
+            b0, b1, c_star_ws = banks  # type: ignore[misc]
+            b0_ptrs = {t.data_ptr() for t in b0}
+            use_b1 = any(q.data_ptr() in b0_ptrs for q in qs)
+            outs = b1 if use_b1 else b0
+        qs_c = tuple(q.contiguous() for q in qs)
+        in_11 = qs_c + (qs_c[0],) * (11 - n_tr)
+        out_11 = outs + (outs[0],) * (11 - n_tr)
+        import struct
+        from aoba.autotune import launch_1d_tuned
+
+        m_sub = n_col * stride_c
+        t_p, gs_p = launch_1d_tuned(m_sub, "crm_3d_fct_cstar_prep", 256, rn_c.device)
+        lib.crm_3d_fct_cstar_prep(
+            rn_c, fz_c, dz_2d, c_star_ws,
+            [n_col, dz_cols, int(nz), int(stride_c)],
+            [float(dt), 0.0, 0.0, 0.0],
+            threads=t_p, group_size=gs_p,
+        )
+        dt_b, dx_b, dy_b = struct.unpack("<III", struct.pack("<fff", float(dt), float(dx), float(dy)))
+        lib.crm_3d_fct_11_tg(
+            *in_11,
+            ro_c, rn_c, fx_c, fy_c, fz_c, dz_2d, c_star_ws,
+            *out_11,
+            [
+                (int(n_col) << 32) | int(dz_cols),
+                (int(nz) << 40) | (int(n_tr) << 32) | (int(ny) << 16) | int(nx),
+                (int(dt_b) << 32) | int(dx_b),
+                int(dy_b),
+            ],
+            threads=(n_col * n_tr * grp,),
+            group_size=(grp,),
+        )
+        return outs
+    if (ny * nx) > 1600 or nz > 64:
+        ro_c = rho_old.contiguous()
+        rn_c = rho_new.contiguous()
+        fx_c = fx.contiguous()
+        fy_c = fy.contiguous()
+        fz_c = fz.contiguous()
+        vol_pts = nz * n_col * ny * nx
+        max_elems = 160_000_000 if (q0.device.type == "cuda" and n_col == 1) else 45_000_000
+        b_chunk = n_tr if (n_tr * vol_pts <= max_elems) else (4 if (4 * vol_pts <= max_elems) else 1)
+        if clone_out:
+            if b_chunk == n_tr:
+                q_all = run_crm_fct_advect_metal(
+                    lib, torch.stack(list(qs), dim=0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt
+                )
+                return tuple(q_all[i] for i in range(n_tr))
+            if b_chunk > 1:
+                chunks = [
+                    run_crm_fct_advect_metal(
+                        lib, torch.stack(list(qs[s : s + b_chunk]), dim=0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt
+                    )
+                    for s in range(0, n_tr, b_chunk)
+                ]
+                return tuple(c[j] for c in chunks for j in range(c.shape[0]))
+            outs = tuple(
+                run_crm_fct_advect_metal(lib, q.unsqueeze(0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt)[0]
+                for q in qs
+            )
+            return outs
+        dev = q0.device
+        ws_k = (dev.type, resolve_device_index(dev), n_tr, nz, n_col, ny, nx, "bank")
+        banks = _FCT_MULTI_WS_CACHE.get(ws_k)
+        if banks is None:
+            bank0 = torch.empty((n_tr, nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+            bank1 = torch.empty((n_tr, nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+            b0 = tuple(bank0[i] for i in range(n_tr))
+            b1 = tuple(bank1[i] for i in range(n_tr))
+            banks = (bank0, bank1, b0, b1)  # type: ignore[assignment]
+            _cache_put(_FCT_MULTI_WS_CACHE, ws_k, banks)
+        bank0, bank1, b0, b1 = banks  # type: ignore[misc]
+        use_b1 = q0.data_ptr() == b0[0].data_ptr()
+        bank_out = bank1 if use_b1 else bank0
+        outs = b1 if use_b1 else b0
+        if b_chunk == n_tr:
+            in_is_b0 = all(qs[i].data_ptr() == b0[i].data_ptr() and qs[i].is_contiguous() for i in range(n_tr))
+            in_is_b1 = (not in_is_b0) and all(
+                qs[i].data_ptr() == b1[i].data_ptr() and qs[i].is_contiguous() for i in range(n_tr)
+            )
+            if in_is_b0:
+                q_in = bank0
+                bank_out = bank1
+                outs = b1
+            elif in_is_b1:
+                q_in = bank1
+                bank_out = bank0
+                outs = b0
+            else:
+                q_in_src = bank1 if (bank_out is bank0) else bank0
+                if not any(q.data_ptr() == q_in_src[i].data_ptr() for q in qs for i in range(n_tr)):
+                    torch.stack(list(qs), dim=0, out=q_in_src)
+                    q_in = q_in_src
+                else:
+                    q_in = torch.stack(list(qs), dim=0)
+            run_crm_fct_advect_metal(
+                lib, q_in, ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt,
+                q_out=bank_out,
+            )
+            return outs
+        if b_chunk > 1:
+            for s in range(0, n_tr, b_chunk):
+                k = min(b_chunk, n_tr - s)
+                run_crm_fct_advect_metal(
+                    lib, torch.stack(list(qs[s : s + k]), dim=0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt,
+                    q_out=bank_out[s : s + k],
+                )
+            return outs
+        for i, q in enumerate(qs):
+            run_crm_fct_advect_metal(
+                lib, q.unsqueeze(0), ro_c, rn_c, fx_c, fy_c, fz_c, dx, dy, dz_c, dt,
+                q_out=bank_out[i : i + 1],
+            )
+        return outs
     q_all = run_crm_fct_advect_metal(
         lib, torch.stack(list(qs), dim=0), rho_old, rho_new, fx, fy, fz, dx, dy, dz_c, dt
     )
@@ -9461,6 +13936,7 @@ def run_crm_sgs_metal(
     c_s: float = 0.18,
     nu_max: float = 0.0,
     q_n: torch.Tensor | None = None,
+    thm_is_coupled: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute 3D Smagorinsky-Lilly SGS tendencies in 2 fused Metal kernels."""
     nz, n_col, ny, nx = rho_d.shape
@@ -9505,10 +13981,11 @@ def run_crm_sgs_metal(
     u_c = u.contiguous()
     v_c = v.contiguous()
     w_c = w.contiguous()
-    th_c = theta_m.contiguous()
-    th_v = (theta_m / torch.clamp(1.0 + q_n, min=1.0)).contiguous() if q_n is not None else th_c
+    th_in = theta_m.contiguous()
 
     if ny == 1 and 1 < nx <= 32 and (32 % nx == 0):
+        th_c = (th_in / r_c).contiguous() if thm_is_coupled else th_in
+        th_v = (th_c / torch.clamp(1.0 + q_n, min=1.0)).contiguous() if q_n is not None else th_c
         c_tg = 64 // nx
         n_tg = (n_col + c_tg - 1) // c_tg
         lib.crm_2d_sgs_simd(
@@ -9519,15 +13996,22 @@ def run_crm_sgs_metal(
         )
         return ws["du"], ws["dv"], ws["dw"], ws["dThm"]
 
+    qn_c = q_n.contiguous() if q_n is not None else th_in
+    dz_cols_enc = (
+        int(dz_cols)
+        | (0x10000000 if q_n is not None else 0)
+        | (0x20000000 if thm_is_coupled else 0)
+    )
+    u_p0_hw = [int(nz) | (0x10000 if thm_is_coupled else 0), n_col, ny, nx]
     lib.crm_sgs_eddy_uv(
-        u_c, v_c, w_c, th_v, dz_2d, dzw_2d, ws["cs_lam2"],
-        ws["nu"], ws["d"], ws["du"], ws["dv"],
-        u_p0, int(dz_cols), f_p, threads=total_pts,
+        u_c, v_c, w_c, th_in, dz_2d, dzw_2d, ws["cs_lam2"],
+        ws["nu"], ws["d"],
+        u_p0, dz_cols_enc, f_p, r_c, qn_c, threads=total_pts,
     )
     lib.crm_sgs_heat_w(
-        r_c, w_c, th_c, ws["nu"], ws["d"],
-        ws["dw"], ws["dThm"],
-        u_p0, f_p, threads=total_pts,
+        r_c, u_c, v_c, w_c, th_in, ws["nu"], ws["d"],
+        ws["du"], ws["dv"], ws["dw"], ws["dThm"],
+        u_p0_hw, f_p, threads=total_pts,
     )
     return ws["du"], ws["dv"], ws["dw"], ws["dThm"]
 
@@ -9729,6 +14213,7 @@ def run_scvt_fast_acoustic_metal(
     mesh: Any,
     z0_slope_e: torch.Tensor | None = None,
     tend_w_slow: torch.Tensor | None = None,
+    clone_out: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute global SCVT horizontal acoustic + vertical HEVI loop on GPU (float4 edge/cell + float2 flux)."""
     nz, n_cells = m0.shape
@@ -9807,30 +14292,102 @@ def run_scvt_fast_acoustic_metal(
 
     from aoba.autotune import get_tuned_flag, launch_1d_tuned
 
-    t_fe, gs_fe = launch_1d_tuned(nz * n_edges, "scvt_fast_edge", 128, dev)
-    t_fh, gs_fh = launch_1d_tuned(n_cells, "scvt_fast_cell_hevi", 128, dev)
-    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", False, dev))
-    hevi_fn = (
-        (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
-        if nz > 64
-        else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+    ek4_env = os.environ.get("AOBA_SCVT_EDGE_K4", "").strip().lower()
+    use_edge_k8 = (nz >= 32) and (dev.type in ("cuda", "mps")) and (
+        ek4_env in ("k8", "8") or (ek4_env == "" and dev.type in ("cuda", "mps"))
     )
+    use_edge_k4 = (not use_edge_k8) and (nz >= 4) and (dev.type in ("cuda", "mps")) and (
+        ek4_env in ("1", "true", "yes") or (ek4_env == "" and dev.type == "cuda")
+    )
+    if use_edge_k8:
+        n_kz = (nz + 7) // 8
+        t_fe, gs_fe = launch_1d_tuned(n_kz * n_edges, "scvt_fast_edge_k8", 128, dev)
+    elif use_edge_k4:
+        n_kz = (nz + 3) // 4
+        t_fe, gs_fe = launch_1d_tuned(n_kz * n_edges, "scvt_fast_edge_k4", 128, dev)
+    else:
+        t_fe, gs_fe = launch_1d_tuned(nz * n_edges, "scvt_fast_edge", 128, dev)
+    t_fh, gs_fh = launch_1d_tuned(n_cells, "scvt_fast_cell_hevi", 128, dev)
+    use_tz8_scvt = (2 <= nz <= 64) and (dev.type in ("cuda", "mps")) and (os.environ.get("AOBA_FORCE_SCVT_TZ8", "1") != "0")
+    tz_env = os.environ.get("AOBA_SCVT_HEVI_TZ", "").strip()
+    use_tz12_scvt = use_tz8_scvt and (nz > 32) and (tz_env == "12")
+    use_tz16_scvt = (
+        use_tz8_scvt
+        and nz > 32
+        and ((tz_env == "16") or (tz_env == "" and dev.type in ("cuda", "mps")))
+    )
+    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", dev.type == "cuda", dev))
+    hv_base = (
+        6
+        if use_tz12_scvt
+        else (5 if use_tz16_scvt else (4 if use_tz8_scvt else ((2 if nz > 64 else 0) + (1 if use_l2 else 0))))
+    )
+    hevi_variant = hv_base | (0x400 if use_edge_k8 else (0x100 if use_edge_k4 else 0)) | (0x200 if tz_env == "" else 0)
+    if use_tz12_scvt:
+        t_fh, gs_fh = ((n_cells + 31) // 32) * 384, 384
+    elif use_tz16_scvt:
+        t_fh, gs_fh = ((n_cells + 31) // 32) * 512, 512
+    elif use_tz8_scvt:
+        t_fh, gs_fh = ((n_cells + 31) // 32) * 256, 256
+    scvt_loop_fn = getattr(lib, "scvt_fast_acoustic_loop", None) if dev.type == "cuda" else None
+    if scvt_loop_fn is not None:
+        m0_c, T0_c, u0_c, w0_c, uz0_c = cur
+        bank_id = int(scvt_loop_fn(
+            c0_i32, c1_i32, eoc_i32, mc["div_w"], mc["uz_w"], zw_c,
+            z0_c, spc_c, spw_c, edge_c4, cell_c4, hevi_a4, hevi_b4,
+            tu_c, tth_c, tw_c, k_slope_top,
+            m0_c, T0_c, u0_c, w0_c, uz0_c,
+            pp0[0], pp0[1], pp0[2], pp0[3], pp0[4],
+            pp1[0], pp1[1], pp1[2], pp1[3], pp1[4],
+            uh_fTh, ws["uh_acc"], ws["om_acc"], p_cell,
+            u_p_edge, f_p, int(n_ac), int(accum_u), int(hevi_variant),
+            int(t_fe[0] if isinstance(t_fe, (tuple, list)) else t_fe), int(gs_fe),
+            int(t_fh[0] if isinstance(t_fh, (tuple, list)) else t_fh), int(gs_fh),
+        ))
+        final_cur = cur if bank_id < 0 else (pp1 if bank_id == 1 else pp0)
+        mc_s, Tc, uc, wc, _ = final_cur
+        if accum_fluxes and clone_out:
+            return mc_s.clone(), Tc.clone(), uc.clone(), wc.clone(), ws["uh_acc"].clone(), ws["om_acc"].clone()
+        return mc_s, Tc, uc, wc, ws["uh_acc"], ws["om_acc"]
+
+    hevi_fn = (
+        lib.scvt_fast_cell_hevi_tz12
+        if use_tz12_scvt
+        else (
+            lib.scvt_fast_cell_hevi_tz16
+            if use_tz16_scvt
+            else (
+                lib.scvt_fast_cell_hevi_tz8
+                if use_tz8_scvt
+                else (
+                    (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
+                    if nz > 64
+                    else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+                )
+            )
+        )
+    )
+    edge_fn = lib.scvt_fast_edge_k8 if use_edge_k8 else (lib.scvt_fast_edge_k4 if use_edge_k4 else lib.scvt_fast_edge)
+    uh_acc_t = ws["uh_acc"]
+    om_acc_t = ws["om_acc"]
+    div_w_c = mc["div_w"]
+    uz_w_c = mc["uz_w"]
 
     for ac_i in range(n_ac):
         mc_s, Tc, uc, wc, uzc = cur
         mn_s, Tn, un, wn, uzn = nxt
         write_p = 1 if (ac_i + 1 < n_ac) else 0
-        lib.scvt_fast_edge(
+        edge_fn(
             c0_i32, c1_i32, edge_c4, tu_c, spc_c,
             p_cell, uc,
-            un, uh_fTh, ws["uh_acc"],
+            un, uh_fTh, uh_acc_t,
             u_p_edge, f_p, threads=t_fe, group_size=gs_fe,
         )
         hevi_fn(
-            eoc_i32, mc["div_w"], mc["uz_w"], zw_c, un, uh_fTh,
+            eoc_i32, div_w_c, uz_w_c, zw_c, un, uh_fTh,
             mc_s, Tc, wc, uzc,
             cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
-            mn_s, Tn, wn, uzn, ws["om_acc"], p_cell,
+            mn_s, Tn, wn, uzn, om_acc_t, p_cell,
             [nz, n_cells, n_edges, (write_p << 1) | accum_u], f_p, z0_c, tw_c,
             threads=t_fh, group_size=gs_fh,
         )
@@ -9840,9 +14397,12 @@ def run_scvt_fast_acoustic_metal(
             cur, nxt = nxt, cur
 
     mc_s, Tc, uc, wc, _ = cur
-    if accum_fluxes:
+    if accum_fluxes and clone_out:
         return mc_s.clone(), Tc.clone(), uc.clone(), wc.clone(), ws["uh_acc"].clone(), ws["om_acc"].clone()
     return mc_s, Tc, uc, wc, ws["uh_acc"], ws["om_acc"]
+
+
+_MYNN_KM_KH_WS: dict[tuple[Any, ...], tuple[torch.Tensor, torch.Tensor]] = {}
 
 
 def run_crm_mynn_metal(
@@ -9868,6 +14428,7 @@ def run_crm_mynn_metal(
     dt: float,
     mynn_consts: list[float],
     do_sat_adj: bool = True,
+    return_km_kh: bool = True,
 ) -> tuple[torch.Tensor, ...]:
     """Execute column-local MYNN 2.5 PBL turbulence in 1 fused Metal kernel."""
     orig_shape = rho_d.shape
@@ -9904,8 +14465,20 @@ def run_crm_mynn_metal(
     thm_out = torch.empty_like(r_c)
     qn_out = torch.empty_like(r_c)
     qke_out = torch.empty_like(r_c)
-    km_out = torch.empty((nz - 1, *orig_shape[1:]), device=dev, dtype=torch.float32)
-    kh_out = torch.empty_like(km_out)
+    if not return_km_kh:
+        km_key = (dev.type, resolve_device_index(dev), nz - 1, M)
+        pair = _MYNN_KM_KH_WS.get(km_key)
+        if pair is None or tuple(pair[0].shape) != (nz - 1, *orig_shape[1:]):
+            pair = (
+                torch.empty((nz - 1, *orig_shape[1:]), device=dev, dtype=torch.float32),
+                torch.empty((nz - 1, *orig_shape[1:]), device=dev, dtype=torch.float32),
+            )
+            if not is_in_cuda_graph_capture_or_prep(dev):
+                _cache_put(_MYNN_KM_KH_WS, km_key, pair)
+        km_out, kh_out = pair
+    else:
+        km_out = torch.empty((nz - 1, *orig_shape[1:]), device=dev, dtype=torch.float32)
+        kh_out = torch.empty_like(km_out)
     qv_out = torch.empty_like(r_c)
     qc_out = torch.empty_like(r_c)
     qi_out = torch.empty_like(r_c)
@@ -10119,6 +14692,8 @@ def run_scvt_storm_smag_metal(
     extra_scalars: list[torch.Tensor] | None = None,
     cs_qn: float | None = None,
     cs_th: float | None = None,
+    in_place_qtw: bool = False,
+    in_place_u: bool = False,
 ) -> (
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
     | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]
@@ -10144,10 +14719,10 @@ def run_scvt_storm_smag_metal(
         dc_e = mesh.dc_edge.contiguous()
         mc["dc_edge"] = dc_e
 
-    u_io = u_edge.contiguous().clone()
-    qn_io = q_n.contiguous().clone()
-    th_io = theta_m.contiguous().clone()
-    w_io = w.contiguous().clone()
+    u_io = u_edge.contiguous() if (in_place_u and u_edge.is_contiguous()) else u_edge.contiguous().clone()
+    qn_io = q_n.contiguous() if (in_place_qtw and q_n.is_contiguous()) else q_n.contiguous().clone()
+    th_io = theta_m.contiguous() if (in_place_qtw and theta_m.is_contiguous()) else theta_m.contiguous().clone()
+    w_io = w.contiguous() if (in_place_qtw and w.is_contiguous()) else w.contiguous().clone()
     r_c = rho_d.contiguous()
     dz_cc = dz_c.contiguous()
 
@@ -10263,17 +14838,31 @@ def run_ossp_subgrid_struct_metal(
     dy: float | None,
     dxs: float,
     dys: float | None,
+    skip_atmo_org: bool = False,
 ) -> torch.Tensor:
     """Compute all 16 OSSP subgrid structure & periodic organization invariants in 1 GPU kernel."""
     n_col, ny_s, nx_s = shf_3d.shape
-    nz, _, ny, nx = qn_4d.shape
     dx_m = max(float(dx), 1.0)
     dy_m = max(float(dx if dy is None else dy), 1.0)
     dxs_m = max(float(dxs), 1.0)
     dys_m = max(float(dxs if dys is None else dys), 1.0)
     out16 = torch.empty((n_col, 16), device=shf_3d.device, dtype=torch.float32)
-    u_p0 = [n_col, nz, (ny_s << 16) | nx_s, (ny << 16) | nx]
     f_p0 = [1.0 / (dx_m * dx_m), 1.0 / (dy_m * dy_m), 1.0 / (dxs_m * dxs_m), 1.0 / (dys_m * dys_m)]
+    if skip_atmo_org or int(qn_4d.shape[0]) == 0:
+        u_p0 = [n_col, 0, (ny_s << 16) | nx_s, (ny_s << 16) | nx_s]
+        lib.ossp_subgrid_struct_sfc_col(
+            shf_3d.reshape(n_col, ny_s * nx_s).contiguous(),
+            lhf_3d.reshape(n_col, ny_s * nx_s).contiguous(),
+            t_rad_3d.reshape(n_col, ny_s * nx_s).contiguous(),
+            alb_vis_3d.reshape(n_col, ny_s * nx_s).contiguous(),
+            out16,
+            u_p0,
+            f_p0,
+            threads=n_col,
+        )
+        return out16
+    nz, _, ny, nx = qn_4d.shape
+    u_p0 = [n_col, nz, (ny_s << 16) | nx_s, (ny << 16) | nx]
     lib.ossp_subgrid_struct_col(
         shf_3d.reshape(n_col, ny_s * nx_s).contiguous(),
         lhf_3d.reshape(n_col, ny_s * nx_s).contiguous(),
@@ -10284,7 +14873,8 @@ def run_ossp_subgrid_struct_metal(
         out16,
         u_p0,
         f_p0,
-        threads=n_col,
+        threads=((n_col + 63) // 64) * 64,
+        group_size=64,
     )
     return out16
 
@@ -10750,3 +15340,260 @@ def run_conv_cmt_metal(
         group_size=gs_cmt,
     )
     return u_out, v_out, dth_out, (km_out if return_km else None)
+
+
+_POOL_DUMMY_CACHE: dict[tuple[str, int], torch.Tensor] = {}
+
+
+def _get_pool_dummy(dev: torch.device) -> torch.Tensor:
+    key = (dev.type, resolve_device_index(dev))
+    d = _POOL_DUMMY_CACHE.get(key)
+    if d is None:
+        d = torch.zeros(1, device=dev, dtype=torch.float32)
+        _cache_put(_POOL_DUMMY_CACHE, key, d)
+    return d
+
+
+def run_crm_pool_reanchor_pre_metal(
+    lib: Any,
+    sub_crm: Any,
+    rho_h: torch.Tensor,
+    thm_h: torch.Tensor,
+    qv_h: torch.Tensor,
+    qc_h: torch.Tensor,
+    qi_h: torch.Tensor,
+    u_h: torch.Tensor,
+    v_h: torch.Tensor,
+    dthm_ls: torch.Tensor,
+    dqn_ls: torch.Tensor,
+    alpha_nudg: float,
+    dt: float,
+    k_top_crm: int | None = None,
+) -> tuple[torch.Tensor, ...] | None:
+    """Fused in-place shadow-pool reanchor + host lock + pre-CRM `[8, nz, n_pool]` means."""
+    dev = sub_crm.rho_d.device
+    if dev.type not in ("mps", "cuda"):
+        return None
+    nz, n_pool, ny, nx = sub_crm.rho_d.shape
+    stride_c = ny * nx
+    if stride_c < 2 or stride_c > 2048 or nz < 1 or n_pool < 1:
+        return None
+    core = (
+        sub_crm.rho_d, sub_crm.theta_m, sub_crm.q_v, sub_crm.q_c, sub_crm.q_i,
+        sub_crm.q_n, sub_crm.q_p, sub_crm.u, sub_crm.v, sub_crm.w, sub_crm.qke,
+    )
+    if any((t.dtype != torch.float32 or not t.is_contiguous()) for t in core):
+        return None
+
+    flags = 0
+    dummy = _get_pool_dummy(dev)
+    q_r = getattr(sub_crm, "q_r", None)
+    q_s = getattr(sub_crm, "q_s", None)
+    q_g = getattr(sub_crm, "q_g", None)
+    if q_r is not None and q_s is not None and q_g is not None:
+        if any((t.dtype != torch.float32 or not t.is_contiguous()) for t in (q_r, q_s, q_g)):
+            return None
+        flags |= 1
+    else:
+        q_r = q_s = q_g = dummy
+
+    n_c = getattr(sub_crm, "n_c", None)
+    if n_c is not None:
+        if n_c.dtype != torch.float32 or not n_c.is_contiguous():
+            return None
+        flags |= 2
+    else:
+        n_c = dummy
+
+    n_i = getattr(sub_crm, "n_i", None)
+    if n_i is not None:
+        if n_i.dtype != torch.float32 or not n_i.is_contiguous():
+            return None
+        flags |= 4
+    else:
+        n_i = dummy
+
+    kt = int(k_top_crm) if (k_top_crm is not None and 0 < int(k_top_crm) < nz) else 0
+    pre_means_out = torch.empty((8, nz, n_pool), device=dev, dtype=torch.float32)
+    bdim = stride_c if stride_c <= 256 else (256 if stride_c <= 1024 else 512)
+    lib.crm_pool_reanchor_pre_tg(
+        *core,
+        q_r, q_s, q_g, n_c, n_i,
+        rho_h.contiguous(), thm_h.contiguous(), qv_h.contiguous(), qc_h.contiguous(), qi_h.contiguous(),
+        u_h.contiguous(), v_h.contiguous(), dthm_ls.contiguous(), dqn_ls.contiguous(),
+        pre_means_out,
+        [nz, n_pool, stride_c, (flags << 16) | kt],
+        [float(alpha_nudg), float(dt), 0.0, 0.0],
+        threads=(nz * n_pool * bdim,),
+        group_size=(bdim,),
+    )
+    return pre_means_out.unbind(dim=0)
+
+
+def run_crm_pool_sanitize_post_metal(
+    lib: Any,
+    sub_crm: Any,
+    thm_fb: torch.Tensor,
+    qn_fb: torch.Tensor,
+    qp_fb: torch.Tensor,
+    qv_fb: torch.Tensor,
+    qc_fb: torch.Tensor,
+    qi_fb: torch.Tensor,
+    u_fb: torch.Tensor,
+    v_fb: torch.Tensor,
+    rain_col: torch.Tensor,
+    snow_col: torch.Tensor,
+    rain_sub: torch.Tensor | None,
+    snow_sub: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, tuple[torch.Tensor, ...]] | None:
+    """Fused post-CRM finiteness check, fallback restoration, precip sanitization, and `[10, nz, n_pool]` means."""
+    dev = sub_crm.rho_d.device
+    if dev.type not in ("mps", "cuda"):
+        return None
+    nz, n_pool, ny, nx = sub_crm.rho_d.shape
+    stride_c = ny * nx
+    if stride_c < 2 or nz < 1 or n_pool < 1:
+        return None
+    state_t = (
+        sub_crm.rho_d, sub_crm.theta_m, sub_crm.q_n, sub_crm.q_p, sub_crm.q_v,
+        sub_crm.q_c, sub_crm.q_i, sub_crm.u, sub_crm.v, sub_crm.w,
+    )
+    if any((t.dtype != torch.float32 or not t.is_contiguous()) for t in state_t):
+        return None
+
+    dummy = _get_pool_dummy(dev)
+    has_sub = (rain_sub is not None and snow_sub is not None)
+    rain_in_s = rain_sub.contiguous() if rain_sub is not None else dummy
+    snow_in_s = snow_sub.contiguous() if snow_sub is not None else dummy
+    ok_kz = torch.empty((nz * n_pool,), device=dev, dtype=torch.uint8)
+    ok_buf = torch.empty((n_pool,), device=dev, dtype=torch.uint8)
+    rain_c_out = torch.empty((n_pool,), device=dev, dtype=torch.float32)
+    snow_c_out = torch.empty((n_pool,), device=dev, dtype=torch.float32)
+    rain_s_out = torch.empty((n_pool, ny, nx), device=dev, dtype=torch.float32) if has_sub else dummy
+    snow_s_out = torch.empty((n_pool, ny, nx), device=dev, dtype=torch.float32) if has_sub else dummy
+    post_means_out = torch.empty((10, nz, n_pool), device=dev, dtype=torch.float32)
+
+    bdim = stride_c if stride_c <= 256 else 256
+    rain_col_c = rain_col.contiguous()
+    snow_col_c = snow_col.contiguous()
+    lib.crm_pool_check_finite_kz_tg(
+        sub_crm.theta_m, sub_crm.q_n, sub_crm.q_c, sub_crm.q_i, sub_crm.w,
+        rain_col_c, snow_col_c, ok_kz,
+        [nz, n_pool, stride_c, 0],
+        threads=(nz * n_pool * bdim,),
+        group_size=(bdim,),
+    )
+    lib.crm_pool_finalize_finite_tg(
+        ok_kz, rain_col_c, snow_col_c, rain_in_s, snow_in_s,
+        ok_buf, rain_c_out, snow_c_out, rain_s_out, snow_s_out,
+        [nz, n_pool, stride_c, 1 if has_sub else 0],
+        threads=(n_pool * bdim,),
+        group_size=(bdim,),
+    )
+    lib.crm_pool_post_apply_mean_tg(
+        sub_crm.rho_d, sub_crm.theta_m, sub_crm.q_n, sub_crm.q_p, sub_crm.q_v,
+        sub_crm.q_c, sub_crm.q_i, sub_crm.u, sub_crm.v, sub_crm.w,
+        thm_fb.contiguous(), qn_fb.contiguous(), qp_fb.contiguous(), qv_fb.contiguous(),
+        qc_fb.contiguous(), qi_fb.contiguous(), u_fb.contiguous(), v_fb.contiguous(),
+        ok_buf, post_means_out,
+        [nz, n_pool, stride_c, 0],
+        threads=(nz * n_pool * bdim,),
+        group_size=(bdim,),
+    )
+    return (
+        rain_c_out,
+        snow_c_out,
+        (rain_s_out if has_sub else None),
+        (snow_s_out if has_sub else None),
+        post_means_out.unbind(dim=0),
+    )
+
+
+def run_crm_post_dyn_pre_mynn_metal(
+    lib: Any,
+    rho_d: torch.Tensor,
+    Thm_cur: torch.Tensor,
+    u_stag_in: torch.Tensor,
+    v_stag_in: torch.Tensor,
+    q_n: torch.Tensor,
+    q_c_in: torch.Tensor,
+    q_i_in: torch.Tensor,
+    u_gal_shift: torch.Tensor | None,
+    v_gal_shift: torch.Tensor | None,
+    *,
+    want_mynn: bool = True,
+) -> tuple[torch.Tensor, ...]:
+    """Fused Galilean de-shift, `theta_m = Thm/rho`, hydrometeor clip, and MYNN wind centering."""
+    nz, n_col, ny, nx = rho_d.shape
+    dev = rho_d.device
+    tot = nz * n_col * ny * nx
+    dummy = _get_pool_dummy(dev)
+    has_u = u_gal_shift is not None
+    has_v = v_gal_shift is not None
+    ug_c = u_gal_shift.reshape(n_col).contiguous() if u_gal_shift is not None else dummy
+    vg_c = v_gal_shift.reshape(n_col).contiguous() if v_gal_shift is not None else dummy
+    flags = (1 if has_u else 0) | (2 if has_v else 0) | (4 if want_mynn else 0)
+
+    out_thm = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+    out_qc = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+    out_qi = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+    out_qv = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+    out_u = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+    out_v = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32)
+    out_um = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32) if want_mynn else out_u
+    out_vm = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32) if want_mynn else out_v
+
+    from aoba.autotune import launch_1d_tuned
+
+    thr, gs = launch_1d_tuned(tot, "crm_post_dyn_pre_mynn", 256, dev)
+    lib.crm_post_dyn_pre_mynn(
+        rho_d.contiguous(), Thm_cur.contiguous(), u_stag_in.contiguous(), v_stag_in.contiguous(),
+        q_n.contiguous(), q_c_in.contiguous(), q_i_in.contiguous(), ug_c, vg_c,
+        out_thm, out_qc, out_qi, out_qv, out_u, out_v, out_um, out_vm,
+        [nz, n_col, ny, nx], [flags, 0, 0, 0],
+        threads=thr, group_size=gs,
+    )
+    return out_thm, out_qc, out_qi, out_qv, out_u, out_v, out_um, out_vm
+
+
+def run_crm_post_mynn_pre_mp_metal(
+    lib: Any,
+    u_f: torch.Tensor,
+    v_f: torch.Tensor,
+    u_mynn_in: torch.Tensor,
+    v_mynn_in: torch.Tensor,
+    u_stag_in: torch.Tensor,
+    v_stag_in: torch.Tensor,
+    w_stag: torch.Tensor,
+    qke: torch.Tensor,
+    *,
+    do_uv_upd: bool = True,
+    want_weff: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused post-MYNN staggered wind re-centering and microphysics `w_eff` calculation."""
+    nz, n_col, ny, nx = u_stag_in.shape
+    dev = u_stag_in.device
+    tot = nz * n_col * ny * nx
+    flags = (1 if do_uv_upd else 0) | (2 if want_weff else 0)
+
+    out_u = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32) if do_uv_upd else u_stag_in
+    out_v = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32) if do_uv_upd else v_stag_in
+    out_weff = torch.empty((nz, n_col, ny, nx), device=dev, dtype=torch.float32) if want_weff else out_u
+
+    from aoba.autotune import launch_1d_tuned
+
+    thr, gs = launch_1d_tuned(tot, "crm_post_mynn_pre_mp", 256, dev)
+    lib.crm_post_mynn_pre_mp(
+        u_f.reshape(nz, n_col, ny, nx).contiguous(),
+        v_f.reshape(nz, n_col, ny, nx).contiguous(),
+        u_mynn_in.reshape(nz, n_col, ny, nx).contiguous(),
+        v_mynn_in.reshape(nz, n_col, ny, nx).contiguous(),
+        u_stag_in.contiguous(),
+        v_stag_in.contiguous(),
+        w_stag.contiguous(),
+        qke.contiguous(),
+        out_u, out_v, out_weff,
+        [nz, n_col, ny, nx], [flags, 0, 0, 0],
+        threads=thr, group_size=gs,
+    )
+    return out_u, out_v, out_weff

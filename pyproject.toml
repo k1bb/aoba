@@ -5,7 +5,7 @@ backend-path = ["scripts"]
 
 [project]
 name = "aoba"
-version = "1.2.1"
+version = "2.0.0"
 description = "AOBA (Ab initio Ocean-Biosphere-Atmosphere model): A GPU-native superparameterized global Earth System Model coupled with eco-evolutionary optimality (EEO) vegetation."
 readme = "README.md"
 license = { text = "MIT" }

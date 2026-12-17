@@ -58,12 +58,17 @@ from aoba.kernels import (
     dispatch_scvt_ac_stage_u_xyz_metal,
     dispatch_scvt_agrid_biharm_metal,
     dispatch_scvt_agrid_fast_acoustic_metal,
+    dispatch_scvt_en_to_xyz_cell_metal,
     dispatch_scvt_fast_acoustic_metal,
+    dispatch_scvt_post_rho_thm_metal,
+    dispatch_scvt_pre_m_thm_qload_metal,
     dispatch_scvt_project_xyz_metal,
+    dispatch_scvt_project_xyz_pair_metal,
     dispatch_scvt_reconstruct_xyz_metal,
+    dispatch_scvt_xyz_to_en_cell_metal,
     solve_tridiagonal_batched,
 )
-from aoba.runtime import can_use_cuda_graph, run_cuda_graph_cached
+from aoba.runtime import can_use_cuda_graph, get_obj_cuda_graph_uid, run_cuda_graph_cached
 from aoba.scvt_mesh import (
     SCVTMesh,
     project_cell_vectors_to_edges,
@@ -252,6 +257,8 @@ def cell_winds_to_xyz(
     v_north: torch.Tensor,
 ) -> torch.Tensor:
     """Isometrically map cell-centered `(u_east, v_north) [..., n_cells]` to `u_xyz [3, ..., n_cells]`."""
+    if _can_use_xyz_gpu(u_east) and v_north.dtype == torch.float32 and v_north.device == u_east.device and u_east.shape[-1] == mesh.n_cells and u_east.ndim in (1, 2):
+        return dispatch_scvt_en_to_xyz_cell_metal(mesh, u_east, v_north)
     e_east, e_north, _, _, _ = _ensure_scvt_agrid_cache(mesh)
     target_ndim = u_east.ndim + 1
     ee = _expand_cell_basis(e_east, target_ndim)
@@ -264,6 +271,8 @@ def xyz_to_cell_winds(
     u_xyz: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Isometrically map `u_xyz [3, ..., n_cells]` back to `(u_east, v_north) [..., n_cells]`."""
+    if _can_use_xyz_gpu(u_xyz) and u_xyz.shape[0] == 3 and u_xyz.shape[-1] == mesh.n_cells and u_xyz.ndim in (2, 3):
+        return dispatch_scvt_xyz_to_en_cell_metal(mesh, u_xyz)
     e_east, e_north, _, _, _ = _ensure_scvt_agrid_cache(mesh)
     ee = _expand_cell_basis(e_east, u_xyz.ndim)
     en = _expand_cell_basis(e_north, u_xyz.ndim)
@@ -401,6 +410,7 @@ def apply_molecular_viscosity_u_xyz(
     dt: float,
     mesh: SCVTMesh,
     k_start: int = 0,
+    in_place: bool = False,
 ) -> torch.Tensor:
     """Implicit conservation-preserving upper-mesosphere molecular viscosity on cell-centered `u_xyz`."""
     nz, nc = rho_d.shape
@@ -418,12 +428,14 @@ def apply_molecular_viscosity_u_xyz(
             temp_c=temp_c,
             dt=dt,
             k_start=ks,
+            in_place=in_place,
         )
 
     rho_s = rho_d[ks:]
     dz_s = dz_c[ks:]
     z_s = z_c[ks:]
-    t_safe = torch.clamp(temp_c[ks:], min=110.0, max=350.0)
+    t_s_in = temp_c if (int(temp_c.shape[0]) == nz_s and nz_s != nz) else temp_c[ks:]
+    t_safe = torch.clamp(t_s_in, min=110.0, max=350.0)
     mu_dyn = 1.458e-6 * torch.pow(t_safe, 1.5) / (t_safe + 110.4)
     w_mol_c = torch.sigmoid((z_s * 1.0e-3 - 62.0) / 4.0)
     nu_c = torch.clamp(mu_dyn / torch.clamp(rho_s, min=1.0e-7), max=40.0) * w_mol_c
@@ -656,6 +668,9 @@ def step_scvt_agrid_rk3_hevi(
 
         g_key = (
             "scvt_rk3_hevi_agrid",
+            get_obj_cuda_graph_uid(mesh),
+            get_obj_cuda_graph_uid(vgrid),
+            int(state.z_c.data_ptr()),
             int(state.rho_d.shape[0]),
             int(mesh.n_cells),
             int(mesh.n_edges),
@@ -693,7 +708,7 @@ def step_scvt_agrid_rk3_hevi(
             assert st_v.u_xyz is not None
             return [st_v.rho_d, st_v.u_edge, st_v.u_xyz, st_v.w, st_v.theta_m, uh_f, om_f]
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False)
         state.rho_d.copy_(out[0])
         state.u_edge.copy_(out[1])
         state.u_xyz.copy_(out[2])
@@ -719,7 +734,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
     alpha_rc: float = 1.0,
     nu_div_floor: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence, resolve_c_div_coeff, resolve_rk3_stage_n_ac
+    from aoba.scvt_dynamics import compute_scalar_laplacian_cell, compute_scvt_divergence, resolve_c_div_coeff, resolve_rk3_stage_n_ac, resolve_scvt_dt_ac_max
 
     assert state.u_xyz is not None
     c0 = mesh.cells_on_edge[:, 0]
@@ -777,7 +792,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
     w_s = w0
     uh_final = u0_rc
     om_final = w0
-    dt_ac_max = min(max(0.16 * dx_min / 350.0, 1.0), 300.0)
+    dt_ac_max = resolve_scvt_dt_ac_max(mesh, state.z_w)
     udotz0 = torch.zeros_like(w0[1:-1])
 
     if _can_use_hevi_gpu(u0_rc):
@@ -809,13 +824,16 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 tend_a_slow=tend_a_tot, tend_Thm_slow=tend_Thm_slow,
                 sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
                 Thm_ref=Thm_s, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow,
+                clone_out=False,
             )
             if is_last:
+                u_rc_s = u_rc_s.clone()
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
             del edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_a_tot, tend_w_slow, uh_acc, om_acc
     else:
+        udotz0 = torch.zeros_like(w0[1:-1])
         gamma = C.GAMMA_D
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
             rho_s = m_s / dz_c
@@ -981,8 +999,11 @@ def _step_scvt_agrid_rk3_hevi_impl(
                 om_final = om_accum * inv_nac
 
     lap2_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, w_s[1:-1])
-    lap4_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, lap2_w_nd)
-    w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn) * lap4_w_nd, w_s[-1:]], dim=0)
+    lap4_w_raw = compute_scalar_laplacian_cell(mesh, lap2_w_nd)
+    if w_s.data_ptr() != state.w.data_ptr():
+        w_s[1:-1].add_(lap4_w_raw, alpha=-float(c4_s * dt_dyn * dx2))
+    else:
+        w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn * dx2) * lap4_w_raw, w_s[-1:]], dim=0)
 
     state.rho_d = m_s / dz_c
     state.u_xyz = _damp_agrid_checkerboard_nullspace(mesh, u_xyz_s)
@@ -1002,6 +1023,7 @@ def couple_ac_helmholtz(
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
     assume_tangent: bool = False,
+    compute_rms: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Two-term discrete Hodge-orthogonal Helmholtz coupling between `u_edge_c` and `u_xyz_a`."""
     from aoba.scvt_dynamics import compute_scvt_divergence, compute_scvt_vorticity
@@ -1013,10 +1035,11 @@ def couple_ac_helmholtz(
     dx2 = dx_min * dx_min
 
     u_a_tan = u_xyz_a if assume_tangent else project_tangent_xyz(mesh, u_xyz_a)
-    u_a_edge = project_xyz_to_edges(mesh, u_a_tan)
-    d_zeta = compute_scvt_vorticity(mesh, u_edge_c - u_a_edge)
 
     if _can_use_xyz_gpu(u_edge_c) and u_edge_c.ndim == 2 and u_a_tan.ndim == 3:
+        u_a_edge, u_diff_in = dispatch_scvt_project_xyz_pair_metal(mesh, u_a_tan, u_edge_c)
+        d_zeta = compute_scvt_vorticity(mesh, u_diff_in)
+        u_diff_in = None  # type: ignore[assignment]
         u_c_out, u_diff_e = dispatch_scvt_ac_rot_couple_edge_metal(
             mesh,
             u_edge_c=u_edge_c,
@@ -1032,6 +1055,8 @@ def couple_ac_helmholtz(
             scale=float(gamma_div_c_to_a) * dx2,
         )
     else:
+        u_a_edge = project_xyz_to_edges(mesh, u_a_tan)
+        d_zeta = compute_scvt_vorticity(mesh, u_edge_c - u_a_edge)
         c0 = mesh.cells_on_edge[:, 0]
         c1 = mesh.cells_on_edge[:, 1]
         v0 = mesh.verts_on_edge[:, 0]
@@ -1046,8 +1071,14 @@ def couple_ac_helmholtz(
         u_a_div = project_tangent_xyz(mesh, u_a_tan + du_a_div)
 
     u_a_out = _damp_agrid_checkerboard_nullspace(mesh, u_a_div)
-    u_c_rec = reconstruct_xyz_from_edges(mesh, u_c_out)
-    ac_rms_t = torch.sqrt(torch.mean((u_c_rec - u_a_out) ** 2) + 1.0e-12).detach()
+    if compute_rms:
+        u_c_rec = reconstruct_xyz_from_edges(mesh, u_c_out)
+        ac_rms_t = torch.sqrt(torch.mean((u_c_rec - u_a_out) ** 2) + 1.0e-12).detach()
+    else:
+        ac_rms_t = getattr(mesh, "_zero_scalar_f32", None)
+        if ac_rms_t is None or ac_rms_t.device != u_c_out.device or ac_rms_t.dtype != u_c_out.dtype:
+            ac_rms_t = torch.zeros((), device=u_c_out.device, dtype=u_c_out.dtype)
+            setattr(mesh, "_zero_scalar_f32", ac_rms_t)
     return u_c_out, u_a_out, ac_rms_t
 
 
@@ -1063,12 +1094,17 @@ def step_scvt_ac_rk3_hevi(
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
     nu_div_floor: float = 0.0,
+    du_phys_xyz_is_tangent: bool = False,
+    compute_rms: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance TRiSK-free Helmholtz-coupled A-C grid (`u_edge`, `u_xyz`) over `(rho_d, theta_m, w)`."""
     ensure_atmos_grid_state(mesh, state, "ac")
     assert state.u_xyz is not None
 
     if can_use_cuda_graph(state.u_edge.device) and _can_use_hevi_gpu(state.u_edge):
+        from aoba.scvt_dynamics import resolve_scvt_dt_ac_max
+
+        resolve_scvt_dt_ac_max(mesh, state.z_w)
         has_du_e = du_phys_edge is not None
         has_du_x = du_phys_xyz is not None
         has_dth = dtheta_m_phys is not None
@@ -1087,6 +1123,9 @@ def step_scvt_ac_rk3_hevi(
 
         g_key = (
             "scvt_rk3_hevi_ac",
+            get_obj_cuda_graph_uid(mesh),
+            get_obj_cuda_graph_uid(vgrid),
+            int(state.z_c.data_ptr()),
             int(state.rho_d.shape[0]),
             int(mesh.n_cells),
             int(mesh.n_edges),
@@ -1101,6 +1140,8 @@ def step_scvt_ac_rk3_hevi(
             has_du_e,
             has_du_x,
             has_dth,
+            bool(du_phys_xyz_is_tangent),
+            bool(compute_rms),
         )
 
         def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -1121,6 +1162,7 @@ def step_scvt_ac_rk3_hevi(
             uh_f, om_f = _step_scvt_ac_rk3_hevi_impl(
                 st_v, mesh, vgrid, dt_dyn, beta_hevi, du_e_i, dth_i, du_x_i,
                 gamma_rot_a_to_c, gamma_div_c_to_a, nu_div_floor=nu_div_floor,
+                du_phys_xyz_is_tangent=du_phys_xyz_is_tangent, compute_rms=compute_rms,
             )
             assert st_v.u_xyz is not None
             ac_rms = st_v.ac_diff_rms_t
@@ -1128,7 +1170,7 @@ def step_scvt_ac_rk3_hevi(
                 ac_rms = torch.zeros((), device=inp[0].device, dtype=inp[0].dtype)
             return [st_v.rho_d, st_v.u_edge, st_v.u_xyz, st_v.w, st_v.theta_m, uh_f, om_f, ac_rms]
 
-        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False)
+        out = run_cuda_graph_cached(g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False)
         state.rho_d.copy_(out[0])
         state.u_edge.copy_(out[1])
         state.u_xyz.copy_(out[2])
@@ -1142,6 +1184,7 @@ def step_scvt_ac_rk3_hevi(
     return _step_scvt_ac_rk3_hevi_impl(
         state, mesh, vgrid, dt_dyn, beta_hevi, du_phys_edge, dtheta_m_phys, du_phys_xyz,
         gamma_rot_a_to_c, gamma_div_c_to_a, nu_div_floor=nu_div_floor,
+        du_phys_xyz_is_tangent=du_phys_xyz_is_tangent, compute_rms=compute_rms,
     )
 
 
@@ -1157,6 +1200,8 @@ def _step_scvt_ac_rk3_hevi_impl(
     gamma_rot_a_to_c: float = 0.04,
     gamma_div_c_to_a: float = 0.12,
     nu_div_floor: float = 0.0,
+    du_phys_xyz_is_tangent: bool = False,
+    compute_rms: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     from aoba.scvt_dynamics import (
         compute_scalar_laplacian_cell,
@@ -1164,6 +1209,7 @@ def _step_scvt_ac_rk3_hevi_impl(
         compute_vector_laplacian_edge,
         resolve_c_div_coeff,
         resolve_rk3_stage_n_ac,
+        resolve_scvt_dt_ac_max,
     )
 
     assert state.u_xyz is not None
@@ -1194,15 +1240,19 @@ def _step_scvt_ac_rk3_hevi_impl(
     c4_div = (0.0095 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
     c4_s = 0.0010 * inv_dt
 
-    m0 = state.rho_d * dz_c
-    Thm0 = m0 * state.theta_m
     u0_c = state.u_edge
     u0_a = project_tangent_xyz(mesh, state.u_xyz)
     w0 = state.w
-    q_load = 1.0 + state.q_n + state.q_p
+    if can_use_elem_metal(state.rho_d) and state.rho_d.shape == dz_c.shape == state.theta_m.shape == state.q_n.shape == state.q_p.shape:
+        m0, Thm0, q_load = dispatch_scvt_pre_m_thm_qload_metal(
+            state.rho_d, dz_c, state.theta_m, state.q_n, state.q_p,
+        )
+    else:
+        m0 = state.rho_d * dz_c
+        Thm0 = m0 * state.theta_m
+        q_load = 1.0 + state.q_n + state.q_p
 
-    lap2_u0, grad_div_u0 = compute_vector_laplacian_edge(mesh, u0_c)
-    div_u0 = compute_scvt_divergence(mesh, u0_c)
+    lap2_u0, grad_div_u0, div_u0 = compute_vector_laplacian_edge(mesh, u0_c, return_div=True)
     if _can_use_xyz_gpu(u0_c) and u0_c.ndim == 2:
         lap4_u_raw = compute_vector_laplacian_edge(mesh, dx2 * lap2_u0)[0]
         lap2_div_raw = compute_scalar_laplacian_cell(mesh, div_u0)
@@ -1244,7 +1294,7 @@ def _step_scvt_ac_rk3_hevi_impl(
         visc_Thm = -compute_scvt_divergence(mesh, flx_th4)
 
     if du_phys_xyz is not None:
-        du_ext_a = project_tangent_xyz(mesh, du_phys_xyz)
+        du_ext_a = du_phys_xyz if du_phys_xyz_is_tangent else project_tangent_xyz(mesh, du_phys_xyz)
         du_ext_c = du_phys_edge if du_phys_edge is not None else project_xyz_to_edges(mesh, du_ext_a)
     elif du_phys_edge is not None:
         du_ext_c = du_phys_edge
@@ -1263,8 +1313,7 @@ def _step_scvt_ac_rk3_hevi_impl(
     w_s = w0
     uh_final = u0_c
     om_final = w0
-    dt_ac_max = min(max(0.16 * dx_min / 350.0, 1.0), 300.0)
-    udotz0 = torch.zeros_like(w0[1:-1])
+    dt_ac_max = resolve_scvt_dt_ac_max(mesh, state.z_w)
 
     if _can_use_hevi_gpu(u0_c):
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
@@ -1293,17 +1342,19 @@ def _step_scvt_ac_rk3_hevi_impl(
                 tend_u_slow=tend_u_c_slow, tend_Thm_slow=tend_Thm_slow,
                 sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
                 Thm_ref=Thm_s, mesh=mesh, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow,
+                clone_out=False,
             )
             u_a_s = _closed_form_ac_stage_u_xyz(
                 mesh, u0_a, tend_u_a_slow, u0_c, u_c_new, tend_u_c_slow, sponge_c, dt_ac, n_ac
             )
-            u_c_s = u_c_new
+            u_c_s = u_c_new.clone() if is_last else u_c_new
             if is_last:
                 inv_nac = 1.0 / float(n_ac)
                 uh_final = uh_acc * inv_nac
                 om_final = om_acc * inv_nac
             del edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, u_dot_gradz_s, tend_u_a_slow, tend_u_c_slow, tend_w_slow, uh_acc, om_acc
     else:
+        udotz0 = torch.zeros_like(w0[1:-1])
         gamma = C.GAMMA_D
         for stage_idx, dtau in enumerate((dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)):
             rho_s = m_s / dz_c
@@ -1478,17 +1529,24 @@ def _step_scvt_ac_rk3_hevi_impl(
         gamma_rot_a_to_c=gamma_rot_a_to_c,
         gamma_div_c_to_a=gamma_div_c_to_a,
         assume_tangent=True,
+        compute_rms=compute_rms,
     )
 
     lap2_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, w_s[1:-1])
-    lap4_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, lap2_w_nd)
-    w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn) * lap4_w_nd, w_s[-1:]], dim=0)
+    lap4_w_raw = compute_scalar_laplacian_cell(mesh, lap2_w_nd)
+    if w_s.data_ptr() != state.w.data_ptr():
+        w_s[1:-1].add_(lap4_w_raw, alpha=-float(c4_s * dt_dyn * dx2))
+    else:
+        w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn * dx2) * lap4_w_raw, w_s[-1:]], dim=0)
 
-    state.rho_d = m_s / dz_c
+    if can_use_elem_metal(m_s) and m_s.shape == dz_c.shape == Thm_s.shape:
+        state.rho_d, state.theta_m = dispatch_scvt_post_rho_thm_metal(m_s, dz_c, Thm_s)
+    else:
+        state.rho_d = m_s / dz_c
+        state.theta_m = Thm_s / m_s
     state.u_edge = u_c_coupled
     state.u_xyz = u_a_coupled
     state.w = w_s
-    state.theta_m = Thm_s / m_s
     state.ac_diff_rms_t = ac_rms_t
     setattr(state, "_ac_diff_rms_ms", ac_rms_t)
     return uh_final, om_final

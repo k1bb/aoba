@@ -72,9 +72,11 @@ from aoba.kernels import (
 )
 from aoba.runtime import (
     can_use_cuda_graph,
+    get_obj_cuda_graph_uid,
     resolve_device_index,
     run_cuda_graph_cached,
     run_cuda_graph_train_step,
+    step_optimizer_zero_sync,
 )
 from aoba.thermodynamics import diagnose_pressure_temperature, qsat_mixed_val
 
@@ -94,18 +96,29 @@ _BF16_AMP_CACHE: dict[tuple[str, int], bool] = {}
 
 
 def _can_use_bf16_amp(dev: torch.device) -> bool:
-    """Return whether `torch.amp.autocast(dev.type, bfloat16)` runs cleanly on `dev` (CUDA only)."""
+    """Return whether `torch.amp.autocast(dev.type, bfloat16)` runs cleanly on `dev` (CUDA & MPS)."""
     key = (dev.type, resolve_device_index(dev))
     cached = _BF16_AMP_CACHE.get(key)
     if cached is not None:
         return cached
-    ok = (dev.type == "cuda") and bool(torch.cuda.is_bf16_supported())
+    ok = False
+    if dev.type == "cuda":
+        ok = bool(torch.cuda.is_bf16_supported())
+    elif dev.type == "mps" and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        try:
+            with torch.no_grad(), torch.amp.autocast("mps", dtype=torch.bfloat16):
+                _a = torch.ones((2, 4), device=dev, dtype=torch.float32)
+                _w = torch.ones((4, 4), device=dev, dtype=torch.float32)
+                _y = torch.nn.functional.linear(_a, _w)
+                ok = (_y.dtype == torch.bfloat16)
+        except Exception:
+            ok = False
     _BF16_AMP_CACHE[key] = ok
     return ok
 
 
 def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> torch.dtype | None:
-    """Return optimal autocast dtype for OSSP ML layers (`bf16` on supported CUDA, or `None` for fp32)."""
+    """Return optimal autocast dtype for OSSP ML layers (`bf16` on supported CUDA/MPS, or `None` for fp32)."""
     mode = "auto"
     try:
         from aoba.autotune import get_tuned_flag
@@ -116,8 +129,8 @@ def _get_ossp_amp_dtype(dev: torch.device, *, for_training: bool = False) -> tor
     if mode in ("fp32", "float32", "off", "none"):
         return None
     if mode in ("fp16", "float16"):
-        # IEEE fp16 is disallowed for physical ESM ML emulators; use bf16 on supported CUDA or fp32 elsewhere.
-        return torch.bfloat16 if _can_use_bf16_amp(dev) else None
+        # IEEE fp16 is disallowed for physical ESM ML emulators; keep bf16 strictly on CUDA for legacy fp16 flags.
+        return torch.bfloat16 if (dev.type == "cuda" and _can_use_bf16_amp(dev)) else None
     if mode in ("bf16", "bfloat16", "auto"):
         return torch.bfloat16 if _can_use_bf16_amp(dev) else None
     return None
@@ -222,6 +235,7 @@ def _compute_subgrid_structure_core(
     dy: float | None,
     dxs: float,
     dys: float | None,
+    skip_atmo_org: bool = False,
 ) -> torch.Tensor:
     n_col = int(shf_3d.shape[0])
     sfc_stack = torch.cat([shf_3d, lhf_3d, t_rad_3d, alb_vis_3d], dim=0)
@@ -240,9 +254,19 @@ def _compute_subgrid_structure_core(
         torch.zeros_like(cov_sl),
     )
 
-    qn_col_3d = qn_4d.mean(dim=0)
-    qn_std, qn_mi, qn_lp = compute_periodic_spatial_stats(qn_col_3d, dx, dy)
-    w_rms = torch.sqrt(torch.clamp(mean_2d(w_4d * w_4d).mean(dim=0), min=0.0))
+    if skip_atmo_org:
+        z_org = torch.zeros_like(shf_std)
+        qn_std_f = z_org
+        qn_mi = z_org
+        qn_lp_f = z_org
+        w_rms_f = z_org
+    else:
+        qn_col_3d = qn_4d.mean(dim=0)
+        qn_std, qn_mi, qn_lp = compute_periodic_spatial_stats(qn_col_3d, dx, dy)
+        w_rms = torch.sqrt(torch.clamp(mean_2d(w_4d * w_4d).mean(dim=0), min=0.0))
+        qn_std_f = torch.log1p(torch.clamp(qn_std, min=0.0) * 1.0e3)
+        qn_lp_f = torch.log1p(torch.clamp(qn_lp, 0.0, 200.0))
+        w_rms_f = torch.clamp(w_rms, 0.0, 10.0)
 
     return torch.stack([
         torch.clamp(shf_std * 0.01, 0.0, 5.0),
@@ -257,10 +281,10 @@ def _compute_subgrid_structure_core(
         torch.log1p(torch.clamp(tr_lp, 0.0, 200.0)),
         torch.clamp(alb_std * 5.0, 0.0, 5.0),
         alb_mi,
-        torch.log1p(torch.clamp(qn_std, min=0.0) * 1.0e3),
+        qn_std_f,
         qn_mi,
-        torch.log1p(torch.clamp(qn_lp, 0.0, 200.0)),
-        torch.clamp(w_rms, 0.0, 10.0),
+        qn_lp_f,
+        w_rms_f,
     ], dim=1).contiguous()
 
 
@@ -276,6 +300,7 @@ def compute_subgrid_structure_features(
     *,
     dx_sfc: float | None = None,
     dy_sfc: float | None = None,
+    skip_atmo_org: bool = False,
 ) -> torch.Tensor:
     """Build universal `[N, 16]` dimensionless 2D/3D surface-heterogeneity & organization features."""
     from aoba.kernels import dispatch_ossp_subgrid_struct_metal
@@ -291,9 +316,10 @@ def compute_subgrid_structure_features(
         return dispatch_ossp_subgrid_struct_metal(
             shf_3d=shf_3d, lhf_3d=lhf_3d, t_rad_3d=t_rad_3d, alb_vis_3d=alb_vis_3d,
             qn_4d=qn_4d, w_4d=w_4d, dx=dx, dy=dy, dxs=dxs, dys=dys,
+            skip_atmo_org=skip_atmo_org,
         )
     fn = maybe_cuda_compile(_compute_subgrid_structure_core, device=shf_3d.device)
-    return fn(shf_3d, lhf_3d, t_rad_3d, alb_vis_3d, qn_4d, w_4d, dx, dy, dxs, dys)
+    return fn(shf_3d, lhf_3d, t_rad_3d, alb_vis_3d, qn_4d, w_4d, dx, dy, dxs, dys, skip_atmo_org)
 
 
 def extract_crm_distill_features(
@@ -2009,19 +2035,32 @@ class GPUReplayBuffer:
             ], dim=1) if int(tm_res.shape[1]) > 2 else torch.clamp(tm_res, 0.0, 1.0)
             tm_f16 = tm_res.to(torch.float16)
 
-        # 1. Insert 75% into rolling recency ring [0, ring_cap)
+        # 1. Insert 75% into rolling recency ring [0, ring_cap) via contiguous slices
         n_ring = max(1, (3 * b) // 4)
-        idx_ring = (torch.arange(n_ring, device=self.device) + self.write_ptr) % self.ring_cap
-        self.x.index_copy_(0, idx_ring, x_f16[:n_ring])
-        self.ctx_p.index_copy_(0, idx_ring, ctx_p[:n_ring])
-        self.ctx_s.index_copy_(0, idx_ring, ctx_s[:n_ring])
-        self.tgt_p.index_copy_(0, idx_ring, tgt_p[:n_ring])
-        self.tgt_s.index_copy_(0, idx_ring, tgt_s[:n_ring])
+        w0 = int(self.write_ptr)
+        first_chunk = min(n_ring, self.ring_cap - w0)
+        rem_chunk = n_ring - first_chunk
+        w1 = w0 + first_chunk
+        self.x[w0:w1].copy_(x_f16[:first_chunk])
+        self.ctx_p[w0:w1].copy_(ctx_p[:first_chunk])
+        self.ctx_s[w0:w1].copy_(ctx_s[:first_chunk])
+        self.tgt_p[w0:w1].copy_(tgt_p[:first_chunk])
+        self.tgt_s[w0:w1].copy_(tgt_s[:first_chunk])
         if use_sp:
-            self.sub_maps.index_copy_(0, idx_ring, sm_f16[:n_ring])
-            self.tgt_maps.index_copy_(0, idx_ring, tm_f16[:n_ring])
-            self.tgt_has_map.index_copy_(0, idx_ring, tgt_has_map[:n_ring])
-        self.write_ptr = (self.write_ptr + n_ring) % self.ring_cap
+            self.sub_maps[w0:w1].copy_(sm_f16[:first_chunk])
+            self.tgt_maps[w0:w1].copy_(tm_f16[:first_chunk])
+            self.tgt_has_map[w0:w1].copy_(tgt_has_map[:first_chunk])
+        if rem_chunk > 0:
+            self.x[0:rem_chunk].copy_(x_f16[first_chunk:n_ring])
+            self.ctx_p[0:rem_chunk].copy_(ctx_p[first_chunk:n_ring])
+            self.ctx_s[0:rem_chunk].copy_(ctx_s[first_chunk:n_ring])
+            self.tgt_p[0:rem_chunk].copy_(tgt_p[first_chunk:n_ring])
+            self.tgt_s[0:rem_chunk].copy_(tgt_s[first_chunk:n_ring])
+            if use_sp:
+                self.sub_maps[0:rem_chunk].copy_(sm_f16[first_chunk:n_ring])
+                self.tgt_maps[0:rem_chunk].copy_(tm_f16[first_chunk:n_ring])
+                self.tgt_has_map[0:rem_chunk].copy_(tgt_has_map[first_chunk:n_ring])
+        self.write_ptr = (w0 + n_ring) % self.ring_cap
         self.ring_size = min(self.ring_cap, self.ring_size + n_ring)
 
         # 2. Insert 25% into long-horizon uniform reservoir [ring_cap, capacity)
@@ -2442,7 +2481,7 @@ def _select_hybrid_teacher_indices(
             return cohort_members[c_id]
         return torch.nonzero(cohort_id == c_id, as_tuple=False).squeeze(-1)
 
-    n_ood = max(1, n_teach // 6) if (n_teach >= 12 and not in_warmup) else 0
+    n_ood = 0
     if in_warmup:
         # Fast stratified global sweep during sparse warmup while preserving persistent anchor slots
         dwell_w = max(warmup_steps // 4, 1)
@@ -2519,9 +2558,7 @@ def select_teacher_indices(
         bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup)
     else:
         coh_bucket = (state.steps_seen - state.warmup_steps) // state.dwell_steps
-        ood_dwell = min(state.dwell_steps, 12)
-        ood_bucket = (state.steps_seen - state.warmup_steps) // max(ood_dwell, 1)
-        bucket = ("s", coh_bucket, ood_bucket, allow_sparse_warmup)
+        bucket = ("s", coh_bucket, allow_sparse_warmup)
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
         return cached[1]
@@ -2913,7 +2950,7 @@ def train_student_online(
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(state.net.parameters(), max_norm=2.0)
-        state.optimizer.step()
+        step_optimizer_zero_sync(state.optimizer)
         return [loss_i.detach(), r_thm_i.detach(), r_qn_i.detach()]
 
     use_cg_train = can_use_cuda_graph(x_fresh.device)
@@ -2951,14 +2988,16 @@ def train_student_online(
         if use_cg_train:
             g_key = (
                 "crm_ml_train",
-                id(state.net),
+                get_obj_cuda_graph_uid(state.net),
                 int(xb.shape[0]),
                 int(xb.shape[1]),
                 bool(has_sp_batch),
                 tuple(step_in[5].shape) if has_sp_batch else (),
                 round(float(dt), 6),
             )
-            loss, r_thm, r_qn = run_cuda_graph_train_step(g_key, step_in, _one_grad_step, warmup_calls=3)
+            loss, r_thm, r_qn = run_cuda_graph_train_step(
+                g_key, step_in, _one_grad_step, warmup_calls=0, optimizer=state.optimizer,
+            )
         else:
             loss, r_thm, r_qn = _one_grad_step(step_in)
         state.grad_updates += 1
@@ -2973,8 +3012,9 @@ def train_student_online(
             ema_d = float(state.ema_decay)
         _update_ema_weights(state.ema_net, state.net, ema_d)
 
-    # Update scalar telemetry only every 16 steps via single batched GPU->CPU transfer!
-    if last_loss is not None and (state.steps_seen % 16 == 0 or state.steps_seen == state.warmup_steps - 1):
+    # Update scalar telemetry via single batched GPU->CPU transfer every 16 steps (64 in steady state)!
+    _crm_sync_every = 64 if state.steps_seen >= max(state.warmup_steps + 32, 64) else 16
+    if last_loss is not None and (state.steps_seen % _crm_sync_every == 0 or state.steps_seen == state.warmup_steps - 1):
         lv, rt, rq = torch.stack([last_loss.detach(), last_rthm.detach(), last_rqn.detach()]).cpu().tolist()
         if math.isfinite(lv) and math.isfinite(rt) and math.isfinite(rq):
             alpha = 0.2
@@ -3005,7 +3045,7 @@ def predict_student_columns(
     dt: float,
     *,
     sub_maps_stu: torch.Tensor | None = None,  # [N_s, 6, ny, nx] optional spatial maps for placement
-    chunk_size: int = 16384,
+    chunk_size: int = 196608,
     use_cuda_graph: bool = True,
     buoy_flux_sfc: torch.Tensor | None = None,  # [N_s] surface kinematic buoyancy flux [m^2 s^-3]
     m_org: torch.Tensor | None = None,          # [N_s] SCVT-advected organization index [0, 1]
@@ -3038,7 +3078,9 @@ def predict_student_columns(
             sa_all = torch.empty((n_s, _N_SCAL_OUT), device=dev, dtype=torch.float32)
             pb_all = torch.empty((n_s, _N_PROF_OUT, nz), device=dev, dtype=torch.float32)
             sb_all = torch.empty((n_s, _N_SCAL_OUT), device=dev, dtype=torch.float32)
-        if want_sp and sm_i is not None:
+        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
+        single_chunk = n_s <= chunk_size
+        if want_sp and sm_i is not None and not single_chunk:
             ny_s, nx_s = int(sm_i.shape[-2]), int(sm_i.shape[-1])
             sc_all = torch.empty((n_s, ny_s, nx_s), device=dev, dtype=torch.float32)
             sp_all = torch.empty((n_s, ny_s, nx_s), device=dev, dtype=torch.float32)
@@ -3048,52 +3090,80 @@ def predict_student_columns(
         else:
             sc_all = sp_all = dt_cp_all = dq_cp_all = ug_all = None
 
-        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
-        for i0 in range(0, n_s, chunk_size):
-            i1 = min(i0 + chunk_size, n_s)
-            if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
-                i1 = n_s
+        if single_chunk:
+            x_c = x_i
+            sm_c = sm_i
             if amp_dtype is not None:
                 with torch.amp.autocast(dev.type, dtype=amp_dtype):
-                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
-                    if want_sp and sm_i is not None:
-                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_c)
+                    if want_sp and sm_c is not None:
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_c)
                 pa, sa = pa.float(), sa.float()
                 pb, sb = pb.float(), sb.float()
             else:
-                pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
-                if want_sp and sm_i is not None:
-                    sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
-            for _out_t in (pa, sa, pb, sb):
-                torch.nan_to_num_(_out_t, nan=0.0, posinf=0.0, neginf=0.0)
-            if want_sp and sm_i is not None:
-                sc_c = sc_c.float()
-                sp_c = sp_c.float()
-                dtc_c = dtc_c.float()
-                dqc_c = dqc_c.float()
-                ugc_c = ugc_c.float()
-                for _sp_t in (sc_c, sp_c, dtc_c, dqc_c, ugc_c):
-                    torch.nan_to_num_(_sp_t, nan=0.0, posinf=0.0, neginf=0.0)
+                pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_c)
+                if want_sp and sm_c is not None:
+                    sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_c)
+            if not use_fused_ens:
+                torch.nan_to_num_(pa, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sa, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(pb, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sb, nan=0.0, posinf=0.0, neginf=0.0)
+            if want_sp and sm_c is not None:
+                sc_all = torch.nan_to_num(sc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                sp_all = torch.nan_to_num(sp_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                dt_cp_all = torch.nan_to_num(dtc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                dq_cp_all = torch.nan_to_num(dqc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                ug_all = torch.nan_to_num(ugc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
             if use_fused_ens:
                 assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
                 dispatch_crm_ens_mean_unc_transpose_metal(
                     pa=pa, sa=sa, pb=pb, sb=sb,
-                    p_mean_soa=p_mean_soa, s_mean=s_mean_all, unc_out=unc_v, col_off=i0,
+                    p_mean_soa=p_mean_soa, s_mean=s_mean_all, unc_out=unc_v, col_off=0,
                 )
             else:
-                assert pa_all is not None and sa_all is not None and pb_all is not None and sb_all is not None
-                pa_all[i0:i1] = pa.float()
-                sa_all[i0:i1] = sa.float()
-                pb_all[i0:i1] = pb.float()
-                sb_all[i0:i1] = sb.float()
-            if want_sp and sc_all is not None and sp_all is not None and dt_cp_all is not None and dq_cp_all is not None and ug_all is not None:
-                sc_all[i0:i1] = sc_c
-                sp_all[i0:i1] = sp_c
-                dt_cp_all[i0:i1] = dtc_c
-                dq_cp_all[i0:i1] = dqc_c
-                ug_all[i0:i1] = ugc_c
-            if i1 >= n_s:
-                break
+                pa_all, sa_all, pb_all, sb_all = pa, sa, pb, sb
+        else:
+            for i0 in range(0, n_s, chunk_size):
+                i1 = min(i0 + chunk_size, n_s)
+                if i1 < n_s and (n_s - i0) <= (chunk_size + chunk_size // 4):
+                    i1 = n_s
+                if amp_dtype is not None:
+                    with torch.amp.autocast(dev.type, dtype=amp_dtype):
+                        pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
+                        if want_sp and sm_i is not None:
+                            sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                    pa, sa = pa.float(), sa.float()
+                    pb, sb = pb.float(), sb.float()
+                else:
+                    pa, sa, pb, sb, h_lat = infer_net.forward_with_latent(x_i[i0:i1])
+                    if want_sp and sm_i is not None:
+                        sc_c, sp_c, dtc_c, dqc_c, ugc_c = infer_net.spatial_head(h_lat, sm_i[i0:i1])
+                if not use_fused_ens:
+                    torch.nan_to_num_(pa, nan=0.0, posinf=0.0, neginf=0.0)
+                    torch.nan_to_num_(sa, nan=0.0, posinf=0.0, neginf=0.0)
+                    torch.nan_to_num_(pb, nan=0.0, posinf=0.0, neginf=0.0)
+                    torch.nan_to_num_(sb, nan=0.0, posinf=0.0, neginf=0.0)
+                if want_sp and sc_all is not None and sp_all is not None and dt_cp_all is not None and dq_cp_all is not None and ug_all is not None:
+                    sc_all[i0:i1] = torch.nan_to_num(sc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    sp_all[i0:i1] = torch.nan_to_num(sp_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    dt_cp_all[i0:i1] = torch.nan_to_num(dtc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    dq_cp_all[i0:i1] = torch.nan_to_num(dqc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    ug_all[i0:i1] = torch.nan_to_num(ugc_c.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                if use_fused_ens:
+                    assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
+                    dispatch_crm_ens_mean_unc_transpose_metal(
+                        pa=pa, sa=sa, pb=pb, sb=sb,
+                        p_mean_soa=p_mean_soa, s_mean=s_mean_all, unc_out=unc_v, col_off=i0,
+                    )
+                else:
+                    assert pa_all is not None and sa_all is not None and pb_all is not None and sb_all is not None
+                    pa_all[i0:i1] = pa
+                    sa_all[i0:i1] = sa
+                    pb_all[i0:i1] = pb
+                    sb_all[i0:i1] = sb
+                if i1 >= n_s:
+                    break
 
         if use_fused_ens:
             assert p_mean_soa is not None and s_mean_all is not None and unc_v is not None
@@ -3137,7 +3207,7 @@ def predict_student_columns(
     if use_cuda_graph and can_use_cuda_graph(dev):
         g_key = (
             "crm_ml_predict",
-            id(infer_net),
+            get_obj_cuda_graph_uid(infer_net),
             n_s,
             nz,
             int(x_stu.shape[1]),
@@ -3146,7 +3216,7 @@ def predict_student_columns(
             round(float(dt), 6),
             int(chunk_size),
         )
-        res_t = run_cuda_graph_cached(g_key, live_in, _pred_core, warmup_calls=2, clone_outputs=True)
+        res_t = run_cuda_graph_cached(g_key, live_in, _pred_core, warmup_calls=0, clone_outputs=False, pool_tag="crm_ml_predict")
     else:
         res_t = _pred_core(live_in)
 
@@ -3388,189 +3458,334 @@ def evaluate_crm_shadow_on_teachers(
             m_org = m_org[sl]
         n_t = int(x_t.shape[0])
 
-    # Skip CUDA Graph capture because shadow evaluation runs on varying mature teacher counts (<= 512)
-    stu_out, stu_unc = predict_student_columns(
-        state, x_t, rho_d, dz_c, exner, temp_sfc,
-        thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre, u_pre, v_pre,
-        shf, evap, tau_x, tau_y, dt,
-        sub_maps_stu=sub_maps_t,
-        use_cuda_graph=False,
-        buoy_flux_sfc=buoy_flux_sfc,
-        m_org=m_org,
-    )
-
-    # --- 1. Host Atmosphere coupling fidelity (mass-weighted column metrics) ---
-    dm = torch.clamp(rho_d * dz_c, min=1.0e-6)
-    w_m = dm / torch.clamp(dm.sum(), min=1.0e-6)
-
-    d_thm = stu_out["theta_m"] - thm_t_post
-    atm_rmse_thm = torch.sqrt(torch.clamp((w_m * d_thm * d_thm).sum(), min=0.0))
-    atm_bias_thm = (w_m * d_thm).sum()
-
-    d_qn = (stu_out["q_n"] - qn_t_post) * 1.0e3
-    atm_rmse_qn = torch.sqrt(torch.clamp((w_m * d_qn * d_qn).sum(), min=0.0))
-    atm_bias_qn = (w_m * d_qn).sum()
-
-    d_qci = ((stu_out["q_c"] + stu_out["q_i"]) - (qc_t_post + qi_t_post)) * 1.0e3
-    atm_rmse_qci = torch.sqrt(torch.clamp((w_m * d_qci * d_qci).sum(), min=0.0))
-
-    d_fcld = stu_out["f_cld"] - f_cld_t
-    atm_rmse_fcld = torch.sqrt(torch.clamp((d_fcld * d_fcld).mean(), min=0.0))
-
-    d_u = stu_out["u"] - u_t_post
-    d_v = stu_out["v"] - v_t_post
-    atm_rmse_uv = torch.sqrt(torch.clamp(0.5 * (w_m * (d_u * d_u + d_v * d_v)).sum(), min=0.0))
-
-    p_stu_c = (stu_out["precip_rain"] + stu_out["precip_snow"]) * C.SECONDS_PER_DAY
-    p_tea_c = (rain_t_cell + snow_t_cell) * C.SECONDS_PER_DAY
-    d_pc = p_stu_c - p_tea_c
-    atm_rmse_prec = torch.sqrt(torch.clamp((d_pc * d_pc).mean(), min=0.0))
-    atm_bias_prec = d_pc.mean()
-    atm_corr_prec = _pearson_corr_1d(p_stu_c, p_tea_c)
-    atm_unc_mean = stu_unc.mean()
-
-    # --- 2. Land-Surface tile coupling fidelity (reconstructing exact MAML tile forcing) ---
-    if rain_t_tile is not None and snow_t_tile is not None and thm0_t_tile is not None and qv0_t_tile is not None:
-        ny_t, nx_t = int(rain_t_tile.shape[-2]), int(rain_t_tile.shape[-1])
-        n_sub = ny_t * nx_t
-        p_tea_tile = (rain_t_tile + snow_t_tile) * C.SECONDS_PER_DAY  # [N_t, ny_t, nx_t]
-
-        # Reconstruct student tile precipitation identically to `crm_student_tile_update_col`
-        if n_sub > 1:
-            f_p_eff = torch.clamp(stu_out["f_prec"], min=1.0 / float(n_sub), max=1.0)
-            fp_n = (f_p_eff * float(n_sub)).view(n_t, 1)
-            sc_p = stu_out.get("score_prec", stu_out.get("score_cld"))
-            if sc_p is not None:
-                ks = sc_p.reshape(n_t, n_sub)
-                # Rank of each tile (0 = largest score), identical to kernel rank loop
-                order = torch.argsort(ks, dim=-1, descending=True)
-                ranks = torch.empty_like(ks)
-                ranks.scatter_(1, order, torch.arange(n_sub, device=ks.device, dtype=ks.dtype).unsqueeze(0).expand(n_t, -1))
-            else:
-                ranks = torch.arange(n_sub, device=p_stu_c.device, dtype=p_stu_c.dtype).unsqueeze(0).expand(n_t, -1)
-            wp = torch.clamp(fp_n - ranks, 0.0, 1.0)
-            m_p = wp / torch.clamp(wp.mean(dim=-1, keepdim=True), min=1.0e-6)
-            p_stu_tile = (p_stu_c.unsqueeze(1) * m_p).reshape(n_t, ny_t, nx_t)
-
-            # Lowest-layer microclimate (cold-pool / flux anomalies) matching `crm_student_tile_update_col`
-            dthm_cp = stu_out.get("dthm_cp")
-            dqv_cp = stu_out.get("dqv_cp")
-            if dthm_cp is not None and dqv_cp is not None:
-                dt_v = torch.clamp(dthm_cp, -8.0, 8.0)
-                dq_v = torch.clamp(dqv_cp, -6.0e-3, 6.0e-3)
-            elif shf_tile is not None and evap_tile is not None:
-                dm0 = torch.clamp(rho_d[0] * dz_c[0], min=1.0).view(n_t, 1, 1)
-                ex0 = torch.clamp(exner[0], min=0.1).view(n_t, 1, 1)
-                dt_v = torch.clamp((shf_tile - shf_tile.mean(dim=(-2, -1), keepdim=True)) * (dt / (C.CP_D * dm0 * ex0)), -3.0, 3.0)
-                dq_v = torch.clamp((evap_tile - evap_tile.mean(dim=(-2, -1), keepdim=True)) * (dt / dm0), -2.0e-3, 2.0e-3)
-            else:
-                dt_v = torch.zeros_like(thm0_t_tile)
-                dq_v = torch.zeros_like(qv0_t_tile)
-            dthm_anom = dt_v - dt_v.mean(dim=(-2, -1), keepdim=True)
-            dqv_anom = dq_v - dq_v.mean(dim=(-2, -1), keepdim=True)
-            thm0_stu_tile = stu_out["theta_m"][0].view(n_t, 1, 1) + dthm_anom
-            qv0_base = stu_out["q_v"][0].view(n_t, 1, 1)
-            qv_cand = torch.clamp(qv0_base + dqv_anom, min=0.0)
-            qcm = qv_cand.mean(dim=(-2, -1), keepdim=True)
-            qv0_stu_tile = torch.where(qcm > 1.0e-10, qv_cand * (qv0_base / torch.clamp(qcm, min=1.0e-10)), qv0_base.expand_as(qv_cand))
-            u_gust = stu_out.get("u_gust")
-            w0_base = torch.hypot(stu_out["u"][0], stu_out["v"][0]).view(n_t, 1, 1)
-            wind0_stu_tile = torch.hypot(w0_base, torch.clamp(u_gust, min=0.0)) if u_gust is not None else w0_base
-        else:
-            p_stu_tile = p_stu_c.view(n_t, 1, 1)
-            thm0_stu_tile = stu_out["theta_m"][0].view(n_t, 1, 1)
-            qv0_stu_tile = stu_out["q_v"][0].view(n_t, 1, 1)
-            wind0_stu_tile = torch.hypot(stu_out["u"][0], stu_out["v"][0]).view(n_t, 1, 1)
-
-        # Restrict surface metrics to LAND tiles (fallback to all tiles on pure-ocean aquaplanet)
-        if land_mask_tile is not None:
-            lm_raw = (land_mask_tile > 0.5).to(dtype=thm0_stu_tile.dtype)
-            n_land = lm_raw.sum()
-            lm = torch.where(n_land > 0.5, lm_raw, torch.ones_like(lm_raw))
-        else:
-            lm = torch.ones_like(thm0_stu_tile)
-            n_land = lm.sum()
-        w_l = lm / torch.clamp(lm.sum(), min=1.0)
-
-        d_th0 = thm0_stu_tile - thm0_t_tile
-        sfc_rmse_thm0 = torch.sqrt(torch.clamp((w_l * d_th0 * d_th0).sum(), min=0.0))
-        sfc_bias_thm0 = (w_l * d_th0).sum()
-
-        d_qv0 = (qv0_stu_tile - qv0_t_tile) * 1.0e3
-        sfc_rmse_qv0 = torch.sqrt(torch.clamp((w_l * d_qv0 * d_qv0).sum(), min=0.0))
-        sfc_bias_qv0 = (w_l * d_qv0).sum()
-
-        if wind0_t_tile is not None:
-            d_w0 = wind0_stu_tile - wind0_t_tile
-            sfc_rmse_wind0 = torch.sqrt(torch.clamp((w_l * d_w0 * d_w0).sum(), min=0.0))
-            sfc_bias_wind0 = (w_l * d_w0).sum()
-        else:
-            sfc_rmse_wind0 = torch.zeros_like(sfc_rmse_thm0)
-            sfc_bias_wind0 = torch.zeros_like(sfc_bias_thm0)
-
-        d_pt = p_stu_tile - p_tea_tile
-        sfc_rmse_prec = torch.sqrt(torch.clamp((w_l * d_pt * d_pt).sum(), min=0.0))
-        sfc_bias_prec = (w_l * d_pt).sum()
-
-        # Subgrid spatial anomaly correlation (do rain bands land on the right tiles?)
-        if n_sub > 1:
-            ps_an = (p_stu_tile - p_stu_tile.mean(dim=(-2, -1), keepdim=True)).reshape(-1)
-            pt_an = (p_tea_tile - p_tea_tile.mean(dim=(-2, -1), keepdim=True)).reshape(-1)
-            sfc_corr_prec_anom = _pearson_corr_1d(ps_an, pt_an, mask=lm.reshape(-1))
-        else:
-            sfc_corr_prec_anom = atm_corr_prec
-    else:
-        z0 = torch.zeros_like(atm_rmse_thm)
-        sfc_rmse_thm0 = sfc_bias_thm0 = z0
-        sfc_rmse_qv0 = sfc_bias_qv0 = z0
-        sfc_rmse_wind0 = sfc_bias_wind0 = z0
-        sfc_rmse_prec = atm_rmse_prec
-        sfc_bias_prec = atm_bias_prec
-        sfc_corr_prec_anom = atm_corr_prec
-        n_land = torch.zeros_like(atm_rmse_thm)
-
-    state.shadow_metrics_gpu = torch.stack([
-        atm_rmse_thm, atm_bias_thm,
-        atm_rmse_qn, atm_bias_qn,
-        atm_rmse_qci, atm_rmse_fcld,
-        atm_rmse_uv,
-        atm_rmse_prec, atm_bias_prec, atm_corr_prec,
-        atm_unc_mean,
-        sfc_rmse_thm0, sfc_bias_thm0,
-        sfc_rmse_qv0, sfc_bias_qv0,
-        sfc_rmse_wind0, sfc_bias_wind0,
-        sfc_rmse_prec, sfc_bias_prec, sfc_corr_prec_anom,
-        n_land,
-    ])
-    state.shadow_step = int(step_count)
-
-    # Zero-sync GPU per-cell spatial shadow divergence accumulation (monthly geographic maps)
-    if t_cell_idx is not None and int(t_cell_idx.numel()) == n_t:
-        dev_m = d_thm.device
+    _do_map = (t_cell_idx is not None and int(t_cell_idx.numel()) == n_t)
+    if _do_map:
+        dev_m = x_t.device
         if state.shadow_map_sum is None or state.shadow_map_sum.shape != (5, state.n_cells):
             state.shadow_map_sum = torch.zeros((5, state.n_cells), device=dev_m, dtype=torch.float32)
             state.shadow_map_cnt = torch.zeros((2, state.n_cells), device=dev_m, dtype=torch.float32)
-        assert state.shadow_map_cnt is not None
-        dm_col = dm / torch.clamp(dm.sum(dim=0, keepdim=True), min=1.0e-6)
-        col_dthm = torch.sqrt(torch.clamp((dm_col * d_thm * d_thm).sum(dim=0), min=0.0)).float()
-        col_dprec = d_pc.abs().float()
-        col_unc = stu_unc.float()
-        idx_l = t_cell_idx.to(device=dev_m, dtype=torch.int64)
-        ones_c = torch.ones((n_t,), device=dev_m, dtype=torch.float32)
-        state.shadow_map_sum[0].index_add_(0, idx_l, col_dthm)
-        state.shadow_map_sum[1].index_add_(0, idx_l, col_dprec)
-        state.shadow_map_sum[2].index_add_(0, idx_l, col_unc)
-        state.shadow_map_cnt[0].index_add_(0, idx_l, ones_c)
-        if rain_t_tile is not None and snow_t_tile is not None and thm0_t_tile is not None and qv0_t_tile is not None:
-            lm_cell = (land_mask_tile > 0.5).to(torch.float32) if land_mask_tile is not None else torch.ones_like(thm0_t_tile, dtype=torch.float32)
-            lcnt_c = lm_cell.sum(dim=(-2, -1))
-            has_l = (lcnt_c > 0.5).to(torch.float32)
-            wl_c = lm_cell / torch.clamp(lcnt_c.view(n_t, 1, 1), min=1.0)
-            col_lth0 = torch.sqrt(torch.clamp((wl_c * d_th0 * d_th0).sum(dim=(-2, -1)), min=0.0)).float() * has_l
-            col_lp = torch.sqrt(torch.clamp((wl_c * d_pt * d_pt).sum(dim=(-2, -1)), min=0.0)).float() * has_l
-            state.shadow_map_sum[3].index_add_(0, idx_l, col_lth0)
-            state.shadow_map_sum[4].index_add_(0, idx_l, col_lp)
-            state.shadow_map_cnt[1].index_add_(0, idx_l, has_l)
+        assert state.shadow_map_sum is not None and state.shadow_map_cnt is not None
+
+    def _shadow_eval_core(
+        x_t_i: torch.Tensor,
+        rho_d_i: torch.Tensor,
+        dz_c_i: torch.Tensor,
+        exner_i: torch.Tensor,
+        temp_sfc_i: torch.Tensor,
+        thm_post_ls_i: torch.Tensor,
+        qn_post_ls_i: torch.Tensor,
+        qp_pre_i: torch.Tensor,
+        qc_pre_i: torch.Tensor,
+        qi_pre_i: torch.Tensor,
+        u_pre_i: torch.Tensor,
+        v_pre_i: torch.Tensor,
+        shf_i: torch.Tensor,
+        evap_i: torch.Tensor,
+        tau_x_i: torch.Tensor,
+        tau_y_i: torch.Tensor,
+        thm_t_post_i: torch.Tensor,
+        qn_t_post_i: torch.Tensor,
+        qc_t_post_i: torch.Tensor,
+        qi_t_post_i: torch.Tensor,
+        u_t_post_i: torch.Tensor,
+        v_t_post_i: torch.Tensor,
+        rain_t_cell_i: torch.Tensor,
+        snow_t_cell_i: torch.Tensor,
+        f_cld_t_i: torch.Tensor,
+        sub_maps_t_i: torch.Tensor | None,
+        rain_t_tile_i: torch.Tensor | None,
+        snow_t_tile_i: torch.Tensor | None,
+        thm0_t_tile_i: torch.Tensor | None,
+        qv0_t_tile_i: torch.Tensor | None,
+        wind0_t_tile_i: torch.Tensor | None,
+        land_mask_tile_i: torch.Tensor | None,
+        shf_tile_i: torch.Tensor | None,
+        evap_tile_i: torch.Tensor | None,
+        t_cell_idx_i: torch.Tensor | None,
+        buoy_flux_sfc_i: torch.Tensor | None,
+        m_org_i: torch.Tensor | None,
+        smap_sum_in: torch.Tensor | None,
+        smap_cnt_in: torch.Tensor | None,
+    ) -> list[torch.Tensor]:
+        stu_out, stu_unc = predict_student_columns(
+            state, x_t_i, rho_d_i, dz_c_i, exner_i, temp_sfc_i,
+            thm_post_ls_i, qn_post_ls_i, qp_pre_i, qc_pre_i, qi_pre_i, u_pre_i, v_pre_i,
+            shf_i, evap_i, tau_x_i, tau_y_i, dt,
+            sub_maps_stu=sub_maps_t_i,
+            use_cuda_graph=False,
+            buoy_flux_sfc=buoy_flux_sfc_i,
+            m_org=m_org_i,
+        )
+
+        # --- 1. Host Atmosphere coupling fidelity (mass-weighted column metrics) ---
+        dm = torch.clamp(rho_d_i * dz_c_i, min=1.0e-6)
+        w_m = dm / torch.clamp(dm.sum(), min=1.0e-6)
+
+        d_thm = stu_out["theta_m"] - thm_t_post_i
+        atm_rmse_thm = torch.sqrt(torch.clamp((w_m * d_thm * d_thm).sum(), min=0.0))
+        atm_bias_thm = (w_m * d_thm).sum()
+
+        d_qn = (stu_out["q_n"] - qn_t_post_i) * 1.0e3
+        atm_rmse_qn = torch.sqrt(torch.clamp((w_m * d_qn * d_qn).sum(), min=0.0))
+        atm_bias_qn = (w_m * d_qn).sum()
+
+        d_qci = ((stu_out["q_c"] + stu_out["q_i"]) - (qc_t_post_i + qi_t_post_i)) * 1.0e3
+        atm_rmse_qci = torch.sqrt(torch.clamp((w_m * d_qci * d_qci).sum(), min=0.0))
+
+        d_fcld = stu_out["f_cld"] - f_cld_t_i
+        atm_rmse_fcld = torch.sqrt(torch.clamp((d_fcld * d_fcld).mean(), min=0.0))
+
+        d_u = stu_out["u"] - u_t_post_i
+        d_v = stu_out["v"] - v_t_post_i
+        atm_rmse_uv = torch.sqrt(torch.clamp(0.5 * (w_m * (d_u * d_u + d_v * d_v)).sum(), min=0.0))
+
+        p_stu_c = (stu_out["precip_rain"] + stu_out["precip_snow"]) * C.SECONDS_PER_DAY
+        p_tea_c = (rain_t_cell_i + snow_t_cell_i) * C.SECONDS_PER_DAY
+        d_pc = p_stu_c - p_tea_c
+        atm_rmse_prec = torch.sqrt(torch.clamp((d_pc * d_pc).mean(), min=0.0))
+        atm_bias_prec = d_pc.mean()
+        atm_corr_prec = _pearson_corr_1d(p_stu_c, p_tea_c)
+        atm_unc_mean = stu_unc.mean()
+
+        # --- 2. Land-Surface tile coupling fidelity (reconstructing exact MAML tile forcing) ---
+        if rain_t_tile_i is not None and snow_t_tile_i is not None and thm0_t_tile_i is not None and qv0_t_tile_i is not None:
+            ny_t, nx_t = int(rain_t_tile_i.shape[-2]), int(rain_t_tile_i.shape[-1])
+            n_sub = ny_t * nx_t
+            p_tea_tile = (rain_t_tile_i + snow_t_tile_i) * C.SECONDS_PER_DAY  # [N_t, ny_t, nx_t]
+
+            if n_sub > 1:
+                f_p_eff = torch.clamp(stu_out["f_prec"], min=1.0 / float(n_sub), max=1.0)
+                fp_n = (f_p_eff * float(n_sub)).view(n_t, 1)
+                sc_p = stu_out.get("score_prec", stu_out.get("score_cld"))
+                if sc_p is not None:
+                    ks = sc_p.reshape(n_t, n_sub)
+                    order = torch.argsort(ks, dim=-1, descending=True)
+                    ranks = torch.empty_like(ks)
+                    ranks.scatter_(1, order, torch.arange(n_sub, device=ks.device, dtype=ks.dtype).unsqueeze(0).expand(n_t, -1))
+                else:
+                    ranks = torch.arange(n_sub, device=p_stu_c.device, dtype=p_stu_c.dtype).unsqueeze(0).expand(n_t, -1)
+                wp = torch.clamp(fp_n - ranks, 0.0, 1.0)
+                m_p = wp / torch.clamp(wp.mean(dim=-1, keepdim=True), min=1.0e-6)
+                p_stu_tile = (p_stu_c.unsqueeze(1) * m_p).reshape(n_t, ny_t, nx_t)
+
+                dthm_cp = stu_out.get("dthm_cp")
+                dqv_cp = stu_out.get("dqv_cp")
+                if dthm_cp is not None and dqv_cp is not None:
+                    dt_v = torch.clamp(dthm_cp, -8.0, 8.0)
+                    dq_v = torch.clamp(dqv_cp, -6.0e-3, 6.0e-3)
+                elif shf_tile_i is not None and evap_tile_i is not None:
+                    dm0 = torch.clamp(rho_d_i[0] * dz_c_i[0], min=1.0).view(n_t, 1, 1)
+                    ex0 = torch.clamp(exner_i[0], min=0.1).view(n_t, 1, 1)
+                    dt_v = torch.clamp((shf_tile_i - shf_tile_i.mean(dim=(-2, -1), keepdim=True)) * (dt / (C.CP_D * dm0 * ex0)), -3.0, 3.0)
+                    dq_v = torch.clamp((evap_tile_i - evap_tile_i.mean(dim=(-2, -1), keepdim=True)) * (dt / dm0), -2.0e-3, 2.0e-3)
+                else:
+                    dt_v = torch.zeros_like(thm0_t_tile_i)
+                    dq_v = torch.zeros_like(qv0_t_tile_i)
+                dthm_anom = dt_v - dt_v.mean(dim=(-2, -1), keepdim=True)
+                dqv_anom = dq_v - dq_v.mean(dim=(-2, -1), keepdim=True)
+                thm0_stu_tile = stu_out["theta_m"][0].view(n_t, 1, 1) + dthm_anom
+                qv0_base = stu_out["q_v"][0].view(n_t, 1, 1)
+                qv_cand = torch.clamp(qv0_base + dqv_anom, min=0.0)
+                qcm = qv_cand.mean(dim=(-2, -1), keepdim=True)
+                qv0_stu_tile = torch.where(qcm > 1.0e-10, qv_cand * (qv0_base / torch.clamp(qcm, min=1.0e-10)), qv0_base.expand_as(qv_cand))
+                u_gust = stu_out.get("u_gust")
+                w0_base = torch.hypot(stu_out["u"][0], stu_out["v"][0]).view(n_t, 1, 1)
+                wind0_stu_tile = torch.hypot(w0_base, torch.clamp(u_gust, min=0.0)) if u_gust is not None else w0_base
+            else:
+                p_stu_tile = p_stu_c.view(n_t, 1, 1)
+                thm0_stu_tile = stu_out["theta_m"][0].view(n_t, 1, 1)
+                qv0_stu_tile = stu_out["q_v"][0].view(n_t, 1, 1)
+                wind0_stu_tile = torch.hypot(stu_out["u"][0], stu_out["v"][0]).view(n_t, 1, 1)
+
+            if land_mask_tile_i is not None:
+                lm_raw = (land_mask_tile_i > 0.5).to(dtype=thm0_stu_tile.dtype)
+                n_land = lm_raw.sum()
+                lm = torch.where(n_land > 0.5, lm_raw, torch.ones_like(lm_raw))
+            else:
+                lm = torch.ones_like(thm0_stu_tile)
+                n_land = lm.sum()
+            w_l = lm / torch.clamp(lm.sum(), min=1.0)
+
+            d_th0 = thm0_stu_tile - thm0_t_tile_i
+            sfc_rmse_thm0 = torch.sqrt(torch.clamp((w_l * d_th0 * d_th0).sum(), min=0.0))
+            sfc_bias_thm0 = (w_l * d_th0).sum()
+
+            d_qv0 = (qv0_stu_tile - qv0_t_tile_i) * 1.0e3
+            sfc_rmse_qv0 = torch.sqrt(torch.clamp((w_l * d_qv0 * d_qv0).sum(), min=0.0))
+            sfc_bias_qv0 = (w_l * d_qv0).sum()
+
+            if wind0_t_tile_i is not None:
+                d_w0 = wind0_stu_tile - wind0_t_tile_i
+                sfc_rmse_wind0 = torch.sqrt(torch.clamp((w_l * d_w0 * d_w0).sum(), min=0.0))
+                sfc_bias_wind0 = (w_l * d_w0).sum()
+            else:
+                sfc_rmse_wind0 = torch.zeros_like(sfc_rmse_thm0)
+                sfc_bias_wind0 = torch.zeros_like(sfc_bias_thm0)
+
+            d_pt = p_stu_tile - p_tea_tile
+            sfc_rmse_prec = torch.sqrt(torch.clamp((w_l * d_pt * d_pt).sum(), min=0.0))
+            sfc_bias_prec = (w_l * d_pt).sum()
+
+            if n_sub > 1:
+                ps_an = (p_stu_tile - p_stu_tile.mean(dim=(-2, -1), keepdim=True)).reshape(-1)
+                pt_an = (p_tea_tile - p_tea_tile.mean(dim=(-2, -1), keepdim=True)).reshape(-1)
+                sfc_corr_prec_anom = _pearson_corr_1d(ps_an, pt_an, mask=lm.reshape(-1))
+            else:
+                sfc_corr_prec_anom = atm_corr_prec
+        else:
+            z0 = torch.zeros_like(atm_rmse_thm)
+            sfc_rmse_thm0 = sfc_bias_thm0 = z0
+            sfc_rmse_qv0 = sfc_bias_qv0 = z0
+            sfc_rmse_wind0 = sfc_bias_wind0 = z0
+            sfc_rmse_prec = atm_rmse_prec
+            sfc_bias_prec = atm_bias_prec
+            sfc_corr_prec_anom = atm_corr_prec
+            n_land = torch.zeros_like(atm_rmse_thm)
+            d_th0 = d_pt = None
+
+        metrics_gpu = torch.stack([
+            atm_rmse_thm, atm_bias_thm,
+            atm_rmse_qn, atm_bias_qn,
+            atm_rmse_qci, atm_rmse_fcld,
+            atm_rmse_uv,
+            atm_rmse_prec, atm_bias_prec, atm_corr_prec,
+            atm_unc_mean,
+            sfc_rmse_thm0, sfc_bias_thm0,
+            sfc_rmse_qv0, sfc_bias_qv0,
+            sfc_rmse_wind0, sfc_bias_wind0,
+            sfc_rmse_prec, sfc_bias_prec, sfc_corr_prec_anom,
+            n_land,
+        ])
+
+        if _do_map:
+            assert smap_sum_in is not None and smap_cnt_in is not None and t_cell_idx_i is not None
+            dev_loc = d_thm.device
+            smap_sum = smap_sum_in.clone()
+            smap_cnt = smap_cnt_in.clone()
+            dm_col = dm / torch.clamp(dm.sum(dim=0, keepdim=True), min=1.0e-6)
+            col_dthm = torch.sqrt(torch.clamp((dm_col * d_thm * d_thm).sum(dim=0), min=0.0)).float()
+            col_dprec = d_pc.abs().float()
+            col_unc = stu_unc.float()
+            idx_l = t_cell_idx_i.to(device=dev_loc, dtype=torch.int64)
+            ones_c = torch.ones((n_t,), device=dev_loc, dtype=torch.float32)
+            smap_sum[0].index_add_(0, idx_l, col_dthm)
+            smap_sum[1].index_add_(0, idx_l, col_dprec)
+            smap_sum[2].index_add_(0, idx_l, col_unc)
+            smap_cnt[0].index_add_(0, idx_l, ones_c)
+            if (
+                rain_t_tile_i is not None
+                and snow_t_tile_i is not None
+                and thm0_t_tile_i is not None
+                and qv0_t_tile_i is not None
+                and d_th0 is not None
+                and d_pt is not None
+            ):
+                lm_cell = (land_mask_tile_i > 0.5).to(torch.float32) if land_mask_tile_i is not None else torch.ones_like(thm0_t_tile_i, dtype=torch.float32)
+                lcnt_c = lm_cell.sum(dim=(-2, -1))
+                has_l = (lcnt_c > 0.5).to(torch.float32)
+                wl_c = lm_cell / torch.clamp(lcnt_c.view(n_t, 1, 1), min=1.0)
+                col_lth0 = torch.sqrt(torch.clamp((wl_c * d_th0 * d_th0).sum(dim=(-2, -1)), min=0.0)).float() * has_l
+                col_lp = torch.sqrt(torch.clamp((wl_c * d_pt * d_pt).sum(dim=(-2, -1)), min=0.0)).float() * has_l
+                smap_sum[3].index_add_(0, idx_l, col_lth0)
+                smap_sum[4].index_add_(0, idx_l, col_lp)
+                smap_cnt[1].index_add_(0, idx_l, has_l)
+            return [metrics_gpu, smap_sum, smap_cnt]
+        return [metrics_gpu]
+
+    if can_use_cuda_graph(x_t.device) and n_t <= 64:
+        live_in: list[torch.Tensor] = [
+            x_t, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre,
+            u_pre, v_pre, shf, evap, tau_x, tau_y,
+            thm_t_post, qn_t_post, qc_t_post, qi_t_post, u_t_post, v_t_post,
+            rain_t_cell, snow_t_cell, f_cld_t,
+        ]
+        opt_pairs: list[tuple[str, torch.Tensor | None]] = [
+            ("sub_maps_t", sub_maps_t),
+            ("rain_t_tile", rain_t_tile),
+            ("snow_t_tile", snow_t_tile),
+            ("thm0_t_tile", thm0_t_tile),
+            ("qv0_t_tile", qv0_t_tile),
+            ("wind0_t_tile", wind0_t_tile),
+            ("land_mask_tile", land_mask_tile),
+            ("shf_tile", shf_tile),
+            ("evap_tile", evap_tile),
+            ("t_cell_idx", t_cell_idx if _do_map else None),
+            ("buoy_flux_sfc", buoy_flux_sfc),
+            ("m_org", m_org),
+            ("smap_sum", state.shadow_map_sum if _do_map else None),
+            ("smap_cnt", state.shadow_map_cnt if _do_map else None),
+        ]
+        for _, tv in opt_pairs:
+            if tv is not None:
+                live_in.append(tv)
+
+        infer_net = state.ema_net if state.ema_net is not None else state.net
+        g_key = (
+            "crm_shadow_eval",
+            get_obj_cuda_graph_uid(state),
+            get_obj_cuda_graph_uid(infer_net),
+            n_t,
+            int(x_t.shape[1]),
+            int(rho_d.shape[0]),
+            int(dz_c.shape[1]),
+            round(float(dt), 6),
+            tuple(sub_maps_t.shape) if sub_maps_t is not None else None,
+            tuple(rain_t_tile.shape) if rain_t_tile is not None else None,
+            snow_t_tile is not None,
+            thm0_t_tile is not None,
+            qv0_t_tile is not None,
+            wind0_t_tile is not None,
+            land_mask_tile is not None,
+            shf_tile is not None,
+            evap_tile is not None,
+            _do_map,
+            buoy_flux_sfc is not None,
+            m_org is not None,
+        )
+
+        def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
+            p = 25
+            opt_out: dict[str, torch.Tensor | None] = {}
+            for name, tv in opt_pairs:
+                if tv is not None:
+                    opt_out[name] = inp[p]
+                    p += 1
+                else:
+                    opt_out[name] = None
+            return _shadow_eval_core(
+                inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6], inp[7], inp[8], inp[9],
+                inp[10], inp[11], inp[12], inp[13], inp[14], inp[15],
+                inp[16], inp[17], inp[18], inp[19], inp[20], inp[21],
+                inp[22], inp[23], inp[24],
+                opt_out["sub_maps_t"], opt_out["rain_t_tile"], opt_out["snow_t_tile"],
+                opt_out["thm0_t_tile"], opt_out["qv0_t_tile"], opt_out["wind0_t_tile"],
+                opt_out["land_mask_tile"], opt_out["shf_tile"], opt_out["evap_tile"],
+                opt_out["t_cell_idx"], opt_out["buoy_flux_sfc"], opt_out["m_org"],
+                opt_out["smap_sum"], opt_out["smap_cnt"],
+            )
+
+        res_sh = run_cuda_graph_cached(
+            g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False,
+            suppress_inner_graphs=True, pool_tag="crm_shadow_eval",
+        )
+    else:
+        res_sh = _shadow_eval_core(
+            x_t, rho_d, dz_c, exner, temp_sfc, thm_post_ls, qn_post_ls, qp_pre, qc_pre, qi_pre,
+            u_pre, v_pre, shf, evap, tau_x, tau_y,
+            thm_t_post, qn_t_post, qc_t_post, qi_t_post, u_t_post, v_t_post,
+            rain_t_cell, snow_t_cell, f_cld_t,
+            sub_maps_t, rain_t_tile, snow_t_tile, thm0_t_tile, qv0_t_tile, wind0_t_tile,
+            land_mask_tile, shf_tile, evap_tile,
+            t_cell_idx if _do_map else None, buoy_flux_sfc, m_org,
+            state.shadow_map_sum if _do_map else None,
+            state.shadow_map_cnt if _do_map else None,
+        )
+
+    state.shadow_metrics_gpu = res_sh[0]
+    state.shadow_step = int(step_count)
+    if _do_map:
+        state.shadow_map_sum = res_sh[1]
+        state.shadow_map_cnt = res_sh[2]
 
 
 @torch.no_grad()
@@ -4476,7 +4691,7 @@ def train_rad_student_online(
 
     b_fresh = int(x_fresh.shape[0])
     half_b = min(fresh_target, b_fresh)
-    amp_dtype = _get_ossp_amp_dtype(x_fresh.device, for_training=True)
+    amp_dtype = None
 
     def _one_rad_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         xb_i, cpb_i, csb_i, tqb_i, tsb_i = inp[0], inp[1], inp[2], inp[3], inp[4]
@@ -4508,7 +4723,7 @@ def train_rad_student_online(
             for _g in _grads:
                 torch.nan_to_num_(_g, nan=0.0, posinf=0.0, neginf=0.0)
         torch.nn.utils.clip_grad_norm_(state.net.parameters(), max_norm=2.0)
-        state.optimizer.step()
+        step_optimizer_zero_sync(state.optimizer)
         return [loss_i.detach(), r_olr_i.detach(), r_asr_i.detach()]
 
     use_cg_rad = can_use_cuda_graph(x_fresh.device)
@@ -4526,8 +4741,10 @@ def train_rad_student_online(
 
         step_in = [xb, cpb, csb, tqb, tsb]
         if use_cg_rad:
-            g_key = ("rad_ml_train", id(state.net), int(xb.shape[0]), int(xb.shape[1]), int(cpb.shape[0]))
-            loss, r_olr, r_asr = run_cuda_graph_train_step(g_key, step_in, _one_rad_grad_step, warmup_calls=3)
+            g_key = ("rad_ml_train", get_obj_cuda_graph_uid(state.net), int(xb.shape[0]), int(xb.shape[1]), int(cpb.shape[0]))
+            loss, r_olr, r_asr = run_cuda_graph_train_step(
+                g_key, step_in, _one_rad_grad_step, warmup_calls=0, optimizer=state.optimizer,
+            )
         else:
             loss, r_olr, r_asr = _one_rad_grad_step(step_in)
         state.grad_updates += 1
@@ -4536,7 +4753,7 @@ def train_rad_student_online(
     if last_loss is not None and state.ema_net is not None:
         _update_ema_weights(state.ema_net, state.net, rad_ema_d)
 
-    sync_every = 4 if not is_rad_ready else 16
+    sync_every = 4 if not is_rad_ready else (64 if state.steps_seen >= max(state.warmup_steps + 32, 64) else 16)
     need_rmse_sync = (
         state.steps_seen == state.warmup_steps - 1
         or (state.ema_val_rmse_olr >= 98.0 and state.ema_val_rmse_asr >= 98.0)
@@ -4576,7 +4793,7 @@ def predict_rad_student_columns(
     alb_nf: torch.Tensor,       # [M_s]
     emiss_sfc: torch.Tensor,    # [M_s]
     t_sfc: torch.Tensor,        # [M_s]
-    chunk_size: int = 32768,
+    chunk_size: int = 196608,
     mu0: torch.Tensor | None = None,  # [M_s]
     use_cuda_graph: bool = True,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
@@ -4590,6 +4807,39 @@ def predict_rad_student_columns(
 
     def _rad_pred_core(inp: list[torch.Tensor]) -> list[torch.Tensor]:
         x_i, cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i, mu0_i = inp
+        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
+        use_fused_rad = can_use_elem_metal(cp_i)
+        if m_s <= chunk_size:
+            if amp_dtype is not None:
+                with torch.amp.autocast(dev.type, dtype=amp_dtype):
+                    qa, sa, qb, sb = infer_net(x_i)
+            else:
+                qa, sa, qb, sb = infer_net(x_i)
+            qa_f, sa_f = qa.float(), sa.float()
+            qb_f, sb_f = qb.float(), sb.float()
+            if use_fused_rad:
+                out_c = dispatch_rad_distill_closure_metal(
+                    raw_qrad=qa_f, raw_scal=sa_f, cp_layer=cp_i,
+                    s_inc=si_i, alb_vd=avd_i, alb_vf=avf_i, alb_nd=and_i,
+                    alb_nf=anf_i, emiss_sfc=em_i, t_sfc=ts_i, mu0=mu0_i,
+                    raw_qb=qb_f, raw_sb=sb_f,
+                )
+                unc_v = out_c["unc"]
+            else:
+                torch.nan_to_num_(qa_f, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sa_f, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(qb_f, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sb_f, nan=0.0, posinf=0.0, neginf=0.0)
+                out_c = apply_exact_rad_conservation_closure(
+                    0.5 * (qa_f + qb_f), 0.5 * (sa_f + sb_f),
+                    cp_i, si_i, avd_i, avf_i, and_i, anf_i, em_i, ts_i, mu0=mu0_i,
+                )
+                unc_v = (qa_f - qb_f).abs().mean(dim=1) + (sa_f - sb_f).abs().mean(dim=1)
+            return [
+                out_c["q_rad"], out_c["sw1_dir"], out_c["sw1_dif"], out_c["sw2_dir"],
+                out_c["sw2_dif"], out_c["lw_dn"], out_c["olr"], out_c["asr"], unc_v,
+            ]
+
         q_rad_out = torch.empty((nz, m_s), device=dev, dtype=torch.float32)
         sw1d_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         sw1f_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
@@ -4600,7 +4850,6 @@ def predict_rad_student_columns(
         asr_out = torch.empty((m_s,), device=dev, dtype=torch.float32)
         unc_v = torch.empty((m_s,), device=dev, dtype=torch.float32)
 
-        amp_dtype = _get_ossp_amp_dtype(dev, for_training=False)
         for i0 in range(0, m_s, chunk_size):
             i1 = min(i0 + chunk_size, m_s)
             if amp_dtype is not None:
@@ -4610,16 +4859,28 @@ def predict_rad_student_columns(
                 qa, sa, qb, sb = infer_net(x_i[i0:i1])
             qa_f, sa_f = qa.float(), sa.float()
             qb_f, sb_f = qb.float(), sb.float()
-            for _out_r in (qa_f, sa_f, qb_f, sb_f):
-                torch.nan_to_num_(_out_r, nan=0.0, posinf=0.0, neginf=0.0)
-            q_mean_c = 0.5 * (qa_f + qb_f)
-            s_mean_c = 0.5 * (sa_f + sb_f)
-            out_c = apply_exact_rad_conservation_closure(
-                q_mean_c, s_mean_c,
-                cp_i[:, i0:i1], si_i[i0:i1],
-                avd_i[i0:i1], avf_i[i0:i1], and_i[i0:i1], anf_i[i0:i1],
-                em_i[i0:i1], ts_i[i0:i1], mu0=mu0_i[i0:i1],
-            )
+            if use_fused_rad:
+                out_c = dispatch_rad_distill_closure_metal(
+                    raw_qrad=qa_f, raw_scal=sa_f, cp_layer=cp_i[:, i0:i1],
+                    s_inc=si_i[i0:i1], alb_vd=avd_i[i0:i1], alb_vf=avf_i[i0:i1],
+                    alb_nd=and_i[i0:i1], alb_nf=anf_i[i0:i1],
+                    emiss_sfc=em_i[i0:i1], t_sfc=ts_i[i0:i1], mu0=mu0_i[i0:i1],
+                    raw_qb=qb_f, raw_sb=sb_f, unc_out=unc_v[i0:i1],
+                )
+            else:
+                torch.nan_to_num_(qa_f, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sa_f, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(qb_f, nan=0.0, posinf=0.0, neginf=0.0)
+                torch.nan_to_num_(sb_f, nan=0.0, posinf=0.0, neginf=0.0)
+                q_mean_c = 0.5 * (qa_f + qb_f)
+                s_mean_c = 0.5 * (sa_f + sb_f)
+                out_c = apply_exact_rad_conservation_closure(
+                    q_mean_c, s_mean_c,
+                    cp_i[:, i0:i1], si_i[i0:i1],
+                    avd_i[i0:i1], avf_i[i0:i1], and_i[i0:i1], anf_i[i0:i1],
+                    em_i[i0:i1], ts_i[i0:i1], mu0=mu0_i[i0:i1],
+                )
+                unc_v[i0:i1] = (qa_f - qb_f).abs().mean(dim=1) + (sa_f - sb_f).abs().mean(dim=1)
             q_rad_out[:, i0:i1] = out_c["q_rad"]
             sw1d_out[i0:i1] = out_c["sw1_dir"]
             sw1f_out[i0:i1] = out_c["sw1_dif"]
@@ -4628,7 +4889,6 @@ def predict_rad_student_columns(
             lwd_out[i0:i1] = out_c["lw_dn"]
             olr_out[i0:i1] = out_c["olr"]
             asr_out[i0:i1] = out_c["asr"]
-            unc_v[i0:i1] = (qa_f - qb_f).abs().mean(dim=1) + (sa_f - sb_f).abs().mean(dim=1)
 
         return [
             q_rad_out, sw1d_out, sw1f_out, sw2d_out,
@@ -4637,8 +4897,8 @@ def predict_rad_student_columns(
 
     live_in = [x_stu, cp_layer, s_inc, alb_vd, alb_vf, alb_nd, alb_nf, emiss_sfc, t_sfc, mu0_eff]
     if use_cuda_graph and can_use_cuda_graph(dev):
-        g_key = ("rad_ml_predict", id(infer_net), m_s, nz, int(x_stu.shape[1]))
-        res_t = run_cuda_graph_cached(g_key, live_in, _rad_pred_core, warmup_calls=2, clone_outputs=True)
+        g_key = ("rad_ml_predict", get_obj_cuda_graph_uid(infer_net), m_s, nz, int(x_stu.shape[1]))
+        res_t = run_cuda_graph_cached(g_key, live_in, _rad_pred_core, warmup_calls=0, clone_outputs=False, pool_tag="rad_ml_predict")
     else:
         res_t = _rad_pred_core(live_in)
 
@@ -4810,6 +5070,7 @@ def sync_sparse_crm_pool(
         n_act = int(getattr(pool, "_sync_cache_n", min(int(t_idx.numel()), pool.n_pool)))
         for s in range(n_act):
             pool.slot_age_cpu[s] += 1
+        pool._rotated_last_sync = False  # type: ignore[attr-defined]
         return pool.slot_cell_ids[:n_act], n_act
 
     req_list = [int(c) for c in t_idx.detach().cpu().tolist()]
@@ -4917,6 +5178,7 @@ def sync_sparse_crm_pool(
     pool._sync_cache_ref = t_idx  # type: ignore[attr-defined]
     pool._sync_cache_slots_ptr = int(pool.slot_cell_ids.data_ptr())  # type: ignore[attr-defined]
     pool._sync_cache_n = n_t  # type: ignore[attr-defined]
+    pool._rotated_last_sync = bool(entering_cells)  # type: ignore[attr-defined]
     return pool.slot_cell_ids[:n_t], n_t
 
 

@@ -29,7 +29,7 @@ from aoba.runtime import (
     synchronize_device,
 )
 
-AUTOTUNE_SCHEMA_VERSION: int = 6
+AUTOTUNE_SCHEMA_VERSION: int = 7
 _VALID_BLOCK_SIZES: tuple[int, ...] = (32, 64, 128, 256, 512)
 _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "rad_ckd_col": 128,
@@ -42,6 +42,7 @@ _DEFAULT_BLOCK_SIZE_MAP: dict[str, int] = {
     "scvt_fct_cell_td": 128,
     "scvt_fct_bounds_ratios": 128,
     "scvt_fct_limit_apply": 128,
+    "scvt_fct_limit_apply_k8": 128,
     "scvt_fast_edge": 128,
     "scvt_fast_cell_hevi": 128,
     "ogcm_multi_vdiff_col": 128,
@@ -1096,10 +1097,12 @@ def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dic
         with torch.amp.autocast(dev.type, dtype=torch.bfloat16):
             return _fwd().float()
 
+    from aoba.crm_self_distill import _can_use_bf16_amp
+
     cands: list[tuple[str, Callable[[], Any], dict[str, Any]]] = [
         ("fp32", lambda: _run_amp("fp32"), {"amp": "fp32"}),
     ]
-    if dev.type == "cuda" and torch.cuda.is_bf16_supported():
+    if _can_use_bf16_amp(dev):
         cands.append(("bf16", lambda: _run_amp("bf16"), {"amp": "bf16"}))
 
     _, amp_info = _bench_candidates(
@@ -1121,7 +1124,7 @@ def _probe_ossp_backend(dev: torch.device, hw_device_mem_gb: float) -> tuple[dic
         "ossp_amp_dtype": selected_amp,
         "allow_tf32": bool(dev.type == "cuda"),
         "enable_cuda_graph": bool(dev.type == "cuda"),
-        "enable_cuda_streams": bool(use_streams),
+        "enable_cuda_streams": bool(dev.type == "cuda" or use_streams),
         "enable_torch_compile": bool(dev.type == "cuda"),
         "chunk_mem_frac": chunk_mem_frac,
     }
@@ -1159,7 +1162,7 @@ def run_autotune(
         "ossp_amp_dtype": "bf16" if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else "fp32",
         "allow_tf32": bool(dev.type == "cuda"),
         "enable_cuda_graph": bool(dev.type == "cuda"),
-        "enable_cuda_streams": False,
+        "enable_cuda_streams": bool(dev.type == "cuda"),
         "enable_torch_compile": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_48": bool(dev.type == "cuda"),
         "use_crm_rk3_smem_64": bool(dev.type == "cuda"),

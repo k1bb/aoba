@@ -64,22 +64,30 @@ from aoba import constants as C
 from aoba.kernels import (
     dispatch_ogcm_baroclinic_f_fixed_metal,
     dispatch_ogcm_baroclinic_rk3_update_metal,
+    dispatch_ogcm_baro_vsum_edge_metal,
     dispatch_ogcm_barotropic_rk3_metal,
     dispatch_ogcm_bc_rk3_edge_from_lamb_metal,
+    dispatch_ogcm_chl_sw_atten_metal,
     dispatch_ogcm_fct_zstar_metal,
     dispatch_ogcm_gm_bolus_edge_metal,
+    dispatch_ogcm_ke_pbern_cell_metal,
     dispatch_ogcm_kpp_vdiff_metal,
     dispatch_ogcm_mom_vdiff_metal,
+    dispatch_ogcm_pack_ts3_metal,
     dispatch_ogcm_pre_kpp_metal,
+    dispatch_ogcm_s2_edge_cell_metal,
     dispatch_ogcm_tracer_vdiff_freeze_metal,
     dispatch_ogcm_trisk_coriolis_wet_metal,
     dispatch_ogcm_vec_lap_wet_metal,
+    dispatch_ogcm_w_continuity_metal,
+    dispatch_ogcm_zstar_h_w_metal,
     dispatch_scvt_trisk_rot_metal,
     dispatch_scvt_weighted_edge_sum_metal,
     get_active_gpu_backend,
     solve_tridiagonal_batched,
 )
 from aoba.runtime import (
+    _foreach_copy_grouped,
     can_use_cuda_graph,
     maybe_cuda_compile,
     maybe_reclaim_device_cache,
@@ -94,6 +102,7 @@ from aoba.scvt_dynamics import (
 )
 from aoba.ocean_bc_grid import (
     VALID_OCEAN_GRID_MODES,
+    _prepare_bgrid_static_cache,
     get_ogcm_cell_winds,
     normalize_ocean_grid_mode,
     reconstruct_vert_xyz_from_edges,
@@ -745,6 +754,29 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     h_max = float(ogcm.h_col.max().item()) if bool(is_ocean.any()) else 100.0
     f_abs = torch.clamp(torch.abs(mesh.f_cell.to(dtype)), min=1.0e-5)
     h_col_kpp = torch.clamp(ogcm.h_col, min=50.0, max=500.0)
+    if getattr(ogcm, "z_w", None) is not None and len(ogcm.z_w) > 1:
+        z_bot_epc = ogcm.z_w[1:].detach().cpu().abs()
+    else:
+        z_bot_epc = torch.cumsum(h_c_safe.max(dim=1).values.detach().cpu(), dim=0)
+    k_epc100 = int(torch.argmin((z_bot_epc - 100.0).abs()).item())
+
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    eoc = mesh.edges_on_cell
+    c0_i32 = c0.to(torch.int32).contiguous()
+    c1_i32 = c1.to(torch.int32).contiguous()
+    eoc_i32 = eoc.to(torch.int32).contiguous()
+    area_c_f = mesh.area_cell.to(device=dev, dtype=dtype).contiguous()
+    a_edge_pl = (0.10 * torch.minimum(area_c_f[c0], area_c_f[c1]) * wet_ef[0]).contiguous()
+    a_mean_sc = torch.clamp(area_c_f.mean(), min=1.0)
+    a_wet_norm = ((area_c_f / a_mean_sc) * is_ocn_f).contiguous()
+    a_wet_norm_sum = torch.clamp(a_wet_norm.sum(), min=1.0e-12)
+    if dev.type != "mps":
+        a_w64 = a_wet_norm.to(torch.float64)
+        a_w64_sum = torch.clamp(a_w64.sum(), min=1.0e-12)
+    else:
+        a_w64 = None
+        a_w64_sum = None
 
     cache = {
         "device": dev,
@@ -783,6 +815,16 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
         "f_abs": f_abs,
         "h_col_kpp": h_col_kpp,
         "inv_dc_edge": inv_dc_edge,
+        "k_epc100": k_epc100,
+        "c0_i32": c0_i32,
+        "c1_i32": c1_i32,
+        "eoc_i32": eoc_i32,
+        "area_c_f": area_c_f,
+        "a_edge_pl": a_edge_pl,
+        "a_wet_norm": a_wet_norm,
+        "a_wet_norm_sum": a_wet_norm_sum,
+        "a_w64": a_w64,
+        "a_w64_sum": a_w64_sum,
     }
     setattr(ogcm, "_static_cache", cache)
     return cache
@@ -915,6 +957,53 @@ def _ogcm_kpp_mixing_core(
     kv_total = torch.where(drho_dz < 0.0, torch.clamp(kv_total, min=KAPPA_V_CONV), kv_total) * wet_int_cf
     av_total = (A_V_MOM + kv_kpp + kv_shear) * wet_int_cf
     return kv_total, av_total, h_bl, f_nl_t, f_nl_s
+
+
+def _ogcm_chl_sw_atten_pure(
+    chl_0_1d: torch.Tensor,
+    z_w_col: torch.Tensor,
+    is_deepest_c: torch.Tensor,
+    wet_cf: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pure-tensor chlorophyll-modulated solar attenuation fraction per layer (CUDA-compilable)."""
+    chl_0 = torch.clamp(chl_0_1d, 0.01, 10.0).unsqueeze(0)
+    k_vis = (1.0 / SW_PEN_ZETA2_M) + 0.052 * torch.pow(chl_0, 0.658)
+    trans_w_dyn = SW_PEN_R * torch.exp(-z_w_col / SW_PEN_ZETA1_M) + (1.0 - SW_PEN_R) * torch.exp(-z_w_col * k_vis)
+    d_trans_dyn = trans_w_dyn[:-1] - trans_w_dyn[1:]
+    f_raw_dyn = torch.where(is_deepest_c, trans_w_dyn[:-1], d_trans_dyn)
+    frac_sub_use = torch.cat([torch.zeros_like(wet_cf[0:1]), f_raw_dyn[1:] * wet_cf[1:]], dim=0).contiguous()
+    frac_out_0_use = frac_sub_use[1:].sum(dim=0).contiguous()
+    return frac_sub_use, frac_out_0_use
+
+
+def _ogcm_continuity_eta_gauge_pure(
+    div_hu: torch.Tensor,
+    wet_cf: torch.Tensor,
+    eta_old: torch.Tensor,
+    h_c0_safe: torch.Tensor,
+    is_ocn_f: torch.Tensor,
+    a_w64: torch.Tensor,
+    a_w64_sum: torch.Tensor,
+    r_coast: torch.Tensor,
+    precip_cell: torch.Tensor,
+    evap_cell: torch.Tensor,
+    dt: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pure-tensor OGCM continuity vertical velocity, float64 Boussinesq eta gauge, and eustatic increment."""
+    div_hu_w = div_hu * wet_cf
+    w_up = -torch.flip(torch.cumsum(torch.flip(div_hu_w, dims=[0]), dim=0), dims=[0]) * wet_cf
+    z_c = torch.zeros_like(div_hu_w[0:1])
+    w_vel = torch.cat([z_c, w_up[1:], z_c], dim=0)
+    eta_raw = torch.clamp((eta_old + dt * w_up[0]) * is_ocn_f, -5.0, 5.0)
+    eta_mean = ((eta_raw.to(torch.float64) * a_w64).sum() / a_w64_sum).to(eta_old.dtype)
+    eta_new = torch.clamp((eta_raw - eta_mean) * is_ocn_f, -5.0, 5.0)
+    h0_min = 0.5 * h_c0_safe
+    h0_old = torch.maximum(h_c0_safe + eta_old, h0_min)
+    h0_new = torch.maximum(h_c0_safe + eta_new, h0_min)
+    dh0_eff = h0_new - h0_old
+    fw_net_m_s = (r_coast + precip_cell - evap_cell) / C.RHO_SEAWATER
+    d_eust = (((fw_net_m_s.to(torch.float64) * a_w64).sum() / a_w64_sum) * float(dt)).to(eta_old.dtype)
+    return w_vel, eta_new, h0_new, dh0_eff, d_eust
 
 
 def _ogcm_pre_kpp_core(
@@ -1418,6 +1507,7 @@ def _ogcm_advect_fct_zstar_core(
     q_ref: float,
     dt: float,
     enable_full_redi: bool,
+    dt_sub_max: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """FESOM2-style 3D Zalesak FCT tracer advection + exact z* stretching + Redi + Kahan.
 
@@ -1427,21 +1517,31 @@ def _ogcm_advect_fct_zstar_core(
     - Zalesak (1979, J. Comput. Phys., 31, 335-362)
     - Adcroft & Campin (2004, Ocean Modelling, 7, 269-284, z* vertical coordinate)
     """
-    if abs(float(dt)) > 1800.0:
-        dt_half = 0.5 * float(dt)
-        h_mid_z = 0.5 * (h_old_z + h_new_z)
-        q1, qc1 = _ogcm_advect_fct_zstar_core(
-            q, q_comp, f_nl_q, h_u_edge, sx_int, w_star, h_e,
-            h_old_z, h_mid_z, dz_c_int, inv_dc_edge, wet_cf, wet_ef,
-            wet_int_cf, wet_int_ef, c0, c1, eoc, div_w, w_vor_edge,
-            active_eoc, inv_area_c, q_ref, dt_half, enable_full_redi,
-        )
-        return _ogcm_advect_fct_zstar_core(
-            q1, qc1, f_nl_q, h_u_edge, sx_int, w_star, h_e,
-            h_mid_z, h_new_z, dz_c_int, inv_dc_edge, wet_cf, wet_ef,
-            wet_int_cf, wet_int_ef, c0, c1, eoc, div_w, w_vor_edge,
-            active_eoc, inv_area_c, q_ref, dt_half, enable_full_redi,
-        )
+    from aoba.kernels_physics import _get_ogcm_dc_min_m, resolve_ogcm_fct_dt_max
+
+    dt_max_eff = (
+        float(dt_sub_max)
+        if dt_sub_max is not None
+        else resolve_ogcm_fct_dt_max(_get_ogcm_dc_min_m(inv_dc_edge), float(KAPPA_REDI_HORIZ))
+    )
+    n_sub = max(1, int(math.ceil(abs(float(dt)) / max(dt_max_eff, 1.0))))
+    if n_sub > 1:
+        dt_sub = float(dt) / float(n_sub)
+        dh_tot = h_new_z - h_old_z
+        inv_n = 1.0 / float(n_sub)
+        q_cur = q
+        qc_cur = q_comp
+        for s_i in range(n_sub):
+            h0_s = h_old_z if s_i == 0 else (h_old_z + (float(s_i) * inv_n) * dh_tot)
+            h1_s = h_new_z if (s_i == n_sub - 1) else (h_old_z + (float(s_i + 1) * inv_n) * dh_tot)
+            q_cur, qc_cur = _ogcm_advect_fct_zstar_core(
+                q_cur, qc_cur, f_nl_q, h_u_edge, sx_int, w_star, h_e,
+                h0_s, h1_s, dz_c_int, inv_dc_edge, wet_cf, wet_ef,
+                wet_int_cf, wet_int_ef, c0, c1, eoc, div_w, w_vor_edge,
+                active_eoc, inv_area_c, q_ref, dt_sub, enable_full_redi,
+                dt_sub_max=dt_max_eff,
+            )
+        return q_cur, qc_cur
     qp = (q - q_ref) * wet_cf
     h_old_safe = torch.clamp(h_old_z, min=1.0)
     h_new_safe = torch.clamp(h_new_z, min=1.0)
@@ -1461,8 +1561,9 @@ def _ogcm_advect_fct_zstar_core(
     big_st = 1.0e6
     e_st_hi = torch.where(wet_ef > 0.5, torch.maximum(qp[:, c0], qp[:, c1]), torch.full_like(fl_h, -big_st))
     e_st_lo = torch.where(wet_ef > 0.5, torch.minimum(qp[:, c0], qp[:, c1]), torch.full_like(fl_h, +big_st))
-    q_st_hi = torch.maximum(qp, e_st_hi[:, eoc].max(dim=-1).values)
-    q_st_lo = torch.minimum(qp, e_st_lo[:, eoc].min(dim=-1).values)
+    act_st = (active_eoc > 0.5).unsqueeze(0)
+    q_st_hi = torch.maximum(qp, torch.where(act_st, e_st_hi[:, eoc], -big_st).max(dim=-1).values)
+    q_st_lo = torch.minimum(qp, torch.where(act_st, e_st_lo[:, eoc], +big_st).min(dim=-1).values)
     q_st_up_hi = torch.cat([torch.where(wet_int_cf > 0.5, qp[1:], qp[:-1]), qp[-1:]], dim=0)
     q_st_dn_hi = torch.cat([qp[:1], torch.where(wet_int_cf > 0.5, qp[:-1], qp[1:])], dim=0)
     q_st_hi = torch.maximum(q_st_hi, torch.maximum(q_st_up_hi, q_st_dn_hi))
@@ -1484,8 +1585,9 @@ def _ogcm_advect_fct_zstar_core(
     big_val = 1.0e6
     e_hi = torch.where(wet_ef > 0.5, torch.maximum(q_hi0[:, c0], q_hi0[:, c1]), torch.full_like(ah_e, -big_val))
     e_lo = torch.where(wet_ef > 0.5, torch.minimum(q_lo0[:, c0], q_lo0[:, c1]), torch.full_like(ah_e, +big_val))
-    q_max = torch.maximum(q_hi0, e_hi[:, eoc].max(dim=-1).values)
-    q_min = torch.minimum(q_lo0, e_lo[:, eoc].min(dim=-1).values)
+    act_e = (active_eoc > 0.5).unsqueeze(0)
+    q_max = torch.maximum(q_hi0, torch.where(act_e, e_hi[:, eoc], -big_val).max(dim=-1).values)
+    q_min = torch.minimum(q_lo0, torch.where(act_e, e_lo[:, eoc], +big_val).min(dim=-1).values)
     # Include wet vertical neighbors (k-1, k+1)
     q_up_hi = torch.cat([torch.where(wet_int_cf > 0.5, q_hi0[1:], q_hi0[:-1]), q_hi0[-1:]], dim=0)
     q_dn_hi = torch.cat([q_hi0[:1], torch.where(wet_int_cf > 0.5, q_hi0[:-1], q_hi0[1:])], dim=0)
@@ -1510,6 +1612,8 @@ def _ogcm_advect_fct_zstar_core(
     q_minus = h_new_safe * torch.clamp(qp_td - q_min, min=0.0)
     r_plus = torch.where(p_plus > eps, torch.clamp(q_plus / (p_plus + eps), 0.0, 1.0), torch.ones_like(qp))
     r_minus = torch.where(p_minus > eps, torch.clamp(q_minus / (p_minus + eps), 0.0, 1.0), torch.ones_like(qp))
+    r_plus = torch.floor(r_plus * 65535.0 + 0.5) * (1.0 / 65535.0)
+    r_minus = torch.floor(r_minus * 65535.0 + 0.5) * (1.0 / 65535.0)
 
     # Edge limiter: ah_e >= 0 flows c0 -> c1 (out of c0, into c1)
     c_lim_h = torch.where(
@@ -1661,23 +1765,34 @@ def _ogcm_advect_fct_zstar_batch(
     q_ref: torch.Tensor,
     dt: float,
     enable_full_redi: bool,
+    dt_sub_max: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Batched `[B, nzo, nc]` FESOM2-style 3D Zalesak FCT + exact z* + Redi + Kahan."""
-    if abs(float(dt)) > 1800.0:
-        dt_half = 0.5 * float(dt)
-        h_mid_z = 0.5 * (h_old_z + h_new_z)
-        q1, qc1 = _ogcm_advect_fct_zstar_batch(
-            q, q_comp, f_nl_q, h_u_edge, sx_int, w_star, h_e,
-            h_old_z, h_mid_z, dz_c_int, inv_dc_edge, wet_cf, wet_ef,
-            wet_int_cf, wet_int_ef, c0, c1, eoc, div_w, w_vor_edge,
-            active_eoc, inv_area_c, q_ref, dt_half, enable_full_redi,
-        )
-        return _ogcm_advect_fct_zstar_batch(
-            q1, qc1, f_nl_q, h_u_edge, sx_int, w_star, h_e,
-            h_mid_z, h_new_z, dz_c_int, inv_dc_edge, wet_cf, wet_ef,
-            wet_int_cf, wet_int_ef, c0, c1, eoc, div_w, w_vor_edge,
-            active_eoc, inv_area_c, q_ref, dt_half, enable_full_redi,
-        )
+    from aoba.kernels_physics import _get_ogcm_dc_min_m, resolve_ogcm_fct_dt_max
+
+    dt_max_eff = (
+        float(dt_sub_max)
+        if dt_sub_max is not None
+        else resolve_ogcm_fct_dt_max(_get_ogcm_dc_min_m(inv_dc_edge), float(KAPPA_REDI_HORIZ))
+    )
+    n_sub = max(1, int(math.ceil(abs(float(dt)) / max(dt_max_eff, 1.0))))
+    if n_sub > 1:
+        dt_sub = float(dt) / float(n_sub)
+        dh_tot = h_new_z - h_old_z
+        inv_n = 1.0 / float(n_sub)
+        q_cur = q
+        qc_cur = q_comp
+        for s_i in range(n_sub):
+            h0_s = h_old_z if s_i == 0 else (h_old_z + (float(s_i) * inv_n) * dh_tot)
+            h1_s = h_new_z if (s_i == n_sub - 1) else (h_old_z + (float(s_i + 1) * inv_n) * dh_tot)
+            q_cur, qc_cur = _ogcm_advect_fct_zstar_batch(
+                q_cur, qc_cur, f_nl_q, h_u_edge, sx_int, w_star, h_e,
+                h0_s, h1_s, dz_c_int, inv_dc_edge, wet_cf, wet_ef,
+                wet_int_cf, wet_int_ef, c0, c1, eoc, div_w, w_vor_edge,
+                active_eoc, inv_area_c, q_ref, dt_sub, enable_full_redi,
+                dt_sub_max=dt_max_eff,
+            )
+        return q_cur, qc_cur
     wet_cf_b = wet_cf.unsqueeze(0)
     wet_ef_b = wet_ef.unsqueeze(0)
     wet_ic_b = wet_int_cf.unsqueeze(0)
@@ -1701,8 +1816,9 @@ def _ogcm_advect_fct_zstar_batch(
     big_st = 1.0e6
     e_st_hi = torch.where(wet_ef_b > 0.5, torch.maximum(qp[:, :, c0], qp[:, :, c1]), torch.full_like(fl_h, -big_st))
     e_st_lo = torch.where(wet_ef_b > 0.5, torch.minimum(qp[:, :, c0], qp[:, :, c1]), torch.full_like(fl_h, +big_st))
-    q_st_hi = torch.maximum(qp, e_st_hi[:, :, eoc].max(dim=-1).values)
-    q_st_lo = torch.minimum(qp, e_st_lo[:, :, eoc].min(dim=-1).values)
+    act_st_b = (active_eoc > 0.5).unsqueeze(0).unsqueeze(0)
+    q_st_hi = torch.maximum(qp, torch.where(act_st_b, e_st_hi[:, :, eoc], -big_st).max(dim=-1).values)
+    q_st_lo = torch.minimum(qp, torch.where(act_st_b, e_st_lo[:, :, eoc], +big_st).min(dim=-1).values)
     q_st_up_hi = torch.cat([torch.where(wet_ic_b > 0.5, qp[:, 1:], qp[:, :-1]), qp[:, -1:]], dim=1)
     q_st_dn_hi = torch.cat([qp[:, :1], torch.where(wet_ic_b > 0.5, qp[:, :-1], qp[:, 1:])], dim=1)
     q_st_hi = torch.maximum(q_st_hi, torch.maximum(q_st_up_hi, q_st_dn_hi))
@@ -1721,8 +1837,9 @@ def _ogcm_advect_fct_zstar_batch(
     big_val = 1.0e6
     e_hi = torch.where(wet_ef_b > 0.5, torch.maximum(q_hi0[:, :, c0], q_hi0[:, :, c1]), torch.full_like(ah_e, -big_val))
     e_lo = torch.where(wet_ef_b > 0.5, torch.minimum(q_lo0[:, :, c0], q_lo0[:, :, c1]), torch.full_like(ah_e, +big_val))
-    q_max = torch.maximum(q_hi0, e_hi[:, :, eoc].max(dim=-1).values)
-    q_min = torch.minimum(q_lo0, e_lo[:, :, eoc].min(dim=-1).values)
+    act_e_b = (active_eoc > 0.5).unsqueeze(0).unsqueeze(0)
+    q_max = torch.maximum(q_hi0, torch.where(act_e_b, e_hi[:, :, eoc], -big_val).max(dim=-1).values)
+    q_min = torch.minimum(q_lo0, torch.where(act_e_b, e_lo[:, :, eoc], +big_val).min(dim=-1).values)
 
     q_up_hi = torch.cat([torch.where(wet_ic_b > 0.5, q_hi0[:, 1:], q_hi0[:, :-1]), q_hi0[:, -1:]], dim=1)
     q_dn_hi = torch.cat([q_hi0[:, :1], torch.where(wet_ic_b > 0.5, q_hi0[:, :-1], q_hi0[:, 1:])], dim=1)
@@ -1744,6 +1861,8 @@ def _ogcm_advect_fct_zstar_batch(
     q_minus = h_new_safe * torch.clamp(qp_td - q_min, min=0.0)
     r_plus = torch.where(p_plus > eps, torch.clamp(q_plus / (p_plus + eps), 0.0, 1.0), torch.ones_like(qp))
     r_minus = torch.where(p_minus > eps, torch.clamp(q_minus / (p_minus + eps), 0.0, 1.0), torch.ones_like(qp))
+    r_plus = torch.floor(r_plus * 65535.0 + 0.5) * (1.0 / 65535.0)
+    r_minus = torch.floor(r_minus * 65535.0 + 0.5) * (1.0 / 65535.0)
 
     c_lim_h = torch.where(
         ah_e >= 0.0,
@@ -2093,13 +2212,37 @@ def step_ogcm_voronoi(
             if ogcm.bgc.omega_calc_bot is None:
                 ogcm.bgc.omega_calc_bot = torch.full((nc,), 1.5, device=dev, dtype=dtype) * cache["wet_cf"][0]
 
+        if has_bgc and ogcm.bgc is not None:
+            from aoba.ocean_bgc import _ensure_bgc_static_cache
+
+            _ensure_bgc_static_cache(ogcm, mesh, cache, enable_o2_omz=bool(enable_o2_omz))
+        _get_tau_w_over_h_e(cache, cache["h_e_safe"], cache["wet_ef"])
+        _get_is_bot_ef(cache, cache["h_e_safe"], dtype)
+        _get_wet_vf(cache, cache["wet_ef"], mesh.edges_on_vert, dtype)
+        if enable_fct_zstar and cache.get("frac_below") is None:
+            h_below_p = torch.flip(torch.cumsum(torch.flip(ogcm.h_c, dims=[0]), dim=0), dims=[0])
+            cache["frac_below"] = ((h_below_p[1:] / cache["h_col_safe"].unsqueeze(0)) * cache["wet_int_cf"]).contiguous()
+
         has_bgc_fe = has_bgc and (ogcm.bgc is not None) and (ogcm.bgc.fe is not None) and (ogcm.bgc.fe_comp is not None)
         has_bgc_o2 = has_bgc and (ogcm.bgc is not None) and bool(enable_o2_omz) and (ogcm.bgc.o2 is not None)
+        use_bgc_packed = bool(has_bgc and has_bgc_fe and dtype == torch.float32 and 2 <= nzo <= 64)
         ocn_gmode = normalize_ocean_grid_mode(getattr(ogcm, "grid_mode", "c"))
         ogcm.grid_mode = ocn_gmode
         has_u_vert = ocn_gmode in ("b", "bc")
-        if has_u_vert and ogcm.u_vert_xyz is None:
-            ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, ogcm.u_edge, cache["wet_ef"])
+        if has_u_vert:
+            _prepare_bgrid_static_cache(
+                mesh,
+                ogcm,
+                cache,
+                cache["wet_ef"],
+                cache["wet_int_ef"],
+                cache["h_e_safe"],
+                cache["tau_w_over_h_e"],
+                C_DRAG_BOT,
+                compact_gpu_bc=(ocn_gmode == "bc"),
+            )
+            if ogcm.u_vert_xyz is None:
+                ogcm.u_vert_xyz = reconstruct_vert_xyz_from_edges(mesh, ogcm.u_edge, cache["wet_ef"])
         if ogcm.swe_seaice_prev is None:
             ogcm.swe_seaice_prev = sfc.swe_seaice.clone()
 
@@ -2142,20 +2285,34 @@ def step_ogcm_voronoi(
             b0 = ogcm.bgc
             if b0.phy_c is None:
                 b0.phy_c = b0.phy * b0.c_to_n_phy
-            live_in.extend([
-                b0.no3, b0.phy, b0.zoo, b0.det_n, b0.det_c, b0.dic, b0.alk,
-                b0.no3_comp, b0.dic_comp, b0.alk_comp,
-                b0.chl, b0.npp_c, b0.c_to_n_phy, b0.fgco2, b0.spco2_uatm, b0.ph_sfc, b0.intpp, b0.epc100,
-                b0.phy_c, co2_cg_buf,
-            ])
-            if has_bgc_fe:
-                assert b0.fe is not None and b0.fe_comp is not None and b0.omega_calc_bot is not None
-                live_in.extend([b0.fe, b0.fe_comp, b0.omega_calc_bot])
-            if has_bgc_o2:
-                assert b0.o2 is not None and b0.o2_comp is not None
-                assert b0.fgo2 is not None and b0.denit_moln_m2s is not None
-                assert b0.omz_col_frac is not None and b0.n2fix_moln_m2s is not None
-                live_in.extend([b0.o2, b0.o2_comp, b0.fgo2, b0.denit_moln_m2s, b0.omz_col_frac, b0.n2fix_moln_m2s])
+            if use_bgc_packed:
+                from aoba.ocean_bgc import _ensure_bgc_packed_views
+
+                qt_p0, ct_p0, _ = _ensure_bgc_packed_views(b0, use_o2=has_bgc_o2, persistent_gpu=True)
+                live_in.extend([
+                    qt_p0, ct_p0,
+                    b0.chl, b0.npp_c, b0.c_to_n_phy, b0.fgco2, b0.spco2_uatm, b0.ph_sfc, b0.intpp, b0.epc100,
+                    co2_cg_buf, b0.omega_calc_bot,
+                ])
+                if has_bgc_o2:
+                    assert b0.fgo2 is not None and b0.denit_moln_m2s is not None
+                    assert b0.omz_col_frac is not None and b0.n2fix_moln_m2s is not None
+                    live_in.extend([b0.fgo2, b0.denit_moln_m2s, b0.omz_col_frac, b0.n2fix_moln_m2s])
+            else:
+                live_in.extend([
+                    b0.no3, b0.phy, b0.zoo, b0.det_n, b0.det_c, b0.dic, b0.alk,
+                    b0.no3_comp, b0.dic_comp, b0.alk_comp,
+                    b0.chl, b0.npp_c, b0.c_to_n_phy, b0.fgco2, b0.spco2_uatm, b0.ph_sfc, b0.intpp, b0.epc100,
+                    b0.phy_c, co2_cg_buf,
+                ])
+                if has_bgc_fe:
+                    assert b0.fe is not None and b0.fe_comp is not None and b0.omega_calc_bot is not None
+                    live_in.extend([b0.fe, b0.fe_comp, b0.omega_calc_bot])
+                if has_bgc_o2:
+                    assert b0.o2 is not None and b0.o2_comp is not None
+                    assert b0.fgo2 is not None and b0.denit_moln_m2s is not None
+                    assert b0.omz_col_frac is not None and b0.n2fix_moln_m2s is not None
+                    live_in.extend([b0.o2, b0.o2_comp, b0.fgo2, b0.denit_moln_m2s, b0.omz_col_frac, b0.n2fix_moln_m2s])
         if ogcm.eta_eustatic_m_t is None:
             ogcm.eta_eustatic_m_t = torch.zeros((1,), device=dev, dtype=dtype)
         if ogcm.eta_eustatic_comp_t is None:
@@ -2175,7 +2332,7 @@ def step_ogcm_voronoi(
             int(mesh.cells_on_edge.data_ptr()),
             str(dev), str(dtype),
             bool(enable_seaice_drift), bool(has_evp),
-            bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2),
+            bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2), bool(use_bgc_packed),
             bool(has_sw), bool(has_par), bool(has_u10), bool(has_riv), bool(has_lang),
             bool(enable_fct_zstar), bool(enable_scale_aware_gm), bool(enable_scale_aware_redi),
             bool(enable_submeso), bool(enable_tidal_mixing), bool(enable_o2_omz),
@@ -2215,33 +2372,60 @@ def step_ogcm_voronoi(
                 idx += 9
 
             bgc_v = None
+            qt_cg: torch.Tensor | None = None
+            ct_cg: torch.Tensor | None = None
             co2_in_cg: float | torch.Tensor = 280.0
             if has_bgc:
-                from aoba.ocean_bgc import OceanBGCState
+                from aoba.ocean_bgc import OceanBGCState, _BGC_C_CORE_ATTRS, _BGC_Q_CORE_ATTRS
 
-                b_sl = inp[idx : idx + 20]
-                co2_in_cg = b_sl[19]
-                idx += 20
-                if has_bgc_fe:
-                    fe_v, fec_v, omg_v = inp[idx : idx + 3]
-                    fe_sfc_v = fe_v[0]
-                    idx += 3
+                if use_bgc_packed:
+                    qt_cg = inp[idx]
+                    ct_cg = inp[idx + 1]
+                    b_sl = inp[idx + 2 : idx + 12]
+                    co2_in_cg = b_sl[8]
+                    idx += 12
+                    if has_bgc_o2:
+                        fgo2_v, den_v, omz_v, n2f_v = inp[idx : idx + 4]
+                        idx += 4
+                        o2_v, o2c_v = qt_cg[9], ct_cg[4]
+                    else:
+                        fgo2_v = den_v = omz_v = n2f_v = o2_v = o2c_v = None
+                    bgc_v = OceanBGCState(
+                        no3=qt_cg[0], phy=qt_cg[1], phy_c=qt_cg[2], zoo=qt_cg[3],
+                        det_n=qt_cg[4], det_c=qt_cg[5], dic=qt_cg[6], alk=qt_cg[7],
+                        no3_comp=ct_cg[0], dic_comp=ct_cg[1], alk_comp=ct_cg[2],
+                        chl=b_sl[0], npp_c=b_sl[1], c_to_n_phy=b_sl[2], fgco2=b_sl[3],
+                        spco2_uatm=b_sl[4], ph_sfc=b_sl[5], intpp=b_sl[6], epc100=b_sl[7],
+                        fe_sfc=qt_cg[8, 0], fe=qt_cg[8], fe_comp=ct_cg[3], omega_calc_bot=b_sl[9],
+                        o2=o2_v, o2_comp=o2c_v, fgo2=fgo2_v,
+                        denit_moln_m2s=den_v, omz_col_frac=omz_v, n2fix_moln_m2s=n2f_v,
+                    )
+                    setattr(bgc_v, "_qt_buf", qt_cg)
+                    setattr(bgc_v, "_ct_buf", ct_cg)
                 else:
-                    fe_v = fec_v = omg_v = fe_sfc_v = None
-                if has_bgc_o2:
-                    o2_v, o2c_v, fgo2_v, den_v, omz_v, n2f_v = inp[idx : idx + 6]
-                    idx += 6
-                else:
-                    o2_v = o2c_v = fgo2_v = den_v = omz_v = n2f_v = None
-                bgc_v = OceanBGCState(
-                    no3=b_sl[0], phy=b_sl[1], zoo=b_sl[2], det_n=b_sl[3], det_c=b_sl[4],
-                    dic=b_sl[5], alk=b_sl[6], no3_comp=b_sl[7], dic_comp=b_sl[8], alk_comp=b_sl[9],
-                    chl=b_sl[10], npp_c=b_sl[11], c_to_n_phy=b_sl[12], fgco2=b_sl[13],
-                    spco2_uatm=b_sl[14], ph_sfc=b_sl[15], intpp=b_sl[16], epc100=b_sl[17],
-                    phy_c=b_sl[18], fe_sfc=fe_sfc_v, fe=fe_v, fe_comp=fec_v, omega_calc_bot=omg_v,
-                    o2=o2_v, o2_comp=o2c_v, fgo2=fgo2_v,
-                    denit_moln_m2s=den_v, omz_col_frac=omz_v, n2fix_moln_m2s=n2f_v,
-                )
+                    b_sl = inp[idx : idx + 20]
+                    co2_in_cg = b_sl[19]
+                    idx += 20
+                    if has_bgc_fe:
+                        fe_v, fec_v, omg_v = inp[idx : idx + 3]
+                        fe_sfc_v = fe_v[0]
+                        idx += 3
+                    else:
+                        fe_v = fec_v = omg_v = fe_sfc_v = None
+                    if has_bgc_o2:
+                        o2_v, o2c_v, fgo2_v, den_v, omz_v, n2f_v = inp[idx : idx + 6]
+                        idx += 6
+                    else:
+                        o2_v = o2c_v = fgo2_v = den_v = omz_v = n2f_v = None
+                    bgc_v = OceanBGCState(
+                        no3=b_sl[0], phy=b_sl[1], zoo=b_sl[2], det_n=b_sl[3], det_c=b_sl[4],
+                        dic=b_sl[5], alk=b_sl[6], no3_comp=b_sl[7], dic_comp=b_sl[8], alk_comp=b_sl[9],
+                        chl=b_sl[10], npp_c=b_sl[11], c_to_n_phy=b_sl[12], fgco2=b_sl[13],
+                        spco2_uatm=b_sl[14], ph_sfc=b_sl[15], intpp=b_sl[16], epc100=b_sl[17],
+                        phy_c=b_sl[18], fe_sfc=fe_sfc_v, fe=fe_v, fe_comp=fec_v, omega_calc_bot=omg_v,
+                        o2=o2_v, o2_comp=o2c_v, fgo2=fgo2_v,
+                        denit_moln_m2s=den_v, omz_col_frac=omz_v, n2fix_moln_m2s=n2f_v,
+                    )
 
             acc_i = tuple(inp[idx : idx + 10]) if has_bgc_acc_in else None
             if has_bgc_acc_in:
@@ -2309,22 +2493,45 @@ def step_ogcm_voronoi(
                     evp_v.sigma_2, evp_v.sigma_12, evp_v.v_cat_comp,
                 ])
             if has_bgc and bgc_v is not None:
-                res.extend([
-                    bgc_v.no3, bgc_v.phy, bgc_v.zoo, bgc_v.det_n, bgc_v.det_c,
-                    bgc_v.dic, bgc_v.alk, bgc_v.no3_comp, bgc_v.dic_comp, bgc_v.alk_comp,
-                    bgc_v.chl, bgc_v.npp_c, bgc_v.c_to_n_phy, bgc_v.fgco2,
-                    bgc_v.spco2_uatm, bgc_v.ph_sfc, bgc_v.intpp, bgc_v.epc100,
-                    bgc_v.phy_c,
-                ])
-                if has_bgc_fe and bgc_v.fe is not None and bgc_v.fe_comp is not None and bgc_v.omega_calc_bot is not None:
-                    res.extend([bgc_v.fe, bgc_v.fe_comp, bgc_v.omega_calc_bot])
-                if has_bgc_o2 and bgc_v.o2 is not None and bgc_v.o2_comp is not None:
-                    assert bgc_v.fgo2 is not None and bgc_v.denit_moln_m2s is not None
-                    assert bgc_v.omz_col_frac is not None and bgc_v.n2fix_moln_m2s is not None
+                if use_bgc_packed and qt_cg is not None and ct_cg is not None:
+                    _qa_all = _BGC_Q_CORE_ATTRS + (("o2",) if has_bgc_o2 else ())
+                    _ca_all = _BGC_C_CORE_ATTRS + (("o2_comp",) if has_bgc_o2 else ())
+                    for _qi, _qa in enumerate(_qa_all):
+                        _qv = getattr(bgc_v, _qa)
+                        if _qv.data_ptr() != qt_cg[_qi].data_ptr():
+                            qt_cg[_qi].copy_(_qv)
+                    for _ci, _ca in enumerate(_ca_all):
+                        _cv = getattr(bgc_v, _ca)
+                        if _cv.data_ptr() != ct_cg[_ci].data_ptr():
+                            ct_cg[_ci].copy_(_cv)
+                    assert bgc_v.omega_calc_bot is not None
                     res.extend([
-                        bgc_v.o2, bgc_v.o2_comp, bgc_v.fgo2,
-                        bgc_v.denit_moln_m2s, bgc_v.omz_col_frac, bgc_v.n2fix_moln_m2s,
+                        qt_cg, ct_cg,
+                        bgc_v.chl, bgc_v.npp_c, bgc_v.c_to_n_phy, bgc_v.fgco2,
+                        bgc_v.spco2_uatm, bgc_v.ph_sfc, bgc_v.intpp, bgc_v.epc100,
+                        bgc_v.omega_calc_bot,
                     ])
+                    if has_bgc_o2:
+                        assert bgc_v.fgo2 is not None and bgc_v.denit_moln_m2s is not None
+                        assert bgc_v.omz_col_frac is not None and bgc_v.n2fix_moln_m2s is not None
+                        res.extend([bgc_v.fgo2, bgc_v.denit_moln_m2s, bgc_v.omz_col_frac, bgc_v.n2fix_moln_m2s])
+                else:
+                    res.extend([
+                        bgc_v.no3, bgc_v.phy, bgc_v.zoo, bgc_v.det_n, bgc_v.det_c,
+                        bgc_v.dic, bgc_v.alk, bgc_v.no3_comp, bgc_v.dic_comp, bgc_v.alk_comp,
+                        bgc_v.chl, bgc_v.npp_c, bgc_v.c_to_n_phy, bgc_v.fgco2,
+                        bgc_v.spco2_uatm, bgc_v.ph_sfc, bgc_v.intpp, bgc_v.epc100,
+                        bgc_v.phy_c,
+                    ])
+                    if has_bgc_fe and bgc_v.fe is not None and bgc_v.fe_comp is not None and bgc_v.omega_calc_bot is not None:
+                        res.extend([bgc_v.fe, bgc_v.fe_comp, bgc_v.omega_calc_bot])
+                    if has_bgc_o2 and bgc_v.o2 is not None and bgc_v.o2_comp is not None:
+                        assert bgc_v.fgo2 is not None and bgc_v.denit_moln_m2s is not None
+                        assert bgc_v.omz_col_frac is not None and bgc_v.n2fix_moln_m2s is not None
+                        res.extend([
+                            bgc_v.o2, bgc_v.o2_comp, bgc_v.fgo2,
+                            bgc_v.denit_moln_m2s, bgc_v.omz_col_frac, bgc_v.n2fix_moln_m2s,
+                        ])
             if ret_bgc_acc and acc_out_cg is not None:
                 res.extend(acc_out_cg)
             if has_u_vert and ogcm_v.u_vert_xyz is not None:
@@ -2335,97 +2542,115 @@ def step_ogcm_voronoi(
             return res
 
         out = run_cuda_graph_cached(
-            g_key, live_in, _cg_body, warmup_calls=2, clone_outputs=False, pool_tag="ocean",
+            g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False,
+            pool_tag="ocean_bgc" if has_bgc else "ocean",
+            reuse_warmup_outputs=True,
         )
-        ogcm.temp.copy_(out[0])
-        ogcm.sal.copy_(out[1])
-        ogcm.t_comp.copy_(out[2])
-        ogcm.s_comp.copy_(out[3])
-        ogcm.u_edge.copy_(out[4])
-        ogcm.u_baro.copy_(out[5])
-        ogcm.eta.copy_(out[6])
-        ogcm.m_seaice_prev.copy_(out[7])
-        if ogcm.h_bl is not None and ogcm.h_bl.shape == out[8].shape:
-            ogcm.h_bl.copy_(out[8])
-        else:
-            ogcm.h_bl = out[8].clone()
-        if ogcm.w_vel.shape == out[9].shape:
-            ogcm.w_vel.copy_(out[9])
-        else:
-            ogcm.w_vel = out[9].clone()
-        if ogcm.kv_last is not None and ogcm.kv_last.shape == out[10].shape:
-            ogcm.kv_last.copy_(out[10])
-        else:
-            ogcm.kv_last = out[10].clone()
-        sfc.t_ocean_ml.copy_(out[11])
-        if getattr(sfc, "s_ocean_ml", None) is not None and sfc.s_ocean_ml is not None:
-            sfc.s_ocean_ml.copy_(torch.where(ogcm.wet_c[0], out[1][0], sfc.s_ocean_ml))
-        sfc.m_seaice.copy_(out[12])
-        sfc.swe_seaice.copy_(out[13])
+        # Rebind owned 3D/2D ocean, sea-ice EVP, and BGC state tensors directly to the
+        # CUDA-graph static outputs (avoiding ~1.35 GB/step of redundant D2D copies),
+        # keeping in-place _foreach_copy_grouped only for shared sfc/scalar/acc buffers.
+        (
+            ogcm.temp,
+            ogcm.sal,
+            ogcm.t_comp,
+            ogcm.s_comp,
+            ogcm.u_edge,
+            ogcm.u_baro,
+            ogcm.eta,
+            ogcm.m_seaice_prev,
+            ogcm.h_bl,
+            ogcm.w_vel,
+            ogcm.kv_last,
+        ) = out[0:11]
+        ogcm.swe_seaice_prev = out[-1]
+        cp_dst: list[torch.Tensor] = [
+            sfc.t_ocean_ml,
+            sfc.m_seaice,
+            sfc.swe_seaice,
+            ogcm.eta_eustatic_m_t,
+            ogcm.eta_eustatic_comp_t,
+        ]
+        cp_src: list[torch.Tensor] = [
+            out[11],
+            out[12],
+            out[13],
+            out[-3],
+            out[-2],
+        ]
         o_idx = 14
         if has_evp and ogcm.seaice_evp is not None:
-            ogcm.seaice_evp.a_cat.copy_(out[o_idx])
-            ogcm.seaice_evp.v_cat.copy_(out[o_idx + 1])
-            ogcm.seaice_evp.u_ice_e.copy_(out[o_idx + 2])
-            ogcm.seaice_evp.sigma_1.copy_(out[o_idx + 3])
-            ogcm.seaice_evp.sigma_s.copy_(out[o_idx + 4])
-            ogcm.seaice_evp.m_seaice_sync.copy_(out[o_idx + 5])
-            if ogcm.seaice_evp.sigma_2 is not None:
-                ogcm.seaice_evp.sigma_2.copy_(out[o_idx + 6])
-            if ogcm.seaice_evp.sigma_12 is not None:
-                ogcm.seaice_evp.sigma_12.copy_(out[o_idx + 7])
-            if ogcm.seaice_evp.v_cat_comp is not None:
-                ogcm.seaice_evp.v_cat_comp.copy_(out[o_idx + 8])
+            evp_dst = ogcm.seaice_evp
+            (
+                evp_dst.a_cat,
+                evp_dst.v_cat,
+                evp_dst.u_ice_e,
+                evp_dst.sigma_1,
+                evp_dst.sigma_s,
+                evp_dst.m_seaice_sync,
+            ) = out[o_idx : o_idx + 6]
+            if evp_dst.sigma_2 is not None:
+                evp_dst.sigma_2 = out[o_idx + 6]
+            if evp_dst.sigma_12 is not None:
+                evp_dst.sigma_12 = out[o_idx + 7]
+            if evp_dst.v_cat_comp is not None:
+                evp_dst.v_cat_comp = out[o_idx + 8]
             o_idx += 9
         if has_bgc and ogcm.bgc is not None:
             b_dst = ogcm.bgc
-            b_dst.no3.copy_(out[o_idx])
-            b_dst.phy.copy_(out[o_idx + 1])
-            b_dst.zoo.copy_(out[o_idx + 2])
-            b_dst.det_n.copy_(out[o_idx + 3])
-            b_dst.det_c.copy_(out[o_idx + 4])
-            b_dst.dic.copy_(out[o_idx + 5])
-            b_dst.alk.copy_(out[o_idx + 6])
-            b_dst.no3_comp.copy_(out[o_idx + 7])
-            b_dst.dic_comp.copy_(out[o_idx + 8])
-            b_dst.alk_comp.copy_(out[o_idx + 9])
-            b_dst.chl.copy_(out[o_idx + 10])
-            b_dst.npp_c.copy_(out[o_idx + 11])
-            b_dst.c_to_n_phy.copy_(out[o_idx + 12])
-            b_dst.fgco2.copy_(out[o_idx + 13])
-            b_dst.spco2_uatm.copy_(out[o_idx + 14])
-            b_dst.ph_sfc.copy_(out[o_idx + 15])
-            b_dst.intpp.copy_(out[o_idx + 16])
-            b_dst.epc100.copy_(out[o_idx + 17])
-            if b_dst.phy_c is not None:
-                b_dst.phy_c.copy_(out[o_idx + 18])
-            o_idx += 19
-            if has_bgc_fe and b_dst.fe is not None and b_dst.fe_comp is not None and b_dst.omega_calc_bot is not None:
-                b_dst.fe.copy_(out[o_idx])
-                b_dst.fe_comp.copy_(out[o_idx + 1])
-                b_dst.omega_calc_bot.copy_(out[o_idx + 2])
+            if use_bgc_packed:
+                qt_out, ct_out = out[o_idx], out[o_idx + 1]
+                setattr(b_dst, "_qt_buf", qt_out)
+                setattr(b_dst, "_ct_buf", ct_out)
+                b_dst.no3, b_dst.phy, b_dst.phy_c = qt_out[0], qt_out[1], qt_out[2]
+                b_dst.zoo, b_dst.det_n, b_dst.det_c = qt_out[3], qt_out[4], qt_out[5]
+                b_dst.dic, b_dst.alk, b_dst.fe = qt_out[6], qt_out[7], qt_out[8]
+                b_dst.no3_comp, b_dst.dic_comp, b_dst.alk_comp, b_dst.fe_comp = ct_out[0], ct_out[1], ct_out[2], ct_out[3]
                 b_dst.fe_sfc = b_dst.fe[0]
-                o_idx += 3
-            if has_bgc_o2 and b_dst.o2 is not None and b_dst.o2_comp is not None:
-                assert b_dst.fgo2 is not None and b_dst.denit_moln_m2s is not None
-                assert b_dst.omz_col_frac is not None and b_dst.n2fix_moln_m2s is not None
-                b_dst.o2.copy_(out[o_idx])
-                b_dst.o2_comp.copy_(out[o_idx + 1])
-                b_dst.fgo2.copy_(out[o_idx + 2])
-                b_dst.denit_moln_m2s.copy_(out[o_idx + 3])
-                b_dst.omz_col_frac.copy_(out[o_idx + 4])
-                b_dst.n2fix_moln_m2s.copy_(out[o_idx + 5])
-                o_idx += 6
+                (
+                    b_dst.chl, b_dst.npp_c, b_dst.c_to_n_phy, b_dst.fgco2,
+                    b_dst.spco2_uatm, b_dst.ph_sfc, b_dst.intpp, b_dst.epc100,
+                    b_dst.omega_calc_bot,
+                ) = out[o_idx + 2 : o_idx + 11]
+                o_idx += 11
+                if has_bgc_o2:
+                    b_dst.o2, b_dst.o2_comp = qt_out[9], ct_out[4]
+                    b_dst.fgo2, b_dst.denit_moln_m2s, b_dst.omz_col_frac, b_dst.n2fix_moln_m2s = out[o_idx : o_idx + 4]
+                    o_idx += 4
+            else:
+                bgc_attrs: list[str] = [
+                    "no3", "phy", "zoo", "det_n", "det_c", "dic", "alk",
+                    "no3_comp", "dic_comp", "alk_comp", "chl", "npp_c", "c_to_n_phy",
+                    "fgco2", "spco2_uatm", "ph_sfc", "intpp", "epc100",
+                ]
+                bgc_src: list[torch.Tensor] = list(out[o_idx : o_idx + 18])
+                if b_dst.phy_c is not None:
+                    bgc_attrs.append("phy_c")
+                    bgc_src.append(out[o_idx + 18])
+                o_idx += 19
+                if has_bgc_fe and b_dst.fe is not None and b_dst.fe_comp is not None and b_dst.omega_calc_bot is not None:
+                    bgc_attrs.extend(("fe", "fe_comp", "omega_calc_bot"))
+                    bgc_src.extend(out[o_idx : o_idx + 3])
+                    o_idx += 3
+                if has_bgc_o2 and b_dst.o2 is not None and b_dst.o2_comp is not None:
+                    assert b_dst.fgo2 is not None and b_dst.denit_moln_m2s is not None
+                    assert b_dst.omz_col_frac is not None and b_dst.n2fix_moln_m2s is not None
+                    bgc_attrs.extend(("o2", "o2_comp", "fgo2", "denit_moln_m2s", "omz_col_frac", "n2fix_moln_m2s"))
+                    bgc_src.extend(out[o_idx : o_idx + 6])
+                    o_idx += 6
+                for _ba, _bt in zip(bgc_attrs, bgc_src):
+                    setattr(b_dst, _ba, _bt)
         if ret_bgc_acc and acc_store is not None:
-            for _ai in range(10):
-                acc_store[_ai].copy_(out[o_idx + _ai])
+            cp_dst.extend(acc_store)
+            cp_src.extend(out[o_idx : o_idx + 10])
             o_idx += 10
         if has_u_vert and ogcm.u_vert_xyz is not None:
-            ogcm.u_vert_xyz.copy_(out[o_idx])
+            ogcm.u_vert_xyz = out[o_idx]
             o_idx += 1
-        ogcm.eta_eustatic_m_t.copy_(out[-3])
-        ogcm.eta_eustatic_comp_t.copy_(out[-2])
-        ogcm.swe_seaice_prev.copy_(out[-1])
+        _foreach_copy_grouped(cp_dst, cp_src)
+        if has_bgc and ogcm.bgc is not None and has_bgc_fe and ogcm.bgc.fe is not None:
+            ogcm.bgc.fe_sfc = ogcm.bgc.fe[0]
+        if getattr(sfc, "s_ocean_ml", None) is not None and sfc.s_ocean_ml is not None:
+            sfc.s_ocean_ml.copy_(torch.where(ogcm.wet_c[0], out[1][0], sfc.s_ocean_ml))
         if bgc_active_any and bgc_stride_k > 1:
             setattr(ogcm, "_bgc_stride_phase", 0 if do_bgc_now else (phase + 1))
         return
@@ -2452,8 +2677,7 @@ def step_ogcm_voronoi(
         bgc_stride_k=bgc_stride_k,
     )
     if acc_out is not None and acc_store is not None:
-        for _ai in range(10):
-            acc_store[_ai].copy_(acc_out[_ai])
+        torch._foreach_copy_(list(acc_store), list(acc_out[:10]))
     if bgc_active_any and bgc_stride_k > 1:
         setattr(ogcm, "_bgc_stride_phase", 0 if do_bgc_now else (phase + 1))
 
@@ -2538,37 +2762,58 @@ def _step_ogcm_voronoi_impl(
 
     # Conservatively spread coastal river/calving plumes across 3 wet-cell Voronoi rings (~150 km)
     # to eliminate single-pixel freshwater & calving spikes while conserving global sum(area * flux).
-    area_c_f = mesh.area_cell.to(device=dev, dtype=dtype)
-    a_edge_pl = 0.10 * torch.minimum(area_c_f[c0], area_c_f[c1]) * wet_ef[0]
+    a_edge_pl = cache.get("a_edge_pl")
+    if a_edge_pl is None:
+        area_c_f = mesh.area_cell.to(device=dev, dtype=dtype)
+        a_edge_pl = 0.10 * torch.minimum(area_c_f[c0], area_c_f[c1]) * wet_ef[0]
+        cache["a_edge_pl"] = a_edge_pl
     inv_ac = cache["inv_area_c"]
+    rq_coast = torch.stack([r_coast, q_calve], dim=0)
+    a_edge_pl_b = a_edge_pl.unsqueeze(0)
+    inv_ac_b = inv_ac.unsqueeze(0)
     for _ in range(3):
-        fl_r = a_edge_pl * (r_coast[c0] - r_coast[c1])
-        r_coast = r_coast + torch.zeros_like(r_coast).scatter_add_(0, c1, fl_r).scatter_add_(0, c0, -fl_r) * inv_ac
-        fl_q = a_edge_pl * (q_calve[c0] - q_calve[c1])
-        q_calve = q_calve + torch.zeros_like(q_calve).scatter_add_(0, c1, fl_q).scatter_add_(0, c0, -fl_q) * inv_ac
+        fl_rq = a_edge_pl_b * (rq_coast[:, c0] - rq_coast[:, c1])
+        acc_rq = torch.zeros_like(rq_coast)
+        acc_rq.scatter_add_(1, c1.unsqueeze(0).expand(2, -1), fl_rq)
+        acc_rq.scatter_add_(1, c0.unsqueeze(0).expand(2, -1), -fl_rq)
+        rq_coast = rq_coast + acc_rq * inv_ac_b
+    r_coast, q_calve = rq_coast[0], rq_coast[1]
 
     apply_sw = (sw_net_ocn is not None) and (nzo >= 2)
     sw_in = sw_net_ocn if sw_net_ocn is not None else torch.zeros_like(sfc.t_ocean_ml)
     z_c_2d = ogcm.z_c.unsqueeze(1)
     z_int_m = ogcm.z_w[1:-1].unsqueeze(1)
+    use_gpu_ogcm = get_active_gpu_backend(dev) in ("mps", "cuda") and ogcm.temp.dtype == torch.float32
+    c0_i32 = cache["c0_i32"]
+    c1_i32 = cache["c1_i32"]
+    eoc_i32 = cache["eoc_i32"]
     chl_arr = getattr(ogcm.bgc, "chl", None) if getattr(ogcm, "bgc", None) is not None else None
     if apply_sw and chl_arr is not None:
         # Manizza et al. (2005, GRL) / Morel (1988) chlorophyll-modulated solar attenuation:
         # biogenic Chl traps shortwave heating near upwelling/bloom surfaces while allowing deeper
         # clear-water penetration into oligotrophic subtropical gyres (preserves column heat identically).
-        chl_0 = torch.clamp(chl_arr[0].to(device=dev, dtype=dtype), 0.01, 10.0).unsqueeze(0)
-        z_w_col = torch.clamp(ogcm.z_w.unsqueeze(1), min=0.0)
-        k_vis = (1.0 / SW_PEN_ZETA2_M) + 0.052 * torch.pow(chl_0, 0.658)
-        trans_w_dyn = SW_PEN_R * torch.exp(-z_w_col / SW_PEN_ZETA1_M) + (1.0 - SW_PEN_R) * torch.exp(-z_w_col * k_vis)
-        d_trans_dyn = trans_w_dyn[:-1] - trans_w_dyn[1:]
-        f_raw_dyn = torch.where(cache["is_deepest_c"], trans_w_dyn[:-1], d_trans_dyn)
-        frac_sub_use = torch.cat([torch.zeros_like(wet_cf[0:1]), f_raw_dyn[1:] * wet_cf[1:]], dim=0).contiguous()
-        frac_out_0_use = frac_sub_use[1:].sum(dim=0).contiguous()
+        z_w_col = torch.clamp(ogcm.z_w, min=0.0)
+        if use_gpu_ogcm:
+            frac_sub_use, frac_out_0_use = dispatch_ogcm_chl_sw_atten_metal(
+                chl_0_1d=chl_arr[0],
+                z_w_col=z_w_col,
+                wet_cf=wet_cf,
+                sw_pen_r=SW_PEN_R,
+                sw_pen_zeta1=SW_PEN_ZETA1_M,
+                sw_pen_zeta2=SW_PEN_ZETA2_M,
+            )
+        else:
+            chl_sw_fn = maybe_cuda_compile(_ogcm_chl_sw_atten_pure, device=dev)
+            frac_sub_use, frac_out_0_use = chl_sw_fn(
+                chl_arr[0].to(device=dev, dtype=dtype),
+                z_w_col.unsqueeze(1),
+                cache["is_deepest_c"],
+                wet_cf,
+            )
     else:
         frac_out_0_use = cache["frac_out_0"]
         frac_sub_use = cache["frac_sub"]
 
-    use_gpu_ogcm = get_active_gpu_backend(dev) in ("mps", "cuda") and ogcm.temp.dtype == torch.float32
     pin_ocn_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
     h0_old_eff = torch.maximum(h_c_safe[0] + (ogcm.eta * is_ocn_f), 0.5 * h_c_safe[0])
     h_c_safe_pre = torch.cat([h0_old_eff.unsqueeze(0), h_c_safe[1:]], dim=0)
@@ -2587,13 +2832,14 @@ def _step_ogcm_voronoi_impl(
             eos_b0=EOS_BETA0,
             dm_swe_ice=dm_swe_thermo,
         )
-        ice_atten = 1.0 - 0.85 * torch.clamp(f_seaice, 0.0, 1.0)
-        tx_ocn = -ice_atten * tau_x_sfc
-        ty_ocn = -ice_atten * tau_y_sfc
-        u_star_o = torch.sqrt(torch.sqrt(tx_ocn * tx_ocn + ty_ocn * ty_ocn + 1.0e-12) / C.RHO_SEAWATER)
-        tx_e = 0.5 * (tx_ocn[c0] + tx_ocn[c1])
-        ty_e = 0.5 * (ty_ocn[c0] + ty_ocn[c1])
-        tau_n_e = (tx_e * mesh.east_normal_edge + ty_e * mesh.north_normal_edge) * wet_ef[0]
+        if not (ogcm.seaice_evp is not None and enable_seaice_drift):
+            ice_atten = 1.0 - 0.85 * torch.clamp(f_seaice, 0.0, 1.0)
+            tx_ocn = -ice_atten * tau_x_sfc
+            ty_ocn = -ice_atten * tau_y_sfc
+            u_star_o = torch.sqrt(torch.sqrt(tx_ocn * tx_ocn + ty_ocn * ty_ocn + 1.0e-12) / C.RHO_SEAWATER)
+            tx_e = 0.5 * (tx_ocn[c0] + tx_ocn[c1])
+            ty_e = 0.5 * (ty_ocn[c0] + ty_ocn[c1])
+            tau_n_e = (tx_e * mesh.east_normal_edge + ty_e * mesh.north_normal_edge) * wet_ef[0]
     else:
         pre_kpp_fn = maybe_cuda_compile(_ogcm_pre_kpp_core, device=dev)
         (
@@ -2635,17 +2881,28 @@ def _step_ogcm_voronoi_impl(
         u_star_o = torch.sqrt(((1.0 - a_tot) * tau_air_mag + tau_ice_mag) / C.RHO_SEAWATER)
 
     # 3b. Reconstruct 3D cell-centered ocean currents, evaluate C-grid edge shear & diagnose KPP-LT
-    u = ogcm.u_edge * wet_ef
-    if not pin_ocn_ws:
+    if pin_ocn_ws:
+        ogcm.u_edge.mul_(wet_ef)
+        u = ogcm.u_edge
+    else:
+        u = ogcm.u_edge * wet_ef
         ogcm.u_edge = u
     u_cell, v_cell = reconstruct_cell_winds(mesh, u)
     s2_edge_c: torch.Tensor | None = None
     if int(nzo) >= 2:
-        du_int_e = ((u[1:] - u[:-1]) / cache["dz_int_e"]) * wet_int_ef
-        wv_du2 = cache["w_vor_edge"].unsqueeze(0) * (du_int_e * du_int_e)
         if use_gpu_ogcm:
-            s2_edge_c = (2.0 * dispatch_scvt_weighted_edge_sum_metal(mesh, wv_du2, cache["active_w_c"])) * wet_int_cf
+            s2_edge_c = dispatch_ogcm_s2_edge_cell_metal(
+                u=u,
+                eoc_i32=eoc_i32,
+                active_w_c=cache["active_w_c"],
+                w_vor_edge=cache["w_vor_edge"],
+                dz_int_e=cache["dz_int_e"],
+                wet_int_ef=wet_int_ef,
+                wet_int_cf=wet_int_cf,
+            )
         else:
+            du_int_e = ((u[1:] - u[:-1]) / cache["dz_int_e"]) * wet_int_ef
+            wv_du2 = cache["w_vor_edge"].unsqueeze(0) * (du_int_e * du_int_e)
             s2_edge_c = (
                 2.0 * (wv_du2[:, mesh.edges_on_cell] * cache["active_eoc"].unsqueeze(0)).sum(dim=-1) * cache["inv_area_c"].unsqueeze(0)
             ) * wet_int_cf
@@ -2724,9 +2981,18 @@ def _step_ogcm_voronoi_impl(
                     div_buf=ws_bc["div"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap4"],
                 )
                 lap4_w.mul_(dc2)
-                wv_u2 = w_vor_edge.unsqueeze(0) * (u * u)
-                ke_cell = 0.5 * dispatch_scvt_weighted_edge_sum_metal(mesh, wv_u2, active_w_c) * wet_cf
-                p_b = (p_baroc + p_bt0 + C.RHO_SEAWATER * ke_cell) * wet_cf
+                p_b = dispatch_ogcm_ke_pbern_cell_metal(
+                    u=u,
+                    p_baroc=p_baroc,
+                    eta_old=eta_old,
+                    eoc_i32=eoc_i32,
+                    active_w_c=active_w_c,
+                    w_vor_edge=w_vor_edge,
+                    wet_cf=wet_cf,
+                    rho_sw=C.RHO_SEAWATER,
+                    gravity=C.GRAVITY,
+                    a_div=0.0,
+                )
                 ff = dispatch_ogcm_baroclinic_f_fixed_metal(
                     mesh,
                     p_baroc=p_b, lap2_u=lap2_w, lap4_u=lap4_w, tau_n_e=tau_n_e,
@@ -2831,10 +3097,20 @@ def _step_ogcm_voronoi_impl(
             div_buf=ws_bc["div"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap4"],
         )
         lap4_u.mul_(dc2)
-        w_vor_u2 = w_vor_edge.unsqueeze(0) * (u * u)
-        ke_c = 0.5 * dispatch_scvt_weighted_edge_sum_metal(mesh, w_vor_u2, active_w_c) * wet_cf
         # Fold `p_bt0` and `+a_div * grad(div u)` directly into Bernoulli potential `-inv_rho * grad(p_bern)`
-        p_bern = (p_baroc + p_bt0 + C.RHO_SEAWATER * (ke_c - a_div * ws_bc["div_u"])) * wet_cf
+        p_bern = dispatch_ogcm_ke_pbern_cell_metal(
+            u=u,
+            p_baroc=p_baroc,
+            eta_old=eta_old,
+            eoc_i32=eoc_i32,
+            active_w_c=active_w_c,
+            w_vor_edge=w_vor_edge,
+            wet_cf=wet_cf,
+            rho_sw=C.RHO_SEAWATER,
+            gravity=C.GRAVITY,
+            a_div=a_div,
+            div_u=ws_bc["div_u"],
+        )
 
         # Fused GPU baroclinic RK3 + wet-skipping TRiSK Coriolis + vertical momentum advection
         f_fixed = dispatch_ogcm_baroclinic_f_fixed_metal(
@@ -2935,32 +3211,25 @@ def _step_ogcm_voronoi_impl(
     n_bt = max(1, min(int(math.ceil(dt / max(dt_bt_cfl, 1.0))), 512))
     dt_bt = dt / float(n_bt)
 
-    u_prev_baro = (u * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
+    u_prev_baro = (
+        dispatch_ogcm_baro_vsum_edge_metal(u=u, h_e=h_e, h_col_e_safe=h_col_e_safe, ocn_e0f=ocn_e0f)
+        if use_gpu_ogcm
+        else (u * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
+    )
     u = None  # type: ignore[assignment]
     g_inv_dc = -C.GRAVITY * inv_dc_edge
     eoc = mesh.edges_on_cell  # [nc, 6]
     div_w = cache["div_w"]
 
-    if get_active_gpu_backend(dev) in ("mps", "cuda"):
-        c0_i32 = cache.get("c0_i32")
-        if c0_i32 is None:
-            c0_i32 = c0.to(torch.int32).contiguous()
-            c1_i32 = c1.to(torch.int32).contiguous()
-            eoc_i32 = eoc.to(torch.int32).contiguous()
-            cache["c0_i32"] = c0_i32
-            cache["c1_i32"] = c1_i32
-            cache["eoc_i32"] = eoc_i32
-        else:
-            c1_i32 = cache["c1_i32"]
-            eoc_i32 = cache["eoc_i32"]
+    if use_gpu_ogcm:
         u_star = u_star_raw.mul_(wet_ef)
         u_star_raw = None  # type: ignore[assignment]
-        u_star_baro = (u_star * h_e).sum(dim=0) / h_col_e_safe * ocn_e0f
+        u_star_baro = dispatch_ogcm_baro_vsum_edge_metal(u=u_star, h_e=h_e, h_col_e_safe=h_col_e_safe, ocn_e0f=ocn_e0f)
         r_bt_pert = 1.0 / max(dt, 1.0)
         pgf_bt0 = g_inv_dc * (eta_old[c1] - eta_old[c0]) * ocn_e0f
         f_baro = (u_star_baro - u_prev_baro) / max(dt, 1.0) - pgf_bt0 + r_bt_pert * u_prev_baro
         u_bt, u_bt_mean = dispatch_ogcm_barotropic_rk3_metal(
-            u_bt_init=ogcm.u_baro * ocn_e0f,
+            u_bt_init=(ogcm.u_baro.mul_(ocn_e0f) if pin_ocn_ws else (ogcm.u_baro * ocn_e0f)),
             eta_init=eta_old,
             f_baro=f_baro,
             g_inv_dc=g_inv_dc,
@@ -2995,6 +3264,27 @@ def _step_ogcm_voronoi_impl(
     if active_w_c is None:
         active_w_c = (active_eoc * inv_area_c.unsqueeze(-1)).contiguous()
         cache["active_w_c"] = active_w_c
+    # P-5: Enforce zero wet-ocean area-weighted mean on dynamical free-surface eta (Boussinesq gauge)
+    # and integrate global net freshwater/calving into eustatic sea-level accumulator `eta_eustatic_m_t`
+    # purely on-device (normalized float32 on MPS, float64 on CUDA/CPU; zero .item() host sync).
+    a_wet = cache.get("a_wet_norm")
+    a_wet_sum = cache.get("a_wet_norm_sum")
+    if a_wet is None or a_wet_sum is None:
+        a_raw = mesh.area_cell.to(device=dev, dtype=dtype)
+        a_mean_sc = torch.clamp(a_raw.mean(), min=1.0)
+        a_wet = ((a_raw / a_mean_sc) * is_ocn_f).contiguous()
+        a_wet_sum = torch.clamp(a_wet.sum(), min=1.0e-12)
+        cache["a_wet_norm"] = a_wet
+        cache["a_wet_norm_sum"] = a_wet_sum
+    if dev.type != "mps":
+        a_w64 = cache.get("a_w64")
+        a_w64_sum = cache.get("a_w64_sum")
+        if a_w64 is None or a_w64_sum is None:
+            a_w64 = a_wet.to(torch.float64)
+            a_w64_sum = torch.clamp(a_w64.sum(), min=1.0e-12)
+            cache["a_w64"] = a_w64
+            cache["a_w64_sum"] = a_w64_sum
+
     if use_gpu_ogcm:
         u_new, sx_int, h_u_edge, s2_edge_w = dispatch_ogcm_gm_bolus_edge_metal(
             mesh,
@@ -3011,21 +3301,47 @@ def _step_ogcm_voronoi_impl(
             enable_full_redi=bool(ENABLE_FULL_REDI),
         )
         # Fused Metal/CUDA SCVT divergence (zero [nzo, nc, 6] allocation!)
-        div_hu = compute_scvt_divergence(mesh, h_u_edge) * wet_cf
-        w_up = -torch.flip(torch.cumsum(torch.flip(div_hu, dims=[0]), dim=0), dims=[0]) * wet_cf
-        z_c = torch.zeros_like(div_hu[0:1])
-        w_vel = torch.cat([z_c, w_up[1:], z_c], dim=0)
-        eta_new = torch.clamp((eta_old + dt * w_up[0]) * is_ocn_f, -5.0, 5.0)
-        h0_min = 0.5 * h_c_safe[0]
-        h0_old = torch.maximum(h_c_safe[0] + eta_old, h0_min)
-        h0_new = torch.maximum(h_c_safe[0] + eta_new, h0_min)
-        dh0_eff = h0_new - h0_old
+        div_hu = compute_scvt_divergence(mesh, h_u_edge)
         if ENABLE_FULL_REDI:
             s2_cell = dispatch_scvt_weighted_edge_sum_metal(mesh, s2_edge_w, active_w_c)
             kv_redi = (KAPPA_REDI_HORIZ * s2_cell) * wet_int_cf
         else:
             kv_redi = torch.zeros_like(wet_int_cf)
-        div_hu = w_up = s2_edge_w = None  # type: ignore[assignment]
+        if use_gpu_ogcm:
+            w_vel, w_up0 = dispatch_ogcm_w_continuity_metal(div_hu=div_hu, wet_cf=wet_cf)
+            eta_raw = torch.clamp((eta_old + dt * w_up0) * is_ocn_f, -5.0, 5.0)
+            fw_net_m_s = (r_coast + precip_cell - evap_cell) / C.RHO_SEAWATER
+            if dev.type == "mps":
+                eta_mean = (eta_raw * a_wet).sum() / a_wet_sum
+                d_eust = ((fw_net_m_s * a_wet).sum() / a_wet_sum) * float(dt)
+            else:
+                eta_mean = ((eta_raw.to(torch.float64) * a_w64).sum() / a_w64_sum).to(dtype)
+                d_eust = (((fw_net_m_s.to(torch.float64) * a_w64).sum() / a_w64_sum) * float(dt)).to(dtype)
+            eta_new = torch.clamp((eta_raw - eta_mean) * is_ocn_f, -5.0, 5.0)
+            h0_min = 0.5 * h_c_safe[0]
+            h0_new = torch.maximum(h_c_safe[0] + eta_new, h0_min)
+            dh0_eff = h0_new - torch.maximum(h_c_safe[0] + eta_old, h0_min)
+        elif dev.type == "mps":
+            div_hu_w = div_hu * wet_cf
+            w_up = -torch.flip(torch.cumsum(torch.flip(div_hu_w, dims=[0]), dim=0), dims=[0]) * wet_cf
+            z_c = torch.zeros_like(div_hu_w[0:1])
+            w_vel = torch.cat([z_c, w_up[1:], z_c], dim=0)
+            eta_raw = torch.clamp((eta_old + dt * w_up[0]) * is_ocn_f, -5.0, 5.0)
+            eta_mean = (eta_raw * a_wet).sum() / a_wet_sum
+            eta_new = torch.clamp((eta_raw - eta_mean) * is_ocn_f, -5.0, 5.0)
+            h0_min = 0.5 * h_c_safe[0]
+            h0_new = torch.maximum(h_c_safe[0] + eta_new, h0_min)
+            dh0_eff = h0_new - torch.maximum(h_c_safe[0] + eta_old, h0_min)
+            fw_net_m_s = (r_coast + precip_cell - evap_cell) / C.RHO_SEAWATER
+            d_eust = ((fw_net_m_s * a_wet).sum() / a_wet_sum) * float(dt)
+            div_hu_w = w_up = None  # type: ignore[assignment]
+        else:
+            cont_eta_fn = maybe_cuda_compile(_ogcm_continuity_eta_gauge_pure, device=dev)
+            w_vel, eta_new, h0_new, dh0_eff, d_eust = cont_eta_fn(
+                div_hu, wet_cf, eta_old, h_c_safe[0], is_ocn_f, a_w64, a_w64_sum,
+                r_coast, precip_cell, evap_cell, float(dt),
+            )
+        div_hu = s2_edge_w = None  # type: ignore[assignment]
     else:
         gm_w_fn = maybe_cuda_compile(_ogcm_gm_and_w_core, device=dev)
         u_new, sx_int, h_u_edge, w_vel, eta_new, h0_new, dh0_eff, kv_redi = gm_w_fn(
@@ -3038,34 +3354,20 @@ def _step_ogcm_voronoi_impl(
             cache["fk_coef_e"] if enable_submeso else None,
             bool(enable_submeso),
         )
-    # P-5: Enforce zero wet-ocean area-weighted mean on dynamical free-surface eta (Boussinesq gauge)
-    # and integrate global net freshwater/calving into eustatic sea-level accumulator `eta_eustatic_m_t`
-    # purely on-device (normalized float32 on MPS, float64 on CUDA/CPU; zero .item() host sync).
-    a_wet = cache.get("a_wet_norm")
-    a_wet_sum = cache.get("a_wet_norm_sum")
-    if a_wet is None or a_wet_sum is None:
-        a_raw = mesh.area_cell.to(device=dev, dtype=dtype)
-        a_mean_sc = torch.clamp(a_raw.mean(), min=1.0)
-        a_wet = ((a_raw / a_mean_sc) * is_ocn_f).contiguous()
-        a_wet_sum = torch.clamp(a_wet.sum(), min=1.0e-12)
-        cache["a_wet_norm"] = a_wet
-        cache["a_wet_norm_sum"] = a_wet_sum
-    if dev.type == "mps":
-        eta_mean = (eta_new * a_wet).sum() / a_wet_sum
-    else:
-        a_w64 = a_wet.to(torch.float64)
-        eta_mean = ((eta_new.to(torch.float64) * a_w64).sum() / torch.clamp(a_w64.sum(), min=1.0e-12)).to(dtype)
-    eta_new = torch.clamp((eta_new - eta_mean) * is_ocn_f, -5.0, 5.0)
-    h0_min = 0.5 * h_c_safe[0]
-    h0_new = torch.maximum(h_c_safe[0] + eta_new, h0_min)
-    dh0_eff = h0_new - torch.maximum(h_c_safe[0] + eta_old, h0_min)
+        if dev.type == "mps":
+            eta_mean = (eta_new * a_wet).sum() / a_wet_sum
+        else:
+            eta_mean = ((eta_new.to(torch.float64) * a_w64).sum() / a_w64_sum).to(dtype)
+        eta_new = torch.clamp((eta_new - eta_mean) * is_ocn_f, -5.0, 5.0)
+        h0_min = 0.5 * h_c_safe[0]
+        h0_new = torch.maximum(h_c_safe[0] + eta_new, h0_min)
+        dh0_eff = h0_new - torch.maximum(h_c_safe[0] + eta_old, h0_min)
 
-    fw_net_m_s = (r_coast + precip_cell - evap_cell) / C.RHO_SEAWATER
-    if dev.type == "mps":
-        d_eust = ((fw_net_m_s * a_wet).sum() / a_wet_sum) * float(dt)
-    else:
-        a_w64 = a_wet.to(torch.float64)
-        d_eust = (((fw_net_m_s.to(torch.float64) * a_w64).sum() / torch.clamp(a_w64.sum(), min=1.0e-12)) * float(dt)).to(dtype)
+        fw_net_m_s = (r_coast + precip_cell - evap_cell) / C.RHO_SEAWATER
+        if dev.type == "mps":
+            d_eust = ((fw_net_m_s * a_wet).sum() / a_wet_sum) * float(dt)
+        else:
+            d_eust = (((fw_net_m_s.to(torch.float64) * a_w64).sum() / a_w64_sum) * float(dt)).to(dtype)
     eust_prev = ogcm.eta_eustatic_m_t if ogcm.eta_eustatic_m_t is not None else torch.zeros((1,), device=dev, dtype=dtype)
     eust_comp_prev = ogcm.eta_eustatic_comp_t if ogcm.eta_eustatic_comp_t is not None else torch.zeros((1,), device=dev, dtype=dtype)
     ogcm.eta_eustatic_m_t, ogcm.eta_eustatic_comp_t = _kahan_add(eust_prev, d_eust.reshape(1), eust_comp_prev)
@@ -3077,7 +3379,7 @@ def _step_ogcm_voronoi_impl(
     ogcm.w_vel = w_vel
     # Release dead momentum intermediates/workspaces before 3D FCT tracer advection allocates its buffers
     p_baroc = p_bt0 = u_star = u_star_raw = u_vert_star = u_star_baro = u_bt_mean = None  # type: ignore[assignment]
-    maybe_reclaim_device_cache(dev, threshold_frac=0.68, release_transient_ws=(dev.type != "cuda"), ws_scope="momentum")
+    maybe_reclaim_device_cache(dev, threshold_frac=0.78, release_transient_ws=(dev.type != "cuda"), ws_scope="momentum")
 
     # 8. 3D Conservative Flux-Form Tracer Advection (Anomaly Form q' = q - q_ref to minimize float32 cancellation)
     #    + Full Rotated Redi Diffusion + KPP Non-Local Flux + Neumaier/Kahan Compensated Summation
@@ -3102,8 +3404,6 @@ def _step_ogcm_voronoi_impl(
         h_col_s = cache["h_col_safe"]
         scale_old = torch.clamp(1.0 + eta_old / h_col_s, min=0.5, max=1.5)
         scale_new = torch.clamp(1.0 + eta_new / h_col_s, min=0.5, max=1.5)
-        h_old_z = h_c * scale_old.unsqueeze(0)
-        h_new_z = h_c * scale_new.unsqueeze(0)
         # Static vertical fraction below each interior interface (cached once!)
         frac_below = cache.get("frac_below")
         if frac_below is None:
@@ -3111,19 +3411,27 @@ def _step_ogcm_voronoi_impl(
             frac_below = ((h_below[1:] / h_col_s.unsqueeze(0)) * wet_int_cf).contiguous()
             cache["frac_below"] = frac_below
         deta_dt_eff = ((eta_new - eta_old) / max(dt, 1.0)) * is_ocn_f
-        w_star_int = (w_vel[1:-1] - frac_below * deta_dt_eff.unsqueeze(0)) * wet_int_cf
-        z_w0 = torch.zeros_like(w_vel[0:1])
-        w_star = torch.cat([z_w0, w_star_int, z_w0], dim=0)
-
         ts_ref = cache.get("ts_ref_b")
         if ts_ref is None:
             ts_ref = torch.tensor([T_REF_EOS_K, S_REF_PSU], device=dev, dtype=T.dtype).view(2, 1, 1)
             cache["ts_ref_b"] = ts_ref
         if use_gpu_ogcm:
+            h_old_z, h_new_z, w_star = dispatch_ogcm_zstar_h_w_metal(
+                h_c=h_c,
+                scale_old=scale_old,
+                scale_new=scale_new,
+                deta_dt_eff=deta_dt_eff,
+                frac_below=frac_below,
+                wet_int_cf=wet_int_cf,
+                w_vel=w_vel,
+            )
+            ts_q_in, ts_c_in, ts_f_in = dispatch_ogcm_pack_ts3_metal(
+                t_in=T, s_in=S, tc_in=t_comp, sc_in=s_comp, ft_in=f_nl_t, fs_in=f_nl_s,
+            )
             ts_q, ts_c = dispatch_ogcm_fct_zstar_metal(
-                q=torch.stack([T, S], dim=0),
-                q_comp=torch.stack([t_comp, s_comp], dim=0),
-                f_nl_q=torch.stack([f_nl_t, f_nl_s], dim=0),
+                q=ts_q_in,
+                q_comp=ts_c_in,
+                f_nl_q=ts_f_in,
                 h_u_edge=h_u_edge,
                 sx_int=sx_int,
                 w_star=w_star,
@@ -3149,6 +3457,14 @@ def _step_ogcm_voronoi_impl(
                 in_place=True,
             )
         else:
+            from aoba.kernels_physics import resolve_ogcm_fct_dt_max
+
+            h_old_z = h_c * scale_old.unsqueeze(0)
+            h_new_z = h_c * scale_new.unsqueeze(0)
+            w_star_int = (w_vel[1:-1] - frac_below * deta_dt_eff.unsqueeze(0)) * wet_int_cf
+            z_w0 = torch.zeros_like(w_vel[0:1])
+            w_star = torch.cat([z_w0, w_star_int, z_w0], dim=0)
+            dt_fct_max = resolve_ogcm_fct_dt_max(dc_min, float(KAPPA_REDI_HORIZ))
             fct_b_fn = maybe_cuda_compile(_ogcm_advect_fct_zstar_batch, device=dev)
             ts_q, ts_c = fct_b_fn(
                 torch.stack([T, S], dim=0),
@@ -3157,7 +3473,7 @@ def _step_ogcm_voronoi_impl(
                 h_u_edge, sx_int, w_star, h_e_redi, h_old_z, h_new_z,
                 dz_c_int, inv_dc_edge, wet_cf, wet_ef, wet_int_cf, wet_int_ef,
                 c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
-                ts_ref, dt, bool(ENABLE_FULL_REDI),
+                ts_ref, dt, bool(ENABLE_FULL_REDI), dt_fct_max,
             )
         T, S = ts_q[0], ts_q[1]
         t_comp, s_comp = ts_c[0], ts_c[1]
@@ -3274,18 +3590,30 @@ def _step_ogcm_voronoi_impl(
             )
         elif bgc_acc_mode == 2:
             assert bgc_acc_in is not None
-            bgc_acc_out = (
-                bgc_acc_in[0],
-                bgc_acc_in[1] + h_u_edge,
-                bgc_acc_in[2] + w_bgc_cur,
-                bgc_acc_in[3] + sx_int,
-                bgc_acc_in[4] + kv,
-                bgc_acc_in[5] + par_in,
-                bgc_acc_in[6] + u10_in,
-                bgc_acc_in[7] + f_seaice,
-                bgc_acc_in[8] + dh0_eff,
-                bgc_acc_in[9] + dm_fw_cur,
-            )
+            if pin_ocn_ws:
+                bgc_acc_in[1].add_(h_u_edge)
+                bgc_acc_in[2].add_(w_bgc_cur)
+                bgc_acc_in[3].add_(sx_int)
+                bgc_acc_in[4].add_(kv)
+                bgc_acc_in[5].add_(par_in)
+                bgc_acc_in[6].add_(u10_in)
+                bgc_acc_in[7].add_(f_seaice)
+                bgc_acc_in[8].add_(dh0_eff)
+                bgc_acc_in[9].add_(dm_fw_cur)
+                bgc_acc_out = bgc_acc_in
+            else:
+                bgc_acc_out = (
+                    bgc_acc_in[0],
+                    bgc_acc_in[1] + h_u_edge,
+                    bgc_acc_in[2] + w_bgc_cur,
+                    bgc_acc_in[3] + sx_int,
+                    bgc_acc_in[4] + kv,
+                    bgc_acc_in[5] + par_in,
+                    bgc_acc_in[6] + u10_in,
+                    bgc_acc_in[7] + f_seaice,
+                    bgc_acc_in[8] + dh0_eff,
+                    bgc_acc_in[9] + dm_fw_cur,
+                )
 
     if ogcm.bgc is not None and step_bgc:
         if bgc_acc_mode == 3 and bgc_acc_in is not None and bgc_stride_k > 1:

@@ -207,16 +207,70 @@ class VolcanicSolarState:
     h2so4_strat_kgm2: torch.Tensor     # [N_cells] stratospheric H2SO4 aerosol column [kg H2SO4 m^-2]
     eruption_fired: bool = False       # Ensures configured single eruption pulse fires exactly once
     fired_event_indices: set[int] = field(default_factory=set)  # Catalog eruption indices already injected
-    # Diagnostics
-    aod_volc_mean: float = 0.0         # Global-mean stratospheric volcanic 550 nm AOD [-]
-    burden_so2_tg: float = 0.0         # Global stratospheric SO2 burden [Tg SO2]
-    burden_h2so4_tg: float = 0.0       # Global stratospheric H2SO4 burden [Tg H2SO4]
+    # Diagnostics (computed lazily on access so stepping requires zero GPU->CPU syncs)
     tsi_delta_wm2: float = 0.0         # Instantaneous solar-cycle TSI anomaly [W m^-2]
     uv_j_o2_scale: float = 1.0         # Instantaneous UV photolysis scaling factor for ozone [-]
     last_eruption_name: str = ""       # Name of most recently injected catalog eruption
     last_eruption_so2_tg: float = 0.0  # SO2 mass [Tg] of most recently injected catalog eruption
     n_eruptions_fired: int = 0         # Cumulative number of catalog eruptions injected
     bg_initialized: bool = False       # Whether cmip7_background steady loading has been initialized
+    _aod_volc_mean_val: float | None = field(default=0.0, repr=False)
+    _burden_so2_tg_val: float | None = field(default=0.0, repr=False)
+    _burden_h2so4_tg_val: float | None = field(default=0.0, repr=False)
+    _last_area_ref: torch.Tensor | None = field(default=None, repr=False)
+    _last_so2_ref: torch.Tensor | None = field(default=None, repr=False)
+    _last_h2so4_ref: torch.Tensor | None = field(default=None, repr=False)
+    _is_uniform: bool = field(default=False, repr=False)
+
+    def _refresh_burdens(self) -> None:
+        if self._last_area_ref is not None:
+            a64 = self._last_area_ref.detach().cpu().to(torch.float64)
+            a_sum = max(float(a64.sum().item()), 1.0)
+            s_tot = float((self.so2_strat_kgm2.detach().cpu().to(torch.float64) * a64).sum().item())
+            h_tot = float((self.h2so4_strat_kgm2.detach().cpu().to(torch.float64) * a64).sum().item())
+            self._burden_so2_tg_val = s_tot * 1.0e-9
+            self._burden_h2so4_tg_val = h_tot * 1.0e-9
+            self._aod_volc_mean_val = (h_tot / a_sum) * K_EXT_SW_M2_KG
+        else:
+            if self._burden_so2_tg_val is None:
+                self._burden_so2_tg_val = 0.0
+            if self._burden_h2so4_tg_val is None:
+                self._burden_h2so4_tg_val = 0.0
+            if self._aod_volc_mean_val is None:
+                self._aod_volc_mean_val = float(self.h2so4_strat_kgm2.detach().mean().item()) * K_EXT_SW_M2_KG if self.h2so4_strat_kgm2.numel() > 0 else 0.0
+
+    @property
+    def aod_volc_mean(self) -> float:
+        if self._aod_volc_mean_val is None:
+            self._refresh_burdens()
+        assert self._aod_volc_mean_val is not None
+        return self._aod_volc_mean_val
+
+    @aod_volc_mean.setter
+    def aod_volc_mean(self, val: float) -> None:
+        self._aod_volc_mean_val = float(val)
+
+    @property
+    def burden_so2_tg(self) -> float:
+        if self._burden_so2_tg_val is None:
+            self._refresh_burdens()
+        assert self._burden_so2_tg_val is not None
+        return self._burden_so2_tg_val
+
+    @burden_so2_tg.setter
+    def burden_so2_tg(self, val: float) -> None:
+        self._burden_so2_tg_val = float(val)
+
+    @property
+    def burden_h2so4_tg(self) -> float:
+        if self._burden_h2so4_tg_val is None:
+            self._refresh_burdens()
+        assert self._burden_h2so4_tg_val is not None
+        return self._burden_h2so4_tg_val
+
+    @burden_h2so4_tg.setter
+    def burden_h2so4_tg(self, val: float) -> None:
+        self._burden_h2so4_tg_val = float(val)
 
 
 def _cmip7_background_eq_columns() -> tuple[float, float]:
@@ -238,6 +292,9 @@ def ensure_cmip7_background_volcanic_state(vs: VolcanicSolarState) -> None:
         vs.so2_strat_kgm2.fill_(s_eq)
         vs.h2so4_strat_kgm2.fill_(a_eq)
         vs.aod_volc_mean = CMIP7_BG_SAOD_550
+        vs._is_uniform = True
+        vs._last_so2_ref = vs.so2_strat_kgm2
+        vs._last_h2so4_ref = vs.h2so4_strat_kgm2
     vs.bg_initialized = True
 
 
@@ -248,7 +305,15 @@ def init_volcanic_solar_state(
 ) -> VolcanicSolarState:
     """Initialize clean background stratospheric volcanic/solar state (zero initial plume)."""
     z = torch.zeros((n_cells,), device=device, dtype=dtype)
-    return VolcanicSolarState(so2_strat_kgm2=z.clone(), h2so4_strat_kgm2=z.clone())
+    s0 = z.clone()
+    h0 = z.clone()
+    return VolcanicSolarState(
+        so2_strat_kgm2=s0,
+        h2so4_strat_kgm2=h0,
+        _last_so2_ref=s0,
+        _last_h2so4_ref=h0,
+        _is_uniform=True,
+    )
 
 
 # AOBA Formulation Sec. 10.5
@@ -384,6 +449,7 @@ def step_volcanic_aerosols(
                 vs.n_eruptions_fired += 1
                 vs.last_eruption_name = ev.volcano_name
                 vs.last_eruption_so2_tg = float(ev.so2_tg)
+                vs._is_uniform = False
     else:
         # Single discrete volcanic eruption pulse (active in both "pulse" and "cmip7_background" modes when specified)
         use_calendar = float(eruption_year) >= 1000.0 and curr_decimal_year is not None
@@ -399,6 +465,7 @@ def step_volcanic_aerosols(
             # 1 Tg = 1e9 kg SO2
             vs.so2_strat_kgm2 = vs.so2_strat_kgm2 + (float(eruption_so2_tg) * 1.0e9 / denom) * w_lat
             vs.eruption_fired = True
+            vs._is_uniform = False
 
     # 2. Optional continuous stratospheric aerosol injection (SAI geoengineering / persistent volcanism)
     if float(sai_so2_tg_yr) > 0.0:
@@ -406,6 +473,7 @@ def step_volcanic_aerosols(
         denom = torch.clamp((w_sai * area).sum(), min=1.0)
         kg_step = float(sai_so2_tg_yr) * 1.0e9 * (float(dt) / SEC_PER_YEAR)
         vs.so2_strat_kgm2 = vs.so2_strat_kgm2 + (kg_step / denom) * w_sai
+        vs._is_uniform = False
 
     # 3. Exact 2-stage Bateman analytical solution for:
     #    dS/dt = q_bg - k1 * S,   dA/dt = alpha * k1 * S - k2 * A
@@ -428,12 +496,17 @@ def step_volcanic_aerosols(
         a_new = a_new + a_bg_src
 
     # 4. Meridional Brewer-Dobson horizontal eddy diffusion of both SO2 and H2SO4 (stability-bounded by min dc_edge)
+    is_unif_cur = (
+        bool(getattr(vs, "_is_uniform", False))
+        and getattr(vs, "_last_so2_ref", None) is vs.so2_strat_kgm2
+        and getattr(vs, "_last_h2so4_ref", None) is vs.h2so4_strat_kgm2
+    )
     dx_min = getattr(mesh, "_volc_dx_min", None)
     if dx_min is None:
         dx_min = float(mesh.dc_edge.min().item())
         mesh._volc_dx_min = dx_min
     k_h = min(6.0e5, 0.15 * dx_min * dx_min / max(float(dt), 1.0))
-    if k_h > 0.0:
+    if k_h > 0.0 and not is_unif_cur:
         from aoba.scvt_dynamics import compute_scalar_laplacian_cell
 
         dt_f = float(dt)
@@ -447,25 +520,26 @@ def step_volcanic_aerosols(
 
     vs.so2_strat_kgm2 = s_new
     vs.h2so4_strat_kgm2 = a_new
-
-    a64 = area.detach().cpu().to(torch.float64)
-    a_sum = max(float(a64.sum().item()), 1.0)
-    s_tot = float((s_new.detach().cpu().to(torch.float64) * a64).sum().item())
-    h_tot = float((a_new.detach().cpu().to(torch.float64) * a64).sum().item())
-    vs.burden_so2_tg = s_tot * 1.0e-9
-    vs.burden_h2so4_tg = h_tot * 1.0e-9
-    vs.aod_volc_mean = (h_tot / a_sum) * K_EXT_SW_M2_KG
+    vs._last_so2_ref = s_new
+    vs._last_h2so4_ref = a_new
+    vs._is_uniform = is_unif_cur
+    vs._last_area_ref = area
+    vs._aod_volc_mean_val = None
+    vs._burden_so2_tg_val = None
+    vs._burden_h2so4_tg_val = None
 
 
 def compute_volcanic_rad_optics_and_sad(
     vs: VolcanicSolarState,
     pres_c: torch.Tensor,  # [Nz, N_cells] Pa
     dz_c: torch.Tensor,    # [Nz, N_cells] m
-) -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]:
+    *,
+    only_sad: bool = False,
+) -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None, torch.Tensor]:
     """Map stratospheric H2SO4 column onto 15-100 hPa vertical Gaussian profile -> `(aero_opt, sad_um2_cm3)`.
 
     Returns:
-    - `aero_opt = (tau_sw, scat_sw, asym_sw, tau_lw)` `[Nz, N_cells]` ready to add into radiation.
+    - `aero_opt = (tau_sw, scat_sw, asym_sw, tau_lw)` `[Nz, N_cells]` (or `None` when `only_sad=True`).
     - `sad_um2_cm3 [Nz, N_cells]` stratospheric sulfate aerosol surface area density [um^2 cm^-3]
       for heterogeneous ozone destruction in `ozone_chemistry.py`.
     """
@@ -475,11 +549,13 @@ def compute_volcanic_rad_optics_and_sad(
     w_norm = w_z / torch.clamp(w_z.sum(dim=0, keepdim=True), min=1.0e-12)
     dm_h2so4 = vs.h2so4_strat_kgm2.unsqueeze(0) * w_norm  # [Nz, N_cells] kg H2SO4 m^-2 per layer
 
+    conc_kg_m3 = dm_h2so4 / torch.clamp(dz_c, min=50.0)
+    sad_um2_cm3 = torch.clamp(conc_kg_m3 * SAD_PER_KG_M3, max=150.0)
+    if only_sad:
+        return None, sad_um2_cm3
+
     tau_sw = dm_h2so4 * K_EXT_SW_M2_KG
     scat_sw = tau_sw * SSA_SW_SULFATE
     asym_sw = scat_sw * ASYM_SW_SULFATE
     tau_lw = dm_h2so4 * K_ABS_LW_M2_KG
-
-    conc_kg_m3 = dm_h2so4 / torch.clamp(dz_c, min=50.0)
-    sad_um2_cm3 = torch.clamp(conc_kg_m3 * SAD_PER_KG_M3, max=150.0)
     return (tau_sw, scat_sw, asym_sw, tau_lw), sad_um2_cm3

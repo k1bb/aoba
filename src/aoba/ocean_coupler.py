@@ -332,6 +332,13 @@ def _limited_linear_child_delta_batch(
     return delta_c
 
 
+def _to_device(t: torch.Tensor, dst_dev: torch.device) -> torch.Tensor:
+    """Transfer tensor to `dst_dev`, using non-blocking DMA only between CUDA devices."""
+    if t.device == dst_dev:
+        return t
+    return t.to(device=dst_dev, non_blocking=(t.device.type == "cuda" and dst_dev.type == "cuda"))
+
+
 def atm_to_ocn_intensive(
     coupler: OceanAtmosCoupler,
     field_atm: torch.Tensor,
@@ -345,7 +352,7 @@ def atm_to_ocn_intensive(
     land wind stress or dry-soil increments from contaminating coastal marine cells.
     """
     c_dev = coupler.ocn_to_atm_idx.device
-    src = field_atm.to(device=c_dev, non_blocking=True) if field_atm.device != c_dev else field_atm
+    src = _to_device(field_atm, c_dev)
     idx = coupler.ocn_to_atm_ocn_idx if ocean_only_source else coupler.ocn_to_atm_idx
     return src.index_select(0, idx)
 
@@ -359,7 +366,7 @@ def atm_to_ocn_intensive_batch(
 ) -> torch.Tensor:
     """Batched gather of `[K, N_atm]` intensive atmospheric surface fields onto `[K, N_ocn]` in 1 launch."""
     c_dev = coupler.ocn_to_atm_idx.device
-    src = fields_atm.to(device=c_dev, non_blocking=True) if fields_atm.device != c_dev else fields_atm
+    src = _to_device(fields_atm, c_dev)
     idx = coupler.ocn_to_atm_ocn_idx if ocean_only_source else coupler.ocn_to_atm_idx
     out = src.index_select(1, idx)
     if linear_recon:
@@ -379,8 +386,7 @@ def atm_to_ocn_conservative_flux_batch(
     """Batched conservative flux transfer `[K, N_atm] -> [K, N_ocn]` using cached coupler weights."""
     dtype = fluxes_atm.dtype
     dev = coupler.ocn_to_atm_idx.device
-    if fluxes_atm.device != dev:
-        fluxes_atm = fluxes_atm.to(device=dev, non_blocking=True)
+    fluxes_atm = _to_device(fluxes_atm, dev)
     k_dim = int(fluxes_atm.shape[0])
     p_idx = coupler.ocn_to_atm_idx
 
@@ -473,7 +479,7 @@ def _atm_ocn_mask_for_device(coupler: OceanAtmosCoupler, dst_dev: torch.device) 
     cached = getattr(coupler, "_atm_ocn_mask_on_atm", None)
     if cached is not None and cached.device == dst_dev:
         return cached
-    moved = coupler.atm_ocn_mask.to(device=dst_dev, non_blocking=True)
+    moved = _to_device(coupler.atm_ocn_mask, dst_dev)
     if coupler.atm_device == dst_dev:
         coupler._atm_ocn_mask_on_atm = moved
     return moved
@@ -489,7 +495,7 @@ def ocn_to_atm_mean(
 ) -> torch.Tensor:
     """Area-weighted conservative mean of fine wet ocean field `[N_ocn]` onto coarse host cells `[N_atm]`."""
     c_dev = coupler.ocn_to_atm_idx.device
-    f_ocn = field_ocn.to(device=c_dev, non_blocking=True) if field_ocn.device != c_dev else field_ocn
+    f_ocn = _to_device(field_ocn, c_dev)
     num = torch.zeros(coupler.n_atm, device=c_dev, dtype=f_ocn.dtype)
     num.scatter_add_(0, coupler.ocn_to_atm_idx, f_ocn * coupler.ocn_wet_area.to(f_ocn.dtype))
     den = torch.clamp(coupler.atm_wet_area_sum.to(f_ocn.dtype), min=1.0)
@@ -502,11 +508,10 @@ def ocn_to_atm_mean(
         if out_device is not None
         else (fallback_atm.device if fallback_atm is not None else (coupler.atm_device if coupler.atm_device is not None else c_dev))
     )
-    if ocn_agg.device != dst_dev:
-        ocn_agg = ocn_agg.to(device=dst_dev, non_blocking=True)
+    ocn_agg = _to_device(ocn_agg, dst_dev)
     if fallback_atm is None:
         return ocn_agg
-    fb = fallback_atm.to(device=dst_dev, non_blocking=True) if fallback_atm.device != dst_dev else fallback_atm
+    fb = _to_device(fallback_atm, dst_dev)
     return torch.where(_atm_ocn_mask_for_device(coupler, dst_dev), ocn_agg, fb)
 
 
@@ -519,7 +524,7 @@ def ocn_to_atm_mean_batch(
 ) -> torch.Tensor:
     """Batched area-weighted conservative mean of `[K, N_ocn]` fine ocean fields onto `[K, N_atm]` in 1 launch."""
     c_dev = coupler.ocn_to_atm_idx.device
-    f_ocn = fields_ocn.to(device=c_dev, non_blocking=True) if fields_ocn.device != c_dev else fields_ocn
+    f_ocn = _to_device(fields_ocn, c_dev)
     k_dim = int(f_ocn.shape[0])
     dtype = f_ocn.dtype
     num = torch.zeros((k_dim, coupler.n_atm), device=c_dev, dtype=dtype)
@@ -534,11 +539,10 @@ def ocn_to_atm_mean_batch(
         if out_device is not None
         else (fallback_atm.device if fallback_atm is not None else (coupler.atm_device if coupler.atm_device is not None else c_dev))
     )
-    if ocn_agg.device != dst_dev:
-        ocn_agg = ocn_agg.to(device=dst_dev, non_blocking=True)
+    ocn_agg = _to_device(ocn_agg, dst_dev)
     if fallback_atm is None:
         return ocn_agg
-    fb = fallback_atm.to(device=dst_dev, non_blocking=True) if fallback_atm.device != dst_dev else fallback_atm
+    fb = _to_device(fallback_atm, dst_dev)
     return torch.where(_atm_ocn_mask_for_device(coupler, dst_dev).unsqueeze(0), ocn_agg, fb)
 
 
@@ -565,16 +569,13 @@ def apply_atm_surface_increments_to_ocn_sfc(
     and exact local enthalpy conservation `c_ml * dT - L_f0 * dm_ice == dE_tot`.
     """
     c_dev = coupler.ocn_to_atm_idx.device
-    if dt_ml_atm.device != c_dev:
-        dt_ml_atm = dt_ml_atm.to(device=c_dev, non_blocking=True)
-    if dm_ice_atm.device != c_dev:
-        dm_ice_atm = dm_ice_atm.to(device=c_dev, non_blocking=True)
-    if dswe_ice_atm.device != c_dev:
-        dswe_ice_atm = dswe_ice_atm.to(device=c_dev, non_blocking=True)
-    if t_ml_atm_ref is not None and t_ml_atm_ref.device != c_dev:
-        t_ml_atm_ref = t_ml_atm_ref.to(device=c_dev, non_blocking=True)
-    if h_ml_atm is not None and h_ml_atm.device != c_dev:
-        h_ml_atm = h_ml_atm.to(device=c_dev, non_blocking=True)
+    dt_ml_atm = _to_device(dt_ml_atm, c_dev)
+    dm_ice_atm = _to_device(dm_ice_atm, c_dev)
+    dswe_ice_atm = _to_device(dswe_ice_atm, c_dev)
+    if t_ml_atm_ref is not None:
+        t_ml_atm_ref = _to_device(t_ml_atm_ref, c_dev)
+    if h_ml_atm is not None:
+        h_ml_atm = _to_device(h_ml_atm, c_dev)
 
     is_wet = coupler.ocn_wet_mask
     h_ocn_safe = torch.clamp(ocn_sfc.h_ocean_ml, min=1.0)

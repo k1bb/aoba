@@ -264,6 +264,7 @@ def step_microphysics_six_class_2m(
     inp_bc_sub: torch.Tensor | None = None,
     w_eff: torch.Tensor | None = None,
     dx_m: float = 4000.0,
+    inplace: bool = False,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
@@ -307,6 +308,7 @@ def step_microphysics_six_class_2m(
             kk00_auto_coef=kk00_coef,
             accr_enhance=accr_enhance,
             subgrid_rh_halfwidth=subgrid_drh,
+            inplace=inplace,
         )
 
     nz, nc, ny, nx = rho_d.shape

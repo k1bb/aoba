@@ -294,7 +294,7 @@ def step_ocean_waves(
             g_key,
             [waves.hs_m, waves.tp_s, u10_ocn, f_seaice, is_ocean],
             _cg_wave,
-            warmup_calls=2,
+            warmup_calls=0,
             clone_outputs=False,
             pool_tag="ocean",
         )

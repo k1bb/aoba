@@ -7,6 +7,7 @@ Metal Shading Language source string `AC_GRID_METAL_SHADER_SRC`.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 import torch
 
@@ -134,52 +135,104 @@ kernel void scvt_agrid_tan_lap2_cell(
     v_out[2u * vol + gid] = sc * (lz - rad * rz);
 }
 
+kernel void scvt_en_to_xyz_tangent_cell(
+    device const float* u_east     [[buffer(0)]],   // [nz, nc]
+    device const float* v_north    [[buffer(1)]],   // [nz, nc]
+    device const float* e_east     [[buffer(2)]],   // [3, nc]
+    device const float* e_north    [[buffer(3)]],   // [3, nc]
+    device float* u_xyz_out        [[buffer(4)]],   // [3, nz, nc]
+    constant ulong4& u_dim         [[buffer(5)]],   // [nz, nc, 0, 0]
+    uint gid                       [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint vol = nz * nc;
+    if (gid >= vol) return;
+
+    uint cell = gid % nc;
+    float ue = u_east[gid];
+    float vn = v_north[gid];
+    u_xyz_out[gid]            = fma(ue, e_east[cell],            vn * e_north[cell]);
+    u_xyz_out[vol + gid]      = fma(ue, e_east[nc + cell],       vn * e_north[nc + cell]);
+    u_xyz_out[2u * vol + gid] = fma(ue, e_east[2u * nc + cell],  vn * e_north[2u * nc + cell]);
+}
+
+kernel void scvt_xyz_to_en_cell(
+    device const float* u_xyz      [[buffer(0)]],   // [3, nz, nc]
+    device const float* e_east     [[buffer(1)]],   // [3, nc]
+    device const float* e_north    [[buffer(2)]],   // [3, nc]
+    device float* u_east_out       [[buffer(3)]],   // [nz, nc]
+    device float* v_north_out      [[buffer(4)]],   // [nz, nc]
+    constant ulong4& u_dim         [[buffer(5)]],   // [nz, nc, 0, 0]
+    uint gid                       [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint vol = nz * nc;
+    if (gid >= vol) return;
+
+    uint cell = gid % nc;
+    float ux = u_xyz[gid];
+    float uy = u_xyz[vol + gid];
+    float uz = u_xyz[2u * vol + gid];
+    u_east_out[gid]  = fma(ux, e_east[cell],  fma(uy, e_east[nc + cell],  uz * e_east[2u * nc + cell]));
+    v_north_out[gid] = fma(ux, e_north[cell], fma(uy, e_north[nc + cell], uz * e_north[2u * nc + cell]));
+}
+
+kernel void scvt_project_xyz_edge_pair(
+    device const float* u_xyz      [[buffer(0)]],   // [3, nz, nc]
+    device const float* u_edge_c   [[buffer(1)]],   // [nz, ne]
+    device const int* c0           [[buffer(2)]],   // [ne]
+    device const int* c1           [[buffer(3)]],   // [ne]
+    device const float* n_xyz_e    [[buffer(4)]],   // [3, ne]
+    device float* u_a_edge_out     [[buffer(5)]],   // [nz, ne]
+    device float* u_diff_out       [[buffer(6)]],   // [nz, ne]: u_edge_c - u_a_edge
+    constant ulong4& u_dim         [[buffer(7)]],   // [nz, nc, ne, 0]
+    uint gid                       [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint ne = uint(u_dim.z);
+    if (gid >= nz * ne) return;
+
+    uint k = gid / ne;
+    uint e = gid - k * ne;
+    uint vol = nz * nc;
+    uint i0 = k * nc + uint(c0[e]);
+    uint i1 = k * nc + uint(c1[e]);
+
+    float ux = 0.5f * (u_xyz[i0] + u_xyz[i1]);
+    float uy = 0.5f * (u_xyz[vol + i0] + u_xyz[vol + i1]);
+    float uz = 0.5f * (u_xyz[2u * vol + i0] + u_xyz[2u * vol + i1]);
+    float ua = fma(ux, n_xyz_e[e], fma(uy, n_xyz_e[ne + e], uz * n_xyz_e[2u * ne + e]));
+    u_a_edge_out[gid] = ua;
+    u_diff_out[gid] = u_edge_c[gid] - ua;
+}
+
 kernel void meso_mol_diff_xyz_col(
     device const float* rho_d      [[buffer(0)]],   // [nz, nc]
     device const float* z_c        [[buffer(1)]],   // [nz, nc]
     device const float* dz_c       [[buffer(2)]],   // [nz, nc]
-    device const float* temp_c     [[buffer(3)]],   // [nz, nc]
+    device const float* temp_c     [[buffer(3)]],   // [nz, nc] or [nz_s, nc]
     device const float* r_cell     [[buffer(4)]],   // [3, nc]
     device float* u_xyz_io         [[buffer(5)]],   // [3, nz, nc] in/out
-    constant ulong4& u_dim         [[buffer(6)]],   // [nz, nc, ks, nz_s]
+    constant ulong4& u_dim         [[buffer(6)]],   // [nz, nc, ks, nz_s | (t_is_slice<<16)]
     constant float4& f_par         [[buffer(7)]],   // [dt, 0, 0, 0]
     uint c                         [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
     uint nc = uint(u_dim.y);
     uint ks = uint(u_dim.z);
-    uint nz_s = uint(u_dim.w);
+    uint nz_s = uint(u_dim.w) & 0xffffu;
+    uint t_ks = ((uint(u_dim.w) >> 16u) != 0u) ? 0u : ks;
     if (c >= nc || nz_s < 3u || nz_s > 64u) return;
 
     uint vol = nz * nc;
     float dt = f_par.x;
-    float rho_loc[64];
-    float dz_loc[64];
-    float nu_loc[64];
-    float ux_loc[64];
-    float uy_loc[64];
-    float uz_loc[64];
     float cp[64];
     float dx_arr[64];
     float dy_arr[64];
     float dz_arr[64];
-
-    for (uint j = 0u; j < nz_s; ++j) {
-        uint idx = (ks + j) * nc + c;
-        float rj = rho_d[idx];
-        float dzj = dz_c[idx];
-        float zj = z_c[idx];
-        float tj = clamp(temp_c[idx], 110.0f, 350.0f);
-        float mu_dyn = 1.458e-6f * tj * sqrt(tj) / (tj + 110.4f);
-        float arg_s = clamp((zj * 1.0e-3f - 62.0f) * 0.25f, -20.0f, 20.0f);
-        float w_mol = 1.0f / (1.0f + exp(-arg_s));
-        rho_loc[j] = rj;
-        dz_loc[j] = dzj;
-        nu_loc[j] = min(mu_dyn / max(rj, 1.0e-7f), 40.0f) * w_mol;
-        ux_loc[j] = u_xyz_io[idx];
-        uy_loc[j] = u_xyz_io[vol + idx];
-        uz_loc[j] = u_xyz_io[2u * vol + idx];
-    }
 
     float c_dn = 0.0f;
     float flx_dn = 0.0f;
@@ -190,21 +243,48 @@ kernel void meso_mol_diff_xyz_col(
     float dy_prev = 0.0f;
     float dz_prev = 0.0f;
 
+    uint idx0 = ks * nc + c;
+    float r_cur = rho_d[idx0];
+    float dz_cur = dz_c[idx0];
+    float t0 = clamp(temp_c[t_ks * nc + c], 110.0f, 350.0f);
+    float mu0 = 1.458e-6f * t0 * sqrt(t0) / (t0 + 110.4f);
+    float w0 = 1.0f / (1.0f + exp(-clamp((z_c[idx0] * 1.0e-3f - 62.0f) * 0.25f, -20.0f, 20.0f)));
+    float nu_cur = min(mu0 / max(r_cur, 1.0e-7f), 40.0f) * w0;
+    float ux_cur = u_xyz_io[idx0];
+    float uy_cur = u_xyz_io[vol + idx0];
+    float uz_cur = u_xyz_io[2u * vol + idx0];
+
     for (uint j = 0u; j < nz_s; ++j) {
         float c_up = 0.0f;
         float flx_up = 0.0f;
         float fly_up = 0.0f;
         float flz_up = 0.0f;
+        float r_nxt = 0.0f;
+        float dz_nxt = 0.0f;
+        float nu_nxt = 0.0f;
+        float ux_nxt = 0.0f;
+        float uy_nxt = 0.0f;
+        float uz_nxt = 0.0f;
         if (j + 1u < nz_s) {
-            float r_i = 0.5f * (rho_loc[j] + rho_loc[j + 1u]);
-            float k_i = 0.5f * (nu_loc[j] + nu_loc[j + 1u]);
-            float dz_i = max(0.5f * (dz_loc[j] + dz_loc[j + 1u]), 10.0f);
+            uint idx_n = (ks + j + 1u) * nc + c;
+            r_nxt = rho_d[idx_n];
+            dz_nxt = dz_c[idx_n];
+            float tn = clamp(temp_c[(t_ks + j + 1u) * nc + c], 110.0f, 350.0f);
+            float mun = 1.458e-6f * tn * sqrt(tn) / (tn + 110.4f);
+            float wn = 1.0f / (1.0f + exp(-clamp((z_c[idx_n] * 1.0e-3f - 62.0f) * 0.25f, -20.0f, 20.0f)));
+            nu_nxt = min(mun / max(r_nxt, 1.0e-7f), 40.0f) * wn;
+            ux_nxt = u_xyz_io[idx_n];
+            uy_nxt = u_xyz_io[vol + idx_n];
+            uz_nxt = u_xyz_io[2u * vol + idx_n];
+            float r_i = 0.5f * (r_cur + r_nxt);
+            float k_i = 0.5f * (nu_cur + nu_nxt);
+            float dz_i = max(0.5f * (dz_cur + dz_nxt), 10.0f);
             c_up = dt * (r_i * k_i / dz_i);
-            flx_up = c_up * (ux_loc[j + 1u] - ux_loc[j]);
-            fly_up = c_up * (uy_loc[j + 1u] - uy_loc[j]);
-            flz_up = c_up * (uz_loc[j + 1u] - uz_loc[j]);
+            flx_up = c_up * (ux_nxt - ux_cur);
+            fly_up = c_up * (uy_nxt - uy_cur);
+            flz_up = c_up * (uz_nxt - uz_cur);
         }
-        float inv_dm = 1.0f / max(rho_loc[j] * dz_loc[j], 1.0e-7f);
+        float inv_dm = 1.0f / max(r_cur * dz_cur, 1.0e-7f);
         float dl = -c_dn * inv_dm;
         float du = -c_up * inv_dm;
         float dg = 1.0f + (c_dn + c_up) * inv_dm;
@@ -224,6 +304,12 @@ kernel void meso_mol_diff_xyz_col(
         flx_dn = flx_up;
         fly_dn = fly_up;
         flz_dn = flz_up;
+        r_cur = r_nxt;
+        dz_cur = dz_nxt;
+        nu_cur = nu_nxt;
+        ux_cur = ux_nxt;
+        uy_cur = uy_nxt;
+        uz_cur = uz_nxt;
     }
 
     float rx = r_cell[c];
@@ -243,11 +329,11 @@ kernel void meso_mol_diff_xyz_col(
             sy = dy_arr[j] - cp[j] * sy;
             sz = dz_arr[j] - cp[j] * sz;
         }
-        float uxn = ux_loc[j] + sx;
-        float uyn = uy_loc[j] + sy;
-        float uzn = uz_loc[j] + sz;
-        float rad = fma(uxn, rx, fma(uyn, ry, uzn * rz));
         uint idx = (ks + j) * nc + c;
+        float uxn = u_xyz_io[idx] + sx;
+        float uyn = u_xyz_io[vol + idx] + sy;
+        float uzn = u_xyz_io[2u * vol + idx] + sz;
+        float rad = fma(uxn, rx, fma(uyn, ry, uzn * rz));
         u_xyz_io[idx] = uxn - rad * rx;
         u_xyz_io[vol + idx] = uyn - rad * ry;
         u_xyz_io[2u * vol + idx] = uzn - rad * rz;
@@ -1483,24 +1569,18 @@ kernel void ogcm_bgrid_mom_vdiff_vert(
     device float* u_vert_out        [[buffer(9)]],   // [3, nzo, nv]
     constant ulong4& u_dim          [[buffer(10)]],  // [nzo, nv, ne, nc]
     constant float4& f_par          [[buffer(11)]],  // [dt, u_max, 0, 0]
+    device const int* wet_v0_idx    [[buffer(12)]],  // [n_wet_v0] surface-wet vertices
+    constant ulong4& u_dim2         [[buffer(13)]],  // [n_wet_v0, 0, 0, 0]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nzo = uint(u_dim.x);
     uint nv = uint(u_dim.y);
     uint nc = uint(u_dim.w);
-    if (gid >= nv || nzo > 64u) return;
+    uint n_wet_v0 = uint(u_dim2.x);
+    if (gid >= n_wet_v0 || nzo > 64u) return;
 
-    uint v = gid;
+    uint v = uint(wet_v0_idx[gid]);
     uint vol = nzo * nv;
-    if (vert_kind[v] == 0u) {
-        for (uint k = 0u; k < nzo; ++k) {
-            uint g_k = k * nv + v;
-            u_vert_out[g_k] = 0.0f;
-            u_vert_out[vol + g_k] = 0.0f;
-            u_vert_out[2u * vol + g_k] = 0.0f;
-        }
-        return;
-    }
 
     float dt = f_par.x;
     float u_max = max(f_par.y, 0.5f);
@@ -1697,19 +1777,17 @@ kernel void ogcm_bc_div_cell_wet(
     device const float* wet_ef      [[buffer(4)]],   // [nzo, ne]
     device const float* wet_cf      [[buffer(5)]],   // [nzo, nc]
     device float* div_out           [[buffer(6)]],   // [nzo, nc]
-    constant ulong4& u_dim          [[buffer(7)]],   // [nzo, nc, ne, 0]
+    constant ulong4& u_dim          [[buffer(7)]],   // [nzo, nc, ne, n_wet_c]
+    device const int* wet_c_idx     [[buffer(8)]],   // [n_wet_c]
     uint gid                        [[thread_position_in_grid]]
 ) {
-    uint nzo = uint(u_dim.x);
     uint nc = uint(u_dim.y);
     uint ne = uint(u_dim.z);
-    if (gid >= nzo * nc) return;
-    if (wet_cf[gid] <= 0.0f) {
-        div_out[gid] = 0.0f;
-        return;
-    }
-    uint k = gid / nc;
-    uint c = gid - k * nc;
+    uint n_wet_c = uint(u_dim.w);
+    if (gid >= n_wet_c) return;
+    uint cell_g = uint(wet_c_idx[gid]);
+    uint k = cell_g / nc;
+    uint c = cell_g - k * nc;
     uint c6 = c * 6u;
     uint eb = k * ne;
     float acc = 0.0f;
@@ -1721,7 +1799,7 @@ kernel void ogcm_bc_div_cell_wet(
             acc = fma(div_w[c6 + m], du, acc);
         }
     }
-    div_out[gid] = acc;
+    div_out[cell_g] = acc;
 }
 
 kernel void ogcm_project_vert_tangent_xyz(
@@ -2144,7 +2222,7 @@ def get_ac_gpu_mesh_ext(mesh: Any, mc: dict[str, Any]) -> dict[str, Any]:
     from aoba.scvt_ac_grid import _ensure_scvt_agrid_cpu64
 
     dev = mesh.area_cell.device
-    _, _, r_c64, n_e64, rw64 = _ensure_scvt_agrid_cpu64(mesh)
+    ee64, en64, r_c64, n_e64, rw64 = _ensure_scvt_agrid_cpu64(mesh)
 
     eoc_cpu = mesh.edges_on_cell.detach().cpu()
     coe_cpu = mesh.cells_on_edge.detach().cpu()
@@ -2163,6 +2241,8 @@ def get_ac_gpu_mesh_ext(mesh: Any, mc: dict[str, Any]) -> dict[str, Any]:
     lap_w64 = active_b.to(torch.float64) * (dv64[eoc_cpu] / (ac64 * dc64[eoc_cpu]))
 
     ext = {
+        "e_east": ee64.to(device=dev, dtype=torch.float32).contiguous(),
+        "e_north": en64.to(device=dev, dtype=torch.float32).contiguous(),
         "r_cell": r_c64.to(device=dev, dtype=torch.float32).contiguous(),
         "n_xyz_e": n_e64.to(device=dev, dtype=torch.float32).contiguous(),
         "recon_w": rw64.to(device=dev, dtype=torch.float32).contiguous(),
@@ -2194,6 +2274,87 @@ def run_scvt_project_xyz_metal(
         threads=t256, group_size=gs,
     )
     return out.reshape(*lead, ne)
+
+
+def run_scvt_en_to_xyz_cell_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    u_east: torch.Tensor,
+    v_north: torch.Tensor,
+) -> torch.Tensor:
+    ext = get_ac_gpu_mesh_ext(mesh, mc)
+    lead = u_east.shape[:-1]
+    nc = int(mc["n_cells"])
+    nz = int(u_east.numel() // max(nc, 1))
+    out = torch.empty((3, nz, nc), device=u_east.device, dtype=torch.float32)
+    t256, gs = _launch_1d_256(nz * nc)
+    lib.scvt_en_to_xyz_tangent_cell(
+        u_east.reshape(nz, nc).contiguous(),
+        v_north.reshape(nz, nc).contiguous(),
+        ext["e_east"],
+        ext["e_north"],
+        out,
+        [nz, nc, 0, 0],
+        threads=t256,
+        group_size=gs,
+    )
+    return out.reshape(3, *lead, nc)
+
+
+def run_scvt_xyz_to_en_cell_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    u_xyz: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    ext = get_ac_gpu_mesh_ext(mesh, mc)
+    lead = u_xyz.shape[1:-1]
+    nc = int(mc["n_cells"])
+    nz = int(u_xyz[0].numel() // max(nc, 1))
+    u_e = torch.empty((nz, nc), device=u_xyz.device, dtype=torch.float32)
+    v_n = torch.empty((nz, nc), device=u_xyz.device, dtype=torch.float32)
+    t256, gs = _launch_1d_256(nz * nc)
+    lib.scvt_xyz_to_en_cell(
+        u_xyz.reshape(3, nz, nc).contiguous(),
+        ext["e_east"],
+        ext["e_north"],
+        u_e,
+        v_n,
+        [nz, nc, 0, 0],
+        threads=t256,
+        group_size=gs,
+    )
+    return u_e.reshape(*lead, nc), v_n.reshape(*lead, nc)
+
+
+def run_scvt_project_xyz_pair_metal(
+    lib: Any,
+    mesh: Any,
+    mc: dict[str, Any],
+    u_xyz: torch.Tensor,
+    u_edge_c: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    ext = get_ac_gpu_mesh_ext(mesh, mc)
+    nz = int(u_xyz.shape[1])
+    nc = int(mc["n_cells"])
+    ne = int(mc["n_edges"])
+    u_a_edge = torch.empty((nz, ne), device=u_xyz.device, dtype=torch.float32)
+    u_diff = torch.empty((nz, ne), device=u_xyz.device, dtype=torch.float32)
+    t256, gs = _launch_1d_256(nz * ne)
+    lib.scvt_project_xyz_edge_pair(
+        u_xyz.contiguous(),
+        u_edge_c.contiguous(),
+        mc["c0"],
+        mc["c1"],
+        ext["n_xyz_e"],
+        u_a_edge,
+        u_diff,
+        [nz, nc, ne, 0],
+        threads=t256,
+        group_size=gs,
+    )
+    return u_a_edge, u_diff
 
 
 def run_scvt_reconstruct_xyz_metal(
@@ -2256,6 +2417,8 @@ def run_meso_mol_diff_xyz_metal(
     temp_c: torch.Tensor,
     dt: float,
     k_start: int = 0,
+    *,
+    in_place: bool = False,
 ) -> torch.Tensor:
     ext = get_ac_gpu_mesh_ext(mesh, mc)
     nz, nc = rho_d.shape
@@ -2263,7 +2426,9 @@ def run_meso_mol_diff_xyz_metal(
     nz_s = nz - ks
     if nz_s < 3 or nz_s > 64:
         raise ValueError(f"meso_mol_diff_xyz_col supports 3 <= nz - k_start <= 64, got {nz_s}")
-    u_io = u_xyz.contiguous().clone()
+    t_is_slice = 1 if int(temp_c.shape[0]) == nz_s and nz_s != nz else 0
+    u_io = u_xyz.contiguous() if in_place else u_xyz.contiguous().clone()
+    t256, gs = _launch_1d_256(nc)
     lib.meso_mol_diff_xyz_col(
         rho_d.contiguous(),
         z_c.contiguous(),
@@ -2271,9 +2436,10 @@ def run_meso_mol_diff_xyz_metal(
         temp_c.contiguous(),
         ext["r_cell"],
         u_io,
-        [nz, nc, ks, nz_s],
+        [nz, nc, ks, nz_s | (t_is_slice << 16)],
         [float(dt), 0.0, 0.0, 0.0],
-        threads=nc,
+        threads=t256,
+        group_size=gs,
     )
     return u_io
 
@@ -2351,18 +2517,33 @@ def run_scvt_ac_rk3_stage_prep_metal(
     u_dim = [nz, nc, ne, same_thm0]
     uf_c = u_face_s.contiguous()
 
-    lib.scvt_rk3_prep_cell(
-        mc["eoc"], mc["esgn"], area_e.reshape(-1).contiguous(), mc["area_cell"],
-        m_s.contiguous(), Thm_s_c, Thm0_c, uf_c,
-        dz_c.contiguous(), dz_w_int.contiguous(), q_load.contiguous(),
-        zw_c, sponge_w.reshape(-1).contiguous(), ws["k_slope_top"],
-        ws["pres_s"], ws["cell_c4"], ws["thm_s"], ws["rtot_s"], ws["ke_dummy"], ws["u_dot_gradz_s"],
-        ws["hevi_a4"], ws["hevi_b4"], ws["p_cell"],
-        u_dim,
-        [float(C.P_REF), float(C.R_D), float(C.GAMMA_D), float(C.GRAVITY)],
-        [float(dt_ac), float(beta_hevi), 0.0, 0.0],
-        threads=nc,
-    )
+    if (2 <= nz <= 64) and os.environ.get("AOBA_SCVT_PREP_TZ8", "1") != "0":
+        lib.scvt_rk3_prep_cell_tz8(
+            mc["eoc"], mc["esgn"], area_e.reshape(-1).contiguous(), mc["area_cell"],
+            m_s.contiguous(), Thm_s_c, Thm0_c, uf_c,
+            dz_c.contiguous(), dz_w_int.contiguous(), q_load.contiguous(),
+            zw_c, sponge_w.reshape(-1).contiguous(), ws["k_slope_top"],
+            ws["pres_s"], ws["cell_c4"], ws["thm_s"], ws["rtot_s"], ws["ke_dummy"], ws["u_dot_gradz_s"],
+            ws["hevi_a4"], ws["hevi_b4"], ws["p_cell"],
+            u_dim,
+            [float(C.P_REF), float(C.R_D), float(C.GAMMA_D), float(C.GRAVITY)],
+            [float(dt_ac), float(beta_hevi), 0.0, 0.0],
+            threads=((nc + 31) // 32) * 256,
+            group_size=256,
+        )
+    else:
+        lib.scvt_rk3_prep_cell(
+            mc["eoc"], mc["esgn"], area_e.reshape(-1).contiguous(), mc["area_cell"],
+            m_s.contiguous(), Thm_s_c, Thm0_c, uf_c,
+            dz_c.contiguous(), dz_w_int.contiguous(), q_load.contiguous(),
+            zw_c, sponge_w.reshape(-1).contiguous(), ws["k_slope_top"],
+            ws["pres_s"], ws["cell_c4"], ws["thm_s"], ws["rtot_s"], ws["ke_dummy"], ws["u_dot_gradz_s"],
+            ws["hevi_a4"], ws["hevi_b4"], ws["p_cell"],
+            u_dim,
+            [float(C.P_REF), float(C.R_D), float(C.GAMMA_D), float(C.GRAVITY)],
+            [float(dt_ac), float(beta_hevi), 0.0, 0.0],
+            threads=nc,
+        )
 
     write_inv = 1 if compute_tend_c else 0
     t_cell256, gs = _launch_1d_256(nz * nc)
@@ -2618,6 +2799,7 @@ def run_scvt_agrid_fast_acoustic_metal(
     Thm_ref: torch.Tensor,
     z0_slope_e: torch.Tensor,
     tend_w_slow: torch.Tensor,
+    clone_out: bool = True,
 ) -> tuple[torch.Tensor, ...]:
     ext = get_ac_gpu_mesh_ext(mesh, mc)
     nz, nc = m0.shape
@@ -2692,12 +2874,29 @@ def run_scvt_agrid_fast_acoustic_metal(
 
     p_cell = p_cell_init
     f_hevi = [float(dt_ac), float(beta_hevi), float(gravity), 0.0]
-    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", False, dev))
+    use_tz8_scvt = (2 <= nz <= 64) and (dev.type == "cuda" or os.environ.get("AOBA_FORCE_SCVT_TZ8") == "1")
+    tz_env = os.environ.get("AOBA_SCVT_HEVI_TZ", "").strip()
+    use_tz12_scvt = use_tz8_scvt and (nz > 32) and (tz_env == "12")
+    use_l2 = bool(get_tuned_flag("use_scvt_hevi_l2_stack", dev.type == "cuda", dev))
     hevi_fn = (
-        (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
-        if nz > 64
-        else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+        lib.scvt_fast_cell_hevi_tz12
+        if use_tz12_scvt
+        else (
+            lib.scvt_fast_cell_hevi_tz8
+            if use_tz8_scvt
+            else (
+                (lib.scvt_fast_cell_hevi_128_l2 if use_l2 else lib.scvt_fast_cell_hevi_128)
+                if nz > 64
+                else (lib.scvt_fast_cell_hevi_l2 if use_l2 else lib.scvt_fast_cell_hevi)
+            )
+        )
     )
+    if use_tz12_scvt:
+        hevi_thr, hevi_grp = (((nc + 31) // 32) * 384), 384
+    elif use_tz8_scvt:
+        hevi_thr, hevi_grp = (((nc + 31) // 32) * 256), 256
+    else:
+        hevi_thr, hevi_grp = nc, None
 
     for ac_i in range(n_ac):
         mc_s, Tc, uxc, urcc, wc, uzc = cur
@@ -2724,7 +2923,8 @@ def run_scvt_agrid_fast_acoustic_metal(
             cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
             mn_s, Tn, wn, uzn, ws["om_acc"], p_cell,
             [nz, nc, ne, (write_p << 1) | accum_u], f_hevi, z0_c, tw_c,
-            threads=nc,
+            threads=hevi_thr,
+            **({"group_size": hevi_grp} if hevi_grp is not None else {}),
         )
         if ac_i == 0:
             cur, nxt = nxt, alt
@@ -2732,7 +2932,7 @@ def run_scvt_agrid_fast_acoustic_metal(
             cur, nxt = nxt, cur
 
     mc_s, Tc, uxc, urcc, wc, _ = cur
-    if accum_fluxes:
+    if accum_fluxes and clone_out:
         return (
             mc_s.clone(),
             Tc.clone(),
@@ -2829,6 +3029,8 @@ def get_ogcm_bc_gpu_vert_wet_cache(
         vk = cached["vert_kind"]
         cached["wet_v_idx"] = torch.nonzero(vk.reshape(-1) > 0, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
         cached["n_wet_v"] = int(cached["wet_v_idx"].numel())
+        cached["wet_v0_idx"] = torch.nonzero(vk[0] > 0, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+        cached["n_wet_v0"] = int(cached["wet_v0_idx"].numel())
         cached["wet_e_idx"] = torch.nonzero(wet_c.reshape(-1) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
         cached["n_wet_e"] = int(cached["wet_e_idx"].numel())
         cached["wet_ptr"] = w_ptr
@@ -2846,6 +3048,7 @@ def get_ogcm_bc_gpu_vert_wet_cache(
         threads=t256, group_size=gs,
     )
     wet_v_idx = torch.nonzero(vert_kind.reshape(-1) > 0, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+    wet_v0_idx = torch.nonzero(vert_kind[0] > 0, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
     wet_e_idx = torch.nonzero(wet_c.reshape(-1) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
     cached = {
         "device": dev,
@@ -2856,6 +3059,8 @@ def get_ogcm_bc_gpu_vert_wet_cache(
         "t_coast_unit": t_coast_u,
         "wet_v_idx": wet_v_idx,
         "n_wet_v": int(wet_v_idx.numel()),
+        "wet_v0_idx": wet_v0_idx,
+        "n_wet_v0": int(wet_v0_idx.numel()),
         "wet_e_idx": wet_e_idx,
         "n_wet_e": int(wet_e_idx.numel()),
     }
@@ -3320,14 +3525,17 @@ def run_ogcm_bgrid_mom_vdiff_metal(
     ws = _get_ogcm_bc_ws(u_vert_star.device, nzo, nc, ne, nv)
     uv_in = u_vert_star.contiguous()
     u_out = _pick_bc_buf(ws, ("v0", "v2", "v4"), uv_in)
-    t256, gs = _launch_1d_256(nv)
-    lib.ogcm_bgrid_mom_vdiff_vert(
-        uv_in, av_diag.contiguous(), h_v_safe.contiguous(), dz_int_v.contiguous(),
-        vw["vert_kind"], vw["t_coast_unit"], wet_int_vf.contiguous(), ext["cov"], ext["r_vert"],
-        u_out,
-        [nzo, nv, ne, nc], [float(dt), 3.0, 0.0, 0.0],
-        threads=t256, group_size=gs,
-    )
+    n_wet_v0 = int(vw["n_wet_v0"])
+    if n_wet_v0 > 0:
+        t256, gs = _launch_1d_256(n_wet_v0)
+        lib.ogcm_bgrid_mom_vdiff_vert(
+            uv_in, av_diag.contiguous(), h_v_safe.contiguous(), dz_int_v.contiguous(),
+            vw["vert_kind"], vw["t_coast_unit"], wet_int_vf.contiguous(), ext["cov"], ext["r_vert"],
+            u_out,
+            [nzo, nv, ne, nc], [float(dt), 3.0, 0.0, 0.0],
+            vw["wet_v0_idx"], [n_wet_v0, 0, 0, 0],
+            threads=t256, group_size=gs,
+        )
     return u_out
 
 
@@ -3359,8 +3567,20 @@ def run_ogcm_bc_helmholtz_metal(
 
     n_wet_v = vw["n_wet_v"]
     n_wet_e = vw["n_wet_e"]
+    cw_key = (wet_c_c.device, int(wet_c_c.data_ptr()), int(getattr(wet_c_c, "_version", 0)), nzo, nc)
+    cw_cache = mc.get("ogcm_bc_cell_wet")
+    if cw_cache is None or cw_cache["key"] != cw_key:
+        if cw_cache is not None and isinstance(ws, dict):
+            d_div_ws = ws.get("d_div_c")
+            if d_div_ws is not None:
+                d_div_ws.zero_()
+        wet_c_idx = torch.nonzero(wet_c_c.reshape(-1) > 0.5, as_tuple=False).reshape(-1).to(torch.int32).contiguous()
+        cw_cache = {"key": cw_key, "wet_c_idx": wet_c_idx, "n_wet_c": int(wet_c_idx.numel())}
+        mc["ogcm_bc_cell_wet"] = cw_cache
+    wet_c_idx = cw_cache["wet_c_idx"]
+    n_wet_c = int(cw_cache["n_wet_c"])
     tv256, gs = _launch_1d_256(max(n_wet_v, 1))
-    tc256, _ = _launch_1d_256(nzo * nc)
+    tc256, _ = _launch_1d_256(max(n_wet_c, 1))
     te256, _ = _launch_1d_256(max(n_wet_e, 1))
 
     if n_wet_v > 0:
@@ -3371,10 +3591,12 @@ def run_ogcm_bc_helmholtz_metal(
             [nzo, nv, ne, n_wet_v],
             threads=tv256, group_size=gs,
         )
-    lib.ogcm_bc_div_cell_wet(
-        mc["eoc"], ext["div_w"], uc_c, ub_c, wet_e_c, wet_c_c, ws["d_div_c"],
-        [nzo, nc, ne, 0], threads=tc256, group_size=gs,
-    )
+    if n_wet_c > 0:
+        lib.ogcm_bc_div_cell_wet(
+            mc["eoc"], ext["div_w"], uc_c, ub_c, wet_e_c, wet_c_c, ws["d_div_c"],
+            [nzo, nc, ne, n_wet_c], wet_c_idx,
+            threads=tc256, group_size=gs,
+        )
 
     u_c_out = _pick_bc_buf(ws, ("e0", "e1", "e2", "e3"), uc_c, ub_c)
     du_b_div_e = _pick_bc_buf(ws, ("e2", "e3", "e1", "e0"), uc_c, ub_c, u_c_out)

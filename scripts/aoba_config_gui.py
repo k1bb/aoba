@@ -4629,7 +4629,9 @@ function setQuickCrmSfcShareMode(mode) {
   } else if (mode === "one_to_one") {
     f.crm_sfc_tiles = 0;
   } else {
-    f.crm_sfc_tiles = Math.min(nCrm, Math.max(2, Math.min(8, nCrm >= 8 ? 8 : Math.max(2, Math.floor(nCrm / 2)))));
+    f.crm_sfc_tiles = (ny > 1 && nx > 1)
+      ? Math.min(nCrm, 4)
+      : Math.min(nCrm, Math.max(2, Math.min(8, nCrm >= 8 ? 8 : Math.max(2, Math.floor(nCrm / 2)))));
   }
   renderAll();
   autoTuneChunks(true);
@@ -4643,7 +4645,7 @@ function syncQuickCrmShareUI() {
   const ny = spOn ? Math.max(1, Math.round(g.crm_ny ?? 1)) : 1;
   const nx = spOn ? Math.max(1, Math.round(g.crm_nx ?? 1)) : 1;
   const nCrm = ny * nx;
-  const rawReq = Math.max(0, Math.round(f.crm_sfc_tiles ?? 8));
+  const rawReq = Math.max(0, Math.round(f.crm_sfc_tiles ?? 4));
   const [nyT, nxT] = resolveCrmSfcTileGridJS(ny, nx, rawReq);
   const nTiles = nyT * nxT;
   const colsPerTile = Math.max(1, Math.round(nCrm / Math.max(nTiles, 1)));
@@ -4803,7 +4805,7 @@ function detectActiveResolutionPreset() {
   const nz = Number(g.nz ?? 64);
   const onz = Number(f.ocean_nz ?? 64);
   const sp = Boolean(f.enable_superparam ?? true);
-  if (!sp || (Number(g.crm_nx ?? 32) <= 1 && Number(g.crm_ny ?? 1) <= 1)) return "gcrm";
+  if (!sp || (Number(g.crm_nx ?? 40) <= 1 && Number(g.crm_ny ?? 40) <= 1)) return "gcrm";
   if (gl === 4 && ogl === 4 && nz <= 28 && onz <= 20) return "edu_light";
   if (gl === 6 && ogl === 7 && nz === 64) return "ag6_og7_ossp";
   if (gl === 5 && ogl === 5 && nz === 64) return "ag5_og5_ossp";
@@ -4895,33 +4897,33 @@ function applyResolutionPreset(kind) {
   if (kind === "ag6_og7_ossp" || kind === "ag6_og7") {
     Object.assign(g, {
       glevel: 6, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
-      crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 720.0, n_crm_dyn_substeps: 12, rad_stride: 5,
+      crm_nx: 40, crm_ny: 40, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
     });
     Object.assign(f, {
       ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
-      crm_sfc_tiles: 8, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 64,
+      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 5121,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
     showToast(LANG === "ja" ? "解像度プリセット AG6 OG7 OSSP を適用しました" : "Applied AG6 OG7 OSSP resolution preset");
   } else if (kind === "ag5_og5_ossp") {
     Object.assign(g, {
       glevel: 5, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
-      crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 720.0, n_crm_dyn_substeps: 12, rad_stride: 5,
+      crm_nx: 40, crm_ny: 40, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
     });
     Object.assign(f, {
       ocean_glevel: 5, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
-      crm_sfc_tiles: 8, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 32,
+      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 1281,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
     showToast(LANG === "ja" ? "解像度プリセット AG5 OG5 OSSP を適用しました" : "Applied AG5 OG5 OSSP resolution preset");
   } else if (kind === "ag4_og7_spinup" || kind === "ag4_og7") {
     Object.assign(g, {
       glevel: 4, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
-      crm_nx: 32, crm_ny: 1, crm_dx: 2000.0, dt_host: 900.0, n_crm_dyn_substeps: 15, rad_stride: 4,
+      crm_nx: 40, crm_ny: 40, crm_dx: 1250.0, dt_host: 900.0, n_crm_dyn_substeps: 20, rad_stride: 4,
     });
     Object.assign(f, {
       ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
-      crm_sfc_tiles: 8, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 16,
+      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 321,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
     showToast(LANG === "ja" ? "解像度プリセット AG4 OG7 (海洋スピンアップ) を適用しました" : "Applied AG4 OG7 (Ocean Spin-up) preset");

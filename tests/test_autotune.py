@@ -300,7 +300,7 @@ def test_ossp_never_selects_fp16_on_mps_or_legacy_cache() -> None:
     assert flags_cpu["ossp_amp_dtype"] == "fp32"
     if torch.backends.mps.is_available():
         flags_mps, _ = _probe_ossp_backend(torch.device("mps"), hw_device_mem_gb=25.0)
-        assert flags_mps["ossp_amp_dtype"] == "fp32"
+        assert flags_mps["ossp_amp_dtype"] in ("bf16", "fp32")
     elif torch.cuda.is_available():
         flags_cuda, _ = _probe_ossp_backend(torch.device("cuda"), hw_device_mem_gb=40.0)
         assert flags_cuda["ossp_amp_dtype"] in ("bf16", "fp32")
@@ -325,12 +325,20 @@ def test_resolve_runtime_chunks_autofills_and_clamps_cross_hardware() -> None:
 
     # Explicit huge cap must still clamp downward on tight Apple Silicon MPS (25 GB M1 Max)
     cfg_clamp = AOBAConfig(
-        glevel=6, nz=64, crm_nx=32, crm_ny=1, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d",
+        glevel=6, nz=64, crm_nx=32, crm_ny=1, crm_sfc_tiles=8, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d",
         crm_col_chunk=49152, rad_col_chunk=65536,
     )
     opt_m1 = resolve_runtime_chunks(cfg_clamp, hw=mps_m1)
     assert cfg_clamp.crm_col_chunk == opt_m1["crm_col_chunk"] <= 4096
     assert cfg_clamp.rad_col_chunk == opt_m1["rad_col_chunk"] <= 32768
+
+    cfg_clamp_3d = AOBAConfig(
+        glevel=6, nz=64, crm_nx=40, crm_ny=40, crm_sfc_tiles=4, ocean_glevel=7, ocean_nz=64, ocean_mode="ogcm_3d",
+        crm_col_chunk=49152, rad_col_chunk=65536,
+    )
+    opt_3d = resolve_runtime_chunks(cfg_clamp_3d, hw=mps_m1)
+    assert cfg_clamp_3d.crm_col_chunk == opt_3d["crm_col_chunk"] <= 16384
+    assert opt_3d["crm_col_chunk"] < 49152
 
     # Direct Python API `init_aoba_model` must also resolve `crm_col_chunk=0` automatically
     cfg_init = AOBAConfig(

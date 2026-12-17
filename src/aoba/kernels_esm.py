@@ -45,6 +45,17 @@ inline float esm_expm1(float x) {
     return exp(x) - 1.0f;
 }
 
+inline float esm_erfc(float x) {
+    float z = min(fabs(x), 12.0f);
+    float t = 1.0f / (1.0f + 0.5f * z);
+    float poly = t * exp(
+        -z * z - 1.26551223f + t * (1.00002368f + t * (0.37409196f + t * (0.09678418f
+        + t * (-0.18628806f + t * (0.27886807f + t * (-1.13520398f + t * (1.48851587f
+        + t * (-0.82215223f + t * 0.17087277f))))))))
+    );
+    return (x >= 0.0f) ? poly : (2.0f - poly);
+}
+
 inline float esm_warp_sum(float v) {
     v += simd_shuffle_xor(v, ushort(16));
     v += simd_shuffle_xor(v, ushort(8));
@@ -1787,12 +1798,9 @@ kernel void microphysics_6class_col(
         grad_pbl0_mp = max(dth01_dz_mp, 0.0055f);
         w_coupled_mp = clamp((0.025f - dth01_dz_mp) / 0.015f, 0.0f, 1.0f);
     }
-    float z_rel_mp[64];
-    float z_acc_mp = 0.0f;
-    for (uint kp = 0u; kp < nz && kp < 64u; ++kp) {
-        float dzk_p = dz_c[kp * dz_stride + dz_col];
-        z_rel_mp[kp] = z_acc_mp + 0.5f * dzk_p;
-        z_acc_mp += dzk_p;
+    float z_rem_mp = 0.0f;
+    for (uint kp = 0u; kp < nz; ++kp) {
+        z_rem_mp += dz_c[kp * dz_stride + dz_col];
     }
     float mft_num_mp = 0.0f, mft_den_mp = 0.0f;
     float th700_num_mp = 0.0f, th700_den_mp = 0.0f;
@@ -1807,6 +1815,8 @@ kernel void microphysics_6class_col(
         float rd = rho_d[idx];
         float rd_safe = max(rd, 0.05f);
         float dzk = dz_c[k * dz_stride + dz_col];
+        z_rem_mp -= dzk;
+        float z_rel_k = z_rem_mp + 0.5f * dzk;
         float mk = max(rd * dzk, 1.0e-4f);
 
         float thm = theta_m[idx];
@@ -2128,7 +2138,7 @@ kernel void microphysics_6class_col(
             if (pi_ex <= 0.915f * pi_ex0 && pi_ex >= 0.885f * pi_ex0) {
                 th700_num_mp += mk * th_li_f;
                 t700_num_mp += mk * t_li_f;
-                z700_num_mp += mk * ((k < 64u) ? z_rel_mp[k] : 3000.0f);
+                z700_num_mp += mk * z_rel_k;
                 th700_den_mp += mk;
             }
             float wz_mp = (k > 0u && k + 1u < nz)
@@ -2997,6 +3007,101 @@ kernel void explicit_lightning_hadv_simd_2d(
     }
 }
 
+// Shared-memory fused 3D CRM lightning horizontal donor-cell advection across all n_sub substeps.
+// Uses Y-folded multi-point mapping (1..4 cols/thread) so 8x8..40x40 (ny*nx <= 1600) run in 1 kernel with <=19.2 KB SMEM.
+kernel void explicit_lightning_hadv_tg_3d(
+    device const float* q_chg_in  [[buffer(0)]], // [5, nz, nc, ny, nx]
+    device float* q_chg_out       [[buffer(1)]], // [5, nz, nc, ny, nx]
+    device const float* u_opt     [[buffer(2)]], // [nz, nc, ny, nx]
+    device const float* v_opt     [[buffer(3)]], // [nz, nc, ny, nx]
+    constant ulong4& u_p0         [[buffer(4)]], // [nz, nc, (ny<<16)|nx, n_sub]
+    constant float4& f_p0         [[buffer(5)]], // [dt_sub*inv_dx, dt_sub*inv_dy, c_max_x, c_max_y]
+    uint lid                      [[thread_position_in_threadgroup]],
+    uint row_id                   [[threadgroup_position_in_grid]]
+) {
+    ulong nz = ulong(u_p0.x);
+    ulong nc = ulong(u_p0.y);
+    uint ny = uint(u_p0.z >> 16);
+    uint nx = uint(u_p0.z & 0xFFFFul);
+    uint n_sub = uint(u_p0.w);
+    uint stride_c = ny * nx;
+    uint bdim = (stride_c <= 256u) ? stride_c : ((stride_c == 576u) ? 192u : ((stride_c <= 1024u) ? 256u : 416u));
+    if (nz == 0ul || nc == 0ul || ny <= 1u || nx <= 1u || stride_c > 1600u || lid >= bdim) return;
+
+    ulong n_rows = 5ul * nz * nc;
+    ulong row_u = ulong(row_id);
+    if (row_u >= n_rows) return;
+    ulong k_c = row_u % (nz * nc);
+    ulong row_base = row_u * ulong(stride_c);
+    ulong kc_base = k_c * ulong(stride_c);
+
+    uint n_pts = (stride_c + bdim - 1u) / bdim;
+    float dt_inv_dx = f_p0.x;
+    float dt_inv_dy = f_p0.y;
+    float c_max_x = f_p0.z;
+    float c_max_y = f_p0.w;
+
+    uint c_p[4];
+    uint l_xp1[4], l_xm1[4], l_yp1[4], l_ym1[4];
+    float q_p[4], ur_p[4], vu_p[4];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        c_p[p] = lid + p * bdim;
+        if (p < n_pts && c_p[p] < stride_c) {
+            uint cp = c_p[p];
+            uint iy = cp / nx;
+            uint ix = cp - iy * nx;
+            l_xp1[p] = iy * nx + ((ix + 1u < nx) ? (ix + 1u) : 0u);
+            l_xm1[p] = iy * nx + ((ix > 0u) ? (ix - 1u) : (nx - 1u));
+            l_yp1[p] = ((iy + 1u < ny) ? (iy + 1u) : 0u) * nx + ix;
+            l_ym1[p] = ((iy > 0u) ? (iy - 1u) : (ny - 1u)) * nx + ix;
+            q_p[p] = q_chg_in[row_base + ulong(cp)];
+            ur_p[p] = clamp(u_opt[kc_base + ulong(cp)], -c_max_x, c_max_x);
+            vu_p[p] = clamp(v_opt[kc_base + ulong(cp)], -c_max_y, c_max_y);
+        } else {
+            l_xp1[p] = 0u; l_xm1[p] = 0u; l_yp1[p] = 0u; l_ym1[p] = 0u;
+            q_p[p] = 0.0f; ur_p[p] = 0.0f; vu_p[p] = 0.0f;
+        }
+    }
+
+    threadgroup float sm_q[1600];
+    threadgroup float sm_fx[1600];
+    threadgroup float sm_fy[1600];
+
+    for (uint sub = 0u; sub < n_sub; ++sub) {
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            if (p < n_pts && c_p[p] < stride_c) {
+                sm_q[c_p[p]] = q_p[p];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            if (p < n_pts && c_p[p] < stride_c) {
+                uint cp = c_p[p];
+                sm_fx[cp] = max(ur_p[p], 0.0f) * q_p[p] + min(ur_p[p], 0.0f) * sm_q[l_xp1[p]];
+                sm_fy[cp] = max(vu_p[p], 0.0f) * q_p[p] + min(vu_p[p], 0.0f) * sm_q[l_yp1[p]];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma unroll
+        for (uint p = 0u; p < 4u; ++p) {
+            if (p < n_pts && c_p[p] < stride_c) {
+                uint cp = c_p[p];
+                q_p[p] -= dt_inv_dx * (sm_fx[cp] - sm_fx[l_xm1[p]]) + dt_inv_dy * (sm_fy[cp] - sm_fy[l_ym1[p]]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        if (p < n_pts && c_p[p] < stride_c) {
+            q_chg_out[row_base + ulong(c_p[p])] = q_p[p];
+        }
+    }
+}
+
 // -------------------------------------------------------------------------
 // 20e. SCALE-LT Explicit Bulk Lightning: Fused Charging, Implicit
 //      Sedimentation, Melting, Ionic Relaxation, & Poisson RHS (1 thread / subcol)
@@ -3087,17 +3192,31 @@ kernel void explicit_lightning_charge_col(
     float decay_dry = exp(-dt / 300.0f);
     float melt_time_fac = 1.0f - exp(-dt / 180.0f);
 
+#ifdef __CUDACC__
+    const uint _sm_str = blockDim.x;
+    const uint _sm_off = threadIdx.x;
+    const _AobaSmemColArr temp_arr  {(0u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr dq_i_arr  {(1u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr dq_s_arr  {(2u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr melt_to_r {(3u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr rho_sum   {(4u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr vt_k      {(5u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr d_p       {(6u * nz) * _sm_str + _sm_off, _sm_str};
+#define c_p vt_k
+#else
     float temp_arr[RAD_MAX_NZ];
     float dq_i_arr[RAD_MAX_NZ];
     float dq_s_arr[RAD_MAX_NZ];
     float melt_to_r[RAD_MAX_NZ];
     float rho_sum[RAD_MAX_NZ];
     float vt_k[RAD_MAX_NZ];
-    float c_p[RAD_MAX_NZ];
     float d_p[RAD_MAX_NZ];
+#define c_p vt_k
+#endif
 
     float z_freeze = 0.0f;
     float z_ice_top = 0.0f;
+    bool has_new_chg = false;
 
     // Pass 0: Thermodynamics, hydrometeor properties, Takahashi charging, cold-cloud depth
     for (uint k = 0u; k < nz; ++k) {
@@ -3199,16 +3318,36 @@ kernel void explicit_lightning_charge_col(
             float sc_q = min(1.0f, Q_CLAMP / max(peak_q, 1.0e-30f));
             dq_i = dq_i_raw * sc_q;
             dq_s = dq_s_raw * sc_q;
+            if (dq_i != 0.0f || dq_s != 0.0f) has_new_chg = true;
         }
         dq_i_arr[k] = dq_i;
         dq_s_arr[k] = dq_s;
     }
     ccd_km_out[col] = max((z_ice_top - z_freeze) * 1.0e-3f, 0.0f);
 
+    bool has_melt = false;
     // Process 5 species in order s = 4 (g), 3 (s), 2 (i), 1 (r), 0 (c) so melting flows g,s -> r in 1 pass
     for (int si = 4; si >= 0; --si) {
         uint s = uint(si);
         ulong s_off = ulong(s) * ulong(nz) * M_u;
+
+        bool need_sep_s = (s >= 2u) && has_new_chg;
+        bool need_melt_s = (s == 1u) && has_melt;
+        if (!need_sep_s && !need_melt_s) {
+            bool any_q_s = false;
+            for (uint k = 0u; k < nz; ++k) {
+                if (q_chg_in[s_off + ulong(k) * M_u + ulong(col)] != 0.0f) {
+                    any_q_s = true;
+                    break;
+                }
+            }
+            if (!any_q_s) {
+                for (uint k = 0u; k < nz; ++k) {
+                    q_chg_out[s_off + ulong(k) * M_u + ulong(col)] = 0.0f;
+                }
+                continue;
+            }
+        }
 
         // Compute fall speed vt_k[k] for species s (s=4 already populated in Pass 0)
         if (s != 4u) {
@@ -3264,7 +3403,8 @@ kernel void explicit_lightning_charge_col(
         // Forward Thomas sweep combining non-inductive sep & vertical implicit transport
         float w_pos_prev = 0.0f;
         float w_neg_prev = 0.0f;
-        float v_bot = max(vt_k[0], 0.0f);
+        float vt_cur = vt_k[0];
+        float v_bot = max(vt_cur, 0.0f);
 
         for (uint k = 0u; k < nz; ++k) {
             ulong k_off = ulong(k) * M_u;
@@ -3278,13 +3418,16 @@ kernel void explicit_lightning_charge_col(
             else if (s == 4u) q_val -= (dq_i_arr[k] + dq_s_arr[k]);
 
             float dz_k = max(dz_c[ulong(k) * ulong(z_cols) + ulong(zc_col)], 1.0f);
+            float vt_nxt = 0.0f;
             float w_pos_cur = 0.0f;
             float w_neg_cur = 0.0f;
             if (k + 1u < nz) {
-                float w_int = w_stag[ulong(k + 1u) * M_u + ulong(col)] - 0.5f * (vt_k[k] + vt_k[k + 1u]);
+                vt_nxt = vt_k[k + 1u];
+                float w_int = w_stag[ulong(k + 1u) * M_u + ulong(col)] - 0.5f * (vt_cur + vt_nxt);
                 w_pos_cur = max(w_int, 0.0f);
                 w_neg_cur = min(w_int, 0.0f);
             }
+            vt_cur = vt_nxt;
 
             float dl = (k == 0u) ? 0.0f : (-dt * w_pos_prev);
             float du = (k + 1u < nz) ? (dt * w_neg_cur) : 0.0f;
@@ -3317,7 +3460,9 @@ kernel void explicit_lightning_charge_col(
             float temp = temp_arr[k];
             if (s == 3u || s == 4u) {
                 float mf = clamp((temp - t_freeze) / 3.0f, 0.0f, 1.0f) * melt_time_fac;
-                melt_to_r[k] += mf * q_new;
+                float dm_melt = mf * q_new;
+                if (dm_melt != 0.0f) has_melt = true;
+                melt_to_r[k] += dm_melt;
                 q_new *= (1.0f - mf);
             } else if (s == 1u) {
                 q_new += melt_to_r[k];
@@ -3352,6 +3497,7 @@ kernel void explicit_lightning_charge_col(
         float dz_k = max(dz_c[ulong(k) * ulong(z_cols) + ulong(zc_col)], 1.0f);
         rhs_phys_out[ulong(k) * M_u + ulong(col)] = rho_sum[k] * dz_k * inv_eps0;
     }
+#undef c_p
 }
 
 // -------------------------------------------------------------------------
@@ -3450,19 +3596,99 @@ kernel void explicit_lightning_poisson_thomas(
 }
 
 // -------------------------------------------------------------------------
-// 20g. SCALE-LT Explicit Bulk Lightning: E-Field Gradient, Breakdown Trigger,
-//      Fast Untriggered Early Exit, Zero-Sum IC/CG Discharge & Flash Rate
-//      1 Threadgroup (64 threads) per Host Cell c
+// 20g. SCALE-LT Explicit Bulk Lightning: Full-GPU Column E-Field + 256-Thread
+//      Breakdown Reduction, Zero-Sum IC/CG Discharge & Flash Rate
 //      AOBA Formulation Eqs. (5.22)-(5.23)
 // -------------------------------------------------------------------------
+kernel void explicit_lightning_efield_col(
+    device const float* phi_e       [[buffer(0)]], // [nz, nc, ny, nx]
+    device const float* rho_d       [[buffer(1)]], // [nz, nc, ny, nx]
+    device const float* dz_c        [[buffer(2)]], // [nz, z_cols]
+    device float* e_mag_out         [[buffer(3)]], // [nz, nc, ny, nx]
+    device float* e_z_out           [[buffer(4)]], // [nz, nc, ny, nx]
+    device float* max_ratio_sub     [[buffer(5)]], // [nc * ny * nx]
+    constant ulong4& u_p0           [[buffer(6)]], // [nz, nc, ny, nx]
+    constant ulong4& u_p1           [[buffer(7)]], // [z_cols, 0, 0, 0]
+    constant float4& f_p0           [[buffer(8)]], // [dx, dy, e_crit_sl, 0.0f]
+    uint col_g                      [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_p0.x);
+    uint nc = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    uint n_sub = ny * nx;
+    ulong M = ulong(nc) * ulong(n_sub);
+    if (ulong(col_g) >= M || nz == 0u) return;
+
+    uint z_cols = uint(u_p1.x);
+    uint c = col_g / n_sub;
+    uint sub = col_g - c * n_sub;
+    uint iy = sub / nx;
+    uint ix = sub - iy * nx;
+    uint ix_p = (ix + 1u < nx) ? (ix + 1u) : 0u;
+    uint ix_m = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
+    uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+    uint zc_col = (z_cols > 1u) ? c : 0u;
+
+    float inv_2dx = 0.5f / f_p0.x;
+    float inv_2dy = 0.5f / f_p0.y;
+    float e_crit_sl = f_p0.z;
+    const float RHO_AIR_REF = 1.225f;
+
+    ulong col = ulong(col_g);
+    ulong col_xp = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_p);
+    ulong col_xm = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_m);
+    ulong col_yp = (ulong(c) * ulong(ny) + ulong(iy_p)) * ulong(nx) + ulong(ix);
+    ulong col_ym = (ulong(c) * ulong(ny) + ulong(iy_m)) * ulong(nx) + ulong(ix);
+
+    float dz_cur = max(dz_c[0u * z_cols + zc_col], 1.0f);
+    float dz_prev = dz_cur;
+    float phi_cur = phi_e[col];
+    float phi_prev = 0.0f;
+    float loc_max_ratio = 0.0f;
+
+    for (uint k = 0u; k < nz; ++k) {
+        ulong k_off = ulong(k) * M;
+        ulong idx = k_off + col;
+        float dz_next = (k + 1u < nz) ? max(dz_c[(k + 1u) * z_cols + zc_col], 1.0f) : dz_cur;
+        float phi_next = (k + 1u < nz) ? phi_e[ulong(k + 1u) * M + col] : 0.0f;
+
+        float ex = (nx > 1u) ? (-(phi_e[k_off + col_xp] - phi_e[k_off + col_xm]) * inv_2dx) : 0.0f;
+        float ey = (ny > 1u) ? (-(phi_e[k_off + col_yp] - phi_e[k_off + col_ym]) * inv_2dy) : 0.0f;
+        float ez = 0.0f;
+        if (nz > 1u) {
+            float f_dn = (k == 0u) ? (phi_cur / (0.5f * dz_cur))
+                                   : ((phi_cur - phi_prev) / (0.5f * (dz_prev + dz_cur)));
+            float f_up = (k + 1u == nz) ? (-phi_cur / (0.5f * dz_cur))
+                                        : ((phi_next - phi_cur) / (0.5f * (dz_cur + dz_next)));
+            ez = -0.5f * (f_dn + f_up);
+        }
+        float emag = sqrt(ex * ex + ey * ey + ez * ez + 1.0e-12f);
+        e_mag_out[idx] = emag;
+        e_z_out[idx] = ez;
+
+        float rho_pos = max(rho_d[idx], 1.0e-4f);
+        float e_crit = e_crit_sl * max(rho_pos / RHO_AIR_REF, 0.05f);
+        float er = emag / e_crit;
+        if (er > loc_max_ratio) loc_max_ratio = er;
+
+        phi_prev = phi_cur;
+        phi_cur = phi_next;
+        dz_prev = dz_cur;
+        dz_cur = dz_next;
+    }
+    max_ratio_sub[col] = loc_max_ratio;
+}
+
 kernel void explicit_lightning_discharge_grp(
     device float* q_chg             [[buffer(0)]], // [5, nz, nc, ny, nx] updated in-place
-    device const float* phi_e       [[buffer(1)]], // [nz, nc, ny, nx]
+    device const float* max_rat_sub [[buffer(1)]], // [nc, ny, nx] from explicit_lightning_efield_col
     device const float* rho_d       [[buffer(2)]], // [nz, nc, ny, nx]
     device const float* z_c         [[buffer(3)]], // [nz, z_cols]
     device const float* dz_c        [[buffer(4)]], // [nz, z_cols]
-    device float* e_mag_out         [[buffer(5)]], // [nz, nc, ny, nx]
-    device float* e_z_out           [[buffer(6)]], // [nz, nc, ny, nx]
+    device const float* e_mag_out   [[buffer(5)]], // [nz, nc, ny, nx]
+    device const float* e_z_out     [[buffer(6)]], // [nz, nc, ny, nx]
     device float* flash_tot_out     [[buffer(7)]], // [nc, ny, nx]
     device float* flash_cg_out      [[buffer(8)]], // [nc, ny, nx]
     device float* f_cg_out          [[buffer(9)]], // [nc, ny, nx]
@@ -3494,68 +3720,20 @@ kernel void explicit_lightning_discharge_grp(
     float q_per_flash = f_p1.z;
     float z_cg_max = f_p1.w;
     const float RHO_AIR_REF = 1.225f;
-    float inv_2dx = 0.5f / dx;
-    float inv_2dy = 0.5f / dy;
 
-    threadgroup float sh_a[64];
-    threadgroup float sh_b[64];
+    threadgroup float sh_a[256];
+    threadgroup float sh_b[256];
 
-    // Pass 1: Compute 3D E-field from phi_e, write e_mag & e_z, find max |E|/E_crit
+    // Pass 1: 256-thread domain max reduction over precomputed max_rat_sub
     float loc_max_ratio = 0.0f;
-    for (uint sub = ltid; sub < n_sub; sub += 64u) {
-        uint ix = sub % nx;
-        uint iy = sub / nx;
-        uint ix_p = (ix + 1u < nx) ? (ix + 1u) : 0u;
-        uint ix_m = (ix > 0u) ? (ix - 1u) : (nx - 1u);
-        uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
-        uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
-
-        ulong col = ulong(c) * n_sub_u + ulong(sub);
-        ulong col_xp = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_p);
-        ulong col_xm = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_m);
-        ulong col_yp = (ulong(c) * ulong(ny) + ulong(iy_p)) * ulong(nx) + ulong(ix);
-        ulong col_ym = (ulong(c) * ulong(ny) + ulong(iy_m)) * ulong(nx) + ulong(ix);
-
-        float dz_cur = max(dz_c[0u * z_cols + zc_col], 1.0f);
-        float dz_prev = dz_cur;
-        float phi_cur = phi_e[col];
-        float phi_prev = 0.0f;
-
-        for (uint k = 0u; k < nz; ++k) {
-            ulong k_off = ulong(k) * M;
-            ulong idx = k_off + col;
-            float dz_next = (k + 1u < nz) ? max(dz_c[(k + 1u) * z_cols + zc_col], 1.0f) : dz_cur;
-            float phi_next = (k + 1u < nz) ? phi_e[ulong(k + 1u) * M + col] : 0.0f;
-
-            float ex = (nx > 1u) ? (-(phi_e[k_off + col_xp] - phi_e[k_off + col_xm]) * inv_2dx) : 0.0f;
-            float ey = (ny > 1u) ? (-(phi_e[k_off + col_yp] - phi_e[k_off + col_ym]) * inv_2dy) : 0.0f;
-            float ez = 0.0f;
-            if (nz > 1u) {
-                float f_dn = (k == 0u) ? (phi_cur / (0.5f * dz_cur))
-                                       : ((phi_cur - phi_prev) / (0.5f * (dz_prev + dz_cur)));
-                float f_up = (k + 1u == nz) ? (-phi_cur / (0.5f * dz_cur))
-                                            : ((phi_next - phi_cur) / (0.5f * (dz_cur + dz_next)));
-                ez = -0.5f * (f_dn + f_up);
-            }
-            float emag = sqrt(ex * ex + ey * ey + ez * ez + 1.0e-12f);
-            e_mag_out[idx] = emag;
-            e_z_out[idx] = ez;
-
-            float rho_pos = max(rho_d[idx], 1.0e-4f);
-            float e_crit = e_crit_sl * max(rho_pos / RHO_AIR_REF, 0.05f);
-            float er = emag / e_crit;
-            if (er > loc_max_ratio) loc_max_ratio = er;
-
-            phi_prev = phi_cur;
-            phi_cur = phi_next;
-            dz_prev = dz_cur;
-            dz_cur = dz_next;
-        }
+    for (uint sub = ltid; sub < n_sub; sub += 256u) {
+        float mr = max_rat_sub[ulong(c) * n_sub_u + ulong(sub)];
+        if (mr > loc_max_ratio) loc_max_ratio = mr;
     }
 
     sh_a[ltid] = loc_max_ratio;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint off = 32u; off > 0u; off >>= 1u) {
+    for (uint off = 128u; off > 0u; off >>= 1u) {
         if (ltid < off) sh_a[ltid] = max(sh_a[ltid], sh_a[ltid + off]);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -3563,7 +3741,7 @@ kernel void explicit_lightning_discharge_grp(
 
     // Fast uniform early exit: non-thunderstorm cells skip touching q_chg completely!
     if (dom_max_ratio < 1.0f) {
-        for (uint sub = ltid; sub < n_sub; sub += 64u) {
+        for (uint sub = ltid; sub < n_sub; sub += 256u) {
             ulong col = ulong(c) * n_sub_u + ulong(sub);
             flash_tot_out[col] = 0.0f;
             flash_cg_out[col] = 0.0f;
@@ -3582,7 +3760,7 @@ kernel void explicit_lightning_discharge_grp(
     float loc_q_pos = 0.0f;
     float loc_q_neg = 0.0f;
 
-    for (uint sub = ltid; sub < n_sub; sub += 64u) {
+    for (uint sub = ltid; sub < n_sub; sub += 256u) {
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
@@ -3610,7 +3788,7 @@ kernel void explicit_lightning_discharge_grp(
 
     sh_a[ltid] = loc_any_cg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint off = 32u; off > 0u; off >>= 1u) {
+    for (uint off = 128u; off > 0u; off >>= 1u) {
         if (ltid < off) sh_a[ltid] = max(sh_a[ltid], sh_a[ltid + off]);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -3619,7 +3797,7 @@ kernel void explicit_lightning_discharge_grp(
     sh_a[ltid] = loc_q_pos;
     sh_b[ltid] = loc_q_neg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint off = 32u; off > 0u; off >>= 1u) {
+    for (uint off = 128u; off > 0u; off >>= 1u) {
         if (ltid < off) {
             sh_a[ltid] += sh_a[ltid + off];
             sh_b[ltid] += sh_b[ltid + off];
@@ -3634,7 +3812,7 @@ kernel void explicit_lightning_discharge_grp(
     float f_neg_ic = (q_neg_chan > 1.0e-30f) ? (neut_eff * q_pair / q_neg_chan) : 0.0f;
 
     // Pass 2b: Apply in-place charge neutralization (+ exact symmetric bipolar IC) and compute flash rates
-    for (uint sub = ltid; sub < n_sub; sub += 64u) {
+    for (uint sub = ltid; sub < n_sub; sub += 256u) {
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
@@ -4213,6 +4391,228 @@ kernel void crm_evap_scan_bwd(
         adj_p_down = g_pb;
     }
 }
+
+// -------------------------------------------------------------------------
+// 20b. Fused Hydrophobic->Hydrophilic BC Aging, BC Deposition & 5/6-Mode ARG00 CCN
+//      1 thread per atmospheric column (zero [6, 40, nc] temporary allocations)
+// -------------------------------------------------------------------------
+kernel void aerosol_bc_aging_arg00_ccn_col(
+    device const float* rho_d         [[buffer(0)]],   // [nz, nc]
+    device const float* dz_c          [[buffer(1)]],   // [nz, dz_cols]
+    device const float* q_ss          [[buffer(2)]],   // [nz, nc]
+    device const float* q_so4         [[buffer(3)]],   // [nz, nc]
+    device const float* q_bc          [[buffer(4)]],   // [nz, nc] (post-step)
+    device const float* q_oc          [[buffer(5)]],   // [nz, nc]
+    device const float* q_dust        [[buffer(6)]],   // [nz, nc] or dummy[1]
+    device const float* temp_3d       [[buffer(7)]],   // [nz, nc] or dummy[1]
+    device const float* pres_3d       [[buffer(8)]],   // [nz, nc] or dummy[1]
+    device const float* w_eff         [[buffer(9)]],   // [nz, nc], [nc], or dummy[1]
+    device const float* q_bc_pre      [[buffer(10)]],  // [nz, nc]
+    device const float* f_phil_in     [[buffer(11)]],  // [nz, nc]
+    device const float* emis_bc       [[buffer(12)]],  // [nc]
+    device const float* emis_bc_fire  [[buffer(13)]],  // [nc]
+    device const float* plume_top_m   [[buffer(14)]],  // [nc]
+    device float* f_phil_out          [[buffer(15)]],  // [nz, nc]
+    device float* ccn_3d_out          [[buffer(16)]],  // [nz, nc]
+    device float* ccn_0_out           [[buffer(17)]],  // [nc]
+    device float* inp_bc_out          [[buffer(18)]],  // [nz, nc]
+    device float* dep_bc_out          [[buffer(19)]],  // [nc]
+    constant ulong4& u_p0             [[buffer(20)]],  // [nz, nc, dz_cols, flags]
+    constant float4& f_p0             [[buffer(21)]],  // [dt, alpha_age_bc, bc_fire_phil_init, bc_anthro_phil_init]
+    constant float4& f_p1             [[buffer(22)]],  // [T_FREEZE, R_D, EPS_WATER, L_V0]
+    constant float4& f_p2             [[buffer(23)]],  // [GRAVITY, CP_D, w_scalar, max_ccn_m3]
+    uint col                          [[thread_position_in_grid]])
+{
+    const uint nz = uint(u_p0.x);
+    const uint nc = uint(u_p0.y);
+    if (col >= nc || nz == 0u) return;
+
+    const uint dz_cols = max(uint(u_p0.z), 1u);
+    const uint dz_col = (dz_cols > 1u) ? col : 0u;
+    const uint flags = uint(u_p0.w);
+    const bool has_dust = (flags & 1u) != 0u;
+    const bool has_temp = (flags & 2u) != 0u;
+    const bool has_pres = (flags & 4u) != 0u;
+    const uint w_mode = (flags >> 3u) & 3u;
+
+    const float dt = f_p0.x;
+    const float alpha_age = f_p0.y;
+    const float f_fire_init = f_p0.z;
+    const float f_anthro_init = f_p0.w;
+    const float T_FREEZE = f_p1.x;
+    const float R_D = f_p1.y;
+    const float EPS_WATER = f_p1.z;
+    const float L_V0 = f_p1.w;
+    const float GRAVITY = f_p2.x;
+    const float CP_D = f_p2.y;
+    const float w_scalar = f_p2.z;
+    const float max_ccn_m3 = f_p2.w;
+
+    const float r_v = R_D / EPS_WATER;
+    const float rho_w = 1000.0f;
+    const uint n_modes = has_dust ? 6u : 5u;
+
+    const float c_m_part_inv[6] = {4.75954653e+16f, 3.00821091e+13f, 8.30688158e+16f, 3.95311846e+17f, 4.37776986e+17f, 2.41824315e+14f};
+    const float c_sm_coef[6] = {1.25333268e+10f, 5.65014868e+08f, 2.57777125e+10f, 1.00802047e+11f, 1.52145155e+11f, 1.07321175e+10f};
+    const float c_f1[6] = {8.68586022e-01f, 1.66193960e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.66193960e+00f};
+    const float c_f2[6] = {1.11750091e+00f, 1.17328680e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.17328680e+00f};
+    const float c_inv_sig_den[6] = {1.00298060e+00f, 6.80092964e-01f, 8.01999346e-01f, 8.01999346e-01f, 8.01999346e-01f, 6.80092964e-01f};
+
+    const float e_bc = emis_bc[col];
+    const float e_fire = emis_bc_fire[col];
+    const float e_anthro = max(e_bc - e_fire, 0.0f);
+    const float zp_raw = plume_top_m[col];
+    const float zp = (zp_raw > 0.0f) ? zp_raw : 0.0f;
+    const float fire_loft = (zp > 0.0f) ? e_fire : 0.0f;
+    const float e_grd = e_anthro + (e_fire - fire_loft);
+    const float f_grd_src = (e_grd > 1.0e-30f)
+        ? ((f_fire_init * (e_fire - fire_loft) + f_anthro_init * e_anthro) / max(e_grd, 1.0e-30f))
+        : 0.0f;
+
+    float z_cov = 1.0f;
+    if (zp > 0.0f && fire_loft > 0.0f) {
+        float z_sum = 0.0f;
+        float zb = 0.0f;
+        for (uint k = 0u; k < nz; ++k) {
+            float dz_k = dz_c[k * dz_cols + dz_col];
+            float zt = zb + dz_k;
+            z_sum += max(min(zt, zp) - zb, 0.0f);
+            zb = zt;
+        }
+        z_cov = max(z_sum, 1.0f);
+    }
+
+    float bc_before_sum = 0.0f;
+    float bc_after_sum = 0.0f;
+    float pbl_sum = 0.0f;
+    float pbl_cnt = 0.0f;
+    float z_bot = 0.0f;
+
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        float dz_k = dz_c[k * dz_cols + dz_col];
+        float z_top = z_bot + dz_k;
+        float z_rel = z_top - 0.5f * dz_k;
+
+        float rho_k = rho_d[idx];
+        float mass_k = max(rho_k * dz_k, 0.0f);
+        float qbc_pre_k = max(q_bc_pre[idx], 0.0f);
+        float qbc_post_k = max(q_bc[idx], 0.0f);
+        bc_before_sum += mass_k * qbc_pre_k;
+        bc_after_sum += mass_k * qbc_post_k;
+
+        float mass_safe = max(mass_k, 1.0e-5f);
+        float dq_grd = (k == 0u) ? ((dt * e_grd) / mass_safe) : 0.0f;
+        float dz_ov = (zp > 0.0f) ? max(min(z_top, zp) - z_bot, 0.0f) : 0.0f;
+        float dq_pl = (zp > 0.0f && dz_ov > 0.0f) ? ((dt * fire_loft * (dz_ov / z_cov)) / mass_safe) : 0.0f;
+        float q_tot_src = qbc_pre_k + dq_pl + dq_grd;
+        float f_num = qbc_pre_k * clamp(f_phil_in[idx], 0.0f, 1.0f) + dq_pl * f_fire_init + dq_grd * f_grd_src;
+        float f_dil = (q_tot_src > 1.0e-20f) ? (f_num / max(q_tot_src, 1.0e-20f)) : 0.0f;
+        float f_phil_new = clamp(f_dil + alpha_age * (1.0f - f_dil), 0.0f, 1.0f);
+        f_phil_out[idx] = f_phil_new;
+        inp_bc_out[idx] = clamp(q_bc[idx] * 5.0e8f, 0.0f, 2.0f);
+
+        if (z_bot < 22000.0f) {
+            float t_c = has_temp ? clamp(temp_3d[idx], 200.0f, 340.0f) : 285.0f;
+            float p_c = has_pres ? clamp(pres_3d[idx], 5000.0f, 120000.0f) : clamp(rho_k * R_D * t_c, 5000.0f, 120000.0f);
+            float w_k = (w_mode == 2u) ? max(w_eff[idx], 0.05f) : ((w_mode == 1u) ? max(w_eff[col], 0.05f) : max(w_scalar, 0.05f));
+            w_k = min(w_k, 20.0f);
+
+            float rho_a = max(rho_k, 0.02f);
+            float tc_c = t_c - T_FREEZE;
+            float es = 611.2f * exp(clamp(17.67f * tc_c / max(t_c - 29.65f, 20.0f), -30.0f, 10.0f));
+            float a_kel = (2.0f * 0.075f) / (rho_w * r_v * t_c);
+            float dv = 2.11e-5f * pow(t_c / T_FREEZE, 1.94f) * (101325.0f / p_c);
+            float ka = 2.4e-2f + 7.5e-5f * tc_c;
+            float g_grow = 1.0f / (
+                (rho_w * r_v * t_c) / max(es * dv, 1.0e-12f)
+                + (L_V0 * rho_w / (ka * t_c)) * ((L_V0 / (r_v * t_c)) - 1.0f)
+            );
+            float alpha_w = max(
+                (GRAVITY * L_V0 / (CP_D * r_v * t_c * t_c) - GRAVITY / (R_D * t_c)) * w_k,
+                1.0e-8f
+            );
+            float gamma_arg = ((p_c / max(EPS_WATER * es, 1.0e-6f)) + (L_V0 * L_V0) / (CP_D * r_v * t_c * t_c)) / rho_a;
+            float aw_over_g = alpha_w / max(g_grow, 1.0e-15f);
+            float zeta = (2.0f / 3.0f) * a_kel * sqrt(aw_over_g);
+            float eta_num = (aw_over_g * sqrt(aw_over_g)) / (2.0f * 3.14159265f * rho_w * gamma_arg);
+            float a_kel_32 = a_kel * sqrt(a_kel);
+
+            float qss_p = max(q_ss[idx], 0.0f);
+            float qm[6];
+            qm[0] = 0.006f * qss_p;
+            qm[1] = 0.994f * qss_p;
+            qm[2] = max(q_so4[idx], 0.0f);
+            qm[3] = max(q_oc[idx], 0.0f);
+            qm[4] = qbc_post_k * f_phil_new;
+            qm[5] = has_dust ? max(q_dust[idx], 0.0f) : 0.0f;
+
+            float n_i_arr[6];
+            float sm_i_arr[6];
+            float inv_smax2 = 0.0f;
+            #pragma unroll
+            for (uint m = 0u; m < 6u; ++m) {
+                float ni = ((m < n_modes) ? ((rho_k * qm[m]) * c_m_part_inv[m]) : 0.0f);
+                n_i_arr[m] = ni;
+                float smi = c_sm_coef[m] * a_kel_32;
+                sm_i_arr[m] = smi;
+                if (ni > 1.0f) {
+                    float sm_sq = max(smi * smi, 1.0e-12f);
+                    float eta_i = eta_num / max(ni, 1.0e-3f);
+                    float z_over_eta = zeta / eta_i;
+                    float term_1 = c_f1[m] * (z_over_eta * sqrt(z_over_eta));
+                    float r_s = sm_sq / (eta_i + 3.0f * zeta);
+                    float term_2 = c_f2[m] * sqrt(r_s * sqrt(r_s));
+                    inv_smax2 += (term_1 + term_2) / sm_sq;
+                }
+            }
+
+            float ccn_raw = 0.0f;
+            if (inv_smax2 > 1.0e-6f) {
+                float s_max = rsqrt(max(inv_smax2, 1.0e-6f));
+                float s_max_safe = max(s_max, 1.0e-8f);
+                float n_act = 0.0f;
+                #pragma unroll
+                for (uint m = 0u; m < 6u; ++m) {
+                    float ni = n_i_arr[m];
+                    if (ni > 1.0f) {
+                        float u_i = log(clamp(sm_i_arr[m] / s_max_safe, 1.0e-4f, 1.0e4f)) * c_inv_sig_den[m];
+                        float frac_i = 0.5f * esm_erfc(u_i);
+                        n_act += ni * frac_i;
+                    }
+                }
+                ccn_raw = clamp(n_act, 0.0f, max_ccn_m3);
+            }
+            ccn_3d_out[idx] = ccn_raw;
+            if (z_rel <= 1200.0f) {
+                pbl_sum += ccn_raw;
+                pbl_cnt += 1.0f;
+            }
+        } else {
+            ccn_3d_out[idx] = 0.0f;
+        }
+        z_bot = z_top;
+    }
+
+    dep_bc_out[col] = max((bc_before_sum + dt * e_bc - bc_after_sum) / max(dt, 1.0f), 0.0f);
+    float ccn_pbl = pbl_sum / max(pbl_cnt, 1.0f);
+
+    z_bot = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx = k * nc + col;
+        float dz_k = dz_c[k * dz_cols + dz_col];
+        float z_top = z_bot + dz_k;
+        float z_rel = z_top - 0.5f * dz_k;
+        float ccn_loft = ccn_pbl * exp(-clamp(z_rel / 6500.0f, 0.0f, 20.0f));
+        float ccn_base = (z_bot < 22000.0f) ? max(ccn_3d_out[idx], ccn_loft) : ccn_loft;
+        float ccn_eff = clamp(ccn_base + 6.0e6f, 1.2e7f, 5.0e9f);
+        ccn_3d_out[idx] = ccn_eff;
+        if (k == 0u) {
+            ccn_0_out[col] = ccn_eff;
+        }
+        z_bot = z_top;
+    }
+}
 """
 
 
@@ -4500,14 +4900,6 @@ def run_rad_rrtmgp_metal(
         dim=0,
     ).contiguous()
 
-    lw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    lw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    q_lw = torch.empty((nz, M), dtype=torch.float32, device=dev)
-    sw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    sw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
-    q_sw = torch.empty((nz, M), dtype=torch.float32, device=dev)
-    sfc_out = torch.empty((5, M), dtype=torch.float32, device=dev)
-
     u_p0 = [int(nz), int(M), int(dz_2d.shape[1]), int(flags)]
     f_p0 = [
         max(float(co2_ppmv), 0.0) * 1.0e-6,
@@ -4518,7 +4910,11 @@ def run_rad_rrtmgp_metal(
     f_p1 = [float(re_l_sc), float(re_i_sc), 1.0e-7, 0.78084]
     f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, 0.0, 0.0, 0.0]
 
+    z0 = None if (do_lw and do_sw) else torch.zeros((1,), dtype=torch.float32, device=dev)
     if do_lw:
+        lw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        lw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        q_lw = torch.empty((nz, M), dtype=torch.float32, device=dev)
         lib.rad_rrtmgp_lw_grp(
             pc_f, tc_f, tw_f, dz_2d, rd_f, qv_f, qc_f, qi_f,
             o3_buf, dust_buf, re_l_buf, re_i_buf, a_tlw, sfc_in,
@@ -4529,11 +4925,20 @@ def run_rad_rrtmgp_metal(
             threads=(M * 128,),
             group_size=(128,),
         )
+        lw_up_out = lw_up.reshape((nz + 1,) + col_shape)
+        lw_dn_out = lw_dn.reshape((nz + 1,) + col_shape)
+        q_lw_out = q_lw.reshape((nz,) + col_shape)
     else:
-        lw_up.zero_()
-        lw_dn.zero_()
-        q_lw.zero_()
+        assert z0 is not None
+        lw_up_out = z0.view((1,) * (1 + len(col_shape))).expand((nz + 1,) + col_shape)
+        lw_dn_out = lw_up_out
+        q_lw_out = z0.view((1,) * (1 + len(col_shape))).expand((nz,) + col_shape)
+
     if do_sw:
+        sw_up = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        sw_dn = torch.empty((nz + 1, M), dtype=torch.float32, device=dev)
+        q_sw = torch.empty((nz, M), dtype=torch.float32, device=dev)
+        sfc_out = torch.empty((5, M), dtype=torch.float32, device=dev)
         lib.rad_rrtmgp_sw_grp(
             pc_f, tc_f, dz_2d, rd_f, qv_f, qc_f, qi_f,
             o3_buf, dust_buf, re_l_buf, re_i_buf, a_tsw, a_ssw, a_asw, sfc_in,
@@ -4544,19 +4949,25 @@ def run_rad_rrtmgp_metal(
             threads=(M * 128,),
             group_size=(128,),
         )
+        sw_up_out = sw_up.reshape((nz + 1,) + col_shape)
+        sw_dn_out = sw_dn.reshape((nz + 1,) + col_shape)
+        q_sw_out = q_sw.reshape((nz,) + col_shape)
+        sfc_out_res = sfc_out.reshape((5,) + col_shape)
     else:
-        sw_up.zero_()
-        sw_dn.zero_()
-        q_sw.zero_()
-        sfc_out.zero_()
+        assert z0 is not None
+        sw_up_out = z0.view((1,) * (1 + len(col_shape))).expand((nz + 1,) + col_shape)
+        sw_dn_out = sw_up_out
+        q_sw_out = z0.view((1,) * (1 + len(col_shape))).expand((nz,) + col_shape)
+        sfc_out_res = z0.view((1,) * (1 + len(col_shape))).expand((5,) + col_shape)
+
     return (
-        sw_up.reshape((nz + 1,) + col_shape),
-        sw_dn.reshape((nz + 1,) + col_shape),
-        lw_up.reshape((nz + 1,) + col_shape),
-        lw_dn.reshape((nz + 1,) + col_shape),
-        q_sw.reshape((nz,) + col_shape),
-        q_lw.reshape((nz,) + col_shape),
-        sfc_out.reshape((5,) + col_shape),
+        sw_up_out,
+        sw_dn_out,
+        lw_up_out,
+        lw_dn_out,
+        q_sw_out,
+        q_lw_out,
+        sfc_out_res,
     )
 
 
@@ -4846,6 +5257,7 @@ def run_microphysics_6class_metal(
     kk00_auto_coef: float = 13500.0,
     accr_enhance: float = 1.0,
     subgrid_rh_halfwidth: float = 0.0,
+    inplace: bool = False,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
     torch.Tensor, torch.Tensor, torch.Tensor,
@@ -4858,18 +5270,23 @@ def run_microphysics_6class_metal(
     M = nc * sub_per_cell
     dev = rho_d.device
 
-    th_o = theta_m.reshape(nz, M).contiguous().clone()
-    qv_o = q_v.reshape(nz, M).contiguous().clone()
-    qc_o = q_c.reshape(nz, M).contiguous().clone()
-    qi_o = q_i.reshape(nz, M).contiguous().clone()
-    qr_o = q_r.reshape(nz, M).contiguous().clone()
-    qs_o = q_s.reshape(nz, M).contiguous().clone()
-    qg_o = q_g.reshape(nz, M).contiguous().clone()
-    nc_o = n_c.reshape(nz, M).contiguous().clone()
-    ni_o = n_i.reshape(nz, M).contiguous().clone()
-    nr_o = n_r.reshape(nz, M).contiguous().clone()
-    ns_o = n_s.reshape(nz, M).contiguous().clone()
-    ng_o = n_g.reshape(nz, M).contiguous().clone()
+    def _prep_io(t: torch.Tensor) -> torch.Tensor:
+        if inplace and t.is_contiguous() and t.dtype == torch.float32:
+            return t.reshape(nz, M)
+        return t.reshape(nz, M).contiguous().clone()
+
+    th_o = _prep_io(theta_m)
+    qv_o = _prep_io(q_v)
+    qc_o = _prep_io(q_c)
+    qi_o = _prep_io(q_i)
+    qr_o = _prep_io(q_r)
+    qs_o = _prep_io(q_s)
+    qg_o = _prep_io(q_g)
+    nc_o = _prep_io(n_c)
+    ni_o = _prep_io(n_i)
+    nr_o = _prep_io(n_r)
+    ns_o = _prep_io(n_s)
+    ng_o = _prep_io(n_g)
 
     rd_f = rho_d.reshape(nz, M).contiguous()
     dummy = rd_f[0]
@@ -5340,6 +5757,21 @@ def run_explicit_bulk_lightning_metal(
                 group_size=(32,),
             )
             q_charge_in = q_pong
+        elif hadv_flags == 3 and ny > 1 and nx > 1 and (ny * nx) <= 1600:
+            n_rows = 5 * nz * nc
+            stride_c = ny * nx
+            grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else (256 if stride_c <= 1024 else 416))
+            lib.explicit_lightning_hadv_tg_3d(
+                q_in,
+                q_pong,
+                u_b,
+                v_b,
+                [int(nz), int(nc), (int(ny) << 16) | int(nx), int(n_sub)],
+                [float(dt_sub / max(dx, 1.0)), float(dt_sub / max(dy, 1.0)), float(c_max_x), float(c_max_y)],
+                threads=(n_rows * grp,),
+                group_size=(grp,),
+            )
+            q_charge_in = q_pong
         else:
             q_ping = q_in
             tot_h = 5 * nz * m_sub
@@ -5392,16 +5824,32 @@ def run_explicit_bulk_lightning_metal(
     # Kernel 2: Exact 2D/3D periodic-horizontal / Dirichlet-vertical Poisson (rfft2 + fused Thomas + irfft2)
     phi_e = run_explicit_lightning_poisson_metal(lib, rhs_phys, dz_b, dx, dy)
 
-    # Kernel 3: E-field gradient + early-exit breakdown trigger + zero-sum IC/CG discharge + flash rates
+    # Kernel 3: Full-GPU E-field gradient across all m_sub + 256-thread domain breakdown & discharge
     e_mag = torch.empty((nz, nc, ny, nx), dtype=torch.float32, device=dev)
     e_z = torch.empty((nz, nc, ny, nx), dtype=torch.float32, device=dev)
+    max_rat_sub = torch.empty((m_sub,), dtype=torch.float32, device=dev)
     flash_tot_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
     flash_cg_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
     f_cg_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
 
+    th_ef = m_sub
+    gs_ef = min(256, ((m_sub + 31) // 32) * 32) if m_sub > 0 else 32
+    lib.explicit_lightning_efield_col(
+        phi_e,
+        rho_b,
+        dz_b,
+        e_mag,
+        e_z,
+        max_rat_sub,
+        [int(nz), int(nc), int(ny), int(nx)],
+        [int(z_cols), 0, 0, 0],
+        [float(dx), float(dy), float(e_crit_sl), 0.0],
+        threads=th_ef,
+        group_size=(gs_ef,),
+    )
     lib.explicit_lightning_discharge_grp(
         q_out,
-        phi_e,
+        max_rat_sub,
         rho_b,
         zc_b,
         dz_b,
@@ -5414,8 +5862,8 @@ def run_explicit_bulk_lightning_metal(
         [int(z_cols), 0, 0, 0],
         [float(dx), float(dy), float(dt), float(e_crit_sl)],
         [float(extent_frac), float(neut_frac), float(q_per_flash), float(z_cg_max)],
-        threads=(nc * 64,),
-        group_size=(64,),
+        threads=(nc * 256,),
+        group_size=(256,),
     )
 
     return q_out, phi_e, e_mag, e_z, flash_tot_sub, flash_cg_sub, f_cg_sub, ccd_km
@@ -5566,3 +6014,93 @@ def run_crm_evap_scan_bwd_metal(
         threads=b_cnt,
     )
     return g_p_fall, g_qs_eq, g_qv_new, g_gamma_eq, g_f_cld_pred, g_om_eq
+
+
+def run_aerosol_bc_aging_arg00_ccn_metal(
+    lib: Any,
+    *,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    q_ss: torch.Tensor,
+    q_so4: torch.Tensor,
+    q_bc: torch.Tensor,
+    q_oc: torch.Tensor,
+    q_bc_pre: torch.Tensor,
+    f_bc_phil: torch.Tensor,
+    emis_bc: torch.Tensor,
+    emis_bc_fire: torch.Tensor,
+    plume_top_m: torch.Tensor,
+    dt: float,
+    alpha_age_bc: float,
+    bc_fire_phil_init: float,
+    bc_anthro_phil_init: float,
+    q_dust_3d: torch.Tensor | None = None,
+    temp_3d: torch.Tensor | None = None,
+    pres_3d: torch.Tensor | None = None,
+    w_eff: float | torch.Tensor = 0.4,
+    max_ccn_m3: float = 5.0e9,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Execute fused BC hydrophilic aging, BC deposition, and 5/6-mode ARG00 CCN activation on Metal/CUDA."""
+    nz, nc = int(rho_d.shape[0]), int(rho_d.shape[1])
+    dev = rho_d.device
+    dz_2d = dz_c.view(nz, -1).contiguous()
+    dz_cols = int(dz_2d.shape[1])
+    dummy = torch.zeros((1,), dtype=torch.float32, device=dev)
+
+    has_dust = q_dust_3d is not None
+    has_temp = temp_3d is not None
+    has_pres = pres_3d is not None
+    if isinstance(w_eff, torch.Tensor):
+        if w_eff.shape == rho_d.shape:
+            w_mode = 2
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).contiguous()
+        elif w_eff.ndim == 1 and int(w_eff.shape[0]) == nc:
+            w_mode = 1
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).contiguous()
+        elif w_eff.ndim == 2 and w_eff.shape == (1, nc):
+            w_mode = 1
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).reshape(nc).contiguous()
+        else:
+            w_mode = 2
+            w_buf = w_eff.to(dtype=torch.float32, device=dev).expand(nz, nc).contiguous()
+        w_scalar = 0.4
+    else:
+        w_mode = 0
+        w_buf = dummy
+        w_scalar = float(w_eff)
+
+    flags = (1 if has_dust else 0) | (2 if has_temp else 0) | (4 if has_pres else 0) | (w_mode << 3)
+    f_phil_out = torch.empty_like(rho_d)
+    ccn_3d_out = torch.empty_like(rho_d)
+    ccn_0_out = torch.empty((nc,), dtype=rho_d.dtype, device=dev)
+    inp_bc_out = torch.empty_like(rho_d)
+    dep_bc_out = torch.empty((nc,), dtype=rho_d.dtype, device=dev)
+
+    lib.aerosol_bc_aging_arg00_ccn_col(
+        rho_d.contiguous(),
+        dz_2d,
+        q_ss.contiguous(),
+        q_so4.contiguous(),
+        q_bc.contiguous(),
+        q_oc.contiguous(),
+        q_dust_3d.contiguous() if q_dust_3d is not None else dummy,
+        temp_3d.contiguous() if temp_3d is not None else dummy,
+        pres_3d.contiguous() if pres_3d is not None else dummy,
+        w_buf,
+        q_bc_pre.contiguous(),
+        f_bc_phil.contiguous(),
+        emis_bc.reshape(nc).contiguous(),
+        emis_bc_fire.reshape(nc).contiguous(),
+        plume_top_m.reshape(nc).contiguous(),
+        f_phil_out,
+        ccn_3d_out,
+        ccn_0_out,
+        inp_bc_out,
+        dep_bc_out,
+        [nz, nc, dz_cols, flags],
+        [float(dt), float(alpha_age_bc), float(bc_fire_phil_init), float(bc_anthro_phil_init)],
+        [float(C.T_FREEZE), float(C.R_D), float(C.EPS_WATER), float(C.L_V0)],
+        [float(C.GRAVITY), float(C.CP_D), w_scalar, float(max_ccn_m3)],
+        threads=nc,
+    )
+    return f_phil_out, ccn_3d_out, ccn_0_out, inp_bc_out, dep_bc_out

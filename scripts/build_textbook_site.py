@@ -65,7 +65,8 @@ def find_node_binary() -> str:
     import sys
     for cand in (
         Path(sys.executable).resolve().parent / "node",
-        Path(os.path.expanduser("~")) / "miniforge" / "envs" / "myenv" / "bin" / "node",
+        Path.home() / "miniforge" / "envs" / "myenv" / "bin" / "node",
+        Path.home() / "miniforge3" / "envs" / "myenv" / "bin" / "node",
     ):
         if cand.is_file():
             return str(cand)
