@@ -20,7 +20,7 @@ AOBA は以下の 2 つの地球システム科学上の基本問題を検証し
 
 ### 2.2 埋め込み 2D/3D CRM・MYNN Level 2.5 PBL・3D SGS 乱流（`src/aoba/crm.py`, `src/aoba/turbulence.py`）
 - **主要文献**: Khairoutdinov & Randall (2003); Khairoutdinov, Randall, & DeMott (2005); Lee & Khairoutdinov (2015); Lin et al. (2023); Nakanishi & Niino (2009); Yamazaki & Miura (2024); Nishizawa et al. (2025, Sec. 8.1.2 & 8.2.1).
-- **親子完全統一非静力学コア**: 各ホストボロノイセルに周期圧縮性 C-grid / Charney–Phillips RK3-HEVI CRM（`32 × 1` $\Delta x = 2\ \mathrm{km}$ の 2D カーテンから 3D `8 × 8`・`64 × 16` `RCE_large` まで可変）を埋め込み、全球ホストと同一の熱力学・放射・微物理・乱流ソルバを共有し、陰解法 **MYNN Level 2.5** 鉛直境界層混合および非等方 **Smagorinsky–Lilly** 3D SGS 拡散を適用します。
+- **親子完全統一非静力学コア**: 各ホストボロノイセルに周期圧縮性 C-grid / Charney–Phillips RK3-HEVI CRM（既定は等方 3D `40 × 40` $\Delta x = 1{,}250\ \mathrm{m}$、2D カーテンや 3D `64 × 16` `RCE_large` まで可変）を埋め込み、全球ホストと同一の熱力学・放射・微物理・乱流ソルバを共有し、陰解法 **MYNN Level 2.5** 鉛直境界層混合および等方 **Smagorinsky–Lilly** 3D SGS 拡散を適用します。
 
 ### 2.3 変位追従空力基準面・RSL 相似則・陰的地表面結合（`src/aoba/surface.py`）
 - **主要文献**: Hirt & Rexer (2015); Kempes et al. (2011); Raupach (1994); Harman & Finnigan (2007); De Ridder (2010); Bonan et al. (2018); Lee et al. (2020); Abolafia-Rosenzweig et al. (2021); Meier et al. (2022); Miller, Beljaars, & Palmer (1992); Kalnay & Kanamitsu (1988).
@@ -83,7 +83,7 @@ AOBA は以下の 2 つの地球システム科学上の基本問題を検証し
 
 ---
 
-## 8. 433 パラメータ一元管理・179 カーネル Metal/CUDA バックエンド・標準診断
+## 8. 433 パラメータ一元管理・248 カーネル Metal/CUDA バックエンド・標準診断
 
 - **統合 TOML と `AOBA Studio`（`src/aoba/params.py`, `src/aoba/param_docs.py`, `scripts/aoba_config_gui.py`）**: 全 24 セクション・**433 ユニークパラメータ（延べ 434 エントリ）** を [`config/aoba_default.toml`](../config/aoba_default.toml) に一元化し（日英 100% 物理解説）、**10 本の実験プリセット**（`config/presets/`）、任意解像度・層数間リスタート再補間（`AG4 → AG6` 等、生徒重み再初期化用の `--reset-ossp` 対応）、任意の中間圏 5 クラス TLE 診断（`src/aoba/red_sprites.py`）、30 クラス Köppen–Geiger 分類（`src/aoba/koppen.py`）、および CMIP7 Data Request v1.2 準拠 Zarr v3 出力（`src/aoba/cmip7_diag.py`, `src/aoba/io_zarr.py`）を提供します。
-- **179 カーネル単一ソース Metal/CUDA ＋ Super-Block CUDA Graphs バックエンド（`src/aoba/kernels*.py`, `src/aoba/kernels_cuda.py`, `src/aoba/runtime.py`）**: 5 モジュール（`kernels.py`, `kernels_ac_grid.py`, `kernels_esm.py`, `kernels_extra.py`, `kernels_physics.py`）にわたり、SCVT Helmholtz A–C / C-grid RK3-HEVI 力学、28.01 km 上端リッド付き 2D/3D CRM、ゼロエッジバッファ FCT 移流、1M/2M/6 クラス微物理、RRTMGP/CKD-HD/CKD/4 バンド放射、3D 予報オゾン・中間圏、MYNN PBL、圧縮陸面/生態系/土壌 Newton–Raphson、MAML/湖沼/C-N/火災/診断型・陽的バルク発雷、ダスト/エアロゾル/水同位体、5 カテゴリー EVP-ITD 海氷、3D $z^*$ Helmholtz B–C OGCM/KPP/GM/Redi/FlexPFT BGC、OGW/NGWD、および OSSP 特徴抽出・厳密保存クロージャ・空間ヘッド・アンサンブル計算を網羅する **全 179 個の融合 GPU カーネル**を Metal Shading Language で単一記述し、NVIDIA GPU 上では決定論的に CUDA C++17 へ自動トランスパイル・キャッシュします。バックエンド適応ディスパッチにより、Apple Silicon MPS 上では 0B スレッドグループ `stage_fused_simd` CRM カーネルを維持しつつ、NVIDIA GPU 上では 24 KB 1-wave SMEM CRM カーネル・Triton 融合・Super-Block CUDA Graphs 自動キャプチャ/リプレイによりホスト CPU オーバーヘッドを排除します。
+- **248 カーネル単一ソース Metal/CUDA ＋ Super-Block CUDA Graphs バックエンド（`src/aoba/kernels*.py`, `src/aoba/kernels_cuda.py`, `src/aoba/runtime.py`）**: 5 モジュール（`kernels.py`, `kernels_ac_grid.py`, `kernels_esm.py`, `kernels_extra.py`, `kernels_physics.py`）にわたり、SCVT Helmholtz A–C / C-grid RK3-HEVI 力学、28.01 km 上端リッド付き 2D/3D CRM、ゼロエッジバッファ FCT 移流、1M/2M/6 クラス微物理、RRTMGP/CKD-HD/CKD/4 バンド放射、3D 予報オゾン・中間圏、MYNN PBL、圧縮陸面/生態系/土壌 Newton–Raphson、MAML/湖沼/C-N/火災/診断型・陽的バルク発雷、ダスト/エアロゾル/水同位体、5 カテゴリー EVP-ITD 海氷、3D $z^*$ Helmholtz B–C OGCM/KPP/GM/Redi/FlexPFT BGC、OGW/NGWD、および OSSP 特徴抽出・厳密保存クロージャ・空間ヘッド・アンサンブル計算を網羅する **全 248 個の融合 GPU カーネル**を Metal Shading Language で単一記述し、NVIDIA GPU 上では決定論的に CUDA C++17 へ自動トランスパイル・キャッシュします。バックエンド適応ディスパッチにより、Apple Silicon MPS 上では 0B スレッドグループ `stage_fused_simd` CRM カーネルを維持しつつ、NVIDIA GPU 上では 24 KB 1-wave SMEM CRM カーネル・Triton 融合・Super-Block CUDA Graphs 自動キャプチャ/リプレイによりホスト CPU オーバーヘッドを排除します。

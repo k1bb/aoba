@@ -39,16 +39,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Vertical decay exponent p [-] in Klemp (2011) smoothed terrain-following (STF) coordinates.",
     },
     "crm_nx": {
-        "ja": "各ホストセル内に埋め込む CRM の x 方向（東西）カラム数 [-]。8 で 32 km 幅（dx=4 km 時）。",
-        "en": "Embedded CRM column count along x [-] per host cell (8 cols × 4 km = 32 km curtain).",
+        "ja": "各ホストセル内に埋め込む CRM の x 方向（東西）カラム数 [-]（既定 40：dx=1250 m 時 50 km 幅）。",
+        "en": "Embedded CRM column count along x [-] per host cell (default 40; 50 km width at dx = 1250 m).",
     },
     "crm_ny": {
-        "ja": "埋め込み CRM の y 方向（南北）カラム数 [-]。1 で 2.5D カーテン（SP-CAM 標準）、>1 で 3D CRM。",
-        "en": "Embedded CRM column count along y [-] (1 = 2D curtain for fast climate runs; >1 = full 3D CRM).",
+        "ja": "埋め込み CRM の y 方向（南北）カラム数 [-]（既定 40：等方 40×40 3D CRM；1 で 2.5D カーテン）。",
+        "en": "Embedded CRM column count along y [-] (default 40 for isotropic 40x40 3D CRM; 1 = 2.5D curtain).",
     },
     "crm_dx": {
-        "ja": "埋め込み CRM の水平格子幅 [m]。4000 m で積雲対流コアを直接解像（積雲パラメタリゼーション不要）。",
-        "en": "Embedded CRM horizontal grid spacing [m] (4000 m explicitly resolves convective updrafts without cumulus schemes).",
+        "ja": "埋め込み CRM の水平格子幅 [m]（既定 1250.0 m：細格子・対流解像領域で積雲対流を直接解像）。",
+        "en": "Embedded CRM horizontal grid spacing [m] (default 1250.0 m explicitly resolves convective updrafts without cumulus schemes).",
     },
     "dt_host": {
         "ja": "ホスト大気・物理過程・SP 結合の時間刻み [s]。標準 720 s（12 分）。",
@@ -59,8 +59,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Minimum host RK3-HEVI dynamical substeps per dt_host [-] (auto-increased when required by CFL).",
     },
     "n_crm_dyn_substeps": {
-        "ja": "1 結合ステップあたりの埋め込み CRM 力学サブステップ数 [-]。12 で dt_crm = 60 s（dt_host=720 s 時）。",
-        "en": "Embedded CRM RK3-HEVI substeps per dt_host [-] (12 gives dt_crm = 60 s at dt_host = 720 s).",
+        "ja": "1 結合ステップあたりの埋め込み CRM 力学サブステップ数 [-]。既定 16（dt_host=720 s 時 dt_crm = 45 s）。",
+        "en": "Embedded CRM RK3-HEVI substeps per dt_host [-] (default 16 gives dt_crm = 45 s at dt_host = 720 s).",
     },
     "rad_stride": {
         "ja": "放射計算を呼び出すステップ間隔 [-]。5 で 1 時間ごと（dt_host=720 s 時）。",
@@ -195,8 +195,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable embedded-CRM superparameterization (SP). False switches AOBA into standalone global CRM mode.",
     },
     "crm_sfc_tiles": {
-        "ja": "大規模ドメイン CRM（例：crm_nx=32〜128）使用時の 1 セルあたり独立陸面・海氷タイル数 [-]（既定 8）。0 は CRM サブカラムと 1:1 結合。8 等を指定すると連続ブロック単位で結合し、陸面計算量とメモリを抑えつつパッチ不均一性を維持する。",
-        "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for multi-column CRMs (default 8; 0 couples 1:1 with crm_ny*crm_nx). Tiling groups contiguous CRM blocks to keep land cost bounded while preserving patch heterogeneity.",
+        "ja": "大規模 3D/2D CRM 使用時の 1 セルあたり独立陸面・海氷タイル数 [-]（既定 4：40×40 3D CRM に対する 2×2 正方タイル）。0 は CRM サブカラムと 1:1 結合。",
+        "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for multi-column CRMs (default 4 = 2x2 square tiles for 40x40 3D CRM; 0 couples 1:1 with crm_ny*crm_nx).",
     },
     "enable_2d_crm_cmt": {
         "ja": "2D カーテン CRM（crm_ny = 1）におけるドメイン平均対流運動量輸送 (CMT) の有効化（既定 false）。false のときは異方性 2D 非静水圧・回転結合による過大な反勾配運動量輸送を抑制し、MYNN 境界層抵抗・渦擾乱・CRM 上端重力波フラックスはそのまま維持する（3D CRM では常に有効）。",
@@ -227,8 +227,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable pre-update (prequential) shadow evaluation of OSSP CRM and radiation students on active teacher columns (default true). Evaluates each student strictly before online gradient updates to log physical-vs-surrogate divergence for both Host Atmosphere coupling (theta_m, q_n, cloud, winds, precipitation, OLR, ASR, Q_rad) and Land Surface tile coupling (lowest-layer theta_m0, q_v0, wind speed, tile precipitation, downward SW/PAR/LW) to distill_shadow.csv without affecting model state or training.",
     },
     "crm_distill_stride": {
-        "ja": "OSSP の教師列ストライド [-]。毎ステップ全球の 1/stride の列（既定 64）のみ本物 2D/3D CRM を実行する。大きいほど高速。",
-        "en": "Teacher sampling stride [-] for OSSP (1 in `stride` columns executes the genuine 2D/3D CRM per step; default 64). Larger values increase speedup.",
+        "ja": "OSSP の教師列ストライド [-]。毎ステップ全球の 1/stride の列のみ本物 2D/3D CRM を実行する（既定 5121：Glevel-6 で N_pool=8 教師、低 Glevel では N_pool=8 へ自動スケール）。大きいほど高速。",
+        "en": "Teacher sampling stride [-] for OSSP (1 in `stride` columns executes the genuine 2D/3D CRM per step; default 5121 gives N_pool=8 at glevel=6 and auto-scales at lower glevels). Larger values increase speedup.",
     },
     "crm_distill_warmup_steps": {
         "ja": "OSSP の初期ウォームアップステップ数 [-]。この期間中は本物 CRM でリプレイバッファを充填し代理モデルを初期学習する（既定 24）。",

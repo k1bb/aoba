@@ -723,26 +723,35 @@ def test_ogcm_cuda_graph_includes_w_vel_and_preserves_pointers(monkeypatch) -> N
     ones = torch.ones(mesh.n_cells)
 
     captured_ptrs: list[set[int]] = []
+    static_out: tuple | None = None
 
     def _fake_cg(g_key, live_in, body_fn, *, warmup_calls=2, clone_outputs=False, **kwargs):
+        nonlocal static_out
         captured_ptrs.append({int(t.data_ptr()) for t in live_in})
-        return body_fn([t.clone() for t in live_in])
+        res = body_fn([t.clone() for t in live_in])
+        if static_out is None:
+            static_out = tuple(t.clone() for t in res)
+        else:
+            for dst, src in zip(static_out, res):
+                dst.copy_(src)
+        return static_out
 
     monkeypatch.setattr(_oo, "can_use_cuda_graph", lambda _dev: True)
     monkeypatch.setattr(_oo, "run_cuda_graph_cached", _fake_cg)
 
-    ptr_w0 = int(ogcm.w_vel.data_ptr())
-    ptr_hbl0 = int(ogcm.h_bl.data_ptr())
-    ptr_kv0 = int(ogcm.kv_last.data_ptr())
+    cg_ptrs: tuple[int, int, int] | None = None
 
-    for _ in range(3):
+    for step_idx in range(3):
+        pre_ptr_w = int(ogcm.w_vel.data_ptr())
         step_ogcm_voronoi(
             ogcm, sfc, mesh,
             tau_x_sfc=z0, tau_y_sfc=z0, f_seaice=z0,
             evap_cell=z0, precip_cell=ones * 1.0e-5,
             runoff_total=z0, runoff_glacier=z0, dt=600.0,
         )
-        assert ptr_w0 in captured_ptrs[-1], "ogcm.w_vel missing from CUDA Graph live_in"
-        assert int(ogcm.w_vel.data_ptr()) == ptr_w0
-        assert int(ogcm.h_bl.data_ptr()) == ptr_hbl0
-        assert int(ogcm.kv_last.data_ptr()) == ptr_kv0
+        assert pre_ptr_w in captured_ptrs[-1], "ogcm.w_vel missing from CUDA Graph live_in"
+        cur_ptrs = (int(ogcm.w_vel.data_ptr()), int(ogcm.h_bl.data_ptr()), int(ogcm.kv_last.data_ptr()))
+        if cg_ptrs is None:
+            cg_ptrs = cur_ptrs
+        else:
+            assert cur_ptrs == cg_ptrs, f"CUDA Graph static_out pointers drifted at step {step_idx}"

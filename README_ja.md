@@ -18,7 +18,7 @@
 - **厳密保存則付き・事前学習不要のオンライン機械学習加速（OSSP）**: AOBA は 2D/3D スーパーパラメタリゼーション、サブコラム ICA/3D-TICA 放射計算、および発雷診断を、**オンライン代理スーパーパラメタリゼーション（`OSSP`: Online Surrogate Superparameterization）** で加速する。空間層化＋認識的不確実性誘導で選んだ教師コラムのみ本物の非静力学 CRM・放射ソルバ・陽的発雷を実行し、残りのコラムは水質量・湿潤エンタルピー・水平運動量・放射フラックス収束を機械精度で厳密保存する軽量残差ニューラル代理モデル（`CRMSelfDistillNet`, `RadSelfDistillNet`, `LightningSelfDistillNet`）で前進させつつ GPU 上でリアルタイムにオンライン学習する。事前学習重みも緯度経度入力も持たないため、急激な $4\times\mathrm{CO}_2$・氷期・系外惑星へ自動適応し、さらに **逐次シャドウ乖離診断（Shadow Divergence Diagnostics）** により代理モデルと実物理の誤差を常時定量監視できる。
 - **最小限の地理的境界条件からの自律創発**: 地表面標高・海底地形（`Earth2014`）および任意のオゾン気候値を除き、空間マップ型境界データを一切使用せず、気候帯・陸域生態系・森林火災・ダスト・海洋生態系・雲・海洋循環・重力波スペクトルを普遍方程式とグローバルパラメータのみから創発させる。
 - **統一マルチスケール基盤と親・子モデルの完全同一力学**: 低解像度 SP 長期気候積分（`enable_superparam = true`）と高解像度直接雲解像計算（`enable_superparam = false`）を単一コードで実行でき、全球ホスト（親）と埋め込み CRM（子）の双方に同一のフラックス保存型完全圧縮性非静力学オイラー方程式・選択式水平配置（既定の Hodge–Helmholtz 結合 A–C 格子 `atmos_grid_mode = "ac"` / `"c"` / `"a"`）・Charney–Phillips 鉛直配置・RK3-HEVI・Zalesak FCT を採用する。
-- **自動解像度スケーリングとラップトップ〜スパコン貫通 GPU ポータビリティ**: 格子間隔・時間刻み依存の物理・数値パラメータ（サブグリッド LWC 分散微物理、重調和粘性、発散減衰、Hallberg スケール適応 GM90、Smagorinsky 混合、CFL サブステップ）を稼働メッシュから自動算出する。アクセラレータ自動検知（`cuda` → `mps` → `cpu`）、**全 179 個の単一ソース融合 Metal/CUDA カーネル**、および Super-Block CUDA Graphs により、Apple Silicon ノート PC からクラウド GPU・地球シミュレータ（ES4 A100）まで同一コードで高速実行する。
+- **自動解像度スケーリングとラップトップ〜スパコン貫通 GPU ポータビリティ**: 格子間隔・時間刻み依存の物理・数値パラメータ（サブグリッド LWC 分散微物理、重調和粘性、発散減衰、Hallberg スケール適応 GM90、Smagorinsky 混合、CFL サブステップ）を稼働メッシュから自動算出する。アクセラレータ自動検知（`cuda` → `mps` → `cpu`）、**全 248 個の単一ソース融合 Metal/CUDA カーネル**、および Super-Block CUDA Graphs により、Apple Silicon ノート PC からクラウド GPU・地球シミュレータ（ES4 A100）まで同一コードで高速実行する。
 - **オープン・可読・日英バイリンガル研究基盤**: 現代的で型注釈・文献引用付きの Python 実装、単一の 433 パラメータ（434 エントリ）TOML レジストリ、日英同期の教科書型ドキュメント、および対話型 Web ワークベンチ `AOBA Studio` を提供する。
 
 ## 主要アーキテクチャと機能
@@ -27,11 +27,11 @@
    - **教師・生徒オンライン蒸留（`src/aoba/crm_self_distill.py`）**: 空間層化＋認識的不確実性（2-head アンサンブル）により選定された教師コラム群（`1 / crm_distill_stride`、対流記憶を保持する連続滞在ウィンドウ＋50% 永続アンカー群）でのみ本物の 2D/3D 非静力学 CRM および ICA/3D-TICA 放射を実行し、残余コラムを軽量残差 MLP（`CRMSelfDistillNet`, `RadSelfDistillNet`, ハードル型 `LightningSelfDistillNet`）で推論しつつ、GPU 常駐の二層リプレイバッファ（容量を短期 FIFO リング 50% と長期 Vitter リザーバ 50% に分割し、バッチの 75%/25% を各々挿入）から常時オンライン更新します。
    - **厳密保存クロージャとサブグリッド組織化結合**: 緯度経度に依存しない局所熱力学プロファイル、SCVT 移流スカラー対流組織化記憶 $M_{\mathrm{org}}$、予報日周地表浮力記憶 $M_{B,\mathrm{slow}}$（Mapes & Neale, 2011; Colin et al., 2019）、および 16 種の周期 2D/3D 地表面不均一性・対流記憶不変量（Moran の $I$、パッチ長スケール $L_{\mathrm{patch}}$、$\rho(\mathrm{SHF}, \mathrm{LHF})$；Patton et al., 2005）を入力します。選択的 2D 重み減衰と適応学習率を備えた継続学習 AdamW により長期重みノルムドリフトを防ぎつつ、融合 GPU クロージャカーネルがコラム水質量・顕熱/潜熱エンタルピー・水平運動量・サブコラムごとの TOA–大気–地表面放射収支を機械精度で厳密保存し（Beucler et al., 2021）、周期 `SubgridSpatialHead` を通じてゼロ平均コールドプール微気候およびガスト流出を MAML 陸面タイルへ結合します。
    - **教師専用 `SparseCRMPool` と逐次シャドウ乖離診断**: 表面タイルを独立解像する大規模 3D CRM（例：`64 × 16` `RCE_large`）では、`SparseCRMPool` が活性教師スロットのみに 3D CRM 状態メモリを確保します（`~37 GB` → `~0.15 GB`）。`enable_distill_shadow_diag = true` を有効化すると、毎回のオンライン勾配更新直前に教師コラム上で代理モデルをシャドウ評価し、急激な $\mathrm{CO}_2$ 4倍増などのレジーム遷移におけるホスト大気・陸面タイル双方の out-of-sample 乖離を無バイアスに記録します。
-   - **実測スループット**: 全 17 ESM 要素を完全結合した本番構成（`AG6z64 + OG7z64`：90 km 高トップ Helmholtz A–C 大気 ＋ `32 × 1` `2 km` CRM ＋ Helmholtz B–C 海洋、`RRTMGP + 3D-TICA`、`six_class_2m`、予報 $\mathrm{O}_3/\mathrm{NO}_x$、FlexPFT 海洋 BGC/Fe/$\mathrm{O}_2$、EVP-ITD 海氷、8 タイル MAML EEO 陸面、C/N/火災、エアロゾル、水同位体）において、単一 NVIDIA A100-40GB 上で定常 **`約 8 SYPD`**（Zarr v3・シャドウ出力込みで **`約 7 SYPD`**）、Apple M4 Pro Mac mini（48 GB）上で **`約 2 SYPD`** を達成しています。2-GPU 非同期大気・海洋デバイス分割による渦解像 `AG8 + OG9` 構成では **`約 0.5 SYPD`**（90 km 上端 48 層では `約 0.3 SYPD`）で動作します。
+   - **実測スループット**: 全 17 ESM 要素を完全結合した本番標準構成（`AG6z64 + OG7z64`：90 km 高トップ Helmholtz A–C 大気 ＋ `40 × 40` `1.25 km` 3D CRM ＋ 4 タイル `2 × 2` MAML EEO 陸面 ＋ Helmholtz B–C 海洋、`RRTMGP + 3D-TICA`、`six_class_2m`、予報 $\mathrm{O}_3/\mathrm{NO}_x$、FlexPFT 海洋 BGC/Fe/$\mathrm{O}_2$、EVP-ITD 海氷、C/N/火災、エアロゾル、水同位体；[docs/performance_ja.md](docs/performance_ja.md)）において、単一 NVIDIA A100-40GB 上で定常 **`15.6 SYPD`**（`126.2 ms/step`）、Apple M4 Pro Mac mini（48 GB）上で **`3.1 SYPD`**（`630.5 ms/step`）を達成しています。2-GPU 非同期大気・海洋デバイス分割による渦解像 `AG8 + OG9` 構成では **`約 0.5 SYPD`**（90 km 上端 48 層では `約 0.3 SYPD`）で動作します。
 
 2. **直交 C-grid / Helmholtz A–C × Charney–Phillips 統一圧縮性非静力学力学（SCVT ホスト ＋ 2D/3D CRM）**:
    - **全球ホスト力学コア（`src/aoba/scvt_dynamics.py`）**: 球面重心ボロノイ格子（SCVT、`Glevel-4`〜`Glevel-8+`）上で選択式の **Helmholtz 結合 A–C 格子**（`atmos_grid_mode = "ac"`：五角形渦度ノイズを抑えつつ C-grid 分散を維持）、TRiSK C-grid、または共点 A-grid を備え、Charney–Phillips 鉛直配置（`nz = 32`〜`64`、中間圏解像の上端 `z_top = 90 km` まで対応）、平滑化地形追従座標（Klemp, 2011）、RK3-HEVI 鉛直陰解法、正値保存 Zalesak FCT 移流、Lott & Miller (1997) サブグリッド地形性ブロッキング/重力波ドラッグ、およびマップ不要の流れ依存非地形性重力波ドラッグ（`src/aoba/gravity_wave.py`）を統合しています（Ringler et al., 2008, 2010; Thuburn et al., 2009; Skamarock et al., 2012; Gassmann, 2013; Nishizawa et al., 2025）。
-   - **埋め込み 2D/3D CRM と乱流階層（`src/aoba/crm.py`, `src/aoba/turbulence.py`）**: 各ホストセルに周期圧縮性非静力学 CRM（`32 × 1` `2 km` 2D カーテンから `8 × 8`・`64 × 16` 3D まで可変）を埋め込み、陰解法 **MYNN Level 2.5** 境界層乱流（Nakanishi & Niino, 2009）と非等方 **Smagorinsky–Lilly** 3D SGS 拡散を結合します。
+   - **埋め込み 3D/2D CRM と乱流階層（`src/aoba/crm.py`, `src/aoba/turbulence.py`）**: 各ホストセルに周期圧縮性非静力学 CRM（既定は等方 3D `40 × 40` `1.25 km`、2D カーテンから 3D `64 × 16` `RCE_large` まで可変）を埋め込み、陰解法 **MYNN Level 2.5** 境界層乱流（Nakanishi & Niino, 2009）と等方 **Smagorinsky–Lilly** 3D SGS 拡散を結合します。
 
 3. **選択式放射伝達（`four_band` / `ckd` / `ckd_hd` / `rrtmgp` ＋ 3D-TICA）と雲微物理（`one_moment` / `two_moment` / `six_class_2m`）**:
    - **放射伝達**: `rad_scheme` により解析 4 バンド（`four_band`）、16 バンド 50 g点 Correlated-$k$（`ckd`）、111 g点高精細 CKD（`ckd_hd`）、および公式 240 g点 HITRAN / MT\_CKD 4.1 **RRTMGP**（`rrtmgp`, LW 128 + SW 112；Pincus et al., 2019）を切替でき、3D 傾斜独立コラム近似（`enable_rad_3d_tica`；Várnai & Davies, 1999）およびエアロゾル・ダスト・雲・オゾン放射結合に対応します。
@@ -50,8 +50,8 @@
    - **予報 3D オゾン・高トップ中間圏・自然エアロゾル・水同位体**: 4 種のオゾンモード（`rcemip`, `latitude_seasonal`, `climatology`, `prognostic` 3D Chapman ＋ $\mathrm{HO}_x/\mathrm{NO}_x/\mathrm{ClO}_x$/PSC 光化学＋Brewer–Dobson 輸送；`src/aoba/ozone_chemistry.py`）、68 km 超で自動起動する高トップ中間圏物理（非 LTE $\mathrm{CO}_2$/UV 放射、分子粘性・熱拡散、予報 3D $\mathrm{NO}_x \leftrightarrow \mathrm{O}_3$ 結合、夜光雲 NLC；`src/aoba/mesosphere.py`）、4 種の自然エアロゾル（海塩・FlexPFT 結合 DMS/$\mathrm{SO}_4$・火災 BC/OC・BVOC-SOA；`src/aoba/aerosols.py`）、マップ不要の鉱物ダスト（`src/aoba/dust.py`）、積雪 BC/ダスト暗色化、および安定水同位体（$\mathrm{H}_2^{18}\mathrm{O}$, $\mathrm{HDO}$；`src/aoba/water_isotopes.py`）を搭載します。
    - **任意の排出量駆動・CMIP7 強制・古気候・系外惑星オプション**: 選択式 $\mathrm{CO}_2$ モード（`constant` / `scenario` / `1pct_co2` / `csv` / `prognostic` 3D 輸送）、非 $\mathrm{CO}_2$ WMGHG・EESC（`ghg_mode`）、LUH2/LUH3 土地利用・灌漑（`enable_lulcc`）、CEDS/CMIP7 人為エアロゾル・窒素沈着（`enable_anthro_aerosols`, `enable_anthro_ndep`）、予報 $\mathrm{CH}_4/\mathrm{N}_2\mathrm{O}$（`src/aoba/trace_gas_cycle.py`）、火山・太陽強制（`volcanic_mode`, `solar_mode`, `cmip7_historical` 対応; `src/aoba/volcanic_solar.py`）、珪酸塩風化とミランコビッチ軌道変動（`src/aoba/planetary_geochem.py`）、加速 Glen 流動則 SIA 動的氷床（`src/aoba/icesheet.py`）、および惑星プリセット（`earth`, `aquaplanet`, `snowball_earth`, `tidally_locked`, `trappist1e`, `mars_like`, `pangaea`；`src/aoba/planetary_presets.py`）を備えます。
 
-7. **179 個の単一ソース融合 Metal/CUDA カーネル、汎用異格子リスタート再補間、433 パラメータ一元管理 `AOBA Studio`**:
-   - **単一ソース GPU バックエンド**: `kernels.py`・`kernels_ac_grid.py`・`kernels_extra.py`・`kernels_physics.py`・`kernels_esm.py` に記述された **全 179 個の融合 GPU カーネル**が、Apple Silicon（`mps` Metal シェーダー：0B スレッドグループ `stage_fused_simd` CRM カーネルを維持）および NVIDIA GPU（`src/aoba/kernels_cuda.py` による決定論的 Metal→CUDA C++17 自動トランスパイル、24 KB 1-wave SMEM CRM カーネル、Triton 融合）の双方でネイティブ動作し、Super-Block CUDA Graphs 自動キャプチャ/リプレイ（`src/aoba/runtime.py`）と任意 2-GPU 大気・海洋分割によりステップ途中の CPU–GPU 同期ゼロを実現しています。
+7. **248 個の単一ソース融合 Metal/CUDA カーネル、汎用異格子リスタート再補間、433 パラメータ一元管理 `AOBA Studio`**:
+   - **単一ソース GPU バックエンド**: `kernels.py`・`kernels_ac_grid.py`・`kernels_extra.py`・`kernels_physics.py`・`kernels_esm.py` に記述された **全 248 個の融合 GPU カーネル**が、Apple Silicon（`mps` Metal シェーダー：0B スレッドグループ `stage_fused_simd` CRM カーネルを維持）および NVIDIA GPU（`src/aoba/kernels_cuda.py` による決定論的 Metal→CUDA C++17 自動トランスパイル、24 KB 1-wave SMEM CRM カーネル、Triton 融合）の双方でネイティブ動作し、Super-Block CUDA Graphs 自動キャプチャ/リプレイ（`src/aoba/runtime.py`）と任意 2-GPU 大気・海洋分割によりステップ途中の CPU–GPU 同期ゼロを実現しています。
    - **設定管理・プリセット・標準診断**: 全 24 セクション・**433 ユニークパラメータ（延べ 434 TOML エントリ）** を [`config/aoba_default.toml`](config/aoba_default.toml) に一元化し（日英 100% 物理解説 `src/aoba/param_docs.py`）、**10 本の即実行プリセット**（`config/presets/`）、任意解像度・層数間（例：`AG4 → AG6`）の汎用リスタート再補間（生徒重み再初期化用の `--reset-ossp` 対応）、任意の中間圏 5 クラス TLE 診断（`src/aoba/red_sprites.py`）、30 クラス Köppen–Geiger 気候帯診断（`src/aoba/koppen.py`）、CMIP7 Data Request v1.2 出力（`src/aoba/cmip7_diag.py`）、および対話型 Web ワークベンチ `AOBA Studio`（`scripts/aoba_config_gui.py`）を提供します。
 
 8. **単精度（`float32`）ネイティブ設計と長期保存性・数値安定性対策**:
@@ -72,12 +72,13 @@ aoba/
 │   ├── configurations.md     # 実験構成ガイド・OSSP ＆ GPU 運用指針（EN/JA）
 │   ├── development_history.md # 開発履歴・人間–AI協働プロセス記録（EN）
 │   ├── formulation.md        # 数理定式化モデル記述書（EN/JA）
+│   ├── performance.md        # 3D CRM RCE レジーム特性と結合 A100/M4 Pro 性能（EN/JA）
 │   ├── roadmap.md            # 開発ロードマップ（EN/JA）
 │   ├── textbook/             # 日本語 ESM 教科書 Markdown 原稿・ベクター図版 SVG 22 点
 │   └── assets/               # アイコン ＆ 概念図 SVG 9 点
 ├── data/                     # Earth2014 地形・検証データ（ローカル専用）
 ├── src/
-│   └── aoba/                 # PyTorch + 179 融合 Metal/CUDA カーネル（全 69 モジュール）
+│   └── aoba/                 # PyTorch + 248 融合 Metal/CUDA カーネル（全 69 モジュール）
 ├── tests/                    # 単体・保存則・カーネル・OSSP 検証スイート（全 43 本）
 ├── scripts/                  # 結合実行・オフライン OGCM 加速・GUI・可視化ツール
 ├── notebooks/                # Colab A100/H100 自動再開ノートブック

@@ -46,9 +46,10 @@ def find_node_binary() -> str:
     which_node = shutil.which("node")
     if which_node:
         return which_node
-    fallback = "/Users/andrew/miniforge/envs/myenv/bin/node"
-    if os.path.isfile(fallback):
-        return fallback
+    for rel_node in ("miniforge/envs/myenv/bin/node", "miniforge3/envs/myenv/bin/node"):
+        fallback = Path.home() / rel_node
+        if fallback.is_file():
+            return str(fallback)
     raise RuntimeError("Node.js ('node') not found in PATH or NODE_BIN.")
 
 

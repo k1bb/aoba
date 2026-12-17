@@ -25,6 +25,7 @@ def main() -> None:
     parser.add_argument("--ocean-nz", type=int, default=18, help="Ocean vertical layers")
     parser.add_argument("--nz", type=int, default=44, help="Atmospheric vertical levels")
     parser.add_argument("--crm-nx", type=int, default=8, help="Embedded CRM columns along x")
+    parser.add_argument("--crm-ny", type=int, default=1, help="Embedded CRM columns along y (1=2D curtain)")
     parser.add_argument("--rad-scheme", type=str, default="ckd", help="Radiation scheme (four_band, ckd, ckd_hd, rrtmgp)")
     parser.add_argument("--days", type=float, default=5.0, help="Simulation duration [days]")
     parser.add_argument("--dt-host", type=float, default=180.0, help="Coupled host/SP step [s]")
@@ -41,6 +42,7 @@ def main() -> None:
         z_top=(48000.0 if args.nz <= 44 else 90000.0),
         z_sponge_base=(36000.0 if args.nz <= 44 else 64000.0),
         crm_nx=args.crm_nx,
+        crm_ny=args.crm_ny,
         crm_dx=(4000.0 if args.crm_nx <= 8 else 2000.0),
         crm_sfc_tiles=(0 if args.crm_nx <= 8 else 8),
         ocean_glevel=args.ocean_glevel,

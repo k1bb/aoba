@@ -230,12 +230,12 @@ class AOBAConfig:
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
     cloud_sw_inhomog: float = 0.79           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
-    crm_nx: int = 32                         # Embedded CRM x-grid points per SCVT cell (default 2D 32x1 = 64 km curtain)
-    crm_ny: int = 1                          # Embedded CRM y-grid points (1 = SP-CAM 2.5D curtain for Mac/HPC climate runs)
-    crm_dx: float = 2000.0                   # Embedded CRM horizontal spacing [m] (2 km resolves convective cores cleanly)
+    crm_nx: int = 40                         # Embedded CRM x-grid points per SCVT cell (default 3D 40x40 = 50 km)
+    crm_ny: int = 40                         # Embedded CRM y-grid points (default 40 -> isotropic 3D CRM; 1 = 2D curtain)
+    crm_dx: float = 1250.0                   # Embedded CRM horizontal spacing [m] (1.25 km fine-grid convective regime)
     dt_host: float = 720.0                   # Coupled host / physics / SP time step [s] (12 min climate coupling)
     n_host_dyn_substeps: int = 1             # Minimum host RK3-HEVI substeps per dt_host (auto-increased if CFL requires)
-    n_crm_dyn_substeps: int = 12             # Embedded 2D CRM RK3-HEVI substeps per dt_host (12 x 60 s = 720 s; auto-substepped by CFL)
+    n_crm_dyn_substeps: int = 16             # Embedded 3D CRM RK3-HEVI substeps per dt_host (16 x 45 s = 720 s; auto-substepped by CFL)
     rad_stride: int = 5                      # Radiation evaluation stride (steps; 5 x 720 s = 3600 s = 1 hr)
     crm_col_chunk: int = 0                   # Column batch chunk size for CRM evaluation (<=0: auto-size per device VRAM)
     rad_col_chunk: int = 32768               # Subcolumn chunk size for ICA radiative transfer (caps MPS peak buffer)
@@ -280,7 +280,7 @@ class AOBAConfig:
     earth2014_dir: str = "data/boundary/earth2014_5min"
     earth2014_stride: int = 2
     enable_superparam: bool = True           # 1:1 embedded 3D CRM in every SCVT cell
-    crm_sfc_tiles: int = 8                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; e.g. 8 for 32x1 or RCE_large)
+    crm_sfc_tiles: int = 4                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; 4 = 2x2 square tiles for 40x40 3D CRM)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
     enable_conv_cmt: bool = True             # Unified isotropic downgradient CMT (Gregory 1997; Wu & Yanai 1994) applied identically across 2D CRM teachers & OSSP students
     cmt_pg_factor: float = 0.40              # In-cloud pressure-gradient CMT attenuation factor C_pg in (1 - C_pg) [-]
@@ -288,7 +288,7 @@ class AOBAConfig:
     enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
-    crm_distill_stride: int = 64             # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step)
+    crm_distill_stride: int = 5121           # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step; 5121 -> N_pool=8 at glevel=6)
     crm_distill_warmup_steps: int = 24       # Initial 100%-CRM warmup steps before activating student inference
     crm_distill_dwell_steps: int = 60        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
@@ -553,11 +553,13 @@ def use_sparse_crm_pool(cfg: AOBAConfig, nc: int) -> bool:
 
 
 def resolve_effective_crm_distill_stride(cfg: AOBAConfig, nc: int) -> int:
-    """Resolve effective periodic teacher rotation stride, auto-scaling 3D CRMs by subcolumn budget."""
+    """Resolve effective periodic teacher rotation stride, auto-scaling 3D CRMs across glevels."""
     st = max(int(cfg.crm_distill_stride), 1)
-    if st == 64 and bool(cfg.enable_superparam) and bool(cfg.enable_crm_self_distill) and int(nc) >= 10242:
+    if bool(cfg.enable_superparam) and bool(cfg.enable_crm_self_distill):
         ny_f, nx_f = resolve_effective_crm_grid(cfg)
-        if ny_f > 1 and nx_f > 1 and (ny_f * nx_f) >= 256:
+        if st == 5121 and 16 <= int(nc) < 40962:
+            return max(2, (int(nc) + 7) // 8)
+        if st == 64 and int(nc) >= 10242 and ny_f > 1 and nx_f > 1 and (ny_f * nx_f) >= 256:
             return max(128, (64 * int(ny_f) * int(nx_f)) // 32)
     return st
 
