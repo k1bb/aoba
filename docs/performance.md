@@ -110,49 +110,50 @@ End-to-end coupled throughput is benchmarked with `scripts/profile_g6_3dcrm.py` 
 
 #### NVIDIA A100-SXM4-40GB (`cuda:0`, 108 SMs, 39.5 GB)
 
-Recorded in `benchmarks/g6_3dcrm_40x40/cuda_a100.json` ($5$ warmup steps, $15$ timed steps per case; all $9$ cases finite):
+Recorded in `benchmarks/g6_3dcrm_40x40/cuda_a100.json` ($6$ warmup steps, $16$ timed steps per case; all $9$ cases finite):
 
 | Case Label | Teacher Pool $N_{\mathrm{pool}}$ | `crm_distill_stride` | Microphysics | Wall Time ($\mathrm{ms/step}$) | Throughput ($\mathrm{SYPD}$) | Peak VRAM ($\mathrm{GB}$) |
 | :--- | ---: | ---: | :--- | ---: | ---: | ---: |
-| `N08_6c2m` | 8 | 5121 | `six_class_2m` | **193.07** | **10.217** | 23.92 |
-| `N12_6c2m` | 12 | 3414 | `six_class_2m` | 231.73 | 8.512 | 24.61 |
-| `N16_6c2m` | 16 | 2561 | `six_class_2m` | 270.74 | 7.286 | 25.44 |
-| `N24_6c2m` | 24 | 1707 | `six_class_2m` | 354.18 | 5.569 | 26.75 |
-| `N32_6c2m` | 32 | 1281 | `six_class_2m` | 435.66 | 4.528 | 28.41 |
-| `N12_2m` | 12 | 3414 | `two_moment` | 220.47 | 8.947 | 27.03 |
-| `N16_2m` | 16 | 2561 | `two_moment` | 255.66 | 7.716 | 27.26 |
-| `N24_2m` | 24 | 1707 | `two_moment` | 331.07 | 5.958 | 27.69 |
-| `N16_2m_moist2` | 16 | 2561 | `two_moment` (`moist_subcycles=2`) | 255.76 | 7.713 | 27.42 |
+| `N08_6c2m` | 8 | 5121 | `six_class_2m` | **126.17** | **15.635** | 21.02 |
+| `N12_6c2m` | 12 | 3414 | `six_class_2m` | 158.98 | 12.408 | 21.68 |
+| `N16_6c2m` | 16 | 2561 | `six_class_2m` | 188.44 | 10.468 | 22.43 |
+| `N24_6c2m` | 24 | 1707 | `six_class_2m` | 249.47 | 7.907 | 23.63 |
+| `N32_6c2m` | 32 | 1281 | `six_class_2m` | 310.75 | 6.348 | 25.12 |
+| `N12_2m` | 12 | 3414 | `two_moment` | 153.11 | 12.884 | 23.95 |
+| `N16_2m` | 16 | 2561 | `two_moment` | 180.84 | 10.908 | 24.13 |
+| `N24_2m` | 24 | 1707 | `two_moment` | 238.12 | 8.284 | 24.56 |
+| `N16_2m_moist2` | 16 | 2561 | `two_moment` (`moist_subcycles=2`) | 180.90 | 10.904 | 24.27 |
 
-In steady-state full-step CUDA Graph execution after capturing all $13$ graph sections (zero graph capture fallbacks and zero allocator OOM warnings), `N08_6c2m` sustains **191.32 ms/step (10.310 SYPD)** and `N12_6c2m` sustains **238.61 ms/step (8.267 SYPD)**.
+In steady-state full-step CUDA Graph execution after capturing all $21$ graph sections (zero graph capture fallbacks and zero allocator OOM warnings), `N08_6c2m` sustains **126.43 ms/step (15.603 SYPD)**.
 
 #### Apple M4 Pro (`mps`, 16 GPU cores, 37.4 GB Unified Memory)
 
-Recorded in `benchmarks/g6_3dcrm_40x40/mps_m4pro.json` (`--quick-mps`: $3$ warmup steps, $10$ timed steps per case; all $3$ cases finite):
+Recorded in `benchmarks/g6_3dcrm_40x40/mps_m4pro.json` (`--quick-mps`: $6$ warmup steps, $8$ timed steps per case; all $4$ cases finite):
 
 | Case Label | Teacher Pool $N_{\mathrm{pool}}$ | `crm_distill_stride` | Microphysics | Wall Time ($\mathrm{ms/step}$) | Throughput ($\mathrm{SYPD}$) |
 | :--- | ---: | ---: | :--- | ---: | ---: |
-| `N12_6c2m` | 12 | 3414 | `six_class_2m` | **1,079.56** | **1.827** |
-| `N16_6c2m` | 16 | 2561 | `six_class_2m` | 1,246.96 | 1.582 |
-| `N16_2m` | 16 | 2561 | `two_moment` | 1,255.50 | 1.571 |
+| `N08_6c2m` | 8 | 5121 | `six_class_2m` | **630.53** | **3.129** |
+| `N12_6c2m` | 12 | 3414 | `six_class_2m` | 826.57 | 2.386 |
+| `N16_6c2m` | 16 | 2561 | `six_class_2m` | 971.75 | 2.030 |
+| `N16_2m` | 16 | 2561 | `two_moment` | 958.57 | 2.058 |
 
 ### 2.3 Synchronized Component Breakdown (Suite 2, $N_{\mathrm{pool}} = 16$, `six_class_2m`, CUDA Graph OFF)
 
 | Component | NVIDIA A100 ($\mathrm{ms/step}$) | A100 Share | Apple M4 Pro ($\mathrm{ms/step}$) | M4 Pro Share | Calls/step |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `Teacher_3D_CRM` (inclusive) | 179.51 | 52.6% | 762.85 | 56.6% | 1.0 |
-| `CRM_RK3_HEVI_Dyn` | 137.46 | 40.3% | 667.17 | 49.5% | 24.0 |
-| `CRM_3D_FCT_Metal` | 26.94 | 7.9% | 51.97 | 3.9% | 24.0 |
-| `Ocean_3D_OGCM_SeaIce_BGC` | 31.72 | 9.3% | 114.64 | 8.5% | 0.3 / 0.2 |
-| `Host_SCVT_Dycore` | 27.83 | 8.2% | 160.76 | 11.9% | 1.0 |
-| `Lightning_OSSP` | 11.77 | 3.5% | 40.77 | 3.0% | 1.0 |
-| `Surface_EEO` | 9.65 | 2.8% | 6.60 | 0.5% | 1.0 |
-| `Rad_Full_RRTMGP` | 6.15 | 1.8% | 30.76 | 2.3% | 0.4 |
-| `CRM_Student_Predict` | 5.58 | 1.6% | 39.48 | 2.9% | 1.4 / 1.5 |
-| `Host_SCVT_FCT` | 4.49 | 1.3% | 22.29 | 1.7% | 2.0 |
-| `Host_NonOro_GWD` | 3.55 | 1.0% | 8.90 | 0.7% | 1.0 |
-| Other Physics, ML Train & Dispatch | 40.42 | 11.9% | 161.58 | 12.0% | — |
-| **Synchronized Step Wall Total** | **341.02** | **100.0%** | **1,348.34** | **100.0%** | **1.0** |
+| `Teacher_3D_CRM` (inclusive) | 131.62 | 52.2% | 603.03 | 59.0% | 1.0 |
+| `CRM_RK3_HEVI_Dyn` | 105.77 | 41.9% | 536.96 | 52.6% | 16.0 |
+| `CRM_3D_FCT_Metal` | 13.63 | 5.4% | 33.97 | 3.3% | 16.0 |
+| `Host_SCVT_Dycore` | 15.74 | 6.2% | 90.01 | 8.8% | 1.0 |
+| `Ocean_3D_OGCM_SeaIce_BGC` | 12.53 | 5.0% | 67.26 | 6.6% | 0.25 |
+| `Surface_EEO` | 9.73 | 3.9% | 6.82 | 0.7% | 1.0 |
+| `Rad_Full_RRTMGP` | 7.71 | 3.1% | 37.13 | 3.6% | 0.5 |
+| `CRM_Student_Predict` | 5.13 | 2.0% | 31.33 | 3.1% | 1.25 |
+| `Lightning_OSSP` | 4.64 | 1.8% | 16.60 | 1.6% | 1.0 |
+| `Host_SCVT_FCT` | 4.28 | 1.7% | 20.30 | 2.0% | 2.0 |
+| `Host_NonOro_GWD` | 1.73 | 0.7% | 4.98 | 0.5% | 1.0 |
+| Other Physics, ML Train & Dispatch | 59.15 | 23.4% | 143.96 | 14.1% | — |
+| **Synchronized Step Wall Total** | **252.24** | **100.0%** | **1,021.43** | **100.0%** | **1.0** |
 
 To reproduce the benchmark suite locally:
 

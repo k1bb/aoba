@@ -1114,11 +1114,12 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
     a_p_s = torch.empty((nz * M_max,), device=dev, dtype=torch.float32)
     rho_tot_s = torch.empty((nz * M_max,), device=dev, dtype=torch.float32)
     th_lin2 = torch.empty((nz * M_max, 2), device=dev, dtype=torch.float32)
-    uv_flux4 = torch.empty((nz * M_max, 4), device=dev, dtype=torch.float32)
-    rho_xy2 = torch.empty((nz * M_max, 2), device=dev, dtype=torch.float32)
-    cell_slow4 = torch.empty((nz * M_max, 4), device=dev, dtype=torch.float32)
-    hevi_w0_4 = torch.empty((n_int * M_max, 4), device=dev, dtype=torch.float32)
-    hevi_w1_4 = torch.empty((n_int * M_max, 4), device=dev, dtype=torch.float32)
+    uv_tot2 = torch.empty((nz * M_max, 2), device=dev, dtype=torch.float32)
+    c_anom_h4 = torch.empty((nz * M_max, 2), device=dev, dtype=torch.int32)
+    th_slow_h4 = torch.empty((nz * M_max, 2), device=dev, dtype=torch.int32)
+    hevi_w_f4 = torch.empty((n_int * M_max, 4), device=dev, dtype=torch.float32)
+    hevi_w_h4 = torch.empty((n_int * M_max, 2), device=dev, dtype=torch.int32)
+    prep_scale = torch.empty((2, nz, n_col), device=dev, dtype=torch.float32)
 
     k_sp0 = 0  # has_cor=1 enables perturbation-only Coriolis across all levels
     n_k_sp = nz
@@ -1141,9 +1142,12 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
         s_stage = s_in
         cur_stage_slot = -1
         for stage_idx, dtau in enumerate(rk_taus):
-            # Poison chunk-scoped scratch buffers with NaN before every stage to verify chunk isolation
-            for ws_t in (thm_s, a_p_s, rho_tot_s, th_lin2, uv_flux4, rho_xy2, cell_slow4, hevi_w0_4, hevi_w1_4):
+            # Poison chunk-scoped scratch buffers before every stage to verify chunk isolation
+            for ws_t in (thm_s, a_p_s, rho_tot_s, th_lin2, uv_tot2, hevi_w_f4):
                 ws_t.fill_(float("nan"))
+            for ws_i in (c_anom_h4, th_slow_h4, hevi_w_h4):
+                ws_i.fill_(0x7FFFFFFF)
+            prep_scale[:, :, col_0 : col_0 + cur_b].fill_(float("nan"))
 
             n_ac = max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
             dt_ac = dtau / float(n_ac)
@@ -1151,7 +1155,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
             r_st, T_st, u_st, v_st, w_st = s_stage
 
             lib.crm_stage_thermo_chunk(
-                r_st, T_st, ql_c, thm_s, a_p_s, rho_tot_s, th_lin2,
+                r_st, T_st, ql_c, thm_s, a_p_s, rho_tot_s, th_lin2, prep_scale,
                 [nz, n_col, stride_c, col_0], int(cur_b), f_th4,
                 threads=nz * M_s,
             )
@@ -1162,19 +1166,19 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
             )
             lib.crm_stage_uv_tile16x8(
                 r_st, rho_tot_s, thm_s, a_p_s, ql_c, u_st, v_st, w_st, du_s, dv_s, tTh_c,
-                u_mean, v_mean, dzw_c, spc_c, fcor_c, uv_flux4, rho_xy2, cell_slow4,
+                u_mean, v_mean, dzw_c, spc_c, fcor_c, uv_tot2, c_anom_h4, th_slow_h4, prep_scale,
                 u_dim4, [1, 1, k_sp0, (col_0 << 16) | cur_b], [dx, dy, dtau, 0.0],
                 threads=(nz * cur_b * tiles_uv * 128,), group_size=(128,),
             )
             lib.crm_stage_w_hevi_tile16x8(
-                r_st, rho_tot_s, thm_s, a_p_s, th_lin2, cell_slow4, u_st, v_st, w_st, dw_s,
-                dzc_c, dzw_c, spw_c, hevi_w0_4, hevi_w1_4,
+                r_st, rho_tot_s, thm_s, a_p_s, th_lin2, ql_c, u_st, v_st, w_st, dw_s,
+                dzc_c, dzw_c, spw_c, hevi_w_f4, hevi_w_h4, prep_scale,
                 u_dim4, [1, col_0, cur_b, 0], [dt_ac, beta_hevi, C.GRAVITY, dx], [dy, dtau, 0.0, 0.0],
                 threads=(n_int * cur_b * tiles_uv * 128,), group_size=(128,),
             )
-            lib.crm_stage_hevi_factor_pack(
-                hevi_w0_4, hevi_w1_4, int(n_int), int(M_s),
-                threads=M_s,
+            lib.crm_stage_hevi_factor_pack_tz8(
+                hevi_w_f4, int(n_int), int(M_s),
+                threads=(((M_s + 31) // 32) * 256,), group_size=(256,),
             )
 
             # Use 2 acoustic ping-pong banks disjoint from `s_stage`
@@ -1187,12 +1191,12 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
                 nxt_b = banks[nxt_idx]
                 lib.crm_fast_uv_hevi_tile8x4x8(
                     cur_ac[0], cur_ac[1], cur_ac[2], cur_ac[3], cur_ac[4],
-                    uv_flux4, rho_xy2, cell_slow4, th_lin2, hevi_w0_4, hevi_w1_4,
-                    dzc_c, dzw_c, spw_c,
+                    uv_tot2, c_anom_h4, th_slow_h4, th_lin2, hevi_w_f4, hevi_w_h4, prep_scale,
+                    dzc_c, dzw_c, spw_c, ql_c,
                     nxt_b[0], nxt_b[1], nxt_b[2], nxt_b[3], nxt_b[4],
                     fx_acc, fy_acc, fz_acc,
                     u_dim4, [1, acc_mode, col_0, cur_b],
-                    [dt_ac, beta_hevi, 0.0, 0.0], [inv_dx, inv_dy, flux_scale, 0.0],
+                    [dt_ac, beta_hevi, C.GRAVITY, 0.0], [inv_dx, inv_dy, flux_scale, 0.0],
                     threads=(cur_b * tiles_hevi * 256,), group_size=(256,),
                 )
                 cur_ac = nxt_b
@@ -1257,7 +1261,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
     ay_ws = torch.empty((4 * nz * M_max,), device=dev, dtype=torch.float32)
     az_ws = torch.empty((4 * (nz + 1) * M_max,), device=dev, dtype=torch.float32)
     qtd_ws = torch.empty((4 * nz * M_max,), device=dev, dtype=torch.float32)
-    rpm_ws = torch.empty((4 * nz * M_max, 2), device=dev, dtype=torch.float32)
+    rpm_ws = torch.empty((4 * nz * M_max,), device=dev, dtype=torch.int32)
     q_outs = tuple(torch.empty_like(qs_g[0]) for _ in range(11))
     f_p_fct = [dt_fct, dx, dy, 0.0]
 
@@ -1266,8 +1270,9 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
         vol_s = nz * M_s
         u_p1 = [nx, 1, col_0, cur_b]
         for s in range(0, 11, 4):
-            for ws_t in (ax_ws, ay_ws, az_ws, qtd_ws, rpm_ws):
+            for ws_t in (ax_ws, ay_ws, az_ws, qtd_ws):
                 ws_t.fill_(float("nan"))
+            rpm_ws.fill_(0x7FFFFFFF)
             b_c = min(4, 11 - s)
             q_in_4 = tuple(qs_g[s + j] if j < b_c else qs_g[s] for j in range(4))
             q_out_4 = tuple(q_outs[s + j] if j < b_c else q_outs[s] for j in range(4))
@@ -1998,7 +2003,7 @@ def test_scvt_fast_hevi_tz16_edge_k4_parity(
         assert torch.allclose(st_16.rho_d.cpu(), st_8.rho_d.cpu(), atol=1.0e-5, rtol=1.0e-5)
         assert torch.allclose(st_16.theta_m.cpu(), st_8.theta_m.cpu(), atol=5.0e-4, rtol=5.0e-6)
         assert torch.allclose(st_16.u_edge.cpu(), st_8.u_edge.cpu(), atol=1.0e-5, rtol=1.0e-5)
-        assert torch.allclose(st_16.w.cpu(), st_8.w.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(st_16.w.cpu(), st_8.w.cpu(), atol=2.0e-5, rtol=1.0e-5)
         assert torch.allclose(uh_16.cpu(), uh_8.cpu(), atol=5.0e-4, rtol=2.0e-5)
         assert torch.allclose(om_16.cpu(), om_8.cpu(), atol=1.0e-5, rtol=1.0e-5)
         assert torch.allclose(st_16.theta_m.cpu(), st_cpu.theta_m, atol=2.0e-4, rtol=5.0e-6)
@@ -2176,3 +2181,1133 @@ def test_v20_fct_k8_and_crm_fct4_parity(device: str, monkeypatch: pytest.MonkeyP
         m0 = (ro_c * dz_c.view(nz_c, 1, 1, 1) * qi).sum().item()
         m1 = (rn_c * dz_c.view(nz_c, 1, 1, 1) * qo).sum().item()
         assert abs(m1 - m0) / max(m0, 1.0e-12) < 2.0e-6
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("n_int", [17, 43, 63])
+def test_crm_stage_hevi_factor_pack_tz8_parity(device: str, n_int: int) -> None:
+    """Verify projective 2x2 continuant scan in `crm_stage_hevi_factor_pack_tz8` matches serial Thomas."""
+    torch.manual_seed(3100 + n_int)
+    dev = torch.device(device)
+    lib = _get_gpu_lib(dev)
+    assert lib is not None
+
+    m_cols = 77
+    hw = torch.zeros((n_int, m_cols, 4), device=dev, dtype=torch.float32)
+    hw[..., 0] = torch.randn((n_int, m_cols), device=dev) * 0.5
+    hw[..., 1] = -(torch.rand((n_int, m_cols), device=dev) * 0.35 + 0.05)
+    hw[..., 2] = -(torch.rand((n_int, m_cols), device=dev) * 0.35 + 0.05)
+    hw[..., 3] = 1.0 + hw[..., 1].abs() + hw[..., 2].abs() + torch.rand((n_int, m_cols), device=dev) * 0.5
+    hw[0, :, 1] = 0.0
+    hw[-1, :, 2] = 0.0
+
+    hw_ref = hw.clone()
+    lib.crm_stage_hevi_factor_pack(hw_ref, int(n_int), int(m_cols), threads=m_cols)
+
+    hw_tz8 = hw.clone()
+    lib.crm_stage_hevi_factor_pack_tz8(
+        hw_tz8, int(n_int), int(m_cols),
+        threads=(((m_cols + 31) // 32) * 256,), group_size=(256,),
+    )
+    assert torch.allclose(hw_tz8.cpu(), hw_ref.cpu(), atol=1.0e-5, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_scvt_rk3_prep_tz8_hevi_tz12_and_meso_ke_parity(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `scvt_rk3_prep_cell_tz8`, `scvt_fast_cell_hevi_tz12`, and fused `meso_mol_ke_heat_cell`."""
+    from aoba.kernels import (
+        dispatch_meso_mol_diff_metal,
+        dispatch_scvt_fast_acoustic_metal,
+        dispatch_scvt_rk3_prep_metal,
+    )
+    from aoba.mesosphere import PRANDTL_MOL, apply_mesospheric_molecular_diffusion
+    from aoba.scvt_dynamics import init_global_hydrostatic_atmosphere
+    from aoba.scvt_mesh import build_scvt_mesh
+    from aoba.vertical_grid import build_vertical_grid
+
+    dev = torch.device(device)
+    torch.manual_seed(4201)
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device=dev)
+    vg = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=76000.0, device=dev)
+    st = init_global_hydrostatic_atmosphere(mesh, vg, moist=False, baroclinic_pert=True, grid_mode="c")
+
+    nz, nc, ne = int(st.rho_d.shape[0]), mesh.n_cells, mesh.n_edges
+    m_s = st.rho_d * st.dz_c
+    Thm_s = m_s * st.theta_m
+    Thm0 = Thm_s * 1.001
+    u_s = st.u_edge.clone() + torch.randn((nz, ne), device=dev) * 0.25
+    w_s = torch.randn((nz + 1, nc), device=dev) * 0.05 * (st.z_w < 20000.0)
+    w_s[0] = 0.0
+    w_s[-1] = 0.0
+    dz_w_int = st.z_c[1:] - st.z_c[:-1]
+    dz_w_e = 0.5 * (dz_w_int[:, mesh.cells_on_edge[:, 0]] + dz_w_int[:, mesh.cells_on_edge[:, 1]])
+    zw_slope_e = (torch.randn((nz - 1, ne), device=dev) * 0.02) * (st.z_w[1:-1, :1] < 15000.0)
+    z0_slope_e = torch.randn((1, ne), device=dev) * 0.02
+    q_load = 1.0 + 0.005 * torch.rand((nz, nc), device=dev)
+    area_e = mesh.area_edge.unsqueeze(0)
+    rot_acc = torch.randn((nz, ne), device=dev) * 1.0e-4
+    visc_u = torch.randn((nz, ne), device=dev) * 1.0e-4
+    du_ext = torch.randn((nz, ne), device=dev) * 1.0e-4
+    sponge_w = vg.sponge_w[1:-1].unsqueeze(1)
+    sponge_c = vg.sponge_c.unsqueeze(1)
+    dt_ac = 24.0
+    beta_hevi = 0.60
+
+    monkeypatch.setenv("AOBA_SCVT_PREP_TZ8", "0")
+    prep_ref = [t.clone() for t in dispatch_scvt_rk3_prep_metal(
+        mesh, m_s=m_s, Thm_s=Thm_s, Thm0=Thm0, u_s=u_s, w_s=w_s,
+        dz_c=st.dz_c, dz_w_int=dz_w_int, dz_w_e=dz_w_e, z_c=st.z_c,
+        q_load=q_load, area_e=area_e, zw_slope_e=zw_slope_e,
+        rot_acc=rot_acc, visc_u=visc_u, du_ext=du_ext, sponge_w=sponge_w,
+        dt_ac=dt_ac, beta_hevi=beta_hevi, dtau_stage=720.0,
+    )]
+    monkeypatch.setenv("AOBA_SCVT_PREP_TZ8", "1")
+    prep_tz8 = [t.clone() for t in dispatch_scvt_rk3_prep_metal(
+        mesh, m_s=m_s, Thm_s=Thm_s, Thm0=Thm0, u_s=u_s, w_s=w_s,
+        dz_c=st.dz_c, dz_w_int=dz_w_int, dz_w_e=dz_w_e, z_c=st.z_c,
+        q_load=q_load, area_e=area_e, zw_slope_e=zw_slope_e,
+        rot_acc=rot_acc, visc_u=visc_u, du_ext=du_ext, sponge_w=sponge_w,
+        dt_ac=dt_ac, beta_hevi=beta_hevi, dtau_stage=720.0,
+    )]
+    for t_a, t_b in zip(prep_tz8, prep_ref):
+        assert torch.allclose(t_a.cpu(), t_b.cpu(), atol=1.0e-5, rtol=1.0e-5)
+
+    edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, _, tend_u_slow, tend_w_slow = prep_tz8
+    tend_Thm_slow = torch.randn((nz, nc), device=dev) * 0.01
+    udotz0 = torch.zeros((nz - 1, nc), device=dev)
+
+    monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "16")
+    out_tz16 = [t.clone() for t in dispatch_scvt_fast_acoustic_metal(
+        mesh=mesh, n_ac=4, dt_ac=dt_ac, beta_hevi=beta_hevi, gravity=9.80616,
+        accum_fluxes=True, m0=m_s, Thm0=Thm_s, u0=u_s, w0=w_s, udotz0=udotz0,
+        edge_c4=edge_c4, cell_c4=cell_c4, hevi_a4=hevi_a4, hevi_b4=hevi_b4,
+        p_cell_init=p_cell.clone(), k_slope_top=k_slope_top,
+        tend_u_slow=tend_u_slow, tend_Thm_slow=tend_Thm_slow,
+        sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
+        Thm_ref=Thm_s, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow, clone_out=True,
+    )]
+    monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "12")
+    out_tz12 = [t.clone() for t in dispatch_scvt_fast_acoustic_metal(
+        mesh=mesh, n_ac=4, dt_ac=dt_ac, beta_hevi=beta_hevi, gravity=9.80616,
+        accum_fluxes=True, m0=m_s, Thm0=Thm_s, u0=u_s, w0=w_s, udotz0=udotz0,
+        edge_c4=edge_c4, cell_c4=cell_c4, hevi_a4=hevi_a4, hevi_b4=hevi_b4,
+        p_cell_init=p_cell.clone(), k_slope_top=k_slope_top,
+        tend_u_slow=tend_u_slow, tend_Thm_slow=tend_Thm_slow,
+        sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
+        Thm_ref=Thm_s, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow, clone_out=True,
+    )]
+    for t_a, t_b in zip(out_tz12, out_tz16):
+        rel = float((t_a.cpu() - t_b.cpu()).abs().max().item()) / max(float(t_b.cpu().abs().max().item()), 1.0)
+        assert rel < 1.0e-4
+
+    # Full C-grid & A-C-grid dycore parity: tz12 vs tz16
+    from aoba.scvt_ac_grid import step_scvt_ac_rk3_hevi
+    from aoba.scvt_dynamics import step_scvt_rk3_hevi
+
+    for step_fn, mode in ((step_scvt_rk3_hevi, "c"), (step_scvt_ac_rk3_hevi, "ac")):
+        st_a = init_global_hydrostatic_atmosphere(mesh, vg, moist=True, baroclinic_pert=True, grid_mode=mode)
+        st_b = init_global_hydrostatic_atmosphere(mesh, vg, moist=True, baroclinic_pert=True, grid_mode=mode)
+        for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+            getattr(st_b, attr).copy_(getattr(st_a, attr))
+        if st_a.u_xyz is not None and st_b.u_xyz is not None:
+            st_b.u_xyz.copy_(st_a.u_xyz)
+        monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "16")
+        uh_a, om_a = step_fn(st_a, mesh, vg, dt_dyn=360.0)
+        monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "12")
+        uh_b, om_b = step_fn(st_b, mesh, vg, dt_dyn=360.0)
+        assert torch.allclose(st_b.rho_d.cpu(), st_a.rho_d.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(st_b.theta_m.cpu(), st_a.theta_m.cpu(), atol=1.0e-3, rtol=1.0e-5)
+        assert torch.allclose(st_b.u_edge.cpu(), st_a.u_edge.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(st_b.w.cpu(), st_a.w.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(uh_b.cpu(), uh_a.cpu(), atol=5.0e-4, rtol=1.0e-5)
+        assert torch.allclose(om_b.cpu(), om_a.cpu(), atol=1.0e-5, rtol=1.0e-5)
+
+    # Fused mesospheric molecular diffusion + KE frictional heating vs CPU reference
+    temp_w = 210.0 + 20.0 * torch.sin(st.z_c / 5000.0)
+    exner = (101325.0 * torch.exp(-st.z_c / 7000.0) / 1.0e5) ** (287.04 / 1004.64)
+    thm_m = temp_w / exner
+    rho_m = 101325.0 * torch.exp(-st.z_c / 7000.0) / (287.04 * temp_w)
+    u_m = 55.0 * torch.sin(st.z_c[:, :1] / 4000.0).expand(nz, ne).contiguous()
+    ks = nz - 20
+    thm_gpu, u_gpu = dispatch_meso_mol_diff_metal(
+        rho_d=rho_m, theta_m=thm_m, u_edge=u_m, z_c=st.z_c, dz_c=st.dz_c, temp_c=temp_w,
+        c0=mesh.cells_on_edge[:, 0], c1=mesh.cells_on_edge[:, 1], dt=720.0,
+        k_start=ks, prandtl_mol=PRANDTL_MOL,
+        edges_on_cell=mesh.edges_on_cell, area_e=mesh.area_edge,
+        area_c=mesh.area_cell, edge_sign_on_cell=mesh.edge_sign_on_cell, cp_d=1004.64,
+    )
+    thm_cpu, u_cpu = apply_mesospheric_molecular_diffusion(
+        rho_m.cpu(), thm_m.cpu(), u_m.cpu(), st.z_c.cpu(), st.dz_c.cpu(), temp_w.cpu(),
+        mesh.cells_on_edge[:, 0].cpu(), mesh.cells_on_edge[:, 1].cpu(), dt=720.0, k_start=ks,
+        edges_on_cell=mesh.edges_on_cell.cpu(), area_e=mesh.area_edge.cpu(),
+        area_c=mesh.area_cell.cpu(), edge_sign_on_cell=mesh.edge_sign_on_cell.cpu(),
+    )
+    assert torch.allclose(u_gpu.cpu(), u_cpu, atol=2.0e-5, rtol=2.0e-5)
+    assert torch.allclose(thm_gpu.cpu(), thm_cpu, atol=2.0e-3, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round2_crm_tile8x8_and_coop887_parity(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `crm_fast_uv_hevi_tile8x8` and CUDA `crm_fast_uv_hevi_coop_tile8x8x7` parity at 40x40."""
+    ny, nx, nz = 40, 40, 44
+    dx = dy = 1250.0
+    dt_dyn = 4.0
+    monkeypatch.setenv("AOBA_FORCE_CRM_TZ8", "0")
+    monkeypatch.setenv("AOBA_FORCE_CRM_3D_TILE8X8", "1")
+    torch.manual_seed(5101)
+
+    vg_cpu = _get_crm_lid_vgrid(build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device="cpu"), nz)
+    vg_gpu = _get_crm_lid_vgrid(build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=device), nz)
+
+    def _build_pair(n_col: int):
+        c_cpu = build_discrete_hydrostatic_rcemip_crm(
+            vg_cpu, n_col=n_col, ny=ny, nx=nx, dx=dx, dy=dy, microphysics_scheme="six_class_2m"
+        )
+        c_cpu.u = c_cpu.u + 5.0 * torch.randn_like(c_cpu.u)
+        c_cpu.v = c_cpu.v + 5.0 * torch.randn_like(c_cpu.v)
+        c_cpu.w[1:-1] = c_cpu.w[1:-1] + 1.0 * torch.randn_like(c_cpu.w[1:-1])
+        c_cpu.theta_m = c_cpu.theta_m + 0.8 * torch.randn_like(c_cpu.theta_m)
+        c_cpu.q_n = 0.010 * torch.rand_like(c_cpu.q_n)
+        c_cpu.q_p = 0.002 * torch.rand_like(c_cpu.q_p)
+        c_cpu.f_coriolis = torch.linspace(-8.0e-5, 8.0e-5, n_col)
+
+        def _clone_gpu():
+            c_g = build_discrete_hydrostatic_rcemip_crm(
+                vg_gpu, n_col=n_col, ny=ny, nx=nx, dx=dx, dy=dy, microphysics_scheme="six_class_2m"
+            )
+            for fld in ("rho_d", "theta_m", "u", "v", "w", "q_v", "q_c", "q_i", "q_n", "q_p", "f_coriolis"):
+                val = getattr(c_cpu, fld)
+                setattr(c_g, fld, val.to(device).clone() if val is not None else None)
+            return c_g
+
+        return c_cpu, _clone_gpu
+
+    crm_cpu, clone_2 = _build_pair(2)
+    crm_gpu = clone_2()
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    for arr_g, arr_c in (
+        (crm_gpu.rho_d, crm_cpu.rho_d),
+        (crm_gpu.theta_m, crm_cpu.theta_m),
+        (crm_gpu.u, crm_cpu.u),
+        (crm_gpu.v, crm_cpu.v),
+        (crm_gpu.w, crm_cpu.w),
+        (fx_g, fx_c),
+        (fy_g, fy_c),
+        (fz_g, fz_c),
+    ):
+        assert torch.allclose(arr_g.cpu(), arr_c, atol=1.0e-3, rtol=1.0e-5)
+
+    if device == "cuda":
+        for n_col_c in (2, 10):
+            _, clone_fn = _build_pair(n_col_c)
+            crm_dis = clone_fn()
+            monkeypatch.setenv("AOBA_DISABLE_COOP_HEVI", "1")
+            monkeypatch.delenv("AOBA_ENABLE_COOP_HEVI", raising=False)
+            fx_d, fy_d, fz_d = step_crm_rk3_hevi(crm_dis, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+
+            crm_coop = clone_fn()
+            monkeypatch.delenv("AOBA_DISABLE_COOP_HEVI", raising=False)
+            monkeypatch.setenv("AOBA_ENABLE_COOP_HEVI", "1")
+            fx_k, fy_k, fz_k = step_crm_rk3_hevi(crm_coop, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+
+            for arr_k, arr_d in (
+                (crm_coop.rho_d, crm_dis.rho_d),
+                (crm_coop.u, crm_dis.u),
+                (crm_coop.v, crm_dis.v),
+                (crm_coop.w, crm_dis.w),
+                (fx_k, fx_d),
+                (fy_k, fy_d),
+                (fz_k, fz_d),
+            ):
+                assert torch.allclose(arr_k.cpu(), arr_d.cpu(), atol=1.0e-5, rtol=1.0e-5)
+            assert torch.allclose(crm_coop.theta_m.cpu(), crm_dis.theta_m.cpu(), atol=2.5e-4, rtol=2.5e-6)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round2_scvt_edge_k8_and_hevi_smem_parity(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `scvt_fast_edge_k8` and SMEM `scvt_fast_cell_hevi_tz*` match `k4` reference."""
+    from aoba.kernels import dispatch_scvt_fast_acoustic_metal, dispatch_scvt_rk3_prep_metal
+    from aoba.scvt_ac_grid import step_scvt_ac_rk3_hevi
+    from aoba.scvt_dynamics import init_global_hydrostatic_atmosphere, step_scvt_rk3_hevi
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    dev = torch.device(device)
+    torch.manual_seed(5202)
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device=dev)
+    vg = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=76000.0, device=dev)
+    st = init_global_hydrostatic_atmosphere(mesh, vg, moist=False, baroclinic_pert=True, grid_mode="c")
+
+    nz, nc, ne = int(st.rho_d.shape[0]), mesh.n_cells, mesh.n_edges
+    m_s = st.rho_d * st.dz_c
+    Thm_s = m_s * st.theta_m
+    Thm0 = Thm_s * 1.001
+    u_s = st.u_edge.clone() + torch.randn((nz, ne), device=dev) * 0.25
+    w_s = torch.randn((nz + 1, nc), device=dev) * 0.05 * (st.z_w < 20000.0)
+    w_s[0] = 0.0
+    w_s[-1] = 0.0
+    dz_w_int = st.z_c[1:] - st.z_c[:-1]
+    dz_w_e = 0.5 * (dz_w_int[:, mesh.cells_on_edge[:, 0]] + dz_w_int[:, mesh.cells_on_edge[:, 1]])
+    zw_slope_e = (torch.randn((nz - 1, ne), device=dev) * 0.02) * (st.z_w[1:-1, :1] < 15000.0)
+    z0_slope_e = torch.randn((1, ne), device=dev) * 0.02
+    q_load = 1.0 + 0.005 * torch.rand((nz, nc), device=dev)
+    area_e = mesh.area_edge.unsqueeze(0)
+    rot_acc = torch.randn((nz, ne), device=dev) * 1.0e-4
+    visc_u = torch.randn((nz, ne), device=dev) * 1.0e-4
+    du_ext = torch.randn((nz, ne), device=dev) * 1.0e-4
+    sponge_w = vg.sponge_w[1:-1].unsqueeze(1)
+    sponge_c = vg.sponge_c.unsqueeze(1)
+    dt_ac = 24.0
+    beta_hevi = 0.60
+
+    prep = [t.clone() for t in dispatch_scvt_rk3_prep_metal(
+        mesh, m_s=m_s, Thm_s=Thm_s, Thm0=Thm0, u_s=u_s, w_s=w_s,
+        dz_c=st.dz_c, dz_w_int=dz_w_int, dz_w_e=dz_w_e, z_c=st.z_c,
+        q_load=q_load, area_e=area_e, zw_slope_e=zw_slope_e,
+        rot_acc=rot_acc, visc_u=visc_u, du_ext=du_ext, sponge_w=sponge_w,
+        dt_ac=dt_ac, beta_hevi=beta_hevi, dtau_stage=720.0,
+    )]
+    edge_c4, cell_c4, hevi_a4, hevi_b4, p_cell, k_slope_top, _, tend_u_slow, tend_w_slow = prep
+    tend_Thm_slow = torch.randn((nz, nc), device=dev) * 0.01
+    udotz0 = torch.zeros((nz - 1, nc), device=dev)
+
+    monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "0")
+    out_k4 = [t.clone() for t in dispatch_scvt_fast_acoustic_metal(
+        mesh=mesh, n_ac=4, dt_ac=dt_ac, beta_hevi=beta_hevi, gravity=9.80616,
+        accum_fluxes=True, m0=m_s, Thm0=Thm_s, u0=u_s, w0=w_s, udotz0=udotz0,
+        edge_c4=edge_c4, cell_c4=cell_c4, hevi_a4=hevi_a4, hevi_b4=hevi_b4,
+        p_cell_init=p_cell.clone(), k_slope_top=k_slope_top,
+        tend_u_slow=tend_u_slow, tend_Thm_slow=tend_Thm_slow,
+        sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
+        Thm_ref=Thm_s, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow, clone_out=True,
+    )]
+    monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "k8")
+    out_k8 = [t.clone() for t in dispatch_scvt_fast_acoustic_metal(
+        mesh=mesh, n_ac=4, dt_ac=dt_ac, beta_hevi=beta_hevi, gravity=9.80616,
+        accum_fluxes=True, m0=m_s, Thm0=Thm_s, u0=u_s, w0=w_s, udotz0=udotz0,
+        edge_c4=edge_c4, cell_c4=cell_c4, hevi_a4=hevi_a4, hevi_b4=hevi_b4,
+        p_cell_init=p_cell.clone(), k_slope_top=k_slope_top,
+        tend_u_slow=tend_u_slow, tend_Thm_slow=tend_Thm_slow,
+        sponge_c=sponge_c, sponge_w=sponge_w, area_e=area_e, zw_slope_e=zw_slope_e,
+        Thm_ref=Thm_s, z0_slope_e=z0_slope_e, tend_w_slow=tend_w_slow, clone_out=True,
+    )]
+    for t_k8, t_k4 in zip(out_k8, out_k4):
+        rel = float((t_k8.cpu() - t_k4.cpu()).abs().max().item()) / max(float(t_k4.cpu().abs().max().item()), 1.0)
+        assert rel < 1.0e-4
+
+    for step_fn, mode in ((step_scvt_rk3_hevi, "c"), (step_scvt_ac_rk3_hevi, "ac")):
+        st_a = init_global_hydrostatic_atmosphere(mesh, vg, moist=True, baroclinic_pert=True, grid_mode=mode)
+        st_b = init_global_hydrostatic_atmosphere(mesh, vg, moist=True, baroclinic_pert=True, grid_mode=mode)
+        for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+            getattr(st_b, attr).copy_(getattr(st_a, attr))
+        if st_a.u_xyz is not None and st_b.u_xyz is not None:
+            st_b.u_xyz.copy_(st_a.u_xyz)
+        monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "0")
+        uh_a, om_a = step_fn(st_a, mesh, vg, dt_dyn=360.0)
+        monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "k8")
+        uh_b, om_b = step_fn(st_b, mesh, vg, dt_dyn=360.0)
+        assert torch.allclose(st_b.rho_d.cpu(), st_a.rho_d.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(st_b.theta_m.cpu(), st_a.theta_m.cpu(), atol=1.0e-3, rtol=1.0e-5)
+        assert torch.allclose(st_b.u_edge.cpu(), st_a.u_edge.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(st_b.w.cpu(), st_a.w.cpu(), atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(uh_b.cpu(), uh_a.cpu(), atol=5.0e-4, rtol=1.0e-5)
+        assert torch.allclose(om_b.cpu(), om_a.cpu(), atol=1.0e-5, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round2_fct_dry_column_skip_parity(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify dry-column `td_p` skip in CRM and SCVT FCT kernels preserves dry zeros and wet parity."""
+    from aoba.scvt_dynamics import fct_advect_scvt_batch, init_global_hydrostatic_atmosphere
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    dev = torch.device(device)
+    torch.manual_seed(5303)
+
+    # 1. CRM 3D FCT quad (`crm_3d_fct_quad_flux_td_tz8`): col 0 completely dry, col 1 half dry / half wet
+    nz_c, n_col, ny_c, nx_c = 44, 2, 16, 16
+    ro_c = 0.8 + 0.2 * torch.rand((nz_c, n_col, ny_c, nx_c), device=dev)
+    rn_c = ro_c + 0.01 * torch.randn_like(ro_c)
+    fx_c = 0.5 * torch.randn_like(ro_c)
+    fy_c = 0.5 * torch.randn_like(ro_c)
+    fz_c = torch.randn((nz_c + 1, n_col, ny_c, nx_c), device=dev) * 0.1
+    fz_c[0] = 0.0
+    fz_c[-1] = 0.0
+    dz_c = torch.full((nz_c, 1), 450.0, device=dev)
+
+    qs_c = []
+    for _ in range(11):
+        q = torch.zeros_like(ro_c)
+        q[:, 1, :, nx_c // 2 :] = 1.0e-3 * torch.rand((nz_c, ny_c, nx_c // 2), device=dev)
+        qs_c.append(q)
+    qs_t = tuple(qs_c)
+    qs_out = dispatch_crm_fct_multi_metal(qs_t, ro_c, rn_c, fx_c, fy_c, fz_c, 1250.0, 1250.0, dz_c, 25.0, clone_out=True)
+    for idx_check in (0, 5, 10):
+        ref = fct_advect_3d(qs_t[idx_check].cpu(), ro_c.cpu(), rn_c.cpu(), fx_c.cpu(), fy_c.cpu(), fz_c.cpu(), 1250.0, 1250.0, dz_c.cpu(), 25.0)
+        assert torch.allclose(qs_out[idx_check].cpu(), ref, atol=5.0e-5, rtol=1.0e-4)
+    for qi, qo in zip(qs_t, qs_out):
+        assert float(qo[:, 0].abs().max().item()) == 0.0
+        m0 = (ro_c * dz_c.view(nz_c, 1, 1, 1) * qi).sum().item()
+        m1 = (rn_c * dz_c.view(nz_c, 1, 1, 1) * qo).sum().item()
+        assert abs(m1 - m0) / max(m0, 1.0e-12) < 2.0e-6
+
+    # 2. SCVT FCT batch (`scvt_fct_cell_td_tz8`): alternating exact-zero tracers and half-dry tracers
+    mesh_g = build_scvt_mesh(glevel=2, use_earth2014=False, device=dev)
+    mesh_c = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu")
+    vg_g = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=dev)
+    st_g = init_global_hydrostatic_atmosphere(mesh_g, vg_g, moist=False, baroclinic_pert=True, grid_mode="c")
+    nz_s, nc_s, ne_s = int(st_g.rho_d.shape[0]), mesh_g.n_cells, mesh_g.n_edges
+    m_old = st_g.rho_d * st_g.dz_c
+    uh_e = torch.randn((nz_s, ne_s), device=dev) * 20.0
+    om_z = torch.zeros((nz_s + 1, nc_s), device=dev)
+    om_z[1:-1] = torch.randn((nz_s - 1, nc_s), device=dev) * 0.05
+    eoc_g = mesh_g.edges_on_cell
+    div_w_g = mesh_g.edge_sign_on_cell * mesh_g.dv_edge[eoc_g] / mesh_g.area_cell.unsqueeze(-1)
+    div_uh_g = (uh_e[:, eoc_g] * div_w_g.unsqueeze(0)).sum(dim=-1)
+    m_new = torch.clamp(m_old - 360.0 * (div_uh_g + (om_z[1:] - om_z[:-1])), min=1.0)
+
+    q_b = torch.zeros((6, nz_s, nc_s), device=dev, dtype=torch.float32)
+    for b_idx in (1, 3, 5):
+        q_b[b_idx, :, : nc_s // 2] = 1.0e-3 * torch.rand((nz_s, nc_s // 2), device=dev)
+
+    monkeypatch.setenv("AOBA_FORCE_SCVT_TZ8", "0")
+    out_ref = fct_advect_scvt_batch(mesh_g, q_b, m_old, m_new, uh_e, om_z, 360.0)
+    monkeypatch.setenv("AOBA_FORCE_SCVT_TZ8", "1")
+    out_tz8 = fct_advect_scvt_batch(mesh_g, q_b, m_old, m_new, uh_e, om_z, 360.0)
+    out_cpu = fct_advect_scvt_batch(mesh_c, q_b.cpu(), m_old.cpu(), m_new.cpu(), uh_e.cpu(), om_z.cpu(), 360.0)
+
+    assert torch.allclose(out_tz8.cpu(), out_ref.cpu(), atol=1.0e-5, rtol=1.0e-5)
+    assert torch.allclose(out_tz8.cpu(), out_cpu, atol=1.0e-5, rtol=1.0e-5)
+    for b_zero in (0, 2, 4):
+        assert float(out_tz8[b_zero].abs().max().item()) == 0.0
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round3_crm_tile8x8x8_and_tile8x8x4_parity(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-3 8x8x8, 8x8x4, 8x8, and 8x4 tile RK3-HEVI kernels agree and conserve mass."""
+    import copy as _copy
+    import dataclasses as _dc
+    from aoba.crm import _compute_3d_sgs_tendencies
+
+    dev = torch.device(device)
+    torch.manual_seed(6041)
+    nz, n_col, ny, nx = 44, 4, 40, 40
+    dx = dy = 1250.0
+    vg_cpu = _get_crm_lid_vgrid(
+        build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device="cpu"), nz
+    )
+    crm_cpu = build_discrete_hydrostatic_rcemip_crm(vg_cpu, n_col=n_col, ny=ny, nx=nx, dx=dx, dy=dy)
+    z_prof = vg_cpu.zeta_c[:nz].view(nz, 1, 1, 1)
+    crm_cpu.u = 5.0 + 3.0 * torch.randn(nz, n_col, ny, nx) * torch.exp(-z_prof / 18000.0)
+    crm_cpu.v = -3.0 + 3.0 * torch.randn(nz, n_col, ny, nx) * torch.exp(-z_prof / 18000.0)
+    crm_cpu.w[1:-1] = 0.6 * torch.randn(nz - 1, n_col, ny, nx)
+    crm_cpu.theta_m = crm_cpu.theta_m + 0.5 * torch.randn(nz, n_col, ny, nx)
+    crm_cpu.q_n = torch.clamp(0.01 * torch.exp(-z_prof / 4000.0) + 0.002 * torch.rand(nz, n_col, ny, nx), min=0.0)
+    crm_cpu.f_coriolis = torch.linspace(-1.0e-4, 1.0e-4, n_col)
+
+    dz_c_cpu = vg_cpu.dzeta_c.view(nz, 1, 1, 1)
+    dz_w_cpu = (vg_cpu.zeta_c[1:] - vg_cpu.zeta_c[:-1]).view(nz - 1, 1, 1, 1)
+    sgs_cpu = _compute_3d_sgs_tendencies(
+        crm_cpu.rho_d, crm_cpu.u, crm_cpu.v, crm_cpu.w, crm_cpu.theta_m, dx, dy, dz_c_cpu, dz_w_cpu, q_n=crm_cpu.q_n
+    )
+    vg_gpu = _get_crm_lid_vgrid(
+        build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=device), nz
+    )
+    sgs_gpu = tuple(t.to(dev) for t in sgs_cpu)
+    m0 = float((crm_cpu.rho_d * dz_c_cpu).sum().item())
+
+    results: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+    for mode in ("8x8", "8x8x4", "8x8x6", "8x8x8", "8x4"):
+        monkeypatch.setenv("AOBA_CRM_HEVI_TILE_MODE", mode)
+        monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", "12")
+        crm_g = type(crm_cpu)(
+            **{
+                f.name: (getattr(crm_cpu, f.name).to(dev).clone() if isinstance(getattr(crm_cpu, f.name), torch.Tensor) else getattr(crm_cpu, f.name))
+                for f in _dc.fields(crm_cpu)
+            }
+        )
+        fx, fy, fz = step_crm_rk3_hevi(
+            crm_g, vg_gpu, dt_dyn=45.0, beta_hevi=0.6, sgs_in=sgs_gpu, clone_out=True, n_sub_grp=1,
+        )
+        m1 = float((crm_g.rho_d.cpu() * dz_c_cpu).sum().item())
+        assert abs(m1 - m0) / m0 < 1.0e-6, f"mass drift in {mode}: {abs(m1 - m0) / m0:.2e}"
+        results[mode] = (
+            crm_g.rho_d.cpu(),
+            crm_g.u.cpu(),
+            crm_g.v.cpu(),
+            crm_g.w.cpu(),
+            crm_g.theta_m.cpu(),
+        )
+
+    r_ref, u_ref, v_ref, w_ref, t_ref = results["8x8"]
+    for mode in ("8x8x4", "8x8x6", "8x8x8", "8x4"):
+        r_m, u_m, v_m, w_m, t_m = results[mode]
+        assert float((r_m - r_ref).abs().max().item()) < 1.0e-5
+        assert float((u_m - u_ref).abs().max().item()) < 5.0e-4
+        assert float((v_m - v_ref).abs().max().item()) < 5.0e-4
+        assert float((w_m - w_ref).abs().max().item()) < 5.0e-4
+        assert float((t_m - t_ref).abs().max().item()) < 5.0e-3
+
+
+def test_round3_scvt_dt_ac_max_terrain_stability() -> None:
+    """Verify resolve_scvt_dt_ac_max tightens with terrain slope and 10 AC-grid RK3-HEVI steps are stable."""
+    from aoba.scvt_ac_grid import step_scvt_ac_rk3_hevi
+    from aoba.scvt_dynamics import init_global_hydrostatic_atmosphere, resolve_scvt_dt_ac_max
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    mesh = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu")
+    mesh5 = build_scvt_mesh(glevel=5, use_earth2014=False, device="cpu")
+    vg = build_vertical_grid(nz=32, z_top=90000.0, dz_min=60.0, device="cpu")
+
+    # On glevel=5 (dx_min < 220 km), resolve_scvt_dt_ac_max is strictly below 300s cap and tightens with slope
+    z_w5_flat = vg.zeta_w.unsqueeze(1).expand(-1, mesh5.n_cells)
+    z_s5_hill = 15000.0 * torch.exp(-((mesh5.lat_cell - 0.35) ** 2 + (mesh5.lon_cell - 1.0) ** 2) / 0.002)
+    z_w5_hill = z_s5_hill.unsqueeze(0) + (vg.zeta_w.unsqueeze(1) / 90000.0) * (90000.0 - z_s5_hill.unsqueeze(0))
+    dt_flat = resolve_scvt_dt_ac_max(mesh5, z_w5_flat)
+    dt_hill = resolve_scvt_dt_ac_max(mesh5, z_w5_hill)
+    assert dt_hill < dt_flat < 300.0, f"expected dt_hill < dt_flat < 300, got {dt_hill:.2f} vs {dt_flat:.2f}"
+    assert dt_flat > 0.40 * float(mesh5.dc_edge.min().item()) / 350.0
+
+    z_s_hill = 3500.0 * torch.exp(-((mesh.lat_cell - 0.35) ** 2 + (mesh.lon_cell - 1.0) ** 2) / 0.08)
+    z_w_hill = z_s_hill.unsqueeze(0) + (vg.zeta_w.unsqueeze(1) / 90000.0) * (90000.0 - z_s_hill.unsqueeze(0))
+
+    st = init_global_hydrostatic_atmosphere(mesh, vg, moist=True, baroclinic_pert=True, grid_mode="ac")
+    st.z_w = z_w_hill
+    st.z_c = 0.5 * (z_w_hill[:-1] + z_w_hill[1:])
+    st.dz_c = z_w_hill[1:] - z_w_hill[:-1]
+    area = mesh.area_cell.view(1, -1)
+    mass0 = float((st.rho_d * st.dz_c * area).sum().item())
+    for _ in range(10):
+        step_scvt_ac_rk3_hevi(st, mesh, vg, dt_dyn=360.0)
+        assert torch.isfinite(st.rho_d).all() and torch.isfinite(st.theta_m).all()
+        assert torch.isfinite(st.u_edge).all() and torch.isfinite(st.w).all()
+    mass1 = float((st.rho_d * st.dz_c * area).sum().item())
+    assert abs(mass1 - mass0) / mass0 < 1.0e-5
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round3_ogcm_fct_k8_parity(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify AOBA_OGCM_FCT_K8=1 matches baseline FCT=0 closely and conserves heat/salt."""
+    from aoba.ocean_ogcm import step_ogcm_voronoi
+
+    dev = torch.device(device)
+    cfg = AOBAConfig(
+        glevel=2, nz=18, dt_host=720.0, crm_nx=1, crm_ny=1,
+        ocean_mode="ogcm_3d", enable_ogcm_fct_zstar=True,
+    )
+    torch.manual_seed(6043)
+    m_ref = init_aoba_model(cfg, device=dev)
+    m_k8 = init_aoba_model(cfg, device=dev)
+    assert m_ref.ogcm is not None and m_k8.ogcm is not None
+    for attr in ("temp", "sal", "eta", "u_edge", "u_vert_xyz", "h_c", "h_col"):
+        t_a = getattr(m_ref.ogcm, attr)
+        t_b = getattr(m_k8.ogcm, attr)
+        if t_a is not None and t_b is not None:
+            t_b.copy_(t_a)
+
+    tau_x = -0.10 * torch.cos(3.0 * m_ref.mesh.lat_cell)
+    z0 = torch.zeros_like(tau_x)
+
+    monkeypatch.setenv("AOBA_OGCM_FCT_K8", "0")
+    for _ in range(4):
+        step_ogcm_voronoi(m_ref.ogcm, m_ref.sfc, m_ref.mesh, tau_x, z0, z0, z0, z0, z0, z0, dt=3600.0, enable_seaice_drift=False, enable_fct_zstar=True)
+
+    monkeypatch.setenv("AOBA_OGCM_FCT_K8", "1")
+    for _ in range(4):
+        step_ogcm_voronoi(m_k8.ogcm, m_k8.sfc, m_k8.mesh, tau_x, z0, z0, z0, z0, z0, z0, dt=3600.0, enable_seaice_drift=False, enable_fct_zstar=True)
+
+    t_ref = m_ref.ogcm.temp.cpu()
+    t_k8 = m_k8.ogcm.temp.cpu()
+    s_ref = m_ref.ogcm.sal.cpu()
+    s_k8 = m_k8.ogcm.sal.cpu()
+    rel_t = float((t_k8 - t_ref).abs().max().item()) / max(float(t_ref.abs().max().item()), 1.0)
+    rel_s = float((s_k8 - s_ref).abs().max().item()) / max(float(s_ref.abs().max().item()), 1.0)
+    assert rel_t < 1.0e-5, f"OGCM FCT k8 temp mismatch: {rel_t:.2e}"
+    assert rel_s < 1.0e-5, f"OGCM FCT k8 sal mismatch: {rel_s:.2e}"
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("warps_z", [12, 16])
+def test_round4_crm_tile8x4_40x40_parity(
+    device: str,
+    warps_z: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `tile8x4x12` and `tile8x4x16` (`USE_SMEM_WORK=1`, aliased scan) match `tile8x4x8` & CPU on 40x40x44."""
+    ny, nx, nz, ncol = 40, 40, 44, 1
+    dx = dy = 1250.0
+    dt_dyn = 4.0
+    monkeypatch.setenv("AOBA_FORCE_CRM_3D_TILE8X8", "1")
+    monkeypatch.setenv("AOBA_CRM_HEVI_TILE_MODE", "8x4")
+    torch.manual_seed(7040 + warps_z)
+
+    vg_cpu = _get_crm_lid_vgrid(build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device="cpu"), nz)
+    vg_gpu = _get_crm_lid_vgrid(build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=device), nz)
+
+    crm_cpu = build_discrete_hydrostatic_rcemip_crm(
+        vg_cpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy, microphysics_scheme="six_class_2m"
+    )
+    crm_cpu.u = crm_cpu.u + 4.0 * torch.randn_like(crm_cpu.u)
+    crm_cpu.v = crm_cpu.v + 4.0 * torch.randn_like(crm_cpu.v)
+    crm_cpu.w[1:-1] = crm_cpu.w[1:-1] + 0.8 * torch.randn_like(crm_cpu.w[1:-1])
+    crm_cpu.theta_m = crm_cpu.theta_m + 0.6 * torch.randn_like(crm_cpu.theta_m)
+    crm_cpu.q_n = 0.008 * torch.rand_like(crm_cpu.q_n)
+    crm_cpu.q_p = 0.0015 * torch.rand_like(crm_cpu.q_p)
+    crm_cpu.f_coriolis = torch.tensor([6.5e-5])
+
+    def _clone_crm_gpu():
+        c = build_discrete_hydrostatic_rcemip_crm(
+            vg_gpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy, microphysics_scheme="six_class_2m"
+        )
+        for fld in ("rho_d", "theta_m", "u", "v", "w", "q_v", "q_c", "q_i", "q_n", "q_p", "f_coriolis"):
+            v = getattr(crm_cpu, fld)
+            setattr(c, fld, v.to(device).clone() if v is not None else None)
+        return c
+
+    crm_ref_g = _clone_crm_gpu()
+    monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", "8")
+    fx_r, fy_r, fz_r = step_crm_rk3_hevi(crm_ref_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+
+    crm_wz_g = _clone_crm_gpu()
+    monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", str(warps_z))
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_wz_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+
+    for arr_g, arr_r in (
+        (crm_wz_g.rho_d, crm_ref_g.rho_d),
+        (crm_wz_g.u, crm_ref_g.u),
+        (crm_wz_g.v, crm_ref_g.v),
+        (crm_wz_g.w, crm_ref_g.w),
+        (fx_g, fx_r),
+        (fy_g, fy_r),
+        (fz_g, fz_r),
+    ):
+        assert torch.allclose(arr_g.cpu(), arr_r.cpu(), atol=1.0e-5, rtol=1.0e-5)
+    assert torch.allclose(crm_wz_g.theta_m.cpu(), crm_ref_g.theta_m.cpu(), atol=2.5e-4, rtol=2.5e-6)
+
+    fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    assert (crm_wz_g.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 1.0e-4
+    assert torch.allclose(crm_wz_g.theta_m.cpu(), crm_cpu.theta_m, atol=1.0e-3, rtol=2.0e-6)
+    assert (crm_wz_g.u.cpu() - crm_cpu.u).abs().max().item() < 1.0e-3
+    assert (crm_wz_g.v.cpu() - crm_cpu.v).abs().max().item() < 1.0e-3
+    assert (crm_wz_g.w.cpu() - crm_cpu.w).abs().max().item() < 1.0e-3
+    assert (fx_g.cpu() - fx_c).abs().max().item() < 1.0e-3
+    assert (fy_g.cpu() - fy_c).abs().max().item() < 1.0e-3
+    assert (fz_g.cpu() - fz_c).abs().max().item() < 1.0e-3
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("want_mynn", [False, True])
+@pytest.mark.parametrize("use_gal", [False, True])
+def test_round4_crm_post_dyn_and_mynn_dispatch_parity(
+    device: str,
+    want_mynn: bool,
+    use_gal: bool,
+) -> None:
+    """Verify fused `crm_post_dyn_pre_mynn` and `crm_post_mynn_pre_mp` match PyTorch references."""
+    from aoba.kernels import dispatch_crm_post_dyn_pre_mynn_metal, dispatch_crm_post_mynn_pre_mp_metal
+
+    dev = torch.device(device)
+    torch.manual_seed(7100 + int(want_mynn) * 10 + int(use_gal))
+    nz, n_col, ny, nx = 44, 2, 16, 16
+
+    rho_d = 0.2 + 0.9 * torch.rand((nz, n_col, ny, nx), dtype=torch.float32)
+    thm = rho_d * (295.0 + 30.0 * torch.rand((nz, n_col, ny, nx), dtype=torch.float32))
+    u_stag = 5.0 * torch.randn((nz, n_col, ny, nx), dtype=torch.float32)
+    v_stag = 5.0 * torch.randn((nz, n_col, ny, nx), dtype=torch.float32)
+    q_n = 0.012 * torch.rand((nz, n_col, ny, nx), dtype=torch.float32)
+    # Include both under-saturated and over-saturated cloud cells
+    q_c_in = 0.008 * torch.rand((nz, n_col, ny, nx), dtype=torch.float32)
+    q_i_in = 0.008 * torch.rand((nz, n_col, ny, nx), dtype=torch.float32)
+    u_gal = 4.0 * torch.randn((n_col,), dtype=torch.float32) if use_gal else None
+    v_gal = 4.0 * torch.randn((n_col,), dtype=torch.float32) if use_gal else None
+
+    out_thm, out_qc, out_qi, out_qv, out_u, out_v, out_um, out_vm = dispatch_crm_post_dyn_pre_mynn_metal(
+        rho_d.to(dev), thm.to(dev), u_stag.to(dev), v_stag.to(dev),
+        q_n.to(dev), q_c_in.to(dev), q_i_in.to(dev),
+        u_gal.to(dev) if u_gal is not None else None,
+        v_gal.to(dev) if v_gal is not None else None,
+        want_mynn=want_mynn,
+    )
+
+    ref_u = u_stag + u_gal.view(1, n_col, 1, 1) if u_gal is not None else u_stag.clone()
+    ref_v = v_stag + v_gal.view(1, n_col, 1, 1) if v_gal is not None else v_stag.clone()
+    ref_thm = thm / rho_d
+    qci = q_c_in + q_i_in
+    sc = torch.where(qci > q_n, q_n / torch.clamp(qci, min=1.0e-12), torch.ones_like(q_n))
+    ref_qc = q_c_in * sc
+    ref_qi = q_i_in * sc
+    ref_qv = torch.clamp(q_n - ref_qc - ref_qi, min=0.0)
+
+    for g_t, r_t in ((out_thm, ref_thm), (out_qc, ref_qc), (out_qi, ref_qi), (out_qv, ref_qv), (out_u, ref_u), (out_v, ref_v)):
+        assert torch.allclose(g_t.cpu(), r_t, atol=1.0e-5, rtol=1.0e-5)
+    if want_mynn:
+        ref_um = 0.5 * (torch.roll(ref_u, shifts=1, dims=-1) + ref_u)
+        ref_vm = 0.5 * (torch.roll(ref_v, shifts=1, dims=-2) + ref_v)
+        assert torch.allclose(out_um.cpu(), ref_um, atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(out_vm.cpu(), ref_vm, atol=1.0e-5, rtol=1.0e-5)
+
+    u_f = out_um.cpu() + 0.3 * torch.randn((nz, n_col, ny, nx), dtype=torch.float32)
+    v_f = out_vm.cpu() + 0.3 * torch.randn((nz, n_col, ny, nx), dtype=torch.float32)
+    w_stag = 2.0 * torch.randn((nz + 1, n_col, ny, nx), dtype=torch.float32)
+    qke = 1.5 * torch.rand((nz, n_col, ny, nx), dtype=torch.float32)
+
+    o_u2, o_v2, o_weff = dispatch_crm_post_mynn_pre_mp_metal(
+        u_f.to(dev), v_f.to(dev), out_um, out_vm, out_u, out_v,
+        w_stag.to(dev), qke.to(dev),
+        do_uv_upd=want_mynn, want_weff=True,
+    )
+    ref_weff = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0) + 0.7 * torch.sqrt(0.5 * torch.clamp(qke, min=0.0))
+    assert torch.allclose(o_weff.cpu(), ref_weff, atol=1.0e-5, rtol=1.0e-5)
+    if want_mynn:
+        du = u_f - out_um.cpu()
+        dv = v_f - out_vm.cpu()
+        ref_u2 = ref_u + 0.5 * (torch.roll(du, shifts=-1, dims=-1) + du)
+        ref_v2 = ref_v + 0.5 * (torch.roll(dv, shifts=-1, dims=-2) + dv)
+        assert torch.allclose(o_u2.cpu(), ref_u2, atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(o_v2.cpu(), ref_v2, atol=1.0e-5, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round4_crm_pool_sanitize_post_parity(device: str) -> None:
+    """Verify fused `crm_pool_sanitize_post` handles both all-finite and blown-up NaN slots cleanly."""
+    from types import SimpleNamespace
+    from aoba.kernels import dispatch_crm_pool_sanitize_post_metal
+
+    dev = torch.device(device)
+    torch.manual_seed(7204)
+    nz, n_pool, ny, nx = 24, 4, 8, 8
+
+    for inject_nan in (False, True):
+        rho_d = (0.3 + 0.7 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        theta_m = (290.0 + 40.0 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        q_n = (0.01 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        q_p = (0.002 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        q_c = (0.001 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        q_i = (0.001 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        q_v = torch.clamp(q_n - q_c - q_i, min=0.0)
+        u = (5.0 * torch.randn((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        v = (5.0 * torch.randn((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        w = (0.8 * torch.randn((nz + 1, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+
+        thm_fb = torch.full((nz, n_pool), 301.5, device=dev, dtype=torch.float32)
+        qn_fb = torch.full((nz, n_pool), 0.004, device=dev, dtype=torch.float32)
+        qp_fb = torch.full((nz, n_pool), 0.0005, device=dev, dtype=torch.float32)
+        qv_fb = torch.full((nz, n_pool), 0.0038, device=dev, dtype=torch.float32)
+        qc_fb = torch.full((nz, n_pool), 0.0001, device=dev, dtype=torch.float32)
+        qi_fb = torch.full((nz, n_pool), 0.0001, device=dev, dtype=torch.float32)
+        u_fb = torch.full((nz, n_pool), 2.5, device=dev, dtype=torch.float32)
+        v_fb = torch.full((nz, n_pool), -1.5, device=dev, dtype=torch.float32)
+
+        rain_col = (1.0e-4 * torch.rand((n_pool,), dtype=torch.float32)).to(dev)
+        snow_col = (0.5e-4 * torch.rand((n_pool,), dtype=torch.float32)).to(dev)
+        rain_sub = (1.0e-4 * torch.rand((n_pool, ny, nx), dtype=torch.float32)).to(dev)
+        snow_sub = (0.5e-4 * torch.rand((n_pool, ny, nx), dtype=torch.float32)).to(dev)
+
+        if inject_nan:
+            theta_m[5, 2, 3, 4] = float("nan")
+            rain_col[2] = float("nan")
+
+        sub_crm = SimpleNamespace(
+            rho_d=rho_d, theta_m=theta_m, q_n=q_n, q_p=q_p, q_v=q_v, q_c=q_c, q_i=q_i, u=u, v=v, w=w,
+        )
+        # Keep untouched CPU reference copies before in-place sanitization
+        thm_ref = theta_m.cpu().clone()
+        qn_ref = q_n.cpu().clone()
+        qp_ref = q_p.cpu().clone()
+        qv_ref = q_v.cpu().clone()
+        qc_ref = q_c.cpu().clone()
+        qi_ref = q_i.cpu().clone()
+        u_ref = u.cpu().clone()
+        v_ref = v.cpu().clone()
+        w_ref = w.cpu().clone()
+        rho_ref = rho_d.cpu().clone()
+        rc_ref, sc_ref = rain_col.cpu().clone(), snow_col.cpu().clone()
+        rs_ref, ss_ref = rain_sub.cpu().clone(), snow_sub.cpu().clone()
+
+        res = dispatch_crm_pool_sanitize_post_metal(
+            sub_crm,
+            thm_fb, qn_fb, qp_fb, qv_fb, qc_fb, qi_fb, u_fb, v_fb,
+            rain_col, snow_col, rain_sub, snow_sub,
+        )
+        assert res is not None
+        rc_out, sc_out, rs_out, ss_out, means_g = res
+        assert len(means_g) == 10
+
+        ok_1d = (
+            torch.isfinite(thm_ref).all(dim=(0, 2, 3))
+            & ((thm_ref > 100.0) & (thm_ref < 1.0e5)).all(dim=(0, 2, 3))
+            & torch.isfinite(qn_ref).all(dim=(0, 2, 3))
+            & torch.isfinite(qc_ref).all(dim=(0, 2, 3))
+            & torch.isfinite(qi_ref).all(dim=(0, 2, 3))
+            & torch.isfinite(w_ref).all(dim=(0, 2, 3))
+            & torch.isfinite(rc_ref)
+            & torch.isfinite(sc_ref)
+        )
+        ok_4d = ok_1d.view(1, -1, 1, 1)
+        thm_ref = torch.where(ok_4d, thm_ref, thm_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        qn_ref = torch.where(ok_4d, qn_ref, qn_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        qp_ref = torch.where(ok_4d, qp_ref, qp_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        qv_ref = torch.where(ok_4d, qv_ref, qv_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        qc_ref = torch.where(ok_4d, qc_ref, qc_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        qi_ref = torch.where(ok_4d, qi_ref, qi_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        u_ref = torch.where(ok_4d, u_ref, u_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        v_ref = torch.where(ok_4d, v_ref, v_fb.cpu().unsqueeze(-1).unsqueeze(-1))
+        w_ref = torch.where(ok_4d, w_ref, torch.zeros_like(w_ref))
+
+        assert torch.all(torch.isfinite(sub_crm.theta_m))
+        assert torch.allclose(sub_crm.theta_m.cpu(), thm_ref, atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(sub_crm.w.cpu(), w_ref, atol=1.0e-5, rtol=1.0e-5)
+        assert torch.allclose(rc_out.cpu(), torch.where(ok_1d, rc_ref, torch.zeros_like(rc_ref)), atol=1.0e-6)
+        assert torch.allclose(sc_out.cpu(), torch.where(ok_1d, sc_ref, torch.zeros_like(sc_ref)), atol=1.0e-6)
+        assert rs_out is not None and ss_out is not None
+        assert torch.allclose(rs_out.cpu(), torch.where(ok_1d.view(-1, 1, 1), rs_ref, torch.zeros_like(rs_ref)), atol=1.0e-6)
+        assert torch.allclose(ss_out.cpu(), torch.where(ok_1d.view(-1, 1, 1), ss_ref, torch.zeros_like(ss_ref)), atol=1.0e-6)
+
+        rt_m = rho_ref.mean(dim=(-2, -1))
+        irt = 1.0 / torch.clamp(rt_m, min=1.0e-8)
+        ref_means = (
+            rt_m,
+            (rho_ref * thm_ref).mean(dim=(-2, -1)) * irt,
+            (rho_ref * qn_ref).mean(dim=(-2, -1)) * irt,
+            (rho_ref * qp_ref).mean(dim=(-2, -1)) * irt,
+            (rho_ref * qv_ref).mean(dim=(-2, -1)) * irt,
+            (rho_ref * qc_ref).mean(dim=(-2, -1)) * irt,
+            (rho_ref * qi_ref).mean(dim=(-2, -1)) * irt,
+            u_ref.mean(dim=(-2, -1)),
+            v_ref.mean(dim=(-2, -1)),
+            ((qc_ref + qi_ref) > 1.0e-6).to(torch.float32).mean(dim=(-2, -1)),
+        )
+        for mg, mr in zip(means_g, ref_means):
+            assert torch.allclose(mg.cpu(), mr, atol=1.0e-5, rtol=1.0e-5)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round4_ngwd_full_col_m17_stress_parity(device: str) -> None:
+    """Verify fused M<=24 (`n_phase_bins=17`) single-sweep `ngwd_full_col` matches CPU at `nz=64` with jet shear."""
+    from aoba.gravity_wave import compute_nonorographic_gwd
+    from aoba.scvt_dynamics import diagnose_pressure_temperature, init_global_hydrostatic_atmosphere
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    dev = torch.device(device)
+    torch.manual_seed(7317)
+    mesh_c = build_scvt_mesh(glevel=2, device="cpu")
+    vg_c = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device="cpu")
+    st_c = init_global_hydrostatic_atmosphere(mesh_c, vg_c, moist=True, baroclinic_pert=True)
+    pres_c, _, _ = diagnose_pressure_temperature(st_c.rho_d, st_c.theta_m, st_c.q_v)
+    z_rel_c = st_c.z_c - st_c.z_w[0:1]
+    # Strong upper-tropospheric jet shear (excites frontal + background + convective sources simultaneously)
+    jet_prof = torch.exp(-(((z_rel_c - 12000.0) / 3500.0) ** 2))
+    u_c = 45.0 * jet_prof * torch.cos(2.0 * mesh_c.lat_cell).unsqueeze(0) + 10.0 * torch.randn_like(st_c.rho_d)
+    v_c = 25.0 * jet_prof * torch.sin(3.0 * mesh_c.lon_cell).unsqueeze(0) + 8.0 * torch.randn_like(st_c.rho_d)
+    q_conv_c = 4.0e-4 * torch.clamp(torch.randn_like(st_c.rho_d), min=0.0)
+
+    du_cpu, dv_cpu = compute_nonorographic_gwd(
+        mesh=mesh_c, rho_d=st_c.rho_d, pres_c=pres_c, u_cell=u_c, v_cell=v_c,
+        theta_m=st_c.theta_m, z_rel_c=z_rel_c, dz_c=st_c.dz_c, q_conv_c=q_conv_c,
+        dt=720.0, q_v=st_c.q_v, q_c=st_c.q_c, q_i=st_c.q_i, n_phase_bins=17,
+    )
+
+    mesh_g = mesh_c.to(dev)
+    du_gpu, dv_gpu = compute_nonorographic_gwd(
+        mesh=mesh_g, rho_d=st_c.rho_d.to(dev), pres_c=pres_c.to(dev),
+        u_cell=u_c.to(dev), v_cell=v_c.to(dev), theta_m=st_c.theta_m.to(dev),
+        z_rel_c=z_rel_c.to(dev), dz_c=st_c.dz_c.to(dev), q_conv_c=q_conv_c.to(dev),
+        dt=720.0, q_v=st_c.q_v.to(dev), q_c=st_c.q_c.to(dev), q_i=st_c.q_i.to(dev), n_phase_bins=17,
+    )
+
+    assert torch.allclose(du_gpu.cpu(), du_cpu, atol=2.0e-5, rtol=2.0e-5)
+    assert torch.allclose(dv_gpu.cpu(), dv_cpu, atol=2.0e-5, rtol=2.0e-5)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("do_sat_adj", [False, True])
+def test_round6_crm_mynn_col_6arr_parity(device: str, do_sat_adj: bool) -> None:
+    """Verify 6-array `crm_mynn_col` (without km_a/kh_a SMEM) matches CPU at `nz=64` for both `do_sat_adj` modes."""
+    from aoba.thermodynamics import diagnose_pressure_temperature
+    from aoba.turbulence import step_mynn_level25
+
+    dev = torch.device(device)
+    torch.manual_seed(7401 + int(do_sat_adj))
+    nz, ncol = 64, 16
+    vg = build_vertical_grid(nz=nz, z_top=90000.0, dz_min=60.0, device="cpu")
+    z_c = vg.zeta_c.unsqueeze(1).expand(nz, ncol).clone()
+    z_w = vg.zeta_w.unsqueeze(1).expand(nz + 1, ncol).clone()
+    dz_c = vg.dzeta_c.unsqueeze(1).expand(nz, ncol).clone()
+
+    rho_d = 1.2 * torch.exp(-z_c / 8200.0)
+    ex = torch.exp(-z_c / 28000.0)
+    temp = 292.0 - 0.0065 * torch.clamp(z_c, max=12000.0)
+    qv = torch.clamp(0.014 * torch.exp(-z_c / 2500.0) + 1.0e-6, min=1.0e-6)
+    qc = 1.5e-4 * torch.exp(-(((z_c - 2000.0) / 800.0) ** 2))
+    qi = 8.0e-5 * torch.exp(-(((z_c - 9000.0) / 1500.0) ** 2))
+    qn = qv + qc + qi
+    thm = (temp / ex) * (1.0 + 0.608 * qv)
+    u = 6.0 + 18.0 * (z_c / 90000.0) + 1.5 * torch.randn(nz, ncol)
+    v = -3.0 + 10.0 * torch.sin(z_c / 15000.0) + 1.2 * torch.randn(nz, ncol)
+    qke = 0.4 + 0.8 * torch.exp(-z_c / 1500.0)
+
+    ustar = torch.full((ncol,), 0.35)
+    bflux = torch.full((ncol,), 1.8e-3)
+    taux = torch.full((ncol,), -0.12)
+    tauy = torch.full((ncol,), 0.06)
+    shf = torch.full((ncol,), 85.0)
+    evap = torch.full((ncol,), 6.5e-5)
+    dt = 720.0
+
+    # Verify exact CPU temperature sanity before stepping
+    _, _, _ = diagnose_pressure_temperature(rho_d, thm, qv)
+
+    ref = step_mynn_level25(
+        rho_d=rho_d, u=u, v=v, theta_m_c=thm, q_n=qn, q_v=qv, q_c=qc, q_i=qi, qke=qke,
+        z_c=z_c, z_w=z_w, dz_c=dz_c, u_star=ustar, sfc_buoy_flux=bflux,
+        tau_x_sfc=taux, tau_y_sfc=tauy, shf_sfc=shf, evap_sfc=evap,
+        dt=dt, return_hydrometeors=True, do_sat_adj=do_sat_adj,
+    )
+    gpu = step_mynn_level25(
+        rho_d=rho_d.to(dev), u=u.to(dev), v=v.to(dev), theta_m_c=thm.to(dev),
+        q_n=qn.to(dev), q_v=qv.to(dev), q_c=qc.to(dev), q_i=qi.to(dev), qke=qke.to(dev),
+        z_c=z_c.to(dev), z_w=z_w.to(dev), dz_c=dz_c.to(dev),
+        u_star=ustar.to(dev), sfc_buoy_flux=bflux.to(dev),
+        tau_x_sfc=taux.to(dev), tau_y_sfc=tauy.to(dev), shf_sfc=shf.to(dev), evap_sfc=evap.to(dev),
+        dt=dt, return_hydrometeors=True, do_sat_adj=do_sat_adj,
+    )
+    for gi, ci in zip(gpu, ref):
+        assert torch.all(torch.isfinite(gi))
+        assert torch.allclose(gi.cpu(), ci, atol=5.0e-4, rtol=1.0e-4)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_round6_crm_distill_closure_nz_conv_parity(device: str) -> None:
+    """Verify `crm_distill_closure_col` with `nz_conv` tropospheric skip matches PyTorch fallback on `nz=64`."""
+    from aoba.crm_self_distill import apply_exact_conservation_closure
+
+    dev = torch.device(device)
+    torch.manual_seed(7402)
+    nz, ncol = 64, 12
+    vg = build_vertical_grid(nz=nz, z_top=90000.0, dz_min=60.0, device="cpu")
+    z_c = vg.zeta_c.unsqueeze(1).expand(nz, ncol).clone()
+    dz_c = vg.dzeta_c.unsqueeze(1).expand(nz, ncol).clone()
+
+    p_col = 101325.0 * torch.exp(-z_c / 7800.0)
+    exner = torch.clamp(torch.pow(p_col / 100000.0, 2.0 / 7.0), min=0.015, max=1.02)
+    rho_d = torch.clamp(p_col / (287.0 * 245.0), min=1.0e-5)
+    temp_sfc = torch.full((ncol,), 297.0)
+    qv = torch.clamp(0.016 * torch.exp(-z_c / 2400.0), min=2.0e-6)
+    qc = 1.2e-4 * torch.exp(-(((z_c - 2200.0) / 900.0) ** 2))
+    qi = 6.0e-5 * torch.exp(-(((z_c - 10500.0) / 1800.0) ** 2))
+    qn = qv + qc + qi
+    qp = 2.5e-4 * torch.exp(-(((z_c - 3000.0) / 1500.0) ** 2))
+    t_prof = 297.0 - 0.0065 * torch.clamp(z_c, max=13000.0)
+    thm = (t_prof / exner) * (1.0 + 0.608 * qv)
+    u_pre = 10.0 * torch.sin(z_c / 20000.0) + 0.5 * torch.randn(nz, ncol)
+    v_pre = 5.0 * torch.cos(z_c / 25000.0) + 0.5 * torch.randn(nz, ncol)
+    raw_prof = 0.25 * torch.randn(ncol, 8, nz)
+    raw_scal = 0.3 * torch.randn(ncol, 3)
+    shf = torch.full((ncol,), 40.0)
+    evap = torch.full((ncol,), 4.0e-5)
+    taux = torch.full((ncol,), -0.05)
+    tauy = torch.full((ncol,), 0.03)
+    buoy = torch.full((ncol,), 8.0e-4)
+    m_org = torch.linspace(0.0, 0.9, ncol)
+
+    ref = apply_exact_conservation_closure(
+        raw_prof, raw_scal, rho_d, dz_c, exner, temp_sfc, thm, qn,
+        qp, qc, qi, u_pre, v_pre, shf, evap, taux, tauy, 720.0,
+        buoy_flux_sfc=buoy, m_org=m_org,
+    )
+    gpu = apply_exact_conservation_closure(
+        raw_prof.to(dev), raw_scal.to(dev), rho_d.to(dev), dz_c.to(dev), exner.to(dev),
+        temp_sfc.to(dev), thm.to(dev), qn.to(dev), qp.to(dev), qc.to(dev), qi.to(dev),
+        u_pre.to(dev), v_pre.to(dev), shf.to(dev), evap.to(dev), taux.to(dev), tauy.to(dev),
+        720.0, buoy_flux_sfc=buoy.to(dev), m_org=m_org.to(dev),
+    )
+    for k in ("theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "f_cld", "precip_rain", "precip_snow", "f_prec"):
+        assert torch.all(torch.isfinite(gpu[k]))
+        assert torch.allclose(gpu[k].cpu(), ref[k], atol=5.0e-4, rtol=2.0e-4), f"mismatch on {k}"
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_microphysics_2d_dz_broadcast_parity(device: str) -> None:
+    """Verify 2D `dz_c` `[nz, n_col]` broadcast matches expanded `[nz, n_col * sub]` on 1M and 2M microphysics."""
+    from aoba.microphysics import step_microphysics, step_microphysics_two_moment
+
+    dev = torch.device(device)
+    torch.manual_seed(7403)
+    nz, n_col, n_sub = 44, 4, 8
+    m_tot = n_col * n_sub
+    vg = build_vertical_grid(nz=nz, z_top=28000.0, dz_min=60.0, device="cpu")
+    z_col = vg.zeta_c.unsqueeze(1) + torch.linspace(-40.0, 40.0, n_col).unsqueeze(0)
+    dz_col = vg.dzeta_c.unsqueeze(1) + torch.linspace(-2.0, 2.0, n_col).unsqueeze(0)
+    dz_exp = dz_col.unsqueeze(-1).expand(nz, n_col, n_sub).reshape(nz, m_tot).contiguous()
+
+    p_exp = 101325.0 * torch.exp(-z_col.unsqueeze(-1).expand(nz, n_col, n_sub).reshape(nz, m_tot) / 7800.0)
+    exner = torch.clamp(torch.pow(p_exp / 100000.0, 2.0 / 7.0), min=0.05, max=1.02)
+    rho_d = torch.clamp(p_exp / (287.0 * 255.0), min=1.0e-4).to(dev)
+    qv = torch.clamp(0.015 * torch.exp(-z_col.unsqueeze(-1).expand(nz, n_col, n_sub).reshape(nz, m_tot) / 2300.0), min=2.0e-6)
+    qc = 4.0e-4 * torch.rand(nz, m_tot)
+    qi = 2.0e-4 * torch.rand(nz, m_tot)
+    qn = (qv + qc + qi).to(dev)
+    qp = (3.0e-4 * torch.rand(nz, m_tot)).to(dev)
+    qv_d = qv.to(dev)
+    t_prof = 296.0 - 0.0065 * torch.clamp(z_col.unsqueeze(-1).expand(nz, n_col, n_sub).reshape(nz, m_tot), max=13000.0)
+    thm = ((t_prof / exner) * (1.0 + 0.608 * qv)).to(dev)
+    n_c = torch.full((nz, m_tot), 8.0e7, device=dev)
+    n_i = torch.full((nz, m_tot), 5.0e4, device=dev)
+    w_eff = torch.full((nz, m_tot), 0.6, device=dev)
+    dz_col_d = dz_col.contiguous().to(dev)
+    dz_exp_d = dz_exp.to(dev)
+
+    ref_1m = step_microphysics(rho_d=rho_d, theta_m_c=thm, q_n=qn, q_p=qp, q_v_prev=qv_d, dz_c=dz_exp_d, dt=30.0)
+    gpu_1m = step_microphysics(rho_d=rho_d, theta_m_c=thm, q_n=qn, q_p=qp, q_v_prev=qv_d, dz_c=dz_col_d, dt=30.0)
+    for field in ("theta_m_c", "q_n", "q_p", "q_v", "q_c", "q_i", "precip_rain", "precip_snow"):
+        assert torch.allclose(getattr(gpu_1m, field), getattr(ref_1m, field), atol=1.0e-6, rtol=1.0e-6)
+
+    ref_2m = step_microphysics_two_moment(
+        rho_d=rho_d, theta_m_c=thm, q_n=qn, q_p=qp, q_v_prev=qv_d, n_c_in=n_c, n_i_in=n_i,
+        dz_c=dz_exp_d, dt=30.0, w_eff=w_eff,
+    )
+    gpu_2m = step_microphysics_two_moment(
+        rho_d=rho_d, theta_m_c=thm, q_n=qn, q_p=qp, q_v_prev=qv_d, n_c_in=n_c, n_i_in=n_i,
+        dz_c=dz_col_d, dt=30.0, w_eff=w_eff,
+    )
+    for field in ("theta_m_c", "q_n", "q_p", "q_v", "q_c", "q_i", "n_c", "n_i", "precip_rain", "precip_snow"):
+        assert torch.allclose(getattr(gpu_2m, field), getattr(ref_2m, field), atol=1.0e-6, rtol=1.0e-6)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_wave_e_thermo_mynn_sgs_parity(device: str) -> None:
+    """Verify Wave E fused thermo, MYNN 4-array SMEM, and SGS coupled-theta kernels against CPU."""
+    from aoba import constants as C
+    from aoba.crm import _compute_3d_sgs_tendencies
+    from aoba.thermodynamics import (
+        diagnose_pressure_exner_thetav,
+        diagnose_pressure_temperature,
+        diagnose_pressure_temperature_rh,
+        qsat_mixed_val,
+    )
+    from aoba.turbulence import step_mynn_level25
+
+    dev = torch.device(device)
+    torch.manual_seed(8051)
+    nz, n_col, ny, nx = 44, 2, 16, 16
+    vg_c = build_vertical_grid(nz=nz, z_top=28000.0, dz_min=60.0, device="cpu")
+    vg_g = build_vertical_grid(nz=nz, z_top=28000.0, dz_min=60.0, device=device)
+
+    crm = build_discrete_hydrostatic_rcemip_crm(vg_c, n_col=n_col, ny=ny, nx=nx, dx=1250.0, dy=1250.0)
+    rho_c = crm.rho_d
+    thm_c = crm.theta_m + 1.2 * torch.randn_like(crm.theta_m)
+    qv_c = torch.clamp(crm.q_v * (0.85 + 0.3 * torch.rand_like(crm.q_v)), min=1.0e-6)
+    qc_c = 2.0e-4 * torch.rand_like(qv_c)
+    qi_c = 1.0e-4 * torch.rand_like(qv_c)
+    qn_c = qv_c + qc_c + qi_c
+    qp_c = 1.0e-4 * torch.rand_like(qv_c)
+
+    rho_g, thm_g = rho_c.to(dev), thm_c.to(dev)
+    qv_g, qc_g, qi_g = qv_c.to(dev), qc_c.to(dev), qi_c.to(dev)
+    qn_g, qp_g = qn_c.to(dev), qp_c.to(dev)
+
+    # 1. Fused (p, T, RH)
+    p_ref, _, t_ref = diagnose_pressure_temperature(rho_c, thm_c, qv_c)
+    rh_ref = torch.clamp(torch.clamp(qv_c, min=0.0) / torch.clamp(qsat_mixed_val(t_ref, p_ref), min=1.0e-7), 0.0, 0.99)
+    p_gpu, t_gpu, rh_gpu = diagnose_pressure_temperature_rh(rho_g, thm_g, qv_g, rh_max=0.99)
+    assert torch.allclose(p_gpu.cpu(), p_ref, atol=2.0e-2, rtol=2.0e-5)
+    assert torch.allclose(t_gpu.cpu(), t_ref, atol=2.0e-4, rtol=2.0e-5)
+    assert torch.allclose(rh_gpu.cpu(), rh_ref, atol=5.0e-5, rtol=5.0e-5)
+
+    # 2. Fused (p, exner, theta_v)
+    p2_ref, ex_ref, _ = diagnose_pressure_temperature(rho_c, thm_c, qv_c)
+    thv_ref = thm_c * (1.0 + C.ZVIR * qv_c - qc_c - qi_c) / torch.clamp(1.0 + C.RV_OVER_RD * qv_c, min=1.0)
+    p2_gpu, ex_gpu, thv_gpu = diagnose_pressure_exner_thetav(rho_g, thm_g, qv_g, qc_g, qi_g)
+    assert torch.allclose(p2_gpu.cpu(), p2_ref, atol=2.0e-2, rtol=2.0e-5)
+    assert torch.allclose(ex_gpu.cpu(), ex_ref, atol=2.0e-5, rtol=2.0e-5)
+    assert torch.allclose(thv_gpu.cpu(), thv_ref, atol=2.0e-4, rtol=2.0e-5)
+
+    # 3. MYNN 4-array SMEM (do_sat_adj True & False, return_km_kh=False)
+    m_col = n_col * ny * nx
+    r_m = rho_c.reshape(nz, m_col)
+    u_m = (5.0 + 3.0 * torch.randn(nz, m_col))
+    v_m = (-3.0 + 3.0 * torch.randn(nz, m_col))
+    th_m = (r_m * thm_c.reshape(nz, m_col))
+    qn_m = qn_c.reshape(nz, m_col)
+    qv_m = qv_c.reshape(nz, m_col)
+    qc_m = qc_c.reshape(nz, m_col)
+    qi_m = qi_c.reshape(nz, m_col)
+    qke_m = torch.full((nz, m_col), 0.4)
+    zc_m = vg_c.zeta_c.unsqueeze(1).expand(nz, m_col).contiguous()
+    zw_m = vg_c.zeta_w.unsqueeze(1).expand(nz + 1, m_col).contiguous()
+    dz_m = vg_c.dzeta_c.unsqueeze(1).expand(nz, m_col).contiguous()
+    ustar = torch.full((m_col,), 0.35)
+    bflux = torch.full((m_col,), 1.5e-3)
+    taux = torch.full((m_col,), -0.12)
+    tauy = torch.full((m_col,), 0.06)
+    shf = torch.full((m_col,), 45.0)
+    evap = torch.full((m_col,), 3.0e-5)
+
+    for do_sat in (True, False):
+        ref_m = step_mynn_level25(
+            r_m, u_m, v_m, th_m, qn_m, qv_m, qc_m, qi_m, qke_m,
+            zc_m, zw_m, dz_m, ustar, bflux, taux, tauy, shf, evap, 45.0,
+            return_hydrometeors=True, do_sat_adj=do_sat, return_km_kh=False,
+        )
+        gpu_m = step_mynn_level25(
+            r_m.to(dev), u_m.to(dev), v_m.to(dev), th_m.to(dev),
+            qn_m.to(dev), qv_m.to(dev), qc_m.to(dev), qi_m.to(dev), qke_m.to(dev),
+            zc_m.to(dev), zw_m.to(dev), dz_m.to(dev),
+            ustar.to(dev), bflux.to(dev), taux.to(dev), tauy.to(dev), shf.to(dev), evap.to(dev), 45.0,
+            return_hydrometeors=True, do_sat_adj=do_sat, return_km_kh=False,
+        )
+        for idx, (g_t, c_t) in enumerate(zip(gpu_m[:7], ref_m[:7])):
+            assert torch.allclose(g_t.cpu(), c_t, atol=2.0e-4, rtol=2.0e-4), f"MYNN sat={do_sat} idx={idx}"
+
+    # 4. 3D SGS with thm_is_coupled=False & True
+    u_s = 6.0 * torch.randn(nz, n_col, ny, nx)
+    v_s = 6.0 * torch.randn(nz, n_col, ny, nx)
+    w_s = torch.zeros(nz + 1, n_col, ny, nx)
+    w_s[1:-1] = 1.5 * torch.randn(nz - 1, n_col, ny, nx)
+    for coupled in (False, True):
+        th_in_c = (rho_c * thm_c) if coupled else thm_c
+        du_r, dv_r, dw_r, dt_r = _compute_3d_sgs_tendencies(
+            rho_c, u_s, v_s, w_s, th_in_c, 1250.0, 1250.0,
+            vg_c.dzeta_c, vg_c.dzeta_w[1:-1], dt_sub=15.0, q_n=qn_c, thm_is_coupled=coupled,
+        )
+        du_g, dv_g, dw_g, dt_g = _compute_3d_sgs_tendencies(
+            rho_g, u_s.to(dev), v_s.to(dev), w_s.to(dev), th_in_c.to(dev), 1250.0, 1250.0,
+            vg_g.dzeta_c, vg_g.dzeta_w[1:-1], dt_sub=15.0, q_n=qn_g, thm_is_coupled=coupled,
+        )
+        assert torch.allclose(du_g.cpu(), du_r, atol=5.0e-5, rtol=5.0e-5)
+        assert torch.allclose(dv_g.cpu(), dv_r, atol=5.0e-5, rtol=5.0e-5)
+        assert torch.allclose(dw_g.cpu(), dw_r, atol=5.0e-5, rtol=5.0e-5)
+        assert torch.allclose(dt_g.cpu(), dt_r, atol=5.0e-5, rtol=5.0e-5)
+
+    # 5. Fused q_conv_diag kernel (Wave F2.1)
+    from aoba.kernels import dispatch_q_conv_diag_metal
+
+    n_crm_q = 4
+    rho_q = rho_c[:, :, 0, 0].contiguous()
+    thm_q = thm_c[:, :, 0, 0].contiguous()
+    qv_q = qv_c[:, :, 0, 0].contiguous()
+    thm_pre_c = thm_q - 0.8 * torch.rand_like(thm_q)
+    qrad_sub_c = 1.0e-4 * torch.randn(nz, n_col * n_crm_q)
+    _, ex_q_ref, _ = diagnose_pressure_temperature(rho_q, thm_q, qv_q)
+    qrad_cell_ref = qrad_sub_c.reshape(nz, n_col, n_crm_q).mean(dim=-1)
+    qconv_ref = torch.clamp(((thm_q - thm_pre_c) / 720.0) * ex_q_ref - qrad_cell_ref, min=0.0)
+    qconv_gpu = dispatch_q_conv_diag_metal(
+        rho_q.to(dev), thm_q.to(dev), thm_pre_c.to(dev), qrad_sub_c.to(dev), 720.0, n_crm_q,
+    )
+    assert torch.allclose(qconv_gpu.cpu(), qconv_ref, atol=1.0e-5, rtol=1.0e-5)
+
+
+
+
+

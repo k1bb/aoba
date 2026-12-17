@@ -37,6 +37,8 @@ from aoba.kernels import (
     dispatch_scvt_div_metal,
     dispatch_scvt_fast_acoustic_metal,
     dispatch_scvt_fct_advect_metal,
+    dispatch_scvt_post_rho_thm_metal,
+    dispatch_scvt_pre_m_thm_qload_metal,
     dispatch_scvt_rk3_prep_metal,
     dispatch_scvt_scalar_lap_metal,
     dispatch_scvt_storm_smag_metal,
@@ -253,13 +255,15 @@ def compute_scvt_vorticity(
 def compute_vector_laplacian_edge(
     mesh: SCVTMesh,
     u_edge: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    *,
+    return_div: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Compute vector Laplacian `grad(div u) - curl(zeta)` and pure grad-div on edges `[..., n_edges]`."""
     if _can_use_scvt_metal(u_edge):
         if u_edge.ndim == 1:
-            lap, gd = dispatch_scvt_vec_lap_metal(mesh, u_edge.unsqueeze(0))
-            return lap.squeeze(0), gd.squeeze(0)
-        return dispatch_scvt_vec_lap_metal(mesh, u_edge)
+            res = dispatch_scvt_vec_lap_metal(mesh, u_edge.unsqueeze(0), return_div=return_div)
+            return tuple(t.squeeze(0) for t in res)
+        return dispatch_scvt_vec_lap_metal(mesh, u_edge, return_div=return_div)
     div_c = compute_scvt_divergence(mesh, u_edge)      # [..., n_cells]
     zeta_v = compute_scvt_vorticity(mesh, u_edge)      # [..., n_verts]
 
@@ -274,6 +278,8 @@ def compute_vector_laplacian_edge(
     v1 = mesh.verts_on_edge[:, 1]
     rot_curl = -(zeta_v[..., v1] - zeta_v[..., v0]) / torch.clamp(mesh.dv_edge, min=100.0)
 
+    if return_div:
+        return grad_div + rot_curl, grad_div, div_c
     return grad_div + rot_curl, grad_div
 
 
@@ -316,6 +322,7 @@ def apply_scvt_storm_smagorinsky(
     sp_th_len_m: float = 0.0,
     cs_qn_override: float | None = None,
     cs_th_override: float | None = None,
+    in_place_state: bool = False,
 ) -> list[torch.Tensor] | None:
     """Apply threshold-free, convergence-only, strictly monotone 2D Smagorinsky eddy mixing on SCVT host fields.
 
@@ -369,23 +376,35 @@ def apply_scvt_storm_smagorinsky(
         state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
     if used_metal:
         u_old = state.u_edge
+        need_u_diff = getattr(state, "u_xyz", None) is not None and mode in ("a", "ac")
         if extra_scalars:
             state.q_n, state.theta_m, u_new, state.w, ex_out = dispatch_scvt_storm_smag_metal(
                 mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
                 dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub, extra_scalars=extra_scalars,
                 cs_qn=cs_qn, cs_th=cs_th,
+                in_place_qtw=in_place_state,
+                in_place_u=(in_place_state and not need_u_diff),
             )
         else:
             state.q_n, state.theta_m, u_new, state.w = dispatch_scvt_storm_smag_metal(
                 mesh, state.rho_d, state.dz_c, state.q_n, state.theta_m, u_old, state.w,
                 dt_sub, cs_scalar, cs_div, k_cap, n_sub=n_sub, cs_qn=cs_qn, cs_th=cs_th,
+                in_place_qtw=in_place_state,
+                in_place_u=(in_place_state and not need_u_diff),
             )
             ex_out = None if extra_scalars is None else []
         state.u_edge = u_new
         if getattr(state, "u_xyz", None) is not None and mode in ("a", "ac"):
-            from aoba.scvt_ac_grid import project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
+            from aoba.scvt_ac_grid import _can_use_xyz_gpu, project_tangent_xyz, project_xyz_to_edges, reconstruct_xyz_from_edges
 
-            state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, u_new - u_old))
+            if _can_use_xyz_gpu(state.u_xyz) and state.u_xyz.ndim == 3:
+                from aoba.kernels import dispatch_scvt_ac_reconstruct_comb_cell_metal
+
+                state.u_xyz = dispatch_scvt_ac_reconstruct_comb_cell_metal(
+                    mesh, a_xyz=state.u_xyz, u_edge=(u_new - u_old), scale_e=1.0, project_tangent=True,
+                )
+            else:
+                state.u_xyz = project_tangent_xyz(mesh, state.u_xyz + reconstruct_xyz_from_edges(mesh, u_new - u_old))
             if mode == "a":
                 state.u_edge = project_xyz_to_edges(mesh, state.u_xyz)
         return ex_out
@@ -509,6 +528,79 @@ def _compute_fct_horiz_nsub(
     return n_sub_ret
 
 
+def resolve_scvt_dt_ac_max(mesh: SCVTMesh, z_w: torch.Tensor) -> float:
+    """Return universal terrain-slope-aware acoustic substep limit [s] for SCVT C/A/AC dycores."""
+    dx_min = getattr(mesh, "_dc_edge_min_m", None)
+    if dx_min is None:
+        dx_min = float(mesh.dc_edge.min().item())
+        setattr(mesh, "_dc_edge_min_m", dx_min)
+    slope_key = (int(z_w.data_ptr()), int(z_w.shape[0]), str(z_w.device))
+    cached = getattr(mesh, "_scvt_max_slope_cache", None)
+    if cached is not None and cached[0] == slope_key:
+        max_slope = float(cached[1])
+    elif z_w.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+        max_slope = 0.05
+    else:
+        c0 = mesh.cells_on_edge[:, 0]
+        c1 = mesh.cells_on_edge[:, 1]
+        z_s = z_w[0]
+        max_slope = float(((z_s[c1] - z_s[c0]).abs() / torch.clamp(mesh.dc_edge, min=1.0)).max().item())
+        if not math.isfinite(max_slope):
+            max_slope = 0.15
+        setattr(mesh, "_scvt_max_slope_cache", (slope_key, max_slope))
+    # 2D Voronoi C-grid Forward-Backward stability ceiling is ~0.745 * dx_min / c_s;
+    # scale factor smoothly contracts over steep Earth2014 / paleoclimate topographic slopes.
+    c_ac = 0.50 / math.sqrt(1.0 + (3.0 * max_slope) ** 2)
+    return min(max(c_ac * dx_min / 350.0, 1.0), 300.0)
+
+
+def _compute_fct_horiz_nsub_from_u(
+    mesh: SCVTMesh,
+    u_edge: torch.Tensor,
+    dt: float,
+    *,
+    cache_dict: dict | None = None,
+    cache_key: str = "_nsub_fct_u_cache",
+    cadence: int = 12,
+) -> int:
+    """Sample horizontal SCVT FCT outflow Courant outside CUDA Graph capture on GPU."""
+    dx_min = getattr(mesh, "_dc_edge_min_m", None)
+    if dx_min is None:
+        dx_min = float(mesh.dc_edge.min().item())
+        setattr(mesh, "_dc_edge_min_m", dx_min)
+    dt_abs = abs(float(dt))
+    if dt_abs <= 0.0:
+        return 1
+    is_capturing = (
+        (u_edge.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
+        or (hasattr(torch, "compiler") and torch.compiler.is_compiling())
+    )
+    if is_capturing:
+        return max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
+    nz_u = int(u_edge.shape[0])
+    if cache_dict is not None:
+        hit = cache_dict.get(cache_key)
+        if hit is not None and hit[0] == round(dt_abs, 3) and hit[1] == nz_u and hit[2] > 0:
+            cache_dict[cache_key] = (hit[0], hit[1], int(hit[2]) - 1, int(hit[3]))
+            return int(hit[3])
+    eoc = mesh.edges_on_cell
+    ow_abs = getattr(mesh, "_fct_abs_outflow_w", None)
+    if ow_abs is None or ow_abs.device != u_edge.device or ow_abs.dtype != u_edge.dtype:
+        ow_abs = (
+            mesh.dv_edge[eoc] / torch.clamp(mesh.area_cell.unsqueeze(-1), min=1.0)
+        ).to(device=u_edge.device, dtype=u_edge.dtype).contiguous()
+        setattr(mesh, "_fct_abs_outflow_w", ow_abs)
+    # 0.5 factor accounts for ~half of Voronoi cell edges carrying outflow simultaneously
+    cfl_est = float((0.5 * dt_abs * (torch.abs(u_edge)[:, eoc] * ow_abs.unsqueeze(0)).sum(dim=-1)).max().item())
+    if not math.isfinite(cfl_est):
+        n_sub_ret = max(1, int(math.ceil(dt_abs * 150.0 / (0.85 * max(dx_min, 1.0)))))
+    else:
+        n_sub_ret = max(1, int(math.ceil((1.20 * cfl_est) / 0.85)))
+    if cache_dict is not None:
+        cache_dict[cache_key] = (round(dt_abs, 3), nz_u, max(int(cadence) - 1, 0), n_sub_ret)
+    return n_sub_ret
+
+
 def resolve_rk3_stage_n_ac(stage_idx: int, dtau: float, dt_ac_max: float) -> int:
     """MPAS/Klemp-Skamarock asymmetric RK3 acoustic substep count.
 
@@ -520,7 +612,7 @@ def resolve_rk3_stage_n_ac(stage_idx: int, dtau: float, dt_ac_max: float) -> int
     if stage_idx == 0:
         fac = 1.18
     elif stage_idx == 1:
-        fac = 1.12
+        fac = 1.24
     else:
         fac = 1.00
     return max(1, int(math.ceil(abs(float(dtau)) / (fac * dt_ac_lim))))
@@ -1035,6 +1127,8 @@ def step_scvt_rk3_hevi(
     du_phys_xyz: torch.Tensor | None = None,
     grid_mode: str | None = None,
     nu_div_floor: float = 0.0,
+    du_phys_xyz_is_tangent: bool = False,
+    compute_rms: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Advance global SCVT nonhydrostatic state over `dt_dyn` [s] in mode `'c'`, `'a'`, or `'ac'`.
 
@@ -1073,11 +1167,14 @@ def step_scvt_rk3_hevi(
                 dtheta_m_phys=dtheta_m_phys,
                 du_phys_xyz=du_phys_xyz,
                 nu_div_floor=nu_div_floor,
+                du_phys_xyz_is_tangent=du_phys_xyz_is_tangent,
+                compute_rms=compute_rms,
             )
         if du_phys_edge is None and du_phys_xyz is not None:
             du_phys_edge = project_xyz_to_edges(mesh, du_phys_xyz)
 
     if can_use_cuda_graph(state.u_edge.device) and can_use_crm_metal(state.u_edge, max_nz=128):
+        resolve_scvt_dt_ac_max(mesh, state.z_w)
         has_du = du_phys_edge is not None
         has_dth = dtheta_m_phys is not None
         live_in: list[torch.Tensor] = [
@@ -1176,7 +1273,14 @@ def _step_scvt_rk3_hevi_impl(
 
     # Scale-normalized O(1) biharmonic operators (dx2 * del^2) prevent float32 underflow/overflow
     # across arbitrary planetary radii and mesh resolutions (Glevel-2 .. Glevel-11).
-    m0 = state.rho_d * dz_c                   # Coupled dry mass [Nz, N_cells] [kg m^-2]
+    if can_use_elem_metal(state.rho_d) and state.rho_d.shape == dz_c.shape == state.theta_m.shape == state.q_n.shape == state.q_p.shape:
+        m0, Thm0, q_load = dispatch_scvt_pre_m_thm_qload_metal(
+            state.rho_d, dz_c, state.theta_m, state.q_n, state.q_p,
+        )
+    else:
+        m0 = state.rho_d * dz_c                   # Coupled dry mass [Nz, N_cells] [kg m^-2]
+        Thm0 = m0 * state.theta_m                 # Coupled Theta_m [Nz, N_cells] [kg K m^-2]
+        q_load = 1.0 + state.q_n + state.q_p
     if _can_use_scvt_metal(state.u_edge):
         lap2_u0, grad_div_u0, div_u0 = dispatch_scvt_vec_lap_metal(mesh, state.u_edge, return_div=True)
         lap2_u_nd = dx2 * lap2_u0
@@ -1201,10 +1305,8 @@ def _step_scvt_rk3_hevi_impl(
         flx_th4 = (c4_s * dx2) * m0_e * ((lap2_th_nd[:, c1] - lap2_th_nd[:, c0]) / dc_e)
         visc_Thm = -compute_scvt_divergence(mesh, flx_th4)
 
-    Thm0 = m0 * state.theta_m                 # Coupled Theta_m [Nz, N_cells] [kg K m^-2]
     u0 = state.u_edge
     w0 = state.w
-    q_load = 1.0 + state.q_n + state.q_p
 
     m_s = m0
     Thm_s = Thm0
@@ -1223,8 +1325,8 @@ def _step_scvt_rk3_hevi_impl(
     v1_e = mesh.verts_on_edge[:, 1]
     ep_idx = mesh.trisk_edges
     w_trisk = mesh.trisk_weights.unsqueeze(0)
-    # Terrain-following acoustic Courant limit over steep Earth2014 Himalayas/Antarctica (dt_ac <= ~300 s on coarse grids)
-    dt_ac_max = min(max(0.16 * dx_min / 350.0, 1.0), 300.0)
+    # Terrain-following acoustic Courant limit (resolved from static mesh slope & spacing)
+    dt_ac_max = resolve_scvt_dt_ac_max(mesh, state.z_w)
 
     rk_taus = (dt_dyn / 3.0, 0.5 * dt_dyn, dt_dyn)
     prep_fn = maybe_cuda_compile(_scvt_rk3_stage_prep_core, device=u0.device)
@@ -1447,13 +1549,19 @@ def _step_scvt_rk3_hevi_impl(
 
     # Scale-selective O(1)-normalized horizontal 4th-order hyperdiffusion on interior vertical velocity w
     lap2_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, w_s[1:-1])
-    lap4_w_nd = dx2 * compute_scalar_laplacian_cell(mesh, lap2_w_nd)
-    w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn) * lap4_w_nd, w_s[-1:]], dim=0)
+    lap4_w_raw = compute_scalar_laplacian_cell(mesh, lap2_w_nd)
+    if w_s.data_ptr() != state.w.data_ptr():
+        w_s[1:-1].add_(lap4_w_raw, alpha=-float(c4_s * dt_dyn * dx2))
+    else:
+        w_s = torch.cat([w_s[:1], w_s[1:-1] - (c4_s * dt_dyn * dx2) * lap4_w_raw, w_s[-1:]], dim=0)
 
-    state.rho_d = m_s / dz_c
+    if can_use_elem_metal(m_s) and m_s.shape == dz_c.shape == Thm_s.shape:
+        state.rho_d, state.theta_m = dispatch_scvt_post_rho_thm_metal(m_s, dz_c, Thm_s)
+    else:
+        state.rho_d = m_s / dz_c
+        state.theta_m = Thm_s / m_s
     state.u_edge = u_s
     state.w = w_s
-    state.theta_m = Thm_s / m_s
 
     return uh_final, om_final
 

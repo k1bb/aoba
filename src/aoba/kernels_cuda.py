@@ -67,6 +67,12 @@ _HEAVY_COL_KERNELS: frozenset[str] = frozenset({
     "ogcm_fct_limit_kahan_k8",
 })
 
+_DYN_COL_SMEM_KERNELS: dict[str, tuple[int, str, int]] = {
+    "crm_mynn_col": (4, "u_dim[0]", 64),
+    "crm_distill_closure_col": (9, "u_dim[0]", 44),
+    "explicit_lightning_charge_col": (7, "u_p0[0]", 64),
+}
+
 _KERNEL_MAX_THREADS: dict[str, int] = {
     "crm_3d_fct_11_tg": 416,
     "crm_3d_stage_prep_tg": 416,
@@ -76,20 +82,32 @@ _KERNEL_MAX_THREADS: dict[str, int] = {
     "crm_pool_reanchor_pre_tg": 512,
     "ossp_subgrid_struct_col": 64,
     "ngwd_full_col": 32,
+    "crm_mynn_col": 32,
+    "crm_distill_closure_col": 32,
+    "explicit_lightning_charge_col": 32,
     "crm_fast_uv_hevi_tile8x4x12": 384,
     "crm_fast_uv_hevi_tile8x4x16": 512,
+    "crm_fast_uv_hevi_tile8x8x4": 256,
+    "crm_fast_uv_hevi_tile8x8x6": 384,
+    "crm_fast_uv_hevi_tile8x8x8": 512,
+    "scvt_fast_cell_hevi_tz12": 384,
     "scvt_fast_cell_hevi_tz16": 512,
 }
 
 _KERNEL_MIN_BLOCKS: dict[str, int] = {
     "crm_fast_uv_hevi_tile8x4x8": 2,
     "crm_fast_uv_hevi_tile8x4x8_64": 1,
-    "crm_fast_uv_hevi_tile8x4x12": 1,
-    "crm_fast_uv_hevi_tile8x4x16": 1,
+    "crm_fast_uv_hevi_tile8x4x12": 2,
+    "crm_fast_uv_hevi_tile8x4x16": 2,
+    "crm_fast_uv_hevi_tile8x8x4": 2,
+    "crm_fast_uv_hevi_tile8x8x6": 2,
+    "crm_fast_uv_hevi_tile8x8x8": 1,
     "crm_3d_fct_quad_flux_td_tz8": 2,
     "scvt_fast_cell_hevi_tz8": 2,
+    "scvt_fast_cell_hevi_tz12": 2,
     "scvt_fast_cell_hevi_tz16": 1,
     "scvt_fct_cell_td_tz8": 2,
+    "ngwd_full_col": 16,
 }
 
 
@@ -172,6 +190,9 @@ def _parse_buffer_param(decl_no_attr: str, buf_idx: int) -> KernelParam:
         "device float4*": "f32x4_ptr",
         "device const int*": "i32_const_ptr",
         "device const uint*": "u32_const_ptr",
+        "device uint*": "u32_ptr",
+        "device const uint2*": "u32x2_const_ptr",
+        "device uint2*": "u32x2_ptr",
         "device const uchar*": "u8_const_ptr",
         "device uchar*": "u8_ptr",
         "constant uint&": "uint",
@@ -198,6 +219,9 @@ def _cuda_param_decl(p: KernelParam) -> str:
         "f32x4_ptr": f"float4* {p.name}",
         "i32_const_ptr": f"const int* __restrict__ {p.name}",
         "u32_const_ptr": f"const uint* __restrict__ {p.name}",
+        "u32_ptr": f"uint* {p.name}",
+        "u32x2_const_ptr": f"const uint2* __restrict__ {p.name}",
+        "u32x2_ptr": f"uint2* {p.name}",
         "u8_const_ptr": f"const unsigned char* __restrict__ {p.name}",
         "u8_ptr": f"unsigned char* {p.name}",
         "uint": f"uint {p.name}",
@@ -288,8 +312,67 @@ using half = ::__half;
 #define AOBA_WARP_SYNC() __syncwarp()
 #define AOBA_UNROLL _Pragma("unroll")
 
+extern __shared__ float _aoba_smem_col_dyn[];
+struct _AobaSmemColArr {
+    uint base;
+    uint stride;
+    AOBA_DEVICE float& operator[](uint k) const {
+        return _aoba_smem_col_dyn[base + k * stride];
+    }
+    AOBA_DEVICE float& operator[](int k) const {
+        return _aoba_smem_col_dyn[base + static_cast<uint>(k) * stride];
+    }
+};
+
 AOBA_DEVICE float h2f(half h) { return __half2float(h); }
 AOBA_DEVICE half f2h(float f) { return __float2half_rn(f); }
+AOBA_DEVICE uint pack_h2(float a, float b) {
+    __half2 h = __floats2half2_rn(a, b);
+    uint u = 0u;
+    std::memcpy(&u, &h, sizeof(u));
+    return u;
+}
+AOBA_DEVICE void unpack_h2(uint u, float &a, float &b) {
+    __half2 h;
+    std::memcpy(&h, &u, sizeof(h));
+    a = __low2float(h);
+    b = __high2float(h);
+}
+AOBA_DEVICE float2 unpack_h2(uint u) {
+    float a, b;
+    unpack_h2(u, a, b);
+    return make_float2(a, b);
+}
+AOBA_DEVICE uint2 pack_h4(float a, float b, float c, float d) {
+    return make_uint2(pack_h2(a, b), pack_h2(c, d));
+}
+AOBA_DEVICE void unpack_h4(uint2 u, float &a, float &b, float &c, float &d) {
+    unpack_h2(u.x, a, b);
+    unpack_h2(u.y, c, d);
+}
+AOBA_DEVICE float4 unpack_h4(uint2 u) {
+    float a, b, c, d;
+    unpack_h4(u, a, b, c, d);
+    return make_float4(a, b, c, d);
+}
+AOBA_DEVICE uint pack_u16_2(float a, float b) {
+    uint ia = static_cast<uint>(fminf(fmaxf(a, 0.0f) * 65535.0f + 0.5f, 65535.0f));
+    uint ib = static_cast<uint>(fminf(fmaxf(b, 0.0f) * 65535.0f + 0.5f, 65535.0f));
+    return ia | (ib << 16u);
+}
+AOBA_DEVICE void unpack_u16_2(uint u, float &a, float &b) {
+    a = static_cast<float>(u & 0xFFFFu) * (1.0f / 65535.0f);
+    b = static_cast<float>(u >> 16u) * (1.0f / 65535.0f);
+}
+AOBA_DEVICE float2 unpack_u16_2(uint u) {
+    return make_float2(
+        static_cast<float>(u & 0xFFFFu) * (1.0f / 65535.0f),
+        static_cast<float>(u >> 16u) * (1.0f / 65535.0f)
+    );
+}
+AOBA_DEVICE uint2 pack_u2(uint a, uint b) { return make_uint2(a, b); }
+AOBA_DEVICE uint f32_to_u32(float v) { return __float_as_uint(v); }
+AOBA_DEVICE float u32_to_f32(uint u) { return __uint_as_float(u); }
 
 AOBA_DEVICE float2 aoba_float2(float x, float y) { return make_float2(x, y); }
 AOBA_DEVICE float2 aoba_float2(float v) { return make_float2(v, v); }
@@ -441,6 +524,13 @@ def transpile_metal_to_cuda(msl_src: str) -> tuple[str, list[KernelSpec]]:
         ):
             shared_bytes += _smem_type_bytes.get(_sm.group(1), 4) * int(_sm.group(2))
 
+        if (kname in ("scvt_fast_cell_hevi_tz8", "scvt_fast_cell_hevi_tz12", "scvt_fast_cell_hevi_tz16")
+                or "AOBA_SCVT_FAST_CELL_HEVI_TZ_BODY" in body_nc):
+            uses_shared = True
+            shared_bytes = max(
+                shared_bytes,
+                {"scvt_fast_cell_hevi_tz8": 45056, "scvt_fast_cell_hevi_tz12": 46080, "scvt_fast_cell_hevi_tz16": 47104}.get(kname, 0),
+            )
         param_sig = ",\n    ".join(_cuda_param_decl(p) for p in buf_params)
         id_block = "\n".join(id_inits) + ("\n" if id_inits else "")
         if kname in _KERNEL_MAX_THREADS or kname in _KERNEL_MIN_BLOCKS:
@@ -478,10 +568,12 @@ AOBA_GLOBAL AOBA_LAUNCH_BOUNDS2(256, MIN_BLK) void KNAME( \
     const float* __restrict__ u_in, const float* __restrict__ v_in, const float* __restrict__ w_in, \
     float* rho_b0, float* Thm_b0, float* u_b0, float* v_b0, float* w_b0, \
     float* rho_b1, float* Thm_b1, float* u_b1, float* v_b1, float* w_b1, \
-    const float4* __restrict__ uv_flux4, const float2* __restrict__ rho_xy2, \
-    const float4* __restrict__ cell_slow4, const float2* __restrict__ th_lin2, \
-    const float4* __restrict__ hevi_w0_4, const float2* __restrict__ hevi_w1_2, \
+    const float2* __restrict__ uv_tot2, const ::uint2* __restrict__ c_anom_h4, \
+    const ::uint2* __restrict__ th_slow_h4, const float2* __restrict__ th_lin2, \
+    const float4* __restrict__ hevi_w_f4, const ::uint2* __restrict__ hevi_w_h4, \
+    const float* __restrict__ prep_scale, \
     const float* __restrict__ dz_c, const float* __restrict__ dz_w_int, const float* __restrict__ sponge_w, \
+    const float* __restrict__ q_load, \
     float* fx_acc, float* fy_acc, float* fz_acc, \
     aoba_ulong4 u_dim, aoba_ulong4 u_coop, float4 f_p0, float4 f_p1 \
 ) { \
@@ -491,9 +583,7 @@ AOBA_GLOBAL AOBA_LAUNCH_BOUNDS2(256, MIN_BLK) void KNAME( \
     __shared__ float sm_fThx[288]; \
     __shared__ float sm_fy[320]; \
     __shared__ float sm_fThy[320]; \
-    __shared__ float sm_scan0[256]; \
-    __shared__ float sm_scan1[256]; \
-    __shared__ float sm_scan2[256]; \
+    __shared__ float sm_work[1]; \
     __shared__ CoopHeviSharedPtrs _sm_ptrs; \
     const uint _n_ac = static_cast<uint>(u_coop.y >> 2ULL); \
     const uint _first_acc = static_cast<uint>(u_coop.y & 3ULL); \
@@ -547,6 +637,518 @@ AOBA_CRM_FAST_UV_HEVI_COOP_KERNEL(crm_fast_uv_hevi_coop_tile8x4x8_64, 1, 8u)
 #undef Thm_cur
 #undef rho_cur
 #undef AOBA_CRM_FAST_UV_HEVI_COOP_KERNEL
+
+AOBA_GLOBAL AOBA_LAUNCH_BOUNDS2(384, 2) void crm_fast_uv_hevi_coop_tile8x8x6(
+    const float* __restrict__ rho_in, const float* __restrict__ Thm_in,
+    const float* __restrict__ u_in, const float* __restrict__ v_in, const float* __restrict__ w_in,
+    float* rho_b0, float* Thm_b0, float* u_b0, float* v_b0, float* w_b0,
+    float* rho_b1, float* Thm_b1, float* u_b1, float* v_b1, float* w_b1,
+    const float2* __restrict__ uv_tot2, const ::uint2* __restrict__ c_anom_h4,
+    const ::uint2* __restrict__ th_slow_h4, const float2* __restrict__ th_lin2,
+    const float4* __restrict__ hevi_w_f4, const ::uint2* __restrict__ hevi_w_h4,
+    const float* __restrict__ prep_scale,
+    const float* __restrict__ dz_c, const float* __restrict__ dz_w_int, const float* __restrict__ sponge_w,
+    const float* __restrict__ q_load,
+    float* fx_acc, float* fy_acc, float* fz_acc,
+    aoba_ulong4 u_dim, aoba_ulong4 u_coop, float4 f_p0, float4 f_p1
+) {
+    ::cooperative_groups::grid_group _coop_grid = ::cooperative_groups::this_grid();
+    const uint K = static_cast<uint>(u_dim.x);
+    const uint n_col = static_cast<uint>(u_dim.y);
+    const uint ny = static_cast<uint>(u_dim.z);
+    const uint nx = static_cast<uint>(u_dim.w);
+    const uint dz_cols = static_cast<uint>(u_coop.x);
+    const uint _n_ac = static_cast<uint>(u_coop.y >> 2ULL);
+    const uint _first_acc = static_cast<uint>(u_coop.y & 3ULL);
+    const uint col_0 = (u_coop.w > 0ULL) ? static_cast<uint>(u_coop.z) : 0u;
+    const uint cur_b = (u_coop.w > 0ULL) ? static_cast<uint>(u_coop.w) : n_col;
+    if (K < 2u || K > 46u || nx < 2u || ny < 2u) return;
+
+    const uint tiles_x = (nx + 7u) >> 3u;
+    const uint tiles_y = (ny + 7u) >> 3u;
+    const uint tiles_per_col = tiles_x * tiles_y;
+    const uint tg_id = AOBA_GROUP_ID();
+    const uint col_loc = tg_id / tiles_per_col;
+    if (col_loc >= cur_b) return;
+    const uint col = col_0 + col_loc;
+    if (col >= n_col) return;
+
+    const uint stride_c = ny * nx;
+    const uint M = n_col * stride_c;
+    const uint M_s = cur_b * stride_c;
+    const uint ltid = AOBA_LOCAL_LID();
+    const uint xy = ltid & 63u;
+    const uint lz = ltid >> 6u;
+    const uint lx = xy & 7u;
+    const uint ly = xy >> 3u;
+
+    const uint t_rem = tg_id - col_loc * tiles_per_col;
+    const uint ty = t_rem / tiles_x;
+    const uint tx = t_rem - ty * tiles_x;
+    const uint tx0 = tx * 8u;
+    const uint ty0 = ty * 8u;
+    const uint tw = min(8u, nx - tx0);
+    const uint th = min(8u, ny - ty0);
+    const bool active = (lx < tw) && (ly < th);
+    const bool is_perim_T = active && (lx == 0u || lx + 1u == tw || ly == 0u || ly + 1u == th);
+    const bool is_right_u = active && (lx + 1u == tw);
+    const bool is_top_v = active && (ly + 1u == th);
+
+    const uint base_col = col * stride_c;
+    const uint base_col_s = col_loc * stride_c;
+    const uint col_dz = (dz_cols > 1u) ? col : 0u;
+    const uint tid_loc = active ? ((ty0 + ly) * nx + (tx0 + lx)) : 0u;
+    const uint tid = base_col + tid_loc;
+    const uint tid_s = base_col_s + tid_loc;
+
+    const uint ix_l = (tx0 > 0u) ? (tx0 - 1u) : (nx - 1u);
+    const uint ix_r = (tx0 + tw < nx) ? (tx0 + tw) : 0u;
+    const uint iy_b = (ty0 > 0u) ? (ty0 - 1u) : (ny - 1u);
+    const uint iy_t = (ty0 + th < ny) ? (ty0 + th) : 0u;
+
+    uint h_p_pk = 0u;
+    if (xy < 8u && xy < th) {
+        h_p_pk = 0x80000000u | (((xy + 1u) * 10u) << 20u) | ((ty0 + xy) * nx + ix_l);
+    } else if (xy >= 8u && xy < 16u && (xy - 8u) < th) {
+        const uint hs = xy - 8u;
+        h_p_pk = 0x80000000u | (((hs + 1u) * 10u + (tw + 1u)) << 20u) | ((ty0 + hs) * nx + ix_r);
+    } else if (xy >= 16u && xy < 24u && (xy - 16u) < tw) {
+        const uint hs = xy - 16u;
+        h_p_pk = 0x80000000u | ((hs + 1u) << 20u) | (iy_b * nx + (tx0 + hs));
+    } else if (xy >= 24u && xy < 32u && (xy - 24u) < tw) {
+        const uint hs = xy - 24u;
+        h_p_pk = 0x80000000u | (((th + 1u) * 10u + hs + 1u) << 20u) | (iy_t * nx + (tx0 + hs));
+    }
+
+    uint h_f_pk = 0u;
+    uint h_f_loc = 0u;
+    if (xy < 8u && xy < th) {
+        const uint dph = (xy + 1u) * 10u;
+        h_f_loc = (ty0 + xy) * nx + ix_l;
+        h_f_pk = 0x80000000u | (dph << 18u) | ((dph + 1u) << 10u) | (xy * 9u);
+    } else if (xy >= 8u && xy < 16u && (xy - 8u) < tw) {
+        const uint hs = xy - 8u;
+        h_f_loc = iy_b * nx + (tx0 + hs);
+        h_f_pk = 0x80000000u | 0x40000000u | ((hs + 1u) << 18u) | ((10u + hs + 1u) << 10u) | hs;
+    }
+
+    const float dt_ac = f_p0.x;
+    const float beta = f_p0.y;
+    const float gravity = f_p0.z;
+    const float inv_dx = f_p1.x;
+    const float inv_dy = f_p1.y;
+    const float flux_scale = f_p1.z;
+
+    const uint S = (K + 5u) / 6u;
+    const uint k0 = lz * S;
+    const uint k1 = min(K, k0 + S);
+
+    extern __shared__ float sm_dyn[];
+    float* const sm_r     = &sm_dyn[0];
+    float* const sm_T     = &sm_dyn[2944];
+    float* const sm_u     = &sm_dyn[5888];
+    float* const sm_v     = &sm_dyn[8832];
+    float* const sm_w     = &sm_dyn[11776];
+    float* const sm_alpha = &sm_dyn[14784];
+    float* const sm_p     = &sm_dyn[17728];
+    float* const sm_f     = &sm_dyn[18328];
+
+    float* const sm_scan0 = &sm_f[0];
+    float* const sm_scan1 = &sm_f[384];
+    float* const sm_scan2 = &sm_f[768];
+    float* const sm_ptop  = &sm_f[1152];
+    float* const sm_rttop = &sm_p[0];
+
+    const uint p_off = lz * 100u;
+    const uint f_off = lz * 288u;
+    float* const sm_fx   = &sm_f[f_off];
+    float* const sm_fThx = &sm_f[f_off + 72u];
+    float* const sm_fy   = &sm_f[f_off + 144u];
+    float* const sm_fThy = &sm_f[f_off + 216u];
+
+    if (active) {
+        _Pragma("unroll 1")
+        for (uint k = k0; k < k1; ++k) {
+            const uint idx = k * M + tid;
+            const uint k64 = k * 64u + xy;
+            sm_r[k64] = rho_in[idx];
+            sm_T[k64] = Thm_in[idx];
+            sm_u[k64] = u_in[idx];
+            sm_v[k64] = v_in[idx];
+            sm_w[k64] = w_in[idx];
+        }
+        if (lz == 0u) {
+            sm_w[K * 64u + xy] = w_in[K * M + tid];
+        }
+    }
+    __syncthreads();
+
+    _Pragma("unroll 1")
+    for (uint _ac_i = 0u; _ac_i < _n_ac; ++_ac_i) {
+        const float* const Thm_h_src = (_ac_i == 0u) ? Thm_in : (((_ac_i & 1u) != 0u) ? Thm_b0 : Thm_b1);
+        const float* const u_h_src   = (_ac_i == 0u) ? u_in   : (((_ac_i & 1u) != 0u) ? u_b0   : u_b1);
+        const float* const v_h_src   = (_ac_i == 0u) ? v_in   : (((_ac_i & 1u) != 0u) ? v_b0   : v_b1);
+        float* const rho_dst = ((_ac_i & 1u) == 0u) ? rho_b0 : rho_b1;
+        float* const Thm_dst = ((_ac_i & 1u) == 0u) ? Thm_b0 : Thm_b1;
+        float* const u_dst   = ((_ac_i & 1u) == 0u) ? u_b0   : u_b1;
+        float* const v_dst   = ((_ac_i & 1u) == 0u) ? v_b0   : v_b1;
+        float* const w_dst   = ((_ac_i & 1u) == 0u) ? w_b0   : w_b1;
+        const uint accum = (_first_acc == 0u) ? 0u : ((_ac_i == 0u) ? _first_acc : 2u);
+        const bool is_last_ac = (_ac_i + 1u == _n_ac);
+
+        float dp_blend_prev = 0.0f;
+        float rtot_blend_prev = 0.0f;
+        float fz_old_below = 0.0f;
+        float thm_w_below = 0.0f;
+        float rr_below = 1.0f;
+        float rr_k0_below = 1.0f;
+        float thm_w_k0_below = 0.0f;
+        float r_cur = 1.0f;
+        float T_cur = 300.0f;
+        float thm_k = 300.0f;
+        float2 tl_cur = make_float2(0.0f, 0.0f);
+        float r_k1_bnd = 1.0f;
+        float T_k1_bnd = 300.0f;
+        float w_k1_bnd = 0.0f;
+
+        if (active && k0 < K) {
+            r_cur = sm_r[k0 * 64u + xy];
+            T_cur = sm_T[k0 * 64u + xy];
+            thm_k = T_cur / max(r_cur, 1.0e-8f);
+            tl_cur = th_lin2[k0 * M_s + tid_s];
+            if (k0 > 0u) {
+                const uint idx_m1_s = (k0 - 1u) * M_s + tid_s;
+                const float r_m1 = sm_r[(k0 - 1u) * 64u + xy];
+                const float T_m1 = sm_T[(k0 - 1u) * 64u + xy];
+                const float thm_m1 = T_m1 / max(r_m1, 1.0e-8f);
+                const float w_k0 = sm_w[k0 * 64u + xy];
+                const ::uint2 hh_m1_u = hevi_w_h4[idx_m1_s];
+                const float2 hh_m1 = unpack_h2(hh_m1_u.x);
+                const float rw_ref_m1 = 0.5f * (prep_scale[(k0 - 1u) * n_col + col] + prep_scale[k0 * n_col + col]);
+                const float thw_ref_m1 = 0.5f * (prep_scale[(K + k0 - 1u) * n_col + col] + prep_scale[(K + k0) * n_col + col]);
+                fz_old_below = (rw_ref_m1 * (1.0f + hh_m1.x)) * w_k0;
+                rr_k0_below = u32_to_f32(hh_m1_u.y);
+                thm_w_k0_below = thw_ref_m1 * (1.0f + hh_m1.y);
+                const float sgn_dn = (w_k0 > 0.0f) ? 1.0f : ((w_k0 < 0.0f) ? -1.0f : 0.0f);
+                const float dz_wd = dz_w_int[(k0 - 1u) * dz_cols + col_dz];
+                const float cfl_dn = fabsf(w_k0) * (dt_ac / max(dz_wd, 1.0f));
+                const float beta_dn = min(1.0f, max(0.0f, (cfl_dn - 0.15f) * 4.0f));
+                thm_w_below = 0.5f * (thm_m1 + thm_k) - 0.5f * beta_dn * sgn_dn * (thm_k - thm_m1);
+            }
+            if (k1 < K) {
+                r_k1_bnd = sm_r[k1 * 64u + xy];
+                T_k1_bnd = sm_T[k1 * 64u + xy];
+                w_k1_bnd = sm_w[k1 * 64u + xy];
+            }
+        }
+        __syncthreads();
+
+        const float fz_old_k0_below = fz_old_below;
+        float dp_blend_0 = 0.0f;
+        float rtot_blend_0 = 0.0f;
+
+        _Pragma("unroll 1")
+        for (uint s = 0u; s < S; ++s) {
+            const uint k = k0 + s;
+            const bool in_part = (k < k1);
+            const uint kM = k * M;
+            const uint kMs = k * M_s;
+            const uint idx = kM + tid;
+            const uint idx_s = kMs + tid_s;
+            if (in_part) {
+                if (active) {
+                    sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)] = tl_cur.x * (T_cur - tl_cur.y);
+                }
+                if ((h_p_pk & 0x80000000u) != 0u) {
+                    const uint h_loc = h_p_pk & 0xFFFFFu;
+                    const uint h_sm = (h_p_pk >> 20u) & 0x7FFu;
+                    const float2 tl = th_lin2[kMs + base_col_s + h_loc];
+                    sm_p[p_off + h_sm] = tl.x * (Thm_h_src[kM + base_col + h_loc] - tl.y);
+                }
+            }
+            __syncthreads();
+
+            float q_load_v = 1.0f;
+            float tTh_v = 0.0f;
+            const float r_ref = in_part ? prep_scale[k * n_col + col] : 1.0f;
+            const float th_ref = in_part ? prep_scale[(K + k) * n_col + col] : 300.0f;
+            if (in_part) {
+                if (active) {
+                    const uint k64 = k * 64u + xy;
+                    const float dp_self = sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)];
+                    const float dp_xp   = sm_p[p_off + (ly + 1u) * 10u + (lx + 2u)];
+                    const float dp_yp   = sm_p[p_off + (ly + 2u) * 10u + (lx + 1u)];
+                    const float2 uv2 = uv_tot2[idx_s];
+                    const float4 ca = unpack_h4(c_anom_h4[idx_s]);
+                    const ::uint2 ts_u2 = th_slow_h4[idx_s];
+                    const float2 ts_th = unpack_h2(ts_u2.x);
+                    q_load_v = q_load[idx];
+                    tTh_v = u32_to_f32(ts_u2.y);
+                    const float u0_v = sm_u[k64];
+                    const float v0_v = sm_v[k64];
+                    const float u1_v = u0_v + dt_ac * (uv2.x - (dp_xp - dp_self) * (inv_dx * ((1.0f + ca.z) / r_ref)));
+                    const float v1_v = v0_v + dt_ac * (uv2.y - (dp_yp - dp_self) * (inv_dy * ((1.0f + ca.w) / r_ref)));
+                    sm_u[k64] = u1_v;
+                    sm_v[k64] = v1_v;
+                    const float fx_v = (r_ref * (1.0f + ca.x)) * (1.10f * u1_v - 0.10f * u0_v);
+                    const float fy_v = (r_ref * (1.0f + ca.y)) * (1.10f * v1_v - 0.10f * v0_v);
+                    sm_fx[ly * 9u + (lx + 1u)] = fx_v;
+                    sm_fThx[ly * 9u + (lx + 1u)] = fx_v * (th_ref * (1.0f + ts_th.x));
+                    sm_fy[(ly + 1u) * 8u + lx] = fy_v;
+                    sm_fThy[(ly + 1u) * 8u + lx] = fy_v * (th_ref * (1.0f + ts_th.y));
+                    if (accum == 1u) {
+                        fx_acc[idx] = fx_v * flux_scale;
+                        fy_acc[idx] = fy_v * flux_scale;
+                    } else if (accum == 2u) {
+                        fx_acc[idx] += fx_v * flux_scale;
+                        fy_acc[idx] += fy_v * flux_scale;
+                    }
+                }
+                if ((h_f_pk & 0x80000000u) != 0u) {
+                    const bool is_y = (h_f_pk & 0x40000000u) != 0u;
+                    const uint dph_i = (h_f_pk >> 18u) & 0xFFu;
+                    const uint dp0_i = (h_f_pk >> 10u) & 0xFFu;
+                    const uint fsm_i = h_f_pk & 0x3FFu;
+                    const uint ih = kM + base_col + h_f_loc;
+                    const uint ih_s = kMs + base_col_s + h_f_loc;
+                    const float dp_h = sm_p[p_off + dph_i];
+                    const float dp_0 = sm_p[p_off + dp0_i];
+                    const float2 uv2_h = uv_tot2[ih_s];
+                    const float4 ca_h = unpack_h4(c_anom_h4[ih_s]);
+                    const float2 ts_th_h = unpack_h2(th_slow_h4[ih_s].x);
+                    const float uv_adv = is_y ? uv2_h.y : uv2_h.x;
+                    const float ca_inv = is_y ? ca_h.w : ca_h.z;
+                    const float ca_r = is_y ? ca_h.y : ca_h.x;
+                    const float th_s = is_y ? ts_th_h.y : ts_th_h.x;
+                    const float inv_d_h = is_y ? inv_dy : inv_dx;
+                    const float u0_h = is_y ? v_h_src[ih] : u_h_src[ih];
+                    const float u1_h = u0_h + dt_ac * (uv_adv - (dp_0 - dp_h) * (inv_d_h * ((1.0f + ca_inv) / r_ref)));
+                    const float f_h = (r_ref * (1.0f + ca_r)) * (1.10f * u1_h - 0.10f * u0_h);
+                    if (is_y) {
+                        sm_fy[fsm_i] = f_h;
+                        sm_fThy[fsm_i] = f_h * (th_ref * (1.0f + th_s));
+                    } else {
+                        sm_fx[fsm_i] = f_h;
+                        sm_fThx[fsm_i] = f_h * (th_ref * (1.0f + th_s));
+                    }
+                }
+            }
+            __syncthreads();
+
+            if (in_part && active) {
+                const float fx_0 = sm_fx[ly * 9u + (lx + 1u)];
+                const float fx_m = sm_fx[ly * 9u + lx];
+                const float fy_0 = sm_fy[(ly + 1u) * 8u + lx];
+                const float fy_m = sm_fy[ly * 8u + lx];
+                const float div_h_rho = (fx_0 - fx_m) * inv_dx + (fy_0 - fy_m) * inv_dy;
+                const float fThx_0 = sm_fThx[ly * 9u + (lx + 1u)];
+                const float fThx_m = sm_fThx[ly * 9u + lx];
+                const float fThy_0 = sm_fThy[(ly + 1u) * 8u + lx];
+                const float fThy_m = sm_fThy[ly * 8u + lx];
+                const float div_h_Thm = (fThx_0 - fThx_m) * inv_dx + (fThy_0 - fThy_m) * inv_dy;
+
+                float r_next = 1.0f;
+                float T_next = 300.0f;
+                float thm_kp = 300.0f;
+                float2 tl_next = make_float2(0.0f, 0.0f);
+                float fz_old_above = 0.0f;
+                float thm_w_above = 0.0f;
+                float rr_above = 1.0f;
+                if (k + 1u < K) {
+                    const bool at_seg_top = (k + 1u == k1);
+                    r_next = at_seg_top ? r_k1_bnd : sm_r[(k + 1u) * 64u + xy];
+                    T_next = at_seg_top ? T_k1_bnd : sm_T[(k + 1u) * 64u + xy];
+                    const float w_up = at_seg_top ? w_k1_bnd : sm_w[(k + 1u) * 64u + xy];
+                    tl_next = th_lin2[(k + 1u) * M_s + tid_s];
+                    thm_kp = T_next / max(r_next, 1.0e-8f);
+                    const float rw_ref_k = 0.5f * (r_ref + prep_scale[(k + 1u) * n_col + col]);
+                    const ::uint2 hh_up_u = hevi_w_h4[idx_s];
+                    const float2 hh_up = unpack_h2(hh_up_u.x);
+                    fz_old_above = (rw_ref_k * (1.0f + hh_up.x)) * w_up;
+                    rr_above = u32_to_f32(hh_up_u.y);
+                    const float sgn_up = (w_up > 0.0f) ? 1.0f : ((w_up < 0.0f) ? -1.0f : 0.0f);
+                    const float dz_wu = dz_w_int[k * dz_cols + col_dz];
+                    const float cfl_up = fabsf(w_up) * (dt_ac / max(dz_wu, 1.0f));
+                    const float beta_up = min(1.0f, max(0.0f, (cfl_up - 0.15f) * 4.0f));
+                    thm_w_above = 0.5f * (thm_k + thm_kp) - 0.5f * beta_up * sgn_up * (thm_kp - thm_k);
+                }
+
+                const float dz_val = dz_c[k * dz_cols + col_dz];
+                const float r_dag = r_cur - dt_ac * (div_h_rho + (fz_old_above - fz_old_below) / dz_val);
+                const float T_dag = T_cur + dt_ac * (-div_h_Thm - (thm_w_above * fz_old_above - thm_w_below * fz_old_below) / dz_val + tTh_v);
+                sm_r[k * 64u + xy] = r_dag;
+                sm_T[k * 64u + xy] = T_dag;
+
+                const float T_blend = (1.0f - beta) * T_cur + beta * T_dag;
+                const float dp_blend = tl_cur.x * (T_blend - tl_cur.y);
+                const float rtot_blend = ((1.0f - beta) * r_cur + beta * r_dag) * q_load_v;
+                if (s == 0u) {
+                    dp_blend_0 = dp_blend;
+                    rtot_blend_0 = rtot_blend;
+                } else {
+                    const uint um = k - 1u;
+                    const uint idx_ms = um * M_s + tid_s;
+                    const float4 hb = hevi_w_f4[idx_ms];
+                    const float dz_wm = dz_w_int[um * dz_cols + col_dz];
+                    const float dt_ac_cp = (dt_ac / dz_wm) * rr_below;
+                    const float dt_ac_cg = (0.5f * dt_ac * gravity) * rr_below;
+                    const float rhs_m = hb.x
+                                      - dt_ac_cp * (dp_blend - dp_blend_prev)
+                                      - dt_ac_cg * (rtot_blend + rtot_blend_prev)
+                                      - (dt_ac * sponge_w[um]) * fz_old_below;
+                    sm_alpha[k * 64u + xy] = rhs_m * hb.w;
+                }
+                dp_blend_prev = dp_blend;
+                rtot_blend_prev = rtot_blend;
+                fz_old_below = fz_old_above;
+                thm_w_below = thm_w_above;
+                rr_below = rr_above;
+                r_cur = r_next;
+                T_cur = T_next;
+                thm_k = thm_kp;
+                tl_cur = tl_next;
+            }
+        }
+        __syncthreads();
+
+        sm_ptop[ltid] = dp_blend_prev;
+        sm_rttop[ltid] = rtot_blend_prev;
+        __syncthreads();
+
+        if (active && lz > 0u && k0 < K) {
+            const uint prev_u = (lz - 1u) * 64u + xy;
+            const float dp_p = sm_ptop[prev_u];
+            const float rt_p = sm_rttop[prev_u];
+            const uint um0 = k0 - 1u;
+            const uint idx_ms0 = um0 * M_s + tid_s;
+            const float4 hf = hevi_w_f4[idx_ms0];
+            const float dz_wm0 = dz_w_int[um0 * dz_cols + col_dz];
+            const float dt_ac_cp0 = (dt_ac / dz_wm0) * rr_k0_below;
+            const float dt_ac_cg0 = (0.5f * dt_ac * gravity) * rr_k0_below;
+            const float rhs_m0 = hf.x
+                               - dt_ac_cp0 * (dp_blend_0 - dp_p)
+                               - dt_ac_cg0 * (rtot_blend_0 + rt_p)
+                               - (dt_ac * sponge_w[um0]) * fz_old_k0_below;
+            sm_alpha[k0 * 64u + xy] = rhs_m0 * hf.w;
+        }
+
+        float A_loc = 1.0f;
+        float B_loc = 0.0f;
+        if (active) {
+            _Pragma("unroll 1")
+            for (uint k = max(1u, k0); k < k1; ++k) {
+                const float beta_k = hevi_w_f4[(k - 1u) * M_s + tid_s].y;
+                A_loc = beta_k * A_loc;
+                B_loc = fmaf(beta_k, B_loc, sm_alpha[k * 64u + xy]);
+            }
+        }
+        sm_scan0[ltid] = A_loc;
+        sm_scan1[ltid] = B_loc;
+        __syncthreads();
+
+        float d_run = 0.0f;
+        for (uint p = 0u; p < lz; ++p) {
+            const uint up = p * 64u + xy;
+            d_run = fmaf(sm_scan0[up], d_run, sm_scan1[up]);
+        }
+        if (active) {
+            _Pragma("unroll 1")
+            for (uint k = max(1u, k0); k < k1; ++k) {
+                const float beta_k = hevi_w_f4[(k - 1u) * M_s + tid_s].y;
+                d_run = fmaf(beta_k, d_run, sm_alpha[k * 64u + xy]);
+                sm_alpha[k * 64u + xy] = d_run;
+            }
+        }
+
+        float C_loc = 1.0f;
+        float D_loc = 0.0f;
+        if (active && k0 < k1) {
+            _Pragma("unroll 1")
+            for (int ki = static_cast<int>(k1) - 1; ki >= static_cast<int>(max(1u, k0)); --ki) {
+                const uint k = static_cast<uint>(ki);
+                const float gamma_k = hevi_w_f4[(k - 1u) * M_s + tid_s].z;
+                C_loc = gamma_k * C_loc;
+                D_loc = fmaf(gamma_k, D_loc, sm_alpha[k * 64u + xy]);
+            }
+        }
+        __syncthreads();
+        sm_scan0[ltid] = C_loc;
+        sm_scan1[ltid] = D_loc;
+        sm_scan2[ltid] = (active && lz > 0u && k0 < K) ? thm_w_k0_below : 0.0f;
+        __syncthreads();
+
+        if (active && k0 < K) {
+            if (lz == 0u) {
+                sm_w[xy] = 0.0f;
+                sm_w[K * 64u + xy] = 0.0f;
+                if (is_last_ac) {
+                    w_dst[tid] = 0.0f;
+                    w_dst[K * M + tid] = 0.0f;
+                }
+                if (accum == 1u) {
+                    fz_acc[tid] = 0.0f;
+                    fz_acc[K * M + tid] = 0.0f;
+                }
+            }
+            float dfz_above = 0.0f;
+            for (int pi = 5; pi > static_cast<int>(lz); --pi) {
+                const uint up = static_cast<uint>(pi) * 64u + xy;
+                dfz_above = fmaf(sm_scan0[up], dfz_above, sm_scan1[up]);
+            }
+            float thm_w_above = (k1 < K && lz + 1u < 6u) ? sm_scan2[(lz + 1u) * 64u + xy] : 0.0f;
+            _Pragma("unroll 1")
+            for (int ki = static_cast<int>(k1) - 1; ki >= static_cast<int>(k0); --ki) {
+                const uint k = static_cast<uint>(ki);
+                const uint k64 = k * 64u + xy;
+                const uint idx_l = k * M + tid;
+                float dfz_below = 0.0f;
+                float thm_w_below_v = 0.0f;
+                if (k >= 1u) {
+                    const uint um_s = (k - 1u) * M_s + tid_s;
+                    const float2 hh_m = unpack_h2(hevi_w_h4[um_s].x);
+                    const float gamma_k = hevi_w_f4[um_s].z;
+                    const float rw_ref_m = 0.5f * (prep_scale[(k - 1u) * n_col + col] + prep_scale[k * n_col + col]);
+                    const float thw_ref_m = 0.5f * (prep_scale[(K + k - 1u) * n_col + col] + prep_scale[(K + k) * n_col + col]);
+                    const float rdw_m = rw_ref_m * (1.0f + hh_m.x);
+                    thm_w_below_v = thw_ref_m * (1.0f + hh_m.y);
+                    dfz_below = fmaf(gamma_k, dfz_above, sm_alpha[k64]);
+                    const float fz_old_m = rdw_m * sm_w[k64];
+                    const float w_new = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f);
+                    sm_w[k64] = w_new;
+                    if (is_last_ac) {
+                        w_dst[idx_l] = w_new;
+                    }
+                    if (accum == 1u) {
+                        fz_acc[idx_l] = (fz_old_m + beta * dfz_below) * flux_scale;
+                    } else if (accum == 2u) {
+                        fz_acc[idx_l] += (fz_old_m + beta * dfz_below) * flux_scale;
+                    }
+                }
+                const float dz_val = dz_c[k * dz_cols + col_dz];
+                const float r_new = max(sm_r[k64] - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f);
+                const float T_new = sm_T[k64] - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below_v * dfz_below) / dz_val;
+                if (is_last_ac) {
+                    rho_dst[idx_l] = r_new;
+                    Thm_dst[idx_l] = T_new;
+                    u_dst[idx_l] = sm_u[k64];
+                    v_dst[idx_l] = sm_v[k64];
+                } else {
+                    sm_r[k64] = r_new;
+                    sm_T[k64] = T_new;
+                    if (is_perim_T) Thm_dst[idx_l] = T_new;
+                    if (is_right_u) u_dst[idx_l] = sm_u[k64];
+                    if (is_top_v) v_dst[idx_l] = sm_v[k64];
+                }
+                dfz_above = dfz_below;
+                thm_w_above = thm_w_below_v;
+            }
+        }
+        if (!is_last_ac) {
+            __syncthreads();
+            _coop_grid.sync();
+        }
+    }
+}
 #endif
 """
         )
@@ -566,7 +1168,7 @@ def _transform_non_kernel_chunk(chunk: str) -> str:
 
 def _cpp_wrapper_param(p: KernelParam) -> str:
     """Return C++ pybind11 launcher parameter type for `p`."""
-    if p.kind in ("f32_const_ptr", "f32_ptr", "f16_const_ptr", "f16_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr"):
+    if p.kind in ("f32_const_ptr", "f32_ptr", "f16_const_ptr", "f16_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u32_ptr", "u32x2_const_ptr", "u32x2_ptr", "u8_const_ptr", "u8_ptr"):
         return f"const torch::Tensor& {p.name}"
     if p.kind in ("uint", "ulong"):
         return f"int64_t {p.name}"
@@ -601,6 +1203,12 @@ def _cuda_call_arg(p: KernelParam) -> str:
         return f"{p.name}.data_ptr<int32_t>()"
     if p.kind == "u32_const_ptr":
         return f"reinterpret_cast<const aoba_k::uint*>({p.name}.data_ptr())"
+    if p.kind == "u32_ptr":
+        return f"reinterpret_cast<aoba_k::uint*>({p.name}.data_ptr())"
+    if p.kind == "u32x2_const_ptr":
+        return f"reinterpret_cast<const uint2*>({p.name}.data_ptr())"
+    if p.kind == "u32x2_ptr":
+        return f"reinterpret_cast<uint2*>({p.name}.data_ptr())"
     if p.kind == "u8_const_ptr":
         return f"{p.name}.data_ptr<uint8_t>()"
     if p.kind == "u8_ptr":
@@ -657,7 +1265,7 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
 
         first_tensor = next(
             p.name for p in spec.params
-            if p.kind in ("f32_const_ptr", "f32_ptr", "f16_const_ptr", "f16_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u8_const_ptr", "u8_ptr")
+            if p.kind in ("f32_const_ptr", "f32_ptr", "f16_const_ptr", "f16_ptr", "f32x2_const_ptr", "f32x2_ptr", "f32x4_const_ptr", "f32x4_ptr", "i32_const_ptr", "u32_const_ptr", "u32_ptr", "u32x2_const_ptr", "u32x2_ptr", "u8_const_ptr", "u8_ptr")
         )
         checks: list[str] = []
         for p in spec.params:
@@ -679,11 +1287,11 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
                     f'&& {p.name}.scalar_type() == torch::kInt32, '
                     f'"{spec.name}: {p.name} must be contiguous CUDA int32");'
                 )
-            elif p.kind == "u32_const_ptr":
+            elif p.kind in ("u32_const_ptr", "u32_ptr", "u32x2_const_ptr", "u32x2_ptr"):
                 checks.append(
                     f'    TORCH_CHECK({p.name}.is_cuda() && {p.name}.is_contiguous() '
-                    f'&& {p.name}.element_size() == 4, '
-                    f'"{spec.name}: {p.name} must be contiguous 32-bit CUDA uint/int tensor");'
+                    f'&& ({p.name}.element_size() == 4 || {p.name}.scalar_type() == torch::kFloat16), '
+                    f'"{spec.name}: {p.name} must be contiguous 32-bit/16-bit packed CUDA tensor");'
                 )
             elif p.kind in ("u8_const_ptr", "u8_ptr"):
                 checks.append(
@@ -694,17 +1302,47 @@ def build_cuda_extension_sources(msl_src: str) -> tuple[str, str, list[KernelSpe
 
         default_block = 128 if spec.name in _HEAVY_COL_KERNELS else 256
         call_args = ",\n        ".join(_cuda_call_arg(p) for p in spec.params)
-        carveout_code = ""
-        if spec.uses_shared and spec.shared_bytes > 24576:
-            carveout_code = (
-                f"\n    static std::atomic<bool> _smem_cfg_{spec.name}[32]{{}};"
-                f"\n    const int _dev_id = static_cast<int>(device_guard.current_device().index());"
-                f"\n    if (_dev_id >= 0 && _dev_id < 32 && !_smem_cfg_{spec.name}[_dev_id].load(std::memory_order_acquire)) {{"
-                f"\n        cudaFuncSetAttribute(aoba_k::{spec.name}, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);"
-                f"\n        _smem_cfg_{spec.name}[_dev_id].store(true, std::memory_order_release);"
-                f"\n    }}"
-            )
-        launch_body = f"""{carveout_code}
+        dyn_spec = _DYN_COL_SMEM_KERNELS.get(spec.name)
+        if dyn_spec is not None:
+            n_arr, nz_expr, max_nz = dyn_spec
+            launch_body = f"""
+    static int _s_optin_{spec.name}[32] = {{}};
+    static int _s_cfg_{spec.name}[32] = {{}};
+    const int _dev_id = static_cast<int>(device_guard.current_device().index());
+    int _optin = (_dev_id >= 0 && _dev_id < 32) ? _s_optin_{spec.name}[_dev_id] : 0;
+    if (_optin <= 0) {{
+        cudaDeviceGetAttribute(&_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, _dev_id);
+        if (_optin <= 0) _optin = 49152;
+        if (_dev_id >= 0 && _dev_id < 32) _s_optin_{spec.name}[_dev_id] = _optin;
+    }}
+    const int64_t _nz_s = std::min<int64_t>(std::max<int64_t>({nz_expr}, 1), {max_nz});
+    const int64_t _per_t = {n_arr}LL * _nz_s * 4LL;
+    const int64_t _blk = (_optin >= 32LL * _per_t) ? 32LL : ((_optin >= 16LL * _per_t) ? 16LL : 8LL);
+    const size_t _smem_b = static_cast<size_t>(_blk * _per_t);
+    if (_smem_b > 16384ULL && _dev_id >= 0 && _dev_id < 32 && _s_cfg_{spec.name}[_dev_id] < static_cast<int>(_smem_b)) {{
+        if (_smem_b > 49152ULL) {{
+            cudaFuncSetAttribute(aoba_k::{spec.name}, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(_smem_b));
+        }}
+        cudaFuncSetAttribute(aoba_k::{spec.name}, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+        _s_cfg_{spec.name}[_dev_id] = static_cast<int>(_smem_b);
+    }}
+    const int64_t _eff_grid = (total_threads + _blk - 1) / _blk;
+    aoba_k::{spec.name}<<<static_cast<unsigned int>(_eff_grid), static_cast<unsigned int>(_blk), _smem_b, stream>>>(
+        {call_args}
+    );"""
+        else:
+            carveout_code = ""
+            if spec.uses_shared and (spec.shared_bytes > 24576 or spec.name in ("ngwd_full_col", "crm_fast_uv_hevi_tile8x4x16")):
+                carveout_val = "50" if spec.name == "crm_fast_uv_hevi_tile8x4x16" else "cudaSharedmemCarveoutMaxShared"
+                carveout_code = (
+                    f"\n    static std::atomic<bool> _smem_cfg_{spec.name}[32]{{}};"
+                    f"\n    const int _dev_id = static_cast<int>(device_guard.current_device().index());"
+                    f"\n    if (_dev_id >= 0 && _dev_id < 32 && !_smem_cfg_{spec.name}[_dev_id].load(std::memory_order_acquire)) {{"
+                    f"\n        cudaFuncSetAttribute(aoba_k::{spec.name}, cudaFuncAttributePreferredSharedMemoryCarveout, {carveout_val});"
+                    f"\n        _smem_cfg_{spec.name}[_dev_id].store(true, std::memory_order_release);"
+                    f"\n    }}"
+                )
+            launch_body = f"""{carveout_code}
     aoba_k::{spec.name}<<<static_cast<unsigned int>(grid), static_cast<unsigned int>(block), 0, stream>>>(
         {call_args}
     );"""
@@ -930,7 +1568,7 @@ int64_t launch_ocean_wave_swell_loop({_sw_sig}) {{
 """
         )
 
-    if {"scvt_fast_edge", "scvt_fast_edge_k4", "scvt_fast_cell_hevi", "scvt_fast_cell_hevi_l2", "scvt_fast_cell_hevi_128", "scvt_fast_cell_hevi_128_l2", "scvt_fast_cell_hevi_tz8", "scvt_fast_cell_hevi_tz16"} <= spec_names:
+    if {"scvt_fast_edge", "scvt_fast_edge_k4", "scvt_fast_edge_k8", "scvt_fast_cell_hevi", "scvt_fast_cell_hevi_l2", "scvt_fast_cell_hevi_128", "scvt_fast_cell_hevi_128_l2", "scvt_fast_cell_hevi_tz8", "scvt_fast_cell_hevi_tz12", "scvt_fast_cell_hevi_tz16"} <= spec_names:
         _scvt_sig = (
             "const torch::Tensor& c0_i32, const torch::Tensor& c1_i32, const torch::Tensor& eoc_i32, "
             "const torch::Tensor& div_w, const torch::Tensor& uz_w, const torch::Tensor& zw_c, "
@@ -994,10 +1632,34 @@ int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
     const float4 fp4 = make_float4(static_cast<float>(f_p[0]), static_cast<float>(f_p[1]), static_cast<float>(f_p[2]), static_cast<float>(f_p[3]));
     const unsigned int blk_fe = static_cast<unsigned int>((gs_fe > 0) ? gs_fe : 128);
     const unsigned int grd_fe = static_cast<unsigned int>((t_fe + blk_fe - 1) / blk_fe);
-    const unsigned int blk_fh = static_cast<unsigned int>((gs_fh > 0) ? gs_fh : 128);
-    const unsigned int grd_fh = static_cast<unsigned int>((t_fh + blk_fh - 1) / blk_fh);
+    unsigned int blk_fh = static_cast<unsigned int>((gs_fh > 0) ? gs_fh : 128);
+    unsigned int grd_fh = static_cast<unsigned int>((t_fh + blk_fh - 1) / blk_fh);
     const int64_t use_edge_k4 = (hevi_variant >> 8) & 1;
-    const int64_t hv_base = hevi_variant & 0xff;
+    const bool tz_auto = ((hevi_variant >> 9) & 1) != 0;
+    const int64_t use_edge_k8 = (hevi_variant >> 10) & 1;
+    int64_t hv_base = hevi_variant & 0xff;
+    static int cached_bps_dev = -1;
+    static int cached_tz16_bps = 1;
+    static int cached_tz12_bps = 1;
+    {{
+        int cur_dev = 0;
+        cudaGetDevice(&cur_dev);
+        if (cached_bps_dev != cur_dev) {{
+            cudaFuncSetAttribute(aoba_k::scvt_fast_cell_hevi_tz16, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+            cudaFuncSetAttribute(aoba_k::scvt_fast_cell_hevi_tz12, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+            cudaFuncSetAttribute(aoba_k::scvt_fast_cell_hevi_tz8, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&cached_tz16_bps, aoba_k::scvt_fast_cell_hevi_tz16, 512, 0);
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&cached_tz12_bps, aoba_k::scvt_fast_cell_hevi_tz12, 384, 0);
+            cached_bps_dev = cur_dev;
+        }}
+    }}
+    if (hv_base == 5 && tz_auto && uedge.x <= 64ull) {{
+        if (cached_tz12_bps >= 2 && cached_tz16_bps < 2) {{
+            hv_base = 6;
+            blk_fh = 384u;
+            grd_fh = static_cast<unsigned int>((uedge.y + 31ull) / 32ull);
+        }}
+    }}
     int64_t cur_idx = -1;
     int64_t nxt_idx = 0;
     for (int64_t ac_i = 0; ac_i < n_ac; ++ac_i) {{
@@ -1009,7 +1671,11 @@ int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
         const unsigned long long wp_flags = (static_cast<unsigned long long>((ac_i + 1 < n_ac) ? 1 : 0) << 1) | static_cast<unsigned long long>(accum_u);
         const aoba_k::aoba_ulong4 ucell{{uedge.x, uedge.y, uedge.z, wp_flags}};
         if (t_fe > 0) {{
-            if (use_edge_k4) {{
+            if (use_edge_k8) {{
+                aoba_k::scvt_fast_edge_k8<<<grd_fe, blk_fe, 0, stream>>>(
+                    c0_p, c1_p, ec4_p, tuc_p, spcc_p, pc_p, uc_p, un_p, uhf_p, uha_p, uedge, fp4
+                );
+            }} else if (use_edge_k4) {{
                 aoba_k::scvt_fast_edge_k4<<<grd_fe, blk_fe, 0, stream>>>(
                     c0_p, c1_p, ec4_p, tuc_p, spcc_p, pc_p, uc_p, un_p, uhf_p, uha_p, uedge, fp4
                 );
@@ -1020,7 +1686,12 @@ int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
             }}
         }}
         if (t_fh > 0) {{
-            if (hv_base == 5) {{
+            if (hv_base == 6) {{
+                aoba_k::scvt_fast_cell_hevi_tz12<<<grd_fh, blk_fh, 0, stream>>>(
+                    eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
+                    cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
+                );
+            }} else if (hv_base == 5) {{
                 aoba_k::scvt_fast_cell_hevi_tz16<<<grd_fh, blk_fh, 0, stream>>>(
                     eoc_p, divw_p, uzw_p, zwc_p, un_p, uhf_p, mc_p, Tc_p, wc_p, uzc_p,
                     cc4_p, tthc_p, ha4_p, hb4_p, spwc_p, kst_p, mn_p, Tn_p, wn_p, uzn_p, oma_p, pc_p, ucell, fp4, z0c_p, twc_p
@@ -1063,7 +1734,7 @@ int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
 """
         )
 
-    if {"crm_stage_thermo_pack", "crm_uv_col_mean_tg", "crm_stage_uv_pack", "crm_stage_w_hevi_pack", "crm_stage_hevi_factor_pack", "crm_stage_thermo_chunk", "crm_uv_col_mean_chunk", "crm_stage_uv_tile16x8", "crm_stage_w_hevi_tile16x8", "crm_fast_uv_hevi_tile8x8", "crm_fast_uv_hevi_tile8x4x8", "crm_fast_uv_hevi_tile8x4x8_64", "crm_fast_uv_hevi_tile8x4x12", "crm_fast_uv_hevi_tile8x4x16"} <= spec_names:
+    if {"crm_stage_thermo_pack", "crm_uv_col_mean_tg", "crm_stage_uv_pack", "crm_stage_w_hevi_pack", "crm_stage_hevi_factor_pack", "crm_stage_hevi_factor_pack_tz8", "crm_stage_thermo_chunk", "crm_uv_col_mean_chunk", "crm_stage_uv_tile16x8", "crm_stage_w_hevi_tile16x8", "crm_fast_uv_hevi_tile8x8", "crm_fast_uv_hevi_tile8x4x8", "crm_fast_uv_hevi_tile8x4x8_64", "crm_fast_uv_hevi_tile8x4x12", "crm_fast_uv_hevi_tile8x4x16"} <= spec_names:
         _crm_sm_sig = (
             "const torch::Tensor& rho0_c, const torch::Tensor& Thm0_c, const torch::Tensor& u0_c, const torch::Tensor& v0_c, const torch::Tensor& w0_c, "
             "const torch::Tensor& rho_a, const torch::Tensor& Thm_a, const torch::Tensor& u_a, const torch::Tensor& v_a, const torch::Tensor& w_a, "
@@ -1072,9 +1743,9 @@ int64_t launch_scvt_fast_acoustic_loop({_scvt_sig}) {{
             "const torch::Tensor& ql_c, const torch::Tensor& du_s, const torch::Tensor& dv_s, const torch::Tensor& dw_s, const torch::Tensor& tTh_c, "
             "const torch::Tensor& dzc_c, const torch::Tensor& dzw_c, const torch::Tensor& spc_c, const torch::Tensor& spw_c, const torch::Tensor& fcor_c, "
             "const torch::Tensor& thm_s, const torch::Tensor& a_p_s, const torch::Tensor& rho_tot_s, const torch::Tensor& th_lin2, "
-            "const torch::Tensor& u_mean, const torch::Tensor& v_mean, "
-            "const torch::Tensor& uv_flux4, const torch::Tensor& rho_xy2, const torch::Tensor& cell_slow4, "
-            "const torch::Tensor& hevi_w0_4, const torch::Tensor& hevi_w1_4, "
+            "const torch::Tensor& prep_scale, const torch::Tensor& u_mean, const torch::Tensor& v_mean, "
+            "const torch::Tensor& uv_tot2, const torch::Tensor& c_anom_h4, const torch::Tensor& th_slow_h4, "
+            "const torch::Tensor& hevi_w_f4, const torch::Tensor& hevi_w_h4, "
             "const torch::Tensor& fx_acc, const torch::Tensor& fy_acc, const torch::Tensor& fz_acc, "
             "const std::array<int64_t, 4>& u_dim, const std::array<int64_t, 4>& u_suv_flg, "
             "const std::array<double, 4>& f_p0, const std::array<double, 4>& f_p1, "
@@ -1095,11 +1766,14 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
         &rho_c, &Thm_c, &u_c, &v_c, &w_c,
         &ql_c, &du_s, &dv_s, &dw_s, &tTh_c,
         &dzc_c, &dzw_c, &spc_c, &spw_c, &fcor_c,
-        &thm_s, &a_p_s, &rho_tot_s, &th_lin2, &u_mean, &v_mean,
-        &uv_flux4, &rho_xy2, &cell_slow4, &hevi_w0_4, &hevi_w1_4,
+        &thm_s, &a_p_s, &rho_tot_s, &th_lin2, &prep_scale, &u_mean, &v_mean,
+        &uv_tot2, &hevi_w_f4,
         &fx_acc, &fy_acc, &fz_acc
     }}) {{
         TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "crm_rk3_hevi_sm_loop: float32 tensor invalid");
+    }}
+    for (const auto* tp : {{&c_anom_h4, &th_slow_h4, &hevi_w_h4}}) {{
+        TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->element_size() == 4, "crm_rk3_hevi_sm_loop: packed 32-bit tensor invalid");
     }}
     const c10::cuda::CUDAGuard device_guard(rho0_c.device());
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
@@ -1125,13 +1799,14 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
     float* aps_p  = a_p_s.data_ptr<float>();
     float* rts_p  = rho_tot_s.data_ptr<float>();
     float2* thl_p = reinterpret_cast<float2*>(th_lin2.data_ptr<float>());
+    float* psc_p  = prep_scale.data_ptr<float>();
     float* um_p   = u_mean.data_ptr<float>();
     float* vm_p   = v_mean.data_ptr<float>();
-    float4* uvf_p = reinterpret_cast<float4*>(uv_flux4.data_ptr<float>());
-    float2* rxy_p = reinterpret_cast<float2*>(rho_xy2.data_ptr<float>());
-    float4* cs4_p = reinterpret_cast<float4*>(cell_slow4.data_ptr<float>());
-    float4* hw0_p = reinterpret_cast<float4*>(hevi_w0_4.data_ptr<float>());
-    float2* hw1_p = reinterpret_cast<float2*>(hevi_w1_4.data_ptr<float>());
+    float2* uv2_p = reinterpret_cast<float2*>(uv_tot2.data_ptr<float>());
+    ::uint2* cah_p = reinterpret_cast<::uint2*>(c_anom_h4.data_ptr());
+    ::uint2* tsh_p = reinterpret_cast<::uint2*>(th_slow_h4.data_ptr());
+    float4* hwf_p = reinterpret_cast<float4*>(hevi_w_f4.data_ptr<float>());
+    ::uint2* hwh_p = reinterpret_cast<::uint2*>(hevi_w_h4.data_ptr());
     float* fxa_p  = fx_acc.data_ptr<float>();
     float* fya_p  = fy_acc.data_ptr<float>();
     float* fza_p  = fz_acc.data_ptr<float>();
@@ -1180,33 +1855,52 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
     int64_t out_slot = safe_init;
 
     if (ny >= 2 && nx >= 2 && nz >= 2 && nz <= 64) {{
+        constexpr size_t kCoop886Smem = 20056ULL * sizeof(float);
         static int s_l2_bytes[32] = {{}};
         static int s_sm_cnt[32] = {{}};
         static int s_coop_ok[32] = {{}};
         static int s_coop_bps48[32] = {{}};
         static int s_coop_bps64[32] = {{}};
+        static int s_coop_bps887[32] = {{}};
         static int s_h16_bps[32] = {{}};
         static int s_h12_bps[32] = {{}};
         static int s_h8_bps[32] = {{}};
+        static int s_h888_bps[32] = {{}};
+        static int s_h886_bps[32] = {{}};
+        static int s_h884_bps[32] = {{}};
         const int dev_id = static_cast<int>(device_guard.current_device().index());
         int l2_bytes = (dev_id >= 0 && dev_id < 32) ? s_l2_bytes[dev_id] : 0;
         int sm_cnt = (dev_id >= 0 && dev_id < 32) ? s_sm_cnt[dev_id] : 0;
         int coop_ok = (dev_id >= 0 && dev_id < 32) ? s_coop_ok[dev_id] : -1;
         int bps48 = (dev_id >= 0 && dev_id < 32) ? s_coop_bps48[dev_id] : 0;
         int bps64 = (dev_id >= 0 && dev_id < 32) ? s_coop_bps64[dev_id] : 0;
+        int bps887 = (dev_id >= 0 && dev_id < 32) ? s_coop_bps887[dev_id] : 0;
         int h16_bps = (dev_id >= 0 && dev_id < 32) ? s_h16_bps[dev_id] : 0;
         int h12_bps = (dev_id >= 0 && dev_id < 32) ? s_h12_bps[dev_id] : 0;
         int h8_bps = (dev_id >= 0 && dev_id < 32) ? s_h8_bps[dev_id] : 0;
+        int h888_bps = (dev_id >= 0 && dev_id < 32) ? s_h888_bps[dev_id] : 0;
+        int h886_bps = (dev_id >= 0 && dev_id < 32) ? s_h886_bps[dev_id] : 0;
+        int h884_bps = (dev_id >= 0 && dev_id < 32) ? s_h884_bps[dev_id] : 0;
         if (l2_bytes <= 0 || sm_cnt <= 0 || coop_ok < 0) {{
             cudaDeviceGetAttribute(&l2_bytes, cudaDevAttrL2CacheSize, dev_id);
             cudaDeviceGetAttribute(&sm_cnt, cudaDevAttrMultiProcessorCount, dev_id);
             cudaDeviceGetAttribute(&coop_ok, cudaDevAttrCooperativeLaunch, dev_id);
             if (l2_bytes <= 0) l2_bytes = 6 * 1024 * 1024;
             if (sm_cnt <= 0) sm_cnt = 108;
+            cudaFuncSetAttribute(aoba_k::crm_fast_uv_hevi_tile8x4x16, cudaFuncAttributePreferredSharedMemoryCarveout, 50);
+            cudaFuncSetAttribute(aoba_k::crm_fast_uv_hevi_tile8x8x6, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+            cudaFuncSetAttribute(aoba_k::crm_fast_uv_hevi_tile8x8x4, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+            cudaFuncSetAttribute(aoba_k::crm_fast_uv_hevi_tile8x8x8, cudaFuncAttributePreferredSharedMemoryCarveout, 50);
             if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h16_bps, aoba_k::crm_fast_uv_hevi_tile8x4x16, 512, 0) != cudaSuccess) h16_bps = 1;
             if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h12_bps, aoba_k::crm_fast_uv_hevi_tile8x4x12, 384, 0) != cudaSuccess) h12_bps = 1;
             if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h8_bps, aoba_k::crm_fast_uv_hevi_tile8x4x8, 256, 0) != cudaSuccess) h8_bps = 2;
+            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h888_bps, aoba_k::crm_fast_uv_hevi_tile8x8x8, 512, 0) != cudaSuccess) h888_bps = 1;
+            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h886_bps, aoba_k::crm_fast_uv_hevi_tile8x8x6, 384, 0) != cudaSuccess) h886_bps = 2;
+            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&h884_bps, aoba_k::crm_fast_uv_hevi_tile8x8x4, 256, 0) != cudaSuccess) h884_bps = 2;
             if (coop_ok > 0) {{
+                cudaFuncSetAttribute(aoba_k::crm_fast_uv_hevi_coop_tile8x8x6, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+                cudaFuncSetAttribute(aoba_k::crm_fast_uv_hevi_coop_tile8x8x6, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(kCoop886Smem));
+                if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps887, aoba_k::crm_fast_uv_hevi_coop_tile8x8x6, 384, kCoop886Smem) != cudaSuccess) bps887 = 0;
                 if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps48, aoba_k::crm_fast_uv_hevi_coop_tile8x4x8, 256, 0) != cudaSuccess) bps48 = 0;
                 if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps64, aoba_k::crm_fast_uv_hevi_coop_tile8x4x8_64, 256, 0) != cudaSuccess) bps64 = 0;
             }}
@@ -1216,30 +1910,72 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                 s_coop_ok[dev_id] = (coop_ok > 0) ? 1 : 0;
                 s_coop_bps48[dev_id] = bps48;
                 s_coop_bps64[dev_id] = bps64;
+                s_coop_bps887[dev_id] = bps887;
                 s_h16_bps[dev_id] = h16_bps;
                 s_h12_bps[dev_id] = h12_bps;
                 s_h8_bps[dev_id] = h8_bps;
+                s_h888_bps[dev_id] = h888_bps;
+                s_h886_bps[dev_id] = h886_bps;
+                s_h884_bps[dev_id] = h884_bps;
             }}
         }}
         const char* ev = std::getenv("AOBA_CRM_L2_CHUNK_COLS");
         const int64_t env_b = (ev && *ev) ? static_cast<int64_t>(std::atoi(ev)) : 0;
         const char* evc = std::getenv("AOBA_ENABLE_COOP_HEVI");
         const char* evd = std::getenv("AOBA_DISABLE_COOP_HEVI");
-        const int enable_coop = (evc && *evc == '1' && !(evd && *evd == '1')) ? 1 : 0;
+        const int force_coop = (evc && *evc == '1') ? 1 : 0;
+        const int dis_coop = ((evd && *evd == '1') || (evc && *evc == '0')) ? 1 : 0;
         const char* evw = std::getenv("AOBA_CRM_HEVI_WARPS_Z");
-        const int wv = (evw && *evw) ? std::atoi(evw) : 16;
-        const int hevi_wz = (wv == 8 || wv == 12 || wv == 16) ? wv : 16;
+        int hevi_wz = 16;
+        if (evw && *evw) {{
+            const int wv = std::atoi(evw);
+            hevi_wz = (wv == 8 || wv == 12 || wv == 16) ? wv : 16;
+        }} else if (nz <= 48 && h12_bps >= 2 && h16_bps < 2) {{
+            hevi_wz = 12;
+        }}
+        const char* evtm = std::getenv("AOBA_CRM_HEVI_TILE_MODE");
+        const char* evtz = std::getenv("AOBA_FORCE_CRM_TZ8");
+        const bool force_tz8 = (evtz && *evtz == '1');
+        const bool has_explicit_wz = (evw && *evw);
+        int tmode = 3; // 0=8x8x8, 1=8x8x4, 2=8x8, 3=8x4, 4=8x8x6
+        if (evtm && *evtm && nz <= 48) {{
+            if (std::strcmp(evtm, "8x8x6") == 0) tmode = 4;
+            else if (std::strcmp(evtm, "8x8x8") == 0) tmode = 0;
+            else if (std::strcmp(evtm, "8x8x4") == 0) tmode = 1;
+            else if (std::strcmp(evtm, "8x8") == 0) tmode = 2;
+            else tmode = 3;
+        }} else if (evtm && std::strcmp(evtm, "8x8") == 0) {{
+            tmode = 2;
+        }} else {{
+            tmode = 3;
+        }}
         const int64_t tiles_x8 = (nx + 7) / 8;
         const int64_t tiles_y4 = (ny + 3) / 4;
+        const int64_t tiles_y8 = (ny + 7) / 8;
+        const int64_t tiles_c88 = tiles_x8 * tiles_y8;
         const int64_t tiles_per_col_hevi = tiles_x8 * tiles_y4;
+        const int64_t active_tiles_per_col = (tmode == 3) ? tiles_per_col_hevi : tiles_c88;
+        const bool can_coop_887 = (dis_coop == 0) && (force_coop > 0) && (coop_ok > 0) && (nz <= 46) && (bps887 >= 2) && (tiles_c88 > 0);
+        const int64_t max_coop_887 = can_coop_887 ? ((static_cast<int64_t>(bps887) * static_cast<int64_t>(sm_cnt)) / tiles_c88) : 0;
         const int bps = (nz <= 48) ? bps48 : bps64;
-        const int64_t max_coop_cols = (coop_ok > 0 && enable_coop > 0 && bps > 0) ? ((static_cast<int64_t>(bps) * static_cast<int64_t>(sm_cnt)) / tiles_per_col_hevi) : 0;
+        const int64_t max_coop_848 = (dis_coop == 0 && force_coop > 0 && coop_ok > 0 && bps > 0 && tiles_per_col_hevi > 0)
+            ? ((static_cast<int64_t>(bps) * static_cast<int64_t>(sm_cnt)) / tiles_per_col_hevi)
+            : 0;
         int64_t b_col = n_col;
+        bool use_coop_887 = false;
         bool use_coop = false;
-        if (max_coop_cols >= 1) {{
+        if (max_coop_887 >= 1 && (n_col <= max_coop_887 || force_coop > 0)) {{
             use_coop = true;
-            const int64_t l2_max_c = std::max<int64_t>(1, static_cast<int64_t>(0.85 * static_cast<double>(l2_bytes)) / std::max<int64_t>(nz * stride_c * 112LL, 1LL));
-            int64_t cap_b = (env_b > 0) ? std::min<int64_t>(max_coop_cols, env_b) : std::min<int64_t>(max_coop_cols, l2_max_c);
+            use_coop_887 = true;
+            const int64_t l2_max_c = std::max<int64_t>(1, static_cast<int64_t>(0.92 * static_cast<double>(l2_bytes)) / std::max<int64_t>(nz * stride_c * 64LL, 1LL));
+            int64_t cap_b = (env_b > 0) ? std::min<int64_t>(max_coop_887, env_b) : std::min<int64_t>(max_coop_887, l2_max_c);
+            cap_b = std::max<int64_t>(1, std::min<int64_t>(n_col, cap_b));
+            const int64_t n_chunks = (n_col + cap_b - 1) / cap_b;
+            b_col = (n_col + n_chunks - 1) / n_chunks;
+        }} else if (max_coop_848 >= 1) {{
+            use_coop = true;
+            const int64_t l2_max_c = std::max<int64_t>(1, static_cast<int64_t>(0.85 * static_cast<double>(l2_bytes)) / std::max<int64_t>(nz * stride_c * 88LL, 1LL));
+            int64_t cap_b = (env_b > 0) ? std::min<int64_t>(max_coop_848, env_b) : std::min<int64_t>(max_coop_848, l2_max_c);
             cap_b = std::max<int64_t>(1, std::min<int64_t>(n_col, cap_b));
             const int64_t n_chunks = (n_col + cap_b - 1) / cap_b;
             b_col = (n_col + n_chunks - 1) / n_chunks;
@@ -1249,15 +1985,16 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
             b_col = std::min<int64_t>(n_col, env_b);
         }} else {{
             const int bps_h = (nz <= 48) ? ((hevi_wz == 16) ? h16_bps : ((hevi_wz == 12) ? h12_bps : h8_bps)) : 1;
-            const int64_t col_ws_bytes = nz * stride_c * 112LL;
-            if (l2_bytes > 0 && bps_h > 0 && sm_cnt > 0 && tiles_per_col_hevi > 0 &&
-                n_col * col_ws_bytes > static_cast<int64_t>(0.65 * static_cast<double>(l2_bytes))) {{
-                const int64_t wave_blocks = static_cast<int64_t>(bps_h) * static_cast<int64_t>(sm_cnt);
-                const int64_t wave1_cols = wave_blocks / tiles_per_col_hevi;
+            const int bps_active = (tmode == 4) ? h886_bps : ((tmode == 0) ? h888_bps : ((tmode == 1) ? h884_bps : ((tmode == 2) ? 2 : bps_h)));
+            const int64_t col_ws_bytes = nz * stride_c * 88LL;
+            if (l2_bytes > 0 && bps_active > 0 && sm_cnt > 0 && active_tiles_per_col > 0 &&
+                n_col * col_ws_bytes > static_cast<int64_t>(0.80 * static_cast<double>(l2_bytes))) {{
+                const int64_t wave_blocks = static_cast<int64_t>(bps_active) * static_cast<int64_t>(sm_cnt);
+                const int64_t wave1_cols = wave_blocks / active_tiles_per_col;
                 const int64_t l2_fit_cols = std::max<int64_t>(
-                    1, static_cast<int64_t>(0.55 * static_cast<double>(l2_bytes)) / std::max<int64_t>(col_ws_bytes, 1LL));
+                    1, static_cast<int64_t>(0.80 * static_cast<double>(l2_bytes)) / std::max<int64_t>(col_ws_bytes, 1LL));
                 int64_t cap_b = n_col;
-                if (wave1_cols >= 1 && (wave1_cols * tiles_per_col_hevi * 4 >= wave_blocks * 3)) {{
+                if (wave1_cols >= 1 && (wave1_cols * active_tiles_per_col * 4 >= wave_blocks * 3)) {{
                     cap_b = std::max<int64_t>(1, std::min<int64_t>(wave1_cols, l2_fit_cols));
                 }} else if (l2_fit_cols < n_col) {{
                     cap_b = l2_fit_cols;
@@ -1277,7 +2014,8 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
             const unsigned int grd_uv_c = static_cast<unsigned int>(nz * cur_b) * tiles_uv;
             const unsigned int grd_wh_c = static_cast<unsigned int>(n_int * cur_b) * tiles_uv;
             const unsigned int grd_hf_c = static_cast<unsigned int>((M_s + 31) / 32);
-            const unsigned int grd_tl_c = static_cast<unsigned int>(cur_b * tiles_per_col_hevi);
+            const unsigned int grd_tl_c = static_cast<unsigned int>(cur_b * active_tiles_per_col);
+            const unsigned int grd_coop_c = static_cast<unsigned int>(cur_b * (use_coop_887 ? tiles_c88 : tiles_per_col_hevi));
             const aoba_k::aoba_ulong4 udim_th_c{{static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(stride_c), static_cast<unsigned long long>(col_0)}};
             const aoba_k::aoba_ulong4 usuv_c{{static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(u_suv_flg[1]), static_cast<unsigned long long>(k_sp0), static_cast<unsigned long long>((col_0 << 16) | cur_b)}};
             const aoba_k::aoba_ulong4 uwh_c{{static_cast<unsigned long long>(dz_cols), static_cast<unsigned long long>(col_0), static_cast<unsigned long long>(cur_b), 0ULL}};
@@ -1304,7 +2042,7 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                     const float* w_st = w_s_arr[s_stage];
 
                     aoba_k::crm_stage_thermo_chunk<<<grd_th_c, 256u, 0, stream>>>(
-                        r_st, T_st, ql_p, thms_p, aps_p, rts_p, thl_p,
+                        r_st, T_st, ql_p, thms_p, aps_p, rts_p, thl_p, psc_p,
                         udim_th_c, static_cast<aoba_k::uint>(cur_b), fth4
                     );
                     if (k_sp0 < nz) {{
@@ -1318,20 +2056,26 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                     const float4 fsuv = make_float4(dx, dy, dtau_f, 0.0f);
                     aoba_k::crm_stage_uv_tile16x8<<<grd_uv_c, 128u, 0, stream>>>(
                         r_st, rts_p, thms_p, aps_p, ql_p, u_st, v_st, w_st, dus_p, dvs_p, tTh_p,
-                        um_p, vm_p, dzw_p, spc_p, fcor_p, uvf_p, rxy_p, cs4_p, udim4, usuv_c, fsuv
+                        um_p, vm_p, dzw_p, spc_p, fcor_p, uv2_p, cah_p, tsh_p, psc_p, udim4, usuv_c, fsuv
                     );
                     const float4 fwh0 = make_float4(dt_ac_f, beta_hevi, gravity, dx);
                     const float4 fwh1 = make_float4(dy, dtau_f, 0.0f, 0.0f);
                     aoba_k::crm_stage_w_hevi_tile16x8<<<grd_wh_c, 128u, 0, stream>>>(
-                        r_st, rts_p, thms_p, aps_p, thl_p, cs4_p, u_st, v_st, w_st, dws_p,
-                        dzc_p, dzw_p, spw_p, hw0_p, hw1_p, udim4, uwh_c, fwh0, fwh1
+                        r_st, rts_p, thms_p, aps_p, thl_p, ql_p, u_st, v_st, w_st, dws_p,
+                        dzc_p, dzw_p, spw_p, hwf_p, hwh_p, psc_p, udim4, uwh_c, fwh0, fwh1
                     );
-                    aoba_k::crm_stage_hevi_factor_pack<<<grd_hf_c, 32u, 0, stream>>>(
-                        hw0_p, hw1_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M_s)
-                    );
+                    if (n_int <= 64) {{
+                        aoba_k::crm_stage_hevi_factor_pack_tz8<<<grd_hf_c, 256u, 0, stream>>>(
+                            hwf_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M_s)
+                        );
+                    }} else {{
+                        aoba_k::crm_stage_hevi_factor_pack<<<grd_hf_c, 32u, 0, stream>>>(
+                            hwf_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M_s)
+                        );
+                    }}
 
                     const bool accum_st = (stage_idx == 2);
-                    const float4 ft0 = make_float4(dt_ac_f, beta_hevi, 0.0f, 0.0f);
+                    const float4 ft0 = make_float4(dt_ac_f, beta_hevi, gravity, 0.0f);
                     const float4 ft1 = make_float4(inv_dx, inv_dy, flux_scale, 0.0f);
                     if (use_coop && n_ac >= 2) {{
                         const unsigned long long first_acc_mode = accum_st ? ((sub_i == 0) ? 1ULL : 2ULL) : 0ULL;
@@ -1363,15 +2107,19 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                             &p_rin, &p_Tin, &p_uin, &p_vin, &p_win,
                             &p_rb0, &p_Tb0, &p_ub0, &p_vb0, &p_wb0,
                             &p_rb1, &p_Tb1, &p_ub1, &p_vb1, &p_wb1,
-                            &uvf_p, &rxy_p, &cs4_p, &thl_p, &hw0_p, &hw1_p,
-                            &dzc_p, &dzw_p, &spw_p,
+                            &uv2_p, &cah_p, &tsh_p, &thl_p, &hwf_p, &hwh_p, &psc_p,
+                            &dzc_p, &dzw_p, &spw_p, &ql_p,
                             &fxa_p, &fya_p, &fza_p,
                             &udim_arg, &ucoop_arg, &ft0_arg, &ft1_arg
                         }};
-                        void* coop_fn = (nz <= 48)
-                            ? reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x4x8)
-                            : reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x4x8_64);
-                        cudaError_t cerr = cudaLaunchCooperativeKernel(coop_fn, dim3(grd_tl_c), dim3(256u), coop_args, 0, stream);
+                        void* coop_fn = use_coop_887
+                            ? reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x8x6)
+                            : ((nz <= 48)
+                                ? reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x4x8)
+                                : reinterpret_cast<void*>(aoba_k::crm_fast_uv_hevi_coop_tile8x4x8_64));
+                        const unsigned int coop_bdim = use_coop_887 ? 384u : 256u;
+                        const size_t coop_smem = use_coop_887 ? kCoop886Smem : 0ULL;
+                        cudaError_t cerr = cudaLaunchCooperativeKernel(coop_fn, dim3(grd_coop_c), dim3(coop_bdim), coop_args, coop_smem, stream);
                         TORCH_CHECK(cerr == cudaSuccess, "crm_fast_uv_hevi_coop launch failed: ", cudaGetErrorString(cerr));
                         s_stage = ((n_ac & 1) != 0) ? b0 : b1;
                     }} else {{
@@ -1380,25 +2128,53 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                         for (int64_t ac_i = 0; ac_i < n_ac; ++ac_i) {{
                             const unsigned long long acc_mode = accum_st ? ((sub_i == 0 && ac_i == 0) ? 1ULL : 2ULL) : 0ULL;
                             const aoba_k::aoba_ulong4 utflg{{static_cast<unsigned long long>(dz_cols), acc_mode, static_cast<unsigned long long>(col_0), static_cast<unsigned long long>(cur_b)}};
-                            if (nz <= 48) {{
+                            if (tmode == 4 && nz <= 48) {{
+                                aoba_k::crm_fast_uv_hevi_tile8x8x6<<<grd_tl_c, 384u, 0, stream>>>(
+                                    rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                    uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
+                                    rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                    fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                );
+                            }} else if (tmode == 0 && nz <= 48) {{
+                                aoba_k::crm_fast_uv_hevi_tile8x8x8<<<grd_tl_c, 512u, 0, stream>>>(
+                                    rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                    uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
+                                    rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                    fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                );
+                            }} else if (tmode == 1 && nz <= 48) {{
+                                aoba_k::crm_fast_uv_hevi_tile8x8x4<<<grd_tl_c, 256u, 0, stream>>>(
+                                    rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                    uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
+                                    rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                    fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                );
+                            }} else if (tmode == 2) {{
+                                aoba_k::crm_fast_uv_hevi_tile8x8<<<grd_tl_c, 64u, 0, stream>>>(
+                                    rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
+                                    uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
+                                    rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
+                                    fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
+                                );
+                            }} else if (nz <= 48) {{
                                 if (hevi_wz == 16) {{
                                     aoba_k::crm_fast_uv_hevi_tile8x4x16<<<grd_tl_c, 512u, 0, stream>>>(
                                         rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
-                                        uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                        uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
                                         rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
                                         fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
                                     );
                                 }} else if (hevi_wz == 12) {{
                                     aoba_k::crm_fast_uv_hevi_tile8x4x12<<<grd_tl_c, 384u, 0, stream>>>(
                                         rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
-                                        uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                        uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
                                         rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
                                         fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
                                     );
                                 }} else {{
                                     aoba_k::crm_fast_uv_hevi_tile8x4x8<<<grd_tl_c, 256u, 0, stream>>>(
                                         rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
-                                        uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                        uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
                                         rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
                                         fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
                                     );
@@ -1406,7 +2182,7 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
                             }} else {{
                                 aoba_k::crm_fast_uv_hevi_tile8x4x8_64<<<grd_tl_c, 256u, 0, stream>>>(
                                     rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
-                                    uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                                    uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
                                     rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
                                     fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
                                 );
@@ -1446,9 +2222,10 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
             const float* v_st = v_s_arr[s_stage];
             const float* w_st = w_s_arr[s_stage];
 
+            const aoba_k::aoba_ulong4 udim_thp{{static_cast<unsigned long long>(nz), static_cast<unsigned long long>(n_col), static_cast<unsigned long long>(stride_c), 0ULL}};
             aoba_k::crm_stage_thermo_pack<<<grd_th, blk_th, 0, stream>>>(
-                r_st, T_st, ql_p, thms_p, aps_p, rts_p, thl_p,
-                static_cast<aoba_k::uint>(total_pts), fth4
+                r_st, T_st, ql_p, thms_p, aps_p, rts_p, thl_p, psc_p,
+                udim_thp, fth4
             );
             if (k_sp0 < nz) {{
                 const int64_t n_ksp = nz - k_sp0;
@@ -1460,29 +2237,36 @@ int64_t launch_crm_rk3_hevi_sm_loop({_crm_sm_sig}) {{
             const float4 fsuv = make_float4(dx, dy, dtau_f, 0.0f);
             aoba_k::crm_stage_uv_pack<<<grd_uv, blk_uv, 0, stream>>>(
                 r_st, rts_p, thms_p, aps_p, ql_p, u_st, v_st, w_st, dus_p, dvs_p, tTh_p,
-                um_p, vm_p, dzw_p, spc_p, fcor_p, uvf_p, rxy_p, cs4_p, udim4, usuv4, fsuv
+                um_p, vm_p, dzw_p, spc_p, fcor_p, uv2_p, cah_p, tsh_p, psc_p, udim4, usuv4, fsuv
             );
             const float4 fwh0 = make_float4(dt_ac_f, beta_hevi, gravity, dx);
             const float4 fwh1 = make_float4(dy, dtau_f, 0.0f, 0.0f);
             aoba_k::crm_stage_w_hevi_pack<<<grd_wh, blk_wh, 0, stream>>>(
-                r_st, rts_p, thms_p, aps_p, thl_p, cs4_p, u_st, v_st, w_st, dws_p,
-                dzc_p, dzw_p, spw_p, hw0_p, hw1_p, udim4, static_cast<aoba_k::uint>(dz_cols), fwh0, fwh1
+                r_st, rts_p, thms_p, aps_p, thl_p, ql_p, u_st, v_st, w_st, dws_p,
+                dzc_p, dzw_p, spw_p, hwf_p, hwh_p, psc_p, udim4, static_cast<aoba_k::uint>(dz_cols), fwh0, fwh1
             );
-            aoba_k::crm_stage_hevi_factor_pack<<<grd_hf, blk_hf, 0, stream>>>(
-                hw0_p, hw1_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M)
-            );
+            if (n_int <= 64) {{
+                const unsigned int grd_hf_tz = static_cast<unsigned int>((M + 31) / 32);
+                aoba_k::crm_stage_hevi_factor_pack_tz8<<<grd_hf_tz, 256u, 0, stream>>>(
+                    hwf_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M)
+                );
+            }} else {{
+                aoba_k::crm_stage_hevi_factor_pack<<<grd_hf, blk_hf, 0, stream>>>(
+                    hwf_p, static_cast<aoba_k::uint>(n_int), static_cast<aoba_k::uint>(M)
+                );
+            }}
 
             int64_t cur_ac = s_in;
             int64_t nxt_ac = b0;
             const bool accum_st = (stage_idx == 2);
-            const float4 ft0 = make_float4(dt_ac_f, beta_hevi, 0.0f, 0.0f);
+            const float4 ft0 = make_float4(dt_ac_f, beta_hevi, gravity, 0.0f);
             const float4 ft1 = make_float4(inv_dx, inv_dy, flux_scale, 0.0f);
             for (int64_t ac_i = 0; ac_i < n_ac; ++ac_i) {{
                 const unsigned long long acc_mode = accum_st ? ((sub_i == 0 && ac_i == 0) ? 1ULL : 2ULL) : 0ULL;
                 const aoba_k::aoba_ulong4 utflg{{static_cast<unsigned long long>(dz_cols), acc_mode, 0ULL, 0ULL}};
                 aoba_k::crm_fast_uv_hevi_tile8x8<<<grd_tl, blk_tl, 0, stream>>>(
                     rho_s_arr[cur_ac], Thm_s_arr[cur_ac], u_s_arr[cur_ac], v_s_arr[cur_ac], w_s_arr[cur_ac],
-                    uvf_p, rxy_p, cs4_p, thl_p, hw0_p, hw1_p, dzc_p, dzw_p, spw_p,
+                    uv2_p, cah_p, tsh_p, thl_p, hwf_p, hwh_p, psc_p, dzc_p, dzw_p, spw_p, ql_p,
                     rho_s_arr[nxt_ac], Thm_s_arr[nxt_ac], u_s_arr[nxt_ac], v_s_arr[nxt_ac], w_s_arr[nxt_ac],
                     fxa_p, fya_p, fza_p, udim4, utflg, ft0, ft1
                 );
@@ -1521,11 +2305,12 @@ void launch_crm_3d_fct_11_sm({_fct_sm_sig}) {{
     for (const auto* tp : {{
         &q0_i, &q1_i, &q2_i, &q3_i, &q4_i, &q5_i, &q6_i, &q7_i, &q8_i, &q9_i, &q10_i,
         &rho_old, &rho_new, &fx, &fy, &fz, &dz_c, &c_star,
-        &ax, &ay, &az, &q_td, &r_pm,
+        &ax, &ay, &az, &q_td,
         &q0_o, &q1_o, &q2_o, &q3_o, &q4_o, &q5_o, &q6_o, &q7_o, &q8_o, &q9_o, &q10_o
     }}) {{
         TORCH_CHECK(tp->is_cuda() && tp->is_contiguous() && tp->scalar_type() == torch::kFloat32, "crm_3d_fct_11_sm: float32 tensor invalid");
     }}
+    TORCH_CHECK(r_pm.is_cuda() && r_pm.is_contiguous() && r_pm.element_size() == 4, "crm_3d_fct_11_sm: r_pm 32-bit tensor invalid");
     const c10::cuda::CUDAGuard device_guard(rho_new.device());
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
@@ -1551,7 +2336,7 @@ void launch_crm_3d_fct_11_sm({_fct_sm_sig}) {{
     float* ay_p = ay.data_ptr<float>();
     float* az_p = az.data_ptr<float>();
     float* qtd_p = q_td.data_ptr<float>();
-    float2* rpm_p = reinterpret_cast<float2*>(r_pm.data_ptr<float>());
+    aoba_k::uint* rpm_p = reinterpret_cast<aoba_k::uint*>(r_pm.data_ptr());
 
     const int64_t n_col = u_prep[0];
     const int64_t dz_cols = u_prep[1];
@@ -1593,8 +2378,8 @@ void launch_crm_3d_fct_11_sm({_fct_sm_sig}) {{
             const char* ev = std::getenv("AOBA_CRM_FCT_L2_CHUNK_COLS");
             env_bf = (ev && *ev) ? std::max<int64_t>(std::atoi(ev), 0) : 0;
         }}
-        const int64_t bytes_per_fct_col = nz * stride_c * (std::min<int64_t>(4, n_tr) * 28LL + 36LL);
-        const int64_t l2_budget = static_cast<int64_t>(0.62 * static_cast<double>(l2_bytes));
+        const int64_t bytes_per_fct_col = nz * stride_c * (std::min<int64_t>(4, n_tr) * 24LL + 32LL);
+        const int64_t l2_budget = static_cast<int64_t>(0.92 * static_cast<double>(l2_bytes));
         int64_t b_col = n_col;
         if (env_bf > 0) {{
             b_col = std::min<int64_t>(n_col, env_bf);
@@ -1727,6 +2512,9 @@ _CONVERTER_BY_KIND = {
     "f32x4_ptr": _conv_f32,
     "i32_const_ptr": _conv_i32,
     "u32_const_ptr": _conv_u32,
+    "u32_ptr": _conv_u32,
+    "u32x2_const_ptr": _conv_u32,
+    "u32x2_ptr": _conv_u32,
     "u8_const_ptr": _conv_u8,
     "u8_ptr": _conv_u8,
     "uint": int,
@@ -1899,14 +2687,17 @@ _HOST_CPP_SHIM = r"""
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
 
 struct float2 { float x, y; };
 struct float4 { float x, y, z, w; };
+struct uint2 { uint32_t x, y; };
 inline float2 make_float2(float x, float y) { return float2{x, y}; }
 inline float4 make_float4(float x, float y, float z, float w) { return float4{x, y, z, w}; }
+inline uint2 make_uint2(uint32_t x, uint32_t y) { return uint2{x, y}; }
 
 namespace aoba_sim {
 struct SpinBarrier {
@@ -2043,6 +2834,56 @@ AOBA_DEVICE float2 aoba_float2(float x, float y) { return make_float2(x, y); }
 AOBA_DEVICE float2 aoba_float2(float v) { return make_float2(v, v); }
 AOBA_DEVICE float4 aoba_float4(float x, float y, float z, float w) { return make_float4(x, y, z, w); }
 AOBA_DEVICE float4 aoba_float4(float v) { return make_float4(v, v, v, v); }
+AOBA_DEVICE uint pack_h2(float a, float b) {
+    return static_cast<uint>(f2h(a).bits) | (static_cast<uint>(f2h(b).bits) << 16u);
+}
+AOBA_DEVICE void unpack_h2(uint u, float &a, float &b) {
+    a = h2f(half{static_cast<uint16_t>(u & 0xFFFFu)});
+    b = h2f(half{static_cast<uint16_t>(u >> 16u)});
+}
+AOBA_DEVICE float2 unpack_h2(uint u) {
+    float a, b;
+    unpack_h2(u, a, b);
+    return make_float2(a, b);
+}
+AOBA_DEVICE uint2 pack_h4(float a, float b, float c, float d) {
+    return make_uint2(pack_h2(a, b), pack_h2(c, d));
+}
+AOBA_DEVICE void unpack_h4(uint2 u, float &a, float &b, float &c, float &d) {
+    unpack_h2(u.x, a, b);
+    unpack_h2(u.y, c, d);
+}
+AOBA_DEVICE float4 unpack_h4(uint2 u) {
+    float a, b, c, d;
+    unpack_h4(u, a, b, c, d);
+    return make_float4(a, b, c, d);
+}
+AOBA_DEVICE uint pack_u16_2(float a, float b) {
+    uint ia = static_cast<uint>(std::fmin(std::fmax(a, 0.0f) * 65535.0f + 0.5f, 65535.0f));
+    uint ib = static_cast<uint>(std::fmin(std::fmax(b, 0.0f) * 65535.0f + 0.5f, 65535.0f));
+    return ia | (ib << 16u);
+}
+AOBA_DEVICE void unpack_u16_2(uint u, float &a, float &b) {
+    a = static_cast<float>(u & 0xFFFFu) * (1.0f / 65535.0f);
+    b = static_cast<float>(u >> 16u) * (1.0f / 65535.0f);
+}
+AOBA_DEVICE float2 unpack_u16_2(uint u) {
+    return make_float2(
+        static_cast<float>(u & 0xFFFFu) * (1.0f / 65535.0f),
+        static_cast<float>(u >> 16u) * (1.0f / 65535.0f)
+    );
+}
+AOBA_DEVICE uint2 pack_u2(uint a, uint b) { return make_uint2(a, b); }
+AOBA_DEVICE uint f32_to_u32(float v) {
+    uint u = 0u;
+    std::memcpy(&u, &v, sizeof(u));
+    return u;
+}
+AOBA_DEVICE float u32_to_f32(uint u) {
+    float v = 0.0f;
+    std::memcpy(&v, &u, sizeof(v));
+    return v;
+}
 
 AOBA_DEVICE float aoba_shfl(float val, uint src_lane) {
     const uint w = aoba_sim::tl_tid >> 5u;
@@ -2135,6 +2976,15 @@ AOBA_DEVICE bool isinf(float x) { return std::isinf(x); }
             elif p.kind == "u32_const_ptr":
                 c_params.append(f"const uint32_t* {p.name}")
                 call_args.append(p.name)
+            elif p.kind == "u32_ptr":
+                c_params.append(f"uint32_t* {p.name}")
+                call_args.append(p.name)
+            elif p.kind == "u32x2_const_ptr":
+                c_params.append(f"const uint32_t* {p.name}")
+                call_args.append(f"reinterpret_cast<const uint2*>({p.name})")
+            elif p.kind == "u32x2_ptr":
+                c_params.append(f"uint32_t* {p.name}")
+                call_args.append(f"reinterpret_cast<uint2*>({p.name})")
             elif p.kind == "u8_const_ptr":
                 c_params.append(f"const uint8_t* {p.name}")
                 call_args.append(p.name)

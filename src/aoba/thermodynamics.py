@@ -124,6 +124,7 @@ def diagnose_pressure_temperature(
         and rho_d.shape == theta_m.shape == q_v.shape
         and rho_d.numel() >= 4096
         and not torch.is_grad_enabled()
+        and not torch.compiler.is_compiling()
     ):
         from aoba.kernels import can_use_elem_metal, dispatch_diagnose_p_T_metal
 
@@ -135,6 +136,62 @@ def diagnose_pressure_temperature(
     theta = theta_m / (1.0 + C.RV_OVER_RD * torch.clamp(q_v, min=0.0))
     temp = exner * theta
     return pres, exner, temp
+
+
+def diagnose_pressure_temperature_rh(
+    rho_d: torch.Tensor,
+    theta_m: torch.Tensor,
+    q_v: torch.Tensor,
+    *,
+    rh_max: float = 0.99,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Diagnose pressure ``p``, temperature ``T``, and clamped relative humidity ``RH`` in one pass."""
+    if (
+        rho_d.device.type in ("mps", "cuda")
+        and rho_d.dtype == torch.float32
+        and rho_d.shape == theta_m.shape == q_v.shape
+        and rho_d.numel() >= 4096
+        and not torch.is_grad_enabled()
+        and not torch.compiler.is_compiling()
+    ):
+        from aoba.kernels import can_use_elem_metal, dispatch_diagnose_p_T_rh_metal
+
+        if can_use_elem_metal(rho_d):
+            return dispatch_diagnose_p_T_rh_metal(rho_d, theta_m, q_v, rh_max=rh_max)
+    pres, _, temp = diagnose_pressure_temperature(rho_d, theta_m, q_v)
+    rh = torch.clamp(torch.clamp(q_v, min=0.0) / torch.clamp(qsat_mixed_val(temp, pres), min=1.0e-7), 0.0, float(rh_max))
+    return pres, temp, rh
+
+
+def diagnose_pressure_exner_thetav(
+    rho_d: torch.Tensor,
+    theta_m: torch.Tensor,
+    q_v: torch.Tensor,
+    q_c: torch.Tensor | None = None,
+    q_i: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Diagnose pressure ``p``, Exner ``Pi``, and virtual potential temperature ``theta_v`` in one pass."""
+    if (
+        rho_d.device.type in ("mps", "cuda")
+        and rho_d.dtype == torch.float32
+        and rho_d.shape == theta_m.shape == q_v.shape
+        and (q_c is None or q_c.shape == rho_d.shape)
+        and (q_i is None or q_i.shape == rho_d.shape)
+        and rho_d.numel() >= 4096
+        and not torch.is_grad_enabled()
+        and not torch.compiler.is_compiling()
+    ):
+        from aoba.kernels import can_use_elem_metal, dispatch_diagnose_p_ex_tv_metal
+
+        if can_use_elem_metal(rho_d):
+            return dispatch_diagnose_p_ex_tv_metal(rho_d, theta_m, q_v, q_c=q_c, q_i=q_i)
+    arg = torch.clamp(C.R_D * rho_d * theta_m / C.P_REF, min=1.0e-8)
+    exner = torch.pow(arg, C.R_D / C.CV_D)
+    pres = C.P_REF * arg * exner
+    qc_v = q_c if q_c is not None else 0.0
+    qi_v = q_i if q_i is not None else 0.0
+    theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_v - qi_v) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
+    return pres, exner, theta_v
 
 
 # AOBA Formulation Eqs. (3.4)-(3.8)

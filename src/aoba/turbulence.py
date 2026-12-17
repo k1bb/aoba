@@ -419,6 +419,7 @@ def step_mynn_level25(
     dt: float,
     return_hydrometeors: bool = False,
     do_sat_adj: bool = True,
+    return_km_kh: bool = True,
 ):
     """Advance vertical PBL mixing and prognostic doubled TKE `qke = q^2 = 2e` via MYNN Level 2.5.
 
@@ -447,6 +448,7 @@ def step_mynn_level25(
             shf_sfc=shf_sfc, evap_sfc=evap_sfc,
             dt=dt, mynn_consts=_MYNN_METAL_CONSTS,
             do_sat_adj=do_sat_adj,
+            return_km_kh=return_km_kh,
         )
         return res if return_hydrometeors else res[:7]
     q2 = torch.clamp(qke, min=2.0 * TKE_MIN)

@@ -46,6 +46,7 @@ def compute_orographic_drag_lott_miller(
     q_c: torch.Tensor | None = None,
     q_i: torch.Tensor | None = None,
     dx_m: float | None = None,
+    theta_v: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute cell-centered zonal & meridional accelerations `(du_oro_dt, dv_oro_dt)` `[Nz, N_cells]`.
 
@@ -58,11 +59,12 @@ def compute_orographic_drag_lott_miller(
     if dx_m is not None:
         r_og = max(float(dx_m), 1.0) / 25000.0
         g_wave_eff = G_WAVE * ((r_og * r_og) / (1.0 + r_og * r_og))
-    theta_v = theta_m
-    if q_v is not None:
-        qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
-        qi_t = q_i if q_i is not None else torch.zeros_like(q_v)
-        theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_t - qi_t) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
+    if theta_v is None:
+        theta_v = theta_m
+        if q_v is not None:
+            qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
+            qi_t = q_i if q_i is not None else torch.zeros_like(q_v)
+            theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_t - qi_t) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
     if can_use_crm_metal(rho_d) and rho_d.ndim == 2:
         return dispatch_oro_gwd_metal(
             rho_d=rho_d,

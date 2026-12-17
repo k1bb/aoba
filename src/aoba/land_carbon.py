@@ -403,12 +403,18 @@ def _sync_lai_and_shed_excess_leaf(
         torch.zeros_like(c_leaf_cur),
     ) * is_land_f
     d_c_germ = d_c_lit + d_c_soil
-    lc.c_lit_fast, lc.c_lit_fast_comp = _kahan_add(lc.c_lit_fast, -d_c_lit, lc.c_lit_fast_comp)
+
+    def _kahan_add_ip(pool: torch.Tensor, delta: torch.Tensor, comp: torch.Tensor) -> None:
+        s, c = _kahan_add(pool, delta, comp)
+        pool.copy_(s)
+        comp.copy_(c)
+
+    _kahan_add_ip(lc.c_lit_fast, -d_c_lit, lc.c_lit_fast_comp)
     c_s0_new, c_s0_comp_new = _kahan_add(lc.c_soil[0], -d_c_soil, lc.c_soil_comp[0])
-    lc.c_soil = torch.cat([c_s0_new.unsqueeze(0), lc.c_soil[1:]], dim=0)
-    lc.c_soil_comp = torch.cat([c_s0_comp_new.unsqueeze(0), lc.c_soil_comp[1:]], dim=0)
-    lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, 0.5 * d_c_germ, lc.c_leaf_comp)
-    lc.c_root, lc.c_root_comp = _kahan_add(lc.c_root, 0.5 * d_c_germ, lc.c_root_comp)
+    lc.c_soil[0].copy_(c_s0_new)
+    lc.c_soil_comp[0].copy_(c_s0_comp_new)
+    _kahan_add_ip(lc.c_leaf, 0.5 * d_c_germ, lc.c_leaf_comp)
+    _kahan_add_ip(lc.c_root, 0.5 * d_c_germ, lc.c_root_comp)
     if enable_nitrogen and lc.n_leaf is not None and lc.n_root is not None and lc.n_lit_fast is not None:
         assert lc.n_leaf_comp is not None and lc.n_root_comp is not None and lc.n_lit_fast_comp is not None
         n_lit_pos = torch.clamp(lc.n_lit_fast, min=0.0)
@@ -417,7 +423,7 @@ def _sync_lai_and_shed_excess_leaf(
             (d_c_lit / torch.clamp(c_lit_pos, min=1.0e-8)) * n_lit_pos,
             torch.zeros_like(d_c_lit),
         ) * is_land_f
-        lc.n_lit_fast, lc.n_lit_fast_comp = _kahan_add(lc.n_lit_fast, -d_n_lit, lc.n_lit_fast_comp)
+        _kahan_add_ip(lc.n_lit_fast, -d_n_lit, lc.n_lit_fast_comp)
         if lc.n_soil is not None and lc.n_soil_comp is not None:
             n_s0_pos = torch.clamp(lc.n_soil[0], min=0.0)
             d_n_soil = torch.where(
@@ -426,13 +432,13 @@ def _sync_lai_and_shed_excess_leaf(
                 torch.zeros_like(d_c_soil),
             ) * is_land_f
             n_s0_new, n_s0_comp_new = _kahan_add(lc.n_soil[0], -d_n_soil, lc.n_soil_comp[0])
-            lc.n_soil = torch.cat([n_s0_new.unsqueeze(0), lc.n_soil[1:]], dim=0)
-            lc.n_soil_comp = torch.cat([n_s0_comp_new.unsqueeze(0), lc.n_soil_comp[1:]], dim=0)
+            lc.n_soil[0].copy_(n_s0_new)
+            lc.n_soil_comp[0].copy_(n_s0_comp_new)
         else:
             d_n_soil = torch.zeros_like(d_n_lit)
         d_n_germ = d_n_lit + d_n_soil
-        lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, 0.5 * d_n_germ, lc.n_leaf_comp)
-        lc.n_root, lc.n_root_comp = _kahan_add(lc.n_root, 0.5 * d_n_germ, lc.n_root_comp)
+        _kahan_add_ip(lc.n_leaf, 0.5 * d_n_germ, lc.n_leaf_comp)
+        _kahan_add_ip(lc.n_root, 0.5 * d_n_germ, lc.n_root_comp)
 
     c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
     c_target_bio = lma_eff * torch.clamp(bio.lai, min=0.0)
@@ -441,13 +447,13 @@ def _sync_lai_and_shed_excess_leaf(
         relax_lc * torch.clamp(c_target_bio - c_leaf_cur, min=0.0),
         0.045 * relax_day * torch.clamp(lc.c_root, min=0.0),
     ) * is_land_f
-    lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, d_c_flush, lc.c_leaf_comp)
-    lc.c_root, lc.c_root_comp = _kahan_add(lc.c_root, -d_c_flush, lc.c_root_comp)
+    _kahan_add_ip(lc.c_leaf, d_c_flush, lc.c_leaf_comp)
+    _kahan_add_ip(lc.c_root, -d_c_flush, lc.c_root_comp)
     if enable_nitrogen and lc.n_leaf is not None and lc.n_root is not None:
         assert lc.n_leaf_comp is not None and lc.n_root_comp is not None
         d_n_flush = torch.minimum(d_c_flush / 30.0, 0.50 * torch.clamp(lc.n_root, min=0.0)) * is_land_f
-        lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, d_n_flush, lc.n_leaf_comp)
-        lc.n_root, lc.n_root_comp = _kahan_add(lc.n_root, -d_n_flush, lc.n_root_comp)
+        _kahan_add_ip(lc.n_leaf, d_n_flush, lc.n_leaf_comp)
+        _kahan_add_ip(lc.n_root, -d_n_flush, lc.n_root_comp)
     c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
 
     # Shed excess leaf C into fast litter when EEO LAI drops (e.g., autumn senescence or drought)
@@ -461,11 +467,11 @@ def _sync_lai_and_shed_excess_leaf(
         ) * is_land_f
         d_n_ret = N_RETRANS_LEAF * d_n_shed
         d_n_lit = d_n_shed - d_n_ret
-        lc.n_leaf, lc.n_leaf_comp = _kahan_add(lc.n_leaf, -d_n_shed, lc.n_leaf_comp)
-        lc.n_root, lc.n_root_comp = _kahan_add(lc.n_root, d_n_ret, lc.n_root_comp)
-        lc.n_lit_fast, lc.n_lit_fast_comp = _kahan_add(lc.n_lit_fast, d_n_lit, lc.n_lit_fast_comp)
-    lc.c_leaf, lc.c_leaf_comp = _kahan_add(lc.c_leaf, -d_c_shed, lc.c_leaf_comp)
-    lc.c_lit_fast, lc.c_lit_fast_comp = _kahan_add(lc.c_lit_fast, d_c_shed, lc.c_lit_fast_comp)
+        _kahan_add_ip(lc.n_leaf, -d_n_shed, lc.n_leaf_comp)
+        _kahan_add_ip(lc.n_root, d_n_ret, lc.n_root_comp)
+        _kahan_add_ip(lc.n_lit_fast, d_n_lit, lc.n_lit_fast_comp)
+    _kahan_add_ip(lc.c_leaf, -d_c_shed, lc.c_leaf_comp)
+    _kahan_add_ip(lc.c_lit_fast, d_c_shed, lc.c_lit_fast_comp)
 
     # Structural woody allometry & dieback self-thinning (strict C & N conservation into slow woody litter)
     # Uses height-based crown fraction (rather than instantaneous seasonal LAI) so winter deciduous
@@ -484,10 +490,10 @@ def _sync_lai_and_shed_excess_leaf(
             (d_c_wdie / torch.clamp(c_wood_cur, min=1.0e-8)) * n_wood_cur,
             torch.zeros_like(d_c_wdie),
         ) * is_land_f
-        lc.n_wood, lc.n_wood_comp = _kahan_add(lc.n_wood, -d_n_wdie, lc.n_wood_comp)
-        lc.n_lit_slow, lc.n_lit_slow_comp = _kahan_add(lc.n_lit_slow, d_n_wdie, lc.n_lit_slow_comp)
-    lc.c_wood, lc.c_wood_comp = _kahan_add(lc.c_wood, -d_c_wdie, lc.c_wood_comp)
-    lc.c_lit_slow, lc.c_lit_slow_comp = _kahan_add(lc.c_lit_slow, d_c_wdie, lc.c_lit_slow_comp)
+        _kahan_add_ip(lc.n_wood, -d_n_wdie, lc.n_wood_comp)
+        _kahan_add_ip(lc.n_lit_slow, d_n_wdie, lc.n_lit_slow_comp)
+    _kahan_add_ip(lc.c_wood, -d_c_wdie, lc.c_wood_comp)
+    _kahan_add_ip(lc.c_lit_slow, d_c_wdie, lc.c_lit_slow_comp)
 
     # Downward-only leaf-carbon cap on EEO LAI (up to seedling floor 0.08) & wood-biomass support on height
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
@@ -802,12 +808,15 @@ def step_land_carbon_and_fire(
             + torch.clamp(lc.c_lit_slow, min=0.0)
             + torch.clamp(lc.c_soil, min=0.0).sum(dim=0)
         ) * (1.0 - is_land) * inv_dt
-        lc.c_leaf = lc.c_leaf * is_land
-        lc.c_wood = lc.c_wood * is_land
-        lc.c_root = lc.c_root * is_land
-        lc.c_lit_fast = lc.c_lit_fast * is_land
-        lc.c_lit_slow = lc.c_lit_slow * is_land
-        lc.c_soil = lc.c_soil * is_land.unsqueeze(0)
+        if _reuse_c and isinstance(c_buf, torch.Tensor):
+            c_buf[:5].mul_(is_land.unsqueeze(0))
+        else:
+            lc.c_leaf.mul_(is_land)
+            lc.c_wood.mul_(is_land)
+            lc.c_root.mul_(is_land)
+            lc.c_lit_fast.mul_(is_land)
+            lc.c_lit_slow.mul_(is_land)
+        lc.c_soil.mul_(is_land.unsqueeze(0))
         _sync_lai_and_shed_excess_leaf(lc, bio, surf_type, fevg_in, dt, enable_nitrogen)
 
         fluv_f = min(max(float(fluvial_c_leach_frac), 0.0), 1.0)

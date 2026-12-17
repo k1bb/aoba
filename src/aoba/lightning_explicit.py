@@ -1539,7 +1539,12 @@ def step_ossp_distilled_lightning(
 
                 distill_state.opt.zero_grad(set_to_none=False)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(distill_state.net.parameters(), 2.0)
+                grads_lt = [p.grad for p in distill_state.net.parameters() if p.grad is not None]
+                if grads_lt:
+                    norms_lt = torch._foreach_norm(grads_lt)
+                    tot_norm_lt = torch.linalg.vector_norm(torch.stack(norms_lt))
+                    clip_coef_lt = torch.clamp(2.0 / (tot_norm_lt + 1.0e-6), max=1.0)
+                    torch._foreach_mul_(grads_lt, clip_coef_lt)
                 step_optimizer_zero_sync(distill_state.opt)
                 return [loss.detach()]
 

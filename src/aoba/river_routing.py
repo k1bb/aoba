@@ -25,6 +25,7 @@ import numpy as np
 import torch
 
 from aoba import constants as C
+from aoba.runtime import can_use_cuda_graph, get_obj_cuda_graph_uid, run_cuda_graph_cached
 from aoba.surface import SURF_OCEAN, _kahan_add
 
 # Kinematic river velocity parameters (Miller et al., 1994; Mizukami et al., 2016)
@@ -479,27 +480,18 @@ def step_river_solute_routing(
     dev = river.storage_kg.device
     dtype = river.storage_kg.dtype
     nc = int(river.storage_kg.shape[0])
-    is_land_f = river.is_land_river.to(dtype)
-    is_ocn_f = 1.0 - is_land_f
 
-    cell_idx = torch.arange(nc, device=dev, dtype=river.downstream_idx.dtype)
-    not_self_sink = (river.downstream_idx != cell_idx).to(dtype)
-    if lake_state is not None:
-        v_cap_m3 = getattr(lake_state, "v_cap_m3")
-        q_spill = getattr(lake_state, "q_spill_m3s")
-        q_inflow = getattr(lake_state, "q_inflow_m3s", None)
-        has_basin = v_cap_m3 > 0.0
-        if q_inflow is not None:
-            spill_frac = torch.where(
-                has_basin,
-                torch.clamp(q_spill / torch.clamp(q_inflow, min=1.0e-12), 0.0, 1.0),
-                torch.ones_like(q_spill),
-            )
-        else:
-            spill_frac = torch.where(has_basin & (q_spill <= 0.0), torch.zeros_like(q_spill), torch.ones_like(q_spill))
-        can_flush = not_self_sink * spill_frac.to(dtype)
-    else:
-        can_flush = not_self_sink
+    nss_cache = getattr(river, "_not_self_sink_cache", None)
+    nss_key = (nc, dev, dtype)
+    if nss_cache is None or nss_cache[0] != nss_key:
+        is_land_f = river.is_land_river.to(dtype)
+        is_ocn_f = 1.0 - is_land_f
+        cell_idx = torch.arange(nc, device=dev, dtype=river.downstream_idx.dtype)
+        not_self_sink = (river.downstream_idx != cell_idx).to(dtype)
+        ds_idx_3 = river.downstream_idx.unsqueeze(0).expand(3, -1).contiguous()
+        nss_cache = (nss_key, is_land_f, is_ocn_f, not_self_sink, ds_idx_3)
+        setattr(river, "_not_self_sink_cache", nss_cache)
+    _, is_land_f, is_ocn_f, not_self_sink, ds_idx_3 = nss_cache
 
     z: torch.Tensor | None = None
     for _sol_attr in (
@@ -519,69 +511,196 @@ def step_river_solute_routing(
     assert river.storage_n_kg is not None and river.storage_n_comp is not None
     assert river.storage_c_kg is not None and river.storage_c_comp is not None
     assert river.storage_alk_mol is not None and river.storage_alk_comp is not None
-
-    k_rate = river.flow_vel_ms / torch.clamp(river.reach_len_m, min=1.0)
-    f_out = -torch.expm1(-torch.clamp(k_rate * dt, min=0.0, max=40.0))
-    inv_area_dt = 1.0 / torch.clamp(area_cell * dt, min=1.0)
-
-    # Temperature-dependent in-stream denitrification (Q10 = 2.0) and CO2 evasion (Q10 = 1.5)
-    if t_sfc_k is not None:
-        tc_r = torch.clamp(t_sfc_k - 273.15, min=0.0, max=40.0)
-        f_denit_riv = -torch.expm1(-torch.clamp(RIVER_DENIT_K20_S * torch.exp(0.0693 * (tc_r - 20.0)) * dt, min=0.0, max=10.0))
-        f_evas_riv = -torch.expm1(-torch.clamp(RIVER_CO2_EVAS_K20_S * torch.exp(0.0405 * (tc_r - 20.0)) * dt, min=0.0, max=10.0))
-    else:
-        f_denit_riv = torch.full((nc,), -math.expm1(-RIVER_DENIT_K20_S * dt), device=dev, dtype=dtype)
-        f_evas_riv = torch.full((nc,), -math.expm1(-RIVER_CO2_EVAS_K20_S * dt), device=dev, dtype=dtype)
-
-    def _route_one(
-        stor: torch.Tensor,
-        comp: torch.Tensor,
-        src_flux: torch.Tensor | None,
-        f_loss: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        if src_flux is not None:
-            in_loc = torch.clamp(src_flux, min=0.0) * area_cell * dt * is_land_f
-            s_mid, c_mid = _kahan_add(stor, in_loc, comp)
-        else:
-            s_mid, c_mid = stor, comp
-        s_pos = torch.clamp(s_mid, min=0.0) * is_land_f
-        loss_inst = (s_pos * f_loss) if f_loss is not None else torch.zeros_like(s_pos)
-        s_avail = torch.clamp(s_pos - loss_inst, min=0.0)
-        out_m = (s_avail * f_out) * is_land_f * can_flush
-        in_up = torch.zeros_like(out_m)
-        in_up.scatter_add_(0, river.downstream_idx, out_m)
-        net_d = (in_up * is_land_f) - out_m - loss_inst
-        s_new, c_new = _kahan_add(s_mid, net_d, c_mid)
-        s_new = torch.clamp(s_new, min=0.0) * is_land_f
-        c_new = c_new * is_land_f
-        mouth_f = (in_up * is_ocn_f) * inv_area_dt
-        loss_f = (loss_inst * is_land_f) * inv_area_dt
-        return s_new, c_new, mouth_f, loss_f
-
-    river.storage_n_kg, river.storage_n_comp, mouth_n, _ = _route_one(
-        river.storage_n_kg, river.storage_n_comp, n_leach_kgn_m2s, f_loss=f_denit_riv
-    )
-    river.storage_c_kg, river.storage_c_comp, mouth_c, outgas_c = _route_one(
-        river.storage_c_kg, river.storage_c_comp, c_export_kgc_m2s, f_loss=f_evas_riv
-    )
-    # Return-flow leaching of irrigation-applied soil alkalinity back to river channels (tau = 30 d)
     assert river.storage_alk_soil_mol is not None and river.storage_alk_soil_comp is not None
+
+    has_lake = lake_state is not None
+    v_cap_lk = getattr(lake_state, "v_cap_m3") if has_lake else None
+    q_spill_lk = getattr(lake_state, "q_spill_m3s") if has_lake else None
+    q_inflow_lk = getattr(lake_state, "q_inflow_m3s", None) if has_lake else None
+    has_q_inflow_lk = q_inflow_lk is not None
+
+    f_denit_const = -math.expm1(-RIVER_DENIT_K20_S * dt)
+    f_evas_const = -math.expm1(-RIVER_CO2_EVAS_K20_S * dt)
     f_alk_ret = -math.expm1(-min(max(float(dt), 0.0) / (30.0 * 86400.0), 40.0))
-    dalk_ret = torch.clamp(river.storage_alk_soil_mol, min=0.0) * f_alk_ret * is_land_f
-    as_pre = river.storage_alk_soil_mol
-    as_new, as_cmp = _kahan_add(as_pre, -dalk_ret, river.storage_alk_soil_comp)
-    z_as = as_new <= 0.0
-    river.storage_alk_soil_mol = torch.clamp(as_new, min=0.0) * is_land_f
-    river.storage_alk_soil_comp = torch.where(z_as, torch.zeros_like(as_cmp), as_cmp) * is_land_f
-    dalk_ret_act = torch.clamp(as_pre - river.storage_alk_soil_mol, min=0.0) * is_land_f
-    alk_ret_flux = dalk_ret_act * inv_area_dt
-    alk_src_tot = (alk_src_mol_m2s + alk_ret_flux) if alk_src_mol_m2s is not None else alk_ret_flux
 
-    river.storage_alk_mol, river.storage_alk_comp, mouth_alk, _ = _route_one(
-        river.storage_alk_mol, river.storage_alk_comp, alk_src_tot, f_loss=None
-    )
-    mouth_fe = torch.clamp(river.mouth_flux_kgm2s, min=0.0) * RIVER_FE_ESTUARINE_MOL_KG * is_ocn_f
+    def _solute_core(
+        stor_n: torch.Tensor,
+        comp_n: torch.Tensor,
+        stor_c: torch.Tensor,
+        comp_c: torch.Tensor,
+        stor_alk: torch.Tensor,
+        comp_alk: torch.Tensor,
+        stor_alk_soil: torch.Tensor,
+        comp_alk_soil: torch.Tensor,
+        mouth_w_flux: torch.Tensor,
+        area_c: torch.Tensor,
+        n_leach: torch.Tensor | None,
+        c_export: torch.Tensor | None,
+        alk_src: torch.Tensor | None,
+        t_sfc: torch.Tensor | None,
+        v_cap_m3: torch.Tensor | None,
+        q_spill: torch.Tensor | None,
+        q_inflow: torch.Tensor | None,
+    ) -> list[torch.Tensor]:
+        if v_cap_m3 is not None and q_spill is not None:
+            has_basin = v_cap_m3 > 0.0
+            if q_inflow is not None:
+                spill_frac = torch.where(
+                    has_basin,
+                    torch.clamp(q_spill / torch.clamp(q_inflow, min=1.0e-12), 0.0, 1.0),
+                    torch.ones_like(q_spill),
+                )
+            else:
+                spill_frac = torch.where(has_basin & (q_spill <= 0.0), torch.zeros_like(q_spill), torch.ones_like(q_spill))
+            can_flush = not_self_sink * spill_frac.to(dtype)
+        else:
+            can_flush = not_self_sink
 
+        k_rate = river.flow_vel_ms / torch.clamp(river.reach_len_m, min=1.0)
+        f_out = -torch.expm1(-torch.clamp(k_rate * dt, min=0.0, max=40.0))
+        inv_area_dt = 1.0 / torch.clamp(area_c * dt, min=1.0)
+
+        # Return-flow leaching of irrigation-applied soil alkalinity back to river channels (tau = 30 d)
+        dalk_ret = torch.clamp(stor_alk_soil, min=0.0) * f_alk_ret * is_land_f
+        as_new, as_cmp = _kahan_add(stor_alk_soil, -dalk_ret, comp_alk_soil)
+        z_as = as_new <= 0.0
+        as_out = torch.clamp(as_new, min=0.0) * is_land_f
+        acmp_out = torch.where(z_as, torch.zeros_like(as_cmp), as_cmp) * is_land_f
+        dalk_ret_act = torch.clamp(stor_alk_soil - as_out, min=0.0) * is_land_f
+        alk_ret_flux = dalk_ret_act * inv_area_dt
+        alk_src_tot = (alk_src + alk_ret_flux) if alk_src is not None else alk_ret_flux
+
+        # Temperature-dependent in-stream denitrification (Q10 = 2.0) and CO2 evasion (Q10 = 1.5)
+        if t_sfc is not None:
+            tc_r = torch.clamp(t_sfc - 273.15, min=0.0, max=40.0)
+            f_denit_riv = -torch.expm1(-torch.clamp(RIVER_DENIT_K20_S * torch.exp(0.0693 * (tc_r - 20.0)) * dt, min=0.0, max=10.0))
+            f_evas_riv = -torch.expm1(-torch.clamp(RIVER_CO2_EVAS_K20_S * torch.exp(0.0405 * (tc_r - 20.0)) * dt, min=0.0, max=10.0))
+        else:
+            f_denit_riv = torch.full((nc,), f_denit_const, device=dev, dtype=dtype)
+            f_evas_riv = torch.full((nc,), f_evas_const, device=dev, dtype=dtype)
+
+        z_zero = torch.zeros_like(area_c) if (n_leach is None or c_export is None) else None
+        src_n = n_leach if n_leach is not None else z_zero
+        src_c = c_export if c_export is not None else z_zero
+        assert src_n is not None and src_c is not None
+        src_3 = torch.stack([src_n, src_c, alk_src_tot], dim=0)
+        floss_3 = torch.stack([f_denit_riv, f_evas_riv, torch.zeros_like(f_denit_riv)], dim=0)
+        stor_3 = torch.stack([stor_n, stor_c, stor_alk], dim=0)
+        comp_3 = torch.stack([comp_n, comp_c, comp_alk], dim=0)
+
+        in_loc_3 = torch.clamp(src_3, min=0.0) * (area_c * dt * is_land_f).unsqueeze(0)
+        s_mid_3, c_mid_3 = _kahan_add(stor_3, in_loc_3, comp_3)
+        if n_leach is None or c_export is None:
+            has_src_3 = torch.tensor(
+                [n_leach is not None, c_export is not None, True],
+                device=dev,
+                dtype=torch.bool,
+            ).unsqueeze(1)
+            s_mid_3 = torch.where(has_src_3, s_mid_3, stor_3)
+            c_mid_3 = torch.where(has_src_3, c_mid_3, comp_3)
+
+        s_pos_3 = torch.clamp(s_mid_3, min=0.0) * is_land_f.unsqueeze(0)
+        loss_3 = s_pos_3 * floss_3
+        s_avail_3 = torch.clamp(s_pos_3 - loss_3, min=0.0)
+        out_m_3 = s_avail_3 * (f_out * is_land_f * can_flush).unsqueeze(0)
+        in_up_3 = torch.zeros_like(out_m_3)
+        in_up_3.scatter_add_(1, ds_idx_3, out_m_3)
+        net_d_3 = (in_up_3 * is_land_f.unsqueeze(0)) - out_m_3 - loss_3
+        s_new_3, c_new_3 = _kahan_add(s_mid_3, net_d_3, c_mid_3)
+        s_new_3 = torch.clamp(s_new_3, min=0.0) * is_land_f.unsqueeze(0)
+        c_new_3 = c_new_3 * is_land_f.unsqueeze(0)
+        mouth_3 = (in_up_3 * is_ocn_f.unsqueeze(0)) * inv_area_dt.unsqueeze(0)
+        outgas_c = (loss_3[1] * is_land_f) * inv_area_dt
+        mouth_fe = torch.clamp(mouth_w_flux, min=0.0) * RIVER_FE_ESTUARINE_MOL_KG * is_ocn_f
+
+        s_n_out, s_c_out, s_a_out = s_new_3.unbind(dim=0)
+        c_n_out, c_c_out, c_a_out = c_new_3.unbind(dim=0)
+        m_n_out, m_c_out, m_a_out = mouth_3.unbind(dim=0)
+        return [
+            s_n_out, c_n_out,
+            s_c_out, c_c_out,
+            s_a_out, c_a_out,
+            as_out, acmp_out,
+            m_n_out, m_c_out, m_a_out, mouth_fe, outgas_c,
+        ]
+
+    if can_use_cuda_graph(dev):
+        live_in: list[torch.Tensor] = [
+            river.storage_n_kg, river.storage_n_comp,
+            river.storage_c_kg, river.storage_c_comp,
+            river.storage_alk_mol, river.storage_alk_comp,
+            river.storage_alk_soil_mol, river.storage_alk_soil_comp,
+            river.mouth_flux_kgm2s, area_cell,
+        ]
+        if n_leach_kgn_m2s is not None:
+            live_in.append(n_leach_kgn_m2s)
+        if c_export_kgc_m2s is not None:
+            live_in.append(c_export_kgc_m2s)
+        if alk_src_mol_m2s is not None:
+            live_in.append(alk_src_mol_m2s)
+        if t_sfc_k is not None:
+            live_in.append(t_sfc_k)
+        if has_lake:
+            assert v_cap_lk is not None and q_spill_lk is not None
+            live_in.extend([v_cap_lk, q_spill_lk])
+            if has_q_inflow_lk:
+                assert q_inflow_lk is not None
+                live_in.append(q_inflow_lk)
+
+        g_key = (
+            "river_solute_routing",
+            get_obj_cuda_graph_uid(river),
+            nc,
+            round(float(dt), 6),
+            n_leach_kgn_m2s is not None,
+            c_export_kgc_m2s is not None,
+            alk_src_mol_m2s is not None,
+            t_sfc_k is not None,
+            has_lake,
+            has_q_inflow_lk,
+        )
+
+        def _cg_body(inp: list[torch.Tensor]) -> list[torch.Tensor]:
+            p = 10
+            nl_i = inp[p] if n_leach_kgn_m2s is not None else None
+            if n_leach_kgn_m2s is not None: p += 1
+            ce_i = inp[p] if c_export_kgc_m2s is not None else None
+            if c_export_kgc_m2s is not None: p += 1
+            al_i = inp[p] if alk_src_mol_m2s is not None else None
+            if alk_src_mol_m2s is not None: p += 1
+            ts_i = inp[p] if t_sfc_k is not None else None
+            if t_sfc_k is not None: p += 1
+            vc_i = qs_i = qi_i = None
+            if has_lake:
+                vc_i = inp[p]; qs_i = inp[p + 1]; p += 2
+                if has_q_inflow_lk:
+                    qi_i = inp[p]; p += 1
+            return _solute_core(
+                inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6], inp[7], inp[8], inp[9],
+                nl_i, ce_i, al_i, ts_i, vc_i, qs_i, qi_i,
+            )
+
+        res = run_cuda_graph_cached(
+            g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False, pool_tag="river_solute_routing",
+        )
+    else:
+        res = _solute_core(
+            river.storage_n_kg, river.storage_n_comp,
+            river.storage_c_kg, river.storage_c_comp,
+            river.storage_alk_mol, river.storage_alk_comp,
+            river.storage_alk_soil_mol, river.storage_alk_soil_comp,
+            river.mouth_flux_kgm2s, area_cell,
+            n_leach_kgn_m2s, c_export_kgc_m2s, alk_src_mol_m2s, t_sfc_k,
+            v_cap_lk, q_spill_lk, q_inflow_lk,
+        )
+
+    (
+        river.storage_n_kg, river.storage_n_comp,
+        river.storage_c_kg, river.storage_c_comp,
+        river.storage_alk_mol, river.storage_alk_comp,
+        river.storage_alk_soil_mol, river.storage_alk_soil_comp,
+        mouth_n, mouth_c, mouth_alk, mouth_fe, outgas_c,
+    ) = res
     river.mouth_n_kgn_m2s = mouth_n
     river.mouth_c_kgc_m2s = mouth_c
     river.mouth_alk_mol_m2s = mouth_alk

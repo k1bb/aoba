@@ -73,6 +73,10 @@ def _fast_forward_steady_state(model: Any, day_accum: torch.Tensor) -> None:
         if hasattr(model.rad_distill, "_sel_cache"):
             delattr(model.rad_distill, "_sel_cache")
 
+    if getattr(model, "lightning_distill", None) is not None and hasattr(model.lightning_distill, "steps_seen"):
+        lt_w = int(getattr(model.lightning_distill, "warmup_steps", 60))
+        model.lightning_distill.steps_seen = max(lt_w + 60, 120)
+
     if model.sparse_crm_pool is not None and hasattr(model.sparse_crm_pool, "slot_age_cpu"):
         model.sparse_crm_pool.slot_age_cpu = [10] * len(model.sparse_crm_pool.slot_age_cpu)
 
@@ -379,13 +383,14 @@ def main() -> None:
 
     if args.quick_mps:
         suite1_cases = [
+            {"label": "N08_6c2m", "n_pool": 8, "stride": 5121, "mp": "six_class_2m"},
             {"label": "N12_6c2m", "n_pool": 12, "stride": 3414, "mp": "six_class_2m"},
             {"label": "N16_6c2m", "n_pool": 16, "stride": 2561, "mp": "six_class_2m"},
             {"label": "N16_2m", "n_pool": 16, "stride": 2561, "mp": "two_moment"},
         ]
-        s1_warm, s1_timed = 3, 10
+        s1_warm, s1_timed = 6, 8
         s2_schemes = ["six_class_2m", "two_moment"]
-        s2_warm, s2_timed = 3, 10
+        s2_warm, s2_timed = 6, 8
     else:
         suite1_cases = [
             {"label": "N08_6c2m", "n_pool": 8, "stride": 5121, "mp": "six_class_2m"},
@@ -398,9 +403,9 @@ def main() -> None:
             {"label": "N24_2m", "n_pool": 24, "stride": 1707, "mp": "two_moment"},
             {"label": "N16_2m_moist2", "n_pool": 16, "stride": 2561, "mp": "two_moment", "moist_subcycles": 2},
         ]
-        s1_warm, s1_timed = 5, 15
+        s1_warm, s1_timed = 6, 16
         s2_schemes = ["six_class_2m", "two_moment"]
-        s2_warm, s2_timed = 5, 10
+        s2_warm, s2_timed = 6, 8
 
     s1 = run_suite1_throughput(dev, hw, suite1_cases, warmup_steps=s1_warm, timed_steps=s1_timed)
     s2 = (

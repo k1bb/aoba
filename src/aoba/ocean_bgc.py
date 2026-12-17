@@ -55,6 +55,7 @@ import torch
 from aoba import constants as C
 from aoba.kernels import (
     dispatch_ocean_bgc_column_metal,
+    dispatch_ocean_bgc_margin_fe_metal,
     get_active_gpu_backend,
     solve_tridiagonal_batched,
 )
@@ -1106,11 +1107,11 @@ def _ensure_bgc_packed_views(
     dtype = bgc.dic.dtype
     nzo, nc = bgc.dic.shape
     qt_buf = getattr(bgc, "_qt_buf", None)
-    if qt_buf is None or qt_buf.shape != (10, nzo, nc) or qt_buf.device != dev or qt_buf.dtype != dtype:
+    if qt_buf is None or qt_buf.ndim != 3 or qt_buf.shape[0] < len(q_attrs) or qt_buf.shape[1:] != (nzo, nc) or qt_buf.device != dev or qt_buf.dtype != dtype:
         qt_buf = torch.zeros((10, nzo, nc), device=dev, dtype=dtype)
         setattr(bgc, "_qt_buf", qt_buf)
     ct_buf = getattr(bgc, "_ct_buf", None)
-    if ct_buf is None or ct_buf.shape != (5, nzo, nc) or ct_buf.device != dev or ct_buf.dtype != dtype:
+    if ct_buf is None or ct_buf.ndim != 3 or ct_buf.shape[0] < len(c_attrs) or ct_buf.shape[1:] != (nzo, nc) or ct_buf.device != dev or ct_buf.dtype != dtype:
         ct_buf = torch.zeros((5, nzo, nc), device=dev, dtype=dtype)
         setattr(bgc, "_ct_buf", ct_buf)
 
@@ -1128,6 +1129,57 @@ def _ensure_bgc_packed_views(
             sl.copy_(cur)
             setattr(bgc, attr, sl)
     return qt_buf[: len(q_attrs)], ct_buf[: len(c_attrs)], True
+
+
+def _ensure_bgc_static_cache(
+    ogcm,
+    mesh,
+    cache: dict,
+    *,
+    enable_o2_omz: bool = False,
+) -> None:
+    """Pre-populate BGC static caches (`bgc_f_margin_wall`, `k_epc100`, `bgc_ref_b_*`) before CUDA Graph capture."""
+    bgc = getattr(ogcm, "bgc", None)
+    if bgc is None:
+        return
+    dev = bgc.dic.device
+    dtype = bgc.dic.dtype
+    nzo, nc = bgc.dic.shape
+    wet_c = ogcm.wet_c
+    wet_cf = cache["wet_cf"]
+    active_eoc = cache["active_eoc"]
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    eoc = mesh.edges_on_cell
+    if cache.get("bgc_f_margin_wall") is None:
+        is_bot_3d = torch.zeros_like(wet_c)
+        if nzo > 1:
+            is_bot_3d[:-1] = wet_c[:-1] & (~wet_c[1:])
+        is_bot_3d[-1] = wet_c[-1]
+        wall_e = ((wet_cf[:, c0] > 0.5) ^ (wet_cf[:, c1] > 0.5)).to(dtype)
+        n_dry_nbr = (wall_e[:, eoc] * active_eoc.unsqueeze(0)).sum(dim=-1)
+        n_nbr = torch.clamp(active_eoc.sum(dim=-1), min=1.0).unsqueeze(0)
+        z_3d = ogcm.z_c.to(device=dev, dtype=dtype).unsqueeze(1)
+        cache["bgc_f_margin_wall"] = (
+            (n_dry_nbr / n_nbr)
+            * (~is_bot_3d).to(dtype)
+            * wet_cf
+            * (0.35 * torch.exp(-torch.clamp(z_3d / 600.0, max=20.0)))
+        ).contiguous()
+    if cache.get("k_epc100") is None:
+        h_c_safe = cache["h_c_safe"]
+        if getattr(ogcm, "z_w", None) is not None and len(ogcm.z_w) > 1:
+            z_bot = ogcm.z_w[1:].detach().cpu().abs()
+        else:
+            z_bot = torch.cumsum(h_c_safe.max(dim=1).values.detach().cpu(), dim=0)
+        cache["k_epc100"] = int(torch.argmin((z_bot - 100.0).abs()).item())
+    nt = 10 if (enable_o2_omz and bgc.o2 is not None and bgc.o2_comp is not None) else 9
+    ref_key = f"bgc_ref_b_{nt}"
+    if cache.get(ref_key) is None:
+        ref_vals = [NO3_GLOBAL_MEAN, 0.0, 0.0, 0.0, 0.0, 0.0, DIC_GLOBAL_MEAN, ALK_GLOBAL_MEAN, FE_GLOBAL_MEAN]
+        if nt == 10:
+            ref_vals.append(O2_GLOBAL_MEAN)
+        cache[ref_key] = torch.tensor(ref_vals, device=dev, dtype=dtype).view(nt, 1, 1)
 
 
 def step_ocean_bgc_flexpft(
@@ -1200,8 +1252,14 @@ def step_ocean_bgc_flexpft(
         if dev.type == "mps":
             dm_fw_mean = (dm_fw_sfc * a_wet).sum() / a_wet_sum
         else:
-            aw64 = a_wet.to(torch.float64)
-            dm_fw_mean = ((dm_fw_sfc.to(torch.float64) * aw64).sum() / torch.clamp(aw64.sum(), min=1.0e-12)).to(dtype)
+            aw64 = cache.get("a_w64")
+            aw64_sum = cache.get("a_w64_sum")
+            if aw64 is None or aw64_sum is None:
+                aw64 = a_wet.to(torch.float64)
+                aw64_sum = torch.clamp(aw64.sum(), min=1.0e-12)
+                cache["a_w64"] = aw64
+                cache["a_w64_sum"] = aw64_sum
+            dm_fw_mean = ((dm_fw_sfc.to(torch.float64) * aw64).sum() / aw64_sum).to(dtype)
         dm_fw_anom = (dm_fw_sfc - dm_fw_mean) * wet_cf[0]
         inv_rho_h0 = 1.0 / (C.RHO_SEAWATER * torch.clamp(h0_new, min=10.0))
         bgc.dic[0], bgc.dic_comp[0] = _kahan_add(bgc.dic[0], (2070.0 * dm_fw_anom) * inv_rho_h0, bgc.dic_comp[0])
@@ -1226,17 +1284,33 @@ def step_ocean_bgc_flexpft(
                 * (0.35 * torch.exp(-torch.clamp(z_3d / 600.0, max=20.0)))
             ).contiguous()
             cache["bgc_f_margin_wall"] = f_margin_wall
-        dfe_margin = (FE_SED_FLUX_SURF * (dt / C.SECONDS_PER_DAY) / torch.clamp(h_eff, min=1.0)) * f_margin_wall
-        fe_m, fe_mc = _kahan_add(bgc.fe, dfe_margin, bgc.fe_comp)
-        fe_in_m = (fe_m >= 1.0e-4) & (fe_m <= 10.0) & (wet_cf > 0.5)
-        fe_upd = torch.clamp(fe_m, min=1.0e-4, max=10.0) * wet_cf
-        fe_c_upd = torch.where(fe_in_m, fe_mc, torch.zeros_like(fe_mc)) * wet_cf
-        if getattr(bgc, "_qt_buf", None) is not None and not is_in_cuda_graph_capture_or_prep(dev):
-            bgc.fe.copy_(fe_upd)
-            bgc.fe_comp.copy_(fe_c_upd)
+        on_gpu_fe = use_gpu_ogcm and get_active_gpu_backend(dev) in ("mps", "cuda") and dtype == torch.float32
+        if on_gpu_fe:
+            in_place_fe = bool(getattr(bgc, "_qt_buf", None) is not None and not is_in_cuda_graph_capture_or_prep(dev))
+            fe_upd, fe_c_upd = dispatch_ocean_bgc_margin_fe_metal(
+                fe=bgc.fe,
+                fe_comp=bgc.fe_comp,
+                f_margin_wall=f_margin_wall,
+                h_eff=h_eff,
+                wet_cf=wet_cf,
+                fe_sed_surf_dt=float(FE_SED_FLUX_SURF * (dt / C.SECONDS_PER_DAY)),
+                in_place=in_place_fe,
+            )
+            if not in_place_fe:
+                bgc.fe = fe_upd
+                bgc.fe_comp = fe_c_upd
         else:
-            bgc.fe = fe_upd
-            bgc.fe_comp = fe_c_upd
+            dfe_margin = (FE_SED_FLUX_SURF * (dt / C.SECONDS_PER_DAY) / torch.clamp(h_eff, min=1.0)) * f_margin_wall
+            fe_m, fe_mc = _kahan_add(bgc.fe, dfe_margin, bgc.fe_comp)
+            fe_in_m = (fe_m >= 1.0e-4) & (fe_m <= 10.0) & (wet_cf > 0.5)
+            fe_upd = torch.clamp(fe_m, min=1.0e-4, max=10.0) * wet_cf
+            fe_c_upd = torch.where(fe_in_m, fe_mc, torch.zeros_like(fe_mc)) * wet_cf
+            if getattr(bgc, "_qt_buf", None) is not None and not is_in_cuda_graph_capture_or_prep(dev):
+                bgc.fe.copy_(fe_upd)
+                bgc.fe_comp.copy_(fe_c_upd)
+            else:
+                bgc.fe = fe_upd
+                bgc.fe_comp = fe_c_upd
         bgc.fe_sfc = bgc.fe[0]
 
     # Lazily allocate 3D dissolved O2 with map-free AOU-consistent vertical OMZ profile
@@ -1287,7 +1361,9 @@ def step_ocean_bgc_flexpft(
     _capturing_cg = is_in_cuda_graph_capture_or_prep(dev)
     use_gpu_vdiff = on_gpu_f32 and (2 <= nzo <= 64)
     qt, ct, is_persistent = _ensure_bgc_packed_views(
-        bgc, use_o2=use_o2, persistent_gpu=(use_gpu_vdiff and not _capturing_cg)
+        bgc,
+        use_o2=use_o2,
+        persistent_gpu=(use_gpu_vdiff and (not _capturing_cg or getattr(bgc, "_qt_buf", None) is not None)),
     )
     kmap_all = _pack_bgc_kahan_map(_BGC_COMP_SLOTS[:nt])
 
@@ -1304,23 +1380,27 @@ def step_ocean_bgc_flexpft(
         and active_w_c is not None
     )
     if use_gpu_fct:
-        # Process tracers in batches sized to keep workspace within ~200 MB on laptops / <6 GB on 80 GB GPUs.
+        # Process tracers in batches sized to keep workspace within ~250 MB on laptops / <3 GB on 40 GB GPUs.
         _nzo_nc = nc * nzo
         if dev.type == "cuda":
             _vram_gb = float(torch.cuda.get_device_properties(dev).total_memory) / 1.0e9
-            if _nzo_nc <= 7_000_000 and _vram_gb >= 35.0:
+            if _nzo_nc <= 3_500_000 and _vram_gb >= 35.0:
                 bgc_batch = nt
             elif _vram_gb >= 70.0:
                 bgc_batch = nt
-            elif _vram_gb >= 20.0 or _nzo_nc <= 3_500_000:
+            elif _vram_gb >= 35.0:
+                bgc_batch = min(nt, 5)
+            elif _nzo_nc > 3_500_000:
+                bgc_batch = min(nt, 2)
+            elif _vram_gb >= 20.0:
                 bgc_batch = min(nt, 5)
             else:
                 bgc_batch = min(nt, 2)
         elif dev.type == "mps":
             _mps_gb = float(torch.mps.recommended_max_memory()) / (1024.0 ** 3) if hasattr(torch.mps, "recommended_max_memory") else 0.0
-            if (_nzo_nc <= 3_500_000 and _mps_gb >= 20.0) or (_nzo_nc <= 7_000_000 and _mps_gb >= 30.0):
+            if _nzo_nc <= 3_500_000 and _mps_gb >= 20.0:
                 bgc_batch = nt
-            elif _mps_gb >= 32.0 or _nzo_nc <= 3_500_000:
+            elif _nzo_nc <= 3_500_000:
                 bgc_batch = min(nt, 5)
             else:
                 bgc_batch = min(nt, 2)

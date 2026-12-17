@@ -271,6 +271,7 @@ def apply_mesospheric_molecular_diffusion(
     area_e: torch.Tensor | None = None,
     area_c: torch.Tensor | None = None,
     edge_sign_on_cell: torch.Tensor | None = None,
+    in_place: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Implicit conservation-preserving molecular viscosity & thermal diffusion in upper mesosphere (>60 km).
 
@@ -285,10 +286,13 @@ def apply_mesospheric_molecular_diffusion(
         return theta_m, u_edge
     ks = max(0, min(int(k_start), nz - 3))
     if can_use_crm_metal(rho_d) and (nz - ks) <= 64 and rho_d.numel() > 0:
-        thm_out, ue_out = dispatch_meso_mol_diff_metal(
+        return dispatch_meso_mol_diff_metal(
             rho_d=rho_d, theta_m=theta_m, u_edge=u_edge,
             z_c=z_c, dz_c=dz_c, temp_c=temp_c, c0=c0, c1=c1,
             dt=dt, k_start=ks, prandtl_mol=PRANDTL_MOL,
+            edges_on_cell=edges_on_cell, area_e=area_e,
+            area_c=area_c, edge_sign_on_cell=edge_sign_on_cell,
+            cp_d=C.CP_D, in_place=in_place,
         )
     else:
         rho_s = rho_d[ks:]
@@ -296,7 +300,8 @@ def apply_mesospheric_molecular_diffusion(
         ue_s = u_edge[ks:]
         z_s = z_c[ks:]
         dz_s = dz_c[ks:]
-        t_s = temp_c[ks:]
+        nz_s = nz - ks
+        t_s = temp_c if (int(temp_c.shape[0]) == nz_s and nz_s != nz) else temp_c[ks:]
 
         # Sutherland dynamic viscosity [Pa s] & density-scaled kinematic viscosity nu_mol = mu / rho [m^2 s^-1]
         t_safe = torch.clamp(t_s, min=110.0, max=350.0)
@@ -353,7 +358,9 @@ def apply_mesospheric_molecular_diffusion(
     if edges_on_cell is not None and area_e is not None and area_c is not None:
         rho_s = rho_d[ks:]
         dz_s = dz_c[ks:]
-        t_s = torch.clamp(temp_c[ks:], min=110.0, max=350.0)
+        nz_s = nz - ks
+        t_ke_in = temp_c if (int(temp_c.shape[0]) == nz_s and nz_s != nz) else temp_c[ks:]
+        t_s = torch.clamp(t_ke_in, min=110.0, max=350.0)
         dm_e = 0.5 * (rho_s[:, c0] + rho_s[:, c1]) * 0.5 * (dz_s[:, c0] + dz_s[:, c1])
         u_old_s = u_edge[ks:]
         u_new_s = ue_out[ks:]

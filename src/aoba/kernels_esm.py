@@ -3192,17 +3192,31 @@ kernel void explicit_lightning_charge_col(
     float decay_dry = exp(-dt / 300.0f);
     float melt_time_fac = 1.0f - exp(-dt / 180.0f);
 
+#ifdef __CUDACC__
+    const uint _sm_str = blockDim.x;
+    const uint _sm_off = threadIdx.x;
+    const _AobaSmemColArr temp_arr  {(0u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr dq_i_arr  {(1u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr dq_s_arr  {(2u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr melt_to_r {(3u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr rho_sum   {(4u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr vt_k      {(5u * nz) * _sm_str + _sm_off, _sm_str};
+    const _AobaSmemColArr d_p       {(6u * nz) * _sm_str + _sm_off, _sm_str};
+#define c_p vt_k
+#else
     float temp_arr[RAD_MAX_NZ];
     float dq_i_arr[RAD_MAX_NZ];
     float dq_s_arr[RAD_MAX_NZ];
     float melt_to_r[RAD_MAX_NZ];
     float rho_sum[RAD_MAX_NZ];
     float vt_k[RAD_MAX_NZ];
-    float c_p[RAD_MAX_NZ];
     float d_p[RAD_MAX_NZ];
+#define c_p vt_k
+#endif
 
     float z_freeze = 0.0f;
     float z_ice_top = 0.0f;
+    bool has_new_chg = false;
 
     // Pass 0: Thermodynamics, hydrometeor properties, Takahashi charging, cold-cloud depth
     for (uint k = 0u; k < nz; ++k) {
@@ -3304,16 +3318,36 @@ kernel void explicit_lightning_charge_col(
             float sc_q = min(1.0f, Q_CLAMP / max(peak_q, 1.0e-30f));
             dq_i = dq_i_raw * sc_q;
             dq_s = dq_s_raw * sc_q;
+            if (dq_i != 0.0f || dq_s != 0.0f) has_new_chg = true;
         }
         dq_i_arr[k] = dq_i;
         dq_s_arr[k] = dq_s;
     }
     ccd_km_out[col] = max((z_ice_top - z_freeze) * 1.0e-3f, 0.0f);
 
+    bool has_melt = false;
     // Process 5 species in order s = 4 (g), 3 (s), 2 (i), 1 (r), 0 (c) so melting flows g,s -> r in 1 pass
     for (int si = 4; si >= 0; --si) {
         uint s = uint(si);
         ulong s_off = ulong(s) * ulong(nz) * M_u;
+
+        bool need_sep_s = (s >= 2u) && has_new_chg;
+        bool need_melt_s = (s == 1u) && has_melt;
+        if (!need_sep_s && !need_melt_s) {
+            bool any_q_s = false;
+            for (uint k = 0u; k < nz; ++k) {
+                if (q_chg_in[s_off + ulong(k) * M_u + ulong(col)] != 0.0f) {
+                    any_q_s = true;
+                    break;
+                }
+            }
+            if (!any_q_s) {
+                for (uint k = 0u; k < nz; ++k) {
+                    q_chg_out[s_off + ulong(k) * M_u + ulong(col)] = 0.0f;
+                }
+                continue;
+            }
+        }
 
         // Compute fall speed vt_k[k] for species s (s=4 already populated in Pass 0)
         if (s != 4u) {
@@ -3369,7 +3403,8 @@ kernel void explicit_lightning_charge_col(
         // Forward Thomas sweep combining non-inductive sep & vertical implicit transport
         float w_pos_prev = 0.0f;
         float w_neg_prev = 0.0f;
-        float v_bot = max(vt_k[0], 0.0f);
+        float vt_cur = vt_k[0];
+        float v_bot = max(vt_cur, 0.0f);
 
         for (uint k = 0u; k < nz; ++k) {
             ulong k_off = ulong(k) * M_u;
@@ -3383,13 +3418,16 @@ kernel void explicit_lightning_charge_col(
             else if (s == 4u) q_val -= (dq_i_arr[k] + dq_s_arr[k]);
 
             float dz_k = max(dz_c[ulong(k) * ulong(z_cols) + ulong(zc_col)], 1.0f);
+            float vt_nxt = 0.0f;
             float w_pos_cur = 0.0f;
             float w_neg_cur = 0.0f;
             if (k + 1u < nz) {
-                float w_int = w_stag[ulong(k + 1u) * M_u + ulong(col)] - 0.5f * (vt_k[k] + vt_k[k + 1u]);
+                vt_nxt = vt_k[k + 1u];
+                float w_int = w_stag[ulong(k + 1u) * M_u + ulong(col)] - 0.5f * (vt_cur + vt_nxt);
                 w_pos_cur = max(w_int, 0.0f);
                 w_neg_cur = min(w_int, 0.0f);
             }
+            vt_cur = vt_nxt;
 
             float dl = (k == 0u) ? 0.0f : (-dt * w_pos_prev);
             float du = (k + 1u < nz) ? (dt * w_neg_cur) : 0.0f;
@@ -3422,7 +3460,9 @@ kernel void explicit_lightning_charge_col(
             float temp = temp_arr[k];
             if (s == 3u || s == 4u) {
                 float mf = clamp((temp - t_freeze) / 3.0f, 0.0f, 1.0f) * melt_time_fac;
-                melt_to_r[k] += mf * q_new;
+                float dm_melt = mf * q_new;
+                if (dm_melt != 0.0f) has_melt = true;
+                melt_to_r[k] += dm_melt;
                 q_new *= (1.0f - mf);
             } else if (s == 1u) {
                 q_new += melt_to_r[k];
@@ -3457,6 +3497,7 @@ kernel void explicit_lightning_charge_col(
         float dz_k = max(dz_c[ulong(k) * ulong(z_cols) + ulong(zc_col)], 1.0f);
         rhs_phys_out[ulong(k) * M_u + ulong(col)] = rho_sum[k] * dz_k * inv_eps0;
     }
+#undef c_p
 }
 
 // -------------------------------------------------------------------------
@@ -3555,19 +3596,99 @@ kernel void explicit_lightning_poisson_thomas(
 }
 
 // -------------------------------------------------------------------------
-// 20g. SCALE-LT Explicit Bulk Lightning: E-Field Gradient, Breakdown Trigger,
-//      Fast Untriggered Early Exit, Zero-Sum IC/CG Discharge & Flash Rate
-//      1 Threadgroup (64 threads) per Host Cell c
+// 20g. SCALE-LT Explicit Bulk Lightning: Full-GPU Column E-Field + 256-Thread
+//      Breakdown Reduction, Zero-Sum IC/CG Discharge & Flash Rate
 //      AOBA Formulation Eqs. (5.22)-(5.23)
 // -------------------------------------------------------------------------
+kernel void explicit_lightning_efield_col(
+    device const float* phi_e       [[buffer(0)]], // [nz, nc, ny, nx]
+    device const float* rho_d       [[buffer(1)]], // [nz, nc, ny, nx]
+    device const float* dz_c        [[buffer(2)]], // [nz, z_cols]
+    device float* e_mag_out         [[buffer(3)]], // [nz, nc, ny, nx]
+    device float* e_z_out           [[buffer(4)]], // [nz, nc, ny, nx]
+    device float* max_ratio_sub     [[buffer(5)]], // [nc * ny * nx]
+    constant ulong4& u_p0           [[buffer(6)]], // [nz, nc, ny, nx]
+    constant ulong4& u_p1           [[buffer(7)]], // [z_cols, 0, 0, 0]
+    constant float4& f_p0           [[buffer(8)]], // [dx, dy, e_crit_sl, 0.0f]
+    uint col_g                      [[thread_position_in_grid]]
+) {
+    uint nz = uint(u_p0.x);
+    uint nc = uint(u_p0.y);
+    uint ny = uint(u_p0.z);
+    uint nx = uint(u_p0.w);
+    uint n_sub = ny * nx;
+    ulong M = ulong(nc) * ulong(n_sub);
+    if (ulong(col_g) >= M || nz == 0u) return;
+
+    uint z_cols = uint(u_p1.x);
+    uint c = col_g / n_sub;
+    uint sub = col_g - c * n_sub;
+    uint iy = sub / nx;
+    uint ix = sub - iy * nx;
+    uint ix_p = (ix + 1u < nx) ? (ix + 1u) : 0u;
+    uint ix_m = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
+    uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+    uint zc_col = (z_cols > 1u) ? c : 0u;
+
+    float inv_2dx = 0.5f / f_p0.x;
+    float inv_2dy = 0.5f / f_p0.y;
+    float e_crit_sl = f_p0.z;
+    const float RHO_AIR_REF = 1.225f;
+
+    ulong col = ulong(col_g);
+    ulong col_xp = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_p);
+    ulong col_xm = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_m);
+    ulong col_yp = (ulong(c) * ulong(ny) + ulong(iy_p)) * ulong(nx) + ulong(ix);
+    ulong col_ym = (ulong(c) * ulong(ny) + ulong(iy_m)) * ulong(nx) + ulong(ix);
+
+    float dz_cur = max(dz_c[0u * z_cols + zc_col], 1.0f);
+    float dz_prev = dz_cur;
+    float phi_cur = phi_e[col];
+    float phi_prev = 0.0f;
+    float loc_max_ratio = 0.0f;
+
+    for (uint k = 0u; k < nz; ++k) {
+        ulong k_off = ulong(k) * M;
+        ulong idx = k_off + col;
+        float dz_next = (k + 1u < nz) ? max(dz_c[(k + 1u) * z_cols + zc_col], 1.0f) : dz_cur;
+        float phi_next = (k + 1u < nz) ? phi_e[ulong(k + 1u) * M + col] : 0.0f;
+
+        float ex = (nx > 1u) ? (-(phi_e[k_off + col_xp] - phi_e[k_off + col_xm]) * inv_2dx) : 0.0f;
+        float ey = (ny > 1u) ? (-(phi_e[k_off + col_yp] - phi_e[k_off + col_ym]) * inv_2dy) : 0.0f;
+        float ez = 0.0f;
+        if (nz > 1u) {
+            float f_dn = (k == 0u) ? (phi_cur / (0.5f * dz_cur))
+                                   : ((phi_cur - phi_prev) / (0.5f * (dz_prev + dz_cur)));
+            float f_up = (k + 1u == nz) ? (-phi_cur / (0.5f * dz_cur))
+                                        : ((phi_next - phi_cur) / (0.5f * (dz_cur + dz_next)));
+            ez = -0.5f * (f_dn + f_up);
+        }
+        float emag = sqrt(ex * ex + ey * ey + ez * ez + 1.0e-12f);
+        e_mag_out[idx] = emag;
+        e_z_out[idx] = ez;
+
+        float rho_pos = max(rho_d[idx], 1.0e-4f);
+        float e_crit = e_crit_sl * max(rho_pos / RHO_AIR_REF, 0.05f);
+        float er = emag / e_crit;
+        if (er > loc_max_ratio) loc_max_ratio = er;
+
+        phi_prev = phi_cur;
+        phi_cur = phi_next;
+        dz_prev = dz_cur;
+        dz_cur = dz_next;
+    }
+    max_ratio_sub[col] = loc_max_ratio;
+}
+
 kernel void explicit_lightning_discharge_grp(
     device float* q_chg             [[buffer(0)]], // [5, nz, nc, ny, nx] updated in-place
-    device const float* phi_e       [[buffer(1)]], // [nz, nc, ny, nx]
+    device const float* max_rat_sub [[buffer(1)]], // [nc, ny, nx] from explicit_lightning_efield_col
     device const float* rho_d       [[buffer(2)]], // [nz, nc, ny, nx]
     device const float* z_c         [[buffer(3)]], // [nz, z_cols]
     device const float* dz_c        [[buffer(4)]], // [nz, z_cols]
-    device float* e_mag_out         [[buffer(5)]], // [nz, nc, ny, nx]
-    device float* e_z_out           [[buffer(6)]], // [nz, nc, ny, nx]
+    device const float* e_mag_out   [[buffer(5)]], // [nz, nc, ny, nx]
+    device const float* e_z_out     [[buffer(6)]], // [nz, nc, ny, nx]
     device float* flash_tot_out     [[buffer(7)]], // [nc, ny, nx]
     device float* flash_cg_out      [[buffer(8)]], // [nc, ny, nx]
     device float* f_cg_out          [[buffer(9)]], // [nc, ny, nx]
@@ -3599,68 +3720,20 @@ kernel void explicit_lightning_discharge_grp(
     float q_per_flash = f_p1.z;
     float z_cg_max = f_p1.w;
     const float RHO_AIR_REF = 1.225f;
-    float inv_2dx = 0.5f / dx;
-    float inv_2dy = 0.5f / dy;
 
-    threadgroup float sh_a[64];
-    threadgroup float sh_b[64];
+    threadgroup float sh_a[256];
+    threadgroup float sh_b[256];
 
-    // Pass 1: Compute 3D E-field from phi_e, write e_mag & e_z, find max |E|/E_crit
+    // Pass 1: 256-thread domain max reduction over precomputed max_rat_sub
     float loc_max_ratio = 0.0f;
-    for (uint sub = ltid; sub < n_sub; sub += 64u) {
-        uint ix = sub % nx;
-        uint iy = sub / nx;
-        uint ix_p = (ix + 1u < nx) ? (ix + 1u) : 0u;
-        uint ix_m = (ix > 0u) ? (ix - 1u) : (nx - 1u);
-        uint iy_p = (iy + 1u < ny) ? (iy + 1u) : 0u;
-        uint iy_m = (iy > 0u) ? (iy - 1u) : (ny - 1u);
-
-        ulong col = ulong(c) * n_sub_u + ulong(sub);
-        ulong col_xp = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_p);
-        ulong col_xm = (ulong(c) * ulong(ny) + ulong(iy)) * ulong(nx) + ulong(ix_m);
-        ulong col_yp = (ulong(c) * ulong(ny) + ulong(iy_p)) * ulong(nx) + ulong(ix);
-        ulong col_ym = (ulong(c) * ulong(ny) + ulong(iy_m)) * ulong(nx) + ulong(ix);
-
-        float dz_cur = max(dz_c[0u * z_cols + zc_col], 1.0f);
-        float dz_prev = dz_cur;
-        float phi_cur = phi_e[col];
-        float phi_prev = 0.0f;
-
-        for (uint k = 0u; k < nz; ++k) {
-            ulong k_off = ulong(k) * M;
-            ulong idx = k_off + col;
-            float dz_next = (k + 1u < nz) ? max(dz_c[(k + 1u) * z_cols + zc_col], 1.0f) : dz_cur;
-            float phi_next = (k + 1u < nz) ? phi_e[ulong(k + 1u) * M + col] : 0.0f;
-
-            float ex = (nx > 1u) ? (-(phi_e[k_off + col_xp] - phi_e[k_off + col_xm]) * inv_2dx) : 0.0f;
-            float ey = (ny > 1u) ? (-(phi_e[k_off + col_yp] - phi_e[k_off + col_ym]) * inv_2dy) : 0.0f;
-            float ez = 0.0f;
-            if (nz > 1u) {
-                float f_dn = (k == 0u) ? (phi_cur / (0.5f * dz_cur))
-                                       : ((phi_cur - phi_prev) / (0.5f * (dz_prev + dz_cur)));
-                float f_up = (k + 1u == nz) ? (-phi_cur / (0.5f * dz_cur))
-                                            : ((phi_next - phi_cur) / (0.5f * (dz_cur + dz_next)));
-                ez = -0.5f * (f_dn + f_up);
-            }
-            float emag = sqrt(ex * ex + ey * ey + ez * ez + 1.0e-12f);
-            e_mag_out[idx] = emag;
-            e_z_out[idx] = ez;
-
-            float rho_pos = max(rho_d[idx], 1.0e-4f);
-            float e_crit = e_crit_sl * max(rho_pos / RHO_AIR_REF, 0.05f);
-            float er = emag / e_crit;
-            if (er > loc_max_ratio) loc_max_ratio = er;
-
-            phi_prev = phi_cur;
-            phi_cur = phi_next;
-            dz_prev = dz_cur;
-            dz_cur = dz_next;
-        }
+    for (uint sub = ltid; sub < n_sub; sub += 256u) {
+        float mr = max_rat_sub[ulong(c) * n_sub_u + ulong(sub)];
+        if (mr > loc_max_ratio) loc_max_ratio = mr;
     }
 
     sh_a[ltid] = loc_max_ratio;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint off = 32u; off > 0u; off >>= 1u) {
+    for (uint off = 128u; off > 0u; off >>= 1u) {
         if (ltid < off) sh_a[ltid] = max(sh_a[ltid], sh_a[ltid + off]);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -3668,7 +3741,7 @@ kernel void explicit_lightning_discharge_grp(
 
     // Fast uniform early exit: non-thunderstorm cells skip touching q_chg completely!
     if (dom_max_ratio < 1.0f) {
-        for (uint sub = ltid; sub < n_sub; sub += 64u) {
+        for (uint sub = ltid; sub < n_sub; sub += 256u) {
             ulong col = ulong(c) * n_sub_u + ulong(sub);
             flash_tot_out[col] = 0.0f;
             flash_cg_out[col] = 0.0f;
@@ -3687,7 +3760,7 @@ kernel void explicit_lightning_discharge_grp(
     float loc_q_pos = 0.0f;
     float loc_q_neg = 0.0f;
 
-    for (uint sub = ltid; sub < n_sub; sub += 64u) {
+    for (uint sub = ltid; sub < n_sub; sub += 256u) {
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
@@ -3715,7 +3788,7 @@ kernel void explicit_lightning_discharge_grp(
 
     sh_a[ltid] = loc_any_cg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint off = 32u; off > 0u; off >>= 1u) {
+    for (uint off = 128u; off > 0u; off >>= 1u) {
         if (ltid < off) sh_a[ltid] = max(sh_a[ltid], sh_a[ltid + off]);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -3724,7 +3797,7 @@ kernel void explicit_lightning_discharge_grp(
     sh_a[ltid] = loc_q_pos;
     sh_b[ltid] = loc_q_neg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint off = 32u; off > 0u; off >>= 1u) {
+    for (uint off = 128u; off > 0u; off >>= 1u) {
         if (ltid < off) {
             sh_a[ltid] += sh_a[ltid + off];
             sh_b[ltid] += sh_b[ltid + off];
@@ -3739,7 +3812,7 @@ kernel void explicit_lightning_discharge_grp(
     float f_neg_ic = (q_neg_chan > 1.0e-30f) ? (neut_eff * q_pair / q_neg_chan) : 0.0f;
 
     // Pass 2b: Apply in-place charge neutralization (+ exact symmetric bipolar IC) and compute flash rates
-    for (uint sub = ltid; sub < n_sub; sub += 64u) {
+    for (uint sub = ltid; sub < n_sub; sub += 256u) {
         ulong col = ulong(c) * n_sub_u + ulong(sub);
         float rho0 = max(rho_d[col], 1.0e-4f);
         float ec0 = max(e_crit_sl * max(rho0 / RHO_AIR_REF, 0.05f), 1.0f);
@@ -5751,16 +5824,32 @@ def run_explicit_bulk_lightning_metal(
     # Kernel 2: Exact 2D/3D periodic-horizontal / Dirichlet-vertical Poisson (rfft2 + fused Thomas + irfft2)
     phi_e = run_explicit_lightning_poisson_metal(lib, rhs_phys, dz_b, dx, dy)
 
-    # Kernel 3: E-field gradient + early-exit breakdown trigger + zero-sum IC/CG discharge + flash rates
+    # Kernel 3: Full-GPU E-field gradient across all m_sub + 256-thread domain breakdown & discharge
     e_mag = torch.empty((nz, nc, ny, nx), dtype=torch.float32, device=dev)
     e_z = torch.empty((nz, nc, ny, nx), dtype=torch.float32, device=dev)
+    max_rat_sub = torch.empty((m_sub,), dtype=torch.float32, device=dev)
     flash_tot_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
     flash_cg_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
     f_cg_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
 
+    th_ef = m_sub
+    gs_ef = min(256, ((m_sub + 31) // 32) * 32) if m_sub > 0 else 32
+    lib.explicit_lightning_efield_col(
+        phi_e,
+        rho_b,
+        dz_b,
+        e_mag,
+        e_z,
+        max_rat_sub,
+        [int(nz), int(nc), int(ny), int(nx)],
+        [int(z_cols), 0, 0, 0],
+        [float(dx), float(dy), float(e_crit_sl), 0.0],
+        threads=th_ef,
+        group_size=(gs_ef,),
+    )
     lib.explicit_lightning_discharge_grp(
         q_out,
-        phi_e,
+        max_rat_sub,
         rho_b,
         zc_b,
         dz_b,
@@ -5773,8 +5862,8 @@ def run_explicit_bulk_lightning_metal(
         [int(z_cols), 0, 0, 0],
         [float(dx), float(dy), float(dt), float(e_crit_sl)],
         [float(extent_frac), float(neut_frac), float(q_per_flash), float(z_cg_max)],
-        threads=(nc * 64,),
-        group_size=(64,),
+        threads=(nc * 256,),
+        group_size=(256,),
     )
 
     return q_out, phi_e, e_mag, e_z, flash_tot_sub, flash_cg_sub, f_cg_sub, ccd_km

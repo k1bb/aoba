@@ -315,6 +315,7 @@ def compute_nonorographic_gwd(
     sp_gw_tau_y: torch.Tensor | None = None,
     k_sp_lid: int | None = None,
     sp_gw_mask: torch.Tensor | None = None,
+    theta_v: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute total map-free non-orographic GWD acceleration ``(du_ngwd, dv_ngwd)`` ``[Nz, N_cells]``.
 
@@ -339,6 +340,7 @@ def compute_nonorographic_gwd(
         has_qci = has_qv and (q_c is not None) and (q_i is not None)
         has_sp_gw = (sp_gw_tau_x is not None) and (sp_gw_tau_y is not None) and (k_sp_lid is not None)
         has_sp_mask = has_sp_gw and (sp_gw_mask is not None)
+        has_tv = theta_v is not None
         live_in = [rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c]
         if has_q:
             assert q_conv_c is not None
@@ -355,6 +357,9 @@ def compute_nonorographic_gwd(
             if has_sp_mask:
                 assert sp_gw_mask is not None
                 live_in.append(sp_gw_mask)
+        if has_tv:
+            assert theta_v is not None
+            live_in.append(theta_v)
         g_key = (
             "nonoro_gwd",
             nz,
@@ -367,6 +372,7 @@ def compute_nonorographic_gwd(
             bool(has_qci),
             bool(has_sp_gw),
             bool(has_sp_mask),
+            bool(has_tv),
             int(k_sp_lid) if k_sp_lid is not None else -1,
             int(n_phase_bins),
             round(float(dt), 6),
@@ -386,11 +392,17 @@ def compute_nonorographic_gwd(
                 idx += 2
             gw_tx = inp[idx] if has_sp_gw else None
             gw_ty = inp[idx + 1] if has_sp_gw else None
-            gw_mask = inp[idx + 2] if has_sp_mask else None
+            if has_sp_gw:
+                idx += 2
+            gw_mask = inp[idx] if has_sp_mask else None
+            if has_sp_mask:
+                idx += 1
+            tv_in = inp[idx] if has_tv else None
             du_o, dv_o = _compute_nonorographic_gwd_impl(
                 mesh, inp[0], inp[1], inp[2], inp[3], inp[4], inp[5], inp[6],
                 qc_in, dt, n_phase_bins, q_v=qv_in, q_c=q_liq, q_i=q_ice,
                 sp_gw_tau_x=gw_tx, sp_gw_tau_y=gw_ty, k_sp_lid=k_sp_lid, sp_gw_mask=gw_mask,
+                theta_v=tv_in,
             )
             return [du_o, dv_o]
 
@@ -401,6 +413,7 @@ def compute_nonorographic_gwd(
         mesh, rho_d, pres_c, u_cell, v_cell, theta_m, z_rel_c, dz_c, q_conv_c, dt, n_phase_bins,
         q_v=q_v, q_c=q_c, q_i=q_i,
         sp_gw_tau_x=sp_gw_tau_x, sp_gw_tau_y=sp_gw_tau_y, k_sp_lid=k_sp_lid, sp_gw_mask=sp_gw_mask,
+        theta_v=theta_v,
     )
 
 
@@ -423,16 +436,18 @@ def _compute_nonorographic_gwd_impl(
     sp_gw_tau_y: torch.Tensor | None = None,
     k_sp_lid: int | None = None,
     sp_gw_mask: torch.Tensor | None = None,
+    theta_v: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     nz, n_cells = rho_d.shape
     dtype = rho_d.dtype
     device = rho_d.device
 
-    theta_v = theta_m
-    if q_v is not None:
-        qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
-        qi_t = q_i if q_i is not None else torch.zeros_like(q_v)
-        theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_t - qi_t) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
+    if theta_v is None:
+        theta_v = theta_m
+        if q_v is not None:
+            qc_t = q_c if q_c is not None else torch.zeros_like(q_v)
+            qi_t = q_i if q_i is not None else torch.zeros_like(q_v)
+            theta_v = theta_m * (1.0 + C.ZVIR * q_v - qc_t - qi_t) / torch.clamp(1.0 + C.RV_OVER_RD * q_v, min=1.0)
 
     # Discrete ground-based phase-speed spectrum [-c_max, ..., +c_max]
     n_bins = max(int(n_phase_bins), 5)
@@ -496,11 +511,16 @@ def _compute_nonorographic_gwd_impl(
         )
         if use_sp_lid:
             assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
-            du_lid, dv_lid = _deposit_sp_lid_gw_flux(
-                rho_d, theta_v, u_cell, v_cell, z_rel_c, dz_c, sp_gw_tau_x, sp_gw_tau_y, int(k_sp_lid), k_h,
+            from aoba.kernels import dispatch_sp_lid_gw_deposit_metal
+
+            du_m, dv_m = dispatch_sp_lid_gw_deposit_metal(
+                rho_d=rho_d, theta_v=theta_v, u_cell=u_cell, v_cell=v_cell,
+                z_rel_c=z_rel_c, dz_c=dz_c,
+                sp_gw_tau_x=sp_gw_tau_x, sp_gw_tau_y=sp_gw_tau_y,
+                k_lid=int(k_sp_lid), k_h=k_h,
+                gravity=C.GRAVITY, conv_eff=NGWD_CONV_EFF, tend_max=NGWD_TEND_MAX,
+                du_io=du_m, dv_io=dv_m,
             )
-            du_m = torch.clamp(du_m + du_lid, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
-            dv_m = torch.clamp(dv_m + dv_lid, min=-NGWD_TEND_MAX, max=NGWD_TEND_MAX)
         return du_m, dv_m
 
     # 1. Brunt-Vaisala frequency N at internal interfaces [Nz - 1, N_cells] using virtual theta_v
@@ -603,6 +623,16 @@ def _compute_nonorographic_gwd_impl(
     if not u_proj_list:
         if use_sp_lid:
             assert sp_gw_tau_x is not None and sp_gw_tau_y is not None and k_sp_lid is not None
+            if can_use_crm_metal(rho_d):
+                from aoba.kernels import dispatch_sp_lid_gw_deposit_metal
+
+                return dispatch_sp_lid_gw_deposit_metal(
+                    rho_d=rho_d, theta_v=theta_v, u_cell=u_cell, v_cell=v_cell,
+                    z_rel_c=z_rel_c, dz_c=dz_c,
+                    sp_gw_tau_x=sp_gw_tau_x, sp_gw_tau_y=sp_gw_tau_y,
+                    k_lid=int(k_sp_lid), k_h=k_h,
+                    gravity=C.GRAVITY, conv_eff=NGWD_CONV_EFF, tend_max=NGWD_TEND_MAX,
+                )
             return _deposit_sp_lid_gw_flux(
                 rho_d, theta_v, u_cell, v_cell, z_rel_c, dz_c, sp_gw_tau_x, sp_gw_tau_y, int(k_sp_lid), k_h,
             )

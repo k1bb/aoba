@@ -301,9 +301,9 @@ def reconstruct_vert_xyz_from_edges(
     wet_ef: torch.Tensor,
 ) -> torch.Tensor:
     """Reconstruct dual-vertex 3D velocity `[3, N_zo, N_verts]` from wet edge normal components."""
+    if _can_use_ogcm_vert_gpu(u_edge):
+        return dispatch_ogcm_reconstruct_vert_metal(mesh, u_edge=u_edge, wet_ef=wet_ef)
     u_w = u_edge * wet_ef
-    if _can_use_ogcm_vert_gpu(u_w):
-        return dispatch_ogcm_reconstruct_vert_metal(mesh, u_edge=u_w, wet_ef=wet_ef)
     vc = _ensure_scvt_bgrid_vert_cache(mesh, u_edge.device, u_edge.dtype)
     u_ve = u_w[:, mesh.edges_on_vert]
     w_ve = wet_ef[:, mesh.edges_on_vert]
