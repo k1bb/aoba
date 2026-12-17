@@ -398,7 +398,7 @@ def remap_atmosphere_and_crm_vertical(
         prognostic_co2.co2_vmr = torch.clamp(_interp_vertical_1d(z_c_old, prognostic_co2.co2_vmr, z_c_new), min=1.0e-7)
 
     if water_isotopes is not None:
-        for _ik in ("q_v_18o", "q_v_hdo"):
+        for _ik in ("q_n_18o", "q_n_hdo"):
             _iv = getattr(water_isotopes, _ik, None)
             if isinstance(_iv, torch.Tensor) and _iv.ndim == 2 and _iv.shape[0] == z_c_old.shape[0]:
                 setattr(water_isotopes, _ik, torch.clamp(_interp_vertical_1d(z_c_old, _iv, z_c_new), min=0.0))

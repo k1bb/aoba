@@ -25,6 +25,7 @@ AOBA Formulation Reference: Sec. 8.1-8.2, Eqs. (8.1)-(8.7) (Unified Compressible
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 import math
 import torch
@@ -446,6 +447,94 @@ def apply_scvt_storm_smagorinsky(
     div_ex = compute_scvt_divergence(mesh, flx_2d).reshape(s_n, nz_e, -1)
     q_ex_out = torch.clamp(q_ex - div_ex * inv_m.unsqueeze(0), min=0.0)
     return list(q_ex_out.unbind(dim=0))
+
+
+def mix_scalars_like_qn(
+    state: GlobalAtmosState,
+    mesh: SCVTMesh,
+    dt: float,
+    scalars: list[torch.Tensor],
+    cs_scalar: float = 0.25,
+    sp_div_len_m: float = 0.0,
+    sp_qv_len_m: float = 0.0,
+    sp_th_len_m: float = 0.0,
+) -> list[torch.Tensor]:
+    """Return `scalars` mixed with the moisture (`q_n`) eddy diffusivity of `apply_scvt_storm_smagorinsky`.
+
+    Call it with the state *before* that function is applied; `state` itself is left unchanged. Tracers whose
+    ratio to vapor matters (water isotopes) need this: `extra_scalars` only receive the weaker `cs_scalar` mixing.
+    """
+    cs_eff = float(cs_scalar)
+    if sp_qv_len_m > 0.0:
+        dx_mean = getattr(mesh, "_dc_edge_mean_m", None)
+        if dx_mean is None:
+            dx_mean = float(mesh.dc_edge.mean().item())
+            setattr(mesh, "_dc_edge_mean_m", dx_mean)
+        cs_eff = math.hypot(cs_eff, float(sp_qv_len_m) / max(dx_mean, 1.0))
+    out = apply_scvt_storm_smagorinsky(
+        copy.copy(state), mesh, dt, cs_scalar=cs_eff, extra_scalars=list(scalars),
+        sp_div_len_m=sp_div_len_m, sp_qv_len_m=sp_qv_len_m, sp_th_len_m=sp_th_len_m,
+    )
+    assert out is not None
+    return out
+
+
+def _neighbor_cells(mesh: SCVTMesh) -> torch.Tensor:
+    """Return cached `[n_cells, 6]` neighbor indices (pentagon padding points to the cell itself)."""
+    nbr = getattr(mesh, "_nbr_cells_self_padded", None)
+    if nbr is None or nbr.device != mesh.cells_on_edge.device:
+        eoc = mesh.edges_on_cell.long()
+        self_c = torch.arange(eoc.shape[0], device=eoc.device).unsqueeze(-1).expand_as(eoc)
+        coe = mesh.cells_on_edge.long()[eoc.clamp(min=0)]
+        nbr = torch.where(mesh.edge_sign_on_cell != 0, coe.sum(dim=-1) - self_c, self_c)
+        setattr(mesh, "_nbr_cells_self_padded", nbr)
+    return nbr
+
+
+def limit_tracer_ratio_caas(
+    mesh: SCVTMesh,
+    q_iso: torch.Tensor,       # [S, Nz, N_cells] transported tracers
+    q_ref: torch.Tensor,       # [Nz, N_cells] carrier transported with the identical scheme
+    q_iso_prev: torch.Tensor,  # [S, Nz, N_cells] tracers before transport
+    q_ref_prev: torch.Tensor,  # [Nz, N_cells] carrier before transport
+    mass: torch.Tensor,        # [Nz, N_cells] layer dry mass after transport [kg m^-2]
+) -> torch.Tensor:
+    """Bound `R = q_iso / q_ref` by its pre-transport local range while conserving every column's tracer mass.
+
+    Independent FCT limiters on `q_iso` and `q_ref` generate spurious ratio extrema next to sharp humidity
+    contrasts. Ratios are clipped to the range over the cell, its horizontal neighbors and the layers directly
+    above/below, and the clipped mass is returned to the same column within the remaining local capacity
+    (clip-and-assured-sum, CAAS; Bradley et al., 2019, SIAM J. Sci. Comput., 41(3), C161-C193, doi:10.1137/18M1165414).
+    """
+    valid = q_ref_prev > 1.0e-12
+    r_prev = q_iso_prev / torch.clamp(q_ref_prev, min=1.0e-12)
+    big = 1.0e6
+    r_lo = torch.where(valid, r_prev, big)
+    r_hi = torch.where(valid, r_prev, -big)
+    nbr = _neighbor_cells(mesh)
+    r_lo = torch.minimum(r_lo, r_lo[..., nbr].amin(dim=-1))
+    r_hi = torch.maximum(r_hi, r_hi[..., nbr].amax(dim=-1))
+    lo, hi = r_lo.clone(), r_hi.clone()
+    lo[:, 1:] = torch.minimum(lo[:, 1:], r_lo[:, :-1])
+    lo[:, :-1] = torch.minimum(lo[:, :-1], r_lo[:, 1:])
+    hi[:, 1:] = torch.maximum(hi[:, 1:], r_hi[:, :-1])
+    hi[:, :-1] = torch.maximum(hi[:, :-1], r_hi[:, 1:])
+
+    m_ref = q_ref * mass
+    i_raw = q_iso * mass
+    has_rng = hi >= lo
+    i_min = torch.where(has_rng, lo * m_ref, i_raw)
+    i_max = torch.where(has_rng, hi * m_ref, i_raw)
+    i_clip = torch.minimum(torch.maximum(i_raw, i_min), i_max)
+    excess = (i_raw - i_clip).sum(dim=1, keepdim=True)
+    room = torch.where(excess > 0.0, i_max - i_clip, i_clip - i_min)
+    room_sum = room.sum(dim=1, keepdim=True)
+    frac = torch.clamp(excess.abs() / torch.clamp(room_sum, min=1.0e-30), max=1.0)
+    moved = torch.sign(excess) * frac * room_sum
+    i_new = i_clip + torch.sign(excess) * frac * room
+    # Columns without enough capacity keep exact conservation by scaling the whole column, which stays positive
+    i_new = i_new * (1.0 + (excess - moved) / torch.clamp(i_new.sum(dim=1, keepdim=True), min=1.0e-30))
+    return torch.clamp(i_new / torch.clamp(mass, min=1.0e-30), min=0.0)
 
 
 # ---------------------------------------------------------------------------

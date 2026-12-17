@@ -121,6 +121,7 @@ from aoba.kernels_physics import (
     run_surface_ocean_seaice_post_metal,
     run_surface_transfer_metal,
     run_two_leaf_gas_exchange_metal,
+    run_water_isotopes_conv_metal,
     run_water_isotopes_metal,
 )
 from aoba.kernels_ac_grid import (
@@ -1518,6 +1519,12 @@ def dispatch_water_isotopes_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
     return run_water_isotopes_metal(lib, **kwargs)
+
+
+def dispatch_water_isotopes_conv_metal(q_n_18o: torch.Tensor, *args: Any) -> tuple[torch.Tensor, ...]:
+    lib = _get_gpu_lib(q_n_18o.device)
+    assert lib is not None
+    return run_water_isotopes_conv_metal(lib, q_n_18o, *args)
 
 
 def dispatch_dynamic_lake_step_metal(**kwargs: Any) -> None:

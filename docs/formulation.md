@@ -3743,7 +3743,7 @@ $$
 
 ### 10.7 Prognostic 3D Stable Water Isotopes ($\mathrm{H}_2^{18}\mathrm{O}$, $\mathrm{HDO}$, `src/aoba/water_isotopes.py`)
 
-When `enable_water_isotopes = true`, VSMOW-normalized 3D heavy water vapor fields $(q_v^{18}, q_v^{\mathrm{D}})$ are advected by SCVT FCT, diagnosing per-mil delta notation $\delta_x$ [‰] and deuterium excess $d$. Equilibrium fractionation factors follow Majoube (1971) over liquid water ($\alpha_{\ell,x}$) and Majoube (1971) / Merlivat & Nief (1967) over hexagonal ice ($\alpha_{i,x}^{\mathrm{eq}}$):
+When `enable_water_isotopes = true`, the VSMOW-normalized heavy isotopologues $(q_n^{18}, q_n^{\mathrm{D}})$ of non-precipitating water $q_n = q_v + q_c + q_i$ are advected by SCVT FCT (ratio consistency and conservation are described at the end of this section), diagnosing per-mil delta notation $\delta_x$ [‰] and deuterium excess $d$. Liquid–vapor equilibrium fractionation follows Majoube (1971); ice–vapor equilibrium fractionation (Majoube, 1971; Merlivat & Nief, 1967) is combined with Jouzel & Merlivat (1984) supersaturation ($S_i$) kinetic fractionation (diffusivity ratios $(D/D')_{18}=1.0285$, $(D/D')_{\mathrm{D}}=1.0251$) and blended linearly over $253.15\text{–}273.15\ \mathrm{K}$:
 
 $$
 \begin{aligned}
@@ -3757,32 +3757,154 @@ Ice deposition incorporates Jouzel & Merlivat (1984) supersaturation ($S_i$) kin
 
 $$
 \begin{aligned}
-S_i &= 1 + 0.0042\,\operatorname{clamp}(273.15 - T,\ 0,\ 60), \qquad \alpha_{i,x} = \alpha_{i,x}^{\mathrm{eq}}\,\frac{S_i}{1 + \alpha_{i,x}^{\mathrm{eq}}(S_i - 1)(D/D')_x}, \\
-f_{\mathrm{liq}} &= \operatorname{clamp}\!\left(\frac{T - 240.15}{273.15 - 240.15},\ 0,\ 1\right), \qquad \alpha_{\mathrm{eff},x} = f_{\mathrm{liq}}\alpha_{\ell,x} + (1 - f_{\mathrm{liq}})\alpha_{i,x}, \\
-R_{\mathrm{evap,ocn},x} &= \frac{\alpha_{\ell,\mathrm{sfc},x}^{-1} - h R_{0,x}}{1 - h}(1 - k_x), \qquad R_{\mathrm{soil},x} = 1 + 0.85\times 10^{-3}\delta_{p,x}^n, \\
-R_{\mathrm{bare},x} &= \frac{R_{\mathrm{soil},x}/\alpha_{\ell,\mathrm{sfc},x} - h R_{0,x}}{1 - h}(1 - k_{x,\mathrm{soil}}), \qquad R_{\mathrm{land},x} = (1 - f_{\mathrm{bare}})R_{\mathrm{soil},x} + f_{\mathrm{bare}} R_{\mathrm{bare},x}
+S_i &= 1 + 0.0042\,\operatorname{clamp}(273.15 - T,\ 0,\ 60), \\
+\alpha_{i,x} &= \alpha_{i,x}^{\mathrm{eq}}\,\frac{S_i}{1 + \alpha_{i,x}^{\mathrm{eq}}(S_i - 1)(D/D')_x}, \\
+R_{\mathrm{evap,ocn},x} &= \frac{\alpha_{\ell,\mathrm{sfc},x}^{-1} - h_s R_{0,x}}{1 - h_s}(1 - k_x), \qquad h_s = \operatorname{clamp}\!\left(\frac{q_{v,0}}{0.98\,q_{\mathrm{sat}}(T_{\mathrm{ocn}}, p_s)},\ 0.05,\ 0.94\right)
 \end{aligned} \tag{10.10}
 $$
 
-Within the troposphere ($z_k < 14\ \mathrm{km}$), moistening layers ($q_{v,k} > q_{v,k}^{\mathrm{old}}$) blend toward sub-cloud convective updraft vapor $R_{\mathrm{up},k,x} = R_{0,x}\exp[-(\alpha_{\ell,0,x} - 1)z_{\mathrm{sc}}]$ ($z_{\mathrm{sc}} = 0.20\operatorname{clamp}(z_k/4000, 0, 1.2)$). Condensation depletion follows open-system Rayleigh distillation weighted by $0.65$ on $\ln f_{\mathrm{rem}}$, while bulk condensate isotopic composition $R_{\mathrm{cond},x}$ is weighted across tropospheric layers by $w_{\mathrm{cond},k}$:
+Ocean evaporation applies Craig & Gordon (1965) and Merlivat & Jouzel (1979) wind-speed-dependent kinetic fractionation switching from the smooth regime ($k_{18}=0.0060$ for $U_{10} < 7\ \mathrm{m\ s^{-1}}$) to the rough regime ($k_{18}=\operatorname{clamp}(0.000285\,U_{10}+0.00082, 0.0028, 0.012)$ for $U_{10} \ge 7\ \mathrm{m\ s^{-1}}$) with $k_{\mathrm{D}} = 0.88\,k_{18}$. The humidity $h_s$ is relative to saturation over seawater at the sea-surface temperature $T_{\mathrm{ocn}}$, i.e. the ratio that drives the bulk evaporation $E \propto q_{\mathrm{sat}}(T_{\mathrm{ocn}})(1 - h_s)$ (`ocean_surface_humidity`); the relative humidity of the near-surface air is used only for falling rain below cloud and for calls without the host's land budget. Terrestrial evapotranspiration is split into the sources the host evaporates (canopy water, snow, root uptake, and Craig–Gordon fractionating soil evaporation with $k_{18,\mathrm{soil}} = 0.0120$), whose ratios are prognostic, (10.19)–(10.25). Only calls without the host's land budget use a leaf-area split ($f_{\mathrm{bare}} = \exp(-0.5\,\mathrm{LAI})$). The column update is in conservative flux form. The change of water $q \equiv q_n$ across the physics is decomposed into surface evaporation $E$, net inter-layer fluxes $F$ and net condensation $C$ (distributed over the troposphere, $z < 14\ \mathrm{km}$, with weights $w_k$, $\sum_k w_k = 1$); each water flux carries the upwind ratio $R_{\mathrm{up}}$, and the resulting diagonally dominant tridiagonal system is solved implicitly without ratio clamps. Snowfall $\delta^{18}\mathrm{O}_{\mathrm{snow}}, \delta\mathrm{D}_{\mathrm{snow}}$ is accumulated mass-weighted up to $\mathrm{SWE}_{\max} = 1000\ \mathrm{kg\ m^{-2}}$:
 
 $$
 \begin{aligned}
-f_{\mathrm{rem}} &= \exp\!\left(-\frac{(P_{\mathrm{rain}} + P_{\mathrm{snow}})\Delta t}{\mathrm{CWV}}\right), \qquad R_{k,x}^{n+1} = R_{k,x}^n\,f_{\mathrm{rem}}^{0.65(\alpha_{\mathrm{eff},k,x} - 1)}, \\
-w_{\mathrm{cond},k} &\propto q_{v,k}\Delta m_k\,\mathbf{1}_{z_k < 14\ \mathrm{km}}\operatorname{clamp}\!\left(\frac{z_k}{1500},\ 0.2,\ 1.0\right)e^{-z_k/6000}, \qquad R_{\mathrm{cond},x} = \sum_k w_{\mathrm{cond},k} R_{k,x}\alpha_{\mathrm{eff},k,x}
+C &= E\Delta t - \sum_k \Delta m_k, \qquad C_k = w_k C, \qquad \Delta m_k = (q_{k}^{n+1} - q_{k}^{\ast})\,\rho_{d,k}\Delta z_k, \\
+F_{k-1/2} &= F_{k+1/2} + \Delta m_k + C_k, \qquad F_{\mathrm{top}} = 0, \\
+m_k^{n+1}R_k^{n+1} &= m_k^{\ast}R_k^{\ast} + F_{k-1/2}R_{\mathrm{up}} - F_{k+1/2}R_{\mathrm{up}} - \alpha_{\mathrm{eff},k}\,C_k^{+}R_k^{n+1} + C_k^{-}R_{\mathrm{cond}} + \delta_{k0}\,E\Delta t\,R_{\mathrm{evap}}^{n+1} \\
+&\quad + X_{k-1/2}\,(R_{k-1} - R_k)^{n+1} - X_{k+1/2}\,(R_k - R_{k+1})^{n+1}, \qquad X_{k+1/2} = \frac{\Delta t\,\rho_d K_h}{\Delta z}\,\min(q_{k},\ q_{k+1})
 \end{aligned} \tag{10.11}
 $$
 
-Liquid raindrops falling through unsaturated sub-cloud air undergo Stewart (1975) / Risi et al. (2008) partial re-evaporation ($f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$) and diffusive isotopic equilibration $f_{\mathrm{eq}}$ toward surface-vapor equilibrium $\alpha_{\ell,0,x} R_{0,x}$, returning re-evaporated vapor $R_{\mathrm{re},x}$ conservatively to the lowest atmospheric layer while accumulating snowfall $\delta^{18}\mathrm{O}$ and $\delta\mathrm{D}$ up to $\mathrm{SWE}_{\max} = 1000\ \mathrm{kg\ m^{-2}}$:
+$X$ is the two-way turbulent exchange. MYNN mixes water with the flux $c\,(q_{k} - q_{k+1})$, $c = \Delta t\,\rho_d K_h/\Delta z$; the matching isotope flux $c\,(q_{k}R_k - q_{k+1}R_{k+1})$ is exactly that net flux (already part of $F$) carrying the upwind ratio plus $c\min(q_{k}, q_{k+1})(R_k - R_{k+1})$. It moves no net water, uses the $K_h$ and water returned by the host MYNN step (`turbulent_exchange_mass`), and does not affect the meteorology.
+
+**Where the CRM closure runs** (the trained OSSP student on all columns, i.e. the minimal configurations), $q^{n+1}$ in (10.11) is the water right after the host's turbulent mixing and $C \approx 0$: (10.11) then only evaporates and mixes. Convection, condensation and rain follow the water fluxes the closure itself computed in that step (`WATER_FLUX_PLANES`, exported without changing any host field), in terms of anomalies $X = R - 1$ and $A_k = W_k X_k$, $W_k = q_k\rho_{d,k}\Delta z_k$. The updraft mass $M_{k+1/2}$ takes a share $\omega$ from the updraft below and entrains the rest from layer $k$; the same mass sinks in the environment:
 
 $$
 \begin{aligned}
-f_{\mathrm{reevap}} &= \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\,\operatorname{clamp}\!\left(\frac{0.35(1 - h_{\mathrm{sub}})}{1 + P_{\mathrm{rain}}/P_{\mathrm{ref}}},\ 0,\ 0.45\right), \qquad f_{\mathrm{eq}} = \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\operatorname{clamp}\!\left(\frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{ref}}},\ 0,\ 0.85\right) h_{\mathrm{sub}}, \\
-\gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \qquad \beta_x = \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \\
-R_{\mathrm{drop,ev},x} &= \gamma_x R_{0,x} + (R_{\mathrm{cond},x} - \gamma_x R_{0,x})\,f_{\mathrm{drop}}^{\beta_x}, \qquad R_{\mathrm{drop},x} = (1 - f_{\mathrm{eq}})R_{\mathrm{drop,ev},x} + f_{\mathrm{eq}}\,\alpha_{\ell,0,x} R_{0,x}, \\
-R_{\mathrm{re},x} &= \frac{R_{\mathrm{cond},x} - f_{\mathrm{drop}} R_{\mathrm{drop,ev},x}}{f_{\mathrm{reevap}}}
+A_k &\mathrel{+}= M_{k-1/2}\,(\hat a_{k-1/2} - q_k X_k) - M_{k+1/2}\,(\tilde a_{k+1/2} - q_{k+1} X_{k+1}), \\
+\tilde a_{k+1/2} &= \omega_{k+1/2}\,\hat a_{k-1/2} + (1-\omega_{k+1/2})\,q_k X_k, \qquad \hat a_{k+1/2} = \tilde a_{k+1/2} - o_{k+1/2}\,X^{\mathrm{p}}_{k+1/2}
+\end{aligned} \tag{10.14}
+$$
+
+$$
+X^{\mathrm{u}} = \frac{\tilde a - (\alpha-1)\,c^{\mathrm{u}}}{\tilde q + (\alpha-1)\,c^{\mathrm{u}}}, \qquad X^{\mathrm{p}} = \alpha(1+X^{\mathrm{u}}) - 1 \tag{10.15}
+$$
+
+$$
+X_{v,k} = \frac{A_k - (\alpha_k-1)\,W_{c,k}}{W_{v,k} + \alpha_k W_{c,k}}, \qquad X_{c,k} = \alpha_k(1+X_{v,k}) - 1 \tag{10.16}
+$$
+
+$\tilde q$, $c^{\mathrm{u}}$ and $o$ are the total water, condensate and fallout of the updraft [kg kg⁻¹]; its condensate is in closed-system equilibrium at the updraft temperature. (10.14) is explicit and is split into enough sub-steps (at most 16) that no layer loses more than 90% of its water per sub-step. In (10.16) the layer condensate $W_c$ of the host forms in equilibrium with the remaining vapor $W_v$. The precipitation $p$ released by each layer has the mass-weighted ratio of its own condensate and of the updraft fallout, and falls through the layers below, where the host evaporates $e$ of it into vapor $W_v$ of humidity $h$:
+
+$$
+\begin{aligned}
+p' &= p - e, \qquad f = p'/p, \qquad a = \phi\big[(1-f_{\mathrm{eq}})\,\gamma\,(1-f^{\beta}) + f_{\mathrm{eq}}\,\alpha_\ell\big], \qquad b = \phi\,(1-f_{\mathrm{eq}})\,f^{\beta} + (1-\phi), \\
+R_v' &= \frac{W_v R_v + (p - p' b)\,R_p}{W_v + e + p' a}\,, \qquad R_p' = a R_v' + b R_p
+\end{aligned} \tag{10.17}
+$$
+
+$\gamma$ and $\beta$ are those of (10.12) with the local $h$ and $T$, and $\phi$ is the liquid share, rising from 0 to 1 over $T_{\mathrm{frz}} \pm 2\ \mathrm{K}$; ice sublimates without fractionation. $f_{\mathrm{eq}}$ spreads the sub-cloud equilibration of (10.12) over depth, $1 - (1 - f_{\mathrm{eq,tot}})^{\Delta z_k/1.5\,\mathrm{km}}$. No height weight, re-evaporation fraction or tuning coefficient enters. The column then satisfies, to round-off,
+
+$$
+\sum_k \rho_{d,k}\Delta z_k\,\big(q_k^{x,n+1} - q_k^{x,\ast}\big) = R_{\mathrm{evap}}E\Delta t - R_{\mathrm{precip}}P\Delta t - S_p^{x} \tag{10.18}
+$$
+
+where $S_p^{x}$ is the storage change of precipitation still suspended at the end of the step, whose isotopes are not prognostic.
+
+**Elsewhere** (warm-up steps and other CRM modes) the prescribed weights $w_k$ above and the following empirical rain re-evaporation are used. Liquid rain falling through unsaturated sub-cloud air undergoes Stewart (1975) / Risi et al. (2008) partial re-evaporation ($f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$), diffusive isotopic equilibration $f_{\mathrm{eq}}$ toward vapor equilibrium $\alpha_{\ell,0,x} R_{\mathrm{sub},x}$; the isotopes gained by the drops are removed exactly from sub-cloud vapor ($z < 1.5\ \mathrm{km}$, vapor mass $M_{\mathrm{sub}}$):
+
+$$
+\begin{aligned}
+f_{\mathrm{reevap}} &= \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\,\operatorname{clamp}\!\left(\frac{0.35(1 - h_{\mathrm{sub}})}{1 + P_{\mathrm{rain}}/P_{\mathrm{ref}}},\ 0,\ 0.45\right), \\
+\gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \qquad \beta_x = \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})},
+\end{aligned}
+$$
+
+$$
+\begin{aligned}
+R_{\mathrm{drop},x} &= a_x R_{\mathrm{sub},x}^{\mathrm{new}} + b_x R_{\mathrm{cond},x}, \qquad
+a_x = (1 - f_{\mathrm{eq}})\gamma_x\big(1 - f_{\mathrm{drop}}^{\beta_x}\big) + f_{\mathrm{eq}}\alpha_{\ell,0,x}, \qquad b_x = (1 - f_{\mathrm{eq}})f_{\mathrm{drop}}^{\beta_x}, \\
+R_{\mathrm{sub},x}^{\mathrm{new}} &= R_{\mathrm{sub},x} + \frac{P_{\mathrm{rain}}\Delta t\,\big[(1 - b_x)R_{\mathrm{cond},x} - a_x R_{\mathrm{sub},x}\big]}{M_{\mathrm{sub}} + P_{\mathrm{rain}}\Delta t\,a_x}
 \end{aligned} \tag{10.12}
 $$
+
+The column isotope inventory $I = \sum_k m_k R_k$ then satisfies, to round-off, the budget below. $S$ is the storage change of suspended precipitation, whose isotopes are not prognostic and whose ratio is approximated by $R_{\mathrm{cond}}$:
+
+$$
+I^{n+1} - I^{\ast} = R_{\mathrm{evap}}E\Delta t - R_{\mathrm{precip}}P\Delta t - R_{\mathrm{cond}}S, \qquad S = (E - P)\Delta t - \sum_k \Delta m_k \tag{10.13}
+$$
+
+**Land water stores.** On land, isotopes follow the host's own water budget. Eight stores carry a prognostic ratio (`x_land_18o`, `x_land_hdo`, as $R - 1$): canopy water, snow (including snow held by the canopy), the five soil layers (liquid plus ice) and the aquifer. Their water $W$ [kg m⁻²] before and after the surface step, the throughfall $T$, snowmelt $M$, soil evaporation $E_{\mathrm{soil}}$, root uptake $U_j$, liquid dew on the ground $D_{\mathrm{gnd}}$ and runoff are taken from the host (`LAND_WATER_PLANES`) without changing it. All terms below are amounts per step. Evaporation is split by source:
+
+$$
+\begin{aligned}
+E_{\mathrm{can}} &= W_{\mathrm{can}}^{n} + P_{\mathrm{rain}} - T - W_{\mathrm{can}}^{n+1}, \qquad E_{\mathrm{snw}} = W_{\mathrm{snw}}^{n} + P_{\mathrm{snow}} - M - R_{\mathrm{ice}} - W_{\mathrm{snw}}^{n+1}, \\
+R_{\mathrm{evap,land}}E &= R_{\mathrm{can}}E_{\mathrm{can}}^{+} + R_{\mathrm{snw}}E_{\mathrm{snw}}^{+} + \sum_j R_j U_j + R_{\mathrm{soil}}^{\mathrm{e}}E_{\mathrm{soil}} + R_{\mathrm{aq}}E_{\mathrm{oth}}^{+} - \alpha_{\mathrm{eff}}(T_s)\,R_0\,D
+\end{aligned} \tag{10.19}
+$$
+
+Superscripts $+$ and $-$ are the positive part and the magnitude of the negative part, and $D$ collects all dew and frost. Intercepted water, snow and root uptake leave with the ratio of their store after mixing with the precipitation of the step. $E_{\mathrm{oth}}$ is what the host evaporates outside these stores and outside lakes, which is zero up to rounding; it carries the aquifer ratio. Lakes add their own flux (10.23). Bare ice on ice sheets evaporates with the snow ratio. Soil evaporation follows Craig & Gordon (1965) over the top layer, implicitly in the ratio of that layer ($R_1$; $m'$ is the water left in it):
+
+$$
+R_{\mathrm{soil}}^{\mathrm{e}} = \frac{a\,(m' + E_{\mathrm{soil}})\,R_1 - b\,m' R_0}{m' + a E_{\mathrm{soil}}}, \qquad a = \frac{1-k_{\mathrm{soil}}}{(1-h)\,\alpha_\ell(T_s)}, \qquad b = \frac{(1-k_{\mathrm{soil}})\,h}{1-h}, \qquad h = \operatorname{clamp}\!\left(\frac{q_{v,0}}{q_{\mathrm{sat}}(T_s,p_s)},\ 0.25,\ 0.94\right) \tag{10.20}
+$$
+
+A layer that dries out completely thus gives up exactly the isotopes it held. $R_{\mathrm{evap,land}}$ is linear in $R_0$ and enters (10.11) implicitly, so the column gains exactly what the land loses. The soil is then advanced from the water $m_j$ left after evaporation and uptake. The downward flux $G_j$ below layer $j$ follows from the layer budgets of the host, down to the aquifer (layer 6, drained by $R_{\mathrm{sub}}$), and carries the ratio of the layer it leaves:
+
+$$
+\begin{aligned}
+G_0 &= T + M + D_{\mathrm{gnd}} - R_{\mathrm{sfc}}, \qquad G_{j} = G_{j-1} - (W_j^{n+1} - m_j), \\
+W_j^{n+1}R_j^{n+1} &= m_j R_j^{\ast} + G_{j-1}^{+}R_{j-1}^{n+1} - G_{j-1}^{-}R_{j}^{n+1} - G_j^{+}R_j^{n+1} + G_j^{-}R_{j+1}^{n+1}
+\end{aligned} \tag{10.21}
+$$
+
+$R_{j-1}$ of the first layer is the ratio of the water that reaches the ground; surface runoff has the same ratio, except for saturation excess, which leaves with the ratio of the top layer. The land budget then closes to round-off:
+
+$$
+\sum_s \big(W_s R_s\big)^{n+1} - \sum_s \big(W_s R_s\big)^{n} = R_{\mathrm{precip}}P - R_{\mathrm{evap,land}}E - R_{\mathrm{runoff}}\,(R_{\mathrm{sfc}} + R_{\mathrm{sub}} + R_{\mathrm{ice}}) \tag{10.22}
+$$
+
+Precipitation enters in proportion to its amount, so drizzle that has almost completely evaporated hardly affects the soil. No coefficient is fitted. A run without stored land ratios starts every store from $\delta^{18}\mathrm{O} = 0.69\,T - 13.6$ (Dansgaard, 1964; $T$ [°C] of the deep ground, at most −4‰) and $\delta\mathrm{D} = 8\,\delta^{18}\mathrm{O} + 10$; soil below the top meter and the aquifer remember this guess for years. Calls without the host's land budget keep the approximation $R_{\mathrm{soil}} = 1 + 0.85\times 10^{-3}\,\delta_{\mathrm{precip}}$ with the leaf-area split above.
+
+**Lakes, rivers and irrigation.** Lake water (liquid, ice and the snow on it, as one well-mixed store $W_{\mathrm{lake}}$ [kg m⁻² of the cell]) and the river channel of each cell ($S$ [kg]) carry prognostic ratios (`x_lake_18o`, `x_river_18o` and the same for HDO, as $R - 1$). Precipitation on lakes, lake evaporation, runoff, channel outflow, lake overflow and irrigation are taken from the host (`INLAND_WATER_PLANES`). Precipitation first mixes with the lake; open water then evaporates after Craig & Gordon (1965):
+
+$$
+\begin{aligned}
+R_{\mathrm{lake}}^{\mathrm{e}} &= \frac{a\,(m' + E_{\mathrm{lake}})\,R_{\mathrm{lake}}^{\ast} - b\,m' R_0}{m' + a E_{\mathrm{lake}}}, \qquad R_{\mathrm{lake}}^{\ast} = R_{\mathrm{lake}}^{n} + \frac{P_{\mathrm{lake}}}{W_{\mathrm{lake}}' + E_{\mathrm{lake}}}\,(R_{\mathrm{precip}} - R_{\mathrm{lake}}^{n})
+\end{aligned} \tag{10.23}
+$$
+
+$m' = W_{\mathrm{lake}}'$ is the lake water after the surface step. $a$ and $b$ are those of (10.20), with the open-water kinetic factor $k_{18}(U_{10})$ of the ocean and with $\alpha_\ell$ and $h$ (limited to 0.05–0.94) at the lake surface temperature. An ice-covered lake sublimates without fractionation; dew and frost form in equilibrium. The flux is linear in $R_0$ and enters (10.11) implicitly like that of the land. Runoff $L$ has the ratio of the land runoff in (10.22). In cells with a lake basin it enters the lake together with the rivers from upstream, elsewhere the channel ($L_{\mathrm{ch}}$). The channel outflow $O$ leaves after local runoff has mixed in, and lake overflow $Q_{\mathrm{spill}}$ after all inflow has:
+
+$$
+R_{\mathrm{riv}}^{\ast} = \frac{S^{n}R_{\mathrm{riv}}^{n} + L_{\mathrm{ch}}R_{\mathrm{runoff}}}{S^{n} + L_{\mathrm{ch}}}, \qquad
+S^{n+1}R_{\mathrm{riv}}^{n+1} = (S^{n} + L_{\mathrm{ch}} - O)\,R_{\mathrm{riv}}^{\ast} + \sum_{\mathrm{up}} O_{\mathrm{up}}R_{\mathrm{riv,up}}^{\ast} + Q_{\mathrm{spill}}R_{\mathrm{lake}}^{n+1} \tag{10.24}
+$$
+
+Rivers from upstream enter the channel only outside basins. Irrigation $I$ is drawn from $S^{n+1}$ and mixes river water into the two top soil layers. The global budget closes to round-off:
+
+$$
+\sum_{\mathrm{cells}}\Delta\big(W_{\mathrm{lake}}R_{\mathrm{lake}} + S R_{\mathrm{riv}}\big) = \sum_{\mathrm{cells}}\big(R_{\mathrm{precip}}P_{\mathrm{lake}} - R_{\mathrm{lake}}^{\mathrm{e}}E_{\mathrm{lake}} + R_{\mathrm{runoff}}L\big) - \sum_{\mathrm{sea}} R_{\mathrm{riv}}O_{\mathrm{up}} - \sum_{\mathrm{cells}} R_{\mathrm{riv}}I \tag{10.25}
+$$
+
+The change of a deep lake in one step is below the spacing of its single-precision ratio, so lake ratios use compensated summation. Both stores start from the initial guess of the land stores; a large lake remembers it for its turnover time. Ice runoff and calving go to the sea directly and are not routed. At sea `x_river` holds the ratio of the river inflow; seawater does not respond to it ($R = 1$).
+
+Isotopes are carried for vapor and cloud together. Transporting vapor alone and giving cloud the equilibrium value of whatever vapor it meets is not conservative: cloud advected between cells is relabelled every step, which in cold cloudy layers multiplies the ratio by a fractionation factor again and again. A companion $q_n^{\ast}$ is carried with the same FCT and eddy mixing as the isotopes and provides both $R^{\ast} = q_n^{x}/q_n^{\ast}$ and the initial state of the column update. Ocean and soil evaporation see $R$ of the lowest layer's total water, which differs from that of vapor only in fog. Spurious ratio extrema produced by the FCT limiters next to sharp humidity contrasts are limited to the pre-transport range over the cell, its neighbors and the adjacent layers, and the excess is returned to the same column conservatively (CAAS; Bradley et al., 2019). If a column lacks that capacity its ratios are scaled as a whole, and rain likewise removes isotopes from sub-cloud layers in proportion to their ratios, so ratios stay positive. See `limit_tracer_ratio_caas` and `mix_scalars_like_qn` (`src/aoba/scvt_dynamics.py`); closure is verified by `tests/test_water_isotope_budget.py`. Seawater is fixed at $R = 1$.
+
+Host chemistry that changes water after the water fluxes, stratospheric $\mathrm{CH_4}$ oxidation and mesospheric Lyman-$\alpha$ photolysis (Sec. 10.2), is passed on as $\Delta q_{\mathrm{chem}}$. The column update of this section runs on $q_n - \Delta q_{\mathrm{chem}}$, and chemistry follows. Water that chemistry removes leaves with the ratio of its layer; water it makes carries the ratio of methane-derived water, the hydrogen of tropospheric $\mathrm{CH_4}$ ($\delta\mathrm{D} = -86$ permil; Quay et al., 1999) and the oxygen of atmospheric $\mathrm{O_2}$ ($\delta^{18}\mathrm{O} = +23.5$ permil; Kroopnick & Craig, 1972). This is an approximation: fractionation in the chemistry itself is ignored. Without this step a loss would leave as water of $R = 1$, and mesospheric ratios, which ice clouds keep depleting, would fall without bound:
+
+$$
+q^{x,\mathrm{new}} = \min(q^{\ast}, q^{\mathrm{new}})\,R^{\ast} + \max(q^{\mathrm{new}} - q^{\ast}, 0)\,R_{\mathrm{CH_4}}, \qquad q^{\ast} = q_n - \Delta q_{\mathrm{chem}} \tag{10.26}
+$$
+
+**Sea ice.** The host evaporates an ocean cell as $E = (1 - f_{\mathrm{ice}})E_{\mathrm{ow}} + f_{\mathrm{ice}}E_{\mathrm{si}}$, and sublimation on the ice draws first on the snow on it and then on the ice. The surface step passes on this split (`subl_seaice_snow`, `subl_seaice_bare`, `frost_seaice` of `LAND_WATER_PLANES`). The isotope flux of the cell is
+
+$$
+R_{\mathrm{evap}}E = R^{\mathrm{e}}_{\mathrm{ow}}\big(E - E_{\mathrm{sn}} - E_{\mathrm{bi}} + D_{\mathrm{si}}\big) + R_{\mathrm{sn}}E_{\mathrm{sn}} + \alpha_{\mathrm{si}}E_{\mathrm{bi}} - \alpha_i(T_{\mathrm{si}})\,R_0 D_{\mathrm{si}} \tag{10.27}
+$$
+
+The open water evaporates from seawater after Craig & Gordon (1965), (10.20), with $\alpha_\ell$ at the sea-surface temperature rather than the radiative temperature of the whole cell. Snow and ice sublimate without fractionation. Snow on sea ice is not a prognostic store here, because the host also moves it with the drifting ice; it gets $R_{\mathrm{sn}}$ of the snowfall archive of the cell. Ice frozen from seawater is enriched by the ice–water equilibrium, $\alpha_{\mathrm{si}} - 1 = 2.91$ permil for $^{18}\mathrm{O}$ and $21.2$ permil for D (Lehmann & Siegenthaler, 1991). Frost $D_{\mathrm{si}}$ forms in equilibrium with the vapor at the frost-weighted ice temperature, and the sea does not keep what the ice exchanges. The flux is linear in $R_0$ and enters (10.11) like that of the land.
+
+For comparison with observed precipitation, `monthly.zarr` holds precipitation-weighted means $\overline{\delta} = \sum P\delta / \sum P$ summed over every step (`d18o_precip_pw_permil`, `dd_precip_pw_permil`, `dexcess_precip_pw_permil`; NaN where no precipitation fell) and their weight `precip_iso_mm_day`. Combine months with `precip_iso_mm_day` times the month length as the weight. River and lake water are written as `d18o_river_permil` and `dd_river_permil` (weighted by `river_discharge_m3s`) and `d18o_lake_permil` and `dd_lake_permil`. The older `d18o_precip_permil` is weighted only over the few output samples per day (a plain mean where $P < 0.05\ \mathrm{mm\ day^{-1}}$); use the fields above for comparison with observations.
 
 ---
 

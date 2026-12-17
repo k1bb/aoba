@@ -92,7 +92,7 @@ def test_cuda_transpile_all_shaders_including_closure_scans() -> None:
     from aoba import kernels_ac_grid, kernels_esm, kernels_extra, kernels_physics
 
     expected = [
-        ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 69),
+        ("kernels_physics", kernels_physics.PHYSICS_METAL_SHADER_SRC, 70),
         ("kernels_extra", kernels_extra.EXTRA_METAL_SHADER_SRC, 54),
         ("kernels_esm", kernels_esm.ESM_METAL_SHADER_SRC, 15),
         ("kernels_ac_grid", kernels_ac_grid.AC_GRID_METAL_SHADER_SRC, 32),
