@@ -591,7 +591,7 @@ def maybe_reclaim_device_cache(
     if dev.type == "cuda" and torch.cuda.is_available():
         try:
             idx = resolve_device_index(dev)
-            if torch.cuda.is_current_stream_capturing() or _cg_outer_depth() > 0:
+            if torch.cuda.is_current_stream_capturing() or _cg_outer_depth() > 0 or _cg_prep_depth() > 0:
                 return False
             alloc = int(torch.cuda.memory_allocated(idx))
             total = (
@@ -685,7 +685,7 @@ def should_pin_gpu_workspace(device: torch.device, n_3d_elems: int) -> bool:
     """Return False when multi-GB 3D workspaces should recycle through CUDACachingAllocator across phases."""
     if device.type != "cuda":
         return True
-    if torch.cuda.is_current_stream_capturing() or _cg_outer_depth() > 0:
+    if torch.cuda.is_current_stream_capturing() or _cg_outer_depth() > 0 or _cg_prep_depth() > 0:
         return True
     idx = resolve_device_index(device)
     if idx in _CUDA_HIGHRES_STREAMING_DEVS:

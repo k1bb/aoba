@@ -271,3 +271,121 @@ def test_cuda_graph_no_unpassed_temporary_or_rebound_closures(monkeypatch: pytes
     assert drifted == [], f"Detected drifted unpassed CUDA Graph closure tensors: {drifted}"
     assert torch.isfinite(model.atmos.theta_m).all()
     assert model.ogcm is not None and torch.isfinite(model.ogcm.temp).all()
+
+
+def test_cuda_graph_pool_tags_isolated_for_uncloned_state_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify distinct graphs with `clone_outputs=False` never share a CUDA Graph `pool_tag`."""
+    import sys
+
+    from aoba import coupled_model as _cm
+    from aoba import ocean_ogcm as _oo
+    from aoba import ocean_waves as _ow
+
+    cg_cache: dict[tuple, dict[str, object]] = {}
+    pool_tags_by_name: dict[str, set[str]] = {}
+    keys_by_name: dict[str, set[tuple]] = {}
+
+    def _fake_cg(
+        key,
+        live_inputs,
+        body_fn,
+        *,
+        warmup_calls=0,
+        clone_outputs=True,
+        pool_tag="default",
+        reuse_warmup_outputs=False,
+        **kwargs,
+    ):
+        gname = str(key[0]) if isinstance(key, tuple) and key else str(key)
+        ptag = str(pool_tag)
+        pool_tags_by_name.setdefault(gname, set()).add(ptag)
+        keys_by_name.setdefault(gname, set()).add(key)
+
+        if key not in cg_cache:
+            static_in = [t.detach().clone() for t in live_inputs]
+            saved_eager = None
+            if reuse_warmup_outputs:
+                eager_out = body_fn([t.detach().clone() for t in static_in])
+                saved_eager = [t.detach().clone() for t in eager_out]
+            res = body_fn(static_in)
+            static_out = list(res)
+            cg_cache[key] = {
+                "static_in": static_in,
+                "static_out": static_out,
+                "pool_tag": ptag,
+                "clone_outputs": bool(clone_outputs),
+            }
+            if saved_eager is not None:
+                return saved_eager
+            return [t.detach().clone() for t in static_out] if clone_outputs else list(static_out)
+
+        # Simulate CUDA Graph private memory pool reuse: replaying any graph in `ptag`
+        # overwrites aliasable buffers of other graphs captured in the same `ptag`.
+        for other_k, other_slot in cg_cache.items():
+            if other_k != key and other_slot["pool_tag"] == ptag and not other_slot["clone_outputs"]:
+                for t in other_slot["static_out"]:  # type: ignore[attr-defined]
+                    if isinstance(t, torch.Tensor) and t.numel() > 0 and t.dtype.is_floating_point:
+                        t.fill_(139.0)
+
+        slot = cg_cache[key]
+        static_in = slot["static_in"]  # type: ignore[assignment]
+        static_out = slot["static_out"]  # type: ignore[assignment]
+        for dst, src in zip(static_in, live_inputs):
+            if dst.data_ptr() != src.data_ptr():
+                dst.copy_(src)
+        new_res = body_fn(static_in)
+        for dst, src in zip(static_out, new_res):
+            if dst.data_ptr() != src.data_ptr():
+                dst.copy_(src)
+        return [t.detach().clone() for t in static_out] if clone_outputs else list(static_out)
+
+    for mod in (rt, _cm, _oo, _ow, sys.modules["aoba.surface"]):
+        if hasattr(mod, "can_use_cuda_graph"):
+            monkeypatch.setattr(mod, "can_use_cuda_graph", lambda _d=None: True)
+        if hasattr(mod, "run_cuda_graph_cached"):
+            monkeypatch.setattr(mod, "run_cuda_graph_cached", _fake_cg)
+        if hasattr(mod, "run_cuda_graph_train_step"):
+            monkeypatch.setattr(mod, "run_cuda_graph_train_step", lambda _k, li, fn, **_kw: fn(li))
+
+    cfg = AOBAConfig(
+        glevel=2,
+        ocean_glevel=3,
+        nz=12,
+        ocean_nz=12,
+        ocean_mode="ogcm_3d",
+        ocean_grid_mode="bc",
+        ocean_stride=4,
+        ocean_bgc_stride=2,
+        enable_wave_coupling=True,
+        enable_ocean_bgc=True,
+        enable_seaice_evp_itd=True,
+        enable_superparam=True,
+        crm_nx=8,
+        crm_ny=8,
+        crm_sfc_tiles=4,
+        use_earth2014=False,
+    )
+    model = init_aoba_model(cfg, device="cpu")
+    for _ in range(20):
+        step_aoba_model(model, compute_diagnostics=False)
+        assert model.ogcm is not None
+        assert float(model.ogcm.eta.abs().max().item()) < 5.0
+        assert torch.isfinite(model.ogcm.eta).all()
+        assert torch.isfinite(model.ogcm.temp).all()
+        assert torch.isfinite(model.sfc.t_ocean_ml).all()
+        assert torch.isfinite(model.atmos.theta_m).all()
+
+    assert pool_tags_by_name.get("ocean_waves") == {"ocean_waves"}
+    # Step 1 initializes waves (dt=720s, drag_cached is None); steps 4, 8, 12, 16, 20 share one stride-4 key (dt=2880s).
+    ow_keys = keys_by_name.get("ocean_waves", set())
+    assert len(ow_keys) == 2
+    assert len({k[4] for k in ow_keys}) == 1
+    assert model.ocn_sfc is not None and hasattr(model.ocn_sfc, "_wave_is_ocean_cache")
+    assert "ocean" in pool_tags_by_name.get("ogcm_voronoi", set())
+    assert "ocean_bgc" in pool_tags_by_name.get("ogcm_voronoi", set())
+
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    with rt.cuda_graph_capture_prep_region():
+        assert rt._cg_prep_depth() > 0
+        assert rt.should_pin_gpu_workspace(torch.device("cuda:0"), rt.HIGHRES_3D_ELEMS_THRESHOLD * 2) is True
+

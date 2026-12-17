@@ -5069,6 +5069,12 @@ def step_aoba_model(
         active_w_mesh = model.ocn_mesh if (str(cfg.ocean_mode).strip().lower() == "ogcm_3d" and has_indep_ocn) else mesh
         active_w_sfc = model.ocn_sfc if (str(cfg.ocean_mode).strip().lower() == "ogcm_3d" and has_indep_ocn) else sfc
         assert active_w_mesh is not None and active_w_sfc is not None
+        _w_st_key = (int(active_w_sfc.surf_type.data_ptr()), int(getattr(active_w_sfc, "_surf_type_version", 0)))
+        _w_ocn_cached = getattr(active_w_sfc, "_wave_is_ocean_cache", None)
+        if _w_ocn_cached is None or _w_ocn_cached[0] != _w_st_key:
+            _w_ocn_cached = (_w_st_key, (active_w_sfc.surf_type == SURF_OCEAN).contiguous())
+            setattr(active_w_sfc, "_wave_is_ocean_cache", _w_ocn_cached)
+        _w_is_ocn = _w_ocn_cached[1]
         w_dev = active_w_mesh.area_cell.device
         if model.ocean_waves is None:
             with _device_ctx(w_dev):
@@ -5087,7 +5093,7 @@ def step_aoba_model(
                 u10_w_in = u10_w_cell
                 fice_w_in = fice_w_cell
             with _device_ctx(w_dev):
-                step_ocean_waves(model.ocean_waves, u10_w_in, fice_w_in, active_w_sfc.surf_type == SURF_OCEAN, dt, mesh=active_w_mesh)
+                step_ocean_waves(model.ocean_waves, u10_w_in, fice_w_in, _w_is_ocn, dt, mesh=active_w_mesh)
             drag_c = model.ocean_waves.drag_mod
             if active_w_mesh is not mesh and model.ocn_coupler is not None:
                 from aoba.ocean_coupler import ocn_to_atm_mean
@@ -5119,7 +5125,7 @@ def step_aoba_model(
                     fice_w_in = fice_avg
                 with _device_ctx(w_dev):
                     step_ocean_waves(
-                        model.ocean_waves, u10_w_in, fice_w_in, active_w_sfc.surf_type == SURF_OCEAN,
+                        model.ocean_waves, u10_w_in, fice_w_in, _w_is_ocn,
                         dt * float(w_acc_n), mesh=active_w_mesh,
                     )
                 drag_c = model.ocean_waves.drag_mod
@@ -6780,7 +6786,8 @@ def step_aoba_model(
         )
         hdyn_out = run_cuda_graph_cached(
             hdyn_key, hdyn_in, _run_host_dyn_gwd_fct_block,
-            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="super_hdyn",
+            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True,
+            pool_tag=("super_hdyn_rms" if _want_ac_rms else "super_hdyn"),
         )
     else:
         hdyn_out = _run_host_dyn_gwd_fct_block(hdyn_in)

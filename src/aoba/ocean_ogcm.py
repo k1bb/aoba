@@ -2559,7 +2559,7 @@ def step_ogcm_voronoi(
 
         out = run_cuda_graph_cached(
             g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False,
-            pool_tag="ocean_bgc" if has_bgc else "ocean",
+            pool_tag="ocean_bgc" if has_bgc else (f"ocean_acc{bgc_acc_mode}" if int(bgc_acc_mode) > 1 else "ocean"),
             reuse_warmup_outputs=True,
         )
         # Rebind owned 3D/2D ocean, sea-ice EVP, and BGC state tensors directly to the
