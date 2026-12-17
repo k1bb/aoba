@@ -795,8 +795,7 @@ def step_crm_rk3_hevi(
     f_col_3d = crm.f_coriolis.view(1, -1, 1, 1) if use_3d_pert_cor else None
 
     inv_h_ac = math.hypot(1.0 / dx, 1.0 / dy) if (nx > 1 and ny > 1) else (1.0 / dx if nx > 1 else (1.0 / dy if ny > 1 else 0.0))
-    c_ac_crm = 0.892 if (nx > 1 and ny > 1) else 0.85
-    dt_ac_max = c_ac_crm / max(350.0 * inv_h_ac, 1.0e-12) if inv_h_ac > 0.0 else dt_dyn
+    dt_ac_max = 0.85 / max(350.0 * inv_h_ac, 1.0e-12) if inv_h_ac > 0.0 else dt_dyn
     if can_use_crm_metal(rho0):
         rho_s, Thm_s, u_s, v_s, w_s, fx_final, fy_final, fz_final = run_crm_rk3_hevi_metal(
             dt_dyn, beta_hevi, dt_ac_max,
@@ -921,8 +920,7 @@ def step_crm_rk3_hevi(
             tend_Thm_slow = dThm_sgs
 
             # Acoustic substep count & stage-frozen Vertical HEVI Helmholtz tridiagonal matrix
-            _stage_ac_scale = (1.05 if stage_idx == 0 else (1.02 if stage_idx == 1 else 1.00)) if (nx > 1 and ny > 1) else 1.0
-            n_ac = max(1, int(math.ceil(dtau / (_stage_ac_scale * max(dt_ac_max, 0.1)))))
+            n_ac = max(1, int(math.ceil(dtau / max(dt_ac_max, 0.1))))
             dt_ac = dtau / float(n_ac)
 
             rho_dw = 0.5 * (rho_s[:-1] + rho_s[1:])
@@ -1419,8 +1417,8 @@ def step_crm_physics_and_dynamics(
             u_gp = u_gs - mean_2d(u_gs, keepdim=True)
             v_gp = v_gs - mean_2d(v_gs, keepdim=True)
             w_gp = w_gs - mean_2d(w_gs, keepdim=True)
-            gw_tx = torch.clamp(mean_2d(rho_gs * u_gp * w_gp).mean(dim=0), min=-0.25, max=0.25)
-            gw_ty = torch.clamp(mean_2d(rho_gs * v_gp * w_gp).mean(dim=0), min=-0.25, max=0.25)
+            gw_tx = torch.clamp(torch.nan_to_num(mean_2d(rho_gs * u_gp * w_gp).mean(dim=0), nan=0.0, posinf=0.0, neginf=0.0), min=-0.25, max=0.25)
+            gw_ty = torch.clamp(torch.nan_to_num(mean_2d(rho_gs * v_gp * w_gp).mean(dim=0), nan=0.0, posinf=0.0, neginf=0.0), min=-0.25, max=0.25)
 
         inv_dt = 1.0 / max(dt_crm, 1.0e-6)
         return SPTendencies(
@@ -1645,10 +1643,10 @@ def _resolve_crm_adv_dt_cap(is_2d_crm: bool, z_crm_top: float, dx_min: float) ->
         u_ref_cfl = 110.0 if is_meso_top else (70.0 if is_trop_lid else 90.0)
         return min(dt_cap_base, 0.85 * dx_min / u_ref_cfl)
     # 3D CRMs apply per-column Galilean midpoint shifts in both x and y, so post-Galilean
-    # half-span wind plus convective updraft shear permits larger scale-aware timesteps on
-    # tropospheric-lid domains (<= 35 km, e.g. 45.0 s at dx = 1250 m).
-    dt_cap_3d = 17.5 if is_meso_top else (45.0 if is_trop_lid else 25.0)
-    u_l1_3d = 88.0 if is_meso_top else (23.6 if is_trop_lid else 68.0)
+    # half-span wind plus convective updraft shear obeys L1 advective CFL at dt_cap_3d <= 24.0 s
+    # on tropospheric-lid domains (<= 35 km, u_l1_3d = 44.2 m/s, FCT_L1_lim = 52.1 m/s at dx = 1250 m).
+    dt_cap_3d = 17.5 if is_meso_top else (24.0 if is_trop_lid else 25.0)
+    u_l1_3d = 88.0 if is_meso_top else (44.2 if is_trop_lid else 68.0)
     return min(dt_cap_3d, 0.85 * dx_min / u_l1_3d)
 
 
@@ -1864,17 +1862,14 @@ def _step_crm_physics_and_dynamics_impl(
         # (strictly smaller/more stable dt_sub) eliminates fractional ceil(dtau / dt_ac_max)
         # acoustic-substep jumps across all resolutions and host timesteps.
         inv_h_ac = math.hypot(1.0 / crm.dx, 1.0 / crm.dy) if (nx > 1 and ny > 1) else (1.0 / crm.dx if nx > 1 else 1.0 / crm.dy)
-        c_ac_snap = 0.892 if (nx > 1 and ny > 1) else 0.85
-        dt_ac_snap = c_ac_snap / max(350.0 * inv_h_ac, 1.0e-12)
-        _s0_ac = 1.05 if (nx > 1 and ny > 1) else 1.0
-        _s1_ac = 1.02 if (nx > 1 and ny > 1) else 1.0
+        dt_ac_snap = 0.85 / max(350.0 * inv_h_ac, 1.0e-12)
         best_n = n_sub_min
         best_cost = float("inf")
         ovh_sub = 1.5 if is_2d_crm else 5.0
         for n_cand in range(n_sub_min, n_sub_min + 8):
             dt_cand = dt_crm / float(n_cand)
-            na0 = max(1, int(math.ceil((dt_cand / 3.0) / (_s0_ac * max(dt_ac_snap, 0.1)))))
-            na1 = max(1, int(math.ceil((0.5 * dt_cand) / (_s1_ac * max(dt_ac_snap, 0.1)))))
+            na0 = max(1, int(math.ceil((dt_cand / 3.0) / max(dt_ac_snap, 0.1))))
+            na1 = max(1, int(math.ceil((0.5 * dt_cand) / max(dt_ac_snap, 0.1))))
             na2 = max(1, int(math.ceil(dt_cand / max(dt_ac_snap, 0.1))))
             cost_cand = float(n_cand) * (float(na0 + na1 + na2) + ovh_sub)
             if cost_cand < best_cost - 1.0e-6:

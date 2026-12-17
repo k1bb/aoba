@@ -1177,6 +1177,9 @@ def step_scvt_rk3_hevi(
         resolve_scvt_dt_ac_max(mesh, state.z_w)
         has_du = du_phys_edge is not None
         has_dth = dtheta_m_phys is not None
+        has_qv = state.q_v is not None
+        has_qc = state.q_c is not None
+        has_qi = state.q_i is not None
         live_in: list[torch.Tensor] = [
             state.rho_d, state.u_edge, state.w, state.theta_m, state.q_n, state.q_p,
         ]
@@ -1186,12 +1189,22 @@ def step_scvt_rk3_hevi(
         if has_dth:
             assert dtheta_m_phys is not None
             live_in.append(dtheta_m_phys)
+        if has_qv:
+            assert state.q_v is not None
+            live_in.append(state.q_v)
+        if has_qc:
+            assert state.q_c is not None
+            live_in.append(state.q_c)
+        if has_qi:
+            assert state.q_i is not None
+            live_in.append(state.q_i)
         key = (
             "scvt_rk3_hevi",
             get_obj_cuda_graph_uid(mesh), get_obj_cuda_graph_uid(vgrid), int(state.z_c.data_ptr()),
             tuple(tuple(t.shape) for t in live_in),
             tuple(t.dtype for t in live_in),
-            float(dt_dyn), float(beta_hevi), round(float(nu_div_floor), 1), has_du, has_dth,
+            float(dt_dyn), float(beta_hevi), round(float(nu_div_floor), 1),
+            has_du, has_dth, has_qv, has_qc, has_qi,
         )
 
         def _body(ins: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -1200,9 +1213,18 @@ def step_scvt_rk3_hevi(
             if has_du:
                 idx += 1
             dth_in = ins[idx] if has_dth else None
+            if has_dth:
+                idx += 1
+            qv_in = ins[idx] if has_qv else None
+            if has_qv:
+                idx += 1
+            qc_in = ins[idx] if has_qc else None
+            if has_qc:
+                idx += 1
+            qi_in = ins[idx] if has_qi else None
             tmp_state = GlobalAtmosState(
                 rho_d=ins[0], u_edge=ins[1], w=ins[2], theta_m=ins[3],
-                q_n=ins[4], q_p=ins[5], q_v=state.q_v, q_c=state.q_c, q_i=state.q_i,
+                q_n=ins[4], q_p=ins[5], q_v=qv_in, q_c=qc_in, q_i=qi_in,
                 z_c=state.z_c, z_w=state.z_w, dz_c=state.dz_c,
             )
             uh_f, om_f = _step_scvt_rk3_hevi_impl(

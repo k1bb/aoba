@@ -5568,19 +5568,8 @@ def run_crm_rk3_hevi_metal(
         ptr_b = rho_b.data_ptr()
         cur_in = (rho0_c, Thm0_c, u0_c, v0_c, w0_c)
         n_ac_stages = [
-            max(
-                1,
-                int(
-                    _math.ceil(
-                        dtau
-                        / (
-                            (1.05 if s_idx == 0 else (1.02 if s_idx == 1 else 1.00))
-                            * max(dt_ac_max, 0.1)
-                        )
-                    )
-                ),
-            )
-            for s_idx, dtau in enumerate(rk_taus)
+            max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
+            for dtau in rk_taus
         ]
 
         for sub_i in range(n_grp):
@@ -5818,19 +5807,8 @@ def run_crm_rk3_hevi_metal(
             gs_tile = 64
         n_tile_thr = n_col * tiles_per_col * gs_tile
         n_ac_stages = [
-            max(
-                1,
-                int(
-                    _math.ceil(
-                        dtau
-                        / (
-                            (1.05 if s_idx == 0 else (1.02 if s_idx == 1 else 1.00))
-                            * max(dt_ac_max, 0.1)
-                        )
-                    )
-                ),
-            )
-            for s_idx, dtau in enumerate(rk_taus)
+            max(1, int(_math.ceil(dtau / max(dt_ac_max, 0.1))))
+            for dtau in rk_taus
         ]
         banks = (bank_a, bank_b, bank_c)
         ptr_cur = rho0_c.data_ptr()

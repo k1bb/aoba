@@ -296,7 +296,7 @@ def step_ocean_waves(
             _cg_wave,
             warmup_calls=0,
             clone_outputs=False,
-            pool_tag="ocean",
+            pool_tag="ocean_waves",
         )
         waves.hs_m.copy_(out[0])
         waves.tp_s.copy_(out[1])

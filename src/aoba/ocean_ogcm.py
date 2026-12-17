@@ -782,6 +782,7 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
         "device": dev,
         "dtype": dtype,
         "bathym_slope_id": id(ogcm.bathym_slope),
+        "is_ocean": is_ocean.contiguous(),
         "wet_cf": wet_cf,
         "wet_ef": wet_ef,
         "h_c_safe": h_c_safe,
@@ -2115,8 +2116,22 @@ def step_ogcm_voronoi(
     nc = mesh.n_cells
     ne = mesh.n_edges
 
-    is_ocean = sfc.surf_type == SURF_OCEAN
-    cache = _get_ogcm_static_cache(ogcm, mesh, is_ocean)
+    _st_ver = int(getattr(sfc, "_surf_type_version", 0))
+    _sc = getattr(ogcm, "_static_cache", None)
+    if (
+        _sc is not None
+        and _sc.get("device") == dev
+        and _sc.get("dtype") == dtype
+        and _sc.get("bathym_slope_id") == id(ogcm.bathym_slope)
+        and _sc.get("surf_type_version") == _st_ver
+        and isinstance(_sc.get("is_ocean"), torch.Tensor)
+    ):
+        cache = _sc
+        is_ocean = cache["is_ocean"]
+    else:
+        cache = _get_ogcm_static_cache(ogcm, mesh, (sfc.surf_type == SURF_OCEAN).contiguous())
+        cache["surf_type_version"] = _st_ver
+        is_ocean = cache["is_ocean"]
 
     # Determine exact z*-conservative BGC sub-stepping phase (`bgc_acc_mode`: 0=stride-1,
     # 1=phase-0 capture, 2=intermediate accumulate, 3=final phase average + BGC step).
@@ -2330,6 +2345,7 @@ def step_ogcm_voronoi(
             ocn_gmode,
             nzo, nc, ne,
             int(mesh.cells_on_edge.data_ptr()),
+            int(is_ocean.data_ptr()),
             str(dev), str(dtype),
             bool(enable_seaice_drift), bool(has_evp),
             bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2), bool(use_bgc_packed),
@@ -2543,7 +2559,7 @@ def step_ogcm_voronoi(
 
         out = run_cuda_graph_cached(
             g_key, live_in, _cg_body, warmup_calls=0, clone_outputs=False,
-            pool_tag="ocean_bgc" if has_bgc else "ocean",
+            pool_tag="ocean_bgc" if has_bgc else (f"ocean_acc{bgc_acc_mode}" if int(bgc_acc_mode) > 1 else "ocean"),
             reuse_warmup_outputs=True,
         )
         # Rebind owned 3D/2D ocean, sea-ice EVP, and BGC state tensors directly to the

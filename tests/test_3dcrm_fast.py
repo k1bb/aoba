@@ -3308,6 +3308,120 @@ def test_wave_e_thermo_mynn_sgs_parity(device: str) -> None:
     assert torch.allclose(qconv_gpu.cpu(), qconv_ref, atol=1.0e-5, rtol=1.0e-5)
 
 
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_crm_pool_sanitize_post_recovers_rho_uv_6class_and_masks_gw_tau(device: str) -> None:
+    """Verify shadow-pool sanitization recovers corrupt rho/u/v/qke/6-class fields and masks gw_tau."""
+    from types import SimpleNamespace
+    from aoba.gravity_wave import _deposit_sp_lid_gw_flux
+    from aoba.kernels import dispatch_crm_pool_sanitize_post_metal, dispatch_sp_lid_gw_deposit_metal
+
+    dev = torch.device(device)
+    torch.manual_seed(8701)
+    nz, n_pool, ny, nx = 24, 4, 8, 8
+
+    rho_d = (0.3 + 0.7 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    theta_m = (290.0 + 40.0 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_n = (0.01 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_p = (0.002 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_c = (0.001 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_i = (0.001 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_v = torch.clamp(q_n - q_c - q_i, min=0.0)
+    u = (5.0 * torch.randn((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    v = (5.0 * torch.randn((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    w = (0.8 * torch.randn((nz + 1, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    qke = (0.2 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_r = (0.0005 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_s = (0.0005 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    q_g = (0.0005 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    n_c = (1.0e8 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    n_i = (1.0e5 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    n_r = (1.0e4 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    n_s = (1.0e4 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    n_g = (1.0e3 * torch.rand((nz, n_pool, ny, nx), dtype=torch.float32)).to(dev)
+
+    rho_fb = torch.full((nz, n_pool), 0.75, device=dev, dtype=torch.float32)
+    thm_fb = torch.full((nz, n_pool), 301.5, device=dev, dtype=torch.float32)
+    qn_fb = torch.full((nz, n_pool), 0.004, device=dev, dtype=torch.float32)
+    qp_fb = torch.full((nz, n_pool), 0.0005, device=dev, dtype=torch.float32)
+    qv_fb = torch.full((nz, n_pool), 0.0038, device=dev, dtype=torch.float32)
+    qc_fb = torch.full((nz, n_pool), 0.0001, device=dev, dtype=torch.float32)
+    qi_fb = torch.full((nz, n_pool), 0.0001, device=dev, dtype=torch.float32)
+    u_fb = torch.full((nz, n_pool), 2.5, device=dev, dtype=torch.float32)
+    v_fb = torch.full((nz, n_pool), -1.5, device=dev, dtype=torch.float32)
+
+    # Corrupt different slots with NaN in rho_d (slot 0), u (slot 1), v (slot 2), plus 6-class & qke
+    rho_d[3, 0, 2, 2] = float("nan")
+    u[4, 1, 1, 1] = float("nan")
+    v[6, 2, 0, 3] = float("inf")
+    qke[1, 1, 1, 1] = float("nan")
+    q_r[2, 0, 1, 1] = float("nan")
+    q_s[2, 1, 1, 1] = float("nan")
+    q_g[2, 2, 1, 1] = float("nan")
+    n_c[2, 0, 1, 1] = float("nan")
+    n_i[2, 1, 1, 1] = float("nan")
+    n_r[2, 2, 1, 1] = float("nan")
+    n_s[2, 0, 1, 1] = float("nan")
+    n_g[2, 1, 1, 1] = float("nan")
+
+    rain_col = (1.0e-4 * torch.rand((n_pool,), dtype=torch.float32)).to(dev)
+    snow_col = (0.5e-4 * torch.rand((n_pool,), dtype=torch.float32)).to(dev)
+    rain_sub = (1.0e-4 * torch.rand((n_pool, ny, nx), dtype=torch.float32)).to(dev)
+    snow_sub = (0.5e-4 * torch.rand((n_pool, ny, nx), dtype=torch.float32)).to(dev)
+
+    sub_crm = SimpleNamespace(
+        rho_d=rho_d, theta_m=theta_m, q_n=q_n, q_p=q_p, q_v=q_v, q_c=q_c, q_i=q_i,
+        u=u, v=v, w=w, qke=qke,
+        q_r=q_r, q_s=q_s, q_g=q_g, n_c=n_c, n_i=n_i, n_r=n_r, n_s=n_s, n_g=n_g,
+    )
+    gw_tx = torch.tensor([0.05, float("nan"), -0.02, 0.03], device=dev, dtype=torch.float32)
+    gw_ty = torch.tensor([-0.01, 0.02, float("nan"), 0.04], device=dev, dtype=torch.float32)
+
+    res = dispatch_crm_pool_sanitize_post_metal(
+        sub_crm,
+        thm_fb, qn_fb, qp_fb, qv_fb, qc_fb, qi_fb, u_fb, v_fb,
+        rain_col, snow_col, rain_sub, snow_sub,
+        rho_fb=rho_fb,
+        return_ok=True,
+    )
+    assert res is not None
+    rc_out, sc_out, rs_out, ss_out, means_g, ok_1d = res
+    assert ok_1d.cpu().tolist() == [False, False, False, True]
+
+    for fn in ("rho_d", "theta_m", "q_n", "q_p", "q_v", "q_c", "q_i", "u", "v", "w", "qke",
+               "q_r", "q_s", "q_g", "n_c", "n_i", "n_r", "n_s", "n_g"):
+        assert torch.isfinite(getattr(sub_crm, fn)).all(), f"Non-finite {fn}"
+    assert torch.allclose(sub_crm.rho_d[:, 0, 0, 0].cpu(), rho_fb[:, 0].cpu(), atol=1.0e-5)
+    assert torch.allclose(sub_crm.u[:, 1, 0, 0].cpu(), u_fb[:, 1].cpu(), atol=1.0e-5)
+    assert torch.allclose(sub_crm.v[:, 2, 0, 0].cpu(), v_fb[:, 2].cpu(), atol=1.0e-5)
+    assert all(torch.isfinite(m).all() for m in means_g)
+
+    gw_ok = ok_1d & torch.isfinite(gw_tx) & torch.isfinite(gw_ty)
+    gw_tx_s = torch.where(gw_ok, torch.clamp(torch.nan_to_num(gw_tx, 0.0, 0.0, 0.0), -0.25, 0.25), torch.zeros_like(gw_tx))
+    gw_ty_s = torch.where(gw_ok, torch.clamp(torch.nan_to_num(gw_ty, 0.0, 0.0, 0.0), -0.25, 0.25), torch.zeros_like(gw_ty))
+    assert gw_tx_s.cpu().tolist()[:3] == [0.0, 0.0, 0.0]
+    assert gw_tx_s.cpu().tolist()[3] == pytest.approx(0.03)
+
+    # Also verify both Metal/CUDA and PyTorch SP-lid GW deposit safely ignore NaN/Inf gw_tau directly
+    vg = build_vertical_grid(nz=16, z_top=60000.0, dz_min=100.0, device=dev)
+    rho_h = vg.dzeta_c.new_full((16, 4), 0.5)
+    thv_h = torch.linspace(300.0, 1200.0, 16, device=dev).view(16, 1).expand(16, 4).contiguous()
+    u_h = torch.zeros((16, 4), device=dev)
+    v_h = torch.zeros((16, 4), device=dev)
+    z_h = vg.zeta_c.view(16, 1).expand(16, 4).contiguous()
+    dz_h = vg.dzeta_c.view(16, 1).expand(16, 4).contiguous()
+    du_gw, dv_gw = _deposit_sp_lid_gw_flux(
+        rho_h, thv_h, u_h, v_h, z_h, dz_h, gw_tx, gw_ty, k_lid=8, k_h=1.0e-5,
+    )
+    assert torch.isfinite(du_gw).all() and torch.isfinite(dv_gw).all()
+    du_m, dv_m = dispatch_sp_lid_gw_deposit_metal(
+        rho_d=rho_h, theta_v=thv_h, u_cell=u_h, v_cell=v_h, z_rel_c=z_h, dz_c=dz_h,
+        sp_gw_tau_x=gw_tx, sp_gw_tau_y=gw_ty, k_lid=8, k_h=1.0e-5,
+        gravity=9.80665, conv_eff=0.25, tend_max=5.0e-3,
+    )
+    assert torch.isfinite(du_m).all() and torch.isfinite(dv_m).all()
+
+
+
 
 
 
