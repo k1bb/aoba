@@ -4988,6 +4988,7 @@ def step_aoba_model(
         sd_anf_i: torch.Tensor,
         sd_fice_i: torch.Tensor | None,
         fw_wet_i: torch.Tensor | None,
+        sroot_wet_i: torch.Tensor | None,
         fc_wet_i: torch.Tensor | None,
         qr_wet_i: torch.Tensor | None,
         lk_vals_i: list[torch.Tensor] | None,
@@ -5022,7 +5023,7 @@ def step_aoba_model(
 
         fw_out = fw_wet_i
         if _do_wet_lk_sub:
-            assert model.maml_land is not None and fw_wet_i is not None
+            assert model.maml_land is not None and fw_wet_i is not None and sroot_wet_i is not None
             from aoba.maml_land_subgrid import step_maml_wetlands_lakes
             from aoba.surface import CS_DRY_SOIL, RHO_WATER, SOIL_LAYER_DEPTHS, compute_root_zone_weights_and_water
 
@@ -5046,7 +5047,7 @@ def step_aoba_model(
             w_i0 = torch.clamp(w_ice[0], min=0.0)
             c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
             w_liq[0] = w_liq[0] - (d_evap_wet * float(dt)) / (float(RHO_WATER) * SOIL_LAYER_DEPTHS[0])
-            w_root_wet, _, _ = compute_root_zone_weights_and_water(w_liq, sfc_sub.bio.s_root_cap)
+            w_root_wet, _, _ = compute_root_zone_weights_and_water(w_liq, sroot_wet_i)
             w_root = torch.where(is_wet_land, w_root_wet, w_root)
             t_soil[0] = t_soil[0] - (d_lhf_wet * float(dt)) / (torch.clamp(c_vol_0, min=1.0e5) * SOIL_LAYER_DEPTHS[0])
             if _do_land_iso:
@@ -5210,6 +5211,7 @@ def step_aoba_model(
             if _do_wet_lk_sub:
                 assert model.maml_land is not None
                 _wls_in.append(model.maml_land.f_wetland)
+                _wls_in.append(sfc_sub.bio.s_root_cap)
                 if _fc_wet_wls is not None:
                     _wls_in.append(_fc_wet_wls)
                 if _qr_wet_wls is not None:
@@ -5252,9 +5254,9 @@ def step_aoba_model(
                 if _has_w_sncan_wls: p += 1
                 w_aq_i = inp[p] if _has_w_aq_wls else None
                 if _has_w_aq_wls: p += 1
-                fw_i = fc_i = qr_i = None
+                fw_i = sroot_i = fc_i = qr_i = None
                 if _do_wet_lk_sub:
-                    fw_i = inp[p]; p += 1
+                    fw_i = inp[p]; sroot_i = inp[p + 1]; p += 2
                     if _fc_wet_wls is not None:
                         fc_i = inp[p]; p += 1
                     if _qr_wet_wls is not None:
@@ -5286,7 +5288,7 @@ def step_aoba_model(
                     inp[7], inp[8], inp[9],
                     inp[10], inp[11], inp[12], inp[13], inp[14], inp[15], inp[16],
                     inp[17], inp[18], inp[19], inp[20], inp[21], sd_fice_i,
-                    fw_i, fc_i, qr_i, lk_v_t, lk_pre_t, met_t, ocn_uv_t,
+                    fw_i, sroot_i, fc_i, qr_i, lk_v_t, lk_pre_t, met_t, ocn_uv_t,
                 )
                 in_ptrs = {x.data_ptr() for x in inp}
                 return [t.clone() if t.data_ptr() in in_ptrs else t for t in res_b]

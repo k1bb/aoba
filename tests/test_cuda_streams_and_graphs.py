@@ -266,12 +266,15 @@ def test_cuda_graph_no_unpassed_temporary_or_rebound_closures(monkeypatch: pytes
         enable_superparam=True, crm_nx=8, crm_ny=8, crm_dx=2000.0, crm_sfc_tiles=4,
         dt_host=600.0, rad_stride=2, use_earth2014=False,
         enable_crm_self_distill=True, crm_distill_stride=8,
+        enable_maml_wetlands_lakes=True,
     )
     model = init_aoba_model(cfg, device=dev_gpu)
     for _ in range(4):
+        model.sfc_sub.bio.s_root_cap = model.sfc_sub.bio.s_root_cap.clone()
         step_aoba_model(model, compute_diagnostics=False)
 
     assert drifted == [], f"Detected drifted unpassed CUDA Graph closure tensors: {drifted}"
+    assert int(model.sfc_sub.bio.s_root_cap.data_ptr()) in seen_live_ptrs["post_sfc_wet_lake_spray"][-1]
     assert torch.isfinite(model.atmos.theta_m).all()
     assert model.ogcm is not None and torch.isfinite(model.ogcm.temp).all()
 
