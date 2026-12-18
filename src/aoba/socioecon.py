@@ -82,6 +82,7 @@ TECH_MIN_COST_FRAC: tuple[float, float, float, float] = (0.75, 0.75, 0.14, 0.25)
 # Quorum & hegemonic bargaining parameters (Nordhaus, 2015; Weitzman, 2015; Keohane & Victor, 2011)
 CLUB_QUORUM_WEIGHT: float = 0.55
 SAI_MORATORIUM_QUORUM: float = 0.55
+SAI_TECH_GDP_PC_MIN_USD: float = 5000.0   # Per-capita GDP threshold for stratospheric aerosol deployment capability
 CBAM_TARIFF_GDP_FRIC: float = 0.035        # Max non-member trade friction loss (~3.5% GDP when quorum=1)
 HEGEMON_PENALTY_SHIELD: float = 0.65       # Defection penalty reduction factor beta_heg for large W_b
 
@@ -479,6 +480,7 @@ def project_policy_levers(
     previous: NationalPolicyLevers,
     *,
     dt_decision_yr: float = 1.0,
+    nation_gdp_pc_usd: np.ndarray | None = None,
 ) -> NationalPolicyLevers:
     """Hardcoded exact conservation & feasibility projector Pi_U(u_b) (AOBA HESM Eq. H.17).
 
@@ -551,6 +553,12 @@ def project_policy_levers(
             else bool(previous.sai_moratorium_vote[b])
         )
 
+        # Technological feasibility gate: stratospheric aerosol deployment requires high-altitude aviation capability
+        if nation_gdp_pc_usd is not None and b < len(nation_gdp_pc_usd):
+            gdp_pc_b = float(nation_gdp_pc_usd[b])
+            if not math.isfinite(gdp_pc_b) or gdp_pc_b < SAI_TECH_GDP_PC_MIN_USD:
+                out.sai_so2_tg_yr[b] = 0.0
+
     return out
 
 
@@ -592,6 +600,8 @@ class ClimateImpactAccumulator:
     root_wet_sum: torch.Tensor             # [N_cells] cumulative root wetness index [-]
     flood_excess_sum: torch.Tensor         # [N_cells] cumulative normalized river flood exceedance
     surge_excess_sum: torch.Tensor         # [N_cells] cumulative coastal storm surge proxy [m]
+    twb_ann_max_c: torch.Tensor | None = None   # [N_cells] annual peak wet-bulb temperature [deg C]
+    net_toa_sum: torch.Tensor | None = None     # [N_cells] cumulative net TOA imbalance [W m^-2 * steps]
     step_count_ann: int = 0
     day_count_ann: int = 0
     day_time_sec: float = 0.0
@@ -679,6 +689,31 @@ class SocioEconState:
     prev_levers: NationalPolicyLevers = field(default_factory=lambda: default_national_policy_levers(0))
     accum: ClimateImpactAccumulator | None = None
     history_nation: dict[str, list[list[float]]] = field(default_factory=dict)
+    history_observatory: dict[str, Any] = field(default_factory=dict)
+
+
+def _init_observatory_archive(k: int) -> dict[str, Any]:
+    """Allocate empty physical observatory archive queried on demand by autonomous agents."""
+    return {
+        "year": [],
+        "global_t_sfc_c": [],
+        "land_t_sfc_c": [],
+        "global_net_toa_wm2": [],
+        "co2_ppmv": [],
+        "ch4_ppbv": [],
+        "n2o_ppbv": [],
+        "anthro_co2_pgc_yr": [],
+        "cum_anthro_c_pgc": [],
+        "nation_t_ann_c": [[] for _ in range(k)],
+        "nation_twb_max_c": [[] for _ in range(k)],
+        "nation_heat_labor_loss_pct": [[] for _ in range(k)],
+        "nation_heatwave_days": [[] for _ in range(k)],
+        "nation_wet_days": [[] for _ in range(k)],
+        "nation_ext_precip_mm": [[] for _ in range(k)],
+        "nation_crop_moisture_stress_pct": [[] for _ in range(k)],
+        "nation_crop_gpp_index": [[] for _ in range(k)],
+        "nation_flood_damage_pct": [[] for _ in range(k)],
+    }
 
 
 def _aggregate_to_nations_64(
@@ -912,6 +947,8 @@ def init_socioecon_state(
         root_wet_sum=zero_f.clone(),
         flood_excess_sum=zero_f.clone(),
         surge_excess_sum=zero_f.clone(),
+        twb_ann_max_c=torch.full((nc,), -40.0, device=dev, dtype=dtype),
+        net_toa_sum=zero_f.clone(),
     )
 
     state = SocioEconState(
@@ -970,8 +1007,10 @@ def init_socioecon_state(
             "energy_inflation": [[] for _ in range(k)],
             "disaster_depr": [[] for _ in range(k)],
             "heatwave_days": [[] for _ in range(k)],
+            "heat_labor_loss": [[] for _ in range(k)],
             "approval": [[0.62] for _ in range(k)],
         },
+        history_observatory=_init_observatory_archive(k),
         governance_meta={"backend": str(getattr(cfg, "governance_mode", "heuristic")), "seed": seed},
     )
     # Seed initial industrial emissions (tiny 1850 baseline) cleanly
@@ -1124,6 +1163,10 @@ def accumulate_socioecon_step(
     s_root_cap_cell: torch.Tensor | None = None,
     river_discharge_m3s: torch.Tensor | None = None,
     wind_sfc_ms: torch.Tensor | None = None,
+    co2_ppmv: float | None = None,
+    ch4_ppbv: float | None = None,
+    n2o_ppbv: float | None = None,
+    net_toa_cell: torch.Tensor | None = None,
 ) -> None:
     """Zero-sync vectorized GPU climate/hazard step accumulation for annual HESM update."""
     acc = state.accum
@@ -1146,6 +1189,19 @@ def accumulate_socioecon_step(
     acc.t_air_sum_k = acc.t_air_sum_k + t_k
     acc.precip_day_mm = acc.precip_day_mm + pr_mm
     acc.twb_day_max_c = torch.maximum(acc.twb_day_max_c, twb_c)
+    if acc.twb_ann_max_c is not None:
+        acc.twb_ann_max_c = torch.maximum(acc.twb_ann_max_c, twb_c)
+    if net_toa_cell is not None and acc.net_toa_sum is not None:
+        acc.net_toa_sum = acc.net_toa_sum + net_toa_cell.to(device=dev, dtype=t_k.dtype)
+    if co2_ppmv is not None or ch4_ppbv is not None or n2o_ppbv is not None:
+        tg = dict(state.governance_meta.get("_latest_trace_gas", {}))
+        if co2_ppmv is not None:
+            tg["co2_ppmv"] = float(co2_ppmv)
+        if ch4_ppbv is not None:
+            tg["ch4_ppbv"] = float(ch4_ppbv)
+        if n2o_ppbv is not None:
+            tg["n2o_ppbv"] = float(n2o_ppbv)
+        state.governance_meta["_latest_trace_gas"] = tg
     acc.step_count_ann += 1
     acc.day_time_sec += dt_f
 
@@ -1235,11 +1291,25 @@ def step_socioecon_annual(
         root_wet = _to_cpu64(acc.root_wet_sum).numpy() / n_st
         flood_mean = _to_cpu64(acc.flood_excess_sum).numpy() / n_st
         surge_mean = _to_cpu64(acc.surge_excess_sum).numpy() / n_st
+        twb_ann_max = (
+            _to_cpu64(acc.twb_ann_max_c).numpy()
+            if acc.twb_ann_max_c is not None
+            else (t_ann_c - 3.0)
+        )
+        net_toa_cell_mean = (
+            _to_cpu64(acc.net_toa_sum).numpy() / n_st
+            if acc.net_toa_sum is not None
+            else np.zeros((nc,), dtype=np.float64)
+        )
 
         # Reset annual accumulators
         acc.t_air_sum_k.zero_()
         acc.precip_day_mm.zero_()
         acc.twb_day_max_c.fill_(-40.0)
+        if acc.twb_ann_max_c is not None:
+            acc.twb_ann_max_c.fill_(-40.0)
+        if acc.net_toa_sum is not None:
+            acc.net_toa_sum.zero_()
         acc.wet_days_ann.zero_()
         acc.extreme_pr_ann_mm.zero_()
         acc.heatwave_days_ann.zero_()
@@ -1261,6 +1331,8 @@ def step_socioecon_annual(
         root_wet = np.full((nc,), 0.60, dtype=np.float64)
         flood_mean = np.zeros((nc,), dtype=np.float64)
         surge_mean = np.zeros((nc,), dtype=np.float64)
+        twb_ann_max = t_ann_c - 3.0
+        net_toa_cell_mean = np.zeros((nc,), dtype=np.float64)
 
     pop_np = np.maximum(_to_cpu64(state.population).numpy(), 0.0)
     cap_np = np.maximum(_to_cpu64(state.capital).numpy(), 0.0)
@@ -1377,8 +1449,21 @@ def step_socioecon_annual(
     energy_infl_b = 0.015 + 0.0012 * ctax_b - 0.05 * state.levers.fossil_subsidy_rate
     hw_days_b = _aggregate_to_nations_64(torch.as_tensor(hw_days), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
     depr_b = _aggregate_to_nations_64(torch.as_tensor(delta_clim), nation_np, k, mode="mean", weights_np=np.maximum(cap_np, 1.0e-9))
+    heat_loss_pct_b = _aggregate_to_nations_64(
+        torch.as_tensor(100.0 * (1.0 - l_eff_np)), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0)
+    )
+    t_ann_b_obs = _aggregate_to_nations_64(torch.as_tensor(t_ann_c), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
+    twb_max_b_obs = _aggregate_to_nations_64(torch.as_tensor(twb_ann_max), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
+    wet_days_b_obs = _aggregate_to_nations_64(torch.as_tensor(wet_days), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    ext_pr_b_obs = _aggregate_to_nations_64(torch.as_tensor(ext_pr_mm), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    crop_moist_stress_b = _aggregate_to_nations_64(
+        torch.as_tensor(100.0 * (1.0 - moist_eff)), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
+    )
+    crop_gpp_idx_b = _aggregate_to_nations_64(
+        torch.as_tensor(gpp_fac), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
+    )
 
-    # 5. Update history ring buffers & optional Governance (Annual Domestic & Quadrennial COP)
+    # 5. Update history ring buffers & physical observatory archive BEFORE Governance
     state.nation_pop = p_b
     state.nation_gdp = y_b
     state.nation_food_inflation = food_infl_b
@@ -1387,27 +1472,92 @@ def step_socioecon_annual(
         p_b, y_b, state.nation_energy_ej, tuple(state.governance_meta.get("power_weights", (0.50, 0.35, 0.15)))
     )
 
+    if "heat_labor_loss" not in state.history_nation or len(state.history_nation["heat_labor_loss"]) != k:
+        state.history_nation["heat_labor_loss"] = [[] for _ in range(k)]
+
     for b in range(k):
         state.history_nation["gdp_growth"][b].append(float(gdp_growth_b[b]))
         state.history_nation["food_inflation"][b].append(float(food_infl_b[b]))
         state.history_nation["energy_inflation"][b].append(float(energy_infl_b[b]))
         state.history_nation["disaster_depr"][b].append(float(depr_b[b]))
         state.history_nation["heatwave_days"][b].append(float(hw_days_b[b]))
+        state.history_nation["heat_labor_loss"][b].append(float(heat_loss_pct_b[b]))
         for hist_list in (
             state.history_nation["gdp_growth"][b],
             state.history_nation["food_inflation"][b],
             state.history_nation["energy_inflation"][b],
             state.history_nation["disaster_depr"][b],
             state.history_nation["heatwave_days"][b],
+            state.history_nation["heat_labor_loss"][b],
         ):
             if len(hist_list) > 5:
                 del hist_list[:-5]
 
     state.annual_year_count += 1
+    # Append current year's physical observables to on-demand observatory archive (capped at 120 yrs)
+    obs = state.history_observatory
+    if not obs or len(obs.get("nation_t_ann_c", [])) != k:
+        obs = _init_observatory_archive(k)
+        state.history_observatory = obs
+    area_tot = max(float(np.sum(area_np)), 1.0)
+    land_area_tot = max(float(np.sum(area_np * is_land_np)), 1.0)
+    tg = state.governance_meta.get("_latest_trace_gas", {})
+    obs["year"].append(int(state.annual_year_count))
+    obs["global_t_sfc_c"].append(float(np.sum(t_ann_c * area_np) / area_tot))
+    obs["land_t_sfc_c"].append(float(np.sum(t_ann_c * area_np * is_land_np) / land_area_tot))
+    obs["global_net_toa_wm2"].append(float(np.sum(net_toa_cell_mean * area_np) / area_tot))
+    obs["co2_ppmv"].append(float(tg.get("co2_ppmv", 284.3)))
+    obs["ch4_ppbv"].append(float(tg.get("ch4_ppbv", 791.0)))
+    obs["n2o_ppbv"].append(float(tg.get("n2o_ppbv", 275.0)))
+    obs["anthro_co2_pgc_yr"].append(float(state.emis_co2_glob_pgc_yr))
+    obs["cum_anthro_c_pgc"].append(float(state.c_anthro_cum_pgc))
+    for g_key in (
+        "year",
+        "global_t_sfc_c",
+        "land_t_sfc_c",
+        "global_net_toa_wm2",
+        "co2_ppmv",
+        "ch4_ppbv",
+        "n2o_ppbv",
+        "anthro_co2_pgc_yr",
+        "cum_anthro_c_pgc",
+    ):
+        if len(obs[g_key]) > 120:
+            del obs[g_key][:-120]
+    for b in range(k):
+        obs["nation_t_ann_c"][b].append(float(t_ann_b_obs[b]))
+        obs["nation_twb_max_c"][b].append(float(twb_max_b_obs[b]))
+        obs["nation_heat_labor_loss_pct"][b].append(float(heat_loss_pct_b[b]))
+        obs["nation_heatwave_days"][b].append(float(hw_days_b[b]))
+        obs["nation_wet_days"][b].append(float(wet_days_b_obs[b]))
+        obs["nation_ext_precip_mm"][b].append(float(ext_pr_b_obs[b]))
+        obs["nation_crop_moisture_stress_pct"][b].append(float(crop_moist_stress_b[b]))
+        obs["nation_crop_gpp_index"][b].append(float(crop_gpp_idx_b[b]))
+        obs["nation_flood_damage_pct"][b].append(float(100.0 * depr_b[b]))
+        for n_key in (
+            "nation_t_ann_c",
+            "nation_twb_max_c",
+            "nation_heat_labor_loss_pct",
+            "nation_heatwave_days",
+            "nation_wet_days",
+            "nation_ext_precip_mm",
+            "nation_crop_moisture_stress_pct",
+            "nation_crop_gpp_index",
+            "nation_flood_damage_pct",
+        ):
+            if len(obs[n_key][b]) > 120:
+                del obs[n_key][b][:-120]
+
+    nation_gdp_pc_usd_now = np.where(p_b > 1.0, (y_b * 1.0e12) / np.maximum(p_b, 1.0), 0.0)
     if governance_callback is not None:
         state.prev_levers = clone_policy_levers(state.levers)
         proposed_levers = governance_callback(state, year_idx=state.annual_year_count)
-        state.levers = project_policy_levers(proposed_levers, state.prev_levers, dt_decision_yr=dt_y)
+        state.levers = project_policy_levers(
+            proposed_levers,
+            state.prev_levers,
+            dt_decision_yr=dt_y,
+            nation_gdp_pc_usd=nation_gdp_pc_usd_now,
+        )
 
     # 6. Endogenous demographics + mass-conserving O(N_c + K^2) gravity migration
     # Demographic transition (KC & Lutz, 2017): birth rate falls with income per capita y_pc [kUSD/cap]
@@ -1631,6 +1781,10 @@ def build_hesm_telemetry_dict(
         dp_b = float(np.mean(depr_np[mask])) if mask.any() else 0.0
         g_hist = state.history_nation.get("gdp_growth", [[]])[b] if b < len(state.history_nation.get("gdp_growth", [])) else []
         hw_hist = state.history_nation.get("heatwave_days", [[]])[b] if b < len(state.history_nation.get("heatwave_days", [])) else []
+        hl_hist = state.history_nation.get("heat_labor_loss", [[]])[b] if b < len(state.history_nation.get("heat_labor_loss", [])) else []
+        disc_map = gmeta.get("discovered_warming_by_nation", {})
+        tools_map = gmeta.get("last_tools_by_nation", {})
+        thought_map = gmeta.get("last_thought_by_nation", {})
         nations.append({
             "id": b,
             "persona": str(state.nation_personas[b]),
@@ -1647,6 +1801,10 @@ def build_hesm_telemetry_dict(
             "tfp_mult_omega": round(om_b, 4),
             "disaster_depr": round(dp_b, 5),
             "heatwave_days": round(float(hw_hist[-1]) if hw_hist else 0.0, 1),
+            "heat_labor_loss_pct": round(float(hl_hist[-1]) if hl_hist else 0.0, 2),
+            "discovered_warming": bool(disc_map.get(str(b), disc_map.get(b, False))),
+            "last_tools_used": list(tools_map.get(str(b), tools_map.get(b, []))),
+            "last_thought_summary": str(thought_map.get(str(b), thought_map.get(b, "")))[:240],
             "co2_pgc_yr": round(float(state.nation_co2_pgc_yr[b]), 4),
             "ndc_target_frac": round(float(state.levers.ndc_target_frac[b]), 4),
             "ndc_compliance": round(float(state.nation_ndc_compliance[b]), 3),
@@ -1675,6 +1833,10 @@ def build_hesm_telemetry_dict(
         "seed": int(gmeta.get("seed", 42)),
         "inference_calls": int(gmeta.get("inference_calls", 0)),
         "fallback_count": int(gmeta.get("fallback_count", 0)),
+        "total_tool_calls": int(gmeta.get("total_tool_calls", 0)),
+        "nations_discovered_warming": int(gmeta.get("nations_discovered_warming", 0)),
+        "summit_regime_inaugurated": bool(gmeta.get("summit_regime_inaugurated", False)),
+        "last_summit_callers": list(gmeta.get("last_summit_callers", [])),
         "global_pop_billion": round(float(np.sum(pop_np)) * 1.0e-9, 4),
         "global_gdp_tusd": round(float(np.sum(gdp_np)), 3),
         "emis_co2_pgc_yr": round(float(state.emis_co2_glob_pgc_yr), 4),

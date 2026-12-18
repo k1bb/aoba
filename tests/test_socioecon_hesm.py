@@ -543,7 +543,7 @@ def test_hesm_gui_borders_urban_and_monitor_endpoints() -> None:
     pop_np[hot_i] = 1200.0 * max(float(area_km2[hot_i]), 1.0)
     model.socioecon.population = torch.as_tensor(pop_np, dtype=model.socioecon.population.dtype)
 
-    # Trigger Year-4 COP summit so round1/round2 negotiation log is populated
+    # Trigger emergent summit after warming + heatstroke crisis so round1/round2 negotiation log is populated
     step_socioecon_annual(
         model.socioecon,
         model.mesh,
@@ -552,18 +552,30 @@ def test_hesm_gui_borders_urban_and_monitor_endpoints() -> None:
         governance_callback=make_governance_callback(cfg, device="cpu"),
     )
     model.socioecon.annual_year_count = 3
-    step_socioecon_annual(
-        model.socioecon,
-        model.mesh,
-        cfg,
-        dt_yr=1.0,
-        governance_callback=make_governance_callback(cfg, device="cpu"),
-    )
+    nc_g = int(model.mesh.n_cells)
+    for _y in range(8):
+        accumulate_socioecon_step(
+            model.socioecon,
+            t_air_k=torch.full((nc_g,), 290.0 + 0.35 * _y, dtype=torch.float32),
+            pres_sfc_pa=torch.full((nc_g,), 101325.0, dtype=torch.float32),
+            qv_sfc=torch.full((nc_g,), 0.015 + 0.0012 * _y, dtype=torch.float32),
+            precip_rate_kgm2s=torch.full((nc_g,), 3.0e-5, dtype=torch.float32),
+            dt=86400.0,
+            co2_ppmv=284.3 + 18.0 * _y,
+        )
+        step_socioecon_annual(
+            model.socioecon,
+            model.mesh,
+            cfg,
+            dt_yr=1.0,
+            governance_callback=make_governance_callback(cfg, device="cpu"),
+        )
 
-    telem = build_hesm_telemetry_dict(model.socioecon, model.mesh, year=4)
+    telem = build_hesm_telemetry_dict(model.socioecon, model.mesh, year=model.socioecon.annual_year_count)
     assert telem["enabled"] is True
     assert telem["urban_cells_count"] >= 1
     assert len(telem["nations"]) == model.socioecon.n_nations
+    assert telem["summit_regime_inaugurated"] is True
     assert telem["latest_cop_summit"] is not None
     assert len(telem["latest_cop_summit"]["round2"]) == model.socioecon.n_nations
 
@@ -692,6 +704,82 @@ def test_hesm_year0_year1_gdp_continuity_and_restart_serialization() -> None:
         assert ckpt.get("socioecon") is not None
         assert "_cached_gov_cb" not in ckpt["socioecon"].get("governance_meta", {})
         assert tuple(ckpt["socioecon"]["nation_id"].shape) == (nc,)
+
+
+def test_emergent_discovery_minimal_prompt_and_gemma4_parser() -> None:
+    """Verify zero climate framing in default prompt, Gemma 4 tool DSL parsing, and calm-vs-warming bifurcation."""
+    from aoba.llm_governance import (
+        build_domestic_prompt,
+        extract_gemma4_thought,
+        make_governance_callback,
+        parse_gemma4_tool_calls,
+    )
+
+    # 1. Verify Gemma 4 native thought + tool-call DSL parser
+    raw_tc = (
+        '<|channel>thought\nHeat-illness work losses jumped unexpectedly; check weather archive.<channel|>'
+        '<|tool_call>call:query_weather_archive{scope:<|"|>global<|"|>,window_years:30}<tool_call|><turn|>'
+    )
+    assert "Heat-illness work losses jumped" in extract_gemma4_thought(raw_tc)
+    parsed = parse_gemma4_tool_calls(raw_tc)
+    assert parsed == [{"name": "query_weather_archive", "arguments": {"scope": "global", "window_years": 30}}]
+
+    # 2. Calm pre-industrial regime -> zero prohibited framing terms, zero summit calls, zero tax, zero SAI
+    mesh = _make_mixed_mesh(glevel=2, device="cpu")
+    nc = int(mesh.n_cells)
+    cfg = AOBAConfig(
+        enable_socioecon=True,
+        socioecon_n_nations=6,
+        socioecon_init_mode="historical_1850",
+        governance_mode="heuristic",
+        gemma_seed=42,
+    )
+    se_calm = init_socioecon_state(mesh, cfg)
+    gov_cb = make_governance_callback(cfg, device="cpu")
+    for _yr in range(5):
+        accumulate_socioecon_step(
+            se_calm,
+            t_air_k=torch.full((nc,), 287.0, dtype=torch.float32),
+            pres_sfc_pa=torch.full((nc,), 101325.0, dtype=torch.float32),
+            qv_sfc=torch.full((nc,), 0.009, dtype=torch.float32),
+            precip_rate_kgm2s=torch.full((nc,), 2.5e-5, dtype=torch.float32),
+            dt=86400.0,
+            co2_ppmv=284.3,
+        )
+        step_socioecon_annual(se_calm, mesh, cfg, dt_yr=1.0, governance_callback=gov_cb)
+        p_txt = build_domestic_prompt(se_calm, 0).lower()
+        for banned in ("climate", "warming", "co2", "carbon", "greenhouse", "1850", "cop", "geoengineering"):
+            assert banned not in p_txt, f"Prohibited framing term '{banned}' leaked into domestic prompt: {p_txt}"
+    assert bool(se_calm.governance_meta.get("summit_regime_inaugurated", False)) is False
+    assert int(se_calm.governance_meta.get("total_tool_calls", 0)) == 0
+    assert float(np.max(se_calm.levers.carbon_tax_usd_tco2)) == 0.0
+    assert float(np.max(se_calm.levers.sai_so2_tg_yr)) == 0.0
+
+    # 3. Warming + wet-bulb heatstroke regime -> tool investigation -> discovery -> fuel tax + clean pivot + summit
+    se_warm = init_socioecon_state(mesh, cfg)
+    gov_cb_w = make_governance_callback(cfg, device="cpu")
+    # Seed 5 calm baseline years followed by 10 years of strong warming + humidity + rising CO2
+    for yr in range(15):
+        dt_w = 0.0 if yr < 5 else 0.55 * (yr - 4)
+        qv_w = 0.011 if yr < 5 else 0.011 + 0.0018 * (yr - 4)
+        co2_w = 284.3 if yr < 5 else 284.3 + 16.0 * (yr - 4)
+        accumulate_socioecon_step(
+            se_warm,
+            t_air_k=torch.full((nc,), 296.0 + dt_w, dtype=torch.float32),
+            pres_sfc_pa=torch.full((nc,), 101325.0, dtype=torch.float32),
+            qv_sfc=torch.full((nc,), qv_w, dtype=torch.float32),
+            precip_rate_kgm2s=torch.full((nc,), 2.8e-5, dtype=torch.float32),
+            dt=86400.0,
+            co2_ppmv=co2_w,
+        )
+        step_socioecon_annual(se_warm, mesh, cfg, dt_yr=1.0, governance_callback=gov_cb_w)
+
+    assert int(se_warm.governance_meta.get("total_tool_calls", 0)) > 0
+    assert int(se_warm.governance_meta.get("nations_discovered_warming", 0)) >= 1
+    assert bool(se_warm.governance_meta.get("summit_regime_inaugurated", False)) is True
+    assert float(np.max(se_warm.levers.carbon_tax_usd_tco2)) > 0.0
+    # Pre-industrial per-capita GDP (< $5,000) still blocks unilateral SAI deployment
+    assert float(np.max(se_warm.levers.sai_so2_tg_yr)) == 0.0
 
 
 if __name__ == "__main__":

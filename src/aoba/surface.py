@@ -133,7 +133,7 @@ EMISSIVITY_LAND: float = 0.98      # Thermal IR emissivity of vegetated/bare/sno
 EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [-]
 
 # Fractional-lead sea-ice constants (Hibler, 1979; Semtner, 1976; McPhee, 1992)
-MC_SEAICE_CRIT: float = 620.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.67 m) [kg m^-2]
+MC_SEAICE_CRIT: float = 760.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.83 m) [kg m^-2]
 ALB_SEAICE_VIS: float = 0.78       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
 ALB_SEAICE_NIR: float = 0.43       # Bare melting sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)

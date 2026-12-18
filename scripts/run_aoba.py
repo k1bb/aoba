@@ -5861,9 +5861,25 @@ def main() -> None:
         _flush_live_preview_writer()
         if getattr(model, "socioecon", None) is not None and int(getattr(model.socioecon, "n_nations", 0)) > 0:
             import json as _hesm_json
-            from aoba.socioecon import build_hesm_telemetry_dict
+            from aoba.llm_governance import make_governance_callback as _mk_gov_cb
+            from aoba.socioecon import build_hesm_telemetry_dict, step_socioecon_annual as _step_se_ann
 
             _se_cur = model.socioecon
+            _se_el = float(_se_cur.governance_meta.get("_year_elapsed_sec", 0.0))
+            if not stop_by_end_date and _se_el >= 180.0 * C.SECONDS_PER_DAY:
+                _se_cur.governance_meta["_year_elapsed_sec"] = 0.0
+                _gov_cb = _se_cur.governance_meta.get("_cached_gov_cb")
+                if _gov_cb is None:
+                    _gov_cb = _mk_gov_cb(cfg, device=str(model.mesh.area_cell.device))
+                    _se_cur.governance_meta["_cached_gov_cb"] = _gov_cb
+                _step_se_ann(
+                    _se_cur,
+                    model.mesh,
+                    cfg,
+                    dt_yr=_se_el / (C.DAYS_PER_YEAR * C.SECONDS_PER_DAY),
+                    f_lake_cell=(model.lakes.f_lake if model.lakes is not None else None),
+                    governance_callback=_gov_cb,
+                )
             _hesm_rec = build_hesm_telemetry_dict(_se_cur, model.mesh, year=int(year))
             _hesm_hist_p = out_root / "hesm_history.jsonl"
             with _hesm_hist_p.open("a", encoding="utf-8") as _hf:
@@ -5874,7 +5890,9 @@ def main() -> None:
                 f"gdp={_hesm_rec['global_gdp_tusd']:.3f}TUSD "
                 f"co2_anthro={_hesm_rec['emis_co2_pgc_yr']:.4f}PgC/yr "
                 f"omega={_omega_m:.4f} gov={_hesm_rec['backend_used']} "
-                f"calls={_hesm_rec['inference_calls']} fb={_hesm_rec['fallback_count']} "
+                f"calls={_hesm_rec['inference_calls']} tools={_hesm_rec.get('total_tool_calls', 0)} "
+                f"disc={_hesm_rec.get('nations_discovered_warming', 0)}/{_hesm_rec['n_nations']} "
+                f"fb={_hesm_rec['fallback_count']} "
                 f"cbam={_hesm_rec['cbam_active']}({ _hesm_rec['cbam_quorum_weight']:.2f}) "
                 f"sai={_hesm_rec['sai_deployed_tg_so2_yr']:.2f}Tg",
                 flush=True,

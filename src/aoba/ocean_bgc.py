@@ -65,10 +65,10 @@ from aoba.surface import _kahan_add
 # ---------------------------------------------------------------------------
 # 1. FlexPFT Optimality & Ecosystem Constants (Sasai et al., 2022, Table 1; Smith et al., 2016)
 # ---------------------------------------------------------------------------
-FLEXPFT_MU_MAX_D: float = 2.95         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
-FLEXPFT_V0_HAT_D: float = 2.70         # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
+FLEXPFT_MU_MAX_D: float = 3.55         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
+FLEXPFT_V0_HAT_D: float = 3.30         # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
 FLEXPFT_A0_HAT: float = 6.2            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
-FLEXPFT_ALPHA_I: float = 0.55          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1]
+FLEXPFT_ALPHA_I: float = 0.68          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1]
 FLEXPFT_Q_S: float = 0.0195            # Structural minimum N:C cell quota Q_s = Q_0 / 2 [mol N (mol C)^-1]
 FLEXPFT_ZETA_N: float = 0.60           # Respiratory cost of inorganic N assimilation [mol C (mol N)^-1]
 FLEXPFT_ZETA_CHL: float = 0.60         # Biosynthetic cost of chlorophyll [mol C (g Chl)^-1] (Pahlow et al., 2013)
@@ -122,7 +122,7 @@ FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe
 
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
 R_FE_TO_C: float = 0.0045              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 4.5 umol Fe : 1 mol C)
-FE_HALF_SAT_NM: float = 0.10           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
+FE_HALF_SAT_NM: float = 0.08           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
 FE_LIGAND_NM: float = 0.55             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
 FE_SCAV_EXCESS_D: float = 0.045        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
 FE_SCAV_BG_D: float = 0.0001           # Slow background particle/colloidal Fe scavenging [d^-1]

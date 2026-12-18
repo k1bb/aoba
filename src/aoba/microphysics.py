@@ -519,7 +519,7 @@ LIQ_DISP_KAPPA: float = 0.72         # Martin et al. (1994) droplet spectral dis
 RHO_CLOUD_ICE: float = 500.0         # Effective cloud-ice crystal bulk density [kg m^-3] (Wyser, 1998)
 RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effective radius [um]
 RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effective radius [um]
-RE_ICE_MIN_UM: float = 20.0          # Lower bound on prognostic ice effective radius [um]
+RE_ICE_MIN_UM: float = 24.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]
 INP_MIN_HET_M3: float = 3.0e4        # Secondary ice multiplication floor in mixed-phase clouds [m^-3] (Field et al., 2017)
 
@@ -560,7 +560,7 @@ def diagnose_cloud_effective_radii(
     else:
         has_i = (q_i > 1.0e-8) & (n_i > 1.0e1)
         denom_i = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * torch.clamp(n_i, min=1.0e1)
-        re_i_raw = 1.15 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
+        re_i_raw = 1.22 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
         re_i = torch.where(
             has_i,
             torch.clamp(re_i_raw, min=RE_ICE_MIN_UM, max=RE_ICE_MAX_UM),

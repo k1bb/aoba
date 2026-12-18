@@ -156,7 +156,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.8
 re_ice_um = 60.0
-cloud_sw_inhomog = 0.76
+cloud_sw_inhomog = 0.78
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "historical"
 cmip_variant_label = "r1i1p1f1"
@@ -327,7 +327,7 @@ alb_snow_vis_old = 0.74
 alb_snow_nir_old = 0.48
 emissivity_land = 0.98
 emissivity_ocean = 0.985
-mc_seaice_crit = 620.0
+mc_seaice_crit = 760.0
 alb_seaice_vis = 0.78
 alb_seaice_nir = 0.43
 
@@ -466,7 +466,7 @@ fire_max_rate_yr = 0.45
 
 # --- 3D Ocean FlexPFT Plankton Ecosystem & Carbonate BGC Parameters ---
 [ocean_bgc]
-flexpft_mu_max_d = 2.95
+flexpft_mu_max_d = 3.55
 det_remin_d = 0.125
 det_w_sink_m_d = 12.0
 rain_ratio_caco3 = 0.07

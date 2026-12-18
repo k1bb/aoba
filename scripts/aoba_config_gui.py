@@ -9136,6 +9136,7 @@ function renderHesmMonitor() {
       `<span class="hesm-pill">Pop ${(h.global_pop_billion ?? 0).toFixed(2)}B (${((h.urban_pop_share ?? 0)*100).toFixed(0)}% urb)</span>`,
       `<span class="hesm-pill">GDP $${(h.global_gdp_tusd ?? 0).toFixed(1)}T</span>`,
       `<span class="hesm-pill">CO₂ ${(h.emis_co2_pgc_yr ?? 0).toFixed(2)} PgC/yr</span>`,
+      `<span class="hesm-pill">🔍 Tools ${h.total_tool_calls ?? 0} · Disc ${h.nations_discovered_warming ?? 0}/${h.n_nations ?? 0}</span>`,
       `<span class="${cbamCls}">CBAM ${((h.cbam_quorum_weight ?? 0)*100).toFixed(0)}% ${h.cbam_active ? "ACTIVE" : "<55%"}</span>`,
       `<span class="${saiCls}">SAI ${(h.sai_deployed_tg_so2_yr ?? 0).toFixed(2)} Tg (Ban ${((h.sai_ban_weight ?? 0)*100).toFixed(0)}%)</span>`,
     ].join("");
@@ -9149,14 +9150,22 @@ function renderHesmMonitor() {
       const appPct = ((n.approval || 0) * 100).toFixed(0);
       const turnBadge = n.turned_over ? `<span class="hesm-pill warn">🔄 Election Turnover</span>` : "";
       const cbamTag = n.join_cbam ? `<span class="hesm-pill ok">CBAM</span>` : "";
+      const discTag = n.discovered_warming ? `<span class="hesm-pill warn">🌡️ Warming Discovered</span>` : "";
+      const toolTag = (Array.isArray(n.last_tools_used) && n.last_tools_used.length)
+        ? `<span class="hesm-pill" title="${escHtml(n.last_tools_used.join(", "))}">🔍 ${n.last_tools_used.length}</span>`
+        : "";
+      const thoughtLine = n.last_thought_summary
+        ? `<div style="color:#cbd5e1; font-size:0.74rem; margin-top:2px; font-style:italic;">${escHtml(n.last_thought_summary)}</div>`
+        : "";
       return `<div class="hesm-nation-card" style="border-left:3px solid ${pCol};">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:center;">
-          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${turnBadge}</div>
+          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${discTag} ${toolTag} ${turnBadge}</div>
           <div style="font-family:var(--mono); color:#e2e8f0;">W=${wPct}% | V=${appPct}% | Tax=$${(n.carbon_tax_usd_tco2||0).toFixed(0)}</div>
         </div>
         <div style="color:#94a3b8; margin-top:3px;">
-          Pop ${(n.pop_million||0).toFixed(1)}M (urb ${((n.urban_share||0)*100).toFixed(0)}%) · GDP $${(n.gdp_tusd||0).toFixed(2)}T (g=${((n.gdp_growth||0)*100).toFixed(1)}%) · Ω=${(n.tfp_mult_omega||1).toFixed(3)} · CO₂=${(n.co2_pgc_yr||0).toFixed(2)} PgC
+          Pop ${(n.pop_million||0).toFixed(1)}M (urb ${((n.urban_share||0)*100).toFixed(0)}%) · GDP $${(n.gdp_tusd||0).toFixed(2)}T (g=${((n.gdp_growth||0)*100).toFixed(1)}%) · HeatLoss=${(n.heat_labor_loss_pct||0).toFixed(1)}% · Ω=${(n.tfp_mult_omega||1).toFixed(3)} · CO₂=${(n.co2_pgc_yr||0).toFixed(2)} PgC
         </div>
+        ${thoughtLine}
         <div class="hesm-bar-wrap" title="Coal / Oil-Gas / Renew / CleanFirm">
           <div style="width:${(ew[0]*100).toFixed(1)}%; background:#64748b;"></div>
           <div style="width:${(ew[1]*100).toFixed(1)}%; background:#f97316;"></div>
@@ -9170,13 +9179,16 @@ function renderHesmMonitor() {
     const cs = h.latest_cop_summit;
     const evs = (h.event_log || []).slice().reverse().slice(0, 6);
     let html = "";
-    if (cs && Array.isArray(cs.round2)) {
+    if (cs && Array.isArray(cs.round2) && cs.round2.length > 0) {
       const r1Map = new Map((cs.round1 || []).map(x => [x.nation_id, x]));
       const ranked = (cs.ranked_powers && cs.ranked_powers.length) ? cs.ranked_powers : cs.round2.map(x => x.nation_id);
       const r2ById = new Map(cs.round2.map(x => [x.nation_id, x]));
+      const callersTxt = (Array.isArray(cs.summit_callers) && cs.summit_callers.length)
+        ? ` · Called by #${cs.summit_callers.join(", #")}`
+        : "";
       html += `<div class="hesm-cop-item" style="border-color:rgba(251,191,36,0.4);">
-        <strong>${cs.is_baseline ? (LANG==="ja"?"初期ベースライン (第1回 COP 待機中)":"Baseline Posture (Awaiting 1st COP)") : `COP Summit Year ${cs.year}`}</strong>
-        <span class="sub" style="margin-left:8px;">Top-W_b superpowers highlighted</span>
+        <strong>Emergent Summit Year ${cs.year}</strong>
+        <span class="sub" style="margin-left:8px;">Top-W_b superpowers highlighted${escHtml(callersTxt)}</span>
       </div>`;
       for (const nid of ranked) {
         const r2 = r2ById.get(nid);

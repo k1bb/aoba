@@ -231,7 +231,7 @@ class AOBAConfig:
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
     re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.76           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.78           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 24                         # Embedded CRM x-grid points per SCVT cell (default 3D 24x24 = 30 km)
     crm_ny: int = 24                         # Embedded CRM y-grid points (default 24 -> isotropic 3D CRM; 1 = 2D curtain)
@@ -827,7 +827,7 @@ def _combine_ice_snow_for_radiation(
     qs: torch.Tensor | None,
     re_i: float | torch.Tensor,
     re_snow_um: float = 150.0,
-    snow_rad_scale: float = 0.08,
+    snow_rad_scale: float = 0.05,
 ) -> tuple[torch.Tensor, float | torch.Tensor]:
     """Combine cloud ice (`q_i, r_e,i`) and prognostic snow (`q_s, r_e,s`) preserving total optical cross-section.
 
@@ -897,7 +897,7 @@ def _compute_four_band_radiation_chunked(
     col_chunk: int,
     re_liq_um: float | torch.Tensor = 10.8,
     re_ice_um: float | torch.Tensor = 48.0,
-    cloud_sw_inhomog: float = 0.76,
+    cloud_sw_inhomog: float = 0.78,
     q_dust_c: torch.Tensor | None = None,
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = False,
@@ -12853,10 +12853,14 @@ def step_aoba_model(
             s_root_cap_cell=sfc.bio.s_root_cap,
             river_discharge_m3s=(model.river.discharge_m3s if model.river is not None else None),
             wind_sfc_ms=u10_cell,
+            co2_ppmv=model.current_co2_ppmv(),
+            ch4_ppbv=(float(model.trace_gas.ch4_ppmv) * 1000.0 if model.trace_gas is not None else 791.0),
+            n2o_ppbv=(float(model.trace_gas.n2o_ppmv) * 1000.0 if model.trace_gas is not None else 275.0),
+            net_toa_cell=(asr - olr),
         )
         _se_elapsed = float(model.socioecon.governance_meta.get("_year_elapsed_sec", 0.0)) + dt
         model.socioecon.governance_meta["_year_elapsed_sec"] = _se_elapsed
-        _yr_len_s = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
+        _yr_len_s = 365.0 * C.SECONDS_PER_DAY
         if _se_elapsed >= _yr_len_s - 0.5 * dt:
             model.socioecon.governance_meta["_year_elapsed_sec"] = 0.0
             _gov_cb = model.socioecon.governance_meta.get("_cached_gov_cb")
@@ -12867,7 +12871,7 @@ def step_aoba_model(
                 model.socioecon,
                 mesh,
                 cfg,
-                dt_yr=_se_elapsed / _yr_len_s,
+                dt_yr=_se_elapsed / (C.DAYS_PER_YEAR * C.SECONDS_PER_DAY),
                 f_lake_cell=(model.lakes.f_lake if model.lakes is not None else None),
                 governance_callback=_gov_cb,
             )

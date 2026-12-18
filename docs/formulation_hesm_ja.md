@@ -194,7 +194,7 @@ $$
 V_b(t+1) = 0.45\,V_b(t) + 0.55\,\mathrm{clamp}\!\left(0.58 + 2.2\,g_{Y,b} - 1.6\max(\pi_{\mathrm{tot},b} - 0.04, 0) - 0.004\,\Delta \tau_{\mathrm{c},b}^+ - 2.8\,\delta_{\mathrm{clim},b} + 0.05\,\mathrm{NDC}_b,\, 0.05,\, 0.95\right) \tag{H.23}
 $$
 
-ローカル Gemma ボット（空指定時は非ゲート公開モデル `unsloth/gemma-3-1b-it` を初回のみローカルキャッシュへ自動取得し、以後はオフラインで PyTorch CUDA / MPS / CPU 上の `transformers` 推論を実行；任意でローカル GGUF・ローカル HuggingFace ディレクトリ・loopback Ollama も選択可；利用不可・パース失敗時は同一 JSON スキーマの決定論ルールへ無停止フォールバック）は、毎年国内周期（`domestic_period_yr = 1`）と 4 年 2 ラウンド COP サミット周期（`cop_period_yr = 4`；第 2 ラウンドでは発言力 $W_b(t)$ 上位大国の声明と遵守率をプロンプト先頭に優先配置；Abdelnabi et al., 2024; Horton, Filippas, & Manning, 2026; Park et al., 2023; Zheng et al., 2022）で政策ベクトル $\boldsymbol{u}_b$ を提案する。
+ローカル Gemma ボット（空指定時は非ゲート公開モデル `unsloth/gemma-4-E4B-it` を初回のみローカルキャッシュへ自動取得し、不要な画像・音声タワーを CPU 上で解放した上でオフライン PyTorch CUDA / MPS / CPU 推論を実行；任意でローカル GGUF・ローカル HuggingFace ディレクトリ・loopback Ollama も選択可；利用不可・パース失敗時は同一 JSON スキーマの決定論ルールへ無停止フォールバック）は、温暖化や CO<sub>2</sub> の事前語彙を含まない最小限の国内生活・マクロ経済レポート（GDP 成長率、食料・エネルギーインフレ、熱中症労働損失、災害損壊率、支持率）のみを受け取り、必要に応じて読み取り専用の物理観測ツール（`inspect_health_and_crop_losses`、`query_weather_archive`、`query_atmosphere_and_radiation`、`call_international_summit`）を呼び出して AOBA 自身の時系列から温暖化と放射線不均衡を自律的に検証する。毎年国内周期（`domestic_period_yr = 1`）で中立的財政・エネルギー政策ベクトル $\boldsymbol{u}_b$ を提案し、いずれかの国が `call_international_summit` により創発的に招集した時点以降、`cop_period_yr = 4` 年周期で 2 ラウンド国際サミット（第 2 ラウンドでは発言力 $W_b(t)$ 上位大国の声明と遵守率をプロンプト先頭に優先配置；Abdelnabi et al., 2024; Horton, Filippas, & Manning, 2026; Park et al., 2023; Zheng et al., 2022）を開催する。なお、成層圏エアロゾル注入（SAI）は 1 人当たり GDP の技術実現閾値（5,000 USD 以上）を満たす国家のみ実行可能としている。
 
 ---
 
