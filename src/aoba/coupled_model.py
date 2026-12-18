@@ -7567,6 +7567,7 @@ def step_aoba_model(
             if (model.aerosols is not None and getattr(model.aerosols, "inp_bc_3d", None) is not None)
             else None
         )
+        _want_kh_iso = bool(cfg.enable_water_isotopes)
         if _can_super_ossp_t:
             sfc_diag_tile = {
                 "shf": sfc_diag_sub.shf.reshape(nc, ny_t, nx_t),
@@ -8000,7 +8001,6 @@ def step_aoba_model(
                 _has_inp_bc_t = inp_bc_3d is not None
                 _conv_mem_in = get_convective_memory_features(model.crm_distill, _sub_to_cell(sfc_diag_sub.buoy_flux, nc, n_sub))
                 m_org_sd = torch.clamp(_conv_mem_in[:, 1] / 2.5, min=0.0, max=1.0)
-                _want_kh_iso = bool(cfg.enable_water_isotopes)
                 kh_mynn_sd: torch.Tensor | None = None
                 _use_split_async = bool(_want_split_async and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device))
                 if _use_split_async:
