@@ -437,7 +437,7 @@ def test_coupled_aoba_bit_exact_disabled_and_zarr_provenance() -> None:
     hesm_en = (_REPO_ROOT / "docs" / "formulation_hesm.md").read_text(encoding="utf-8")
     ja_tags = re.findall(r"\\tag\{([^}]+)\}", hesm_ja)
     en_tags = re.findall(r"\\tag\{([^}]+)\}", hesm_en)
-    assert len(ja_tags) == 33 and ja_tags == en_tags
+    assert len(ja_tags) == 34 and ja_tags == en_tags
 
     for py_p in (_REPO_ROOT / "src" / "aoba").glob("*.py"):
         txt_py = py_p.read_text(encoding="utf-8")
@@ -790,8 +790,8 @@ def test_six_source_power_petrostates_pv_albedo_water_aging_and_world_orders() -
     from aoba.socioecon import (
         COAL_RESERVE_INIT_PGC,
         OILGAS_RESERVE_INIT_PGC,
-        WORLD_GOV_VOTE_TO_IDX,
         _coerce_energy_weights_6,
+        resolve_alignment_blocs,
     )
     from aoba.surface import compute_surface_albedos, init_surface_state
 
@@ -875,35 +875,96 @@ def test_six_source_power_petrostates_pv_albedo_water_aging_and_world_orders() -
     grid_diag = execute_observatory_tool(st, 0, "inspect_energy_and_power_grid", {"window_years": 5}, reqs)
     assert "solar_pv_cf_rel" in grid_diag and "nuclear_cooling_cf_rel" in grid_diag
 
-    # 5. Emergent 4 World-Order Regimes + zero-sum multilateral/federal transfers + multi-round summit
-    st_an = init_socioecon_state(mesh, cfg)
-    st_an.global_trust = 0.22
-    st_an.levers.world_gov_vote[:] = WORLD_GOV_VOTE_TO_IDX["isolationist"]
-    st_an.levers.import_tariff_rate[:] = 0.25
-    step_socioecon_annual(st_an, mesh, cfg, dt_yr=1.0)
-    assert st_an.world_order_regime == "hobbesian_anarchy"
+    # 5. Micro-founded emergent international order (zero hardcoded regime switches!) + cycle-safe blocs
+    # Cycle tie-break: A->B->A resolves to member with highest bargaining power W_m
+    r_cyc, bp_cyc, sig_cyc = resolve_alignment_blocs(
+        np.array([1, 0, -1], dtype=np.int64),
+        np.array([0.8, 0.8, 0.0], dtype=np.float64),
+        np.array([0.2, 0.5, 0.3], dtype=np.float64),
+        np.array([1.0, 1.0, 1.0], dtype=np.float64),
+        np.array([0.04, 0.04, 0.25], dtype=np.float64),
+    )
+    assert int(r_cyc[0]) == 1 and int(r_cyc[1]) == 1 and int(r_cyc[2]) == 2
+    assert abs(float(bp_cyc[1]) - 0.7) < 1.0e-12 and float(sig_cyc[0, 1]) > 0.75 and float(sig_cyc[0, 2]) < 1.0e-12
 
+    # 5a. Mutual protectionism & unaligned autonomy -> zero integration, higher tariffs, discounted learning
+    st_frag = init_socioecon_state(mesh, cfg)
+    st_frag.global_trust = 0.22
+    st_frag.levers.align_with_nation_id[:] = -1
+    st_frag.levers.policy_alignment_strength[:] = 0.0
+    st_frag.levers.import_tariff_rate[:] = 0.28
+    d_frag = step_socioecon_annual(st_frag, mesh, cfg, dt_yr=1.0)
+    assert d_frag["mean_market_integration"] < 1.0e-12
+    assert d_frag["mean_bilateral_tariff"] > 0.20
+    assert d_frag["learn_eff"] < 0.65
+
+    # 5b. Reciprocal horizontal openness (no single hegemon) -> market integration & zero-sum transfers
     st_co = init_socioecon_state(mesh, cfg)
-    st_co.governance_meta["summit_regime_inaugurated"] = True
     st_co.global_trust = 0.62
-    st_co.levers.world_gov_vote[:] = WORLD_GOV_VOTE_TO_IDX["cooperative_club"]
+    st_co.levers.align_with_nation_id[:] = -1
+    st_co.levers.policy_alignment_strength[:] = 0.75
+    st_co.levers.tariff_cap_pledge[:] = 0.04
     st_co.levers.import_tariff_rate[:] = 0.04
     st_co.levers.climate_finance_rate[:] = 0.01
-    step_socioecon_annual(st_co, mesh, cfg, dt_yr=1.0)
-    assert st_co.world_order_regime == "international_cooperation"
+    d_co = step_socioecon_annual(st_co, mesh, cfg, dt_yr=1.0)
+    assert d_co["mean_market_integration"] > 0.30
+    assert d_co["dominant_bloc_power_share"] < 0.60
+    assert d_co["learn_eff"] > d_frag["learn_eff"]
     assert abs(float(np.sum(st_co.nation_net_transfer_tusd))) < 1.0e-12
 
+    # 5c. De facto hegemonic world government emerging purely from followers aligning to Nation #0
     st_wg = init_socioecon_state(mesh, cfg)
-    st_wg.governance_meta["summit_regime_inaugurated"] = True
     st_wg.global_trust = 0.80
-    st_wg.levers.world_gov_vote[:] = WORLD_GOV_VOTE_TO_IDX["world_federation"]
-    st_wg.levers.import_tariff_rate[:] = 0.02
+    st_wg.levers.align_with_nation_id[:] = 0
+    st_wg.levers.align_with_nation_id[0] = -1
+    st_wg.levers.policy_alignment_strength[:] = 0.90
+    st_wg.levers.tariff_cap_pledge[0] = 0.01
+    st_wg.levers.carbon_tax_usd_tco2[0] = 80.0
+    st_wg.levers.carbon_tax_usd_tco2[1:] = 0.0
+    st_wg.levers.desulfurization_rate[0] = 0.90
+    st_wg.levers.desulfurization_rate[1:] = 0.10
+    st_wg.levers.import_tariff_rate[:] = 0.15
     st_wg.levers.climate_finance_rate[:] = 0.01
-    step_socioecon_annual(st_wg, mesh, cfg, dt_yr=1.0)
-    assert st_wg.world_order_regime == "world_government"
+    d_wg = step_socioecon_annual(st_wg, mesh, cfg, dt_yr=1.0)
+    assert d_wg["dominant_bloc_leader_id"] == 0
+    assert abs(d_wg["dominant_bloc_power_share"] - 1.0) < 1.0e-12
+    assert d_wg["mean_bilateral_tariff"] < 0.02
+    assert float(st_wg.nation_effective_ctax[1]) > 40.0
+    assert float(st_wg.nation_effective_desulf[1]) > 0.50
     assert abs(float(np.sum(st_wg.nation_net_transfer_tusd))) < 1.0e-12
 
+    # 6. Food-vs-biofuel cropland allocation trade-off (check both raw harvest and unsaturated food supply index)
+    st_food = init_socioecon_state(mesh, cfg)
+    st_bio = init_socioecon_state(mesh, cfg)
+    st_food.population = st_food.population * 5.0
+    st_bio.population = st_bio.population * 5.0
+    st_food.levers.biofuel_cropland_share[:] = 0.0
+    st_bio.levers.biofuel_cropland_share[:] = 0.45
+    d_food = step_socioecon_annual(st_food, mesh, cfg, dt_yr=1.0)
+    d_bio = step_socioecon_annual(st_bio, mesh, cfg, dt_yr=1.0)
+    assert d_bio["global_biofuel_ej_yr"] > 0.05 and d_food["global_biofuel_ej_yr"] < 1.0e-12
+    assert float(st_bio.ag_yield_cell.sum().item()) < float(st_food.ag_yield_cell.sum().item())
+    assert float(np.mean(st_bio.nation_food_supply_idx)) < float(np.mean(st_food.nation_food_supply_idx))
+    assert float(np.mean(st_bio.nation_food_inflation)) > float(np.mean(st_food.nation_food_inflation))
+
+    # 7. Coupled MAML <-> policy cropland synchronization even when cfg.enable_lulcc = False
+    cfg_c = AOBAConfig(
+        glevel=2, nz=8, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_mode="ekman_sw", enable_superparam=True,
+        planet_preset="pangaea", enable_lulcc=False, enable_socioecon=True, socioecon_n_nations=3,
+        enable_land_carbon=True, enable_river_routing=True, rad_scheme="four_band",
+        o3_mode="rcemip", enable_dust=False, enable_natural_aerosols=False,
+        enable_anthro_aerosols=False, use_earth2014=False,
+    )
+    m_c = init_aoba_model(cfg_c, device="cpu")
+    assert m_c.maml_land is not None and m_c.socioecon is not None and m_c.maml_land.f_crop is not None
+    fc0_m = float(m_c.maml_land.f_crop.mean().item())
+    m_c.socioecon.f_crop_cell = torch.clamp(m_c.socioecon.f_crop_cell + 0.10 * (m_c.mesh.surf_type == SURF_LAND).to(m_c.socioecon.f_crop_cell.dtype), 0.0, 0.85)
+    step_aoba_model(m_c, compute_diagnostics=False)
+    fc1_m = float(m_c.maml_land.f_crop.mean().item())
+    assert fc1_m > fc0_m + 0.005, f"MAML f_crop did not track socioecon policy when enable_lulcc=False: {fc0_m} -> {fc1_m}"
+
     # Multi-round summit stores rounds[0..num_rounds-1] with backward-compatible round1/round2
+    st_wg.governance_meta["summit_regime_inaugurated"] = True
     st_wg.nation_personas = ["climate_cooperative", "technocratic_adapt", "industrial_lobby", "growth_populist", "nationalist_hawk", "social_welfare"]
     evaluate_governance_cycle(st_wg, cfg, year_idx=4)
     cs = st_wg.governance_meta["latest_cop_summit"]

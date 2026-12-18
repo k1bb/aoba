@@ -368,7 +368,12 @@ def export_aoba_snapshot_xarray(
                 data_vars["nation_income_tax_rate"] = (("time", "n_nation"), np.asarray(lev.income_tax_rate, dtype=np.float32)[None, :], {"units": "1"})
                 data_vars["nation_import_tariff_rate"] = (("time", "n_nation"), np.asarray(lev.import_tariff_rate, dtype=np.float32)[None, :], {"units": "1"})
                 data_vars["nation_social_transfer_rate"] = (("time", "n_nation"), np.asarray(lev.social_transfer_rate, dtype=np.float32)[None, :], {"units": "1"})
-                data_vars["nation_world_gov_vote"] = (("time", "n_nation"), np.asarray(lev.world_gov_vote, dtype=np.int8)[None, :], {"units": "1"})
+                data_vars["nation_biofuel_cropland_share"] = (("time", "n_nation"), np.asarray(lev.biofuel_cropland_share, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_biofuel_ej_yr"] = (("time", "n_nation"), np.asarray(se.nation_biofuel_ej_yr, dtype=np.float32)[None, :], {"units": "EJ yr-1"})
+                data_vars["nation_align_with_id"] = (("time", "n_nation"), np.asarray(lev.align_with_nation_id, dtype=np.int16)[None, :], {"units": "1"})
+                data_vars["nation_policy_alignment_strength"] = (("time", "n_nation"), np.asarray(lev.policy_alignment_strength, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_bloc_leader_id"] = (("time", "n_nation"), np.asarray(se.nation_bloc_leader_id, dtype=np.int16)[None, :], {"units": "1"})
+                data_vars["nation_market_integration"] = (("time", "n_nation"), np.asarray(se.nation_market_integration, dtype=np.float32)[None, :], {"units": "1"})
         if model.ogcm is not None:
             og = model.ogcm
             ocn_dim = "n_cell_ocn" if model.ocn_mesh is not None else "n_cell"
@@ -455,7 +460,9 @@ def export_aoba_snapshot_xarray(
             "hesm_gemma_model_path": str(getattr(model.cfg, "gemma_model_path", "")),
             "hesm_gemma_seed": int(getattr(model.cfg, "gemma_seed", 42)),
             "hesm_cop_max_rounds": int(getattr(model.cfg, "cop_max_rounds", 4)),
-            "hesm_world_order_regime": str(getattr(model.socioecon, "world_order_regime", "westphalian_sovereignty")),
+            "hesm_dominant_bloc_leader_id": int(getattr(model.socioecon, "dominant_bloc_leader_id", 0)),
+            "hesm_dominant_bloc_power_share": float(getattr(model.socioecon, "dominant_bloc_power_share", 1.0)),
+            "hesm_mean_market_integration": float(getattr(model.socioecon, "mean_market_integration", 0.0)),
             "hesm_global_trust": float(getattr(model.socioecon, "global_trust", 0.45)),
             "hesm_fallback_count": int(gmeta.get("fallback_count", 0)),
         })

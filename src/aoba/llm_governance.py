@@ -57,8 +57,6 @@ from aoba.socioecon import (
     NUCLEAR_TECH_GDP_PC_MIN_USD,
     PERSONAS,
     SAI_TECH_GDP_PC_MIN_USD,
-    WORLD_GOV_VOTES,
-    WORLD_GOV_VOTE_TO_IDX,
     NationalPolicyLevers,
     SocioEconState,
     _coerce_energy_weights_6,
@@ -69,7 +67,7 @@ from aoba.socioecon import (
 
 DEFAULT_GEMMA_REPO_ID = "unsloth/gemma-4-E4B-it"
 
-# Climate-neutral 14-lever domestic fiscal/trade/welfare/industrial/land schema.
+# Climate-neutral 15-lever domestic fiscal/trade/welfare/industrial/land/biofuel schema.
 DOMESTIC_NEUTRAL_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": [
@@ -85,6 +83,7 @@ DOMESTIC_NEUTRAL_JSON_SCHEMA: dict[str, Any] = {
         "conventional_energy_subsidy",
         "pollution_scrubbing_mandate",
         "ag_land_expansion_rate",
+        "biofuel_cropland_share",
         "irrigation_intensity",
         "fertilizer_intensity",
     ],
@@ -106,6 +105,7 @@ DOMESTIC_NEUTRAL_JSON_SCHEMA: dict[str, Any] = {
         "conventional_energy_subsidy": {"type": "number", "minimum": 0.0, "maximum": 0.40},
         "pollution_scrubbing_mandate": {"type": "number", "minimum": 0.0, "maximum": 0.96},
         "ag_land_expansion_rate": {"type": "number", "minimum": -0.04, "maximum": 0.06},
+        "biofuel_cropland_share": {"type": "number", "minimum": 0.0, "maximum": 0.60},
         "irrigation_intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "fertilizer_intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
     },
@@ -159,6 +159,7 @@ _NEUTRAL_TO_CANONICAL_SCALAR: tuple[tuple[str, str], ...] = (
     ("pollution_scrubbing_mandate", "desulfurization_rate"),
     ("flue_gas_scrubbing_mandate", "desulfurization_rate"),
     ("ag_land_expansion_rate", "ag_expansion_rate"),
+    ("biofuel_cropland_share", "biofuel_cropland_share"),
     ("irrigation_intensity", "irrigation_intensity"),
     ("fertilizer_intensity", "fertilizer_intensity"),
     ("protective_infra_invest_rate", "adaptation_invest_rate"),
@@ -180,7 +181,8 @@ COP_JSON_SCHEMA: dict[str, Any] = {
         "ndc_target_frac",
         "tariff_cap_pledge",
         "join_cbam",
-        "world_governance_vote",
+        "align_with_nation_id",
+        "policy_alignment_strength",
         "climate_finance_rate",
         "sai_so2_tg_yr",
         "sai_moratorium_vote",
@@ -190,10 +192,8 @@ COP_JSON_SCHEMA: dict[str, Any] = {
         "ndc_target_frac": {"type": "number", "minimum": -0.5, "maximum": 0.95},
         "tariff_cap_pledge": {"type": "number", "minimum": 0.0, "maximum": 0.35},
         "join_cbam": {"type": "boolean"},
-        "world_governance_vote": {
-            "type": "string",
-            "enum": list(WORLD_GOV_VOTES),
-        },
+        "align_with_nation_id": {"type": "integer", "minimum": -1, "maximum": 64},
+        "policy_alignment_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "climate_finance_rate": {"type": "number", "minimum": 0.0, "maximum": 0.03},
         "sai_so2_tg_yr": {"type": "number", "minimum": 0.0, "maximum": 25.0},
         "sai_moratorium_vote": {"type": "boolean"},
@@ -612,6 +612,8 @@ def execute_observatory_tool(
             "hydro_river_cf_rel": _series_trend_stats(hyd_s, win),
             "nuclear_cooling_cf_rel": _series_trend_stats(nuc_s, win),
             "nuclear_debt_capex_efficiency": round(nuc_fin_eff, 3),
+            "biofuel_energy_ej_yr": round(float(state.nation_biofuel_ej_yr[b]), 3) if b < len(state.nation_biofuel_ej_yr) else 0.0,
+            "biofuel_cropland_share_pct": round(100.0 * float(state.levers.biofuel_cropland_share[b]), 1) if b < len(getattr(state.levers, "biofuel_cropland_share", [])) else 2.0,
             "vre_grid_curtailment_loss_pct": round(curt, 2),
         }
 
@@ -662,9 +664,14 @@ def execute_observatory_tool(
             "extreme_rain_waterlogging": float(cr_s[-1]) if cr_s else 0.0,
             "crop_thermal_heat_stress": float(ct_s[-1]) if ct_s else 0.0,
         }
+        bio_sh_b = float(state.levers.biofuel_cropland_share[b]) if b < len(getattr(state.levers, "biofuel_cropland_share", [])) else 0.02
+        bio_ej_b = float(state.nation_biofuel_ej_yr[b]) if b < len(state.nation_biofuel_ej_yr) else 0.0
         return {
             "nation_id": b,
             "food_supply_per_capita_index": _series_trend_stats(fs_s, win),
+            "food_cropland_share_pct": round(100.0 * max(0.0, 1.0 - bio_sh_b), 1),
+            "biofuel_cropland_share_pct": round(100.0 * bio_sh_b, 1),
+            "biofuel_energy_ej_yr": round(bio_ej_b, 3),
             "soil_moisture_stress_pct": round(losses["soil_moisture_drought"], 2),
             "deforestation_microclimate_erosion_loss_pct": round(losses["deforestation_erosion_microclimate"], 2),
             "extreme_rain_waterlogging_loss_pct": round(losses["extreme_rain_waterlogging"], 2),
@@ -956,8 +963,10 @@ def build_domestic_prompt(state: SocioEconState, nation_idx: int) -> str:
         "administration_year": admin_yr,
         "nation_id": b,
         "cabinet_orientation": _NEUTRAL_ORIENTATIONS.get(persona, "household_cost_priority"),
-        "world_diplomatic_order": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+        "aligned_bloc_leader_id": int(state.nation_bloc_leader_id[b]) if b < len(state.nation_bloc_leader_id) else b,
+        "foreign_market_integration": round(float(state.nation_market_integration[b]), 3) if b < len(state.nation_market_integration) else 0.0,
         "global_diplomatic_trust": round(float(getattr(state, "global_trust", 0.45)), 3),
+        "biofuel_output_ej_yr": round(float(state.nation_biofuel_ej_yr[b]), 3) if b < len(state.nation_biofuel_ej_yr) else 0.0,
         "per_capita_income_usd": gdp_pc_usd,
         "voter_approval": round(float(state.voter_approval[b]), 3),
         "population_growth_pct": round(float(state.nation_pop_growth_pct[b]), 2) if b < len(state.nation_pop_growth_pct) else 1.0,
@@ -995,6 +1004,7 @@ def build_domestic_prompt(state: SocioEconState, nation_idx: int) -> str:
             "conventional_energy_subsidy": round(float(state.levers.fossil_subsidy_rate[b]), 4),
             "pollution_scrubbing_mandate": round(float(state.levers.desulfurization_rate[b]), 4),
             "ag_land_expansion_rate": round(float(state.levers.ag_expansion_rate[b]), 4),
+            "biofuel_cropland_share": round(float(state.levers.biofuel_cropland_share[b]), 4) if b < len(getattr(state.levers, "biofuel_cropland_share", [])) else 0.02,
             "irrigation_intensity": round(float(state.levers.irrigation_intensity[b]), 4),
             "fertilizer_intensity": round(float(state.levers.fertilizer_intensity[b]), 4),
         },
@@ -1002,7 +1012,7 @@ def build_domestic_prompt(state: SocioEconState, nation_idx: int) -> str:
             "If public health, harvests, water security, power performance, inflation, poverty, or infrastructure "
             "show unexplained pressure, you may call investigative tools to identify the physical or economic causes "
             "and request a multilateral summit when warranted. Then respond ONLY with valid JSON using the exact "
-            "14 current_policy keys (power_invest_weights length 6 summing to 1.0)."
+            "15 current_policy keys (power_invest_weights length 6 summing to 1.0)."
         ),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -1024,7 +1034,9 @@ def build_cop_round1_prompt(
     payload: dict[str, Any] = {
         "summit_round": 1,
         "max_rounds": int(max_rounds),
-        "world_order_regime": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+        "current_bloc_leader_id": int(state.nation_bloc_leader_id[b]) if b < len(state.nation_bloc_leader_id) else b,
+        "dominant_bloc_power_share": round(float(getattr(state, "dominant_bloc_power_share", 1.0 / max(state.n_nations, 1))), 3),
+        "mean_market_integration": round(float(getattr(state, "mean_market_integration", 0.0)), 3),
         "global_trust": round(float(getattr(state, "global_trust", 0.45)), 3),
         "summit_trigger_agenda": (summit_requests or [])[:3],
         "nation_id": b,
@@ -1040,7 +1052,8 @@ def build_cop_round1_prompt(
         "own_trailing_ndc_compliance": round(float(state.nation_ndc_compliance[b]), 3),
         "instruction": (
             "Output valid JSON with keys: ndc_target_frac, tariff_cap_pledge, join_cbam, "
-            "world_governance_vote (one of isolationist|sovereign|cooperative_club|world_federation), "
+            "align_with_nation_id (-1 for independent, or another nation id 0..K-1 to align into its bloc), "
+            "policy_alignment_strength (0.0 to 1.0 bilateral openness/policy deference), "
             "climate_finance_rate, sai_so2_tg_yr, sai_moratorium_vote, statement. Keep sai_so2_tg_yr = 0.0 "
             "unless stratospheric_aerosol_tech_available is true and severe thermal crisis demands emergency intervention."
         ),
@@ -1071,26 +1084,25 @@ def build_cop_round2_prompt(
             "trailing_4yr_ndc_compliance": round(float(state.nation_ndc_compliance[r_i]), 3),
             "prev_join_cbam": bool(prop_r.get("join_cbam", False)),
             "prev_tariff_cap_pledge": round(float(prop_r.get("tariff_cap_pledge", 0.35)), 3),
-            "prev_world_governance_vote": str(prop_r.get("world_governance_vote", "sovereign")),
+            "prev_align_with_nation_id": int(prop_r.get("align_with_nation_id", -1)),
+            "prev_policy_alignment_strength": round(float(prop_r.get("policy_alignment_strength", 0.0)), 3),
+            "prev_climate_finance_rate": round(float(prop_r.get("climate_finance_rate", 0.0)), 4),
             "prev_sai_moratorium_vote": bool(prop_r.get("sai_moratorium_vote", True)),
             "prev_ndc_target_frac": round(float(prop_r.get("ndc_target_frac", 0.0)), 3),
             "diplomatic_statement": str(prop_r.get("statement", ""))[:180],
         })
     prov_cbam_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and bool(prev_proposals[i].get("join_cbam", False))))
-    prov_fed_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "world_federation"))
-    prov_coop_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "cooperative_club"))
-    prov_iso_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "isolationist"))
+    prov_open_w = float(sum(float(w_arr[i]) * float(prev_proposals[i].get("policy_alignment_strength", 0.0)) for i in range(len(w_arr)) if i < len(prev_proposals)))
     # Deliberately keep major_powers FIRST for prompt-prefix attention
     payload: dict[str, Any] = {
         "major_powers_statements_and_compliance_priority": major_power_briefs,
         "summit_round": int(round_num),
         "max_rounds": int(max_rounds),
-        "world_order_regime": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+        "dominant_bloc_power_share": round(float(getattr(state, "dominant_bloc_power_share", 1.0 / max(state.n_nations, 1))), 3),
+        "mean_market_integration": round(float(getattr(state, "mean_market_integration", 0.0)), 3),
         "global_trust": round(float(getattr(state, "global_trust", 0.45)), 3),
         "provisional_cbam_weight": round(prov_cbam_w, 3),
-        "provisional_federation_weight": round(prov_fed_w, 3),
-        "provisional_cooperation_weight": round(prov_coop_w, 3),
-        "provisional_isolation_weight": round(prov_iso_w, 3),
+        "provisional_weighted_openness": round(prov_open_w, 3),
         "summit_trigger_agenda": (summit_requests or [])[:3],
         "cbam_quorum_threshold": CLUB_QUORUM_WEIGHT,
         "your_nation_id": b,
@@ -1098,10 +1110,11 @@ def build_cop_round2_prompt(
         "your_bargaining_power_W": round(float(w_arr[b]), 4),
         "your_previous_proposal": prev_proposals[b] if b < len(prev_proposals) else {},
         "instruction": (
-            "Negotiate in response to the major powers and provisional coalitions above. "
-            "Adjust concessions, trade truce tariff caps, club membership, or governance charter vote "
-            "if advantageous, then output valid JSON: ndc_target_frac, tariff_cap_pledge, join_cbam, "
-            "world_governance_vote, climate_finance_rate, sai_so2_tg_yr, sai_moratorium_vote, statement."
+            "Negotiate in response to the major powers and provisional alignments above. "
+            "Adjust concessions, trade truce tariff caps, club membership, align_with_nation_id (-1 independent or 0..K-1), "
+            "and policy_alignment_strength (0..1) if advantageous, then output valid JSON: ndc_target_frac, "
+            "tariff_cap_pledge, join_cbam, align_with_nation_id, policy_alignment_strength, climate_finance_rate, "
+            "sai_so2_tg_yr, sai_moratorium_vote, statement."
         ),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -1592,6 +1605,7 @@ def _run_heuristic_observatory_and_domestic(
     fos_sub = float(cur.fossil_subsidy_rate[b])
     desulf = float(cur.desulfurization_rate[b])
     ag_exp = float(cur.ag_expansion_rate[b])
+    bio_sh = float(cur.biofuel_cropland_share[b]) if b < len(getattr(cur, "biofuel_cropland_share", [])) else 0.02
     irrig = float(cur.irrigation_intensity[b])
     fert = float(cur.fertilizer_intensity[b])
     adapt = float(cur.adaptation_invest_rate[b])
@@ -1725,6 +1739,15 @@ def _run_heuristic_observatory_and_domestic(
     elif gdp_pc_kusd > 15.0 or fn_now < 32.0:
         ag_exp = max(-0.015, ag_exp - 0.003)
 
+    # Food-vs-biofuel cropland trade-off (Calvin et al., 2014; Searchinger et al., 2008)
+    fs_now = float(state.nation_food_supply_idx[b]) if b < len(state.nation_food_supply_idx) else 105.0
+    if f_inf > 0.06 or fs_now < 96.0:
+        bio_sh = max(0.0, bio_sh - 0.04)
+    elif (not is_petro) and e_inf > 0.05 and fs_now > 102.0:
+        bio_sh = min(0.45, bio_sh + 0.03)
+    elif discovered and persona in ("climate_cooperative", "technocratic_adapt") and fs_now > 108.0:
+        bio_sh = min(0.40, bio_sh + 0.02)
+
     policy_dict = {
         "income_corporate_tax_rate": inc_tax,
         "import_tariff_rate": tariff,
@@ -1738,6 +1761,7 @@ def _run_heuristic_observatory_and_domestic(
         "conventional_energy_subsidy": fos_sub,
         "pollution_scrubbing_mandate": desulf,
         "ag_land_expansion_rate": ag_exp,
+        "biofuel_cropland_share": bio_sh,
         "irrigation_intensity": irrig,
         "fertilizer_intensity": fert,
     }
@@ -1748,37 +1772,45 @@ def _heuristic_cop_round1_json(state: SocioEconState, b: int) -> dict[str, Any]:
     persona = state.nation_personas[b]
     depr = float(state.history_nation["disaster_depr"][b][-1]) if state.history_nation["disaster_depr"][b] else 0.0
     hw = float(state.history_nation["heatwave_days"][b][-1]) if state.history_nation["heatwave_days"][b] else 0.0
-    w_b = float(state.bargaining_power_w[b])
+    w_arr = state.bargaining_power_w
+    w_b = float(w_arr[b])
+    top_id = int(np.argmax(w_arr)) if len(w_arr) > 0 else -1
     p_b = max(float(state.nation_pop[b]), 1.0) if b < len(state.nation_pop) else 1.0
     y_b = float(state.nation_gdp[b]) if b < len(state.nation_gdp) else 0.0
     tech_ok = ((y_b * 1.0e12) / p_b) >= SAI_TECH_GDP_PC_MIN_USD
     trust = float(getattr(state, "global_trust", 0.45))
+    can_align_top = top_id >= 0 and top_id != b and float(w_arr[top_id]) >= 1.25 * w_b
 
+    align_id = -1
     if persona == "climate_cooperative":
         ndc, tcap, cbam, fin, sai, ban = 0.42, 0.04, True, (0.012 if w_b >= 0.08 else 0.002), 0.0, True
-        vgov = "world_federation" if trust >= 0.62 else "cooperative_club"
-        stmt = "Committed to deep decarbonization, tariff caps, and stronger global governance."
+        align_str = 0.72 if trust >= 0.55 else 0.50
+        if can_align_top and trust >= 0.60 and state.nation_personas[top_id] in ("climate_cooperative", "technocratic_adapt"):
+            align_id = top_id
+        stmt = "Committed to deep decarbonization, low tariffs, and open institutional alignment."
     elif persona == "technocratic_adapt":
         ndc, tcap = 0.28 + 2.0 * depr, 0.06
         cbam = w_b >= 0.08 or depr > 0.01
         fin = 0.008 if w_b >= 0.10 else 0.002
         sai = 1.5 if (tech_ok and hw > 25.0) else 0.0
         ban = not (tech_ok and hw > 25.0)
-        vgov = "world_federation" if (trust >= 0.68 or depr > 0.03) else "cooperative_club"
-        stmt = "Prioritizing resilient adaptation alongside coordinated multilateral institutions."
+        align_str = 0.65 if (trust >= 0.50 or depr > 0.02) else 0.40
+        if can_align_top and trust >= 0.55:
+            align_id = top_id
+        stmt = "Prioritizing resilient adaptation alongside coordinated trade and regulatory standards."
     elif persona == "social_welfare":
         ndc, tcap, cbam, fin, sai, ban = 0.25, 0.07, True, 0.006, 0.0, True
-        vgov = "cooperative_club" if trust >= 0.45 else "sovereign"
-        stmt = "Seeking fair transfers and social protection through multilateral agreements."
+        align_str = 0.52 if trust >= 0.45 else 0.28
+        stmt = "Seeking fair transfers and social protection through reciprocal agreements."
     elif persona == "nationalist_hawk":
         ndc, tcap, cbam, fin = 0.04, 0.24, False, 0.0
         sai = 2.0 if (tech_ok and hw > 18.0) else 0.0
         ban = not (tech_ok and hw > 18.0)
-        vgov = "isolationist"
-        stmt = "Defending national sovereignty, borders, and domestic industrial tariffs."
+        align_str = 0.05
+        stmt = "Defending national autonomy, borders, and domestic industrial tariffs."
     elif persona == "industrial_lobby":
         ndc, tcap, cbam, fin, sai, ban = 0.08, 0.14, False, 0.001, 0.0, True
-        vgov = "sovereign" if trust >= 0.35 else "isolationist"
+        align_str = 0.25 if trust >= 0.40 else 0.10
         stmt = "Protecting domestic industrial competitiveness and affordable energy."
     else:
         ndc, tcap = 0.14 + 1.5 * depr, 0.10
@@ -1786,14 +1818,15 @@ def _heuristic_cop_round1_json(state: SocioEconState, b: int) -> dict[str, Any]:
         fin = 0.0
         sai = 2.5 if (tech_ok and hw > 20.0) else 0.0
         ban = not (tech_ok and hw > 20.0)
-        vgov = "sovereign"
+        align_str = 0.22
         stmt = "Short-term growth and household price stability remain top priority."
 
     return {
         "ndc_target_frac": ndc,
         "tariff_cap_pledge": tcap,
         "join_cbam": cbam,
-        "world_governance_vote": vgov,
+        "align_with_nation_id": int(align_id),
+        "policy_alignment_strength": round(float(align_str), 3),
         "climate_finance_rate": fin,
         "sai_so2_tg_yr": sai,
         "sai_moratorium_vote": ban,
@@ -1811,22 +1844,27 @@ def _heuristic_cop_next_round_json(
     r_prev = dict(prev_proposals[b])
     w_arr = state.bargaining_power_w
     ranked = [int(i) for i in np.argsort(-w_arr)]
+    top_id = ranked[0] if ranked else -1
     top_k = ranked[: min(4, len(ranked))]
     top_cbam_w = sum(float(w_arr[i]) for i in top_k if bool(prev_proposals[i].get("join_cbam", False)))
-    tot_fed_w = sum(float(w_arr[i]) for i in range(len(w_arr)) if str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "world_federation")
-    tot_iso_w = sum(float(w_arr[i]) for i in range(len(w_arr)) if str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "isolationist")
+    mean_open = sum(float(w_arr[i]) * float(prev_proposals[i].get("policy_alignment_strength", 0.0)) for i in range(len(w_arr)))
     trust = float(getattr(state, "global_trust", 0.45))
 
     if not bool(r_prev.get("join_cbam", False)) and top_cbam_w >= 0.38 and float(w_arr[b]) < 0.18:
         r_prev["join_cbam"] = True
         r_prev["ndc_target_frac"] = min(0.85, float(r_prev.get("ndc_target_frac", 0.10)) + 0.08)
         r_prev["tariff_cap_pledge"] = min(float(r_prev.get("tariff_cap_pledge", 0.12)), 0.09)
-        r_prev["statement"] = f"Round {round_num}: joining CBAM club & capping tariffs under major-power coalition pressure."
-    if tot_fed_w >= 0.50 and trust >= 0.58 and r_prev.get("world_governance_vote") == "cooperative_club":
-        r_prev["world_governance_vote"] = "world_federation"
-        r_prev["statement"] = f"Round {round_num}: endorsing federated world charter with rising majority trust."
-    elif tot_iso_w >= 0.42 and trust < 0.32 and state.nation_personas[b] in ("growth_populist", "industrial_lobby"):
-        r_prev["world_governance_vote"] = "isolationist"
+        r_prev["policy_alignment_strength"] = min(0.90, float(r_prev.get("policy_alignment_strength", 0.15)) + 0.12)
+        if top_id >= 0 and top_id != b and float(w_arr[top_id]) >= 0.22 and trust >= 0.50:
+            r_prev["align_with_nation_id"] = int(top_id)
+        r_prev["statement"] = f"Round {round_num}: joining CBAM club & aligning tariff caps under major-power coalition pressure."
+    elif mean_open >= 0.50 and trust >= 0.58 and top_id >= 0 and top_id != b and float(w_arr[top_id]) >= 1.3 * float(w_arr[b]) and state.nation_personas[b] != "nationalist_hawk":
+        r_prev["align_with_nation_id"] = int(top_id)
+        r_prev["policy_alignment_strength"] = min(0.95, max(float(r_prev.get("policy_alignment_strength", 0.3)), 0.65))
+        r_prev["statement"] = f"Round {round_num}: aligning standards with Nation #{top_id} to capture integrated market gains."
+    elif mean_open < 0.20 and trust < 0.32 and state.nation_personas[b] in ("growth_populist", "industrial_lobby", "nationalist_hawk"):
+        r_prev["align_with_nation_id"] = -1
+        r_prev["policy_alignment_strength"] = max(0.0, float(r_prev.get("policy_alignment_strength", 0.1)) - 0.10)
         r_prev["tariff_cap_pledge"] = min(0.30, float(r_prev.get("tariff_cap_pledge", 0.12)) + 0.05)
         r_prev["statement"] = f"Round {round_num}: hedging defensively with higher tariffs amid diplomatic fragmentation."
     top_comp = float(np.mean([state.nation_ndc_compliance[i] for i in ranked[: min(2, len(ranked))]]))
@@ -1866,7 +1904,7 @@ def _apply_domestic_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, 
 
 
 def _apply_cop_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any]) -> None:
-    for attr in ("ndc_target_frac", "climate_finance_rate", "tariff_cap_pledge"):
+    for attr in ("ndc_target_frac", "climate_finance_rate", "tariff_cap_pledge", "policy_alignment_strength"):
         if attr in obj:
             try:
                 getattr(proposed, attr)[b] = float(obj[attr])
@@ -1882,10 +1920,11 @@ def _apply_cop_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any])
         proposed.join_cbam[b] = bool(obj["join_cbam"])
     if "sai_moratorium_vote" in obj:
         proposed.sai_moratorium_vote[b] = bool(obj["sai_moratorium_vote"])
-    if "world_governance_vote" in obj and hasattr(proposed, "world_gov_vote"):
-        v_str = str(obj["world_governance_vote"]).strip().lower()
-        if v_str in WORLD_GOV_VOTE_TO_IDX:
-            proposed.world_gov_vote[b] = WORLD_GOV_VOTE_TO_IDX[v_str]
+    if "align_with_nation_id" in obj and hasattr(proposed, "align_with_nation_id"):
+        try:
+            proposed.align_with_nation_id[b] = int(obj["align_with_nation_id"])
+        except (TypeError, ValueError):
+            pass
 
 
 def evaluate_governance_cycle(
@@ -2029,7 +2068,8 @@ def evaluate_governance_cycle(
                     "ndc_target_frac": round(float(obj_r.get("ndc_target_frac", 0.0)), 4),
                     "tariff_cap_pledge": round(float(obj_r.get("tariff_cap_pledge", 0.35)), 4),
                     "join_cbam": bool(obj_r.get("join_cbam", False)),
-                    "world_governance_vote": str(obj_r.get("world_governance_vote", "sovereign")),
+                    "align_with_nation_id": int(obj_r.get("align_with_nation_id", -1)),
+                    "policy_alignment_strength": round(float(obj_r.get("policy_alignment_strength", 0.0)), 3),
                     "climate_finance_rate": round(float(obj_r.get("climate_finance_rate", 0.0)), 5),
                     "sai_so2_tg_yr": round(float(obj_r.get("sai_so2_tg_yr", 0.0)), 3),
                     "sai_moratorium_vote": bool(obj_r.get("sai_moratorium_vote", True)),
@@ -2040,7 +2080,7 @@ def evaluate_governance_cycle(
                 max_diff = 0.0
                 same_disc = True
                 for b in range(k):
-                    for nk in ("ndc_target_frac", "tariff_cap_pledge", "climate_finance_rate", "sai_so2_tg_yr"):
+                    for nk in ("ndc_target_frac", "tariff_cap_pledge", "policy_alignment_strength", "climate_finance_rate", "sai_so2_tg_yr"):
                         try:
                             max_diff = max(max_diff, abs(float(cur_props[b].get(nk, 0.0)) - float(prev_props[b].get(nk, 0.0))))
                         except (TypeError, ValueError):
@@ -2048,7 +2088,7 @@ def evaluate_governance_cycle(
                     if (
                         bool(cur_props[b].get("join_cbam", False)) != bool(prev_props[b].get("join_cbam", False))
                         or bool(cur_props[b].get("sai_moratorium_vote", True)) != bool(prev_props[b].get("sai_moratorium_vote", True))
-                        or str(cur_props[b].get("world_governance_vote", "sovereign")) != str(prev_props[b].get("world_governance_vote", "sovereign"))
+                        or int(cur_props[b].get("align_with_nation_id", -1)) != int(prev_props[b].get("align_with_nation_id", -1))
                     ):
                         same_disc = False
                 if same_disc and max_diff < 0.015:
@@ -2073,7 +2113,7 @@ def evaluate_governance_cycle(
     if cop_ran:
         cbam_w = sum(r["power_w"] for r in r2_summary if r["join_cbam"])
         sai_ban_w = sum(r["power_w"] for r in r2_summary if r["sai_moratorium_vote"])
-        fed_w = sum(r["power_w"] for r in r2_summary if r["world_governance_vote"] == "world_federation")
+        mean_open_w = sum(r["power_w"] * float(r.get("policy_alignment_strength", 0.0)) for r in r2_summary)
         callers = [int(req.get("caller_nation_id", -1)) for req in summit_requests]
         state.governance_meta["latest_cop_summit"] = {
             "year": int(year_idx),
@@ -2084,13 +2124,15 @@ def evaluate_governance_cycle(
             "num_rounds": len(all_round_summaries),
             "max_rounds": int(cop_max_r),
             "converged": bool(converged),
-            "world_order_regime": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+            "dominant_bloc_leader_id": int(getattr(state, "dominant_bloc_leader_id", 0)),
+            "dominant_bloc_power_share": round(float(getattr(state, "dominant_bloc_power_share", 1.0 / max(k, 1))), 4),
+            "mean_market_integration": round(float(getattr(state, "mean_market_integration", 0.0)), 4),
             "global_trust": round(float(getattr(state, "global_trust", 0.45)), 4),
             "round1": r1_summary,
             "round2": r2_summary,
             "cbam_quorum_w": round(float(cbam_w), 4),
             "sai_ban_w": round(float(sai_ban_w), 4),
-            "federation_vote_w": round(float(fed_w), 4),
+            "mean_alignment_openness": round(float(mean_open_w), 4),
         }
         ev_log.append({
             "year": int(year_idx),
@@ -2192,6 +2234,7 @@ def main(argv: list[str] | None = None) -> None:
                 "fossil_fuel_subsidy": 0.0,
                 "flue_gas_scrubbing_mandate": 0.1,
                 "ag_land_expansion_rate": 0.002,
+                "biofuel_cropland_share": 0.02,
                 "irrigation_intensity": 0.15,
                 "fertilizer_intensity": 0.05,
                 "protective_infra_invest_rate": 0.008,

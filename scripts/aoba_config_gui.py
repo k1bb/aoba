@@ -9109,12 +9109,6 @@ const _PERSONA_COLORS = {
   nationalist_hawk: "#ef4444",
   social_welfare: "#a855f7",
 };
-const _REGIME_LABELS = {
-  hobbesian_anarchy: {txt: "⚔️ Hobbesian Anarchy", cls: "hesm-pill warn"},
-  westphalian_sovereignty: {txt: "🏛️ Westphalian", cls: "hesm-pill"},
-  international_cooperation: {txt: "🤝 Cooperation", cls: "hesm-pill ok"},
-  world_government: {txt: "🌐 World Gov", cls: "hesm-pill ok"},
-};
 
 function renderHesmMonitor() {
   const card = document.getElementById("hesm-monitor-card");
@@ -9138,10 +9132,12 @@ function renderHesmMonitor() {
   if (pillsEl) {
     const cbamCls = h.cbam_active ? "hesm-pill ok" : "hesm-pill";
     const saiCls = h.sai_deployed_tg_so2_yr > 0.01 ? "hesm-pill warn" : (h.sai_moratorium_active ? "hesm-pill ok" : "hesm-pill");
-    const regInfo = _REGIME_LABELS[h.world_order_regime] || _REGIME_LABELS.westphalian_sovereignty;
+    const domW = ((h.dominant_bloc_power_share ?? 0) * 100).toFixed(0);
+    const integPct = ((h.mean_market_integration ?? 0) * 100).toFixed(0);
+    const blocCls = (h.dominant_bloc_power_share ?? 0) >= 0.65 || (h.mean_market_integration ?? 0) >= 0.50 ? "hesm-pill ok" : ((h.global_trust ?? 0.45) < 0.30 ? "hesm-pill warn" : "hesm-pill");
     pillsEl.innerHTML = [
       `<span class="hesm-pill">Yr ${h.year ?? 0}</span>`,
-      `<span class="${regInfo.cls}">${regInfo.txt} (T=${((h.global_trust ?? 0.45)*100).toFixed(0)}%)</span>`,
+      `<span class="${blocCls}">Top Bloc #${h.dominant_bloc_leader_id ?? 0}: ${domW}% W · Integ ${integPct}% · T=${((h.global_trust ?? 0.45)*100).toFixed(0)}%</span>`,
       `<span class="hesm-pill ok">${escHtml(String(h.backend_used || h.governance_mode || "heuristic"))}</span>`,
       `<span class="hesm-pill">Pop ${(h.global_pop_billion ?? 0).toFixed(2)}B (${((h.urban_pop_share ?? 0)*100).toFixed(0)}% urb)</span>`,
       `<span class="hesm-pill">GDP $${(h.global_gdp_tusd ?? 0).toFixed(1)}T</span>`,
@@ -9161,6 +9157,8 @@ function renderHesmMonitor() {
       const appPct = ((n.approval || 0) * 100).toFixed(0);
       const turnBadge = n.turned_over ? `<span class="hesm-pill warn">🔄 Election Turnover</span>` : "";
       const cbamTag = n.join_cbam ? `<span class="hesm-pill ok">CBAM</span>` : "";
+      const alignTag = (n.align_with_nation_id != null && n.align_with_nation_id >= 0) ? `<span class="hesm-pill ok">Align→#${n.align_with_nation_id} (θ=${((n.policy_alignment_strength||0)*100).toFixed(0)}%)</span>` : "";
+      const bioTag = (n.biofuel_cropland_share || 0) > 0.03 ? `<span class="hesm-pill">Biofuel ${((n.biofuel_cropland_share||0)*100).toFixed(0)}%</span>` : "";
       const discTag = n.discovered_warming ? `<span class="hesm-pill warn">🌡️ Warming Discovered</span>` : "";
       const petroTag = (n.oilgas_reserve_pgc || 0) > 25 ? `<span class="hesm-pill" title="Oil/Gas Reserve">🛢️ ${(n.oilgas_reserve_pgc||0).toFixed(0)} PgC</span>` : "";
       const toolTag = (Array.isArray(n.last_tools_used) && n.last_tools_used.length)
@@ -9171,7 +9169,7 @@ function renderHesmMonitor() {
         : "";
       return `<div class="hesm-nation-card" style="border-left:3px solid ${pCol};">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:center;">
-          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${petroTag} ${discTag} ${toolTag} ${turnBadge}</div>
+          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${alignTag} ${bioTag} ${petroTag} ${discTag} ${toolTag} ${turnBadge}</div>
           <div style="font-family:var(--mono); color:#e2e8f0;">W=${wPct}% | V=${appPct}% | Tar=${((n.import_tariff_rate||0)*100).toFixed(0)}% | Duty=$${(n.carbon_tax_usd_tco2||0).toFixed(0)}</div>
         </div>
         <div style="color:#94a3b8; margin-top:3px;">
@@ -9211,12 +9209,14 @@ function renderHesmMonitor() {
         const r1 = r1Map.get(nid) || r2;
         const ndcShift = `${((r1.ndc_target_frac||0)*100).toFixed(0)}%→${((r2.ndc_target_frac||0)*100).toFixed(0)}%`;
         const tcapTag = r2.tariff_cap_pledge != null ? `<span class="hesm-pill">Tar≤${(r2.tariff_cap_pledge*100).toFixed(0)}%</span>` : "";
-        const vgovTag = r2.world_governance_vote ? `<span class="hesm-pill">${escHtml(r2.world_governance_vote)}</span>` : "";
+        const alignRTag = (r2.align_with_nation_id != null && r2.align_with_nation_id >= 0)
+          ? `<span class="hesm-pill ok">→#${r2.align_with_nation_id} (${((r2.policy_alignment_strength||0)*100).toFixed(0)}%)</span>`
+          : `<span class="hesm-pill">Indep (${((r2.policy_alignment_strength||0)*100).toFixed(0)}%)</span>`;
         const saiTag = r2.sai_so2_tg_yr > 0.01 ? `<span class="hesm-pill warn">SAI +${r2.sai_so2_tg_yr.toFixed(1)} Tg</span>` : (r2.sai_moratorium_vote ? `<span class="hesm-pill ok">SAI Ban</span>` : "");
         html += `<div class="hesm-cop-item">
           <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px;">
             <span><strong>Nation #${nid}</strong> (W=${((r2.power_w||0)*100).toFixed(1)}%, comp=${((r2.compliance||1)*100).toFixed(0)}%)</span>
-            <span><span class="hesm-pill">NDC ${ndcShift}</span> ${tcapTag} ${vgovTag} ${r2.join_cbam ? '<span class="hesm-pill ok">CBAM</span>' : ''} ${saiTag}</span>
+            <span><span class="hesm-pill">NDC ${ndcShift}</span> ${tcapTag} ${alignRTag} ${r2.join_cbam ? '<span class="hesm-pill ok">CBAM</span>' : ''} ${saiTag}</span>
           </div>
           <div style="color:#e2e8f0; margin-top:4px; font-style:italic;">“${escHtml(r2.statement || "")}”</div>
         </div>`;

@@ -2130,6 +2130,26 @@ def init_aoba_model(
         model.sfc_sub.f_pasture = model.maml_land.f_pasture
         model.sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
         model.sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
+        if (not bool(cfg.enable_lulcc)) and (model.sfc_sub.f_crop is not None or model.sfc_sub.f_pasture is not None):
+            _fc0_se = torch.clamp(model.sfc_sub.f_crop, 0.0, 1.0) if model.sfc_sub.f_crop is not None else torch.zeros_like(model.sfc_sub.bio.lai)
+            _fp0_se = torch.clamp(model.sfc_sub.f_pasture, 0.0, 1.0) if model.sfc_sub.f_pasture is not None else torch.zeros_like(model.sfc_sub.bio.lai)
+            _fman0_se = torch.clamp(_fc0_se + _fp0_se, 0.0, 1.0)
+            _fnat0_se = 1.0 - _fman0_se
+            model.sfc_sub.bio.h_canopy = (
+                _fnat0_se * model.sfc_sub.bio.h_canopy
+                + _fc0_se * torch.clamp(model.sfc_sub.bio.h_canopy, max=1.2)
+                + _fp0_se * torch.clamp(model.sfc_sub.bio.h_canopy, max=0.5)
+            )
+            model.sfc.bio.h_canopy = _sub_to_cell(model.sfc_sub.bio.h_canopy, nc, n_sub)
+            if model.sfc_sub.bio.f_evg is not None:
+                model.sfc_sub.bio.f_evg = model.sfc_sub.bio.f_evg * _fnat0_se
+                model.sfc.bio.f_evg = _sub_to_cell(model.sfc_sub.bio.f_evg, nc, n_sub)
+            if model.land_carbon is not None:
+                _cw_se = (1.0 - _fman0_se) * model.land_carbon.c_wood + _fman0_se * torch.clamp(model.land_carbon.c_wood, max=0.5)
+                if model.land_carbon.n_wood is not None:
+                    _w_rat_se = torch.where(model.land_carbon.c_wood > 1.0e-6, _cw_se / torch.clamp(model.land_carbon.c_wood, min=1.0e-6), torch.ones_like(_cw_se))
+                    model.land_carbon.n_wood = model.land_carbon.n_wood * _w_rat_se
+                model.land_carbon.c_wood = _cw_se
         model.sfc.f_solar_pv = model.socioecon.f_solar_pv_cell.clone()
         model.sfc_sub.f_solar_pv = _cell_to_sub(model.socioecon.f_solar_pv_cell, nc, n_sub).clone()
     return model
@@ -5701,6 +5721,7 @@ def step_aoba_model(
             or bool(cfg.enable_land_carbon)
             or model.river.storage_alk_mol is not None
             or (bool(cfg.enable_lulcc) and bool(cfg.enable_lulcc_irrigation))
+            or _se_lulcc
         ):
             for _sol_attr in (
                 "storage_n_kg",
@@ -5720,8 +5741,7 @@ def step_aoba_model(
         _do_dyn_lk_og = bool(cfg.enable_dynamic_lakes) and (model.lakes is not None)
         _do_irrig_og = (
             _do_river_og
-            and bool(cfg.enable_lulcc)
-            and bool(cfg.enable_lulcc_irrigation)
+            and ((bool(cfg.enable_lulcc) and bool(cfg.enable_lulcc_irrigation)) or _se_lulcc)
             and model.maml_land is not None
             and getattr(model.maml_land, "f_irrig", None) is not None
         )
@@ -11221,13 +11241,13 @@ def step_aoba_model(
         )
     _noon_buf_pre = getattr(clim_sub, "_noon_buf", None)
     _noon_seen_pre = getattr(clim_sub, "_noon_seen", None)
-    _has_lulcc_cg = bool(cfg.enable_lulcc) and (model.maml_land is not None) and (getattr(model.maml_land, "f_crop", None) is not None)
+    _has_lulcc_cg = (bool(cfg.enable_lulcc) or _se_lulcc) and (model.maml_land is not None) and (getattr(model.maml_land, "f_crop", None) is not None)
     _has_ant_ndep_cg = bool(getattr(cfg, "enable_anthro_ndep", False))
     _ndep_ant_c_cg: torch.Tensor | None = None
     _can_super_post_esm = (
         can_use_cuda_graph(atmos.rho_d.device)
         and model.step_count >= 1
-        and ((not bool(cfg.enable_lulcc)) or _has_lulcc_cg)
+        and ((not (bool(cfg.enable_lulcc) or _se_lulcc)) or _has_lulcc_cg)
         and (_noon_buf_pre is not None and _noon_seen_pre is not None)
         and ((not _do_dust) or (atmos.q_dust_fine is not None and atmos.q_dust_coarse is not None))
         and ((not _do_lc) or (model.land_carbon is not None and int(model.land_carbon.c_leaf.shape[0]) == m_sub))
@@ -12064,7 +12084,7 @@ def step_aoba_model(
                     _ndep_ant_sub = _cell_to_sub(_ndep_ant_c1, nc, n_sub)
                     _ndep_sub = (_ndep_sub + _ndep_ant_sub) if _ndep_sub is not None else _ndep_ant_sub
                 _fcg_sub = _c2s(light_diag.flash_cg_sub.reshape(m_crm)) if light_diag is not None else None
-                _has_lulcc_sub = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                _has_lulcc_sub = (bool(cfg.enable_lulcc) or _se_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
                 if _has_lulcc_sub:
                     _nf_sub = model.maml_land.n_fert_kgn_m2s
                     if _nf_sub is not None:
@@ -12162,7 +12182,7 @@ def step_aoba_model(
                         )
                     _ndep_c = (_ndep_c + _ndep_ant_c0) if _ndep_c is not None else _ndep_ant_c0
                 _fcg_c = light_diag.flash_cg_cell if light_diag is not None else None
-                _has_lulcc_c = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
+                _has_lulcc_c = (bool(cfg.enable_lulcc) or _se_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
                 if _has_lulcc_c:
                     _fc_cell_l = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
                     _fp_cell_l = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
@@ -12829,8 +12849,8 @@ def step_aoba_model(
             water_stress_beta=ws_beta_sub,
             is_vegetated_land=(sfc_sub.surf_type == SURF_LAND),
             daily_t_min_k=daily_t_min_sub,
-            f_crop=model.maml_land.f_crop if (bool(cfg.enable_lulcc) and model.maml_land is not None) else None,
-            f_pasture=model.maml_land.f_pasture if (bool(cfg.enable_lulcc) and model.maml_land is not None) else None,
+            f_crop=model.maml_land.f_crop if ((bool(cfg.enable_lulcc) or _se_lulcc) and model.maml_land is not None) else None,
+            f_pasture=model.maml_land.f_pasture if ((bool(cfg.enable_lulcc) or _se_lulcc) and model.maml_land is not None) else None,
         )
         clim_sub.day_precip_mm.zero_()
         clim_sub.day_pet_mm.zero_()

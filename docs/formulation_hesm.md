@@ -260,19 +260,27 @@ $$
 P_{\mathrm{pov},b} = \mathrm{clip}\!\left(68\exp\!\left(-\frac{y_{\mathrm{disp},b}}{2.6} - 7.5\,u_{\mathrm{soc},b} - 4.5\,u_{\mathrm{he},b}\right) + 28\,d_{\mathrm{food},b} + 45\,u_{\mathrm{unemp},b} + 18\,\max(\pi_{c,b} - 0.04, 0) + 35\,\delta_{\mathrm{clim},b},\; 1,\; 80\right) \tag{H.31}
 $$
 
-### H.8.4 Multi-Round Negotiation and Stochastic Four-Regime World Orders
+### H.8.4 Bilateral Alignment Integration and Food-vs-Biofuel Cropland Allocation
 
-Multilateral summits run up to $R_{\max}$ rounds (default 4, terminating early when numeric pledges shift by $< 0.015$ and discrete votes stabilize), negotiating tariff caps, club membership, and governance charter votes weighted by economic bargaining power $W_b(t)$. Global diplomatic trust $T_{\mathrm{glob}} \in [0.02, 0.98]$ evolves with coalition votes $q_{\mathrm{iso}}, q_{\mathrm{coop}}, q_{\mathrm{fed}}$, compliance, transfers, mean tariffs $\bar{\tau}$, rogue SAI deployment, and low-trust nuclear proliferation friction:
+No discrete international-order labels or regime switches are prescribed. During multi-round summits (up to $R_{\max}$ rounds, stopping early when numeric shifts fall below $0.015$ and discrete selections stabilize), each nation independently chooses an alignment partner $a_b \in \{-1, 0, \dots, K-1\}$ ($-1$ indicating unaligned autonomy), institutional openness/deference $\theta_b \in [0, 1]$, and tariff cap $\tau^{\mathrm{cap}}_b$, generating a continuous bilateral integration matrix $\sigma_{bm} \in [0, 1]$. Any cycle in alignment pointers resolves to the cycle member with highest bargaining power $W_m$. Global diplomatic trust $T_{\mathrm{glob}} \in [0.02, 0.98]$ evolves continuously with power-weighted market integration $\overline{I}_{\mathrm{mkt}}$, NDC compliance $\overline{c}$, finance rate $\overline{u}_{\mathrm{fin}}$, mean bilateral tariff $\bar{\tau}$, unilateral SAI deployment $P_{\mathrm{sai}}$, and low-trust nuclear proliferation friction $P_{\mathrm{nuc}}$:
 
 $$
-\frac{dT_{\mathrm{glob}}}{dt} = 0.055(q_{\mathrm{coop}} + 1.35\,q_{\mathrm{fed}}) + 0.045(\overline{c} - 0.70) + 1.8\,\overline{u}_{\mathrm{fin}} - 0.085\,q_{\mathrm{iso}} - 0.32\,\max(\bar{\tau} - 0.09, 0) - P_{\mathrm{sai}} - P_{\mathrm{nuc}} \tag{H.32}
+\frac{dT_{\mathrm{glob}}}{dt} = 0.085(\overline{I}_{\mathrm{mkt}} - 0.25) + 0.045(\overline{c} - 0.70) + 1.8\,\overline{u}_{\mathrm{fin}} - 0.34\,\max(\bar{\tau} - 0.08, 0) - P_{\mathrm{sai}} - P_{\mathrm{nuc}} \tag{H.32}
 $$
 
-Four international orders emerge endogenously (`hobbesian_anarchy`, `westphalian_sovereignty`, `international_cooperation`, and `world_government`), with strict zero-sum multilateral and federal fiscal equalization transfers:
+When nations defer strongly to a dominant power, a unified single-market and harmonized-policy bloc emerges endogenously as a de facto world government; reciprocal low tariffs produce horizontal cooperation; mutual protectionism yields fragmented rivalry and higher security burdens. Cross-border fiscal and climate transfers $F_{\mathrm{net},b}$ follow $\sigma_{jm}$ under strict zero-sum conservation:
 
 $$
 \sum_{b=1}^{K} F_{\mathrm{net},b} = 0 \tag{H.33}
 $$
+
+Governments further partition dynamic MAML cropland $f_{\mathrm{crop},i}$ between food crops and bioenergy crops via $\phi_{\mathrm{bio},b} \in [0, 0.60]$, coupling food inflation, fossil import substitution, and land-clearing carbon debt:
+
+$$
+f_{\mathrm{food},i} = (1 - \phi_{\mathrm{bio},b})\,f_{\mathrm{crop},i}, \qquad f_{\mathrm{bio},i} = \phi_{\mathrm{bio},b}\,f_{\mathrm{crop},i}, \qquad E_{\mathrm{bio},i} = A_i\,f_{\mathrm{bio},i}\,Y_{\mathrm{bio},0}\,g_{\mathrm{crop},i} \tag{H.34}
+$$
+
+where $Y_{\mathrm{bio},0} = 1.4 \times 10^{-11}\ \mathrm{EJ\ m^{-2}\ yr^{-1}}$ is the reference bioenergy yield and $g_{\mathrm{crop},i}$ is the combined biophysical productivity factor driven by GPP, root-zone soil moisture, irrigation, fertilizer, thermal stress, waterlogging, and deforestation sustainability.
 
 ---
 

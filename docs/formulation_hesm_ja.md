@@ -262,19 +262,27 @@ $$
 P_{\mathrm{pov},b} = \mathrm{clip}\!\left(68\exp\!\left(-\frac{y_{\mathrm{disp},b}}{2.6} - 7.5\,u_{\mathrm{soc},b} - 4.5\,u_{\mathrm{he},b}\right) + 28\,d_{\mathrm{food},b} + 45\,u_{\mathrm{unemp},b} + 18\,\max(\pi_{c,b} - 0.04, 0) + 35\,\delta_{\mathrm{clim},b},\; 1,\; 80\right) \tag{H.31}
 $$
 
-### H.8.4 複数ラウンド交渉と 4 国際秩序レジームの確率的創発
+### H.8.4 個別国の外交同調・二国間市場統合と食料・バイオ燃料配分
 
-国際サミットは最大 $R_{\max}$ ラウンド（既定 4、連続ラウンドの数値差 $< 0.015$ かつ離散投票一致時に早期収束）で進行し、経済発言力 $W_b(t)$ に基づき関税上限、炭素クラブ参加、および国際秩序憲章投票（孤立主義、主権維持、協調クラブ、世界連邦）を交渉する。国際信頼度 $T_{\mathrm{glob}} \in [0.02, 0.98]$ の時間発展は投票重み $q_{\mathrm{iso}}, q_{\mathrm{coop}}, q_{\mathrm{fed}}$、NDC 遵守率、資金拠出、平均関税率 $\bar{\tau}$、一方的 SAI 展開、および低信頼時の急速な原子力拡大に対する拡散摩擦により駆動される：
+国際秩序に対する離散的な状態ラベルや切り替え規則は設けず、各国が毎回の複数ラウンド交渉（最大 $R_{\max}$ ラウンド、連続ラウンドの数値差 $< 0.015$ かつ離散選択一致時に早期収束）において独立に選択する同調相手国 $a_b \in \{-1, 0, \dots, K-1\}$（$-1$ は独立）、制度開放・同調強度 $\theta_b \in [0, 1]$、および関税上限公約 $\tau^{\mathrm{cap}}_b$ から連続的な二国間制度統合度 $\sigma_{bm} \in [0, 1]$ を構成する。同調連鎖に循環が生じる場合は経済発言力 $W_m$ 最大国をブロック主導国 $h(b)$ とする。国際信頼度 $T_{\mathrm{glob}} \in [0.02, 0.98]$ の時間発展は経済発言力加重平均の市場統合度 $\overline{I}_{\mathrm{mkt}}$、NDC 遵守率 $\overline{c}$、資金拠出 $\overline{u}_{\mathrm{fin}}$、平均二国間関税率 $\bar{\tau}$、一方的 SAI 展開 $P_{\mathrm{sai}}$、および低信頼時の原子力拡大摩擦 $P_{\mathrm{nuc}}$ に連続的に依存する：
 
 $$
-\frac{dT_{\mathrm{glob}}}{dt} = 0.055(q_{\mathrm{coop}} + 1.35\,q_{\mathrm{fed}}) + 0.045(\overline{c} - 0.70) + 1.8\,\overline{u}_{\mathrm{fin}} - 0.085\,q_{\mathrm{iso}} - 0.32\,\max(\bar{\tau} - 0.09, 0) - P_{\mathrm{sai}} - P_{\mathrm{nuc}} \tag{H.32}
+\frac{dT_{\mathrm{glob}}}{dt} = 0.085(\overline{I}_{\mathrm{mkt}} - 0.25) + 0.045(\overline{c} - 0.70) + 1.8\,\overline{u}_{\mathrm{fin}} - 0.34\,\max(\bar{\tau} - 0.08, 0) - P_{\mathrm{sai}} - P_{\mathrm{nuc}} \tag{H.32}
 $$
 
-この状態から万人の闘争（`hobbesian_anarchy`）、主権並立（`westphalian_sovereignty`）、国際協調（`international_cooperation`）、世界政府（`world_government`）の 4 レジームが創発的に遷移し、協調・世界政府下の財政・気候資金移転 $F_{\mathrm{net},b}$ は厳密にゼロサム保存を満たす：
+他国が最大経済発言力国へ強く同調すれば実質的な単一市場・政策調和ブロック（事実上の世界政府）が形成され、互恵的関税上限と資金拠出が広がれば水平的協調が、高関税と孤立選択が続けば断片化と安全保障負担増が、個別の意思決定のみから創発する。国境を越える気候・財政移転 $F_{\mathrm{net},b}$ は二国間統合度 $\sigma_{jm}$ に沿って厳密なゼロサム保存を満たす：
 
 $$
 \sum_{b=1}^{K} F_{\mathrm{net},b} = 0 \tag{H.33}
 $$
+
+さらに各国政府は MAML 耕作地被覆率 $f_{\mathrm{crop},i}$ のうちバイオ燃料作物へ割り当てる比率 $\phi_{\mathrm{bio},b} \in [0, 0.60]$ を決定し、食料生産と化石燃料輸入代替のトレードオフおよび森林開墾時の土地利用炭素放出を結合する：
+
+$$
+f_{\mathrm{food},i} = (1 - \phi_{\mathrm{bio},b})\,f_{\mathrm{crop},i}, \qquad f_{\mathrm{bio},i} = \phi_{\mathrm{bio},b}\,f_{\mathrm{crop},i}, \qquad E_{\mathrm{bio},i} = A_i\,f_{\mathrm{bio},i}\,Y_{\mathrm{bio},0}\,g_{\mathrm{crop},i} \tag{H.34}
+$$
+
+ここで $Y_{\mathrm{bio},0} = 1.4 \times 10^{-11}\ \mathrm{EJ\ m^{-2}\ yr^{-1}}$ は基準バイオエネルギー収率、$g_{\mathrm{crop},i}$ は GPP・土壌水分・灌漑・施肥・熱ストレス・過雨・森林伐採持続係数の積である。
 
 ---
 

@@ -55,19 +55,8 @@ PERSONAS: tuple[str, ...] = (
     "nationalist_hawk",
     "social_welfare",
 )
-WORLD_ORDER_REGIMES: tuple[str, ...] = (
-    "hobbesian_anarchy",
-    "westphalian_sovereignty",
-    "international_cooperation",
-    "world_government",
-)
-WORLD_GOV_VOTES: tuple[str, ...] = (
-    "isolationist",
-    "sovereign",
-    "cooperative_club",
-    "world_federation",
-)
-WORLD_GOV_VOTE_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(WORLD_GOV_VOTES)}
+# Micro-founded hegemonic/bloc alignment resolution constants (zero hardcoded regime labels)
+BIOFUEL_YIELD_EJ_PER_M2_YR: float = 1.4e-11  # ~140 GJ ha^-1 yr^-1 reference bioenergy crop yield (Calvin et al., 2014)
 
 # Physical & macroeconomic reference constants (1850 map-free baseline scaling)
 POP_1850_GLOBAL: float = 1.26e9            # Historical ~1850 world population [persons]
@@ -128,6 +117,8 @@ POLICY_CLIPS: dict[str, tuple[float, float, float]] = {
     "social_transfer_rate": (0.00, 0.15, 0.025),
     "healthcare_education_rate": (0.01, 0.15, 0.02),
     "rd_innovation_rate": (0.00, 0.08, 0.015),
+    "biofuel_cropland_share": (0.00, 0.60, 0.12),
+    "policy_alignment_strength": (0.00, 1.00, 0.25),
 }
 MAX_DELTAX_ENERGY_SHARE: float = 0.12
 MAX_DELTAX_BUDGET_SHARE: float = 0.06
@@ -504,7 +495,9 @@ class NationalPolicyLevers:
     social_transfer_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
     healthcare_education_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
     rd_innovation_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
-    world_gov_vote: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.int64))
+    biofuel_cropland_share: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    align_with_nation_id: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.int64))
+    policy_alignment_strength: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
 
 
 def default_national_policy_levers(k: int) -> NationalPolicyLevers:
@@ -534,7 +527,9 @@ def default_national_policy_levers(k: int) -> NationalPolicyLevers:
         social_transfer_rate=np.full((kk,), 0.03, dtype=np.float64),
         healthcare_education_rate=np.full((kk,), 0.04, dtype=np.float64),
         rd_innovation_rate=np.full((kk,), 0.015, dtype=np.float64),
-        world_gov_vote=np.ones((kk,), dtype=np.int64),  # 1 = sovereign (Westphalian baseline)
+        biofuel_cropland_share=np.full((kk,), 0.02, dtype=np.float64),
+        align_with_nation_id=np.full((kk,), -1, dtype=np.int64),
+        policy_alignment_strength=np.zeros((kk,), dtype=np.float64),
     )
 
 
@@ -566,8 +561,88 @@ def clone_policy_levers(lev: NationalPolicyLevers) -> NationalPolicyLevers:
         social_transfer_rate=_opt_copy(getattr(lev, "social_transfer_rate", None), 0.03),
         healthcare_education_rate=_opt_copy(getattr(lev, "healthcare_education_rate", None), 0.04),
         rd_innovation_rate=_opt_copy(getattr(lev, "rd_innovation_rate", None), 0.015),
-        world_gov_vote=_opt_copy(getattr(lev, "world_gov_vote", None), 1, dt_tp=np.int64),
+        biofuel_cropland_share=_opt_copy(getattr(lev, "biofuel_cropland_share", None), 0.02),
+        align_with_nation_id=_opt_copy(getattr(lev, "align_with_nation_id", None), -1, dt_tp=np.int64),
+        policy_alignment_strength=_opt_copy(getattr(lev, "policy_alignment_strength", None), 0.0),
     )
+
+
+def resolve_alignment_blocs(
+    align_id: np.ndarray,
+    align_strength: np.ndarray,
+    w_b: np.ndarray,
+    compliance_b: np.ndarray,
+    tariff_cap_b: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Resolve cycle-safe diplomatic alignment blocs & continuous bilateral integration matrix sigma_bm.
+
+    No macro international-order labels or regime switches exist. Each nation b independently picks
+    an optional patron/leader align_id[b] (-1 = unaligned) and institutional openness/deference
+    align_strength[b] in [0, 1]. De facto hegemonic consolidation, horizontal cooperative clubs,
+    and fragmented rivalry emerge continuously from the resulting bilateral matrix sigma[b, m].
+    """
+    k = int(w_b.shape[0])
+    if k <= 0:
+        return np.zeros((0,), dtype=np.int64), np.zeros((0,), dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
+    al = np.asarray(align_id, dtype=np.int64)
+    st = np.clip(np.asarray(align_strength, dtype=np.float64), 0.0, 1.0)
+    w = np.maximum(np.asarray(w_b, dtype=np.float64), 0.0)
+    comp = np.clip(np.asarray(compliance_b, dtype=np.float64), 0.0, 1.0)
+    tcap = np.clip(np.asarray(tariff_cap_b, dtype=np.float64), 0.0, 0.35)
+
+    root_b = np.arange(k, dtype=np.int64)
+    for b in range(k):
+        cur = b
+        path: list[int] = [cur]
+        seen: dict[int, int] = {cur: 0}
+        while True:
+            nxt = int(al[cur]) if cur < al.size else -1
+            str_c = float(st[cur]) if cur < st.size else 0.0
+            if nxt < 0 or nxt >= k or nxt == cur or str_c <= 0.05:
+                root_b[b] = cur
+                break
+            if nxt in seen:
+                cyc = path[seen[nxt]:]
+                # Cycle tie-break: member with highest bargaining power W_m (lowest index on tie)
+                root_b[b] = int(max(cyc, key=lambda idx: (float(w[idx]), -int(idx))))
+                break
+            seen[nxt] = len(path)
+            path.append(nxt)
+            cur = nxt
+
+    bloc_power_w = np.zeros((k,), dtype=np.float64)
+    bloc_members: dict[int, list[int]] = {}
+    for b in range(k):
+        h = int(root_b[b])
+        bloc_power_w[h] += float(w[b])
+        bloc_members.setdefault(h, []).append(b)
+
+    # Effective within-bloc institutional coupling c_i (leader reflects deference of followers)
+    c_bloc = st.copy()
+    for h, mems in bloc_members.items():
+        followers = [i for i in mems if i != h]
+        if followers:
+            mean_f = float(np.mean([st[i] for i in followers]))
+            c_bloc[h] = max(float(st[h]), 0.55 + 0.45 * mean_f)
+
+    sigma = np.eye(k, dtype=np.float64)
+    for b in range(k):
+        for m in range(b + 1, k):
+            sigma_bloc = 0.0
+            if root_b[b] == root_b[m] and len(bloc_members[int(root_b[b])]) > 1:
+                sigma_bloc = math.sqrt(max(0.0, float(c_bloc[b]) * float(c_bloc[m])))
+            tcap_pair = max(float(tcap[b]), float(tcap[m]))
+            tcap_open = max(0.0, min(1.0, 1.0 - tcap_pair / 0.18))
+            sigma_treaty = (
+                0.65
+                * math.sqrt(max(0.0, float(st[b]) * float(st[m])))
+                * math.sqrt(max(0.0, float(comp[b]) * float(comp[m])))
+                * tcap_open
+            )
+            val = max(0.0, min(1.0, max(sigma_bloc, sigma_treaty)))
+            sigma[b, m] = val
+            sigma[m, b] = val
+    return root_b, bloc_power_w, sigma
 
 
 def project_policy_levers(
@@ -611,6 +686,8 @@ def project_policy_levers(
             "social_transfer_rate",
             "healthcare_education_rate",
             "rd_innovation_rate",
+            "biofuel_cropland_share",
+            "policy_alignment_strength",
         ):
             lo, hi, du = POLICY_CLIPS[attr]
             prev_arr = getattr(previous, attr, None)
@@ -671,12 +748,20 @@ def project_policy_levers(
             if b < len(proposed.sai_moratorium_vote)
             else bool(previous.sai_moratorium_vote[b])
         )
-        prop_vg = getattr(proposed, "world_gov_vote", None)
-        if prop_vg is not None and b < len(prop_vg):
+        prop_al = getattr(proposed, "align_with_nation_id", None)
+        if prop_al is not None and b < len(prop_al):
             try:
-                out.world_gov_vote[b] = int(max(0, min(len(WORLD_GOV_VOTES) - 1, int(prop_vg[b]))))
+                cand_id = int(prop_al[b])
             except (TypeError, ValueError):
-                pass
+                cand_id = -1
+            if cand_id < 0 or cand_id >= k or cand_id == b or k <= 1:
+                out.align_with_nation_id[b] = -1
+            else:
+                out.align_with_nation_id[b] = cand_id
+        elif out.align_with_nation_id[b] >= k or out.align_with_nation_id[b] == b or k <= 1:
+            out.align_with_nation_id[b] = -1
+        if k <= 1:
+            out.policy_alignment_strength[b] = 0.0
 
         # Technological feasibility gate: stratospheric aerosol deployment requires high-altitude aviation capability
         if nation_gdp_pc_usd is not None and b < len(nation_gdp_pc_usd):
@@ -849,12 +934,17 @@ class SocioEconState:
     nation_solar_pv_area_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     nation_vre_curtail_loss_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     nation_grid_perf_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
-    # Emergent 4-regime world-order macro-institution
-    world_order_regime: str = "westphalian_sovereignty"
+    # Purely micro-founded emergent alignment & integration state (zero hardcoded regime labels)
+    nation_bloc_leader_id: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    nation_market_integration: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_biofuel_ej_yr: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_effective_ctax: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_effective_desulf: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    dominant_bloc_leader_id: int = 0
+    dominant_bloc_power_share: float = 1.0
+    mean_market_integration: float = 0.0
+    mean_bilateral_tariff: float = 0.05
     global_trust: float = 0.45
-    federation_vote_weight: float = 0.0
-    cooperation_vote_weight: float = 0.0
-    isolation_vote_weight: float = 0.0
     nation_personas: list[str] = field(default_factory=list)
     voter_approval: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     cbam_active: bool = False
@@ -919,6 +1009,7 @@ def _init_observatory_archive(k: int) -> dict[str, Any]:
         "nation_hydro_cf_rel": [[] for _ in range(k)],
         "nation_nuclear_cf_rel": [[] for _ in range(k)],
         "nation_solar_pv_area_pct": [[] for _ in range(k)],
+        "nation_biofuel_ej_yr": [[] for _ in range(k)],
         "nation_co2_pgc_yr": [[] for _ in range(k)],
     }
 
@@ -1351,7 +1442,15 @@ def init_socioecon_state(
         nation_solar_pv_area_pct=np.zeros((k,), dtype=np.float64),
         nation_vre_curtail_loss_pct=np.zeros((k,), dtype=np.float64),
         nation_grid_perf_index=np.full((k,), 100.0, dtype=np.float64),
-        world_order_regime="westphalian_sovereignty",
+        nation_bloc_leader_id=np.arange(k, dtype=np.int64),
+        nation_market_integration=np.zeros((k,), dtype=np.float64),
+        nation_biofuel_ej_yr=np.zeros((k,), dtype=np.float64),
+        nation_effective_ctax=np.zeros((k,), dtype=np.float64),
+        nation_effective_desulf=np.full((k,), 0.05, dtype=np.float64),
+        dominant_bloc_leader_id=0,
+        dominant_bloc_power_share=(1.0 / max(k, 1)),
+        mean_market_integration=0.0,
+        mean_bilateral_tariff=0.05,
         global_trust=0.45,
         nation_personas=personas,
         voter_approval=np.full((k,), 0.62, dtype=np.float64),
@@ -1426,8 +1525,10 @@ def _update_emissions_from_state(
     sub_clean_cell = np.zeros((nc,), dtype=np.float64)
     sub_fos_cell = np.zeros((nc,), dtype=np.float64)
     if k > 0:
-        ctax_cell[valid] = state.levers.carbon_tax_usd_tco2[nation_np[valid]]
-        desulf_cell[valid] = state.levers.desulfurization_rate[nation_np[valid]]
+        eff_ctax_b = state.nation_effective_ctax if state.nation_effective_ctax.shape[0] == k else state.levers.carbon_tax_usd_tco2
+        eff_des_b = state.nation_effective_desulf if state.nation_effective_desulf.shape[0] == k else state.levers.desulfurization_rate
+        ctax_cell[valid] = eff_ctax_b[nation_np[valid]]
+        desulf_cell[valid] = eff_des_b[nation_np[valid]]
         sub_clean_cell[valid] = state.levers.clean_subsidy_rate[nation_np[valid]]
         sub_fos_cell[valid] = state.levers.fossil_subsidy_rate[nation_np[valid]]
 
@@ -1897,8 +1998,14 @@ def step_socioecon_annual(
     u_soc_b = np.clip(_nat_lev("social_transfer_rate", 0.03), 0.00, 0.15)
     u_he_b = np.clip(_nat_lev("healthcare_education_rate", 0.04), 0.01, 0.15)
     u_rd_b = np.clip(_nat_lev("rd_innovation_rate", 0.015), 0.00, 0.08)
-    vg_raw = getattr(state.levers, "world_gov_vote", None)
-    vg_b = np.asarray(vg_raw, dtype=np.int64) if (vg_raw is not None and int(vg_raw.shape[0]) == k) else np.ones((k,), dtype=np.int64)
+    phi_bio_b = np.clip(_nat_lev("biofuel_cropland_share", 0.02), 0.00, 0.60)
+    align_str_b = np.clip(_nat_lev("policy_alignment_strength", 0.0), 0.00, 1.00)
+    al_raw = getattr(state.levers, "align_with_nation_id", None)
+    align_id_b = (
+        np.asarray(al_raw, dtype=np.int64).copy()
+        if (al_raw is not None and int(al_raw.shape[0]) == k)
+        else np.full((k,), -1, dtype=np.int64)
+    )
 
     # Combine atmospheric aerosol PM2.5 with local subgrid unscrubbed urban/industrial combustion plume
     # (reduced directly by pollution_scrubbing_mandate / desulfurization_rate).
@@ -1944,8 +2051,17 @@ def step_socioecon_annual(
     crop_rain_eff = 1.0 / (1.0 + 0.12 * np.minimum(dext_pos, 3.0))
     # Severe deforestation/plantation monoculture (<28% natural cover) causes erosion & local microclimate drying loss
     land_sust_eff = 0.72 + 0.28 * np.clip(fnat_prev / 0.28, 0.0, 1.0)
-    ag_area_m2 = area_np * (fc_np + 0.35 * fp_np) * is_land_np
-    ag_yield_np = ag_area_m2 * 3.2e-10 * gpp_fac * moist_eff * fert_eff * crop_temp_eff * crop_rain_eff * land_sust_eff
+    phi_bio_cell = np.zeros((nc,), dtype=np.float64)
+    if valid.any():
+        phi_bio_cell[valid] = phi_bio_b[nation_np[valid]]
+    fc_food_cell = (1.0 - phi_bio_cell) * fc_np
+    fc_bio_cell = phi_bio_cell * fc_np
+    ag_area_m2 = area_np * (fc_food_cell + 0.35 * fp_np) * is_land_np
+    crop_prod_fac = gpp_fac * moist_eff * fert_eff * crop_temp_eff * crop_rain_eff * land_sust_eff
+    ag_yield_np = ag_area_m2 * 3.2e-10 * crop_prod_fac
+    # Harvested bioenergy on biofuel-allocated cropland (Calvin et al., 2014; Searchinger et al., 2008)
+    # Direct combustion is biogenic (fixed from atmospheric GPP); forest clearing emits woody CO2 via land_carbon.py.
+    e_bio_cell = area_np * fc_bio_cell * is_land_np * BIOFUEL_YIELD_EJ_PER_M2_YR * crop_prod_fac
 
     # --- Channel (ii) Wet-bulb thermal stress & PM2.5 air-pollution effective labor supply ---
     l_wb_np = np.clip((1.0 - 0.55 * s_adapt) * l_exp_raw + 0.55 * s_adapt * np.maximum(l_exp_raw, 0.35), 0.08, 1.0)
@@ -2004,13 +2120,43 @@ def step_socioecon_annual(
     cap_pv_ej = ecap_np[:, 2] / cost_now_e[2]
     f_pv_next = np.clip(cap_pv_ej * PV_AREA_M2_PER_EJ_YR / np.maximum(area_np, 1.0), 0.0, 0.45 * np.maximum(1.0 - fl_prev, 0.0)) * is_land_np
 
-    # Effective energy dispatch across 6 techs + VRE grid-firming curtailment (Sepulveda et al., 2018)
+    # Effective energy dispatch across 6 power techs + dispatchable biofuel + VRE grid-firming (Sepulveda et al., 2018)
+    w_prev_pre = state.bargaining_power_w if state.bargaining_power_w.shape[0] == k else np.full((k,), 1.0 / max(k, 1))
+    root_b, bloc_power_w, sigma_mat = resolve_alignment_blocs(
+        align_id_b,
+        align_str_b,
+        w_prev_pre,
+        state.nation_ndc_compliance if state.nation_ndc_compliance.shape[0] == k else np.ones((k,), dtype=np.float64),
+        tau_cap_b,
+    )
+    ctax_raw_b = np.asarray(state.levers.carbon_tax_usd_tco2, dtype=np.float64)
+    desulf_raw_b = np.asarray(state.levers.desulfurization_rate, dtype=np.float64)
+    ndc_raw_b = np.asarray(state.levers.ndc_target_frac, dtype=np.float64)
+    ctax_eff_b = np.zeros((k,), dtype=np.float64)
+    desulf_eff_b = np.zeros((k,), dtype=np.float64)
+    ndc_eff_b = np.zeros((k,), dtype=np.float64)
+    cbam_eff_b = np.zeros((k,), dtype=bool)
+    tau_tar_base = np.zeros((k,), dtype=np.float64)
+    for b in range(k):
+        h = int(root_b[b])
+        theta_h = float(align_str_b[b]) if h != b else 0.0
+        if h != b:
+            tau_tar_base[b] = (1.0 - theta_h) * float(tau_tar_b[b]) + theta_h * min(float(tau_tar_b[b]), float(tau_cap_b[h]))
+        else:
+            tau_tar_base[b] = (1.0 - 0.5 * float(align_str_b[b])) * float(tau_tar_b[b]) + 0.5 * float(align_str_b[b]) * min(float(tau_tar_b[b]), float(tau_cap_b[b]))
+        ctax_eff_b[b] = (1.0 - 0.65 * theta_h) * float(ctax_raw_b[b]) + 0.65 * theta_h * float(ctax_raw_b[h])
+        desulf_eff_b[b] = (1.0 - 0.65 * theta_h) * float(desulf_raw_b[b]) + 0.65 * theta_h * float(desulf_raw_b[h])
+        ndc_eff_b[b] = (1.0 - 0.65 * theta_h) * float(ndc_raw_b[b]) + 0.65 * theta_h * float(ndc_raw_b[h])
+        cbam_eff_b[b] = bool(state.levers.join_cbam[b]) or (theta_h >= 0.50 and bool(state.levers.join_cbam[h]))
+    state.nation_effective_ctax = ctax_eff_b
+    state.nation_effective_desulf = desulf_eff_b
+
     sub_clean_cell = np.zeros((nc,), dtype=np.float64)
     ctax_cell_pre = np.zeros((nc,), dtype=np.float64)
     sub_fos_cell = np.zeros((nc,), dtype=np.float64)
     if valid.any():
         sub_clean_cell[valid] = state.levers.clean_subsidy_rate[nation_np[valid]]
-        ctax_cell_pre[valid] = state.levers.carbon_tax_usd_tco2[nation_np[valid]]
+        ctax_cell_pre[valid] = ctax_eff_b[nation_np[valid]]
         sub_fos_cell[valid] = state.levers.fossil_subsidy_rate[nation_np[valid]]
     e_nom = ecap_np / cost_now_e[None, :]
     e_real = np.zeros_like(e_nom)
@@ -2021,12 +2167,14 @@ def step_socioecon_annual(
     e_real[:, 4] = e_nom[:, 4] * cf_hydro_cell
     e_real[:, 5] = e_nom[:, 5] * cf_nuclear_cell
     e_real[~valid, :] = 0.0
-    e_tot_real = np.sum(e_real, axis=1)
-    e_tot_nom = np.maximum(np.sum(e_nom, axis=1), 1.0e-9)
+    e_tot_real = np.sum(e_real, axis=1) + e_bio_cell
+    e_tot_nom = np.maximum(np.sum(e_nom, axis=1) + e_bio_cell, 1.0e-9)
     vre_share_cell = np.where(e_tot_real > 1.0e-12, (e_real[:, 2] + e_real[:, 3]) / np.maximum(e_tot_real, 1.0e-12), 0.0)
     vre_grid_eff = 1.0 / (1.0 + 0.38 * (np.maximum(vre_share_cell - (0.45 + 0.25 * sub_clean_cell), 0.0) ** 2))
     e_service = np.maximum(e_tot_real * vre_grid_eff, 1.0e-9)
     grid_perf_cell = np.clip(100.0 * (e_tot_real * vre_grid_eff) / e_tot_nom, 20.0, 140.0)
+    e_bio_b = _aggregate_to_nations_64(torch.as_tensor(e_bio_cell), nation_np, k)
+    state.nation_biofuel_ej_yr = e_bio_b
 
     # 2. Cobb-Douglas regional output with working-age cohort share (f_work / 0.60 == 1.0 at init)
     alpha, beta, gamma = 0.30, 0.56, 0.14
@@ -2043,9 +2191,9 @@ def step_socioecon_annual(
     gdp_raw = omega_np * tfp_np * np.power(k_input, alpha) * np.power(l_input, beta) * np.power(e_service, gamma) * 1.35 * is_land_np
     gdp_raw = np.where(pop_np > 1.0, gdp_raw, 0.0)
 
-    # 3. Emergent 4-Regime World Order, CBAM Club, Tariffs & Petrostate Fuel Trade Rents
-    w_prev = state.bargaining_power_w if state.bargaining_power_w.shape[0] == k else np.full((k,), 1.0 / k)
-    club_weight = float(np.sum(w_prev[state.levers.join_cbam]))
+    # 3. Micro-founded bilateral alignment, CBAM Club, tariffs & Petrostate fuel trade rents
+    w_prev = w_prev_pre
+    club_weight = float(np.sum(w_prev[cbam_eff_b]))
     cbam_active = club_weight >= CLUB_QUORUM_WEIGHT
     state.cbam_active = cbam_active
     state.cbam_club_weight = club_weight
@@ -2054,26 +2202,35 @@ def step_socioecon_annual(
     state.sai_moratorium_active = sai_ban_weight >= SAI_MORATORIUM_QUORUM
     state.sai_moratorium_weight = sai_ban_weight
 
-    q_iso = float(np.sum(w_prev[vg_b == 0]))
-    q_coop = float(np.sum(w_prev[vg_b == 2]))
-    q_fed = float(np.sum(w_prev[vg_b == 3]))
-    state.isolation_vote_weight = q_iso
-    state.cooperation_vote_weight = q_coop
-    state.federation_vote_weight = q_fed
+    # Continuous bilateral tariffs, foreign market integration & hegemonic bloc diagnostics
+    tau_bilat = np.zeros((k, k), dtype=np.float64)
+    mkt_integ_b = np.zeros((k,), dtype=np.float64)
+    ext_tar_b = np.zeros((k,), dtype=np.float64)
+    own_tar_b = np.zeros((k,), dtype=np.float64)
+    if k > 1:
+        for m in range(k):
+            for b in range(k):
+                if m != b:
+                    tau_bilat[m, b] = (1.0 - float(sigma_mat[m, b])) * float(tau_tar_base[m])
+        for b in range(k):
+            for_w = max(1.0 - float(w_prev[b]), 1.0e-6)
+            others = [m for m in range(k) if m != b]
+            mkt_integ_b[b] = float(sum(float(w_prev[m]) * float(sigma_mat[b, m]) for m in others)) / for_w
+            ext_tar_b[b] = float(sum(float(w_prev[m]) * float(tau_bilat[m, b]) for m in others)) / for_w
+            own_tar_b[b] = float(sum(float(w_prev[m]) * float(tau_bilat[b, m]) for m in others)) / for_w
+    mean_mkt_integ = float(np.sum(w_prev * mkt_integ_b))
+    mean_tar = float(np.sum(w_prev * ext_tar_b))
+    state.nation_bloc_leader_id = root_b
+    state.nation_market_integration = mkt_integ_b
+    state.dominant_bloc_leader_id = int(np.argmax(bloc_power_w)) if k > 0 else 0
+    state.dominant_bloc_power_share = float(np.max(bloc_power_w)) if k > 0 else 1.0
+    state.mean_market_integration = mean_mkt_integ
+    state.mean_bilateral_tariff = mean_tar
 
-    prev_regime = str(getattr(state, "world_order_regime", "westphalian_sovereignty") or "westphalian_sovereignty")
-    if prev_regime == "world_government":
-        tau_tar_eff_b = np.minimum(tau_tar_b, 0.02)
-    elif prev_regime == "international_cooperation":
-        tau_tar_eff_b = np.minimum(tau_tar_b, tau_cap_b)
-    else:
-        tau_tar_eff_b = tau_tar_b.copy()
-
-    # Compute trailing emissions compliance vs baseline NDC pledge before applying diplomatic penalties
+    # Compute trailing emissions compliance vs effective (leader-harmonized) NDC pledge
     y_b_pre = _aggregate_to_nations_64(torch.as_tensor(gdp_raw), nation_np, k)
     e_base_b = np.maximum(y_b_pre * 0.012, 1.0e-4)
     actual_red = 1.0 - (state.nation_co2_pgc_yr / e_base_b)
-    mean_tar = float(np.sum(w_prev * tau_tar_eff_b))
     mean_comp_pre = float(np.sum(w_prev * state.nation_ndc_compliance))
     mean_fin = float(np.sum(w_prev * np.asarray(state.levers.climate_finance_rate, dtype=np.float64)))
     rogue_sai = bool(state.sai_moratorium_active and float(np.sum(np.maximum(state.levers.sai_so2_tg_yr, 0.0))) > 0.25)
@@ -2082,76 +2239,52 @@ def step_socioecon_annual(
     prolif_drag = 0.035 * max(0.0, mean_nuc_inv - 0.12) if state.global_trust < 0.42 else 0.0
 
     d_trust = (
-        0.055 * (q_coop + 1.35 * q_fed)
+        0.085 * (mean_mkt_integ - 0.25)
         + 0.045 * (mean_comp_pre - 0.70)
         + 1.8 * mean_fin
         + (0.025 if cbam_active else 0.0)
-        - 0.085 * q_iso
-        - 0.32 * max(0.0, mean_tar - 0.09)
+        - 0.34 * max(0.0, mean_tar - 0.08)
         - (0.14 if rogue_sai else 0.0)
         - prolif_drag
     )
     state.global_trust = float(np.clip(state.global_trust + d_trust * dt_y, 0.02, 0.98))
-    summit_on = bool(state.governance_meta.get("summit_regime_inaugurated", False))
 
-    if (q_fed >= 0.72 and state.global_trust >= 0.70) or (
-        prev_regime == "world_government" and q_fed >= 0.50 and state.global_trust >= 0.48
-    ):
-        new_regime = "world_government"
-    elif summit_on and ((q_coop + q_fed) >= 0.55 and state.global_trust >= 0.55 and mean_tar <= 0.13):
-        new_regime = "international_cooperation"
-    elif (state.global_trust < 0.26) or (mean_tar >= 0.17 and q_iso >= 0.40) or (rogue_sai and state.global_trust < 0.30):
-        new_regime = "hobbesian_anarchy"
-    else:
-        new_regime = "westphalian_sovereignty"
-    state.world_order_regime = new_regime
-    if new_regime != prev_regime:
-        ev_reg = list(state.governance_meta.get("event_log", []))
-        ev_reg.append({
-            "year": int(state.annual_year_count + 1),
-            "kind": "regime_transition",
-            "from": prev_regime,
-            "to": new_regime,
-            "global_trust": round(float(state.global_trust), 3),
-        })
-        state.governance_meta["event_log"] = ev_reg[-32:]
-
-    anarchy_mode = new_regime == "hobbesian_anarchy"
-    coop_mode = new_regime == "international_cooperation"
-    fed_mode = new_regime == "world_government"
-    retal_scale = 1.35 if anarchy_mode else (0.25 if fed_mode else 1.0)
-    enforce_scale = 0.20 if anarchy_mode else (1.15 if fed_mode else 1.0)
+    retal_scale = 1.35 - 0.85 * mean_mkt_integ * state.global_trust
+    enforce_scale = 0.25 + 0.90 * state.global_trust * (0.4 + 0.6 * mean_mkt_integ)
 
     defect_pen_b = np.zeros((k,), dtype=np.float64)
     for b in range(k):
-        gap = max(0.0, float(state.levers.ndc_target_frac[b]) - float(actual_red[b]))
+        gap = max(0.0, float(ndc_eff_b[b]) - float(actual_red[b]))
         comp_b = max(0.0, min(1.0, 1.0 - gap))
         state.nation_ndc_compliance[b] = comp_b
         defect_pen_b[b] = enforce_scale * 0.025 * (1.0 - comp_b) * (1.0 - HEGEMON_PENALTY_SHIELD * float(w_prev[b]))
     state.nation_defection_penalty = defect_pen_b
 
-    # Non-member CBAM trade friction + general import-tariff deadweight/retaliation + regime bonus
+    # Non-member CBAM trade friction + continuous bilateral tariff loss & single-market specialization gain
     trade_mult_b = 1.0 - defect_pen_b
     for b in range(k):
-        if cbam_active and not bool(state.levers.join_cbam[b]):
+        if cbam_active and not bool(cbam_eff_b[b]):
             heg_shield = 1.0 - 0.35 * float(w_prev[b])
-            cbam_mult = max(0.85, 1.0 - enforce_scale * CBAM_TARIFF_GDP_FRIC * club_weight * heg_shield)
+            cbam_att = 1.0 - 0.75 * float(mkt_integ_b[b])
+            cbam_mult = max(0.85, 1.0 - enforce_scale * CBAM_TARIFF_GDP_FRIC * club_weight * heg_shield * cbam_att)
             trade_mult_b[b] = trade_mult_b[b] * cbam_mult
-        foreign_w = max(1.0 - float(w_prev[b]), 1.0e-6)
-        mean_foreign_tar = max(0.0, float(np.sum(tau_tar_eff_b * w_prev) - tau_tar_eff_b[b] * w_prev[b]) / foreign_w)
-        tariff_mult_b = max(0.76, min(1.0, 1.0 - retal_scale * (0.18 * (float(tau_tar_eff_b[b]) ** 2) + 0.08 * mean_foreign_tar)))
+        tariff_mult_b = max(
+            0.76,
+            min(
+                1.04,
+                1.0
+                - retal_scale * (0.18 * (float(own_tar_b[b]) ** 2) + 0.10 * float(ext_tar_b[b]))
+                + 0.028 * float(mkt_integ_b[b]) * (0.5 + 0.5 * state.global_trust),
+            ),
+        )
         trade_mult_b[b] = trade_mult_b[b] * tariff_mult_b
-        if fed_mode:
-            trade_mult_b[b] *= 1.025
-        elif coop_mode and state.nation_ndc_compliance[b] >= 0.70:
-            trade_mult_b[b] *= 1.015
     trade_loss_pct_b = np.clip((1.0 - trade_mult_b) * 100.0, -5.0, 30.0)
 
     trade_mult_cell = np.ones((nc,), dtype=np.float64)
     trade_mult_cell[valid] = trade_mult_b[nation_np[valid]]
     gdp_np = gdp_raw * trade_mult_cell
 
-    # Exact zero-sum Petrostate fuel export rents vs importer fuel bills (sum_b == 0.0)
+    # Exact zero-sum Petrostate fuel export rents vs importer fuel bills (domestic biofuels substitute imports!)
     og_res_b = (
         np.maximum(np.asarray(state.nation_oilgas_reserve_pgc, dtype=np.float64), 0.0)
         if state.nation_oilgas_reserve_pgc.size == k
@@ -2165,7 +2298,7 @@ def step_socioecon_annual(
     fos_res_b = og_res_b + 0.35 * cl_res_b
     y_b_pre_rent = _aggregate_to_nations_64(torch.as_tensor(gdp_np), nation_np, k)
     fos_burn_b = _aggregate_to_nations_64(torch.as_tensor(e_real[:, 0] * 0.025 + e_real[:, 1] * 0.017), nation_np, k)
-    imp_need_b = np.maximum(fos_burn_b - 0.025 * fos_res_b, 0.0)
+    imp_need_b = np.maximum(fos_burn_b - 0.025 * fos_res_b - 0.019 * e_bio_b, 0.0)
     bill_b = np.minimum(0.08 * y_b_pre_rent, imp_need_b * (0.28 + 0.45 * mean_tar))
     exp_cap_b = np.maximum(fos_res_b - 4.0 * fos_burn_b, 0.0)
     if float(np.sum(bill_b)) > 1.0e-12 and float(np.sum(exp_cap_b)) > 1.0e-12:
@@ -2177,10 +2310,10 @@ def step_socioecon_annual(
         fuel_bal_b = np.zeros((k,), dtype=np.float64)
     state.nation_fuel_trade_balance_tusd = fuel_bal_b
 
-    # Unilateral SAI deployment & Hegemon defection penalty resistance (anarchy erodes moratorium enforcement!)
+    # Unilateral SAI deployment & continuous trust/integration moratorium suppression
     sai_by_b = np.maximum(state.levers.sai_so2_tg_yr, 0.0)
     if state.sai_moratorium_active:
-        sai_supp = 0.20 if anarchy_mode else (0.98 if fed_mode else 0.85)
+        sai_supp = 0.20 + 0.78 * state.global_trust * (0.4 + 0.6 * mean_mkt_integ)
         for b in range(k):
             if sai_by_b[b] > 0.0:
                 penalty_eff = sai_ban_weight * (1.0 - HEGEMON_PENALTY_SHIELD * float(w_prev[b]))
@@ -2195,16 +2328,35 @@ def step_socioecon_annual(
     y_pc_glob_kusd = (float(np.sum(y_b)) * 1.0e12) / max(float(np.sum(p_b)), 1.0) * 1.0e-3
     y_pc_kusd_b = np.where(p_b > 1.0, (y_b * 1.0e12) / np.maximum(p_b, 1.0) * 1.0e-3, 1.0)
 
-    # Exact zero-sum multilateral/federal fiscal equalization transfers (sum_b == 0.0)
+    # Exact zero-sum cross-border bilateral/bloc fiscal & patronage transfers (sum_b == 0.0)
+    f_fin_b = np.asarray(state.levers.climate_finance_rate, dtype=np.float64)
     net_tr_b = np.zeros((k,), dtype=np.float64)
-    if coop_mode or fed_mode:
-        contrib_b = np.asarray(state.levers.climate_finance_rate, dtype=np.float64) * y_b
-        if fed_mode:
-            contrib_b = contrib_b + np.where(y_pc_kusd_b > y_pc_glob_kusd, 0.012 * y_b, 0.0)
-        pool_tusd = float(np.sum(contrib_b))
-        need_w_b = p_b * np.maximum(y_pc_glob_kusd - y_pc_kusd_b, 0.0) * (0.5 + 0.5 * state.nation_ndc_compliance)
-        if pool_tusd > 1.0e-12 and float(np.sum(need_w_b)) > 1.0e-12:
-            net_tr_b = pool_tusd * (need_w_b / float(np.sum(need_w_b))) - contrib_b
+    if k > 1:
+        contrib_b = np.array(
+            [
+                (float(f_fin_b[m]) + 0.012 * float(mkt_integ_b[m]) * float(align_str_b[m]) * (1.0 if y_pc_kusd_b[m] > y_pc_glob_kusd else 0.0))
+                * float(y_b[m])
+                for m in range(k)
+            ],
+            dtype=np.float64,
+        )
+        inflow_b = np.zeros((k,), dtype=np.float64)
+        disbursed_b = np.zeros((k,), dtype=np.float64)
+        for m in range(k):
+            if contrib_b[m] <= 1.0e-12:
+                continue
+            w_rec = np.zeros((k,), dtype=np.float64)
+            for j in range(k):
+                if j == m:
+                    continue
+                link_jm = max(float(sigma_mat[j, m]), 0.15 if float(f_fin_b[m]) > 1.0e-4 else 0.0)
+                w_rec[j] = link_jm * float(p_b[j]) * max(float(y_pc_glob_kusd - y_pc_kusd_b[j]), 0.0) * (0.4 + 0.6 * float(state.nation_ndc_compliance[j]))
+            w_sum = float(np.sum(w_rec))
+            if w_sum > 1.0e-12:
+                inflow_b += contrib_b[m] * (w_rec / w_sum)
+                disbursed_b[m] = contrib_b[m]
+        net_tr_b = inflow_b - disbursed_b
+        if float(np.max(np.abs(net_tr_b))) > 0.0:
             im_tr = int(np.argmax(np.abs(net_tr_b)))
             net_tr_b[im_tr] -= float(np.sum(net_tr_b))
     state.nation_net_transfer_tusd = net_tr_b
@@ -2218,16 +2370,16 @@ def step_socioecon_annual(
 
     grid_perf_b = _aggregate_to_nations_64(torch.as_tensor(grid_perf_cell), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
     grid_short_b = np.clip((100.0 - grid_perf_b) / 100.0, 0.0, 0.60)
-    ctax_b = state.levers.carbon_tax_usd_tco2
+    ctax_b = ctax_eff_b
     energy_infl_b = 0.015 + 0.0012 * ctax_b - 0.05 * state.levers.fossil_subsidy_rate + 0.22 * grid_short_b + 0.40 * np.clip(-fuel_bal_b / np.maximum(y_b, 1.0e-6), 0.0, 0.15)
 
-    # Fiscal budget & sovereign debt-to-GDP (includes mandatory pension/aging & regime security spending!)
+    # Fiscal budget & sovereign debt-to-GDP (includes mandatory pension/aging & continuous security spending!)
     old_age_dep_prev_b = age_prev_b[:, 2] / np.maximum(age_prev_b[:, 1], 0.15)
-    sec_spend_b = (0.035 * (1.0 - state.global_trust)) if anarchy_mode else (-0.020 if fed_mode else 0.0)
+    sec_spend_b = 0.032 * (1.0 - state.global_trust) * (1.0 - 0.75 * mkt_integ_b) - 0.015 * mkt_integ_b * state.global_trust
     fuel_rev_b = np.clip(0.35 * fuel_bal_b / np.maximum(y_b, 1.0e-6), -0.05, 0.18)
     tax_rev_frac_b = (
         tau_inc_b
-        + 0.18 * tau_tar_eff_b
+        + 0.18 * own_tar_b
         + fuel_rev_b
         + np.clip((ctax_b * state.nation_co2_pgc_yr * 3.664e-3) / np.maximum(y_b, 1.0e-6), 0.0, 0.12)
     )
@@ -2258,7 +2410,7 @@ def step_socioecon_annual(
     consumer_infl_b = np.clip(
         0.55 * food_infl_b
         + 0.45 * energy_infl_b
-        + 0.14 * tau_tar_eff_b
+        + 0.14 * own_tar_b
         + 0.04 * np.maximum(debt_next_b - 0.85, 0.0),
         -0.02,
         0.60,
@@ -2268,7 +2420,7 @@ def step_socioecon_annual(
         - 0.45 * (gdp_growth_b - 0.015)
         + 0.22 * np.maximum(u_rd_b - 0.020, 0.0)
         + 0.10 * np.maximum(tau_inc_b - 0.28, 0.0)
-        + 0.08 * np.maximum(tau_tar_eff_b - 0.12, 0.0),
+        + 0.08 * np.maximum(own_tar_b - 0.12, 0.0),
         0.020,
         0.250,
     )
@@ -2510,6 +2662,7 @@ def step_socioecon_annual(
             ("nation_hydro_cf_rel", float(hyd_cf_b[b])),
             ("nation_nuclear_cf_rel", float(nuc_cf_b[b])),
             ("nation_solar_pv_area_pct", float(pv_area_pct_b[b])),
+            ("nation_biofuel_ej_yr", float(e_bio_b[b])),
             ("nation_co2_pgc_yr", float(state.nation_co2_pgc_yr[b])),
         ):
             if ok_new not in obs or len(obs[ok_new]) != k:
@@ -2550,6 +2703,7 @@ def step_socioecon_annual(
             "nation_hydro_cf_rel",
             "nation_nuclear_cf_rel",
             "nation_solar_pv_area_pct",
+            "nation_biofuel_ej_yr",
             "nation_co2_pgc_yr",
         ):
             if len(obs[n_key][b]) > 120:
@@ -2595,8 +2749,12 @@ def step_socioecon_annual(
     r_nat = np.clip(birth_rate - mort_base - mort_heat - mort_ap - mort_famine, -0.06, 0.035)
     pop_post_nat = pop_np * np.exp(r_nat * dt_y) * is_land_np
 
-    # Hierarchical mass-conserving gravity migration (regime-modulated border openness!)
-    border_eff_b = np.maximum(state.policy_border_friction, 0.82) if fed_mode else (0.45 * state.policy_border_friction if anarchy_mode else state.policy_border_friction)
+    # Hierarchical mass-conserving gravity migration (continuously modulated by bilateral integration & trust!)
+    border_eff_b = np.clip(
+        state.policy_border_friction * (0.45 + 0.55 * state.global_trust) + 0.55 * mkt_integ_b,
+        0.05,
+        0.95,
+    )
     pop_after_mig = pop_post_nat.copy()
     p_nat_b = _aggregate_to_nations_64(torch.as_tensor(pop_post_nat), nation_np, k)
     y_pc_b = np.where(p_nat_b > 1.0, y_b * 1.0e12 / np.maximum(p_nat_b, 1.0), 500.0)
@@ -2702,7 +2860,7 @@ def step_socioecon_annual(
     adapt_next = np.maximum(adapt_np * (1.0 - 0.04 * dt_y) + (adapt_inv + 0.5 * tr_cell) * dt_y, 0.0) * is_land_np
 
     # Baseline frontier TFP growth g_A is strictly independent of climate shocks (no growth drift!)
-    rd_reg_bonus = 0.0035 if fed_mode else (0.0020 if coop_mode else 0.0)
+    rd_reg_bonus = 0.0030 * mean_mkt_integ * state.global_trust
     g_a_val = (
         0.0105
         + 0.0035 * (np.log1p(u_rd_cell / 0.015) / math.log(2.0))
@@ -2725,11 +2883,11 @@ def step_socioecon_annual(
     e_add[:, 5] *= nuc_fin_eff
     ecap_next = np.maximum(ecap_np * (1.0 - e_depr * dt_y) + e_add * dt_y, 0.0) * is_land_np[:, None]
 
-    # Wright's Law experience curve (supply-chain fragmentation discounts learning under Hobbesian anarchy)
+    # Wright's Law experience curve (supply-chain fragmentation continuously discounts global learning)
     cost_now = np.maximum(_coerce_tech_vec_6(state.tech_unit_cost, TECH_BASE_COST_TUSD_PER_EJ), 1.0e-4)
     q_cum_cur = _coerce_tech_vec_6(state.tech_cum_deploy, TECH_Q_CUM_INIT)
     disp_global = np.sum(ecap_next / cost_now[None, :], axis=0)
-    learn_eff = 0.35 if anarchy_mode else 1.0
+    learn_eff = float(np.clip(0.35 + 0.65 * np.sum(w_prev * (w_prev + (1.0 - w_prev) * mkt_integ_b)), 0.35, 1.0))
     q_cum_next = q_cum_cur + learn_eff * disp_global * dt_y
     new_costs = np.zeros((N_TECH,), dtype=np.float64)
     for j in range(N_TECH):
@@ -2807,8 +2965,13 @@ def step_socioecon_annual(
         "emis_co2_pgc_yr": state.emis_co2_glob_pgc_yr,
         "cbam_active": state.cbam_active,
         "sai_so2_tgyr": state.sai_so2_glob_tgyr,
-        "world_order_regime": state.world_order_regime,
+        "dominant_bloc_leader_id": int(state.dominant_bloc_leader_id),
+        "dominant_bloc_power_share": float(state.dominant_bloc_power_share),
+        "mean_market_integration": float(state.mean_market_integration),
+        "mean_bilateral_tariff": float(state.mean_bilateral_tariff),
         "global_trust": state.global_trust,
+        "learn_eff": learn_eff,
+        "global_biofuel_ej_yr": float(np.sum(e_bio_b)),
         "mig_sum_err": float(np.sum(pop_after_mig - pop_post_nat)),
     }
 
@@ -2883,7 +3046,12 @@ def build_hesm_telemetry_dict(
             "social_transfer_rate": round(float(state.levers.social_transfer_rate[b]), 4) if b < len(getattr(state.levers, "social_transfer_rate", [])) else 0.03,
             "healthcare_education_rate": round(float(state.levers.healthcare_education_rate[b]), 4) if b < len(getattr(state.levers, "healthcare_education_rate", [])) else 0.04,
             "rd_innovation_rate": round(float(state.levers.rd_innovation_rate[b]), 4) if b < len(getattr(state.levers, "rd_innovation_rate", [])) else 0.015,
-            "world_gov_vote": WORLD_GOV_VOTES[int(state.levers.world_gov_vote[b])] if b < len(getattr(state.levers, "world_gov_vote", [])) else "sovereign",
+            "align_with_nation_id": int(state.levers.align_with_nation_id[b]) if b < len(getattr(state.levers, "align_with_nation_id", [])) else -1,
+            "policy_alignment_strength": round(float(state.levers.policy_alignment_strength[b]), 3) if b < len(getattr(state.levers, "policy_alignment_strength", [])) else 0.0,
+            "bloc_leader_id": int(state.nation_bloc_leader_id[b]) if b < len(state.nation_bloc_leader_id) else b,
+            "market_integration": round(float(state.nation_market_integration[b]), 3) if b < len(state.nation_market_integration) else 0.0,
+            "biofuel_cropland_share": round(float(state.levers.biofuel_cropland_share[b]), 3) if b < len(getattr(state.levers, "biofuel_cropland_share", [])) else 0.02,
+            "biofuel_ej_yr": round(float(state.nation_biofuel_ej_yr[b]), 3) if b < len(state.nation_biofuel_ej_yr) else 0.0,
             "oilgas_reserve_pgc": round(float(state.nation_oilgas_reserve_pgc[b]), 2) if b < len(state.nation_oilgas_reserve_pgc) else 0.0,
             "coal_reserve_pgc": round(float(state.nation_coal_reserve_pgc[b]), 2) if b < len(state.nation_coal_reserve_pgc) else 0.0,
             "fuel_trade_balance_tusd": round(float(state.nation_fuel_trade_balance_tusd[b]), 4) if b < len(state.nation_fuel_trade_balance_tusd) else 0.0,
@@ -2943,11 +3111,12 @@ def build_hesm_telemetry_dict(
         "tech_unit_cost": [round(float(x), 4) for x in state.tech_unit_cost],
         "cbam_quorum_weight": round(cbam_q, 4),
         "cbam_active": bool(cbam_q >= CLUB_QUORUM_WEIGHT or state.cbam_active),
-        "world_order_regime": str(state.world_order_regime),
+        "dominant_bloc_leader_id": int(state.dominant_bloc_leader_id),
+        "dominant_bloc_power_share": round(float(state.dominant_bloc_power_share), 4),
+        "mean_market_integration": round(float(state.mean_market_integration), 4),
+        "mean_bilateral_tariff": round(float(state.mean_bilateral_tariff), 4),
         "global_trust": round(float(state.global_trust), 4),
-        "federation_vote_weight": round(float(state.federation_vote_weight), 4),
-        "cooperation_vote_weight": round(float(state.cooperation_vote_weight), 4),
-        "isolation_vote_weight": round(float(state.isolation_vote_weight), 4),
+        "global_biofuel_ej_yr": round(float(np.sum(state.nation_biofuel_ej_yr)), 4),
         "fossil_basin_mode": str(gmeta.get("fossil_basin_mode", "earth_usgs_basins")),
         "sai_ban_weight": round(sai_ban_q, 4),
         "sai_moratorium_active": bool(sai_ban_q >= CLUB_QUORUM_WEIGHT),
