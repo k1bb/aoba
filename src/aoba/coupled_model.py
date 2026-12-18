@@ -9609,11 +9609,11 @@ def step_aoba_model(
                     zero_sfc_sd, zero_sfc_sd, zero_sfc_sd, zero_sfc_sd,
                     dt,
                     sub_maps_stu=sub_maps_all_sd,
-                    want_flux=bool(cfg.enable_water_isotopes),
+                    want_flux=(bool(cfg.enable_water_isotopes) and bool(shadow_pool)),
                     buoy_flux_sfc=buoy_cell_pre_sd,
                     m_org=m_org_stu_all,
                 )
-                flux_iso = stu_out.get("water_flux")
+                flux_iso = stu_out.get("water_flux") if shadow_pool else None
                 atmos.theta_m = stu_out["theta_m"]
                 atmos.q_n = stu_out["q_n"]
                 atmos.q_p = stu_out["q_p"]
@@ -9970,11 +9970,9 @@ def step_aoba_model(
                     zero_sfc_sd.index_select(0, s_idx), zero_sfc_sd.index_select(0, s_idx),
                     dt,
                     sub_maps_stu=(sub_maps_all_sd.index_select(0, s_idx) if sub_maps_all_sd is not None else None),
-                    want_flux=bool(cfg.enable_water_isotopes),
                     buoy_flux_sfc=buoy_cell_pre_sd.index_select(0, s_idx),
                     m_org=m_org_s_idx,
                 )
-                flux_iso = stu_out.get("water_flux")
                 atmos.theta_m.index_copy_(1, s_idx, stu_out["theta_m"])
                 atmos.q_n.index_copy_(1, s_idx, stu_out["q_n"])
                 atmos.q_p.index_copy_(1, s_idx, stu_out["q_p"])

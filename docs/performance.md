@@ -42,7 +42,7 @@ Three physical regimes emerge across the $37$ completed 50-day integrations:
 3. **Coarse-grid drying regime ($H = 3{,}000\text{–}4{,}000\ \mathrm{m}$)**: All $10$ coarse-resolution experiments aggregate rapidly across every tested domain size down to $L = 96\ \mathrm{km}$ at $H = 3{,}000\ \mathrm{m}$ and $L = 32\ \mathrm{km}$ at $H = 4{,}000\ \mathrm{m}$ ($\overline{f}_{<30} = 0.2947\text{–}0.5537$).
 4. **Isotropic circular patch morphology**: For all aggregated grids with at least $16 \times 16$ columns ($H \le 4{,}000\ \mathrm{m}$, $L \ge 64\ \mathrm{km}$), diagonal autocorrelation asymmetry satisfies $|\Delta r_{\mathrm{diag}}| \le 0.0302$ ($|\Delta r_{\mathrm{diag}}| \le 0.0285$ for $H \le 3{,}000\ \mathrm{m}$).
 
-These regime bounds motivate the coupled superparameterized 3D CRM geometry of $40 \times 40$ columns at $\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$ ($L = 50\ \mathrm{km}$), highlighted by the green star in both regime maps. This operating point lies inside the fine-resolution dispersed regime well away from the Line II boundary at $H = 1{,}500\text{–}1{,}750\ \mathrm{m}$ and avoids artificial small-domain drying seen at $H \ge 3{,}000\ \mathrm{m}$.
+These regime bounds confirm that fine-resolution grids with $H \le 1{,}500\ \mathrm{m}$ avoid premature self-aggregation: AOBA v3 adopts a compact $24 \times 24$ 3D CRM at $\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$ ($L = 30\ \mathrm{km}$) as its production default (inside the $H = 1{,}250\ \mathrm{m}$ dispersed regime well away from the Line II boundary at $H = 1{,}500\text{–}1{,}750\ \mathrm{m}$), alongside the $40 \times 40$ ($L = 50\ \mathrm{km}$) reference configuration marked by the green star in both regime maps.
 
 ### 1.3 Complete 37-Case Day-50 Dataset
 
@@ -100,13 +100,38 @@ python scripts/plot_yanase2020_regime.py \
 
 ---
 
-## 2. Coupled Global ESM (`AG6z64 + OG7z64`) with $40 \times 40$ 3D CRM Throughput
+## 2. V3 Production Throughput (`AG6z64 + OG7z64`, `24×24` 3D CRM, Conservative Isotopes)
 
-### 2.1 Benchmark Configuration
+### 2.1 V3 Acceleration Architecture & Verified Hardware Throughput
+
+AOBA `v3.0.0` sets the compact $24 \times 24$ ($\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$) 3D CRM as its production default alongside `ocean_stride = 6`, `enable_fp16_fast_dynamics = true` (FP16 CRM acoustic substeps), `chem_fct_stride = 2`, asynchronous OSSP teacher execution (`enable_async_teacher_crm = true`, `async_teacher_stride = 2`), and conservative host-water-cycle-coupled `H2^18O`/`HDO` isotopes (`enable_water_isotopes = true`).
+
+Subprocess-isolated throughput benchmarks (`54` warmup steps, `60` measured steps; all configurations finite with `AOBA_CUDA_FAST_MATH=1` on A100 and `mps` on Apple M4 Pro, `enable_water_isotopes = true`):
+
+| Label | 3D CRM Grid | `crm_distill_stride` | NVIDIA A100-40GB (`ms/step`) | NVIDIA A100-40GB (`SYPD`) | A100 Peak Alloc / HW VRAM ($\mathrm{GB}$) | Apple M4 Pro (`ms/step`) | Apple M4 Pro (`SYPD`) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `opt_24x24_p8_s2_o6` (**V3 Default**) | `24×24` | 5121 | **122.43** | **16.112** | 17.71 / 25.41 | **718.69** | **2.745** |
+| `opt_24x24_p4_s2_o6` (Fast Stride) | `24×24` | 10241 | **93.98** | **20.990** | 17.90 / 25.54 | **459.03** | **4.297** |
+| `opt_32x32_p8_s2_o6` | `32×32` | 5121 | 136.11 | 14.493 | 17.92 / 25.80 | — | — |
+| `opt_40x40_p8_s2_o6` | `40×40` | 5121 | 154.19 | 12.794 | 18.18 / 26.10 | — | — |
+
+### 2.2 Multi-Day CUDA Graph Stability & HESM Verification (A100-40GB)
+
+Six-hundred-step (5 simulated days at $\Delta t = 720\ \mathrm{s}$) continuous runs on NVIDIA A100-40GB (`enable_water_isotopes = true`, zero CUDA Graph capture fallbacks, zero OOMs, and zero illegal-memory-access errors):
+
+- `opt_24x24_p8_s2_o6` (`stride = 5121`): `finite = true`, steady throughput `142.51 ms/step` (**`13.842 SYPD`**), allocated VRAM `15.75 GB` (step 120) to `16.09 GB` (step 600), hardware VRAM `24.99 GB`.
+- `opt_24x24_p4_s2_o6` (`stride = 10241`): `finite = true`, steady throughput `129.91 ms/step` (**`15.184 SYPD`**), allocated VRAM `15.95 GB` (step 120) to `16.26 GB` (step 600), hardware VRAM `26.58 GB`.
+- HESM coupled smoke (`enable_socioecon = true`, `socioecon_n_nations = 12`, 36 steps, `enable_water_isotopes = true`): `finite = true`, hardware VRAM `24.78 GB`.
+
+---
+
+## 3. Historical Reference: `AG6z64 + OG7z64` with $40 \times 40$ 3D CRM (`v2` Profiler Suite)
+
+### 3.1 Benchmark Configuration
 
 End-to-end coupled throughput is benchmarked with `scripts/profile_g6_3dcrm.py` using the full global model (`glevel = 6`, $40{,}962$ atmospheric columns, `ocean_glevel = 7`, `nz = 64`, `dt_host = 720 s`) coupled via Online Self-Distilled Superparameterization (OSSP) and 3D TICA radiation (`rad_stride = 5`) to an embedded $40 \times 40$ 3D CRM ($\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$, `k_top_crm_sp = 44`, `crm_sfc_tiles = 4`). Simulated years per day ($\mathrm{SYPD}$) measures $365$-day throughput ($43{,}800$ host steps per simulated year).
 
-### 2.2 Hardware Throughput Summary (Suite 1)
+### 3.2 Hardware Throughput Summary (Suite 1)
 
 #### NVIDIA A100-SXM4-40GB (`cuda:0`, 108 SMs, 39.5 GB)
 
@@ -137,7 +162,7 @@ Recorded in `benchmarks/g6_3dcrm_40x40/mps_m4pro.json` (`--quick-mps`: $6$ warmu
 | `N16_6c2m` | 16 | 2561 | `six_class_2m` | 971.75 | 2.030 |
 | `N16_2m` | 16 | 2561 | `two_moment` | 958.57 | 2.058 |
 
-### 2.3 Synchronized Component Breakdown (Suite 2, $N_{\mathrm{pool}} = 16$, `six_class_2m`, CUDA Graph OFF)
+### 3.3 Synchronized Component Breakdown (Suite 2, $N_{\mathrm{pool}} = 16$, `six_class_2m`, CUDA Graph OFF)
 
 | Component | NVIDIA A100 ($\mathrm{ms/step}$) | A100 Share | Apple M4 Pro ($\mathrm{ms/step}$) | M4 Pro Share | Calls/step |
 | :--- | ---: | ---: | ---: | ---: | ---: |

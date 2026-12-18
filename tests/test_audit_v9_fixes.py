@@ -23,6 +23,7 @@ from aoba.ocean_prescribed import PrescribedOceanState, step_prescribed_ocean
 from aoba.ozone_chemistry import step_stratospheric_ch4_oxidation
 from aoba.params import (
     _MODULE_PARAM_MAP,
+    _OSSP_CFG_KEYS,
     apply_module_parameters,
     build_configs_from_dict,
     default_config_dict,
@@ -291,7 +292,8 @@ def test_b17_all_toml_sections_mapped_and_applied() -> None:
     defaults = default_config_dict()
     for sec in formerly_missing:
         assert sec in _MODULE_PARAM_MAP and len(_MODULE_PARAM_MAP[sec]) > 0, f"Empty map for [{sec}]"
-        assert set(defaults[sec].keys()).issubset(set(_MODULE_PARAM_MAP[sec].keys()))
+        allowed_keys = set(_MODULE_PARAM_MAP[sec].keys()) | (set(_OSSP_CFG_KEYS) if sec == "ossp" else set())
+        assert set(defaults[sec].keys()).issubset(allowed_keys)
 
     orig_dust = defaults["dust"]["dust_clay_frac"]
     orig_aero = defaults["aerosols"]["mee_bc_550"]

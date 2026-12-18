@@ -1,27 +1,30 @@
-# AOBA v1.2.0 対話的クイックスタート・チュートリアル
+# AOBA v3.0.0 対話的クイックスタート・チュートリアル
 
-本チュートリアルでは、手元のパーソナルコンピュータ（ユニファイドメモリ 16 GB 以上の Apple Silicon Mac、VRAM 12 GB 以上の NVIDIA CUDA GPU 搭載 Linux/Windows マシン、または低解像度デモ用の CPU 環境）において、新規クローンから約 5 分以内に結合地球システムモデル AOBA と **AOBA Studio** を起動して対話的に操作する手順を示します。
+本チュートリアルでは、手元のパーソナルコンピュータ（ユニファイドメモリ 16 GB 以上の Apple Silicon Mac、VRAM 12 GB 以上の NVIDIA CUDA GPU 搭載 Linux/Windows マシン、または低解像度デモ用の CPU 環境）において、新規クローンから外部環境に依存せず `uv` だけで結合地球システムモデル AOBA・**AOBA Studio**・および内生社会経済／ローカル Gemma 国家代表モジュール（HESM）を起動して対話的に操作する手順を示します。
+
+> **モデル記述論文プレプリント**: Keiichi Hashimoto (2026), *An Earth system model built in a week by a graduate student using AI*, Research Square, [https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)
 
 ---
 
 ## 動作環境
 
-- **Python ≥ 3.11**（または [`uv`](https://docs.astral.sh/uv/getting-started/installation/)）
-- 初回セットアップ時に公開データ `Earth2014`（5 分角全球地形・海底地形バイナリ 4 本、合計約 74 MB）および必要な Python パッケージ（`torch`, `numpy`, `scipy`, `xarray`, `zarr`, `netcdf4`, `matplotlib`, 任意の `cartopy`）を自動取得・検証するためのネットワーク接続。
+- **Python ≥ 3.11**（外部環境不要で環境構築できる [`uv`](https://docs.astral.sh/uv/getting-started/installation/) を推奨）
+- 初回セットアップ時に公開データ `Earth2014`（5 分角全球地形・海底地形バイナリ 4 本、合計約 74 MB）およびピュアホイール依存関係（`torch`, `numpy`, `scipy`, `xarray`, `zarr`, `netcdf4`, `matplotlib`, `transformers`, `safetensors`, `huggingface-hub`, 任意の `cartopy`）を自動取得・検証するためのネットワーク接続。
 
 ---
 
-## Step 1: 初期セットアップ・GPU 判定・Earth2014 境界データ自動取得（約 2 分）
+## Step 1: `uv` によるゼロ依存セットアップ・GPU 判定・Earth2014 取得（約 2 分）
 
-`v1.2.0` タグをクローンし、リポジトリ直下でブートストラップスクリプトを実行します。
+`v3.0.0` タグをクローンし、`uv sync` とブートストラップスクリプトを実行します。
 
 ```bash
-git clone --branch v1.2.0 https://github.com/k1bb/aoba.git
+git clone --branch v3.0.0 https://github.com/k1bb/aoba.git
 cd aoba
-python setup_aoba.py --install-deps --skip-autotune --skip-tests
+uv sync
+uv run python setup_aoba.py --install-deps --skip-autotune --skip-tests
 ```
 
-*（Python 未導入環境で `uv` を使う場合は、`python` を `uv run --python 3.12` に置き換えてください。）*
+*（既存の Python 環境を利用する場合は、`uv run python` を `python` に置き換えてください。）*
 
 このコマンド 1 つで以下が自動実行されます：
 1. 不足パッケージの導入と GPU バックエンド判定（Apple Silicon 上の `mps`、NVIDIA GPU 上の `cuda`、または `cpu`）。
@@ -39,13 +42,13 @@ python setup_aoba.py
 
 ## Step 2: AOBA Studio 対話型 3D ワークベンチの起動（10 秒未満）
 
-433 パラメータ一元管理 TOML ファイルを指定して Web GUI を起動します：
+447 ユニークパラメータ（25 セクション・延べ 448 エントリ）一元管理 TOML ファイルを指定して Web GUI を起動します：
 
 ```bash
-python scripts/aoba_config_gui.py --toml config/aoba_default.toml
+uv run python scripts/aoba_config_gui.py --toml config/aoba_default.toml
 ```
 
-端末に表示されるローカル URL（`http://127.0.0.1:8765`）をブラウザで開きます。初期表示言語はブラウザの言語設定に応じて日英が自動選択されるほか（`--lang en` / `--lang ja` または URL クエリ `?lang=en` / `?lang=ja` での明示指定も可）、右上の **EN / JA** 切替ボタンから UI・ツールチップ・全 433 パラメータ解説・理論ドキュメントの日英表示をリアルタイムで切り替えられます。
+端末に表示されるローカル URL（`http://127.0.0.1:8765`）をブラウザで開きます。初期表示言語はブラウザの言語設定に応じて日英が自動選択されるほか（`--lang en` / `--lang ja` または URL クエリ `?lang=en` / `?lang=ja` での明示指定も可）、右上の **EN / JA** 切替ボタンから UI・ツールチップ・全 447 パラメータ解説・理論ドキュメントの日英表示をリアルタイムで切り替えられます。
 
 ---
 
@@ -66,6 +69,11 @@ python scripts/aoba_config_gui.py --toml config/aoba_default.toml
 - **完新世中期 緑のサハラ（`6 ka 緑のサハラ`）**: `config/presets/paleo_g6z64_g7z64_all_esm_green_sahara_6ka.toml`
 - **2.5 億年前 パンゲア超大陸（`250 Ma パンゲア`）**: `config/presets/pangaea_g6z64_g7z64_all_esm.toml`
 - **仮想惑星レジーム（`古気候・惑星` グループ内）**: **水惑星 (`Aquaplanet`)** / **全球凍結 (`Snowball Earth`)**
+
+### D. 内生社会経済・近視眼ローカル Gemma 国家代表結合（HESM）
+AOBA v3.0.0 では、保存則厳密 GPU 社会経済・人口コア（`src/aoba/socioecon.py`）とローカル実行の近視眼 Gemma 3 1B 国家代表ボット（`src/aoba/llm_governance.py`：`transformers` 単一ソースにより CUDA / MPS / CPU 上で `unsloth/gemma-3-1b-it` を完全オフライン実行、決定論フォールバック付き）を結合できます：
+1. **2. 放射・雲微物理・生物地球化学** タブ内の **人間・地球システム社会経済（`[socioecon]`）** カードで `enable_socioecon = true` を有効化し、`governance_mode = "local_gemma"`（またはルールベースの `"heuristic"`）と初期化モード（`"historical_1850"` / `"emergent_niche"`）を選択します（事前に重みを取得する場合はキャッシュ確認・取得ボタンを利用できます）。
+2. **5. 監視＆7地球プレビュー** タブで **実行開始** をクリックし、True-Color RGB 地球儀上の **国境線＆都市夜間光オーバーレイ** で人口密度に応じた都市域と測地国境線を確認しつつ、2 ペインの **国内政策・2ラウンド COP サミット監視窓** から毎年の炭素税・エネルギー投資・有権者支持率・4 年ごとの CBAM 炭素クラブ参加／一方的 SAI 注入の交渉声明を追跡できます。
 
 ---
 
