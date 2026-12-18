@@ -180,6 +180,7 @@ kernel void rad_rrtmgp_lw_grp(
     float co_vmr    = f_p1.z;
     float n2_vmr    = f_p1.w;
     float cfc12_vmr = f_p2.x;
+    float chi_lw    = (f_p2.y > 0.0f) ? f_p2.y : 1.0f;
 
     float ts_c      = max(sfc_in[0u * M + col], 100.0f);
     float emiss_sfc = clamp(sfc_in[7u * M + col], 0.0f, 1.0f);
@@ -341,7 +342,7 @@ kernel void rad_rrtmgp_lw_grp(
             uint j = uint(floor(pos));
             float f = pos - float(j);
             float kl = (1.0f - f) * kabs_liq_lw_b[j] + f * kabs_liq_lw_b[j + 1u];
-            tau_cld += kl * (1000.0f * qck * dm_dry);
+            tau_cld += chi_lw * kl * (1000.0f * qck * dm_dry);
         }
         if (qik > 0.0f) {
             float rei = has_re_i3d ? clamp(re_ice_c[idx], 5.0f, 150.0f) : clamp(re_i_sc, 5.0f, 150.0f);
@@ -349,7 +350,7 @@ kernel void rad_rrtmgp_lw_grp(
             uint j = uint(floor(pos));
             float f = pos - float(j);
             float ki = (1.0f - f) * kabs_ice_lw_b[j] + f * kabs_ice_lw_b[j + 1u];
-            tau_cld += ki * (1000.0f * qik * dm_dry);
+            tau_cld += chi_lw * ki * (1000.0f * qik * dm_dry);
         }
         if (has_dust) {
             tau_cld += k_dust_b * (max(q_dust_c[idx], 0.0f) * dm_dry);
@@ -1857,10 +1858,12 @@ kernel void microphysics_6class_col(
         }
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
-            float t_sub = clamp(T_FREEZE - temp, 0.0f, 40.0f);
+            float t_sub = clamp(T_FREEZE - temp, 0.0f, 24.0f);
             float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
             float f_hom = 1.0f / (1.0f + exp(clamp((temp - 235.15f) / 3.0f, -20.0f, 20.0f)));
-            float ni_hom = 2.5e5f * f_hom * w_mod;
+            float w_hom = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
+            float f_w_hom = has_weff ? (1.0f / (1.0f + exp(clamp((0.65f - w_hom) / 0.20f, -20.0f, 20.0f)))) : 0.15f;
+            float ni_hom = 7.5e4f * f_hom * f_w_hom * w_mod;
             float ni_tgt = clamp((5.0f * exp(0.304f * t_sub) * inp_fac + ni_hom) * inv_rd_safe, ni_min, ni_max);
             ni_cur = clamp((1.0f - a_num_relax) * max(n_i[idx], 0.0f) + a_num_relax * ni_tgt, ni_min, ni_max);
         }
@@ -3184,9 +3187,9 @@ kernel void explicit_lightning_charge_col(
     bool is_3d = (ny > 1u) && (nx > 1u);
     const float DX_CORE_REF = 500.0f;
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
-    float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.25f : 1.0f);
-    float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 1.85f : 1.0f);
-    float w_half_3d = is_3d ? 0.50f : 1.0f;
+    float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.45f : 1.0f);
+    float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 2.65f : 1.0f);
+    float w_half_3d = is_3d ? 0.42f : 1.0f;
     float w_half = clamp(4.2f * pow(2000.0f / dx_eff, 0.35f) * w_half_3d, 0.7f, 6.5f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
@@ -4910,7 +4913,8 @@ def run_rad_rrtmgp_metal(
         float(C.O2_MIXING_RATIO),
     ]
     f_p1 = [float(re_l_sc), float(re_i_sc), 1.0e-7, 0.78084]
-    f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, 0.0, 0.0, 0.0]
+    chi_lw_val = 0.25 + 0.75 * min(max(float(cloud_sw_inhomog), 0.1), 1.0)
+    f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, float(chi_lw_val), 0.0, 0.0]
 
     z0 = None if (do_lw and do_sw) else torch.zeros((1,), dtype=torch.float32, device=dev)
     if do_lw:

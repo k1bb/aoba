@@ -398,10 +398,10 @@ def step_explicit_bulk_lightning_and_lnox(
     # co-location (c_clump = dx_eff / 500 m, exact analog of subgrid KK00 variance), and resolved |E|.
     is_3d = ny > 1 and nx > 1
     dx_eff = max(math.sqrt(dx_m * dy_m), 500.0)
-    geom_3d_fac = 0.68 if is_3d else 1.0
+    geom_3d_fac = 0.58 if is_3d else 1.0
     e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35) * geom_3d_fac
-    lwc_scale = math.sqrt(dx_eff / 500.0) * (1.25 if is_3d else 1.0)
-    c_clump = (dx_eff / 500.0) * (1.85 if is_3d else 1.0)
+    lwc_scale = math.sqrt(dx_eff / 500.0) * (1.45 if is_3d else 1.0)
+    c_clump = (dx_eff / 500.0) * (2.65 if is_3d else 1.0)
 
     # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
@@ -553,7 +553,7 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half_3d = 0.50 if is_3d else 1.0
+    w_half_3d = 0.42 if is_3d else 1.0
     w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
     w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)

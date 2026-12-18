@@ -618,6 +618,7 @@ def compute_rrtmgp_radiation(
     par_all = torch.empty(M_tot, device=dev, dtype=dtype)
 
     chi = float(cloud_sw_inhomog)
+    chi_lw = 0.25 + 0.75 * min(max(chi, 0.1), 1.0)
     # Band-level LW dust absorption and SW Angstrom/Balkanski aerosol/dust optics
     lw_wn = tabs.lw.bnd_wavenum_mid  # [16]
     k_dust_lw_b = (95.0 + 115.0 * torch.exp(-((lw_wn - 1030.0) / 160.0) ** 2)).view(1, 1, 16)
@@ -686,7 +687,7 @@ def compute_rrtmgp_radiation(
             # Add official RRTMGP cloud + dust + aerosol LW optical depth mapped to 128 g-points (AOBA Formulation Eq. 4.19b)
             k_liq_lw_m = _interp_cloud_lut(tabs.kabs_liq_lw, rel, RADLIQ_LWR_UM, inv_radliq_step)
             k_ice_lw_m = _interp_cloud_lut(tabs.kabs_ice_lw, 2.0 * rei, DIAMICE_LWR_UM, inv_diamice_step)
-            tau_lw_cld_b = k_liq_lw_m * lwp_gm2.unsqueeze(-1) + k_ice_lw_m * iwp_gm2.unsqueeze(-1)
+            tau_lw_cld_b = chi_lw * (k_liq_lw_m * lwp_gm2.unsqueeze(-1) + k_ice_lw_m * iwp_gm2.unsqueeze(-1))
             if dm_dust is not None:
                 tau_lw_cld_b = tau_lw_cld_b + k_dust_lw_b * dm_dust.unsqueeze(-1)
             if ao_td is not None:

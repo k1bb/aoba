@@ -4571,7 +4571,7 @@ kernel void ocean_bgc_column_col(
     float fe_sed_bg = f_p4.z;
     float fe_sed_surf = f_p4.w;
     float p_bar_per_m = (f_p5.x > 0.0f) ? f_p5.x : (rho_sw * 9.80665f * 1.0e-5f);
-    float v0_hat_d = (f_p5.y > 0.0f) ? f_p5.y : 2.40f;
+    float v0_hat_d = (f_p5.y > 0.0f) ? f_p5.y : 2.70f;
     float a0_hat = (f_p5.z > 0.0f) ? f_p5.z : 6.2f;
     float f_det_export_max = (f_p5.w > 0.0f) ? f_p5.w : 0.34f;
     float dt_day = dt / sec_day;

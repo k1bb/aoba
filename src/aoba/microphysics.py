@@ -89,10 +89,10 @@ E_SI: float = 0.1                  # Collection efficiency of snow for cloud ice
 E_GI: float = 0.1                  # Collection efficiency of graupel for cloud ice [-]
 
 QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water q_co [kg kg^-1] (used if N_d <= 0)
-QI_AGGREG_THRESH: float = 5.5e-6   # Threshold cloud ice q_io [kg kg^-1]
+QI_AGGREG_THRESH: float = 1.35e-5  # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
-RATE_ICE_AGGREG: float = 7.2e-3    # Ice aggregation rate beta [s^-1]
-VT_CLOUD_ICE: float = 1.72         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
+RATE_ICE_AGGREG: float = 3.0e-3    # Ice aggregation rate beta [s^-1]
+VT_CLOUD_ICE: float = 1.15         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)
 CLOUD_DROPLET_CONC_CM3: float = 60.0 # Cloud droplet number conc. N_d [cm^-3] (Tomita 2008 / Berry 1968; <=0 -> KR03)
 
 # Precipitating phase-partition temperature thresholds (KR03 Appendix B, p. 624)
@@ -519,7 +519,7 @@ LIQ_DISP_KAPPA: float = 0.72         # Martin et al. (1994) droplet spectral dis
 RHO_CLOUD_ICE: float = 500.0         # Effective cloud-ice crystal bulk density [kg m^-3] (Wyser, 1998)
 RE_LIQ_MIN_UM: float = 4.0           # Lower bound on prognostic liquid effective radius [um]
 RE_LIQ_MAX_UM: float = 25.0          # Upper bound on prognostic liquid effective radius [um]
-RE_ICE_MIN_UM: float = 15.0          # Lower bound on prognostic ice effective radius [um]
+RE_ICE_MIN_UM: float = 20.0          # Lower bound on prognostic ice effective radius [um]
 RE_ICE_MAX_UM: float = 120.0         # Upper bound on prognostic ice effective radius [um]
 INP_MIN_HET_M3: float = 3.0e4        # Secondary ice multiplication floor in mixed-phase clouds [m^-3] (Field et al., 2017)
 
@@ -560,7 +560,7 @@ def diagnose_cloud_effective_radii(
     else:
         has_i = (q_i > 1.0e-8) & (n_i > 1.0e1)
         denom_i = (4.0 * math.pi / 3.0) * RHO_CLOUD_ICE * torch.clamp(n_i, min=1.0e1)
-        re_i_raw = 0.85 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
+        re_i_raw = 1.15 * torch.pow(torch.clamp(q_i, min=1.0e-10) / denom_i, 1.0 / 3.0) * 1.0e6
         re_i = torch.where(
             has_i,
             torch.clamp(re_i_raw, min=RE_ICE_MIN_UM, max=RE_ICE_MAX_UM),
