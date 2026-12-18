@@ -564,6 +564,8 @@ def resolve_effective_crm_distill_stride(cfg: AOBAConfig, nc: int) -> int:
         ny_f, nx_f = resolve_effective_crm_grid(cfg)
         if st == 5121 and 16 <= int(nc) < 40962:
             return max(2, (int(nc) + 7) // 8)
+        if st == 10241 and 16 <= int(nc) < 40962:
+            return max(2, (int(nc) + 3) // 4)
         if st == 64 and int(nc) >= 10242 and ny_f > 1 and nx_f > 1 and (ny_f * nx_f) >= 256:
             return max(128, (64 * int(ny_f) * int(nx_f)) // 32)
     return st
@@ -3234,6 +3236,8 @@ def step_aoba_model(
         harvest_pending_async_teacher(model)
         _pend_top = None
     if has_pool:
+        assert pool is not None
+        get_obj_cuda_graph_uid(pool.crm)
         from aoba.crm_self_distill import (
             init_crm_self_distill_state,
             select_teacher_indices,
@@ -8239,6 +8243,7 @@ def step_aoba_model(
                                     warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_async_teacher_{_m_cg_uid}",
                                 )
                                 if _do_lt_async:
+                                    get_obj_cuda_graph_uid(pool.crm)
                                     _lt_tea_view = copy.copy(pool.crm)
                                     _p_c_tea = _tea_out[31:42]
                                     (

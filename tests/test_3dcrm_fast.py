@@ -536,6 +536,9 @@ def test_resolve_effective_crm_distill_stride_auto_tiering() -> None:
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=24, crm_nx=24, crm_distill_stride=64), nc_g6) == 1152
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=32, crm_nx=32, crm_distill_stride=64), nc_g6) == 2048
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=40, crm_nx=40, crm_distill_stride=64), nc_g6) == 3200
+    # 5121 -> N_pool=8, 10241 -> N_pool=4 across glevel < 6
+    assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=4, crm_ny=24, crm_nx=24, crm_distill_stride=5121), nc_g4) == 321
+    assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=4, crm_ny=24, crm_nx=24, crm_distill_stride=10241), nc_g4) == 641
     # Preserve 2D CRMs, glevel <= 4, and explicit user overrides
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=1, crm_nx=32, crm_distill_stride=64), nc_g6) == 64
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=4, crm_ny=24, crm_nx=24, crm_distill_stride=64), nc_g4) == 64
@@ -3655,8 +3658,20 @@ def test_stage4_async_teacher_crm_and_harvest_parity(device: str, tmp_path: Path
         diag = step_aoba_model(model, compute_diagnostics=(k == 5))
     harvest_pending_async_teacher(model)
 
+    if str(device).startswith("cuda"):
+        from aoba import runtime as rt
+
+        cg_cache_0 = len(rt._CUDA_GRAPH_CACHE)
+        cg_pools_0 = len(rt._CUDA_GRAPH_POOL_BY_DEV)
+        for k in range(6, 18):
+            diag = step_aoba_model(model, compute_diagnostics=(k == 17))
+        harvest_pending_async_teacher(model)
+        assert len(rt._CUDA_GRAPH_CACHE) == cg_cache_0
+        assert len(rt._CUDA_GRAPH_POOL_BY_DEV) == cg_pools_0
+
     assert model.crm_distill is not None
-    assert model.crm_distill.steps_seen == 6
+    expected_steps = 18 if str(device).startswith("cuda") else 6
+    assert model.crm_distill.steps_seen == expected_steps
     assert model.rad_cache.get("_pending_async_teacher") is None
     assert torch.isfinite(model.atmos.theta_m).all()
     assert torch.isfinite(model.crm.theta_m).all()
