@@ -466,7 +466,6 @@ class LocalGemmaBackend:
             try:
                 import torch
 
-                torch.manual_seed(self.seed)
                 props = schema.get("properties", {})
                 tmpl_obj: dict[str, Any] = {}
                 for req_k in schema.get("required", []):

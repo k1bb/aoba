@@ -586,6 +586,36 @@ def test_ossp_lightning_telemetry_warmup_transition(dev: torch.device) -> None:
     print(f"  [PASS] Lightning telemetry transition on {dev}: {s_full_act.strip()}")
 
 
+def test_active_storm_ring_retains_storms_across_dry_steps(dev: torch.device) -> None:
+    """Ensure masked active-storm push preserves storms across 600 consecutive dry steps."""
+    from aoba.lightning_explicit import (
+        LIGHTNING_DISTILL_N_FEAT,
+        _ring_push_masked_active,
+        _sample_active_lightning_indices,
+        init_lightning_self_distill_state,
+    )
+
+    state = init_lightning_self_distill_state(dev, hidden_dim=32, cap_all=128, cap_act=64)
+    k_top = 8
+    top_x = torch.randn((k_top, LIGHTNING_DISTILL_N_FEAT), device=dev, dtype=torch.float32)
+    top_y = torch.full((k_top,), 1.5, device=dev, dtype=torch.float32)
+    top_fcg = torch.full((k_top,), 0.25, device=dev, dtype=torch.float32)
+    top_ccd = torch.full((k_top,), 0.60, device=dev, dtype=torch.float32)
+    top_valid = torch.tensor([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0], device=dev, dtype=torch.float32)
+    _ring_push_masked_active(state, top_x, top_y, top_fcg, top_valid, top_ccd)
+
+    zero_valid = torch.zeros((k_top,), device=dev, dtype=torch.float32)
+    zero_x = torch.zeros_like(top_x)
+    zero_1d = torch.zeros((k_top,), device=dev, dtype=torch.float32)
+    for _ in range(600):
+        _ring_push_masked_active(state, zero_x, zero_1d, zero_1d, zero_valid, zero_1d)
+
+    assert float(state.act_valid.sum().item()) == 6.0
+    assert state.act_size_gpu is not None and int(state.act_size_gpu.item()) == 6
+    _, wp = _sample_active_lightning_indices(state, 32, dev)
+    assert float(wp.sum().item()) == 32.0
+
+
 def main() -> None:
     print("Running SCALE-LT Explicit Bulk Lightning verification tests...")
     for dev in _devices():
@@ -596,6 +626,7 @@ def main() -> None:
         test_ossp_distilled_explicit_lightning(dev)
         test_ossp_lightning_host_moment_matching(dev)
         test_ossp_lightning_telemetry_warmup_transition(dev)
+        test_active_storm_ring_retains_storms_across_dry_steps(dev)
     test_cpu_vs_gpu_parity()
     print("ALL EXPLICIT BULK LIGHTNING TESTS PASSED!")
 

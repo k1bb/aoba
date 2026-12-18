@@ -630,6 +630,70 @@ def test_hesm_gui_borders_urban_and_monitor_endpoints() -> None:
             th.join(timeout=2.0)
 
 
+def test_hesm_year0_year1_gdp_continuity_and_restart_serialization() -> None:
+    """Verify Year-0->Year-1 GDP continuity under omega0 normalization and closure-safe restart save."""
+    from aoba.coupled_model import AOBAConfig, init_aoba_model
+    from aoba.socioecon import GDP_1850_GLOBAL_TUSD, accumulate_socioecon_step, step_socioecon_annual
+
+    mixed_mesh = _make_mixed_mesh(glevel=2, device="cpu")
+    nc_m = int(mixed_mesh.n_cells)
+    cfg = AOBAConfig(
+        glevel=1,
+        nz=8,
+        crm_nx=2,
+        crm_ny=1,
+        crm_sfc_tiles=0,
+        ocean_glevel=0,
+        ocean_nz=8,
+        use_earth2014=False,
+        dt_host=720.0,
+        enable_socioecon=True,
+        socioecon_n_nations=4,
+        governance_mode="heuristic",
+        gemma_seed=42,
+    )
+    se = init_socioecon_state(mixed_mesh, cfg)
+    lat_deg = np.rad2deg(mixed_mesh.lat_cell.numpy())
+    zt = np.maximum(mixed_mesh.z_topo.numpy(), 0.0)
+    t_est_k = torch.as_tensor(273.15 + 27.0 - 0.55 * np.abs(lat_deg) - 0.0065 * zt, dtype=torch.float32)
+
+    gdp0 = float(se.gdp_cell.sum().item())
+    assert abs(gdp0 - GDP_1850_GLOBAL_TUSD) / GDP_1850_GLOBAL_TUSD < 0.02
+
+    accumulate_socioecon_step(
+        se,
+        t_air_k=t_est_k,
+        pres_sfc_pa=torch.full((nc_m,), 101325.0, dtype=torch.float32),
+        qv_sfc=torch.full((nc_m,), 0.010, dtype=torch.float32),
+        precip_rate_kgm2s=torch.full((nc_m,), 2.5e-5, dtype=torch.float32),
+        dt=86400.0,
+        gpp_cell_umol=torch.full((nc_m,), 4.0, dtype=torch.float32),
+    )
+    diag = step_socioecon_annual(se, mixed_mesh, cfg, dt_yr=1.0)
+    gdp1 = float(diag["global_gdp_tusd"])
+    assert 0.90 * GDP_1850_GLOBAL_TUSD <= gdp1 <= 1.15 * GDP_1850_GLOBAL_TUSD, (
+        f"Unexpected Year-0->Year-1 GDP discontinuity: gdp0={gdp0:.3f} gdp1={gdp1:.3f}"
+    )
+
+    model = init_aoba_model(cfg, device="cpu")
+    assert model.socioecon is not None
+    nc = int(model.mesh.n_cells)
+    run_aoba_dir = _REPO_ROOT / "scripts"
+    if str(run_aoba_dir) not in sys.path:
+        sys.path.insert(0, str(run_aoba_dir))
+    import run_aoba as runner_mod  # type: ignore
+
+    # Inject an unpicklable local closure into governance_meta["_cached_gov_cb"] and verify restart save
+    model.socioecon.governance_meta["_cached_gov_cb"] = lambda *args, **kwargs: None
+    with tempfile.TemporaryDirectory() as tmpdir:
+        rst_p = Path(tmpdir) / "restart.pt"
+        runner_mod._save_restart_atomic(model, rst_p)
+        ckpt = torch.load(rst_p, map_location="cpu", weights_only=False)
+        assert ckpt.get("socioecon") is not None
+        assert "_cached_gov_cb" not in ckpt["socioecon"].get("governance_meta", {})
+        assert tuple(ckpt["socioecon"]["nation_id"].shape) == (nc,)
+
+
 if __name__ == "__main__":
     import pytest as _pytest
 

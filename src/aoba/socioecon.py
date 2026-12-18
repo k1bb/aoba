@@ -835,7 +835,7 @@ def init_socioecon_state(
             gdp_np *= gdp_tot0 / gdp_s
         cap_np = gdp_np * K_TO_Y_INIT
         tfp_np = np.where(is_land_np > 0.5, 0.85 + 0.30 * flatness, 1.0)
-        adapt_np = cap_np * 0.04
+        adapt_np = cap_np * 0.025
 
         # Physical energy capital (coal-dominated pre-industrial mix)
         e_cap_tot_cell = gdp_np * 0.32
@@ -860,6 +860,25 @@ def init_socioecon_state(
     # Initial Wright cumulative deployment & unit costs
     q_cum0 = np.array([6.0, 2.0, 1.0, 0.2], dtype=np.float64)
     unit_cost0 = np.array(TECH_BASE_COST_TUSD_PER_EJ, dtype=np.float64)
+
+    # Normalize initial TFP A_i so Year-0 -> Year-1 Cobb-Douglas output equals initial GDP
+    # (`gdp_np`) on populated land cells without an artificial Y0->Y1 jump.
+    omega0_init = np.ones((nc,), dtype=np.float64)
+    if suit_sum > 0.0 and k > 0:
+        alpha_cd, beta_cd, gamma_cd = 0.30, 0.56, 0.14
+        e_svc0 = np.maximum(np.sum(ecap_np / np.maximum(unit_cost0[None, :], 1.0e-4), axis=1), 1.0e-9)
+        l_in0 = np.maximum(pop_np * 1.0e-9, 1.0e-12)
+        k_in0 = np.maximum(cap_np, 1.0e-12)
+        cd_base0 = np.power(k_in0, alpha_cd) * np.power(l_in0, beta_cd) * np.power(e_svc0, gamma_cd) * 1.35
+        ar0 = np.clip(adapt_np / np.maximum(cap_np * 0.25 + gdp_np * 0.20, 1.0e-9), 0.0, 1.0)
+        sa0 = 0.72 * (ar0 / (0.35 + ar0))
+        lt0 = (1.0 - 0.45 * sa0) * (
+            2.6e-3 * (np.maximum(t_c_est - 13.0, 0.0) ** 2) + 8.0e-4 * (np.maximum(13.0 - t_c_est, 0.0) ** 2)
+        )
+        omega0 = np.clip(np.exp(-lt0), 0.15, 1.0)
+        omega0_init = np.where(is_land_np > 0.5, omega0, 1.0)
+        active0 = (is_land_np > 0.5) & (pop_np > 1.0) & (cd_base0 > 1.0e-18)
+        tfp_np = np.where(active0, np.clip(gdp_np / np.maximum(omega0 * cd_base0, 1.0e-18), 1.0e-3, 1.0e4), tfp_np)
 
     lev0 = default_national_policy_levers(k)
     lev0 = project_policy_levers(lev0, lev0)
@@ -907,7 +926,7 @@ def init_socioecon_state(
         tfp_base=torch.as_tensor(tfp_np, device=dev, dtype=dtype),
         adaptation_stock=torch.as_tensor(adapt_np, device=dev, dtype=dtype),
         gdp_cell=torch.as_tensor(gdp_np, device=dev, dtype=dtype),
-        tfp_climate_mult=torch.ones((nc,), device=dev, dtype=dtype),
+        tfp_climate_mult=torch.as_tensor(omega0_init, device=dev, dtype=dtype),
         labor_eff_cell=torch.ones((nc,), device=dev, dtype=dtype),
         capital_disaster_depr=zero_f.clone(),
         ag_yield_cell=torch.as_tensor(np.maximum(fc_np * area_np * 3.0e-10, 0.0), device=dev, dtype=dtype),

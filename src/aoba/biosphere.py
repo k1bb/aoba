@@ -112,12 +112,12 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 # Evergreen vs. Deciduous leaf-habit EEO constants (Kikuzawa, 1991, Eqs. 1-5; Givnish, 2002;
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
 EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
-EVG_COST_RATIO_COLD: float = 0.18  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.11 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COST_RATIO_COLD: float = 0.10  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
+EVG_COLD_EFF_PENALTY: float = 0.06 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 27.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 234.15   # Continental winter supercooling frost-damage threshold (-39 degC climatological min) [K]
+EVG_FROST_CRIT_K: float = 228.15   # Continental winter supercooling frost-damage threshold (-45 degC climatological min) [K]
 EVG_FROST_COST: float = 8.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
@@ -1487,8 +1487,8 @@ def solve_darcy_pipe_canopy_height(
     dpsi_crit_mpa = 2.4
     psi_fc_mpa = 0.30
     beta_psi = 1.35
-    a_w = 0.16
-    theta_w = 1.30
+    a_w = 0.17
+    theta_w = 1.37
     tau_w = 40.0
     a_sap = 0.045
     r_sap = 0.022
@@ -1852,7 +1852,7 @@ def update_daily_lai_root_height(
     # and belowground root/mycorrhizal maintenance & nutrient-acquisition support cost in cold soils (Reich et al., 2014).
     f_cold_reg = torch.sigmoid((279.15 - bio.ema_offseason_temp) / 4.5)
     k_can_eff = K_BEER_LAI * (1.0 + 0.90 * f_cold_reg * (0.35 + 0.95 * (1.0 - f_gsl)))
-    cold_soil_cost = 1.0 + 3.5 * f_cold_reg * (0.25 + 1.20 * (1.0 - f_gsl))
+    cold_soil_cost = 1.0 + 2.1 * f_cold_reg * (0.25 + 1.20 * (1.0 - f_gsl))
     savanna_drought_cost = (
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st

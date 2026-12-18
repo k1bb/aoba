@@ -231,7 +231,7 @@ class AOBAConfig:
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
     re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.79           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.76           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 24                         # Embedded CRM x-grid points per SCVT cell (default 3D 24x24 = 30 km)
     crm_ny: int = 24                         # Embedded CRM y-grid points (default 24 -> isotropic 3D CRM; 1 = 2D curtain)
@@ -293,7 +293,7 @@ class AOBAConfig:
     enable_crm_self_distill: bool = True     # Online self-distilling / active-learning 2D/3D CRM acceleration
     enable_rad_self_distill: bool = True     # Online per-subcolumn ICA radiation self-distillation paired with CRM
     enable_distill_shadow_diag: bool = True  # Pre-update shadow evaluation on teachers (Host Atmos + Land Tiles)
-    crm_distill_stride: int = 5121           # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step; 5121 -> N_pool=8 at glevel=6)
+    crm_distill_stride: int = 1280           # Teacher column stride (1 in `stride` columns run genuine CRM/Rad/step; 1280 -> N_pool=32 at glevel=6)
     crm_distill_warmup_steps: int = 24       # Initial 100%-CRM warmup steps before activating student inference
     crm_distill_dwell_steps: int = 60        # Continuous teacher dwell steps (>=48 enables 50% persistent RCEMIP anchor)
     crm_distill_hidden_dim: int = 256        # Hidden width of pure-GEMM residual column MLP student
@@ -854,7 +854,7 @@ def _scale_aware_cloud_sw_inhomog(base_chi: float, dx_rad_m: float) -> float:
     """Scale SW cloud optical inhomogeneity chi_SW with radiation column spacing (Cahalan et al., 1994)."""
     chi0 = min(max(float(base_chi), 0.1), 1.0)
     dx_km = max(float(dx_rad_m) * 1.0e-3, 0.05)
-    return min(0.96, chi0 + (1.0 - chi0) * math.exp(-dx_km / 8.0))
+    return min(0.96, chi0 + (1.0 - chi0) * math.exp(-dx_km / 1.2))
 
 
 def _get_tile_snow_for_rad(
@@ -897,7 +897,7 @@ def _compute_four_band_radiation_chunked(
     col_chunk: int,
     re_liq_um: float | torch.Tensor = 10.8,
     re_ice_um: float | torch.Tensor = 48.0,
-    cloud_sw_inhomog: float = 0.79,
+    cloud_sw_inhomog: float = 0.76,
     q_dust_c: torch.Tensor | None = None,
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = False,
@@ -2212,7 +2212,11 @@ def _apply_dynamic_icesheet_update(model: AOBAState) -> None:
         sfc_sub.w_liq_soil = torch.where(dg_sub.unsqueeze(0), torch.full_like(sfc_sub.w_liq_soil, 0.25), sfc_sub.w_liq_soil)
         sfc_sub.w_ice_soil = torch.where(dg_sub.unsqueeze(0), torch.zeros_like(sfc_sub.w_ice_soil), sfc_sub.w_ice_soil)
         from aoba.surface import compute_root_zone_weights_and_water
-        w_dg_avail, _, _ = compute_root_zone_weights_and_water(sfc_sub.w_liq_soil, sfc_sub.bio.s_root_cap)
+        w_dg_avail, _, _ = compute_root_zone_weights_and_water(
+            sfc_sub.w_liq_soil,
+            sfc_sub.bio.s_root_cap,
+            f_org_soil=getattr(sfc_sub, "f_org_soil", None),
+        )
         sfc_sub.w_root = torch.where(dg_sub, w_dg_avail, sfc_sub.w_root)
         sfc_sub.bio.lai = torch.where(dg_sub, torch.full_like(sfc_sub.bio.lai, 0.25), sfc_sub.bio.lai)
         if sfc_sub.bio.lai_evg is not None:
@@ -4991,6 +4995,7 @@ def step_aoba_model(
         sroot_wet_i: torch.Tensor | None,
         fc_wet_i: torch.Tensor | None,
         qr_wet_i: torch.Tensor | None,
+        forg_wet_i: torch.Tensor | None,
         lk_vals_i: list[torch.Tensor] | None,
         lk_pre_i: tuple[torch.Tensor, ...] | None,
         met_sub_i: tuple[torch.Tensor, ...] | None,
@@ -5047,7 +5052,7 @@ def step_aoba_model(
             w_i0 = torch.clamp(w_ice[0], min=0.0)
             c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
             w_liq[0] = w_liq[0] - (d_evap_wet * float(dt)) / (float(RHO_WATER) * SOIL_LAYER_DEPTHS[0])
-            w_root_wet, _, _ = compute_root_zone_weights_and_water(w_liq, sroot_wet_i)
+            w_root_wet, _, _ = compute_root_zone_weights_and_water(w_liq, sroot_wet_i, f_org_soil=forg_wet_i)
             w_root = torch.where(is_wet_land, w_root_wet, w_root)
             t_soil[0] = t_soil[0] - (d_lhf_wet * float(dt)) / (torch.clamp(c_vol_0, min=1.0e5) * SOIL_LAYER_DEPTHS[0])
             if _do_land_iso:
@@ -5190,6 +5195,8 @@ def step_aoba_model(
         )
         _qr_wet_wls = (getattr(model.river, "discharge_m3s", None) if model.river is not None else None) if _do_wet_lk_sub else None
         _fc_wet_wls = getattr(model.maml_land, "f_crop", None) if (_do_wet_lk_sub and model.maml_land is not None) else None
+        _forg_wet_wls = getattr(sfc_sub, "f_org_soil", None) if _do_wet_lk_sub else None
+        _has_forg_wls = _forg_wet_wls is not None
         _need_met_wls = _do_dyn_lakes or _do_wave_spray
 
         if can_use_cuda_graph(temp_sub_0.device):
@@ -5216,6 +5223,8 @@ def step_aoba_model(
                     _wls_in.append(_fc_wet_wls)
                 if _qr_wet_wls is not None:
                     _wls_in.append(_qr_wet_wls)
+                if _forg_wet_wls is not None:
+                    _wls_in.append(_forg_wet_wls)
             if _need_met_wls:
                 _wls_in.extend([u_sub_0, v_sub_0, temp_sub_0, qv_sub_0, pres_sfc_sub])
             if _do_dyn_lakes:
@@ -5244,7 +5253,7 @@ def step_aoba_model(
                 nc, n_sub, round(float(dt), 6),
                 _do_wet_lk_sub, _do_dyn_lakes, _do_wave_spray, _do_land_iso,
                 _has_w_sncan_wls, _has_w_aq_wls,
-                _fc_wet_wls is not None, _qr_wet_wls is not None,
+                _fc_wet_wls is not None, _qr_wet_wls is not None, _has_forg_wls,
                 round(float(cfg.lake_extinction_m1), 6) if _do_dyn_lakes else 0.0,
             )
 
@@ -5254,13 +5263,15 @@ def step_aoba_model(
                 if _has_w_sncan_wls: p += 1
                 w_aq_i = inp[p] if _has_w_aq_wls else None
                 if _has_w_aq_wls: p += 1
-                fw_i = sroot_i = fc_i = qr_i = None
+                fw_i = sroot_i = fc_i = qr_i = forg_i = None
                 if _do_wet_lk_sub:
                     fw_i = inp[p]; sroot_i = inp[p + 1]; p += 2
                     if _fc_wet_wls is not None:
                         fc_i = inp[p]; p += 1
                     if _qr_wet_wls is not None:
                         qr_i = inp[p]; p += 1
+                    if _has_forg_wls:
+                        forg_i = inp[p]; p += 1
                 met_t: tuple[torch.Tensor, ...] | None = None
                 if _need_met_wls:
                     if _do_dyn_lakes:
@@ -5288,7 +5299,7 @@ def step_aoba_model(
                     inp[7], inp[8], inp[9],
                     inp[10], inp[11], inp[12], inp[13], inp[14], inp[15], inp[16],
                     inp[17], inp[18], inp[19], inp[20], inp[21], sd_fice_i,
-                    fw_i, sroot_i, fc_i, qr_i, lk_v_t, lk_pre_t, met_t, ocn_uv_t,
+                    fw_i, sroot_i, fc_i, qr_i, forg_i, lk_v_t, lk_pre_t, met_t, ocn_uv_t,
                 )
                 in_ptrs = {x.data_ptr() for x in inp}
                 return [t.clone() if t.data_ptr() in in_ptrs else t for t in res_b]
@@ -5356,7 +5367,11 @@ def step_aoba_model(
                 w_i0 = torch.clamp(sfc_sub.w_ice_soil[0], min=0.0)
                 c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
                 sfc_sub.w_liq_soil[0] = sfc_sub.w_liq_soil[0] - (d_evap_wet * float(dt)) / (float(RHO_WATER) * SOIL_LAYER_DEPTHS[0])
-                w_root_wet, _, _ = compute_root_zone_weights_and_water(sfc_sub.w_liq_soil, sfc_sub.bio.s_root_cap)
+                w_root_wet, _, _ = compute_root_zone_weights_and_water(
+                    sfc_sub.w_liq_soil,
+                    sfc_sub.bio.s_root_cap,
+                    f_org_soil=getattr(sfc_sub, "f_org_soil", None),
+                )
                 sfc_sub.w_root = torch.where(is_wet_land, w_root_wet, sfc_sub.w_root)
                 sfc_sub.t_soil[0] = sfc_sub.t_soil[0] - (d_lhf_wet * float(dt)) / (torch.clamp(c_vol_0, min=1.0e5) * SOIL_LAYER_DEPTHS[0])
 

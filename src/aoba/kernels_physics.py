@@ -8223,7 +8223,7 @@ kernel void surface_ocean_seaice_post_col(
     float t_si    = t_seaice[i];
     float swe_si  = swe_seaice[i];
     float f_ice   = f_ice_in[i];
-    float pond_cap = 0.26f * (0.15f + 0.85f * clamp((f_ice - 0.35f) / 0.50f, 0.0f, 1.0f));
+    float pond_cap = 0.12f * (0.15f + 0.85f * clamp((f_ice - 0.35f) / 0.50f, 0.0f, 1.0f));
     float fp0     = has_pond ? clamp(aux_2_in[N + i], 0.0f, pond_cap) : 0.0f;
     float qsat_ow = qsat_ow_in[i];
     float qsat_si = qsat_si_in[i];
@@ -8316,8 +8316,8 @@ kernel void surface_ocean_seaice_post_col(
     }
     float f_sn_ice = tanh(swe_on_ice / 15.0f);
     float w_wet_sn = clamp((t_si - (t_frz - 1.5f)) / 1.5f, 0.0f, 1.0f);
-    float alb_sn_v_eff = alb_sn_v - 0.16f * w_wet_sn;
-    float alb_sn_n_eff = alb_sn_n - 0.24f * w_wet_sn;
+    float alb_sn_v_eff = alb_sn_v - 0.12f * w_wet_sn;
+    float alb_sn_n_eff = alb_sn_n - 0.15f * w_wet_sn;
     float bare_vis = (1.0f - fp0) * alb_si_v + fp0 * 0.27f;
     float bare_nir = (1.0f - fp0) * alb_si_n + fp0 * 0.08f;
     float ice_vis = ((1.0f - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_v_eff) * (1.0f - d_frac_imp);

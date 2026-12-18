@@ -1887,7 +1887,7 @@ kernel void microphysics_6class_col(
         }
 
         // 3a. Ice crystal aggregation (q_i -> q_s)
-        float qi_agg_eff = max(QI_AGG_TH, 1.8e-5f);
+        float qi_agg_eff = max(QI_AGG_TH, 1.0e-6f);
         if (qi > qi_agg_eff) {
             float k_agg = RATE_AGG * exp(clamp(0.025f * (temp - T_FREEZE), -3.0f, 0.0f));
             float dq_i2s = (-esm_expm1(-min(k_agg * dt, 5.0f))) * (qi - qi_agg_eff);

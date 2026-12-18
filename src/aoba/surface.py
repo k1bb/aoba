@@ -134,11 +134,11 @@ EMISSIVITY_OCEAN: float = 0.985    # Thermal IR emissivity of seawater/sea ice [
 
 # Fractional-lead sea-ice constants (Hibler, 1979; Semtner, 1976; McPhee, 1992)
 MC_SEAICE_CRIT: float = 460.0      # Demarcation sea-ice mass for 100% ice cover (h_0 = 0.50 m) [kg m^-2]
-ALB_SEAICE_VIS: float = 0.71       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
-ALB_SEAICE_NIR: float = 0.34       # Bare melting sea-ice near-IR albedo [-]
+ALB_SEAICE_VIS: float = 0.75       # Bare melting sea-ice visible albedo [-] (Perovich et al., 2002; Ebert & Curry, 1993)
+ALB_SEAICE_NIR: float = 0.39       # Bare melting sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
-C_H_ICE_OCN: float = 0.0012        # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
+C_H_ICE_OCN: float = 0.00085       # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
 U_STAR_ICE_MIN: float = 0.003      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
 TAU_BASEFLOW_S: float = 90.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
@@ -2134,11 +2134,11 @@ def _ocean_seaice_post_core(
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
     else:
         imp_mult = 1.0
-    pond_cap = 0.26 * (0.15 + 0.85 * torch.clamp((f_ice - 0.35) / 0.50, 0.0, 1.0))
+    pond_cap = 0.12 * (0.15 + 0.85 * torch.clamp((f_ice - 0.35) / 0.50, 0.0, 1.0))
     fp0 = torch.minimum(torch.clamp(f_pond, min=0.0), pond_cap) if f_pond is not None else torch.zeros_like(f_sn_ice)
     w_wet_sn = torch.clamp((t_seaice - (C.T_FREEZE - 1.5)) / 1.5, 0.0, 1.0)
-    alb_sn_v_ice = ALB_SNOW_VIS_NEW - 0.16 * w_wet_sn
-    alb_sn_n_ice = ALB_SNOW_NIR_NEW - 0.24 * w_wet_sn
+    alb_sn_v_ice = ALB_SNOW_VIS_NEW - 0.12 * w_wet_sn
+    alb_sn_n_ice = ALB_SNOW_NIR_NEW - 0.15 * w_wet_sn
     bare_vis = (1.0 - fp0) * ALB_SEAICE_VIS + fp0 * ALB_POND_VIS
     bare_nir = (1.0 - fp0) * ALB_SEAICE_NIR + fp0 * ALB_POND_NIR
     ice_vis = ((1.0 - f_sn_ice) * bare_vis + f_sn_ice * alb_sn_v_ice) * imp_mult

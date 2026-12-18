@@ -538,6 +538,14 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                     if getattr(model.lightning_distill, "ema_stu_fl_gpu", None) is not None
                     else 0.0
                 ),
+                **{
+                    _ak: (
+                        getattr(model.lightning_distill, _ak).detach().cpu()
+                        if getattr(model.lightning_distill, _ak, None) is not None
+                        else None
+                    )
+                    for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_ptr_gpu", "act_size_gpu")
+                },
             }
             if getattr(model, "lightning_distill", None) is not None
             else None
@@ -633,7 +641,11 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
                 k: (
                     _pub_dict_cpu(v)
                     if k in ("levers", "prev_levers", "accum") and v is not None
-                    else v
+                    else (
+                        {gk: gv for gk, gv in v.items() if gk != "_cached_gov_cb"}
+                        if k == "governance_meta" and isinstance(v, dict)
+                        else v
+                    )
                 )
                 for k, v in model.socioecon.__dict__.items()
             })
@@ -2045,6 +2057,11 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
             if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
                 model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
+            for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_ptr_gpu", "act_size_gpu"):
+                _av = ck_ld.get(_ak)
+                _cur_a = getattr(model.lightning_distill, _ak, None)
+                if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
+                    _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:
@@ -5842,6 +5859,26 @@ def main() -> None:
         _flush_highfreq_buffers()
         _flush_shadow_csv()
         _flush_live_preview_writer()
+        if getattr(model, "socioecon", None) is not None and int(getattr(model.socioecon, "n_nations", 0)) > 0:
+            import json as _hesm_json
+            from aoba.socioecon import build_hesm_telemetry_dict
+
+            _se_cur = model.socioecon
+            _hesm_rec = build_hesm_telemetry_dict(_se_cur, mesh, year=int(year))
+            _hesm_hist_p = out_root / "hesm_history.jsonl"
+            with _hesm_hist_p.open("a", encoding="utf-8") as _hf:
+                _hf.write(_hesm_json.dumps(_hesm_rec, ensure_ascii=False) + "\n")
+            _omega_m = float(_se_cur.tfp_climate_mult.detach().cpu().mean().item())
+            print(
+                f"[HESM Y{year:04d}] pop={_hesm_rec['global_pop_billion']:.4f}B "
+                f"gdp={_hesm_rec['global_gdp_tusd']:.3f}TUSD "
+                f"co2_anthro={_hesm_rec['emis_co2_pgc_yr']:.4f}PgC/yr "
+                f"omega={_omega_m:.4f} gov={_hesm_rec['backend_used']} "
+                f"calls={_hesm_rec['inference_calls']} fb={_hesm_rec['fallback_count']} "
+                f"cbam={_hesm_rec['cbam_active']}({ _hesm_rec['cbam_quorum_weight']:.2f}) "
+                f"sai={_hesm_rec['sai_deployed_tg_so2_yr']:.2f}Tg",
+                flush=True,
+            )
         if year % max(int(out_cfg.restart_interval_years), 1) == 0 or year == years or stop_by_end_date:
             _save_restart_atomic(
                 model,

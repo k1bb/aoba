@@ -397,7 +397,8 @@ def step_explicit_bulk_lightning_and_lnox(
     # horizontal grid spacing dx > 500 m dilutes peak convective core LWC, bilinear <n_g n_i> riming
     # co-location (c_clump = dx_eff / 500 m, exact analog of subgrid KK00 variance), and resolved |E|.
     dx_eff = max(math.sqrt(dx_m * dy_m), 500.0)
-    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35)
+    geom_3d_fac = 0.74 if (ny > 1 and nx > 1) else 1.0
+    e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35) * geom_3d_fac
     lwc_scale = math.sqrt(dx_eff / 500.0)
     c_clump = dx_eff / 500.0
 
@@ -783,6 +784,8 @@ class LightningSelfDistillState:
     all_size: int = 0
     act_ptr: int = 0
     act_size: int = 0
+    act_ptr_gpu: torch.Tensor | None = None
+    act_size_gpu: torch.Tensor | None = None
     # Teacher slot tracking for clean neutral charge reset on cell rotation
     slot_cell_ids: torch.Tensor | None = None    # [n_t] int64
     slot_dwell_age: torch.Tensor | None = None   # [n_t] int32
@@ -849,6 +852,8 @@ def init_lightning_self_distill_state(
         act_fcg=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
         act_valid=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
         act_ccd=torch.zeros((cap_act,), device=dev, dtype=torch.float32),
+        act_ptr_gpu=torch.zeros((), device=dev, dtype=torch.int64),
+        act_size_gpu=torch.zeros((), device=dev, dtype=torch.int64),
         ema_tea_fl_gpu=torch.zeros((), device=dev, dtype=torch.float32),
         ema_stu_fl_gpu=torch.zeros((), device=dev, dtype=torch.float32),
         ema_loss_gpu=torch.zeros((), device=dev, dtype=torch.float32),
@@ -993,6 +998,83 @@ def _ring_push(buf: torch.Tensor, ptr: int, size: int, vals: torch.Tensor) -> tu
         buf[: n - first].copy_(vals[first:])
         new_ptr = n - first
     return new_ptr, min(size + n, cap)
+
+
+def _ring_push_masked_active(
+    distill_state: LightningSelfDistillState,
+    top_x: torch.Tensor,
+    top_y: torch.Tensor,
+    top_fcg: torch.Tensor,
+    top_valid: torch.Tensor,
+    top_ccd: torch.Tensor,
+) -> None:
+    """Append only valid (`top_valid > 0.5`) active storms into `act_*` without CPU-GPU sync."""
+    cap = int(distill_state.act_x.shape[0])
+    k_top = int(top_x.shape[0])
+    if k_top <= 0 or cap <= 0:
+        return
+    dev = top_x.device
+    if distill_state.act_ptr_gpu is None:
+        distill_state.act_ptr_gpu = torch.tensor(int(distill_state.act_ptr) % cap, device=dev, dtype=torch.int64)
+    if distill_state.act_size_gpu is None:
+        distill_state.act_size_gpu = torch.tensor(
+            min(max(int(distill_state.act_size), 0), cap), device=dev, dtype=torch.int64
+        )
+    v_f = (top_valid > 0.5).to(torch.float32)
+    _, perm = torch.sort(v_f, dim=0, descending=True)
+    if k_top > cap:
+        perm = perm[:cap]
+        k_top = cap
+    v_s = v_f.index_select(0, perm)
+    m_1d = v_s > 0.5
+    m_2d = m_1d.unsqueeze(-1)
+    dst_idx = (distill_state.act_ptr_gpu + torch.arange(k_top, device=dev, dtype=torch.int64)) % cap
+    distill_state.act_x.index_copy_(
+        0, dst_idx, torch.where(m_2d, top_x.index_select(0, perm), distill_state.act_x.index_select(0, dst_idx))
+    )
+    distill_state.act_y.index_copy_(
+        0, dst_idx, torch.where(m_1d, top_y.index_select(0, perm), distill_state.act_y.index_select(0, dst_idx))
+    )
+    distill_state.act_fcg.index_copy_(
+        0, dst_idx, torch.where(m_1d, top_fcg.index_select(0, perm), distill_state.act_fcg.index_select(0, dst_idx))
+    )
+    distill_state.act_valid.index_copy_(
+        0, dst_idx, torch.where(m_1d, v_s, distill_state.act_valid.index_select(0, dst_idx))
+    )
+    if distill_state.act_ccd is not None:
+        distill_state.act_ccd.index_copy_(
+            0, dst_idx, torch.where(m_1d, top_ccd.index_select(0, perm), distill_state.act_ccd.index_select(0, dst_idx))
+        )
+    n_add = v_s.sum().to(torch.int64)
+    distill_state.act_ptr_gpu.copy_((distill_state.act_ptr_gpu + n_add) % cap)
+    distill_state.act_size_gpu.copy_(torch.clamp(distill_state.act_size_gpu + n_add, max=cap))
+
+
+def _sample_active_lightning_indices(
+    distill_state: LightningSelfDistillState,
+    b_act: int,
+    dev: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sample `[b_act]` uniform indices from valid active storms without CPU-GPU sync."""
+    cap = max(int(distill_state.act_x.shape[0]), 1)
+    if distill_state.act_size_gpu is None:
+        distill_state.act_size_gpu = torch.tensor(
+            min(max(int(distill_state.act_size), 0), cap), device=dev, dtype=torch.int64
+        )
+    n_act = distill_state.act_size_gpu
+    n_eff = torch.clamp(n_act, min=1).to(torch.float32)
+    idx_p = torch.clamp((torch.rand((b_act,), device=dev, dtype=torch.float32) * n_eff).to(torch.int64), 0, cap - 1)
+    ready_p = (n_act >= 4).to(torch.float32)
+    wp_p = distill_state.act_valid.index_select(0, idx_p) * ready_p
+    return idx_p, wp_p
+
+
+def _has_seen_storm(distill_state: LightningSelfDistillState, dtype: torch.dtype) -> torch.Tensor:
+    """True once active storm buffer holds >= 3 storms or warm teacher EMA is non-zero."""
+    seen = distill_state.act_valid.sum() >= 3.0
+    if distill_state.ema_tea_fl_gpu is not None:
+        seen = seen | (distill_state.ema_tea_fl_gpu > 1.0e-14)
+    return seen.to(dtype)
 
 
 def sync_ossp_lightning_slots(
@@ -1271,7 +1353,7 @@ def step_ossp_distilled_lightning(
                     distill_state.ema_stu_fl_gpu = torch.zeros((), device=dev, dtype=torch.float32)
                 assert distill_state.ema_stu_fl_gpu is not None
                 if can_use_cuda_graph(dev) and has_pool and use_contig_lt and (not is_dist_lt):
-                    has_seen_storm_t = (distill_state.act_valid[: distill_state.act_size].sum() >= 3.0).to(dtype)
+                    has_seen_storm_t = _has_seen_storm(distill_state, dtype)
                     is_post_wup = distill_state.grad_updates >= 20
                     warmup_alpha_val = (
                         min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
@@ -1357,7 +1439,7 @@ def step_ossp_distilled_lightning(
                 ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
                 warmup_alpha = min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
                 if distill_state.grad_updates >= 20:
-                    has_seen_storm = (distill_state.act_valid[: distill_state.act_size].sum() >= 3.0).to(dtype)
+                    has_seen_storm = _has_seen_storm(distill_state, dtype)
                     raw_flash_s = has_seen_storm * gate_s * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
                     gain_ready = (distill_state.ema_stu_fl_gpu > 1.0e-15).to(dtype)
                     jensen_gain = torch.where(
@@ -1538,13 +1620,7 @@ def step_ossp_distilled_lightning(
 
         if distill_state.act_ccd is None:
             distill_state.act_ccd = torch.zeros_like(distill_state.act_y)
-        ptr_act0 = distill_state.act_ptr
-        sz_act0 = distill_state.act_size
-        distill_state.act_ptr, distill_state.act_size = _ring_push(distill_state.act_x, ptr_act0, sz_act0, top_x)
-        _ring_push(distill_state.act_y, ptr_act0, sz_act0, top_y)
-        _ring_push(distill_state.act_fcg, ptr_act0, sz_act0, top_fcg)
-        _ring_push(distill_state.act_valid, ptr_act0, sz_act0, top_valid)
-        _ring_push(distill_state.act_ccd, ptr_act0, sz_act0, top_ccd)
+        _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd)
         distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
 
         if distill_state.grad_updates >= 1:
@@ -1574,12 +1650,12 @@ def step_ossp_distilled_lightning(
                 distill_state.ema_val_corr_gpu.mul_(1.0 - alpha_r).add_(alpha_r * r_cur)
                 distill_state.ema_val_corr_valid_gpu.copy_(torch.maximum(distill_state.ema_val_corr_valid_gpu, has_var))
                 if distill_state.grad_updates >= 20:
-                    has_seen_storm_t = (distill_state.act_valid[: distill_state.act_size].sum() >= 3.0).to(torch.float32)
+                    has_seen_storm_t = _has_seen_storm(distill_state, torch.float32)
                     mat_sum = torch.clamp(mature_f.sum(), min=1.0)
                     tea_mean_cur = (fl_t * mature_f).sum() / mat_sum
                     stu_mean_cur = ((has_seen_storm_t * stu_val_t) * mature_f).sum() / mat_sum
                     has_mat = (mature_f.sum() > 0.5).to(torch.float32)
-                    alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 0.002)
+                    alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 2.5e-4)
                     alpha_m = min(alpha_base, 0.20) * has_mat
                     distill_state.ema_tea_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * tea_mean_cur)
                     distill_state.ema_stu_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * stu_mean_cur)
@@ -1595,9 +1671,8 @@ def step_ossp_distilled_lightning(
             else:
                 n_lt_grad = 1 if (distill_state.steps_seen % 4 == 0) else 0
             if n_lt_grad > 0:
-                has_act_batch = distill_state.act_size >= 4
                 b_all = 256 if use_cg_lt else min(256, distill_state.all_size)
-                b_act = 128 if use_cg_lt else (min(128, distill_state.act_size) if has_act_batch else 0)
+                b_act = min(128, max(int(distill_state.act_x.shape[0]), 1))
 
                 def _one_lt_grad_step_tea(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                     xa, ha, ca, wa = inp[0], inp[1], inp[2], inp[3]
@@ -1646,27 +1721,15 @@ def step_ossp_distilled_lightning(
                             distill_state.all_ccd.index_select(0, idx_a),
                             distill_state.all_valid.index_select(0, idx_a),
                         ]
-                        if has_act_batch:
-                            idx_p = torch.randint(0, distill_state.act_size, (b_act,), device=dev)
-                            assert distill_state.act_ccd is not None
-                            step_in.extend([
-                                distill_state.act_x.index_select(0, idx_p),
-                                distill_state.act_y.index_select(0, idx_p),
-                                distill_state.act_fcg.index_select(0, idx_p),
-                                distill_state.act_valid.index_select(0, idx_p),
-                                distill_state.act_ccd.index_select(0, idx_p),
-                            ])
-                        elif use_cg_lt:
-                            idx_p = torch.zeros((b_act,), device=dev, dtype=torch.int64)
-                            wp_p = torch.zeros((b_act,), device=dev, dtype=torch.float32)
-                            assert distill_state.act_ccd is not None
-                            step_in.extend([
-                                distill_state.act_x.index_select(0, idx_p),
-                                distill_state.act_y.index_select(0, idx_p),
-                                distill_state.act_fcg.index_select(0, idx_p),
-                                wp_p,
-                                distill_state.act_ccd.index_select(0, idx_p),
-                            ])
+                        idx_p, wp_p = _sample_active_lightning_indices(distill_state, b_act, dev)
+                        assert distill_state.act_ccd is not None
+                        step_in.extend([
+                            distill_state.act_x.index_select(0, idx_p),
+                            distill_state.act_y.index_select(0, idx_p),
+                            distill_state.act_fcg.index_select(0, idx_p),
+                            wp_p,
+                            distill_state.act_ccd.index_select(0, idx_p),
+                        ])
                         if use_cg_lt:
                             g_key = ("lt_ml_train", get_obj_cuda_graph_uid(distill_state.net), b_all, b_act)
                             loss_out = run_cuda_graph_train_step(
@@ -2092,13 +2155,7 @@ def step_ossp_distilled_lightning(
 
     if distill_state.act_ccd is None:
         distill_state.act_ccd = torch.zeros_like(distill_state.act_y)
-    ptr_act0 = distill_state.act_ptr
-    sz_act0 = distill_state.act_size
-    distill_state.act_ptr, distill_state.act_size = _ring_push(distill_state.act_x, ptr_act0, sz_act0, top_x)
-    _ring_push(distill_state.act_y, ptr_act0, sz_act0, top_y)
-    _ring_push(distill_state.act_fcg, ptr_act0, sz_act0, top_fcg)
-    _ring_push(distill_state.act_valid, ptr_act0, sz_act0, top_valid)
-    _ring_push(distill_state.act_ccd, ptr_act0, sz_act0, top_ccd)
+    _ring_push_masked_active(distill_state, top_x, top_y, top_fcg, top_valid, top_ccd)
 
     distill_state.teacher_frac_last = float(n_t) / float(max(nc, 1))
     if distill_state.ema_loss_gpu is None or distill_state.ema_loss_valid_gpu is None:
@@ -2150,9 +2207,8 @@ def step_ossp_distilled_lightning(
         else:
             n_lt_grad = 1 if (distill_state.steps_seen % 4 == 0) else 0
         if n_lt_grad > 0:
-            has_act_batch = distill_state.act_size >= 4
             b_all = 256 if use_cg_lt else min(256, distill_state.all_size)
-            b_act = 128 if use_cg_lt else (min(128, distill_state.act_size) if has_act_batch else 0)
+            b_act = min(128, max(int(distill_state.act_x.shape[0]), 1))
 
             def _one_lt_grad_step(inp: list[torch.Tensor]) -> list[torch.Tensor]:
                 xa, ha, ca, wa = inp[0], inp[1], inp[2], inp[3]
@@ -2202,27 +2258,15 @@ def step_ossp_distilled_lightning(
                         distill_state.all_ccd.index_select(0, idx_a),
                         distill_state.all_valid.index_select(0, idx_a),
                     ]
-                    if has_act_batch:
-                        idx_p = torch.randint(0, distill_state.act_size, (b_act,), device=dev)
-                        assert distill_state.act_ccd is not None
-                        step_in.extend([
-                            distill_state.act_x.index_select(0, idx_p),
-                            distill_state.act_y.index_select(0, idx_p),
-                            distill_state.act_fcg.index_select(0, idx_p),
-                            distill_state.act_valid.index_select(0, idx_p),
-                            distill_state.act_ccd.index_select(0, idx_p),
-                        ])
-                    elif use_cg_lt:
-                        idx_p = torch.zeros((b_act,), device=dev, dtype=torch.int64)
-                        wp_p = torch.zeros((b_act,), device=dev, dtype=torch.float32)
-                        assert distill_state.act_ccd is not None
-                        step_in.extend([
-                            distill_state.act_x.index_select(0, idx_p),
-                            distill_state.act_y.index_select(0, idx_p),
-                            distill_state.act_fcg.index_select(0, idx_p),
-                            wp_p,
-                            distill_state.act_ccd.index_select(0, idx_p),
-                        ])
+                    idx_p, wp_p = _sample_active_lightning_indices(distill_state, b_act, dev)
+                    assert distill_state.act_ccd is not None
+                    step_in.extend([
+                        distill_state.act_x.index_select(0, idx_p),
+                        distill_state.act_y.index_select(0, idx_p),
+                        distill_state.act_fcg.index_select(0, idx_p),
+                        wp_p,
+                        distill_state.act_ccd.index_select(0, idx_p),
+                    ])
                     if use_cg_lt:
                         g_key = ("lt_ml_train", get_obj_cuda_graph_uid(distill_state.net), b_all, b_act)
                         loss_out = run_cuda_graph_train_step(
@@ -2258,10 +2302,10 @@ def step_ossp_distilled_lightning(
                     distill_state.ema_tea_fl_gpu = torch.zeros((), device=dev, dtype=torch.float32)
                     distill_state.ema_stu_fl_gpu = torch.zeros((), device=dev, dtype=torch.float32)
                 assert distill_state.ema_stu_fl_gpu is not None
-                has_seen_storm_t = (distill_state.act_valid[: distill_state.act_size].sum() >= 3.0).to(dtype)
+                has_seen_storm_t = _has_seen_storm(distill_state, dtype)
                 is_post_wup = distill_state.grad_updates >= 20
                 alpha_base_val = (
-                    min(max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 0.002), 0.20)
+                    min(max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 2.5e-4), 0.20)
                     if is_post_wup
                     else 0.0
                 )
@@ -2385,7 +2429,7 @@ def step_ossp_distilled_lightning(
             ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
             warmup_alpha = min(max(float(distill_state.grad_updates - 19) / 40.0, 0.0), 1.0)
             if distill_state.grad_updates >= 20:
-                has_seen_storm = (distill_state.act_valid[: distill_state.act_size].sum() >= 3.0).to(dtype)
+                has_seen_storm = _has_seen_storm(distill_state, dtype)
                 raw_flash_s = has_seen_storm * gate_s * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
                 # Zero-sync GPU EMA Jensen moment-matching so heavy-tailed log1p training preserves E[student] == E[teacher]
                 if distill_state.ema_tea_fl_gpu is None:
@@ -2406,8 +2450,8 @@ def step_ossp_distilled_lightning(
                     )
                 stu_mean_cur = (stu_raw_on_t * mature_f).sum() / mat_sum
                 has_mat = (mature_f.sum() > 0.5).to(torch.float32)
-                # Smooth multi-day EMA (alpha = 0.002) after initial fast warmup
-                alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 0.002)
+                # Smooth multi-day EMA (alpha = 2.5e-4) after initial fast warmup
+                alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 2.5e-4)
                 alpha_m = min(alpha_base, 0.20) * has_mat
                 distill_state.ema_tea_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * tea_mean_cur)
                 distill_state.ema_stu_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * stu_mean_cur)
