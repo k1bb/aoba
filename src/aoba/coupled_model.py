@@ -6801,12 +6801,22 @@ def step_aoba_model(
         n_hdyn = best_nh
     else:
         n_hdyn = n_hdyn_min
+    def _fct_floor(dt_s: float, u_r: float) -> int:
+        return max(1, int(math.ceil(1.882 * abs(float(dt_s)) * float(u_r) / max(float(dc_min), 1.0))))
+
+    _u_ref_full = 120.0 if float(cfg.z_top) >= 68000.0 else 85.0
+    _u_ref_trop = 65.0
     if _use_cg_hdyn and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device):
         _hw_shape = (nz, nc, round(float(dt), 3))
         if model.rad_cache.get("_cg_hdyn_hw_shape") != _hw_shape:
             model.rad_cache["_cg_hdyn_hw_shape"] = _hw_shape
             for _hk in ("_cg_hw_nhdyn", "_cg_hw_nsub_full", "_cg_hw_nsub_trop", "_cg_hw_nsub_cfull", "_cg_hw_nsub_ctrop"):
                 model.rad_cache.pop(_hk, None)
+            if nc >= 4096:
+                _nh_floor = max(cfg.n_host_dyn_substeps, int(math.ceil(dt / max(min(900.0, 1.20 * float(dc_min) / _u_ref_full), 1.0)))) if bool(cfg.enable_superparam) else 1
+                model.rad_cache["_cg_hw_nhdyn"] = _nh_floor
+                model.rad_cache["_cg_hw_nsub_full"] = _fct_floor(dt, _u_ref_full)
+                model.rad_cache["_cg_hw_nsub_trop"] = _fct_floor(dt, _u_ref_trop) if nz > 1 else _fct_floor(dt, _u_ref_full)
         n_hdyn = max(int(n_hdyn), int(model.rad_cache.get("_cg_hw_nhdyn", 1)))
         model.rad_cache["_cg_hw_nhdyn"] = n_hdyn
     dt_hdyn = dt / float(n_hdyn)
@@ -6999,9 +7009,11 @@ def step_aoba_model(
         _nsub_adv_trop = max(int(_nsub_adv_trop), int(model.rad_cache.get("_cg_hw_nsub_trop", 1)))
         model.rad_cache["_cg_hw_nsub_trop"] = _nsub_adv_trop
         if chem_phase == 3:
-            _nsub_chem_full = max(int(_nsub_chem_full), int(model.rad_cache.get("_cg_hw_nsub_cfull", 1)))
+            _cfull_def = _fct_floor(_dt_chem, _u_ref_full) if (_pass_full_idx and nc >= 4096) else 1
+            _ctrop_def = _fct_floor(_dt_chem, _u_ref_trop) if (_pass_trop_idx and nc >= 4096) else 1
+            _nsub_chem_full = max(int(_nsub_chem_full), int(model.rad_cache.get("_cg_hw_nsub_cfull", _cfull_def)))
             model.rad_cache["_cg_hw_nsub_cfull"] = _nsub_chem_full
-            _nsub_chem_trop = max(int(_nsub_chem_trop), int(model.rad_cache.get("_cg_hw_nsub_ctrop", 1)))
+            _nsub_chem_trop = max(int(_nsub_chem_trop), int(model.rad_cache.get("_cg_hw_nsub_ctrop", _ctrop_def)))
             model.rad_cache["_cg_hw_nsub_ctrop"] = _nsub_chem_trop
     _want_ac_rms = bool(compute_diagnostics)
     has_u_xyz = atmos_mode in ("a", "ac")
@@ -11195,7 +11207,7 @@ def step_aoba_model(
             nc >= 4096
             and bool(cfg.enable_crm_self_distill)
             and model.crm_distill is not None
-            and model.crm_distill.steps_seen < model.crm_distill.warmup_steps
+            and model.crm_distill.steps_seen <= model.crm_distill.warmup_steps
         )
     )
     if _can_super_post_esm:

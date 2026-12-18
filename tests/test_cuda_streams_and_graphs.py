@@ -392,3 +392,67 @@ def test_cuda_graph_pool_tags_isolated_for_uncloned_state_outputs(monkeypatch: p
         assert rt._cg_prep_depth() > 0
         assert rt.should_pin_gpu_workspace(torch.device("cuda:0"), rt.HIGHRES_3D_ELEMS_THRESHOLD * 2) is True
 
+
+def test_cuda_graph_pool_handle_refreshed_on_full_eviction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evicting the last live CUDA Graph in a pool must allocate a fresh pool handle."""
+    import contextlib
+
+    pool_alloc_count = 0
+    captured_pools: list[object] = []
+
+    class _FakeStream:
+        def __init__(self, sid: int = 11) -> None:
+            self.cuda_stream = sid
+
+        def wait_stream(self, _other: object) -> None:
+            return None
+
+    class _FakeGraph:
+        def replay(self) -> None:
+            return None
+
+    def _fake_pool_handle() -> object:
+        nonlocal pool_alloc_count
+        pool_alloc_count += 1
+        return ("pool", pool_alloc_count)
+
+    @contextlib.contextmanager
+    def _fake_graph_ctx(g: _FakeGraph, pool: object = None):
+        captured_pools.append(pool)
+        yield
+
+    monkeypatch.setattr(rt, "resolve_device_index", lambda _d=None: 0)
+    monkeypatch.setattr(rt, "_CUDA_HIGHRES_STREAMING_DEVS", set())
+    monkeypatch.setattr(rt, "_CUDA_GRAPH_CACHE", {})
+    monkeypatch.setattr(rt, "_CUDA_GRAPH_POOL_BY_DEV", {})
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device=0: _FakeStream(101))
+    monkeypatch.setattr(torch.cuda, "device", lambda _d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "stream", lambda _s: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda _d=0: None)
+    monkeypatch.setattr(rt, "_get_cuda_capture_stream", lambda _d: _FakeStream(202))
+    monkeypatch.setattr(torch.cuda.graphs, "graph_pool_handle", _fake_pool_handle)
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", _FakeGraph)
+    monkeypatch.setattr(torch.cuda, "graph", _fake_graph_ctx)
+
+    x = torch.ones(4, dtype=torch.float32)
+    out1 = rt.run_cuda_graph_cached(
+        ("evict_test", 1),
+        [x],
+        lambda ins: [ins[0] + 1.0],
+        pool_tag="evict_pool",
+        max_variants_per_pool=1,
+    )
+    assert float(out1[0][0].item()) == 2.0
+    out2 = rt.run_cuda_graph_cached(
+        ("evict_test", 2),
+        [x],
+        lambda ins: [ins[0] + 2.0],
+        pool_tag="evict_pool",
+        max_variants_per_pool=1,
+    )
+    assert float(out2[0][0].item()) == 3.0
+    assert pool_alloc_count == 2
+    assert captured_pools == [("pool", 1), ("pool", 2)]
+
+

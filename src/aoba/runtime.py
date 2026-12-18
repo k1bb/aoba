@@ -9,6 +9,7 @@ References
 from __future__ import annotations
 
 import fcntl
+import gc
 import itertools
 import math
 import os
@@ -1071,13 +1072,9 @@ def run_cuda_graph_cached(
                         return body_fn(live_inputs)
                 return body_fn(live_inputs)
         # Capture on a dedicated device-local side stream using static cloned input buffers
+        pool_key = (dev_idx, cur_stream_id, str(pool_tag))
         try:
             with torch.cuda.device(dev_idx):
-                pool_key = (dev_idx, cur_stream_id, str(pool_tag))
-                pool = _CUDA_GRAPH_POOL_BY_DEV.get(pool_key)
-                if pool is None:
-                    pool = torch.cuda.graphs.graph_pool_handle()
-                    _CUDA_GRAPH_POOL_BY_DEV[pool_key] = pool
                 with torch.no_grad():
                     static_in = _clone_list_grouped([t.detach() for t in live_inputs])
                     torch.cuda.synchronize(dev_idx)
@@ -1091,8 +1088,25 @@ def run_cuda_graph_cached(
                             and s_old.get("pool_tag") == str(pool_tag)
                             and s_old.get("graph") is not None
                         ]
+                        evicted_any = False
                         while len(superseded) >= max_variants_per_pool:
                             _CUDA_GRAPH_CACHE.pop(superseded.pop(0), None)
+                            evicted_any = True
+                        if evicted_any:
+                            gc.collect()
+                    has_live_pool_graph = any(
+                        s_rem.get("dev_idx") == dev_idx
+                        and s_rem.get("stream_id") == cur_stream_id
+                        and s_rem.get("pool_tag") == str(pool_tag)
+                        and s_rem.get("graph") is not None
+                        for s_rem in _CUDA_GRAPH_CACHE.values()
+                    )
+                    if not has_live_pool_graph:
+                        _CUDA_GRAPH_POOL_BY_DEV.pop(pool_key, None)
+                    pool = _CUDA_GRAPH_POOL_BY_DEV.get(pool_key)
+                    if pool is None:
+                        pool = torch.cuda.graphs.graph_pool_handle()
+                        _CUDA_GRAPH_POOL_BY_DEV[pool_key] = pool
                     cap_stream = _get_cuda_capture_stream(dev_idx)
                     cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
                     with torch.cuda.stream(cap_stream), cuda_graph_capture_prep_region():
@@ -1136,6 +1150,15 @@ def run_cuda_graph_cached(
                     g.replay()
                     return _clone_list_grouped(static_out) if clone_outputs else list(static_out)
         except Exception as exc:
+            has_live_pool_graph = any(
+                s_rem.get("dev_idx") == dev_idx
+                and s_rem.get("stream_id") == cur_stream_id
+                and s_rem.get("pool_tag") == str(pool_tag)
+                and s_rem.get("graph") is not None
+                for s_rem in _CUDA_GRAPH_CACHE.values()
+            )
+            if not has_live_pool_graph:
+                _CUDA_GRAPH_POOL_BY_DEV.pop(pool_key, None)
             print(f"[AOBA CUDA Graph] Capture fallback for {key[0]}: {type(exc).__name__}: {exc}", flush=True)
             slot["failed"] = True
             return body_fn(live_inputs)
