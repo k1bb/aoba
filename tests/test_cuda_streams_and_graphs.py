@@ -151,7 +151,7 @@ def test_cuda_multistream_ocean_overlap_and_pool_isolation(monkeypatch: pytest.M
     ocn_stream_id = int(rt._CUDA_AUX_STREAMS[(0, "ocean")].cuda_stream)
     def_stream_id = int(torch.cuda.default_stream(0).cuda_stream)
     assert ocn_stream_id != def_stream_id
-    assert (0, ocn_stream_id, "ocean") in rt._CUDA_GRAPH_POOL_BY_DEV
+    assert (0, ocn_stream_id, "ocean_bgc") in rt._CUDA_GRAPH_POOL_BY_DEV
     assert (0, def_stream_id, "default") in rt._CUDA_GRAPH_POOL_BY_DEV
     assert torch.allclose(m_seq.atmos.theta_m, m_ov.atmos.theta_m, atol=1.0e-4, rtol=1.0e-4)
     assert m_seq.ogcm is not None and m_ov.ogcm is not None
