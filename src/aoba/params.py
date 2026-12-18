@@ -372,7 +372,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
 _GRID_KEYS: tuple[str, ...] = (
     "glevel", "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
     "crm_nx", "crm_ny", "crm_dx", "dt_host", "n_host_dyn_substeps", "n_crm_dyn_substeps",
-    "rad_stride", "crm_col_chunk", "rad_col_chunk",
+    "rad_stride", "enable_fp16_fast_dynamics", "chem_fct_stride", "crm_col_chunk", "rad_col_chunk",
 )
 _FORCING_KEYS: tuple[str, ...] = (
     "co2_ppmv", "co2_mode", "co2_scenario", "co2_csv_path",
@@ -417,6 +417,7 @@ _ICESHEET_CFG_KEYS: tuple[str, ...] = (
     "enable_dynamic_icesheet", "icesheet_ema_years", "icesheet_accel_factor",
     "icesheet_accel_spinup_years", "icesheet_isostasy_tau_yr",
 )
+_OSSP_CFG_KEYS: tuple[str, ...] = ("enable_async_teacher_crm", "async_teacher_stride")
 _OUTPUT_KEYS: tuple[str, ...] = tuple(OutputConfig.__dataclass_fields__.keys())
 
 
@@ -435,6 +436,7 @@ def extract_current_config_dict(
     }
     for sec, mapping in _MODULE_PARAM_MAP.items():
         data[sec] = {k: getattr(mod, attr) for k, (mod, attr) in mapping.items()}
+    data.setdefault("ossp", {}).update({k: getattr(ac, k) for k in _OSSP_CFG_KEYS})
     return data
 
 
@@ -644,9 +646,10 @@ def build_configs_from_dict(cfg_dict: dict[str, dict[str, Any]], apply_modules: 
     g = cfg_dict.get("grid", {})
     f = cfg_dict.get("forcing", {})
     ic = cfg_dict.get("icesheet", {})
+    os_s = cfg_dict.get("ossp", {})
     o = cfg_dict.get("output", {})
     exp_keys = tuple(sorted(getattr(cfg_dict, "explicit_keys", ())))
-    ac = AOBAConfig(**{**{k: g[k] for k in _GRID_KEYS if k in g}, **{k: f[k] for k in _FORCING_KEYS if k in f}, **{k: ic[k] for k in _ICESHEET_CFG_KEYS if k in ic}, "_explicit_keys": exp_keys})
+    ac = AOBAConfig(**{**{k: g[k] for k in _GRID_KEYS if k in g}, **{k: f[k] for k in _FORCING_KEYS if k in f}, **{k: ic[k] for k in _ICESHEET_CFG_KEYS if k in ic}, **{k: os_s[k] for k in _OSSP_CFG_KEYS if k in os_s}, "_explicit_keys": exp_keys})
     oc = OutputConfig(**{k: o[k] for k in _OUTPUT_KEYS if k in o})
     return ac, oc
 

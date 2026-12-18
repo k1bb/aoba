@@ -1041,7 +1041,8 @@ def run_cuda_graph_cached(
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
     if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
         return body_fn(live_inputs)
-    scoped_key = (dev_idx,) + key
+    cur_stream_id = int(torch.cuda.current_stream(device=dev_idx).cuda_stream) if torch.cuda.is_available() else 0
+    scoped_key = (dev_idx, cur_stream_id) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
         return body_fn(live_inputs)
@@ -1063,7 +1064,7 @@ def run_cuda_graph_cached(
         # Capture on a dedicated device-local side stream using static cloned input buffers
         try:
             with torch.cuda.device(dev_idx):
-                pool_key = (dev_idx, str(pool_tag))
+                pool_key = (dev_idx, cur_stream_id, str(pool_tag))
                 pool = _CUDA_GRAPH_POOL_BY_DEV.get(pool_key)
                 if pool is None:
                     pool = torch.cuda.graphs.graph_pool_handle()
@@ -1146,7 +1147,8 @@ def run_cuda_graph_train_step(
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
     if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
         return train_body_fn(live_inputs)
-    scoped_key = (dev_idx,) + key
+    cur_stream_id = int(torch.cuda.current_stream(device=dev_idx).cuda_stream) if torch.cuda.is_available() else 0
+    scoped_key = (dev_idx, cur_stream_id) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
         return train_body_fn(live_inputs)
@@ -1178,10 +1180,11 @@ def run_cuda_graph_train_step(
                 return out_w
         try:
             with torch.cuda.device(dev_idx):
-                pool = _CUDA_GRAPH_TRAIN_POOL_BY_DEV.get(dev_idx)
+                tr_pool_key = (dev_idx, cur_stream_id)
+                pool = _CUDA_GRAPH_TRAIN_POOL_BY_DEV.get(tr_pool_key)
                 if pool is None:
                     pool = torch.cuda.graphs.graph_pool_handle()
-                    _CUDA_GRAPH_TRAIN_POOL_BY_DEV[dev_idx] = pool
+                    _CUDA_GRAPH_TRAIN_POOL_BY_DEV[tr_pool_key] = pool
                 static_in = _clone_list_grouped([t.detach() for t in live_inputs])
                 torch.cuda.synchronize(dev_idx)
                 cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))

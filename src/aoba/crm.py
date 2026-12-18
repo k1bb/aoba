@@ -56,6 +56,7 @@ from aoba.kernels import (
     mean_2d,
     dispatch_crm_fct_quad_metal,
     dispatch_crm_sgs_metal,
+    get_fp16_fast_dynamics_default,
     run_crm_rk3_hevi_metal,
     solve_tridiagonal_batched,
 )
@@ -527,6 +528,7 @@ def _ws3_horizontal_advect(
     v_bot: torch.Tensor,
     dx: float,
     dy: float,
+    dtau: float = 0.0,
 ) -> torch.Tensor:
     """3rd-order Wicker-Skamarock (2002) upwind-biased horizontal momentum advection.
 
@@ -554,10 +556,16 @@ def _ws3_horizontal_advect(
     q_y_top = torch.roll(q_y_bot, -1, -2)
     v_top = torch.roll(v_bot, -1, -2)
 
-    return (
+    adv_raw = (
         -(u_right * (q_x_right - q) - u_left * (q_x_left - q)) / dx
         - (v_top * (q_y_top - q) - v_bot * (q_y_bot - q)) / dy
     )
+    if dtau > 0.0:
+        u_max = torch.maximum(torch.abs(u_left), torch.abs(u_right))
+        v_max = torch.maximum(torch.abs(v_bot), torch.abs(v_top))
+        cfl_h = torch.clamp((u_max / dx + v_max / dy) * (dtau / 0.85), min=1.0)
+        return adv_raw / cfl_h
+    return adv_raw
 
 
 def _upwind_vertical_advect(
@@ -586,6 +594,7 @@ def _crm_fast_acoustic_hevi_torch(
     dx: float,
     dy: float,
     accum_fluxes: bool,
+    dtau: float,
     rho0: torch.Tensor,
     Thm0: torch.Tensor,
     u0: torch.Tensor,
@@ -641,15 +650,25 @@ def _crm_fast_acoustic_hevi_torch(
 
         fx_k = rho_x * (1.10 * u_next - 0.10 * u_k)
         fy_k = rho_y * (1.10 * v_next - 0.10 * v_k)
-        fTh_x = fx_k * thm_x_eff
-        fTh_y = fy_k * thm_y_eff
+        thm_live = Thm_k / torch.clamp(rho_k, min=1.0e-8)
+        if dtau > 0.0:
+            c_l1 = (torch.abs(u_k) * inv_dx + torch.abs(v_k) * inv_dy) * dtau
+            w_upw = torch.clamp((c_l1 - 0.80) * 2.5, min=0.0, max=1.0)
+            thm_upw_x = torch.where(fx_k >= 0.0, thm_live, torch.roll(thm_live, -1, -1))
+            thm_upw_y = torch.where(fy_k >= 0.0, thm_live, torch.roll(thm_live, -1, -2))
+            thm_fx = thm_x_eff + w_upw * (thm_upw_x - thm_x_eff)
+            thm_fy = thm_y_eff + w_upw * (thm_upw_y - thm_y_eff)
+        else:
+            thm_fx = thm_x_eff
+            thm_fy = thm_y_eff
+        fTh_x = fx_k * thm_fx
+        fTh_y = fy_k * thm_fy
 
         div_h_rho = (fx_k - torch.roll(fx_k, 1, -1)) * inv_dx + (fy_k - torch.roll(fy_k, 1, -2)) * inv_dy
         div_h_Thm = (fTh_x - torch.roll(fTh_x, 1, -1)) * inv_dx + (fTh_y - torch.roll(fTh_y, 1, -2)) * inv_dy
 
         fz_old = torch.zeros_like(w_k)
         fz_old[1:-1] = rho_dw * w_k[1:-1]
-        thm_live = Thm_k / torch.clamp(rho_k, min=1.0e-8)
         w_int_live = w_k[1:-1]
         # Centered live vertical theta_m transport for all acoustic/gravity waves (CFL <= 0.25)
         # to eliminate spurious downward thermal diffusion across the sharp stratospheric d(theta)/dz,
@@ -745,6 +764,7 @@ def step_crm_rk3_hevi(
     clone_out: bool = True,
     n_sub_grp: int = 1,
     dz_w_int_in: torch.Tensor | None = None,
+    enable_fp16_fast: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Advance `(rho_d, u, v, w, theta_m)` over one Split-Explicit RK3-HEVI step `dt_dyn` [s].
 
@@ -807,6 +827,7 @@ def step_crm_rk3_hevi(
             q_n=crm.q_n, q_p=crm.q_p,
             clone_out=clone_out,
             n_sub_grp=n_sub_grp,
+            enable_fp16_fast=enable_fp16_fast,
         )
         crm.rho_d = rho_s
         crm.u = u_s
@@ -882,13 +903,13 @@ def step_crm_rk3_hevi(
             v_u_bot = 0.5 * (v_s_jm1 + torch.roll(v_s_jm1, -1, -1))
             u_v_left = 0.5 * (u_s_im1 + torch.roll(u_s_im1, -1, -2))
 
-            adv_u = _ws3_horizontal_advect(u_s, u_c, v_u_bot, dx, dy)
-            adv_v = _ws3_horizontal_advect(v_s, u_v_left, v_c, dx, dy)
+            adv_u = _ws3_horizontal_advect(u_s, u_c, v_u_bot, dx, dy, dtau=dt_dyn)
+            adv_v = _ws3_horizontal_advect(v_s, u_v_left, v_c, dx, dy, dtau=dt_dyn)
 
             w_ux = 0.5 * (w_s[1:-1] + torch.roll(w_s[1:-1], -1, -1))
             w_vy = 0.5 * (w_s[1:-1] + torch.roll(w_s[1:-1], -1, -2))
-            vadv_u = _upwind_vertical_advect(u_s, w_ux, dz_w_int, dtau=dtau)
-            vadv_v = _upwind_vertical_advect(v_s, w_vy, dz_w_int, dtau=dtau)
+            vadv_u = _upwind_vertical_advect(u_s, w_ux, dz_w_int, dtau=dt_dyn)
+            vadv_v = _upwind_vertical_advect(v_s, w_vy, dz_w_int, dtau=dt_dyn)
 
             if use_3d_pert_cor and f_col_3d is not None:
                 v_c_pert = v_c - mean_2d(v_c, keepdim=True)
@@ -908,13 +929,13 @@ def step_crm_rk3_hevi(
             w_int = w_s[1:-1]
             u_w_left = 0.5 * (u_s_im1[:-1] + u_s_im1[1:])
             v_w_bot = 0.5 * (v_s_jm1[:-1] + v_s_jm1[1:])
-            adv_w_h = _ws3_horizontal_advect(w_int, u_w_left, v_w_bot, dx, dy)
+            adv_w_h = _ws3_horizontal_advect(w_int, u_w_left, v_w_bot, dx, dy, dtau=dt_dyn)
             dw_dz_dn = (w_int - w_s[:-2]) / dz_c[:-1]
             dw_dz_up = (w_s[2:] - w_int) / dz_c[1:]
             w_pos = torch.clamp(w_int, min=0.0)
             w_neg = torch.clamp(w_int, max=0.0)
-            w_pos_eff = w_pos / torch.clamp(w_pos * (dtau / 0.50) / dz_c[:-1], min=1.0)
-            w_neg_eff = w_neg / torch.clamp((-w_neg) * (dtau / 0.50) / dz_c[1:], min=1.0)
+            w_pos_eff = w_pos / torch.clamp(w_pos * (dt_dyn / 0.50) / dz_c[:-1], min=1.0)
+            w_neg_eff = w_neg / torch.clamp((-w_neg) * (dt_dyn / 0.50) / dz_c[1:], min=1.0)
             adv_w_v = -(w_pos_eff * dw_dz_dn + w_neg_eff * dw_dz_up)
             tend_w_slow = adv_w_h + adv_w_v + dw_sgs[1:-1]
             tend_Thm_slow = dThm_sgs
@@ -946,7 +967,7 @@ def step_crm_rk3_hevi(
 
             accum_stage = stage_idx == 2
             rho_s, Thm_s, u_s, v_s, w_s, fx_acc, fy_acc, fz_acc = _crm_fast_acoustic_hevi_torch(
-                n_ac, dt_ac, beta_hevi, C.GRAVITY, dx, dy, accum_stage,
+                n_ac, dt_ac, beta_hevi, C.GRAVITY, dx, dy, accum_stage, dt_dyn,
                 rho0, Thm0, u0, v0, w0,
                 rho_x, rho_y, rtot_x_inv, rtot_y_inv, thm_x_eff, thm_y_eff,
                 pres_s, dp_dThm_s, Thm_s, q_load,
@@ -1544,6 +1565,7 @@ def step_crm_physics_and_dynamics(
             float(dt_crm), int(n_dyn_substeps), float(tau_sp_mom), mp_key,
             float(crm.dx), float(crm.dy), bool(enable_2d_crm_cmt),
             int(os.environ.get("AOBA_CRM_MOIST_SUBCYCLES", "0") or 0),
+            bool(get_fp16_fast_dynamics_default()),
         )
         n_core = len(_core_crm_names)
         n_opt_c = len(_opt_crm_present)
@@ -1642,11 +1664,11 @@ def _resolve_crm_adv_dt_cap(is_2d_crm: bool, z_crm_top: float, dx_min: float) ->
         dt_cap_base = 17.5 if is_meso_top else (24.0 if is_trop_lid else 25.0)
         u_ref_cfl = 110.0 if is_meso_top else (70.0 if is_trop_lid else 90.0)
         return min(dt_cap_base, 0.85 * dx_min / u_ref_cfl)
-    # 3D CRMs apply per-column Galilean midpoint shifts in both x and y, so post-Galilean
-    # half-span wind plus convective updraft shear obeys L1 advective CFL at dt_cap_3d <= 24.0 s
-    # on tropospheric-lid domains (<= 35 km, u_l1_3d = 44.2 m/s, FCT_L1_lim = 52.1 m/s at dx = 1250 m).
-    dt_cap_3d = 17.5 if is_meso_top else (24.0 if is_trop_lid else 25.0)
-    u_l1_3d = 88.0 if is_meso_top else (44.2 if is_trop_lid else 68.0)
+    # 3D CRMs apply Courant-limited WS3 momentum advection and FCT substepping when dt_adv > 24 s,
+    # allowing tropospheric-lid (<= 35 km) RK3-HEVI dynamics to run safely at n_sub=16 (dt_cap_3d=45 s)
+    # while finer grids scale proportionally with dx_min.
+    dt_cap_3d = 17.5 if is_meso_top else (45.0 if is_trop_lid else 25.0)
+    u_l1_3d = 88.0 if is_meso_top else (23.5 if is_trop_lid else 68.0)
     return min(dt_cap_3d, 0.85 * dx_min / u_l1_3d)
 
 
@@ -2010,87 +2032,100 @@ def _step_crm_physics_and_dynamics_impl(
                 else:
                     fy_mean = fx_mean
             dt_adv = dt_sub * float(k_cnt)
-            if use_2m_mp and crm.n_c is not None and crm.n_i is not None:
-                if use_metal_crm:
-                    crm.q_n, crm.q_p, crm.n_c, crm.n_i = dispatch_crm_fct_quad_metal(
-                        crm.q_n, crm.q_p, crm.n_c, crm.n_i, rho_start, crm.rho_d,
-                        fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
+            dt_fct_cap_3d = min(18.0, 0.85 * min(crm.dx, crm.dy) / 58.0) if (nx > 1 and ny > 1) else dt_adv
+            n_fct = max(1, int(math.ceil(dt_adv / max(dt_fct_cap_3d, 0.1)))) if (nx > 1 and ny > 1) else 1
+            dt_fct = dt_adv / float(n_fct)
+            drho_fct = (crm.rho_d - rho_start) if n_fct > 1 else None
+            for fct_i in range(n_fct):
+                if n_fct == 1:
+                    ro_f, rn_f = rho_start, crm.rho_d
+                else:
+                    assert drho_fct is not None
+                    ro_f = rho_start if fct_i == 0 else (rho_start + (float(fct_i) / float(n_fct)) * drho_fct)
+                    rn_f = crm.rho_d if (fct_i == n_fct - 1) else (rho_start + (float(fct_i + 1) / float(n_fct)) * drho_fct)
+                if use_2m_mp and crm.n_c is not None and crm.n_i is not None:
+                    if use_metal_crm:
+                        crm.q_n, crm.q_p, crm.n_c, crm.n_i = dispatch_crm_fct_quad_metal(
+                            crm.q_n, crm.q_p, crm.n_c, crm.n_i, ro_f, rn_f,
+                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct,
+                            clone_out=not no_clone_pp,
+                        )
+                    else:
+                        crm.q_n = fct_advect_3d(crm.q_n, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        crm.q_p = fct_advect_3d(crm.q_p, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        crm.n_c = fct_advect_3d(crm.n_c, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        crm.n_i = fct_advect_3d(crm.n_i, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                elif use_6c_mp:
+                    if use_metal_crm:
+                        has_rsg_q = (crm.q_r is not None and crm.q_s is not None and crm.q_g is not None)
+                        has_ci_n = (crm.n_c is not None and crm.n_i is not None)
+                        has_rsg_n = (crm.n_r is not None and crm.n_s is not None and crm.n_g is not None)
+                        if has_rsg_q:
+                            assert crm.q_r is not None and crm.q_s is not None and crm.q_g is not None
+                            qs_in: list[torch.Tensor] = [crm.q_n, crm.q_c, crm.q_i, crm.q_r, crm.q_s, crm.q_g]
+                            if has_ci_n:
+                                assert crm.n_c is not None and crm.n_i is not None
+                                qs_in.extend([crm.n_c, crm.n_i])
+                            if has_rsg_n:
+                                assert crm.n_r is not None and crm.n_s is not None and crm.n_g is not None
+                                qs_in.extend([crm.n_r, crm.n_s, crm.n_g])
+                            qs_out = dispatch_crm_fct_multi_metal(
+                                tuple(qs_in), ro_f, rn_f,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct,
+                                clone_out=not no_clone_pp,
+                            )
+                            crm.q_n, crm.q_c, crm.q_i, crm.q_r, crm.q_s, crm.q_g = qs_out[:6]
+                            idx_next = 6
+                            if has_ci_n:
+                                crm.n_c, crm.n_i = qs_out[idx_next], qs_out[idx_next + 1]
+                                idx_next += 2
+                            if has_rsg_n:
+                                crm.n_r, crm.n_s, crm.n_g = qs_out[idx_next], qs_out[idx_next + 1], qs_out[idx_next + 2]
+                            if fct_i == n_fct - 1:
+                                if qp_ws is not None:
+                                    torch.add(crm.q_r, crm.q_s, out=qp_ws)
+                                    qp_ws.add_(crm.q_g)
+                                    crm.q_p = qp_ws
+                                else:
+                                    crm.q_p = crm.q_r + crm.q_s + crm.q_g
+                        else:
+                            qs_in_46: list[torch.Tensor] = [crm.q_n, crm.q_p, crm.q_c, crm.q_i]
+                            if has_ci_n:
+                                assert crm.n_c is not None and crm.n_i is not None
+                                qs_in_46.extend([crm.n_c, crm.n_i])
+                            qs_out_46 = dispatch_crm_fct_multi_metal(
+                                tuple(qs_in_46), ro_f, rn_f,
+                                fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct,
+                                clone_out=not no_clone_pp,
+                            )
+                            crm.q_n, crm.q_p, crm.q_c, crm.q_i = qs_out_46[:4]
+                            if has_ci_n:
+                                crm.n_c, crm.n_i = qs_out_46[4], qs_out_46[5]
+                    else:
+                        crm.q_n = fct_advect_3d(crm.q_n, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        crm.q_c = fct_advect_3d(crm.q_c, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        crm.q_i = fct_advect_3d(crm.q_i, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        if crm.q_r is not None and crm.q_s is not None and crm.q_g is not None:
+                            crm.q_r = fct_advect_3d(crm.q_r, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                            crm.q_s = fct_advect_3d(crm.q_s, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                            crm.q_g = fct_advect_3d(crm.q_g, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                            if fct_i == n_fct - 1:
+                                crm.q_p = crm.q_r + crm.q_s + crm.q_g
+                        else:
+                            crm.q_p = fct_advect_3d(crm.q_p, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                        for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
+                            _nv = getattr(crm, _na, None)
+                            if _nv is not None:
+                                setattr(crm, _na, fct_advect_3d(_nv, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct))
+                elif use_metal_crm:
+                    crm.q_n, crm.q_p = dispatch_crm_fct_pair_metal(
+                        crm.q_n, crm.q_p, ro_f, rn_f,
+                        fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct,
                         clone_out=not no_clone_pp,
                     )
                 else:
-                    crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    crm.n_c = fct_advect_3d(crm.n_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    crm.n_i = fct_advect_3d(crm.n_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-            elif use_6c_mp:
-                if use_metal_crm:
-                    has_rsg_q = (crm.q_r is not None and crm.q_s is not None and crm.q_g is not None)
-                    has_ci_n = (crm.n_c is not None and crm.n_i is not None)
-                    has_rsg_n = (crm.n_r is not None and crm.n_s is not None and crm.n_g is not None)
-                    if has_rsg_q:
-                        assert crm.q_r is not None and crm.q_s is not None and crm.q_g is not None
-                        qs_in: list[torch.Tensor] = [crm.q_n, crm.q_c, crm.q_i, crm.q_r, crm.q_s, crm.q_g]
-                        if has_ci_n:
-                            assert crm.n_c is not None and crm.n_i is not None
-                            qs_in.extend([crm.n_c, crm.n_i])
-                        if has_rsg_n:
-                            assert crm.n_r is not None and crm.n_s is not None and crm.n_g is not None
-                            qs_in.extend([crm.n_r, crm.n_s, crm.n_g])
-                        qs_out = dispatch_crm_fct_multi_metal(
-                            tuple(qs_in), rho_start, crm.rho_d,
-                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            clone_out=not no_clone_pp,
-                        )
-                        crm.q_n, crm.q_c, crm.q_i, crm.q_r, crm.q_s, crm.q_g = qs_out[:6]
-                        idx_next = 6
-                        if has_ci_n:
-                            crm.n_c, crm.n_i = qs_out[idx_next], qs_out[idx_next + 1]
-                            idx_next += 2
-                        if has_rsg_n:
-                            crm.n_r, crm.n_s, crm.n_g = qs_out[idx_next], qs_out[idx_next + 1], qs_out[idx_next + 2]
-                        if qp_ws is not None:
-                            torch.add(crm.q_r, crm.q_s, out=qp_ws)
-                            qp_ws.add_(crm.q_g)
-                            crm.q_p = qp_ws
-                        else:
-                            crm.q_p = crm.q_r + crm.q_s + crm.q_g
-                    else:
-                        qs_in_46: list[torch.Tensor] = [crm.q_n, crm.q_p, crm.q_c, crm.q_i]
-                        if has_ci_n:
-                            assert crm.n_c is not None and crm.n_i is not None
-                            qs_in_46.extend([crm.n_c, crm.n_i])
-                        qs_out_46 = dispatch_crm_fct_multi_metal(
-                            tuple(qs_in_46), rho_start, crm.rho_d,
-                            fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                            clone_out=not no_clone_pp,
-                        )
-                        crm.q_n, crm.q_p, crm.q_c, crm.q_i = qs_out_46[:4]
-                        if has_ci_n:
-                            crm.n_c, crm.n_i = qs_out_46[4], qs_out_46[5]
-                else:
-                    crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    crm.q_c = fct_advect_3d(crm.q_c, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    crm.q_i = fct_advect_3d(crm.q_i, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    if crm.q_r is not None and crm.q_s is not None and crm.q_g is not None:
-                        crm.q_r = fct_advect_3d(crm.q_r, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                        crm.q_s = fct_advect_3d(crm.q_s, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                        crm.q_g = fct_advect_3d(crm.q_g, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                        crm.q_p = crm.q_r + crm.q_s + crm.q_g
-                    else:
-                        crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                    for _na in ("n_c", "n_i", "n_r", "n_s", "n_g"):
-                        _nv = getattr(crm, _na, None)
-                        if _nv is not None:
-                            setattr(crm, _na, fct_advect_3d(_nv, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv))
-            elif use_metal_crm:
-                crm.q_n, crm.q_p = dispatch_crm_fct_pair_metal(
-                    crm.q_n, crm.q_p, rho_start, crm.rho_d,
-                    fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv,
-                    clone_out=not no_clone_pp,
-                )
-            else:
-                crm.q_n = fct_advect_3d(crm.q_n, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
-                crm.q_p = fct_advect_3d(crm.q_p, rho_start, crm.rho_d, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_adv)
+                    crm.q_n = fct_advect_3d(crm.q_n, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
+                    crm.q_p = fct_advect_3d(crm.q_p, ro_f, rn_f, fx_mean, fy_mean, fz_mean, crm.dx, crm.dy, dz_fct, dt_fct)
             s_idx += k_cnt
         if no_clone_pp and _detach_ws_out:
             # Detach CRM tensors from shared RK3-HEVI & FCT workspace buffers once after all substeps finish

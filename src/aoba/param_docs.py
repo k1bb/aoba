@@ -66,6 +66,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "放射計算を呼び出すステップ間隔 [-]。5 で 1 時間ごと（dt_host=720 s 時）。",
         "en": "Radiation call interval in host steps [-] (5 = hourly radiative updates at dt_host = 720 s).",
     },
+    "enable_fp16_fast_dynamics": {
+        "ja": "CRM およびホスト SCVT の高速音波・HEVI 陽的時間積分ピンポン状態配列に摂動形式 FP16（half）を使用し、各ステージ終端・Zalesak FCT 連続式を float32 で厳密再構成して DRAM 帯域を削減する高速化フラグ [-]（既定 true）。",
+        "en": "Enable perturbation-form FP16 (half) fast acoustic ping-pong state buffers in CRM and host SCVT solvers with exact float32 stage-end and Zalesak FCT mass continuity reconstruction [-] (default true).",
+    },
+    "chem_fct_stride": {
+        "ja": "受動的エアロゾル・化学トレーサー（ダスト・エアロゾル・オゾン・NOₓ）に対するホスト水平/鉛直 FCT 移流のサブサイクル間隔（ステップ数、≥1; 既定 2）。水物質 q_n/q_p/q_c/q_i および予報 CO₂ は設定に関わらず毎ステップ移流する。",
+        "en": "Host FCT transport subcycling stride [host steps] (>=1, default 2) for passive aerosol/chemical tracers (dust, aerosols, O₃, NOₓ); core moisture (q_n, q_p, q_c, q_i) and prognostic CO₂ always advect every step.",
+    },
     "crm_col_chunk": {
         "ja": "CRM 計算時の GPU/CPU メモリ制御チャンク幅 [カラム数]。0（既定）で NVIDIA CUDA / Apple Silicon MPS の VRAM 容量に応じ最速・安全幅を自動選択し、正値で明示的な上限値を指定できる（計算精度には影響しない）。",
         "en": "Column batch chunk size [columns] for CRM memory control; 0 (default) auto-selects the fastest VRAM-safe batch size on NVIDIA CUDA and Apple Silicon MPS, while positive values impose an explicit upper bound without altering numerical results.",
@@ -1212,7 +1220,9 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "diff_ratio_hdo": {"ja": "軽水 H₂¹⁶O に対する HDO の空気中分子拡散係数比 D/D' [-]（1.0251）。", "en": "Molecular diffusivity ratio D(H₂¹⁶O)/D(HDO) [-] (1.0251) in air."},
 
     # =========================================================================
-    # [ossp] (1)
+    # [ossp] (3)
     # =========================================================================
     "crm_distill_closure_version": {"ja": "OSSP CRM 学習チェックポイント互換性を管理するクロージャ仕様バージョン番号 [-]。", "en": "Closure specification version integer [-] ensuring OSSP checkpoint semantic compatibility."},
+    "enable_async_teacher_crm": {"ja": "ウォームアップ後に OSSP 教師 3D CRM 積分を専用 CUDA ストリーム上へ分離し、ホスト Student 推論・陸面・海洋と並列パイプライン実行する [-]（既定 true）。", "en": "Run post-warmup OSSP 3D Teacher CRM integration asynchronously on a dedicated CUDA stream overlapped with Student inference, surface, and ocean steps [-] (default true)."},
+    "async_teacher_stride": {"ja": "ウォームアップ後の OSSP シャドウ教師 3D CRM 実行間隔（ホストステップ数、≥1; 既定 2）。", "en": "Host step interval (>=1, default 2) between post-warmup OSSP shadow 3D Teacher CRM updates."},
 }

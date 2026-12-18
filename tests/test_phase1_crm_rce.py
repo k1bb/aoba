@@ -152,7 +152,7 @@ def test_crm_trop_lid_substep_and_shear_conservation() -> None:
         vg_lid = _get_crm_lid_vgrid(vg_full, 46)
         assert float(_crm_mod._resolve_crm_adv_dt_cap(True, float(vg_lid.zeta_w[46].item()), 2000.0)) == 24.0
         assert float(_crm_mod._resolve_crm_adv_dt_cap(True, float(vg_full.zeta_w[64].item()), 2000.0)) < 16.0
-        assert abs(float(_crm_mod._resolve_crm_adv_dt_cap(False, 28000.0, 1250.0)) - 24.0) < 1.0e-6
+        assert abs(float(_crm_mod._resolve_crm_adv_dt_cap(False, 28000.0, 1250.0)) - 45.0) < 1.0e-6
         assert float(_crm_mod._resolve_crm_adv_dt_cap(False, 90000.0, 1250.0)) < 16.0
 
         crm = build_discrete_hydrostatic_rcemip_crm(
@@ -212,6 +212,85 @@ def test_crm_trop_lid_substep_and_shear_conservation() -> None:
         wat1 = float((crm.rho_d * (crm.q_n + crm.q_p) * dz_4d).sum().item()) + precip_cum
         assert abs(dry1 - dry0) / dry0 < 1.0e-4, f"Dry mass drift on {dev}: {abs(dry1 - dry0) / dry0}"
         assert abs(wat1 - wat0) / max(wat0, 1.0e-6) < 1.0e-4, f"Water drift on {dev}: {abs(wat1 - wat0) / wat0}"
+
+
+def test_crm_3d_extreme_shear_n16_conservation() -> None:
+    """Verify 3D Courant-guarded WS3 + Courant-blended theta_m + FCT substepping at n_sub=16."""
+    import math
+
+    for dev in _available_devices():
+        vg_full = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=dev, dtype=torch.float32)
+        vg_lid = _get_crm_lid_vgrid(vg_full, 44)
+
+        # Part A: Full physics + 6-class 2M microphysics + FCT conservation under strong 3D jet shear
+        crm = build_discrete_hydrostatic_rcemip_crm(
+            vg_lid, n_col=1, ny=24, nx=24, dx=1250.0, dy=1250.0, pert_amplitude_k=0.25
+        )
+        nz, n_col, ny, nx = crm.rho_d.shape
+        z_frac = torch.linspace(0.0, 1.0, nz, device=dev, dtype=torch.float32).view(nz, 1, 1, 1)
+        x_ph = torch.linspace(0.0, 2.0 * math.pi, nx, device=dev, dtype=torch.float32).view(1, 1, 1, nx)
+        y_ph = torch.linspace(0.0, 2.0 * math.pi, ny, device=dev, dtype=torch.float32).view(1, 1, ny, 1)
+        crm.u = (-15.0 + 70.0 * z_frac) + 6.0 * torch.sin(x_ph) * torch.cos(y_ph)
+        crm.v = (-15.0 + 40.0 * z_frac) + 6.0 * torch.cos(x_ph) * torch.sin(y_ph)
+        crm.w[1:-1] = 4.0 * torch.sin(x_ph) * torch.sin(y_ph) * torch.sin(math.pi * z_frac[:-1])
+        crm.q_c[:, :, 8:16, 8:16] = 6.0e-4
+        crm.q_n = crm.q_v + crm.q_c + crm.q_i
+
+        dz_4d = vg_lid.dzeta_c.view(nz, 1, 1, 1)
+        dry0 = float((crm.rho_d * dz_4d).sum().item())
+        wat0 = float((crm.rho_d * (crm.q_n + crm.q_p) * dz_4d).sum().item())
+        zeros_2d = torch.zeros((nz, n_col), device=dev, dtype=torch.float32)
+
+        call_cnt = [0]
+        orig_rk3 = _crm_mod.step_crm_rk3_hevi
+
+        def _counted_rk3(*args, **kwargs):
+            call_cnt[0] += 1
+            return orig_rk3(*args, **kwargs)
+
+        _crm_mod.step_crm_rk3_hevi = _counted_rk3
+        precip_cum = 0.0
+        try:
+            for _ in range(2):
+                sp = _step_crm_physics_and_dynamics_impl(
+                    crm=crm,
+                    vgrid=vg_lid,
+                    dt_crm=720.0,
+                    n_dyn_substeps=16,
+                    dtheta_m_ls_dt=zeros_2d,
+                    dq_n_ls_dt=zeros_2d,
+                    sfc_fluxes=None,
+                    rad_heating_k_s=zeros_2d,
+                    microphysics_scheme="six_class_2m",
+                )
+                precip_cum += float((sp.precip_rain + sp.precip_snow).sum().item()) * float(ny * nx) * 720.0
+        finally:
+            _crm_mod.step_crm_rk3_hevi = orig_rk3
+
+        assert call_cnt[0] == 32, f"Expected n_sub=16 per 720s step (32 total), got {call_cnt[0]}"
+        for t in (crm.rho_d, crm.theta_m, crm.q_n, crm.q_p, crm.u, crm.v, crm.w):
+            assert torch.isfinite(t).all()
+        for q in (crm.q_n, crm.q_p, crm.q_v, crm.q_c, crm.q_i):
+            assert float(q.min().item()) >= 0.0
+        dry1 = float((crm.rho_d * dz_4d).sum().item())
+        wat1 = float((crm.rho_d * (crm.q_n + crm.q_p) * dz_4d).sum().item()) + precip_cum
+        assert abs(dry1 - dry0) / dry0 < 1.0e-5, f"3D dry mass drift on {dev}: {abs(dry1 - dry0) / dry0}"
+        assert abs(wat1 - wat0) / max(wat0, 1.0e-6) < 1.0e-4, f"3D water drift on {dev}: {abs(wat1 - wat0) / wat0}"
+
+        # Part B: Extreme super-shear dynamical stress test on RK3-HEVI (C_L1 > 3.5 at dt_dyn = 45 s)
+        crm_s = build_discrete_hydrostatic_rcemip_crm(
+            vg_lid, n_col=1, ny=24, nx=24, dx=1250.0, dy=1250.0, pert_amplitude_k=0.25
+        )
+        crm_s.u = (-15.0 + 110.0 * z_frac) + 6.0 * torch.sin(x_ph) * torch.cos(y_ph)
+        crm_s.v = (-20.0 + 105.0 * z_frac) + 6.0 * torch.cos(x_ph) * torch.sin(y_ph)
+        crm_s.w[1:-1] = 8.0 * torch.sin(x_ph) * torch.sin(y_ph) * torch.sin(math.pi * z_frac[:-1])
+        dry_s0 = float((crm_s.rho_d * dz_4d).sum().item())
+        for _ in range(16):
+            step_crm_rk3_hevi(crm_s, vg_lid, dt_dyn=45.0)
+        for t in (crm_s.rho_d, crm_s.theta_m, crm_s.u, crm_s.v, crm_s.w):
+            assert torch.isfinite(t).all()
+        dry_s1 = float((crm_s.rho_d * dz_4d).sum().item())
+        assert abs(dry_s1 - dry_s0) / dry_s0 < 1.0e-5, f"3D super-shear dry mass drift on {dev}: {abs(dry_s1 - dry_s0) / dry_s0}"
 
 
 if __name__ == "__main__":
