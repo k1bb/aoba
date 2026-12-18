@@ -6804,8 +6804,8 @@ def step_aoba_model(
     def _fct_floor(dt_s: float, u_r: float) -> int:
         return max(1, int(math.ceil(1.882 * abs(float(dt_s)) * float(u_r) / max(float(dc_min), 1.0))))
 
-    _u_ref_full = 165.0 if float(cfg.z_top) >= 68000.0 else 110.0
-    _u_ref_trop = 85.0
+    _u_ref_full = 120.0 if float(cfg.z_top) >= 68000.0 else 85.0
+    _u_ref_trop = 65.0
     if _use_cg_hdyn and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device):
         _hw_shape = (nz, nc, round(float(dt), 3))
         if model.rad_cache.get("_cg_hdyn_hw_shape") != _hw_shape:
