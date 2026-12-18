@@ -5,8 +5,8 @@ backend-path = ["scripts"]
 
 [project]
 name = "aoba"
-version = "2.0.1"
-description = "AOBA (Ab initio Ocean-Biosphere-Atmosphere model): A GPU-native superparameterized global Earth System Model coupled with eco-evolutionary optimality (EEO) vegetation."
+version = "3.0.0"
+description = "AOBA (Ab initio Ocean-Biosphere-Atmosphere model): A GPU-native superparameterized 3D CRM global Earth System Model coupled with eco-evolutionary optimality (EEO) vegetation and endogenous socioeconomics (HESM)."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
@@ -21,7 +21,14 @@ dependencies = [
     "zarr>=3.0.8",
     "netcdf4>=1.6",
     "matplotlib>=3.7",
+    "transformers>=4.50",
+    "safetensors>=0.4",
+    "huggingface-hub>=0.27",
 ]
+
+[project.urls]
+Repository = "https://github.com/k1bb/aoba"
+Preprint = "https://doi.org/10.21203/rs.3.rs-12146859/v1"
 
 [tool.setuptools.packages.find]
 where = ["src"]

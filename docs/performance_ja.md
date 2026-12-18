@@ -42,7 +42,7 @@ $$
 3. **粗格子・早期乾燥レジーム（$H = 3{,}000\text{–}4{,}000\ \mathrm{m}$）**: $H = 3{,}000\ \mathrm{m}$ の $L = 96\ \mathrm{km}$ および $H = 4{,}000\ \mathrm{m}$ の $L = 32\ \mathrm{km}$ を含む全 $10$ ケースで強い乾燥化と自己組織化が進行する（$\overline{f}_{<30} = 0.2947\text{–}0.5537$）。
 4. **乾燥パッチの等方性**: $16 \times 16$ 格子以上（$H \le 4{,}000\ \mathrm{m}$, $L \ge 64\ \mathrm{km}$）のすべての自己組織化ケースで $|\Delta r_{\mathrm{diag}}| \le 0.0302$（$H \le 3{,}000\ \mathrm{m}$ では $|\Delta r_{\mathrm{diag}}| \le 0.0285$）となり、等方的な円形乾燥パッチが得られている。
 
-これらのレジーム構造に基づき、AOBA 結合版の埋め込み 3D CRM 標準構成として $40 \times 40$ 格子・$\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$（$L = 50\ \mathrm{km}$）を採用した（両図中の緑星）。この動作点は $H = 1{,}500\text{–}1{,}750\ \mathrm{m}$ の Line II 遷移帯および $H \ge 3{,}000\ \mathrm{m}$ の小領域人工乾燥域の双方から十分に離れた細格子・散乱レジームに位置する。
+これらのレジーム構造から、$H \le 1{,}500\ \mathrm{m}$ の細格子側で人工的な早期乾燥化を回避できることが確認された。AOBA v3 では結合版標準 3D CRM 構成として $H = 1{,}500\text{–}1{,}750\ \mathrm{m}$ の Line II 遷移境界から十分内側に位置する $\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$・$24 \times 24$ 格子（$L = 30\ \mathrm{km}$）を標準採用し、あわせて $40 \times 40$ 格子（$L = 50\ \mathrm{km}$、両図中の緑星）を参照構成として維持している。
 
 ### 1.3 全 37 ケース Day 50 結果一覧
 
@@ -100,13 +100,38 @@ python scripts/plot_yanase2020_regime.py \
 
 ---
 
-## 2. 全球結合モデル（`AG6z64 + OG7z64`）＋ $40 \times 40$ 3D CRM 実行性能
+## 2. V3 標準本番スループット（`AG6z64 + OG7z64`, `24×24` 3D CRM, 保存的水同位体有効）
 
-### 2.1 ベンチマーク構成
+### 2.1 V3 高速化構成と実測スループット
+
+AOBA `v3.0.0` では、コンパクトな $24 \times 24$（$\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$）3D CRM を標準としつつ、`ocean_stride = 6`、`enable_fp16_fast_dynamics = true`（FP16 音波サブステップ）、`chem_fct_stride = 2`、非同期 OSSP 教師実行（`enable_async_teacher_crm = true`, `async_teacher_stride = 2`）、およびホスト水循環厳密保存の水同位体（`enable_water_isotopes = true`）を標準有効化している。
+
+プロセス分離ベンチマーク（ウォームアップ $54$ ステップ、本計測 $60$ ステップ；全構成 finite；A100 は `AOBA_CUDA_FAST_MATH=1`、Mac は `mps`、`enable_water_isotopes = true`）：
+
+| 構成ラベル | 3D CRM 格子 | `crm_distill_stride` | NVIDIA A100-40GB ($\mathrm{ms/step}$) | NVIDIA A100-40GB ($\mathrm{SYPD}$) | A100 ピーク確保 / 実測 VRAM ($\mathrm{GB}$) | Apple M4 Pro ($\mathrm{ms/step}$) | Apple M4 Pro ($\mathrm{SYPD}$) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `opt_24x24_p8_s2_o6`（**V3 標準**） | `24×24` | 5121 | **122.43** | **16.112** | 17.71 / 25.41 | **718.69** | **2.745** |
+| `opt_24x24_p4_s2_o6`（高速間引き） | `24×24` | 10241 | **93.98** | **20.990** | 17.90 / 25.54 | **459.03** | **4.297** |
+| `opt_32x32_p8_s2_o6` | `32×32` | 5121 | 136.11 | 14.493 | 17.92 / 25.80 | — | — |
+| `opt_40x40_p8_s2_o6` | `40×40` | 5121 | 154.19 | 12.794 | 18.18 / 26.10 | — | — |
+
+### 2.2 複数日 CUDA Graph 連続安定性および HESM 検証（A100-40GB）
+
+NVIDIA A100-40GB 上での 600 ステップ（$\Delta t = 720\ \mathrm{s}$ で模擬 5 日間、`enable_water_isotopes = true`、CUDA Graph キャプチャフォールバック 0 件・OOM 0 件・不正メモリアクセス 0 件）：
+
+- `opt_24x24_p8_s2_o6`（`stride = 5121`）：`finite = true`、定常速度 `142.51 ms/step`（**`13.842 SYPD`**）、割当 VRAM `15.75 GB`（120 ステップ目）→ `16.09 GB`（600 ステップ目）、実測消費 VRAM `24.99 GB`。
+- `opt_24x24_p4_s2_o6`（`stride = 10241`）：`finite = true`、定常速度 `129.91 ms/step`（**`15.184 SYPD`**）、割当 VRAM `15.95 GB`（120 ステップ目）→ `16.26 GB`（600 ステップ目）、実測消費 VRAM `26.58 GB`。
+- HESM 結合スモーク（`enable_socioecon = true`, `socioecon_n_nations = 12`, 36 ステップ, `enable_water_isotopes = true`）：`finite = true`、実測消費 VRAM `24.78 GB`。
+
+---
+
+## 3. 参照記録：`AG6z64 + OG7z64` ＋ $40 \times 40$ 3D CRM 詳細プロファイル（v2 基準）
+
+### 3.1 ベンチマーク構成
 
 結合版スループットは `scripts/profile_g6_3dcrm.py` により、全球大気（`glevel = 6`, $40{,}962$ 列, `nz = 64`, `dt_host = 720 s`）・3D 海洋（`ocean_glevel = 7`）・オンライン自己蒸留超パラメータ化（OSSP）・3D TICA 放射（`rad_stride = 5`）に $40 \times 40$ 3D CRM（$\Delta x_{\mathrm{CRM}} = 1{,}250\ \mathrm{m}$, `k_top_crm_sp = 44`, `crm_sfc_tiles = 4`）を結合して計測した。実効速度 $\mathrm{SYPD}$ は 1 年あたり $365$ 日（$43{,}800$ ステップ）換算の 1 日あたり積分年数である。
 
-### 2.2 ハードウェア別スループット（Suite 1）
+### 3.2 ハードウェア別スループット（Suite 1）
 
 #### NVIDIA A100-SXM4-40GB（`cuda:0`, 108 SMs, 39.5 GB）
 
@@ -137,7 +162,7 @@ python scripts/plot_yanase2020_regime.py \
 | `N16_6c2m` | 16 | 2561 | `six_class_2m` | 971.75 | 2.030 |
 | `N16_2m` | 16 | 2561 | `two_moment` | 958.57 | 2.058 |
 
-### 2.3 コンポーネント別同期計算時間内訳（Suite 2, $N_{\mathrm{pool}} = 16$, `six_class_2m`, CUDA Graph OFF）
+### 3.3 コンポーネント別同期計算時間内訳（Suite 2, $N_{\mathrm{pool}} = 16$, `six_class_2m`, CUDA Graph OFF）
 
 | コンポーネント | NVIDIA A100 ($\mathrm{ms/step}$) | A100 比率 | Apple M4 Pro ($\mathrm{ms/step}$) | M4 Pro 比率 | 呼出回数/step |
 | :--- | ---: | ---: | ---: | ---: | ---: |

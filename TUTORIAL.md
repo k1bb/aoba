@@ -1,27 +1,30 @@
-# AOBA v1.2.0 Quick-Start Tutorial for Interactive Trial
+# AOBA v3.0.0 Quick-Start Tutorial for Interactive Trial
 
-This five-minute tutorial reproduces a coupled Earth system simulation inside **AOBA Studio** from a fresh clone on a personal computer (an Apple Silicon Mac with ≥ 16 GB unified memory, a Linux/Windows workstation with an NVIDIA CUDA GPU of ≥ 12 GB VRAM, or a CPU fallback for low-resolution demonstration).
+This five-minute tutorial reproduces a coupled Earth system simulation inside **AOBA Studio** from a fresh clone on a personal computer (an Apple Silicon Mac with ≥ 16 GB unified memory, a Linux/Windows workstation with an NVIDIA CUDA GPU of ≥ 12 GB VRAM, or a CPU fallback for low-resolution demonstration), including the optional endogenous socioeconomics and local-Gemma national governance module (HESM).
+
+> **Description Paper Preprint**: Keiichi Hashimoto (2026), *An Earth system model built in a week by a graduate student using AI*, Research Square, [https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1).
 
 ---
 
 ## Prerequisites
 
-- **Python ≥ 3.11** (or [`uv`](https://docs.astral.sh/uv/getting-started/installation/))
-- Internet access during first-time setup to download public `Earth2014` 5-arc-minute global elevation/bathymetry grids (~74 MB total) and inspect packages (`torch`, `numpy`, `scipy`, `xarray`, `zarr`, `netcdf4`, `matplotlib`; optional `cartopy`).
+- **Python ≥ 3.11** (or [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for zero-external-environment setup)
+- Internet access during first-time setup to download public `Earth2014` 5-arc-minute global elevation/bathymetry grids (~74 MB total) and install pure-wheel dependencies (`torch`, `numpy`, `scipy`, `xarray`, `zarr`, `netcdf4`, `matplotlib`, `transformers`, `safetensors`, `huggingface-hub`; optional `cartopy`).
 
 ---
 
-## Step 1: Bootstrap, GPU Detection & Earth2014 Data (~2 min)
+## Step 1: Zero-Setup Bootstrap via `uv`, GPU Detection & Earth2014 Data (~2 min)
 
-Clone the `v1.2.0` release and run the single-command bootstrap script from the repository root:
+Clone the `v3.0.0` release and synchronize the environment with `uv` (or your existing Python environment):
 
 ```bash
-git clone --branch v1.2.0 https://github.com/k1bb/aoba.git
+git clone --branch v3.0.0 https://github.com/k1bb/aoba.git
 cd aoba
-python setup_aoba.py --install-deps --skip-autotune --skip-tests
+uv sync
+uv run python setup_aoba.py --install-deps --skip-autotune --skip-tests
 ```
 
-*(If running via `uv` without a pre-configured environment, replace `python` with `uv run --python 3.12`.)*
+*(If running in an existing Python environment, replace `uv run python` with `python`.)*
 
 This command automatically:
 1. Installs any missing Python dependencies and detects GPU acceleration (`mps` on Apple Silicon, `cuda` on NVIDIA GPUs, or `cpu`).
@@ -39,13 +42,13 @@ python setup_aoba.py
 
 ## Step 2: Launch AOBA Studio (< 10 s)
 
-Start the zero-dependency interactive Web workbench against the centralized 433-parameter configuration registry:
+Start the interactive Web workbench against the centralized 447-parameter configuration registry:
 
 ```bash
-python scripts/aoba_config_gui.py --toml config/aoba_default.toml
+uv run python scripts/aoba_config_gui.py --toml config/aoba_default.toml
 ```
 
-Open the printed local URL (`http://127.0.0.1:8765`) in a web browser. AOBA Studio automatically selects English or Japanese from your browser locale (or force an initial language via `--lang en` / `--lang ja` or `?lang=en` / `?lang=ja`), and you can use the top-right **EN / JA** toggle at any time to switch all controls, tooltips, 433 parameter descriptions, and documentation in real time.
+Open the printed local URL (`http://127.0.0.1:8765`) in a web browser. AOBA Studio automatically selects English or Japanese from your browser locale (or force an initial language via `--lang en` / `--lang ja` or `?lang=en` / `?lang=ja`), and you can use the top-right **EN / JA** toggle at any time to switch all controls, tooltips, 447 unique parameter descriptions (448 entries across 25 sections), and documentation in real time.
 
 ---
 
@@ -66,6 +69,11 @@ In the top configuration preset selector, choose **AG6 OG7 OSSP (Standard)** (or
 - **Mid-Holocene Green Sahara (`paleo_g6z64_g7z64_all_esm_green_sahara_6ka`)**: `config/presets/paleo_g6z64_g7z64_all_esm_green_sahara_6ka.toml`
 - **250 Ma Permo-Triassic Pangaea (`pangaea_g6z64_g7z64_all_esm`)**: `config/presets/pangaea_g6z64_g7z64_all_esm.toml` (auto-fetches/uses Scotese & Wright 2018 6-arc-min PaleoDEM or fallback)
 - **Idealized Planetary Regimes**: Select **Aquaplanet** (`planet_preset = "aquaplanet"`) or **Snowball Earth** (`planet_preset = "snowball_earth"`) in the **Paleoclimate & Planetary** scenario group.
+
+### D. Human–Earth System Model (HESM) & Local Gemma 3 National Governance
+AOBA v3.0.0 couples a mass-conserving GPU socioeconomics & demography module (`src/aoba/socioecon.py`) with myopic national agents (`src/aoba/llm_governance.py`, running `unsloth/gemma-3-1b-it` natively on CUDA / MPS / CPU via `transformers` with deterministic fallback and zero external API calls):
+1. Open tab **2. Radiation, Microphysics & Coupled Bio/Chem** and scroll to the **Human–Earth System & Socioeconomics (`[socioecon]`)** card. Toggle `enable_socioecon = true`, choose `governance_mode = "local_gemma"` (or `"heuristic"` for pure deterministic rules), select `socioecon_init_mode = "historical_1850"` or `"emergent_niche"`, and click **Check / Download Local Gemma Weights** if pre-caching weights offline.
+2. Switch to tab **5. Monitor & 7 Globes** and run the simulation: toggle the **National Borders & Urban Lights** overlay on the True-Color RGB geostationary globe to view geodesic nation boundaries and emergent population-density city lights, and inspect the two-pane **Domestic Policy & 2-Round COP Summit** console for annual carbon-tax/energy-investment decisions, voter approval ratings, quadrennial Climate Club (CBAM) pledges, and unilateral SAI monitoring.
 
 ---
 

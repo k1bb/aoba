@@ -2093,6 +2093,7 @@ def step_ogcm_voronoi(
     step_bgc: bool = True,
     dt_bgc_scale: float = 1.0,
     bgc_stride: int = 1,
+    allow_cuda_graph: bool = True,
 ) -> None:
     """Advance 3D SCVT Voronoi OGCM (`temp`, `sal`, `u_edge`, `eta`) & dynamic sea ice by `dt` [s].
 
@@ -2188,7 +2189,14 @@ def step_ogcm_voronoi(
     else:
         co2_cg_buf.fill_(float(co2_ppmv))
 
-    if can_use_cuda_graph(dev):
+    _ocn_mem_tight = False
+    if dev.type == "cuda" and (int(nzo) * int(nc)) >= 8_000_000 and torch.cuda.is_available():
+        try:
+            _ocn_mem_gb = float(torch.cuda.get_device_properties(resolve_device_index(dev)).total_memory) / (1024.0 ** 3)
+            _ocn_mem_tight = _ocn_mem_gb <= 48.0
+        except Exception:
+            _ocn_mem_tight = False
+    if allow_cuda_graph and can_use_cuda_graph(dev) and not _ocn_mem_tight:
         has_evp = ogcm.seaice_evp is not None
         has_bgc = bgc_active
         has_sw = sw_net_ocn is not None

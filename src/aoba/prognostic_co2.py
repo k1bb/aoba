@@ -218,6 +218,7 @@ def step_prognostic_co2(
     weathering_pgc_yr: float = 0.0,
     ch4_net_co2_pgc_yr: float = 0.0,
     river_outgas_kgc_m2s: torch.Tensor | None = None,
+    anthro_flux_cell_kgc_m2s: torch.Tensor | None = None,
     rho_d: torch.Tensor | None = None,
     dz_c: torch.Tensor | None = None,
     lat_cell: torch.Tensor | None = None,
@@ -311,8 +312,24 @@ def step_prognostic_co2(
     )
     pgc_per_ppmv_eff = PGC_PER_PPMV * air_mol_scale
     dt_yr = float(dt) / SEC_PER_YEAR
-    ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr) + float(ch4_net_co2_pgc_yr)
-    net_emit_t = ext_pgc_yr + riv_ev_t - nbp_t - fgco2_t
+    if anthro_flux_cell_kgc_m2s is not None:
+        if is_mps:
+            anthro_t = (
+                (anthro_flux_cell_kgc_m2s.to(device=dev, dtype=torch.float32) * a_host_norm).sum()
+                * float(SEC_PER_YEAR * 1.0e-12)
+                * a_mean
+            ).reshape(1)
+        else:
+            anthro_t = (
+                (anthro_flux_cell_kgc_m2s.to(device=dev, dtype=torch.float64) * a_host).sum()
+                * (SEC_PER_YEAR * 1.0e-12)
+            ).reshape(1)
+        bg_pgc_yr = float(volcanic_pgc_yr) - float(weathering_pgc_yr) + float(ch4_net_co2_pgc_yr)
+        ext_pgc_yr = bg_pgc_yr
+        net_emit_t = anthro_t + bg_pgc_yr + riv_ev_t - nbp_t - fgco2_t
+    else:
+        ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr) + float(ch4_net_co2_pgc_yr)
+        net_emit_t = ext_pgc_yr + riv_ev_t - nbp_t - fgco2_t
     d_ppmv_t = (net_emit_t * dt_yr) / pgc_per_ppmv_eff
     assert state.co2_ppmv_glob_comp_t is not None
     # Neumaier compensated update avoids float32 ULP stagnation on MPS when |d_ppmv| ~ 1e-6
@@ -353,6 +370,8 @@ def step_prognostic_co2(
             f_sfc = (ext_kgc_s / a_tot_t).to(v_dtype).expand(nc)
         if nbp_host_kgc_m2s is not None:
             f_sfc = f_sfc - nbp_host_kgc_m2s.to(device=dev, dtype=v_dtype)
+        if anthro_flux_cell_kgc_m2s is not None:
+            f_sfc = f_sfc + anthro_flux_cell_kgc_m2s.to(device=dev, dtype=v_dtype)
         if river_outgas_kgc_m2s is not None:
             f_sfc = f_sfc + river_outgas_kgc_m2s.to(device=dev, dtype=v_dtype)
         fg_host = ocean_fgco2_host_molc_m2s if ocean_fgco2_host_molc_m2s is not None else (

@@ -147,9 +147,12 @@ def test_cuda_multistream_ocean_overlap_and_pool_isolation(monkeypatch: pytest.M
         step_aoba_model(m_ov)
     torch.cuda.synchronize()
 
-    assert (0, "ocean") in rt._CUDA_GRAPH_POOL_BY_DEV
-    assert (0, "default") in rt._CUDA_GRAPH_POOL_BY_DEV
     assert (0, "ocean") in rt._CUDA_AUX_STREAMS
+    ocn_stream_id = int(rt._CUDA_AUX_STREAMS[(0, "ocean")].cuda_stream)
+    def_stream_id = int(torch.cuda.default_stream(0).cuda_stream)
+    assert ocn_stream_id != def_stream_id
+    assert (0, ocn_stream_id, "ocean_bgc") in rt._CUDA_GRAPH_POOL_BY_DEV
+    assert (0, def_stream_id, "default") in rt._CUDA_GRAPH_POOL_BY_DEV
     assert torch.allclose(m_seq.atmos.theta_m, m_ov.atmos.theta_m, atol=1.0e-4, rtol=1.0e-4)
     assert m_seq.ogcm is not None and m_ov.ogcm is not None
     assert torch.allclose(m_seq.ogcm.temp, m_ov.ogcm.temp, atol=1.0e-4, rtol=1.0e-4)
@@ -263,12 +266,15 @@ def test_cuda_graph_no_unpassed_temporary_or_rebound_closures(monkeypatch: pytes
         enable_superparam=True, crm_nx=8, crm_ny=8, crm_dx=2000.0, crm_sfc_tiles=4,
         dt_host=600.0, rad_stride=2, use_earth2014=False,
         enable_crm_self_distill=True, crm_distill_stride=8,
+        enable_maml_wetlands_lakes=True,
     )
     model = init_aoba_model(cfg, device=dev_gpu)
     for _ in range(4):
+        model.sfc_sub.bio.s_root_cap = model.sfc_sub.bio.s_root_cap.clone()
         step_aoba_model(model, compute_diagnostics=False)
 
     assert drifted == [], f"Detected drifted unpassed CUDA Graph closure tensors: {drifted}"
+    assert int(model.sfc_sub.bio.s_root_cap.data_ptr()) in seen_live_ptrs["post_sfc_wet_lake_spray"][-1]
     assert torch.isfinite(model.atmos.theta_m).all()
     assert model.ogcm is not None and torch.isfinite(model.ogcm.temp).all()
 
@@ -388,4 +394,80 @@ def test_cuda_graph_pool_tags_isolated_for_uncloned_state_outputs(monkeypatch: p
     with rt.cuda_graph_capture_prep_region():
         assert rt._cg_prep_depth() > 0
         assert rt.should_pin_gpu_workspace(torch.device("cuda:0"), rt.HIGHRES_3D_ELEMS_THRESHOLD * 2) is True
+
+
+def test_cuda_graph_pool_handle_refreshed_on_full_eviction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evicting the last live CUDA Graph in a pool must allocate a fresh pool handle."""
+    import contextlib
+
+    pool_alloc_count = 0
+    captured_pools: list[object] = []
+
+    class _FakeStream:
+        def __init__(self, sid: int = 11) -> None:
+            self.cuda_stream = sid
+
+        def wait_stream(self, _other: object) -> None:
+            return None
+
+    class _FakeGraph:
+        def replay(self) -> None:
+            return None
+
+    def _fake_pool_handle() -> object:
+        nonlocal pool_alloc_count
+        pool_alloc_count += 1
+        return ("pool", pool_alloc_count)
+
+    @contextlib.contextmanager
+    def _fake_graph_ctx(g: _FakeGraph, pool: object = None):
+        captured_pools.append(pool)
+        yield
+
+    monkeypatch.setattr(rt, "resolve_device_index", lambda _d=None: 0)
+    monkeypatch.setattr(rt, "_CUDA_HIGHRES_STREAMING_DEVS", set())
+    monkeypatch.setattr(rt, "_CUDA_GRAPH_CACHE", {})
+    monkeypatch.setattr(rt, "_CUDA_GRAPH_POOL_BY_DEV", {})
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device=0: _FakeStream(101))
+    monkeypatch.setattr(torch.cuda, "device", lambda _d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "stream", lambda _s: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda _d=0: None)
+    monkeypatch.setattr(rt, "_get_cuda_capture_stream", lambda _d: _FakeStream(202))
+    monkeypatch.setattr(torch.cuda.graphs, "graph_pool_handle", _fake_pool_handle)
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", _FakeGraph)
+    monkeypatch.setattr(torch.cuda, "graph", _fake_graph_ctx)
+
+    rec_calls: list[int] = []
+    orig_rec = rt._record_tensors_on_cuda_stream
+
+    def _spy_rec(tensors, stream):
+        rec_calls.append(len(list(tensors)) if tensors is not None else 0)
+        return orig_rec(tensors, stream)
+
+    monkeypatch.setattr(rt, "_record_tensors_on_cuda_stream", _spy_rec)
+
+    x = torch.ones(4, dtype=torch.float32)
+    out1 = rt.run_cuda_graph_cached(
+        ("evict_test", 1),
+        [x],
+        lambda ins: [ins[0] + 1.0],
+        pool_tag="evict_pool",
+        clone_outputs=False,
+        max_variants_per_pool=1,
+    )
+    assert float(out1[0][0].item()) == 2.0
+    out2 = rt.run_cuda_graph_cached(
+        ("evict_test", 2),
+        [x],
+        lambda ins: [ins[0] + 2.0],
+        pool_tag="evict_pool",
+        clone_outputs=False,
+        max_variants_per_pool=1,
+    )
+    assert float(out2[0][0].item()) == 3.0
+    assert pool_alloc_count == 2
+    assert captured_pools == [("pool", 1), ("pool", 2)]
+    assert len(rec_calls) >= 6
+
 

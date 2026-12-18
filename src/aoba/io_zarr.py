@@ -327,6 +327,33 @@ def export_aoba_snapshot_xarray(
         if model.icesheet is not None:
             data_vars["h_ice"] = (("time", "n_cell"), _c1(model.icesheet.h_ice), {"units": "m"})
             data_vars["z_topo_dyn"] = (("time", "n_cell"), _c1(mesh.z_topo), {"units": "m"})
+        if getattr(model, "socioecon", None) is not None:
+            se = model.socioecon
+            nid_np = se.nation_id.detach().cpu().numpy()
+            w_cell_np = np.where(
+                nid_np >= 0,
+                se.bargaining_power_w[np.clip(nid_np, 0, max(se.n_nations - 1, 0))] if se.n_nations > 0 else 0.0,
+                0.0,
+            ).astype(np.float32)
+            data_vars["nation_id"] = (("time", "n_cell"), nid_np.astype(np.int32)[None, :], {"long_name": "Contiguous HESM nation ID (-1 non-land)"})
+            data_vars["population"] = (("time", "n_cell"), _c1(se.population), {"units": "persons"})
+            data_vars["gdp"] = (("time", "n_cell"), _c1(se.gdp_cell), {"units": "TUSD_2015 yr-1"})
+            data_vars["bargaining_power_w"] = (("time", "n_cell"), w_cell_np[None, :], {"units": "1", "long_name": "National bargaining power W_b mapped to cells"})
+            data_vars["tfp_climate_level_mult"] = (("time", "n_cell"), _c1(se.tfp_climate_mult), {"units": "1", "long_name": "Contemporary TFP climate level multiplier Omega_i"})
+            data_vars["capital_disaster_depr"] = (("time", "n_cell"), _c1(se.capital_disaster_depr), {"units": "yr-1", "long_name": "Direct flood/surge disaster capital depreciation rate"})
+            if se.n_nations > 0:
+                lev = se.levers
+                data_vars["nation_bargaining_power_w"] = (("time", "n_nation"), np.asarray(se.bargaining_power_w, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_carbon_tax_usd_tco2"] = (("time", "n_nation"), np.asarray(lev.carbon_tax_usd_tco2, dtype=np.float32)[None, :], {"units": "USD (tCO2)-1"})
+                data_vars["nation_desulfurization_rate"] = (("time", "n_nation"), np.asarray(lev.desulfurization_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_clean_subsidy_rate"] = (("time", "n_nation"), np.asarray(lev.clean_subsidy_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_fossil_subsidy_rate"] = (("time", "n_nation"), np.asarray(lev.fossil_subsidy_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_adaptation_invest_rate"] = (("time", "n_nation"), np.asarray(lev.adaptation_invest_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_ndc_target_frac"] = (("time", "n_nation"), np.asarray(lev.ndc_target_frac, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_join_cbam"] = (("time", "n_nation"), np.asarray(lev.join_cbam, dtype=np.int8)[None, :], {"units": "1"})
+                data_vars["nation_sai_so2_tg_yr"] = (("time", "n_nation"), np.asarray(lev.sai_so2_tg_yr, dtype=np.float32)[None, :], {"units": "Tg SO2 yr-1"})
+                data_vars["nation_sai_moratorium_vote"] = (("time", "n_nation"), np.asarray(lev.sai_moratorium_vote, dtype=np.int8)[None, :], {"units": "1"})
+                data_vars["nation_voter_approval"] = (("time", "n_nation"), np.asarray(se.voter_approval, dtype=np.float32)[None, :], {"units": "1"})
         if model.ogcm is not None:
             og = model.ogcm
             ocn_dim = "n_cell_ocn" if model.ocn_mesh is not None else "n_cell"
@@ -392,6 +419,8 @@ def export_aoba_snapshot_xarray(
     if include_subgrid_2d:
         coords["crm_y"] = ("crm_y", np.arange(ny, dtype=np.float32) * model.crm.dy, {"units": "m"})
         coords["crm_x"] = ("crm_x", np.arange(nx, dtype=np.float32) * model.crm.dx, {"units": "m"})
+    if getattr(model, "socioecon", None) is not None and model.socioecon.n_nations > 0:
+        coords["n_nation"] = ("n_nation", np.arange(model.socioecon.n_nations, dtype=np.int32), {"long_name": "Contiguous HESM nation index"})
 
     attrs = build_output_provenance_attrs(model.cfg, device=model.atmos.rho_d.device)
     attrs.update({
@@ -400,6 +429,18 @@ def export_aoba_snapshot_xarray(
         "glevel": model.cfg.glevel,
         "co2_ppmv": float(model.current_co2_ppmv()),
     })
+    if getattr(model, "socioecon", None) is not None:
+        gmeta = getattr(model.socioecon, "governance_meta", {}) or {}
+        attrs.update({
+            "hesm_enabled": 1,
+            "hesm_init_mode": str(model.socioecon.init_mode),
+            "hesm_n_nations": int(model.socioecon.n_nations),
+            "hesm_governance_mode": str(getattr(model.cfg, "governance_mode", "heuristic")),
+            "hesm_governance_backend": str(gmeta.get("backend_used", gmeta.get("backend", "heuristic"))),
+            "hesm_gemma_model_path": str(getattr(model.cfg, "gemma_model_path", "")),
+            "hesm_gemma_seed": int(getattr(model.cfg, "gemma_seed", 42)),
+            "hesm_fallback_count": int(gmeta.get("fallback_count", 0)),
+        })
     ds = xr.Dataset(
         data_vars=data_vars,
         coords=coords,

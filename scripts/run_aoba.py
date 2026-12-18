@@ -23,6 +23,8 @@ if sys.platform == "darwin":
     # Apple7 Metal buffer zeroing/corruption. Cap below 1.0 before MPS allocator init.
     os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
     os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+else:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC_DIR not in sys.path:
@@ -79,6 +81,12 @@ from aoba.scvt_ac_grid import (
 from aoba.scvt_mesh import reconstruct_cell_winds
 from aoba.surface import SURF_LAND, SURF_OCEAN, compute_surface_albedos
 from aoba.thermodynamics import diagnose_pressure_temperature
+from aoba.water_isotopes import (
+    inland_isotope_means,
+    inland_isotope_step_terms,
+    precip_isotope_step_terms,
+    precip_weighted_isotope_means,
+)
 
 
 def _move_obj_tensors(obj, target_device: torch.device):
@@ -436,6 +444,9 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
 
 def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] | None = None) -> None:
     """Save complete prognostic `AOBAState` (including subgrid `sfc_sub`) via atomic temp file + rename."""
+    from aoba.coupled_model import harvest_pending_async_teacher
+
+    harvest_pending_async_teacher(model)
     bad = _inspect_nonfinite_state(model)
     if bad:
         date_s = model.calendar.date_at(model.sim_time_sec).iso_datetime
@@ -617,6 +628,18 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         "water_isotopes": _pub_dict_cpu(model.water_isotopes) if getattr(model, "water_isotopes", None) is not None else None,
         "ocean_waves": _pub_dict_cpu(model.ocean_waves) if getattr(model, "ocean_waves", None) is not None else None,
         "maml_land": _pub_dict_cpu(model.maml_land) if getattr(model, "maml_land", None) is not None else None,
+        "socioecon": (
+            _tensor_tree_to_cpu({
+                k: (
+                    _pub_dict_cpu(v)
+                    if k in ("levers", "prev_levers", "accum") and v is not None
+                    else v
+                )
+                for k, v in model.socioecon.__dict__.items()
+            })
+            if getattr(model, "socioecon", None) is not None
+            else None
+        ),
         "clim": _pub_dict_cpu(model.clim),
         "clim_sub": _pub_dict_cpu(model.clim_sub) if model.clim_sub is not None else None,
         "icesheet": _pub_dict_cpu(model.icesheet) if model.icesheet is not None else None,
@@ -2207,10 +2230,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         from aoba.water_isotopes import init_water_isotope_state
 
         if getattr(model, "water_isotopes", None) is None:
-            model.water_isotopes = init_water_isotope_state(model.atmos.q_v)
+            model.water_isotopes = init_water_isotope_state(model.atmos.q_n)
         z_oc_w = z_old_c_h if needs_atm_remap else ck_atmos.z_c.cpu()
         z_nc_w = model.atmos.z_c.cpu()
-        for k, v in ckpt["water_isotopes"].items():
+        ck_iso = dict(ckpt["water_isotopes"])
+        for _tag in ("18o", "hdo"):  # older checkpoints hold vapor only: give their cloud the ratio of its vapor
+            if f"q_v_{_tag}" in ck_iso:
+                _f_tot = ck_atmos.q_n.cpu() / torch.clamp(ck_atmos.q_v.cpu(), min=1.0e-12)
+                ck_iso[f"q_n_{_tag}"] = ck_iso.pop(f"q_v_{_tag}").cpu() * _f_tot
+        for k, v in ck_iso.items():
             if not hasattr(model.water_isotopes, k):
                 continue
             if not isinstance(v, torch.Tensor):
@@ -2222,6 +2250,9 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     setattr(model.water_isotopes, k, remapped.to(device=device))
                 else:
                     setattr(model.water_isotopes, k, vh.to(device=device))
+            elif k.startswith(("x_land_", "x_lake_")) and v.ndim == 2 and int(v.shape[1]) == nc_old:
+                vh = v.cpu().index_select(1, atm_h_idx) if atm_h_idx is not None else v.cpu()
+                setattr(model.water_isotopes, k, vh.to(device=device))
             elif v.ndim == 1 and int(v.shape[0]) == nc_old:
                 vh = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v.cpu()
                 setattr(model.water_isotopes, k, vh.to(device=device))
@@ -2415,6 +2446,29 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     if ckpt.get("mesh_dynamic") is not None and not needs_hremap:
         for k, v in ckpt["mesh_dynamic"].items():
             setattr(model.mesh, k, v.to(device=device))
+    if ckpt.get("socioecon") is not None and getattr(model, "socioecon", None) is not None and not needs_hremap:
+        ck_se = ckpt["socioecon"]
+        se = model.socioecon
+        for sk, sv in ck_se.items():
+            if not hasattr(se, sk):
+                continue
+            if sk in ("levers", "prev_levers") and isinstance(sv, dict):
+                tgt = getattr(se, sk)
+                for lk, lv in sv.items():
+                    if hasattr(tgt, lk):
+                        setattr(tgt, lk, lv.copy() if isinstance(lv, np.ndarray) else lv)
+            elif sk == "accum" and isinstance(sv, dict) and se.accum is not None:
+                for ak, av in sv.items():
+                    if hasattr(se.accum, ak):
+                        setattr(se.accum, ak, av.to(device=device) if isinstance(av, torch.Tensor) else av)
+            elif isinstance(sv, torch.Tensor):
+                setattr(se, sk, sv.to(device=device))
+            elif sk == "governance_meta" and isinstance(sv, dict):
+                se.governance_meta = {gk: gv for gk, gv in sv.items() if gk != "_cached_gov_cb"}
+            elif isinstance(sv, np.ndarray):
+                setattr(se, sk, sv.copy())
+            else:
+                setattr(se, sk, sv)
     if needs_vremap and (
         getattr(model, "crm_distill", None) is not None or getattr(model, "rad_distill", None) is not None
     ):
@@ -2949,10 +3003,28 @@ def _build_monthly_mean_xarray(
         "o3_sfc_ppbv": "ppbv", "o3_tropo_du": "DU", "o3_drydep": "kg m-2 s-1",
         "co2_sfc_ppmv": "ppmv",
         "d18o_precip_permil": "permil", "d18o_snow_permil": "permil",
+        "precip_iso_mm_day": "mm day-1", "d18o_precip_pw_permil": "permil",
+        "river_discharge_m3s": "m3 s-1", "d18o_river_permil": "permil", "dd_river_permil": "permil",
+        "d18o_lake_permil": "permil", "dd_lake_permil": "permil",
+        "dd_precip_pw_permil": "permil", "dexcess_precip_pw_permil": "permil",
         "f_wetland": "1", "f_lake": "1", "h_lake": "m", "weath_alk_flux": "mol m-2 s-1",
         "t_sfc_sub_std": "K", "lai_sub_std": "m2 m-2", "lai_sub_max": "m2 m-2",
         "flash_tot_rate": "fl m-2 s-1", "flash_cg_rate": "fl m-2 s-1",
         "sprite_rate": "sprites m-2 s-1", "elves_rate": "elves m-2 s-1", "nlc_frac": "1",
+        "population": "persons", "gdp": "TUSD_2015 yr-1", "bargaining_power_w": "1",
+        "tfp_climate_level_mult": "1", "capital_disaster_depr": "yr-1",
+    }
+    long_names = {
+        "d18o_precip_permil": "Precipitation d18O, precipitation-weighted over the output samples only (plain mean where P < 0.05 mm/day)",
+        "precip_iso_mm_day": "Total precipitation averaged over every step (weight of the *_pw_permil fields)",
+        "river_discharge_m3s": "Outflow of the river channel of each cell (weight of the *_river_permil fields)",
+        "d18o_river_permil": "River water d18O, discharge-weighted over every step",
+        "dd_river_permil": "River water dD, discharge-weighted over every step",
+        "d18o_lake_permil": "Lake water d18O, weighted by lake area over every step",
+        "dd_lake_permil": "Lake water dD, weighted by lake area over every step",
+        "d18o_precip_pw_permil": "Precipitation-weighted mean d18O of precipitation (VSMOW); NaN where dry",
+        "dd_precip_pw_permil": "Precipitation-weighted mean dD of precipitation (VSMOW); NaN where dry",
+        "dexcess_precip_pw_permil": "Deuterium excess dD - 8 d18O of the precipitation-weighted means; NaN where dry",
     }
     units_2d_ocn = {
         "ocn_eta": "m",
@@ -3006,7 +3078,10 @@ def _build_monthly_mean_xarray(
                     arr = torch.where(p_den > 0.05, wt_val, arith).detach().cpu().numpy()[None, :]
                 else:
                     arr = (sums[name] * inv).detach().cpu().numpy()[None, :]
-                data_vars[name] = (("time", "n_cell"), arr, {"units": unit})
+                attrs_v = {"units": unit}
+                if name in long_names:
+                    attrs_v["long_name"] = long_names[name]
+                data_vars[name] = (("time", "n_cell"), arr, attrs_v)
         if model.ozone is not None and "o3_tco_du" in sums:
             data_vars["o3_tco_du"] = (("time", "n_cell"), (sums["o3_tco_du"] * inv).detach().cpu().numpy()[None, :], {"units": "DU"})
         if model.ogcm is not None:
@@ -3021,6 +3096,17 @@ def _build_monthly_mean_xarray(
                 if name in sums:
                     arr = (sums[name] * inv).detach().cpu().numpy()[None, :]
                     data_vars[name] = (("time", "n_cell"), arr, {"units": "m"})
+        if getattr(model, "socioecon", None) is not None:
+            se = model.socioecon
+            data_vars["nation_id"] = (("time", "n_cell"), se.nation_id.detach().cpu().numpy().astype(np.int32)[None, :], {"long_name": "Contiguous HESM nation ID"})
+            if se.n_nations > 0:
+                lev = se.levers
+                data_vars["nation_bargaining_power_w"] = (("time", "n_nation"), np.asarray(se.bargaining_power_w, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_carbon_tax_usd_tco2"] = (("time", "n_nation"), np.asarray(lev.carbon_tax_usd_tco2, dtype=np.float32)[None, :], {"units": "USD (tCO2)-1"})
+                data_vars["nation_desulfurization_rate"] = (("time", "n_nation"), np.asarray(lev.desulfurization_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_ndc_target_frac"] = (("time", "n_nation"), np.asarray(lev.ndc_target_frac, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_sai_so2_tg_yr"] = (("time", "n_nation"), np.asarray(lev.sai_so2_tg_yr, dtype=np.float32)[None, :], {"units": "Tg SO2 yr-1"})
+                data_vars["nation_voter_approval"] = (("time", "n_nation"), np.asarray(se.voter_approval, dtype=np.float32)[None, :], {"units": "1"})
         data_vars["koppen_code"] = (("time", "n_cell"), kg30.detach().cpu().numpy()[None, :])
         data_vars["koppen_major"] = (("time", "n_cell"), kg5.detach().cpu().numpy()[None, :])
         if getattr(model, "crm_distill", None) is not None or getattr(model, "rad_distill", None) is not None:
@@ -3086,15 +3172,27 @@ def _build_monthly_mean_xarray(
     if include_subgrid_2d:
         coords["crm_y"] = ("crm_y", np.arange(ny, dtype=np.float32) * model.crm.dy, {"units": "m"})
         coords["crm_x"] = ("crm_x", np.arange(nx, dtype=np.float32) * model.crm.dx, {"units": "m"})
+    if getattr(model, "socioecon", None) is not None and model.socioecon.n_nations > 0:
+        coords["n_nation"] = ("n_nation", np.arange(model.socioecon.n_nations, dtype=np.int32), {"long_name": "Contiguous HESM nation index"})
 
+    m_attrs = {
+        "Conventions": "CF-1.11 UGRID-1.0",
+        "glevel": model.cfg.glevel,
+        "co2_ppmv": model.cfg.co2_ppmv,
+    }
+    if getattr(model, "socioecon", None) is not None:
+        gmeta = getattr(model.socioecon, "governance_meta", {}) or {}
+        m_attrs.update({
+            "hesm_enabled": 1,
+            "hesm_governance_mode": str(getattr(model.cfg, "governance_mode", "heuristic")),
+            "hesm_governance_backend": str(gmeta.get("backend_used", gmeta.get("backend", "heuristic"))),
+            "hesm_gemma_model_path": str(getattr(model.cfg, "gemma_model_path", "")),
+            "hesm_gemma_seed": int(getattr(model.cfg, "gemma_seed", 42)),
+        })
     return xr.Dataset(
         data_vars=data_vars,
         coords=coords,
-        attrs={
-            "Conventions": "CF-1.11 UGRID-1.0",
-            "glevel": model.cfg.glevel,
-            "co2_ppmv": model.cfg.co2_ppmv,
-        },
+        attrs=m_attrs,
     )
 
 
@@ -3622,10 +3720,29 @@ def _write_live_preview_atomic(
         for oi, ok in enumerate(ocn_keys):
             save_payload[ok] = ocn_np[oi]
 
+    hesm_payload: dict[str, Any] | None = None
+    if getattr(model, "socioecon", None) is not None and model.socioecon.n_nations > 0:
+        from aoba.socioecon import build_hesm_telemetry_dict
+
+        se = model.socioecon
+        save_payload["nation_id"] = se.nation_id.detach().cpu().numpy().astype(np.int16)
+        area_km2_t = torch.clamp(mesh.area_cell.detach().cpu().to(torch.float64) * 1.0e-6, min=1.0)
+        pop_64 = se.population.detach().cpu().to(torch.float64)
+        save_payload["pop_density_km2"] = (pop_64 / area_km2_t).numpy().astype(np.float32)
+        save_payload["tfp_climate_level_mult"] = se.tfp_climate_mult.detach().cpu().numpy().astype(np.float32)
+        hesm_payload = build_hesm_telemetry_dict(se, mesh, year=int(year))
+
     def _do_disk_write() -> None:
         tmp_path = out_path.with_name(f".{out_path.name}.tmp.npz")
         np.savez(tmp_path, **save_payload)
         os.replace(tmp_path, out_path)
+        if hesm_payload is not None:
+            import json as _json
+
+            hesm_p = out_path.parent / "hesm_live.json"
+            hesm_tmp = out_path.parent / ".hesm_live.json.tmp"
+            hesm_tmp.write_text(_json.dumps(hesm_payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(hesm_tmp, hesm_p)
 
     if async_write:
         with _PREVIEW_THREAD_LOCK:
@@ -4729,6 +4846,15 @@ def main() -> None:
                 _esm_step["meso_nlc"] = model.meso_nox.nlc_frac
             if model.ozone is not None:
                 _esm_step["oz_dep"] = model.ozone.o3_drydep_kgm2s
+            if getattr(model, "water_isotopes", None) is not None and "rain" in model.rad_cache:
+                _esm_step.update(
+                    precip_isotope_step_terms(model.water_isotopes, model.rad_cache["rain"] + model.rad_cache["snow"])
+                )
+                _esm_step.update(inland_isotope_step_terms(
+                    model.water_isotopes,
+                    model.river.discharge_m3s if model.river is not None else None,
+                    model.lakes.f_lake if getattr(model, "lakes", None) is not None else None,
+                ))
             if _esm_step:
                 if mon_esm_cnt == 0:
                     mon_esm_sums = {k: _clone_owned(v, m_sums_dev) for k, v in _esm_step.items()}
@@ -5059,6 +5185,22 @@ def main() -> None:
                     if getattr(model, "lakes", None) is not None:
                         sample["f_lake"] = model.lakes.f_lake
                         sample["h_lake"] = model.lakes.h_lake
+                    if getattr(model, "socioecon", None) is not None:
+                        se_s = model.socioecon
+                        sample["population"] = se_s.population
+                        sample["gdp"] = se_s.gdp_cell
+                        sample["tfp_climate_level_mult"] = se_s.tfp_climate_mult
+                        sample["capital_disaster_depr"] = se_s.capital_disaster_depr
+                        nid_s = se_s.nation_id.detach().cpu().numpy()
+                        if se_s.n_nations > 0:
+                            w_c_arr = np.where(
+                                nid_s >= 0,
+                                se_s.bargaining_power_w[np.clip(nid_s, 0, se_s.n_nations - 1)],
+                                0.0,
+                            ).astype(np.float32)
+                        else:
+                            w_c_arr = np.zeros_like(nid_s, dtype=np.float32)
+                        sample["bargaining_power_w"] = torch.as_tensor(w_c_arr, device=m_sums_dev)
                     if model.sfc_sub is not None:
                         ss_d = model.sfc_sub
                         t_sub_2d = ss_d.t_ocean_ml.where(ss_d.surf_type == SURF_OCEAN, ss_d.t_canopy).reshape(nc_m, -1)
@@ -5325,6 +5467,13 @@ def main() -> None:
                         for _src_k, _dst_k in _esm_map:
                             if _src_k in mon_esm_sums:
                                 m_sums[_dst_k] = _esm_cm(mon_esm_sums[_src_k]).detach().to(m_sums_dev)
+                        if "iso_p" in mon_esm_sums:
+                            # Already means; the writer divides every sum by m_cnt
+                            for _dst_k, _v in {
+                                **precip_weighted_isotope_means(mon_esm_sums, mon_esm_cnt),
+                                **inland_isotope_means(mon_esm_sums, mon_esm_cnt),
+                            }.items():
+                                m_sums[_dst_k] = (_v * float(m_cnt)).detach().to(m_sums_dev)
                     append_zarr(
                         _align_ds_to_root_mesh(
                             _build_monthly_mean_xarray(

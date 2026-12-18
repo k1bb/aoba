@@ -11,18 +11,29 @@ import torch
 from aoba import constants as C
 from aoba.runtime import clear_cuda_graph_cache, is_in_cuda_graph_capture_or_prep, resolve_device_index, should_pin_gpu_workspace
 
-_MAX_WS_CACHE: int = 32
+_MAX_WS_CACHE: int = 128
+_MAX_CONST_BUF_CACHE: int = 2048
 _FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
 _SGS_WS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _SCVT_WS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _CONST_BUF_CACHE: dict[tuple[Any, ...], torch.Tensor] = {}
 
 
-def _cache_put(cache: dict[tuple[Any, ...], Any], key: tuple[Any, ...], val: Any) -> None:
-    if len(cache) >= _MAX_WS_CACHE:
+def _cache_put(
+    cache: dict[tuple[Any, ...], Any],
+    key: tuple[Any, ...],
+    val: Any,
+    limit: int = _MAX_WS_CACHE,
+) -> None:
+    if len(cache) >= limit:
         evict_key = next(iter(cache))
         cache.pop(evict_key)
-        if isinstance(evict_key, tuple) and len(evict_key) >= 2 and evict_key[0] == "cuda":
+        if (
+            not is_in_cuda_graph_capture_or_prep("cuda")
+            and isinstance(evict_key, tuple)
+            and len(evict_key) >= 2
+            and evict_key[0] == "cuda"
+        ):
             clear_cuda_graph_cache(int(evict_key[1]))
     cache[key] = val
 
@@ -1660,13 +1671,172 @@ kernel void scvt_fast_edge_k8(
     }
 }
 
+kernel void scvt_pack_fast_edge_fp16(
+    device const int* c0_arr      [[buffer(0)]],
+    device const int* c1_arr      [[buffer(1)]],
+    device const float4* edge_c4  [[buffer(2)]],
+    device const float4* cell_c4  [[buffer(3)]],
+    device const float* tend_u_sl [[buffer(4)]],
+    device const float* p_init    [[buffer(5)]],
+    device float* edge_h4_buf     [[buffer(6)]],
+    device float* au0_h_buf       [[buffer(7)]],
+    device float* dp_h_buf        [[buffer(8)]],
+    device float* edge_sc_buf     [[buffer(9)]],
+    constant ulong4& u_p          [[buffer(10)]], // [nz, n_cells, n_edges, 0]
+    uint lid   [[thread_position_in_threadgroup]],
+    uint tg_id [[threadgroup_position_in_grid]])
+{
+    uint nz = uint(u_p.x);
+    uint n_cells = uint(u_p.y);
+    uint n_edges = uint(u_p.z);
+    uint k = tg_id;
+    if (k >= nz || lid >= 256u) return;
+
+    uint ebase = k * n_edges;
+    uint cbase = k * n_cells;
+    float mx_x = 0.0f;
+    float mx_y = 0.0f;
+    float mx_z = 0.0f;
+    float mx_w = 0.0f;
+    float mx_au = 0.0f;
+    for (uint e = lid; e < n_edges; e += 256u) {
+        uint egid = ebase + e;
+        float4 ec = edge_c4[egid];
+        float ps0 = cell_c4[cbase + uint(c0_arr[e])].x;
+        float ps1 = cell_c4[cbase + uint(c1_arr[e])].x;
+        float au0 = tend_u_sl[egid] - fma(ec.x, (ps1 - ps0), ec.y * (0.5f * (ps1 + ps0)));
+        mx_x = max(mx_x, fabs(ec.x));
+        mx_y = max(mx_y, fabs(ec.y));
+        mx_z = max(mx_z, fabs(ec.z));
+        mx_w = max(mx_w, fabs(ec.w));
+        mx_au = max(mx_au, fabs(au0));
+    }
+
+    threadgroup float sm_mx[1280];
+    sm_mx[lid] = mx_x;
+    sm_mx[256u + lid] = mx_y;
+    sm_mx[512u + lid] = mx_z;
+    sm_mx[768u + lid] = mx_w;
+    sm_mx[1024u + lid] = mx_au;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            sm_mx[lid] = max(sm_mx[lid], sm_mx[lid + s]);
+            sm_mx[256u + lid] = max(sm_mx[256u + lid], sm_mx[256u + lid + s]);
+            sm_mx[512u + lid] = max(sm_mx[512u + lid], sm_mx[512u + lid + s]);
+            sm_mx[768u + lid] = max(sm_mx[768u + lid], sm_mx[768u + lid + s]);
+            sm_mx[1024u + lid] = max(sm_mx[1024u + lid], sm_mx[1024u + lid + s]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    float sc_x = max(sm_mx[0] * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_y = max(sm_mx[256] * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_z = max(sm_mx[512] * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_w = max(sm_mx[768] * (1.0f / 16384.0f), 1.0e-20f);
+    float sc_au = max(sm_mx[1024] * (1.0f / 16384.0f), 1.0e-12f);
+    float dp_sc = max(cell_c4[cbase].x * 1.0e-3f, 0.05f);
+    if (lid == 0u) {
+        uint sc_off = k * 8u;
+        edge_sc_buf[sc_off + 0u] = sc_x;
+        edge_sc_buf[sc_off + 1u] = sc_y;
+        edge_sc_buf[sc_off + 2u] = sc_z;
+        edge_sc_buf[sc_off + 3u] = sc_w;
+        edge_sc_buf[sc_off + 4u] = sc_au;
+        edge_sc_buf[sc_off + 5u] = dp_sc;
+    }
+
+    float inv_x = 1.0f / sc_x;
+    float inv_y = 1.0f / sc_y;
+    float inv_z = 1.0f / sc_z;
+    float inv_w = 1.0f / sc_w;
+    float inv_au = 1.0f / sc_au;
+    float inv_dp = 1.0f / dp_sc;
+    for (uint e = lid; e < n_edges; e += 256u) {
+        uint egid = ebase + e;
+        float4 ec = edge_c4[egid];
+        float ps0 = cell_c4[cbase + uint(c0_arr[e])].x;
+        float ps1 = cell_c4[cbase + uint(c1_arr[e])].x;
+        float au0 = tend_u_sl[egid] - fma(ec.x, (ps1 - ps0), ec.y * (0.5f * (ps1 + ps0)));
+        ((device uint2*)edge_h4_buf)[egid] = pack_h4(ec.x * inv_x, ec.y * inv_y, ec.z * inv_z, ec.w * inv_w);
+        ((device half*)au0_h_buf)[egid] = f2h(au0 * inv_au);
+    }
+    for (uint c = lid; c < n_cells; c += 256u) {
+        uint cidx = cbase + c;
+        ((device half*)dp_h_buf)[cidx] = f2h((p_init[cidx] - cell_c4[cidx].x) * inv_dp);
+    }
+}
+
+kernel void scvt_fast_edge_k8_fp16(
+    device const int* c0_arr      [[buffer(0)]],
+    device const int* c1_arr      [[buffer(1)]],
+    device const float* edge_h4_b [[buffer(2)]],
+    device const float* au0_h_b   [[buffer(3)]],
+    device const float* sponge_c  [[buffer(4)]],
+    device const float* dp_h_b    [[buffer(5)]],
+    device const float* u_c       [[buffer(6)]],
+    device float* u_n             [[buffer(7)]],
+    device float2* uh_fTh         [[buffer(8)]],
+    device float* uh_accum        [[buffer(9)]],
+    device const float* edge_sc   [[buffer(10)]],
+    constant ulong4& u_p          [[buffer(11)]],
+    constant float4& f_p          [[buffer(12)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint nz = uint(u_p.x);
+    uint n_cells = uint(u_p.y);
+    uint n_edges = uint(u_p.z);
+    uint accum = uint(u_p.w);
+    uint n_kz = (nz + 7u) >> 3u;
+    if (gid >= n_kz * n_edges) return;
+
+    uint kz = gid / n_edges;
+    uint e = gid - kz * n_edges;
+    uint k0 = kz << 3u;
+    uint k1 = min(nz, k0 + 8u);
+    uint c0 = uint(c0_arr[e]);
+    uint c1 = uint(c1_arr[e]);
+    float dt_ac = f_p.x;
+
+    AOBA_UNROLL
+    for (uint s = 0u; s < 8u; ++s) {
+        uint k = k0 + s;
+        if (k < k1) {
+            uint egid = k * n_edges + e;
+            uint cbase = k * n_cells;
+            uint sc_off = k * 8u;
+            float sc_x = edge_sc[sc_off + 0u];
+            float sc_y = edge_sc[sc_off + 1u];
+            float sc_z = edge_sc[sc_off + 2u];
+            float sc_w = edge_sc[sc_off + 3u];
+            float sc_au = edge_sc[sc_off + 4u];
+            float dp_sc = edge_sc[sc_off + 5u];
+            float dp0 = h2f(((device const half*)dp_h_b)[cbase + c0]) * dp_sc;
+            float dp1 = h2f(((device const half*)dp_h_b)[cbase + c1]) * dp_sc;
+            float4 ec = unpack_h4(((device const uint2*)edge_h4_b)[egid]);
+            float au0 = h2f(((device const half*)au0_h_b)[egid]) * sc_au;
+            float pgf = -fma(ec.x * sc_x, (dp1 - dp0), (ec.y * sc_y) * (0.5f * (dp1 + dp0)));
+            float u0 = u_c[egid];
+            float inv_sp = 1.0f / (1.0f + dt_ac * sponge_c[k]);
+            float un = (u0 + dt_ac * (au0 + pgf)) * inv_sp;
+            float uh = (ec.z * sc_z) * (1.10f * un - 0.10f * u0);
+            u_n[egid] = un;
+            uh_fTh[egid] = float2(uh, uh * (ec.w * sc_w));
+            if (accum != 0u) {
+                uh_accum[egid] += uh;
+            }
+        }
+    }
+}
+
 #define AOBA_SCVT_FAST_CELL_HEVI_BODY(MAX_NZ, HEVI_MD, HEVI_TD, HEVI_DP_DECL, HEVI_DP) \
     uint nz = uint(u_p.x); \
     uint n_cells = uint(u_p.y); \
     uint n_edges = uint(u_p.z); \
     uint flags = uint(u_p.w); \
     uint accum = flags & 1u; \
-    bool write_p = ((flags >> 1u) != 0u); \
+    bool write_p = ((flags >> 1u) & 1u) != 0u; \
+    bool write_dp_fp16 = ((flags >> 2u) & 1u) != 0u; \
     if (c >= n_cells || nz < 2u || nz > (MAX_NZ)) return; \
     uint n_int = nz - 1u; \
     float dt_ac = f_p.x; \
@@ -1830,7 +2000,12 @@ kernel void scvt_fast_edge_k8(
         Thm_n[cidx] = T_fin; \
         if (write_p) { \
             float4 cc = cell_c4[cidx]; \
-            p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
+            if (write_dp_fp16) { \
+                float inv_dp = 1.0f / max(cell_c4[k * n_cells].x * 1.0e-3f, 0.05f); \
+                ((device half*)p_cell_n)[cidx] = f2h((cc.y * (T_fin - cc.z)) * inv_dp); \
+            } else { \
+                p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
+            } \
         } \
         dom_up = dom_dn; \
         thw_up = thw_dn; \
@@ -1996,7 +2171,8 @@ kernel void scvt_fast_cell_hevi_l2(
     uint n_edges = uint(u_p.z); \
     uint flags = uint(u_p.w); \
     uint accum = flags & 1u; \
-    bool write_p = ((flags >> 1u) != 0u); \
+    bool write_p = ((flags >> 1u) & 1u) != 0u; \
+    bool write_dp_fp16 = ((flags >> 2u) & 1u) != 0u; \
     if (nz < 2u || nz > 64u) return; \
     uint n_int = nz - 1u; \
     uint tx = ltid & 31u; \
@@ -2331,7 +2507,12 @@ kernel void scvt_fast_cell_hevi_l2(
             Thm_n[cidx] = T_fin; \
             if (write_p) { \
                 float4 cc = cell_c4[cidx]; \
-                p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
+                if (write_dp_fp16) { \
+                    float inv_dp = 1.0f / max(cell_c4[k * n_cells].x * 1.0e-3f, 0.05f); \
+                    ((device half*)p_cell_n)[cidx] = f2h((cc.y * (T_fin - cc.z)) * inv_dp); \
+                } else { \
+                    p_cell_n[cidx] = fma(cc.y, T_fin - cc.z, cc.x); \
+                } \
             } \
             dom_up = dom_dn; \
             thw_up = thw_dn_v; \
@@ -11305,16 +11486,20 @@ kernel void crm_3d_stage_prep_tg(
                 float v_c_bot   = 0.5f * (v_c + v_ym1);
                 float v_c_top   = 0.5f * (v_c + v_yp1);
 
-                adv_u_p[p] =
+                float cu_inv = ws3_cfl_inv(u_c_left, u_c_right, v_u_bot, v_u_top, inv_dx, inv_dy, dtau);
+                float cv_inv = ws3_cfl_inv(u_v_left, u_v_right, v_c_bot, v_c_top, inv_dx, inv_dy, dtau);
+                adv_u_p[p] = cu_inv * (
                     -(u_c_right * (ws3_face(u_xm1, u_c, u_xp1, u_xp2, u_c_right) - u_c)
                       - u_c_left * (ws3_face(u_xm2, u_xm1, u_c, u_xp1, u_c_left) - u_c)) * inv_dx
                     - (v_u_top * (ws3_face(u_ym1, u_c, u_yp1, u_yp2, v_u_top) - u_c)
-                       - v_u_bot * (ws3_face(u_ym2, u_ym1, u_c, u_yp1, v_u_bot) - u_c)) * inv_dy;
-                adv_v_p[p] =
+                       - v_u_bot * (ws3_face(u_ym2, u_ym1, u_c, u_yp1, v_u_bot) - u_c)) * inv_dy
+                );
+                adv_v_p[p] = cv_inv * (
                     -(u_v_right * (ws3_face(v_xm1, v_c, v_xp1, v_xp2, u_v_right) - v_c)
                       - u_v_left * (ws3_face(v_xm2, v_xm1, v_c, v_xp1, u_v_left) - v_c)) * inv_dx
                     - (v_c_top * (ws3_face(v_ym1, v_c, v_yp1, v_yp2, v_c_top) - v_c)
-                       - v_c_bot * (ws3_face(v_ym2, v_ym1, v_c, v_yp1, v_c_bot) - v_c)) * inv_dy;
+                       - v_c_bot * (ws3_face(v_ym2, v_ym1, v_c, v_yp1, v_c_bot) - v_c)) * inv_dy
+                );
                 v_at_u_p[p] = 0.5f * (v_u_bot + v_u_top);
                 u_at_v_p[p] = 0.5f * (u_v_left + u_v_right);
 
@@ -11406,11 +11591,13 @@ kernel void crm_3d_stage_prep_tg(
                     float v_w_top = 0.5f * (v_c + v_next);
                     float u_w_left = uwl_p[p];
                     float v_w_bot = vwb_p[p];
-                    float adv_w_h =
+                    float cw_inv = ws3_cfl_inv(u_w_left, u_w_right, v_w_bot, v_w_top, inv_dx, inv_dy, dtau);
+                    float adv_w_h = cw_inv * (
                         -(u_w_right * (ws3_face(w_xm1, w_c, w_xp1, w_xp2, u_w_right) - w_c)
                           - u_w_left * (ws3_face(w_xm2, w_xm1, w_c, w_xp1, u_w_left) - w_c)) * inv_dx
                         - (v_w_top * (ws3_face(w_ym1, w_c, w_yp1, w_yp2, v_w_top) - w_c)
-                           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_c, w_yp1, v_w_bot) - w_c)) * inv_dy;
+                           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_c, w_yp1, v_w_bot) - w_c)) * inv_dy
+                    );
 
                     float w_below = w_s[idx];
                     float w_next = w_s[idx_n + M_u];
@@ -11553,7 +11740,7 @@ kernel void crm_3d_fast_hevi_tg(
     device float* fz_acc              [[buffer(23)]],
     constant ulong4& u_pack           [[buffer(24)]], // [nz, n_col, (ny<<16)|nx, (dz_cols<<16)|(n_ac<<2)|accum_mode]
     constant float4& f_p0             [[buffer(25)]], // [dt_ac, beta, gravity, dx]
-    constant float4& f_p1             [[buffer(26)]], // [dy, flux_scale, gamma_d, 0]
+    constant float4& f_p1             [[buffer(26)]], // [dy, flux_scale, gamma_d, dtau]
     uint lid                          [[thread_position_in_threadgroup]],
     uint col                          [[threadgroup_position_in_grid]])
 {
@@ -11602,6 +11789,7 @@ kernel void crm_3d_fast_hevi_tg(
     float inv_dy = 1.0f / f_p1.x;
     float inv_nac = f_p1.y;
     float gamma_d = f_p1.z;
+    float dtau_f = f_p1.w;
 
     threadgroup float sm0[1600];
     threadgroup float sm1[1600];
@@ -11668,6 +11856,7 @@ kernel void crm_3d_fast_hevi_tg(
                     float dp_k = gamma_d * ap_k / max(Tref_k, 1.0e-6f);
                     float p_self = fma(dp_k, T_cur[p] - Tref_k, ap_k);
                     sm0[loc] = p_self;
+                    sm1[loc] = thm_k[p];
                     p_self_p[p] = p_self;
                     ap_p[p] = ap_k;
                     dp_p[p] = dp_k;
@@ -11715,6 +11904,21 @@ kernel void crm_3d_fast_hevi_tg(
                     }
                     fx_p[p] = fx_v;
                     fy_p[p] = fy_v;
+                    float th_x_f = th_ref_k * (1.0f + h2f(thm_x_eff_f16[idx]));
+                    float th_y_f = th_ref_k * (1.0f + h2f(thm_y_eff_f16[idx]));
+                    if (dtau_f > 0.0f) {
+                        float c_l1 = (fabs(u0_v) * inv_dx + fabs(v0_v) * inv_dy) * dtau_f;
+                        float w_upw = clamp((c_l1 - 0.80f) * 2.5f, 0.0f, 1.0f);
+                        float thm_self = sm1[loc];
+                        float thm_xp = sm1[l_xp];
+                        float thm_yp = sm1[l_yp];
+                        float thm_ux = (fx_v >= 0.0f) ? thm_self : thm_xp;
+                        float thm_uy = (fy_v >= 0.0f) ? thm_self : thm_yp;
+                        th_x_f += w_upw * (thm_ux - th_x_f);
+                        th_y_f += w_upw * (thm_uy - th_y_f);
+                    }
+                    tx_p[p] = th_x_f;
+                    ty_p[p] = th_y_f;
                 }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -11723,15 +11927,10 @@ kernel void crm_3d_fast_hevi_tg(
             for (uint p = 0u; p < 4u; ++p) {
                 uint loc = lid + p * bdim;
                 if (loc < stride_c) {
-                    ulong idx = k_off + ulong(loc);
-                    float tx_k = th_ref_k * (1.0f + h2f(thm_x_eff_f16[idx]));
-                    float ty_k = th_ref_k * (1.0f + h2f(thm_y_eff_f16[idx]));
                     sm0[loc] = fx_p[p];
                     sm1[loc] = fy_p[p];
-                    sm2[loc] = fx_p[p] * tx_k;
-                    sm3[loc] = fy_p[p] * ty_k;
-                    tx_p[p] = tx_k;
-                    ty_p[p] = ty_k;
+                    sm2[loc] = fx_p[p] * tx_p[p];
+                    sm3[loc] = fy_p[p] * ty_p[p];
                 }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -12133,16 +12332,20 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
                 float v_c_bot   = 0.5f * (v_c + v_ym1);
                 float v_c_top   = 0.5f * (v_c + v_yp1);
 
-                adv_u_p[p] =
+                float cu_inv = ws3_cfl_inv(u_c_left, u_c_right, v_u_bot, v_u_top, inv_dx, inv_dy, dt_ac);
+                float cv_inv = ws3_cfl_inv(u_v_left, u_v_right, v_c_bot, v_c_top, inv_dx, inv_dy, dt_ac);
+                adv_u_p[p] = cu_inv * (
                     -(u_c_right * (ws3_face(u_xm1, u_c, u_xp1, u_xp2, u_c_right) - u_c)
                       - u_c_left * (ws3_face(u_xm2, u_xm1, u_c, u_xp1, u_c_left) - u_c)) * inv_dx
                     - (v_u_top * (ws3_face(u_ym1, u_c, u_yp1, u_yp2, v_u_top) - u_c)
-                       - v_u_bot * (ws3_face(u_ym2, u_ym1, u_c, u_yp1, v_u_bot) - u_c)) * inv_dy;
-                adv_v_p[p] =
+                       - v_u_bot * (ws3_face(u_ym2, u_ym1, u_c, u_yp1, v_u_bot) - u_c)) * inv_dy
+                );
+                adv_v_p[p] = cv_inv * (
                     -(u_v_right * (ws3_face(v_xm1, v_c, v_xp1, v_xp2, u_v_right) - v_c)
                       - u_v_left * (ws3_face(v_xm2, v_xm1, v_c, v_xp1, u_v_left) - v_c)) * inv_dx
                     - (v_c_top * (ws3_face(v_ym1, v_c, v_yp1, v_yp2, v_c_top) - v_c)
-                       - v_c_bot * (ws3_face(v_ym2, v_ym1, v_c, v_yp1, v_c_bot) - v_c)) * inv_dy;
+                       - v_c_bot * (ws3_face(v_ym2, v_ym1, v_c, v_yp1, v_c_bot) - v_c)) * inv_dy
+                );
                 v_at_u_p[p] = 0.5f * (v_u_bot + v_u_top);
                 u_at_v_p[p] = 0.5f * (u_v_left + u_v_right);
                 uc_p[p] = u_c;
@@ -12219,11 +12422,13 @@ kernel void crm_3d_rk3_stage0_nav1_tg(
                     float v_next = vn_p[p];
                     float u_w_right = 0.5f * (u_c + u_next);
                     float v_w_top = 0.5f * (v_c + v_next);
-                    adv_wh_next[p] =
+                    float cw_inv = ws3_cfl_inv(uwl_p[p], u_w_right, vwb_p[p], v_w_top, inv_dx, inv_dy, dt_ac);
+                    adv_wh_next[p] = cw_inv * (
                         -(u_w_right * (ws3_face(w_xm1, w_c, w_xp1, w_xp2, u_w_right) - w_c)
                           - uwl_p[p] * (ws3_face(w_xm2, w_xm1, w_c, w_xp1, uwl_p[p]) - w_c)) * inv_dx
                         - (v_w_top * (ws3_face(w_ym1, w_c, w_yp1, w_yp2, v_w_top) - w_c)
-                           - vwb_p[p] * (ws3_face(w_ym2, w_ym1, w_c, w_yp1, vwb_p[p]) - w_c)) * inv_dy;
+                           - vwb_p[p] * (ws3_face(w_ym2, w_ym1, w_c, w_yp1, vwb_p[p]) - w_c)) * inv_dy
+                    );
 
                     float vadv_u = 0.0f, vadv_v = 0.0f;
                     if (w_ux_up < 0.0f) {
@@ -13344,7 +13549,7 @@ def _get_const_buf(dev: torch.device, tag: str, vals: list[float]) -> torch.Tens
     t = _CONST_BUF_CACHE.get(key)
     if t is None:
         t = torch.tensor(vals, dtype=torch.float32, device=dev)
-        _cache_put(_CONST_BUF_CACHE, key, t)
+        _cache_put(_CONST_BUF_CACHE, key, t, limit=_MAX_CONST_BUF_CACHE)
     return t
 
 
@@ -14228,6 +14433,7 @@ def run_scvt_fast_acoustic_metal(
     z0_slope_e: torch.Tensor | None = None,
     tend_w_slow: torch.Tensor | None = None,
     clone_out: bool = True,
+    enable_fp16_fast: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute global SCVT horizontal acoustic + vertical HEVI loop on GPU (float4 edge/cell + float2 flux)."""
     nz, n_cells = m0.shape
@@ -14236,6 +14442,7 @@ def run_scvt_fast_acoustic_metal(
     n_edges = u0.shape[1]
     dev = m0.device
     accum_u = 1 if accum_fluxes else 0
+    use_fp16_eff = bool(enable_fp16_fast) and (n_ac >= 2) and (dev.type in ("cuda", "mps"))
 
     key = (dev.type, resolve_device_index(dev), nz, n_cells, n_edges)
     ws = _SCVT_WS_CACHE.get(key)
@@ -14259,9 +14466,18 @@ def run_scvt_fast_acoustic_metal(
             "uh_fTh": torch.empty((nz, n_edges, 2), device=dev, dtype=u0.dtype),
             "uh_acc": torch.zeros_like(u0),
             "om_acc": torch.zeros_like(w0),
+            "edge_h4_buf": torch.empty((nz, n_edges, 2), device=dev, dtype=torch.float32),
+            "au0_h_buf": torch.empty(((nz * n_edges + 1) // 2,), device=dev, dtype=torch.float32),
+            "dp_h_buf": torch.empty(((nz * n_cells + 1) // 2,), device=dev, dtype=torch.float32),
+            "edge_sc_buf": torch.empty((nz, 8), device=dev, dtype=torch.float32),
         }
         if should_pin_gpu_workspace(dev, nz * n_cells):
             _cache_put(_SCVT_WS_CACHE, key, ws)
+    if "edge_h4_buf" not in ws:
+        ws["edge_h4_buf"] = torch.empty((nz, n_edges, 2), device=dev, dtype=torch.float32)
+        ws["au0_h_buf"] = torch.empty(((nz * n_edges + 1) // 2,), device=dev, dtype=torch.float32)
+        ws["dp_h_buf"] = torch.empty(((nz * n_cells + 1) // 2,), device=dev, dtype=torch.float32)
+        ws["edge_sc_buf"] = torch.empty((nz, 8), device=dev, dtype=torch.float32)
 
     if accum_fluxes:
         ws["uh_acc"].zero_()
@@ -14336,7 +14552,15 @@ def run_scvt_fast_acoustic_metal(
         if use_tz12_scvt
         else (5 if use_tz16_scvt else (4 if use_tz8_scvt else ((2 if nz > 64 else 0) + (1 if use_l2 else 0))))
     )
-    hevi_variant = hv_base | (0x400 if use_edge_k8 else (0x100 if use_edge_k4 else 0)) | (0x200 if tz_env == "" else 0)
+    hevi_variant = (
+        hv_base
+        | (0x400 if use_edge_k8 else (0x100 if use_edge_k4 else 0))
+        | (0x200 if tz_env == "" else 0)
+        | (0x800 if use_fp16_eff else 0)
+    )
+    if use_fp16_eff:
+        n_kz_fp16 = (nz + 7) // 8
+        t_fe, gs_fe = launch_1d_tuned(n_kz_fp16 * n_edges, "scvt_fast_edge_k8_fp16", 128, dev)
     if use_tz12_scvt:
         t_fh, gs_fh = ((n_cells + 31) // 32) * 384, 384
     elif use_tz16_scvt:
@@ -14354,6 +14578,7 @@ def run_scvt_fast_acoustic_metal(
             pp0[0], pp0[1], pp0[2], pp0[3], pp0[4],
             pp1[0], pp1[1], pp1[2], pp1[3], pp1[4],
             uh_fTh, ws["uh_acc"], ws["om_acc"], p_cell,
+            ws["edge_h4_buf"], ws["au0_h_buf"], ws["dp_h_buf"], ws["edge_sc_buf"],
             u_p_edge, f_p, int(n_ac), int(accum_u), int(hevi_variant),
             int(t_fe[0] if isinstance(t_fe, (tuple, list)) else t_fe), int(gs_fe),
             int(t_fh[0] if isinstance(t_fh, (tuple, list)) else t_fh), int(gs_fh),
@@ -14381,30 +14606,63 @@ def run_scvt_fast_acoustic_metal(
             )
         )
     )
-    edge_fn = lib.scvt_fast_edge_k8 if use_edge_k8 else (lib.scvt_fast_edge_k4 if use_edge_k4 else lib.scvt_fast_edge)
+    edge_fn = (
+        lib.scvt_fast_edge_k8_fp16
+        if use_fp16_eff
+        else (lib.scvt_fast_edge_k8 if use_edge_k8 else (lib.scvt_fast_edge_k4 if use_edge_k4 else lib.scvt_fast_edge))
+    )
     uh_acc_t = ws["uh_acc"]
     om_acc_t = ws["om_acc"]
     div_w_c = mc["div_w"]
     uz_w_c = mc["uz_w"]
+    edge_h4_buf = ws["edge_h4_buf"]
+    au0_h_buf = ws["au0_h_buf"]
+    dp_h_buf = ws["dp_h_buf"]
+    edge_sc_buf = ws["edge_sc_buf"]
+
+    if use_fp16_eff:
+        lib.scvt_pack_fast_edge_fp16(
+            c0_i32, c1_i32, edge_c4, cell_c4, tu_c, p_cell,
+            edge_h4_buf, au0_h_buf, dp_h_buf, edge_sc_buf,
+            [nz, n_cells, n_edges, 0],
+            threads=(nz * 256,), group_size=(256,),
+        )
 
     for ac_i in range(n_ac):
         mc_s, Tc, uc, wc, uzc = cur
         mn_s, Tn, un, wn, uzn = nxt
         write_p = 1 if (ac_i + 1 < n_ac) else 0
-        edge_fn(
-            c0_i32, c1_i32, edge_c4, tu_c, spc_c,
-            p_cell, uc,
-            un, uh_fTh, uh_acc_t,
-            u_p_edge, f_p, threads=t_fe, group_size=gs_fe,
-        )
-        hevi_fn(
-            eoc_i32, div_w_c, uz_w_c, zw_c, un, uh_fTh,
-            mc_s, Tc, wc, uzc,
-            cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
-            mn_s, Tn, wn, uzn, om_acc_t, p_cell,
-            [nz, n_cells, n_edges, (write_p << 1) | accum_u], f_p, z0_c, tw_c,
-            threads=t_fh, group_size=gs_fh,
-        )
+        if use_fp16_eff:
+            edge_fn(
+                c0_i32, c1_i32, edge_h4_buf, au0_h_buf, spc_c,
+                dp_h_buf, uc,
+                un, uh_fTh, uh_acc_t, edge_sc_buf,
+                u_p_edge, f_p, threads=t_fe, group_size=gs_fe,
+            )
+            wp_flag = ((1 if use_fp16_eff else 0) << 2) | (write_p << 1) | accum_u
+            hevi_fn(
+                eoc_i32, div_w_c, uz_w_c, zw_c, un, uh_fTh,
+                mc_s, Tc, wc, uzc,
+                cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
+                mn_s, Tn, wn, uzn, om_acc_t, dp_h_buf,
+                [nz, n_cells, n_edges, wp_flag], f_p, z0_c, tw_c,
+                threads=t_fh, group_size=gs_fh,
+            )
+        else:
+            edge_fn(
+                c0_i32, c1_i32, edge_c4, tu_c, spc_c,
+                p_cell, uc,
+                un, uh_fTh, uh_acc_t,
+                u_p_edge, f_p, threads=t_fe, group_size=gs_fe,
+            )
+            hevi_fn(
+                eoc_i32, div_w_c, uz_w_c, zw_c, un, uh_fTh,
+                mc_s, Tc, wc, uzc,
+                cell_c4, tth_c, hevi_a4, hevi_b4, spw_c, k_slope_top,
+                mn_s, Tn, wn, uzn, om_acc_t, p_cell,
+                [nz, n_cells, n_edges, (write_p << 1) | accum_u], f_p, z0_c, tw_c,
+                threads=t_fh, group_size=gs_fh,
+            )
         if ac_i == 0:
             cur, nxt = nxt, alt
         else:
