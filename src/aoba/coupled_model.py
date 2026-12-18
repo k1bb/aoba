@@ -6172,7 +6172,7 @@ def step_aoba_model(
                 maybe_reclaim_device_cache(ocn_dev, threshold_frac=0.70)
             bgc_stride_val = max(int(getattr(cfg, "ocean_bgc_stride", 1)), 1)
 
-            def _run_ogcm_and_sync() -> None:
+            def _run_ogcm_and_sync(allow_ocn_cg: bool = True) -> None:
                 nonlocal tau_x_ocn, tau_y_ocn, f_ice_ocn, evap_ocn, sw_net_ocn
                 nonlocal sw_par_ocn, u10_ocn, precip_ocn, runoff_tot_ocn, runoff_ice_ocn, river_mouth_ocn
                 nonlocal did_sync_sfc_sub
@@ -6236,6 +6236,7 @@ def step_aoba_model(
                         enable_o2_omz=bool(cfg.enable_ocean_o2_omz),
                         langmuir_fac=langmuir_use,
                         bgc_stride=bgc_stride_val,
+                        allow_cuda_graph=allow_ocn_cg,
                     )
                     if getattr(model.ogcm, "seaice_evp", None) is not None and model.ogcm.seaice_evp is not None:
                         active_ocn_sfc.f_ice_prog = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
@@ -6481,11 +6482,14 @@ def step_aoba_model(
                 )
                 ossp_warmup_active = crm_w_act or rad_w_act
                 min_stream_step = max(4, ocn_stride * bgc_stride_val) if ossp_warmup_active else 2
+                _will_use_ocn_aux_stream = (
+                    (not has_indep_ocn or ocn_dev == atm_dev)
+                    and can_use_cuda_stream_overlap(atm_dev)
+                )
                 ocean_stream = (
                     get_cuda_aux_stream("ocean", atm_dev)
                     if (
-                        (not has_indep_ocn or ocn_dev == atm_dev)
-                        and can_use_cuda_stream_overlap(atm_dev)
+                        _will_use_ocn_aux_stream
                         and model.step_count >= min_stream_step
                         and not ossp_warmup_active
                     )
@@ -6565,7 +6569,7 @@ def step_aoba_model(
                     )
                     pending_ocean_stream = ocean_stream
                 else:
-                    _run_ogcm_and_sync()
+                    _run_ogcm_and_sync(allow_ocn_cg=not _will_use_ocn_aux_stream)
                 model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
                 if pending_ocean_stream is None:
                     maybe_reclaim_device_cache(
@@ -6797,6 +6801,14 @@ def step_aoba_model(
         n_hdyn = best_nh
     else:
         n_hdyn = n_hdyn_min
+    if _use_cg_hdyn and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device):
+        _hw_shape = (nz, nc, round(float(dt), 3))
+        if model.rad_cache.get("_cg_hdyn_hw_shape") != _hw_shape:
+            model.rad_cache["_cg_hdyn_hw_shape"] = _hw_shape
+            for _hk in ("_cg_hw_nhdyn", "_cg_hw_nsub_full", "_cg_hw_nsub_trop", "_cg_hw_nsub_cfull", "_cg_hw_nsub_ctrop"):
+                model.rad_cache.pop(_hk, None)
+        n_hdyn = max(int(n_hdyn), int(model.rad_cache.get("_cg_hw_nhdyn", 1)))
+        model.rad_cache["_cg_hw_nhdyn"] = n_hdyn
     dt_hdyn = dt / float(n_hdyn)
 
     has_dust_adv = bool(cfg.enable_dust and (atmos.q_dust is not None or atmos.q_dust_fine is not None))
@@ -6981,6 +6993,16 @@ def step_aoba_model(
         _dt_chem = float(dt)
         _nsub_chem_full = 1
         _nsub_chem_trop = 1
+    if _use_cg_hdyn and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device):
+        _nsub_adv_full = max(int(_nsub_adv_full), int(model.rad_cache.get("_cg_hw_nsub_full", 1)))
+        model.rad_cache["_cg_hw_nsub_full"] = _nsub_adv_full
+        _nsub_adv_trop = max(int(_nsub_adv_trop), int(model.rad_cache.get("_cg_hw_nsub_trop", 1)))
+        model.rad_cache["_cg_hw_nsub_trop"] = _nsub_adv_trop
+        if chem_phase == 3:
+            _nsub_chem_full = max(int(_nsub_chem_full), int(model.rad_cache.get("_cg_hw_nsub_cfull", 1)))
+            model.rad_cache["_cg_hw_nsub_cfull"] = _nsub_chem_full
+            _nsub_chem_trop = max(int(_nsub_chem_trop), int(model.rad_cache.get("_cg_hw_nsub_ctrop", 1)))
+            model.rad_cache["_cg_hw_nsub_ctrop"] = _nsub_chem_trop
     _want_ac_rms = bool(compute_diagnostics)
     has_u_xyz = atmos_mode in ("a", "ac")
     has_ac_rms = atmos_mode == "ac"
@@ -7377,6 +7399,7 @@ def step_aoba_model(
                 f"{int(has_nox_adv)}{int(has_co2_adv)}{int(has_iso_adv)}"
                 f"{'_rms' if _want_ac_rms else ''}_{_m_cg_uid}"
             ),
+            max_variants_per_pool=1,
         )
     else:
         hdyn_out = _run_host_dyn_gwd_fct_block(hdyn_in)
@@ -11738,6 +11761,7 @@ def step_aoba_model(
         post_out = run_cuda_graph_cached(
             post_key, post_in, _super_post_esm_body,
             warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"super_post_esm_{_m_cg_uid}",
+            max_variants_per_pool=1,
         )
         (
             _f_du_dep, _qdf, _qdc, _qdt,

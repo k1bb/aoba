@@ -1028,6 +1028,7 @@ def run_cuda_graph_cached(
     suppress_inner_graphs: bool = False,
     pool_tag: str = "default",
     reuse_warmup_outputs: bool = False,
+    max_variants_per_pool: int = 0,
 ) -> list[torch.Tensor]:
     """Execute `body_fn(inputs) -> list[Tensor]` via a lazily captured device-scoped CUDA Graph.
 
@@ -1049,7 +1050,14 @@ def run_cuda_graph_cached(
         return body_fn(live_inputs)
 
     if slot is None:
-        slot = {"seen": 0, "graph": None, "failed": False, "dev_idx": dev_idx}
+        slot = {
+            "seen": 0,
+            "graph": None,
+            "failed": False,
+            "dev_idx": dev_idx,
+            "stream_id": cur_stream_id,
+            "pool_tag": str(pool_tag),
+        }
         if not _cg_cache_put(scoped_key, slot):
             return body_fn(live_inputs)
 
@@ -1073,6 +1081,18 @@ def run_cuda_graph_cached(
                 with torch.no_grad():
                     static_in = _clone_list_grouped([t.detach() for t in live_inputs])
                     torch.cuda.synchronize(dev_idx)
+                    if max_variants_per_pool > 0:
+                        superseded = [
+                            k_old
+                            for k_old, s_old in list(_CUDA_GRAPH_CACHE.items())
+                            if k_old != scoped_key
+                            and s_old.get("dev_idx") == dev_idx
+                            and s_old.get("stream_id") == cur_stream_id
+                            and s_old.get("pool_tag") == str(pool_tag)
+                            and s_old.get("graph") is not None
+                        ]
+                        while len(superseded) >= max_variants_per_pool:
+                            _CUDA_GRAPH_CACHE.pop(superseded.pop(0), None)
                     cap_stream = _get_cuda_capture_stream(dev_idx)
                     cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))
                     with torch.cuda.stream(cap_stream), cuda_graph_capture_prep_region():
