@@ -5864,7 +5864,7 @@ def main() -> None:
             from aoba.socioecon import build_hesm_telemetry_dict
 
             _se_cur = model.socioecon
-            _hesm_rec = build_hesm_telemetry_dict(_se_cur, mesh, year=int(year))
+            _hesm_rec = build_hesm_telemetry_dict(_se_cur, model.mesh, year=int(year))
             _hesm_hist_p = out_root / "hesm_history.jsonl"
             with _hesm_hist_p.open("a", encoding="utf-8") as _hf:
                 _hf.write(_hesm_json.dumps(_hesm_rec, ensure_ascii=False) + "\n")
