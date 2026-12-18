@@ -86,7 +86,7 @@ def test_water_isotope_physics() -> None:
     snow = torch.tensor([0.0, 0.0, 2.0e-4], dtype=torch.float32)
 
     iso = init_water_isotope_state(q_v)
-    r18_init_rain = float(iso.q_v_18o[0, 1] / q_v[0, 1])
+    r18_init_rain = float(iso.q_n_18o[0, 1] / q_v[0, 1])
 
     for _ in range(10):
         step_water_isotopes(
@@ -94,10 +94,10 @@ def test_water_isotope_physics() -> None:
         )
 
     # Rayleigh rainout must deplete residual vapor in precipitating cell 1
-    r18_after_rain = float(iso.q_v_18o[0, 1] / q_v[0, 1])
+    r18_after_rain = float(iso.q_n_18o[0, 1] / q_v[0, 1])
     assert r18_after_rain < r18_init_rain, f"Expected Rayleigh depletion: {r18_after_rain} vs {r18_init_rain}"
     # Ocean marine vapor near -15..-5 permil VSMOW
-    d18_marine = (float(iso.q_v_18o[0, 0] / q_v[0, 0]) - 1.0) * 1000.0
+    d18_marine = (float(iso.q_n_18o[0, 0] / q_v[0, 0]) - 1.0) * 1000.0
     assert -18.0 < d18_marine < -4.0, f"Unexpected marine vapor d18O = {d18_marine} permil"
     # Polar snowfall archive must accumulate snow weight and remain finite
     assert float(iso.snow_iso_weight[2]) > 0.0
@@ -127,7 +127,7 @@ def test_water_isotope_physics() -> None:
         "Expected below-cloud raindrop re-evaporation to lower rain d-excess in dry air"
     )
     # Bare-soil evaporative fractionation produces lighter vapor than non-fractionating forest transpiration
-    assert float(iso2.q_v_18o[0, 2]) < float(iso2.q_v_18o[0, 3])
+    assert float(iso2.q_n_18o[0, 2]) < float(iso2.q_n_18o[0, 3])
     # Merlivat & Jouzel (1979) smooth (U10=4) vs rough (U10=12) ocean kinetic regime produces distinct vapor ratios
     iso_sm = init_water_isotope_state(qv2[:, :1])
     iso_rg = init_water_isotope_state(qv2[:, :1])
@@ -142,7 +142,7 @@ def test_water_isotope_physics() -> None:
         torch.tensor([1.0e-4]), torch.zeros(1), torch.zeros(1), dt=1800.0,
         rh_sfc=torch.tensor([0.75]), u10_cell=torch.tensor([12.0]),
     )
-    assert abs(float(iso_sm.q_v_18o[0, 0] - iso_rg.q_v_18o[0, 0])) > 1.0e-8
+    assert abs(float(iso_sm.q_n_18o[0, 0] - iso_rg.q_n_18o[0, 0])) > 1.0e-8
 
 
 def test_planetary_presets_and_tidal_lock() -> None:
@@ -235,8 +235,8 @@ def test_coupled_batch3_cpu_mps_and_gui_esm_monitor() -> None:
         step_aoba_model(m_cpu)
     assert m_cpu.water_isotopes is not None
 
-    assert torch.isfinite(m_cpu.water_isotopes.q_v_18o).all()
-    assert torch.isfinite(m_cpu.water_isotopes.q_v_hdo).all()
+    assert torch.isfinite(m_cpu.water_isotopes.q_n_18o).all()
+    assert torch.isfinite(m_cpu.water_isotopes.q_n_hdo).all()
     assert torch.isfinite(m_cpu.water_isotopes.d18o_precip_permil).all()
 
     # Verify MPS parity if Apple Silicon MPS is available

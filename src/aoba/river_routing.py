@@ -368,6 +368,7 @@ def step_river_routing_voronoi(
     dt: float,
     *,
     lake_state: object | None = None,
+    record: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Advance Voronoi river channel storage by `dt` [s] and return ocean mouth flux [kg m^-2 s^-1].
 
@@ -380,7 +381,11 @@ def step_river_routing_voronoi(
     via Kahan compensated summation. Endorheic basins (`v_lake < v_cap`) retain all inflow with
     zero downstream spill, whereas filled exorheic basins (`v_lake > v_cap`) spill the exact excess
     mass into the local river channel to drain downstream.
+
+    `record`, if given, receives the water [kg] moved in this step for tracers that follow it: channel storage before the
+    step `river_old`, local runoff `river_runoff`, channel outflow `river_out`, lake overflow `river_spill`, and `is_basin`.
     """
+    storage_old = river.storage_kg
     is_land_f = river.is_land_river.to(runoff_liquid_kgm2s.dtype)
     is_ocn_f = 1.0 - is_land_f
 
@@ -403,6 +408,7 @@ def step_river_routing_voronoi(
         stor_new, comp_new = _kahan_add(stor_mid, net_land_delta_kg, comp_mid)
         river.storage_kg = torch.clamp(stor_new, min=0.0) * is_land_f
         river.storage_comp = comp_new * is_land_f
+        runoff_land_kg, spill_kg, has_basin_f = inflow_local_kg, torch.zeros_like(outflow_kg), torch.zeros_like(outflow_kg)
     else:
         # Coupled dynamic lake <-> river sill-overflow routing (exact Kahan water conservation)
         f_lake = getattr(lake_state, "f_lake")
@@ -447,6 +453,11 @@ def step_river_routing_voronoi(
         river.storage_kg = torch.clamp(stor_new, min=0.0) * is_land_f
         river.storage_comp = comp_new * is_land_f
 
+    if record is not None:
+        record.update(
+            river_old=storage_old, river_runoff=runoff_land_kg, river_out=outflow_kg, river_spill=spill_kg,
+            is_basin=has_basin_f,
+        )
     inv_dt = 1.0 / max(dt, 1.0)
     river.discharge_m3s = (outflow_kg * inv_dt) * 1.0e-3  # rho_w = 1000 kg m^-3 -> m^3 s^-1
     mouth_flux = (inflow_up_kg * is_ocn_f) / torch.clamp(area_cell * dt, min=1.0)
@@ -732,6 +743,7 @@ def apply_irrigation_withdrawal(
     t_soil: torch.Tensor | None = None,
     t_irrig_k: torch.Tensor | None = None,
     land_carbon: object | None = None,
+    record: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Withdraw irrigation water from local river channel storage into irrigated MAML land tiles.
 
@@ -739,7 +751,8 @@ def apply_irrigation_withdrawal(
     infiltrated mass from `river.storage_kg`, volumetric addition to top-2 soil layers
     (`dz = 0.05, 0.15 m`, accounting for pore space occupied by frozen soil ice) and `w_root`,
     and conservative thermal enthalpy mixing into `t_soil[0:2]` when `t_soil` is provided.
-    Returns cell-mean applied irrigation flux `[N_cells]` `[kg m^-2 s^-1]`.
+    Returns cell-mean applied irrigation flux `[N_cells]` `[kg m^-2 s^-1]`. `record`, if given, receives the cell-mean
+    water added to soil layers 0 and 1 as `irrig_0` and `irrig_1` [kg m^-2].
     """
     from aoba.surface import CS_DRY_SOIL, RHO_WATER, SOIL_LAYER_DEPTHS, SOIL_POROSITY, SURF_LAND
 
@@ -780,6 +793,10 @@ def apply_irrigation_withdrawal(
     add1_kgm2 = torch.minimum(rem_kgm2, cap1_kgm2)
     actual_sub_kgm2 = add0_kgm2 + add1_kgm2
     withdrawn_cell_kg = (actual_sub_kgm2 * a_tile).reshape(nc, n_sub).sum(dim=1)
+    if record is not None:
+        record.update(
+            irrig_0=add0_kgm2.reshape(nc, n_sub).mean(dim=1), irrig_1=add1_kgm2.reshape(nc, n_sub).mean(dim=1)
+        )
 
     # Exact Kahan-compensated deduction of actually applied irrigation mass + proportional solutes from river storage
     stor_pre_w = torch.clamp(river.storage_kg, min=1.0)

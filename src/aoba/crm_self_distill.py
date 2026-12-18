@@ -622,8 +622,13 @@ def apply_exact_conservation_closure(
     dt: float,
     buoy_flux_sfc: torch.Tensor | None = None,  # [N] surface kinematic buoyancy flux [m^2 s^-3]
     m_org: torch.Tensor | None = None,          # [N] SCVT-advected convective organization index [0, 1]
+    want_flux: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Project raw NN outputs onto exact column water, moist-enthalpy, and momentum manifolds."""
+    """Project raw NN outputs onto exact column water, moist-enthalpy, and momentum manifolds.
+
+    `want_flux` adds `out["water_flux"]` `[11, nz, N]`: the internal water fluxes of the closure, which water
+    isotopes follow (planes listed in `aoba.water_isotopes.WATER_FLUX_PLANES`). It changes no other output.
+    """
     if (
         not raw_prof.requires_grad
         and not raw_scal.requires_grad
@@ -636,7 +641,7 @@ def apply_exact_conservation_closure(
             thm_post_ls=thm_post_ls, qn_post_ls=qn_post_ls,
             qp_pre=qp_pre, qc_pre=qc_pre, qi_pre=qi_pre,
             u_pre=u_pre, v_pre=v_pre, shf=shf, evap=evap,
-            tau_x=tau_x, tau_y=tau_y, dt=dt,
+            tau_x=tau_x, tau_y=tau_y, dt=dt, want_flux=want_flux,
             buoy_flux_sfc=buoy_flux_sfc, m_org=m_org,
         )
 
@@ -877,7 +882,7 @@ def apply_exact_conservation_closure(
         h_nn_pos = torch.minimum(h_base_cap * h_up_scale * h_raw, h_up_cap)
         h_nn_neg = h_base_cap * h_dn_scale * h_raw
         h_nn_all = torch.where(h_raw >= 0.0, h_nn_pos, h_nn_neg)
-        if int(qn_base.shape[0]) <= 64 and can_use_autograd_metal(m_raw_all) and not dm.requires_grad:
+        if int(qn_base.shape[0]) <= 64 and can_use_autograd_metal(m_raw_all) and not dm.requires_grad and not want_flux:
             fq_dn, fq_up, h_pl_flux, q_out_pl_i, q_cld_pl_i = _EntrainingPlumeScanFn.apply(
                 m_raw_all, m_max, alpha_ent, init_gate, qn_base, th_l_eff, th_env, ex_safe, ex_int, p_env, dm
             )
@@ -894,6 +899,7 @@ def apply_exact_conservation_closure(
             h_pl_l: list[torch.Tensor] = []
             qout_pl_l: list[torch.Tensor] = [z_layer]
             qcld_pl_l: list[torch.Tensor] = [z_layer]
+            plume_l: list[torch.Tensor] = []
             for k_pl in range(int(qn_base.shape[0]) - 1):
                 m_cap_k = m_prev * (1.0 + alpha_ent[k_pl]) + init_gate[k_pl] * m_max[k_pl]
                 m_up_k = torch.minimum(m_raw_all[k_pl], m_cap_k)
@@ -932,6 +938,8 @@ def apply_exact_conservation_closure(
                 qcld_pl_k1 = (f_det_env * m_up_k * dq_det_u) / dm[k_pl + 1]
                 h_pl_k = m_up_k * C.CP_D * torch.clamp(th_u_next - th_env[k_pl + 1], min=-30.0, max=30.0) * ex_int[k_pl]
 
+                if want_flux:
+                    plume_l.append(torch.stack([m_up_k, w_keep, dq_cond_u, dq_out_u, t_u1], dim=0))
                 q_u = q_u_next
                 th_u = th_u_next
                 fq_dn_l.append(fq_dn_k)
@@ -1249,7 +1257,7 @@ def apply_exact_conservation_closure(
     u_new = u_pre + du_cons
     v_new = v_pre + dv_cons
 
-    return {
+    out = {
         "theta_m": thm_new,
         "q_n": qn_new,
         "q_p": qp_new,
@@ -1263,6 +1271,16 @@ def apply_exact_conservation_closure(
         "f_cld": f_cld_pred,
         "f_prec": f_prec_pred,
     }
+    if want_flux:
+        plume = torch.zeros((5, *qn0.shape), device=qn0.device, dtype=qn0.dtype)
+        if has_multi_nz:
+            plume[:, :-1] = torch.stack(plume_l, dim=1) * int_active
+        out["water_flux"] = torch.stack([
+            qn0, *plume.unbind(0),
+            torch.where(in_conv, q_cond_tot, qc_str + qi_str), q_out_strat, p_fall, dq_evap,
+            torch.where(in_conv, t_eq, t_post_ls),
+        ], dim=0)
+    return out
 
 def _extract_subgrid_spatial_maps_core(
     shf_3d: torch.Tensor,
@@ -3049,6 +3067,7 @@ def predict_student_columns(
     use_cuda_graph: bool = True,
     buoy_flux_sfc: torch.Tensor | None = None,  # [N_s] surface kinematic buoyancy flux [m^2 s^-3]
     m_org: torch.Tensor | None = None,          # [N_s] SCVT-advected organization index [0, 1]
+    want_flux: bool = False,  # also return out["water_flux"], the closure's internal water fluxes
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Run batched student inference with exact conservation closure, spatial scores, and epistemic uncertainty."""
     infer_net = state.ema_net if (state.ema_net is not None and state.steps_seen >= state.warmup_steps) else state.net
@@ -3173,7 +3192,7 @@ def predict_student_columns(
                 thm_post_ls=thm_i, qn_post_ls=qn_i,
                 qp_pre=qp_i, qc_pre=qc_i, qi_pre=qi_i,
                 u_pre=u_i, v_pre=v_i, shf=shf_i, evap=evap_i,
-                tau_x=tx_i, tau_y=ty_i, dt=dt, is_soa=True,
+                tau_x=tx_i, tau_y=ty_i, dt=dt, is_soa=True, want_flux=want_flux,
                 buoy_flux_sfc=buoy_i, m_org=morg_i,
             )
         else:
@@ -3182,7 +3201,7 @@ def predict_student_columns(
             s_mean = 0.5 * (sa_all + sb_all)
             out_d = apply_exact_conservation_closure(
                 p_mean, s_mean, rho_i, dz_i, ex_i, ts_i, thm_i, qn_i,
-                qp_i, qc_i, qi_i, u_i, v_i, shf_i, evap_i, tx_i, ty_i, dt,
+                qp_i, qc_i, qi_i, u_i, v_i, shf_i, evap_i, tx_i, ty_i, dt, want_flux=want_flux,
                 buoy_flux_sfc=buoy_i, m_org=morg_i,
             )
             unc_v = (pa_all - pb_all).abs().reshape(n_s, -1).mean(dim=-1) + (sa_all - sb_all).abs().mean(dim=1)
@@ -3194,6 +3213,8 @@ def predict_student_columns(
         ]
         if sc_all is not None and sp_all is not None and dt_cp_all is not None and dq_cp_all is not None and ug_all is not None:
             res.extend([sc_all, sp_all, dt_cp_all, dq_cp_all, ug_all])
+        if want_flux:
+            res.append(out_d["water_flux"])
         return res
 
     live_in = [
@@ -3215,11 +3236,13 @@ def predict_student_columns(
             tuple(sub_maps_stu.shape) if (want_sp and sub_maps_stu is not None) else (),
             round(float(dt), 6),
             int(chunk_size),
+            bool(want_flux),
         )
         res_t = run_cuda_graph_cached(g_key, live_in, _pred_core, warmup_calls=0, clone_outputs=False, pool_tag="crm_ml_predict")
     else:
         res_t = _pred_core(live_in)
 
+    n_res = len(res_t) - int(want_flux)
     out = {
         "theta_m": res_t[0],
         "q_n": res_t[1],
@@ -3234,12 +3257,14 @@ def predict_student_columns(
         "precip_snow": res_t[10],
         "f_prec": res_t[11],
     }
-    if len(res_t) > 13:
+    if n_res > 13:
         out["score_cld"] = res_t[13]
         out["score_prec"] = res_t[14]
         out["dthm_cp"] = res_t[15]
         out["dqv_cp"] = res_t[16]
         out["u_gust"] = res_t[17]
+    if want_flux:
+        out["water_flux"] = res_t[-1]
     return out, res_t[12]
 
 
