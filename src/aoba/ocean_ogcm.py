@@ -223,7 +223,7 @@ GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral sl
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
 # Vertical mixing: KPP (Large et al., 1994) + Shear + Simmons (2004) Internal Tide + Background
-KPP_RI_CRIT: float = 0.43           # KPP critical bulk Richardson number (Large et al., 1994; Large & Gent, 1999) [-]
+KPP_RI_CRIT: float = 0.50           # KPP critical bulk Richardson number (Large et al., 1994; Large & Gent, 1999) [-]
 KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coefficient C_s [-]
 KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
 SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]

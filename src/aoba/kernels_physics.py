@@ -4521,7 +4521,7 @@ kernel void ocean_bgc_column_col(
     device float* fe_comp_io        [[buffer(25)]], // [nzo, nc] 3D Fe Kahan comp
     constant float4& f_p3           [[buffer(26)]], // [sec_day, r_fe_to_c, fe_half_sat, fe_ligand]
     constant float4& f_p4           [[buffer(27)]], // [fe_scav_ex_d, fe_scav_bg_d, fe_sed_bg, fe_sed_surf]
-    constant float4& f_p5           [[buffer(28)]], // [p_bar_per_m, 0, 0, 0]
+    constant float4& f_p5           [[buffer(28)]], // [p_bar_per_m, v0_hat_d, a0_hat, f_det_export_max]
     device const int* wet_c0_idx    [[buffer(29)]], // [n_wet0] surface-wet ocean column indices
     constant ulong4& u_dim2         [[buffer(30)]], // [n_wet0, 0, 0, 0]
     uint gid                        [[thread_position_in_grid]])
@@ -4571,6 +4571,9 @@ kernel void ocean_bgc_column_col(
     float fe_sed_bg = f_p4.z;
     float fe_sed_surf = f_p4.w;
     float p_bar_per_m = (f_p5.x > 0.0f) ? f_p5.x : (rho_sw * 9.80665f * 1.0e-5f);
+    float v0_hat_d = (f_p5.y > 0.0f) ? f_p5.y : 2.40f;
+    float a0_hat = (f_p5.z > 0.0f) ? f_p5.z : 6.2f;
+    float f_det_export_max = (f_p5.w > 0.0f) ? f_p5.w : 0.34f;
     float dt_day = dt / sec_day;
     float inv_dt = 1.0f / max(dt, 1.0f);
 
@@ -4708,8 +4711,8 @@ kernel void ocean_bgc_column_col(
             float arg_s = clamp((alpha_i_p * theta_hat * par_k) / v0, 0.0f, 40.0f);
             float v_light = v0 * _aoba_neg_expm1_neg(arg_s);
 
-            float v0_n = 1.7f * f_temp;
-            constexpr float ratio_va = 1.7f / 3.8f;
+            float v0_n = v0_hat_d * f_temp;
+            float ratio_va = v0_hat_d / max(a0_hat, 1.0e-6f);
             float v_hat_n = (v0_n * n_pos) / (n_pos + ratio_va + 2.0f * sqrt(ratio_va * n_pos + 1.0e-12f) + 1.0e-12f);
             float v_n_safe = max(v_hat_n, 1.0e-9f);
             float b_cost = (v_light / v_n_safe) + 0.60f;
@@ -4764,7 +4767,7 @@ kernel void ocean_bgc_column_col(
         float dn_remin = f_remin * dn_pos;
         float dc_remin = f_remin * dc_pos;
 
-        float f_det_exp = 0.16f + 0.36f * (p_pos / (p_pos + 0.25f));
+        float f_det_exp = 0.16f + max(f_det_export_max - 0.16f, 0.0f) * (p_pos / (p_pos + 0.25f));
         float dn_mort_det = f_det_exp * dn_pmort;
         float dn_fecal_tot = 0.30f * dn_graze;
         float dn_fecal_det = f_det_exp * dn_fecal_tot;
@@ -14917,7 +14920,12 @@ def run_ocean_bgc_column_metal(
                 float(_bgc.FE_SED_FLUX_BG),
                 float(_bgc.FE_SED_FLUX_SURF),
             ],
-            [float(rho_sw) * float(C.GRAVITY) * 1.0e-5, 0.0, 0.0, 0.0],
+            [
+                float(rho_sw) * float(C.GRAVITY) * 1.0e-5,
+                float(_bgc.FLEXPFT_V0_HAT_D),
+                float(_bgc.FLEXPFT_A0_HAT),
+                float(_bgc.F_DET_EXPORT),
+            ],
             wet_c0_idx,
             [n_wet_c0, 0, 0, 0],
             threads=t128,

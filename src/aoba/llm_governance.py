@@ -467,31 +467,33 @@ class LocalGemmaBackend:
                 import torch
 
                 props = schema.get("properties", {})
-                tmpl_obj: dict[str, Any] = {}
+                spec_parts: list[str] = []
                 for req_k in schema.get("required", []):
                     p_info = props.get(req_k, {})
                     p_type = p_info.get("type", "number")
                     if p_type == "array":
                         n_it = max(1, int(p_info.get("minItems", 4)))
-                        tmpl_obj[req_k] = [round(1.0 / n_it, 3)] * n_it
+                        elems = ", ".join(["<float>" for _ in range(n_it)])
+                        spec_parts.append(f'"{req_k}": [{elems}]')
                     elif p_type == "boolean":
-                        tmpl_obj[req_k] = True
+                        spec_parts.append(f'"{req_k}": <true|false>')
                     elif p_type == "string":
-                        tmpl_obj[req_k] = "concise diplomatic stance"
-                    elif req_k == "carbon_tax_usd_tco2":
-                        tmpl_obj[req_k] = 15.0
-                    elif req_k == "sai_so2_tg_yr":
-                        tmpl_obj[req_k] = 0.0
-                    elif req_k == "ndc_target_frac":
-                        tmpl_obj[req_k] = 0.25
+                        spec_parts.append(f'"{req_k}": "<short diplomatic statement>"')
                     else:
-                        tmpl_obj[req_k] = 0.05
-                schema_json = json.dumps(tmpl_obj, separators=(",", ":"), ensure_ascii=False)
+                        lo = p_info.get("minimum")
+                        hi = p_info.get("maximum")
+                        if lo is not None and hi is not None:
+                            spec_parts.append(f'"{req_k}": <float in [{lo}, {hi}]>')
+                        elif lo is not None:
+                            spec_parts.append(f'"{req_k}": <float >= {lo}>')
+                        else:
+                            spec_parts.append(f'"{req_k}": <float>')
+                schema_spec = "{" + ", ".join(spec_parts) + "}"
                 msg = (
-                    "Output ONLY ONE compact valid JSON object matching the exact keys and JSON types "
-                    "of the schema template below (choose values appropriate for your nation's persona, "
-                    "macroeconomic indicators, and climate hazards; energy_invest_weights must sum to 1.0).\n"
-                    f"Template: {schema_json}\n"
+                    "Output ONLY ONE valid JSON object (no markdown fences, no placeholder angle brackets) "
+                    "using the exact keys below. Choose concrete numeric values tailored specifically to your "
+                    "nation's persona, economic indicators, and climate hazards (energy_invest_weights must sum to 1.0).\n"
+                    f"JSON schema: {schema_spec}\n"
                     + prompt
                 )
                 prefill = "{"

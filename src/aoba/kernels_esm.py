@@ -3181,11 +3181,13 @@ kernel void explicit_lightning_charge_col(
     const float REBOUND_GI = 0.90f;
     const float Q_CLAMP = 3.0e-9f;
     const float TAU_ION = 600.0f;
+    bool is_3d = (ny > 1u) && (nx > 1u);
     const float DX_CORE_REF = 500.0f;
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
-    float lwc_scale = sqrt(dx_eff / DX_CORE_REF);
-    float c_clump = dx_eff / DX_CORE_REF;
-    float w_half = clamp(4.2f * pow(2000.0f / dx_eff, 0.35f), 0.7f, 6.5f);
+    float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.25f : 1.0f);
+    float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 1.85f : 1.0f);
+    float w_half_3d = is_3d ? 0.50f : 1.0f;
+    float w_half = clamp(4.2f * pow(2000.0f / dx_eff, 0.35f) * w_half_3d, 0.7f, 6.5f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
