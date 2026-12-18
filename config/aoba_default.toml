@@ -508,3 +508,16 @@ diff_ratio_hdo = 1.0251
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
 crm_distill_closure_version = 24
+
+# --- Endogenous Socioeconomics & Myopic Local-LLM Governance (HESM) ---
+[socioecon]
+enable_socioecon = false
+socioecon_n_nations = 12
+socioecon_init_mode = "historical_1850"
+governance_mode = "heuristic"
+domestic_period_yr = 1
+cop_period_yr = 4
+power_weights = [0.5, 0.35, 0.15]
+socioecon_recluster_period_yr = 0
+gemma_model_path = ""
+gemma_seed = 42

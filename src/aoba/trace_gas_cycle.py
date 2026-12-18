@@ -110,6 +110,8 @@ def step_trace_gas_cycle(
     f_wetland_sub: torch.Tensor | None = None,
     f_org_soil_top: torch.Tensor | None = None,
     mean_tco_du: float = 300.0,
+    anthro_ch4_tgyr: float = 0.0,
+    anthro_n2o_tgn_yr: float = 0.0,
 ) -> None:
     """Advance global prognostic CH4 & N2O mixing ratios via exact exponential integration."""
     sec_yr = float(C.DAYS_PER_YEAR * C.SECONDS_PER_DAY)
@@ -204,7 +206,7 @@ def step_trace_gas_cycle(
     emis_n2o_land = float(vec_vals[3]) if emis_n2o_land_t is not None else 6.5 * math.exp(0.04 * max(-15.0, min(15.0, t_glob - 287.0)))
     emis_n2o_ocn = float(vec_vals[4]) if emis_n2o_ocn_t is not None else 3.8
 
-    e_ch4_tot = emis_wet_tg + emis_fire_tg + CH4_BG_GEO_TGYR
+    e_ch4_tot = emis_wet_tg + emis_fire_tg + CH4_BG_GEO_TGYR + max(0.0, float(anthro_ch4_tgyr))
 
     # Tropospheric OH sink rate [yr^-1]: temperature Q10 + UV/O3 + CH4-OH self-feedback
     t_oh_fac = math.exp(0.032 * max(-20.0, min(20.0, t_glob - 287.0)))
@@ -225,7 +227,7 @@ def step_trace_gas_cycle(
     tg.ch4_net_co2_pgc_yr = (tg.ch4_sink_oh_tgyr - (emis_wet_tg + emis_fire_tg)) * (12.011 / 16.0425) * 1.0e-3
 
     # 2. N2O Budget
-    e_n2o_tot = emis_n2o_land + emis_n2o_ocn
+    e_n2o_tot = emis_n2o_land + emis_n2o_ocn + max(0.0, float(anthro_n2o_tgn_yr))
     uv_n2o_fac = (300.0 / max(float(mean_tco_du), 120.0)) ** 0.25
     k_n2o = (1.0 / N2O_TAU_STRAT_REF_YR) * uv_n2o_fac
     p_n2o = e_n2o_tot / tg_n2o_n_per_ppmv

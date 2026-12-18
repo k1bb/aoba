@@ -617,6 +617,18 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         "water_isotopes": _pub_dict_cpu(model.water_isotopes) if getattr(model, "water_isotopes", None) is not None else None,
         "ocean_waves": _pub_dict_cpu(model.ocean_waves) if getattr(model, "ocean_waves", None) is not None else None,
         "maml_land": _pub_dict_cpu(model.maml_land) if getattr(model, "maml_land", None) is not None else None,
+        "socioecon": (
+            _tensor_tree_to_cpu({
+                k: (
+                    _pub_dict_cpu(v)
+                    if k in ("levers", "prev_levers", "accum") and v is not None
+                    else v
+                )
+                for k, v in model.socioecon.__dict__.items()
+            })
+            if getattr(model, "socioecon", None) is not None
+            else None
+        ),
         "clim": _pub_dict_cpu(model.clim),
         "clim_sub": _pub_dict_cpu(model.clim_sub) if model.clim_sub is not None else None,
         "icesheet": _pub_dict_cpu(model.icesheet) if model.icesheet is not None else None,
@@ -2415,6 +2427,29 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     if ckpt.get("mesh_dynamic") is not None and not needs_hremap:
         for k, v in ckpt["mesh_dynamic"].items():
             setattr(model.mesh, k, v.to(device=device))
+    if ckpt.get("socioecon") is not None and getattr(model, "socioecon", None) is not None and not needs_hremap:
+        ck_se = ckpt["socioecon"]
+        se = model.socioecon
+        for sk, sv in ck_se.items():
+            if not hasattr(se, sk):
+                continue
+            if sk in ("levers", "prev_levers") and isinstance(sv, dict):
+                tgt = getattr(se, sk)
+                for lk, lv in sv.items():
+                    if hasattr(tgt, lk):
+                        setattr(tgt, lk, lv.copy() if isinstance(lv, np.ndarray) else lv)
+            elif sk == "accum" and isinstance(sv, dict) and se.accum is not None:
+                for ak, av in sv.items():
+                    if hasattr(se.accum, ak):
+                        setattr(se.accum, ak, av.to(device=device) if isinstance(av, torch.Tensor) else av)
+            elif isinstance(sv, torch.Tensor):
+                setattr(se, sk, sv.to(device=device))
+            elif sk == "governance_meta" and isinstance(sv, dict):
+                se.governance_meta = {gk: gv for gk, gv in sv.items() if gk != "_cached_gov_cb"}
+            elif isinstance(sv, np.ndarray):
+                setattr(se, sk, sv.copy())
+            else:
+                setattr(se, sk, sv)
     if needs_vremap and (
         getattr(model, "crm_distill", None) is not None or getattr(model, "rad_distill", None) is not None
     ):
@@ -2953,6 +2988,8 @@ def _build_monthly_mean_xarray(
         "t_sfc_sub_std": "K", "lai_sub_std": "m2 m-2", "lai_sub_max": "m2 m-2",
         "flash_tot_rate": "fl m-2 s-1", "flash_cg_rate": "fl m-2 s-1",
         "sprite_rate": "sprites m-2 s-1", "elves_rate": "elves m-2 s-1", "nlc_frac": "1",
+        "population": "persons", "gdp": "TUSD_2015 yr-1", "bargaining_power_w": "1",
+        "tfp_climate_level_mult": "1", "capital_disaster_depr": "yr-1",
     }
     units_2d_ocn = {
         "ocn_eta": "m",
@@ -3021,6 +3058,17 @@ def _build_monthly_mean_xarray(
                 if name in sums:
                     arr = (sums[name] * inv).detach().cpu().numpy()[None, :]
                     data_vars[name] = (("time", "n_cell"), arr, {"units": "m"})
+        if getattr(model, "socioecon", None) is not None:
+            se = model.socioecon
+            data_vars["nation_id"] = (("time", "n_cell"), se.nation_id.detach().cpu().numpy().astype(np.int32)[None, :], {"long_name": "Contiguous HESM nation ID"})
+            if se.n_nations > 0:
+                lev = se.levers
+                data_vars["nation_bargaining_power_w"] = (("time", "n_nation"), np.asarray(se.bargaining_power_w, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_carbon_tax_usd_tco2"] = (("time", "n_nation"), np.asarray(lev.carbon_tax_usd_tco2, dtype=np.float32)[None, :], {"units": "USD (tCO2)-1"})
+                data_vars["nation_desulfurization_rate"] = (("time", "n_nation"), np.asarray(lev.desulfurization_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_ndc_target_frac"] = (("time", "n_nation"), np.asarray(lev.ndc_target_frac, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_sai_so2_tg_yr"] = (("time", "n_nation"), np.asarray(lev.sai_so2_tg_yr, dtype=np.float32)[None, :], {"units": "Tg SO2 yr-1"})
+                data_vars["nation_voter_approval"] = (("time", "n_nation"), np.asarray(se.voter_approval, dtype=np.float32)[None, :], {"units": "1"})
         data_vars["koppen_code"] = (("time", "n_cell"), kg30.detach().cpu().numpy()[None, :])
         data_vars["koppen_major"] = (("time", "n_cell"), kg5.detach().cpu().numpy()[None, :])
         if getattr(model, "crm_distill", None) is not None or getattr(model, "rad_distill", None) is not None:
@@ -3086,15 +3134,27 @@ def _build_monthly_mean_xarray(
     if include_subgrid_2d:
         coords["crm_y"] = ("crm_y", np.arange(ny, dtype=np.float32) * model.crm.dy, {"units": "m"})
         coords["crm_x"] = ("crm_x", np.arange(nx, dtype=np.float32) * model.crm.dx, {"units": "m"})
+    if getattr(model, "socioecon", None) is not None and model.socioecon.n_nations > 0:
+        coords["n_nation"] = ("n_nation", np.arange(model.socioecon.n_nations, dtype=np.int32), {"long_name": "Contiguous HESM nation index"})
 
+    m_attrs = {
+        "Conventions": "CF-1.11 UGRID-1.0",
+        "glevel": model.cfg.glevel,
+        "co2_ppmv": model.cfg.co2_ppmv,
+    }
+    if getattr(model, "socioecon", None) is not None:
+        gmeta = getattr(model.socioecon, "governance_meta", {}) or {}
+        m_attrs.update({
+            "hesm_enabled": 1,
+            "hesm_governance_mode": str(getattr(model.cfg, "governance_mode", "heuristic")),
+            "hesm_governance_backend": str(gmeta.get("backend_used", gmeta.get("backend", "heuristic"))),
+            "hesm_gemma_model_path": str(getattr(model.cfg, "gemma_model_path", "")),
+            "hesm_gemma_seed": int(getattr(model.cfg, "gemma_seed", 42)),
+        })
     return xr.Dataset(
         data_vars=data_vars,
         coords=coords,
-        attrs={
-            "Conventions": "CF-1.11 UGRID-1.0",
-            "glevel": model.cfg.glevel,
-            "co2_ppmv": model.cfg.co2_ppmv,
-        },
+        attrs=m_attrs,
     )
 
 
@@ -5059,6 +5119,22 @@ def main() -> None:
                     if getattr(model, "lakes", None) is not None:
                         sample["f_lake"] = model.lakes.f_lake
                         sample["h_lake"] = model.lakes.h_lake
+                    if getattr(model, "socioecon", None) is not None:
+                        se_s = model.socioecon
+                        sample["population"] = se_s.population
+                        sample["gdp"] = se_s.gdp_cell
+                        sample["tfp_climate_level_mult"] = se_s.tfp_climate_mult
+                        sample["capital_disaster_depr"] = se_s.capital_disaster_depr
+                        nid_s = se_s.nation_id.detach().cpu().numpy()
+                        if se_s.n_nations > 0:
+                            w_c_arr = np.where(
+                                nid_s >= 0,
+                                se_s.bargaining_power_w[np.clip(nid_s, 0, se_s.n_nations - 1)],
+                                0.0,
+                            ).astype(np.float32)
+                        else:
+                            w_c_arr = np.zeros_like(nid_s, dtype=np.float32)
+                        sample["bargaining_power_w"] = torch.as_tensor(w_c_arr, device=m_sums_dev)
                     if model.sfc_sub is not None:
                         ss_d = model.sfc_sub
                         t_sub_2d = ss_d.t_ocean_ml.where(ss_d.surf_type == SURF_OCEAN, ss_d.t_canopy).reshape(nc_m, -1)

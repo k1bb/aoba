@@ -61,6 +61,17 @@ from aoba.runtime import compute_optimal_chunks, detect_hardware_profile, get_ca
 
 def _coerce_like_default(val: Any, default_val: Any) -> Any:
     """Coerce JSON payload values back into the exact Python type of `default_val`."""
+    if isinstance(default_val, tuple):
+        if isinstance(val, str):
+            parts = [p.strip() for p in val.strip("[]() ").split(",") if p.strip()]
+            raw_seq = [float(p) for p in parts]
+        elif isinstance(val, (list, tuple)):
+            raw_seq = [float(x) for x in val]
+        else:
+            raw_seq = list(default_val)
+        if len(raw_seq) != len(default_val):
+            raw_seq = (raw_seq + list(default_val))[: len(default_val)]
+        return tuple(float(x) for x in raw_seq)
     if isinstance(default_val, bool):
         if isinstance(val, bool):
             return val
@@ -95,7 +106,11 @@ def count_modified_keys(cfg: dict[str, dict[str, Any]]) -> int:
         cur_sec = cfg.get(sec, {})
         for k, def_v in sec_defaults.items():
             cur_v = cur_sec.get(k, def_v)
-            if isinstance(def_v, float):
+            if isinstance(def_v, tuple):
+                cur_t = tuple(float(x) for x in cur_v) if isinstance(cur_v, (list, tuple)) else def_v
+                if len(cur_t) != len(def_v) or any(abs(a - b) > 1e-12 * max(1.0, abs(b)) for a, b in zip(cur_t, def_v)):
+                    n += 1
+            elif isinstance(def_v, float):
                 if abs(float(cur_v) - float(def_v)) > 1e-12 * max(1.0, abs(float(def_v))):
                     n += 1
             elif cur_v != def_v:
@@ -4098,6 +4113,10 @@ function switchTab(id, btn) {
 function isModified(sec, key) {
   const def = STATE.defaults[sec]?.[key];
   const cur = STATE.config[sec]?.[key];
+  if (Array.isArray(def)) {
+    if (!Array.isArray(cur) || cur.length !== def.length) return true;
+    return def.some((d, i) => Math.abs(Number(cur[i]) - Number(d)) > 1e-12 * Math.max(1, Math.abs(Number(d))));
+  }
   if (typeof def === "number") return Math.abs(Number(cur) - def) > 1e-12 * Math.max(1, Math.abs(def));
   return cur !== def;
 }
@@ -4111,9 +4130,12 @@ function countModified() {
 
 function setKey(sec, key, val) {
   const def = STATE.defaults[sec]?.[key];
-  if (typeof def === "boolean") val = Boolean(val);
+  if (Array.isArray(def)) {
+    const parts = String(val || "").split(",").map(s => Number(s.trim())).filter(x => !Number.isNaN(x));
+    val = parts.length === def.length ? parts : def.slice();
+  } else if (typeof def === "boolean") val = Boolean(val);
   else if (typeof def === "number") {
-    const intKeys = ["glevel","ocean_glevel","ocean_stride","ocean_bgc_stride","nz","ocean_nz","crm_nx","crm_ny","n_host_dyn_substeps","n_crm_dyn_substeps","rad_stride","crm_col_chunk","rad_col_chunk","earth2014_stride","years","monthly_mean_periods_per_year","snapshots_periods_per_year","restart_interval_years","land_eb_iterations"];
+    const intKeys = ["glevel","ocean_glevel","ocean_stride","ocean_bgc_stride","nz","ocean_nz","crm_nx","crm_ny","n_host_dyn_substeps","n_crm_dyn_substeps","rad_stride","crm_col_chunk","rad_col_chunk","earth2014_stride","years","monthly_mean_periods_per_year","snapshots_periods_per_year","restart_interval_years","land_eb_iterations","socioecon_n_nations","domestic_period_yr","cop_period_yr","socioecon_recluster_period_yr","gemma_seed"];
     val = intKeys.includes(key) ? Math.round(Number(val)) : Number(val);
     if (Number.isNaN(val)) val = def;
     if (sec === "forcing" && (key === "ocean_stride" || key === "ocean_bgc_stride")) val = Math.max(1, val);
@@ -4276,6 +4298,19 @@ function buildFieldRow(sec, key, skipKeys = []) {
     </select>`;
   } else if (key === "start_date" || key === "end_date" || key === "fixed_insolation_date") {
     ctrl = `<input type="date" value="${String(cur||"")}" onchange="setKey('${sec}','${key}',this.value)" />`;
+  } else if (key === "socioecon_init_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="historical_1850" ${cur==="historical_1850"?"selected":""}>${ja?"historical_1850 (環境収容力比例・1850年全球基準)":"historical_1850 (suitability-weighted 1850 totals)"}</option>
+      <option value="emergent_niche" ${cur==="emergent_niche"?"selected":""}>${ja?"emergent_niche (純粋創発気候ニッチ密度)":"emergent_niche (pure emergent climate niche)"}</option>
+    </select>`;
+  } else if (key === "governance_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="heuristic" ${cur==="heuristic"?"selected":""}>${ja?"heuristic (決定論的近視眼ルールボット)":"heuristic (deterministic myopic rule bot)"}</option>
+      <option value="local_gemma" ${cur==="local_gemma"?"selected":""}>${ja?"local_gemma (ローカル量子化 Gemma + 自動フォールバック)":"local_gemma (offline Gemma JSON + fallback)"}</option>
+    </select>`;
+  } else if (Array.isArray(def)) {
+    const arrTxt = Array.isArray(cur) ? cur.join(", ") : String(cur);
+    ctrl = `<input type="text" value="${arrTxt.replace(/"/g,'&quot;')}" onchange="setKey('${sec}','${key}',this.value)" />`;
   } else if (typeof def === "boolean") {
     ctrl = `<label class="switch"><input type="checkbox" ${cur?"checked":""} onchange="setKey('${sec}','${key}',this.checked)" /> <span>${cur?"ON":"OFF"}</span></label>`;
   } else if (typeof def === "number") {
@@ -9187,6 +9222,8 @@ def get_scvt_preview_payload(glevel: int) -> dict[str, Any]:
 _DOC_FILES: dict[str, Path] = {
     "formulation_ja": _REPO_ROOT / "docs" / "formulation_ja.md",
     "formulation_en": _REPO_ROOT / "docs" / "formulation.md",
+    "formulation_hesm_ja": _REPO_ROOT / "docs" / "formulation_hesm_ja.md",
+    "formulation_hesm_en": _REPO_ROOT / "docs" / "formulation_hesm.md",
     "configurations_ja": _REPO_ROOT / "docs" / "configurations_ja.md",
     "configurations_en": _REPO_ROOT / "docs" / "configurations.md",
     "architecture_ja": _REPO_ROOT / "docs" / "architecture_ja.md",

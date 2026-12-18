@@ -1215,4 +1215,18 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # [ossp] (1)
     # =========================================================================
     "crm_distill_closure_version": {"ja": "OSSP CRM 学習チェックポイント互換性を管理するクロージャ仕様バージョン番号 [-]。", "en": "Closure specification version integer [-] ensuring OSSP checkpoint semantic compatibility."},
+
+    # =========================================================================
+    # [socioecon] (10)
+    # =========================================================================
+    "enable_socioecon": {"ja": "内生社会経済・人口動態・近視眼ローカル Gemma 国家代表ボット結合 (HESM) の有効化。false で従来の濃度/外力駆動モードとビット完全一致。", "en": "Enable endogenous socioeconomics, demographics, and myopic local-Gemma national governance coupling (HESM); false preserves bit-exact baseline behavior."},
+    "socioecon_n_nations": {"ja": "陸域 SCVT セルを人口・地形重み付き球面測地 k-means 法で分割する連続国家ブロック数 K [-] (1〜32)。", "en": "Number of contiguous nation blocks K [-] (1–32) partitioned across land SCVT cells via weighted geodesic spherical k-means."},
+    "socioecon_init_mode": {"ja": "地図不要な社会経済初期分布モード: 'historical_1850' (環境収容力比例＋1850年全球マクロ統計基準化) / 'emergent_niche' (気候・地形ニッチのみからの創発初期化)。", "en": "Map-free socioeconomic initialization mode: 'historical_1850' (suitability-weighted, scaled to 1850 global totals) or 'emergent_niche' (purely emergent niche density)."},
+    "governance_mode": {"ja": "国家政策決定バックエンド: 'heuristic' (決定論的ルールベース近視眼ボット) / 'local_gemma' (オフライン量子化 Gemma JSON 推論＋失敗時決定論フォールバック)。", "en": "National governance policy backend: 'heuristic' (deterministic myopic policy rule) or 'local_gemma' (offline quantized Gemma JSON inference with deterministic fallback)."},
+    "domestic_period_yr": {"ja": "各国代表ボットが国内経済・インフレ・災害指標を見て国内政策レバーを更新する周期 [yr] (標準 1 年)。", "en": "Cadence [yr] (default 1) at which national representative bots update domestic economic, energy, and land-use policy levers."},
+    "cop_period_yr": {"ja": "2 ラウンド形式の国際気候交渉 (COP サミット) を開催し、CBAM 参加・NDC・SAI 投票を更新する周期 [yr] (標準 4 年)。", "en": "Cadence [yr] (default 4) for quadrennial two-round COP summits updating NDCs, CBAM club membership, and SAI moratorium votes."},
+    "power_weights": {"ja": "国際交渉発言力 W_b の算出重み (人口比 ω_P, GDP 比 ω_Y, エネルギー消費比 ω_E) [-]。", "en": "Dimensionless weights (population ω_P, GDP ω_Y, energy consumption ω_E) [-] defining national bargaining power W_b."},
+    "socioecon_recluster_period_yr": {"ja": "長周期で国境を再分割する間隔 [yr]。0 (既定) で初期国境を固定し、境界振動を防ぐ。", "en": "Optional long-period nation border re-clustering interval [yr]; 0 (default) keeps initial boundaries fixed to prevent border oscillation."},
+    "gemma_model_path": {"ja": "ローカル Gemma 重みパス (GGUF ファイル・ローカル HF キャッシュディレクトリ・または 'ollama:<tag>')。空欄時は環境変数またはヒューリスティック自動フォールバック。", "en": "Local offline Gemma weights path (GGUF file, local HF cache directory, or 'ollama:<tag>'); empty uses env override or deterministic fallback."},
+    "gemma_seed": {"ja": "国家代表ボットのサンプリング・選挙交代乱数を再現可能にする固定シード [-] (既定 42)。", "en": "Fixed PRNG and local LLM sampling seed [-] (default 42) ensuring reproducible governance decisions and electoral transitions."},
 }

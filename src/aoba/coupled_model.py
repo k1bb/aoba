@@ -300,6 +300,16 @@ class AOBAConfig:
     icesheet_accel_factor: float = 100.0     # Initial ice-sheet spinup acceleration multiplier [-]
     icesheet_accel_spinup_years: float = 0.0 # Optional e-folding climate timescale for accel decay to 1.0 [yr] (0=const)
     icesheet_isostasy_tau_yr: float = 1000.0 # Lithospheric isostasy relaxation timescale in ice-years [yr] (0=instant)
+    enable_socioecon: bool = False           # Endogenous HESM socioeconomics & local-Gemma national governance coupling
+    socioecon_n_nations: int = 12            # Number of contiguous nation blocks partitioned on land SCVT cells (1..32)
+    socioecon_init_mode: str = "historical_1850"  # Map-free socioecon initialization: "historical_1850" or "emergent_niche"
+    governance_mode: str = "heuristic"       # National decision backend: "heuristic" or "local_gemma" (offline Gemma + fallback)
+    domestic_period_yr: int = 1              # Domestic policy decision period [yr]
+    cop_period_yr: int = 4                   # Quadrennial 2-round COP negotiation summit period [yr]
+    power_weights: tuple[float, float, float] = (0.50, 0.35, 0.15)  # Bargaining weights (population, GDP, energy)
+    socioecon_recluster_period_yr: int = 0   # Optional long-period nation border re-clustering interval [yr] (0=fixed borders)
+    gemma_model_path: str = ""               # Optional offline GGUF / local HF path or "ollama:<tag>" for Gemma national bots
+    gemma_seed: int = 42                     # Deterministic PRNG / LLM sampling seed for governance reproducibility
     _explicit_keys: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
 
@@ -312,6 +322,11 @@ def _aoba_cfg_init_with_scale_defaults(self: AOBAConfig, *args: Any, **kwargs: A
         exp_names = list(_AOBA_CFG_FIELD_NAMES[: len(args)]) + [k for k in kwargs if k != "_explicit_keys"]
         kwargs["_explicit_keys"] = tuple(dict.fromkeys(exp_names))
     _orig_aoba_cfg_init(self, *args, **kwargs)
+    if not isinstance(self.power_weights, tuple):
+        pw = list(self.power_weights) if isinstance(self.power_weights, (list, tuple)) else [0.50, 0.35, 0.15]
+        if len(pw) != 3:
+            pw = (pw + [0.50, 0.35, 0.15])[:3]
+        self.power_weights = (float(pw[0]), float(pw[1]), float(pw[2]))
     exp = set(self._explicit_keys)
     if "glevel" in exp and "ocean_glevel" not in exp and int(self.glevel) < 6 and int(self.ocean_glevel) == 7:
         self.ocean_glevel = 0
@@ -378,6 +393,7 @@ class AOBAState:
     maml_land: object | None = None
     ocean_waves: object | None = None
     water_isotopes: object | None = None
+    socioecon: object | None = None
     sim_time_sec: float = 0.0
     step_count: int = 0
     rad_cache: dict[str, torch.Tensor] = field(default_factory=dict)
@@ -2073,6 +2089,34 @@ def init_aoba_model(
             hidden_dim=min(max(int(cfg.crm_distill_hidden_dim), 64), 256),
             replay_size=int(cfg.crm_distill_replay_size),
         )
+    if (not is_ogcm_only) and bool(getattr(cfg, "enable_socioecon", False)):
+        from aoba.socioecon import init_socioecon_state
+
+        model.socioecon = init_socioecon_state(
+            mesh,
+            cfg,
+            t_sfc_k=model.sfc.t_canopy,
+            f_lake_cell=(model.lakes.f_lake if model.lakes is not None else None),
+            device=dev,
+            dtype=atmos.q_n.dtype,
+        )
+        if bool(cfg.enable_lulcc) and model.maml_land is not None:
+            from aoba.maml_land_subgrid import distribute_lulcc_to_maml_tiles
+
+            distribute_lulcc_to_maml_tiles(
+                model.maml_land,
+                model.socioecon.f_crop_cell,
+                model.socioecon.f_pasture_cell,
+                model.socioecon.f_irrig_cell,
+                model.socioecon.n_fert_cell,
+                model.sfc_sub.surf_type,
+                nc,
+                n_sub,
+            )
+            model.sfc_sub.f_crop = model.maml_land.f_crop
+            model.sfc_sub.f_pasture = model.maml_land.f_pasture
+            model.sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
+            model.sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
     return model
 
 
@@ -3161,12 +3205,19 @@ def step_aoba_model(
                 dtype=temp_sub_0.dtype,
             )
         _dec_yr_lulcc = model.calendar.decimal_year_at(model.sim_time_sec)
-        _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
-            model.lulcc_inventory,
-            decimal_year=_dec_yr_lulcc,
-            device=temp_sub_0.device,
-            dtype=temp_sub_0.dtype,
-        )
+        if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+            _se_l = model.socioecon
+            _fc_c = _se_l.f_crop_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+            _fp_c = _se_l.f_pasture_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+            _fi_c = _se_l.f_irrig_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+            _nf_c = _se_l.n_fert_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+        else:
+            _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
+                model.lulcc_inventory,
+                decimal_year=_dec_yr_lulcc,
+                device=temp_sub_0.device,
+                dtype=temp_sub_0.dtype,
+            )
         if can_use_cuda_graph(temp_sub_0.device) and model.maml_land.f_crop is not None and model.maml_land.f_pasture is not None:
             _has_fw_lu = getattr(model.maml_land, "f_wetland", None) is not None
             _lu_in: list[torch.Tensor] = [
@@ -9865,6 +9916,11 @@ def step_aoba_model(
             model.volcanic_catalog = resolve_volcanic_catalog(_vmode, cfg.volcanic_csv_path)
         _prev_dec_yr = model.calendar.decimal_year_at(model.sim_time_sec)
         _curr_dec_yr = model.calendar.decimal_year_at(model.sim_time_sec + dt)
+        _eff_sai_tgyr = (
+            float(model.socioecon.sai_so2_glob_tgyr)
+            if (bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None)
+            else float(cfg.sai_so2_tg_yr)
+        )
         step_volcanic_aerosols(
             vs=model.volcanic_solar,
             mesh=mesh,
@@ -9874,7 +9930,7 @@ def step_aoba_model(
             eruption_so2_tg=cfg.volcanic_so2_tg,
             eruption_lat_deg=cfg.volcanic_eruption_lat_deg,
             eruption_width_deg=cfg.volcanic_eruption_width_deg,
-            sai_so2_tg_yr=cfg.sai_so2_tg_yr,
+            sai_so2_tg_yr=_eff_sai_tgyr,
             sai_lat_band_deg=cfg.sai_lat_band_deg,
             volcanic_mode=_vmode,
             volcanic_catalog=model.volcanic_catalog,
@@ -10007,36 +10063,46 @@ def step_aoba_model(
                     device=atmos.q_n.device,
                     dtype=atmos.q_n.dtype,
                 )
-            _ndep_ant_c_cg = eval_anthro_ndep_flux(
-                model.anthro_aerosols,
-                decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
-                device=atmos.q_n.device,
-                dtype=atmos.q_n.dtype,
-            )
+            if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+                _ndep_ant_c_cg = model.socioecon.emis_ndep_cell_kgn_m2s.to(
+                    device=atmos.q_n.device, dtype=atmos.q_n.dtype
+                )
+            else:
+                _ndep_ant_c_cg = eval_anthro_ndep_flux(
+                    model.anthro_aerosols,
+                    decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+                    device=atmos.q_n.device,
+                    dtype=atmos.q_n.dtype,
+                )
             if _do_lc:
                 _ndep_ant_s_cg = _cell_to_sub(_ndep_ant_c_cg, nc, n_sub)
         _anthro_cg_vals: list[torch.Tensor] = []
         if _has_anthro_cg:
             from aoba.anthro_aerosols import eval_anthro_aerosol_fluxes
 
-            _cal_cg = model.calendar.date_at(model.sim_time_sec)
-            _dec_yr_cg = float(_cal_cg.year) + (float(_cal_cg.doy) - 0.5) / max(float(_cal_cg.days_in_year), 1.0)
-            if model.co2_emissions_series is not None:
-                _co2_e_cg = float(model.co2_emissions_series.evaluate(_dec_yr_cg))
-            elif str(cfg.co2_emissions_csv_path or "").strip():
-                from aoba.prognostic_co2 import load_co2_emissions_csv
-
-                model.co2_emissions_series = load_co2_emissions_csv(cfg.co2_emissions_csv_path)
-                _co2_e_cg = float(model.co2_emissions_series.evaluate(_dec_yr_cg))
+            if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+                _a_s4 = model.socioecon.emis_so4_cell_kgm2s.to(device=atmos.q_n.device, dtype=atmos.q_n.dtype)
+                _a_bc = model.socioecon.emis_bc_cell_kgm2s.to(device=atmos.q_n.device, dtype=atmos.q_n.dtype)
+                _a_oc = model.socioecon.emis_oc_cell_kgm2s.to(device=atmos.q_n.device, dtype=atmos.q_n.dtype)
             else:
-                _co2_e_cg = float(cfg.co2_anthro_pgc_yr)
-            _a_s4, _a_bc, _a_oc = eval_anthro_aerosol_fluxes(
-                model.anthro_aerosols,
-                decimal_year=_dec_yr_cg,
-                device=atmos.q_n.device,
-                dtype=atmos.q_n.dtype,
-                co2_anthro_pgc_yr=_co2_e_cg,
-            )
+                _cal_cg = model.calendar.date_at(model.sim_time_sec)
+                _dec_yr_cg = float(_cal_cg.year) + (float(_cal_cg.doy) - 0.5) / max(float(_cal_cg.days_in_year), 1.0)
+                if model.co2_emissions_series is not None:
+                    _co2_e_cg = float(model.co2_emissions_series.evaluate(_dec_yr_cg))
+                elif str(cfg.co2_emissions_csv_path or "").strip():
+                    from aoba.prognostic_co2 import load_co2_emissions_csv
+
+                    model.co2_emissions_series = load_co2_emissions_csv(cfg.co2_emissions_csv_path)
+                    _co2_e_cg = float(model.co2_emissions_series.evaluate(_dec_yr_cg))
+                else:
+                    _co2_e_cg = float(cfg.co2_anthro_pgc_yr)
+                _a_s4, _a_bc, _a_oc = eval_anthro_aerosol_fluxes(
+                    model.anthro_aerosols,
+                    decimal_year=_dec_yr_cg,
+                    device=atmos.q_n.device,
+                    dtype=atmos.q_n.dtype,
+                    co2_anthro_pgc_yr=_co2_e_cg,
+                )
             _anthro_cg_vals = [_a_s4, _a_bc, _a_oc]
         _k_meso_nlc_cg = int(model.rad_cache.get("_k_meso_nlc", 0))
         _forcing_4_cg = model.rad_cache.get("_forcing_4_cg_buf")
@@ -10685,15 +10751,18 @@ def step_aoba_model(
                             device=sfc_sub.bio.lai.device,
                             dtype=sfc_sub.bio.lai.dtype,
                         )
-                    _ndep_ant_sub = _cell_to_sub(
-                        eval_anthro_ndep_flux(
+                    if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+                        _ndep_ant_c1 = model.socioecon.emis_ndep_cell_kgn_m2s.to(
+                            device=sfc_sub.bio.lai.device, dtype=sfc_sub.bio.lai.dtype
+                        )
+                    else:
+                        _ndep_ant_c1 = eval_anthro_ndep_flux(
                             model.anthro_aerosols,
                             decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
                             device=sfc_sub.bio.lai.device,
                             dtype=sfc_sub.bio.lai.dtype,
-                        ),
-                        nc, n_sub,
-                    )
+                        )
+                    _ndep_ant_sub = _cell_to_sub(_ndep_ant_c1, nc, n_sub)
                     _ndep_sub = (_ndep_sub + _ndep_ant_sub) if _ndep_sub is not None else _ndep_ant_sub
                 _fcg_sub = _c2s(light_diag.flash_cg_sub.reshape(m_crm)) if light_diag is not None else None
                 _has_lulcc_sub = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
@@ -10781,12 +10850,17 @@ def step_aoba_model(
                             device=t_air.device,
                             dtype=t_air.dtype,
                         )
-                    _ndep_ant_c0 = eval_anthro_ndep_flux(
-                        model.anthro_aerosols,
-                        decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
-                        device=t_air.device,
-                        dtype=t_air.dtype,
-                    )
+                    if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+                        _ndep_ant_c0 = model.socioecon.emis_ndep_cell_kgn_m2s.to(
+                            device=t_air.device, dtype=t_air.dtype
+                        )
+                    else:
+                        _ndep_ant_c0 = eval_anthro_ndep_flux(
+                            model.anthro_aerosols,
+                            decimal_year=model.calendar.decimal_year_at(model.sim_time_sec),
+                            device=t_air.device,
+                            dtype=t_air.dtype,
+                        )
                     _ndep_c = (_ndep_c + _ndep_ant_c0) if _ndep_c is not None else _ndep_ant_c0
                 _fcg_c = light_diag.flash_cg_cell if light_diag is not None else None
                 _has_lulcc_c = bool(cfg.enable_lulcc) and model.maml_land is not None and getattr(model.maml_land, "f_crop", None) is not None
@@ -10910,24 +10984,29 @@ def step_aoba_model(
                         device=atmos.q_n.device,
                         dtype=atmos.q_n.dtype,
                     )
-                cal_a = model.calendar.date_at(model.sim_time_sec)
-                dec_yr_a = float(cal_a.year) + (float(cal_a.doy) - 0.5) / max(float(cal_a.days_in_year), 1.0)
-                if model.co2_emissions_series is not None:
-                    co2_e_now = float(model.co2_emissions_series.evaluate(dec_yr_a))
-                elif str(cfg.co2_emissions_csv_path or "").strip():
-                    from aoba.prognostic_co2 import load_co2_emissions_csv
-
-                    model.co2_emissions_series = load_co2_emissions_csv(cfg.co2_emissions_csv_path)
-                    co2_e_now = float(model.co2_emissions_series.evaluate(dec_yr_a))
+                if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+                    anthro_so4_cell = model.socioecon.emis_so4_cell_kgm2s.to(device=atmos.q_n.device, dtype=atmos.q_n.dtype)
+                    anthro_bc_cell = model.socioecon.emis_bc_cell_kgm2s.to(device=atmos.q_n.device, dtype=atmos.q_n.dtype)
+                    anthro_oc_cell = model.socioecon.emis_oc_cell_kgm2s.to(device=atmos.q_n.device, dtype=atmos.q_n.dtype)
                 else:
-                    co2_e_now = float(cfg.co2_anthro_pgc_yr)
-                anthro_so4_cell, anthro_bc_cell, anthro_oc_cell = eval_anthro_aerosol_fluxes(
-                    model.anthro_aerosols,
-                    decimal_year=dec_yr_a,
-                    device=atmos.q_n.device,
-                    dtype=atmos.q_n.dtype,
-                    co2_anthro_pgc_yr=co2_e_now,
-                )
+                    cal_a = model.calendar.date_at(model.sim_time_sec)
+                    dec_yr_a = float(cal_a.year) + (float(cal_a.doy) - 0.5) / max(float(cal_a.days_in_year), 1.0)
+                    if model.co2_emissions_series is not None:
+                        co2_e_now = float(model.co2_emissions_series.evaluate(dec_yr_a))
+                    elif str(cfg.co2_emissions_csv_path or "").strip():
+                        from aoba.prognostic_co2 import load_co2_emissions_csv
+
+                        model.co2_emissions_series = load_co2_emissions_csv(cfg.co2_emissions_csv_path)
+                        co2_e_now = float(model.co2_emissions_series.evaluate(dec_yr_a))
+                    else:
+                        co2_e_now = float(cfg.co2_anthro_pgc_yr)
+                    anthro_so4_cell, anthro_bc_cell, anthro_oc_cell = eval_anthro_aerosol_fluxes(
+                        model.anthro_aerosols,
+                        decimal_year=dec_yr_a,
+                        device=atmos.q_n.device,
+                        dtype=atmos.q_n.dtype,
+                        co2_anthro_pgc_yr=co2_e_now,
+                    )
             p_end, t_end, rh_host_end = diagnose_pressure_temperature_rh(atmos.rho_d, atmos.theta_m, atmos.q_v, rh_max=0.99)
             pres_host_end, temp_host_end = p_end, t_end
             step_natural_aerosols_column(
@@ -11317,6 +11396,16 @@ def step_aoba_model(
                 else 300.0
             )
             ocn_m_tg = model.ocn_mesh if has_indep_ocn else mesh
+            _se_ch4 = (
+                float(model.socioecon.emis_ch4_glob_tgyr)
+                if (bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None)
+                else 0.0
+            )
+            _se_n2o = (
+                float(model.socioecon.emis_n2o_glob_tgn_yr)
+                if (bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None)
+                else 0.0
+            )
             step_trace_gas_cycle(
                 tg=model.trace_gas, area_cell=mesh.area_cell, surf_type=sfc.surf_type,
                 t_sfc_k=t_air, w_liq_soil_top=sfc_sub.w_liq_soil[0], dt=_tg_dt,
@@ -11329,6 +11418,8 @@ def step_aoba_model(
                 f_wetland_sub=model.maml_land.f_wetland if (bool(cfg.enable_maml_wetlands_lakes) and model.maml_land is not None) else None,
                 f_org_soil_top=sfc_sub.f_org_soil[0] if getattr(sfc_sub, "f_org_soil", None) is not None and sfc_sub.f_org_soil is not None else None,
                 mean_tco_du=mean_tco_now,
+                anthro_ch4_tgyr=_se_ch4,
+                anthro_n2o_tgn_yr=_se_n2o,
             )
     # 8b-7. Emissions-Driven Interactive Prognostic Atmospheric CO2 (runs on EVERY step including Super-Graph 4)
     if str(cfg.co2_mode).strip().lower() == "prognostic":
@@ -11359,6 +11450,10 @@ def step_aoba_model(
         weath_sink = float(model.weathering.weath_co2_pgc_yr) if (bool(cfg.enable_silicate_weathering) and model.weathering is not None) else 0.0
         volc_src = float(cfg.volcanic_co2_pgc_yr) if bool(cfg.enable_silicate_weathering) else 0.0
         ch4_co2_src = float(getattr(model.trace_gas, "ch4_net_co2_pgc_yr", 0.0)) if (bool(cfg.enable_prognostic_ch4_n2o) and model.trace_gas is not None) else 0.0
+        _se_co2_flux = None
+        if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+            _anthro_rate = float(model.socioecon.emis_co2_glob_pgc_yr)
+            _se_co2_flux = model.socioecon.emis_co2_cell_kgc_m2s
         step_prognostic_co2(
             state=model.prognostic_co2,
             area_cell=mesh.area_cell,
@@ -11372,6 +11467,7 @@ def step_aoba_model(
             weathering_pgc_yr=weath_sink,
             ch4_net_co2_pgc_yr=ch4_co2_src,
             river_outgas_kgc_m2s=(getattr(model.river, "outgas_c_kgc_m2s", None) if model.river is not None else None),
+            anthro_flux_cell_kgc_m2s=_se_co2_flux,
             rho_d=atmos.rho_d,
             dz_c=atmos.dz_c,
             lat_cell=mesh.lat_cell,
@@ -11440,6 +11536,42 @@ def step_aoba_model(
         if model.icesheet.year_elapsed_sec >= C.DAYS_PER_YEAR * C.SECONDS_PER_DAY - 0.5 * dt:
             _apply_dynamic_icesheet_update(model)
             _sync_host_surface_from_subgrid(sfc, sfc_sub, nc, n_sub)
+
+    # Endogenous Socioeconomics & Myopic Local-Gemma Governance (AOBA HESM)
+    if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+        from aoba.llm_governance import make_governance_callback
+        from aoba.socioecon import accumulate_socioecon_step, step_socioecon_annual
+
+        accumulate_socioecon_step(
+            model.socioecon,
+            t_air_k=t_air,
+            pres_sfc_pa=_sub_to_cell(pres_sfc_post_sub, nc, n_sub),
+            qv_sfc=atmos.q_v[0],
+            precip_rate_kgm2s=precip_tot,
+            dt=dt,
+            gpp_cell_umol=gpp_cell,
+            w_root_cell=sfc.w_root,
+            s_root_cap_cell=sfc.bio.s_root_cap,
+            river_discharge_m3s=(model.river.discharge_m3s if model.river is not None else None),
+            wind_sfc_ms=u10_cell,
+        )
+        _se_elapsed = float(model.socioecon.governance_meta.get("_year_elapsed_sec", 0.0)) + dt
+        model.socioecon.governance_meta["_year_elapsed_sec"] = _se_elapsed
+        _yr_len_s = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
+        if _se_elapsed >= _yr_len_s - 0.5 * dt:
+            model.socioecon.governance_meta["_year_elapsed_sec"] = 0.0
+            _gov_cb = model.socioecon.governance_meta.get("_cached_gov_cb")
+            if _gov_cb is None:
+                _gov_cb = make_governance_callback(cfg)
+                model.socioecon.governance_meta["_cached_gov_cb"] = _gov_cb
+            step_socioecon_annual(
+                model.socioecon,
+                mesh,
+                cfg,
+                dt_yr=_se_elapsed / _yr_len_s,
+                f_lake_cell=(model.lakes.f_lake if model.lakes is not None else None),
+                governance_callback=_gov_cb,
+            )
 
     if not compute_diagnostics:
         if accum_diag_gpu is not None:
