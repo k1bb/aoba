@@ -212,7 +212,71 @@ $$
 
 ---
 
-## H.8 Literature Correspondence Table (29 Valid Works + 2 Retracted Archive Records)
+## H.8 Six-Source Power Mix, Resource Depletion, Aging, Poverty, and Emergent World Orders
+
+### H.8.1 Geological Hydrocarbon Endowments and Zero-Sum Fuel Trade Rents
+
+Under Earth historical initialization (`historical_1850` with Earth2014 geography), sedimentary oil/gas (600 Pg C global total) and coal (1,000 Pg C global total) basin endowments are prescribed via smooth spherical-Gaussian provinces over land cells, while non-Earth or paleoclimate configurations derive endowments from elevation, flatness, and coastal proximity. Fuel-importer payments and reserve-surplus exporter rents $B_{\mathrm{fuel},b}$ strictly satisfy global zero-sum conservation:
+
+$$
+\sum_{b=1}^{K} B_{\mathrm{fuel},b} = 0, \qquad \sum_{b=1}^{K} R_{\mathrm{og},b}(t) = R_{\mathrm{og,glob}}(t), \qquad \sum_{b=1}^{K} R_{\mathrm{coal},b}(t) = R_{\mathrm{coal,glob}}(t) \tag{H.26}
+$$
+
+### H.8.2 Weather-, Hydrology-, and Grid-Coupled Six-Source Power Generation
+
+Power generation spans six technologies: coal, oil and gas, solar PV, wind, hydro, and nuclear firm capacity. Solar PV output responds to downward shortwave irradiance, cell temperature derating, and stratospheric aerosol dimming, while installed PV ground-cover fraction $f_{\mathrm{pv},i}$ lowers snow-free land albedo (0.13 visible, 0.17 near-IR) to capture energy-conserving photovoltaic heat-island warming. Wind responds cubically to hub-height speed and hydro tracks river discharge:
+
+$$
+\begin{aligned}
+\eta_{\mathrm{pv},i} &= \mathrm{clip}\!\left(\frac{S_{\downarrow,i}}{195}\,\left[1 - 0.0045\,\max(T_i - 25, 0)\right],\; 0.30,\; 1.45\right), \\
+\eta_{\mathrm{wind},i} &= \mathrm{clip}\!\left(\frac{\overline{C_{w,i}}}{C_{w,0,i}},\; 0.20,\; 1.55\right), \qquad
+\eta_{\mathrm{hydro},i} = \mathrm{clip}\!\left(\frac{Q_{\mathrm{riv},i}}{Q_{0,i}},\; 0.10,\; 1.30\right)
+\end{aligned} \tag{H.27}
+$$
+
+Nuclear power avoids arbitrary random accident rolls and is governed by an industrial maturity threshold (2,500 USD per capita), flat Wright learning ($\beta = 0.06$), sovereign bond-rate sensitivity of capital-intensive builds, inland thermal cooling-water derating during compound river drought and heat, and grid-firming value under high variable renewable shares:
+
+$$
+\eta_{\mathrm{nuc},i} = \mathrm{clip}\!\left(1 - 0.35\,(1 - m_{\mathrm{coast},i})\,\mathrm{clip}\!\left(\frac{T_i - 22}{10}, 0, 1\right)\left(1 - a_{w,i}\right) - 0.15\,\mathrm{clip}\!\left(\frac{T_{\mathrm{wb,max},i} - 29}{5}, 0, 1\right),\; 0.45,\; 1.0\right) \tag{H.28}
+$$
+
+where $m_{\mathrm{coast},i} \in \{0, 1\}$ marks coastal seawater cooling access and $a_{w,i} \in [0.18, 1]$ is local water availability. Effective grid energy service $E_{\mathrm{svc},i}$ incorporates variable renewable curtailment loss when the wind-plus-solar share $s_{\mathrm{vre},i}$ exceeds firming thresholds:
+
+$$
+E_{\mathrm{svc},i} = \frac{\sum_{j=1}^{6} E_{\mathrm{real},i,j}}{1 + 0.38\,\left[\max\!\left(s_{\mathrm{vre},i} - 0.45 - 0.25\,u_{\mathrm{clean},b},\; 0\right)\right]^2} \tag{H.29}
+$$
+
+### H.8.3 Plantation Microclimate, Water Depletion, Three-Cohort Aging, Poverty, and Health
+
+Extreme deforestation and plantation expansion (natural cover $f_{\mathrm{nat},i} < 0.28$) reduces yield sustainability through $\lambda_{\mathrm{land},i} = 0.72 + 0.28\,\mathrm{clip}(f_{\mathrm{nat},i}/0.28, 0, 1)$, while irrigation withdraws conservatively from river storage and unconfined groundwater above a 15 mm dead-storage floor. National age structure evolves across three cohorts (0–14, 15–64, 65+) with old-age dependency $D_{65+,b} = s_{e,b}/s_{w,b}$ driving pension spending, and five health burdens integrate into a single unprimed public health index:
+
+$$
+s_{y,b} + s_{w,b} + s_{e,b} = 1, \qquad H_{\mathrm{pub},b} = \mathrm{clip}\!\left(94 - G_{\mathrm{med},b} - G_{\mathrm{nut},b} - G_{\mathrm{wat},b} - G_{\mathrm{ap},b} - G_{\mathrm{wb},b},\; 5,\; 99\right) \tag{H.30}
+$$
+
+where $G_{\mathrm{med},b}$, $G_{\mathrm{nut},b}$, $G_{\mathrm{wat},b}$, $G_{\mathrm{ap},b}$, and $G_{\mathrm{wb},b}$ represent healthcare, nutrition, water scarcity, PM2.5 air pollution, and ambient wet-bulb strain gaps. Poverty responds to disposable income, social transfers, health/education spending, food deficit, unemployment, inflation, and disaster loss:
+
+$$
+P_{\mathrm{pov},b} = \mathrm{clip}\!\left(68\exp\!\left(-\frac{y_{\mathrm{disp},b}}{2.6} - 7.5\,u_{\mathrm{soc},b} - 4.5\,u_{\mathrm{he},b}\right) + 28\,d_{\mathrm{food},b} + 45\,u_{\mathrm{unemp},b} + 18\,\max(\pi_{c,b} - 0.04, 0) + 35\,\delta_{\mathrm{clim},b},\; 1,\; 80\right) \tag{H.31}
+$$
+
+### H.8.4 Multi-Round Negotiation and Stochastic Four-Regime World Orders
+
+Multilateral summits run up to $R_{\max}$ rounds (default 4, terminating early when numeric pledges shift by $< 0.015$ and discrete votes stabilize), negotiating tariff caps, club membership, and governance charter votes weighted by economic bargaining power $W_b(t)$. Global diplomatic trust $T_{\mathrm{glob}} \in [0.02, 0.98]$ evolves with coalition votes $q_{\mathrm{iso}}, q_{\mathrm{coop}}, q_{\mathrm{fed}}$, compliance, transfers, mean tariffs $\bar{\tau}$, rogue SAI deployment, and low-trust nuclear proliferation friction:
+
+$$
+\frac{dT_{\mathrm{glob}}}{dt} = 0.055(q_{\mathrm{coop}} + 1.35\,q_{\mathrm{fed}}) + 0.045(\overline{c} - 0.70) + 1.8\,\overline{u}_{\mathrm{fin}} - 0.085\,q_{\mathrm{iso}} - 0.32\,\max(\bar{\tau} - 0.09, 0) - P_{\mathrm{sai}} - P_{\mathrm{nuc}} \tag{H.32}
+$$
+
+Four international orders emerge endogenously (`hobbesian_anarchy`, `westphalian_sovereignty`, `international_cooperation`, and `world_government`), with strict zero-sum multilateral and federal fiscal equalization transfers:
+
+$$
+\sum_{b=1}^{K} F_{\mathrm{net},b} = 0 \tag{H.33}
+$$
+
+---
+
+## H.9 Literature Correspondence Table (29 Valid Works + 2 Retracted Archive Records)
 
 | Category | Citation | Role in AOBA HESM Formulation | Code / Equations |
 |---|---|---|---|

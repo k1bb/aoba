@@ -112,10 +112,10 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 # Evergreen vs. Deciduous leaf-habit EEO constants (Kikuzawa, 1991, Eqs. 1-5; Givnish, 2002;
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
 EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
-EVG_COST_RATIO_COLD: float = 0.10  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.06 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COST_RATIO_COLD: float = 0.11  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
+EVG_COLD_EFF_PENALTY: float = 0.115 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
-DECID_FLUSH_DAYS: float = 27.0     # Deciduous seasonal canopy-flush photosynthetic lag [days]
+DECID_FLUSH_DAYS: float = 31.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 228.15   # Continental winter supercooling frost-damage threshold (-45 degC climatological min) [K]
 EVG_FROST_COST: float = 8.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
@@ -1786,14 +1786,14 @@ def update_daily_lai_root_height(
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
     # Malhi et al. (2009, PNAS) MCWD = 290-300 mm & AI > 1.04 warm tropical rainforest-savanna embolism boundary
     mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 290.0) / 45.0)
-        * torch.sigmoid((ai - 1.04) / 0.12)
+        torch.sigmoid((bio.cum_deficit - 360.0) / 50.0)
+        * torch.sigmoid((ai - 1.22) / 0.14)
         * torch.sigmoid((t_home_ann - 292.15) / 3.0)
     )
     drought_stress = torch.maximum(
         torch.maximum(
             torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 55.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.08)),
+            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 75.0) / 15.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
         ),
         0.88 * mcwd_stress,
     )
@@ -1920,9 +1920,9 @@ def update_daily_lai_root_height(
 
     # 4. Optimal drought-bridging root-zone storage S_R [kg m^-2] (Gao et al., 2014)
     daily_demand = fapar_max * daily_pet_mm
-    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - 0.5 * alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 450.0)
+    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - 0.5 * alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 520.0)
     f_recharge = 1.0 / (1.0 + torch.pow(torch.clamp(ai - 1.25, min=0.0) / 3.5, 2.4))
-    sr_target = torch.clamp(50.0 + 0.85 * bio.cum_deficit * f_recharge, 50.0, 450.0)
+    sr_target = torch.clamp(50.0 + 0.85 * bio.cum_deficit * f_recharge, 50.0, 520.0)
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(sr_target)
         fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(sr_target)

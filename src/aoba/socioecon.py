@@ -45,13 +45,29 @@ from aoba.surface import SURF_LAND, SURF_OCEAN, _kahan_add
 
 SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 KG_C_PER_MOL: float = 0.012011
-ENERGY_TECHS: tuple[str, ...] = ("coal", "oil_gas", "renewable", "clean_firm")
+ENERGY_TECHS: tuple[str, ...] = ("coal", "oil_gas", "solar_pv", "wind", "hydro", "nuclear_firm")
+N_TECH: int = len(ENERGY_TECHS)
 PERSONAS: tuple[str, ...] = (
     "climate_cooperative",
     "growth_populist",
     "industrial_lobby",
     "technocratic_adapt",
+    "nationalist_hawk",
+    "social_welfare",
 )
+WORLD_ORDER_REGIMES: tuple[str, ...] = (
+    "hobbesian_anarchy",
+    "westphalian_sovereignty",
+    "international_cooperation",
+    "world_government",
+)
+WORLD_GOV_VOTES: tuple[str, ...] = (
+    "isolationist",
+    "sovereign",
+    "cooperative_club",
+    "world_federation",
+)
+WORLD_GOV_VOTE_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(WORLD_GOV_VOTES)}
 
 # Physical & macroeconomic reference constants (1850 map-free baseline scaling)
 POP_1850_GLOBAL: float = 1.26e9            # Historical ~1850 world population [persons]
@@ -65,24 +81,29 @@ COAL_RESERVE_INIT_PGC: float = 1000.0
 OILGAS_RESERVE_INIT_PGC: float = 600.0
 
 # Fossil CO2, CH4, N2O, and aerosol stoichiometric emission intensities per EJ primary energy
-# Values give realistic historical scaling (~0.025 Pg C / EJ coal, ~0.017 Pg C / EJ oil_gas)
-CO2_INTENSITY_PGC_PER_EJ: tuple[float, float, float, float] = (0.0255, 0.0172, 0.0002, 0.0004)
-CH4_INTENSITY_TGYR_PER_EJ: tuple[float, float, float, float] = (0.28, 0.45, 0.00, 0.01)
-N2O_INTENSITY_TGN_PER_EJ: tuple[float, float, float, float] = (0.0012, 0.0005, 0.00, 0.00)
+# Order: (coal, oil_gas, solar_pv, wind, hydro, nuclear_firm)
+CO2_INTENSITY_PGC_PER_EJ: tuple[float, ...] = (0.0255, 0.0172, 0.0002, 0.00015, 0.0001, 0.0002)
+CH4_INTENSITY_TGYR_PER_EJ: tuple[float, ...] = (0.28, 0.45, 0.00, 0.00, 0.01, 0.00)
+N2O_INTENSITY_TGN_PER_EJ: tuple[float, ...] = (0.0012, 0.0005, 0.00, 0.00, 0.00, 0.00)
 # Base SO2 (before desulfurization), BC, OC [Tg / EJ]
-SO2_INTENSITY_TG_PER_EJ: tuple[float, float, float, float] = (0.42, 0.08, 0.00, 0.005)
-BC_INTENSITY_TG_PER_EJ: tuple[float, float, float, float] = (0.016, 0.007, 0.00, 0.0005)
-OC_INTENSITY_TG_PER_EJ: tuple[float, float, float, float] = (0.032, 0.010, 0.00, 0.0008)
+SO2_INTENSITY_TG_PER_EJ: tuple[float, ...] = (0.42, 0.08, 0.00, 0.00, 0.00, 0.002)
+BC_INTENSITY_TG_PER_EJ: tuple[float, ...] = (0.016, 0.007, 0.00, 0.00, 0.00, 0.0002)
+OC_INTENSITY_TG_PER_EJ: tuple[float, ...] = (0.032, 0.010, 0.00, 0.00, 0.00, 0.0003)
 
-# Wright (1936) / Way et al. (2022) experience-curve learning exponents and reference Q_0 [EJ/yr equiv cap]
-TECH_BASE_COST_TUSD_PER_EJ: tuple[float, float, float, float] = (0.018, 0.021, 0.048, 0.056)
-TECH_WRIGHT_EXPONENT: tuple[float, float, float, float] = (0.03, 0.03, 0.36, 0.18)
-TECH_MIN_COST_FRAC: tuple[float, float, float, float] = (0.75, 0.75, 0.14, 0.25)
+# Wright (1936) / Way et al. (2022, Joule) experience-curve learning exponents & reference Q_0 [EJ/yr equiv cap]
+# Note: flat nuclear learning exponent (0.06) reflects historical regulatory/bespoke build rigidity (Way et al., 2022).
+TECH_BASE_COST_TUSD_PER_EJ: tuple[float, ...] = (0.018, 0.021, 0.052, 0.044, 0.034, 0.060)
+TECH_WRIGHT_EXPONENT: tuple[float, ...] = (0.03, 0.04, 0.38, 0.24, 0.04, 0.06)
+TECH_MIN_COST_FRAC: tuple[float, ...] = (0.75, 0.75, 0.12, 0.22, 0.75, 0.55)
+TECH_Q_CUM_INIT: tuple[float, ...] = (6.0, 2.0, 0.15, 0.35, 1.2, 0.2)
+ENERGY_W0_DEFAULT: tuple[float, ...] = (0.55, 0.22, 0.01, 0.04, 0.18, 0.00)
+PV_AREA_M2_PER_EJ_YR: float = 1.86e9       # Utility-scale solar park footprint (~17 W_avg/m^2 packing density) [m^2 / (EJ/yr)]
 
-# Quorum & hegemonic bargaining parameters (Nordhaus, 2015; Weitzman, 2015; Keohane & Victor, 2011)
+# Quorum, technology-maturity & hegemonic bargaining parameters (Nordhaus, 2015; Weitzman, 2015; Keohane & Victor, 2011)
 CLUB_QUORUM_WEIGHT: float = 0.55
 SAI_MORATORIUM_QUORUM: float = 0.55
-SAI_TECH_GDP_PC_MIN_USD: float = 5000.0   # Per-capita GDP threshold for stratospheric aerosol deployment capability
+SAI_TECH_GDP_PC_MIN_USD: float = 5000.0    # Per-capita GDP threshold for stratospheric aerosol deployment capability
+NUCLEAR_TECH_GDP_PC_MIN_USD: float = 2500.0  # Industrial/scientific maturity threshold for fission power deployment
 CBAM_TARIFF_GDP_FRIC: float = 0.035        # Max non-member trade friction loss (~3.5% GDP when quorum=1)
 HEGEMON_PENALTY_SHIELD: float = 0.65       # Defection penalty reduction factor beta_heg for large W_b
 
@@ -93,19 +114,66 @@ POLICY_CLIPS: dict[str, tuple[float, float, float]] = {
     "clean_subsidy_rate": (0.0, 0.60, 0.10),
     "fossil_subsidy_rate": (0.0, 0.40, 0.08),
     "desulfurization_rate": (0.0, 0.96, 0.12),
-    "ag_expansion_rate": (-0.04, 0.04, 0.015),
+    "ag_expansion_rate": (-0.04, 0.06, 0.025),
     "irrigation_intensity": (0.0, 1.0, 0.15),
     "fertilizer_intensity": (0.0, 1.0, 0.15),
     "adaptation_invest_rate": (0.0, 0.08, 0.02),
     "climate_finance_rate": (0.0, 0.03, 0.01),
     "sai_so2_tg_yr": (0.0, 25.0, 4.0),
     "ndc_target_frac": (-0.50, 0.95, 0.25),
+    # General fiscal, trade, welfare & innovation levers (FRIDA v2.1; Zheng et al., 2022; Nordhaus, 2015; Acemoglu et al., 2012)
+    "income_tax_rate": (0.05, 0.50, 0.05),
+    "import_tariff_rate": (0.00, 0.35, 0.05),
+    "tariff_cap_pledge": (0.00, 0.35, 0.10),
+    "social_transfer_rate": (0.00, 0.15, 0.025),
+    "healthcare_education_rate": (0.01, 0.15, 0.02),
+    "rd_innovation_rate": (0.00, 0.08, 0.015),
 }
 MAX_DELTAX_ENERGY_SHARE: float = 0.12
 MAX_DELTAX_BUDGET_SHARE: float = 0.06
 BUDGET_BOUNDS_LO: tuple[float, float, float, float, float] = (0.40, 0.05, 0.005, 0.0, 0.0)
 BUDGET_BOUNDS_HI: tuple[float, float, float, float, float] = (0.90, 0.45, 0.150, 0.08, 0.03)
 BUDGET_DEFAULTS: tuple[float, float, float, float, float] = (0.735, 0.220, 0.035, 0.008, 0.002)
+
+
+def _coerce_energy_weights_6(arr: Any) -> np.ndarray:
+    """Convert a 4-tech or 6-tech power vector/matrix into 6-tech [coal, oil_gas, solar_pv, wind, hydro, nuclear_firm]."""
+    a = np.asarray(arr, dtype=np.float64)
+    if a.ndim == 1:
+        if a.size == N_TECH:
+            return a.copy()
+        if a.size == 4:
+            r = a[2]
+            return np.array([a[0], a[1], 0.20 * r, 0.35 * r, 0.45 * r, a[3]], dtype=np.float64)
+        out = np.zeros((N_TECH,), dtype=np.float64)
+        out[: min(a.size, N_TECH)] = a[: min(a.size, N_TECH)]
+        return out
+    if a.ndim == 2:
+        if a.shape[1] == N_TECH:
+            return a.copy()
+        if a.shape[1] == 4:
+            r = a[:, 2]
+            return np.stack([a[:, 0], a[:, 1], 0.20 * r, 0.35 * r, 0.45 * r, a[:, 3]], axis=1)
+        out = np.zeros((a.shape[0], N_TECH), dtype=np.float64)
+        ncp = min(a.shape[1], N_TECH)
+        out[:, :ncp] = a[:, :ncp]
+        return out
+    return np.array(ENERGY_W0_DEFAULT, dtype=np.float64)
+
+
+def _coerce_energy_cap_6(ecap: np.ndarray) -> np.ndarray:
+    """Coerce cell energy capital array [N_cells, 4|6] to [N_cells, 6]."""
+    return _coerce_energy_weights_6(ecap)
+
+
+def _coerce_tech_vec_6(arr: np.ndarray, defaults: tuple[float, ...]) -> np.ndarray:
+    a = np.asarray(arr, dtype=np.float64)
+    if a.size == N_TECH:
+        return a.copy()
+    if a.size == 4:
+        r = a[2]
+        return np.array([a[0], a[1], 0.20 * r, 0.35 * r, 0.45 * r, a[3]], dtype=np.float64)
+    return np.array(defaults, dtype=np.float64)
 
 
 def _to_cpu64(t: torch.Tensor) -> torch.Tensor:
@@ -412,30 +480,38 @@ def partition_scvt_nations(
 
 @dataclass
 class NationalPolicyLevers:
-    """Bounded annual & quadrennial policy levers for all K nations."""
+    """Bounded annual & multi-round summit policy levers for all K nations."""
 
-    carbon_tax_usd_tco2: np.ndarray        # [K] Carbon tax [USD / tCO2]
+    carbon_tax_usd_tco2: np.ndarray        # [K] Carbon/energy excise tax [USD / tCO2]
     budget_weights: np.ndarray             # [K, 5] Simplex shares (cons, cap_inv, e_inv, adapt, finance) (sum == 1)
-    energy_invest_weights: np.ndarray      # [K, 4] Simplex shares for ENERGY_TECHS (sum == 1)
+    energy_invest_weights: np.ndarray      # [K, 6] Simplex shares for ENERGY_TECHS (sum == 1)
     clean_subsidy_rate: np.ndarray         # [K] Clean power & storage subsidy fraction [0, 0.60]
     fossil_subsidy_rate: np.ndarray        # [K] Fossil subsidy rate [0, 0.40]
     desulfurization_rate: np.ndarray       # [K] SO2 flue-gas desulfurization control [0, 0.96]
-    ag_expansion_rate: np.ndarray          # [K] Annual managed land expansion rate [-0.04, +0.04 yr^-1]
+    ag_expansion_rate: np.ndarray          # [K] Annual managed land expansion rate [-0.04, +0.06 yr^-1]
     irrigation_intensity: np.ndarray       # [K] Irrigated fraction of cropland [0, 1]
     fertilizer_intensity: np.ndarray       # [K] N fertilizer intensity [0, 1]
     adaptation_invest_rate: np.ndarray     # [K] Adaptation share of GDP [0, 0.08]
-    ndc_target_frac: np.ndarray            # [K] Quadrennial emissions reduction pledge [-0.5, 0.95]
+    ndc_target_frac: np.ndarray            # [K] Summit emissions reduction pledge [-0.5, 0.95]
     join_cbam: np.ndarray                  # [K] bool CBAM Climate Club membership
     climate_finance_rate: np.ndarray       # [K] Cross-border green finance transfer share [0, 0.03]
     sai_so2_tg_yr: np.ndarray              # [K] Desired national SAI stratospheric injection [Tg SO2 / yr]
     sai_moratorium_vote: np.ndarray        # [K] bool True = vote in favor of SAI ban/moratorium
+    # Standard macroeconomic, trade, welfare, innovation & diplomatic charter levers
+    income_tax_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    import_tariff_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    tariff_cap_pledge: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    social_transfer_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    healthcare_education_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    rd_innovation_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    world_gov_vote: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.int64))
 
 
 def default_national_policy_levers(k: int) -> NationalPolicyLevers:
     """Construct baseline pre-industrial / initial feasible policy levers for K nations."""
     kk = max(0, int(k))
     b0 = np.tile(np.array([list(BUDGET_DEFAULTS)], dtype=np.float64), (kk, 1)) if kk > 0 else np.zeros((0, 5), dtype=np.float64)
-    w0 = np.tile(np.array([[0.55, 0.25, 0.15, 0.05]], dtype=np.float64), (kk, 1)) if kk > 0 else np.zeros((0, 4), dtype=np.float64)
+    w0 = np.tile(np.array([list(ENERGY_W0_DEFAULT)], dtype=np.float64), (kk, 1)) if kk > 0 else np.zeros((0, N_TECH), dtype=np.float64)
     return NationalPolicyLevers(
         carbon_tax_usd_tco2=np.zeros((kk,), dtype=np.float64),
         budget_weights=b0,
@@ -452,14 +528,26 @@ def default_national_policy_levers(k: int) -> NationalPolicyLevers:
         climate_finance_rate=np.full((kk,), BUDGET_DEFAULTS[4], dtype=np.float64),
         sai_so2_tg_yr=np.zeros((kk,), dtype=np.float64),
         sai_moratorium_vote=np.ones((kk,), dtype=bool),
+        income_tax_rate=np.full((kk,), 0.18, dtype=np.float64),
+        import_tariff_rate=np.full((kk,), 0.05, dtype=np.float64),
+        tariff_cap_pledge=np.full((kk,), 0.35, dtype=np.float64),
+        social_transfer_rate=np.full((kk,), 0.03, dtype=np.float64),
+        healthcare_education_rate=np.full((kk,), 0.04, dtype=np.float64),
+        rd_innovation_rate=np.full((kk,), 0.015, dtype=np.float64),
+        world_gov_vote=np.ones((kk,), dtype=np.int64),  # 1 = sovereign (Westphalian baseline)
     )
 
 
 def clone_policy_levers(lev: NationalPolicyLevers) -> NationalPolicyLevers:
+    k = int(lev.carbon_tax_usd_tco2.shape[0])
+    def _opt_copy(arr: np.ndarray | None, default_val: float, dt_tp: Any = np.float64) -> np.ndarray:
+        if arr is None or int(arr.shape[0]) != k:
+            return np.full((k,), default_val, dtype=dt_tp)
+        return np.asarray(arr, dtype=dt_tp).copy()
     return NationalPolicyLevers(
         carbon_tax_usd_tco2=lev.carbon_tax_usd_tco2.copy(),
         budget_weights=lev.budget_weights.copy(),
-        energy_invest_weights=lev.energy_invest_weights.copy(),
+        energy_invest_weights=_coerce_energy_weights_6(lev.energy_invest_weights),
         clean_subsidy_rate=lev.clean_subsidy_rate.copy(),
         fossil_subsidy_rate=lev.fossil_subsidy_rate.copy(),
         desulfurization_rate=lev.desulfurization_rate.copy(),
@@ -472,6 +560,13 @@ def clone_policy_levers(lev: NationalPolicyLevers) -> NationalPolicyLevers:
         climate_finance_rate=lev.climate_finance_rate.copy(),
         sai_so2_tg_yr=lev.sai_so2_tg_yr.copy(),
         sai_moratorium_vote=lev.sai_moratorium_vote.copy(),
+        income_tax_rate=_opt_copy(getattr(lev, "income_tax_rate", None), 0.18),
+        import_tariff_rate=_opt_copy(getattr(lev, "import_tariff_rate", None), 0.05),
+        tariff_cap_pledge=_opt_copy(getattr(lev, "tariff_cap_pledge", None), 0.35),
+        social_transfer_rate=_opt_copy(getattr(lev, "social_transfer_rate", None), 0.03),
+        healthcare_education_rate=_opt_copy(getattr(lev, "healthcare_education_rate", None), 0.04),
+        rd_innovation_rate=_opt_copy(getattr(lev, "rd_innovation_rate", None), 0.015),
+        world_gov_vote=_opt_copy(getattr(lev, "world_gov_vote", None), 1, dt_tp=np.int64),
     )
 
 
@@ -485,14 +580,17 @@ def project_policy_levers(
     """Hardcoded exact conservation & feasibility projector Pi_U(u_b) (AOBA HESM Eq. H.17).
 
     Sanitizes NaN/Inf/out-of-range outputs, enforces per-year maximum policy step bounds
-    |u_b - u_b(t-1)| <= du_max * dt_decision_yr, and projects energy investment portfolios
-    onto the exact float64 unit simplex {w >= 0, sum_g w_{b,g} == 1}.
+    |u_b - u_b(t-1)| <= du_max * dt_decision_yr, gates nuclear/SAI deployment by industrial
+    per-capita GDP maturity, and projects 6-tech energy & 5-component budget portfolios onto
+    exact float64 bounded simplexes.
     """
     k = int(previous.carbon_tax_usd_tco2.shape[0])
     out = clone_policy_levers(previous)
     if k == 0:
         return out
     dt_scale = max(float(dt_decision_yr), 0.25)
+    prev_e_all = _coerce_energy_weights_6(previous.energy_invest_weights)
+    prop_e_all = _coerce_energy_weights_6(proposed.energy_invest_weights)
 
     for b in range(k):
         for attr in (
@@ -507,11 +605,18 @@ def project_policy_levers(
             "climate_finance_rate",
             "sai_so2_tg_yr",
             "ndc_target_frac",
+            "income_tax_rate",
+            "import_tariff_rate",
+            "tariff_cap_pledge",
+            "social_transfer_rate",
+            "healthcare_education_rate",
+            "rd_innovation_rate",
         ):
             lo, hi, du = POLICY_CLIPS[attr]
-            prev_v = float(getattr(previous, attr)[b])
-            prop_arr = getattr(proposed, attr)
-            raw_v = prop_arr[b] if b < len(prop_arr) else prev_v
+            prev_arr = getattr(previous, attr, None)
+            prev_v = float(prev_arr[b]) if (prev_arr is not None and b < len(prev_arr)) else float(getattr(out, attr)[b])
+            prop_arr = getattr(proposed, attr, None)
+            raw_v = prop_arr[b] if (prop_arr is not None and b < len(prop_arr)) else prev_v
             v_clean = _clamp_finite_float(raw_v, lo, hi, prev_v)
             max_step = du * dt_scale
             v_step = max(prev_v - max_step, min(prev_v + max_step, v_clean))
@@ -536,22 +641,42 @@ def project_policy_levers(
         out.adaptation_invest_rate[b] = float(b_proj[3])
         out.climate_finance_rate[b] = float(b_proj[4])
 
-        # Exact bounded simplex projection on 4-tech energy_invest_weights (sum == 1 AND |dw| <= du_max)
-        prev_w = np.asarray(previous.energy_invest_weights[b], dtype=np.float64)
-        prop_w_raw = proposed.energy_invest_weights[b] if b < proposed.energy_invest_weights.shape[0] else prev_w
-        prop_w = np.array([_clamp_finite_float(prop_w_raw[j], 0.0, 1.0, float(prev_w[j])) for j in range(4)], dtype=np.float64)
+        # Exact bounded simplex projection on 6-tech energy_invest_weights (sum == 1 AND |dw| <= du_max)
+        prev_w = np.asarray(prev_e_all[b], dtype=np.float64)
+        prop_w_raw = prop_e_all[b] if b < prop_e_all.shape[0] else prev_w
+        prop_w = np.array([_clamp_finite_float(prop_w_raw[j], 0.0, 1.0, float(prev_w[j])) for j in range(N_TECH)], dtype=np.float64)
+
+        # Industrial/scientific maturity gate: nuclear fission requires GDP/capita >= $2,500
+        if nation_gdp_pc_usd is not None and b < len(nation_gdp_pc_usd):
+            gdp_pc_b = float(nation_gdp_pc_usd[b])
+            if (not math.isfinite(gdp_pc_b)) or gdp_pc_b < NUCLEAR_TECH_GDP_PC_MIN_USD:
+                excess_nuc = max(0.0, float(prop_w[5] - prev_w[5]))
+                if excess_nuc > 0.0:
+                    prop_w[5] = float(prev_w[5])
+                    other_s = float(np.sum(prop_w[:5]))
+                    if other_s > 1.0e-12:
+                        prop_w[:5] += excess_nuc * (prop_w[:5] / other_s)
+                    else:
+                        prop_w[:5] += excess_nuc / 5.0
+
         w_lo = np.maximum(0.0, prev_w - MAX_DELTAX_ENERGY_SHARE * dt_scale)
         w_hi = np.minimum(1.0, prev_w + MAX_DELTAX_ENERGY_SHARE * dt_scale)
         w_proj = _project_bounded_simplex_1d_np(prop_w, w_lo, w_hi, total=1.0)
         out.energy_invest_weights[b] = w_proj
 
-        # Boolean diplomatic choices
+        # Boolean & discrete charter choices
         out.join_cbam[b] = bool(proposed.join_cbam[b]) if b < len(proposed.join_cbam) else bool(previous.join_cbam[b])
         out.sai_moratorium_vote[b] = (
             bool(proposed.sai_moratorium_vote[b])
             if b < len(proposed.sai_moratorium_vote)
             else bool(previous.sai_moratorium_vote[b])
         )
+        prop_vg = getattr(proposed, "world_gov_vote", None)
+        if prop_vg is not None and b < len(prop_vg):
+            try:
+                out.world_gov_vote[b] = int(max(0, min(len(WORLD_GOV_VOTES) - 1, int(prop_vg[b]))))
+            except (TypeError, ValueError):
+                pass
 
         # Technological feasibility gate: stratospheric aerosol deployment requires high-altitude aviation capability
         if nation_gdp_pc_usd is not None and b < len(nation_gdp_pc_usd):
@@ -602,6 +727,19 @@ class ClimateImpactAccumulator:
     surge_excess_sum: torch.Tensor         # [N_cells] cumulative coastal storm surge proxy [m]
     twb_ann_max_c: torch.Tensor | None = None   # [N_cells] annual peak wet-bulb temperature [deg C]
     net_toa_sum: torch.Tensor | None = None     # [N_cells] cumulative net TOA imbalance [W m^-2 * steps]
+    pm25_ugm3_sum: torch.Tensor | None = None   # [N_cells] cumulative surface aerosol PM2.5 [ug m^-3 * steps]
+    precip_ann_mm: torch.Tensor | None = None   # [N_cells] cumulative annual precipitation [mm]
+    evap_ann_mm: torch.Tensor | None = None     # [N_cells] cumulative annual evapotranspiration [mm]
+    aquifer_mm_sum: torch.Tensor | None = None  # [N_cells] cumulative aquifer storage [mm * steps]
+    river_storage_kg_sum: torch.Tensor | None = None  # [N_cells] cumulative river channel storage [kg * steps]
+    river_q_sum: torch.Tensor | None = None     # [N_cells] cumulative river discharge [m^3 s^-1 * steps]
+    sw_down_sum: torch.Tensor | None = None     # [N_cells] cumulative downward surface SW [W m^-2 * steps]
+    wind_cf_sum: torch.Tensor | None = None     # [N_cells] cumulative hub-height cubic wind capacity factor [- * steps]
+    water_obs_steps: int = 0
+    evap_obs_steps: int = 0
+    sw_obs_steps: int = 0
+    wind_obs_steps: int = 0
+    river_obs_steps: int = 0
     step_count_ann: int = 0
     day_count_ann: int = 0
     day_time_sec: float = 0.0
@@ -609,7 +747,7 @@ class ClimateImpactAccumulator:
 
 @dataclass
 class SocioEconState:
-    """Complete prognostic state of AOBA's Phase 1 socioeconomic & demographic system."""
+    """Complete prognostic state of AOBA's HESM socioeconomic, energy & demographic system."""
 
     init_mode: str
     n_nations: int
@@ -637,12 +775,12 @@ class SocioEconState:
     f_irrig_cell: torch.Tensor             # [N_cells] in [0, f_crop]
     n_fert_cell: torch.Tensor              # [N_cells] synthetic N fertilizer [kg N m^-2 s^-1]
 
-    # Energy technology capital [N_cells, 4] for (coal, oil_gas, renewable, clean_firm) [T USD]
-    energy_cap_cell: torch.Tensor          # [N_cells, 4]
-    tech_cum_deploy: np.ndarray            # [4] cumulative global capacity deployment [EJ-yr eq]
-    tech_unit_cost: np.ndarray             # [4] current Wright experience-curve capital cost [T USD / EJ-yr]
+    # Energy technology capital [N_cells, 6] for (coal, oil_gas, solar_pv, wind, hydro, nuclear_firm) [T USD]
+    energy_cap_cell: torch.Tensor          # [N_cells, 6]
+    tech_cum_deploy: np.ndarray            # [6] cumulative global capacity deployment [EJ-yr eq]
+    tech_unit_cost: np.ndarray             # [6] current Wright experience-curve capital cost [T USD / EJ-yr]
 
-    # Finite fossil carbon reserves [Pg C] (strict >= 0)
+    # Finite fossil carbon reserves [Pg C] (strict >= 0) & geological per-nation endowments
     fossil_reserve_coal_pgc: float
     fossil_reserve_oilgas_pgc: float
 
@@ -665,6 +803,15 @@ class SocioEconState:
     c_anthro_cum_pgc: float = 0.0          # Exact cumulative anthropogenic C extracted [Pg C]
     n_anthro_cum_tgn: float = 0.0          # Exact cumulative anthropogenic N applied/emitted [Tg N]
 
+    # Online solar PV land-cover fraction & resource/endowment spatial masks
+    f_solar_pv_cell: torch.Tensor | None = None
+    coast_flag_cell: torch.Tensor | None = None
+    wind_cf_base_cell: torch.Tensor | None = None
+    river_q_base_cell: torch.Tensor | None = None
+    hydro_site_fac_cell: torch.Tensor | None = None
+    oilgas_reserve_cell_pgc: torch.Tensor | None = None
+    coal_reserve_cell_pgc: torch.Tensor | None = None
+
     # Nation-level governance & international regime scalars [K]
     bargaining_power_w: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     nation_pop: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
@@ -675,6 +822,39 @@ class SocioEconState:
     nation_defection_penalty: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     nation_food_inflation: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     nation_energy_inflation: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_consumer_inflation: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_debt_to_gdp: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_fiscal_balance: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_unemployment_rate: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_public_health_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_pm25_ugm3: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_food_supply_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_water_security_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_forest_cover_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_trade_loss_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_poverty_rate_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_age_shares: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), dtype=np.float64))
+    nation_old_age_dep: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_pop_growth_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    # Geological reserves, fuel trade rents, & 6-source realized grid metrics
+    nation_oilgas_reserve_pgc: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_coal_reserve_pgc: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_fuel_trade_balance_tusd: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_net_transfer_tusd: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_power_mix_shares: np.ndarray = field(default_factory=lambda: np.zeros((0, N_TECH), dtype=np.float64))
+    nation_solar_cf_rel: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_wind_cf_rel: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_hydro_cf_rel: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_nuclear_cf_rel: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_solar_pv_area_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_vre_curtail_loss_pct: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    nation_grid_perf_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    # Emergent 4-regime world-order macro-institution
+    world_order_regime: str = "westphalian_sovereignty"
+    global_trust: float = 0.45
+    federation_vote_weight: float = 0.0
+    cooperation_vote_weight: float = 0.0
+    isolation_vote_weight: float = 0.0
     nation_personas: list[str] = field(default_factory=list)
     voter_approval: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     cbam_active: bool = False
@@ -704,6 +884,7 @@ def _init_observatory_archive(k: int) -> dict[str, Any]:
         "n2o_ppbv": [],
         "anthro_co2_pgc_yr": [],
         "cum_anthro_c_pgc": [],
+        "global_trust": [],
         "nation_t_ann_c": [[] for _ in range(k)],
         "nation_twb_max_c": [[] for _ in range(k)],
         "nation_heat_labor_loss_pct": [[] for _ in range(k)],
@@ -713,7 +894,114 @@ def _init_observatory_archive(k: int) -> dict[str, Any]:
         "nation_crop_moisture_stress_pct": [[] for _ in range(k)],
         "nation_crop_gpp_index": [[] for _ in range(k)],
         "nation_flood_damage_pct": [[] for _ in range(k)],
+        "nation_pm25_ugm3": [[] for _ in range(k)],
+        "nation_public_health_index": [[] for _ in range(k)],
+        "nation_health_gap_med_pts": [[] for _ in range(k)],
+        "nation_health_gap_nut_pts": [[] for _ in range(k)],
+        "nation_health_gap_wat_pts": [[] for _ in range(k)],
+        "nation_health_gap_ap_pts": [[] for _ in range(k)],
+        "nation_health_gap_wb_pts": [[] for _ in range(k)],
+        "nation_food_supply_idx": [[] for _ in range(k)],
+        "nation_crop_temp_loss_pct": [[] for _ in range(k)],
+        "nation_crop_rain_loss_pct": [[] for _ in range(k)],
+        "nation_crop_deforest_loss_pct": [[] for _ in range(k)],
+        "nation_water_security_index": [[] for _ in range(k)],
+        "nation_aquifer_mm": [[] for _ in range(k)],
+        "nation_river_q_m3s": [[] for _ in range(k)],
+        "nation_forest_cover_pct": [[] for _ in range(k)],
+        "nation_ag_cover_pct": [[] for _ in range(k)],
+        "nation_precip_mm": [[] for _ in range(k)],
+        "nation_evap_mm": [[] for _ in range(k)],
+        "nation_sw_down_wm2": [[] for _ in range(k)],
+        "nation_wind_cf": [[] for _ in range(k)],
+        "nation_solar_cf_rel": [[] for _ in range(k)],
+        "nation_wind_cf_rel": [[] for _ in range(k)],
+        "nation_hydro_cf_rel": [[] for _ in range(k)],
+        "nation_nuclear_cf_rel": [[] for _ in range(k)],
+        "nation_solar_pv_area_pct": [[] for _ in range(k)],
+        "nation_co2_pgc_yr": [[] for _ in range(k)],
     }
+
+
+def _init_geological_fossil_reserves(
+    mesh: Any,
+    cfg: Any,
+    *,
+    is_land_np: np.ndarray,
+    area_np: np.ndarray,
+    flatness: np.ndarray,
+    low_elev: np.ndarray,
+    coast_flag: np.ndarray,
+    lat_deg_np: np.ndarray,
+    lon_deg_np: np.ndarray,
+    xyz_np: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """Compute geological oil/gas & coal basin endowments over land cells [Pg C].
+
+    Uses USGS giant hydrocarbon & coal province spherical-Gaussian basins when running
+    Earth historical_1850 with Earth2014 geography (authorized crustal boundary condition),
+    falling back automatically to topography-derived sedimentary foreland/coastal basins on
+    non-Earth / paleoclimate / emergent_niche presets.
+    """
+    init_mode = str(getattr(cfg, "socioecon_init_mode", "historical_1850") or "historical_1850").strip().lower()
+    preset = str(getattr(cfg, "planet_preset", "earth") or "earth").strip().lower()
+    use_earth_basins = (
+        init_mode == "historical_1850"
+        and preset in ("", "earth", "present", "picontrol")
+        and bool(getattr(cfg, "use_earth2014", True))
+    )
+    lat_r = np.deg2rad(lat_deg_np)
+    lon_r = np.deg2rad(lon_deg_np)
+
+    def _gauss_sum(provinces: tuple[tuple[float, float, float, float], ...]) -> np.ndarray:
+        acc = np.zeros_like(lat_deg_np, dtype=np.float64)
+        for plat, plon, sig_deg, wt in provinces:
+            pr, lr = math.radians(plat), math.radians(plon)
+            dcos = np.clip(np.sin(lat_r) * math.sin(pr) + np.cos(lat_r) * np.cos(pr) * np.cos(lon_r - lr), -1.0, 1.0)
+            ang_deg = np.rad2deg(np.arccos(dcos))
+            acc += float(wt) * np.exp(-0.5 * (ang_deg / float(sig_deg)) ** 2)
+        return acc
+
+    if use_earth_basins:
+        oil_provinces = (
+            (26.0, 50.0, 8.5, 4.2),     # Persian Gulf / Arabian Basin
+            (60.0, 70.0, 9.5, 2.2),     # West Siberia
+            (54.0, 52.0, 7.5, 1.1),     # Volga-Ural
+            (31.0, -102.0, 8.0, 2.0),   # Permian / US Gulf Coast
+            (56.0, -113.0, 7.5, 1.5),   # Western Canada Sedimentary Basin
+            (8.0, -65.0, 6.5, 1.8),     # Orinoco / Maracaibo
+            (29.0, 18.0, 8.0, 1.2),     # North Africa (Sirte/Hassi)
+            (5.0, 6.0, 5.5, 0.8),       # Niger Delta
+            (40.0, 52.0, 6.5, 1.0),     # Caspian / Tengiz
+            (2.0, 114.0, 7.0, 0.7),     # Sunda / Malay
+            (58.0, 2.0, 5.5, 0.9),      # North Sea margin
+        )
+        coal_provinces = (
+            (38.5, -81.0, 7.5, 2.1),    # Appalachian / Illinois
+            (44.0, -106.0, 7.5, 2.3),   # Powder River
+            (38.0, 111.0, 8.0, 3.0),    # Shanxi / Ordos
+            (54.5, 86.5, 8.0, 2.1),     # Kuzbass
+            (-26.0, 149.0, 8.0, 1.8),   # Bowen / Sydney
+            (51.5, 10.0, 7.0, 1.4),     # Ruhr / Silesia
+            (23.5, 85.0, 6.5, 1.5),     # Damodar / Gondwana
+            (-26.0, 29.0, 6.5, 1.3),    # Highveld
+        )
+        og_raw = is_land_np * area_np * (0.04 * flatness * low_elev + _gauss_sum(oil_provinces))
+        cl_raw = is_land_np * area_np * (0.04 * flatness * low_elev + _gauss_sum(coal_provinces))
+        basin_mode = "earth_usgs_basins"
+    else:
+        x, y, z = xyz_np[:, 0], xyz_np[:, 1], xyz_np[:, 2]
+        harm_og = np.maximum(0.10, 0.55 + 0.45 * np.sin(3.0 * x + 2.0 * y) * np.cos(2.5 * z - x))
+        harm_cl = np.maximum(0.10, 0.55 + 0.45 * np.cos(2.5 * x - 3.0 * y) * np.sin(2.0 * z + 1.5 * x))
+        og_raw = is_land_np * area_np * low_elev * flatness * (0.4 + 0.6 * coast_flag) * harm_og
+        cl_raw = is_land_np * area_np * low_elev * (0.3 + 0.7 * flatness) * (0.8 - 0.3 * coast_flag) * harm_cl
+        basin_mode = "sedimentary_foreland_proxy"
+
+    og_s = float(np.sum(og_raw))
+    cl_s = float(np.sum(cl_raw))
+    og_cell = og_raw * (OILGAS_RESERVE_INIT_PGC / og_s) if og_s > 0.0 else np.zeros_like(og_raw)
+    cl_cell = cl_raw * (COAL_RESERVE_INIT_PGC / cl_s) if cl_s > 0.0 else np.zeros_like(cl_raw)
+    return og_cell, cl_cell, basin_mode
 
 
 def _aggregate_to_nations_64(
@@ -872,13 +1160,11 @@ def init_socioecon_state(
         tfp_np = np.where(is_land_np > 0.5, 0.85 + 0.30 * flatness, 1.0)
         adapt_np = cap_np * 0.025
 
-        # Physical energy capital (coal-dominated pre-industrial mix)
+        # Physical energy capital (1850 coal/hydro/oil-gas mix; nuclear_firm starts at 0.0!)
         e_cap_tot_cell = gdp_np * 0.32
-        ecap_np = np.zeros((nc, 4), dtype=np.float64)
-        ecap_np[:, 0] = 0.62 * e_cap_tot_cell  # coal
-        ecap_np[:, 1] = 0.24 * e_cap_tot_cell  # oil_gas
-        ecap_np[:, 2] = 0.12 * e_cap_tot_cell  # renewable (hydro/wind/bio)
-        ecap_np[:, 3] = 0.02 * e_cap_tot_cell  # clean_firm
+        ecap_np = np.zeros((nc, N_TECH), dtype=np.float64)
+        for _j in range(N_TECH):
+            ecap_np[:, _j] = ENERGY_W0_DEFAULT[_j] * e_cap_tot_cell
 
         # Land fractions strictly conserved within available land cell area
         ag_des_crop = crop_tot0 * share / np.maximum(area_np, 1.0)
@@ -893,8 +1179,30 @@ def init_socioecon_state(
         nf_np = np.full((nc,), 0.0, dtype=np.float64)
 
     # Initial Wright cumulative deployment & unit costs
-    q_cum0 = np.array([6.0, 2.0, 1.0, 0.2], dtype=np.float64)
+    q_cum0 = np.array(TECH_Q_CUM_INIT, dtype=np.float64)
     unit_cost0 = np.array(TECH_BASE_COST_TUSD_PER_EJ, dtype=np.float64)
+    if ecap_np.shape[1] != N_TECH:
+        ecap_np = _coerce_energy_cap_6(ecap_np)
+
+    # Geological sedimentary oil/gas & coal basin endowments (authorized crustal map on Earth)
+    lon_deg_np = np.rad2deg(_to_cpu64(mesh.lon_cell).numpy())
+    xyz_np = _to_cpu64(mesh.xyz_cell).numpy()
+    og_res_cell, cl_res_cell, basin_mode = _init_geological_fossil_reserves(
+        mesh,
+        cfg,
+        is_land_np=is_land_np,
+        area_np=area_np,
+        flatness=flatness,
+        low_elev=low_elev,
+        coast_flag=coast_flag,
+        lat_deg_np=lat_deg_np,
+        lon_deg_np=lon_deg_np,
+        xyz_np=xyz_np,
+    )
+    hydro_site_np = np.where(is_land_np > 0.5, np.clip(0.55 + 0.55 * (1.0 - flatness) + 0.25 * np.minimum(zt_np / 1000.0, 1.5), 0.35, 1.45), 0.0)
+    wind_cf_base0 = np.clip(0.18 + 0.14 * np.abs(np.sin(np.deg2rad(lat_deg_np * 1.5))) + 0.06 * coast_flag, 0.10, 0.45)
+    river_q_base0 = np.maximum(area_np * 2.5e-8, 50.0)
+    pv_area0 = np.clip((ecap_np[:, 2] / max(unit_cost0[2], 1.0e-4)) * PV_AREA_M2_PER_EJ_YR / np.maximum(area_np, 1.0), 0.0, 0.45 * np.maximum(1.0 - fl_np, 0.0)) * is_land_np
 
     # Normalize initial TFP A_i so Year-0 -> Year-1 Cobb-Douglas output equals initial GDP
     # (`gdp_np`) on populated land cells without an artificial Y0->Y1 jump.
@@ -949,7 +1257,21 @@ def init_socioecon_state(
         surge_excess_sum=zero_f.clone(),
         twb_ann_max_c=torch.full((nc,), -40.0, device=dev, dtype=dtype),
         net_toa_sum=zero_f.clone(),
+        pm25_ugm3_sum=zero_f.clone(),
+        precip_ann_mm=zero_f.clone(),
+        evap_ann_mm=zero_f.clone(),
+        aquifer_mm_sum=zero_f.clone(),
+        river_storage_kg_sum=zero_f.clone(),
+        river_q_sum=zero_f.clone(),
+        sw_down_sum=zero_f.clone(),
+        wind_cf_sum=zero_f.clone(),
     )
+
+    og_nat_b = _aggregate_to_nations_64(torch.as_tensor(og_res_cell), nation_np, k)
+    cl_nat_b = _aggregate_to_nations_64(torch.as_tensor(cl_res_cell), nation_np, k)
+    init_age = np.tile(np.array([[0.34, 0.60, 0.06]], dtype=np.float64), (k, 1)) if k > 0 else np.zeros((0, 3), dtype=np.float64)
+    init_pmix = np.tile(np.array([list(ENERGY_W0_DEFAULT)], dtype=np.float64), (k, 1)) if k > 0 else np.zeros((0, N_TECH), dtype=np.float64)
+    fnat_pct0 = _aggregate_to_nations_64(torch.as_tensor(fnat_np * 100.0), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
 
     state = SocioEconState(
         init_mode=init_mode,
@@ -976,17 +1298,24 @@ def init_socioecon_state(
         energy_cap_cell=torch.as_tensor(ecap_np, device=dev, dtype=dtype),
         tech_cum_deploy=q_cum0,
         tech_unit_cost=unit_cost0,
-        fossil_reserve_coal_pgc=COAL_RESERVE_INIT_PGC,
-        fossil_reserve_oilgas_pgc=OILGAS_RESERVE_INIT_PGC,
+        fossil_reserve_coal_pgc=float(np.sum(cl_res_cell)),
+        fossil_reserve_oilgas_pgc=float(np.sum(og_res_cell)),
         pr_wetdays_ref=torch.as_tensor(pr_wet_ref, device=dev, dtype=dtype),
         pr_ext_ref_mm=torch.as_tensor(pr_ext_ref, device=dev, dtype=dtype),
-        river_q_ref_m3s=torch.clamp(torch.as_tensor(area_np * 2.5e-8, device=dev, dtype=dtype), min=50.0),
+        river_q_ref_m3s=torch.as_tensor(river_q_base0, device=dev, dtype=dtype),
         niche_suitability=torch.as_tensor(suit_raw, device=dev, dtype=dtype),
         emis_co2_cell_kgc_m2s=zero_f.clone(),
         emis_so4_cell_kgm2s=zero_f.clone(),
         emis_bc_cell_kgm2s=zero_f.clone(),
         emis_oc_cell_kgm2s=zero_f.clone(),
         emis_ndep_cell_kgn_m2s=zero_f.clone(),
+        f_solar_pv_cell=torch.as_tensor(pv_area0, device=dev, dtype=dtype),
+        coast_flag_cell=torch.as_tensor(coast_flag, device=dev, dtype=dtype),
+        wind_cf_base_cell=torch.as_tensor(wind_cf_base0, device=dev, dtype=dtype),
+        river_q_base_cell=torch.as_tensor(river_q_base0, device=dev, dtype=dtype),
+        hydro_site_fac_cell=torch.as_tensor(hydro_site_np, device=dev, dtype=dtype),
+        oilgas_reserve_cell_pgc=torch.as_tensor(og_res_cell, device=dev, dtype=dtype),
+        coal_reserve_cell_pgc=torch.as_tensor(cl_res_cell, device=dev, dtype=dtype),
         bargaining_power_w=w_b,
         nation_pop=p_b,
         nation_gdp=y_b,
@@ -996,6 +1325,34 @@ def init_socioecon_state(
         nation_defection_penalty=np.zeros((k,), dtype=np.float64),
         nation_food_inflation=np.zeros((k,), dtype=np.float64),
         nation_energy_inflation=np.zeros((k,), dtype=np.float64),
+        nation_consumer_inflation=np.full((k,), 0.02, dtype=np.float64),
+        nation_debt_to_gdp=np.full((k,), 0.35, dtype=np.float64),
+        nation_fiscal_balance=np.zeros((k,), dtype=np.float64),
+        nation_unemployment_rate=np.full((k,), 0.055, dtype=np.float64),
+        nation_public_health_index=np.full((k,), 78.0, dtype=np.float64),
+        nation_pm25_ugm3=np.full((k,), 8.0, dtype=np.float64),
+        nation_food_supply_idx=np.full((k,), 105.0, dtype=np.float64),
+        nation_water_security_index=np.full((k,), 84.0, dtype=np.float64),
+        nation_forest_cover_pct=fnat_pct0,
+        nation_trade_loss_pct=np.full((k,), 0.3, dtype=np.float64),
+        nation_poverty_rate_pct=np.full((k,), 28.0, dtype=np.float64),
+        nation_age_shares=init_age,
+        nation_old_age_dep=np.full((k,), 0.10, dtype=np.float64),
+        nation_pop_growth_pct=np.full((k,), 1.0, dtype=np.float64),
+        nation_oilgas_reserve_pgc=og_nat_b,
+        nation_coal_reserve_pgc=cl_nat_b,
+        nation_fuel_trade_balance_tusd=np.zeros((k,), dtype=np.float64),
+        nation_net_transfer_tusd=np.zeros((k,), dtype=np.float64),
+        nation_power_mix_shares=init_pmix,
+        nation_solar_cf_rel=np.ones((k,), dtype=np.float64),
+        nation_wind_cf_rel=np.ones((k,), dtype=np.float64),
+        nation_hydro_cf_rel=np.ones((k,), dtype=np.float64),
+        nation_nuclear_cf_rel=np.ones((k,), dtype=np.float64),
+        nation_solar_pv_area_pct=np.zeros((k,), dtype=np.float64),
+        nation_vre_curtail_loss_pct=np.zeros((k,), dtype=np.float64),
+        nation_grid_perf_index=np.full((k,), 100.0, dtype=np.float64),
+        world_order_regime="westphalian_sovereignty",
+        global_trust=0.45,
         nation_personas=personas,
         voter_approval=np.full((k,), 0.62, dtype=np.float64),
         levers=clone_policy_levers(lev0),
@@ -1005,13 +1362,30 @@ def init_socioecon_state(
             "gdp_growth": [[] for _ in range(k)],
             "food_inflation": [[] for _ in range(k)],
             "energy_inflation": [[] for _ in range(k)],
+            "consumer_inflation": [[] for _ in range(k)],
             "disaster_depr": [[] for _ in range(k)],
             "heatwave_days": [[] for _ in range(k)],
             "heat_labor_loss": [[] for _ in range(k)],
+            "public_health_index": [[] for _ in range(k)],
+            "water_security_index": [[] for _ in range(k)],
+            "workforce_capacity_index": [[] for _ in range(k)],
+            "food_supply_idx": [[] for _ in range(k)],
+            "unemployment_rate": [[] for _ in range(k)],
+            "poverty_rate_pct": [[] for _ in range(k)],
+            "old_age_dep": [[] for _ in range(k)],
+            "pop_growth_pct": [[] for _ in range(k)],
+            "debt_to_gdp": [[] for _ in range(k)],
+            "fiscal_balance": [[] for _ in range(k)],
+            "trade_loss_pct": [[] for _ in range(k)],
+            "grid_perf_index": [[] for _ in range(k)],
             "approval": [[0.62] for _ in range(k)],
         },
         history_observatory=_init_observatory_archive(k),
-        governance_meta={"backend": str(getattr(cfg, "governance_mode", "heuristic")), "seed": seed},
+        governance_meta={
+            "backend": str(getattr(cfg, "governance_mode", "heuristic")),
+            "seed": seed,
+            "fossil_basin_mode": basin_mode,
+        },
     )
     # Seed initial industrial emissions (tiny 1850 baseline) cleanly
     _update_emissions_from_state(state, mesh, step_dt_yr=0.0)
@@ -1042,7 +1416,7 @@ def _update_emissions_from_state(
         return
 
     nation_np = _to_cpu64(state.nation_id).to(torch.int64).numpy()
-    ecap_np = np.maximum(_to_cpu64(state.energy_cap_cell).numpy(), 0.0)  # [nc, 4]
+    ecap_np = _coerce_energy_cap_6(np.maximum(_to_cpu64(state.energy_cap_cell).numpy(), 0.0))  # [nc, 6]
     area_np = np.maximum(_to_cpu64(mesh.area_cell).numpy(), 1.0)
     valid = nation_np >= 0
 
@@ -1058,8 +1432,8 @@ def _update_emissions_from_state(
         sub_fos_cell[valid] = state.levers.fossil_subsidy_rate[nation_np[valid]]
 
     # Energy service output per unit capital [EJ / (yr * T_USD)], damped if fossil reserves become scarce
-    disp = np.zeros((nc, 4), dtype=np.float64)
-    cost = np.maximum(state.tech_unit_cost, 1.0e-4)
+    disp = np.zeros((nc, N_TECH), dtype=np.float64)
+    cost = np.maximum(_coerce_tech_vec_6(state.tech_unit_cost, TECH_BASE_COST_TUSD_PER_EJ), 1.0e-4)
     coal_disp_fac = np.exp(-ctax_cell / 95.0 + 0.35 * sub_fos_cell)
     gas_disp_fac = np.exp(-ctax_cell / 190.0 + 0.20 * sub_fos_cell)
     clean_disp_fac = 1.0 + 0.55 * sub_clean_cell
@@ -1072,19 +1446,16 @@ def _update_emissions_from_state(
     disp[:, 1] = (ecap_np[:, 1] / cost[1]) * gas_disp_fac * gas_scarc
     disp[:, 2] = (ecap_np[:, 2] / cost[2]) * clean_disp_fac
     disp[:, 3] = (ecap_np[:, 3] / cost[3]) * clean_disp_fac
+    disp[:, 4] = (ecap_np[:, 4] / cost[4]) * clean_disp_fac
+    disp[:, 5] = (ecap_np[:, 5] / cost[5]) * (1.0 + 0.35 * sub_clean_cell)
     disp[~valid, :] = 0.0
 
     # Compute raw CO2 emissions [Pg C / yr] per cell (vectorized)
-    co2_c_pgc_yr = np.zeros((nc,), dtype=np.float64)
-    ch4_c_tgyr = np.zeros((nc,), dtype=np.float64)
-    n2o_c_tgnyr = np.zeros((nc,), dtype=np.float64)
-    so2_c_tgyr = np.zeros((nc,), dtype=np.float64)
-    bc_c_tgyr = np.zeros((nc,), dtype=np.float64)
-    oc_c_tgyr = np.zeros((nc,), dtype=np.float64)
-
     coal_pgc_raw = disp[:, 0] * CO2_INTENSITY_PGC_PER_EJ[0]
     gas_pgc_raw = disp[:, 1] * CO2_INTENSITY_PGC_PER_EJ[1]
-    clean_pgc = disp[:, 2] * CO2_INTENSITY_PGC_PER_EJ[2] + disp[:, 3] * CO2_INTENSITY_PGC_PER_EJ[3]
+    clean_pgc = np.zeros((nc,), dtype=np.float64)
+    for _jc in range(2, N_TECH):
+        clean_pgc += disp[:, _jc] * CO2_INTENSITY_PGC_PER_EJ[_jc]
 
     if apply_reserve_depletion and step_dt_yr > 0.0:
         coal_tot = float(np.sum(coal_pgc_raw)) * step_dt_yr
@@ -1105,8 +1476,29 @@ def _update_emissions_from_state(
         else:
             state.fossil_reserve_oilgas_pgc = max(0.0, state.fossil_reserve_oilgas_pgc - gas_tot)
 
+        # Proportionally deplete nation-level geological reserves while keeping sum == global reserve
+        for _res_attr, _tot_g, _glob_r, _cell_attr in (
+            ("nation_coal_reserve_pgc", coal_tot, state.fossil_reserve_coal_pgc, "coal_reserve_cell_pgc"),
+            ("nation_oilgas_reserve_pgc", gas_tot, state.fossil_reserve_oilgas_pgc, "oilgas_reserve_cell_pgc"),
+        ):
+            _arr_n = np.maximum(np.asarray(getattr(state, _res_attr, np.zeros((k,))), dtype=np.float64), 0.0)
+            if _arr_n.size == k and float(np.sum(_arr_n)) > 1.0e-12:
+                _arr_n = np.maximum(0.0, _arr_n * (_glob_r / float(np.sum(_arr_n))))
+                setattr(state, _res_attr, _arr_n)
+            _cell_r = getattr(state, _cell_attr, None)
+            if _cell_r is not None:
+                _cn = np.maximum(_to_cpu64(_cell_r).numpy(), 0.0)
+                if float(np.sum(_cn)) > 1.0e-12:
+                    _cn = _cn * (_glob_r / float(np.sum(_cn)))
+                    setattr(state, _cell_attr, torch.as_tensor(_cn, device=dev, dtype=dtype))
+
     co2_c_pgc_yr = coal_pgc_raw + gas_pgc_raw + clean_pgc
-    for j in range(4):
+    ch4_c_tgyr = np.zeros((nc,), dtype=np.float64)
+    n2o_c_tgnyr = np.zeros((nc,), dtype=np.float64)
+    so2_c_tgyr = np.zeros((nc,), dtype=np.float64)
+    bc_c_tgyr = np.zeros((nc,), dtype=np.float64)
+    oc_c_tgyr = np.zeros((nc,), dtype=np.float64)
+    for j in range(N_TECH):
         ch4_c_tgyr += disp[:, j] * CH4_INTENSITY_TGYR_PER_EJ[j]
         n2o_c_tgnyr += disp[:, j] * N2O_INTENSITY_TGN_PER_EJ[j]
         so2_c_tgyr += disp[:, j] * SO2_INTENSITY_TG_PER_EJ[j] * (1.0 - desulf_cell)
@@ -1167,6 +1559,11 @@ def accumulate_socioecon_step(
     ch4_ppbv: float | None = None,
     n2o_ppbv: float | None = None,
     net_toa_cell: torch.Tensor | None = None,
+    pm25_sfc_ugm3: torch.Tensor | None = None,
+    evap_rate_kgm2s: torch.Tensor | None = None,
+    w_aquifer_mm: torch.Tensor | None = None,
+    river_storage_kg: torch.Tensor | None = None,
+    sw_sfc_down_wm2: torch.Tensor | None = None,
 ) -> None:
     """Zero-sync vectorized GPU climate/hazard step accumulation for annual HESM update."""
     acc = state.accum
@@ -1188,11 +1585,38 @@ def accumulate_socioecon_step(
 
     acc.t_air_sum_k = acc.t_air_sum_k + t_k
     acc.precip_day_mm = acc.precip_day_mm + pr_mm
+    if acc.precip_ann_mm is None:
+        acc.precip_ann_mm = torch.zeros_like(acc.t_air_sum_k)
+    acc.precip_ann_mm = acc.precip_ann_mm + pr_mm
+    if evap_rate_kgm2s is not None:
+        if acc.evap_ann_mm is None:
+            acc.evap_ann_mm = torch.zeros_like(acc.t_air_sum_k)
+        acc.evap_ann_mm = acc.evap_ann_mm + torch.clamp(evap_rate_kgm2s.to(device=dev, dtype=t_k.dtype), min=0.0) * dt_f
+        acc.evap_obs_steps += 1
+    if w_aquifer_mm is not None or river_storage_kg is not None:
+        if acc.aquifer_mm_sum is None:
+            acc.aquifer_mm_sum = torch.zeros_like(acc.t_air_sum_k)
+        if acc.river_storage_kg_sum is None:
+            acc.river_storage_kg_sum = torch.zeros_like(acc.t_air_sum_k)
+        if w_aquifer_mm is not None:
+            acc.aquifer_mm_sum = acc.aquifer_mm_sum + torch.clamp(w_aquifer_mm.to(device=dev, dtype=t_k.dtype), min=0.0)
+        if river_storage_kg is not None:
+            acc.river_storage_kg_sum = acc.river_storage_kg_sum + torch.clamp(river_storage_kg.to(device=dev, dtype=t_k.dtype), min=0.0)
+        acc.water_obs_steps += 1
+    if sw_sfc_down_wm2 is not None:
+        if acc.sw_down_sum is None:
+            acc.sw_down_sum = torch.zeros_like(acc.t_air_sum_k)
+        acc.sw_down_sum = acc.sw_down_sum + torch.clamp(sw_sfc_down_wm2.to(device=dev, dtype=t_k.dtype), min=0.0, max=1400.0)
+        acc.sw_obs_steps += 1
     acc.twb_day_max_c = torch.maximum(acc.twb_day_max_c, twb_c)
     if acc.twb_ann_max_c is not None:
         acc.twb_ann_max_c = torch.maximum(acc.twb_ann_max_c, twb_c)
     if net_toa_cell is not None and acc.net_toa_sum is not None:
         acc.net_toa_sum = acc.net_toa_sum + net_toa_cell.to(device=dev, dtype=t_k.dtype)
+    if pm25_sfc_ugm3 is not None:
+        if acc.pm25_ugm3_sum is None:
+            acc.pm25_ugm3_sum = torch.zeros_like(acc.t_air_sum_k)
+        acc.pm25_ugm3_sum = acc.pm25_ugm3_sum + torch.clamp(pm25_sfc_ugm3.to(device=dev, dtype=t_k.dtype), min=0.0, max=500.0)
     if co2_ppmv is not None or ch4_ppbv is not None or n2o_ppbv is not None:
         tg = dict(state.governance_meta.get("_latest_trace_gas", {}))
         if co2_ppmv is not None:
@@ -1220,11 +1644,22 @@ def accumulate_socioecon_step(
         q_riv = torch.clamp(river_discharge_m3s.to(device=dev, dtype=t_k.dtype), min=0.0)
         flood_ex = torch.clamp((q_riv / torch.clamp(state.river_q_ref_m3s, min=10.0)) - 2.0, min=0.0, max=10.0)
         acc.flood_excess_sum = acc.flood_excess_sum + flood_ex
+        if acc.river_q_sum is None:
+            acc.river_q_sum = torch.zeros_like(acc.t_air_sum_k)
+        acc.river_q_sum = acc.river_q_sum + q_riv
+        acc.river_obs_steps += 1
 
     if wind_sfc_ms is not None:
         wspd = torch.clamp(wind_sfc_ms.to(device=dev, dtype=t_k.dtype), min=0.0)
         surge_ex = torch.clamp(wspd - 22.0, min=0.0, max=50.0) * 0.08
         acc.surge_excess_sum = acc.surge_excess_sum + surge_ex
+        # Normalized hub-height cubic wind turbine power curve (cut-in 3 m/s, rated 12 m/s, cut-out 25 m/s)
+        u_hub = 1.28 * wspd
+        cf_w = torch.clamp((u_hub - 3.0) / 9.0, min=0.0, max=1.0).pow(3) * (u_hub < 25.0).to(t_k.dtype)
+        if acc.wind_cf_sum is None:
+            acc.wind_cf_sum = torch.zeros_like(acc.t_air_sum_k)
+        acc.wind_cf_sum = acc.wind_cf_sum + cf_w
+        acc.wind_obs_steps += 1
 
     # Daily boundary rollup (when accumulated >= 1 solar day)
     if acc.day_time_sec >= C.SECONDS_PER_DAY - 1.0e-3:
@@ -1301,6 +1736,51 @@ def step_socioecon_annual(
             if acc.net_toa_sum is not None
             else np.zeros((nc,), dtype=np.float64)
         )
+        pm25_atm_mean = (
+            _to_cpu64(acc.pm25_ugm3_sum).numpy() / n_st
+            if acc.pm25_ugm3_sum is not None
+            else np.zeros((nc,), dtype=np.float64)
+        )
+        pr_ann_mm = (
+            _to_cpu64(acc.precip_ann_mm).numpy() * ann_scale
+            if acc.precip_ann_mm is not None
+            else np.full((nc,), 900.0, dtype=np.float64)
+        )
+        has_evap_obs = acc.evap_obs_steps > 0 and acc.evap_ann_mm is not None
+        ev_ann_mm = (
+            _to_cpu64(acc.evap_ann_mm).numpy() * ann_scale
+            if has_evap_obs and acc.evap_ann_mm is not None
+            else pr_ann_mm * 0.62
+        )
+        has_water_obs = acc.water_obs_steps > 0
+        aq_mm_obs = (
+            _to_cpu64(acc.aquifer_mm_sum).numpy() / float(max(acc.water_obs_steps, 1))
+            if (has_water_obs and acc.aquifer_mm_sum is not None)
+            else None
+        )
+        riv_stor_obs = (
+            _to_cpu64(acc.river_storage_kg_sum).numpy() / float(max(acc.water_obs_steps, 1))
+            if (has_water_obs and acc.river_storage_kg_sum is not None)
+            else None
+        )
+        has_sw_obs = acc.sw_obs_steps > 0 and acc.sw_down_sum is not None
+        sw_down_ann = (
+            _to_cpu64(acc.sw_down_sum).numpy() / float(max(acc.sw_obs_steps, 1))
+            if (has_sw_obs and acc.sw_down_sum is not None)
+            else None
+        )
+        has_wind_obs = acc.wind_obs_steps > 0 and acc.wind_cf_sum is not None
+        wind_cf_ann = (
+            _to_cpu64(acc.wind_cf_sum).numpy() / float(max(acc.wind_obs_steps, 1))
+            if (has_wind_obs and acc.wind_cf_sum is not None)
+            else None
+        )
+        has_river_obs = acc.river_obs_steps > 0 and acc.river_q_sum is not None
+        riv_q_ann = (
+            _to_cpu64(acc.river_q_sum).numpy() / float(max(acc.river_obs_steps, 1))
+            if (has_river_obs and acc.river_q_sum is not None)
+            else None
+        )
 
         # Reset annual accumulators
         acc.t_air_sum_k.zero_()
@@ -1310,6 +1790,27 @@ def step_socioecon_annual(
             acc.twb_ann_max_c.fill_(-40.0)
         if acc.net_toa_sum is not None:
             acc.net_toa_sum.zero_()
+        if acc.pm25_ugm3_sum is not None:
+            acc.pm25_ugm3_sum.zero_()
+        if acc.precip_ann_mm is not None:
+            acc.precip_ann_mm.zero_()
+        if acc.evap_ann_mm is not None:
+            acc.evap_ann_mm.zero_()
+        if acc.aquifer_mm_sum is not None:
+            acc.aquifer_mm_sum.zero_()
+        if acc.river_storage_kg_sum is not None:
+            acc.river_storage_kg_sum.zero_()
+        if acc.river_q_sum is not None:
+            acc.river_q_sum.zero_()
+        if acc.sw_down_sum is not None:
+            acc.sw_down_sum.zero_()
+        if acc.wind_cf_sum is not None:
+            acc.wind_cf_sum.zero_()
+        acc.water_obs_steps = 0
+        acc.evap_obs_steps = 0
+        acc.sw_obs_steps = 0
+        acc.wind_obs_steps = 0
+        acc.river_obs_steps = 0
         acc.wet_days_ann.zero_()
         acc.extreme_pr_ann_mm.zero_()
         acc.heatwave_days_ann.zero_()
@@ -1333,63 +1834,216 @@ def step_socioecon_annual(
         surge_mean = np.zeros((nc,), dtype=np.float64)
         twb_ann_max = t_ann_c - 3.0
         net_toa_cell_mean = np.zeros((nc,), dtype=np.float64)
+        pm25_atm_mean = np.zeros((nc,), dtype=np.float64)
+        pr_ann_mm = np.full((nc,), 900.0, dtype=np.float64)
+        ev_ann_mm = np.full((nc,), 560.0, dtype=np.float64)
+        has_water_obs = False
+        aq_mm_obs = None
+        riv_stor_obs = None
+        has_sw_obs = False
+        sw_down_ann = None
+        has_wind_obs = False
+        wind_cf_ann = None
+        has_river_obs = False
+        riv_q_ann = None
 
     pop_np = np.maximum(_to_cpu64(state.population).numpy(), 0.0)
     cap_np = np.maximum(_to_cpu64(state.capital).numpy(), 0.0)
     tfp_np = np.maximum(_to_cpu64(state.tfp_base).numpy(), 0.05)
     adapt_np = np.maximum(_to_cpu64(state.adaptation_stock).numpy(), 0.0)
-    ecap_np = np.maximum(_to_cpu64(state.energy_cap_cell).numpy(), 0.0)
+    ecap_np = _coerce_energy_cap_6(np.maximum(_to_cpu64(state.energy_cap_cell).numpy(), 0.0))
     fc_np = _to_cpu64(state.f_crop_cell).numpy()
     fp_np = _to_cpu64(state.f_pasture_cell).numpy()
+    fl_prev = _to_cpu64(state.f_lake_cell).numpy()
+    fnat_prev = np.maximum(1.0 - fl_prev - fc_np - fp_np, 0.0) * is_land_np
     fi_np = _to_cpu64(state.f_irrig_cell).numpy()
     suit_np = _to_cpu64(state.niche_suitability).numpy()
+    coast_np = (
+        _to_cpu64(state.coast_flag_cell).numpy()
+        if state.coast_flag_cell is not None
+        else np.zeros((nc,), dtype=np.float64)
+    )
+    hydro_site_np = (
+        _to_cpu64(state.hydro_site_fac_cell).numpy()
+        if state.hydro_site_fac_cell is not None
+        else np.ones((nc,), dtype=np.float64)
+    )
+    wind_cf_base_np = (
+        _to_cpu64(state.wind_cf_base_cell).numpy()
+        if state.wind_cf_base_cell is not None
+        else np.full((nc,), 0.24, dtype=np.float64)
+    )
+    riv_q_base_np = (
+        _to_cpu64(state.river_q_base_cell).numpy()
+        if state.river_q_base_cell is not None
+        else _to_cpu64(state.river_q_ref_m3s).numpy()
+    )
 
     # Adaptation protection ratio in [0, 0.72] from defensive capital per unit output
     gdp_prev = np.maximum(_to_cpu64(state.gdp_cell).numpy(), 1.0e-12)
     adapt_ratio = np.clip(adapt_np / np.maximum(cap_np * 0.25 + gdp_prev * 0.20, 1.0e-9), 0.0, 1.0)
     s_adapt = 0.72 * (adapt_ratio / (0.35 + adapt_ratio))
 
-    # --- Channel (i) EEO-coupled agricultural yield & irrigation/fertilizer response ---
+    # Helper for backward-compatible optional national lever arrays
+    def _nat_lev(attr: str, default_v: float) -> np.ndarray:
+        arr = getattr(state.levers, attr, None)
+        if arr is None or int(arr.shape[0]) != k:
+            return np.full((k,), default_v, dtype=np.float64)
+        return np.asarray(arr, dtype=np.float64)
+
+    tau_inc_b = np.clip(_nat_lev("income_tax_rate", 0.18), 0.05, 0.50)
+    tau_tar_b = np.clip(_nat_lev("import_tariff_rate", 0.05), 0.00, 0.35)
+    tau_cap_b = np.clip(_nat_lev("tariff_cap_pledge", 0.35), 0.00, 0.35)
+    u_soc_b = np.clip(_nat_lev("social_transfer_rate", 0.03), 0.00, 0.15)
+    u_he_b = np.clip(_nat_lev("healthcare_education_rate", 0.04), 0.01, 0.15)
+    u_rd_b = np.clip(_nat_lev("rd_innovation_rate", 0.015), 0.00, 0.08)
+    vg_raw = getattr(state.levers, "world_gov_vote", None)
+    vg_b = np.asarray(vg_raw, dtype=np.int64) if (vg_raw is not None and int(vg_raw.shape[0]) == k) else np.ones((k,), dtype=np.int64)
+
+    # Combine atmospheric aerosol PM2.5 with local subgrid unscrubbed urban/industrial combustion plume
+    # (reduced directly by pollution_scrubbing_mandate / desulfurization_rate).
+    emis_pm_flux = (
+        _to_cpu64(state.emis_so4_cell_kgm2s).numpy()
+        + _to_cpu64(state.emis_bc_cell_kgm2s).numpy()
+        + _to_cpu64(state.emis_oc_cell_kgm2s).numpy()
+    )
+    pop_dens_cell = pop_np / np.maximum(area_np * 1.0e-6, 1.0)
+    urban_conc_fac = 1.0 + 0.35 * np.log1p(pop_dens_cell / 50.0)
+    pm25_local = np.clip(emis_pm_flux * (1.0e9 / 2.2e-3) * urban_conc_fac, 0.0, 180.0)
+    pm25_cell = np.clip(np.maximum(pm25_atm_mean, 4.0) + pm25_local, 2.0, 250.0)
+
+    # --- Freshwater availability (aquifer + river channel + recharge vs irrigation & urban demand) ---
     fert_cell = np.zeros((nc,), dtype=np.float64)
     irrig_cell = np.zeros((nc,), dtype=np.float64)
     fert_cell[valid] = state.levers.fertilizer_intensity[nation_np[valid]]
     irrig_cell[valid] = state.levers.irrigation_intensity[nation_np[valid]]
-    moist_eff = np.clip(root_wet + 0.35 * irrig_cell * (1.0 - root_wet), 0.05, 1.0)
-    fert_eff = 1.0 + 0.55 * (fert_cell / (0.35 + fert_cell))
-    gpp_fac = np.clip(0.30 + 0.70 * (gpp_yr / 0.65), 0.10, 2.2)
-    ag_area_m2 = area_np * (fc_np + 0.35 * fp_np) * is_land_np
-    ag_yield_np = ag_area_m2 * 3.2e-10 * gpp_fac * moist_eff * fert_eff  # [Mt grain-eq / yr]
+    if has_water_obs and aq_mm_obs is not None:
+        aq_mm = aq_mm_obs
+        riv_mm = (riv_stor_obs / np.maximum(area_np, 1.0)) if riv_stor_obs is not None else np.zeros((nc,), dtype=np.float64)
+        w_sup_mm = np.maximum(aq_mm - 15.0, 0.0) * 0.45 + riv_mm * 12.0 + pr_ann_mm * 0.22
+        w_dem_mm = irrig_cell * np.maximum(fc_np, 0.01) * 550.0 + pop_dens_cell * 0.08 + 8.0
+        water_avail_cell = np.clip(w_sup_mm / np.maximum(w_dem_mm, 1.0), 0.18, 1.0)
+    else:
+        aq_mm = np.clip(180.0 * root_wet, 15.0, 400.0)
+        water_avail_cell = np.ones((nc,), dtype=np.float64)
+    irrig_realized = irrig_cell * water_avail_cell
 
-    # --- Channel (ii) Wet-bulb thermal stress labor supply (Sherwood & Huber, 2010; Lenton et al., 2023) ---
-    l_eff_np = np.clip((1.0 - 0.55 * s_adapt) * l_exp_raw + 0.55 * s_adapt * np.maximum(l_exp_raw, 0.35), 0.08, 1.0)
-
-    # --- Channel (iii) Contemporary TFP level multiplier Omega_i(t) (Kalkuhl & Wenz, 2020; Burke 2015 shape; Kotz 2022) ---
-    # ZERO permanent growth-rate drift: Omega_i scales instantaneous output Y_i directly!
-    t_opt = 13.0
-    dt_pos = np.maximum(t_ann_c - t_opt, 0.0)
-    dt_neg = np.maximum(t_opt - t_ann_c, 0.0)
-    # Calibrated so +3.5 C global warming yields ~8-13% contemporary TFP level reduction (Kalkuhl & Wenz 2020)
-    loss_t = (1.0 - 0.45 * s_adapt) * (2.6e-3 * (dt_pos ** 2) + 8.0e-4 * (dt_neg ** 2))
+    # --- Channel (i) EEO-coupled agricultural yield + crop heat, waterlogging & deforestation sustainability ---
     wet_ref = np.maximum(_to_cpu64(state.pr_wetdays_ref).numpy(), 5.0)
     ext_ref = np.maximum(_to_cpu64(state.pr_ext_ref_mm).numpy(), 20.0)
     dwet_pos = np.maximum(wet_days - wet_ref, 0.0) / 365.2425
     dext_pos = np.maximum(ext_pr_mm - ext_ref, 0.0) / ext_ref
+
+    moist_eff = np.clip(root_wet + 0.35 * irrig_realized * (1.0 - root_wet), 0.05, 1.0)
+    fert_eff = 1.0 + 0.55 * (fert_cell / (0.35 + fert_cell))
+    gpp_fac = np.clip(0.30 + 0.70 * (gpp_yr / 0.65), 0.10, 2.2)
+    crop_temp_eff = np.exp(
+        -(1.0 - 0.35 * s_adapt)
+        * (0.0038 * (np.maximum(t_ann_c - 21.0, 0.0) ** 2) + 0.0065 * (np.maximum(twb_ann_max - 27.5, 0.0) ** 2))
+    )
+    crop_rain_eff = 1.0 / (1.0 + 0.12 * np.minimum(dext_pos, 3.0))
+    # Severe deforestation/plantation monoculture (<28% natural cover) causes erosion & local microclimate drying loss
+    land_sust_eff = 0.72 + 0.28 * np.clip(fnat_prev / 0.28, 0.0, 1.0)
+    ag_area_m2 = area_np * (fc_np + 0.35 * fp_np) * is_land_np
+    ag_yield_np = ag_area_m2 * 3.2e-10 * gpp_fac * moist_eff * fert_eff * crop_temp_eff * crop_rain_eff * land_sust_eff
+
+    # --- Channel (ii) Wet-bulb thermal stress & PM2.5 air-pollution effective labor supply ---
+    l_wb_np = np.clip((1.0 - 0.55 * s_adapt) * l_exp_raw + 0.55 * s_adapt * np.maximum(l_exp_raw, 0.35), 0.08, 1.0)
+    ap_labor_drag = np.clip(0.08 * np.log1p(np.maximum(pm25_cell - 8.0, 0.0) / 25.0), 0.0, 0.25)
+    l_eff_np = np.clip(l_wb_np * (1.0 - ap_labor_drag), 0.08, 1.0)
+
+    # --- Channel (iii) Contemporary TFP level multiplier Omega_i(t) (ZERO permanent growth-rate drift!) ---
+    t_opt = 13.0
+    dt_pos = np.maximum(t_ann_c - t_opt, 0.0)
+    dt_neg = np.maximum(t_opt - t_ann_c, 0.0)
+    loss_t = (1.0 - 0.45 * s_adapt) * (2.6e-3 * (dt_pos ** 2) + 8.0e-4 * (dt_neg ** 2))
     loss_p = 0.085 * dwet_pos + 0.045 * np.minimum(dext_pos, 3.0)
     omega_np = np.clip(1.0 / (1.0 + loss_t + loss_p), 0.15, 1.0)
 
     # --- Channel (iv) Direct river flood & coastal surge physical capital depreciation delta_clim(t) ---
     delta_clim = np.clip((1.0 - 0.65 * s_adapt) * (0.018 * flood_mean + 0.014 * surge_mean), 0.0, 0.25) * is_land_np
 
-    # 2. Cobb-Douglas regional output Y_i = Omega_i * A_i * K^alpha * (L_eff * P)^beta * E_svc^(1-alpha-beta)
+    # --- 1b. Latch Year-1 climate resource baselines on first live observation ---
+    if has_wind_obs and wind_cf_ann is not None and not state.governance_meta.get("_wind_base_latched", False):
+        wind_cf_base_np = np.clip(wind_cf_ann, 0.08, 0.65)
+        state.wind_cf_base_cell = torch.as_tensor(wind_cf_base_np, device=dev, dtype=dtype)
+        state.governance_meta["_wind_base_latched"] = True
+    if has_river_obs and riv_q_ann is not None and not state.governance_meta.get("_river_base_latched", False):
+        riv_q_base_np = np.maximum(riv_q_ann, 5.0)
+        state.river_q_base_cell = torch.as_tensor(riv_q_base_np, device=dev, dtype=dtype)
+        state.governance_meta["_river_base_latched"] = True
+
+    # --- 1c. Realized 6-source power capacity factors (PV, Wind U^3, Hydro Q, Nuclear cooling) ---
+    cost_now_e = np.maximum(_coerce_tech_vec_6(state.tech_unit_cost, TECH_BASE_COST_TUSD_PER_EJ), 1.0e-4)
+    if has_sw_obs and sw_down_ann is not None:
+        cf_solar_cell = np.clip((sw_down_ann / 195.0) * (1.0 - 0.0045 * np.maximum(t_ann_c - 25.0, 0.0)), 0.30, 1.45)
+    else:
+        cf_solar_cell = np.clip(1.0 - 0.0045 * np.maximum(t_ann_c - 25.0, 0.0), 0.70, 1.05)
+
+    if has_wind_obs and wind_cf_ann is not None:
+        cf_wind_cell = np.clip(wind_cf_ann / np.maximum(wind_cf_base_np, 0.08), 0.20, 1.55)
+    else:
+        cf_wind_cell = np.ones((nc,), dtype=np.float64)
+
+    if has_river_obs and riv_q_ann is not None:
+        cf_hydro_cell = np.clip(hydro_site_np * (riv_q_ann / np.maximum(riv_q_base_np, 5.0)), 0.10, 1.35)
+        hydro_rel_cell = np.clip(riv_q_ann / np.maximum(riv_q_base_np, 5.0), 0.10, 1.30)
+    else:
+        cf_hydro_cell = np.clip(hydro_site_np, 0.50, 1.35)
+        hydro_rel_cell = np.ones((nc,), dtype=np.float64)
+
+    # Nuclear thermodynamic cooling-water derating (van Vliet et al., 2012): inland drought+heat throttles output
+    cf_nuclear_cell = np.clip(
+        1.0
+        - (1.0 - coast_np) * 0.35 * np.clip((t_ann_c - 22.0) / 10.0, 0.0, 1.0) * (1.0 - water_avail_cell)
+        - 0.15 * np.clip((twb_ann_max - 29.0) / 5.0, 0.0, 1.0),
+        0.45,
+        1.0,
+    )
+    # Utility-scale solar PV ground-cover fraction (fed into surface.py albedo darkening!)
+    cap_pv_ej = ecap_np[:, 2] / cost_now_e[2]
+    f_pv_next = np.clip(cap_pv_ej * PV_AREA_M2_PER_EJ_YR / np.maximum(area_np, 1.0), 0.0, 0.45 * np.maximum(1.0 - fl_prev, 0.0)) * is_land_np
+
+    # Effective energy dispatch across 6 techs + VRE grid-firming curtailment (Sepulveda et al., 2018)
+    sub_clean_cell = np.zeros((nc,), dtype=np.float64)
+    ctax_cell_pre = np.zeros((nc,), dtype=np.float64)
+    sub_fos_cell = np.zeros((nc,), dtype=np.float64)
+    if valid.any():
+        sub_clean_cell[valid] = state.levers.clean_subsidy_rate[nation_np[valid]]
+        ctax_cell_pre[valid] = state.levers.carbon_tax_usd_tco2[nation_np[valid]]
+        sub_fos_cell[valid] = state.levers.fossil_subsidy_rate[nation_np[valid]]
+    e_nom = ecap_np / cost_now_e[None, :]
+    e_real = np.zeros_like(e_nom)
+    e_real[:, 0] = e_nom[:, 0] * np.exp(-ctax_cell_pre / 110.0 + 0.25 * sub_fos_cell)
+    e_real[:, 1] = e_nom[:, 1] * np.exp(-ctax_cell_pre / 210.0 + 0.15 * sub_fos_cell)
+    e_real[:, 2] = e_nom[:, 2] * cf_solar_cell
+    e_real[:, 3] = e_nom[:, 3] * cf_wind_cell
+    e_real[:, 4] = e_nom[:, 4] * cf_hydro_cell
+    e_real[:, 5] = e_nom[:, 5] * cf_nuclear_cell
+    e_real[~valid, :] = 0.0
+    e_tot_real = np.sum(e_real, axis=1)
+    e_tot_nom = np.maximum(np.sum(e_nom, axis=1), 1.0e-9)
+    vre_share_cell = np.where(e_tot_real > 1.0e-12, (e_real[:, 2] + e_real[:, 3]) / np.maximum(e_tot_real, 1.0e-12), 0.0)
+    vre_grid_eff = 1.0 / (1.0 + 0.38 * (np.maximum(vre_share_cell - (0.45 + 0.25 * sub_clean_cell), 0.0) ** 2))
+    e_service = np.maximum(e_tot_real * vre_grid_eff, 1.0e-9)
+    grid_perf_cell = np.clip(100.0 * (e_tot_real * vre_grid_eff) / e_tot_nom, 20.0, 140.0)
+
+    # 2. Cobb-Douglas regional output with working-age cohort share (f_work / 0.60 == 1.0 at init)
     alpha, beta, gamma = 0.30, 0.56, 0.14
-    e_service = np.maximum(np.sum(ecap_np / np.maximum(state.tech_unit_cost[None, :], 1.0e-4), axis=1), 1.0e-9)
-    # Convert population & capital to compatible GDP units
-    l_input = np.maximum(l_eff_np * (pop_np * 1.0e-9), 1.0e-12)
+    age_prev_b = (
+        np.asarray(state.nation_age_shares, dtype=np.float64).copy()
+        if state.nation_age_shares.shape == (k, 3)
+        else np.tile(np.array([[0.34, 0.60, 0.06]], dtype=np.float64), (k, 1))
+    )
+    work_age_cell = np.full((nc,), 1.0, dtype=np.float64)
+    if valid.any():
+        work_age_cell[valid] = np.clip(age_prev_b[nation_np[valid], 1] / 0.60, 0.55, 1.20)
+    l_input = np.maximum(l_eff_np * work_age_cell * (pop_np * 1.0e-9), 1.0e-12)
     k_input = np.maximum(cap_np, 1.0e-12)
     gdp_raw = omega_np * tfp_np * np.power(k_input, alpha) * np.power(l_input, beta) * np.power(e_service, gamma) * 1.35 * is_land_np
     gdp_raw = np.where(pop_np > 1.0, gdp_raw, 0.0)
 
-    # 3. Geopolitical CBAM Climate Club tariffs & diplomatic defection penalty (Nordhaus, 2015; Barrett, 1994)
+    # 3. Emergent 4-Regime World Order, CBAM Club, Tariffs & Petrostate Fuel Trade Rents
     w_prev = state.bargaining_power_w if state.bargaining_power_w.shape[0] == k else np.full((k,), 1.0 / k)
     club_weight = float(np.sum(w_prev[state.levers.join_cbam]))
     cbam_active = club_weight >= CLUB_QUORUM_WEIGHT
@@ -1400,67 +2054,300 @@ def step_socioecon_annual(
     state.sai_moratorium_active = sai_ban_weight >= SAI_MORATORIUM_QUORUM
     state.sai_moratorium_weight = sai_ban_weight
 
+    q_iso = float(np.sum(w_prev[vg_b == 0]))
+    q_coop = float(np.sum(w_prev[vg_b == 2]))
+    q_fed = float(np.sum(w_prev[vg_b == 3]))
+    state.isolation_vote_weight = q_iso
+    state.cooperation_vote_weight = q_coop
+    state.federation_vote_weight = q_fed
+
+    prev_regime = str(getattr(state, "world_order_regime", "westphalian_sovereignty") or "westphalian_sovereignty")
+    if prev_regime == "world_government":
+        tau_tar_eff_b = np.minimum(tau_tar_b, 0.02)
+    elif prev_regime == "international_cooperation":
+        tau_tar_eff_b = np.minimum(tau_tar_b, tau_cap_b)
+    else:
+        tau_tar_eff_b = tau_tar_b.copy()
+
     # Compute trailing emissions compliance vs baseline NDC pledge before applying diplomatic penalties
     y_b_pre = _aggregate_to_nations_64(torch.as_tensor(gdp_raw), nation_np, k)
     e_base_b = np.maximum(y_b_pre * 0.012, 1.0e-4)
     actual_red = 1.0 - (state.nation_co2_pgc_yr / e_base_b)
+    mean_tar = float(np.sum(w_prev * tau_tar_eff_b))
+    mean_comp_pre = float(np.sum(w_prev * state.nation_ndc_compliance))
+    mean_fin = float(np.sum(w_prev * np.asarray(state.levers.climate_finance_rate, dtype=np.float64)))
+    rogue_sai = bool(state.sai_moratorium_active and float(np.sum(np.maximum(state.levers.sai_so2_tg_yr, 0.0))) > 0.25)
+    # Dual-use proliferation friction if nations rapidly build nuclear power under low global trust
+    mean_nuc_inv = float(np.sum(w_prev * _coerce_energy_weights_6(state.levers.energy_invest_weights)[:, 5]))
+    prolif_drag = 0.035 * max(0.0, mean_nuc_inv - 0.12) if state.global_trust < 0.42 else 0.0
+
+    d_trust = (
+        0.055 * (q_coop + 1.35 * q_fed)
+        + 0.045 * (mean_comp_pre - 0.70)
+        + 1.8 * mean_fin
+        + (0.025 if cbam_active else 0.0)
+        - 0.085 * q_iso
+        - 0.32 * max(0.0, mean_tar - 0.09)
+        - (0.14 if rogue_sai else 0.0)
+        - prolif_drag
+    )
+    state.global_trust = float(np.clip(state.global_trust + d_trust * dt_y, 0.02, 0.98))
+    summit_on = bool(state.governance_meta.get("summit_regime_inaugurated", False))
+
+    if (q_fed >= 0.72 and state.global_trust >= 0.70) or (
+        prev_regime == "world_government" and q_fed >= 0.50 and state.global_trust >= 0.48
+    ):
+        new_regime = "world_government"
+    elif summit_on and ((q_coop + q_fed) >= 0.55 and state.global_trust >= 0.55 and mean_tar <= 0.13):
+        new_regime = "international_cooperation"
+    elif (state.global_trust < 0.26) or (mean_tar >= 0.17 and q_iso >= 0.40) or (rogue_sai and state.global_trust < 0.30):
+        new_regime = "hobbesian_anarchy"
+    else:
+        new_regime = "westphalian_sovereignty"
+    state.world_order_regime = new_regime
+    if new_regime != prev_regime:
+        ev_reg = list(state.governance_meta.get("event_log", []))
+        ev_reg.append({
+            "year": int(state.annual_year_count + 1),
+            "kind": "regime_transition",
+            "from": prev_regime,
+            "to": new_regime,
+            "global_trust": round(float(state.global_trust), 3),
+        })
+        state.governance_meta["event_log"] = ev_reg[-32:]
+
+    anarchy_mode = new_regime == "hobbesian_anarchy"
+    coop_mode = new_regime == "international_cooperation"
+    fed_mode = new_regime == "world_government"
+    retal_scale = 1.35 if anarchy_mode else (0.25 if fed_mode else 1.0)
+    enforce_scale = 0.20 if anarchy_mode else (1.15 if fed_mode else 1.0)
+
     defect_pen_b = np.zeros((k,), dtype=np.float64)
     for b in range(k):
         gap = max(0.0, float(state.levers.ndc_target_frac[b]) - float(actual_red[b]))
         comp_b = max(0.0, min(1.0, 1.0 - gap))
         state.nation_ndc_compliance[b] = comp_b
-        # Diplomatic NDC defection friction attenuated by hegemon bargaining shield (1 - beta_heg * W_b)
-        defect_pen_b[b] = 0.025 * (1.0 - comp_b) * (1.0 - HEGEMON_PENALTY_SHIELD * float(w_prev[b]))
+        defect_pen_b[b] = enforce_scale * 0.025 * (1.0 - comp_b) * (1.0 - HEGEMON_PENALTY_SHIELD * float(w_prev[b]))
     state.nation_defection_penalty = defect_pen_b
 
-    # Non-member trade friction applied proportionally to club weight when CBAM active + NDC defection cost
+    # Non-member CBAM trade friction + general import-tariff deadweight/retaliation + regime bonus
     trade_mult_b = 1.0 - defect_pen_b
-    if cbam_active:
-        for b in range(k):
-            if not bool(state.levers.join_cbam[b]):
-                heg_shield = 1.0 - 0.35 * float(w_prev[b])
-                cbam_mult = max(0.85, 1.0 - CBAM_TARIFF_GDP_FRIC * club_weight * heg_shield)
-                trade_mult_b[b] = trade_mult_b[b] * cbam_mult
+    for b in range(k):
+        if cbam_active and not bool(state.levers.join_cbam[b]):
+            heg_shield = 1.0 - 0.35 * float(w_prev[b])
+            cbam_mult = max(0.85, 1.0 - enforce_scale * CBAM_TARIFF_GDP_FRIC * club_weight * heg_shield)
+            trade_mult_b[b] = trade_mult_b[b] * cbam_mult
+        foreign_w = max(1.0 - float(w_prev[b]), 1.0e-6)
+        mean_foreign_tar = max(0.0, float(np.sum(tau_tar_eff_b * w_prev) - tau_tar_eff_b[b] * w_prev[b]) / foreign_w)
+        tariff_mult_b = max(0.76, min(1.0, 1.0 - retal_scale * (0.18 * (float(tau_tar_eff_b[b]) ** 2) + 0.08 * mean_foreign_tar)))
+        trade_mult_b[b] = trade_mult_b[b] * tariff_mult_b
+        if fed_mode:
+            trade_mult_b[b] *= 1.025
+        elif coop_mode and state.nation_ndc_compliance[b] >= 0.70:
+            trade_mult_b[b] *= 1.015
+    trade_loss_pct_b = np.clip((1.0 - trade_mult_b) * 100.0, -5.0, 30.0)
 
     trade_mult_cell = np.ones((nc,), dtype=np.float64)
     trade_mult_cell[valid] = trade_mult_b[nation_np[valid]]
     gdp_np = gdp_raw * trade_mult_cell
 
-    # Unilateral SAI deployment & Hegemon defection penalty resistance (Weitzman, 2015; Keohane & Victor, 2011)
+    # Exact zero-sum Petrostate fuel export rents vs importer fuel bills (sum_b == 0.0)
+    og_res_b = (
+        np.maximum(np.asarray(state.nation_oilgas_reserve_pgc, dtype=np.float64), 0.0)
+        if state.nation_oilgas_reserve_pgc.size == k
+        else np.zeros((k,), dtype=np.float64)
+    )
+    cl_res_b = (
+        np.maximum(np.asarray(state.nation_coal_reserve_pgc, dtype=np.float64), 0.0)
+        if state.nation_coal_reserve_pgc.size == k
+        else np.zeros((k,), dtype=np.float64)
+    )
+    fos_res_b = og_res_b + 0.35 * cl_res_b
+    y_b_pre_rent = _aggregate_to_nations_64(torch.as_tensor(gdp_np), nation_np, k)
+    fos_burn_b = _aggregate_to_nations_64(torch.as_tensor(e_real[:, 0] * 0.025 + e_real[:, 1] * 0.017), nation_np, k)
+    imp_need_b = np.maximum(fos_burn_b - 0.025 * fos_res_b, 0.0)
+    bill_b = np.minimum(0.08 * y_b_pre_rent, imp_need_b * (0.28 + 0.45 * mean_tar))
+    exp_cap_b = np.maximum(fos_res_b - 4.0 * fos_burn_b, 0.0)
+    if float(np.sum(bill_b)) > 1.0e-12 and float(np.sum(exp_cap_b)) > 1.0e-12:
+        rent_in_b = float(np.sum(bill_b)) * (exp_cap_b / float(np.sum(exp_cap_b)))
+        fuel_bal_b = rent_in_b - bill_b
+        im_f = int(np.argmax(np.abs(fuel_bal_b)))
+        fuel_bal_b[im_f] -= float(np.sum(fuel_bal_b))
+    else:
+        fuel_bal_b = np.zeros((k,), dtype=np.float64)
+    state.nation_fuel_trade_balance_tusd = fuel_bal_b
+
+    # Unilateral SAI deployment & Hegemon defection penalty resistance (anarchy erodes moratorium enforcement!)
     sai_by_b = np.maximum(state.levers.sai_so2_tg_yr, 0.0)
     if state.sai_moratorium_active:
+        sai_supp = 0.20 if anarchy_mode else (0.98 if fed_mode else 0.85)
         for b in range(k):
             if sai_by_b[b] > 0.0:
                 penalty_eff = sai_ban_weight * (1.0 - HEGEMON_PENALTY_SHIELD * float(w_prev[b]))
-                sai_by_b[b] = sai_by_b[b] * max(0.0, 1.0 - 0.85 * penalty_eff)
+                sai_by_b[b] = sai_by_b[b] * max(0.0, 1.0 - sai_supp * penalty_eff)
     state.sai_so2_glob_tgyr = float(np.sum(sai_by_b))
 
-    # 4. Domestic inflation metrics per nation
+    # 4. Domestic inflation, fiscal debt, unemployment, poverty, water & unified 5-channel health index
     p_b = _aggregate_to_nations_64(torch.as_tensor(pop_np), nation_np, k)
-    y_b = _aggregate_to_nations_64(torch.as_tensor(gdp_np), nation_np, k)
+    y_b = np.maximum(y_b_pre_rent + fuel_bal_b, 1.0e-9)
     y_prev_b = np.maximum(state.nation_gdp, 1.0e-9)
     gdp_growth_b = (y_b - y_prev_b) / y_prev_b / dt_y
+    y_pc_glob_kusd = (float(np.sum(y_b)) * 1.0e12) / max(float(np.sum(p_b)), 1.0) * 1.0e-3
+    y_pc_kusd_b = np.where(p_b > 1.0, (y_b * 1.0e12) / np.maximum(p_b, 1.0) * 1.0e-3, 1.0)
+
+    # Exact zero-sum multilateral/federal fiscal equalization transfers (sum_b == 0.0)
+    net_tr_b = np.zeros((k,), dtype=np.float64)
+    if coop_mode or fed_mode:
+        contrib_b = np.asarray(state.levers.climate_finance_rate, dtype=np.float64) * y_b
+        if fed_mode:
+            contrib_b = contrib_b + np.where(y_pc_kusd_b > y_pc_glob_kusd, 0.012 * y_b, 0.0)
+        pool_tusd = float(np.sum(contrib_b))
+        need_w_b = p_b * np.maximum(y_pc_glob_kusd - y_pc_kusd_b, 0.0) * (0.5 + 0.5 * state.nation_ndc_compliance)
+        if pool_tusd > 1.0e-12 and float(np.sum(need_w_b)) > 1.0e-12:
+            net_tr_b = pool_tusd * (need_w_b / float(np.sum(need_w_b))) - contrib_b
+            im_tr = int(np.argmax(np.abs(net_tr_b)))
+            net_tr_b[im_tr] -= float(np.sum(net_tr_b))
+    state.nation_net_transfer_tusd = net_tr_b
+    fed_pc_kusd_b = np.where(p_b > 1.0, (0.5 * np.maximum(net_tr_b, 0.0) * 1.0e12) / np.maximum(p_b, 1.0) * 1.0e-3, 0.0)
+
     food_b = _aggregate_to_nations_64(torch.as_tensor(ag_yield_np), nation_np, k)
     food_req_b = np.maximum(p_b * 3.5e-7, 1.0e-6)
+    food_supply_idx_b = np.clip(100.0 * (food_b / food_req_b), 10.0, 200.0)
     food_deficit_b = np.clip((food_req_b - food_b) / food_req_b, 0.0, 1.0)
     food_infl_b = 0.02 + 0.35 * food_deficit_b
 
+    grid_perf_b = _aggregate_to_nations_64(torch.as_tensor(grid_perf_cell), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
+    grid_short_b = np.clip((100.0 - grid_perf_b) / 100.0, 0.0, 0.60)
     ctax_b = state.levers.carbon_tax_usd_tco2
-    energy_infl_b = 0.015 + 0.0012 * ctax_b - 0.05 * state.levers.fossil_subsidy_rate
+    energy_infl_b = 0.015 + 0.0012 * ctax_b - 0.05 * state.levers.fossil_subsidy_rate + 0.22 * grid_short_b + 0.40 * np.clip(-fuel_bal_b / np.maximum(y_b, 1.0e-6), 0.0, 0.15)
+
+    # Fiscal budget & sovereign debt-to-GDP (includes mandatory pension/aging & regime security spending!)
+    old_age_dep_prev_b = age_prev_b[:, 2] / np.maximum(age_prev_b[:, 1], 0.15)
+    sec_spend_b = (0.035 * (1.0 - state.global_trust)) if anarchy_mode else (-0.020 if fed_mode else 0.0)
+    fuel_rev_b = np.clip(0.35 * fuel_bal_b / np.maximum(y_b, 1.0e-6), -0.05, 0.18)
+    tax_rev_frac_b = (
+        tau_inc_b
+        + 0.18 * tau_tar_eff_b
+        + fuel_rev_b
+        + np.clip((ctax_b * state.nation_co2_pgc_yr * 3.664e-3) / np.maximum(y_b, 1.0e-6), 0.0, 0.12)
+    )
+    pub_spend_frac_b = (
+        0.11
+        + u_soc_b
+        + u_he_b
+        + u_rd_b
+        + 0.26 * np.maximum(old_age_dep_prev_b - 0.10, 0.0)
+        + sec_spend_b
+        + np.asarray(state.levers.adaptation_invest_rate, dtype=np.float64)
+        + np.asarray(state.levers.climate_finance_rate, dtype=np.float64)
+        + 0.08 * np.asarray(state.levers.clean_subsidy_rate, dtype=np.float64)
+        + 0.08 * np.asarray(state.levers.fossil_subsidy_rate, dtype=np.float64)
+    )
+    fiscal_bal_b = tax_rev_frac_b - pub_spend_frac_b
+    debt_prev_b = (
+        np.asarray(state.nation_debt_to_gdp, dtype=np.float64)
+        if state.nation_debt_to_gdp.shape[0] == k
+        else np.full((k,), 0.35, dtype=np.float64)
+    )
+    r_debt_b = 0.020 + 0.035 * np.maximum(debt_prev_b - 0.70, 0.0)
+    debt_next_b = np.clip(
+        debt_prev_b * (1.0 + (r_debt_b - np.clip(gdp_growth_b, -0.05, 0.08)) * dt_y) - fiscal_bal_b * dt_y,
+        0.0,
+        3.0,
+    )
+    consumer_infl_b = np.clip(
+        0.55 * food_infl_b
+        + 0.45 * energy_infl_b
+        + 0.14 * tau_tar_eff_b
+        + 0.04 * np.maximum(debt_next_b - 0.85, 0.0),
+        -0.02,
+        0.60,
+    )
+    unemp_b = np.clip(
+        0.052
+        - 0.45 * (gdp_growth_b - 0.015)
+        + 0.22 * np.maximum(u_rd_b - 0.020, 0.0)
+        + 0.10 * np.maximum(tau_inc_b - 0.28, 0.0)
+        + 0.08 * np.maximum(tau_tar_eff_b - 0.12, 0.0),
+        0.020,
+        0.250,
+    )
+
     hw_days_b = _aggregate_to_nations_64(torch.as_tensor(hw_days), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
     depr_b = _aggregate_to_nations_64(torch.as_tensor(delta_clim), nation_np, k, mode="mean", weights_np=np.maximum(cap_np, 1.0e-9))
     heat_loss_pct_b = _aggregate_to_nations_64(
-        torch.as_tensor(100.0 * (1.0 - l_eff_np)), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0)
+        torch.as_tensor(100.0 * (1.0 - l_wb_np)), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0)
     )
+    workforce_cap_b = _aggregate_to_nations_64(
+        torch.as_tensor(100.0 * l_eff_np), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0)
+    )
+    pm25_b = _aggregate_to_nations_64(torch.as_tensor(pm25_cell), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
+    urban_share_b = _aggregate_to_nations_64(
+        torch.as_tensor((pop_dens_cell >= 300.0).astype(np.float64)), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0)
+    )
+    water_sec_cell = np.clip(100.0 * (0.55 * water_avail_cell + 0.45 * np.clip(root_wet / 0.65, 0.0, 1.0)), 5.0, 99.0)
+    water_sec_b = _aggregate_to_nations_64(
+        torch.as_tensor(water_sec_cell), nation_np, k, mode="mean", weights_np=np.maximum(pop_np + ag_area_m2 * 1.0e-6, 1.0)
+    )
+    # Poverty rate driven by disposable income, social transfers, health/edu, food, unemployment, inflation & disasters
+    disp_ypc_kusd_b = np.maximum((1.0 - 0.75 * tau_inc_b) * y_pc_kusd_b + 2.2 * u_soc_b * y_pc_glob_kusd + fed_pc_kusd_b, 0.15)
+    poverty_pct_b = np.clip(
+        68.0 * np.exp(-disp_ypc_kusd_b / 2.6 - 7.5 * u_soc_b - 4.5 * u_he_b)
+        + 28.0 * food_deficit_b
+        + 45.0 * unemp_b
+        + 18.0 * np.maximum(consumer_infl_b - 0.04, 0.0)
+        + 35.0 * depr_b,
+        1.0,
+        80.0,
+    )
+
+    # Unified 5-channel public_health_index (0-100): healthcare, nutrition, water scarcity, PM2.5 smog, wet-bulb strain
+    h_gap_med_b = 18.0 * np.exp(-y_pc_kusd_b / 8.0 - 14.0 * u_he_b) + 6.0 * urban_share_b * np.exp(-18.0 * u_he_b)
+    h_gap_nut_b = 32.0 * food_deficit_b
+    h_gap_wat_b = 0.28 * np.maximum(68.0 - water_sec_b, 0.0)
+    h_gap_ap_b = 11.5 * np.log1p(np.maximum(pm25_b - 5.0, 0.0) / 14.0)
+    h_gap_wb_b = 1.35 * heat_loss_pct_b + 0.22 * hw_days_b
+    pub_health_b = np.clip(94.0 - h_gap_med_b - h_gap_nut_b - h_gap_wat_b - h_gap_ap_b - h_gap_wb_b, 5.0, 99.0)
+
+    # Nation-level 6-source power mix & resource diagnostics
+    pmix_b = np.zeros((k, N_TECH), dtype=np.float64)
+    for _jt in range(N_TECH):
+        pmix_b[:, _jt] = _aggregate_to_nations_64(torch.as_tensor(e_real[:, _jt]), nation_np, k)
+    pmix_s = np.sum(pmix_b, axis=1, keepdims=True)
+    pmix_b = np.where(pmix_s > 1.0e-12, pmix_b / np.maximum(pmix_s, 1.0e-12), np.array([list(ENERGY_W0_DEFAULT)]))
+    sol_cf_b = _aggregate_to_nations_64(torch.as_tensor(cf_solar_cell), nation_np, k, mode="mean", weights_np=np.maximum(ecap_np[:, 2] + 1.0e-9, 1.0e-9))
+    wnd_cf_b = _aggregate_to_nations_64(torch.as_tensor(cf_wind_cell), nation_np, k, mode="mean", weights_np=np.maximum(ecap_np[:, 3] + 1.0e-9, 1.0e-9))
+    hyd_cf_b = _aggregate_to_nations_64(torch.as_tensor(hydro_rel_cell), nation_np, k, mode="mean", weights_np=np.maximum(ecap_np[:, 4] + 1.0e-9, 1.0e-9))
+    nuc_cf_b = _aggregate_to_nations_64(torch.as_tensor(cf_nuclear_cell), nation_np, k, mode="mean", weights_np=np.maximum(ecap_np[:, 5] + 1.0e-9, 1.0e-9))
+    pv_area_pct_b = _aggregate_to_nations_64(torch.as_tensor(f_pv_next * 100.0), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    curt_loss_b = _aggregate_to_nations_64(torch.as_tensor(100.0 * (1.0 - vre_grid_eff)), nation_np, k, mode="mean", weights_np=np.maximum(e_tot_real, 1.0e-9))
+    forest_pct_b = _aggregate_to_nations_64(torch.as_tensor(fnat_prev * 100.0), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    ag_cov_pct_b = _aggregate_to_nations_64(torch.as_tensor((fc_np + fp_np) * 100.0), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+
     t_ann_b_obs = _aggregate_to_nations_64(torch.as_tensor(t_ann_c), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
     twb_max_b_obs = _aggregate_to_nations_64(torch.as_tensor(twb_ann_max), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
     wet_days_b_obs = _aggregate_to_nations_64(torch.as_tensor(wet_days), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
     ext_pr_b_obs = _aggregate_to_nations_64(torch.as_tensor(ext_pr_mm), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    aq_b_obs = _aggregate_to_nations_64(torch.as_tensor(aq_mm), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    riv_q_b_obs = _aggregate_to_nations_64(torch.as_tensor(riv_q_ann if riv_q_ann is not None else riv_q_base_np), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    pr_b_obs = _aggregate_to_nations_64(torch.as_tensor(pr_ann_mm), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    ev_b_obs = _aggregate_to_nations_64(torch.as_tensor(ev_ann_mm), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    sw_b_obs = _aggregate_to_nations_64(torch.as_tensor(sw_down_ann if sw_down_ann is not None else np.full((nc,), 195.0)), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
+    wcf_b_obs = _aggregate_to_nations_64(torch.as_tensor(wind_cf_ann if wind_cf_ann is not None else wind_cf_base_np), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0))
     crop_moist_stress_b = _aggregate_to_nations_64(
         torch.as_tensor(100.0 * (1.0 - moist_eff)), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
     )
     crop_gpp_idx_b = _aggregate_to_nations_64(
         torch.as_tensor(gpp_fac), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
+    )
+    crop_temp_loss_b = _aggregate_to_nations_64(
+        torch.as_tensor(100.0 * (1.0 - crop_temp_eff)), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
+    )
+    crop_rain_loss_b = _aggregate_to_nations_64(
+        torch.as_tensor(100.0 * (1.0 - crop_rain_eff)), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
+    )
+    crop_defor_loss_b = _aggregate_to_nations_64(
+        torch.as_tensor(100.0 * (1.0 - land_sust_eff)), nation_np, k, mode="mean", weights_np=np.maximum(ag_area_m2, 1.0)
     )
 
     # 5. Update history ring buffers & physical observatory archive BEFORE Governance
@@ -1468,33 +2355,92 @@ def step_socioecon_annual(
     state.nation_gdp = y_b
     state.nation_food_inflation = food_infl_b
     state.nation_energy_inflation = energy_infl_b
+    state.nation_consumer_inflation = consumer_infl_b
+    state.nation_debt_to_gdp = debt_next_b
+    state.nation_fiscal_balance = fiscal_bal_b
+    state.nation_unemployment_rate = unemp_b
+    state.nation_public_health_index = pub_health_b
+    state.nation_pm25_ugm3 = pm25_b
+    state.nation_food_supply_idx = food_supply_idx_b
+    state.nation_water_security_index = water_sec_b
+    state.nation_forest_cover_pct = forest_pct_b
+    state.nation_trade_loss_pct = trade_loss_pct_b
+    state.nation_poverty_rate_pct = poverty_pct_b
+    state.nation_old_age_dep = old_age_dep_prev_b
+    state.nation_power_mix_shares = pmix_b
+    state.nation_solar_cf_rel = sol_cf_b
+    state.nation_wind_cf_rel = wnd_cf_b
+    state.nation_hydro_cf_rel = hyd_cf_b
+    state.nation_nuclear_cf_rel = nuc_cf_b
+    state.nation_solar_pv_area_pct = pv_area_pct_b
+    state.nation_vre_curtail_loss_pct = curt_loss_b
+    state.nation_grid_perf_index = grid_perf_b
     state.bargaining_power_w = compute_bargaining_power_np(
         p_b, y_b, state.nation_energy_ej, tuple(state.governance_meta.get("power_weights", (0.50, 0.35, 0.15)))
     )
 
-    if "heat_labor_loss" not in state.history_nation or len(state.history_nation["heat_labor_loss"]) != k:
-        state.history_nation["heat_labor_loss"] = [[] for _ in range(k)]
+    for hk in (
+        "heat_labor_loss",
+        "public_health_index",
+        "water_security_index",
+        "workforce_capacity_index",
+        "food_supply_idx",
+        "unemployment_rate",
+        "poverty_rate_pct",
+        "old_age_dep",
+        "pop_growth_pct",
+        "debt_to_gdp",
+        "fiscal_balance",
+        "consumer_inflation",
+        "trade_loss_pct",
+        "grid_perf_index",
+    ):
+        if hk not in state.history_nation or len(state.history_nation[hk]) != k:
+            state.history_nation[hk] = [[] for _ in range(k)]
 
     for b in range(k):
         state.history_nation["gdp_growth"][b].append(float(gdp_growth_b[b]))
         state.history_nation["food_inflation"][b].append(float(food_infl_b[b]))
         state.history_nation["energy_inflation"][b].append(float(energy_infl_b[b]))
+        state.history_nation["consumer_inflation"][b].append(float(consumer_infl_b[b]))
         state.history_nation["disaster_depr"][b].append(float(depr_b[b]))
         state.history_nation["heatwave_days"][b].append(float(hw_days_b[b]))
         state.history_nation["heat_labor_loss"][b].append(float(heat_loss_pct_b[b]))
+        state.history_nation["public_health_index"][b].append(float(pub_health_b[b]))
+        state.history_nation["water_security_index"][b].append(float(water_sec_b[b]))
+        state.history_nation["workforce_capacity_index"][b].append(float(workforce_cap_b[b]))
+        state.history_nation["food_supply_idx"][b].append(float(food_supply_idx_b[b]))
+        state.history_nation["unemployment_rate"][b].append(float(unemp_b[b]))
+        state.history_nation["poverty_rate_pct"][b].append(float(poverty_pct_b[b]))
+        state.history_nation["old_age_dep"][b].append(float(old_age_dep_prev_b[b]))
+        state.history_nation["debt_to_gdp"][b].append(float(debt_next_b[b]))
+        state.history_nation["fiscal_balance"][b].append(float(fiscal_bal_b[b]))
+        state.history_nation["trade_loss_pct"][b].append(float(trade_loss_pct_b[b]))
+        state.history_nation["grid_perf_index"][b].append(float(grid_perf_b[b]))
         for hist_list in (
             state.history_nation["gdp_growth"][b],
             state.history_nation["food_inflation"][b],
             state.history_nation["energy_inflation"][b],
+            state.history_nation["consumer_inflation"][b],
             state.history_nation["disaster_depr"][b],
             state.history_nation["heatwave_days"][b],
             state.history_nation["heat_labor_loss"][b],
+            state.history_nation["public_health_index"][b],
+            state.history_nation["water_security_index"][b],
+            state.history_nation["workforce_capacity_index"][b],
+            state.history_nation["food_supply_idx"][b],
+            state.history_nation["unemployment_rate"][b],
+            state.history_nation["poverty_rate_pct"][b],
+            state.history_nation["old_age_dep"][b],
+            state.history_nation["debt_to_gdp"][b],
+            state.history_nation["fiscal_balance"][b],
+            state.history_nation["trade_loss_pct"][b],
+            state.history_nation["grid_perf_index"][b],
         ):
             if len(hist_list) > 5:
                 del hist_list[:-5]
 
     state.annual_year_count += 1
-    # Append current year's physical observables to on-demand observatory archive (capped at 120 yrs)
     obs = state.history_observatory
     if not obs or len(obs.get("nation_t_ann_c", [])) != k:
         obs = _init_observatory_archive(k)
@@ -1511,6 +2457,9 @@ def step_socioecon_annual(
     obs["n2o_ppbv"].append(float(tg.get("n2o_ppbv", 275.0)))
     obs["anthro_co2_pgc_yr"].append(float(state.emis_co2_glob_pgc_yr))
     obs["cum_anthro_c_pgc"].append(float(state.c_anthro_cum_pgc))
+    if "global_trust" not in obs:
+        obs["global_trust"] = []
+    obs["global_trust"].append(float(state.global_trust))
     for g_key in (
         "year",
         "global_t_sfc_c",
@@ -1521,6 +2470,7 @@ def step_socioecon_annual(
         "n2o_ppbv",
         "anthro_co2_pgc_yr",
         "cum_anthro_c_pgc",
+        "global_trust",
     ):
         if len(obs[g_key]) > 120:
             del obs[g_key][:-120]
@@ -1534,6 +2484,37 @@ def step_socioecon_annual(
         obs["nation_crop_moisture_stress_pct"][b].append(float(crop_moist_stress_b[b]))
         obs["nation_crop_gpp_index"][b].append(float(crop_gpp_idx_b[b]))
         obs["nation_flood_damage_pct"][b].append(float(100.0 * depr_b[b]))
+        for ok_new, val_new in (
+            ("nation_pm25_ugm3", float(pm25_b[b])),
+            ("nation_public_health_index", float(pub_health_b[b])),
+            ("nation_health_gap_med_pts", float(h_gap_med_b[b])),
+            ("nation_health_gap_nut_pts", float(h_gap_nut_b[b])),
+            ("nation_health_gap_wat_pts", float(h_gap_wat_b[b])),
+            ("nation_health_gap_ap_pts", float(h_gap_ap_b[b])),
+            ("nation_health_gap_wb_pts", float(h_gap_wb_b[b])),
+            ("nation_food_supply_idx", float(food_supply_idx_b[b])),
+            ("nation_crop_temp_loss_pct", float(crop_temp_loss_b[b])),
+            ("nation_crop_rain_loss_pct", float(crop_rain_loss_b[b])),
+            ("nation_crop_deforest_loss_pct", float(crop_defor_loss_b[b])),
+            ("nation_water_security_index", float(water_sec_b[b])),
+            ("nation_aquifer_mm", float(aq_b_obs[b])),
+            ("nation_river_q_m3s", float(riv_q_b_obs[b])),
+            ("nation_forest_cover_pct", float(forest_pct_b[b])),
+            ("nation_ag_cover_pct", float(ag_cov_pct_b[b])),
+            ("nation_precip_mm", float(pr_b_obs[b])),
+            ("nation_evap_mm", float(ev_b_obs[b])),
+            ("nation_sw_down_wm2", float(sw_b_obs[b])),
+            ("nation_wind_cf", float(wcf_b_obs[b])),
+            ("nation_solar_cf_rel", float(sol_cf_b[b])),
+            ("nation_wind_cf_rel", float(wnd_cf_b[b])),
+            ("nation_hydro_cf_rel", float(hyd_cf_b[b])),
+            ("nation_nuclear_cf_rel", float(nuc_cf_b[b])),
+            ("nation_solar_pv_area_pct", float(pv_area_pct_b[b])),
+            ("nation_co2_pgc_yr", float(state.nation_co2_pgc_yr[b])),
+        ):
+            if ok_new not in obs or len(obs[ok_new]) != k:
+                obs[ok_new] = [[] for _ in range(k)]
+            obs[ok_new][b].append(val_new)
         for n_key in (
             "nation_t_ann_c",
             "nation_twb_max_c",
@@ -1544,6 +2525,32 @@ def step_socioecon_annual(
             "nation_crop_moisture_stress_pct",
             "nation_crop_gpp_index",
             "nation_flood_damage_pct",
+            "nation_pm25_ugm3",
+            "nation_public_health_index",
+            "nation_health_gap_med_pts",
+            "nation_health_gap_nut_pts",
+            "nation_health_gap_wat_pts",
+            "nation_health_gap_ap_pts",
+            "nation_health_gap_wb_pts",
+            "nation_food_supply_idx",
+            "nation_crop_temp_loss_pct",
+            "nation_crop_rain_loss_pct",
+            "nation_crop_deforest_loss_pct",
+            "nation_water_security_index",
+            "nation_aquifer_mm",
+            "nation_river_q_m3s",
+            "nation_forest_cover_pct",
+            "nation_ag_cover_pct",
+            "nation_precip_mm",
+            "nation_evap_mm",
+            "nation_sw_down_wm2",
+            "nation_wind_cf",
+            "nation_solar_cf_rel",
+            "nation_wind_cf_rel",
+            "nation_hydro_cf_rel",
+            "nation_nuclear_cf_rel",
+            "nation_solar_pv_area_pct",
+            "nation_co2_pgc_yr",
         ):
             if len(obs[n_key][b]) > 120:
                 del obs[n_key][b][:-120]
@@ -1560,19 +2567,36 @@ def step_socioecon_annual(
         )
 
     # 6. Endogenous demographics + mass-conserving O(N_c + K^2) gravity migration
-    # Demographic transition (KC & Lutz, 2017): birth rate falls with income per capita y_pc [kUSD/cap]
+    # Demographic transition (KC & Lutz, 2017): birth rate falls with income per capita & healthcare/education
+    u_he_cell = np.full((nc,), 0.04, dtype=np.float64)
+    u_rd_cell = np.full((nc,), 0.015, dtype=np.float64)
+    tau_inc_cell = np.full((nc,), 0.18, dtype=np.float64)
+    debt_cell = np.full((nc,), 0.35, dtype=np.float64)
+    r_debt_cell = np.full((nc,), 0.020, dtype=np.float64)
+    s65_cell = np.full((nc,), 0.06, dtype=np.float64)
+    if valid.any():
+        u_he_cell[valid] = u_he_b[nation_np[valid]]
+        u_rd_cell[valid] = u_rd_b[nation_np[valid]]
+        tau_inc_cell[valid] = tau_inc_b[nation_np[valid]]
+        debt_cell[valid] = debt_next_b[nation_np[valid]]
+        r_debt_cell[valid] = r_debt_b[nation_np[valid]]
+        s65_cell[valid] = age_prev_b[nation_np[valid], 2]
     y_pc_kusd = np.where(pop_np > 1.0, (gdp_np * 1.0e12) / np.maximum(pop_np, 1.0) * 1.0e-3, 1.0)
-    birth_rate = 0.011 + 0.024 / (1.0 + np.power(y_pc_kusd / 6.5, 1.2))
-    mort_base = 0.007 + 0.016 * np.exp(-y_pc_kusd / 4.5)
-    # Excess heat + famine mortality (Sherwood & Huber, 2010; Xu et al., 2020)
+    y_pc_eff = np.maximum(y_pc_kusd * (1.0 + 4.0 * (u_he_cell - 0.04)), 0.1)
+    # KC & Lutz (2017) demographic transition allowing post-transition population decline (r_nat < 0)
+    birth_rate = 0.0082 + 0.0268 / (1.0 + np.power(y_pc_eff / 5.8, 1.25))
+    mort_base = 0.0068 + 0.016 * np.exp(-y_pc_eff / 4.5) + 0.016 * np.maximum(s65_cell - 0.14, 0.0)
+    # Excess heat + air-pollution + famine mortality
     mort_heat = 0.025 * np.power(np.clip(hw_days / 60.0, 0.0, 2.0), 2.0) * (1.0 - 0.50 * s_adapt)
+    mort_ap = 0.0045 * np.log1p(np.maximum(pm25_cell - 10.0, 0.0) / 25.0) * np.exp(-8.0 * u_he_cell)
     food_def_cell = np.zeros((nc,), dtype=np.float64)
     food_def_cell[valid] = food_deficit_b[nation_np[valid]]
     mort_famine = 0.030 * np.power(food_def_cell, 1.6)
-    r_nat = np.clip(birth_rate - mort_base - mort_heat - mort_famine, -0.06, 0.035)
+    r_nat = np.clip(birth_rate - mort_base - mort_heat - mort_ap - mort_famine, -0.06, 0.035)
     pop_post_nat = pop_np * np.exp(r_nat * dt_y) * is_land_np
 
-    # Hierarchical mass-conserving gravity migration (Xu et al. 2020; Krugman 1991; Benveniste et al. 2020)
+    # Hierarchical mass-conserving gravity migration (regime-modulated border openness!)
+    border_eff_b = np.maximum(state.policy_border_friction, 0.82) if fed_mode else (0.45 * state.policy_border_friction if anarchy_mode else state.policy_border_friction)
     pop_after_mig = pop_post_nat.copy()
     p_nat_b = _aggregate_to_nations_64(torch.as_tensor(pop_post_nat), nation_np, k)
     y_pc_b = np.where(p_nat_b > 1.0, y_b * 1.0e12 / np.maximum(p_nat_b, 1.0), 500.0)
@@ -1581,7 +2605,6 @@ def step_socioecon_annual(
     agglom_b = np.power(np.maximum(p_nat_b / 1.0e7, 0.05), 0.12)
     attract_b = np.power(np.maximum(y_pc_b / 1000.0, 0.2), 0.55) * (0.45 + 0.55 * niche_b) * agglom_b
 
-    # Antisymmetric international gravity matrix M_{a->b} in float64 (exact zero-sum)
     mig_intl_net_b = np.zeros((k,), dtype=np.float64)
     if k > 1:
         m_flow = np.zeros((k, k), dtype=np.float64)
@@ -1595,15 +2618,13 @@ def step_socioecon_annual(
                     continue
                 pull = (attract_b[b] - attract_b[a]) / (attract_b[a] + attract_b[b])
                 dist_f = math.exp(-float(state.nation_dist_km[a, b]) / 4500.0)
-                border_f = 0.5 * (float(state.policy_border_friction[a]) + float(state.policy_border_friction[b]))
+                border_f = 0.5 * (float(border_eff_b[a]) + float(border_eff_b[b]))
                 m_flow[a, b] = 0.008 * min(1.0, dt_y) * p_nat_b[a] * pull * dist_f * border_f
-            # Cap total emigration out of nation a to <= 4% of p_nat_b[a]
             out_a = float(np.sum(m_flow[a, :]))
             max_out = 0.04 * p_nat_b[a]
             if out_a > max_out and out_a > 0.0:
                 m_flow[a, :] *= max_out / out_a
         mig_intl_net_b = np.sum(m_flow, axis=0) - np.sum(m_flow, axis=1)
-        # Reconcile ULP residual onto largest nation
         imax_p = int(np.argmax(p_nat_b))
         mig_intl_net_b[imax_p] -= float(np.sum(mig_intl_net_b))
 
@@ -1630,10 +2651,34 @@ def step_socioecon_annual(
             p_new_b *= p_target_tot / s_new
         pop_after_mig[mask_b] = p_new_b
 
-    # Exact float64 reconciliation of migration zero-sum
+    # Exact float64 reconciliation of migration zero-sum & 3-cohort age-structure aging
     pop_next = pop_after_mig
+    p_next_b = _aggregate_to_nations_64(torch.as_tensor(pop_next), nation_np, k)
+    birth_b = _aggregate_to_nations_64(torch.as_tensor(birth_rate), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
+    mort_ex_b = _aggregate_to_nations_64(torch.as_tensor(mort_heat + mort_ap + mort_famine), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
+    age_next_b = np.zeros((k, 3), dtype=np.float64)
+    for b in range(k):
+        sy, sw, se = float(age_prev_b[b, 0]), float(age_prev_b[b, 1]), float(age_prev_b[b, 2])
+        mat_yw = (1.0 / 15.0) * sy
+        age_we = (1.0 / 48.0) * sw
+        m_y = 0.008 + 0.015 * math.exp(-y_pc_kusd_b[b] / 4.0) + mort_ex_b[b]
+        m_w = 0.004 + 0.004 * math.exp(-y_pc_kusd_b[b] / 6.0) + 0.8 * mort_ex_b[b]
+        m_e = 0.042 + 0.035 * math.exp(-y_pc_kusd_b[b] / 8.0 - 8.0 * u_he_b[b]) + 1.5 * mort_ex_b[b]
+        mig_in = max(0.0, float(mig_intl_net_b[b])) / max(float(p_next_b[b]), 1.0)
+        ny = max(0.0, sy + (float(birth_b[b]) - mat_yw - m_y * sy + 0.20 * mig_in) * dt_y)
+        nw = max(0.0, sw + (mat_yw - age_we - m_w * sw + 0.74 * mig_in) * dt_y)
+        ne = max(0.0, se + (age_we - m_e * se + 0.06 * mig_in) * dt_y)
+        age_next_b[b] = _project_simplex_1d_np(np.array([ny, nw, ne], dtype=np.float64), total=1.0)
+    state.nation_age_shares = age_next_b
+    state.nation_old_age_dep = age_next_b[:, 2] / np.maximum(age_next_b[:, 1], 0.15)
+    pop_growth_pct_b = 100.0 * (p_next_b - np.maximum(p_b, 1.0)) / np.maximum(p_b, 1.0) / dt_y
+    state.nation_pop_growth_pct = pop_growth_pct_b
+    for b in range(k):
+        state.history_nation["pop_growth_pct"][b].append(float(pop_growth_pct_b[b]))
+        if len(state.history_nation["pop_growth_pct"][b]) > 5:
+            del state.history_nation["pop_growth_pct"][b][:-5]
 
-    # 7. Capital, TFP (no growth-rate climate drift!), adaptation stock, energy portfolio & Wright learning
+    # 7. Capital, TFP (no growth-rate climate drift!), adaptation stock, 6-source energy & Wright learning
     sav_rate_cell = np.full((nc,), BUDGET_DEFAULTS[1], dtype=np.float64)
     e_inv_rate_cell = np.full((nc,), BUDGET_DEFAULTS[2], dtype=np.float64)
     adapt_rate_cell = np.zeros((nc,), dtype=np.float64)
@@ -1642,41 +2687,60 @@ def step_socioecon_annual(
         e_inv_rate_cell[valid] = state.levers.budget_weights[nation_np[valid], 2]
         adapt_rate_cell[valid] = state.levers.budget_weights[nation_np[valid], 3]
     delta0 = 0.05
-    invest_cell = sav_rate_cell * gdp_np
+    crowd_mult_cell = np.clip(1.0 - 0.35 * np.maximum(tau_inc_cell - 0.24, 0.0) - 0.15 * np.maximum(debt_cell - 0.90, 0.0), 0.55, 1.08)
+    invest_cell = sav_rate_cell * gdp_np * crowd_mult_cell
     adapt_inv = adapt_rate_cell * gdp_np
+    # Recipient share of multilateral/federal fiscal transfers boosts adaptation & clean power capital
+    tr_cell = np.zeros((nc,), dtype=np.float64)
+    if valid.any():
+        p_b_pos = np.maximum(p_b, 1.0)
+        tr_pos_per_p = 0.5 * np.maximum(net_tr_b, 0.0) / p_b_pos
+        tr_cell[valid] = tr_pos_per_p[nation_np[valid]] * pop_np[valid]
 
-    # Physical capital update with direct disaster depreciation delta_clim (Channel iv)
     depr_tot = np.clip(delta0 + delta_clim, 0.0, 0.35)
     cap_next = np.maximum(cap_np * (1.0 - depr_tot * dt_y) + invest_cell * dt_y, 0.0) * is_land_np
-    adapt_next = np.maximum(adapt_np * (1.0 - 0.04 * dt_y) + adapt_inv * dt_y, 0.0) * is_land_np
+    adapt_next = np.maximum(adapt_np * (1.0 - 0.04 * dt_y) + (adapt_inv + 0.5 * tr_cell) * dt_y, 0.0) * is_land_np
 
     # Baseline frontier TFP growth g_A is strictly independent of climate shocks (no growth drift!)
-    g_a = np.where(is_land_np > 0.5, 0.014, 0.0)
+    rd_reg_bonus = 0.0035 if fed_mode else (0.0020 if coop_mode else 0.0)
+    g_a_val = (
+        0.0105
+        + 0.0035 * (np.log1p(u_rd_cell / 0.015) / math.log(2.0))
+        + 0.0015 * np.clip((u_he_cell - 0.04) / 0.04, -0.5, 1.5)
+        + rd_reg_bonus
+    )
+    g_a = np.where(is_land_np > 0.5, np.clip(g_a_val, 0.0105, 0.028), 0.0)
     tfp_next = np.clip(tfp_np * np.exp(g_a * dt_y), 0.1, 1.0e6)
 
-    # Energy capital evolution + Wright's Law experience curve (Way et al., 2022)
-    e_invest_tot = e_inv_rate_cell * gdp_np
-    e_share_cell = np.zeros((nc, 4), dtype=np.float64)
+    # 6-tech energy capital evolution (with nuclear high-CAPEX sovereign interest-rate sensitivity!)
+    e_invest_tot = e_inv_rate_cell * gdp_np + 0.5 * tr_cell
+    e_share_cell = np.zeros((nc, N_TECH), dtype=np.float64)
+    w_e6_all = _coerce_energy_weights_6(state.levers.energy_invest_weights)
     if valid.any():
-        e_share_cell[valid] = state.levers.energy_invest_weights[nation_np[valid]]
-    # Carbon price + clean subsidies shift actual capital installation efficiency slightly toward clean
+        e_share_cell[valid] = w_e6_all[nation_np[valid]]
     e_depr = np.clip(0.035 + 0.50 * delta_clim, 0.0, 0.25)[:, None]
-    ecap_next = np.maximum(ecap_np * (1.0 - e_depr * dt_y) + e_invest_tot[:, None] * e_share_cell * dt_y, 0.0) * is_land_np[:, None]
+    e_add = e_invest_tot[:, None] * e_share_cell
+    # Sovereign bond-rate penalty on capital-intensive nuclear buildout (zero random accidents!)
+    nuc_fin_eff = 1.0 / (1.0 + 6.0 * np.maximum(r_debt_cell - 0.025, 0.0))
+    e_add[:, 5] *= nuc_fin_eff
+    ecap_next = np.maximum(ecap_np * (1.0 - e_depr * dt_y) + e_add * dt_y, 0.0) * is_land_np[:, None]
 
-    # Update global cumulative capacity deployment and Wright experience costs
-    cost_now = np.maximum(state.tech_unit_cost, 1.0e-4)
+    # Wright's Law experience curve (supply-chain fragmentation discounts learning under Hobbesian anarchy)
+    cost_now = np.maximum(_coerce_tech_vec_6(state.tech_unit_cost, TECH_BASE_COST_TUSD_PER_EJ), 1.0e-4)
+    q_cum_cur = _coerce_tech_vec_6(state.tech_cum_deploy, TECH_Q_CUM_INIT)
     disp_global = np.sum(ecap_next / cost_now[None, :], axis=0)
-    q_cum_next = state.tech_cum_deploy + disp_global * dt_y
-    q_cum_init = np.array([6.0, 2.0, 1.0, 0.2], dtype=np.float64)
-    new_costs = np.zeros((4,), dtype=np.float64)
-    for j in range(4):
+    learn_eff = 0.35 if anarchy_mode else 1.0
+    q_cum_next = q_cum_cur + learn_eff * disp_global * dt_y
+    new_costs = np.zeros((N_TECH,), dtype=np.float64)
+    for j in range(N_TECH):
         c0 = TECH_BASE_COST_TUSD_PER_EJ[j]
         beta_w = TECH_WRIGHT_EXPONENT[j]
-        ratio = max(1.0, q_cum_next[j] / q_cum_init[j])
+        ratio = max(1.0, q_cum_next[j] / TECH_Q_CUM_INIT[j])
         c_wright = c0 * (ratio ** (-beta_w))
         new_costs[j] = max(c0 * TECH_MIN_COST_FRAC[j], c_wright)
     state.tech_cum_deploy = q_cum_next
     state.tech_unit_cost = new_costs
+    f_pv_out = np.clip((ecap_next[:, 2] / new_costs[2]) * PV_AREA_M2_PER_EJ_YR / np.maximum(area_np, 1.0), 0.0, 0.45 * np.maximum(1.0 - fl_prev, 0.0)) * is_land_np
 
     # 8. Agricultural land expansion / contraction projected onto exact MAML land simplex
     fl_now = (
@@ -1713,6 +2777,7 @@ def step_socioecon_annual(
     state.f_irrig_cell = torch.as_tensor(fi_next, device=dev, dtype=dtype)
     state.n_fert_cell = torch.as_tensor(nf_next, device=dev, dtype=dtype)
     state.energy_cap_cell = torch.as_tensor(ecap_next, device=dev, dtype=dtype)
+    state.f_solar_pv_cell = torch.as_tensor(f_pv_out, device=dev, dtype=dtype)
 
     # Recompute exact nation aggregates & emissions
     state.nation_pop = _aggregate_to_nations_64(state.population, nation_np, k)
@@ -1742,6 +2807,8 @@ def step_socioecon_annual(
         "emis_co2_pgc_yr": state.emis_co2_glob_pgc_yr,
         "cbam_active": state.cbam_active,
         "sai_so2_tgyr": state.sai_so2_glob_tgyr,
+        "world_order_regime": state.world_order_regime,
+        "global_trust": state.global_trust,
         "mig_sum_err": float(np.sum(pop_after_mig - pop_post_nat)),
     }
 
@@ -1798,6 +2865,35 @@ def build_hesm_telemetry_dict(
             "gdp_growth": round(float(g_hist[-1]) if g_hist else 0.0, 4),
             "food_inflation": round(float(state.nation_food_inflation[b]), 4),
             "energy_inflation": round(float(state.nation_energy_inflation[b]), 4),
+            "consumer_inflation": round(float(state.nation_consumer_inflation[b]), 4) if b < len(state.nation_consumer_inflation) else 0.02,
+            "public_health_index": round(float(state.nation_public_health_index[b]), 2) if b < len(state.nation_public_health_index) else 78.0,
+            "water_security_index": round(float(state.nation_water_security_index[b]), 2) if b < len(state.nation_water_security_index) else 84.0,
+            "forest_cover_pct": round(float(state.nation_forest_cover_pct[b]), 1) if b < len(state.nation_forest_cover_pct) else 75.0,
+            "poverty_rate_pct": round(float(state.nation_poverty_rate_pct[b]), 1) if b < len(state.nation_poverty_rate_pct) else 28.0,
+            "old_age_dep": round(float(state.nation_old_age_dep[b]), 3) if b < len(state.nation_old_age_dep) else 0.10,
+            "pop_growth_pct": round(float(state.nation_pop_growth_pct[b]), 2) if b < len(state.nation_pop_growth_pct) else 1.0,
+            "trade_loss_pct": round(float(state.nation_trade_loss_pct[b]), 2) if b < len(state.nation_trade_loss_pct) else 0.0,
+            "pm25_ugm3": round(float(state.nation_pm25_ugm3[b]), 2) if b < len(state.nation_pm25_ugm3) else 8.0,
+            "food_supply_idx": round(float(state.nation_food_supply_idx[b]), 1) if b < len(state.nation_food_supply_idx) else 105.0,
+            "unemployment_rate": round(float(state.nation_unemployment_rate[b]), 4) if b < len(state.nation_unemployment_rate) else 0.055,
+            "debt_to_gdp": round(float(state.nation_debt_to_gdp[b]), 3) if b < len(state.nation_debt_to_gdp) else 0.35,
+            "fiscal_balance": round(float(state.nation_fiscal_balance[b]), 4) if b < len(state.nation_fiscal_balance) else 0.0,
+            "income_tax_rate": round(float(state.levers.income_tax_rate[b]), 4) if b < len(getattr(state.levers, "income_tax_rate", [])) else 0.18,
+            "import_tariff_rate": round(float(state.levers.import_tariff_rate[b]), 4) if b < len(getattr(state.levers, "import_tariff_rate", [])) else 0.05,
+            "social_transfer_rate": round(float(state.levers.social_transfer_rate[b]), 4) if b < len(getattr(state.levers, "social_transfer_rate", [])) else 0.03,
+            "healthcare_education_rate": round(float(state.levers.healthcare_education_rate[b]), 4) if b < len(getattr(state.levers, "healthcare_education_rate", [])) else 0.04,
+            "rd_innovation_rate": round(float(state.levers.rd_innovation_rate[b]), 4) if b < len(getattr(state.levers, "rd_innovation_rate", [])) else 0.015,
+            "world_gov_vote": WORLD_GOV_VOTES[int(state.levers.world_gov_vote[b])] if b < len(getattr(state.levers, "world_gov_vote", [])) else "sovereign",
+            "oilgas_reserve_pgc": round(float(state.nation_oilgas_reserve_pgc[b]), 2) if b < len(state.nation_oilgas_reserve_pgc) else 0.0,
+            "coal_reserve_pgc": round(float(state.nation_coal_reserve_pgc[b]), 2) if b < len(state.nation_coal_reserve_pgc) else 0.0,
+            "fuel_trade_balance_tusd": round(float(state.nation_fuel_trade_balance_tusd[b]), 4) if b < len(state.nation_fuel_trade_balance_tusd) else 0.0,
+            "power_mix_shares": [round(float(x), 4) for x in state.nation_power_mix_shares[b]] if b < len(state.nation_power_mix_shares) else list(ENERGY_W0_DEFAULT),
+            "solar_cf_rel": round(float(state.nation_solar_cf_rel[b]), 3) if b < len(state.nation_solar_cf_rel) else 1.0,
+            "wind_cf_rel": round(float(state.nation_wind_cf_rel[b]), 3) if b < len(state.nation_wind_cf_rel) else 1.0,
+            "hydro_cf_rel": round(float(state.nation_hydro_cf_rel[b]), 3) if b < len(state.nation_hydro_cf_rel) else 1.0,
+            "nuclear_cf_rel": round(float(state.nation_nuclear_cf_rel[b]), 3) if b < len(state.nation_nuclear_cf_rel) else 1.0,
+            "solar_pv_area_pct": round(float(state.nation_solar_pv_area_pct[b]), 3) if b < len(state.nation_solar_pv_area_pct) else 0.0,
+            "grid_perf_index": round(float(state.nation_grid_perf_index[b]), 1) if b < len(state.nation_grid_perf_index) else 100.0,
             "tfp_mult_omega": round(om_b, 4),
             "disaster_depr": round(dp_b, 5),
             "heatwave_days": round(float(hw_hist[-1]) if hw_hist else 0.0, 1),
@@ -1847,6 +2943,12 @@ def build_hesm_telemetry_dict(
         "tech_unit_cost": [round(float(x), 4) for x in state.tech_unit_cost],
         "cbam_quorum_weight": round(cbam_q, 4),
         "cbam_active": bool(cbam_q >= CLUB_QUORUM_WEIGHT or state.cbam_active),
+        "world_order_regime": str(state.world_order_regime),
+        "global_trust": round(float(state.global_trust), 4),
+        "federation_vote_weight": round(float(state.federation_vote_weight), 4),
+        "cooperation_vote_weight": round(float(state.cooperation_vote_weight), 4),
+        "isolation_vote_weight": round(float(state.isolation_vote_weight), 4),
+        "fossil_basin_mode": str(gmeta.get("fossil_basin_mode", "earth_usgs_basins")),
         "sai_ban_weight": round(sai_ban_q, 4),
         "sai_moratorium_active": bool(sai_ban_q >= CLUB_QUORUM_WEIGHT),
         "sai_deployed_tg_so2_yr": round(float(state.sai_so2_glob_tgyr), 3),

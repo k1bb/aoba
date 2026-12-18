@@ -8057,22 +8057,20 @@ kernel void surface_land_pre_newton_elem(
     float rho_sfc = pres_s / (r_d * temp_1 * qfac);
     float cp_air = cp_d + cp_v * qv_1;
 
-    // Raupach (1994) roughness
+    // Raupach (1994) roughness (clumped frontal area, no double-counted RSL offset)
     float hc = max(h_exp, 0.0f);
     float lai_pos = max(lai_exp, 1.0e-4f);
-    float x_r = sqrt(7.5f * lai_pos);
+    float x_r = sqrt(3.75f * lai_pos);
     float one_minus_dh = (1.0f - exp(-x_r)) / x_r;
     float d_land = hc * (1.0f - one_minus_dh);
-    float us_uh = min(sqrt(0.003f + 0.15f * lai_pos), 0.30f);
-    float z0m_veg = hc * one_minus_dh * exp(-von_karman / us_uh + 0.193f);
+    float us_uh = min(sqrt(0.003f + 0.075f * lai_pos), 0.24f);
+    float z0m_veg = hc * one_minus_dh * exp(-von_karman / us_uh);
     float z0m_land = max(z0m_veg, 0.01f);
     float z0m_terr = (lai_exp < 0.05f) ? ((1.0f - a_sn) * z0m_land + a_sn * 0.002f) : z0m_land;
     bool has_veg = (lai_exp >= 0.01f);
     float f_veg_rad = has_veg ? (1.0f - exp(-lai_exp)) : 0.0f;
-    float z0h_terr = has_veg
-        ? ((1.0f - f_veg_rad) * (0.135335f * z0m_terr) + f_veg_rad * z0m_terr)
-        : (0.135335f * z0m_terr);
-    float rsl_depth = max(2.0f * h_exp - d_land, 0.0f);
+    float z0h_terr = 0.135335f * z0m_terr;
+    float rsl_depth = max(1.65f * h_exp - d_land, 0.0f);
 
     bool has_sun = has_veg && (l_sun > 1.0e-4f);
     bool has_sh  = has_veg && (l_sh  > 1.0e-4f);
@@ -8809,7 +8807,7 @@ kernel void soil_hydro_5layer_col(
         float aq_after_bf = max(aq_cap - bf_mass, 0.0f);
         float th_tgt_bot = min(fc_4, th_max[4]);
         float m_def_bot = max(th_tgt_bot - th[4], 0.0f) * (rho_w * dz[4]);
-        float x_cap = f_ice[4] * (0.15f + 0.85f * alpha_root_bot) * clamp(aq_after_bf / 400.0f, 0.0f, 1.0f) * (dt / 1296000.0f);
+        float x_cap = f_ice[4] * (0.15f + 0.85f * alpha_root_bot) * clamp(aq_after_bf / 400.0f, 0.0f, 1.0f) * (dt / 388800.0f);
         float f_cap = (x_cap < 1.0e-3f) ? (x_cap * (1.0f - 0.5f * x_cap)) : (1.0f - exp(-min(x_cap, 20.0f)));
         float m_cap = is_ice ? 0.0f : min(m_def_bot * f_cap, aq_after_bf);
         th[4] += m_cap / (rho_w * dz[4]);

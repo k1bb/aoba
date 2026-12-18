@@ -744,11 +744,14 @@ def apply_irrigation_withdrawal(
     t_irrig_k: torch.Tensor | None = None,
     land_carbon: object | None = None,
     record: dict[str, torch.Tensor] | None = None,
+    w_aquifer_sub: torch.Tensor | None = None,
+    w_aquifer_comp_sub: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Withdraw irrigation water from local river channel storage into irrigated MAML land tiles.
+    """Withdraw irrigation water from local river channel storage (with aquifer pumping fallback).
 
     Strictly conserves total liquid water mass via Kahan-compensated subtraction of actual
-    infiltrated mass from `river.storage_kg`, volumetric addition to top-2 soil layers
+    infiltrated mass from `river.storage_kg` (and `w_aquifer_sub` when river storage cannot meet
+    demand, preserving a 15 mm dead-storage floor), volumetric addition to top-2 soil layers
     (`dz = 0.05, 0.15 m`, accounting for pore space occupied by frozen soil ice) and `w_root`,
     and conservative thermal enthalpy mixing into `t_soil[0:2]` when `t_soil` is provided.
     Returns cell-mean applied irrigation flux `[N_cells]` `[kg m^-2 s^-1]`. `record`, if given, receives the cell-mean
@@ -783,16 +786,35 @@ def apply_irrigation_withdrawal(
         torch.zeros_like(dem_cell_kg),
     )
 
-    applied_sub_kgm2 = dem_sub_kgm2 * scale_cell.unsqueeze(1).expand(nc, n_sub).reshape(-1)
+    applied_river_sub_kgm2 = dem_sub_kgm2 * scale_cell.unsqueeze(1).expand(nc, n_sub).reshape(-1)
 
     # Apply water into soil layers 0 and 1 (respecting remaining pore capacity) and update w_root
     cap0_kgm2 = torch.clamp(por0 - w_liq_soil[0], min=0.0) * float(RHO_WATER) * dz0
+    cap1_kgm2 = torch.clamp(por1 - w_liq_soil[1], min=0.0) * float(RHO_WATER) * dz1
+
+    if w_aquifer_sub is not None:
+        unmet_sub_kgm2 = torch.clamp(dem_sub_kgm2 - applied_river_sub_kgm2, min=0.0)
+        avail_gw_sub_kgm2 = 0.06 * torch.clamp(w_aquifer_sub - 15.0, min=0.0) * is_land
+        rem_pore_sub_kgm2 = torch.clamp((cap0_kgm2 + cap1_kgm2) - applied_river_sub_kgm2, min=0.0)
+        gw_pump_sub_kgm2 = torch.minimum(torch.minimum(unmet_sub_kgm2, avail_gw_sub_kgm2), rem_pore_sub_kgm2)
+        applied_sub_kgm2 = applied_river_sub_kgm2 + gw_pump_sub_kgm2
+    else:
+        applied_sub_kgm2 = applied_river_sub_kgm2
+
     add0_kgm2 = torch.minimum(applied_sub_kgm2, cap0_kgm2)
     rem_kgm2 = torch.clamp(applied_sub_kgm2 - add0_kgm2, min=0.0)
-    cap1_kgm2 = torch.clamp(por1 - w_liq_soil[1], min=0.0) * float(RHO_WATER) * dz1
     add1_kgm2 = torch.minimum(rem_kgm2, cap1_kgm2)
     actual_sub_kgm2 = add0_kgm2 + add1_kgm2
-    withdrawn_cell_kg = (actual_sub_kgm2 * a_tile).reshape(nc, n_sub).sum(dim=1)
+    river_used_sub_kgm2 = torch.minimum(actual_sub_kgm2, applied_river_sub_kgm2)
+    withdrawn_cell_kg = (river_used_sub_kgm2 * a_tile).reshape(nc, n_sub).sum(dim=1)
+    if w_aquifer_sub is not None:
+        gw_used_sub_kgm2 = torch.clamp(actual_sub_kgm2 - river_used_sub_kgm2, min=0.0)
+        if w_aquifer_comp_sub is not None:
+            aq_new, aq_cmp = _kahan_add(w_aquifer_sub, -gw_used_sub_kgm2, w_aquifer_comp_sub)
+            w_aquifer_sub.copy_(torch.clamp(aq_new, min=0.0))
+            w_aquifer_comp_sub.copy_(torch.where(aq_new <= 0.0, torch.zeros_like(aq_cmp), aq_cmp))
+        else:
+            w_aquifer_sub.copy_(torch.clamp(w_aquifer_sub - gw_used_sub_kgm2, min=0.0))
     if record is not None:
         record.update(
             irrig_0=add0_kgm2.reshape(nc, n_sub).mean(dim=1), irrig_1=add1_kgm2.reshape(nc, n_sub).mean(dim=1)

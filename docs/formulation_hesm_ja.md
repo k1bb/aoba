@@ -214,7 +214,71 @@ $$
 
 ---
 
-## H.8 文献対応表（有効 29 編＋撤回反面教師記録 2 編）
+## H.8 6 系統電源・地質埋蔵量・水資源枯渇・高齢化・貧困・創発的国際秩序
+
+### H.8.1 地質炭化水素埋蔵量とゼロサム燃料貿易収支
+
+現行地球条件の初期化（`historical_1850` かつ Earth2014 地形使用時）では、石油・ガス（総量 600 Pg C）および石炭（総量 1,000 Pg C）の主要堆積盆地を球面ガウス分布として陸域セルに配分し、非地球条件や古気候プリセットでは標高・平坦度・海岸距離から堆積盆地代理分布を算出する。燃料輸入国の支払額と資源余剰国の輸出レント $B_{\mathrm{fuel},b}$ は厳密にゼロサム保存を満たす：
+
+$$
+\sum_{b=1}^{K} B_{\mathrm{fuel},b} = 0, \qquad \sum_{b=1}^{K} R_{\mathrm{og},b}(t) = R_{\mathrm{og,glob}}(t), \qquad \sum_{b=1}^{K} R_{\mathrm{coal},b}(t) = R_{\mathrm{coal,glob}}(t) \tag{H.26}
+$$
+
+### H.8.2 気象・水文・系統結合型 6 系統電源定式化
+
+電源構成を石炭、石油・ガス、太陽光 PV、風力、水力、原子力の 6 系統へ拡張する。太陽光 PV は地表下向き短波放射・パネル温度減衰・成層圏エアロゾル減光に応答し、設置面積率 $f_{\mathrm{pv},i}$ が無雪陸面アルベド（可視 0.13、近赤外 0.17）を直接低下させることで放射エネルギー保存下のヒートアイランド昇温を生む。風力はハブ高度風速の 3 乗出力曲線に、水力は河川流量比に応答する：
+
+$$
+\begin{aligned}
+\eta_{\mathrm{pv},i} &= \mathrm{clip}\!\left(\frac{S_{\downarrow,i}}{195}\,\left[1 - 0.0045\,\max(T_i - 25, 0)\right],\; 0.30,\; 1.45\right), \\
+\eta_{\mathrm{wind},i} &= \mathrm{clip}\!\left(\frac{\overline{C_{w,i}}}{C_{w,0,i}},\; 0.20,\; 1.55\right), \qquad
+\eta_{\mathrm{hydro},i} = \mathrm{clip}\!\left(\frac{Q_{\mathrm{riv},i}}{Q_{0,i}},\; 0.10,\; 1.30\right)
+\end{aligned} \tag{H.27}
+$$
+
+原子力は確率的なランダム事故を用いず、1 人当たり GDP 2,500 USD の産業成熟閾値、平坦な Wright 学習指数（$\beta = 0.06$）、高債務国での金利による資本費効率低下、河川高温・渇水時の内陸冷却水出力制限、および変動性再エネ比率が高い電力系統での調整電源価値により記述する：
+
+$$
+\eta_{\mathrm{nuc},i} = \mathrm{clip}\!\left(1 - 0.35\,(1 - m_{\mathrm{coast},i})\,\mathrm{clip}\!\left(\frac{T_i - 22}{10}, 0, 1\right)\left(1 - a_{w,i}\right) - 0.15\,\mathrm{clip}\!\left(\frac{T_{\mathrm{wb,max},i} - 29}{5}, 0, 1\right),\; 0.45,\; 1.0\right) \tag{H.28}
+$$
+
+ここで $m_{\mathrm{coast},i} \in \{0, 1\}$ は沿岸フラグ、$a_{w,i} \in [0.18, 1]$ は水供給充足率である。実効電力サービス $E_{\mathrm{svc},i}$ には変動性電源比率 $s_{\mathrm{vre},i}$ による系統出力抑制を乗じる：
+
+$$
+E_{\mathrm{svc},i} = \frac{\sum_{j=1}^{6} E_{\mathrm{real},i,j}}{1 + 0.38\,\left[\max\!\left(s_{\mathrm{vre},i} - 0.45 - 0.25\,u_{\mathrm{clean},b},\; 0\right)\right]^2} \tag{H.29}
+$$
+
+### H.8.3 農地拡大微気候・水資源枯渇・3 世代高齢化・貧困・5 経路健康度
+
+過度な森林伐採・プランテーション拡大（自然植生被覆率 $f_{\mathrm{nat},i} < 0.28$）は土壌侵食および局地蒸発散低下を通じて農収持続係数 $\lambda_{\mathrm{land},i} = 0.72 + 0.28\,\mathrm{clip}(f_{\mathrm{nat},i}/0.28, 0, 1)$ を引き下げ、河川および不圧帯水層からの灌漑取水は死貯留 15 mm を下限として質量保存下に枯渇する。人口動態は年少（0–14 歳）・生産年齢（15–64 歳）・高齢（65 歳以上）の 3 コーホート単体 $(s_{y,b}, s_{w,b}, s_{e,b})$ で更新し、老年従属人口比率 $D_{65+,b} = s_{e,b}/s_{w,b}$ が公的年金支出を駆動する：
+
+$$
+s_{y,b} + s_{w,b} + s_{e,b} = 1, \qquad H_{\mathrm{pub},b} = \mathrm{clip}\!\left(94 - G_{\mathrm{med},b} - G_{\mathrm{nut},b} - G_{\mathrm{wat},b} - G_{\mathrm{ap},b} - G_{\mathrm{wb},b},\; 5,\; 99\right) \tag{H.30}
+$$
+
+ここで $H_{\mathrm{pub},b}$ は医療衛生、栄養、水不足、PM2.5 大気汚染、湿球熱負荷を統合した公衆衛生指標であり、既定の国内報告書には内訳や温暖化関連語彙を一切含めない。貧困率 $P_{\mathrm{pov},b}$ は可処分所得、社会保障移転率、失業率、消費者物価上昇率、食料不足および災害損壊率から算出する：
+
+$$
+P_{\mathrm{pov},b} = \mathrm{clip}\!\left(68\exp\!\left(-\frac{y_{\mathrm{disp},b}}{2.6} - 7.5\,u_{\mathrm{soc},b} - 4.5\,u_{\mathrm{he},b}\right) + 28\,d_{\mathrm{food},b} + 45\,u_{\mathrm{unemp},b} + 18\,\max(\pi_{c,b} - 0.04, 0) + 35\,\delta_{\mathrm{clim},b},\; 1,\; 80\right) \tag{H.31}
+$$
+
+### H.8.4 複数ラウンド交渉と 4 国際秩序レジームの確率的創発
+
+国際サミットは最大 $R_{\max}$ ラウンド（既定 4、連続ラウンドの数値差 $< 0.015$ かつ離散投票一致時に早期収束）で進行し、経済発言力 $W_b(t)$ に基づき関税上限、炭素クラブ参加、および国際秩序憲章投票（孤立主義、主権維持、協調クラブ、世界連邦）を交渉する。国際信頼度 $T_{\mathrm{glob}} \in [0.02, 0.98]$ の時間発展は投票重み $q_{\mathrm{iso}}, q_{\mathrm{coop}}, q_{\mathrm{fed}}$、NDC 遵守率、資金拠出、平均関税率 $\bar{\tau}$、一方的 SAI 展開、および低信頼時の急速な原子力拡大に対する拡散摩擦により駆動される：
+
+$$
+\frac{dT_{\mathrm{glob}}}{dt} = 0.055(q_{\mathrm{coop}} + 1.35\,q_{\mathrm{fed}}) + 0.045(\overline{c} - 0.70) + 1.8\,\overline{u}_{\mathrm{fin}} - 0.085\,q_{\mathrm{iso}} - 0.32\,\max(\bar{\tau} - 0.09, 0) - P_{\mathrm{sai}} - P_{\mathrm{nuc}} \tag{H.32}
+$$
+
+この状態から万人の闘争（`hobbesian_anarchy`）、主権並立（`westphalian_sovereignty`）、国際協調（`international_cooperation`）、世界政府（`world_government`）の 4 レジームが創発的に遷移し、協調・世界政府下の財政・気候資金移転 $F_{\mathrm{net},b}$ は厳密にゼロサム保存を満たす：
+
+$$
+\sum_{b=1}^{K} F_{\mathrm{net},b} = 0 \tag{H.33}
+$$
+
+---
+
+## H.9 文献対応表（有効 29 編＋撤回反面教師記録 2 編）
 
 | カテゴリ | 文献 | AOBA HESM 実装・数理定式化における役割 | 対応コード / 式 |
 |---|---|---|---|

@@ -4301,7 +4301,7 @@ function setKey(sec, key, val) {
     val = parts.length === def.length ? parts : def.slice();
   } else if (typeof def === "boolean") val = Boolean(val);
   else if (typeof def === "number") {
-    const intKeys = ["glevel","ocean_glevel","ocean_stride","ocean_bgc_stride","nz","ocean_nz","crm_nx","crm_ny","n_host_dyn_substeps","n_crm_dyn_substeps","rad_stride","crm_col_chunk","rad_col_chunk","earth2014_stride","years","monthly_mean_periods_per_year","snapshots_periods_per_year","restart_interval_years","land_eb_iterations","socioecon_n_nations","domestic_period_yr","cop_period_yr","socioecon_recluster_period_yr","gemma_seed"];
+    const intKeys = ["glevel","ocean_glevel","ocean_stride","ocean_bgc_stride","nz","ocean_nz","crm_nx","crm_ny","n_host_dyn_substeps","n_crm_dyn_substeps","rad_stride","crm_col_chunk","rad_col_chunk","earth2014_stride","years","monthly_mean_periods_per_year","snapshots_periods_per_year","restart_interval_years","land_eb_iterations","socioecon_n_nations","domestic_period_yr","cop_period_yr","cop_max_rounds","socioecon_recluster_period_yr","gemma_seed"];
     val = intKeys.includes(key) ? Math.round(Number(val)) : Number(val);
     if (Number.isNaN(val)) val = def;
     if (sec === "forcing" && (key === "ocean_stride" || key === "ocean_bgc_stride")) val = Math.max(1, val);
@@ -9106,6 +9106,14 @@ const _PERSONA_COLORS = {
   technocratic_adapt: "#38bdf8",
   industrial_lobby: "#f97316",
   growth_populist: "#facc15",
+  nationalist_hawk: "#ef4444",
+  social_welfare: "#a855f7",
+};
+const _REGIME_LABELS = {
+  hobbesian_anarchy: {txt: "⚔️ Hobbesian Anarchy", cls: "hesm-pill warn"},
+  westphalian_sovereignty: {txt: "🏛️ Westphalian", cls: "hesm-pill"},
+  international_cooperation: {txt: "🤝 Cooperation", cls: "hesm-pill ok"},
+  world_government: {txt: "🌐 World Gov", cls: "hesm-pill ok"},
 };
 
 function renderHesmMonitor() {
@@ -9130,8 +9138,10 @@ function renderHesmMonitor() {
   if (pillsEl) {
     const cbamCls = h.cbam_active ? "hesm-pill ok" : "hesm-pill";
     const saiCls = h.sai_deployed_tg_so2_yr > 0.01 ? "hesm-pill warn" : (h.sai_moratorium_active ? "hesm-pill ok" : "hesm-pill");
+    const regInfo = _REGIME_LABELS[h.world_order_regime] || _REGIME_LABELS.westphalian_sovereignty;
     pillsEl.innerHTML = [
       `<span class="hesm-pill">Yr ${h.year ?? 0}</span>`,
+      `<span class="${regInfo.cls}">${regInfo.txt} (T=${((h.global_trust ?? 0.45)*100).toFixed(0)}%)</span>`,
       `<span class="hesm-pill ok">${escHtml(String(h.backend_used || h.governance_mode || "heuristic"))}</span>`,
       `<span class="hesm-pill">Pop ${(h.global_pop_billion ?? 0).toFixed(2)}B (${((h.urban_pop_share ?? 0)*100).toFixed(0)}% urb)</span>`,
       `<span class="hesm-pill">GDP $${(h.global_gdp_tusd ?? 0).toFixed(1)}T</span>`,
@@ -9145,12 +9155,14 @@ function renderHesmMonitor() {
     const nations = (h.nations || []).slice().sort((a, b) => (b.power_w || 0) - (a.power_w || 0));
     natEl.innerHTML = nations.map(n => {
       const pCol = _PERSONA_COLORS[n.persona] || "#94a3b8";
-      const ew = n.energy_invest_weights || [0.25, 0.25, 0.25, 0.25];
+      const ewRaw = n.power_mix_shares || n.energy_invest_weights || [0.55, 0.22, 0.01, 0.04, 0.18, 0.0];
+      const ew = ewRaw.length === 6 ? ewRaw : [ewRaw[0]||0.4, ewRaw[1]||0.3, (ewRaw[2]||0.2)*0.2, (ewRaw[2]||0.2)*0.35, (ewRaw[2]||0.2)*0.45, ewRaw[3]||0.1];
       const wPct = ((n.power_w || 0) * 100).toFixed(1);
       const appPct = ((n.approval || 0) * 100).toFixed(0);
       const turnBadge = n.turned_over ? `<span class="hesm-pill warn">🔄 Election Turnover</span>` : "";
       const cbamTag = n.join_cbam ? `<span class="hesm-pill ok">CBAM</span>` : "";
       const discTag = n.discovered_warming ? `<span class="hesm-pill warn">🌡️ Warming Discovered</span>` : "";
+      const petroTag = (n.oilgas_reserve_pgc || 0) > 25 ? `<span class="hesm-pill" title="Oil/Gas Reserve">🛢️ ${(n.oilgas_reserve_pgc||0).toFixed(0)} PgC</span>` : "";
       const toolTag = (Array.isArray(n.last_tools_used) && n.last_tools_used.length)
         ? `<span class="hesm-pill" title="${escHtml(n.last_tools_used.join(", "))}">🔍 ${n.last_tools_used.length}</span>`
         : "";
@@ -9159,18 +9171,20 @@ function renderHesmMonitor() {
         : "";
       return `<div class="hesm-nation-card" style="border-left:3px solid ${pCol};">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:center;">
-          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${discTag} ${toolTag} ${turnBadge}</div>
-          <div style="font-family:var(--mono); color:#e2e8f0;">W=${wPct}% | V=${appPct}% | Tax=$${(n.carbon_tax_usd_tco2||0).toFixed(0)}</div>
+          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${petroTag} ${discTag} ${toolTag} ${turnBadge}</div>
+          <div style="font-family:var(--mono); color:#e2e8f0;">W=${wPct}% | V=${appPct}% | Tar=${((n.import_tariff_rate||0)*100).toFixed(0)}% | Duty=$${(n.carbon_tax_usd_tco2||0).toFixed(0)}</div>
         </div>
         <div style="color:#94a3b8; margin-top:3px;">
-          Pop ${(n.pop_million||0).toFixed(1)}M (urb ${((n.urban_share||0)*100).toFixed(0)}%) · GDP $${(n.gdp_tusd||0).toFixed(2)}T (g=${((n.gdp_growth||0)*100).toFixed(1)}%) · HeatLoss=${(n.heat_labor_loss_pct||0).toFixed(1)}% · Ω=${(n.tfp_mult_omega||1).toFixed(3)} · CO₂=${(n.co2_pgc_yr||0).toFixed(2)} PgC
+          Pop ${(n.pop_million||0).toFixed(1)}M (${(n.pop_growth_pct||0).toFixed(1)}%, Dep65+=${((n.old_age_dep||0)*100).toFixed(0)}%) · GDP $${(n.gdp_tusd||0).toFixed(2)}T (Debt ${((n.debt_to_gdp||0.35)*100).toFixed(0)}%) · Health=${(n.public_health_index||78).toFixed(0)} · Water=${(n.water_security_index||84).toFixed(0)} · Pov=${(n.poverty_rate_pct||28).toFixed(0)}% · Grid=${(n.grid_perf_index||100).toFixed(0)}
         </div>
         ${thoughtLine}
-        <div class="hesm-bar-wrap" title="Coal / Oil-Gas / Renew / CleanFirm">
-          <div style="width:${(ew[0]*100).toFixed(1)}%; background:#64748b;"></div>
+        <div class="hesm-bar-wrap" title="Coal / Oil-Gas / Solar PV / Wind / Hydro / Nuclear-Firm">
+          <div style="width:${(ew[0]*100).toFixed(1)}%; background:#475569;"></div>
           <div style="width:${(ew[1]*100).toFixed(1)}%; background:#f97316;"></div>
-          <div style="width:${(ew[2]*100).toFixed(1)}%; background:#10b981;"></div>
+          <div style="width:${(ew[2]*100).toFixed(1)}%; background:#facc15;"></div>
           <div style="width:${(ew[3]*100).toFixed(1)}%; background:#38bdf8;"></div>
+          <div style="width:${(ew[4]*100).toFixed(1)}%; background:#0ea5e9;"></div>
+          <div style="width:${(ew[5]*100).toFixed(1)}%; background:#a855f7;"></div>
         </div>
       </div>`;
     }).join("");
@@ -9186,20 +9200,23 @@ function renderHesmMonitor() {
       const callersTxt = (Array.isArray(cs.summit_callers) && cs.summit_callers.length)
         ? ` · Called by #${cs.summit_callers.join(", #")}`
         : "";
+      const rndTxt = cs.num_rounds ? ` · Rounds 1→${cs.num_rounds}${cs.converged ? " (converged)" : ""}` : "";
       html += `<div class="hesm-cop-item" style="border-color:rgba(251,191,36,0.4);">
         <strong>Emergent Summit Year ${cs.year}</strong>
-        <span class="sub" style="margin-left:8px;">Top-W_b superpowers highlighted${escHtml(callersTxt)}</span>
+        <span class="sub" style="margin-left:8px;">Top-W_b superpowers highlighted${escHtml(rndTxt)}${escHtml(callersTxt)}</span>
       </div>`;
       for (const nid of ranked) {
         const r2 = r2ById.get(nid);
         if (!r2) continue;
         const r1 = r1Map.get(nid) || r2;
         const ndcShift = `${((r1.ndc_target_frac||0)*100).toFixed(0)}%→${((r2.ndc_target_frac||0)*100).toFixed(0)}%`;
+        const tcapTag = r2.tariff_cap_pledge != null ? `<span class="hesm-pill">Tar≤${(r2.tariff_cap_pledge*100).toFixed(0)}%</span>` : "";
+        const vgovTag = r2.world_governance_vote ? `<span class="hesm-pill">${escHtml(r2.world_governance_vote)}</span>` : "";
         const saiTag = r2.sai_so2_tg_yr > 0.01 ? `<span class="hesm-pill warn">SAI +${r2.sai_so2_tg_yr.toFixed(1)} Tg</span>` : (r2.sai_moratorium_vote ? `<span class="hesm-pill ok">SAI Ban</span>` : "");
         html += `<div class="hesm-cop-item">
           <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px;">
             <span><strong>Nation #${nid}</strong> (W=${((r2.power_w||0)*100).toFixed(1)}%, comp=${((r2.compliance||1)*100).toFixed(0)}%)</span>
-            <span><span class="hesm-pill">NDC ${ndcShift}</span> ${r2.join_cbam ? '<span class="hesm-pill ok">CBAM</span>' : ''} ${saiTag}</span>
+            <span><span class="hesm-pill">NDC ${ndcShift}</span> ${tcapTag} ${vgovTag} ${r2.join_cbam ? '<span class="hesm-pill ok">CBAM</span>' : ''} ${saiTag}</span>
           </div>
           <div style="color:#e2e8f0; margin-top:4px; font-style:italic;">“${escHtml(r2.statement || "")}”</div>
         </div>`;

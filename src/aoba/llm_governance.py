@@ -52,10 +52,16 @@ import numpy as np
 from aoba.runtime import get_cache_dir, get_device
 from aoba.socioecon import (
     CLUB_QUORUM_WEIGHT,
+    ENERGY_TECHS,
+    N_TECH,
+    NUCLEAR_TECH_GDP_PC_MIN_USD,
     PERSONAS,
     SAI_TECH_GDP_PC_MIN_USD,
+    WORLD_GOV_VOTES,
+    WORLD_GOV_VOTE_TO_IDX,
     NationalPolicyLevers,
     SocioEconState,
+    _coerce_energy_weights_6,
     clone_policy_levers,
     project_policy_levers,
 )
@@ -63,35 +69,45 @@ from aoba.socioecon import (
 
 DEFAULT_GEMMA_REPO_ID = "unsloth/gemma-4-E4B-it"
 
-# Climate-neutral fiscal/industrial schema used in minimalist domestic briefings.
+# Climate-neutral 14-lever domestic fiscal/trade/welfare/industrial/land schema.
 DOMESTIC_NEUTRAL_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": [
-        "fossil_fuel_excise_tax_usd_t",
+        "income_corporate_tax_rate",
+        "import_tariff_rate",
+        "energy_excise_duty_usd_t",
+        "social_transfer_rate",
+        "healthcare_education_rate",
+        "rd_innovation_rate",
+        "protective_infra_invest_rate",
         "power_invest_weights",
-        "non_fossil_tech_subsidy",
-        "fossil_fuel_subsidy",
-        "flue_gas_scrubbing_mandate",
+        "emerging_tech_subsidy",
+        "conventional_energy_subsidy",
+        "pollution_scrubbing_mandate",
         "ag_land_expansion_rate",
         "irrigation_intensity",
         "fertilizer_intensity",
-        "protective_infra_invest_rate",
     ],
     "properties": {
-        "fossil_fuel_excise_tax_usd_t": {"type": "number", "minimum": 0.0, "maximum": 400.0},
+        "income_corporate_tax_rate": {"type": "number", "minimum": 0.05, "maximum": 0.50},
+        "import_tariff_rate": {"type": "number", "minimum": 0.00, "maximum": 0.35},
+        "energy_excise_duty_usd_t": {"type": "number", "minimum": 0.0, "maximum": 400.0},
+        "social_transfer_rate": {"type": "number", "minimum": 0.00, "maximum": 0.15},
+        "healthcare_education_rate": {"type": "number", "minimum": 0.01, "maximum": 0.15},
+        "rd_innovation_rate": {"type": "number", "minimum": 0.00, "maximum": 0.08},
+        "protective_infra_invest_rate": {"type": "number", "minimum": 0.0, "maximum": 0.08},
         "power_invest_weights": {
             "type": "array",
             "items": {"type": "number"},
-            "minItems": 4,
-            "maxItems": 4,
+            "minItems": 6,
+            "maxItems": 6,
         },
-        "non_fossil_tech_subsidy": {"type": "number", "minimum": 0.0, "maximum": 0.60},
-        "fossil_fuel_subsidy": {"type": "number", "minimum": 0.0, "maximum": 0.40},
-        "flue_gas_scrubbing_mandate": {"type": "number", "minimum": 0.0, "maximum": 0.96},
-        "ag_land_expansion_rate": {"type": "number", "minimum": -0.04, "maximum": 0.04},
+        "emerging_tech_subsidy": {"type": "number", "minimum": 0.0, "maximum": 0.60},
+        "conventional_energy_subsidy": {"type": "number", "minimum": 0.0, "maximum": 0.40},
+        "pollution_scrubbing_mandate": {"type": "number", "minimum": 0.0, "maximum": 0.96},
+        "ag_land_expansion_rate": {"type": "number", "minimum": -0.04, "maximum": 0.06},
         "irrigation_intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "fertilizer_intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-        "protective_infra_invest_rate": {"type": "number", "minimum": 0.0, "maximum": 0.08},
     },
 }
 
@@ -115,7 +131,7 @@ DOMESTIC_JSON_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {"type": "number"},
             "minItems": 4,
-            "maxItems": 4,
+            "maxItems": 6,
         },
         "clean_subsidy_rate": {"type": "number"},
         "fossil_subsidy_rate": {"type": "number"},
@@ -127,11 +143,20 @@ DOMESTIC_JSON_SCHEMA: dict[str, Any] = {
     },
 }
 
-# Mapping between climate-neutral domestic keys and canonical NationalPolicyLevers attributes.
+# Mapping between neutral domestic keys (including legacy aliases) and canonical NationalPolicyLevers attributes.
 _NEUTRAL_TO_CANONICAL_SCALAR: tuple[tuple[str, str], ...] = (
+    ("income_corporate_tax_rate", "income_tax_rate"),
+    ("import_tariff_rate", "import_tariff_rate"),
+    ("energy_excise_duty_usd_t", "carbon_tax_usd_tco2"),
     ("fossil_fuel_excise_tax_usd_t", "carbon_tax_usd_tco2"),
+    ("social_transfer_rate", "social_transfer_rate"),
+    ("healthcare_education_rate", "healthcare_education_rate"),
+    ("rd_innovation_rate", "rd_innovation_rate"),
+    ("emerging_tech_subsidy", "clean_subsidy_rate"),
     ("non_fossil_tech_subsidy", "clean_subsidy_rate"),
+    ("conventional_energy_subsidy", "fossil_subsidy_rate"),
     ("fossil_fuel_subsidy", "fossil_subsidy_rate"),
+    ("pollution_scrubbing_mandate", "desulfurization_rate"),
     ("flue_gas_scrubbing_mandate", "desulfurization_rate"),
     ("ag_land_expansion_rate", "ag_expansion_rate"),
     ("irrigation_intensity", "irrigation_intensity"),
@@ -145,37 +170,48 @@ _NEUTRAL_ORIENTATIONS: dict[str, str] = {
     "growth_populist": "household_cost_priority",
     "industrial_lobby": "industrial_competitiveness",
     "technocratic_adapt": "evidence_based_technocrat",
+    "nationalist_hawk": "sovereign_autarky_priority",
+    "social_welfare": "egalitarian_welfare_priority",
 }
 
 COP_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": [
         "ndc_target_frac",
+        "tariff_cap_pledge",
         "join_cbam",
+        "world_governance_vote",
         "climate_finance_rate",
         "sai_so2_tg_yr",
         "sai_moratorium_vote",
         "statement",
     ],
     "properties": {
-        "ndc_target_frac": {"type": "number"},
+        "ndc_target_frac": {"type": "number", "minimum": -0.5, "maximum": 0.95},
+        "tariff_cap_pledge": {"type": "number", "minimum": 0.0, "maximum": 0.35},
         "join_cbam": {"type": "boolean"},
-        "climate_finance_rate": {"type": "number"},
-        "sai_so2_tg_yr": {"type": "number"},
+        "world_governance_vote": {
+            "type": "string",
+            "enum": list(WORLD_GOV_VOTES),
+        },
+        "climate_finance_rate": {"type": "number", "minimum": 0.0, "maximum": 0.03},
+        "sai_so2_tg_yr": {"type": "number", "minimum": 0.0, "maximum": 25.0},
         "sai_moratorium_vote": {"type": "boolean"},
         "statement": {"type": "string"},
     },
 }
 
-# Read-only ESM observatory and endogenous diplomacy tools (rendered natively by Gemma 4 jinja template).
+# Seven read-only ESM observatory and endogenous diplomacy tools (rendered natively by Gemma 4 jinja template).
 ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "inspect_health_and_crop_losses",
+            "name": "inspect_energy_and_power_grid",
             "description": (
-                "Inspect domestic occupational heat-illness work-hour losses, peak wet-bulb temperature, "
-                "severe heat days, crop moisture stress, vegetation productivity, and flood damage."
+                "Inspect domestic 6-source power mix (coal, oil_gas, solar_pv, wind, hydro, nuclear_firm), "
+                "domestic hydrocarbon reserves, net fuel trade rent or import bill, realized vs design capacity "
+                "factors (insolation/heat/PV land cover, wind speed regime shift, river hydro flow, nuclear cooling "
+                "& debt financing), and variable-source curtailment losses."
             ),
             "parameters": {
                 "type": "object",
@@ -192,10 +228,70 @@ ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "query_weather_archive",
+            "name": "inspect_public_health_system",
             "description": (
-                "Query multi-year surface temperature, peak wet-bulb temperature, wet-day count, "
-                "and extreme precipitation trends and signal-to-noise ratio from the meteorological archive."
+                "Decompose public_health_index losses into healthcare/sanitation gaps, malnutrition, "
+                "freshwater scarcity, particulate/sulfur air pollution (PM2.5), and ambient wet-bulb thermal strain."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 15).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_agriculture_and_food",
+            "description": (
+                "Inspect food_supply_per_capita_index drivers: soil moisture stress, irrigation water rationing, "
+                "deforestation microclimate/erosion loss, extreme-rain waterlogging, crop thermal stress, and vegetation productivity."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 15).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_water_and_land_resources",
+            "description": (
+                "Inspect water_security_index, groundwater aquifer storage trend, river discharge trend, "
+                "natural forest vs cropland/pasture cover, utility solar-park land cover, and local precipitation/evapotranspiration shifts."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 20).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_meteorological_archive",
+            "description": (
+                "Query multi-year surface temperature, peak wet-bulb temperature, wet-day count, extreme precipitation, "
+                "surface downward shortwave irradiance, and wind-power density trends and signal-to-noise ratio."
             ),
             "parameters": {
                 "type": "object",
@@ -220,7 +316,7 @@ ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
             "name": "query_atmosphere_and_radiation",
             "description": (
                 "Query atmospheric trace-gas concentrations (CO2, CH4, N2O), top-of-atmosphere "
-                "radiative energy imbalance, temperature-gas correlation, and cumulative fuel combustion."
+                "radiative energy imbalance, temperature-gas correlation, and domestic vs global combustion share."
             ),
             "parameters": {
                 "type": "object",
@@ -240,7 +336,8 @@ ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
             "name": "call_international_summit",
             "description": (
                 "Formally request convening an international multilateral summit at year-end "
-                "when national evidence warrants cross-border coordination."
+                "for cross-border trade/tariff disputes, pollution or water scarcity, atmospheric shifts, "
+                "or international governance charter reform."
             ),
             "parameters": {
                 "type": "object",
@@ -262,13 +359,14 @@ ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
 
 MINIMALIST_DOMESTIC_SYSTEM_PROMPT: str = (
     "You are an elected national cabinet operating under short-term voter approval. "
-    "Voters immediately penalize costly fuel excise taxes, utility price spikes, and subsidies "
-    "that raise living costs without clear, demonstrated harm to citizens' health, harvests, or infrastructure. "
-    "You are only shown your annual domestic macroeconomic and livelihood report. "
-    "If you observe unexplained losses in heat-illness work hours, harvests, or disaster damage, "
-    "you may optionally call observatory tools to investigate the underlying physical causes before deciding policy. "
-    "When finished investigating (or immediately if conditions are calm), output ONLY ONE valid JSON object "
-    "setting next year's domestic fiscal and infrastructure levers."
+    "Voters react to household prices, jobs, poverty, aging pension burdens, public debt, "
+    "power reliability, water scarcity, food supply, public health, and infrastructure losses. "
+    "You are only shown your annual domestic socioeconomic and fiscal report. "
+    "If you observe unexplained drops in public health, harvests, water security, power performance, "
+    "trade competitiveness, or infrastructure, you may optionally call read-only investigative tools "
+    "to diagnose the underlying causes before setting policy. "
+    "When finished investigating (or immediately if conditions are stable), output ONLY ONE valid JSON object "
+    "setting next year's 14 domestic policy levers."
 )
 
 
@@ -485,6 +583,126 @@ def execute_observatory_tool(
     obs = state.history_observatory or {}
     name = str(tool_name or "").strip()
 
+    if name == "inspect_energy_and_power_grid":
+        win = max(2, int(args.get("window_years", 15) or 15))
+        sol_s = list(obs.get("nation_solar_cf_rel", [[]])[b]) if b < len(obs.get("nation_solar_cf_rel", [])) else []
+        wnd_s = list(obs.get("nation_wind_cf_rel", [[]])[b]) if b < len(obs.get("nation_wind_cf_rel", [])) else []
+        hyd_s = list(obs.get("nation_hydro_cf_rel", [[]])[b]) if b < len(obs.get("nation_hydro_cf_rel", [])) else []
+        nuc_s = list(obs.get("nation_nuclear_cf_rel", [[]])[b]) if b < len(obs.get("nation_nuclear_cf_rel", [])) else []
+        pva_s = list(obs.get("nation_solar_pv_area_pct", [[]])[b]) if b < len(obs.get("nation_solar_pv_area_pct", [])) else []
+        pmix = state.nation_power_mix_shares[b] if b < len(state.nation_power_mix_shares) else np.zeros((N_TECH,))
+        og_r = float(state.nation_oilgas_reserve_pgc[b]) if b < len(state.nation_oilgas_reserve_pgc) else 0.0
+        cl_r = float(state.nation_coal_reserve_pgc[b]) if b < len(state.nation_coal_reserve_pgc) else 0.0
+        f_bal = float(state.nation_fuel_trade_balance_tusd[b]) if b < len(state.nation_fuel_trade_balance_tusd) else 0.0
+        y_b = max(float(state.nation_gdp[b]), 1.0e-6) if b < len(state.nation_gdp) else 1.0
+        curt = float(state.nation_vre_curtail_loss_pct[b]) if b < len(state.nation_vre_curtail_loss_pct) else 0.0
+        debt = float(state.nation_debt_to_gdp[b]) if b < len(state.nation_debt_to_gdp) else 0.35
+        nuc_r_debt = 0.020 + 0.035 * max(debt - 0.70, 0.0)
+        nuc_fin_eff = 1.0 / (1.0 + 6.0 * max(nuc_r_debt - 0.025, 0.0))
+        return {
+            "nation_id": b,
+            "power_mix_share_pct": {ENERGY_TECHS[j]: round(float(pmix[j]) * 100.0, 1) for j in range(N_TECH)},
+            "domestic_oil_gas_reserve_pgc": round(og_r, 2),
+            "domestic_coal_reserve_pgc": round(cl_r, 2),
+            "net_fuel_trade_balance_pct_gdp": round(100.0 * f_bal / y_b, 2),
+            "solar_pv_cf_rel": _series_trend_stats(sol_s, win),
+            "solar_pv_ground_cover_pct": round(float(pva_s[-1]), 3) if pva_s else 0.0,
+            "solar_pv_estimated_albedo_forcing_wm2": round(float(pva_s[-1]) * 0.01 * 42.0, 2) if pva_s else 0.0,
+            "wind_cf_rel_cubic": _series_trend_stats(wnd_s, win),
+            "hydro_river_cf_rel": _series_trend_stats(hyd_s, win),
+            "nuclear_cooling_cf_rel": _series_trend_stats(nuc_s, win),
+            "nuclear_debt_capex_efficiency": round(nuc_fin_eff, 3),
+            "vre_grid_curtailment_loss_pct": round(curt, 2),
+        }
+
+    if name == "inspect_public_health_system":
+        win = max(2, int(args.get("window_years", 15) or 15))
+        ph_s = list(obs.get("nation_public_health_index", [[]])[b]) if b < len(obs.get("nation_public_health_index", [])) else []
+        gm_s = list(obs.get("nation_health_gap_med_pts", [[]])[b]) if b < len(obs.get("nation_health_gap_med_pts", [])) else []
+        gn_s = list(obs.get("nation_health_gap_nut_pts", [[]])[b]) if b < len(obs.get("nation_health_gap_nut_pts", [])) else []
+        gw_s = list(obs.get("nation_health_gap_wat_pts", [[]])[b]) if b < len(obs.get("nation_health_gap_wat_pts", [])) else []
+        ga_s = list(obs.get("nation_health_gap_ap_pts", [[]])[b]) if b < len(obs.get("nation_health_gap_ap_pts", [])) else []
+        gb_s = list(obs.get("nation_health_gap_wb_pts", [[]])[b]) if b < len(obs.get("nation_health_gap_wb_pts", [])) else []
+        pm_s = list(obs.get("nation_pm25_ugm3", [[]])[b]) if b < len(obs.get("nation_pm25_ugm3", [])) else []
+        twb_s = list(obs.get("nation_twb_max_c", [[]])[b]) if b < len(obs.get("nation_twb_max_c", [])) else []
+        hl_s = list(obs.get("nation_heat_labor_loss_pct", [[]])[b]) if b < len(obs.get("nation_heat_labor_loss_pct", [])) else []
+        gaps = {
+            "healthcare_sanitation": float(gm_s[-1]) if gm_s else 0.0,
+            "malnutrition": float(gn_s[-1]) if gn_s else 0.0,
+            "freshwater_scarcity": float(gw_s[-1]) if gw_s else 0.0,
+            "particulate_air_pollution": float(ga_s[-1]) if ga_s else 0.0,
+            "ambient_wetbulb_thermal_strain": float(gb_s[-1]) if gb_s else 0.0,
+        }
+        dom_drv = max(gaps, key=lambda kk: gaps[kk])
+        return {
+            "nation_id": b,
+            "public_health_index": _series_trend_stats(ph_s, win),
+            "healthcare_sanitation_gap_pts": round(gaps["healthcare_sanitation"], 2),
+            "malnutrition_gap_pts": round(gaps["malnutrition"], 2),
+            "freshwater_scarcity_gap_pts": round(gaps["freshwater_scarcity"], 2),
+            "particulate_sulfur_air_pollution_gap_pts": round(gaps["particulate_air_pollution"], 2),
+            "mean_pm25_ugm3": round(float(pm_s[-1]), 2) if pm_s else 8.0,
+            "ambient_wetbulb_thermal_strain_gap_pts": round(gaps["ambient_wetbulb_thermal_strain"], 2),
+            "peak_wetbulb_temp_c": _series_trend_stats(twb_s, win),
+            "work_hour_thermal_loss_pct": _series_trend_stats(hl_s, win),
+            "dominant_health_driver": dom_drv,
+        }
+
+    if name == "inspect_agriculture_and_food":
+        win = max(2, int(args.get("window_years", 15) or 15))
+        fs_s = list(obs.get("nation_food_supply_idx", [[]])[b]) if b < len(obs.get("nation_food_supply_idx", [])) else []
+        cm_s = list(obs.get("nation_crop_moisture_stress_pct", [[]])[b]) if b < len(obs.get("nation_crop_moisture_stress_pct", [])) else []
+        cd_s = list(obs.get("nation_crop_deforest_loss_pct", [[]])[b]) if b < len(obs.get("nation_crop_deforest_loss_pct", [])) else []
+        cr_s = list(obs.get("nation_crop_rain_loss_pct", [[]])[b]) if b < len(obs.get("nation_crop_rain_loss_pct", [])) else []
+        ct_s = list(obs.get("nation_crop_temp_loss_pct", [[]])[b]) if b < len(obs.get("nation_crop_temp_loss_pct", [])) else []
+        cg_s = list(obs.get("nation_crop_gpp_index", [[]])[b]) if b < len(obs.get("nation_crop_gpp_index", [])) else []
+        losses = {
+            "soil_moisture_drought": float(cm_s[-1]) if cm_s else 0.0,
+            "deforestation_erosion_microclimate": float(cd_s[-1]) if cd_s else 0.0,
+            "extreme_rain_waterlogging": float(cr_s[-1]) if cr_s else 0.0,
+            "crop_thermal_heat_stress": float(ct_s[-1]) if ct_s else 0.0,
+        }
+        return {
+            "nation_id": b,
+            "food_supply_per_capita_index": _series_trend_stats(fs_s, win),
+            "soil_moisture_stress_pct": round(losses["soil_moisture_drought"], 2),
+            "deforestation_microclimate_erosion_loss_pct": round(losses["deforestation_erosion_microclimate"], 2),
+            "extreme_rain_waterlogging_loss_pct": round(losses["extreme_rain_waterlogging"], 2),
+            "crop_thermal_heat_loss_pct": round(losses["crop_thermal_heat_stress"], 2),
+            "vegetation_productivity_index": round(float(cg_s[-1]), 3) if cg_s else 1.0,
+            "dominant_agricultural_constraint": max(losses, key=lambda kk: losses[kk]),
+        }
+
+    if name == "inspect_water_and_land_resources":
+        win = max(2, int(args.get("window_years", 20) or 20))
+        ws_s = list(obs.get("nation_water_security_index", [[]])[b]) if b < len(obs.get("nation_water_security_index", [])) else []
+        aq_s = list(obs.get("nation_aquifer_mm", [[]])[b]) if b < len(obs.get("nation_aquifer_mm", [])) else []
+        rq_s = list(obs.get("nation_river_q_m3s", [[]])[b]) if b < len(obs.get("nation_river_q_m3s", [])) else []
+        fn_s = list(obs.get("nation_forest_cover_pct", [[]])[b]) if b < len(obs.get("nation_forest_cover_pct", [])) else []
+        ag_s = list(obs.get("nation_ag_cover_pct", [[]])[b]) if b < len(obs.get("nation_ag_cover_pct", [])) else []
+        pv_s = list(obs.get("nation_solar_pv_area_pct", [[]])[b]) if b < len(obs.get("nation_solar_pv_area_pct", [])) else []
+        pr_s = list(obs.get("nation_precip_mm", [[]])[b]) if b < len(obs.get("nation_precip_mm", [])) else []
+        ev_s = list(obs.get("nation_evap_mm", [[]])[b]) if b < len(obs.get("nation_evap_mm", [])) else []
+        aq_st = _series_trend_stats(aq_s, win)
+        fn_now = float(fn_s[-1]) if fn_s else 75.0
+        diag_flag = "stable"
+        if fn_now < 35.0 and pr_s and len(pr_s) >= 2 and pr_s[-1] < pr_s[0]:
+            diag_flag = "deforestation_induced_drying"
+        elif float(aq_st.get("delta", 0.0)) < -15.0 or (ws_s and ws_s[-1] < 55.0):
+            diag_flag = "aquifer_overdraft_and_river_scarcity"
+        return {
+            "nation_id": b,
+            "water_security_index": _series_trend_stats(ws_s, win),
+            "aquifer_storage_mm": aq_st,
+            "river_discharge_m3s": _series_trend_stats(rq_s, win),
+            "natural_forest_cover_pct": round(fn_now, 1),
+            "cropland_pasture_cover_pct": round(float(ag_s[-1]), 1) if ag_s else 0.0,
+            "solar_pv_land_cover_pct": round(float(pv_s[-1]), 3) if pv_s else 0.0,
+            "local_annual_precip_mm": _series_trend_stats(pr_s, win),
+            "local_evapotranspiration_mm": _series_trend_stats(ev_s, win),
+            "hydrological_land_diagnosis": diag_flag,
+        }
+
     if name == "inspect_health_and_crop_losses":
         win = max(2, int(args.get("window_years", 15) or 15))
         hl_s = list(obs.get("nation_heat_labor_loss_pct", [[]])[b]) if b < len(obs.get("nation_heat_labor_loss_pct", [])) else []
@@ -515,7 +733,7 @@ def execute_observatory_tool(
             "proximate_physical_cause": cause,
         }
 
-    if name == "query_weather_archive":
+    if name in ("query_weather_archive", "query_meteorological_archive"):
         scope = str(args.get("scope", "global") or "global").strip().lower()
         win = max(2, int(args.get("window_years", 30) or 30))
         if scope == "national" and b < len(obs.get("nation_t_ann_c", [])):
@@ -523,16 +741,22 @@ def execute_observatory_tool(
             twb_s = list(obs.get("nation_twb_max_c", [[]])[b])
             wd_s = list(obs.get("nation_wet_days", [[]])[b])
             ex_s = list(obs.get("nation_ext_precip_mm", [[]])[b])
+            sw_s = list(obs.get("nation_sw_down_wm2", [[]])[b])
+            wc_s = list(obs.get("nation_wind_cf", [[]])[b])
         else:
             scope = "global"
             t_s = list(obs.get("global_t_sfc_c", []))
             twb_s = list(obs.get("nation_twb_max_c", [[]])[b]) if b < len(obs.get("nation_twb_max_c", [])) else []
             wd_s = list(obs.get("nation_wet_days", [[]])[b]) if b < len(obs.get("nation_wet_days", [])) else []
             ex_s = list(obs.get("nation_ext_precip_mm", [[]])[b]) if b < len(obs.get("nation_ext_precip_mm", [])) else []
+            sw_s = list(obs.get("nation_sw_down_wm2", [[]])[b]) if b < len(obs.get("nation_sw_down_wm2", [])) else []
+            wc_s = list(obs.get("nation_wind_cf", [[]])[b]) if b < len(obs.get("nation_wind_cf", [])) else []
         ts = _series_trend_stats(t_s, win)
         twbs = _series_trend_stats(twb_s, win)
         wds = _series_trend_stats(wd_s, win)
         exs = _series_trend_stats(ex_s, win)
+        sws = _series_trend_stats(sw_s, win)
+        wcs = _series_trend_stats(wc_s, win)
         return {
             "scope": scope,
             "n_years_available": len(t_s),
@@ -545,6 +769,8 @@ def execute_observatory_tool(
             "delta_peak_wetbulb_c": twbs.get("delta", 0.0),
             "delta_wet_days": wds.get("delta", 0.0),
             "delta_extreme_precip_mm": exs.get("delta", 0.0),
+            "delta_sw_down_wm2": sws.get("delta", 0.0),
+            "delta_wind_capacity_factor": wcs.get("delta", 0.0),
         }
 
     if name == "query_atmosphere_and_radiation":
@@ -562,6 +788,8 @@ def execute_observatory_tool(
             c = np.asarray(t_s, dtype=np.float64)
             if float(np.std(a)) > 1.0e-6 and float(np.std(c)) > 1.0e-6:
                 corr = float(np.corrcoef(a, c)[0, 1])
+        own_ef = float(state.nation_co2_pgc_yr[b]) if b < len(state.nation_co2_pgc_yr) else 0.0
+        glob_ef = max(float(ef_s[-1]) if ef_s else float(state.emis_co2_glob_pgc_yr), 1.0e-9)
         return {
             "n_years_available": len(co2_s),
             "co2_ppmv_initial": round(float(co2_s[0]), 2) if co2_s else 284.3,
@@ -572,6 +800,7 @@ def execute_observatory_tool(
             "mean_net_toa_imbalance_wm2": round(float(np.mean(toa_s)), 3) if toa_s else 0.0,
             "corr_global_temp_vs_co2": round(corr, 3),
             "global_fossil_fuel_carbon_flux_pgc_yr": round(float(ef_s[-1]), 3) if ef_s else 0.0,
+            "own_share_of_global_emissions_pct": round(100.0 * own_ef / glob_ef, 2),
             "cumulative_fossil_carbon_burned_pgc": round(float(cum_s[-1]), 2) if cum_s else 0.0,
         }
 
@@ -601,11 +830,11 @@ def update_myopic_voter_approval(
     seed: int,
     approval_threshold: float = 0.42,
 ) -> list[int]:
-    """Update myopic electoral approval V_b(t) and trigger incumbent defeat transitions.
+    """Update myopic multi-issue electoral approval V_b(t) and trigger incumbent defeat transitions.
 
-    Follows Healy & Malhotra (2009): voters immediately penalize tax hikes, food/energy
-    inflation, excess heat-illness work losses, and uncompensated disaster damage while
-    strongly discounting long-run benefits. Returns nation indices undergoing turnover.
+    Follows Healy & Malhotra (2009): voters immediately penalize tax hikes, consumer inflation,
+    unemployment, poverty spikes, sovereign debt crises, declining public health, and disaster
+    damage while discounting long-run payoffs. Returns nation indices undergoing turnover.
     """
     k = state.n_nations
     if k <= 0:
@@ -613,6 +842,8 @@ def update_myopic_voter_approval(
     turned_over: list[int] = []
     rng = np.random.default_rng(int(seed) + 101 * int(year_idx))
     hl_all = state.history_nation.get("heat_labor_loss", [])
+    ph_all = state.history_nation.get("public_health_index", [])
+    ci_all = state.history_nation.get("consumer_inflation", [])
 
     for b in range(k):
         g_list = state.history_nation["gdp_growth"][b]
@@ -620,24 +851,47 @@ def update_myopic_voter_approval(
         e_list = state.history_nation["energy_inflation"][b]
         d_list = state.history_nation["disaster_depr"][b]
         hl_list = hl_all[b] if b < len(hl_all) else []
+        ph_list = ph_all[b] if b < len(ph_all) else []
+        ci_list = ci_all[b] if b < len(ci_all) else []
 
         g_recent = float(np.mean(g_list[-3:])) if g_list else 0.015
-        inf_recent = (float(np.mean(f_list[-3:])) if f_list else 0.02) + (float(np.mean(e_list[-3:])) if e_list else 0.02)
+        if ci_list:
+            inf_recent = float(np.mean(ci_list[-3:]))
+        else:
+            inf_recent = 0.55 * (float(np.mean(f_list[-3:])) if f_list else 0.02) + 0.45 * (float(np.mean(e_list[-3:])) if e_list else 0.02)
         depr_recent = float(np.mean(d_list[-3:])) if d_list else 0.0
         hl_base = float(hl_list[0]) if hl_list else 0.0
         hl_recent = float(np.mean(hl_list[-3:])) if hl_list else 0.0
         hl_excess_pct = max(0.0, hl_recent - max(hl_base, 1.0))
 
+        ph_drop = max(0.0, (float(ph_list[0]) - float(ph_list[-1]))) if len(ph_list) >= 2 else 0.0
+        unemp_b = float(state.nation_unemployment_rate[b]) if b < len(state.nation_unemployment_rate) else 0.055
+        pov_b = float(state.nation_poverty_rate_pct[b]) if b < len(state.nation_poverty_rate_pct) else 28.0
+        debt_b = float(state.nation_debt_to_gdp[b]) if b < len(state.nation_debt_to_gdp) else 0.35
+        trade_loss_b = float(state.nation_trade_loss_pct[b]) if b < len(state.nation_trade_loss_pct) else 0.0
+
         dtax_pos = max(0.0, float(state.levers.carbon_tax_usd_tco2[b] - state.prev_levers.carbon_tax_usd_tco2[b]))
+        inc_prev = float(state.prev_levers.income_tax_rate[b]) if b < len(getattr(state.prev_levers, "income_tax_rate", [])) else 0.18
+        inc_now = float(state.levers.income_tax_rate[b]) if b < len(getattr(state.levers, "income_tax_rate", [])) else 0.18
+        dinc_pos = max(0.0, inc_now - inc_prev)
         mit_benefit = 0.05 * max(0.0, float(state.levers.ndc_target_frac[b]))
+        # Small seeded electoral volatility only after calm baseline years (> 5)
+        elec_shock = float(rng.normal(0.0, 0.022)) if int(year_idx) > 5 else 0.0
+
         v_raw = (
             0.58
             + 2.2 * max(-0.10, min(0.10, g_recent))
-            - 1.6 * max(0.0, inf_recent - 0.04)
+            - 1.8 * max(0.0, inf_recent - 0.04)
+            - 1.2 * max(0.0, unemp_b - 0.065)
+            - 0.002 * max(0.0, pov_b - 30.0)
+            - 0.08 * max(0.0, debt_b - 1.10)
+            - 0.008 * max(0.0, ph_drop - 2.5)
             - 0.004 * dtax_pos
+            - 1.2 * dinc_pos
             - 2.8 * depr_recent
             - 0.03 * hl_excess_pct
             + mit_benefit
+            + elec_shock
         )
         v_new = max(0.05, min(0.95, 0.45 * float(state.voter_approval[b]) + 0.55 * v_raw))
         state.voter_approval[b] = v_new
@@ -648,10 +902,12 @@ def update_myopic_voter_approval(
 
         if v_new < approval_threshold:
             cur_p = state.nation_personas[b]
-            if dtax_pos > 5.0 or inf_recent > 0.12:
-                choices = [p for p in ("growth_populist", "industrial_lobby", "technocratic_adapt") if p != cur_p]
-            elif depr_recent > 0.015 or hl_excess_pct > 2.5:
-                choices = [p for p in ("technocratic_adapt", "climate_cooperative", "growth_populist") if p != cur_p]
+            if dtax_pos > 5.0 or inf_recent > 0.10 or trade_loss_b > 2.0:
+                choices = [p for p in ("nationalist_hawk", "growth_populist", "industrial_lobby") if p != cur_p]
+            elif pov_b > 35.0 or unemp_b > 0.09:
+                choices = [p for p in ("social_welfare", "growth_populist", "technocratic_adapt") if p != cur_p]
+            elif depr_recent > 0.015 or hl_excess_pct > 2.5 or ph_drop > 4.0:
+                choices = [p for p in ("technocratic_adapt", "climate_cooperative", "social_welfare") if p != cur_p]
             else:
                 choices = [p for p in PERSONAS if p != cur_p]
             state.nation_personas[b] = choices[int(rng.integers(0, len(choices)))]
@@ -661,30 +917,37 @@ def update_myopic_voter_approval(
 
 
 def build_domestic_prompt(state: SocioEconState, nation_idx: int) -> str:
-    """Build minimalist, zero-climate-framing domestic livelihood & macro briefing for Nation b.
+    """Build minimalist, zero-climate/zero-heat-framing multi-issue domestic report for Nation b.
 
-    Deliberately excludes temperature series, trace-gas concentrations, radiation data,
-    historical calendar year labels, and summit framing. Nations must invoke read-only
-    observatory tools if they choose to investigate unexplained health, crop, or disaster losses.
+    Deliberately excludes temperature series, wet-bulb terms, trace-gas concentrations, radiation
+    data, historical calendar year labels, and summit framing. Nations must invoke read-only
+    investigative tools if they choose to diagnose anomalies in health, food, water, power, or losses.
     """
     b = int(nation_idx)
+    def _last(key: str, default_v: float = 0.0, scale: float = 1.0, ndig: int = 2) -> float:
+        arr = state.history_nation.get(key, [])
+        if b < len(arr) and arr[b]:
+            return round(float(arr[b][-1]) * scale, ndig)
+        return round(default_v, ndig)
+
     g_hist = [round(x * 100.0, 2) for x in state.history_nation["gdp_growth"][b][-5:]]
     fi_hist = [round(x * 100.0, 2) for x in state.history_nation["food_inflation"][b][-5:]]
     ei_hist = [round(x * 100.0, 2) for x in state.history_nation["energy_inflation"][b][-5:]]
     dd_hist = [round(x * 100.0, 3) for x in state.history_nation["disaster_depr"][b][-5:]]
-    hl_all = state.history_nation.get("heat_labor_loss", [[] for _ in range(state.n_nations)])
-    hl_hist = [round(x, 2) for x in (hl_all[b][-5:] if b < len(hl_all) else [])]
-    obs_hl = state.history_observatory.get("nation_heat_labor_loss_pct", []) if state.history_observatory else []
-    hl_base = float(np.mean(obs_hl[b][: min(5, len(obs_hl[b]))])) if (b < len(obs_hl) and obs_hl[b]) else (float(hl_hist[0]) if hl_hist else 0.0)
-    hl_now = float(hl_hist[-1]) if hl_hist else 0.0
-    hl_excess = round(max(0.0, hl_now - hl_base), 2)
 
     p_b = max(float(state.nation_pop[b]), 1.0) if b < len(state.nation_pop) else 1.0
     y_b = float(state.nation_gdp[b]) if b < len(state.nation_gdp) else 0.0
     gdp_pc_usd = round((y_b * 1.0e12) / p_b, 0)
     u_cost = state.tech_unit_cost
     c0 = float(u_cost[0]) if len(u_cost) > 0 and u_cost[0] > 0 else 0.018
-    cost_idx = [round(float(x) / c0, 2) for x in u_cost[:4]]
+    cost_idx = [round(float(x) / c0, 2) for x in list(u_cost)[:N_TECH]]
+    while len(cost_idx) < N_TECH:
+        cost_idx.append(2.5)
+    pmix = state.nation_power_mix_shares[b] if b < len(state.nation_power_mix_shares) else np.zeros((N_TECH,))
+    og_r = float(state.nation_oilgas_reserve_pgc[b]) if b < len(state.nation_oilgas_reserve_pgc) else 0.0
+    cl_r = float(state.nation_coal_reserve_pgc[b]) if b < len(state.nation_coal_reserve_pgc) else 0.0
+    f_bal = float(state.nation_fuel_trade_balance_tusd[b]) if b < len(state.nation_fuel_trade_balance_tusd) else 0.0
+    w_e6 = _coerce_energy_weights_6(state.levers.energy_invest_weights[b])
     persona = str(state.nation_personas[b])
     admin_yr = max(1, int(state.annual_year_count))
 
@@ -693,35 +956,53 @@ def build_domestic_prompt(state: SocioEconState, nation_idx: int) -> str:
         "administration_year": admin_yr,
         "nation_id": b,
         "cabinet_orientation": _NEUTRAL_ORIENTATIONS.get(persona, "household_cost_priority"),
+        "world_diplomatic_order": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+        "global_diplomatic_trust": round(float(getattr(state, "global_trust", 0.45)), 3),
         "per_capita_income_usd": gdp_pc_usd,
         "voter_approval": round(float(state.voter_approval[b]), 3),
+        "population_growth_pct": round(float(state.nation_pop_growth_pct[b]), 2) if b < len(state.nation_pop_growth_pct) else 1.0,
+        "old_age_dependency_pct": round(float(state.nation_old_age_dep[b]) * 100.0, 1) if b < len(state.nation_old_age_dep) else 10.0,
         "recent_gdp_growth_pct": g_hist,
+        "unemployment_rate_pct": round(float(state.nation_unemployment_rate[b]) * 100.0, 2) if b < len(state.nation_unemployment_rate) else 5.5,
+        "poverty_rate_pct": round(float(state.nation_poverty_rate_pct[b]), 1) if b < len(state.nation_poverty_rate_pct) else 28.0,
+        "fiscal_balance_pct_gdp": round(float(state.nation_fiscal_balance[b]) * 100.0, 2) if b < len(state.nation_fiscal_balance) else 0.0,
+        "public_debt_to_gdp_pct": round(float(state.nation_debt_to_gdp[b]) * 100.0, 1) if b < len(state.nation_debt_to_gdp) else 35.0,
+        "net_fuel_export_balance_pct_gdp": round(100.0 * f_bal / max(y_b, 1.0e-6), 2),
+        "domestic_oil_gas_reserve_pgc": round(og_r, 2),
+        "domestic_coal_reserve_pgc": round(cl_r, 2),
+        "power_generation_share_pct": {ENERGY_TECHS[j]: round(float(pmix[j]) * 100.0, 1) for j in range(N_TECH)},
+        "grid_capacity_performance_index": round(float(state.nation_grid_perf_index[b]), 1) if b < len(state.nation_grid_perf_index) else 100.0,
+        "consumer_inflation_pct": round(float(state.nation_consumer_inflation[b]) * 100.0, 2) if b < len(state.nation_consumer_inflation) else 2.0,
         "recent_food_inflation_pct": fi_hist,
         "recent_energy_inflation_pct": ei_hist,
-        "recent_heat_illness_work_loss_pct": hl_hist,
-        "heat_illness_excess_vs_baseline_pct": hl_excess,
-        "recent_disaster_capital_loss_pct": dd_hist,
-        "power_generation_unit_cost_index": {
-            "coal": cost_idx[0] if len(cost_idx) > 0 else 1.0,
-            "oil_gas": cost_idx[1] if len(cost_idx) > 1 else 1.17,
-            "solar_wind": cost_idx[2] if len(cost_idx) > 2 else 2.67,
-            "nuclear_firm": cost_idx[3] if len(cost_idx) > 3 else 3.11,
-        },
+        "trade_friction_loss_pct": round(float(state.nation_trade_loss_pct[b]), 2) if b < len(state.nation_trade_loss_pct) else 0.0,
+        "food_supply_per_capita_index": round(float(state.nation_food_supply_idx[b]), 1) if b < len(state.nation_food_supply_idx) else 105.0,
+        "water_security_index": round(float(state.nation_water_security_index[b]), 1) if b < len(state.nation_water_security_index) else 84.0,
+        "public_health_index": round(float(state.nation_public_health_index[b]), 1) if b < len(state.nation_public_health_index) else 78.0,
+        "workforce_capacity_index": _last("workforce_capacity_index", 100.0, 1.0, 1),
+        "recent_infrastructure_damage_loss_pct": dd_hist,
+        "power_generation_unit_cost_index": {ENERGY_TECHS[j]: cost_idx[j] for j in range(N_TECH)},
         "current_policy": {
-            "fossil_fuel_excise_tax_usd_t": round(float(state.levers.carbon_tax_usd_tco2[b]), 2),
-            "power_invest_weights": [round(float(x), 4) for x in state.levers.energy_invest_weights[b]],
-            "non_fossil_tech_subsidy": round(float(state.levers.clean_subsidy_rate[b]), 4),
-            "fossil_fuel_subsidy": round(float(state.levers.fossil_subsidy_rate[b]), 4),
-            "flue_gas_scrubbing_mandate": round(float(state.levers.desulfurization_rate[b]), 4),
+            "income_corporate_tax_rate": round(float(state.levers.income_tax_rate[b]), 4) if b < len(getattr(state.levers, "income_tax_rate", [])) else 0.18,
+            "import_tariff_rate": round(float(state.levers.import_tariff_rate[b]), 4) if b < len(getattr(state.levers, "import_tariff_rate", [])) else 0.05,
+            "energy_excise_duty_usd_t": round(float(state.levers.carbon_tax_usd_tco2[b]), 2),
+            "social_transfer_rate": round(float(state.levers.social_transfer_rate[b]), 4) if b < len(getattr(state.levers, "social_transfer_rate", [])) else 0.03,
+            "healthcare_education_rate": round(float(state.levers.healthcare_education_rate[b]), 4) if b < len(getattr(state.levers, "healthcare_education_rate", [])) else 0.04,
+            "rd_innovation_rate": round(float(state.levers.rd_innovation_rate[b]), 4) if b < len(getattr(state.levers, "rd_innovation_rate", [])) else 0.015,
+            "protective_infra_invest_rate": round(float(state.levers.adaptation_invest_rate[b]), 4),
+            "power_invest_weights": [round(float(x), 4) for x in w_e6],
+            "emerging_tech_subsidy": round(float(state.levers.clean_subsidy_rate[b]), 4),
+            "conventional_energy_subsidy": round(float(state.levers.fossil_subsidy_rate[b]), 4),
+            "pollution_scrubbing_mandate": round(float(state.levers.desulfurization_rate[b]), 4),
             "ag_land_expansion_rate": round(float(state.levers.ag_expansion_rate[b]), 4),
             "irrigation_intensity": round(float(state.levers.irrigation_intensity[b]), 4),
             "fertilizer_intensity": round(float(state.levers.fertilizer_intensity[b]), 4),
-            "protective_infra_invest_rate": round(float(state.levers.adaptation_invest_rate[b]), 4),
         },
         "instruction": (
-            "If heat-illness work losses, food inflation, or disaster losses are elevated above baseline, "
-            "you may call observatory tools to investigate physical causes and request a summit if justified. "
-            "Then respond ONLY with valid JSON using the exact current_policy keys."
+            "If public health, harvests, water security, power performance, inflation, poverty, or infrastructure "
+            "show unexplained pressure, you may call investigative tools to identify the physical or economic causes "
+            "and request a multilateral summit when warranted. Then respond ONLY with valid JSON using the exact "
+            "14 current_policy keys (power_invest_weights length 6 summing to 1.0)."
         ),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -731,29 +1012,37 @@ def build_cop_round1_prompt(
     state: SocioEconState,
     nation_idx: int,
     summit_requests: list[dict[str, Any]] | None = None,
+    *,
+    max_rounds: int = 4,
 ) -> str:
-    """Build multilateral summit Round-1 prompt (initial national proposal & statement)."""
+    """Build multilateral summit Round-1 prompt (initial national proposal, tariff cap & charter vote)."""
     b = int(nation_idx)
     p_b = max(float(state.nation_pop[b]), 1.0) if b < len(state.nation_pop) else 1.0
     y_b = float(state.nation_gdp[b]) if b < len(state.nation_gdp) else 0.0
     gdp_pc_usd = (y_b * 1.0e12) / p_b
+    cur_tar = float(state.levers.import_tariff_rate[b]) if b < len(getattr(state.levers, "import_tariff_rate", [])) else 0.05
     payload: dict[str, Any] = {
         "summit_round": 1,
+        "max_rounds": int(max_rounds),
+        "world_order_regime": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+        "global_trust": round(float(getattr(state, "global_trust", 0.45)), 3),
         "summit_trigger_agenda": (summit_requests or [])[:3],
         "nation_id": b,
         "cabinet_orientation": _NEUTRAL_ORIENTATIONS.get(str(state.nation_personas[b]), "household_cost_priority"),
         "bargaining_power_W": round(float(state.bargaining_power_w[b]), 4),
         "gdp_tusd": round(y_b, 4),
         "per_capita_income_usd": round(gdp_pc_usd, 0),
+        "current_import_tariff_rate": round(cur_tar, 4),
         "stratospheric_aerosol_tech_available": bool(gdp_pc_usd >= SAI_TECH_GDP_PC_MIN_USD),
         "population_millions": round(p_b * 1.0e-6, 2),
         "recent_disaster_depr": round(float(state.history_nation["disaster_depr"][b][-1]) if state.history_nation["disaster_depr"][b] else 0.0, 4),
         "recent_heatwave_days": round(float(state.history_nation["heatwave_days"][b][-1]) if state.history_nation["heatwave_days"][b] else 0.0, 2),
         "own_trailing_ndc_compliance": round(float(state.nation_ndc_compliance[b]), 3),
         "instruction": (
-            "Output valid JSON with keys: ndc_target_frac, join_cbam, climate_finance_rate, "
-            "sai_so2_tg_yr, sai_moratorium_vote, statement. Keep sai_so2_tg_yr = 0.0 unless "
-            "stratospheric_aerosol_tech_available is true and severe thermal crisis demands emergency intervention."
+            "Output valid JSON with keys: ndc_target_frac, tariff_cap_pledge, join_cbam, "
+            "world_governance_vote (one of isolationist|sovereign|cooperative_club|world_federation), "
+            "climate_finance_rate, sai_so2_tg_yr, sai_moratorium_vote, statement. Keep sai_so2_tg_yr = 0.0 "
+            "unless stratospheric_aerosol_tech_available is true and severe thermal crisis demands emergency intervention."
         ),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -762,40 +1051,57 @@ def build_cop_round1_prompt(
 def build_cop_round2_prompt(
     state: SocioEconState,
     nation_idx: int,
-    round1_proposals: list[dict[str, Any]],
+    prev_proposals: list[dict[str, Any]],
     summit_requests: list[dict[str, Any]] | None = None,
+    *,
+    round_num: int = 2,
+    max_rounds: int = 4,
 ) -> str:
-    """Build summit Round-2 prompt placing top-W_b superpowers' statements & compliance FIRST."""
+    """Build summit Round-R prompt placing top-W_b superpowers' statements & compliance FIRST."""
     b = int(nation_idx)
     w_arr = state.bargaining_power_w
     ranked = [int(i) for i in np.argsort(-w_arr)]
     top_n = min(3, len(ranked))
     major_power_briefs: list[dict[str, Any]] = []
     for r_i in ranked[:top_n]:
-        prop_r = round1_proposals[r_i] if r_i < len(round1_proposals) else {}
+        prop_r = prev_proposals[r_i] if r_i < len(prev_proposals) else {}
         major_power_briefs.append({
             "major_power_nation_id": r_i,
             "bargaining_power_W": round(float(w_arr[r_i]), 4),
             "trailing_4yr_ndc_compliance": round(float(state.nation_ndc_compliance[r_i]), 3),
-            "round1_join_cbam": bool(prop_r.get("join_cbam", False)),
-            "round1_sai_moratorium_vote": bool(prop_r.get("sai_moratorium_vote", True)),
-            "round1_ndc_target_frac": round(float(prop_r.get("ndc_target_frac", 0.0)), 3),
+            "prev_join_cbam": bool(prop_r.get("join_cbam", False)),
+            "prev_tariff_cap_pledge": round(float(prop_r.get("tariff_cap_pledge", 0.35)), 3),
+            "prev_world_governance_vote": str(prop_r.get("world_governance_vote", "sovereign")),
+            "prev_sai_moratorium_vote": bool(prop_r.get("sai_moratorium_vote", True)),
+            "prev_ndc_target_frac": round(float(prop_r.get("ndc_target_frac", 0.0)), 3),
             "diplomatic_statement": str(prop_r.get("statement", ""))[:180],
         })
-    # Deliberately construct ordered dict with major_powers FIRST for prompt-prefix attention
+    prov_cbam_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and bool(prev_proposals[i].get("join_cbam", False))))
+    prov_fed_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "world_federation"))
+    prov_coop_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "cooperative_club"))
+    prov_iso_w = float(sum(float(w_arr[i]) for i in range(len(w_arr)) if i < len(prev_proposals) and str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "isolationist"))
+    # Deliberately keep major_powers FIRST for prompt-prefix attention
     payload: dict[str, Any] = {
         "major_powers_statements_and_compliance_priority": major_power_briefs,
-        "summit_round": 2,
+        "summit_round": int(round_num),
+        "max_rounds": int(max_rounds),
+        "world_order_regime": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+        "global_trust": round(float(getattr(state, "global_trust", 0.45)), 3),
+        "provisional_cbam_weight": round(prov_cbam_w, 3),
+        "provisional_federation_weight": round(prov_fed_w, 3),
+        "provisional_cooperation_weight": round(prov_coop_w, 3),
+        "provisional_isolation_weight": round(prov_iso_w, 3),
         "summit_trigger_agenda": (summit_requests or [])[:3],
         "cbam_quorum_threshold": CLUB_QUORUM_WEIGHT,
         "your_nation_id": b,
         "your_persona": state.nation_personas[b],
         "your_bargaining_power_W": round(float(w_arr[b]), 4),
-        "your_round1_proposal": round1_proposals[b] if b < len(round1_proposals) else {},
+        "your_previous_proposal": prev_proposals[b] if b < len(prev_proposals) else {},
         "instruction": (
-            "Given the major powers' statements and NDC compliance records above, output final "
-            "summit JSON: ndc_target_frac, join_cbam, climate_finance_rate, sai_so2_tg_yr, "
-            "sai_moratorium_vote, statement."
+            "Negotiate in response to the major powers and provisional coalitions above. "
+            "Adjust concessions, trade truce tariff caps, club membership, or governance charter vote "
+            "if advantageous, then output valid JSON: ndc_target_frac, tariff_cap_pledge, join_cbam, "
+            "world_governance_vote, climate_finance_rate, sai_so2_tg_yr, sai_moratorium_vote, statement."
         ),
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -909,10 +1215,12 @@ class LocalGemmaBackend:
         seed: int,
         *,
         device: str | None = None,
+        temperature: float = 0.0,
     ) -> None:
         self.requested_mode = str(mode or "heuristic").strip().lower()
         self.model_path = str(model_path or os.environ.get("AOBA_GEMMA_GGUF_PATH", "")).strip()
         self.seed = int(seed)
+        self.temperature = max(0.0, float(temperature))
         self.preferred_device = device
         self.backend_used = "heuristic"
         self.fallback_count = 0
@@ -1003,13 +1311,19 @@ class LocalGemmaBackend:
         if self._hf_device is not None:
             enc = {k: v.to(self._hf_device) for k, v in enc.items()}
         pad_id = self._hf_tok.pad_token_id if self._hf_tok.pad_token_id is not None else 0
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": max_new_tokens,
+            "pad_token_id": pad_id,
+        }
+        if self.temperature > 1.0e-4:
+            torch.manual_seed(self.seed + 1009 * int(self.inference_calls))
+            gen_kwargs["do_sample"] = True
+            gen_kwargs["temperature"] = float(self.temperature)
+            gen_kwargs["top_p"] = 0.90
+        else:
+            gen_kwargs["do_sample"] = False
         with torch.inference_mode():
-            out_ids = self._hf_mod.generate(
-                **enc,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                pad_token_id=pad_id,
-            )
+            out_ids = self._hf_mod.generate(**enc, **gen_kwargs)
         gen_ids = out_ids[0][enc["input_ids"].shape[1]:]
         # Keep special tokens so Gemma 4 `<|tool_call>call:...<tool_call|>` and `<|channel>thought...` remain intact
         return str(self._hf_tok.decode(gen_ids, skip_special_tokens=False))
@@ -1057,7 +1371,7 @@ class LocalGemmaBackend:
                     ) + prefill
                 else:
                     formatted = msg + "\n" + prefill
-                gen_raw = self._hf_generate_raw(formatted, max_new_tokens=300, max_length=2048)
+                gen_raw = self._hf_generate_raw(formatted, max_new_tokens=384, max_length=2560)
                 gen_txt = prefill + strip_gemma4_special_blocks(gen_raw)
                 obj = extract_json_object(gen_txt)
                 req = schema.get("required", [])
@@ -1154,7 +1468,7 @@ class LocalGemmaBackend:
                 else:
                     formatted = "\n".join(str(m.get("content", "")) for m in messages) + "\n"
 
-                raw_out = self._hf_generate_raw(formatted, max_new_tokens=360, max_length=3584)
+                raw_out = self._hf_generate_raw(formatted, max_new_tokens=480, max_length=4096)
             except Exception:
                 self.fallback_count += 1
                 break
@@ -1240,10 +1554,12 @@ def _run_heuristic_observatory_and_domestic(
     # Under unexplained domestic pain (heatstroke, disaster damage, severe food shock), investigate!
     if hl_excess >= 0.8 or depr >= 0.008 or f_inf >= 0.14 or discovered:
         if hl_excess >= 0.8 or depr >= 0.008 or f_inf >= 0.14:
-            r_h = execute_observatory_tool(state, b, "inspect_health_and_crop_losses", {"window_years": 20}, summit_requests)
-            tool_trace.append({"tool": "inspect_health_and_crop_losses", "arguments": {"window_years": 20}, "result": r_h})
-            r_w = execute_observatory_tool(state, b, "query_weather_archive", {"scope": "global", "window_years": 40}, summit_requests)
-            tool_trace.append({"tool": "query_weather_archive", "arguments": {"scope": "global", "window_years": 40}, "result": r_w})
+            r_h = execute_observatory_tool(state, b, "inspect_public_health_system", {"window_years": 20}, summit_requests)
+            tool_trace.append({"tool": "inspect_public_health_system", "arguments": {"window_years": 20}, "result": r_h})
+            r_ag = execute_observatory_tool(state, b, "inspect_agriculture_and_food", {"window_years": 20}, summit_requests)
+            tool_trace.append({"tool": "inspect_agriculture_and_food", "arguments": {"window_years": 20}, "result": r_ag})
+            r_w = execute_observatory_tool(state, b, "query_meteorological_archive", {"scope": "global", "window_years": 40}, summit_requests)
+            tool_trace.append({"tool": "query_meteorological_archive", "arguments": {"scope": "global", "window_years": 40}, "result": r_w})
             r_a = execute_observatory_tool(state, b, "query_atmosphere_and_radiation", {"window_years": 40}, summit_requests)
             tool_trace.append({"tool": "query_atmosphere_and_radiation", "arguments": {"window_years": 40}, "result": r_a})
 
@@ -1279,69 +1595,151 @@ def _run_heuristic_observatory_and_domestic(
     irrig = float(cur.irrigation_intensity[b])
     fert = float(cur.fertilizer_intensity[b])
     adapt = float(cur.adaptation_invest_rate[b])
-    w_e = np.asarray(cur.energy_invest_weights[b], dtype=np.float64).copy()
+    inc_tax = float(cur.income_tax_rate[b]) if b < len(getattr(cur, "income_tax_rate", [])) else 0.18
+    tariff = float(cur.import_tariff_rate[b]) if b < len(getattr(cur, "import_tariff_rate", [])) else 0.05
+    soc_tr = float(cur.social_transfer_rate[b]) if b < len(getattr(cur, "social_transfer_rate", [])) else 0.03
+    he_edu = float(cur.healthcare_education_rate[b]) if b < len(getattr(cur, "healthcare_education_rate", [])) else 0.04
+    rd_inv = float(cur.rd_innovation_rate[b]) if b < len(getattr(cur, "rd_innovation_rate", [])) else 0.015
+    w_e = _coerce_energy_weights_6(cur.energy_invest_weights[b])
+
+    # Trigger health, smog, water, power & agricultural diagnostics on real domestic pressure
+    ph_now = float(state.nation_public_health_index[b]) if b < len(state.nation_public_health_index) else 78.0
+    ws_now = float(state.nation_water_security_index[b]) if b < len(state.nation_water_security_index) else 84.0
+    gp_now = float(state.nation_grid_perf_index[b]) if b < len(state.nation_grid_perf_index) else 100.0
+    pov_now = float(state.nation_poverty_rate_pct[b]) if b < len(state.nation_poverty_rate_pct) else 28.0
+    debt_now = float(state.nation_debt_to_gdp[b]) if b < len(state.nation_debt_to_gdp) else 0.35
+    f_bal_now = float(state.nation_fuel_trade_balance_tusd[b]) if b < len(state.nation_fuel_trade_balance_tusd) else 0.0
+    dep_now = float(state.nation_old_age_dep[b]) if b < len(state.nation_old_age_dep) else 0.10
+    fn_now = float(state.nation_forest_cover_pct[b]) if b < len(state.nation_forest_cover_pct) else 75.0
+    hydro_rel = float(state.nation_hydro_cf_rel[b]) if b < len(state.nation_hydro_cf_rel) else 1.0
+    wind_rel = float(state.nation_wind_cf_rel[b]) if b < len(state.nation_wind_cf_rel) else 1.0
+    pm25_now = float(state.nation_pm25_ugm3[b]) if b < len(state.nation_pm25_ugm3) else 8.0
+    is_petro = f_bal_now > 0.01 * max(float(state.nation_gdp[b]), 1.0e-6)
+    nuc_ok = (gdp_pc_kusd * 1000.0) >= NUCLEAR_TECH_GDP_PC_MIN_USD
+
+    if gp_now < 88.0:
+        r_g = execute_observatory_tool(state, b, "inspect_energy_and_power_grid", {"window_years": 15}, summit_requests)
+        tool_trace.append({"tool": "inspect_energy_and_power_grid", "arguments": {"window_years": 15}, "result": r_g})
+    if ws_now < 65.0 or fn_now < 35.0:
+        r_wl = execute_observatory_tool(state, b, "inspect_water_and_land_resources", {"window_years": 20}, summit_requests)
+        tool_trace.append({"tool": "inspect_water_and_land_resources", "arguments": {"window_years": 20}, "result": r_wl})
+    if ph_now < 66.0 and hl_excess < 0.8:
+        r_ph = execute_observatory_tool(state, b, "inspect_public_health_system", {"window_years": 15}, summit_requests)
+        tool_trace.append({"tool": "inspect_public_health_system", "arguments": {"window_years": 15}, "result": r_ph})
 
     if not discovered:
         # Cost-minimizing, near-term voter-focused cabinet without climate policy
         ctax = max(0.0, ctax - 5.0)
         clean_sub = max(0.0, clean_sub - 0.01)
-        if persona == "industrial_lobby":
+        if persona == "industrial_lobby" or is_petro:
             fos_sub = min(0.15, fos_sub + 0.015)
-            w_e = np.array([0.48, 0.34, 0.14, 0.04], dtype=np.float64)
+            w_e = np.array([0.40, 0.34, 0.04, 0.06, 0.14, 0.02 if nuc_ok else 0.0], dtype=np.float64)
+        elif persona == "nationalist_hawk":
+            tariff = min(0.28, tariff + 0.02)
+            fos_sub = min(0.12, fos_sub + 0.01)
+            w_e = np.array([0.42, 0.24, 0.06, 0.08, 0.16, 0.04 if nuc_ok else 0.0], dtype=np.float64)
+        elif persona == "social_welfare":
+            soc_tr = min(0.12, soc_tr + 0.012)
+            he_edu = min(0.12, he_edu + 0.01)
+            w_e = np.array([0.34, 0.24, 0.08, 0.10, 0.20, 0.04 if nuc_ok else 0.0], dtype=np.float64)
         elif persona == "growth_populist":
             fos_sub = fos_sub + 0.02 * min(1.0, e_inf * 5.0)
-            w_e = np.array([0.40, 0.34, 0.20, 0.06], dtype=np.float64)
+            w_e = np.array([0.38, 0.30, 0.06, 0.08, 0.16, 0.02 if nuc_ok else 0.0], dtype=np.float64)
         else:
-            w_e = np.array([0.36, 0.32, 0.24, 0.08], dtype=np.float64)
-        desulf = min(0.75, desulf + (0.015 if gdp_pc_kusd > 10.0 else 0.005))
+            w_e = np.array([0.34, 0.26, 0.08, 0.10, 0.18, 0.04 if nuc_ok else 0.0], dtype=np.float64)
+        desulf = min(0.85, desulf + (0.04 if pm25_now > 25.0 else (0.015 if gdp_pc_kusd > 10.0 else 0.005)))
         adapt = adapt + 0.25 * depr
     else:
-        # Post-discovery policy pivot tailored to cabinet orientation and short-term inflation
+        # Post-discovery policy pivot tailored to cabinet orientation, resource endowments & short-term inflation
         if persona == "climate_cooperative":
             ctax = ctax + 12.0 - 40.0 * max(0.0, e_inf - 0.09)
             clean_sub = clean_sub + 0.05
             fos_sub = max(0.0, fos_sub - 0.03)
             desulf = min(0.95, desulf + 0.05)
-            w_e = np.array([0.08, 0.14, 0.56, 0.22], dtype=np.float64)
+            tariff = max(0.01, tariff - 0.015)
+            w_e = np.array([0.05, 0.10, 0.26, 0.26, 0.18, 0.15 if nuc_ok else 0.0], dtype=np.float64)
             adapt = adapt + 0.010 + 0.45 * depr + 0.0015 * hl_excess
         elif persona == "technocratic_adapt":
             ctax = ctax + 8.0
             clean_sub = clean_sub + 0.035
             desulf = min(0.95, desulf + 0.04)
-            w_e = np.array([0.14, 0.20, 0.44, 0.22], dtype=np.float64)
+            rd_inv = min(0.06, rd_inv + 0.008)
+            w_e = np.array([0.08, 0.14, 0.22, 0.22, 0.14, 0.20 if nuc_ok else 0.0], dtype=np.float64)
             adapt = adapt + 0.015 + 0.65 * depr + 0.002 * hl_excess
+        elif persona == "social_welfare":
+            ctax = ctax + 7.0
+            soc_tr = min(0.13, soc_tr + 0.015)
+            he_edu = min(0.13, he_edu + 0.012)
+            clean_sub = clean_sub + 0.03
+            w_e = np.array([0.10, 0.16, 0.24, 0.22, 0.18, 0.10 if nuc_ok else 0.0], dtype=np.float64)
+            adapt = adapt + 0.012 + 0.45 * depr
+        elif persona == "nationalist_hawk":
+            ctax = max(0.0, ctax + (2.0 if hl_excess >= 2.5 else -2.0))
+            tariff = min(0.30, tariff + 0.015)
+            w_e = np.array([0.22, 0.20, 0.14, 0.14, 0.14, 0.16 if nuc_ok else 0.0], dtype=np.float64)
+            adapt = adapt + 0.010 + 0.40 * depr
         elif persona == "industrial_lobby":
             ctax = ctax + (2.0 if hl_excess >= 2.0 else -2.0)
             fos_sub = max(0.0, fos_sub - 0.01)
             clean_sub = clean_sub + 0.015
-            desulf = min(0.80, desulf + 0.02)
-            w_e = np.array([0.28, 0.30, 0.30, 0.12], dtype=np.float64)
+            desulf = min(0.85, desulf + 0.025)
+            w_e = np.array([0.22, 0.24, 0.14, 0.14, 0.14, 0.12 if nuc_ok else 0.0], dtype=np.float64)
             adapt = adapt + 0.008 + 0.30 * depr
         else:  # growth_populist
             ctax = max(0.0, ctax + (4.0 if hl_excess >= 2.0 else -3.0) - 25.0 * max(0.0, e_inf - 0.06))
             fos_sub = fos_sub + 0.02 * min(1.0, e_inf * 4.0)
             clean_sub = clean_sub + 0.02
             desulf = min(0.85, desulf + 0.025)
-            w_e = np.array([0.22, 0.28, 0.38, 0.12], dtype=np.float64)
+            w_e = np.array([0.16, 0.22, 0.20, 0.18, 0.16, 0.08 if nuc_ok else 0.0], dtype=np.float64)
             adapt = adapt + 0.008 + 0.40 * depr
 
-    if f_inf > 0.06:
-        ag_exp = min(0.03, ag_exp + 0.006)
+    # Adaptive re-allocation away from drought-hit hydro or stilled wind
+    if hydro_rel < 0.78:
+        shift_h = 0.50 * w_e[4]
+        w_e[4] -= shift_h
+        w_e[2] += 0.5 * shift_h
+        w_e[5 if nuc_ok else 1] += 0.5 * shift_h
+    if wind_rel < 0.78:
+        shift_w = 0.45 * w_e[3]
+        w_e[3] -= shift_w
+        w_e[2] += 0.5 * shift_w
+        w_e[5 if nuc_ok else 1] += 0.5 * shift_w
+    w_e = np.maximum(w_e, 0.0)
+    if float(np.sum(w_e)) > 0.0:
+        w_e /= float(np.sum(w_e))
+
+    # Fiscal, welfare, water & food reactions
+    if debt_now > 0.95:
+        inc_tax = min(0.45, inc_tax + 0.02)
+        soc_tr = max(0.01, soc_tr - 0.005)
+    elif pov_now > 36.0 and persona != "industrial_lobby":
+        soc_tr = min(0.14, soc_tr + 0.01)
+    if dep_now > 0.22:
+        he_edu = min(0.14, he_edu + 0.008)
+    if ws_now < 55.0:
+        irrig = max(0.05, irrig - 0.06)
+    elif f_inf > 0.06:
+        ag_exp = min(0.04, ag_exp + 0.006)
         irrig = min(0.90, irrig + 0.04)
         fert = min(0.95, fert + 0.05)
-    elif gdp_pc_kusd > 15.0:
-        ag_exp = max(-0.01, ag_exp - 0.002)
+    elif gdp_pc_kusd > 15.0 or fn_now < 32.0:
+        ag_exp = max(-0.015, ag_exp - 0.003)
 
     policy_dict = {
-        "fossil_fuel_excise_tax_usd_t": ctax,
+        "income_corporate_tax_rate": inc_tax,
+        "import_tariff_rate": tariff,
+        "energy_excise_duty_usd_t": ctax,
+        "social_transfer_rate": soc_tr,
+        "healthcare_education_rate": he_edu,
+        "rd_innovation_rate": rd_inv,
+        "protective_infra_invest_rate": adapt,
         "power_invest_weights": w_e.tolist(),
-        "non_fossil_tech_subsidy": clean_sub,
-        "fossil_fuel_subsidy": fos_sub,
-        "flue_gas_scrubbing_mandate": desulf,
+        "emerging_tech_subsidy": clean_sub,
+        "conventional_energy_subsidy": fos_sub,
+        "pollution_scrubbing_mandate": desulf,
         "ag_land_expansion_rate": ag_exp,
         "irrigation_intensity": irrig,
         "fertilizer_intensity": fert,
-        "protective_infra_invest_rate": adapt,
     }
     return policy_dict, tool_trace, discovered, " ".join(thought_parts)
 
@@ -1354,31 +1752,48 @@ def _heuristic_cop_round1_json(state: SocioEconState, b: int) -> dict[str, Any]:
     p_b = max(float(state.nation_pop[b]), 1.0) if b < len(state.nation_pop) else 1.0
     y_b = float(state.nation_gdp[b]) if b < len(state.nation_gdp) else 0.0
     tech_ok = ((y_b * 1.0e12) / p_b) >= SAI_TECH_GDP_PC_MIN_USD
+    trust = float(getattr(state, "global_trust", 0.45))
 
     if persona == "climate_cooperative":
-        ndc, cbam, fin, sai, ban = 0.42, True, (0.012 if w_b >= 0.08 else 0.002), 0.0, True
-        stmt = "Committed to deep decarbonization and CBAM tariff alignment."
+        ndc, tcap, cbam, fin, sai, ban = 0.42, 0.04, True, (0.012 if w_b >= 0.08 else 0.002), 0.0, True
+        vgov = "world_federation" if trust >= 0.62 else "cooperative_club"
+        stmt = "Committed to deep decarbonization, tariff caps, and stronger global governance."
     elif persona == "technocratic_adapt":
-        ndc = 0.28 + 2.0 * depr
+        ndc, tcap = 0.28 + 2.0 * depr, 0.06
         cbam = w_b >= 0.08 or depr > 0.01
         fin = 0.008 if w_b >= 0.10 else 0.002
         sai = 1.5 if (tech_ok and hw > 25.0) else 0.0
         ban = not (tech_ok and hw > 25.0)
-        stmt = "Prioritizing resilient adaptation alongside structured decarbonization."
+        vgov = "world_federation" if (trust >= 0.68 or depr > 0.03) else "cooperative_club"
+        stmt = "Prioritizing resilient adaptation alongside coordinated multilateral institutions."
+    elif persona == "social_welfare":
+        ndc, tcap, cbam, fin, sai, ban = 0.25, 0.07, True, 0.006, 0.0, True
+        vgov = "cooperative_club" if trust >= 0.45 else "sovereign"
+        stmt = "Seeking fair transfers and social protection through multilateral agreements."
+    elif persona == "nationalist_hawk":
+        ndc, tcap, cbam, fin = 0.04, 0.24, False, 0.0
+        sai = 2.0 if (tech_ok and hw > 18.0) else 0.0
+        ban = not (tech_ok and hw > 18.0)
+        vgov = "isolationist"
+        stmt = "Defending national sovereignty, borders, and domestic industrial tariffs."
     elif persona == "industrial_lobby":
-        ndc, cbam, fin, sai, ban = 0.08, False, 0.001, 0.0, True
+        ndc, tcap, cbam, fin, sai, ban = 0.08, 0.14, False, 0.001, 0.0, True
+        vgov = "sovereign" if trust >= 0.35 else "isolationist"
         stmt = "Protecting domestic industrial competitiveness and affordable energy."
     else:
-        ndc = 0.14 + 1.5 * depr
+        ndc, tcap = 0.14 + 1.5 * depr, 0.10
         cbam = False
         fin = 0.0
         sai = 2.5 if (tech_ok and hw > 20.0) else 0.0
         ban = not (tech_ok and hw > 20.0)
+        vgov = "sovereign"
         stmt = "Short-term growth and household price stability remain top priority."
 
     return {
         "ndc_target_frac": ndc,
+        "tariff_cap_pledge": tcap,
         "join_cbam": cbam,
+        "world_governance_vote": vgov,
         "climate_finance_rate": fin,
         "sai_so2_tg_yr": sai,
         "sai_moratorium_vote": ban,
@@ -1386,41 +1801,61 @@ def _heuristic_cop_round1_json(state: SocioEconState, b: int) -> dict[str, Any]:
     }
 
 
+def _heuristic_cop_next_round_json(
+    state: SocioEconState,
+    b: int,
+    prev_proposals: list[dict[str, Any]],
+    *,
+    round_num: int = 2,
+) -> dict[str, Any]:
+    r_prev = dict(prev_proposals[b])
+    w_arr = state.bargaining_power_w
+    ranked = [int(i) for i in np.argsort(-w_arr)]
+    top_k = ranked[: min(4, len(ranked))]
+    top_cbam_w = sum(float(w_arr[i]) for i in top_k if bool(prev_proposals[i].get("join_cbam", False)))
+    tot_fed_w = sum(float(w_arr[i]) for i in range(len(w_arr)) if str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "world_federation")
+    tot_iso_w = sum(float(w_arr[i]) for i in range(len(w_arr)) if str(prev_proposals[i].get("world_governance_vote", "sovereign")) == "isolationist")
+    trust = float(getattr(state, "global_trust", 0.45))
+
+    if not bool(r_prev.get("join_cbam", False)) and top_cbam_w >= 0.38 and float(w_arr[b]) < 0.18:
+        r_prev["join_cbam"] = True
+        r_prev["ndc_target_frac"] = min(0.85, float(r_prev.get("ndc_target_frac", 0.10)) + 0.08)
+        r_prev["tariff_cap_pledge"] = min(float(r_prev.get("tariff_cap_pledge", 0.12)), 0.09)
+        r_prev["statement"] = f"Round {round_num}: joining CBAM club & capping tariffs under major-power coalition pressure."
+    if tot_fed_w >= 0.50 and trust >= 0.58 and r_prev.get("world_governance_vote") == "cooperative_club":
+        r_prev["world_governance_vote"] = "world_federation"
+        r_prev["statement"] = f"Round {round_num}: endorsing federated world charter with rising majority trust."
+    elif tot_iso_w >= 0.42 and trust < 0.32 and state.nation_personas[b] in ("growth_populist", "industrial_lobby"):
+        r_prev["world_governance_vote"] = "isolationist"
+        r_prev["tariff_cap_pledge"] = min(0.30, float(r_prev.get("tariff_cap_pledge", 0.12)) + 0.05)
+        r_prev["statement"] = f"Round {round_num}: hedging defensively with higher tariffs amid diplomatic fragmentation."
+    top_comp = float(np.mean([state.nation_ndc_compliance[i] for i in ranked[: min(2, len(ranked))]]))
+    if top_comp > 0.75 and round_num == 2:
+        r_prev["ndc_target_frac"] = min(0.90, float(r_prev.get("ndc_target_frac", 0.10)) + 0.04)
+    return r_prev
+
+
 def _heuristic_cop_round2_json(
     state: SocioEconState,
     b: int,
     round1_proposals: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    r1 = dict(round1_proposals[b])
-    w_arr = state.bargaining_power_w
-    ranked = [int(i) for i in np.argsort(-w_arr)]
-    top_cbam_w = sum(float(w_arr[i]) for i in ranked[: min(4, len(ranked))] if bool(round1_proposals[i].get("join_cbam", False)))
-    if not bool(r1.get("join_cbam", False)) and top_cbam_w >= 0.38 and float(w_arr[b]) < 0.18:
-        r1["join_cbam"] = True
-        r1["ndc_target_frac"] = min(0.85, float(r1.get("ndc_target_frac", 0.10)) + 0.12)
-        r1["statement"] = "Joining CBAM club due to major-power trade coalition pressure."
-    top_comp = float(np.mean([state.nation_ndc_compliance[i] for i in ranked[: min(2, len(ranked))]]))
-    if top_comp > 0.75:
-        r1["ndc_target_frac"] = float(r1.get("ndc_target_frac", 0.10)) + 0.05
-    return r1
+    return _heuristic_cop_next_round_json(state, b, round1_proposals, round_num=2)
 
 
 def _apply_domestic_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any]) -> None:
-    # Support both climate-neutral keys and canonical NationalPolicyLevers keys
+    # Support neutral keys, legacy neutral aliases, and canonical NationalPolicyLevers keys
     for neut_k, canon_k in _NEUTRAL_TO_CANONICAL_SCALAR:
-        raw = obj.get(neut_k) if neut_k in obj else obj.get(canon_k)
+        raw = obj.get(neut_k) if neut_k in obj else (obj.get(canon_k) if canon_k in obj else None)
         if raw is not None:
             try:
                 getattr(proposed, canon_k)[b] = float(raw)
             except (TypeError, ValueError):
                 pass
     w_raw = obj.get("power_invest_weights") if "power_invest_weights" in obj else obj.get("energy_invest_weights")
-    if isinstance(w_raw, (list, tuple)) and len(w_raw) == 4:
-        for j in range(4):
-            try:
-                proposed.energy_invest_weights[b, j] = float(w_raw[j])
-            except (TypeError, ValueError):
-                pass
+    if isinstance(w_raw, (list, tuple)) and len(w_raw) in (4, N_TECH):
+        w6 = _coerce_energy_weights_6([float(x) for x in w_raw])
+        proposed.energy_invest_weights[b, :N_TECH] = w6
     b_raw = obj.get("budget_weights")
     if isinstance(b_raw, (list, tuple)) and len(b_raw) == 5:
         for j in range(5):
@@ -1431,7 +1866,7 @@ def _apply_domestic_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, 
 
 
 def _apply_cop_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any]) -> None:
-    for attr in ("ndc_target_frac", "climate_finance_rate"):
+    for attr in ("ndc_target_frac", "climate_finance_rate", "tariff_cap_pledge"):
         if attr in obj:
             try:
                 getattr(proposed, attr)[b] = float(obj[attr])
@@ -1440,7 +1875,6 @@ def _apply_cop_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any])
     if "sai_so2_tg_yr" in obj:
         try:
             v_sai = float(obj["sai_so2_tg_yr"])
-            # 0.10 Tg/yr deadband eliminates spurious tiny float noise (e.g. 0.001 Tg/yr)
             proposed.sai_so2_tg_yr[b] = 0.0 if (not math.isfinite(v_sai) or v_sai < 0.10) else v_sai
         except (TypeError, ValueError):
             pass
@@ -1448,6 +1882,10 @@ def _apply_cop_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any])
         proposed.join_cbam[b] = bool(obj["join_cbam"])
     if "sai_moratorium_vote" in obj:
         proposed.sai_moratorium_vote[b] = bool(obj["sai_moratorium_vote"])
+    if "world_governance_vote" in obj and hasattr(proposed, "world_gov_vote"):
+        v_str = str(obj["world_governance_vote"]).strip().lower()
+        if v_str in WORLD_GOV_VOTE_TO_IDX:
+            proposed.world_gov_vote[b] = WORLD_GOV_VOTE_TO_IDX[v_str]
 
 
 def evaluate_governance_cycle(
@@ -1466,11 +1904,13 @@ def evaluate_governance_cycle(
     gov_mode = str(getattr(cfg, "governance_mode", "heuristic") or "heuristic").strip().lower()
     dom_p = max(1, int(getattr(cfg, "domestic_period_yr", 1)))
     cop_p = max(1, int(getattr(cfg, "cop_period_yr", 4)))
+    cop_max_r = max(2, min(8, int(getattr(cfg, "cop_max_rounds", 4))))
     seed = int(getattr(cfg, "gemma_seed", 42))
+    temp_g = float(getattr(cfg, "gemma_temperature", 0.35))
     model_path = str(getattr(cfg, "gemma_model_path", "") or "")
 
     if backend is None:
-        backend = LocalGemmaBackend(gov_mode, model_path, seed)
+        backend = LocalGemmaBackend(gov_mode, model_path, seed, temperature=temp_g)
 
     # 1. Update myopic voter approval & electoral turnover (Healy & Malhotra, 2009)
     turned_over = update_myopic_voter_approval(state, year_idx=year_idx, seed=seed)
@@ -1524,7 +1964,7 @@ def evaluate_governance_cycle(
                     disc_now = already_disc
                     for ev in t_trace:
                         res = ev.get("result", {})
-                        if ev.get("tool") == "query_weather_archive" and float(res.get("delta_temp_c", 0.0)) >= 0.40:
+                        if ev.get("tool") in ("query_weather_archive", "query_meteorological_archive") and float(res.get("delta_temp_c", 0.0)) >= 0.40:
                             disc_now = True
                         elif ev.get("tool") == "query_atmosphere_and_radiation" and float(res.get("delta_co2_ppmv", 0.0)) >= 10.0:
                             disc_now = True
@@ -1550,61 +1990,77 @@ def evaluate_governance_cycle(
             elif str(b) not in disc_map:
                 disc_map[str(b)] = bool(disc_now)
 
-    # 3. Endogenous multilateral summit trigger (NO forced COP in calm pre-industrial worlds)
+    # 3. Endogenous multi-round multilateral summit trigger (early convergence stop preserves SYPD)
     regime_inaugurated = bool(state.governance_meta.get("summit_regime_inaugurated", False))
     cop_ran = False
     r2_prompts: list[str] = []
-    r1_summary: list[dict[str, Any]] = []
-    r2_summary: list[dict[str, Any]] = []
+    all_round_summaries: list[list[dict[str, Any]]] = []
+    converged = False
     should_convene = bool(summit_requests) or (regime_inaugurated and (year_idx % cop_p == 0))
 
     if should_convene:
         cop_ran = True
         regime_inaugurated = True
-        r1_list: list[dict[str, Any]] = []
+        prev_props: list[dict[str, Any]] = []
+        for r_idx in range(1, cop_max_r + 1):
+            cur_props: list[dict[str, Any]] = []
+            cur_summary: list[dict[str, Any]] = []
+            for b in range(k):
+                if r_idx == 1:
+                    p_r = build_cop_round1_prompt(state, b, summit_requests, max_rounds=cop_max_r)
+                    obj_r = _heuristic_cop_round1_json(state, b)
+                else:
+                    p_r = build_cop_round2_prompt(state, b, prev_props, summit_requests, round_num=r_idx, max_rounds=cop_max_r)
+                    if r_idx == 2:
+                        r2_prompts.append(p_r)
+                    obj_r = _heuristic_cop_next_round_json(state, b, prev_props, round_num=r_idx)
+                raw_r = backend.infer_json(p_r, COP_JSON_SCHEMA)
+                if isinstance(raw_r, dict):
+                    for rk in COP_JSON_SCHEMA["required"]:
+                        if rk in raw_r:
+                            obj_r[rk] = raw_r[rk]
+                cur_props.append(obj_r)
+                cur_summary.append({
+                    "round": r_idx,
+                    "nation_id": b,
+                    "persona": str(state.nation_personas[b]),
+                    "power_w": round(float(state.bargaining_power_w[b]), 4),
+                    "compliance": round(float(state.nation_ndc_compliance[b]), 3),
+                    "ndc_target_frac": round(float(obj_r.get("ndc_target_frac", 0.0)), 4),
+                    "tariff_cap_pledge": round(float(obj_r.get("tariff_cap_pledge", 0.35)), 4),
+                    "join_cbam": bool(obj_r.get("join_cbam", False)),
+                    "world_governance_vote": str(obj_r.get("world_governance_vote", "sovereign")),
+                    "climate_finance_rate": round(float(obj_r.get("climate_finance_rate", 0.0)), 5),
+                    "sai_so2_tg_yr": round(float(obj_r.get("sai_so2_tg_yr", 0.0)), 3),
+                    "sai_moratorium_vote": bool(obj_r.get("sai_moratorium_vote", True)),
+                    "statement": str(obj_r.get("statement", ""))[:200],
+                })
+            all_round_summaries.append(cur_summary)
+            if r_idx >= 2 and len(prev_props) == k:
+                max_diff = 0.0
+                same_disc = True
+                for b in range(k):
+                    for nk in ("ndc_target_frac", "tariff_cap_pledge", "climate_finance_rate", "sai_so2_tg_yr"):
+                        try:
+                            max_diff = max(max_diff, abs(float(cur_props[b].get(nk, 0.0)) - float(prev_props[b].get(nk, 0.0))))
+                        except (TypeError, ValueError):
+                            pass
+                    if (
+                        bool(cur_props[b].get("join_cbam", False)) != bool(prev_props[b].get("join_cbam", False))
+                        or bool(cur_props[b].get("sai_moratorium_vote", True)) != bool(prev_props[b].get("sai_moratorium_vote", True))
+                        or str(cur_props[b].get("world_governance_vote", "sovereign")) != str(prev_props[b].get("world_governance_vote", "sovereign"))
+                    ):
+                        same_disc = False
+                if same_disc and max_diff < 0.015:
+                    converged = True
+                    prev_props = cur_props
+                    break
+            prev_props = cur_props
         for b in range(k):
-            p_r1 = build_cop_round1_prompt(state, b, summit_requests)
-            obj_r1 = _heuristic_cop_round1_json(state, b)
-            raw_r1 = backend.infer_json(p_r1, COP_JSON_SCHEMA)
-            if isinstance(raw_r1, dict):
-                for rk in COP_JSON_SCHEMA["required"]:
-                    if rk in raw_r1:
-                        obj_r1[rk] = raw_r1[rk]
-            r1_list.append(obj_r1)
-            r1_summary.append({
-                "nation_id": b,
-                "persona": str(state.nation_personas[b]),
-                "power_w": round(float(state.bargaining_power_w[b]), 4),
-                "ndc_target_frac": round(float(obj_r1.get("ndc_target_frac", 0.0)), 4),
-                "join_cbam": bool(obj_r1.get("join_cbam", False)),
-                "climate_finance_rate": round(float(obj_r1.get("climate_finance_rate", 0.0)), 5),
-                "sai_so2_tg_yr": round(float(obj_r1.get("sai_so2_tg_yr", 0.0)), 3),
-                "sai_moratorium_vote": bool(obj_r1.get("sai_moratorium_vote", True)),
-                "statement": str(obj_r1.get("statement", ""))[:200],
-            })
+            _apply_cop_json(proposed, b, prev_props[b])
 
-        for b in range(k):
-            p_r2 = build_cop_round2_prompt(state, b, r1_list, summit_requests)
-            r2_prompts.append(p_r2)
-            obj_r2 = _heuristic_cop_round2_json(state, b, r1_list)
-            raw_r2 = backend.infer_json(p_r2, COP_JSON_SCHEMA)
-            if isinstance(raw_r2, dict):
-                for rk in COP_JSON_SCHEMA["required"]:
-                    if rk in raw_r2:
-                        obj_r2[rk] = raw_r2[rk]
-            _apply_cop_json(proposed, b, obj_r2)
-            r2_summary.append({
-                "nation_id": b,
-                "persona": str(state.nation_personas[b]),
-                "power_w": round(float(state.bargaining_power_w[b]), 4),
-                "compliance": round(float(state.nation_ndc_compliance[b]), 3),
-                "ndc_target_frac": round(float(obj_r2.get("ndc_target_frac", 0.0)), 4),
-                "join_cbam": bool(obj_r2.get("join_cbam", False)),
-                "climate_finance_rate": round(float(obj_r2.get("climate_finance_rate", 0.0)), 5),
-                "sai_so2_tg_yr": round(float(obj_r2.get("sai_so2_tg_yr", 0.0)), 3),
-                "sai_moratorium_vote": bool(obj_r2.get("sai_moratorium_vote", True)),
-                "statement": str(obj_r2.get("statement", ""))[:200],
-            })
+    r1_summary = all_round_summaries[0] if all_round_summaries else []
+    r2_summary = all_round_summaries[-1] if all_round_summaries else []
 
     for b in turned_over:
         ev_log.append({
@@ -1617,16 +2073,24 @@ def evaluate_governance_cycle(
     if cop_ran:
         cbam_w = sum(r["power_w"] for r in r2_summary if r["join_cbam"])
         sai_ban_w = sum(r["power_w"] for r in r2_summary if r["sai_moratorium_vote"])
+        fed_w = sum(r["power_w"] for r in r2_summary if r["world_governance_vote"] == "world_federation")
         callers = [int(req.get("caller_nation_id", -1)) for req in summit_requests]
         state.governance_meta["latest_cop_summit"] = {
             "year": int(year_idx),
             "ranked_powers": [int(i) for i in np.argsort(-state.bargaining_power_w)],
             "summit_callers": callers,
             "summit_agenda": summit_requests[:4],
+            "rounds": all_round_summaries,
+            "num_rounds": len(all_round_summaries),
+            "max_rounds": int(cop_max_r),
+            "converged": bool(converged),
+            "world_order_regime": str(getattr(state, "world_order_regime", "westphalian_sovereignty")),
+            "global_trust": round(float(getattr(state, "global_trust", 0.45)), 4),
             "round1": r1_summary,
             "round2": r2_summary,
             "cbam_quorum_w": round(float(cbam_w), 4),
             "sai_ban_w": round(float(sai_ban_w), 4),
+            "federation_vote_w": round(float(fed_w), 4),
         }
         ev_log.append({
             "year": int(year_idx),
@@ -1679,6 +2143,7 @@ def make_governance_callback(cfg: Any, *, device: str | None = None):
         str(getattr(cfg, "gemma_model_path", "")),
         int(getattr(cfg, "gemma_seed", 42)),
         device=device,
+        temperature=float(getattr(cfg, "gemma_temperature", 0.35)),
     )
 
     def _cb(state: SocioEconState, *, year_idx: int) -> NationalPolicyLevers:

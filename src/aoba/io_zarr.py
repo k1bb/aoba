@@ -341,6 +341,8 @@ def export_aoba_snapshot_xarray(
             data_vars["bargaining_power_w"] = (("time", "n_cell"), w_cell_np[None, :], {"units": "1", "long_name": "National bargaining power W_b mapped to cells"})
             data_vars["tfp_climate_level_mult"] = (("time", "n_cell"), _c1(se.tfp_climate_mult), {"units": "1", "long_name": "Contemporary TFP climate level multiplier Omega_i"})
             data_vars["capital_disaster_depr"] = (("time", "n_cell"), _c1(se.capital_disaster_depr), {"units": "yr-1", "long_name": "Direct flood/surge disaster capital depreciation rate"})
+            if getattr(se, "f_solar_pv_cell", None) is not None:
+                data_vars["f_solar_pv"] = (("time", "n_cell"), _c1(se.f_solar_pv_cell), {"units": "1", "long_name": "Utility-scale solar PV ground-cover fraction"})
             if se.n_nations > 0:
                 lev = se.levers
                 data_vars["nation_bargaining_power_w"] = (("time", "n_nation"), np.asarray(se.bargaining_power_w, dtype=np.float32)[None, :], {"units": "1"})
@@ -354,6 +356,19 @@ def export_aoba_snapshot_xarray(
                 data_vars["nation_sai_so2_tg_yr"] = (("time", "n_nation"), np.asarray(lev.sai_so2_tg_yr, dtype=np.float32)[None, :], {"units": "Tg SO2 yr-1"})
                 data_vars["nation_sai_moratorium_vote"] = (("time", "n_nation"), np.asarray(lev.sai_moratorium_vote, dtype=np.int8)[None, :], {"units": "1"})
                 data_vars["nation_voter_approval"] = (("time", "n_nation"), np.asarray(se.voter_approval, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_oilgas_reserve_pgc"] = (("time", "n_nation"), np.asarray(se.nation_oilgas_reserve_pgc, dtype=np.float32)[None, :], {"units": "Pg C"})
+                data_vars["nation_coal_reserve_pgc"] = (("time", "n_nation"), np.asarray(se.nation_coal_reserve_pgc, dtype=np.float32)[None, :], {"units": "Pg C"})
+                data_vars["nation_fuel_trade_balance_tusd"] = (("time", "n_nation"), np.asarray(se.nation_fuel_trade_balance_tusd, dtype=np.float32)[None, :], {"units": "TUSD_2015 yr-1"})
+                data_vars["nation_public_health_index"] = (("time", "n_nation"), np.asarray(se.nation_public_health_index, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_water_security_index"] = (("time", "n_nation"), np.asarray(se.nation_water_security_index, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_poverty_rate_pct"] = (("time", "n_nation"), np.asarray(se.nation_poverty_rate_pct, dtype=np.float32)[None, :], {"units": "%"})
+                data_vars["nation_old_age_dependency"] = (("time", "n_nation"), np.asarray(se.nation_old_age_dep, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_debt_to_gdp"] = (("time", "n_nation"), np.asarray(se.nation_debt_to_gdp, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_unemployment_rate"] = (("time", "n_nation"), np.asarray(se.nation_unemployment_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_income_tax_rate"] = (("time", "n_nation"), np.asarray(lev.income_tax_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_import_tariff_rate"] = (("time", "n_nation"), np.asarray(lev.import_tariff_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_social_transfer_rate"] = (("time", "n_nation"), np.asarray(lev.social_transfer_rate, dtype=np.float32)[None, :], {"units": "1"})
+                data_vars["nation_world_gov_vote"] = (("time", "n_nation"), np.asarray(lev.world_gov_vote, dtype=np.int8)[None, :], {"units": "1"})
         if model.ogcm is not None:
             og = model.ogcm
             ocn_dim = "n_cell_ocn" if model.ocn_mesh is not None else "n_cell"
@@ -439,6 +454,9 @@ def export_aoba_snapshot_xarray(
             "hesm_governance_backend": str(gmeta.get("backend_used", gmeta.get("backend", "heuristic"))),
             "hesm_gemma_model_path": str(getattr(model.cfg, "gemma_model_path", "")),
             "hesm_gemma_seed": int(getattr(model.cfg, "gemma_seed", 42)),
+            "hesm_cop_max_rounds": int(getattr(model.cfg, "cop_max_rounds", 4)),
+            "hesm_world_order_regime": str(getattr(model.socioecon, "world_order_regime", "westphalian_sovereignty")),
+            "hesm_global_trust": float(getattr(model.socioecon, "global_trust", 0.45)),
             "hesm_fallback_count": int(gmeta.get("fallback_count", 0)),
         })
     ds = xr.Dataset(

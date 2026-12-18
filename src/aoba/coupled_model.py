@@ -312,11 +312,13 @@ class AOBAConfig:
     socioecon_init_mode: str = "historical_1850"  # Map-free socioecon initialization: "historical_1850" or "emergent_niche"
     governance_mode: str = "heuristic"       # National decision backend: "heuristic" or "local_gemma" (offline Gemma + fallback)
     domestic_period_yr: int = 1              # Domestic policy decision period [yr]
-    cop_period_yr: int = 4                   # Quadrennial 2-round COP negotiation summit period [yr]
+    cop_period_yr: int = 4                   # Multilateral negotiation summit period after inauguration [yr]
+    cop_max_rounds: int = 4                  # Maximum multilateral summit negotiation rounds per summit (2..8)
     power_weights: tuple[float, float, float] = (0.50, 0.35, 0.15)  # Bargaining weights (population, GDP, energy)
     socioecon_recluster_period_yr: int = 0   # Optional long-period nation border re-clustering interval [yr] (0=fixed borders)
-    gemma_model_path: str = ""               # Local HF repo/dir, GGUF, "ollama:<tag>", or "" (auto-cached Gemma 3 1B)
+    gemma_model_path: str = ""               # Local HF repo/dir, GGUF, "ollama:<tag>", or "" (auto-cached Gemma 4 E4B)
     gemma_seed: int = 42                     # Deterministic PRNG / LLM sampling seed for governance reproducibility
+    gemma_temperature: float = 0.35          # Seeded sampling temperature for local Gemma governance (0.0=greedy)
     _explicit_keys: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
 
@@ -2099,6 +2101,7 @@ def init_aoba_model(
             replay_size=int(cfg.crm_distill_replay_size),
         )
     if (not is_ogcm_only) and bool(getattr(cfg, "enable_socioecon", False)):
+        from aoba.maml_land_subgrid import distribute_lulcc_to_maml_tiles, init_maml_subgrid_land_state
         from aoba.socioecon import init_socioecon_state
 
         model.socioecon = init_socioecon_state(
@@ -2109,23 +2112,26 @@ def init_aoba_model(
             device=dev,
             dtype=atmos.q_n.dtype,
         )
-        if bool(cfg.enable_lulcc) and model.maml_land is not None:
-            from aoba.maml_land_subgrid import distribute_lulcc_to_maml_tiles
-
-            distribute_lulcc_to_maml_tiles(
-                model.maml_land,
-                model.socioecon.f_crop_cell,
-                model.socioecon.f_pasture_cell,
-                model.socioecon.f_irrig_cell,
-                model.socioecon.n_fert_cell,
-                model.sfc_sub.surf_type,
-                nc,
-                n_sub,
+        if model.maml_land is None:
+            model.maml_land = init_maml_subgrid_land_state(
+                model.sfc_sub.surf_type, model.sfc_sub.sigma_topo, nc, n_sub
             )
-            model.sfc_sub.f_crop = model.maml_land.f_crop
-            model.sfc_sub.f_pasture = model.maml_land.f_pasture
-            model.sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
-            model.sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
+        distribute_lulcc_to_maml_tiles(
+            model.maml_land,
+            model.socioecon.f_crop_cell,
+            model.socioecon.f_pasture_cell,
+            model.socioecon.f_irrig_cell,
+            model.socioecon.n_fert_cell,
+            model.sfc_sub.surf_type,
+            nc,
+            n_sub,
+        )
+        model.sfc_sub.f_crop = model.maml_land.f_crop
+        model.sfc_sub.f_pasture = model.maml_land.f_pasture
+        model.sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub)
+        model.sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub)
+        model.sfc.f_solar_pv = model.socioecon.f_solar_pv_cell.clone()
+        model.sfc_sub.f_solar_pv = _cell_to_sub(model.socioecon.f_solar_pv_cell, nc, n_sub).clone()
     return model
 
 
@@ -3491,29 +3497,41 @@ def step_aoba_model(
     ) = _pre_met_out
 
     # 3. Subcolumn surface albedos & ICA 4-band radiative transfer across all `[Nz, m_sub]`
-    if bool(cfg.enable_lulcc):
-        from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
+    _se_lulcc = bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None
+    if bool(cfg.enable_lulcc) or _se_lulcc:
         from aoba.maml_land_subgrid import distribute_lulcc_to_maml_tiles, init_maml_subgrid_land_state
 
         if model.maml_land is None:
             model.maml_land = init_maml_subgrid_land_state(sfc_sub.surf_type, sfc_sub.sigma_topo, nc, n_sub)
-        if model.lulcc_inventory is None:
-            model.lulcc_inventory = init_lulcc_inventory(
-                mesh,
-                scenario=str(cfg.lulcc_scenario),
-                custom_path=str(cfg.lulcc_path),
-                sigma_topo_cell=mesh.sigma_topo,
-                device=temp_sub_0.device,
-                dtype=temp_sub_0.dtype,
-            )
-        _dec_yr_lulcc = model.calendar.decimal_year_at(model.sim_time_sec)
-        if bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+        if _se_lulcc:
             _se_l = model.socioecon
             _fc_c = _se_l.f_crop_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
             _fp_c = _se_l.f_pasture_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
             _fi_c = _se_l.f_irrig_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
             _nf_c = _se_l.n_fert_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+            _pv_c = _se_l.f_solar_pv_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+            if sfc.f_solar_pv is None or sfc.f_solar_pv.shape != _pv_c.shape or sfc.f_solar_pv.device != _pv_c.device:
+                sfc.f_solar_pv = _pv_c.clone()
+            else:
+                sfc.f_solar_pv.copy_(_pv_c)
+            _pv_sub = _cell_to_sub(_pv_c, nc, n_sub)
+            if sfc_sub.f_solar_pv is None or sfc_sub.f_solar_pv.shape != _pv_sub.shape or sfc_sub.f_solar_pv.device != _pv_sub.device:
+                sfc_sub.f_solar_pv = _pv_sub.clone()
+            else:
+                sfc_sub.f_solar_pv.copy_(_pv_sub)
         else:
+            from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
+
+            if model.lulcc_inventory is None:
+                model.lulcc_inventory = init_lulcc_inventory(
+                    mesh,
+                    scenario=str(cfg.lulcc_scenario),
+                    custom_path=str(cfg.lulcc_path),
+                    sigma_topo_cell=mesh.sigma_topo,
+                    device=temp_sub_0.device,
+                    dtype=temp_sub_0.dtype,
+                )
+            _dec_yr_lulcc = model.calendar.decimal_year_at(model.sim_time_sec)
             _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
                 model.lulcc_inventory,
                 decimal_year=_dec_yr_lulcc,
@@ -4802,7 +4820,7 @@ def step_aoba_model(
     qv_sfc_in = qv_sub_0
     sw1_dir_in = sw1_dir_sub
     sw2_dir_in = sw2_dir_sub
-    if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes) or bool(cfg.enable_lulcc):
+    if bool(cfg.enable_maml_subgrid_topo) or bool(cfg.enable_maml_wetlands_lakes) or bool(cfg.enable_lulcc) or _se_lulcc:
         from aoba.maml_land_subgrid import (
             distribute_lulcc_to_maml_tiles,
             downscale_maml_microclimate,
@@ -4811,7 +4829,7 @@ def step_aoba_model(
 
         if model.maml_land is None:
             model.maml_land = init_maml_subgrid_land_state(sfc_sub.surf_type, sfc_sub.sigma_topo, nc, n_sub)
-        if bool(cfg.enable_lulcc):
+        if bool(cfg.enable_lulcc) or _se_lulcc:
             sfc_sub.f_crop = model.maml_land.f_crop
             sfc_sub.f_pasture = model.maml_land.f_pasture
     _has_csoil_peat = (
@@ -6027,8 +6045,7 @@ def step_aoba_model(
                     record=inland_rec,
                 )
                 if (
-                    bool(cfg.enable_lulcc)
-                    and bool(cfg.enable_lulcc_irrigation)
+                    ((bool(cfg.enable_lulcc) and bool(cfg.enable_lulcc_irrigation)) or _se_lulcc)
                     and model.maml_land is not None
                     and getattr(model.maml_land, "f_irrig", None) is not None
                 ):
@@ -6049,6 +6066,7 @@ def step_aoba_model(
                         t_irrig_k=torch.clamp(temp_sfc_in, min=C.T_FREEZE, max=303.15),
                         land_carbon=model.land_carbon,
                         record=inland_rec,
+                        w_aquifer_sub=sfc_sub.w_aquifer_mm,
                     )
 
             tau_x_ocn = _sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub)
@@ -6617,8 +6635,7 @@ def step_aoba_model(
                 record=inland_rec,
             )
             if (
-                bool(cfg.enable_lulcc)
-                and bool(cfg.enable_lulcc_irrigation)
+                ((bool(cfg.enable_lulcc) and bool(cfg.enable_lulcc_irrigation)) or _se_lulcc)
                 and model.maml_land is not None
                 and getattr(model.maml_land, "f_irrig", None) is not None
             ):
@@ -6639,6 +6656,7 @@ def step_aoba_model(
                     t_irrig_k=torch.clamp(temp_sfc_in, min=C.T_FREEZE, max=303.15),
                     land_carbon=model.land_carbon,
                     record=inland_rec,
+                    w_aquifer_sub=sfc_sub.w_aquifer_mm,
                 )
         if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
             from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
@@ -12841,6 +12859,23 @@ def step_aoba_model(
         from aoba.llm_governance import make_governance_callback
         from aoba.socioecon import accumulate_socioecon_step, step_socioecon_annual
 
+        _pm25_sfc = None
+        if model.aerosols is not None:
+            _ae = model.aerosols
+            _pm_mix = _ae.q_so4[0] + _ae.q_bc[0] + _ae.q_oc[0] + 0.10 * _ae.q_ss[0]
+            if getattr(atmos, "q_dust_fine", None) is not None and atmos.q_dust_fine is not None:
+                _pm_mix = _pm_mix + atmos.q_dust_fine[0]
+            elif getattr(atmos, "q_dust", None) is not None and atmos.q_dust is not None:
+                _pm_mix = _pm_mix + 0.35 * atmos.q_dust[0]
+            _pm25_sfc = torch.clamp(atmos.rho_d[0] * _pm_mix * 1.0e9, min=0.0, max=500.0)
+        elif getattr(atmos, "q_dust_fine", None) is not None and atmos.q_dust_fine is not None:
+            _pm25_sfc = torch.clamp(atmos.rho_d[0] * atmos.q_dust_fine[0] * 1.0e9, min=0.0, max=500.0)
+        _sw_dn_se = (
+            model.rad_cache["sw1_dir"] + model.rad_cache["sw1_dif"]
+            + model.rad_cache["sw2_dir"] + model.rad_cache["sw2_dif"]
+            if ("sw1_dir" in model.rad_cache and "sw2_dif" in model.rad_cache)
+            else None
+        )
         accumulate_socioecon_step(
             model.socioecon,
             t_air_k=t_air,
@@ -12857,6 +12892,11 @@ def step_aoba_model(
             ch4_ppbv=(float(model.trace_gas.ch4_ppmv) * 1000.0 if model.trace_gas is not None else 791.0),
             n2o_ppbv=(float(model.trace_gas.n2o_ppmv) * 1000.0 if model.trace_gas is not None else 275.0),
             net_toa_cell=(asr - olr),
+            pm25_sfc_ugm3=_pm25_sfc,
+            evap_rate_kgm2s=_sub_to_cell(sfc_diag_sub.evap, nc, n_sub),
+            w_aquifer_mm=sfc.w_aquifer_mm,
+            river_storage_kg=(model.river.storage_kg if model.river is not None else None),
+            sw_sfc_down_wm2=_sw_dn_se,
         )
         _se_elapsed = float(model.socioecon.governance_meta.get("_year_elapsed_sec", 0.0)) + dt
         model.socioecon.governance_meta["_year_elapsed_sec"] = _se_elapsed

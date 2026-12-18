@@ -108,9 +108,9 @@ K_SAT_SOIL: float = 7.0e-6         # Saturated hydraulic conductivity K_sat [m s
 ICE_IMPEDANCE_OMEGA: float = 6.0   # Frozen-soil hydraulic impedance exponent Omega [-] (Swenson et al., 2012; CLM5 Eq. 7.89)
 
 # Canopy hydrology (CLM5 Tech. Note Sec. 7.1, Eqs. 7.4, 7.12, 7.23; Dickinson et al., 1993)
-WC_MAX_PER_LAI: float = 0.10       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12)
+WC_MAX_PER_LAI: float = 0.20       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12; Shuttleworth, 1988)
 ALPHA_INTERCEPT_LIQ: float = 0.45  # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
-F_WET_MAX: float = 0.25            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
+F_WET_MAX: float = 0.40            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
 
 # Land skin energy-balance solver: number of fixed Newton passes (1 = single linearized pass; CLM5 Sec. 5.3 iterates to convergence)
 # Three passes remove >95% of the single-pass error at +4% cost (10 passes: +27% cost for no visible gain in coupled runs).
@@ -138,6 +138,8 @@ ALB_SEAICE_VIS: float = 0.78       # Bare melting sea-ice visible albedo [-] (Pe
 ALB_SEAICE_NIR: float = 0.43       # Bare melting sea-ice near-IR albedo [-]
 ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (Perovich et al., 2002)
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
+ALB_SOLAR_PV_VIS: float = 0.13     # Silicon PV effective thermal visible albedo (reflectance + exported power; Li et al., 2018) [-]
+ALB_SOLAR_PV_NIR: float = 0.17     # Silicon PV effective thermal near-IR albedo (Barron-Gafford et al., 2016; Li et al., 2018) [-]
 C_H_ICE_OCN: float = 0.00068       # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
 U_STAR_ICE_MIN: float = 0.003      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
@@ -206,6 +208,7 @@ class SurfaceState:
     w_aquifer_mm: torch.Tensor | None = None
     f_org_soil: torch.Tensor | None = None
     f_ice_prog: torch.Tensor | None = None       # Optional ITD prognostic sea-ice concentration [-]
+    f_solar_pv: torch.Tensor | None = None       # Optional HESM utility-scale solar PV ground-cover fraction [-]
 
     def invalidate_surface_type_caches(self) -> None:
         """Invalidate cached int32 surface-type device buffers & CUDA Graph epoch after ice-sheet/topography changes."""
@@ -557,6 +560,28 @@ def compute_bare_soil_albedo_moisture(w_liq_top: torch.Tensor) -> tuple[torch.Te
     return alb_vis, alb_nir
 
 
+def _blend_solar_pv_albedo(
+    sfc: SurfaceState,
+    alb_vd: torch.Tensor,
+    alb_vf: torch.Tensor,
+    alb_nd: torch.Tensor,
+    alb_nf: torch.Tensor,
+    a_sn: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Blend utility-scale solar PV park effective albedo over snow-free land (Li et al., 2018; Barron-Gafford et al., 2016)."""
+    f_pv = getattr(sfc, "f_solar_pv", None)
+    if f_pv is None:
+        return alb_vd, alb_vf, alb_nd, alb_nf
+    f_pv_exp = torch.clamp(f_pv, 0.0, 0.50) * torch.clamp(1.0 - a_sn, 0.0, 1.0) * (sfc.surf_type == SURF_LAND).to(alb_vd.dtype)
+    omf = 1.0 - f_pv_exp
+    return (
+        omf * alb_vd + f_pv_exp * ALB_SOLAR_PV_VIS,
+        omf * alb_vf + f_pv_exp * ALB_SOLAR_PV_VIS,
+        omf * alb_nd + f_pv_exp * ALB_SOLAR_PV_NIR,
+        omf * alb_nf + f_pv_exp * ALB_SOLAR_PV_NIR,
+    )
+
+
 def compute_surface_albedos(
     sfc: SurfaceState,
     mu0: torch.Tensor,
@@ -606,6 +631,9 @@ def compute_surface_albedos(
         )
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = out_8[0], out_8[1], out_8[2], out_8[3]
         h_exp, lai_exp, a_sn, f_ice = out_8[4], out_8[5], out_8[6], out_8[7]
+        alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = _blend_solar_pv_albedo(
+            sfc, alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, a_sn
+        )
         return (alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, h_exp, lai_exp, a_sn, f_ice)
 
     is_ocean = sfc.surf_type == SURF_OCEAN
@@ -709,6 +737,9 @@ def compute_surface_albedos(
     alb_vis_dif = torch.where(is_ocean, o_vis_dif, l_vis_dif)
     alb_nir_dir = torch.where(is_ocean, o_nir_dir, l_nir_dir)
     alb_nir_dif = torch.where(is_ocean, o_nir_dif, l_nir_dif)
+    alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = _blend_solar_pv_albedo(
+        sfc, alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, a_sn
+    )
 
     return alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, h_exp, lai_exp, a_sn, f_ice
 
@@ -1165,7 +1196,7 @@ def _soil_hydro_core(
             f_ice[-1]
             * (0.15 + 0.85 * alpha_root[-1])
             * torch.clamp(aq_after_bf / 400.0, 0.0, 1.0)
-            * (float(dt) / (15.0 * 86400.0))
+            * (float(dt) / (4.5 * 86400.0))
         )
         f_cap = -torch.expm1(-torch.clamp(x_cap, 0.0, 20.0))
         m_cap = torch.where(is_ice, torch.zeros_like(aq_after_bf), torch.minimum(m_def_bot * f_cap, aq_after_bf))
@@ -1303,12 +1334,8 @@ def _surface_land_pre_newton_core(
     z0m_terr = torch.where(lai_exp < 0.05, (1.0 - a_sn) * z0m_land + a_sn * 0.002, z0m_land)
     has_veg = lai_exp >= 0.01
     f_veg_rad = torch.where(has_veg, 1.0 - torch.exp(-lai_exp), torch.zeros_like(lai_exp))
-    z0h_terr = torch.where(
-        has_veg,
-        (1.0 - f_veg_rad) * (0.135335 * z0m_terr) + f_veg_rad * z0m_terr,
-        0.135335 * z0m_terr,
-    )
-    rsl_depth = torch.clamp(2.0 * h_exp - d_land, min=0.0)
+    z0h_terr = 0.135335 * z0m_terr
+    rsl_depth = torch.clamp(1.65 * h_exp - d_land, min=0.0)
 
     has_sun = has_veg & (l_sun > 1.0e-4)
     has_sh = has_veg & (l_sh > 1.0e-4)

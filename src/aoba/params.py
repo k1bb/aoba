@@ -420,8 +420,9 @@ _ICESHEET_CFG_KEYS: tuple[str, ...] = (
 _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "enable_socioecon", "socioecon_n_nations", "socioecon_init_mode",
     "governance_mode", "domestic_period_yr", "cop_period_yr",
+    "cop_max_rounds",
     "power_weights", "socioecon_recluster_period_yr",
-    "gemma_model_path", "gemma_seed",
+    "gemma_model_path", "gemma_seed", "gemma_temperature",
 )
 _OSSP_CFG_KEYS: tuple[str, ...] = ("enable_async_teacher_crm", "async_teacher_stride")
 _OUTPUT_KEYS: tuple[str, ...] = tuple(OutputConfig.__dataclass_fields__.keys())

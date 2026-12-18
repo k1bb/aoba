@@ -2575,18 +2575,18 @@ kernel void surface_transfer_col(
             mux = max(RSL_MU_M * chi_z, 0.05f);
             s_zm = 1.0f + RSL_NU / mux;
             e_zm = inv_lam * log(1.0f + RSL_LAMBDA / mux) * exp(-min(mux, 40.0f));
-            mux = max(RSL_MU_M * min(chi_z, max(z0m_s * inv_zs, 0.25f)), 0.05f);
+            mux = max(RSL_MU_M * min(chi_z, max(z0m_s * inv_zs, 0.40f)), 0.05f);
             s_0m = 1.0f + RSL_NU / mux;
             e_0m = inv_lam * log(1.0f + RSL_LAMBDA / mux) * exp(-min(mux, 40.0f));
 
             mux = max(RSL_MU_H * chi_z, 0.05f);
             s_zh = 1.0f + RSL_NU / mux;
             e_zh = inv_lam * log(1.0f + RSL_LAMBDA / mux) * exp(-min(mux, 40.0f));
-            mux = max(RSL_MU_H * min(chi_z, max(z0h_s * inv_zs, 0.25f)), 0.05f);
+            mux = max(RSL_MU_H * min(chi_z, max(z0h_s * inv_zs, 0.40f)), 0.05f);
             s_0h = 1.0f + RSL_NU / mux;
             e_0h = inv_lam * log(1.0f + RSL_LAMBDA / mux) * exp(-min(mux, 40.0f));
 
-            mux = max(RSL_MU_H * min(chi_z, max(z0q_s * inv_zs, 0.25f)), 0.05f);
+            mux = max(RSL_MU_H * min(chi_z, max(z0q_s * inv_zs, 0.40f)), 0.05f);
             s_zq = s_zh; e_zq = e_zh;
             s_0q = 1.0f + RSL_NU / mux;
             e_0q = inv_lam * log(1.0f + RSL_LAMBDA / mux) * exp(-min(mux, 40.0f));
