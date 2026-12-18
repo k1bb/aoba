@@ -3581,30 +3581,38 @@ def test_stage3_chem_fct_stride_passive_tracer_mass_conservation(device: str, nz
         o3_mode="prognostic",
         enable_fp16_fast_dynamics=True,
     )
-    torch.manual_seed(2026)
-    m_s1 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=1), device=device)
-    torch.manual_seed(2026)
-    m_s2 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=2), device=device)
-    cfg_s1 = AOBAConfig(**cfg_kw, chem_fct_stride=1)
-    cfg_s2 = AOBAConfig(**cfg_kw, chem_fct_stride=2)
+    from aoba.runtime import clear_cuda_graph_cache
 
     expected_acc = [1, 0, 1, 0]
-    for step_idx in range(4):
-        step_aoba_model(m_s1, compute_diagnostics=False)
-        step_aoba_model(m_s2, compute_diagnostics=False)
-        assert int(m_s2.rad_cache.get("_chem_k_acc", -1)) == expected_acc[step_idx]
+    clear_cuda_graph_cache()
+    try:
+        torch.manual_seed(2026)
+        m_s1 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=1), device=device)
+        for _ in range(4):
+            step_aoba_model(m_s1, compute_diagnostics=False)
+        assert m_s1.ozone is not None
+        w_col_1 = m_s1.atmos.rho_d * m_s1.atmos.dz_c * m_s1.mesh.area_cell.unsqueeze(0)
+        o3_mass_1 = (m_s1.ozone.o3_vmr * w_col_1).sum().item()
+        del m_s1
+        clear_cuda_graph_cache()
 
-    assert m_s1.ozone is not None and m_s2.ozone is not None
-    assert m_s1.aerosols is not None and m_s2.aerosols is not None
-    assert torch.isfinite(m_s2.ozone.o3_vmr).all()
-    assert torch.isfinite(m_s2.atmos.q_dust).all() and (m_s2.atmos.q_dust >= 0.0).all()
-    assert torch.isfinite(m_s2.aerosols.q_so4).all() and (m_s2.aerosols.q_so4 >= 0.0).all()
+        torch.manual_seed(2026)
+        m_s2 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=2), device=device)
+        for step_idx in range(4):
+            step_aoba_model(m_s2, compute_diagnostics=False)
+            assert int(m_s2.rad_cache.get("_chem_k_acc", -1)) == expected_acc[step_idx]
 
-    w_col_1 = m_s1.atmos.rho_d * m_s1.atmos.dz_c * m_s1.mesh.area_cell.unsqueeze(0)
-    w_col_2 = m_s2.atmos.rho_d * m_s2.atmos.dz_c * m_s2.mesh.area_cell.unsqueeze(0)
-    o3_mass_1 = (m_s1.ozone.o3_vmr * w_col_1).sum().item()
-    o3_mass_2 = (m_s2.ozone.o3_vmr * w_col_2).sum().item()
-    assert abs(o3_mass_2 - o3_mass_1) / max(abs(o3_mass_1), 1.0e-12) < 1.0e-3
+        assert m_s2.ozone is not None
+        assert m_s2.aerosols is not None
+        assert torch.isfinite(m_s2.ozone.o3_vmr).all()
+        assert torch.isfinite(m_s2.atmos.q_dust).all() and (m_s2.atmos.q_dust >= 0.0).all()
+        assert torch.isfinite(m_s2.aerosols.q_so4).all() and (m_s2.aerosols.q_so4 >= 0.0).all()
+
+        w_col_2 = m_s2.atmos.rho_d * m_s2.atmos.dz_c * m_s2.mesh.area_cell.unsqueeze(0)
+        o3_mass_2 = (m_s2.ozone.o3_vmr * w_col_2).sum().item()
+        assert abs(o3_mass_2 - o3_mass_1) / max(abs(o3_mass_1), 1.0e-12) < 1.0e-3
+    finally:
+        clear_cuda_graph_cache()
 
 
 @pytest.mark.parametrize("device", _gpu_devices())

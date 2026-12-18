@@ -2087,6 +2087,7 @@ def _apply_dynamic_icesheet_update(model: AOBAState) -> None:
     sfc_sub = model.sfc_sub
     assert ice is not None and sfc_sub is not None
     cfg = model.cfg
+    _m_cg_uid = get_obj_cuda_graph_uid(model)
     mesh = model.mesh
     nc = mesh.n_cells
     n_sub = resolve_crm_sfc_tiles(cfg)
@@ -2516,6 +2517,7 @@ def _step_aoba_ogcm_only(
     from aoba.surface import SurfaceFluxDiagnostics, _kahan_add as _kahan_add_sfc
 
     cfg = model.cfg
+    _m_cg_uid = get_obj_cuda_graph_uid(model)
     mesh = model.mesh
     atmos = model.atmos
     sfc = model.sfc
@@ -3175,6 +3177,7 @@ def step_aoba_model(
             sync_host_surface=sync_host_surface,
             accum_diag_gpu=accum_diag_gpu,
         )
+    _m_cg_uid = get_obj_cuda_graph_uid(model)
     mesh = model.mesh
     vgrid = model.vgrid
     atmos = model.atmos
@@ -3474,7 +3477,7 @@ def step_aoba_model(
                 _lulcc_cg_body,
                 warmup_calls=0,
                 clone_outputs=False,
-                pool_tag="pre_rad_lulcc",
+                pool_tag=f"pre_rad_lulcc_{_m_cg_uid}",
             )
             (
                 model.maml_land.f_crop,
@@ -3942,7 +3945,7 @@ def step_aoba_model(
 
                                 _rs_out = run_cuda_graph_cached(
                                     _rs_key, _rs_in, _rad_stu_full_cg_body,
-                                    warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="rad_stu_full",
+                                    warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"rad_stu_full_{_m_cg_uid}",
                                 )
                                 q_rad_sub = _rs_out[0]
                                 sw1_dir_sub = _rs_out[1]
@@ -4797,7 +4800,7 @@ def step_aoba_model(
 
         _ps_out = run_cuda_graph_cached(
             _ps_key, _ps_in, _pre_sfc_maml_cg_body,
-            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="pre_sfc_maml_peat",
+            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"pre_sfc_maml_peat_{_m_cg_uid}",
         )
         _q_ps = 0
         if _do_maml_downscale:
@@ -5194,7 +5197,7 @@ def step_aoba_model(
 
             _wls_out = run_cuda_graph_cached(
                 _wls_key, _wls_in, _wls_cg_body,
-                warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="post_sfc_wet_lake_spray",
+                warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"post_sfc_wet_lake_spray_{_m_cg_uid}",
             )
             (
                 sfc_sub.w_liq_soil, sfc_sub.w_ice_soil, sfc_sub.t_soil, sfc_sub.w_root,
@@ -5751,7 +5754,7 @@ def step_aoba_model(
 
             _oc_out = run_cuda_graph_cached(
                 _oc_key, _oc_in, _oc_cpl_cg_body,
-                warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="post_sfc_river_irrig_coupler",
+                warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"post_sfc_river_irrig_coupler_{_m_cg_uid}",
             )
             (
                 t1_cell_before, m_ice_cell_before, swe_ice_cell_before,
@@ -7201,7 +7204,7 @@ def step_aoba_model(
                 f"super_hdyn_p{chem_phase}_k{k_eff}_t"
                 f"{int(has_dust_adv)}{int(has_aero_adv)}{int(has_o3_adv)}"
                 f"{int(has_nox_adv)}{int(has_co2_adv)}{int(has_iso_adv)}"
-                f"{'_rms' if _want_ac_rms else ''}"
+                f"{'_rms' if _want_ac_rms else ''}_{_m_cg_uid}"
             ),
         )
     else:
@@ -7900,7 +7903,7 @@ def step_aoba_model(
                     if can_use_cuda_graph(atmos.rho_d.device):
                         stu_pre_out = run_cuda_graph_cached(
                             stu_pre_key, stu_pre_in, _super_ossp_pre_student_body,
-                            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="ossp_pre_student",
+                            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_pre_student_{_m_cg_uid}",
                         )
                     else:
                         stu_pre_out = _super_ossp_pre_student_body(stu_pre_in)
@@ -8203,7 +8206,7 @@ def step_aoba_model(
                                 _tea_stream.wait_event(_ev_in_tea)
                                 _tea_out = run_cuda_graph_cached(
                                     _async_tea_key, _async_tea_in, _super_ossp_async_teacher_body,
-                                    warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="ossp_async_teacher",
+                                    warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_async_teacher_{_m_cg_uid}",
                                 )
                                 if _do_lt_async:
                                     _lt_tea_view = copy.copy(pool.crm)
@@ -8588,7 +8591,7 @@ def step_aoba_model(
                     )
                     ossp_t_out = run_cuda_graph_cached(
                         ossp_t_key, ossp_t_in, _super_ossp_pre_teacher_body,
-                        warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="ossp_pre_teacher",
+                        warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_pre_teacher_{_m_cg_uid}",
                     )
                     (
                         buoy_cell_pre_sd, x_all_sd, sub_maps_all_sd, exner_all_sd,
@@ -10324,7 +10327,7 @@ def step_aoba_model(
 
             _pt_out = run_cuda_graph_cached(
                 _pt_key, _opt_in_pt, _ossp_post_tile_cg_body,
-                warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="ossp_post_tile",
+                warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_post_tile_{_m_cg_uid}",
             )
             model.q_conv_diag, atmos.u_edge, rain_new, snow_new = _pt_out[:4]
             _oq_pt = 4
@@ -11380,7 +11383,7 @@ def step_aoba_model(
         )
         post_out = run_cuda_graph_cached(
             post_key, post_in, _super_post_esm_body,
-            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="super_post_esm",
+            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"super_post_esm_{_m_cg_uid}",
         )
         (
             _f_du_dep, _qdf, _qdc, _qdt,

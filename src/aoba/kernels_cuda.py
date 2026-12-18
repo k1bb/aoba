@@ -1170,8 +1170,10 @@ AOBA_GLOBAL AOBA_LAUNCH_BOUNDS2(384, 2) void crm_fast_uv_hevi_coop_tile8x8x6(
                         rho_dst[idx_l] = r_new;
                         Thm_dst[idx_l] = T_new;
                     }
-                    if (is_right_u) u_dst[idx_l] = sm_u[k64];
-                    if (is_top_v) v_dst[idx_l] = sm_v[k64];
+                    if (is_right_u || is_top_v) {
+                        u_dst[idx_l] = sm_u[k64];
+                        v_dst[idx_l] = sm_v[k64];
+                    }
                 }
                 dfz_above = dfz_below;
                 thm_w_above = thm_w_below_v;
@@ -2681,7 +2683,7 @@ def get_cuda_cache_dir(key_hash: str) -> Path:
     return target
 
 
-_CUDA_BACKEND_REV = "v20_fctk8_crmfct4_ogcmwarm2"
+_CUDA_BACKEND_REV = "v21_fp16fast_coop886_uvhalo"
 _CUDA_HASH_CACHE: dict[tuple[bool, int, int], tuple[str, str]] = {}
 
 

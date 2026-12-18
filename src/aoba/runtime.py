@@ -648,8 +648,8 @@ def get_obj_cuda_graph_uid(obj: Any) -> int:
 
 _CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
 _CUDA_GRAPH_MAX_ENTRIES: int = 128
-_CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, str], object] = {}
-_CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
+_CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, int, str], object] = {}
+_CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[tuple[int, int], object] = {}
 _CUDA_AUX_STREAMS: dict[tuple[int, str], object] = {}
 _CUDA_CAPTURE_STREAMS: dict[int, object] = {}
 _CUDA_HIGHRES_STREAMING_DEVS: set[int] = set()
@@ -787,7 +787,8 @@ def clear_cuda_graph_cache(device_index: int | None = None) -> None:
         for sk in [sk for sk in _CUDA_AUX_STREAMS if sk[0] == idx]:
             _CUDA_AUX_STREAMS.pop(sk, None)
         _CUDA_CAPTURE_STREAMS.pop(idx, None)
-        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(idx, None)
+        for tk in [tk for tk in _CUDA_GRAPH_TRAIN_POOL_BY_DEV if (isinstance(tk, tuple) and tk and tk[0] == idx) or tk == idx]:
+            _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(tk, None)
         import sys
 
         kp = sys.modules.get("aoba.kernels_physics")
