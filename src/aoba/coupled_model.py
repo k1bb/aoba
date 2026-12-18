@@ -2917,7 +2917,12 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
     dev = pend["dev"]
     ev_done = pend.get("ev_done")
     if ev_done is not None and dev.type == "cuda" and torch.cuda.is_available():
-        torch.cuda.current_stream(dev).wait_event(ev_done)
+        _cur_st_h = torch.cuda.current_stream(dev)
+        _cur_st_h.wait_event(ev_done)
+        _record_cuda_tensors_on_stream(
+            (pend.get("tea_out"), pend.get("lt_pre"), model.explicit_lightning, model.sparse_crm_pool),
+            _cur_st_h,
+        )
 
     from aoba.crm_self_distill import (
         compute_pool_org_invariants,
@@ -6420,7 +6425,12 @@ def step_aoba_model(
                     _run_ogcm_and_sync()
                 model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
                 if pending_ocean_stream is None:
-                    maybe_reclaim_device_cache(atm_dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+                    maybe_reclaim_device_cache(
+                        atm_dev,
+                        threshold_frac=0.68,
+                        release_transient_ws=(model.rad_cache.get("_pending_async_teacher") is None),
+                        ws_scope="all",
+                    )
                     if ocn_dev != atm_dev:
                         maybe_reclaim_device_cache(ocn_dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="ocean")
                 else:
@@ -8202,6 +8212,26 @@ def step_aoba_model(
                             pool._tea_ev_in = _ev_in_tea  # type: ignore[attr-defined]
                             pool._tea_ev_done = _ev_done_tea  # type: ignore[attr-defined]
                             _ev_in_tea.record(torch.cuda.current_stream(_dev_tea))
+                            from aoba.kernels import _CRM_WS_CACHE
+
+                            _dev_idx_tea = _dev_tea.index if _dev_tea.index is not None else 0
+                            _crm_ws_tea = [
+                                wv
+                                for wk, wv in _CRM_WS_CACHE.items()
+                                if isinstance(wk, tuple) and len(wk) >= 2 and wk[0] == "cuda" and wk[1] == _dev_idx_tea
+                            ]
+                            _record_cuda_tensors_on_stream(
+                                (
+                                    _async_tea_in,
+                                    model.explicit_lightning,
+                                    atmos.z_c,
+                                    atmos.dz_c,
+                                    mesh.area_cell,
+                                    pool.crm,
+                                    _crm_ws_tea,
+                                ),
+                                _tea_stream,
+                            )
                             with torch.cuda.stream(_tea_stream):
                                 _tea_stream.wait_event(_ev_in_tea)
                                 _tea_out = run_cuda_graph_cached(
@@ -10850,14 +10880,24 @@ def step_aoba_model(
         pending_2gpu_ocn = None
         if _defer_ocn_reclaim:
             _defer_ocn_reclaim = False
-            maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+            maybe_reclaim_device_cache(
+                atmos.rho_d.device,
+                threshold_frac=0.68,
+                release_transient_ws=(model.rad_cache.get("_pending_async_teacher") is None),
+                ws_scope="all",
+            )
             maybe_reclaim_device_cache(_p_ocn_dev, threshold_frac=0.68, release_transient_ws=True, ws_scope="ocean")
     if pending_ocean_stream is not None:
         torch.cuda.current_stream(atmos.rho_d.device).wait_stream(pending_ocean_stream)
         pending_ocean_stream = None
     if _defer_ocn_reclaim:
         _defer_ocn_reclaim = False
-        maybe_reclaim_device_cache(atmos.rho_d.device, threshold_frac=0.68, release_transient_ws=True, ws_scope="all")
+        maybe_reclaim_device_cache(
+            atmos.rho_d.device,
+            threshold_frac=0.68,
+            release_transient_ws=(model.rad_cache.get("_pending_async_teacher") is None),
+            ws_scope="all",
+        )
 
     _do_nox = bool(cfg.enable_red_sprites) or float(cfg.z_top) >= 68000.0
     _do_o3 = str(cfg.o3_mode).strip().lower() == "prognostic"

@@ -3581,6 +3581,7 @@ def test_stage3_chem_fct_stride_passive_tracer_mass_conservation(device: str, nz
         o3_mode="prognostic",
         enable_fp16_fast_dynamics=True,
     )
+    from aoba.coupled_model import harvest_pending_async_teacher
     from aoba.runtime import clear_cuda_graph_cache
 
     expected_acc = [1, 0, 1, 0]
@@ -3590,6 +3591,7 @@ def test_stage3_chem_fct_stride_passive_tracer_mass_conservation(device: str, nz
         m_s1 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=1), device=device)
         for _ in range(4):
             step_aoba_model(m_s1, compute_diagnostics=False)
+        harvest_pending_async_teacher(m_s1)
         assert m_s1.ozone is not None
         w_col_1 = m_s1.atmos.rho_d * m_s1.atmos.dz_c * m_s1.mesh.area_cell.unsqueeze(0)
         o3_mass_1 = (m_s1.ozone.o3_vmr * w_col_1).sum().item()
@@ -3601,6 +3603,7 @@ def test_stage3_chem_fct_stride_passive_tracer_mass_conservation(device: str, nz
         for step_idx in range(4):
             step_aoba_model(m_s2, compute_diagnostics=False)
             assert int(m_s2.rad_cache.get("_chem_k_acc", -1)) == expected_acc[step_idx]
+        harvest_pending_async_teacher(m_s2)
 
         assert m_s2.ozone is not None
         assert m_s2.aerosols is not None

@@ -1156,14 +1156,16 @@ def run_ossp_teacher_3d_lightning_only(
                 diag_i.flash_tot_cell, diag_i.flash_cg_cell, diag_i.n_dep_lnox_sub, diag_i.n_dep_lnox_cell,
             ] + st_res
 
+        _lt_uid = get_obj_cuda_graph_uid(explicit_state) if explicit_state is not None else get_obj_cuda_graph_uid(teacher_crm)
         _cg_key = (
             "ossp_teacher_3d_lt_only",
+            _lt_uid,
             nz, int(z_c_host.shape[1]), n_t, ny_full, nx_full,
             use_explicit, _opt_flags, round(float(dx_crm), 4), round(float(dt), 6), dtype,
         )
         _out = run_cuda_graph_cached(
             _cg_key, _in_t, _tea_3d_lt_body,
-            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag="ossp_teacher_lt_only",
+            warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_teacher_lt_only_{_lt_uid}",
         )
         if use_explicit:
             assert explicit_state is not None
