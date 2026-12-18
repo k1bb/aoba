@@ -1575,3 +1575,104 @@ def step_socioecon_annual(
         "sai_so2_tgyr": state.sai_so2_glob_tgyr,
         "mig_sum_err": float(np.sum(pop_after_mig - pop_post_nat)),
     }
+
+
+def build_hesm_telemetry_dict(
+    state: SocioEconState,
+    mesh: Any,
+    *,
+    year: int | None = None,
+    urban_pop_density_km2: float = 300.0,
+) -> dict[str, Any]:
+    """Assemble compact JSON-serializable HESM summary for AOBA Studio live monitoring."""
+    k = int(state.n_nations)
+    pop_np = np.maximum(_to_cpu64(state.population).numpy(), 0.0)
+    gdp_np = np.maximum(_to_cpu64(state.gdp_cell).numpy(), 0.0)
+    area_km2 = np.maximum(_to_cpu64(mesh.area_cell).numpy() * 1.0e-6, 1.0)
+    nid_np = _to_cpu64(state.nation_id).to(torch.int64).numpy()
+    omega_np = _to_cpu64(state.tfp_climate_mult).numpy()
+    depr_np = _to_cpu64(state.capital_disaster_depr).numpy()
+    pop_dens = pop_np / area_km2
+    is_urban = (nid_np >= 0) & (pop_dens >= float(urban_pop_density_km2))
+    tot_pop = max(float(np.sum(pop_np)), 1.0)
+    urban_pop = float(np.sum(pop_np[is_urban])) if is_urban.any() else 0.0
+
+    gmeta = state.governance_meta or {}
+    turned_set = set(int(i) for i in gmeta.get("last_turnovers", []))
+    cbam_q = float(sum(float(state.bargaining_power_w[b]) for b in range(k) if state.levers.join_cbam[b]))
+    sai_ban_q = float(sum(float(state.bargaining_power_w[b]) for b in range(k) if state.levers.sai_moratorium_vote[b]))
+
+    nations: list[dict[str, Any]] = []
+    for b in range(k):
+        mask = nid_np == b
+        p_b = float(state.nation_pop[b]) if b < len(state.nation_pop) else float(np.sum(pop_np[mask]))
+        y_b = float(state.nation_gdp[b]) if b < len(state.nation_gdp) else float(np.sum(gdp_np[mask]))
+        u_b = float(np.sum(pop_np[mask & is_urban])) / max(p_b, 1.0) if mask.any() else 0.0
+        om_b = float(np.sum(omega_np[mask] * pop_np[mask]) / max(float(np.sum(pop_np[mask])), 1.0)) if mask.any() else 1.0
+        dp_b = float(np.mean(depr_np[mask])) if mask.any() else 0.0
+        g_hist = state.history_nation.get("gdp_growth", [[]])[b] if b < len(state.history_nation.get("gdp_growth", [])) else []
+        hw_hist = state.history_nation.get("heatwave_days", [[]])[b] if b < len(state.history_nation.get("heatwave_days", [])) else []
+        nations.append({
+            "id": b,
+            "persona": str(state.nation_personas[b]),
+            "approval": round(float(state.voter_approval[b]), 4),
+            "turned_over": bool(b in turned_set),
+            "power_w": round(float(state.bargaining_power_w[b]), 5),
+            "pop_million": round(p_b * 1.0e-6, 3),
+            "urban_share": round(u_b, 4),
+            "gdp_tusd": round(y_b, 4),
+            "gdp_pc_kusd": round((y_b * 1.0e12 / max(p_b, 1.0)) * 1.0e-3, 2),
+            "gdp_growth": round(float(g_hist[-1]) if g_hist else 0.0, 4),
+            "food_inflation": round(float(state.nation_food_inflation[b]), 4),
+            "energy_inflation": round(float(state.nation_energy_inflation[b]), 4),
+            "tfp_mult_omega": round(om_b, 4),
+            "disaster_depr": round(dp_b, 5),
+            "heatwave_days": round(float(hw_hist[-1]) if hw_hist else 0.0, 1),
+            "co2_pgc_yr": round(float(state.nation_co2_pgc_yr[b]), 4),
+            "ndc_target_frac": round(float(state.levers.ndc_target_frac[b]), 4),
+            "ndc_compliance": round(float(state.nation_ndc_compliance[b]), 3),
+            "join_cbam": bool(state.levers.join_cbam[b]),
+            "climate_finance_rate": round(float(state.levers.climate_finance_rate[b]), 5),
+            "sai_so2_tg_yr": round(float(state.levers.sai_so2_tg_yr[b]), 3),
+            "sai_moratorium_vote": bool(state.levers.sai_moratorium_vote[b]),
+            "carbon_tax_usd_tco2": round(float(state.levers.carbon_tax_usd_tco2[b]), 2),
+            "energy_invest_weights": [round(float(x), 4) for x in state.levers.energy_invest_weights[b]],
+            "clean_subsidy_rate": round(float(state.levers.clean_subsidy_rate[b]), 4),
+            "fossil_subsidy_rate": round(float(state.levers.fossil_subsidy_rate[b]), 4),
+            "desulfurization_rate": round(float(state.levers.desulfurization_rate[b]), 4),
+            "adaptation_invest_rate": round(float(state.levers.adaptation_invest_rate[b]), 4),
+            "ag_expansion_rate": round(float(state.levers.ag_expansion_rate[b]), 4),
+            "irrigation_intensity": round(float(state.levers.irrigation_intensity[b]), 4),
+            "fertilizer_intensity": round(float(state.levers.fertilizer_intensity[b]), 4),
+        })
+
+    return {
+        "enabled": True,
+        "year": int(state.annual_year_count if year is None else year),
+        "last_governance_year": int(state.last_governance_year),
+        "n_nations": k,
+        "governance_mode": str(gmeta.get("mode", gmeta.get("backend", "heuristic"))),
+        "backend_used": str(gmeta.get("backend_used", gmeta.get("backend", "heuristic"))),
+        "seed": int(gmeta.get("seed", 42)),
+        "inference_calls": int(gmeta.get("inference_calls", 0)),
+        "fallback_count": int(gmeta.get("fallback_count", 0)),
+        "global_pop_billion": round(float(np.sum(pop_np)) * 1.0e-9, 4),
+        "global_gdp_tusd": round(float(np.sum(gdp_np)), 3),
+        "emis_co2_pgc_yr": round(float(state.emis_co2_glob_pgc_yr), 4),
+        "emis_ch4_tgyr": round(float(state.emis_ch4_glob_tgyr), 3),
+        "emis_n2o_tgnyr": round(float(state.emis_n2o_glob_tgn_yr), 3),
+        "fossil_reserve_coal_pgc": round(float(state.fossil_reserve_coal_pgc), 2),
+        "fossil_reserve_oilgas_pgc": round(float(state.fossil_reserve_oilgas_pgc), 2),
+        "tech_unit_cost": [round(float(x), 4) for x in state.tech_unit_cost],
+        "cbam_quorum_weight": round(cbam_q, 4),
+        "cbam_active": bool(cbam_q >= CLUB_QUORUM_WEIGHT or state.cbam_active),
+        "sai_ban_weight": round(sai_ban_q, 4),
+        "sai_moratorium_active": bool(sai_ban_q >= CLUB_QUORUM_WEIGHT),
+        "sai_deployed_tg_so2_yr": round(float(state.sai_so2_glob_tgyr), 3),
+        "urban_threshold_km2": float(urban_pop_density_km2),
+        "urban_cells_count": int(np.sum(is_urban)),
+        "urban_pop_share": round(urban_pop / tot_pop, 4),
+        "nations": nations,
+        "latest_cop_summit": gmeta.get("latest_cop_summit"),
+        "event_log": list(gmeta.get("event_log", []))[-16:],
+    }

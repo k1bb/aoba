@@ -43,6 +43,9 @@ REQUIRED_MODULES: tuple[tuple[str, str], ...] = (
     ("zarr", "zarr>=3.0.8"),
     ("netCDF4", "netcdf4>=1.6"),
     ("matplotlib", "matplotlib>=3.7"),
+    ("transformers", "transformers>=4.50"),
+    ("safetensors", "safetensors>=0.4"),
+    ("huggingface_hub", "huggingface-hub>=0.27"),
 )
 OPTIONAL_MODULES: tuple[tuple[str, str], ...] = (
     ("cartopy", "cartopy"),
@@ -131,6 +134,20 @@ def fetch_earth2014(*, prefer_wget: bool = False, include_ret: bool = False) -> 
     return target_dir
 
 
+def fetch_local_gemma(*, model_spec: str = "") -> Path | None:
+    """Verify and prefetch open local Gemma weights for offline HESM governance."""
+    print("\n=== [Step 2b/5] Verifying / Caching Local Gemma Weights (HESM) ===", flush=True)
+    from aoba.llm_governance import DEFAULT_GEMMA_REPO_ID, ensure_local_gemma_model
+
+    target_spec = model_spec or DEFAULT_GEMMA_REPO_ID
+    cached = ensure_local_gemma_model(target_spec, auto_download=True, verbose=True)
+    if cached is not None:
+        print(f"  [OK] Local Gemma cached at {cached}", flush=True)
+    else:
+        print("  [WARN] Local Gemma download skipped/unavailable; HESM falls back cleanly to heuristic mode.", flush=True)
+    return cached
+
+
 def run_test_suites() -> None:
     """Run all AOBA unit & integration verification tests."""
     print("\n=== [Step 4/5] Running AOBA Verification Test Suites ===", flush=True)
@@ -141,6 +158,7 @@ def run_test_suites() -> None:
         "tests/test_phase2_phase3_global.py",
         "tests/test_params_and_gui.py",
         "tests/test_autotune.py",
+        "tests/test_socioecon_hesm.py",
     ]
     env = _subprocess_env()
     for t in tests:
@@ -182,6 +200,7 @@ def main() -> None:
     parser.add_argument("--editable", action="store_true", help="Run `pip install --no-build-isolation --no-deps -e .`")
     parser.add_argument("--wget", action="store_true", help="Prefer external `wget` CLI if available when downloading Earth2014")
     parser.add_argument("--include-ret", action="store_true", help="Also download optional Earth2014.RET2014.5min.geod.bin")
+    parser.add_argument("--skip-gemma", action="store_true", help="Skip downloading default local Gemma weights for HESM")
     parser.add_argument("--skip-autotune", action="store_true", help="Skip hardware autotuning step")
     parser.add_argument("--skip-tests", action="store_true", help="Skip unit/integration test suites")
     parser.add_argument("--skip-smoke", action="store_true", help="Skip Earth2014 global smoke test run")
@@ -192,6 +211,8 @@ def main() -> None:
 
     check_dependencies(install_missing=args.install_deps, editable=args.editable)
     fetch_earth2014(prefer_wget=args.wget, include_ret=args.include_ret)
+    if not args.skip_gemma:
+        fetch_local_gemma()
     if (not args.skip_autotune) or args.autotune or args.force_autotune:
         print("\n=== [Step 3/5] Hardware Autotuning (Kernel & Backend Benchmarking) ===", flush=True)
         from aoba.autotune import run_autotune

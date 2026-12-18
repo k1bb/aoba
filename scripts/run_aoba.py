@@ -3682,10 +3682,29 @@ def _write_live_preview_atomic(
         for oi, ok in enumerate(ocn_keys):
             save_payload[ok] = ocn_np[oi]
 
+    hesm_payload: dict[str, Any] | None = None
+    if getattr(model, "socioecon", None) is not None and model.socioecon.n_nations > 0:
+        from aoba.socioecon import build_hesm_telemetry_dict
+
+        se = model.socioecon
+        save_payload["nation_id"] = se.nation_id.detach().cpu().numpy().astype(np.int16)
+        area_km2_t = torch.clamp(mesh.area_cell.detach().cpu().to(torch.float64) * 1.0e-6, min=1.0)
+        pop_64 = se.population.detach().cpu().to(torch.float64)
+        save_payload["pop_density_km2"] = (pop_64 / area_km2_t).numpy().astype(np.float32)
+        save_payload["tfp_climate_level_mult"] = se.tfp_climate_mult.detach().cpu().numpy().astype(np.float32)
+        hesm_payload = build_hesm_telemetry_dict(se, mesh, year=int(year))
+
     def _do_disk_write() -> None:
         tmp_path = out_path.with_name(f".{out_path.name}.tmp.npz")
         np.savez(tmp_path, **save_payload)
         os.replace(tmp_path, out_path)
+        if hesm_payload is not None:
+            import json as _json
+
+            hesm_p = out_path.parent / "hesm_live.json"
+            hesm_tmp = out_path.parent / ".hesm_live.json.tmp"
+            hesm_tmp.write_text(_json.dumps(hesm_payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(hesm_tmp, hesm_p)
 
     if async_write:
         with _PREVIEW_THREAD_LOCK:

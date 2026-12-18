@@ -308,7 +308,7 @@ class AOBAConfig:
     cop_period_yr: int = 4                   # Quadrennial 2-round COP negotiation summit period [yr]
     power_weights: tuple[float, float, float] = (0.50, 0.35, 0.15)  # Bargaining weights (population, GDP, energy)
     socioecon_recluster_period_yr: int = 0   # Optional long-period nation border re-clustering interval [yr] (0=fixed borders)
-    gemma_model_path: str = ""               # Optional offline GGUF / local HF path or "ollama:<tag>" for Gemma national bots
+    gemma_model_path: str = ""               # Local HF repo/dir, GGUF, "ollama:<tag>", or "" (auto-cached Gemma 3 1B)
     gemma_seed: int = 42                     # Deterministic PRNG / LLM sampling seed for governance reproducibility
     _explicit_keys: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
@@ -11562,7 +11562,7 @@ def step_aoba_model(
             model.socioecon.governance_meta["_year_elapsed_sec"] = 0.0
             _gov_cb = model.socioecon.governance_meta.get("_cached_gov_cb")
             if _gov_cb is None:
-                _gov_cb = make_governance_callback(cfg)
+                _gov_cb = make_governance_callback(cfg, device=str(mesh.area_cell.device))
                 model.socioecon.governance_meta["_cached_gov_cb"] = _gov_cb
             step_socioecon_annual(
                 model.socioecon,

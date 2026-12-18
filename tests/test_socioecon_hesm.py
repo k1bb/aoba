@@ -461,3 +461,176 @@ for (const p of ["docs/formulation_hesm.md", "docs/formulation_hesm_ja.md"]) {
 """
         proc = subprocess.run(["node", "-e", js], cwd=str(_REPO_ROOT), capture_output=True, text=True)
         assert proc.returncode == 0, f"HESM doc Studio LaTeX render failed: {proc.stderr}"
+
+
+def test_gemma_cache_resolution_offline_fallback_and_real_local_inference(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify AOBA_GEMMA_CACHE_DIR / AOBA_DATA_DIR resolution, offline fallback, and cached Gemma inference."""
+    from aoba.llm_governance import (
+        DEFAULT_GEMMA_REPO_ID,
+        DOMESTIC_JSON_SCHEMA,
+        LocalGemmaBackend,
+        ensure_local_gemma_model,
+        resolve_gemma_models_root,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        monkeypatch.setenv("AOBA_GEMMA_CACHE_DIR", str(tmp_path / "custom_models"))
+        assert resolve_gemma_models_root() == (tmp_path / "custom_models")
+
+        monkeypatch.delenv("AOBA_GEMMA_CACHE_DIR", raising=False)
+        monkeypatch.setenv("AOBA_DATA_DIR", str(tmp_path / "cluster_data"))
+        assert resolve_gemma_models_root() == (tmp_path / "cluster_data" / "models")
+
+        # Offline flag prevents network calls and returns None when cache is unpopulated
+        monkeypatch.setenv("AOBA_GEMMA_OFFLINE", "1")
+        assert ensure_local_gemma_model("", auto_download=True) is None
+        be_off = LocalGemmaBackend("local_gemma", "", seed=42, device="cpu")
+        assert be_off.backend_used == "heuristic"
+        assert be_off.infer_json("{}", DOMESTIC_JSON_SCHEMA) is None
+
+    # Restore default env and exercise real Gemma inference if default weights are cached locally
+    monkeypatch.delenv("AOBA_GEMMA_CACHE_DIR", raising=False)
+    monkeypatch.delenv("AOBA_DATA_DIR", raising=False)
+    monkeypatch.delenv("AOBA_GEMMA_OFFLINE", raising=False)
+    cached_default = ensure_local_gemma_model(DEFAULT_GEMMA_REPO_ID, auto_download=False)
+    if cached_default is not None:
+        be_live = LocalGemmaBackend("local_gemma", "", seed=42)
+        assert be_live.backend_used.startswith("transformers_local:")
+        sample_p = (
+            '{"nation_id": 0, "persona": "technocratic_adapt", "gdp_growth": 0.02, '
+            '"food_inflation": 0.03, "energy_inflation": 0.03, "disaster_depr": 0.01, '
+            '"heatwave_days": 8.0, "current_carbon_tax_usd_tco2": 10.0, '
+            '"current_energy_weights": [0.25, 0.25, 0.35, 0.15]}'
+        )
+        out = be_live.infer_json(sample_p, DOMESTIC_JSON_SCHEMA)
+        assert be_live.inference_calls == 1
+        assert isinstance(out, dict) and be_live.fallback_count == 0
+
+
+def test_hesm_gui_borders_urban_and_monitor_endpoints() -> None:
+    """Verify HESM telemetry builder, RGB national border & urban rasters, and Studio GUI endpoints."""
+    import base64
+    import http.server
+    import json as _json
+    import threading
+    import urllib.request
+
+    gui_dir = _REPO_ROOT / "scripts"
+    if str(gui_dir) not in sys.path:
+        sys.path.insert(0, str(gui_dir))
+    import aoba_config_gui as gui_mod  # type: ignore
+
+    from aoba.llm_governance import DEFAULT_GEMMA_REPO_ID, make_governance_callback
+    from aoba.socioecon import build_hesm_telemetry_dict
+
+    cfg = AOBAConfig(
+        glevel=2, nz=8, crm_nx=2, crm_ny=1, crm_sfc_tiles=0, ocean_glevel=0, ocean_nz=8,
+        planet_preset="pangaea", use_earth2014=False, rad_scheme="four_band",
+        enable_crm_self_distill=False, enable_rad_self_distill=False,
+        enable_socioecon=True, socioecon_n_nations=6, governance_mode="heuristic",
+        gemma_seed=42, dt_host=720.0,
+    )
+    model = init_aoba_model(cfg, device="cpu")
+    assert model.socioecon is not None and model.socioecon.n_nations >= 2
+
+    # Boost one land cell above 1000 persons/km^2 so urban cluster (>300/km^2) is populated cleanly
+    land_idx = torch.nonzero(model.mesh.surf_type == SURF_LAND, as_tuple=False).reshape(-1)
+    assert int(land_idx.numel()) >= 4
+    pop_np = model.socioecon.population.numpy().copy()
+    area_km2 = model.mesh.area_cell.numpy() * 1.0e-6
+    hot_i = int(land_idx[0].item())
+    pop_np[hot_i] = 1200.0 * max(float(area_km2[hot_i]), 1.0)
+    model.socioecon.population = torch.as_tensor(pop_np, dtype=model.socioecon.population.dtype)
+
+    # Trigger Year-4 COP summit so round1/round2 negotiation log is populated
+    step_socioecon_annual(
+        model.socioecon,
+        model.mesh,
+        cfg,
+        dt_yr=1.0,
+        governance_callback=make_governance_callback(cfg, device="cpu"),
+    )
+    model.socioecon.annual_year_count = 3
+    step_socioecon_annual(
+        model.socioecon,
+        model.mesh,
+        cfg,
+        dt_yr=1.0,
+        governance_callback=make_governance_callback(cfg, device="cpu"),
+    )
+
+    telem = build_hesm_telemetry_dict(model.socioecon, model.mesh, year=4)
+    assert telem["enabled"] is True
+    assert telem["urban_cells_count"] >= 1
+    assert len(telem["nations"]) == model.socioecon.n_nations
+    assert telem["latest_cop_summit"] is not None
+    assert len(telem["latest_cop_summit"]["round2"]) == model.socioecon.n_nations
+
+    # Verify CPUGlobePreviewEngine regridder generates borders + urban city-light rasters
+    eng = gui_mod.CPUGlobePreviewEngine()
+    lat_deg = np.rad2deg(model.mesh.lat_cell.numpy()).astype(np.float32)
+    lon_deg = np.rad2deg(model.mesh.lon_cell.numpy()).astype(np.float32)
+    nid_arr = model.socioecon.nation_id.numpy().astype(np.int16)
+    pd_arr = (model.socioecon.population.numpy() / np.maximum(area_km2, 1.0)).astype(np.float32)
+    raster = eng.regrid_fields(
+        lat_deg,
+        lon_deg,
+        np.full_like(lat_deg, 15.0),
+        np.full_like(lat_deg, 2.0),
+        np.full_like(lat_deg, 2.5),
+        model.mesh.surf_type.numpy().astype(np.int8),
+        nation_id=nid_arr,
+        pop_density_km2=pd_arr,
+    )
+    for key in ("nation_id_b64", "border_b64", "urban_b64", "pop_dens_b64"):
+        assert key in raster, f"Missing HESM raster key: {key}"
+    border_bytes = np.frombuffer(base64.b64decode(raster["border_b64"]), dtype=np.uint8)
+    urban_bytes = np.frombuffer(base64.b64decode(raster["urban_b64"]), dtype=np.uint8)
+    assert int(np.sum(border_bytes == 1)) > 0, "Expected terrestrial national borders on Pangaea"
+    assert int(np.max(urban_bytes)) > 40, "Expected elevated urban density mask on boosted city cell"
+
+    # Verify /api/hesm/status and /api/monitor/snapshot serving hesm_live.json + live_preview.npz
+    run_aoba_dir = _REPO_ROOT / "scripts"
+    if str(run_aoba_dir) not in sys.path:
+        sys.path.insert(0, str(run_aoba_dir))
+    import run_aoba as runner_mod  # type: ignore
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_p = Path(tmpdir)
+        runner_mod._write_live_preview_atomic(
+            model, out_p / "live_preview.npz", 2000, 1.0, 1.0, 0.5, async_write=False
+        )
+        assert (out_p / "hesm_live.json").is_file()
+
+        srv = gui_mod.create_gui_server(gui_mod.default_toml_path(), host="127.0.0.1", port=0)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
+            assert "hesm-monitor-card" in html and "hima-borders" in html and "hima-urban" in html
+
+            st_hesm = _json.loads(urllib.request.urlopen(f"{base}/api/hesm/status").read().decode("utf-8"))
+            assert st_hesm["ok"] is True and st_hesm["default_repo"] == DEFAULT_GEMMA_REPO_ID
+
+            import urllib.parse
+
+            mon = _json.loads(
+                urllib.request.urlopen(
+                    f"{base}/api/monitor/snapshot?out_dir={urllib.parse.quote(str(out_p))}&source=live"
+                ).read().decode("utf-8")
+            )
+            assert mon["ok"] is True
+            assert mon["hesm"] is not None and mon["hesm"]["urban_cells_count"] >= 1
+            assert "border_b64" in mon["raster"] and "urban_b64" in mon["raster"]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    import pytest as _pytest
+
+    raise SystemExit(_pytest.main([__file__, "-v"]))

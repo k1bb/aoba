@@ -25,6 +25,8 @@ AOBA HESM Formulation Reference: docs/formulation_hesm_ja.md / docs/formulation_
 
 from __future__ import annotations
 
+import argparse
+import fcntl
 import json
 import math
 import os
@@ -36,6 +38,7 @@ import urllib.request
 
 import numpy as np
 
+from aoba.runtime import get_cache_dir, get_device
 from aoba.socioecon import (
     CLUB_QUORUM_WEIGHT,
     PERSONAS,
@@ -103,20 +106,16 @@ def extract_json_object(raw_text: str) -> dict[str, Any] | None:
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None
     s = raw_text.strip()
-    try:
-        obj = json.loads(s)
-        if isinstance(obj, dict):
-            return obj
-    except Exception:
-        pass
-    m = re.search(r"\{[\s\S]*\}", s)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(s):
+        if ch == "{":
+            try:
+                obj, _ = decoder.raw_decode(s, i)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                continue
+    return None
 
 
 def update_myopic_voter_approval(
@@ -279,19 +278,104 @@ def build_cop_round2_prompt(
     return json.dumps(payload, ensure_ascii=False)
 
 
+DEFAULT_GEMMA_REPO_ID = "unsloth/gemma-3-1b-it"
+
+
+def resolve_gemma_models_root() -> Path:
+    """Resolve user/cluster cache root for local HESM Gemma weights (never inside Git repo)."""
+    env_dir = os.environ.get("AOBA_GEMMA_CACHE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    data_dir = os.environ.get("AOBA_DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir).expanduser() / "models"
+    return get_cache_dir("models")
+
+
+def _has_local_hf_weights(d: Path) -> bool:
+    return (
+        d.is_dir()
+        and (d / "config.json").is_file()
+        and any(d.glob("*.safetensors"))
+    )
+
+
+def ensure_local_gemma_model(
+    model_spec: str = "",
+    *,
+    auto_download: bool = True,
+    verbose: bool = False,
+) -> Path | None:
+    """Resolve or atomically prefetch an open un-gated local Gemma HuggingFace model snapshot.
+
+    Uses `DEFAULT_GEMMA_REPO_ID` (`unsloth/gemma-3-1b-it`) when `model_spec` is empty so fresh
+    `uv` environments or offline ES4 compute nodes work with zero tokens or manual setup once cached.
+    """
+    spec = str(model_spec or "").strip() or DEFAULT_GEMMA_REPO_ID
+    local_candidate = Path(spec).expanduser()
+    if _has_local_hf_weights(local_candidate) or (local_candidate.is_file() and spec.lower().endswith(".gguf")):
+        return local_candidate
+
+    # Only HuggingFace repo IDs (`org/model`) map into the managed models cache directory
+    if "/" not in spec or spec.startswith(("/", "./", "../", "~")):
+        return None
+
+    models_root = resolve_gemma_models_root()
+    models_root.mkdir(parents=True, exist_ok=True)
+    cache_dir = models_root / spec.replace("/", "--")
+    if _has_local_hf_weights(cache_dir):
+        return cache_dir
+
+    if not auto_download or os.environ.get("AOBA_GEMMA_OFFLINE", "0").strip() == "1":
+        return None
+
+    lock_path = models_root / f".{cache_dir.name}.lock"
+    with open(lock_path, "w", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        if _has_local_hf_weights(cache_dir):
+            return cache_dir
+        try:
+            from huggingface_hub import snapshot_download  # type: ignore
+
+            if verbose:
+                print(f"Downloading open local Gemma weights ({spec}) to {cache_dir}...", flush=True)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            snapshot_download(
+                repo_id=spec,
+                local_dir=str(cache_dir),
+                allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt"],
+            )
+            if _has_local_hf_weights(cache_dir):
+                return cache_dir
+        except Exception as exc:
+            if verbose:
+                print(f"[AOBA Warning] Failed to cache local Gemma weights '{spec}' ({exc}).", flush=True)
+            return None
+    return None
+
+
 class LocalGemmaBackend:
     """Offline quantized Gemma JSON-inference wrapper with zero external API access."""
 
-    def __init__(self, mode: str, model_path: str, seed: int) -> None:
+    def __init__(
+        self,
+        mode: str,
+        model_path: str,
+        seed: int,
+        *,
+        device: str | None = None,
+    ) -> None:
         self.requested_mode = str(mode or "heuristic").strip().lower()
         self.model_path = str(model_path or os.environ.get("AOBA_GEMMA_GGUF_PATH", "")).strip()
         self.seed = int(seed)
+        self.preferred_device = device
         self.backend_used = "heuristic"
         self.fallback_count = 0
         self.inference_calls = 0
         self._llama: Any = None
         self._hf_tok: Any = None
         self._hf_mod: Any = None
+        self._hf_device: Any = None
         self._ollama_tag: str = ""
 
         if self.requested_mode == "local_gemma":
@@ -318,21 +402,41 @@ class LocalGemmaBackend:
                 return
             except Exception:
                 self._llama = None
-        if mp:
+
+        local_dir = ensure_local_gemma_model(mp, auto_download=True)
+        if local_dir is not None and _has_local_hf_weights(local_dir):
             try:
                 import torch
                 from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
 
+                dev = get_device(self.preferred_device)
+                if dev.type == "cuda" and torch.cuda.is_available():
+                    dtype = torch.bfloat16
+                elif dev.type == "mps" and torch.backends.mps.is_available():
+                    dtype = torch.float16
+                else:
+                    dtype = torch.float32
                 torch.manual_seed(self.seed)
-                tok = AutoTokenizer.from_pretrained(mp, local_files_only=True)
-                mod = AutoModelForCausalLM.from_pretrained(mp, local_files_only=True)
+                tok = AutoTokenizer.from_pretrained(str(local_dir), local_files_only=True)
+                try:
+                    mod = AutoModelForCausalLM.from_pretrained(
+                        str(local_dir), local_files_only=True, dtype=dtype
+                    )
+                except TypeError:
+                    mod = AutoModelForCausalLM.from_pretrained(
+                        str(local_dir), local_files_only=True, torch_dtype=dtype
+                    )
+                mod = mod.to(dev)
+                mod.eval()
                 self._hf_tok = tok
                 self._hf_mod = mod
-                self.backend_used = "transformers_local"
+                self._hf_device = dev
+                self.backend_used = f"transformers_local:{local_dir.name}:{dev.type}"
                 return
             except Exception:
                 self._hf_tok = None
                 self._hf_mod = None
+                self._hf_device = None
 
     def infer_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any] | None:
         """Run offline JSON-constrained Gemma inference; return None on unavailability/failure."""
@@ -363,15 +467,63 @@ class LocalGemmaBackend:
                 import torch
 
                 torch.manual_seed(self.seed)
-                enc = self._hf_tok(prompt, return_tensors="pt", truncation=True, max_length=1536)
-                with torch.no_grad():
+                props = schema.get("properties", {})
+                tmpl_obj: dict[str, Any] = {}
+                for req_k in schema.get("required", []):
+                    p_info = props.get(req_k, {})
+                    p_type = p_info.get("type", "number")
+                    if p_type == "array":
+                        n_it = max(1, int(p_info.get("minItems", 4)))
+                        tmpl_obj[req_k] = [round(1.0 / n_it, 3)] * n_it
+                    elif p_type == "boolean":
+                        tmpl_obj[req_k] = True
+                    elif p_type == "string":
+                        tmpl_obj[req_k] = "concise diplomatic stance"
+                    elif req_k == "carbon_tax_usd_tco2":
+                        tmpl_obj[req_k] = 15.0
+                    elif req_k == "sai_so2_tg_yr":
+                        tmpl_obj[req_k] = 0.0
+                    elif req_k == "ndc_target_frac":
+                        tmpl_obj[req_k] = 0.25
+                    else:
+                        tmpl_obj[req_k] = 0.05
+                schema_json = json.dumps(tmpl_obj, separators=(",", ":"), ensure_ascii=False)
+                msg = (
+                    "Output ONLY ONE compact valid JSON object matching the exact keys and JSON types "
+                    "of the schema template below (choose values appropriate for your nation's persona, "
+                    "macroeconomic indicators, and climate hazards; energy_invest_weights must sum to 1.0).\n"
+                    f"Template: {schema_json}\n"
+                    + prompt
+                )
+                prefill = "{"
+                if getattr(self._hf_tok, "chat_template", None):
+                    formatted = self._hf_tok.apply_chat_template(
+                        [{"role": "user", "content": msg}],
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    ) + prefill
+                else:
+                    formatted = msg + "\n" + prefill
+                enc = self._hf_tok(formatted, return_tensors="pt", truncation=True, max_length=1536)
+                if self._hf_device is not None:
+                    enc = {k: v.to(self._hf_device) for k, v in enc.items()}
+                with torch.inference_mode():
                     out_ids = self._hf_mod.generate(
                         **enc,
-                        max_new_tokens=200,
+                        max_new_tokens=280,
                         do_sample=False,
+                        pad_token_id=self._hf_tok.eos_token_id,
                     )
-                gen_txt = self._hf_tok.decode(out_ids[0][enc["input_ids"].shape[1]:], skip_special_tokens=True)
-                return extract_json_object(gen_txt)
+                gen_txt = prefill + self._hf_tok.decode(
+                    out_ids[0][enc["input_ids"].shape[1]:], skip_special_tokens=True
+                )
+                obj = extract_json_object(gen_txt)
+                req = schema.get("required", [])
+                n_matched = sum(1 for r in req if isinstance(obj, dict) and r in obj)
+                if obj is None or n_matched < max(1, min(3, len(req))):
+                    self.fallback_count += 1
+                    return None
+                return obj
             except Exception:
                 self.fallback_count += 1
                 return None
@@ -618,31 +770,118 @@ def evaluate_governance_cycle(
         for b in range(k):
             p_dom = build_domestic_prompt(state, b)
             last_dom_prompts.append(p_dom)
-            obj = backend.infer_json(p_dom, DOMESTIC_JSON_SCHEMA)
-            if obj is None or not all(req in obj for req in DOMESTIC_JSON_SCHEMA["required"]):
-                obj = _heuristic_domestic_json(state, b)
-            _apply_domestic_json(proposed, b, obj)
+            base_dom = _heuristic_domestic_json(state, b)
+            raw_obj = backend.infer_json(p_dom, DOMESTIC_JSON_SCHEMA)
+            if isinstance(raw_obj, dict):
+                for rk in DOMESTIC_JSON_SCHEMA["required"]:
+                    if rk in raw_obj:
+                        base_dom[rk] = raw_obj[rk]
+            _apply_domestic_json(proposed, b, base_dom)
 
     # 3. Quadrennial 2-round COP Summit cycle
     cop_ran = False
     r2_prompts: list[str] = []
+    r1_summary: list[dict[str, Any]] = []
+    r2_summary: list[dict[str, Any]] = []
     if year_idx % cop_p == 0:
         cop_ran = True
         r1_list: list[dict[str, Any]] = []
         for b in range(k):
             p_r1 = build_cop_round1_prompt(state, b)
-            obj_r1 = backend.infer_json(p_r1, COP_JSON_SCHEMA)
-            if obj_r1 is None or not all(req in obj_r1 for req in COP_JSON_SCHEMA["required"]):
-                obj_r1 = _heuristic_cop_round1_json(state, b)
+            obj_r1 = _heuristic_cop_round1_json(state, b)
+            raw_r1 = backend.infer_json(p_r1, COP_JSON_SCHEMA)
+            if isinstance(raw_r1, dict):
+                for rk in COP_JSON_SCHEMA["required"]:
+                    if rk in raw_r1:
+                        obj_r1[rk] = raw_r1[rk]
             r1_list.append(obj_r1)
+            r1_summary.append({
+                "nation_id": b,
+                "persona": str(state.nation_personas[b]),
+                "power_w": round(float(state.bargaining_power_w[b]), 4),
+                "ndc_target_frac": round(float(obj_r1.get("ndc_target_frac", 0.0)), 4),
+                "join_cbam": bool(obj_r1.get("join_cbam", False)),
+                "climate_finance_rate": round(float(obj_r1.get("climate_finance_rate", 0.0)), 5),
+                "sai_so2_tg_yr": round(float(obj_r1.get("sai_so2_tg_yr", 0.0)), 3),
+                "sai_moratorium_vote": bool(obj_r1.get("sai_moratorium_vote", True)),
+                "statement": str(obj_r1.get("statement", ""))[:200],
+            })
 
         for b in range(k):
             p_r2 = build_cop_round2_prompt(state, b, r1_list)
             r2_prompts.append(p_r2)
-            obj_r2 = backend.infer_json(p_r2, COP_JSON_SCHEMA)
-            if obj_r2 is None or not all(req in obj_r2 for req in COP_JSON_SCHEMA["required"]):
-                obj_r2 = _heuristic_cop_round2_json(state, b, r1_list)
+            obj_r2 = _heuristic_cop_round2_json(state, b, r1_list)
+            raw_r2 = backend.infer_json(p_r2, COP_JSON_SCHEMA)
+            if isinstance(raw_r2, dict):
+                for rk in COP_JSON_SCHEMA["required"]:
+                    if rk in raw_r2:
+                        obj_r2[rk] = raw_r2[rk]
             _apply_cop_json(proposed, b, obj_r2)
+            r2_summary.append({
+                "nation_id": b,
+                "persona": str(state.nation_personas[b]),
+                "power_w": round(float(state.bargaining_power_w[b]), 4),
+                "compliance": round(float(state.nation_ndc_compliance[b]), 3),
+                "ndc_target_frac": round(float(obj_r2.get("ndc_target_frac", 0.0)), 4),
+                "join_cbam": bool(obj_r2.get("join_cbam", False)),
+                "climate_finance_rate": round(float(obj_r2.get("climate_finance_rate", 0.0)), 5),
+                "sai_so2_tg_yr": round(float(obj_r2.get("sai_so2_tg_yr", 0.0)), 3),
+                "sai_moratorium_vote": bool(obj_r2.get("sai_moratorium_vote", True)),
+                "statement": str(obj_r2.get("statement", ""))[:200],
+            })
+
+    ev_log = list(state.governance_meta.get("event_log", []))
+    for b in turned_over:
+        ev_log.append({
+            "year": int(year_idx),
+            "kind": "turnover",
+            "nation_id": int(b),
+            "persona": str(state.nation_personas[b]),
+            "approval": round(float(state.voter_approval[b]), 3),
+        })
+    if cop_ran:
+        cbam_w = sum(r["power_w"] for r in r2_summary if r["join_cbam"])
+        sai_ban_w = sum(r["power_w"] for r in r2_summary if r["sai_moratorium_vote"])
+        state.governance_meta["latest_cop_summit"] = {
+            "year": int(year_idx),
+            "ranked_powers": [int(i) for i in np.argsort(-state.bargaining_power_w)],
+            "round1": r1_summary,
+            "round2": r2_summary,
+            "cbam_quorum_w": round(float(cbam_w), 4),
+            "sai_ban_w": round(float(sai_ban_w), 4),
+        }
+        ev_log.append({
+            "year": int(year_idx),
+            "kind": "cop_summit",
+            "cbam_quorum_w": round(float(cbam_w), 3),
+            "sai_ban_w": round(float(sai_ban_w), 3),
+            "cbam_active": bool(cbam_w >= CLUB_QUORUM_WEIGHT),
+            "sai_moratorium_active": bool(sai_ban_w >= CLUB_QUORUM_WEIGHT),
+        })
+    elif "latest_cop_summit" not in state.governance_meta:
+        r0 = [
+            {
+                "nation_id": b,
+                "persona": str(state.nation_personas[b]),
+                "power_w": round(float(state.bargaining_power_w[b]), 4),
+                "compliance": round(float(state.nation_ndc_compliance[b]), 3),
+                "ndc_target_frac": round(float(proposed.ndc_target_frac[b]), 4),
+                "join_cbam": bool(proposed.join_cbam[b]),
+                "climate_finance_rate": round(float(proposed.climate_finance_rate[b]), 5),
+                "sai_so2_tg_yr": round(float(proposed.sai_so2_tg_yr[b]), 3),
+                "sai_moratorium_vote": bool(proposed.sai_moratorium_vote[b]),
+                "statement": f"Baseline posture prior to first Year-{cop_p} COP summit.",
+            }
+            for b in range(k)
+        ]
+        state.governance_meta["latest_cop_summit"] = {
+            "year": int(year_idx),
+            "is_baseline": True,
+            "ranked_powers": [int(i) for i in np.argsort(-state.bargaining_power_w)],
+            "round1": r0,
+            "round2": r0,
+        }
+    state.governance_meta["event_log"] = ev_log[-24:]
 
     state.last_governance_year = int(year_idx)
     state.governance_meta.update({
@@ -660,15 +899,58 @@ def evaluate_governance_cycle(
     return proposed
 
 
-def make_governance_callback(cfg: Any):
+def make_governance_callback(cfg: Any, *, device: str | None = None):
     """Create a stateful governance callback caching the local Gemma runtime across years."""
     backend = LocalGemmaBackend(
         str(getattr(cfg, "governance_mode", "heuristic")),
         str(getattr(cfg, "gemma_model_path", "")),
         int(getattr(cfg, "gemma_seed", 42)),
+        device=device,
     )
 
     def _cb(state: SocioEconState, *, year_idx: int) -> NationalPolicyLevers:
         return evaluate_governance_cycle(state, cfg, year_idx=year_idx, backend=backend)
 
     return _cb
+
+
+def main(argv: list[str] | None = None) -> None:
+    """CLI utility to prefetch default local Gemma weights and run a smoke JSON inference test."""
+    parser = argparse.ArgumentParser(description="AOBA HESM local Gemma cache & GPU smoke-test utility.")
+    parser.add_argument("--prefetch", action="store_true", help="Download/verify open Gemma weights into local cache")
+    parser.add_argument("--repo", type=str, default="", help="HuggingFace repo ID or local path (default unsloth/gemma-3-1b-it)")
+    parser.add_argument("--device", type=str, default="", help="Target PyTorch device (cuda, mps, cpu; default auto)")
+    parser.add_argument("--smoke-test", action="store_true", help="Run a single domestic JSON inference smoke test")
+    args = parser.parse_args(argv)
+
+    if args.prefetch or not args.smoke_test:
+        p = ensure_local_gemma_model(args.repo, auto_download=True, verbose=True)
+        print(f"Gemma cache path: {p}", flush=True)
+
+    if args.smoke_test:
+        be = LocalGemmaBackend(
+            "local_gemma",
+            args.repo,
+            42,
+            device=(args.device or None),
+        )
+        sample_prompt = json.dumps({
+            "nation_id": 0,
+            "persona": "technocratic_adapt",
+            "gdp_growth": 0.022,
+            "food_inflation": 0.03,
+            "energy_inflation": 0.04,
+            "disaster_depr": 0.01,
+            "heatwave_days": 12.0,
+            "current_carbon_tax_usd_tco2": 15.0,
+            "current_energy_weights": [0.25, 0.25, 0.35, 0.15],
+        })
+        res = be.infer_json(sample_prompt, DOMESTIC_JSON_SCHEMA)
+        print(
+            f"backend_used={be.backend_used} calls={be.inference_calls} fallbacks={be.fallback_count} parsed={res}",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    main()
