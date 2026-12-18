@@ -372,7 +372,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
 _GRID_KEYS: tuple[str, ...] = (
     "glevel", "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
     "crm_nx", "crm_ny", "crm_dx", "dt_host", "n_host_dyn_substeps", "n_crm_dyn_substeps",
-    "rad_stride", "crm_col_chunk", "rad_col_chunk",
+    "rad_stride", "enable_fp16_fast_dynamics", "chem_fct_stride", "crm_col_chunk", "rad_col_chunk",
 )
 _FORCING_KEYS: tuple[str, ...] = (
     "co2_ppmv", "co2_mode", "co2_scenario", "co2_csv_path",
@@ -423,6 +423,7 @@ _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "power_weights", "socioecon_recluster_period_yr",
     "gemma_model_path", "gemma_seed",
 )
+_OSSP_CFG_KEYS: tuple[str, ...] = ("enable_async_teacher_crm", "async_teacher_stride")
 _OUTPUT_KEYS: tuple[str, ...] = tuple(OutputConfig.__dataclass_fields__.keys())
 
 
@@ -445,6 +446,7 @@ def extract_current_config_dict(
     }
     for sec, mapping in _MODULE_PARAM_MAP.items():
         data[sec] = {k: getattr(mod, attr) for k, (mod, attr) in mapping.items()}
+    data.setdefault("ossp", {}).update({k: getattr(ac, k) for k in _OSSP_CFG_KEYS})
     return data
 
 
@@ -659,6 +661,7 @@ def build_configs_from_dict(cfg_dict: dict[str, dict[str, Any]], apply_modules: 
     f = cfg_dict.get("forcing", {})
     ic = cfg_dict.get("icesheet", {})
     se = cfg_dict.get("socioecon", {})
+    os_s = cfg_dict.get("ossp", {})
     o = cfg_dict.get("output", {})
     exp_keys = tuple(sorted(getattr(cfg_dict, "explicit_keys", ())))
     ac = AOBAConfig(**{
@@ -666,6 +669,7 @@ def build_configs_from_dict(cfg_dict: dict[str, dict[str, Any]], apply_modules: 
         **{k: f[k] for k in _FORCING_KEYS if k in f},
         **{k: ic[k] for k in _ICESHEET_CFG_KEYS if k in ic},
         **{k: se[k] for k in _SOCIOECON_CFG_KEYS if k in se},
+        **{k: os_s[k] for k in _OSSP_CFG_KEYS if k in os_s},
         "_explicit_keys": exp_keys,
     })
     oc = OutputConfig(**{k: o[k] for k in _OUTPUT_KEYS if k in o})

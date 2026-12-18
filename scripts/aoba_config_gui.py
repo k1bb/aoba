@@ -5009,7 +5009,7 @@ function detectActiveResolutionPreset() {
   const nz = Number(g.nz ?? 64);
   const onz = Number(f.ocean_nz ?? 64);
   const sp = Boolean(f.enable_superparam ?? true);
-  if (!sp || (Number(g.crm_nx ?? 40) <= 1 && Number(g.crm_ny ?? 40) <= 1)) return "gcrm";
+  if (!sp || (Number(g.crm_nx ?? 24) <= 1 && Number(g.crm_ny ?? 24) <= 1)) return "gcrm";
   if (gl === 4 && ogl === 4 && nz <= 28 && onz <= 20) return "edu_light";
   if (gl === 6 && ogl === 7 && nz === 64) return "ag6_og7_ossp";
   if (gl === 5 && ogl === 5 && nz === 64) return "ag5_og5_ossp";
@@ -5098,38 +5098,45 @@ function syncPresetActiveStates() {
 function applyResolutionPreset(kind) {
   const g = STATE.config.grid || (STATE.config.grid = {});
   const f = STATE.config.forcing || (STATE.config.forcing = {});
+  const os = STATE.config.ossp || (STATE.config.ossp = {});
   if (kind === "ag6_og7_ossp" || kind === "ag6_og7") {
     Object.assign(g, {
       glevel: 6, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
-      crm_nx: 40, crm_ny: 40, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
+      crm_nx: 24, crm_ny: 24, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
+      enable_fp16_fast_dynamics: true, chem_fct_stride: 2,
     });
     Object.assign(f, {
-      ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 6, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
       crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 5121,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
+    Object.assign(os, { enable_async_teacher_crm: true, async_teacher_stride: 2 });
     showToast(LANG === "ja" ? "解像度プリセット AG6 OG7 OSSP を適用しました" : "Applied AG6 OG7 OSSP resolution preset");
   } else if (kind === "ag5_og5_ossp") {
     Object.assign(g, {
       glevel: 5, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
-      crm_nx: 40, crm_ny: 40, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
+      crm_nx: 24, crm_ny: 24, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
+      enable_fp16_fast_dynamics: true, chem_fct_stride: 2,
     });
     Object.assign(f, {
-      ocean_glevel: 5, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      ocean_glevel: 5, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 6, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
       crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 1281,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
+    Object.assign(os, { enable_async_teacher_crm: true, async_teacher_stride: 2 });
     showToast(LANG === "ja" ? "解像度プリセット AG5 OG5 OSSP を適用しました" : "Applied AG5 OG5 OSSP resolution preset");
   } else if (kind === "ag4_og7_spinup" || kind === "ag4_og7") {
     Object.assign(g, {
       glevel: 4, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
-      crm_nx: 40, crm_ny: 40, crm_dx: 1250.0, dt_host: 900.0, n_crm_dyn_substeps: 20, rad_stride: 4,
+      crm_nx: 24, crm_ny: 24, crm_dx: 1250.0, dt_host: 900.0, n_crm_dyn_substeps: 20, rad_stride: 4,
+      enable_fp16_fast_dynamics: true, chem_fct_stride: 2,
     });
     Object.assign(f, {
       ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
       crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 321,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
+    Object.assign(os, { enable_async_teacher_crm: true, async_teacher_stride: 2 });
     showToast(LANG === "ja" ? "解像度プリセット AG4 OG7 (海洋スピンアップ) を適用しました" : "Applied AG4 OG7 (Ocean Spin-up) preset");
   } else if (kind === "gcrm") {
     Object.assign(g, {

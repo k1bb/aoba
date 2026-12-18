@@ -39,12 +39,12 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Vertical decay exponent p [-] in Klemp (2011) smoothed terrain-following (STF) coordinates.",
     },
     "crm_nx": {
-        "ja": "各ホストセル内に埋め込む CRM の x 方向（東西）カラム数 [-]（既定 40：dx=1250 m 時 50 km 幅）。",
-        "en": "Embedded CRM column count along x [-] per host cell (default 40; 50 km width at dx = 1250 m).",
+        "ja": "各ホストセル内に埋め込む CRM の x 方向（東西）カラム数 [-]（既定 24：dx=1250 m 時 30 km 幅）。",
+        "en": "Embedded CRM column count along x [-] per host cell (default 24; 30 km width at dx = 1250 m).",
     },
     "crm_ny": {
-        "ja": "埋め込み CRM の y 方向（南北）カラム数 [-]（既定 40：等方 40×40 3D CRM；1 で 2.5D カーテン）。",
-        "en": "Embedded CRM column count along y [-] (default 40 for isotropic 40x40 3D CRM; 1 = 2.5D curtain).",
+        "ja": "埋め込み CRM の y 方向（南北）カラム数 [-]（既定 24：等方 24×24 3D CRM；1 で 2.5D カーテン）。",
+        "en": "Embedded CRM column count along y [-] (default 24 for isotropic 24x24 3D CRM; 1 = 2.5D curtain).",
     },
     "crm_dx": {
         "ja": "埋め込み CRM の水平格子幅 [m]（既定 1250.0 m：細格子・対流解像領域で積雲対流を直接解像）。",
@@ -65,6 +65,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "rad_stride": {
         "ja": "放射計算を呼び出すステップ間隔 [-]。5 で 1 時間ごと（dt_host=720 s 時）。",
         "en": "Radiation call interval in host steps [-] (5 = hourly radiative updates at dt_host = 720 s).",
+    },
+    "enable_fp16_fast_dynamics": {
+        "ja": "CRM およびホスト SCVT の高速音波・HEVI 陽的時間積分ピンポン状態配列に摂動形式 FP16（half）を使用し、各ステージ終端・Zalesak FCT 連続式を float32 で厳密再構成して DRAM 帯域を削減する高速化フラグ [-]（既定 true）。",
+        "en": "Enable perturbation-form FP16 (half) fast acoustic ping-pong state buffers in CRM and host SCVT solvers with exact float32 stage-end and Zalesak FCT mass continuity reconstruction [-] (default true).",
+    },
+    "chem_fct_stride": {
+        "ja": "受動的エアロゾル・化学トレーサー（ダスト・エアロゾル・オゾン・NOₓ）に対するホスト水平/鉛直 FCT 移流のサブサイクル間隔（ステップ数、≥1; 既定 2）。水物質 q_n/q_p/q_c/q_i および予報 CO₂ は設定に関わらず毎ステップ移流する。",
+        "en": "Host FCT transport subcycling stride [host steps] (>=1, default 2) for passive aerosol/chemical tracers (dust, aerosols, O₃, NOₓ); core moisture (q_n, q_p, q_c, q_i) and prognostic CO₂ always advect every step.",
     },
     "crm_col_chunk": {
         "ja": "CRM 計算時の GPU/CPU メモリ制御チャンク幅 [カラム数]。0（既定）で NVIDIA CUDA / Apple Silicon MPS の VRAM 容量に応じ最速・安全幅を自動選択し、正値で明示的な上限値を指定できる（計算精度には影響しない）。",
@@ -195,8 +203,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable embedded-CRM superparameterization (SP). False switches AOBA into standalone global CRM mode.",
     },
     "crm_sfc_tiles": {
-        "ja": "大規模 3D/2D CRM 使用時の 1 セルあたり独立陸面・海氷タイル数 [-]（既定 4：40×40 3D CRM に対する 2×2 正方タイル）。0 は CRM サブカラムと 1:1 結合。",
-        "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for multi-column CRMs (default 4 = 2x2 square tiles for 40x40 3D CRM; 0 couples 1:1 with crm_ny*crm_nx).",
+        "ja": "大規模 3D/2D CRM 使用時の 1 セルあたり独立陸面・海氷タイル数 [-]（既定 4：24×24 3D CRM に対する 2×2 正方タイル）。0 は CRM サブカラムと 1:1 結合。",
+        "en": "Number of independent MAML land/sea-ice surface tiles per host cell [-] for multi-column CRMs (default 4 = 2x2 square tiles for 24x24 3D CRM; 0 couples 1:1 with crm_ny*crm_nx).",
     },
     "enable_2d_crm_cmt": {
         "ja": "2D カーテン CRM（crm_ny = 1）におけるドメイン平均対流運動量輸送 (CMT) の有効化（既定 false）。false のときは異方性 2D 非静水圧・回転結合による過大な反勾配運動量輸送を抑制し、MYNN 境界層抵抗・渦擾乱・CRM 上端重力波フラックスはそのまま維持する（3D CRM では常に有効）。",
@@ -279,8 +287,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Number of vertical depth layers [-] in the 3D OGCM (default 64 layers spanning 2 m top to 6000 m abyss).",
     },
     "ocean_stride": {
-        "ja": "3D OGCM 力学・トレーサー更新の非同期結合間隔 [大気ステップ数]（既定 4。1＝毎ステップ、2〜5 で大気→海洋フラックスを厳密時間平均して dt_ocn = dt_host × ocean_stride で更新し海洋コストを 1/ocean_stride に削減）。",
-        "en": "Conservative asynchronous 3D OGCM coupling interval [host steps] (default 4; 1 runs every step, values 2-5 strictly time-average atmosphere-to-ocean heat/water/salt/momentum fluxes and advance the 3D OGCM with dt_ocn = dt_host * ocean_stride).",
+        "ja": "3D OGCM 力学・トレーサー更新の非同期結合間隔 [大気ステップ数]（既定 6：dt_ocn = 4320 s・1 日 20 ステップ。1＝毎ステップ、>1 で大気→海洋フラックスを厳密時間平均して更新し海洋コストを 1/ocean_stride に削減）。",
+        "en": "Conservative asynchronous 3D OGCM coupling interval [host steps] (default 6 -> dt_ocn = 4320 s = 20 ocean steps/day; 1 runs every step, >1 strictly time-averages atmosphere-to-ocean heat/water/salt/momentum fluxes and advances the 3D OGCM with dt_ocn = dt_host * ocean_stride).",
     },
     "ocean_bgc_stride": {
         "ja": "3D 海洋生物地球化学 (FlexPFT BGC) の厳密 z* 保存サブステップ間隔 [OGCM ステップ数]（既定 2。1＝毎 OGCM ステップ、2 で連続 2 OGCM ステップの体積輸送・鉛直拡散・PAR を厳密時間平均し初期層厚 h*_old から dt_bgc = 2×dt_ocn で一括更新して BGC 計算量を半減）。",
@@ -1212,9 +1220,11 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "diff_ratio_hdo": {"ja": "軽水 H₂¹⁶O に対する HDO の空気中分子拡散係数比 D/D' [-]（1.0251）。", "en": "Molecular diffusivity ratio D(H₂¹⁶O)/D(HDO) [-] (1.0251) in air."},
 
     # =========================================================================
-    # [ossp] (1)
+    # [ossp] (3)
     # =========================================================================
     "crm_distill_closure_version": {"ja": "OSSP CRM 学習チェックポイント互換性を管理するクロージャ仕様バージョン番号 [-]。", "en": "Closure specification version integer [-] ensuring OSSP checkpoint semantic compatibility."},
+    "enable_async_teacher_crm": {"ja": "ウォームアップ後に OSSP 教師 3D CRM 積分を専用 CUDA ストリーム上へ分離し、ホスト Student 推論・陸面・海洋と並列パイプライン実行する [-]（既定 true）。", "en": "Run post-warmup OSSP 3D Teacher CRM integration asynchronously on a dedicated CUDA stream overlapped with Student inference, surface, and ocean steps [-] (default true)."},
+    "async_teacher_stride": {"ja": "ウォームアップ後の OSSP シャドウ教師 3D CRM 実行間隔（ホストステップ数、≥1; 既定 2）。", "en": "Host step interval (>=1, default 2) between post-warmup OSSP shadow 3D Teacher CRM updates."},
 
     # =========================================================================
     # [socioecon] (10)

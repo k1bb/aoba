@@ -648,8 +648,8 @@ def get_obj_cuda_graph_uid(obj: Any) -> int:
 
 _CUDA_GRAPH_CACHE: OrderedDict[tuple, dict[str, object]] = OrderedDict()
 _CUDA_GRAPH_MAX_ENTRIES: int = 128
-_CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, str], object] = {}
-_CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[int, object] = {}
+_CUDA_GRAPH_POOL_BY_DEV: dict[tuple[int, int, str], object] = {}
+_CUDA_GRAPH_TRAIN_POOL_BY_DEV: dict[tuple[int, int], object] = {}
 _CUDA_AUX_STREAMS: dict[tuple[int, str], object] = {}
 _CUDA_CAPTURE_STREAMS: dict[int, object] = {}
 _CUDA_HIGHRES_STREAMING_DEVS: set[int] = set()
@@ -787,7 +787,8 @@ def clear_cuda_graph_cache(device_index: int | None = None) -> None:
         for sk in [sk for sk in _CUDA_AUX_STREAMS if sk[0] == idx]:
             _CUDA_AUX_STREAMS.pop(sk, None)
         _CUDA_CAPTURE_STREAMS.pop(idx, None)
-        _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(idx, None)
+        for tk in [tk for tk in _CUDA_GRAPH_TRAIN_POOL_BY_DEV if (isinstance(tk, tuple) and tk and tk[0] == idx) or tk == idx]:
+            _CUDA_GRAPH_TRAIN_POOL_BY_DEV.pop(tk, None)
         import sys
 
         kp = sys.modules.get("aoba.kernels_physics")
@@ -1041,7 +1042,8 @@ def run_cuda_graph_cached(
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
     if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
         return body_fn(live_inputs)
-    scoped_key = (dev_idx,) + key
+    cur_stream_id = int(torch.cuda.current_stream(device=dev_idx).cuda_stream) if torch.cuda.is_available() else 0
+    scoped_key = (dev_idx, cur_stream_id) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
         return body_fn(live_inputs)
@@ -1063,7 +1065,7 @@ def run_cuda_graph_cached(
         # Capture on a dedicated device-local side stream using static cloned input buffers
         try:
             with torch.cuda.device(dev_idx):
-                pool_key = (dev_idx, str(pool_tag))
+                pool_key = (dev_idx, cur_stream_id, str(pool_tag))
                 pool = _CUDA_GRAPH_POOL_BY_DEV.get(pool_key)
                 if pool is None:
                     pool = torch.cuda.graphs.graph_pool_handle()
@@ -1146,7 +1148,8 @@ def run_cuda_graph_train_step(
     dev_idx = resolve_device_index(live_inputs[0].device if live_inputs else None)
     if dev_idx in _CUDA_HIGHRES_STREAMING_DEVS:
         return train_body_fn(live_inputs)
-    scoped_key = (dev_idx,) + key
+    cur_stream_id = int(torch.cuda.current_stream(device=dev_idx).cuda_stream) if torch.cuda.is_available() else 0
+    scoped_key = (dev_idx, cur_stream_id) + key
     slot = _cg_cache_get(scoped_key)
     if slot is not None and slot.get("failed", False):
         return train_body_fn(live_inputs)
@@ -1178,10 +1181,11 @@ def run_cuda_graph_train_step(
                 return out_w
         try:
             with torch.cuda.device(dev_idx):
-                pool = _CUDA_GRAPH_TRAIN_POOL_BY_DEV.get(dev_idx)
+                tr_pool_key = (dev_idx, cur_stream_id)
+                pool = _CUDA_GRAPH_TRAIN_POOL_BY_DEV.get(tr_pool_key)
                 if pool is None:
                     pool = torch.cuda.graphs.graph_pool_handle()
-                    _CUDA_GRAPH_TRAIN_POOL_BY_DEV[dev_idx] = pool
+                    _CUDA_GRAPH_TRAIN_POOL_BY_DEV[tr_pool_key] = pool
                 static_in = _clone_list_grouped([t.detach() for t in live_inputs])
                 torch.cuda.synchronize(dev_idx)
                 cap_stream.wait_stream(torch.cuda.current_stream(device=dev_idx))

@@ -13,13 +13,15 @@ dz_min = 60.0
 z_sponge_base = 64000.0
 tau_sponge_min = 900.0
 terrain_scale_exp = 1.5
-crm_nx = 40
-crm_ny = 40
+crm_nx = 24
+crm_ny = 24
 crm_dx = 1250.0
 dt_host = 720.0
 n_host_dyn_substeps = 1
 n_crm_dyn_substeps = 16
 rad_stride = 5
+enable_fp16_fast_dynamics = true
+chem_fct_stride = 2
 crm_col_chunk = 0
 rad_col_chunk = 32768
 
@@ -83,7 +85,7 @@ ogcm_sss_restore_days = 30.0
 ocean_glevel = 7
 ocean_device = "same"
 ocean_nz = 64
-ocean_stride = 4
+ocean_stride = 6
 ocean_bgc_stride = 2
 enable_seaice_drift = true
 enable_ocean_bgc = true
@@ -168,6 +170,19 @@ icesheet_ema_years = 5.0
 icesheet_accel_factor = 100.0
 icesheet_accel_spinup_years = 0.0
 icesheet_isostasy_tau_yr = 1000.0
+
+# --- Endogenous Socioeconomics & Myopic Local-LLM Governance (HESM) ---
+[socioecon]
+enable_socioecon = false
+socioecon_n_nations = 12
+socioecon_init_mode = "historical_1850"
+governance_mode = "heuristic"
+domestic_period_yr = 1
+cop_period_yr = 4
+power_weights = [0.5, 0.35, 0.15]
+socioecon_recluster_period_yr = 0
+gemma_model_path = ""
+gemma_seed = 42
 
 # --- Output Files, Time Intervals (Mean vs Instantaneous) & Restart ---
 [output]
@@ -508,3 +523,5 @@ diff_ratio_hdo = 1.0251
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
 crm_distill_closure_version = 24
+enable_async_teacher_crm = true
+async_teacher_stride = 2

@@ -189,6 +189,18 @@ _MAX_METAL_K: int = 128
 _MAX_COL_METAL_K: int = 64
 _METAL_SHADER_LIB = None
 _CRM_WS_CACHE: dict[tuple[str, int, int, int, int, int, int], dict[str, torch.Tensor]] = {}
+_ENABLE_FP16_FAST_DYNAMICS: bool = True
+
+
+def set_fp16_fast_dynamics_default(enabled: bool) -> None:
+    """Set module-level default for perturbation-form FP16 fast acoustic dynamics."""
+    global _ENABLE_FP16_FAST_DYNAMICS
+    _ENABLE_FP16_FAST_DYNAMICS = bool(enabled)
+
+
+def get_fp16_fast_dynamics_default() -> bool:
+    """Return module-level default for perturbation-form FP16 fast acoustic dynamics."""
+    return bool(_ENABLE_FP16_FAST_DYNAMICS)
 
 _METAL_THOMAS_SRC = """
 #include <metal_stdlib>
@@ -538,6 +550,14 @@ inline float ws3_face(float qm2, float qm1, float q0, float qp1, float vel) {
     float sgn = (vel > 0.0f) ? 1.0f : ((vel < 0.0f) ? -1.0f : 0.0f);
     return ((-qm2 + 7.0f * qm1 + 7.0f * q0 - qp1)
             + sgn * (qp1 - 3.0f * q0 + 3.0f * qm1 - qm2)) * (1.0f / 12.0f);
+}
+
+inline float ws3_cfl_inv(float u_l, float u_r, float v_b, float v_t, float inv_dx, float inv_dy, float dtau) {
+    if (dtau <= 0.0f) return 1.0f;
+    float u_max = max(max(u_l, -u_l), max(u_r, -u_r));
+    float v_max = max(max(v_b, -v_b), max(v_t, -v_t));
+    float cfl_h = (u_max * inv_dx + v_max * inv_dy) * (dtau / 0.85f);
+    return (cfl_h > 1.0f) ? (1.0f / cfl_h) : 1.0f;
 }
 
 kernel void crm_3d_fast_hevi_loop(
@@ -1164,11 +1184,13 @@ kernel void crm_stage_w_hevi(
     float w_yp1 = w_s[wm1_base + tid_yp1];
     float w_yp2 = w_s[wm1_base + tid_yp2];
 
-    float adv_w_h =
+    float cw_inv = ws3_cfl_inv(u_w_left, u_w_right, v_w_bot, v_w_top, inv_dx, inv_dy, dtau_w);
+    float adv_w_h = cw_inv * (
         -(u_w_right * (ws3_face(w_xm1, w_int, w_xp1, w_xp2, u_w_right) - w_int)
           - u_w_left * (ws3_face(w_xm2, w_xm1, w_int, w_xp1, u_w_left) - w_int)) * inv_dx
         - (v_w_top * (ws3_face(w_ym1, w_int, w_yp1, w_yp2, v_w_top) - w_int)
-           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_int, w_yp1, v_w_bot) - w_int)) * inv_dy;
+           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_int, w_yp1, v_w_bot) - w_int)) * inv_dy
+    );
 
     float dz_m = dz_c[m * dz_cols + col_dz];
     float dz_mp1 = dz_c[(m + 1u) * dz_cols + col_dz];
@@ -1325,7 +1347,7 @@ kernel void crm_stage_uv_pack(
     device float2* uv_tot2            [[buffer(16)]], // [tu_slow + base_pgf_u, tv_slow + base_pgf_v]
     device uint2* c_anom_h4           [[buffer(17)]], // pack_h4[(rx-r0)/r0, (ry-r0)/r0, r0*rtot_x_i-1, r0*rtot_y_i-1]
     device uint2* th_slow_h4          [[buffer(18)]], // pack_u2(pack_h2((thx-th0)/th0, (thy-th0)/th0), f32_to_u32(tTh))
-    device const float* prep_scale    [[buffer(19)]], // [2, nz, n_col]
+    device float* prep_scale          [[buffer(19)]], // [4, nz, n_col]: [r_ref, th_ref, u_ref, v_ref]
     constant ulong4& u_dim            [[buffer(20)]],
     constant ulong4& u_flg            [[buffer(21)]],
     constant float4& f_p              [[buffer(22)]],
@@ -1501,6 +1523,10 @@ kernel void crm_stage_uv_pack(
 
     float r_ref = prep_scale[k * n_col + col];
     float th_ref = prep_scale[(nz + k) * n_col + col];
+    if (rem == 0u) {
+        prep_scale[(2u * nz + k) * n_col + col] = (k >= k_sp0) ? u_mean[(k - k_sp0) * n_col + col] : u0;
+        prep_scale[(3u * nz + k) * n_col + col] = (k >= k_sp0) ? v_mean[(k - k_sp0) * n_col + col] : v0;
+    }
     uv_tot2[gid] = float2(tu_slow + base_pgf_u, tv_slow + base_pgf_v);
     c_anom_h4[gid] = pack_h4(
         (rx_v - r_ref) / r_ref,
@@ -1596,11 +1622,13 @@ kernel void crm_stage_w_hevi_pack(
     float w_yp1 = w_s[wm1_base + tid_yp1];
     float w_yp2 = w_s[wm1_base + tid_yp2];
 
-    float adv_w_h =
+    float cw_inv = ws3_cfl_inv(u_w_left, u_w_right, v_w_bot, v_w_top, inv_dx, inv_dy, dtau_w);
+    float adv_w_h = cw_inv * (
         -(u_w_right * (ws3_face(w_xm1, w_int, w_xp1, w_xp2, u_w_right) - w_int)
           - u_w_left * (ws3_face(w_xm2, w_xm1, w_int, w_xp1, u_w_left) - w_int)) * inv_dx
         - (v_w_top * (ws3_face(w_ym1, w_int, w_yp1, w_yp2, v_w_top) - w_int)
-           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_int, w_yp1, v_w_bot) - w_int)) * inv_dy;
+           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_int, w_yp1, v_w_bot) - w_int)) * inv_dy
+    );
 
     float dz_m = dz_c[m * dz_cols + col_dz];
     float dz_mp1 = dz_c[(m + 1u) * dz_cols + col_dz];
@@ -1870,7 +1898,7 @@ kernel void crm_stage_uv_tile16x8(
     device float2* uv_tot2            [[buffer(16)]],
     device uint2* c_anom_h4           [[buffer(17)]],
     device uint2* th_slow_h4          [[buffer(18)]],
-    device const float* prep_scale    [[buffer(19)]],
+    device float* prep_scale          [[buffer(19)]], // [4, nz, n_col]
     constant ulong4& u_dim            [[buffer(20)]], // [nz, n_col, ny, nx]
     constant ulong4& u_flg            [[buffer(21)]], // [dz_cols, has_cor, k_sp0, (col_0<<16)|cur_b]
     constant float4& f_p              [[buffer(22)]], // [dx, dy, dtau, 0]
@@ -2002,22 +2030,27 @@ kernel void crm_stage_uv_tile16x8(
     float v_u_bot   = 0.5f * (v_ym1 + sm_v[sc - 19u]);
     float v_u_top   = 0.5f * (v0 + v_xp1);
 
+    float dtau_v = f_p.z;
     float u_v_left  = 0.5f * (u_xm1 + sm_u[sc + 19u]);
     float u_v_right = 0.5f * (u0 + u_yp1);
     float v_c_bot   = 0.5f * (v0 + v_ym1);
     float v_c_top   = 0.5f * (v0 + v_yp1);
 
-    float adv_u =
+    float cu_inv = ws3_cfl_inv(u_c_left, u_c_right, v_u_bot, v_u_top, inv_dx, inv_dy, dtau_v);
+    float cv_inv = ws3_cfl_inv(u_v_left, u_v_right, v_c_bot, v_c_top, inv_dx, inv_dy, dtau_v);
+    float adv_u = cu_inv * (
         -(u_c_right * (ws3_face(u_xm1, u0, u_xp1, u_xp2, u_c_right) - u0)
           - u_c_left * (ws3_face(u_xm2, u_xm1, u0, u_xp1, u_c_left) - u0)) * inv_dx
         - (v_u_top * (ws3_face(u_ym1, u0, u_yp1, u_yp2, v_u_top) - u0)
-           - v_u_bot * (ws3_face(u_ym2, u_ym1, u0, u_yp1, v_u_bot) - u0)) * inv_dy;
+           - v_u_bot * (ws3_face(u_ym2, u_ym1, u0, u_yp1, v_u_bot) - u0)) * inv_dy
+    );
 
-    float adv_v =
+    float adv_v = cv_inv * (
         -(u_v_right * (ws3_face(v_xm1, v0, v_xp1, v_xp2, u_v_right) - v0)
           - u_v_left * (ws3_face(v_xm2, v_xm1, v0, v_xp1, u_v_left) - v0)) * inv_dx
         - (v_c_top * (ws3_face(v_ym1, v0, v_yp1, v_yp2, v_c_top) - v0)
-           - v_c_bot * (ws3_face(v_ym2, v_ym1, v0, v_yp1, v_c_bot) - v0)) * inv_dy;
+           - v_c_bot * (ws3_face(v_ym2, v_ym1, v0, v_yp1, v_c_bot) - v0)) * inv_dy
+    );
 
     float v_at_u = 0.5f * (v_u_bot + v_u_top);
     float u_at_v = 0.5f * (u_v_left + u_v_right);
@@ -2029,7 +2062,6 @@ kernel void crm_stage_uv_tile16x8(
 
     float vadv_u = 0.0f;
     float vadv_v = 0.0f;
-    float dtau_v = f_p.z;
     if (k < nz - 1u) {
         float dzw = dz_w_int[k * dz_cols + col_dz];
         uint kp1 = (k + 1u) * M;
@@ -2083,6 +2115,10 @@ kernel void crm_stage_uv_tile16x8(
 
     float r_ref = prep_scale[k * n_col + col];
     float th_ref = prep_scale[(nz + k) * n_col + col];
+    if (ix == 0u && iy == 0u) {
+        prep_scale[(2u * nz + k) * n_col + col] = (k >= k_sp0) ? u_mean[(k - k_sp0) * n_col + col] : u0;
+        prep_scale[(3u * nz + k) * n_col + col] = (k >= k_sp0) ? v_mean[(k - k_sp0) * n_col + col] : v0;
+    }
     uv_tot2[gid_s] = float2(tu_slow + base_pgf_u, tv_slow + base_pgf_v);
     c_anom_h4[gid_s] = pack_h4(
         (rx_v - r_ref) / r_ref,
@@ -2206,11 +2242,13 @@ kernel void crm_stage_w_hevi_tile16x8(
     float w_yp1 = sm_w[sc + 20u];
     float w_yp2 = sm_w[sc + 40u];
 
-    float adv_w_h =
+    float cw_inv = ws3_cfl_inv(u_w_left, u_w_right, v_w_bot, v_w_top, inv_dx, inv_dy, dtau_w);
+    float adv_w_h = cw_inv * (
         -(u_w_right * (ws3_face(w_xm1, w_int, w_xp1, w_xp2, u_w_right) - w_int)
           - u_w_left * (ws3_face(w_xm2, w_xm1, w_int, w_xp1, u_w_left) - w_int)) * inv_dx
         - (v_w_top * (ws3_face(w_ym1, w_int, w_yp1, w_yp2, v_w_top) - w_int)
-           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_int, w_yp1, v_w_bot) - w_int)) * inv_dy;
+           - v_w_bot * (ws3_face(w_ym2, w_ym1, w_int, w_yp1, v_w_bot) - w_int)) * inv_dy
+    );
 
     float dz_m = dz_c[m * dz_cols + col_dz];
     float dz_mp1 = dz_c[(m + 1u) * dz_cols + col_dz];
@@ -2306,7 +2344,10 @@ kernel void crm_fast_uv_hevi_tile8x8(
     uint ny = uint(u_dim.z);
     uint nx = uint(u_dim.w);
     uint dz_cols = uint(u_flg.x);
-    uint accum = uint(u_flg.y);
+    uint acc_raw = uint(u_flg.y);
+    uint accum = acc_raw & 3u;
+    bool fp16_in = (acc_raw & 4u) != 0u;
+    bool fp16_out = (acc_raw & 8u) != 0u;
     uint col_0 = (u_flg.w > 0ul) ? uint(u_flg.z) : 0u;
     uint cur_b = (u_flg.w > 0ul) ? uint(u_flg.w) : n_col;
     uint stride_c = ny * nx;
@@ -2402,8 +2443,10 @@ kernel void crm_fast_uv_hevi_tile8x8(
     float inv_dx = f_p1.x;
     float inv_dy = f_p1.y;
     float flux_scale = f_p1.z;
+    float dtau_f = f_p1.w;
 
     threadgroup float sm_p[200];
+    threadgroup float sm_thm[200];
     threadgroup float sm_fx[72];
     threadgroup float sm_fThx[72];
     threadgroup float sm_fy[72];
@@ -2416,10 +2459,22 @@ kernel void crm_fast_uv_hevi_tile8x8(
     float rr_below = 1.0f;
     float d_prev = 0.0f;
 
-    float r_cur = active ? rho_cur[tid] : 1.0f;
-    float T_cur = active ? Thm_cur[tid] : 300.0f;
-    float thm_k = T_cur / max(r_cur, 1.0e-8f);
     float2 tl_cur = active ? th_lin2[tid_s] : float2(0.0f, 0.0f);
+    float r_cur = 1.0f;
+    float T_cur = 300.0f;
+    if (active) {
+        if (fp16_in) {
+            float r_sc0 = prep_scale[col];
+            float th_sc0 = prep_scale[K * n_col + col];
+            float2 rT0 = unpack_h2(((device const uint*)rho_cur)[tid]);
+            r_cur = r_sc0 * (1.0f + rT0.x);
+            T_cur = fma(rT0.y, r_sc0 * th_sc0, tl_cur.y);
+        } else {
+            r_cur = rho_cur[tid];
+            T_cur = Thm_cur[tid];
+        }
+    }
+    float thm_k = T_cur / max(r_cur, 1.0e-8f);
 
     for (uint k = 0u; k < K; ++k) {
         uint kM = k * M;
@@ -2429,12 +2484,27 @@ kernel void crm_fast_uv_hevi_tile8x8(
         uint p_off = (k & 1u) * 100u;
         float r_ref = prep_scale[k * n_col + col];
         float th_ref = prep_scale[(K + k) * n_col + col];
+        float u_ref = prep_scale[(2u * K + k) * n_col + col];
+        float v_ref = prep_scale[(3u * K + k) * n_col + col];
         if (active) {
             sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)] = tl_cur.x * (T_cur - tl_cur.y);
+            sm_thm[p_off + (ly + 1u) * 10u + (lx + 1u)] = thm_k;
         }
         if (h_p_valid) {
+            uint idx_hp = kM + base_col + h_p_loc;
             float2 tl = th_lin2[kMs + base_col_s + h_p_loc];
-            sm_p[p_off + h_p_sm] = tl.x * (Thm_cur[kM + base_col + h_p_loc] - tl.y);
+            float r_hp = 1.0f;
+            float Thm_hp = 300.0f;
+            if (fp16_in) {
+                float2 rT_hp = unpack_h2(((device const uint*)rho_cur)[idx_hp]);
+                r_hp = r_ref * (1.0f + rT_hp.x);
+                Thm_hp = fma(rT_hp.y, r_ref * th_ref, tl.y);
+            } else {
+                r_hp = rho_cur[idx_hp];
+                Thm_hp = Thm_cur[idx_hp];
+            }
+            sm_p[p_off + h_p_sm] = tl.x * (Thm_hp - tl.y);
+            sm_thm[p_off + h_p_sm] = Thm_hp / max(r_hp, 1.0e-8f);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -2455,20 +2525,45 @@ kernel void crm_fast_uv_hevi_tile8x8(
             float inv_dx_r = inv_dx * ((1.0f + ca.z) / r_ref);
             float inv_dy_r = inv_dy * ((1.0f + ca.w) / r_ref);
 
-            float u0_v = u_cur[idx];
-            float v0_v = v_cur[idx];
+            float u0_v = 0.0f;
+            float v0_v = 0.0f;
+            if (fp16_in) {
+                float2 uv_d = unpack_h2(((device const uint*)u_cur)[idx]);
+                u0_v = uv_d.x + u_ref;
+                v0_v = uv_d.y + v_ref;
+            } else {
+                u0_v = u_cur[idx];
+                v0_v = v_cur[idx];
+            }
             float u1_v = u0_v + dt_ac * (uv2.x - (dp_xp - dp_self) * inv_dx_r);
             float v1_v = v0_v + dt_ac * (uv2.y - (dp_yp - dp_self) * inv_dy_r);
 
             float fx_v = (r_ref * (1.0f + ca.x)) * (1.10f * u1_v - 0.10f * u0_v);
             float fy_v = (r_ref * (1.0f + ca.y)) * (1.10f * v1_v - 0.10f * v0_v);
 
-            u_nxt[idx] = u1_v;
-            v_nxt[idx] = v1_v;
+            if (fp16_out) {
+                ((device uint*)u_nxt)[idx] = pack_h2(u1_v - u_ref, v1_v - v_ref);
+            } else {
+                u_nxt[idx] = u1_v;
+                v_nxt[idx] = v1_v;
+            }
+            float th_x_ws3 = th_ref * (1.0f + ts_th.x);
+            float th_y_ws3 = th_ref * (1.0f + ts_th.y);
+            if (dtau_f > 0.0f) {
+                float c_l1 = (fabs(u0_v) * inv_dx + fabs(v0_v) * inv_dy) * dtau_f;
+                float w_upw = min(1.0f, max(0.0f, (c_l1 - 0.80f) * 2.5f));
+                float thm_self = sm_thm[p_off + (ly + 1u) * 10u + (lx + 1u)];
+                float thm_xp = sm_thm[p_off + (ly + 1u) * 10u + (lx + 2u)];
+                float thm_yp = sm_thm[p_off + (ly + 2u) * 10u + (lx + 1u)];
+                float thm_ux = (fx_v >= 0.0f) ? thm_self : thm_xp;
+                float thm_uy = (fy_v >= 0.0f) ? thm_self : thm_yp;
+                th_x_ws3 += w_upw * (thm_ux - th_x_ws3);
+                th_y_ws3 += w_upw * (thm_uy - th_y_ws3);
+            }
             sm_fx[ly * 9u + (lx + 1u)] = fx_v;
-            sm_fThx[ly * 9u + (lx + 1u)] = fx_v * (th_ref * (1.0f + ts_th.x));
+            sm_fThx[ly * 9u + (lx + 1u)] = fx_v * th_x_ws3;
             sm_fy[(ly + 1u) * 8u + lx] = fy_v;
-            sm_fThy[(ly + 1u) * 8u + lx] = fy_v * (th_ref * (1.0f + ts_th.y));
+            sm_fThy[(ly + 1u) * 8u + lx] = fy_v * th_y_ws3;
 
             if (accum == 1u) {
                 fx_acc[idx] = fx_v * flux_scale;
@@ -2491,15 +2586,34 @@ kernel void crm_fast_uv_hevi_tile8x8(
             float ca_r = h_f_is_y ? ca_h.y : ca_h.x;
             float th_s = h_f_is_y ? ts_th_h.y : ts_th_h.x;
             float inv_d_h = h_f_is_y ? inv_dy : inv_dx;
-            float u0_h = h_f_is_y ? v_cur[ih] : u_cur[ih];
+            float u_ih = 0.0f;
+            float v_ih = 0.0f;
+            if (fp16_in) {
+                float2 uv_dh = unpack_h2(((device const uint*)u_cur)[ih]);
+                u_ih = uv_dh.x + u_ref;
+                v_ih = uv_dh.y + v_ref;
+            } else {
+                u_ih = u_cur[ih];
+                v_ih = v_cur[ih];
+            }
+            float u0_h = h_f_is_y ? v_ih : u_ih;
             float u1_h = u0_h + dt_ac * (uv_adv - (dp_0 - dp_h) * (inv_d_h * ((1.0f + ca_inv) / r_ref)));
             float f_h = (r_ref * (1.0f + ca_r)) * (1.10f * u1_h - 0.10f * u0_h);
+            float th_face_h = th_ref * (1.0f + th_s);
+            if (dtau_f > 0.0f) {
+                float c_l1_h = (fabs(u_ih) * inv_dx + fabs(v_ih) * inv_dy) * dtau_f;
+                float w_upw_h = min(1.0f, max(0.0f, (c_l1_h - 0.80f) * 2.5f));
+                float thm_h_l = sm_thm[p_off + h_f_dph];
+                float thm_0_r = sm_thm[p_off + h_f_dp0];
+                float thm_up_h = (f_h >= 0.0f) ? thm_h_l : thm_0_r;
+                th_face_h += w_upw_h * (thm_up_h - th_face_h);
+            }
             if (h_f_is_y) {
                 sm_fy[h_f_sm] = f_h;
-                sm_fThy[h_f_sm] = f_h * (th_ref * (1.0f + th_s));
+                sm_fThy[h_f_sm] = f_h * th_face_h;
             } else {
                 sm_fx[h_f_sm] = f_h;
-                sm_fThx[h_f_sm] = f_h * (th_ref * (1.0f + th_s));
+                sm_fThx[h_f_sm] = f_h * th_face_h;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2527,12 +2641,20 @@ kernel void crm_fast_uv_hevi_tile8x8(
             if (k + 1u < K) {
                 uint idx_p = (k + 1u) * M + tid;
                 uint idx_p_s = (k + 1u) * M_s + tid_s;
-                r_next = rho_cur[idx_p];
-                T_next = Thm_cur[idx_p];
                 tl_next = th_lin2[idx_p_s];
+                float r_sc_kp = prep_scale[(k + 1u) * n_col + col];
+                float th_sc_kp = prep_scale[(K + k + 1u) * n_col + col];
+                if (fp16_in) {
+                    float2 rT_kp = unpack_h2(((device const uint*)rho_cur)[idx_p]);
+                    r_next = r_sc_kp * (1.0f + rT_kp.x);
+                    T_next = fma(rT_kp.y, r_sc_kp * th_sc_kp, tl_next.y);
+                } else {
+                    r_next = rho_cur[idx_p];
+                    T_next = Thm_cur[idx_p];
+                }
                 thm_kp = T_next / max(r_next, 1.0e-8f);
-                float w_up = w_cur[idx_p];
-                float rw_ref_k = 0.5f * (r_ref + prep_scale[(k + 1u) * n_col + col]);
+                float w_up = fp16_in ? h2f(((device const half*)w_cur)[idx_p]) : w_cur[idx_p];
+                float rw_ref_k = 0.5f * (r_ref + r_sc_kp);
                 uint2 hh_u2 = hevi_w_h4[idx_s];
                 float2 hh_up = unpack_h2(hh_u2.x);
                 fz_old_above = (rw_ref_k * (1.0f + hh_up.x)) * w_up;
@@ -2570,7 +2692,11 @@ kernel void crm_fast_uv_hevi_tile8x8(
                             - dt_ac_cg * (rtot_blend + rtot_blend_prev)
                             - (dt_ac * sponge_w[um]) * fz_old_below;
                 d_prev = (um == 0u) ? (rhs_m * hf.w) : fma(hf.y, d_prev, rhs_m * hf.w);
-                w_nxt[idx] = d_prev;
+                if (fp16_out) {
+                    v_nxt[idx] = d_prev;
+                } else {
+                    w_nxt[idx] = d_prev;
+                }
             }
             dp_blend_prev = dp_blend;
             rtot_blend_prev = rtot_blend;
@@ -2586,8 +2712,13 @@ kernel void crm_fast_uv_hevi_tile8x8(
 
     if (!active) return;
 
-    w_nxt[tid] = 0.0f;
-    w_nxt[K * M + tid] = 0.0f;
+    if (fp16_out) {
+        ((device half*)w_nxt)[tid] = f2h(0.0f);
+        ((device half*)w_nxt)[K * M + tid] = f2h(0.0f);
+    } else {
+        w_nxt[tid] = 0.0f;
+        w_nxt[K * M + tid] = 0.0f;
+    }
     if (accum == 1u) {
         fz_acc[tid] = 0.0f;
         fz_acc[K * M + tid] = 0.0f;
@@ -2603,12 +2734,18 @@ kernel void crm_fast_uv_hevi_tile8x8(
         float2 hh = unpack_h2(hevi_w_h4[idx_ms].x);
         float rw_ref_m = 0.5f * (prep_scale[um * n_col + col] + prep_scale[(um + 1u) * n_col + col]);
         float thw_ref_m = 0.5f * (prep_scale[(K + um) * n_col + col] + prep_scale[(K + um + 1u) * n_col + col]);
-        float d_um = w_nxt[w_idx];
+        float d_um = fp16_out ? v_nxt[w_idx] : w_nxt[w_idx];
         float dfz_cur = (m == int(K) - 2) ? d_um : fma(hf.z, dfz_above, d_um);
         float rdw_m = rw_ref_m * (1.0f + hh.x);
-        float fz_old_m = rdw_m * w_cur[w_idx];
+        float w_old_m = fp16_in ? h2f(((device const half*)w_cur)[w_idx]) : w_cur[w_idx];
+        float fz_old_m = rdw_m * w_old_m;
         float fz_new_m = fz_old_m + dfz_cur;
-        w_nxt[w_idx] = fz_new_m / max(rdw_m, 1.0e-8f);
+        float w_fin_m = fz_new_m / max(rdw_m, 1.0e-8f);
+        if (fp16_out) {
+            ((device half*)w_nxt)[w_idx] = f2h(w_fin_m);
+        } else {
+            w_nxt[w_idx] = w_fin_m;
+        }
         if (accum == 1u) {
             fz_acc[w_idx] = (fz_old_m + beta * dfz_cur) * flux_scale;
         } else if (accum == 2u) {
@@ -2619,16 +2756,34 @@ kernel void crm_fast_uv_hevi_tile8x8(
         uint idx_l = k_layer * M + tid;
         float thm_w_m = thw_ref_m * (1.0f + hh.y);
         float dz_val = dz_c[k_layer * dz_cols + col_dz];
-        rho_nxt[idx_l] = max(rho_nxt[idx_l] - beta * dt_ac * (dfz_above - dfz_cur) / dz_val, 1.0e-8f);
-        Thm_nxt[idx_l] = Thm_nxt[idx_l] - beta * dt_ac * (thm_w_above * dfz_above - thm_w_m * dfz_cur) / dz_val;
+        float r_fin = max(rho_nxt[idx_l] - beta * dt_ac * (dfz_above - dfz_cur) / dz_val, 1.0e-8f);
+        float T_fin = Thm_nxt[idx_l] - beta * dt_ac * (thm_w_above * dfz_above - thm_w_m * dfz_cur) / dz_val;
+        if (fp16_out) {
+            float r_sc_l = prep_scale[k_layer * n_col + col];
+            float th_sc_l = prep_scale[(K + k_layer) * n_col + col];
+            float T_ref_l = th_lin2[k_layer * M_s + tid_s].y;
+            ((device uint*)rho_nxt)[idx_l] = pack_h2((r_fin - r_sc_l) / r_sc_l, (T_fin - T_ref_l) / (r_sc_l * th_sc_l));
+        } else {
+            rho_nxt[idx_l] = r_fin;
+            Thm_nxt[idx_l] = T_fin;
+        }
 
         dfz_above = dfz_cur;
         thm_w_above = thm_w_m;
     }
 
     float dz_0 = dz_c[col_dz];
-    rho_nxt[tid] = max(rho_nxt[tid] - beta * dt_ac * dfz_above / dz_0, 1.0e-8f);
-    Thm_nxt[tid] = Thm_nxt[tid] - beta * dt_ac * (thm_w_above * dfz_above) / dz_0;
+    float r_fin_0 = max(rho_nxt[tid] - beta * dt_ac * dfz_above / dz_0, 1.0e-8f);
+    float T_fin_0 = Thm_nxt[tid] - beta * dt_ac * (thm_w_above * dfz_above) / dz_0;
+    if (fp16_out) {
+        float r_sc_0 = prep_scale[col];
+        float th_sc_0 = prep_scale[K * n_col + col];
+        float T_ref_0 = th_lin2[tid_s].y;
+        ((device uint*)rho_nxt)[tid] = pack_h2((r_fin_0 - r_sc_0) / r_sc_0, (T_fin_0 - T_ref_0) / (r_sc_0 * th_sc_0));
+    } else {
+        rho_nxt[tid] = r_fin_0;
+        Thm_nxt[tid] = T_fin_0;
+    }
 }
 
 #define AOBA_CRM_FAST_UV_HEVI_TILE8X4_BODY(N_WZ, S_MAX, USE_SMEM_DAG, USE_SMEM_ALPHA) \
@@ -2637,7 +2792,10 @@ kernel void crm_fast_uv_hevi_tile8x8(
     uint ny = uint(u_dim.z); \
     uint nx = uint(u_dim.w); \
     uint dz_cols = uint(u_flg.x); \
-    uint accum = uint(u_flg.y); \
+    uint acc_raw = uint(u_flg.y); \
+    uint accum = acc_raw & 3u; \
+    bool fp16_in = (acc_raw & 4u) != 0u; \
+    bool fp16_out = (acc_raw & 8u) != 0u; \
     uint col_0 = (u_flg.w > 0ul) ? uint(u_flg.z) : 0u; \
     uint cur_b = (u_flg.w > 0ul) ? uint(u_flg.w) : n_col; \
     uint stride_c = ny * nx; \
@@ -2717,6 +2875,7 @@ kernel void crm_fast_uv_hevi_tile8x8(
     float inv_dx = f_p1.x; \
     float inv_dy = f_p1.y; \
     float flux_scale = f_p1.z; \
+    float dtau_f = f_p1.w; \
     uint S = (K + (N_WZ) - 1u) / (N_WZ); \
     uint k0 = lz * S; \
     uint k1 = min(K, k0 + S); \
@@ -2763,21 +2922,40 @@ kernel void crm_fast_uv_hevi_tile8x8(
     float2 tl_cur = float2(0.0f, 0.0f); \
     if (active && k0 < K) { \
         uint idx0 = k0 * M + tid; \
-        r_cur = rho_cur[idx0]; \
-        T_cur = Thm_cur[idx0]; \
-        thm_k = T_cur / max(r_cur, 1.0e-8f); \
         tl_cur = th_lin2[k0 * M_s + tid_s]; \
+        if (fp16_in) { \
+            float r_sc0 = prep_scale[k0 * n_col + col]; \
+            float th_sc0 = prep_scale[(K + k0) * n_col + col]; \
+            float2 rT0 = unpack_h2(((device const uint*)rho_cur)[idx0]); \
+            r_cur = r_sc0 * (1.0f + rT0.x); \
+            T_cur = fma(rT0.y, r_sc0 * th_sc0, tl_cur.y); \
+        } else { \
+            r_cur = rho_cur[idx0]; \
+            T_cur = Thm_cur[idx0]; \
+        } \
+        thm_k = T_cur / max(r_cur, 1.0e-8f); \
         if (k0 > 0u) { \
             uint idx_m1 = (k0 - 1u) * M + tid; \
             uint idx_m1_s = (k0 - 1u) * M_s + tid_s; \
-            float r_m1 = rho_cur[idx_m1]; \
-            float T_m1 = Thm_cur[idx_m1]; \
+            float r_m1 = 1.0f; \
+            float T_m1 = 300.0f; \
+            float r_sc_m1 = prep_scale[(k0 - 1u) * n_col + col]; \
+            float th_sc_m1 = prep_scale[(K + k0 - 1u) * n_col + col]; \
+            if (fp16_in) { \
+                float2 tl_m1 = th_lin2[idx_m1_s]; \
+                float2 rT_m1 = unpack_h2(((device const uint*)rho_cur)[idx_m1]); \
+                r_m1 = r_sc_m1 * (1.0f + rT_m1.x); \
+                T_m1 = fma(rT_m1.y, r_sc_m1 * th_sc_m1, tl_m1.y); \
+            } else { \
+                r_m1 = rho_cur[idx_m1]; \
+                T_m1 = Thm_cur[idx_m1]; \
+            } \
             float thm_m1 = T_m1 / max(r_m1, 1.0e-8f); \
-            float w_k0 = w_cur[idx0]; \
+            float w_k0 = fp16_in ? h2f(((device const half*)w_cur)[idx0]) : w_cur[idx0]; \
             uint2 hh_m1_u = hevi_w_h4[idx_m1_s]; \
             float2 hh_m1 = unpack_h2(hh_m1_u.x); \
-            float rw_ref_m1 = 0.5f * (prep_scale[(k0 - 1u) * n_col + col] + prep_scale[k0 * n_col + col]); \
-            float thw_ref_m1 = 0.5f * (prep_scale[(K + k0 - 1u) * n_col + col] + prep_scale[(K + k0) * n_col + col]); \
+            float rw_ref_m1 = 0.5f * (r_sc_m1 + prep_scale[k0 * n_col + col]); \
+            float thw_ref_m1 = 0.5f * (th_sc_m1 + prep_scale[(K + k0) * n_col + col]); \
             fz_old_below = (rw_ref_m1 * (1.0f + hh_m1.x)) * w_k0; \
             rr_k0_below = u32_to_f32(hh_m1_u.y); \
             thm_w_k0_below = thw_ref_m1 * (1.0f + hh_m1.y); \
@@ -2799,22 +2977,37 @@ kernel void crm_fast_uv_hevi_tile8x8(
         uint kMs = k * M_s; \
         uint idx = kM + tid; \
         uint idx_s = kMs + tid_s; \
+        float r_ref = in_part ? prep_scale[k * n_col + col] : 1.0f; \
+        float th_ref = in_part ? prep_scale[(K + k) * n_col + col] : 300.0f; \
+        float u_ref = in_part ? prep_scale[(2u * K + k) * n_col + col] : 0.0f; \
+        float v_ref = in_part ? prep_scale[(3u * K + k) * n_col + col] : 0.0f; \
         if (in_part) { \
             if (active) { \
                 sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)] = tl_cur.x * (T_cur - tl_cur.y); \
+                sm_thm[p_off + (ly + 1u) * 10u + (lx + 1u)] = thm_k; \
             } \
             if ((h_p_pk & 0x80000000u) != 0u) { \
                 uint h_p_loc = h_p_pk & 0x1FFFFFFu; \
                 uint h_p_sm = (h_p_pk >> 25u) & 0x3Fu; \
+                uint idx_hp = kM + base_col + h_p_loc; \
                 float2 tl = th_lin2[kMs + base_col_s + h_p_loc]; \
-                sm_p[p_off + h_p_sm] = tl.x * (Thm_cur[kM + base_col + h_p_loc] - tl.y); \
+                float r_hp = 1.0f; \
+                float Thm_hp = 300.0f; \
+                if (fp16_in) { \
+                    float2 rT_hp = unpack_h2(((device const uint*)rho_cur)[idx_hp]); \
+                    r_hp = r_ref * (1.0f + rT_hp.x); \
+                    Thm_hp = fma(rT_hp.y, r_ref * th_ref, tl.y); \
+                } else { \
+                    r_hp = rho_cur[idx_hp]; \
+                    Thm_hp = Thm_cur[idx_hp]; \
+                } \
+                sm_p[p_off + h_p_sm] = tl.x * (Thm_hp - tl.y); \
+                sm_thm[p_off + h_p_sm] = Thm_hp / max(r_hp, 1.0e-8f); \
             } \
         } \
         AOBA_WARP_SYNC(); \
         float q_load_v = 1.0f; \
         float tTh_v = 0.0f; \
-        float r_ref = in_part ? prep_scale[k * n_col + col] : 1.0f; \
-        float th_ref = in_part ? prep_scale[(K + k) * n_col + col] : 300.0f; \
         if (in_part) { \
             if (active) { \
                 float dp_self = sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)]; \
@@ -2826,18 +3019,43 @@ kernel void crm_fast_uv_hevi_tile8x8(
                 float2 ts_th = unpack_h2(ts_u2.x); \
                 q_load_v = q_load[idx]; \
                 tTh_v = u32_to_f32(ts_u2.y); \
-                float u0_v = u_cur[idx]; \
-                float v0_v = v_cur[idx]; \
+                float u0_v = 0.0f; \
+                float v0_v = 0.0f; \
+                if (fp16_in) { \
+                    float2 uv_d = unpack_h2(((device const uint*)u_cur)[idx]); \
+                    u0_v = uv_d.x + u_ref; \
+                    v0_v = uv_d.y + v_ref; \
+                } else { \
+                    u0_v = u_cur[idx]; \
+                    v0_v = v_cur[idx]; \
+                } \
                 float u1_v = u0_v + dt_ac * (uv2.x - (dp_xp - dp_self) * (inv_dx * ((1.0f + ca.z) / r_ref))); \
                 float v1_v = v0_v + dt_ac * (uv2.y - (dp_yp - dp_self) * (inv_dy * ((1.0f + ca.w) / r_ref))); \
                 float fx_v = (r_ref * (1.0f + ca.x)) * (1.10f * u1_v - 0.10f * u0_v); \
                 float fy_v = (r_ref * (1.0f + ca.y)) * (1.10f * v1_v - 0.10f * v0_v); \
-                u_nxt[idx] = u1_v; \
-                v_nxt[idx] = v1_v; \
+                if (fp16_out) { \
+                    ((device uint*)u_nxt)[idx] = pack_h2(u1_v - u_ref, v1_v - v_ref); \
+                } else { \
+                    u_nxt[idx] = u1_v; \
+                    v_nxt[idx] = v1_v; \
+                } \
+                float th_x_ws3 = th_ref * (1.0f + ts_th.x); \
+                float th_y_ws3 = th_ref * (1.0f + ts_th.y); \
+                if (dtau_f > 0.0f) { \
+                    float c_l1 = (fabs(u0_v) * inv_dx + fabs(v0_v) * inv_dy) * dtau_f; \
+                    float w_upw = min(1.0f, max(0.0f, (c_l1 - 0.80f) * 2.5f)); \
+                    float thm_self = sm_thm[p_off + (ly + 1u) * 10u + (lx + 1u)]; \
+                    float thm_xp = sm_thm[p_off + (ly + 1u) * 10u + (lx + 2u)]; \
+                    float thm_yp = sm_thm[p_off + (ly + 2u) * 10u + (lx + 1u)]; \
+                    float thm_ux = (fx_v >= 0.0f) ? thm_self : thm_xp; \
+                    float thm_uy = (fy_v >= 0.0f) ? thm_self : thm_yp; \
+                    th_x_ws3 += w_upw * (thm_ux - th_x_ws3); \
+                    th_y_ws3 += w_upw * (thm_uy - th_y_ws3); \
+                } \
                 sm_fx[fx_off + ly * 9u + (lx + 1u)] = fx_v; \
-                sm_fThx[fx_off + ly * 9u + (lx + 1u)] = fx_v * (th_ref * (1.0f + ts_th.x)); \
+                sm_fThx[fx_off + ly * 9u + (lx + 1u)] = fx_v * th_x_ws3; \
                 sm_fy[fy_off + (ly + 1u) * 8u + lx] = fy_v; \
-                sm_fThy[fy_off + (ly + 1u) * 8u + lx] = fy_v * (th_ref * (1.0f + ts_th.y)); \
+                sm_fThy[fy_off + (ly + 1u) * 8u + lx] = fy_v * th_y_ws3; \
                 if (accum == 1u) { \
                     fx_acc[idx] = fx_v * flux_scale; \
                     fy_acc[idx] = fy_v * flux_scale; \
@@ -2863,15 +3081,34 @@ kernel void crm_fast_uv_hevi_tile8x8(
                 float ca_r = h_f_is_y ? ca_h.y : ca_h.x; \
                 float th_s = h_f_is_y ? ts_th_h.y : ts_th_h.x; \
                 float inv_d_h = h_f_is_y ? inv_dy : inv_dx; \
-                float u0_h = h_f_is_y ? v_cur[ih] : u_cur[ih]; \
+                float u_ih = 0.0f; \
+                float v_ih = 0.0f; \
+                if (fp16_in) { \
+                    float2 uv_dh = unpack_h2(((device const uint*)u_cur)[ih]); \
+                    u_ih = uv_dh.x + u_ref; \
+                    v_ih = uv_dh.y + v_ref; \
+                } else { \
+                    u_ih = u_cur[ih]; \
+                    v_ih = v_cur[ih]; \
+                } \
+                float u0_h = h_f_is_y ? v_ih : u_ih; \
                 float u1_h = u0_h + dt_ac * (uv_adv - (dp_0 - dp_h) * (inv_d_h * ((1.0f + ca_inv) / r_ref))); \
                 float f_h = (r_ref * (1.0f + ca_r)) * (1.10f * u1_h - 0.10f * u0_h); \
+                float th_face_h = th_ref * (1.0f + th_s); \
+                if (dtau_f > 0.0f) { \
+                    float c_l1_h = (fabs(u_ih) * inv_dx + fabs(v_ih) * inv_dy) * dtau_f; \
+                    float w_upw_h = min(1.0f, max(0.0f, (c_l1_h - 0.80f) * 2.5f)); \
+                    float thm_h_l = sm_thm[p_off + h_f_dph]; \
+                    float thm_0_r = sm_thm[p_off + h_f_dp0]; \
+                    float thm_up_h = (f_h >= 0.0f) ? thm_h_l : thm_0_r; \
+                    th_face_h += w_upw_h * (thm_up_h - th_face_h); \
+                } \
                 if (h_f_is_y) { \
                     sm_fy[fy_off + h_f_sm] = f_h; \
-                    sm_fThy[fy_off + h_f_sm] = f_h * (th_ref * (1.0f + th_s)); \
+                    sm_fThy[fy_off + h_f_sm] = f_h * th_face_h; \
                 } else { \
                     sm_fx[fx_off + h_f_sm] = f_h; \
-                    sm_fThx[fx_off + h_f_sm] = f_h * (th_ref * (1.0f + th_s)); \
+                    sm_fThx[fx_off + h_f_sm] = f_h * th_face_h; \
                 } \
             } \
         } \
@@ -2897,12 +3134,20 @@ kernel void crm_fast_uv_hevi_tile8x8(
             if (k + 1u < K) { \
                 uint idx_p = (k + 1u) * M + tid; \
                 uint idx_p_s = (k + 1u) * M_s + tid_s; \
-                r_next = rho_cur[idx_p]; \
-                T_next = Thm_cur[idx_p]; \
                 tl_next = th_lin2[idx_p_s]; \
+                float r_sc_kp = prep_scale[(k + 1u) * n_col + col]; \
+                float th_sc_kp = prep_scale[(K + k + 1u) * n_col + col]; \
+                if (fp16_in) { \
+                    float2 rT_kp = unpack_h2(((device const uint*)rho_cur)[idx_p]); \
+                    r_next = r_sc_kp * (1.0f + rT_kp.x); \
+                    T_next = fma(rT_kp.y, r_sc_kp * th_sc_kp, tl_next.y); \
+                } else { \
+                    r_next = rho_cur[idx_p]; \
+                    T_next = Thm_cur[idx_p]; \
+                } \
                 thm_kp = T_next / max(r_next, 1.0e-8f); \
-                float w_up = w_cur[idx_p]; \
-                float rw_ref_k = 0.5f * (r_ref + prep_scale[(k + 1u) * n_col + col]); \
+                float w_up = fp16_in ? h2f(((device const half*)w_cur)[idx_p]) : w_cur[idx_p]; \
+                float rw_ref_k = 0.5f * (r_ref + r_sc_kp); \
                 uint2 hh_up_u = hevi_w_h4[idx_s]; \
                 float2 hh_up = unpack_h2(hh_up_u.x); \
                 fz_old_above = (rw_ref_k * (1.0f + hh_up.x)) * w_up; \
@@ -3048,8 +3293,13 @@ kernel void crm_fast_uv_hevi_tile8x8(
     threadgroup_barrier(mem_flags::mem_threadgroup); \
     if (active && k0 < K) { \
         if (lz == 0u) { \
-            w_nxt[tid] = 0.0f; \
-            w_nxt[K * M + tid] = 0.0f; \
+            if (fp16_out) { \
+                ((device half*)w_nxt)[tid] = f2h(0.0f); \
+                ((device half*)w_nxt)[K * M + tid] = f2h(0.0f); \
+            } else { \
+                w_nxt[tid] = 0.0f; \
+                w_nxt[K * M + tid] = 0.0f; \
+            } \
             if (accum == 1u) { \
                 fz_acc[tid] = 0.0f; \
                 fz_acc[K * M + tid] = 0.0f; \
@@ -3080,8 +3330,14 @@ kernel void crm_fast_uv_hevi_tile8x8(
                     float g_s = (USE_SMEM_ALPHA) ? hevi_w_f4[(k - 1u) * M_s + tid_s].z : gamma_r[sr_a]; \
                     float a_s = (USE_SMEM_ALPHA) ? sm_work[(USE_SMEM_ALPHA) ? ((2u * (S_MAX) + s) * ((N_WZ) * 32u) + ltid) : 0u] : alpha_r[sr_a]; \
                     dfz_below = fma(g_s, dfz_above, a_s); \
-                    float fz_old_m = rdw_m * w_cur[idx_l]; \
-                    w_nxt[idx_l] = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f); \
+                    float w_old_m = fp16_in ? h2f(((device const half*)w_cur)[idx_l]) : w_cur[idx_l]; \
+                    float fz_old_m = rdw_m * w_old_m; \
+                    float w_fin_m = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f); \
+                    if (fp16_out) { \
+                        ((device half*)w_nxt)[idx_l] = f2h(w_fin_m); \
+                    } else { \
+                        w_nxt[idx_l] = w_fin_m; \
+                    } \
                     if (accum == 1u) { \
                         fz_acc[idx_l] = (fz_old_m + beta * dfz_below) * flux_scale; \
                     } else if (accum == 2u) { \
@@ -3091,8 +3347,17 @@ kernel void crm_fast_uv_hevi_tile8x8(
                 float dz_val = dz_c[k * dz_cols + col_dz]; \
                 float r_dv = (USE_SMEM_DAG) ? sm_work[(USE_SMEM_DAG) ? (s * ((N_WZ) * 32u) + ltid) : 0u] : r_dag_r[sr_d]; \
                 float T_dv = (USE_SMEM_DAG) ? sm_work[(USE_SMEM_DAG) ? (((S_MAX) + s) * ((N_WZ) * 32u) + ltid) : 0u] : T_dag_r[sr_d]; \
-                rho_nxt[idx_l] = max(r_dv - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f); \
-                Thm_nxt[idx_l] = T_dv - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below_v * dfz_below) / dz_val; \
+                float r_fin = max(r_dv - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f); \
+                float T_fin = T_dv - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below_v * dfz_below) / dz_val; \
+                if (fp16_out) { \
+                    float r_sc_l = prep_scale[k * n_col + col]; \
+                    float th_sc_l = prep_scale[(K + k) * n_col + col]; \
+                    float T_ref_l = th_lin2[k * M_s + tid_s].y; \
+                    ((device uint*)rho_nxt)[idx_l] = pack_h2((r_fin - r_sc_l) / r_sc_l, (T_fin - T_ref_l) / (r_sc_l * th_sc_l)); \
+                } else { \
+                    rho_nxt[idx_l] = r_fin; \
+                    Thm_nxt[idx_l] = T_fin; \
+                } \
                 dfz_above = dfz_below; \
                 thm_w_above = thm_w_below_v; \
             } \
@@ -3134,6 +3399,7 @@ kernel void crm_fast_uv_hevi_tile8x4x8(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[480];
+    threadgroup float sm_thm[480];
     threadgroup float sm_fx[288];
     threadgroup float sm_fThx[288];
     threadgroup float sm_fy[320];
@@ -3175,6 +3441,7 @@ kernel void crm_fast_uv_hevi_tile8x4x8_64(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[480];
+    threadgroup float sm_thm[480];
     threadgroup float sm_fx[288];
     threadgroup float sm_fThx[288];
     threadgroup float sm_fy[320];
@@ -3216,6 +3483,7 @@ kernel void crm_fast_uv_hevi_tile8x4x12(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[720];
+    threadgroup float sm_thm[720];
     threadgroup float sm_fx[432];
     threadgroup float sm_fThx[432];
     threadgroup float sm_fy[480];
@@ -3257,6 +3525,7 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[960];
+    threadgroup float sm_thm[960];
     threadgroup float sm_fx[576];
     threadgroup float sm_fThx[576];
     threadgroup float sm_fy[640];
@@ -3271,7 +3540,10 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
     uint ny = uint(u_dim.z); \
     uint nx = uint(u_dim.w); \
     uint dz_cols = uint(u_flg.x); \
-    uint accum = uint(u_flg.y); \
+    uint acc_raw = uint(u_flg.y); \
+    uint accum = acc_raw & 3u; \
+    bool fp16_in = (acc_raw & 4u) != 0u; \
+    bool fp16_out = (acc_raw & 8u) != 0u; \
     uint col_0 = (u_flg.w > 0ul) ? uint(u_flg.z) : 0u; \
     uint cur_b = (u_flg.w > 0ul) ? uint(u_flg.w) : n_col; \
     uint stride_c = ny * nx; \
@@ -3341,6 +3613,7 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
     float inv_dx = f_p1.x; \
     float inv_dy = f_p1.y; \
     float flux_scale = f_p1.z; \
+    float dtau_f = f_p1.w; \
     uint S = (K + (N_WZ) - 1u) / (N_WZ); \
     uint k0 = lz * S; \
     uint k1 = min(K, k0 + S); \
@@ -3376,19 +3649,39 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
     float thm_k = 300.0f; \
     if (active && k0 < K) { \
         uint idx0 = k0 * M + tid; \
-        r_cur = rho_cur[idx0]; \
-        T_cur = Thm_cur[idx0]; \
+        float2 tl0 = th_lin2[k0 * M_s + tid_s]; \
+        if (fp16_in) { \
+            float r_sc0 = prep_scale[k0 * n_col + col]; \
+            float th_sc0 = prep_scale[(K + k0) * n_col + col]; \
+            float2 rT0 = unpack_h2(((device const uint*)rho_cur)[idx0]); \
+            r_cur = r_sc0 * (1.0f + rT0.x); \
+            T_cur = fma(rT0.y, r_sc0 * th_sc0, tl0.y); \
+        } else { \
+            r_cur = rho_cur[idx0]; \
+            T_cur = Thm_cur[idx0]; \
+        } \
         thm_k = T_cur / max(r_cur, 1.0e-8f); \
         if (k0 > 0u) { \
             uint idx_m1 = (k0 - 1u) * M + tid; \
             uint idx_m1_s = (k0 - 1u) * M_s + tid_s; \
-            float r_m1 = rho_cur[idx_m1]; \
-            float T_m1 = Thm_cur[idx_m1]; \
+            float r_m1 = 1.0f; \
+            float T_m1 = 300.0f; \
+            float r_sc_m1 = prep_scale[(k0 - 1u) * n_col + col]; \
+            float th_sc_m1 = prep_scale[(K + k0 - 1u) * n_col + col]; \
+            if (fp16_in) { \
+                float2 tl_m1 = th_lin2[idx_m1_s]; \
+                float2 rT_m1 = unpack_h2(((device const uint*)rho_cur)[idx_m1]); \
+                r_m1 = r_sc_m1 * (1.0f + rT_m1.x); \
+                T_m1 = fma(rT_m1.y, r_sc_m1 * th_sc_m1, tl_m1.y); \
+            } else { \
+                r_m1 = rho_cur[idx_m1]; \
+                T_m1 = Thm_cur[idx_m1]; \
+            } \
             float thm_m1 = T_m1 / max(r_m1, 1.0e-8f); \
-            float w_k0 = w_cur[idx0]; \
+            float w_k0 = fp16_in ? h2f(((device const half*)w_cur)[idx0]) : w_cur[idx0]; \
             uint2 hh_m1_u = hevi_w_h4[idx_m1_s]; \
             float2 hh_m1 = unpack_h2(hh_m1_u.x); \
-            float rw_ref_m1 = 0.5f * (prep_scale[(k0 - 1u) * n_col + col] + prep_scale[k0 * n_col + col]); \
+            float rw_ref_m1 = 0.5f * (r_sc_m1 + prep_scale[k0 * n_col + col]); \
             fz_old_below = (rw_ref_m1 * (1.0f + hh_m1.x)) * w_k0; \
             rr_below = u32_to_f32(hh_m1_u.y); \
             float sgn_dn = (w_k0 > 0.0f) ? 1.0f : ((w_k0 < 0.0f) ? -1.0f : 0.0f); \
@@ -3409,20 +3702,35 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
         uint idx = kM + tid; \
         uint idx_s = kMs + tid_s; \
         float2 tl_cur = (in_part && active) ? th_lin2[idx_s] : float2(0.0f, 0.0f); \
+        float r_ref = in_part ? prep_scale[k * n_col + col] : 1.0f; \
+        float th_ref = in_part ? prep_scale[(K + k) * n_col + col] : 300.0f; \
+        float u_ref = in_part ? prep_scale[(2u * K + k) * n_col + col] : 0.0f; \
+        float v_ref = in_part ? prep_scale[(3u * K + k) * n_col + col] : 0.0f; \
         if (in_part) { \
             if (active) { \
                 sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)] = tl_cur.x * (T_cur - tl_cur.y); \
+                sm_thm[p_off + (ly + 1u) * 10u + (lx + 1u)] = thm_k; \
             } \
             if ((h_p_pk & 0x80000000u) != 0u) { \
                 uint h_p_loc = h_p_pk & 0x00FFFFFFu; \
                 uint h_p_sm = (h_p_pk >> 24u) & 0x7Fu; \
+                uint idx_hp = kM + base_col + h_p_loc; \
                 float2 tl = th_lin2[kMs + base_col_s + h_p_loc]; \
-                sm_p[p_off + h_p_sm] = tl.x * (Thm_cur[kM + base_col + h_p_loc] - tl.y); \
+                float r_hp = 1.0f; \
+                float Thm_hp = 300.0f; \
+                if (fp16_in) { \
+                    float2 rT_hp = unpack_h2(((device const uint*)rho_cur)[idx_hp]); \
+                    r_hp = r_ref * (1.0f + rT_hp.x); \
+                    Thm_hp = fma(rT_hp.y, r_ref * th_ref, tl.y); \
+                } else { \
+                    r_hp = rho_cur[idx_hp]; \
+                    Thm_hp = Thm_cur[idx_hp]; \
+                } \
+                sm_p[p_off + h_p_sm] = tl.x * (Thm_hp - tl.y); \
+                sm_thm[p_off + h_p_sm] = Thm_hp / max(r_hp, 1.0e-8f); \
             } \
         } \
         threadgroup_barrier(mem_flags::mem_threadgroup); \
-        float r_ref = in_part ? prep_scale[k * n_col + col] : 1.0f; \
-        float th_ref = in_part ? prep_scale[(K + k) * n_col + col] : 300.0f; \
         if (in_part) { \
             if (active) { \
                 float dp_self = sm_p[p_off + (ly + 1u) * 10u + (lx + 1u)]; \
@@ -3431,18 +3739,43 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
                 float2 uv2 = uv_tot2[idx_s]; \
                 float4 ca = unpack_h4(c_anom_h4[idx_s]); \
                 float2 ts_th = unpack_h2(th_slow_h4[idx_s].x); \
-                float u0_v = u_cur[idx]; \
-                float v0_v = v_cur[idx]; \
+                float u0_v = 0.0f; \
+                float v0_v = 0.0f; \
+                if (fp16_in) { \
+                    float2 uv_d = unpack_h2(((device const uint*)u_cur)[idx]); \
+                    u0_v = uv_d.x + u_ref; \
+                    v0_v = uv_d.y + v_ref; \
+                } else { \
+                    u0_v = u_cur[idx]; \
+                    v0_v = v_cur[idx]; \
+                } \
                 float u1_v = u0_v + dt_ac * (uv2.x - (dp_xp - dp_self) * (inv_dx * ((1.0f + ca.z) / r_ref))); \
                 float v1_v = v0_v + dt_ac * (uv2.y - (dp_yp - dp_self) * (inv_dy * ((1.0f + ca.w) / r_ref))); \
                 float fx_v = (r_ref * (1.0f + ca.x)) * (1.10f * u1_v - 0.10f * u0_v); \
                 float fy_v = (r_ref * (1.0f + ca.y)) * (1.10f * v1_v - 0.10f * v0_v); \
-                u_nxt[idx] = u1_v; \
-                v_nxt[idx] = v1_v; \
+                if (fp16_out) { \
+                    ((device uint*)u_nxt)[idx] = pack_h2(u1_v - u_ref, v1_v - v_ref); \
+                } else { \
+                    u_nxt[idx] = u1_v; \
+                    v_nxt[idx] = v1_v; \
+                } \
+                float th_x_ws3 = th_ref * (1.0f + ts_th.x); \
+                float th_y_ws3 = th_ref * (1.0f + ts_th.y); \
+                if (dtau_f > 0.0f) { \
+                    float c_l1 = (fabs(u0_v) * inv_dx + fabs(v0_v) * inv_dy) * dtau_f; \
+                    float w_upw = min(1.0f, max(0.0f, (c_l1 - 0.80f) * 2.5f)); \
+                    float thm_self = sm_thm[p_off + (ly + 1u) * 10u + (lx + 1u)]; \
+                    float thm_xp = sm_thm[p_off + (ly + 1u) * 10u + (lx + 2u)]; \
+                    float thm_yp = sm_thm[p_off + (ly + 2u) * 10u + (lx + 1u)]; \
+                    float thm_ux = (fx_v >= 0.0f) ? thm_self : thm_xp; \
+                    float thm_uy = (fy_v >= 0.0f) ? thm_self : thm_yp; \
+                    th_x_ws3 += w_upw * (thm_ux - th_x_ws3); \
+                    th_y_ws3 += w_upw * (thm_uy - th_y_ws3); \
+                } \
                 sm_fx[f_off + ly * 9u + (lx + 1u)] = fx_v; \
-                sm_fThx[f_off + ly * 9u + (lx + 1u)] = fx_v * (th_ref * (1.0f + ts_th.x)); \
+                sm_fThx[f_off + ly * 9u + (lx + 1u)] = fx_v * th_x_ws3; \
                 sm_fy[f_off + (ly + 1u) * 8u + lx] = fy_v; \
-                sm_fThy[f_off + (ly + 1u) * 8u + lx] = fy_v * (th_ref * (1.0f + ts_th.y)); \
+                sm_fThy[f_off + (ly + 1u) * 8u + lx] = fy_v * th_y_ws3; \
                 if (accum == 1u) { \
                     fx_acc[idx] = fx_v * flux_scale; \
                     fy_acc[idx] = fy_v * flux_scale; \
@@ -3468,15 +3801,34 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
                 float ca_r = h_f_is_y ? ca_h.y : ca_h.x; \
                 float th_s = h_f_is_y ? ts_th_h.y : ts_th_h.x; \
                 float inv_d_h = h_f_is_y ? inv_dy : inv_dx; \
-                float u0_h = h_f_is_y ? v_cur[ih] : u_cur[ih]; \
+                float u_ih = 0.0f; \
+                float v_ih = 0.0f; \
+                if (fp16_in) { \
+                    float2 uv_dh = unpack_h2(((device const uint*)u_cur)[ih]); \
+                    u_ih = uv_dh.x + u_ref; \
+                    v_ih = uv_dh.y + v_ref; \
+                } else { \
+                    u_ih = u_cur[ih]; \
+                    v_ih = v_cur[ih]; \
+                } \
+                float u0_h = h_f_is_y ? v_ih : u_ih; \
                 float u1_h = u0_h + dt_ac * (uv_adv - (dp_0 - dp_h) * (inv_d_h * ((1.0f + ca_inv) / r_ref))); \
                 float f_h = (r_ref * (1.0f + ca_r)) * (1.10f * u1_h - 0.10f * u0_h); \
+                float th_face_h = th_ref * (1.0f + th_s); \
+                if (dtau_f > 0.0f) { \
+                    float c_l1_h = (fabs(u_ih) * inv_dx + fabs(v_ih) * inv_dy) * dtau_f; \
+                    float w_upw_h = min(1.0f, max(0.0f, (c_l1_h - 0.80f) * 2.5f)); \
+                    float thm_h_l = sm_thm[p_off + h_f_dph]; \
+                    float thm_0_r = sm_thm[p_off + h_f_dp0]; \
+                    float thm_up_h = (f_h >= 0.0f) ? thm_h_l : thm_0_r; \
+                    th_face_h += w_upw_h * (thm_up_h - th_face_h); \
+                } \
                 if (h_f_is_y) { \
                     sm_fy[f_off + h_f_sm] = f_h; \
-                    sm_fThy[f_off + h_f_sm] = f_h * (th_ref * (1.0f + th_s)); \
+                    sm_fThy[f_off + h_f_sm] = f_h * th_face_h; \
                 } else { \
                     sm_fx[f_off + h_f_sm] = f_h; \
-                    sm_fThx[f_off + h_f_sm] = f_h * (th_ref * (1.0f + th_s)); \
+                    sm_fThx[f_off + h_f_sm] = f_h * th_face_h; \
                 } \
             } \
         } \
@@ -3584,7 +3936,8 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
         float2 hh0 = unpack_h2(hh0_u.x); \
         float rr0 = u32_to_f32(hh0_u.y); \
         float rw_ref0 = 0.5f * (prep_scale[um0 * n_col + col] + prep_scale[k0 * n_col + col]); \
-        float fz0_b = (rw_ref0 * (1.0f + hh0.x)) * w_cur[k0 * M + tid]; \
+        float w_k0_b = fp16_in ? h2f(((device const half*)w_cur)[k0 * M + tid]) : w_cur[k0 * M + tid]; \
+        float fz0_b = (rw_ref0 * (1.0f + hh0.x)) * w_k0_b; \
         float dz_wm0 = dz_w_int[um0 * dz_cols + col_dz]; \
         float dt_ac_cp0 = (dt_ac / dz_wm0) * rr0; \
         float dt_ac_cg0 = (0.5f * dt_ac * gravity) * rr0; \
@@ -3669,8 +4022,13 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
     threadgroup_barrier(mem_flags::mem_threadgroup); \
     if (active && k0 < K) { \
         if (lz == 0u) { \
-            w_nxt[tid] = 0.0f; \
-            w_nxt[K * M + tid] = 0.0f; \
+            if (fp16_out) { \
+                ((device half*)w_nxt)[tid] = f2h(0.0f); \
+                ((device half*)w_nxt)[K * M + tid] = f2h(0.0f); \
+            } else { \
+                w_nxt[tid] = 0.0f; \
+                w_nxt[K * M + tid] = 0.0f; \
+            } \
             if (accum == 1u) { \
                 fz_acc[tid] = 0.0f; \
                 fz_acc[K * M + tid] = 0.0f; \
@@ -3700,8 +4058,14 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
                     thm_w_below_v = thw_ref_m * (1.0f + hh_m.y); \
                     float av_b = (USE_SMEM_ALPHA) ? sm_alpha[s * ((N_WZ) * 64u) + ltid] : alpha_r[s]; \
                     dfz_below = fma(gv, dfz_above, av_b); \
-                    float fz_old_m = rdw_m * w_cur[idx_l]; \
-                    w_nxt[idx_l] = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f); \
+                    float w_old_m = fp16_in ? h2f(((device const half*)w_cur)[idx_l]) : w_cur[idx_l]; \
+                    float fz_old_m = rdw_m * w_old_m; \
+                    float w_fin_m = (fz_old_m + dfz_below) / max(rdw_m, 1.0e-8f); \
+                    if (fp16_out) { \
+                        ((device half*)w_nxt)[idx_l] = f2h(w_fin_m); \
+                    } else { \
+                        w_nxt[idx_l] = w_fin_m; \
+                    } \
                     if (accum == 1u) { \
                         fz_acc[idx_l] = (fz_old_m + beta * dfz_below) * flux_scale; \
                     } else if (accum == 2u) { \
@@ -3711,8 +4075,17 @@ kernel void crm_fast_uv_hevi_tile8x4x16(
                 float dz_val = dz_c[k * dz_cols + col_dz]; \
                 float rd_v = (USE_SMEM_DAG) ? sm_rdag[s * ((N_WZ) * 64u) + ltid] : r_dag_r[s]; \
                 float Td_v = (USE_SMEM_DAG) ? sm_Tdag[s * ((N_WZ) * 64u) + ltid] : T_dag_r[s]; \
-                rho_nxt[idx_l] = max(rd_v - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f); \
-                Thm_nxt[idx_l] = Td_v - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below_v * dfz_below) / dz_val; \
+                float r_fin = max(rd_v - beta * dt_ac * (dfz_above - dfz_below) / dz_val, 1.0e-8f); \
+                float T_fin = Td_v - beta * dt_ac * (thm_w_above * dfz_above - thm_w_below_v * dfz_below) / dz_val; \
+                if (fp16_out) { \
+                    float r_sc_l = prep_scale[k * n_col + col]; \
+                    float th_sc_l = prep_scale[(K + k) * n_col + col]; \
+                    float T_ref_l = th_lin2[k * M_s + tid_s].y; \
+                    ((device uint*)rho_nxt)[idx_l] = pack_h2((r_fin - r_sc_l) / r_sc_l, (T_fin - T_ref_l) / (r_sc_l * th_sc_l)); \
+                } else { \
+                    rho_nxt[idx_l] = r_fin; \
+                    Thm_nxt[idx_l] = T_fin; \
+                } \
                 dfz_above = dfz_below; \
                 thm_w_above = thm_w_below_v; \
             } \
@@ -3752,6 +4125,7 @@ kernel void crm_fast_uv_hevi_tile8x8x4(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[400];
+    threadgroup float sm_thm[400];
     threadgroup float sm_fx[288];
     threadgroup float sm_fThx[288];
     threadgroup float sm_fy[288];
@@ -3805,6 +4179,7 @@ kernel void crm_fast_uv_hevi_tile8x8x6(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[600];
+    threadgroup float sm_thm[600];
     threadgroup float sm_fx[432];
     threadgroup float sm_fThx[432];
     threadgroup float sm_fy[432];
@@ -3858,6 +4233,7 @@ kernel void crm_fast_uv_hevi_tile8x8x8(
     uint tg_id [[threadgroup_position_in_grid]])
 {
     threadgroup float sm_p[800];
+    threadgroup float sm_thm[800];
     threadgroup float sm_fx[576];
     threadgroup float sm_fThx[576];
     threadgroup float sm_fy[576];
@@ -3877,6 +4253,46 @@ kernel void crm_fast_uv_hevi_tile8x8x8(
     (void)sm_alpha;
     AOBA_CRM_FAST_UV_HEVI_TILE8X8_TZ_BODY(8u, 6u, 0, 0)
 #endif
+}
+
+kernel void crm_reconstruct_rho_from_flux(
+    device const float* rho_init [[buffer(0)]],
+    device const float* fx_acc   [[buffer(1)]],
+    device const float* fy_acc   [[buffer(2)]],
+    device const float* fz_acc   [[buffer(3)]],
+    device const float* dz_c     [[buffer(4)]],
+    device float* rho_out        [[buffer(5)]],
+    constant ulong4& u_dim       [[buffer(6)]],
+    constant uint& dz_cols       [[buffer(7)]],
+    constant float4& f_p         [[buffer(8)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint K = uint(u_dim.x);
+    uint n_col = uint(u_dim.y);
+    uint ny = uint(u_dim.z);
+    uint nx = uint(u_dim.w);
+    uint stride_c = ny * nx;
+    uint M = n_col * stride_c;
+    if (gid >= K * M) return;
+    uint k = gid / M;
+    uint tid = gid - k * M;
+    uint col = tid / stride_c;
+    uint rem = tid - col * stride_c;
+    uint iy = rem / nx;
+    uint ix = rem - iy * nx;
+    uint ix_m1 = (ix > 0u) ? (ix - 1u) : (nx - 1u);
+    uint iy_m1 = (iy > 0u) ? (iy - 1u) : (ny - 1u);
+    uint base_k = k * M + col * stride_c;
+    float fx_r = fx_acc[gid];
+    float fx_l = fx_acc[base_k + iy * nx + ix_m1];
+    float fy_t = fy_acc[gid];
+    float fy_b = fy_acc[base_k + iy_m1 * nx + ix];
+    float fz_dn = (k > 0u) ? fz_acc[gid] : 0.0f;
+    float fz_up = (k + 1u < K) ? fz_acc[(k + 1u) * M + tid] : 0.0f;
+    uint col_dz = (dz_cols > 1u) ? col : 0u;
+    float dz_v = dz_c[k * dz_cols + col_dz];
+    float div_tot = (fx_r - fx_l) * f_p.y + (fy_t - fy_b) * f_p.z + (fz_up - fz_dn) / dz_v;
+    rho_out[gid] = max(rho_init[gid] - f_p.x * div_tot, 1.0e-8f);
 }
 """
 
@@ -4265,6 +4681,8 @@ def dispatch_dynamic_lake_step_metal(**kwargs: Any) -> None:
 def dispatch_scvt_fast_acoustic_metal(**kwargs: Any) -> tuple[torch.Tensor, ...]:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
+    if kwargs.get("enable_fp16_fast") is None:
+        kwargs["enable_fp16_fast"] = _ENABLE_FP16_FAST_DYNAMICS
     return run_scvt_fast_acoustic_metal(lib, **kwargs)
 
 
@@ -5181,8 +5599,10 @@ def run_crm_rk3_hevi_metal(
     q_p: torch.Tensor | None = None,
     clone_out: bool = True,
     n_sub_grp: int = 1,
+    enable_fp16_fast: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute the full 3-stage Split-Explicit Wicker-Skamarock RK3-HEVI step on GPU (Metal or CUDA)."""
+    use_fp16_fast = _ENABLE_FP16_FAST_DYNAMICS if enable_fp16_fast is None else bool(enable_fp16_fast)
     lib = _get_gpu_lib(rho0.device)
     assert lib is not None
 
@@ -5512,7 +5932,8 @@ def run_crm_rk3_hevi_metal(
     tend_w_slow, rho_dw, rho_tot_w, thm_w, dl, diag, du = (
         ws["tend_w_slow"], ws["rho_dw"], ws["rho_tot_w"], ws["thm_w"], ws["dl"], ws["diag"], ws["du"]
     )
-    k_sp0 = 0 if has_cor else int(ws["k_sp0"])
+    is_3d_grid = (ny > 1 and nx > 1)
+    k_sp0 = 0 if (has_cor or (use_fp16_fast and is_3d_grid)) else int(ws["k_sp0"])
     u_dim4 = [nz, n_col, ny, nx]
     f_th4 = [float(p_ref), float(r_d), float(gamma_d), 0.0]
     u_suv_flg = [dz_cols, has_cor, k_sp0, 0]
@@ -5521,7 +5942,6 @@ def run_crm_rk3_hevi_metal(
     n_int = nz - 1
 
     use_2d_tg_loop = (ny == 1 and 1 < nx <= 128 and nz <= 64 and (128 % nx == 0))
-    is_3d_grid = (ny > 1 and nx > 1)
     force_tile8x8 = os.environ.get("AOBA_FORCE_CRM_3D_TILE8X8") == "1"
     use_3d_fused_tg = (
         is_3d_grid
@@ -5529,7 +5949,7 @@ def run_crm_rk3_hevi_metal(
         and (ny * nx) <= 1600
         and 2 <= nz <= 64
         and (
-            (dev.type == "mps" and ((ny * nx) <= 256 or n_col >= 64))
+            (dev.type == "mps" and n_col >= 64)
             or (dev.type == "cuda" and n_col >= 2 * _cuda_sm_count(dev))
         )
     )
@@ -5546,8 +5966,9 @@ def run_crm_rk3_hevi_metal(
         grp = stride_c if stride_c <= 256 else (192 if stride_c == 576 else (256 if stride_c <= 1024 else 416))
         n_grp = max(int(n_sub_grp), 1)
         inv_ngrp = 1.0 / float(n_grp)
-        if "prep_scale" not in ws:
-            ws["prep_scale"] = torch.empty((2, nz, n_col), device=dev, dtype=torch.float32)
+        if "prep_c1_f16" not in ws:
+            if "prep_scale" not in ws or tuple(ws["prep_scale"].shape) != (4, nz, n_col):
+                ws["prep_scale"] = torch.empty((4, nz, n_col), device=dev, dtype=torch.float32)
             ws["prep_c1_f16"] = torch.empty((6, nz, n_col, ny, nx), device=dev, dtype=torch.float16)
             ws["prep_w_f16"] = torch.empty((3, nz - 1, n_col, ny, nx), device=dev, dtype=torch.float16)
             ws["prep_w_trid"] = torch.empty((4, nz - 1, n_col, ny, nx), device=dev, dtype=torch.float32)
@@ -5606,7 +6027,7 @@ def run_crm_rk3_hevi_metal(
                         prep_c0, prep_scale, prep_c1_f16, prep_w_f16, prep_w_trid, Thm_ref,
                         u_dim4, u_suv_flg,
                         f_th4_3d,
-                        [float(dy), float(dtau), float(dt_ac), float(beta_hevi)],
+                        [float(dy), float(dt_dyn), float(dt_ac), float(beta_hevi)],
                         f_prep_2,
                         threads=n_thr, group_size=g_sz,
                     )
@@ -5618,7 +6039,7 @@ def run_crm_rk3_hevi_metal(
                         ql_c, tTh_c, dzc_c, dzw_c, spw_c, Thm_ref,
                         fx_acc, fy_acc, fz_acc,
                         [nz, n_col, (ny << 16) | nx, (int(dz_cols) << 16) | (int(n_ac) << 2) | accum_mode],
-                        f_hevi4, [float(dy), float(flux_scale), float(gamma_d), 0.0],
+                        f_hevi4, [float(dy), float(flux_scale), float(gamma_d), float(dt_dyn)],
                         threads=n_thr, group_size=g_sz,
                     )
                 rho_s, Thm_s, u_s, v_s, w_s = dst
@@ -5658,7 +6079,7 @@ def run_crm_rk3_hevi_metal(
             else:
                 u_mean = dummy
                 v_mean = dummy
-            f_suv4_s = [float(dx), float(dy), float(dtau), 0.0]
+            f_suv4_s = [float(dx), float(dy), float(dt_dyn), 0.0]
             lib.crm_stage_uv_flux(
                 rho_s, rho_tot_s, thm_s, u_s, v_s, w_s, du_s_c, dv_s_c, u_mean, v_mean,
                 dzw_c, spc_c, fcor_c,
@@ -5666,7 +6087,7 @@ def run_crm_rk3_hevi_metal(
                 u_dim4, u_suv_flg, f_suv4_s, threads=total_pts,
             )
             f_hevi4 = [float(dt_ac), float(beta_hevi), float(gravity), float(dx)]
-            f_w_p1 = [float(dy), float(dtau), 0.0, 0.0]
+            f_w_p1 = [float(dy), float(dt_dyn), 0.0, 0.0]
             lib.crm_stage_w_hevi(
                 rho_s, rho_tot_s, thm_s, dp_dThm_s, ql_c, u_s, v_s, w_s, dw_s_c,
                 dzc_c, dzw_c, spw_c,
@@ -5756,8 +6177,8 @@ def run_crm_rk3_hevi_metal(
             ws["hevi_w_f4"] = torch.empty((nz - 1, b_col_py, ny, nx, 4), device=dev, dtype=torch.float32)
             ws["hevi_w_h4"] = torch.empty((nz - 1, b_col_py, ny, nx, 2), device=dev, dtype=torch.int32)
         prep_scale = ws.get("prep_scale")
-        if prep_scale is None or tuple(prep_scale.shape) != (2, nz, n_col):
-            prep_scale = torch.empty((2, nz, n_col), device=dev, dtype=torch.float32)
+        if prep_scale is None or tuple(prep_scale.shape) != (4, nz, n_col):
+            prep_scale = torch.empty((4, nz, n_col), device=dev, dtype=torch.float32)
             ws["prep_scale"] = prep_scale
         n_k_sp = max(nz - k_sp0, 1)
         u_mean_ws = ws.get("uv_mean_u")
@@ -5842,7 +6263,7 @@ def run_crm_rk3_hevi_metal(
                 [float(p_ref), float(r_d), float(gamma_d), float(dx)],
                 [float(dy), float(dt_dyn), float(beta_hevi), float(gravity)],
                 [int(n_ac_stages[0]), int(n_ac_stages[1]), int(n_ac_stages[2]), int(n_grp)],
-                int(init_slot),
+                int(init_slot) | (0x100 if use_fp16_fast else 0),
                 int(t_th[0] if isinstance(t_th, (tuple, list)) else t_th), int(gs_th),
                 int(t_uv[0] if isinstance(t_uv, (tuple, list)) else t_uv), int(gs_uv),
                 int(t_wh[0] if isinstance(t_wh, (tuple, list)) else t_wh), int(gs_wh),
@@ -5857,6 +6278,7 @@ def run_crm_rk3_hevi_metal(
             inv_ngrp = 1.0 / float(n_grp)
             stride_c = ny * nx
             tiles_uv = ((nx + 15) // 16) * ((ny + 7) // 8)
+            use_fp16_py = bool(use_fp16_fast and (n_grp == 1 or init_slot == 3))
             out_slot = init_slot
             for col_0 in range(0, n_col, b_col_py):
                 cur_b = min(b_col_py, n_col - col_0)
@@ -5895,7 +6317,7 @@ def run_crm_rk3_hevi_metal(
                             u_mean_ws, v_mean_ws, dzw_c, spc_c, fcor_c,
                             uv_tot2, c_anom_h4, th_slow_h4, prep_scale,
                             u_dim4, [int(u_suv_flg[0]), int(u_suv_flg[1]), int(u_suv_flg[2]), (col_0 << 16) | cur_b],
-                            [float(dx), float(dy), float(dtau), 0.0],
+                            [float(dx), float(dy), float(dt_dyn), 0.0],
                             threads=(nz * cur_b * tiles_uv * 128,), group_size=(128,),
                         )
                         lib.crm_stage_w_hevi_tile16x8(
@@ -5903,7 +6325,7 @@ def run_crm_rk3_hevi_metal(
                             dzc_c, dzw_c, spw_c, hevi_w_f4, hevi_w_h4, prep_scale,
                             u_dim4, [int(dz_cols), col_0, cur_b, 0],
                             [float(dt_ac), float(beta_hevi), float(gravity), float(dx)],
-                            [float(dy), float(dtau), 0.0, 0.0],
+                            [float(dy), float(dt_dyn), 0.0, 0.0],
                             threads=(n_int * cur_b * tiles_uv * 128,), group_size=(128,),
                         )
                         if n_int <= 64:
@@ -5923,10 +6345,14 @@ def run_crm_rk3_hevi_metal(
                         nxt_ac_idx = b0_i
                         nxt_ac = banks[b0_i]
                         accum_st = (stage_idx == 2)
+                        stage_fp16 = bool(use_fp16_py and n_ac >= 2)
                         f_t0 = [float(dt_ac), float(beta_hevi), float(gravity), 0.0]
-                        f_t1 = [float(inv_dx), float(inv_dy), float(flux_scale), 0.0]
+                        f_t1 = [float(inv_dx), float(inv_dy), float(flux_scale), float(dt_dyn)]
                         for ac_i in range(n_ac):
                             acc_mode = 0 if not accum_st else (1 if (sub_i == 0 and ac_i == 0) else 2)
+                            if stage_fp16:
+                                fp16_bits = (4 if ac_i > 0 else 0) | (8 if (ac_i + 1 < n_ac) else 0)
+                                acc_mode |= fp16_bits
                             rho_c, Thm_c, u_c, v_c, w_c = cur_ac
                             rho_n, Thm_n, u_n, v_n, w_n = nxt_ac
                             if tile_mode == "8x8x4" and nz <= 48:
@@ -5963,6 +6389,12 @@ def run_crm_rk3_hevi_metal(
                     cur_in = s_stage
                     cur_slot = s_stage_idx
                 out_slot = cur_slot
+            if use_fp16_py and n_ac_stages[2] >= 2:
+                lib.crm_reconstruct_rho_from_flux(
+                    rho0_c, fx_acc, fy_acc, fz_acc, dzc_c, banks[out_slot][0],
+                    u_dim4, int(dz_cols), [float(n_grp) * float(dt_dyn), float(inv_dx), float(inv_dy), 0.0],
+                    threads=total_pts,
+                )
             rho_s, Thm_s, u_s, v_s, w_s = banks[out_slot]
             fx_final, fy_final, fz_final = fx_acc, fy_acc, fz_acc
     else:

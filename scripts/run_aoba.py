@@ -436,6 +436,9 @@ def _opt_state_load_device(opt: torch.optim.Optimizer | None, ck_opt: dict[str, 
 
 def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] | None = None) -> None:
     """Save complete prognostic `AOBAState` (including subgrid `sfc_sub`) via atomic temp file + rename."""
+    from aoba.coupled_model import harvest_pending_async_teacher
+
+    harvest_pending_async_teacher(model)
     bad = _inspect_nonfinite_state(model)
     if bad:
         date_s = model.calendar.date_at(model.sim_time_sec).iso_datetime

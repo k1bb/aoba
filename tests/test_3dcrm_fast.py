@@ -154,7 +154,7 @@ def test_3d_rk3_hevi_gpu_cpu_parity(
 
     for _ in range(2):
         fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, 15.0, clone_out=False)
-        fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, 15.0, clone_out=False)
+        fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, 15.0, clone_out=False, enable_fp16_fast=False)
 
     assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 5.0e-5
     assert torch.allclose(crm_gpu.theta_m.cpu(), crm_cpu.theta_m, atol=5.0e-4, rtol=1.5e-6)
@@ -380,7 +380,7 @@ def test_3d_rk3_hevi_90km_hightop_fp16_perturbation_parity(device: str) -> None:
 
     for _ in range(2):
         fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, 20.0, clone_out=False)
-        fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, 20.0, clone_out=False)
+        fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, 20.0, clone_out=False, enable_fp16_fast=False)
 
     assert torch.isfinite(crm_gpu.theta_m).all() and torch.isfinite(crm_gpu.w).all()
     assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 5.0e-5
@@ -536,6 +536,9 @@ def test_resolve_effective_crm_distill_stride_auto_tiering() -> None:
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=24, crm_nx=24, crm_distill_stride=64), nc_g6) == 1152
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=32, crm_nx=32, crm_distill_stride=64), nc_g6) == 2048
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=40, crm_nx=40, crm_distill_stride=64), nc_g6) == 3200
+    # 5121 -> N_pool=8, 10241 -> N_pool=4 across glevel < 6
+    assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=4, crm_ny=24, crm_nx=24, crm_distill_stride=5121), nc_g4) == 321
+    assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=4, crm_ny=24, crm_nx=24, crm_distill_stride=10241), nc_g4) == 641
     # Preserve 2D CRMs, glevel <= 4, and explicit user overrides
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=6, crm_ny=1, crm_nx=32, crm_distill_stride=64), nc_g6) == 64
     assert resolve_effective_crm_distill_stride(AOBAConfig(glevel=4, crm_ny=24, crm_nx=24, crm_distill_stride=64), nc_g4) == 64
@@ -592,6 +595,7 @@ def test_3d_coupled_crm_d4_isotropy_and_zero_diagonal_drift() -> None:
     """Verify 3D coupled CRM preserves D4 mirror/transpose symmetry with zero diagonal wind drift."""
     from types import SimpleNamespace
     from aoba.crm import _step_crm_physics_and_dynamics_impl
+    from aoba.kernels import get_fp16_fast_dynamics_default, set_fp16_fast_dynamics_default
 
     N = 16
     idx = torch.arange(N, dtype=torch.float64)
@@ -606,34 +610,39 @@ def test_3d_coupled_crm_d4_isotropy_and_zero_diagonal_drift() -> None:
     for gd in _gpu_devices():
         targets.append((gd, torch.float32, 5.0e-3, 1.0e-5))
 
-    for dev_s, dt_t, sym_tol, wind_tol in targets:
-        vg = _get_crm_lid_vgrid(
-            build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=dev_s, dtype=dt_t), 44
-        )
-        crm = build_discrete_hydrostatic_rcemip_crm(
-            vg, n_col=1, ny=N, nx=N, dx=3000.0, dy=3000.0,
-            pert_amplitude_k=0.0, microphysics_scheme="six_class_2m",
-        )
-        crm.theta_m[:6, 0] += bub.to(device=dev_s, dtype=dt_t)[None, :, :]
-        z1 = torch.zeros(N * N, device=dev_s, dtype=dt_t)
-        o1 = torch.ones(N * N, device=dev_s, dtype=dt_t)
-        sfc_d = SimpleNamespace(
-            shf=o1 * 15.0, lhf=o1 * 100.0, evap=o1 * 4.0e-5,
-            tau_x=z1, tau_y=z1, u_star=o1 * 0.1, buoy_flux=o1 * 5.0e-4,
-        )
-        for _ in range(10):
-            _step_crm_physics_and_dynamics_impl(
-                crm, vg, 120.0, 1, sfc_fluxes=sfc_d, rad_heating_k_s=None,
-                microphysics_scheme="six_class_2m",
+    _prev_fp16 = get_fp16_fast_dynamics_default()
+    set_fp16_fast_dynamics_default(False)
+    try:
+        for dev_s, dt_t, sym_tol, wind_tol in targets:
+            vg = _get_crm_lid_vgrid(
+                build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=dev_s, dtype=dt_t), 44
             )
-        th = crm.theta_m[:, 0].cpu()
-        u_c = crm.u[:, 0].cpu()
-        assert (th - th[:, :, rev]).abs().max().item() < sym_tol
-        assert (th - th[:, rev, :]).abs().max().item() < sym_tol
-        assert (th - th.transpose(-1, -2)).abs().max().item() < sym_tol
-        assert (u_c + u_c[:, :, rev_face]).abs().max().item() < 2.0 * sym_tol
-        assert abs(float(crm.u[0].mean())) < wind_tol
-        assert abs(float(crm.v[0].mean())) < wind_tol
+            crm = build_discrete_hydrostatic_rcemip_crm(
+                vg, n_col=1, ny=N, nx=N, dx=3000.0, dy=3000.0,
+                pert_amplitude_k=0.0, microphysics_scheme="six_class_2m",
+            )
+            crm.theta_m[:6, 0] += bub.to(device=dev_s, dtype=dt_t)[None, :, :]
+            z1 = torch.zeros(N * N, device=dev_s, dtype=dt_t)
+            o1 = torch.ones(N * N, device=dev_s, dtype=dt_t)
+            sfc_d = SimpleNamespace(
+                shf=o1 * 15.0, lhf=o1 * 100.0, evap=o1 * 4.0e-5,
+                tau_x=z1, tau_y=z1, u_star=o1 * 0.1, buoy_flux=o1 * 5.0e-4,
+            )
+            for _ in range(10):
+                _step_crm_physics_and_dynamics_impl(
+                    crm, vg, 120.0, 1, sfc_fluxes=sfc_d, rad_heating_k_s=None,
+                    microphysics_scheme="six_class_2m",
+                )
+            th = crm.theta_m[:, 0].cpu()
+            u_c = crm.u[:, 0].cpu()
+            assert (th - th[:, :, rev]).abs().max().item() < sym_tol
+            assert (th - th[:, rev, :]).abs().max().item() < sym_tol
+            assert (th - th.transpose(-1, -2)).abs().max().item() < sym_tol
+            assert (u_c + u_c[:, :, rev_face]).abs().max().item() < 2.0 * sym_tol
+            assert abs(float(crm.u[0].mean())) < wind_tol
+            assert abs(float(crm.v[0].mean())) < wind_tol
+    finally:
+        set_fp16_fast_dynamics_default(_prev_fp16)
 
 
 @pytest.mark.parametrize("device", _gpu_devices())
@@ -673,7 +682,7 @@ def test_40x40_dx1250_nz44_rk3_hevi_and_fct_parity(device: str, n_sub_grp: int) 
     rho_pre_c = crm_cpu.rho_d.clone()
     rho_pre_g = crm_gpu.rho_d.clone()
     fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False, n_sub_grp=n_sub_grp)
-    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=n_sub_grp)
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=n_sub_grp, enable_fp16_fast=False)
 
     assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 1.0e-4
     assert torch.allclose(crm_gpu.theta_m.cpu(), crm_cpu.theta_m, atol=1.0e-3, rtol=2.0e-6)
@@ -753,7 +762,7 @@ def test_3d_tile8x8_and_sm_fct_parity(
     rho_pre_c = crm_cpu.rho_d.clone()
     rho_pre_g = crm_gpu.rho_d.clone()
     fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False, n_sub_grp=n_sub_grp)
-    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=n_sub_grp)
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=n_sub_grp, enable_fp16_fast=False)
 
     assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 1.0e-4
     assert torch.allclose(crm_gpu.theta_m.cpu(), crm_cpu.theta_m, atol=1.0e-3, rtol=2.0e-6)
@@ -826,7 +835,7 @@ def test_crm_tile8x4x8_48_and_64_parity(
         setattr(crm_gpu, fld, val.to(device).clone() if val is not None else None)
 
     fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False, n_sub_grp=2)
-    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
     assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 1.0e-4
     assert torch.allclose(crm_gpu.theta_m.cpu(), crm_cpu.theta_m, atol=1.0e-3, rtol=2.0e-6)
@@ -851,6 +860,10 @@ def test_scvt_tz8_hevi_and_fct_parity(
     from aoba.scvt_mesh import build_scvt_mesh
 
     monkeypatch.setenv("AOBA_FORCE_SCVT_TZ8", "1")
+    from aoba.kernels import get_fp16_fast_dynamics_default, set_fp16_fast_dynamics_default
+
+    prev_fp16 = get_fp16_fast_dynamics_default()
+    set_fp16_fast_dynamics_default(False)
     torch.manual_seed(2025 + nz)
 
     mesh_cpu = build_scvt_mesh(glevel=2, device="cpu")
@@ -859,19 +872,22 @@ def test_scvt_tz8_hevi_and_fct_parity(
     vg_cpu = build_vertical_grid(nz=nz, z_top=z_top, device="cpu")
     vg_gpu = build_vertical_grid(nz=nz, z_top=z_top, device=device)
 
-    # 1. Host C-grid and A-C grid HEVI parity
-    for step_fn in (step_scvt_rk3_hevi, step_scvt_ac_rk3_hevi):
-        st_cpu = init_global_hydrostatic_atmosphere(mesh_cpu, vg_cpu, moist=True, baroclinic_pert=True)
-        st_gpu = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
-        for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
-            getattr(st_gpu, attr).copy_(getattr(st_cpu, attr).to(device))
-        uh_c, om_c = step_fn(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
-        uh_g, om_g = step_fn(st_gpu, mesh_gpu, vg_gpu, dt_dyn=360.0)
-        assert (st_gpu.rho_d.cpu() - st_cpu.rho_d).abs().max().item() < 2.0e-4
-        assert torch.allclose(st_gpu.theta_m.cpu(), st_cpu.theta_m, atol=2.0e-4, rtol=5.0e-6)
-        assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 2.0e-4
-        assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 2.0e-4
-        assert (om_g.cpu() - om_c).abs().max().item() < 2.0e-4
+    try:
+        # 1. Host C-grid and A-C grid HEVI parity
+        for step_fn in (step_scvt_rk3_hevi, step_scvt_ac_rk3_hevi):
+            st_cpu = init_global_hydrostatic_atmosphere(mesh_cpu, vg_cpu, moist=True, baroclinic_pert=True)
+            st_gpu = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
+            for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+                getattr(st_gpu, attr).copy_(getattr(st_cpu, attr).to(device))
+            uh_c, om_c = step_fn(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
+            uh_g, om_g = step_fn(st_gpu, mesh_gpu, vg_gpu, dt_dyn=360.0)
+            assert (st_gpu.rho_d.cpu() - st_cpu.rho_d).abs().max().item() < 2.0e-4
+            assert torch.allclose(st_gpu.theta_m.cpu(), st_cpu.theta_m, atol=2.0e-4, rtol=5.0e-6)
+            assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 2.0e-4
+            assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 2.0e-4
+            assert (om_g.cpu() - om_c).abs().max().item() < 2.0e-4
+    finally:
+        set_fp16_fast_dynamics_default(prev_fp16)
 
     # 2. Batched SCVT FCT parity & mass conservation
     nc_f, ne_f, b_f = int(mesh_cpu.n_cells), int(mesh_cpu.n_edges), 8
@@ -1073,7 +1089,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
     sgs_gpu = tuple(t.to(device) for t in sgs_cpu)
     fx_gpu, fy_gpu, fz_gpu = step_crm_rk3_hevi(
         crm_gpu, vg_gpu, dt_dyn=dt_dyn, beta_hevi=beta_hevi,
-        sgs_in=sgs_gpu, clone_out=True, n_sub_grp=1,
+        sgs_in=sgs_gpu, clone_out=True, n_sub_grp=1, enable_fp16_fast=False,
     )
     assert torch.allclose(crm_gpu.rho_d.cpu(), crm_ref.rho_d, atol=5.0e-4, rtol=5.0e-4)
     assert torch.allclose(crm_gpu.theta_m.cpu(), crm_ref.theta_m, atol=5.0e-4, rtol=5.0e-4)
@@ -1119,7 +1135,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
     th_slow_h4 = torch.empty((nz * M_max, 2), device=dev, dtype=torch.int32)
     hevi_w_f4 = torch.empty((n_int * M_max, 4), device=dev, dtype=torch.float32)
     hevi_w_h4 = torch.empty((n_int * M_max, 2), device=dev, dtype=torch.int32)
-    prep_scale = torch.empty((2, nz, n_col), device=dev, dtype=torch.float32)
+    prep_scale = torch.empty((4, nz, n_col), device=dev, dtype=torch.float32)
 
     k_sp0 = 0  # has_cor=1 enables perturbation-only Coriolis across all levels
     n_k_sp = nz
@@ -1167,13 +1183,13 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
             lib.crm_stage_uv_tile16x8(
                 r_st, rho_tot_s, thm_s, a_p_s, ql_c, u_st, v_st, w_st, du_s, dv_s, tTh_c,
                 u_mean, v_mean, dzw_c, spc_c, fcor_c, uv_tot2, c_anom_h4, th_slow_h4, prep_scale,
-                u_dim4, [1, 1, k_sp0, (col_0 << 16) | cur_b], [dx, dy, dtau, 0.0],
+                u_dim4, [1, 1, k_sp0, (col_0 << 16) | cur_b], [dx, dy, dt_dyn, 0.0],
                 threads=(nz * cur_b * tiles_uv * 128,), group_size=(128,),
             )
             lib.crm_stage_w_hevi_tile16x8(
                 r_st, rho_tot_s, thm_s, a_p_s, th_lin2, ql_c, u_st, v_st, w_st, dw_s,
                 dzc_c, dzw_c, spw_c, hevi_w_f4, hevi_w_h4, prep_scale,
-                u_dim4, [1, col_0, cur_b, 0], [dt_ac, beta_hevi, C.GRAVITY, dx], [dy, dtau, 0.0, 0.0],
+                u_dim4, [1, col_0, cur_b, 0], [dt_ac, beta_hevi, C.GRAVITY, dx], [dy, dt_dyn, 0.0, 0.0],
                 threads=(n_int * cur_b * tiles_uv * 128,), group_size=(128,),
             )
             lib.crm_stage_hevi_factor_pack_tz8(
@@ -1196,7 +1212,7 @@ def test_crm_3d_l2_chunked_rk3_hevi_and_fct_parity(device: str) -> None:
                     nxt_b[0], nxt_b[1], nxt_b[2], nxt_b[3], nxt_b[4],
                     fx_acc, fy_acc, fz_acc,
                     u_dim4, [1, acc_mode, col_0, cur_b],
-                    [dt_ac, beta_hevi, C.GRAVITY, 0.0], [inv_dx, inv_dy, flux_scale, 0.0],
+                    [dt_ac, beta_hevi, C.GRAVITY, 0.0], [inv_dx, inv_dy, flux_scale, dt_dyn],
                     threads=(cur_b * tiles_hevi * 256,), group_size=(256,),
                 )
                 cur_ac = nxt_b
@@ -1668,11 +1684,11 @@ def test_crm_tile8x4_warps_z_parity(
 
     crm_ref_g = _clone_crm_gpu()
     monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", "8")
-    fx_r, fy_r, fz_r = step_crm_rk3_hevi(crm_ref_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_r, fy_r, fz_r = step_crm_rk3_hevi(crm_ref_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
     crm_wz_g = _clone_crm_gpu()
     monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", str(warps_z))
-    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_wz_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_wz_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
     for arr_g, arr_r in (
         (crm_wz_g.rho_d, crm_ref_g.rho_d),
@@ -1699,10 +1715,10 @@ def test_crm_tile8x4_warps_z_parity(
     if device == "cuda":
         crm_ck1 = _clone_crm_gpu()
         monkeypatch.setenv("AOBA_CRM_L2_CHUNK_COLS", "1")
-        fx_1, fy_1, fz_1 = step_crm_rk3_hevi(crm_ck1, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+        fx_1, fy_1, fz_1 = step_crm_rk3_hevi(crm_ck1, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
         crm_ckm = _clone_crm_gpu()
         monkeypatch.setenv("AOBA_CRM_L2_CHUNK_COLS", "-1")
-        fx_m, fy_m, fz_m = step_crm_rk3_hevi(crm_ckm, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+        fx_m, fy_m, fz_m = step_crm_rk3_hevi(crm_ckm, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
         for arr_1, arr_m in (
             (crm_ck1.rho_d, crm_ckm.rho_d),
             (crm_ck1.theta_m, crm_ckm.theta_m),
@@ -1970,45 +1986,52 @@ def test_scvt_fast_hevi_tz16_edge_k4_parity(
     from aoba.scvt_mesh import build_scvt_mesh
 
     monkeypatch.setenv("AOBA_FORCE_SCVT_TZ8", "1")
+    from aoba.kernels import get_fp16_fast_dynamics_default, set_fp16_fast_dynamics_default
+
+    prev_fp16 = get_fp16_fast_dynamics_default()
+    set_fp16_fast_dynamics_default(False)
     torch.manual_seed(3030 + nz)
     mesh_cpu = build_scvt_mesh(glevel=2, device="cpu")
     mesh_gpu = build_scvt_mesh(glevel=2, device=device)
     vg_cpu = build_vertical_grid(nz=nz, z_top=90000.0, device="cpu")
     vg_gpu = build_vertical_grid(nz=nz, z_top=90000.0, device=device)
 
-    for step_fn in (step_scvt_rk3_hevi, step_scvt_ac_rk3_hevi):
-        mode = "ac" if step_fn is step_scvt_ac_rk3_hevi else "c"
-        st_cpu = init_global_hydrostatic_atmosphere(mesh_cpu, vg_cpu, moist=True, baroclinic_pert=True, grid_mode=mode)
-        st_8 = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True, grid_mode=mode)
-        st_16 = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True, grid_mode=mode)
-        for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
-            src_t = getattr(st_cpu, attr).to(device)
-            getattr(st_8, attr).copy_(src_t)
-            getattr(st_16, attr).copy_(src_t)
-        if st_cpu.u_xyz is not None and st_8.u_xyz is not None and st_16.u_xyz is not None:
-            ux_t = st_cpu.u_xyz.to(device)
-            st_8.u_xyz.copy_(ux_t)
-            st_16.u_xyz.copy_(ux_t)
+    try:
+        for step_fn in (step_scvt_rk3_hevi, step_scvt_ac_rk3_hevi):
+            mode = "ac" if step_fn is step_scvt_ac_rk3_hevi else "c"
+            st_cpu = init_global_hydrostatic_atmosphere(mesh_cpu, vg_cpu, moist=True, baroclinic_pert=True, grid_mode=mode)
+            st_8 = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True, grid_mode=mode)
+            st_16 = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True, grid_mode=mode)
+            for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+                src_t = getattr(st_cpu, attr).to(device)
+                getattr(st_8, attr).copy_(src_t)
+                getattr(st_16, attr).copy_(src_t)
+            if st_cpu.u_xyz is not None and st_8.u_xyz is not None and st_16.u_xyz is not None:
+                ux_t = st_cpu.u_xyz.to(device)
+                st_8.u_xyz.copy_(ux_t)
+                st_16.u_xyz.copy_(ux_t)
 
-        uh_c, om_c = step_fn(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
+            uh_c, om_c = step_fn(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
 
-        monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "8")
-        monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "0")
-        uh_8, om_8 = step_fn(st_8, mesh_gpu, vg_gpu, dt_dyn=360.0)
+            monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "8")
+            monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "0")
+            uh_8, om_8 = step_fn(st_8, mesh_gpu, vg_gpu, dt_dyn=360.0)
 
-        monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "16")
-        monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "1")
-        uh_16, om_16 = step_fn(st_16, mesh_gpu, vg_gpu, dt_dyn=360.0)
+            monkeypatch.setenv("AOBA_SCVT_HEVI_TZ", "16")
+            monkeypatch.setenv("AOBA_SCVT_EDGE_K4", "1")
+            uh_16, om_16 = step_fn(st_16, mesh_gpu, vg_gpu, dt_dyn=360.0)
 
-        assert torch.allclose(st_16.rho_d.cpu(), st_8.rho_d.cpu(), atol=1.0e-5, rtol=1.0e-5)
-        assert torch.allclose(st_16.theta_m.cpu(), st_8.theta_m.cpu(), atol=5.0e-4, rtol=5.0e-6)
-        assert torch.allclose(st_16.u_edge.cpu(), st_8.u_edge.cpu(), atol=1.0e-5, rtol=1.0e-5)
-        assert torch.allclose(st_16.w.cpu(), st_8.w.cpu(), atol=2.0e-5, rtol=1.0e-5)
-        assert torch.allclose(uh_16.cpu(), uh_8.cpu(), atol=5.0e-4, rtol=2.0e-5)
-        assert torch.allclose(om_16.cpu(), om_8.cpu(), atol=1.0e-5, rtol=1.0e-5)
-        assert torch.allclose(st_16.theta_m.cpu(), st_cpu.theta_m, atol=2.0e-4, rtol=5.0e-6)
-        assert torch.allclose(uh_16.cpu(), uh_c, atol=3.0e-3, rtol=5.0e-5)
-        assert (om_16.cpu() - om_c).abs().max().item() < 2.0e-4
+            assert torch.allclose(st_16.rho_d.cpu(), st_8.rho_d.cpu(), atol=1.0e-5, rtol=1.0e-5)
+            assert torch.allclose(st_16.theta_m.cpu(), st_8.theta_m.cpu(), atol=5.0e-4, rtol=5.0e-6)
+            assert torch.allclose(st_16.u_edge.cpu(), st_8.u_edge.cpu(), atol=1.0e-5, rtol=1.0e-5)
+            assert torch.allclose(st_16.w.cpu(), st_8.w.cpu(), atol=2.0e-5, rtol=1.0e-5)
+            assert torch.allclose(uh_16.cpu(), uh_8.cpu(), atol=5.0e-4, rtol=2.0e-5)
+            assert torch.allclose(om_16.cpu(), om_8.cpu(), atol=1.0e-5, rtol=1.0e-5)
+            assert torch.allclose(st_16.theta_m.cpu(), st_cpu.theta_m, atol=2.0e-4, rtol=5.0e-6)
+            assert torch.allclose(uh_16.cpu(), uh_c, atol=3.0e-3, rtol=5.0e-5)
+            assert (om_16.cpu() - om_c).abs().max().item() < 2.0e-4
+    finally:
+        set_fp16_fast_dynamics_default(prev_fp16)
 
 
 def test_step_optimizer_zero_sync_mps_parity() -> None:
@@ -2388,7 +2411,7 @@ def test_round2_crm_tile8x8_and_coop887_parity(
 
     crm_cpu, clone_2 = _build_pair(2)
     crm_gpu = clone_2()
-    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
     fx_c, fy_c, fz_c = step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False, n_sub_grp=2)
     for arr_g, arr_c in (
         (crm_gpu.rho_d, crm_cpu.rho_d),
@@ -2408,12 +2431,12 @@ def test_round2_crm_tile8x8_and_coop887_parity(
             crm_dis = clone_fn()
             monkeypatch.setenv("AOBA_DISABLE_COOP_HEVI", "1")
             monkeypatch.delenv("AOBA_ENABLE_COOP_HEVI", raising=False)
-            fx_d, fy_d, fz_d = step_crm_rk3_hevi(crm_dis, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+            fx_d, fy_d, fz_d = step_crm_rk3_hevi(crm_dis, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
             crm_coop = clone_fn()
             monkeypatch.delenv("AOBA_DISABLE_COOP_HEVI", raising=False)
             monkeypatch.setenv("AOBA_ENABLE_COOP_HEVI", "1")
-            fx_k, fy_k, fz_k = step_crm_rk3_hevi(crm_coop, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+            fx_k, fy_k, fz_k = step_crm_rk3_hevi(crm_coop, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
             for arr_k, arr_d in (
                 (crm_coop.rho_d, crm_dis.rho_d),
@@ -2636,7 +2659,7 @@ def test_round3_crm_tile8x8x8_and_tile8x8x4_parity(
             }
         )
         fx, fy, fz = step_crm_rk3_hevi(
-            crm_g, vg_gpu, dt_dyn=45.0, beta_hevi=0.6, sgs_in=sgs_gpu, clone_out=True, n_sub_grp=1,
+            crm_g, vg_gpu, dt_dyn=45.0, beta_hevi=0.6, sgs_in=sgs_gpu, clone_out=True, n_sub_grp=1, enable_fp16_fast=False,
         )
         m1 = float((crm_g.rho_d.cpu() * dz_c_cpu).sum().item())
         assert abs(m1 - m0) / m0 < 1.0e-6, f"mass drift in {mode}: {abs(m1 - m0) / m0:.2e}"
@@ -2777,11 +2800,11 @@ def test_round4_crm_tile8x4_40x40_parity(
 
     crm_ref_g = _clone_crm_gpu()
     monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", "8")
-    fx_r, fy_r, fz_r = step_crm_rk3_hevi(crm_ref_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_r, fy_r, fz_r = step_crm_rk3_hevi(crm_ref_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
     crm_wz_g = _clone_crm_gpu()
     monkeypatch.setenv("AOBA_CRM_HEVI_WARPS_Z", str(warps_z))
-    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_wz_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2)
+    fx_g, fy_g, fz_g = step_crm_rk3_hevi(crm_wz_g, vg_gpu, dt_dyn, clone_out=False, n_sub_grp=2, enable_fp16_fast=False)
 
     for arr_g, arr_r in (
         (crm_wz_g.rho_d, crm_ref_g.rho_d),
@@ -3419,6 +3442,248 @@ def test_crm_pool_sanitize_post_recovers_rho_uv_6class_and_masks_gw_tau(device: 
         gravity=9.80665, conv_eff=0.25, tend_max=5.0e-3,
     )
     assert torch.isfinite(du_m).all() and torch.isfinite(dv_m).all()
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("shape_xy", [(24, 24), (32, 32), (40, 40)])
+def test_stage2_fp16_fast_3d_crm_conservation_and_jet_non_stagnation(
+    device: str, shape_xy: tuple[int, int]
+) -> None:
+    """Verify perturbation-form FP16 3D CRM preserves hydrostatic rest, mass, and 60 m/s jet tendencies."""
+    ny, nx = shape_xy
+    nz, ncol = 44, 2
+    dx = dy = 1250.0
+    dt_dyn = 45.0
+    torch.manual_seed(2026)
+
+    vg_cpu = _get_crm_lid_vgrid(
+        build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device="cpu"), nz
+    )
+    vg_gpu = _get_crm_lid_vgrid(
+        build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, device=device), nz
+    )
+
+    # 1) Hydrostatic rest invariance (10 steps at 45 s)
+    crm_rest = build_discrete_hydrostatic_rcemip_crm(
+        vg_gpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy, pert_amplitude_k=0.0
+    )
+    for _ in range(10):
+        step_crm_rk3_hevi(crm_rest, vg_gpu, dt_dyn, clone_out=False, enable_fp16_fast=True)
+    max_uv = max(float(crm_rest.u.abs().max().item()), float(crm_rest.v.abs().max().item()))
+    max_w = float(crm_rest.w.abs().max().item())
+    assert max_uv < 0.02 and max_w < 0.02, f"Hydrostatic rest drifted: max_uv={max_uv}, max_w={max_w}"
+
+    # 2) Strong 60 m/s jet + thermal perturbations: exact dry mass + GPU/CPU parity (no ULP stagnation)
+    crm_cpu = build_discrete_hydrostatic_rcemip_crm(vg_cpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy)
+    crm_cpu.u = crm_cpu.u + 60.0 + 3.0 * torch.randn_like(crm_cpu.u)
+    crm_cpu.v = crm_cpu.v - 25.0 + 3.0 * torch.randn_like(crm_cpu.v)
+    crm_cpu.w[1:-1] = crm_cpu.w[1:-1] + 0.8 * torch.randn_like(crm_cpu.w[1:-1])
+    crm_cpu.theta_m = crm_cpu.theta_m + 0.6 * torch.randn_like(crm_cpu.theta_m)
+    crm_cpu.q_n = 0.008 * torch.rand_like(crm_cpu.q_n)
+    crm_cpu.q_p = 0.002 * torch.rand_like(crm_cpu.q_p)
+    crm_cpu.f_coriolis = torch.tensor([1.0e-4, -6.0e-5])
+
+    crm_gpu = build_discrete_hydrostatic_rcemip_crm(vg_gpu, n_col=ncol, ny=ny, nx=nx, dx=dx, dy=dy)
+    for fld in ("rho_d", "theta_m", "u", "v", "w", "q_v", "q_c", "q_i", "q_n", "q_p", "f_coriolis"):
+        val = getattr(crm_cpu, fld)
+        setattr(crm_gpu, fld, val.to(device).clone() if val is not None else None)
+
+    dz4 = vg_cpu.dzeta_c.view(nz, 1, 1, 1)
+    m_before = (crm_cpu.rho_d * dz4).sum(dim=(0, 2, 3))
+    step_crm_rk3_hevi(crm_cpu, vg_cpu, dt_dyn, clone_out=False)
+    step_crm_rk3_hevi(crm_gpu, vg_gpu, dt_dyn, clone_out=False, enable_fp16_fast=True)
+
+    m_after = (crm_gpu.rho_d.cpu() * dz4).sum(dim=(0, 2, 3))
+    mass_rel = ((m_after - m_before).abs() / m_before.abs()).max().item()
+    assert mass_rel < 1.0e-6, f"FP16 dry-mass drift {mass_rel:.3e} >= 1e-6"
+    assert (crm_gpu.rho_d.cpu() - crm_cpu.rho_d).abs().max().item() < 5.0e-5
+    thm_rel = ((crm_gpu.theta_m.cpu() - crm_cpu.theta_m).abs() / crm_cpu.theta_m.abs()).max().item()
+    assert thm_rel < 5.0e-5, f"FP16 theta_m rel diff {thm_rel:.3e}"
+    assert (crm_gpu.u.cpu() - crm_cpu.u).abs().max().item() < 5.0e-2
+    assert (crm_gpu.v.cpu() - crm_cpu.v).abs().max().item() < 5.0e-2
+    assert (crm_gpu.w.cpu() - crm_cpu.w).abs().max().item() < 2.5e-2
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_stage2_fp16_fast_scvt_conservation_and_hydrostatic_rest(device: str) -> None:
+    """Verify perturbation-form FP16 SCVT preserves dry mass, baroclinic tendencies, and steep-terrain rest."""
+    from aoba.kernels import get_fp16_fast_dynamics_default, set_fp16_fast_dynamics_default
+    from aoba.scvt_dynamics import init_global_hydrostatic_atmosphere, step_scvt_rk3_hevi
+    from aoba.scvt_mesh import build_scvt_mesh
+
+    prev_fp16 = get_fp16_fast_dynamics_default()
+    set_fp16_fast_dynamics_default(True)
+    torch.manual_seed(2026)
+    try:
+        nz = 44
+        mesh_cpu = build_scvt_mesh(glevel=2, device="cpu")
+        mesh_gpu = build_scvt_mesh(glevel=2, device=device)
+        # Apply steep synthetic terrain (up to 4 km) to verify Klemp STF metric + FP16 rest invariance
+        topo_c = 2000.0 * (1.0 + torch.cos(3.0 * mesh_cpu.lon_cell) * torch.cos(2.0 * mesh_cpu.lat_cell))
+        mesh_cpu.z_topo_smooth.copy_(topo_c)
+        mesh_gpu.z_topo_smooth.copy_(topo_c.to(device))
+        vg_cpu = build_vertical_grid(nz=nz, z_top=90000.0, device="cpu")
+        vg_gpu = build_vertical_grid(nz=nz, z_top=90000.0, device=device)
+
+        # 1) Steep-terrain hydrostatic rest invariance (t_sl constant, dry -> zero baroclinic shear)
+        st_rest_cpu = init_global_hydrostatic_atmosphere(
+            mesh_cpu, vg_cpu, dt_pole=0.0, moist=False, baroclinic_pert=False
+        )
+        st_rest = init_global_hydrostatic_atmosphere(
+            mesh_gpu, vg_gpu, dt_pole=0.0, moist=False, baroclinic_pert=False
+        )
+        for _ in range(5):
+            step_scvt_rk3_hevi(st_rest_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
+            step_scvt_rk3_hevi(st_rest, mesh_gpu, vg_gpu, dt_dyn=360.0)
+        rest_diff_u = (st_rest.u_edge.cpu() - st_rest_cpu.u_edge).abs().max().item()
+        rest_diff_w = (st_rest.w.cpu() - st_rest_cpu.w).abs().max().item()
+        assert rest_diff_u < 1.0e-3 and rest_diff_w < 1.0e-3, (
+            f"Steep-terrain FP16 rest diverged from CPU: du={rest_diff_u}, dw={rest_diff_w}"
+        )
+
+        # 2) Baroclinic perturbation: exact global dry mass + tight GPU/CPU parity
+        st_cpu = init_global_hydrostatic_atmosphere(mesh_cpu, vg_cpu, moist=True, baroclinic_pert=True)
+        st_gpu = init_global_hydrostatic_atmosphere(mesh_gpu, vg_gpu, moist=True, baroclinic_pert=True)
+        for attr in ("rho_d", "theta_m", "u_edge", "w", "q_n", "q_p"):
+            getattr(st_gpu, attr).copy_(getattr(st_cpu, attr).to(device))
+        m_before = (st_cpu.rho_d * st_cpu.dz_c * mesh_cpu.area_cell.unsqueeze(0)).sum().item()
+        uh_c, om_c = step_scvt_rk3_hevi(st_cpu, mesh_cpu, vg_cpu, dt_dyn=360.0)
+        uh_g, om_g = step_scvt_rk3_hevi(st_gpu, mesh_gpu, vg_gpu, dt_dyn=360.0)
+        m_after = (st_gpu.rho_d.cpu() * st_gpu.dz_c.cpu() * mesh_cpu.area_cell.unsqueeze(0)).sum().item()
+        mass_rel = abs(m_after - m_before) / abs(m_before)
+        assert mass_rel < 1.0e-6, f"SCVT FP16 dry-mass drift {mass_rel:.3e} >= 1e-6"
+        assert (st_gpu.rho_d.cpu() - st_cpu.rho_d).abs().max().item() < 1.0e-4
+        assert torch.allclose(st_gpu.theta_m.cpu(), st_cpu.theta_m, atol=5.0e-3, rtol=2.0e-5)
+        assert (st_gpu.u_edge.cpu() - st_cpu.u_edge).abs().max().item() < 5.0e-3
+        assert (st_gpu.w.cpu() - st_cpu.w).abs().max().item() < 2.0e-3
+        assert (om_g.cpu() - om_c).abs().max().item() < 2.0e-3
+    finally:
+        set_fp16_fast_dynamics_default(prev_fp16)
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+@pytest.mark.parametrize("nz", [18, 44])
+def test_stage3_chem_fct_stride_passive_tracer_mass_conservation(device: str, nz: int) -> None:
+    """Verify `chem_fct_stride=2` alternates skip/flush cleanly and preserves passive tracer budgets."""
+    cfg_kw = dict(
+        glevel=2,
+        nz=nz,
+        z_top=(36000.0 if nz < 32 else 90000.0),
+        dt_host=720.0,
+        crm_nx=8,
+        crm_ny=8,
+        crm_dx=2000.0,
+        use_earth2014=False,
+        enable_superparam=True,
+        enable_crm_self_distill=True,
+        crm_distill_stride=4,
+        crm_distill_warmup_steps=1,
+        rad_scheme="four_band",
+        enable_dust=True,
+        enable_natural_aerosols=True,
+        o3_mode="prognostic",
+        enable_fp16_fast_dynamics=True,
+    )
+    from aoba.coupled_model import harvest_pending_async_teacher
+    from aoba.runtime import clear_cuda_graph_cache
+
+    expected_acc = [1, 0, 1, 0]
+    clear_cuda_graph_cache()
+    try:
+        torch.manual_seed(2026)
+        m_s1 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=1), device=device)
+        for _ in range(4):
+            step_aoba_model(m_s1, compute_diagnostics=False)
+        harvest_pending_async_teacher(m_s1)
+        assert m_s1.ozone is not None
+        w_col_1 = m_s1.atmos.rho_d * m_s1.atmos.dz_c * m_s1.mesh.area_cell.unsqueeze(0)
+        o3_mass_1 = (m_s1.ozone.o3_vmr * w_col_1).sum().item()
+        del m_s1
+        clear_cuda_graph_cache()
+
+        torch.manual_seed(2026)
+        m_s2 = init_aoba_model(AOBAConfig(**cfg_kw, chem_fct_stride=2), device=device)
+        for step_idx in range(4):
+            step_aoba_model(m_s2, compute_diagnostics=False)
+            assert int(m_s2.rad_cache.get("_chem_k_acc", -1)) == expected_acc[step_idx]
+        harvest_pending_async_teacher(m_s2)
+
+        assert m_s2.ozone is not None
+        assert m_s2.aerosols is not None
+        assert torch.isfinite(m_s2.ozone.o3_vmr).all()
+        assert torch.isfinite(m_s2.atmos.q_dust).all() and (m_s2.atmos.q_dust >= 0.0).all()
+        assert torch.isfinite(m_s2.aerosols.q_so4).all() and (m_s2.aerosols.q_so4 >= 0.0).all()
+
+        w_col_2 = m_s2.atmos.rho_d * m_s2.atmos.dz_c * m_s2.mesh.area_cell.unsqueeze(0)
+        o3_mass_2 = (m_s2.ozone.o3_vmr * w_col_2).sum().item()
+        assert abs(o3_mass_2 - o3_mass_1) / max(abs(o3_mass_1), 1.0e-12) < 1.0e-3
+    finally:
+        clear_cuda_graph_cache()
+
+
+@pytest.mark.parametrize("device", _gpu_devices())
+def test_stage4_async_teacher_crm_and_harvest_parity(device: str, tmp_path: Path) -> None:
+    """Verify split async OSSP Teacher + lightning execution, stride=2, harvest, and atomic checkpoint."""
+    from aoba.coupled_model import harvest_pending_async_teacher
+
+    root_dir = str(Path(__file__).resolve().parents[1])
+    if root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+    from scripts.run_aoba import _save_restart_atomic
+
+    cfg = AOBAConfig(
+        glevel=2,
+        nz=18,
+        dt_host=720.0,
+        crm_nx=16,
+        crm_ny=16,
+        crm_dx=1250.0,
+        use_earth2014=False,
+        enable_superparam=True,
+        enable_crm_self_distill=True,
+        crm_distill_stride=4,
+        crm_distill_warmup_steps=1,
+        rad_scheme="four_band",
+        o3_mode="rcemip",
+        enable_lightning=True,
+        lightning_scheme="diagnostic",
+        enable_fp16_fast_dynamics=True,
+        chem_fct_stride=2,
+        enable_async_teacher_crm=True,
+        async_teacher_stride=2,
+    )
+    torch.manual_seed(2027)
+    model = init_aoba_model(cfg, device=device)
+    for k in range(6):
+        diag = step_aoba_model(model, compute_diagnostics=(k == 5))
+    harvest_pending_async_teacher(model)
+
+    if str(device).startswith("cuda"):
+        from aoba import runtime as rt
+
+        for k in range(6, 18):
+            diag = step_aoba_model(model, compute_diagnostics=(k == 17))
+        harvest_pending_async_teacher(model)
+        lt_graphs = sum(1 for k in rt._CUDA_GRAPH_CACHE if len(k) >= 2 and k[1] == "ossp_teacher_3d_lt_only")
+        lt_pools = sum(
+            1 for k in rt._CUDA_GRAPH_POOL_BY_DEV if len(k) >= 3 and str(k[2]).startswith("ossp_teacher_lt_only_")
+        )
+        assert lt_graphs <= 1
+        assert lt_pools <= 1
+
+    assert model.crm_distill is not None
+    expected_steps = 18 if str(device).startswith("cuda") else 6
+    assert model.crm_distill.steps_seen == expected_steps
+    assert model.rad_cache.get("_pending_async_teacher") is None
+    assert torch.isfinite(model.atmos.theta_m).all()
+    assert torch.isfinite(model.crm.theta_m).all()
+    assert model.last_lightning is not None and torch.isfinite(model.last_lightning.flash_tot_cell).all()
+    assert float(diag.global_mean_t_sfc_k) > 150.0
+
+    ckpt_path = tmp_path / "restart_async_test.zarr"
+    _save_restart_atomic(model, ckpt_path)
+    assert ckpt_path.exists()
+
 
 
 
