@@ -29,7 +29,7 @@ def _cache_put(
         evict_key = next(iter(cache))
         cache.pop(evict_key)
         if (
-            not is_in_cuda_graph_capture_or_prep()
+            not is_in_cuda_graph_capture_or_prep("cuda")
             and isinstance(evict_key, tuple)
             and len(evict_key) >= 2
             and evict_key[0] == "cuda"

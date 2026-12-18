@@ -25,7 +25,7 @@ def _cache_put(cache: dict[tuple[Any, ...], Any], key: tuple[Any, ...], val: Any
         evict_key = next(iter(cache))
         cache.pop(evict_key)
         if (
-            not is_in_cuda_graph_capture_or_prep()
+            not is_in_cuda_graph_capture_or_prep("cuda")
             and isinstance(evict_key, tuple)
             and len(evict_key) >= 2
             and evict_key[0] == "cuda"
@@ -16904,7 +16904,14 @@ def run_meso_mol_diff_metal(
     thm_ke_slice = 1 if (want_ke and (t_is_slice or in_place)) else 0
     du2_e = torch.empty((nz_s if want_ke else 1, ne), device=dev, dtype=torch.float32)
 
-    topo_key = (dev.type, resolve_device_index(dev), id(c0), id(edges_on_cell) if edges_on_cell is not None else 0)
+    topo_key = (
+        dev.type,
+        resolve_device_index(dev),
+        int(c0.data_ptr()),
+        int(c0.numel()),
+        int(edges_on_cell.data_ptr()) if edges_on_cell is not None else 0,
+        bool(want_ke),
+    )
     topo = _MESO_TOPO_CACHE.get(topo_key)
     if topo is None or topo[0].device != dev:
         c0_i32 = c0.to(torch.int32).contiguous()

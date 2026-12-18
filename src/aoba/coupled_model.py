@@ -2977,6 +2977,8 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
             (pend.get("tea_out"), pend.get("lt_pre"), model.explicit_lightning, model.sparse_crm_pool),
             _cur_st_h,
         )
+    if model.explicit_lightning is not None and hasattr(model.explicit_lightning, "q_chg"):
+        model.rad_cache["_exp_lgt_q_chg_snap"] = model.explicit_lightning.q_chg.detach().clone()
 
     from aoba.crm_self_distill import (
         compute_pool_org_invariants,
@@ -4146,7 +4148,7 @@ def step_aoba_model(
                                 re_liq_um=re_l_sw_stu, re_ice_um=re_i_sw_eff, cloud_sw_inhomog=chi_rad_sub,
                                 q_dust_c=qd_sw, o3_vmr_c=o3_sw, o3_lw_coupling=cfg.o3_lw_coupling,
                                 rad_scheme=cfg.rad_scheme, ch4_ppmv=ch4_rad_now, n2o_ppmv=n2o_rad_now, cfc12eq_ppbv=cfc12_rad_now, aero_opt=ao_sw,
-                                allow_cuda_graph=allow_rad_cg,
+                                allow_cuda_graph=False,
                             )
                         )
                         q_rad_sub[:, s_sfc] = qr_sw
@@ -7352,7 +7354,8 @@ def step_aoba_model(
         _chem_ws = model.rad_cache["_chem_subcycle_bufs"]
         hdyn_in.extend([_chem_ws["m_start"], _chem_ws["uh_acc"], _chem_ws["om_acc"]])
 
-    if can_use_cuda_graph(atmos.rho_d.device):
+    _skip_transient_hdyn_cg = _want_ac_rms or (nc >= 4096 and model.step_count <= 1)
+    if can_use_cuda_graph(atmos.rho_d.device) and not _skip_transient_hdyn_cg:
         hdyn_key = (
             "super_host_dyn_gwd_fct",
             atmos_mode,
@@ -7544,6 +7547,13 @@ def step_aoba_model(
             and n_pool_act == pool.n_pool
             and n_sub > 1
             and pool.q_rad_valid
+            and not (
+                nc >= 4096
+                and atmos.rho_d.device.type == "cuda"
+                and bool(getattr(cfg, "enable_async_teacher_crm", True))
+                and can_use_cuda_stream_overlap(atmos.rho_d.device)
+                and int(model.crm_distill.steps_seen) < int(model.crm_distill.warmup_steps)
+            )
         )
         thm_before_crm = atmos.theta_m if _can_super_ossp_t else atmos.theta_m.clone()
         ccn_aero_cell = model.aerosols.ccn_aero_m3 if model.aerosols is not None else None
@@ -10995,6 +11005,7 @@ def step_aoba_model(
     _do_aero = bool(cfg.enable_natural_aerosols) or _do_anthro_cg
     _do_snow_bc = bool(cfg.enable_snow_bc_darkening)
     _r_st_ch4 = max(int(cfg.rad_stride), 1)
+    qn_pre_chem: torch.Tensor | None = None
     dq_chem_iso: torch.Tensor | None = None  # Change of q_n by chemistry after the water fluxes, for water isotopes
     if bool(cfg.enable_strat_ch4_h2o) and (model.step_count % _r_st_ch4 == 0):
         from aoba.ozone_chemistry import step_stratospheric_ch4_oxidation
@@ -11157,6 +11168,12 @@ def step_aoba_model(
         and ((not _do_nox) or (model.meso_nox is not None and "_k_meso_nlc" in model.rad_cache))
         and ((not _do_o3) or (model.ozone is not None))
         and ((not _do_iso) or (model.water_isotopes is not None))
+        and not (
+            nc >= 4096
+            and bool(cfg.enable_crm_self_distill)
+            and model.crm_distill is not None
+            and model.crm_distill.steps_seen < model.crm_distill.warmup_steps
+        )
     )
     if _can_super_post_esm:
         from aoba.aerosols import compute_bvoc_soa_emission, step_natural_aerosols_column
@@ -11189,13 +11206,19 @@ def step_aoba_model(
             and (getattr(model.maml_land, "f_wetland", None) is not None)
         )
         _has_lgt = light_diag is not None
-        _has_exp_lgt = bool(
-            _do_sprites
-            and model.explicit_lightning is not None
-            and hasattr(model.explicit_lightning, "q_chg")
-            and int(model.explicit_lightning.q_chg.shape[1]) == nz
-            and (model.rad_cache.get("_pending_async_teacher") is None)
-        )
+        _exp_lgt_q_chg_cg: torch.Tensor | None = None
+        if _do_sprites and model.explicit_lightning is not None and hasattr(model.explicit_lightning, "q_chg") and int(model.explicit_lightning.q_chg.shape[1]) == nz:
+            if model.rad_cache.get("_pending_async_teacher") is None:
+                _exp_lgt_q_chg_cg = model.explicit_lightning.q_chg.detach().clone()
+                model.rad_cache["_exp_lgt_q_chg_snap"] = _exp_lgt_q_chg_cg
+            else:
+                _snap = model.rad_cache.get("_exp_lgt_q_chg_snap")
+                if isinstance(_snap, torch.Tensor) and _snap.shape == model.explicit_lightning.q_chg.shape:
+                    _exp_lgt_q_chg_cg = _snap
+                else:
+                    _exp_lgt_q_chg_cg = torch.zeros_like(model.explicit_lightning.q_chg)
+                    model.rad_cache["_exp_lgt_q_chg_snap"] = _exp_lgt_q_chg_cg
+        _has_exp_lgt = _exp_lgt_q_chg_cg is not None
         _has_exp_lgt_tidx = bool(
             _has_exp_lgt
             and model.lightning_distill is not None
@@ -11208,7 +11231,6 @@ def step_aoba_model(
         _has_iso_flux_cg = _do_iso and (flux_iso is not None)
         _has_iso_land_cg = _do_iso and (land_iso is not None)
         _has_iso_inland_cg = _has_iso_land_cg and (inland_iso is not None)
-        _has_iso_chem_cg = _do_iso and (dq_chem_iso is not None)
         _has_anthro_cg = _do_aero and _do_anthro_cg
         _has_lulcc_nf_cg = _has_lulcc_cg and (getattr(model.maml_land, "n_fert_kgn_m2s", None) is not None)
         _ndep_ant_s_cg: torch.Tensor | None = None
@@ -11353,8 +11375,6 @@ def step_aoba_model(
             inland_iso_i = downstream_iso_i = None
             if _has_iso_inland_cg:
                 inland_iso_i, downstream_iso_i = inp[p : p + 2]; p += 2
-            dq_chem_iso_i = inp[p] if _has_iso_chem_cg else None
-            if _has_iso_chem_cg: p += 1
             aqn_iso_i = inp[p] if _do_iso else None
             if _do_iso: p += 1
             o3_lat_rad_i = inp[p] if _do_o3 else None
@@ -11595,7 +11615,6 @@ def step_aoba_model(
                         if inland_iso_i is not None else None
                     ),
                     downstream_idx=downstream_iso_i,
-                    dq_chem=dq_chem_iso_i,
                     t_ocean=toc_c_i,
                 )
 
@@ -11680,11 +11699,8 @@ def step_aoba_model(
         if _has_iso_inland_cg:
             assert inland_iso is not None and downstream_iso is not None
             post_in.extend([inland_iso, downstream_iso])
-        if _has_iso_chem_cg:
-            assert dq_chem_iso is not None
-            post_in.append(dq_chem_iso)
         if _do_iso:
-            post_in.append(atmos.q_n)
+            post_in.append(qn_pre_chem if qn_pre_chem is not None else atmos.q_n)
         if _do_o3:
             assert _o3_lat_rad_cg is not None
             post_in.append(_o3_lat_rad_cg)
@@ -11697,7 +11713,8 @@ def step_aoba_model(
                 light_diag.n_dep_lnox_sub, light_diag.flash_cg_sub,
             ])
         if _has_exp_lgt:
-            post_in.append(model.explicit_lightning.q_chg)
+            assert _exp_lgt_q_chg_cg is not None
+            post_in.append(_exp_lgt_q_chg_cg)
         if _has_exp_lgt_tidx:
             post_in.append(model.lightning_distill.slot_cell_ids)
         post_in.extend(_lc_vals)
@@ -11713,7 +11730,7 @@ def step_aoba_model(
             nz, nc, n_sub, m_crm, round(float(dt), 6),
             _do_sprites, _do_dust, _do_lc, _do_aero, _has_anthro_cg, bool(cfg.enable_natural_aerosols),
             _do_snow_bc, _do_nox, _do_o3, _do_iso,
-            _has_lakes, _has_fwet, _has_chl, _has_resp_leaf, _has_transp_cg, _has_iso_qn_pre_cg, _has_iso_mix_cg, _has_iso_flux_cg, _has_iso_land_cg, _has_iso_inland_cg, _has_iso_chem_cg,
+            _has_lakes, _has_fwet, _has_chl, _has_resp_leaf, _has_transp_cg, _has_iso_qn_pre_cg, _has_iso_mix_cg, _has_iso_flux_cg, _has_iso_land_cg, _has_iso_inland_cg,
             _has_lulcc_cg, _has_lulcc_nf_cg, _has_ant_ndep_cg,
             _has_lgt, _has_exp_lgt, _has_exp_lgt_tidx, _k_meso_nlc_cg, _has_volc_sad_cg,
             _lc_keys, _bio_keys, _aero_keys, _nox_keys, _oz_keys, _iso_keys,
@@ -11771,6 +11788,16 @@ def step_aoba_model(
             _write_back_obj_tensors(model.ozone, _oz_keys, post_out[q : q + len(_oz_keys)]); q += len(_oz_keys)
         if _do_iso:
             _write_back_obj_tensors(model.water_isotopes, _iso_keys, post_out[q : q + len(_iso_keys)]); q += len(_iso_keys)
+            if qn_pre_chem is not None:
+                from aoba.water_isotopes import DD_CH4_WATER, D18O_CH4_WATER, _chemical_water_isotopes
+
+                assert model.water_isotopes is not None
+                model.water_isotopes.q_n_18o = _chemical_water_isotopes(
+                    model.water_isotopes.q_n_18o, qn_pre_chem, atmos.q_n, 1.0e-3 * D18O_CH4_WATER
+                )
+                model.water_isotopes.q_n_hdo = _chemical_water_isotopes(
+                    model.water_isotopes.q_n_hdo, qn_pre_chem, atmos.q_n, 1.0e-3 * DD_CH4_WATER
+                )
 
         model.rad_cache["rain_sub"] = rain_new_sub
         model.rad_cache["snow_sub"] = snow_new_sub

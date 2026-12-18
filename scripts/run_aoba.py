@@ -23,6 +23,8 @@ if sys.platform == "darwin":
     # Apple7 Metal buffer zeroing/corruption. Cap below 1.0 before MPS allocator init.
     os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
     os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+else:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC_DIR not in sys.path:
