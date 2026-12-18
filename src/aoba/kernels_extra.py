@@ -11,18 +11,29 @@ import torch
 from aoba import constants as C
 from aoba.runtime import clear_cuda_graph_cache, is_in_cuda_graph_capture_or_prep, resolve_device_index, should_pin_gpu_workspace
 
-_MAX_WS_CACHE: int = 32
+_MAX_WS_CACHE: int = 128
+_MAX_CONST_BUF_CACHE: int = 2048
 _FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
 _SGS_WS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _SCVT_WS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _CONST_BUF_CACHE: dict[tuple[Any, ...], torch.Tensor] = {}
 
 
-def _cache_put(cache: dict[tuple[Any, ...], Any], key: tuple[Any, ...], val: Any) -> None:
-    if len(cache) >= _MAX_WS_CACHE:
+def _cache_put(
+    cache: dict[tuple[Any, ...], Any],
+    key: tuple[Any, ...],
+    val: Any,
+    limit: int = _MAX_WS_CACHE,
+) -> None:
+    if len(cache) >= limit:
         evict_key = next(iter(cache))
         cache.pop(evict_key)
-        if isinstance(evict_key, tuple) and len(evict_key) >= 2 and evict_key[0] == "cuda":
+        if (
+            not is_in_cuda_graph_capture_or_prep()
+            and isinstance(evict_key, tuple)
+            and len(evict_key) >= 2
+            and evict_key[0] == "cuda"
+        ):
             clear_cuda_graph_cache(int(evict_key[1]))
     cache[key] = val
 
@@ -13538,7 +13549,7 @@ def _get_const_buf(dev: torch.device, tag: str, vals: list[float]) -> torch.Tens
     t = _CONST_BUF_CACHE.get(key)
     if t is None:
         t = torch.tensor(vals, dtype=torch.float32, device=dev)
-        _cache_put(_CONST_BUF_CACHE, key, t)
+        _cache_put(_CONST_BUF_CACHE, key, t, limit=_MAX_CONST_BUF_CACHE)
     return t
 
 

@@ -20,11 +20,16 @@ from aoba.runtime import (
 _SCVT_FCT_WS_CACHE: dict[tuple[Any, ...], dict[str, torch.Tensor]] = {}
 
 
-def _cache_put(cache: dict[tuple[Any, ...], Any], key: tuple[Any, ...], val: Any, limit: int = 32) -> None:
+def _cache_put(cache: dict[tuple[Any, ...], Any], key: tuple[Any, ...], val: Any, limit: int = 128) -> None:
     if len(cache) >= limit:
         evict_key = next(iter(cache))
         cache.pop(evict_key)
-        if isinstance(evict_key, tuple) and len(evict_key) >= 2 and evict_key[0] == "cuda":
+        if (
+            not is_in_cuda_graph_capture_or_prep()
+            and isinstance(evict_key, tuple)
+            and len(evict_key) >= 2
+            and evict_key[0] == "cuda"
+        ):
             clear_cuda_graph_cache(int(evict_key[1]))
     cache[key] = val
 
@@ -16917,9 +16922,7 @@ def run_meso_mol_diff_metal(
         else:
             eoc_i32 = esgn_f = ae_f = ac_f = c0_i32
         topo = (c0_i32, c1_i32, eoc_i32, esgn_f, ae_f, ac_f)
-        if len(_MESO_TOPO_CACHE) >= 16:
-            _MESO_TOPO_CACHE.clear()
-        _MESO_TOPO_CACHE[topo_key] = topo
+        _cache_put(_MESO_TOPO_CACHE, topo_key, topo, limit=128)
     c0_i32, c1_i32, eoc_i32, esgn_f, ae_f, ac_f = topo
 
     th_c, gs_c = _launch_1d_256(nc)

@@ -8380,11 +8380,25 @@ def step_aoba_model(
                             pool._tea_ev_done = _ev_done_tea  # type: ignore[attr-defined]
                             _ev_in_tea.record(torch.cuda.current_stream(_dev_tea))
                             from aoba.kernels import _CRM_WS_CACHE
+                            from aoba.kernels_extra import (
+                                _FCT_MULTI_WS_CACHE,
+                                _FCT_QUAD_WS_CACHE,
+                                _FCT_WS_CACHE,
+                                _SGS_WS_CACHE,
+                            )
 
                             _dev_idx_tea = _dev_tea.index if _dev_tea.index is not None else 0
+                            _tea_ws_caches = (
+                                _CRM_WS_CACHE,
+                                _FCT_WS_CACHE,
+                                _FCT_QUAD_WS_CACHE,
+                                _FCT_MULTI_WS_CACHE,
+                                _SGS_WS_CACHE,
+                            )
                             _crm_ws_tea = [
                                 wv
-                                for wk, wv in _CRM_WS_CACHE.items()
+                                for _wc in _tea_ws_caches
+                                for wk, wv in _wc.items()
                                 if isinstance(wk, tuple) and len(wk) >= 2 and wk[0] == "cuda" and wk[1] == _dev_idx_tea
                             ]
                             _record_cuda_tensors_on_stream(
@@ -8405,6 +8419,7 @@ def step_aoba_model(
                                     _async_tea_key, _async_tea_in, _super_ossp_async_teacher_body,
                                     warmup_calls=0, clone_outputs=False, suppress_inner_graphs=True, pool_tag=f"ossp_async_teacher_{_m_cg_uid}",
                                 )
+                                _lt_pre_res_rec = None
                                 if _do_lt_async:
                                     get_obj_cuda_graph_uid(pool.crm)
                                     _lt_tea_view = copy.copy(pool.crm)
@@ -8426,6 +8441,17 @@ def step_aoba_model(
                                         dx_crm=float(cfg.crm_dx),
                                         dt=float(dt),
                                     )
+                                    _lt_pre_res_rec = _lt_pre_res
+                                _crm_ws_tea_post = [
+                                    wv
+                                    for _wc in _tea_ws_caches
+                                    for wk, wv in _wc.items()
+                                    if isinstance(wk, tuple) and len(wk) >= 2 and wk[0] == "cuda" and wk[1] == _dev_idx_tea
+                                ]
+                                _record_cuda_tensors_on_stream(
+                                    (_tea_out, _lt_pre_res_rec, _crm_ws_tea_post),
+                                    _tea_stream,
+                                )
                                 _ev_done_tea.record(_tea_stream)
                         else:
                             _tea_out = _super_ossp_async_teacher_body(_async_tea_in)
@@ -11168,6 +11194,7 @@ def step_aoba_model(
             and model.explicit_lightning is not None
             and hasattr(model.explicit_lightning, "q_chg")
             and int(model.explicit_lightning.q_chg.shape[1]) == nz
+            and (model.rad_cache.get("_pending_async_teacher") is None)
         )
         _has_exp_lgt_tidx = bool(
             _has_exp_lgt
