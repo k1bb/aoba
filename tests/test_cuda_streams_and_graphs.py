@@ -435,12 +435,22 @@ def test_cuda_graph_pool_handle_refreshed_on_full_eviction(monkeypatch: pytest.M
     monkeypatch.setattr(torch.cuda, "CUDAGraph", _FakeGraph)
     monkeypatch.setattr(torch.cuda, "graph", _fake_graph_ctx)
 
+    rec_calls: list[int] = []
+    orig_rec = rt._record_tensors_on_cuda_stream
+
+    def _spy_rec(tensors, stream):
+        rec_calls.append(len(list(tensors)) if tensors is not None else 0)
+        return orig_rec(tensors, stream)
+
+    monkeypatch.setattr(rt, "_record_tensors_on_cuda_stream", _spy_rec)
+
     x = torch.ones(4, dtype=torch.float32)
     out1 = rt.run_cuda_graph_cached(
         ("evict_test", 1),
         [x],
         lambda ins: [ins[0] + 1.0],
         pool_tag="evict_pool",
+        clone_outputs=False,
         max_variants_per_pool=1,
     )
     assert float(out1[0][0].item()) == 2.0
@@ -449,10 +459,12 @@ def test_cuda_graph_pool_handle_refreshed_on_full_eviction(monkeypatch: pytest.M
         [x],
         lambda ins: [ins[0] + 2.0],
         pool_tag="evict_pool",
+        clone_outputs=False,
         max_variants_per_pool=1,
     )
     assert float(out2[0][0].item()) == 3.0
     assert pool_alloc_count == 2
     assert captured_pools == [("pool", 1), ("pool", 2)]
+    assert len(rec_calls) >= 6
 
 
