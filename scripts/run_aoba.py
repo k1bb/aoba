@@ -208,10 +208,16 @@ def _restore_surface(
         )
     if "f_org_soil" not in payload or getattr(sfc_target, "f_org_soil", None) is None:
         sfc_target.f_org_soil = torch.zeros_like(sfc_target.t_soil)
-    # Clamp restored soil ice to available pore space
+    # Clamp restored soil ice to available pore space (respecting local soil texture when attached)
     from aoba.surface import SOIL_POROSITY
 
-    w_ice_cap = torch.clamp(SOIL_POROSITY - sfc_target.w_liq_soil, min=0.0)
+    if getattr(sfc_target, "soil_sand", None) is not None and getattr(sfc_target, "soil_clay", None) is not None:
+        from aoba.soil_texture import pedotransfer_mineral_properties
+
+        _por_cap, _, _, _, _, _ = pedotransfer_mineral_properties(sfc_target.soil_sand, sfc_target.soil_clay)
+    else:
+        _por_cap = SOIL_POROSITY
+    w_ice_cap = torch.clamp(_por_cap - sfc_target.w_liq_soil, min=0.0)
     sfc_target.w_ice_soil = torch.clamp(sfc_target.w_ice_soil, min=0.0).minimum(w_ice_cap)
     # Backward-compatible warm-start for evergreen/deciduous leaf-habit & leaf-angle fields
     bio_payload = payload.get("bio", {}) or {}
@@ -5071,7 +5077,13 @@ def main() -> None:
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)
-                    f_ice_m = torch.clamp(torch.sqrt(torch.clamp(model.sfc.m_seaice, min=0.0) / 450.0), 0.0, 1.0)
+                    from aoba.surface import MC_SEAICE_CRIT as _MC_SI_MON
+
+                    f_ice_m = (
+                        torch.clamp(model.sfc.f_ice_prog, 0.0, 1.0)
+                        if getattr(model.sfc, "f_ice_prog", None) is not None and model.sfc.f_ice_prog is not None
+                        else torch.clamp(torch.sqrt(torch.clamp(model.sfc.m_seaice, min=0.0) / _MC_SI_MON), 0.0, 1.0)
+                    )
                     sithick_m = torch.where(
                         f_ice_m > 1.0e-3,
                         (torch.clamp(model.sfc.m_seaice, min=0.0) / C.RHO_SEAICE) / torch.clamp(f_ice_m, min=1.0e-3),

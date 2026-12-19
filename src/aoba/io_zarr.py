@@ -516,6 +516,9 @@ def export_scvt_mesh_xarray(model: "AOBAState") -> xr.Dataset:
     }
     if mesh.z_bed is not None:
         data_vars["z_bed"] = (("n_cell",), mesh.z_bed.detach().cpu().numpy(), {"units": "m"})
+    if getattr(model.sfc, "soil_sand", None) is not None and getattr(model.sfc, "soil_clay", None) is not None:
+        data_vars["soil_sand_frac"] = (("n_cell",), model.sfc.soil_sand[0].detach().cpu().numpy(), {"units": "1", "long_name": "Topsoil mineral sand mass fraction"})
+        data_vars["soil_clay_frac"] = (("n_cell",), model.sfc.soil_clay[0].detach().cpu().numpy(), {"units": "1", "long_name": "Topsoil mineral clay mass fraction"})
     if model.ogcm is not None:
         og = model.ogcm
         ocn_dim = "n_cell_ocn" if model.ocn_mesh is not None else "n_cell"
@@ -533,6 +536,7 @@ def export_scvt_mesh_xarray(model: "AOBAState") -> xr.Dataset:
     scvt_attrs.update({
         "Conventions": "CF-1.11 UGRID-1.0",
         "glevel": model.cfg.glevel,
+        "use_soil_texture": bool(getattr(model.cfg, "use_soil_texture", True) and getattr(model.sfc, "soil_sand", None) is not None),
     })
     return xr.Dataset(
         data_vars=data_vars,

@@ -618,7 +618,7 @@ def compute_rrtmgp_radiation(
     par_all = torch.empty(M_tot, device=dev, dtype=dtype)
 
     chi = float(cloud_sw_inhomog)
-    chi_lw = 0.82 * min(max(chi, 0.1), 1.0)
+    chi_lw = 0.74 * min(max(chi, 0.1), 1.0)
     # Band-level LW dust absorption and SW Angstrom/Balkanski aerosol/dust optics
     lw_wn = tabs.lw.bnd_wavenum_mid  # [16]
     k_dust_lw_b = (95.0 + 115.0 * torch.exp(-((lw_wn - 1030.0) / 160.0) ** 2)).view(1, 1, 16)

@@ -198,6 +198,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "Earth2014 読み込み時の間引きストライド [-]。2 で高速・省メモリに地形と粗さ σ_topo を抽出。",
         "en": "Subsampling stride [-] when reading Earth2014 grids to accelerate mesh initialization.",
     },
+    "use_soil_texture": {
+        "ja": "ISRIC SoilGrids v2.0 の 5 層鉱物土性（砂・粘土割合）を地理的境界条件として使用する（既定 true）。Cosby/Johansen/CLM5 ペドトランスファー則により土壌水理・熱伝導・裸地鉱物アルベド・ダスト放出へ結合。false や非地球／理想化地形では一様ロームにフォールバック。",
+        "en": "Use ISRIC SoilGrids v2.0 5-layer mineral soil texture (% sand / % clay) as a geographic boundary condition (default true), coupled via Cosby/Johansen/CLM5 pedotransfer laws into soil hydraulics, thermodynamics, bare-soil mineral albedo, and dust mobilization. Falls back to uniform medium loam when false or on non-Earth/idealized geometry.",
+    },
+    "soil_texture_dir": {
+        "ja": "ISRIC SoilGrids v2.0 土性データ（5 層 Zarr v3 キャッシュ）を格納・自動ダウンロードするディレクトリパス。",
+        "en": "Local directory caching/auto-downloading ISRIC SoilGrids v2.0 5-layer soil-texture Zarr v3 data.",
+    },
     "enable_superparam": {
         "ja": "埋め込み CRM による超パラメタリゼーション (SP) の有効化。false にすると単独の全球雲解像モデルモードになる。",
         "en": "Enable embedded-CRM superparameterization (SP). False switches AOBA into standalone global CRM mode.",
@@ -925,8 +933,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.4×10⁻⁵）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.4e-5).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（8.0×10⁻⁶）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (8.0e-6).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",
@@ -1134,7 +1142,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # =========================================================================
     # [aerosols] (10)
     # =========================================================================
-    "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（2.5×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (2.5e-13)."},
+    "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（1.9×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (1.9e-13)."},
     "dms_to_so4_yield": {"ja": "海洋 DMS 酸化から非海塩硫酸塩 (nss-SO₄) へのモル変換収率 [-]（0.45）。", "en": "Molar conversion yield [-] (0.45) from marine DMS oxidation to nss-sulfate aerosol."},
     "mee_ss_550": {"ja": "乾燥海塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（1350.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (1350.0) for sea-salt aerosol."},
     "mee_so4_550": {"ja": "乾燥硫酸塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（3800.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3800.0) for sulfate aerosol."},

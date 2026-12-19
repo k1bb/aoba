@@ -89,7 +89,7 @@ E_SI: float = 0.1                  # Collection efficiency of snow for cloud ice
 E_GI: float = 0.1                  # Collection efficiency of graupel for cloud ice [-]
 
 QC_AUTOCONV_THRESH: float = 1.0e-3 # KR03 fallback threshold cloud liquid water q_co [kg kg^-1] (used if N_d <= 0)
-QI_AGGREG_THRESH: float = 1.35e-5  # Threshold cloud ice q_io [kg kg^-1]
+QI_AGGREG_THRESH: float = 8.0e-6  # Threshold cloud ice q_io [kg kg^-1]
 RATE_AUTOCONV: float = 1.0e-3      # KR03 fallback autoconversion rate alpha [s^-1]
 RATE_ICE_AGGREG: float = 3.0e-3    # Ice aggregation rate beta [s^-1]
 VT_CLOUD_ICE: float = 1.15         # Cloud-ice terminal fall velocity V_TI [m s^-1] (Heymsfield & Iaquinta, 2000)

@@ -4,7 +4,7 @@
 
 > **言語 (Language)**: [English (README.md)](README.md) | 日本語
 
-**AOBA**（**A**b initio **O**cean–**B**iosphere–**A**tmosphere 人間–地球システムモデル）は、**事前学習不要のオンライン自己蒸留型機械学習加速（OSSP）**、生態進化的最適性（EEO: Eco-Evolutionary Optimality）に基づく自律陸面生態系、球面重心ボロノイ直交 C-grid 上の超パラメータ化全球非静力学大気、独立高解像度 3D SCVT ボロノイ OGCM、および厳密保存則付きの内生社会経済・ローカル LLM 国家統治系を統合した軽量・GPU ネイティブな人間–地球システムモデル（HESM）です（`enable_socioecon = false` でビット完全一致の物理・生物地球化学 ESM として動作）。モデル名は英語の頭字語であると同時に日本語の**「青葉（あおば）」**にかけており、大気・海洋・陸域生態系の結合系から生命ある緑の植生と気候帯が自律的に芽吹く様子を象徴しています。外部境界条件として**「海陸・氷床分布、地表面標高・海底地形（`Earth2014`）、自転周期、太陽放射、初期大気ガス濃度」（社会経済結合時は地質堆積盆地の炭化水素埋蔵量を含む）のみ**を与え、積雲パラメタリゼーション、処方海洋 *Q* フラックス、土壌・アルベド地図、植物機能型（PFT）パラメータ表を排した最小制約系において、地球の気候帯・海洋循環・雲・エアロゾル・生態系・人間社会が普遍的な物理・経済法則からいかに創発するかを解明することを目指しています。
+**AOBA**（**A**b initio **O**cean–**B**iosphere–**A**tmosphere 人間–地球システムモデル）は、**事前学習不要のオンライン自己蒸留型機械学習加速（OSSP）**、生態進化的最適性（EEO: Eco-Evolutionary Optimality）に基づく自律陸面生態系、球面重心ボロノイ直交 C-grid 上の超パラメータ化全球非静力学大気、独立高解像度 3D SCVT ボロノイ OGCM、および厳密保存則付きの内生社会経済・ローカル LLM 国家統治系を統合した軽量・GPU ネイティブな人間–地球システムモデル（HESM）です（`enable_socioecon = false` でビット完全一致の物理・生物地球化学 ESM として動作）。モデル名は英語の頭字語であると同時に日本語の**「青葉（あおば）」**にかけており、大気・海洋・陸域生態系の結合系から生命ある緑の植生と気候帯が自律的に芽吹く様子を象徴しています。外部境界条件として**「海陸・氷床分布、地表面標高・海底地形（`Earth2014`）、任意の鉱物土性（`SoilGrids`、既定 `use_soil_texture = true`、`false` で一様ローム）、自転周期、太陽放射、初期大気ガス濃度」（社会経済結合時は地質堆積盆地の炭化水素埋蔵量を含む）のみ**を与え、積雲パラメタリゼーション、処方海洋 *Q* フラックス、アルベド地図、植物機能型（PFT）パラメータ表を排した最小制約系において、地球の気候帯・海洋循環・雲・エアロゾル・生態系・人間社会が普遍的な物理・経済法則からいかに創発するかを解明することを目指しています。
 
 ## 開発の動機とモデル設計思想
 
@@ -16,10 +16,10 @@
 
 ### AOBA の設計思想
 - **厳密保存則付き・事前学習不要のオンライン機械学習加速（OSSP）**: AOBA は 2D/3D スーパーパラメタリゼーション、サブコラム ICA/3D-TICA 放射計算、および発雷診断を、**オンライン代理スーパーパラメタリゼーション（`OSSP`: Online Surrogate Superparameterization）** で加速する。空間層化＋認識的不確実性誘導で選んだ教師コラムのみ本物の非静力学 CRM・放射ソルバ・陽的発雷を実行し、残りのコラムは水質量・湿潤エンタルピー・水平運動量・放射フラックス収束を機械精度で厳密保存する軽量残差ニューラル代理モデル（`CRMSelfDistillNet`, `RadSelfDistillNet`, `LightningSelfDistillNet`）で前進させつつ GPU 上でリアルタイムにオンライン学習する。事前学習重みも緯度経度入力も持たないため、急激な 4×CO<sub>2</sub>・氷期・系外惑星へ自動適応し、さらに **逐次シャドウ乖離診断（Shadow Divergence Diagnostics）** により代理モデルと実物理の誤差を常時定量監視できる。
-- **最小限の地理的境界条件からの自律創発**: 地表面標高・海底地形（`Earth2014`）および任意のオゾン気候値（社会経済結合時は地質学的炭化水素盆地を含む）を除き、空間マップ型境界データを一切使用せず、気候帯・陸域生態系・森林火災・ダスト・海洋生態系・雲・海洋循環・重力波スペクトルを普遍方程式とグローバルパラメータのみから創発させる。
+- **最小限の地理的境界条件からの自律創発**: 地表面標高・海底地形（`Earth2014`）、任意の鉱物土性（`SoilGrids`、`use_soil_texture` で切替、`false` 時は一様ローム）、および任意のオゾン気候値（社会経済結合時は地質学的炭化水素盆地を含む）を除き、バイオーム・アルベドの空間マップ型境界データを一切使用せず、気候帯・陸域生態系・森林火災・ダスト・海洋生態系・雲・海洋循環・重力波スペクトルを普遍方程式とグローバルパラメータのみから創発させる。
 - **統一マルチスケール基盤と親・子モデルの完全同一力学**: 低解像度 SP 長期気候積分（`enable_superparam = true`）と高解像度直接雲解像計算（`enable_superparam = false`）を単一コードで実行でき、全球ホスト（親）と埋め込み CRM（子）の双方に同一のフラックス保存型完全圧縮性非静力学オイラー方程式・選択式水平配置（既定の Hodge–Helmholtz 結合 A–C 格子 `atmos_grid_mode = "ac"` / `"c"` / `"a"`）・Charney–Phillips 鉛直配置・RK3-HEVI・Zalesak FCT を採用する。
 - **自動解像度スケーリングとラップトップ〜スパコン貫通 GPU ポータビリティ**: 格子間隔・時間刻み依存の物理・数値パラメータ（サブグリッド LWC 分散微物理、重調和粘性、発散減衰、Hallberg スケール適応 GM90、Smagorinsky 混合、CFL サブステップ）を稼働メッシュから自動算出する。アクセラレータ自動検知（`cuda` → `mps` → `cpu`）、**全 252 個の単一ソース融合 Metal/CUDA カーネル**、および Super-Block CUDA Graphs により、Apple Silicon ノート PC からクラウド GPU・地球シミュレータ（ES4 A100）まで同一コードで高速実行する。
-- **オープン・可読・日英バイリンガル研究基盤**: 現代的で型注釈・文献引用付きの Python 実装、`uv` だけで自動取得・実行できるローカル Gemma 4 推論（`unsloth/gemma-4-E4B-it`）、単一の 449 パラメータ（450 エントリ・25 セクション）TOML レジストリ、日英同期の教科書型ドキュメント、および対話型 Web ワークベンチ `AOBA Studio` を提供する。
+- **オープン・可読・日英バイリンガル研究基盤**: 現代的で型注釈・文献引用付きの Python 実装、`uv` だけで自動取得・実行できるローカル Gemma 4 推論（`unsloth/gemma-4-E4B-it`）、単一の 451 パラメータ（452 エントリ・25 セクション）TOML レジストリ、日英同期の教科書型ドキュメント、および対話型 Web ワークベンチ `AOBA Studio` を提供する。
 
 > **オンライン ESM 教科書**: AOBA を題材に気候・生態系・物質循環の数理と実装を学ぶ全 14 章の日本語教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』を **[https://aoba-esm.dev](https://aoba-esm.dev)** にて公開しています（Markdown 原稿: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)）。
 > **記述論文プレプリント**: AOBA の体系的モデル記述論文（プレプリント）は **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)** にて公開しています。
@@ -57,9 +57,9 @@
    - **厳密保存則 GPU 社会経済・人口コア（`src/aoba/socioecon.py`）**: `enable_socioecon = true` 時（`false` で物理 ESM とビット完全一致）に、地形・環境収容力重み付き球面重心ボロノイ *k*-means 法（Du et al., 1999）で 1–32 カ国を分割します。3 コーホート人口動態と質量保存重力移住、非単調気温・日降水量の TFP レベル損害（Kalkuhl & Wenz, 2020; Kotz et al., 2022）、湿球温度労働限界（Sherwood & Huber, 2010）、5 経路の公衆衛生指数、河川・不圧帯水層からの灌漑取水と MAML 食料・バイオ燃料耕作地配分、USGS 地質堆積盆地に基づく化石燃料埋蔵量とゼロサム燃料貿易収支、Wright 学習曲線付き 6 系統電源資本（`coal`, `oil_gas`, 砂漠アルベド結合付き `solar_pv`, `wind`, `hydro`, `nuclear_firm`；Way et al., 2022）、人口・GDP・エネルギー重み付き交渉発言力 *W*<sub>b</sub>(*t*) と連続的二国間アラインメント／CBAM・関税・技術波及（Nordhaus, 2015）、および機械精度の Π<sub>U</sub> 単体・C/N 保存射影を結合します（詳細数理は [docs/formulation_hesm_ja.md](docs/formulation_hesm_ja.md)）。
    - **ローカル Gemma 4 国家統治（`src/aoba/llm_governance.py`）**: 外部 API 通信不要で自動キャッシュされるローカル Gemma 4（`unsloth/gemma-4-E4B-it`）または決定論 `heuristic` ルールにより、15 の財政・関税・福祉・環境・6 電源・土地利用レバーを年次更新（`domestic_period_yr = 1`）します。各内閣は連続 3 次元のマンデート重み（長期志向・対外開放性・社会再分配）、複数年の政策日誌および検証済み診断アーカイブ、ならびにインフレ・雇用・税負担・健康・災害損壊に反応する有権者支持率フィードバック（Healy & Malhotra, 2009）を保持します。温暖化等の事前ヒントを含まないマクロ・生活レポートから出発し、必要に応じて 9 種の読み取り専用ツール（国内長期統計・分野別物理ログ・他国経済/貿易情報）を呼び出し、`call_international_summit` によるオンデマンド多ラウンド国際サミット（最大 `cop_max_rounds` ラウンド、発言力上位大国優先配置）を開催します。国境線・都市明かり・内閣メモ・サミット議事録は `AOBA Studio` でリアルタイム監視できます。
 
-8. **252 個の単一ソース融合 Metal/CUDA カーネル、汎用異格子リスタート再補間、449 パラメータ一元管理 `AOBA Studio`**:
+8. **252 個の単一ソース融合 Metal/CUDA カーネル、汎用異格子リスタート再補間、451 パラメータ一元管理 `AOBA Studio`**:
    - **単一ソース GPU バックエンド**: `kernels.py`・`kernels_ac_grid.py`・`kernels_extra.py`・`kernels_physics.py`・`kernels_esm.py` に記述された **全 252 個の融合 GPU カーネル**が、Apple Silicon（`mps` Metal シェーダー：0B スレッドグループ `stage_fused_simd` CRM カーネルを維持）および NVIDIA GPU（`src/aoba/kernels_cuda.py` による決定論的 Metal→CUDA C++17 自動トランスパイル、24 KB 1-wave SMEM CRM カーネル、Triton 融合）の双方でネイティブ動作し、Super-Block CUDA Graphs 自動キャプチャ/リプレイ（`src/aoba/runtime.py`）と任意 2-GPU 大気・海洋分割によりステップ途中の CPU–GPU 同期ゼロを実現しています。
-   - **設定管理・プリセット・標準診断**: 全 25 セクション・**449 ユニークパラメータ（延べ 450 TOML エントリ）** を [`config/aoba_default.toml`](config/aoba_default.toml) に一元化し（日英 100% 物理解説 `src/aoba/param_docs.py`）、**10 本の即実行プリセット**（`config/presets/`）、任意解像度・層数間（例：`AG4 → AG6`）の汎用リスタート再補間（生徒重み再初期化用の `--reset-ossp` 対応）、任意の中間圏 5 クラス TLE 診断（`src/aoba/red_sprites.py`）、30 クラス Köppen–Geiger 気候帯診断（`src/aoba/koppen.py`）、CMIP7 Data Request v1.2 出力（`src/aoba/cmip7_diag.py`）、および対話型 Web ワークベンチ `AOBA Studio`（`scripts/aoba_config_gui.py`）を提供します。
+   - **設定管理・プリセット・標準診断**: 全 25 セクション・**451 ユニークパラメータ（延べ 452 TOML エントリ）** を [`config/aoba_default.toml`](config/aoba_default.toml) に一元化し（日英 100% 物理解説 `src/aoba/param_docs.py`）、**10 本の即実行プリセット**（`config/presets/`）、任意解像度・層数間（例：`AG4 → AG6`）の汎用リスタート再補間（生徒重み再初期化用の `--reset-ossp` 対応）、任意の中間圏 5 クラス TLE 診断（`src/aoba/red_sprites.py`）、30 クラス Köppen–Geiger 気候帯診断（`src/aoba/koppen.py`）、CMIP7 Data Request v1.2 出力（`src/aoba/cmip7_diag.py`）、および対話型 Web ワークベンチ `AOBA Studio`（`scripts/aoba_config_gui.py`）を提供します。
 
 9. **単精度（`float32`）ネイティブ設計と長期保存性・数値安定性対策**:
    - **なぜ単精度ベースか**: Apple Silicon（`mps` はネイティブ `float64` 非対応）や汎用 NVIDIA GPU では倍精度演算が強く制限されます。メモリ帯域律速の流体・物理ソルバを `float32` ネイティブ化することで実効メモリ帯域を 2 倍に高め、ラップトップからクラウド GPU まで高速に実行できます。
@@ -72,7 +72,7 @@ aoba/
 ├── README.md                 # プロジェクト概要（英語）
 ├── README_ja.md              # プロジェクト概要（日本語）
 ├── config/
-│   ├── aoba_default.toml     # 449 パラメータ（延べ 450 エントリ）一元管理 TOML（25 セクション）
+│   ├── aoba_default.toml     # 451 パラメータ（延べ 452 エントリ）一元管理 TOML（25 セクション）
 │   └── presets/              # 10 本の用途別プリセット（CMIP7 DECK・スピンアップ・古気候）
 ├── docs/
 │   ├── architecture.md       # 支配構成・根拠文献トレーサビリティ仕様書（EN/JA）

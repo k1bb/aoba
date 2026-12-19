@@ -284,6 +284,8 @@ class AOBAConfig:
     use_earth2014: bool = True
     earth2014_dir: str = "data/boundary/earth2014_5min"
     earth2014_stride: int = 2
+    use_soil_texture: bool = True
+    soil_texture_dir: str = "data/boundary/soil_texture"
     enable_superparam: bool = True           # 1:1 embedded 3D CRM in every SCVT cell
     crm_sfc_tiles: int = 4                   # Surface tiles/cell for large CRMs (0 = 1:1 with crm_ny*crm_nx; 4 = 2x2 square tiles for 24x24 3D CRM)
     enable_2d_crm_cmt: bool = False          # Allow anisotropic 2D (ny==1) CRM convective momentum transport (False suppresses spurious 2D CMT while preserving MYNN PBL drag & 3D CMT)
@@ -1837,6 +1839,26 @@ def init_aoba_model(
         t_init=293.15,
         h_ml_ocean=cfg.h_ml_ocean,
     )
+    if (
+        bool(getattr(cfg, "use_soil_texture", True))
+        and bool(cfg.use_earth2014)
+        and str(cfg.planet_preset).strip().lower() == "earth"
+    ):
+        try:
+            from aoba.soil_texture import sample_soil_texture_for_mesh
+            from aoba.surface import attach_soil_texture
+
+            _sand_c, _clay_c = sample_soil_texture_for_mesh(
+                mesh, soil_texture_dir=cfg.soil_texture_dir, device=dev, dtype=dtype,
+            )
+            attach_soil_texture(sfc, _sand_c, _clay_c)
+            attach_soil_texture(
+                sfc_sub,
+                _sand_c.unsqueeze(2).expand(_sand_c.shape[0], nc, n_sub).reshape(_sand_c.shape[0], m_sub).contiguous(),
+                _clay_c.unsqueeze(2).expand(_clay_c.shape[0], nc, n_sub).reshape(_clay_c.shape[0], m_sub).contiguous(),
+            )
+        except Exception as exc:
+            print(f"[AOBA Warning] Failed to load SoilGrids texture ({exc}); using uniform loam fallback.", flush=True)
 
     # Initialize 1:1 embedded 3D CRM state `[Nz, N_cells, Ny, Nx]` synchronized to host columns
     u_init, v_init = get_atmos_cell_winds(mesh, atmos)
@@ -2242,6 +2264,8 @@ def _apply_dynamic_icesheet_update(model: AOBAState) -> None:
             sfc_sub.w_liq_soil,
             sfc_sub.bio.s_root_cap,
             f_org_soil=getattr(sfc_sub, "f_org_soil", None),
+            soil_sand=getattr(sfc_sub, "soil_sand", None),
+            soil_clay=getattr(sfc_sub, "soil_clay", None),
         )
         sfc_sub.w_root = torch.where(dg_sub, w_dg_avail, sfc_sub.w_root)
         sfc_sub.bio.lai = torch.where(dg_sub, torch.full_like(sfc_sub.bio.lai, 0.25), sfc_sub.bio.lai)
@@ -5072,11 +5096,15 @@ def step_aoba_model(
 
             ml_cp = copy.copy(model.maml_land)
             ml_cp.f_wetland = fw_wet_i
+            _sand_wet = getattr(sfc_sub, "soil_sand", None)
+            _clay_wet = getattr(sfc_sub, "soil_clay", None)
             step_maml_wetlands_lakes(
                 ml_cp, st_sub_i, sfc_sub.sigma_topo,
                 w_liq[0], t_soil[0], mesh.area_cell, nc, n_sub, dt,
                 river_discharge_cell=qr_wet_i,
                 f_crop=fc_wet_i,
+                soil_sand_top=_sand_wet[0] if _sand_wet is not None else None,
+                soil_clay_top=_clay_wet[0] if _clay_wet is not None else None,
             )
             fw_out = ml_cp.f_wetland
             is_wet_land = (st_sub_i == SURF_LAND) & (s_evap > 0.0)
@@ -5088,9 +5116,17 @@ def step_aoba_model(
             s_lhf = s_lhf + d_lhf_wet
             w_l0 = torch.clamp(w_liq[0], min=0.0)
             w_i0 = torch.clamp(w_ice[0], min=0.0)
-            c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
+            if _sand_wet is not None and _clay_wet is not None:
+                from aoba.soil_texture import pedotransfer_mineral_properties
+
+                _, _, _, _, _cs_dry_wet, _ = pedotransfer_mineral_properties(_sand_wet[0], _clay_wet[0])
+                c_vol_0 = _cs_dry_wet + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
+            else:
+                c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
             w_liq[0] = w_liq[0] - (d_evap_wet * float(dt)) / (float(RHO_WATER) * SOIL_LAYER_DEPTHS[0])
-            w_root_wet, _, _ = compute_root_zone_weights_and_water(w_liq, sroot_wet_i, f_org_soil=forg_wet_i)
+            w_root_wet, _, _ = compute_root_zone_weights_and_water(
+                w_liq, sroot_wet_i, f_org_soil=forg_wet_i, soil_sand=_sand_wet, soil_clay=_clay_wet,
+            )
             w_root = torch.where(is_wet_land, w_root_wet, w_root)
             t_soil[0] = t_soil[0] - (d_lhf_wet * float(dt)) / (torch.clamp(c_vol_0, min=1.0e5) * SOIL_LAYER_DEPTHS[0])
             if _do_land_iso:
@@ -5292,6 +5328,7 @@ def step_aoba_model(
                 _do_wet_lk_sub, _do_dyn_lakes, _do_wave_spray, _do_land_iso,
                 _has_w_sncan_wls, _has_w_aq_wls,
                 _fc_wet_wls is not None, _qr_wet_wls is not None, _has_forg_wls,
+                (sfc_sub.soil_sand is not None and sfc_sub.soil_clay is not None),
                 round(float(cfg.lake_extinction_m1), 6) if _do_dyn_lakes else 0.0,
             )
 
@@ -5377,11 +5414,15 @@ def step_aoba_model(
                 from aoba.maml_land_subgrid import step_maml_wetlands_lakes
 
                 q_riv_c = getattr(model.river, "discharge_m3s", None) if model.river is not None else None
+                _sand_wet = getattr(sfc_sub, "soil_sand", None)
+                _clay_wet = getattr(sfc_sub, "soil_clay", None)
                 step_maml_wetlands_lakes(
                     model.maml_land, sfc_sub.surf_type, sfc_sub.sigma_topo,
                     sfc_sub.w_liq_soil[0], sfc_sub.t_soil[0], mesh.area_cell, nc, n_sub, dt,
                     river_discharge_cell=q_riv_c,
                     f_crop=getattr(model.maml_land, "f_crop", None),
+                    soil_sand_top=_sand_wet[0] if _sand_wet is not None else None,
+                    soil_clay_top=_clay_wet[0] if _clay_wet is not None else None,
                 )
                 # Inundated land wetland tiles enhance positive evaporation and deduct soil water + latent enthalpy
                 from aoba.surface import CS_DRY_SOIL, RHO_WATER, SOIL_LAYER_DEPTHS, compute_root_zone_weights_and_water
@@ -5403,12 +5444,20 @@ def step_aoba_model(
                 sfc_diag_sub.lhf = sfc_diag_sub.lhf + d_lhf_wet
                 w_l0 = torch.clamp(sfc_sub.w_liq_soil[0], min=0.0)
                 w_i0 = torch.clamp(sfc_sub.w_ice_soil[0], min=0.0)
-                c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
+                if _sand_wet is not None and _clay_wet is not None:
+                    from aoba.soil_texture import pedotransfer_mineral_properties
+
+                    _, _, _, _, _cs_dry_wet, _ = pedotransfer_mineral_properties(_sand_wet[0], _clay_wet[0])
+                    c_vol_0 = _cs_dry_wet + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
+                else:
+                    c_vol_0 = float(CS_DRY_SOIL) + 4186.0 * float(RHO_WATER) * w_l0 + 2108.0 * float(C.RHO_SEAICE) * w_i0
                 sfc_sub.w_liq_soil[0] = sfc_sub.w_liq_soil[0] - (d_evap_wet * float(dt)) / (float(RHO_WATER) * SOIL_LAYER_DEPTHS[0])
                 w_root_wet, _, _ = compute_root_zone_weights_and_water(
                     sfc_sub.w_liq_soil,
                     sfc_sub.bio.s_root_cap,
                     f_org_soil=getattr(sfc_sub, "f_org_soil", None),
+                    soil_sand=_sand_wet,
+                    soil_clay=_clay_wet,
                 )
                 sfc_sub.w_root = torch.where(is_wet_land, w_root_wet, sfc_sub.w_root)
                 sfc_sub.t_soil[0] = sfc_sub.t_soil[0] - (d_lhf_wet * float(dt)) / (torch.clamp(c_vol_0, min=1.0e5) * SOIL_LAYER_DEPTHS[0])
@@ -5897,6 +5946,8 @@ def step_aoba_model(
                             mesh.area_cell, nc, n_sub, dt, w_ice_soil=w_ice_i, t_soil=t_soil_o,
                             t_irrig_k=torch.clamp(tsfc_i, min=C.T_FREEZE, max=303.15),
                             land_carbon=lc_cp, record=_rec_cg,
+                            soil_sand=getattr(sfc_sub, "soil_sand", None),
+                            soil_clay=getattr(sfc_sub, "soil_clay", None),
                         )
 
                 tx_o = _sub_to_cell(tx_d, nc, n_sub)
@@ -6087,6 +6138,8 @@ def step_aoba_model(
                         land_carbon=model.land_carbon,
                         record=inland_rec,
                         w_aquifer_sub=sfc_sub.w_aquifer_mm,
+                        soil_sand=getattr(sfc_sub, "soil_sand", None),
+                        soil_clay=getattr(sfc_sub, "soil_clay", None),
                     )
 
             tau_x_ocn = _sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub)
@@ -6326,7 +6379,7 @@ def step_aoba_model(
                         fb_fields.append(
                             sfc.f_ice_prog
                             if getattr(sfc, "f_ice_prog", None) is not None and sfc.f_ice_prog is not None
-                            else torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / 460.0, 0.0, 1.0)
+                            else torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
                         )
                     with _device_ctx(ocn_dev):
                         atm_mapped = ocn_to_atm_mean_batch(
@@ -6677,6 +6730,8 @@ def step_aoba_model(
                     land_carbon=model.land_carbon,
                     record=inland_rec,
                     w_aquifer_sub=sfc_sub.w_aquifer_mm,
+                    soil_sand=getattr(sfc_sub, "soil_sand", None),
+                    soil_clay=getattr(sfc_sub, "soil_clay", None),
                 )
         if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
             from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
@@ -11521,6 +11576,8 @@ def step_aoba_model(
                     u_star=ust_s_i, rho_atm=r0_s_i * (1.0 + qv0_s_i),
                     z0m=z0m_s_i, d_disp=ddisp_s_i, dust_emis_factor=cfg.dust_emis_factor,
                     f_water_sub=_f_water_du,
+                    soil_sand_top=sfc_sub.soil_sand[0] if sfc_sub.soil_sand is not None else None,
+                    soil_clay_top=sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None,
                 )
                 f_du_ec = _sub_to_cell(f_du_s, nc, n_sub)
                 dm_du = torch.clamp(arho_i * atmos.dz_c, min=0.0)
@@ -11573,10 +11630,19 @@ def step_aoba_model(
                         _ndep_lc_s = (_ndep_lc_s + nf_cg_i) if _ndep_lc_s is not None else nf_cg_i
                     if _fcg_lc_s is not None:
                         _fcg_lc_s = _fcg_lc_s * (1.0 - 0.85 * fc_cg_i)
+                _wl_lc_s, _wi_lc_s = wliq_s_i, wice_s_i
+                if sfc_sub.soil_sand is not None and sfc_sub.soil_clay is not None:
+                    from aoba.soil_texture import pedotransfer_mineral_properties
+                    from aoba.surface import SOIL_POROSITY
+
+                    _por_lc_s, _, _, _, _, _ = pedotransfer_mineral_properties(sfc_sub.soil_sand, sfc_sub.soil_clay)
+                    _sc_lc_s = float(SOIL_POROSITY) / _por_lc_s
+                    _wl_lc_s = wliq_s_i * _sc_lc_s
+                    _wi_lc_s = wice_s_i * _sc_lc_s
                 step_land_carbon_and_fire(
                     lc=lc_cp, surf_type=sfc_sub.surf_type, gpp_umol=gpp_s_i, resp_leaf_umol=rl_s,
                     lai=bio_cp.lai, h_canopy=bio_cp.h_canopy, t_soil=tsoil_s_i,
-                    w_liq_soil=wliq_s_i, w_ice_soil=wice_s_i, f_snow=fsnow_s_i,
+                    w_liq_soil=_wl_lc_s, w_ice_soil=_wi_lc_s, f_snow=fsnow_s_i,
                     t_sfc_k=t_air_s, vpd_pa=vpd_s, u10_ms=u10_sm, precip_kgm2s=rn_s_i + sn_s_i, dt=dt,
                     enable_nitrogen=bool(cfg.enable_land_nitrogen), vcmax25_eff=vc25_s,
                     f_evg=bio_cp.f_evg, f_c4=f4_s,
@@ -11821,6 +11887,7 @@ def step_aoba_model(
             _has_lakes, _has_fwet, _has_chl, _has_resp_leaf, _has_transp_cg, _has_iso_qn_pre_cg, _has_iso_mix_cg, _has_iso_flux_cg, _has_iso_land_cg, _has_iso_inland_cg,
             _has_lulcc_cg, _has_lulcc_nf_cg, _has_ant_ndep_cg,
             _has_lgt, _has_exp_lgt, _has_exp_lgt_tidx, _k_meso_nlc_cg, _has_volc_sad_cg,
+            (sfc_sub.soil_sand is not None and sfc_sub.soil_clay is not None),
             _lc_keys, _bio_keys, _aero_keys, _nox_keys, _oz_keys, _iso_keys,
         )
         post_out = run_cuda_graph_cached(
@@ -11953,6 +12020,8 @@ def step_aoba_model(
                 d_disp=sfc_diag_sub.d_disp,
                 dust_emis_factor=cfg.dust_emis_factor,
                 f_water_sub=_f_water_du,
+                soil_sand_top=sfc_sub.soil_sand[0] if sfc_sub.soil_sand is not None else None,
+                soil_clay_top=sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None,
             )
             f_dust_emit_c = _sub_to_cell(f_dust_sub, nc, n_sub)
             dm_dust_c = torch.clamp(atmos.rho_d * atmos.dz_c, min=0.0)
@@ -12091,6 +12160,15 @@ def step_aoba_model(
                         _ndep_sub = (_ndep_sub + _nf_sub) if _ndep_sub is not None else _nf_sub
                     if _fcg_sub is not None:
                         _fcg_sub = _fcg_sub * (1.0 - 0.85 * model.maml_land.f_crop)
+                _wl_lc_e, _wi_lc_e = sfc_sub.w_liq_soil, sfc_sub.w_ice_soil
+                if sfc_sub.soil_sand is not None and sfc_sub.soil_clay is not None:
+                    from aoba.soil_texture import pedotransfer_mineral_properties
+                    from aoba.surface import SOIL_POROSITY
+
+                    _por_lc_e, _, _, _, _, _ = pedotransfer_mineral_properties(sfc_sub.soil_sand, sfc_sub.soil_clay)
+                    _sc_lc_e = float(SOIL_POROSITY) / _por_lc_e
+                    _wl_lc_e = sfc_sub.w_liq_soil * _sc_lc_e
+                    _wi_lc_e = sfc_sub.w_ice_soil * _sc_lc_e
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc_sub.surf_type,
@@ -12099,8 +12177,8 @@ def step_aoba_model(
                     lai=sfc_sub.bio.lai,
                     h_canopy=sfc_sub.bio.h_canopy,
                     t_soil=sfc_sub.t_soil,
-                    w_liq_soil=sfc_sub.w_liq_soil,
-                    w_ice_soil=sfc_sub.w_ice_soil,
+                    w_liq_soil=_wl_lc_e,
+                    w_ice_soil=_wi_lc_e,
                     f_snow=sfc_diag_sub.f_snow_land,
                     t_sfc_k=t_air_sub,
                     vpd_pa=vpd_sub,
@@ -12754,6 +12832,8 @@ def step_aoba_model(
                 ocean_area_cell=ocn_m_tg.area_cell if ocn_m_tg is not None else None,
                 f_wetland_sub=model.maml_land.f_wetland if (bool(cfg.enable_maml_wetlands_lakes) and model.maml_land is not None) else None,
                 f_org_soil_top=sfc_sub.f_org_soil[0] if getattr(sfc_sub, "f_org_soil", None) is not None and sfc_sub.f_org_soil is not None else None,
+                soil_sand_top=sfc_sub.soil_sand[0] if sfc_sub.soil_sand is not None else None,
+                soil_clay_top=sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None,
                 mean_tco_du=mean_tco_now,
                 anthro_ch4_tgyr=_se_ch4,
                 anthro_n2o_tgn_yr=_se_n2o,

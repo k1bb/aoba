@@ -109,6 +109,8 @@ def step_trace_gas_cycle(
     ocean_area_cell: torch.Tensor | None = None,
     f_wetland_sub: torch.Tensor | None = None,
     f_org_soil_top: torch.Tensor | None = None,
+    soil_sand_top: torch.Tensor | None = None,
+    soil_clay_top: torch.Tensor | None = None,
     mean_tco_du: float = 300.0,
     anthro_ch4_tgyr: float = 0.0,
     anthro_n2o_tgn_yr: float = 0.0,
@@ -146,11 +148,20 @@ def step_trace_gas_cycle(
     if rh_kgc_m2s is not None:
         rh_r = torch.clamp(rh_kgc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
         a_lc = _area_for(rh_r)
+        if soil_sand_top is not None and soil_clay_top is not None:
+            from aoba.soil_texture import pedotransfer_mineral_properties
+
+            por_m, _, _, _, _, _ = pedotransfer_mineral_properties(
+                soil_sand_top.to(device=dev, dtype=red_dtype),
+                soil_clay_top.to(device=dev, dtype=red_dtype),
+            )
+        else:
+            por_m = SOIL_POROSITY
         if f_org_soil_top is not None:
             fo = torch.clamp(f_org_soil_top.to(device=dev, dtype=red_dtype), 0.0, 0.85)
-            por_top = (1.0 - fo) * SOIL_POROSITY + fo * 0.90
+            por_top = (1.0 - fo) * por_m + fo * 0.90
         else:
-            por_top = SOIL_POROSITY
+            por_top = por_m
         sat = torch.clamp(w_liq_soil_top.to(device=dev, dtype=red_dtype) / por_top, 0.0, 1.0)
         if sat.shape[0] > rh_r.shape[0] and (sat.shape[0] % rh_r.shape[0] == 0):
             sat = sat.reshape(rh_r.shape[0], sat.shape[0] // rh_r.shape[0]).mean(dim=1)

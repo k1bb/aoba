@@ -279,11 +279,13 @@ def _step_maml_wetlands_core(
     river_q_sub: torch.Tensor,
     relax: float,
     f_crop: torch.Tensor | None = None,
+    soil_por_top: torch.Tensor | None = None,
 ) -> torch.Tensor:
     dtype = w_liq_soil_top.dtype
     is_land = (surf_type_sub == SURF_LAND).to(dtype)
     flatness = 1.0 / (1.0 + torch.clamp(sigma_topo_sub, min=0.0) / WETLAND_SIGMA0_M)
-    sat = torch.clamp(w_liq_soil_top / SOIL_POROSITY, 0.0, 1.0)
+    por_top = soil_por_top if soil_por_top is not None else SOIL_POROSITY
+    sat = torch.clamp(w_liq_soil_top / por_top, 0.0, 1.0)
     wet_soil = torch.clamp((sat - 0.58) / 0.42, 0.0, 1.0) ** 1.6
     q_pos = torch.clamp(river_q_sub, min=0.0)
     river_boost = 0.35 * (q_pos / (q_pos + 4000.0))
@@ -306,6 +308,8 @@ def step_maml_wetlands_lakes(
     *,
     river_discharge_cell: torch.Tensor | None = None,
     f_crop: torch.Tensor | None = None,
+    soil_sand_top: torch.Tensor | None = None,
+    soil_clay_top: torch.Tensor | None = None,
 ) -> None:
     """Update dynamic MAML wetland / floodplain / lake inundation fraction (exact exponential relaxation)."""
     from aoba.runtime import maybe_cuda_compile
@@ -316,10 +320,15 @@ def step_maml_wetlands_lakes(
         river_q_sub = river_discharge_cell.unsqueeze(1).expand(nc, n_sub).reshape(-1)
     else:
         river_q_sub = torch.zeros_like(w_liq_soil_top)
+    soil_por_top: torch.Tensor | None = None
+    if soil_sand_top is not None and soil_clay_top is not None:
+        from aoba.soil_texture import pedotransfer_mineral_properties
+
+        soil_por_top, _, _, _, _, _ = pedotransfer_mineral_properties(soil_sand_top, soil_clay_top)
     fn = maybe_cuda_compile(_step_maml_wetlands_core, device=w_liq_soil_top.device)
     ml.f_wetland = fn(
         ml.f_wetland, ml.valley_weight, surf_type_sub, sigma_topo_sub,
-        w_liq_soil_top, t_soil_top, river_q_sub, relax, f_crop,
+        w_liq_soil_top, t_soil_top, river_q_sub, relax, f_crop, soil_por_top,
     )
 
 

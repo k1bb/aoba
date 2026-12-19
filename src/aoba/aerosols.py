@@ -39,7 +39,7 @@ from aoba.kernels import (
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
-SEASALT_C0: float = 5.0e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] (~8000 Tg/yr global)
+SEASALT_C0: float = 1.9e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
 SEASALT_V_SETTLE: float = 0.004    # Effective gravitational settling speed [m s^-1]
 SEASALT_V_DRY: float = 0.005       # Surface dry deposition velocity [m s^-1]
 SEASALT_WET_SCAV: float = 0.45     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010; matches dust.py)
@@ -430,10 +430,17 @@ def compute_seasalt_and_dms_emissions(
     chl_sfc_mg_m3: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute map-free sea-salt (Jaeglé et al., 2011) & marine DMS->SO4 (Kloster et al., 2006) fluxes."""
+    import math as _math
+
     is_ocn = (surf_type == SURF_OCEAN).to(sst_k.dtype)
     open_ocn = is_ocn * (1.0 - torch.clamp(f_seaice, 0.0, 1.0))
     tc = torch.clamp(sst_k - 273.15, min=-2.0, max=35.0)
-    u_safe = torch.clamp(torch.hypot(u10_ms, torch.full_like(u10_ms, 1.2)), min=0.0, max=40.0)
+    # Resolution-aware unresolved synoptic wind gustiness for sea-salt (Ridley et al., 2012, ACP, 12, 8185)
+    n_c = int(sst_k.numel()) if sst_k.ndim == 1 else 0
+    dx_host_km = _math.sqrt(4.0 * _math.pi * (6371.0 ** 2) / float(n_c)) if n_c >= 162 else 112.0
+    u_gust_syn = _math.sqrt(1.44 + (3.6 * _math.log1p(max(dx_host_km - 120.0, 0.0) / 120.0)) ** 2)
+    u_safe = torch.clamp(torch.hypot(u10_ms, torch.full_like(u10_ms, u_gust_syn)), min=0.0, max=40.0)
+    u_dms = torch.clamp(torch.hypot(u10_ms, torch.full_like(u10_ms, 1.2)), min=0.0, max=40.0)
 
     # 1. Jaeglé et al. (2011, Eq. 4) SST-dependent sea-salt source [kg m^-2 s^-1]
     f_sst = torch.clamp(0.3 + tc * (0.1 + tc * (-0.0076 + 0.00021 * tc)), min=0.1, max=4.0)
@@ -449,7 +456,7 @@ def compute_seasalt_and_dms_emissions(
         dms_nm = 2.0 + 1.5 * torch.exp(-((tc - 10.0) / 12.0) ** 2) + dms_cold
 
     sc_dms = DMS_SC_A + tc * (DMS_SC_B + tc * (DMS_SC_C + tc * (DMS_SC_D + tc * DMS_SC_E)))
-    kw_dms = DMS_KW_COEFF * (u_safe * u_safe) * torch.sqrt(660.0 / torch.clamp(sc_dms, min=50.0))
+    kw_dms = DMS_KW_COEFF * (u_dms * u_dms) * torch.sqrt(660.0 / torch.clamp(sc_dms, min=50.0))
     # DMS_w [umol m^-3] * 1e-6 [mol/umol] * kw [m/s] * yield * M_SO4 [kg/mol] -> [kg SO4 m^-2 s^-1]
     emis_so4 = open_ocn * (dms_nm * 1.0e-6) * kw_dms * DMS_TO_SO4_YIELD * M_SO4_KG_MOL
     return emis_ss, emis_so4
