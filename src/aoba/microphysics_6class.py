@@ -49,7 +49,7 @@ RHO_GRAUPEL: float = 400.0
 Q_EPS: float = 1.0e-12
 # Scale-aware Boutle et al. (2014) / Morrison & Gettelman (2008) subgrid LWC-variance enhancement
 # for 6-class continuous exponential autoconversion: bridges 50 m LES (1350) -> 2 km CRM (~7930) -> 4 km CRM (~11060).
-KK00_6C_SCALE_EXP: float = 1.46
+KK00_6C_SCALE_EXP: float = 0.72
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
 KK00_6C_ACCR_COEF: float = 1.12
@@ -347,7 +347,11 @@ def step_microphysics_six_class_2m(
         w_mod = 1.0
     if ccn_aero_sub is not None:
         ccn_v = ccn_aero_sub.view(nz, nc, ny, nx) if ccn_aero_sub.ndim == 4 else ccn_aero_sub.view(1, nc, ny, nx)
-        ccn_m3 = torch.clamp(ccn_v * w_mod, min=1.5e7, max=6.0e8)
+        p_rat = torch.clamp(pres / 101325.0, min=0.05, max=1.05)
+        ccn_bg_cm3 = 0.55 * (is_ocn * 28.0 + (1.0 - is_ocn) * 95.0) * torch.pow(p_rat, 2.2)
+        if q_dust_sub is not None:
+            ccn_bg_cm3 = ccn_bg_cm3 + 0.35 * _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
+        ccn_m3 = torch.clamp(torch.maximum(ccn_v * w_mod, ccn_bg_cm3 * w_mod * 1.0e6), min=1.5e7, max=6.0e8)
     else:
         ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
         if u_sfc_sub is not None:

@@ -1839,7 +1839,10 @@ kernel void microphysics_6class_col(
         float dust_fac = has_dust ? clamp(q_dust_s[idx] * 1.0e7f, 0.0f, 5.0f) : 0.0f;
         float ccn_cm3 = ccn_col_base;
         if (has_ccn && ccn_is_3d) {
-            ccn_cm3 = clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 5000.0f);
+            float p_rat = clamp(pres * (1.0f / 101325.0f), 0.05f, 1.05f);
+            float ccn_bg_cm3 = 0.55f * (is_ocn * 28.0f + (1.0f - is_ocn) * 95.0f) * pow(p_rat, 2.2f);
+            if (has_dust) ccn_bg_cm3 += 0.35f * CCN_DUST * dust_fac;
+            ccn_cm3 = max(clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 5000.0f), ccn_bg_cm3);
         } else if (!has_ccn && has_dust) {
             ccn_cm3 += CCN_DUST * dust_fac;
         }
@@ -2422,7 +2425,11 @@ kernel void ozone_chem_col(
 
         float h2o_vmr = max(q_v[idx] * (28.9647f / 18.015f), 1.0e-6f);
         float h2o_st = max(h2o_vmr, 4.5e-6f);
-        float ho2_vmr = 2.5e-10f * sqrt(max((h2o_st / 5.0e-6f) * (j_o1d_ht / 1.0e-4f), 0.0f)) * f_strat;
+        float ho2_vmr = 2.5e-10f * sqrt(
+            max((h2o_st / 5.0e-6f) * (j_o1d_ht / 1.0e-4f), 0.0f)
+            * clamp(2.0f / ph, 0.01f, 4.0f)
+            * clamp(c0 / 5.0e-6f, 0.02f, 2.0f)
+        ) * f_strat;
         float l1_hox = (2.0f * (3.0e-11f * exp(200.0f / tk)) * o_over_o3 + 2.0f * (1.1e-14f * exp(-490.0f / tk))) * (ho2_vmr * m_cm3);
 
         float psc_p = esm_sigmoid((90.0f - ph) / 10.0f) * esm_sigmoid((ph - 8.0f) / 3.0f);
@@ -3137,6 +3144,7 @@ kernel void explicit_lightning_charge_col(
     constant float4& f_p2           [[buffer(23)]], // [rho_rain, rho_snow, rho_graupel, t0_precip]
     constant float4& f_p3           [[buffer(24)]], // [t00_precip, t0_graupel, t00_graupel, inv_eps0]
     device const float* n_c_opt     [[buffer(25)]], // [nz, nc, ny, nx] or dummy
+    device float* n_cyc_out         [[buffer(26)]], // [nc, ny, nx] multi-flash recycling multiplier
     uint col                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_p0.x);
@@ -3189,9 +3197,9 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.45f : 1.0f);
     float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 2.40f : 1.0f);
-    float w_half_3d = is_3d ? 0.42f : 1.0f;
+    float w_half_3d = is_3d ? 0.80f : 1.0f;
     float w_half = clamp(4.2f * pow(2000.0f / dx_eff, 0.35f) * w_half_3d, 0.7f, 6.5f);
-    float w_half2 = w_half * w_half;
+    float w_half3 = w_half * w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
     float decay_dry = exp(-dt / 300.0f);
@@ -3221,6 +3229,7 @@ kernel void explicit_lightning_charge_col(
 
     float z_freeze = 0.0f;
     float z_ice_top = 0.0f;
+    float max_peak_q_raw = 0.0f;
     bool has_new_chg = false;
 
     // Pass 0: Thermodynamics, hydrometeor properties, Takahashi charging, cold-cloud depth
@@ -3283,7 +3292,8 @@ kernel void explicit_lightning_charge_col(
             float rar = lwc * vtg;
             float rar_g = (rar * rar) / (rar * rar + 2.56f);
             float w_up = max(0.5f * (w_stag[idx] + w_stag[idx + M_u]), 0.0f);
-            float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
+            float w_up3 = w_up * w_up * w_up;
+            float w_g = w_up3 / (w_up3 + w_half3);
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
@@ -3320,6 +3330,7 @@ kernel void explicit_lightning_charge_col(
             }
             float dq_g_raw = -(dq_i_raw + dq_s_raw);
             float peak_q = max(fabs(dq_i_raw), max(fabs(dq_s_raw), fabs(dq_g_raw)));
+            if (peak_q > max_peak_q_raw) max_peak_q_raw = peak_q;
             float sc_q = min(1.0f, Q_CLAMP / max(peak_q, 1.0e-30f));
             dq_i = dq_i_raw * sc_q;
             dq_s = dq_s_raw * sc_q;
@@ -3329,6 +3340,7 @@ kernel void explicit_lightning_charge_col(
         dq_s_arr[k] = dq_s;
     }
     ccd_km_out[col] = max((z_ice_top - z_freeze) * 1.0e-3f, 0.0f);
+    n_cyc_out[col] = clamp(max_peak_q_raw / Q_CLAMP, 1.0f, 12.0f);
 
     bool has_melt = false;
     // Process 5 species in order s = 4 (g), 3 (s), 2 (i), 1 (r), 0 (c) so melting flows g,s -> r in 1 pass
@@ -3701,6 +3713,7 @@ kernel void explicit_lightning_discharge_grp(
     constant ulong4& u_p1           [[buffer(11)]], // [z_cols, 0, 0, 0]
     constant float4& f_p0           [[buffer(12)]], // [dx, dy, dt, e_crit_sl]
     constant float4& f_p1           [[buffer(13)]], // [extent_frac, neut_frac, q_per_flash, z_cg_max]
+    device const float* n_cyc_in    [[buffer(14)]], // [nc, ny, nx]
     uint ltid                       [[thread_position_in_threadgroup]],
     uint c                          [[threadgroup_position_in_grid]]
 ) {
@@ -3859,7 +3872,7 @@ kernel void explicit_lightning_discharge_grp(
             }
         }
 
-        float flash_tot = (0.5f * dq_abs_col_dz) / (q_per_flash * dt);
+        float flash_tot = ((0.5f * dq_abs_col_dz) / (q_per_flash * dt)) * clamp(n_cyc_in[col], 1.0f, 12.0f);
         float f_cg = (flash_tot > 0.0f && is_cg_sub)
             ? clamp(w_cg_e / max(w_tot_e, 1.0e-12f), 0.05f, 0.80f)
             : 0.0f;
@@ -4012,7 +4025,12 @@ kernel void crm_plume_scan_fwd(
         float dq_cond_u = clamp(dq_cond1 + ((q_u_mix - dq_cond1) - qs1) / gam1, 0.0f, q_u_mix);
 
         float z_pg = clamp((ex0_c - ex_k1 - 0.055f * ex0_c) / (0.08f * ex0_c), 0.0f, 1.0f);
-        float f_prec_u = z_pg * (0.43f * om1 + 0.35f * (1.0f - om1));
+        float dz_raw = (cp_d * (1.0f / 9.80665f)) * t_u_dry * max(ex_safe[idx] - ex_k1, 0.0f) / max(ex_k1, 0.005f);
+        float dz_eff = clamp(dz_raw, 20.0f, 3000.0f);
+        float l_auto = 2200.0f * om1 + 3400.0f * (1.0f - om1);
+        float r_dz_l = dz_eff / l_auto;
+        float e_fp = exp(-r_dz_l);
+        float f_prec_u = z_pg * ((r_dz_l < 1.0e-3f) ? (r_dz_l * (1.0f - 0.5f * r_dz_l)) : (1.0f - e_fp));
         float dq_out_u = f_prec_u * dq_cond_u;
         float dq_det_u = (1.0f - f_prec_u) * dq_cond_u;
         float q_u_next = max(q_u_mix - dq_out_u, 0.0f);
@@ -4126,7 +4144,12 @@ kernel void crm_plume_scan_bwd(
         float dq_cond_u = clamp(dq2_raw, 0.0f, q_u_mix);
 
         float z_pg = clamp((ex0_c - ex_k1 - 0.055f * ex0_c) / (0.08f * ex0_c), 0.0f, 1.0f);
-        float f_prec_u = z_pg * (0.43f * om1 + 0.35f * (1.0f - om1));
+        float dz_raw = (cp_d * (1.0f / 9.80665f)) * t_u_dry * max(ex_safe[idx] - ex_k1, 0.0f) / max(ex_k1, 0.005f);
+        float dz_eff = clamp(dz_raw, 20.0f, 3000.0f);
+        float l_auto = 2200.0f * om1 + 3400.0f * (1.0f - om1);
+        float r_dz_l = dz_eff / l_auto;
+        float e_fp = exp(-r_dz_l);
+        float f_prec_u = z_pg * ((r_dz_l < 1.0e-3f) ? (r_dz_l * (1.0f - 0.5f * r_dz_l)) : (1.0f - e_fp));
         float dq_out_u = f_prec_u * dq_cond_u;
         float dq_det_u = (1.0f - f_prec_u) * dq_cond_u;
         float qun_raw = q_u_mix - dq_out_u;
@@ -4173,7 +4196,11 @@ kernel void crm_plume_scan_bwd(
         float g_le1 = (adj_th_un * dq_out_u) * inv_cp_ex1;
 
         float g_dq_cond_u = g_dq_out_u * f_prec_u + g_dq_det_u * (1.0f - f_prec_u);
-        float g_om1 = (z_pg * 0.08f) * ((g_dq_out_u - g_dq_det_u) * dq_cond_u);
+        float g_fp = (g_dq_out_u - g_dq_det_u) * dq_cond_u;
+        float g_om1 = g_fp * z_pg * e_fp * (dz_eff * 1200.0f / (l_auto * l_auto));
+        float g_tu_dry_fp = (dz_raw > 20.0f && dz_raw < 3000.0f)
+            ? (g_fp * z_pg * e_fp * (dz_raw / (l_auto * max(t_u_dry, 1.0f))))
+            : 0.0f;
 
         float g_dq2_raw = 0.0f;
         if (dq2_raw >= q_u_mix) {
@@ -4202,7 +4229,7 @@ kernel void crm_plume_scan_bwd(
         float g_qs0 = -g_dq1_raw / gam0;
         float g_gam0 = -g_dq1_raw * ((q_u_mix - qs0) / (gam0 * gam0));
 
-        g_tu_dry += g_qs0 * dq0t + g_le0 * dl0t + g_gam0 * dg0t;
+        g_tu_dry += g_tu_dry_fp + g_qs0 * dq0t + g_le0 * dl0t + g_gam0 * dg0t;
         if (tud_raw > 180.0f && tud_raw < 340.0f) {
             g_th_u_mix += g_tu_dry * ex_k1;
         }
@@ -4274,7 +4301,7 @@ kernel void crm_evap_scan_fwd(
         float subsat = max(qs_eq[idx] - qv_new[idx], 0.0f);
         float dq_wb = subsat / gamma_eq[idx];
         float rh_def = clamp(subsat / qs, 0.0f, 1.0f);
-        float k_ev = 4.5e-6f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.5f * (1.0f - om_eq[idx]));
+        float k_ev = 3.0e-5f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.5f * (1.0f - om_eq[idx]));
         float r_prec = max(pb * inv_dt, 0.0f);
         float dq_raw = k_ev * rh_def * sqrt(r_prec) * dt;
         float dmk = dm[idx];
@@ -4334,7 +4361,7 @@ kernel void crm_evap_scan_bwd(
         float ratio = subsat / qs;
         float rh_def = clamp(ratio, 0.0f, 1.0f);
         float om_fac = om + 0.5f * (1.0f - om);
-        float k_ev = 4.5e-6f * (1.0f - fcld) * om_fac;
+        float k_ev = 3.0e-5f * (1.0f - fcld) * om_fac;
         float r_prec = max(pb * inv_dt, 0.0f);
         float sqrt_r = sqrt(r_prec);
         float dq_raw = k_ev * rh_def * sqrt_r * dt;
@@ -4381,8 +4408,8 @@ kernel void crm_evap_scan_bwd(
             g_pb += 0.5f * g_raw * k_ev * rh_def / sqrt_r;
         }
 
-        g_f_cld_pred[idx] = -g_k_ev * 4.5e-6f * om_fac;
-        g_om_eq[idx] = g_k_ev * 4.5e-6f * (1.0f - fcld) * 0.5f;
+        g_f_cld_pred[idx] = -g_k_ev * 3.0e-5f * om_fac;
+        g_om_eq[idx] = g_k_ev * 3.0e-5f * (1.0f - fcld) * 0.5f;
         g_gamma_eq[idx] = -g_dq_wb * (subsat / (gam * gam));
 
         float g_ratio = (ratio > 0.0f && ratio < 1.0f) ? g_rh_def : 0.0f;
@@ -5669,6 +5696,7 @@ def run_explicit_bulk_lightning_metal(
     q_out = torch.empty_like(q_in)
     rhs_phys = torch.empty((nz, nc, ny, nx), dtype=torch.float32, device=dev)
     ccd_km = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
+    n_cyc_sub = torch.empty((nc, ny, nx), dtype=torch.float32, device=dev)
 
     rho_b = rho_d.contiguous()
     th_b = theta_m.contiguous()
@@ -5824,6 +5852,7 @@ def run_explicit_bulk_lightning_metal(
         [float(rho_rain), float(rho_snow), float(rho_graupel), float(t0_precip)],
         [float(t00_precip), float(t0_graupel), float(t00_graupel), float(1.0 / eps0)],
         nc_b,
+        n_cyc_sub,
         threads=m_sub,
     )
 
@@ -5868,6 +5897,7 @@ def run_explicit_bulk_lightning_metal(
         [int(z_cols), 0, 0, 0],
         [float(dx), float(dy), float(dt), float(e_crit_sl)],
         [float(extent_frac), float(neut_frac), float(q_per_flash), float(z_cg_max)],
+        n_cyc_sub,
         threads=(nc * 256,),
         group_size=(256,),
     )

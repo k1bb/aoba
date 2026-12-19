@@ -217,8 +217,8 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 550.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 900.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
+KAPPA_GM: float = 360.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_REDI_HORIZ: float = 600.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
@@ -717,10 +717,11 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     # plus shallow continental-shelf taper so coastal Ekman upwelling is preserved on shelves < 250 m.
     f_edge = 0.5 * (mesh.f_cell[mesh.cells_on_edge[:, 0]] + mesh.f_cell[mesh.cells_on_edge[:, 1]]).to(dtype)
     beta_e = (2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS)
+    sin2_lat_e = torch.clamp((f_edge / (2.0 * C.OMEGA_EARTH)) ** 2, max=1.0)
     c1_bc_e = (
         2.2
         * torch.sqrt(torch.clamp(h_col_e_safe / 1500.0, min=0.01, max=1.0))
-        * (0.65 + 0.35 / (1.0 + (torch.abs(f_edge) / 8.0e-5) ** 2))
+        * (0.32 + 0.68 * (1.0 - sin2_lat_e))
     )
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(2.0 * beta_e * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
@@ -1306,7 +1307,7 @@ def _ogcm_gm_and_w_core(
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.70 + 1.80 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+    f_slope_gm = 0.80 + 0.70 * torch.clamp(torch.abs(slope_raw) / 0.0025, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
     psi_int = kappa_gm_eff * sx_int
     if enable_submeso and fk_coef_e is not None:
@@ -1641,7 +1642,9 @@ def _ogcm_advect_fct_zstar_core(
         z_row = torch.zeros_like(dq_dx[0:1])
         both_wet_int = torch.cat([z_row, wet_int_ef[:-1] * wet_int_ef[1:], z_row], dim=0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=0) + torch.cat([z_row, sx_dqdz_int], dim=0)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_lay) * wet_ef
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_eff) * wet_ef
 
         dq_dx_int = 0.5 * (dq_dx[:-1] + dq_dx[1:]) * wet_int_ef
         s_dqdx_ew = (sx_int * dq_dx_int) * w_vor_edge.unsqueeze(0)
@@ -1655,8 +1658,8 @@ def _ogcm_advect_fct_zstar_core(
     div_h = (f_tot_h[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * wet_cf
 
     h_min_int = torch.minimum(h_new_safe[:-1], h_new_safe[1:])
-    q_span = torch.abs(qp[1:] - qp[:-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[1:] - qp[:-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     f_v_redi_lim = torch.clamp(f_v_redi_cross, -f_nl_cap, f_nl_cap) * wet_int_cf
     f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_int_cf
 
@@ -1709,7 +1712,9 @@ def _ogcm_advect_redi_core(
         z_row = torch.zeros_like(dq_dx[0:1])
         both_wet_int = torch.cat([z_row, wet_int_ef[:-1] * wet_int_ef[1:], z_row], dim=0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=0) + torch.cat([z_row, sx_dqdz_int], dim=0)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_lay) * wet_ef
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_eff) * wet_ef
 
         dq_dx_int = 0.5 * (dq_dx[:-1] + dq_dx[1:]) * wet_int_ef
         s_dqdx_ew = (sx_int * dq_dx_int) * w_vor_edge.unsqueeze(0)
@@ -1725,8 +1730,8 @@ def _ogcm_advect_redi_core(
     w_int = w_vel[1:-1]
     f_v_adv = torch.where(w_int >= 0.0, w_int * qp[1:], w_int * qp[:-1]) * wet_int_cf
     h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:])
-    q_span = torch.abs(qp[1:] - qp[:-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[1:] - qp[:-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     f_v_redi_lim = torch.clamp(f_v_redi_cross, -f_nl_cap, f_nl_cap) * wet_int_cf
     f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_int_cf
 
@@ -1888,7 +1893,9 @@ def _ogcm_advect_fct_zstar_batch(
         z_row_wet = torch.zeros_like(wet_int_ef[0:1])
         both_wet_int = torch.cat([z_row_wet, wet_int_ef[:-1] * wet_int_ef[1:], z_row_wet], dim=0).unsqueeze(0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=1) + torch.cat([z_row, sx_dqdz_int], dim=1)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_lay) * wet_ef_b
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_eff) * wet_ef_b
 
         dq_dx_int = 0.5 * (dq_dx[:, :-1] + dq_dx[:, 1:]) * wet_ie_b
         s_dqdx_ew = (sx_int.unsqueeze(0) * dq_dx_int) * w_vor_edge.unsqueeze(0).unsqueeze(0)
@@ -1902,8 +1909,8 @@ def _ogcm_advect_fct_zstar_batch(
     div_h = (f_tot_h[:, :, eoc] * div_w_b).sum(dim=-1) * wet_cf_b
 
     h_min_int = torch.minimum(h_new_safe[:, :-1], h_new_safe[:, 1:])
-    q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[:, 1:] - qp[:, :-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     f_v_redi_lim = torch.clamp(f_v_redi_cross, -f_nl_cap, f_nl_cap) * wet_ic_b
     f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_ic_b
 
@@ -1957,8 +1964,8 @@ def _ogcm_advect_redi_batch(
     f_v_int = torch.where(w_int >= 0.0, w_int * qp[:, 1:], w_int * qp[:, :-1]) * wet_ic_b
 
     h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:]).unsqueeze(0)
-    q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[:, 1:] - qp[:, :-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     if enable_full_redi:
         dq_dz_c = ((qp[:, 1:] - qp[:, :-1]) / dz_c_int.unsqueeze(0)) * wet_ic_b
         dq_dz_e = 0.5 * (dq_dz_c[:, :, c0] + dq_dz_c[:, :, c1]) * wet_ie_b
@@ -1967,7 +1974,9 @@ def _ogcm_advect_redi_batch(
         z_row_wet = torch.zeros_like(wet_int_ef[0:1])
         both_wet_int = torch.cat([z_row_wet, wet_int_ef[:-1] * wet_int_ef[1:], z_row_wet], dim=0).unsqueeze(0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=1) + torch.cat([z_row, sx_dqdz_int], dim=1)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_lay) * wet_ef_b
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_eff) * wet_ef_b
 
         dq_dx_int = 0.5 * (dq_dx[:, :-1] + dq_dx[:, 1:]) * wet_ie_b
         s_dqdx_ew = (sx_int.unsqueeze(0) * dq_dx_int) * w_vor_edge.unsqueeze(0).unsqueeze(0)
@@ -3999,7 +4008,8 @@ def _eval_ogcm_moc_oht_edge_fields(
     f_edge = 0.5 * (mesh.f_cell.index_select(0, c0) + mesh.f_cell.index_select(0, c1)).detach().to(device=dev, dtype=dt_w)
     hcol_src = ogcm.h_col_e.index_select(0, e_sel) if e_sel is not None else ogcm.h_col_e
     h_col_e_s = torch.clamp(hcol_src.detach().to(device=dev, dtype=dt_w), min=1.0)
-    c1_bc_e = 2.2 * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0))
+    sin2_lat_e = torch.clamp((f_edge / (2.0 * C.OMEGA_EARTH)) ** 2, max=1.0)
+    c1_bc_e = 2.2 * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0)) * (0.32 + 0.68 * (1.0 - sin2_lat_e))
     beta_e = 2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(torch.tensor(2.0 * beta_e, device=dev, dtype=dt_w) * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
@@ -4037,7 +4047,7 @@ def _eval_ogcm_moc_oht_edge_fields(
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
         sx_int = slope_raw * (torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2)
-        f_slope_gm = 0.70 + 1.80 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+        f_slope_gm = 0.80 + 0.70 * torch.clamp(torch.abs(slope_raw) / 0.0025, 0.0, 1.0)
         psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * sx_int
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)

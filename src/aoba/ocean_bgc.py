@@ -67,7 +67,7 @@ from aoba.surface import _kahan_add
 # ---------------------------------------------------------------------------
 FLEXPFT_MU_MAX_D: float = 3.55         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
 FLEXPFT_V0_HAT_D: float = 3.30         # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
-FLEXPFT_A0_HAT: float = 6.2            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
+FLEXPFT_A0_HAT: float = 24.0           # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
 FLEXPFT_ALPHA_I: float = 0.68          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1]
 FLEXPFT_Q_S: float = 0.0195            # Structural minimum N:C cell quota Q_s = Q_0 / 2 [mol N (mol C)^-1]
 FLEXPFT_ZETA_N: float = 0.60           # Respiratory cost of inorganic N assimilation [mol C (mol N)^-1]
@@ -85,7 +85,7 @@ PAR_FRAC_SW: float = 0.43              # PAR fraction of net surface shortwave i
 
 # NPZD food-web & detritus export parameters (Aumont et al., 2015; Sasai et al., 2022)
 ZOO_G_MAX_D: float = 1.0               # Max zooplankton grazing rate at T_ref [d^-1]
-ZOO_K_GRAZE: float = 0.65              # Holling Type III half-saturation biomass [mmol N m^-3]
+ZOO_K_GRAZE: float = 0.42              # Holling Type III half-saturation biomass [mmol N m^-3]
 ZOO_ASSIM_EFF: float = 0.70            # Zooplankton N assimilation efficiency [-]
 ZOO_EXCR_D: float = 0.07               # Zooplankton linear excretion to NO3/DIC [d^-1]
 ZOO_MORT_QUAD_D: float = 0.28          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
@@ -93,7 +93,7 @@ PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
 DET_REMIN_D: float = 0.125             # Detritus remineralization rate at T_ref (z* ~ 210 m) [d^-1]
 DET_W_SINK_M_D: float = 12.0           # Particulate detritus sinking speed [m d^-1]
-F_DET_EXPORT: float = 0.34             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
+F_DET_EXPORT: float = 0.56             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
 
@@ -116,16 +116,16 @@ WEISS_B3: float = 0.0053407
 
 # Global reference initial BGC inventories (WOA/GLODAP volumetric mmol m^-3 = 1.025 * umol kg^-1; strictly map-free)
 NO3_GLOBAL_MEAN: float = 30.5          # [mmol N m^-3]
-DIC_GLOBAL_MEAN: float = 2250.0        # [mmol C m^-3] (~2195 umol kg^-1 * 1.025)
-ALK_GLOBAL_MEAN: float = 2424.0        # [mmol eq m^-3] (~2365 umol kg^-1 * 1.025)
+DIC_GLOBAL_MEAN: float = 2311.0        # [mmol C m^-3] (~2254 umol kg^-1 * 1.025)
+ALK_GLOBAL_MEAN: float = 2422.0        # [mmol eq m^-3] (~2363 umol kg^-1 * 1.025)
 FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe [nM = umol Fe m^-3]
 
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
 R_FE_TO_C: float = 0.0045              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 4.5 umol Fe : 1 mol C)
-FE_HALF_SAT_NM: float = 0.08           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
-FE_LIGAND_NM: float = 0.55             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
+FE_HALF_SAT_NM: float = 0.22           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
+FE_LIGAND_NM: float = 0.35             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
 FE_SCAV_EXCESS_D: float = 0.045        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
-FE_SCAV_BG_D: float = 0.0001           # Slow background particle/colloidal Fe scavenging [d^-1]
+FE_SCAV_BG_D: float = 0.00045          # Background particle/colloidal Fe scavenging [d^-1]
 FE_SED_FLUX_BG: float = 0.08           # Deep hydrothermal/benthic background dissolved Fe flux [umol Fe m^-2 d^-1]
 FE_SED_FLUX_SURF: float = 1.75         # Shelf/upper-slope reducing-sediment Fe flux e-folding over 600 m [umol Fe m^-2 d^-1]
 
@@ -427,7 +427,8 @@ def apply_atmospheric_bgc_deposition(
             h_col_eff[0] = h0
             dbur_3d = (dbur_col.unsqueeze(0) / torch.clamp(h_col_eff, min=1.0)) * is_bot_f
             bgc.alk, bgc.alk_comp = _kahan_add(bgc.alk, -dbur_3d, bgc.alk_comp)
-            bgc.dic, bgc.dic_comp = _kahan_add(bgc.dic, -0.5 * dbur_3d, bgc.dic_comp)
+            dic_bur_gate = torch.sigmoid((bgc.dic - 1800.0) / 100.0) * is_bot_f
+            bgc.dic, bgc.dic_comp = _kahan_add(bgc.dic, -0.5 * dbur_3d * dic_bur_gate, bgc.dic_comp)
         else:
             bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], dalk, bgc.alk_comp[0])
 
@@ -839,10 +840,10 @@ def _bgc_ecosystem_core(
     mu_fl, q_quota, theta_hat, f_v, f_temp = compute_flexpft_rates(no3, par_layer, temp_k, wet_cf)
     p_pos = torch.clamp(phy, min=0.0) * wet_cf
     fe_pos = torch.clamp(fe, min=0.0) * wet_cf
-    fe_k_eff = FE_HALF_SAT_NM * (0.20 + 0.80 * (p_pos / (p_pos + 0.25)))
+    fe_k_eff = FE_HALF_SAT_NM * (0.45 + 0.55 * (p_pos / (p_pos + 0.25)))
     f_fe_3d = fe_pos / (fe_pos + fe_k_eff)
     mu_fl = mu_fl * f_fe_3d
-    c_to_n_up = torch.clamp(1.0 / q_quota, max=12.0)  # Bounded optimal uptake C:N [mol C (mol N)^-1] (Martiny et al., 2013)
+    c_to_n_up = torch.clamp(1.0 / q_quota, max=15.5)  # Bounded optimal uptake C:N [mol C (mol N)^-1] (Martiny et al., 2013)
 
     # 3. Strictly Conservative NPZD + Prognostic Flexible Carbon Reactions
     pc_pos = torch.clamp(phy_c, min=0.0) * wet_cf
@@ -886,7 +887,7 @@ def _bgc_ecosystem_core(
     dc_remin = f_remin * dc_pos
 
     # Update nitrogen pools with rapid upper-ocean microbial-loop DOM recycling (EXACT sum(dno3 + dphy + dzoo + ddet_n) == 0!)
-    f_det_exp = 0.16 + (F_DET_EXPORT - 0.16) * (p_pos / (p_pos + 0.25))
+    f_det_exp = 0.30 + (F_DET_EXPORT - 0.30) * (p_pos / (p_pos + 0.25))
     dn_mort_det = f_det_exp * dn_pmort
     dn_fecal_tot = (1.0 - ZOO_ASSIM_EFF) * dn_graze
     dn_fecal_det = f_det_exp * dn_fecal_tot
@@ -929,11 +930,12 @@ def _bgc_ecosystem_core(
     alk_new, alk_c = _kahan_add(alk, d_alk, alk_comp)
 
     # 4. Unconditionally Stable Implicit Vertical Detritus Sinking (Kriest & Oschlies 2008 Martin Curve)
-    #    w_s(z) = min(w_s0 + (r_remin(T) / b) * z, 180 m/d), b = 0.858 (AOBA Formulation Eq. 10.x)
+    #    w_s(z_mid) = clamp((r_remin(T) / b) * z_mid, 8, 200 m/d), b = 0.858 (AOBA Formulation Eq. 9.14)
+    z_mid_c = torch.clamp(z_bot_c - 0.5 * h_eff, min=25.0)
     w_s_z_md = torch.clamp(
-        DET_W_SINK_M_D + ((DET_REMIN_D * f_temp) / 0.858) * z_bot_c,
-        min=DET_W_SINK_M_D,
-        max=180.0,
+        ((DET_REMIN_D * f_temp) / 0.858) * z_mid_c,
+        min=8.0,
+        max=200.0,
     )
     w_dt_3d = (w_s_z_md / C.SECONDS_PER_DAY) * dt
 
@@ -978,6 +980,15 @@ def _bgc_ecosystem_core(
     no3_new, no3_c = _kahan_add(no3_new, benth_n, no3_c)
     dic_new, dic_c = _kahan_add(dic_new, benth_c + benth_caco3, dic_c)
     alk_new, alk_c = _kahan_add(alk_new, -benth_n + 2.0 * benth_caco3, alk_c)
+    no3_in_b = (no3_new >= 0.0) & (no3_new <= 100.0) & (wet_cf > 0.5)
+    no3_new = torch.clamp(no3_new, min=0.0, max=100.0) * wet_cf
+    no3_c = torch.where(no3_in_b, no3_c, torch.zeros_like(no3_c)) * wet_cf
+    dic_in_b = (dic_new >= 200.0) & (dic_new <= 3800.0) & (wet_cf > 0.5)
+    dic_new = torch.clamp(dic_new, min=200.0, max=3800.0) * wet_cf
+    dic_c = torch.where(dic_in_b, dic_c, torch.zeros_like(dic_c)) * wet_cf
+    alk_in_b = (alk_new >= 200.0) & (alk_new <= 4200.0) & (wet_cf > 0.5)
+    alk_new = torch.clamp(alk_new, min=200.0, max=4200.0) * wet_cf
+    alk_c = torch.where(alk_in_b, alk_c, torch.zeros_like(alk_c)) * wet_cf
 
     # 4b. Prognostic 3D Dissolved Iron (Parekh/PISCES quadratic Fe-ligand speciation, free Fe' scavenging)
     dfe_bio = R_FE_TO_C * (-dc_up + dc_zoo_resp + dc_remin + dc_dom + benth_c)
@@ -1036,6 +1047,9 @@ def _bgc_ecosystem_core(
     # Convert flux [mol C m^-2 s^-1] -> Layer-0 DIC tendency [mmol C m^-3] (* 1000 * dt / h0_new)
     ddic_gas_0 = (fgco2 * 1000.0 * dt / torch.clamp(h0_new, min=10.0)) * wet0_f
     dic0_g, dic0_gc = _kahan_add(dic_new[0], ddic_gas_0, dic_c[0])
+    dic0_ok = (dic0_g >= 200.0) & (dic0_g <= 3800.0) & (wet0_f > 0.5)
+    dic0_g = torch.clamp(dic0_g, min=200.0, max=3800.0) * wet0_f
+    dic0_gc = torch.where(dic0_ok, dic0_gc, torch.zeros_like(dic0_gc)) * wet0_f
     dic_new = torch.cat([dic0_g.unsqueeze(0), dic_new[1:]], dim=0)
     dic_c = torch.cat([dic0_gc.unsqueeze(0), dic_c[1:]], dim=0)
 
@@ -1061,11 +1075,13 @@ def _bgc_ecosystem_core(
         torch.clamp(phy_c_new / torch.clamp(phy_new, min=1.0e-6), min=4.0, max=40.0),
         c_to_n_up,
     )
+    # Middelburg et al. (1996): partition seafloor remineralization into aerobic vs anaerobic benthic pathways
+    f_aer_sed = 1.0 - (0.25 + 0.45 * torch.exp(-torch.clamp(z_bot_c / 600.0, max=20.0)))
     o2_c_sink_3d = (
         torch.clamp(dc_zoo_resp, min=0.0)
         + torch.clamp(dc_remin, min=0.0)
         + torch.clamp(dc_dom, min=0.0)
-        + torch.clamp(benth_c, min=0.0)
+        + torch.clamp(benth_c, min=0.0) * f_aer_sed
     ) * wet_cf
 
     return (
@@ -1239,7 +1255,8 @@ def step_ocean_bgc_flexpft(
     active_eoc = cache["active_eoc"]
     inv_area_c = cache["inv_area_c"]
 
-    # Zero-global-integral OMIP Boussinesq virtual freshwater/sea-ice dilution on surface DIC and ALK
+    # Zero-global-integral concentration-proportional virtual freshwater dilution distributed over 0-40 m plume
+    # (prevents negative DIC/ALK at river mouths and runaway concentration in evaporative marginal seas).
     if dm_fw_sfc is not None:
         a_wet = cache.get("a_wet_norm")
         a_wet_sum = cache.get("a_wet_norm_sum")
@@ -1261,9 +1278,37 @@ def step_ocean_bgc_flexpft(
                 cache["a_w64_sum"] = aw64_sum
             dm_fw_mean = ((dm_fw_sfc.to(torch.float64) * aw64).sum() / aw64_sum).to(dtype)
         dm_fw_anom = (dm_fw_sfc - dm_fw_mean) * wet_cf[0]
-        inv_rho_h0 = 1.0 / (C.RHO_SEAWATER * torch.clamp(h0_new, min=10.0))
-        bgc.dic[0], bgc.dic_comp[0] = _kahan_add(bgc.dic[0], (2070.0 * dm_fw_anom) * inv_rho_h0, bgc.dic_comp[0])
-        bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], (2363.0 * dm_fw_anom) * inv_rho_h0, bgc.alk_comp[0])
+        h_fw_eff = torch.cat([torch.clamp(h0_new, min=10.0).unsqueeze(0), h_c_safe[1:]], dim=0)
+        z_bot_fw = torch.cumsum(h_fw_eff, dim=0)
+        z_top_fw = z_bot_fw - h_fw_eff
+        ov_fw = torch.clamp(torch.clamp(z_bot_fw, max=40.0) - z_top_fw, min=0.0) * wet_cf
+        ov_fw_sum = ov_fw.sum(dim=0, keepdim=True)
+        w_fw = torch.where(ov_fw_sum > 1.0e-6, ov_fw / torch.clamp(ov_fw_sum, min=1.0e-6), torch.zeros_like(ov_fw))
+        w_fw[0] = torch.where(ov_fw_sum[0] <= 1.0e-6, wet_cf[0], w_fw[0])
+        frac_fw = torch.clamp((w_fw * dm_fw_anom.unsqueeze(0)) / (C.RHO_SEAWATER * h_fw_eff), min=-1.0, max=0.05) * wet_cf
+        # Exact positivity-preserving exponential for dilution (frac_fw < 0) and bounded factor for evaporation
+        mult_fw = torch.where(frac_fw < 0.0, torch.expm1(torch.clamp(frac_fw, min=-1.0)), frac_fw)
+        for _tr_name, _cp_name, _lo, _hi in (
+            ("dic", "dic_comp", 200.0, 3800.0),
+            ("alk", "alk_comp", 200.0, 4200.0),
+        ):
+            _tr = getattr(bgc, _tr_name)
+            _cp = getattr(bgc, _cp_name)
+            _dc_raw = (_tr * mult_fw) * wet_cf
+            _vol_w = h_fw_eff * a_wet.unsqueeze(0) * wet_cf
+            if dev.type == "mps":
+                _d_tot = (_dc_raw * _vol_w).sum()
+                _c_tot = torch.clamp((torch.clamp(_tr, min=1.0) * _vol_w).sum(), min=1.0e-6)
+                _dc_corr = _dc_raw - (_d_tot / _c_tot) * torch.clamp(_tr, min=1.0) * wet_cf
+            else:
+                _vw64 = h_fw_eff.to(torch.float64) * aw64.unsqueeze(0) * wet_cf.to(torch.float64)
+                _d_tot64 = (_dc_raw.to(torch.float64) * _vw64).sum()
+                _c_tot64 = torch.clamp((torch.clamp(_tr, min=1.0).to(torch.float64) * _vw64).sum(), min=1.0e-6)
+                _dc_corr = _dc_raw - ((_d_tot64 / _c_tot64).to(dtype)) * torch.clamp(_tr, min=1.0) * wet_cf
+            _t_upd, _c_upd = _kahan_add(_tr, _dc_corr, _cp)
+            _in_b = (_t_upd >= _lo) & (_t_upd <= _hi) & (wet_cf > 0.5)
+            _tr.copy_(torch.clamp(_t_upd, min=_lo, max=_hi) * wet_cf)
+            _cp.copy_(torch.where(_in_b, _c_upd, torch.zeros_like(_c_upd)) * wet_cf)
 
     # Map-free subgrid continental-margin lateral-wall benthic sediment Fe source
     if bgc.fe is not None and bgc.fe_comp is not None:
@@ -1459,7 +1504,7 @@ def step_ocean_bgc_flexpft(
     # 2. Strictly Conservative Flux-Increment Implicit Vertical Mixing
     if use_gpu_vdiff:
         # Factor shared tridiagonal ONCE per ocean column across all B tracers (zero temp 3D buffers)
-        clamp_mask = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 8) | ((1 << 9) if use_o2 else 0)
+        clamp_mask = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 8) | ((1 << 9) if use_o2 else 0)
         qt, ct = dispatch_ogcm_multi_vdiff_metal(
             q=qt,
             q_comp=ct,
@@ -1589,6 +1634,54 @@ def step_ocean_bgc_flexpft(
     bgc.fe_sfc = bgc.fe[0]
     if use_o2:
         _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt, o2_c_sink_3d=o2_c_sink_3d)
+
+
+def sanitize_ocean_bgc_state(ogcm) -> dict[str, int]:
+    """Repair legacy outlier BGC cells inherited from older restarts via depth-layer wet median."""
+    bgc = getattr(ogcm, "bgc", None)
+    if bgc is None:
+        return {}
+    wet = ogcm.wet_c.detach().to(torch.bool)
+    sal = ogcm.sal.detach()
+    nzo = int(wet.shape[0])
+    counts: dict[str, int] = {}
+    specs = (
+        ("no3", "no3_comp", 0.0, 65.0, 0.0, 65.0),
+        ("dic", "dic_comp", 200.0, 3800.0, 800.0, 3000.0),
+        ("alk", "alk_comp", 200.0, 4200.0, 800.0, 3200.0),
+        ("fe", "fe_comp", 1.0e-4, 10.0, 1.0e-4, 10.0),
+    )
+    if getattr(bgc, "o2", None) is not None and getattr(bgc, "o2_comp", None) is not None:
+        specs = specs + (("o2", "o2_comp", 0.0, 450.0, 0.0, 450.0),)
+    for attr, c_attr, lo_abs, hi_abs, lo_open, hi_open in specs:
+        tr = getattr(bgc, attr, None)
+        cp = getattr(bgc, c_attr, None)
+        if tr is None:
+            continue
+        tr_cpu = tr.detach().cpu().clone()
+        wet_cpu = wet.cpu()
+        sal_cpu = sal.cpu()
+        open_w = wet_cpu & (sal_cpu > 15.0)
+        bad = wet_cpu & ((~torch.isfinite(tr_cpu)) | (tr_cpu < lo_abs) | (tr_cpu > hi_abs) | (open_w & ((tr_cpu < lo_open) | (tr_cpu > hi_open))))
+        n_bad = int(bad.sum().item())
+        counts[attr] = n_bad
+        if n_bad > 0:
+            cp_cpu = cp.detach().cpu().clone() if cp is not None else None
+            for k in range(nzo):
+                bk = bad[k]
+                if not bool(bk.any()):
+                    continue
+                gk = wet_cpu[k] & (~bk) & torch.isfinite(tr_cpu[k])
+                med = float(tr_cpu[k, gk].median().item()) if bool(gk.any()) else 0.5 * (lo_open + hi_open)
+                tr_cpu[k, bk] = med
+                if cp_cpu is not None:
+                    cp_cpu[k, bk] = 0.0
+            tr.copy_(tr_cpu.to(device=tr.device, dtype=tr.dtype))
+            if cp is not None and cp_cpu is not None:
+                cp.copy_(cp_cpu.to(device=cp.device, dtype=cp.dtype))
+    if getattr(bgc, "fe", None) is not None:
+        bgc.fe_sfc = bgc.fe[0]
+    return counts
 
 
 def diagnose_ocean_bgc_metrics(bgc: OceanBGCState, ogcm, mesh) -> dict[str, float]:

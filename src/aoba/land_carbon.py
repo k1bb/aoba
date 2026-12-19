@@ -222,7 +222,7 @@ def init_land_carbon_state(
     c_leaf = (0.085 * lai) * is_land
     c_root = (0.08 * lai + 0.05 * hc) * is_land
     f_cr0 = 1.0 - torch.exp(-0.5 * lai)
-    c_wood = (0.16 * f_cr0 * torch.pow(hc, 1.30)) * is_land
+    c_wood = (0.027 * f_cr0 * (hc / (hc + 2.0)) * torch.pow(hc, 1.70)) * is_land
     c_lit_fast = (0.25 * lai) * is_land
     c_lit_slow = (0.15 * c_wood) * is_land
 
@@ -477,8 +477,8 @@ def _sync_lai_and_shed_excess_leaf(
     # Uses height-based crown fraction (rather than instantaneous seasonal LAI) so winter deciduous
     # trunks never experience spurious dormant-season dieback.
     hc_cur = torch.clamp(bio.h_canopy, min=0.05)
-    f_crown_h = hc_cur / (hc_cur + 1.5)
-    c_wood_cap = (1.12 * 0.16) * f_crown_h * torch.pow(hc_cur, 1.30)
+    f_crown_h = hc_cur / (hc_cur + 2.0)
+    c_wood_cap = 0.030 * f_crown_h * torch.pow(hc_cur, 1.70)
     relax_wd = -math.expm1(-float(dt) / (45.0 * 86400.0))
     c_wood_cur = torch.clamp(lc.c_wood, min=0.0)
     d_c_wdie = relax_wd * torch.clamp(c_wood_cur - c_wood_cap, min=0.0) * is_land_f
@@ -499,8 +499,8 @@ def _sync_lai_and_shed_excess_leaf(
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
     h_herb_cur = 0.05 + 0.35 * (lai_cur_pos / (lai_cur_pos + 1.5))
     h_from_wood = h_herb_cur + torch.pow(
-        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.024 * f_crown_h, min=1.0e-3),
-        1.0 / 1.30,
+        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.025 * f_crown_h, min=1.0e-3),
+        1.0 / 1.70,
     )
     h_tgt = torch.minimum(bio.h_canopy, h_from_wood)
     bio.h_canopy = torch.where(is_land_b, bio.h_canopy + relax_lc * (h_tgt - bio.h_canopy), bio.h_canopy)
@@ -841,7 +841,9 @@ def step_land_carbon_and_fire(
     t0_c = torch.clamp(t_soil[0] - C.T_FREEZE, min=-40.0, max=50.0)
     q10_veg = torch.pow(torch.full_like(t0_c, SOIL_Q10), 0.1 * (t0_c - 25.0))
     lai_eff_m = torch.clamp(lai, min=0.25)
-    c_sap = torch.minimum(torch.clamp(lc.c_wood, min=0.0), (0.045 * lai_eff_m + 0.015) * torch.clamp(h_canopy, min=0.5))
+    cw_pos = torch.clamp(lc.c_wood, min=0.0)
+    c_sap_tgt = (0.045 * lai_eff_m + 0.015) * torch.clamp(h_canopy, min=0.5)
+    c_sap = torch.minimum(cw_pos, torch.minimum(c_sap_tgt, 0.35 * cw_pos + 0.60))
     r_wood_m = (c_sap * (R_MAINT_SAP_YR / SEC_PER_YEAR) * q10_veg) * is_land
     r_root_m = (torch.clamp(lc.c_root, min=0.0) * (R_MAINT_ROOT_YR / SEC_PER_YEAR) * q10_veg) * is_land
     r_maint = r_leaf + r_wood_m + r_root_m
@@ -905,6 +907,7 @@ def step_land_carbon_and_fire(
     f_turn_w = -torch.expm1(-dt_yr / tau_wood_eff)
 
     # 3b. Stocker CN-Model Optimal Leaf N Demand, Soil Solute-Transport N Uptake & FUN/Houlton BNF
+    u_don = torch.zeros_like(pos_in)
     c_bnf_spent = torch.zeros_like(pos_in)
     in_l_pos = f_leaf * pos_in
     in_r_pos = f_root * pos_in
@@ -975,12 +978,19 @@ def step_land_carbon_and_fire(
         bnf_sym = torch.minimum(d_n_rem, c_bnf_cap / cost_fix)
         c_bnf_spent = bnf_sym * cost_fix  # Paid out of positive NPP surplus -> added to R_a (exact C conservation!)
 
-        # Asymbiotic free-living microbial BNF entering soil mineral N directly
+        # Asymbiotic free-living + boreal feather-moss BNF entering soil mineral N directly
         f_t_bnf = torch.clamp(BNF_COST_S / cost_fix, 0.0, 1.0)
-        bnf_asym = (BNF_ASYM_MAX_YR * dt_yr) * f_t_bnf * f_moist[0] * f_freeze[0] * is_land
+        f_moss_t = torch.sigmoid((t0_c + 1.0) * 0.4)
+        bnf_asym = ((BNF_ASYM_MAX_YR * f_t_bnf + 2.0e-4 * f_moss_t) * dt_yr) * f_moist[0] * f_freeze[0] * is_land
+
+        # Mycorrhizal direct DON uptake from decomposing fast litter (strictly N-conserving)
+        k_lf_don = -torch.expm1(-torch.clamp((dt_yr / TAU_LIT_FAST_YR) * env_soil[0], max=20.0))
+        nlf_avail_don = torch.clamp(lc.n_lit_fast + nturn_l_lit + nturn_r_lit, min=0.0)
+        dec_nlf_avail = k_lf_don * nlf_avail_don
+        u_don = torch.minimum(torch.clamp(d_n_rem - bnf_sym, min=0.0), 0.15 * dec_nlf_avail)
 
         # Update N sufficiency EMA phi_N in [0.15, 1.0] from daytime new-growth supply + foliar stoichiometry
-        n_supply_tot = n_retrans + u_soil + bnf_sym
+        n_supply_tot = n_retrans + u_soil + bnf_sym + u_don
         c_leaf_pos = torch.clamp(lc.c_leaf, min=0.0)
         n_leaf_pos = torch.clamp(lc.n_leaf, min=0.0)
         cn_ratio_fac = torch.where(
@@ -1108,7 +1118,7 @@ def step_land_carbon_and_fire(
         n_ls_1, nls_comp = _kahan_add(n_ls_m, -dec_nls, nls_comp)
 
         # Litter N released -> humified soil organic N (targeting CN_SOIL_TARGET) + mineral N net flux
-        n_lit_rel = dec_nlf + dec_nls
+        n_lit_rel = torch.clamp(dec_nlf - u_don, min=0.0) + dec_nls
         n_humif_target = humif_in / CN_SOIL_TARGET
         # If litter N < target, immobilize from available n_min (after uptake) without going negative
         n_min_post_up = torch.clamp(lc.n_min - u_soil, min=0.0) * is_land
@@ -1354,7 +1364,7 @@ def step_land_carbon_and_fire(
         lc.n_min_comp = nmin_comp * is_land
 
         lc.bnf_kgn_m2s = (bnf_sym + bnf_asym) * inv_dt
-        lc.n_uptake_kgn_m2s = u_soil * inv_dt
+        lc.n_uptake_kgn_m2s = (u_soil + u_don) * inv_dt
         lc.n_dep_kgn_m2s = n_dep_in * inv_dt
         lc.n_leach_kgn_m2s = n_leach * inv_dt
         lc.n_denit_kgn_m2s = n_denit * inv_dt

@@ -498,6 +498,8 @@ def step_mynn_level25(
     z_rel_c = z_c - z_w[0:1]
     lwp_pbl = (rho_d * torch.clamp(q_c, min=0.0) * dz_c * (z_rel_c <= 2500.0).to(rho_d.dtype)).sum(dim=0)
     b_rad = 1.6e-3 * (-torch.expm1(-40.0 * lwp_pbl))
+    # Gate cloud-top LW radiative cooling buoyancy `b_rad` by ambient PBL-top inversion strength
+    # so strong trade/midlatitude inversions are not eroded away by spurious top-down mixing.
     b_eff = sfc_buoy_flux + b_rad
     us_safe = torch.clamp(u_star, min=0.02)
     # Monin-Obukhov length L_M = -u_*^3 / (kappa * B_eff) where B_eff = B_sfc + B_rad
@@ -528,8 +530,10 @@ def step_mynn_level25(
     l_t = l_t_col.unsqueeze(0).expand_as(q_int)
 
     # Convective velocity scale q_c = (B_eff^+ * L_T)^(1/3) and buoyancy scale L_B (Eqs. 8.146, 8.149)
-    q_conv = torch.pow(torch.clamp(b_eff, min=0.0) * l_t_col, 1.0 / 3.0).unsqueeze(0)
     n_bv = torch.sqrt(torch.clamp(n2_init, min=1.0e-8))
+    b_rad_g = b_rad.unsqueeze(0) / (1.0 + torch.clamp(n2_init / 1.5e-4, min=0.0, max=10.0))
+    b_eff_loc = torch.clamp(sfc_buoy_flux.unsqueeze(0) + b_rad_g, min=0.0)
+    q_conv = torch.pow(b_eff_loc * l_t, 1.0 / 3.0)
     lb_base = q_int / n_bv
     lb_conv = (1.0 + 5.0 * torch.sqrt(q_conv / torch.clamp(l_t * n_bv, min=1.0e-6))) * lb_base
     inv_lb = torch.where(

@@ -39,10 +39,10 @@ from aoba.kernels import (
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
-SEASALT_C0: float = 1.9e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
+SEASALT_C0: float = 2.5e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
 SEASALT_V_SETTLE: float = 0.004    # Effective gravitational settling speed [m s^-1]
 SEASALT_V_DRY: float = 0.005       # Surface dry deposition velocity [m s^-1]
-SEASALT_WET_SCAV: float = 0.45     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010; matches dust.py)
+SEASALT_WET_SCAV: float = 0.28     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010)
 
 # Marine DMS -> SO4 emission & oxidation (Kloster et al., 2006; Orr et al., 2017 Table 1)
 DMS_SC_A: float = 2855.7
@@ -334,7 +334,10 @@ def compute_bvoc_soa_emission(
     f_canopy = 1.0 - torch.exp(-0.5 * torch.clamp(lai_cell, min=0.0))
     # Monoterpene/isoprene Arrhenius response centered at 303.15 K (clamped to avoid extremes)
     t_c = torch.clamp(t_canopy_k - 273.15, min=-20.0, max=48.0)
-    f_temp = torch.exp(torch.clamp(0.09 * (t_c - 30.0), min=-5.0, max=2.0))
+    f_temp = torch.maximum(
+        torch.exp(torch.clamp(0.09 * (t_c - 30.0), min=-5.0, max=2.0)),
+        0.18 * torch.sigmoid((t_c - 2.0) / 4.0),
+    )
     # Light-dependent (isoprene) + dark-pool (monoterpene) blend
     par_pos = torch.clamp(sw_par_wm2, min=0.0)
     f_light = 0.35 + 0.65 * (par_pos / (par_pos + 120.0))
@@ -499,11 +502,11 @@ def _step_single_aerosol_column(
     else:
         q_cur[0] = q_cur[0] + (dt * emis_pos) / m_k[0]
 
-    # 2. Mass-conserving PBL turbulent mixing across lowest ~1.2 km (matches dust.py)
-    n_mix = min(6, nz - 1)
+    # 2. Mass-conserving dynamic-height PBL turbulent mixing (900-2200 m)
+    n_mix = min(8, nz - 1)
     if n_mix > 0:
-        h_pbl = 1200.0
         u_st = torch.clamp(u_star_cell, min=0.05)
+        h_pbl = torch.clamp(900.0 + 900.0 * u_st, min=900.0, max=2200.0)
         z_rel = [0.5 * dz_c[0]]
         for k in range(1, n_mix + 1):
             z_rel.append(z_rel[-1] + 0.5 * (dz_c[k - 1] + dz_c[k]))

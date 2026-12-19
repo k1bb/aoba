@@ -10,8 +10,8 @@ atmos_grid_mode = "ac"
 nz = 64
 z_top = 90000.0
 dz_min = 60.0
-z_sponge_base = 64000.0
-tau_sponge_min = 900.0
+z_sponge_base = 78000.0
+tau_sponge_min = 3600.0
 terrain_scale_exp = 1.5
 crm_nx = 24
 crm_ny = 24
@@ -76,7 +76,7 @@ crm_distill_dwell_steps = 60
 crm_distill_hidden_dim = 256
 crm_distill_replay_size = 65536
 enable_dust = true
-dust_emis_factor = 1.05e-05
+dust_emis_factor = 2.1e-05
 h_ml_ocean = 10.0
 ocean_mode = "ogcm_3d"
 ocean_grid_mode = "bc"
@@ -372,11 +372,11 @@ sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.31
 evg_cost_ratio_cold = 0.11
-evg_cold_eff_penalty = 0.115
+evg_cold_eff_penalty = 0.05
 leaf_aging_b_yr = 15.0
 decid_flush_days = 31.5
 evg_offseason_resp25 = 13.8
-evg_frost_crit_k = 228.15
+evg_frost_crit_k = 221.15
 evg_frost_cost = 8.5
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
@@ -388,8 +388,8 @@ kappa_ocn_vert = 2e-05
 g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
-kappa_gm = 550.0
-kappa_redi_horiz = 900.0
+kappa_gm = 360.0
+kappa_redi_horiz = 600.0
 enable_full_redi = true
 kpp_ri_crit = 0.5
 kpp_cs_nonlocal = 6.33
@@ -410,12 +410,12 @@ g_wave = 0.8
 [gravity_wave]
 ngwd_front_thresh = 1.25e-15
 ngwd_front_launch_hpa = 600.0
-ngwd_front_tau0 = 0.0022
-ngwd_front_cw = 30.0
-ngwd_front_eff = 0.68
-ngwd_conv_tau0 = 0.002
-ngwd_conv_qref = 0.0002
-ngwd_conv_eff = 0.25
+ngwd_front_tau0 = 0.0042
+ngwd_front_cw = 35.0
+ngwd_front_eff = 0.75
+ngwd_conv_tau0 = 0.0038
+ngwd_conv_qref = 4.5e-05
+ngwd_conv_eff = 0.4
 ngwd_wavelength_m = 200000.0
 ngwd_cmax = 80.0
 ngwd_tend_max = 0.001157
@@ -446,13 +446,13 @@ dust_k_abs_lw2 = 150.0
 
 # --- Interactive Natural Sea-Salt, DMS-SO4, BC/OC & BVOC-SOA Parameters ---
 [aerosols]
-seasalt_c0 = 1.9e-13
+seasalt_c0 = 2.5e-13
 dms_to_so4_yield = 0.75
 mee_ss_550 = 1350.0
 mee_so4_550 = 3800.0
 mee_bc_550 = 10000.0
 mee_oc_550 = 3200.0
-seasalt_wet_scav = 0.45
+seasalt_wet_scav = 0.28
 so4_wet_scav = 0.22
 bc_wet_scav = 0.3
 oc_wet_scav = 0.32
@@ -477,8 +477,8 @@ rain_ratio_caco3 = 0.07
 o2_suboxic_mmol = 20.0
 n2fix_max_mmol_m3_d = 0.038
 no3_global_mean = 30.5
-dic_global_mean = 2250.0
-alk_global_mean = 2424.0
+dic_global_mean = 2311.0
+alk_global_mean = 2422.0
 
 # --- Autonomous Chapman-NOx-HOx-ClOx Stratospheric & Tropospheric Ozone Parameters ---
 [ozone_chemistry]
@@ -509,9 +509,9 @@ lnox_local_dep_frac = 0.5
 
 # --- Upper-Stratosphere & Mesosphere Molecular Viscosity, Eddy Diffusion & NOx Parameters ---
 [mesosphere]
-q_co2_nlte_scale_ks = 0.0042
-q_uv_o3_hartley_ks = 0.00013
-q_uv_o2_sr_ks = 8.5e-05
+q_co2_nlte_scale_ks = 0.2106
+q_uv_o3_hartley_ks = 0.000274
+q_uv_o2_sr_ks = 0.000117
 j_no_phot_max_s = 4.5e-06
 epp_nox_polar_mol_m2s = 1200000000000.0
 
@@ -526,6 +526,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 24
+crm_distill_closure_version = 25
 enable_async_teacher_crm = true
 async_teacher_stride = 2

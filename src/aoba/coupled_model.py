@@ -151,8 +151,8 @@ class AOBAConfig:
     nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
     z_top: float = 90000.0                   # Model top height [m] (~0.002 hPa mesopause; 48000 m for stratopause mode)
     dz_min: float = 60.0                     # Lowest layer thickness [m]
-    z_sponge_base: float = 64000.0           # Rayleigh sponge base height [m] (upper mesosphere 64-90 km)
-    tau_sponge_min: float = 900.0            # Minimum sponge damping timescale [s]
+    z_sponge_base: float = 78000.0           # Rayleigh sponge base height [m] (upper mesosphere 78-90 km)
+    tau_sponge_min: float = 3600.0           # Minimum sponge damping timescale [s]
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
     h_ml_ocean: float = 10.0                 # Ocean mixed-layer depth / OGCM reference surface layer thickness [m]
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (coupled 3D OGCM), "ekman_sw" (1.5-layer SW), "prescribed_sst" (AGCM), or "ogcm_only" (standalone OGCM)
@@ -303,7 +303,7 @@ class AOBAConfig:
     enable_async_teacher_crm: bool = True    # Overlap OSSP 3D Teacher CRM execution on a dedicated CUDA stream with host integration
     async_teacher_stride: int = 2            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1)
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
-    dust_emis_factor: float = 1.05e-5        # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
+    dust_emis_factor: float = 2.10e-5        # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
     icesheet_ema_years: float = 5.0          # EMA smoothing timescale for annual SMB [years]
     icesheet_accel_factor: float = 100.0     # Initial ice-sheet spinup acceleration multiplier [-]
@@ -344,7 +344,7 @@ def _aoba_cfg_init_with_scale_defaults(self: AOBAConfig, *args: Any, **kwargs: A
     if "nz" in exp and "z_top" not in exp and int(self.nz) < 32 and float(self.z_top) >= 70000.0:
         self.z_top = 36000.0 if int(self.nz) >= 14 else 24000.0
         if "z_sponge_base" not in exp:
-            self.z_sponge_base = 0.75 * float(self.z_top)
+            self.z_sponge_base = (0.87 if float(self.z_top) >= 68000.0 else 0.75) * float(self.z_top)
 
 
 AOBAConfig.__init__ = _aoba_cfg_init_with_scale_defaults  # type: ignore[method-assign]
@@ -1211,6 +1211,8 @@ def _compute_four_band_radiation_chunked(
         else:
             rad = _run_one_pass(sl, qc_c, qi_c, re_liq_um, re_ice_um, True, bool(do_lw))
             q_rad[:, sl] = rad.q_rad_net if do_lw else rad.q_rad_sw
+            if q_rad_lw_out is not None:
+                q_rad_lw_out[:, sl] = rad.q_rad_lw if do_lw else 0.0
             sw1_dir[sl] = rad.sfc_sw1_dir_dn
             sw1_dif[sl] = rad.sfc_sw1_dif_dn
             sw2_dir[sl] = rad.sfc_sw2_dir_dn
@@ -4648,7 +4650,7 @@ def step_aoba_model(
 
                 q_rad_lw_w = (
                     torch.empty_like(pres_crm)
-                    if (tica_inv_crm is not None and use_rad_distill and model.rad_distill is not None)
+                    if ((tica_inv_crm is not None and use_rad_distill and model.rad_distill is not None) or float(cfg.z_top) >= 68000.0)
                     else None
                 )
                 q_rad_sub, sw1d_c, sw1f_c, sw2d_c, sw2f_c, lwd_c, olr_c, asr_c = (
@@ -4732,6 +4734,11 @@ def step_aoba_model(
                     idx_nl = torch.nonzero(zc_nl >= 25000.0, as_tuple=False)
                     k_nlte_s = max(int(idx_nl[0].item()) - 1, 0) if int(idx_nl.numel()) > 0 else 0
                     model.rad_cache["_k_nlte_start"] = k_nlte_s
+                q_rad_sw_lte_cell = (
+                    (q_rad_cell_lte - _sub_to_cell(q_rad_lw_w, nc, n_rad_sub))
+                    if (q_rad_lw_w is not None)
+                    else None
+                )
                 q_rad_cell_nlte, df_sw_nlte, df_lw_nlte = compute_mesospheric_nlte_radiation(
                     q_rad_lte=q_rad_cell_lte,
                     pres_c=p_rad_h,
@@ -4744,6 +4751,7 @@ def step_aoba_model(
                     uv_solar_scale=uv_j_o2_scale,
                     k_start=int(k_nlte_s),
                     return_fluxes=True,
+                    q_rad_sw_lte=q_rad_sw_lte_cell,
                 )
                 dq_nlte_cell = q_rad_cell_nlte - q_rad_cell_lte
                 n_sfc_rad = max(int(asr_sub.shape[-1]) // max(nc, 1), 1)
@@ -11578,6 +11586,7 @@ def step_aoba_model(
                     f_water_sub=_f_water_du,
                     soil_sand_top=sfc_sub.soil_sand[0] if sfc_sub.soil_sand is not None else None,
                     soil_clay_top=sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None,
+                    buoy_flux_sub=buoy_s_i if "buoy_s_i" in locals() else None,
                 )
                 f_du_ec = _sub_to_cell(f_du_s, nc, n_sub)
                 dm_du = torch.clamp(arho_i * atmos.dz_c, min=0.0)
@@ -11639,11 +11648,12 @@ def step_aoba_model(
                     _sc_lc_s = float(SOIL_POROSITY) / _por_lc_s
                     _wl_lc_s = wliq_s_i * _sc_lc_s
                     _wi_lc_s = wice_s_i * _sc_lc_s
+                _dt_lc_cg = dt * float(getattr(model, "slow_carbon_accel", 1.0)) if str(getattr(cfg, "co2_mode", "constant")).strip().lower() != "prognostic" else dt
                 step_land_carbon_and_fire(
                     lc=lc_cp, surf_type=sfc_sub.surf_type, gpp_umol=gpp_s_i, resp_leaf_umol=rl_s,
                     lai=bio_cp.lai, h_canopy=bio_cp.h_canopy, t_soil=tsoil_s_i,
                     w_liq_soil=_wl_lc_s, w_ice_soil=_wi_lc_s, f_snow=fsnow_s_i,
-                    t_sfc_k=t_air_s, vpd_pa=vpd_s, u10_ms=u10_sm, precip_kgm2s=rn_s_i + sn_s_i, dt=dt,
+                    t_sfc_k=t_air_s, vpd_pa=vpd_s, u10_ms=u10_sm, precip_kgm2s=rn_s_i + sn_s_i, dt=_dt_lc_cg,
                     enable_nitrogen=bool(cfg.enable_land_nitrogen), vcmax25_eff=vc25_s,
                     f_evg=bio_cp.f_evg, f_c4=f4_s,
                     slope_tan=torch.clamp(_cell_to_sub(mesh.sigma_topo, nc, n_sub) / 2000.0, 0.0, 0.75),
@@ -12022,6 +12032,7 @@ def step_aoba_model(
                 f_water_sub=_f_water_du,
                 soil_sand_top=sfc_sub.soil_sand[0] if sfc_sub.soil_sand is not None else None,
                 soil_clay_top=sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None,
+                buoy_flux_sub=sfc_diag_sub.buoy_flux,
             )
             f_dust_emit_c = _sub_to_cell(f_dust_sub, nc, n_sub)
             dm_dust_c = torch.clamp(atmos.rho_d * atmos.dz_c, min=0.0)
@@ -12169,6 +12180,7 @@ def step_aoba_model(
                     _sc_lc_e = float(SOIL_POROSITY) / _por_lc_e
                     _wl_lc_e = sfc_sub.w_liq_soil * _sc_lc_e
                     _wi_lc_e = sfc_sub.w_ice_soil * _sc_lc_e
+                _dt_lc_e = dt * float(getattr(model, "slow_carbon_accel", 1.0)) if str(getattr(cfg, "co2_mode", "constant")).strip().lower() != "prognostic" else dt
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc_sub.surf_type,
@@ -12184,7 +12196,7 @@ def step_aoba_model(
                     vpd_pa=vpd_sub,
                     u10_ms=u10_sub_mag,
                     precip_kgm2s=rain_new_sub + snow_new_sub,
-                    dt=dt,
+                    dt=_dt_lc_e,
                     enable_nitrogen=bool(cfg.enable_land_nitrogen),
                     vcmax25_eff=vc25_eff_sub,
                     f_evg=sfc_sub.bio.f_evg,
@@ -12271,6 +12283,7 @@ def step_aoba_model(
                         _ndep_c = (_ndep_c + _nf_cell_l) if _ndep_c is not None else _nf_cell_l
                     if _fcg_c is not None:
                         _fcg_c = _fcg_c * (1.0 - 0.85 * _fc_cell_l)
+                _dt_lc_c = dt * float(getattr(model, "slow_carbon_accel", 1.0)) if str(getattr(cfg, "co2_mode", "constant")).strip().lower() != "prognostic" else dt
                 step_land_carbon_and_fire(
                     lc=model.land_carbon,
                     surf_type=sfc.surf_type,
@@ -12286,7 +12299,7 @@ def step_aoba_model(
                     vpd_pa=_sub_to_cell(vpd_sub, nc, n_sub),
                     u10_ms=u10_cell,
                     precip_kgm2s=precip_tot,
-                    dt=dt,
+                    dt=_dt_lc_c,
                     enable_nitrogen=bool(cfg.enable_land_nitrogen),
                     vcmax25_eff=vc25_eff_c,
                     f_evg=_sub_to_cell(sfc_sub.bio.f_evg, nc, n_sub) if sfc_sub.bio.f_evg is not None else None,
@@ -12665,9 +12678,11 @@ def step_aoba_model(
                     c_exp_c = 0.02 * torch.clamp(rh_c, min=0.0)
             if alk_weath_cell is not None:
                 alk_src_riv = alk_weath_cell
-            else:
+            elif bool(cfg.enable_silicate_weathering):
                 runoff_liq_alk = torch.clamp(_sub_to_cell(sfc_diag_sub.runoff_total - sfc_diag_sub.runoff_ice, nc, n_sub), min=0.0)
                 alk_src_riv = runoff_liq_alk * 1.0e-3
+            else:
+                alk_src_riv = None
             riv_n_bgc, riv_c_bgc, alk_bgc, riv_fe_bgc = step_river_solute_routing(
                 model.river,
                 mesh.area_cell,

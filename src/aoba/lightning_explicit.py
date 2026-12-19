@@ -553,10 +553,11 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half_3d = 0.42 if is_3d else 1.0
+    w_half_3d = 0.80 if is_3d else 1.0
     w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
-    w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
+    w_up3 = w_up * w_up * w_up
+    w_gate = w_up3 / (w_up3 + w_half * w_half * w_half)
     if n_c_prog is not None:
         nc_stp = torch.clamp(RHO_AIR_REF * n_c_prog, min=0.0)
         x_nc = nc_stp / NC_CHARGE_HALF_M3
@@ -583,6 +584,7 @@ def step_explicit_bulk_lightning_and_lnox(
     dq_s_raw = -dt_chg * r_gs * dq_coll
     dq_g_raw = -(dq_i_raw + dq_s_raw)
     peak_q = torch.maximum(torch.abs(dq_i_raw), torch.maximum(torch.abs(dq_s_raw), torch.abs(dq_g_raw)))
+    n_cyc = torch.clamp(peak_q.amax(dim=0) / Q_CHG_CLAMP_C_M3, min=1.0, max=12.0)
     sc_q = torch.clamp(Q_CHG_CLAMP_C_M3 / torch.clamp(peak_q, min=1.0e-30), max=1.0)
     dq_i_sep = dq_i_raw * sc_q
     dq_s_sep = dq_s_raw * sc_q
@@ -672,7 +674,7 @@ def step_explicit_bulk_lightning_and_lnox(
     # Each bipolar flash neutralizes +Q_flash and -Q_flash -> integral |dq_neut| dV = 2 * Q_flash * N_flash
     dq_abs_col_c = 0.5 * (dq_neut_5.sum(dim=0).abs() * dz_4d).sum(dim=0) * (dx_m * dy_m)  # [nc, ny, nx] [C]
     n_flashes_sub = dq_abs_col_c / Q_CHARGE_PER_FLASH_C
-    flash_tot_sub = n_flashes_sub / (dx_m * dy_m * dt_s)  # [flashes m^-2 s^-1]
+    flash_tot_sub = (n_flashes_sub / (dx_m * dy_m * dt_s)) * n_cyc  # [flashes m^-2 s^-1]
     # Continuous first-principles CG fraction from resolved lower-column vs total electrostatic breakdown energy
     er_safe = e_mag / torch.clamp(e_crit, min=1.0)
     e2_dz = (er_safe * er_safe) * torch.clamp(dz_4d, min=1.0)
@@ -734,6 +736,7 @@ def step_explicit_bulk_lightning_and_lnox(
 # =========================================================================
 
 LIGHTNING_DISTILL_N_FEAT: int = 15
+LIGHTNING_DISTILL_FEAT_VERSION: int = 2
 LIGHTNING_FLASH_LOG_SCALE: float = 1.0e-13  # Scale [flashes m^-2 s^-1] for log1p compression
 
 
@@ -900,7 +903,7 @@ def extract_lightning_distill_features(
             z_s=z_s, dz_s=dz_s, rain_3d=rain_3d, snow_3d=snow_3d, buoy_sfc=buoy_sfc,
             ccn_cell=ccn_cell,
         )
-    _, _, temp = diagnose_pressure_temperature(rho_s, thm_s, qv_s)
+    pres_c, _, temp = diagnose_pressure_temperature(rho_s, thm_s, qv_s)
     dm = torch.clamp(rho_s * dz_s, min=0.0)
     qv_pos = torch.clamp(qv_s, min=0.0)
     qc_pos = torch.clamp(qc_s, min=0.0)
@@ -940,10 +943,16 @@ def extract_lightning_distill_features(
         if ccn_cell is not None
         else torch.full((nc,), 5.0e7, device=rho_d.device, dtype=rho_d.dtype)
     )
+    p0_pa = torch.clamp(pres_c[0], min=1000.0)
+    es0_pa = 611.2 * torch.exp(torch.clamp(17.67 * (t_sfc - C.T_FREEZE) / torch.clamp(t_sfc - 29.65, min=20.0), -25.0, 12.0))
+    e0_pa = p0_pa * qv_low / (0.622 + 0.378 * qv_low)
+    rh0_c = torch.clamp(e0_pa / torch.clamp(es0_pa, min=1.0), 0.05, 1.0)
+    z_lcl_km = torch.clamp(0.125 * (t_sfc * t_sfc / 5420.0) * (-torch.log(rh0_c)), 0.0, 6.0)
+    w_star_cbl = torch.pow(1000.0 * torch.clamp(buoy_sfc, min=0.0), 1.0 / 3.0)
     feats = torch.stack(
         [
             torch.log1p(rain_mm),
-            torch.log1p(snow_mm),
+            torch.clamp(z_lcl_km / 3.0, 0.0, 2.5),
             torch.log1p(cwp * 10.0),
             torch.log1p(iwp * 10.0),
             torch.log1p(mix_iwp * 10.0),
@@ -954,7 +963,7 @@ def extract_lightning_distill_features(
             torch.clamp(z_frz_km / 6.0, 0.0, 3.0),
             torch.clamp(z_ctop_km / 16.0, 0.0, 2.0),
             torch.clamp(ccd_proxy_km / 12.0, 0.0, 2.0),
-            torch.clamp(buoy_sfc / 0.05, -2.0, 4.0),
+            torch.clamp((w_star_cbl + torch.where(cape_proxy > 0.05, 0.35 * z_lcl_km, torch.zeros_like(z_lcl_km))) / 2.5, 0.0, 3.0),
             # Symmetric riming-intensity proxy (total precip * mixed-phase ice path): identically defined
             # on both Teacher and Student host columns with zero subgrid-tiling feature leakage.
             torch.log1p(torch.clamp((rain_mm + snow_mm) * mix_iwp * 10.0, min=0.0)),

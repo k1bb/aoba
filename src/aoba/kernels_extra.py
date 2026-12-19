@@ -2859,8 +2859,11 @@ kernel void crm_mynn_col(
             float inv_lb = 0.0f;
             if (n2_init > 1.0e-8f) {
                 float n_bv = sqrt(n2_init);
+                float b_rad_g = b_rad / (1.0f + clamp(n2_init * (1.0f / 1.5e-4f), 0.0f, 10.0f));
+                float b_eff_loc = max(sfc_buoy + b_rad_g, 0.0f);
+                float q_conv_loc = (b_eff_loc > 0.0f) ? exp2((1.0f / 3.0f) * log2(b_eff_loc * l_t_col)) : 0.0f;
                 float lb_base = q_int / n_bv;
-                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
+                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv_loc / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
                 inv_lb = 1.0f / max(lb, 1.0f);
             }
 
@@ -7646,10 +7649,17 @@ kernel void lgt_extract_feat_col(
     float th_e_low = thm_low + lv_over_cp * qv_low;
     float cape_proxy = clamp((th_e_low - th_mid) * (1.0f / 30.0f), 0.0f, 4.0f);
     float ccd_proxy = clamp(z_ctop - z_frz, 0.0f, 16.0f);
+    // Surface LCL height [km] & CBL convective velocity proxy (Espy/Bolton formula)
+    float p0_pa = max(rho_s[c] * (rd_over_pref * 1.0e5f) * t_sfc * (1.0f + rv_over_rd * qv_low), 1000.0f);
+    float es0_pa = 611.2f * exp(clamp(17.67f * (t_sfc - t_frz) / max(t_sfc - 29.65f, 20.0f), -25.0f, 12.0f));
+    float e0_pa = p0_pa * qv_low / (0.622f + 0.378f * qv_low);
+    float rh0_c = clamp(e0_pa / max(es0_pa, 1.0f), 0.05f, 1.0f);
+    float z_lcl_km = clamp(0.125f * (t_sfc * t_sfc / 5420.0f) * (-log(rh0_c)), 0.0f, 6.0f);
+    float w_star_cbl = pow(1000.0f * max(buoy_sfc[c], 0.0f), 1.0f / 3.0f);
 
     float fv[15];
     fv[0]  = aoba_log1p_f(rain_mm);
-    fv[1]  = aoba_log1p_f(snow_mm);
+    fv[1]  = clamp(z_lcl_km * (1.0f / 3.0f), 0.0f, 2.5f);
     fv[2]  = aoba_log1p_f(cwp * 10.0f);
     fv[3]  = aoba_log1p_f(iwp * 10.0f);
     fv[4]  = aoba_log1p_f(mix_iwp * 10.0f);
@@ -7660,7 +7670,7 @@ kernel void lgt_extract_feat_col(
     fv[9]  = clamp(z_frz * (1.0f / 6.0f), 0.0f, 3.0f);
     fv[10] = clamp(z_ctop * (1.0f / 16.0f), 0.0f, 2.0f);
     fv[11] = clamp(ccd_proxy * (1.0f / 12.0f), 0.0f, 2.0f);
-    fv[12] = clamp(buoy_sfc[c] * 20.0f, -2.0f, 4.0f);
+    fv[12] = clamp((w_star_cbl + ((cape_proxy > 0.05f) ? (0.35f * z_lcl_km) : 0.0f)) * (1.0f / 2.5f), 0.0f, 3.0f);
     fv[13] = aoba_log1p_f(max((rain_mm + snow_mm) * mix_iwp * 10.0f, 0.0f));
     fv[14] = aoba_log1p_f(max(ccn_cell[c], 0.0f) * (1.0f / 5.0e7f));
 
@@ -9624,8 +9634,11 @@ kernel void crm_mynn_col_128(
             float inv_lb = 0.0f;
             if (n2_init > 1.0e-8f) {
                 float n_bv = sqrt(n2_init);
+                float b_rad_g = b_rad / (1.0f + clamp(n2_init * (1.0f / 1.5e-4f), 0.0f, 10.0f));
+                float b_eff_loc = max(sfc_buoy + b_rad_g, 0.0f);
+                float q_conv_loc = (b_eff_loc > 0.0f) ? exp2((1.0f / 3.0f) * log2(b_eff_loc * l_t_col)) : 0.0f;
                 float lb_base = q_int / n_bv;
-                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
+                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv_loc / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
                 inv_lb = 1.0f / max(lb, 1.0f);
             }
 

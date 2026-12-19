@@ -4144,6 +4144,12 @@ def main() -> None:
         help="Reset loaded CRM/Rad OSSP student weights on resume so fresh warmup runs on updated closure physics",
     )
     parser.add_argument(
+        "--slow-carbon-accel",
+        type=float,
+        default=1.0,
+        help="Spin-up acceleration multiplier for slow land C/N pools (only active when prognostic CO2 is off; use 1.0 for evaluation)",
+    )
+    parser.add_argument(
         "--init-from-restart",
         type=str,
         default="",
@@ -4371,6 +4377,12 @@ def main() -> None:
         loaded_ckpt_obj = ckpt_ext
         loaded_ckpt_path = str(init_pt)
         loaded_ckpt_cfg = ckpt_ext.get("applied_config", None)
+        if getattr(model, "ogcm", None) is not None and getattr(model.ogcm, "bgc", None) is not None:
+            from aoba.ocean_bgc import sanitize_ocean_bgc_state
+
+            _bgc_rep = sanitize_ocean_bgc_state(model.ogcm)
+            if any(v > 0 for v in _bgc_rep.values()):
+                print(f"  [BGC sanitize] Repaired legacy outlier cells from restart: {_bgc_rep}", flush=True)
         if args.reset_clock:
             model.sim_time_sec = 0.0
             model.step_count = 0
@@ -4419,6 +4431,10 @@ def main() -> None:
         if getattr(model, "lightning_distill", None) is not None:
             model.lightning_distill = None
         print("  [--reset-ossp] Cleared CRM/Rad/Lightning OSSP student weights for clean warmup on current closure.", flush=True)
+
+    model.slow_carbon_accel = max(float(args.slow_carbon_accel), 1.0)
+    if model.slow_carbon_accel > 1.0:
+        print(f"  [--slow-carbon-accel] Land C/N slow-pool acceleration = {model.slow_carbon_accel:.2f}x (active only when prognostic CO2 is off).", flush=True)
 
     # Automatic spin-up tuning & provenance history log (`tuning_history.jsonl` + `tuning_history.md`)
     applied_cfg_snapshot = _record_tuning_history(
@@ -5057,23 +5073,73 @@ def main() -> None:
                     chi_m = bio_m.chi_leaf if bio_m.chi_leaf is not None else torch.zeros_like(fc4_m)
                     dz_4m = model.atmos.dz_c[:, :, None, None]
                     lwp_4d = model.crm.rho_d * model.crm.q_c * dz_4m
-                    qs_4m = model.crm.q_s if getattr(model.crm, "q_s", None) is not None else None
-                    qs_4m_eff = (
-                        qs_4m
-                        if qs_4m is not None
-                        else torch.where(temp_c[: lwp_4d.shape[0], :, None, None] < 263.15, model.crm.q_p, torch.zeros_like(model.crm.q_p))
+                    qs_4m = getattr(model.crm, "q_s", None)
+                    qp_cold_fb = torch.where(
+                        temp_c[: lwp_4d.shape[0], :, None, None] < 271.15,
+                        model.crm.q_p,
+                        torch.zeros_like(model.crm.q_p),
                     )
+                    if qs_4m is None:
+                        qs_4m_eff = qp_cold_fb
+                    else:
+                        qs_nz_4m = qs_4m.amax(dim=(0, 2, 3), keepdim=True) > 1.0e-12
+                        qs_4m_eff = torch.where(qs_nz_4m, qs_4m, qp_cold_fb)
                     iwp_4d = model.crm.rho_d * (model.crm.q_i + 0.5 * qs_4m_eff) * dz_4m
                     lwp_sub_m = lwp_4d.sum(dim=0)
                     iwp_sub_m = iwp_4d.sum(dim=0)
                     nc_m = model.mesh.n_cells
-                    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 (Bodas-Salcedo et al., 2011)
-                    tau_4d = 150.0 * lwp_4d + 38.0 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * (model.crm.rho_d * qs_4m_eff * dz_4m)
-                    clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    # COSP ISCCP/MODIS/CALIPSO-GOCCP simulator (Bodas-Salcedo et al., 2011; Chepfer et al., 2010):
+                    # r_e,ice = 60 um -> k_ext = 3/(2 * 917 * 60e-6) = 27.3 m^2/kg; lidar attenuates at tau_above >= 3.0.
+                    tau_4d = 150.0 * lwp_4d + 27.3 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * (model.crm.rho_d * qs_4m_eff * dz_4m)
                     p4 = pres_c[: tau_4d.shape[0], :, None, None]
-                    cll_m = ((tau_4d.masked_fill(p4 <= 68000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    clh_m = ((tau_4d.masked_fill(p4 >= 44000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    if tau_4d.shape[2] * tau_4d.shape[3] == 1 and "f_cld" in model.rad_cache:
+                        # Single-column OSSP mode: deterministic N_cosp = 20 Räisänen (2004) max-random subcolumn overlap
+                        f_cld_2d = torch.clamp(model.rad_cache["f_cld"][: tau_4d.shape[0]], 0.0, 1.0)
+                        tau_lay_2d = tau_4d[:, :, 0, 0]
+                        p_2d = p4[:, :, 0, 0]
+                        tau_in_2d = torch.where(f_cld_2d > 1.0e-4, tau_lay_2d / torch.clamp(f_cld_2d, min=1.0e-4), torch.zeros_like(tau_lay_2d))
+                        n_cosp = 20
+                        c_tot_acc = torch.zeros(nc_m, device=olr_c.device, dtype=olr_c.dtype)
+                        c_l_acc = torch.zeros_like(c_tot_acc)
+                        c_m_acc = torch.zeros_like(c_tot_acc)
+                        c_h_acc = torch.zeros_like(c_tot_acc)
+                        for i_sc in range(n_cosp):
+                            r_cur = torch.full_like(f_cld_2d[0], (i_sc + 0.5) / float(n_cosp))
+                            tau_abv = torch.zeros_like(c_tot_acc)
+                            tau_l = torch.zeros_like(c_tot_acc)
+                            tau_m = torch.zeros_like(c_tot_acc)
+                            tau_h = torch.zeros_like(c_tot_acc)
+                            f_prev = torch.zeros_like(c_tot_acc)
+                            for k_sc in range(int(f_cld_2d.shape[0]) - 1, -1, -1):
+                                f_k = f_cld_2d[k_sc]
+                                # Deterministic golden-ratio decorrelation when transitioning out of clear sky
+                                r_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                                r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
+                                hit = (r_cur < f_k).to(olr_c.dtype)
+                                dt_sc = hit * tau_in_2d[k_sc]
+                                unatt_sc = (tau_abv < 3.0).to(olr_c.dtype)
+                                pk = p_2d[k_sc]
+                                tau_h = tau_h + torch.where(pk < 44000.0, dt_sc * unatt_sc, torch.zeros_like(dt_sc))
+                                tau_m = tau_m + torch.where((pk >= 44000.0) & (pk <= 68000.0), dt_sc * unatt_sc, torch.zeros_like(dt_sc))
+                                tau_l = tau_l + torch.where(pk > 68000.0, dt_sc * unatt_sc, torch.zeros_like(dt_sc))
+                                tau_abv = tau_abv + dt_sc
+                                f_prev = f_k
+                            c_tot_acc = c_tot_acc + (tau_abv > 0.30).to(olr_c.dtype)
+                            c_l_acc = c_l_acc + (tau_l > 0.30).to(olr_c.dtype)
+                            c_m_acc = c_m_acc + (tau_m > 0.30).to(olr_c.dtype)
+                            c_h_acc = c_h_acc + (tau_h > 0.30).to(olr_c.dtype)
+                        sc_cosp = 100.0 / float(n_cosp)
+                        clt_m = c_tot_acc * sc_cosp
+                        cll_m = c_l_acc * sc_cosp
+                        clm_m = c_m_acc * sc_cosp
+                        clh_m = c_h_acc * sc_cosp
+                    else:
+                        tau_above_4d = torch.cumsum(tau_4d.flip(0), dim=0).flip(0) - tau_4d
+                        unatt_4d = tau_above_4d < 3.0
+                        clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        cll_m = ((tau_4d.masked_fill((p4 <= 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clh_m = ((tau_4d.masked_fill((p4 >= 44000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)
