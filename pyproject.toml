@@ -5,8 +5,8 @@ backend-path = ["scripts"]
 
 [project]
 name = "aoba"
-version = "3.0.0"
-description = "AOBA (Ab initio Ocean-Biosphere-Atmosphere model): A GPU-native superparameterized 3D CRM global Earth System Model coupled with eco-evolutionary optimality (EEO) vegetation and endogenous socioeconomics (HESM)."
+version = "3.1.0"
+description = "AOBA (Ab initio Ocean-Biosphere-Atmosphere model): A GPU-native superparameterized 3D CRM global Human-Earth System Model (HESM) coupled with eco-evolutionary optimality (EEO) vegetation and endogenous socioeconomics."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
