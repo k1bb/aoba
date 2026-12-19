@@ -3791,7 +3791,7 @@ $$
 X_{v,k} = \frac{A_k - (\alpha_k-1)\,W_{c,k}}{W_{v,k} + \alpha_k W_{c,k}}, \qquad X_{c,k} = \alpha_k(1+X_{v,k}) - 1 \tag{10.16}
 $$
 
-$\tilde q$, $c^{\mathrm{u}}$, $o$ は上昇流の全水量・凝結量・落下量 [kg kg⁻¹] で、凝結物は上昇流の温度で閉鎖系平衡にあるとする。(10.14) は陽的に解き、どの層も 1 回に失う水が 90% を超えないように細分する（最大 16 回）。(10.16) では、親格子の層内凝結量 $W_c$ が残りの水蒸気 $W_v$ と平衡で生じる。各層が放出する降水 $p$ の比は、その層の凝結物と上昇流からの落下物の質量加重平均とする。降水は下の層を順に通り、親格子の蒸発量 $e$ が湿度 $h$ の水蒸気 $W_v$ に加わる：
+$\tilde q$, $c^{\mathrm{u}}$, $o$ は上昇流の全水量・凝結量・落下量 [kg kg⁻¹] で、凝結物は上昇流の温度で閉鎖系平衡にあるとする。(10.14) は陽的に解き、どの層も 1 回に失う水が 90% を超えないように細分する（最大 16 回）。(10.16) では、親格子の層内凝結量 $W_c$ が残りの水蒸気 $W_v$ と平衡で生じる。各層が放出する降水 $p$ の比は、その層の凝結物と上昇流からの落下物の質量加重平均とする。降水は下の層を順に通り、親格子の蒸発量 $e$ が水蒸気 $W_v$ に加わる：
 
 $$
 \begin{aligned}
@@ -3800,7 +3800,13 @@ R_v' &= \frac{W_v R_v + (p - p' b)\,R_p}{W_v + e + p' a}\,, \qquad R_p' = a R_v'
 \end{aligned} \tag{10.17}
 $$
 
-$\gamma$, $\beta$ は (10.12) の式に各層の $h$ と $T$ を入れたものである。$\phi$ は液相の割合で、$T_{\mathrm{frz}} \pm 2\ \mathrm{K}$ の間に 0 から 1 へ増える。氷は分別なしで昇華する。$f_{\mathrm{eq}}$ は (10.12) の雲底下の平衡化を層厚に応じて $1 - (1 - f_{\mathrm{eq,tot}})^{\Delta z_k/1.5\,\mathrm{km}}$ と配分する。高さの重み、再蒸発率の経験式、調整係数は使わない。カラムは丸め誤差の範囲で次の収支を満たす：
+蒸発中の水滴は気温より冷たい。そのため、湿度と液相の平衡分別係数は水滴の表面温度 $T_s$ で評価する（Stewart, 1975; Graf et al., 2019, 式 A18–A20）。$T_s$ は、熱と水蒸気の換気係数を等しいとした水滴の定常熱収支から求める：
+
+$$
+K\,(T - T_s) = L_v D\,\big[\rho_{\mathrm{sat}}(T_s) - \rho_v\big], \qquad h_s = \frac{\rho_v}{\rho_{\mathrm{sat}}(T_s)} \tag{10.17a}
+$$
+
+$\rho_v$ は蒸発前の親格子の層の水蒸気密度で、飽和した空気で $T_s = T$ となるように $\rho_{\mathrm{sat}}(T)$ を上限とする。$1 - h_s$ には、解が特異になるのを避けるため下限 $10^{-3}$ を置く。$K$ と $D$ は空気の熱伝導率と水蒸気の拡散係数である（Pruppacher and Klett, 1997）。$\gamma$, $\beta$ は (10.12) の式に各層の $h_s$ と $\alpha_\ell(T_s)$ を入れたものである。$\phi$ は液相の割合で、$T_{\mathrm{frz}} \pm 2\ \mathrm{K}$ の間に 0 から 1 へ増える。氷は分別なしで昇華する。$f_{\mathrm{eq}}$ は (10.12) の経験的な雲底下の平衡化（湿度は気温で評価したまま）を層厚に応じて $1 - (1 - f_{\mathrm{eq,tot}})^{\Delta z_k/1.5\,\mathrm{km}}$ と配分する。高さの重み、再蒸発率の経験式、調整係数は使わない。カラムは丸め誤差の範囲で次の収支を満たす：
 
 $$
 \sum_k \rho_{d,k}\Delta z_k\,\big(q_k^{x,n+1} - q_k^{x,\ast}\big) = R_{\mathrm{evap}}E\Delta t - R_{\mathrm{precip}}P\Delta t - S_p^{x} \tag{10.18}
@@ -3808,19 +3814,19 @@ $$
 
 $S_p^{x}$ はステップの終わりに空中に残っている降水の貯留変化で、その同位体は予報しない。
 
-**それ以外の場合**（ウォームアップ中のステップと他の CRM モード）は、上の固定重み $w_k$ と、次の経験的な雨滴再蒸発を使う。未飽和な雲底下大気中を落下する液相雨滴には Stewart (1975) / Risi et al. (2008) の部分再蒸発・拡散交換（$f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$）、最下層水蒸気平衡比 $\alpha_{\ell,0,x} R_{0,x}$ への同位体拡散平衡混合 $f_{\mathrm{eq}}$ を適用し、雨滴が得た同位体を雲底下（$z < 1.5\ \mathrm{km}$, 水蒸気量 $M_{\mathrm{sub}}$）の水蒸気から過不足なく差し引いて、熱帯雨量効果および乾燥域での降水重水素過剰低下を再現する：
+**それ以外の場合**（ウォームアップ中のステップと他の CRM モード）は、上の固定重み $w_k$ と、次の経験的な雨滴再蒸発を使う。未飽和な雲底下大気中を落下する液相雨滴には Stewart (1975) / Risi et al. (2008) の部分再蒸発・拡散交換（$f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$）、最下層水蒸気平衡比 $\alpha_{\ell,s,x} R_{0,x}$ への同位体拡散平衡混合 $f_{\mathrm{eq}}$ を適用し、雨滴が得た同位体を雲底下（$z < 1.5\ \mathrm{km}$, 水蒸気量 $M_{\mathrm{sub}}$）の水蒸気から過不足なく差し引いて、熱帯雨量効果および乾燥域での降水重水素過剰低下を再現する。$h_s$ と $\alpha_{\ell,s,x} = \alpha_{\ell,x}(T_s)$ は最下層の空気について (10.17a) から求め、$f_{\mathrm{reevap}}$ と $f_{\mathrm{eq}}$ には気温で評価した湿度 $h_{\mathrm{sub}}$ を使う：
 
 $$
 \begin{aligned}
 f_{\mathrm{reevap}} &= \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\,\operatorname{clamp}\!\left(\frac{0.35(1 - h_{\mathrm{sub}})}{1 + P_{\mathrm{rain}}/P_{\mathrm{ref}}},\ 0,\ 0.45\right), \\
-\gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \qquad \beta_x = \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})},
+\gamma_x &= \frac{\alpha_{\ell,s,x}\,h_s}{1 - \alpha_{\ell,s,x}\kappa_x(1 - h_s)}, \qquad \beta_x = \frac{1 - \alpha_{\ell,s,x}\kappa_x(1 - h_s)}{\alpha_{\ell,s,x}\kappa_x(1 - h_s)},
 \end{aligned}
 $$
 
 $$
 \begin{aligned}
 R_{\mathrm{drop},x} &= a_x R_{\mathrm{sub},x}^{\mathrm{new}} + b_x R_{\mathrm{cond},x}, \qquad
-a_x = (1 - f_{\mathrm{eq}})\gamma_x\big(1 - f_{\mathrm{drop}}^{\beta_x}\big) + f_{\mathrm{eq}}\alpha_{\ell,0,x}, \qquad b_x = (1 - f_{\mathrm{eq}})f_{\mathrm{drop}}^{\beta_x}, \\
+a_x = (1 - f_{\mathrm{eq}})\gamma_x\big(1 - f_{\mathrm{drop}}^{\beta_x}\big) + f_{\mathrm{eq}}\alpha_{\ell,s,x}, \qquad b_x = (1 - f_{\mathrm{eq}})f_{\mathrm{drop}}^{\beta_x}, \\
 R_{\mathrm{sub},x}^{\mathrm{new}} &= R_{\mathrm{sub},x} + \frac{P_{\mathrm{rain}}\Delta t\,\big[(1 - b_x)R_{\mathrm{cond},x} - a_x R_{\mathrm{sub},x}\big]}{M_{\mathrm{sub}} + P_{\mathrm{rain}}\Delta t\,a_x}
 \end{aligned} \tag{10.12}
 $$

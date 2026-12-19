@@ -24,6 +24,8 @@ Physical Parameterizations & References
 4. **Convection, Condensation & Rain From the Host's Own Water Fluxes** (Stewart, 1975, *JGR*, 80, 1133):
    - Where the CRM closure runs, isotopes follow its updraft, compensating subsidence, layer condensate, fallout and
      rain evaporation layer by layer (`WATER_FLUX_PLANES`, `_step_convective_isotopes_core`).
+   - Evaporating raindrops are colder than the air: their humidity and equilibrium factor are those at the drop surface
+     temperature of a steady heat balance (`evaporating_drop_surface`).
    - Elsewhere condensation is the net column sink of `q_n`, spread over a fixed mid-level weight.
 5. **Land Water Stores** (Craig & Gordon, 1965, over the top soil layer):
    - Canopy water, snow, soil layers and aquifer carry prognostic ratios moved by the host's own land water budget
@@ -70,6 +72,7 @@ KAPPA_DROP_18O: float = 1.0285 ** 0.58   # = 1.01645
 KAPPA_DROP_HDO: float = 1.0251 ** 0.58   # = 1.01449
 Z_COND_TOP_M: float = 14000.0      # Top of the net-condensation layer [m above ground]
 Z_SUBCLOUD_M: float = 1500.0       # Depth of the vapor reservoir exchanging isotopes with falling rain [m]
+ONE_MINUS_H_DROP_MIN: float = 1.0e-3   # Floor of 1 - h at the drop surface, where the Stewart (1975) solution is singular
 RAIN_REEVAP_PREF_KGM2S: float = 1.5e-4   # Reference rain intensity (~13 mm/day) for sub-cloud re-evaporation (Risi et al., 2008)
 MELT_HALF_WIDTH_K: float = 2.0     # Falling precipitation turns from ice to liquid across T_FREEZE -/+ this width [K]
 MAX_PLUME_SUBSTEPS: int = 16       # Cap on the explicit sub-steps of the convective isotope transport
@@ -203,6 +206,31 @@ def equilibrium_fractionation_factors(
     a_18_eff = f_liq * a_l18 + (1.0 - f_liq) * a_i18
     a_d_eff = f_liq * a_ld + (1.0 - f_liq) * a_id
     return a_18_eff, a_d_eff, a_l18, a_ld
+
+
+# AOBA Formulation Eq. (10.17a)
+def evaporating_drop_surface(
+    temp: torch.Tensor,    # air temperature [K]
+    rho_v: torch.Tensor,   # water vapor density of the air [kg m^-3], not clamped to a range of humidity
+    rho_d: torch.Tensor,   # dry air density [kg m^-3]
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the surface temperature `T_s` [K] of a falling raindrop and `1 - h_s`, `h_s = rho_v / rho_sat(T_s)`.
+
+    The drop is in steady heat balance, `K (T - T_s) = L D [rho_sat(T_s) - rho_v]`, with equal ventilation of heat and
+    vapor. Stewart (1975) and Graf et al. (2019, Eqs. A18-A20) define humidity and equilibrium fractionation of rain
+    evaporation at `T_s`. In saturated air `T_s = T`. `K` and `D` after Pruppacher & Klett (1997, Ch. 13).
+    """
+    t = torch.clamp(temp, min=160.0)
+    rs = esat_liquid(t) / (C.R_V * t)
+    rv = torch.minimum(torch.clamp(rho_v, min=0.0), rs)
+    pres = (torch.clamp(rho_d, min=1.0e-6) * C.R_D + rv * C.R_V) * t
+    diff_v = 2.11e-5 * torch.pow(t / C.T_FREEZE, 1.94) * (101325.0 / pres)
+    b = torch.clamp(0.024 + 7.5e-5 * (t - C.T_FREEZE), min=0.010) / (C.L_V0 * diff_v)
+    ts = t
+    for _ in range(4):  # Newton steps from above converge without overshoot: the balance is convex in T_s
+        ts = ts - (rs - rv - b * (t - ts)) / (rs * (C.L_V0 / (C.R_V * ts * ts) - 1.0 / ts) + b)
+        rs = esat_liquid(ts) / (C.R_V * ts)
+    return ts, torch.clamp((rs - rv) / rs, ONE_MINUS_H_DROP_MIN, 0.75)
 
 
 def init_water_isotope_state(q_n: torch.Tensor) -> WaterIsotopeState:
@@ -388,7 +416,7 @@ def _step_water_isotopes_core(
     z_mid = torch.cumsum(dz_c, dim=0) - 0.5 * dz_c
     z0 = torch.zeros_like(t_sfc)
 
-    a18_eff, ad_eff, a18_l, ad_l = equilibrium_fractionation_factors(temp_c)
+    a18_eff, ad_eff, _, _ = equilibrium_fractionation_factors(temp_c)
     _, _, a18_sfc, ad_sfc = equilibrium_fractionation_factors(t_sfc)
 
     # 1. Water budget of the column [kg m^-2 per step]
@@ -446,6 +474,11 @@ def _step_water_isotopes_core(
     # 3. Below-cloud raindrop factors (Stewart, 1975; Risi et al., 2008)
     h_sub = torch.clamp(rh_sfc, 0.25, 0.98) if rh_sfc is not None else torch.full_like(t_sfc, 0.78)
     one_m_hs = torch.clamp(1.0 - h_sub, min=0.02)
+    # Fractionation sees the humidity and temperature at the drop surface; the empirical f_reevap and f_eq keep `h_sub`
+    t_0 = torch.clamp(temp_c[0], min=160.0)
+    rh_0 = rh_sfc if rh_sfc is not None else h_sub
+    t_drop, one_m_hd = evaporating_drop_surface(t_0, rh_0 * esat_liquid(t_0) / (C.R_V * t_0), rho_d[0])
+    _, _, a18_d, ad_d = equilibrium_fractionation_factors(t_drop)
     rain_rate = torch.clamp(rain_cell, min=0.0)
     f_rain_share = torch.where(precip_m > 1.0e-12, rain_m / torch.clamp(precip_m, min=1.0e-12), z0)
     f_reevap = f_rain_share * torch.clamp(
@@ -499,9 +532,9 @@ def _step_water_isotopes_core(
         # Raindrop <-> sub-cloud vapor exchange: R_drop = a * R_v_new + b * R_cond, solved implicitly so that
         # the isotopes gained by rain are exactly those lost by sub-cloud vapor
         ak = a_l0 * kappa
-        den_s = torch.clamp(1.0 - ak * one_m_hs, min=0.10)
-        gam = (a_l0 * h_sub) / den_s
-        pw = torch.exp(torch.clamp(den_s / (ak * one_m_hs) * ln_fdrop, min=-10.0, max=0.0))
+        den_s = torch.clamp(1.0 - ak * one_m_hd, min=0.10)
+        gam = a_l0 * (1.0 - one_m_hd) / den_s
+        pw = torch.exp(torch.clamp(den_s / (ak * one_m_hd) * ln_fdrop, min=-40.0, max=0.0))
         ex_a = (1.0 - f_eq) * gam * (1.0 - pw) + f_eq * a_l0
         ex_b = (1.0 - f_eq) * pw
         r_sub = (m_new * is_sub * r_new).sum(dim=0) / m_sub
@@ -513,11 +546,11 @@ def _step_water_isotopes_core(
         return r_new, r_cond, f_rain_share * r_drop + (1.0 - f_rain_share) * r_cond, xs[0]
 
     r18, r18_cond, r18_sfc_p, x18_0 = _solve(
-        i18_old, a18_eff, a18_l[0], a18_sfc, k18_ocn, K_KIN_18O_SOIL, KAPPA_DROP_18O, d18o_precip, 0.965, 1.01,
+        i18_old, a18_eff, a18_d, a18_sfc, k18_ocn, K_KIN_18O_SOIL, KAPPA_DROP_18O, d18o_precip, 0.965, 1.01,
         land_src[:2] if land_src is not None else None,
     )
     rd, rd_cond, rd_sfc_p, xd_0 = _solve(
-        id_old, ad_eff, ad_l[0], ad_sfc, K_KIN_D_OVER_18 * k18_ocn, K_KIN_D_OVER_18 * K_KIN_18O_SOIL,
+        id_old, ad_eff, ad_d, ad_sfc, K_KIN_D_OVER_18 * k18_ocn, K_KIN_D_OVER_18 * K_KIN_18O_SOIL,
         KAPPA_DROP_HDO, dd_precip, 0.72, 1.05, land_src[2:] if land_src is not None else None,
     )
 
@@ -827,7 +860,7 @@ def _step_convective_isotopes_core(
     nz = int(q_tot.shape[0])
     dm = torch.clamp(rho_d * dz_c, min=1.0e-12)
     z0 = torch.zeros_like(q_tot[0])
-    a18, ad, a18_l, ad_l = equilibrium_fractionation_factors(t_cond)
+    a18, ad, _, _ = equilibrium_fractionation_factors(t_cond)
     a18_u, ad_u, _, _ = equilibrium_fractionation_factors(t_up)
 
     # 1. Water moved by the updraft in one step, and the number of explicit sub-steps that keeps every layer positive
@@ -848,7 +881,9 @@ def _step_convective_isotopes_core(
     cld = torch.clamp(q_cond - q_out, min=0.0)  # cloud that stays in the layer
     q_v = torch.clamp(q_n - cld, min=0.0)
     qv_pre = torch.clamp(q_v - dq_evap, min=0.0)
-    h_air = torch.clamp(rho_d * qv_pre * C.R_V * t_cond / esat_liquid(t_cond), 0.25, 0.98)
+    h_air = torch.clamp(rho_d * qv_pre * C.R_V * t_cond / esat_liquid(t_cond), 0.25, 0.98)  # only for f_eq
+    t_drop, one_m_hd = evaporating_drop_surface(t_cond, rho_d * qv_pre, rho_d)
+    _, _, a18_d, ad_d = equilibrium_fractionation_factors(t_drop)
 
     def _solve(
         q_iso: torch.Tensor, a_c: torch.Tensor, a_l: torch.Tensor, a_u: torch.Tensor, kappa: float,
@@ -894,14 +929,14 @@ def _step_convective_isotopes_core(
             e = torch.minimum(dq_evap[k] * dm[k], p)
             pr = p - e
             rate = p / float(dt)
-            one_m_h = 1.0 - h_air[k]
+            one_m_h = one_m_hd[k]
             ak = a_l[k] * kappa
             den_s = torch.clamp(1.0 - ak * one_m_h, min=0.10)
             ln_f = torch.log(torch.clamp(pr / torch.clamp(p, min=1.0e-12), min=1.0e-6, max=1.0))
             pw = torch.exp(torch.clamp(den_s / (ak * one_m_h) * ln_f, min=-40.0))
             f_tot = torch.clamp(rate / (rate + RAIN_REEVAP_PREF_KGM2S), max=0.85) * h_air[k]
             f_eq = -torch.expm1(torch.log1p(-f_tot) * dz_c[k] / Z_SUBCLOUD_M)
-            ex_a = f_liq[k] * ((1.0 - f_eq) * (a_l[k] * h_air[k] / den_s) * (1.0 - pw) + f_eq * a_l[k])
+            ex_a = f_liq[k] * ((1.0 - f_eq) * (a_l[k] * (1.0 - one_m_h) / den_s) * (1.0 - pw) + f_eq * a_l[k])
             ex_b = f_liq[k] * (1.0 - f_eq) * pw + (1.0 - f_liq[k])
             xl = ap / torch.clamp(p, min=1.0e-12)
             x1 = (w_v[k] * x_v[k] + xl * (p - pr * ex_b) + pr * (1.0 - ex_a - ex_b)) / torch.clamp(
@@ -916,8 +951,8 @@ def _step_convective_isotopes_core(
         x_new = (q_v * x_new + cld * x_c) / torch.clamp(q_v + cld, min=1.0e-15)
         return (1.0 + x_new) * torch.clamp(q_n, min=0.0), ap / torch.clamp(p, min=1.0e-12)
 
-    q18_new, x18_p = _solve(q_n_18o, a18, a18_l, a18_u, KAPPA_DROP_18O)
-    qd_new, xd_p = _solve(q_n_hdo, ad, ad_l, ad_u, KAPPA_DROP_HDO)
+    q18_new, x18_p = _solve(q_n_18o, a18, a18_d, a18_u, KAPPA_DROP_18O)
+    qd_new, xd_p = _solve(q_n_hdo, ad, ad_d, ad_u, KAPPA_DROP_HDO)
 
     has_p = (torch.clamp(rain_cell, min=0.0) + torch.clamp(snow_cell, min=0.0)) > 1.0e-8
     d18_now = torch.where(has_p, x18_p * 1000.0, d18o_precip)
