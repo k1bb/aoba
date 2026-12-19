@@ -450,6 +450,105 @@ def test_gpu_closure_fluxes_and_convective_kernel_match_pytorch(monkeypatch: pyt
         assert (out_g[i] - out_c[i]).abs().max() < tol
 
 
+# --- Temperature of evaporating raindrops ---
+
+
+def _rho_sat(t: torch.Tensor) -> torch.Tensor:
+    from aoba import constants as C
+    from aoba.thermodynamics import esat_liquid
+
+    return esat_liquid(t) / (C.R_V * t)
+
+
+def _rain_layer(rh: float, evap_frac: float, t: float = 298.15, p: float = 1.0, rho: float = 1.0, dz: float = 500.0):
+    """Arguments of one convective step in which rain `p` [kg m^-2] falls through one layer of humidity `rh`."""
+    one = torch.ones(2, 1, dtype=torch.float64)
+    z0 = torch.zeros(1, dtype=torch.float64)
+    qv = float(rh * _rho_sat(torch.tensor(t, dtype=torch.float64))) / rho
+    e = evap_frac * p / (rho * dz)
+    wf = torch.zeros(11, 2, 1, dtype=torch.float64)
+    wf[0], wf[5], wf[10] = qv, t, t
+    wf[0, 1] += p / (rho * dz)  # the cloud of the upper layer falls out completely
+    wf[6, 1] = wf[7, 1] = p / (rho * dz)
+    wf[8, 1], wf[9, 0] = p, e
+    q_n = qv * one
+    q_n[0] += e
+    rain = z0 + p * (1.0 - evap_frac) / 720.0
+    return wf, q_n, rho * one, dz * one, rain, z0
+
+
+def test_drop_surface_is_in_heat_balance_and_as_warm_as_saturated_air() -> None:
+    from aoba import constants as C
+
+    t = torch.linspace(240.0, 315.0, 76, dtype=torch.float64).unsqueeze(1)
+    rh = torch.linspace(0.0, 1.2, 121, dtype=torch.float64).unsqueeze(0)
+    rs = _rho_sat(t)
+    ts, omh = wi.evaporating_drop_surface(t.expand(76, 121), rs * rh, torch.full((76, 121), 1.1, dtype=torch.float64))
+    rv = torch.minimum(rs * rh, rs)
+    pres = (1.1 * C.R_D + rv * C.R_V) * t
+    heat = (0.024 + 7.5e-5 * (t - C.T_FREEZE)) * (t - ts)
+    vapor = C.L_V0 * 2.11e-5 * (t / C.T_FREEZE) ** 1.94 * (101325.0 / pres) * (_rho_sat(ts) - rv)
+    assert (heat - vapor).abs().max() < 2.0e-4 * heat.max()  # about 1 mK, in dry air of 42 degC
+    wet = rh.squeeze(0) >= 1.0
+    assert torch.equal(ts[:, wet], t.expand(76, 121)[:, wet]) and (omh[:, wet] == wi.ONE_MINUS_H_DROP_MIN).all()
+    assert (ts[:, ~wet] < t).all() and (ts[:, 1:] >= ts[:, :-1]).all()
+    assert (omh <= 1.0 - rh.clamp(max=1.0) + wi.ONE_MINUS_H_DROP_MIN).all()  # more humid than the air seen at T
+    t32, o32 = wi.evaporating_drop_surface(t.float().expand(76, 121), (rs * rh).float(), torch.full((76, 121), 1.1))
+    assert (t32 - ts).abs().max() < 2.0e-3 and (o32 - omh).abs().max() < 1.0e-4
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+def test_saturated_air_keeps_rain_and_vapor_in_equilibrium(dev: str) -> None:
+    """No drop cooling in saturated air: rain formed in equilibrium with the vapor below falls through it unchanged."""
+    from aoba.kernels import can_use_crm_metal, dispatch_water_isotopes_conv_metal
+
+    if dev == "cuda" and not (torch.cuda.is_available() and can_use_crm_metal(torch.ones(2, 8, device=dev))):
+        pytest.skip("GPU kernels unavailable")
+    wf, q_n, rho, dz, rain, z0 = _rain_layer(1.0, 0.0)
+    a18, ad, _, _ = wi.equilibrium_fractionation_factors(wf[10, 1])
+    iso = []
+    for a, rv in ((a18, 0.988), (ad, 0.914)):
+        w = wf[0] * rv
+        w[1] += wf[7, 1] * rv * (a - 1.0)
+        iso.append(w)
+    a = [*iso, z0, z0, z0, z0, z0, q_n, rho, dz, rain, z0, wf]
+    if dev == "cpu":
+        out = wi._step_convective_isotopes_core(*a, 720.0)
+    else:
+        out = dispatch_water_isotopes_conv_metal(*[x.float().to(dev) for x in a], 720.0)
+    tol = 1.0e-9 if dev == "cpu" else 2.0e-3
+    for i, (al, rv) in enumerate(((a18, 0.988), (ad, 0.914))):
+        assert abs(float(out[2 + i]) - 1000.0 * (float(al) * rv - 1.0)) < tol
+        assert abs(1000.0 * (float(out[i][0] / q_n[0, 0]) - rv)) < tol
+
+
+@pytest.mark.parametrize("rh", [0.5, 0.8, 0.97])
+def test_rain_evaporation_matches_the_drop_diffusion_equations(rh: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Integrate the diffusive loss of light and heavy water from one drop in air that the rain does not change."""
+    monkeypatch.setattr(wi, "RAIN_REEVAP_PREF_KGM2S", 1.0e12)  # without the empirical equilibration
+    wf, q_n, rho, dz, rain, z0 = _rain_layer(rh, 0.2, p=1.0e-5)
+    rv = (0.988, 0.914)
+    r0 = (0.995, 0.96)  # rain leaving the upper layer
+    _, _, a18, ad = wi.equilibrium_fractionation_factors(wf[10, 1])
+    iso = []
+    for a, v, r in zip((a18, ad), rv, r0):
+        w = wf[0] * v
+        w[1] = (wf[0, 1] - wf[7, 1]) * r / a + wf[7, 1] * r
+        iso.append(w)
+    out = wi._step_convective_isotopes_core(*iso, z0, z0, z0, z0, z0, q_n, rho, dz, rain, z0, wf, 720.0)
+    t = wf[10, 0]
+    ts, _ = wi.evaporating_drop_surface(t, rh * _rho_sat(t), rho[0])
+    rs, rva = float(_rho_sat(ts)), float(rh * _rho_sat(t))
+    _, _, b18, bd = wi.equilibrium_fractionation_factors(ts)
+    for i, (al, k) in enumerate(((float(b18), wi.KAPPA_DROP_18O), (float(bd), wi.KAPPA_DROP_HDO))):
+        m, mi, n = 1.0, r0[i], 20000
+        for _ in range(n):
+            dm = 0.2 / n
+            mi -= dm * (rs * (mi / m) / al - rva * rv[i]) / (k * (rs - rva))
+            m -= dm
+        assert abs(float(out[2 + i]) - 1000.0 * (mi / m - 1.0)) < 0.02
+
+
 # --- Land water stores -------------------------------------------------------------------------------------------------
 
 def _land_host(n_steps: int = 12, nc: int = 240, dev: str = "cpu", seed: int = 3):
