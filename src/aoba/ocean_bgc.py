@@ -65,15 +65,15 @@ from aoba.surface import _kahan_add
 # ---------------------------------------------------------------------------
 # 1. FlexPFT Optimality & Ecosystem Constants (Sasai et al., 2022, Table 1; Smith et al., 2016)
 # ---------------------------------------------------------------------------
-FLEXPFT_MU_MAX_D: float = 3.55         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
+FLEXPFT_MU_MAX_D: float = 4.15         # Community-mean potential max growth rate mu_max [d^-1] (Sasai et al., 2022)
 FLEXPFT_V0_HAT_D: float = 3.30         # Potential max N uptake rate V_hat_0 [mol N (mol C)^-1 d^-1]
-FLEXPFT_A0_HAT: float = 9.0            # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
+FLEXPFT_A0_HAT: float = 14.5           # Potential max N affinity A_hat_0 [m^3 (mmol N)^-1 d^-1]
 FLEXPFT_ALPHA_I: float = 0.68          # Chl-specific initial P-I slope [m^2 W^-1 (g Chl)^-1 mol C d^-1]
 FLEXPFT_Q_S: float = 0.0195            # Structural minimum N:C cell quota Q_s = Q_0 / 2 [mol N (mol C)^-1]
 FLEXPFT_ZETA_N: float = 0.60           # Respiratory cost of inorganic N assimilation [mol C (mol N)^-1]
 FLEXPFT_ZETA_CHL: float = 0.60         # Biosynthetic cost of chlorophyll [mol C (g Chl)^-1] (Pahlow et al., 2013)
 FLEXPFT_RM_CHL_D: float = 0.05         # Chlorophyll maintenance respiration rate R_M^Chl [d^-1]
-FLEXPFT_THETA_MAX: float = 1.0         # Physiological cap on chloroplast Chl:C [g Chl (mol C)^-1]
+FLEXPFT_THETA_MAX: float = 1.38        # Physiological cap on chloroplast Chl:C [g Chl (mol C)^-1]
 FLEXPFT_EA_J_MOL: float = 3.2e4        # Arrhenius activation energy E_a (Eppley 1972 Q10 ~ 1.58) [J mol^-1]
 FLEXPFT_T_REF_K: float = 293.15        # Reference temperature T_ref = 20 C [K]
 R_GAS_J_MOL_K: float = 8.314462618     # Universal gas constant R [J mol^-1 K^-1]
@@ -85,15 +85,15 @@ PAR_FRAC_SW: float = 0.43              # PAR fraction of net surface shortwave i
 
 # NPZD food-web & detritus export parameters (Aumont et al., 2015; Sasai et al., 2022)
 ZOO_G_MAX_D: float = 1.0               # Max zooplankton grazing rate at T_ref [d^-1]
-ZOO_K_GRAZE: float = 0.54              # Holling Type III half-saturation biomass [mmol N m^-3]
+ZOO_K_GRAZE: float = 0.68              # Holling Type III half-saturation biomass [mmol N m^-3]
 ZOO_ASSIM_EFF: float = 0.70            # Zooplankton N assimilation efficiency [-]
 ZOO_EXCR_D: float = 0.07               # Zooplankton linear excretion to NO3/DIC [d^-1]
 ZOO_MORT_QUAD_D: float = 0.28          # Zooplankton quadratic mortality to detritus [(mmol N m^-3)^-1 d^-1]
 PHY_MORT_LIN_D: float = 0.015          # Phytoplankton linear mortality [d^-1]
 PHY_MORT_QUAD_D: float = 0.05          # Phytoplankton quadratic aggregation mortality [(mmol N m^-3)^-1 d^-1]
-DET_REMIN_D: float = 0.160             # Detritus remineralization rate at T_ref (z* ~ 160 m) [d^-1]
+DET_REMIN_D: float = 0.180             # Detritus remineralization rate at T_ref (z* ~ 160 m) [d^-1]
 DET_W_SINK_M_D: float = 12.0           # Particulate detritus sinking speed [m d^-1]
-F_DET_EXPORT: float = 0.38             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
+F_DET_EXPORT: float = 0.34             # Fraction of phytoplankton mortality & sloppy grazing entering sinking POC vs rapid microbial DOM recycling [-] (Aumont et al., 2015)
 R_CN_ZOO: float = 106.0 / 16.0         # Zooplankton C:N Redfield stoichiometry (6.625 mol C / mol N)
 RAIN_RATIO_CACO3: float = 0.07         # CaCO3 : POC export rain ratio (Aumont et al., 2015; Orr et al., 2017)
 
@@ -122,7 +122,7 @@ FE_GLOBAL_MEAN: float = 0.60           # Deep ocean ligand-buffered dissolved Fe
 
 # 3D Dissolved Iron (Fe) cycle constants (Parekh et al., 2004; Moore et al., 2004; Aumont et al., 2015)
 R_FE_TO_C: float = 0.0045              # Phytoplankton Fe:C stoichiometry [umol Fe / mmol C] (= 4.5 umol Fe : 1 mol C)
-FE_HALF_SAT_NM: float = 0.38           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
+FE_HALF_SAT_NM: float = 0.24           # Michaelis-Menten Fe half-saturation for phytoplankton growth [nM]
 FE_LIGAND_NM: float = 0.35             # Strong Fe-binding ligand concentration protecting Fe from scavenging [nM]
 FE_SCAV_EXCESS_D: float = 0.045        # Scavenging rate acting on free uncomplexed Fe' [d^-1]
 FE_SCAV_BG_D: float = 0.00045          # Background particle/colloidal Fe scavenging [d^-1]
@@ -840,7 +840,7 @@ def _bgc_ecosystem_core(
     mu_fl, q_quota, theta_hat, f_v, f_temp = compute_flexpft_rates(no3, par_layer, temp_k, wet_cf)
     p_pos = torch.clamp(phy, min=0.0) * wet_cf
     fe_pos = torch.clamp(fe, min=0.0) * wet_cf
-    fe_k_eff = FE_HALF_SAT_NM * (0.65 + 0.35 * (p_pos / (p_pos + 0.25)))
+    fe_k_eff = FE_HALF_SAT_NM * (0.45 + 0.55 * (p_pos / (p_pos + 0.25)))
     f_fe_3d = fe_pos / (fe_pos + fe_k_eff)
     mu_fl = mu_fl * f_fe_3d
     c_to_n_up = torch.clamp(1.0 / q_quota, max=15.5)  # Bounded optimal uptake C:N [mol C (mol N)^-1] (Martiny et al., 2013)
@@ -887,7 +887,7 @@ def _bgc_ecosystem_core(
     dc_remin = f_remin * dc_pos
 
     # Update nitrogen pools with rapid upper-ocean microbial-loop DOM recycling (EXACT sum(dno3 + dphy + dzoo + ddet_n) == 0!)
-    f_det_exp = 0.18 + (F_DET_EXPORT - 0.18) * (p_pos / (p_pos + 0.25))
+    f_det_exp = 0.30 + max(F_DET_EXPORT - 0.30, 0.0) * (p_pos / (p_pos + 0.25))
     dn_mort_det = f_det_exp * dn_pmort
     dn_fecal_tot = (1.0 - ZOO_ASSIM_EFF) * dn_graze
     dn_fecal_det = f_det_exp * dn_fecal_tot
@@ -1058,11 +1058,11 @@ def _bgc_ecosystem_core(
     lit_k = (i_top * att_fac > i_thresh_c) & (i_sfc.unsqueeze(0) > 1.0e-6)
     chln_prev = torch.where(
         (p_pos > 1.0e-5) & (chl_raw > 0.0),
-        torch.clamp(chl_raw / torch.clamp(p_pos, min=1.0e-5), min=0.03, max=3.5),
+        torch.clamp(chl_raw / torch.clamp(p_pos, min=1.0e-5), min=0.03, max=4.2),
         torch.full_like(p_pos, 1.05),
     )
     f_c_chl = torch.clamp(1.0 - FLEXPFT_Q_S / q_quota - f_v, min=0.08, max=0.95)
-    chln_tgt = torch.clamp((f_c_chl * theta_hat) / q_quota, min=0.03, max=3.5)
+    chln_tgt = torch.clamp((f_c_chl * theta_hat) / q_quota, min=0.03, max=4.2)
     a_chl = -torch.expm1(-torch.clamp(torch.clamp(mu_fl, min=0.35) * dt_day, min=0.0, max=10.0))
     chln_day = (1.0 - a_chl) * chln_prev + a_chl * chln_tgt
     chln_night = chln_prev * torch.exp(-0.05 * f_temp * dt_day)

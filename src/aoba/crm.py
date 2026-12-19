@@ -1504,10 +1504,10 @@ def step_crm_physics_and_dynamics(
                     return xb.std(dim=(-2, -1), keepdim=True, unbiased=False)
                 return xa.std(dim=(-2, -1), keepdim=True, unbiased=False)
 
-            target_std = torch.clamp(1.2 * f_gz * th_star, max=0.80)
+            target_std = torch.clamp(1.6 * f_gz * th_star, max=1.10)
             cur_std = _local_2x2_std(crm.theta_m[0:1])
             sigma_th = torch.clamp(target_std - cur_std, min=0.0)
-            target_qv_std = torch.clamp(0.8 * f_gz * qv_star, max=1.5e-3)
+            target_qv_std = torch.clamp(1.2 * f_gz * qv_star, max=2.0e-3)
             cur_qv_std = _local_2x2_std(crm.q_v[0:1])
             sigma_qv = torch.clamp(target_qv_std - cur_qv_std, min=0.0)
             k_pbl = min(8, nz)
@@ -1542,7 +1542,7 @@ def step_crm_physics_and_dynamics(
             k_w_hi = min(5, k_pbl)
             if k_w_hi > 1:
                 w_cur_std = crm.w[1:k_w_hi].std(dim=(-2, -1), keepdim=True, unbiased=False)
-                sigma_w = torch.clamp(0.22 * f_gz * w_star - w_cur_std, min=0.0)
+                sigma_w = torch.clamp(0.35 * f_gz * w_star - w_cur_std, min=0.0)
                 w_pert = sigma_w * eta_unit[1:k_w_hi]
                 w_pert = w_pert - w_pert.mean(dim=(-2, -1), keepdim=True)
                 crm.w[1:k_w_hi].add_(w_pert)

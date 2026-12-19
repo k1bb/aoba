@@ -146,7 +146,7 @@ def _compute_dust_emission_sub_core(
         clay_eff = torch.clamp(clay_f, 0.03, 0.20)
         alpha_salt: float | torch.Tensor = (
             _DUST_ALPHA_SALT
-            * (0.22 + 0.95 * torch.pow((clay_eff - 0.03) / 0.17, 1.30))
+            * (0.06 + 0.95 * torch.pow((clay_eff - 0.03) / 0.17, 1.30))
             * torch.exp(-3.5 * torch.clamp(clay_f - 0.22, min=0.0))
         )
     else:

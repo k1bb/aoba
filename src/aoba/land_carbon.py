@@ -499,7 +499,7 @@ def _sync_lai_and_shed_excess_leaf(
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
     h_herb_cur = 0.05 + 0.35 * (lai_cur_pos / (lai_cur_pos + 1.5))
     h_from_wood = h_herb_cur + torch.pow(
-        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.045 * f_crown_h, min=1.0e-3),
+        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.024 * f_crown_h, min=1.0e-3),
         1.0 / 1.70,
     )
     h_tgt = torch.minimum(bio.h_canopy, h_from_wood)
@@ -558,13 +558,16 @@ def step_land_carbon_and_fire(
     crm_dx_m: float = 4000.0,
     fluvial_c_leach_frac: float = 0.0,
     f_crop: torch.Tensor | None = None,
+    slow_carbon_accel: float = 1.0,
 ) -> None:
     """Advance terrestrial C-N pools, 5-layer soil/permafrost C & N, & MAML SPITFIRE wildfire by `dt` [s]."""
     dtype = lc.c_leaf.dtype
     dev = lc.c_leaf.device
     is_land = (surf_type == SURF_LAND).to(dtype)
     _ensure_nitrogen_fields(lc, is_land)
+    slow_acc = max(float(slow_carbon_accel), 1.0)
     dt_yr = dt / SEC_PER_YEAR
+    dt_yr_slow = dt_yr * slow_acc
     inv_dt = 1.0 / max(dt, 1.0)
 
     from aoba.kernels import dispatch_land_carbon_cn_fire_metal, get_active_gpu_backend
@@ -725,6 +728,7 @@ def step_land_carbon_and_fire(
             crm_dx_m=float(crm_dx_m),
             soil_porosity=float(SOIL_POROSITY),
             fire_accum_comp_io=fa_comp_io,
+            slow_carbon_accel=slow_acc,
         )
 
         # Unpack updated pools & diagnostics (skip rebinding when persistent row views are active)
@@ -904,7 +908,7 @@ def step_land_carbon_and_fire(
     tau_wood_eff = TAU_WOOD_YR * (0.55 + 0.45 * f_mst_root)
     f_turn_l = -torch.expm1(-dt_yr / tau_leaf_eff)
     f_turn_r = -math.expm1(-dt_yr / TAU_ROOT_YR)
-    f_turn_w = -torch.expm1(-dt_yr / tau_wood_eff)
+    f_turn_w = -torch.expm1(-dt_yr_slow / tau_wood_eff)
 
     # 3b. Stocker CN-Model Optimal Leaf N Demand, Soil Solute-Transport N Uptake & FUN/Houlton BNF
     u_don = torch.zeros_like(pos_in)
@@ -1052,7 +1056,7 @@ def step_land_carbon_and_fire(
 
     npp_eff = gpp - ra_eff
     in_leaf = in_l_pos - neg_capped * (lc.c_leaf / live_tot)
-    in_wood = in_w_pos - neg_capped * (lc.c_wood / live_tot)
+    in_wood = in_w_pos * slow_acc - neg_capped * (lc.c_wood / live_tot)
     in_root = in_r_pos - neg_capped * (lc.c_root / live_tot)
 
     # Apply carbon growth & turnover with Neumaier/Kahan summation
@@ -1074,30 +1078,32 @@ def step_land_carbon_and_fire(
     # 4. Litter & Vertically Resolved 5-Layer Soil / Permafrost C & N Decomposition (Koven et al., 2013)
     env0 = env_soil[0]
     k_lf = -torch.expm1(-torch.clamp((dt_yr / TAU_LIT_FAST_YR) * env0, max=20.0))
-    k_ls = -torch.expm1(-torch.clamp((dt_yr / TAU_LIT_SLOW_YR) * env0, max=20.0))
+    k_ls = -torch.expm1(-torch.clamp((dt_yr_slow / TAU_LIT_SLOW_YR) * env0, max=20.0))
     dec_lf = k_lf * torch.clamp(c_lit_fast_m, min=0.0)
     dec_ls = k_ls * torch.clamp(c_lit_slow_m, min=0.0)
+    dec_ls_1x = dec_ls / slow_acc
     c_lit_fast_1, lf_comp = _kahan_add(c_lit_fast_m, -dec_lf, lf_comp)
     c_lit_slow_1, ls_comp = _kahan_add(c_lit_slow_m, -dec_ls, ls_comp)
 
-    rh_lit_kg = (1.0 - HUMIF_FRAC_FAST) * dec_lf + (1.0 - HUMIF_FRAC_SLOW) * dec_ls
-    humif_in = HUMIF_FRAC_FAST * dec_lf + HUMIF_FRAC_SLOW * dec_ls
+    rh_lit_kg = (1.0 - HUMIF_FRAC_FAST) * dec_lf + (1.0 - HUMIF_FRAC_SLOW) * dec_ls_1x
+    humif_in = HUMIF_FRAC_FAST * dec_lf + HUMIF_FRAC_SLOW * dec_ls_1x
+    humif_soil = humif_in * slow_acc
 
     d_soil_in = torch.zeros_like(lc.c_soil)
-    d_soil_in[0] = 0.70 * humif_in
-    d_soil_in[1] = 0.30 * humif_in
+    d_soil_in[0] = 0.70 * humif_soil
+    d_soil_in[1] = 0.30 * humif_soil
 
     depth_fac = torch.exp(-z_mid / SOIL_Z_TAU_M)
-    k_soil = -torch.expm1(-torch.clamp((dt_yr / TAU_SOIL_BASE_YR) * depth_fac * env_soil, max=20.0))
+    k_soil = -torch.expm1(-torch.clamp((dt_yr_slow / TAU_SOIL_BASE_YR) * depth_fac * env_soil, max=20.0))
     c_soil_m, soil_comp = _kahan_add(lc.c_soil, d_soil_in, lc.c_soil_comp)
     dec_soil = k_soil * torch.clamp(c_soil_m, min=0.0)
     c_soil_1, soil_comp = _kahan_add(c_soil_m, -dec_soil, soil_comp)
-    rh_soil_kg = dec_soil.sum(dim=0)
+    rh_soil_kg = dec_soil.sum(dim=0) / slow_acc
 
     # Conservative vertical cryoturbation / bioturbation mixing across the 5 soil layers
     c_conc = torch.clamp(c_soil_1, min=0.0) / dz
     dz_int = 0.5 * (dz[:-1] + dz[1:])
-    f_mix = -(SOIL_CRYO_DIFF_M2_YR * dt_yr) * (c_conc[1:] - c_conc[:-1]) / dz_int
+    f_mix = -(SOIL_CRYO_DIFF_M2_YR * dt_yr_slow) * (c_conc[1:] - c_conc[:-1]) / dz_int
     f_cap = 0.25 * torch.minimum(torch.clamp(c_soil_1[:-1], min=0.0), torch.clamp(c_soil_1[1:], min=0.0))
     f_mix = torch.clamp(f_mix, -f_cap, f_cap)
     z_row = torch.zeros_like(c_soil_1[0:1])
@@ -1108,17 +1114,18 @@ def step_land_carbon_and_fire(
     if enable_nitrogen:
         n_leaf_1, nl_comp = _kahan_add(lc.n_leaf, n_in_leaf - n_minz_l - nturn_l_tot, lc.n_leaf_comp)
         n_root_1, nr_comp = _kahan_add(lc.n_root, n_in_root - n_minz_r - nturn_r_tot, lc.n_root_comp)
-        n_wood_1, nw_comp = _kahan_add(lc.n_wood, n_in_wood - n_minz_w - nturn_w_tot, lc.n_wood_comp)
+        n_wood_1, nw_comp = _kahan_add(lc.n_wood, (n_in_wood - n_minz_w) * slow_acc - nturn_w_tot, lc.n_wood_comp)
 
         n_lf_m, nlf_comp = _kahan_add(lc.n_lit_fast, nturn_l_lit + nturn_r_lit, lc.n_lit_fast_comp)
         n_ls_m, nls_comp = _kahan_add(lc.n_lit_slow, nturn_w_tot, lc.n_lit_slow_comp)
         dec_nlf = k_lf * torch.clamp(n_lf_m, min=0.0)
         dec_nls = k_ls * torch.clamp(n_ls_m, min=0.0)
+        dec_nls_1x = dec_nls / slow_acc
         n_lf_1, nlf_comp = _kahan_add(n_lf_m, -dec_nlf, nlf_comp)
         n_ls_1, nls_comp = _kahan_add(n_ls_m, -dec_nls, nls_comp)
 
         # Litter N released -> humified soil organic N (targeting CN_SOIL_TARGET) + mineral N net flux
-        n_lit_rel = torch.clamp(dec_nlf - u_don, min=0.0) + dec_nls
+        n_lit_rel = torch.clamp(dec_nlf - u_don, min=0.0) + dec_nls_1x
         n_humif_target = humif_in / CN_SOIL_TARGET
         # If litter N < target, immobilize from available n_min (after uptake) without going negative
         n_min_post_up = torch.clamp(lc.n_min - u_soil, min=0.0) * is_land
@@ -1126,19 +1133,20 @@ def step_land_carbon_and_fire(
         n_immob = torch.minimum(n_immob_need, 0.5 * n_min_post_up)
         n_humif_actual = torch.where(n_lit_rel >= n_humif_target, n_humif_target, n_lit_rel + n_immob)
         n_min_from_lit = n_lit_rel - n_humif_actual  # Positive = mineralization, negative = -n_immob
+        n_humif_soil = n_humif_actual * slow_acc
 
         d_nsoil_in = torch.zeros_like(lc.n_soil)
-        d_nsoil_in[0] = 0.70 * n_humif_actual
-        d_nsoil_in[1] = 0.30 * n_humif_actual
+        d_nsoil_in[0] = 0.70 * n_humif_soil
+        d_nsoil_in[1] = 0.30 * n_humif_soil
 
         n_soil_m, nsoil_comp = _kahan_add(lc.n_soil, d_nsoil_in, lc.n_soil_comp)
         dec_nsoil = k_soil * torch.clamp(n_soil_m, min=0.0)
         n_soil_1, nsoil_comp = _kahan_add(n_soil_m, -dec_nsoil, nsoil_comp)
-        n_min_from_soil = dec_nsoil.sum(dim=0)
+        n_min_from_soil = dec_nsoil.sum(dim=0) / slow_acc
 
         # Conservative cryoturbation mixing of 5-layer soil N
         n_conc = torch.clamp(n_soil_1, min=0.0) / dz
-        fn_mix = -(SOIL_CRYO_DIFF_M2_YR * dt_yr) * (n_conc[1:] - n_conc[:-1]) / dz_int
+        fn_mix = -(SOIL_CRYO_DIFF_M2_YR * dt_yr_slow) * (n_conc[1:] - n_conc[:-1]) / dz_int
         fn_cap = 0.25 * torch.minimum(torch.clamp(n_soil_1[:-1], min=0.0), torch.clamp(n_soil_1[1:], min=0.0))
         fn_mix = torch.clamp(fn_mix, -fn_cap, fn_cap)
         dn_mix = (torch.cat([z_row, fn_mix], dim=0) - torch.cat([fn_mix, z_row], dim=0)) * is_land.unsqueeze(0)

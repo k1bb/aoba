@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 27  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 28  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -716,14 +716,16 @@ def apply_exact_conservation_closure(
     th_l = t_li0 / ex_safe
 
     k_pbl_d = min(2, max(int(th_e.shape[0]) - 1, 0))
+    k_pbl_ent = min(5, max(int(th_e.shape[0]) - 1, 0))
     w_star_c = torch.pow(1000.0 * torch.clamp(buoy_s, min=0.0), 1.0 / 3.0)
     dth_therm = torch.clamp(2.1 * w_star_c, min=0.0, max=3.2)
     f_deep_pbl = torch.clamp((w_star_c - 0.85) / 0.85, min=0.0, max=1.0)
     evap_pos = torch.clamp(evap, min=0.0)
     dq_therm_cap = torch.minimum(torch.full_like(qv0[0], 2.5e-3), 0.35 * torch.clamp(qv0[0], min=0.0))
     dq_evap_th = 1.8 * evap_pos / (torch.clamp(rho_d[0], min=0.1) * torch.clamp(w_star_c, min=0.25))
-    dq_grad_th = 0.55 * torch.clamp(qv0[0] - qv0[k_pbl_d], min=0.0) * torch.clamp(w_star_c / 1.2, min=0.0, max=1.0)
-    dq_therm = torch.minimum(torch.clamp(torch.maximum(dq_evap_th, dq_grad_th), min=0.0), dq_therm_cap)
+    dq_grad_th = 0.80 * torch.clamp(qv0[0] - qv0[k_pbl_ent], min=0.0) * torch.clamp(w_star_c / 1.0, min=0.0, max=1.0)
+    dq_cbl_th = 0.08 * torch.clamp(qv0[0], min=0.0) * f_deep_pbl
+    dq_therm = torch.minimum(torch.clamp(torch.maximum(torch.maximum(dq_evap_th, dq_grad_th), dq_cbl_th), min=0.0), dq_therm_cap)
     pbl_therm_prof = torch.clamp(
         1.0 - (ex0 - exner) / ((0.035 + 0.040 * f_deep_pbl).unsqueeze(0) * ex0),
         min=0.0,
@@ -806,6 +808,8 @@ def apply_exact_conservation_closure(
             0.70 * cape_true.unsqueeze(0),
         )
         m_raw_base = m_max * s_conv[:-1] * col_rh_plume.unsqueeze(0) * buoy_int_eff * deep_pen_gate * int_active
+        f_cbl_trig = torch.clamp((w_star_c - 1.15) / 0.65, min=0.0, max=1.0)
+        cbl_trig_floor = 0.38 * f_cbl_trig * cape_true
         th_l_eff = th_l + 0.55 * dth_therm_prof
         th_l_eff[: k_pbl_d + 1] = th_l_eff[: k_pbl_d + 1] + 0.55 * dth_e_pbl
         th_env = t_post_ls / ex_safe
@@ -845,6 +849,7 @@ def apply_exact_conservation_closure(
         col_rh_plume = _rep1(col_rh_plume)
         w_dry_ft_col = _rep1(w_dry_ft_col)
         w_star_c = _rep1(w_star_c)
+        cbl_trig_floor = _rep1(cbl_trig_floor) if has_multi_nz else _rep1(torch.zeros_like(w_star_c))
         pbl_gate = _rep2(pbl_gate)
         pbl_gate_pl = _rep2(pbl_gate_pl)
         lfc_gate = _rep2(lfc_gate)
@@ -891,7 +896,8 @@ def apply_exact_conservation_closure(
 
     if has_multi_nz:
         rp1_lim = 5.0 * torch.tanh(rp1_s[:-1] / 5.0)
-        m_raw_all = m_raw_base * torch.sigmoid(rp1_lim - trig_off.unsqueeze(0))
+        sig_trig = torch.maximum(torch.sigmoid(rp1_lim - trig_off.unsqueeze(0)), cbl_trig_floor.unsqueeze(0))
+        m_raw_all = m_raw_base * sig_trig
         h_raw = torch.tanh(rp0_s[:-1] * 0.25)
         h_up_scale = 0.65 + 0.35 * pbl_gate[:-1]
         h_dn_scale = 0.02 + 0.65 * f_trop_dn[:-1] + 0.53 * pbl_gate[:-1]
@@ -1133,11 +1139,11 @@ def apply_exact_conservation_closure(
     lam_auto = om_cld * 1.65 * (-torch.expm1(-(r_c2 * r_c2))) + (1.0 - om_cld) * 0.34 * (-torch.expm1(-r_c2))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0220 * (1.0 - 0.85 * inv_fac)
+    lam_liq_base = 0.0245 * (1.0 - 0.85 * inv_fac)
     if nz_tr > 0:
-        lam_liq_base[0] = 0.0080
+        lam_liq_base[0] = 0.0085
     w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)
-    lam_ice_base = 0.068 - 0.018 * w_moist_anvil
+    lam_ice_base = 0.074 - 0.018 * w_moist_anvil
     lam_base = om_cld * lam_liq_base + (1.0 - om_cld) * lam_ice_base + 0.045 * (4.0 * om_cld * (1.0 - om_cld))
     lam_tot = alpha_nn * (lam_base + lam_auto)
     f_fall = s_conv * (-torch.expm1(-(dt / 720.0) * lam_tot))
@@ -1173,20 +1179,27 @@ def apply_exact_conservation_closure(
     qp_new = torch.where(in_conv, qp_conv, qp0)
     p_fall = dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)
 
+    w_low_cld = torch.clamp((ex_safe - 0.895 * ex0_tr) / (0.035 * ex0_tr), min=0.0, max=1.0) * om_cld
     f_cld_rad_raw = s_conv * torch.sigmoid(rp[7] - 1.5)
-    q_cld_half = 5.5e-6 * om_cld + 1.10e-5 * (1.0 - om_cld)
+    q_cld_half = 3.0e-6 * om_cld + 8.5e-6 * (1.0 - om_cld)
     f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + q_cld_half))
-    f_cld_scale = 6.0e2 * om_cld + 5.5e2 * (1.0 - om_cld)
-    q_fl_thr = 2.5e-6 * om_cld + 6.5e-6 * (1.0 - om_cld)
+    f_cld_scale = (8.8e2 + 3.2e2 * w_low_cld) * om_cld + 6.8e2 * (1.0 - om_cld)
+    q_fl_thr = 1.6e-6 * om_cld + 4.8e-6 * (1.0 - om_cld)
     f_cld_floor = torch.where(q_cld > q_fl_thr, torch.clamp(q_cld * f_cld_scale, min=0.0, max=1.0), torch.zeros_like(q_cld))
     f_cld_inv = (
-        0.78
-        * torch.clamp(2.0 * inv_fac, min=0.0, max=1.0)
-        * torch.clamp((qc_new - 1.5e-6) / 1.0e-5, min=0.0, max=1.0)
+        0.86
+        * torch.clamp(2.2 * inv_fac, min=0.0, max=1.0)
+        * torch.clamp((qc_new - 1.0e-6) / 8.0e-6, min=0.0, max=1.0)
+    )
+    f_cld_cu = (
+        0.52
+        * w_low_cld
+        * torch.clamp((rh_tr - 0.80) / 0.16, min=0.0, max=1.0)
+        * torch.clamp(q_cld / 3.5e-6, min=0.0, max=1.0)
     )
     f_cld_pred = torch.where(
         in_conv,
-        torch.maximum(torch.maximum(f_cld_nn, f_cld_floor), f_cld_inv),
+        torch.maximum(torch.maximum(torch.maximum(f_cld_nn, f_cld_floor), f_cld_inv), f_cld_cu),
         torch.zeros_like(f_cld_nn),
     )
     rh_evap_gate = torch.clamp((qv_new / torch.clamp(qs_eq, min=1.0e-7) - 0.85) / 0.15, min=0.0, max=1.0)

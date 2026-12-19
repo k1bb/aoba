@@ -641,14 +641,16 @@ def _land_isotope_sources(
     x_snw = torch.where(w0[1] + snow > 1.0e-12, x_snw, x_precip)
 
     # Soil evaporation R_e = A (1 + X) - B (1 + X_0); m_rem is the water of the top layer that is left behind
-    m_rem = torch.clamp(w0[2] - up[0] - e_soil, min=0.0)
-    m_top = m_rem + e_soil
-    s_soil, b_soil = _craig_gordon_flux(e_soil, m_rem, x_land[2], torch.clamp(h_sfc, 0.25, 0.94), alpha, k_soil)
-    s_soil = torch.where(is_ice, e_soil * x_snw, s_soil)
-    b_soil = torch.where(is_ice, torch.zeros_like(e_soil), b_soil)
+    e_soil_p = torch.clamp(e_soil, min=0.0)
+    dew_soil = e_soil_p - e_soil
+    m_rem = torch.clamp(w0[2] - up[0] - e_soil_p, min=0.0)
+    m_top = m_rem + e_soil_p
+    s_soil, b_soil = _craig_gordon_flux(e_soil_p, m_rem, x_land[2], torch.clamp(h_sfc, 0.25, 0.94), alpha, k_soil)
+    s_soil = torch.where(is_ice, e_soil_p * x_snw, s_soil)
+    b_soil = torch.where(is_ice, torch.zeros_like(e_soil_p), b_soil)
 
     e_can_p, e_snw_p, e_oth_p = (torch.clamp(e, min=0.0) for e in (e_can, e_snw, e_oth))
-    dew = (e_can_p - e_can) + (e_snw_p - e_snw) + (e_oth_p - e_oth) + dew_g
+    dew = (e_can_p - e_can) + (e_snw_p - e_snw) + (e_oth_p - e_oth) + dew_soil + dew_g
     s = (
         e_can_p * x_can + e_snw_p * x_snw + (up * x_land[2:2 + ns]).sum(dim=0) + e_oth_p * x_land[nl - 1]
         + s_soil - (alpha_dew - 1.0) * dew
@@ -658,7 +660,7 @@ def _land_isotope_sources(
         s, b = s + lake["s"], b + lake["b"]
     return dict(
         s=s, b=b, x_can=x_can, x_snw=x_snw, e_can=e_can, e_snw=e_snw,
-        s_soil=s_soil, b_soil=b_soil, m_top=m_top, m_rem=m_rem, alpha_dew=alpha_dew,
+        s_soil=s_soil, b_soil=b_soil, m_top=m_top, m_rem=m_rem, dew_soil=dew_soil, alpha_dew=alpha_dew,
     )
 
 
@@ -727,7 +729,7 @@ def _land_isotope_update(
     m = torch.cat([(w0[2:3] - up[:1] - e_soil), w0[3:2 + ns] - up[1:], w0[nl - 1:]], dim=0)
     m = torch.where(is_ice, w0[2:], torch.clamp(m, min=0.0))
     an = m * x_land[2:]
-    evaporated = src["m_top"] * x_land[2] - (src["s_soil"] - src["b_soil"] * x_0)
+    evaporated = src["m_top"] * x_land[2] - (src["s_soil"] - src["b_soil"] * x_0) + src["dew_soil"] * x_dew
     an = torch.cat([torch.where(is_ice, an[:1], evaporated.unsqueeze(0)), an[1:]], dim=0)
 
     # Downward flux through the top of soil layers 1..N_SOIL and of the aquifer, from the host's layer budgets
@@ -773,8 +775,8 @@ def _lake_isotope_sources(
     """
     w1, p, e, frozen = inland_water[0], inland_water[1], inland_water[2], inland_water[4] > 0.5
     e_pos, dew = torch.clamp(e, min=0.0), torch.clamp(-e, min=0.0)
-    dx = p * (x_precip - x_lake[0]) / torch.clamp(w1 + e, min=1.0e-6)
-    dx = torch.where(w1 + e > 1.0e-6, dx, torch.zeros_like(dx))
+    m_lk_p = torch.maximum(w1 + e_pos, p)
+    dx = torch.where(m_lk_p > 1.0e-6, p * (x_precip - x_lake[0]) / torch.clamp(m_lk_p, min=1.0e-6), torch.zeros_like(p))
     x = x_lake[0] + dx
     s, b = _craig_gordon_flux(e_pos, w1, x, torch.clamp(h_lake, 0.05, 0.94), alpha, k_open)
     s, b = torch.where(frozen, e_pos * x, s), torch.where(frozen, torch.zeros_like(b), b)
@@ -812,7 +814,8 @@ def _inland_isotope_update(
 
     # Lake: evaporation and dew, then inflow
     x_e = lake["x"]
-    dx = torch.where(w1 > 1.0e-6, (e * x_e - (lake["s"] - lake["b"] * x_0)) / torch.clamp(w1, min=1.0e-6), 0.0 * w1)
+    den_lk = torch.clamp(w1 + torch.clamp(-e, min=0.0), min=1.0e-6)
+    dx = torch.where(w1 > 1.0e-6, (e * x_e - (lake["s"] - lake["b"] * x_0)) / den_lk, 0.0 * w1)
     m_in = (run_lk + in_up * basin) / area
     an_in = (run_lk * x_ro + an_up * basin) / area
     dx = dx + (an_in - m_in * (x_e + dx)) / torch.clamp(w1 + m_in, min=1.0e-6)
