@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 29  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 30  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -1180,10 +1180,10 @@ def apply_exact_conservation_closure(
 
     w_low_cld = torch.clamp((ex_safe - 0.895 * ex0_tr) / (0.035 * ex0_tr), min=0.0, max=1.0) * om_cld
     f_cld_rad_raw = s_conv * torch.sigmoid(rp[7] - 1.5)
-    q_cld_half = 3.0e-6 * om_cld + 8.5e-6 * (1.0 - om_cld)
+    q_cld_half = 3.0e-6 * om_cld + 1.15e-5 * (1.0 - om_cld)
     f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + q_cld_half))
-    f_cld_scale = (8.8e2 + 3.2e2 * w_low_cld) * om_cld + 6.8e2 * (1.0 - om_cld)
-    q_fl_thr = 1.6e-6 * om_cld + 4.8e-6 * (1.0 - om_cld)
+    f_cld_scale = (8.8e2 + 3.2e2 * w_low_cld) * om_cld + 5.2e2 * (1.0 - om_cld)
+    q_fl_thr = 1.6e-6 * om_cld + 6.8e-6 * (1.0 - om_cld)
     f_cld_floor = torch.where(q_cld > q_fl_thr, torch.clamp(q_cld * f_cld_scale, min=0.0, max=1.0), torch.zeros_like(q_cld))
     f_cld_inv = (
         0.86

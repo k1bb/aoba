@@ -39,10 +39,10 @@ from aoba.kernels import (
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
-SEASALT_C0: float = 3.40e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
+SEASALT_C0: float = 2.35e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
 SEASALT_V_SETTLE: float = 0.004    # Effective gravitational settling speed [m s^-1]
 SEASALT_V_DRY: float = 0.005       # Surface dry deposition velocity [m s^-1]
-SEASALT_WET_SCAV: float = 0.28     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010)
+SEASALT_WET_SCAV: float = 0.35     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010)
 
 # Marine DMS -> SO4 emission & oxidation (Kloster et al., 2006; Orr et al., 2017 Table 1)
 DMS_SC_A: float = 2855.7
@@ -55,7 +55,7 @@ DMS_TO_SO4_YIELD: float = 0.75     # Fraction of oxidized marine DMS yielding ns
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
 SO4_V_DRY: float = 0.0004          # Sulfate dry deposition velocity [m s^-1]
-SO4_WET_SCAV: float = 0.13         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
+SO4_WET_SCAV: float = 0.18         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
 
 # Wildfire BC & OC removal (fine carbonaceous smoke)
 BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
@@ -64,7 +64,7 @@ BC_WET_SCAV: float = 0.30          # Hydrophobic->aged BC wet scavenging [m^2 kg
 BC_AGE_TAU_S: float = 1.5 * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
 BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic fraction [-]
-OC_WET_SCAV: float = 0.19          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
+OC_WET_SCAV: float = 0.25          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
 # At typical marine RH = 80%, hygroscopic growth f(RH) raises effective wet MEE to ~3465 (SS), ~7220 (SO4), ~4416 (OC).
@@ -107,7 +107,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 5.6e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
+BVOC_SOA_BASE_KGM2S: float = 3.6e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
 
 
 @dataclass
@@ -450,13 +450,13 @@ def compute_seasalt_and_dms_emissions(
     emis_ss = open_ocn * SEASALT_C0 * f_sst * torch.pow(u_safe + 1.0e-4, 3.41)
 
     # 2. Marine DMS concentration [nmol L^-1 = umol m^-3] -> Wanninkhof/Kloster air-sea flux -> SO4
-    dms_cold = 4.8 * torch.exp(-((tc - 2.0) / 8.0) ** 2)
+    dms_cold = 3.8 * torch.exp(-((tc - 2.0) / 8.0) ** 2)
     if chl_sfc_mg_m3 is not None:
         # Simó & Dachs (2002) biological DMS scaling from FlexPFT Chl + subpolar/polar biogenic boost
-        dms_nm = torch.clamp(2.2 + 4.2 * torch.log1p(torch.clamp(chl_sfc_mg_m3, min=0.0)) + dms_cold, min=0.8, max=16.0)
+        dms_nm = torch.clamp(1.6 + 3.4 * torch.log1p(torch.clamp(chl_sfc_mg_m3, min=0.0)) + dms_cold, min=0.6, max=13.5)
     else:
         # Map-free open-ocean baseline DMS (~3.0 nM warm subtropics, ~7.8 nM productive mid/high-lat)
-        dms_nm = 3.0 + 2.2 * torch.exp(-((tc - 10.0) / 12.0) ** 2) + dms_cold
+        dms_nm = 2.4 + 1.8 * torch.exp(-((tc - 10.0) / 12.0) ** 2) + dms_cold
 
     sc_dms = DMS_SC_A + tc * (DMS_SC_B + tc * (DMS_SC_C + tc * (DMS_SC_D + tc * DMS_SC_E)))
     kw_dms = DMS_KW_COEFF * (u_dms * u_dms) * torch.sqrt(660.0 / torch.clamp(sc_dms, min=50.0))

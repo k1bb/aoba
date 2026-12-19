@@ -4762,7 +4762,7 @@ kernel void ocean_bgc_column_col(
         float p_pos = max(phy_v, 0.0f);
         float fe_pos = max(fe_v, 0.0f);
         if (has_fe) {
-            float fe_k_eff = fe_half_sat * (0.45f + 0.55f * (p_pos / (p_pos + 0.25f)));
+            float fe_k_eff = fe_half_sat * (0.58f + 0.42f * (p_pos / (p_pos + 0.25f)));
             float f_fe_lim = fe_pos / (fe_pos + fe_k_eff);
             mu_fl *= f_fe_lim;
         }
@@ -4798,7 +4798,7 @@ kernel void ocean_bgc_column_col(
         float dn_remin = f_remin * dn_pos;
         float dc_remin = f_remin * dc_pos;
 
-        float f_det_exp = 0.30f + max(f_det_export_max - 0.30f, 0.0f) * (p_pos / (p_pos + 0.25f));
+        float f_det_exp = 0.13f + max(f_det_export_max - 0.13f, 0.0f) * (p_pos / (p_pos + 0.30f));
         float dn_mort_det = f_det_exp * dn_pmort;
         float dn_fecal_tot = 0.30f * dn_graze;
         float dn_fecal_det = f_det_exp * dn_fecal_tot;
@@ -4994,11 +4994,11 @@ kernel void ocean_bgc_column_col(
             alk_comp_io[idx] = alk_c;
         }
 
-        float chln_prev = (p_pos > 1.0e-5f && chl_prev > 0.0f) ? clamp(chl_prev / max(p_pos, 1.0e-5f), 0.03f, 4.2f) : 1.05f;
+        float chln_prev = (p_pos > 1.0e-5f && chl_prev > 0.0f) ? clamp(chl_prev / max(p_pos, 1.0e-5f), 0.03f, 3.0f) : 1.05f;
         float chln_new = chln_prev;
         if (lit_k) {
             float f_c_chl = clamp(1.0f - 0.0195f / q_quota - f_v, 0.08f, 0.95f);
-            float chln_tgt = clamp((f_c_chl * theta_hat) / q_quota, 0.03f, 4.2f);
+            float chln_tgt = clamp((f_c_chl * theta_hat) / q_quota, 0.03f, 3.0f);
             float a_chl = _aoba_neg_expm1_neg(min(max(mu_fl, 0.35f) * dt_day, 10.0f));
             chln_new = (1.0f - a_chl) * chln_prev + a_chl * chln_tgt;
         } else {
@@ -9463,10 +9463,10 @@ kernel void crm_distill_closure_col(
 
             float w_low_cld = clamp((ex_safe - 0.895f * ex0) / (0.035f * ex0), 0.0f, 1.0f) * om_cld;
             float f_cld_rad_raw = s_conv * aoba_sigmoid(RP_LOAD(7u, k) - 1.5f);
-            float q_cld_half = 3.0e-6f * om_cld + 8.5e-6f * (1.0f - om_cld);
+            float q_cld_half = 3.0e-6f * om_cld + 1.15e-5f * (1.0f - om_cld);
             float f_cld_nn = f_cld_rad_raw * (q_cld / (q_cld + q_cld_half));
-            float f_cld_sc = (8.8e2f + 3.2e2f * w_low_cld) * om_cld + 6.8e2f * (1.0f - om_cld);
-            float q_fl_thr = 1.6e-6f * om_cld + 4.8e-6f * (1.0f - om_cld);
+            float f_cld_sc = (8.8e2f + 3.2e2f * w_low_cld) * om_cld + 5.2e2f * (1.0f - om_cld);
+            float q_fl_thr = 1.6e-6f * om_cld + 6.8e-6f * (1.0f - om_cld);
             float f_cld_fl = (q_cld > q_fl_thr) ? clamp(q_cld * f_cld_sc, 0.0f, 1.0f) : 0.0f;
             float f_cld_inv = 0.86f * clamp(2.2f * inv_fac, 0.0f, 1.0f) * clamp((qc_n - 1.0e-6f) / 8.0e-6f, 0.0f, 1.0f);
             float f_cld_cu = 0.64f * w_low_cld * clamp((rh_tr - 0.77f) / 0.16f, 0.0f, 1.0f) * clamp(q_cld / 2.6e-6f, 0.0f, 1.0f);
