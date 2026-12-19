@@ -3793,7 +3793,7 @@ $$
 X_{v,k} = \frac{A_k - (\alpha_k-1)\,W_{c,k}}{W_{v,k} + \alpha_k W_{c,k}}, \qquad X_{c,k} = \alpha_k(1+X_{v,k}) - 1 \tag{10.16}
 $$
 
-$\tilde q$, $c^{\mathrm{u}}$ and $o$ are the total water, condensate and fallout of the updraft [kg kg⁻¹]; its condensate is in closed-system equilibrium at the updraft temperature. (10.14) is explicit and is split into enough sub-steps (at most 16) that no layer loses more than 90% of its water per sub-step. In (10.16) the layer condensate $W_c$ of the host forms in equilibrium with the remaining vapor $W_v$. The precipitation $p$ released by each layer has the mass-weighted ratio of its own condensate and of the updraft fallout, and falls through the layers below, where the host evaporates $e$ of it into vapor $W_v$ of humidity $h$:
+$\tilde q$, $c^{\mathrm{u}}$ and $o$ are the total water, condensate and fallout of the updraft [kg kg⁻¹]; its condensate is in closed-system equilibrium at the updraft temperature. (10.14) is explicit and is split into enough sub-steps (at most 16) that no layer loses more than 90% of its water per sub-step. In (10.16) the layer condensate $W_c$ of the host forms in equilibrium with the remaining vapor $W_v$. The precipitation $p$ released by each layer has the mass-weighted ratio of its own condensate and of the updraft fallout, and falls through the layers below, where the host evaporates $e$ of it into vapor $W_v$:
 
 $$
 \begin{aligned}
@@ -3802,7 +3802,13 @@ R_v' &= \frac{W_v R_v + (p - p' b)\,R_p}{W_v + e + p' a}\,, \qquad R_p' = a R_v'
 \end{aligned} \tag{10.17}
 $$
 
-$\gamma$ and $\beta$ are those of (10.12) with the local $h$ and $T$, and $\phi$ is the liquid share, rising from 0 to 1 over $T_{\mathrm{frz}} \pm 2\ \mathrm{K}$; ice sublimates without fractionation. $f_{\mathrm{eq}}$ spreads the sub-cloud equilibration of (10.12) over depth, $1 - (1 - f_{\mathrm{eq,tot}})^{\Delta z_k/1.5\,\mathrm{km}}$. No height weight, re-evaporation fraction or tuning coefficient enters. The column then satisfies, to round-off,
+An evaporating drop is colder than the air. Humidity and the liquid equilibrium factor are therefore taken at the drop surface temperature $T_s$ (Stewart, 1975; Graf et al., 2019, Eqs. A18-A20), which follows from the steady heat balance of the drop with equal ventilation of heat and vapor:
+
+$$
+K\,(T - T_s) = L_v D\,\big[\rho_{\mathrm{sat}}(T_s) - \rho_v\big], \qquad h_s = \frac{\rho_v}{\rho_{\mathrm{sat}}(T_s)} \tag{10.17a}
+$$
+
+$\rho_v$ is the vapor density of the host layer before evaporation, capped at $\rho_{\mathrm{sat}}(T)$ so that $T_s = T$ in saturated air; $1 - h_s$ has a floor of $10^{-3}$, where the solution is singular. $K$ and $D$ are the conductivity of air and the diffusivity of vapor (Pruppacher and Klett, 1997). $\gamma$ and $\beta$ are those of (10.12) with $h_s$ and $\alpha_\ell(T_s)$ of the layer, and $\phi$ is the liquid share, rising from 0 to 1 over $T_{\mathrm{frz}} \pm 2\ \mathrm{K}$; ice sublimates without fractionation. $f_{\mathrm{eq}}$ spreads the empirical sub-cloud equilibration of (10.12), which keeps the humidity at air temperature, over depth, $1 - (1 - f_{\mathrm{eq,tot}})^{\Delta z_k/1.5\,\mathrm{km}}$. No height weight, re-evaporation fraction or tuning coefficient enters. The column then satisfies, to round-off,
 
 $$
 \sum_k \rho_{d,k}\Delta z_k\,\big(q_k^{x,n+1} - q_k^{x,\ast}\big) = R_{\mathrm{evap}}E\Delta t - R_{\mathrm{precip}}P\Delta t - S_p^{x} \tag{10.18}
@@ -3810,19 +3816,19 @@ $$
 
 where $S_p^{x}$ is the storage change of precipitation still suspended at the end of the step, whose isotopes are not prognostic.
 
-**Elsewhere** (warm-up steps and other CRM modes) the prescribed weights $w_k$ above and the following empirical rain re-evaporation are used. Liquid rain falling through unsaturated sub-cloud air undergoes Stewart (1975) / Risi et al. (2008) partial re-evaporation ($f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$), diffusive isotopic equilibration $f_{\mathrm{eq}}$ toward vapor equilibrium $\alpha_{\ell,0,x} R_{\mathrm{sub},x}$; the isotopes gained by the drops are removed exactly from sub-cloud vapor ($z < 1.5\ \mathrm{km}$, vapor mass $M_{\mathrm{sub}}$):
+**Elsewhere** (warm-up steps and other CRM modes) the prescribed weights $w_k$ above and the following empirical rain re-evaporation are used. Liquid rain falling through unsaturated sub-cloud air undergoes Stewart (1975) / Risi et al. (2008) partial re-evaporation ($f_{\mathrm{drop}} = 1 - f_{\mathrm{reevap}}$, $\kappa_x = (D/D')_x^{0.58}$, $P_{\mathrm{ref}} = 1.5\times 10^{-4}\ \mathrm{kg\ m^{-2}\ s^{-1}}$), diffusive isotopic equilibration $f_{\mathrm{eq}}$ toward vapor equilibrium $\alpha_{\ell,s,x} R_{\mathrm{sub},x}$. $h_s$ and $\alpha_{\ell,s,x} = \alpha_{\ell,x}(T_s)$ follow from (10.17a) with the air of the lowest layer, while $f_{\mathrm{reevap}}$ and $f_{\mathrm{eq}}$ use its humidity $h_{\mathrm{sub}}$ at air temperature; the isotopes gained by the drops are removed exactly from sub-cloud vapor ($z < 1.5\ \mathrm{km}$, vapor mass $M_{\mathrm{sub}}$):
 
 $$
 \begin{aligned}
 f_{\mathrm{reevap}} &= \frac{P_{\mathrm{rain}}}{P_{\mathrm{rain}} + P_{\mathrm{snow}}}\,\operatorname{clamp}\!\left(\frac{0.35(1 - h_{\mathrm{sub}})}{1 + P_{\mathrm{rain}}/P_{\mathrm{ref}}},\ 0,\ 0.45\right), \\
-\gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}, \qquad \beta_x = \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})},
+\gamma_x &= \frac{\alpha_{\ell,s,x}\,h_s}{1 - \alpha_{\ell,s,x}\kappa_x(1 - h_s)}, \qquad \beta_x = \frac{1 - \alpha_{\ell,s,x}\kappa_x(1 - h_s)}{\alpha_{\ell,s,x}\kappa_x(1 - h_s)},
 \end{aligned}
 $$
 
 $$
 \begin{aligned}
 R_{\mathrm{drop},x} &= a_x R_{\mathrm{sub},x}^{\mathrm{new}} + b_x R_{\mathrm{cond},x}, \qquad
-a_x = (1 - f_{\mathrm{eq}})\gamma_x\big(1 - f_{\mathrm{drop}}^{\beta_x}\big) + f_{\mathrm{eq}}\alpha_{\ell,0,x}, \qquad b_x = (1 - f_{\mathrm{eq}})f_{\mathrm{drop}}^{\beta_x}, \\
+a_x = (1 - f_{\mathrm{eq}})\gamma_x\big(1 - f_{\mathrm{drop}}^{\beta_x}\big) + f_{\mathrm{eq}}\alpha_{\ell,s,x}, \qquad b_x = (1 - f_{\mathrm{eq}})f_{\mathrm{drop}}^{\beta_x}, \\
 R_{\mathrm{sub},x}^{\mathrm{new}} &= R_{\mathrm{sub},x} + \frac{P_{\mathrm{rain}}\Delta t\,\big[(1 - b_x)R_{\mathrm{cond},x} - a_x R_{\mathrm{sub},x}\big]}{M_{\mathrm{sub}} + P_{\mathrm{rain}}\Delta t\,a_x}
 \end{aligned} \tag{10.12}
 $$

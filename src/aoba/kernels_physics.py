@@ -12460,6 +12460,23 @@ inline void _iso_eq_factors(float temp_k, float t_ice_all, thread float& a18_eff
     ad_eff  = f_liq * ad_l  + (1.0f - f_liq) * a_id;
 }
 
+// Twin of `evaporating_drop_surface` (aoba/water_isotopes.py): drop surface temperature and 1 - h at that temperature
+inline void _iso_drop_surface(float temp_k, float rho_v, float rho_dry, thread float& t_s, thread float& one_m_h) {
+    float t = max(temp_k, 160.0f);
+    float rs = 611.2f * exp(17.67f * (t - 273.15f) / (t - 273.15f + 243.50f)) / (461.5f * t);
+    float rv = min(max(rho_v, 0.0f), rs);
+    float pres = (max(rho_dry, 1.0e-6f) * 287.04f + rv * 461.5f) * t;
+    float diff_v = 2.11e-5f * pow(t / 273.15f, 1.94f) * (101325.0f / pres);
+    float b = max(0.024f + 7.5e-5f * (t - 273.15f), 0.010f) / (2.501e6f * diff_v);
+    float ts = t;
+    for (uint it = 0u; it < 4u; ++it) {
+        ts = ts - (rs - rv - b * (t - ts)) / (rs * (2.501e6f / (461.5f * ts * ts) - 1.0f / ts) + b);
+        rs = 611.2f * exp(17.67f * (ts - 273.15f) / (ts - 273.15f + 243.50f)) / (461.5f * ts);
+    }
+    t_s = ts;
+    one_m_h = clamp((rs - rv) / rs, 1.0e-3f, 0.75f);
+}
+
 kernel void water_isotopes_col(
     device float* q18_io           [[buffer(0)]],   // [nz, nc] in/out
     device float* qd_io            [[buffer(1)]],   // [nz, nc] in/out
@@ -12523,8 +12540,6 @@ kernel void water_isotopes_col(
     float wk[64];
     float a18k[64];
     float adk[64];
-    float a18_l0 = 1.0f;
-    float ad_l0 = 1.0f;
     float w_sum = 0.0f;
     float dv_sum = 0.0f;
     float m_sub = 0.0f;
@@ -12541,7 +12556,6 @@ kernel void water_isotopes_col(
         dv_sum += m1[k] - m0[k];
         float a18_l, ad_l;
         _iso_eq_factors(temp_c[idx], t_ice_all, a18k[k], adk[k], a18_l, ad_l);
-        if (k == 0u) { a18_l0 = a18_l; ad_l0 = ad_l; }
         wk[k] = (z_mid < 14000.0f) ? (m1[k] * clamp(z_mid / 1500.0f, 0.2f, 1.0f) * exp(-z_mid / 6000.0f)) : 0.0f;
         if (k == 0u) wk[k] += 1.0e-12f;
         w_sum += wk[k];
@@ -12581,6 +12595,12 @@ kernel void water_isotopes_col(
     // 3. Below-cloud raindrop factors (Stewart, 1975; Risi et al., 2008)
     float h_sub = clamp(rh_raw, 0.25f, 0.98f);
     float one_m_hs = max(1.0f - h_sub, 0.02f);
+    // Fractionation sees the humidity and temperature at the drop surface; f_reevap and f_eq keep h_sub
+    float t_0 = max(temp_c[c], 160.0f);
+    float rv_0 = (has_rh ? rh_raw : h_sub) * 611.2f * exp(17.67f * (t_0 - 273.15f) / (t_0 - 273.15f + 243.50f)) / (461.5f * t_0);
+    float t_drop, one_m_hd, a18_e_d, ad_e_d, a18_l0, ad_l0;
+    _iso_drop_surface(t_0, rv_0, rho_d[c], t_drop, one_m_hd);
+    _iso_eq_factors(t_drop, t_ice_all, a18_e_d, ad_e_d, a18_l0, ad_l0);
     float f_rain_share = (precip_m > 1.0e-12f) ? (rain_m / precip_m) : 0.0f;
     float f_reevap = f_rain_share * clamp(0.35f * one_m_hs / (1.0f + rain_pos / 1.5e-4f), 0.0f, 0.45f);
     float ln_fdrop = log(1.0f - f_reevap);
@@ -12657,9 +12677,9 @@ kernel void water_isotopes_col(
 
         // Raindrop <-> sub-cloud vapor exchange (implicit, exactly compensating)
         float ak = a_l0 * kappa;
-        float den_s = max(1.0f - ak * one_m_hs, 0.10f);
-        float gam = (a_l0 * h_sub) / den_s;
-        float pw = exp(clamp(den_s / (ak * one_m_hs) * ln_fdrop, -10.0f, 0.0f));
+        float den_s = max(1.0f - ak * one_m_hd, 0.10f);
+        float gam = a_l0 * (1.0f - one_m_hd) / den_s;
+        float pw = exp(clamp(den_s / (ak * one_m_hd) * ln_fdrop, -40.0f, 0.0f));
         float ex_a = (1.0f - f_eq) * gam * (1.0f - pw) + f_eq * a_l0;
         float ex_b = (1.0f - f_eq) * pw;
         float r_sub = i_sub / m_sub;
@@ -12827,22 +12847,23 @@ kernel void water_isotopes_conv_col(
                 float qv_pre = max(q_vn - dqe, 0.0f);
                 float tc = max(t, 160.0f) - 273.15f;
                 float es = f_p1.y * exp(17.67f * tc / (tc + 243.50f));
-                float h = clamp(rho_d[idx] * qv_pre * f_p1.x * t / es, 0.25f, 0.98f);
+                float h_air = clamp(rho_d[idx] * qv_pre * f_p1.x * t / es, 0.25f, 0.98f);  // only for f_eq
+                float ts, one_m_h;
+                _iso_drop_surface(t, rho_d[idx] * qv_pre, rho_d[idx], ts, one_m_h);
                 float f_liq = clamp(0.5f + 0.5f * (t - 273.15f) / f_p1.z, 0.0f, 1.0f);
                 float a18, ad, a18_l, ad_l;
-                _iso_eq_factors(t, t_ice_all, a18, ad, a18_l, ad_l);
+                _iso_eq_factors(ts, t_ice_all, a18, ad, a18_l, ad_l);
                 float al = is_d ? ad_l : a18_l;
                 float e = min(dqe * dmk[k], p);
                 float pr = p - e;
                 float rate = p / dt;
-                float one_m_h = 1.0f - h;
                 float ak = al * kappa;
                 float den_s = max(1.0f - ak * one_m_h, 0.10f);
                 float ln_f = log(clamp(pr / p, 1.0e-6f, 1.0f));
                 float pw = exp(max(den_s / (ak * one_m_h) * ln_f, -40.0f));
-                float f_tot = min(rate / (rate + 1.5e-4f), 0.85f) * h;
+                float f_tot = min(rate / (rate + 1.5e-4f), 0.85f) * h_air;
                 float f_eq = 1.0f - exp(log(1.0f - f_tot) * dz_c[idx] / f_p1.w);
-                float ex_a = f_liq * ((1.0f - f_eq) * (al * h / den_s) * (1.0f - pw) + f_eq * al);
+                float ex_a = f_liq * ((1.0f - f_eq) * (al * (1.0f - one_m_h) / den_s) * (1.0f - pw) + f_eq * al);
                 float ex_b = f_liq * (1.0f - f_eq) * pw + (1.0f - f_liq);
                 float xl = ap / p;
                 float w_v = qv_pre * dmk[k];

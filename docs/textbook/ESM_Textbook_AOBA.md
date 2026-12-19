@@ -11824,19 +11824,21 @@ Stewart (1975) の落下雨滴同位体微分方程式の解析パラメータ $
 
 $$
 \begin{align}
-\gamma_x &= \frac{\alpha_{\ell,0,x}\,h_{\mathrm{sub}}}{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})} \tag{10.175} \\
-\beta_x &= \frac{1 - \alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})}{\alpha_{\ell,0,x}\kappa_x(1 - h_{\mathrm{sub}})} \tag{10.176} \\
+\gamma_x &= \frac{\alpha_{\ell,s,x}\,h_s}{1 - \alpha_{\ell,s,x}\kappa_x(1 - h_s)} \tag{10.175} \\
+\beta_x &= \frac{1 - \alpha_{\ell,s,x}\kappa_x(1 - h_s)}{\alpha_{\ell,s,x}\kappa_x(1 - h_s)} \tag{10.176} \\
 R_{\mathrm{drop,ev},x} &= \gamma_x R_{0,x} + (R_{\mathrm{cond},x} - \gamma_x R_{0,x})\,f_{\mathrm{drop}}^{\beta_x} \tag{10.177}
 \end{align}
 $$
 
+蒸発中の雨滴は潜熱を奪われて気温より冷えるので、$h_s$ と $\alpha_{\ell,s,x}$ には気温ではなく**雨滴の表面温度** $T_s$ での値を使う。$T_s$ は熱伝導と蒸発潜熱のつり合い $K(T - T_s) = L_v D[\rho_{\mathrm{sat}}(T_s) - \rho_v]$ から求め、$h_s = \rho_v/\rho_{\mathrm{sat}}(T_s)$ は気温での相対湿度より高くなる。
+
 軽い水分子から先に雨滴表面を飛び出すため、部分蒸発を受けた残りの雨滴 $R_{\mathrm{drop,ev},x}$ は重く濃縮される。
 
-部分蒸発同位体比と下層平衡同位体比 $\alpha_{\ell,0,x} R_{0,x}$ を $f_{\mathrm{eq}}$ でブレンドして**最終地上降水同位体比** $R_{\mathrm{drop},x}$ を確定し、同時に雨滴から蒸発して最下層水蒸気へ戻る**再蒸発水蒸気同位体比** $R_{\mathrm{re},x}$ を質量収支から逆算する。
+部分蒸発同位体比と下層平衡同位体比 $\alpha_{\ell,s,x} R_{0,x}$ を $f_{\mathrm{eq}}$ でブレンドして**最終地上降水同位体比** $R_{\mathrm{drop},x}$ を確定し、同時に雨滴から蒸発して最下層水蒸気へ戻る**再蒸発水蒸気同位体比** $R_{\mathrm{re},x}$ を質量収支から逆算する。
 
 $$
 \begin{align}
-R_{\mathrm{drop},x} &= (1 - f_{\mathrm{eq}})R_{\mathrm{drop,ev},x} + f_{\mathrm{eq}}\,\alpha_{\ell,0,x} R_{0,x} \tag{10.178} \\
+R_{\mathrm{drop},x} &= (1 - f_{\mathrm{eq}})R_{\mathrm{drop,ev},x} + f_{\mathrm{eq}}\,\alpha_{\ell,s,x} R_{0,x} \tag{10.178} \\
 R_{\mathrm{re},x} &= \frac{R_{\mathrm{cond},x} - f_{\mathrm{drop}} R_{\mathrm{drop,ev},x}}{f_{\mathrm{reevap}}} \tag{10.179}
 \end{align}
 $$
