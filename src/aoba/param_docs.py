@@ -1142,7 +1142,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     # =========================================================================
     # [aerosols] (10)
     # =========================================================================
-    "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（2.5×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (2.5e-13)."},
+    "seasalt_c0": {"ja": "砕波海塩エアロゾル放出フラックス基準係数 [kg m⁻² s⁻¹ (m s⁻¹)⁻³·⁴¹]（1.9×10⁻¹³）。", "en": "Sea-spray salt mass flux prefactor [kg m⁻² s⁻¹ (m s⁻¹)^-3.41] (1.9e-13)."},
     "dms_to_so4_yield": {"ja": "海洋 DMS 酸化から非海塩硫酸塩 (nss-SO₄) へのモル変換収率 [-]（0.45）。", "en": "Molar conversion yield [-] (0.45) from marine DMS oxidation to nss-sulfate aerosol."},
     "mee_ss_550": {"ja": "乾燥海塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（1350.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (1350.0) for sea-salt aerosol."},
     "mee_so4_550": {"ja": "乾燥硫酸塩エアロゾルの 550 nm 質量消散効率 [m² kg⁻¹]（3800.0）。", "en": "Dry 550 nm mass extinction efficiency [m² kg⁻¹] (3800.0) for sulfate aerosol."},

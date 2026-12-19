@@ -69,7 +69,7 @@ Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.62e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (162 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 1.70e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (170 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -401,7 +401,7 @@ def step_explicit_bulk_lightning_and_lnox(
     geom_3d_fac = 0.58 if is_3d else 1.0
     e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35) * geom_3d_fac
     lwc_scale = math.sqrt(dx_eff / 500.0) * (1.45 if is_3d else 1.0)
-    c_clump = (dx_eff / 500.0) * (3.45 if is_3d else 1.0)
+    c_clump = (dx_eff / 500.0) * (2.40 if is_3d else 1.0)
 
     # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
@@ -553,13 +553,10 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half_3d = 0.85 if is_3d else 1.0
+    w_half_3d = 0.42 if is_3d else 1.0
     w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
-    w_up2 = w_up * w_up
-    w_up4 = w_up2 * w_up2
-    w_half4 = (w_half * w_half) ** 2
-    w_gate = w_up4 / (w_up4 + w_half4)
+    w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
     if n_c_prog is not None:
         nc_stp = torch.clamp(RHO_AIR_REF * n_c_prog, min=0.0)
         x_nc = nc_stp / NC_CHARGE_HALF_M3
