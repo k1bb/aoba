@@ -8596,7 +8596,8 @@ function bindGlobeInteractions() {
         const nid = MON.rawNationId[idx];
         const pdStr = MON.rawPopDens ? ` · Pop ${Math.max(0, Math.expm1((MON.rawPopDens[idx] / 255.0) * Math.log1p(5000.0))).toFixed(0)}/km²` : "";
         const nObj = (MON.hesm && Array.isArray(MON.hesm.nations)) ? MON.hesm.nations.find(n => n.id === nid) : null;
-        const nMeta = nObj ? ` (${nObj.persona}, W=${(nObj.power_w*100).toFixed(1)}%)` : "";
+        const _tb = nObj ? _traitInfo(nObj.cabinet_traits) : null;
+        const nMeta = nObj ? ` (${_tb.label}, W=${(nObj.power_w*100).toFixed(1)}%)` : "";
         hesmTxt = ` | 🏛️ N#${nid}${nMeta}${pdStr}`;
       }
       document.getElementById("hover-coords").textContent =
@@ -9101,14 +9102,14 @@ function applyHesmPreset(mode) {
   showToast(msg);
 }
 
-const _PERSONA_COLORS = {
-  climate_cooperative: "#34d399",
-  technocratic_adapt: "#38bdf8",
-  industrial_lobby: "#f97316",
-  growth_populist: "#facc15",
-  nationalist_hawk: "#ef4444",
-  social_welfare: "#a855f7",
-};
+function _traitInfo(ct) {
+  const h = Math.max(0, Math.min(1, Number(ct?.horizon ?? 0.45)));
+  const o = Math.max(0, Math.min(1, Number(ct?.openness ?? 0.50)));
+  const r = Math.max(0, Math.min(1, Number(ct?.redistribution ?? 0.45)));
+  const color = `rgb(${Math.round(235 - 165 * h)}, ${Math.round(115 + 115 * o)}, ${Math.round(120 + 125 * r)})`;
+  const label = `H${Math.round(h * 100)}·O${Math.round(o * 100)}·R${Math.round(r * 100)}`;
+  return { h, o, r, color, label };
+}
 
 function renderHesmMonitor() {
   const card = document.getElementById("hesm-monitor-card");
@@ -9150,7 +9151,8 @@ function renderHesmMonitor() {
   if (natEl) {
     const nations = (h.nations || []).slice().sort((a, b) => (b.power_w || 0) - (a.power_w || 0));
     natEl.innerHTML = nations.map(n => {
-      const pCol = _PERSONA_COLORS[n.persona] || "#94a3b8";
+      const tb = _traitInfo(n.cabinet_traits);
+      const pCol = tb.color;
       const ewRaw = n.power_mix_shares || n.energy_invest_weights || [0.55, 0.22, 0.01, 0.04, 0.18, 0.0];
       const ew = ewRaw.length === 6 ? ewRaw : [ewRaw[0]||0.4, ewRaw[1]||0.3, (ewRaw[2]||0.2)*0.2, (ewRaw[2]||0.2)*0.35, (ewRaw[2]||0.2)*0.45, ewRaw[3]||0.1];
       const wPct = ((n.power_w || 0) * 100).toFixed(1);
@@ -9164,12 +9166,14 @@ function renderHesmMonitor() {
       const toolTag = (Array.isArray(n.last_tools_used) && n.last_tools_used.length)
         ? `<span class="hesm-pill" title="${escHtml(n.last_tools_used.join(", "))}">🔍 ${n.last_tools_used.length}</span>`
         : "";
-      const thoughtLine = n.last_thought_summary
-        ? `<div style="color:#cbd5e1; font-size:0.74rem; margin-top:2px; font-style:italic;">${escHtml(n.last_thought_summary)}</div>`
+      const thoughtText = n.last_cabinet_memo || n.last_thought_summary || "";
+      const memTag = (n.memory_entries || 0) > 0 ? `<span class="hesm-pill" title="Cabinet journal entries">📝 ${n.memory_entries}</span>` : "";
+      const thoughtLine = thoughtText
+        ? `<div style="color:#cbd5e1; font-size:0.74rem; margin-top:2px; font-style:italic;">${escHtml(thoughtText)}</div>`
         : "";
       return `<div class="hesm-nation-card" style="border-left:3px solid ${pCol};">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:center;">
-          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};">${escHtml(n.persona)}</span> ${cbamTag} ${alignTag} ${bioTag} ${petroTag} ${discTag} ${toolTag} ${turnBadge}</div>
+          <div><strong>Nation #${n.id}</strong> <span class="hesm-pill" style="color:${pCol}; border-color:${pCol};" title="Continuous mandate weights: Horizon / Openness / Redistribution">${tb.label}</span> ${cbamTag} ${alignTag} ${bioTag} ${petroTag} ${discTag} ${toolTag} ${memTag} ${turnBadge}</div>
           <div style="font-family:var(--mono); color:#e2e8f0;">W=${wPct}% | V=${appPct}% | Tar=${((n.import_tariff_rate||0)*100).toFixed(0)}% | Duty=$${(n.carbon_tax_usd_tco2||0).toFixed(0)}</div>
         </div>
         <div style="color:#94a3b8; margin-top:3px;">

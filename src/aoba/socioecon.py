@@ -47,14 +47,6 @@ SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 KG_C_PER_MOL: float = 0.012011
 ENERGY_TECHS: tuple[str, ...] = ("coal", "oil_gas", "solar_pv", "wind", "hydro", "nuclear_firm")
 N_TECH: int = len(ENERGY_TECHS)
-PERSONAS: tuple[str, ...] = (
-    "climate_cooperative",
-    "growth_populist",
-    "industrial_lobby",
-    "technocratic_adapt",
-    "nationalist_hawk",
-    "social_welfare",
-)
 # Micro-founded hegemonic/bloc alignment resolution constants (zero hardcoded regime labels)
 BIOFUEL_YIELD_EJ_PER_M2_YR: float = 1.4e-11  # ~140 GJ ha^-1 yr^-1 reference bioenergy crop yield (Calvin et al., 2014)
 
@@ -945,7 +937,12 @@ class SocioEconState:
     mean_market_integration: float = 0.0
     mean_bilateral_tariff: float = 0.05
     global_trust: float = 0.45
-    nation_personas: list[str] = field(default_factory=list)
+    # Continuous 3D cabinet preference / electoral-mandate traits [K, 3]:
+    # (planning_horizon, external_openness, social_redistribution) in [0.05, 0.95].
+    cabinet_traits: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), dtype=np.float64))
+    # Persistent multi-year cabinet journal & civil-service diagnostic archive (survives checkpoints).
+    cabinet_memory: list[list[dict[str, Any]]] = field(default_factory=list)
+    institutional_findings: list[dict[str, Any]] = field(default_factory=list)
     voter_approval: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     cbam_active: bool = False
     cbam_club_weight: float = 0.0
@@ -1317,18 +1314,24 @@ def init_socioecon_state(
     lev0 = default_national_policy_levers(k)
     lev0 = project_policy_levers(lev0, lev0)
 
-    # Country personas assigned deterministically by initial per-capita wealth & seed
+    # Continuous cabinet preference / electoral-mandate traits [K, 3] (zero categorical archetypes).
     seed = int(getattr(cfg, "gemma_seed", 42))
     rng = np.random.default_rng(seed)
     p_b = _aggregate_to_nations_64(torch.as_tensor(pop_np), nation_np, k)
     y_b = _aggregate_to_nations_64(torch.as_tensor(gdp_np), nation_np, k)
     e_b = np.maximum(y_b * 18.0, 0.0)
     w_b = compute_bargaining_power_np(p_b, y_b, e_b, tuple(getattr(cfg, "power_weights", (0.50, 0.35, 0.15))))
-    personas: list[str] = []
-    border_fric = np.ones((k,), dtype=np.float64)
-    for b in range(k):
-        personas.append(PERSONAS[(b + int(rng.integers(0, len(PERSONAS)))) % len(PERSONAS)])
-        border_fric[b] = 0.22 + 0.12 * float(b % 3)  # Heterogeneity in cross-border openness
+    if k > 0:
+        border_fric = 0.20 + 0.26 * rng.random(k)
+        gdp_pc_init = (y_b * 1.0e12) / np.maximum(p_b, 1.0)
+        u_draw = rng.uniform(-0.18, 0.18, size=(k, 3))
+        h0 = np.clip(0.45 + 0.08 * np.tanh((gdp_pc_init - 900.0) / 800.0) + u_draw[:, 0], 0.12, 0.88)
+        o0 = np.clip(0.52 - 0.55 * (border_fric - 0.33) + u_draw[:, 1], 0.12, 0.88)
+        r0 = np.clip(0.46 + u_draw[:, 2], 0.12, 0.88)
+        cab_traits = np.stack([h0, o0, r0], axis=1)
+    else:
+        border_fric = np.zeros((0,), dtype=np.float64)
+        cab_traits = np.zeros((0, 3), dtype=np.float64)
 
     pr_wet_ref = np.clip(45.0 + 75.0 * np.exp(-0.5 * (lat_deg_np / 15.0) ** 2), 10.0, 220.0)
     pr_ext_ref = np.clip(120.0 + 200.0 * np.exp(-0.5 * (lat_deg_np / 18.0) ** 2), 40.0, 600.0)
@@ -1452,7 +1455,9 @@ def init_socioecon_state(
         mean_market_integration=0.0,
         mean_bilateral_tariff=0.05,
         global_trust=0.45,
-        nation_personas=personas,
+        cabinet_traits=cab_traits,
+        cabinet_memory=[[] for _ in range(k)],
+        institutional_findings=[{} for _ in range(k)],
         voter_approval=np.full((k,), 0.62, dtype=np.float64),
         levers=clone_policy_levers(lev0),
         prev_levers=clone_policy_levers(lev0),
@@ -2976,6 +2981,15 @@ def step_socioecon_annual(
     }
 
 
+def _get_cabinet_traits_b(state: SocioEconState, b: int) -> tuple[float, float, float]:
+    """Return continuous (horizon, openness, redistribution) mandate traits for Nation b."""
+    ct = getattr(state, "cabinet_traits", None)
+    if isinstance(ct, np.ndarray) and ct.shape == (state.n_nations, 3) and 0 <= b < state.n_nations:
+        row = np.clip(np.asarray(ct[b], dtype=np.float64), 0.05, 0.95)
+        return float(row[0]), float(row[1]), float(row[2])
+    return 0.45, 0.50, 0.45
+
+
 def build_hesm_telemetry_dict(
     state: SocioEconState,
     mesh: Any,
@@ -3015,9 +3029,19 @@ def build_hesm_telemetry_dict(
         disc_map = gmeta.get("discovered_warming_by_nation", {})
         tools_map = gmeta.get("last_tools_by_nation", {})
         thought_map = gmeta.get("last_thought_by_nation", {})
+        mem_b = state.cabinet_memory[b] if b < len(state.cabinet_memory) else []
+        find_b = state.institutional_findings[b] if b < len(state.institutional_findings) else {}
+        h_t, o_t, r_t = _get_cabinet_traits_b(state, b)
         nations.append({
             "id": b,
-            "persona": str(state.nation_personas[b]),
+            "cabinet_traits": {
+                "horizon": round(h_t, 3),
+                "openness": round(o_t, 3),
+                "redistribution": round(r_t, 3),
+            },
+            "memory_entries": len(mem_b),
+            "last_cabinet_memo": str(mem_b[-1].get("memo", ""))[:180] if mem_b else "",
+            "verified_findings": list(find_b.keys()),
             "approval": round(float(state.voter_approval[b]), 4),
             "turned_over": bool(b in turned_set),
             "power_w": round(float(state.bargaining_power_w[b]), 5),

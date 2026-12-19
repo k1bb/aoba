@@ -374,6 +374,11 @@ def export_aoba_snapshot_xarray(
                 data_vars["nation_policy_alignment_strength"] = (("time", "n_nation"), np.asarray(lev.policy_alignment_strength, dtype=np.float32)[None, :], {"units": "1"})
                 data_vars["nation_bloc_leader_id"] = (("time", "n_nation"), np.asarray(se.nation_bloc_leader_id, dtype=np.int16)[None, :], {"units": "1"})
                 data_vars["nation_market_integration"] = (("time", "n_nation"), np.asarray(se.nation_market_integration, dtype=np.float32)[None, :], {"units": "1"})
+                ct_arr = getattr(se, "cabinet_traits", None)
+                if isinstance(ct_arr, np.ndarray) and ct_arr.shape == (se.n_nations, 3):
+                    data_vars["nation_trait_horizon"] = (("time", "n_nation"), np.asarray(ct_arr[:, 0], dtype=np.float32)[None, :], {"units": "1"})
+                    data_vars["nation_trait_openness"] = (("time", "n_nation"), np.asarray(ct_arr[:, 1], dtype=np.float32)[None, :], {"units": "1"})
+                    data_vars["nation_trait_redistribution"] = (("time", "n_nation"), np.asarray(ct_arr[:, 2], dtype=np.float32)[None, :], {"units": "1"})
         if model.ogcm is not None:
             og = model.ogcm
             ocn_dim = "n_cell_ocn" if model.ocn_mesh is not None else "n_cell"

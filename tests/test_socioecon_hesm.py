@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -27,7 +28,9 @@ from aoba.io_zarr import export_aoba_snapshot_xarray, save_zarr  # noqa: E402
 from aoba.llm_governance import (  # noqa: E402
     COP_JSON_SCHEMA,
     LocalGemmaBackend,
+    build_cop_round1_prompt,
     build_cop_round2_prompt,
+    build_domestic_prompt,
     evaluate_governance_cycle,
     make_governance_callback,
     update_myopic_voter_approval,
@@ -38,6 +41,7 @@ from aoba.socioecon import (  # noqa: E402
     MAX_DELTAX_ENERGY_SHARE,
     POLICY_CLIPS,
     accumulate_socioecon_step,
+    build_hesm_telemetry_dict,
     clone_policy_levers,
     compute_bargaining_power_np,
     default_national_policy_levers,
@@ -341,16 +345,17 @@ def test_asymmetric_bargaining_power_vs_one_nation_one_vote_and_governance() -> 
     idx_self = r2_prompt.index('"your_nation_id": 3')
     assert idx_top < idx_self
 
-    # Verify myopic voter shock triggers persona turnover cleanly
+    # Verify myopic voter shock triggers continuous cabinet mandate shift cleanly
     st_asym.history_nation["gdp_growth"][0] = [-0.08, -0.08, -0.08]
     st_asym.history_nation["food_inflation"][0] = [0.28, 0.30, 0.32]
     st_asym.history_nation["disaster_depr"][0] = [0.12, 0.14, 0.15]
     st_asym.levers.carbon_tax_usd_tco2[0] = 80.0
     st_asym.prev_levers.carbon_tax_usd_tco2[0] = 0.0
     st_asym.voter_approval[0] = 0.40
-    old_p = st_asym.nation_personas[0]
+    old_traits = st_asym.cabinet_traits[0].copy()
     turned = update_myopic_voter_approval(st_asym, year_idx=1, seed=42)
-    assert 0 in turned and st_asym.nation_personas[0] != old_p
+    assert 0 in turned and float(np.linalg.norm(st_asym.cabinet_traits[0] - old_traits)) >= 0.12
+    assert np.all((st_asym.cabinet_traits >= 0.05) & (st_asym.cabinet_traits <= 0.95))
 
 
 def test_coupled_aoba_bit_exact_disabled_and_zarr_provenance() -> None:
@@ -965,7 +970,14 @@ def test_six_source_power_petrostates_pv_albedo_water_aging_and_world_orders() -
 
     # Strictly on-demand multi-round summit: convenes on explicit request even on year 3 (not % 4),
     # and does NOT auto-convene on year 8 (multiple of 4) when zero nations request a summit.
-    st_wg.nation_personas = ["climate_cooperative", "technocratic_adapt", "industrial_lobby", "growth_populist", "nationalist_hawk", "social_welfare"]
+    st_wg.cabinet_traits = np.array([
+        [0.78, 0.72, 0.60],
+        [0.68, 0.65, 0.45],
+        [0.32, 0.30, 0.25],
+        [0.25, 0.42, 0.50],
+        [0.20, 0.18, 0.35],
+        [0.52, 0.55, 0.80],
+    ], dtype=np.float64)
     pending_reqs: list[dict] = []
     execute_observatory_tool(
         st_wg, 0, "call_international_summit",
@@ -983,6 +995,31 @@ def test_six_source_power_petrostates_pv_albedo_water_aging_and_world_orders() -
     # Verify year 8 (multiple of 4, summit_regime_inaugurated=True) does NOT trigger an unrequested summit
     evaluate_governance_cycle(st_wg, cfg, year_idx=8)
     assert int(st_wg.governance_meta["latest_cop_summit"]["year"]) == 3
+
+    # Verify zero categorical persona leakage, multi-year cabinet memory persistence,
+    # and domestic longitudinal + foreign intelligence observatory tools.
+    p_dom_y9 = build_domestic_prompt(st_wg, 0)
+    p_r1 = build_cop_round1_prompt(st_wg, 0)
+    p_r2 = build_cop_round2_prompt(st_wg, 0, cs["round1"])
+    tel = build_hesm_telemetry_dict(st_wg, mesh)
+    for blob in (p_dom_y9, p_r1, p_r2, json.dumps(tel)):
+        assert '"persona"' not in blob
+        assert '"cabinet_orientation"' not in blob
+        assert '"your_persona"' not in blob
+    dom_obj = json.loads(p_dom_y9)
+    assert "electoral_mandate_weights" in dom_obj
+    assert "international_overview" in dom_obj
+    j_mem = dom_obj["institutional_memory"]["recent_cabinet_journal"]
+    assert len(j_mem) >= 2 and int(j_mem[-1]["year"]) == 8
+    assert dom_obj["institutional_memory"]["last_summit_record"]["year"] == 3
+
+    r_dom = execute_observatory_tool(st_wg, 0, "inspect_domestic_macro_and_fiscal", {"window_years": 10}, [])
+    assert "gdp_growth_pct" in r_dom and len(r_dom["recent_cabinet_journal"]) >= 2
+    r_for = execute_observatory_tool(st_wg, 0, "inspect_foreign_nations_and_trade", {"target_nation_id": -1}, [])
+    assert len(r_for["foreign_nations"]) == st_wg.n_nations
+    assert "global_summary" in r_for and "import_tariff_rate" in r_for["foreign_nations"][0]
+    assert "recent_heatwave_days" not in json.dumps(r_for)
+    assert "co2_ppmv" not in json.dumps(r_for)
 
 
 if __name__ == "__main__":
