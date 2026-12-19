@@ -963,14 +963,26 @@ def test_six_source_power_petrostates_pv_albedo_water_aging_and_world_orders() -
     fc1_m = float(m_c.maml_land.f_crop.mean().item())
     assert fc1_m > fc0_m + 0.005, f"MAML f_crop did not track socioecon policy when enable_lulcc=False: {fc0_m} -> {fc1_m}"
 
-    # Multi-round summit stores rounds[0..num_rounds-1] with backward-compatible round1/round2
-    st_wg.governance_meta["summit_regime_inaugurated"] = True
+    # Strictly on-demand multi-round summit: convenes on explicit request even on year 3 (not % 4),
+    # and does NOT auto-convene on year 8 (multiple of 4) when zero nations request a summit.
     st_wg.nation_personas = ["climate_cooperative", "technocratic_adapt", "industrial_lobby", "growth_populist", "nationalist_hawk", "social_welfare"]
-    evaluate_governance_cycle(st_wg, cfg, year_idx=4)
+    pending_reqs: list[dict] = []
+    execute_observatory_tool(
+        st_wg, 0, "call_international_summit",
+        {"agenda": "Reciprocal tariff reduction and market alignment", "proposed_action": "Cap tariffs and align standards"},
+        pending_reqs,
+    )
+    st_wg.governance_meta["pending_summit_requests"] = pending_reqs
+    evaluate_governance_cycle(st_wg, cfg, year_idx=3)
     cs = st_wg.governance_meta["latest_cop_summit"]
+    assert int(cs["year"]) == 3
     assert 2 <= int(cs["num_rounds"]) <= 4
     assert len(cs["rounds"]) == int(cs["num_rounds"])
     assert cs["round1"] == cs["rounds"][0] and cs["round2"] == cs["rounds"][-1]
+    assert all(float(r["sai_so2_tg_yr"]) == 0.0 for r in cs["round2"])
+    # Verify year 8 (multiple of 4, summit_regime_inaugurated=True) does NOT trigger an unrequested summit
+    evaluate_governance_cycle(st_wg, cfg, year_idx=8)
+    assert int(st_wg.governance_meta["latest_cop_summit"]["year"]) == 3
 
 
 if __name__ == "__main__":

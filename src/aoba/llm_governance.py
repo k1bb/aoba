@@ -1025,12 +1025,13 @@ def build_cop_round1_prompt(
     *,
     max_rounds: int = 4,
 ) -> str:
-    """Build multilateral summit Round-1 prompt (initial national proposal, tariff cap & charter vote)."""
+    """Build multilateral summit Round-1 prompt (initial national proposal, tariff cap & alignment)."""
     b = int(nation_idx)
     p_b = max(float(state.nation_pop[b]), 1.0) if b < len(state.nation_pop) else 1.0
     y_b = float(state.nation_gdp[b]) if b < len(state.nation_gdp) else 0.0
     gdp_pc_usd = (y_b * 1.0e12) / p_b
     cur_tar = float(state.levers.import_tariff_rate[b]) if b < len(getattr(state.levers, "import_tariff_rate", [])) else 0.05
+    any_warming_disc = any(bool(v) for v in (state.governance_meta.get("discovered_warming_by_nation", {}) or {}).values())
     payload: dict[str, Any] = {
         "summit_round": 1,
         "max_rounds": int(max_rounds),
@@ -1045,19 +1046,27 @@ def build_cop_round1_prompt(
         "gdp_tusd": round(y_b, 4),
         "per_capita_income_usd": round(gdp_pc_usd, 0),
         "current_import_tariff_rate": round(cur_tar, 4),
-        "stratospheric_aerosol_tech_available": bool(gdp_pc_usd >= SAI_TECH_GDP_PC_MIN_USD),
+        "stratospheric_aerosol_tech_available": bool(any_warming_disc and gdp_pc_usd >= SAI_TECH_GDP_PC_MIN_USD),
         "population_millions": round(p_b * 1.0e-6, 2),
         "recent_disaster_depr": round(float(state.history_nation["disaster_depr"][b][-1]) if state.history_nation["disaster_depr"][b] else 0.0, 4),
-        "recent_heatwave_days": round(float(state.history_nation["heatwave_days"][b][-1]) if state.history_nation["heatwave_days"][b] else 0.0, 2),
         "own_trailing_ndc_compliance": round(float(state.nation_ndc_compliance[b]), 3),
-        "instruction": (
+    }
+    if any_warming_disc:
+        payload["recent_heatwave_days"] = round(float(state.history_nation["heatwave_days"][b][-1]) if state.history_nation["heatwave_days"][b] else 0.0, 2)
+        payload["instruction"] = (
             "Output valid JSON with keys: ndc_target_frac, tariff_cap_pledge, join_cbam, "
             "align_with_nation_id (-1 for independent, or another nation id 0..K-1 to align into its bloc), "
             "policy_alignment_strength (0.0 to 1.0 bilateral openness/policy deference), "
             "climate_finance_rate, sai_so2_tg_yr, sai_moratorium_vote, statement. Keep sai_so2_tg_yr = 0.0 "
             "unless stratospheric_aerosol_tech_available is true and severe thermal crisis demands emergency intervention."
-        ),
-    }
+        )
+    else:
+        payload["instruction"] = (
+            "No global atmospheric warming crisis has been identified by observatory tools. Focus negotiations on "
+            "tariff_cap_pledge, align_with_nation_id (-1 for independent, or another nation id 0..K-1), "
+            "policy_alignment_strength (0.0 to 1.0), and climate_finance_rate (cross-border transfers). "
+            "Keep ndc_target_frac = 0.0 and sai_so2_tg_yr = 0.0. Output valid JSON with all 9 required keys."
+        )
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -1109,14 +1118,24 @@ def build_cop_round2_prompt(
         "your_persona": state.nation_personas[b],
         "your_bargaining_power_W": round(float(w_arr[b]), 4),
         "your_previous_proposal": prev_proposals[b] if b < len(prev_proposals) else {},
-        "instruction": (
+    }
+    any_warming_disc = any(bool(v) for v in (state.governance_meta.get("discovered_warming_by_nation", {}) or {}).values())
+    if any_warming_disc:
+        payload["instruction"] = (
             "Negotiate in response to the major powers and provisional alignments above. "
             "Adjust concessions, trade truce tariff caps, club membership, align_with_nation_id (-1 independent or 0..K-1), "
             "and policy_alignment_strength (0..1) if advantageous, then output valid JSON: ndc_target_frac, "
             "tariff_cap_pledge, join_cbam, align_with_nation_id, policy_alignment_strength, climate_finance_rate, "
             "sai_so2_tg_yr, sai_moratorium_vote, statement."
-        ),
-    }
+        )
+    else:
+        payload["instruction"] = (
+            "Negotiate in response to the major powers and provisional alignments above. "
+            "Focus on tariff_cap_pledge, align_with_nation_id (-1 independent or 0..K-1), "
+            "policy_alignment_strength (0..1), and climate_finance_rate (cross-border transfers). "
+            "No global warming crisis has been identified, so keep ndc_target_frac = 0.0 and sai_so2_tg_yr = 0.0. "
+            "Output valid JSON with all 9 required keys."
+        )
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -1641,6 +1660,42 @@ def _run_heuristic_observatory_and_domestic(
         r_ph = execute_observatory_tool(state, b, "inspect_public_health_system", {"window_years": 15}, summit_requests)
         tool_trace.append({"tool": "inspect_public_health_system", "arguments": {"window_years": 15}, "result": r_ph})
 
+    # Non-climate on-demand summit triggers (trade/tariff wars or severe water scarcity), rate-limited per nation
+    trade_loss_b = float(state.nation_trade_loss_pct[b]) if b < len(state.nation_trade_loss_pct) else 0.0
+    mean_tar_now = float(getattr(state, "mean_bilateral_tariff", 0.0))
+    call_yrs = dict(state.governance_meta.get("last_summit_call_yr_by_nation", {}))
+    yr_now = int(getattr(state, "annual_year_count", 0))
+    last_call_b = int(call_yrs.get(str(b), -999))
+    if not any(r.get("caller_nation_id") == b for r in summit_requests) and (yr_now - last_call_b) >= 4:
+        if trade_loss_b >= 3.0 and mean_tar_now >= 0.14:
+            r_st = execute_observatory_tool(
+                state,
+                b,
+                "call_international_summit",
+                {
+                    "agenda": f"Trade friction losses ({trade_loss_b:.1f}% GDP) under elevated tariffs ({mean_tar_now*100:.1f}%)",
+                    "proposed_action": "Negotiate reciprocal tariff caps and cross-border market alignment",
+                },
+                summit_requests,
+            )
+            tool_trace.append({"tool": "call_international_summit", "arguments": {}, "result": r_st})
+            call_yrs[str(b)] = yr_now
+            state.governance_meta["last_summit_call_yr_by_nation"] = call_yrs
+        elif ws_now < 48.0:
+            r_sw = execute_observatory_tool(
+                state,
+                b,
+                "call_international_summit",
+                {
+                    "agenda": f"Regional freshwater scarcity crisis (water security {ws_now:.0f}/100)",
+                    "proposed_action": "Coordinate resource sharing, technology transfers, and trade stability",
+                },
+                summit_requests,
+            )
+            tool_trace.append({"tool": "call_international_summit", "arguments": {}, "result": r_sw})
+            call_yrs[str(b)] = yr_now
+            state.governance_meta["last_summit_call_yr_by_nation"] = call_yrs
+
     if not discovered:
         # Cost-minimizing, near-term voter-focused cabinet without climate policy
         ctax = max(0.0, ctax - 5.0)
@@ -1958,7 +2013,7 @@ def evaluate_governance_cycle(
     tools_map: dict[str, list[str]] = dict(state.governance_meta.get("last_tools_by_nation", {}))
     thought_map: dict[str, str] = dict(state.governance_meta.get("last_thought_by_nation", {}))
     total_tool_calls = int(state.governance_meta.get("total_tool_calls", 0))
-    summit_requests: list[dict[str, Any]] = []
+    summit_requests: list[dict[str, Any]] = list(state.governance_meta.pop("pending_summit_requests", []))
     ev_log = list(state.governance_meta.get("event_log", []))
 
     # 2. Annual domestic cycle with on-demand observatory investigation
@@ -2029,17 +2084,29 @@ def evaluate_governance_cycle(
             elif str(b) not in disc_map:
                 disc_map[str(b)] = bool(disc_now)
 
-    # 3. Endogenous multi-round multilateral summit trigger (early convergence stop preserves SYPD)
+    # 3. Strictly on-demand multilateral summit convening (NO fixed periodic calendar trigger!)
+    # Convened ONLY when one or more nations explicitly invoke `call_international_summit`.
+    # `cop_period_yr` acts solely as an anti-spam cooldown for repeated single-minor-caller requests.
     regime_inaugurated = bool(state.governance_meta.get("summit_regime_inaugurated", False))
     cop_ran = False
     r2_prompts: list[str] = []
     all_round_summaries: list[list[dict[str, Any]]] = []
     converged = False
-    should_convene = bool(summit_requests) or (regime_inaugurated and (year_idx % cop_p == 0))
+    last_sum_yr = int(state.governance_meta.get("last_summit_year", -999))
+    should_convene = False
+    if summit_requests:
+        unique_callers = {int(r.get("caller_nation_id", -1)) for r in summit_requests}
+        caller_w = sum(float(state.bargaining_power_w[c]) for c in unique_callers if 0 <= c < k)
+        if last_sum_yr < 0 or (year_idx - last_sum_yr) >= cop_p or caller_w >= 0.25 or len(unique_callers) >= 2:
+            should_convene = True
+        else:
+            state.governance_meta["pending_summit_requests"] = summit_requests[-6:]
+    any_warming_disc = any(bool(v) for v in disc_map.values())
 
     if should_convene:
         cop_ran = True
         regime_inaugurated = True
+        state.governance_meta["last_summit_year"] = int(year_idx)
         prev_props: list[dict[str, Any]] = []
         for r_idx in range(1, cop_max_r + 1):
             cur_props: list[dict[str, Any]] = []
@@ -2097,6 +2164,8 @@ def evaluate_governance_cycle(
                     break
             prev_props = cur_props
         for b in range(k):
+            if not any_warming_disc:
+                prev_props[b]["sai_so2_tg_yr"] = 0.0
             _apply_cop_json(proposed, b, prev_props[b])
 
     r1_summary = all_round_summaries[0] if all_round_summaries else []
