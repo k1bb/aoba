@@ -5077,7 +5077,13 @@ def main() -> None:
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)
-                    f_ice_m = torch.clamp(torch.sqrt(torch.clamp(model.sfc.m_seaice, min=0.0) / 450.0), 0.0, 1.0)
+                    from aoba.surface import MC_SEAICE_CRIT as _MC_SI_MON
+
+                    f_ice_m = (
+                        torch.clamp(model.sfc.f_ice_prog, 0.0, 1.0)
+                        if getattr(model.sfc, "f_ice_prog", None) is not None and model.sfc.f_ice_prog is not None
+                        else torch.clamp(torch.sqrt(torch.clamp(model.sfc.m_seaice, min=0.0) / _MC_SI_MON), 0.0, 1.0)
+                    )
                     sithick_m = torch.where(
                         f_ice_m > 1.0e-3,
                         (torch.clamp(model.sfc.m_seaice, min=0.0) / C.RHO_SEAICE) / torch.clamp(f_ice_m, min=1.0e-3),

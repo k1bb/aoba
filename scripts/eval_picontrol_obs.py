@@ -267,7 +267,27 @@ def evaluate_run(
     lwp_m = np.asarray(g["lwp"][:])[cal_idx] * 1000.0
     iwp_m = np.asarray(g["iwp"][:])[cal_idx] * 1000.0
     prw_m = np.asarray(g["prw"][:])[cal_idx]
-    sic_m = np.asarray(g["siconc"][:])[cal_idx]
+    cpath = os.path.join(run_dir, f"year_{year:04d}", "cmip7_monthly.zarr")
+    sic_m = None
+    if os.path.isdir(cpath):
+        gc = zarr.open_group(cpath, mode="r")
+        if "siconc" in gc:
+            sic_raw = np.asarray(gc["siconc"][:])
+            if int(sic_raw.shape[0]) > 12:
+                if "time" in gc:
+                    tc_arr = np.round(np.asarray(gc["time"][:], dtype=np.float64), 1)
+                    last_c: dict[float, int] = {}
+                    for idx_c, tv_c in enumerate(tc_arr):
+                        last_c[float(tv_c)] = idx_c
+                    keep_c = np.array(sorted(last_c.values()), dtype=np.int64)[-12:]
+                else:
+                    keep_c = np.arange(int(sic_raw.shape[0]) - 12, int(sic_raw.shape[0]), dtype=np.int64)
+            else:
+                keep_c = np.arange(int(sic_raw.shape[0]), dtype=np.int64)
+            if len(keep_c) == len(cal_local):
+                sic_m = sic_raw[keep_c][cal_local]
+    if sic_m is None:
+        sic_m = np.asarray(g["siconc"][:])[cal_idx]
     if np.nanmax(sic_m) > 2.0:
         sic_m = sic_m * 0.01
     taux_m = np.asarray(g["tau_x_sfc"][:])[cal_idx]

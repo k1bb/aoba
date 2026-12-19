@@ -6379,7 +6379,7 @@ def step_aoba_model(
                         fb_fields.append(
                             sfc.f_ice_prog
                             if getattr(sfc, "f_ice_prog", None) is not None and sfc.f_ice_prog is not None
-                            else torch.clamp(torch.clamp(sfc.m_seaice, min=0.0) / 460.0, 0.0, 1.0)
+                            else torch.clamp(torch.sqrt(torch.clamp(sfc.m_seaice, min=0.0) / MC_SEAICE_CRIT), 0.0, 1.0)
                         )
                     with _device_ctx(ocn_dev):
                         atm_mapped = ocn_to_atm_mean_batch(
