@@ -386,12 +386,11 @@ def sample_cmip7_fields(
     lwp_4 = crm.rho_d * crm.q_c * dz_4
     lwp_sub = lwp_4.sum(dim=0)
     qs_4_raw = getattr(crm, "q_s", None)
-    qp_cold_fb = torch.where(temp_c[: lwp_4.shape[0], :, None, None] < 271.15, crm.q_p, torch.zeros_like(crm.q_p))
-    if qs_4_raw is None:
-        qs_4 = qp_cold_fb
-    else:
-        qs_nz_4 = qs_4_raw.amax(dim=(0, 2, 3), keepdim=True) > 1.0e-12
-        qs_4 = torch.where(qs_nz_4, qs_4_raw, qp_cold_fb)
+    qs_4 = (
+        qs_4_raw
+        if qs_4_raw is not None
+        else torch.where(temp_c[: lwp_4.shape[0], :, None, None] < 263.15, crm.q_p, torch.zeros_like(crm.q_p))
+    )
     iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
     clwvi = (lwp_sub + iwp_sub).reshape(nc, -1).mean(dim=-1)
     clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)

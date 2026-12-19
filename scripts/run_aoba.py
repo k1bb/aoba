@@ -5074,16 +5074,15 @@ def main() -> None:
                     dz_4m = model.atmos.dz_c[:, :, None, None]
                     lwp_4d = model.crm.rho_d * model.crm.q_c * dz_4m
                     qs_4m = getattr(model.crm, "q_s", None)
-                    qp_cold_fb = torch.where(
-                        temp_c[: lwp_4d.shape[0], :, None, None] < 271.15,
-                        model.crm.q_p,
-                        torch.zeros_like(model.crm.q_p),
+                    qs_4m_eff = (
+                        qs_4m
+                        if qs_4m is not None
+                        else torch.where(
+                            temp_c[: lwp_4d.shape[0], :, None, None] < 263.15,
+                            model.crm.q_p,
+                            torch.zeros_like(model.crm.q_p),
+                        )
                     )
-                    if qs_4m is None:
-                        qs_4m_eff = qp_cold_fb
-                    else:
-                        qs_nz_4m = qs_4m.amax(dim=(0, 2, 3), keepdim=True) > 1.0e-12
-                        qs_4m_eff = torch.where(qs_nz_4m, qs_4m, qp_cold_fb)
                     iwp_4d = model.crm.rho_d * (model.crm.q_i + 0.5 * qs_4m_eff) * dz_4m
                     lwp_sub_m = lwp_4d.sum(dim=0)
                     iwp_sub_m = iwp_4d.sum(dim=0)

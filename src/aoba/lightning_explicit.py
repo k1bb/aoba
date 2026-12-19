@@ -69,7 +69,7 @@ Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.70e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (170 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 2.15e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (215 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -553,7 +553,7 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half_3d = 0.80 if is_3d else 1.0
+    w_half_3d = 0.95 if is_3d else 1.0
     w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
     w_up3 = w_up * w_up * w_up
@@ -584,7 +584,7 @@ def step_explicit_bulk_lightning_and_lnox(
     dq_s_raw = -dt_chg * r_gs * dq_coll
     dq_g_raw = -(dq_i_raw + dq_s_raw)
     peak_q = torch.maximum(torch.abs(dq_i_raw), torch.maximum(torch.abs(dq_s_raw), torch.abs(dq_g_raw)))
-    n_cyc = torch.clamp(peak_q.amax(dim=0) / Q_CHG_CLAMP_C_M3, min=1.0, max=12.0)
+    n_cyc = 1.0 + 3.2 * torch.tanh(torch.clamp(peak_q.amax(dim=0) / Q_CHG_CLAMP_C_M3 - 1.0, min=0.0) * 0.35)
     sc_q = torch.clamp(Q_CHG_CLAMP_C_M3 / torch.clamp(peak_q, min=1.0e-30), max=1.0)
     dq_i_sep = dq_i_raw * sc_q
     dq_s_sep = dq_s_raw * sc_q

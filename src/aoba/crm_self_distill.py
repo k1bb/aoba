@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 25  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 26  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -947,7 +947,7 @@ def apply_exact_conservation_closure(
                     min=20.0,
                     max=3000.0,
                 )
-                l_auto = 2200.0 * om_u1 + 3400.0 * (1.0 - om_u1)
+                l_auto = 850.0 * om_u1 + 1250.0 * (1.0 - om_u1)
                 f_prec_u = z_prec_gate[k_pl + 1] * (-torch.expm1(-dz_eff / l_auto))
                 dq_out_u = f_prec_u * dq_cond_u
                 dq_det_u = (1.0 - f_prec_u) * dq_cond_u
@@ -1123,7 +1123,7 @@ def apply_exact_conservation_closure(
     om_cld = 1.0 - f_ice
 
     f_cld_nn_raw = s_conv * rh_gate * torch.sigmoid(rp[7].detach() - 1.5)
-    f_cld_min = 0.20 * om_cld + (0.18 + 0.07 * w_low_ice) * (1.0 - om_cld)
+    f_cld_min = 0.20 * om_cld + (0.16 + 0.06 * w_low_ice) * (1.0 - om_cld)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
     q_crit = om_cld * (2.5e-4 + 2.4e-4 * inv_fac) + (1.0 - om_cld) * 9.0e-5
@@ -1135,7 +1135,7 @@ def apply_exact_conservation_closure(
     if nz_tr > 0:
         lam_liq_base[0] = 0.0080
     w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)
-    lam_ice_base = 0.052 - 0.020 * w_moist_anvil
+    lam_ice_base = 0.056 - 0.018 * w_moist_anvil
     lam_base = om_cld * lam_liq_base + (1.0 - om_cld) * lam_ice_base + 0.045 * (4.0 * om_cld * (1.0 - om_cld))
     lam_tot = alpha_nn * (lam_base + lam_auto)
     f_fall = s_conv * (-torch.expm1(-(dt / 720.0) * lam_tot))
@@ -1206,7 +1206,7 @@ def apply_exact_conservation_closure(
             subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
             dq_wb_k = subsat_k / gamma_eq[k_ev]
             rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
-            k_evap_k = 3.0e-5 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
+            k_evap_k = 9.0e-6 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.5 * (1.0 - om_eq[k_ev]))
             r_prec_k = torch.clamp(p_down / dt, min=0.0)
             dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
             dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
