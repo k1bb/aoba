@@ -75,7 +75,7 @@ Z_SUBCLOUD_M: float = 1500.0       # Depth of the vapor reservoir exchanging iso
 ONE_MINUS_H_DROP_MIN: float = 1.0e-3   # Floor of 1 - h at the drop surface, where the Stewart (1975) solution is singular
 RAIN_REEVAP_PREF_KGM2S: float = 1.5e-4   # Reference rain intensity (~13 mm/day) for sub-cloud re-evaporation (Risi et al., 2008)
 MELT_HALF_WIDTH_K: float = 2.0     # Falling precipitation turns from ice to liquid across T_FREEZE -/+ this width [K]
-MAX_PLUME_SUBSTEPS: int = 16       # Cap on the explicit sub-steps of the convective isotope transport
+MAX_PLUME_SUBSTEPS: int = 32       # Cap on the explicit sub-steps of the convective isotope transport
 # Water made by stratospheric CH4 oxidation: hydrogen of tropospheric CH4 (dD ~ -86 permil; Quay et al., 1999, GBC,
 # 13, 445) and oxygen of atmospheric O2 (d18O = +23.5 permil; Kroopnick & Craig, 1972, Science, 175, 54)
 D18O_CH4_WATER: float = 23.5
@@ -645,7 +645,10 @@ def _land_isotope_sources(
     dew_soil = e_soil_p - e_soil
     m_rem = torch.clamp(w0[2] - up[0] - e_soil_p, min=0.0)
     m_top = m_rem + e_soil_p
-    s_soil, b_soil = _craig_gordon_flux(e_soil_p, m_rem, x_land[2], torch.clamp(h_sfc, 0.25, 0.94), alpha, k_soil)
+    h_soil = torch.clamp(h_sfc, 0.25, 0.94)
+    a_soil = (1.0 - k_soil) / ((1.0 - h_soil) * alpha)
+    bcg_soil = (1.0 - k_soil) * h_soil / (1.0 - h_soil)
+    s_soil, b_soil = _craig_gordon_flux(e_soil_p, m_rem, x_land[2], h_soil, alpha, k_soil)
     s_soil = torch.where(is_ice, e_soil_p * x_snw, s_soil)
     b_soil = torch.where(is_ice, torch.zeros_like(e_soil_p), b_soil)
 
@@ -660,7 +663,8 @@ def _land_isotope_sources(
         s, b = s + lake["s"], b + lake["b"]
     return dict(
         s=s, b=b, x_can=x_can, x_snw=x_snw, e_can=e_can, e_snw=e_snw,
-        s_soil=s_soil, b_soil=b_soil, m_top=m_top, m_rem=m_rem, dew_soil=dew_soil, alpha_dew=alpha_dew,
+        s_soil=s_soil, b_soil=b_soil, m_top=m_top, m_rem=m_rem,
+        e_soil_p=e_soil_p, a_soil=a_soil, bcg_soil=bcg_soil, dew_soil=dew_soil, alpha_dew=alpha_dew,
     )
 
 
@@ -729,7 +733,12 @@ def _land_isotope_update(
     m = torch.cat([(w0[2:3] - up[:1] - e_soil), w0[3:2 + ns] - up[1:], w0[nl - 1:]], dim=0)
     m = torch.where(is_ice, w0[2:], torch.clamp(m, min=0.0))
     an = m * x_land[2:]
-    evaporated = src["m_top"] * x_land[2] - (src["s_soil"] - src["b_soil"] * x_0) + src["dew_soil"] * x_dew
+    # Factored post-evaporation residual vanishes identically as O(m_rem) -> 0 without m_top*x - s cancellation
+    rem_evap = src["m_rem"] * (
+        (src["m_rem"] + src["e_soil_p"]) * x_land[2]
+        - src["e_soil_p"] * ((src["a_soil"] - src["bcg_soil"] - 1.0) - src["bcg_soil"] * x_0)
+    ) / torch.clamp(src["m_rem"] + src["a_soil"] * src["e_soil_p"], min=1.0e-12)
+    evaporated = rem_evap + src["dew_soil"] * x_dew
     an = torch.cat([torch.where(is_ice, an[:1], evaporated.unsqueeze(0)), an[1:]], dim=0)
 
     # Downward flux through the top of soil layers 1..N_SOIL and of the aquifer, from the host's layer budgets
@@ -775,12 +784,19 @@ def _lake_isotope_sources(
     """
     w1, p, e, frozen = inland_water[0], inland_water[1], inland_water[2], inland_water[4] > 0.5
     e_pos, dew = torch.clamp(e, min=0.0), torch.clamp(-e, min=0.0)
-    m_lk_p = torch.maximum(w1 + e_pos, p)
-    dx = torch.where(m_lk_p > 1.0e-6, p * (x_precip - x_lake[0]) / torch.clamp(m_lk_p, min=1.0e-6), torch.zeros_like(p))
+    w_pre = torch.clamp(w1 + e - p, min=0.0)
+    m_p = w_pre + p
+    dx = torch.where(m_p > 1.0e-12, p * (x_precip - x_lake[0]) / torch.clamp(m_p, min=1.0e-12), torch.zeros_like(p))
     x = x_lake[0] + dx
-    s, b = _craig_gordon_flux(e_pos, w1, x, torch.clamp(h_lake, 0.05, 0.94), alpha, k_open)
+    h_lk = torch.clamp(h_lake, 0.05, 0.94)
+    a_lk = (1.0 - k_open) / ((1.0 - h_lk) * alpha)
+    bcg_lk = (1.0 - k_open) * h_lk / (1.0 - h_lk)
+    s, b = _craig_gordon_flux(e_pos, w1, x, h_lk, alpha, k_open)
     s, b = torch.where(frozen, e_pos * x, s), torch.where(frozen, torch.zeros_like(b), b)
-    return dict(e=e, s=s - (alpha_dew - 1.0) * dew, b=b + alpha_dew * dew, x=x, dx=dx)
+    return dict(
+        e=e, s=s - (alpha_dew - 1.0) * dew, b=b + alpha_dew * dew, x=x, dx=dx,
+        a_lk=a_lk, bcg_lk=bcg_lk, e_pos=e_pos, dew=dew, m_p=m_p, frozen=frozen, alpha_dew=alpha_dew,
+    )
 
 
 # AOBA Formulation Eqs. (10.24)-(10.25)
@@ -812,10 +828,22 @@ def _inland_isotope_update(
     in_up = torch.zeros_like(out).scatter_add_(0, downstream_idx, out)
     an_up = torch.zeros_like(out).scatter_add_(0, downstream_idx, out * x_mid)
 
-    # Lake: evaporation and dew, then inflow
+    # Lake: exact w1-cancelled evaporation + convex dew increment, then inflow
     x_e = lake["x"]
-    den_lk = torch.clamp(w1 + torch.clamp(-e, min=0.0), min=1.0e-6)
-    dx = torch.where(w1 > 1.0e-6, (e * x_e - (lake["s"] - lake["b"] * x_0)) / den_lk, 0.0 * w1)
+    x_dew_lk = lake["alpha_dew"] * (1.0 + x_0) - 1.0
+    dx_evap = torch.where(
+        (~lake["frozen"]) & (w1 > 1.0e-6),
+        lake["e_pos"] * ((1.0 - lake["a_lk"]) * x_e + lake["bcg_lk"] * x_0 - (lake["a_lk"] - lake["bcg_lk"] - 1.0))
+        / torch.clamp(w1 + lake["a_lk"] * lake["e_pos"], min=1.0e-12),
+        torch.zeros_like(w1),
+    )
+    m_end = torch.maximum(w1, lake["m_p"] + lake["dew"])
+    dx_dew = torch.where(
+        lake["dew"] > 0.0,
+        lake["dew"] * (x_dew_lk - (x_e + dx_evap)) / torch.clamp(m_end, min=1.0e-12),
+        torch.zeros_like(w1),
+    )
+    dx = dx_evap + dx_dew
     m_in = (run_lk + in_up * basin) / area
     an_in = (run_lk * x_ro + an_up * basin) / area
     dx = dx + (an_in - m_in * (x_e + dx)) / torch.clamp(w1 + m_in, min=1.0e-6)
@@ -869,8 +897,10 @@ def _step_convective_isotopes_core(
     # 1. Water moved by the updraft in one step, and the number of explicit sub-steps that keeps every layer positive
     q_u, dw, out = z0, torch.zeros_like(q_tot), torch.zeros_like(q_tot)
     for k in range(nz - 1):
-        q_mix = w_keep[k] * q_u + (1.0 - w_keep[k]) * q_tot[k]
-        q_u = torch.clamp(q_mix - dq_out_u[k], min=0.0)
+        act_m = m_up[k] > 0.0
+        q_mix = torch.where(act_m, w_keep[k] * q_u + (1.0 - w_keep[k]) * q_tot[k], z0)
+        dqo = torch.minimum(dq_out_u[k], torch.minimum(dq_cond_u[k], q_mix))
+        q_u = torch.where(act_m, torch.clamp(q_mix - dqo, min=0.0), z0)
         dw[k] = dw[k] - m_up[k] * (q_mix - q_tot[k + 1])
         dw[k + 1] = dw[k + 1] + m_up[k] * (q_u - q_tot[k + 1])
         out[k] = out[k] + m_up[k] * (1.0 - w_keep[k]) * q_tot[k]
@@ -900,13 +930,17 @@ def _step_convective_isotopes_core(
             x = a_tot / torch.clamp(w_j, min=1.0e-15 * dm)
             a_tot, q_u, au = a_tot.clone(), z0, z0
             for k in range(nz - 1):
-                q_mix = w_keep[k] * q_u + (1.0 - w_keep[k]) * q_tot[k]
-                a_mix = w_keep[k] * au + (1.0 - w_keep[k]) * q_tot[k] * x[k]
-                x_vu = (a_mix - (a_u[k] - 1.0) * dq_cond_u[k]) / torch.clamp(
-                    q_mix + (a_u[k] - 1.0) * dq_cond_u[k], min=1.0e-15
+                act_m = m_up[k] > 0.0
+                q_mix = torch.where(act_m, w_keep[k] * q_u + (1.0 - w_keep[k]) * q_tot[k], z0)
+                a_mix = torch.where(act_m, w_keep[k] * au + (1.0 - w_keep[k]) * q_tot[k] * x[k], z0)
+                dqc = torch.minimum(dq_cond_u[k], q_mix)
+                dqo = torch.minimum(dq_out_u[k], dqc)
+                x_vu = (a_mix - (a_u[k] - 1.0) * dqc) / torch.clamp(
+                    q_mix + (a_u[k] - 1.0) * dqc, min=1.0e-15
                 )
-                a_out = dq_out_u[k] * (a_u[k] * x_vu + (a_u[k] - 1.0))
-                q_u, au = torch.clamp(q_mix - dq_out_u[k], min=0.0), a_mix - a_out
+                a_out = dqo * (a_u[k] * x_vu + (a_u[k] - 1.0))
+                q_u = torch.where(act_m, torch.clamp(q_mix - dqo, min=0.0), z0)
+                au = torch.where(act_m, a_mix - a_out, z0)
                 m = m_up[k] * act
                 down = q_tot[k + 1] * x[k + 1]
                 a_tot[k] = a_tot[k] - m * (a_mix - down)
@@ -917,12 +951,23 @@ def _step_convective_isotopes_core(
         # Condensation of the layer in equilibrium with the remaining vapor
         w_c = q_cond * dm
         w_v = qv_pre * dm
-        x_v = (a_tot - (a_c - 1.0) * w_c) / torch.clamp(w_v + a_c * w_c, min=1.0e-15 * dm)
+        den_c = w_v + a_c * w_c
+        x_v = torch.where(
+            den_c > 1.0e-13 * dm,
+            (a_tot - (a_c - 1.0) * w_c) / torch.clamp(den_c, min=1.0e-13 * dm),
+            torch.zeros_like(a_tot),
+        )
         x_c = a_c * x_v + (a_c - 1.0)
 
         # Precipitation released by each layer falls through the layers below and exchanges with their vapor
         w_pl = torch.zeros_like(q_tot)
-        w_pl[1:] = m_up[:-1] * dq_out_u[:-1]
+        q_u_pl = z0
+        for k in range(nz - 1):
+            act_m = m_up[k] > 0.0
+            qm_pl = torch.where(act_m, w_keep[k] * q_u_pl + (1.0 - w_keep[k]) * q_tot[k], z0)
+            dqo_pl = torch.minimum(dq_out_u[k], torch.minimum(dq_cond_u[k], qm_pl))
+            q_u_pl = torch.where(act_m, torch.clamp(qm_pl - dqo_pl, min=0.0), z0)
+            w_pl[k + 1] = m_up[k] * dqo_pl
         w_o = q_out * dm + w_pl
         x_p = torch.where(w_o > 1.0e-12, (q_out * dm * x_c + a_pl) / torch.clamp(w_o, min=1.0e-12), x_c)
         p, ap = z0, z0
@@ -1043,52 +1088,67 @@ def step_water_isotopes(
     if dq_chem is not None:
         q_n = torch.clamp(q_n - dq_chem, min=0.0)  # the water that the fluxes account for
     land_src: torch.Tensor | None = None
+    _sfc_dtype = torch.float64 if (q_n.device.type != "mps" and q_n.dtype == torch.float32) else q_n.dtype
+    lw_s: torch.Tensor | None = None
+    iw_s: torch.Tensor | None = None
+    is_ice: torch.Tensor | None = None
     if land_water is not None:
         assert iso.x_land_18o is not None and iso.x_land_hdo is not None, "call init_land_isotopes first"
-        h_l = h_land if h_land is not None else (rh_sfc if rh_sfc is not None else torch.full_like(t_sfc, 0.78))
-        a18_e, ad_e, a18_l, ad_l = equilibrium_fractionation_factors(t_sfc)
-        is_ice, evap_m = surf_type == SURF_ICESHEET, evap_cell * float(dt)
+        lw_s = land_water.to(_sfc_dtype)
+        t_sfc_s = t_sfc.to(_sfc_dtype)
+        h_l = (
+            h_land if h_land is not None else (rh_sfc if rh_sfc is not None else torch.full_like(t_sfc, 0.78))
+        ).to(_sfc_dtype)
+        a18_e, ad_e, a18_l, ad_l = equilibrium_fractionation_factors(t_sfc_s)
+        is_ice = surf_type == SURF_ICESHEET
+        evap_m = evap_cell.to(_sfc_dtype) * float(dt)
+        u10_s = u10_cell.to(_sfc_dtype) if u10_cell is not None else None
+        xl18_s = iso.x_land_18o.to(_sfc_dtype)
+        xld_s = iso.x_land_hdo.to(_sfc_dtype)
+        d18p_s = (1.0e-3 * iso.d18o_precip_permil).to(_sfc_dtype)
+        ddp_s = (1.0e-3 * iso.dd_precip_permil).to(_sfc_dtype)
         lk18: dict[str, torch.Tensor] | None = None
         lkd: dict[str, torch.Tensor] | None = None
+        xlk18_s: torch.Tensor | None = None
+        xlkd_s: torch.Tensor | None = None
         if inland_water is not None:
             assert iso.x_lake_18o is not None and iso.x_lake_hdo is not None and h_lake is not None
-            b18_e, bd_e, b18_l, bd_l = equilibrium_fractionation_factors(inland_water[3])
-            k18_lk = _k18_open_water(u10_cell, t_sfc)
-            lk18 = _lake_isotope_sources(
-                iso.x_lake_18o, inland_water, 1.0e-3 * iso.d18o_precip_permil, b18_l, b18_e, k18_lk, h_lake
-            )
-            lkd = _lake_isotope_sources(
-                iso.x_lake_hdo, inland_water, 1.0e-3 * iso.dd_precip_permil, bd_l, bd_e, K_KIN_D_OVER_18 * k18_lk, h_lake
-            )
-        src18 = _land_isotope_sources(
-            iso.x_land_18o, land_water, 1.0e-3 * iso.d18o_precip_permil, a18_l, a18_e, K_KIN_18O_SOIL, h_l, evap_m,
-            is_ice, lk18,
-        )
+            iw_s = inland_water.to(_sfc_dtype)
+            xlk18_s = iso.x_lake_18o.to(_sfc_dtype)
+            xlkd_s = iso.x_lake_hdo.to(_sfc_dtype)
+            h_lk_s = h_lake.to(_sfc_dtype)
+            b18_e, bd_e, b18_l, bd_l = equilibrium_fractionation_factors(iw_s[3])
+            k18_lk = _k18_open_water(u10_s, t_sfc_s)
+            lk18 = _lake_isotope_sources(xlk18_s, iw_s, d18p_s, b18_l, b18_e, k18_lk, h_lk_s)
+            lkd = _lake_isotope_sources(xlkd_s, iw_s, ddp_s, bd_l, bd_e, K_KIN_D_OVER_18 * k18_lk, h_lk_s)
+        src18 = _land_isotope_sources(xl18_s, lw_s, d18p_s, a18_l, a18_e, K_KIN_18O_SOIL, h_l, evap_m, is_ice, lk18)
         srcd = _land_isotope_sources(
-            iso.x_land_hdo, land_water, 1.0e-3 * iso.dd_precip_permil, ad_l, ad_e, K_KIN_D_OVER_18 * K_KIN_18O_SOIL,
-            h_l, evap_m, is_ice, lkd,
+            xld_s, lw_s, ddp_s, ad_l, ad_e, K_KIN_D_OVER_18 * K_KIN_18O_SOIL, h_l, evap_m, is_ice, lkd
         )
         land_src = torch.stack([src18["s"], src18["b"], srcd["s"], srcd["b"]], dim=0)
-        if int(land_water.shape[0]) >= len(LAND_WATER_PLANES):
-            t_ow = t_ocean if t_ocean is not None else t_sfc
+        if int(lw_s.shape[0]) >= len(LAND_WATER_PLANES):
+            t_ow = (t_ocean if t_ocean is not None else t_sfc).to(_sfc_dtype)
             _, _, a18_ow, ad_ow = equilibrium_fractionation_factors(t_ow)
-            frost = land_water[2 * N_LAND_STORES + 11 + N_SOIL_LAYERS]
+            frost = lw_s[2 * N_LAND_STORES + 11 + N_SOIL_LAYERS]
             t_fr = torch.where(
-                frost > 0.0, land_water[2 * N_LAND_STORES + 12 + N_SOIL_LAYERS] / torch.clamp(frost, min=1.0e-30), t_sfc
+                frost > 0.0, lw_s[2 * N_LAND_STORES + 12 + N_SOIL_LAYERS] / torch.clamp(frost, min=1.0e-30), t_sfc_s
             )
             a18_fr, ad_fr, _, _ = equilibrium_fractionation_factors(t_fr)
-            h_ow = torch.clamp(h_ocn, 0.05, 0.94) if h_ocn is not None else torch.clamp(h_l, 0.05, 0.94)
-            k18_ow = _k18_open_water(u10_cell, t_sfc)
+            h_ow = (
+                torch.clamp(h_ocn.to(_sfc_dtype), 0.05, 0.94) if h_ocn is not None else torch.clamp(h_l, 0.05, 0.94)
+            )
+            k18_ow = _k18_open_water(u10_s, t_sfc_s)
             s18, b18, has_ice = _seaice_isotope_sources(
-                land_water, evap_m, 1.0e-3 * iso.d18o_snow_permil, EPS_SEAICE_18O, a18_ow, a18_fr, k18_ow, h_ow
+                lw_s, evap_m, (1.0e-3 * iso.d18o_snow_permil).to(_sfc_dtype), EPS_SEAICE_18O, a18_ow, a18_fr, k18_ow, h_ow
             )
             sd, bd, _ = _seaice_isotope_sources(
-                land_water, evap_m, 1.0e-3 * iso.dd_snow_permil, EPS_SEAICE_HDO, ad_ow, ad_fr, K_KIN_D_OVER_18 * k18_ow, h_ow
+                lw_s, evap_m, (1.0e-3 * iso.dd_snow_permil).to(_sfc_dtype), EPS_SEAICE_HDO, ad_ow, ad_fr, K_KIN_D_OVER_18 * k18_ow, h_ow
             )
             has_ice = has_ice & (surf_type == SURF_OCEAN)
             land_src = torch.where(has_ice.unsqueeze(0), torch.stack([s18, b18, sd, bd], dim=0), land_src)
             # The column kernels take the land source wherever the surface is not ocean
             surf_type = torch.where(has_ice, torch.full_like(surf_type, SURF_LAND), surf_type)
+        land_src = land_src.to(q_n.dtype)
 
     # Surface exchange and turbulence, plus inferred condensation and rain when the host's own fluxes are missing
     if water_flux is not None:
@@ -1119,19 +1179,27 @@ def step_water_isotopes(
             q_1, temp_c, rho_d, dz_c, surf_type, t_sfc, evap_cell, rain_1, snow_1,
             float(dt), rh_sfc, u10_cell, lai_cell, qn_old, h_ocn, mix_m, land_src,
         )
-    if land_water is not None:
-        iso.x_land_18o, ro18, _ = _land_isotope_update(iso.x_land_18o, land_water, src18, out[8], is_ice)
-        iso.x_land_hdo, rod, _ = _land_isotope_update(iso.x_land_hdo, land_water, srcd, out[9], is_ice)
-        if inland_water is not None:
+    if lw_s is not None and is_ice is not None:
+        x0_18_s = out[8].to(_sfc_dtype)
+        x0_d_s = out[9].to(_sfc_dtype)
+        xl18_new, ro18, _ = _land_isotope_update(xl18_s, lw_s, src18, x0_18_s, is_ice)
+        xld_new, rod, _ = _land_isotope_update(xld_s, lw_s, srcd, x0_d_s, is_ice)
+        if iw_s is not None:
             assert lk18 is not None and lkd is not None and downstream_idx is not None
-            assert iso.x_lake_18o is not None and iso.x_lake_hdo is not None
+            assert xlk18_s is not None and xlkd_s is not None
             assert iso.x_river_18o is not None and iso.x_river_hdo is not None
-            iso.x_lake_18o, iso.x_river_18o, iso.x_land_18o = _inland_isotope_update(
-                iso.x_lake_18o, iso.x_river_18o, iso.x_land_18o, land_water, inland_water, lk18, out[8], ro18, downstream_idx
+            xlk18_new, xriv18_new, xl18_new = _inland_isotope_update(
+                xlk18_s, iso.x_river_18o.to(_sfc_dtype), xl18_new, lw_s, iw_s, lk18, x0_18_s, ro18, downstream_idx
             )
-            iso.x_lake_hdo, iso.x_river_hdo, iso.x_land_hdo = _inland_isotope_update(
-                iso.x_lake_hdo, iso.x_river_hdo, iso.x_land_hdo, land_water, inland_water, lkd, out[9], rod, downstream_idx
+            xlkd_new, xrivd_new, xld_new = _inland_isotope_update(
+                xlkd_s, iso.x_river_hdo.to(_sfc_dtype), xld_new, lw_s, iw_s, lkd, x0_d_s, rod, downstream_idx
             )
+            iso.x_lake_18o = xlk18_new.to(q_n.dtype)
+            iso.x_lake_hdo = xlkd_new.to(q_n.dtype)
+            iso.x_river_18o = xriv18_new.to(q_n.dtype)
+            iso.x_river_hdo = xrivd_new.to(q_n.dtype)
+        iso.x_land_18o = xl18_new.to(q_n.dtype)
+        iso.x_land_hdo = xld_new.to(q_n.dtype)
     if water_flux is not None:
         conv = dispatch_water_isotopes_conv_metal if on_gpu else _step_convective_isotopes_core
         out = conv(

@@ -9088,7 +9088,7 @@ kernel void crm_distill_closure_col(
                 float dm_min = min(dm_k, dm_k1);
                 float rho_int = 0.5f * (max(rho_d[idx], 1.0e-6f) + max(rho_d[idx1], 1.0e-6f));
                 float lfc_g = clamp(1.0f - (ex0 - ex_k) / (0.14f * ex0), 0.0f, 1.0f);
-                float m_max = min(0.55f * dm_min, rho_int * (0.90f * dt) * (1.0f + 0.50f * f_deep_pbl));
+                float m_max = min(0.45f * dm_min, rho_int * (0.90f * dt));
                 float buoy_int_eff = max(buoy_int_k, lfc_g * cin_col[k] * col_cape);
                 float rp1_lim = 5.0f * tanh(rp1_s[k] / 5.0f);
                 float ex_int_k = 0.5f * (ex_k + ex_k1);
@@ -9111,7 +9111,6 @@ kernel void crm_distill_closure_col(
                     thm_post_ls[idx], ex_k, qn_post_ls[idx], qc_pre[idx], qi_pre[idx], rv_rd, l_v0, l_f0, cp_d
                 );
                 float pbl_th_k = clamp(1.0f - (ex0 - ex_k) * inv_pbl_th, 0.0f, 1.0f);
-                float pbl_th_k1 = clamp(1.0f - (ex0 - ex_k1) * inv_pbl_th, 0.0f, 1.0f);
                 float th_l_eff_k = th_l_k + ((k <= k_pbl_d) ? (0.55f * dth_e_pbl) : 0.0f) + 0.55f * dth_therm * pbl_th_k;
                 float qn1 = max(qn_post_ls[idx1], 0.0f);
                 float qc1 = max(qc_pre[idx1], 0.0f);
@@ -9125,7 +9124,7 @@ kernel void crm_distill_closure_col(
                 float t_post_ls1 = (thm_post_ls[idx1] * ex_k1) / (1.0f + rv_rd * qv1);
                 float th_env_k1 = t_post_ls1 / ex_safe_k1;
 
-                float q_u_mix = w_keep * q_u + (1.0f - w_keep) * (qnb_col[k] + dq_therm * pbl_th_k);
+                float q_u_mix = w_keep * q_u + (1.0f - w_keep) * qnb_col[k];
                 float th_u_mix = w_keep * th_u + (1.0f - w_keep) * th_l_eff_k;
 
                 float t_u_dry = clamp(th_u_mix * ex_safe_k1, 180.0f, 340.0f);
@@ -9156,7 +9155,7 @@ kernel void crm_distill_closure_col(
                     out_flux[4u * plane + idx] = dq_out_u;
                     out_flux[5u * plane + idx] = t_u1;
                 }
-                float qnb1 = qnb_col[k + 1u] + dq_therm * pbl_th_k1;
+                float qnb1 = qnb_col[k + 1u];
                 rp1_s[k] = m_up * (q_u_mix - qnb1);
                 fqup_col[k] = m_up * (q_u_next - qnb1);
                 float inv_dm1 = 1.0f / dm_k1;
@@ -9468,7 +9467,7 @@ kernel void crm_distill_closure_col(
             float q_fl_thr = 1.6e-6f * om_cld + 4.8e-6f * (1.0f - om_cld);
             float f_cld_fl = (q_cld > q_fl_thr) ? clamp(q_cld * f_cld_sc, 0.0f, 1.0f) : 0.0f;
             float f_cld_inv = 0.86f * clamp(2.2f * inv_fac, 0.0f, 1.0f) * clamp((qc_n - 1.0e-6f) / 8.0e-6f, 0.0f, 1.0f);
-            float f_cld_cu = 0.52f * w_low_cld * clamp((rh_tr - 0.80f) / 0.16f, 0.0f, 1.0f) * clamp(q_cld / 3.5e-6f, 0.0f, 1.0f);
+            float f_cld_cu = 0.64f * w_low_cld * clamp((rh_tr - 0.77f) / 0.16f, 0.0f, 1.0f) * clamp(q_cld / 2.6e-6f, 0.0f, 1.0f);
             out_prof[8u * plane + idx] = max(max(max(f_cld_nn, f_cld_fl), f_cld_inv), f_cld_cu);
         } else {
             float qs_str;
@@ -9509,7 +9508,7 @@ kernel void crm_distill_closure_col(
             out_prof[8u * plane + idx] = 0.0f;
         }
         if (has_flux) {
-            out_flux[idx] = qn0;
+            out_flux[idx] = (k == 0u && s_conv > 0.0f) ? max(qn0 + dq_evap0, 0.0f) : qn0;
             out_flux[9u * plane + idx] = 0.0f;
         }
         fq_below = fq_up_k;
@@ -12863,9 +12862,12 @@ kernel void water_isotopes_conv_col(
     float q_u = 0.0f;
     for (uint k = 0u; k + 1u < nz; ++k) {
         float m = WF(1u, k);
+        if (m <= 0.0f) { q_u = 0.0f; continue; }
         float wkp = WF(2u, k);
         float q_mix = wkp * q_u + (1.0f - wkp) * qt[k];
-        q_u = max(q_mix - WF(4u, k), 0.0f);
+        float dqc = min(WF(3u, k), q_mix);
+        float dqo = min(WF(4u, k), dqc);
+        q_u = max(q_mix - dqo, 0.0f);
         dw[k] -= m * (q_mix - qt[k + 1u]);
         dw[k + 1u] += m * (q_u - qt[k + 1u]);
         lo[k] += m * (1.0f - wkp) * qt[k];
@@ -12913,9 +12915,11 @@ kernel void water_isotopes_conv_col(
                 float am1 = (is_d ? ad : a18) - 1.0f;
                 float q_mix = wkp * qu + (1.0f - wkp) * qt[k];
                 float a_mix = wkp * au + (1.0f - wkp) * qt[k] * xk[k];
-                float x_vu = (a_mix - am1 * dqc) / max(q_mix + am1 * dqc, 1.0e-15f);
-                float a_o = dqo * ((1.0f + am1) * x_vu + am1);
-                qu = max(q_mix - dqo, 0.0f);
+                float dqc_c = min(dqc, q_mix);
+                float dqo_c = min(dqo, dqc_c);
+                float x_vu = (a_mix - am1 * dqc_c) / max(q_mix + am1 * dqc_c, 1.0e-15f);
+                float a_o = dqo_c * ((1.0f + am1) * x_vu + am1);
+                qu = max(q_mix - dqo_c, 0.0f);
                 au = a_mix - a_o;
                 float down = qt[k + 1u] * xk[k + 1u];
                 a_tot[k] -= m * (a_mix - down);
@@ -12931,16 +12935,31 @@ kernel void water_isotopes_conv_col(
             float am1 = (is_d ? ad : a18) - 1.0f;
             float w_c = WF(6u, k) * dmk[k];
             float w_v = max(max(q_n[k * nc + c] - max(WF(6u, k) - WF(7u, k), 0.0f), 0.0f) - WF(9u, k), 0.0f) * dmk[k];
-            xk[k] = (a_tot[k] - am1 * w_c) / max(w_v + (1.0f + am1) * w_c, 1.0e-15f * dmk[k]);
+            float den_c = w_v + (1.0f + am1) * w_c;
+            xk[k] = (den_c > 1.0e-13f * dmk[k]) ? ((a_tot[k] - am1 * w_c) / den_c) : 0.0f;
             xc_out[k] = (1.0f + am1) * xk[k] + am1;
         }
         float p = 0.0f;
         float ap = 0.0f;
+        float w_pl_k[64];
+        {
+            float qu_pl = 0.0f;
+            w_pl_k[0] = 0.0f;
+            for (uint k = 0u; k + 1u < nz; ++k) {
+                float m = WF(1u, k);
+                if (m <= 0.0f) { qu_pl = 0.0f; w_pl_k[k + 1u] = 0.0f; continue; }
+                float wkp = WF(2u, k);
+                float qm_pl = wkp * qu_pl + (1.0f - wkp) * qt[k];
+                float dqo_pl = min(WF(4u, k), min(WF(3u, k), qm_pl));
+                qu_pl = max(qm_pl - dqo_pl, 0.0f);
+                w_pl_k[k + 1u] = m * dqo_pl;
+            }
+        }
         for (int ki = int(nz) - 1; ki >= 0; --ki) {
             uint k = uint(ki);
             uint idx = k * nc + c;
             float w_s = WF(7u, k) * dmk[k];
-            float w_o = w_s + ((k > 0u) ? (WF(1u, k - 1u) * WF(4u, k - 1u)) : 0.0f);
+            float w_o = w_s + w_pl_k[k];
             float x_p = (w_o > 1.0e-12f) ? ((w_s * xc_out[k] + a_pl[k]) / w_o) : xc_out[k];
             float pf = WF(8u, k);
             float cld = max(WF(6u, k) - WF(7u, k), 0.0f);  // cloud that stays in the layer

@@ -8081,7 +8081,7 @@ def step_aoba_model(
                     qi_po = mean_2d(sub_crm.rho_d * sub_crm.q_i) * irt
                     u_po = mean_2d(sub_crm.u)
                     v_po = mean_2d(sub_crm.v)
-                    f_cl_t = mean_2d(((sub_crm.q_c + sub_crm.q_i) > 1.0e-6).to(sub_crm.q_n.dtype))
+                    f_cl_t = mean_2d(torch.clamp(((sub_crm.q_c + sub_crm.q_i) - 2.0e-7) / 2.8e-6, min=0.0, max=1.0).to(sub_crm.q_n.dtype))
                     post_m = (rt_m, thm_po, qn_po, qp_po, qv_po, qc_po, qi_po, u_po, v_po, f_cl_t)
                 gw_tx_out = gw_tx
                 gw_ty_out = gw_ty
@@ -9441,7 +9441,7 @@ def step_aoba_model(
                     qi_t_post = mean_2d(sub_crm_t.rho_d * sub_crm_t.q_i) * inv_rho_t
                     u_t_post = mean_2d(sub_crm_t.u)
                     v_t_post = mean_2d(sub_crm_t.v)
-                    f_cld_t = mean_2d(torch.clamp(((sub_crm_t.q_c + sub_crm_t.q_i) - 3.0e-7) / 3.5e-6, min=0.0, max=1.0).to(atmos.q_n.dtype))
+                    f_cld_t = mean_2d(torch.clamp(((sub_crm_t.q_c + sub_crm_t.q_i) - 2.0e-7) / 2.8e-6, min=0.0, max=1.0).to(atmos.q_n.dtype))
 
                 if sp_t.precip_rain_sub is not None and sp_t.precip_snow_sub is not None:
                     rain_t_tile = _crm3d_to_tile3d(sp_t.precip_rain_sub, from_full=has_pool)
@@ -10544,7 +10544,7 @@ def step_aoba_model(
                 w_idx = torch.arange(nc, device=atmos.rho_d.device)
             u_post_w = u_host_new[:, w_idx] + dt * du_crm_c[:, w_idx]
             v_post_w = v_host_new[:, w_idx] + dt * dv_crm_c[:, w_idx]
-            f_cld_w = mean_2d(((crm.q_c[:, w_idx] + crm.q_i[:, w_idx]) > 1.0e-6).to(atmos.q_n.dtype))
+            f_cld_w = mean_2d(torch.clamp(((crm.q_c[:, w_idx] + crm.q_i[:, w_idx]) - 2.0e-7) / 2.8e-6, min=0.0, max=1.0).to(atmos.q_n.dtype))
             f_prec_w = mean_2d(
                 ((rain_new_sub.reshape(nc, ny_t, nx_t)[w_idx] + snow_new_sub.reshape(nc, ny_t, nx_t)[w_idx]) > 1.0e-7).to(atmos.q_n.dtype)
             )

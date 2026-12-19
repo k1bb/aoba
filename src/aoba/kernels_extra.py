@@ -13471,7 +13471,7 @@ kernel void crm_pool_post_apply_mean_tg(
             srv += rv * qvv;
             src += rv * qcv;
             sri += rv * qiv;
-            sfcl += clamp(((qcv + qiv) - 3.0e-7f) / 3.5e-6f, 0.0f, 1.0f);
+            sfcl += clamp(((qcv + qiv) - 2.0e-7f) / 2.8e-6f, 0.0f, 1.0f);
             su += uv;
             sv += vv;
         }

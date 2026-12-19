@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 28  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 29  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -791,13 +791,12 @@ def apply_exact_conservation_closure(
 
     qn_base = qn0.clone()
     qn_base[0] = torch.clamp(qn_base[0] + (evap * dt) / torch.clamp(dm[0], min=1.0e-4), min=0.0)
-    qn_pl_src = qn_base + dq_therm_prof
+    qn_pl_src = qn_base
     has_multi_nz = int(qn_base.shape[0]) >= 2
     if has_multi_nz:
         dm_min = torch.minimum(dm[:-1], dm[1:])
         rho_int = 0.5 * (torch.clamp(rho_d[:-1], min=1.0e-6) + torch.clamp(rho_d[1:], min=1.0e-6))
-        cbl_m_fac = (1.0 + 0.50 * f_deep_pbl).unsqueeze(0)
-        m_max = torch.minimum(0.55 * dm_min, rho_int * (0.90 * dt) * cbl_m_fac)
+        m_max = torch.minimum(0.45 * dm_min, rho_int * (0.90 * dt))
         int_active = (s_conv[1:] > 0.0).to(dm.dtype)
         col_cape = buoy_int.amax(dim=0, keepdim=True)
         buoy_int_eff = torch.maximum(buoy_int, lfc_gate[:-1] * cin_gate * col_cape)
@@ -1192,10 +1191,10 @@ def apply_exact_conservation_closure(
         * torch.clamp((qc_new - 1.0e-6) / 8.0e-6, min=0.0, max=1.0)
     )
     f_cld_cu = (
-        0.52
+        0.64
         * w_low_cld
-        * torch.clamp((rh_tr - 0.80) / 0.16, min=0.0, max=1.0)
-        * torch.clamp(q_cld / 3.5e-6, min=0.0, max=1.0)
+        * torch.clamp((rh_tr - 0.77) / 0.16, min=0.0, max=1.0)
+        * torch.clamp(q_cld / 2.6e-6, min=0.0, max=1.0)
     )
     f_cld_pred = torch.where(
         in_conv,
@@ -1319,7 +1318,7 @@ def apply_exact_conservation_closure(
         if has_multi_nz:
             plume[:, :-1] = torch.stack(plume_l, dim=1) * int_active
         out["water_flux"] = torch.stack([
-            qn0, *plume.unbind(0),
+            torch.where(in_conv, qn_base, qn0), *plume.unbind(0),
             torch.where(in_conv, q_cond_tot, qc_str + qi_str), q_out_strat, p_fall, dq_evap,
             torch.where(in_conv, t_eq, t_post_ls),
         ], dim=0)
