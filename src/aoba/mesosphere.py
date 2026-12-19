@@ -226,8 +226,8 @@ def compute_mesospheric_nlte_radiation(
     q_nir_co2 = is_day * float(uv_solar_scale) * 1.4e-5 * math.pow(co2_ratio, 0.35) * torch.sigmoid(
         (-0.80 - log10_p) / 0.35
     ) * torch.sigmoid((log10_p + 2.90) / 0.45)
-    # Mlynczak & Solomon (1993) 24-h exothermic odd-oxygen recombination heating near mesopause
-    q_chem_rec = 1.6e-5 * torch.exp(-((log10_p + 2.35) / 0.55) ** 2)
+    # Mlynczak & Solomon (1993) exothermic odd-oxygen recombination heating near mesopause (reduced in dark polar winter)
+    q_chem_rec = (0.45e-5 + 1.15e-5 * is_day) * torch.exp(-((log10_p + 2.35) / 0.55) ** 2)
 
     q_rad_meso = torch.clamp(q_co2_cool + q_uv_o3 + q_uv_o2 + q_nir_co2 + q_chem_rec, min=-6.0e-4, max=6.0e-4)
     q_nlte_s = (1.0 - w_nlte) * q_lte_s + w_nlte * q_rad_meso

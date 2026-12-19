@@ -217,7 +217,7 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 360.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_GM: float = 300.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
 KAPPA_REDI_HORIZ: float = 600.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)

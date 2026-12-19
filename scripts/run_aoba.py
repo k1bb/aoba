@@ -4383,6 +4383,26 @@ def main() -> None:
             _bgc_rep = sanitize_ocean_bgc_state(model.ogcm)
             if any(v > 0 for v in _bgc_rep.values()):
                 print(f"  [BGC sanitize] Repaired legacy outlier cells from restart: {_bgc_rep}", flush=True)
+        if str(getattr(cfg, "planet_preset", "earth")).strip().lower() == "earth" and float(model.mesh.z_topo.abs().max().item()) > 1.0:
+            # Exact isothermal hydrostatic dry-air mass normalization (Trenberth & Smith, 2005: P_dry = 983.05 hPa)
+            area64 = model.mesh.area_cell.detach().cpu().to(torch.float64)
+            col_md = (
+                model.atmos.rho_d.detach().cpu().to(torch.float64)
+                * model.atmos.dz_c.detach().cpu().to(torch.float64)
+            ).sum(dim=0)
+            pd_cur = float(C.GRAVITY * (col_md * area64).sum() / area64.sum())
+            if abs(pd_cur - 98305.0) > 100.0:
+                alpha_dm = 98305.0 / pd_cur
+                thm_fac = alpha_dm ** (-C.R_D / C.CP_D)
+                model.atmos.rho_d.mul_(alpha_dm)
+                model.atmos.theta_m.mul_(thm_fac)
+                model.crm.rho_d.mul_(alpha_dm)
+                model.crm.theta_m.mul_(thm_fac)
+                print(
+                    f"  [DryMass normalize] Normalized global dry-air mass {pd_cur / 100.0:.2f} -> 983.05 hPa "
+                    f"(alpha={alpha_dm:.6f}; exact T & hydrostatic balance preserved)",
+                    flush=True,
+                )
         if args.reset_clock:
             model.sim_time_sec = 0.0
             model.step_count = 0

@@ -140,13 +140,14 @@ def _compute_dust_emission_sub_core(
         clay_f = torch.clamp(soil_clay_top, 0.01, 0.97)
         rho_bulk = (1.0 - por_top) * DUST_RHO_SOIL_SOLID
         w_thr = 0.17 * clay_f + 0.14 * clay_f * clay_f
-        f_u_tex = (1.0 - 0.16 * torch.clamp((sand_f - 0.40) / 0.35, 0.0, 1.0)) * (
+        f_u_tex = (1.0 - 0.06 * torch.clamp((sand_f - 0.45) / 0.35, 0.0, 1.0)) * (
             1.0 + 0.75 * torch.clamp(clay_f - 0.20, min=0.0)
         )
+        clay_eff = torch.clamp(clay_f, 0.03, 0.20)
         alpha_salt: float | torch.Tensor = (
             _DUST_ALPHA_SALT
-            * torch.clamp(0.45 + 1.20 * sand_f, 0.50, 1.45)
-            * torch.exp(-4.5 * torch.clamp(clay_f - 0.20, min=0.0))
+            * (0.22 + 0.95 * torch.pow((clay_eff - 0.03) / 0.17, 1.30))
+            * torch.exp(-3.5 * torch.clamp(clay_f - 0.22, min=0.0))
         )
     else:
         rho_bulk = (1.0 - _sfc.SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
@@ -164,7 +165,7 @@ def _compute_dust_emission_sub_core(
     # Dry-CBL convective gustiness (Deardorff w*) + Owen (1964) saltation friction speed
     if buoy_flux_sub is not None:
         w_star_cbl = torch.pow(1200.0 * torch.clamp(buoy_flux_sub, min=0.0), 1.0 / 3.0)
-        u_st = torch.sqrt(torch.clamp(u_star, min=1.0e-3) ** 2 + (0.20 * w_star_cbl) ** 2)
+        u_st = torch.sqrt(torch.clamp(u_star, min=1.0e-3) ** 2 + (0.14 * w_star_cbl) ** 2)
     else:
         u_st = torch.clamp(u_star, min=1.0e-3)
     z0 = torch.clamp(z0m, min=1.0e-5)

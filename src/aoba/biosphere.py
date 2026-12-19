@@ -1507,9 +1507,9 @@ def solve_darcy_pipe_canopy_height(
     t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
     eta_w = water_viscosity_rel(t_home_c)
     phi_xylog = (
-        torch.sigmoid((t_home_c - 279.55) / 1.5)
-        * torch.sigmoid((a0_fav_yr - 22.0) / 8.0)
-        * torch.sigmoid(22.0 * (f_gsl_c - 0.18))
+        torch.sigmoid((t_home_c - 276.65) / 1.8)
+        * torch.sigmoid((a0_fav_yr - 14.0) / 6.0)
+        * torch.sigmoid(22.0 * (f_gsl_c - 0.17))
     )
     fc4_c = torch.clamp(f_c4, 0.0, 1.0)
     f_woody = torch.clamp(1.0 - 0.42 * fc4_c * torch.sigmoid((ai - 1.8) / 0.9), 0.0, 1.0) * phi_xylog
@@ -1843,7 +1843,7 @@ def update_daily_lai_root_height(
     # and belowground root/mycorrhizal maintenance & nutrient-acquisition support cost in cold soils (Reich et al., 2014).
     f_cold_reg = torch.sigmoid((279.15 - bio.ema_offseason_temp) / 4.5)
     k_can_eff = K_BEER_LAI * (1.0 + 0.15 * f_cold_reg * (1.0 - f_gsl))
-    cold_soil_cost = 1.0 + 0.65 * f_cold_reg * (0.25 + 1.20 * (1.0 - f_gsl))
+    cold_soil_cost = 1.0 + 0.38 * f_cold_reg * (0.20 + 0.95 * (1.0 - f_gsl))
     savanna_drought_cost = (
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st

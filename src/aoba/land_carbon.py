@@ -222,7 +222,7 @@ def init_land_carbon_state(
     c_leaf = (0.085 * lai) * is_land
     c_root = (0.08 * lai + 0.05 * hc) * is_land
     f_cr0 = 1.0 - torch.exp(-0.5 * lai)
-    c_wood = (0.027 * f_cr0 * (hc / (hc + 2.0)) * torch.pow(hc, 1.70)) * is_land
+    c_wood = (0.050 * f_cr0 * (hc / (hc + 2.0)) * torch.pow(hc, 1.70)) * is_land
     c_lit_fast = (0.25 * lai) * is_land
     c_lit_slow = (0.15 * c_wood) * is_land
 
@@ -478,7 +478,7 @@ def _sync_lai_and_shed_excess_leaf(
     # trunks never experience spurious dormant-season dieback.
     hc_cur = torch.clamp(bio.h_canopy, min=0.05)
     f_crown_h = hc_cur / (hc_cur + 2.0)
-    c_wood_cap = 0.030 * f_crown_h * torch.pow(hc_cur, 1.70)
+    c_wood_cap = 0.056 * f_crown_h * torch.pow(hc_cur, 1.70)
     relax_wd = -math.expm1(-float(dt) / (45.0 * 86400.0))
     c_wood_cur = torch.clamp(lc.c_wood, min=0.0)
     d_c_wdie = relax_wd * torch.clamp(c_wood_cur - c_wood_cap, min=0.0) * is_land_f
@@ -499,7 +499,7 @@ def _sync_lai_and_shed_excess_leaf(
     lai_cur_pos = torch.clamp(bio.lai, min=0.0)
     h_herb_cur = 0.05 + 0.35 * (lai_cur_pos / (lai_cur_pos + 1.5))
     h_from_wood = h_herb_cur + torch.pow(
-        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.025 * f_crown_h, min=1.0e-3),
+        torch.clamp(lc.c_wood, min=0.0) / torch.clamp(0.045 * f_crown_h, min=1.0e-3),
         1.0 / 1.70,
     )
     h_tgt = torch.minimum(bio.h_canopy, h_from_wood)

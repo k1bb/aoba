@@ -53,13 +53,13 @@ _NGWD_EFF_CACHE: dict[tuple[str, int, torch.dtype, tuple[float, ...]], torch.Ten
 # Flow-dependent non-orographic GWD global parameters (synchronized via `[gravity_wave]` in TOML)
 NGWD_FRONT_THRESH: float = 1.25e-15    # 0.045 K^2 (100 km)^-2 h^-1 [K^2 m^-2 s^-1] (Richter et al., 2010)
 NGWD_FRONT_LAUNCH_HPA: float = 600.0   # Reference steering pressure for frontogenesis [hPa]
-NGWD_FRONT_TAU0: float = 4.2e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
-NGWD_FRONT_CW: float = 35.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
-NGWD_FRONT_EFF: float = 0.75           # Frontal intermittency efficiency effgw_front [-]
+NGWD_FRONT_TAU0: float = 5.6e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
+NGWD_FRONT_CW: float = 38.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
+NGWD_FRONT_EFF: float = 0.78           # Frontal intermittency efficiency effgw_front [-]
 
-NGWD_CONV_TAU0: float = 3.8e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
+NGWD_CONV_TAU0: float = 5.2e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
 NGWD_CONV_QREF: float = 4.5e-5         # Reference peak convective heating rate (~3.9 K d^-1) [K s^-1]
-NGWD_CONV_EFF: float = 0.40            # Convective intermittency efficiency effgw_beres [-]
+NGWD_CONV_EFF: float = 0.48            # Convective intermittency efficiency effgw_beres [-]
 
 NGWD_WAVELENGTH_M: float = 2.0e5       # Representative horizontal wavelength lambda_h [m] (200 km)
 NGWD_CMAX: float = 80.0                # Maximum discrete phase speed |c_max| [m s^-1]
@@ -214,7 +214,7 @@ def _propagate_spectral_batched(
     sat_prefac = 0.5 * k_h * inv_nb
     sat_base_all = sat_prefac * (rho_w_all / n_w_all).view(1, nz, 1, n_cells)  # [1, Nz, 1, N_cells]
     eff_view = effgw_b.view(n_axes, 1, 1)
-    inv_cds = 1.0 / 14.0
+    inv_cds = 1.0 / 24.0
 
     c_min_crit = 2.0
     inv_2dt = 0.5 / max(dt, 1.0)
@@ -582,7 +582,7 @@ def _compute_nonorographic_gwd_impl(
             tau_list.append(tau_bg_m)
             k_launch_list.append(k_fr_idx)
             u_src_list.append(u_bg_src)
-            eff_list.append(0.38 * NGWD_FRONT_EFF)
+            eff_list.append(0.45 * NGWD_FRONT_EFF)
 
     if use_conv:
         assert q_conv_c is not None
@@ -604,7 +604,7 @@ def _compute_nonorographic_gwd_impl(
         n_c_pad = torch.cat([n_int, n_int[-1:]], dim=0)
         n_h = torch.clamp((w_q * n_c_pad).sum(dim=0) / w_q_sum, min=8.0e-3, max=2.5e-2)
 
-        sigma_c = torch.clamp(0.45 * n_h * h_depth / math.pi, min=8.0, max=30.0)
+        sigma_c = torch.clamp(0.60 * n_h * h_depth / math.pi, min=10.0, max=36.0)
         q_amp = torch.clamp(q_max / max(NGWD_CONV_QREF, 1.0e-8), max=4.0) ** 2
         tau_scale = torch.where(has_conv, conv_tau0_eff * q_amp, torch.zeros_like(q_max))
 
