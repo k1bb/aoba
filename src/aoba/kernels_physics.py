@@ -9299,10 +9299,12 @@ kernel void crm_distill_closure_col(
     float denom_melt_w = 0.0f;
     float fq_below = 0.0f;
     float hf_below = 0.0f;
+    float thl_tr_prev = 0.0f;
     float beta_sed_dt = exp(1.2f * tanh(0.30f * scal0)) * dt;
 
     for (uint k = 0u; k < nz; ++k) {
         ulong idx = ulong(k) * N_u + c_u;
+        float thl_tr_cur = (k < nz_c) ? thl_tr_col[k] : 0.0f;
         float dm = max(rho_d[idx] * dz_c[idx], 1.0e-6f);
         float ex = exner[idx];
         float ex_safe = max(ex, 0.005f);
@@ -9375,8 +9377,8 @@ kernel void crm_distill_closure_col(
                 if (w_z_sc > 0.0f) {
                     float dz_abv = max(0.5f * (dz_c[ulong(k + 1u) * N_u + c_u] + dz_c[idx]), 20.0f);
                     float dz_bel = max(0.5f * (dz_c[idx] + dz_c[ulong(k - 1u) * N_u + c_u]), 20.0f);
-                    float grad_abv = (thl_tr_col[k + 1u] - thl_tr_col[k]) / dz_abv;
-                    float grad_bel = (thl_tr_col[k] - thl_tr_col[k - 1u]) / dz_bel;
+                    float grad_abv = (thl_tr_col[k + 1u] - thl_tr_cur) / dz_abv;
+                    float grad_bel = (thl_tr_cur - thl_tr_prev) / dz_bel;
                     float jump_int = max(grad_abv - max(grad_bel, 0.0f), 0.0f);
                     float stab_k = max(jump_int, max(grad_abv - grad_pbl0, 0.0f));
                     float stab_sc = max(stab_k, cin_col[k]);
@@ -9513,6 +9515,7 @@ kernel void crm_distill_closure_col(
         }
         fq_below = fq_up_k;
         hf_below = hf_above;
+        thl_tr_prev = thl_tr_cur;
 
         out_prof[1u * plane + idx] = qn_n;
         out_prof[2u * plane + idx] = qp_n;
