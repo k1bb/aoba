@@ -1,4 +1,4 @@
-# AOBA 内生社会経済・近視眼ローカル LLM 国家交渉結合（HESM）数理仕様書
+# AOBA 内生社会経済・ローカル LLM 国家統治結合（HESM）数理仕様書
 
 > **言語 (Language)**: [English (formulation_hesm.md)](formulation_hesm.md) | 日本語
 
@@ -8,14 +8,14 @@
 
 AOBA Human–Earth System Model（HESM）は、外部から固定シナリオ（SSP/CMIP）として与えられてきた二酸化炭素・非二酸化炭素温室効果ガス排出量、人為起源エアロゾル・反応性窒素排出量、土地利用・被覆変化（LULCC）、および成層圏エアロゾル注入（SAI）をモデル内部の状態変数へと内生化し、物理・生物地球化学地球システムと双方向結合する（Calvin & Bond-Lamberty, 2018; Motesharrei et al., 2016; Collins et al., 2015; Beckage et al., 2018; Donges et al., 2020; Schoenberg et al., 2025）。
 
-この結合において、人間意思決定の近視眼的・政治経済的制約と物理・経済法則の厳密な保存則を両立させるため、以下の 2 層ハイブリッド構造を採用する：
+この結合において、人間意思決定の政治経済的・選挙制約と物理・経済法則の厳密な保存則を両立させるため、以下の 2 層ハイブリッド構造を採用する：
 
 ```mermaid
 flowchart LR
     ESM["AOBA 物理・BGC コア\n(3D CRM, EEO 植生, 河川・高潮, CO2/CH4/N2O, 火山/SAI)"]
     ACC["ステップ・日次気候被害積算器\n(T_wb, 湿日>1mm, 極端降水, GPP, 洪水/高潮)"]
     CORE["Layer 1: 保存則厳密 GPU 社会経済コア\nsrc/aoba/socioecon.py\n(GDP, 人口, 移住, Wright 学習, 発言力 W_b, 射影 Π_U)"]
-    BOT["Layer 2: 近視眼ローカル Gemma 国家代表ボット\nsrc/aoba/llm_governance.py\n(年次国内決定 + 4年2ラウンド COP サミット)"]
+    BOT["Layer 2: ローカル Gemma 国家代表ボット\nsrc/aoba/llm_governance.py\n(年次国内決定 + オンデマンド多ラウンド国際サミット)"]
 
     ESM -->|"気候場・災害・生態系収量"| ACC
     ACC -->|"年次統計量"| CORE
@@ -170,7 +170,7 @@ $$
 
 ---
 
-## H.6 非対称発言力・近視眼選挙支持率・2 ラウンド COP 交渉
+## H.6 非対称発言力・選挙支持率動態・オンデマンド多ラウンド国際交渉
 
 国際交渉における国家 $b$ の発言力 $W_b(t)$ は人口・GDP・エネルギー消費量の重み付き線形和を `float64` 正規化して定義する（Keohane & Victor, 2011; Barrett, 1994）：
 
@@ -310,11 +310,11 @@ $$
 | 非撤回気候損害 | Kalkuhl & Wenz (2020) | 恒久成長率ドリフト否定・地域生産性レベル損害 | Eqs. (H.11), (H.13) |
 | 非撤回気候損害 | Burke, Hsiang, & Miguel (2015) | $13\,^\circ\mathrm{C}$ 最適気温周りの非線形レベル効率曲率形状のみ参照 | Eq. (H.11) |
 | 非撤回気候損害 | Kotz, Levermann, & Wenz (2022) | 降水日数（$>1\,\mathrm{mm}$）と極端日降水レベル阻害 | Eq. (H.12) |
-| 国際交渉・近視眼政治 | Nordhaus (2015) | `CBAM` 炭素クラブ・定足数・非加盟国関税摩擦 | Eq. (H.21) |
-| 国際交渉・近視眼政治 | Barrett (1994) | 自己拘束的国際環境協定の協調・離脱誘因 | `llm_governance.py` |
-| 国際交渉・近視眼政治 | Keohane & Victor (2011) | 非対称大国レジーム複合体・大国制裁耐性 | Eqs. (H.20)–(H.22) |
-| 国際交渉・近視眼政治 | Weitzman (2015) | 一方的 SAI の Free-Driver 外部性とモラトリアム投票 | Eq. (H.22) |
-| 国際交渉・近視眼政治 | Healy & Malhotra (2009) | 近視眼的選挙支持率関数と事前防災軽視バイアス | Eq. (H.23) |
+| 国際交渉・選挙政治 | Nordhaus (2015) | `CBAM` 炭素クラブ・定足数・非加盟国関税摩擦 | Eq. (H.21) |
+| 国際交渉・選挙政治 | Barrett (1994) | 自己拘束的国際環境協定の協調・離脱誘因 | `llm_governance.py` |
+| 国際交渉・選挙政治 | Keohane & Victor (2011) | 非対称大国レジーム複合体・大国制裁耐性 | Eqs. (H.20)–(H.22) |
+| 国際交渉・選挙政治 | Weitzman (2015) | 一方的 SAI の Free-Driver 外部性とモラトリアム投票 | Eq. (H.22) |
+| 国際交渉・選挙政治 | Healy & Malhotra (2009) | 選挙支持率関数と事前防災の割引効果 | Eq. (H.23) |
 | LLM 経済・交渉エージェント | Horton, Filippas, & Manning (2026) | 経済政策選好を持つ *Homo Silicus* 設計 | `llm_governance.py` |
 | LLM 経済・交渉エージェント | Park et al. (2023) | 記憶バッファ・状態一貫性を保つ生成エージェント | `llm_governance.py` |
 | LLM 経済・交渉エージェント | Abdelnabi et al. (2024) | 複数ステークホルダー非対称 2 ラウンド LLM 交渉 | `llm_governance.py` |

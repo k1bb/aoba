@@ -2953,7 +2953,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
         <div>
           <h2 style="margin:0;" data-i18n="hesm_mon_title">🏛️ AI 国家代表：国内意思決定 ＆ COP 国際交渉モニター</h2>
-          <p class="sub" style="margin:2px 0 0;" data-i18n="hesm_mon_sub">発電投資・炭素税・近視眼支持率・政権交代・CBAM/SAI国際協調と外交声明をリアルタイム監視します。</p>
+          <p class="sub" style="margin:2px 0 0;" data-i18n="hesm_mon_sub">発電投資・炭素税・有権者支持率・政権交代・CBAM/SAI国際協調と外交声明をリアルタイム監視します。</p>
         </div>
         <div id="hesm-summary-pills" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;"></div>
       </div>
@@ -3601,7 +3601,7 @@ const I18N = {
     esm_nation_id: "国家ブロック ID",
     esm_omega_tfp: "気候 TFP 乗数 Ω",
     hesm_mon_title: "🏛️ AI 国家代表：国内意思決定 ＆ COP 国際交渉モニター",
-    hesm_mon_sub: "発電投資・炭素税・近視眼支持率・政権交代・CBAM/SAI国際協調と外交声明をリアルタイム監視します。",
+    hesm_mon_sub: "発電投資・炭素税・有権者支持率・政権交代・CBAM/SAI国際協調と外交声明をリアルタイム監視します。",
     hesm_left_hdr: "各国政権・支持率・国内政策レバー (交渉力 W_b 順)",
     hesm_right_hdr: "4年周期 COP サミット 2ラウンド交渉・外交声明",
     docs_toc_title: "目次 (クリックで移動)",
@@ -3856,7 +3856,7 @@ const I18N = {
     esm_nation_id: "Nation Block ID",
     esm_omega_tfp: "Climate TFP Mult Ω",
     hesm_mon_title: "🏛️ AI-Nation Governance: Domestic Policy & COP Negotiation Monitor",
-    hesm_mon_sub: "Live tracker for energy investment mix, carbon tax, myopic approval, turnovers, CBAM/SAI treaties, and diplomatic statements.",
+    hesm_mon_sub: "Live tracker for energy investment mix, carbon tax, voter approval, turnovers, CBAM/SAI treaties, and diplomatic statements.",
     hesm_left_hdr: "National Regimes, Approval & Domestic Levers (Ranked by Power W_b)",
     hesm_right_hdr: "Quadrennial 2-Round COP Summit & Diplomatic Statements",
     docs_toc_title: "Table of Contents",
@@ -4471,7 +4471,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
     </select>`;
   } else if (key === "governance_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="heuristic" ${cur==="heuristic"?"selected":""}>${ja?"heuristic (決定論的近視眼ルールボット)":"heuristic (deterministic myopic rule bot)"}</option>
+      <option value="heuristic" ${cur==="heuristic"?"selected":""}>${ja?"heuristic (決定論的ルールベース政策)":"heuristic (deterministic rule-based policy)"}</option>
       <option value="local_gemma" ${cur==="local_gemma"?"selected":""}>${ja?"local_gemma (ローカル量子化 Gemma + 自動フォールバック)":"local_gemma (offline Gemma JSON + fallback)"}</option>
     </select>`;
   } else if (Array.isArray(def)) {
@@ -8941,6 +8941,8 @@ function renderInlineMd(line) {
   s = s.replace(/\\\((.+?)\\\)/g, (_, m) => stash(`<span class="math-inline">${renderLatexPretty(m)}</span>`));
   s = s.replace(/(^|[^\\])\$([^$\n]+?)\$/g, (_, pre, m) => pre + stash(`<span class="math-inline">${renderLatexPretty(m)}</span>`));
   s = s.replace(/\\\$/g, "$");
+  // 4. Preserve safe inline <sub>/<sup> tags used in GitHub-native READMEs & docs
+  s = s.replace(/<(sub|sup)>([^<]+)<\/\1>/gi, (_, tag, inner) => stash(`<${tag.toLowerCase()}>${escHtml(inner)}</${tag.toLowerCase()}>`));
 
   s = escHtml(s);
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");

@@ -540,7 +540,7 @@ def dump_aoba_toml(cfg_dict: dict[str, dict[str, Any]]) -> str:
         "grid": "Horizontal, Vertical & Subgrid CRM Mesh Settings",
         "forcing": "Planetary Boundary, Orbital & Atmospheric Forcing",
         "icesheet": "Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options",
-        "socioecon": "Endogenous Socioeconomics & Myopic Local-LLM Governance (HESM)",
+        "socioecon": "Endogenous Socioeconomics & Local-LLM Governance (HESM)",
         "output": "Output Files, Time Intervals (Mean vs Instantaneous) & Restart",
         "constants": "Fundamental Physical & Planetary Constants",
         "radiation": "4-Band Analytic Two-Stream Radiation Parameters",

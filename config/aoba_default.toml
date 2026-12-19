@@ -171,7 +171,7 @@ icesheet_accel_factor = 100.0
 icesheet_accel_spinup_years = 0.0
 icesheet_isostasy_tau_yr = 1000.0
 
-# --- Endogenous Socioeconomics & Myopic Local-LLM Governance (HESM) ---
+# --- Endogenous Socioeconomics & Local-LLM Governance (HESM) ---
 [socioecon]
 enable_socioecon = false
 socioecon_n_nations = 12
