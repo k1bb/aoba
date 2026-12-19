@@ -1858,12 +1858,12 @@ kernel void microphysics_6class_col(
         }
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
-            float t_sub = clamp(T_FREEZE - temp, 0.0f, 20.0f);
+            float t_sub = clamp(T_FREEZE - temp, 0.0f, 18.5f);
             float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
             float f_hom = 1.0f / (1.0f + exp(clamp((temp - 235.15f) / 3.0f, -20.0f, 20.0f)));
             float w_hom = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
             float f_w_hom = has_weff ? (1.0f / (1.0f + exp(clamp((0.65f - w_hom) / 0.20f, -20.0f, 20.0f)))) : 0.15f;
-            float ni_hom = 4.5e4f * f_hom * f_w_hom * w_mod;
+            float ni_hom = 3.0e4f * f_hom * f_w_hom * w_mod;
             float ni_tgt = clamp((5.0f * exp(0.304f * t_sub) * inp_fac + ni_hom) * inv_rd_safe, ni_min, ni_max);
             ni_cur = clamp((1.0f - a_num_relax) * max(n_i[idx], 0.0f) + a_num_relax * ni_tgt, ni_min, ni_max);
         }
@@ -3287,9 +3287,9 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 1.48e8f;
+                float x_nc = nc_stp / 1.62e8f;
                 float x_nc3 = x_nc * x_nc * x_nc;
-                f_drop = clamp(0.035f + (2.965f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.00f);
+                f_drop = clamp(0.012f + (3.238f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.25f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
@@ -4913,7 +4913,7 @@ def run_rad_rrtmgp_metal(
         float(C.O2_MIXING_RATIO),
     ]
     f_p1 = [float(re_l_sc), float(re_i_sc), 1.0e-7, 0.78084]
-    chi_lw_val = 0.82 * min(max(float(cloud_sw_inhomog), 0.1), 1.0)
+    chi_lw_val = 0.74 * min(max(float(cloud_sw_inhomog), 0.1), 1.0)
     f_p2 = [max(float(cfc12eq_ppbv), 0.0) * 1.0e-9, float(chi_lw_val), 0.0, 0.0]
 
     z0 = None if (do_lw and do_sw) else torch.zeros((1,), dtype=torch.float32, device=dev)

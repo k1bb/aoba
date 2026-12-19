@@ -209,6 +209,8 @@ class SurfaceState:
     f_org_soil: torch.Tensor | None = None
     f_ice_prog: torch.Tensor | None = None       # Optional ITD prognostic sea-ice concentration [-]
     f_solar_pv: torch.Tensor | None = None       # Optional HESM utility-scale solar PV ground-cover fraction [-]
+    soil_sand: torch.Tensor | None = None        # Optional 5-layer mineral sand mass fraction [5, ...] [-]
+    soil_clay: torch.Tensor | None = None        # Optional 5-layer mineral clay mass fraction [5, ...] [-]
 
     def invalidate_surface_type_caches(self) -> None:
         """Invalidate cached int32 surface-type device buffers & CUDA Graph epoch after ice-sheet/topography changes."""
@@ -318,12 +320,16 @@ def land_water_flux_planes(
     e_trans: torch.Tensor,
     dew_ground: torch.Tensor,
     dt: float,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Stack throughfall, snowmelt, soil evaporation, liquid dew on the ground and root uptake of each layer.
 
     Returns `[4 + N_SOIL, ...]` [kg m^-2 s^-1]. The uptake repeats the split used inside `_soil_hydro_core`.
     """
-    w_avail, w_up, _ = compute_root_zone_weights_and_water(w_liq, s_root_cap, f_org_soil=f_org_soil)
+    w_avail, w_up, _ = compute_root_zone_weights_and_water(
+        w_liq, s_root_cap, f_org_soil=f_org_soil, soil_sand=soil_sand, soil_clay=soil_clay,
+    )
     avail = torch.where(w_avail > 1.0e-6, w_avail, torch.zeros_like(w_avail)).unsqueeze(0) * w_up
     avail = torch.cat([torch.clamp(avail[:1] - e_soil.unsqueeze(0) * dt, min=0.0), avail[1:]], dim=0)
     tot = avail.sum(dim=0)
@@ -356,12 +362,45 @@ def _default_aquifer_mm(
     w_liq_soil: torch.Tensor,
     w_ice_soil: torch.Tensor,
     t_soil: torch.Tensor,
+    por_bot: float | torch.Tensor = SOIL_POROSITY,
 ) -> torch.Tensor:
     """Initialize unconfined aquifer storage scaled by bottom-layer liquid wetness and unfrozen status."""
-    sat_bot = torch.clamp(w_liq_soil[-1] / SOIL_POROSITY, 0.0, 1.0)
-    unfrz_bot = torch.clamp(1.0 - w_ice_soil[-1] / SOIL_POROSITY, 0.0, 1.0)
+    sat_bot = torch.clamp(w_liq_soil[-1] / por_bot, 0.0, 1.0)
+    unfrz_bot = torch.clamp(1.0 - w_ice_soil[-1] / por_bot, 0.0, 1.0)
     t_ok = (t_soil[-1] >= C.T_FREEZE) & (surf_type == SURF_LAND)
     return torch.where(t_ok, 400.0 * sat_bot * unfrz_bot, torch.zeros_like(w_liq_soil[-1]))
+
+
+def attach_soil_texture(
+    sfc: SurfaceState,
+    soil_sand: torch.Tensor,
+    soil_clay: torch.Tensor,
+) -> None:
+    """Attach 5-layer mineral `(sand, clay)` fractions `[5, ...]` and align initial soil pore caps."""
+    from aoba.soil_texture import pedotransfer_mineral_properties
+
+    dev = sfc.t_soil.device
+    dtype = sfc.t_soil.dtype
+    fs = soil_sand.to(device=dev, dtype=dtype)
+    fc = soil_clay.to(device=dev, dtype=dtype)
+    sfc.soil_sand = fs
+    sfc.soil_clay = fc
+    por_min, _, _, _, _, _ = pedotransfer_mineral_properties(fs, fc, kappa_dry_ref=KAPPA_DRY_SOIL)
+    if sfc.f_org_soil is not None:
+        fo = torch.clamp(sfc.f_org_soil, 0.0, 0.85)
+        por_eff = (1.0 - fo) * por_min + fo * 0.90
+    else:
+        por_eff = por_min
+    is_ice = (sfc.surf_type == SURF_ICESHEET).unsqueeze(0)
+    sfc.w_ice_soil = torch.where(is_ice, por_eff, torch.minimum(torch.clamp(sfc.w_ice_soil, min=0.0), por_eff))
+    w_liq_cap = torch.clamp(por_eff - sfc.w_ice_soil, min=0.0)
+    sfc.w_liq_soil = torch.where(is_ice, torch.zeros_like(sfc.w_liq_soil), torch.minimum(torch.clamp(sfc.w_liq_soil, min=0.0), w_liq_cap))
+    is_veg = sfc.surf_type == SURF_LAND
+    w_root0, _, _ = compute_root_zone_weights_and_water(
+        sfc.w_liq_soil, sfc.bio.s_root_cap, f_org_soil=sfc.f_org_soil, soil_sand=fs, soil_clay=fc,
+    )
+    sfc.w_root = torch.where(is_veg, w_root0, torch.zeros_like(sfc.w_root))
+    sfc.w_aquifer_mm = _default_aquifer_mm(sfc.surf_type, sfc.w_liq_soil, sfc.w_ice_soil, sfc.t_soil, por_bot=por_eff[-1])
 
 
 def init_surface_state(
@@ -547,12 +586,31 @@ def compute_ocean_albedo_briegleb(mu0: torch.Tensor) -> tuple[torch.Tensor, torc
     return alb_dir, alb_dif
 
 
-def compute_bare_soil_albedo_moisture(w_liq_top: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Map-free moisture-dependent bare-soil VIS & NIR albedo (Oleson et al., 2013; Lawrence & Chase, 2007).
+def compute_bare_soil_albedo_moisture(
+    w_liq_top: torch.Tensor,
+    sand_top: torch.Tensor | None = None,
+    clay_top: torch.Tensor | None = None,
+    f_org_top: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Moisture-dependent bare-soil VIS & NIR albedo (Oleson et al., 2013; Post et al., 2000).
 
-    Dry mineral regolith/soil reaches `(VIS = 0.20, NIR = 0.36)` (broadband ~0.286, MODIS bare-soil
-    median), darkening smoothly with topsoil water down to saturated dark soil `(VIS = 0.10, NIR = 0.20)`.
+    Without soil texture, dry medium-loam soil reaches `(VIS = 0.20, NIR = 0.36)`, darkening with
+    topsoil water to `(VIS = 0.10, NIR = 0.20)`. When mineral `(sand_top, clay_top)` are provided,
+    dry/wet reflectance bounds and saturation porosity respond physically to quartz sand, clay, and peat.
     """
+    if sand_top is not None and clay_top is not None:
+        from aoba.soil_texture import bare_soil_mineral_albedo_bounds, pedotransfer_mineral_properties
+
+        por_min, _, _, _, _, _ = pedotransfer_mineral_properties(sand_top, clay_top, kappa_dry_ref=KAPPA_DRY_SOIL)
+        if f_org_top is not None:
+            fo = torch.clamp(f_org_top, 0.0, 0.85)
+            por0 = (1.0 - fo) * por_min + fo * 0.90
+        else:
+            por0 = por_min
+        wetness = torch.clamp(w_liq_top / por0, 0.0, 1.0)
+        dry_fac = torch.pow(1.0 - wetness, 1.5)
+        vw, vd, nw, nd = bare_soil_mineral_albedo_bounds(sand_top, clay_top, f_org_top)
+        return vw + (vd - vw) * dry_fac, nw + (nd - nw) * dry_fac
     wetness = torch.clamp(w_liq_top / SOIL_POROSITY, 0.0, 1.0)
     dry_fac = torch.pow(1.0 - wetness, 1.5)
     alb_vis = 0.10 + 0.10 * dry_fac
@@ -612,6 +670,9 @@ def compute_surface_albedos(
             w_snow_canopy=sfc.w_snow_canopy,
             t_seaice=sfc.t_seaice,
             f_ice_prog=sfc.f_ice_prog,
+            soil_sand_top=sfc.soil_sand[0] if sfc.soil_sand is not None else None,
+            soil_clay_top=sfc.soil_clay[0] if sfc.soil_clay is not None else None,
+            f_org_top=sfc.f_org_soil[0] if sfc.f_org_soil is not None else None,
             consts=(
                 float(ALB_SNOW_VIS_NEW),
                 float(ALB_SNOW_NIR_NEW),
@@ -668,7 +729,12 @@ def compute_surface_albedos(
     else:
         imp_mult = torch.ones_like(mu0)
 
-    soil_vis, soil_nir = compute_bare_soil_albedo_moisture(sfc.w_liq_soil[0])
+    soil_vis, soil_nir = compute_bare_soil_albedo_moisture(
+        sfc.w_liq_soil[0],
+        sand_top=sfc.soil_sand[0] if sfc.soil_sand is not None else None,
+        clay_top=sfc.soil_clay[0] if sfc.soil_clay is not None else None,
+        f_org_top=sfc.f_org_soil[0] if sfc.f_org_soil is not None else None,
+    )
 
     gnd_vis_dir = (1.0 - a_sn) * soil_vis + a_sn * sn_vis_dir
     gnd_vis_dif = (1.0 - a_sn) * soil_vis + a_sn * sn_vis_dif
@@ -815,18 +881,30 @@ def _soil_thermo_core(
     t_soil_deep: torch.Tensor | None = None,
     f_org_soil: torch.Tensor | None = None,
     return_deep: bool = False,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     mw = RHO_WATER * torch.clamp(w_liq, min=0.0)
     mi = RHO_ICE_SOLID * torch.clamp(w_ice, min=0.0)
     m_tot = mw + mi
 
+    if soil_sand is not None and soil_clay is not None:
+        from aoba.soil_texture import pedotransfer_mineral_properties
+
+        _, _, _, _, cs_min, kap_min = pedotransfer_mineral_properties(
+            soil_sand, soil_clay, kappa_dry_ref=KAPPA_DRY_SOIL,
+        )
+    else:
+        cs_min = CS_DRY_SOIL
+        kap_min = KAPPA_DRY_SOIL
+
     if f_org_soil is not None:
         fo = torch.clamp(f_org_soil, 0.0, 0.85)
-        cs_dry_k = (1.0 - fo) * CS_DRY_SOIL + fo * 0.58e6
-        kap_dry_k = (1.0 - fo) * KAPPA_DRY_SOIL + fo * 0.05
+        cs_dry_k = (1.0 - fo) * cs_min + fo * 0.58e6
+        kap_dry_k = (1.0 - fo) * kap_min + fo * 0.05
     else:
-        cs_dry_k = CS_DRY_SOIL
-        kap_dry_k = KAPPA_DRY_SOIL
+        cs_dry_k = cs_min
+        kap_dry_k = kap_min
 
     t0 = C.T_FREEZE
     c_vol = cs_dry_k + CP_LIQ_WATER * mw + CP_ICE_SOLID * mi
@@ -890,6 +968,8 @@ def step_multilayer_soil_thermodynamics(
     t_soil_deep: torch.Tensor | None = None,
     f_org_soil: torch.Tensor | None = None,
     return_deep: bool = False,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Advance 5-layer soil temperature and liquid/ice phase change over `dt` [s].
 
@@ -918,12 +998,13 @@ def step_multilayer_soil_thermodynamics(
             t_soil=t_soil, w_liq=w_liq, w_ice=w_ice,
             g_ground_down=g_ground_down, consts=consts, dt=dt,
             t_soil_deep=t_soil_deep, f_org_soil=f_org_soil, return_deep=return_deep,
+            soil_sand=soil_sand, soil_clay=soil_clay,
         )
     col_shape = t_soil.shape[1:]
     dz, _, _ = _get_soil_geom_tensors(dev, dtype, col_shape)
     use_pure = (dev.type == "cuda") and (t_soil.shape[0] == 5)
     fn = maybe_cuda_compile(_soil_thermo_core, device=dev) if use_pure else _soil_thermo_core
-    return fn(t_soil, w_liq, w_ice, g_ground_down, dz, dt, use_pure, t_soil_deep, f_org_soil, return_deep)
+    return fn(t_soil, w_liq, w_ice, g_ground_down, dz, dt, use_pure, t_soil_deep, f_org_soil, return_deep, soil_sand, soil_clay)
 
 
 # ---------------------------------------------------------------------------
@@ -933,6 +1014,8 @@ def compute_root_zone_weights_and_water(
     w_liq_soil: torch.Tensor,
     s_root_cap: torch.Tensor,
     f_org_soil: torch.Tensor | None = None,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Diagnose vertically integrated root-zone plant-available water `W_avail` and layer uptake weights.
 
@@ -968,17 +1051,35 @@ def compute_root_zone_weights_and_water(
             float(SOIL_POROSITY), float(B_CLAPP_SOIL), float(abs(PSI_SAT_SOIL)),
         ]
         return dispatch_root_zone_water_5layer_metal(
-            w_liq_soil=w_liq_soil, s_root_cap=s_root_cap, consts=consts, f_org_soil=f_org_soil,
+            w_liq_soil=w_liq_soil, s_root_cap=s_root_cap, consts=consts,
+            f_org_soil=f_org_soil, soil_sand=soil_sand, soil_clay=soil_clay,
         )
 
     col_shape = w_liq_soil.shape[1:]
     dz, z_top, _ = _get_soil_geom_tensors(dev, dtype, col_shape)
-    if f_org_soil is not None:
-        fo = torch.clamp(f_org_soil, 0.0, 0.85)
-        por_k = (1.0 - fo) * SOIL_POROSITY + fo * 0.90
-        b_k = (1.0 - fo) * B_CLAPP_SOIL + fo * 2.7
-        theta_fc_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
-        theta_wp_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 150.0), 1.0 / b_k)
+    has_tex = soil_sand is not None and soil_clay is not None
+    if has_tex or f_org_soil is not None:
+        if has_tex:
+            from aoba.soil_texture import pedotransfer_mineral_properties
+
+            assert soil_sand is not None and soil_clay is not None
+            por_m, b_m, psi_m, _, _, _ = pedotransfer_mineral_properties(soil_sand, soil_clay, kappa_dry_ref=KAPPA_DRY_SOIL)
+            psi_abs_k: float | torch.Tensor = psi_m.abs()
+        else:
+            por_m = SOIL_POROSITY
+            b_m = B_CLAPP_SOIL
+            psi_abs_k = abs(PSI_SAT_SOIL)
+        if f_org_soil is not None:
+            fo = torch.clamp(f_org_soil, 0.0, 0.85)
+            por_k = (1.0 - fo) * por_m + fo * 0.90
+            b_k = (1.0 - fo) * b_m + fo * 2.7
+        else:
+            por_k = por_m
+            b_k = b_m
+        psi_fc_r = (psi_abs_k / 3.3) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 3.3)
+        psi_wp_r = (psi_abs_k / 150.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 150.0)
+        theta_fc_k = por_k * torch.pow(psi_fc_r, 1.0 / b_k)
+        theta_wp_k = por_k * torch.pow(psi_wp_r, 1.0 / b_k)
         dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
     else:
         theta_wp_k = theta_wp
@@ -1022,18 +1123,34 @@ def _soil_hydro_core(
     w_aquifer_mm: torch.Tensor | None = None,
     f_org_soil: torch.Tensor | None = None,
     return_aquifer: bool = False,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     w_l = torch.clamp(w_liq, min=0.0)
     w_i = torch.clamp(w_ice, min=0.0)
+    has_tex = soil_sand is not None and soil_clay is not None
+    if has_tex:
+        from aoba.soil_texture import pedotransfer_mineral_properties
+
+        assert soil_sand is not None and soil_clay is not None
+        por_m, b_m, psi_sat_k, ksat_m, _, _ = pedotransfer_mineral_properties(soil_sand, soil_clay, kappa_dry_ref=KAPPA_DRY_SOIL)
+    else:
+        por_m = SOIL_POROSITY
+        b_m = B_CLAPP_SOIL
+        psi_sat_k = PSI_SAT_SOIL
+        ksat_m = K_SAT_SOIL
     if f_org_soil is not None:
         fo = torch.clamp(f_org_soil, 0.0, 0.85)
-        por_k = (1.0 - fo) * SOIL_POROSITY + fo * 0.90
-        b_k = (1.0 - fo) * B_CLAPP_SOIL + fo * 2.7
-        ksat_k = K_SAT_SOIL * torch.exp(fo * math.log(1.0e-4 / max(K_SAT_SOIL, 1.0e-9)))
+        por_k = (1.0 - fo) * por_m + fo * 0.90
+        b_k = (1.0 - fo) * b_m + fo * 2.7
+        if isinstance(ksat_m, torch.Tensor):
+            ksat_k = ksat_m * torch.exp(fo * torch.log(1.0e-4 / torch.clamp(ksat_m, min=1.0e-9)))
+        else:
+            ksat_k = ksat_m * torch.exp(fo * math.log(1.0e-4 / max(ksat_m, 1.0e-9)))
     else:
-        por_k = SOIL_POROSITY
-        b_k = B_CLAPP_SOIL
-        ksat_k = K_SAT_SOIL
+        por_k = por_m
+        b_k = b_m
+        ksat_k = ksat_m
     theta_max = torch.clamp(por_k - w_i, min=0.0)
 
     ice_frac = torch.clamp(w_i / por_k, 0.0, 1.0)
@@ -1042,7 +1159,7 @@ def _soil_hydro_core(
     s_min = 0.02
     s_eff = torch.clamp(w_l / por_k, s_min, 1.0)
     th_safe = torch.clamp(w_l, min=s_min * por_k)
-    psi = torch.clamp(PSI_SAT_SOIL * torch.pow(s_eff, -b_k), min=-1.0e5)
+    psi = torch.clamp(psi_sat_k * torch.pow(s_eff, -b_k), min=-1.0e5)
     dpsi_dth = torch.clamp(-b_k * psi / th_safe, max=1.0e6)
 
     exp_k_mid = 2.0 * (0.5 * (b_k[:-1] + b_k[1:])) + 3.0 if isinstance(b_k, torch.Tensor) else (2.0 * B_CLAPP_SOIL + 3.0)
@@ -1053,10 +1170,13 @@ def _soil_hydro_core(
 
     # Inline root-zone depth & weights (compute before TOPMODEL infiltration so z_root drives macropores)
     z_tot = sum(SOIL_LAYER_DEPTHS)
-    if f_org_soil is not None:
-        s_fc_k = torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 3.3), 1.0 / b_k)
+    if has_tex or f_org_soil is not None:
+        psi_abs_k: float | torch.Tensor = psi_sat_k.abs() if isinstance(psi_sat_k, torch.Tensor) else abs(psi_sat_k)
+        psi_fc_r = (psi_abs_k / 3.3) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 3.3)
+        psi_wp_r = (psi_abs_k / 150.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 150.0)
+        s_fc_k = torch.pow(psi_fc_r, 1.0 / b_k)
         theta_fc_k = por_k * s_fc_k
-        theta_wp_k = por_k * torch.pow(torch.full_like(b_k, abs(PSI_SAT_SOIL) / 150.0), 1.0 / b_k)
+        theta_wp_k = por_k * torch.pow(psi_wp_r, 1.0 / b_k)
         dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
     else:
         s_fc_k = (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
@@ -1099,8 +1219,9 @@ def _soil_hydro_core(
     f_sat = f_imp + (1.0 - f_imp) * f_sat_wet
     fo_top = torch.clamp(f_org_soil[0], 0.0, 0.85) if f_org_soil is not None else 0.0
     f_macro = (1.0 + 3.5 * torch.clamp((z_root - 0.18) / 1.8, 0.0, 1.0)) * (1.0 + 0.6 * fo_top)
+    psi_sat_0 = psi_sat_k[0] if isinstance(psi_sat_k, torch.Tensor) else PSI_SAT_SOIL
     q_infil_cap = RHO_WATER * f_ice[0] * (ksat_top * f_macro) * torch.clamp(
-        1.0 + (PSI_SAT_SOIL - psi[0]) / (0.5 * SOIL_LAYER_DEPTHS[0]), min=1.0, max=1.0e4
+        1.0 + (psi_sat_0 - psi[0]) / (0.5 * SOIL_LAYER_DEPTHS[0]), min=1.0, max=1.0e4
     )
     q_infil = torch.minimum((1.0 - f_sat) * q_liq_in, q_infil_cap)
     q_infil = torch.where(is_ice, torch.zeros_like(q_infil), q_infil)
@@ -1188,7 +1309,7 @@ def _soil_hydro_core(
         aq_after_bf = torch.clamp(aq_cap - bf_mass, min=0.0)
         th_tgt_bot = (
             torch.minimum(theta_fc_k[-1], theta_max[-1])
-            if f_org_soil is not None
+            if (has_tex or f_org_soil is not None)
             else torch.clamp(theta_max[-1], max=theta_fc)
         )
         m_def_bot = torch.clamp(th_tgt_bot - th_layers[-1], min=0.0) * (RHO_WATER * SOIL_LAYER_DEPTHS[-1])
@@ -1228,6 +1349,8 @@ def step_multilayer_soil_hydrology(
     w_aquifer_mm: torch.Tensor | None = None,
     f_org_soil: torch.Tensor | None = None,
     return_aquifer: bool = False,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Advance 5-layer volumetric liquid soil water via linearized implicit Richards equation.
 
@@ -1272,6 +1395,7 @@ def step_multilayer_soil_hydrology(
             e_soil=e_soil, e_trans=e_trans, dew_ground=dew_ground,
             s_root_cap=s_root_cap, is_ice=is_ice, consts=consts, dt=dt,
             w_aquifer_mm=w_aquifer_mm, f_org_soil=f_org_soil, return_aquifer=return_aquifer,
+            soil_sand=soil_sand, soil_clay=soil_clay,
         )
     col_shape = w_liq.shape[1:]
     dz, z_top, dz_int = _get_soil_geom_tensors(dev, dtype, col_shape)
@@ -1280,7 +1404,7 @@ def step_multilayer_soil_hydrology(
     return fn(
         w_liq, w_ice, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         s_root_cap, is_ice, dz, z_top, dz_int, dt, use_pure,
-        w_aquifer_mm, f_org_soil, return_aquifer,
+        w_aquifer_mm, f_org_soil, return_aquifer, soil_sand, soil_clay,
     )
 
 
@@ -1315,6 +1439,9 @@ def _surface_land_pre_newton_core(
     is_ice: torch.Tensor | None = None,
     bc_snow: torch.Tensor | None = None,
     dust_snow: torch.Tensor | None = None,
+    soil_sand_top: torch.Tensor | None = None,
+    soil_clay_top: torch.Tensor | None = None,
+    f_org_top: torch.Tensor | None = None,
 ):
     """Pure-tensor terrestrial pre-Newton setup (albedo absorption, 3-source SW, soil DSL, RSL)."""
     sw_abs = (
@@ -1357,7 +1484,9 @@ def _surface_land_pre_newton_core(
         imp_mult = 1.0 - torch.clamp(180.0 * torch.sqrt(bc_m) + 3.5 * torch.sqrt(du_m), 0.0, 0.45)
         sn_vis_d = sn_vis_d * imp_mult
         sn_vis_f = sn_vis_f * imp_mult
-    soil_v, soil_n = compute_bare_soil_albedo_moisture(w_liq_soil0)
+    soil_v, soil_n = compute_bare_soil_albedo_moisture(
+        w_liq_soil0, sand_top=soil_sand_top, clay_top=soil_clay_top, f_org_top=f_org_top,
+    )
     ag_vis_d = (1.0 - a_sn) * soil_v + a_sn * sn_vis_d
     ag_vis_f = (1.0 - a_sn) * soil_v + a_sn * sn_vis_f
     ag_nir_d = (1.0 - a_sn) * soil_n + a_sn * sn_nir_d
@@ -1394,21 +1523,54 @@ def _surface_land_pre_newton_core(
         torch.clamp(torch.pow(torch.clamp(w_canopy, min=0.0) / torch.clamp(wc_cap, min=1.0e-4), 2.0 / 3.0), 0.0, F_WET_MAX),
         torch.zeros_like(lai_exp),
     )
-    sat_top = torch.clamp((w_liq_soil0 + w_ice_soil0) / SOIL_POROSITY, 0.01, 1.0)
-    psi_top = PSI_SAT_SOIL * torch.pow(sat_top, -B_CLAPP_SOIL)
-    h_soil_base = torch.exp(torch.clamp(psi_top * C.GRAVITY / (C.R_V * t_soil0), -10.0, 0.0))
+    if soil_sand_top is not None and soil_clay_top is not None:
+        from aoba.soil_texture import pedotransfer_mineral_properties
 
-    theta_liq_top = torch.clamp(w_liq_soil0, min=0.0, max=SOIL_POROSITY)
-    theta_air = SOIL_POROSITY * (abs(PSI_SAT_SOIL) * 1.0e3 / PSI_AIR_MM) ** (1.0 / B_CLAPP_SOIL)
-    theta_init = DSL_THETA_INIT_FRAC * SOIL_POROSITY
-    d_sl = DSL_DMAX_MM * 1.0e-3 * torch.clamp((theta_init - theta_liq_top) / max(theta_init - theta_air, 1.0e-3), min=0.0, max=1.0)
-    phi_air = max(SOIL_POROSITY - theta_air, 1.0e-3)
-    tau_soil = (phi_air ** 2) * (phi_air / SOIL_POROSITY) ** (3.0 / B_CLAPP_SOIL)
-    d_vap = 2.12e-5 * torch.pow(t_soil0 / C.T_FREEZE, 1.75)
-    r_soil = d_sl / (d_vap * tau_soil)
+        por_m0, b_m0, psi_m0, _, _, kap_m0 = pedotransfer_mineral_properties(
+            soil_sand_top, soil_clay_top, kappa_dry_ref=KAPPA_DRY_SOIL,
+        )
+        if f_org_top is not None:
+            fo0 = torch.clamp(f_org_top, 0.0, 0.85)
+            por_eff0 = (1.0 - fo0) * por_m0 + fo0 * 0.90
+            b_eff0 = (1.0 - fo0) * b_m0 + fo0 * 2.7
+            kap_dry_eff0 = (1.0 - fo0) * kap_m0 + fo0 * 0.05
+        else:
+            por_eff0 = por_m0
+            b_eff0 = b_m0
+            kap_dry_eff0 = kap_m0
+        sat_top = torch.clamp((w_liq_soil0 + w_ice_soil0) / por_eff0, 0.01, 1.0)
+        psi_top = psi_m0 * torch.pow(sat_top, -b_eff0)
+        h_soil_base = torch.exp(torch.clamp(psi_top * C.GRAVITY / (C.R_V * t_soil0), -10.0, 0.0))
 
-    dz_top_half = 0.5 * SOIL_LAYER_DEPTHS[0]
-    k_top = KAPPA_DRY_SOIL * (1.0 + 5.5 * torch.tanh((w_liq_soil0 + w_ice_soil0) / 0.25)) + 0.8 * w_ice_soil0
+        theta_liq_top = torch.minimum(torch.clamp(w_liq_soil0, min=0.0), por_eff0)
+        theta_air = por_eff0 * torch.pow(psi_m0.abs() * 1.0e-4, 1.0 / b_eff0)
+        theta_init = DSL_THETA_INIT_FRAC * por_eff0
+        d_sl = DSL_DMAX_MM * 1.0e-3 * torch.clamp(
+            (theta_init - theta_liq_top) / torch.clamp(theta_init - theta_air, min=1.0e-3), min=0.0, max=1.0,
+        )
+        phi_air = torch.clamp(por_eff0 - theta_air, min=1.0e-3)
+        tau_soil = (phi_air * phi_air) * torch.pow(phi_air / por_eff0, 3.0 / b_eff0)
+        d_vap = 2.12e-5 * torch.pow(t_soil0 / C.T_FREEZE, 1.75)
+        r_soil = d_sl / (d_vap * tau_soil)
+
+        dz_top_half = 0.5 * SOIL_LAYER_DEPTHS[0]
+        k_top = kap_dry_eff0 * (1.0 + 5.5 * torch.tanh((w_liq_soil0 + w_ice_soil0) / 0.25)) + 0.8 * w_ice_soil0
+    else:
+        sat_top = torch.clamp((w_liq_soil0 + w_ice_soil0) / SOIL_POROSITY, 0.01, 1.0)
+        psi_top = PSI_SAT_SOIL * torch.pow(sat_top, -B_CLAPP_SOIL)
+        h_soil_base = torch.exp(torch.clamp(psi_top * C.GRAVITY / (C.R_V * t_soil0), -10.0, 0.0))
+
+        theta_liq_top = torch.clamp(w_liq_soil0, min=0.0, max=SOIL_POROSITY)
+        theta_air = SOIL_POROSITY * (abs(PSI_SAT_SOIL) * 1.0e3 / PSI_AIR_MM) ** (1.0 / B_CLAPP_SOIL)
+        theta_init = DSL_THETA_INIT_FRAC * SOIL_POROSITY
+        d_sl = DSL_DMAX_MM * 1.0e-3 * torch.clamp((theta_init - theta_liq_top) / max(theta_init - theta_air, 1.0e-3), min=0.0, max=1.0)
+        phi_air = max(SOIL_POROSITY - theta_air, 1.0e-3)
+        tau_soil = (phi_air ** 2) * (phi_air / SOIL_POROSITY) ** (3.0 / B_CLAPP_SOIL)
+        d_vap = 2.12e-5 * torch.pow(t_soil0 / C.T_FREEZE, 1.75)
+        r_soil = d_sl / (d_vap * tau_soil)
+
+        dz_top_half = 0.5 * SOIL_LAYER_DEPTHS[0]
+        k_top = KAPPA_DRY_SOIL * (1.0 + 5.5 * torch.tanh((w_liq_soil0 + w_ice_soil0) / 0.25)) + 0.8 * w_ice_soil0
     r_snow_therm = a_sn * (0.5 * torch.clamp(swe_land / RHO_SNOWPACK, max=1.0) / C.K_THERM_SNOW)
     g_cond_coeff = 1.0 / (dz_top_half / k_top + r_snow_therm)
 
@@ -2658,6 +2820,11 @@ def _step_surface_compacted(
             lulcc_tensors.append(sfc.f_crop)
         if sfc.f_pasture is not None:
             lulcc_tensors.append(sfc.f_pasture)
+        has_tex_cg = (sfc.soil_sand is not None and sfc.soil_clay is not None)
+        tex_tensors: list[torch.Tensor] = []
+        if has_tex_cg:
+            assert sfc.soil_sand is not None and sfc.soil_clay is not None
+            tex_tensors.extend([sfc.soil_sand, sfc.soil_clay])
         co2_buf = getattr(sfc, "_co2_ppmv_buf", None)
         if not (isinstance(co2_buf, torch.Tensor) and co2_buf.device == dev and co2_buf.dtype == dtype and int(co2_buf.numel()) == 1):
             co2_buf = torch.empty((1,), device=dev, dtype=dtype)
@@ -2669,7 +2836,7 @@ def _step_surface_compacted(
         live_in = (
             sfc_state_in + forcing_in + bio_tensors + imp_tensors
             + [sfc.t_seaice_layers, sfc.s_ocean_ml, sfc.f_pond, sfc.w_snow_canopy, sfc.t_soil_deep, sfc.w_aquifer_mm, sfc.f_org_soil]
-            + lulcc_tensors + [co2_buf]
+            + lulcc_tensors + tex_tensors + [co2_buf]
         )
         g_key = (
             "surface_compacted",
@@ -2682,6 +2849,7 @@ def _step_surface_compacted(
             tuple(bio_keys),
             imp_keys,
             lulcc_keys,
+            has_tex_cg,
             bool(dynamic_icesheet_active),
             bool(want_land_water),
             round(float(dt), 6),
@@ -2728,6 +2896,10 @@ def _step_surface_compacted(
             if lulcc_keys[1]:
                 s_d["f_pasture"] = inp[imp_idx]
                 imp_idx += 1
+            if has_tex_cg:
+                s_d["soil_sand"] = inp[imp_idx]
+                s_d["soil_clay"] = inp[imp_idx + 1]
+                imp_idx += 2
             co2_in_t = inp[imp_idx]
             # Shallow clone mutable state tensors so graph replay starts cleanly from `inp`
             for mk in (
@@ -2909,8 +3081,13 @@ def _step_surface_compacted_impl(
     snow_age_t = sfc.snow_age.index_select(0, terr_idx)
     bio_t = _slice_bio_for_surface(sfc.bio, terr_idx)
     f_org_t = sfc.f_org_soil.index_select(1, terr_idx) if getattr(sfc, "f_org_soil", None) is not None and sfc.f_org_soil is not None else None
+    has_tex_t = sfc.soil_sand is not None and sfc.soil_clay is not None
+    sand_t = sfc.soil_sand.index_select(1, terr_idx) if has_tex_t and sfc.soil_sand is not None else None
+    clay_t = sfc.soil_clay.index_select(1, terr_idx) if has_tex_t and sfc.soil_clay is not None else None
 
-    w_avail_root_t, _, _ = compute_root_zone_weights_and_water(w_liq_t, bio_t.s_root_cap, f_org_soil=f_org_t)
+    w_avail_root_t, _, _ = compute_root_zone_weights_and_water(
+        w_liq_t, bio_t.s_root_cap, f_org_soil=f_org_t, soil_sand=sand_t, soil_clay=clay_t,
+    )
     water_stress_t = compute_optimal_soil_water_beta(w_avail_root_t, bio_t)
 
     vis_beam_t = C.PAR_FRAC_OF_SW1 * sw1d_t
@@ -2950,6 +3127,9 @@ def _step_surface_compacted_impl(
             w_liq_soil0=w_liq_t[0], w_ice_soil0=w_ice_t[0], t_soil0=t_soil0_t,
             w_canopy=w_can_t, swe_land=swe_t, consts=pre_consts, inv_dt_s=inv_dt_s,
             is_ice=is_ice_t, bc_snow=bc_snow_t, dust_snow=dust_snow_t,
+            soil_sand_top=sand_t[0] if sand_t is not None else None,
+            soil_clay_top=clay_t[0] if clay_t is not None else None,
+            f_org_top=f_org_t[0] if f_org_t is not None else None,
         )
         has_veg_t = lai_exp_t >= 0.01
         has_sun_t = has_veg_t & (l_sun_t > 1.0e-4)
@@ -2970,6 +3150,9 @@ def _step_surface_compacted_impl(
             l_sun_t, l_sh_t, k_db_t, kd_par_t, chi_leaf_t, snow_age_t, w_liq_t[0],
             w_ice_t[0], t_soil0_t, w_can_t, swe_t,
             is_ice=is_ice_t, bc_snow=bc_snow_t, dust_snow=dust_snow_t,
+            soil_sand_top=sand_t[0] if sand_t is not None else None,
+            soil_clay_top=clay_t[0] if clay_t is not None else None,
+            f_org_top=f_org_t[0] if f_org_t is not None else None,
         )
         # Emergent biomass + canopy-airspace thermal inertia C_can(LAI, h_c) [J m^-2 K^-1]
         # (AOBA Formulation Eq. 7.35; Swenson et al., 2019; Bonan, 2019)
@@ -3163,13 +3346,17 @@ def _step_surface_compacted_impl(
         w_liq_t, w_ice_t, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         bio_t.s_root_cap, is_ice_t, dt,
         w_aquifer_mm=w_aq_t, f_org_soil=f_org_t, return_aquifer=True,
+        soil_sand=sand_t, soil_clay=clay_t,
     )
     liq_runoff_t = sfc_runoff_t + sub_runoff_t
     t_soil_new_t, w_liq_new_t, w_ice_new_t, t_deep_next_t = step_multilayer_soil_thermodynamics(
         t_soil_t, w_liq_hydro_t, w_ice_t, g_into_soil, dt,
         t_soil_deep=t_deep_t, f_org_soil=f_org_t, return_deep=True,
+        soil_sand=sand_t, soil_clay=clay_t,
     )
-    w_root_next_t, _, _ = compute_root_zone_weights_and_water(w_liq_new_t, bio_t.s_root_cap, f_org_soil=f_org_t)
+    w_root_next_t, _, _ = compute_root_zone_weights_and_water(
+        w_liq_new_t, bio_t.s_root_cap, f_org_soil=f_org_t, soil_sand=sand_t, soil_clay=clay_t,
+    )
 
     # =========================================================================
     # PART B: OCEAN + SEA ICE TILES ONLY (`ocn_idx`, ~71% of Earth tiles)
@@ -3364,6 +3551,7 @@ def _step_surface_compacted_impl(
         lw_t = land_water_flux_planes(
             w_liq_t, bio_t.s_root_cap, f_org_t, rain_thru, melt_tot, e_soil,
             torch.where(is_land_t, e_trans, z_t), dew_ground, dt,
+            soil_sand=sand_t, soil_clay=clay_t,
         )
         assert seaice_water_o is not None
         n_lw = int(lw_t.shape[0])
@@ -3458,7 +3646,11 @@ def step_surface(
 
     # Vertically integrated root-zone plant-available liquid water & optimal stress beta (Holtzman et al., 2024; Gao et al., 2014)
     f_org0 = getattr(sfc, "f_org_soil", None)
-    w_avail_root, _, _ = compute_root_zone_weights_and_water(sfc.w_liq_soil, sfc.bio.s_root_cap, f_org_soil=f_org0)
+    sand0_all = sfc.soil_sand if (sfc.soil_sand is not None and sfc.soil_clay is not None) else None
+    clay0_all = sfc.soil_clay if (sfc.soil_sand is not None and sfc.soil_clay is not None) else None
+    w_avail_root, _, _ = compute_root_zone_weights_and_water(
+        sfc.w_liq_soil, sfc.bio.s_root_cap, f_org_soil=f_org0, soil_sand=sand0_all, soil_clay=clay0_all,
+    )
     water_stress = compute_optimal_soil_water_beta(w_avail_root, sfc.bio)
 
     # Precompute temperature-independent sunlit/shaded PAR & enzyme allocation once before Newton iterations
@@ -3502,6 +3694,9 @@ def step_surface(
             w_canopy=sfc.w_canopy, swe_land=sfc.swe_land,
             consts=_land_pre_newton_consts(), inv_dt_s=inv_dt_s,
             is_ice=is_ice, bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
+            soil_sand_top=sand0_all[0] if sand0_all is not None else None,
+            soil_clay_top=clay0_all[0] if clay0_all is not None else None,
+            f_org_top=f_org0[0] if f_org0 is not None else None,
         )
         has_veg = lai_exp >= 0.01
         has_sun = has_veg & (l_sun > 1.0e-4)
@@ -3523,6 +3718,9 @@ def step_surface(
             l_sun, l_sh, k_db_inst, kd_par_inst, chi_leaf_in, sfc.snow_age, sfc.w_liq_soil[0],
             sfc.w_ice_soil[0], t_soil0, sfc.w_canopy, sfc.swe_land,
             is_ice=is_ice, bc_snow=sfc.bc_snow, dust_snow=sfc.dust_snow,
+            soil_sand_top=sand0_all[0] if sand0_all is not None else None,
+            soil_clay_top=clay0_all[0] if clay0_all is not None else None,
+            f_org_top=f_org0[0] if f_org0 is not None else None,
         )
         c_can_tot = torch.where(has_veg, 4200.0 * lai_exp + 5500.0 * h_exp, torch.zeros_like(lai_exp))
         c_sun_dt = torch.where(has_sun, f_sun_area * c_can_tot * inv_dt_s, torch.zeros_like(c_can_tot))
@@ -3723,11 +3921,13 @@ def step_surface(
         land_water = land_water_flux_planes(
             sfc.w_liq_soil, sfc.bio.s_root_cap, f_org0, rain_thru, melt_tot, e_soil,
             torch.where(is_land, e_trans, torch.zeros_like(e_trans)), dew_ground, dt,
+            soil_sand=sand0_all, soil_clay=clay0_all,
         ) * is_terrestrial.to(e_soil.dtype)
     w_liq_hydro, sfc_runoff, sub_runoff, w_aq_next = step_multilayer_soil_hydrology(
         sfc.w_liq_soil, sfc.w_ice_soil, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
         sfc.bio.s_root_cap, is_ice, dt,
         w_aquifer_mm=w_aq0, f_org_soil=f_org0, return_aquifer=True,
+        soil_sand=sand0_all, soil_clay=clay0_all,
     )
     if w_aq0 is not None:
         sfc.w_aquifer_mm = torch.where(is_land, w_aq_next, torch.zeros_like(w_aq_next))
@@ -3738,11 +3938,14 @@ def step_surface(
     t_soil_new, w_liq_new, w_ice_new, t_deep_next = step_multilayer_soil_thermodynamics(
         sfc.t_soil, w_liq_hydro, sfc.w_ice_soil, g_into_soil, dt,
         t_soil_deep=t_deep0, f_org_soil=f_org0, return_deep=True,
+        soil_sand=sand0_all, soil_clay=clay0_all,
     )
     if t_deep0 is not None:
         sfc.t_soil_deep = torch.where(is_terrestrial, t_deep_next, t_deep0)
     # Synchronize diagnostic root-zone plant-available water W_avail after freeze-thaw update
-    w_root_next, _, _ = compute_root_zone_weights_and_water(w_liq_new, sfc.bio.s_root_cap, f_org_soil=f_org0)
+    w_root_next, _, _ = compute_root_zone_weights_and_water(
+        w_liq_new, sfc.bio.s_root_cap, f_org_soil=f_org0, soil_sand=sand0_all, soil_clay=clay0_all,
+    )
 
     # =========================================================================
     # PART B: OCEAN + FRACTIONAL-LEAD SEA ICE (SCALE-RM Sec. 8.6 & MIROC6 Sec. 3.8)

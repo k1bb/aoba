@@ -198,6 +198,14 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "Earth2014 読み込み時の間引きストライド [-]。2 で高速・省メモリに地形と粗さ σ_topo を抽出。",
         "en": "Subsampling stride [-] when reading Earth2014 grids to accelerate mesh initialization.",
     },
+    "use_soil_texture": {
+        "ja": "ISRIC SoilGrids v2.0 の 5 層鉱物土性（砂・粘土割合）を地理的境界条件として使用する（既定 true）。Cosby/Johansen/CLM5 ペドトランスファー則により土壌水理・熱伝導・裸地鉱物アルベド・ダスト放出へ結合。false や非地球／理想化地形では一様ロームにフォールバック。",
+        "en": "Use ISRIC SoilGrids v2.0 5-layer mineral soil texture (% sand / % clay) as a geographic boundary condition (default true), coupled via Cosby/Johansen/CLM5 pedotransfer laws into soil hydraulics, thermodynamics, bare-soil mineral albedo, and dust mobilization. Falls back to uniform medium loam when false or on non-Earth/idealized geometry.",
+    },
+    "soil_texture_dir": {
+        "ja": "ISRIC SoilGrids v2.0 土性データ（5 層 Zarr v3 キャッシュ）を格納・自動ダウンロードするディレクトリパス。",
+        "en": "Local directory caching/auto-downloading ISRIC SoilGrids v2.0 5-layer soil-texture Zarr v3 data.",
+    },
     "enable_superparam": {
         "ja": "埋め込み CRM による超パラメタリゼーション (SP) の有効化。false にすると単独の全球雲解像モデルモードになる。",
         "en": "Enable embedded-CRM superparameterization (SP). False switches AOBA into standalone global CRM mode.",

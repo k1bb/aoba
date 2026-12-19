@@ -746,6 +746,8 @@ def apply_irrigation_withdrawal(
     record: dict[str, torch.Tensor] | None = None,
     w_aquifer_sub: torch.Tensor | None = None,
     w_aquifer_comp_sub: torch.Tensor | None = None,
+    soil_sand: torch.Tensor | None = None,
+    soil_clay: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Withdraw irrigation water from local river channel storage (with aquifer pumping fallback).
 
@@ -767,8 +769,21 @@ def apply_irrigation_withdrawal(
     # Pore space available for liquid water after subtracting solid soil ice volume fraction
     dz0 = float(SOIL_LAYER_DEPTHS[0])
     dz1 = float(SOIL_LAYER_DEPTHS[1])
-    por0 = torch.clamp(float(SOIL_POROSITY) - (w_ice_soil[0] if w_ice_soil is not None else 0.0), min=0.0)
-    por1 = torch.clamp(float(SOIL_POROSITY) - (w_ice_soil[1] if w_ice_soil is not None else 0.0), min=0.0)
+    if soil_sand is not None and soil_clay is not None:
+        from aoba.soil_texture import pedotransfer_mineral_properties
+
+        por_2l, _, _, _, cs_dry_2l, _ = pedotransfer_mineral_properties(soil_sand[:2], soil_clay[:2])
+        por_cap0: float | torch.Tensor = por_2l[0]
+        por_cap1: float | torch.Tensor = por_2l[1]
+        cs_dry0: float | torch.Tensor = cs_dry_2l[0]
+        cs_dry1: float | torch.Tensor = cs_dry_2l[1]
+    else:
+        por_cap0 = float(SOIL_POROSITY)
+        por_cap1 = float(SOIL_POROSITY)
+        cs_dry0 = float(CS_DRY_SOIL)
+        cs_dry1 = float(CS_DRY_SOIL)
+    por0 = torch.clamp(por_cap0 - (w_ice_soil[0] if w_ice_soil is not None else 0.0), min=0.0)
+    por1 = torch.clamp(por_cap1 - (w_ice_soil[1] if w_ice_soil is not None else 0.0), min=0.0)
     w_tgt0 = IRRIG_TARGET_SAT_FRAC * por0
     w_tgt1 = IRRIG_TARGET_SAT_FRAC * por1
     def0_kgm2 = torch.clamp(w_tgt0 - w_liq_soil[0], min=0.0) * float(RHO_WATER) * dz0
@@ -899,9 +914,9 @@ def apply_irrigation_withdrawal(
         cp_ice = 2108.0
         rho_ice = 917.0
         t_irr = torch.clamp(t_irrig_k if t_irrig_k is not None else t_soil_top, min=float(C.T_FREEZE), max=303.15)
-        for k_s, dz_s, add_s in ((0, dz0, add0_kgm2), (1, dz1, add1_kgm2)):
+        for k_s, dz_s, add_s, cs_s in ((0, dz0, add0_kgm2, cs_dry0), (1, dz1, add1_kgm2, cs_dry1)):
             wi_k = w_ice_soil[k_s] if w_ice_soil is not None else 0.0
-            c_old_k = (float(CS_DRY_SOIL) + cp_liq * float(RHO_WATER) * torch.clamp(w_liq_soil[k_s], min=0.0) + cp_ice * rho_ice * torch.clamp(wi_k, min=0.0)) * dz_s
+            c_old_k = (cs_s + cp_liq * float(RHO_WATER) * torch.clamp(w_liq_soil[k_s], min=0.0) + cp_ice * rho_ice * torch.clamp(wi_k, min=0.0)) * dz_s
             c_add_k = cp_liq * add_s
             t_soil[k_s] = (c_old_k * t_soil[k_s] + c_add_k * t_irr) / torch.clamp(c_old_k + c_add_k, min=1.0)
 

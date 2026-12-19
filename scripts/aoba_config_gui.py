@@ -5238,6 +5238,7 @@ function applyScenarioPreset(kind) {
   // Baseline Earth reset so switching out of paleo/exoplanet restores standard geometry
   f.planet_preset = "earth";
   f.use_earth2014 = true;
+  f.use_soil_texture = true;
   f.enable_tidal_lock = false;
   f.omega = 7.292115e-5;
   f.obliquity_deg = 23.459;
@@ -5308,24 +5309,24 @@ function applyScenarioPreset(kind) {
     f.cmip_experiment_id = "lgm"; f.cmip_parent_experiment_id = "piControl";
   } else if (key === "pangaea") {
     set1850Base();
-    f.planet_preset = "pangaea"; f.use_earth2014 = false;
+    f.planet_preset = "pangaea"; f.use_earth2014 = false; f.use_soil_texture = false;
     f.co2_ppmv = 1137.2; f.solar_constant = 1333.0; f.obliquity_deg = 23.44; f.eccentricity = 0.0167;
     f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false; f.enable_volcanic_aerosols = false;
     f.cmip_experiment_id = "pangaea-250Ma"; f.cmip_parent_experiment_id = "no parent";
   } else if (key === "snowball") {
     set1850Base();
-    f.planet_preset = "snowball_earth"; f.solar_constant = 1280.0; f.co2_ppmv = 100.0;
+    f.planet_preset = "snowball_earth"; f.use_soil_texture = false; f.solar_constant = 1280.0; f.co2_ppmv = 100.0;
     f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
     f.cmip_experiment_id = "snowball-earth"; f.cmip_parent_experiment_id = "no parent";
   } else if (key === "aquaplanet") {
     set1850Base();
-    f.planet_preset = "aquaplanet"; f.use_earth2014 = false;
+    f.planet_preset = "aquaplanet"; f.use_earth2014 = false; f.use_soil_texture = false;
     f.solar_constant = 1361.0; f.obliquity_deg = 0.0; f.eccentricity = 0.0;
     f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
     f.cmip_experiment_id = "aqua"; f.cmip_parent_experiment_id = "no parent";
   } else if (key === "trappist1e") {
     set1850Base();
-    f.planet_preset = "trappist1e"; f.use_earth2014 = false; f.enable_tidal_lock = true;
+    f.planet_preset = "trappist1e"; f.use_earth2014 = false; f.use_soil_texture = false; f.enable_tidal_lock = true;
     f.co2_ppmv = 400.0; f.solar_constant = 900.0; f.omega = 1.19e-5; f.obliquity_deg = 0.0; f.eccentricity = 0.0;
     f.enable_lulcc = false; f.enable_anthro_aerosols = false; f.enable_anthro_ndep = false;
     f.cmip_experiment_id = "trappist1e"; f.cmip_parent_experiment_id = "no parent";

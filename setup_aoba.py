@@ -120,6 +120,11 @@ def fetch_earth2014(*, prefer_wget: bool = False, include_ret: bool = False) -> 
         fp = target_dir / f"Earth2014.{layer}.5min.geod.bin"
         print(f"  [OK] {fp.name} ({fp.stat().st_size:,} bytes)", flush=True)
 
+    from aoba.runtime import ensure_soil_texture_data
+
+    print("Verifying / caching ISRIC SoilGrids v2.0 5-layer soil texture...", flush=True)
+    ensure_soil_texture_data(None, auto_download=True, prefer_wget=prefer_wget, verbose=True)
+
     from aoba.runtime import get_cache_dir
 
     scvt_cache = get_cache_dir() / "scvt_preview_meshes.npz"

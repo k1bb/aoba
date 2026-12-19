@@ -380,7 +380,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_strat_ch4_h2o", "enable_oro_gwd", "enable_nonoro_gwd",
     "solar_constant", "omega", "obliquity_deg", "eccentricity", "perihelion_deg",
     "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "diurnal_cycle",
-    "use_earth2014", "earth2014_dir", "earth2014_stride", "enable_superparam", "crm_sfc_tiles",
+    "use_earth2014", "earth2014_dir", "earth2014_stride", "use_soil_texture", "soil_texture_dir", "enable_superparam", "crm_sfc_tiles",
     "enable_2d_crm_cmt",
     "enable_conv_cmt",
     "cmt_pg_factor",

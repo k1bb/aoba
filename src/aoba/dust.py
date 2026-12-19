@@ -112,6 +112,8 @@ def _compute_dust_emission_sub_core(
     d_disp: torch.Tensor | None,
     dust_emis_factor: float,
     f_water_sub: torch.Tensor | None = None,
+    soil_sand_top: torch.Tensor | None = None,
+    soil_clay_top: torch.Tensor | None = None,
 ) -> torch.Tensor:
     dtype = u_star.dtype
     is_land = (surf_type == _sfc.SURF_LAND).to(dtype)
@@ -128,9 +130,21 @@ def _compute_dust_emission_sub_core(
     f_m = is_land * torch.clamp(1.0 - f_snow, 0.0, 1.0) * (1.0 - f_v) * f_w_mask * liq_frac
 
     # Moisture-dependent threshold friction speed (Fecan et al., 1999; Oleson et al., 2013 CLM5 Eqs. 31.6-31.9).
-    rho_bulk = (1.0 - _sfc.SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
+    if soil_sand_top is not None and soil_clay_top is not None:
+        from aoba.soil_texture import pedotransfer_mineral_properties
+
+        por_top, _, _, _, _, _ = pedotransfer_mineral_properties(soil_sand_top, soil_clay_top)
+        clay_f = torch.clamp(soil_clay_top, 0.01, 0.97)
+        rho_bulk = (1.0 - por_top) * DUST_RHO_SOIL_SOLID
+        w_thr = 0.17 * clay_f + 0.14 * clay_f * clay_f
+        alpha_salt: float | torch.Tensor = 100.0 * torch.exp(
+            (13.4 * torch.clamp(clay_f, max=0.20) - 6.0) * math.log(10.0)
+        )
+    else:
+        rho_bulk = (1.0 - _sfc.SOIL_POROSITY) * DUST_RHO_SOIL_SOLID
+        w_thr = 0.17 * DUST_CLAY_FRAC + 0.14 * DUST_CLAY_FRAC * DUST_CLAY_FRAC
+        alpha_salt = _DUST_ALPHA_SALT
     w_grav = (w_liq + 0.917 * w_ice) * 1000.0 / rho_bulk
-    w_thr = 0.17 * DUST_CLAY_FRAC + 0.14 * DUST_CLAY_FRAC * DUST_CLAY_FRAC
     f_w = torch.where(
         w_grav > w_thr,
         torch.sqrt(1.0 + 1.21 * torch.pow(torch.clamp(100.0 * (w_grav - w_thr), min=0.0), 0.68)),
@@ -156,7 +170,7 @@ def _compute_dust_emission_sub_core(
         torch.zeros_like(u_salt),
     )
 
-    return float(dust_emis_factor) * f_m * _DUST_ALPHA_SALT * q_salt * DUST_TRANSPORTED_FRAC
+    return float(dust_emis_factor) * f_m * alpha_salt * q_salt * DUST_TRANSPORTED_FRAC
 
 
 def compute_dust_emission_sub(
@@ -171,12 +185,15 @@ def compute_dust_emission_sub(
     d_disp: torch.Tensor | None = None,
     dust_emis_factor: float = 2.5e-6,
     f_water_sub: torch.Tensor | None = None,
+    soil_sand_top: torch.Tensor | None = None,
+    soil_clay_top: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute subcolumn mineral dust vertical emission flux `[kg m^-2 s^-1]` (CLM5 Eq. 31.1)."""
     fn = maybe_cuda_compile(_compute_dust_emission_sub_core, device=u_star.device)
     return fn(
         surf_type, lai, f_snow, w_liq_soil_top, w_ice_soil_top,
         u_star, rho_atm, z0m, d_disp, float(dust_emis_factor), f_water_sub,
+        soil_sand_top, soil_clay_top,
     )
 
 

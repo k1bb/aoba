@@ -30,6 +30,9 @@ import torch
 EARTH2014_BASE_URL = "https://ddfe.curtin.edu.au/models/Earth2014/data_5min/topo_grids"
 EARTH2014_5MIN_BYTES = 2160 * 4320 * 2  # 18,662,400 bytes (>i2 global 5-arc-min grid)
 EARTH2014_REQUIRED_LAYERS = ("SUR2014", "ICE2014", "TBI2014", "BED2014")
+SOILGRIDS_5KM_BASE_URL = "https://files.isric.org/soilgrids/latest/data_aggregated/5000m"
+SOILGRIDS_DEPTHS: tuple[str, ...] = ("0-5cm", "5-15cm", "15-30cm", "30-60cm", "60-100cm", "100-200cm")
+SOIL_TEXTURE_ZARR_NAME = "soilgrids_v2_5layer_6min.zarr"
 
 
 def resolve_device_index(device: torch.device | torch.Tensor | str | int | None = None) -> int:
@@ -130,13 +133,27 @@ def resolve_earth2014_dir(earth2014_dir: str | Path | None = None) -> Path:
     return default_dir
 
 
-def _download_file(url: str, dst: Path, *, prefer_wget: bool = False) -> None:
+def _download_file(url: str, dst: Path, *, prefer_wget: bool = False, expected_bytes: int | None = EARTH2014_5MIN_BYTES, min_bytes: int = 1024, tiff_magic: bool = False) -> None:
     """Download `url` to `dst` atomically via process-unique `.part` file + `fcntl.flock` lock."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     lock_path = dst.with_name(f".{dst.name}.lock")
+    def _is_valid(path: Path) -> bool:
+        if not path.is_file():
+            return False
+        sz = path.stat().st_size
+        if expected_bytes is not None and sz != expected_bytes:
+            return False
+        if sz < min_bytes:
+            return False
+        if tiff_magic:
+            with open(path, "rb") as tf:
+                hdr = tf.read(4)
+            return hdr in (b"II*\x00", b"MM\x00*")
+        return True
+
     with open(lock_path, "w", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f, fcntl.LOCK_EX)
-        if dst.exists() and dst.stat().st_size == EARTH2014_5MIN_BYTES:
+        if _is_valid(dst):
             return
         tmp = dst.with_name(f".{dst.name}.part.{os.getpid()}.{uuid.uuid4().hex[:8]}")
         try:
@@ -144,7 +161,7 @@ def _download_file(url: str, dst: Path, *, prefer_wget: bool = False) -> None:
                 subprocess.run(["wget", "-q", "--show-progress", "-O", str(tmp), url], check=True)
             else:
                 try:
-                    with urllib.request.urlopen(url, timeout=60.0) as resp, open(tmp, "wb") as f:
+                    with urllib.request.urlopen(url, timeout=120.0) as resp, open(tmp, "wb") as f:
                         while True:
                             chunk = resp.read(1024 * 256)
                             if not chunk:
@@ -158,12 +175,86 @@ def _download_file(url: str, dst: Path, *, prefer_wget: bool = False) -> None:
                     else:
                         raise
 
-            if tmp.stat().st_size != EARTH2014_5MIN_BYTES:
-                got = tmp.stat().st_size
-                raise RuntimeError(f"Downloaded size mismatch for {dst.name}: got {got} bytes, expected {EARTH2014_5MIN_BYTES}")
+            if not _is_valid(tmp):
+                got = tmp.stat().st_size if tmp.is_file() else 0
+                if expected_bytes is not None:
+                    raise RuntimeError(f"Downloaded size mismatch for {dst.name}: got {got} bytes, expected {expected_bytes}")
+                raise RuntimeError(f"Downloaded file validation failed for {dst.name} (bytes={got}, tiff_magic={tiff_magic})")
             os.replace(tmp, dst)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+def _has_soil_texture_zarr(d: Path) -> bool:
+    zp = d / SOIL_TEXTURE_ZARR_NAME
+    return (
+        zp.is_dir()
+        and (zp / "_COMPLETE").is_file()
+        and (zp / "sand_gkg" / "zarr.json").is_file()
+        and (zp / "clay_gkg" / "zarr.json").is_file()
+    )
+
+
+def resolve_soil_texture_dir(soil_texture_dir: str | Path | None = None) -> Path:
+    """Resolve `soil_texture_dir` cleanly relative to repo root / `AOBA_DATA_DIR`."""
+    default_dir = get_data_dir() / "boundary" / "soil_texture"
+    if soil_texture_dir is None or str(soil_texture_dir).strip() == "":
+        return default_dir
+    p = Path(soil_texture_dir).expanduser()
+    if p.is_absolute() or _has_soil_texture_zarr(p):
+        return p
+    repo_rel = Path(__file__).resolve().parents[2] / p
+    if _has_soil_texture_zarr(repo_rel):
+        return repo_rel
+    if str(p) == "data/boundary/soil_texture":
+        if _has_soil_texture_zarr(default_dir) or os.environ.get("AOBA_DATA_DIR", "").strip() != "":
+            return default_dir
+        return repo_rel
+    return default_dir
+
+
+def ensure_soil_texture_data(
+    soil_texture_dir: str | Path | None = None,
+    *,
+    auto_download: bool = True,
+    prefer_wget: bool = False,
+    verbose: bool = True,
+) -> Path:
+    """Verify ISRIC SoilGrids v2.0 5-layer Zarr v3 cache, downloading 5000 m GeoTIFFs on first use."""
+    target_dir = resolve_soil_texture_dir(soil_texture_dir)
+    if _has_soil_texture_zarr(target_dir):
+        return target_dir
+    if not auto_download or os.environ.get("AOBA_NO_AUTO_DOWNLOAD") == "1":
+        return target_dir
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = target_dir / f".{SOIL_TEXTURE_ZARR_NAME}.lock"
+    with open(lock_path, "w", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        if _has_soil_texture_zarr(target_dir):
+            return target_dir
+        raw_dir = target_dir / "raw_5000m"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        for var in ("sand", "clay"):
+            for depth in SOILGRIDS_DEPTHS:
+                fname = f"{var}_{depth}_mean_5000.tif"
+                url = f"{SOILGRIDS_5KM_BASE_URL}/{var}/{fname}"
+                dst = raw_dir / fname
+                if not (dst.is_file() and dst.stat().st_size > 1_000_000):
+                    if verbose:
+                        print(f"[AOBA Setup] Downloading ISRIC SoilGrids v2.0 {fname} ...", flush=True)
+                    _download_file(
+                        url, dst, prefer_wget=prefer_wget,
+                        expected_bytes=None, min_bytes=1_000_000, tiff_magic=True,
+                    )
+        from aoba.soil_texture import build_soilgrids_zarr_cache
+
+        if verbose:
+            print(f"[AOBA Setup] Building 5-layer Zarr v3 cache {target_dir / SOIL_TEXTURE_ZARR_NAME} ...", flush=True)
+        build_soilgrids_zarr_cache(raw_dir, target_dir / SOIL_TEXTURE_ZARR_NAME)
+        if verbose:
+            print(f"[AOBA Setup] Saved {target_dir / SOIL_TEXTURE_ZARR_NAME}", flush=True)
+    return target_dir
 
 
 def ensure_earth2014_data(

@@ -50,6 +50,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
     "earth": {},
     "aquaplanet": {
         "use_earth2014": False,
+        "use_soil_texture": False,
         "obliquity_deg": 0.0,
         "eccentricity": 0.0,
         "enable_river_routing": False,
@@ -61,6 +62,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
         "enable_volcanic_aerosols": False,
     },
     "snowball_earth": {
+        "use_soil_texture": False,
         "solar_constant": 1280.0,
         "co2_ppmv": 200.0,
         "enable_silicate_weathering": True,
@@ -72,6 +74,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
     },
     "tidally_locked": {
         "use_earth2014": False,
+        "use_soil_texture": False,
         "enable_tidal_lock": True,
         "omega": 2.0 * math.pi / (10.0 * C.SECONDS_PER_DAY),
         "obliquity_deg": 0.0,
@@ -84,6 +87,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
     },
     "trappist1e": {
         "use_earth2014": False,
+        "use_soil_texture": False,
         "enable_tidal_lock": True,
         "solar_constant": 900.0,
         "omega": 2.0 * math.pi / (6.101 * C.SECONDS_PER_DAY),
@@ -101,6 +105,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
     },
     "mars_like": {
         "use_earth2014": False,
+        "use_soil_texture": False,
         "solar_constant": 589.0,
         "omega": 7.0882e-5,
         "obliquity_deg": 25.19,
@@ -116,6 +121,7 @@ PLANET_PRESET_SPECS: dict[str, dict[str, Any]] = {
     },
     "pangaea": {
         "use_earth2014": False,
+        "use_soil_texture": False,
         "solar_constant": 1333.0,
         "co2_ppmv": 1137.2,
         "enable_anthro_aerosols": False,
