@@ -3652,6 +3652,7 @@ def step_aoba_model(
         )
     if need_rad:
         def _eval_radiation_into_cache() -> None:
+            q_rad_lw_w: torch.Tensor | None = None
             alb_vd, alb_vf, alb_nd, alb_nf = alb_vd_sub, alb_vf_sub, alb_nd_sub, alb_nf_sub
             _lake_f_sub_rad = None
             _lake_trad_sub = None
