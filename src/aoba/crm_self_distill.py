@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 30  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 31  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -752,7 +752,7 @@ def apply_exact_conservation_closure(
     dth_e_raw = torch.clamp(1.5 * torch.clamp(th_e[0:1] - th_e[k_pbl_d : k_pbl_d + 1], min=0.0), min=0.0, max=2.5)
     dth_e_pbl = dth_e_raw * ((1.0 - 0.80 * w_dry_ft_col) * col_rh_gate).unsqueeze(0)
     th_boost = torch.clamp((dth_e_pbl.squeeze(0) + dth_therm) / 3.2, min=0.0, max=1.0)
-    surf_stab = ((th_l[k_pbl_d] - th_l[0]) > 0.35) & (buoy_s <= 0.0)
+    surf_stab = ((th_l[k_pbl_d] - th_l[0]) > 0.15) & (buoy_s <= 0.0)
     elev_gate = torch.where(surf_stab, 0.08 + 0.42 * morg_s, torch.ones_like(morg_s))
     th_e_eff = th_e + dth_therm_prof + (C.L_V0 / C.CP_D) * (dq_therm_prof / ex_safe)
     th_e_eff[: k_pbl_d + 1] = th_e_eff[: k_pbl_d + 1] + dth_e_pbl
@@ -808,9 +808,8 @@ def apply_exact_conservation_closure(
         )
         m_raw_base = m_max * s_conv[:-1] * col_rh_plume.unsqueeze(0) * buoy_int_eff * deep_pen_gate * int_active
         f_cbl_trig = torch.clamp((w_star_c - 1.15) / 0.65, min=0.0, max=1.0)
-        cbl_trig_floor = 0.38 * f_cbl_trig * cape_true
-        th_l_eff = th_l + 0.55 * dth_therm_prof
-        th_l_eff[: k_pbl_d + 1] = th_l_eff[: k_pbl_d + 1] + 0.55 * dth_e_pbl
+        cbl_trig_floor = 0.52 * f_cbl_trig * cape_true
+        th_l_eff = th_l
         th_env = t_post_ls / ex_safe
         eps_z = (3.4e-4 * (1.0 - 0.35 * morg_s).unsqueeze(0) + 8.2e-4 * pbl_gate) * (1.45 - 0.80 * torch.clamp(rh_pre, min=0.0, max=1.0))
         alpha_ent = -torch.expm1(-torch.clamp(eps_z * dz_c, min=0.0, max=20.0))

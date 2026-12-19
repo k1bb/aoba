@@ -3197,7 +3197,7 @@ kernel void explicit_lightning_charge_col(
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.45f : 1.0f);
     float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 2.40f : 1.0f);
-    float w_half_3d = is_3d ? 0.41f : 1.0f;
+    float w_half_3d = is_3d ? 0.62f : 1.0f;
     float w_half = clamp(4.2f * pow(2000.0f / dx_eff, 0.35f) * w_half_3d, 0.7f, 6.5f);
     float w_half2 = w_half * w_half;
     float decay_ion = exp(-dt / TAU_ION);
@@ -3297,7 +3297,7 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 1.65e8f;
+                float x_nc = nc_stp / 1.85e8f;
                 float x_nc3 = x_nc * x_nc * x_nc;
                 f_drop = clamp(0.012f + (3.238f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.25f);
             }
@@ -4572,8 +4572,8 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
 
             float qss_p = max(q_ss[idx], 0.0f);
             float qm[6];
-            qm[0] = 0.006f * qss_p;
-            qm[1] = 0.994f * qss_p;
+            qm[0] = 0.0025f * qss_p;
+            qm[1] = 0.9975f * qss_p;
             qm[2] = max(q_so4[idx], 0.0f);
             qm[3] = max(q_oc[idx], 0.0f);
             qm[4] = qbc_post_k * f_phil_new;

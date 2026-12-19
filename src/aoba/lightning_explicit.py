@@ -69,7 +69,7 @@ Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.65e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (165 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 1.85e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (185 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -553,7 +553,7 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half_3d = 0.41 if is_3d else 1.0
+    w_half_3d = 0.62 if is_3d else 1.0
     w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
     w_up2 = w_up * w_up
@@ -980,11 +980,13 @@ def extract_lightning_distill_features(
     # stably-stratified polar stratiform snowstorms (where z_frz = 0 and cape_proxy = 0) never emit
     # spurious background lightning glow.
     conv_gate = (
-        (mix_lwc > 0.005)
-        & ((cape_proxy > 0.03) | ((z_frz_km > 1.0) & (mix_lwc > 0.015)))
+        (mix_lwc > 0.010)
+        & (cape_proxy > 0.12)
+        & (z_frz_km > 1.2)
+        & (ccd_proxy_km > 3.0)
         & (
-            ((mix_iwp > 0.015) & ((rain_mm + snow_mm) > 1.5))
-            | ((mix_iwp > 0.05) & (ccd_proxy_km > 2.5))
+            ((mix_iwp > 0.025) & ((rain_mm + snow_mm) > 2.5))
+            | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))
         )
     ).to(rho_d.dtype)
     return feats, conv_gate
@@ -1388,7 +1390,7 @@ def step_ossp_distilled_lightning(
                             gain_ready > 0.5,
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
-                                min=0.25,
+                                min=0.05,
                                 max=6.5,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
@@ -1457,7 +1459,7 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
-                            min=0.25,
+                            min=0.05,
                             max=6.5,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
@@ -2354,7 +2356,7 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
-                            min=0.25,
+                            min=0.05,
                             max=6.5,
                         ),
                         torch.ones((), device=dev, dtype=dtype),

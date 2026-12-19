@@ -305,8 +305,8 @@ def compute_arg00_ccn_m3(
     f_phil = torch.clamp(f_bc_phil, 0.0, 1.0) if f_bc_phil is not None else 0.5
     q_ss_pos = torch.clamp(q_ss, min=0.0)
     q_bc_eff = torch.clamp(q_bc, min=0.0) * f_phil
-    # Bimodal sea-spray partitioning (Quinn et al., 2017; Grythe et al., 2014): 0.6% film-drop accumulation + 99.4% coarse jet-drop
-    q_list = [0.006 * q_ss_pos, 0.994 * q_ss_pos, q_so4, q_oc, q_bc_eff]
+    # Bimodal sea-spray partitioning (Quinn et al., 2017; Grythe et al., 2014): 0.25% film-drop accumulation + 99.75% coarse jet-drop
+    q_list = [0.0025 * q_ss_pos, 0.9975 * q_ss_pos, q_so4, q_oc, q_bc_eff]
     has_dust = q_dust is not None
     if q_dust is not None:
         q_list.append(q_dust)

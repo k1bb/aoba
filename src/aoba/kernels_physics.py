@@ -8977,7 +8977,7 @@ kernel void crm_distill_closure_col(
     float dth_e_pbl = dth_e_raw * (1.0f - 0.80f * w_dry_ft_col) * col_rh_gate;
     float inv_pbl_th = 1.0f / ((0.035f + 0.040f * f_deep_pbl) * ex0);
     float th_boost = clamp((dth_e_pbl + dth_therm) / 3.2f, 0.0f, 1.0f);
-    bool surf_stab = ((thl_tr_col[k_pbl_d] - thl_tr_col[0]) > 0.35f) && (buoy_sfc <= 0.0f);
+    bool surf_stab = ((thl_tr_col[k_pbl_d] - thl_tr_col[0]) > 0.15f) && (buoy_sfc <= 0.0f);
     float elev_gate = surf_stab ? (0.08f + 0.42f * morg_s) : 1.0f;
     float th_e_run = -1.0e9f;
     for (uint k = 0u; k < nz_conv; ++k) {
@@ -9095,7 +9095,7 @@ kernel void crm_distill_closure_col(
                 float w_cong_k = clamp((ex_int_k - 0.82f * ex0) / (0.07f * ex0), 0.0f, 1.0f);
                 float deep_pen_k = max((1.0f - w_dry_ft_col) + w_dry_ft_col * w_cong_k, 0.70f * cape_true);
                 float f_cbl_trig = clamp((w_star_c - 1.15f) / 0.65f, 0.0f, 1.0f);
-                float sig_trig = max(aoba_sigmoid(rp1_lim - trig_off), 0.38f * f_cbl_trig * cape_true);
+                float sig_trig = max(aoba_sigmoid(rp1_lim - trig_off), 0.52f * f_cbl_trig * cape_true);
                 float m_raw = m_max * sc_k * col_rh_plume * buoy_int_eff * deep_pen_k * sig_trig;
                 float rh_k_c = clamp(max(qn_post_ls[idx], 0.0f) / max(qsat_col[k], 1.0e-7f), 0.0f, 1.0f);
                 float eps_k = (3.4e-4f * (1.0f - 0.35f * morg_s) + 8.2e-4f * pbl_g) * (1.45f - 0.80f * rh_k_c);
@@ -9110,8 +9110,7 @@ kernel void crm_distill_closure_col(
                 float th_l_k = aoba_th_l_from_post_ls(
                     thm_post_ls[idx], ex_k, qn_post_ls[idx], qc_pre[idx], qi_pre[idx], rv_rd, l_v0, l_f0, cp_d
                 );
-                float pbl_th_k = clamp(1.0f - (ex0 - ex_k) * inv_pbl_th, 0.0f, 1.0f);
-                float th_l_eff_k = th_l_k + ((k <= k_pbl_d) ? (0.55f * dth_e_pbl) : 0.0f) + 0.55f * dth_therm * pbl_th_k;
+                float th_l_eff_k = th_l_k;
                 float qn1 = max(qn_post_ls[idx1], 0.0f);
                 float qc1 = max(qc_pre[idx1], 0.0f);
                 float qi1 = max(qi_pre[idx1], 0.0f);
