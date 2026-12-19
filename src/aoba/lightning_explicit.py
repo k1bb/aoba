@@ -401,7 +401,7 @@ def step_explicit_bulk_lightning_and_lnox(
     geom_3d_fac = 0.58 if is_3d else 1.0
     e_crit_sl_eff = E_CRIT_SEA_LEVEL * ((500.0 / dx_eff) ** 0.35) * geom_3d_fac
     lwc_scale = math.sqrt(dx_eff / 500.0) * (1.45 if is_3d else 1.0)
-    c_clump = (dx_eff / 500.0) * (2.40 if is_3d else 1.0)
+    c_clump = (dx_eff / 500.0) * (3.45 if is_3d else 1.0)
 
     # Fast fused Metal/CUDA 3-kernel path (MPS & CUDA, float32, 2 <= nz <= 64, zero mid-step sync)
     if (
@@ -553,10 +553,13 @@ def step_explicit_bulk_lightning_and_lnox(
     #    Strict zero-sum transfer: d(rho_q_g) + d(rho_q_i) + d(rho_q_s) == 0 identically!
     rar = lwc_g_m3 * vt_g
     rar_gate = (rar * rar) / (rar * rar + RAR_HALF_G_M2S * RAR_HALF_G_M2S)
-    w_half_3d = 0.42 if is_3d else 1.0
+    w_half_3d = 0.85 if is_3d else 1.0
     w_half = min(max(W_CHARGE_HALF_REF_MS * ((2000.0 / dx_eff) ** 0.35) * w_half_3d, 0.7), 6.5)
     w_up = torch.clamp(0.5 * (w_stag[:-1] + w_stag[1:]), min=0.0)
-    w_gate = (w_up * w_up) / (w_up * w_up + w_half * w_half)
+    w_up2 = w_up * w_up
+    w_up4 = w_up2 * w_up2
+    w_half4 = (w_half * w_half) ** 2
+    w_gate = w_up4 / (w_up4 + w_half4)
     if n_c_prog is not None:
         nc_stp = torch.clamp(RHO_AIR_REF * n_c_prog, min=0.0)
         x_nc = nc_stp / NC_CHARGE_HALF_M3

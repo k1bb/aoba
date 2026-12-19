@@ -933,8 +933,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Cloud liquid mixing-ratio threshold q_c0 [kg kg⁻¹] for 1M autoconversion (1e-3).",
     },
     "qi_aggreg_thresh": {
-        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（1.4×10⁻⁵）。",
-        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (1.4e-5).",
+        "ja": "雲氷が雪へ凝集変換を開始する閾値混合比 q_i0 [kg kg⁻¹]（8.0×10⁻⁶）。",
+        "en": "Cloud ice mixing-ratio threshold q_i0 [kg kg⁻¹] for ice-to-snow aggregation (8.0e-6).",
     },
     "rate_autoconv": {
         "ja": "1M スキームの雲水自動変換時定数逆数 α_auto [s⁻¹]（1×10⁻³）。",

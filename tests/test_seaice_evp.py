@@ -83,10 +83,10 @@ def test_hibler_linear_seaice_fraction_and_meltpond_cap() -> None:
         init_surface_state,
     )
 
-    assert math.isclose(float(MC_SEAICE_CRIT), 460.0, rel_tol=1e-6)
+    assert math.isclose(float(MC_SEAICE_CRIT), 760.0, rel_tol=1e-6)
     st = torch.tensor([SURF_OCEAN, SURF_OCEAN], dtype=torch.int32)
     sfc = init_surface_state(st, t_init=271.35)
-    sfc.m_seaice = torch.tensor([230.0, 920.0])  # 0.50 and 1.00 linear cover (NOT sqrt 0.71)
+    sfc.m_seaice = torch.tensor([380.0, 1520.0])  # 0.50 and 1.00 linear cover (NOT sqrt 0.71)
     sfc.swe_seaice = torch.zeros(2)
     sfc.f_pond = torch.tensor([0.25, 0.25])  # exceeds 0.12 cap -> clamped to 0.12
 

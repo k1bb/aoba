@@ -3188,10 +3188,11 @@ kernel void explicit_lightning_charge_col(
     const float DX_CORE_REF = 500.0f;
     float dx_eff = max(sqrt(dx * dy), DX_CORE_REF);
     float lwc_scale = sqrt(dx_eff / DX_CORE_REF) * (is_3d ? 1.45f : 1.0f);
-    float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 2.40f : 1.0f);
-    float w_half_3d = is_3d ? 0.42f : 1.0f;
+    float c_clump = (dx_eff / DX_CORE_REF) * (is_3d ? 3.45f : 1.0f);
+    float w_half_3d = is_3d ? 0.85f : 1.0f;
     float w_half = clamp(4.2f * pow(2000.0f / dx_eff, 0.35f) * w_half_3d, 0.7f, 6.5f);
     float w_half2 = w_half * w_half;
+    float w_half4 = w_half2 * w_half2;
     float decay_ion = exp(-dt / TAU_ION);
     float dt_chg = TAU_ION * (-esm_expm1(-dt / TAU_ION));
     float decay_dry = exp(-dt / 300.0f);
@@ -3283,7 +3284,9 @@ kernel void explicit_lightning_charge_col(
             float rar = lwc * vtg;
             float rar_g = (rar * rar) / (rar * rar + 2.56f);
             float w_up = max(0.5f * (w_stag[idx] + w_stag[idx + M_u]), 0.0f);
-            float w_g = (w_up * w_up) / (w_up * w_up + w_half2);
+            float w_up2 = w_up * w_up;
+            float w_up4 = w_up2 * w_up2;
+            float w_g = w_up4 / (w_up4 + w_half4);
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
