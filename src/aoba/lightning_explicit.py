@@ -984,7 +984,7 @@ def extract_lightning_distill_features(
         & ((cape_proxy > 0.12) | ((w_star_cbl > 1.25) & (mix_iwp > 0.12) & (mix_lwc > 0.05)))
         & (z_frz_km > 1.2)
         & (ccd_proxy_km > 3.0)
-        & ((w_star_cbl > 0.95) | ((cape_proxy > 0.28) & (mix_lwc > 0.025)))
+        & ((w_star_cbl > 0.98) | ((cape_proxy > 0.34) & (mix_lwc > 0.032) & (mix_iwp > 0.045)))
         & (
             ((mix_iwp > 0.025) & ((rain_mm + snow_mm) > 2.5))
             | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))

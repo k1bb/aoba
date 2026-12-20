@@ -694,9 +694,9 @@ def apply_atm_surface_increments_to_ocn_sfc(
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
         u_star_ocn = torch.clamp(
-            (1.0 - 0.85 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER),
+            (1.0 - 0.88 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER),
             min=0.004,
-            max=0.011,
+            max=0.015,
         )
     else:
         u_star_ocn = torch.full_like(h_ocn_safe, 0.004)

@@ -2064,15 +2064,16 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.lightning_distill.ema_val_corr_gpu.fill_(restored_corr)
                 if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
                     model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
-            if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
-                model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
-            if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
-                model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
-            for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_ptr_gpu", "act_size_gpu"):
-                _av = ck_ld.get(_ak)
-                _cur_a = getattr(model.lightning_distill, _ak, None)
-                if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
-                    _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
+            if lgt_ver_match:
+                if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
+                    model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
+                if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
+                    model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
+                for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_ptr_gpu", "act_size_gpu"):
+                    _av = ck_ld.get(_ak)
+                    _cur_a = getattr(model.lightning_distill, _ak, None)
+                    if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
+                        _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:
