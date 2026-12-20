@@ -677,14 +677,14 @@ def apply_atm_surface_increments_to_ocn_sfc(
         else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
     )
     f_strat_ocn = torch.clamp(65.0 / torch.clamp(h_ocn_safe, min=5.0), 0.25, 1.0)
-    dt_frz_thr_ocn = 0.08 + 0.30 * torch.clamp(f_ice_fine * 20.0, 0.0, 1.0)
+    dt_frz_thr_ocn = 0.06 + 0.54 * torch.clamp(f_ice_fine * 15.0, 0.0, 1.0)
     has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < dt_frz_thr_ocn)
     e_frazil_ocn = torch.where(
         has_lead_frz_ocn,
         torch.clamp(
             torch.minimum(
                 c_ml_ocn * (dt_frz_thr_ocn - t_eff),
-                -de_tot * (0.34 * f_strat_ocn) * (1.0 - f_ice_fine) * (1.0 - t_eff / dt_frz_thr_ocn),
+                -de_tot * (0.48 * f_strat_ocn) * (1.0 - f_ice_fine) * (1.0 - t_eff / dt_frz_thr_ocn),
             ),
             min=0.0,
         ),
@@ -694,9 +694,9 @@ def apply_atm_surface_increments_to_ocn_sfc(
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
         u_star_ocn = torch.clamp(
-            (1.0 - 0.65 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER),
+            (1.0 - 0.85 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER),
             min=0.004,
-            max=0.035,
+            max=0.011,
         )
     else:
         u_star_ocn = torch.full_like(h_ocn_safe, 0.004)
@@ -705,7 +705,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
-    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 0.35, 0.50, 1.0), torch.ones_like(t_eff))
+    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 1.20, 0.12, 1.0), torch.ones_like(t_eff))
     f_basal = f_basal * basal_shield
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0

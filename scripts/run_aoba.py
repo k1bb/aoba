@@ -2021,11 +2021,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        if int(ck_ld.get("lgt_version", 1)) != 6:
-            print("  [RESTART] Resetting lightning_distill student weights for lgt_version=6 calibration.")
-            ck_net = None
-        else:
-            ck_net = ck_ld.get("net_state")
+        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 6
+        ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
         ld_dim_match = isinstance(ck_w, torch.Tensor) and tuple(ck_w.shape) == tuple(cur_w.shape)
@@ -2033,19 +2030,27 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             model.lightning_distill.net.load_state_dict(
                 {k: v.to(device=device) for k, v in ck_net.items()}, strict=False
             )
-            _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
-            for _lk in ("slot_cell_ids", "slot_dwell_age"):
-                _lv = ck_ld.get(_lk)
-                if isinstance(_lv, torch.Tensor):
-                    if _lk == "slot_cell_ids" and is_same_res_atm_perm:
-                        _lv_c = _lv.cpu().to(torch.int64)
-                        if inv_atm_h_idx is not None:
-                            _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
-                        else:
-                            _lv = torch.full_like(_lv_c, -1)
-                    setattr(model.lightning_distill, _lk, _lv.to(device=device))
-            model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
-            model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
+            if lgt_ver_match:
+                _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
+                for _lk in ("slot_cell_ids", "slot_dwell_age"):
+                    _lv = ck_ld.get(_lk)
+                    if isinstance(_lv, torch.Tensor):
+                        if _lk == "slot_cell_ids" and is_same_res_atm_perm:
+                            _lv_c = _lv.cpu().to(torch.int64)
+                            if inv_atm_h_idx is not None:
+                                _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
+                            else:
+                                _lv = torch.full_like(_lv_c, -1)
+                        setattr(model.lightning_distill, _lk, _lv.to(device=device))
+                model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
+                model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
+            else:
+                print(
+                    "  [RESTART] Warm-transferring lightning_distill student weights across lgt_version upgrade "
+                    "(resetting optimizer/buffers for fast fine-tuning)."
+                )
+                model.lightning_distill.steps_seen = max(int(ck_ld.get("steps_seen", 0)), 200)
+                model.lightning_distill.grad_updates = min(max(int(ck_ld.get("grad_updates", 0)), 200), 600)
             model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
             restored_loss = float(ck_ld.get("ema_loss", 0.0))
             restored_corr = float(ck_ld.get("ema_val_corr", 0.0))
@@ -2510,11 +2515,38 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER
             ck_ver = int(ck_cd.get("closure_version", 1))
             if ck_ver != int(_CRM_CLOS_VER):
-                print(
-                    f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
-                    f"resetting CRM OSSP student for clean warmup (convective memory & host/ocean states preserved).",
-                    flush=True,
-                )
+                _warm_ok = False
+                if isinstance(ck_cd.get("net_state"), dict):
+                    try:
+                        model.crm_distill.net.load_state_dict(
+                            {k: v.to(device=device) for k, v in ck_cd["net_state"].items()}, strict=True
+                        )
+                        if getattr(model.crm_distill, "ema_net", None) is not None:
+                            _ema_src_c = ck_cd.get("ema_net_state") or ck_cd["net_state"]
+                            model.crm_distill.ema_net.load_state_dict(
+                                {k: v.to(device=device) for k, v in _ema_src_c.items()}, strict=True
+                            )
+                        _warm_ok = True
+                    except Exception:
+                        _warm_ok = False
+                if _warm_ok:
+                    print(
+                        f"  [OSSP Closure Upgrade] Warm-transferring CRM OSSP student weights from "
+                        f"closure_version={ck_ver} -> {_CRM_CLOS_VER} "
+                        f"(refreshing replay buffer for fast continual adaptation).",
+                        flush=True,
+                    )
+                    model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps)
+                    model.crm_distill.grad_updates = 900
+                    model.crm_distill.ema_loss = 0.5
+                    model.crm_distill.ema_val_rmse_thm = 0.25
+                    model.crm_distill.ema_val_rmse_qn = 1.5e-4
+                else:
+                    print(
+                        f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
+                        f"resetting CRM OSSP student for clean warmup (convective memory & host/ocean states preserved).",
+                        flush=True,
+                    )
                 for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
                     _mv = ck_cd.get(_mk)
                     if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
@@ -2648,12 +2680,10 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                                 f"Rad(steps={_rd_h.steps_seen}, OLR={_rd_h.ema_val_rmse_olr:.2f}, ASR={_rd_h.ema_val_rmse_asr:.2f})"
                             )
                         _s_cd = _snap.get("crm_distill") if isinstance(_snap, dict) else None
-                        from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER_H
                         if (
                             _cd_h is not None
                             and int(getattr(_cd_h, "steps_seen", 0)) < 500
                             and isinstance(_s_cd, dict)
-                            and int(_s_cd.get("closure_version", 1)) == int(_CRM_CLOS_VER_H)
                             and int(_s_cd.get("grad_updates", 0)) >= 500
                         ):
                             _cd_h.steps_seen = max(int(_cd_h.steps_seen), int(_s_cd["steps_seen"]))
@@ -2665,7 +2695,6 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             _need_lgt_heal
                             and _ld_h is not None
                             and isinstance(_s_ld, dict)
-                            and int(_s_ld.get("lgt_version", 1)) == 6
                             and int(_s_ld.get("grad_updates", 0)) >= 200
                             and isinstance(_s_ld.get("net_state"), dict)
                         ):

@@ -231,7 +231,7 @@ class AOBAConfig:
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
     re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
     re_ice_um: float = 60.0                  # Fallback/1M cloud ice crystal effective radius [um]
-    cloud_sw_inhomog: float = 0.49           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
+    cloud_sw_inhomog: float = 0.48           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 24                         # Embedded CRM x-grid points per SCVT cell (default 3D 24x24 = 30 km)
     crm_ny: int = 24                         # Embedded CRM y-grid points (default 24 -> isotropic 3D CRM; 1 = 2D curtain)
@@ -303,7 +303,7 @@ class AOBAConfig:
     enable_async_teacher_crm: bool = True    # Overlap OSSP 3D Teacher CRM execution on a dedicated CUDA stream with host integration
     async_teacher_stride: int = 2            # Host steps between post-warmup OSSP shadow Teacher CRM integrations (>=1)
     enable_dust: bool = True                 # Map-free global-parameter mineral dust aerosol + radiative coupling
-    dust_emis_factor: float = 1.75e-5        # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
+    dust_emis_factor: float = 2.25e-5        # Global dust emission tuning factor T (map-free S=1 CLM5 Eq. 31.1) [-]
     enable_dynamic_icesheet: bool = False    # Dynamic SIA + EMA-accelerated ice sheet & vertical grid update
     icesheet_ema_years: float = 5.0          # EMA smoothing timescale for annual SMB [years]
     icesheet_accel_factor: float = 100.0     # Initial ice-sheet spinup acceleration multiplier [-]
@@ -901,7 +901,7 @@ def _compute_four_band_radiation_chunked(
     col_chunk: int,
     re_liq_um: float | torch.Tensor = 10.8,
     re_ice_um: float | torch.Tensor = 48.0,
-    cloud_sw_inhomog: float = 0.49,
+    cloud_sw_inhomog: float = 0.48,
     q_dust_c: torch.Tensor | None = None,
     o3_vmr_c: torch.Tensor | None = None,
     o3_lw_coupling: bool = False,
@@ -8396,7 +8396,7 @@ def step_aoba_model(
                                 sn_tl = pr_s_cg.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                                 f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_t.dtype)
                             m_org_cp = torch.clamp(conv_m_t_i[:, 1] / 2.5, min=0.0, max=1.0)
-                            buoy_cbl_cp = 0.35 * torch.clamp(buoy_cp_t, min=0.0) + 0.65 * (conv_m_t_i[:, 2] * 0.005)
+                            buoy_cbl_cp = 0.20 * torch.clamp(buoy_cp_t, min=0.0) + 0.80 * (conv_m_t_i[:, 2] * 0.005)
                             cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                                 rho_tp, dz_c_t_i, ex_mt, temp_mt[0],
                                 thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -8914,7 +8914,7 @@ def step_aoba_model(
                         sn_tl = pr_s_cg.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                         f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_i.dtype)
                     m_org_cp = torch.clamp(conv_m_i[:, 1] / 2.5, min=0.0, max=1.0)
-                    buoy_cbl_cp = 0.35 * torch.clamp(buoy_cp, min=0.0) + 0.65 * (conv_m_i[:, 2] * 0.005)
+                    buoy_cbl_cp = 0.20 * torch.clamp(buoy_cp, min=0.0) + 0.80 * (conv_m_i[:, 2] * 0.005)
                     cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                         rho_tp, atmos.dz_c[:, t_idx_i], ex_mt, temp_mt[0],
                         thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -9471,7 +9471,7 @@ def step_aoba_model(
                     qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t = qc_mynn_sd[:, t_idx], qi_mynn_sd[:, t_idx], u_mynn_sd[:, t_idx], v_mynn_sd[:, t_idx]
                 conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
                 m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
-                buoy_cbl_pre_w = 0.35 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.65 * (conv_mem_pre_w[:, 2] * 0.005)
+                buoy_cbl_pre_w = 0.20 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.80 * (conv_mem_pre_w[:, 2] * 0.005)
                 ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t = pack_teacher_context_and_targets(
                     rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
                     thm_ctx_t, qn_ctx_t, qp_ctx_t,
@@ -9725,7 +9725,7 @@ def step_aoba_model(
             elif use_contig_stu:
                 _cm_stu_all = _conv_mem_in if _can_super_ossp_t else get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
                 m_org_stu_all = m_org_sd if _can_super_ossp_t else torch.clamp(_cm_stu_all[:, 1] / 2.5, min=0.0, max=1.0)
-                buoy_cbl_stu_all = 0.35 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.65 * (_cm_stu_all[:, 2] * 0.005)
+                buoy_cbl_stu_all = 0.20 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.80 * (_cm_stu_all[:, 2] * 0.005)
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
                     x_all_sd,
@@ -10085,7 +10085,7 @@ def step_aoba_model(
             else:
                 _cm_stu_s = get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
                 m_org_s_idx = torch.clamp(_cm_stu_s[:, 1] / 2.5, min=0.0, max=1.0).index_select(0, s_idx)
-                buoy_cbl_s_idx = (0.35 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.65 * (_cm_stu_s[:, 2] * 0.005)).index_select(0, s_idx)
+                buoy_cbl_s_idx = (0.20 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.80 * (_cm_stu_s[:, 2] * 0.005)).index_select(0, s_idx)
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
                     x_all_sd.index_select(0, s_idx),
@@ -10587,7 +10587,7 @@ def step_aoba_model(
             zero_sfc_w = torch.zeros_like(shf_cell_pre[w_idx])
             _cm_w = get_convective_memory_features(model.crm_distill, buoy_cell_all_w)[w_idx]
             m_org_w = torch.clamp(_cm_w[:, 1] / 2.5, min=0.0, max=1.0)
-            buoy_cbl_w = 0.35 * torch.clamp(buoy_cell_w, min=0.0) + 0.65 * (_cm_w[:, 2] * 0.005)
+            buoy_cbl_w = 0.20 * torch.clamp(buoy_cell_w, min=0.0) + 0.80 * (_cm_w[:, 2] * 0.005)
             ctx_p_w, ctx_s_w, tgt_p_w, tgt_s_w = pack_teacher_context_and_targets(
                 rho_pre_sd[:, w_idx], atmos.dz_c[:, w_idx], exner_mynn_w, temp_mynn_w[0],
                 thm_mynn_w, qn_mynn_w, qp_pre_sd[:, w_idx],
