@@ -69,7 +69,7 @@ Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 2.22e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (222 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 1.90e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (190 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -984,18 +984,17 @@ def extract_lightning_distill_features(
         & ((cape_proxy > 0.12) | ((w_star_cbl > 1.10) & (mix_iwp > 0.09) & (mix_lwc > 0.04)))
         & (z_frz_km > 1.2)
         & (ccd_proxy_km > 3.0)
-        & ((w_star_cbl > 0.62) | ((cape_proxy > 0.34) & (mix_lwc > 0.035) & (mix_iwp > 0.065) & (ccd_proxy_km > 4.5)))
         & (
             ((mix_iwp > 0.025) & ((rain_mm + snow_mm) > 2.5))
             | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))
         )
     )
-    x_ccn_g = ccn_vec / 2.85e8
+    x_ccn_g = ccn_vec / 2.05e8
     x_ccn_g2 = x_ccn_g * x_ccn_g
     x_ccn_g4 = x_ccn_g2 * x_ccn_g2
     f_ccn_g = x_ccn_g4 / (1.0 + x_ccn_g4)
-    f_cbl_lcl = torch.clamp((w_star_cbl + 0.55 * z_lcl_km - 1.05) / 0.75, 0.0, 1.0)
-    f_riming_env = torch.clamp(0.035 + 0.965 * (0.55 * f_ccn_g + 0.45 * f_cbl_lcl), 0.035, 1.0)
+    f_cbl_lcl = torch.clamp((w_star_cbl + 0.55 * z_lcl_km - 0.90) / 0.75, 0.0, 1.0)
+    f_riming_env = torch.clamp(0.045 + 0.955 * (0.65 * f_ccn_g + 0.35 * f_cbl_lcl), 0.045, 1.0)
     conv_gate = conv_gate_bool.to(rho_d.dtype) * f_riming_env
     return feats, conv_gate
 

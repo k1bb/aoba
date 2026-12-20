@@ -2401,15 +2401,15 @@ def _ocean_seaice_post_core(
 
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
-    f_strat_frazil = torch.clamp(95.0 / torch.clamp(h_ocean_ml, min=5.0), 0.35, 1.0)
-    dt_frz_thr = 0.58 + 0.24 * torch.clamp(f_ice * 4.0, 0.0, 1.0)
+    f_strat_frazil = torch.clamp(220.0 / torch.clamp(h_ocean_ml, min=10.0), 0.25, 1.0)
+    dt_frz_thr = 0.90 + 0.16 * torch.clamp(f_ice * 4.0, 0.0, 1.0)
     has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
         torch.clamp(
             torch.minimum(
                 cw_ml * (dt_frz_thr - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.46 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
+                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.55 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
             ),
             min=0.0,
         ),
@@ -2419,13 +2419,17 @@ def _ocean_seaice_post_core(
     # McPhee (1992) pack-ice shielded ocean-ice turbulent basal heat flux using u_*,ocn = (1 - 0.88 f_ice) sqrt(rho_a/rho_sw) u_*,a
     u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
     if u_star_ocean is not None:
-        u_star_ocn = torch.maximum(
-            (1.0 - 0.88 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
-            u_star_min,
+        u_star_ocn = torch.clamp(
+            torch.maximum(
+                (1.0 - 0.88 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
+                u_star_min,
+            ),
+            max=0.0065,
         )
     else:
         u_star_ocn = u_star_min
-    e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * dt_ml_pos
+    basal_shield = torch.where(g_down_ow0 < 0.0, torch.clamp(dt_ml_pos / 1.20, 0.12, 1.0), torch.ones_like(dt_ml_pos))
+    e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * basal_shield * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum((e_basal_melt + q_rem_melt) / C.L_F0, m_si_avail + m_freeze)
