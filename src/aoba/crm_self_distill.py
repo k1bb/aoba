@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 39  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 40  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -791,8 +791,9 @@ def apply_exact_conservation_closure(
     f_trop = torch.maximum(pbl_gate, torch.clamp(qsat_env / 2.5e-4, min=0.0, max=1.0))
     f_trop_dn = torch.clamp(qsat_env / 8.0e-4, min=0.0, max=1.0)
     w_h = s_conv * layer_gate * torch.maximum(pbl_gate, (0.25 + 0.75 * buoy_layer) * f_trop)
-    w_u = s_conv * layer_gate
-    dm_sum_u = torch.clamp((dm * w_u).sum(dim=0), min=1.0e-3)
+    conv_mom_col = cape_true * col_rh_plume * stab_plume_gate
+    w_u = s_conv * conv_mom_col.unsqueeze(0) * torch.maximum(pbl_gate_pl, buoy_layer * f_trop)
+    dm_sum_u = (dm * w_u).sum(dim=0)
     pbl_shape = torch.clamp(1.0 - (ex0 - exner) / (0.015 * ex0), min=0.0, max=1.0) * s_conv
     dm_pbl_sum = torch.clamp((dm * pbl_shape).sum(dim=0), min=1.0e-3)
     d_temp_shf = ((shf * dt) / (C.CP_D * dm_pbl_sum)).unsqueeze(0) * pbl_shape
@@ -866,6 +867,8 @@ def apply_exact_conservation_closure(
         w_h = _rep2(w_h)
         w_u = _rep2(w_u)
         dm_sum_u = _rep1(dm_sum_u)
+        pbl_shape = _rep2(pbl_shape)
+        dm_pbl_sum = _rep1(dm_pbl_sum)
         d_temp_shf = _rep2(d_temp_shf)
         qn_base = _rep2(qn_base)
         qn_pl_src = _rep2(qn_pl_src)
@@ -898,8 +901,8 @@ def apply_exact_conservation_closure(
     f_qp_logit = rp[2]
     f_cond_logit = rp[3]
     f_ice_logit = rp[4]
-    d_u_raw = w_u * torch.tanh(rp[5] * 0.2) * 4.0
-    d_v_raw = w_u * torch.tanh(rp[6] * 0.2) * 4.0
+    d_u_raw = w_u * torch.tanh(rp[5] * 0.2) * 1.2
+    d_v_raw = w_u * torch.tanh(rp[6] * 0.2) * 1.2
     f_prec_pred = col_rh_gate * torch.sigmoid(raw_scal[:, 2] - 1.0)
 
     if has_multi_nz:
@@ -962,7 +965,7 @@ def apply_exact_conservation_closure(
                     min=20.0,
                     max=3000.0,
                 )
-                l_auto = 750.0 * om_u1 + 970.0 * (1.0 - om_u1)
+                l_auto = 750.0 * om_u1 + 930.0 * (1.0 - om_u1)
                 f_prec_u = z_prec_gate[k_pl + 1] * (-torch.expm1(-dz_eff / l_auto))
                 dq_out_u = f_prec_u * dq_cond_u
                 dq_det_u = (1.0 - f_prec_u) * dq_cond_u
@@ -1236,7 +1239,7 @@ def apply_exact_conservation_closure(
             subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
             dq_wb_k = subsat_k / gamma_eq[k_ev]
             rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
-            k_evap_k = 8.5e-6 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.27 * (1.0 - om_eq[k_ev]))
+            k_evap_k = 8.5e-6 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.22 * (1.0 - om_eq[k_ev]))
             r_prec_k = torch.clamp(p_down / dt, min=0.0)
             dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
             dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
@@ -1309,8 +1312,10 @@ def apply_exact_conservation_closure(
 
     du_imp_raw = (dm * d_u_raw).sum(dim=0)
     dv_imp_raw = (dm * d_v_raw).sum(dim=0)
-    du_cons = d_u_raw + ((tau_x * dt - du_imp_raw) / dm_sum_u).unsqueeze(0) * w_u
-    dv_cons = d_v_raw + ((tau_y * dt - dv_imp_raw) / dm_sum_u).unsqueeze(0) * w_u
+    u_corr_cmt = torch.where(dm_sum_u > 1.0e-3, -du_imp_raw / torch.clamp(dm_sum_u, min=1.0e-3), torch.zeros_like(du_imp_raw))
+    v_corr_cmt = torch.where(dm_sum_u > 1.0e-3, -dv_imp_raw / torch.clamp(dm_sum_u, min=1.0e-3), torch.zeros_like(dv_imp_raw))
+    du_cons = ((tau_x * dt) / dm_pbl_sum).unsqueeze(0) * pbl_shape + d_u_raw + u_corr_cmt.unsqueeze(0) * w_u
+    dv_cons = ((tau_y * dt) / dm_pbl_sum).unsqueeze(0) * pbl_shape + d_v_raw + v_corr_cmt.unsqueeze(0) * w_u
     u_new = u_pre + du_cons
     v_new = v_pre + dv_cons
 

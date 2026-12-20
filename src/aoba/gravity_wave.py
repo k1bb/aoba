@@ -53,13 +53,13 @@ _NGWD_EFF_CACHE: dict[tuple[str, int, torch.dtype, tuple[float, ...]], torch.Ten
 # Flow-dependent non-orographic GWD global parameters (synchronized via `[gravity_wave]` in TOML)
 NGWD_FRONT_THRESH: float = 1.25e-15    # 0.045 K^2 (100 km)^-2 h^-1 [K^2 m^-2 s^-1] (Richter et al., 2010)
 NGWD_FRONT_LAUNCH_HPA: float = 600.0   # Reference steering pressure for frontogenesis [hPa]
-NGWD_FRONT_TAU0: float = 5.6e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
-NGWD_FRONT_CW: float = 38.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
-NGWD_FRONT_EFF: float = 0.78           # Frontal intermittency efficiency effgw_front [-]
+NGWD_FRONT_TAU0: float = 2.5e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
+NGWD_FRONT_CW: float = 34.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
+NGWD_FRONT_EFF: float = 0.70           # Frontal intermittency efficiency effgw_front [-]
 
-NGWD_CONV_TAU0: float = 5.2e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
-NGWD_CONV_QREF: float = 4.5e-5         # Reference peak convective heating rate (~3.9 K d^-1) [K s^-1]
-NGWD_CONV_EFF: float = 0.48            # Convective intermittency efficiency effgw_beres [-]
+NGWD_CONV_TAU0: float = 2.4e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
+NGWD_CONV_QREF: float = 1.4e-4         # Reference peak convective heating rate (~12.1 K d^-1) [K s^-1]
+NGWD_CONV_EFF: float = 0.30            # Convective intermittency efficiency effgw_beres [-]
 
 NGWD_WAVELENGTH_M: float = 2.0e5       # Representative horizontal wavelength lambda_h [m] (200 km)
 NGWD_CMAX: float = 80.0                # Maximum discrete phase speed |c_max| [m s^-1]
@@ -582,7 +582,7 @@ def _compute_nonorographic_gwd_impl(
             tau_list.append(tau_bg_m)
             k_launch_list.append(k_fr_idx)
             u_src_list.append(u_bg_src)
-            eff_list.append(0.45 * NGWD_FRONT_EFF)
+            eff_list.append(0.22 * NGWD_FRONT_EFF)
 
     if use_conv:
         assert q_conv_c is not None

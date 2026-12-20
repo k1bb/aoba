@@ -7685,7 +7685,7 @@ kernel void lgt_extract_feat_col(
            && ((cape_proxy > 0.12f) || ((w_star_cbl > 1.25f) && (mix_iwp > 0.12f) && (mix_lwc > 0.05f)))
            && (z_frz > 1.2f)
            && (ccd_proxy > 3.0f)
-           && ((w_star_cbl > 0.98f) || ((cape_proxy > 0.34f) && (mix_lwc > 0.032f) && (mix_iwp > 0.045f)))
+           && ((w_star_cbl > 1.06f) || ((cape_proxy > 0.38f) && (mix_lwc > 0.038f) && (mix_iwp > 0.055f)))
            && (((mix_iwp > 0.025f) && ((rain_mm + snow_mm) > 2.5f))
                || ((mix_iwp > 0.080f) && (ccd_proxy > 4.5f)));
     gate_out[c] = cg ? 1.0f : 0.0f;
