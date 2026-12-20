@@ -117,7 +117,7 @@ EVG_COLD_EFF_PENALTY: float = 0.115 # Photosynthetic efficiency penalty for cold
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 31.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 228.15   # Continental winter supercooling frost-damage threshold (-45 degC climatological min) [K]
+EVG_FROST_CRIT_K: float = 225.15   # Continental winter supercooling frost-damage threshold (-48.0 degC climatological min) [K]
 EVG_FROST_COST: float = 8.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
@@ -1506,12 +1506,10 @@ def solve_darcy_pipe_canopy_height(
 
     t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
     eta_w = water_viscosity_rel(t_home_c)
-    f_toff_tl = torch.sigmoid((torch.clamp(t_off_k, 220.0, 320.0) - 258.15) / 4.0) if t_off_k is not None else 1.0
     phi_xylog = (
-        torch.sigmoid((t_home_c - 278.15) / 2.2)
-        * torch.sigmoid((a0_fav_yr - 22.0) / 8.0)
-        * torch.sigmoid((f_gsl_c - 0.24) / 0.035)
-        * f_toff_tl
+        torch.sigmoid((t_home_c - 282.65) / 1.5)
+        * torch.sigmoid((a0_fav_yr - 16.0) / 6.0)
+        * torch.sigmoid((f_gsl_c - 0.185) / 0.020)
     )
     fc4_c = torch.clamp(f_c4, 0.0, 1.0)
     f_woody = torch.clamp(1.0 - 0.42 * fc4_c * torch.sigmoid((ai - 1.8) / 0.9), 0.0, 1.0) * phi_xylog
@@ -1779,8 +1777,8 @@ def update_daily_lai_root_height(
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
     # Malhi et al. (2009, PNAS) MCWD = 290-300 mm & AI > 1.04 warm tropical rainforest-savanna embolism boundary
     mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 360.0) / 50.0)
-        * torch.sigmoid((ai - 1.22) / 0.14)
+        torch.sigmoid((bio.cum_deficit - 305.0) / 45.0)
+        * torch.sigmoid((ai - 1.12) / 0.12)
         * torch.sigmoid((t_home_ann - 292.15) / 3.0)
     )
     drought_stress = torch.maximum(
@@ -1802,7 +1800,7 @@ def update_daily_lai_root_height(
     # Continental winter frost-damage penalty (Sakai & Larcher, 1987; Larix belt)
     # and subarctic/alpine tundra penalty below Paulsen & Körner (2014) 90-day thermal treeline (f_gsl < 0.24)
     frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 2.5)
-    tundra_pen = 11.0 * torch.sigmoid(22.0 * (0.24 - f_gsl)) * torch.sigmoid((261.15 - bio.ema_offseason_temp) / 3.5)
+    tundra_pen = 11.0 * torch.sigmoid(25.0 * (0.185 - f_gsl)) * torch.sigmoid((261.15 - bio.ema_offseason_temp) / 3.5)
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)
