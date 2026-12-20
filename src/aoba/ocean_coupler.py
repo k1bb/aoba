@@ -557,6 +557,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     h_ml_atm: torch.Tensor | None = None,
     dt: float = 0.0,
     lambda_airsea_wm2k: float = 15.0,
+    tau_mag_atm: torch.Tensor | None = None,
 ) -> None:
     """Apply atmospheric surface-layer enthalpy tendencies onto fine `ocn_sfc` conservatively.
 
@@ -689,12 +690,21 @@ def apply_atm_surface_increments_to_ocn_sfc(
         torch.zeros_like(t_prov),
     )
     e_freeze = e_freeze + e_frazil_ocn
+    if tau_mag_atm is not None:
+        tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
+        u_star_ocn = torch.clamp(
+            (1.0 - 0.50 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER),
+            min=0.004,
+            max=0.035,
+        )
+    else:
+        u_star_ocn = torch.full_like(h_ocn_safe, 0.004)
     if float(dt) > 0.0:
-        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0012 * 0.004)
+        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0012 * u_star_ocn)
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
-    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 0.45, 0.45, 1.0), torch.ones_like(t_eff))
+    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 0.35, 0.50, 1.0), torch.ones_like(t_eff))
     f_basal = f_basal * basal_shield
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0

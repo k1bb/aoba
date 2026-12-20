@@ -158,7 +158,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.8
 re_ice_um = 60.0
-cloud_sw_inhomog = 0.54
+cloud_sw_inhomog = 0.52
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -315,9 +315,9 @@ psi_sat_soil = -0.2
 b_clapp_soil = 5.39
 k_sat_soil = 7e-06
 ice_impedance_omega = 6.0
-wc_max_per_lai = 0.1
+wc_max_per_lai = 0.2
 alpha_intercept_liq = 0.45
-f_wet_max = 0.25
+f_wet_max = 0.4
 dsl_dmax_mm = 15.0
 land_eb_iterations = 3
 rho_snowpack = 250.0
@@ -369,11 +369,11 @@ k_beer_lai = 0.5
 sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.31
-evg_cost_ratio_cold = 0.1
+evg_cost_ratio_cold = 0.11
 evg_cold_eff_penalty = 0.05
 leaf_aging_b_yr = 15.0
-decid_flush_days = 27.0
-evg_offseason_resp25 = 13.8
+decid_flush_days = 31.5
+evg_offseason_resp25 = 11.2
 evg_frost_crit_k = 221.15
 evg_frost_cost = 8.5
 
@@ -524,6 +524,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 32
+crm_distill_closure_version = 33
 enable_async_teacher_crm = true
 async_teacher_stride = 2
