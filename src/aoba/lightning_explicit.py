@@ -69,7 +69,7 @@ Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 3.05e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (305 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 2.50e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (250 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -1399,7 +1399,7 @@ def step_ossp_distilled_lightning(
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                                 min=0.20,
-                                max=6.5,
+                                max=14.0,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1468,7 +1468,7 @@ def step_ossp_distilled_lightning(
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                             min=0.20,
-                            max=6.5,
+                            max=14.0,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2389,7 +2389,7 @@ def step_ossp_distilled_lightning(
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                             min=0.20,
-                            max=6.5,
+                            max=14.0,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2506,7 +2506,7 @@ def step_ossp_distilled_lightning(
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                         min=0.20,
-                        max=6.5,
+                        max=14.0,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )

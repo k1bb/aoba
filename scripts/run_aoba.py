@@ -516,7 +516,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
-                "lgt_version": 10,
+                "lgt_version": 11,
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -770,7 +770,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
-                "lgt_version": 10,
+                "lgt_version": 11,
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -2021,7 +2021,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 10
+        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 11
         ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
@@ -2049,7 +2049,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                     "  [RESTART] Warm-transferring lightning_distill student weights across lgt_version upgrade "
                     "(resetting optimizer/buffers for fast fine-tuning)."
                 )
-                model.lightning_distill.steps_seen = max(int(ck_ld.get("steps_seen", 0)), 200)
+                model.lightning_distill.steps_seen = 20
                 model.lightning_distill.grad_updates = min(max(int(ck_ld.get("grad_updates", 0)), 200), 600)
             model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
             restored_loss = float(ck_ld.get("ema_loss", 0.0))
@@ -5168,7 +5168,7 @@ def main() -> None:
                                 r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
                                 hit = (r_cur < f_k).to(olr_c.dtype)
                                 dt_sc = hit * tau_in_2d[k_sc]
-                                unatt_sc = (tau_abv < 3.0).to(olr_c.dtype)
+                                unatt_sc = (tau_abv < 4.8).to(olr_c.dtype)
                                 pk = p_2d[k_sc]
                                 tau_h = tau_h + torch.where(pk < 44000.0, dt_sc * unatt_sc, torch.zeros_like(dt_sc))
                                 tau_m = tau_m + torch.where((pk >= 44000.0) & (pk <= 68000.0), dt_sc * unatt_sc, torch.zeros_like(dt_sc))
@@ -5186,7 +5186,7 @@ def main() -> None:
                         clh_m = c_h_acc * sc_cosp
                     else:
                         tau_above_4d = torch.cumsum(tau_4d.flip(0), dim=0).flip(0) - tau_4d
-                        unatt_4d = tau_above_4d < 3.0
+                        unatt_4d = tau_above_4d < 4.8
                         clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                         cll_m = ((tau_4d.masked_fill((p4 <= 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                         clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
