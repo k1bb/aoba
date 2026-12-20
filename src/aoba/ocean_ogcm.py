@@ -217,13 +217,13 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 300.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 600.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
+KAPPA_GM: float = 600.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_REDI_HORIZ: float = 950.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
 # Vertical mixing: KPP (Large et al., 1994) + Shear + Simmons (2004) Internal Tide + Background
-KPP_RI_CRIT: float = 0.50           # KPP critical bulk Richardson number (Large et al., 1994; Large & Gent, 1999) [-]
+KPP_RI_CRIT: float = 0.38           # KPP critical bulk Richardson number (Large et al., 1994; Large & Gent, 1999) [-]
 KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coefficient C_s [-]
 KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
 SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]
@@ -717,11 +717,10 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     # plus shallow continental-shelf taper so coastal Ekman upwelling is preserved on shelves < 250 m.
     f_edge = 0.5 * (mesh.f_cell[mesh.cells_on_edge[:, 0]] + mesh.f_cell[mesh.cells_on_edge[:, 1]]).to(dtype)
     beta_e = (2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS)
-    sin2_lat_e = torch.clamp((f_edge / (2.0 * C.OMEGA_EARTH)) ** 2, max=1.0)
     c1_bc_e = (
         2.2
         * torch.sqrt(torch.clamp(h_col_e_safe / 1500.0, min=0.01, max=1.0))
-        * (0.32 + 0.68 * (1.0 - sin2_lat_e))
+        * (0.60 + 0.40 / (1.0 + (torch.abs(f_edge) / 8.0e-5) ** 2))
     )
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(2.0 * beta_e * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
@@ -1307,7 +1306,7 @@ def _ogcm_gm_and_w_core(
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.80 + 0.70 * torch.clamp(torch.abs(slope_raw) / 0.0025, 0.0, 1.0)
+    f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
     psi_int = kappa_gm_eff * sx_int
     if enable_submeso and fk_coef_e is not None:
@@ -3862,13 +3861,20 @@ def diagnose_ocean_spinup_metrics(
     moc_lats = [24.0, 26.5, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 52.0, 56.0]
     atl_cut = _voronoi_meridional_cut_moc_oht(ogcm, mesh, moc_lats, basin_mask=atl_mask)
     psi_26n, oht_atl_26n = atl_cut[1]
+    deep_moc = zc >= 250.0
+    has_deep_moc = bool(deep_moc.any())
     if psi_26n is not None:
-        amoc_26n = float(psi_26n.max().item())
-        amoc_26n_depth_m = float(zc[int(torch.argmax(psi_26n).item())].item())
+        psi_26n_d = psi_26n[deep_moc] if has_deep_moc else psi_26n
+        zc_d = zc[deep_moc] if has_deep_moc else zc
+        amoc_26n = float(psi_26n_d.max().item())
+        amoc_26n_depth_m = float(zc_d[int(torch.argmax(psi_26n_d).item())].item())
     else:
         amoc_26n = 0.0
         amoc_26n_depth_m = float("nan")
-    amoc_max = max(float(p_sv.max().item()) if p_sv is not None else 0.0 for p_sv, _ in atl_cut)
+    amoc_max = max(
+        float((p_sv[deep_moc] if has_deep_moc else p_sv).max().item()) if p_sv is not None else 0.0
+        for p_sv, _ in atl_cut
+    )
     glob_30s = _voronoi_meridional_cut_moc_oht(ogcm, mesh, [-30.0], basin_mask=None)
     psi_30s, _ = glob_30s[0]
     aabw_30s = float(psi_30s.min().item()) if psi_30s is not None else 0.0
@@ -4008,8 +4014,11 @@ def _eval_ogcm_moc_oht_edge_fields(
     f_edge = 0.5 * (mesh.f_cell.index_select(0, c0) + mesh.f_cell.index_select(0, c1)).detach().to(device=dev, dtype=dt_w)
     hcol_src = ogcm.h_col_e.index_select(0, e_sel) if e_sel is not None else ogcm.h_col_e
     h_col_e_s = torch.clamp(hcol_src.detach().to(device=dev, dtype=dt_w), min=1.0)
-    sin2_lat_e = torch.clamp((f_edge / (2.0 * C.OMEGA_EARTH)) ** 2, max=1.0)
-    c1_bc_e = 2.2 * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0)) * (0.32 + 0.68 * (1.0 - sin2_lat_e))
+    c1_bc_e = (
+        2.2
+        * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0))
+        * (0.60 + 0.40 / (1.0 + (torch.abs(f_edge) / 8.0e-5) ** 2))
+    )
     beta_e = 2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(torch.tensor(2.0 * beta_e, device=dev, dtype=dt_w) * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
@@ -4047,7 +4056,7 @@ def _eval_ogcm_moc_oht_edge_fields(
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
         sx_int = slope_raw * (torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2)
-        f_slope_gm = 0.80 + 0.70 * torch.clamp(torch.abs(slope_raw) / 0.0025, 0.0, 1.0)
+        f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
         psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * sx_int
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)

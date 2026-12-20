@@ -4027,7 +4027,7 @@ kernel void crm_plume_scan_fwd(
         float z_pg = clamp((ex0_c - ex_k1 - 0.064f * ex0_c) / (0.085f * ex0_c), 0.0f, 1.0f);
         float dz_raw = (cp_d * (1.0f / 9.80665f)) * t_u_dry * max(ex_safe[idx] - ex_k1, 0.0f) / max(ex_k1, 0.005f);
         float dz_eff = clamp(dz_raw, 20.0f, 3000.0f);
-        float l_auto = 750.0f * om1 + 930.0f * (1.0f - om1);
+        float l_auto = 750.0f * om1 + 970.0f * (1.0f - om1);
         float r_dz_l = dz_eff / l_auto;
         float e_fp = exp(-r_dz_l);
         float f_prec_u = z_pg * ((r_dz_l < 1.0e-3f) ? (r_dz_l * (1.0f - 0.5f * r_dz_l)) : (1.0f - e_fp));
@@ -4146,7 +4146,7 @@ kernel void crm_plume_scan_bwd(
         float z_pg = clamp((ex0_c - ex_k1 - 0.064f * ex0_c) / (0.085f * ex0_c), 0.0f, 1.0f);
         float dz_raw = (cp_d * (1.0f / 9.80665f)) * t_u_dry * max(ex_safe[idx] - ex_k1, 0.0f) / max(ex_k1, 0.005f);
         float dz_eff = clamp(dz_raw, 20.0f, 3000.0f);
-        float l_auto = 750.0f * om1 + 930.0f * (1.0f - om1);
+        float l_auto = 750.0f * om1 + 970.0f * (1.0f - om1);
         float r_dz_l = dz_eff / l_auto;
         float e_fp = exp(-r_dz_l);
         float f_prec_u = z_pg * ((r_dz_l < 1.0e-3f) ? (r_dz_l * (1.0f - 0.5f * r_dz_l)) : (1.0f - e_fp));
@@ -4197,7 +4197,7 @@ kernel void crm_plume_scan_bwd(
 
         float g_dq_cond_u = g_dq_out_u * f_prec_u + g_dq_det_u * (1.0f - f_prec_u);
         float g_fp = (g_dq_out_u - g_dq_det_u) * dq_cond_u;
-        float g_om1 = g_fp * z_pg * e_fp * (dz_eff * 180.0f / (l_auto * l_auto));
+        float g_om1 = g_fp * z_pg * e_fp * (dz_eff * 220.0f / (l_auto * l_auto));
         float g_tu_dry_fp = (dz_raw > 20.0f && dz_raw < 3000.0f)
             ? (g_fp * z_pg * e_fp * (dz_raw / (l_auto * max(t_u_dry, 1.0f))))
             : 0.0f;
@@ -4301,7 +4301,7 @@ kernel void crm_evap_scan_fwd(
         float subsat = max(qs_eq[idx] - qv_new[idx], 0.0f);
         float dq_wb = subsat / gamma_eq[idx];
         float rh_def = clamp(subsat / qs, 0.0f, 1.0f);
-        float k_ev = 8.5e-6f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.22f * (1.0f - om_eq[idx]));
+        float k_ev = 8.5e-6f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.27f * (1.0f - om_eq[idx]));
         float r_prec = max(pb * inv_dt, 0.0f);
         float dq_raw = k_ev * rh_def * sqrt(r_prec) * dt;
         float dmk = dm[idx];
@@ -4360,7 +4360,7 @@ kernel void crm_evap_scan_bwd(
         float dq_wb = subsat / gam;
         float ratio = subsat / qs;
         float rh_def = clamp(ratio, 0.0f, 1.0f);
-        float om_fac = om + 0.22f * (1.0f - om);
+        float om_fac = om + 0.27f * (1.0f - om);
         float k_ev = 8.5e-6f * (1.0f - fcld) * om_fac;
         float r_prec = max(pb * inv_dt, 0.0f);
         float sqrt_r = sqrt(r_prec);
@@ -4409,7 +4409,7 @@ kernel void crm_evap_scan_bwd(
         }
 
         g_f_cld_pred[idx] = -g_k_ev * 8.5e-6f * om_fac;
-        g_om_eq[idx] = g_k_ev * 8.5e-6f * (1.0f - fcld) * 0.78f;
+        g_om_eq[idx] = g_k_ev * 8.5e-6f * (1.0f - fcld) * 0.73f;
         g_gamma_eq[idx] = -g_dq_wb * (subsat / (gam * gam));
 
         float g_ratio = (ratio > 0.0f && ratio < 1.0f) ? g_rh_def : 0.0f;

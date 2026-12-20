@@ -3218,21 +3218,21 @@ kernel void seaice_itd_sync_col(
         float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
         if (n == 0u && dv_lat > 1.0e-9f) {
-            float da0 = min(dv_lat / 0.35f, has_ice ? f_open : 1.0f);
+            float da0 = min(dv_lat / 0.60f, has_ice ? f_open : 1.0f);
             an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
             float mr = (v_c[n] > 1.0e-7f) ? clamp(vn / max(v_c[n], 1.0e-7f), 0.0f, 1.0f) : 1.0f;
-            an *= sqrt(mr);
+            an *= (n == 0u) ? pow(mr, 0.85f) : sqrt(mr);
         }
         if (vn <= 1.0e-12f) {
             an = 0.0f;
         } else {
-            if (an > 1.0e-8f && (vn / an) < 0.15f) {
-                an = min(1.0f, vn / 0.15f);
+            if (an > 1.0e-8f && (vn / an) < 0.28f) {
+                an = min(1.0f, vn / 0.28f);
             }
             if (an <= 1.0e-11f) {
-                an = clamp(vn / 0.35f, 1.0e-12f, 1.0f);
+                an = clamp(vn / 0.60f, 1.0e-12f, 1.0f);
             }
         }
         a_n[n] = an;
@@ -6666,7 +6666,7 @@ kernel void ogcm_gm_slope_psi_edge(
     float slope_raw = clamp(-drho_dx_int / max(drho_dz_e, 1.0e-5f), -smax, smax) * wie;
     float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
     float sx = slope_raw * (t_bl * t_bl);
-    float f_slope_gm = 0.80f + 0.70f * clamp(fabs(slope_raw) * (1.0f / 0.0025f), 0.0f, 1.0f);
+    float f_slope_gm = 0.75f + 1.85f * clamp(fabs(slope_raw) * (1.0f / 0.0018f), 0.0f, 1.0f);
     float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_slope_gm;
     float psi_k = kgm * sx;
 
@@ -9147,7 +9147,7 @@ kernel void crm_distill_closure_col(
 
                 float z_pg = clamp((ex0 - ex_safe_k1 - 0.064f * ex0) / (0.085f * ex0), 0.0f, 1.0f);
                 float dz_eff = clamp((cp_d * (1.0f / 9.80665f)) * t_u_dry * max(ex_safe_k - ex_safe_k1, 0.0f) / ex_safe_k1, 20.0f, 3000.0f);
-                float l_auto = 750.0f * om_u1 + 930.0f * (1.0f - om_u1);
+                float l_auto = 750.0f * om_u1 + 970.0f * (1.0f - om_u1);
                 float f_prec_u = z_pg * _aoba_neg_expm1_neg(dz_eff / l_auto);
                 float dq_out_u = f_prec_u * dq_cond_u;
                 float dq_det_u = (1.0f - f_prec_u) * dq_cond_u;
@@ -9261,7 +9261,7 @@ kernel void crm_distill_closure_col(
         eis_col = lts_col - gamma_m_850 * max(z_700_tr - z_lcl_tr, 0.0f);
     }
     float t_0_tr_sc = (nz_c > 0u) ? clamp(thl_tr_col[0] * max(exner[c_u], 0.005f), 200.0f, 330.0f) : 200.0f;
-    float w_eis_col = clamp((eis_col - 1.8f) / 3.6f, 0.0f, 1.0f) * clamp((t_0_tr_sc - 269.15f) / 4.5f, 0.0f, 1.0f);
+    float w_eis_col = clamp((eis_col - 1.3f) / 3.5f, 0.0f, 1.0f) * clamp((t_0_tr_sc - 266.15f) / 4.5f, 0.0f, 1.0f);
     float dz01_tr = (nz_c >= 2u) ? max(0.5f * (dz_c[N_u + c_u] + dz_c[c_u]), 20.0f) : 100.0f;
     float dth01_dz = (nz_c >= 2u) ? ((thl_tr_col[1] - thl_tr_col[0]) / dz01_tr) : 0.0f;
     float dz13_tr = (nz_c >= 4u) ? max(0.5f * dz_c[N_u + c_u] + dz_c[2u * N_u + c_u] + 0.5f * dz_c[3u * N_u + c_u], 40.0f) : dz01_tr;
@@ -9376,7 +9376,8 @@ kernel void crm_distill_closure_col(
             float rh_tr = qn_tr / max(qs0, 1.0e-7f);
             float dex_k = max(ex0 - ex_safe, 0.0f);
             float f_lcl_k = clamp((dex_k - 0.0025f * ex0) / (0.0055f * ex0), 0.0f, 1.0f);
-            float rh_c0 = 0.81f + 0.14f * (1.0f - f_lcl_k) + 0.05f * (4.0f * f_ice_base * (1.0f - f_ice_base)) + 0.07f * f_ice_base * w_dry_ft_col;
+            float w_low_ice = clamp(1.0f - dex_k / (0.11f * ex0), 0.0f, 1.0f);
+            float rh_c0 = 0.81f + 0.14f * (1.0f - f_lcl_k) + 0.05f * (4.0f * f_ice_base * (1.0f - f_ice_base)) + 0.07f * (1.0f - w_low_ice) * f_ice_base * w_dry_ft_col;
             float inv_fac = 0.0f;
             if (k > 0u && k + 1u < nz_c) {
                 float w_z_sc = clamp((dex_k - 0.0035f * ex0) / (0.0045f * ex0), 0.0f, 1.0f)
@@ -9406,7 +9407,6 @@ kernel void crm_distill_closure_col(
             float tau_mix = om_eq * 1050.0f + (1.0f - om_eq) * 750.0f;
             float decay_pre = exp(-(dt / tau_mix) * clamp(1.0f - rh_tr, 0.0f, 1.0f));
             float q_cld_avail = min(max(qn_tr - q_eq, 0.0f), decay_pre * (qc0 + qi0) + q_cld_pl_k);
-            float w_low_ice = clamp(1.0f - dex_k / (0.11f * ex0), 0.0f, 1.0f);
             float rh_surv_0 = om_eq * 0.50f + (1.0f - om_eq) * (0.62f + 0.14f * w_low_ice + 0.07f * (1.0f - w_low_ice) * w_dry_ft_col);
             float w_surv_nn = max(aoba_sigmoid(f_cond_log + 0.5f), 0.85f * inv_fac);
             float f_surv_cld = w_surv_nn * clamp((rh_tr - rh_surv_0) / 0.30f, 0.0f, 1.0f);
@@ -9438,7 +9438,7 @@ kernel void crm_distill_closure_col(
             float lam_liq_b = (k == 0u) ? 0.0085f : (0.0245f * (1.0f - 0.85f * max(inv_fac, 0.92f * stab_fac)));
             float w_moist_anvil = (1.0f - w_low_ice) * (1.0f - w_dry_ft_col);
             float lam_ice_b = 0.080f - 0.026f * w_moist_anvil;
-            float lam_base = om_cld * lam_liq_b + (1.0f - om_cld) * lam_ice_b + 0.044f * (4.0f * om_cld * (1.0f - om_cld));
+            float lam_base = om_cld * lam_liq_b + (1.0f - om_cld) * lam_ice_b + (0.044f - 0.016f * w_low_ice) * (4.0f * om_cld * (1.0f - om_cld));
             float lam_tot = alpha_nn * (lam_base + lam_auto);
             float f_fall = s_conv * _aoba_neg_expm1_neg((dt / 720.0f) * lam_tot);
             float q_out_strat = f_fall * q_cond_tot;
@@ -9556,7 +9556,7 @@ kernel void crm_distill_closure_col(
             float subsat_k = max(qs_eq - qv_k, 0.0f);
             float dq_wb_k = subsat_k / gam_eq;
             float rh_def_k = clamp(subsat_k / max(qs_eq, 1.0e-7f), 0.0f, 1.0f);
-            float k_evap_k = 8.5e-6f * (1.0f - f_cld_evap) * (om_eq + 0.22f * (1.0f - om_eq));
+            float k_evap_k = 8.5e-6f * (1.0f - f_cld_evap) * (om_eq + 0.27f * (1.0f - om_eq));
             float dq_evap_raw = k_evap_k * rh_def_k * sqrt(max(p_down / dt, 0.0f)) * dt;
             float dq_evap_k = min(min(p_down / dm_k, 0.5f * dq_wb_k), dq_evap_raw);
             p_down = max(p_down - dm_k * dq_evap_k, 0.0f);

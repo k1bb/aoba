@@ -2440,6 +2440,13 @@ def _coupled_post_crm_accum_core(
     )
 
 
+def _compute_lagged_cbl_buoyancy(b_raw: torch.Tensor, conv_mem_col2: torch.Tensor) -> torch.Tensor:
+    """Apply asymmetric CBL thermal-inertia lag preserving 1.0 DC marine gain and afternoon land peak."""
+    b_pos = torch.clamp(b_raw, min=0.0)
+    mb_s = conv_mem_col2 * 0.005
+    return 0.14 * b_pos + 0.86 * mb_s + 0.45 * torch.clamp(mb_s - b_pos, min=0.0)
+
+
 def _pack_all_obj_tensors(obj: object | None) -> tuple[tuple[str, ...], list[torch.Tensor]]:
     """Collect all tensor attributes on a state dataclass for CUDA Graph capture."""
     if obj is None:
@@ -8396,7 +8403,7 @@ def step_aoba_model(
                                 sn_tl = pr_s_cg.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                                 f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_t.dtype)
                             m_org_cp = torch.clamp(conv_m_t_i[:, 1] / 2.5, min=0.0, max=1.0)
-                            buoy_cbl_cp = 0.08 * torch.clamp(buoy_cp_t, min=0.0) + 0.92 * (conv_m_t_i[:, 2] * 0.005)
+                            buoy_cbl_cp = _compute_lagged_cbl_buoyancy(buoy_cp_t, conv_m_t_i[:, 2])
                             cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                                 rho_tp, dz_c_t_i, ex_mt, temp_mt[0],
                                 thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -8914,7 +8921,7 @@ def step_aoba_model(
                         sn_tl = pr_s_cg.unsqueeze(-1).unsqueeze(-1).expand(-1, ny_t, nx_t)
                         f_pr_t = ((pr_r_cg + pr_s_cg) > 1.0e-7).to(aqn_i.dtype)
                     m_org_cp = torch.clamp(conv_m_i[:, 1] / 2.5, min=0.0, max=1.0)
-                    buoy_cbl_cp = 0.08 * torch.clamp(buoy_cp, min=0.0) + 0.92 * (conv_m_i[:, 2] * 0.005)
+                    buoy_cbl_cp = _compute_lagged_cbl_buoyancy(buoy_cp, conv_m_i[:, 2])
                     cp_t, cs_t, tp_t, ts_t = pack_teacher_context_and_targets(
                         rho_tp, atmos.dz_c[:, t_idx_i], ex_mt, temp_mt[0],
                         thm_mt, qn_mt, qp_tp, qc_mt, qi_mt, u_mt, v_mt,
@@ -9471,7 +9478,7 @@ def step_aoba_model(
                     qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t = qc_mynn_sd[:, t_idx], qi_mynn_sd[:, t_idx], u_mynn_sd[:, t_idx], v_mynn_sd[:, t_idx]
                 conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
                 m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
-                buoy_cbl_pre_w = 0.08 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.92 * (conv_mem_pre_w[:, 2] * 0.005)
+                buoy_cbl_pre_w = _compute_lagged_cbl_buoyancy(buoy_cell_pre_sd, conv_mem_pre_w[:, 2])
                 ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t = pack_teacher_context_and_targets(
                     rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
                     thm_ctx_t, qn_ctx_t, qp_ctx_t,
@@ -9725,7 +9732,7 @@ def step_aoba_model(
             elif use_contig_stu:
                 _cm_stu_all = _conv_mem_in if _can_super_ossp_t else get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
                 m_org_stu_all = m_org_sd if _can_super_ossp_t else torch.clamp(_cm_stu_all[:, 1] / 2.5, min=0.0, max=1.0)
-                buoy_cbl_stu_all = 0.08 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.92 * (_cm_stu_all[:, 2] * 0.005)
+                buoy_cbl_stu_all = _compute_lagged_cbl_buoyancy(buoy_cell_pre_sd, _cm_stu_all[:, 2])
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
                     x_all_sd,
@@ -10085,7 +10092,7 @@ def step_aoba_model(
             else:
                 _cm_stu_s = get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
                 m_org_s_idx = torch.clamp(_cm_stu_s[:, 1] / 2.5, min=0.0, max=1.0).index_select(0, s_idx)
-                buoy_cbl_s_idx = (0.08 * torch.clamp(buoy_cell_pre_sd, min=0.0) + 0.92 * (_cm_stu_s[:, 2] * 0.005)).index_select(0, s_idx)
+                buoy_cbl_s_idx = _compute_lagged_cbl_buoyancy(buoy_cell_pre_sd, _cm_stu_s[:, 2]).index_select(0, s_idx)
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
                     x_all_sd.index_select(0, s_idx),
@@ -10587,7 +10594,7 @@ def step_aoba_model(
             zero_sfc_w = torch.zeros_like(shf_cell_pre[w_idx])
             _cm_w = get_convective_memory_features(model.crm_distill, buoy_cell_all_w)[w_idx]
             m_org_w = torch.clamp(_cm_w[:, 1] / 2.5, min=0.0, max=1.0)
-            buoy_cbl_w = 0.08 * torch.clamp(buoy_cell_w, min=0.0) + 0.92 * (_cm_w[:, 2] * 0.005)
+            buoy_cbl_w = _compute_lagged_cbl_buoyancy(buoy_cell_w, _cm_w[:, 2])
             ctx_p_w, ctx_s_w, tgt_p_w, tgt_s_w = pack_teacher_context_and_targets(
                 rho_pre_sd[:, w_idx], atmos.dz_c[:, w_idx], exner_mynn_w, temp_mynn_w[0],
                 thm_mynn_w, qn_mynn_w, qp_pre_sd[:, w_idx],

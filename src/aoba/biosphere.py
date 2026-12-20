@@ -778,7 +778,7 @@ def compute_optimal_soil_water_beta(
         bio.ema_pet_day if bio.ema_pet_day is not None else torch.full_like(w_root, 3.0),
         min=0.2,
     )
-    w_demand = torch.clamp(tau_days * pet_d, min=0.10 * s_cap, max=0.85 * s_cap)
+    w_demand = torch.clamp(tau_days * (0.78 * pet_d), min=0.10 * s_cap, max=0.50 * s_cap)
     return torch.clamp(torch.sqrt(torch.clamp(w_eff - w_c, min=0.0) / w_demand), 0.0, 1.0)
 
 
@@ -1495,7 +1495,7 @@ def solve_darcy_pipe_canopy_height(
 
     p_pos = torch.clamp(ann_precip_mm, min=1.0)
     pet_pos = torch.clamp(ann_pet_mm, min=10.0)
-    ai = pet_pos / p_pos
+    ai = (0.78 * pet_pos) / p_pos
     f_gsl_c = torch.clamp(f_gsl, 0.05, 1.0)
     ai_wet = ai * torch.clamp(0.72 + 0.28 * f_gsl_c, 0.72, 1.0)
     seas_gate = torch.sigmoid(4.0 * (ai - 1.05))
@@ -1686,7 +1686,7 @@ def update_daily_lai_root_height(
         if bio.ema_drought_frac is not None
         else torch.clamp(1.0 - ws_b, 0.0, 1.0)
     )
-    is_warm_dr = ((daily_temp_k > C.T_FREEZE + 5.0) & (ws_b < 0.42)).to(daily_temp_k.dtype)
+    is_warm_dr = ((daily_temp_k > C.T_FREEZE + 8.0) & (ws_b < 0.42)).to(daily_temp_k.dtype)
     bio.ema_drought_frac = torch.where(
         veg,
         torch.clamp((1.0 - alpha_yr) * dr_prev + alpha_yr * is_warm_dr, 0.0, 1.0),
@@ -1716,7 +1716,7 @@ def update_daily_lai_root_height(
     a0_yr = torch.clamp(bio.ema_ann_a0, min=1.0e-2)
     a0_fav_yr = torch.clamp(bio.ema_ann_a0_fav, min=1.0e-2)
     f_hyper = torch.sigmoid((bio.ema_ann_precip - 62.0) / 20.0)
-    f0 = 0.65 * f_hyper * (0.45 + 0.55 * torch.pow(f_gsl, 0.70)) / (1.0 + 0.22 * torch.pow(torch.clamp(ai - 0.85, min=0.0), 1.15))
+    f0 = 0.70 * f_hyper * (0.45 + 0.55 * torch.pow(f_gsl, 0.70)) / (1.0 + 0.22 * torch.pow(torch.clamp(ai - 1.05, min=0.0), 1.20))
     p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
 
     k_lse = 35.0
@@ -1775,18 +1775,24 @@ def update_daily_lai_root_height(
     f_cold = torch.sigmoid((C.T_FREEZE - ema_tmin_next) / 5.0)
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
-    # Malhi et al. (2009, PNAS) MCWD = 290-300 mm & AI > 1.04 warm tropical rainforest-savanna embolism boundary
-    mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 305.0) / 45.0)
-        * torch.sigmoid((ai - 1.12) / 0.12)
-        * torch.sigmoid((t_home_ann - 292.15) / 3.0)
+    # Malhi et al. (2009, PNAS) MCWD & warm/subtropical seasonal plateau drought-embolism boundary
+    warm_sav_gate = torch.sigmoid((t_home_ann - 284.15) / 2.5)
+    mcwd_stress = warm_sav_gate * torch.maximum(
+        torch.maximum(
+            torch.sigmoid((bio.cum_deficit - 205.0) / 36.0) * torch.sigmoid((ai - 0.92) / 0.12),
+            torch.sigmoid((bio.ema_dmax_days - 88.0) / 14.0) * torch.sigmoid((ai - 0.92) / 0.10),
+        ),
+        torch.maximum(
+            torch.sigmoid((ai - 1.20) / 0.14) * torch.sigmoid((d_eff_days - 42.0) / 15.0),
+            torch.sigmoid((bio.ema_drought_frac - 0.20) / 0.08) * torch.sigmoid((ai - 0.95) / 0.12),
+        ),
     )
     drought_stress = torch.maximum(
         torch.maximum(
             torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
             1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 75.0) / 15.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
         ),
-        0.88 * mcwd_stress,
+        1.28 * mcwd_stress,
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
     c_dec = Z_FOLIAGE_COST
@@ -1891,11 +1897,12 @@ def update_daily_lai_root_height(
     # Multi-year evergreen retention in winter; thermal & moisture-gated crown build-up, drought/excess dieback,
     # and acute winter frost-kill mortality when T_min falls below EVG_FROST_CRIT_K
     grow_gate = cold_gate * torch.clamp(ws_b, 0.0, 1.0)
+    warm_transp_gate = torch.sigmoid(0.5 * ((daily_temp_k - C.T_FREEZE) - 7.0))
     alpha_frost = 0.025 * torch.sigmoid((EVG_FROST_CRIT_K - t_min_in) / 2.5)
-    alpha_drought = 0.020 * torch.clamp((0.38 - ws_b) / 0.38, 0.0, 1.0)
+    alpha_drought = 0.020 * warm_transp_gate * torch.clamp((0.35 - ws_b) / 0.35, 0.0, 1.0)
     alpha_evg_up = torch.clamp(8.0 * alpha_evg_turn, max=ALPHA_EMA_ACCLIM) * grow_gate
     alpha_evg_down = torch.maximum(torch.maximum(3.0 * alpha_evg_turn, alpha_frost), alpha_drought)
-    need_dieback = (lai_evg_prev > lai_max) | ((lai_evg_prev > lai_evg_target + 0.15) & (ws_b < 0.38))
+    need_dieback = (lai_evg_prev > lai_max) | ((lai_evg_prev > lai_evg_target + 0.15) & (ws_b < 0.35) & (daily_temp_k > C.T_FREEZE + 7.0))
     alpha_evg_eff = torch.where(
         need_dieback,
         torch.clamp(alpha_evg_down, min=0.015),
@@ -1910,8 +1917,9 @@ def update_daily_lai_root_height(
     bio.lai = torch.where(veg, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), torch.zeros_like(lai_max))
 
     # 4. Optimal drought-bridging root-zone storage S_R [kg m^-2] (Gao et al., 2014)
-    daily_demand = fapar_max * daily_pet_mm
-    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - 0.5 * alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 520.0)
+    #    Forest equilibrium Priestley-Taylor demand scales open-water PET by 0.78 (alpha_eq ~ 0.98)
+    daily_demand = 0.78 * fapar_max * daily_pet_mm
+    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 520.0)
     f_recharge = 1.0 / (1.0 + torch.pow(torch.clamp(ai - 1.25, min=0.0) / 3.5, 2.4))
     sr_target = torch.clamp(50.0 + 0.85 * bio.cum_deficit * f_recharge, 50.0, 520.0)
     if f_managed is not None:
