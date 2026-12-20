@@ -3297,7 +3297,7 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 2.65e8f;
+                float x_nc = nc_stp / 3.05e8f;
                 float x_nc3 = x_nc * x_nc * x_nc;
                 f_drop = clamp(0.006f + (3.344f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.35f);
             }
