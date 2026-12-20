@@ -261,18 +261,18 @@ def _sync_itd_from_total_mass(
     dv_neg = torch.clamp(dv, max=0.0).unsqueeze(0) * w_melt
     v_new = torch.clamp(v_cat + dv_pos + dv_neg, min=0.0) * is_ocn_f.unsqueeze(0)
 
-    # Expand Cat 0 area from lateral frazil pancake ice growth (h_0 = 0.60 m) and shrink with category-aware
+    # Expand Cat 0 area from lateral frazil pancake ice growth (h_0 = 0.32 m) and shrink with category-aware
     # lateral melt (thin MIZ Cat 0 exponent 0.85; pack categories n >= 1 Hibler sqrt exponent 0.50)
     a_new = a_cat.clone()
-    da0_lat = torch.minimum(dv_lat / 0.60, torch.where(has_ice, f_open, torch.ones_like(f_open)))
+    da0_lat = torch.minimum(dv_lat / 0.32, torch.where(has_ice, f_open, torch.ones_like(f_open)))
     a_new[0] = torch.clamp(a_new[0] + da0_lat, 0.0, 1.0) * is_ocn_f
     melt_ratio = torch.where(v_cat > 1.0e-7, torch.clamp(v_new / torch.clamp(v_cat, min=1.0e-7), 0.0, 1.0), torch.ones_like(v_cat))
     melt_scale = torch.cat([torch.pow(melt_ratio[0:1], 0.85), torch.sqrt(melt_ratio[1:])], dim=0)
     a_new = torch.where(dv.unsqueeze(0) < 0.0, a_new * melt_scale, a_new)
     a_new = torch.where(v_new > 1.0e-12, a_new, torch.zeros_like(a_new))
-    thin_cap = torch.clamp(v_new / 0.28, max=1.0)
-    a_new = torch.where((v_new > 1.0e-12) & (a_new > 1.0e-8) & (v_new / torch.clamp(a_new, min=1.0e-12) < 0.28), thin_cap, a_new)
-    a_new = torch.where((v_new > 1.0e-12) & (a_new <= 1.0e-11), torch.clamp(v_new / 0.60, 1.0e-12, 1.0), a_new)
+    thin_cap = torch.clamp(v_new / 0.14, max=1.0)
+    a_new = torch.where((v_new > 1.0e-12) & (a_new > 1.0e-8) & (v_new / torch.clamp(a_new, min=1.0e-12) < 0.14), thin_cap, a_new)
+    a_new = torch.where((v_new > 1.0e-12) & (a_new <= 1.0e-11), torch.clamp(v_new / 0.32, 1.0e-12, 1.0), a_new)
 
     # Exact category rebinning whenever thickness h_n = v_n / a_n crosses ITD_BOUNDS_M
     a_out = torch.zeros_like(a_new)

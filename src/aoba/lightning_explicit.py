@@ -65,11 +65,11 @@ RHO_AIR_REF: float = 1.225              # Reference sea-level air density [kg m^
 E_CRIT_SEA_LEVEL: float = 2.6e5         # Dwyer (2003) / Sato et al. (2019) breakeven threshold at sea level [V m^-1]
 E_DISCHARGE_EXTENT_FRAC: float = 0.30   # Channel propagation threshold fraction of E_crit (Fierro et al., 2013) [-]
 DISCHARGE_NEUT_FRAC: float = 0.30       # Fraction of excess charge neutralized per discharge pass (Fierro et al., 2013) [-]
-Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per lightning flash (22 C; Rakov & Uman, 2003; Mansell et al., 2005) [C flash^-1]
+Q_CHARGE_PER_FLASH_C: float = 11.5      # Fleet-average IC+CG bipolar charge neutralized per lightning flash (11.5 C; Fierro et al., 2013; Rakov & Uman, 2003) [C flash^-1]
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.90e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (190 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 2.05e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (205 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -984,17 +984,18 @@ def extract_lightning_distill_features(
         & ((cape_proxy > 0.12) | ((w_star_cbl > 1.10) & (mix_iwp > 0.09) & (mix_lwc > 0.04)))
         & (z_frz_km > 1.2)
         & (ccd_proxy_km > 3.0)
+        & ((w_star_cbl > 0.60) | ((cape_proxy > 0.28) & (mix_lwc > 0.025) & (mix_iwp > 0.050) & (ccd_proxy_km > 4.2)))
         & (
             ((mix_iwp > 0.025) & ((rain_mm + snow_mm) > 2.5))
             | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))
         )
     )
-    x_ccn_g = ccn_vec / 2.05e8
+    x_ccn_g = ccn_vec / 2.80e8
     x_ccn_g2 = x_ccn_g * x_ccn_g
     x_ccn_g4 = x_ccn_g2 * x_ccn_g2
     f_ccn_g = x_ccn_g4 / (1.0 + x_ccn_g4)
-    f_cbl_lcl = torch.clamp((w_star_cbl + 0.55 * z_lcl_km - 0.90) / 0.75, 0.0, 1.0)
-    f_riming_env = torch.clamp(0.045 + 0.955 * (0.65 * f_ccn_g + 0.35 * f_cbl_lcl), 0.045, 1.0)
+    f_cbl_lcl = torch.clamp((w_star_cbl + 0.55 * z_lcl_km - 1.02) / 0.75, 0.0, 1.0)
+    f_riming_env = torch.clamp(0.035 + 0.965 * (0.56 * f_ccn_g + 0.44 * f_cbl_lcl), 0.035, 1.0)
     conv_gate = conv_gate_bool.to(rho_d.dtype) * f_riming_env
     return feats, conv_gate
 
@@ -1398,7 +1399,7 @@ def step_ossp_distilled_lightning(
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                                 min=0.20,
-                                max=10.0,
+                                max=18.0,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1467,7 +1468,7 @@ def step_ossp_distilled_lightning(
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                             min=0.20,
-                            max=10.0,
+                            max=18.0,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -1671,35 +1672,37 @@ def step_ossp_distilled_lightning(
                 distill_state.ema_val_corr_valid_gpu.copy_(torch.maximum(distill_state.ema_val_corr_valid_gpu, has_var))
                 if distill_state.grad_updates >= 20:
                     has_seen_storm_t = _has_seen_storm(distill_state, torch.float32)
-                    mat_sum = torch.clamp(mature_f.sum(), min=1.0)
-                    tea_mean_cur = (fl_t * mature_f).sum() / mat_sum
-                    # Match synchronous Jensen EMA by evaluating Student on dilute Host-column features at t_idx
-                    # rather than concentrated Teacher 3D CRM domain-mean features x_t.
-                    ccn_host_t = ccn_cell.index_select(0, t_idx) if ccn_cell is not None else None
-                    x_host_t, gate_host_t = extract_lightning_distill_features(
-                        rho_host.index_select(1, t_idx),
-                        theta_m_host.index_select(1, t_idx),
-                        q_v_host.index_select(1, t_idx),
-                        q_c_host.index_select(1, t_idx),
-                        q_i_host.index_select(1, t_idx),
-                        q_p_host.index_select(1, t_idx),
-                        z_c_t,
-                        dz_c_t,
-                        rain_3d.index_select(0, t_idx),
-                        snow_3d.index_select(0, t_idx),
-                        buoy_sfc.index_select(0, t_idx),
+                    area_f32 = area_cell.to(device=dev, dtype=torch.float32)
+                    w_tea = mature_f * area_f32.index_select(0, t_idx)
+                    tea_mean_cur = (fl_t * w_tea).sum() / torch.clamp(w_tea.sum(), min=1.0e-12)
+                    # Evaluate Student EMA strictly on pure dilute Student Host columns s_idx (excluding 3D-CRM-conditioned t_idx)
+                    eval_idx = s_idx if int(s_idx.numel()) > 0 else t_idx
+                    ccn_eval = ccn_cell.index_select(0, eval_idx) if ccn_cell is not None else None
+                    x_eval, gate_eval = extract_lightning_distill_features(
+                        rho_host.index_select(1, eval_idx),
+                        theta_m_host.index_select(1, eval_idx),
+                        q_v_host.index_select(1, eval_idx),
+                        q_c_host.index_select(1, eval_idx),
+                        q_i_host.index_select(1, eval_idx),
+                        q_p_host.index_select(1, eval_idx),
+                        z_c_host.index_select(1, eval_idx),
+                        dz_c_host.index_select(1, eval_idx),
+                        rain_3d.index_select(0, eval_idx),
+                        snow_3d.index_select(0, eval_idx),
+                        buoy_sfc.index_select(0, eval_idx),
                         k_top_trop=k_top_trop,
-                        ccn_cell=ccn_host_t,
+                        ccn_cell=ccn_eval,
                     )
-                    out_host_t = distill_state.net(x_host_t)
-                    stu_host_t = (
-                        gate_host_t
-                        * torch.sigmoid(out_host_t[:, 0])
-                        * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_host_t[:, 1]), max=9.0)))
+                    out_eval = distill_state.net(x_eval)
+                    stu_eval = (
+                        gate_eval
+                        * torch.sigmoid(out_eval[:, 0])
+                        * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_eval[:, 1]), max=9.0)))
                     )
-                    stu_mean_cur = ((has_seen_storm_t * stu_host_t) * mature_f).sum() / mat_sum
+                    w_stu = area_f32.index_select(0, eval_idx)
+                    stu_mean_cur = ((has_seen_storm_t * stu_eval) * w_stu).sum() / torch.clamp(w_stu.sum(), min=1.0e-12)
                     has_mat = (mature_f.sum() > 0.5).to(torch.float32)
-                    alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 2.5e-4)
+                    alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 1.5e-3)
                     alpha_m = min(alpha_base, 0.20) * has_mat
                     distill_state.ema_tea_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * tea_mean_cur)
                     distill_state.ema_stu_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * stu_mean_cur)
@@ -2349,7 +2352,7 @@ def step_ossp_distilled_lightning(
                 has_seen_storm_t = _has_seen_storm(distill_state, dtype)
                 is_post_wup = distill_state.grad_updates >= 20
                 alpha_base_val = (
-                    min(max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 2.5e-4), 0.20)
+                    min(max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 1.5e-3), 0.20)
                     if is_post_wup
                     else 0.0
                 )
@@ -2374,10 +2377,9 @@ def step_ossp_distilled_lightning(
                     f_cg_s = torch.sigmoid(out_s[:, 2])
                     ccd_s = 15.0 * torch.sigmoid(out_s[:, 3])
                     raw_flash_s = storm_i * gate_i * p_strike * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(log_rate))
-                    mat_sum = torch.clamp(mat_i.sum(), min=1.0)
-                    tea_mean_cur = (fl_t_i * mat_i).sum() / mat_sum
-                    stu_raw_on_t = raw_flash_s[t_idx_i]
-                    stu_mean_cur = (stu_raw_on_t * mat_i).sum() / mat_sum
+                    w_tea_i = mat_i * area_w_i.index_select(0, t_idx_i)
+                    tea_mean_cur = (fl_t_i * w_tea_i).sum() / torch.clamp(w_tea_i.sum(), min=1.0e-12)
+                    stu_mean_cur = (raw_flash_s * area_w_i).sum() / torch.clamp(area_w_i.sum(), min=1.0)
                     has_mat = (mat_i.sum() > 0.5).to(torch.float32)
                     alpha_m = alpha_b_i * has_mat
                     distill_state.ema_tea_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * tea_mean_cur)
@@ -2388,7 +2390,7 @@ def step_ossp_distilled_lightning(
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                             min=0.20,
-                            max=10.0,
+                            max=18.0,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2480,11 +2482,17 @@ def step_ossp_distilled_lightning(
                     distill_state.ema_tea_fl_gpu = torch.zeros((), device=dev, dtype=torch.float32)
                     distill_state.ema_stu_fl_gpu = torch.zeros((), device=dev, dtype=torch.float32)
                 assert distill_state.ema_stu_fl_gpu is not None
-                mat_sum = torch.clamp(mature_f.sum(), min=1.0)
-                tea_mean_cur = (fl_t * mature_f).sum() / mat_sum
-                if use_contig_lt:
-                    stu_raw_on_t = raw_flash_s[t_idx]
+                area_f32 = area_cell.to(device=dev, dtype=torch.float32)
+                w_tea = mature_f * area_f32.index_select(0, t_idx)
+                tea_mean_cur = (fl_t * w_tea).sum() / torch.clamp(w_tea.sum(), min=1.0e-12)
+                if use_contig_lt and int(s_idx.numel()) > 0:
+                    w_stu = area_f32.index_select(0, s_idx)
+                    stu_mean_cur = (raw_flash_s.index_select(0, s_idx) * w_stu).sum() / torch.clamp(w_stu.sum(), min=1.0e-12)
+                elif not use_contig_lt and int(s_idx.numel()) > 0:
+                    w_stu = area_f32.index_select(0, s_idx)
+                    stu_mean_cur = (raw_flash_s * w_stu).sum() / torch.clamp(w_stu.sum(), min=1.0e-12)
                 else:
+                    mat_sum = torch.clamp(mature_f.sum(), min=1.0)
                     out_t_chk = distill_state.net(feats_all[t_idx])
                     stu_raw_on_t = (
                         has_seen_storm
@@ -2492,10 +2500,10 @@ def step_ossp_distilled_lightning(
                         * torch.sigmoid(out_t_chk[:, 0])
                         * (LIGHTNING_FLASH_LOG_SCALE * torch.expm1(torch.clamp(F.softplus(out_t_chk[:, 1]), max=9.0)))
                     )
-                stu_mean_cur = (stu_raw_on_t * mature_f).sum() / mat_sum
+                    stu_mean_cur = (stu_raw_on_t * mature_f).sum() / mat_sum
                 has_mat = (mature_f.sum() > 0.5).to(torch.float32)
-                # Smooth multi-day EMA (alpha = 2.5e-4) after initial fast warmup
-                alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 2.5e-4)
+                # Seasonal-responsive EMA (alpha = 1.5e-3) after initial fast warmup
+                alpha_base = max(1.0 / float(max(distill_state.steps_seen - 8, 1)), 1.5e-3)
                 alpha_m = min(alpha_base, 0.20) * has_mat
                 distill_state.ema_tea_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * tea_mean_cur)
                 distill_state.ema_stu_fl_gpu.mul_(1.0 - alpha_m).add_(alpha_m * stu_mean_cur)
@@ -2505,7 +2513,7 @@ def step_ossp_distilled_lightning(
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-18),
                         min=0.20,
-                        max=10.0,
+                        max=18.0,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )

@@ -3218,7 +3218,7 @@ kernel void seaice_itd_sync_col(
         float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
         if (n == 0u && dv_lat > 1.0e-9f) {
-            float da0 = min(dv_lat / 0.60f, has_ice ? f_open : 1.0f);
+            float da0 = min(dv_lat / 0.32f, has_ice ? f_open : 1.0f);
             an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
@@ -3228,11 +3228,11 @@ kernel void seaice_itd_sync_col(
         if (vn <= 1.0e-12f) {
             an = 0.0f;
         } else {
-            if (an > 1.0e-8f && (vn / an) < 0.28f) {
-                an = min(1.0f, vn / 0.28f);
+            if (an > 1.0e-8f && (vn / an) < 0.14f) {
+                an = min(1.0f, vn / 0.14f);
             }
             if (an <= 1.0e-11f) {
-                an = clamp(vn / 0.60f, 1.0e-12f, 1.0f);
+                an = clamp(vn / 0.32f, 1.0e-12f, 1.0f);
             }
         }
         a_n[n] = an;
