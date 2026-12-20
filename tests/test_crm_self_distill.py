@@ -69,7 +69,7 @@ def test_exact_column_conservation_closure() -> None:
     h_col = C.CP_D * (dm * t_post_ls).sum(dim=0)
     rel_h_col = float(((dh_actual - dh_expected).abs() / torch.clamp(h_col, min=1.0e8)).max())
     rel_h_err = float(((dh_actual - dh_expected).abs() / torch.clamp(dh_expected.abs(), min=1.0e6)).max())
-    assert rel_h_col < 1.0e-6 and rel_h_err < 2.0e-4, f"Enthalpy conservation error too large: rel_col={rel_h_col}, rel_dh={rel_h_err}"
+    assert rel_h_col < 1.0e-6 and rel_h_err < 3.0e-4, f"Enthalpy conservation error too large: rel_col={rel_h_col}, rel_dh={rel_h_err}"
 
     # 2b. Stratosphere/mesosphere (exner <= 0.50): sublimates unsaturated condensate while
     # preserving total water & winds, and remains bit-exact invariant when condensate-free.

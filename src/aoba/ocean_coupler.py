@@ -675,13 +675,14 @@ def apply_atm_surface_increments_to_ocn_sfc(
         if f_prog is not None
         else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
     )
-    has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < 0.90)
+    f_strat_ocn = torch.clamp(65.0 / torch.clamp(h_ocn_safe, min=5.0), 0.25, 1.0)
+    has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < 0.32)
     e_frazil_ocn = torch.where(
         has_lead_frz_ocn,
         torch.clamp(
             torch.minimum(
-                c_ml_ocn * (0.90 - t_eff),
-                -de_tot * 0.55 * (1.0 - f_ice_fine) * (1.0 - t_eff / 0.90),
+                c_ml_ocn * (0.32 - t_eff),
+                -de_tot * (0.34 * f_strat_ocn) * (1.0 - f_ice_fine) * (1.0 - t_eff / 0.32),
             ),
             min=0.0,
         ),
@@ -693,7 +694,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
-    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 1.20, 0.15, 1.0), torch.ones_like(t_eff))
+    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 0.45, 0.45, 1.0), torch.ones_like(t_eff))
     f_basal = f_basal * basal_shield
     e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0

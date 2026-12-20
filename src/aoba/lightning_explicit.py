@@ -69,7 +69,7 @@ Q_CHARGE_PER_FLASH_C: float = 22.0      # Typical bipolar charge neutralized per
 DQ_MAX_TAKAHASHI_C: float = 2.8e-13     # Peak charge separated per rebounding graupel-ice collision (280 fC; Takahashi, 1978; Mansell et al., 2005) [C]
 RAR_HALF_G_M2S: float = 1.6             # Saunders & Peck (1998) rime accretion rate (LWC * v_tg) half-saturation scale [g m^-2 s^-1]
 W_CHARGE_HALF_REF_MS: float = 4.2       # Reference convective updraft half-saturation scale at 2 km spacing (Deierling & Petersen, 2008) [m s^-1]
-NC_CHARGE_HALF_M3: float = 1.85e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (185 cm^-3) [m^-3]
+NC_CHARGE_HALF_M3: float = 2.35e8       # STP-normalized cloud-droplet concentration charging half-saturation scale (235 cm^-3) [m^-3]
 REBOUND_FRAC_GI: float = 0.90           # Non-sticking rebound fraction for graupel-ice/snow collisions [-]
 TAU_ION_RELAX_S: float = 600.0          # Fair-weather atmospheric ionic conductivity relaxation timescale (Chiu, 1978) [s]
 Z_CG_CHANNEL_MAX_M: float = 6500.0      # Maximum AGL height of lower breakdown core to connect to ground (CG) [m]
@@ -562,7 +562,7 @@ def step_explicit_bulk_lightning_and_lnox(
         nc_stp = torch.clamp(RHO_AIR_REF * n_c_prog, min=0.0)
         x_nc = nc_stp / NC_CHARGE_HALF_M3
         x_nc3 = x_nc * x_nc * x_nc
-        f_drop = torch.clamp(0.012 + (3.238 * x_nc3) / (1.0 + x_nc3), 0.0, 3.25)
+        f_drop = torch.clamp(0.008 + (4.192 * x_nc3) / (1.0 + x_nc3), 0.0, 4.20)
     else:
         f_drop = 1.0
     dq_coll = takahashi_charge_per_collision(temp, lwc_g_m3) * rar_gate * w_gate * f_drop  # [C per collision]
@@ -984,6 +984,7 @@ def extract_lightning_distill_features(
         & (cape_proxy > 0.12)
         & (z_frz_km > 1.2)
         & (ccd_proxy_km > 3.0)
+        & ((w_star_cbl > 0.98) | (z_lcl_km > 0.62) | ((cape_proxy > 0.36) & (mix_lwc > 0.030)))
         & (
             ((mix_iwp > 0.025) & ((rain_mm + snow_mm) > 2.5))
             | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))

@@ -516,7 +516,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
-                "lgt_version": 4,
+                "lgt_version": 5,
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -770,7 +770,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
-                "lgt_version": 4,
+                "lgt_version": 5,
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -2021,8 +2021,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        if int(ck_ld.get("lgt_version", 1)) != 4:
-            print("  [RESTART] Resetting lightning_distill student weights for lgt_version=4 calibration.")
+        if int(ck_ld.get("lgt_version", 1)) != 5:
+            print("  [RESTART] Resetting lightning_distill student weights for lgt_version=5 calibration.")
             ck_net = None
         else:
             ck_net = ck_ld.get("net_state")
@@ -2648,10 +2648,12 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                                 f"Rad(steps={_rd_h.steps_seen}, OLR={_rd_h.ema_val_rmse_olr:.2f}, ASR={_rd_h.ema_val_rmse_asr:.2f})"
                             )
                         _s_cd = _snap.get("crm_distill") if isinstance(_snap, dict) else None
+                        from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER_H
                         if (
                             _cd_h is not None
                             and int(getattr(_cd_h, "steps_seen", 0)) < 500
                             and isinstance(_s_cd, dict)
+                            and int(_s_cd.get("closure_version", 1)) == int(_CRM_CLOS_VER_H)
                             and int(_s_cd.get("grad_updates", 0)) >= 500
                         ):
                             _cd_h.steps_seen = max(int(_cd_h.steps_seen), int(_s_cd["steps_seen"]))
@@ -2663,7 +2665,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             _need_lgt_heal
                             and _ld_h is not None
                             and isinstance(_s_ld, dict)
-                            and int(_s_ld.get("lgt_version", 1)) == 4
+                            and int(_s_ld.get("lgt_version", 1)) == 5
                             and int(_s_ld.get("grad_updates", 0)) >= 200
                             and isinstance(_s_ld.get("net_state"), dict)
                         ):
