@@ -700,7 +700,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     else:
         u_star_ocn = torch.full_like(h_ocn_safe, 0.004)
     if float(dt) > 0.0:
-        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0012 * u_star_ocn)
+        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0020 * u_star_ocn)
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
