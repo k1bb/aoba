@@ -2860,6 +2860,154 @@
   };
 
   // =========================================================================
+  // Ch.14: HESM 6-Power Wright's Law & Carbon Club (CBAM) Dynamics Simulator
+  // =========================================================================
+  SIM_SPECS["hesm-club-dynamics"] = {
+    height: 360,
+    controls: [
+      { key: "pClub", label: "クラブ炭素価格 p_club", min: 0, max: 240, step: 10, value: 90, unit: " $/tCO2" },
+      { key: "thetaClub", label: "CBAM 発動定足数 Θ_club", min: 0.30, max: 0.80, step: 0.05, value: 0.55, unit: "" },
+      { key: "betaPv", label: "太陽光 Wright 学習指数 β_pv", min: 0.18, max: 0.45, step: 0.01, value: 0.38, unit: "" },
+      { key: "trustGlob", label: "国際協調・学習波及度 T_glob", min: 0.15, max: 0.95, step: 0.05, value: 0.65, unit: "" }
+    ],
+    presets: [
+      { label: "協調炭素クラブ + 高速学習", values: { pClub: 120, thetaClub: 0.50, betaPv: 0.38, trustGlob: 0.80 } },
+      { label: "標準 HESM (Θ=0.55)", values: { pClub: 90, thetaClub: 0.55, betaPv: 0.38, trustGlob: 0.65 } },
+      { label: "多極分断・CBAM不成立", values: { pClub: 30, thetaClub: 0.75, betaPv: 0.26, trustGlob: 0.25 } }
+    ],
+    init(params) { return { phase: 0 }; },
+    step(st, params, dt) { st.phase = (st.phase + dt * 0.45) % 1.0; },
+    draw(ctx, W, H, st, params) {
+      ctx.clearRect(0, 0, W, H);
+      const pad = 12, gap = 14;
+      const pw = (W - pad * 2 - gap) / 2;
+      const ph = H - pad * 2;
+      const nations = [
+        [0.21, 0.05, 0.24, 0.62, 0.9], [0.18, 0.17, 0.18, 0.58, 0.8],
+        [0.14, 0.06, 0.17, 0.84, 0.3], [0.08, 0.18, 0.07, 0.52, 0.3],
+        [0.07, 0.02, 0.09, 0.76, 0.2], [0.06, 0.04, 0.05, 0.34, 0.6],
+        [0.05, 0.07, 0.04, 0.48, 0.3], [0.05, 0.09, 0.04, 0.44, 0.4],
+        [0.05, 0.03, 0.04, 0.28, 0.7], [0.04, 0.11, 0.03, 0.50, 0.2],
+        [0.04, 0.10, 0.03, 0.46, 0.2], [0.03, 0.08, 0.02, 0.55, 0.1]
+      ];
+      const rawW = nations.map((n) => 0.50 * n[0] + 0.35 * n[1] + 0.15 * n[2]);
+      const sumW = rawW.reduce((a, b) => a + b, 0);
+      const Wb = rawW.map((w) => w / sumW);
+      let member = nations.map((n) => (n[3] + 0.32 * (params.trustGlob - 0.5) >= 0.53));
+      let Wclub = member.reduce((acc, m, idx) => acc + (m ? Wb[idx] : 0), 0);
+      const cbamActive = (Wclub >= params.thetaClub && params.pClub >= 25);
+      if (cbamActive) {
+        for (let i = 0; i < nations.length; i++) {
+          if (!member[i]) {
+            const tariffPressure = (params.pClub / 160) * Wclub * (1 - 0.65 * nations[i][4]);
+            if (nations[i][3] + tariffPressure >= 0.54) member[i] = true;
+          }
+        }
+        Wclub = member.reduce((acc, m, idx) => acc + (m ? Wb[idx] : 0), 0);
+      }
+      const etaLearn = clamp(0.35 + 0.65 * params.trustGlob, 0.35, 1.0);
+      const years = 100;
+      const emSeries = [], dTSeries = [], cleanShareSeries = [];
+      let Qpv = 1.0, Qwind = 1.0, cumPgC = 0.0, crossoverYr = null;
+      for (let yr = 0; yr <= years; yr++) {
+        const effP = params.pClub * (cbamActive ? (0.85 * Wclub + 0.25 * (1 - Wclub)) : (0.55 * Wclub));
+        const cCoal = 0.018 * (1 + 0.28 * (cumPgC / 900)) + 0.00022 * effP;
+        const cOg = 0.021 * (1 + 0.36 * (cumPgC / 700)) + 0.00014 * effP;
+        const cPv = 0.052 * Math.max(0.12, Math.pow(Qpv, -etaLearn * params.betaPv));
+        const cWind = 0.044 * Math.max(0.22, Math.pow(Qwind, -etaLearn * 0.24));
+        const cClean = 0.52 * cPv + 0.30 * cWind + 0.18 * 0.042;
+        const cFossil = 0.54 * cCoal + 0.46 * cOg;
+        if (crossoverYr === null && cPv < cCoal) crossoverYr = yr;
+        const logit = clamp((cFossil - cClean) * 95 + 0.9 * (params.trustGlob - 0.4), -4.5, 5.5);
+        const targetClean = clamp(0.18 + 0.78 / (1 + Math.exp(-logit)), 0.15, 0.96);
+        const prevClean = yr === 0 ? 0.22 : cleanShareSeries[yr - 1];
+        const cleanSh = prevClean + 0.085 * (targetClean - prevClean);
+        cleanShareSeries.push(cleanSh);
+        const worldE = 610 * Math.pow(1.011, yr) * (1 - 0.18 * (yr / years));
+        Qpv += (worldE * cleanSh * 0.55) / 140;
+        Qwind += (worldE * cleanSh * 0.30) / 160;
+        const emPgC = Math.max(0.35, (worldE * (1 - cleanSh)) * 0.0195);
+        cumPgC += emPgC * 0.52;
+        emSeries.push([yr, emPgC]);
+        dTSeries.push([yr, 1.25 + 0.00175 * cumPgC]);
+      }
+
+      drawPanelBox(ctx, pad, pad, pw, ph, "K=12 国家の発言力 W_b と炭素クラブ参加・再エネ転換", "#0f766e");
+      const bx = pad + 16, by = pad + 42, bw = pw - 32, bh = 128;
+      ctx.save();
+      ctx.font = "11px sans-serif";
+      ctx.fillStyle = "#334155";
+      ctx.fillText("クラブ加重シェア W_club = " + (Wclub * 100).toFixed(1) + "% (定足数 " + (params.thetaClub * 100).toFixed(0) + "%: " + (cbamActive ? "CBAM関税 発動中" : "未達・自主削減のみ") + ")", bx, by - 6);
+      const barGap = 4, colW = (bw - barGap * 11) / 12;
+      for (let i = 0; i < 12; i++) {
+        const hBar = clamp(Wb[i] / 0.24, 0.08, 1.0) * (bh - 28);
+        const x0 = bx + i * (colW + barGap), y0 = by + bh - 18 - hBar;
+        ctx.fillStyle = member[i] ? "#0d9488" : "#94a3b8";
+        ctx.fillRect(x0, y0, colW, hBar);
+        ctx.strokeStyle = member[i] ? "#115e59" : "#64748b";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0, y0, colW, hBar);
+        ctx.fillStyle = "#475569";
+        ctx.font = "9.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("N" + (i + 1), x0 + colW / 2, by + bh - 4);
+      }
+      ctx.restore();
+
+      const axClean = drawAxes(ctx, pad + 42, pad + 202, pw - 58, ph - 236, [0, 100], [0, 100], [0, 25, 50, 75, 100], [0, 50, 100], "経過年 [yr]", "非化石電源比率 [%]");
+      ctx.save();
+      ctx.strokeStyle = "#0284c7"; ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      for (let yr = 0; yr <= years; yr++) {
+        const px = axClean.mapX(yr), py = axClean.mapY(cleanShareSeries[yr] * 100);
+        if (yr === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      if (crossoverYr !== null) {
+        const cx = axClean.mapX(crossoverYr), cy = axClean.mapY(cleanShareSeries[crossoverYr] * 100);
+        ctx.fillStyle = "#d97706";
+        ctx.beginPath(); ctx.arc(cx, cy, 4.2, 0, Math.PI * 2); ctx.fill();
+        ctx.font = "10px sans-serif";
+        ctx.fillText("PV<石炭 (" + crossoverYr + "年目)", clamp(cx + 6, pad + 46, pad + pw - 115), clamp(cy - 6, pad + 214, pad + ph - 42));
+      }
+      ctx.restore();
+
+      const rx = pad + pw + gap;
+      drawPanelBox(ctx, rx, pad, pw, ph, "全球 CO2 排出量 [PgC/yr] と全球平均昇温 ΔT_s [K]", "#1d4ed8");
+      const axEm = drawAxes(ctx, rx + 44, pad + 46, pw - 62, (ph - 118) / 2, [0, 100], [0, 14], [0, 25, 50, 75, 100], [0, 7, 14], "", "排出 [PgC/yr]");
+      ctx.save();
+      ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      for (let i = 0; i < emSeries.length; i++) {
+        const px = axEm.mapX(emSeries[i][0]), py = axEm.mapY(clamp(emSeries[i][1], 0, 14));
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const axDT = drawAxes(ctx, rx + 44, pad + 76 + (ph - 118) / 2, pw - 62, (ph - 118) / 2, [0, 100], [1.0, 4.0], [0, 25, 50, 75, 100], [1.0, 2.0, 3.0, 4.0], "経過年 [yr]", "昇温 ΔT_s [K]");
+      ctx.save();
+      ctx.strokeStyle = "#94a3b8"; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(axDT.mapX(0), axDT.mapY(2.0)); ctx.lineTo(axDT.mapX(100), axDT.mapY(2.0)); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#7c3aed"; ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      for (let i = 0; i < dTSeries.length; i++) {
+        const px = axDT.mapX(dTSeries[i][0]), py = axDT.mapY(clamp(dTSeries[i][1], 1.0, 4.0));
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const endEm = emSeries[emSeries.length - 1][1];
+      const endDT = dTSeries[dTSeries.length - 1][1];
+      const endClean = cleanShareSeries[cleanShareSeries.length - 1] * 100;
+      return "クラブ発言力 W_club = " + (Wclub * 100).toFixed(1) + "% (" + (cbamActive ? "CBAM発動" : "CBAM未発動") +
+             ") ｜ 100年後: 非化石電源 " + endClean.toFixed(1) + "%, 排出 " + endEm.toFixed(2) + " PgC/yr, ΔT_s = +" + endDT.toFixed(2) + " K";
+    }
+  };
+
+  // =========================================================================
   // DOM Hydration, Controls, Retina Canvas & IntersectionObserver Engine
   // =========================================================================
   const instances = [];

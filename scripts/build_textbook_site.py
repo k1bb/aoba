@@ -45,6 +45,7 @@ PINNED_TFJS_CDN_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.
 TURNSTILE_API_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js"
 CLOUDFLARE_MAX_FILE_BYTES = 25 * 1024 * 1024  # 25 MiB per-file limit on Cloudflare Pages
 FORMULATION_JA_MD = REPO_ROOT / "docs" / "formulation_ja.md"
+FORMULATION_HESM_JA_MD = REPO_ROOT / "docs" / "formulation_hesm_ja.md"
 AOBA_EXTRA_SCRIPT_FILES = (
     "scripts/run_aoba.py",
     "scripts/aoba_config_gui.py",
@@ -401,7 +402,7 @@ def enhance_html_structure(body_html: str):
             stash_idx = [0]
 
             def _stash_str(raw_s: str) -> str:
-                k = f"CITESTASH{stash_idx[0]:06d}END"
+                k = f"@@CITESTASH_{stash_idx[0]:06d}@@"
                 stash_idx[0] += 1
                 stash_map[k] = raw_s
                 return k
@@ -591,6 +592,18 @@ _SUBSCRIPT_CONST_RULES: dict[tuple[str, str], tuple[str, str, set[int] | None]] 
     ("A", "Glen"): ("k-const-param", "調整パラメタ: グレン氷床非線形流動係数 A_Glen", {11, 12}),
     ("τ", "iso"): ("k-const-param", "調整パラメタ: 地殻アイソスタシー粘性緩和時定数 τ_iso", {11}),
     ("τ", "EMA"): ("k-const-param", "調整パラメタ: 氷床表面質量収支の平滑時定数 τ_EMA", {11}),
+    ("M", "C"): ("k-const-univ", "普遍物理定数: 炭素モル質量 M_C (12.011 g mol⁻¹)", {10, 14}),
+    ("S", "yr"): ("k-const-earth", "地球定数: 1太陽年の秒数 S_yr", {14}),
+    ("R", "coal,0"): ("k-const-earth", "地球定数: 初期回収可能石炭埋蔵量 R_coal,0 (1000 PgC)", {14}),
+    ("R", "og,0"): ("k-const-earth", "地球定数: 初期回収可能石油・天然ガス埋蔵量 R_og,0 (600 PgC)", {14}),
+    ("α", "ocn"): ("k-const-param", "調整パラメタ: 国家分割の渡海障壁ペナルティ係数 α_ocn", {14}),
+    ("α", "topo"): ("k-const-param", "調整パラメタ: 国家分割の山岳地形障壁係数 α_topo", {14}),
+    ("T", "opt"): ("k-const-param", "調整パラメタ: マクロ経済TFP最適年平均気温 T_opt (13.0 ℃)", {14}),
+    ("L", "mig"): ("k-const-param", "調整パラメタ: 重力人口移動の距離減衰スケール L_mig (4500 km)", {14}),
+    ("δ", "0"): ("k-const-param", "調整パラメタ: 物的資本の基準減耗率 δ_0 (0.05 yr⁻¹)", {14}),
+    ("Y", "bio,0"): ("k-const-param", "調整パラメタ: バイオ燃料作物の基準エネルギー収量係数 Y_bio,0", {14}),
+    ("Θ", "club"): ("k-const-param", "調整パラメタ: 炭素クラブ・SAIモラトリアム発動定足数 Θ_club (0.55)", {14}),
+    ("β", "heg"): ("k-const-param", "調整パラメタ: 同盟覇権国による制裁遮蔽強度 β_heg (0.65)", {14}),
 }
 
 _STANDALONE_CONST_RULES: dict[str, tuple[str, str, set[int]]] = {
@@ -1021,12 +1034,13 @@ def build_rag_corpus(
     }
 
 
-def build_formulation_rag_corpus(formulation_path: Path) -> dict:
-    """Build read-only RAG index from AOBA's official formulation specification (docs/formulation_ja.md)."""
-    if not formulation_path.is_file():
+def build_formulation_rag_corpus(formulation_path: Path, extra_paths: tuple[Path, ...] = ()) -> dict:
+    """Build read-only RAG index from official AOBA formulation specifications."""
+    src_paths = [p for p in (formulation_path, *extra_paths) if p.is_file()]
+    if not src_paths:
         return {"schema": "aoba_formulation_rag_v1", "chunk_count": 0, "chunks": [], "equations": {}}
 
-    raw_text = formulation_path.read_text(encoding="utf-8")
+    raw_text = "\n\n".join(p.read_text(encoding="utf-8") for p in src_paths)
     lines = raw_text.splitlines()
     sec_starts: list[tuple[int, str, str]] = []
     cur_h2 = "AOBA 正式定式化仕様"
@@ -3496,7 +3510,7 @@ APP_JS_TEMPLATE = r"""
       return;
     }
     if (IS_APPLE_MOBILE) {
-      const ok = confirm("全 14 章を 1 ページに一括展開します（通常閲覧時は章ごとの表示を推奨します）。続行しますか？");
+      const ok = confirm("全 15 章を 1 ページに一括展開します（通常閲覧時は章ごとの表示を推奨します）。続行しますか？");
       if (!ok) return;
     }
     const btnFull = document.getElementById("btnTopFullMode");
@@ -4326,7 +4340,7 @@ APP_JS_TEMPLATE = r"""
   function isCodeOrFormulationQuery(query) {
     const q = String(query || "");
     const wantsCode = /(?:\.py\b|src\/aoba|scripts\/|ソース|コード|実装|関数|クラス|メソッド|引数|変数|カーネル|kernel|cuda|metal|mps|torch|zarr|config|gui|def\s|class\s|[a-z]+_[a-z0-9_]+)/i.test(q);
-    const wantsForm = /(?:formulation|定式化|仕様書|正式版|支配方程式|離散化|保存則|境界条件|スキーム|ossp|scvt|mynn|farquhar|eeo|cice|ogcm|enkf)/i.test(q);
+    const wantsForm = /(?:formulation|定式化|仕様書|正式版|支配方程式|離散化|保存則|境界条件|スキーム|ossp|scvt|mynn|farquhar|eeo|cice|ogcm|enkf|hesm|socioecon|cbam|gemma|wright|社会経済|炭素クラブ)/i.test(q);
     return { wantsCode, wantsForm };
   }
 
@@ -6347,7 +6361,7 @@ tbody tr:hover {{ background: #f0fdfa; }}
   <aside class="sidebar" aria-label="教科書目次">
     <input type="search" id="tocSearch" class="toc-search" placeholder="章・節タイトルで絞り込み...">
     <div class="toc-controls">
-      <span>全 14 章</span>
+      <span>全 15 章</span>
       <span>
         <button type="button" id="btnTocExpandAll">すべて展開</button> /
         <button type="button" id="btnTocCollapseAll">折りたたむ</button>
@@ -6468,7 +6482,7 @@ def build_chapter_pager_html(position: str) -> str:
         f'<nav class="chapter-pager no-print" id="chapterPager-{pos}" aria-label="章ページ移動">'
         f'<button type="button" class="chapter-pager-btn prev" data-pager-dir="prev">← 前の章</button>'
         f'<div class="chapter-pager-status">'
-        f'<span class="chapter-pager-badge" data-pager-badge>第 0 章 / 全 14 章</span>'
+        f'<span class="chapter-pager-badge" data-pager-badge>第 0 章 / 全 15 章</span>'
         f'<strong class="chapter-pager-title" data-pager-title>0. 序章</strong>'
         f'</div>'
         f'<button type="button" class="chapter-pager-btn next" data-pager-dir="next">次の章 →</button>'
@@ -6585,7 +6599,7 @@ def main() -> None:
         f"{len(rag_corpus.get('simulations', {}))} simulation code specs."
     )
 
-    formulation_rag = build_formulation_rag_corpus(FORMULATION_JA_MD)
+    formulation_rag = build_formulation_rag_corpus(FORMULATION_JA_MD, extra_paths=(FORMULATION_HESM_JA_MD,))
     code_index, code_shards = build_aoba_code_rag_corpus(REPO_ROOT)
     print(
         f"[textbook] Built AOBA Formulation & Code RAG: {formulation_rag['chunk_count']} formulation sections "
