@@ -117,7 +117,7 @@ EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 31.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 231.15   # Continental winter supercooling frost-damage threshold (-42.0 degC climatological min) [K]
+EVG_FROST_CRIT_K: float = 230.40   # Continental winter supercooling frost-damage threshold (-42.75 degC climatological min) [K]
 EVG_FROST_COST: float = 9.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 

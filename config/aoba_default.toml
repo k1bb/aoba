@@ -376,7 +376,7 @@ evg_cold_eff_penalty = 0.102
 leaf_aging_b_yr = 15.0
 decid_flush_days = 31.5
 evg_offseason_resp25 = 13.8
-evg_frost_crit_k = 231.15
+evg_frost_crit_k = 230.4
 evg_frost_cost = 9.5
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
@@ -526,6 +526,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 43
+crm_distill_closure_version = 44
 enable_async_teacher_crm = true
 async_teacher_stride = 2

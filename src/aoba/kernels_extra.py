@@ -7685,7 +7685,7 @@ kernel void lgt_extract_feat_col(
            && ((cape_proxy > 0.12f) || ((w_star_cbl > 1.10f) && (mix_iwp > 0.09f) && (mix_lwc > 0.04f)))
            && (z_frz > 1.2f)
            && (ccd_proxy > 3.0f)
-           && ((w_star_cbl > 0.84f) || ((cape_proxy > 0.56f) && (mix_lwc > 0.060f) && (mix_iwp > 0.095f) && (ccd_proxy > 5.2f)))
+           && ((w_star_cbl > 0.62f) || ((cape_proxy > 0.34f) && (mix_lwc > 0.035f) && (mix_iwp > 0.065f) && (ccd_proxy > 4.5f)))
            && (((mix_iwp > 0.025f) && ((rain_mm + snow_mm) > 2.5f))
                || ((mix_iwp > 0.080f) && (ccd_proxy > 4.5f)));
     float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 2.85e8f);

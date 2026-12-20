@@ -8434,10 +8434,10 @@ kernel void surface_ocean_seaice_post_col(
 
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
     float dt_ml_pos = max(t_ml_prov - t_frz_ocn, 0.0f);
-    float dt_frz_thr = 0.04f + 0.10f * clamp(f_ice * 6.0f, 0.0f, 1.0f);
+    float dt_frz_thr = 0.58f + 0.24f * clamp(f_ice * 4.0f, 0.0f, 1.0f);
     if ((1.0f - f_ice) > 0.01f && g_down_ow0 < 0.0f && dt_ml_pos > 0.0f && dt_ml_pos < dt_frz_thr) {
-        float f_strat_frz = clamp(65.0f / max(h_ml, 5.0f), 0.25f, 1.0f);
-        float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.24f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
+        float f_strat_frz = clamp(95.0f / max(h_ml, 5.0f), 0.35f, 1.0f);
+        float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.46f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
         e_freeze += max(e_frazil, 0.0f);
     }
     float u_star_min = 0.0045f - 0.0029f * clamp((f_ice - 0.35f) / 0.45f, 0.0f, 1.0f);
@@ -9265,7 +9265,7 @@ kernel void crm_distill_closure_col(
     }
     float t_0_tr_sc = (nz_c > 0u) ? clamp(thl_tr_col[0] * max(exner[c_u], 0.005f), 200.0f, 330.0f) : 200.0f;
     float w_cold_mbl = clamp((t_0_tr_sc - 267.15f) * 0.25f, 0.0f, 1.0f) * clamp((284.15f - t_0_tr_sc) * (1.0f / 6.0f), 0.0f, 1.0f);
-    float eis_thr_col = 1.0f - 2.2f * w_cold_mbl;
+    float eis_thr_col = 1.0f - 1.2f * w_cold_mbl;
     float w_eis_col = clamp((eis_col - eis_thr_col) * (1.0f / 3.2f), 0.0f, 1.0f) * clamp((t_0_tr_sc - 264.15f) * 0.25f, 0.0f, 1.0f);
     float dz01_tr = (nz_c >= 2u) ? max(0.5f * (dz_c[N_u + c_u] + dz_c[c_u]), 20.0f) : 100.0f;
     float dth01_dz = (nz_c >= 2u) ? ((thl_tr_col[1] - thl_tr_col[0]) / dz01_tr) : 0.0f;
@@ -9488,7 +9488,9 @@ kernel void crm_distill_closure_col(
             float q_fl_thr = 2.0e-6f * om_cld + q_thr_ice * (1.0f - om_cld);
             float f_cld_fl = (q_cld > q_fl_thr) ? clamp(q_cld * f_cld_sc, 0.0f, 1.0f) : 0.0f;
             float f_cld_inv = 0.86f * clamp(2.2f * inv_fac, 0.0f, 1.0f) * clamp((qc_n - 1.0e-6f) / 8.0e-6f, 0.0f, 1.0f);
-            float f_cld_cu = 0.46f * w_low_mbl * clamp((rh_tr - 0.79f) / 0.16f, 0.0f, 1.0f) * clamp(q_cld / 2.8e-6f, 0.0f, 1.0f);
+            float rh_cu_0 = 0.80f - 0.11f * w_cold_mbl;
+            float amp_cu = 0.40f + 0.18f * w_cold_mbl;
+            float f_cld_cu = amp_cu * w_low_mbl * clamp((rh_tr - rh_cu_0) * (1.0f / 0.16f), 0.0f, 1.0f) * clamp(q_cld * (1.0f / 2.8e-6f), 0.0f, 1.0f);
             out_prof[8u * plane + idx] = max(max(max(f_cld_nn, f_cld_fl), f_cld_inv), f_cld_cu);
         } else {
             float qs_str;
