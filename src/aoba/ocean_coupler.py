@@ -677,7 +677,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
         else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
     )
     f_strat_ocn = torch.clamp(220.0 / torch.clamp(h_ocn_safe, min=10.0), 0.25, 1.0)
-    dt_frz_thr_ocn = 0.90 + 0.16 * torch.clamp(f_ice_fine * 4.0, 0.0, 1.0)
+    dt_frz_thr_ocn = 0.22 + 0.82 * torch.clamp(f_ice_fine * 3.5, 0.0, 1.0)
     has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < dt_frz_thr_ocn)
     e_frazil_ocn = torch.where(
         has_lead_frz_ocn,

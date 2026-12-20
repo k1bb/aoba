@@ -1035,7 +1035,7 @@ def compute_root_zone_weights_and_water(
     z_tot = sum(SOIL_LAYER_DEPTHS)
 
     theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
-    theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+    theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 250.0) ** (1.0 / B_CLAPP_SOIL)
     dtheta_paw = max(theta_fc - theta_wp, 0.05)
 
     if can_use_elem_metal(w_liq_soil) and w_liq_soil.shape[0] == 5 and N_SOIL_LAYERS == 5:
@@ -1077,7 +1077,7 @@ def compute_root_zone_weights_and_water(
             por_k = por_m
             b_k = b_m
         psi_fc_r = (psi_abs_k / 3.3) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 3.3)
-        psi_wp_r = (psi_abs_k / 150.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 150.0)
+        psi_wp_r = (psi_abs_k / 250.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 250.0)
         theta_fc_k = por_k * torch.pow(psi_fc_r, 1.0 / b_k)
         theta_wp_k = por_k * torch.pow(psi_wp_r, 1.0 / b_k)
         dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
@@ -1173,7 +1173,7 @@ def _soil_hydro_core(
     if has_tex or f_org_soil is not None:
         psi_abs_k: float | torch.Tensor = psi_sat_k.abs() if isinstance(psi_sat_k, torch.Tensor) else abs(psi_sat_k)
         psi_fc_r = (psi_abs_k / 3.3) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 3.3)
-        psi_wp_r = (psi_abs_k / 150.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 150.0)
+        psi_wp_r = (psi_abs_k / 250.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 250.0)
         s_fc_k = torch.pow(psi_fc_r, 1.0 / b_k)
         theta_fc_k = por_k * s_fc_k
         theta_wp_k = por_k * torch.pow(psi_wp_r, 1.0 / b_k)
@@ -1181,7 +1181,7 @@ def _soil_hydro_core(
     else:
         s_fc_k = (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
         theta_fc = SOIL_POROSITY * s_fc_k
-        theta_wp_k = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+        theta_wp_k = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 250.0) ** (1.0 / B_CLAPP_SOIL)
         dtheta_paw_eff = max(theta_fc - theta_wp_k, 0.05)
     z_root = torch.clamp(torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw_eff), min=0.15, max=z_tot)
     alpha_root = torch.clamp((z_root.unsqueeze(0) - z_top) / dz, 0.0, 1.0)
@@ -1380,7 +1380,7 @@ def step_multilayer_soil_hydrology(
         dz_int_vals = [z_mid_vals[k + 1] - z_mid_vals[k] for k in range(4)]
         z_tot = acc
         theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
-        theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+        theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 250.0) ** (1.0 / B_CLAPP_SOIL)
         dtheta_paw = max(theta_fc - theta_wp, 0.05)
         consts = [
             *[float(d) for d in SOIL_LAYER_DEPTHS],
@@ -2402,7 +2402,7 @@ def _ocean_seaice_post_core(
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
     f_strat_frazil = torch.clamp(220.0 / torch.clamp(h_ocean_ml, min=10.0), 0.25, 1.0)
-    dt_frz_thr = 0.90 + 0.16 * torch.clamp(f_ice * 4.0, 0.0, 1.0)
+    dt_frz_thr = 0.22 + 0.82 * torch.clamp(f_ice * 3.5, 0.0, 1.0)
     has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,

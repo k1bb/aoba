@@ -7688,12 +7688,12 @@ kernel void lgt_extract_feat_col(
            && ((w_star_cbl > 0.60f) || ((cape_proxy > 0.28f) && (mix_lwc > 0.025f) && (mix_iwp > 0.050f) && (ccd_proxy > 4.2f)))
            && (((mix_iwp > 0.025f) && ((rain_mm + snow_mm) > 2.5f))
                || ((mix_iwp > 0.080f) && (ccd_proxy > 4.5f)));
-    float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 2.80e8f);
+    float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 2.95e8f);
     float x_ccn_g2 = x_ccn_g * x_ccn_g;
     float x_ccn_g4 = x_ccn_g2 * x_ccn_g2;
     float f_ccn_g = x_ccn_g4 / (1.0f + x_ccn_g4);
-    float f_cbl_lcl = clamp((w_star_cbl + 0.55f * z_lcl_km - 1.02f) * (1.0f / 0.75f), 0.0f, 1.0f);
-    float f_riming_env = clamp(0.035f + 0.965f * (0.56f * f_ccn_g + 0.44f * f_cbl_lcl), 0.035f, 1.0f);
+    float f_cbl_lcl = clamp((w_star_cbl + 0.55f * z_lcl_km - 1.15f) * (1.0f / 0.75f), 0.0f, 1.0f);
+    float f_riming_env = clamp(0.018f + 0.982f * (0.56f * f_ccn_g + 0.44f * f_cbl_lcl), 0.018f, 1.0f);
     gate_out[c] = cg ? f_riming_env : 0.0f;
 }
 
@@ -8147,7 +8147,7 @@ kernel void surface_land_pre_newton_elem(
         }
         float ln10 = 2.30258509f;
         float por_min = clamp(0.489f - 0.126f * fs0, 0.32f, 0.55f);
-        float b_min = clamp(2.91f + 15.9f * fc0, 2.5f, 18.0f);
+        float b_min = clamp(2.91f + 11.5f * fc0, 2.5f, 14.0f);
         float psi_min = -0.01f * exp((1.88f - 1.31f * fs0) * ln10);
         float rho_d = 2700.0f * (1.0f - por_min);
         float f_joh = (0.135f * rho_d + 64.7f) / (2700.0f - 0.947f * rho_d);
@@ -8580,7 +8580,7 @@ kernel void root_zone_water_5layer_col(
                     fc *= sc_f;
                 }
                 por_m = clamp(0.489f - 0.126f * fs, 0.32f, 0.55f);
-                b_m = clamp(2.91f + 15.9f * fc, 2.5f, 18.0f);
+                b_m = clamp(2.91f + 11.5f * fc, 2.5f, 14.0f);
                 psi_abs_k = 0.01f * exp((1.88f - 1.31f * fs) * ln10);
             }
             float fo = has_org ? clamp(f_org_in[k * n + i], 0.0f, 0.85f) : 0.0f;
@@ -8588,7 +8588,7 @@ kernel void root_zone_water_5layer_col(
             float b_k = (1.0f - fo) * b_m + fo * 2.7f;
             float inv_bk = 1.0f / b_k;
             float fc_k = por_k * pow(psi_abs_k / 3.3f, inv_bk);
-            float wp_k = por_k * pow(psi_abs_k / 150.0f, inv_bk);
+            float wp_k = por_k * pow(psi_abs_k / 250.0f, inv_bk);
             theta_wp_k[k] = wp_k;
             paw_num += c_buf[k] * (fc_k - wp_k);
         }
@@ -8714,7 +8714,7 @@ kernel void soil_hydro_5layer_col(
                 fc *= sc_f;
             }
             por_m = clamp(0.489f - 0.126f * fs, 0.32f, 0.55f);
-            b_m = clamp(2.91f + 15.9f * fc, 2.5f, 18.0f);
+            b_m = clamp(2.91f + 11.5f * fc, 2.5f, 14.0f);
             psi_m = -0.01f * exp((1.88f - 1.31f * fs) * ln10);
             ks_m = 7.0556e-6f * exp((-0.884f + 1.53f * fs) * ln10);
         }
@@ -8749,7 +8749,7 @@ kernel void soil_hydro_5layer_col(
             float s_fck = pow(psi_abs_k / 3.3f, inv_bk);
             s_fc_k[k] = s_fck;
             float fc_k = por_k[k] * s_fck;
-            float wp_k = por_k[k] * pow(psi_abs_k / 150.0f, inv_bk);
+            float wp_k = por_k[k] * pow(psi_abs_k / 250.0f, inv_bk);
             theta_wp_k[k] = wp_k;
             paw_num += dz[k] * (fc_k - wp_k);
             fc_4 = fc_k;
