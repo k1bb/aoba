@@ -313,10 +313,14 @@ def test_coupled_self_distill_vs_full_crm() -> None:
         enable_river_routing=False,
     )
     torch.manual_seed(7)
+    if dev.type == "mps":
+        torch.mps.manual_seed(7)
     m_ctrl = init_aoba_model(
         AOBAConfig(**base_kw, enable_crm_self_distill=False, enable_rad_self_distill=False), device=dev
     )
     torch.manual_seed(7)
+    if dev.type == "mps":
+        torch.mps.manual_seed(7)
     m_dist = init_aoba_model(
         AOBAConfig(
             **base_kw,

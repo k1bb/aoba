@@ -158,7 +158,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.8
 re_ice_um = 60.0
-cloud_sw_inhomog = 0.51
+cloud_sw_inhomog = 0.49
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -372,11 +372,11 @@ sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.31
 evg_cost_ratio_cold = 0.11
-evg_cold_eff_penalty = 0.05
+evg_cold_eff_penalty = 0.115
 leaf_aging_b_yr = 15.0
 decid_flush_days = 31.5
-evg_offseason_resp25 = 11.2
-evg_frost_crit_k = 221.15
+evg_offseason_resp25 = 13.8
+evg_frost_crit_k = 228.15
 evg_frost_cost = 8.5
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
@@ -526,6 +526,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 34
+crm_distill_closure_version = 35
 enable_async_teacher_crm = true
 async_teacher_stride = 2

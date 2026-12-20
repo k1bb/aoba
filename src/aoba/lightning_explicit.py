@@ -981,7 +981,7 @@ def extract_lightning_distill_features(
     # spurious background lightning glow.
     conv_gate = (
         (mix_lwc > 0.010)
-        & (cape_proxy > 0.12)
+        & ((cape_proxy > 0.12) | ((w_star_cbl > 1.25) & (mix_iwp > 0.12) & (mix_lwc > 0.05)))
         & (z_frz_km > 1.2)
         & (ccd_proxy_km > 3.0)
         & ((w_star_cbl > 0.92) | ((cape_proxy > 0.26) & (mix_lwc > 0.022)))

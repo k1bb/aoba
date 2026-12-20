@@ -2402,13 +2402,14 @@ def _ocean_seaice_post_core(
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
     f_strat_frazil = torch.clamp(65.0 / torch.clamp(h_ocean_ml, min=5.0), 0.25, 1.0)
-    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < 0.32)
+    dt_frz_thr = 0.08 + 0.30 * torch.clamp(f_ice * 20.0, 0.0, 1.0)
+    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
         torch.clamp(
             torch.minimum(
-                cw_ml * (0.32 - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.34 * f_strat_frazil) * (1.0 - dt_ml_pos / 0.32),
+                cw_ml * (dt_frz_thr - dt_ml_pos),
+                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.34 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
             ),
             min=0.0,
         ),
