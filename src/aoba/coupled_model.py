@@ -8644,6 +8644,14 @@ def step_aoba_model(
                                     dt=float(dt),
                                 )
 
+                        _buoy_lt_async = (
+                            _compute_lagged_cbl_buoyancy(
+                                buoy_cell_pre_sd,
+                                get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)[:, 2],
+                            )
+                            if model.crm_distill is not None
+                            else buoy_cell_pre_sd
+                        )
                         model.rad_cache["_pending_async_teacher"] = {
                             "dev": _dev_tea,
                             "ev_done": _ev_done_tea,
@@ -8678,7 +8686,7 @@ def step_aoba_model(
                             "dzc_h": atmos.dz_c,
                             "rain_h3d": rain_3d,
                             "snow_h3d": snow_3d,
-                            "buoy_h": buoy_cell_pre_sd,
+                            "buoy_h": _buoy_lt_async,
                             "ny_out": int(crm.rho_d.shape[-2]),
                             "nx_out": int(crm.rho_d.shape[-1]),
                             "k_trop_lt": _k_trop_lt_async,
@@ -11024,6 +11032,14 @@ def step_aoba_model(
                 k_trop_lt = min(int(idx_tr[-1].item()) + 2, nz) if int(idx_tr.numel()) > 0 else nz
                 model.rad_cache["_k_trop_lt"] = k_trop_lt
             _, _, _ny_out_l, _nx_out_l = crm.rho_d.shape
+            _buoy_lt_step = (
+                _compute_lagged_cbl_buoyancy(
+                    buoy_cell_pre_sd,
+                    get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)[:, 2],
+                )
+                if model.crm_distill is not None
+                else buoy_cell_pre_sd
+            )
             light_diag, model.explicit_lightning = step_ossp_distilled_lightning(
                 lightning_scheme=_lscheme,
                 explicit_state=model.explicit_lightning,
@@ -11044,7 +11060,7 @@ def step_aoba_model(
                 snow_3d=snow_new_sub.reshape(nc, ny_t, nx_t),
                 rain_t_3d=lt_rain_t if has_pool else None,
                 snow_t_3d=lt_snow_t if has_pool else None,
-                buoy_sfc=buoy_cell_pre_sd,
+                buoy_sfc=_buoy_lt_step,
                 ny_out=_ny_out_l,
                 nx_out=_nx_out_l,
                 dx_crm=float(cfg.crm_dx),

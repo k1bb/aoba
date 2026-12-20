@@ -691,11 +691,11 @@ def apply_atm_surface_increments_to_ocn_sfc(
         torch.zeros_like(t_prov),
     )
     e_freeze = e_freeze + e_frazil_ocn
-    u_star_min = 0.0045 - 0.0028 * torch.clamp((f_ice_fine - 0.55) / 0.35, 0.0, 1.0)
+    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice_fine - 0.35) / 0.45, 0.0, 1.0)
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
         u_star_ocn = torch.clamp(
-            torch.maximum((1.0 - 0.88 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER), u_star_min),
+            torch.maximum((1.0 - 0.90 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER), u_star_min),
             max=0.016,
         )
     else:

@@ -315,9 +315,9 @@ psi_sat_soil = -0.2
 b_clapp_soil = 5.39
 k_sat_soil = 7e-06
 ice_impedance_omega = 6.0
-wc_max_per_lai = 0.2
+wc_max_per_lai = 0.12
 alpha_intercept_liq = 0.45
-f_wet_max = 0.4
+f_wet_max = 0.28
 dsl_dmax_mm = 15.0
 land_eb_iterations = 3
 rho_snowpack = 250.0
@@ -370,7 +370,7 @@ sigma_zhou = 1.0
 alpha_ema_acclim = 0.067
 evg_cost_ratio_base = 1.31
 evg_cost_ratio_cold = 0.11
-evg_cold_eff_penalty = 0.115
+evg_cold_eff_penalty = 0.102
 leaf_aging_b_yr = 15.0
 decid_flush_days = 31.5
 evg_offseason_resp25 = 13.8
@@ -524,6 +524,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 40
+crm_distill_closure_version = 41
 enable_async_teacher_crm = true
 async_teacher_stride = 2

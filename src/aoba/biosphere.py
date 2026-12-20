@@ -113,7 +113,7 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
 EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
 EVG_COST_RATIO_COLD: float = 0.11  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.115 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 31.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
@@ -1789,7 +1789,7 @@ def update_daily_lai_root_height(
     # Malhi et al. (2009, PNAS) MCWD & warm/subtropical seasonal plateau drought-embolism boundary
     mcwd_stress = warm_sav_gate * torch.maximum(
         torch.maximum(
-            torch.sigmoid((bio.cum_deficit - 255.0) / 38.0) * torch.sigmoid((ai_eq - 0.94) / 0.11),
+            torch.sigmoid((bio.cum_deficit - 265.0) / 38.0) * torch.sigmoid((ai_eq - 1.02) / 0.11),
             torch.sigmoid((bio.ema_dmax_days - 90.0) / 11.0) * torch.sigmoid((ai_eq - 0.68) / 0.10),
         ),
         torch.maximum(

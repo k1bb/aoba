@@ -1064,10 +1064,12 @@ def _ogcm_pre_kpp_core(
     T = torch.where(wet_cf > 0.5, T_calv, t_in_all)
     t_comp = torch.where(wet_cf > 0.5, tc_calv, ogcm_t_comp)
 
-    ov_melt = torch.clamp(torch.clamp(z_bot_r, max=25.0) - z_top_r, min=0.0) * wet_cf
-    ov_m_sum = ov_melt.sum(dim=0, keepdim=True)
-    w_melt = torch.where(ov_m_sum > 1.0e-6, ov_melt / torch.clamp(ov_m_sum, min=1.0e-6), torch.zeros_like(ov_melt))
-    w_melt[0] = torch.where(ov_m_sum[0] <= 1.0e-6, is_ocn_f, w_melt[0])
+    # Distribute dense winter sea-ice brine rejection over the upper 0-50 m plume while keeping
+    # buoyant summer meltwater in Layer 0 (Nguyen et al., 2009; Duffy et al., 1999)
+    ov_brine = torch.clamp(torch.clamp(z_bot_r, max=50.0) - z_top_r, min=0.0) * wet_cf
+    ov_b_sum = ov_brine.sum(dim=0, keepdim=True)
+    w_brine = torch.where(ov_b_sum > 1.0e-6, ov_brine / torch.clamp(ov_b_sum, min=1.0e-6), torch.zeros_like(ov_brine))
+    w_brine[0] = torch.where(ov_b_sum[0] <= 1.0e-6, is_ocn_f, w_brine[0])
 
     dm_ice_thermo = sfc_m_seaice - ogcm_m_seaice_prev
     dm_ice_frz = torch.clamp(dm_ice_thermo, min=0.0)
@@ -1075,12 +1077,12 @@ def _ogcm_pre_kpp_core(
     dm_swe = dm_swe_thermo if dm_swe_thermo is not None else 0.0
     fw_evap_minus_p = evap_cell - precip_cell - w_riv[0] * r_coast
     ds_0 = (
-        (S_REF_PSU * (fw_evap_minus_p * dt + dm_swe) + (S_REF_PSU - S_SEAICE_PSU) * (dm_ice_frz + w_melt[0] * dm_ice_mlt))
+        (S_REF_PSU * (fw_evap_minus_p * dt + dm_swe) + (S_REF_PSU - S_SEAICE_PSU) * (w_brine[0] * dm_ice_frz + dm_ice_mlt))
         / (C.RHO_SEAWATER * h_c_safe[0])
     ) * is_ocn_f
     if int(ogcm_sal.shape[0]) > 1:
         ds_sub = (
-            (-(S_REF_PSU * r_coast.unsqueeze(0) * w_riv[1:] * dt) + (S_REF_PSU - S_SEAICE_PSU) * (w_melt[1:] * dm_ice_mlt.unsqueeze(0)))
+            (-(S_REF_PSU * r_coast.unsqueeze(0) * w_riv[1:] * dt) + (S_REF_PSU - S_SEAICE_PSU) * (w_brine[1:] * dm_ice_frz.unsqueeze(0)))
             / (C.RHO_SEAWATER * h_c_safe[1:])
         ) * wet_cf[1:]
         ds_all = torch.cat([ds_0.unsqueeze(0), ds_sub], dim=0)

@@ -108,9 +108,9 @@ K_SAT_SOIL: float = 7.0e-6         # Saturated hydraulic conductivity K_sat [m s
 ICE_IMPEDANCE_OMEGA: float = 6.0   # Frozen-soil hydraulic impedance exponent Omega [-] (Swenson et al., 2012; CLM5 Eq. 7.89)
 
 # Canopy hydrology (CLM5 Tech. Note Sec. 7.1, Eqs. 7.4, 7.12, 7.23; Dickinson et al., 1993)
-WC_MAX_PER_LAI: float = 0.20       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12; Shuttleworth, 1988)
+WC_MAX_PER_LAI: float = 0.12       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12; Shuttleworth, 1988)
 ALPHA_INTERCEPT_LIQ: float = 0.45  # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
-F_WET_MAX: float = 0.40            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
+F_WET_MAX: float = 0.28            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
 
 # Land skin energy-balance solver: number of fixed Newton passes (1 = single linearized pass; CLM5 Sec. 5.3 iterates to convergence)
 # Three passes remove >95% of the single-pass error at +4% cost (10 passes: +27% cost for no visible gain in coupled runs).
@@ -2416,14 +2416,15 @@ def _ocean_seaice_post_core(
         torch.zeros_like(dt_ml_pos),
     )
     e_freeze = e_freeze + e_frazil
-    # McPhee (1992) pack-ice shielded ocean-ice turbulent basal heat flux using u_*,ocn = (1 - 0.65 f_ice) sqrt(rho_a/rho_sw) u_*,a
+    # McPhee (1992) pack-ice shielded ocean-ice turbulent basal heat flux using u_*,ocn = (1 - 0.88 f_ice) sqrt(rho_a/rho_sw) u_*,a
+    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
     if u_star_ocean is not None:
-        u_star_ocn = torch.clamp(
-            (1.0 - 0.65 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
-            min=U_STAR_ICE_MIN,
+        u_star_ocn = torch.maximum(
+            (1.0 - 0.88 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
+            u_star_min,
         )
     else:
-        u_star_ocn = torch.full_like(dt_ml_pos, 0.004)
+        u_star_ocn = u_star_min
     e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
     m_freeze = e_freeze / C.L_F0
