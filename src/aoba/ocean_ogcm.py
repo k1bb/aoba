@@ -217,13 +217,13 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 550.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 900.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
+KAPPA_GM: float = 680.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_REDI_HORIZ: float = 1180.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
 # Vertical mixing: KPP (Large et al., 1994) + Shear + Simmons (2004) Internal Tide + Background
-KPP_RI_CRIT: float = 0.50           # KPP critical bulk Richardson number (Large et al., 1994; Large & Gent, 1999) [-]
+KPP_RI_CRIT: float = 0.38           # KPP critical bulk Richardson number (Large et al., 1994; Large & Gent, 1999) [-]
 KPP_CS_NONLOCAL: float = 6.33       # KPP non-local convective transport coefficient C_s [-]
 KPP_KV_MAX: float = 0.10            # Upper cap on KPP boundary-layer diffusivity [m^2 s^-1]
 SHEAR_RI_0: float = 0.70            # Critical gradient Ri for interior shear mixing (Large et al., 1994) [-]
@@ -720,12 +720,12 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     c1_bc_e = (
         2.2
         * torch.sqrt(torch.clamp(h_col_e_safe / 1500.0, min=0.01, max=1.0))
-        * (0.65 + 0.35 / (1.0 + (torch.abs(f_edge) / 8.0e-5) ** 2))
+        * (0.60 + 0.40 / (1.0 + (torch.abs(f_edge) / 8.0e-5) ** 2))
     )
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(2.0 * beta_e * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
     shelf_gm_taper = torch.clamp((h_col_e_safe - 50.0) / 200.0, min=0.10, max=1.0)
-    gm_scale_e = (1.0 / (1.0 + (ld_edge / torch.clamp(mesh.dc_edge.to(dtype), min=1.0e3)) ** 2)) * shelf_gm_taper
+    gm_scale_e = (1.0 / (1.0 + (ld_edge / (1.5 * torch.clamp(mesh.dc_edge.to(dtype), min=1.0e3))) ** 2)) * shelf_gm_taper
     # Fox-Kemper et al. (2008, 2011) submesoscale scaling smoothly vanishing at f -> 0 on the equator:
     # L_f = clamp(0.25 / max(|f|, 1e-6), 1000, 15000), Coriolis factor |f| / (f^2 + tau^-2).
     tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
@@ -1064,10 +1064,12 @@ def _ogcm_pre_kpp_core(
     T = torch.where(wet_cf > 0.5, T_calv, t_in_all)
     t_comp = torch.where(wet_cf > 0.5, tc_calv, ogcm_t_comp)
 
-    ov_melt = torch.clamp(torch.clamp(z_bot_r, max=25.0) - z_top_r, min=0.0) * wet_cf
-    ov_m_sum = ov_melt.sum(dim=0, keepdim=True)
-    w_melt = torch.where(ov_m_sum > 1.0e-6, ov_melt / torch.clamp(ov_m_sum, min=1.0e-6), torch.zeros_like(ov_melt))
-    w_melt[0] = torch.where(ov_m_sum[0] <= 1.0e-6, is_ocn_f, w_melt[0])
+    # Distribute dense winter sea-ice brine rejection over the upper 0-50 m plume while keeping
+    # buoyant summer meltwater in Layer 0 (Nguyen et al., 2009; Duffy et al., 1999)
+    ov_brine = torch.clamp(torch.clamp(z_bot_r, max=50.0) - z_top_r, min=0.0) * wet_cf
+    ov_b_sum = ov_brine.sum(dim=0, keepdim=True)
+    w_brine = torch.where(ov_b_sum > 1.0e-6, ov_brine / torch.clamp(ov_b_sum, min=1.0e-6), torch.zeros_like(ov_brine))
+    w_brine[0] = torch.where(ov_b_sum[0] <= 1.0e-6, is_ocn_f, w_brine[0])
 
     dm_ice_thermo = sfc_m_seaice - ogcm_m_seaice_prev
     dm_ice_frz = torch.clamp(dm_ice_thermo, min=0.0)
@@ -1075,12 +1077,12 @@ def _ogcm_pre_kpp_core(
     dm_swe = dm_swe_thermo if dm_swe_thermo is not None else 0.0
     fw_evap_minus_p = evap_cell - precip_cell - w_riv[0] * r_coast
     ds_0 = (
-        (S_REF_PSU * (fw_evap_minus_p * dt + dm_swe) + (S_REF_PSU - S_SEAICE_PSU) * (dm_ice_frz + w_melt[0] * dm_ice_mlt))
+        (S_REF_PSU * (fw_evap_minus_p * dt + dm_swe) + (S_REF_PSU - S_SEAICE_PSU) * (w_brine[0] * dm_ice_frz + dm_ice_mlt))
         / (C.RHO_SEAWATER * h_c_safe[0])
     ) * is_ocn_f
     if int(ogcm_sal.shape[0]) > 1:
         ds_sub = (
-            (-(S_REF_PSU * r_coast.unsqueeze(0) * w_riv[1:] * dt) + (S_REF_PSU - S_SEAICE_PSU) * (w_melt[1:] * dm_ice_mlt.unsqueeze(0)))
+            (-(S_REF_PSU * r_coast.unsqueeze(0) * w_riv[1:] * dt) + (S_REF_PSU - S_SEAICE_PSU) * (w_brine[1:] * dm_ice_frz.unsqueeze(0)))
             / (C.RHO_SEAWATER * h_c_safe[1:])
         ) * wet_cf[1:]
         ds_all = torch.cat([ds_0.unsqueeze(0), ds_sub], dim=0)
@@ -1300,15 +1302,16 @@ def _ogcm_gm_and_w_core(
     drho_dx_int = 0.5 * (drho_dx[:-1] + drho_dx[1:])
     slope_raw = torch.clamp(-drho_dx_int / torch.clamp(drho_dz_e, min=1.0e-5), -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
     h_bl_e = torch.clamp(0.5 * (h_bl[c0] + h_bl[c1]), min=1.0).unsqueeze(0)
-    # Ferrari et al. (2008) quadratic transition layer (min 35 m) preserves 0-30 m coastal & equatorial Ekman upwelling
-    taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2
-    sx_int = slope_raw * taper_bl
+    # Ferrari et al. (2008, Eq. 29) quadratic Redi taper & linear GM bolus surface-Ekman transition
+    taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
+    sx_int = slope_raw * (taper_bl * taper_bl)
+    t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.70 + 1.80 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+    f_slope_gm = 0.75 + 1.40 * torch.clamp(torch.abs(slope_raw) / 0.0020, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
-    psi_int = kappa_gm_eff * sx_int
+    psi_int = kappa_gm_eff * (slope_raw * t_psi)
     if enable_submeso and fk_coef_e is not None:
         # Fox-Kemper et al. (2008, JPO, Eq. 5) mixed-layer baroclinic eddy overturning streamfunction
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
@@ -1641,7 +1644,9 @@ def _ogcm_advect_fct_zstar_core(
         z_row = torch.zeros_like(dq_dx[0:1])
         both_wet_int = torch.cat([z_row, wet_int_ef[:-1] * wet_int_ef[1:], z_row], dim=0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=0) + torch.cat([z_row, sx_dqdz_int], dim=0)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_lay) * wet_ef
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_eff) * wet_ef
 
         dq_dx_int = 0.5 * (dq_dx[:-1] + dq_dx[1:]) * wet_int_ef
         s_dqdx_ew = (sx_int * dq_dx_int) * w_vor_edge.unsqueeze(0)
@@ -1655,8 +1660,8 @@ def _ogcm_advect_fct_zstar_core(
     div_h = (f_tot_h[:, eoc] * div_w.unsqueeze(0)).sum(dim=-1) * wet_cf
 
     h_min_int = torch.minimum(h_new_safe[:-1], h_new_safe[1:])
-    q_span = torch.abs(qp[1:] - qp[:-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[1:] - qp[:-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     f_v_redi_lim = torch.clamp(f_v_redi_cross, -f_nl_cap, f_nl_cap) * wet_int_cf
     f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_int_cf
 
@@ -1709,7 +1714,9 @@ def _ogcm_advect_redi_core(
         z_row = torch.zeros_like(dq_dx[0:1])
         both_wet_int = torch.cat([z_row, wet_int_ef[:-1] * wet_int_ef[1:], z_row], dim=0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=0) + torch.cat([z_row, sx_dqdz_int], dim=0)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_lay) * wet_ef
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e * (dq_dx + sx_dqdz_eff) * wet_ef
 
         dq_dx_int = 0.5 * (dq_dx[:-1] + dq_dx[1:]) * wet_int_ef
         s_dqdx_ew = (sx_int * dq_dx_int) * w_vor_edge.unsqueeze(0)
@@ -1725,8 +1732,8 @@ def _ogcm_advect_redi_core(
     w_int = w_vel[1:-1]
     f_v_adv = torch.where(w_int >= 0.0, w_int * qp[1:], w_int * qp[:-1]) * wet_int_cf
     h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:])
-    q_span = torch.abs(qp[1:] - qp[:-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[1:] - qp[:-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     f_v_redi_lim = torch.clamp(f_v_redi_cross, -f_nl_cap, f_nl_cap) * wet_int_cf
     f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_int_cf
 
@@ -1888,7 +1895,9 @@ def _ogcm_advect_fct_zstar_batch(
         z_row_wet = torch.zeros_like(wet_int_ef[0:1])
         both_wet_int = torch.cat([z_row_wet, wet_int_ef[:-1] * wet_int_ef[1:], z_row_wet], dim=0).unsqueeze(0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=1) + torch.cat([z_row, sx_dqdz_int], dim=1)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_lay) * wet_ef_b
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_eff) * wet_ef_b
 
         dq_dx_int = 0.5 * (dq_dx[:, :-1] + dq_dx[:, 1:]) * wet_ie_b
         s_dqdx_ew = (sx_int.unsqueeze(0) * dq_dx_int) * w_vor_edge.unsqueeze(0).unsqueeze(0)
@@ -1902,8 +1911,8 @@ def _ogcm_advect_fct_zstar_batch(
     div_h = (f_tot_h[:, :, eoc] * div_w_b).sum(dim=-1) * wet_cf_b
 
     h_min_int = torch.minimum(h_new_safe[:, :-1], h_new_safe[:, 1:])
-    q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[:, 1:] - qp[:, :-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     f_v_redi_lim = torch.clamp(f_v_redi_cross, -f_nl_cap, f_nl_cap) * wet_ic_b
     f_nl_lim = torch.clamp(f_nl_q, -f_nl_cap, f_nl_cap) * wet_ic_b
 
@@ -1957,8 +1966,8 @@ def _ogcm_advect_redi_batch(
     f_v_int = torch.where(w_int >= 0.0, w_int * qp[:, 1:], w_int * qp[:, :-1]) * wet_ic_b
 
     h_min_int = torch.minimum(h_c_safe[:-1], h_c_safe[1:]).unsqueeze(0)
-    q_span = torch.abs(qp[:, 1:] - qp[:, :-1]) + 0.5
-    f_nl_cap = 0.35 * h_min_int * q_span / max(dt, 1.0)
+    q_span = torch.abs(qp[:, 1:] - qp[:, :-1])
+    f_nl_cap = 0.25 * h_min_int * q_span / max(dt, 1.0)
     if enable_full_redi:
         dq_dz_c = ((qp[:, 1:] - qp[:, :-1]) / dz_c_int.unsqueeze(0)) * wet_ic_b
         dq_dz_e = 0.5 * (dq_dz_c[:, :, c0] + dq_dz_c[:, :, c1]) * wet_ie_b
@@ -1967,7 +1976,9 @@ def _ogcm_advect_redi_batch(
         z_row_wet = torch.zeros_like(wet_int_ef[0:1])
         both_wet_int = torch.cat([z_row_wet, wet_int_ef[:-1] * wet_int_ef[1:], z_row_wet], dim=0).unsqueeze(0)
         sx_dqdz_lay = 0.5 * (torch.cat([sx_dqdz_int, z_row], dim=1) + torch.cat([z_row, sx_dqdz_int], dim=1)) * both_wet_int
-        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_lay) * wet_ef_b
+        lim_sx = 0.85 * torch.abs(dq_dx)
+        sx_dqdz_eff = torch.clamp(sx_dqdz_lay, -lim_sx, lim_sx)
+        f_dif = -KAPPA_REDI_HORIZ * h_e.unsqueeze(0) * (dq_dx + sx_dqdz_eff) * wet_ef_b
 
         dq_dx_int = 0.5 * (dq_dx[:, :-1] + dq_dx[:, 1:]) * wet_ie_b
         s_dqdx_ew = (sx_int.unsqueeze(0) * dq_dx_int) * w_vor_edge.unsqueeze(0).unsqueeze(0)
@@ -3853,13 +3864,20 @@ def diagnose_ocean_spinup_metrics(
     moc_lats = [24.0, 26.5, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 52.0, 56.0]
     atl_cut = _voronoi_meridional_cut_moc_oht(ogcm, mesh, moc_lats, basin_mask=atl_mask)
     psi_26n, oht_atl_26n = atl_cut[1]
+    deep_moc = zc >= 250.0
+    has_deep_moc = bool(deep_moc.any())
     if psi_26n is not None:
-        amoc_26n = float(psi_26n.max().item())
-        amoc_26n_depth_m = float(zc[int(torch.argmax(psi_26n).item())].item())
+        psi_26n_d = psi_26n[deep_moc] if has_deep_moc else psi_26n
+        zc_d = zc[deep_moc] if has_deep_moc else zc
+        amoc_26n = float(psi_26n_d.max().item())
+        amoc_26n_depth_m = float(zc_d[int(torch.argmax(psi_26n_d).item())].item())
     else:
         amoc_26n = 0.0
         amoc_26n_depth_m = float("nan")
-    amoc_max = max(float(p_sv.max().item()) if p_sv is not None else 0.0 for p_sv, _ in atl_cut)
+    amoc_max = max(
+        float((p_sv[deep_moc] if has_deep_moc else p_sv).max().item()) if p_sv is not None else 0.0
+        for p_sv, _ in atl_cut
+    )
     glob_30s = _voronoi_meridional_cut_moc_oht(ogcm, mesh, [-30.0], basin_mask=None)
     psi_30s, _ = glob_30s[0]
     aabw_30s = float(psi_30s.min().item()) if psi_30s is not None else 0.0
@@ -3914,12 +3932,12 @@ def _build_atlantic_arctic_mask(mesh: SCVTMesh, wet0: torch.Tensor) -> torch.Ten
 
     lat_deg = torch.rad2deg(mesh.lat_cell.detach().cpu().to(torch.float64)).numpy()
     lon_deg = ((torch.rad2deg(mesh.lon_cell.detach().cpu().to(torch.float64)).numpy() + 180.0) % 360.0) - 180.0
-    allowed = wet0_cpu.numpy() & (lat_deg >= -34.0)
+    allowed = wet0_cpu.numpy() & (lat_deg >= -36.5)
     # Cut Bering Strait (Chukchi/Alaska chokepoint)
     allowed &= ~((lat_deg > 64.0) & ((lon_deg < -164.0) | (lon_deg > 168.0)))
     # Basin envelope south of Arctic Circle to block coarse-grid Isthmus/Suez/Agulhas leakage
     lon_min = np.where(lat_deg >= 18.0, -100.0, np.where(lat_deg >= 9.0, -84.0, -70.0))
-    lon_max = np.where(lat_deg < 30.0, 22.0, 42.0)
+    lon_max = np.where(lat_deg < -30.0, 20.0, np.where(lat_deg < 30.0, 22.0, 42.0))
     allowed &= (lat_deg >= 66.0) | ((lon_deg >= lon_min) & (lon_deg <= lon_max))
 
     if not np.any(allowed):
@@ -3999,11 +4017,16 @@ def _eval_ogcm_moc_oht_edge_fields(
     f_edge = 0.5 * (mesh.f_cell.index_select(0, c0) + mesh.f_cell.index_select(0, c1)).detach().to(device=dev, dtype=dt_w)
     hcol_src = ogcm.h_col_e.index_select(0, e_sel) if e_sel is not None else ogcm.h_col_e
     h_col_e_s = torch.clamp(hcol_src.detach().to(device=dev, dtype=dt_w), min=1.0)
-    c1_bc_e = 2.2 * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0))
+    c1_bc_e = (
+        2.2
+        * torch.sqrt(torch.clamp(h_col_e_s / 1500.0, min=0.01, max=1.0))
+        * (0.60 + 0.40 / (1.0 + (torch.abs(f_edge) / 8.0e-5) ** 2))
+    )
     beta_e = 2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(torch.tensor(2.0 * beta_e, device=dev, dtype=dt_w) * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
-    gm_scale_e = 1.0 / (1.0 + (ld_edge / dc_e) ** 2)
+    shelf_gm_taper = torch.clamp((h_col_e_s - 50.0) / 200.0, min=0.10, max=1.0)
+    gm_scale_e = (1.0 / (1.0 + (ld_edge / (1.5 * dc_e)) ** 2)) * shelf_gm_taper
     tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
     f_abs_e = torch.abs(f_edge)
     lf_e = torch.clamp(0.25 / torch.clamp(f_abs_e, min=1.0e-6), min=1000.0, max=15000.0)
@@ -4036,9 +4059,11 @@ def _eval_ogcm_moc_oht_edge_fields(
         else:
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
-        sx_int = slope_raw * (torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2)
-        f_slope_gm = 0.70 + 1.80 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
-        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * sx_int
+        taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
+        sx_int = slope_raw * (taper_bl * taper_bl)
+        t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
+        f_slope_gm = 0.75 + 1.40 * torch.clamp(torch.abs(slope_raw) / 0.0020, 0.0, 1.0)
+        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * (slope_raw * t_psi)
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)
         xi = 2.0 * torch.clamp(z_norm, 0.0, 1.0) - 1.0
@@ -4171,7 +4196,7 @@ def compute_moc_and_oht_profiles(
     lat_bins = np.arange(-76.0, 76.1, lat_step_deg, dtype=np.float32)
     n_lat = len(lat_bins)
     lat_list = [float(lc) for lc in lat_bins]
-    atl_lats_idx = [j for j, lf in enumerate(lat_list) if -34.0 <= lf <= 70.0]
+    atl_lats_idx = [j for j, lf in enumerate(lat_list) if -36.0 <= lf <= 70.0]
 
     cache_key = (round(float(lat_step_deg), 5), int(ogcm.wet_e.shape[1]))
     cut_cache = getattr(mesh, "_moc_cut_pack_cache", None)

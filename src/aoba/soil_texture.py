@@ -430,7 +430,7 @@ def pedotransfer_mineral_properties(
     f_silt = torch.clamp(1.0 - fs - fc, min=0.0)
 
     por = torch.clamp(0.489 - 0.126 * fs, 0.32, 0.55)
-    b_clapp = torch.clamp(2.91 + 15.9 * fc, 2.5, 18.0)
+    b_clapp = torch.clamp(2.91 + 11.5 * fc, 2.5, 14.0)
     ln10 = math.log(10.0)
     psi_sat = -0.01 * torch.exp((1.88 - 1.31 * fs) * ln10)
     k_sat = 7.0556e-6 * torch.exp((-0.884 + 1.53 * fs) * ln10)

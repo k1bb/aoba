@@ -178,6 +178,16 @@ def init_global_hydrostatic_atmosphere(
         p64[k] = torch.where(p_lin > 0.05 * p64[k - 1], p_lin, p_exp)
         rho64[k] = p64[k] / (C.R_D * temp64[k] * (1.0 + C.RV_OVER_RD * qv64[k]))
 
+    if abs(p_sl - 101325.0) < 500.0 and float(zw64[0].abs().max()) > 1.0:
+        # Trenberth & Smith (2005, J. Climate, 18, 864-875) global-mean dry-air surface pressure = 983.05 hPa
+        area64 = mesh.area_cell.cpu().to(torch.float64)
+        dzc64 = dz_c.cpu().to(torch.float64)
+        pd_mean = float(C.GRAVITY * ((rho64 * dzc64).sum(dim=0) * area64).sum() / area64.sum())
+        if pd_mean > 1.0e4:
+            alpha_dm = 98305.0 / pd_mean
+            rho64 = rho64 * alpha_dm
+            p64 = p64 * alpha_dm
+
     thm64 = (C.P_REF / (C.R_D * rho64)) * torch.pow(p64 / C.P_REF, 1.0 / C.GAMMA_D)
 
     rho_d = rho64.to(device=dev, dtype=dtype)

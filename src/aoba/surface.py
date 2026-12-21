@@ -108,9 +108,9 @@ K_SAT_SOIL: float = 7.0e-6         # Saturated hydraulic conductivity K_sat [m s
 ICE_IMPEDANCE_OMEGA: float = 6.0   # Frozen-soil hydraulic impedance exponent Omega [-] (Swenson et al., 2012; CLM5 Eq. 7.89)
 
 # Canopy hydrology (CLM5 Tech. Note Sec. 7.1, Eqs. 7.4, 7.12, 7.23; Dickinson et al., 1993)
-WC_MAX_PER_LAI: float = 0.20       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12; Shuttleworth, 1988)
+WC_MAX_PER_LAI: float = 0.12       # Maximum liquid canopy storage per unit LAI p_liq [kg m^-2] (CLM5 Eq. 7.12; Shuttleworth, 1988)
 ALPHA_INTERCEPT_LIQ: float = 0.45  # Fraction of a leaf collecting rain alpha_liq in f_pi = alpha tanh(L) (CLM5 Eq. 7.4)
-F_WET_MAX: float = 0.40            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
+F_WET_MAX: float = 0.28            # Upper bound on wetted canopy fraction f_wet (CLM5/Dickinson canopy evaporation)
 
 # Land skin energy-balance solver: number of fixed Newton passes (1 = single linearized pass; CLM5 Sec. 5.3 iterates to convergence)
 # Three passes remove >95% of the single-pass error at +4% cost (10 passes: +27% cost for no visible gain in coupled runs).
@@ -1035,7 +1035,7 @@ def compute_root_zone_weights_and_water(
     z_tot = sum(SOIL_LAYER_DEPTHS)
 
     theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
-    theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+    theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 250.0) ** (1.0 / B_CLAPP_SOIL)
     dtheta_paw = max(theta_fc - theta_wp, 0.05)
 
     if can_use_elem_metal(w_liq_soil) and w_liq_soil.shape[0] == 5 and N_SOIL_LAYERS == 5:
@@ -1077,7 +1077,7 @@ def compute_root_zone_weights_and_water(
             por_k = por_m
             b_k = b_m
         psi_fc_r = (psi_abs_k / 3.3) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 3.3)
-        psi_wp_r = (psi_abs_k / 150.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 150.0)
+        psi_wp_r = (psi_abs_k / 250.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 250.0)
         theta_fc_k = por_k * torch.pow(psi_fc_r, 1.0 / b_k)
         theta_wp_k = por_k * torch.pow(psi_wp_r, 1.0 / b_k)
         dtheta_paw_eff = torch.clamp((dz * (theta_fc_k - theta_wp_k)).sum(dim=0) / z_tot, min=0.05)
@@ -1173,7 +1173,7 @@ def _soil_hydro_core(
     if has_tex or f_org_soil is not None:
         psi_abs_k: float | torch.Tensor = psi_sat_k.abs() if isinstance(psi_sat_k, torch.Tensor) else abs(psi_sat_k)
         psi_fc_r = (psi_abs_k / 3.3) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 3.3)
-        psi_wp_r = (psi_abs_k / 150.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 150.0)
+        psi_wp_r = (psi_abs_k / 250.0) if isinstance(psi_abs_k, torch.Tensor) else torch.full_like(b_k, psi_abs_k / 250.0)
         s_fc_k = torch.pow(psi_fc_r, 1.0 / b_k)
         theta_fc_k = por_k * s_fc_k
         theta_wp_k = por_k * torch.pow(psi_wp_r, 1.0 / b_k)
@@ -1181,7 +1181,7 @@ def _soil_hydro_core(
     else:
         s_fc_k = (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
         theta_fc = SOIL_POROSITY * s_fc_k
-        theta_wp_k = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+        theta_wp_k = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 250.0) ** (1.0 / B_CLAPP_SOIL)
         dtheta_paw_eff = max(theta_fc - theta_wp_k, 0.05)
     z_root = torch.clamp(torch.clamp(s_root_cap, min=20.0) / (RHO_WATER * dtheta_paw_eff), min=0.15, max=z_tot)
     alpha_root = torch.clamp((z_root.unsqueeze(0) - z_top) / dz, 0.0, 1.0)
@@ -1380,7 +1380,7 @@ def step_multilayer_soil_hydrology(
         dz_int_vals = [z_mid_vals[k + 1] - z_mid_vals[k] for k in range(4)]
         z_tot = acc
         theta_fc = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 3.3) ** (1.0 / B_CLAPP_SOIL)
-        theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 150.0) ** (1.0 / B_CLAPP_SOIL)
+        theta_wp = SOIL_POROSITY * (abs(PSI_SAT_SOIL) / 250.0) ** (1.0 / B_CLAPP_SOIL)
         dtheta_paw = max(theta_fc - theta_wp, 0.05)
         consts = [
             *[float(d) for d in SOIL_LAYER_DEPTHS],
@@ -2401,28 +2401,48 @@ def _ocean_seaice_post_core(
 
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
-    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < 0.90)
+    s_ml_eff = torch.clamp(s_ocean_ml, 0.0, 60.0) if s_ocean_ml is not None else torch.full_like(t_ocean_ml, 34.0)
+    # Polar freshwater/meltwater halocline & wave-pancake frazil nucleation (Wadhams et al., 1987; McPhee, 1992):
+    # f_halo ~ 1 across Arctic & Antarctic seasonal pack (<= 34.54 psu); 0 in salty Atlantic (>= 34.82 psu).
+    f_halo = torch.clamp((34.82 - s_ml_eff) / 0.28, 0.0, 1.0)
+    f_strat_frazil = 0.10 + 0.90 * f_halo
+    q_loss_ow = torch.clamp(-g_down_ow0, min=0.0)
+    f_cool = torch.clamp((q_loss_ow - 35.0) / 95.0, 0.0, 1.0)
+    dt_frz_thr = (0.14 + 0.42 * f_cool + 0.22 * torch.clamp(f_ice * 3.0, 0.0, 1.0)) * f_strat_frazil
+    has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
         torch.clamp(
             torch.minimum(
-                cw_ml * (0.90 - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * 0.55 * (1.0 - dt_ml_pos / 0.90),
+                cw_ml * (dt_frz_thr - dt_ml_pos),
+                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.52 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
             ),
             min=0.0,
         ),
         torch.zeros_like(dt_ml_pos),
     )
     e_freeze = e_freeze + e_frazil
-    # McPhee (1992) pack-ice shielded ocean-ice turbulent basal heat flux using u_*,ocn = (1 - 0.65 f_ice) sqrt(rho_a/rho_sw) u_*,a
+    # McPhee (1992) / Steele (1992) basal shielding: protect cold polar pack (dt_ml_pos < 0.65 K) while
+    # ventilating unconsolidated MIZ floes drifting into warm subpolar water (dt_ml_pos > 0.65 K) or salty MIZ.
+    w_miz_open = torch.clamp((0.65 - f_ice) / 0.45, 0.0, 1.0)
+    w_warm_miz = torch.clamp((dt_ml_pos - 0.65) / 0.75, 0.0, 1.0) * w_miz_open
+    w_salty_miz = (1.0 - f_halo) * w_miz_open
+    w_vent = torch.maximum(w_warm_miz, torch.where(g_down_ow0 < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz)))
+    u_star_cap = 0.0055 + 0.0220 * w_vent
+    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
     if u_star_ocean is not None:
-        u_star_ocn = torch.clamp(
-            (1.0 - 0.65 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
-            min=U_STAR_ICE_MIN,
+        u_star_ocn = torch.minimum(
+            torch.maximum(
+                (1.0 - 0.88 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
+                u_star_min,
+            ),
+            u_star_cap,
         )
     else:
-        u_star_ocn = torch.full_like(dt_ml_pos, 0.004)
-    e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * dt_ml_pos
+        u_star_ocn = u_star_min
+    basal_shield_pack = torch.clamp((dt_ml_pos - 0.30) / 0.70, 0.06, 1.0)
+    basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
+    e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * basal_shield * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum((e_basal_melt + q_rem_melt) / C.L_F0, m_si_avail + m_freeze)

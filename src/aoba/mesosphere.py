@@ -77,11 +77,11 @@ EINSTEIN_A_CO2_15UM: float = 1.35        # Spontaneous emission rate of CO2 (01^
 T_VIB_CO2_15UM_K: float = 960.0          # Vibrational excitation temperature h*nu/k_B for 667 cm^-1 [K]
 K_CO2_AIR_CM3S: float = 2.5e-15          # Collisional quenching rate CO2-N2/O2 near 200 K [cm^3 s^-1]
 K_CO2_O_CM3S: float = 3.0e-12            # Fast collisional quenching rate CO2-O(3P) [cm^3 s^-1]
-Q_CO2_NLTE_SCALE_KS: float = 4.2e-3      # Calibration prefactor reproducing ~3-8 K/day at 55-85 km [K s^-1]
+Q_CO2_NLTE_SCALE_KS: float = 0.2106     # Exact 2*kB*T_vib*A10*chi_CO2/(m_air*cp_d) at 284.3 ppmv [K s^-1]
 
-# Strobel (1978) & Mlynczak & Solomon (1993) UV heating constants
-Q_UV_O3_HARTLEY_KS: float = 1.3e-4       # Hartley O3 UV heating scale at stratopause (~11 K/d peak) [K s^-1]
-Q_UV_O2_SR_KS: float = 8.5e-5            # O2 Schumann-Runge & Lyman-alpha UV + chemical heating near 75-90 km [K s^-1]
+# Strobel (1978), Fomichev (2004), & Mlynczak & Solomon (1993) UV/NIR/chemical heating constants
+Q_UV_O3_HARTLEY_KS: float = 0.000274     # Hartley O3 UV heating scale [K s^-1]
+Q_UV_O2_SR_KS: float = 0.000117          # O2 Schumann-Runge & Lyman-alpha UV heating scale [K s^-1]
 
 # Prognostic NOx chemistry constants (Brasseur & Solomon, 2005; Sentman et al., 2008)
 N2O_PI_PPMV: float = 0.273
@@ -147,12 +147,12 @@ def compute_mesospheric_nlte_radiation(
     *,
     k_start: int = 0,
     return_fluxes: bool = False,
+    q_rad_sw_lte: torch.Tensor | None = None,
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Blend Fomichev (1998) non-LTE CO2 15 um cooling & Strobel (1978) UV heating above ~60 km.
+    """Blend Fomichev (1998) non-LTE CO2 15 um cooling & Strobel (1978) UV heating above ~68 km.
 
-    Uses a smooth log-pressure blend `w_nlte = sigmoid((log10(0.5 hPa) - log10(p_hPa)) / 0.35)`
-    which is `< 0.005` below ~45 km (`p > 1.5 hPa`, preserving tropospheric and stratospheric
-    radiative balance untouched) and approaches `1.0` above ~68 km (`p < 0.08 hPa`).
+    Uses a smooth log-pressure blend `w_nlte = sigmoid((-1.65 - log10(p_hPa)) / 0.18)`
+    centered near 74.5 km so RRTMGP HITRAN LTE remains untouched below 68 km.
     When `return_fluxes=True`, also returns `(dF_sw, dF_lw)` [W m^-2] TOA energy-balance increments
     matching the integrated heating change `sum(rho_d * dz_c * cp_d * (q_out - q_rad_lte))`.
     """
@@ -167,37 +167,31 @@ def compute_mesospheric_nlte_radiation(
 
     p_pa = torch.clamp(pres_s, min=0.05)
     p_hpa = p_pa * 0.01
-    # Smooth log-pressure blend centered at 0.35 hPa (~57 km): strictly < 1e-4 below 40 km (> 3 hPa),
-    # > 0.97 above 67 km (< 0.08 hPa), keeping troposphere & stratosphere LTE radiation untouched.
     log10_p = torch.log10(torch.clamp(p_hpa, min=1.0e-4))
-    w_nlte = torch.sigmoid((-0.32 - log10_p) / 0.20) * torch.sigmoid((2.5 - p_hpa) / 0.35)
+    # Smooth blend centered at log10(p_hPa) = -1.65 (~0.022 hPa, ~74.5 km), keeping LTE < 68 km intact
+    w_nlte = torch.sigmoid((-1.65 - log10_p) / 0.18)
 
     t_k = torch.clamp(temp_s, min=110.0, max=330.0)
     m_cm3 = (p_pa / (K_BOLTZMANN * t_k)) * 1.0e-6  # [molec cm^-3]
 
-    # 1. Fomichev et al. (1998) Non-LTE CO2 15 um Cooling [K s^-1]
-    # Photochemical atomic oxygen VMR grows exponentially in upper mesosphere (>70 km, p < 0.05 hPa)
-    # driving V-T collisional excitation of CO2(010) via k_{CO2-O}.
-    o_vmr = torch.clamp(1.5e-5 * torch.pow(torch.clamp(0.03 / p_hpa, min=1.0e-3, max=100.0), 1.65), max=0.04)
+    # 1. Exact quantum Fomichev et al. (1998) Non-LTE CO2 15 um Cooling [K s^-1]
+    o_vmr = torch.clamp(
+        2.2e-5 * torch.pow(torch.clamp(0.05 / p_hpa, min=1.0e-3, max=200.0), 1.85),
+        max=0.035,
+    ) * (O2_VMR / 0.20946)
     k_coll = K_CO2_AIR_CM3S * m_cm3 + K_CO2_O_CM3S * (o_vmr * m_cm3)
-    # Non-LTE collisional-to-radiative probability Lambda = k_coll / (k_coll + A_15)
-    # Plus space escape probability phi_esc(p) rising from ~0.12 at stratopause to ~0.95 near 88 km
-    phi_esc = torch.clamp(0.12 + 0.85 * torch.sigmoid((-1.30 - log10_p) / 0.45), 0.10, 0.98)
-    lambda_nlte = k_coll / (k_coll + EINSTEIN_A_CO2_15UM * phi_esc)
-    # CO2 abundance scaling (sub-linear in optically thick lower mesosphere, linear in optically thin upper mesosphere)
     co2_ratio = max(float(co2_ppmv), 10.0) / CO2_REF_PPMV
-    co2_fac = torch.pow(
-        torch.full_like(p_hpa, co2_ratio),
-        0.35 + 0.55 * torch.sigmoid((-1.10 - log10_p) / 0.40),
+    phi_esc = torch.clamp(
+        0.011 / math.sqrt(co2_ratio)
+        + 1.0 / (1.0 + torch.pow((co2_ratio * p_hpa) / 0.00025, 0.92)),
+        max=1.0,
     )
-    # Planck vibrational population exp(-960 / T) minus weak upward radiative exchange from warm stratopause
+    lambda_nlte = k_coll / (k_coll + EINSTEIN_A_CO2_15UM * phi_esc)
     boltz_loc = torch.exp(-T_VIB_CO2_15UM_K / t_k)
-    # Effective exchange radiative equilibrium near ~185 K in optically thin upper mesosphere
-    # so mid-latitudes remain >160 K while GWD-driven summer polar upwelling cools to 130-145 K (NLC)
-    boltz_exch = 0.62 * torch.exp(torch.full_like(t_k, -T_VIB_CO2_15UM_K / 230.0)) * torch.sigmoid((-1.05 - log10_p) / 0.45)
-    q_co2_cool = -Q_CO2_NLTE_SCALE_KS * co2_fac * phi_esc * lambda_nlte * (boltz_loc - boltz_exch)
+    boltz_exch = torch.exp(torch.full_like(t_k, -T_VIB_CO2_15UM_K / 183.0))
+    q_co2_cool = -Q_CO2_NLTE_SCALE_KS * co2_ratio * phi_esc * lambda_nlte * (boltz_loc - boltz_exch)
 
-    # 2. Strobel (1978) & Mlynczak-Solomon (1993) Mesospheric UV Heating (O3 Hartley + O2 Schumann-Runge)
+    # 2. Strobel (1978), Fomichev (2004), & Mlynczak-Solomon (1993) Mesospheric Heating
     mu0_pos = torch.clamp(mu0, min=0.0, max=1.0).unsqueeze(0)
     is_day = (mu0_pos > 1.0e-4).to(pres_c.dtype)
     amf = 35.0 / torch.sqrt(1224.0 * mu0_pos * mu0_pos + 1.0)
@@ -205,11 +199,12 @@ def compute_mesospheric_nlte_radiation(
     dm = torch.clamp(rho_s * dz_s, min=1.0e-7)
     dn_air = (dm / M_AIR_KG_MOLEC) * 1.0e-4
     n_o2_above = O2_VMR * (p_pa / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4
-    # Daytime odd-oxygen photochemical partitioning O/O3 = J_O3 / (k2 * [O2] * [M]^2) (Brasseur & Solomon 2005, Eq. 5.10)
-    # In the sunlit upper mesosphere (>62 km), photolysis rapidly converts O3 into atomic O, sharply lowering daytime O3 heating.
     k2_rec = 6.0e-34 * torch.pow(300.0 / t_k, 2.4)
     o_over_o3_day = 8.5e-3 / torch.clamp(k2_rec * (O2_VMR * m_cm3) * m_cm3, min=1.0e-30)
-    o3_day = torch.clamp(o3_s, min=0.0, max=2.5e-5) / (1.0 + o_over_o3_day)
+    o3_day = torch.minimum(
+        torch.clamp(o3_s, min=0.0, max=2.5e-5),
+        0.22e-6 + 3.5e-6 / (1.0 + 0.30 * o_over_o3_day),
+    )
     dn_o3 = torch.clamp(o3_day, min=1.0e-10) * dn_air
     dn_o3_rev = torch.flip(dn_o3, dims=[0])
     n_o3_top = torch.clamp(o3_day[-1:], min=1.0e-10) * (p_pa[-1:] / (M_AIR_KG_MOLEC * C.GRAVITY)) * 1.0e-4 * 0.5
@@ -217,20 +212,24 @@ def compute_mesospheric_nlte_radiation(
 
     s_o2 = n_o2_above * amf
     s_o3 = n_o3_above * amf
-    # Mlynczak & Solomon (1993) non-LTE chemical heating efficiency (drops from ~1.0 at 55 km to ~0.68 at 85 km)
     eps_chem = 0.68 + 0.32 * torch.sigmoid((log10_p + 1.40) / 0.45)
-    # O3 Hartley-Huggins heating proportional to daytime O3 VMR and solar UV transmittance
     tau_o3_ht = torch.clamp(2.4e-18 * s_o3, max=50.0)
     q_uv_o3 = is_day * float(uv_solar_scale) * eps_chem * Q_UV_O3_HARTLEY_KS * (
         o3_day / 2.0e-6
     ) * torch.exp(-tau_o3_ht)
-    # O2 Schumann-Runge continuum & bands heating (dominates above ~78 km)
-    tau_o2_sr = torch.clamp(2.0e-21 * s_o2, max=50.0)
-    q_uv_o2 = is_day * float(uv_solar_scale) * 0.65 * Q_UV_O2_SR_KS * torch.exp(-tau_o2_sr) * torch.sigmoid(
-        (-1.15 - log10_p) / 0.45
-    )
+    # Two-band O2 Schumann-Runge bands + continuum/Lyman-alpha + Fomichev (2004) NIR CO2
+    tau_o2_srb = torch.clamp(1.2e-20 * s_o2, max=50.0)
+    tau_o2_src = torch.clamp(1.5e-18 * s_o2, max=50.0)
+    q_uv_o2 = is_day * float(uv_solar_scale) * Q_UV_O2_SR_KS * (
+        0.55 * torch.exp(-tau_o2_srb) + 0.45 * torch.exp(-tau_o2_src)
+    ) * torch.sigmoid((-1.15 - log10_p) / 0.45)
+    q_nir_co2 = is_day * float(uv_solar_scale) * 1.4e-5 * math.pow(co2_ratio, 0.35) * torch.sigmoid(
+        (-0.80 - log10_p) / 0.35
+    ) * torch.sigmoid((log10_p + 2.90) / 0.45)
+    # Mlynczak & Solomon (1993) exothermic odd-oxygen recombination heating near mesopause (reduced in dark polar winter)
+    q_chem_rec = (0.45e-5 + 1.15e-5 * is_day) * torch.exp(-((log10_p + 2.35) / 0.55) ** 2)
 
-    q_rad_meso = torch.clamp(q_co2_cool + q_uv_o3 + q_uv_o2, min=-6.0e-4, max=6.0e-4)  # +-52 K/day physical ceiling
+    q_rad_meso = torch.clamp(q_co2_cool + q_uv_o3 + q_uv_o2 + q_nir_co2 + q_chem_rec, min=-6.0e-4, max=6.0e-4)
     q_nlte_s = (1.0 - w_nlte) * q_lte_s + w_nlte * q_rad_meso
     if ks == 0:
         q_out = q_nlte_s
@@ -240,14 +239,17 @@ def compute_mesospheric_nlte_radiation(
     if not return_fluxes:
         return q_out
     dq_tot = q_nlte_s - q_lte_s
-    q_uv_tot = q_uv_o3 + q_uv_o2
-    q_raw_tot = q_co2_cool + q_uv_tot
+    q_uv_tot = q_uv_o3 + q_uv_o2 + q_nir_co2
+    q_raw_tot = q_co2_cool + q_uv_tot + q_chem_rec
     clamp_scale = torch.where(
         q_raw_tot.abs() > 1.0e-12,
         torch.clamp(q_rad_meso / torch.where(q_raw_tot >= 0.0, torch.clamp(q_raw_tot, min=1.0e-12), torch.clamp(q_raw_tot, max=-1.0e-12)), 0.0, 1.0),
         torch.ones_like(q_raw_tot),
     )
-    dq_sw = w_nlte * (q_uv_tot * clamp_scale)
+    if q_rad_sw_lte is not None:
+        dq_sw = w_nlte * (q_uv_tot * clamp_scale - q_rad_sw_lte[ks:])
+    else:
+        dq_sw = w_nlte * (q_uv_tot * clamp_scale)
     dq_lw = dq_tot - dq_sw
     df_sw = (dm * dq_sw * C.CP_D).sum(dim=0)
     df_lw = -(dm * dq_lw * C.CP_D).sum(dim=0)
@@ -361,10 +363,20 @@ def apply_mesospheric_molecular_diffusion(
         nz_s = nz - ks
         t_ke_in = temp_c if (int(temp_c.shape[0]) == nz_s and nz_s != nz) else temp_c[ks:]
         t_s = torch.clamp(t_ke_in, min=110.0, max=350.0)
-        dm_e = 0.5 * (rho_s[:, c0] + rho_s[:, c1]) * 0.5 * (dz_s[:, c0] + dz_s[:, c1])
+        # Exact positive-definite Boville & Bretherton (2003, Eq. 5) viscous dissipation:
+        # dm_e * (u' - u)^2 + split interface dissipation dt * (rho_i * nu_i / dz_i) * (u'_k+1 - u'_k)^2.
         u_old_s = u_edge[ks:]
         u_new_s = ue_out[ks:]
-        du2_e = dm_e * (u_old_s * u_old_s - u_new_s * u_new_s)  # [nz_s, n_edges]
+        dm_e = rho_e * dz_e
+        rho_ie = 0.5 * (rho_e[:-1] + rho_e[1:])
+        nu_ie = 0.5 * (nu_e[:-1] + nu_e[1:])
+        dz_ie = torch.clamp(0.5 * (dz_e[:-1] + dz_e[1:]), min=10.0)
+        c_ie = float(dt) * (rho_ie * nu_ie / dz_ie)
+        du_new_e = u_new_s[1:] - u_new_s[:-1]
+        eps_ie = c_ie * (du_new_e * du_new_e)
+        du2_e = dm_e * ((u_new_s - u_old_s) ** 2)
+        du2_e[:-1] = du2_e[:-1] + eps_ie
+        du2_e[1:] = du2_e[1:] + eps_ie
         if edge_sign_on_cell is not None:
             valid_ce = (edge_sign_on_cell != 0.0).to(dtype=rho_d.dtype)
         else:

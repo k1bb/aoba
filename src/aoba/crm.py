@@ -1492,11 +1492,23 @@ def step_crm_physics_and_dynamics(
                 else torch.clamp(sfc_fluxes.evap.reshape(n_col, ny, nx), min=0.0).mean(dim=(-2, -1), keepdim=True).unsqueeze(0)
             )
             qv_star = (ev_p / torch.clamp(crm.rho_d[0:1], min=0.1)) / torch.clamp(w_star, min=0.10)
-            target_std = torch.clamp(1.2 * f_gz * th_star, max=0.80)
-            cur_std = crm.theta_m[0:1].std(dim=(-2, -1), keepdim=True, unbiased=False)
+            def _local_2x2_std(x: torch.Tensor) -> torch.Tensor:
+                xa = x - x.mean(dim=(-2, -1), keepdim=True)
+                if ny >= 2 and nx >= 2:
+                    xb = 0.25 * (
+                        xa
+                        + torch.roll(xa, 1, dims=-1)
+                        + torch.roll(xa, 1, dims=-2)
+                        + torch.roll(torch.roll(xa, 1, dims=-1), 1, dims=-2)
+                    )
+                    return xb.std(dim=(-2, -1), keepdim=True, unbiased=False)
+                return xa.std(dim=(-2, -1), keepdim=True, unbiased=False)
+
+            target_std = torch.clamp(1.6 * f_gz * th_star, max=1.10)
+            cur_std = _local_2x2_std(crm.theta_m[0:1])
             sigma_th = torch.clamp(target_std - cur_std, min=0.0)
-            target_qv_std = torch.clamp(0.8 * f_gz * qv_star, max=1.5e-3)
-            cur_qv_std = crm.q_v[0:1].std(dim=(-2, -1), keepdim=True, unbiased=False)
+            target_qv_std = torch.clamp(1.2 * f_gz * qv_star, max=2.0e-3)
+            cur_qv_std = _local_2x2_std(crm.q_v[0:1])
             sigma_qv = torch.clamp(target_qv_std - cur_qv_std, min=0.0)
             k_pbl = min(8, nz)
             wz_key = (k_pbl, crm.theta_m.device.type, resolve_device_index(crm.theta_m.device), crm.theta_m.dtype)
@@ -1506,13 +1518,20 @@ def step_crm_physics_and_dynamics(
                 w_z = torch.tensor(w_z_vals, device=crm.theta_m.device, dtype=crm.theta_m.dtype).view(k_pbl, 1, 1, 1)
                 _CRM_PBL_WZ_CACHE[wz_key] = w_z
             eta = torch.randn((k_pbl, n_col, ny, nx), device=crm.theta_m.device, dtype=crm.theta_m.dtype)
+            # Periodic 3x3 box filter seeds coherent sub-mesoscale thermal updrafts rather than grid-scale noise
+            if nx >= 3:
+                eta = (torch.roll(eta, 1, dims=-1) + eta + torch.roll(eta, -1, dims=-1)) * (1.0 / 3.0)
+            if ny >= 3:
+                eta = (torch.roll(eta, 1, dims=-2) + eta + torch.roll(eta, -1, dims=-2)) * (1.0 / 3.0)
             rho_p = crm.rho_d[:k_pbl]
             rho_eta_mean = (rho_p * eta).mean(dim=(-2, -1), keepdim=True) / torch.clamp(
                 rho_p.mean(dim=(-2, -1), keepdim=True), min=1.0e-8
             )
             eta_zm = eta - rho_eta_mean
-            crm.theta_m[:k_pbl].add_((sigma_th * w_z) * eta_zm)
-            dqv_seed = (sigma_qv * w_z) * eta_zm
+            eta_std = torch.clamp(eta_zm.std(dim=(-2, -1), keepdim=True, unbiased=False), min=1.0e-4)
+            eta_unit = eta_zm / eta_std
+            crm.theta_m[:k_pbl].add_((sigma_th * w_z) * eta_unit)
+            dqv_seed = (sigma_qv * w_z) * eta_unit
             qv_cand = torch.clamp(crm.q_v[:k_pbl] + dqv_seed, min=0.0)
             dqv_act = qv_cand - crm.q_v[:k_pbl]
             dqv_act = dqv_act - (rho_p * dqv_act).mean(dim=(-2, -1), keepdim=True) / torch.clamp(
@@ -1520,6 +1539,13 @@ def step_crm_physics_and_dynamics(
             )
             crm.q_v[:k_pbl] = torch.clamp(crm.q_v[:k_pbl] + dqv_act, min=0.0)
             crm.q_n[:k_pbl] = torch.clamp(crm.q_v[:k_pbl] + crm.q_c[:k_pbl] + crm.q_i[:k_pbl], min=0.0)
+            k_w_hi = min(5, k_pbl)
+            if k_w_hi > 1:
+                w_cur_std = crm.w[1:k_w_hi].std(dim=(-2, -1), keepdim=True, unbiased=False)
+                sigma_w = torch.clamp(0.35 * f_gz * w_star - w_cur_std, min=0.0)
+                w_pert = sigma_w * eta_unit[1:k_w_hi]
+                w_pert = w_pert - w_pert.mean(dim=(-2, -1), keepdim=True)
+                crm.w[1:k_w_hi].add_(w_pert)
 
     if can_use_cuda_graph(crm.rho_d.device) and can_use_crm_metal(crm.rho_d):
         _opt_crm_names = ("f_coriolis", "n_c", "n_i", "q_r", "q_s", "q_g", "n_r", "n_s", "n_g")
@@ -1910,8 +1936,86 @@ def _step_crm_physics_and_dynamics_impl(
         sgs_stride = (sgs_stride // adv_group) * adv_group
     use_metal_crm = can_use_crm_metal(crm.rho_d)
     _use_fused_post_metal = bool(use_metal_crm and ny > 1 and nx > 1)
-    _u_mynn_cached: torch.Tensor | None = None
-    _v_mynn_cached: torch.Tensor | None = None
+    # Prepare 2D `[Nz, n_col]` (Metal) or 4D `[Nz, m_sub]` vertical metrics before MYNN & microphysics
+    if use_metal_crm:
+        zc_flat = z_c_col if z_c_col is not None else vgrid.zeta_c.view(nz, 1)
+        zw_flat = z_w_col if z_w_col is not None else vgrid.zeta_w.view(nz + 1, 1)
+        dz_flat = dz_c_col if dz_c_col is not None else vgrid.dzeta_c.view(nz, 1)
+    else:
+        zc_flat = (
+            z_c_col.unsqueeze(-1).unsqueeze(-1).expand(nz, n_col, ny, nx).reshape(nz, m_sub)
+            if z_c_col is not None
+            else vgrid.zeta_c.view(nz, 1)
+        )
+        zw_flat = (
+            z_w_col.unsqueeze(-1).unsqueeze(-1).expand(nz + 1, n_col, ny, nx).reshape(nz + 1, m_sub)
+            if z_w_col is not None
+            else vgrid.zeta_w.view(nz + 1, 1)
+        )
+        dz_flat = (
+            dz_c_col.unsqueeze(-1).unsqueeze(-1).expand(nz, n_col, ny, nx).reshape(nz, m_sub)
+            if dz_c_col is not None
+            else vgrid.dzeta_c.view(nz, 1)
+        )
+
+    # 2. Implicit MYNN Level 2.5 vertical boundary-layer turbulence BEFORE explicit CRM RK3-HEVI
+    # so daytime surface heat/moisture fluxes enter the PBL immediately and spin up thermals in phase with LST.
+    _w_eff_cached: torch.Tensor | None = None
+    _u_post_mynn_2d: torch.Tensor | None = None
+    _v_post_mynn_2d: torch.Tensor | None = None
+    if sfc_fluxes is not None:
+        def _bcast_sfc(arr: torch.Tensor) -> torch.Tensor:
+            if arr.ndim == 1 and int(arr.numel()) == n_col and m_sub != n_col:
+                return arr.view(n_col, 1, 1).expand(n_col, ny, nx).reshape(m_sub)
+            return arr.reshape(m_sub)
+
+        u_mynn_in = torch.roll(crm.u, 1, dims=-1).add_(crm.u).mul_(0.5) if nx > 1 else crm.u
+        v_mynn_in = torch.roll(crm.v, 1, dims=-2).add_(crm.v).mul_(0.5) if ny > 1 else crm.v
+        u_f, v_f, thm_f, qn_f, qke_f, _, _, qv_f, qc_f, qi_f = step_mynn_level25(
+            rho_d=crm.rho_d.reshape(nz, m_sub),
+            u=u_mynn_in.reshape(nz, m_sub),
+            v=v_mynn_in.reshape(nz, m_sub),
+            theta_m_c=crm.theta_m.reshape(nz, m_sub),
+            q_n=crm.q_n.reshape(nz, m_sub),
+            q_v=crm.q_v.reshape(nz, m_sub),
+            q_c=crm.q_c.reshape(nz, m_sub),
+            q_i=crm.q_i.reshape(nz, m_sub),
+            qke=crm.qke.reshape(nz, m_sub),
+            z_c=zc_flat,
+            z_w=zw_flat,
+            dz_c=dz_flat,
+            u_star=_bcast_sfc(sfc_fluxes.u_star),
+            sfc_buoy_flux=_bcast_sfc(sfc_fluxes.buoy_flux),
+            tau_x_sfc=_bcast_sfc(sfc_fluxes.tau_x),
+            tau_y_sfc=_bcast_sfc(sfc_fluxes.tau_y),
+            shf_sfc=_bcast_sfc(sfc_fluxes.shf),
+            evap_sfc=_bcast_sfc(sfc_fluxes.evap),
+            dt=dt_crm,
+            return_hydrometeors=True,
+            do_sat_adj=False,
+            return_km_kh=False,
+        )
+        if _use_fused_post_metal:
+            crm.u, crm.v, _ = dispatch_crm_post_mynn_pre_mp_metal(
+                u_f, v_f, u_mynn_in, v_mynn_in, crm.u, crm.v, crm.w, qke_f,
+                do_uv_upd=True, want_weff=False,
+            )
+        else:
+            du_mynn_c = u_f.reshape(nz, n_col, ny, nx).sub_(u_mynn_in)
+            dv_mynn_c = v_f.reshape(nz, n_col, ny, nx).sub_(v_mynn_in)
+            crm.u = torch.roll(du_mynn_c, -1, dims=-1).add_(du_mynn_c).mul_(0.5).add_(crm.u) if nx > 1 else crm.u + du_mynn_c
+            crm.v = torch.roll(dv_mynn_c, -1, dims=-2).add_(dv_mynn_c).mul_(0.5).add_(crm.v) if ny > 1 else crm.v + dv_mynn_c
+        crm.theta_m = thm_f.reshape(nz, n_col, ny, nx)
+        crm.q_n = qn_f.reshape(nz, n_col, ny, nx)
+        crm.qke = qke_f.reshape(nz, n_col, ny, nx)
+        crm.q_v = qv_f.reshape(nz, n_col, ny, nx)
+        crm.q_c = qc_f.reshape(nz, n_col, ny, nx)
+        crm.q_i = qi_f.reshape(nz, n_col, ny, nx)
+    if ny == 1 and nx > 1 and not enable_2d_crm_cmt:
+        _u_post_mynn_2d = mean_2d(crm.u, keepdim=True)
+        _v_post_mynn_2d = mean_2d(crm.v, keepdim=True)
+
+    # 3. Acoustic/nonhydrostatic RK3-HEVI + Flux-Averaged Zalesak 3D FCT
     if n_sub > 0:
         # Exact Galilean co-moving frame shift per column (Grabowski, 2001; Khairoutdinov et al., 2005):
         # Periodic compressible Euler + Smagorinsky SGS + FCT + perturbation Rayleigh sponge are strictly
@@ -2158,19 +2262,16 @@ def _step_crm_physics_and_dynamics_impl(
             ) = dispatch_crm_post_dyn_pre_mynn_metal(
                 crm.rho_d, Thm_cur, crm.u, crm.v, crm.q_n, crm.q_c, crm.q_i,
                 u_gal_shift, v_gal_shift,
-                want_mynn=(sfc_fluxes is not None),
+                want_mynn=False,
             )
-            if sfc_fluxes is not None:
-                _u_mynn_cached = _um_tmp
-                _v_mynn_cached = _vm_tmp
         else:
             if u_gal_shift is not None:
                 crm.u = crm.u + u_gal_shift
             if v_gal_shift is not None:
                 crm.v = crm.v + v_gal_shift
             if ny == 1 and nx > 1 and not enable_2d_crm_cmt:
-                u_pre_pbl = (u_mean_0 + du_relax_col).unsqueeze(-1).unsqueeze(-1)
-                v_pre_pbl = (v_mean_0 + dv_relax_col).unsqueeze(-1).unsqueeze(-1)
+                u_pre_pbl = _u_post_mynn_2d if _u_post_mynn_2d is not None else (u_mean_0 + du_relax_col).unsqueeze(-1).unsqueeze(-1)
+                v_pre_pbl = _v_post_mynn_2d if _v_post_mynn_2d is not None else (v_mean_0 + dv_relax_col).unsqueeze(-1).unsqueeze(-1)
                 crm.u = crm.u + (u_pre_pbl - mean_2d(crm.u, keepdim=True))
                 crm.v = crm.v + (v_pre_pbl - mean_2d(crm.v, keepdim=True))
             crm.theta_m = Thm_cur / crm.rho_d
@@ -2180,82 +2281,7 @@ def _step_crm_physics_and_dynamics_impl(
             crm.q_i = crm.q_i * scale_ci
             crm.q_v = torch.clamp(crm.q_n - crm.q_c - crm.q_i, min=0.0)
 
-    # Pass 2D `[Nz, n_col]` column vertical metrics on GPU (`use_metal_crm`) without 4D materialization
-    if use_metal_crm:
-        zc_flat = z_c_col if z_c_col is not None else vgrid.zeta_c.view(nz, 1)
-        zw_flat = z_w_col if z_w_col is not None else vgrid.zeta_w.view(nz + 1, 1)
-        dz_flat = dz_c_col if dz_c_col is not None else vgrid.dzeta_c.view(nz, 1)
-    else:
-        zc_flat = (
-            z_c_col.unsqueeze(-1).unsqueeze(-1).expand(nz, n_col, ny, nx).reshape(nz, m_sub)
-            if z_c_col is not None
-            else vgrid.zeta_c.view(nz, 1)
-        )
-        zw_flat = (
-            z_w_col.unsqueeze(-1).unsqueeze(-1).expand(nz + 1, n_col, ny, nx).reshape(nz + 1, m_sub)
-            if z_w_col is not None
-            else vgrid.zeta_w.view(nz + 1, 1)
-        )
-        dz_flat = (
-            dz_c_col.unsqueeze(-1).unsqueeze(-1).expand(nz, n_col, ny, nx).reshape(nz, m_sub)
-            if dz_c_col is not None
-            else vgrid.dzeta_c.view(nz, 1)
-        )
-
-    # 3. Implicit MYNN Level 2.5 vertical boundary-layer turbulence (de-stagger C-grid winds to cell centers)
-    _w_eff_cached: torch.Tensor | None = None
-    if sfc_fluxes is not None:
-        # Broadcast host/column surface fluxes `[N_col]` or `[N_col, Ny, Nx]` across `[N_col * Ny * Nx]`
-        def _bcast_sfc(arr: torch.Tensor) -> torch.Tensor:
-            if arr.ndim == 1 and int(arr.numel()) == n_col and m_sub != n_col:
-                return arr.view(n_col, 1, 1).expand(n_col, ny, nx).reshape(m_sub)
-            return arr.reshape(m_sub)
-
-        u_mynn_in = _u_mynn_cached if _u_mynn_cached is not None else (torch.roll(crm.u, 1, dims=-1).add_(crm.u).mul_(0.5) if nx > 1 else crm.u)
-        v_mynn_in = _v_mynn_cached if _v_mynn_cached is not None else (torch.roll(crm.v, 1, dims=-2).add_(crm.v).mul_(0.5) if ny > 1 else crm.v)
-        u_f, v_f, thm_f, qn_f, qke_f, _, _, qv_f, qc_f, qi_f = step_mynn_level25(
-            rho_d=crm.rho_d.reshape(nz, m_sub),
-            u=u_mynn_in.reshape(nz, m_sub),
-            v=v_mynn_in.reshape(nz, m_sub),
-            theta_m_c=crm.theta_m.reshape(nz, m_sub),
-            q_n=crm.q_n.reshape(nz, m_sub),
-            q_v=crm.q_v.reshape(nz, m_sub),
-            q_c=crm.q_c.reshape(nz, m_sub),
-            q_i=crm.q_i.reshape(nz, m_sub),
-            qke=crm.qke.reshape(nz, m_sub),
-            z_c=zc_flat,
-            z_w=zw_flat,
-            dz_c=dz_flat,
-            u_star=_bcast_sfc(sfc_fluxes.u_star),
-            sfc_buoy_flux=_bcast_sfc(sfc_fluxes.buoy_flux),
-            tau_x_sfc=_bcast_sfc(sfc_fluxes.tau_x),
-            tau_y_sfc=_bcast_sfc(sfc_fluxes.tau_y),
-            shf_sfc=_bcast_sfc(sfc_fluxes.shf),
-            evap_sfc=_bcast_sfc(sfc_fluxes.evap),
-            dt=dt_crm,
-            return_hydrometeors=True,
-            do_sat_adj=False,
-            return_km_kh=False,
-        )
-        if _use_fused_post_metal:
-            crm.u, crm.v, _weff_tmp = dispatch_crm_post_mynn_pre_mp_metal(
-                u_f, v_f, u_mynn_in, v_mynn_in, crm.u, crm.v, crm.w, qke_f,
-                do_uv_upd=True, want_weff=(use_6c_mp or use_2m_mp),
-            )
-            if use_6c_mp or use_2m_mp:
-                _w_eff_cached = _weff_tmp
-        else:
-            du_mynn_c = u_f.reshape(nz, n_col, ny, nx).sub_(u_mynn_in)
-            dv_mynn_c = v_f.reshape(nz, n_col, ny, nx).sub_(v_mynn_in)
-            crm.u = torch.roll(du_mynn_c, -1, dims=-1).add_(du_mynn_c).mul_(0.5).add_(crm.u) if nx > 1 else crm.u + du_mynn_c
-            crm.v = torch.roll(dv_mynn_c, -1, dims=-2).add_(dv_mynn_c).mul_(0.5).add_(crm.v) if ny > 1 else crm.v + dv_mynn_c
-        crm.theta_m = thm_f.reshape(nz, n_col, ny, nx)
-        crm.q_n = qn_f.reshape(nz, n_col, ny, nx)
-        crm.qke = qke_f.reshape(nz, n_col, ny, nx)
-        crm.q_v = qv_f.reshape(nz, n_col, ny, nx)
-        crm.q_c = qc_f.reshape(nz, n_col, ny, nx)
-        crm.q_i = qi_f.reshape(nz, n_col, ny, nx)
-    elif _use_fused_post_metal and (use_6c_mp or use_2m_mp):
+    if _use_fused_post_metal and (use_6c_mp or use_2m_mp):
         _, _, _w_eff_cached = dispatch_crm_post_mynn_pre_mp_metal(
             crm.u, crm.v, crm.u, crm.v, crm.u, crm.v, crm.w, crm.qke,
             do_uv_upd=False, want_weff=True,

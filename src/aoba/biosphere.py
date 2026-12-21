@@ -94,7 +94,7 @@ HD_ENZYME: float = 200000.0        # High-temperature deactivation energy [J mol
 
 # Leaf dark respiration coupling (Heskel et al., 2016; Wang et al., 2020; Ren et al., 2024, 2025, Eq. 13)
 B_RESP_REN: float = 0.0115         # Universal R_dark(T_g) / V_cmax,opt(T_g) ratio [-] (Ren et al., 2025, Eq. 13)
-KOK_LIGHT_INHIB: float = 0.30      # Daytime Kok light inhibition of leaf dark respiration [-] (Heskel et al., 2013; Tcherkez et al., 2017)
+KOK_LIGHT_INHIB: float = 0.35      # Daytime Kok light inhibition of leaf dark respiration [-] (Heskel et al., 2013; Tcherkez et al., 2017)
 KOK_IPAR_HALF: float = 20.0        # Half-saturation absorbed PAR for Kok inhibition [umol m^-2 s^-1]
 
 # Canopy radiative transfer constants (McCree, 1972; de Pury & Farquhar, 1997; Dai et al., 2004)
@@ -113,12 +113,12 @@ ALPHA_EMA_ACCLIM: float = 0.067    # Daily EMA weight (~15-day e-folding memory)
 # Sakai & Larcher, 1987; Wang et al., 2023, Science Advances, 9, eadd5667)
 EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost ratio C_evg/C_dec [-]
 EVG_COST_RATIO_COLD: float = 0.11  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
-EVG_COLD_EFF_PENALTY: float = 0.115 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
+EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
-DECID_FLUSH_DAYS: float = 31.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
-EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 228.15   # Continental winter supercooling frost-damage threshold (-45 degC climatological min) [K]
-EVG_FROST_COST: float = 8.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
+DECID_FLUSH_DAYS: float = 28.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
+EVG_OFFSEASON_RESP25: float = 14.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
+EVG_FROST_CRIT_K: float = 232.35   # Continental winter supercooling frost-damage threshold (-40.80 degC climatological min) [K]
+EVG_FROST_COST: float = 9.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
 
@@ -769,7 +769,7 @@ def compute_optimal_soil_water_beta(
         tau = 0.85 * D_max + 6.59  [days],
         beta_opt = clip(sqrt(max(w_eff - w_c, 0) / max(tau * E_pot, 0.1 * S_R)), 0, 1).
     """
-    s_cap = torch.clamp(bio.s_root_cap, min=20.0)
+    s_cap = torch.clamp(bio.s_root_cap, min=20.0, max=340.0)
     w_eff = w_root * unfrozen_frac if unfrozen_frac is not None else w_root
     w_c = 0.05 * s_cap
     dmax = bio.ema_dmax_days if bio.ema_dmax_days is not None else torch.full_like(w_root, 20.0)
@@ -778,7 +778,7 @@ def compute_optimal_soil_water_beta(
         bio.ema_pet_day if bio.ema_pet_day is not None else torch.full_like(w_root, 3.0),
         min=0.2,
     )
-    w_demand = torch.clamp(tau_days * pet_d, min=0.10 * s_cap, max=0.85 * s_cap)
+    w_demand = torch.clamp(tau_days * (0.65 * pet_d), min=0.10 * s_cap, max=0.38 * s_cap)
     return torch.clamp(torch.sqrt(torch.clamp(w_eff - w_c, min=0.0) / w_demand), 0.0, 1.0)
 
 
@@ -926,7 +926,8 @@ def update_daily_acclimation_smith(
     # CO2 leakage ATP overhead (1 - phi_leak, phi_leak = 0.20 -> effective quantum-yield ratio 0.64;
     # von Caemmerer, 2000; Scott & Smith, 2022, Eqs. 6 & 22; Ehleringer et al., 1997 crossover ~23-25 C at 284 ppmv).
     c4_qy_eff = 0.80 * (1.0 - PHI_LEAK_C4)
-    chill_c4 = torch.sigmoid(0.35 * ((tg - C.T_FREEZE) - 12.0))
+    tmin_c4 = bio.ema_tmin_k if bio.ema_tmin_k is not None else tg
+    chill_c4 = torch.sigmoid(0.35 * ((tg - C.T_FREEZE) - 15.5)) * torch.sigmoid((tmin_c4 - 255.15) / 3.0)
     gbs_canopy = GBS_C4 * torch.clamp(lai_exposed, min=0.02)
     cbs_c4 = cm_c4 + 250.0  # Initial bundle-sheath estimate [Pa], refined by 2 fixed-point steps
     for _ in range(2):
@@ -974,7 +975,11 @@ def update_daily_acclimation_smith(
     # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed forests (Sankaran et al., 2005; Luo et al., 2024; Still et al., 2003).
     # Humid forests (AI < 1.05) retain closed overstory shade regardless of deciduous habit, while dry savannas preserve seasonal light gaps.
     ai_sh = bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0)
-    f_sav_gap = torch.sigmoid(4.0 * (ai_sh - 1.05))
+    dmax_sh = bio.ema_dmax_days if bio.ema_dmax_days is not None else torch.full_like(ai_sh, 20.0)
+    f_sav_gap = torch.maximum(
+        torch.sigmoid(5.0 * (ai_sh - 1.58)),
+        torch.sigmoid(5.0 * (ai_sh - 1.18)) * torch.sigmoid((dmax_sh - 82.0) / 10.0),
+    )
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
     f_crown_sh = (1.0 - f_sav_gap) * (0.78 + 0.22 * fevg_sh) + f_sav_gap * (0.30 + 0.70 * fevg_sh)
     f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 5.5) / 2.5) * f_crown_sh
@@ -1495,32 +1500,33 @@ def solve_darcy_pipe_canopy_height(
 
     p_pos = torch.clamp(ann_precip_mm, min=1.0)
     pet_pos = torch.clamp(ann_pet_mm, min=10.0)
-    ai = pet_pos / p_pos
+    ai = (0.78 * pet_pos) / p_pos
     f_gsl_c = torch.clamp(f_gsl, 0.05, 1.0)
-    ai_wet = ai * torch.clamp(0.32 + 0.68 * f_gsl_c, 0.32, 1.0)
-    seas_gate = torch.sigmoid(4.0 * (ai - 1.05))
-    dpsi_crit = dpsi_crit_mpa + 0.85 * seas_gate  # Dry-woodland/savanna P50 margin up to 3.25 MPa (Choat et al., 2012)
+    ai_wet = ai * torch.clamp(0.72 + 0.28 * f_gsl_c, 0.72, 1.0)
+    seas_gate = torch.maximum(
+        torch.sigmoid(4.0 * (ai - 1.05)),
+        torch.sigmoid((d_eff_days - 92.0) / 12.0) * torch.sigmoid((t_home_k - 286.15) / 3.0),
+    )
+    dpsi_crit = dpsi_crit_mpa + 0.20 * seas_gate  # Dry-woodland/savanna P50 margin up to 2.60 MPa (Choat et al., 2012)
     d_eff_net = torch.clamp(d_eff_days, min=0.0) * seas_gate
     psi_soil = psi_fc_mpa * torch.pow(ai_wet, 1.20) * (1.0 + d_eff_net / 140.0)
     dpsi_0 = torch.clamp(dpsi_crit - psi_soil, min=0.0)
 
     t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
     eta_w = water_viscosity_rel(t_home_c)
-    f_toff_tl = torch.sigmoid((torch.clamp(t_off_k, 220.0, 320.0) - 258.15) / 4.0) if t_off_k is not None else 1.0
     phi_xylog = (
-        torch.sigmoid((t_home_c - 278.15) / 2.2)
-        * torch.sigmoid((a0_fav_yr - 22.0) / 8.0)
-        * torch.sigmoid((f_gsl_c - 0.24) / 0.035)
-        * f_toff_tl
+        torch.sigmoid((t_home_c - 279.55) / 1.4)
+        * torch.sigmoid((a0_fav_yr - 16.0) / 6.0)
+        * torch.sigmoid((f_gsl_c - 0.205) / 0.012)
     )
     fc4_c = torch.clamp(f_c4, 0.0, 1.0)
     f_woody = torch.clamp(1.0 - 0.42 * fc4_c * torch.sigmoid((ai - 1.8) / 0.9), 0.0, 1.0) * phi_xylog
 
     fapar_pos = torch.clamp(fapar_max, min=0.0, max=1.0)
     lai_pos = torch.clamp(lai_max, min=0.0)
-    n_sc_h = (0.35 + 0.65 * torch.clamp(n_avail_fac, 0.15, 1.0)) if n_avail_fac is not None else 1.0
+    n_sc_h = (0.68 + 0.32 * torch.clamp(n_avail_fac, 0.15, 1.0)) if n_avail_fac is not None else 1.0
     s_crown0 = (
-        0.42
+        0.48
         * f_woody
         * n_sc_h
         * (0.012011 * torch.clamp(a0_fav_yr, min=0.0))
@@ -1532,7 +1538,8 @@ def solve_darcy_pipe_canopy_height(
     q10 = torch.pow(torch.full_like(t_c, 2.0), 0.1 * (t_c - 25.0))
     lai_crown = lai_pos / torch.clamp(fapar_pos, min=0.10)
     c_pipe = 0.55 * r_sap * q10 * a_sap * lai_crown
-    c_turn = (a_w / tau_w) * (1.0 + 1.6 * seas_gate * torch.sigmoid((d_eff_days - 25.0) / 15.0))
+    tau_w_eff = 44.0 + 36.0 * torch.sigmoid((288.15 - t_home_c) / 4.0)
+    c_turn = (a_w / tau_w_eff) * (1.0 + 1.6 * seas_gate * torch.sigmoid((d_eff_days - 25.0) / 15.0))
     k_visc = (1.0 / 50.0) * eta_w * (1.0 + 2.0 * seas_gate) * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
     h_grav = dpsi_0 / rho_g_mpa_m
     hg_safe = torch.clamp(h_grav, min=1.0e-3)
@@ -1556,7 +1563,7 @@ def solve_darcy_pipe_canopy_height(
         h = torch.minimum(torch.clamp(h - step, min=0.0), hg_safe)
 
     active_wood = (s_crown0 > 1.0e-7) & (fapar_pos > 1.0e-4) & (h_grav > 0.05)
-    h_woody = torch.where(active_wood, h, torch.zeros_like(h))
+    h_woody = torch.where(active_wood, h * phi_xylog, torch.zeros_like(h))
     h_herb = torch.where(
         lai_pos > 0.02,
         0.05 + 0.35 * (lai_pos / (lai_pos + 1.5)),
@@ -1633,8 +1640,9 @@ def update_daily_lai_root_height(
 
     # Update growing-season drydown length D_max & daily PET for Holtzman et al. (2024) tau
     # Use PET-referenced dry threshold so minor subgrid drizzle does not artificially reset tropical dry spells.
+    ws_b = water_stress_beta if water_stress_beta is not None else torch.ones_like(daily_temp_k)
     p_dry_thresh = torch.clamp(0.35 * daily_pet_mm, min=0.5, max=2.5)
-    is_dry = (daily_precip_mm < p_dry_thresh) & (daily_temp_k > C.T_FREEZE)
+    is_dry = (daily_precip_mm < p_dry_thresh) & (daily_temp_k > C.T_FREEZE + 5.0) & (ws_b < 0.82)
     wet_erode = daily_precip_mm / torch.clamp(0.50 * daily_pet_mm, min=2.5)
     dry_cur = bio.dry_spell_days if bio.dry_spell_days is not None else torch.zeros_like(daily_precip_mm)
     ann_max = bio.ann_max_dry_days if bio.ann_max_dry_days is not None else torch.full_like(daily_precip_mm, 15.0)
@@ -1656,22 +1664,16 @@ def update_daily_lai_root_height(
         torch.full_like(ema_pet, 3.0),
     )
 
-    # Update running hydroclimatic accumulators (rapid upward wetting response; full 1-yr EEO GSL/assimilation memory)
-    alpha_hydro = torch.where(
-        daily_precip_mm * 365.2425 > bio.ema_ann_precip,
-        torch.full_like(daily_precip_mm, 1.50 * alpha_yr),
-        torch.full_like(daily_precip_mm, alpha_yr),
-    )
-    bio.ema_ann_precip = (1.0 - alpha_hydro) * bio.ema_ann_precip + alpha_hydro * (daily_precip_mm * 365.2425)
+    # Update running hydroclimatic accumulators (symmetric 1-yr EEO memory)
+    bio.ema_ann_precip = (1.0 - alpha_yr) * bio.ema_ann_precip + alpha_yr * (daily_precip_mm * 365.2425)
     bio.ema_ann_pet = (1.0 - alpha_pet) * bio.ema_ann_pet + alpha_pet * (daily_pet_mm * 365.2425)
     bio.ema_ann_a0 = (1.0 - alpha_yr) * bio.ema_ann_a0 + alpha_yr * (a0_day * 365.2425)
-    ws_b = water_stress_beta if water_stress_beta is not None else torch.ones_like(daily_temp_k)
     ws_b_c = torch.clamp(ws_b, 0.0, 1.0)
     fav_w = ws_b_c * torch.sigmoid(14.0 * (ws_b_c - 0.25))
     a0_day_fav = a0_day * fav_w
     a0_fav_prev = bio.ema_ann_a0_fav if bio.ema_ann_a0_fav is not None else bio.ema_ann_a0.clone()
     bio.ema_ann_a0_fav = (1.0 - alpha_yr) * a0_fav_prev + alpha_yr * (a0_day_fav * 365.2425)
-    is_fav = (daily_temp_k > C.T_FREEZE + 5.0) & (ws_b > 0.45)
+    is_fav = (daily_temp_k > C.T_FREEZE + 5.0) & (ws_b > 0.25)
     bio.ema_gsl_frac = (1.0 - alpha_yr) * bio.ema_gsl_frac + alpha_yr * is_fav.to(daily_temp_k.dtype)
     a0_max_prev = (
         bio.ema_a0_day_max
@@ -1693,7 +1695,7 @@ def update_daily_lai_root_height(
         if bio.ema_drought_frac is not None
         else torch.clamp(1.0 - ws_b, 0.0, 1.0)
     )
-    is_warm_dr = ((daily_temp_k > C.T_FREEZE + 5.0) & (ws_b < 0.42)).to(daily_temp_k.dtype)
+    is_warm_dr = ((daily_temp_k > C.T_FREEZE + 8.0) & (ws_b < 0.42)).to(daily_temp_k.dtype)
     bio.ema_drought_frac = torch.where(
         veg,
         torch.clamp((1.0 - alpha_yr) * dr_prev + alpha_yr * is_warm_dr, 0.0, 1.0),
@@ -1703,7 +1705,8 @@ def update_daily_lai_root_height(
     # Track off-season temperature T_off and climatological annual minimum temperature T_min,yr
     t_min_in = daily_t_min_k if daily_t_min_k is not None else daily_temp_k
     t_off_prev = bio.ema_offseason_temp if bio.ema_offseason_temp is not None else daily_temp_k.clone()
-    alpha_off = torch.where(~is_fav, torch.full_like(daily_temp_k, 1.0 / 30.0), torch.full_like(daily_temp_k, alpha_yr))
+    is_cold_off = daily_temp_k <= (C.T_FREEZE + 5.0)
+    alpha_off = torch.where(is_cold_off, torch.full_like(daily_temp_k, 1.0 / 30.0), torch.full_like(daily_temp_k, 0.25 * alpha_yr))
     bio.ema_offseason_temp = (1.0 - alpha_off) * t_off_prev + alpha_off * daily_temp_k
 
     ann_tmin = bio.ann_min_temp_k if bio.ann_min_temp_k is not None else t_min_in.clone()
@@ -1717,15 +1720,22 @@ def update_daily_lai_root_height(
     # In humid aseasonal climates, usable precipitation fraction reaches f_0 = 0.80 (Zhou et al., 2025, Eq. 6),
     # tapering under strong wet/dry seasonality (monsoon runoff + dry-season canopy closure limits) and high aridity.
     ai = torch.clamp(bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0), 0.05, 50.0)
+    ai_eq = 0.78 * ai
     d_hyd_days = torch.clamp(bio.cum_deficit / torch.clamp(bio.ema_pet_day, min=1.0), 0.0, 200.0)
     d_eff_days = torch.maximum(bio.ema_dmax_days, d_hyd_days)
     f_gsl = torch.clamp(bio.ema_gsl_frac, 0.05, 1.0)
     a0_yr = torch.clamp(bio.ema_ann_a0, min=1.0e-2)
     a0_fav_yr = torch.clamp(bio.ema_ann_a0_fav, min=1.0e-2)
     f_hyper = torch.sigmoid((bio.ema_ann_precip - 62.0) / 20.0)
-    f_seas = 1.0 - 0.16 * torch.sigmoid(3.5 * (ai - 1.15)) * torch.sigmoid((d_eff_days - 60.0) / 20.0)
-    ai_exc = torch.clamp(ai - 1.10, min=0.0)
-    f0 = 0.80 * f_hyper * f_seas / (1.0 + 0.11 * torch.pow(ai_exc, 1.05))
+    warm_winter_gate = torch.sigmoid((ema_tmin_next - 265.15) / 3.5)
+    warm_sav_gate = torch.sigmoid((bio.ema_temp_home - 286.15) / 2.5) * warm_winter_gate
+    dmax_sav = warm_sav_gate * torch.sigmoid((bio.ema_dmax_days - 96.0) / 10.0) * torch.sigmoid((ai_eq - 0.94) / 0.10)
+    f0 = (
+        0.76
+        * f_hyper
+        * (0.45 + 0.55 * torch.pow(f_gsl, 0.70))
+        / ((1.0 + 0.22 * torch.pow(torch.clamp(ai_eq - 0.95, min=0.0), 1.20)) * (1.0 + 0.36 * dmax_sav))
+    )
     p_mol_yr = bio.ema_ann_precip * (1000.0 / 18.01528)            # 1 kg H2O = 55.508 mol H2O
 
     k_lse = 35.0
@@ -1763,7 +1773,7 @@ def update_daily_lai_root_height(
         f_evg_cur * a0_yr + (1.0 - f_evg_cur) * a0_fav_yr,
         torch.clamp(0.75 * f_gsl, min=0.05, max=0.22) * a0_yr,
     )
-    d_s_grow = d_s_ann * (0.65 + 0.35 * f_gsl)
+    d_s_grow = d_s_ann
     # Warm humid-forest aerodynamic boundary-layer decoupling (Jarvis & McNaughton, 1986; AOBA Formulation Eq. 7.23)
     f_warm_humid = torch.sigmoid(4.0 * (1.05 - ai)) * torch.sigmoid((t_home_ann - 295.15) / 2.5)
     d_leaf_eff = d_s_grow / (1.0 + 0.45 * f_warm_humid * torch.clamp(d_s_grow - 900.0, min=0.0) / 1000.0)
@@ -1784,18 +1794,21 @@ def update_daily_lai_root_height(
     f_cold = torch.sigmoid((C.T_FREEZE - ema_tmin_next) / 5.0)
     n_fac = torch.clamp(bio.n_avail_fac, 0.25, 1.0) if bio.n_avail_fac is not None else None
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
-    # Malhi et al. (2009, PNAS) MCWD = 290-300 mm & AI > 1.04 warm tropical rainforest-savanna embolism boundary
-    mcwd_stress = (
-        torch.sigmoid((bio.cum_deficit - 360.0) / 50.0)
-        * torch.sigmoid((ai - 1.22) / 0.14)
-        * torch.sigmoid((t_home_ann - 292.15) / 3.0)
+    # Malhi et al. (2009, PNAS) MCWD & warm/subtropical seasonal plateau drought-embolism boundary
+    mcwd_stress = warm_sav_gate * torch.maximum(
+        torch.sigmoid((bio.ema_dmax_days - 96.0) / 9.0) * torch.sigmoid((ai_eq - 0.92) / 0.10),
+        torch.maximum(
+            torch.sigmoid((bio.ema_dmax_days - 110.0) / 9.0) * torch.sigmoid((ai_eq - 0.86) / 0.10),
+            torch.sigmoid((bio.cum_deficit - 415.0) / 35.0) * torch.sigmoid((ai_eq - 0.96) / 0.09),
+        ),
     )
+    warm_off_gate = torch.sigmoid((bio.ema_offseason_temp - 273.15) / 3.0) * warm_winter_gate
     drought_stress = torch.maximum(
         torch.maximum(
-            torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-            1.25 * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 75.0) / 15.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
+            warm_off_gate * torch.sigmoid(5.0 * (ai - 1.52)) * (1.0 - f_gsl),
+            1.25 * warm_winter_gate * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 84.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
         ),
-        0.88 * mcwd_stress,
+        1.55 * mcwd_stress,
     )
     drought_pen = EVG_DROUGHT_COST * drought_stress
     c_dec = Z_FOLIAGE_COST
@@ -1808,8 +1821,8 @@ def update_daily_lai_root_height(
     f_resp_off = torch.exp(torch.clamp(0.0693 * (bio.ema_offseason_temp - 298.15), min=-6.0, max=3.0))
     # Continental winter frost-damage penalty (Sakai & Larcher, 1987; Larix belt)
     # and subarctic/alpine tundra penalty below Paulsen & Körner (2014) 90-day thermal treeline (f_gsl < 0.24)
-    frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 2.5)
-    tundra_pen = 11.0 * torch.sigmoid(22.0 * (0.24 - f_gsl)) * torch.sigmoid((261.15 - bio.ema_offseason_temp) / 3.5)
+    frost_pen = EVG_FROST_COST * torch.sigmoid((EVG_FROST_CRIT_K - ema_tmin_next) / 1.6)
+    tundra_pen = 11.0 * torch.sigmoid(25.0 * (0.185 - f_gsl)) * torch.sigmoid((261.15 - bio.ema_offseason_temp) / 3.5)
 
     b_dec = max(LEAF_AGING_B_YR / 2.5, 1.0)
     flush_frac = torch.clamp(1.0 - DECID_FLUSH_DAYS / torch.clamp(365.2425 * f_gsl, min=15.0), min=0.0)
@@ -1857,7 +1870,7 @@ def update_daily_lai_root_height(
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st
     )
-    n_cost_mult = 1.0 + 0.30 * n_scarcity
+    n_cost_mult = 1.0 + 0.15 * n_scarcity
     z_eff = (
         torch.clamp((1.0 - bio.f_evg) * (c_dec * z_herb_fac) + bio.f_evg * (c_evg / tau_evg), min=0.45 * c_dec)
         * cold_soil_cost
@@ -1900,11 +1913,12 @@ def update_daily_lai_root_height(
     # Multi-year evergreen retention in winter; thermal & moisture-gated crown build-up, drought/excess dieback,
     # and acute winter frost-kill mortality when T_min falls below EVG_FROST_CRIT_K
     grow_gate = cold_gate * torch.clamp(ws_b, 0.0, 1.0)
-    alpha_frost = 0.025 * torch.sigmoid((EVG_FROST_CRIT_K - t_min_in) / 2.5)
-    alpha_drought = 0.020 * torch.clamp((0.25 - ws_b) / 0.25, 0.0, 1.0)
+    warm_transp_gate = torch.sigmoid(0.5 * ((daily_temp_k - C.T_FREEZE) - 7.0))
+    alpha_frost = 0.025 * torch.sigmoid((EVG_FROST_CRIT_K - t_min_in) / 1.6)
+    alpha_drought = 0.020 * warm_transp_gate * torch.clamp((0.35 - ws_b) / 0.35, 0.0, 1.0)
     alpha_evg_up = torch.clamp(8.0 * alpha_evg_turn, max=ALPHA_EMA_ACCLIM) * grow_gate
     alpha_evg_down = torch.maximum(torch.maximum(3.0 * alpha_evg_turn, alpha_frost), alpha_drought)
-    need_dieback = (lai_evg_prev > lai_max) | ((lai_evg_prev > lai_evg_target + 0.15) & (ws_b < 0.25))
+    need_dieback = (lai_evg_prev > lai_max) | ((lai_evg_prev > lai_evg_target + 0.15) & (ws_b < 0.35) & (daily_temp_k > C.T_FREEZE + 7.0))
     alpha_evg_eff = torch.where(
         need_dieback,
         torch.clamp(alpha_evg_down, min=0.015),
@@ -1919,10 +1933,13 @@ def update_daily_lai_root_height(
     bio.lai = torch.where(veg, torch.clamp(bio.lai_evg + bio.lai_dec, 0.0, 8.0), torch.zeros_like(lai_max))
 
     # 4. Optimal drought-bridging root-zone storage S_R [kg m^-2] (Gao et al., 2014)
-    daily_demand = fapar_max * daily_pet_mm
-    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - 0.5 * alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 520.0)
+    #    Forest equilibrium Priestley-Taylor demand scales open-water PET by 0.78 (alpha_eq ~ 0.98)
+    warm_demand_gate = torch.sigmoid(0.4 * ((daily_temp_k - C.T_FREEZE) - 5.0))
+    daily_demand = 0.78 * fapar_max * daily_pet_mm * warm_demand_gate
+    bio.cum_deficit = torch.clamp(bio.cum_deficit * (1.0 - alpha_yr) + (daily_demand - daily_precip_mm), 0.0, 520.0)
     f_recharge = 1.0 / (1.0 + torch.pow(torch.clamp(ai - 1.25, min=0.0) / 3.5, 2.4))
-    sr_target = torch.clamp(50.0 + 0.85 * bio.cum_deficit * f_recharge, 50.0, 520.0)
+    active_layer_fac = 0.32 + 0.68 * torch.sigmoid((bio.ema_offseason_temp - 271.15) / 4.0)
+    sr_target = torch.clamp(50.0 + 0.85 * bio.cum_deficit * f_recharge * active_layer_fac, 50.0, 520.0)
     if f_managed is not None:
         fc_0 = f_crop_eff if f_crop_eff is not None else torch.zeros_like(sr_target)
         fp_0 = f_past_eff if f_past_eff is not None else torch.zeros_like(sr_target)

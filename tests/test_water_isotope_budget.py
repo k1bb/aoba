@@ -1074,3 +1074,150 @@ def test_sea_ice_preserves_a_uniform_ratio_without_fractionation(monkeypatch: py
         land_water=lw.double(), h_land=c["rh"], t_ocean=torch.full((nc,), 271.3, dtype=torch.float64),
     )
     assert (iso.q_n_18o / c["q_n"] - 1.0).abs().max() < 1.0e-12
+
+
+def test_ephemeral_lake_nocturnal_dew_stays_bounded() -> None:
+    """Shallow/draining lake exposed to heavy nocturnal frost/dew must stay finite and convex."""
+    nc = 16
+    w1 = torch.full((nc,), 1.0e-6, dtype=torch.float64)
+    p = torch.full((nc,), 1.0e-4, dtype=torch.float64)
+    e = torch.full((nc,), -0.05, dtype=torch.float64)
+    inland = torch.zeros((len(wi.INLAND_WATER_PLANES), nc), dtype=torch.float64)
+    inland[0], inland[1], inland[2], inland[3], inland[12] = w1, p, e, 275.0, 1.0e8
+    land_w = torch.zeros((len(wi.LAND_WATER_PLANES), nc), dtype=torch.float64)
+    land_w[wi.N_LAND_STORES + 2:wi.N_LAND_STORES + 4] = 10.0
+    x_lake = torch.stack([torch.full((nc,), -0.015, dtype=torch.float64), torch.zeros(nc, dtype=torch.float64)], dim=0)
+    x_riv = torch.full((nc,), -0.012, dtype=torch.float64)
+    x_land = torch.full((wi.N_LAND_STORES, nc), -0.010, dtype=torch.float64)
+    x_0 = torch.full((nc,), -0.020, dtype=torch.float64)
+    x_p = torch.full((nc,), -0.010, dtype=torch.float64)
+    a18_e, ad_e, a18_l, ad_l = wi.equilibrium_fractionation_factors(inland[3])
+    alpha_dew = a18_e
+    x_dew = alpha_dew * (1.0 + x_0) - 1.0
+    lo = torch.minimum(torch.minimum(x_lake[0], x_p), x_dew) - 1.0e-6
+    hi = torch.maximum(torch.maximum(x_lake[0], x_p), x_dew) + 1.0e-6
+    ds = torch.arange(nc, dtype=torch.int64)
+    for _ in range(200):
+        lk = wi._lake_isotope_sources(x_lake, inland, x_p, a18_l, alpha_dew, torch.full((nc,), 0.006, dtype=torch.float64), torch.full((nc,), 0.85, dtype=torch.float64))
+        x_lake, x_riv, x_land = wi._inland_isotope_update(x_lake, x_riv, x_land, land_w, inland, lk, x_0, torch.zeros(nc, dtype=torch.float64), ds)
+        assert torch.isfinite(x_lake).all() and torch.isfinite(x_riv).all()
+        assert (x_lake[0] >= lo).all() and (x_lake[0] <= hi).all()
+
+
+def test_dry_top_soil_dew_conserves_isotopes() -> None:
+    """Negative e_soil (dew/frost condensing onto dry top soil) must conserve atmosphere + soil isotopes."""
+    nc = 32
+    nl, ns = wi.N_LAND_STORES, wi.N_SOIL_LAYERS
+    g = torch.Generator().manual_seed(17)
+    u = lambda: torch.rand(nc, generator=g, dtype=torch.float64)  # noqa: E731
+    lw = torch.zeros((len(wi.LAND_WATER_PLANES), nc), dtype=torch.float64)
+    lw[2] = 1.0e-4 + 1.0e-3 * u()
+    lw[3:2 + ns] = 20.0
+    lw[nl - 1] = 100.0
+    e_soil = -0.02 * (0.2 + 0.8 * u())
+    lw[2 * nl + 4] = e_soil
+    # Set post-step soil moisture consistent with w0 - e_soil
+    lw[nl + 2] = lw[2] - e_soil
+    lw[nl + 3:nl + 2 + ns] = lw[3:2 + ns]
+    lw[2 * nl - 1] = lw[nl - 1]
+    evap_m = e_soil
+    x_land = torch.full((nl, nc), -0.015, dtype=torch.float64)
+    x_0 = torch.full((nc,), -0.025, dtype=torch.float64)
+    x_p = torch.full((nc,), -0.010, dtype=torch.float64)
+    t_sfc = torch.full((nc,), 275.0, dtype=torch.float64)
+    a18_e, _, a18_l, _ = wi.equilibrium_fractionation_factors(t_sfc)
+    is_ice = torch.zeros(nc, dtype=torch.bool)
+    src = wi._land_isotope_sources(x_land, lw, x_p, a18_l, a18_e, wi.K_KIN_18O_SOIL, torch.full((nc,), 0.8, dtype=torch.float64), evap_m, is_ice)
+    x_new, _, _ = wi._land_isotope_update(x_land, lw, src, x_0, is_ice)
+    atm_gain = src["s"] - src["b"] * x_0
+    soil_gain = lw[nl + 2] * x_new[2] - lw[2] * x_land[2]
+    assert torch.isfinite(x_new).all()
+    assert (atm_gain + soil_gain).abs().max() < 1.0e-11
+    x_dew = a18_e * (1.0 + x_0) - 1.0
+    assert (x_new[2] >= torch.minimum(x_land[2], x_dew) - 1.0e-12).all()
+    assert (x_new[2] <= torch.maximum(x_land[2], x_dew) + 1.0e-12).all()
+
+
+def test_closure_water_fluxes_and_convective_isotopes_with_strong_cbl_heating_float32() -> None:
+    """Strong CBL surface heating must keep plume water fluxes exact and float32 isotopes bounded."""
+    from aoba.crm_self_distill import apply_exact_conservation_closure
+
+    f64, _ = _closure(512, torch.float64, seed=19, q_p=0.0)
+    f64["shf"] = torch.full_like(f64["shf"], 350.0)
+    f64["evap"] = torch.full_like(f64["evap"], 1.5e-4)
+    out64 = apply_exact_conservation_closure(**f64, dt=720.0, want_flux=True)
+    q_tot, m, w, _, dqo, _, q_cond, q_out, p_fall, ev, _ = out64["water_flux"].unbind(0)
+    dm = f64["rho_d"] * f64["dz_c"]
+    q, qu = q_tot.clone(), torch.zeros_like(q_tot[0])
+    for k in range(q.shape[0] - 1):
+        mix = w[k] * qu + (1.0 - w[k]) * q_tot[k]
+        qu = mix - dqo[k]
+        q[k] -= m[k] * (mix - q_tot[k + 1]) / dm[k]
+        q[k + 1] += m[k] * (qu - q_tot[k + 1]) / dm[k + 1]
+    assert (q - q_cond - (out64["q_v"] - ev)).abs().max() < 1.0e-12
+    assert (q_tot + (q - q_tot)).min() >= 0.0
+
+    f32 = {k: v.float() for k, v in f64.items()}
+    out32 = apply_exact_conservation_closure(**f32, dt=720.0, want_flux=True)
+    wf = out32["water_flux"]
+    qn0 = wf[0]
+    q18, qd = qn0 * 0.988, qn0 * 0.914
+    d18p = torch.full_like(qn0[0], -5.0)
+    ddp = torch.full_like(qn0[0], -30.0)
+    d18s = torch.full_like(qn0[0], -20.0)
+    dds = torch.full_like(qn0[0], -150.0)
+    sw = torch.zeros_like(qn0[0])
+    for step_i in range(100):
+        q18, qd, d18p, ddp, _, d18s, dds, sw = wi._step_convective_isotopes_core(
+            q18, qd, d18p, ddp, d18s, dds, sw,
+            out32["q_n"], f32["rho_d"], f32["dz_c"], out32["precip_rain"], out32["precip_snow"], wf, 720.0,
+        )
+        wet = out32["q_n"] > 1.0e-7
+        assert torch.isfinite(q18).all() and torch.isfinite(d18p).all()
+        r18 = (q18 / out32["q_n"])[wet]
+        lo = 0.90 if step_i == 0 else 0.50  # 100 unreplenished rainout steps experience physical Rayleigh depletion
+        assert float(r18.min()) > lo and float(r18.max()) < 1.05
+        # Reset atmospheric water back to pre-step qn0 scaled to current ratio to repeat closure stress
+        q18 = q18 / torch.clamp(out32["q_n"], min=1.0e-15) * qn0
+        qd = qd / torch.clamp(out32["q_n"], min=1.0e-15) * qn0
+
+
+def test_dry_top_soil_and_desiccating_lake_float32_long_stability() -> None:
+    """Repeated float32 drying of top soil (m_rem=0) and shallow lake (w1=1.1e-6) must stay finite and convex."""
+    nc = 16
+    nl, ns = wi.N_LAND_STORES, wi.N_SOIL_LAYERS
+    t_sfc = torch.full((nc,), 298.0, dtype=torch.float32)
+    a18_e, _, a18_l, _ = wi.equilibrium_fractionation_factors(t_sfc)
+    h_l = torch.linspace(0.28, 0.90, nc, dtype=torch.float32)
+    x_p = torch.full((nc,), -0.010, dtype=torch.float32)
+    x_0 = torch.full((nc,), -0.020, dtype=torch.float32)
+    is_ice = torch.zeros(nc, dtype=torch.bool)
+
+    lw = torch.zeros((len(wi.LAND_WATER_PLANES), nc), dtype=torch.float32)
+    lw[2] = torch.linspace(0.0, 0.25, nc, dtype=torch.float32)
+    lw[2 * nl + 4] = 0.25  # e_soil >= w0[2] -> m_rem == 0
+    lw[3:2 + ns] = 40.0
+    lw[nl - 1] = 200.0
+    lw[nl + 3:nl + 2 + ns] = 40.0
+    lw[2 * nl - 1] = 200.0
+    evap_m = lw[2 * nl + 4].clone()
+    x_land = torch.full((nl, nc), -0.015, dtype=torch.float32)
+
+    iw = torch.zeros((len(wi.INLAND_WATER_PLANES), nc), dtype=torch.float32)
+    iw[0] = 1.1e-6
+    iw[2] = 0.08
+    iw[3] = 298.0
+    iw[12] = 1.0e10
+    k_lk = torch.full((nc,), wi.K_KIN_18O_SMOOTH, dtype=torch.float32)
+    x_lake = torch.stack([torch.full((nc,), -0.015, dtype=torch.float32), torch.zeros(nc, dtype=torch.float32)], dim=0)
+    x_riv = torch.full((nc,), -0.015, dtype=torch.float32)
+    ds = torch.arange(nc, dtype=torch.int64)
+    z0 = torch.zeros(nc, dtype=torch.float32)
+
+    for _ in range(500):
+        src = wi._land_isotope_sources(x_land, lw, x_p, a18_l, a18_e, wi.K_KIN_18O_SOIL, h_l, evap_m, is_ice)
+        x_land, _, _ = wi._land_isotope_update(x_land, lw, src, x_0, is_ice)
+        lk = wi._lake_isotope_sources(x_lake, iw, x_p, a18_l, a18_e, k_lk, h_l)
+        x_lake, x_riv, x_land = wi._inland_isotope_update(x_lake, x_riv, x_land, lw, iw, lk, x_0, z0, ds)
+        assert torch.isfinite(x_land).all() and torch.isfinite(x_lake).all() and torch.isfinite(x_riv).all()
+        assert x_land.abs().max() < 0.15 and x_lake[0].abs().max() < 0.15

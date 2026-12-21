@@ -283,7 +283,11 @@ def step_prognostic_ozone(
     h2o_strat = torch.clamp(h2o_vmr, min=4.5e-6)
     k_ho2_o = 3.0e-11 * torch.exp(200.0 / t_k)
     k_ho2_o3 = 1.1e-14 * torch.exp(-490.0 / t_k)
-    ho2_vmr = 2.5e-10 * torch.sqrt(torch.clamp((h2o_strat / 5.0e-6) * (j_o1d_ht / 1.0e-4), min=0.0)) * f_strat
+    ho2_vmr = 2.5e-10 * torch.sqrt(
+        torch.clamp((h2o_strat / 5.0e-6) * (j_o1d_ht / 1.0e-4), min=0.0)
+        * torch.clamp(2.0 / p_hpa, min=0.01, max=4.0)
+        * torch.clamp(chi0 / 5.0e-6, min=0.02, max=2.0)
+    ) * f_strat
     l1_hox = (2.0 * k_ho2_o * o_over_o3 + 2.0 * k_ho2_o3) * (ho2_vmr * m_cm3)
 
     # Polar Stratospheric Cloud (PSC) heterogeneous halocarbon loss (polar vortex p <= 90 hPa, T < 195 K, sunlit)

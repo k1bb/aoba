@@ -516,7 +516,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
-                "lgt_version": 3,
+                "lgt_version": 25,
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -770,7 +770,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
-                "lgt_version": 3,
+                "lgt_version": 25,
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -2021,15 +2021,16 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        if int(ck_ld.get("lgt_version", 1)) != 3:
-            print("  [RESTART] Resetting lightning_distill student weights for lgt_version=3 calibration.")
-            ck_net = None
-        else:
-            ck_net = ck_ld.get("net_state")
+        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 25
+        ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
         ld_dim_match = isinstance(ck_w, torch.Tensor) and tuple(ck_w.shape) == tuple(cur_w.shape)
-        if ld_dim_match and isinstance(ck_net, dict):
+        if not lgt_ver_match:
+            print(
+                "  [RESTART] Re-initializing lightning_distill student network & buffers across lgt_version upgrade."
+            )
+        elif ld_dim_match and isinstance(ck_net, dict):
             model.lightning_distill.net.load_state_dict(
                 {k: v.to(device=device) for k, v in ck_net.items()}, strict=False
             )
@@ -2510,11 +2511,38 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             from aoba.crm_self_distill import CRM_DISTILL_CLOSURE_VERSION as _CRM_CLOS_VER
             ck_ver = int(ck_cd.get("closure_version", 1))
             if ck_ver != int(_CRM_CLOS_VER):
-                print(
-                    f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
-                    f"resetting CRM OSSP student for clean warmup (convective memory & host/ocean states preserved).",
-                    flush=True,
-                )
+                _warm_ok = False
+                if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 44 and not needs_subremap:
+                    try:
+                        model.crm_distill.net.load_state_dict(
+                            {k: v.to(device=device) for k, v in ck_cd["net_state"].items()}, strict=True
+                        )
+                        if getattr(model.crm_distill, "ema_net", None) is not None:
+                            _ema_src_c = ck_cd.get("ema_net_state") or ck_cd["net_state"]
+                            model.crm_distill.ema_net.load_state_dict(
+                                {k: v.to(device=device) for k, v in _ema_src_c.items()}, strict=True
+                            )
+                        _warm_ok = True
+                    except Exception:
+                        _warm_ok = False
+                if _warm_ok:
+                    print(
+                        f"  [OSSP Closure Upgrade] Warm-transferring CRM OSSP student weights from "
+                        f"closure_version={ck_ver} -> {_CRM_CLOS_VER} "
+                        f"(refreshing replay buffer for fast continual adaptation).",
+                        flush=True,
+                    )
+                    model.crm_distill.steps_seen = int(model.crm_distill.warmup_steps)
+                    model.crm_distill.grad_updates = 900
+                    model.crm_distill.ema_loss = 0.5
+                    model.crm_distill.ema_val_rmse_thm = 0.25
+                    model.crm_distill.ema_val_rmse_qn = 1.5e-4
+                else:
+                    print(
+                        f"  [OSSP Closure Upgrade] Checkpoint closure_version={ck_ver} != active {_CRM_CLOS_VER}: "
+                        f"resetting CRM OSSP student for clean warmup (convective memory & host/ocean states preserved).",
+                        flush=True,
+                    )
                 for _mk in ("mem_prec_fast", "mem_prec_slow", "mem_buoy_slow"):
                     _mv = ck_cd.get(_mk)
                     if isinstance(_mv, torch.Tensor) and int(_mv.numel()) == model.crm_distill.n_cells:
@@ -2663,7 +2691,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                             _need_lgt_heal
                             and _ld_h is not None
                             and isinstance(_s_ld, dict)
-                            and int(_s_ld.get("lgt_version", 1)) == 3
+                            and int(_s_ld.get("lgt_version", 1)) == 25
                             and int(_s_ld.get("grad_updates", 0)) >= 200
                             and isinstance(_s_ld.get("net_state"), dict)
                         ):
@@ -4144,6 +4172,12 @@ def main() -> None:
         help="Reset loaded CRM/Rad OSSP student weights on resume so fresh warmup runs on updated closure physics",
     )
     parser.add_argument(
+        "--slow-carbon-accel",
+        type=float,
+        default=1.0,
+        help="Spin-up acceleration multiplier for slow land C/N pools (only active when prognostic CO2 is off; use 1.0 for evaluation)",
+    )
+    parser.add_argument(
         "--init-from-restart",
         type=str,
         default="",
@@ -4371,6 +4405,32 @@ def main() -> None:
         loaded_ckpt_obj = ckpt_ext
         loaded_ckpt_path = str(init_pt)
         loaded_ckpt_cfg = ckpt_ext.get("applied_config", None)
+        if getattr(model, "ogcm", None) is not None and getattr(model.ogcm, "bgc", None) is not None:
+            from aoba.ocean_bgc import sanitize_ocean_bgc_state
+
+            _bgc_rep = sanitize_ocean_bgc_state(model.ogcm)
+            if any(v > 0 for v in _bgc_rep.values()):
+                print(f"  [BGC sanitize] Repaired legacy outlier cells from restart: {_bgc_rep}", flush=True)
+        if str(getattr(cfg, "planet_preset", "earth")).strip().lower() == "earth" and float(model.mesh.z_topo.abs().max().item()) > 1.0:
+            # Exact isothermal hydrostatic dry-air mass normalization (Trenberth & Smith, 2005: P_dry = 983.05 hPa)
+            area64 = model.mesh.area_cell.detach().cpu().to(torch.float64)
+            col_md = (
+                model.atmos.rho_d.detach().cpu().to(torch.float64)
+                * model.atmos.dz_c.detach().cpu().to(torch.float64)
+            ).sum(dim=0)
+            pd_cur = float(C.GRAVITY * (col_md * area64).sum() / area64.sum())
+            if abs(pd_cur - 98305.0) > 100.0:
+                alpha_dm = 98305.0 / pd_cur
+                thm_fac = alpha_dm ** (-C.R_D / C.CP_D)
+                model.atmos.rho_d.mul_(alpha_dm)
+                model.atmos.theta_m.mul_(thm_fac)
+                model.crm.rho_d.mul_(alpha_dm)
+                model.crm.theta_m.mul_(thm_fac)
+                print(
+                    f"  [DryMass normalize] Normalized global dry-air mass {pd_cur / 100.0:.2f} -> 983.05 hPa "
+                    f"(alpha={alpha_dm:.6f}; exact T & hydrostatic balance preserved)",
+                    flush=True,
+                )
         if args.reset_clock:
             model.sim_time_sec = 0.0
             model.step_count = 0
@@ -4419,6 +4479,10 @@ def main() -> None:
         if getattr(model, "lightning_distill", None) is not None:
             model.lightning_distill = None
         print("  [--reset-ossp] Cleared CRM/Rad/Lightning OSSP student weights for clean warmup on current closure.", flush=True)
+
+    model.slow_carbon_accel = max(float(args.slow_carbon_accel), 1.0)
+    if model.slow_carbon_accel > 1.0:
+        print(f"  [--slow-carbon-accel] Land C/N slow-pool acceleration = {model.slow_carbon_accel:.2f}x (active only when prognostic CO2 is off).", flush=True)
 
     # Automatic spin-up tuning & provenance history log (`tuning_history.jsonl` + `tuning_history.md`)
     applied_cfg_snapshot = _record_tuning_history(
@@ -5061,23 +5125,72 @@ def main() -> None:
                     chi_m = bio_m.chi_leaf if bio_m.chi_leaf is not None else torch.zeros_like(fc4_m)
                     dz_4m = model.atmos.dz_c[:, :, None, None]
                     lwp_4d = model.crm.rho_d * model.crm.q_c * dz_4m
-                    qs_4m = model.crm.q_s if getattr(model.crm, "q_s", None) is not None else None
+                    qs_4m = getattr(model.crm, "q_s", None)
                     qs_4m_eff = (
                         qs_4m
                         if qs_4m is not None
-                        else torch.where(temp_c[: lwp_4d.shape[0], :, None, None] < 263.15, model.crm.q_p, torch.zeros_like(model.crm.q_p))
+                        else torch.where(
+                            temp_c[: lwp_4d.shape[0], :, None, None] < 263.15,
+                            model.crm.q_p,
+                            torch.zeros_like(model.crm.q_p),
+                        )
                     )
                     iwp_4d = model.crm.rho_d * (model.crm.q_i + 0.5 * qs_4m_eff) * dz_4m
                     lwp_sub_m = lwp_4d.sum(dim=0)
                     iwp_sub_m = iwp_4d.sum(dim=0)
                     nc_m = model.mesh.n_cells
-                    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 (Bodas-Salcedo et al., 2011)
-                    tau_4d = 150.0 * lwp_4d + 38.0 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * (model.crm.rho_d * qs_4m_eff * dz_4m)
-                    clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    # COSP ISCCP/MODIS/CALIPSO-GOCCP simulator (Bodas-Salcedo et al., 2011; Chepfer et al., 2010):
+                    # r_e,ice = 60 um -> k_ext = 3/(2 * 917 * 60e-6) = 27.3 m^2/kg; lidar attenuates at tau_above >= 3.0.
+                    tau_4d = 150.0 * lwp_4d + 27.3 * (model.crm.rho_d * model.crm.q_i * dz_4m) + 6.5 * (model.crm.rho_d * qs_4m_eff * dz_4m)
                     p4 = pres_c[: tau_4d.shape[0], :, None, None]
-                    cll_m = ((tau_4d.masked_fill(p4 <= 68000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
-                    clh_m = ((tau_4d.masked_fill(p4 >= 44000.0, 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                    if tau_4d.shape[2] * tau_4d.shape[3] == 1 and "f_cld" in model.rad_cache:
+                        # Single-column OSSP mode: deterministic N_cosp = 20 Räisänen (2004) max-random subcolumn overlap
+                        f_cld_2d = torch.clamp(model.rad_cache["f_cld"][: tau_4d.shape[0]], 0.0, 1.0)
+                        tau_lay_2d = tau_4d[:, :, 0, 0]
+                        p_2d = p4[:, :, 0, 0]
+                        tau_in_2d = torch.where(f_cld_2d > 1.0e-4, tau_lay_2d / torch.clamp(f_cld_2d, min=1.0e-4), torch.zeros_like(tau_lay_2d))
+                        n_cosp = 20
+                        c_tot_acc = torch.zeros(nc_m, device=olr_c.device, dtype=olr_c.dtype)
+                        c_l_acc = torch.zeros_like(c_tot_acc)
+                        c_m_acc = torch.zeros_like(c_tot_acc)
+                        c_h_acc = torch.zeros_like(c_tot_acc)
+                        for i_sc in range(n_cosp):
+                            r_cur = torch.full_like(f_cld_2d[0], (i_sc + 0.5) / float(n_cosp))
+                            tau_abv = torch.zeros_like(c_tot_acc)
+                            tau_l = torch.zeros_like(c_tot_acc)
+                            tau_m = torch.zeros_like(c_tot_acc)
+                            tau_h = torch.zeros_like(c_tot_acc)
+                            f_prev = torch.zeros_like(c_tot_acc)
+                            for k_sc in range(int(f_cld_2d.shape[0]) - 1, -1, -1):
+                                f_k = f_cld_2d[k_sc]
+                                # Deterministic golden-ratio decorrelation when transitioning out of clear sky
+                                r_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                                r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
+                                hit = (r_cur < f_k).to(olr_c.dtype)
+                                dt_sc = hit * tau_in_2d[k_sc]
+                                unatt_sc = (tau_abv < 4.8).to(olr_c.dtype)
+                                pk = p_2d[k_sc]
+                                tau_h = tau_h + torch.where(pk < 44000.0, dt_sc * unatt_sc, torch.zeros_like(dt_sc))
+                                tau_m = tau_m + torch.where((pk >= 44000.0) & (pk <= 68000.0), dt_sc * unatt_sc, torch.zeros_like(dt_sc))
+                                tau_l = tau_l + torch.where(pk > 68000.0, dt_sc * unatt_sc, torch.zeros_like(dt_sc))
+                                tau_abv = tau_abv + dt_sc
+                                f_prev = f_k
+                            c_tot_acc = c_tot_acc + (tau_abv > 0.30).to(olr_c.dtype)
+                            c_l_acc = c_l_acc + (tau_l > 0.30).to(olr_c.dtype)
+                            c_m_acc = c_m_acc + (tau_m > 0.30).to(olr_c.dtype)
+                            c_h_acc = c_h_acc + (tau_h > 0.30).to(olr_c.dtype)
+                        sc_cosp = 100.0 / float(n_cosp)
+                        clt_m = c_tot_acc * sc_cosp
+                        cll_m = c_l_acc * sc_cosp
+                        clm_m = c_m_acc * sc_cosp
+                        clh_m = c_h_acc * sc_cosp
+                    else:
+                        tau_above_4d = torch.cumsum(tau_4d.flip(0), dim=0).flip(0) - tau_4d
+                        unatt_4d = tau_above_4d < 4.8
+                        clt_m = ((tau_4d.sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        cll_m = ((tau_4d.masked_fill((p4 <= 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clm_m = ((tau_4d.masked_fill((p4 < 44000.0) | (p4 > 68000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
+                        clh_m = ((tau_4d.masked_fill((p4 >= 44000.0) | (~unatt_4d), 0.0).sum(dim=0) > 0.30).to(olr_c.dtype).reshape(nc_m, -1).mean(dim=-1)) * 100.0
                     lwp_m = lwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     iwp_m = iwp_sub_m.reshape(nc_m, -1).mean(dim=-1)
                     prw_m = (model.atmos.rho_d * model.atmos.q_v * model.atmos.dz_c).sum(dim=0)
@@ -5093,6 +5206,15 @@ def main() -> None:
                         (torch.clamp(model.sfc.m_seaice, min=0.0) / C.RHO_SEAICE) / torch.clamp(f_ice_m, min=1.0e-3),
                         torch.zeros_like(f_ice_m),
                     )
+                    if model.sfc_sub is not None:
+                        _f_land_sub = (model.sfc_sub.surf_type == SURF_LAND).reshape(nc_m, -1).to(gpp_c.dtype).mean(dim=-1)
+                        _land_dens_inv = torch.where(
+                            (model.mesh.surf_type == SURF_LAND) & (_f_land_sub > 0.0),
+                            1.0 / torch.clamp(_f_land_sub, min=0.05),
+                            torch.ones_like(gpp_c),
+                        )
+                    else:
+                        _land_dens_inv = torch.ones_like(gpp_c)
                     sample.update({
                         "t_ocean_ml": model.sfc.t_ocean_ml,
                         "t_canopy": model.sfc.t_canopy,
@@ -5104,7 +5226,7 @@ def main() -> None:
                         "olr": olr_c,
                         "asr": asr_c,
                         "evap_mm_day": evap * C.SECONDS_PER_DAY,
-                        "gpp": gpp_c,
+                        "gpp": gpp_c * _land_dens_inv,
                         "h_canopy": bio_m.h_canopy,
                         "f_evg": fevg_m,
                         "f_c4": fc4_m,
@@ -5178,14 +5300,15 @@ def main() -> None:
                     if model.land_carbon is not None:
                         lc_s = model.land_carbon
                         nc_lc = model.mesh.n_cells
-                        def _lc_cm(t: torch.Tensor) -> torch.Tensor:
-                            return t.reshape(nc_lc, -1).mean(dim=-1) if t.shape[-1] != nc_lc else t
-                        sample["c_veg"] = _lc_cm(lc_s.c_leaf + lc_s.c_wood + lc_s.c_root)
-                        sample["c_soil"] = _lc_cm(lc_s.c_lit_fast + lc_s.c_lit_slow + lc_s.c_soil.sum(dim=0))
-                        sample["npp_land"] = _lc_cm(lc_s.npp_kgc_m2s)
-                        sample["ra_land"] = _lc_cm(lc_s.ra_kgc_m2s)
-                        sample["rh_land"] = _lc_cm(lc_s.rh_kgc_m2s)
-                        sample["nbp_land"] = _lc_cm(lc_s.nbp_kgc_m2s)
+                        def _lc_cm(t: torch.Tensor, scale_land: bool = False) -> torch.Tensor:
+                            v = t.reshape(nc_lc, -1).mean(dim=-1) if t.shape[-1] != nc_lc else t
+                            return (v * _land_dens_inv) if (scale_land and t.shape[-1] != nc_lc) else v
+                        sample["c_veg"] = _lc_cm(lc_s.c_leaf + lc_s.c_wood + lc_s.c_root, scale_land=True)
+                        sample["c_soil"] = _lc_cm(lc_s.c_lit_fast + lc_s.c_lit_slow + lc_s.c_soil.sum(dim=0), scale_land=True)
+                        sample["npp_land"] = _lc_cm(lc_s.npp_kgc_m2s, scale_land=True)
+                        sample["ra_land"] = _lc_cm(lc_s.ra_kgc_m2s, scale_land=True)
+                        sample["rh_land"] = _lc_cm(lc_s.rh_kgc_m2s, scale_land=True)
+                        sample["nbp_land"] = _lc_cm(lc_s.nbp_kgc_m2s, scale_land=True)
                         if lc_s.n_leaf is not None and lc_s.n_wood is not None and lc_s.n_root is not None:
                             sample["n_veg"] = _lc_cm(lc_s.n_leaf + lc_s.n_wood + lc_s.n_root)
                         if lc_s.n_soil is not None and lc_s.n_lit_fast is not None and lc_s.n_lit_slow is not None:

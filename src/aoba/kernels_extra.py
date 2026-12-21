@@ -2859,8 +2859,11 @@ kernel void crm_mynn_col(
             float inv_lb = 0.0f;
             if (n2_init > 1.0e-8f) {
                 float n_bv = sqrt(n2_init);
+                float b_rad_g = b_rad / (1.0f + clamp(n2_init * (1.0f / 1.5e-4f), 0.0f, 10.0f));
+                float b_eff_loc = max(sfc_buoy + b_rad_g, 0.0f);
+                float q_conv_loc = (b_eff_loc > 0.0f) ? exp2((1.0f / 3.0f) * log2(b_eff_loc * l_t_col)) : 0.0f;
                 float lb_base = q_int / n_bv;
-                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
+                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv_loc / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
                 inv_lb = 1.0f / max(lb, 1.0f);
             }
 
@@ -7646,10 +7649,17 @@ kernel void lgt_extract_feat_col(
     float th_e_low = thm_low + lv_over_cp * qv_low;
     float cape_proxy = clamp((th_e_low - th_mid) * (1.0f / 30.0f), 0.0f, 4.0f);
     float ccd_proxy = clamp(z_ctop - z_frz, 0.0f, 16.0f);
+    // Surface LCL height [km] & CBL convective velocity proxy (Espy/Bolton formula)
+    float p0_pa = max(rho_s[c] * (rd_over_pref * 1.0e5f) * t_sfc * (1.0f + rv_over_rd * qv_low), 1000.0f);
+    float es0_pa = 611.2f * exp(clamp(17.67f * (t_sfc - t_frz) / max(t_sfc - 29.65f, 20.0f), -25.0f, 12.0f));
+    float e0_pa = p0_pa * qv_low / (0.622f + 0.378f * qv_low);
+    float rh0_c = clamp(e0_pa / max(es0_pa, 1.0f), 0.05f, 1.0f);
+    float z_lcl_km = clamp(0.125f * (t_sfc * t_sfc / 5420.0f) * (-log(rh0_c)), 0.0f, 6.0f);
+    float w_star_cbl = pow(1000.0f * max(buoy_sfc[c], 0.0f), 1.0f / 3.0f);
 
     float fv[15];
     fv[0]  = aoba_log1p_f(rain_mm);
-    fv[1]  = aoba_log1p_f(snow_mm);
+    fv[1]  = clamp(z_lcl_km * (1.0f / 3.0f), 0.0f, 2.5f);
     fv[2]  = aoba_log1p_f(cwp * 10.0f);
     fv[3]  = aoba_log1p_f(iwp * 10.0f);
     fv[4]  = aoba_log1p_f(mix_iwp * 10.0f);
@@ -7660,7 +7670,7 @@ kernel void lgt_extract_feat_col(
     fv[9]  = clamp(z_frz * (1.0f / 6.0f), 0.0f, 3.0f);
     fv[10] = clamp(z_ctop * (1.0f / 16.0f), 0.0f, 2.0f);
     fv[11] = clamp(ccd_proxy * (1.0f / 12.0f), 0.0f, 2.0f);
-    fv[12] = clamp(buoy_sfc[c] * 20.0f, -2.0f, 4.0f);
+    fv[12] = clamp((w_star_cbl + ((cape_proxy > 0.05f) ? (0.35f * z_lcl_km) : 0.0f)) * (1.0f / 2.5f), 0.0f, 3.0f);
     fv[13] = aoba_log1p_f(max((rain_mm + snow_mm) * mix_iwp * 10.0f, 0.0f));
     fv[14] = aoba_log1p_f(max(ccn_cell[c], 0.0f) * (1.0f / 5.0e7f));
 
@@ -7671,11 +7681,21 @@ kernel void lgt_extract_feat_col(
         else if (isinf(x)) x = (x > 0.0f) ? 5.0f : -5.0f;
         feats_out[o + j] = x;
     }
-    bool cg = (mix_lwc > 0.005f)
-           && ((cape_proxy > 0.03f) || ((z_frz > 1.0f) && (mix_lwc > 0.015f)))
-           && (((mix_iwp > 0.015f) && ((rain_mm + snow_mm) > 1.5f))
-               || ((mix_iwp > 0.05f) && (ccd_proxy > 2.5f)));
-    gate_out[c] = cg ? 1.0f : 0.0f;
+    bool cg = (mix_lwc > 0.010f)
+           && ((cape_proxy > 0.12f) || ((w_star_cbl > 1.10f) && (mix_iwp > 0.09f) && (mix_lwc > 0.04f)))
+           && (z_frz > 1.2f)
+           && (ccd_proxy > 3.0f)
+           && ((w_star_cbl > 0.60f) || ((cape_proxy > 0.33f) && (mix_lwc > 0.028f) && (mix_iwp > 0.060f) && (ccd_proxy > 4.5f)))
+           && (((mix_iwp > 0.025f) && ((rain_mm + snow_mm) > 2.5f))
+               || ((mix_iwp > 0.080f) && (ccd_proxy > 4.5f)));
+    float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 2.55e8f);
+    float x_ccn_g2 = x_ccn_g * x_ccn_g;
+    float x_ccn_g4 = x_ccn_g2 * x_ccn_g2;
+    float f_ccn_g = x_ccn_g4 / (1.0f + x_ccn_g4);
+    float f_lcl_g = clamp((z_lcl_km - 0.72f) * (1.0f / 0.85f), 0.0f, 1.0f);
+    float f_cbl_g = clamp((w_star_cbl - 0.75f) * (1.0f / 0.85f), 0.0f, 1.0f);
+    float f_riming_env = clamp(0.025f + 0.975f * (f_ccn_g * (0.15f + 0.85f * f_lcl_g) + 0.35f * f_lcl_g * f_cbl_g), 0.025f, 1.0f);
+    gate_out[c] = cg ? f_riming_env : 0.0f;
 }
 
 // 4. Fused Post-CRM Lowest-Level Meteorology, Priestley-Taylor PET & Daily Accumulators
@@ -8128,7 +8148,7 @@ kernel void surface_land_pre_newton_elem(
         }
         float ln10 = 2.30258509f;
         float por_min = clamp(0.489f - 0.126f * fs0, 0.32f, 0.55f);
-        float b_min = clamp(2.91f + 15.9f * fc0, 2.5f, 18.0f);
+        float b_min = clamp(2.91f + 11.5f * fc0, 2.5f, 14.0f);
         float psi_min = -0.01f * exp((1.88f - 1.31f * fs0) * ln10);
         float rho_d = 2700.0f * (1.0f - por_min);
         float f_joh = (0.135f * rho_d + 64.7f) / (2700.0f - 0.947f * rho_d);
@@ -8561,7 +8581,7 @@ kernel void root_zone_water_5layer_col(
                     fc *= sc_f;
                 }
                 por_m = clamp(0.489f - 0.126f * fs, 0.32f, 0.55f);
-                b_m = clamp(2.91f + 15.9f * fc, 2.5f, 18.0f);
+                b_m = clamp(2.91f + 11.5f * fc, 2.5f, 14.0f);
                 psi_abs_k = 0.01f * exp((1.88f - 1.31f * fs) * ln10);
             }
             float fo = has_org ? clamp(f_org_in[k * n + i], 0.0f, 0.85f) : 0.0f;
@@ -8569,7 +8589,7 @@ kernel void root_zone_water_5layer_col(
             float b_k = (1.0f - fo) * b_m + fo * 2.7f;
             float inv_bk = 1.0f / b_k;
             float fc_k = por_k * pow(psi_abs_k / 3.3f, inv_bk);
-            float wp_k = por_k * pow(psi_abs_k / 150.0f, inv_bk);
+            float wp_k = por_k * pow(psi_abs_k / 250.0f, inv_bk);
             theta_wp_k[k] = wp_k;
             paw_num += c_buf[k] * (fc_k - wp_k);
         }
@@ -8695,7 +8715,7 @@ kernel void soil_hydro_5layer_col(
                 fc *= sc_f;
             }
             por_m = clamp(0.489f - 0.126f * fs, 0.32f, 0.55f);
-            b_m = clamp(2.91f + 15.9f * fc, 2.5f, 18.0f);
+            b_m = clamp(2.91f + 11.5f * fc, 2.5f, 14.0f);
             psi_m = -0.01f * exp((1.88f - 1.31f * fs) * ln10);
             ks_m = 7.0556e-6f * exp((-0.884f + 1.53f * fs) * ln10);
         }
@@ -8730,7 +8750,7 @@ kernel void soil_hydro_5layer_col(
             float s_fck = pow(psi_abs_k / 3.3f, inv_bk);
             s_fc_k[k] = s_fck;
             float fc_k = por_k[k] * s_fck;
-            float wp_k = por_k[k] * pow(psi_abs_k / 150.0f, inv_bk);
+            float wp_k = por_k[k] * pow(psi_abs_k / 250.0f, inv_bk);
             theta_wp_k[k] = wp_k;
             paw_num += dz[k] * (fc_k - wp_k);
             fc_4 = fc_k;
@@ -9624,8 +9644,11 @@ kernel void crm_mynn_col_128(
             float inv_lb = 0.0f;
             if (n2_init > 1.0e-8f) {
                 float n_bv = sqrt(n2_init);
+                float b_rad_g = b_rad / (1.0f + clamp(n2_init * (1.0f / 1.5e-4f), 0.0f, 10.0f));
+                float b_eff_loc = max(sfc_buoy + b_rad_g, 0.0f);
+                float q_conv_loc = (b_eff_loc > 0.0f) ? exp2((1.0f / 3.0f) * log2(b_eff_loc * l_t_col)) : 0.0f;
                 float lb_base = q_int / n_bv;
-                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
+                float lb = (zeta < 0.0f) ? ((1.0f + 5.0f * sqrt(q_conv_loc / max(l_t_col * n_bv, 1.0e-6f))) * lb_base) : lb_base;
                 inv_lb = 1.0f / max(lb, 1.0f);
             }
 
@@ -13458,7 +13481,7 @@ kernel void crm_pool_post_apply_mean_tg(
             srv += rv * qvv;
             src += rv * qcv;
             sri += rv * qiv;
-            sfcl += ((qcv + qiv) > 1.0e-6f) ? 1.0f : 0.0f;
+            sfcl += clamp(((qcv + qiv) - 2.0e-7f) / 2.8e-6f, 0.0f, 1.0f);
             su += uv;
             sv += vv;
         }

@@ -53,13 +53,13 @@ _NGWD_EFF_CACHE: dict[tuple[str, int, torch.dtype, tuple[float, ...]], torch.Ten
 # Flow-dependent non-orographic GWD global parameters (synchronized via `[gravity_wave]` in TOML)
 NGWD_FRONT_THRESH: float = 1.25e-15    # 0.045 K^2 (100 km)^-2 h^-1 [K^2 m^-2 s^-1] (Richter et al., 2010)
 NGWD_FRONT_LAUNCH_HPA: float = 600.0   # Reference steering pressure for frontogenesis [hPa]
-NGWD_FRONT_TAU0: float = 2.2e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
-NGWD_FRONT_CW: float = 30.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
-NGWD_FRONT_EFF: float = 0.68           # Frontal intermittency efficiency effgw_front [-]
+NGWD_FRONT_TAU0: float = 2.5e-3        # Baseline frontal launch stress tau_bgnd [Pa] (Richter et al., 2010)
+NGWD_FRONT_CW: float = 34.0            # Frontal Gaussian phase-speed width c_w [m s^-1]
+NGWD_FRONT_EFF: float = 0.70           # Frontal intermittency efficiency effgw_front [-]
 
-NGWD_CONV_TAU0: float = 2.0e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
-NGWD_CONV_QREF: float = 2.0e-4         # Reference peak convective heating rate (~17.3 K d^-1) [K s^-1]
-NGWD_CONV_EFF: float = 0.25            # Convective intermittency efficiency effgw_beres [-]
+NGWD_CONV_TAU0: float = 2.4e-3         # Reference convective peak launch stress [Pa] (Beres et al., 2005)
+NGWD_CONV_QREF: float = 1.4e-4         # Reference peak convective heating rate (~12.1 K d^-1) [K s^-1]
+NGWD_CONV_EFF: float = 0.30            # Convective intermittency efficiency effgw_beres [-]
 
 NGWD_WAVELENGTH_M: float = 2.0e5       # Representative horizontal wavelength lambda_h [m] (200 km)
 NGWD_CMAX: float = 80.0                # Maximum discrete phase speed |c_max| [m s^-1]
@@ -214,7 +214,7 @@ def _propagate_spectral_batched(
     sat_prefac = 0.5 * k_h * inv_nb
     sat_base_all = sat_prefac * (rho_w_all / n_w_all).view(1, nz, 1, n_cells)  # [1, Nz, 1, N_cells]
     eff_view = effgw_b.view(n_axes, 1, 1)
-    inv_cds = 1.0 / 26.0
+    inv_cds = 1.0 / 24.0
 
     c_min_crit = 2.0
     inv_2dt = 0.5 / max(dt, 1.0)
@@ -309,7 +309,7 @@ def compute_nonorographic_gwd(
     dz_c: torch.Tensor,
     q_conv_c: torch.Tensor | None,
     dt: float,
-    n_phase_bins: int = 17,
+    n_phase_bins: int = 23,
     q_v: torch.Tensor | None = None,
     q_c: torch.Tensor | None = None,
     q_i: torch.Tensor | None = None,
@@ -430,7 +430,7 @@ def _compute_nonorographic_gwd_impl(
     dz_c: torch.Tensor,
     q_conv_c: torch.Tensor | None,
     dt: float,
-    n_phase_bins: int = 17,
+    n_phase_bins: int = 23,
     q_v: torch.Tensor | None = None,
     q_c: torch.Tensor | None = None,
     q_i: torch.Tensor | None = None,
@@ -487,7 +487,7 @@ def _compute_nonorographic_gwd_impl(
     if dx_mean is None:
         dx_mean = float(mesh.dc_edge.mean().item())
         setattr(mesh, "_dc_edge_mean_m", dx_mean)
-    r_ng = max(float(dx_mean), 1.0) / 50000.0
+    r_ng = max(float(dx_mean), 1.0) / 25000.0
     f_gw_ng = (r_ng * r_ng) / (1.0 + r_ng * r_ng)
     front_tau0_eff = NGWD_FRONT_TAU0 * f_gw_ng
     conv_tau0_eff = NGWD_CONV_TAU0 * f_gw_ng
@@ -557,7 +557,7 @@ def _compute_nonorographic_gwd_impl(
 
         cw = max(NGWD_FRONT_CW, 5.0)
         c_rel = c_bins.unsqueeze(1) - spd_fr.unsqueeze(0)
-        gauss = torch.exp(-((c_bins.unsqueeze(1) / cw) ** 2)).expand_as(c_rel)
+        gauss = torch.exp(-((c_rel / cw) ** 2))
         gauss = torch.where(torch.abs(c_rel) > 2.0, gauss, torch.zeros_like(gauss))
         norm_g = torch.clamp(gauss.sum(dim=0, keepdim=True), min=1.0e-6)
         tau_fr_m = (front_tau0_eff * fr_active).unsqueeze(0) * (gauss / norm_g)
@@ -573,7 +573,7 @@ def _compute_nonorographic_gwd_impl(
         # with zero latitude/geographic tables, closing the winter mesospheric polar-night jet.
         for axis_bg, u_bg_src in ((u_cell, u_fr), (v_cell, v_fr)):
             c_rel_bg = c_bins.unsqueeze(1) - u_bg_src.unsqueeze(0)
-            g_bg = torch.exp(-((c_bins.unsqueeze(1) / cw) ** 2)).expand_as(c_rel_bg)
+            g_bg = torch.exp(-((c_rel_bg / cw) ** 2))
             g_bg = torch.where(torch.abs(c_rel_bg) > 2.0, g_bg, torch.zeros_like(g_bg))
             norm_bg = torch.clamp(g_bg.sum(dim=0, keepdim=True), min=1.0e-6)
             tau_bg_m = front_tau0_eff * (g_bg / norm_bg)
@@ -582,7 +582,7 @@ def _compute_nonorographic_gwd_impl(
             tau_list.append(tau_bg_m)
             k_launch_list.append(k_fr_idx)
             u_src_list.append(u_bg_src)
-            eff_list.append(0.30 * NGWD_FRONT_EFF)
+            eff_list.append(0.22 * NGWD_FRONT_EFF)
 
     if use_conv:
         assert q_conv_c is not None
@@ -604,7 +604,7 @@ def _compute_nonorographic_gwd_impl(
         n_c_pad = torch.cat([n_int, n_int[-1:]], dim=0)
         n_h = torch.clamp((w_q * n_c_pad).sum(dim=0) / w_q_sum, min=8.0e-3, max=2.5e-2)
 
-        sigma_c = torch.clamp(n_h * h_depth / math.pi, min=10.0, max=60.0)
+        sigma_c = torch.clamp(0.60 * n_h * h_depth / math.pi, min=10.0, max=36.0)
         q_amp = torch.clamp(q_max / max(NGWD_CONV_QREF, 1.0e-8), max=4.0) ** 2
         tau_scale = torch.where(has_conv, conv_tau0_eff * q_amp, torch.zeros_like(q_max))
 

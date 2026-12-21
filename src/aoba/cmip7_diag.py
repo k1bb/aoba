@@ -383,15 +383,38 @@ def sample_cmip7_fields(
     # Column water vapor & cloud paths + CRM subcolumn cloud fraction
     dz_4 = atmos.dz_c[:, :, None, None]
     prw = (atmos.rho_d * atmos.q_v * atmos.dz_c).sum(dim=0)
-    lwp_sub = (crm.rho_d * crm.q_c * dz_4).sum(dim=0)
-    qs_4 = getattr(crm, "q_s", None)
-    if qs_4 is None:
-        qs_4 = torch.where(temp_c[:, :, None, None] < 263.15, crm.q_p, torch.zeros_like(crm.q_p))
+    lwp_4 = crm.rho_d * crm.q_c * dz_4
+    lwp_sub = lwp_4.sum(dim=0)
+    qs_4_raw = getattr(crm, "q_s", None)
+    qs_4 = (
+        qs_4_raw
+        if qs_4_raw is not None
+        else torch.where(temp_c[: lwp_4.shape[0], :, None, None] < 263.15, crm.q_p, torch.zeros_like(crm.q_p))
+    )
     iwp_sub = (crm.rho_d * (crm.q_i + 0.5 * qs_4) * dz_4).sum(dim=0)
     clwvi = (lwp_sub + iwp_sub).reshape(nc, -1).mean(dim=-1)
     clivi = iwp_sub.reshape(nc, -1).mean(dim=-1)
-    # COSP ISCCP/MODIS optical-depth threshold tau ~ 0.30 (~2.0 g m^-2 condensate path; Bodas-Salcedo et al., 2011)
-    clt = (((lwp_sub + iwp_sub) > 2.0e-3).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
+    # COSP ISCCP/MODIS/GOCCP visible optical-depth threshold tau > 0.30 with r_e,ice = 60 um (27.3 m^2/kg)
+    tau_4 = 150.0 * lwp_4 + 27.3 * (crm.rho_d * crm.q_i * dz_4) + 6.5 * (crm.rho_d * qs_4 * dz_4)
+    if tau_4.shape[2] * tau_4.shape[3] == 1 and "f_cld" in rc:
+        f_cld_2 = torch.clamp(rc["f_cld"][: tau_4.shape[0]], 0.0, 1.0)
+        tau_in_2 = torch.where(f_cld_2 > 1.0e-4, tau_4[:, :, 0, 0] / torch.clamp(f_cld_2, min=1.0e-4), torch.zeros_like(f_cld_2))
+        n_cosp = 20
+        c_acc = torch.zeros(nc, device=tas.device, dtype=tas.dtype)
+        for i_sc in range(n_cosp):
+            r_cur = torch.full_like(f_cld_2[0], (i_sc + 0.5) / float(n_cosp))
+            tau_abv = torch.zeros_like(c_acc)
+            f_prev = torch.zeros_like(c_acc)
+            for k_sc in range(int(f_cld_2.shape[0]) - 1, -1, -1):
+                f_k = f_cld_2[k_sc]
+                r_ind = torch.frac(r_cur + 0.61803399 * float(k_sc + 1))
+                r_cur = torch.where(f_k <= f_prev, r_cur, torch.where(r_cur <= f_prev, r_cur, r_ind))
+                tau_abv = tau_abv + (r_cur < f_k).to(tas.dtype) * tau_in_2[k_sc]
+                f_prev = f_k
+            c_acc = c_acc + (tau_abv > 0.30).to(tas.dtype)
+        clt = c_acc * (100.0 / float(n_cosp))
+    else:
+        clt = ((tau_4.sum(dim=0) > 0.30).to(tas.dtype).reshape(nc, -1).mean(dim=-1)) * 100.0
 
     # Precipitation (total, convective from strong CRM updraft subcolumns, snowfall)
     rain = rc.get("rain", torch.zeros_like(tas))
