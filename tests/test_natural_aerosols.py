@@ -106,6 +106,43 @@ def test_hygroscopic_optics_fire_plume_and_two_mode_dust() -> None:
     print("  [PASS] Hygroscopic f(RH), Byram fire plume lofting (CPU/MPS parity), & 2-mode fine/coarse dust")
 
 
+def _mix_only_column(dz_m: float, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return layer-center heights and SO4 / fine-dust column mass per layer after 2 days of emission, 0-6 km."""
+    nz, nc = int(round(6000.0 / dz_m)), 2
+    dz = torch.full((nz, nc), dz_m, dtype=torch.float32, device=dev)
+    z_c = torch.cumsum(dz, dim=0) - 0.5 * dz
+    rho = 1.2 * torch.exp(-z_c / 8500.0)
+    zero, one = torch.zeros(nc, device=dev), torch.ones(nc, device=dev)
+    aero = init_natural_aerosol_state(nz, nc, dev)
+    q_f, q_c = torch.zeros_like(rho), torch.zeros_like(rho)
+    for _ in range(240):
+        step_natural_aerosols_column(
+            aero, rho, dz, torch.full((nc,), SURF_LAND, device=dev), 290.0 * one, 5.0 * one, zero, zero, dt=720.0,
+            u_star_cell=0.6 * one, anthro_so4_kg_m2s=1.0e-11 * one, enable_natural_sources=False,
+        )
+        q_f, q_c, _ = step_dust_two_mode_column(q_f, q_c, rho, dz, z_c, 1.0e-10 * one, zero, 0.6 * one, 720.0)
+    m = rho * dz
+    return z_c[:, 0].cpu(), (m * aero.q_so4)[:, 0].cpu(), (m * q_f)[:, 0].cpu()
+
+
+def test_pbl_mixing_depth_does_not_depend_on_layer_thickness() -> None:
+    """Aerosol (1.2 km) and dust (2.4 km when gusty) mixing must reach the same height on 60 m and 240 m layers."""
+    def frac_above(z: torch.Tensor, m: torch.Tensor, h: float) -> float:
+        return float(m[z > h].sum() / m.sum())
+
+    devs = [torch.device("cpu")] + ([torch.device("cuda")] if torch.cuda.is_available() else [])
+    fine = {d.type: _mix_only_column(60.0, d) for d in devs}
+    z_f, so4_f, dust_f = fine["cpu"]
+    z_g, so4_g, dust_g = _mix_only_column(240.0, torch.device("cpu"))
+    # A fixed count of 6 (aerosols) or 10 (dust) thin layers left nothing above 420 m or 660 m
+    assert abs(frac_above(z_f, so4_f, 720.0) - frac_above(z_g, so4_g, 720.0)) < 0.05
+    assert abs(frac_above(z_f, dust_f, 1200.0) - frac_above(z_g, dust_g, 1200.0)) < 0.05
+    assert frac_above(z_f, so4_f, 720.0) > 0.15 and frac_above(z_f, dust_f, 1200.0) > 0.15
+    if "cuda" in fine:
+        for ref, gpu in zip(fine["cpu"][1:], fine["cuda"][1:]):
+            assert float((ref - gpu).abs().max() / ref.abs().max()) < 1.0e-5
+
+
 def test_natural_aerosols_physics_and_full_group_a_coupled() -> None:
     dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
@@ -153,5 +190,6 @@ def test_natural_aerosols_physics_and_full_group_a_coupled() -> None:
 if __name__ == "__main__":
     print("Running A5 Natural Aerosols & Full Group A (A1-A6) Integration tests...")
     test_hygroscopic_optics_fire_plume_and_two_mode_dust()
+    test_pbl_mixing_depth_does_not_depend_on_layer_thickness()
     test_natural_aerosols_physics_and_full_group_a_coupled()
     print("ALL A5 NATURAL AEROSOLS & FULL GROUP A TESTS PASSED!")

@@ -36,6 +36,7 @@ from aoba.kernels import (
     dispatch_natural_aerosol_4sp_metal,
     get_active_gpu_backend,
 )
+from aoba.dust import mix_column_implicit_
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
@@ -499,28 +500,21 @@ def _step_single_aerosol_column(
     else:
         q_cur[0] = q_cur[0] + (dt * emis_pos) / m_k[0]
 
-    # 2. Mass-conserving PBL turbulent mixing across lowest ~1.2 km (matches dust.py)
-    n_mix = min(6, nz - 1)
-    if n_mix > 0:
-        h_pbl = 1200.0
-        u_st = torch.clamp(u_star_cell, min=0.05)
-        z_rel = [0.5 * dz_c[0]]
-        for k in range(1, n_mix + 1):
-            z_rel.append(z_rel[-1] + 0.5 * (dz_c[k - 1] + dz_c[k]))
-        for k in range(n_mix):
-            z_int = 0.5 * (z_rel[k] + z_rel[k + 1])
-            k_z = torch.where(
-                z_int < h_pbl,
-                0.4 * u_st * z_int * ((1.0 - z_int / h_pbl) ** 2),
-                torch.zeros_like(z_int),
-            )
-            dz_int = torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0)
-            rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
-            exch = (dt * rho_int * k_z) / dz_int
-            frac = exch / (1.0 + exch * (1.0 / m_k[k] + 1.0 / m_k[k + 1]))
-            dq_flux = frac * (q_cur[k] - q_cur[k + 1])
-            q_cur[k] = q_cur[k] - dq_flux / m_k[k]
-            q_cur[k + 1] = q_cur[k + 1] + dq_flux / m_k[k + 1]
+    # 2. Implicit PBL turbulent mixing over every interface below 1.2 km, whatever the layer thickness
+    h_pbl = 1200.0
+    u_st = torch.clamp(u_star_cell, min=0.05)
+    exch: list[torch.Tensor] = []
+    z_lo = 0.5 * dz_c[0]
+    for k in range(nz - 1):
+        z_up = z_lo + 0.5 * (dz_c[k] + dz_c[k + 1])
+        z_int = 0.5 * (z_lo + z_up)
+        z_lo = z_up
+        if z_int.device.type == "cpu" and bool((z_int >= h_pbl).all()):
+            break
+        k_z = 0.4 * u_st * z_int * torch.clamp(1.0 - z_int / h_pbl, min=0.0) ** 2
+        rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
+        exch.append((dt * rho_int * k_z) / torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0))
+    mix_column_implicit_(q_cur, m_k, exch)
 
     # 3. Top-down implicit gravitational settling + surface dry deposition (unconditionally stable)
     flux_above = torch.zeros_like(q_cur[0])
@@ -627,7 +621,6 @@ def step_natural_aerosols_column(
         and get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda")
         and not aero.q_ss.requires_grad
     )
-    bc_col_before = None if use_fused_bc_arg00 else (mass_c_pre * q_bc_pre).sum(dim=0)
     u_st = (
         torch.clamp(u_star_cell, min=0.05)
         if u_star_cell is not None
@@ -734,7 +727,6 @@ def step_natural_aerosols_column(
         aero.inp_bc_3d = inp_bc_out
         return
 
-    assert bc_col_before is not None
     nz_a = int(rho_d.shape[0])
     z_top_l = torch.cumsum(dz_c, dim=0)
     z_bot_l = z_top_l - dz_c
@@ -772,8 +764,9 @@ def step_natural_aerosols_column(
     aero.f_bc_phil = torch.clamp(f_bc_dil + alpha_age_bc * (1.0 - f_bc_dil), 0.0, 1.0)
 
     # Exact column-conserved BC wet+dry deposition flux [kg BC m^-2 s^-1] for snow/sea-ice darkening
-    bc_col_after = (mass_c_pre * torch.clamp(aero.q_bc, min=0.0)).sum(dim=0)
-    aero.dep_bc_kgm2s = torch.clamp((bc_col_before + float(dt) * emis_bc - bc_col_after) / max(float(dt), 1.0), min=0.0)
+    # Summed per layer: the difference of two column sums loses the flux to float32 round-off
+    bc_loss = (mass_c_pre * (q_bc_pre - torch.clamp(aero.q_bc, min=0.0))).sum(dim=0)
+    aero.dep_bc_kgm2s = torch.clamp((bc_loss + float(dt) * emis_bc) / max(float(dt), 1.0), min=0.0)
 
     # Convert 3D aerosol mass concentrations -> ARG00 activated CCN [m^-3] and BC INP enhancement [-].
     # Restrict multimodal ARG00 vapor-competition evaluation to z_bot < 22 km (above 22 km, T < 235 K /
