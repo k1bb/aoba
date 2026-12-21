@@ -23,6 +23,7 @@
 
 > **AOBA 公式ポータル・Web 数式ドキュメント・オンライン ESM 教科書**: モデル公式ホームページ **[https://aoba-esm.dev](https://aoba-esm.dev)** にて、KaTeX 数式描画対応モデルドキュメントリーダー（**[https://aoba-esm.dev/docs/](https://aoba-esm.dev/docs/)**：`formulation` 等をブラウザ上で日英閲覧可能）および全 15 章の日本語教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』（**[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)**、原稿: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)）を公開しています。
 > **記述論文プレプリント**: AOBA の体系的モデル記述論文（プレプリント）は **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)** にて公開しています。
+> **🤖 AI 生成に関する明記と改善要望の歓迎**: **AOBA モデル本体**（全 Python ソースコード・252 個の融合 Metal/CUDA GPU カーネル・数理定式化仕様書）、**公式ホームページ（[https://aoba-esm.dev](https://aoba-esm.dev)）**、および**全 15 章オンライン ESM 教科書**は**すべて AI によって生成（AI-generated）**されています。バグ報告・数式や物理記述の誤りのご指摘・図版やドキュメントの改善要望・機能提案は **[GitHub Issues](https://github.com/k1bb/aoba/issues)** および **[Pull Requests](https://github.com/k1bb/aoba/pulls)** を通じて歓迎いたします。
 
 ## 主要アーキテクチャと機能
 
@@ -163,6 +164,12 @@ pytest tests/
   url     = {https://doi.org/10.21203/rs.3.rs-12146859/v1}
 }
 ```
+
+## AI 生成に関する明記と改善要望（コントリビューション）
+
+本リポジトリの **AOBA モデル本体**（ソースコード・GPU カーネル・数理定式化ドキュメント群）、**公式ホームページ（[https://aoba-esm.dev](https://aoba-esm.dev)）**、および**オンライン教科書（[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)）**は、すべて AI によって生成されています。
+
+物理過程・数式導出・数値スキームの誤りのご指摘、図版や解説の改善要望、バグ報告、および新機能のご提案を歓迎しております。**[GitHub Issues](https://github.com/k1bb/aoba/issues)** での起票、**[Pull Requests](https://github.com/k1bb/aoba/pulls)** の送信、またはオンライン教科書右上の「📝 改善要望」トレイからの Issue 送信をぜひご活用ください。
 
 ## ライセンス
 

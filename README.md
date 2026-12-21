@@ -23,6 +23,7 @@
 
 > **Official AOBA Portal, KaTeX Documentation Reader & Online ESM Textbook**: The official bilingual AOBA homepage at **[https://aoba-esm.dev](https://aoba-esm.dev)** hosts both the KaTeX-rendered Model Documentation Reader (**[https://aoba-esm.dev/docs/](https://aoba-esm.dev/docs/)** for `formulation` and technical specs in EN/JA) and the 15-chapter first-principles Japanese ESM textbook (*地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装*) at **[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)** (source: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)).
 > **Model Description Preprint**: A comprehensive technical description of AOBA is available as a preprint at **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)**.
+> **🤖 AI-Generated Disclosure & Feedback Welcome**: The **AOBA model itself** (entire Python codebase, all 252 fused Metal/CUDA GPU kernels, and mathematical formulation specifications), the **official website ([https://aoba-esm.dev](https://aoba-esm.dev))**, and the **15-chapter online ESM textbook** are **100% AI-generated**. Bug reports, equation or physics corrections, figure/documentation improvements, and feature requests are warmly welcomed via **[GitHub Issues](https://github.com/k1bb/aoba/issues)** and **[Pull Requests](https://github.com/k1bb/aoba/pulls)**.
 
 ## Core Design Principles
 
@@ -163,6 +164,12 @@ pytest tests/
   url     = {https://doi.org/10.21203/rs.3.rs-12146859/v1}
 }
 ```
+
+## AI-Generated Provenance & Feedback via GitHub
+
+The **AOBA model** (Python codebase, fused Metal/CUDA GPU kernels, and mathematical formulation documents), the **official website ([https://aoba-esm.dev](https://aoba-esm.dev))**, and the **online ESM textbook ([https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/))** are entirely AI-generated.
+
+Community feedback—including bug reports, equation or physics corrections, figure/documentation improvements, and feature requests—is warmly welcomed through **[GitHub Issues](https://github.com/k1bb/aoba/issues)** and **[Pull Requests](https://github.com/k1bb/aoba/pulls)** (as well as the built-in feedback tray inside the online textbook).
 
 ## License
 

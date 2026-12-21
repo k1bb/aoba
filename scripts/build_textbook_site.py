@@ -334,6 +334,8 @@ def enhance_html_structure(body_html: str):
         cls = "callout"
         if "本書のねらい" in inner or "本書の構成" in inner:
             cls = "callout callout-preface"
+        elif "AI 生成に関する明記" in inner:
+            cls = "callout callout-ai-notice"
         elif "式の読み解き" in inner or "式の構造と記号" in inner or "記号と各項の意味" in inner:
             cls = "callout callout-eqnote"
         elif "要点" in inner or "物理的要点" in inner or "基礎解説" in inner:
@@ -3614,6 +3616,10 @@ APP_JS_TEMPLATE = r"""
     if (btnOpenRefs) btnOpenRefs.addEventListener("click", () => toggleAssistDrawer(true, "refs"));
     const btnOpenFb = document.getElementById("btnTopOpenFb");
     if (btnOpenFb) btnOpenFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
+    const btnBannerFb = document.getElementById("btnBannerOpenFb");
+    if (btnBannerFb) btnBannerFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
+    const btnFooterFb = document.getElementById("btnFooterOpenFb");
+    if (btnFooterFb) btnFooterFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
     const btnFull = document.getElementById("btnTopFullMode");
     if (btnFull) btnFull.addEventListener("click", () => toggleFullBookMode());
     const btnConstColor = document.getElementById("btnTopToggleConstColor");
@@ -5754,7 +5760,9 @@ def build_html_document(
     ref_count: int = 0,
     favicon_href: str = "assets/aoba_icon.svg",
     portal_nav_html: str = "",
+    github_repo: str = "k1bb/aoba",
 ) -> str:
+    gh_base = f"{"https"}://github.com/{html.escape(github_repo)}"
     widget_html = (
         ASSISTANT_WIDGET_HTML
         .replace("__REFS_SIDEBAR_HTML__", refs_sidebar_html)
@@ -6220,6 +6228,87 @@ blockquote.callout-preface {{
   border: 1px solid #99f6e4;
   border-left: 5px solid #0f766e;
 }}
+blockquote.callout-ai-notice {{
+  background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 100%);
+  border: 1px solid #c7d2fe;
+  border-left: 5px solid #4f46e5;
+}}
+.tb-ai-provenance-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 0 0 14px;
+  padding: 9px 14px;
+  background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 100%);
+  border: 1px solid #c7d2fe;
+  border-left: 4px solid #4f46e5;
+  border-radius: 9px;
+  font-size: 0.79rem;
+  line-height: 1.55;
+  color: #1e293b;
+}}
+.tb-ai-main {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 420px;
+}}
+.tb-ai-badge {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #4f46e5;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.72rem;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}}
+.tb-ai-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}}
+.tb-ai-link, .tb-ai-btn {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-decoration: none;
+  color: #1e1b4b;
+  background: #ffffff;
+  border: 1px solid #a5b4fc;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}}
+.tb-ai-link:hover, .tb-ai-btn:hover {{
+  background: #e0e7ff;
+  border-color: #6366f1;
+}}
+.tb-ai-footer-note {{
+  margin-top: 24px;
+  padding: 12px 16px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: #475569;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
 blockquote.callout-secguide {{
   background: #f0fdfa;
   border: 1px solid #99f6e4;
@@ -6406,6 +6495,17 @@ tbody tr:hover {{ background: #f0fdfa; }}
 
   <main class="main-wrap">
     <article class="paper" id="paperArticle">
+      <div class="tb-ai-provenance-bar no-print" role="note" aria-label="AI生成に関する明記と改善要望の案内">
+        <div class="tb-ai-main">
+          <span class="tb-ai-badge">🤖 全AI生成 (モデル・HP・教科書)</span>
+          <span><strong>AOBA モデル本体・公式 HP・本教科書（全 15 章・図版・シミュレータ）はすべて AI 生成</strong>です。誤りの指摘や改善要望は GitHub で歓迎しています。</span>
+        </div>
+        <div class="tb-ai-actions">
+          <button type="button" class="tb-ai-btn" id="btnBannerOpenFb" title="該当箇所を選んで GitHub Issue として改善要望を送信">📝 改善要望トレイ</button>
+          <a class="tb-ai-link" href="{gh_base}/issues" target="_blank" rel="noopener noreferrer">GitHub Issues ↗</a>
+          <a class="tb-ai-link" href="{gh_base}/pulls" target="_blank" rel="noopener noreferrer">PRs ↗</a>
+        </div>
+      </div>
       <div class="const-legend-bar no-print" id="constLegendBar">
         <span class="const-legend-label">数式・表の定数区分：</span>
         <span class="const-badge univ" title="自然界の基本法則や純物質物性により定まり変更できない物理量">普遍物理定数（変更不可）</span>
@@ -6418,6 +6518,13 @@ tbody tr:hover {{ background: #f0fdfa; }}
       {chapter_pager_top_html}
       <div id="chapterMount">{initial_chapter_html}</div>
       {chapter_pager_bottom_html}
+      <div class="tb-ai-footer-note no-print">
+        <span>🤖 <strong>AI-Generated Project</strong>: AOBA モデル本体・公式ホームページ・本教科書はすべて AI によって生成されています。数式・記述・図版の改善要望は GitHub を通じて歓迎いたします。</span>
+        <div class="tb-ai-actions">
+          <button type="button" class="tb-ai-btn" id="btnFooterOpenFb">📝 改善要望を送る</button>
+          <a class="tb-ai-link" href="{gh_base}/issues" target="_blank" rel="noopener noreferrer">GitHub Issues ↗</a>
+        </div>
+      </div>
     </article>
   </main>
 </div>
@@ -6724,6 +6831,7 @@ def main() -> None:
             "<script></script>",
             refs_sidebar_html=refs_sidebar_html,
             ref_count=ref_count,
+            github_repo=args.github_repo,
         )
         n_imgs = audit_html(full_book_check, structured_html, md_path.parent, check_no_inline_handlers=True)
 
@@ -6776,6 +6884,7 @@ def main() -> None:
             chapter_templates_html=chapter_templates_html,
             refs_sidebar_html=refs_sidebar_html,
             ref_count=ref_count,
+            github_repo=args.github_repo,
         )
         out_file.write_text(full_html, encoding="utf-8")
         print(
@@ -6903,6 +7012,7 @@ def main() -> None:
         ref_count=ref_count,
         favicon_href="../assets/aoba_icon.svg",
         portal_nav_html=portal_nav,
+        github_repo=args.github_repo,
     )
     n_imgs = audit_html(full_audit_doc, structured_html, tb_dir, check_no_inline_handlers=True)
 
@@ -6920,6 +7030,7 @@ def main() -> None:
         ref_count=ref_count,
         favicon_href="../assets/aoba_icon.svg",
         portal_nav_html=portal_nav,
+        github_repo=args.github_repo,
     )
 
     tb_index_path = tb_dir / "index.html"

@@ -997,6 +997,69 @@ body.serif-mode .paper {
   padding: 2px 8px;
   border-radius: 6px;
 }
+.doc-banner {
+  margin-bottom: 10px;
+}
+.doc-ai-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 22px;
+  background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 100%);
+  border: 1px solid #c7d2fe;
+  border-left: 4px solid #4f46e5;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: #1e293b;
+}
+.doc-ai-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 420px;
+}
+.doc-ai-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #4f46e5;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.72rem;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.doc-ai-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.doc-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-decoration: none;
+  color: #1e1b4b;
+  background: #ffffff;
+  border: 1px solid #a5b4fc;
+  transition: background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+.doc-ai-pill:hover {
+  background: #e0e7ff;
+  border-color: #6366f1;
+}
 
 .doc-loading {
   padding: 48px 16px;
@@ -1394,6 +1457,10 @@ DOCS_JS_TEMPLATE = r"""
       next_ch: "次の章 →",
       fold_summary: "文書冒頭・全体目次（クリックで展開）",
       page_title_suffix: " — AOBA モデルドキュメント",
+      ai_badge: "🤖 全AI生成 (モデル・HP・教科書)",
+      ai_notice: "AOBA モデル本体（コード・252 GPU カーネル・数理定式化仕様書）、本公式 HP、およびオンライン教科書はすべて AI 生成です。数式や記述の誤りの指摘・改善要望は GitHub から歓迎します。",
+      ai_issues: "📝 GitHub Issues (改善要望) ↗",
+      ai_prs: "🔧 Pull Requests ↗",
     },
     en: {
       nav_home: "🏠 Model Home",
@@ -1425,6 +1492,10 @@ DOCS_JS_TEMPLATE = r"""
       next_ch: "Next Chapter →",
       fold_summary: "Document Header & Full TOC (click to expand)",
       page_title_suffix: " — AOBA Model Documentation",
+      ai_badge: "🤖 100% AI-Generated (Model · Site · Textbook)",
+      ai_notice: "The AOBA model (codebase, 252 GPU kernels & formulation specs), this official website, and the online ESM textbook are entirely AI-generated. Bug reports, corrections, and improvement requests are warmly welcomed via GitHub.",
+      ai_issues: "📝 GitHub Issues ↗",
+      ai_prs: "🔧 Pull Requests ↗",
     },
   };
 
@@ -1486,6 +1557,10 @@ DOCS_JS_TEMPLATE = r"""
     setTxt("tocHeaderTitle", t.toc_title);
     setTxt("btnTocExpand", t.btn_expand);
     setTxt("btnTocCollapse", t.btn_collapse);
+    setTxt("docAiBadge", t.ai_badge);
+    setTxt("docAiNoticeText", t.ai_notice);
+    setTxt("docAiIssuesLink", t.ai_issues);
+    setTxt("docAiPrsLink", t.ai_prs);
 
     const navHome = document.getElementById("navHomeLink");
     if (navHome) navHome.setAttribute("href", "../?lang=" + currentLang);
@@ -2241,7 +2316,7 @@ DOCS_JS_TEMPLATE = r"""
 """
 
 
-def build_docs_index_html(css_ver: str, js_ver: str) -> str:
+def build_docs_index_html(css_ver: str, js_ver: str, github_repo: str = "k1bb/aoba") -> str:
     return f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -2325,7 +2400,17 @@ def build_docs_index_html(css_ver: str, js_ver: str) -> str:
           <span id="bannerDesc">KaTeX 数式レンダリング対応 Web ドキュメントリーダー</span>
           <span class="doc-lang-note" id="bannerLangNote" style="display:none;"></span>
         </div>
-        <a class="doc-gh-link" id="bannerGithubLink" href="{HTTPS}github.com/k1bb/aoba" target="_blank" rel="noopener">GitHub ↗</a>
+        <a class="doc-gh-link" id="bannerGithubLink" href="{HTTPS}github.com/{html.escape(github_repo)}" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+      <div class="doc-ai-notice no-print" role="note" aria-label="AI生成に関する明記と改善要望の案内">
+        <div class="doc-ai-main">
+          <span class="doc-ai-badge" id="docAiBadge">🤖 全AI生成 (モデル・HP・教科書)</span>
+          <span id="docAiNoticeText">AOBA モデル本体（コード・252 GPU カーネル・数理定式化仕様書）、本公式 HP、およびオンライン教科書はすべて AI 生成です。数式や記述の誤りの指摘・改善要望は GitHub から歓迎します。</span>
+        </div>
+        <div class="doc-ai-links">
+          <a class="doc-ai-pill" id="docAiIssuesLink" href="{HTTPS}github.com/{html.escape(github_repo)}/issues" target="_blank" rel="noopener">📝 GitHub Issues (改善要望) ↗</a>
+          <a class="doc-ai-pill" id="docAiPrsLink" href="{HTTPS}github.com/{html.escape(github_repo)}/pulls" target="_blank" rel="noopener">🔧 Pull Requests ↗</a>
+        </div>
       </div>
       <div id="docBodyMount">
         <div class="doc-loading">KaTeX レンダリング済みドキュメントを読み込み中...</div>
@@ -2512,6 +2597,7 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
 }
 .hero-kicker {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 0.78rem;
@@ -2519,9 +2605,87 @@ html[data-site-lang="en"] .lang-ja { display: none !important; }
   color: #5eead4;
   background: rgba(15, 118, 110, 0.24);
   border: 1px solid rgba(94, 234, 212, 0.34);
-  padding: 4px 12px;
+  padding: 5px 13px;
   border-radius: 999px;
   margin-bottom: 14px;
+}
+.ai-provenance-banner {
+  margin-top: 22px;
+  padding: 16px 20px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(30, 27, 75, 0.78) 0%, rgba(15, 23, 42, 0.88) 55%, rgba(19, 78, 74, 0.65) 100%);
+  border: 1px solid rgba(129, 140, 248, 0.45);
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.35);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+}
+.ai-provenance-body {
+  flex: 1 1 540px;
+  font-size: 0.88rem;
+  line-height: 1.68;
+  color: #e2e8f0;
+}
+.ai-provenance-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 5px;
+}
+.ai-provenance-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #ffffff;
+  background: linear-gradient(135deg, #4f46e5 0%, #0d9488 100%);
+  border: 1px solid rgba(165, 180, 252, 0.55);
+}
+.ai-provenance-title {
+  font-weight: 800;
+  font-size: 0.94rem;
+  color: #f8fafc;
+}
+.ai-provenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+}
+.btn-ai-gh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+  color: #f8fafc;
+  background: rgba(79, 70, 229, 0.35);
+  border: 1px solid rgba(165, 180, 252, 0.55);
+  transition: background 0.16s, transform 0.12s, border-color 0.16s;
+  white-space: nowrap;
+}
+.btn-ai-gh:hover {
+  background: rgba(99, 102, 241, 0.55);
+  border-color: #c7d2fe;
+  transform: translateY(-1px);
+}
+.btn-ai-gh.secondary {
+  background: rgba(15, 118, 110, 0.32);
+  border-color: rgba(94, 234, 212, 0.48);
+}
+.btn-ai-gh.secondary:hover {
+  background: rgba(20, 184, 166, 0.48);
+  border-color: #99f6e4;
 }
 .hero h1 {
   margin: 0 0 10px;
@@ -3319,8 +3483,8 @@ def build_portal_index_html(
     <div class="hero-top">
       <div>
         <div class="hero-kicker">
-          <span class="lang-ja">GPU ネイティブ個人用 人間–地球システムモデル · MIT License</span>
-          <span class="lang-en">GPU-Native Personal Human–Earth System Model · MIT License</span>
+          <span class="lang-ja">GPU ネイティブ個人用 人間–地球システムモデル · 🤖 モデル・HP・教科書すべて AI 生成 · MIT License</span>
+          <span class="lang-en">GPU-Native Personal Human–Earth System Model · 🤖 100% AI-Generated (Model · Site · Textbook) · MIT License</span>
         </div>
         <h1>
           <span class="hero-acronym">AOBA</span><br>
@@ -3405,6 +3569,34 @@ def build_portal_index_html(
           <span class="lang-ja">第一原理導出・対話型アニメ 17 基・ローカル Gemma 搭載教科書</span>
           <span class="lang-en">First-Principles Japanese ESM Textbook + 17 Live Simulators</span>
         </div>
+      </div>
+    </div>
+
+    <div class="ai-provenance-banner" role="note" aria-label="AI-generated project disclosure and GitHub feedback welcome">
+      <div class="ai-provenance-body">
+        <div class="ai-provenance-head">
+          <span class="ai-provenance-pill">🤖 100% AI-GENERATED</span>
+          <span class="ai-provenance-title">
+            <span class="lang-ja">AI 生成プロジェクトの明記と GitHub での改善要望・ご指摘の歓迎</span>
+            <span class="lang-en">Entirely AI-Generated Model, Website &amp; Textbook — Feedback Welcome on GitHub</span>
+          </span>
+        </div>
+        <span class="lang-ja">
+          <strong>AOBA モデル本体</strong>（全 Python ソースコード・252 個の融合 Metal/CUDA GPU カーネル・数理定式化仕様書）、<strong>本公式ホームページ（<code>aoba-esm.dev</code>）</strong>、および<strong>全 {len(toc_chapters)} 章オンライン ESM 教科書</strong>は、<strong>すべて AI によって生成</strong>されています。バグ報告・数式や物理記述の誤りのご指摘・図版やドキュメントの改善要望・機能提案は GitHub（Issues / Pull Requests、および教科書内蔵の「📝 改善要望」トレイ）を通じて心より歓迎いたします。
+        </span>
+        <span class="lang-en">
+          The <strong>AOBA model itself</strong> (entire Python codebase, all 252 fused Metal/CUDA GPU kernels, and mathematical formulation specs), <strong>this official website (<code>aoba-esm.dev</code>)</strong>, and the <strong>{len(toc_chapters)}-chapter online ESM textbook</strong> are <strong>100% AI-generated</strong>. Bug reports, equation or physics corrections, figure/documentation improvements, and feature requests are warmly welcomed via GitHub Issues &amp; Pull Requests (or the textbook’s built-in feedback tray).
+        </span>
+      </div>
+      <div class="ai-provenance-actions">
+        <a href="{html.escape(gh_url)}/issues" class="btn-ai-gh" target="_blank" rel="noopener">
+          <span class="lang-ja">📝 GitHub Issues（改善要望・報告）↗</span>
+          <span class="lang-en">📝 GitHub Issues (Feedback &amp; Bugs) ↗</span>
+        </a>
+        <a href="{html.escape(gh_url)}/pulls" class="btn-ai-gh secondary" target="_blank" rel="noopener">
+          <span class="lang-ja">🔧 Pull Requests ↗</span>
+          <span class="lang-en">🔧 Pull Requests ↗</span>
+        </a>
       </div>
     </div>
   </div>
@@ -3723,6 +3915,8 @@ def build_portal_index_html(
   <div class="footer-inner">
     <div>
       <strong>AOBA v3.2.0</strong> — Ab initio Ocean–Biosphere–Atmosphere Human–Earth System Model.<br>
+      <span class="lang-ja">🤖 モデル本体・公式 HP・オンライン教科書はすべて AI 生成です。改善要望・ご指摘は GitHub Issues / PRs にて歓迎いたします。</span>
+      <span class="lang-en">🤖 Model, official website, and online textbook are 100% AI-generated. Improvement requests &amp; feedback are welcome via GitHub Issues / PRs.</span><br>
       MIT License · Copyright © 2026 Keiichi Hashimoto.
     </div>
     <div style="display:flex; gap:16px; flex-wrap:wrap;">
@@ -3731,6 +3925,7 @@ def build_portal_index_html(
       <a href="docs/?doc=formulation_hesm" data-doc-route="formulation_hesm">HESM Spec</a>
       <a href="textbook/">ESM Textbook</a>
       <a href="{html.escape(PREPRINT_URL)}" target="_blank" rel="noopener">Preprint DOI</a>
+      <a href="{html.escape(gh_url)}/issues" target="_blank" rel="noopener">GitHub Issues</a>
       <a href="{html.escape(gh_url)}" target="_blank" rel="noopener">GitHub ({html.escape(github_repo)})</a>
     </div>
   </div>
@@ -3938,7 +4133,7 @@ def build_portal_and_docs(
     (docs_dir / "docs.js").write_text(docs_js_str, encoding="utf-8")
     docs_js_ver = hashlib.sha256(docs_js_str.encode("utf-8")).hexdigest()[:10]
 
-    docs_index_html = build_docs_index_html(docs_css_ver, docs_js_ver)
+    docs_index_html = build_docs_index_html(css_ver=docs_css_ver, js_ver=docs_js_ver, github_repo=github_repo)
     (docs_dir / "index.html").write_text(docs_index_html, encoding="utf-8")
 
     # 5. Write `/` (`site/portal.css`, `site/portal.js`, `site/index.html`)
