@@ -357,7 +357,8 @@ def step_prognostic_co2(
         min=-2000.0,
         max=2000.0,
     )
-    d_ppmv_t = torch.clamp((net_emit_t * dt_yr) / pgc_per_ppmv_eff, min=-2.0, max=2.0)
+    max_d_ppmv = max(2.0, 1000.0 * abs(float(dt_yr)))
+    d_ppmv_t = torch.clamp((net_emit_t * dt_yr) / pgc_per_ppmv_eff, min=-max_d_ppmv, max=max_d_ppmv)
     assert state.co2_ppmv_glob_comp_t is not None
     # Neumaier compensated update avoids float32 ULP stagnation on MPS when |d_ppmv| ~ 1e-6
     d_eff = d_ppmv_t + state.co2_ppmv_glob_comp_t
