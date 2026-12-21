@@ -142,7 +142,7 @@ def canopy_roughness_raupach(
     one_minus_d_over_h = (1.0 - torch.exp(-x)) / x
     d_disp = hc * (1.0 - one_minus_d_over_h)
 
-    ustar_over_uh = torch.clamp(torch.sqrt(0.003 + 0.075 * lai_pos), max=0.24)
+    ustar_over_uh = torch.clamp(torch.sqrt(0.003 + 0.075 * lai_pos), max=0.195)
     z0m_veg = hc * one_minus_d_over_h * torch.exp(-C.VON_KARMAN / ustar_over_uh)
     z0m = torch.maximum(z0m_veg, torch.full_like(hc, z0_soil))
     # Scalar roughness length (Garratt, 1992; De Ridder, 2010): ln(z_0m / z_0h) ≈ 2.0 -> z_0h = z_0m / e^2
@@ -309,8 +309,8 @@ def compute_surface_transfer(
     z0h_s = torch.minimum(torch.clamp(z0h, min=1.0e-7), 0.45 * z_safe)
     z0q_s = torch.minimum(torch.clamp(z0q, min=1.0e-7), 0.45 * z_safe)
 
-    # Include convective boundary-layer gustiness (Beljaars, 1995; Miller et al., 1992)
-    wind_gust2 = 0.25 + torch.clamp(2.2 * (theta_vsfc - theta_v1), min=0.0, max=16.0)
+    # Include convective boundary-layer gustiness (COARE 3.5; Beljaars, 1995)
+    wind_gust2 = 0.20 + torch.clamp(0.32 * (theta_vsfc - theta_v1), min=0.0, max=2.25)
     wind = torch.sqrt(u_1 * u_1 + v_1 * v_1 + wind_gust2)
     theta_bar = 0.5 * (theta_v1 + theta_vsfc)
     ri_b = torch.clamp(

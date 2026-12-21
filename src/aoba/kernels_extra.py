@@ -8085,7 +8085,7 @@ kernel void surface_land_pre_newton_elem(
     float x_r = sqrt(3.75f * lai_pos);
     float one_minus_dh = (1.0f - exp(-x_r)) / x_r;
     float d_land = hc * (1.0f - one_minus_dh);
-    float us_uh = min(sqrt(0.003f + 0.075f * lai_pos), 0.24f);
+    float us_uh = min(sqrt(0.003f + 0.075f * lai_pos), 0.195f);
     float z0m_veg = hc * one_minus_dh * exp(-von_karman / us_uh);
     float z0m_land = max(z0m_veg, 0.01f);
     float z0m_terr = (lai_exp < 0.05f) ? ((1.0f - a_sn) * z0m_land + a_sn * 0.002f) : z0m_land;

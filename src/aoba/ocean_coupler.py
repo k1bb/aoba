@@ -688,7 +688,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     dt_safe_c = float(dt) if float(dt) > 0.0 else 720.0
     q_loss_ocn = torch.clamp(-de_tot, min=0.0) / (dt_safe_c * torch.clamp(1.0 - f_ice_fine, min=0.05))
     f_cool_ocn = torch.clamp((q_loss_ocn - 35.0) / 95.0, 0.0, 1.0)
-    dt_frz_thr_ocn = (0.14 + 0.42 * f_cool_ocn + 0.22 * torch.clamp(f_ice_fine * 3.0, 0.0, 1.0)) * f_strat_ocn
+    dt_frz_thr_ocn = (0.06 + 0.18 * f_cool_ocn + 0.24 * torch.clamp(f_ice_fine * 3.0, 0.0, 1.0)) * f_strat_ocn
     has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < dt_frz_thr_ocn)
     e_frazil_ocn = torch.where(
         has_lead_frz_ocn,
@@ -702,15 +702,15 @@ def apply_atm_surface_increments_to_ocn_sfc(
         torch.zeros_like(t_prov),
     )
     e_freeze = e_freeze + e_frazil_ocn
-    # McPhee (1992) / Steele (1992) basal shielding: protect cold polar pack (t_eff_pos < 0.65 K) while
-    # ventilating unconsolidated MIZ floes drifting into warm subpolar water (t_eff_pos > 0.65 K) or salty MIZ.
+    # McPhee (1992) / Steele (1992) basal shielding: protect compact polar pack while ventilating
+    # unconsolidated MIZ floes drifting into warm subpolar water (t_eff_pos > 0.38 K) or salty MIZ.
     t_eff_pos = torch.clamp(t_eff, min=0.0)
     w_miz_open = torch.clamp((0.65 - f_ice_fine) / 0.45, 0.0, 1.0)
-    w_warm_miz = torch.clamp((t_eff_pos - 0.65) / 0.75, 0.0, 1.0) * w_miz_open
+    w_warm_miz = torch.clamp((t_eff_pos - 0.38) / 0.55, 0.0, 1.0) * w_miz_open
     w_salty_miz = (1.0 - f_halo) * w_miz_open
     w_vent = torch.maximum(w_warm_miz, torch.where(de_tot < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz)))
     u_star_cap = 0.0055 + 0.0220 * w_vent
-    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice_fine - 0.35) / 0.45, 0.0, 1.0)
+    u_star_min = 0.0045 - 0.0034 * torch.clamp((f_ice_fine - 0.35) / 0.45, 0.0, 1.0)
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
         u_star_ocn = torch.minimum(
@@ -724,7 +724,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
-    basal_shield_pack = torch.clamp((t_eff_pos - 0.30) / 0.70, 0.06, 1.0)
+    basal_shield_pack = torch.clamp((t_eff_pos - 0.32) / 0.70, 0.04, 1.0)
     basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
     f_basal = f_basal * basal_shield
     e_excess = torch.where(is_wet, c_ml_ocn * t_eff_pos * f_basal, torch.zeros_like(t_prov))
