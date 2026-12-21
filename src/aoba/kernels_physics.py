@@ -5091,8 +5091,10 @@ kernel void ocean_bgc_column_col(
 
     float tc_c = clamp(t_k - 273.15f, -2.0f, 40.0f);
     float sc_co2 = 2116.8f + tc_c * (-136.25f + tc_c * (4.7353f + tc_c * (-0.092307f + tc_c * 0.0007555f)));
-    float kw_ms = clamp(1.0f - 0.97f * f_ice, 0.03f, 1.0f) * 6.97e-7f * (u10 * u10) * sqrt(660.0f / max(sc_co2, 50.0f));
-    float fgco2 = kw_ms * (co2_sat_m3 - co2_star_m3);
+    float u10_safe = clamp(u10, 0.0f, 50.0f);
+    float kw_ms = clamp(1.0f - 0.97f * f_ice, 0.03f, 1.0f) * 6.97e-7f * (u10_safe * u10_safe) * sqrt(660.0f / max(sc_co2, 50.0f));
+    float fgco2_raw = kw_ms * (co2_sat_m3 - co2_star_m3);
+    float fgco2 = (fgco2_raw >= -5.0e-4f && fgco2_raw <= 5.0e-4f) ? fgco2_raw : ((fgco2_raw == fgco2_raw) ? clamp(fgco2_raw, -5.0e-4f, 5.0e-4f) : 0.0f);
 
     float ddic_gas = (fgco2 * 1000.0f * dt) / max(h0_new, 10.0f);
     {
@@ -9266,10 +9268,12 @@ kernel void crm_distill_closure_col(
     float denom_melt_w = 0.0f;
     float fq_below = 0.0f;
     float hf_below = 0.0f;
+    float thl_tr_prev = 0.0f;
     float beta_sed_dt = exp(1.2f * tanh(0.30f * scal0)) * dt;
 
     for (uint k = 0u; k < nz; ++k) {
         ulong idx = ulong(k) * N_u + c_u;
+        float thl_tr_cur = (k < nz_c) ? thl_tr_col[k] : 0.0f;
         float dm = max(rho_d[idx] * dz_c[idx], 1.0e-6f);
         float ex = exner[idx];
         float ex_safe = max(ex, 0.005f);
@@ -9342,8 +9346,8 @@ kernel void crm_distill_closure_col(
                 if (w_z_sc > 0.0f) {
                     float dz_abv = max(0.5f * (dz_c[ulong(k + 1u) * N_u + c_u] + dz_c[idx]), 20.0f);
                     float dz_bel = max(0.5f * (dz_c[idx] + dz_c[ulong(k - 1u) * N_u + c_u]), 20.0f);
-                    float grad_abv = (thl_tr_col[k + 1u] - thl_tr_col[k]) / dz_abv;
-                    float grad_bel = (thl_tr_col[k] - thl_tr_col[k - 1u]) / dz_bel;
+                    float grad_abv = (thl_tr_col[k + 1u] - thl_tr_cur) / dz_abv;
+                    float grad_bel = (thl_tr_cur - thl_tr_prev) / dz_bel;
                     float jump_int = max(grad_abv - max(grad_bel, 0.0f), 0.0f);
                     float stab_k = max(jump_int, max(grad_abv - grad_pbl0, 0.0f));
                     float stab_sc = max(stab_k, cin_col[k]);
@@ -9475,6 +9479,7 @@ kernel void crm_distill_closure_col(
         }
         fq_below = fq_up_k;
         hf_below = hf_above;
+        thl_tr_prev = thl_tr_cur;
 
         out_prof[1u * plane + idx] = qn_n;
         out_prof[2u * plane + idx] = qp_n;
@@ -11455,8 +11460,10 @@ kernel void land_carbon_cn_fire_prep_tile(
     float inv_dt = 1.0f / max(dt, 1.0f);
 
     // Unpack forcing [17, M]
-    float gpp_umol = f_in[i];
-    float rleaf_umol = f_in[M + i];
+    float gpp_umol_raw = f_in[i];
+    float rleaf_umol_raw = f_in[M + i];
+    float gpp_umol = (gpp_umol_raw >= 0.0f && gpp_umol_raw <= 500.0f) ? gpp_umol_raw : ((gpp_umol_raw == gpp_umol_raw) ? clamp(gpp_umol_raw, 0.0f, 500.0f) : 0.0f);
+    float rleaf_umol = (rleaf_umol_raw >= 0.0f && rleaf_umol_raw <= 500.0f) ? rleaf_umol_raw : ((rleaf_umol_raw == rleaf_umol_raw) ? clamp(rleaf_umol_raw, 0.0f, 500.0f) : 0.0f);
     float h_canopy = max(f_in[2u * M + i], 0.0f);
     float f_snow = f_in[3u * M + i];
     float t_sfc_k = f_in[4u * M + i];
@@ -11473,16 +11480,26 @@ kernel void land_carbon_cn_fire_prep_tile(
     float lai_in = max(f_in[15u * M + i], 0.25f);
     float f_crop_in = clamp(f_in[16u * M + i], 0.0f, 1.0f);
 
-    float c_leaf = c_1d_io[i];
-    float c_root = c_1d_io[M + i];
-    float c_wood = c_1d_io[2u * M + i];
-    float c_lf   = c_1d_io[3u * M + i];
-    float c_ls   = c_1d_io[4u * M + i];
-    float cl_cmp = c_1d_io[5u * M + i];
-    float cr_cmp = c_1d_io[6u * M + i];
-    float cw_cmp = c_1d_io[7u * M + i];
-    float clf_cmp = c_1d_io[8u * M + i];
-    float cls_cmp = c_1d_io[9u * M + i];
+    float c_leaf_r = c_1d_io[i];
+    float c_root_r = c_1d_io[M + i];
+    float c_wood_r = c_1d_io[2u * M + i];
+    float c_lf_r   = c_1d_io[3u * M + i];
+    float c_ls_r   = c_1d_io[4u * M + i];
+    float c_leaf = (c_leaf_r >= 0.0f && c_leaf_r <= 150.0f) ? c_leaf_r : ((c_leaf_r == c_leaf_r) ? clamp(c_leaf_r, 0.0f, 150.0f) : 0.0f);
+    float c_root = (c_root_r >= 0.0f && c_root_r <= 150.0f) ? c_root_r : ((c_root_r == c_root_r) ? clamp(c_root_r, 0.0f, 150.0f) : 0.0f);
+    float c_wood = (c_wood_r >= 0.0f && c_wood_r <= 250.0f) ? c_wood_r : ((c_wood_r == c_wood_r) ? clamp(c_wood_r, 0.0f, 250.0f) : 0.0f);
+    float c_lf   = (c_lf_r   >= 0.0f && c_lf_r   <= 150.0f) ? c_lf_r   : ((c_lf_r   == c_lf_r)   ? clamp(c_lf_r,   0.0f, 150.0f) : 0.0f);
+    float c_ls   = (c_ls_r   >= 0.0f && c_ls_r   <= 150.0f) ? c_ls_r   : ((c_ls_r   == c_ls_r)   ? clamp(c_ls_r,   0.0f, 150.0f) : 0.0f);
+    float cl_cmp_r = c_1d_io[5u * M + i];
+    float cr_cmp_r = c_1d_io[6u * M + i];
+    float cw_cmp_r = c_1d_io[7u * M + i];
+    float clf_cmp_r = c_1d_io[8u * M + i];
+    float cls_cmp_r = c_1d_io[9u * M + i];
+    float cl_cmp = (cl_cmp_r >= -1.0f && cl_cmp_r <= 1.0f) ? cl_cmp_r : 0.0f;
+    float cr_cmp = (cr_cmp_r >= -1.0f && cr_cmp_r <= 1.0f) ? cr_cmp_r : 0.0f;
+    float cw_cmp = (cw_cmp_r >= -1.0f && cw_cmp_r <= 1.0f) ? cw_cmp_r : 0.0f;
+    float clf_cmp = (clf_cmp_r >= -1.0f && clf_cmp_r <= 1.0f) ? clf_cmp_r : 0.0f;
+    float cls_cmp = (cls_cmp_r >= -1.0f && cls_cmp_r <= 1.0f) ? cls_cmp_r : 0.0f;
 
     float gpp = max(gpp_umol, 0.0f) * 12.011e-9f;
     float r_leaf = max(rleaf_umol, 0.0f) * 12.011e-9f;
@@ -11559,10 +11576,14 @@ kernel void land_carbon_cn_fire_prep_tile(
     float u_soil = 0.0f, bnf_sym = 0.0f, bnf_asym = 0.0f;
     float in_l_pos = f_leaf * pos_in, in_r_pos = f_root * pos_in, in_w_pos = f_wood * pos_in;
     if (enable_n) {
-        float nl = n_1d_io[i];
-        float nr = n_1d_io[M + i];
-        float nw = n_1d_io[2u * M + i];
-        float nmin = n_1d_io[5u * M + i];
+        float nl_r = n_1d_io[i];
+        float nr_r = n_1d_io[M + i];
+        float nw_r = n_1d_io[2u * M + i];
+        float nmin_r = n_1d_io[5u * M + i];
+        float nl = (nl_r >= 0.0f && nl_r <= 50.0f) ? nl_r : ((nl_r == nl_r) ? clamp(nl_r, 0.0f, 50.0f) : 0.0f);
+        float nr = (nr_r >= 0.0f && nr_r <= 50.0f) ? nr_r : ((nr_r == nr_r) ? clamp(nr_r, 0.0f, 50.0f) : 0.0f);
+        float nw = (nw_r >= 0.0f && nw_r <= 50.0f) ? nw_r : ((nw_r == nw_r) ? clamp(nw_r, 0.0f, 50.0f) : 0.0f);
+        float nmin = (nmin_r >= 0.0f && nmin_r <= 50.0f) ? nmin_r : ((nmin_r == nmin_r) ? clamp(nmin_r, 0.0f, 50.0f) : 0.0f);
 
         float f_cold_n = 1.0f / (1.0f + exp(t0_c * 0.2f));
         float lma_kgc = 0.045f + 0.055f * clamp(fevg_in, 0.0f, 1.0f) + 0.025f * f_cold_n + 0.035f * (1.0f - phi_prev) + 0.018f * fc4_in * (1.0f - f_mst_root);
@@ -11692,8 +11713,10 @@ kernel void land_carbon_cn_fire_prep_tile(
     float rh_soil_kg = 0.0f;
     for (uint k = 0u; k < 5u; ++k) {
         uint idx = k * M + i;
-        float v = c_soil_io[idx];
-        float vc = c_soil_comp_io[idx];
+        float vr = c_soil_io[idx];
+        float vcr = c_soil_comp_io[idx];
+        float v = (vr >= 0.0f && vr <= 500.0f) ? vr : ((vr == vr) ? clamp(vr, 0.0f, 500.0f) : 0.0f);
+        float vc = (vcr >= -1.0f && vcr <= 1.0f) ? vcr : 0.0f;
         float din = (k == 0u) ? (0.70f * humif_in) : ((k == 1u) ? (0.30f * humif_in) : 0.0f);
         if (din != 0.0f) { float d=din+vc; float t=v+d; vc=(fabs(v)>=fabs(d))?((v-t)+d):((d-t)+v); v=t; }
         float ks = _aoba_neg_expm1_neg(min((dt_yr / tau_soil_base_yr) * exp(-z_mid[k] * 2.0f) * env_s[k], 20.0f));
@@ -11716,24 +11739,42 @@ kernel void land_carbon_cn_fire_prep_tile(
     for (uint k = 0u; k < 5u; ++k) {
         float dm = ((k > 0u) ? f_cmix[k - 1u] : 0.0f) - ((k < 4u) ? f_cmix[k] : 0.0f);
         float d = dm + csc[k];
-        float t = cs[k] + d;
-        csc[k] = (fabs(cs[k]) >= fabs(d)) ? ((cs[k] - t) + d) : ((d - t) + cs[k]);
-        c_soil_io[k * M + i] = t;
-        c_soil_comp_io[k * M + i] = csc[k];
+        float tw = cs[k] + d;
+        float cw_new = (fabs(cs[k]) >= fabs(d)) ? ((cs[k] - tw) + d) : ((d - tw) + cs[k]);
+        c_soil_io[k * M + i] = (tw >= 0.0f && tw <= 500.0f) ? tw : ((tw == tw) ? clamp(tw, 0.0f, 500.0f) : 0.0f);
+        c_soil_comp_io[k * M + i] = (cw_new >= -1.0f && cw_new <= 1.0f) ? cw_new : 0.0f;
     }
 
     // Store pre-fire 1D carbon pools
-    c_1d_io[i] = c_leaf; c_1d_io[M + i] = c_root; c_1d_io[2u * M + i] = c_wood;
-    c_1d_io[3u * M + i] = c_lf; c_1d_io[4u * M + i] = c_ls;
-    c_1d_io[5u * M + i] = cl_cmp; c_1d_io[6u * M + i] = cr_cmp; c_1d_io[7u * M + i] = cw_cmp;
-    c_1d_io[8u * M + i] = clf_cmp; c_1d_io[9u * M + i] = cls_cmp;
+    c_1d_io[i] = (c_leaf >= 0.0f && c_leaf <= 150.0f) ? c_leaf : ((c_leaf == c_leaf) ? clamp(c_leaf, 0.0f, 150.0f) : 0.0f);
+    c_1d_io[M + i] = (c_root >= 0.0f && c_root <= 150.0f) ? c_root : ((c_root == c_root) ? clamp(c_root, 0.0f, 150.0f) : 0.0f);
+    c_1d_io[2u * M + i] = (c_wood >= 0.0f && c_wood <= 250.0f) ? c_wood : ((c_wood == c_wood) ? clamp(c_wood, 0.0f, 250.0f) : 0.0f);
+    c_1d_io[3u * M + i] = (c_lf >= 0.0f && c_lf <= 150.0f) ? c_lf : ((c_lf == c_lf) ? clamp(c_lf, 0.0f, 150.0f) : 0.0f);
+    c_1d_io[4u * M + i] = (c_ls >= 0.0f && c_ls <= 150.0f) ? c_ls : ((c_ls == c_ls) ? clamp(c_ls, 0.0f, 150.0f) : 0.0f);
+    c_1d_io[5u * M + i] = (cl_cmp >= -1.0f && cl_cmp <= 1.0f) ? cl_cmp : 0.0f;
+    c_1d_io[6u * M + i] = (cr_cmp >= -1.0f && cr_cmp <= 1.0f) ? cr_cmp : 0.0f;
+    c_1d_io[7u * M + i] = (cw_cmp >= -1.0f && cw_cmp <= 1.0f) ? cw_cmp : 0.0f;
+    c_1d_io[8u * M + i] = (clf_cmp >= -1.0f && clf_cmp <= 1.0f) ? clf_cmp : 0.0f;
+    c_1d_io[9u * M + i] = (cls_cmp >= -1.0f && cls_cmp <= 1.0f) ? cls_cmp : 0.0f;
 
     // Nitrogen 1D + 5-layer soil pools + leaching/denitrification
     if (enable_n) {
-        float nl = n_1d_io[i], nr = n_1d_io[M + i], nw = n_1d_io[2u * M + i];
-        float nlf = n_1d_io[3u * M + i], nls = n_1d_io[4u * M + i], nmin = n_1d_io[5u * M + i];
-        float nlc = n_1d_io[6u * M + i], nrc = n_1d_io[7u * M + i], nwc = n_1d_io[8u * M + i];
-        float nlfc = n_1d_io[9u * M + i], nlsc = n_1d_io[10u * M + i], nminc = n_1d_io[11u * M + i];
+        float nl_r2 = n_1d_io[i], nr_r2 = n_1d_io[M + i], nw_r2 = n_1d_io[2u * M + i];
+        float nlf_r2 = n_1d_io[3u * M + i], nls_r2 = n_1d_io[4u * M + i], nmin_r2 = n_1d_io[5u * M + i];
+        float nl = (nl_r2 >= 0.0f && nl_r2 <= 50.0f) ? nl_r2 : ((nl_r2 == nl_r2) ? clamp(nl_r2, 0.0f, 50.0f) : 0.0f);
+        float nr = (nr_r2 >= 0.0f && nr_r2 <= 50.0f) ? nr_r2 : ((nr_r2 == nr_r2) ? clamp(nr_r2, 0.0f, 50.0f) : 0.0f);
+        float nw = (nw_r2 >= 0.0f && nw_r2 <= 50.0f) ? nw_r2 : ((nw_r2 == nw_r2) ? clamp(nw_r2, 0.0f, 50.0f) : 0.0f);
+        float nlf = (nlf_r2 >= 0.0f && nlf_r2 <= 50.0f) ? nlf_r2 : ((nlf_r2 == nlf_r2) ? clamp(nlf_r2, 0.0f, 50.0f) : 0.0f);
+        float nls = (nls_r2 >= 0.0f && nls_r2 <= 50.0f) ? nls_r2 : ((nls_r2 == nls_r2) ? clamp(nls_r2, 0.0f, 50.0f) : 0.0f);
+        float nmin = (nmin_r2 >= 0.0f && nmin_r2 <= 50.0f) ? nmin_r2 : ((nmin_r2 == nmin_r2) ? clamp(nmin_r2, 0.0f, 50.0f) : 0.0f);
+        float nlc_r = n_1d_io[6u * M + i], nrc_r = n_1d_io[7u * M + i], nwc_r = n_1d_io[8u * M + i];
+        float nlfc_r = n_1d_io[9u * M + i], nlsc_r = n_1d_io[10u * M + i], nminc_r = n_1d_io[11u * M + i];
+        float nlc = (nlc_r >= -1.0f && nlc_r <= 1.0f) ? nlc_r : 0.0f;
+        float nrc = (nrc_r >= -1.0f && nrc_r <= 1.0f) ? nrc_r : 0.0f;
+        float nwc = (nwc_r >= -1.0f && nwc_r <= 1.0f) ? nwc_r : 0.0f;
+        float nlfc = (nlfc_r >= -1.0f && nlfc_r <= 1.0f) ? nlfc_r : 0.0f;
+        float nlsc = (nlsc_r >= -1.0f && nlsc_r <= 1.0f) ? nlsc_r : 0.0f;
+        float nminc = (nminc_r >= -1.0f && nminc_r <= 1.0f) ? nminc_r : 0.0f;
 
         { float d=(n_in_l-nturn_l_tot-n_minz_l)+nlc; float t=nl+d; nlc=(fabs(nl)>=fabs(d))?((nl-t)+d):((d-t)+nl); nl=t; }
         { float d=(n_in_r-nturn_r_tot-n_minz_r)+nrc; float t=nr+d; nrc=(fabs(nr)>=fabs(d))?((nr-t)+d):((d-t)+nr); nr=t; }
@@ -11756,8 +11797,10 @@ kernel void land_carbon_cn_fire_prep_tile(
         float n_min_soil = 0.0f;
         for (uint k = 0u; k < 5u; ++k) {
             uint idx = k * M + i;
-            float v = n_soil_io[idx];
-            float vc = n_soil_comp_io[idx];
+            float vr = n_soil_io[idx];
+            float vcr = n_soil_comp_io[idx];
+            float v = (vr >= 0.0f && vr <= 50.0f) ? vr : ((vr == vr) ? clamp(vr, 0.0f, 50.0f) : 0.0f);
+            float vc = (vcr >= -1.0f && vcr <= 1.0f) ? vcr : 0.0f;
             float din = (k == 0u) ? (0.70f * n_hum_act) : ((k == 1u) ? (0.30f * n_hum_act) : 0.0f);
             if (din != 0.0f) { float d=din+vc; float t=v+d; vc=(fabs(v)>=fabs(d))?((v-t)+d):((d-t)+v); v=t; }
             float dec = ks_arr[k] * max(v, 0.0f);
@@ -11777,10 +11820,10 @@ kernel void land_carbon_cn_fire_prep_tile(
         for (uint k = 0u; k < 5u; ++k) {
             float dm = ((k > 0u) ? f_nmix[k - 1u] : 0.0f) - ((k < 4u) ? f_nmix[k] : 0.0f);
             float d = dm + nsc[k];
-            float t = ns[k] + d;
-            nsc[k] = (fabs(ns[k]) >= fabs(d)) ? ((ns[k] - t) + d) : ((d - t) + ns[k]);
-            n_soil_io[k * M + i] = t;
-            n_soil_comp_io[k * M + i] = nsc[k];
+            float tw_n = ns[k] + d;
+            float nw_cmp = (fabs(ns[k]) >= fabs(d)) ? ((ns[k] - tw_n) + d) : ((d - tw_n) + ns[k]);
+            n_soil_io[k * M + i] = (tw_n >= 0.0f && tw_n <= 50.0f) ? tw_n : ((tw_n == tw_n) ? clamp(tw_n, 0.0f, 50.0f) : 0.0f);
+            n_soil_comp_io[k * M + i] = (nw_cmp >= -1.0f && nw_cmp <= 1.0f) ? nw_cmp : 0.0f;
         }
 
         float n_dep_in = n_dep_s * dt;

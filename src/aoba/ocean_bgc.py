@@ -386,7 +386,8 @@ def apply_atmospheric_bgc_deposition(
     #    compensating CaCO3 burial (-dbur_alk, -0.5 * dbur_alk) occurs at the seafloor deepest wet layer
     #    with exact zero global integral.
     if alk_weath_mol_m2s is not None:
-        dalk = ((torch.clamp(alk_weath_mol_m2s, min=0.0) * float(dt)) * 1.0e3 / h0) * wet0
+        alk_w_safe = torch.nan_to_num(alk_weath_mol_m2s, nan=0.0, posinf=0.0, neginf=0.0)
+        dalk = ((torch.clamp(alk_w_safe, min=0.0) * float(dt)) * 1.0e3 / h0) * wet0
         if balance_caco3_burial:
             dev = h0.device
             f_pres = (
@@ -425,7 +426,11 @@ def apply_atmospheric_bgc_deposition(
             is_bot_f = is_bot_3d.to(dalk.dtype)
             h_col_eff = ogcm.h_c.clone()
             h_col_eff[0] = h0
-            dbur_3d = (dbur_col.unsqueeze(0) / torch.clamp(h_col_eff, min=1.0)) * is_bot_f
+            dbur_3d = torch.where(
+                is_bot_3d,
+                dbur_col.unsqueeze(0) / torch.clamp(h_col_eff, min=1.0),
+                torch.zeros_like(bgc.dic),
+            )
             bgc.alk, bgc.alk_comp = _kahan_add(bgc.alk, -dbur_3d, bgc.alk_comp)
             bgc.dic, bgc.dic_comp = _kahan_add(bgc.dic, -0.5 * dbur_3d, bgc.dic_comp)
         else:
@@ -1029,10 +1034,12 @@ def _bgc_ecosystem_core(
     tc_c = torch.clamp(t0_c, min=-2.0, max=40.0)
     sc_co2 = SC_CO2_A + tc_c * (SC_CO2_B + tc_c * (SC_CO2_C + tc_c * (SC_CO2_D + tc_c * SC_CO2_E)))
     open_ocn = torch.clamp(1.0 - 0.97 * torch.clamp(f_seaice, 0.0, 1.0), 0.03, 1.0)
-    kw_ms = open_ocn * WANNINKHOF_A_MS * (u10_ocn * u10_ocn) * torch.sqrt(660.0 / torch.clamp(sc_co2, min=50.0))
+    u10_safe = torch.clamp(u10_ocn, min=0.0, max=50.0)
+    kw_ms = open_ocn * WANNINKHOF_A_MS * (u10_safe * u10_safe) * torch.sqrt(660.0 / torch.clamp(sc_co2, min=50.0))
 
     # Air-sea CO2 flux [mol C m^-2 s^-1], positive INTO ocean (CMIP7 `fgco2` sign convention)
-    fgco2 = (kw_ms * (co2_sat_mol_m3 - co2_star_mol_m3)) * wet0_f
+    fgco2_raw = (kw_ms * (co2_sat_mol_m3 - co2_star_mol_m3)) * wet0_f
+    fgco2 = torch.clamp(torch.nan_to_num(fgco2_raw, nan=0.0, posinf=5.0e-4, neginf=-5.0e-4), min=-5.0e-4, max=5.0e-4) * wet0_f
     # Convert flux [mol C m^-2 s^-1] -> Layer-0 DIC tendency [mmol C m^-3] (* 1000 * dt / h0_new)
     ddic_gas_0 = (fgco2 * 1000.0 * dt / torch.clamp(h0_new, min=10.0)) * wet0_f
     dic0_g, dic0_gc = _kahan_add(dic_new[0], ddic_gas_0, dic_c[0])
@@ -1455,6 +1462,12 @@ def step_ocean_bgc_flexpft(
             qt = qt_adv.clone()
             qt[k_idx_comp] = qt_k_sub
             ct = ct_upd
+
+    # Ensure NO3 remains non-negative after horizontal FCT+Redi transport before vertical mixing
+    if qt.shape[0] > 0:
+        _neg_no3 = qt[0] < 0.0
+        qt[0].clamp_(min=0.0)
+        ct[0].masked_fill_(_neg_no3, 0.0)
 
     # 2. Strictly Conservative Flux-Increment Implicit Vertical Mixing
     if use_gpu_vdiff:

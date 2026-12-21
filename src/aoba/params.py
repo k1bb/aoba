@@ -34,6 +34,8 @@ from aoba import turbulence as _turb
 from aoba import water_isotopes as _iso
 from aoba.coupled_model import AOBAConfig
 
+_NATIVE_CRM_DISTILL_CLOSURE_VERSION: int = int(_ossp.CRM_DISTILL_CLOSURE_VERSION)
+
 
 def default_toml_path() -> Path:
     """Return path to the repository-level authoritative `config/aoba_default.toml`."""
@@ -630,6 +632,8 @@ def apply_module_parameters(cfg_dict: dict[str, dict[str, Any]]) -> None:
         for k, (mod, attr) in mapping.items():
             if k in sec_dict:
                 val = sec_dict[k]
+                if sec == "ossp" and k == "crm_distill_closure_version":
+                    val = max(int(val), _NATIVE_CRM_DISTILL_CLOSURE_VERSION)
                 cur = getattr(mod, attr)
                 if isinstance(cur, float):
                     setattr(mod, attr, float(val))

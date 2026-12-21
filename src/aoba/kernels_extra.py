@@ -14294,11 +14294,11 @@ def run_crm_sgs_metal(
     dz_ptr = int(dz_c.data_ptr())
     dz_ver = int(getattr(dz_c, "_version", 0))
     cs_meta = (float(dx), float(dy), float(c_s), int(dz_cols))
-    if ws["cs_lam2"] is None or ws["cs_meta"] != cs_meta or ws.get("dz_ptr") != dz_ptr or ws["dz_ver"] != dz_ver:
+    if dz_cols > 1 or ws["cs_lam2"] is None or ws["cs_meta"] != cs_meta or ws.get("dz_ptr") != dz_ptr or ws["dz_ver"] != dz_ver:
         ws["cs_lam2"] = _scotti_cs_lam2(dz_2d, dx, dy, c_s)
         ws["cs_meta"] = cs_meta
-        ws["dz_ptr"] = dz_ptr
-        ws["dz_ver"] = dz_ver
+        ws["dz_ptr"] = dz_ptr if dz_cols == 1 else -1
+        ws["dz_ver"] = dz_ver if dz_cols == 1 else -1
 
     grav_eff = float(C.GRAVITY if gravity is None else gravity)
     u_p0 = [nz, n_col, ny, nx]
