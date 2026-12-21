@@ -372,8 +372,8 @@ evg_cost_ratio_base = 1.31
 evg_cost_ratio_cold = 0.11
 evg_cold_eff_penalty = 0.102
 leaf_aging_b_yr = 15.0
-decid_flush_days = 31.5
-evg_offseason_resp25 = 13.8
+decid_flush_days = 28.5
+evg_offseason_resp25 = 14.8
 evg_frost_crit_k = 230.65
 evg_frost_cost = 9.5
 
@@ -386,8 +386,8 @@ kappa_ocn_vert = 2e-05
 g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
-kappa_gm = 380.0
-kappa_redi_horiz = 1150.0
+kappa_gm = 550.0
+kappa_redi_horiz = 1100.0
 enable_full_redi = true
 kpp_ri_crit = 0.38
 kpp_cs_nonlocal = 6.33
@@ -524,6 +524,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 48
+crm_distill_closure_version = 49
 enable_async_teacher_crm = true
 async_teacher_stride = 2

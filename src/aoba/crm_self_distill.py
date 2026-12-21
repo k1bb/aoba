@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 48  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 49  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -734,8 +734,8 @@ def apply_exact_conservation_closure(
     dth_therm_prof = dth_therm.unsqueeze(0) * pbl_therm_prof
     dq_therm_prof = dq_therm.unsqueeze(0) * pbl_therm_prof
     rh_ft_eff = (1.0 - f_deep_pbl) * rh_lft_eff + f_deep_pbl * torch.maximum(rh_lft_eff, rh_mft_eff)
-    rh_gate_0 = 0.465 - 0.135 * f_deep_pbl
-    mft_sub_gate = torch.clamp((rh_mft_eff - 0.29) / 0.18, min=0.0, max=1.0)
+    rh_gate_0 = 0.43 - 0.14 * f_deep_pbl
+    mft_sub_gate = torch.clamp((rh_mft_eff - 0.24) / 0.16, min=0.0, max=1.0)
     col_rh_gate = torch.clamp((rh_ft_eff - rh_gate_0) / 0.28, min=0.0, max=1.0) * mft_sub_gate
     th_e_parcel = th_e[0:1] + 0.55 * (dth_therm + (C.L_V0 / C.CP_D) * dq_therm / ex0.squeeze(0)).unsqueeze(0)
     is_cape_ref = in_conv & (exner <= 0.955 * ex0) & (exner >= 0.730 * ex0)
@@ -1152,14 +1152,13 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_cld + (0.16 + 0.06 * w_low_ice) * (1.0 - om_cld)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    stab_fac = pbl_gate_08 * w_stab_col.unsqueeze(0)
-    q_crit = om_cld * (2.25e-4 + 2.35e-4 * inv_fac + 3.10e-4 * stab_fac) + (1.0 - om_cld) * 7.5e-5
+    q_crit = om_cld * (2.25e-4 + 2.35e-4 * inv_fac) + (1.0 - om_cld) * 7.5e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     r_c2 = r_c * r_c
     lam_auto = om_cld * 1.65 * (-torch.expm1(-(r_c2 * r_c2))) + (1.0 - om_cld) * 0.34 * (-torch.expm1(-r_c2))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0245 * (1.0 - 0.85 * torch.maximum(inv_fac, 0.92 * stab_fac))
+    lam_liq_base = 0.0245 * (1.0 - 0.85 * inv_fac)
     if nz_tr > 0:
         lam_liq_base[0] = 0.0085
     w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)

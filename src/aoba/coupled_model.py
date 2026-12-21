@@ -2467,7 +2467,7 @@ def _compute_lagged_cbl_buoyancy(b_raw: torch.Tensor, conv_mem_col2: torch.Tenso
     """Apply asymmetric CBL thermal-inertia lag preserving 1.0 DC marine gain and afternoon land peak."""
     b_pos = torch.clamp(b_raw, min=0.0)
     mb_s = conv_mem_col2 * 0.005
-    return 0.24 * b_pos + 0.76 * mb_s
+    return 0.35 * b_pos + 0.65 * mb_s
 
 
 def _pack_all_obj_tensors(obj: object | None) -> tuple[tuple[str, ...], list[torch.Tensor]]:

@@ -217,8 +217,8 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 380.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 1150.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
+KAPPA_GM: float = 550.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_REDI_HORIZ: float = 1100.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
@@ -1302,15 +1302,16 @@ def _ogcm_gm_and_w_core(
     drho_dx_int = 0.5 * (drho_dx[:-1] + drho_dx[1:])
     slope_raw = torch.clamp(-drho_dx_int / torch.clamp(drho_dz_e, min=1.0e-5), -GM_SLOPE_MAX, GM_SLOPE_MAX) * wet_int_ef
     h_bl_e = torch.clamp(0.5 * (h_bl[c0] + h_bl[c1]), min=1.0).unsqueeze(0)
-    # Ferrari et al. (2008) quadratic transition layer (min 35 m) preserves 0-30 m coastal & equatorial Ekman upwelling
-    taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2
-    sx_int = slope_raw * taper_bl
+    # Ferrari et al. (2008, Eq. 29) quadratic Redi taper & linear GM bolus surface-Ekman transition
+    taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
+    sx_int = slope_raw * (taper_bl * taper_bl)
+    t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.75 + 0.95 * torch.clamp(torch.abs(slope_raw) / 0.0022, 0.0, 1.0)
+    f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
-    psi_int = kappa_gm_eff * sx_int
+    psi_int = kappa_gm_eff * (slope_raw * t_psi)
     if enable_submeso and fk_coef_e is not None:
         # Fox-Kemper et al. (2008, JPO, Eq. 5) mixed-layer baroclinic eddy overturning streamfunction
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
@@ -3931,12 +3932,12 @@ def _build_atlantic_arctic_mask(mesh: SCVTMesh, wet0: torch.Tensor) -> torch.Ten
 
     lat_deg = torch.rad2deg(mesh.lat_cell.detach().cpu().to(torch.float64)).numpy()
     lon_deg = ((torch.rad2deg(mesh.lon_cell.detach().cpu().to(torch.float64)).numpy() + 180.0) % 360.0) - 180.0
-    allowed = wet0_cpu.numpy() & (lat_deg >= -34.0)
+    allowed = wet0_cpu.numpy() & (lat_deg >= -36.5)
     # Cut Bering Strait (Chukchi/Alaska chokepoint)
     allowed &= ~((lat_deg > 64.0) & ((lon_deg < -164.0) | (lon_deg > 168.0)))
     # Basin envelope south of Arctic Circle to block coarse-grid Isthmus/Suez/Agulhas leakage
     lon_min = np.where(lat_deg >= 18.0, -100.0, np.where(lat_deg >= 9.0, -84.0, -70.0))
-    lon_max = np.where(lat_deg < 30.0, 22.0, 42.0)
+    lon_max = np.where(lat_deg < -30.0, 20.0, np.where(lat_deg < 30.0, 22.0, 42.0))
     allowed &= (lat_deg >= 66.0) | ((lon_deg >= lon_min) & (lon_deg <= lon_max))
 
     if not np.any(allowed):
@@ -4024,7 +4025,8 @@ def _eval_ogcm_moc_oht_edge_fields(
     beta_e = 2.0 * C.OMEGA_EARTH / C.EARTH_RADIUS
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(torch.tensor(2.0 * beta_e, device=dev, dtype=dt_w) * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
-    gm_scale_e = 1.0 / (1.0 + (ld_edge / dc_e) ** 2)
+    shelf_gm_taper = torch.clamp((h_col_e_s - 50.0) / 200.0, min=0.10, max=1.0)
+    gm_scale_e = (1.0 / (1.0 + (ld_edge / dc_e) ** 2)) * shelf_gm_taper
     tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
     f_abs_e = torch.abs(f_edge)
     lf_e = torch.clamp(0.25 / torch.clamp(f_abs_e, min=1.0e-6), min=1000.0, max=15000.0)
@@ -4057,9 +4059,11 @@ def _eval_ogcm_moc_oht_edge_fields(
         else:
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
-        sx_int = slope_raw * (torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2)
-        f_slope_gm = 0.75 + 0.95 * torch.clamp(torch.abs(slope_raw) / 0.0022, 0.0, 1.0)
-        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * sx_int
+        taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
+        sx_int = slope_raw * (taper_bl * taper_bl)
+        t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
+        f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+        psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * (slope_raw * t_psi)
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)
         xi = 2.0 * torch.clamp(z_norm, 0.0, 1.0) - 1.0
@@ -4192,7 +4196,7 @@ def compute_moc_and_oht_profiles(
     lat_bins = np.arange(-76.0, 76.1, lat_step_deg, dtype=np.float32)
     n_lat = len(lat_bins)
     lat_list = [float(lc) for lc in lat_bins]
-    atl_lats_idx = [j for j, lf in enumerate(lat_list) if -34.0 <= lf <= 70.0]
+    atl_lats_idx = [j for j, lf in enumerate(lat_list) if -36.0 <= lf <= 70.0]
 
     cache_key = (round(float(lat_step_deg), 5), int(ogcm.wet_e.shape[1]))
     cut_cache = getattr(mesh, "_moc_cut_pack_cache", None)

@@ -115,8 +115,8 @@ EVG_COST_RATIO_BASE: float = 1.31  # Warm evergreen broadleaf construction-cost 
 EVG_COST_RATIO_COLD: float = 0.11  # Additional frost-hardening LMA construction-cost ratio below 0 degC [-]
 EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold-hardened evergreen needles [-]
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
-DECID_FLUSH_DAYS: float = 31.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
-EVG_OFFSEASON_RESP25: float = 13.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
+DECID_FLUSH_DAYS: float = 28.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
+EVG_OFFSEASON_RESP25: float = 14.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
 EVG_FROST_CRIT_K: float = 230.65   # Continental winter supercooling frost-damage threshold (-42.50 degC climatological min) [K]
 EVG_FROST_COST: float = 9.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
@@ -1513,7 +1513,7 @@ def solve_darcy_pipe_canopy_height(
     phi_xylog = (
         torch.sigmoid((t_home_c - 279.55) / 1.4)
         * torch.sigmoid((a0_fav_yr - 16.0) / 6.0)
-        * torch.sigmoid((f_gsl_c - 0.185) / 0.020)
+        * torch.sigmoid((f_gsl_c - 0.205) / 0.012)
     )
     fc4_c = torch.clamp(f_c4, 0.0, 1.0)
     f_woody = torch.clamp(1.0 - 0.42 * fc4_c * torch.sigmoid((ai - 1.8) / 0.9), 0.0, 1.0) * phi_xylog
@@ -1559,7 +1559,7 @@ def solve_darcy_pipe_canopy_height(
         h = torch.minimum(torch.clamp(h - step, min=0.0), hg_safe)
 
     active_wood = (s_crown0 > 1.0e-7) & (fapar_pos > 1.0e-4) & (h_grav > 0.05)
-    h_woody = torch.where(active_wood, h, torch.zeros_like(h))
+    h_woody = torch.where(active_wood, h * phi_xylog, torch.zeros_like(h))
     h_herb = torch.where(
         lai_pos > 0.02,
         0.05 + 0.35 * (lai_pos / (lai_pos + 1.5)),
