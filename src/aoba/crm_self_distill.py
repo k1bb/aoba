@@ -1192,7 +1192,7 @@ def apply_exact_conservation_closure(
     q_out_all = q_out_strat + q_out_plume
     qp_avail = q_out_all + qp0
     beta_sed = torch.exp(1.2 * torch.tanh(0.30 * raw_scal[:, 0])).unsqueeze(0)
-    rate_sed = om_eq * (1.0 / (760.0 + 290.0 * inv_fac)) + (1.0 - om_eq) * (1.0 / 1200.0)
+    rate_sed = om_eq * (1.0 / 1050.0) + (1.0 - om_eq) * (1.0 / 1200.0)
     f_susp = torch.exp(-(beta_sed * dt) * rate_sed)
     qp_conv = s_conv * f_susp * qp_avail
     qp_new = torch.where(in_conv, qp_conv, qp0)

@@ -9490,7 +9490,7 @@ kernel void crm_distill_closure_col(
             qn_n = qv_n + qc_n + qi_n;
 
             float qp_avail = q_out_strat + q_out_pl_k + qp0;
-            float rate_sed = om_eq * (1.0f / (760.0f + 290.0f * inv_fac)) + (1.0f - om_eq) * (1.0f / 1200.0f);
+            float rate_sed = om_eq * (1.0f / 1050.0f) + (1.0f - om_eq) * (1.0f / 1200.0f);
             float f_susp = exp(-beta_sed_dt * rate_sed);
             qp_n = s_conv * f_susp * qp_avail;
 
