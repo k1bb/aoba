@@ -5809,11 +5809,12 @@ def run_crm_rk3_hevi_metal(
                 ws["stage_buf_bc32"] = torch.empty((n_workers, nz, 4, 32, 4), device=dev, dtype=torch.float32)
             stage_buf = ws["stage_buf_bc32"]
             dz_ptr = dzc_c.data_ptr()
-            if ws.get("inv_dz_ptr") != dz_ptr or ws.get("inv_dz_ver") != getattr(dzc_c, "_version", 0):
+            dz_ver = getattr(dzc_c, "_version", 0)
+            if dz_cols > 1 or ws.get("inv_dz_ptr") != dz_ptr or ws.get("inv_dz_ver") != dz_ver:
                 ws["inv_dz_c"] = (1.0 / dzc_c).contiguous()
                 ws["inv_dz_w"] = (1.0 / dzw_c).contiguous()
-                ws["inv_dz_ptr"] = dz_ptr
-                ws["inv_dz_ver"] = getattr(dzc_c, "_version", 0)
+                ws["inv_dz_ptr"] = dz_ptr if dz_cols == 1 else -1
+                ws["inv_dz_ver"] = dz_ver if dz_cols == 1 else -1
             if "sponge_cw" not in ws:
                 ws["sponge_cw"] = torch.cat([spc_c, spw_c], dim=0).contiguous()
             u_fused0 = [nz, n_col, (int(has_cor) << 30) | (int(n_workers) << 16) | int(nx), (int(dz_cols) << 18) | (n_ac0 << 12) | (n_ac1 << 6) | n_ac2]

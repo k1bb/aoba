@@ -38,7 +38,7 @@ import torch
 
 from aoba import constants as C
 from aoba.scvt_mesh import SCVTMesh
-from aoba.surface import SURF_OCEAN, _kahan_add
+from aoba.surface import C_H_ICE_OCN, SURF_OCEAN, _kahan_add
 
 
 @dataclass
@@ -669,7 +669,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     t_eff = (t_prov - t_freeze_loc) + comp_k
     e_freeze = torch.where(is_wet, c_ml_ocn * torch.clamp(-t_eff, min=0.0), torch.zeros_like(t_prov))
     # Rate-limit ocean-to-ice basal melt via concentration-scaled McPhee (1992) turbulent exchange
-    # consistent with surface.py (C_H = 0.0012, u_star_min = 0.004 m/s -> tau ~ h_ml / 4.8e-6 s)
+    # consistent with surface.py (C_H_ICE_OCN = 0.00068).
     f_prog = getattr(ocn_sfc, "f_ice_prog", None)
     f_ice_fine = (
         torch.clamp(f_prog.to(device=c_dev, dtype=t_prov.dtype), 0.0, 1.0)
@@ -703,7 +703,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     # basal_shield = clamp(t_eff_pos / 1.10, 0.14, 1.0)) while ventilating unstratified salty winter MIZ (up to 0.0175 m/s).
     w_salty_miz = (1.0 - f_halo) * torch.clamp((0.65 - f_ice_fine) / 0.45, 0.0, 1.0)
     w_vent = torch.where(de_tot < 0.0, w_salty_miz, 0.25 * w_salty_miz)
-    u_star_cap = 0.0062 + 0.0113 * w_vent
+    u_star_cap = 0.0058 + 0.0200 * w_vent
     u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice_fine - 0.35) / 0.45, 0.0, 1.0)
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
@@ -714,7 +714,7 @@ def apply_atm_surface_increments_to_ocn_sfc(
     else:
         u_star_ocn = u_star_min
     if float(dt) > 0.0:
-        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (0.0012 * u_star_ocn)
+        tau_basal_s = torch.clamp(h_ocn_safe, min=5.0) / (C_H_ICE_OCN * u_star_ocn)
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine

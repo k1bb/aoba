@@ -220,3 +220,92 @@ def test_3d_crm_fused_tg_mps_small_ncol() -> None:
         f_cor=None,
     )
     assert all(torch.isfinite(t).all() for t in out)
+
+
+@pytest.mark.skipif(
+    not (torch.backends.mps.is_available() or torch.cuda.is_available()),
+    reason="MPS or CUDA required",
+)
+def test_crm_dz_pointer_reuse_no_stale_cache() -> None:
+    """Verify per-cohort temporary dz_c (dz_cols > 1) never hits stale inv_dz_c/cs_lam2 caches on pointer reuse."""
+    from aoba import constants as C
+    from aoba.kernels import (
+        _CRM_WS_CACHE,
+        dispatch_crm_sgs_metal,
+        resolve_device_index,
+        run_crm_rk3_hevi_metal,
+    )
+    from aoba.kernels_extra import _SGS_WS_CACHE, _scotti_cs_lam2
+
+    dev = torch.device("mps" if torch.backends.mps.is_available() else "cuda")
+    dev_idx = resolve_device_index(dev)
+
+    # 1. 2D fused RK3-HEVI (`ny=1, nx=4, dz_cols=4`): ocean vs compressed high-mountain dz_c
+    nz, n_col, ny, nx = 24, 4, 1, 4
+    sh = (nz, n_col, ny, nx)
+    rho0 = torch.ones(sh, device=dev, dtype=torch.float32)
+    thm0 = torch.full(sh, 300.0, device=dev, dtype=torch.float32)
+    u0 = torch.zeros(sh, device=dev, dtype=torch.float32)
+    v0 = torch.zeros(sh, device=dev, dtype=torch.float32)
+    w0 = torch.zeros((nz + 1, n_col, ny, nx), device=dev, dtype=torch.float32)
+    q_load = torch.ones(sh, device=dev, dtype=torch.float32)
+    z0 = torch.zeros(sh, device=dev, dtype=torch.float32)
+    zw0 = torch.zeros((nz + 1, n_col, ny, nx), device=dev, dtype=torch.float32)
+    sp_c = torch.zeros((nz,), device=dev, dtype=torch.float32)
+    sp_w = torch.zeros((nz - 1,), device=dev, dtype=torch.float32)
+
+    dz_c1 = torch.full((nz, n_col), 500.0, device=dev, dtype=torch.float32)
+    dz_w1 = torch.full((nz - 1, n_col), 500.0, device=dev, dtype=torch.float32)
+    run_crm_rk3_hevi_metal(
+        dt_dyn=56.25, beta_hevi=0.6, dt_ac_max=3.0,
+        p_ref=float(C.P_REF), r_d=float(C.R_D), gamma_d=float(C.GAMMA_D), gravity=float(C.GRAVITY),
+        dx=2000.0, dy=2000.0,
+        rho0=rho0, Thm0=thm0, u0=u0, v0=v0, w0=w0, q_load=q_load,
+        du_sgs=z0, dv_sgs=z0, dw_sgs=zw0, dThm_sgs=z0,
+        dz_c=dz_c1, dz_w_int=dz_w1, sponge_c=sp_c, sponge_w=sp_w,
+        f_cor=None,
+    )
+    del dz_c1, dz_w1
+
+    # Allocate second cohort slice (0.75x high-mountain thickness); MPS/CUDA allocator typically reuses data_ptr().
+    dz_c2 = torch.full((nz, n_col), 375.0, device=dev, dtype=torch.float32)
+    dz_w2 = torch.full((nz - 1, n_col), 375.0, device=dev, dtype=torch.float32)
+    run_crm_rk3_hevi_metal(
+        dt_dyn=56.25, beta_hevi=0.6, dt_ac_max=3.0,
+        p_ref=float(C.P_REF), r_d=float(C.R_D), gamma_d=float(C.GAMMA_D), gravity=float(C.GRAVITY),
+        dx=2000.0, dy=2000.0,
+        rho0=rho0, Thm0=thm0, u0=u0, v0=v0, w0=w0, q_load=q_load,
+        du_sgs=z0, dv_sgs=z0, dw_sgs=zw0, dThm_sgs=z0,
+        dz_c=dz_c2, dz_w_int=dz_w2, sponge_c=sp_c, sponge_w=sp_w,
+        f_cor=None,
+    )
+    ws_rk3 = _CRM_WS_CACHE[(dev.type, dev_idx, nz, n_col, ny, nx, n_col)]
+    if "inv_dz_c" in ws_rk3:
+        exp_inv_c = 1.0 / dz_c2
+        rel_c = float(((ws_rk3["inv_dz_c"] - exp_inv_c).abs() / exp_inv_c).max().item())
+        assert rel_c < 1.0e-6, f"Stale inv_dz_c detected: rel_err={rel_c}"
+        exp_inv_w = 1.0 / dz_w2
+        rel_w = float(((ws_rk3["inv_dz_w"] - exp_inv_w).abs() / exp_inv_w).max().item())
+        assert rel_w < 1.0e-6, f"Stale inv_dz_w detected: rel_err={rel_w}"
+
+    # 2. 3D SGS (`ny=4, nx=4, dz_cols=4`): ocean vs compressed high-mountain dz_c
+    nz_s, nc_s, ny_s, nx_s = 16, 4, 4, 4
+    sh_s = (nz_s, nc_s, ny_s, nx_s)
+    r_s = torch.ones(sh_s, device=dev, dtype=torch.float32)
+    u_s = torch.zeros(sh_s, device=dev, dtype=torch.float32)
+    v_s = torch.zeros(sh_s, device=dev, dtype=torch.float32)
+    w_s = torch.zeros((nz_s + 1, nc_s, ny_s, nx_s), device=dev, dtype=torch.float32)
+    th_s = torch.full(sh_s, 300.0, device=dev, dtype=torch.float32)
+
+    dz_s1 = torch.full((nz_s, nc_s), 500.0, device=dev, dtype=torch.float32)
+    dzw_s1 = torch.full((nz_s - 1, nc_s), 500.0, device=dev, dtype=torch.float32)
+    dispatch_crm_sgs_metal(r_s, u_s, v_s, w_s, th_s, 1250.0, 1250.0, dz_s1, dzw_s1, float(C.GRAVITY))
+    del dz_s1, dzw_s1
+
+    dz_s2 = torch.full((nz_s, nc_s), 375.0, device=dev, dtype=torch.float32)
+    dzw_s2 = torch.full((nz_s - 1, nc_s), 375.0, device=dev, dtype=torch.float32)
+    dispatch_crm_sgs_metal(r_s, u_s, v_s, w_s, th_s, 1250.0, 1250.0, dz_s2, dzw_s2, float(C.GRAVITY))
+    ws_sgs = _SGS_WS_CACHE[(dev.type, dev_idx, nz_s, nc_s, ny_s, nx_s, nc_s)]
+    exp_cs = _scotti_cs_lam2(dz_s2, 1250.0, 1250.0, 0.18)
+    rel_cs = float(((ws_sgs["cs_lam2"] - exp_cs).abs() / torch.clamp(exp_cs.abs(), min=1.0e-12)).max().item())
+    assert rel_cs < 1.0e-6, f"Stale cs_lam2 detected: rel_err={rel_cs}"

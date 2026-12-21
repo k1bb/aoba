@@ -1155,7 +1155,9 @@ def _build_education_config(
     g["z_sponge_base"] = 17500.0
     g["crm_nx"] = 4
     g["crm_ny"] = 1
+    g["crm_dx"] = 2000.0
     g["dt_host"] = 900.0
+    g["n_crm_dyn_substeps"] = 12
     g["rad_stride"] = 6
     try:
         hw = detect_hardware_profile()
@@ -1180,6 +1182,7 @@ def _build_education_config(
     f["enable_crm_self_distill"] = True
     f["enable_rad_self_distill"] = True
     f["enable_distill_shadow_diag"] = True
+    f["crm_distill_stride"] = 64
     # G4/24L (24 km low-top) + six_class_2m + snow-rad coupling restores mid/high-lat clouds & tropical anvil LW
     f["microphysics_scheme"] = "six_class_2m"
     f["cloud_sw_inhomog"] = 0.58
