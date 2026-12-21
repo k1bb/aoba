@@ -3305,6 +3305,7 @@ def harvest_pending_async_teacher(model: AOBAState) -> None:
             any_slot_rotated=pend["rotated_flag"],
             teacher_only=True,
             precomputed_teacher_out=pend["lt_pre"],
+            n_base_cohort=pend.get("n_base_lt"),
         )
 
 
@@ -8701,6 +8702,7 @@ def step_aoba_model(
                             "rotated_flag": _rotated_lt_flag,
                             "lt_pre": _lt_pre_res,
                             "cohort": (t_idx, s_idx, n_pool_act),
+                            "n_base_lt": getattr(model.crm_distill, "last_n_base", None),
                             "rho_h": atmos.rho_d,
                             "thm_h": atmos.theta_m,
                             "qv_h": atmos.q_v,
@@ -11096,6 +11098,7 @@ def step_aoba_model(
                 teacher_post_means=lt_post_means,
                 any_slot_rotated=(bool(getattr(pool, "_rotated_last_sync", True)) if has_pool else True),
                 student_only=_use_split_lt,
+                n_base_cohort=getattr(model.crm_distill, "last_n_base", None),
             )
         elif _lscheme == "explicit_bulk":
             from aoba.lightning_explicit import (

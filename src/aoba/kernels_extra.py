@@ -7693,7 +7693,7 @@ kernel void lgt_extract_feat_col(
     float x_ccn_g4 = x_ccn_g2 * x_ccn_g2;
     float f_ccn_g = x_ccn_g4 / (1.0f + x_ccn_g4);
     float f_cbl_lcl = clamp((w_star_cbl + 0.55f * z_lcl_km - 1.08f) * (1.0f / 0.75f), 0.0f, 1.0f);
-    float f_riming_env = clamp(0.016f + 0.984f * (0.56f * f_ccn_g + 0.44f * f_cbl_lcl), 0.016f, 1.0f);
+    float f_riming_env = clamp(0.018f + 0.982f * (f_cbl_lcl * (0.42f + 0.58f * f_ccn_g) + 0.045f * f_ccn_g), 0.018f, 1.0f);
     gate_out[c] = cg ? f_riming_env : 0.0f;
 }
 
