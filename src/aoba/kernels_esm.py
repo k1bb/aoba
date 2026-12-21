@@ -3297,9 +3297,9 @@ kernel void explicit_lightning_charge_col(
             float f_drop = 1.0f;
             if (has_nc) {
                 float nc_stp = max(RHO_AIR_REF * n_c_opt[idx], 0.0f);
-                float x_nc = nc_stp / 2.45e8f;
+                float x_nc = nc_stp / 2.05e8f;
                 float x_nc3 = x_nc * x_nc * x_nc;
-                f_drop = clamp(0.003f + (3.347f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.35f);
+                f_drop = clamp(0.006f + (3.344f * x_nc3) / (1.0f + x_nc3), 0.0f, 3.35f);
             }
             float dq_i_raw = 0.0f;
             float dq_s_raw = 0.0f;
@@ -4301,7 +4301,7 @@ kernel void crm_evap_scan_fwd(
         float subsat = max(qs_eq[idx] - qv_new[idx], 0.0f);
         float dq_wb = subsat / gamma_eq[idx];
         float rh_def = clamp(subsat / qs, 0.0f, 1.0f);
-        float k_ev = 1.65e-5f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.24f * (1.0f - om_eq[idx]));
+        float k_ev = 1.20e-5f * (1.0f - f_cld_pred[idx]) * (om_eq[idx] + 0.24f * (1.0f - om_eq[idx]));
         float r_prec = max(pb * inv_dt, 0.0f);
         float dq_raw = k_ev * rh_def * sqrt(r_prec) * dt;
         float dmk = dm[idx];
@@ -4361,7 +4361,7 @@ kernel void crm_evap_scan_bwd(
         float ratio = subsat / qs;
         float rh_def = clamp(ratio, 0.0f, 1.0f);
         float om_fac = om + 0.24f * (1.0f - om);
-        float k_ev = 1.65e-5f * (1.0f - fcld) * om_fac;
+        float k_ev = 1.20e-5f * (1.0f - fcld) * om_fac;
         float r_prec = max(pb * inv_dt, 0.0f);
         float sqrt_r = sqrt(r_prec);
         float dq_raw = k_ev * rh_def * sqrt_r * dt;
@@ -4408,8 +4408,8 @@ kernel void crm_evap_scan_bwd(
             g_pb += 0.5f * g_raw * k_ev * rh_def / sqrt_r;
         }
 
-        g_f_cld_pred[idx] = -g_k_ev * 1.65e-5f * om_fac;
-        g_om_eq[idx] = g_k_ev * 1.65e-5f * (1.0f - fcld) * 0.76f;
+        g_f_cld_pred[idx] = -g_k_ev * 1.20e-5f * om_fac;
+        g_om_eq[idx] = g_k_ev * 1.20e-5f * (1.0f - fcld) * 0.76f;
         g_gamma_eq[idx] = -g_dq_wb * (subsat / (gam * gam));
 
         float g_ratio = (ratio > 0.0f && ratio < 1.0f) ? g_rh_def : 0.0f;

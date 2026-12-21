@@ -7688,12 +7688,12 @@ kernel void lgt_extract_feat_col(
            && ((w_star_cbl > 0.60f) || ((cape_proxy > 0.28f) && (mix_lwc > 0.025f) && (mix_iwp > 0.050f) && (ccd_proxy > 4.2f)))
            && (((mix_iwp > 0.025f) && ((rain_mm + snow_mm) > 2.5f))
                || ((mix_iwp > 0.080f) && (ccd_proxy > 4.5f)));
-    float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 2.95e8f);
+    float x_ccn_g = max(ccn_cell[c], 0.0f) * (1.0f / 2.80e8f);
     float x_ccn_g2 = x_ccn_g * x_ccn_g;
     float x_ccn_g4 = x_ccn_g2 * x_ccn_g2;
     float f_ccn_g = x_ccn_g4 / (1.0f + x_ccn_g4);
-    float f_cbl_lcl = clamp((w_star_cbl + 0.55f * z_lcl_km - 1.15f) * (1.0f / 0.75f), 0.0f, 1.0f);
-    float f_riming_env = clamp(0.018f + 0.982f * (0.56f * f_ccn_g + 0.44f * f_cbl_lcl), 0.018f, 1.0f);
+    float f_cbl_lcl = clamp((w_star_cbl + 0.55f * z_lcl_km - 1.02f) * (1.0f / 0.75f), 0.0f, 1.0f);
+    float f_riming_env = clamp(0.035f + 0.965f * (0.56f * f_ccn_g + 0.44f * f_cbl_lcl), 0.035f, 1.0f);
     gate_out[c] = cg ? f_riming_env : 0.0f;
 }
 

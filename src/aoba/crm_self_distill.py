@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 47  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 48  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -753,14 +753,14 @@ def apply_exact_conservation_closure(
     w_turb_trig = torch.maximum(torch.clamp((w_star_c - 0.30) / 0.38, min=0.0, max=1.0), morg_s)
     dth_e_pbl = dth_e_raw * ((1.0 - 0.80 * w_dry_ft_col) * col_rh_gate * w_turb_trig).unsqueeze(0)
     th_boost = torch.clamp((dth_e_pbl.squeeze(0) + dth_therm) / 3.2, min=0.0, max=1.0)
-    surf_stab = (w_star_c < 0.42) & ((buoy_s <= 1.0e-5) | ((th_l[k_pbl_d] - th_l[0]) > 0.10))
-    elev_gate = torch.where(surf_stab, 0.03 + 0.32 * morg_s, torch.ones_like(morg_s))
+    surf_stab = (w_star_c < 0.38) & ((buoy_s <= 1.0e-5) | ((th_l[k_pbl_d] - th_l[0]) > 0.12))
+    elev_gate = torch.where(surf_stab, 0.06 + 0.58 * morg_s, torch.ones_like(morg_s))
     w_stab_col = (
         torch.clamp((th_l[k_pbl_d] - th_l[0] - 0.25) / 0.75, min=0.0, max=1.0)
         * torch.clamp((0.44 - w_star_c) / 0.26, min=0.0, max=1.0)
-        * (1.0 - 0.55 * morg_s)
+        * (1.0 - 0.80 * morg_s)
     )
-    stab_plume_gate = 1.0 - 0.88 * w_stab_col
+    stab_plume_gate = 1.0 - 0.78 * w_stab_col
     th_e_eff = th_e + dth_therm_prof + (C.L_V0 / C.CP_D) * (dq_therm_prof / ex_safe)
     th_e_eff[: k_pbl_d + 1] = th_e_eff[: k_pbl_d + 1] + dth_e_pbl
     th_e_max = torch.cummax(th_e_eff, dim=0).values
@@ -815,10 +815,10 @@ def apply_exact_conservation_closure(
             (1.0 - w_dry_ft_col).unsqueeze(0) + w_dry_ft_col.unsqueeze(0) * w_congestus_lvl,
             0.70 * cape_true.unsqueeze(0),
         )
-        stab_m_gate = 1.0 - 0.88 * w_stab_col
+        stab_m_gate = 1.0 - 0.78 * w_stab_col
         m_raw_base = m_max * s_conv[:-1] * (col_rh_plume * stab_m_gate).unsqueeze(0) * buoy_int_eff * deep_pen_gate * int_active
-        f_cbl_trig = torch.clamp((w_star_c - 1.16) / 0.55, min=0.0, max=1.0)
-        cbl_trig_floor = 0.68 * f_cbl_trig * cape_true
+        f_cbl_trig = torch.clamp((w_star_c - 1.15) / 0.65, min=0.0, max=1.0)
+        cbl_trig_floor = 0.56 * f_cbl_trig * cape_true
         th_l_eff = th_l
         th_env = t_post_ls / ex_safe
         eps_z = (3.4e-4 * (1.0 - 0.35 * morg_s).unsqueeze(0) + 8.2e-4 * pbl_gate) * (1.45 - 0.80 * torch.clamp(rh_pre, min=0.0, max=1.0))
@@ -1033,8 +1033,8 @@ def apply_exact_conservation_closure(
     f_lcl_tr = torch.clamp((dex_tr - 0.0025 * ex0_tr) / (0.0055 * ex0_tr), min=0.0, max=1.0)
     w_low_ice = torch.clamp(1.0 - dex_tr / (0.11 * ex0_tr), min=0.0, max=1.0)
     rh_c0 = (
-        0.858
-        + 0.130 * (1.0 - f_lcl_tr)
+        0.81
+        + 0.14 * (1.0 - f_lcl_tr)
         + 0.05 * (4.0 * f_ice_base * (1.0 - f_ice_base))
         + 0.07 * (1.0 - w_low_ice) * f_ice_base * w_dry_ft_col.unsqueeze(0)
     )
@@ -1131,7 +1131,7 @@ def apply_exact_conservation_closure(
     tau_mix = om_eq * 1050.0 + (1.0 - om_eq) * 750.0
     decay_pre = torch.exp(-(dt / tau_mix) * torch.clamp(1.0 - rh_tr, min=0.0, max=1.0))
     q_cld_avail = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), decay_pre * (qc0 + qi0) + q_cld_plume)
-    rh_surv_0 = om_eq * 0.64 + (1.0 - om_eq) * (0.62 + 0.14 * w_low_ice + 0.07 * (1.0 - w_low_ice) * w_dry_ft_col.unsqueeze(0))
+    rh_surv_0 = om_eq * 0.54 + (1.0 - om_eq) * (0.62 + 0.14 * w_low_ice + 0.07 * (1.0 - w_low_ice) * w_dry_ft_col.unsqueeze(0))
     w_surv_nn = torch.maximum(torch.sigmoid(f_cond_logit + 0.5), 0.85 * inv_fac)
     f_surv_cld = w_surv_nn * torch.clamp((rh_tr - rh_surv_0) / 0.30, min=0.0, max=1.0)
     q_sub_cld = s_conv * f_surv_cld * q_cld_avail
@@ -1152,8 +1152,8 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_cld + (0.16 + 0.06 * w_low_ice) * (1.0 - om_cld)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    stab_fac = lfc_gate * w_stab_col.unsqueeze(0)
-    q_crit = om_cld * (2.25e-4 + 2.35e-4 * inv_fac + 4.10e-4 * stab_fac) + (1.0 - om_cld) * 7.5e-5
+    stab_fac = pbl_gate_08 * w_stab_col.unsqueeze(0)
+    q_crit = om_cld * (2.25e-4 + 2.35e-4 * inv_fac + 3.10e-4 * stab_fac) + (1.0 - om_cld) * 7.5e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     r_c2 = r_c * r_c
     lam_auto = om_cld * 1.65 * (-torch.expm1(-(r_c2 * r_c2))) + (1.0 - om_cld) * 0.34 * (-torch.expm1(-r_c2))
@@ -1250,7 +1250,7 @@ def apply_exact_conservation_closure(
             subsat_k = torch.clamp(qs_eq[k_ev] - qv_new[k_ev], min=0.0)
             dq_wb_k = subsat_k / gamma_eq[k_ev]
             rh_def_k = torch.clamp(subsat_k / torch.clamp(qs_eq[k_ev], min=1.0e-7), min=0.0, max=1.0)
-            k_evap_k = 1.65e-5 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.24 * (1.0 - om_eq[k_ev]))
+            k_evap_k = 1.20e-5 * (1.0 - f_cld_evap[k_ev]) * (om_eq[k_ev] + 0.24 * (1.0 - om_eq[k_ev]))
             r_prec_k = torch.clamp(p_down / dt, min=0.0)
             dq_evap_raw = k_evap_k * rh_def_k * torch.sqrt(r_prec_k) * dt
             dq_evap_k = conv_f[k_ev] * torch.minimum(torch.minimum(p_down / dm[k_ev], 0.5 * dq_wb_k), dq_evap_raw)
@@ -2465,7 +2465,7 @@ def update_convective_memory(
     b_pos = torch.clamp(buoy_flux_cell, min=0.0)
     a_pf = -math.expm1(-max(float(dt), 0.0) / 10800.0)
     a_ps = -math.expm1(-max(float(dt), 0.0) / 36000.0)
-    a_bs = -math.expm1(-max(float(dt), 0.0) / 15300.0)
+    a_bs = -math.expm1(-max(float(dt), 0.0) / 10800.0)
     mp_f.add_(a_pf * (p_org_src - mp_f))
     mp_s.add_(a_ps * (p_org_src - mp_s))
     mb_s.add_(a_bs * (b_pos - mb_s))

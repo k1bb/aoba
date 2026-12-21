@@ -516,7 +516,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
-                "lgt_version": 16,
+                "lgt_version": 17,
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -770,7 +770,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
-                "lgt_version": 16,
+                "lgt_version": 17,
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -2021,7 +2021,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 16
+        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 17
         ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
@@ -2512,7 +2512,7 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             ck_ver = int(ck_cd.get("closure_version", 1))
             if ck_ver != int(_CRM_CLOS_VER):
                 _warm_ok = False
-                if isinstance(ck_cd.get("net_state"), dict):
+                if isinstance(ck_cd.get("net_state"), dict) and ck_ver >= 44 and not needs_subremap:
                     try:
                         model.crm_distill.net.load_state_dict(
                             {k: v.to(device=device) for k, v in ck_cd["net_state"].items()}, strict=True
@@ -5201,6 +5201,15 @@ def main() -> None:
                         (torch.clamp(model.sfc.m_seaice, min=0.0) / C.RHO_SEAICE) / torch.clamp(f_ice_m, min=1.0e-3),
                         torch.zeros_like(f_ice_m),
                     )
+                    if model.sfc_sub is not None:
+                        _f_land_sub = (model.sfc_sub.surf_type == SURF_LAND).reshape(nc_m, -1).to(gpp_c.dtype).mean(dim=-1)
+                        _land_dens_inv = torch.where(
+                            (model.mesh.surf_type == SURF_LAND) & (_f_land_sub > 0.0),
+                            1.0 / torch.clamp(_f_land_sub, min=0.05),
+                            torch.ones_like(gpp_c),
+                        )
+                    else:
+                        _land_dens_inv = torch.ones_like(gpp_c)
                     sample.update({
                         "t_ocean_ml": model.sfc.t_ocean_ml,
                         "t_canopy": model.sfc.t_canopy,
@@ -5212,7 +5221,7 @@ def main() -> None:
                         "olr": olr_c,
                         "asr": asr_c,
                         "evap_mm_day": evap * C.SECONDS_PER_DAY,
-                        "gpp": gpp_c,
+                        "gpp": gpp_c * _land_dens_inv,
                         "h_canopy": bio_m.h_canopy,
                         "f_evg": fevg_m,
                         "f_c4": fc4_m,
@@ -5286,14 +5295,15 @@ def main() -> None:
                     if model.land_carbon is not None:
                         lc_s = model.land_carbon
                         nc_lc = model.mesh.n_cells
-                        def _lc_cm(t: torch.Tensor) -> torch.Tensor:
-                            return t.reshape(nc_lc, -1).mean(dim=-1) if t.shape[-1] != nc_lc else t
-                        sample["c_veg"] = _lc_cm(lc_s.c_leaf + lc_s.c_wood + lc_s.c_root)
-                        sample["c_soil"] = _lc_cm(lc_s.c_lit_fast + lc_s.c_lit_slow + lc_s.c_soil.sum(dim=0))
-                        sample["npp_land"] = _lc_cm(lc_s.npp_kgc_m2s)
-                        sample["ra_land"] = _lc_cm(lc_s.ra_kgc_m2s)
-                        sample["rh_land"] = _lc_cm(lc_s.rh_kgc_m2s)
-                        sample["nbp_land"] = _lc_cm(lc_s.nbp_kgc_m2s)
+                        def _lc_cm(t: torch.Tensor, scale_land: bool = False) -> torch.Tensor:
+                            v = t.reshape(nc_lc, -1).mean(dim=-1) if t.shape[-1] != nc_lc else t
+                            return (v * _land_dens_inv) if (scale_land and t.shape[-1] != nc_lc) else v
+                        sample["c_veg"] = _lc_cm(lc_s.c_leaf + lc_s.c_wood + lc_s.c_root, scale_land=True)
+                        sample["c_soil"] = _lc_cm(lc_s.c_lit_fast + lc_s.c_lit_slow + lc_s.c_soil.sum(dim=0), scale_land=True)
+                        sample["npp_land"] = _lc_cm(lc_s.npp_kgc_m2s, scale_land=True)
+                        sample["ra_land"] = _lc_cm(lc_s.ra_kgc_m2s, scale_land=True)
+                        sample["rh_land"] = _lc_cm(lc_s.rh_kgc_m2s, scale_land=True)
+                        sample["nbp_land"] = _lc_cm(lc_s.nbp_kgc_m2s, scale_land=True)
                         if lc_s.n_leaf is not None and lc_s.n_wood is not None and lc_s.n_root is not None:
                             sample["n_veg"] = _lc_cm(lc_s.n_leaf + lc_s.n_wood + lc_s.n_root)
                         if lc_s.n_soil is not None and lc_s.n_lit_fast is not None and lc_s.n_lit_slow is not None:
