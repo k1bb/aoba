@@ -197,6 +197,30 @@ def compute_dust_emission_sub(
     )
 
 
+def mix_column_implicit_(q: torch.Tensor, m_k: torch.Tensor, exch: list[torch.Tensor]) -> None:
+    """Mix `q` `[Nz, N_cells]` in place by one backward-Euler diffusion step (tridiagonal solve; Eq. 10.3b).
+
+    `exch[k] = dt rho K_z / dz` [kg m^-2] is the exchange between layers `k` and `k + 1`; `m_k` is the layer mass
+    [kg m^-2]. The step conserves column mass, keeps `q >= 0`, and does not under-mix thin layers as pairwise sweeps do.
+    """
+    n = len(exch)
+    if n == 0:
+        return
+    c_p: list[torch.Tensor] = []
+    ex_r = torch.zeros_like(q[0])
+    ex_d = torch.zeros_like(q[0])
+    for k in range(n + 1):
+        ex = exch[k] if k < n else torch.zeros_like(q[0])
+        s_k = m_k[k] + ex_r
+        den = s_k + ex
+        q[k] = (m_k[k] * q[k] + ex_d) / den
+        c_p.append(ex / den)
+        ex_r = ex * s_k / den
+        ex_d = ex * q[k]
+    for k in range(n - 1, -1, -1):
+        q[k] = q[k] + c_p[k] * q[k + 1]
+
+
 def step_dust_column(
     q_dust: torch.Tensor,
     rho_d: torch.Tensor,
@@ -239,21 +263,15 @@ def step_dust_column(
     dry_gust = torch.clamp((u_star_pos - 0.20) / 0.35, 0.0, 1.0) * (1.0 - torch.clamp(precip_rate * 1.0e5, 0.0, 1.0))
     h_pbl = 1200.0 + 1200.0 * dry_gust
     turb_enh = 1.0 + 1.5 * dry_gust
-    for k in range(min(10, nz - 1)):
+    exch: list[torch.Tensor] = []
+    for k in range(nz - 1):  # depth set by h_pbl, not by a layer count
         z_int = 0.5 * (z_rel[k] + z_rel[k + 1])
-        k_z = torch.where(
-            z_int < h_pbl,
-            0.4 * u_star_pos * z_int * ((1.0 - z_int / h_pbl) ** 2) * turb_enh,
-            torch.zeros_like(z_int),
-        )
-        dz_int = torch.clamp(z_c[k + 1] - z_c[k], min=10.0)
+        if z_int.device.type == "cpu" and bool((z_int >= h_pbl).all()):
+            break
+        k_z = 0.4 * u_star_pos * z_int * torch.clamp(1.0 - z_int / h_pbl, min=0.0) ** 2 * turb_enh
         rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
-        exch = (dt * rho_int * k_z) / dz_int
-        # Implicit-like bounded exchange between layer k and k+1 conserving mass
-        frac = exch / (1.0 + exch * (1.0 / m_k[k] + 1.0 / m_k[k + 1]))
-        dq_flux = frac * (q_cur[k] - q_cur[k + 1])
-        q_cur[k] = q_cur[k] - dq_flux / m_k[k]
-        q_cur[k + 1] = q_cur[k + 1] + dq_flux / m_k[k + 1]
+        exch.append((dt * rho_int * k_z) / torch.clamp(z_c[k + 1] - z_c[k], min=10.0))
+    mix_column_implicit_(q_cur, m_k, exch)
 
     # 3. Unconditionally stable top-down implicit gravitational settling + surface dry deposition
     z_rel_col = torch.clamp(z_c - z_c[0:1] + 0.5 * dz_c[0:1], min=10.0)
