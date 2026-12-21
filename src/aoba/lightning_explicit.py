@@ -1415,7 +1415,7 @@ def step_ossp_distilled_lightning(
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
                                 min=0.35,
-                                max=16.0,
+                                max=40.0,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1489,7 +1489,7 @@ def step_ossp_distilled_lightning(
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
                             min=0.35,
-                            max=16.0,
+                            max=40.0,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2396,7 +2396,7 @@ def step_ossp_distilled_lightning(
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
                             min=0.35,
-                            max=16.0,
+                            max=40.0,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2525,7 +2525,7 @@ def step_ossp_distilled_lightning(
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
                         min=0.35,
-                        max=16.0,
+                        max=40.0,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )
