@@ -3543,7 +3543,7 @@ Q_s &= 2.61\frac{\rho u_{*,s}^3}{g}\left(1 - \frac{u_{*,t}}{u_{*,s}}\right)\left
 \end{aligned} \tag{10.3}
 $$
 
-In the atmospheric column, total mobilized dust $F_{\mathrm{dust}}$ is partitioned using the CLM5 three-lognormal source distribution (Table 31.1) into two independently advected SCVT FCT size modes: a long-range fine mode $q_{\mathrm{dust,fine}}$ ($0.1\text{–}2.5\ \mathrm{\mu m}$, emission share $f_{\mathrm{fine}} = 0.208$) and a rapidly settling coarse mode $q_{\mathrm{dust,coarse}}$ ($2.5\text{–}10\ \mathrm{\mu m}$, emission share $f_{\mathrm{coarse}} = 0.792$), summarized in Table 10.2. Each mode is integrated by the fused column GPU kernel `dust_column_col` for lowest-layer injection, convective-gusty dry-PBL turbulent mixing across the lowest ten layers ($h_{\mathrm{PBL}} = 1200(1 + g_{\mathrm{dry}})$, deepening from $1.2\ \mathrm{km}$ to $2.4\ \mathrm{km}$ under high friction velocity $u_*$ and dry conditions), top-down implicit gravitational settling plus surface dry deposition, and troposphere-restricted ($z < 14\ \mathrm{km}$) exponential wet scavenging:
+In the atmospheric column, total mobilized dust $F_{\mathrm{dust}}$ is partitioned using the CLM5 three-lognormal source distribution (Table 31.1) into two independently advected SCVT FCT size modes: a long-range fine mode $q_{\mathrm{dust,fine}}$ ($0.1\text{–}2.5\ \mathrm{\mu m}$, emission share $f_{\mathrm{fine}} = 0.208$) and a rapidly settling coarse mode $q_{\mathrm{dust,coarse}}$ ($2.5\text{–}10\ \mathrm{\mu m}$, emission share $f_{\mathrm{coarse}} = 0.792$), summarized in Table 10.2. Each mode is integrated by the fused column GPU kernel `dust_column_col` for lowest-layer injection, implicit (tridiagonal) convective-gusty dry-PBL turbulent mixing across every interface below $h_{\mathrm{PBL}}$ ($h_{\mathrm{PBL}} = 1200(1 + g_{\mathrm{dry}})$, deepening from $1.2\ \mathrm{km}$ to $2.4\ \mathrm{km}$ under high friction velocity $u_*$ and dry conditions), top-down implicit gravitational settling plus surface dry deposition, and troposphere-restricted ($z < 14\ \mathrm{km}$) exponential wet scavenging:
 
 $$
 \begin{aligned}
@@ -3554,6 +3554,17 @@ h_{\mathrm{PBL}} &= 1200(1 + g_{\mathrm{dry}}), \qquad K_z(z) = 0.4\,u_* z\left(
 \end{aligned} \tag{10.3a}
 $$
 
+Turbulent mixing is one backward-Euler step of vertical diffusion, solved as a tridiagonal system over every interface below $h_{\mathrm{PBL}}$ (`mix_column_implicit_`), so the mixing depth is set by $h_{\mathrm{PBL}}$ rather than by a number of layers:
+
+$$
+\begin{aligned}
+\Delta m_k\big(q_k^{n+1} - q_k^{*}\big) &= E_{k+1/2}\big(q_{k+1}^{n+1} - q_k^{n+1}\big) - E_{k-1/2}\big(q_k^{n+1} - q_{k-1}^{n+1}\big), \\
+E_{k+1/2} &= \begin{cases} \dfrac{\Delta t\,\rho_{d,k+1/2}\,K_z(z_{k+1/2})}{\max(z_{k+1} - z_k,\ 10\ \mathrm{m})}, & z_{k+1/2} < h_{\mathrm{PBL}}, \\ 0, & z_{k+1/2} \ge h_{\mathrm{PBL}} \end{cases}
+\end{aligned} \tag{10.3b}
+$$
+
+where $q_k^{*}$ is the mixing ratio after emission, $\Delta m_k = \rho_{d,k}\Delta z_k$ is the layer mass $[\mathrm{kg\ m^{-2}}]$, and $E_{k+1/2}$ is the exchange mass between layers $k$ and $k+1$. The step conserves column mass and keeps $q \ge 0$.
+
 | Mode | Diameter Range | Emission Share | $v_{\mathrm{settle}}\ [\mathrm{m\ s^{-1}}]$ | $v_{\mathrm{dep}}\ [\mathrm{m\ s^{-1}}]$ | $\alpha_{\mathrm{wet}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\mathrm{MEE}_{550}\ [\mathrm{m^2\ kg^{-1}}]$ |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: |
 | Fine ($q_{\mathrm{dust,fine}}$) | $0.1\text{–}2.5\ \mathrm{\mu m}$ | $0.208$ | $1.4\times 10^{-3}$ | $3.5\times 10^{-3}$ | $0.40$ | $1100$ |
@@ -3561,7 +3572,13 @@ $$
 
 ### 10.4 Natural & Anthropogenic Aerosols, Aerosol Optics & Reactive-N Deposition (`src/aoba/aerosols.py`, `src/aoba/anthro_aerosols.py`)
 
-Four 3D aerosol tracers ($q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$) advance via SCVT FCT transport and the fused four-species column GPU kernel `natural_aerosol_4sp_col`. Sea-salt emission $F_{\mathrm{ss}}$ (Jaeglé et al., 2011; Gong, 2003), marine DMS-derived non-sea-salt sulfate $F_{\mathrm{SO_4}}$ (Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; diagnosing seawater $[\mathrm{DMS}]_w$ from FlexPFT chlorophyll $\mathrm{Chl}_0$ when active plus a polar/subpolar biogenic enhancement with particle yield $Y_{\mathrm{SO_4}} = 0.75$, effective wind $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$, and $M_{\mathrm{SO_4}} = 0.09606\ \mathrm{kg\ mol^{-1}}$), and forest BVOC-derived secondary organic aerosol $F_{\mathrm{SOA}}$ (Guenther et al., 2012; Hallquist et al., 2009; added to OC) are evaluated as:
+Four 3D aerosol tracers ($q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$) advance via SCVT FCT transport and the fused four-species column GPU kernel `natural_aerosol_4sp_col`. Boundary-layer mixing solves Eq. (10.3b) with
+
+$$
+K_z(z) = 0.4\,\max(u_*,\ 0.05)\,z\left(1 - \frac{z}{h_{\mathrm{PBL}}}\right)^2 \quad (z < h_{\mathrm{PBL}}), \qquad h_{\mathrm{PBL}} = 1200\ \mathrm{m} \tag{10.4g}
+$$
+
+Sea-salt emission $F_{\mathrm{ss}}$ (Jaeglé et al., 2011; Gong, 2003), marine DMS-derived non-sea-salt sulfate $F_{\mathrm{SO_4}}$ (Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; diagnosing seawater $[\mathrm{DMS}]_w$ from FlexPFT chlorophyll $\mathrm{Chl}_0$ when active plus a polar/subpolar biogenic enhancement with particle yield $Y_{\mathrm{SO_4}} = 0.75$, effective wind $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$, and $M_{\mathrm{SO_4}} = 0.09606\ \mathrm{kg\ mol^{-1}}$), and forest BVOC-derived secondary organic aerosol $F_{\mathrm{SOA}}$ (Guenther et al., 2012; Hallquist et al., 2009; added to OC) are evaluated as:
 
 $$
 \begin{aligned}

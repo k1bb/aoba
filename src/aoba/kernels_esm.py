@@ -4514,8 +4514,7 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
         z_cov = max(z_sum, 1.0f);
     }
 
-    float bc_before_sum = 0.0f;
-    float bc_after_sum = 0.0f;
+    float bc_loss_sum = 0.0f;  // summed per layer: the difference of two column sums loses the flux to round-off
     float pbl_sum = 0.0f;
     float pbl_cnt = 0.0f;
     float z_bot = 0.0f;
@@ -4530,8 +4529,7 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
         float mass_k = max(rho_k * dz_k, 0.0f);
         float qbc_pre_k = max(q_bc_pre[idx], 0.0f);
         float qbc_post_k = max(q_bc[idx], 0.0f);
-        bc_before_sum += mass_k * qbc_pre_k;
-        bc_after_sum += mass_k * qbc_post_k;
+        bc_loss_sum += mass_k * (qbc_pre_k - qbc_post_k);
 
         float mass_safe = max(mass_k, 1.0e-5f);
         float dq_grd = (k == 0u) ? ((dt * e_grd) / mass_safe) : 0.0f;
@@ -4626,7 +4624,7 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
         z_bot = z_top;
     }
 
-    dep_bc_out[col] = max((bc_before_sum + dt * e_bc - bc_after_sum) / max(dt, 1.0f), 0.0f);
+    dep_bc_out[col] = max((bc_loss_sum + dt * e_bc) / max(dt, 1.0f), 0.0f);
     float ccn_pbl = pbl_sum / max(pbl_cnt, 1.0f);
 
     z_bot = 0.0f;

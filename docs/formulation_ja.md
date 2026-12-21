@@ -3541,7 +3541,7 @@ Q_s &= 2.61\frac{\rho u_{*,s}^3}{g}\left(1 - \frac{u_{*,t}}{u_{*,s}}\right)\left
 \end{aligned} \tag{10.3}
 $$
 
-大気柱内では、CLM5 3 対数正規発生源分布（Table 31.1）に基づき全放出量 $F_{\mathrm{dust}}$ を独立に SCVT FCT 移流される微細モード $q_{\mathrm{dust,fine}}$（$0.1\text{–}2.5\ \mathrm{\mu m}$、放出比 $f_{\mathrm{fine}} = 0.208$）と粗大モード $q_{\mathrm{dust,coarse}}$（$2.5\text{–}10\ \mathrm{\mu m}$、放出比 $f_{\mathrm{coarse}} = 0.792$）へ分離する（表 10.2）。各モードは融合 GPU カーネル `dust_column_col` により最下層注入、最下 10 層にわたる乾燥突風境界層混合（高摩擦速度・無降水時に $h_{\mathrm{PBL}} = 1200(1 + g_{\mathrm{dry}})$ が $1.2\ \mathrm{km}$ から $2.4\ \mathrm{km}$ へ深化）、トップダウン陰的重力沈降および地表面乾性沈着、ならびに対流圏（$z < 14\ \mathrm{km}$）限定指数湿性洗浄で積分される：
+大気柱内では、CLM5 3 対数正規発生源分布（Table 31.1）に基づき全放出量 $F_{\mathrm{dust}}$ を独立に SCVT FCT 移流される微細モード $q_{\mathrm{dust,fine}}$（$0.1\text{–}2.5\ \mathrm{\mu m}$、放出比 $f_{\mathrm{fine}} = 0.208$）と粗大モード $q_{\mathrm{dust,coarse}}$（$2.5\text{–}10\ \mathrm{\mu m}$、放出比 $f_{\mathrm{coarse}} = 0.792$）へ分離する（表 10.2）。各モードは融合 GPU カーネル `dust_column_col` により最下層注入、$h_{\mathrm{PBL}}$ 以下の全界面にわたる乾燥突風境界層の陰的（三重対角）混合（高摩擦速度・無降水時に $h_{\mathrm{PBL}} = 1200(1 + g_{\mathrm{dry}})$ が $1.2\ \mathrm{km}$ から $2.4\ \mathrm{km}$ へ深化）、トップダウン陰的重力沈降および地表面乾性沈着、ならびに対流圏（$z < 14\ \mathrm{km}$）限定指数湿性洗浄で積分される：
 
 $$
 \begin{aligned}
@@ -3552,6 +3552,17 @@ h_{\mathrm{PBL}} &= 1200(1 + g_{\mathrm{dry}}), \qquad K_z(z) = 0.4\,u_* z\left(
 \end{aligned} \tag{10.3a}
 $$
 
+乱流混合は、鉛直拡散の後退オイラー 1 ステップを $h_{\mathrm{PBL}}$ 以下の全界面にわたる三重対角系として解く（`mix_column_implicit_`）。混合の深さは層数ではなく $h_{\mathrm{PBL}}$ で決まる：
+
+$$
+\begin{aligned}
+\Delta m_k\big(q_k^{n+1} - q_k^{*}\big) &= E_{k+1/2}\big(q_{k+1}^{n+1} - q_k^{n+1}\big) - E_{k-1/2}\big(q_k^{n+1} - q_{k-1}^{n+1}\big), \\
+E_{k+1/2} &= \begin{cases} \dfrac{\Delta t\,\rho_{d,k+1/2}\,K_z(z_{k+1/2})}{\max(z_{k+1} - z_k,\ 10\ \mathrm{m})}, & z_{k+1/2} < h_{\mathrm{PBL}}, \\ 0, & z_{k+1/2} \ge h_{\mathrm{PBL}} \end{cases}
+\end{aligned} \tag{10.3b}
+$$
+
+ここで $q_k^{*}$ は放出を加えた後の混合比、$\Delta m_k = \rho_{d,k}\Delta z_k$ は層質量 $[\mathrm{kg\ m^{-2}}]$、$E_{k+1/2}$ は層 $k$ と $k+1$ の間の交換質量である。このステップは気柱質量を保存し、$q \ge 0$ を保つ。
+
 | モード | 粒径範囲 | 放出比 | $v_{\mathrm{settle}}\ [\mathrm{m\ s^{-1}}]$ | $v_{\mathrm{dep}}\ [\mathrm{m\ s^{-1}}]$ | $\alpha_{\mathrm{wet}}\ [\mathrm{m^2\ kg^{-1}}]$ | $\mathrm{MEE}_{550}\ [\mathrm{m^2\ kg^{-1}}]$ |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: |
 | 微細モード ($q_{\mathrm{dust,fine}}$) | $0.1\text{–}2.5\ \mathrm{\mu m}$ | $0.208$ | $1.4\times 10^{-3}$ | $3.5\times 10^{-3}$ | $0.40$ | $1100$ |
@@ -3559,7 +3570,13 @@ $$
 
 ### 10.4 自然・人為起源エアロゾル・光学特性・反応性窒素沈着 (`src/aoba/aerosols.py`, `src/aoba/anthro_aerosols.py`)
 
-4 種の 3D エアロゾルトレーサ（$q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$）は SCVT FCT 移流および 4 種融合 GPU カーネル `natural_aerosol_4sp_col` で更新される。海塩放出 $F_{\mathrm{ss}}$（Jaeglé et al., 2011; Gong, 2003）、海洋 DMS 由来の非海塩硫酸塩放出 $F_{\mathrm{SO_4}}$（Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; FlexPFT 有効時は表層クロロフィル $\mathrm{Chl}_0$ から海水 $[\mathrm{DMS}]_w$ を診断し、粒子変換収率 $Y_{\mathrm{SO_4}} = 0.75$、有効風速 $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$、$M_{\mathrm{SO_4}} = 0.09606\ \mathrm{kg\ mol^{-1}}$ を適用）、および森林 BVOC 由来の二次有機エアロゾル放出 $F_{\mathrm{SOA}}$（Guenther et al., 2012; Hallquist et al., 2009; OC プールへ合算）は次式で与えられる：
+4 種の 3D エアロゾルトレーサ（$q_{\mathrm{ss}}, q_{\mathrm{so4}}, q_{\mathrm{bc}}, q_{\mathrm{oc}}$）は SCVT FCT 移流および 4 種融合 GPU カーネル `natural_aerosol_4sp_col` で更新される。境界層混合は、次の拡散係数で式 (10.3b) を解く：
+
+$$
+K_z(z) = 0.4\,\max(u_*,\ 0.05)\,z\left(1 - \frac{z}{h_{\mathrm{PBL}}}\right)^2 \quad (z < h_{\mathrm{PBL}}), \qquad h_{\mathrm{PBL}} = 1200\ \mathrm{m} \tag{10.4g}
+$$
+
+海塩放出 $F_{\mathrm{ss}}$（Jaeglé et al., 2011; Gong, 2003）、海洋 DMS 由来の非海塩硫酸塩放出 $F_{\mathrm{SO_4}}$（Kloster et al., 2006; Wanninkhof, 2014; Quinn et al., 2017; FlexPFT 有効時は表層クロロフィル $\mathrm{Chl}_0$ から海水 $[\mathrm{DMS}]_w$ を診断し、粒子変換収率 $Y_{\mathrm{SO_4}} = 0.75$、有効風速 $U_{\mathrm{eff}} = \sqrt{u_{10}^2 + 1.2^2}$、$M_{\mathrm{SO_4}} = 0.09606\ \mathrm{kg\ mol^{-1}}$ を適用）、および森林 BVOC 由来の二次有機エアロゾル放出 $F_{\mathrm{SOA}}$（Guenther et al., 2012; Hallquist et al., 2009; OC プールへ合算）は次式で与えられる：
 
 $$
 \begin{aligned}

@@ -36,13 +36,14 @@ from aoba.kernels import (
     dispatch_natural_aerosol_4sp_metal,
     get_active_gpu_backend,
 )
+from aoba.dust import mix_column_implicit_
 from aoba.surface import SURF_OCEAN
 
 # Sea-salt emission & removal (Jaeglé et al., 2011, Eq. 4)
-SEASALT_C0: float = 2.35e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
+SEASALT_C0: float = 2.00e-13        # Base mass flux prefactor [kg m^-2 s^-1 (m/s)^-3.41] at synoptic-resolving <=120 km grid
 SEASALT_V_SETTLE: float = 0.004    # Effective gravitational settling speed [m s^-1]
 SEASALT_V_DRY: float = 0.005       # Surface dry deposition velocity [m s^-1]
-SEASALT_WET_SCAV: float = 0.35     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010)
+SEASALT_WET_SCAV: float = 0.42     # Below-cloud wet scavenging [m^2 kg^-1] (Croft et al., 2010)
 
 # Marine DMS -> SO4 emission & oxidation (Kloster et al., 2006; Orr et al., 2017 Table 1)
 DMS_SC_A: float = 2855.7
@@ -55,7 +56,7 @@ DMS_TO_SO4_YIELD: float = 0.75     # Fraction of oxidized marine DMS yielding ns
 M_SO4_KG_MOL: float = 0.09606      # Molar mass of SO4^2- [kg mol^-1]
 SO4_V_SETTLE: float = 0.0004       # Fine-mode sulfate settling speed [m s^-1]
 SO4_V_DRY: float = 0.0004          # Sulfate dry deposition velocity [m s^-1]
-SO4_WET_SCAV: float = 0.18         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
+SO4_WET_SCAV: float = 0.21         # Hygroscopic sulfate wet scavenging [m^2 kg^-1]
 
 # Wildfire BC & OC removal (fine carbonaceous smoke)
 BC_V_SETTLE: float = 0.0002        # Fine BC settling speed [m s^-1]
@@ -64,7 +65,7 @@ BC_WET_SCAV: float = 0.30          # Hydrophobic->aged BC wet scavenging [m^2 kg
 BC_AGE_TAU_S: float = 1.5 * C.SECONDS_PER_DAY  # Hydrophobic -> hydrophilic BC coating timescale (~1.5 d)
 BC_FIRE_PHIL_INIT: float = 0.20    # Fresh wildfire BC hydrophilic coated fraction [-]
 BC_ANTHRO_PHIL_INIT: float = 0.15  # Fresh anthropogenic/fossil BC hydrophilic fraction [-]
-OC_WET_SCAV: float = 0.25          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
+OC_WET_SCAV: float = 0.29          # Partially hydrophilic OC wet scavenging [m^2 kg^-1]
 
 # Dry 550 nm Mass Extinction Efficiencies [m^2 kg^-1] (Chin et al., 2002 Table 2; Kinne et al., 2006)
 # At typical marine RH = 80%, hygroscopic growth f(RH) raises effective wet MEE to ~3465 (SS), ~7220 (SO4), ~4416 (OC).
@@ -107,7 +108,7 @@ LW_K_ABS_BC: float = 75.0
 LW_K_ABS_OC: float = 180.0
 
 # Biogenic VOC (isoprene + monoterpene) -> SOA yield (Guenther et al., 2012 MEGAN; Hallquist et al., 2009)
-BVOC_SOA_BASE_KGM2S: float = 3.6e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
+BVOC_SOA_BASE_KGM2S: float = 3.0e-10  # Pre-industrial biogenic SOA source (~65-80 Tg SOA/yr; AeroCom Phase II)
 
 
 @dataclass
@@ -502,28 +503,21 @@ def _step_single_aerosol_column(
     else:
         q_cur[0] = q_cur[0] + (dt * emis_pos) / m_k[0]
 
-    # 2. Mass-conserving dynamic-height PBL turbulent mixing (900-2200 m)
-    n_mix = min(8, nz - 1)
-    if n_mix > 0:
-        u_st = torch.clamp(u_star_cell, min=0.05)
-        h_pbl = torch.clamp(900.0 + 900.0 * u_st, min=900.0, max=2200.0)
-        z_rel = [0.5 * dz_c[0]]
-        for k in range(1, n_mix + 1):
-            z_rel.append(z_rel[-1] + 0.5 * (dz_c[k - 1] + dz_c[k]))
-        for k in range(n_mix):
-            z_int = 0.5 * (z_rel[k] + z_rel[k + 1])
-            k_z = torch.where(
-                z_int < h_pbl,
-                0.4 * u_st * z_int * ((1.0 - z_int / h_pbl) ** 2),
-                torch.zeros_like(z_int),
-            )
-            dz_int = torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0)
-            rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
-            exch = (dt * rho_int * k_z) / dz_int
-            frac = exch / (1.0 + exch * (1.0 / m_k[k] + 1.0 / m_k[k + 1]))
-            dq_flux = frac * (q_cur[k] - q_cur[k + 1])
-            q_cur[k] = q_cur[k] - dq_flux / m_k[k]
-            q_cur[k + 1] = q_cur[k + 1] + dq_flux / m_k[k + 1]
+    # 2. Implicit PBL turbulent mixing over every interface below 1.2 km, whatever the layer thickness
+    h_pbl = 1200.0
+    u_st = torch.clamp(u_star_cell, min=0.05)
+    exch: list[torch.Tensor] = []
+    z_lo = 0.5 * dz_c[0]
+    for k in range(nz - 1):
+        z_up = z_lo + 0.5 * (dz_c[k] + dz_c[k + 1])
+        z_int = 0.5 * (z_lo + z_up)
+        z_lo = z_up
+        if z_int.device.type == "cpu" and bool((z_int >= h_pbl).all()):
+            break
+        k_z = 0.4 * u_st * z_int * torch.clamp(1.0 - z_int / h_pbl, min=0.0) ** 2
+        rho_int = 0.5 * (rho_d[k] + rho_d[k + 1])
+        exch.append((dt * rho_int * k_z) / torch.clamp(0.5 * (dz_c[k] + dz_c[k + 1]), min=10.0))
+    mix_column_implicit_(q_cur, m_k, exch)
 
     # 3. Top-down implicit gravitational settling + surface dry deposition (unconditionally stable)
     flux_above = torch.zeros_like(q_cur[0])
@@ -630,7 +624,6 @@ def step_natural_aerosols_column(
         and get_active_gpu_backend(aero.q_ss.device) in ("mps", "cuda")
         and not aero.q_ss.requires_grad
     )
-    bc_col_before = None if use_fused_bc_arg00 else (mass_c_pre * q_bc_pre).sum(dim=0)
     u_st = (
         torch.clamp(u_star_cell, min=0.05)
         if u_star_cell is not None
@@ -737,7 +730,6 @@ def step_natural_aerosols_column(
         aero.inp_bc_3d = inp_bc_out
         return
 
-    assert bc_col_before is not None
     nz_a = int(rho_d.shape[0])
     z_top_l = torch.cumsum(dz_c, dim=0)
     z_bot_l = z_top_l - dz_c
@@ -775,8 +767,9 @@ def step_natural_aerosols_column(
     aero.f_bc_phil = torch.clamp(f_bc_dil + alpha_age_bc * (1.0 - f_bc_dil), 0.0, 1.0)
 
     # Exact column-conserved BC wet+dry deposition flux [kg BC m^-2 s^-1] for snow/sea-ice darkening
-    bc_col_after = (mass_c_pre * torch.clamp(aero.q_bc, min=0.0)).sum(dim=0)
-    aero.dep_bc_kgm2s = torch.clamp((bc_col_before + float(dt) * emis_bc - bc_col_after) / max(float(dt), 1.0), min=0.0)
+    # Summed per layer: the difference of two column sums loses the flux to float32 round-off
+    bc_loss = (mass_c_pre * (q_bc_pre - torch.clamp(aero.q_bc, min=0.0))).sum(dim=0)
+    aero.dep_bc_kgm2s = torch.clamp((bc_loss + float(dt) * emis_bc) / max(float(dt), 1.0), min=0.0)
 
     # Convert 3D aerosol mass concentrations -> ARG00 activated CCN [m^-3] and BC INP enhancement [-].
     # Restrict multimodal ARG00 vapor-competition evaluation to z_bot < 22 km (above 22 km, T < 235 K /

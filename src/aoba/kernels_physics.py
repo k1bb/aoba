@@ -801,23 +801,32 @@ kernel void dust_column_col(
     float dry_gust = clamp((us - 0.20f) / 0.35f, 0.0f, 1.0f) * (1.0f - clamp(max(precip[c], 0.0f) * 1.0e5f, 0.0f, 1.0f));
     float h_pbl = 1200.0f + 1200.0f * dry_gust;
     float turb_enh = 1.0f + 1.5f * dry_gust;
-    uint k_pbl = (nz > 1u) ? min(10u, nz - 1u) : 0u;
-    for (uint k = 0u; k < k_pbl; ++k) {
-        float zr0 = max(zc[k] + z0_off, 10.0f);
-        float zr1 = max(zc[k + 1u] + z0_off, 10.0f);
-        float z_int = 0.5f * (zr0 + zr1);
-        float kz = 0.0f;
-        if (z_int < h_pbl) {
-            float fac = 1.0f - z_int / h_pbl;
-            kz = 0.4f * us * z_int * (fac * fac) * turb_enh;
+    // Implicit (tridiagonal) mixing over every interface below h_pbl, so the result does not depend on layer thickness
+    float cp_mix[64];
+    uint k_top = 0u;
+    float ex_r = 0.0f;
+    float ex_d = 0.0f;
+    for (uint k = 0u; k < nz; ++k) {
+        float ex = 0.0f;
+        if (k + 1u < nz) {
+            float z_int = 0.5f * (max(zc[k] + z0_off, 10.0f) + max(zc[k + 1u] + z0_off, 10.0f));
+            if (z_int < h_pbl) {
+                float fac = 1.0f - z_int / h_pbl;
+                float kz = 0.4f * us * z_int * (fac * fac) * turb_enh;
+                ex = (dt * 0.5f * (rd[k] + rd[k + 1u]) * kz) / max(zc[k + 1u] - zc[k], 10.0f);
+            }
         }
-        float dz_int = max(zc[k + 1u] - zc[k], 10.0f);
-        float rho_int = 0.5f * (rd[k] + rd[k + 1u]);
-        float exch = (dt * rho_int * kz) / dz_int;
-        float frac = exch / (1.0f + exch * (1.0f / mk[k] + 1.0f / mk[k + 1u]));
-        float dq_flux = frac * (qc[k] - qc[k + 1u]);
-        qc[k]      -= dq_flux / mk[k];
-        qc[k + 1u] += dq_flux / mk[k + 1u];
+        float s_k = mk[k] + ex_r;
+        float inv_den = 1.0f / (s_k + ex);
+        qc[k] = (mk[k] * qc[k] + ex_d) * inv_den;
+        cp_mix[k] = ex * inv_den;
+        k_top = k;
+        if (ex <= 0.0f) break;
+        ex_r = ex * s_k * inv_den;
+        ex_d = ex * qc[k];
+    }
+    for (uint k = k_top; k > 0u; --k) {
+        qc[k - 1u] += cp_mix[k - 1u] * qc[k];
     }
 
     float wash = exp(-alpha_scav * max(precip[c], 0.0f) * dt);
@@ -3059,48 +3068,56 @@ kernel void natural_aerosol_4sp_col(
 
     uint sp_base = s * nz * nc;
 
-    // 1. Register-resident emission injection + mass-conserving dynamic-height PBL mixing (k = 0..n_mix)
-    uint n_mix = (nz > 1u) ? min(8u, nz - 1u) : 0u;
-    float h_mix = clamp(900.0f + 900.0f * u_st, 900.0f, 2200.0f);
-    float q_pbl[9];
-    float m_pbl[9];
-    float dz_pbl[9];
-    float rho_pbl[9];
-    float z_rel[9];
+    // 1. Emission injection + implicit (tridiagonal) PBL mixing over every interface below 1200 m (k = 0..n_mix).
+    //    Forward elimination runs upward here; q_out holds its right-hand side and pass 2 back-substitutes downward.
+    //    64 layers below 1200 m would need layers thinner than 19 m.
+    const float h_pbl = 1200.0f;
+    float cp_mix[64];
+    uint n_mix = 0u;
+    float dz_k = dz_c[col_dz];
+    float rho_k = rho_d[c];
+    float z_mid = 0.5f * dz_k;
     float z_bot_up = 0.0f;
-    for (uint k = 0u; k <= n_mix; ++k) {
-        uint idx2 = k * nc + c;
-        float rd = rho_d[idx2];
-        float dz = dz_c[k * dz_cols + col_dz];
-        rho_pbl[k] = rd;
-        dz_pbl[k] = dz;
-        m_pbl[k] = max(rd * dz, 1.0e-5f);
-        float qk = max(q_in[sp_base + idx2], 0.0f);
-        float z_top_up = z_bot_up + dz;
+    float ex_r = 0.0f;   // exchange through the lower face, reduced by the elimination [kg m^-2]
+    float ex_d = 0.0f;   // the same exchange times the eliminated q of the layer below
+    for (uint k = 0u; k < nz; ++k) {
+        uint idx3 = sp_base + k * nc + c;
+        float m_k = max(rho_k * dz_k, 1.0e-5f);
+        float q_k = max(q_in[idx3], 0.0f);
+        float z_top_up = z_bot_up + dz_k;
         if (zp > 0.0f && emis_loft > 0.0f) {
             float dz_ov = max(min(z_top_up, zp) - z_bot_up, 0.0f);
-            if (dz_ov > 0.0f) {
-                qk += (dt * emis_loft * (dz_ov / z_cov)) / m_pbl[k];
+            q_k += (dt * emis_loft * (dz_ov / z_cov)) / m_k;
+        }
+        if (k == 0u) q_k += (dt * emis_grd) / m_k;
+        float ex = 0.0f;
+        float dz_next = 0.0f;
+        float rho_next = 0.0f;
+        float z_next = 0.0f;
+        if (k + 1u < nz && k < 63u) {
+            dz_next = dz_c[(k + 1u) * dz_cols + col_dz];
+            rho_next = rho_d[(k + 1u) * nc + c];
+            z_next = z_mid + 0.5f * (dz_k + dz_next);
+            float z_int = 0.5f * (z_mid + z_next);
+            if (z_int < h_pbl) {
+                float fz = 1.0f - z_int / h_pbl;
+                float kz = 0.4f * u_st * z_int * fz * fz;
+                ex = (dt * 0.5f * (rho_k + rho_next) * kz) / max(0.5f * (dz_k + dz_next), 10.0f);
             }
         }
+        float s_k = m_k + ex_r;
+        float inv_den = 1.0f / (s_k + ex);
+        float d_k = (m_k * q_k + ex_d) * inv_den;
+        q_out[idx3] = d_k;
+        cp_mix[k] = ex * inv_den;
+        n_mix = k;
+        if (ex <= 0.0f) break;
+        ex_r = ex * s_k * inv_den;
+        ex_d = ex * d_k;
+        dz_k = dz_next;
+        rho_k = rho_next;
+        z_mid = z_next;
         z_bot_up = z_top_up;
-        q_pbl[k] = qk;
-        z_rel[k] = (k == 0u) ? (0.5f * dz) : (z_rel[k - 1u] + 0.5f * (dz_pbl[k - 1u] + dz));
-    }
-    q_pbl[0] += (dt * emis_grd) / m_pbl[0];
-    for (uint k = 0u; k < n_mix; ++k) {
-        float z_int = 0.5f * (z_rel[k] + z_rel[k + 1u]);
-        if (z_int < h_mix) {
-            float fz = 1.0f - z_int / h_mix;
-            float kz = 0.4f * u_st * z_int * fz * fz;
-            float dz_int = max(0.5f * (dz_pbl[k] + dz_pbl[k + 1u]), 10.0f);
-            float rho_int = 0.5f * (rho_pbl[k] + rho_pbl[k + 1u]);
-            float exch = (dt * rho_int * kz) / dz_int;
-            float frac = exch / (1.0f + exch * (1.0f / m_pbl[k] + 1.0f / m_pbl[k + 1u]));
-            float dq_flux = frac * (q_pbl[k] - q_pbl[k + 1u]);
-            q_pbl[k] -= dq_flux / m_pbl[k];
-            q_pbl[k + 1u] += dq_flux / m_pbl[k + 1u];
-        }
     }
 
     // 2. Top-down implicit gravitational settling + surface dry deposition + wet scavenging + RH-aware AOD
@@ -3112,6 +3129,7 @@ kernel void natural_aerosol_4sp_col(
     float col_mass = 0.0f;
     float z_top_dn = z_acc;
     float z_wash_dn = z_col_tot;
+    float q_mix_up = 0.0f;
 
     for (int ki = int(nz) - 1; ki >= 0; --ki) {
         uint k = uint(ki);
@@ -3126,7 +3144,13 @@ kernel void natural_aerosol_4sp_col(
         float wash_k = exp(-min(aw * pr * w_wash * dt, 20.0f));
         float mk_raw = rd * dz;
         float mk = max(mk_raw, 1.0e-5f);
-        float q_cur = (k <= n_mix) ? q_pbl[k] : max(q_in[idx3], 0.0f);
+        float q_cur;
+        if (k <= n_mix) {
+            q_cur = q_out[idx3] + cp_mix[k] * q_mix_up;
+            q_mix_up = q_cur;
+        } else {
+            q_cur = max(q_in[idx3], 0.0f);
+        }
         if (zp > 0.0f && k <= k_plume_top) {
             float z_bot_dn = z_top_dn - dz;
             if (k > n_mix && emis_loft > 0.0f) {
