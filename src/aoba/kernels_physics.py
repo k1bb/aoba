@@ -3203,7 +3203,7 @@ kernel void seaice_itd_sync_col(
     float inv_vc = 1.0f / max(v_cur, 1.0e-6f);
     float dv_pos = max(dv, 0.0f);
     float dv_neg = min(dv, 0.0f);
-    // Hibler (1979) partitioning between open-water lateral frazil growth in Cat 0 (h0 = 0.44 m)
+    // Hibler (1979) partitioning between open-water lateral frazil growth in Cat 0 (h0 = 0.48 m)
     // and basal/congelation thickening across existing ice categories
     float f_open = clamp(1.0f - a_tot_c, 0.0f, 1.0f);
     float dv_lat = has_ice ? (dv_pos * f_open) : dv_pos;
@@ -3218,7 +3218,7 @@ kernel void seaice_itd_sync_col(
         float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
         if (n == 0u && dv_lat > 1.0e-9f) {
-            float da0 = min(dv_lat / 0.44f, has_ice ? f_open : 1.0f);
+            float da0 = min(dv_lat / 0.48f, has_ice ? f_open : 1.0f);
             an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
@@ -3228,11 +3228,11 @@ kernel void seaice_itd_sync_col(
         if (vn <= 1.0e-12f) {
             an = 0.0f;
         } else {
-            if (an > 1.0e-8f && (vn / an) < 0.19f) {
-                an = min(1.0f, vn / 0.19f);
+            if (an > 1.0e-8f && (vn / an) < 0.22f) {
+                an = min(1.0f, vn / 0.22f);
             }
             if (an <= 1.0e-11f) {
-                an = clamp(vn / 0.44f, 1.0e-12f, 1.0f);
+                an = clamp(vn / 0.48f, 1.0e-12f, 1.0f);
             }
         }
         a_n[n] = an;
@@ -6670,7 +6670,7 @@ kernel void ogcm_gm_slope_psi_edge(
         float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
     float sx = slope_raw * (t_bl * t_bl);
     float t_psi = clamp(zk / clamp(0.5f * hbl_e, 30.0f, 75.0f), 0.0f, 1.0f);
-    float f_slope_gm = 0.75f + 1.85f * clamp(fabs(slope_raw) * (1.0f / 0.0018f), 0.0f, 1.0f);
+    float f_slope_gm = 0.75f + 1.40f * clamp(fabs(slope_raw) * (1.0f / 0.0020f), 0.0f, 1.0f);
     float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_slope_gm;
     float psi_k = kgm * (slope_raw * t_psi);
 
@@ -8438,16 +8438,16 @@ kernel void surface_ocean_seaice_post_col(
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
     float dt_ml_pos = max(t_ml_prov - t_frz_ocn, 0.0f);
     float s_ml_eff = has_sal ? clamp(aux_2_in[i], 0.0f, 60.0f) : 34.0f;
-    float f_halo = clamp((34.55f - s_ml_eff) * (1.0f / 0.95f), 0.0f, 1.0f);
+    float f_halo = clamp((34.68f - s_ml_eff) * (1.0f / 0.42f), 0.0f, 1.0f);
     float f_strat_frz = 0.05f + 0.95f * f_halo;
-    float dt_frz_thr = (0.04f + 0.68f * clamp(f_ice * 3.2f, 0.0f, 1.0f)) * f_strat_frz;
+    float dt_frz_thr = (0.06f + 0.24f * clamp(f_ice * 3.5f, 0.0f, 1.0f)) * f_strat_frz;
     if ((1.0f - f_ice) > 0.01f && g_down_ow0 < 0.0f && dt_ml_pos > 0.0f && dt_ml_pos < dt_frz_thr) {
-        float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.48f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
+        float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.36f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
         e_freeze += max(e_frazil, 0.0f);
     }
     float w_salty_miz = (1.0f - f_halo) * clamp((0.65f - f_ice) * (1.0f / 0.45f), 0.0f, 1.0f);
-    float w_vent = (g_down_ow0 < 0.0f) ? w_salty_miz : (0.25f * w_salty_miz);
-    float u_star_cap = 0.0062f + 0.0113f * w_vent;
+    float w_vent = (g_down_ow0 < 0.0f) ? w_salty_miz : 0.0f;
+    float u_star_cap = 0.0058f + 0.0200f * w_vent;
     float u_star_min = 0.0045f - 0.0029f * clamp((f_ice - 0.35f) / 0.45f, 0.0f, 1.0f);
     float u_star_ocn = has_ustar ? min(max((1.0f - 0.88f * f_ice) * aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), u_star_min), u_star_cap) : u_star_min;
     float basal_shield_pack = clamp(dt_ml_pos * (1.0f / 1.10f), 0.14f, 1.0f);
@@ -9274,9 +9274,9 @@ kernel void crm_distill_closure_col(
         eis_col = lts_col - gamma_m_850 * max(z_700_tr - z_lcl_tr, 0.0f);
     }
     float t_0_tr_sc = (nz_c > 0u) ? clamp(thl_tr_col[0] * max(exner[c_u], 0.005f), 200.0f, 330.0f) : 200.0f;
-    float w_cold_mbl = clamp((t_0_tr_sc - 258.15f) * 0.20f, 0.0f, 1.0f) * clamp((283.15f - t_0_tr_sc) * (1.0f / 6.0f), 0.0f, 1.0f);
+    float w_cold_mbl = clamp((t_0_tr_sc - 271.65f) * 0.25f, 0.0f, 1.0f) * clamp((283.15f - t_0_tr_sc) * (1.0f / 6.0f), 0.0f, 1.0f);
     float eis_thr_col = 1.15f - 1.15f * w_cold_mbl;
-    float w_eis_col = clamp((eis_col - eis_thr_col) * (1.0f / 3.2f), 0.0f, 1.0f) * clamp((t_0_tr_sc - 264.15f) * 0.25f, 0.0f, 1.0f);
+    float w_eis_col = clamp((eis_col - eis_thr_col) * (1.0f / 3.2f), 0.0f, 1.0f) * clamp((t_0_tr_sc - 271.15f) * (1.0f / 6.0f), 0.0f, 1.0f);
     float dz01_tr = (nz_c >= 2u) ? max(0.5f * (dz_c[N_u + c_u] + dz_c[c_u]), 20.0f) : 100.0f;
     float dth01_dz = (nz_c >= 2u) ? ((thl_tr_col[1] - thl_tr_col[0]) / dz01_tr) : 0.0f;
     float dz13_tr = (nz_c >= 4u) ? max(0.5f * dz_c[N_u + c_u] + dz_c[2u * N_u + c_u] + 0.5f * dz_c[3u * N_u + c_u], 40.0f) : dz01_tr;

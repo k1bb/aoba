@@ -151,7 +151,7 @@ def _reservoir_blend(buf: torch.Tensor, idx: torch.Tensor, cand: torch.Tensor, a
 # ---------------------------------------------------------------------------
 # 1. Universal Map-Free Feature Extraction & Exact Physical Conservation
 # ---------------------------------------------------------------------------
-CRM_DISTILL_CLOSURE_VERSION: int = 50  # Bump whenever closure parameterization/semantics change
+CRM_DISTILL_CLOSURE_VERSION: int = 51  # Bump whenever closure parameterization/semantics change
 _N_PROF_IN = 14      # 14 vertical profile channels per level
 _N_STRUCT_IN = 16    # 2D/3D periodic surface heterogeneity + atmospheric organization invariants
 _N_SCAL_IN = 7 + _N_STRUCT_IN  # 7 cell-mean boundary forcings + 16 spatial-clustering invariants = 23
@@ -1064,9 +1064,9 @@ def apply_exact_conservation_closure(
         min=0.0, max=4000.0,
     )
     eis_col = torch.where(den_700 > 1.0e-5, lts_col - gamma_m_850 * torch.clamp(z_700_tr - z_lcl_tr, min=0.0), torch.zeros_like(lts_col))
-    w_cold_mbl = torch.clamp((t_0_tr - 258.15) / 5.0, min=0.0, max=1.0) * torch.clamp((283.15 - t_0_tr) / 6.0, min=0.0, max=1.0)
+    w_cold_mbl = torch.clamp((t_0_tr - 271.65) / 4.0, min=0.0, max=1.0) * torch.clamp((283.15 - t_0_tr) / 6.0, min=0.0, max=1.0)
     eis_thr_col = 1.15 - 1.15 * w_cold_mbl
-    w_eis_col = torch.clamp((eis_col - eis_thr_col) / 3.2, min=0.0, max=1.0) * torch.clamp((t_0_tr - 264.15) / 4.0, min=0.0, max=1.0)
+    w_eis_col = torch.clamp((eis_col - eis_thr_col) / 3.2, min=0.0, max=1.0) * torch.clamp((t_0_tr - 271.15) / 6.0, min=0.0, max=1.0)
     dz01_tr = torch.clamp(0.5 * (dz_c[1] + dz_c[0]), min=20.0) if nz_tr >= 2 else torch.full_like(thl_tr[0], 100.0)
     dth01_dz = ((thl_tr[1] - thl_tr[0]) / dz01_tr) if nz_tr >= 2 else torch.zeros_like(thl_tr[0])
     dz13_tr = torch.clamp(0.5 * dz_c[1] + dz_c[2] + 0.5 * dz_c[3], min=40.0) if nz_tr >= 4 else dz01_tr

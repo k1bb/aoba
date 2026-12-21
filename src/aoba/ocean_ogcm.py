@@ -1309,7 +1309,7 @@ def _ogcm_gm_and_w_core(
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+    f_slope_gm = 0.75 + 1.40 * torch.clamp(torch.abs(slope_raw) / 0.0020, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
     psi_int = kappa_gm_eff * (slope_raw * t_psi)
     if enable_submeso and fk_coef_e is not None:
@@ -4062,7 +4062,7 @@ def _eval_ogcm_moc_oht_edge_fields(
         taper_bl = torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0)
         sx_int = slope_raw * (taper_bl * taper_bl)
         t_psi = torch.clamp(z_int_m / torch.clamp(0.5 * h_bl_e, min=30.0, max=75.0), 0.0, 1.0)
-        f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+        f_slope_gm = 0.75 + 1.40 * torch.clamp(torch.abs(slope_raw) / 0.0020, 0.0, 1.0)
         psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * (slope_raw * t_psi)
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)

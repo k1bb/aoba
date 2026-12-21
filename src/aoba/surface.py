@@ -2403,27 +2403,27 @@ def _ocean_seaice_post_core(
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
     s_ml_eff = torch.clamp(s_ocean_ml, 0.0, 60.0) if s_ocean_ml is not None else torch.full_like(t_ocean_ml, 34.0)
     # Polar freshwater/meltwater halocline indicator (Aagaard & Carmack, 1989; Martinson, 1990):
-    # f_halo ~ 1 in Arctic (30-33.2 psu) & Antarctic pack (33.4-34.0 psu); 0 in unstratified salty Atlantic (>= 34.55 psu).
-    f_halo = torch.clamp((34.55 - s_ml_eff) / 0.95, 0.0, 1.0)
+    # f_halo ~ 1 in Arctic (30-33.2 psu) & Antarctic pack (33.8-34.3 psu); 0 in unstratified salty Atlantic (>= 34.68 psu).
+    f_halo = torch.clamp((34.68 - s_ml_eff) / 0.42, 0.0, 1.0)
     f_strat_frazil = 0.05 + 0.95 * f_halo
-    dt_frz_thr = (0.04 + 0.68 * torch.clamp(f_ice * 3.2, 0.0, 1.0)) * f_strat_frazil
+    dt_frz_thr = (0.06 + 0.24 * torch.clamp(f_ice * 3.5, 0.0, 1.0)) * f_strat_frazil
     has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
         torch.clamp(
             torch.minimum(
                 cw_ml * (dt_frz_thr - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.48 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
+                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.36 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
             ),
             min=0.0,
         ),
         torch.zeros_like(dt_ml_pos),
     )
     e_freeze = e_freeze + e_frazil
-    # McPhee (1992) meltwater-halocline basal shielding: protect consolidated/summer pack (u_star_cap = 0.0062 m/s,
-    # basal_shield = clamp(dt_ml_pos / 1.10, 0.14, 1.0)) while ventilating unstratified salty winter MIZ (up to 0.0175 m/s).
+    # McPhee (1992) meltwater-halocline basal shielding: protect consolidated & summer pack (w_vent = 0 under solar heating)
+    # while ventilating unstratified salty winter MIZ (up to 0.0258 m/s).
     w_salty_miz = (1.0 - f_halo) * torch.clamp((0.65 - f_ice) / 0.45, 0.0, 1.0)
-    w_vent = torch.where(g_down_ow0 < 0.0, w_salty_miz, 0.25 * w_salty_miz)
+    w_vent = torch.where(g_down_ow0 < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz))
     u_star_cap = 0.0058 + 0.0200 * w_vent
     u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
     if u_star_ocean is not None:
