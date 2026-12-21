@@ -388,8 +388,8 @@ kappa_ocn_vert = 2e-05
 g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
-kappa_gm = 600.0
-kappa_redi_horiz = 950.0
+kappa_gm = 380.0
+kappa_redi_horiz = 1150.0
 enable_full_redi = true
 kpp_ri_crit = 0.38
 kpp_cs_nonlocal = 6.33
@@ -526,6 +526,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 46
+crm_distill_closure_version = 47
 enable_async_teacher_crm = true
 async_teacher_stride = 2

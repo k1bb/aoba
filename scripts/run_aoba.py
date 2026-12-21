@@ -516,7 +516,7 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         ),
         "lightning_distill": (
             {
-                "lgt_version": 15,
+                "lgt_version": 16,
                 "net_state": {k: v.detach().cpu() for k, v in model.lightning_distill.net.state_dict().items()},
                 "opt_state": _opt_state_to_cpu(getattr(model.lightning_distill, "opt", None)),
                 "slot_cell_ids": (
@@ -770,7 +770,7 @@ def _save_ossp_weights_snapshot(
         ),
         "lightning_distill": (
             {
-                "lgt_version": 15,
+                "lgt_version": 16,
                 "net_state": {k: v.detach().cpu() for k, v in ld.net.state_dict().items()},
                 "steps_seen": int(ld.steps_seen),
                 "grad_updates": int(ld.grad_updates),
@@ -2021,36 +2021,32 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
         ck_ld = ckpt["lightning_distill"]
         if getattr(model, "lightning_distill", None) is None:
             model.lightning_distill = init_lightning_self_distill_state(device=device)
-        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 15
+        lgt_ver_match = int(ck_ld.get("lgt_version", 1)) == 16
         ck_net = ck_ld.get("net_state")
         cur_w = model.lightning_distill.net.fc_in.weight
         ck_w = ck_net.get("fc_in.weight") if isinstance(ck_net, dict) else None
         ld_dim_match = isinstance(ck_w, torch.Tensor) and tuple(ck_w.shape) == tuple(cur_w.shape)
-        if ld_dim_match and isinstance(ck_net, dict):
+        if not lgt_ver_match:
+            print(
+                "  [RESTART] Re-initializing lightning_distill student network & buffers across lgt_version upgrade."
+            )
+        elif ld_dim_match and isinstance(ck_net, dict):
             model.lightning_distill.net.load_state_dict(
                 {k: v.to(device=device) for k, v in ck_net.items()}, strict=False
             )
-            if lgt_ver_match:
-                _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
-                for _lk in ("slot_cell_ids", "slot_dwell_age"):
-                    _lv = ck_ld.get(_lk)
-                    if isinstance(_lv, torch.Tensor):
-                        if _lk == "slot_cell_ids" and is_same_res_atm_perm:
-                            _lv_c = _lv.cpu().to(torch.int64)
-                            if inv_atm_h_idx is not None:
-                                _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
-                            else:
-                                _lv = torch.full_like(_lv_c, -1)
-                        setattr(model.lightning_distill, _lk, _lv.to(device=device))
-                model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
-                model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
-            else:
-                print(
-                    "  [RESTART] Warm-transferring lightning_distill student weights across lgt_version upgrade "
-                    "(resetting optimizer/buffers for fast fine-tuning)."
-                )
-                model.lightning_distill.steps_seen = 20
-                model.lightning_distill.grad_updates = min(max(int(ck_ld.get("grad_updates", 0)), 200), 600)
+            _opt_state_load_device(getattr(model.lightning_distill, "opt", None), ck_ld.get("opt_state"), device)
+            for _lk in ("slot_cell_ids", "slot_dwell_age"):
+                _lv = ck_ld.get(_lk)
+                if isinstance(_lv, torch.Tensor):
+                    if _lk == "slot_cell_ids" and is_same_res_atm_perm:
+                        _lv_c = _lv.cpu().to(torch.int64)
+                        if inv_atm_h_idx is not None:
+                            _lv = torch.where(_lv_c >= 0, inv_atm_h_idx[_lv_c.clamp(min=0)], _lv_c)
+                        else:
+                            _lv = torch.full_like(_lv_c, -1)
+                    setattr(model.lightning_distill, _lk, _lv.to(device=device))
+            model.lightning_distill.steps_seen = int(ck_ld.get("steps_seen", 0))
+            model.lightning_distill.grad_updates = int(ck_ld.get("grad_updates", 0))
             model.lightning_distill.teacher_frac_last = float(ck_ld.get("teacher_frac_last", 1.0))
             restored_loss = float(ck_ld.get("ema_loss", 0.0))
             restored_corr = float(ck_ld.get("ema_val_corr", 0.0))
@@ -2064,16 +2060,15 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
                 model.lightning_distill.ema_val_corr_gpu.fill_(restored_corr)
                 if getattr(model.lightning_distill, "ema_val_corr_valid_gpu", None) is not None:
                     model.lightning_distill.ema_val_corr_valid_gpu.fill_(1.0)
-            if lgt_ver_match:
-                if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
-                    model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
-                if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
-                    model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
-                for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_ptr_gpu", "act_size_gpu"):
-                    _av = ck_ld.get(_ak)
-                    _cur_a = getattr(model.lightning_distill, _ak, None)
-                    if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
-                        _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
+            if "ema_tea_fl" in ck_ld and model.lightning_distill.ema_tea_fl_gpu is not None:
+                model.lightning_distill.ema_tea_fl_gpu.fill_(float(ck_ld.get("ema_tea_fl", 0.0)))
+            if "ema_stu_fl" in ck_ld and model.lightning_distill.ema_stu_fl_gpu is not None:
+                model.lightning_distill.ema_stu_fl_gpu.fill_(float(ck_ld.get("ema_stu_fl", 0.0)))
+            for _ak in ("act_x", "act_y", "act_fcg", "act_valid", "act_ccd", "act_ptr_gpu", "act_size_gpu"):
+                _av = ck_ld.get(_ak)
+                _cur_a = getattr(model.lightning_distill, _ak, None)
+                if isinstance(_av, torch.Tensor) and isinstance(_cur_a, torch.Tensor) and tuple(_av.shape) == tuple(_cur_a.shape):
+                    _cur_a.copy_(_av.to(device=device, dtype=_cur_a.dtype))
 
     # 8. Land carbon & nitrogen pools (supports both cell-level and subgrid pools)
     if ckpt.get("land_carbon") is not None and model.land_carbon is not None:

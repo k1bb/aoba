@@ -975,7 +975,7 @@ def update_daily_acclimation_smith(
     # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed forests (Sankaran et al., 2005; Luo et al., 2024; Still et al., 2003).
     # Humid forests (AI < 1.05) retain closed overstory shade regardless of deciduous habit, while dry savannas preserve seasonal light gaps.
     ai_sh = bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0)
-    f_sav_gap = torch.sigmoid(4.0 * (ai_sh - 1.05))
+    f_sav_gap = torch.sigmoid(5.0 * (ai_sh - 0.94))
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
     f_crown_sh = (1.0 - f_sav_gap) * (0.78 + 0.22 * fevg_sh) + f_sav_gap * (0.30 + 0.70 * fevg_sh)
     f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 5.5) / 2.5) * f_crown_sh
@@ -1511,7 +1511,7 @@ def solve_darcy_pipe_canopy_height(
     t_home_c = torch.clamp(t_home_k, 250.0, 320.0)
     eta_w = water_viscosity_rel(t_home_c)
     phi_xylog = (
-        torch.sigmoid((t_home_c - 282.65) / 1.5)
+        torch.sigmoid((t_home_c - 279.55) / 1.4)
         * torch.sigmoid((a0_fav_yr - 16.0) / 6.0)
         * torch.sigmoid((f_gsl_c - 0.185) / 0.020)
     )
@@ -1522,7 +1522,7 @@ def solve_darcy_pipe_canopy_height(
     lai_pos = torch.clamp(lai_max, min=0.0)
     n_sc_h = (0.68 + 0.32 * torch.clamp(n_avail_fac, 0.15, 1.0)) if n_avail_fac is not None else 1.0
     s_crown0 = (
-        0.42
+        0.48
         * f_woody
         * n_sc_h
         * (0.012011 * torch.clamp(a0_fav_yr, min=0.0))
@@ -1534,7 +1534,8 @@ def solve_darcy_pipe_canopy_height(
     q10 = torch.pow(torch.full_like(t_c, 2.0), 0.1 * (t_c - 25.0))
     lai_crown = lai_pos / torch.clamp(fapar_pos, min=0.10)
     c_pipe = 0.55 * r_sap * q10 * a_sap * lai_crown
-    c_turn = (a_w / tau_w) * (1.0 + 1.6 * seas_gate * torch.sigmoid((d_eff_days - 25.0) / 15.0))
+    tau_w_eff = 44.0 + 36.0 * torch.sigmoid((288.15 - t_home_c) / 4.0)
+    c_turn = (a_w / tau_w_eff) * (1.0 + 1.6 * seas_gate * torch.sigmoid((d_eff_days - 25.0) / 15.0))
     k_visc = (1.0 / 50.0) * eta_w * (1.0 + 2.0 * seas_gate) * torch.sqrt((torch.clamp(d_s_ann_pa, min=0.0) + 150.0) / 1000.0)
     h_grav = dpsi_0 / rho_g_mpa_m
     hg_safe = torch.clamp(h_grav, min=1.0e-3)
@@ -1724,7 +1725,7 @@ def update_daily_lai_root_height(
     f_hyper = torch.sigmoid((bio.ema_ann_precip - 62.0) / 20.0)
     warm_winter_gate = torch.sigmoid((ema_tmin_next - 265.15) / 3.5)
     warm_sav_gate = torch.sigmoid((bio.ema_temp_home - 286.15) / 2.5) * warm_winter_gate
-    dmax_sav = warm_sav_gate * torch.sigmoid((bio.ema_dmax_days - 90.0) / 12.0)
+    dmax_sav = warm_sav_gate * torch.sigmoid((bio.ema_dmax_days - 68.0) / 11.0) * torch.sigmoid((ai_eq - 0.72) / 0.10)
     f0 = (
         0.76
         * f_hyper
@@ -1792,12 +1793,12 @@ def update_daily_lai_root_height(
     # Malhi et al. (2009, PNAS) MCWD & warm/subtropical seasonal plateau drought-embolism boundary
     mcwd_stress = warm_sav_gate * torch.maximum(
         torch.maximum(
-            torch.sigmoid((bio.cum_deficit - 335.0) / 38.0) * torch.sigmoid((ai_eq - 1.08) / 0.11),
-            torch.sigmoid((bio.ema_dmax_days - 90.0) / 11.0) * torch.sigmoid((ai_eq - 0.68) / 0.10),
+            torch.sigmoid((bio.cum_deficit - 235.0) / 35.0) * torch.sigmoid((ai_eq - 0.74) / 0.09),
+            torch.sigmoid((bio.ema_dmax_days - 68.0) / 10.0) * torch.sigmoid((ai_eq - 0.72) / 0.09),
         ),
         torch.maximum(
-            torch.sigmoid((ai_eq - 1.12) / 0.13) * torch.sigmoid((d_eff_days - 52.0) / 15.0),
-            torch.sigmoid((bio.ema_drought_frac - 0.34) / 0.07) * torch.sigmoid((bio.ema_dmax_days - 82.0) / 11.0),
+            torch.sigmoid((ai_eq - 0.84) / 0.11) * torch.sigmoid((d_eff_days - 54.0) / 13.0),
+            torch.sigmoid((bio.ema_drought_frac - 0.24) / 0.06) * torch.sigmoid((bio.ema_dmax_days - 64.0) / 10.0) * torch.sigmoid((ai_eq - 0.72) / 0.09),
         ),
     )
     warm_off_gate = torch.sigmoid((bio.ema_offseason_temp - 273.15) / 3.0) * warm_winter_gate

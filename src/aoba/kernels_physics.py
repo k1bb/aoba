@@ -3206,7 +3206,7 @@ kernel void seaice_itd_sync_col(
     // Hibler (1979) partitioning between open-water lateral frazil growth in Cat 0 (h0 = 0.25 m)
     // and basal/congelation thickening across existing ice categories
     float f_open = clamp(1.0f - a_tot_c, 0.0f, 1.0f);
-    float dv_lat = has_ice ? (dv_pos * clamp(1.35f * f_open, 0.0f, 1.0f)) : dv_pos;
+    float dv_lat = has_ice ? (dv_pos * clamp(1.15f * f_open, 0.0f, 1.0f)) : dv_pos;
     float dv_cong = dv_pos - dv_lat;
 
     float a_n[5];
@@ -3218,21 +3218,21 @@ kernel void seaice_itd_sync_col(
         float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
         if (n == 0u && dv_lat > 1.0e-9f) {
-            float da0 = min(dv_lat / 0.18f, has_ice ? f_open : 1.0f);
+            float da0 = min(dv_lat / 0.28f, has_ice ? f_open : 1.0f);
             an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
             float mr = (v_c[n] > 1.0e-7f) ? clamp(vn / max(v_c[n], 1.0e-7f), 0.0f, 1.0f) : 1.0f;
-            an *= (n == 0u) ? pow(mr, 0.65f) : pow(mr, 0.22f);
+            an *= (n == 0u) ? pow(mr, 0.80f) : pow(mr, 0.42f);
         }
         if (vn <= 1.0e-12f) {
             an = 0.0f;
         } else {
-            if (an > 1.0e-8f && (vn / an) < 0.09f) {
-                an = min(1.0f, vn / 0.09f);
+            if (an > 1.0e-8f && (vn / an) < 0.13f) {
+                an = min(1.0f, vn / 0.13f);
             }
             if (an <= 1.0e-11f) {
-                an = clamp(vn / 0.18f, 1.0e-12f, 1.0f);
+                an = clamp(vn / 0.28f, 1.0e-12f, 1.0f);
             }
         }
         a_n[n] = an;
@@ -8434,15 +8434,16 @@ kernel void surface_ocean_seaice_post_col(
 
     float e_freeze = cw_ml * max(t_frz_ocn - t_ml_prov, 0.0f);
     float dt_ml_pos = max(t_ml_prov - t_frz_ocn, 0.0f);
-    float dt_frz_thr = 0.22f + 0.82f * clamp(f_ice * 3.5f, 0.0f, 1.0f);
+    float r_strat_frz = clamp(52.0f / max(h_ml, 10.0f), 0.28f, 1.0f);
+    float f_strat_frz = r_strat_frz * r_strat_frz;
+    float dt_frz_thr = (0.14f + 0.86f * clamp(f_ice * 3.5f, 0.0f, 1.0f)) * (0.35f + 0.65f * f_strat_frz);
     if ((1.0f - f_ice) > 0.01f && g_down_ow0 < 0.0f && dt_ml_pos > 0.0f && dt_ml_pos < dt_frz_thr) {
-        float f_strat_frz = clamp(220.0f / max(h_ml, 10.0f), 0.25f, 1.0f);
         float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.55f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
         e_freeze += max(e_frazil, 0.0f);
     }
     float u_star_min = 0.0045f - 0.0029f * clamp((f_ice - 0.35f) / 0.45f, 0.0f, 1.0f);
-    float u_star_ocn = has_ustar ? min(max((1.0f - 0.88f * f_ice) * aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), u_star_min), 0.0065f) : u_star_min;
-    float basal_shield = (g_down_ow0 < 0.0f) ? clamp(dt_ml_pos * (1.0f / 1.20f), 0.12f, 1.0f) : 1.0f;
+    float u_star_ocn = has_ustar ? min(max((1.0f - 0.88f * f_ice) * aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), u_star_min), 0.0185f) : u_star_min;
+    float basal_shield = (g_down_ow0 < 0.0f) ? clamp(dt_ml_pos * (1.0f / 0.65f), 0.22f, 1.0f) : 1.0f;
     float e_basal_cap = dt * f_ice * rho_sw * cp_sw * c_h_oi * u_star_ocn * basal_shield * dt_ml_pos;
     float e_basal_melt = min(cw_ml * dt_ml_pos, e_basal_cap);
     float m_freeze = e_freeze / l_f0;
@@ -9383,7 +9384,7 @@ kernel void crm_distill_closure_col(
             float dex_k = max(ex0 - ex_safe, 0.0f);
             float f_lcl_k = clamp((dex_k - 0.0025f * ex0) / (0.0055f * ex0), 0.0f, 1.0f);
             float w_low_ice = clamp(1.0f - dex_k / (0.11f * ex0), 0.0f, 1.0f);
-            float rh_c0 = 0.838f + 0.125f * (1.0f - f_lcl_k) + 0.05f * (4.0f * f_ice_base * (1.0f - f_ice_base)) + 0.07f * (1.0f - w_low_ice) * f_ice_base * w_dry_ft_col;
+            float rh_c0 = 0.858f + 0.130f * (1.0f - f_lcl_k) + 0.05f * (4.0f * f_ice_base * (1.0f - f_ice_base)) + 0.07f * (1.0f - w_low_ice) * f_ice_base * w_dry_ft_col;
             float inv_fac = 0.0f;
             if (k > 0u && k + 1u < nz_c) {
                 float w_z_sc = clamp((dex_k - 0.0035f * ex0) / (0.0045f * ex0), 0.0f, 1.0f)
@@ -9413,7 +9414,7 @@ kernel void crm_distill_closure_col(
             float tau_mix = om_eq * 1050.0f + (1.0f - om_eq) * 750.0f;
             float decay_pre = exp(-(dt / tau_mix) * clamp(1.0f - rh_tr, 0.0f, 1.0f));
             float q_cld_avail = min(max(qn_tr - q_eq, 0.0f), decay_pre * (qc0 + qi0) + q_cld_pl_k);
-            float rh_surv_0 = om_eq * 0.57f + (1.0f - om_eq) * (0.62f + 0.14f * w_low_ice + 0.07f * (1.0f - w_low_ice) * w_dry_ft_col);
+            float rh_surv_0 = om_eq * 0.64f + (1.0f - om_eq) * (0.62f + 0.14f * w_low_ice + 0.07f * (1.0f - w_low_ice) * w_dry_ft_col);
             float w_surv_nn = max(aoba_sigmoid(f_cond_log + 0.5f), 0.85f * inv_fac);
             float f_surv_cld = w_surv_nn * clamp((rh_tr - rh_surv_0) / 0.30f, 0.0f, 1.0f);
             float q_sub_cld = s_conv * f_surv_cld * q_cld_avail;
@@ -9569,7 +9570,7 @@ kernel void crm_distill_closure_col(
             float subsat_k = max(qs_eq - qv_k, 0.0f);
             float dq_wb_k = subsat_k / gam_eq;
             float rh_def_k = clamp(subsat_k / max(qs_eq, 1.0e-7f), 0.0f, 1.0f);
-            float k_evap_k = 1.55e-5f * (1.0f - f_cld_evap) * (om_eq + 0.24f * (1.0f - om_eq));
+            float k_evap_k = 1.65e-5f * (1.0f - f_cld_evap) * (om_eq + 0.24f * (1.0f - om_eq));
             float dq_evap_raw = k_evap_k * rh_def_k * sqrt(max(p_down / dt, 0.0f)) * dt;
             float dq_evap_k = min(min(p_down / dm_k, 0.5f * dq_wb_k), dq_evap_raw);
             p_down = max(p_down - dm_k * dq_evap_k, 0.0f);

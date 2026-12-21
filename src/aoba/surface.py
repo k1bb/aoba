@@ -2401,8 +2401,9 @@ def _ocean_seaice_post_core(
 
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
-    f_strat_frazil = torch.clamp(220.0 / torch.clamp(h_ocean_ml, min=10.0), 0.25, 1.0)
-    dt_frz_thr = 0.22 + 0.82 * torch.clamp(f_ice * 3.5, 0.0, 1.0)
+    r_strat_frazil = torch.clamp(52.0 / torch.clamp(h_ocean_ml, min=10.0), 0.28, 1.0)
+    f_strat_frazil = r_strat_frazil * r_strat_frazil
+    dt_frz_thr = (0.14 + 0.86 * torch.clamp(f_ice * 3.5, 0.0, 1.0)) * (0.35 + 0.65 * f_strat_frazil)
     has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
@@ -2424,11 +2425,11 @@ def _ocean_seaice_post_core(
                 (1.0 - 0.88 * f_ice) * u_star_ocean * torch.sqrt(torch.clamp(rho_sfc, min=0.1) / C.RHO_SEAWATER),
                 u_star_min,
             ),
-            max=0.0065,
+            max=0.0185,
         )
     else:
         u_star_ocn = u_star_min
-    basal_shield = torch.where(g_down_ow0 < 0.0, torch.clamp(dt_ml_pos / 1.20, 0.12, 1.0), torch.ones_like(dt_ml_pos))
+    basal_shield = torch.where(g_down_ow0 < 0.0, torch.clamp(dt_ml_pos / 0.65, 0.22, 1.0), torch.ones_like(dt_ml_pos))
     e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * basal_shield * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
     m_freeze = e_freeze / C.L_F0

@@ -217,8 +217,8 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 600.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 950.0     # Redi isopycnal tracer diffusivity [m^2 s^-1]
+KAPPA_GM: float = 380.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_REDI_HORIZ: float = 1150.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
@@ -1308,7 +1308,7 @@ def _ogcm_gm_and_w_core(
 
     # Visbeck et al. (1997) baroclinic isopycnal-slope scaling preserves ACC eddy compensation
     # in weakly stratified Southern Ocean fronts while moderating gyre-interior diffusivity.
-    f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+    f_slope_gm = 0.75 + 0.95 * torch.clamp(torch.abs(slope_raw) / 0.0022, 0.0, 1.0)
     kappa_gm_eff = ((KAPPA_GM * gm_scale_e.unsqueeze(0)) if gm_scale_e is not None else KAPPA_GM) * f_slope_gm
     psi_int = kappa_gm_eff * sx_int
     if enable_submeso and fk_coef_e is not None:
@@ -4058,7 +4058,7 @@ def _eval_ogcm_moc_oht_edge_fields(
             h_bl0, h_bl1 = h_c0_s[0], h_c1_s[0]
         h_bl_e = torch.clamp(0.5 * (h_bl0 + h_bl1), min=1.0).unsqueeze(0)
         sx_int = slope_raw * (torch.clamp(z_int_m / torch.clamp(h_bl_e, min=35.0), 0.0, 1.0) ** 2)
-        f_slope_gm = 0.75 + 1.85 * torch.clamp(torch.abs(slope_raw) / 0.0018, 0.0, 1.0)
+        f_slope_gm = 0.75 + 0.95 * torch.clamp(torch.abs(slope_raw) / 0.0022, 0.0, 1.0)
         psi_int = (KAPPA_GM * gm_scale_e.unsqueeze(0)) * f_slope_gm * sx_int
         db_dx_ml = -(C.GRAVITY / C.RHO_SEAWATER) * drho_dx[0:1]
         z_norm = z_int_m / torch.clamp(torch.maximum(h_bl_e, h_e_s[0:1]), min=10.0)

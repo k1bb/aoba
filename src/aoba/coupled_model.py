@@ -2444,7 +2444,8 @@ def _compute_lagged_cbl_buoyancy(b_raw: torch.Tensor, conv_mem_col2: torch.Tenso
     """Apply asymmetric CBL thermal-inertia lag preserving 1.0 DC marine gain and afternoon land peak."""
     b_pos = torch.clamp(b_raw, min=0.0)
     mb_s = conv_mem_col2 * 0.005
-    return 0.14 * b_pos + 0.86 * mb_s + 0.26 * torch.clamp(mb_s - b_pos, min=0.0)
+    noc_damp = torch.exp(-torch.clamp(-b_raw, min=0.0) / 1.8e-4)
+    return 0.14 * b_pos + (0.86 * mb_s + 0.28 * torch.clamp(mb_s - b_pos, min=0.0)) * (0.20 + 0.80 * noc_damp)
 
 
 def _pack_all_obj_tensors(obj: object | None) -> tuple[tuple[str, ...], list[torch.Tensor]]:
@@ -8165,7 +8166,7 @@ def step_aoba_model(
                 _has_ccn3d_t = ccn_aero_3d is not None
                 _has_inp_bc_t = inp_bc_3d is not None
                 _conv_mem_in = get_convective_memory_features(model.crm_distill, _sub_to_cell(sfc_diag_sub.buoy_flux, nc, n_sub))
-                m_org_sd = torch.clamp(_conv_mem_in[:, 1] / 2.5, min=0.0, max=1.0)
+                m_org_sd = torch.clamp((0.75 * _conv_mem_in[:, 0] + 0.25 * _conv_mem_in[:, 1]) / 2.5, min=0.0, max=1.0)
                 kh_mynn_sd: torch.Tensor | None = None
                 _use_split_async = bool(_want_split_async and not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device))
                 if _use_split_async:
@@ -9085,7 +9086,7 @@ def step_aoba_model(
                         qv0_3d=_crm3d_to_tile3d(crm.q_v[0]),
                     )
                 conv_mem_sd = get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
-                m_org_sd = torch.clamp(conv_mem_sd[:, 1] / 2.5, min=0.0, max=1.0)
+                m_org_sd = torch.clamp((0.75 * conv_mem_sd[:, 0] + 0.25 * conv_mem_sd[:, 1]) / 2.5, min=0.0, max=1.0)
                 x_all_sd, exner_all_sd, temp_all_sd = extract_crm_distill_features(
                     rho_pre_sd, thm_pre_sd, qv_pre_sd, qc_pre_sd, qi_pre_sd, qp_pre_sd,
                     u_host_new, v_host_new, atmos.dz_c, dthm_ls, dqn_ls, q_rad_cell_pre,
@@ -9485,7 +9486,7 @@ def step_aoba_model(
                     thm_ctx_t, qn_ctx_t, qp_ctx_t = thm_mynn_sd[:, t_idx], qn_mynn_sd[:, t_idx], qp_pre_sd[:, t_idx]
                     qc_ctx_t, qi_ctx_t, u_ctx_t, v_ctx_t = qc_mynn_sd[:, t_idx], qi_mynn_sd[:, t_idx], u_mynn_sd[:, t_idx], v_mynn_sd[:, t_idx]
                 conv_mem_pre_w = get_convective_memory_features(model.crm_distill, buoy_cell_pre)
-                m_org_sd = torch.clamp(conv_mem_pre_w[:, 1] / 2.5, min=0.0, max=1.0)
+                m_org_sd = torch.clamp((0.75 * conv_mem_pre_w[:, 0] + 0.25 * conv_mem_pre_w[:, 1]) / 2.5, min=0.0, max=1.0)
                 buoy_cbl_pre_w = _compute_lagged_cbl_buoyancy(buoy_cell_pre_sd, conv_mem_pre_w[:, 2])
                 ctx_p_t, ctx_s_t, tgt_p_t, tgt_s_t = pack_teacher_context_and_targets(
                     rho_ctx_t, atmos.dz_c[:, t_idx], ex_ctx_t, t0_ctx_t,
@@ -9739,7 +9740,7 @@ def step_aoba_model(
                 model.crm_distill.last_uncertainty.zero_()
             elif use_contig_stu:
                 _cm_stu_all = _conv_mem_in if _can_super_ossp_t else get_convective_memory_features(model.crm_distill, buoy_cell_pre_sd)
-                m_org_stu_all = m_org_sd if _can_super_ossp_t else torch.clamp(_cm_stu_all[:, 1] / 2.5, min=0.0, max=1.0)
+                m_org_stu_all = m_org_sd if _can_super_ossp_t else torch.clamp((0.75 * _cm_stu_all[:, 0] + 0.25 * _cm_stu_all[:, 1]) / 2.5, min=0.0, max=1.0)
                 buoy_cbl_stu_all = _compute_lagged_cbl_buoyancy(buoy_cell_pre_sd, _cm_stu_all[:, 2])
                 stu_out, stu_unc = predict_student_columns(
                     model.crm_distill,
