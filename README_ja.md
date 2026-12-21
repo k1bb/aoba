@@ -21,8 +21,9 @@
 - **自動解像度スケーリングとラップトップ〜スパコン貫通 GPU ポータビリティ**: 格子間隔・時間刻み依存の物理・数値パラメータ（サブグリッド LWC 分散微物理、重調和粘性、発散減衰、Hallberg スケール適応 GM90、Smagorinsky 混合、CFL サブステップ）を稼働メッシュから自動算出する。アクセラレータ自動検知（`cuda` → `mps` → `cpu`）、**全 252 個の単一ソース融合 Metal/CUDA カーネル**、および Super-Block CUDA Graphs により、Apple Silicon ノート PC からクラウド GPU・地球シミュレータ（ES4 A100）まで同一コードで高速実行する。
 - **オープン・可読・日英バイリンガル研究基盤**: 現代的で型注釈・文献引用付きの Python 実装、`uv` だけで自動取得・実行できるローカル Gemma 4 推論（`unsloth/gemma-4-E4B-it`）、単一の 451 パラメータ（452 エントリ・25 セクション）TOML レジストリ、日英同期の教科書型ドキュメント、および対話型 Web ワークベンチ `AOBA Studio` を提供する。
 
-> **オンライン ESM 教科書**: AOBA を題材に気候・生態系・物質循環の数理と実装を学ぶ全 14 章の日本語教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』を **[https://aoba-esm.dev](https://aoba-esm.dev)** にて公開しています（Markdown 原稿: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)）。
+> **AOBA 公式ポータル・Web 数式ドキュメント・オンライン ESM 教科書**: モデル公式ホームページ **[https://aoba-esm.dev](https://aoba-esm.dev)** にて、KaTeX 数式描画対応モデルドキュメントリーダー（**[https://aoba-esm.dev/docs/](https://aoba-esm.dev/docs/)**：`formulation` 等をブラウザ上で日英閲覧可能）および全 15 章の日本語教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』（**[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)**、原稿: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)）を公開しています。
 > **記述論文プレプリント**: AOBA の体系的モデル記述論文（プレプリント）は **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)** にて公開しています。
+> **🤖 AI 生成に関する明記と改善要望の歓迎**: **AOBA モデル本体**（全 Python ソースコード・252 個の融合 Metal/CUDA GPU カーネル・数理定式化仕様書）、**公式ホームページ（[https://aoba-esm.dev](https://aoba-esm.dev)）**、および**全 15 章オンライン ESM 教科書**は**すべて AI によって生成（AI-generated）**されています。バグ報告・数式や物理記述の誤りのご指摘・図版やドキュメントの改善要望・機能提案は **[GitHub Issues](https://github.com/k1bb/aoba/issues)** および **[Pull Requests](https://github.com/k1bb/aoba/pulls)** を通じて歓迎いたします。
 
 ## 主要アーキテクチャと機能
 
@@ -82,7 +83,7 @@ aoba/
 │   ├── formulation_hesm.md   # HESM 社会経済・LLM 統治数理定式化仕様書（EN/JA）
 │   ├── performance.md        # 3D CRM RCE レジーム特性と結合 A100/M4 Pro 性能（EN/JA）
 │   ├── roadmap.md            # 開発ロードマップ（EN/JA）
-│   ├── textbook/             # 日本語 ESM 教科書（https://aoba-esm.dev）＆ ベクター SVG 22 点
+│   ├── textbook/             # 日本語 ESM 教科書（全 15 章: https://aoba-esm.dev/textbook/）＆ ベクター SVG 66 点
 │   └── assets/               # アイコン ＆ 概念図 SVG 9 点
 ├── data/                     # Earth2014 地形・検証データ（ローカル専用）
 ├── src/
@@ -147,9 +148,11 @@ pytest tests/
 - **OSSP オンライン自己蒸留 ＆ レジーム遷移シャドウ検証**: `piControl`（284.3 ppmv）から `abrupt-4×CO2`（1137.2 ppmv）への遷移におけるホスト大気・陸面タイル双方の逐次シャドウ乖離（`enable_distill_shadow_diag = true`）および 30 クラス Köppen–Geiger 気候帯創発（Beck et al., 2018, 2023）の定量評価。
 - **マルチスケール・惑星応用実験**: 水惑星ジェット創発、HighResMIP 級 `AG6z64 + OG7z64` 全 ESM 結合計算、中期完新世「緑のサハラ」／氷期サイクル、潮汐固定系外惑星シミュレーション。
 
-## オンライン ESM 教科書・記述論文プレプリント
+## 公式ポータル・Web 数式ドキュメント・オンライン ESM 教科書・プレプリント
 
-- **オンライン教科書**: AOBA を用いて気候・生態系・物質循環の数理と実装を体系的に学べる全 14 章の日本語教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』を **[https://aoba-esm.dev](https://aoba-esm.dev)** にて公開しています（原稿: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)）。
+- **AOBA 公式ホームページ**: **[https://aoba-esm.dev](https://aoba-esm.dev)**（日英バイリンガル）
+- **KaTeX モデルドキュメントリーダー**: `formulation`・`formulation_hesm`・`architecture`・`configurations`・`performance` 等の全数式をブラウザ上で鮮明に閲覧できる Web リーダーを **[https://aoba-esm.dev/docs/](https://aoba-esm.dev/docs/)** にて公開しています。
+- **オンライン ESM 教科書**: AOBA を用いて気候・生態系・物質循環・社会経済の数理と実装を第一原理から体系的に学べる全 15 章の日本語教科書『地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装』を **[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)** にて公開しています（原稿: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)）。
 - **記述論文（プレプリント）**: AOBA のモデル構造および検証ベンチマークをまとめた技術論文プレプリントは **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)** から閲覧できます。
 
 ```bibtex
@@ -161,6 +164,12 @@ pytest tests/
   url     = {https://doi.org/10.21203/rs.3.rs-12146859/v1}
 }
 ```
+
+## AI 生成に関する明記と改善要望（コントリビューション）
+
+本リポジトリの **AOBA モデル本体**（ソースコード・GPU カーネル・数理定式化ドキュメント群）、**公式ホームページ（[https://aoba-esm.dev](https://aoba-esm.dev)）**、および**オンライン教科書（[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)）**は、すべて AI によって生成されています。
+
+物理過程・数式導出・数値スキームの誤りのご指摘、図版や解説の改善要望、バグ報告、および新機能のご提案を歓迎しております。**[GitHub Issues](https://github.com/k1bb/aoba/issues)** での起票、**[Pull Requests](https://github.com/k1bb/aoba/pulls)** の送信、またはオンライン教科書右上の「📝 改善要望」トレイからの Issue 送信をぜひご活用ください。
 
 ## ライセンス
 

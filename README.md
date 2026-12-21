@@ -21,8 +21,9 @@
 - **Automatic Resolution-Aware Scaling & Hardware Portability (Laptop to HPC)**: Resolution-dependent physical and numerical operators (subgrid LWC-variance microphysics, biharmonic hyperviscosity, divergence damping, Hallberg scale-aware GM90, Smagorinsky mixing, CFL substeps) scale automatically from active mesh geometry. Automatic accelerator dispatch (`cuda` → `mps` → `cpu`), **252 single-source fused Metal/CUDA kernels**, and Super-Block CUDA Graphs enable high throughput across Apple Silicon laptops, cloud GPUs, and supercomputing clusters (such as JAMSTEC ES4 A100s).
 - **Open, Readable, Bilingual Scientific Software & Interactive Workbench**: Written in clean, type-annotated, literature-cited Python with zero gated datasets (including un-gated local `unsloth/gemma-4-E4B-it` auto-caching via `uv`), a single centralized 451-parameter (452-entry, 25-section) TOML registry, synchronized English/Japanese textbook documentation, and the interactive `AOBA Studio` Web GUI.
 
-> **Online ESM Textbook**: A 14-chapter Japanese Earth system modeling textbook built around AOBA (*地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装*) is published at **[https://aoba-esm.dev](https://aoba-esm.dev)** (Markdown source in [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)).
+> **Official AOBA Portal, KaTeX Documentation Reader & Online ESM Textbook**: The official bilingual AOBA homepage at **[https://aoba-esm.dev](https://aoba-esm.dev)** hosts both the KaTeX-rendered Model Documentation Reader (**[https://aoba-esm.dev/docs/](https://aoba-esm.dev/docs/)** for `formulation` and technical specs in EN/JA) and the 15-chapter first-principles Japanese ESM textbook (*地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装*) at **[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)** (source: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)).
 > **Model Description Preprint**: A comprehensive technical description of AOBA is available as a preprint at **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)**.
+> **🤖 AI-Generated Disclosure & Feedback Welcome**: The **AOBA model itself** (entire Python codebase, all 252 fused Metal/CUDA GPU kernels, and mathematical formulation specifications), the **official website ([https://aoba-esm.dev](https://aoba-esm.dev))**, and the **15-chapter online ESM textbook** are **100% AI-generated**. Bug reports, equation or physics corrections, figure/documentation improvements, and feature requests are warmly welcomed via **[GitHub Issues](https://github.com/k1bb/aoba/issues)** and **[Pull Requests](https://github.com/k1bb/aoba/pulls)**.
 
 ## Core Design Principles
 
@@ -82,7 +83,7 @@ aoba/
 │   ├── formulation_hesm.md   # HESM socioeconomic & LLM governance formulation (EN/JA)
 │   ├── performance.md        # 3D CRM RCE regime & coupled A100/M4 Pro throughput (EN/JA)
 │   ├── roadmap.md            # Development roadmap (EN/JA)
-│   ├── textbook/             # Japanese ESM textbook (https://aoba-esm.dev) & 22 vector SVGs
+│   ├── textbook/             # 15-chapter Japanese ESM textbook (https://aoba-esm.dev/textbook/) & 66 vector SVGs
 │   └── assets/               # Icon & 9 schematic SVG diagrams
 ├── data/                     # Local Earth2014 topography/bathymetry & validation caches
 ├── src/
@@ -147,9 +148,11 @@ pytest tests/
 - **OSSP Online Self-Distillation & Regime-Shift Shadow Benchmark**: Coupled `piControl` (284.3 ppmv) to `abrupt-4×CO2` (1137.2 ppmv) integrations tracking prequential host-atmosphere and land-tile shadow divergence (`enable_distill_shadow_diag = true`) alongside 30-class Köppen–Geiger climate-zone emergence (Beck et al., 2018, 2023).
 - **Multi-Scale & Planetary Experiments**: Aquaplanet jet emergence, HighResMIP-class `AG6z64 + OG7z64` full-ESM coupled runs, Mid-Holocene Green Sahara / glacial cycles, and tidally locked exoplanet regimes.
 
-## Online ESM Textbook & Model Description Preprint
+## Official Portal, KaTeX Documentation Reader, Online ESM Textbook & Preprint
 
-- **Online ESM Textbook**: The 14-chapter Japanese textbook *地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装* is hosted at **[https://aoba-esm.dev](https://aoba-esm.dev)** (source: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)).
+- **Official AOBA Model Homepage**: **[https://aoba-esm.dev](https://aoba-esm.dev)** (Bilingual EN/JA)
+- **KaTeX Model Documentation Reader**: Browse `formulation`, `formulation_hesm`, `architecture`, `configurations`, `performance`, and tutorials with full math rendering at **[https://aoba-esm.dev/docs/](https://aoba-esm.dev/docs/)**.
+- **Online ESM Textbook**: The 15-chapter first-principles Japanese textbook *地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装* is hosted at **[https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/)** (source: [docs/textbook/ESM_Textbook_AOBA.md](docs/textbook/ESM_Textbook_AOBA.md)).
 - **Model Description Preprint**: Technical formulation and validation benchmarks for AOBA are described in the preprint: **[https://doi.org/10.21203/rs.3.rs-12146859/v1](https://doi.org/10.21203/rs.3.rs-12146859/v1)**.
 
 ```bibtex
@@ -161,6 +164,12 @@ pytest tests/
   url     = {https://doi.org/10.21203/rs.3.rs-12146859/v1}
 }
 ```
+
+## AI-Generated Provenance & Feedback via GitHub
+
+The **AOBA model** (Python codebase, fused Metal/CUDA GPU kernels, and mathematical formulation documents), the **official website ([https://aoba-esm.dev](https://aoba-esm.dev))**, and the **online ESM textbook ([https://aoba-esm.dev/textbook/](https://aoba-esm.dev/textbook/))** are entirely AI-generated.
+
+Community feedback—including bug reports, equation or physics corrections, figure/documentation improvements, and feature requests—is warmly welcomed through **[GitHub Issues](https://github.com/k1bb/aoba/issues)** and **[Pull Requests](https://github.com/k1bb/aoba/pulls)** (as well as the built-in feedback tray inside the online textbook).
 
 ## License
 

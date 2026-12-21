@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 520" width="1140" height="520" font-family="'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="bg29" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <marker id="arrBlue29" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0369a1"/>
+    </marker>
+    <marker id="arrTeal29" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrAmber29" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrPurple29" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#6d28d9"/>
+    </marker>
+  </defs>
+
+  <rect width="1140" height="520" rx="12" fill="url(#bg29)" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="570" y="30" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">2層ハイブリッド人間–地球システムモデル（HESM）の多時間スケール結合と厳密保存クロージャ</text>
+  <text x="570" y="49" text-anchor="middle" font-size="11.5" fill="#475569">物理 ESM（秒〜日ステップ）⇔ 第1層 GPU 厳密保存社会経済カーネル（年次）⇔ 第2層 ローカル LLM 自律国家統治（年次内閣・多ラウンド国際交渉）</text>
+
+  <rect x="20" y="66" width="312" height="432" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
+  <rect x="20" y="66" width="312" height="34" rx="10" fill="#1d4ed8"/>
+  <text x="176" y="88" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">物理・生物地球化学 ESM（第1〜11章）</text>
+  <text x="176" y="116" text-anchor="middle" font-size="11" font-weight="600" fill="#1e3a8a">SCVT 全球格子 N_c・Δt = 数十秒〜数十分</text>
+
+  <rect x="32" y="128" width="288" height="72" rx="7" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="42" y="146" font-size="11.5" font-weight="700" fill="#1e40af">大気力学・放射・湿球熱波・大気質</text>
+  <text x="42" y="163" font-size="10.5" fill="#334155">・日最高湿球温度 T_wb,max（35℃放熱限界）</text>
+  <text x="42" y="178" font-size="10.5" fill="#334155">・年平均気温 T_a・湿潤日数・極端日降水量</text>
+  <text x="42" y="193" font-size="10.5" fill="#334155">・地表 PM2.5 濃度・成層圏硫酸エアロゾル τ_SAI</text>
+
+  <rect x="32" y="210" width="288" height="74" rx="7" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="42" y="228" font-size="11.5" font-weight="700" fill="#1e40af">自律 EEO 陸域生態系・MAML 土地単体</text>
+  <text x="42" y="245" font-size="10.5" fill="#334155">・光合成総一次生産 GPP G_i と土壌炭素窒素</text>
+  <text x="42" y="260" font-size="10.5" fill="#334155">・面積単体 f_nat + f_crop + f_past + f_lake = 1</text>
+  <text x="42" y="275" font-size="10.5" fill="#334155">・砂漠太陽光 PV 面積率 f_solar_pv（アルベド暗化）</text>
+
+  <rect x="32" y="294" width="288" height="74" rx="7" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="42" y="312" font-size="11.5" font-weight="700" fill="#1e40af">河川流路網・浅層地下水・海洋沿岸</text>
+  <text x="42" y="329" font-size="10.5" fill="#334155">・ボロノイ河川流量 Q_riv・不圧帯水層貯留 W_gw</text>
+  <text x="42" y="344" font-size="10.5" fill="#334155">・内陸火力・原子力冷却水制約と農業灌漑取水</text>
+  <text x="42" y="359" font-size="10.5" fill="#334155">・河川氾濫 + 沿岸高潮による資本減耗 δ_clim,i</text>
+
+  <rect x="32" y="378" width="288" height="106" rx="7" fill="#dbeafe" stroke="#60a5fa" stroke-width="1.2"/>
+  <text x="42" y="397" font-size="11.5" font-weight="700" fill="#1e3a8a">9個の読み取り専用「地球観測ツール」</text>
+  <text x="42" y="414" font-size="10.2" fill="#1e293b">LLM 内閣が自律的に観測・科学発見を実行：</text>
+  <text x="42" y="430" font-size="10" fill="#334155">①国内マクロ財政 ②外国貿易 ③電力網・埋蔵量</text>
+  <text x="42" y="445" font-size="10" fill="#334155">④公衆衛生 ⑤農業食料 ⑥水・土地 ⑦気象統計</text>
+  <text x="42" y="460" font-size="10" fill="#334155">⑧大気組成・放射収支 ⑨国際サミット招集要求</text>
+  <text x="42" y="476" font-size="9.0" font-weight="600" fill="#1d4ed8">※ enable_socioecon = false 時は物理ESM単独とビット一致</text>
+
+  <rect x="394" y="66" width="344" height="432" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.8"/>
+  <rect x="394" y="66" width="344" height="34" rx="10" fill="#0f766e"/>
+  <text x="566" y="88" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">第1層：ハードコード GPU 社会経済・保存核</text>
+  <text x="566" y="116" text-anchor="middle" font-size="11" font-weight="600" fill="#115e59">src/aoba/socioecon.py（O(N_c + K²) テンソル演算）</text>
+
+  <rect x="406" y="128" width="320" height="68" rx="7" fill="#ffffff" stroke="#5eead4" stroke-width="1.2"/>
+  <text x="416" y="146" font-size="11.5" font-weight="700" fill="#0f766e">地図非依存 測地線障壁 k-means 国家分割</text>
+  <text x="416" y="162" font-size="9.4" fill="#334155">・海洋障壁 α_ocn=12, 山岳障壁 α_topo=4 で K=12 国創発</text>
+  <text x="416" y="177" font-size="9.4" fill="#334155">・3年齢コホート (0-14, 15-64, 65+) とゼロサム重力移動</text>
+  <text x="416" y="191" font-size="9.4" font-weight="600" fill="#0f766e">　Σ_b ΔP_intl,b = 0,  Σ_i ΔP_mig,i = 0（float64 厳密保存）</text>
+
+  <rect x="406" y="205" width="320" height="74" rx="7" fill="#ffffff" stroke="#5eead4" stroke-width="1.2"/>
+  <text x="416" y="223" font-size="11.5" font-weight="700" fill="#0f766e">非撤回文献に基づく4経路の物理・TFP水準損害</text>
+  <text x="416" y="239" font-size="9.4" fill="#334155">(i) 作物収量・灌漑制約　(ii) 湿球熱ストレス・PM2.5労働損失</text>
+  <text x="416" y="254" font-size="9.4" fill="#334155">(iii) 同時点 TFP 水準乗数 Ω_i(T_a, P)（成長率 g_A は不変）</text>
+  <text x="416" y="269" font-size="9.4" fill="#334155">(iv) 洪水・高潮による物的資本減耗 δ_0 + δ_clim,i(t)</text>
+
+  <rect x="406" y="288" width="320" height="74" rx="7" fill="#ffffff" stroke="#5eead4" stroke-width="1.2"/>
+  <text x="416" y="306" font-size="11.5" font-weight="700" fill="#0f766e">6電源転換・Wright 学習曲線・化石埋蔵量</text>
+  <text x="416" y="322" font-size="9.4" fill="#334155">・石炭(1000 PgC)・石油ガス(600 PgC) 枯渇と資源国レント</text>
+  <text x="416" y="337" font-size="9.4" fill="#334155">・太陽光(β=0.38)・風力(β=0.24)・水力・原子力(冷却水・金利)</text>
+  <text x="416" y="352" font-size="9.4" font-weight="600" fill="#0f766e">・燃料貿易 Σ_b B_fuel,b = 0・気候資金 Σ_b F_net,b = 0</text>
+
+  <rect x="406" y="372" width="320" height="112" rx="7" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="416" y="391" font-size="11.5" font-weight="700" fill="#92400e">ハードコード許容領域射影演算子 Π_U</text>
+  <text x="416" y="408" font-size="9.4" fill="#334155">LLM のいかなる提案値 ũ_b も物理・会計制約へ厳密射影：</text>
+  <text x="416" y="424" font-size="9.4" fill="#1e293b">・予算・電源投資の有界単体射影と変化率クリップ</text>
+  <text x="416" y="439" font-size="9.4" fill="#1e293b">・MAML 土地単体射影と炭素・水・人口の機械精度保存</text>
+  <text x="416" y="454" font-size="9.4" fill="#1e293b">・CBAM 炭素クラブ関税 (Θ_club=0.55) と覇権遮蔽 (β_heg=0.65)</text>
+  <text x="416" y="471" font-size="9.4" font-weight="600" fill="#b45309">⇒ ハルシネーションによる保存則破綻を構造的にゼロ化</text>
+
+  <rect x="800" y="66" width="320" height="432" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.8"/>
+  <rect x="800" y="66" width="320" height="34" rx="10" fill="#6d28d9"/>
+  <text x="960" y="88" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff">第2層：ローカル LLM 自律国家統治</text>
+  <text x="960" y="116" text-anchor="middle" font-size="11" font-weight="600" fill="#4c1d95">src/aoba/llm_governance.py（Gemma 4 E4B）</text>
+
+  <rect x="812" y="128" width="296" height="78" rx="7" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="822" y="146" font-size="11.5" font-weight="700" fill="#5b21b6">事前知識非誘導（De-Primed）内閣</text>
+  <text x="822" y="162" font-size="9.5" fill="#334155">・プロンプトで気候危機を天下りに教えず、</text>
+  <text x="822" y="177" font-size="9.5" fill="#334155">　観測ツールから温暖化・酸性化を自律発見</text>
+  <text x="822" y="192" font-size="9.5" fill="#334155">・連続3軸政権特性 ψ_b = (成長, 福祉, 国際協調)</text>
+
+  <rect x="812" y="216" width="296" height="82" rx="7" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="822" y="234" font-size="11.5" font-weight="700" fill="#5b21b6">年1回 国内15政策レバー決定ループ</text>
+  <text x="822" y="250" font-size="9.5" fill="#334155">・電源投資配分・予算配分・R&amp;D・適応・保健教育</text>
+  <text x="822" y="265" font-size="9.5" fill="#334155">・炭素税・脱硫率・農地開墾・バイオ燃料比率</text>
+  <text x="822" y="280" font-size="9.5" fill="#334155">・国境開放・貿易関税・SAI 等 + 内閣メモ記憶</text>
+
+  <rect x="812" y="308" width="296" height="92" rx="7" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="822" y="326" font-size="11.5" font-weight="700" fill="#5b21b6">多ラウンド国際サミットと非対称交渉力</text>
+  <text x="822" y="342" font-size="9.5" fill="#334155">・発言力 W_b = 0.50 GDP + 0.35 人口 + 0.15 エネルギー</text>
+  <text x="822" y="357" font-size="9.5" fill="#334155">・二国間同盟度 σ_bm ∈ [0,1] と多極ブロック創発</text>
+  <text x="822" y="372" font-size="9.5" fill="#334155">・クラブ炭素価格・資金拠出・技術開放・SAI 停止</text>
+  <text x="822" y="388" font-size="9.5" font-weight="600" fill="#6d28d9">・決定論 heuristic モードへのシームレス切替対応</text>
+
+  <rect x="812" y="410" width="296" height="74" rx="7" fill="#ede9fe" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="822" y="428" font-size="11.5" font-weight="700" fill="#4c1d95">内政フィードバックと民主的政権交代</text>
+  <text x="822" y="444" font-size="9.5" fill="#334155">・成長率・貧困・インフレ/債務・災害死亡から</text>
+  <text x="822" y="459" font-size="9.5" fill="#334155">　有権者支持率 V_b(t) を更新（V_b &lt; 0.42 で交代）</text>
+  <text x="822" y="474" font-size="9.5" fill="#5b21b6">・制度的科学知見 institutional_findings は継承</text>
+
+  <path d="M 334 170 L 390 170" stroke="#0369a1" stroke-width="2.2" marker-end="url(#arrBlue29)"/>
+  <text x="363" y="162" text-anchor="middle" font-size="8.6" font-weight="700" fill="#0369a1">気象・GPP</text>
+  <path d="M 334 246 L 390 246" stroke="#0369a1" stroke-width="2.2" marker-end="url(#arrBlue29)"/>
+  <text x="363" y="238" text-anchor="middle" font-size="8.6" font-weight="700" fill="#0369a1">水・災害</text>
+  <path d="M 392 324 L 336 324" stroke="#0f766e" stroke-width="2.2" marker-end="url(#arrTeal29)"/>
+  <text x="363" y="316" text-anchor="middle" font-size="8.6" font-weight="700" fill="#0f766e">GHG・SO4</text>
+  <path d="M 392 412 L 336 412" stroke="#0f766e" stroke-width="2.2" marker-end="url(#arrTeal29)"/>
+  <text x="363" y="404" text-anchor="middle" font-size="8.6" font-weight="700" fill="#0f766e">土地・PV・灌漑</text>
+
+  <path d="M 740 175 L 796 175" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#arrPurple29)"/>
+  <text x="769" y="167" text-anchor="middle" font-size="8.5" font-weight="700" fill="#6d28d9">観測応答</text>
+  <path d="M 798 260 L 742 260" stroke="#b45309" stroke-width="2.2" marker-end="url(#arrAmber29)"/>
+  <text x="769" y="252" text-anchor="middle" font-size="8.5" font-weight="700" fill="#b45309">15政策 ũ_b</text>
+  <path d="M 798 355 L 742 355" stroke="#b45309" stroke-width="2.2" marker-end="url(#arrAmber29)"/>
+  <text x="769" y="347" text-anchor="middle" font-size="8.5" font-weight="700" fill="#b45309">国際合意</text>
+  <path d="M 740 438 L 796 438" stroke="#0f766e" stroke-width="2.2" marker-end="url(#arrTeal29)"/>
+  <text x="769" y="430" text-anchor="middle" font-size="8.5" font-weight="700" fill="#0f766e">射影後実績</text>
+</svg>

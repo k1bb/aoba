@@ -53,6 +53,7 @@
   <line x1="204.0" y1="248.0" x2="268.0" y2="295.0" stroke="#0d9488" stroke-width="2.20" marker-end="url(#arr-teal)"/>
   <line x1="480.0" y1="165.0" x2="536.0" y2="165.0" stroke="#ea580c" stroke-width="2.20" marker-end="url(#arr-amber)"/>
   <line x1="636.0" y1="208.0" x2="420.0" y2="256.0" stroke="#a21caf" stroke-width="2.00" stroke-dasharray="5,3" marker-end="url(#arr-purple)"/>
+  <rect data-mask-18="1" x="511.0" y="225.5" width="127.0" height="14.5" rx="3.5" fill="#fdf4ff"/>
   <text x="516.0" y="236.0" text-anchor="start" fill="#86198f" style="font-family:'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', 'Noto Sans CJK JP', 'BIZ UDPGothic', 'Yu Gothic', 'Meiryo', sans-serif;font-size:9.3px;font-weight:700;font-style:normal">重み θ を毎ステップ微修正</text>
   <line x1="480.0" y1="300.0" x2="536.0" y2="300.0" stroke="#15803d" stroke-width="2.30" marker-end="url(#arr-green)"/>
   <line x1="736.0" y1="300.0" x2="782.0" y2="256.0" stroke="#15803d" stroke-width="2.20" marker-end="url(#arr-green)"/>

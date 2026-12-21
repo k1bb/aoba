@@ -36,6 +36,7 @@ import unicodedata
 from pathlib import Path
 
 from markdown_it import MarkdownIt
+from portal_docs_builder import build_portal_and_docs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MD = REPO_ROOT / "docs" / "textbook" / "ESM_Textbook_AOBA.md"
@@ -45,6 +46,7 @@ PINNED_TFJS_CDN_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.
 TURNSTILE_API_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js"
 CLOUDFLARE_MAX_FILE_BYTES = 25 * 1024 * 1024  # 25 MiB per-file limit on Cloudflare Pages
 FORMULATION_JA_MD = REPO_ROOT / "docs" / "formulation_ja.md"
+FORMULATION_HESM_JA_MD = REPO_ROOT / "docs" / "formulation_hesm_ja.md"
 AOBA_EXTRA_SCRIPT_FILES = (
     "scripts/run_aoba.py",
     "scripts/aoba_config_gui.py",
@@ -332,6 +334,8 @@ def enhance_html_structure(body_html: str):
         cls = "callout"
         if "本書のねらい" in inner or "本書の構成" in inner:
             cls = "callout callout-preface"
+        elif "AI 生成に関する明記" in inner:
+            cls = "callout callout-ai-notice"
         elif "式の読み解き" in inner or "式の構造と記号" in inner or "記号と各項の意味" in inner:
             cls = "callout callout-eqnote"
         elif "要点" in inner or "物理的要点" in inner or "基礎解説" in inner:
@@ -401,7 +405,7 @@ def enhance_html_structure(body_html: str):
             stash_idx = [0]
 
             def _stash_str(raw_s: str) -> str:
-                k = f"CITESTASH{stash_idx[0]:06d}END"
+                k = f"@@CITESTASH_{stash_idx[0]:06d}@@"
                 stash_idx[0] += 1
                 stash_map[k] = raw_s
                 return k
@@ -591,6 +595,18 @@ _SUBSCRIPT_CONST_RULES: dict[tuple[str, str], tuple[str, str, set[int] | None]] 
     ("A", "Glen"): ("k-const-param", "調整パラメタ: グレン氷床非線形流動係数 A_Glen", {11, 12}),
     ("τ", "iso"): ("k-const-param", "調整パラメタ: 地殻アイソスタシー粘性緩和時定数 τ_iso", {11}),
     ("τ", "EMA"): ("k-const-param", "調整パラメタ: 氷床表面質量収支の平滑時定数 τ_EMA", {11}),
+    ("M", "C"): ("k-const-univ", "普遍物理定数: 炭素モル質量 M_C (12.011 g mol⁻¹)", {10, 14}),
+    ("S", "yr"): ("k-const-earth", "地球定数: 1太陽年の秒数 S_yr", {14}),
+    ("R", "coal,0"): ("k-const-earth", "地球定数: 初期回収可能石炭埋蔵量 R_coal,0 (1000 PgC)", {14}),
+    ("R", "og,0"): ("k-const-earth", "地球定数: 初期回収可能石油・天然ガス埋蔵量 R_og,0 (600 PgC)", {14}),
+    ("α", "ocn"): ("k-const-param", "調整パラメタ: 国家分割の渡海障壁ペナルティ係数 α_ocn", {14}),
+    ("α", "topo"): ("k-const-param", "調整パラメタ: 国家分割の山岳地形障壁係数 α_topo", {14}),
+    ("T", "opt"): ("k-const-param", "調整パラメタ: マクロ経済TFP最適年平均気温 T_opt (13.0 ℃)", {14}),
+    ("L", "mig"): ("k-const-param", "調整パラメタ: 重力人口移動の距離減衰スケール L_mig (4500 km)", {14}),
+    ("δ", "0"): ("k-const-param", "調整パラメタ: 物的資本の基準減耗率 δ_0 (0.05 yr⁻¹)", {14}),
+    ("Y", "bio,0"): ("k-const-param", "調整パラメタ: バイオ燃料作物の基準エネルギー収量係数 Y_bio,0", {14}),
+    ("Θ", "club"): ("k-const-param", "調整パラメタ: 炭素クラブ・SAIモラトリアム発動定足数 Θ_club (0.55)", {14}),
+    ("β", "heg"): ("k-const-param", "調整パラメタ: 同盟覇権国による制裁遮蔽強度 β_heg (0.65)", {14}),
 }
 
 _STANDALONE_CONST_RULES: dict[str, tuple[str, str, set[int]]] = {
@@ -1021,12 +1037,13 @@ def build_rag_corpus(
     }
 
 
-def build_formulation_rag_corpus(formulation_path: Path) -> dict:
-    """Build read-only RAG index from AOBA's official formulation specification (docs/formulation_ja.md)."""
-    if not formulation_path.is_file():
+def build_formulation_rag_corpus(formulation_path: Path, extra_paths: tuple[Path, ...] = ()) -> dict:
+    """Build read-only RAG index from official AOBA formulation specifications."""
+    src_paths = [p for p in (formulation_path, *extra_paths) if p.is_file()]
+    if not src_paths:
         return {"schema": "aoba_formulation_rag_v1", "chunk_count": 0, "chunks": [], "equations": {}}
 
-    raw_text = formulation_path.read_text(encoding="utf-8")
+    raw_text = "\n\n".join(p.read_text(encoding="utf-8") for p in src_paths)
     lines = raw_text.splitlines()
     sec_starts: list[tuple[int, str, str]] = []
     cur_h2 = "AOBA 正式定式化仕様"
@@ -3496,7 +3513,7 @@ APP_JS_TEMPLATE = r"""
       return;
     }
     if (IS_APPLE_MOBILE) {
-      const ok = confirm("全 14 章を 1 ページに一括展開します（通常閲覧時は章ごとの表示を推奨します）。続行しますか？");
+      const ok = confirm("全 15 章を 1 ページに一括展開します（通常閲覧時は章ごとの表示を推奨します）。続行しますか？");
       if (!ok) return;
     }
     const btnFull = document.getElementById("btnTopFullMode");
@@ -3599,6 +3616,10 @@ APP_JS_TEMPLATE = r"""
     if (btnOpenRefs) btnOpenRefs.addEventListener("click", () => toggleAssistDrawer(true, "refs"));
     const btnOpenFb = document.getElementById("btnTopOpenFb");
     if (btnOpenFb) btnOpenFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
+    const btnBannerFb = document.getElementById("btnBannerOpenFb");
+    if (btnBannerFb) btnBannerFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
+    const btnFooterFb = document.getElementById("btnFooterOpenFb");
+    if (btnFooterFb) btnFooterFb.addEventListener("click", () => toggleAssistDrawer(true, "feedback"));
     const btnFull = document.getElementById("btnTopFullMode");
     if (btnFull) btnFull.addEventListener("click", () => toggleFullBookMode());
     const btnConstColor = document.getElementById("btnTopToggleConstColor");
@@ -4326,7 +4347,7 @@ APP_JS_TEMPLATE = r"""
   function isCodeOrFormulationQuery(query) {
     const q = String(query || "");
     const wantsCode = /(?:\.py\b|src\/aoba|scripts\/|ソース|コード|実装|関数|クラス|メソッド|引数|変数|カーネル|kernel|cuda|metal|mps|torch|zarr|config|gui|def\s|class\s|[a-z]+_[a-z0-9_]+)/i.test(q);
-    const wantsForm = /(?:formulation|定式化|仕様書|正式版|支配方程式|離散化|保存則|境界条件|スキーム|ossp|scvt|mynn|farquhar|eeo|cice|ogcm|enkf)/i.test(q);
+    const wantsForm = /(?:formulation|定式化|仕様書|正式版|支配方程式|離散化|保存則|境界条件|スキーム|ossp|scvt|mynn|farquhar|eeo|cice|ogcm|enkf|hesm|socioecon|cbam|gemma|wright|社会経済|炭素クラブ)/i.test(q);
     return { wantsCode, wantsForm };
   }
 
@@ -5693,8 +5714,9 @@ def build_app_js(
     formulation_ver: str = "",
     code_index_ver: str = "",
     chapter_manifest: dict | None = None,
+    katex_js_rel: str = "katex/katex.min.js",
 ) -> str:
-    katex_js_url = "" if is_standalone else "katex/katex.min.js"
+    katex_js_url = "" if is_standalone else katex_js_rel
     rag_json_url = "" if is_standalone else (f"textbook_rag.json?v={rag_ver}" if rag_ver else "textbook_rag.json")
     form_json_url = "" if is_standalone else (
         f"aoba_formulation_rag.json?v={formulation_ver}" if formulation_ver else "aoba_formulation_rag.json"
@@ -5736,7 +5758,11 @@ def build_html_document(
     chapter_templates_html: str = "",
     refs_sidebar_html: str = "",
     ref_count: int = 0,
+    favicon_href: str = "assets/aoba_icon.svg",
+    portal_nav_html: str = "",
+    github_repo: str = "k1bb/aoba",
 ) -> str:
+    gh_base = f"{"https"}://github.com/{html.escape(github_repo)}"
     widget_html = (
         ASSISTANT_WIDGET_HTML
         .replace("__REFS_SIDEBAR_HTML__", refs_sidebar_html)
@@ -5747,9 +5773,9 @@ def build_html_document(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、計算機実装までを AOBA を題材に学ぶ全14章の教科書">
+<meta name="description" content="地球システムモデル（ESM）の物理・化学・生態学的基礎から数値離散化、社会経済結合、計算機実装までを AOBA を題材に学ぶ全15章の教科書">
 <title>地球システムモデル入門 — AOBA で学ぶ気候・生態系・物質循環の数理と実装</title>
-<link rel="icon" type="image/svg+xml" href="assets/aoba_icon.svg">
+<link rel="icon" type="image/svg+xml" href="{favicon_href}">
 {katex_head_tag}
 <style>
 :root {{
@@ -5832,6 +5858,33 @@ body {{
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}}
+.portal-nav-pills {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}}
+.portal-nav-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(30, 41, 59, 0.9);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}}
+.portal-nav-pill:hover {{
+  background: #1e293b;
+  color: #ffffff;
+  border-color: #38bdf8;
 }}
 .topbar-actions {{
   display: flex;
@@ -6175,6 +6228,87 @@ blockquote.callout-preface {{
   border: 1px solid #99f6e4;
   border-left: 5px solid #0f766e;
 }}
+blockquote.callout-ai-notice {{
+  background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 100%);
+  border: 1px solid #c7d2fe;
+  border-left: 5px solid #4f46e5;
+}}
+.tb-ai-provenance-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 0 0 14px;
+  padding: 9px 14px;
+  background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 100%);
+  border: 1px solid #c7d2fe;
+  border-left: 4px solid #4f46e5;
+  border-radius: 9px;
+  font-size: 0.79rem;
+  line-height: 1.55;
+  color: #1e293b;
+}}
+.tb-ai-main {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 420px;
+}}
+.tb-ai-badge {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #4f46e5;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.72rem;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}}
+.tb-ai-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}}
+.tb-ai-link, .tb-ai-btn {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-decoration: none;
+  color: #1e1b4b;
+  background: #ffffff;
+  border: 1px solid #a5b4fc;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}}
+.tb-ai-link:hover, .tb-ai-btn:hover {{
+  background: #e0e7ff;
+  border-color: #6366f1;
+}}
+.tb-ai-footer-note {{
+  margin-top: 24px;
+  padding: 12px 16px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: #475569;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
 blockquote.callout-secguide {{
   background: #f0fdfa;
   border: 1px solid #99f6e4;
@@ -6328,6 +6462,7 @@ tbody tr:hover {{ background: #f0fdfa; }}
 
 <header class="topbar">
   <div class="brand">
+    {portal_nav_html}
     {brand_icon_html}
     <span>地球システムモデル入門</span>
     <span class="brand-sub">AOBA で学ぶ気候・生態系・物質循環の数理と実装</span>
@@ -6347,7 +6482,7 @@ tbody tr:hover {{ background: #f0fdfa; }}
   <aside class="sidebar" aria-label="教科書目次">
     <input type="search" id="tocSearch" class="toc-search" placeholder="章・節タイトルで絞り込み...">
     <div class="toc-controls">
-      <span>全 14 章</span>
+      <span>全 15 章</span>
       <span>
         <button type="button" id="btnTocExpandAll">すべて展開</button> /
         <button type="button" id="btnTocCollapseAll">折りたたむ</button>
@@ -6360,6 +6495,17 @@ tbody tr:hover {{ background: #f0fdfa; }}
 
   <main class="main-wrap">
     <article class="paper" id="paperArticle">
+      <div class="tb-ai-provenance-bar no-print" role="note" aria-label="AI生成に関する明記と改善要望の案内">
+        <div class="tb-ai-main">
+          <span class="tb-ai-badge">🤖 全AI生成 (モデル・HP・教科書)</span>
+          <span><strong>AOBA モデル本体・公式 HP・本教科書（全 15 章・図版・シミュレータ）はすべて AI 生成</strong>です。誤りの指摘や改善要望は GitHub で歓迎しています。</span>
+        </div>
+        <div class="tb-ai-actions">
+          <button type="button" class="tb-ai-btn" id="btnBannerOpenFb" title="該当箇所を選んで GitHub Issue として改善要望を送信">📝 改善要望トレイ</button>
+          <a class="tb-ai-link" href="{gh_base}/issues" target="_blank" rel="noopener noreferrer">GitHub Issues ↗</a>
+          <a class="tb-ai-link" href="{gh_base}/pulls" target="_blank" rel="noopener noreferrer">PRs ↗</a>
+        </div>
+      </div>
       <div class="const-legend-bar no-print" id="constLegendBar">
         <span class="const-legend-label">数式・表の定数区分：</span>
         <span class="const-badge univ" title="自然界の基本法則や純物質物性により定まり変更できない物理量">普遍物理定数（変更不可）</span>
@@ -6372,6 +6518,13 @@ tbody tr:hover {{ background: #f0fdfa; }}
       {chapter_pager_top_html}
       <div id="chapterMount">{initial_chapter_html}</div>
       {chapter_pager_bottom_html}
+      <div class="tb-ai-footer-note no-print">
+        <span>🤖 <strong>AI-Generated Project</strong>: AOBA モデル本体・公式ホームページ・本教科書はすべて AI によって生成されています。数式・記述・図版の改善要望は GitHub を通じて歓迎いたします。</span>
+        <div class="tb-ai-actions">
+          <button type="button" class="tb-ai-btn" id="btnFooterOpenFb">📝 改善要望を送る</button>
+          <a class="tb-ai-link" href="{gh_base}/issues" target="_blank" rel="noopener noreferrer">GitHub Issues ↗</a>
+        </div>
+      </div>
     </article>
   </main>
 </div>
@@ -6420,6 +6573,54 @@ def write_cloudflare_headers(out_dir: Path) -> None:
 /index.html
   Cache-Control: public, max-age=0, must-revalidate
 
+/portal.css
+  Cache-Control: public, max-age=3600
+
+/portal.js
+  Cache-Control: public, max-age=3600
+
+/docs/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/docs/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/docs/*.css
+  Cache-Control: public, max-age=3600
+
+/docs/*.js
+  Cache-Control: public, max-age=3600
+
+/docs/*.json
+  Cache-Control: public, max-age=3600
+
+/docs/pages/*.html
+  Cache-Control: public, max-age=3600
+
+/textbook/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/textbook/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/textbook/*.js
+  Cache-Control: public, max-age=3600
+
+/textbook/*.json
+  Cache-Control: public, max-age=3600
+
+/textbook/aoba_src/*.json
+  Cache-Control: public, max-age=3600
+
+/textbook/chapters/*.html
+  Cache-Control: public, max-age=3600
+
+/textbook/figures/*.svg
+  Cache-Control: public, max-age=86400
+
+/textbook/assets/*.svg
+  Cache-Control: public, max-age=86400
+
 /katex/fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
@@ -6429,34 +6630,7 @@ def write_cloudflare_headers(out_dir: Path) -> None:
 /katex/*.js
   Cache-Control: public, max-age=604800
 
-/app.js
-  Cache-Control: public, max-age=3600
-
-/sims.js
-  Cache-Control: public, max-age=3600
-
-/gemma-worker.js
-  Cache-Control: public, max-age=3600
-
-/textbook_rag.json
-  Cache-Control: public, max-age=3600
-
-/aoba_formulation_rag.json
-  Cache-Control: public, max-age=3600
-
-/aoba_code_index.json
-  Cache-Control: public, max-age=3600
-
-/aoba_src/*.json
-  Cache-Control: public, max-age=3600
-
-/chapters/*.html
-  Cache-Control: public, max-age=3600
-
-/figures/*.svg
-  Cache-Control: public, max-age=86400
-
-/assets/*.svg
+/assets/*
   Cache-Control: public, max-age=86400
 """
     (out_dir / "_headers").write_text(headers, encoding="utf-8")
@@ -6468,7 +6642,7 @@ def build_chapter_pager_html(position: str) -> str:
         f'<nav class="chapter-pager no-print" id="chapterPager-{pos}" aria-label="章ページ移動">'
         f'<button type="button" class="chapter-pager-btn prev" data-pager-dir="prev">← 前の章</button>'
         f'<div class="chapter-pager-status">'
-        f'<span class="chapter-pager-badge" data-pager-badge>第 0 章 / 全 14 章</span>'
+        f'<span class="chapter-pager-badge" data-pager-badge>第 0 章 / 全 15 章</span>'
         f'<strong class="chapter-pager-title" data-pager-title>0. 序章</strong>'
         f'</div>'
         f'<button type="button" class="chapter-pager-btn next" data-pager-dir="next">次の章 →</button>'
@@ -6585,7 +6759,7 @@ def main() -> None:
         f"{len(rag_corpus.get('simulations', {}))} simulation code specs."
     )
 
-    formulation_rag = build_formulation_rag_corpus(FORMULATION_JA_MD)
+    formulation_rag = build_formulation_rag_corpus(FORMULATION_JA_MD, extra_paths=(FORMULATION_HESM_JA_MD,))
     code_index, code_shards = build_aoba_code_rag_corpus(REPO_ROOT)
     print(
         f"[textbook] Built AOBA Formulation & Code RAG: {formulation_rag['chunk_count']} formulation sections "
@@ -6657,6 +6831,7 @@ def main() -> None:
             "<script></script>",
             refs_sidebar_html=refs_sidebar_html,
             ref_count=ref_count,
+            github_repo=args.github_repo,
         )
         n_imgs = audit_html(full_book_check, structured_html, md_path.parent, check_no_inline_handlers=True)
 
@@ -6709,6 +6884,7 @@ def main() -> None:
             chapter_templates_html=chapter_templates_html,
             refs_sidebar_html=refs_sidebar_html,
             ref_count=ref_count,
+            github_repo=args.github_repo,
         )
         out_file.write_text(full_html, encoding="utf-8")
         print(
@@ -6720,18 +6896,24 @@ def main() -> None:
     out_dir: Path = args.out_dir.resolve()
     if out_dir.exists():
         shutil.rmtree(out_dir)
-    (out_dir / "figures").mkdir(parents=True, exist_ok=True)
     (out_dir / "assets").mkdir(parents=True, exist_ok=True)
-    (out_dir / "chapters").mkdir(parents=True, exist_ok=True)
-    (out_dir / "aoba_src").mkdir(parents=True, exist_ok=True)
+
+    tb_dir = out_dir / "textbook"
+    (tb_dir / "figures").mkdir(parents=True, exist_ok=True)
+    (tb_dir / "assets").mkdir(parents=True, exist_ok=True)
+    (tb_dir / "chapters").mkdir(parents=True, exist_ok=True)
+    (tb_dir / "aoba_src").mkdir(parents=True, exist_ok=True)
 
     src_fig_dir = md_path.parent / "figures"
     for svg_p in sorted(src_fig_dir.glob("*.svg")):
-        shutil.copy2(svg_p, out_dir / "figures" / svg_p.name)
+        shutil.copy2(svg_p, tb_dir / "figures" / svg_p.name)
 
     src_assets_dir = REPO_ROOT / "docs" / "assets"
-    for svg_p in sorted(src_assets_dir.glob("*.svg")):
-        shutil.copy2(svg_p, out_dir / "assets" / svg_p.name)
+    for asset_p in sorted(src_assets_dir.iterdir()):
+        if asset_p.is_file() and asset_p.suffix.lower() in (".svg", ".png"):
+            shutil.copy2(asset_p, out_dir / "assets" / asset_p.name)
+            if asset_p.suffix.lower() == ".svg":
+                shutil.copy2(asset_p, tb_dir / "assets" / asset_p.name)
 
     prepare_katex_web_assets(katex_dir, out_dir)
     write_cloudflare_headers(out_dir)
@@ -6741,7 +6923,7 @@ def main() -> None:
         vendor_dir.mkdir(parents=True, exist_ok=True)
         dest_tfjs = vendor_dir / "transformers.min.js"
         shutil.copy2(local_tfjs, dest_tfjs)
-        tfjs_url_web = "./vendor/transformers.min.js"
+        tfjs_url_web = "../vendor/transformers.min.js"
         tfjs_sha384_web = compute_sha384_sri(dest_tfjs.read_bytes())
     else:
         tfjs_url_web = PINNED_TFJS_CDN_URL
@@ -6754,35 +6936,35 @@ def main() -> None:
         ch_file_rel = f"chapters/{ch_item['id']}.html"
         ch_bytes = ch_item["html"].encode("utf-8")
         ch_ver = hashlib.sha256(ch_bytes).hexdigest()[:10]
-        (out_dir / ch_file_rel).write_text(ch_item["html"], encoding="utf-8")
+        (tb_dir / ch_file_rel).write_text(ch_item["html"], encoding="utf-8")
         for m_entry in chapter_manifest["chapters"]:
             if m_entry["id"] == ch_item["id"]:
                 m_entry["url"] = f"{ch_file_rel}?v={ch_ver}"
                 m_entry["bytes"] = len(ch_bytes)
 
     rag_json_str = json.dumps(rag_corpus, ensure_ascii=False)
-    rag_path = out_dir / "textbook_rag.json"
+    rag_path = tb_dir / "textbook_rag.json"
     rag_path.write_text(rag_json_str, encoding="utf-8")
     rag_ver = hashlib.sha256(rag_json_str.encode("utf-8")).hexdigest()[:10]
 
     form_json_str = json.dumps(formulation_rag, ensure_ascii=False)
-    form_path = out_dir / "aoba_formulation_rag.json"
+    form_path = tb_dir / "aoba_formulation_rag.json"
     form_path.write_text(form_json_str, encoding="utf-8")
     form_ver = hashlib.sha256(form_json_str.encode("utf-8")).hexdigest()[:10]
 
     shard_ver_map: dict[str, str] = {}
     for shard_key, shard_obj in code_shards.items():
         sh_str = json.dumps(shard_obj, ensure_ascii=False)
-        (out_dir / "aoba_src" / f"{shard_key}.json").write_text(sh_str, encoding="utf-8")
+        (tb_dir / "aoba_src" / f"{shard_key}.json").write_text(sh_str, encoding="utf-8")
         shard_ver_map[shard_key] = hashlib.sha256(sh_str.encode("utf-8")).hexdigest()[:10]
     code_index["shard_versions"] = shard_ver_map
     code_idx_str = json.dumps(code_index, ensure_ascii=False)
-    code_idx_path = out_dir / "aoba_code_index.json"
+    code_idx_path = tb_dir / "aoba_code_index.json"
     code_idx_path.write_text(code_idx_str, encoding="utf-8")
     code_idx_ver = hashlib.sha256(code_idx_str.encode("utf-8")).hexdigest()[:10]
 
     worker_js_code = build_worker_js(tfjs_url_web, tfjs_sha384_web)
-    (out_dir / "gemma-worker.js").write_text(worker_js_code, encoding="utf-8")
+    (tb_dir / "gemma-worker.js").write_text(worker_js_code, encoding="utf-8")
     worker_ver = hashlib.sha256(worker_js_code.encode("utf-8")).hexdigest()[:10]
 
     app_js_code = build_app_js(
@@ -6796,15 +6978,22 @@ def main() -> None:
         formulation_ver=form_ver,
         code_index_ver=code_idx_ver,
         chapter_manifest=chapter_manifest,
+        katex_js_rel="../katex/katex.min.js",
     )
-    (out_dir / "app.js").write_text(app_js_code, encoding="utf-8")
+    (tb_dir / "app.js").write_text(app_js_code, encoding="utf-8")
     app_ver = hashlib.sha256(app_js_code.encode("utf-8")).hexdigest()[:10]
 
-    (out_dir / "sims.js").write_text(sims_js_code, encoding="utf-8")
+    (tb_dir / "sims.js").write_text(sims_js_code, encoding="utf-8")
     sims_ver = hashlib.sha256(sims_js_code.encode("utf-8")).hexdigest()[:10]
 
-    katex_link = '<link rel="stylesheet" href="katex/katex.min.css">'
-    brand_icon = '<img src="assets/aoba_icon.svg" alt="AOBA" class="brand-icon">'
+    katex_link = '<link rel="stylesheet" href="../katex/katex.min.css">'
+    brand_icon = '<img src="../assets/aoba_icon.svg" alt="AOBA" class="brand-icon">'
+    portal_nav = (
+        '<nav class="portal-nav-pills no-print" aria-label="AOBA ポータル移動">'
+        '<a href="../" class="portal-nav-pill" title="AOBA モデル公式ホームページへ">🏠 AOBA Home</a>'
+        '<a href="../docs/" class="portal-nav-pill" title="数理定式化・モデルドキュメントリーダーへ">📐 定式化・Docs</a>'
+        '</nav>'
+    )
     app_script_tag = (
         f'<script src="app.js?v={app_ver}" defer></script>\n'
         f'<script src="sims.js?v={sims_ver}" defer></script>'
@@ -6821,8 +7010,11 @@ def main() -> None:
         app_script_tag,
         refs_sidebar_html=refs_sidebar_html,
         ref_count=ref_count,
+        favicon_href="../assets/aoba_icon.svg",
+        portal_nav_html=portal_nav,
+        github_repo=args.github_repo,
     )
-    n_imgs = audit_html(full_audit_doc, structured_html, out_dir, check_no_inline_handlers=True)
+    n_imgs = audit_html(full_audit_doc, structured_html, tb_dir, check_no_inline_handlers=True)
 
     initial_ch_html = chapter_list[0]["html"] if chapter_list else structured_html
     full_html = build_html_document(
@@ -6836,18 +7028,40 @@ def main() -> None:
         app_script_tag,
         refs_sidebar_html=refs_sidebar_html,
         ref_count=ref_count,
+        favicon_href="../assets/aoba_icon.svg",
+        portal_nav_html=portal_nav,
+        github_repo=args.github_repo,
     )
 
-    index_path = out_dir / "index.html"
-    index_path.write_text(full_html, encoding="utf-8")
+    tb_index_path = tb_dir / "index.html"
+    tb_index_path.write_text(full_html, encoding="utf-8")
 
-    for html_check_p in [index_path, *sorted((out_dir / "chapters").glob("*.html"))]:
+    portal_stats = build_portal_and_docs(
+        repo_root=REPO_ROOT,
+        out_dir=out_dir,
+        node_bin=node_bin,
+        katex_dir=katex_dir,
+        protect_fn=protect_code_math_and_expand_cjk_emphasis,
+        render_katex_fn=render_math_via_node_katex,
+        toc_chapters=toc_chapters,
+        ref_count=ref_count,
+        github_repo=args.github_repo,
+    )
+    print(
+        f"[portal+docs] Built Official AOBA Homepage (/) & KaTeX Docs Reader (/docs/): "
+        f"{portal_stats['doc_topics']} doc topics ({portal_stats['unique_docs']} files, "
+        f"{portal_stats['total_math']:,} KaTeX equations, max doc fragment {portal_stats['max_doc_bytes'] / 1024 / 1024:.2f} MiB)."
+    )
+
+    for html_check_p in sorted(out_dir.rglob("*.html")):
         txt_h = html_check_p.read_text(encoding="utf-8")
         inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", txt_h, flags=re.I)
         if inline_scripts:
             raise RuntimeError(f"CSP audit failed: unexpected inline <script> tag in {html_check_p}: {inline_scripts}")
         stripped_h = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", "", txt_h, flags=re.I)
         stripped_h = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", "", stripped_h, flags=re.I)
+        stripped_h = re.sub(r"<pre[\s\S]*?</pre>", "", stripped_h, flags=re.I)
+        stripped_h = re.sub(r"<code[\s\S]*?</code>", "", stripped_h, flags=re.I)
         inline_ev = re.findall(r"\son[a-z]+\s*=", stripped_h, flags=re.I)
         if inline_ev:
             raise RuntimeError(f"Security audit failed: inline event handler in {html_check_p}: {inline_ev[:5]}")
@@ -6858,24 +7072,25 @@ def main() -> None:
         if fpath.is_file():
             sz = fpath.stat().st_size
             total_bytes += sz
-            if fpath.parent.name == "chapters":
+            if fpath.parent.name in ("chapters", "pages"):
                 max_ch_bytes = max(max_ch_bytes, sz)
             if sz >= CLOUDFLARE_MAX_FILE_BYTES:
                 raise RuntimeError(
                     f"File {fpath} ({sz / 1024 / 1024:.2f} MiB) exceeds Cloudflare Pages 25 MiB limit!"
                 )
 
-    print("=== AOBA HARDENED INTELLIGENT ESM TEXTBOOK SITE BUILT & VERIFIED ===")
+    print("=== AOBA OFFICIAL PORTAL (/), KATEX DOCS (/docs/) & ESM TEXTBOOK (/textbook/) BUILT & VERIFIED ===")
     print(f"Output directory : {out_dir}")
-    print(f"index.html size  : {index_path.stat().st_size / 1024 / 1024:.2f} MiB (paginated shell + Ch 0; max chapter: {max_ch_bytes / 1024 / 1024:.2f} MiB; limit: 25.00 MiB)")
+    print(f"Portal / Docs    : /index.html ({(out_dir / 'index.html').stat().st_size / 1024:.1f} KiB), /docs/index.html ({(out_dir / 'docs' / 'index.html').stat().st_size / 1024:.1f} KiB)")
+    print(f"Textbook shell   : /textbook/index.html ({tb_index_path.stat().st_size / 1024 / 1024:.2f} MiB; max fragment: {max_ch_bytes / 1024 / 1024:.2f} MiB; limit: 25.00 MiB)")
     print(
         f"RAG corpora      : textbook={rag_path.stat().st_size / 1024:.1f} KiB, "
         f"formulation={form_path.stat().st_size / 1024:.1f} KiB, "
         f"code_index={code_idx_path.stat().st_size / 1024:.1f} KiB (+ {len(code_shards)} lazy shards)"
     )
-    print(f"Total site size  : {total_bytes / 1024 / 1024:.2f} MiB across all HTML, external JS, 4-layer RAG JSON, vector SVGs, and KaTeX assets")
+    print(f"Total site size  : {total_bytes / 1024 / 1024:.2f} MiB across all routes, external JS, 4-layer RAG JSON, vector SVGs/PNGs, and KaTeX assets")
     n_sims = len(re.findall(r'<div\s+class="aoba-sim"', structured_html))
-    print(f"Chapters / Secs  : {len(toc_chapters)} chapters ({len(chapter_list)} HTML fragments), {sum(len(c['subs']) for c in toc_chapters)} subsections, {n_imgs} vector SVGs, {n_sims} interactive animations")
+    print(f"Chapters / Secs  : {len(toc_chapters)} textbook chapters ({len(chapter_list)} HTML fragments), {sum(len(c['subs']) for c in toc_chapters)} subsections, {n_imgs} vector SVGs, {n_sims} interactive animations")
 
 
 if __name__ == "__main__":
