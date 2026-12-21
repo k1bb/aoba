@@ -676,28 +676,40 @@ def apply_atm_surface_increments_to_ocn_sfc(
         if f_prog is not None
         else torch.clamp(torch.sqrt(torch.clamp(m_after_atm, min=0.0) / 460.0), 0.0, 1.0)
     )
-    r_strat_ocn = torch.clamp(52.0 / torch.clamp(h_ocn_safe, min=10.0), 0.28, 1.0)
-    f_strat_ocn = r_strat_ocn * r_strat_ocn
-    dt_frz_thr_ocn = (0.14 + 0.86 * torch.clamp(f_ice_fine * 3.5, 0.0, 1.0)) * (0.35 + 0.65 * f_strat_ocn)
+    s_ml_eff = (
+        torch.clamp(s_ml_o.to(device=c_dev, dtype=t_prov.dtype), 0.0, 60.0)
+        if s_ml_o is not None
+        else torch.full_like(t_prov, 34.0)
+    )
+    # Polar freshwater/meltwater halocline indicator (Aagaard & Carmack, 1989; Martinson, 1990):
+    # f_halo ~ 1 in Arctic (30-33.2 psu) & Antarctic pack (33.4-34.0 psu); 0 in unstratified salty Atlantic (>= 34.55 psu).
+    f_halo = torch.clamp((34.55 - s_ml_eff) / 0.95, 0.0, 1.0)
+    f_strat_ocn = 0.05 + 0.95 * f_halo
+    dt_frz_thr_ocn = (0.04 + 0.68 * torch.clamp(f_ice_fine * 3.2, 0.0, 1.0)) * f_strat_ocn
     has_lead_frz_ocn = is_wet & ((1.0 - f_ice_fine) > 0.01) & (de_tot < 0.0) & (t_eff > 0.0) & (t_eff < dt_frz_thr_ocn)
     e_frazil_ocn = torch.where(
         has_lead_frz_ocn,
         torch.clamp(
             torch.minimum(
                 c_ml_ocn * (dt_frz_thr_ocn - t_eff),
-                -de_tot * (0.55 * f_strat_ocn) * (1.0 - f_ice_fine) * (1.0 - t_eff / dt_frz_thr_ocn),
+                -de_tot * (0.48 * f_strat_ocn) * (1.0 - f_ice_fine) * (1.0 - t_eff / dt_frz_thr_ocn),
             ),
             min=0.0,
         ),
         torch.zeros_like(t_prov),
     )
     e_freeze = e_freeze + e_frazil_ocn
+    # McPhee (1992) meltwater-halocline basal shielding: protect consolidated/summer pack (u_star_cap = 0.0062 m/s,
+    # basal_shield = clamp(t_eff_pos / 1.10, 0.14, 1.0)) while ventilating unstratified salty winter MIZ (up to 0.0175 m/s).
+    w_salty_miz = (1.0 - f_halo) * torch.clamp((0.65 - f_ice_fine) / 0.45, 0.0, 1.0)
+    w_vent = torch.where(de_tot < 0.0, w_salty_miz, 0.25 * w_salty_miz)
+    u_star_cap = 0.0062 + 0.0113 * w_vent
     u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice_fine - 0.35) / 0.45, 0.0, 1.0)
     if tau_mag_atm is not None:
         tau_ocn = torch.clamp(atm_to_ocn_intensive(coupler, _to_device(tau_mag_atm, c_dev)), min=0.0)
-        u_star_ocn = torch.clamp(
-            torch.maximum((1.0 - 0.90 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER), u_star_min),
-            max=0.0185,
+        u_star_ocn = torch.minimum(
+            torch.maximum((1.0 - 0.88 * f_ice_fine) * torch.sqrt(tau_ocn / C.RHO_SEAWATER), u_star_min),
+            u_star_cap,
         )
     else:
         u_star_ocn = u_star_min
@@ -706,9 +718,11 @@ def apply_atm_surface_increments_to_ocn_sfc(
         f_basal = f_ice_fine * (-torch.expm1(-float(dt) / tau_basal_s))
     else:
         f_basal = f_ice_fine
-    basal_shield = torch.where(de_tot < 0.0, torch.clamp(t_eff / 0.65, 0.22, 1.0), torch.ones_like(t_eff))
+    t_eff_pos = torch.clamp(t_eff, min=0.0)
+    basal_shield_pack = torch.clamp(t_eff_pos / 1.10, 0.14, 1.0)
+    basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
     f_basal = f_basal * basal_shield
-    e_excess = torch.where(is_wet, c_ml_ocn * torch.clamp(t_eff, min=0.0) * f_basal, torch.zeros_like(t_prov))
+    e_excess = torch.where(is_wet, c_ml_ocn * t_eff_pos * f_basal, torch.zeros_like(t_prov))
     m_freeze = e_freeze / C.L_F0
     m_melt = torch.minimum(e_excess / C.L_F0, m_after_atm + m_freeze)
     m_next = torch.clamp(m_after_atm + m_freeze - m_melt, min=0.0)

@@ -524,6 +524,6 @@ diff_ratio_hdo = 1.0251
 
 # --- Online Spectral-Spatial Self-Distillation (OSSP) CRM/Radiation Emulation Parameters ---
 [ossp]
-crm_distill_closure_version = 49
+crm_distill_closure_version = 50
 enable_async_teacher_crm = true
 async_teacher_stride = 2
