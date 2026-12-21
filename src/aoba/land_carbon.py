@@ -386,9 +386,9 @@ def _sync_lai_and_shed_excess_leaf(
     # NSC root-reserve remobilization during spring/wet-season leaf flush (strict C & N conservation)
     # Pioneer seedling germination unlock (eliminates c_root == 0 -> LAI == 0 absorbing desert deadlock;
     # transfers <= 1e-3 kgC m^-2 conservatively from c_lit_fast or surface c_soil into pioneer leaves & fine roots)
-    c_leaf_cur = torch.clamp(lc.c_leaf, min=0.0)
-    c_lit_pos = torch.clamp(lc.c_lit_fast, min=0.0)
-    c_soil0_pos = torch.clamp(lc.c_soil[0], min=0.0)
+    c_leaf_cur = torch.clamp(torch.nan_to_num(lc.c_leaf, nan=0.0, posinf=150.0, neginf=0.0), 0.0, 150.0)
+    c_lit_pos = torch.clamp(torch.nan_to_num(lc.c_lit_fast, nan=0.0, posinf=150.0, neginf=0.0), 0.0, 150.0)
+    c_soil0_pos = torch.clamp(torch.nan_to_num(lc.c_soil[0], nan=0.0, posinf=500.0, neginf=0.0), 0.0, 500.0)
     pioneer_need = is_land_b & (torch.clamp(lc.c_root, min=0.0) < 8.0e-3) & (bio.lai > 1.0e-3)
     from_lit = pioneer_need & (c_lit_pos > 2.0e-3)
     from_soil = pioneer_need & (~from_lit) & (c_soil0_pos > 2.0e-3)
@@ -835,8 +835,44 @@ def step_land_carbon_and_fire(
         return
 
     # 1. GPP & Autotrophic Respiration (Leaf + Pipe-Model Sapwood + Root maintenance + Growth)
-    gpp = torch.clamp(gpp_umol, min=0.0) * UMOL_TO_KG_C * is_land
-    r_leaf = torch.clamp(resp_leaf_umol, min=0.0) * UMOL_TO_KG_C * is_land
+    # Sanitize live pools and forcing identically to GPU kernel (land_carbon_cn_fire_prep_tile)
+    def _san_p(x: torch.Tensor, hi: float) -> torch.Tensor:
+        return torch.clamp(torch.nan_to_num(x, nan=0.0, posinf=hi, neginf=0.0), 0.0, hi)
+
+    def _san_cmp(x: torch.Tensor) -> torch.Tensor:
+        xf = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        return torch.where((xf >= -1.0) & (xf <= 1.0), xf, torch.zeros_like(xf))
+
+    lc.c_leaf = _san_p(lc.c_leaf, 150.0)
+    lc.c_root = _san_p(lc.c_root, 150.0)
+    lc.c_wood = _san_p(lc.c_wood, 250.0)
+    lc.c_lit_fast = _san_p(lc.c_lit_fast, 150.0)
+    lc.c_lit_slow = _san_p(lc.c_lit_slow, 150.0)
+    lc.c_soil = _san_p(lc.c_soil, 500.0)
+    lc.c_leaf_comp = _san_cmp(lc.c_leaf_comp)
+    lc.c_root_comp = _san_cmp(lc.c_root_comp)
+    lc.c_wood_comp = _san_cmp(lc.c_wood_comp)
+    lc.c_lit_fast_comp = _san_cmp(lc.c_lit_fast_comp)
+    lc.c_lit_slow_comp = _san_cmp(lc.c_lit_slow_comp)
+    lc.c_soil_comp = _san_cmp(lc.c_soil_comp)
+    if enable_nitrogen:
+        if lc.n_leaf is not None: lc.n_leaf = _san_p(lc.n_leaf, 50.0)
+        if lc.n_root is not None: lc.n_root = _san_p(lc.n_root, 50.0)
+        if lc.n_wood is not None: lc.n_wood = _san_p(lc.n_wood, 50.0)
+        if lc.n_lit_fast is not None: lc.n_lit_fast = _san_p(lc.n_lit_fast, 50.0)
+        if lc.n_lit_slow is not None: lc.n_lit_slow = _san_p(lc.n_lit_slow, 50.0)
+        if lc.n_min is not None: lc.n_min = _san_p(lc.n_min, 50.0)
+        if lc.n_soil is not None: lc.n_soil = _san_p(lc.n_soil, 50.0)
+        if lc.n_leaf_comp is not None: lc.n_leaf_comp = _san_cmp(lc.n_leaf_comp)
+        if lc.n_root_comp is not None: lc.n_root_comp = _san_cmp(lc.n_root_comp)
+        if lc.n_wood_comp is not None: lc.n_wood_comp = _san_cmp(lc.n_wood_comp)
+        if lc.n_lit_fast_comp is not None: lc.n_lit_fast_comp = _san_cmp(lc.n_lit_fast_comp)
+        if lc.n_lit_slow_comp is not None: lc.n_lit_slow_comp = _san_cmp(lc.n_lit_slow_comp)
+        if lc.n_min_comp is not None: lc.n_min_comp = _san_cmp(lc.n_min_comp)
+        if lc.n_soil_comp is not None: lc.n_soil_comp = _san_cmp(lc.n_soil_comp)
+
+    gpp = _san_p(gpp_umol, 500.0) * UMOL_TO_KG_C * is_land
+    r_leaf = _san_p(resp_leaf_umol, 500.0) * UMOL_TO_KG_C * is_land
 
     t0_c = torch.clamp(t_soil[0] - C.T_FREEZE, min=-40.0, max=50.0)
     q10_veg = torch.pow(torch.full_like(t0_c, SOIL_Q10), 0.1 * (t0_c - 25.0))
@@ -1369,18 +1405,18 @@ def step_land_carbon_and_fire(
         + torch.clamp(lc.c_soil, min=0.0).sum(dim=0)
     ) * (1.0 - is_land) * inv_dt
     # Commit updated carbon state & diagnostics
-    lc.c_leaf = c_leaf_new * is_land
-    lc.c_wood = c_wood_new * is_land
-    lc.c_root = c_root_1 * is_land
-    lc.c_lit_fast = c_lit_fast_new * is_land
-    lc.c_lit_slow = c_lit_slow_new * is_land
-    lc.c_soil = c_soil_new * is_land.unsqueeze(0)
-    lc.c_leaf_comp = leaf_comp * is_land
-    lc.c_wood_comp = wood_comp * is_land
-    lc.c_root_comp = root_comp * is_land
-    lc.c_lit_fast_comp = lf_comp * is_land
-    lc.c_lit_slow_comp = ls_comp * is_land
-    lc.c_soil_comp = soil_comp * is_land.unsqueeze(0)
+    lc.c_leaf = _san_p(c_leaf_new, 150.0) * is_land
+    lc.c_wood = _san_p(c_wood_new, 250.0) * is_land
+    lc.c_root = _san_p(c_root_1, 150.0) * is_land
+    lc.c_lit_fast = _san_p(c_lit_fast_new, 150.0) * is_land
+    lc.c_lit_slow = _san_p(c_lit_slow_new, 150.0) * is_land
+    lc.c_soil = _san_p(c_soil_new, 500.0) * is_land.unsqueeze(0)
+    lc.c_leaf_comp = _san_cmp(leaf_comp) * is_land
+    lc.c_wood_comp = _san_cmp(wood_comp) * is_land
+    lc.c_root_comp = _san_cmp(root_comp) * is_land
+    lc.c_lit_fast_comp = _san_cmp(lf_comp) * is_land
+    lc.c_lit_slow_comp = _san_cmp(ls_comp) * is_land
+    lc.c_soil_comp = _san_cmp(soil_comp) * is_land.unsqueeze(0)
     _sync_lai_and_shed_excess_leaf(lc, bio, surf_type, f_evg, dt, enable_nitrogen)
 
     fluv_f = min(max(float(fluvial_c_leach_frac), 0.0), 1.0)

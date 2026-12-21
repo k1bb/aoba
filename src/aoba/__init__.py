@@ -6,7 +6,7 @@ import sys
 if sys.platform == "darwin":
     # Cap PyTorch MPS cache growth below Metal's working-set limit before torch/MPS init.
     os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
-    os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+    os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.82")
 
 from aoba import constants
 from aoba._version import __version__, get_aoba_provenance

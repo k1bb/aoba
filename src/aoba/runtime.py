@@ -669,10 +669,11 @@ def maybe_reclaim_device_cache(
         try:
             drv = int(torch.mps.driver_allocated_memory())
             rec = int(simulated_limit_bytes) if simulated_limit_bytes is not None else int(torch.mps.recommended_max_memory())
-            if rec > 0 and drv > int(float(threshold_frac) * rec):
+            eff_thr = float(threshold_frac) if simulated_limit_bytes is not None else max(float(threshold_frac), 0.88)
+            if rec > 0 and drv > int(eff_thr * rec):
                 # Synchronize first so in-flight Metal command buffers finish before dropping workspaces / empty_cache()
                 torch.mps.synchronize()
-                if release_transient_ws:
+                if release_transient_ws and (simulated_limit_bytes is not None or drv > int(0.90 * rec)):
                     clear_ogcm_transient_workspaces(dev, scope=ws_scope)
                 torch.mps.empty_cache()
                 return True

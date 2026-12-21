@@ -22,7 +22,7 @@ if sys.platform == "darwin":
     # Metal's recommendedMaxWorkingSetSize (e.g. 25.0 GB on 32 GB M1 Max), causing silent
     # Apple7 Metal buffer zeroing/corruption. Cap below 1.0 before MPS allocator init.
     os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
-    os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+    os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.82")
 else:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
@@ -4806,6 +4806,10 @@ def main() -> None:
                         ("P", _dg_vals[3]), ("GPP", _dg_vals[4]), ("LAI", _dg_vals[5]), ("Ice", _dg_vals[6]),
                     )
                     _bad_d = [f"{k}={v}" for k, v in _dvals if not math.isfinite(v)]
+                    if str(cfg.co2_mode).strip().lower() == "prognostic":
+                        _co2_chk = float(model.current_co2_ppmv())
+                        if not math.isfinite(_co2_chk):
+                            _bad_d.append(f"CO2={_co2_chk}")
                     if _bad_d:
                         _abort_if_nonfinite(
                             model, year, step_in_yr, diag.date_str,
