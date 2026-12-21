@@ -117,7 +117,7 @@ EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 28.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 14.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 231.65   # Continental winter supercooling frost-damage threshold (-41.50 degC climatological min) [K]
+EVG_FROST_CRIT_K: float = 232.35   # Continental winter supercooling frost-damage threshold (-40.80 degC climatological min) [K]
 EVG_FROST_COST: float = 9.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
@@ -975,7 +975,11 @@ def update_daily_acclimation_smith(
     # Beer-Lambert overstory woody shading excluding C4 understory beneath tall closed forests (Sankaran et al., 2005; Luo et al., 2024; Still et al., 2003).
     # Humid forests (AI < 1.05) retain closed overstory shade regardless of deciduous habit, while dry savannas preserve seasonal light gaps.
     ai_sh = bio.ema_ann_pet / torch.clamp(bio.ema_ann_precip, min=10.0)
-    f_sav_gap = torch.sigmoid(5.0 * (ai_sh - 1.18))
+    dmax_sh = bio.ema_dmax_days if bio.ema_dmax_days is not None else torch.full_like(ai_sh, 20.0)
+    f_sav_gap = torch.maximum(
+        torch.sigmoid(5.0 * (ai_sh - 1.58)),
+        torch.sigmoid(5.0 * (ai_sh - 1.18)) * torch.sigmoid((dmax_sh - 82.0) / 10.0),
+    )
     fevg_sh = torch.clamp(bio.f_evg, 0.0, 1.0) if bio.f_evg is not None else torch.full_like(bio.lai, 0.5)
     f_crown_sh = (1.0 - f_sav_gap) * (0.78 + 0.22 * fevg_sh) + f_sav_gap * (0.30 + 0.70 * fevg_sh)
     f_woody_shade = torch.sigmoid((torch.clamp(bio.h_canopy, min=0.0) - 5.5) / 2.5) * f_crown_sh
@@ -1801,8 +1805,8 @@ def update_daily_lai_root_height(
     warm_off_gate = torch.sigmoid((bio.ema_offseason_temp - 273.15) / 3.0) * warm_winter_gate
     drought_stress = torch.maximum(
         torch.maximum(
-            warm_off_gate * torch.sigmoid(5.0 * (ai - 1.35)) * (1.0 - f_gsl),
-            1.25 * warm_winter_gate * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 75.0) / 15.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
+            warm_off_gate * torch.sigmoid(5.0 * (ai - 1.52)) * (1.0 - f_gsl),
+            1.25 * warm_winter_gate * (1.0 - f_gsl) * torch.sigmoid((d_eff_days - 84.0) / 12.0) * torch.sigmoid((t_home_ann - 285.0) / 4.0) * torch.sigmoid(4.0 * (ai - 1.22)),
         ),
         1.55 * mcwd_stress,
     )
