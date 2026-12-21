@@ -5956,7 +5956,7 @@ def run_crm_rk3_hevi_metal(
         and (ny * nx) <= 1600
         and 2 <= nz <= 64
         and (
-            (dev.type == "mps" and n_col >= 64)
+            (dev.type == "mps" and n_col >= 1)
             or (dev.type == "cuda" and n_col >= 2 * _cuda_sm_count(dev))
         )
     )

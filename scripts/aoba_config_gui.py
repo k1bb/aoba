@@ -46,6 +46,7 @@ from aoba.ozone_forcing import fetch_input4mips_ozone_climatology, get_ozone_sta
 from aoba.param_docs import PARAM_DOCS  # noqa: E402
 from aoba.params import (  # noqa: E402
     SECTION_META,
+    _NATIVE_CRM_DISTILL_CLOSURE_VERSION,
     build_configs_from_dict,
     default_config_dict,
     default_toml_path,
@@ -95,6 +96,11 @@ def sanitize_config_dict(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 merged[sec][k] = _coerce_like_default(merged[sec][k], def_v)
             except (TypeError, ValueError):
                 merged[sec][k] = def_v
+    if "ossp" in merged and "crm_distill_closure_version" in merged["ossp"]:
+        merged["ossp"]["crm_distill_closure_version"] = max(
+            int(merged["ossp"]["crm_distill_closure_version"]),
+            _NATIVE_CRM_DISTILL_CLOSURE_VERSION,
+        )
     return merged
 
 
@@ -1648,7 +1654,7 @@ class RunManager:
             env["PYTHONPATH"] = str(_SRC_DIR)
             if sys.platform == "darwin":
                 env.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
-                env.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+                env.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.82")
             log_file = open(log_path, "a", encoding="utf-8")
             self.proc = subprocess.Popen(
                 cmd,
@@ -5101,33 +5107,33 @@ function applyResolutionPreset(kind) {
   const os = STATE.config.ossp || (STATE.config.ossp = {});
   if (kind === "ag6_og7_ossp" || kind === "ag6_og7") {
     Object.assign(g, {
-      glevel: 6, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
+      glevel: 6, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 78000.0, tau_sponge_min: 3600.0,
       crm_nx: 24, crm_ny: 24, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
       enable_fp16_fast_dynamics: true, chem_fct_stride: 2,
     });
     Object.assign(f, {
-      ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 6, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
-      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 5121,
+      ocean_glevel: 7, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 1280,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
     Object.assign(os, { enable_async_teacher_crm: true, async_teacher_stride: 2 });
     showToast(LANG === "ja" ? "解像度プリセット AG6 OG7 OSSP を適用しました" : "Applied AG6 OG7 OSSP resolution preset");
   } else if (kind === "ag5_og5_ossp") {
     Object.assign(g, {
-      glevel: 5, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
+      glevel: 5, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 78000.0, tau_sponge_min: 3600.0,
       crm_nx: 24, crm_ny: 24, crm_dx: 1250.0, dt_host: 720.0, n_crm_dyn_substeps: 16, rad_stride: 5,
       enable_fp16_fast_dynamics: true, chem_fct_stride: 2,
     });
     Object.assign(f, {
-      ocean_glevel: 5, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 6, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
-      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 1281,
+      ocean_glevel: 5, ocean_nz: 64, ocean_grid_mode: "bc", ocean_stride: 4, ocean_bgc_stride: 2, h_ml_ocean: 10.0,
+      crm_sfc_tiles: 4, enable_superparam: true, enable_crm_self_distill: true, enable_rad_self_distill: true, crm_distill_stride: 320,
       enable_nonoro_gwd: true, enable_red_sprites: true,
     });
     Object.assign(os, { enable_async_teacher_crm: true, async_teacher_stride: 2 });
     showToast(LANG === "ja" ? "解像度プリセット AG5 OG5 OSSP を適用しました" : "Applied AG5 OG5 OSSP resolution preset");
   } else if (kind === "ag4_og7_spinup" || kind === "ag4_og7") {
     Object.assign(g, {
-      glevel: 4, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 64000.0,
+      glevel: 4, atmos_grid_mode: "ac", nz: 64, z_top: 90000.0, dz_min: 60.0, z_sponge_base: 78000.0, tau_sponge_min: 3600.0,
       crm_nx: 24, crm_ny: 24, crm_dx: 1250.0, dt_host: 900.0, n_crm_dyn_substeps: 20, rad_stride: 4,
       enable_fp16_fast_dynamics: true, chem_fct_stride: 2,
     });
@@ -10211,7 +10217,7 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
                             env["PYTHONPATH"] = str(_SRC_DIR)
                             if sys.platform == "darwin":
                                 env.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.95")
-                                env.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.70")
+                                env.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.82")
                             log_path = pi_dir / "run.log"
                             lf = open(log_path, "a", encoding="utf-8")
                             rm.proc = subprocess.Popen([sys.executable, "-u", "-c", chain_code], cwd=str(_REPO_ROOT), stdout=lf, stderr=subprocess.STDOUT, env=env)

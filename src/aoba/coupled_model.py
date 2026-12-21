@@ -590,6 +590,8 @@ def resolve_effective_crm_distill_stride(cfg: AOBAConfig, nc: int) -> int:
             return max(2, (int(nc) + 3) // 4)
         if st == 64 and int(nc) >= 10242 and ny_f > 1 and nx_f > 1 and (ny_f * nx_f) >= 256:
             return max(128, (64 * int(ny_f) * int(nx_f)) // 32)
+        if int(nc) >= 64:
+            st = min(st, max(1, int(nc) // 16))
     return st
 
 

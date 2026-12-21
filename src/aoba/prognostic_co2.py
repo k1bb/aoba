@@ -257,12 +257,17 @@ def step_prognostic_co2(
     # 1. Global land NBP [Pg C yr^-1] (supports both host [nc] and MAML subgrid [nc*n_sub])
     nbp_host_kgc_m2s = None
     if land_nbp_kgc_m2s is not None:
-        m = int(land_nbp_kgc_m2s.shape[0])
+        nbp_clean = torch.clamp(
+            torch.nan_to_num(land_nbp_kgc_m2s, nan=0.0, posinf=2.0e-4, neginf=-2.0e-4),
+            min=-2.0e-4,
+            max=2.0e-4,
+        )
+        m = int(nbp_clean.shape[0])
         if m != nc and (m % nc == 0):
             ns = m // nc
-            nbp_host_kgc_m2s = land_nbp_kgc_m2s.reshape(nc, ns).mean(dim=1)
+            nbp_host_kgc_m2s = nbp_clean.reshape(nc, ns).mean(dim=1)
         else:
-            nbp_host_kgc_m2s = land_nbp_kgc_m2s
+            nbp_host_kgc_m2s = nbp_clean
         if is_mps:
             # Multiply first by O(1e-12*SEC_PER_YEAR) ~ O(3e-5) * a_mean ~ O(1e6) so product fits float32 cleanly
             scale_l = float(SEC_PER_YEAR * 1.0e-12) * a_mean
@@ -274,6 +279,11 @@ def step_prognostic_co2(
 
     # 2. Global ocean air-sea CO2 uptake [Pg C yr^-1]
     if ocean_fgco2_molc_m2s is not None:
+        fg_clean = torch.clamp(
+            torch.nan_to_num(ocean_fgco2_molc_m2s, nan=0.0, posinf=5.0e-4, neginf=-5.0e-4),
+            min=-5.0e-4,
+            max=5.0e-4,
+        )
         if is_mps:
             if ocean_area_cell is not None:
                 ao_raw = ocean_area_cell.to(device=dev, dtype=torch.float32)
@@ -283,20 +293,26 @@ def step_prognostic_co2(
                 ao_mean = a_mean
                 ao_norm = a_host_norm
             scale_o = float(KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12) * ao_mean
-            fgco2_t = ((ocean_fgco2_molc_m2s.to(torch.float32) * ao_norm).sum() * scale_o).reshape(1)
+            fgco2_t = ((fg_clean.to(torch.float32) * ao_norm).sum() * scale_o).reshape(1)
         else:
             a_ocn = ocean_area_cell.to(device=dev, dtype=torch.float64) if ocean_area_cell is not None else a_host
             fgco2_t = (
-                (ocean_fgco2_molc_m2s.to(torch.float64) * a_ocn).sum() * (KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12)
+                (fg_clean.to(torch.float64) * a_ocn).sum() * (KG_C_PER_MOL * SEC_PER_YEAR * 1.0e-12)
             ).reshape(1)
     else:
         fgco2_t = torch.zeros(1, device=dev, dtype=red_dtype)
 
+    riv_clean = None
     if river_outgas_kgc_m2s is not None:
+        riv_clean = torch.clamp(
+            torch.nan_to_num(river_outgas_kgc_m2s, nan=0.0, posinf=1.0e-4, neginf=0.0),
+            min=0.0,
+            max=1.0e-4,
+        )
         if is_mps:
-            riv_ev_t = ((river_outgas_kgc_m2s.to(torch.float32) * a_host_norm).sum() * float(SEC_PER_YEAR * 1.0e-12) * a_mean).reshape(1)
+            riv_ev_t = ((riv_clean.to(torch.float32) * a_host_norm).sum() * float(SEC_PER_YEAR * 1.0e-12) * a_mean).reshape(1)
         else:
-            riv_ev_t = ((river_outgas_kgc_m2s.to(torch.float64) * a_host).sum() * (SEC_PER_YEAR * 1.0e-12)).reshape(1)
+            riv_ev_t = ((riv_clean.to(torch.float64) * a_host).sum() * (SEC_PER_YEAR * 1.0e-12)).reshape(1)
     else:
         riv_ev_t = torch.zeros(1, device=dev, dtype=red_dtype)
 
@@ -312,16 +328,22 @@ def step_prognostic_co2(
     )
     pgc_per_ppmv_eff = PGC_PER_PPMV * air_mol_scale
     dt_yr = float(dt) / SEC_PER_YEAR
+    anthro_clean = None
     if anthro_flux_cell_kgc_m2s is not None:
+        anthro_clean = torch.clamp(
+            torch.nan_to_num(anthro_flux_cell_kgc_m2s, nan=0.0, posinf=1.0e-3, neginf=-1.0e-3),
+            min=-1.0e-3,
+            max=1.0e-3,
+        )
         if is_mps:
             anthro_t = (
-                (anthro_flux_cell_kgc_m2s.to(device=dev, dtype=torch.float32) * a_host_norm).sum()
+                (anthro_clean.to(device=dev, dtype=torch.float32) * a_host_norm).sum()
                 * float(SEC_PER_YEAR * 1.0e-12)
                 * a_mean
             ).reshape(1)
         else:
             anthro_t = (
-                (anthro_flux_cell_kgc_m2s.to(device=dev, dtype=torch.float64) * a_host).sum()
+                (anthro_clean.to(device=dev, dtype=torch.float64) * a_host).sum()
                 * (SEC_PER_YEAR * 1.0e-12)
             ).reshape(1)
         bg_pgc_yr = float(volcanic_pgc_yr) - float(weathering_pgc_yr) + float(ch4_net_co2_pgc_yr)
@@ -330,7 +352,12 @@ def step_prognostic_co2(
     else:
         ext_pgc_yr = float(anthro_pgc_yr) + float(volcanic_pgc_yr) - float(weathering_pgc_yr) + float(ch4_net_co2_pgc_yr)
         net_emit_t = ext_pgc_yr + riv_ev_t - nbp_t - fgco2_t
-    d_ppmv_t = (net_emit_t * dt_yr) / pgc_per_ppmv_eff
+    net_emit_t = torch.clamp(
+        torch.nan_to_num(net_emit_t, nan=0.0, posinf=2000.0, neginf=-2000.0),
+        min=-2000.0,
+        max=2000.0,
+    )
+    d_ppmv_t = torch.clamp((net_emit_t * dt_yr) / pgc_per_ppmv_eff, min=-2.0, max=2.0)
     assert state.co2_ppmv_glob_comp_t is not None
     # Neumaier compensated update avoids float32 ULP stagnation on MPS when |d_ppmv| ~ 1e-6
     d_eff = d_ppmv_t + state.co2_ppmv_glob_comp_t
@@ -370,15 +397,20 @@ def step_prognostic_co2(
             f_sfc = (ext_kgc_s / a_tot_t).to(v_dtype).expand(nc)
         if nbp_host_kgc_m2s is not None:
             f_sfc = f_sfc - nbp_host_kgc_m2s.to(device=dev, dtype=v_dtype)
-        if anthro_flux_cell_kgc_m2s is not None:
-            f_sfc = f_sfc + anthro_flux_cell_kgc_m2s.to(device=dev, dtype=v_dtype)
-        if river_outgas_kgc_m2s is not None:
-            f_sfc = f_sfc + river_outgas_kgc_m2s.to(device=dev, dtype=v_dtype)
+        if anthro_clean is not None:
+            f_sfc = f_sfc + anthro_clean.to(device=dev, dtype=v_dtype)
+        if riv_clean is not None:
+            f_sfc = f_sfc + riv_clean.to(device=dev, dtype=v_dtype)
         fg_host = ocean_fgco2_host_molc_m2s if ocean_fgco2_host_molc_m2s is not None else (
             ocean_fgco2_molc_m2s if (ocean_fgco2_molc_m2s is not None and int(ocean_fgco2_molc_m2s.shape[0]) == nc) else None
         )
         if fg_host is not None:
-            f_sfc = f_sfc - fg_host.to(device=dev, dtype=v_dtype) * KG_C_PER_MOL
+            fg_host_clean = torch.clamp(
+                torch.nan_to_num(fg_host, nan=0.0, posinf=5.0e-4, neginf=-5.0e-4),
+                min=-5.0e-4,
+                max=5.0e-4,
+            )
+            f_sfc = f_sfc - fg_host_clean.to(device=dev, dtype=v_dtype) * KG_C_PER_MOL
 
         # Convert kg C m^-2 s^-1 -> d(VMR) in lowest layer k=0: (f_sfc / KG_C_PER_MOL) / (dm[0] / m_air_now) * dt
         d_vmr_0 = (f_sfc * (m_air_now / KG_C_PER_MOL) * float(dt)) / dm[0]
