@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-__version__ = "3.2.2"
+__version__ = "3.2.3"
 
 _PROVENANCE_CACHE: dict[str, dict[str, Any]] = {}
 
