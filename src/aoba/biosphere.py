@@ -117,7 +117,7 @@ EVG_COLD_EFF_PENALTY: float = 0.102 # Photosynthetic efficiency penalty for cold
 LEAF_AGING_B_YR: float = 15.0      # Kikuzawa (1991) hypothetical zero-gain evergreen leaf age b [yr]
 DECID_FLUSH_DAYS: float = 28.5     # Deciduous seasonal canopy-flush photosynthetic lag [days]
 EVG_OFFSEASON_RESP25: float = 14.8 # Evergreen off-season maintenance/stress cost at 25 degC [mol C m^-2 yr^-1]
-EVG_FROST_CRIT_K: float = 230.65   # Continental winter supercooling frost-damage threshold (-42.50 degC climatological min) [K]
+EVG_FROST_CRIT_K: float = 231.65   # Continental winter supercooling frost-damage threshold (-41.50 degC climatological min) [K]
 EVG_FROST_COST: float = 9.5        # Winter frost-damage carbon penalty below T_frost [mol C m^-2 yr^-1]
 EVG_DROUGHT_COST: float = 14.5     # Dry-season hydraulic-embolism maintenance cost for arid evergreen retention [mol C m^-2 yr^-1]
 
@@ -1725,7 +1725,7 @@ def update_daily_lai_root_height(
     f_hyper = torch.sigmoid((bio.ema_ann_precip - 62.0) / 20.0)
     warm_winter_gate = torch.sigmoid((ema_tmin_next - 265.15) / 3.5)
     warm_sav_gate = torch.sigmoid((bio.ema_temp_home - 286.15) / 2.5) * warm_winter_gate
-    dmax_sav = warm_sav_gate * torch.sigmoid((bio.ema_dmax_days - 86.0) / 10.0) * torch.sigmoid((ai_eq - 0.88) / 0.10)
+    dmax_sav = warm_sav_gate * torch.sigmoid((bio.ema_dmax_days - 96.0) / 10.0) * torch.sigmoid((ai_eq - 0.94) / 0.10)
     f0 = (
         0.76
         * f_hyper
@@ -1792,10 +1792,10 @@ def update_daily_lai_root_height(
     n_scarcity = (1.0 - n_fac) if n_fac is not None else torch.zeros_like(f_cold)
     # Malhi et al. (2009, PNAS) MCWD & warm/subtropical seasonal plateau drought-embolism boundary
     mcwd_stress = warm_sav_gate * torch.maximum(
-        torch.sigmoid((bio.ema_dmax_days - 86.0) / 9.0) * torch.sigmoid((ai_eq - 0.82) / 0.10),
+        torch.sigmoid((bio.ema_dmax_days - 96.0) / 9.0) * torch.sigmoid((ai_eq - 0.92) / 0.10),
         torch.maximum(
-            torch.sigmoid((bio.ema_dmax_days - 96.0) / 9.0),
-            torch.sigmoid((bio.cum_deficit - 395.0) / 35.0) * torch.sigmoid((ai_eq - 0.96) / 0.09),
+            torch.sigmoid((bio.ema_dmax_days - 110.0) / 9.0) * torch.sigmoid((ai_eq - 0.86) / 0.10),
+            torch.sigmoid((bio.cum_deficit - 415.0) / 35.0) * torch.sigmoid((ai_eq - 0.96) / 0.09),
         ),
     )
     warm_off_gate = torch.sigmoid((bio.ema_offseason_temp - 273.15) / 3.0) * warm_winter_gate

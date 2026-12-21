@@ -2402,29 +2402,33 @@ def _ocean_seaice_post_core(
     e_freeze = cw_ml * torch.clamp(t_frz_s - t_ml_prov, min=0.0)
     dt_ml_pos = torch.clamp(t_ml_prov - t_frz_s, min=0.0)
     s_ml_eff = torch.clamp(s_ocean_ml, 0.0, 60.0) if s_ocean_ml is not None else torch.full_like(t_ocean_ml, 34.0)
-    # Polar freshwater/meltwater halocline indicator (Aagaard & Carmack, 1989; Martinson, 1990):
-    # f_halo ~ 1 in Arctic (30-33.2 psu) & Antarctic pack (33.8-34.3 psu); 0 in unstratified salty Atlantic (>= 34.68 psu).
-    f_halo = torch.clamp((34.68 - s_ml_eff) / 0.42, 0.0, 1.0)
-    f_strat_frazil = 0.05 + 0.95 * f_halo
-    dt_frz_thr = (0.06 + 0.24 * torch.clamp(f_ice * 3.5, 0.0, 1.0)) * f_strat_frazil
+    # Polar freshwater/meltwater halocline & wave-pancake frazil nucleation (Wadhams et al., 1987; McPhee, 1992):
+    # f_halo ~ 1 across Arctic & Antarctic seasonal pack (<= 34.54 psu); 0 in salty Atlantic (>= 34.82 psu).
+    f_halo = torch.clamp((34.82 - s_ml_eff) / 0.28, 0.0, 1.0)
+    f_strat_frazil = 0.10 + 0.90 * f_halo
+    q_loss_ow = torch.clamp(-g_down_ow0, min=0.0)
+    f_cool = torch.clamp((q_loss_ow - 35.0) / 95.0, 0.0, 1.0)
+    dt_frz_thr = (0.14 + 0.42 * f_cool + 0.22 * torch.clamp(f_ice * 3.0, 0.0, 1.0)) * f_strat_frazil
     has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
         torch.clamp(
             torch.minimum(
                 cw_ml * (dt_frz_thr - dt_ml_pos),
-                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.36 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
+                -float(dt) * (1.0 - f_ice) * g_down_ow0 * (0.52 * f_strat_frazil) * (1.0 - dt_ml_pos / dt_frz_thr),
             ),
             min=0.0,
         ),
         torch.zeros_like(dt_ml_pos),
     )
     e_freeze = e_freeze + e_frazil
-    # McPhee (1992) meltwater-halocline basal shielding: protect consolidated & summer pack (w_vent = 0 under solar heating)
-    # while ventilating unstratified salty winter MIZ (up to 0.0258 m/s).
-    w_salty_miz = (1.0 - f_halo) * torch.clamp((0.65 - f_ice) / 0.45, 0.0, 1.0)
-    w_vent = torch.where(g_down_ow0 < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz))
-    u_star_cap = 0.0058 + 0.0200 * w_vent
+    # McPhee (1992) / Steele (1992) basal shielding: protect cold polar pack (dt_ml_pos < 0.65 K) while
+    # ventilating unconsolidated MIZ floes drifting into warm subpolar water (dt_ml_pos > 0.65 K) or salty MIZ.
+    w_miz_open = torch.clamp((0.65 - f_ice) / 0.45, 0.0, 1.0)
+    w_warm_miz = torch.clamp((dt_ml_pos - 0.65) / 0.75, 0.0, 1.0) * w_miz_open
+    w_salty_miz = (1.0 - f_halo) * w_miz_open
+    w_vent = torch.maximum(w_warm_miz, torch.where(g_down_ow0 < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz)))
+    u_star_cap = 0.0055 + 0.0220 * w_vent
     u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
     if u_star_ocean is not None:
         u_star_ocn = torch.minimum(
@@ -2436,7 +2440,7 @@ def _ocean_seaice_post_core(
         )
     else:
         u_star_ocn = u_star_min
-    basal_shield_pack = torch.clamp(dt_ml_pos / 1.10, 0.14, 1.0)
+    basal_shield_pack = torch.clamp((dt_ml_pos - 0.30) / 0.70, 0.06, 1.0)
     basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
     e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * basal_shield * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)

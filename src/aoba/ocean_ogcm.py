@@ -217,8 +217,8 @@ EOS_BETA0: float = 7.80e-4          # Linear haline contraction coefficient [psu
 EOS_ALPHA_S: float = 2.00e-6        # Haline-thermal cross term [K^-1 psu^-1]
 
 # Mesoscale eddy parameterization (GM90 + Full Rotated Redi 1982)
-KAPPA_GM: float = 550.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
-KAPPA_REDI_HORIZ: float = 1100.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
+KAPPA_GM: float = 680.0             # Gent-McWilliams isopycnal thickness diffusivity [m^2 s^-1]
+KAPPA_REDI_HORIZ: float = 1180.0    # Redi isopycnal tracer diffusivity [m^2 s^-1]
 GM_SLOPE_MAX: float = 1.0e-2        # Danabasoglu & McWilliams (1995) neutral slope cap [-]
 ENABLE_FULL_REDI: bool = True       # Full rotated Redi tensor (False reverts to z-level diffusion)
 
@@ -725,7 +725,7 @@ def _get_ogcm_static_cache(ogcm: OceanOGCMState, mesh: SCVTMesh, is_ocean: torch
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(2.0 * beta_e * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
     shelf_gm_taper = torch.clamp((h_col_e_safe - 50.0) / 200.0, min=0.10, max=1.0)
-    gm_scale_e = (1.0 / (1.0 + (ld_edge / torch.clamp(mesh.dc_edge.to(dtype), min=1.0e3)) ** 2)) * shelf_gm_taper
+    gm_scale_e = (1.0 / (1.0 + (ld_edge / (1.5 * torch.clamp(mesh.dc_edge.to(dtype), min=1.0e3))) ** 2)) * shelf_gm_taper
     # Fox-Kemper et al. (2008, 2011) submesoscale scaling smoothly vanishing at f -> 0 on the equator:
     # L_f = clamp(0.25 / max(|f|, 1e-6), 1000, 15000), Coriolis factor |f| / (f^2 + tau^-2).
     tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
@@ -4026,7 +4026,7 @@ def _eval_ogcm_moc_oht_edge_fields(
     f_eff_ld = torch.maximum(torch.abs(f_edge), torch.sqrt(torch.tensor(2.0 * beta_e, device=dev, dtype=dt_w) * c1_bc_e))
     ld_edge = c1_bc_e / torch.clamp(f_eff_ld, min=1.0e-6)
     shelf_gm_taper = torch.clamp((h_col_e_s - 50.0) / 200.0, min=0.10, max=1.0)
-    gm_scale_e = (1.0 / (1.0 + (ld_edge / dc_e) ** 2)) * shelf_gm_taper
+    gm_scale_e = (1.0 / (1.0 + (ld_edge / (1.5 * dc_e)) ** 2)) * shelf_gm_taper
     tau_sub_inv = 1.0 / (5.0 * C.SECONDS_PER_DAY)
     f_abs_e = torch.abs(f_edge)
     lf_e = torch.clamp(0.25 / torch.clamp(f_abs_e, min=1.0e-6), min=1000.0, max=15000.0)
