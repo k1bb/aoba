@@ -1094,10 +1094,11 @@ def build_planar_diamond_scvt_mesh(
     """Build a doubly-periodic planar diamond of regular hexagons (`plane-NICAM` Wigner-Seitz geometry).
 
     A 60°/120° diamond of `nx × ny` hexagonal Voronoi cells with doubly-periodic boundaries is
-    topologically identical to a Wigner-Seitz regular hexagon when `nx == ny`. Produces exact
-    degree-6 Voronoi C-grid connectivity, Ringler et al. (2010, Eq. 23) skew-symmetric TRiSK
-    weights, and pre-cached flat 2D tangent-basis operators (`_agrid_basis_cpu64`) for `'c'`,
-    `'a'`, and `'ac'` dynamical cores.
+    topologically identical to a Wigner-Seitz regular hexagon when `nx == ny`. Pre-caches flat 2D
+    Cartesian tangent-basis operators (`_agrid_basis_cpu64`) so AOBA's standard TRiSK-free
+    Helmholtz-coupled A–C hybrid dynamical core (`atmos_grid_mode = "ac"`, default) runs cleanly,
+    while also populating exact degree-6 connectivity and Ringler et al. (2010, Eq. 23)
+    skew-symmetric TRiSK weights for optional `'c'`-grid comparisons.
     """
     nx_i = int(nx)
     ny_i = int(ny)

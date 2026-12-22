@@ -234,3 +234,9 @@ def test_sp_rm_preset_loads_cleanly() -> None:
     assert cfg.insolation_mode == "rcemip_constant"
     assert cfg.enable_crm_self_distill is True
     assert cfg.crm_distill_stride == 64
+    assert cfg.atmos_grid_mode == "ac"
+    assert cfg.nz == 64
+    assert cfg.z_top == 90000.0
+    assert cfg.enable_rad_3d_tica is True
+    assert cfg.o3_mode == "prognostic"
+    assert cfg.enable_water_isotopes is True

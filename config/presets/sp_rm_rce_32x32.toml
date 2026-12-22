@@ -1,7 +1,11 @@
 # =============================================================================
-# AOBA SP-RM (plane-AOBA) Preset — 32x32 Regular Hexagon RCEMIP (300 K)
+# AOBA SP-RM (plane-AOBA) Preset — Regional Counterpart of Standard AOBA
 # Doubly-periodic planar hexagonal Voronoi host matched to glevel=6 spacing
-# (dx_host = 119.91 km, 3,837 km regular hexagon) + 24x24 3D CRM + OSSP.
+# (dx_host = 119.91 km, 3,837 km regular hexagon) running AOBA's standard
+# TRiSK-free Helmholtz-coupled A-C hybrid dynamical core (`atmos_grid_mode="ac"`),
+# 64-level 90 km column, 24x24 (28 km lid) 3D CRM, 3D TICA RRTMGP, 6-class 2M
+# microphysics, prognostic ozone, non-orographic GWD, explicit lightning/TLEs,
+# natural aerosols, conservative water isotopes, and OSSP.
 # =============================================================================
 
 [grid]
@@ -14,11 +18,11 @@ planar_lat_deg = 0.0
 planar_surface = "ocean"
 planar_sst_k = 300.0
 atmos_grid_mode = "ac"
-nz = 44
-z_top = 28011.5
+nz = 64
+z_top = 90000.0
 dz_min = 60.0
-z_sponge_base = 21000.0
-tau_sponge_min = 600.0
+z_sponge_base = 78000.0
+tau_sponge_min = 3600.0
 terrain_scale_exp = 1.5
 crm_nx = 24
 crm_ny = 24
@@ -33,15 +37,17 @@ crm_col_chunk = 0
 rad_col_chunk = 32768
 
 [forcing]
-co2_ppmv = 348.0
+co2_ppmv = 284.3
 co2_mode = "constant"
+ch4_ppmv = 0.80825
+n2o_ppmv = 0.27302
 rad_scheme = "rrtmgp"
-enable_rad_3d_tica = false
-o3_mode = "rcemip"
+enable_rad_3d_tica = true
+o3_mode = "prognostic"
 o3_lw_coupling = true
-enable_strat_ch4_h2o = false
+enable_strat_ch4_h2o = true
 enable_oro_gwd = false
-enable_nonoro_gwd = false
+enable_nonoro_gwd = true
 solar_constant = 551.58
 insolation_mode = "rcemip_constant"
 rcemip_cos_zenith = 0.7426
@@ -50,6 +56,9 @@ use_earth2014 = false
 use_soil_texture = false
 enable_superparam = true
 crm_sfc_tiles = 4
+enable_conv_cmt = true
+cmt_pg_factor = 0.4
+crm_orientation_mode = "shear"
 enable_crm_self_distill = true
 enable_rad_self_distill = true
 enable_distill_shadow_diag = true
@@ -65,24 +74,25 @@ ocean_glevel = 0
 ocean_nz = 8
 enable_seaice_drift = false
 enable_ocean_bgc = false
+enable_ocean_o2_omz = false
+enable_bgc_fe_lnox_coupling = false
 enable_river_routing = false
 enable_land_carbon = false
 enable_land_nitrogen = false
-enable_lightning = false
-enable_red_sprites = false
+enable_lightning = true
+lightning_scheme = "explicit_bulk"
+enable_red_sprites = true
 enable_fire_veg_feedback = false
 enable_seaice_evp_itd = false
-enable_natural_aerosols = false
+enable_natural_aerosols = true
 enable_anthro_aerosols = false
 enable_anthro_ndep = false
-enable_aerosol_rad_forcing = false
+enable_aerosol_rad_forcing = true
 enable_snow_bc_darkening = false
-enable_bgc_fe_lnox_coupling = false
-enable_bvoc_soa = false
+enable_bvoc_soa = true
 enable_prognostic_ch4_n2o = false
 enable_silicate_weathering = false
 enable_co2_3d_transport = false
-enable_ocean_o2_omz = false
 enable_volcanic_aerosols = false
 enable_solar_cycle = false
 enable_maml_subgrid_topo = false
@@ -91,5 +101,5 @@ enable_lulcc = false
 enable_lulcc_irrigation = false
 enable_dynamic_lakes = false
 enable_wave_coupling = false
-enable_water_isotopes = false
+enable_water_isotopes = true
 microphysics_scheme = "six_class_2m"
