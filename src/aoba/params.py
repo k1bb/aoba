@@ -73,6 +73,11 @@ class OutputConfig:
     highfreq_interval_hours: float = 1.0        # Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (1.0 h = 24x/day; IMERG diurnal & high-freq GW)
     highfreq_include_upper_air: bool = True     # Include selected upper-air altitude slices (T, u, v, w) in `highfreq.zarr`
     highfreq_upper_air_km: str = "10,20,30,50,75"  # Target altitudes [km] for `highfreq.zarr` upper-air slices (jet, CRM lid, stratopause, mesosphere)
+    zarr_compressor: str = "blosc_zstd"         # Zarr v3 codec: "blosc_zstd", "blosc_lz4", "zstd", or "none"
+    zarr_clevel: int = 3                        # Compression level [1..9]
+    zarr_shuffle: str = "bitshuffle"            # Blosc shuffle filter: "bitshuffle", "shuffle", or "noshuffle"
+    zarr_keepbits: int = 16                     # Mantissa BitRound keepbits (16=default lossy ~5-digit history; 0=lossless; static/coords/restarts always lossless)
+    zarr_time_chunk_max: int = 24               # Max time chunk length on batched Zarr writes (cuts highfreq file count 24x)
 
 
 # Module mapping for `[section]` -> `(module_obj, module_attr_name)`
@@ -372,7 +377,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
 
 # Exact section keys mapping to `AOBAConfig` and `OutputConfig`
 _GRID_KEYS: tuple[str, ...] = (
-    "glevel", "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
+    "glevel", "domain_mode", "planar_nx", "planar_ny", "planar_dx", "planar_lat_deg", "planar_surface", "planar_sst_k", "planar_beta_plane", "planar_ocean_depth_m",
+    "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
     "crm_nx", "crm_ny", "crm_dx", "dt_host", "n_host_dyn_substeps", "n_crm_dyn_substeps",
     "rad_stride", "enable_fp16_fast_dynamics", "chem_fct_stride", "crm_col_chunk", "rad_col_chunk",
 )
@@ -381,7 +387,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "ch4_ppmv", "n2o_ppmv", "cfc12eq_ppbv", "ghg_mode", "ghg_scenario", "ghg_csv_path", "rad_scheme", "enable_rad_3d_tica",
     "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_strat_ch4_h2o", "enable_oro_gwd", "enable_nonoro_gwd",
     "solar_constant", "omega", "obliquity_deg", "eccentricity", "perihelion_deg",
-    "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "diurnal_cycle",
+    "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "rcemip_cos_zenith", "diurnal_cycle",
     "use_earth2014", "earth2014_dir", "earth2014_stride", "use_soil_texture", "soil_texture_dir", "enable_superparam", "crm_sfc_tiles",
     "enable_2d_crm_cmt",
     "enable_conv_cmt",
@@ -414,10 +420,18 @@ _FORCING_KEYS: tuple[str, ...] = (
     "milankovitch_accel_factor",
     "re_liq_um", "re_ice_um", "cloud_sw_inhomog", "microphysics_scheme",
     "cmip_experiment_id", "cmip_variant_label", "cmip_parent_experiment_id", "cmip_branch_time_in_parent",
+    "enable_marine_microbial_loop", "marine_microbe_quasi_steady",
+    "enable_explicit_soil_microbes", "enable_land_phosphorus",
+    "enable_marine_fish", "enable_terrestrial_fauna",
+    "enable_mam4_aerosols", "enable_deep_groundwater_dams",
+    "cmip_scenario",
+    "enable_maml_urban", "urban_canopy_mode", "urban_impervious_frac",
+    "urban_h_bld_m", "urban_h_over_w", "urban_lambda_p",
+    "urban_puddle_max_mm", "planar_urban_sponge_km",
 )
 _ICESHEET_CFG_KEYS: tuple[str, ...] = (
     "enable_dynamic_icesheet", "icesheet_ema_years", "icesheet_accel_factor",
-    "icesheet_accel_spinup_years", "icesheet_isostasy_tau_yr",
+    "icesheet_accel_spinup_years", "icesheet_isostasy_tau_yr", "enable_pico_icebergs",
 )
 _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "enable_socioecon", "socioecon_n_nations", "socioecon_init_mode",
@@ -425,6 +439,8 @@ _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "cop_max_rounds",
     "power_weights", "socioecon_recluster_period_yr",
     "gemma_model_path", "gemma_seed", "gemma_temperature",
+    "enable_hesm_fisheries", "enable_hesm_livestock", "enable_bilateral_trade_minerals",
+    "enable_hesm_urban",
 )
 _OSSP_CFG_KEYS: tuple[str, ...] = ("enable_async_teacher_crm", "async_teacher_stride")
 _OUTPUT_KEYS: tuple[str, ...] = tuple(OutputConfig.__dataclass_fields__.keys())
@@ -660,6 +676,10 @@ def reset_default_parameters() -> None:
 
 def build_configs_from_dict(cfg_dict: dict[str, dict[str, Any]], apply_modules: bool = True) -> tuple[AOBAConfig, OutputConfig]:
     """Instantiate `(AOBAConfig, OutputConfig)` from a merged config dict and apply module parameters."""
+    from aoba.cmip7_scenarios import sync_cmip_scenario_dict
+
+    exp_keys_set = frozenset(getattr(cfg_dict, "explicit_keys", ()))
+    sync_cmip_scenario_dict(cfg_dict, exp_keys_set)
     if apply_modules:
         apply_module_parameters(cfg_dict)
     g = cfg_dict.get("grid", {})
@@ -668,7 +688,7 @@ def build_configs_from_dict(cfg_dict: dict[str, dict[str, Any]], apply_modules: 
     se = cfg_dict.get("socioecon", {})
     os_s = cfg_dict.get("ossp", {})
     o = cfg_dict.get("output", {})
-    exp_keys = tuple(sorted(getattr(cfg_dict, "explicit_keys", ())))
+    exp_keys = tuple(sorted(exp_keys_set))
     ac = AOBAConfig(**{
         **{k: g[k] for k in _GRID_KEYS if k in g},
         **{k: f[k] for k in _FORCING_KEYS if k in f},
@@ -709,3 +729,387 @@ SECTION_META: dict[str, dict[str, str]] = {
     "water_isotopes": {"ja": "水安定同位体", "en": "Stable Water Isotopes"},
     "ossp": {"ja": "オンライン自己蒸留 (OSSP)", "en": "OSSP Self-Distillation"},
 }
+
+
+# ---------------------------------------------------------------------------
+# Two-Layer Canonical Architecture: 7 AOBA-* Modes x Orthogonal Experiments
+# ---------------------------------------------------------------------------
+
+_CONFIG_ROOT = Path(__file__).resolve().parents[2] / "config"
+
+MODE_CATALOG: dict[str, dict[str, Any]] = {
+    "aoba_esm": {
+        "display": "AOBA-ESM",
+        "label_ja": "AOBA-ESM（AG6 + OG7 フル結合 ESM）",
+        "label_en": "AOBA-ESM (AG6 + OG7 Full Coupled ESM)",
+        "desc_ja": "標準長期積分向けの物理・生物地球化学フル結合地球システムモデル。",
+        "desc_en": "Standard multi-decadal physical and biogeochemical coupled Earth System Model.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_esm.toml",
+        "aliases": ("esm", "aoba-esm"),
+    },
+    "aoba_hesm": {
+        "display": "AOBA-HESM",
+        "label_ja": "AOBA-HESM（ESM + 数理社会経済・内生排出）",
+        "label_en": "AOBA-HESM (ESM + Heuristic Socioeconomics)",
+        "desc_ja": "決定論ルール統治による内生社会経済・人口・電源・排出量駆動モデル。",
+        "desc_en": "Emissions-driven ESM coupled to endogenous socioeconomics with heuristic governance.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_hesm.toml",
+        "aliases": ("hesm", "aoba-hesm"),
+    },
+    "aoba_aesm": {
+        "display": "AOBA-AESM",
+        "label_ja": "AOBA-AESM（ESM + 社会経済 + ローカル Gemma 4 AI政府）",
+        "label_en": "AOBA-AESM (Agentic ESM + Local Gemma 4 Governance)",
+        "desc_ja": "記憶・観測ツール・多国間サミットを備える自律 AI 国家内閣結合モデル。",
+        "desc_en": "Agentic Earth System Model with local Gemma 4 national cabinets and diplomacy.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_aesm.toml",
+        "aliases": ("aesm", "aoba-aesm"),
+    },
+    "aoba_hr": {
+        "display": "AOBA-HR",
+        "label_ja": "AOBA-HR（AG8 + OG9 高解像度物理 AOGCM, 2-GPU）",
+        "label_en": "AOBA-HR (AG8 + OG9 High-Res Physical AOGCM, 2-GPU)",
+        "desc_ja": "渦解像海洋と高解像度大気を2-GPU分割で結合した物理 AOGCM（非O₃ BGCオフ）。",
+        "desc_en": "Eddy-resolving physical AOGCM with automatic 2-GPU atmosphere–ocean split.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_hr.toml",
+        "aliases": ("hr", "aoba-hr"),
+    },
+    "aoba_edu": {
+        "display": "AOBA-EDU",
+        "label_ja": "AOBA-EDU（AG4 + OG4 軽量教育用 ESM）",
+        "label_en": "AOBA-EDU (AG4 + OG4 Lightweight Educational ESM)",
+        "desc_ja": "ノート PC や講義実習で高速動作する軽量結合 ESM。",
+        "desc_en": "Lightweight coupled ESM designed for laptops and classroom exploration.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_edu.toml",
+        "aliases": ("edu", "aoba-edu"),
+    },
+    "aoba_agcrm": {
+        "display": "AOBA-AGCRM",
+        "label_ja": "AOBA-AGCRM（OSSPなし陽的全球雲解像・大気単体）",
+        "label_en": "AOBA-AGCRM (Explicit Global Cloud-Resolving, Atmos-Only)",
+        "desc_ja": "埋め込み CRM・OSSP を用いずに全球雲対流を陽に解像する大気単体構成。",
+        "desc_en": "Explicit global cloud-resolving atmosphere-only configuration without OSSP.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_agcrm.toml",
+        "aliases": ("agcrm", "aoba-agcrm", "gcrm"),
+    },
+    "aoba_arm": {
+        "display": "AOBA-ARM",
+        "label_ja": "AOBA-ARM（二重周期平面六角・大気領域モデル）",
+        "label_en": "AOBA-ARM (Planar Hexagonal Atmospheric Regional Model)",
+        "desc_ja": "AOBA 標準力学・物理を正六角形二重周期領域上で動かす領域モデル。",
+        "desc_en": "Doubly-periodic planar hexagonal Voronoi regional counterpart of AOBA.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_arm.toml",
+        "aliases": ("arm", "aoba-arm", "ossp-rm", "sp-rm"),
+    },
+    "aoba_rcrm": {
+        "display": "AOBA-RCRM",
+        "label_ja": "AOBA-RCRM（OSSPなし二重周期平面六角・領域雲解像モデル）",
+        "label_en": "AOBA-RCRM (Explicit Regional Cloud-Resolving, Planar Hex)",
+        "desc_ja": "埋め込み CRM・OSSP を用いず、正六角形二重周期領域上で台風や深対流を陽に解像する領域 CRM 構成。",
+        "desc_en": "Explicit cloud-resolving regional model on a doubly-periodic hexagonal Voronoi domain without OSSP.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_rcrm.toml",
+        "aliases": ("rcrm", "aoba-rcrm", "regional-crm"),
+    },
+    "aoba_orm": {
+        "display": "AOBA-ORM",
+        "label_ja": "AOBA-ORM（平面六角閉鎖海盆・海洋領域モデル）",
+        "label_en": "AOBA-ORM (Planar Hexagonal Ocean Regional Model)",
+        "desc_ja": "3D OGCM（B–Cハイブリッド六角形ボロノイ格子）を平面六角閉鎖海盆・β平面上で単体実行する海洋領域モデル。",
+        "desc_en": "Standalone 3D OGCM (B–C hybrid hexagonal Voronoi) on a planar hexagonal closed basin and beta-plane.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_orm.toml",
+        "aliases": ("orm", "aoba-orm", "ocean-regional"),
+    },
+}
+
+_ALL_GLOBAL_MODES = ("aoba_esm", "aoba_hesm", "aoba_aesm", "aoba_hr", "aoba_edu")
+_PHYS_GLOBAL_MODES = ("aoba_esm", "aoba_hr", "aoba_edu")
+_BGC_GLOBAL_MODES = ("aoba_esm", "aoba_edu")
+
+EXPERIMENT_CATALOG: dict[str, dict[str, Any]] = {
+    # Class A: Planetary & initial-era conditions
+    "picontrol_1850": {
+        "kind": "planetary_init",
+        "compatible_modes": _ALL_GLOBAL_MODES,
+        "label_ja": "piControl (1850年初期・軌道)",
+        "label_en": "piControl (1850 Era & Orbit)",
+        "path": _CONFIG_ROOT / "experiments" / "picontrol_1850.toml",
+    },
+    "present_day": {
+        "kind": "planetary_init",
+        "compatible_modes": _ALL_GLOBAL_MODES,
+        "label_ja": "現在気候 (2025年初期)",
+        "label_en": "Present Day (2025 Era)",
+        "path": _CONFIG_ROOT / "experiments" / "present_day.toml",
+    },
+    "green_sahara_6ka": {
+        "kind": "planetary_init",
+        "compatible_modes": _ALL_GLOBAL_MODES,
+        "label_ja": "完新世中期 6ka 緑のサハラ",
+        "label_en": "Mid-Holocene 6 ka Green Sahara",
+        "path": _CONFIG_ROOT / "experiments" / "green_sahara_6ka.toml",
+    },
+    "pangaea_250ma": {
+        "kind": "planetary_init",
+        "compatible_modes": _ALL_GLOBAL_MODES,
+        "label_ja": "250Ma パンゲア超大陸",
+        "label_en": "250 Ma Pangaea Supercontinent",
+        "path": _CONFIG_ROOT / "experiments" / "pangaea_250ma.toml",
+    },
+    "aquaplanet": {
+        "kind": "planetary_init",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "理想化水惑星 (Aquaplanet)",
+        "label_en": "Idealized Aquaplanet",
+        "path": _CONFIG_ROOT / "experiments" / "aquaplanet.toml",
+    },
+    # Class B: Prescribed anthropogenic pathways (incompatible with endogenous HESM/AESM)
+    "cmip7_1pctco2": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "CMIP7 1pctCO₂ (年1%漸増)",
+        "label_en": "CMIP7 1pctCO₂ (+1%/yr)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_1pctco2.toml",
+    },
+    "cmip7_abrupt4xco2": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "CMIP7 abrupt-4×CO₂",
+        "label_en": "CMIP7 abrupt-4×CO₂",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_abrupt4xco2.toml",
+    },
+    "cmip7_historical": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "CMIP7 historical (1850–2024)",
+        "label_en": "CMIP7 historical (1850–2024)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_historical.toml",
+    },
+    "cmip7_amip": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": ("aoba_esm", "aoba_hr", "aoba_edu", "aoba_agcrm"),
+        "label_ja": "CMIP7 AMIP (規定 SST)",
+        "label_en": "CMIP7 AMIP (Prescribed SST)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_amip.toml",
+    },
+    "cmip7_vl": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "ScenarioMIP-CMIP7 vl (濃度駆動)",
+        "label_en": "ScenarioMIP-CMIP7 vl (Conc.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_vl.toml",
+    },
+    "cmip7_m": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "ScenarioMIP-CMIP7 m (濃度駆動)",
+        "label_en": "ScenarioMIP-CMIP7 m (Conc.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_m.toml",
+    },
+    "cmip7_h": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "ScenarioMIP-CMIP7 h (濃度駆動)",
+        "label_en": "ScenarioMIP-CMIP7 h (Conc.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_h.toml",
+    },
+    "cmip7_esm_vl": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _BGC_GLOBAL_MODES,
+        "label_ja": "ScenarioMIP-CMIP7 esm-vl (排出駆動)",
+        "label_en": "ScenarioMIP-CMIP7 esm-vl (Emis.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_esm_vl.toml",
+    },
+    "cmip7_esm_m": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _BGC_GLOBAL_MODES,
+        "label_ja": "ScenarioMIP-CMIP7 esm-m (排出駆動)",
+        "label_en": "ScenarioMIP-CMIP7 esm-m (Emis.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_esm_m.toml",
+    },
+    "cmip7_ssp245": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _PHYS_GLOBAL_MODES,
+        "label_ja": "CMIP6 互換 SSP2-4.5 (濃度駆動)",
+        "label_en": "Legacy CMIP6 SSP2-4.5 (Conc.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_ssp245.toml",
+    },
+    "cmip7_esm_ssp245": {
+        "kind": "prescribed_pathway",
+        "compatible_modes": _BGC_GLOBAL_MODES,
+        "label_ja": "CMIP6 互換 esm-SSP2-4.5 (排出駆動)",
+        "label_en": "Legacy CMIP6 esm-SSP2-4.5 (Emis.)",
+        "path": _CONFIG_ROOT / "experiments" / "cmip7_esm_ssp245.toml",
+    },
+    # Class C: Regional AOBA-ARM / AOBA-RCRM experiments
+    "rce_nonrot": {
+        "kind": "regional_arm",
+        "compatible_modes": ("aoba_arm", "aoba_rcrm"),
+        "label_ja": "非回転 RCE (f = 0, SST = 300 K)",
+        "label_en": "Non-Rotating RCE (f = 0, SST = 300 K)",
+        "path": _CONFIG_ROOT / "experiments" / "rce_nonrot.toml",
+    },
+    "rce_tc_20n": {
+        "kind": "regional_arm",
+        "compatible_modes": ("aoba_arm", "aoba_rcrm"),
+        "label_ja": "回転 RCE (20°N, SST = 300 K)",
+        "label_en": "Rotating RCE (20°N, SST = 300 K)",
+        "path": _CONFIG_ROOT / "experiments" / "rce_tc_20n.toml",
+    },
+    "rce_tc_20n_hr": {
+        "kind": "regional_arm",
+        "compatible_modes": ("aoba_arm",),
+        "label_ja": "高解像度回転 RCE (128×128, 20°N)",
+        "label_en": "High-Res Rotating RCE (128×128, 20°N)",
+        "path": _CONFIG_ROOT / "experiments" / "rce_tc_20n_hr.toml",
+    },
+    "urban_island": {
+        "kind": "regional_arm",
+        "compatible_modes": ("aoba_arm", "aoba_rcrm"),
+        "label_ja": "都市ヒートアイランド (SLUCM-BEM)",
+        "label_en": "Urban Heat Island (SLUCM-BEM)",
+        "path": _CONFIG_ROOT / "experiments" / "urban_island.toml",
+    },
+    # Class D: Regional AOBA-ORM experiments
+    "double_gyre": {
+        "kind": "regional_orm",
+        "compatible_modes": ("aoba_orm",),
+        "label_ja": "理想化 Double-Gyre (OG7相当 64×64, Δx ≈ 60 km)",
+        "label_en": "Idealized Double-Gyre (OG7-equiv. 64×64, dx ≈ 60 km)",
+        "path": _CONFIG_ROOT / "experiments" / "double_gyre.toml",
+    },
+    "double_gyre_hr": {
+        "kind": "regional_orm",
+        "compatible_modes": ("aoba_orm",),
+        "label_ja": "高解像度 Double-Gyre (OG9相当 256×256, Δx ≈ 15 km)",
+        "label_en": "High-Res Double-Gyre (OG9-equiv. 256×256, dx ≈ 15 km)",
+        "path": _CONFIG_ROOT / "experiments" / "double_gyre_hr.toml",
+    },
+}
+
+
+def resolve_mode_key(raw: str) -> str:
+    """Resolve mode name/alias (e.g. 'AOBA-AESM', 'aesm', 'aoba_aesm') to canonical key."""
+    s = str(raw or "").strip().lower().replace("-", "_")
+    if s in MODE_CATALOG:
+        return s
+    s_hy = s.replace("_", "-")
+    for key, meta in MODE_CATALOG.items():
+        if s in meta["aliases"] or s_hy in meta["aliases"]:
+            return key
+    raise ValueError(f"Unknown AOBA mode {raw!r}. Valid modes: {sorted(MODE_CATALOG.keys())}")
+
+
+def is_mode_experiment_compatible(mode_key: str, exp_key: str) -> tuple[bool, str]:
+    """Return `(compatible, reason)` for pairing `mode_key` with `exp_key`."""
+    mk = resolve_mode_key(mode_key)
+    ek = str(exp_key or "").strip().lower().replace("-", "_")
+    if ek not in EXPERIMENT_CATALOG:
+        return False, f"Unknown experiment {exp_key!r}. Valid: {sorted(EXPERIMENT_CATALOG.keys())}"
+    emeta = EXPERIMENT_CATALOG[ek]
+    compat = tuple(emeta["compatible_modes"])
+    if mk in compat:
+        return True, ""
+    if mk in ("aoba_hesm", "aoba_aesm") and emeta["kind"] == "prescribed_pathway":
+        return (
+            False,
+            f"{MODE_CATALOG[mk]['display']} computes human emissions and LULCC endogenously; "
+            f"prescribed pathway {ek!r} is restricted to physical/BGC modes.",
+        )
+    if ek == "aquaplanet" and mk in ("aoba_hesm", "aoba_aesm"):
+        return False, f"{MODE_CATALOG[mk]['display']} requires land nations and cannot run on aquaplanet."
+    if emeta["kind"] == "regional_arm" and mk not in ("aoba_arm", "aoba_rcrm"):
+        return False, f"Regional experiment {ek!r} requires AOBA-ARM or AOBA-RCRM."
+    if mk in ("aoba_arm", "aoba_rcrm") and emeta["kind"] != "regional_arm":
+        return False, f"{MODE_CATALOG[mk]['display']} requires a regional_arm experiment (got {ek!r})."
+    if emeta["kind"] == "regional_orm" and mk != "aoba_orm":
+        return False, f"Regional ocean experiment {ek!r} requires AOBA-ORM."
+    if mk == "aoba_orm" and emeta["kind"] != "regional_orm":
+        return False, f"AOBA-ORM requires a regional_orm experiment (got {ek!r})."
+    return (
+        False,
+        f"Experiment {ek!r} is incompatible with {MODE_CATALOG[mk]['display']}; "
+        f"compatible modes: {[MODE_CATALOG[m]['display'] for m in compat]}.",
+    )
+
+
+def compose_mode_and_experiment(
+    mode_key: str,
+    exp_key: str | None = None,
+    overrides: list[str | Path] | None = None,
+) -> LoadedConfigDict:
+    """Compose `default -> mode -> experiment -> user overrides` enforcing mode ownership invariants."""
+    mk = resolve_mode_key(mode_key)
+    m_path = Path(MODE_CATALOG[mk]["path"])
+    merged = merge_config_dicts(default_config_dict(), tomllib.loads(m_path.read_text(encoding="utf-8")))
+    m_se_on = bool(merged.get("socioecon", {}).get("enable_socioecon", False))
+    m_gov = str(merged.get("socioecon", {}).get("governance_mode", "heuristic"))
+
+    if exp_key:
+        ek = str(exp_key).strip().lower().replace("-", "_")
+        ok, reason = is_mode_experiment_compatible(mk, ek)
+        if not ok:
+            raise ValueError(reason)
+        e_path = Path(EXPERIMENT_CATALOG[ek]["path"])
+        exp_raw = tomllib.loads(e_path.read_text(encoding="utf-8"))
+        # Prevent experiment from clobbering mode-owned switches
+        exp_f = dict(exp_raw.get("forcing", {}))
+        exp_g = dict(exp_raw.get("grid", {}))
+        if m_se_on:
+            for k in ("co2_mode", "enable_co2_3d_transport", "enable_prognostic_ch4_n2o", "enable_lulcc", "enable_anthro_aerosols", "enable_anthro_ndep"):
+                exp_f.pop(k, None)
+        if mk in ("aoba_agcrm", "aoba_rcrm"):
+            for k in ("enable_superparam", "enable_crm_self_distill", "enable_rad_self_distill", "enable_distill_shadow_diag", "crm_distill_stride"):
+                exp_f.pop(k, None)
+            if mk == "aoba_agcrm" and ek == "aquaplanet":
+                exp_f["ocean_mode"] = "fixed_sst"
+            if mk == "aoba_rcrm":
+                exp_g.pop("n_crm_dyn_substeps", None)
+                if float(exp_g.get("planar_dx", 0.0) or 0.0) > 0.0 and "dt_host" in exp_g:
+                    exp_g["dt_host"] = min(float(exp_g["dt_host"]), 0.006 * float(exp_g["planar_dx"]))
+        if mk == "aoba_hr":
+            for k in ("enable_ocean_bgc", "enable_land_carbon", "enable_land_nitrogen"):
+                exp_f.pop(k, None)
+        exp_clean = dict(exp_raw)
+        if exp_f:
+            exp_clean["forcing"] = exp_f
+        if exp_g:
+            exp_clean["grid"] = exp_g
+        merged = merge_config_dicts(merged, exp_clean)
+
+    # Re-enforce mode ownership invariants before user overrides
+    if m_se_on:
+        merged["socioecon"]["enable_socioecon"] = True
+        merged["socioecon"]["governance_mode"] = m_gov
+        merged["forcing"]["co2_mode"] = "prognostic"
+        merged["forcing"]["enable_co2_3d_transport"] = True
+        merged["forcing"]["enable_prognostic_ch4_n2o"] = True
+        merged["forcing"]["enable_lulcc"] = False
+        merged["forcing"]["enable_anthro_aerosols"] = False
+        merged["forcing"]["enable_anthro_ndep"] = False
+    if mk in ("aoba_agcrm", "aoba_rcrm"):
+        merged["grid"]["crm_nx"] = 1
+        merged["grid"]["crm_ny"] = 1
+        merged["forcing"]["crm_sfc_tiles"] = 1
+        merged["forcing"]["enable_superparam"] = False
+        merged["forcing"]["enable_crm_self_distill"] = False
+        merged["forcing"]["enable_rad_self_distill"] = False
+        merged["forcing"]["enable_distill_shadow_diag"] = False
+        if mk == "aoba_rcrm":
+            merged["grid"]["domain_mode"] = "planar_hex"
+        if merged["forcing"].get("ocean_mode") not in ("prescribed_sst", "fixed_sst"):
+            merged["forcing"]["ocean_mode"] = "prescribed_sst"
+    if mk == "aoba_orm":
+        merged["grid"]["domain_mode"] = "planar_hex"
+        merged["forcing"]["ocean_mode"] = "ogcm_only"
+        merged["forcing"]["enable_superparam"] = False
+        merged["forcing"]["enable_crm_self_distill"] = False
+        merged["forcing"]["enable_rad_self_distill"] = False
+
+    for ov in (overrides or ()):
+        ov_raw = tomllib.loads(Path(ov).expanduser().read_text(encoding="utf-8"))
+        merged = merge_config_dicts(merged, ov_raw)
+
+    from aoba.cmip7_scenarios import sync_cmip_scenario_dict
+
+    sync_cmip_scenario_dict(merged, merged.explicit_keys)
+    return merged

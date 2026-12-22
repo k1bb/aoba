@@ -122,15 +122,15 @@ DOC_SPECS: tuple[dict, ...] = (
         "badge": "A100 21.0 SYPD · M4 Pro 4.30 SYPD · RCE",
         "ja": {
             "rel_path": "docs/performance_ja.md",
-            "title": "計算性能・RCE 検証ベンチマーク",
-            "short": "計算性能・RCE検証",
-            "desc": "3D CRM 放射対流平衡（Yanase et al. 2020 レジーム検証）、OSSP 逐次シャドウ乖離評価、および NVIDIA A100 / Apple M4 Pro 実測スループット解析。",
+            "title": "計算性能・RCE 検証・結合気候評価",
+            "short": "計算性能・結合気候評価",
+            "desc": "3D CRM 放射対流平衡（Yanase et al. 2020 レジーム検証）、産業革命前結合気候（大気・海洋・海氷・PFTフリー EEO 生物圏・OSSP 保存性スコアカード）の観測比較評価、および NVIDIA A100 / Apple M4 Pro 実測スループット解析。",
         },
         "en": {
             "rel_path": "docs/performance.md",
-            "title": "Performance & RCE Benchmarks",
-            "short": "Performance & RCE",
-            "desc": "3D CRM radiative-convective equilibrium validation (Yanase et al. 2020 regime), prequential OSSP shadow diagnostics, and measured NVIDIA A100 / Apple M4 Pro throughput.",
+            "title": "Performance, RCE & Coupled Climate Evaluation",
+            "short": "Performance & Climate",
+            "desc": "3D CRM radiative-convective equilibrium validation (Yanase et al. 2020 regime), coupled pre-industrial evaluation (atmosphere, ocean, sea ice, PFT-free EEO biosphere, and OSSP conservation scorecard), and measured NVIDIA A100 / Apple M4 Pro throughput.",
         },
     },
     {

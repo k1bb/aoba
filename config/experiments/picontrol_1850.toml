@@ -1,0 +1,31 @@
+# Experiment (Class A): Pre-Industrial 1850 Initial Era & Orbital Baseline
+[forcing]
+planet_preset = "earth"
+start_date = "1850-01-01"
+solar_constant = 1360.75
+obliquity_deg = 23.459
+eccentricity = 0.016764
+perihelion_deg = 280.33
+insolation_mode = "seasonal"
+diurnal_cycle = true
+use_earth2014 = true
+use_soil_texture = true
+co2_mode = "constant"
+co2_ppmv = 284.3
+ch4_ppmv = 0.80825
+n2o_ppmv = 0.27302
+cfc12eq_ppbv = 0.0
+o3_ecl_ppbv = 0.55
+ghg_mode = "constant"
+ghg_scenario = "constant_1850"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+lulcc_scenario = "constant_1850"
+enable_anthro_aerosols = true
+anthro_aerosol_scenario = "constant_1850"
+enable_anthro_ndep = true
+cmip_experiment_id = "piControl"
+
+[socioecon]
+socioecon_init_mode = "historical_1850"

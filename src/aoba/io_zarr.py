@@ -93,9 +93,70 @@ def write_run_provenance_toml(
     return out_path
 
 
-def _build_zarr_encoding(ds: xr.Dataset, max_chunk_bytes: int = 64 * 1024 * 1024) -> dict[str, dict[str, tuple[int, ...]]]:
-    """Compute per-variable Zarr v3 chunk shapes bounded strictly below `max_chunk_bytes` (and Blosc's 2 GiB limit)."""
-    enc: dict[str, dict[str, tuple[int, ...]]] = {}
+_VALID_ZARR_COMPRESSORS = ("blosc_zstd", "blosc_lz4", "zstd", "none")
+_VALID_ZARR_SHUFFLES = ("bitshuffle", "shuffle", "noshuffle")
+
+_ZARR_COMP_SETTINGS: dict[str, Any] = {
+    "compressor": "blosc_zstd",
+    "clevel": 3,
+    "shuffle": "bitshuffle",
+    "keepbits": 16,
+    "time_chunk_max": 24,
+}
+
+
+def configure_zarr_compression(
+    *,
+    compressor: str = "blosc_zstd",
+    clevel: int = 3,
+    shuffle: str = "bitshuffle",
+    keepbits: int = 16,
+    time_chunk_max: int = 24,
+) -> dict[str, Any]:
+    """Configure process-wide default Zarr v3 codec, shuffle, BitRound, and time chunking."""
+    comp_norm = str(compressor or "blosc_zstd").strip().lower()
+    if comp_norm not in _VALID_ZARR_COMPRESSORS:
+        raise ValueError(f"Unsupported zarr_compressor={compressor!r}; expected one of {_VALID_ZARR_COMPRESSORS}")
+    shuf_norm = str(shuffle or "bitshuffle").strip().lower()
+    if shuf_norm not in _VALID_ZARR_SHUFFLES:
+        raise ValueError(f"Unsupported zarr_shuffle={shuffle!r}; expected one of {_VALID_ZARR_SHUFFLES}")
+    cl = max(1, min(9, int(clevel)))
+    kb = int(keepbits)
+    if kb != 0:
+        kb = max(10, min(23, kb))
+    tcm = max(1, int(time_chunk_max))
+    _ZARR_COMP_SETTINGS.update(
+        compressor=comp_norm, clevel=cl, shuffle=shuf_norm, keepbits=kb, time_chunk_max=tcm,
+    )
+    return dict(_ZARR_COMP_SETTINGS)
+
+
+def get_zarr_compression_settings() -> dict[str, Any]:
+    """Return a copy of active process-wide Zarr v3 compression settings."""
+    return dict(_ZARR_COMP_SETTINGS)
+
+
+def _build_zarr_encoding(
+    ds: xr.Dataset,
+    max_chunk_bytes: int = 64 * 1024 * 1024,
+    *,
+    compressor: str | None = None,
+    clevel: int | None = None,
+    shuffle: str | None = None,
+    keepbits: int | None = None,
+    time_chunk_max: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Compute per-variable Zarr v3 chunk shapes, codecs, optional BitRound, and bounded chunk bytes."""
+    from zarr import codecs as zc
+
+    comp_mode = str(_ZARR_COMP_SETTINGS["compressor"] if compressor is None else compressor).strip().lower()
+    lvl = max(1, min(9, int(_ZARR_COMP_SETTINGS["clevel"] if clevel is None else clevel)))
+    shuf = str(_ZARR_COMP_SETTINGS["shuffle"] if shuffle is None else shuffle).strip().lower()
+    kb = int(_ZARR_COMP_SETTINGS["keepbits"] if keepbits is None else keepbits)
+    t_max = max(1, int(_ZARR_COMP_SETTINGS["time_chunk_max"] if time_chunk_max is None else time_chunk_max))
+
+    coord_names = set(ds.coords)
+    enc: dict[str, dict[str, Any]] = {}
     for name in list(ds.data_vars) + list(ds.coords):
         var = ds[name]
         if var.ndim == 0 or int(var.size) == 0:
@@ -104,18 +165,46 @@ def _build_zarr_encoding(ds: xr.Dataset, max_chunk_bytes: int = 64 * 1024 * 1024
         shape = tuple(int(s) for s in var.shape)
         chunks = list(shape)
         if "time" in var.dims:
-            chunks[var.dims.index("time")] = 1
+            t_ax = var.dims.index("time")
+            chunks[t_ax] = min(chunks[t_ax], t_max)
         # Split largest spatial dimension until total chunk bytes <= max_chunk_bytes
         split_dim = next((i for i, d in enumerate(var.dims) if d in ("n_cell", "n_cell_ocn", "n_edge", "n_vert")), var.ndim - 1)
         other_bytes = itemsize * max(1, math.prod(c for i, c in enumerate(chunks) if i != split_dim))
         max_len = max(1, int(max_chunk_bytes // other_bytes))
         if chunks[split_dim] > max_len:
             chunks[split_dim] = max_len
-        enc[name] = {"chunks": tuple(chunks)}
+
+        var_enc: dict[str, Any] = {"chunks": tuple(chunks)}
+        if comp_mode == "blosc_zstd":
+            var_enc["compressors"] = [zc.BloscCodec(typesize=itemsize, cname="zstd", clevel=lvl, shuffle=shuf)]
+        elif comp_mode == "blosc_lz4":
+            var_enc["compressors"] = [zc.BloscCodec(typesize=itemsize, cname="lz4", clevel=lvl, shuffle=shuf)]
+        elif comp_mode == "zstd":
+            var_enc["compressors"] = [zc.ZstdCodec(level=lvl)]
+        elif comp_mode == "none":
+            var_enc["compressors"] = []
+        else:
+            raise ValueError(f"Unsupported zarr_compressor={comp_mode!r}")
+
+        # Keep coordinates, static mesh/geometry fields (no time dim), and integer/boolean arrays strictly lossless;
+        # apply BitRound only to time-dependent floating-point history data_vars.
+        if kb > 0 and name not in coord_names and "time" in var.dims and np.issubdtype(var.dtype, np.floating):
+            var_enc["filters"] = [zc.BitRound(keepbits=max(10, min(23, kb)))]
+        enc[name] = var_enc
     return enc
 
 
-def save_zarr(dataset: xr.Dataset, store_path: str | Path, overwrite: bool = True) -> Path:
+def save_zarr(
+    dataset: xr.Dataset,
+    store_path: str | Path,
+    overwrite: bool = True,
+    *,
+    compressor: str | None = None,
+    clevel: int | None = None,
+    shuffle: str | None = None,
+    keepbits: int | None = None,
+    time_chunk_max: int | None = None,
+) -> Path:
     """Write an xarray.Dataset to a CF/UGRID-compliant Zarr v3 store."""
     path = Path(store_path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,19 +213,45 @@ def save_zarr(dataset: xr.Dataset, store_path: str | Path, overwrite: bool = Tru
     ds.attrs.setdefault("Conventions", "CF-1.11 UGRID-1.0")
     for k, v in build_output_provenance_attrs().items():
         ds.attrs.setdefault(k, v)
-    enc = _build_zarr_encoding(ds)
+    enc = _build_zarr_encoding(
+        ds,
+        compressor=compressor,
+        clevel=clevel,
+        shuffle=shuffle,
+        keepbits=keepbits,
+        time_chunk_max=time_chunk_max,
+    )
     ds.to_zarr(path, mode=mode, encoding=enc if enc else None, zarr_format=3, consolidated=False)
     return path
 
 
-def append_zarr(dataset: xr.Dataset, store_path: str | Path, append_dim: str = "time") -> Path:
+def append_zarr(
+    dataset: xr.Dataset,
+    store_path: str | Path,
+    append_dim: str = "time",
+    *,
+    compressor: str | None = None,
+    clevel: int | None = None,
+    shuffle: str | None = None,
+    keepbits: int | None = None,
+    time_chunk_max: int | None = None,
+) -> Path:
     """Atomically append a new time chunk to an existing Zarr v3 history store.
 
     Creates the store automatically if it does not yet exist.
     """
     path = Path(store_path).expanduser()
     if not path.exists():
-        return save_zarr(dataset, path, overwrite=True)
+        return save_zarr(
+            dataset,
+            path,
+            overwrite=True,
+            compressor=compressor,
+            clevel=clevel,
+            shuffle=shuffle,
+            keepbits=keepbits,
+            time_chunk_max=time_chunk_max,
+        )
     existing_ds = xr.open_zarr(path, consolidated=False)
     existing_attrs = dict(existing_ds.attrs)
     drop_vars = [c for c in dataset.coords if c != append_dim and append_dim not in dataset[c].dims]
@@ -327,6 +442,25 @@ def export_aoba_snapshot_xarray(
         if model.icesheet is not None:
             data_vars["h_ice"] = (("time", "n_cell"), _c1(model.icesheet.h_ice), {"units": "m"})
             data_vars["z_topo_dyn"] = (("time", "n_cell"), _c1(mesh.z_topo), {"units": "m"})
+        if getattr(model, "river", None) is not None and getattr(model.river, "w_gw_ren", None) is not None:
+            data_vars["w_gw_ren_kg"] = (("time", "n_cell"), _c1(model.river.w_gw_ren), {"units": "kg"})
+            data_vars["w_gw_nonren_kg"] = (("time", "n_cell"), _c1(model.river.w_gw_nonren), {"units": "kg"})
+            data_vars["gw_pumping_cost_mult"] = (("time", "n_cell"), _c1(model.river.pumping_cost_mult), {"units": "1"})
+            data_vars["dam_hydro_cap_factor"] = (("time", "n_cell"), _c1(model.river.hydro_cap_factor), {"units": "1"})
+        if getattr(model, "terrestrial_fauna", None) is not None:
+            _nc_z = int(mesh.n_cells)
+            _fm_s = model.terrestrial_fauna.fauna_mass.sum(dim=-1)
+            data_vars["fauna_mass_tot_kgc_m2"] = (("time", "n_cell"), _c1(_fm_s if int(_fm_s.shape[0]) == _nc_z else _fm_s.view(_nc_z, -1).mean(dim=1)), {"units": "kg C m-2"})
+        if model.land_carbon is not None and getattr(model.land_carbon, "c_som_p", None) is not None:
+            _nc_z = int(mesh.n_cells)
+            _lcp_s = model.land_carbon.c_som_p
+            data_vars["soil_c_som_p"] = (("time", "n_cell"), _c1(_lcp_s if int(_lcp_s.shape[0]) == _nc_z else _lcp_s.view(_nc_z, -1).mean(dim=1)), {"units": "kg C m-2"})
+        if model.land_carbon is not None and getattr(model.land_carbon, "p_sol", None) is not None:
+            _nc_z = int(mesh.n_cells)
+            _lpp_s = model.land_carbon.p_sol
+            data_vars["soil_p_sol"] = (("time", "n_cell"), _c1(_lpp_s if int(_lpp_s.shape[0]) == _nc_z else _lpp_s.view(_nc_z, -1).mean(dim=1)), {"units": "kg P m-2"})
+        if model.aerosols is not None and getattr(model.aerosols, "mam4_aged_frac", None) is not None:
+            data_vars["mam4_aged_frac_sfc"] = (("time", "n_cell"), _c1(model.aerosols.mam4_aged_frac[0]), {"units": "1"})
         if getattr(model, "socioecon", None) is not None:
             se = model.socioecon
             nid_np = se.nation_id.detach().cpu().numpy()
@@ -390,6 +524,19 @@ def export_aoba_snapshot_xarray(
                     data_vars["ocn_o2_sfc"] = (("time", ocn_dim), _c1(og.bgc.o2[0]), {"units": "mmol m-3"})
                 if og.bgc.omz_col_frac is not None:
                     data_vars["ocn_omz_frac"] = (("time", ocn_dim), _c1(og.bgc.omz_col_frac), {"units": "1"})
+                if getattr(og.bgc, "doc_sl", None) is not None:
+                    data_vars["ocn_doc_sl_sfc"] = (("time", ocn_dim), _c1(og.bgc.doc_sl[0]), {"units": "mmol C m-3"})
+                    data_vars["ocn_nh4_sfc"] = (("time", ocn_dim), _c1(og.bgc.nh4[0]), {"units": "mmol N m-3"})
+                    data_vars["ocn_no2_sfc"] = (("time", ocn_dim), _c1(og.bgc.no2[0]), {"units": "mmol N m-3"})
+                if getattr(og.bgc, "n2o_ocn_moln_m2s", None) is not None:
+                    data_vars["ocn_n2o_flux"] = (("time", ocn_dim), _c1(og.bgc.n2o_ocn_moln_m2s), {"units": "mol N m-2 s-1"})
+            if getattr(model, "marine_fish", None) is not None:
+                data_vars["fish_biomass_gm2"] = (("time", ocn_dim), _c1(model.marine_fish.fish_biomass_gm2), {"units": "g C m-2"})
+                data_vars["fish_catch_kgc_m2s"] = (("time", ocn_dim), _c1(model.marine_fish.fish_catch_kgc_m2s), {"units": "kg C m-2 s-1"})
+                data_vars["fish_metabolic_o2_phi"] = (("time", ocn_dim), _c1(model.marine_fish.metabolic_o2_phi), {"units": "1"})
+            if getattr(model, "icebergs", None) is not None:
+                data_vars["berg_mass_tot_kgm2"] = (("time", ocn_dim), _c1(model.icebergs.berg_mass_tot_kgm2), {"units": "kg m-2"})
+                data_vars["berg_fw_melt_kgm2s"] = (("time", ocn_dim), _c1(model.icebergs.fw_melt_kgm2s), {"units": "kg m-2 s-1"})
             if getattr(model, "ocean_waves", None) is not None:
                 data_vars["wave_hs_m"] = (("time", ocn_dim), _c1(model.ocean_waves.hs_m), {"units": "m"})
             if og.h_bl is not None:
@@ -434,6 +581,9 @@ def export_aoba_snapshot_xarray(
         "lat_cell": ("n_cell", lat_deg, {"units": "degrees_north", "standard_name": "latitude"}),
         "lon_cell": ("n_cell", lon_deg, {"units": "degrees_east", "standard_name": "longitude"}),
     }
+    if getattr(model.mesh, "is_planar", False) and hasattr(model.mesh, "planar_x_m"):
+        coords["x_cell_km"] = ("n_cell", model.mesh.planar_x_m.detach().cpu().numpy() * 1.0e-3, {"units": "km", "long_name": "Planar hexagon x coordinate"})
+        coords["y_cell_km"] = ("n_cell", model.mesh.planar_y_m.detach().cpu().numpy() * 1.0e-3, {"units": "km", "long_name": "Planar hexagon y coordinate"})
     if model.ocn_mesh is not None:
         coords["lat_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lat_cell.detach().cpu().numpy()), {"units": "degrees_north"})
         coords["lon_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lon_cell.detach().cpu().numpy()), {"units": "degrees_east"})
@@ -514,6 +664,11 @@ def export_scvt_mesh_xarray(model: "AOBAState") -> xr.Dataset:
         "zeta_c": ("nz", model.vgrid.zeta_c.detach().cpu().numpy(), {"units": "m"}),
         "zeta_w": ("nz_w", model.vgrid.zeta_w.detach().cpu().numpy(), {"units": "m"}),
     }
+    if getattr(mesh, "is_planar", False) and hasattr(mesh, "planar_x_m"):
+        data_vars["planar_x_km"] = (("n_cell",), mesh.planar_x_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
+        data_vars["planar_y_km"] = (("n_cell",), mesh.planar_y_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
+        data_vars["planar_hex_verts_km"] = (("n_cell", "hex_vert", "xy"), mesh.planar_hex_verts_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
+        data_vars["planar_outer_hex_km"] = (("hex_vert", "xy"), mesh.planar_outer_hex_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
     if mesh.z_bed is not None:
         data_vars["z_bed"] = (("n_cell",), mesh.z_bed.detach().cpu().numpy(), {"units": "m"})
     if getattr(model.sfc, "soil_sand", None) is not None and getattr(model.sfc, "soil_clay", None) is not None:

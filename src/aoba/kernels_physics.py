@@ -3227,10 +3227,11 @@ kernel void seaice_itd_sync_col(
     float inv_vc = 1.0f / max(v_cur, 1.0e-6f);
     float dv_pos = max(dv, 0.0f);
     float dv_neg = min(dv, 0.0f);
-    // Hibler (1979) partitioning between open-water lateral frazil growth in Cat 0 (h0 = 0.28 m)
+    // Hibler (1979) / Maykut (1982) open-lead-weighted lateral frazil growth into Cat 0 (r_lead = 3.5, h0 = 0.15 m)
     // and basal/congelation thickening across existing ice categories
     float f_open = clamp(1.0f - a_tot_c, 0.0f, 1.0f);
-    float dv_lat = has_ice ? (dv_pos * f_open) : dv_pos;
+    float f_lat = (3.5f * f_open) / max(3.5f * f_open + a_tot_c, 1.0e-6f);
+    float dv_lat = has_ice ? (dv_pos * f_lat) : dv_pos;
     float dv_cong = dv_pos - dv_lat;
 
     float a_n[5];
@@ -3242,21 +3243,21 @@ kernel void seaice_itd_sync_col(
         float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
         if (n == 0u && dv_lat > 1.0e-9f) {
-            float da0 = min(dv_lat / 0.28f, has_ice ? f_open : 1.0f);
+            float da0 = min(dv_lat / 0.15f, has_ice ? f_open : 1.0f);
             an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
             float mr = (v_c[n] > 1.0e-7f) ? clamp(vn / max(v_c[n], 1.0e-7f), 0.0f, 1.0f) : 1.0f;
-            an *= (n == 0u) ? pow(mr, 0.85f) : sqrt(mr);
+            an *= (n == 0u) ? pow(mr, 0.68f) : sqrt(mr);
         }
         if (vn <= 1.0e-12f) {
             an = 0.0f;
         } else {
-            if (an > 1.0e-8f && (vn / an) < 0.14f) {
-                an = min(1.0f, vn / 0.14f);
+            if (an > 1.0e-8f && (vn / an) < 0.10f) {
+                an = min(1.0f, vn / 0.10f);
             }
             if (an <= 1.0e-11f) {
-                an = clamp(vn / 0.28f, 1.0e-12f, 1.0f);
+                an = clamp(vn / 0.15f, 1.0e-12f, 1.0f);
             }
         }
         a_n[n] = an;
@@ -6694,7 +6695,7 @@ kernel void ogcm_gm_slope_psi_edge(
         float t_bl = clamp(zk / max(hbl_e, 35.0f), 0.0f, 1.0f);
     float sx = slope_raw * (t_bl * t_bl);
     float t_psi = clamp(zk / clamp(0.5f * hbl_e, 30.0f, 75.0f), 0.0f, 1.0f);
-    float f_slope_gm = 0.75f + 1.40f * clamp(fabs(slope_raw) * (1.0f / 0.0020f), 0.0f, 1.0f);
+    float f_slope_gm = 0.65f + 0.80f * clamp(fabs(slope_raw) * (1.0f / 0.0020f), 0.0f, 1.0f);
     float kgm = (use_scale_gm ? (f_p0.x * gm_scale_e[e]) : f_p0.x) * f_slope_gm;
     float psi_k = kgm * (slope_raw * t_psi);
 
@@ -10335,6 +10336,61 @@ kernel void ogcm_vec_lap_edge_wet(
     float gd = (div_c[cb + uint(c1[e])] - div_c[cb + uint(c0[e])]) * inv_dc[e];
     float cz = (zeta_v[vb + uint(v1[e])] - zeta_v[vb + uint(v0[e])]) * inv_dv[e];
     lap_out[gid] = gd - cz;
+}
+
+kernel void ogcm_vec_lap_edge_dyn_nu4_wet(
+    device const int* c0            [[buffer(0)]],   // [ne]
+    device const int* c1            [[buffer(1)]],   // [ne]
+    device const int* v0            [[buffer(2)]],   // [ne]
+    device const int* v1            [[buffer(3)]],   // [ne]
+    device const float* inv_dc      [[buffer(4)]],   // [ne]
+    device const float* inv_dv      [[buffer(5)]],   // [ne]
+    device const float* div_c       [[buffer(6)]],   // [nzo, nc]
+    device const float* zeta_v      [[buffer(7)]],   // [nzo, nv]
+    device const float* wet_ef      [[buffer(8)]],   // [nzo, ne]
+    device float* lap2_nd_out       [[buffer(9)]],   // [nzo, ne]
+    device float* lap2_nu4_out      [[buffer(10)]],  // [nzo, ne]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nc, nv, ne]
+    constant float4& f_p0           [[buffer(12)]],  // [dc2, nu4_munk_nd, nu4_max_nd, 0]
+    constant float4& f_p1           [[buffer(13)]],  // [c_smag, c_leith, 0, 0]
+    uint gid                        [[thread_position_in_grid]])
+{
+    uint nzo = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint nv = uint(u_dim.z);
+    uint ne = uint(u_dim.w);
+    if (gid >= nzo * ne) return;
+    if (wet_ef[gid] < 0.5f) {
+        lap2_nd_out[gid] = 0.0f;
+        lap2_nu4_out[gid] = 0.0f;
+        return;
+    }
+    uint k = gid / ne;
+    uint e = gid - k * ne;
+    uint cb = k * nc;
+    uint vb = k * nv;
+    uint ic0 = uint(c0[e]);
+    uint ic1 = uint(c1[e]);
+    uint iv0 = uint(v0[e]);
+    uint iv1 = uint(v1[e]);
+    float inv_dc_e = inv_dc[e];
+    float d0 = div_c[cb + ic0];
+    float d1 = div_c[cb + ic1];
+    float z0 = zeta_v[vb + iv0];
+    float z1 = zeta_v[vb + iv1];
+    float gd = (d1 - d0) * inv_dc_e;
+    float cz = (z1 - z0) * inv_dv[e];
+    float dc2 = f_p0.x;
+    float l2_nd = dc2 * (gd - cz);
+    float dc_loc = 1.0f / max(inv_dc_e, 1.0e-9f);
+    float r_dc2 = min((dc_loc * dc_loc) / max(dc2, 1.0f), 4.0f);
+    float r_dc4 = r_dc2 * r_dc2;
+    float s_vd = sqrt(max(0.5f * (z0 * z0 + z1 * z1 + d0 * d0 + d1 * d1), 0.0f));
+    float s_leith = dc_loc * sqrt(max(cz * cz + gd * gd, 0.0f));
+    float nu4_dyn = (f_p1.x * s_vd + f_p1.y * s_leith) * r_dc4;
+    float nu4_eff_nd = clamp(max(f_p0.y, nu4_dyn), 0.0f, f_p0.z);
+    lap2_nd_out[gid] = l2_nd;
+    lap2_nu4_out[gid] = nu4_eff_nd * l2_nd;
 }
 
 kernel void ogcm_eta_edge_wet(
@@ -15631,6 +15687,49 @@ def run_ogcm_vec_lap_wet_metal(
         div_c, zeta_v, wet_ef.contiguous(), lap, [nzo, nc, nv, ne], threads=te256, group_size=gs256,
     )
     return lap
+
+
+def run_ogcm_vec_lap_dyn_nu4_wet_metal(
+    lib: Any,
+    mc: dict[str, Any],
+    u_edge: torch.Tensor,
+    wet_cf: torch.Tensor,
+    wet_vf_int: torch.Tensor,
+    wet_ef: torch.Tensor,
+    dc2: float,
+    nu4_munk_nd: float,
+    nu4_max_nd: float,
+    c_smag: float,
+    c_leith: float,
+    div_buf: torch.Tensor | None = None,
+    zeta_buf: torch.Tensor | None = None,
+    lap_out: torch.Tensor | None = None,
+    lap_nu4_out: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Coalesced wet-skipping free-slip 3D OGCM vector Laplacian with dynamic Smagorinsky+Leith nu4."""
+    nzo, ne = u_edge.shape
+    nc = int(mc["n_cells"])
+    nv = int(mc["n_verts"])
+    dev = u_edge.device
+    div_c = div_buf if div_buf is not None else torch.empty((nzo, nc), device=dev, dtype=torch.float32)
+    zeta_v = zeta_buf if zeta_buf is not None else torch.empty((nzo, nv), device=dev, dtype=torch.float32)
+    lap = lap_out if lap_out is not None else torch.empty((nzo, ne), device=dev, dtype=torch.float32)
+    lap_nu4 = lap_nu4_out if lap_nu4_out is not None else torch.empty((nzo, ne), device=dev, dtype=torch.float32)
+    u_c = u_edge.contiguous()
+    tc256, gs256 = _launch_1d_256(nzo * nc)
+    tv256, _ = _launch_1d_256(nzo * nv)
+    te256, _ = _launch_1d_256(nzo * ne)
+    lib.ogcm_div_cell_wet(mc["eoc"], mc["div_w"], u_c, wet_cf.contiguous(), div_c, [nzo, nc, ne, 0], threads=tc256, group_size=gs256)
+    lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf_int.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=tv256, group_size=gs256)
+    lib.ogcm_vec_lap_edge_dyn_nu4_wet(
+        mc["c0"], mc["c1"], mc["v0"], mc["v1"], mc["inv_dc"], mc["inv_dv"],
+        div_c, zeta_v, wet_ef.contiguous(), lap, lap_nu4,
+        [nzo, nc, nv, ne],
+        [float(dc2), float(nu4_munk_nd), float(nu4_max_nd), 0.0],
+        [float(c_smag), float(c_leith), 0.0, 0.0],
+        threads=te256, group_size=gs256,
+    )
+    return lap, lap_nu4
 
 
 def run_ogcm_trisk_coriolis_wet_metal(

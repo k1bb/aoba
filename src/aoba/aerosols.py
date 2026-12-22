@@ -133,6 +133,12 @@ class NaturalAerosolState:
     emis_soa_kgm2s: torch.Tensor | None = None  # Biogenic forest BVOC -> SOA mass flux [kg m^-2 s^-1]
     dep_bc_kgm2s: torch.Tensor | None = None    # Total BC wet+dry deposition flux to surface [kg m^-2 s^-1]
     f_bc_phil: torch.Tensor | None = None       # Hydrophilic aged BC mass fraction [Nz, N_cells] [0..1]
+    # Optional MAM4 four-mode two-moment modal aerosol tensors (None when enable_mam4_aerosols=False)
+    mam4_num: torch.Tensor | None = None        # [4, Nz, N_cells] mode particle number [# kg_air^-1]
+    mam4_q_spec: torch.Tensor | None = None     # [4, 6, Nz, N_cells] species mass mixing ratio [kg kg_air^-1]
+    mam4_h2so4_gas: torch.Tensor | None = None  # [Nz, N_cells] gas-phase H2SO4 (SO4-equiv) [kg kg_air^-1]
+    mam4_aged_frac: torch.Tensor | None = None  # [Nz, N_cells] Mode-3 -> Mode-0 aged fraction per step [-]
+    mam4_inp_dust_3d: torch.Tensor | None = None  # [Nz, N_cells] sulfate-aged dust INP factor [-]
 
 
 def init_natural_aerosol_state(
@@ -140,11 +146,12 @@ def init_natural_aerosol_state(
     n_cells: int,
     device: torch.device,
     dtype: torch.dtype = torch.float32,
+    enable_mam4_aerosols: bool = False,
 ) -> NaturalAerosolState:
     """Initialize zero/clean 3D natural aerosol state."""
     z3 = torch.zeros((nz, n_cells), device=device, dtype=dtype)
     z2 = torch.zeros(n_cells, device=device, dtype=dtype)
-    return NaturalAerosolState(
+    state = NaturalAerosolState(
         q_ss=z3.clone(),
         q_so4=z3.clone(),
         q_bc=z3.clone(),
@@ -162,6 +169,9 @@ def init_natural_aerosol_state(
         dep_bc_kgm2s=z2.clone(),
         f_bc_phil=torch.zeros_like(z3),
     )
+    if enable_mam4_aerosols:
+        init_mam4_fields(state, nz=nz, n_cells=n_cells, device=device, dtype=dtype)
+    return state
 
 
 _ARG00_MODE_CONSTS_CACHE: dict[tuple[str, int, bool, int], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
@@ -564,8 +574,75 @@ def step_natural_aerosols_column(
     pres_3d: torch.Tensor | None = None,
     q_dust_3d: torch.Tensor | None = None,
     w_eff: float | torch.Tensor = 0.4,
+    enable_mam4_aerosols: bool = False,
 ) -> None:
     """Advance natural + optional anthropogenic aerosol columns (emission, plume, PBL mixing, settling, washout) & AOD/CCN."""
+    if enable_mam4_aerosols:
+        if enable_natural_sources:
+            emis_ss_m, emis_so4_m = compute_seasalt_and_dms_emissions(
+                surf_type, sst_k, u10_ms, f_seaice, chl_sfc_mg_m3=chl_sfc_mg_m3
+            )
+        else:
+            emis_ss_m = torch.zeros_like(u10_ms)
+            emis_so4_m = torch.zeros_like(u10_ms)
+        if anthro_so4_kg_m2s is not None:
+            emis_so4_m = emis_so4_m + torch.clamp(anthro_so4_kg_m2s, min=0.0)
+        emis_bc_m = (
+            torch.clamp(fire_bc_kg_m2s, min=0.0)
+            if (enable_natural_sources and fire_bc_kg_m2s is not None)
+            else torch.zeros_like(emis_ss_m)
+        )
+        if anthro_bc_kg_m2s is not None:
+            emis_bc_m = emis_bc_m + torch.clamp(anthro_bc_kg_m2s, min=0.0)
+        emis_oc_m = (
+            torch.clamp(fire_oc_kg_m2s, min=0.0)
+            if (enable_natural_sources and fire_oc_kg_m2s is not None)
+            else torch.zeros_like(emis_ss_m)
+        )
+        if anthro_oc_kg_m2s is not None:
+            emis_oc_m = emis_oc_m + torch.clamp(anthro_oc_kg_m2s, min=0.0)
+        if enable_natural_sources and soa_oc_kg_m2s is not None:
+            emis_soa_m = torch.clamp(soa_oc_kg_m2s, min=0.0)
+        else:
+            emis_soa_m = torch.zeros_like(emis_ss_m)
+        aero.emis_ss_kgm2s = emis_ss_m
+        aero.emis_so4_kgm2s = emis_so4_m
+        aero.emis_soa_kgm2s = emis_soa_m
+        nz_m, nc_m = int(rho_d.shape[0]), int(rho_d.shape[1])
+        ensure_mam4_state(aero, nz=nz_m, n_cells=nc_m, device=rho_d.device, dtype=rho_d.dtype)
+        t_m = temp_3d if temp_3d is not None else torch.full_like(rho_d, 280.0)
+        p_m = (
+            pres_3d
+            if pres_3d is not None
+            else torch.clamp(rho_d * float(C.R_D) * t_m, min=100.0, max=120000.0)
+        )
+        rh_m = rh_3d if rh_3d is not None else torch.full_like(rho_d, 0.5)
+        q_v_m = torch.zeros_like(rho_d)
+        f_ocn_m = (surf_type == SURF_OCEAN).to(rho_d.dtype)
+        step_mam4_microphysics_column(
+            aero,
+            rho_d=rho_d,
+            dz_c=dz_c,
+            temp_k=t_m,
+            pres_pa=p_m,
+            q_v=q_v_m,
+            rh=rh_m,
+            precip_rate_kgm2s=precip_rate,
+            u10_sfc=u10_ms,
+            f_ocean=f_ocn_m,
+            f_ice=f_seaice,
+            dt=dt,
+            emis_bc_kgm2s=emis_bc_m,
+            emis_oc_kgm2s=emis_oc_m,
+            emis_so2_kgm2s=emis_so4_m,
+            emis_soa_kgm2s=emis_soa_m,
+            emis_ss_kgm2s=emis_ss_m,
+            q_dust_fine=(q_dust_3d * 0.35 if q_dust_3d is not None else None),
+            q_dust_coarse=(q_dust_3d * 0.65 if q_dust_3d is not None else None),
+            w_eff=w_eff,
+            close_mass_strict=True,
+        )
+        return
     if enable_natural_sources:
         emis_ss, emis_so4 = compute_seasalt_and_dms_emissions(
             surf_type, sst_k, u10_ms, f_seaice, chl_sfc_mg_m3=chl_sfc_mg_m3
@@ -826,3 +903,719 @@ def step_natural_aerosols_column(
     aero.ccn_aero_3d_m3 = ccn_3d_eff
     aero.ccn_aero_m3 = ccn_3d_eff[0]
     aero.inp_bc_3d = torch.clamp(aero.q_bc * 5.0e8, min=0.0, max=2.0)
+
+
+# ---------------------------------------------------------------------------
+# MAM4 Four-Mode Two-Moment Lognormal Modal Aerosols (Liu et al., 2012, 2016)
+# ---------------------------------------------------------------------------
+MAM4_SPECIES: tuple[str, ...] = ("so4", "bc", "poa", "soa", "ss", "dust")
+N_MAM4_MODES: int = 4
+N_MAM4_SPEC: int = 6
+
+MAM4_IDX_SO4: int = 0
+MAM4_IDX_BC: int = 1
+MAM4_IDX_POA: int = 2
+MAM4_IDX_SOA: int = 3
+MAM4_IDX_SS: int = 4
+MAM4_IDX_DUST: int = 5
+
+MAM4_MODE_ACCUM: int = 0      # Accumulation (internally mixed hydrophilic)
+MAM4_MODE_AITKEN: int = 1     # Aitken (nucleation / fresh condensation)
+MAM4_MODE_COARSE: int = 2     # Coarse (dust / sea salt / aged sulfate)
+MAM4_MODE_PRIMARY_C: int = 3  # Hydrophobic primary carbon (BC / POA + transient coating)
+
+# Fixed geometric std dev [-] & dry number-median diameter bounds [m] (Liu et al., 2012, 2016, Table 1)
+MAM4_SIGMA_G: tuple[float, ...] = (1.8, 1.6, 1.8, 1.8)
+MAM4_DG_REF_M: tuple[float, ...] = (0.11e-6, 0.026e-6, 2.0e-6, 0.080e-6)
+MAM4_DG_MIN_M: tuple[float, ...] = (0.0535e-6, 0.0087e-6, 1.0e-6, 0.010e-6)
+MAM4_DG_MAX_M: tuple[float, ...] = (0.44e-6, 0.052e-6, 4.0e-6, 0.30e-6)
+
+# Species dry particle densities [kg m^-3] (Liu et al., 2012, 2016)
+MAM4_RHO_SPEC: tuple[float, ...] = (1770.0, 1700.0, 1000.0, 1000.0, 1900.0, 2600.0)
+# Species hygroscopicities kappa [-] (Petters & Kreidenweis, 2007; Liu et al., 2012, 2016)
+MAM4_KAPPA_SPEC: tuple[float, ...] = (0.507, 1.0e-10, 1.0e-10, 0.14, 1.16, 0.068)
+MAM4_KAPPA_POA_AGED: float = 0.10
+
+# Surface dry deposition velocities [m s^-1] and wet scavenging coeffs [m^2 kg^-1]
+# Hydrophobic Mode 3 experiences markedly weaker wet scavenging than hydrophilic Modes 0/1/2.
+MAM4_V_DRY_MS: tuple[float, ...] = (0.0008, 0.0005, 0.0060, 0.0006)
+MAM4_ALPHA_WET: tuple[float, ...] = (0.38, 0.22, 0.50, 0.06)
+
+# Sea-salt emission mass split across Modes (Accum, Aitken, Coarse) (Liu et al., 2012)
+MAM4_SS_EMIS_FRAC: tuple[float, float, float] = (0.135, 0.005, 0.860)
+
+# 8-monolayer sulfate/SOA coating aging parameters (Liu et al., 2016, GMD, Sec. 2.1)
+MAM4_AGING_N_CRIT: float = 8.0
+MAM4_MONO_THICK_M: float = 4.76e-10         # H2SO4/SO4 monolayer thickness [m]
+MAM4_AGING_TAU_FAST_S: float = 6.0 * 3600.0 # Fast-coating transfer timescale [s]
+MAM4_AGING_TAU_SLOW_S: float = 5.0 * C.SECONDS_PER_DAY  # Slow background aging timescale [s]
+
+# Nucleation critical cluster effective diameter in Aitken mode [m]
+MAM4_DNUC_M: float = 0.015e-6
+MAM4_AVOGADRO: float = 6.02214076e23
+MAM4_K_BOLTZ: float = 1.380649e-23
+MAM4_R_GAS: float = 8.314462618
+MAM4_MOLAR_H2SO4_KG: float = 0.09808
+MAM4_MOLAR_AIR_KG_MOL: float = 0.02897
+
+
+def _mam4_mode_consts(device: torch.device, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+    """Construct mode & species constant tensors on the target device/dtype."""
+    import math
+
+    sig = MAM4_SIGMA_G
+    ln_s = [math.log(s) for s in sig]
+    f_v = [(math.pi / 6.0) * math.exp(4.5 * l * l) for l in ln_s]
+    exp_05 = [math.exp(0.5 * l * l) for l in ln_s]
+    exp_20 = [math.exp(2.0 * l * l) for l in ln_s]
+    exp_175 = [math.exp(1.75 * l * l) for l in ln_s]
+    exp_25 = [0.5 * math.exp(2.5 * l * l) for l in ln_s]
+    f2_arg = [1.0 + 0.25 * l for l in ln_s]
+    # Consistent with _get_arg00_mode_consts: u_i = ln(S_mi / S_max) / ((3 / sqrt(2)) * ln(sigma_g))
+    inv_sig_den_arg = [1.0 / ((3.0 / math.sqrt(2.0)) * l) for l in ln_s]
+
+    kappa_mode_spec = torch.tensor(
+        [list(MAM4_KAPPA_SPEC) for _ in range(N_MAM4_MODES)], device=device, dtype=dtype
+    )
+    # Liu et al. (2016): aged accumulation-mode POA is moderately hydrophilic (kappa = 0.10)
+    kappa_mode_spec[MAM4_MODE_ACCUM, MAM4_IDX_POA] = MAM4_KAPPA_POA_AGED
+    rho_spec = torch.tensor(MAM4_RHO_SPEC, device=device, dtype=dtype)
+    dg_ref = torch.tensor(MAM4_DG_REF_M, device=device, dtype=dtype)
+    # Mode reference effective particle densities [kg m^-3] when empty
+    rho_mode_ref = torch.tensor([1600.0, 1700.0, 2300.0, 1300.0], device=device, dtype=dtype)
+    return {
+        "ln_s": torch.tensor(ln_s, device=device, dtype=dtype),
+        "f_v": torch.tensor(f_v, device=device, dtype=dtype),
+        "exp_05": torch.tensor(exp_05, device=device, dtype=dtype),
+        "exp_20": torch.tensor(exp_20, device=device, dtype=dtype),
+        "exp_175": torch.tensor(exp_175, device=device, dtype=dtype),
+        "f1_arg": torch.tensor(exp_25, device=device, dtype=dtype),
+        "f2_arg": torch.tensor(f2_arg, device=device, dtype=dtype),
+        "inv_sig_den": torch.tensor(inv_sig_den_arg, device=device, dtype=dtype),
+        "dg_ref": dg_ref,
+        "dg_min": torch.tensor(MAM4_DG_MIN_M, device=device, dtype=dtype),
+        "dg_max": torch.tensor(MAM4_DG_MAX_M, device=device, dtype=dtype),
+        "rho_spec": rho_spec,
+        "inv_rho_spec": 1.0 / rho_spec,
+        "kappa_ms": kappa_mode_spec,
+        "rho_mode_ref": rho_mode_ref,
+        "v_dry": torch.tensor(MAM4_V_DRY_MS, device=device, dtype=dtype),
+        "alpha_wet": torch.tensor(MAM4_ALPHA_WET, device=device, dtype=dtype),
+    }
+
+
+def init_mam4_fields(
+    state: NaturalAerosolState,
+    nz: int,
+    n_cells: int,
+    device: torch.device,
+    dtype: torch.dtype = torch.float32,
+) -> NaturalAerosolState:
+    """Allocate zero-initialized MAM4 modal aerosol tensors `[..., Nz, N_cells]` on `state`."""
+    state.mam4_num = torch.zeros((N_MAM4_MODES, nz, n_cells), device=device, dtype=dtype)
+    state.mam4_q_spec = torch.zeros((N_MAM4_MODES, N_MAM4_SPEC, nz, n_cells), device=device, dtype=dtype)
+    state.mam4_h2so4_gas = torch.zeros((nz, n_cells), device=device, dtype=dtype)
+    state.mam4_aged_frac = torch.zeros((nz, n_cells), device=device, dtype=dtype)
+    state.mam4_inp_dust_3d = torch.ones((nz, n_cells), device=device, dtype=dtype)
+    return state
+
+
+def ensure_mam4_state(
+    state: NaturalAerosolState,
+    nz: int | None = None,
+    n_cells: int | None = None,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
+) -> NaturalAerosolState:
+    """Ensure `state.mam4_*` fields are allocated with shape `[..., Nz, N_cells]`."""
+    nz_t = int(nz if nz is not None else state.q_so4.shape[0])
+    nc_t = int(n_cells if n_cells is not None else state.q_so4.shape[1])
+    dev_t = device if device is not None else state.q_so4.device
+    dt_t = dtype if dtype is not None else state.q_so4.dtype
+    if (
+        state.mam4_num is None
+        or state.mam4_q_spec is None
+        or state.mam4_h2so4_gas is None
+        or state.mam4_aged_frac is None
+        or state.mam4_inp_dust_3d is None
+    ):
+        init_mam4_fields(state, nz=nz_t, n_cells=nc_t, device=dev_t, dtype=dt_t)
+    return state
+
+
+def compute_mam4_mode_diameters(
+    mam4_num: torch.Tensor,
+    mam4_q_spec: torch.Tensor,
+) -> torch.Tensor:
+    """Compute MAM4 dry number-median diameters `D_g` [m] with shape `[4, Nz, N_cells]`.
+
+    Uses `D_g = (V_dry / (N * (pi/6) * exp(4.5 ln^2 sigma_g)))^(1/3)`, clamped to
+    physical mode bounds from Liu et al. (2012, 2016, Table 1).
+    """
+    mc = _mam4_mode_consts(mam4_q_spec.device, mam4_q_spec.dtype)
+    inv_rho = mc["inv_rho_spec"].view(1, N_MAM4_SPEC, 1, 1)
+    q_pos = torch.clamp(mam4_q_spec, min=0.0)
+    vol_m = (q_pos * inv_rho).sum(dim=1)  # [4, Nz, N_cells]
+    n_pos = torch.clamp(mam4_num, min=0.0)
+    f_v = mc["f_v"].view(N_MAM4_MODES, 1, 1)
+    dg_ref = mc["dg_ref"].view(N_MAM4_MODES, 1, 1)
+    dg_min = mc["dg_min"].view(N_MAM4_MODES, 1, 1)
+    dg_max = mc["dg_max"].view(N_MAM4_MODES, 1, 1)
+    valid = (n_pos > 1.0e-12) & (vol_m > 1.0e-36)
+    safe_n = torch.where(valid, n_pos, torch.ones_like(n_pos))
+    safe_v = torch.where(valid, vol_m, torch.ones_like(vol_m))
+    dg_raw = torch.pow(safe_v / (safe_n * f_v), 1.0 / 3.0)
+    dg = torch.where(valid, dg_raw, dg_ref)
+    return torch.clamp(dg, min=dg_min, max=dg_max)
+
+
+def _cunningham_slip(dp_m: torch.Tensor, lambda_air_m: torch.Tensor) -> torch.Tensor:
+    """Cunningham slip correction factor `C_c(D_p, lambda_a)` (Seinfeld & Pandis, 2016, Eq. 9.34)."""
+    kn = (2.0 * lambda_air_m) / torch.clamp(dp_m, min=1.0e-10)
+    dp_over_lam = torch.clamp(dp_m / torch.clamp(lambda_air_m, min=1.0e-12), min=0.0, max=200.0)
+    return 1.0 + kn * (1.257 + 0.40 * torch.exp(-0.55 * dp_over_lam))
+
+
+def _broadcast_col_2d(val: torch.Tensor | None, nz: int, n_cells: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Normalize optional 1D `[N_cells]` or scalar tensor into `[N_cells]` on target device/dtype."""
+    if val is None:
+        return torch.zeros(n_cells, device=device, dtype=dtype)
+    t = val.to(device=device, dtype=dtype)
+    if t.ndim == 0:
+        return t.expand(n_cells).clone()
+    if t.ndim == 2 and t.shape[0] == 1:
+        return t[0]
+    if t.ndim == 2 and t.shape[0] == nz:
+        return t[0]
+    return t.reshape(n_cells)
+
+
+def _compute_mam4_arg00_ccn_3d(
+    rho_d: torch.Tensor,
+    num_m: torch.Tensor,
+    q_spec: torch.Tensor,
+    dg_m: torch.Tensor,
+    temp_k: torch.Tensor,
+    pres_pa: torch.Tensor,
+    w_eff: float | torch.Tensor,
+    mc: dict[str, torch.Tensor],
+    max_ccn_m3: float = 5.0e9,
+) -> torch.Tensor:
+    """Multi-mode Abdul-Razzak & Ghan (2000) Köhler CCN activation `[Nz, N_cells]` from MAM4 state."""
+    import math
+
+    dtype = q_spec.dtype
+    inv_rho = mc["inv_rho_spec"].view(1, N_MAM4_SPEC, 1, 1)
+    vol_ms = torch.clamp(q_spec, min=0.0) * inv_rho  # [4, 6, Nz, N_cells]
+    vol_m = vol_ms.sum(dim=1)                        # [4, Nz, N_cells]
+    kappa_ms = mc["kappa_ms"].view(N_MAM4_MODES, N_MAM4_SPEC, 1, 1)
+    kappa_m = torch.where(
+        vol_m > 1.0e-36,
+        (vol_ms * kappa_ms).sum(dim=1) / torch.clamp(vol_m, min=1.0e-36),
+        torch.full_like(vol_m, 1.0e-10),
+    )
+    kappa_m = torch.clamp(kappa_m, min=1.0e-10, max=2.0)
+
+    rho_a = torch.clamp(rho_d, min=0.02)
+    t_c = torch.clamp(temp_k, min=200.0, max=340.0)
+    p_c = torch.clamp(pres_pa, min=5000.0, max=120000.0)
+    w_t = (
+        torch.clamp(w_eff.to(device=q_spec.device, dtype=dtype), min=0.05, max=20.0)
+        if isinstance(w_eff, torch.Tensor)
+        else torch.full_like(rho_a, max(float(w_eff), 0.05))
+    )
+    tc_c = t_c - float(C.T_FREEZE)
+    es = 611.2 * torch.exp(torch.clamp(17.67 * tc_c / torch.clamp(t_c - 29.65, min=20.0), min=-30.0, max=10.0))
+    r_v = float(C.R_D / C.EPS_WATER)
+    rho_w = 1000.0
+    a_kel = (2.0 * 0.075) / (rho_w * r_v * t_c)
+    dv = 2.11e-5 * torch.pow(t_c / float(C.T_FREEZE), 1.94) * (101325.0 / p_c)
+    ka = 2.4e-2 + 7.5e-5 * tc_c
+    g_grow = 1.0 / (
+        (rho_w * r_v * t_c) / torch.clamp(es * dv, min=1.0e-12)
+        + (float(C.L_V0) * rho_w / (ka * t_c)) * ((float(C.L_V0) / (r_v * t_c)) - 1.0)
+    )
+    alpha_w = torch.clamp(
+        (float(C.GRAVITY) * float(C.L_V0) / (float(C.CP_D) * r_v * t_c * t_c) - float(C.GRAVITY) / (float(C.R_D) * t_c))
+        * w_t,
+        min=1.0e-8,
+    )
+    gamma_arg = (
+        (p_c / torch.clamp(float(C.EPS_WATER) * es, min=1.0e-6))
+        + (float(C.L_V0) ** 2) / (float(C.CP_D) * r_v * t_c * t_c)
+    ) / rho_a
+
+    aw_over_g = alpha_w / torch.clamp(g_grow, min=1.0e-15)
+    zeta = (2.0 / 3.0) * a_kel * torch.sqrt(aw_over_g)
+    eta_num = torch.pow(aw_over_g, 1.5) / (2.0 * math.pi * rho_w * gamma_arg)
+
+    n_i = torch.clamp(rho_d.unsqueeze(0) * num_m, min=0.0)  # [# m^-3]
+    rg_m = torch.clamp(0.5 * dg_m, min=1.0e-9)              # dry number-median radius [m]
+    sm_i = (2.0 / torch.sqrt(kappa_m)) * torch.pow(a_kel.unsqueeze(0) / (3.0 * rg_m), 1.5)
+    sm_sq = torch.clamp(sm_i * sm_i, min=1.0e-12)
+    eta_i = eta_num.unsqueeze(0) / torch.clamp(n_i, min=1.0e-3)
+    zeta_u = zeta.unsqueeze(0)
+    f1_v = mc["f1_arg"].view(N_MAM4_MODES, 1, 1)
+    f2_v = mc["f2_arg"].view(N_MAM4_MODES, 1, 1)
+    inv_sig_den = mc["inv_sig_den"].view(N_MAM4_MODES, 1, 1)
+
+    active_m = (n_i > 1.0) & (kappa_m > 1.0e-4)
+    term_i = (f1_v * torch.pow(zeta_u / eta_i, 1.5) + f2_v * torch.pow(sm_sq / (eta_i + 3.0 * zeta_u), 0.75)) / sm_sq
+    inv_smax2 = torch.where(active_m, term_i, torch.zeros_like(term_i)).sum(dim=0)
+    has_any = inv_smax2 > 1.0e-6
+    s_max = torch.where(has_any, torch.rsqrt(torch.clamp(inv_smax2, min=1.0e-6)), torch.full_like(inv_smax2, 1.0e-6))
+    u_i = torch.log(torch.clamp(sm_i / torch.clamp(s_max.unsqueeze(0), min=1.0e-8), min=1.0e-4, max=1.0e4)) * inv_sig_den
+    frac_i = 0.5 * torch.erfc(u_i)
+    n_act = torch.where(has_any.unsqueeze(0) & active_m, n_i * frac_i, torch.zeros_like(n_i)).sum(dim=0)
+    return torch.clamp(n_act, min=0.0, max=max_ccn_m3)
+
+
+def step_mam4_microphysics_column(
+    state: NaturalAerosolState,
+    *,
+    rho_d: torch.Tensor,
+    dz_c: torch.Tensor,
+    temp_k: torch.Tensor,
+    pres_pa: torch.Tensor,
+    q_v: torch.Tensor,
+    rh: torch.Tensor,
+    precip_rate_kgm2s: torch.Tensor,
+    u10_sfc: torch.Tensor,
+    f_ocean: torch.Tensor,
+    f_ice: torch.Tensor,
+    dt: float,
+    emis_bc_kgm2s: torch.Tensor | None = None,
+    emis_oc_kgm2s: torch.Tensor | None = None,
+    emis_so2_kgm2s: torch.Tensor | None = None,
+    emis_soa_kgm2s: torch.Tensor | None = None,
+    emis_ss_kgm2s: torch.Tensor | None = None,
+    emis_dust_fine_kgm2s: torch.Tensor | None = None,
+    emis_dust_coarse_kgm2s: torch.Tensor | None = None,
+    dms_conc_scale: float | torch.Tensor | None = None,
+    q_dust_fine: torch.Tensor | None = None,
+    q_dust_coarse: torch.Tensor | None = None,
+    w_eff: float | torch.Tensor = 0.4,
+    enable_settling: bool = True,
+    enable_wet_scavenging: bool = True,
+    close_mass_strict: bool = True,
+) -> dict[str, torch.Tensor]:
+    """Advance MAM4 four-mode two-moment lognormal aerosols (Liu et al., 2012, 2016).
+
+    Processes executed in exact exponential / Patankar / analytic form (zero explicit Forward Euler
+    on stiff operators, zero Python loops over grid cells):
+    1. Surface emissions into exact modes (BC/POA -> Mode 3 hydrophobic; SO2/DMS -> H2SO4(g);
+       SOA -> surface-area-weighted Modes 0/1/3; sea salt -> Modes 0/1/2; dust -> Modes 0/2).
+    2. Binary H2SO4-H2O nucleation into Aitken Mode 1 (mass + number).
+    3. Fuchs-Sutugin surface-area-weighted H2SO4 condensation across Modes 0..3 (exact closure).
+    4. Brownian coagulation (analytic Riccati intramodal number loss + Aitken -> Accumulation transfer).
+    5. 8-monolayer sulfate/SOA coating aging of hydrophobic Mode 3 -> hydrophilic Mode 0 (Liu et al., 2016).
+    6. Size-dependent Stokes-Cunningham implicit settling & hygroscopicity-aware wet scavenging.
+    7. Synchronization of bulk `q_*`, `f_bc_phil`, 550 nm `aod_*`, multi-mode ARG00 `ccn_aero_*`,
+       sulfate-aged dust INP factor `mam4_inp_dust_3d`, and deposition fluxes.
+
+    AOBA Formulation Sec. 10.4 (MAM4 Modal Aerosol Upgrade).
+    """
+    import math
+
+    from aoba.microphysics import compute_sulfate_aged_dust_inp_factor
+
+    nz, n_cells = int(rho_d.shape[0]), int(rho_d.shape[1])
+    ensure_mam4_state(state, nz=nz, n_cells=n_cells, device=rho_d.device, dtype=rho_d.dtype)
+    assert state.mam4_num is not None
+    assert state.mam4_q_spec is not None
+    assert state.mam4_h2so4_gas is not None
+
+    # Operate in the modal state's dtype so float64 box tests achieve < 1e-12 closure
+    work_dtype = state.mam4_q_spec.dtype
+    dev = state.mam4_q_spec.device
+    dt_f = max(float(dt), 0.0)
+    mc = _mam4_mode_consts(dev, work_dtype)
+
+    num_m = torch.clamp(state.mam4_num.to(device=dev, dtype=work_dtype), min=0.0).clone()
+    q_spec = torch.clamp(state.mam4_q_spec.to(device=dev, dtype=work_dtype), min=0.0).clone()
+    h2so4 = torch.clamp(state.mam4_h2so4_gas.to(device=dev, dtype=work_dtype), min=0.0).clone()
+
+    rho_w = torch.clamp(rho_d.to(device=dev, dtype=work_dtype), min=1.0e-6)
+    dz_w = torch.clamp(dz_c.to(device=dev, dtype=work_dtype), min=1.0e-3)
+    if dz_w.ndim == 1:
+        dz_w = dz_w.unsqueeze(1).expand(nz, n_cells)
+    m_k = torch.clamp(rho_w * dz_w, min=1.0e-6)  # [Nz, N_cells]
+    t_w = torch.clamp(temp_k.to(device=dev, dtype=work_dtype), min=150.0, max=360.0)
+    p_w = torch.clamp(pres_pa.to(device=dev, dtype=work_dtype), min=100.0, max=1.5e5)
+    rh_w = torch.clamp(rh.to(device=dev, dtype=work_dtype), min=0.0, max=1.0)
+    _ = q_v
+
+    precip_2d = torch.clamp(_broadcast_col_2d(precip_rate_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    u10_2d = torch.clamp(_broadcast_col_2d(u10_sfc, nz, n_cells, dev, work_dtype), min=0.0, max=40.0)
+    f_ocn_2d = torch.clamp(_broadcast_col_2d(f_ocean, nz, n_cells, dev, work_dtype), min=0.0, max=1.0)
+    f_ice_2d = torch.clamp(_broadcast_col_2d(f_ice, nz, n_cells, dev, work_dtype), min=0.0, max=1.0)
+    open_ocn = f_ocn_2d * (1.0 - f_ice_2d)
+
+    # ------------------------------------------------------------------
+    # 1. Surface emissions into exact modes
+    # ------------------------------------------------------------------
+    e_bc = torch.clamp(_broadcast_col_2d(emis_bc_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    e_poa = torch.clamp(_broadcast_col_2d(emis_oc_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    e_so2 = torch.clamp(_broadcast_col_2d(emis_so2_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    e_soa = torch.clamp(_broadcast_col_2d(emis_soa_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    e_df = torch.clamp(_broadcast_col_2d(emis_dust_fine_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    e_dc = torch.clamp(_broadcast_col_2d(emis_dust_coarse_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+
+    if emis_ss_kgm2s is not None:
+        e_ss = torch.clamp(_broadcast_col_2d(emis_ss_kgm2s, nz, n_cells, dev, work_dtype), min=0.0)
+    else:
+        tc_sfc = torch.clamp(t_w[0] - 273.15, min=-2.0, max=35.0)
+        f_sst = torch.clamp(0.3 + tc_sfc * (0.1 + tc_sfc * (-0.0076 + 0.00021 * tc_sfc)), min=0.1, max=4.0)
+        # Zero wind gives strictly zero emission in standalone/box mode (no hidden gustiness floor)
+        e_ss = open_ocn * SEASALT_C0 * f_sst * torch.pow(u10_2d, 3.41)
+
+    if dms_conc_scale is not None:
+        tc_sfc = torch.clamp(t_w[0] - 273.15, min=-2.0, max=35.0)
+        sc_dms = DMS_SC_A + tc_sfc * (DMS_SC_B + tc_sfc * (DMS_SC_C + tc_sfc * (DMS_SC_D + tc_sfc * DMS_SC_E)))
+        kw_dms = DMS_KW_COEFF * (u10_2d * u10_2d) * torch.sqrt(660.0 / torch.clamp(sc_dms, min=50.0))
+        dms_base_nm = 2.4 + 1.8 * torch.exp(-((tc_sfc - 10.0) / 12.0) ** 2) + 3.8 * torch.exp(-((tc_sfc - 2.0) / 8.0) ** 2)
+        dms_scale = (
+            torch.clamp(dms_conc_scale.to(device=dev, dtype=work_dtype), min=0.0)
+            if isinstance(dms_conc_scale, torch.Tensor)
+            else max(float(dms_conc_scale), 0.0)
+        )
+        e_dms_so4 = open_ocn * (dms_base_nm * dms_scale * 1.0e-6) * kw_dms * DMS_TO_SO4_YIELD * M_SO4_KG_MOL
+        e_so2 = e_so2 + e_dms_so4
+
+    # Single-particle reference masses [kg] for emission number calculations
+    f_v_host = mc["f_v"]
+    dg_ref_host = mc["dg_ref"]
+    rho_s_host = mc["rho_spec"]
+
+    def _m_part_ref(mode: int, spec: int) -> torch.Tensor:
+        return rho_s_host[spec] * f_v_host[mode] * (dg_ref_host[mode] ** 3)
+
+    inv_mk0 = dt_f / m_k[0]
+    if dt_f > 0.0:
+        # Primary BC & POA -> Mode 3 (hydrophobic)
+        dq_bc_e = e_bc * inv_mk0
+        dq_poa_e = e_poa * inv_mk0
+        q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_BC, 0] = q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_BC, 0] + dq_bc_e
+        q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_POA, 0] = q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_POA, 0] + dq_poa_e
+        num_m[MAM4_MODE_PRIMARY_C, 0] = (
+            num_m[MAM4_MODE_PRIMARY_C, 0]
+            + dq_bc_e / _m_part_ref(MAM4_MODE_PRIMARY_C, MAM4_IDX_BC)
+            + dq_poa_e / _m_part_ref(MAM4_MODE_PRIMARY_C, MAM4_IDX_POA)
+        )
+        # SO2 / DMS -> gas-phase H2SO4 (SO4-equivalent mass)
+        h2so4[0] = h2so4[0] + e_so2 * inv_mk0
+        # Sea salt -> Modes (0, 1, 2)
+        dq_ss_tot = e_ss * inv_mk0
+        for mode_idx, frac in zip((MAM4_MODE_ACCUM, MAM4_MODE_AITKEN, MAM4_MODE_COARSE), MAM4_SS_EMIS_FRAC):
+            dq_m = dq_ss_tot * frac
+            q_spec[mode_idx, MAM4_IDX_SS, 0] = q_spec[mode_idx, MAM4_IDX_SS, 0] + dq_m
+            num_m[mode_idx, 0] = num_m[mode_idx, 0] + dq_m / _m_part_ref(mode_idx, MAM4_IDX_SS)
+        # Dust fine -> Mode 0, Dust coarse -> Mode 2
+        dq_df = e_df * inv_mk0
+        dq_dc = e_dc * inv_mk0
+        q_spec[MAM4_MODE_ACCUM, MAM4_IDX_DUST, 0] = q_spec[MAM4_MODE_ACCUM, MAM4_IDX_DUST, 0] + dq_df
+        num_m[MAM4_MODE_ACCUM, 0] = num_m[MAM4_MODE_ACCUM, 0] + dq_df / _m_part_ref(MAM4_MODE_ACCUM, MAM4_IDX_DUST)
+        q_spec[MAM4_MODE_COARSE, MAM4_IDX_DUST, 0] = q_spec[MAM4_MODE_COARSE, MAM4_IDX_DUST, 0] + dq_dc
+        num_m[MAM4_MODE_COARSE, 0] = num_m[MAM4_MODE_COARSE, 0] + dq_dc / _m_part_ref(MAM4_MODE_COARSE, MAM4_IDX_DUST)
+
+    # ------------------------------------------------------------------
+    # 2 & 3. Mode diameters, Fuchs-Sutugin condensation & H2SO4-H2O nucleation
+    # ------------------------------------------------------------------
+    dg_m = compute_mam4_mode_diameters(num_m, q_spec)  # [4, Nz, N_cells]
+
+    # H2SO4 vapor diffusivity [m^2 s^-1], thermal speed [m s^-1], mean free path [m]
+    dv_h2so4 = 0.08e-4 * torch.pow(t_w / 273.15, 1.75) * (101325.0 / p_w)
+    c_th = torch.sqrt((8.0 * MAM4_R_GAS * t_w) / (math.pi * MAM4_MOLAR_H2SO4_KG))
+    lam_g = (3.0 * dv_h2so4) / torch.clamp(c_th, min=1.0)
+    ds_m = dg_m * mc["exp_20"].view(N_MAM4_MODES, 1, 1)  # surface-area-weighted diameter [m]
+    kn_g = (2.0 * lam_g.unsqueeze(0)) / torch.clamp(ds_m, min=1.0e-10)
+    alpha_acc = 0.65
+    beta_fs = (0.75 * alpha_acc * (1.0 + kn_g)) / (kn_g * kn_g + kn_g + 0.283 * kn_g * alpha_acc + 0.75 * alpha_acc)
+    # First-order condensation sink [s^-1] per mode
+    k_cond_m = (
+        2.0
+        * math.pi
+        * dv_h2so4.unsqueeze(0)
+        * rho_w.unsqueeze(0)
+        * torch.clamp(num_m, min=0.0)
+        * dg_m
+        * mc["exp_05"].view(N_MAM4_MODES, 1, 1)
+        * beta_fs
+    )  # [4, Nz, N_cells]
+    k_cond_tot = k_cond_m.sum(dim=0)
+
+    # Condense surface-emitted SOA across Modes (0, 1, 3) weighted by condensation sink
+    if dt_f > 0.0:
+        dq_soa_e = e_soa * inv_mk0  # [N_cells]
+        k0, k1, k3 = k_cond_m[MAM4_MODE_ACCUM, 0], k_cond_m[MAM4_MODE_AITKEN, 0], k_cond_m[MAM4_MODE_PRIMARY_C, 0]
+        k_soa_sum = k0 + k1 + k3
+        has_k = k_soa_sum > 1.0e-18
+        safe_k = torch.clamp(k_soa_sum, min=1.0e-18)
+        w0 = torch.where(has_k, k0 / safe_k, torch.full_like(k0, 0.70))
+        w1 = torch.where(has_k, k1 / safe_k, torch.full_like(k1, 0.15))
+        w3 = torch.where(has_k, torch.clamp(1.0 - w0 - w1, min=0.0), torch.full_like(k3, 0.15))
+        dq_s0 = dq_soa_e * w0
+        dq_s1 = dq_soa_e * w1
+        dq_s3 = dq_soa_e - dq_s0 - dq_s1
+        q_spec[MAM4_MODE_ACCUM, MAM4_IDX_SOA, 0] = q_spec[MAM4_MODE_ACCUM, MAM4_IDX_SOA, 0] + dq_s0
+        q_spec[MAM4_MODE_AITKEN, MAM4_IDX_SOA, 0] = q_spec[MAM4_MODE_AITKEN, MAM4_IDX_SOA, 0] + dq_s1
+        q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_SOA, 0] = q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_SOA, 0] + dq_s3
+        _ = w3
+
+    # Binary H2SO4-H2O nucleation rate (Vehkamäki et al., 2002 simplified parameterization):
+    # peaks in the cold upper troposphere (T < 265 K) while allowing condensation coating in the warm BL.
+    c_h2so4_cm3 = (rho_w * h2so4 * MAM4_AVOGADRO) / (M_SO4_KG_MOL * 1.0e6)
+    f_t_nuc = torch.exp(torch.clamp((265.0 - t_w) / 15.0, min=-4.0, max=4.0))
+    f_rh_nuc = torch.pow(torch.clamp(rh_w, min=0.05, max=1.0), 1.5)
+    c_ratio = torch.clamp(c_h2so4_cm3 / 1.0e7, min=0.0, max=1.0e3)
+    j_nuc_m3s = torch.where(
+        c_h2so4_cm3 > 1.0e5,
+        1.0e6 * f_t_nuc * f_rh_nuc * (c_ratio * c_ratio),  # [# m^-3 s^-1]
+        torch.zeros_like(c_h2so4_cm3),
+    )
+    m_crit_nuc = float(MAM4_RHO_SPEC[MAM4_IDX_SO4] * (math.pi / 6.0) * (MAM4_DNUC_M ** 3))
+    dm_h2so4_m3 = torch.clamp(rho_w * h2so4, min=0.0)
+    k_nuc = torch.where(
+        dm_h2so4_m3 > 1.0e-30,
+        torch.clamp((j_nuc_m3s * m_crit_nuc) / torch.clamp(dm_h2so4_m3, min=1.0e-30), min=0.0, max=5.0e-4),
+        torch.zeros_like(dm_h2so4_m3),
+    )
+
+    k_tot = k_cond_tot + k_nuc
+    dq_nuc_3d = torch.zeros_like(h2so4)
+    dq_cond_tot_3d = torch.zeros_like(h2so4)
+    if dt_f > 0.0:
+        has_sink = (k_tot > 1.0e-30) & (h2so4 > 0.0)
+        safe_ktot = torch.where(has_sink, k_tot, torch.ones_like(k_tot))
+        alpha_h2so4 = -torch.expm1(-torch.clamp(k_tot * dt_f, min=0.0, max=40.0))
+        dq_loss = torch.where(has_sink, h2so4 * alpha_h2so4, torch.zeros_like(h2so4))
+        h2so4 = torch.clamp(h2so4 - dq_loss, min=0.0)
+        dq_cond_m = dq_loss.unsqueeze(0) * (k_cond_m / safe_ktot.unsqueeze(0))
+        dq_nuc_3d = torch.clamp(dq_loss - dq_cond_m.sum(dim=0), min=0.0)
+        # Ensure exact sum == dq_loss even when k_nuc == 0
+        if close_mass_strict:
+            # Attribute any floating-point residual in dq_nuc_3d when k_nuc==0 to Accumulation mode
+            no_nuc = k_nuc <= 0.0
+            res_no_nuc = torch.where(no_nuc, dq_nuc_3d, torch.zeros_like(dq_nuc_3d))
+            dq_nuc_3d = torch.where(no_nuc, torch.zeros_like(dq_nuc_3d), dq_nuc_3d)
+            dq_cond_m[MAM4_MODE_ACCUM] = dq_cond_m[MAM4_MODE_ACCUM] + res_no_nuc
+        q_spec[:, MAM4_IDX_SO4] = q_spec[:, MAM4_IDX_SO4] + dq_cond_m
+        q_spec[MAM4_MODE_AITKEN, MAM4_IDX_SO4] = q_spec[MAM4_MODE_AITKEN, MAM4_IDX_SO4] + dq_nuc_3d
+        num_m[MAM4_MODE_AITKEN] = num_m[MAM4_MODE_AITKEN] + dq_nuc_3d / m_crit_nuc
+        dq_cond_tot_3d = dq_cond_m.sum(dim=0)
+
+    # ------------------------------------------------------------------
+    # 4. Brownian coagulation (analytic Riccati intramodal + Aitken -> Accum)
+    # ------------------------------------------------------------------
+    dg_m = compute_mam4_mode_diameters(num_m, q_spec)
+    # Sutherland dynamic air viscosity [kg m^-1 s^-1] & mean free path [m]
+    mu_air = 1.716e-5 * torch.pow(t_w / 273.15, 1.5) * (273.15 + 110.4) / (t_w + 110.4)
+    lam_air = (2.0 * mu_air) / torch.clamp(p_w * torch.sqrt((8.0 * MAM4_MOLAR_AIR_KG_MOL) / (math.pi * MAM4_R_GAS * t_w)), min=1.0e-12)
+    cc_m = _cunningham_slip(dg_m, lam_air.unsqueeze(0))
+    d_part = (MAM4_K_BOLTZ * t_w.unsqueeze(0) * cc_m) / (3.0 * math.pi * mu_air.unsqueeze(0) * torch.clamp(dg_m, min=1.0e-10))
+
+    if dt_f > 0.0:
+        # Intramodal coagulation: K_mm = 4 * pi * D_p * d_g * exp(ln^2(sigma_g)) -> exact Riccati
+        k_intra = 4.0 * math.pi * d_part * dg_m * torch.exp((mc["ln_s"] ** 2).view(N_MAM4_MODES, 1, 1))
+        num_m = num_m / (1.0 + k_intra * rho_w.unsqueeze(0) * num_m * dt_f)
+
+        # Intermodal Aitken (1) -> Accumulation (0): K_10 = 2 * pi * (D1 + D0) * (dg1 + dg0)
+        k_10 = (
+            2.0
+            * math.pi
+            * (d_part[MAM4_MODE_AITKEN] + d_part[MAM4_MODE_ACCUM])
+            * (dg_m[MAM4_MODE_AITKEN] + dg_m[MAM4_MODE_ACCUM])
+        )
+        rate_10 = k_10 * rho_w * num_m[MAM4_MODE_ACCUM]
+        alpha_10 = -torch.expm1(-torch.clamp(rate_10 * dt_f, min=0.0, max=40.0))
+        dn_10 = num_m[MAM4_MODE_AITKEN] * alpha_10
+        num_m[MAM4_MODE_AITKEN] = torch.clamp(num_m[MAM4_MODE_AITKEN] - dn_10, min=0.0)
+        for s_idx in (MAM4_IDX_SO4, MAM4_IDX_SOA, MAM4_IDX_SS):
+            dq_10 = q_spec[MAM4_MODE_AITKEN, s_idx] * alpha_10
+            q_spec[MAM4_MODE_AITKEN, s_idx] = torch.clamp(q_spec[MAM4_MODE_AITKEN, s_idx] - dq_10, min=0.0)
+            q_spec[MAM4_MODE_ACCUM, s_idx] = q_spec[MAM4_MODE_ACCUM, s_idx] + dq_10
+
+    # ------------------------------------------------------------------
+    # 5. 8-Monolayer sulfate/SOA coating aging: Mode 3 -> Mode 0 (Liu et al., 2016)
+    # ------------------------------------------------------------------
+    inv_rho = mc["inv_rho_spec"]
+    h_crit = MAM4_AGING_N_CRIT * MAM4_MONO_THICK_M
+    dp_3 = torch.clamp(dg_m[MAM4_MODE_PRIMARY_C], min=MAM4_DG_MIN_M[MAM4_MODE_PRIMARY_C])
+    u_shell = (2.0 * h_crit) / dp_3
+    # Exact overflow- and cancellation-free (1 + u)^3 - 1 = u*(3 + u*(3 + u))
+    r_v_crit = u_shell * (3.0 + u_shell * (3.0 + u_shell))
+    v_core = (
+        q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_BC] * inv_rho[MAM4_IDX_BC]
+        + q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_POA] * inv_rho[MAM4_IDX_POA]
+    )
+    v_coat = (
+        q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_SO4] * inv_rho[MAM4_IDX_SO4]
+        + q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_SOA] * inv_rho[MAM4_IDX_SOA]
+    )
+    # Include ambient gas-phase H2SO4 uptake potential on Mode-3 fraction via coating volume
+    v_req = v_core * r_v_crit
+    f_coat = torch.where(
+        v_core > 1.0e-36,
+        v_coat / torch.clamp(v_req, min=1.0e-36),
+        torch.zeros_like(v_core),
+    )
+    f_coat_cl = torch.clamp(f_coat, min=0.0, max=4.0)
+    k_age = (1.0 / MAM4_AGING_TAU_SLOW_S) + (1.0 / MAM4_AGING_TAU_FAST_S) * torch.clamp(f_coat, min=0.0, max=1.0)
+    alpha_age = (
+        -torch.expm1(-torch.clamp(k_age * dt_f, min=0.0, max=40.0))
+        if dt_f > 0.0
+        else torch.zeros_like(k_age)
+    )
+    dq_aged_bc_3d = q_spec[MAM4_MODE_PRIMARY_C, MAM4_IDX_BC] * alpha_age
+    if dt_f > 0.0:
+        for s_idx in (MAM4_IDX_SO4, MAM4_IDX_BC, MAM4_IDX_POA, MAM4_IDX_SOA):
+            dq_a = q_spec[MAM4_MODE_PRIMARY_C, s_idx] * alpha_age
+            q_spec[MAM4_MODE_PRIMARY_C, s_idx] = torch.clamp(q_spec[MAM4_MODE_PRIMARY_C, s_idx] - dq_a, min=0.0)
+            q_spec[MAM4_MODE_ACCUM, s_idx] = q_spec[MAM4_MODE_ACCUM, s_idx] + dq_a
+        dn_a = num_m[MAM4_MODE_PRIMARY_C] * alpha_age
+        num_m[MAM4_MODE_PRIMARY_C] = torch.clamp(num_m[MAM4_MODE_PRIMARY_C] - dn_a, min=0.0)
+        num_m[MAM4_MODE_ACCUM] = num_m[MAM4_MODE_ACCUM] + dn_a
+
+    # ------------------------------------------------------------------
+    # 6. Size-dependent Stokes-Cunningham settling & wet scavenging
+    # ------------------------------------------------------------------
+    dg_m = compute_mam4_mode_diameters(num_m, q_spec)
+    dep_dry_ms = torch.zeros((N_MAM4_MODES, N_MAM4_SPEC, n_cells), device=dev, dtype=work_dtype)
+    dep_wet_ms = torch.zeros((N_MAM4_MODES, N_MAM4_SPEC, n_cells), device=dev, dtype=work_dtype)
+
+    if enable_settling and dt_f > 0.0:
+        m_mode = q_spec.sum(dim=1)  # [4, Nz, N_cells]
+        v_mode = (q_spec * inv_rho.view(1, N_MAM4_SPEC, 1, 1)).sum(dim=1)
+        rho_eff_m = torch.where(
+            v_mode > 1.0e-36,
+            m_mode / torch.clamp(v_mode, min=1.0e-36),
+            mc["rho_mode_ref"].view(N_MAM4_MODES, 1, 1),
+        )
+        d_settle = torch.clamp(dg_m * mc["exp_175"].view(N_MAM4_MODES, 1, 1), max=12.0e-6)
+        cc_set = _cunningham_slip(d_settle, lam_air.unsqueeze(0))
+        v_settle = (rho_eff_m * d_settle * d_settle * float(C.GRAVITY) * cc_set) / (18.0 * mu_air.unsqueeze(0))
+        v_dry_v = mc["v_dry"].view(N_MAM4_MODES, 1)
+
+        # Batched top-down unconditionally stable implicit settling across all 4 modes x 6 species
+        flux_q = torch.zeros((N_MAM4_MODES, N_MAM4_SPEC, n_cells), device=dev, dtype=work_dtype)
+        flux_n = torch.zeros((N_MAM4_MODES, n_cells), device=dev, dtype=work_dtype)
+        q_out = torch.empty_like(q_spec)
+        n_out = torch.empty_like(num_m)
+        for k in range(nz - 1, -1, -1):
+            v_bot = (v_settle[:, k, :] + v_dry_v) if k == 0 else v_settle[:, k, :]  # [4, N_cells]
+            sink = dt_f * rho_w[k].unsqueeze(0) * v_bot
+            denom = m_k[k].unsqueeze(0) + sink
+            n_k = (m_k[k].unsqueeze(0) * num_m[:, k, :] + dt_f * flux_n) / denom
+            flux_n = rho_w[k].unsqueeze(0) * v_bot * n_k
+            n_out[:, k, :] = n_k
+            q_k = (m_k[k].unsqueeze(0).unsqueeze(0) * q_spec[:, :, k, :] + dt_f * flux_q) / denom.unsqueeze(1)
+            flux_q = rho_w[k].unsqueeze(0).unsqueeze(0) * v_bot.unsqueeze(1) * q_k
+            q_out[:, :, k, :] = q_k
+        dep_dry_ms = flux_q
+        q_spec = torch.clamp(q_out, min=0.0)
+        num_m = torch.clamp(n_out, min=0.0)
+
+    if enable_wet_scavenging and dt_f > 0.0:
+        z_rel_k = torch.cumsum(dz_w, dim=0) - 0.5 * dz_w
+        u_z = torch.clamp(z_rel_k / 14000.0, min=0.0, max=1.0)
+        w_wash = torch.where(
+            z_rel_k < 14000.0,
+            torch.exp(-4.0 * u_z * u_z) * (1.0 - u_z),
+            torch.zeros_like(u_z),
+        )  # [Nz, N_cells]
+        alpha_m = mc["alpha_wet"].view(N_MAM4_MODES, 1, 1).expand(N_MAM4_MODES, nz, n_cells).clone()
+        # Slight scavenging enhancement for partially coated Mode 3, still << Mode 0 (0.38)
+        alpha_m[MAM4_MODE_PRIMARY_C] = MAM4_ALPHA_WET[MAM4_MODE_PRIMARY_C] * (1.0 + 0.25 * f_coat_cl)
+        wash_arg = torch.clamp(alpha_m * precip_2d.unsqueeze(0).unsqueeze(0) * w_wash.unsqueeze(0) * dt_f, min=0.0, max=20.0)
+        wash_frac = -torch.expm1(-wash_arg)  # [4, Nz, N_cells]
+        dq_wet = q_spec * wash_frac.unsqueeze(1)
+        q_spec = torch.clamp(q_spec - dq_wet, min=0.0)
+        num_m = torch.clamp(num_m * (1.0 - wash_frac), min=0.0)
+        dep_wet_ms = (m_k.unsqueeze(0).unsqueeze(0) * dq_wet).sum(dim=2) / max(dt_f, 1.0e-12)
+
+    # ------------------------------------------------------------------
+    # 7. Synchronize state fields, 550 nm AOD, multi-mode ARG00 CCN & INP
+    # ------------------------------------------------------------------
+    out_dtype = state.q_ss.dtype
+    state.mam4_num = num_m
+    state.mam4_q_spec = q_spec
+    state.mam4_h2so4_gas = h2so4
+    state.mam4_aged_frac = alpha_age.to(dtype=out_dtype)
+
+    q_ss_b = q_spec[:, MAM4_IDX_SS].sum(dim=0)
+    q_so4_b = q_spec[:, MAM4_IDX_SO4].sum(dim=0)
+    q_bc_b = q_spec[:, MAM4_IDX_BC].sum(dim=0)
+    q_oc_b = (q_spec[:, MAM4_IDX_POA] + q_spec[:, MAM4_IDX_SOA]).sum(dim=0)
+    q_dust_b = q_spec[:, MAM4_IDX_DUST].sum(dim=0)
+
+    state.q_ss = q_ss_b.to(dtype=out_dtype)
+    state.q_so4 = q_so4_b.to(dtype=out_dtype)
+    state.q_bc = q_bc_b.to(dtype=out_dtype)
+    state.q_oc = q_oc_b.to(dtype=out_dtype)
+
+    bc_accum = q_spec[MAM4_MODE_ACCUM, MAM4_IDX_BC]
+    state.f_bc_phil = torch.where(
+        q_bc_b > 1.0e-30,
+        torch.clamp(bc_accum / torch.clamp(q_bc_b, min=1.0e-30), min=0.0, max=1.0),
+        torch.zeros_like(q_bc_b),
+    ).to(dtype=out_dtype)
+
+    # 550 nm AOD (with hygroscopic growth)
+    f_ss_h, f_so4_h, _, f_oc_h = compute_hygroscopic_growth(rh_w.to(dtype=out_dtype))
+    m_k_o = m_k.to(dtype=out_dtype)
+    state.aod_ss = MEE_SS_550 * (m_k_o * state.q_ss * f_ss_h).sum(dim=0)
+    state.aod_so4 = MEE_SO4_550 * (m_k_o * state.q_so4 * f_so4_h).sum(dim=0)
+    state.aod_bc = MEE_BC_550 * (m_k_o * state.q_bc).sum(dim=0)
+    state.aod_oc = MEE_OC_550 * (m_k_o * state.q_oc * f_oc_h).sum(dim=0)
+    aod_dust_mam4 = (600.0 * (m_k_o * q_dust_b.to(dtype=out_dtype))).sum(dim=0)
+
+    # Multi-mode ARG00 Köhler CCN activation
+    dg_final = compute_mam4_mode_diameters(num_m, q_spec)
+    ccn_3d = _compute_mam4_arg00_ccn_3d(
+        rho_d=rho_w,
+        num_m=num_m,
+        q_spec=q_spec,
+        dg_m=dg_final,
+        temp_k=t_w,
+        pres_pa=p_w,
+        w_eff=w_eff,
+        mc=mc,
+    )
+    ccn_3d_out = torch.clamp(ccn_3d.to(dtype=out_dtype), min=0.0, max=5.0e9)
+    state.ccn_aero_3d_m3 = ccn_3d_out
+    state.ccn_aero_m3 = ccn_3d_out[0]
+
+    # Sulfate-aged dust INP modulation factor (combines prognostic MAM4 dust & optional external dust)
+    q_dust_eff = q_dust_b
+    if q_dust_fine is not None:
+        q_dust_eff = torch.maximum(q_dust_eff, torch.clamp(q_dust_fine.to(device=dev, dtype=work_dtype), min=0.0))
+    if q_dust_coarse is not None:
+        q_dust_eff = q_dust_eff + torch.clamp(q_dust_coarse.to(device=dev, dtype=work_dtype), min=0.0)
+    q_so4_on_dust = q_spec[MAM4_MODE_ACCUM, MAM4_IDX_SO4] + q_spec[MAM4_MODE_COARSE, MAM4_IDX_SO4]
+    state.mam4_inp_dust_3d = compute_sulfate_aged_dust_inp_factor(q_dust_eff, q_so4_on_dust, t_w).to(dtype=out_dtype)
+    state.inp_bc_3d = torch.clamp(state.q_bc * 5.0e8, min=0.0, max=2.0)
+
+    # Deposition diagnostics
+    dep_tot_s = (dep_dry_ms + dep_wet_ms).sum(dim=0)  # [6, N_cells]
+    dep_dry_s = dep_dry_ms.sum(dim=0)
+    dep_wet_s = dep_wet_ms.sum(dim=0)
+    state.dep_bc_kgm2s = dep_tot_s[MAM4_IDX_BC].to(dtype=out_dtype)
+
+    safe_dt = max(dt_f, 1.0e-12)
+    return {
+        "dep_so4_kgm2s": dep_tot_s[MAM4_IDX_SO4],
+        "dep_bc_kgm2s": dep_tot_s[MAM4_IDX_BC],
+        "dep_poa_kgm2s": dep_tot_s[MAM4_IDX_POA],
+        "dep_soa_kgm2s": dep_tot_s[MAM4_IDX_SOA],
+        "dep_ss_kgm2s": dep_tot_s[MAM4_IDX_SS],
+        "dep_dust_kgm2s": dep_tot_s[MAM4_IDX_DUST],
+        "dep_dry_bc_kgm2s": dep_dry_s[MAM4_IDX_BC],
+        "dep_wet_bc_kgm2s": dep_wet_s[MAM4_IDX_BC],
+        "dep_dry_dust_kgm2s": dep_dry_s[MAM4_IDX_DUST],
+        "dep_wet_dust_kgm2s": dep_wet_s[MAM4_IDX_DUST],
+        "nuc_so4_kgm2s": (m_k * dq_nuc_3d).sum(dim=0) / safe_dt,
+        "h2so4_cond_kgm2s": (m_k * dq_cond_tot_3d).sum(dim=0) / safe_dt,
+        "aged_bc_kgm2s": (m_k * dq_aged_bc_3d).sum(dim=0) / safe_dt,
+        "aod_dust_mam4": aod_dust_mam4,
+        "dg_m": dg_final,
+    }

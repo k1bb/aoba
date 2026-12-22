@@ -1,0 +1,12 @@
+# Experiment (Class B): Legacy CMIP6 esm-SSP2-4.5 (emissions-driven)
+[forcing]
+planet_preset = "earth"
+start_date = "2025-01-01"
+cmip_scenario = "esm-ssp245"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+enable_lulcc_irrigation = true
+enable_anthro_aerosols = true
+enable_anthro_ndep = true
+cmip_experiment_id = "esm-ssp245"

@@ -116,6 +116,7 @@ from aoba.kernels_physics import (
     run_ogcm_s2_edge_cell_metal,
     run_ogcm_tracer_vdiff_freeze_metal,
     run_ogcm_trisk_coriolis_wet_metal,
+    run_ogcm_vec_lap_dyn_nu4_wet_metal,
     run_ogcm_vec_lap_wet_metal,
     run_ogcm_w_continuity_metal,
     run_ogcm_zstar_h_w_metal,
@@ -167,6 +168,7 @@ from aoba.kernels_ac_grid import (
     run_scvt_agrid_biharm_metal,
     run_scvt_agrid_fast_acoustic_metal,
     run_scvt_en_to_xyz_cell_metal,
+    run_scvt_monotone_hyper6_q_metal,
     run_scvt_project_xyz_metal,
     run_scvt_project_xyz_pair_metal,
     run_scvt_reconstruct_xyz_metal,
@@ -209,8 +211,8 @@ using namespace metal;
 
 #ifdef __METAL_VERSION__
 inline float h2f(half h) { return float(h); }
-inline half f2h(float f) { return half(f); }
-inline uint pack_h2(float a, float b) { return as_type<uint>(half2(half(a), half(b))); }
+inline half f2h(float f) { return half(clamp(f, -65500.0f, 65500.0f)); }
+inline uint pack_h2(float a, float b) { return as_type<uint>(half2(f2h(a), f2h(b))); }
 inline float2 unpack_h2(uint u) {
     half2 h = as_type<half2>(u);
     return float2(float(h.x), float(h.y));
@@ -221,7 +223,7 @@ inline void unpack_h2(uint u, thread float &a, thread float &b) {
     b = float(h.y);
 }
 inline uint2 pack_h4(float a, float b, float c, float d) {
-    return as_type<uint2>(half4(half(a), half(b), half(c), half(d)));
+    return as_type<uint2>(half4(f2h(a), f2h(b), f2h(c), f2h(d)));
 }
 inline float4 unpack_h4(uint2 u) {
     half4 h = as_type<half4>(u);
@@ -4943,6 +4945,13 @@ def dispatch_ogcm_vec_lap_wet_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
     return run_ogcm_vec_lap_wet_metal(lib, mc, **kwargs)
 
 
+def dispatch_ogcm_vec_lap_dyn_nu4_wet_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_vec_lap_dyn_nu4_wet_metal(lib, mc, **kwargs)
+
+
 def dispatch_ogcm_trisk_coriolis_wet_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
     lib = _get_gpu_lib(_first_tensor_device(**kwargs))
     assert lib is not None
@@ -5420,11 +5429,29 @@ def dispatch_scvt_agrid_biharm_metal(
     u0_xyz: torch.Tensor,
     dx2: float,
     c4_u: float,
+    c6_u: float = 0.0,
 ) -> torch.Tensor:
     lib = _get_gpu_lib(u0_xyz.device)
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
-    return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u)
+    return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u, c6_u=c6_u)
+
+
+def dispatch_scvt_monotone_hyper6_q_metal(
+    mesh: Any,
+    q: torch.Tensor,
+    m: torch.Tensor,
+    dx2: float,
+    dt: float,
+    c6_q_nd: float,
+    in_place: bool = True,
+) -> torch.Tensor:
+    lib = _get_gpu_lib(q.device)
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    l1 = float(dx2) * run_scvt_scalar_lap_metal(lib, mesh, q)
+    l2 = float(dx2) * run_scvt_scalar_lap_metal(lib, mesh, l1)
+    return run_scvt_monotone_hyper6_q_metal(lib, mesh, mc, q, l1, l2, m, dx2, dt, c6_q_nd, in_place=in_place)
 
 
 def dispatch_meso_mol_diff_xyz_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:

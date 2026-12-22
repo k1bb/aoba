@@ -18,7 +18,7 @@ import math
 
 
 VALID_CALENDARS: tuple[str, ...] = ("gregorian", "noleap", "360_day")
-VALID_INSOLATION_MODES: tuple[str, ...] = ("seasonal", "perpetual_date")
+VALID_INSOLATION_MODES: tuple[str, ...] = ("seasonal", "perpetual_date", "annual_mean", "rcemip_constant")
 
 _MONTH_DAYS_NOLEAP: tuple[int, ...] = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _MONTH_DAYS_LEAP: tuple[int, ...] = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)

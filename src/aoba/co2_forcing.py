@@ -162,6 +162,26 @@ CO2_SCENARIO_CATALOG: tuple[CO2ScenarioMeta, ...] = (
         "CMIP6 SSP5-8.5 (1750〜2500)",
         "Meinshausen et al. (2020) via RCMIP v5.1.0",
     ),
+    *(
+        CO2ScenarioMeta(
+            f"cmip7_{k}",
+            "CMIP7",
+            f"CMIP7 ScenarioMIP {k.upper()} (1850-2150)",
+            f"CMIP7 ScenarioMIP {k.upper()} (1850〜2150)",
+            "ScenarioMIP-CMIP7 baseline",
+        )
+        for k in ("vl", "ln", "l", "ml", "m", "hl", "h")
+    ),
+    *(
+        CO2ScenarioMeta(
+            f"cmip7_{k}_ext",
+            "CMIP7",
+            f"CMIP7 ScenarioMIP {k.upper()}-ext (1850-2500)",
+            f"CMIP7 ScenarioMIP {k.upper()}-ext (1850〜2500)",
+            "ScenarioMIP-CMIP7 extension",
+        )
+        for k in ("vl", "ln", "l", "ml", "m", "hl", "h")
+    ),
     CO2ScenarioMeta(
         "cmip5_historical",
         "CMIP5",

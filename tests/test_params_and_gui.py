@@ -48,7 +48,7 @@ def test_toml_roundtrip_and_module_sync() -> None:
     defaults = default_config_dict()
     loaded = load_aoba_toml(toml_p)
     assert len(defaults) == 25
-    assert sum(len(v) for v in defaults.values()) == 452
+    assert sum(len(v) for v in defaults.values()) == 489
     assert set(loaded.keys()) == set(defaults.keys())
     for sec in defaults:
         assert set(loaded[sec].keys()) == set(defaults[sec].keys()), f"Key mismatch in [{sec}]"
@@ -131,7 +131,7 @@ def test_gui_server_endpoints() -> None:
             assert len(m_resp["verts_on_cell_b64"]) > 0 and len(m_resp["surf_type_b64"]) > 0
 
         state = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
-        assert state["param_count"] == 452
+        assert state["param_count"] == 489
         assert "grid" in state["config"]
         assert state["config"]["grid"]["atmos_grid_mode"] == "ac"
         assert state["config"]["forcing"]["ocean_grid_mode"] == "bc"
@@ -602,7 +602,7 @@ def test_textbook_docs_param_coverage_and_studio_math() -> None:
         st = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
         assert set(st["param_docs"].keys()) == all_keys
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
-        for opt in ("ckd_hd", "rrtmgp", "six_class_2m", "explicit_bulk", "prognostic", "trappist1e", "snowball_earth", "ogcm_only", "cmip7_background", "constant_1850", "historical_1850", "emergent_niche", "heuristic", "local_gemma"):
+        for opt in ("ckd_hd", "rrtmgp", "six_class_2m", "explicit_bulk", "prognostic", "trappist1e", "snowball_earth", "ogcm_only", "cmip7_background", "constant_1850", "historical_1850", "emergent_niche", "heuristic", "local_gemma", "blosc_zstd", "blosc_lz4", "bitshuffle", "noshuffle"):
             assert f'value="{opt}"' in html, f"Missing Studio dropdown option: {opt}"
         svg_resp = urllib.request.urlopen(f"{base}/docs/assets/{svg_files[0].name}").read().decode("utf-8")
         assert "<svg" in svg_resp
@@ -854,3 +854,57 @@ if __name__ == "__main__":
     test_nonorographic_gwd_and_stratosphere_high_top()
     test_runner_cli_with_custom_toml_cpu()
     print("ALL PARAMS, OUTPUT & GUI TESTS PASSED.")
+
+
+def test_zarr_v3_compression_bitround_and_time_chunking() -> None:
+    """Verify explicit Zarr v3 Blosc/Zstd codec, lossless coords/ints under BitRound, and batched time chunking."""
+    import numpy as np
+    from aoba.io_zarr import configure_zarr_compression, get_zarr_compression_settings, save_zarr
+
+    orig = get_zarr_compression_settings()
+    assert orig["keepbits"] == 16
+    try:
+        rng = np.random.default_rng(7)
+        t_len, nz, nc = 24, 8, 256
+        lat = np.linspace(-80.0, 80.0, nc, dtype=np.float32)
+        z = np.linspace(0.0, 1.0, nz, dtype=np.float32)[:, None]
+        temp = (280.0 - 30.0 * np.sin(np.deg2rad(lat))[None, :] ** 2 - 40.0 * z + 0.8 * rng.standard_normal((1, nz, nc))).astype(np.float32)
+        temp = temp + (0.2 * rng.standard_normal((t_len, nz, nc))).astype(np.float32)
+        nid = np.broadcast_to((lat > 0).astype(np.int32)[None, :], (t_len, nc)).copy()
+        area_cell = (1.0e11 + 1.234567e8 * rng.random(nc)).astype(np.float32)
+        ds = xr.Dataset(
+            {
+                "temp": (("time", "nz", "n_cell"), temp),
+                "nation_id": (("time", "n_cell"), nid),
+                "area_cell": (("n_cell",), area_cell),
+            },
+            coords={"time": np.arange(t_len, dtype=np.float64), "lat_cell": ("n_cell", lat)},
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Explicit lossless Blosc(zstd, L3, bitshuffle) with time_chunk_max=24
+            configure_zarr_compression(compressor="blosc_zstd", clevel=3, shuffle="bitshuffle", keepbits=0, time_chunk_max=24)
+            p_lossless = Path(td) / "lossless.zarr"
+            save_zarr(ds, p_lossless)
+            meta = json.loads((p_lossless / "temp" / "zarr.json").read_text(encoding="utf-8"))
+            assert meta["chunk_grid"]["configuration"]["chunk_shape"] == [24, nz, nc]
+            assert any(c.get("name") == "blosc" and c["configuration"]["cname"] == "zstd" for c in meta["codecs"])
+            ds_ll = xr.open_zarr(p_lossless, consolidated=False).load()
+            assert np.array_equal(ds_ll["temp"].values, ds["temp"].values)
+            assert np.array_equal(ds_ll["nation_id"].values, ds["nation_id"].values)
+            assert np.array_equal(ds_ll["area_cell"].values, ds["area_cell"].values)
+            sz_ll = sum(f.stat().st_size for f in p_lossless.rglob("*") if f.is_file())
+
+            # 2) Lossy float BitRound(keepbits=16) shrinks time-dependent float history while keeping static/coords/ints exact
+            p_br = Path(td) / "bitround16.zarr"
+            save_zarr(ds, p_br, keepbits=16)
+            ds_br = xr.open_zarr(p_br, consolidated=False).load()
+            sz_br = sum(f.stat().st_size for f in p_br.rglob("*") if f.is_file())
+            rel_err = float(np.max(np.abs(ds_br["temp"].values - ds["temp"].values)) / np.max(np.abs(ds["temp"].values)))
+            assert sz_br < 0.70 * sz_ll, f"Expected >30% BitRound savings: {sz_br} vs {sz_ll}"
+            assert rel_err < 1.0e-5, f"BitRound(16) error too large: {rel_err}"
+            assert np.array_equal(ds_br["nation_id"].values, ds["nation_id"].values)
+            assert np.array_equal(ds_br["area_cell"].values, ds["area_cell"].values)
+            assert np.array_equal(ds_br["lat_cell"].values, ds["lat_cell"].values)
+    finally:
+        configure_zarr_compression(**orig)

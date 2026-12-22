@@ -169,6 +169,84 @@ class OceanBGCState:
     denit_moln_m2s: torch.Tensor | None = None # [N_cells] column anaerobic denitrification [mol N m^-2 s^-1]
     omz_col_frac: torch.Tensor | None = None   # [N_cells] fraction of water column with O2 < 20 mmol m^-3
     n2fix_moln_m2s: torch.Tensor | None = None # [N_cells] surface diazotrophic N2 fixation [mol N m^-2 s^-1]
+    # Optional Theme G marine microbial loop (enable_marine_microbial_loop; 3D [N_zo, N_cells])
+    nh4: torch.Tensor | None = None            # Dissolved ammonium NH4+ [mmol N m^-3]
+    no2: torch.Tensor | None = None            # Dissolved nitrite NO2- [mmol N m^-3]
+    doc_sl: torch.Tensor | None = None         # Semi-labile DOC [mmol C m^-3]
+    don_sl: torch.Tensor | None = None         # Semi-labile DON [mmol N m^-3]
+    dop_sl: torch.Tensor | None = None         # Semi-labile DOP [mmol P m^-3]
+    doc_sr: torch.Tensor | None = None         # Semi-refractory DOC [mmol C m^-3]
+    don_sr: torch.Tensor | None = None         # Semi-refractory DON [mmol N m^-3]
+    b_het_l: torch.Tensor | None = None        # Labile-DOM heterotrophic bacteria [mmol N m^-3]
+    b_het_sl: torch.Tensor | None = None       # Slow copiotrophs (SAR324/SAR202) [mmol N m^-3]
+    b_aoa: torch.Tensor | None = None          # Ammonia-oxidizing archaea (AOA) [mmol N m^-3]
+    b_nob: torch.Tensor | None = None          # Nitrite-oxidizing bacteria (NOB) [mmol N m^-3]
+    nh4_comp: torch.Tensor | None = None
+    no2_comp: torch.Tensor | None = None
+    doc_sl_comp: torch.Tensor | None = None
+    don_sl_comp: torch.Tensor | None = None
+    dop_sl_comp: torch.Tensor | None = None
+    doc_sr_comp: torch.Tensor | None = None
+    don_sr_comp: torch.Tensor | None = None
+    b_het_l_comp: torch.Tensor | None = None
+    b_het_sl_comp: torch.Tensor | None = None
+    b_aoa_comp: torch.Tensor | None = None
+    b_nob_comp: torch.Tensor | None = None
+    rdoc_diag: torch.Tensor | None = None          # Diagnostic ultra-refractory DOC (~41 mmol C m^-3; Hansell 2013)
+    n2o_ocn_moln_m2s: torch.Tensor | None = None   # [N_cells] ocean AOA N2O emission flux [mol N m^-2 s^-1]
+
+
+# Theme G marine microbial loop global constants (Hansell 2013; Letscher & Moore 2015; Zakem et al. 2018, 2025)
+RDOC_DIAG_MMOL_C_M3: float = 40.0 * 1.025  # Ultra-refractory DOC diagnostic background [mmol C m^-3]
+MLOOP_F_DOM_LABILE: float = 0.62           # Fast labile DOM partition of exudation/sloppy feeding [-]
+MLOOP_F_DOM_SL: float = 0.30               # Semi-labile DOM (SLDOM) partition [-]
+MLOOP_F_DOM_SR: float = 0.08               # Semi-refractory DOM (SRDOM) partition [-]
+MLOOP_CN_SLDOM: float = 12.0               # Target SLDOM C:N stoichiometry [mol C (mol N)^-1]
+MLOOP_CN_SRDOM: float = 18.0               # Target SRDOM C:N stoichiometry [mol C (mol N)^-1]
+MLOOP_NP_SLDOM: float = 16.0               # Target SLDOM N:P stoichiometry [mol N (mol P)^-1]
+MLOOP_CN_BACT: float = 5.5                 # Prokaryotic cellular C:N stoichiometry [mol C (mol N)^-1]
+MLOOP_K_PHOTO_SR_D: float = 0.008          # Euphotic UV/PAR photobleaching SRDOM -> SLDOM [d^-1]
+MLOOP_PAR_PHOTO_REF: float = 20.0          # Half-saturation PAR for photobleaching [W m^-2]
+MLOOP_K_CLEAVE_DOP_D: float = 1.0 / 90.0   # Preferential DOP cleavage rate (tau ~ 90 d) [d^-1]
+MLOOP_K_CLEAVE_DON_D: float = 1.0 / 180.0  # Preferential DON cleavage rate (tau ~ 180 d) [d^-1]
+MLOOP_K_CLEAVE_DOC_D: float = 1.0 / 365.0  # Bulk SLDOC cleavage rate (tau ~ 365 d) [d^-1]
+MLOOP_VMAX_HET_L_D: float = 4.5            # Labile-DOM heterotroph max C uptake [mol C (mol C)^-1 d^-1]
+MLOOP_VMAX_HET_SL_D: float = 0.65          # Slow copiotroph max C uptake [mol C (mol C)^-1 d^-1]
+MLOOP_K_DOC_SL: float = 3.0                # Half-saturation SLDOC uptake [mmol C m^-3]
+MLOOP_K_DOC_SR: float = 15.0               # Half-saturation SRDOC uptake [mmol C m^-3]
+MLOOP_SR_PREF_SL: float = 0.15             # Relative B_het,SL affinity on SRDOM vs SLDOM [-]
+MLOOP_BGE_0: float = 0.35                  # Reference bacterial growth efficiency BGE_0 [-]
+MLOOP_BGE_GAMMA: float = 1.0               # Temperature-sensitivity prefactor gamma_B [-]
+MLOOP_BGE_ER_J_MOL: float = 3.0e4          # Respiratory activation energy E_r [J mol^-1]
+MLOOP_BGE_T0_K: float = 293.15             # Reference temperature T_0 [K]
+MLOOP_MORT_BACT_D: float = 0.015           # Basal bacterial viral lysis/mortality [d^-1]
+MLOOP_GRAZE_MZ_BASE_D: float = 0.015       # Basal microzooplankton grazing [d^-1]
+MLOOP_GRAZE_MZ_ZOO: float = 0.85           # Zooplankton-scaled microzooplankton grazing [(mmol N m^-3)^-1 d^-1]
+MLOOP_GRAZE_SL_MULT: float = 1.25          # Slow copiotroph relative microzooplankton grazing factor [-]
+MLOOP_Y_AOA: float = 0.025                 # AOA biomass yield [mol N_B (mol NH4)^-1]
+MLOOP_VMAX_AOA_D: float = 32.0             # AOA NH4 oxidation capacity [mol NH4 (mol N_B)^-1 d^-1]
+MLOOP_K_NH4_AOA: float = 0.13              # AOA NH4 half-saturation [mmol N m^-3]
+MLOOP_I_AOA: float = 3.5                   # AOA mild photoinhibition scale [W m^-2]
+MLOOP_MORT_AOA_D: float = 0.04             # AOA basal loss [d^-1]
+MLOOP_Y_NOB: float = 0.015                 # NOB biomass yield [mol N_B (mol NO2)^-1]
+MLOOP_VMAX_NOB_D: float = 42.0             # NOB NO2 oxidation capacity [mol NO2 (mol N_B)^-1 d^-1]
+MLOOP_K_NO2_NOB: float = 0.20              # NOB NO2 half-saturation [mmol N m^-3]
+MLOOP_I_NOB: float = 0.6                   # NOB stronger photoinhibition scale [W m^-2] (< I_AOA)
+MLOOP_K_FE_NOB: float = 0.10               # NOB Fe half-saturation [nM]
+MLOOP_MORT_NOB_D: float = 0.04             # NOB basal loss [d^-1]
+MLOOP_K_O2_NIT: float = 1.0                # Nitrification O2 half-saturation [mmol O2 m^-3]
+MLOOP_N2O_ALPHA0: float = 5.0e-4           # Baseline oxic AOA N2O yield [mol N / mol NO2]
+MLOOP_N2O_ALPHA1: float = 0.08             # Hypoxic AOA N2O yield coefficient [mmol O2 m^-3]
+MLOOP_N2O_K_O2: float = 5.0                # Hypoxic AOA N2O O2 scale [mmol O2 m^-3]
+
+_BGC_MLOOP_Q_ATTRS: tuple[str, ...] = (
+    "nh4", "no2", "doc_sl", "don_sl", "dop_sl",
+    "doc_sr", "don_sr", "b_het_l", "b_het_sl", "b_aoa", "b_nob",
+)
+_BGC_MLOOP_C_ATTRS: tuple[str, ...] = (
+    "nh4_comp", "no2_comp", "doc_sl_comp", "don_sl_comp", "dop_sl_comp",
+    "doc_sr_comp", "don_sr_comp", "b_het_l_comp", "b_het_sl_comp", "b_aoa_comp", "b_nob_comp",
+)
 
 
 O2_GLOBAL_MEAN: float = 185.0          # Reference mean ocean dissolved O2 [mmol m^-3]
@@ -442,11 +520,57 @@ def apply_atmospheric_bgc_deposition(
             bgc.alk[0], bgc.alk_comp[0] = _kahan_add(bgc.alk[0], dalk, bgc.alk_comp[0])
 
 
+def ensure_marine_microbial_loop_state(
+    bgc: OceanBGCState,
+    ogcm,
+    wet_cf: torch.Tensor | None = None,
+) -> None:
+    """Lazily allocate map-free Theme G marine microbial loop 3D tracers, compensators, and diagnostics."""
+    dev = bgc.dic.device
+    dtype = bgc.dic.dtype
+    nzo, nc = bgc.dic.shape
+    w = (
+        wet_cf.to(device=dev, dtype=dtype)
+        if wet_cf is not None
+        else ogcm.wet_c.to(device=dev, dtype=dtype)
+    )
+    if getattr(ogcm, "z_c", None) is not None:
+        z_2d = ogcm.z_c.to(device=dev, dtype=dtype).reshape(nzo, 1)
+    else:
+        z_2d = torch.cumsum(ogcm.h_c.to(device=dev, dtype=dtype), dim=0) - 0.5 * ogcm.h_c.to(device=dev, dtype=dtype)
+
+    if bgc.doc_sl is None:
+        bgc.doc_sl = ((1.0 + 14.0 * torch.exp(-torch.clamp(z_2d, min=0.0) / 250.0)).expand(nzo, nc).contiguous()) * w
+    if bgc.doc_sr is None:
+        bgc.doc_sr = ((8.0 + 17.0 * torch.exp(-torch.clamp(z_2d, min=0.0) / 600.0)).expand(nzo, nc).contiguous()) * w
+    if bgc.don_sl is None:
+        bgc.don_sl = (bgc.doc_sl / MLOOP_CN_SLDOM) * w
+    if bgc.dop_sl is None:
+        bgc.dop_sl = (bgc.don_sl / MLOOP_NP_SLDOM) * w
+    if bgc.don_sr is None:
+        bgc.don_sr = (bgc.doc_sr / MLOOP_CN_SRDOM) * w
+    if bgc.nh4 is None:
+        bgc.nh4 = torch.full((nzo, nc), 0.15, device=dev, dtype=dtype) * w
+    if bgc.no2 is None:
+        bgc.no2 = torch.full((nzo, nc), 0.08, device=dev, dtype=dtype) * w
+    for b_attr in ("b_het_l", "b_het_sl", "b_aoa", "b_nob"):
+        if getattr(bgc, b_attr) is None:
+            setattr(bgc, b_attr, torch.full((nzo, nc), 0.02, device=dev, dtype=dtype) * w)
+    for c_attr in _BGC_MLOOP_C_ATTRS:
+        if getattr(bgc, c_attr) is None:
+            setattr(bgc, c_attr, torch.zeros((nzo, nc), device=dev, dtype=dtype))
+    if bgc.rdoc_diag is None:
+        bgc.rdoc_diag = torch.full((nzo, nc), RDOC_DIAG_MMOL_C_M3, device=dev, dtype=dtype) * w
+    if bgc.n2o_ocn_moln_m2s is None:
+        bgc.n2o_ocn_moln_m2s = torch.zeros((nc,), device=dev, dtype=dtype)
+
+
 def init_ocean_bgc_state(
     wet_c: torch.Tensor,
     h_c: torch.Tensor,
     z_c: torch.Tensor,
     area_cell: torch.Tensor,
+    enable_marine_microbial_loop: bool = False,
 ) -> OceanBGCState:
     """Initialize map-free 3D FlexPFT BGC state with analytic nutricline and carbonate profiles."""
     dev = h_c.device
@@ -484,7 +608,7 @@ def init_ocean_bgc_state(
 
     z3 = torch.zeros((nzo, nc), device=dev, dtype=dtype)
     z2 = torch.zeros(nc, device=dev, dtype=dtype)
-    return OceanBGCState(
+    bgc = OceanBGCState(
         no3=no3,
         phy=phy,
         zoo=zoo,
@@ -509,6 +633,390 @@ def init_ocean_bgc_state(
         fe_comp=z3.clone(),
         omega_calc_bot=torch.full((nc,), 1.5, device=dev, dtype=dtype) * wet_f[0],
     )
+    if enable_marine_microbial_loop:
+        class _InitGeom:
+            pass
+        _g = _InitGeom()
+        _g.wet_c = wet_c
+        _g.h_c = h_c
+        _g.z_c = z_c
+        ensure_marine_microbial_loop_state(bgc, _g, wet_cf=wet_f)
+    return bgc
+
+
+def step_marine_microbial_loop_column(
+    bgc: OceanBGCState,
+    temp_k: torch.Tensor,
+    par_3d: torch.Tensor,
+    h_eff: torch.Tensor,
+    wet_cf: torch.Tensor,
+    dt: float,
+    *,
+    dom_input_c: torch.Tensor | None = None,
+    dom_input_n: torch.Tensor | None = None,
+    dom_input_p: torch.Tensor | None = None,
+    marine_microbe_quasi_steady: bool = False,
+    close_n_strict: bool = False,
+) -> dict[str, torch.Tensor]:
+    """Advance Theme G non-Redfield DOM, prokaryotic guilds, two-step nitrification, and hypoxic N2O.
+
+    Enforces exact conservation of total N, total C, and stoichiometric alkalinity
+    ``dAlk = +dNH4 - dNO2 - dNO3`` using positivity-preserving exact exponential/bounded
+    transfers and Neumaier/Kahan compensated summation with zero loops over cells or layers.
+
+    References: Hansell (2013), Letscher et al. (2015), Letscher & Moore (2015),
+    Zakem et al. (2018, Nat. Commun.), Zakem et al. (2025, Science).
+    """
+    for req_attr in _BGC_MLOOP_Q_ATTRS + _BGC_MLOOP_C_ATTRS:
+        if getattr(bgc, req_attr, None) is None:
+            raise ValueError(
+                f"OceanBGCState.{req_attr} is None; call ensure_marine_microbial_loop_state() first."
+            )
+
+    dev = bgc.dic.device
+    dtype = bgc.dic.dtype
+    w = wet_cf.to(device=dev, dtype=dtype)
+    dt_s = max(float(dt), 1.0)
+    dt_day = dt_s / C.SECONDS_PER_DAY
+    zero_3d = torch.zeros_like(bgc.dic)
+
+    t_safe = torch.clamp(temp_k.to(device=dev, dtype=dtype), min=270.0, max=315.0)
+    par_pos = torch.clamp(par_3d.to(device=dev, dtype=dtype), min=0.0) * w
+    h_pos = torch.clamp(h_eff.to(device=dev, dtype=dtype), min=1.0)
+
+    # Arrhenius temperature scaling & temperature-dependent BGE(T)
+    f_t = torch.exp(-(FLEXPFT_EA_J_MOL / R_GAS_J_MOL_K) * (1.0 / t_safe - 1.0 / FLEXPFT_T_REF_K))
+    arg_bge = torch.clamp(
+        (MLOOP_BGE_ER_J_MOL / R_GAS_J_MOL_K) * (1.0 / MLOOP_BGE_T0_K - 1.0 / t_safe),
+        min=-20.0,
+        max=20.0,
+    )
+    bge = torch.clamp(MLOOP_BGE_0 / (1.0 + MLOOP_BGE_GAMMA * torch.exp(arg_bge)), min=0.03, max=MLOOP_BGE_0)
+
+    # Working non-negative tracer states
+    nh4_cur = torch.clamp(bgc.nh4, min=0.0) * w
+    no2_cur = torch.clamp(bgc.no2, min=0.0) * w
+    no3_cur = torch.clamp(bgc.no3, min=0.0) * w
+    doc_sl_cur = torch.clamp(bgc.doc_sl, min=0.0) * w
+    don_sl_cur = torch.clamp(bgc.don_sl, min=0.0) * w
+    dop_sl_cur = torch.clamp(bgc.dop_sl, min=0.0) * w
+    doc_sr_cur = torch.clamp(bgc.doc_sr, min=0.0) * w
+    don_sr_cur = torch.clamp(bgc.don_sr, min=0.0) * w
+    b_l_cur = torch.clamp(bgc.b_het_l, min=0.0) * w
+    b_sl_cur = torch.clamp(bgc.b_het_sl, min=0.0) * w
+    b_aoa_cur = torch.clamp(bgc.b_aoa, min=0.0) * w
+    b_nob_cur = torch.clamp(bgc.b_nob, min=0.0) * w
+
+    d_nh4 = zero_3d.clone()
+    d_no2 = zero_3d.clone()
+    d_no3 = zero_3d.clone()
+    d_doc_sl = zero_3d.clone()
+    d_don_sl = zero_3d.clone()
+    d_dop_sl = zero_3d.clone()
+    d_doc_sr = zero_3d.clone()
+    d_don_sr = zero_3d.clone()
+    d_b_l = zero_3d.clone()
+    d_b_sl = zero_3d.clone()
+    d_b_aoa = zero_3d.clone()
+    d_b_nob = zero_3d.clone()
+    d_dic = zero_3d.clone()
+    d_alk = zero_3d.clone()
+    d_o2_cons = zero_3d.clone()
+
+    # 1. Partition exudation & sloppy feeding into labile (0.62), SLDOM (0.30, C:N=12), SRDOM (0.08, C:N=18)
+    dom_c_in = (torch.clamp(dom_input_c.to(device=dev, dtype=dtype), min=0.0) * w) if dom_input_c is not None else zero_3d
+    dom_n_in = (torch.clamp(dom_input_n.to(device=dev, dtype=dtype), min=0.0) * w) if dom_input_n is not None else zero_3d
+    c_sl_in = MLOOP_F_DOM_SL * dom_c_in
+    c_sr_in = MLOOP_F_DOM_SR * dom_c_in
+    c_lab_in = dom_c_in - c_sl_in - c_sr_in
+    n_sl_in = torch.minimum(c_sl_in / MLOOP_CN_SLDOM, MLOOP_F_DOM_SL * dom_n_in)
+    n_sr_in = torch.minimum(c_sr_in / MLOOP_CN_SRDOM, MLOOP_F_DOM_SR * dom_n_in)
+    n_lab_in = dom_n_in - n_sl_in - n_sr_in
+    if dom_input_p is not None:
+        dom_p_in = torch.clamp(dom_input_p.to(device=dev, dtype=dtype), min=0.0) * w
+        p_sl_in = torch.minimum(n_sl_in / MLOOP_NP_SLDOM, MLOOP_F_DOM_SL * dom_p_in)
+    else:
+        p_sl_in = n_sl_in / MLOOP_NP_SLDOM
+
+    doc_sl_cur = doc_sl_cur + c_sl_in
+    don_sl_cur = don_sl_cur + n_sl_in
+    dop_sl_cur = dop_sl_cur + p_sl_in
+    doc_sr_cur = doc_sr_cur + c_sr_in
+    don_sr_cur = don_sr_cur + n_sr_in
+    d_doc_sl = d_doc_sl + c_sl_in
+    d_don_sl = d_don_sl + n_sl_in
+    d_dop_sl = d_dop_sl + p_sl_in
+    d_doc_sr = d_doc_sr + c_sr_in
+    d_don_sr = d_don_sr + n_sr_in
+
+    # 2. Euphotic UV/PAR photobleaching: SRDOM -> SLDOM (conserves C and N identically)
+    f_photo = -torch.expm1(
+        -torch.clamp(MLOOP_K_PHOTO_SR_D * (par_pos / (par_pos + MLOOP_PAR_PHOTO_REF)) * dt_day, min=0.0, max=10.0)
+    )
+    dc_photo = (f_photo * doc_sr_cur) * w
+    dn_photo = (f_photo * don_sr_cur) * w
+    doc_sr_cur = doc_sr_cur - dc_photo
+    don_sr_cur = don_sr_cur - dn_photo
+    doc_sl_cur = doc_sl_cur + dc_photo
+    don_sl_cur = don_sl_cur + dn_photo
+    d_doc_sr = d_doc_sr - dc_photo
+    d_don_sr = d_don_sr - dn_photo
+    d_doc_sl = d_doc_sl + dc_photo
+    d_don_sl = d_don_sl + dn_photo
+
+    # 3. Preferential N/P cleavage on SLDOM (tau_DOP < tau_DON < tau_DOC; Letscher & Moore 2015)
+    f_clv_p = -torch.expm1(-torch.clamp(MLOOP_K_CLEAVE_DOP_D * f_t * dt_day, min=0.0, max=10.0))
+    f_clv_n = -torch.expm1(-torch.clamp(MLOOP_K_CLEAVE_DON_D * f_t * dt_day, min=0.0, max=10.0))
+    f_clv_c = -torch.expm1(-torch.clamp(MLOOP_K_CLEAVE_DOC_D * f_t * dt_day, min=0.0, max=10.0))
+    ddop_clv = (f_clv_p * dop_sl_cur) * w
+    ddon_clv = (f_clv_n * don_sl_cur) * w
+    ddoc_clv = (f_clv_c * doc_sl_cur) * w
+    dop_sl_cur = dop_sl_cur - ddop_clv
+    don_sl_cur = don_sl_cur - ddon_clv
+    doc_sl_cur = doc_sl_cur - ddoc_clv
+    nh4_cur = nh4_cur + ddon_clv
+    d_dop_sl = d_dop_sl - ddop_clv
+    d_don_sl = d_don_sl - ddon_clv
+    d_doc_sl = d_doc_sl - ddoc_clv
+    d_nh4 = d_nh4 + ddon_clv
+    d_alk = d_alk + ddon_clv
+    d_dic = d_dic + ddoc_clv
+    d_o2_cons = d_o2_cons + R_O2_TO_C * ddoc_clv
+
+    # 4. Shared microzooplankton grazing & heterotrophic prokaryotes (B_het,L and slow copiotrophs B_het,SL)
+    zoo_pos = (torch.clamp(bgc.zoo.to(device=dev, dtype=dtype), min=0.0) * w) if bgc.zoo is not None else zero_3d
+    g_mz = MLOOP_GRAZE_MZ_BASE_D + MLOOP_GRAZE_MZ_ZOO * zoo_pos
+    loss_l = MLOOP_MORT_BACT_D + g_mz
+    loss_sl = MLOOP_MORT_BACT_D + MLOOP_GRAZE_SL_MULT * g_mz
+
+    # 4a. B_het,L processes fast labile DOM (any unassimilated excess remineralizes cleanly to DIC/NH4)
+    c_cap_l = (MLOOP_VMAX_HET_L_D * f_t * (b_l_cur * MLOOP_CN_BACT) * dt_day) * w
+    f_up_l = torch.where(
+        c_lab_in > 1.0e-30,
+        torch.clamp(c_cap_l / torch.clamp(c_lab_in, min=1.0e-30), min=0.0, max=1.0),
+        zero_3d,
+    )
+    dc_up_l = f_up_l * c_lab_in
+    dn_up_l = f_up_l * n_lab_in
+    dc_rem_l = c_lab_in - dc_up_l
+    dn_rem_l = n_lab_in - dn_up_l
+
+    dn_need_l = (bge * dc_up_l) / MLOOP_CN_BACT
+    dn_def_l = torch.clamp(dn_need_l - dn_up_l, min=0.0)
+    dn_def_l_act = torch.minimum(dn_def_l, 0.5 * nh4_cur)
+    dn_bio_l = torch.minimum(dn_need_l, dn_up_l + dn_def_l_act) * w
+    dc_bio_l = dn_bio_l * MLOOP_CN_BACT
+    dc_resp_l = dc_up_l - dc_bio_l
+    dn_exch_l = dn_up_l - dn_bio_l
+
+    b_l_cur = b_l_cur + dn_bio_l
+    nh4_cur = nh4_cur + dn_rem_l + dn_exch_l
+    d_b_l = d_b_l + dn_bio_l
+    d_nh4 = d_nh4 + dn_rem_l + dn_exch_l
+    d_alk = d_alk + dn_rem_l + dn_exch_l
+    d_dic = d_dic + dc_rem_l + dc_resp_l
+    d_o2_cons = d_o2_cons + R_O2_TO_C * (dc_rem_l + dc_resp_l)
+
+    # 4b. Slow copiotrophs B_het,SL consume SLDOM and SRDOM (exact exponential pool loss)
+    b_c_sl = b_sl_cur * MLOOP_CN_BACT
+    k_up_sl_doc = (MLOOP_VMAX_HET_SL_D * f_t * b_c_sl) / (doc_sl_cur + MLOOP_K_DOC_SL)
+    dc_up_sl = doc_sl_cur * (-torch.expm1(-torch.clamp(k_up_sl_doc * dt_day, min=0.0, max=10.0))) * w
+    frac_sl = torch.where(doc_sl_cur > 1.0e-18, dc_up_sl / torch.clamp(doc_sl_cur, min=1.0e-18), zero_3d)
+    dn_up_sl = frac_sl * don_sl_cur
+    dp_up_sl = frac_sl * dop_sl_cur
+
+    k_up_sr_doc = (MLOOP_VMAX_HET_SL_D * MLOOP_SR_PREF_SL * f_t * b_c_sl) / (doc_sr_cur + MLOOP_K_DOC_SR)
+    dc_up_sr = doc_sr_cur * (-torch.expm1(-torch.clamp(k_up_sr_doc * dt_day, min=0.0, max=10.0))) * w
+    frac_sr = torch.where(doc_sr_cur > 1.0e-18, dc_up_sr / torch.clamp(doc_sr_cur, min=1.0e-18), zero_3d)
+    dn_up_sr = frac_sr * don_sr_cur
+
+    doc_sl_cur = doc_sl_cur - dc_up_sl
+    don_sl_cur = don_sl_cur - dn_up_sl
+    dop_sl_cur = dop_sl_cur - dp_up_sl
+    doc_sr_cur = doc_sr_cur - dc_up_sr
+    don_sr_cur = don_sr_cur - dn_up_sr
+    d_doc_sl = d_doc_sl - dc_up_sl
+    d_don_sl = d_don_sl - dn_up_sl
+    d_dop_sl = d_dop_sl - dp_up_sl
+    d_doc_sr = d_doc_sr - dc_up_sr
+    d_don_sr = d_don_sr - dn_up_sr
+
+    dc_up_het_sl = dc_up_sl + dc_up_sr
+    dn_up_het_sl = dn_up_sl + dn_up_sr
+    dn_need_sl = (bge * dc_up_het_sl) / MLOOP_CN_BACT
+    dn_def_sl = torch.clamp(dn_need_sl - dn_up_het_sl, min=0.0)
+    dn_def_sl_act = torch.minimum(dn_def_sl, 0.5 * nh4_cur)
+    dn_bio_sl = torch.minimum(dn_need_sl, dn_up_het_sl + dn_def_sl_act) * w
+    dc_bio_sl = dn_bio_sl * MLOOP_CN_BACT
+    dc_resp_sl = dc_up_het_sl - dc_bio_sl
+    dn_exch_sl = dn_up_het_sl - dn_bio_sl
+
+    b_sl_cur = b_sl_cur + dn_bio_sl
+    nh4_cur = nh4_cur + dn_exch_sl
+    d_b_sl = d_b_sl + dn_bio_sl
+    d_nh4 = d_nh4 + dn_exch_sl
+    d_alk = d_alk + dn_exch_sl
+    d_dic = d_dic + dc_resp_sl
+    d_o2_cons = d_o2_cons + R_O2_TO_C * dc_resp_sl
+
+    # 5. Two-step nitrification (AOA: NH4+ -> NO2-, NOB: NO2- -> NO3-) & hypoxic AOA N2O yield
+    f_i_aoa = 1.0 / (1.0 + par_pos / MLOOP_I_AOA)
+    f_i_nob = 1.0 / (1.0 + par_pos / MLOOP_I_NOB)
+    if bgc.o2 is not None:
+        o2_pos = torch.clamp(bgc.o2.to(device=dev, dtype=dtype), min=0.0) * w
+        f_o2_nit = o2_pos / (o2_pos + MLOOP_K_O2_NIT)
+        y_n2o = torch.clamp(MLOOP_N2O_ALPHA0 + MLOOP_N2O_ALPHA1 / (o2_pos + MLOOP_N2O_K_O2), min=0.0, max=0.15)
+    else:
+        f_o2_nit = torch.ones_like(nh4_cur) * w
+        y_n2o = torch.full_like(nh4_cur, MLOOP_N2O_ALPHA0 + MLOOP_N2O_ALPHA1 / (O2_GLOBAL_MEAN + MLOOP_N2O_K_O2)) * w
+    if bgc.fe is not None:
+        fe_pos = torch.clamp(bgc.fe.to(device=dev, dtype=dtype), min=0.0) * w
+        f_fe_nob = fe_pos / (fe_pos + MLOOP_K_FE_NOB)
+    else:
+        f_fe_nob = torch.ones_like(no2_cur) * w
+
+    # 5a. AOA: NH4+ -> NO2- (+ N2O branch + chemoautotrophic biomass)
+    r_aoa_pot = MLOOP_VMAX_AOA_D * f_t * f_o2_nit * f_i_aoa * (nh4_cur / (nh4_cur + MLOOP_K_NH4_AOA))
+    k_aoa = (MLOOP_VMAX_AOA_D * f_t * f_o2_nit * f_i_aoa * b_aoa_cur) / (nh4_cur + MLOOP_K_NH4_AOA)
+    dn_aoa = nh4_cur * (-torch.expm1(-torch.clamp(k_aoa * dt_day, min=0.0, max=10.0))) * w
+    dn_aoa_bio = MLOOP_Y_AOA * dn_aoa
+    dn_aoa_to_no2_tot = dn_aoa - dn_aoa_bio
+    dn_n2o = zero_3d if close_n_strict else (y_n2o * dn_aoa_to_no2_tot)
+    dn_aoa_to_no2 = dn_aoa_to_no2_tot - dn_n2o
+
+    nh4_cur = nh4_cur - dn_aoa
+    no2_cur = no2_cur + dn_aoa_to_no2
+    b_aoa_cur = b_aoa_cur + dn_aoa_bio
+    d_nh4 = d_nh4 - dn_aoa
+    d_no2 = d_no2 + dn_aoa_to_no2
+    d_b_aoa = d_b_aoa + dn_aoa_bio
+    d_dic = d_dic - MLOOP_CN_BACT * dn_aoa_bio
+    d_o2_cons = d_o2_cons + 1.5 * dn_aoa_to_no2 + 1.0 * dn_n2o
+    # Exact Alk: dAlk = dNH4 - dNO2 = -dn_aoa - dn_aoa_to_no2 (-2 eq/mol NH4->NO2, -1 eq/mol NH4->N2O/bio)
+    d_alk = d_alk - dn_aoa - dn_aoa_to_no2
+
+    # 5b. NOB: NO2- -> NO3- (+ chemoautotrophic biomass)
+    r_nob_pot = MLOOP_VMAX_NOB_D * f_t * f_o2_nit * f_i_nob * f_fe_nob * (no2_cur / (no2_cur + MLOOP_K_NO2_NOB))
+    k_nob = (MLOOP_VMAX_NOB_D * f_t * f_o2_nit * f_i_nob * f_fe_nob * b_nob_cur) / (no2_cur + MLOOP_K_NO2_NOB)
+    dn_nob = no2_cur * (-torch.expm1(-torch.clamp(k_nob * dt_day, min=0.0, max=10.0))) * w
+    dn_nob_bio = MLOOP_Y_NOB * dn_nob
+    dn_nob_to_no3 = dn_nob - dn_nob_bio
+
+    no2_cur = no2_cur - dn_nob
+    no3_cur = no3_cur + dn_nob_to_no3
+    b_nob_cur = b_nob_cur + dn_nob_bio
+    d_no2 = d_no2 - dn_nob
+    d_no3 = d_no3 + dn_nob_to_no3
+    d_b_nob = d_b_nob + dn_nob_bio
+    d_dic = d_dic - MLOOP_CN_BACT * dn_nob_bio
+    d_o2_cons = d_o2_cons + 0.5 * dn_nob_to_no3
+    # Exact Alk: dAlk = -dNO2 - dNO3 = dn_nob - dn_nob_to_no3 = +dn_nob_bio (0 eq/mol NO2->NO3)
+    d_alk = d_alk + dn_nob_bio
+
+    # 6. Exact exponential mortality & microzooplankton grazing turnover (returns N -> NH4, C -> DIC)
+    dm_l = b_l_cur * (-torch.expm1(-torch.clamp(loss_l * dt_day, min=0.0, max=10.0))) * w
+    dm_sl = b_sl_cur * (-torch.expm1(-torch.clamp(loss_sl * dt_day, min=0.0, max=10.0))) * w
+    dm_aoa = b_aoa_cur * (-math.expm1(-min(max(MLOOP_MORT_AOA_D * dt_day, 0.0), 10.0))) * w
+    dm_nob = b_nob_cur * (-math.expm1(-min(max(MLOOP_MORT_NOB_D * dt_day, 0.0), 10.0))) * w
+    dm_tot = dm_l + dm_sl + dm_aoa + dm_nob
+
+    b_l_cur = b_l_cur - dm_l
+    b_sl_cur = b_sl_cur - dm_sl
+    b_aoa_cur = b_aoa_cur - dm_aoa
+    b_nob_cur = b_nob_cur - dm_nob
+    nh4_cur = nh4_cur + dm_tot
+    d_b_l = d_b_l - dm_l
+    d_b_sl = d_b_sl - dm_sl
+    d_b_aoa = d_b_aoa - dm_aoa
+    d_b_nob = d_b_nob - dm_nob
+    d_nh4 = d_nh4 + dm_tot
+    d_dic = d_dic + MLOOP_CN_BACT * dm_tot
+    d_o2_cons = d_o2_cons + R_O2_TO_C * MLOOP_CN_BACT * dm_tot
+    d_alk = d_alk + dm_tot
+
+    # 7. Optional analytical Monod quasi-steady biomass relaxation (strictly N/C/Alk conservative)
+    if marine_microbe_quasi_steady:
+        f_qs = -math.expm1(-min(dt_day / 0.5, 10.0))
+        mu_l_eff = bge * MLOOP_VMAX_HET_L_D * f_t
+        mu_sl_eff = bge * MLOOP_VMAX_HET_SL_D * f_t * (
+            doc_sl_cur / (doc_sl_cur + MLOOP_K_DOC_SL)
+            + MLOOP_SR_PREF_SL * doc_sr_cur / (doc_sr_cur + MLOOP_K_DOC_SR)
+        )
+        mu_aoa_eff = MLOOP_Y_AOA * r_aoa_pot
+        mu_nob_eff = MLOOP_Y_NOB * r_nob_pot
+
+        def _qs_delta(b_val: torch.Tensor, mu_v: torch.Tensor, loss_v: torch.Tensor | float) -> torch.Tensor:
+            denom_l = loss_v if isinstance(loss_v, torch.Tensor) else torch.full_like(mu_v, float(loss_v))
+            ratio = torch.clamp(mu_v / torch.clamp(denom_l, min=1.0e-6), min=0.1, max=4.0)
+            b_tgt = torch.clamp(b_val * ratio, min=1.0e-5, max=2.0)
+            return ((b_tgt - b_val) * f_qs) * w
+
+        db_l_qs = _qs_delta(b_l_cur, mu_l_eff, loss_l)
+        db_sl_qs = _qs_delta(b_sl_cur, mu_sl_eff, loss_sl)
+        db_aoa_qs = _qs_delta(b_aoa_cur, mu_aoa_eff, MLOOP_MORT_AOA_D)
+        db_nob_qs = _qs_delta(b_nob_cur, mu_nob_eff, MLOOP_MORT_NOB_D)
+
+        # Bound total positive biomass draw strictly by 50% of remaining NH4
+        pos_sum = (
+            torch.clamp(db_l_qs, min=0.0)
+            + torch.clamp(db_sl_qs, min=0.0)
+            + torch.clamp(db_aoa_qs, min=0.0)
+            + torch.clamp(db_nob_qs, min=0.0)
+        )
+        qs_sc = torch.where(
+            pos_sum > 0.5 * nh4_cur,
+            (0.5 * nh4_cur) / torch.clamp(pos_sum, min=1.0e-18),
+            torch.ones_like(pos_sum),
+        )
+        db_l_qs = torch.where(db_l_qs > 0.0, db_l_qs * qs_sc, db_l_qs)
+        db_sl_qs = torch.where(db_sl_qs > 0.0, db_sl_qs * qs_sc, db_sl_qs)
+        db_aoa_qs = torch.where(db_aoa_qs > 0.0, db_aoa_qs * qs_sc, db_aoa_qs)
+        db_nob_qs = torch.where(db_nob_qs > 0.0, db_nob_qs * qs_sc, db_nob_qs)
+        db_qs_tot = db_l_qs + db_sl_qs + db_aoa_qs + db_nob_qs
+
+        d_b_l = d_b_l + db_l_qs
+        d_b_sl = d_b_sl + db_sl_qs
+        d_b_aoa = d_b_aoa + db_aoa_qs
+        d_b_nob = d_b_nob + db_nob_qs
+        d_nh4 = d_nh4 - db_qs_tot
+        d_dic = d_dic - MLOOP_CN_BACT * db_qs_tot
+        d_alk = d_alk - db_qs_tot
+
+    # 8. Kahan-compensated state updates (zero clamping bias on wet cells)
+    bgc.nh4, bgc.nh4_comp = _kahan_add(bgc.nh4, d_nh4 * w, bgc.nh4_comp)
+    bgc.no2, bgc.no2_comp = _kahan_add(bgc.no2, d_no2 * w, bgc.no2_comp)
+    bgc.no3, bgc.no3_comp = _kahan_add(bgc.no3, d_no3 * w, bgc.no3_comp)
+    bgc.doc_sl, bgc.doc_sl_comp = _kahan_add(bgc.doc_sl, d_doc_sl * w, bgc.doc_sl_comp)
+    bgc.don_sl, bgc.don_sl_comp = _kahan_add(bgc.don_sl, d_don_sl * w, bgc.don_sl_comp)
+    bgc.dop_sl, bgc.dop_sl_comp = _kahan_add(bgc.dop_sl, d_dop_sl * w, bgc.dop_sl_comp)
+    bgc.doc_sr, bgc.doc_sr_comp = _kahan_add(bgc.doc_sr, d_doc_sr * w, bgc.doc_sr_comp)
+    bgc.don_sr, bgc.don_sr_comp = _kahan_add(bgc.don_sr, d_don_sr * w, bgc.don_sr_comp)
+    bgc.b_het_l, bgc.b_het_l_comp = _kahan_add(bgc.b_het_l, d_b_l * w, bgc.b_het_l_comp)
+    bgc.b_het_sl, bgc.b_het_sl_comp = _kahan_add(bgc.b_het_sl, d_b_sl * w, bgc.b_het_sl_comp)
+    bgc.b_aoa, bgc.b_aoa_comp = _kahan_add(bgc.b_aoa, d_b_aoa * w, bgc.b_aoa_comp)
+    bgc.b_nob, bgc.b_nob_comp = _kahan_add(bgc.b_nob, d_b_nob * w, bgc.b_nob_comp)
+    bgc.dic, bgc.dic_comp = _kahan_add(bgc.dic, d_dic * w, bgc.dic_comp)
+    bgc.alk, bgc.alk_comp = _kahan_add(bgc.alk, d_alk * w, bgc.alk_comp)
+
+    if bgc.o2 is not None:
+        o2_c_in = bgc.o2_comp if bgc.o2_comp is not None else zero_3d
+        o2_avail = torch.clamp(bgc.o2.to(device=dev, dtype=dtype), min=0.0) * w
+        do2_act = torch.minimum(torch.clamp(d_o2_cons, min=0.0), o2_avail) * w
+        o2_new, o2_c_new = _kahan_add(bgc.o2, -do2_act, o2_c_in)
+        o2_ok = (o2_new >= 0.0) & (w > 0.5)
+        bgc.o2 = torch.clamp(o2_new, min=0.0) * w
+        bgc.o2_comp = torch.where(o2_ok, o2_c_new, zero_3d) * w
+
+    bgc.n2o_ocn_moln_m2s = ((dn_n2o * h_pos * w).sum(dim=0) * 1.0e-3) / dt_s
+    bgc.rdoc_diag = torch.full_like(bgc.dic, RDOC_DIAG_MMOL_C_M3) * w
+    return {
+        "n2o_n_mmol_m3": dn_n2o,
+        "dn_aoa": dn_aoa,
+        "dn_nob": dn_nob,
+        "dc_resp_het": dc_rem_l + dc_resp_l + dc_resp_sl + ddoc_clv + MLOOP_CN_BACT * dm_tot,
+        "d_alk": d_alk,
+        "d_o2_cons": d_o2_cons,
+    }
 
 
 def _lambert_w0_exp(y: torch.Tensor) -> torch.Tensor:
@@ -785,7 +1293,7 @@ def solve_benthic_omega_calc(
     return torch.clamp(omega, min=0.05, max=15.0) * wet0_f
 
 
-def _bgc_ecosystem_core(
+def _bgc_ecosystem_core_impl(
     no3: torch.Tensor,
     phy: torch.Tensor,
     phy_c: torch.Tensor,
@@ -814,14 +1322,8 @@ def _bgc_ecosystem_core(
     dt: float,
     k_epc100: int = 1,
     chl_prev: torch.Tensor | None = None,
-) -> tuple[
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
-    torch.Tensor, torch.Tensor,
-]:
+    route_dom_external: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """Pure-tensor FlexPFT biological reactions, 3D Fe, implicit sinking, benthic Omega_calc, and CO2 exchange."""
     nzo = no3.shape[0]
     dt_day = dt / C.SECONDS_PER_DAY
@@ -901,7 +1403,7 @@ def _bgc_ecosystem_core(
     dn_fecal_tot = (1.0 - ZOO_ASSIM_EFF) * dn_graze
     dn_fecal_det = f_det_exp * dn_fecal_tot
     dn_dom = (dn_pmort + dn_fecal_tot) - (dn_mort_det + dn_fecal_det)
-    d_no3 = (-dn_up + dn_zexcr + dn_remin + dn_dom) * wet_cf
+    d_no3 = (-dn_up + dn_zexcr + dn_remin + (0.0 if route_dom_external else dn_dom)) * wet_cf
     d_phy = (dn_up - dn_graze - dn_pmort) * wet_cf
     d_zoo = (ZOO_ASSIM_EFF * dn_graze - dn_zexcr - dn_zmort) * wet_cf
     d_det_n = (dn_mort_det + dn_fecal_det + dn_zmort - dn_remin) * wet_cf
@@ -925,7 +1427,7 @@ def _bgc_ecosystem_core(
     # Net DIC reaction balances organic production vs respiration + microbial DOM & detritus remineralization
     dc_caco3_prod = RAIN_RATIO_CACO3 * (dc_pmort_det + dc_fecal_det + dc_zmort)
     dc_caco3_diss = RAIN_RATIO_CACO3 * dc_remin
-    d_dic = (-dc_up + dc_zoo_resp + dc_remin + dc_dom - dc_caco3_prod + dc_caco3_diss) * wet_cf
+    d_dic = (-dc_up + dc_zoo_resp + dc_remin + (0.0 if route_dom_external else dc_dom) - dc_caco3_prod + dc_caco3_diss) * wet_cf
     # Alkalinity: +1 eq per mol NO3 assimilated, -1 eq per mol NO3 remineralized/excreted, -2 eq per mol CaCO3
     d_alk = (-d_no3 - 2.0 * (dc_caco3_prod - dc_caco3_diss)) * wet_cf
 
@@ -1091,7 +1593,7 @@ def _bgc_ecosystem_core(
     o2_c_sink_3d = (
         torch.clamp(dc_zoo_resp, min=0.0)
         + torch.clamp(dc_remin, min=0.0)
-        + torch.clamp(dc_dom, min=0.0)
+        + (0.0 if route_dom_external else torch.clamp(dc_dom, min=0.0))
         + torch.clamp(benth_c, min=0.0) * f_aer_sed
     ) * wet_cf
 
@@ -1100,7 +1602,55 @@ def _bgc_ecosystem_core(
         no3_c, dic_c, alk_c, fe_c_new,
         chl_diag, npp_c_diag, c_to_n_diag * wet_cf, fgco2, spco2_uatm, ph_sfc, intpp_diag, epc_100,
         o2_c_sink_3d, omega_calc_bot,
+        dn_dom * wet_cf, dc_dom * wet_cf, par_layer,
     )
+
+
+def _bgc_ecosystem_core(
+    no3: torch.Tensor,
+    phy: torch.Tensor,
+    phy_c: torch.Tensor,
+    zoo: torch.Tensor,
+    det_n: torch.Tensor,
+    det_c: torch.Tensor,
+    dic: torch.Tensor,
+    alk: torch.Tensor,
+    fe: torch.Tensor,
+    no3_comp: torch.Tensor,
+    dic_comp: torch.Tensor,
+    alk_comp: torch.Tensor,
+    fe_comp: torch.Tensor,
+    temp_k: torch.Tensor,
+    sal_psu: torch.Tensor,
+    sw_par_sfc: torch.Tensor,
+    u10_ocn: torch.Tensor,
+    f_seaice: torch.Tensor,
+    h_c: torch.Tensor,
+    h_c_safe: torch.Tensor,
+    h0_new: torch.Tensor,
+    wet_c: torch.Tensor,
+    wet_cf: torch.Tensor,
+    is_deepest_c: torch.Tensor,
+    co2_ppmv: float | torch.Tensor,
+    dt: float,
+    k_epc100: int = 1,
+    chl_prev: torch.Tensor | None = None,
+) -> tuple[
+    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+    torch.Tensor, torch.Tensor,
+]:
+    """Pure-tensor FlexPFT biological reactions, 3D Fe, implicit sinking, benthic Omega_calc, and CO2 exchange."""
+    return _bgc_ecosystem_core_impl(
+        no3, phy, phy_c, zoo, det_n, det_c, dic, alk, fe,
+        no3_comp, dic_comp, alk_comp, fe_comp,
+        temp_k, sal_psu, sw_par_sfc, u10_ocn, f_seaice,
+        h_c, h_c_safe, h0_new, wet_c, wet_cf, is_deepest_c,
+        co2_ppmv, dt, k_epc100, chl_prev, route_dom_external=False,
+    )[:23]  # type: ignore[return-value]
 
 
 # Compact 4-bit nibble mapping from BGC tracer slot (0..9) -> q_comp slot (0..4, 15 = no compensation):
@@ -1242,6 +1792,8 @@ def step_ocean_bgc_flexpft(
     active_w_c: torch.Tensor | None = None,
     use_gpu_ogcm: bool = False,
     dm_fw_sfc: torch.Tensor | None = None,
+    enable_marine_microbial_loop: bool = False,
+    marine_microbe_quasi_steady: bool = False,
 ) -> None:
     """Advance 3D FlexPFT marine BGC tracers by `dt` [s]: transport + vertical mixing + FlexPFT + CO2 (+ O2/OMZ)."""
     from aoba.ocean_ogcm import KAPPA_REDI_HORIZ, _ogcm_advect_redi_batch, redi_edge_fields
@@ -1398,6 +1950,10 @@ def step_ocean_bgc_flexpft(
         bgc.fe_comp = torch.zeros((nzo, nc), device=dev, dtype=dtype)
     if bgc.omega_calc_bot is None:
         bgc.omega_calc_bot = torch.full((nc,), 1.5, device=dev, dtype=dtype) * wet_cf[0]
+
+    use_mloop = bool(enable_marine_microbial_loop)
+    if use_mloop:
+        ensure_marine_microbial_loop_state(bgc, ogcm, wet_cf=wet_cf)
 
     use_o2 = enable_o2_omz and bgc.o2 is not None and bgc.o2_comp is not None
     nt = 10 if use_o2 else 9
@@ -1581,6 +2137,98 @@ def step_ocean_bgc_flexpft(
             bgc.o2, bgc.o2_comp = torch.clamp(qt_k_sub[4], min=0.0) * wet_cf, ct_k[4].clone() * wet_cf
         del qt, ct, qt_k_sub, ct_k
 
+    # 2b. Conservative 3D transport & implicit vertical mixing for Theme G microbial loop tracers
+    if use_mloop:
+        n_ml = len(_BGC_MLOOP_Q_ATTRS)
+        qt_ml = torch.stack([getattr(bgc, a) for a in _BGC_MLOOP_Q_ATTRS], dim=0).contiguous()
+        ct_ml = torch.stack([getattr(bgc, a) for a in _BGC_MLOOP_C_ATTRS], dim=0).contiguous()
+        ml_ref = torch.zeros((n_ml, 1, 1), device=dev, dtype=dtype)
+        if use_gpu_fct:
+            ml_batch = n_ml if (nc * nzo) <= 3_500_000 else min(n_ml, 4)
+            for i0 in range(0, n_ml, ml_batch):
+                i1 = min(i0 + ml_batch, n_ml)
+                dispatch_ogcm_fct_zstar_metal(
+                    q=qt_ml[i0:i1],
+                    q_comp=ct_ml[i0:i1],
+                    f_nl_q=None,
+                    h_u_edge=h_u_edge,
+                    sx_int=sx_int,
+                    w_star=w_star,
+                    h_e=h_e,
+                    h_old_z=h_old_z,
+                    h_new_z=h_new_z,
+                    dz_c_int=dz_c_int,
+                    inv_dc_edge=inv_dc_edge,
+                    wet_cf=wet_cf,
+                    wet_ef=wet_ef,
+                    wet_int_cf=wet_int_cf,
+                    wet_int_ef=wet_int_ef,
+                    c0_i32=c0_i32,
+                    c1_i32=c1_i32,
+                    eoc_i32=eoc_i32,
+                    div_w=div_w,
+                    w_vor_edge=w_vor_edge,
+                    active_w=active_w_c,
+                    q_ref=ml_ref[i0:i1],
+                    dt=dt,
+                    kappa_redi=float(KAPPA_REDI_HORIZ),
+                    enable_full_redi=bool(enable_full_redi),
+                    in_place=True,
+                    kahan_map=0,
+                )
+        else:
+            adv_ml_fn = maybe_cuda_compile(_ogcm_advect_redi_batch, device=dev)
+            qt_ml_adv, dq_ml_adv = adv_ml_fn(
+                qt_ml, None, None, h_u_edge, sx_int, w_vel, h_e, h_c_safe, h0_new, dh0_eff,
+                dz_c_int, inv_dc_edge, wet_cf, wet_ef, wet_int_cf, wet_int_ef,
+                c0, c1, eoc, div_w, w_vor_edge, active_eoc, inv_area_c,
+                ml_ref, dt, enable_full_redi,
+            )
+            qt_ml, ct_ml = _kahan_add(qt_ml, dq_ml_adv, ct_ml)
+            del qt_ml_adv
+        _neg_ml = qt_ml < 0.0
+        qt_ml = torch.clamp(qt_ml, min=0.0) * wet_cf.unsqueeze(0)
+        ct_ml = torch.where(_neg_ml, torch.zeros_like(ct_ml), ct_ml) * wet_cf.unsqueeze(0)
+
+        if use_gpu_vdiff:
+            qt_ml, ct_ml = dispatch_ogcm_multi_vdiff_metal(
+                q=qt_ml,
+                q_comp=ct_ml,
+                c_dif=c_dif,
+                h_eff=h_eff,
+                wet_cf=wet_cf,
+                clamp_nonneg_mask=(1 << n_ml) - 1,
+                kahan_map=0,
+            )
+        else:
+            if a_t is None or b_t is None or d_t is None:
+                z_row_1 = torch.zeros((1, nc), device=dev, dtype=dtype)
+                a_t = torch.cat([z_row_1, -c_dif / h_eff[1:]], dim=0)
+                d_t = torch.cat([-c_dif / h_eff[:-1], z_row_1], dim=0)
+                b_t = 1.0 - a_t - d_t
+            z_row_ml = torch.zeros((n_ml, 1, nc), device=dev, dtype=dtype)
+            q_diff_ml = qt_ml[:, 1:] - qt_ml[:, :-1]
+            c_dif_b = c_dif.unsqueeze(0)
+            h_eff_b = h_eff.unsqueeze(0)
+            f_exp_ml = c_dif_b * q_diff_ml
+            rhs_ml = (torch.cat([f_exp_ml, z_row_ml], dim=1) - torch.cat([z_row_ml, f_exp_ml], dim=1)) / h_eff_b
+            rhs_ml_flat = rhs_ml.permute(1, 0, 2).reshape(nzo, n_ml * nc)
+            a_ml = a_t.unsqueeze(1).expand(nzo, n_ml, nc).reshape(nzo, n_ml * nc)
+            b_ml = b_t.unsqueeze(1).expand(nzo, n_ml, nc).reshape(nzo, n_ml * nc)
+            d_ml = d_t.unsqueeze(1).expand(nzo, n_ml, nc).reshape(nzo, n_ml * nc)
+            dq_ml_imp = solve_tridiagonal_batched(a_ml, b_ml, d_ml, rhs_ml_flat).view(nzo, n_ml, nc).permute(1, 0, 2)
+            f_imp_ml = c_dif_b * (q_diff_ml + (dq_ml_imp[:, 1:] - dq_ml_imp[:, :-1]))
+            dq_ml_cons = ((torch.cat([f_imp_ml, z_row_ml], dim=1) - torch.cat([z_row_ml, f_imp_ml], dim=1)) / h_eff_b) * wet_cf.unsqueeze(0)
+            qt_ml, ct_ml = _kahan_add(qt_ml, dq_ml_cons, ct_ml)
+            _neg_ml2 = qt_ml < 0.0
+            qt_ml = torch.clamp(qt_ml, min=0.0) * wet_cf.unsqueeze(0)
+            ct_ml = torch.where(_neg_ml2, torch.zeros_like(ct_ml), ct_ml) * wet_cf.unsqueeze(0)
+
+        for _mi, (_qa, _ca) in enumerate(zip(_BGC_MLOOP_Q_ATTRS, _BGC_MLOOP_C_ATTRS)):
+            setattr(bgc, _qa, qt_ml[_mi].clone())
+            setattr(bgc, _ca, ct_ml[_mi].clone())
+        del qt_ml, ct_ml
+
     # 3. FlexPFT Ecosystem Reactions, 3D Fe, Implicit Sinking, O2/OMZ+Diazotrophy, & OMIP/mocsy Air-Sea CO2 Exchange
     k_epc100 = cache.get("k_epc100")
     if k_epc100 is None:
@@ -1591,7 +2239,7 @@ def step_ocean_bgc_flexpft(
         k_epc100 = int(torch.argmin((z_bot - 100.0).abs()).item())
         cache["k_epc100"] = k_epc100
 
-    if on_gpu_f32 and 2 <= nzo <= 64:
+    if on_gpu_f32 and 2 <= nzo <= 64 and not use_mloop:
         p_atm_scale = max(float(C.P_REF) / 1.0e5, 1.0e-4)
         co2_gpu = (
             co2_ppmv * p_atm_scale
@@ -1634,8 +2282,39 @@ def step_ocean_bgc_flexpft(
         is_deepest_c[-1] = wet_c[-1]
         cache["is_deepest_c"] = is_deepest_c
 
-    eco_fn = maybe_cuda_compile(_bgc_ecosystem_core, device=dev)
     co2_cpu = co2_ppmv if isinstance(co2_ppmv, torch.Tensor) else float(co2_ppmv)
+    if use_mloop:
+        (
+            bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe,
+            bgc.no3_comp, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp,
+            bgc.chl, bgc.npp_c, bgc.c_to_n_phy, bgc.fgco2, bgc.spco2_uatm, bgc.ph_sfc, bgc.intpp, bgc.epc100,
+            o2_c_sink_3d, bgc.omega_calc_bot,
+            dn_dom_ml, dc_dom_ml, par_3d_ml,
+        ) = _bgc_ecosystem_core_impl(
+            bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe,
+            bgc.no3_comp, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp,
+            ogcm.temp, ogcm.sal, sw_par_sfc, u10_ocn, f_seaice,
+            ogcm.h_c, h_c_safe, h0_new, wet_c, wet_cf, is_deepest_c,
+            co2_cpu, float(dt), int(k_epc100), bgc.chl,
+            route_dom_external=True,
+        )
+        bgc.fe_sfc = bgc.fe[0]
+        if use_o2:
+            _step_ocean_o2_omz_column(bgc, ogcm, u10_ocn, f_seaice, h0_new, wet_cf, dt, o2_c_sink_3d=o2_c_sink_3d)
+        step_marine_microbial_loop_column(
+            bgc=bgc,
+            temp_k=ogcm.temp,
+            par_3d=par_3d_ml,
+            h_eff=h_eff,
+            wet_cf=wet_cf,
+            dt=float(dt),
+            dom_input_c=dc_dom_ml,
+            dom_input_n=dn_dom_ml,
+            marine_microbe_quasi_steady=bool(marine_microbe_quasi_steady),
+        )
+        return
+
+    eco_fn = maybe_cuda_compile(_bgc_ecosystem_core, device=dev)
     (
         bgc.no3, bgc.phy, bgc.phy_c, bgc.zoo, bgc.det_n, bgc.det_c, bgc.dic, bgc.alk, bgc.fe,
         bgc.no3_comp, bgc.dic_comp, bgc.alk_comp, bgc.fe_comp,

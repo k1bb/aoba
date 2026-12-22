@@ -10,6 +10,42 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "正二十面体 SCVT 球面格子の再帰分割レベル (0〜6)。N_cells = 10×4^g + 2（G3:642, G4:2562, G5:10242セル）。",
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
+    "domain_mode": {
+        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (AOBA-ARM / AOBA-RCRM / AOBA-ORM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
+        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (AOBA-ARM / AOBA-RCRM / AOBA-ORM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
+    },
+    "planar_nx": {
+        "ja": "domain_mode='planar_hex' 時の x 軸方向六角形セル数 [-]（既定 32）。planar_nx == planar_ny で等方正六角形領域となる。",
+        "en": "Number of hexagonal Voronoi cells along the first diamond axis when domain_mode='planar_hex' (default 32; equal to planar_ny gives an isotropic regular hexagon).",
+    },
+    "planar_ny": {
+        "ja": "domain_mode='planar_hex' 時の y 軸方向六角形セル数 [-]（既定 32）。N_cells = planar_nx × planar_ny。",
+        "en": "Number of hexagonal Voronoi cells along the second diamond axis when domain_mode='planar_hex' (default 32; N_cells = planar_nx * planar_ny).",
+    },
+    "planar_dx": {
+        "ja": "domain_mode='planar_hex' 時の六角形中心間距離 Δx_host [m]。0.0（既定）で glevel 相当の球面 SCVT 平均セル面積から自動算出（glevel=6 時は約 119,910 m）。",
+        "en": "Hexagon center-to-center spacing dx_host [m] when domain_mode='planar_hex'. When 0.0 (default), automatically matched to the global SCVT cell area of glevel (~119,910 m at glevel=6).",
+    },
+    "planar_lat_deg": {
+        "ja": "domain_mode='planar_hex' 時の f 平面緯度 [deg]（既定 0.0°: 赤道無コリオリ RCE 条件）。",
+        "en": "Constant f-plane latitude [deg] when domain_mode='planar_hex' (default 0.0 deg = non-rotating equatorial RCE).",
+    },
+    "planar_surface": {
+        "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在) / 'urban_island' (LCZ 都市島コア＋郊外・外周スポンジ) / 'closed_basin' (AOBA-ORM: 外周を陸地壁で閉じた一様水深の閉鎖海盆)。",
+        "en": "Surface configuration when domain_mode='planar_hex': 'ocean' (uniform ocean), 'land' (uniform vegetated land), 'island' (circular central island), 'urban_island' (LCZ metropolitan core with rural/sponge periphery), or 'closed_basin' (AOBA-ORM closed ocean basin ringed by land walls).",
+    },
+    "planar_sst_k": {
+        "ja": "domain_mode='planar_hex' または ocean_mode='fixed_sst' 時の初期・固定海面水温 [K]（既定 300.0 K）。AOBA-ORM Double-Gyre では海盆中心参照 SST として使用。",
+        "en": "Initial and prescribed uniform sea-surface temperature [K] for domain_mode='planar_hex' or ocean_mode='fixed_sst' (default 300.0 K; basin-center reference SST in AOBA-ORM Double-Gyre).",
+    },
+    "planar_beta_plane": {
+        "ja": "domain_mode='planar_hex' 時に中緯度 β 平面コリオリ（f = f₀ + βy）を有効化するか（既定 false = f 平面）。AOBA-ORM Double-Gyre で西岸強化流を生じさせるために true を指定。",
+        "en": "Enable midlatitude beta-plane Coriolis (f = f0 + beta*y) when domain_mode='planar_hex' (default false = constant f-plane). Set true for AOBA-ORM Double-Gyre western boundary intensification.",
+    },
+    "planar_ocean_depth_m": {
+        "ja": "domain_mode='planar_hex'（ocean / island / closed_basin）時の一様海底水深 [m]（既定 4000.0 m）。",
+        "en": "Uniform ocean basin floor depth [m] for planar_hex ocean/island/closed_basin configurations (default 4000.0 m).",
+    },
     "atmos_grid_mode": {
         "ja": "大気ホスト水平速度の配置モード: 'ac' (既定: Helmholtz結合 A-C グリッド), 'c' (標準 Voronoi C-grid TRiSK), 'a' (3D接デカルト A-grid + Rhie-Chow)。",
         "en": "Atmospheric host horizontal velocity grid mode: 'ac' (default: Helmholtz-coupled A-C grid), 'c' (Voronoi C-grid TRiSK), or 'a' (3D tangent Cartesian A-grid + Rhie-Chow).",
@@ -175,12 +211,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Calendar convention: 'gregorian' (leap years), 'noleap' (365 days/yr), or '360_day' (idealized 12×30 days).",
     },
     "insolation_mode": {
-        "ja": "日射季節モード: seasonal(通常の年周季節変化) / perpetual_date(指定日固定) / annual_mean(年平均固定)。",
-        "en": "Insolation mode: 'seasonal' (full annual cycle), 'perpetual_date' (fixed day), or 'annual_mean'.",
+        "ja": "日射季節モード: seasonal(通常の年周季節変化) / perpetual_date(指定日固定) / annual_mean(年平均固定) / rcemip_constant(RCEMIP定常日射)。",
+        "en": "Insolation mode: 'seasonal' (full annual cycle), 'perpetual_date' (fixed day), 'annual_mean', or 'rcemip_constant' (constant RCEMIP zenith).",
     },
     "fixed_insolation_date": {
         "ja": "insolation_mode='perpetual_date' 時に固定する暦日（YYYY-MM-DD、例: 春分固定なら 2000-03-20）。",
         "en": "Calendar date (YYYY-MM-DD) held fixed when insolation_mode='perpetual_date'.",
+    },
+    "rcemip_cos_zenith": {
+        "ja": "insolation_mode='rcemip_constant' 時に全セルへ一様適用する太陽天頂角余弦 cos θ [-]（既定 0.7426: S_0 = 551.58 W/m² 時に 409.6 W/m²）。",
+        "en": "Uniform cosine of solar zenith angle cos(theta) [-] when insolation_mode='rcemip_constant' (default 0.7426 gives 409.6 W/m^2 at S_0 = 551.58 W/m^2).",
     },
     "diurnal_cycle": {
         "ja": "日周日射サイクルの有効化。false にすると各緯度の日平均太陽天頂角で連続照射する。",
@@ -275,8 +315,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Ocean mixed-layer thickness [m] for `ekman_sw` or reference surface thickness scale for `ogcm_3d` (default 10 m).",
     },
     "ocean_mode": {
-        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
-        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
+        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / fixed_sst(一様固定SST: RCE/OSSP-RM用) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
+        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), 'fixed_sst' (uniform fixed SST for RCE/OSSP-RM), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
     },
     "ocean_grid_mode": {
         "ja": "3D海洋OGCMの水平速度配置モード: 'bc' (既定: Helmholtz結合 B-C グリッド・TRiSKフリー), 'c' (標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow)。",
@@ -387,8 +427,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable anthropogenic Land-Use & Land-Cover Change (LULCC: cropland, pasture, irrigation, N fertilizer) via low-elevation MAML tile water-filling.",
     },
     "lulcc_scenario": {
-        "ja": "LULCC シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
-        "en": "LULCC scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'constant_1850', or 'constant_2020').",
+        "ja": "LULCC シナリオ（'historical' / 'vl' / 'ln' / 'l' / 'ml' / 'm' / 'hl' / 'h' / '*_ext' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
+        "en": "LULCC scenario ('historical', ScenarioMIP-CMIP7 'vl'/'ln'/'l'/'ml'/'m'/'hl'/'h'/'*_ext', legacy 'ssp119'/'ssp245'/'ssp585', 'constant_1850', or 'constant_2020').",
     },
     "lulcc_path": {
         "ja": "独自の LULCC 境界ファイル（地域別 CSV または LUH2/LUH3 由来の 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7 データベースを使用。",
@@ -1249,4 +1289,37 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "gemma_model_path": {"ja": "ローカル Gemma 重み指定 (空欄で無認証の unsloth/gemma-4-E4B-it を自動キャッシュ＋不要な画像/音声タワーを解放した PyTorch CUDA/MPS/CPU 推論；ローカルディレクトリ・GGUF・'ollama:<tag>' も指定可)。", "en": "Local Gemma weights specifier: empty auto-caches unsloth/gemma-4-E4B-it (pruning unused vision/audio towers on CPU before GPU transfer), or accepts a local dir, GGUF file, or 'ollama:<tag>'."},
     "gemma_seed": {"ja": "国家代表ボットのサンプリング・選挙交代乱数を再現可能にする固定シード [-] (既定 42)。", "en": "Fixed PRNG and local LLM sampling seed [-] (default 42) ensuring reproducible governance decisions and electoral transitions."},
     "gemma_temperature": {"ja": "ローカル Gemma 推論のシード固定サンプリング温度 [-] (既定 0.35；0.0 で貪欲決定論出力)。国際秩序の確率的創発を可能にする。", "en": "Seeded local Gemma sampling temperature [-] (default 0.35; 0.0 for greedy decoding), enabling stochastic divergence of diplomatic regimes."},
+    # =========================================================================
+    # Post-v3.2 Roadmap Extension Feature Flags (12)
+    # =========================================================================
+    "enable_marine_microbial_loop": {"ja": "海洋微生物ループ拡張（非 Redfield SLDOM/SRDOM・遅い富栄養菌・AOA/NOB 2段階硝化・PNM・貧酸素 N₂O 収率）の有効化。false で既存 FlexPFT とビット一致。", "en": "Enable marine microbial loop expansion (non-Redfield SLDOM/SRDOM, slow copiotrophs, AOA/NOB two-step nitrification, PNM, and hypoxic N₂O yield); false keeps FlexPFT bit-identical."},
+    "marine_microbe_quasi_steady": {"ja": "海洋微生物ループ有効時に、4原核生物機能群（B_het,L, B_het,SL, AOA, NOB）をオフライン高速スピンアップ用の解析的準定常バイオマスで解く。", "en": "Use analytical quasi-steady biomass diagnostics for the four marine prokaryotic guilds (B_het,L, B_het,SL, AOA, NOB) to accelerate offline spin-up."},
+    "enable_explicit_soil_microbes": {"ja": "陽的土壌微生物群集（MIMICS-CN r/K 型・CORPSE 粘土 MAOM 保護・根圏プライミング）と PFT 不要 FUN 2.0 自律 AM/ECM 菌根経済の有効化。", "en": "Enable trait-based explicit soil microbes (MIMICS-CN r/K guilds, CORPSE clay-protected MAOM, rhizosphere priming) and PFT-free FUN 2.0 autonomous AM/ECM mycorrhizal allocation."},
+    "enable_land_phosphorus": {"ja": "陸域リン (C–N–P) 循環（植物/有機態 P・4無機地球化学プール・Langmuir 平衡・ホスファターゼ無機化・葉内 N:P による Jmax25/Vcmax25 共制限）の有効化。", "en": "Enable terrestrial phosphorus (C–N–P) cycling (vegetation/organic P, 4 inorganic pools with Langmuir equilibrium, phosphatase mineralization, and foliar N:P co-limitation of Jmax25/Vcmax25)."},
+    "enable_marine_fish": {"ja": "BOATSv2 × FEISTY 統合 3機能群 25階級 McKendrick–von Foerster 魚類サイズスペクトル・Deutsch 代謝酸素指数 Φ・高速沈降糞粒（200 m/d）の有効化。", "en": "Enable hybrid BOATSv2 × FEISTY 3-guild 25-bin McKendrick–von Foerster marine fish size spectra, Deutsch metabolic O₂ index Φ, and fast-sinking fecal pellets (200 m d⁻¹)."},
+    "enable_terrestrial_fauna": {"ja": "決定論オイラー 4機能群アロメトリー野生動物（恒温草食/葉食/肉食・変温消費者）・脂肪デポ生理・草食獣–SPITFIRE 火災競合の有効化。", "en": "Enable deterministic Eulerian 4-guild allometric terrestrial wildlife (endotherm grazer/browser/carnivore, ectotherm consumer), fat-reserve physiology, and grazer–SPITFIRE fire competition."},
+    "enable_pico_icebergs": {"ja": "PICO 5ボックス棚氷空洞オーバーターニング底面融解と、カービング駆動 10質量階級動的漂流氷山（Martin & Adcroft 2010）の海洋熱・淡水結合を有効化する。", "en": "Enable 5-box PICO sub-ice-shelf cavity overturning melt and 10-size-class interactive drifting icebergs (Martin & Adcroft, 2010) conservatively coupled to ocean heat and freshwater."},
+    "enable_mam4_aerosols": {"ja": "MAM4 4モード 2モーメント対数正規モーダルエアロゾル（蓄積・Aitken・粗大・疎水性一次炭素・硫酸換算8単分子層エージング）微物理を有効化する。", "en": "Enable MAM4 four-mode two-moment lognormal modal aerosols (accumulation, Aitken, coarse, hydrophobic primary carbon with 8-monolayer sulfate/SOA coating aging)."},
+    "enable_deep_groundwater_dams": {"ja": "再生可能/化石深層地下水・de Graaf (2019) 環境流量閾値・Hanasaki (2006) 目的別ダム操作則・Munia (2018) 越境水ストレス4類型の有効化。", "en": "Enable renewable vs. fossil deep groundwater aquifers, de Graaf (2019) environmental flow thresholds, Hanasaki (2006) reservoir release rules, and Munia (2018) transboundary scarcity regimes."},
+    "enable_hesm_fisheries": {"ja": "地図不要な 200海里測地 EEZ と公海における利潤駆動船団漁獲動態・MSY 規制/補助金・公海モラトリアム・食料/排水窒素 C–N 閉包の有効化。", "en": "Enable map-free 200 nm geodesic EEZ and High Seas profit-driven fishing fleet effort, MSY/subsidy policy levers, moratorium voting, and harvested C/N to wastewater closure."},
+    "enable_hesm_livestock": {"ja": "所得駆動の食生活転換（反芻/単胃家畜）・乾物摂取 DMI 炭素/窒素収支・R&D 飼料転換効率・畜産メタン削減レバーと大気 CH₄/N₂O 結合の有効化。", "en": "Enable endogenous HESM ruminant/monogastric livestock demand, exact DMI carbon/nitrogen balance, R&D feed efficiency, and methane abatement coupled to atmospheric CH₄ and N₂O."},
+    "enable_bilateral_trade_minerals": {"ja": "O(K²) 4部門リカード構造重力二国間貿易（多国間抵抗・食料禁輸・CBAM）と重要鉱物 5種（Cu/Li/Ni/Co/REE）埋蔵量・都市鉱山リサイクル制約の有効化。", "en": "Enable O(K²) 4-sector Eaton–Kortum structural gravity bilateral trade (multilateral resistance, food export bans, CBAM) and 5 critical mineral (Cu/Li/Ni/Co/REE) supply/recycling bottlenecks."},
+    "cmip_scenario": {"ja": "CMIP7 / CMIP6 強制シナリオ親キー（空欄=個別設定使用）。例: 'vl', 'm', 'h', 'esm-vl', 'historical', 'ssp245'。指定時に CO₂・WMGHG・エアロゾル・LULCC を一括同期。", "en": "Optional parent CMIP7/CMIP6 forcing scenario key (e.g. 'vl', 'm', 'h', 'esm-vl', 'historical', 'ssp245'). Synchronizes CO₂, WMGHG, aerosols, and LULCC unless individually overridden."},
+    "enable_maml_urban": {"ja": "テーマ H: 5成分 MAML 都市キャノピー（Rank-1 低標高都市サブタイル・不浸透流出・舗装水たまり・木造建築炭素プール c_bldg_wood）の有効化。false 時はビット完全一致。", "en": "Theme H: Enable 5-component MAML urban canopy sub-tiles (Rank-1 valley-floor urban priority, impervious runoff, puddle storage, and structural timber carbon pool c_bldg_wood). Bit-exact when false."},
+    "urban_canopy_mode": {"ja": "都市キャノピー熱収支スキーム: 'canyon_blend' (既定: 連続キャニオン形質混合＋5層蓄熱) / 'slucm_bem' (疎タイル 3面 roof/wall/road＋BEM 空調排熱)。", "en": "Urban canopy energetics tier: 'canyon_blend' (default continuous canyon trait blending with 5-layer storage) or 'slucm_bem' (sparse 3-facet roof/wall/road energy balance with indoor BEM HVAC)."},
+    "urban_impervious_frac": {"ja": "都市サブタイル内の不浸透建物・舗装割合 γ_imp [-]（既定 0.72；残余 1-γ_imp は EEO 都市緑地）。", "en": "Impervious built fraction gamma_imp [-] inside urban MAML sub-tiles (default 0.72; remainder hosts native EEO urban green space)."},
+    "urban_h_bld_m": {"ja": "既定の都市平均建物高さ H_bld [m]（LCZ 個別入力がない場合に使用、既定 14.0 m）。", "en": "Default mean urban building height H_bld [m] when gridded LCZ morphology is absent (default 14.0 m)."},
+    "urban_h_over_w": {"ja": "既定のストリートキャニオン縦横比 H/W [-]（天空率・多重反射アルベドを制御、既定 1.1）。", "en": "Default street-canyon aspect ratio H/W [-] controlling sky-view factor and radiative trapping (default 1.1)."},
+    "urban_lambda_p": {"ja": "既定の都市建蔽率（平面面積指数）λ_p [-]（Macdonald 1998 形態粗度 z_0m/d に使用、既定 0.42）。", "en": "Default urban building plan-area index lambda_p [-] for Macdonald (1998) morphometric roughness (default 0.42)."},
+    "urban_puddle_max_mm": {"ja": "不浸透舗装面の最大水たまり貯留深 W_puddle [mm]（超過分は地表面流出 q_overland へ直送、既定 1.5 mm）。", "en": "Maximum impervious pavement puddle storage depth [mm] before overflow to overland runoff (default 1.5 mm)."},
+    "planar_urban_sponge_km": {"ja": "AOBA-ARM urban_island モードの外周水平緩和スポンジ幅 [km]（周期境界の熱自己再循環を抑制、既定 15.0 km）。", "en": "Peripheral lateral relaxation sponge width [km] for AOBA-ARM planar_surface='urban_island' (default 15.0 km)."},
+    "enable_hesm_urban": {"ja": "テーマ H-econ: HESM/AESM における Bettencourt–Gao 内生都市化スケーリング・優良農地蚕食・空調排熱 Q_F・都市湿球熱波/水害損害の有効化。", "en": "Theme H-econ: Enable endogenous HESM/AESM Bettencourt–Gao urban scaling, peri-urban cropland displacement, First-Law HVAC waste heat Q_F, and urban wet-bulb/flash-flood damages."},
+    # =========================================================================
+    # [output] Zarr v3 Compression & Chunking (5)
+    # =========================================================================
+    "zarr_compressor": {"ja": "Zarr v3 履歴出力の圧縮コーデック: 'blosc_zstd' (既定・並列高速高圧縮), 'blosc_lz4' (超高速), 'zstd' (単一フィルタ), 'none' (非圧縮)。", "en": "Zarr v3 history compression codec: 'blosc_zstd' (default, multi-threaded high ratio), 'blosc_lz4' (ultra-fast), 'zstd', or 'none'."},
+    "zarr_clevel": {"ja": "Zarr v3 圧縮レベル (1〜9、既定 3)。大きいほどサイズは微減するが書き込み負荷が増える。", "en": "Zarr v3 compression level (1–9, default 3). Higher levels slightly shrink files at greater CPU write cost."},
+    "zarr_shuffle": {"ja": "Blosc 圧縮前の並べ替えフィルタ: 'bitshuffle' (既定・IEEE-754 ビット面整列), 'shuffle' (バイト整列), 'noshuffle'。", "en": "Blosc pre-compression shuffle filter: 'bitshuffle' (default, IEEE-754 bit-plane alignment), 'shuffle' (byte shuffle), or 'noshuffle'."},
+    "zarr_keepbits": {"ja": "Zarr v3 浮動小数点ヒストリ出力の仮数部 BitRound 保持ビット数 (既定 16: 約 5 桁精度・約 40% 削減；0 = 完全可逆；10〜23 で調整可)。座標・静的メッシュ変数・整数・restart.pt は常に完全可逆。", "en": "IEEE-754 mantissa BitRound keepbits for time-dependent float history variables (default 16: ~5 decimal digits, ~40% smaller; 0 = lossless; tunable 10–23). Coordinates, static mesh fields, integers, and restart.pt stay lossless."},
+    "zarr_time_chunk_max": {"ja": "Zarr v3 書き込み時の時間方向最大チャンク長 (既定 24)。monthly/snapshots は 1 ステップ追記のまま、highfreq/zonal_waves のチャンクファイル数を 24 分の 1 に削減。", "en": "Maximum time-dimension chunk length for batched Zarr v3 writes (default 24). Keeps single-step monthly/snapshot appends intact while cutting highfreq/zonal_waves file count by 24x."},
 }

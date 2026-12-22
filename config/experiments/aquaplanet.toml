@@ -1,0 +1,15 @@
+# Experiment (Class A): Idealized Symmetric Aquaplanet (No Land)
+[forcing]
+planet_preset = "aquaplanet"
+use_earth2014 = false
+use_soil_texture = false
+insolation_mode = "annual_mean"
+diurnal_cycle = true
+co2_mode = "constant"
+co2_ppmv = 284.3
+ghg_mode = "constant"
+enable_lulcc = false
+enable_anthro_aerosols = false
+enable_anthro_ndep = false
+ocean_mode = "ekman_sw"
+h_ml_ocean = 30.0

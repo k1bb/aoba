@@ -175,13 +175,10 @@ def _load_regional_csv(
     scenario: str,
 ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """Load historical (1850-2025) + optional future scenario regional emissions from CSV."""
-    scen_key = str(scenario or "ssp245").strip().lower()
-    if scen_key in ("ssp1-1.9", "ssp1_19"):
-        scen_key = "ssp119"
-    elif scen_key in ("ssp2-4.5", "ssp2_45"):
-        scen_key = "ssp245"
-    elif scen_key in ("ssp5-8.5", "ssp5_85"):
-        scen_key = "ssp585"
+    from aoba.cmip7_scenarios import merge_historical_and_future_rows, normalize_forcing_scenario
+
+    norm = normalize_forcing_scenario(scenario)
+    scen_key = norm.key
 
     rows_hist: dict[str, dict[float, tuple[float, float, float]]] = {r: {} for r in REGION_NAMES}
     rows_fut: dict[str, dict[float, tuple[float, float, float]]] = {r: {} for r in REGION_NAMES}
@@ -223,9 +220,7 @@ def _load_regional_csv(
 
     series: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
     for reg in rows_hist:
-        merged = dict(rows_hist[reg])
-        if scen_key in ("ssp119", "ssp245", "ssp585"):
-            merged.update(rows_fut[reg])
+        merged = merge_historical_and_future_rows(rows_hist[reg], rows_fut[reg], norm)
         if not merged:
             continue
         yrs = np.array(sorted(merged.keys()), dtype=np.float64)

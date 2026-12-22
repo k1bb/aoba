@@ -661,6 +661,9 @@ def _save_restart_atomic(model: AOBAState, path: Path, *, extra: dict[str, Any] 
         "clim": _pub_dict_cpu(model.clim),
         "clim_sub": _pub_dict_cpu(model.clim_sub) if model.clim_sub is not None else None,
         "icesheet": _pub_dict_cpu(model.icesheet) if model.icesheet is not None else None,
+        "marine_fish": _pub_dict_cpu(model.marine_fish) if getattr(model, "marine_fish", None) is not None else None,
+        "terrestrial_fauna": _pub_dict_cpu(model.terrestrial_fauna) if getattr(model, "terrestrial_fauna", None) is not None else None,
+        "icebergs": _pub_dict_cpu(model.icebergs) if getattr(model, "icebergs", None) is not None else None,
         "mesh_dynamic": {
             "z_topo": model.mesh.z_topo.detach().cpu(),
             "z_topo_smooth": model.mesh.z_topo_smooth.detach().cpu(),
@@ -2133,6 +2136,8 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
             elif v.ndim == 1 and int(v.shape[0]) == nc_old:
                 vh = v.cpu().index_select(0, atm_h_idx) if atm_h_idx is not None else v.cpu()
                 setattr(model.aerosols, k, vh.to(device=device))
+            elif (not needs_hremap and not needs_vremap) and v.ndim >= 3 and int(v.shape[-1]) == nc_old:
+                setattr(model.aerosols, k, v.to(device=device))
 
     if ckpt.get("ozone") is not None and model.ozone is not None:
         z_oc_o = z_old_c_h if needs_atm_remap else ck_atmos.z_c.cpu()
@@ -2470,6 +2475,29 @@ def _load_restart_into_model(model: AOBAState, path: Path, device: torch.device)
     if ckpt.get("mesh_dynamic") is not None and not needs_hremap:
         for k, v in ckpt["mesh_dynamic"].items():
             setattr(model.mesh, k, v.to(device=device))
+    _ocn_dev_r = (model.ocn_mesh.area_cell.device if model.ocn_mesh is not None else device)
+    _ocn_nc_r = int(model.ocn_mesh.n_cells) if model.ocn_mesh is not None else nc_new
+    if ckpt.get("marine_fish") is not None and model.ogcm is not None:
+        from aoba.marine_fish import MarineFishState
+
+        _mf_ck = ckpt["marine_fish"]
+        _mf_fs = _mf_ck.get("fish_spec")
+        if isinstance(_mf_fs, torch.Tensor) and int(_mf_fs.shape[0]) == _ocn_nc_r:
+            _mf_d = {k: (v.to(device=_ocn_dev_r) if isinstance(v, torch.Tensor) else v) for k, v in _mf_ck.items()}
+            model.marine_fish = MarineFishState(**{k: v for k, v in _mf_d.items() if k in MarineFishState.__dataclass_fields__})
+    if ckpt.get("terrestrial_fauna") is not None and not needs_hremap and not needs_subremap:
+        from aoba.terrestrial_fauna import TerrestrialFaunaState
+
+        _tf_ck = {k: (v.to(device=device) if isinstance(v, torch.Tensor) else v) for k, v in ckpt["terrestrial_fauna"].items()}
+        model.terrestrial_fauna = TerrestrialFaunaState(**{k: v for k, v in _tf_ck.items() if k in TerrestrialFaunaState.__dataclass_fields__})
+    if ckpt.get("icebergs") is not None and model.ogcm is not None:
+        from aoba.icebergs import IcebergState
+
+        _ib_ck = ckpt["icebergs"]
+        _ib_bm = _ib_ck.get("berg_mass_10")
+        if isinstance(_ib_bm, torch.Tensor) and int(_ib_bm.shape[0]) == _ocn_nc_r:
+            _ib_d = {k: (v.to(device=_ocn_dev_r) if isinstance(v, torch.Tensor) else v) for k, v in _ib_ck.items()}
+            model.icebergs = IcebergState(**{k: v for k, v in _ib_d.items() if k in IcebergState.__dataclass_fields__})
     if ckpt.get("socioecon") is not None and getattr(model, "socioecon", None) is not None and not needs_hremap:
         ck_se = ckpt["socioecon"]
         se = model.socioecon
@@ -4133,7 +4161,9 @@ def _rebase_calendar_start_date_on_resume(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-year AOBA climate integration (TOML-configurable Zarr v3 output)")
-    parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file")
+    parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file (or override on top of --mode/--exp)")
+    parser.add_argument("--mode", type=str, default="", help="Canonical AOBA mode key/name (e.g. AOBA-ESM, AOBA-HESM, AOBA-AESM, AOBA-HR, AOBA-EDU, AOBA-AGCRM, AOBA-ARM, AOBA-RCRM, AOBA-ORM)")
+    parser.add_argument("--exp", type=str, default="", help="Orthogonal experiment key from config/experiments/ (e.g. picontrol_1850, cmip7_vl, rce_tc_20n)")
     parser.add_argument("--glevel", type=int, default=None)
     parser.add_argument(
         "--atmos-grid-mode",
@@ -4204,7 +4234,13 @@ def main() -> None:
     parser.add_argument("--tuning-note", type=str, default="", help="Optional provenance note recorded in tuning_history.md / tuning_history.jsonl")
     args = parser.parse_args()
 
-    if args.config:
+    if args.mode:
+        from aoba.params import compose_mode_and_experiment
+
+        ovs = [args.config] if args.config else None
+        cfg_dict = compose_mode_and_experiment(args.mode, exp_key=(args.exp or None), overrides=ovs)
+        cfg, out_cfg = build_configs_from_dict(cfg_dict, apply_modules=True)
+    elif args.config:
         cfg_dict = load_aoba_toml(args.config)
         cfg, out_cfg = build_configs_from_dict(cfg_dict, apply_modules=True)
     else:
@@ -4247,6 +4283,15 @@ def main() -> None:
     years = args.years if args.years is not None else out_cfg.years
     out_dpy = float(out_cfg.days_per_year) if float(out_cfg.days_per_year) > 0.0 else float(C.DAYS_PER_YEAR)
     days_per_year = float(args.days_per_year) if args.days_per_year is not None else out_dpy
+    from aoba.io_zarr import configure_zarr_compression
+
+    configure_zarr_compression(
+        compressor=str(getattr(out_cfg, "zarr_compressor", "blosc_zstd")),
+        clevel=int(getattr(out_cfg, "zarr_clevel", 3)),
+        shuffle=str(getattr(out_cfg, "zarr_shuffle", "bitshuffle")),
+        keepbits=int(getattr(out_cfg, "zarr_keepbits", 16)),
+        time_chunk_max=int(getattr(out_cfg, "zarr_time_chunk_max", 24)),
+    )
     out_dir_str = args.out_dir if args.out_dir else out_cfg.out_dir
 
     dev = torch.device(args.device) if args.device else get_device()

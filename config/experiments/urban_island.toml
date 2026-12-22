@@ -1,0 +1,21 @@
+# Experiment (Class C, AOBA-ARM only): Standalone Urban Heat Island & Sea-Breeze / Rural Sponge
+[grid]
+planar_nx = 32
+planar_ny = 32
+planar_dx = 1250.0
+planar_lat_deg = 35.0
+planar_surface = "urban_island"
+planar_sst_k = 298.15
+dt_host = 180.0
+n_crm_dyn_substeps = 6
+rad_stride = 5
+
+[forcing]
+enable_maml_urban = true
+urban_canopy_mode = "slucm_bem"
+planar_urban_sponge_km = 7.5
+co2_mode = "constant"
+co2_ppmv = 422.5
+o3_mode = "latitude_seasonal"
+insolation_mode = "seasonal"
+diurnal_cycle = true

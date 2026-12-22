@@ -1,0 +1,30 @@
+# Experiment (Class A): Present-Day 2025 Initial Era Baseline
+[forcing]
+planet_preset = "earth"
+start_date = "2025-01-01"
+solar_constant = 1361.0
+obliquity_deg = 23.44
+eccentricity = 0.0167
+perihelion_deg = 283.0
+insolation_mode = "seasonal"
+diurnal_cycle = true
+use_earth2014 = true
+use_soil_texture = true
+co2_mode = "constant"
+co2_ppmv = 422.5
+ch4_ppmv = 1.92
+n2o_ppmv = 0.336
+cfc12eq_ppbv = 1.02
+o3_ecl_ppbv = 2.80
+ghg_mode = "constant"
+ghg_scenario = "constant_2020"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+lulcc_scenario = "constant_2020"
+enable_anthro_aerosols = true
+anthro_aerosol_scenario = "constant_2020"
+enable_anthro_ndep = true
+
+[socioecon]
+socioecon_init_mode = "historical_1850"

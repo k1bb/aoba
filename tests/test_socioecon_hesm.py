@@ -436,13 +436,13 @@ def test_coupled_aoba_bit_exact_disabled_and_zarr_provenance() -> None:
 
     # 3. Safety & Provenance invariants: formulation_ja.md SHA-256 unchanged, synchronized HESM tags, zero Kotz 2024 in src/
     ja_sha = hashlib.sha256((_REPO_ROOT / "docs" / "formulation_ja.md").read_bytes()).hexdigest()
-    assert ja_sha == "de093e883ec8c764203b3b3040b7cb016c2d740415ca4a6da3afda173d7e2a32"
+    assert ja_sha == "2dc2ae58170597e250d5fbeda0f6f36bb6f7447dd207c62f758c01e18463b1d5"
 
     hesm_ja = (_REPO_ROOT / "docs" / "formulation_hesm_ja.md").read_text(encoding="utf-8")
     hesm_en = (_REPO_ROOT / "docs" / "formulation_hesm.md").read_text(encoding="utf-8")
     ja_tags = re.findall(r"\\tag\{([^}]+)\}", hesm_ja)
     en_tags = re.findall(r"\\tag\{([^}]+)\}", hesm_en)
-    assert len(ja_tags) == 34 and ja_tags == en_tags
+    assert len(ja_tags) == 67 and ja_tags == en_tags
 
     for py_p in (_REPO_ROOT / "src" / "aoba").glob("*.py"):
         txt_py = py_p.read_text(encoding="utf-8")

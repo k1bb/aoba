@@ -432,3 +432,33 @@ def eval_prescribed_atmos_forcing(
         runoff_total_kgm2s=runoff,
         sss_ref_psu=sss_ref,
     )
+
+
+def eval_idealized_double_gyre_forcing(
+    mesh: SCVTMesh,
+    *,
+    t_center_k: float = 289.15,
+    dt_ns_k: float = 20.0,
+    tau0_pa: float = 0.12,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return steady idealized Double-Gyre forcing `(tau_x_sfc, tau_y_sfc, t_star_k)`.
+
+    Uses AOBA's upward ocean-to-atmosphere wind-stress convention: eastward westerlies
+    acting on the ocean at the gyre boundary (`y = 0`) have `tau_ocn_x = +tau0_pa > 0`,
+    hence `tau_x_sfc = -tau_ocn_x < 0`. Trade winds (`y = -y_b`) and subpolar easterlies
+    (`y = +y_b`) have `tau_x_sfc > 0`, driving clockwise subtropical and counter-clockwise
+    subpolar gyres with a western boundary current along the western hexagonal wall.
+    """
+    is_ocn = mesh.surf_type == 0
+    if bool(getattr(mesh, "is_planar", False)) and getattr(mesh, "planar_y_m", None) is not None:
+        y_m = mesh.planar_y_m.to(dtype=mesh.area_cell.dtype)
+    else:
+        y_m = (mesh.lat_cell * C.EARTH_RADIUS).to(dtype=mesh.area_cell.dtype)
+    y_max_wet = float(y_m[is_ocn].abs().max().item()) if bool(is_ocn.any()) else 1.85e6
+    y_b = max(0.92 * y_max_wet, 1.0e5)
+    eta_y = torch.clamp(y_m / y_b, -1.0, 1.0)
+    tau_ocn_x = float(tau0_pa) * torch.cos(math.pi * eta_y)
+    tau_x_sfc = -tau_ocn_x
+    tau_y_sfc = torch.zeros_like(tau_x_sfc)
+    t_star_k = torch.clamp(float(t_center_k) - 0.5 * float(dt_ns_k) * eta_y, min=C.T_FREEZE_OCEAN + 0.5)
+    return tau_x_sfc, tau_y_sfc, t_star_k

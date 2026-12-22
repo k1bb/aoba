@@ -47,6 +47,29 @@ SEC_PER_YEAR: float = C.DAYS_PER_YEAR * C.SECONDS_PER_DAY
 KG_C_PER_MOL: float = 0.012011
 ENERGY_TECHS: tuple[str, ...] = ("coal", "oil_gas", "solar_pv", "wind", "hydro", "nuclear_firm")
 N_TECH: int = len(ENERGY_TECHS)
+CRITICAL_MINERALS: tuple[str, ...] = ("Cu", "Li", "Ni", "Co", "REE")
+N_MINERALS: int = len(CRITICAL_MINERALS)
+TRADE_SECTORS: tuple[str, ...] = ("food", "fossil_fuels", "clean_ind", "crit_minerals")
+N_TRADE_SECTORS: int = len(TRADE_SECTORS)
+
+# Stoichiometric critical mineral intensity [Mt / (EJ/yr)] for new capacity (Shi et al., 2025)
+# Rows: ENERGY_TECHS (coal, oil_gas, solar_pv, wind, hydro, nuclear_firm)
+# Cols: CRITICAL_MINERALS (Cu, Li, Ni, Co, REE)
+MINERAL_INTENSITY_MT_PER_EJYR: np.ndarray = np.array(
+    [
+        [0.015, 0.000, 0.002, 0.000, 0.000],  # coal
+        [0.012, 0.000, 0.003, 0.000, 0.000],  # oil_gas
+        [0.145, 0.022, 0.018, 0.006, 0.003],  # solar_pv (+ battery storage)
+        [0.185, 0.018, 0.024, 0.005, 0.014],  # wind (+ rare-earth magnets + storage)
+        [0.045, 0.000, 0.004, 0.000, 0.001],  # hydro
+        [0.055, 0.000, 0.012, 0.002, 0.001],  # nuclear_firm
+    ],
+    dtype=np.float64,
+)
+# Reference global geological reserves [Mt] and equipment retirement lifetime [yr]
+MINERAL_RESERVE_INIT_MT: tuple[float, ...] = (950.0, 32.0, 130.0, 11.0, 110.0)
+MINERAL_ASSET_LIFETIME_YR: float = 20.0
+MINERAL_RECYCLING_INIT: float = 0.22
 # Micro-founded hegemonic/bloc alignment resolution constants (zero hardcoded regime labels)
 BIOFUEL_YIELD_EJ_PER_M2_YR: float = 1.4e-11  # ~140 GJ ha^-1 yr^-1 reference bioenergy crop yield (Calvin et al., 2014)
 
@@ -111,6 +134,19 @@ POLICY_CLIPS: dict[str, tuple[float, float, float]] = {
     "rd_innovation_rate": (0.00, 0.08, 0.015),
     "biofuel_cropland_share": (0.00, 0.60, 0.12),
     "policy_alignment_strength": (0.00, 1.00, 0.25),
+    # Resource extraction, livestock, groundwater/river & bilateral trade/mineral levers (Themes A-D)
+    "fishery_msy_reg_strength": (0.0, 1.0, 0.25),
+    "fishery_subsidy_rate": (0.0, 0.50, 0.12),
+    "high_seas_moratorium_vote": (0.0, 1.0, 1.0),
+    "livestock_methane_abate_rate": (0.0, 0.85, 0.15),
+    "groundwater_extract_cap": (0.10, 1.0, 0.20),
+    "transboundary_water_release_share": (0.10, 1.0, 0.20),
+    "food_export_ban_rate": (0.0, 0.90, 0.30),
+    "mineral_recycling_invest_rate": (0.0, 0.05, 0.015),
+    # Theme H: Urban planning & building policy levers
+    "urban_compactness_zoning": (0.0, 1.0, 0.15),
+    "urban_cool_roof_frac": (0.0, 1.0, 0.15),
+    "timber_construction_mandate": (0.0, 1.0, 0.15),
 }
 MAX_DELTAX_ENERGY_SHARE: float = 0.12
 MAX_DELTAX_BUDGET_SHARE: float = 0.06
@@ -490,6 +526,19 @@ class NationalPolicyLevers:
     biofuel_cropland_share: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
     align_with_nation_id: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.int64))
     policy_alignment_strength: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    # Resource extraction, livestock, groundwater/river & bilateral trade/mineral levers (Themes A-D)
+    fishery_msy_reg_strength: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    fishery_subsidy_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    high_seas_moratorium_vote: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    livestock_methane_abate_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    groundwater_extract_cap: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    transboundary_water_release_share: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    food_export_ban_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    mineral_recycling_invest_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    # Theme H: Urban planning & building policy levers [0, 1]
+    urban_compactness_zoning: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    urban_cool_roof_frac: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    timber_construction_mandate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
 
 
 def default_national_policy_levers(k: int) -> NationalPolicyLevers:
@@ -522,6 +571,17 @@ def default_national_policy_levers(k: int) -> NationalPolicyLevers:
         biofuel_cropland_share=np.full((kk,), 0.02, dtype=np.float64),
         align_with_nation_id=np.full((kk,), -1, dtype=np.int64),
         policy_alignment_strength=np.zeros((kk,), dtype=np.float64),
+        fishery_msy_reg_strength=np.zeros((kk,), dtype=np.float64),
+        fishery_subsidy_rate=np.zeros((kk,), dtype=np.float64),
+        high_seas_moratorium_vote=np.zeros((kk,), dtype=np.float64),
+        livestock_methane_abate_rate=np.zeros((kk,), dtype=np.float64),
+        groundwater_extract_cap=np.ones((kk,), dtype=np.float64),
+        transboundary_water_release_share=np.full((kk,), 0.50, dtype=np.float64),
+        food_export_ban_rate=np.zeros((kk,), dtype=np.float64),
+        mineral_recycling_invest_rate=np.zeros((kk,), dtype=np.float64),
+        urban_compactness_zoning=np.full((kk,), 0.25, dtype=np.float64),
+        urban_cool_roof_frac=np.zeros((kk,), dtype=np.float64),
+        timber_construction_mandate=np.zeros((kk,), dtype=np.float64),
     )
 
 
@@ -556,6 +616,17 @@ def clone_policy_levers(lev: NationalPolicyLevers) -> NationalPolicyLevers:
         biofuel_cropland_share=_opt_copy(getattr(lev, "biofuel_cropland_share", None), 0.02),
         align_with_nation_id=_opt_copy(getattr(lev, "align_with_nation_id", None), -1, dt_tp=np.int64),
         policy_alignment_strength=_opt_copy(getattr(lev, "policy_alignment_strength", None), 0.0),
+        fishery_msy_reg_strength=_opt_copy(getattr(lev, "fishery_msy_reg_strength", None), 0.0),
+        fishery_subsidy_rate=_opt_copy(getattr(lev, "fishery_subsidy_rate", None), 0.0),
+        high_seas_moratorium_vote=_opt_copy(getattr(lev, "high_seas_moratorium_vote", None), 0.0),
+        livestock_methane_abate_rate=_opt_copy(getattr(lev, "livestock_methane_abate_rate", None), 0.0),
+        groundwater_extract_cap=_opt_copy(getattr(lev, "groundwater_extract_cap", None), 1.0),
+        transboundary_water_release_share=_opt_copy(getattr(lev, "transboundary_water_release_share", None), 0.50),
+        food_export_ban_rate=_opt_copy(getattr(lev, "food_export_ban_rate", None), 0.0),
+        mineral_recycling_invest_rate=_opt_copy(getattr(lev, "mineral_recycling_invest_rate", None), 0.0),
+        urban_compactness_zoning=_opt_copy(getattr(lev, "urban_compactness_zoning", None), 0.25),
+        urban_cool_roof_frac=_opt_copy(getattr(lev, "urban_cool_roof_frac", None), 0.0),
+        timber_construction_mandate=_opt_copy(getattr(lev, "timber_construction_mandate", None), 0.0),
     )
 
 
@@ -680,6 +751,17 @@ def project_policy_levers(
             "rd_innovation_rate",
             "biofuel_cropland_share",
             "policy_alignment_strength",
+            "fishery_msy_reg_strength",
+            "fishery_subsidy_rate",
+            "high_seas_moratorium_vote",
+            "livestock_methane_abate_rate",
+            "groundwater_extract_cap",
+            "transboundary_water_release_share",
+            "food_export_ban_rate",
+            "mineral_recycling_invest_rate",
+            "urban_compactness_zoning",
+            "urban_cool_roof_frac",
+            "timber_construction_mandate",
         ):
             lo, hi, du = POLICY_CLIPS[attr]
             prev_arr = getattr(previous, attr, None)
@@ -785,6 +867,32 @@ def project_maml_land_simplex_np(
     fi = np.where(np.isfinite(f_irrig), np.clip(f_irrig, 0.0, 1.0), 0.0) * is_land
     fi = np.minimum(fi, fc)
     return fc, fp, fnat, fi
+
+
+def project_maml_land_simplex_5_np(
+    f_urban: np.ndarray,
+    f_crop: np.ndarray,
+    f_pasture: np.ndarray,
+    f_irrig: np.ndarray,
+    f_lake: np.ndarray,
+    is_land: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Project 5-component cell land fractions with Rank-1 urban priority:
+    `f_urban + f_crop + f_pasture + f_nat + f_lake == 1.0`."""
+    fl = np.where(np.isfinite(f_lake), np.clip(f_lake, 0.0, 0.85), 0.0) * is_land
+    avail = np.maximum(1.0 - fl, 0.0)
+    fu = np.minimum(np.where(np.isfinite(f_urban), np.clip(f_urban, 0.0, 1.0), 0.0), avail) * is_land
+    rem = np.maximum(avail - fu, 0.0)
+    fc_raw = np.where(np.isfinite(f_crop), np.clip(f_crop, 0.0, 1.0), 0.0) * is_land
+    fp_raw = np.where(np.isfinite(f_pasture), np.clip(f_pasture, 0.0, 1.0), 0.0) * is_land
+    tot_ag = fc_raw + fp_raw
+    over = tot_ag > rem
+    scale = np.where(over & (tot_ag > 1.0e-12), rem / np.maximum(tot_ag, 1.0e-12), 1.0)
+    fc = fc_raw * scale * is_land
+    fp = fp_raw * scale * is_land
+    fnat = np.maximum(1.0 - fl - fu - fc - fp, 0.0) * is_land
+    fi = np.minimum(np.where(np.isfinite(f_irrig), np.clip(f_irrig, 0.0, 1.0), 0.0) * is_land, fc)
+    return fu, fc, fp, fnat, fi
 
 
 @dataclass
@@ -957,6 +1065,35 @@ class SocioEconState:
     accum: ClimateImpactAccumulator | None = None
     history_nation: dict[str, list[list[float]]] = field(default_factory=dict)
     history_observatory: dict[str, Any] = field(default_factory=dict)
+
+    # Theme B-live: optional endogenous livestock sector state & exact DMI C/N closure
+    livestock_rum: torch.Tensor | None = None
+    livestock_mono: torch.Tensor | None = None
+    livestock_ch4_tgyr: float = 0.0
+    livestock_manure_c_cell: torch.Tensor | None = None
+    livestock_manure_n_cell: torch.Tensor | None = None
+    livestock_feed_grain_demand_k: np.ndarray | None = None
+    livestock_dmi_c_balance_err: float = 0.0
+    livestock_dmi_n_balance_err: float = 0.0
+
+    # Theme D: optional 4-sector bilateral trade & 5 critical mineral supply/recycling stocks
+    trade_share_ks: np.ndarray | None = None           # [4, K, K] float64
+    sector_price_idx: np.ndarray | None = None         # [4, K] float64
+    mineral_res: np.ndarray | None = None              # [K, 5] float64 [Mt]
+    mineral_stock: np.ndarray | None = None            # [K, 5] float64 [Mt]
+    mineral_recycling_rate: np.ndarray | None = None   # [K] float64 in [0.05, 0.90]
+    mineral_scarcity_mult: np.ndarray | None = None    # [K] float64 >= 1.0
+    mineral_mass_init_mt: np.ndarray | None = None     # [5] float64 [Mt]
+    mineral_retired_waste_mt: np.ndarray | None = None # [5] float64 [Mt]
+
+    # Theme A-econ & Theme C ingestion diagnostics
+    fish_catch_by_nation_kgc_yr: np.ndarray | None = None
+    fish_wastewater_n_cell_kgn_m2s: torch.Tensor | None = None
+    high_seas_moratorium_active: bool = False
+    high_seas_moratorium_weight: float = 0.0
+    transboundary_water_summary: dict[str, Any] = field(default_factory=dict)
+    dam_hydro_cap_factor_k: np.ndarray | None = None
+    gw_pumping_cost_mult_k: np.ndarray | None = None
 
 
 def _init_observatory_archive(k: int) -> dict[str, Any]:
@@ -1784,6 +1921,524 @@ def accumulate_socioecon_step(
         acc.twb_day_max_c.fill_(-40.0)
 
 
+def _init_critical_mineral_endowments(state: SocioEconState) -> None:
+    """Lazily initialize map-free deterministic geological mineral endowments [K, 5] [Mt]."""
+    k = int(state.n_nations)
+    if k <= 0:
+        state.mineral_res = np.zeros((0, N_MINERALS), dtype=np.float64)
+        state.mineral_stock = np.zeros((0, N_MINERALS), dtype=np.float64)
+        state.mineral_recycling_rate = np.zeros((0,), dtype=np.float64)
+        state.mineral_scarcity_mult = np.zeros((0,), dtype=np.float64)
+        state.mineral_retired_waste_mt = np.zeros((N_MINERALS,), dtype=np.float64)
+        state.mineral_mass_init_mt = np.zeros((N_MINERALS,), dtype=np.float64)
+        return
+    # Map-free spherical-harmonic geological variance over nation centroid unit vectors
+    if isinstance(state.nation_centroids_xyz, torch.Tensor) and int(state.nation_centroids_xyz.shape[0]) == k:
+        xyz = _to_cpu64(state.nation_centroids_xyz).numpy()
+    else:
+        ang = np.linspace(0.0, 2.0 * math.pi, k, endpoint=False)
+        xyz = np.stack([np.cos(ang), np.sin(ang), np.sin(2.0 * ang) * 0.5], axis=1)
+    x, y, z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+    res = np.zeros((k, N_MINERALS), dtype=np.float64)
+    for m in range(N_MINERALS):
+        phase = 1.15 * float(m + 1)
+        w_m = np.maximum(
+            0.08,
+            0.55 + 0.45 * np.sin((2.1 + 0.4 * m) * x + phase) * np.cos((1.7 + 0.3 * m) * y - (1.9 - 0.2 * m) * z),
+        )
+        # Mild crustal heterogeneity (concentrated deposits for Li, Co, REE)
+        if m in (1, 3, 4):
+            w_m = np.power(w_m, 2.2)
+        res[:, m] = MINERAL_RESERVE_INIT_MT[m] * (w_m / max(float(np.sum(w_m)), 1.0e-12))
+    state.mineral_res = res
+    state.mineral_stock = np.zeros((k, N_MINERALS), dtype=np.float64)
+    state.mineral_recycling_rate = np.full((k,), MINERAL_RECYCLING_INIT, dtype=np.float64)
+    state.mineral_scarcity_mult = np.ones((k,), dtype=np.float64)
+    state.mineral_retired_waste_mt = np.zeros((N_MINERALS,), dtype=np.float64)
+    state.mineral_mass_init_mt = np.sum(res, axis=0).copy()
+
+
+def step_hesm_livestock(
+    state: SocioEconState,
+    *,
+    crop_yield_k: np.ndarray,
+    f_pasture_cell: np.ndarray | torch.Tensor,
+    area_cell: np.ndarray | torch.Tensor,
+    dt_yr: float = 1.0,
+    rd_stock_k: np.ndarray | None = None,
+    abate_rate_k: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Advance endogenous ruminant/monogastric livestock demand with exact DMI C/N closure.
+
+    Income-driven dietary transition splits demand across grazing ruminants and grain-fed
+    monogastrics, enforces Dry Matter Intake balance per nation and globally
+    (Wolf et al., 2017; Chang et al., 2021):
+        F_DMI_C == F_prod_C + F_resp_CO2 + F_ent_CH4 + F_man_CH4 + F_man_to_soil_C
+        F_DMI_N == F_prod_N + F_man_to_soil_N
+    and couples livestock_methane_abate_rate cleanly into enteric/manure CH4 emissions.
+    """
+    k = int(state.n_nations)
+    dev = state.population.device
+    dtype = state.population.dtype
+    nc = int(state.population.numel())
+    dt_y = max(float(dt_yr), 1.0e-4)
+
+    if k <= 0 or nc <= 0:
+        state.livestock_ch4_tgyr = 0.0
+        state.livestock_dmi_c_balance_err = 0.0
+        state.livestock_dmi_n_balance_err = 0.0
+        state.livestock_feed_grain_demand_k = np.zeros((0,), dtype=np.float64)
+        return {
+            "f_dmi_c_kgyr": 0.0,
+            "f_prod_c_kgyr": 0.0,
+            "f_resp_co2_kgyr": 0.0,
+            "f_ent_ch4_kgyr": 0.0,
+            "f_man_ch4_kgyr": 0.0,
+            "f_man_soil_c_kgyr": 0.0,
+            "f_dmi_n_kgyr": 0.0,
+            "f_prod_n_kgyr": 0.0,
+            "f_man_soil_n_kgyr": 0.0,
+            "ch4_tgyr": 0.0,
+            "dmi_c_balance_err": 0.0,
+            "dmi_n_balance_err": 0.0,
+            "feed_grain_demand_k": np.zeros((0,), dtype=np.float64),
+            "f_prod_c_by_nation_kgyr": np.zeros((0,), dtype=np.float64),
+        }
+
+    fp_np = (
+        np.clip(_to_cpu64(f_pasture_cell).numpy(), 0.0, 1.0)
+        if isinstance(f_pasture_cell, torch.Tensor)
+        else np.clip(np.asarray(f_pasture_cell, dtype=np.float64), 0.0, 1.0)
+    )
+    area_np = (
+        np.maximum(_to_cpu64(area_cell).numpy(), 1.0)
+        if isinstance(area_cell, torch.Tensor)
+        else np.maximum(np.asarray(area_cell, dtype=np.float64), 1.0)
+    )
+    nation_np = _to_cpu64(state.nation_id).to(torch.int64).numpy()
+    pop_cell = np.maximum(_to_cpu64(state.population).numpy(), 0.0)
+    p_b = (
+        np.maximum(np.asarray(state.nation_pop, dtype=np.float64), 0.0)
+        if state.nation_pop.shape[0] == k
+        else _aggregate_to_nations_64(state.population, nation_np, k)
+    )
+    y_b = (
+        np.maximum(np.asarray(state.nation_gdp, dtype=np.float64), 0.0)
+        if state.nation_gdp.shape[0] == k
+        else _aggregate_to_nations_64(state.gdp_cell, nation_np, k)
+    )
+    y_pc_kusd_b = np.where(p_b > 1.0, (y_b * 1.0e12) / np.maximum(p_b, 1.0) * 1.0e-3, 0.5)
+
+    # R&D-driven feed-conversion efficiency improvement (Chang et al., 2021)
+    if rd_stock_k is not None and np.asarray(rd_stock_k).size == k:
+        rd_b = np.clip(np.asarray(rd_stock_k, dtype=np.float64), 0.0, 0.25)
+    else:
+        rd_arr = getattr(state.levers, "rd_innovation_rate", None)
+        rd_b = np.clip(np.asarray(rd_arr, dtype=np.float64), 0.0, 0.25) if (rd_arr is not None and rd_arr.size == k) else np.full((k,), 0.015, dtype=np.float64)
+
+    if abate_rate_k is not None and np.asarray(abate_rate_k).size == k:
+        abate_b = np.clip(np.asarray(abate_rate_k, dtype=np.float64), 0.0, 0.85)
+    else:
+        ab_arr = getattr(state.levers, "livestock_methane_abate_rate", None)
+        abate_b = np.clip(np.asarray(ab_arr, dtype=np.float64), 0.0, 0.85) if (ab_arr is not None and ab_arr.size == k) else np.zeros((k,), dtype=np.float64)
+
+    crop_k = np.maximum(np.asarray(crop_yield_k, dtype=np.float64), 0.0)
+    if crop_k.size != k:
+        crop_k = np.zeros((k,), dtype=np.float64)
+
+    # Income-driven animal-protein demand [kg C person^-1 yr^-1] & ruminant/monogastric split
+    inc_sat_prod = y_pc_kusd_b / (y_pc_kusd_b + 10.0)
+    inc_sat_fce = y_pc_kusd_b / (y_pc_kusd_b + 12.0)
+    prod_pc_c_b = 2.5 + 14.0 * inc_sat_prod
+    rum_share_b = 0.62 - 0.22 * inc_sat_fce
+    mono_share_b = 1.0 - rum_share_b
+
+    # Feed conversion efficiencies [kg product C / kg DMI C]
+    fce_rum_b = np.clip(0.045 + 0.055 * inc_sat_fce + 0.18 * rd_b, 0.04, 0.14)
+    fce_mono_b = np.clip(0.160 + 0.100 * inc_sat_fce + 0.25 * rd_b, 0.15, 0.35)
+
+    # Pasture area [m^2] per nation and available crop carbon [kg C yr^-1] (1 Mt food eq = 4.5e8 kg C)
+    food_unit_to_kgc = 4.5e8
+    past_area_cell = fp_np * area_np
+    past_area_b = np.zeros((k,), dtype=np.float64)
+    valid = nation_np >= 0
+    if valid.any():
+        np.add.at(past_area_b, nation_np[valid], past_area_cell[valid])
+
+    dmi_rum_dem_b = (p_b * prod_pc_c_b * rum_share_b) / fce_rum_b
+    dmi_rum_cap_b = past_area_b * 0.25  # Sustainable pasture roughage cap [kg C m^-2 yr^-1]
+    dmi_rum_b = np.where(past_area_b > 1.0, np.minimum(dmi_rum_dem_b, dmi_rum_cap_b), 0.0)
+
+    dmi_mono_dem_b = (p_b * prod_pc_c_b * mono_share_b) / fce_mono_b
+    crop_avail_c_b = crop_k * food_unit_to_kgc
+    dmi_mono_b = np.minimum(dmi_mono_dem_b, 0.45 * crop_avail_c_b)
+    feed_grain_demand_k = dmi_mono_b / food_unit_to_kgc
+
+    # Exact Dry Matter Intake carbon partitioning per nation (Wolf et al., 2017):
+    # methane abatement redirects saved C into aerobic respiration CO2 (exact closure).
+    f_ent_ch4_r = 0.042 * (1.0 - abate_b)
+    f_man_ch4_r = 0.008 * (1.0 - abate_b)
+    f_man_soil_r = 0.34
+    f_resp_r = 1.0 - fce_rum_b - f_ent_ch4_r - f_man_ch4_r - f_man_soil_r
+
+    f_ent_ch4_m = 0.004 * (1.0 - abate_b)
+    f_man_ch4_m = 0.012 * (1.0 - abate_b)
+    f_man_soil_m = 0.28
+    f_resp_m = 1.0 - fce_mono_b - f_ent_ch4_m - f_man_ch4_m - f_man_soil_m
+
+    f_dmi_c_b = dmi_rum_b + dmi_mono_b
+    f_prod_c_b = dmi_rum_b * fce_rum_b + dmi_mono_b * fce_mono_b
+    f_ent_ch4_c_b = dmi_rum_b * f_ent_ch4_r + dmi_mono_b * f_ent_ch4_m
+    f_man_ch4_c_b = dmi_rum_b * f_man_ch4_r + dmi_mono_b * f_man_ch4_m
+    f_man_soil_c_b = dmi_rum_b * f_man_soil_r + dmi_mono_b * f_man_soil_m
+    f_resp_c_b = dmi_rum_b * f_resp_r + dmi_mono_b * f_resp_m
+
+    f_dmi_c_tot = float(np.sum(f_dmi_c_b))
+    f_prod_c_tot = float(np.sum(f_prod_c_b))
+    f_resp_c_tot = float(np.sum(f_resp_c_b))
+    f_ent_ch4_tot = float(np.sum(f_ent_ch4_c_b))
+    f_man_ch4_tot = float(np.sum(f_man_ch4_c_b))
+    f_man_soil_c_tot = float(np.sum(f_man_soil_c_b))
+    c_rhs_tot = f_prod_c_tot + f_resp_c_tot + f_ent_ch4_tot + f_man_ch4_tot + f_man_soil_c_tot
+    c_bal_err = abs(f_dmi_c_tot - c_rhs_tot) / max(f_dmi_c_tot, 1.0e-30)
+
+    # Exact Dry Matter Intake nitrogen partitioning per nation (C:N feed ratios 28 & 18)
+    dmi_n_rum_b = dmi_rum_b / 28.0
+    dmi_n_mono_b = dmi_mono_b / 18.0
+    f_dmi_n_b = dmi_n_rum_b + dmi_n_mono_b
+    f_prod_n_r = np.clip(fce_rum_b * 1.45, 0.05, 0.25)
+    f_prod_n_m = np.clip(fce_mono_b * 1.35, 0.15, 0.45)
+    f_prod_n_b = dmi_n_rum_b * f_prod_n_r + dmi_n_mono_b * f_prod_n_m
+    f_man_soil_n_b = f_dmi_n_b - f_prod_n_b
+
+    f_dmi_n_tot = float(np.sum(f_dmi_n_b))
+    f_prod_n_tot = float(np.sum(f_prod_n_b))
+    f_man_soil_n_tot = float(np.sum(f_man_soil_n_b))
+    n_bal_err = abs(f_dmi_n_tot - (f_prod_n_tot + f_man_soil_n_tot)) / max(f_dmi_n_tot, 1.0e-30)
+
+    # CH4 carbon [kg C yr^-1] -> Tg CH4 yr^-1
+    ch4_tgyr = (f_ent_ch4_tot + f_man_ch4_tot) * (16.043 / 12.011) * 1.0e-9
+
+    # Distribute standing livestock biomass [kg C m^-2] and manure C/N fluxes [kg m^-2 s^-1]
+    prev_rum = (
+        _to_cpu64(state.livestock_rum).numpy()
+        if (state.livestock_rum is not None and int(state.livestock_rum.numel()) == nc)
+        else np.zeros((nc,), dtype=np.float64)
+    )
+    prev_mono = (
+        _to_cpu64(state.livestock_mono).numpy()
+        if (state.livestock_mono is not None and int(state.livestock_mono.numel()) == nc)
+        else np.zeros((nc,), dtype=np.float64)
+    )
+    target_rum_cell = np.zeros((nc,), dtype=np.float64)
+    target_mono_cell = np.zeros((nc,), dtype=np.float64)
+    manure_c_cell = np.zeros((nc,), dtype=np.float64)
+    manure_n_cell = np.zeros((nc,), dtype=np.float64)
+    inv_sec_yr = 1.0 / SEC_PER_YEAR
+
+    for b in range(k):
+        mask_b = nation_np == b
+        if not np.any(mask_b):
+            continue
+        wp_b = past_area_cell[mask_b]
+        sp_b = float(np.sum(wp_b))
+        w_rum = (wp_b / sp_b) if sp_b > 1.0e-12 else (area_np[mask_b] / max(float(np.sum(area_np[mask_b])), 1.0))
+
+        wm_b = pop_cell[mask_b]
+        sm_b = float(np.sum(wm_b))
+        w_mono = (wm_b / sm_b) if sm_b > 1.0e-12 else (area_np[mask_b] / max(float(np.sum(area_np[mask_b])), 1.0))
+
+        # Standing biomass target proportional to annual intake (~0.35 yr ruminant, ~0.18 yr monogastric turnover)
+        target_rum_cell[mask_b] = (0.35 * dmi_rum_b[b] * w_rum) / area_np[mask_b]
+        target_mono_cell[mask_b] = (0.18 * dmi_mono_b[b] * w_mono) / area_np[mask_b]
+
+        mc_b = (
+            dmi_rum_b[b] * f_man_soil_r * w_rum
+            + dmi_mono_b[b] * f_man_soil_m * w_mono
+        ) * (inv_sec_yr / area_np[mask_b])
+        mn_b = (
+            dmi_n_rum_b[b] * (1.0 - f_prod_n_r[b]) * w_rum
+            + dmi_n_mono_b[b] * (1.0 - f_prod_n_m[b]) * w_mono
+        ) * (inv_sec_yr / area_np[mask_b])
+        manure_c_cell[mask_b] = mc_b
+        manure_n_cell[mask_b] = mn_b
+
+    # Exact exponential relaxation (unconditionally stable, avoids Forward Euler)
+    a_rum = -math.expm1(-dt_y / 2.5)
+    a_mono = -math.expm1(-dt_y / 1.0)
+    rum_next = np.maximum(prev_rum + a_rum * (target_rum_cell - prev_rum), 0.0)
+    mono_next = np.maximum(prev_mono + a_mono * (target_mono_cell - prev_mono), 0.0)
+
+    state.livestock_rum = torch.as_tensor(rum_next, device=dev, dtype=dtype)
+    state.livestock_mono = torch.as_tensor(mono_next, device=dev, dtype=dtype)
+    state.livestock_ch4_tgyr = float(ch4_tgyr)
+    state.livestock_manure_c_cell = torch.as_tensor(manure_c_cell, device=dev, dtype=dtype)
+    state.livestock_manure_n_cell = torch.as_tensor(manure_n_cell, device=dev, dtype=dtype)
+    state.livestock_feed_grain_demand_k = feed_grain_demand_k
+    state.livestock_dmi_c_balance_err = float(c_bal_err)
+    state.livestock_dmi_n_balance_err = float(n_bal_err)
+
+    return {
+        "f_dmi_c_kgyr": f_dmi_c_tot,
+        "f_prod_c_kgyr": f_prod_c_tot,
+        "f_resp_co2_kgyr": f_resp_c_tot,
+        "f_ent_ch4_kgyr": f_ent_ch4_tot,
+        "f_man_ch4_kgyr": f_man_ch4_tot,
+        "f_man_soil_c_kgyr": f_man_soil_c_tot,
+        "f_dmi_n_kgyr": f_dmi_n_tot,
+        "f_prod_n_kgyr": f_prod_n_tot,
+        "f_man_soil_n_kgyr": f_man_soil_n_tot,
+        "ch4_tgyr": float(ch4_tgyr),
+        "dmi_c_balance_err": float(c_bal_err),
+        "dmi_n_balance_err": float(n_bal_err),
+        "feed_grain_demand_k": feed_grain_demand_k,
+        "f_prod_c_by_nation_kgyr": f_prod_c_b,
+    }
+
+
+def solve_gravity_trade_4sector(
+    tech_prod_ks: np.ndarray,
+    unit_cost_ks: np.ndarray,
+    dist_km_kk: np.ndarray,
+    tariff_kk_s: np.ndarray,
+    *,
+    theta_s: tuple[float, ...] = (4.0, 6.0, 4.5, 3.5),
+    n_mr_iter: int = 20,
+    exp_share_ks: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Solve O(K^2) 4-sector Eaton-Kortum (2002) & Anderson-van Wincoop (2003) gravity trade.
+
+    Parameters
+    ----------
+    tech_prod_ks : ndarray [4, K]
+        Sectoral Ricardian technology/productivity levels T_i^{(s)} > 0.
+    unit_cost_ks : ndarray [4, K]
+        Sectoral input unit costs c_i^{(s)} > 0.
+    dist_km_kk : ndarray [K, K]
+        Pairwise geodesic distances [km] between nations.
+    tariff_kk_s : ndarray [4, K, K] or [K, K]
+        Bilateral ad-valorem tariff/barrier wedge tau_{ni}^{(s)} >= 0 (importer n, exporter i).
+
+    Returns
+    -------
+    trade_share_ks : ndarray [4, K, K] float64
+        Bilateral trade expenditure shares pi_{ni}^{(s)} with exact row sums == 1.0.
+    sector_price_idx : ndarray [4, K] float64
+        Consumer price indices P_n^{(s)} reflecting multilateral trade barriers.
+    """
+    t_arr = np.maximum(np.asarray(tech_prod_ks, dtype=np.float64), 1.0e-12)
+    c_arr = np.maximum(np.asarray(unit_cost_ks, dtype=np.float64), 1.0e-12)
+    n_sec = int(t_arr.shape[0])
+    k = int(t_arr.shape[1]) if t_arr.ndim == 2 else 0
+    if k <= 0:
+        return np.zeros((n_sec, 0, 0), dtype=np.float64), np.zeros((n_sec, 0), dtype=np.float64)
+
+    dist = np.maximum(np.asarray(dist_km_kk, dtype=np.float64), 0.0)
+    tar_in = np.asarray(tariff_kk_s, dtype=np.float64)
+    if tar_in.ndim == 2:
+        tar = np.broadcast_to(tar_in[None, :, :], (n_sec, k, k)).copy()
+    else:
+        tar = tar_in.copy()
+    tar = np.maximum(tar, 0.0)
+
+    alpha_dist = (0.28, 0.22, 0.16, 0.14)
+    pi_out = np.zeros((n_sec, k, k), dtype=np.float64)
+    p_idx_out = np.zeros((n_sec, k), dtype=np.float64)
+
+    for s in range(n_sec):
+        th = max(float(theta_s[s] if s < len(theta_s) else 4.0), 1.0)
+        a_d = float(alpha_dist[s] if s < len(alpha_dist) else 0.20)
+        d_mat = 1.0 + a_d * (dist / 5000.0)
+        np.fill_diagonal(d_mat, 1.0)
+        tau_s = tar[s].copy()
+        np.fill_diagonal(tau_s, 0.0)
+        wedge = np.maximum(d_mat * (1.0 + tau_s), 1.0)
+
+        t_s = t_arr[s]
+        c_s = c_arr[s]
+        # Log-space stabilized Eaton-Kortum kernel: T_i * (c_i * d_{ni} * (1 + tau_{ni}))^-theta_s
+        log_k = np.log(t_s)[None, :] - th * (np.log(c_s)[None, :] + np.log(wedge))
+        # Exact price index P_n^{(s)} = (sum_m exp(log_k[n, m]))^(-1/theta_s)
+        l_max = np.max(log_k, axis=1)
+        sum_exp = np.sum(np.exp(log_k - l_max[:, None]), axis=1)
+        log_sum = l_max + np.log(np.maximum(sum_exp, 1.0e-300))
+        p_idx_out[s] = np.exp(-log_sum / th)
+
+        # Anderson & van Wincoop (2003) fixed-point multilateral resistance normalization
+        if exp_share_ks is not None and np.asarray(exp_share_ks).shape == (n_sec, k):
+            y_sh = np.maximum(np.asarray(exp_share_ks[s], dtype=np.float64), 1.0e-12)
+        else:
+            y_sh = t_s.copy()
+        y_sh = y_sh / max(float(np.sum(y_sh)), 1.0e-12)
+
+        mr_in = np.ones((k,), dtype=np.float64)
+        mr_out = np.ones((k,), dtype=np.float64)
+        w_pow = np.power(wedge, -th)
+        for _ in range(max(1, int(n_mr_iter))):
+            mr_in_new = np.power(
+                np.maximum(w_pow @ (y_sh * np.power(np.maximum(mr_out, 1.0e-12), th)), 1.0e-300),
+                -1.0 / th,
+            )
+            mr_out_new = np.power(
+                np.maximum(w_pow.T @ (y_sh * np.power(np.maximum(mr_in_new, 1.0e-12), th)), 1.0e-300),
+                -1.0 / th,
+            )
+            # Geometric-mean gauge normalization eliminates arbitrary multiplicative scaling drift
+            g_out = math.exp(float(np.mean(np.log(np.maximum(mr_out_new, 1.0e-300)))))
+            mr_out = mr_out_new / max(g_out, 1.0e-300)
+            mr_in = mr_in_new * g_out
+
+        # Bilateral trade shares with exact row sums == 1.0
+        log_w = log_k + th * np.log(np.maximum(mr_out, 1.0e-300))[None, :]
+        lw_max = np.max(log_w, axis=1)
+        w_norm = np.exp(log_w - lw_max[:, None])
+        row_s = np.sum(w_norm, axis=1, keepdims=True)
+        pi_s = w_norm / np.maximum(row_s, 1.0e-300)
+        for n in range(k):
+            idx_m = int(np.argmax(pi_s[n]))
+            pi_s[n, idx_m] = max(0.0, 1.0 - float(np.sum(pi_s[n]) - pi_s[n, idx_m]))
+        pi_out[s] = pi_s
+
+    return pi_out, p_idx_out
+
+
+def step_critical_minerals(
+    state: SocioEconState,
+    delta_cap_ej_yr_k6: np.ndarray,
+    cap_ej_yr_k6: np.ndarray,
+    *,
+    dt_yr: float = 1.0,
+    recycle_invest_k: np.ndarray | None = None,
+    trade_share_minerals: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Advance critical mineral reserves, urban-mine stocks, EOL recycling & scarcity premiums.
+
+    Tracks 5 mineral classes (Cu, Li, Ni, Co, REE) with exact global mass conservation
+    (Shi et al., 2025):
+        sum_b (mineral_res[b, m] + mineral_stock[b, m]) + mineral_retired_waste_mt[m] == init[m]
+    """
+    k = int(state.n_nations)
+    dt_y = max(float(dt_yr), 1.0e-4)
+    if k <= 0:
+        return {
+            "mineral_mass_rel_err": 0.0,
+            "extracted_mt": np.zeros((N_MINERALS,), dtype=np.float64),
+            "recycled_mt": np.zeros((N_MINERALS,), dtype=np.float64),
+            "waste_mt": np.zeros((N_MINERALS,), dtype=np.float64),
+            "scarcity_mult_k": np.zeros((0,), dtype=np.float64),
+            "recycling_rate_k": np.zeros((0,), dtype=np.float64),
+            "res_remaining_frac_m": np.ones((N_MINERALS,), dtype=np.float64),
+        }
+
+    if (
+        state.mineral_res is None
+        or state.mineral_stock is None
+        or state.mineral_recycling_rate is None
+        or state.mineral_scarcity_mult is None
+        or state.mineral_mass_init_mt is None
+        or state.mineral_retired_waste_mt is None
+        or state.mineral_res.shape != (k, N_MINERALS)
+        or state.mineral_stock.shape != (k, N_MINERALS)
+    ):
+        _init_critical_mineral_endowments(state)
+
+    res_prev = np.maximum(np.asarray(state.mineral_res, dtype=np.float64), 0.0)
+    stock_prev = np.maximum(np.asarray(state.mineral_stock, dtype=np.float64), 0.0)
+    rho_prev = np.clip(np.asarray(state.mineral_recycling_rate, dtype=np.float64), 0.05, 0.90)
+    waste_prev = np.maximum(np.asarray(state.mineral_retired_waste_mt, dtype=np.float64), 0.0)
+    init_m = np.maximum(np.asarray(state.mineral_mass_init_mt, dtype=np.float64), 1.0e-12)
+
+    if recycle_invest_k is not None and np.asarray(recycle_invest_k).size == k:
+        r_inv = np.clip(np.asarray(recycle_invest_k, dtype=np.float64), 0.0, 0.05)
+    else:
+        r_arr = getattr(state.levers, "mineral_recycling_invest_rate", None)
+        r_inv = np.clip(np.asarray(r_arr, dtype=np.float64), 0.0, 0.05) if (r_arr is not None and r_arr.size == k) else np.zeros((k,), dtype=np.float64)
+
+    # Exponential EOL recycling rate adaptation (no Forward Euler)
+    rho_target = np.clip(0.18 + 14.0 * r_inv, 0.05, 0.90)
+    a_rho = -math.expm1(-dt_y / 6.0)
+    rho_next = np.clip(rho_prev + a_rho * (rho_target - rho_prev), 0.05, 0.90)
+
+    # Equipment EOL retirement -> recycled scrap + non-recycled retired waste
+    f_ret = -math.expm1(-dt_y / MINERAL_ASSET_LIFETIME_YR)
+    retired_bm = stock_prev * f_ret
+    recycled_bm = retired_bm * rho_next[:, None]
+    waste_bm = retired_bm - recycled_bm
+    stock_rem = stock_prev - retired_bm
+
+    # Stoichiometric mineral demand for new capacity additions [Mt]
+    dcap_pos = np.maximum(_coerce_energy_weights_6(np.asarray(delta_cap_ej_yr_k6, dtype=np.float64)), 0.0)
+    if dcap_pos.shape != (k, N_TECH):
+        dcap_pos = np.zeros((k, N_TECH), dtype=np.float64)
+    demand_bm = dcap_pos @ MINERAL_INTENSITY_MT_PER_EJYR
+
+    recyc_used_bm = np.minimum(recycled_bm, demand_bm)
+    excess_recyc_bm = recycled_bm - recyc_used_bm
+    net_dem_bm = np.maximum(demand_bm - recyc_used_bm, 0.0)
+
+    # Bilateral mineral trade matrix [K, K] (row sums == 1.0)
+    if trade_share_minerals is not None and np.asarray(trade_share_minerals).shape == (k, k):
+        pi_min = np.maximum(np.asarray(trade_share_minerals, dtype=np.float64), 0.0)
+        rs = np.sum(pi_min, axis=1, keepdims=True)
+        pi_min = np.where(rs > 1.0e-12, pi_min / np.maximum(rs, 1.0e-12), np.eye(k, dtype=np.float64))
+    else:
+        res_tot_i = np.sum(res_prev, axis=1)
+        s_r = float(np.sum(res_tot_i))
+        w_sup = (res_tot_i / s_r) if s_r > 1.0e-12 else np.full((k,), 1.0 / k, dtype=np.float64)
+        pi_min = np.tile(w_sup[None, :], (k, 1))
+
+    # Annual mining capacity & reserve-limited extraction
+    mine_cap_bm = res_prev * (0.08 * min(dt_y, 5.0))
+    req_ext_bm = pi_min.T @ net_dem_bm
+    ext_bm = np.minimum(req_ext_bm, np.minimum(mine_cap_bm, res_prev))
+    fill_bm = np.where(req_ext_bm > 1.0e-18, ext_bm / np.maximum(req_ext_bm, 1.0e-18), 1.0)
+    recv_bm = np.zeros_like(net_dem_bm)
+    for m in range(N_MINERALS):
+        recv_bm[:, m] = (pi_min * fill_bm[None, :, m]) @ net_dem_bm[:, m]
+        # Exact mass reconciliation between extracted and received primary mineral mass
+        ext_tot_m = float(np.sum(ext_bm[:, m]))
+        rec_tot_m = float(np.sum(recv_bm[:, m]))
+        if ext_tot_m > 0.0:
+            im = int(np.argmax(recv_bm[:, m]))
+            recv_bm[im, m] = max(0.0, recv_bm[im, m] + (ext_tot_m - rec_tot_m))
+
+    res_next = np.maximum(res_prev - ext_bm, 0.0)
+    stock_next = stock_rem + recyc_used_bm + recv_bm + excess_recyc_bm
+    waste_next = waste_prev + np.sum(waste_bm, axis=0)
+
+    tot_now_m = np.sum(res_next + stock_next, axis=0) + waste_next
+    rel_err_m = np.abs(tot_now_m - init_m) / init_m
+    mass_rel_err = float(np.max(rel_err_m))
+
+    # Endogenous scarcity cost premium multiplier >= 1.0
+    res_frac_m = np.sum(res_next, axis=0) / init_m
+    tight_glob = float(np.mean(np.maximum(0.0, 0.65 - res_frac_m) / 0.65))
+    res_prem = float(np.mean(1.0 / np.maximum(res_frac_m, 0.05) - 1.0)) * 0.08
+    sup_tot_bm = recyc_used_bm + recv_bm
+    def_frac_bm = np.where(
+        demand_bm > 1.0e-12,
+        np.maximum(demand_bm - sup_tot_bm, 0.0) / np.maximum(demand_bm, 1.0e-12),
+        0.0,
+    )
+    scarc_mult_k = 1.0 + np.clip(res_prem + 1.8 * np.max(def_frac_bm, axis=1) + 0.35 * tight_glob, 0.0, 4.0)
+
+    state.mineral_res = res_next
+    state.mineral_stock = stock_next
+    state.mineral_recycling_rate = rho_next
+    state.mineral_scarcity_mult = scarc_mult_k
+    state.mineral_retired_waste_mt = waste_next
+
+    return {
+        "mineral_mass_rel_err": mass_rel_err,
+        "extracted_mt": np.sum(ext_bm, axis=0),
+        "recycled_mt": np.sum(recycled_bm, axis=0),
+        "waste_mt": waste_next.copy(),
+        "scarcity_mult_k": scarc_mult_k.copy(),
+        "recycling_rate_k": rho_next.copy(),
+        "res_remaining_frac_m": res_frac_m.copy(),
+    }
+
+
 def step_socioecon_annual(
     state: SocioEconState,
     mesh: Any,
@@ -1792,6 +2447,15 @@ def step_socioecon_annual(
     dt_yr: float = 1.0,
     f_lake_cell: torch.Tensor | None = None,
     governance_callback: Any = None,
+    enable_hesm_fisheries: bool | None = None,
+    enable_hesm_livestock: bool | None = None,
+    enable_bilateral_trade_minerals: bool | None = None,
+    enable_deep_groundwater_dams: bool | None = None,
+    fish_catch_by_nation_kgc_yr: np.ndarray | None = None,
+    fish_wastewater_n_cell_kgn_m2s: torch.Tensor | np.ndarray | None = None,
+    dam_hydro_cap_factor_cell: torch.Tensor | np.ndarray | None = None,
+    gw_pumping_cost_mult_cell: torch.Tensor | np.ndarray | None = None,
+    transboundary_water_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Advance annual socioeconomics, four non-retracted climate damage channels, migration, & governance.
 
@@ -1803,6 +2467,19 @@ def step_socioecon_annual(
     dtype = state.population.dtype
     k = state.n_nations
     dt_y = max(float(dt_yr), 1.0e-4)
+
+    use_fish = bool(getattr(cfg, "enable_hesm_fisheries", False)) if enable_hesm_fisheries is None else bool(enable_hesm_fisheries)
+    use_live = bool(getattr(cfg, "enable_hesm_livestock", False)) if enable_hesm_livestock is None else bool(enable_hesm_livestock)
+    use_trade_min = (
+        bool(getattr(cfg, "enable_bilateral_trade_minerals", False))
+        if enable_bilateral_trade_minerals is None
+        else bool(enable_bilateral_trade_minerals)
+    )
+    use_gw_dams = (
+        bool(getattr(cfg, "enable_deep_groundwater_dams", False))
+        if enable_deep_groundwater_dams is None
+        else bool(enable_deep_groundwater_dams)
+    )
 
     area_np = np.maximum(_to_cpu64(mesh.area_cell).numpy(), 1.0)
     is_land_np = (_to_cpu64(mesh.surf_type).numpy() == SURF_LAND).astype(np.float64)
@@ -2113,6 +2790,34 @@ def step_socioecon_annual(
         cf_hydro_cell = np.clip(hydro_site_np, 0.50, 1.35)
         hydro_rel_cell = np.ones((nc,), dtype=np.float64)
 
+    if use_gw_dams:
+        if dam_hydro_cap_factor_cell is not None:
+            dh_t = (
+                dam_hydro_cap_factor_cell
+                if isinstance(dam_hydro_cap_factor_cell, torch.Tensor)
+                else torch.as_tensor(dam_hydro_cap_factor_cell, device=dev, dtype=dtype)
+            )
+            dh_np = np.clip(_to_cpu64(dh_t).numpy(), 0.10, 1.50)
+            if dh_np.size == nc:
+                cf_hydro_cell = np.clip(cf_hydro_cell * dh_np, 0.05, 1.50)
+                hydro_rel_cell = np.clip(hydro_rel_cell * dh_np, 0.05, 1.50)
+                state.dam_hydro_cap_factor_k = _aggregate_to_nations_64(
+                    torch.as_tensor(dh_np), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0)
+                )
+        if gw_pumping_cost_mult_cell is not None:
+            gw_t = (
+                gw_pumping_cost_mult_cell
+                if isinstance(gw_pumping_cost_mult_cell, torch.Tensor)
+                else torch.as_tensor(gw_pumping_cost_mult_cell, device=dev, dtype=dtype)
+            )
+            gw_np = np.clip(_to_cpu64(gw_t).numpy(), 1.0, 10.0)
+            if gw_np.size == nc:
+                state.gw_pumping_cost_mult_k = _aggregate_to_nations_64(
+                    torch.as_tensor(gw_np), nation_np, k, mode="mean", weights_np=np.maximum(area_np, 1.0)
+                )
+        if isinstance(transboundary_water_summary, dict):
+            state.transboundary_water_summary = dict(transboundary_water_summary)
+
     # Nuclear thermodynamic cooling-water derating (van Vliet et al., 2012): inland drought+heat throttles output
     cf_nuclear_cell = np.clip(
         1.0
@@ -2369,14 +3074,70 @@ def step_socioecon_annual(
 
     food_b = _aggregate_to_nations_64(torch.as_tensor(ag_yield_np), nation_np, k)
     food_req_b = np.maximum(p_b * 3.5e-7, 1.0e-6)
+    if use_fish:
+        if fish_catch_by_nation_kgc_yr is not None and np.asarray(fish_catch_by_nation_kgc_yr).size == k:
+            fc_b = np.maximum(np.asarray(fish_catch_by_nation_kgc_yr, dtype=np.float64), 0.0)
+            state.fish_catch_by_nation_kgc_yr = fc_b.copy()
+            food_b = food_b + fc_b / 4.5e8
+        if fish_wastewater_n_cell_kgn_m2s is not None:
+            fw_t = (
+                fish_wastewater_n_cell_kgn_m2s.to(device=dev, dtype=dtype)
+                if isinstance(fish_wastewater_n_cell_kgn_m2s, torch.Tensor)
+                else torch.as_tensor(fish_wastewater_n_cell_kgn_m2s, device=dev, dtype=dtype)
+            )
+            state.fish_wastewater_n_cell_kgn_m2s = fw_t
+        hs_votes = _nat_lev("high_seas_moratorium_vote", 0.0)
+        hs_w = float(np.sum(w_prev[hs_votes >= 0.5]))
+        state.high_seas_moratorium_weight = hs_w
+        state.high_seas_moratorium_active = bool(hs_w >= CLUB_QUORUM_WEIGHT)
+    if use_live:
+        live_res = step_hesm_livestock(
+            state,
+            crop_yield_k=food_b,
+            f_pasture_cell=fp_np,
+            area_cell=area_np,
+            dt_yr=dt_y,
+            rd_stock_k=u_rd_b,
+            abate_rate_k=_nat_lev("livestock_methane_abate_rate", 0.0),
+        )
+        # Deduct grain feed consumed by monogastrics and add animal protein output
+        food_b = np.maximum(0.0, food_b - live_res["feed_grain_demand_k"] + live_res["f_prod_c_by_nation_kgyr"] / 4.5e8)
     food_supply_idx_b = np.clip(100.0 * (food_b / food_req_b), 10.0, 200.0)
     food_deficit_b = np.clip((food_req_b - food_b) / food_req_b, 0.0, 1.0)
     food_infl_b = 0.02 + 0.35 * food_deficit_b
+    if use_trade_min:
+        food_ban_b = np.clip(_nat_lev("food_export_ban_rate", 0.0), 0.0, 0.90)
+        # Construct 4-sector productivity [food, fossil_fuels, clean_ind, crit_minerals]
+        t_food_b = np.maximum(food_b / np.maximum(food_req_b, 1.0e-6), 0.05)
+        t_fos_b = np.maximum(fos_res_b / max(float(np.mean(fos_res_b)), 1.0e-6), 0.05)
+        t_clean_b = np.maximum((y_b / np.maximum(p_b * 1.0e-9, 1.0e-6)) / max(float(np.mean(y_b / np.maximum(p_b * 1.0e-9, 1.0e-6))), 1.0e-6), 0.05)
+        if state.mineral_res is None or state.mineral_res.shape != (k, N_MINERALS):
+            _init_critical_mineral_endowments(state)
+        m_tot_b = np.sum(np.maximum(state.mineral_res, 0.0), axis=1)
+        t_min_b = np.maximum(m_tot_b / max(float(np.mean(m_tot_b)), 1.0e-6), 0.05)
+        tech_ks = np.stack([t_food_b, t_fos_b, t_clean_b, t_min_b], axis=0)
+        cost_ks = np.ones((N_TRADE_SECTORS, k), dtype=np.float64)
+        tar_ks = np.broadcast_to(tau_bilat[None, :, :], (N_TRADE_SECTORS, k, k)).copy()
+        # Exporter i food export ban increases outward barrier tau_{ni}^{(food)} for n != i
+        for _i in range(k):
+            ban_i = float(food_ban_b[_i])
+            if ban_i > 0.0:
+                ban_wedge = ban_i / max(1.0 - ban_i, 0.05)
+                for _n in range(k):
+                    if _n != _i:
+                        tar_ks[0, _n, _i] = (1.0 + tar_ks[0, _n, _i]) * (1.0 + ban_wedge) - 1.0
+        trade_sh_ks, sec_p_idx = solve_gravity_trade_4sector(tech_ks, cost_ks, state.nation_dist_km, tar_ks)
+        state.trade_share_ks = trade_sh_ks
+        state.sector_price_idx = sec_p_idx
+        p_food_med = max(float(np.median(sec_p_idx[0])), 1.0e-6)
+        food_infl_b = food_infl_b + 0.18 * np.maximum((sec_p_idx[0] / p_food_med) - 1.0, 0.0)
 
     grid_perf_b = _aggregate_to_nations_64(torch.as_tensor(grid_perf_cell), nation_np, k, mode="mean", weights_np=np.maximum(pop_np, 1.0))
     grid_short_b = np.clip((100.0 - grid_perf_b) / 100.0, 0.0, 0.60)
     ctax_b = ctax_eff_b
     energy_infl_b = 0.015 + 0.0012 * ctax_b - 0.05 * state.levers.fossil_subsidy_rate + 0.22 * grid_short_b + 0.40 * np.clip(-fuel_bal_b / np.maximum(y_b, 1.0e-6), 0.0, 0.15)
+    if use_gw_dams and state.gw_pumping_cost_mult_k is not None and state.gw_pumping_cost_mult_k.size == k:
+        energy_infl_b = energy_infl_b + 0.015 * np.maximum(state.gw_pumping_cost_mult_k - 1.0, 0.0)
 
     # Fiscal budget & sovereign debt-to-GDP (includes mandatory pension/aging & continuous security spending!)
     old_age_dep_prev_b = age_prev_b[:, 2] / np.maximum(age_prev_b[:, 1], 0.15)
@@ -2886,6 +3647,28 @@ def step_socioecon_annual(
     # Sovereign bond-rate penalty on capital-intensive nuclear buildout (zero random accidents!)
     nuc_fin_eff = 1.0 / (1.0 + 6.0 * np.maximum(r_debt_cell - 0.025, 0.0))
     e_add[:, 5] *= nuc_fin_eff
+    if use_trade_min:
+        cost_pre_m = np.maximum(_coerce_tech_vec_6(state.tech_unit_cost, TECH_BASE_COST_TUSD_PER_EJ), 1.0e-4)
+        cap_k6 = np.zeros((k, N_TECH), dtype=np.float64)
+        dcap_k6 = np.zeros((k, N_TECH), dtype=np.float64)
+        for _jt in range(N_TECH):
+            cap_k6[:, _jt] = _aggregate_to_nations_64(torch.as_tensor(ecap_np[:, _jt] / cost_pre_m[_jt]), nation_np, k)
+            dcap_k6[:, _jt] = _aggregate_to_nations_64(torch.as_tensor((e_add[:, _jt] * dt_y) / cost_pre_m[_jt]), nation_np, k)
+        ts_min = state.trade_share_ks[3] if (state.trade_share_ks is not None and state.trade_share_ks.shape == (N_TRADE_SECTORS, k, k)) else None
+        min_res = step_critical_minerals(
+            state,
+            dcap_k6,
+            cap_k6,
+            dt_yr=dt_y,
+            recycle_invest_k=_nat_lev("mineral_recycling_invest_rate", 0.0),
+            trade_share_minerals=ts_min,
+        )
+        # Apply scarcity cost premium on new solar_pv & wind capacity builds
+        scarc_cell = np.ones((nc,), dtype=np.float64)
+        if valid.any():
+            scarc_cell[valid] = np.maximum(min_res["scarcity_mult_k"][nation_np[valid]], 1.0)
+        e_add[:, 2] /= scarc_cell
+        e_add[:, 3] /= scarc_cell
     ecap_next = np.maximum(ecap_np * (1.0 - e_depr * dt_y) + e_add * dt_y, 0.0) * is_land_np[:, None]
 
     # Wright's Law experience curve (supply-chain fragmentation continuously discounts global learning)
@@ -2905,7 +3688,7 @@ def step_socioecon_annual(
     state.tech_unit_cost = new_costs
     f_pv_out = np.clip((ecap_next[:, 2] / new_costs[2]) * PV_AREA_M2_PER_EJ_YR / np.maximum(area_np, 1.0), 0.0, 0.45 * np.maximum(1.0 - fl_prev, 0.0)) * is_land_np
 
-    # 8. Agricultural land expansion / contraction projected onto exact MAML land simplex
+    # 8. Agricultural land expansion / contraction (+ optional HESM endogenous urbanization)
     fl_now = (
         np.clip(_to_cpu64(f_lake_cell).numpy(), 0.0, 0.85) * is_land_np
         if (f_lake_cell is not None and int(f_lake_cell.numel()) == nc)
@@ -2917,9 +3700,46 @@ def step_socioecon_annual(
     fc_cand = fc_np + ag_exp_cell * dt_y * np.where(is_land_np > 0.5, 0.65, 0.0)
     fp_cand = fp_np + ag_exp_cell * dt_y * np.where(is_land_np > 0.5, 0.35, 0.0)
     fi_cand = irrig_cell * np.maximum(fc_cand, 0.0)
-    fc_next, fp_next, fnat_next, fi_next = project_maml_land_simplex_np(
-        fc_cand, fp_cand, fi_cand, fl_now, is_land_np
-    )
+    if bool(getattr(cfg, "enable_hesm_urban", False)):
+        # Bettencourt (2013) + Gao & O'Neill (2020) scaling with asymmetric hysteresis (10 yr grow / 80 yr shrink)
+        fu_prev = np.clip(_to_cpu64(getattr(state, "f_urban_cell", torch.zeros_like(state.f_crop_cell))).numpy(), 0.0, 0.95) * is_land_np
+        pop_d = np.maximum(pop_next, 0.0) / np.maximum(area_np * 1.0e-6, 1.0)
+        gdp_d = np.maximum(gdp_np, 0.0) * 1.0e12 / np.maximum(pop_next, 1.0)
+        z_comp = np.zeros((nc,), dtype=np.float64)
+        cr_lev = np.zeros((nc,), dtype=np.float64)
+        if valid.any():
+            zc_a = getattr(state.levers, "urban_compactness_zoning", None)
+            cr_a = getattr(state.levers, "urban_cool_roof_frac", None)
+            if zc_a is not None and len(zc_a) > 0:
+                z_comp[valid] = np.clip(zc_a[nation_np[valid]], 0.0, 1.0)
+            if cr_a is not None and len(cr_a) > 0:
+                cr_lev[valid] = np.clip(cr_a[nation_np[valid]], 0.0, 1.0)
+        scale_compact = 1.0 - 0.35 * z_comp
+        fu_targ = np.clip(0.0012 * (np.maximum(pop_d, 1.0) ** 0.72) * (np.maximum(gdp_d, 500.0) / 5000.0) ** 0.18 * scale_compact, 0.0, 0.85) * is_land_np
+        k_grow = -math.expm1(-dt_y / 10.0)
+        k_shrink = -math.expm1(-dt_y / 80.0)
+        k_urb = np.where(fu_targ >= fu_prev, k_grow, k_shrink)
+        fu_cand = np.clip(fu_prev + (fu_targ - fu_prev) * k_urb, 0.0, 0.85) * is_land_np
+        fu_next, fc_next, fp_next, fnat_next, fi_next = project_maml_land_simplex_5_np(
+            fu_cand, fc_cand, fp_cand, fi_cand, fl_now, is_land_np
+        )
+        # First-Law anthropogenic heat flux proxy Q_F [W m^-2] (Flanner, 2009 + cooling load feedback)
+        t_deg_c = np.maximum(np.nan_to_num(_to_cpu64(acc.t_air_sum_k).numpy() / max(float(acc.n_steps), 1.0) - 273.15, nan=15.0), -30.0)
+        cdd = np.maximum(t_deg_c - 22.0, 0.0)
+        qf_np = np.clip((np.maximum(gdp_np, 0.0) * 1.0e12 / np.maximum(area_np * np.maximum(fu_next, 1.0e-4), 1.0)) * 0.045 * (1.0 + 0.05 * cdd * (1.0 - 0.35 * cr_lev)), 0.0, 120.0) * (fu_next > 1.0e-5)
+        state.f_urban_cell = torch.as_tensor(fu_next, device=dev, dtype=dtype)
+        state.f_urban_target = torch.as_tensor(fu_targ, device=dev, dtype=dtype)
+        state.q_anthro_cell = torch.as_tensor(qf_np, device=dev, dtype=dtype)
+        # Wet-bulb urban heat + impervious flash-flood diagnostics
+        twb_u = np.maximum(t_deg_c - 2.0 + 0.04 * qf_np * np.maximum(fu_next, 0.0), -30.0)
+        state.twb_urban_max = torch.as_tensor(twb_u, device=dev, dtype=dtype)
+        state.wbgt30_person_days_ann = torch.as_tensor(np.maximum(twb_u - 28.0, 0.0) * 12.0 * np.maximum(pop_next, 0.0) * fu_next, device=dev, dtype=dtype)
+        ext_pr = np.maximum(_to_cpu64(acc.extreme_pr_ann_mm).numpy(), 0.0)
+        state.urban_flood_loss_frac = torch.as_tensor(np.clip(fu_next * 0.0004 * ext_pr, 0.0, 0.10), device=dev, dtype=dtype)
+    else:
+        fc_next, fp_next, fnat_next, fi_next = project_maml_land_simplex_np(
+            fc_cand, fp_cand, fi_cand, fl_now, is_land_np
+        )
     # Synthetic N fertilizer application concentrated on cropland [kg N m^-2 s^-1] (~1e-10..2e-9 peak)
     nf_next = fc_next * fert_cell * 2.5e-10 * is_land_np
 
@@ -2946,6 +3766,8 @@ def step_socioecon_annual(
     state.nation_pop = _aggregate_to_nations_64(state.population, nation_np, k)
     state.nation_gdp = _aggregate_to_nations_64(state.gdp_cell, nation_np, k)
     _update_emissions_from_state(state, mesh, step_dt_yr=dt_y, apply_reserve_depletion=True)
+    if use_live:
+        state.emis_ch4_glob_tgyr = float(state.emis_ch4_glob_tgyr) + float(state.livestock_ch4_tgyr)
 
     # Optional long-period nation border re-clustering (disabled by default when period <= 0)
     recl_p = int(getattr(cfg, "socioecon_recluster_period_yr", 0))

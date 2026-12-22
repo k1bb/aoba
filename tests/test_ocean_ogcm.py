@@ -1169,6 +1169,45 @@ def test_round6_ogcm_bgc_packed_views_and_pure_helpers() -> None:
     assert torch.all(torch.isfinite(w_vel)) and torch.all(torch.isfinite(h0_n)) and torch.all(torch.isfinite(dh0)) and torch.all(torch.isfinite(d_eu))
 
 
+def test_ocean_bc_4th_order_nullspace_filter_parity() -> None:
+    """Verify ocean 'bc' 4th-order ker(P_v) nullspace filter (I - R_v P_v)^2 matches between CPU and GPU."""
+    from aoba.ocean_bc_grid import _prepare_bgrid_static_cache, couple_ogcm_bc_helmholtz
+    from aoba.ocean_ogcm import init_ogcm_state
+    from aoba.surface import init_surface_state
+
+    dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "")
+    mesh_c = build_scvt_mesh(glevel=2, use_earth2014=False, device="cpu", dtype=torch.float32)
+    sfc_c = init_surface_state(mesh_c.surf_type, z_topo=mesh_c.z_topo)
+    og_c = init_ogcm_state(sfc_c, mesh_c, nz_ocn=4, grid_mode="bc")
+    wet_cf = og_c.wet_c.float()
+    wet_ef = og_c.wet_e.float()
+    wet_int_ef = wet_ef[:-1] * wet_ef[1:]
+    tau_w = torch.zeros_like(wet_ef)
+    h_e_safe = torch.clamp(og_c.h_e.float(), min=1.0)
+    cache_c: dict = {"dz_int_e": torch.ones_like(wet_int_ef)}
+    bcs_c = _prepare_bgrid_static_cache(mesh_c, og_c, cache_c, wet_ef, wet_int_ef, h_e_safe, tau_w, 2.5e-3)
+
+    torch.manual_seed(11)
+    u_c_in = (torch.randn_like(wet_ef) * 0.2) * wet_ef
+    u_v_in = torch.randn((3, 4, mesh_c.n_verts), dtype=torch.float32) * 0.2
+    uc_cpu, uv_cpu = couple_ogcm_bc_helmholtz(mesh_c, u_c_in, u_v_in, wet_cf, wet_ef, bcs_c)
+    assert torch.isfinite(uc_cpu).all() and torch.isfinite(uv_cpu).all()
+    if dev:
+        mesh_g = mesh_c.to(dev, dtype=torch.float32)
+        sfc_g = init_surface_state(mesh_g.surf_type, z_topo=mesh_g.z_topo)
+        og_g = init_ogcm_state(sfc_g, mesh_g, nz_ocn=4, grid_mode="bc")
+        wet_cf_g = og_g.wet_c.float()
+        wet_ef_g = og_g.wet_e.float()
+        cache_g: dict = {"dz_int_e": torch.ones_like(wet_int_ef, device=dev)}
+        bcs_g = _prepare_bgrid_static_cache(
+            mesh_g, og_g, cache_g, wet_ef_g, wet_ef_g[:-1] * wet_ef_g[1:],
+            torch.clamp(og_g.h_e.float(), min=1.0), tau_w.to(dev), 2.5e-3,
+        )
+        uc_gpu, uv_gpu = couple_ogcm_bc_helmholtz(mesh_g, u_c_in.to(dev), u_v_in.to(dev), wet_cf_g, wet_ef_g, bcs_g)
+        assert float((uc_gpu.cpu() - uc_cpu).abs().max().item()) < 1.0e-5
+        assert float((uv_gpu.cpu() - uv_cpu).abs().max().item()) < 1.0e-5
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

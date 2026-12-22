@@ -157,7 +157,7 @@ from aoba.turbulence import (
 )
 from aoba.vertical_grid import VerticalGrid, build_vertical_grid, compute_stf_heights
 
-__version__ = "3.2.3"
+__version__ = "3.3.0"
 __all__ = [
     "__version__",
     "constants",

@@ -2328,6 +2328,46 @@ $$
 
 ---
 
+### 7.9 MAML 都市キャノピー・街路キャニオン放射・SLUCM–BEM（`urban_canopy.py`）
+
+`enable_maml_urban = true` 時、陸域被覆シンプレックスを排他的な 5 成分（$f_{\mathrm{urban}} + f_{\mathrm{crop}} + f_{\mathrm{pasture}} + f_{\mathrm{nat}} + f_{\mathrm{lake}} = 1$）へ拡張し、WUDAPT Local Climate Zone 形態クラス `1–10`（Stewart & Oke, 2012; Demuzere et al., 2022）を割り当てる。各都市サブタイルは不浸透人工被覆 $f_{\mathrm{built}} = \gamma_{\mathrm{imp}} f_{\mathrm{urban}}$ と、自然 EEO 植生の蒸散を保持する都市緑地 $(1 - \gamma_{\mathrm{imp}}) f_{\mathrm{urban}}$ に分割される。
+
+街路キャニオンの天空率 $\psi_{\mathrm{sky}}$ および壁面視界係数 $\psi_{\mathrm{wall}}$ は Masson (2000) および Kusaka et al. (2001) に従う：
+
+$$
+\psi_{\mathrm{sky}} = \operatorname{clamp}\!\left(\sqrt{1 + (H/W)^2} - H/W,\ 0.05,\ 1\right), \qquad \psi_{\mathrm{wall}} = \operatorname{clamp}\!\left(\frac{1 - \psi_{\mathrm{sky}}}{2(H/W)},\ 0.02,\ 0.5\right) \tag{7.59}
+$$
+
+クールルーフ率 $f_{\mathrm{cr}}$、屋根上太陽光 PV 被覆率 $f_{\mathrm{pv}}$、建蔽率 $\lambda_p$ を用いると、無限反射級数の閉形式による実効短波アルベドおよびキャビティ長波射出率は次式で与えられる：
+
+$$
+\begin{aligned}
+\alpha_{\mathrm{roof}}^{\mathrm{eff}} &= (1 - f_{\mathrm{pv}})\bigl(\alpha_{\mathrm{roof}} + 0.45 f_{\mathrm{cr}}(0.72 - \alpha_{\mathrm{roof}})\bigr) + 0.11 f_{\mathrm{pv}}, \\
+\alpha_{\mathrm{can}} &= \psi_{\mathrm{sky}}\alpha_{\mathrm{road}} + \frac{(1 - \psi_{\mathrm{sky}})\alpha_{\mathrm{wall}}(1 - \alpha_{\mathrm{road}})\psi_{\mathrm{wall}}}{1 - r_{\mathrm{eff}}}, \qquad \alpha_{\mathrm{urb}} = \lambda_p \alpha_{\mathrm{roof}}^{\mathrm{eff}} + (1 - \lambda_p)\alpha_{\mathrm{can}}
+\end{aligned} \tag{7.60}
+$$
+
+Tier 1（`"canyon_blend"`）では、コンクリート・アスファルトの熱物性を $f_{\mathrm{built}}$ で 5 層陰的 Thomas 土壌熱伝導ソルバーへ線形合成する：
+
+$$
+C_{\mathrm{dry}}^{\mathrm{eff}} = (1 - f_{\mathrm{built}}) C_{\mathrm{dry}}^{\mathrm{nat}} + f_{\mathrm{built}} C_{\mathrm{urb}}, \qquad \kappa_{\mathrm{dry}}^{\mathrm{eff}} = (1 - f_{\mathrm{built}}) \kappa_{\mathrm{dry}}^{\mathrm{nat}} + f_{\mathrm{built}} \kappa_{\mathrm{urb}} \tag{7.61}
+$$
+
+ゼロ面変位 $d$、運動量粗度 $z_{0m}$、および鈍頭体熱粗度 $z_{0h}$ は Macdonald et al. (1998) および Kanda et al. (2007) に従う：
+
+$$
+\begin{aligned}
+d &= H_{\mathrm{bld}}\bigl(1 + \alpha_{\mathrm{M}}^{-\lambda_p}(\lambda_p - 1)\bigr), \qquad z_{0m} = H_{\mathrm{bld}}(1 - d/H_{\mathrm{bld}})\exp\!\left(-\left[\frac{\beta_{\mathrm{M}} C_d}{2\kappa^2}(1 - d/H_{\mathrm{bld}})\lambda_f\right]^{-1/2}\right), \\
+\ln\!\left(\frac{z_{0m}}{z_{0h}}\right) &= \operatorname{clamp}\!\left(1.29\,Re_*^{0.25} - 2.0,\ -2.0,\ 12.0\right), \qquad Re_* = \frac{u_* z_{0m}}{\nu_{\mathrm{air}}}
+\end{aligned} \tag{7.62}
+$$
+
+Tier 2（`"slucm_bem"`）では、活動的な都市サブタイル上で 3 面（屋根・壁・道路）の陰的増分熱収支と室内建物エネルギーモデル（BEM; Salamanca et al., 2010）を結合し、外気温劣化付きの冷房成績係数 $\mathrm{COP}(T_{\mathrm{can}})$ に基づく第一法則凝縮器排熱をキャニオン空気へ放出する。不浸透路面上の降雨・融雪は有界な水たまり貯留 $w_{\mathrm{pud}} \le w_{\max}$ に入り、超過分を表面流出へ直接回す：
+
+$$
+\mathrm{COP}(T_{\mathrm{can}}) = \operatorname{clamp}\!\bigl(4.2 - 0.08(T_{\mathrm{can}} - 298.15),\ 1.8,\ 5.0\bigr), \qquad Q_{F,\mathrm{HVAC}} = Q_{\mathrm{cool}}\!\left(1 + \frac{1}{\mathrm{COP}(T_{\mathrm{can}})}\right) + (P_{\mathrm{heat}} - Q_{\mathrm{heat}}) \tag{7.63}
+$$
+
 ## 8. 全球非静力学 SCVT 力学・埋め込み CRM・重力波抵抗・SP 結合・OSSP
 
 AOBA は球面重心ボロノイ分割（SCVT）親格子上の全球大気力学、埋め込み型雲解像モデル（CRM）、解像度適応型重力波抵抗、およびオンライン代理超パラメタリゼーション（OSSP）を単一の圧縮性非静力学方程式系のもとで結合する。図 8.1 にハイブリッド A–C 親格子速度配置、親格子と埋め込み CRM 間のスケール適応結合、およびデタッチ滞在型 OSSP 教師・生徒構造の全体像を示す。
@@ -2412,19 +2452,20 @@ $$
 | `atmos_grid_mode` | 水平速度配置 | コリオリ・圧力結合方式 | 主な数値特性 |
 | :--- | :--- | :--- | :--- |
 | `"c"` | Voronoi 辺法線速度 `u_edge` | 歪対称 TRiSK 重み $w_{e,e'}$ | Ringler et al. (2010) 準拠のエネルギー保存 C-grid 定式化、傾圧ストームトラック分散を保持 |
-| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋地衡流整合分離 PGF ($\epsilon_{\mathrm{cb4}} = 0.02$)＋離散 Helmholtz 結合 | TRiSK 重み不使用、適応上風運動量移流、ステップ末 4 階重調和 A-grid 零空間フィルタ ($\alpha_{\mathrm{null}} = 0.03$) |
+| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋完全コンパクト C-grid PGF＋4 次コリオリ逆畳み込み $\mathcal{P}_\sharp$＋非対称スポンジ層安定化＋離散 Helmholtz 結合 | TRiSK 重み不使用、6 階 A-grid 接平面超粘性（$c_{6,u} = 7.5\times 10^{-4}$）、ステップ末 4 階 A-grid 零空間フィルタ（$\alpha_{\mathrm{null}} = 0.06$） |
 | `"a"` | セル中心 3 次元接デカルトベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 局所 3D コリオリ＋Rhie–Chow エッジ流束安定化 | 適応上風運動量移流、TRiSK 不使用、4 階重調和チェッカーボード減衰 |
 
-`"ac"` スキームでは、低速ステージの基準圧力勾配から射影残差の零空間成分を差し引くことで、法線速度とセル中心速度の定常地衡流バランスを一致させつつ、高速音波・重力波成分に対する完全な圧力勾配加速と 4 階選択的チェッカーボード安定化を両立させる：
+`"ac"` スキームでは、対流圏・成層圏全域の C-grid 辺で完全なコンパクト 2 点圧力勾配 $\mathrm{pgf}_e$ を保持することで $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力零空間を排除し、壁雲スケール（$3\Delta x\text{--}4\Delta x$）の気圧傾度力を維持する。非粘性低速傾向を非線形移流項と線形コリオリ項（$\mathbf{F}_{A,\mathrm{slow,inv}} = \mathbf{F}_{\mathrm{adv},A} + \mathbf{F}_{\mathrm{cor},A}$）に分離し、上風移流シアを増幅せずに地衡流バランスを 4 次精度で整合させるため $\mathbf{F}_{\mathrm{cor},A}$ のみに収縮型近似逆畳み込み $\mathcal{P}_\sharp$ を適用するとともに、非対称な高上端鉛直速度スポンジ層（$\gamma_{w,k} > \gamma_{c,k}$、すなわち $0.72\,z_{\mathrm{top}}$ 以下および低上端設定では $w_{\mathrm{lid},k} = 0$）内のみで $w_{\mathrm{lid},k}$ 重み付きの $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力勾配安定化を行う：
 
 $$
 \begin{aligned}
-n_1 &= \mathrm{pgf}_s - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}_s)\big), \qquad n_2 = n_1 - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(n_1)\big), \\
-\Delta_{\mathrm{pgf}} &= n_1 - \epsilon_{\mathrm{cb4}}\,n_2, \qquad \big(\partial_t u_C\big)_{\mathrm{slow,ac}} = \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}}) + D_{u,C} + F_{\mathrm{phys},C} - \Delta_{\mathrm{pgf}}
+\gamma_{\mathrm{asym},k} &= \max\!\big(\tfrac{1}{2}(\gamma_{w,k-1/2} + \gamma_{w,k+1/2}) - \gamma_{c,k},\ 0\big), \qquad w_{\mathrm{lid},k} = \frac{0.96\,\gamma_{\mathrm{asym},k}}{\gamma_{\mathrm{asym},k} + (120\ \mathrm{s})^{-1}}, \\
+\mathbf{s}_{C,k} &= \mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k}) - w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}, \\
+\big(\partial_t u_C\big)_{\mathrm{slow,ac},k} &= \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv},k}) + \big(\mathbf{s}_{C,k} - \mathcal{P}(\mathcal{R}_{\mathrm{exact}}(\mathbf{s}_{C,k}))\big) + D_{u,C,k} + F_{\mathrm{phys},C,k}
 \end{aligned} \tag{8.7a}
 $$
 
-ここで $\mathrm{pgf}_s$ はステージ初期線形化圧力 $p^{(0)} = p_s + (\partial p/\partial\Theta_m)_s(\Theta_m^0 - \Theta_{m,s})$ と $\rho_{\mathrm{tot},s}$ から算出した地形整合静水圧勾配、$\epsilon_{\mathrm{cb4}} = 0.02$ は各音波積分後の A-grid 正味圧力勾配力積を変えずに計算モードのみを抑える弱 4 階安定化係数である。
+ここで $\mathcal{R}_{\mathrm{exact}}$ は計量厳密辺→セル再構成、$\mathcal{P}$ はセル→辺法線射影、$\gamma_{w,k\pm 1/2}$ および $\gamma_{c,k}$ は鉛直速度および水平運動量のレイリースポンジ減衰率、$\mathrm{pgf}_{s,k}$ は線形化ステージ初期辺圧力勾配、$D_{u,C,k}$ は C-grid 粘性・発散減衰項、$F_{\mathrm{phys},C,k}$ は外部物理強制項である。
 
 `"a"` と `"ac"` の双方は、各ボロノイセル中心 $(\lambda_c, \phi_c)$ における水平速度 $\mathbf{u}_{A,c} \in \mathbb{R}^3$ を極座標特異点のない地球中心 3 次元デカルト座標の局所球面接平面上で表現し、接平面射影 $\mathcal{T}_c$、セル→辺法線射影 $\mathcal{P}$、および CPU `float64` で前計算する Peixoto and Barros (2013) の計量厳密 $2\times 2$ 最小二乗辺→セル再構成 $\mathcal{R}_{\mathrm{exact}}$（不規則な五角形・六角形セル上でも任意の一様接ベクトル場を機械精度で再現）で相互変換する：
 
@@ -2457,17 +2498,17 @@ $$
 u_{\mathrm{RC},e}^{(m+1)} = \mathcal{P}\big(\mathbf{u}_A^{(m+1)}\big)_e + \frac{\alpha_{\mathrm{RC}}\Delta t_{\mathrm{ac}}}{1 + \Delta t_{\mathrm{ac}}\gamma_{r,c}}\Big[\mathrm{pgf}_e^{(m)} - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}^{(m)})\big)_e\Big] \tag{8.7e}
 $$
 
-ハイブリッド `"ac"` モード（`step_scvt_ac_rk3_hevi`）では、$\mathcal{R}_{\mathrm{exact}}$ の線形性により、$n_{\mathrm{ac}}$ 回の音波ループ内ではスカラー法線速度 $u_{C,e}$ のみを（式 8.7a を用いて）更新し、RK3 各段の終端で $n_{\mathrm{ac}}$ サブステップ分の音波およびレイリースポンジ増分を閉形式の線形テレスコーピング和で $\mathbf{u}_A$ へ一括適用する（`_closed_form_ac_stage_u_xyz`）。同時に接平面 4 階超粘性および再構成された C-grid 2 階・4 階発散減衰（$D_C = \nabla_{\mathrm{SCVT}}\cdot u_C$）を付与する：
+ハイブリッド `"ac"` モード（`step_scvt_ac_rk3_hevi`）では、$\mathcal{R}_{\mathrm{exact}}$ の線形性により、$n_{\mathrm{ac}}$ 回の音波ループ内ではスカラー法線速度 $u_{C,e}$ のみを（式 8.7a を用いて）更新し、RK3 各段の終端で $n_{\mathrm{ac}}$ サブステップ分の音波およびレイリースポンジ増分を閉形式の線形テレスコーピング和で $\mathbf{u}_A$ へ一括適用する（`_closed_form_ac_stage_u_xyz`）。同時に接平面 6 階超粘性（$c_{6,u} = 7.5\times 10^{-4}/\Delta t_{\mathrm{dyn}}$）および再構成された C-grid 2 階・4 階発散減衰（$D_C = \nabla_{\mathrm{SCVT}}\cdot u_C$）を付与する：
 
 $$
 \begin{aligned}
 \alpha_k &= (1 + \Delta t_{\mathrm{ac}}\gamma_{r,c,k})^{-1}, \qquad S_{\Delta t,k} = \Delta t_{\mathrm{ac}}\sum_{m=1}^{n_{\mathrm{ac}}}\alpha_k^m, \\
 \mathbf{u}_{A,k}^{\mathrm{stage}} &= \mathcal{T}_c\!\Big[\alpha_k^{n_{\mathrm{ac}}}\mathbf{u}_{A,k}^0 + S_{\Delta t,k}\mathbf{F}_{A,\mathrm{slow},k} + \mathcal{R}_{\mathrm{exact}}\big(u_{C,k}^{\mathrm{new}} - \alpha_k^{n_{\mathrm{ac}}}u_{C,k}^0 - S_{\Delta t,k}F_{C,\mathrm{slow},k}\big)\Big], \\
-\mathcal{D}_{\mathbf{u}_A} &= -\nu_4\,\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\!\big(\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\mathbf{u}_A\big) + \mathcal{R}_{\mathrm{exact}}\!\big(\nu_{\mathrm{div}}\nabla_e D_C - \nu_{4,\mathrm{div}}\nabla_e\nabla_{\mathrm{SCVT}}^2 D_C\big)
+\mathcal{D}_{\mathbf{u}_A} &= c_{6,u}\,\Delta c_{\min}^6\,\big(\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\big)^3\mathbf{u}_A + \mathcal{R}_{\mathrm{exact}}\!\big(\nu_{\mathrm{div}}\nabla_e D_C - \nu_{4,\mathrm{div}}\nabla_e\nabla_{\mathrm{SCVT}}^2 D_C\big)
 \end{aligned} \tag{8.7f}
 $$
 
-3 段 RK3 親格子力学ステップ $\Delta t_{\mathrm{dyn}}$ が完了した時点で 1 回のみ、`"ac"` モードは（i）滑らかな地衡流（$\mathcal{N}(\mathbf{u}_A) \approx \mathbf{0}$）を保存したまま C-grid 発散に不可視な $\ker(\mathcal{P})$ サブグリッドモードを抑制する 4 階零空間フィルタ（`_damp_agrid_checkerboard_nullspace`, $\alpha_{\mathrm{null}} = 0.03$）、および（ii）逐次双方向 Hodge–Helmholtz 回転・発散結合（`couple_ac_helmholtz`, $\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.12$）を実行し、$\Delta\zeta_v$ でセル発散を変えずに $u_C$ の回転成分を同期し、更新後の $u_C^{\mathrm{out}}$ で $\mathbf{u}_A$ の発散成分を同期する：
+水平 Smagorinsky 混合の直後、総水混合比 $q_n$ に対して、離散ラプラシアンの符号反転辺（$L_1(q)_{c_0} L_1(q)_{c_1} < 0$）かつダウングラディエント流束（$F_e\,\Delta q_e < 0$）のみに作用する単調・質量保存 6 階フィルタ（`apply_scvt_monotone_qn_hyper6`, $c_{6,q} = 7.5\times 10^{-4}$, Xue, 2000）を適用し、単調な前線や雲境界を鈍らせずに発散・下降域の $2\Delta x$ 水蒸気縞を除去する。3 段 RK3 親格子力学ステップ $\Delta t_{\mathrm{dyn}}$ が完了した時点で 1 回のみ、`"ac"` モードは（i）滑らかな地衡流（$\mathcal{N}(\mathbf{u}_A) \approx \mathbf{0}$）を保存したまま C-grid 発散に不可視な $\ker(\mathcal{P})$ サブグリッドモードを抑制する 4 階零空間フィルタ（`_damp_agrid_checkerboard_nullspace`, $\alpha_{\mathrm{null}} = 0.06$）、および（ii）逐次双方向 Hodge–Helmholtz 回転・発散結合（`couple_ac_helmholtz`, $\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.12$）を実行し、$\Delta\zeta_v$ でセル発散を変えずに $u_C$ の回転成分を同期し、更新後の $u_C^{\mathrm{out}}$ で $\mathbf{u}_A$ の発散成分を同期する：
 
 $$
 \begin{aligned}
@@ -3003,12 +3044,12 @@ $$
 \begin{aligned}
 \left(\frac{\tau_w}{\rho_0 h_e}\right)_{k,e} &= \frac{\tau_{n,e}}{\rho_0}\frac{\max\big(\min(z_{\mathrm{bot},k,e}, 20.0) - z_{\mathrm{top},k,e},\ 0\big)}{\max(h_{e,k,e}, 1.0)\,\max(\min(H_e, 20.0),\ 1.0)}, \qquad K_{k,i} = \frac{1}{4 A_i}\sum_{e\in\mathcal{E}(i)} d_{c,e} d_{v,e}\,u_{k,e}^2, \\
 \mathrm{Rot}_{C,k,e} &= \frac{1}{\max(h_{e,k,e}, 1.0)}\sum_{e'\in\mathcal{S}(e)} w_{e,e'}\,\frac{\eta_{a,k,e} + \eta_{a,k,e'}}{2}\,h_{e,k,e'} u_{k,e'}\,\mathrm{wet}_{e,k,e'}, \qquad a_{\mathrm{div}} = 0.030\,\frac{\Delta c_{\min}^2}{\Delta t}, \\
-\nu_4 &= \min\!\left(\beta_0(0.65\,\Delta c_{\min})^5,\ 10^{-3}\frac{\Delta c_{\min}^4}{\Delta t}\right), \qquad A_h = \min\!\left(\beta_0(0.16\,\Delta c_{\min})^3,\ 0.04\frac{\Delta c_{\min}^2}{\Delta t}\right), \\
-\frac{\partial \mathbf{u}_o}{\partial t} + (\zeta + f)\hat{\mathbf{k}}\times\mathbf{u}_o &= -g\nabla\eta - \nabla\!\left(\frac{p_{\mathrm{baroc}}}{\rho_0} + K - a_{\mathrm{div}}\nabla\cdot\mathbf{u}_o\right) + \frac{\partial}{\partial z}\left(A_{v,\mathrm{tot}}\frac{\partial \mathbf{u}_o}{\partial z}\right) + A_h\nabla_w^2\mathbf{u}_o - \nu_4\nabla_w^4\mathbf{u}_o - r_{\mathrm{drag}}\mathbf{u}_o
+\nu_4 &= \min\!\left(\beta_0(0.65\,\Delta c_{\min})^5,\ 10^{-3}\frac{\Delta c_{\min}^4}{\Delta t}\right), \qquad \nu_{4,\mathrm{eff},k,e} = \operatorname{clamp}\!\left(\max\!\Big(\nu_4,\ \big(c_S S_{\mathrm{vd},k,e} + c_L \Delta c_e \|\nabla\zeta,\nabla D\|_{k,e}\big)\min(\Delta c_e/\Delta c_{\min}, 2)^4\Delta c_{\min}^4\Big),\ 0,\ 0.00135\frac{\Delta c_{\min}^4}{\Delta t}\right), \\
+A_h &= \min\!\left(\beta_0(0.16\,\Delta c_{\min})^3,\ 0.04\frac{\Delta c_{\min}^2}{\Delta t}\right), \qquad \frac{\partial \mathbf{u}_o}{\partial t} + (\zeta + f)\hat{\mathbf{k}}\times\mathbf{u}_o = -g\nabla\eta - \nabla\!\left(\frac{p_{\mathrm{baroc}}}{\rho_0} + K - a_{\mathrm{div}}\nabla\cdot\mathbf{u}_o\right) + \frac{\partial}{\partial z}\left(A_{v,\mathrm{tot}}\frac{\partial \mathbf{u}_o}{\partial z}\right) + A_h\nabla_w^2\mathbf{u}_o - \nabla_w^2\big(\nu_{4,\mathrm{eff}}\nabla_w^2\mathbf{u}_o\big) - r_{\mathrm{drag}}\mathbf{u}_o
 \end{aligned} \tag{9.6}
 $$
 
-ここで $\nabla^2_w u_{k,e} = \big[(D_{k,c_1} - D_{k,c_0})/d_{c,e} - (\zeta_{k,v_1} - \zeta_{k,v_0})/d_{v,e}\big]\mathrm{wet}_{e,k,e}$（沿岸頂点 $n_{\mathrm{wet}} < 3$ ではフリースリップ $\zeta_{k,v} = 0$）であり、鉛直シアーは $(I + \Delta t\,\mathcal{L}_v)\Delta u = -\Delta t\,\mathcal{L}_v u_{\mathrm{rk3}}$ で解く。
+ここで $\nabla^2_w u_{k,e} = \big[(D_{k,c_1} - D_{k,c_0})/d_{c,e} - (\zeta_{k,v_1} - \zeta_{k,v_0})/d_{v,e}\big]\mathrm{wet}_{e,k,e}$ は沿岸頂点 $n_{\mathrm{wet}} < 3$ で厳密にフリースリップ $\zeta_{k,v} = 0$ を課し、動的 Smagorinsky–Leith 複調和係数は $c_S = 0.015$（Griffies & Hallberg, 2000）および $c_L = 0.035$（Fox-Kemper & Menemenlis, 2008）、局所シアー率 $S_{\mathrm{vd},k,e} = \sqrt{\tfrac{1}{2}(\zeta_{k,v_0}^2 + \zeta_{k,v_1}^2 + D_{k,c_0}^2 + D_{k,c_1}^2)}$・勾配率 $\|\nabla\zeta,\nabla D\|_{k,e} = \sqrt{[(\zeta_{k,v_1} - \zeta_{k,v_0})/d_{v,e}]^2 + [(D_{k,c_1} - D_{k,c_0})/d_{c,e}]^2}$ として自己随伴形式 $-\nabla_w^2(\nu_{4,\mathrm{eff}}\nabla_w^2\mathbf{u}_o)$ で適用し、鉛直シアーは $(I + \Delta t\,\mathcal{L}_v)\Delta u = -\Delta t\,\mathcal{L}_v u_{\mathrm{rk3}}$ で解く。
 
 `"b"` モードでは、双対頂点 $\hat{\mathbf{r}}_v \in \mathbb{S}^2$ を接続湿潤辺数 $n_{\mathrm{wet}}(k,v) = \sum_{e\in\mathcal{E}(v)} \mathrm{wet}_{e,k,e}$ により内点（$n_{\mathrm{wet}} = 3$）、沿岸・海山（$1 \le n_{\mathrm{wet}} \le 2$）、乾燥（$n_{\mathrm{wet}} = 0$）へ分類する。内点では $2\times 2$ 厳密 Moore–Penrose 最小二乗再構成 $\mathcal{R}_v$、沿岸頂点では単位沿岸接線 $\hat{\mathbf{t}}_{\mathrm{coast},k,v}$ への 1D フリースリップ射影 $\mathcal{P}_{\mathrm{tan},v}$、正則化ハニカム頂点ラプラシアン $\nabla^2_v$、解像度依存沿岸摩擦 $r_{\mathrm{coast},k,v}$、およびチェッカーボード圧力振動を抑える Rhie–Chow 安定化（$\alpha_{\mathrm{RC}} = 0.25$）による辺法線射影 $\mathcal{P}_{v\to e}$ を用いる：
 
@@ -3021,7 +3062,7 @@ u^*_{k,e} &= \mathcal{P}_{v\to e}(\mathbf{u}^*_{k,v}) + 0.25\,\Delta t\left(-\fr
 \end{aligned} \tag{9.19}
 $$
 
-ここで B 格子粘性上限は $A_{h,B} = \min(A_h, 0.012\,\Delta c_{\min}^2/\Delta t)$、$\nu_{4,B} = \min(\nu_4, 2.5\times 10^{-4}\Delta c_{\min}^4/\Delta t)$ である。
+ここで B 格子調和粘性上限は $A_{h,B} = \min(A_h, 0.012\,\Delta c_{\min}^2/\Delta t)$、自己随伴動的 Smagorinsky 複調和係数は $\nu_{4,B,\mathrm{eff},k,v} = \operatorname{clamp}(\max(\min(\nu_4, 2.5\times 10^{-4}\Delta c_{\min}^4/\Delta t),\,0.015\,\Delta c_{\min}^4 S_{B,k,v}),\,0,\,8.0\times 10^{-4}\Delta c_{\min}^4/\Delta t)$（$S_{B,k,v} = \Delta c_{\min}^{-1}\sqrt{\sum_m w_m \|\mathbf{u}_{k,\mathrm{nb}(v,m)} - \mathbf{u}_{k,v}\|^2}$）である。
 
 既定 `"bc"` モードでは C 格子辺と B 格子双対頂点が TRiSK 重みなしで連成する。各湿潤辺は端点の内点指示関数 $I_{\mathrm{int},k,v} = \mathbb{I}(n_{\mathrm{wet}}(k,v) = 3)$ に応じた逆数重み $\alpha_{k,e} = 1/n_{\mathrm{int},v}(k,e)$（内海で $1/2$、海岸境界辺で $1$）を用い、双対頂点の Lamb ベクトルを接平面 $2\times 2$ グラム行列 $\mathbf{G}_{k,v} = \sum_{m=0}^2 w_{\mathrm{skew},k,e_m}\mathbf{n}_{\mathrm{proj},v,m}\mathbf{n}_{\mathrm{proj},v,m}^\top$（$\mathbf{n}_{\mathrm{proj},v,m} = \hat{\mathbf{n}}_{e_m} - (\hat{\mathbf{n}}_{e_m}\cdot\hat{\mathbf{r}}_v)\hat{\mathbf{r}}_v$）の**厳密最大固有値** $S_{k,v} = \lambda_{\max}(\mathbf{G}_{k,v})$ で正規化することで、海岸境界に隣接する辺を含め厳密な $W_e$-随伴エネルギー中立性 $\sum_e W_{k,e} u_{C,k,e}\mathrm{Cor}_{\mathrm{BC},k,e} \equiv 0$（$W_{k,e} = d_{c,e} d_{v,e} h_{e,k,e}$）を実現する。また両端点が沿岸頂点となる狭い海峡辺（$n_{\mathrm{int},v}(k,e) = 0$）では、プラネタリコリオリ補償 $\boldsymbol{\Lambda}_{\mathrm{coast},k,v} = -f_v(\hat{\mathbf{r}}_v\times\mathcal{R}_v(u_{C,k})_v)$ により海峡内の地衡流バランスを維持する：
 
@@ -3029,19 +3070,20 @@ $$
 \begin{aligned}
 n_{\mathrm{int},v}(k,e) &= I_{\mathrm{int},k,v_0} + I_{\mathrm{int},k,v_1}, \qquad \alpha_{k,e} = \frac{\mathbb{I}(n_{\mathrm{int},v} \ge 1)}{\max(n_{\mathrm{int},v}, 1)}, \qquad w_{\mathrm{skew},k,e} = \frac{1}{4}\,h_{e,k,e}\,\frac{d_{c,e} d_{v,e}}{\bar{d}_c^2}\,\mathrm{wet}_{e,k,e}\,\alpha_{k,e}, \\
 S_{k,v} &= \lambda_{\max}(\mathbf{G}_{k,v}) = \frac{1}{2}\left(\operatorname{tr}\mathbf{G}_{k,v} + \sqrt{\max\!\big((\operatorname{tr}\mathbf{G}_{k,v})^2 - 4\det\mathbf{G}_{k,v},\ 0\big)}\right), \\
-\boldsymbol{\Lambda}_{\mathrm{int},k,v} &= -\frac{\zeta_{C,k,v} + f_v}{S_{k,v}}\,\hat{\mathbf{r}}_v \times \sum_{m=0}^2 w_{\mathrm{skew},k,e_m}\,u_{C,k,e_m}\,\hat{\mathbf{n}}_{e_m}, \qquad \boldsymbol{\Lambda}_{\mathrm{coast},k,v} = -f_v\big(\hat{\mathbf{r}}_v \times \mathcal{R}_v(u_{C,k})_v\big), \\
-\mathrm{Cor}_{\mathrm{BC},k,e} &= \begin{cases} \alpha_{k,e}\big(\boldsymbol{\Lambda}_{\mathrm{int},k,v_0} I_{\mathrm{int},k,v_0} + \boldsymbol{\Lambda}_{\mathrm{int},k,v_1} I_{\mathrm{int},k,v_1}\big)\cdot\hat{\mathbf{n}}_e\,\mathrm{wet}_{e,k,e}, & n_{\mathrm{int},v}(k,e) \ge 1 \\ \frac{1}{2}\big(\boldsymbol{\Lambda}_{\mathrm{coast},k,v_0} + \boldsymbol{\Lambda}_{\mathrm{coast},k,v_1}\big)\cdot\hat{\mathbf{n}}_e\,\mathrm{wet}_{e,k,e}, & n_{\mathrm{int},v}(k,e) = 0 \ \text{(沿岸海峡)} \end{cases}
+\boldsymbol{\Lambda}_{\mathrm{int},k,v} &= -\frac{q^*_{k,v}}{S_{k,v}}\,\hat{\mathbf{r}}_v \times \sum_{m=0}^2 w_{\mathrm{skew},k,e_m}\,u_{C,k,e_m}\,\hat{\mathbf{n}}_{e_m}, \qquad q^*_{k,v} = q_{k,v} - \min\!\left(0.5\,\Delta t,\ \frac{0.25\,d_{v,\min,v}}{\max(\|\mathbf{u}_{B,k,v}\|, 0.05)}\right)\mathbf{u}_{B,k,v}\cdot\nabla_v q_{k,v}, \qquad q_{k,v} = \zeta_{C,k,v} + f_v, \\
+\boldsymbol{\Lambda}_{\mathrm{coast},k,v} &= -f_v\big(\hat{\mathbf{r}}_v \times \mathcal{R}_v(u_{C,k})_v\big), \qquad \mathrm{Cor}_{\mathrm{BC},k,e} = \begin{cases} \alpha_{k,e}\big(\boldsymbol{\Lambda}_{\mathrm{int},k,v_0} I_{\mathrm{int},k,v_0} + \boldsymbol{\Lambda}_{\mathrm{int},k,v_1} I_{\mathrm{int},k,v_1}\big)\cdot\hat{\mathbf{n}}_e\,\mathrm{wet}_{e,k,e}, & n_{\mathrm{int},v}(k,e) \ge 1 \\ \frac{1}{2}\big(\boldsymbol{\Lambda}_{\mathrm{coast},k,v_0} + \boldsymbol{\Lambda}_{\mathrm{coast},k,v_1}\big)\cdot\hat{\mathbf{n}}_e\,\mathrm{wet}_{e,k,e}, & n_{\mathrm{int},v}(k,e) = 0 \ \text{(沿岸海峡)} \end{cases}
 \end{aligned} \tag{9.6a}
 $$
 
-鉛直粘性ステップのあと、`"bc"` では C–B 間の速度偏差 $\delta u_{k,e} = (u^*_{C,k,e} - \mathcal{P}_{v\to e}(\mathbf{u}^*_{B,k})_e)\mathrm{wet}_{e,k,e}$ に対して海岸厳密 Hodge–Helmholtz 結合（$\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.06$, $\alpha_{\mathrm{null}} = 0.02$）を施す。沿岸・乾燥頂点上で $\psi_{k,v} \equiv 0$ となる純非発散流線関数修正が $u^*_C$ を調整し、純非回転発散修正と $\ker(\mathcal{P}_{v\to e})$ ヌル空間減衰が内点 $\mathbf{u}^*_B$ を調整し（沿岸頂点は $\mathcal{R}_v(u^{\mathrm{coupled}}_C)$ に固定）、順圧更新後の速度増分も同様に内点頂点へ持ち上げられる：
+鉛直粘性ステップのあと、`"bc"` では C–B 間の速度偏差 $\delta u_{k,e} = (u^*_{C,k,e} - \mathcal{P}_{v\to e}(\mathbf{u}^*_{B,k})_e)\mathrm{wet}_{e,k,e}$ に対して海岸厳密 Hodge–Helmholtz 結合（$\gamma_{\mathrm{rot}} = 0.08$, $\gamma_{\mathrm{div}} = 0.06$, $\alpha_{\mathrm{null}} = 0.04$）を施す。沿岸・乾燥頂点上で $\psi_{k,v} \equiv 0$ となる純非発散流線関数修正が $u^*_C$ を調整し、純非回転発散修正と 4 階 $\ker(\mathcal{P}_{v\to e})$ ヌル空間減衰 $(\mathcal{I} - \mathcal{R}_v\mathcal{P}_{v\to e})^2$ が内点 $\mathbf{u}^*_B$ を調整し（沿岸頂点は $\mathcal{R}_v(u^{\mathrm{coupled}}_C)$ に固定）、順圧更新後の速度増分も同様に内点頂点へ持ち上げられる：
 
 $$
 \begin{aligned}
 \psi_{k,v} &= I_{\mathrm{int},k,v}\operatorname{clamp}\!\left(\frac{\min_{e\in\mathcal{E}(v)} d_{v,e}}{6\max_{e\in\mathcal{E}(v)} d_{c,e}},\ 0,\ \frac{1}{6}\right)\sum_{e\in\mathcal{E}(v)} s_{v,e}\,d_{c,e}\,\delta u_{k,e}, \\
 u^{\mathrm{coupled}}_{C,k,e} &= \left(u^*_{C,k,e} + \gamma_{\mathrm{rot}}\frac{\psi_{k,v_1} - \psi_{k,v_0}}{d_{v,e}}\right)\mathrm{wet}_{e,k,e}, \\
 \Delta D_{k,i} &= (\nabla_{\mathrm{SCVT}}\cdot\delta u_k)_i\,\mathrm{wet}_{c,k,i}, \qquad \Delta u^{\mathrm{div}}_{B,k,e} = -\frac{\gamma_{\mathrm{div}}}{8}\frac{A_{c_0} + A_{c_1}}{2}\frac{\Delta D_{k,c_1} - \Delta D_{k,c_0}}{d_{c,e}}\mathrm{wet}_{c,k,c_0}\mathrm{wet}_{c,k,c_1}, \\
-\tilde{\mathbf{u}}_{B,k,v} &= \mathbf{u}^*_{B,k,v} + \mathcal{R}_v(\Delta u^{\mathrm{div}}_{B,k})_v, \qquad \mathbf{u}^{\mathrm{coupled}}_{B,k,v} = \mathcal{P}_{\mathrm{tan},v}\!\Big(\tilde{\mathbf{u}}_{B,k,v} - \alpha_{\mathrm{null}}\big(\tilde{\mathbf{u}}_{B,k,v} - \mathcal{R}_v\mathcal{P}_{v\to e}(\tilde{\mathbf{u}}_{B,k})_v\big)\Big) \quad (n_{\mathrm{wet}} = 3), \\
+\tilde{\mathbf{u}}_{B,k,v} &= \mathbf{u}^*_{B,k,v} + \mathcal{R}_v(\Delta u^{\mathrm{div}}_{B,k})_v, \qquad \mathbf{n}^{(1)}_{B,k,v} = I_{\mathrm{int},k,v}\,\mathcal{P}_{\mathrm{tan},v}\!\big(\tilde{\mathbf{u}}_{B,k,v} - \mathcal{R}_v\mathcal{P}_{v\to e}(\tilde{\mathbf{u}}_{B,k})_v\big), \\
+\mathbf{u}^{\mathrm{coupled}}_{B,k,v} &= \mathcal{P}_{\mathrm{tan},v}\!\Big(\tilde{\mathbf{u}}_{B,k,v} - \alpha_{\mathrm{null}}\big(\mathbf{n}^{(1)}_{B,k,v} - \mathcal{R}_v\mathcal{P}_{v\to e}(\mathbf{n}^{(1)}_{B,k})_v\big)\Big) \quad (n_{\mathrm{wet}} = 3), \\
 \mathbf{u}^{n+1}_{B,k,v} &= \mathcal{P}_{\mathrm{tan},v}\!\Big(\mathbf{u}^{\mathrm{coupled}}_{B,k,v} + \mathcal{R}_v\big(u^{n+1}_{C,k} - u^{\mathrm{coupled}}_{C,k}\big)_v\Big) \quad (n_{\mathrm{wet}} = 3)
 \end{aligned} \tag{9.20}
 $$

@@ -641,6 +641,30 @@ def compute_natural_ccn_inp(
     return n_act_m3, n_inp_m3
 
 
+def compute_sulfate_aged_dust_inp_factor(
+    q_dust: torch.Tensor,
+    q_so4_on_dust: torch.Tensor,
+    temp_k: torch.Tensor,
+) -> torch.Tensor:
+    """Compute dimensionless sulfate-aged mineral dust INP modulation factor [-].
+
+    Thin-to-thick sulfate coatings suppress warm mixed-phase deposition nucleation
+    active sites on mineral dust while leaving colder immersion/homogeneous freezing
+    regimes largely unaltered (Eastwood et al., 2009; Sullivan et al., 2010;
+    Hoose & Möhler, 2012). Returns 1.0 identically for uncoated or absent dust.
+    """
+    q_d = torch.clamp(q_dust, min=0.0)
+    q_s = torch.clamp(q_so4_on_dust, min=0.0)
+    has_dust = q_d > 1.0e-18
+    r_coat = torch.where(has_dust, q_s / torch.clamp(q_d, min=1.0e-18), torch.zeros_like(q_d))
+    # Smooth deposition-site deactivation weight: 1.0 for T >= 253 K, 0.0 for T <= 241 K
+    w_dep = torch.clamp((temp_k - 241.0) / 12.0, min=0.0, max=1.0)
+    # Exponential coating suppression down to immersion floor (0.35)
+    f_dep = 0.35 + 0.65 * torch.exp(-torch.clamp(1.8 * r_coat, min=0.0, max=20.0))
+    fac = 1.0 - w_dep * (1.0 - f_dep)
+    return torch.where(has_dust, torch.clamp(fac, min=0.25, max=1.5), torch.ones_like(q_d))
+
+
 def _get_mp2m_metal_consts(kk00_auto_coef: float = KK00_AUTO_COEF) -> list[float]:
     return _MP_METAL_CONSTS + [
         CCN_OCEAN_BASE_CM3, CCN_LAND_BASE_CM3, CCN_DUST_SCALE_CM3, INP_DUST_ENHANCE,

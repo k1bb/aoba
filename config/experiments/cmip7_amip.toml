@@ -1,0 +1,13 @@
+# Experiment (Class B): CMIP7 DECK AMIP (Prescribed SST & Sea Ice)
+[forcing]
+planet_preset = "earth"
+start_date = "1979-01-01"
+ocean_mode = "prescribed_sst"
+cmip_scenario = "historical"
+volcanic_mode = "cmip7_historical"
+solar_mode = "cmip7_historical"
+enable_lulcc = true
+enable_lulcc_irrigation = true
+enable_anthro_aerosols = true
+enable_anthro_ndep = true
+cmip_experiment_id = "amip"

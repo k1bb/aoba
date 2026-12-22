@@ -211,6 +211,16 @@ class SurfaceState:
     f_solar_pv: torch.Tensor | None = None       # Optional HESM utility-scale solar PV ground-cover fraction [-]
     soil_sand: torch.Tensor | None = None        # Optional 5-layer mineral sand mass fraction [5, ...] [-]
     soil_clay: torch.Tensor | None = None        # Optional 5-layer mineral clay mass fraction [5, ...] [-]
+    # Theme H: Optional MAML urban canopy fields (all None when enable_maml_urban=False for 0-ULP parity)
+    f_urban: torch.Tensor | None = None                # Urban tile/cell fraction [-]
+    w_urb_puddle: torch.Tensor | None = None           # Impervious pavement puddle water [kg m^-2 == mm]
+    w_urb_puddle_comp: torch.Tensor | None = None      # Kahan compensator for w_urb_puddle [kg m^-2]
+    q_anthro_wm2: torch.Tensor | None = None           # Anthropogenic heat flux Q_F [W m^-2]
+    urban_cool_roof_frac: torch.Tensor | None = None   # Cool-roof adoption fraction [-]
+    urban_h_bld_m: torch.Tensor | None = None          # Mean building height H_bld [m]
+    urban_h_over_w: torch.Tensor | None = None         # Street-canyon aspect ratio H/W [-]
+    urban_lambda_p: torch.Tensor | None = None         # Building plan-area index lambda_p [-]
+    urban_gamma_imp: torch.Tensor | None = None        # Impervious built fraction within urban tile [-]
 
     def invalidate_surface_type_caches(self) -> None:
         """Invalidate cached int32 surface-type device buffers & CUDA Graph epoch after ice-sheet/topography changes."""
@@ -305,9 +315,10 @@ def land_water_stores(sfc: SurfaceState) -> torch.Tensor:
     """
     snow = sfc.swe_land if sfc.w_snow_canopy is None else sfc.swe_land + sfc.w_snow_canopy
     aquifer = torch.zeros_like(sfc.swe_land) if sfc.w_aquifer_mm is None else sfc.w_aquifer_mm
+    can_store = sfc.w_canopy if sfc.w_urb_puddle is None else sfc.w_canopy + sfc.w_urb_puddle
     dz, _, _ = _get_soil_geom_tensors(sfc.w_liq_soil.device, sfc.w_liq_soil.dtype, sfc.w_liq_soil.shape[1:])
     soil = dz * (RHO_WATER * sfc.w_liq_soil + RHO_ICE_SOLID * sfc.w_ice_soil)
-    return torch.cat([sfc.w_canopy.unsqueeze(0), snow.unsqueeze(0), soil, aquifer.unsqueeze(0)], dim=0)
+    return torch.cat([can_store.unsqueeze(0), snow.unsqueeze(0), soil, aquifer.unsqueeze(0)], dim=0)
 
 
 def land_water_flux_planes(
@@ -640,6 +651,51 @@ def _blend_solar_pv_albedo(
     )
 
 
+def _blend_urban_canyon_albedo(
+    sfc: SurfaceState,
+    alb_vd: torch.Tensor,
+    alb_vf: torch.Tensor,
+    alb_nd: torch.Tensor,
+    alb_nf: torch.Tensor,
+    a_sn: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Blend analytical infinite-reflection street-canyon albedo on built urban fraction (Eq. 7.42)."""
+    f_urb = getattr(sfc, "f_urban", None)
+    if f_urb is None:
+        return alb_vd, alb_vf, alb_nd, alb_nf
+    from aoba.urban_canopy import compute_canyon_effective_radiative
+
+    gamma_imp = (
+        torch.clamp(sfc.urban_gamma_imp, 0.0, 1.0)
+        if getattr(sfc, "urban_gamma_imp", None) is not None and sfc.urban_gamma_imp is not None
+        else 0.72
+    )
+    f_built = (
+        torch.clamp(f_urb, 0.0, 1.0)
+        * gamma_imp
+        * torch.clamp(1.0 - a_sn, 0.0, 1.0)
+        * (sfc.surf_type == SURF_LAND).to(alb_vd.dtype)
+    )
+    hw = sfc.urban_h_over_w if sfc.urban_h_over_w is not None else torch.full_like(alb_vd, 1.1)
+    lp = sfc.urban_lambda_p if sfc.urban_lambda_p is not None else torch.full_like(alb_vd, 0.42)
+    cr = sfc.urban_cool_roof_frac if sfc.urban_cool_roof_frac is not None else 0.0
+    pv = sfc.f_solar_pv if sfc.f_solar_pv is not None else 0.0
+    a_roof = torch.full_like(alb_vd, 0.16)
+    a_wall = torch.full_like(alb_vd, 0.25)
+    a_road = torch.full_like(alb_vd, 0.11)
+    alb_urb, _, _ = compute_canyon_effective_radiative(
+        hw, lp, a_roof, a_wall, a_road, cool_roof_frac=cr, rooftop_pv_frac=pv,
+    )
+    alb_urb_nir = torch.clamp(alb_urb * 1.15, 0.04, 0.80)
+    omf = 1.0 - f_built
+    return (
+        omf * alb_vd + f_built * alb_urb,
+        omf * alb_vf + f_built * alb_urb,
+        omf * alb_nd + f_built * alb_urb_nir,
+        omf * alb_nf + f_built * alb_urb_nir,
+    )
+
+
 def compute_surface_albedos(
     sfc: SurfaceState,
     mu0: torch.Tensor,
@@ -693,6 +749,9 @@ def compute_surface_albedos(
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = out_8[0], out_8[1], out_8[2], out_8[3]
         h_exp, lai_exp, a_sn, f_ice = out_8[4], out_8[5], out_8[6], out_8[7]
         alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = _blend_solar_pv_albedo(
+            sfc, alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, a_sn
+        )
+        alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = _blend_urban_canyon_albedo(
             sfc, alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, a_sn
         )
         return (alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, h_exp, lai_exp, a_sn, f_ice)
@@ -806,6 +865,9 @@ def compute_surface_albedos(
     alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = _blend_solar_pv_albedo(
         sfc, alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, a_sn
     )
+    alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif = _blend_urban_canyon_albedo(
+        sfc, alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, a_sn
+    )
 
     return alb_vis_dir, alb_vis_dif, alb_nir_dir, alb_nir_dif, h_exp, lai_exp, a_sn, f_ice
 
@@ -883,6 +945,7 @@ def _soil_thermo_core(
     return_deep: bool = False,
     soil_sand: torch.Tensor | None = None,
     soil_clay: torch.Tensor | None = None,
+    f_built_urb: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     mw = RHO_WATER * torch.clamp(w_liq, min=0.0)
     mi = RHO_ICE_SOLID * torch.clamp(w_ice, min=0.0)
@@ -905,6 +968,13 @@ def _soil_thermo_core(
     else:
         cs_dry_k = cs_min
         kap_dry_k = kap_min
+
+    if f_built_urb is not None:
+        from aoba.urban_canopy import blend_urban_soil_thermal_props
+
+        cs_dry_k, kap_dry_k = blend_urban_soil_thermal_props(
+            cs_dry_k, kap_dry_k, f_built_urb.unsqueeze(0),
+        )
 
     t0 = C.T_FREEZE
     c_vol = cs_dry_k + CP_LIQ_WATER * mw + CP_ICE_SOLID * mi
@@ -970,6 +1040,7 @@ def step_multilayer_soil_thermodynamics(
     return_deep: bool = False,
     soil_sand: torch.Tensor | None = None,
     soil_clay: torch.Tensor | None = None,
+    f_built_urb: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Advance 5-layer soil temperature and liquid/ice phase change over `dt` [s].
 
@@ -984,7 +1055,7 @@ def step_multilayer_soil_thermodynamics(
     """
     dev = t_soil.device
     dtype = t_soil.dtype
-    if can_use_elem_metal(t_soil) and t_soil.shape[0] == 5 and N_SOIL_LAYERS == 5:
+    if f_built_urb is None and can_use_elem_metal(t_soil) and t_soil.shape[0] == 5 and N_SOIL_LAYERS == 5:
         consts = [
             float(SOIL_LAYER_DEPTHS[0]), float(SOIL_LAYER_DEPTHS[1]),
             float(SOIL_LAYER_DEPTHS[2]), float(SOIL_LAYER_DEPTHS[3]),
@@ -1004,7 +1075,7 @@ def step_multilayer_soil_thermodynamics(
     dz, _, _ = _get_soil_geom_tensors(dev, dtype, col_shape)
     use_pure = (dev.type == "cuda") and (t_soil.shape[0] == 5)
     fn = maybe_cuda_compile(_soil_thermo_core, device=dev) if use_pure else _soil_thermo_core
-    return fn(t_soil, w_liq, w_ice, g_ground_down, dz, dt, use_pure, t_soil_deep, f_org_soil, return_deep, soil_sand, soil_clay)
+    return fn(t_soil, w_liq, w_ice, g_ground_down, dz, dt, use_pure, t_soil_deep, f_org_soil, return_deep, soil_sand, soil_clay, f_built_urb)
 
 
 # ---------------------------------------------------------------------------
@@ -3193,6 +3264,40 @@ def _step_surface_compacted_impl(
             0.135335 * z0m_terr_t,
         )
 
+    f_built_t: torch.Tensor | None = None
+    if getattr(sfc, "f_urban", None) is not None and sfc.f_urban is not None:
+        from aoba.urban_canopy import compute_macdonald_kanda_roughness
+
+        fu_t = torch.clamp(sfc.f_urban.index_select(0, terr_idx), 0.0, 1.0) * is_land_t.to(dtype)
+        gi_t = (
+            torch.clamp(sfc.urban_gamma_imp.index_select(0, terr_idx), 0.0, 1.0)
+            if getattr(sfc, "urban_gamma_imp", None) is not None and sfc.urban_gamma_imp is not None
+            else torch.full_like(fu_t, 0.72)
+        )
+        f_built_t = fu_t * gi_t
+        hb_t = (
+            sfc.urban_h_bld_m.index_select(0, terr_idx)
+            if getattr(sfc, "urban_h_bld_m", None) is not None and sfc.urban_h_bld_m is not None
+            else torch.full_like(fu_t, 14.0)
+        )
+        hw_t = (
+            sfc.urban_h_over_w.index_select(0, terr_idx)
+            if getattr(sfc, "urban_h_over_w", None) is not None and sfc.urban_h_over_w is not None
+            else torch.full_like(fu_t, 1.1)
+        )
+        lp_t = (
+            sfc.urban_lambda_p.index_select(0, terr_idx)
+            if getattr(sfc, "urban_lambda_p", None) is not None and sfc.urban_lambda_p is not None
+            else torch.full_like(fu_t, 0.42)
+        )
+        lf_t = torch.clamp(0.55 * hw_t * (1.0 - lp_t), 0.05, 1.5)
+        u_ref_t = torch.clamp(torch.sqrt(u_1_t * u_1_t + v_1_t * v_1_t) * 0.08, min=0.05, max=2.5)
+        z0m_u, z0h_u, d_u = compute_macdonald_kanda_roughness(hb_t, lp_t, lf_t, u_ref_t)
+        omf_b = 1.0 - f_built_t
+        z0m_terr_t = omf_b * z0m_terr_t + f_built_t * z0m_u
+        z0h_terr_t = omf_b * z0h_terr_t + f_built_t * z0h_u
+        d_land_t = omf_b * d_land_t + f_built_t * d_u
+
     t_gnd_cur = torch.where(has_veg_t, t_gnd_t0, t_can_t)
     t_sun_cur = t_sun_t0
     t_sh_cur = t_sh_t0
@@ -3362,17 +3467,46 @@ def _step_surface_compacted_impl(
 
     w_aq_t = sfc.w_aquifer_mm.index_select(0, terr_idx) if getattr(sfc, "w_aquifer_mm", None) is not None and sfc.w_aquifer_mm is not None else None
     t_deep_t = sfc.t_soil_deep.index_select(0, terr_idx) if getattr(sfc, "t_soil_deep", None) is not None and sfc.t_soil_deep is not None else None
+    rain_thru_soil_t = rain_thru
+    melt_tot_soil_t = melt_tot
+    runoff_imp_t: torch.Tensor | None = None
+    w_puddle_next_t: torch.Tensor | None = None
+    w_puddle_comp_next_t: torch.Tensor | None = None
+    if f_built_t is not None:
+        from aoba.urban_canopy import step_urban_puddle_hydrology
+
+        if sfc.w_urb_puddle is None:
+            sfc.w_urb_puddle = torch.zeros_like(sfc.w_canopy)
+        if sfc.w_urb_puddle_comp is None:
+            sfc.w_urb_puddle_comp = torch.zeros_like(sfc.w_canopy)
+        wp_t = sfc.w_urb_puddle.index_select(0, terr_idx)
+        wpc_t = sfc.w_urb_puddle_comp.index_select(0, terr_idx)
+        in_tot_t = torch.clamp(rain_thru + melt_tot, min=0.0)
+        evap_pot_t = torch.clamp(evap_l, min=0.0)
+        w_puddle_next_t, w_puddle_comp_next_t, evap_pud_t, runoff_imp_t = step_urban_puddle_hydrology(
+            wp_t, wpc_t, f_built_t, in_tot_t, evap_pot_t, dt,
+        )
+        omf_b = 1.0 - f_built_t
+        rain_thru_soil_t = rain_thru * omf_b
+        melt_tot_soil_t = melt_tot * omf_b
+        # Route impervious puddle evaporation cleanly without double counting soil evap
+        lhf_l = lhf_l + evap_pud_t * C.L_V0
+        evap_l = evap_l + evap_pud_t
+        if getattr(sfc, "q_anthro_wm2", None) is not None and sfc.q_anthro_wm2 is not None:
+            shf_l = shf_l + torch.clamp(sfc.q_anthro_wm2.index_select(0, terr_idx), min=0.0) * is_land_t.to(dtype)
     w_liq_hydro_t, sfc_runoff_t, sub_runoff_t, w_aq_next_t = step_multilayer_soil_hydrology(
-        w_liq_t, w_ice_t, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
+        w_liq_t, w_ice_t, rain_thru_soil_t, melt_tot_soil_t, e_soil, e_trans, dew_ground,
         bio_t.s_root_cap, is_ice_t, dt,
         w_aquifer_mm=w_aq_t, f_org_soil=f_org_t, return_aquifer=True,
         soil_sand=sand_t, soil_clay=clay_t,
     )
+    if runoff_imp_t is not None:
+        sfc_runoff_t = sfc_runoff_t + runoff_imp_t
     liq_runoff_t = sfc_runoff_t + sub_runoff_t
     t_soil_new_t, w_liq_new_t, w_ice_new_t, t_deep_next_t = step_multilayer_soil_thermodynamics(
         t_soil_t, w_liq_hydro_t, w_ice_t, g_into_soil, dt,
         t_soil_deep=t_deep_t, f_org_soil=f_org_t, return_deep=True,
-        soil_sand=sand_t, soil_clay=clay_t,
+        soil_sand=sand_t, soil_clay=clay_t, f_built_urb=f_built_t,
     )
     w_root_next_t, _, _ = compute_root_zone_weights_and_water(
         w_liq_new_t, bio_t.s_root_cap, f_org_soil=f_org_t, soil_sand=sand_t, soil_clay=clay_t,
@@ -3529,6 +3663,9 @@ def _step_surface_compacted_impl(
     if sfc.f_org_soil is None:
         sfc.f_org_soil = torch.zeros_like(sfc.t_soil)
     sfc.w_snow_canopy.index_copy_(0, terr_idx, torch.where(is_land_t, w_sn_can_next, z_t))
+    if w_puddle_next_t is not None and w_puddle_comp_next_t is not None:
+        sfc.w_urb_puddle.index_copy_(0, terr_idx, torch.where(is_land_t, w_puddle_next_t, z_t))
+        sfc.w_urb_puddle_comp.index_copy_(0, terr_idx, torch.where(is_land_t, w_puddle_comp_next_t, z_t))
     sfc.t_soil_deep.index_copy_(0, terr_idx, t_deep_next_t)
     sfc.w_aquifer_mm.index_copy_(0, terr_idx, torch.where(is_land_t, w_aq_next_t, z_t))
     sfc.t_seaice_layers.index_copy_(1, ocn_idx, t_si_layers_new_o)
@@ -3759,6 +3896,28 @@ def step_surface(
             0.135335 * z0m_terr,
         )
 
+    f_built_l: torch.Tensor | None = None
+    if getattr(sfc, "f_urban", None) is not None and sfc.f_urban is not None:
+        from aoba.urban_canopy import compute_macdonald_kanda_roughness
+
+        fu_l = torch.clamp(sfc.f_urban, 0.0, 1.0) * is_land.to(z0m_terr.dtype)
+        gi_l = (
+            torch.clamp(sfc.urban_gamma_imp, 0.0, 1.0)
+            if getattr(sfc, "urban_gamma_imp", None) is not None and sfc.urban_gamma_imp is not None
+            else torch.full_like(fu_l, 0.72)
+        )
+        f_built_l = fu_l * gi_l
+        hb_l = sfc.urban_h_bld_m if sfc.urban_h_bld_m is not None else torch.full_like(fu_l, 14.0)
+        hw_l = sfc.urban_h_over_w if sfc.urban_h_over_w is not None else torch.full_like(fu_l, 1.1)
+        lp_l = sfc.urban_lambda_p if sfc.urban_lambda_p is not None else torch.full_like(fu_l, 0.42)
+        lf_l = torch.clamp(0.55 * hw_l * (1.0 - lp_l), 0.05, 1.5)
+        u_ref_l = torch.clamp(torch.sqrt(u_1 * u_1 + v_1 * v_1) * 0.08, min=0.05, max=2.5)
+        z0m_u, z0h_u, d_u = compute_macdonald_kanda_roughness(hb_l, lp_l, lf_l, u_ref_l)
+        omf_b = 1.0 - f_built_l
+        z0m_terr = omf_b * z0m_terr + f_built_l * z0m_u
+        z0h_terr = omf_b * z0h_terr + f_built_l * z0h_u
+        d_land = omf_b * d_land + f_built_l * d_u
+
     # Warm-start sunlit leaf, shaded leaf, and ground skin temperatures (backward-compatible with older restarts)
     t_sun_cur = t_sun_t0
     t_sh_cur = t_sh_t0
@@ -3943,12 +4102,38 @@ def step_surface(
             torch.where(is_land, e_trans, torch.zeros_like(e_trans)), dew_ground, dt,
             soil_sand=sand0_all, soil_clay=clay0_all,
         ) * is_terrestrial.to(e_soil.dtype)
+    rain_thru_soil = rain_thru
+    melt_tot_soil = melt_tot
+    runoff_imp_l: torch.Tensor | None = None
+    if f_built_l is not None:
+        from aoba.urban_canopy import step_urban_puddle_hydrology
+
+        if sfc.w_urb_puddle is None:
+            sfc.w_urb_puddle = torch.zeros_like(sfc.w_canopy)
+        if sfc.w_urb_puddle_comp is None:
+            sfc.w_urb_puddle_comp = torch.zeros_like(sfc.w_canopy)
+        in_tot_l = torch.clamp(rain_thru + melt_tot, min=0.0)
+        evap_pot_l = torch.clamp(evap_l, min=0.0)
+        wp_next_l, wpc_next_l, evap_pud_l, runoff_imp_l = step_urban_puddle_hydrology(
+            sfc.w_urb_puddle, sfc.w_urb_puddle_comp, f_built_l, in_tot_l, evap_pot_l, dt,
+        )
+        sfc.w_urb_puddle = torch.where(is_land, wp_next_l, torch.zeros_like(wp_next_l))
+        sfc.w_urb_puddle_comp = torch.where(is_land, wpc_next_l, torch.zeros_like(wpc_next_l))
+        omf_b = 1.0 - f_built_l
+        rain_thru_soil = rain_thru * omf_b
+        melt_tot_soil = melt_tot * omf_b
+        lhf_l = lhf_l + evap_pud_l * C.L_V0
+        evap_l = evap_l + evap_pud_l
+        if getattr(sfc, "q_anthro_wm2", None) is not None and sfc.q_anthro_wm2 is not None:
+            shf_l = shf_l + torch.clamp(sfc.q_anthro_wm2, min=0.0) * is_land.to(shf_l.dtype)
     w_liq_hydro, sfc_runoff, sub_runoff, w_aq_next = step_multilayer_soil_hydrology(
-        sfc.w_liq_soil, sfc.w_ice_soil, rain_thru, melt_tot, e_soil, e_trans, dew_ground,
+        sfc.w_liq_soil, sfc.w_ice_soil, rain_thru_soil, melt_tot_soil, e_soil, e_trans, dew_ground,
         sfc.bio.s_root_cap, is_ice, dt,
         w_aquifer_mm=w_aq0, f_org_soil=f_org0, return_aquifer=True,
         soil_sand=sand0_all, soil_clay=clay0_all,
     )
+    if runoff_imp_l is not None:
+        sfc_runoff = sfc_runoff + runoff_imp_l
     if w_aq0 is not None:
         sfc.w_aquifer_mm = torch.where(is_land, w_aq_next, torch.zeros_like(w_aq_next))
     liq_runoff = sfc_runoff + sub_runoff
@@ -3958,7 +4143,7 @@ def step_surface(
     t_soil_new, w_liq_new, w_ice_new, t_deep_next = step_multilayer_soil_thermodynamics(
         sfc.t_soil, w_liq_hydro, sfc.w_ice_soil, g_into_soil, dt,
         t_soil_deep=t_deep0, f_org_soil=f_org0, return_deep=True,
-        soil_sand=sand0_all, soil_clay=clay0_all,
+        soil_sand=sand0_all, soil_clay=clay0_all, f_built_urb=f_built_l,
     )
     if t_deep0 is not None:
         sfc.t_soil_deep = torch.where(is_terrestrial, t_deep_next, t_deep0)

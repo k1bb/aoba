@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import heapq
 import math
+from typing import Any
 import numpy as np
 import torch
 
@@ -65,6 +66,26 @@ class RiverRoutingState:
     mouth_alk_mol_m2s: torch.Tensor | None = None # [N_cells] coastal ocean Alk delivery [mol eq m^-2 s^-1]
     mouth_fe_mol_m2s: torch.Tensor | None = None  # [N_cells] coastal ocean bioavailable Fe delivery [mol Fe m^-2 s^-1]
     outgas_c_kgc_m2s: torch.Tensor | None = None  # [N_cells] in-stream CO2 evasion to atmosphere [kg C m^-2 s^-1]
+    # Optional renewable/fossil deep groundwater aquifers, environmental flow limits, and reservoirs
+    # (Hanasaki et al., 2006, 2018; Wada et al., 2014; de Graaf et al., 2019; Munia et al., 2018)
+    w_gw_ren: torch.Tensor | None = None              # [N_cells] renewable groundwater storage [kg]
+    w_gw_ren_comp: torch.Tensor | None = None         # [N_cells] Kahan compensation for w_gw_ren [kg]
+    w_gw_nonren: torch.Tensor | None = None           # [N_cells] isolated deep fossil aquifer storage [kg]
+    w_gw_nonren_comp: torch.Tensor | None = None      # [N_cells] Kahan compensation for w_gw_nonren [kg]
+    w_crit_stream: torch.Tensor | None = None         # [N_cells] environmental-flow critical threshold [kg]
+    res_storage_kg: torch.Tensor | None = None        # [N_cells] purpose-specific reservoir storage [kg]
+    res_storage_comp: torch.Tensor | None = None      # [N_cells] Kahan compensation for res_storage_kg [kg]
+    res_cap_kg: torch.Tensor | None = None            # [N_cells] reservoir storage capacity [kg]
+    res_purpose: torch.Tensor | None = None           # [N_cells] int64 (0: none, 1: irrigation, 2: hydropower/flood)
+    baseflow_m3s: torch.Tensor | None = None          # [N_cells] baseflow contribution to river [m^3 s^-1]
+    pumping_cost_mult: torch.Tensor | None = None     # [N_cells] pumping electricity cost multiplier >= 1.0 [-]
+    gw_env_flow_violated: torch.Tensor | None = None  # [N_cells] bool mask where w_gw_ren <= w_crit_stream
+    dam_release_m3s: torch.Tensor | None = None       # [N_cells] regulated dam release [m^3 s^-1]
+    hydro_cap_factor: torch.Tensor | None = None      # [N_cells] dynamic hydropower capacity factor [0.05, 1.0]
+    gw_withdraw_ren_kg_s: torch.Tensor | None = None  # [N_cells] renewable groundwater withdrawal rate [kg s^-1]
+    gw_withdraw_nonren_kg_s: torch.Tensor | None = None  # [N_cells] fossil groundwater withdrawal rate [kg s^-1]
+    consumptive_et_kg_s: torch.Tensor | None = None   # [N_cells] consumptive ET withdrawal fraction [kg s^-1]
+    return_flow_kg_s: torch.Tensor | None = None      # [N_cells] return flow routed back to river [kg s^-1]
 
 
 def _analyze_priority_flood_depressions(
@@ -925,3 +946,555 @@ def apply_irrigation_withdrawal(
     w_root.copy_(torch.minimum(w_root + actual_sub_kgm2, torch.clamp(s_root_cap, min=20.0)))
 
     return withdrawn_cell_kg / torch.clamp(area_cell * float(dt), min=1.0)
+
+
+# Renewable/fossil deep groundwater aquifers, environmental flow limits, and purpose-specific reservoirs
+# (Hanasaki et al., 2006, 2018; Wada et al., 2014; de Graaf et al., 2019; Munia et al., 2018)
+RHO_W_KG_M3: float = 1000.0
+SEC_PER_YEAR: float = 365.0 * 86400.0
+GW_REN_INIT_KGM2: float = 450.0             # Initial renewable aquifer storage depth [kg m^-2] (450 mm)
+GW_CRIT_STREAM_KGM2: float = 150.0          # Environmental-flow critical threshold depth [kg m^-2] (de Graaf et al., 2019)
+GW_NONREN_INIT_KGM2: float = 600.0          # Initial isolated fossil aquifer reserve depth [kg m^-2] (Hanasaki et al., 2018)
+GW_BASEFLOW_K_DEFAULT_S: float = 1.0 / (90.0 * 86400.0)  # Baseflow recession rate constant [s^-1]
+GW_PUMP_COST_SCALE: float = 3.0             # Quadratic drawdown electricity cost escalation coefficient [-]
+GW_PUMP_COST_MAX: float = 8.0               # Upper cap on pumping electricity cost multiplier [-]
+CONSUMPTIVE_FRAC_IRRIG: float = 0.70        # Irrigation consumptive ET fraction [-] (Wada et al., 2014)
+CONSUMPTIVE_FRAC_IND: float = 0.15          # Industrial/cooling consumptive ET fraction [-] (Wada et al., 2014)
+CONSUMPTIVE_FRAC_MUN: float = 0.15          # Municipal consumptive ET fraction [-] (Wada et al., 2014)
+RES_C_RATIO_THRESHOLD: float = 0.50         # Capacity/annual-inflow regulation threshold [-] (Hanasaki et al., 2006)
+RES_TARGET_FILL_FRAC: float = 0.85          # Target storage fill fraction for K_r [-] (Hanasaki et al., 2006)
+RES_INIT_FILL_FRAC: float = 0.65            # Initial reservoir fill fraction [-]
+RES_NOMINAL_RUNOFF_M_YR: float = 0.30       # Global mean annual runoff heuristic for map-free dam sizing [m yr^-1]
+RES_MIN_RELEASE_FRAC: float = 0.10          # Minimum ecological release fraction of mean annual inflow [-]
+RES_HYDRO_MIN_CF: float = 0.05              # Minimum hydropower capacity factor on active dam nodes [-]
+RES_HYDRO_HEAD_EXP: float = 0.35            # Hydraulic head exponent on relative reservoir fill [-]
+SCARCITY_STRESS_THRESH: float = 0.40        # Water stress threshold [-] (Munia et al., 2018)
+SCARCITY_SEVERE_THRESH: float = 0.80        # Severe water stress threshold [-] (Munia et al., 2018)
+SCARCITY_UPSTREAM_DEP_THRESH: float = 0.10  # Upstream depletion share threshold for SNS [-] (Munia et al., 2018)
+SCARCITY_LABELS: tuple[str, str, str, str] = ("NNN", "SNN", "SNS", "SSS")
+
+
+def ensure_deep_groundwater_dams_state(
+    river: RiverRoutingState,
+    area_cell: torch.Tensor,
+    *,
+    drain_area_m2: torch.Tensor | None = None,
+    res_cap_kg: torch.Tensor | None = None,
+    res_purpose: torch.Tensor | None = None,
+) -> None:
+    """Initialize renewable/fossil aquifer and purpose-specific reservoir fields on `river` if unset.
+
+    Uses only Voronoi catchment geometry (`drain_area_m2`, `channel_slope`, `is_land_river`) when
+    explicit `res_cap_kg` or `res_purpose` tensors are not supplied, assigning reservoirs to
+    major mainstem nodes via a capacity/annual-inflow heuristic (Hanasaki et al., 2006, 2018;
+    de Graaf et al., 2019). Repeated calls preserve existing prognostic values.
+    """
+    dev = river.storage_kg.device
+    dtype = river.storage_kg.dtype
+    nc = int(river.storage_kg.shape[0])
+
+    is_land = river.is_land_river.to(device=dev)
+    is_land_f = is_land.to(dtype=dtype)
+    area = area_cell.to(device=dev, dtype=dtype)
+    darea = (drain_area_m2 if drain_area_m2 is not None else river.drain_area_m2).to(device=dev, dtype=dtype)
+
+    if river.w_crit_stream is None:
+        river.w_crit_stream = (GW_CRIT_STREAM_KGM2 * area) * is_land_f
+    if river.w_gw_ren is None:
+        river.w_gw_ren = (GW_REN_INIT_KGM2 * area) * is_land_f
+    if river.w_gw_ren_comp is None:
+        river.w_gw_ren_comp = torch.zeros((nc,), device=dev, dtype=dtype)
+    if getattr(river, "_w_gw_ren_init_kg", None) is None:
+        setattr(river, "_w_gw_ren_init_kg", torch.maximum(river.w_gw_ren, 3.0 * river.w_crit_stream).clone() * is_land_f)
+    if river.w_gw_nonren is None:
+        river.w_gw_nonren = (GW_NONREN_INIT_KGM2 * area) * is_land_f
+    if river.w_gw_nonren_comp is None:
+        river.w_gw_nonren_comp = torch.zeros((nc,), device=dev, dtype=dtype)
+
+    if river.res_cap_kg is None or river.res_purpose is None:
+        need_auto_cap = river.res_cap_kg is None and res_cap_kg is None
+        need_auto_purp = river.res_purpose is None and res_purpose is None
+        slope = river.channel_slope.to(device=dev, dtype=dtype)
+        if need_auto_cap or need_auto_purp:
+            land_areas = area[is_land]
+            med_land_area = torch.median(land_areas) if land_areas.numel() > 0 else torch.tensor(1.0, device=dev, dtype=dtype)
+            is_major = is_land & (darea >= 2.5 * med_land_area) & (darea > 1.5 * area)
+            auto_purpose = torch.where(
+                is_major,
+                torch.where(slope >= 3.0e-3, torch.full((nc,), 2, device=dev, dtype=torch.int64), torch.ones((nc,), device=dev, dtype=torch.int64)),
+                torch.zeros((nc,), device=dev, dtype=torch.int64),
+            )
+            i_ann_est_kg = darea * (RES_NOMINAL_RUNOFF_M_YR * RHO_W_KG_M3)
+            c_heur = torch.where(auto_purpose == 2, torch.full((nc,), 0.65, device=dev, dtype=dtype), torch.full((nc,), 0.45, device=dev, dtype=dtype))
+            auto_cap = torch.where(is_major, c_heur * i_ann_est_kg, torch.zeros((nc,), device=dev, dtype=dtype)) * is_land_f
+        else:
+            auto_purpose = torch.zeros((nc,), device=dev, dtype=torch.int64)
+            auto_cap = torch.zeros((nc,), device=dev, dtype=dtype)
+
+        if res_cap_kg is not None:
+            cap_t = torch.clamp(res_cap_kg.to(device=dev, dtype=dtype), min=0.0) * is_land_f
+        elif river.res_cap_kg is not None:
+            cap_t = torch.clamp(river.res_cap_kg.to(device=dev, dtype=dtype), min=0.0) * is_land_f
+        else:
+            cap_t = auto_cap
+
+        if res_purpose is not None:
+            purp_t = torch.clamp(res_purpose.to(device=dev, dtype=torch.int64), 0, 2)
+            purp_t = torch.where((cap_t > 0.0) & is_land, purp_t, torch.zeros_like(purp_t))
+        elif river.res_purpose is not None:
+            purp_t = torch.clamp(river.res_purpose.to(device=dev, dtype=torch.int64), 0, 2)
+            purp_t = torch.where((cap_t > 0.0) & is_land, purp_t, torch.zeros_like(purp_t))
+        else:
+            purp_t = torch.where(
+                (cap_t > 0.0) & is_land,
+                torch.where(auto_purpose > 0, auto_purpose, torch.where(slope >= 3.0e-3, torch.full((nc,), 2, device=dev, dtype=torch.int64), torch.ones((nc,), device=dev, dtype=torch.int64))),
+                torch.zeros((nc,), device=dev, dtype=torch.int64),
+            )
+
+        river.res_cap_kg = cap_t
+        river.res_purpose = purp_t
+
+    has_dam_f = ((river.res_cap_kg > 0.0) & is_land).to(dtype=dtype)
+    if river.res_storage_kg is None:
+        river.res_storage_kg = (RES_INIT_FILL_FRAC * river.res_cap_kg) * has_dam_f
+    if river.res_storage_comp is None:
+        river.res_storage_comp = torch.zeros((nc,), device=dev, dtype=dtype)
+
+    if river.baseflow_m3s is None:
+        river.baseflow_m3s = torch.zeros((nc,), device=dev, dtype=dtype)
+    if river.pumping_cost_mult is None:
+        river.pumping_cost_mult = torch.ones((nc,), device=dev, dtype=dtype)
+    if river.gw_env_flow_violated is None:
+        river.gw_env_flow_violated = (river.w_gw_ren <= river.w_crit_stream) & is_land
+    if river.dam_release_m3s is None:
+        river.dam_release_m3s = torch.zeros((nc,), device=dev, dtype=dtype)
+    if river.hydro_cap_factor is None:
+        fill0 = torch.clamp(river.res_storage_kg / torch.clamp(river.res_cap_kg, min=1.0), 0.0, 1.0)
+        head0 = torch.pow(torch.clamp(fill0, min=1.0e-4), RES_HYDRO_HEAD_EXP)
+        river.hydro_cap_factor = torch.clamp(head0, RES_HYDRO_MIN_CF, 1.0) * has_dam_f
+    if river.gw_withdraw_ren_kg_s is None:
+        river.gw_withdraw_ren_kg_s = torch.zeros((nc,), device=dev, dtype=dtype)
+    if river.gw_withdraw_nonren_kg_s is None:
+        river.gw_withdraw_nonren_kg_s = torch.zeros((nc,), device=dev, dtype=dtype)
+    if river.consumptive_et_kg_s is None:
+        river.consumptive_et_kg_s = torch.zeros((nc,), device=dev, dtype=dtype)
+    if river.return_flow_kg_s is None:
+        river.return_flow_kg_s = torch.zeros((nc,), device=dev, dtype=dtype)
+
+
+def step_deep_groundwater_and_dams(
+    river: RiverRoutingState,
+    area_cell: torch.Tensor,
+    dt: float,
+    *,
+    recharge_kgm2s: torch.Tensor | None = None,
+    irrig_demand_kg_s: torch.Tensor | None = None,
+    ind_demand_kg_s: torch.Tensor | None = None,
+    mun_demand_kg_s: torch.Tensor | None = None,
+    nation_id: torch.Tensor | None = None,
+    gw_extract_cap_frac: torch.Tensor | float | None = None,
+    transboundary_release_share: torch.Tensor | float | None = None,
+    mean_ann_inflow_m3s: torch.Tensor | None = None,
+    day_of_year: int = 180,
+    k_bf_s: float = GW_BASEFLOW_K_DEFAULT_S,
+) -> dict[str, torch.Tensor]:
+    """Advance renewable/fossil aquifers, environmental-flow baseflow, and reservoir releases.
+
+    Applies Kahan-compensated, positivity-preserving updates across the four coupled liquid
+    water reservoirs (`storage_kg`, `w_gw_ren`, `w_gw_nonren`, `res_storage_kg`):
+    1. Recharge enters renewable groundwater `w_gw_ren`.
+    2. Sectoral demands (`irrig`, `ind`, `mun`) draw sequentially from river storage, reservoir
+       storage, renewable groundwater (optionally capped by `gw_extract_cap_frac`), and isolated
+       deep fossil groundwater `w_gw_nonren`, splitting withdrawals into consumptive ET (`0.70`,
+       `0.15`, `0.15`) and return flow routed back to `river.storage_kg` (Wada et al., 2014).
+    3. Exact exponential baseflow drains `max(w_gw_ren - w_crit_stream, 0)` into `river.storage_kg`;
+       when `w_gw_ren <= w_crit_stream`, baseflow collapses to zero (`gw_env_flow_violated = True`)
+       and `pumping_cost_mult` rises quadratically with drawdown (de Graaf et al., 2019).
+    4. Purpose-specific dams follow Hanasaki et al. (2006) `c_i = C_res / I_ann` release rules,
+       throttling cross-border nodes by `transboundary_release_share` when provided and updating
+       `hydro_cap_factor` from regulated release times hydraulic head proxy.
+    """
+    ensure_deep_groundwater_dams_state(river, area_cell)
+    assert river.w_gw_ren is not None and river.w_gw_ren_comp is not None
+    assert river.w_gw_nonren is not None and river.w_gw_nonren_comp is not None
+    assert river.w_crit_stream is not None
+    assert river.res_storage_kg is not None and river.res_storage_comp is not None
+    assert river.res_cap_kg is not None and river.res_purpose is not None
+
+    dev = river.storage_kg.device
+    dtype = river.storage_kg.dtype
+    is_land = river.is_land_river.to(device=dev)
+    is_land_f = is_land.to(dtype=dtype)
+    area = area_cell.to(device=dev, dtype=dtype)
+    dt_f = max(float(dt), 0.0)
+
+    if dt_f == 0.0:
+        assert river.baseflow_m3s is not None and river.pumping_cost_mult is not None
+        assert river.gw_env_flow_violated is not None and river.dam_release_m3s is not None
+        assert river.hydro_cap_factor is not None and river.gw_withdraw_ren_kg_s is not None
+        assert river.gw_withdraw_nonren_kg_s is not None and river.consumptive_et_kg_s is not None
+        assert river.return_flow_kg_s is not None
+        return {
+            "baseflow_m3s": river.baseflow_m3s,
+            "pumping_cost_mult": river.pumping_cost_mult,
+            "gw_env_flow_violated": river.gw_env_flow_violated,
+            "dam_release_m3s": river.dam_release_m3s,
+            "hydro_cap_factor": river.hydro_cap_factor,
+            "gw_withdraw_ren_kg_s": river.gw_withdraw_ren_kg_s,
+            "gw_withdraw_nonren_kg_s": river.gw_withdraw_nonren_kg_s,
+            "consumptive_et_kg_s": river.consumptive_et_kg_s,
+            "return_flow_kg_s": river.return_flow_kg_s,
+        }
+
+    inv_dt = 1.0 / dt_f
+    has_dam = (river.res_cap_kg > 0.0) & is_land
+    has_dam_f = has_dam.to(dtype=dtype)
+
+    # 1. Recharge into renewable groundwater aquifer [kg]
+    if recharge_kgm2s is not None:
+        rch_kg = torch.clamp(recharge_kgm2s.to(device=dev, dtype=dtype), min=0.0) * area * dt_f * is_land_f
+        w_ren_s1, w_ren_c1 = _kahan_add(river.w_gw_ren, rch_kg, river.w_gw_ren_comp)
+        w_ren_s1 = torch.clamp(w_ren_s1, min=0.0) * is_land_f
+        w_ren_c1 = w_ren_c1 * is_land_f
+    else:
+        w_ren_s1 = torch.clamp(river.w_gw_ren, min=0.0) * is_land_f
+        w_ren_c1 = river.w_gw_ren_comp * is_land_f
+
+    # 2. Sectoral withdrawals & consumptive/return-flow partitioning (Wada et al., 2014)
+    z0 = torch.zeros_like(river.storage_kg)
+    d_irr_kg_s = torch.clamp(irrig_demand_kg_s.to(device=dev, dtype=dtype), min=0.0) * is_land_f if irrig_demand_kg_s is not None else z0
+    d_ind_kg_s = torch.clamp(ind_demand_kg_s.to(device=dev, dtype=dtype), min=0.0) * is_land_f if ind_demand_kg_s is not None else z0
+    d_mun_kg_s = torch.clamp(mun_demand_kg_s.to(device=dev, dtype=dtype), min=0.0) * is_land_f if mun_demand_kg_s is not None else z0
+
+    d_irr_kg = d_irr_kg_s * dt_f
+    d_ind_kg = d_ind_kg_s * dt_f
+    d_mun_kg = d_mun_kg_s * dt_f
+    d_tot_kg = d_irr_kg + d_ind_kg + d_mun_kg
+
+    cons_dem_kg = (
+        CONSUMPTIVE_FRAC_IRRIG * d_irr_kg
+        + CONSUMPTIVE_FRAC_IND * d_ind_kg
+        + CONSUMPTIVE_FRAC_MUN * d_mun_kg
+    )
+    f_cons = torch.where(d_tot_kg > 0.0, cons_dem_kg / torch.clamp(d_tot_kg, min=1.0e-30), z0)
+    f_cons = torch.clamp(f_cons, 0.0, 1.0)
+
+    # Supply hierarchy: river -> reservoir -> renewable GW -> non-renewable fossil GW
+    riv_avail_kg = torch.clamp(river.storage_kg, min=0.0) * is_land_f
+    w_from_riv_kg = torch.minimum(d_tot_kg, riv_avail_kg) * is_land_f
+    rem1_kg = torch.clamp(d_tot_kg - w_from_riv_kg, min=0.0)
+
+    res_avail_kg = torch.clamp(river.res_storage_kg, min=0.0) * has_dam_f
+    w_from_res_kg = torch.minimum(rem1_kg, res_avail_kg) * is_land_f
+    rem2_kg = torch.clamp(rem1_kg - w_from_res_kg, min=0.0)
+
+    if gw_extract_cap_frac is not None:
+        cap_frac = torch.clamp(torch.as_tensor(gw_extract_cap_frac, device=dev, dtype=dtype), 0.0, 1.0)
+        ren_avail_kg = torch.clamp(w_ren_s1, min=0.0) * cap_frac
+    else:
+        ren_avail_kg = torch.clamp(w_ren_s1, min=0.0)
+    w_from_ren_kg = torch.minimum(rem2_kg, ren_avail_kg) * is_land_f
+    rem3_kg = torch.clamp(rem2_kg - w_from_ren_kg, min=0.0)
+
+    nonren_avail_kg = torch.clamp(river.w_gw_nonren, min=0.0) * is_land_f
+    w_from_nonren_kg = torch.minimum(rem3_kg, nonren_avail_kg) * is_land_f
+
+    w_actual_kg = w_from_riv_kg + w_from_res_kg + w_from_ren_kg + w_from_nonren_kg
+    cons_et_kg = w_actual_kg * f_cons
+    ret_flow_kg = w_actual_kg - cons_et_kg
+
+    w_ren_s2, w_ren_c2 = _kahan_add(w_ren_s1, -w_from_ren_kg, w_ren_c1)
+    z_ren2 = w_ren_s2 <= 0.0
+    w_ren_s2 = torch.clamp(w_ren_s2, min=0.0) * is_land_f
+    w_ren_c2 = torch.where(z_ren2, z0, w_ren_c2) * is_land_f
+
+    w_nonren_s1, w_nonren_c1 = _kahan_add(river.w_gw_nonren, -w_from_nonren_kg, river.w_gw_nonren_comp)
+    z_nr1 = w_nonren_s1 <= 0.0
+    w_nonren_s1 = torch.clamp(w_nonren_s1, min=0.0) * is_land_f
+    w_nonren_c1 = torch.where(z_nr1, z0, w_nonren_c1) * is_land_f
+
+    res_s1, res_c1 = _kahan_add(river.res_storage_kg, -w_from_res_kg, river.res_storage_comp)
+    z_rs1 = res_s1 <= 0.0
+    res_s1 = torch.clamp(res_s1, min=0.0) * has_dam_f
+    res_c1 = torch.where(z_rs1, z0, res_c1) * has_dam_f
+
+    riv_s1, riv_c1 = _kahan_add(river.storage_kg, ret_flow_kg - w_from_riv_kg, river.storage_comp)
+    z_rv1 = riv_s1 <= 0.0
+    riv_s1 = torch.clamp(riv_s1, min=0.0) * is_land_f
+    riv_c1 = torch.where(z_rv1, z0, riv_c1) * is_land_f
+
+    # 3. Environmental-flow-limited baseflow (de Graaf et al., 2019)
+    # Exact exponential drainage of excess renewable groundwater above w_crit_stream
+    w_excess_ren = torch.clamp(w_ren_s2 - river.w_crit_stream, min=0.0) * is_land_f
+    f_bf = -math.expm1(-min(max(float(k_bf_s) * dt_f, 0.0), 40.0))
+    q_bf_kg = w_excess_ren * f_bf
+
+    w_ren_s3, w_ren_c3 = _kahan_add(w_ren_s2, -q_bf_kg, w_ren_c2)
+    z_ren3 = w_ren_s3 <= 0.0
+    w_ren_s3 = torch.clamp(w_ren_s3, min=0.0) * is_land_f
+    w_ren_c3 = torch.where(z_ren3, z0, w_ren_c3) * is_land_f
+
+    riv_s2, riv_c2 = _kahan_add(riv_s1, q_bf_kg, riv_c1)
+    riv_s2 = torch.clamp(riv_s2, min=0.0) * is_land_f
+    riv_c2 = riv_c2 * is_land_f
+
+    # 4. Purpose-specific reservoir release rules (Hanasaki et al., 2006)
+    if mean_ann_inflow_m3s is not None:
+        q_ann_m3s = torch.clamp(mean_ann_inflow_m3s.to(device=dev, dtype=dtype), min=0.0) * has_dam_f
+    else:
+        darea = river.drain_area_m2.to(device=dev, dtype=dtype)
+        q_ann_est_m3s = darea * (RES_NOMINAL_RUNOFF_M_YR / SEC_PER_YEAR)
+        q_ann_m3s = torch.maximum(torch.clamp(river.discharge_m3s, min=0.0), q_ann_est_m3s) * has_dam_f
+
+    q_ann_kg_s = q_ann_m3s * RHO_W_KG_M3
+    i_ann_kg = q_ann_kg_s * SEC_PER_YEAR
+    c_i = river.res_cap_kg / torch.clamp(i_ann_kg, min=1.0)
+    k_r = torch.clamp(res_s1 / torch.clamp(RES_TARGET_FILL_FRAC * river.res_cap_kg, min=1.0), 0.05, 1.30)
+
+    # Seasonal irrigation factor peaking near mid-July (DOY 196)
+    seas_phase = 2.0 * math.pi * (float(day_of_year) - 196.0) / 365.0
+    seas_irr = 1.0 + 0.60 * math.cos(seas_phase)
+    if irrig_demand_kg_s is not None:
+        d_irr_target = d_irr_kg_s
+    else:
+        d_irr_target = q_ann_kg_s * seas_irr
+
+    r_prime_hydro = q_ann_kg_s
+    r_prime_irr = 0.50 * q_ann_kg_s + 0.50 * d_irr_target
+    is_irr_dam = (river.res_purpose == 1) & has_dam
+    r_prime = torch.where(is_irr_dam, r_prime_irr, r_prime_hydro)
+    r_reg_kg_s = k_r * r_prime
+
+    # Capacity-ratio weighting: w_reg = (c_i / 0.5)^2 for c_i < 0.5, 1.0 for c_i >= 0.5
+    alpha_c = torch.clamp(c_i / RES_C_RATIO_THRESHOLD, 0.0, 1.0)
+    w_reg = alpha_c * alpha_c
+    i_inst_kg_s = torch.where(river.discharge_m3s > 0.0, river.discharge_m3s * RHO_W_KG_M3, q_ann_kg_s)
+    r_target_kg_s = (w_reg * r_reg_kg_s + (1.0 - w_reg) * i_inst_kg_s) * has_dam_f
+    r_target_kg_s = torch.maximum(r_target_kg_s, RES_MIN_RELEASE_FRAC * q_ann_kg_s) * has_dam_f
+
+    if nation_id is not None and transboundary_release_share is not None:
+        nid = nation_id.to(device=dev, dtype=torch.int64)
+        ds = river.downstream_idx.to(device=dev, dtype=torch.int64)
+        nid_ds = nid[ds]
+        is_xborder = is_land & is_land[ds] & (nid >= 0) & (nid_ds >= 0) & (nid != nid_ds)
+        share = torch.clamp(torch.as_tensor(transboundary_release_share, device=dev, dtype=dtype), 0.10, 1.0)
+        r_target_kg_s = torch.where(is_xborder, r_target_kg_s * share, r_target_kg_s)
+
+    rel_kg = torch.minimum(r_target_kg_s * dt_f, torch.clamp(res_s1, min=0.0)) * has_dam_f
+    res_s2, res_c2 = _kahan_add(res_s1, -rel_kg, res_c1)
+    z_rs2 = res_s2 <= 0.0
+    res_s2 = torch.clamp(res_s2, min=0.0) * has_dam_f
+    res_c2 = torch.where(z_rs2, z0, res_c2) * has_dam_f
+
+    riv_s3, riv_c3 = _kahan_add(riv_s2, rel_kg, riv_c2)
+    riv_s3 = torch.clamp(riv_s3, min=0.0) * is_land_f
+    riv_c3 = riv_c3 * is_land_f
+
+    # 5. Commit updated prognostic pools and diagnostics
+    river.w_gw_ren = w_ren_s3
+    river.w_gw_ren_comp = w_ren_c3
+    river.w_gw_nonren = w_nonren_s1
+    river.w_gw_nonren_comp = w_nonren_c1
+    river.res_storage_kg = res_s2
+    river.res_storage_comp = res_c2
+    river.storage_kg = riv_s3
+    river.storage_comp = riv_c3
+
+    baseflow_m3s = (q_bf_kg * inv_dt) * 1.0e-3
+    dam_release_m3s = (rel_kg * inv_dt) * 1.0e-3
+    gw_withdraw_ren_kg_s = w_from_ren_kg * inv_dt
+    gw_withdraw_nonren_kg_s = w_from_nonren_kg * inv_dt
+    consumptive_et_kg_s = cons_et_kg * inv_dt
+    return_flow_kg_s = ret_flow_kg * inv_dt
+    gw_env_flow_violated = (w_ren_s3 <= river.w_crit_stream) & is_land
+
+    w_init_ref = getattr(river, "_w_gw_ren_init_kg", None)
+    if w_init_ref is None:
+        w_init = torch.maximum(3.0 * river.w_crit_stream, w_ren_s3)
+    else:
+        w_init = w_init_ref.to(device=dev, dtype=dtype)
+    drawdown = torch.clamp((w_init - w_ren_s3) / torch.clamp(w_init, min=1.0), 0.0, 1.0)
+    pumping_cost_mult = torch.where(
+        is_land,
+        torch.clamp(1.0 + GW_PUMP_COST_SCALE * drawdown * drawdown, 1.0, GW_PUMP_COST_MAX),
+        torch.ones_like(w_ren_s3),
+    )
+
+    rel_norm = torch.clamp(dam_release_m3s / torch.clamp(q_ann_m3s, min=1.0e-6), 0.0, 1.25)
+    fill_frac = torch.clamp(res_s2 / torch.clamp(river.res_cap_kg, min=1.0), 0.0, 1.0)
+    head_proxy = torch.pow(torch.clamp(fill_frac, min=1.0e-4), RES_HYDRO_HEAD_EXP)
+    hydro_cap_factor = torch.clamp(rel_norm * head_proxy, RES_HYDRO_MIN_CF, 1.0) * has_dam_f
+
+    river.baseflow_m3s = baseflow_m3s
+    river.pumping_cost_mult = pumping_cost_mult
+    river.gw_env_flow_violated = gw_env_flow_violated
+    river.dam_release_m3s = dam_release_m3s
+    river.hydro_cap_factor = hydro_cap_factor
+    river.gw_withdraw_ren_kg_s = gw_withdraw_ren_kg_s
+    river.gw_withdraw_nonren_kg_s = gw_withdraw_nonren_kg_s
+    river.consumptive_et_kg_s = consumptive_et_kg_s
+    river.return_flow_kg_s = return_flow_kg_s
+
+    return {
+        "baseflow_m3s": baseflow_m3s,
+        "pumping_cost_mult": pumping_cost_mult,
+        "gw_env_flow_violated": gw_env_flow_violated,
+        "dam_release_m3s": dam_release_m3s,
+        "hydro_cap_factor": hydro_cap_factor,
+        "gw_withdraw_ren_kg_s": gw_withdraw_ren_kg_s,
+        "gw_withdraw_nonren_kg_s": gw_withdraw_nonren_kg_s,
+        "consumptive_et_kg_s": consumptive_et_kg_s,
+        "return_flow_kg_s": return_flow_kg_s,
+    }
+
+
+def classify_transboundary_water_scarcity(
+    river: RiverRoutingState,
+    nation_id: torch.Tensor,
+    local_demand_m3s: torch.Tensor,
+    local_runoff_m3s: torch.Tensor,
+) -> dict[str, Any]:
+    """Classify transboundary river stress into the Munia et al. (2018) `NNN/SNN/SNS/SSS` typology.
+
+    Propagates natural runoff and residual flow after upstream consumption down the acyclic
+    Voronoi river graph (`downstream_idx`), flags cross-border edges (`nation_id[i] !=
+    nation_id[downstream_idx[i]]`), and evaluates local stress `S_loc = demand / local_avail`
+    versus total stress including upstream depletion `S_tot = demand / total_avail`:
+    - `0` (`NNN`): `S_loc < 0.40` and `S_tot < 0.40`
+    - `1` (`SNN`): `S_loc < 0.40` and `S_tot >= 0.40` (upstream-induced stress)
+    - `2` (`SNS`): `S_loc >= 0.40`, `S_tot < 0.80`, and upstream depletion share `> 0.10`
+    - `3` (`SSS`): `S_loc >= 0.40` and `S_tot >= 0.80` (severely stressed & upstream-dependent)
+    """
+    from collections import deque
+
+    dev = river.downstream_idx.device
+    dtype = river.storage_kg.dtype
+    nc = int(river.downstream_idx.shape[0])
+
+    ds_np = river.downstream_idx.detach().cpu().numpy().astype(np.int64)
+    land_np = river.is_land_river.detach().cpu().numpy().astype(bool)
+    nid_np = nation_id.detach().cpu().numpy().astype(np.int64)
+    dem_np = np.maximum(local_demand_m3s.detach().cpu().numpy().astype(np.float64), 0.0)
+    run_np = np.maximum(local_runoff_m3s.detach().cpu().numpy().astype(np.float64), 0.0)
+
+    # Topological upstream -> downstream accumulation (exact float64)
+    in_deg = np.zeros(nc, dtype=np.int64)
+    for u in range(nc):
+        if land_np[u]:
+            v = int(ds_np[u])
+            if v != u and land_np[v]:
+                in_deg[v] += 1
+
+    q_topo: deque[int] = deque(int(u) for u in range(nc) if in_deg[u] == 0)
+    q_up_nat = np.zeros(nc, dtype=np.float64)
+    q_up_rem = np.zeros(nc, dtype=np.float64)
+    cross_border = np.zeros(nc, dtype=bool)
+    ds_border = np.zeros(nc, dtype=bool)
+    xb_nat_in = np.zeros(nc, dtype=np.float64)
+    xb_rem_in = np.zeros(nc, dtype=np.float64)
+
+    while q_topo:
+        u = q_topo.popleft()
+        if not land_np[u]:
+            continue
+        q_nat_u = run_np[u] + q_up_nat[u]
+        q_rem_u = max(0.0, q_up_rem[u] + run_np[u] - dem_np[u])
+        v = int(ds_np[u])
+        if v != u and land_np[v]:
+            q_up_nat[v] += q_nat_u
+            q_up_rem[v] += q_rem_u
+            if nid_np[u] >= 0 and nid_np[v] >= 0 and nid_np[u] != nid_np[v]:
+                cross_border[u] = True
+                ds_border[v] = True
+                xb_nat_in[v] += q_nat_u
+                xb_rem_in[v] += q_rem_u
+            in_deg[v] -= 1
+            if in_deg[v] == 0:
+                q_topo.append(v)
+
+    local_avail = run_np + q_up_nat
+    total_avail = run_np + q_up_rem
+    up_depl = np.maximum(q_up_nat - q_up_rem, 0.0)
+    up_dep_share = np.where(local_avail > 1.0e-12, np.clip(up_depl / np.maximum(local_avail, 1.0e-12), 0.0, 1.0), 0.0)
+
+    inf_stress = 1.0e6
+    s_loc = np.where(
+        dem_np <= 0.0,
+        0.0,
+        np.where(local_avail > 1.0e-12, dem_np / np.maximum(local_avail, 1.0e-12), inf_stress),
+    )
+    s_tot = np.where(
+        dem_np <= 0.0,
+        0.0,
+        np.where(total_avail > 1.0e-12, dem_np / np.maximum(total_avail, 1.0e-12), inf_stress),
+    )
+
+    label_np = np.full(nc, -1, dtype=np.int64)
+    label_np[land_np] = 0
+    snn_mask = land_np & (s_loc < SCARCITY_STRESS_THRESH) & (s_tot >= SCARCITY_STRESS_THRESH)
+    sns_mask = land_np & (s_loc >= SCARCITY_STRESS_THRESH) & (s_tot < SCARCITY_SEVERE_THRESH) & (up_dep_share > SCARCITY_UPSTREAM_DEP_THRESH)
+    sss_mask = land_np & (s_loc >= SCARCITY_STRESS_THRESH) & (s_tot >= SCARCITY_SEVERE_THRESH)
+    label_np[snn_mask] = 1
+    label_np[sns_mask] = 2
+    label_np[sss_mask] = 3
+
+    def _count_labels(mask: np.ndarray) -> dict[str, int]:
+        return {name: int(np.sum(mask & (label_np == idx))) for idx, name in enumerate(SCARCITY_LABELS)}
+
+    counts_border = _count_labels(ds_border)
+    counts_all_land = _count_labels(land_np)
+
+    # Per-nation upstream dependency and stress summary
+    nation_summary: dict[int, dict[str, Any]] = {}
+    valid_nations = np.unique(nid_np[land_np & (nid_np >= 0)])
+    for n_val in valid_nations:
+        n_int = int(n_val)
+        n_mask = land_np & (nid_np == n_int)
+        n_dem = float(np.sum(dem_np[n_mask]))
+        n_run = float(np.sum(run_np[n_mask]))
+        n_xb_nat = float(np.sum(xb_nat_in[n_mask]))
+        n_xb_rem = float(np.sum(xb_rem_in[n_mask]))
+        n_xb_depl = max(n_xb_nat - n_xb_rem, 0.0)
+        n_loc_avail = n_run + n_xb_nat
+        n_tot_avail = n_run + n_xb_rem
+        n_dep_ratio = n_xb_nat / max(n_loc_avail, 1.0e-12) if n_loc_avail > 1.0e-12 else 0.0
+        n_depl_share = n_xb_depl / max(n_loc_avail, 1.0e-12) if n_loc_avail > 1.0e-12 else 0.0
+        n_s_loc = 0.0 if n_dem <= 0.0 else (n_dem / max(n_loc_avail, 1.0e-12) if n_loc_avail > 1.0e-12 else inf_stress)
+        n_s_tot = 0.0 if n_dem <= 0.0 else (n_dem / max(n_tot_avail, 1.0e-12) if n_tot_avail > 1.0e-12 else inf_stress)
+        if n_s_loc >= SCARCITY_STRESS_THRESH and n_s_tot >= SCARCITY_SEVERE_THRESH:
+            n_regime = "SSS"
+        elif n_s_loc >= SCARCITY_STRESS_THRESH and n_depl_share > SCARCITY_UPSTREAM_DEP_THRESH:
+            n_regime = "SNS"
+        elif n_s_loc < SCARCITY_STRESS_THRESH and n_s_tot >= SCARCITY_STRESS_THRESH:
+            n_regime = "SNN"
+        else:
+            n_regime = "NNN"
+        nation_summary[n_int] = {
+            "total_demand_m3s": n_dem,
+            "local_runoff_m3s": n_run,
+            "upstream_natural_inflow_m3s": n_xb_nat,
+            "upstream_remaining_inflow_m3s": n_xb_rem,
+            "upstream_depletion_m3s": n_xb_depl,
+            "upstream_dependency_ratio": n_dep_ratio,
+            "upstream_depletion_share": n_depl_share,
+            "s_loc": n_s_loc,
+            "s_tot": n_s_tot,
+            "regime": n_regime,
+            "border_cell_counts": _count_labels(ds_border & n_mask),
+        }
+
+    return {
+        "label_id": torch.as_tensor(label_np, device=dev, dtype=torch.int64),
+        "label_names": SCARCITY_LABELS,
+        "counts": counts_border,
+        "all_land_counts": counts_all_land,
+        "n_cross_border_edges": int(np.sum(cross_border)),
+        "cross_border_mask": torch.as_tensor(cross_border, device=dev, dtype=torch.bool),
+        "downstream_border_mask": torch.as_tensor(ds_border, device=dev, dtype=torch.bool),
+        "s_loc": torch.as_tensor(s_loc, device=dev, dtype=dtype),
+        "s_tot": torch.as_tensor(s_tot, device=dev, dtype=dtype),
+        "upstream_depletion_share": torch.as_tensor(up_dep_share, device=dev, dtype=dtype),
+        "local_avail_m3s": torch.as_tensor(local_avail, device=dev, dtype=dtype),
+        "total_avail_m3s": torch.as_tensor(total_avail, device=dev, dtype=dtype),
+        "nation_summary": nation_summary,
+    }

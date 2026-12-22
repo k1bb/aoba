@@ -45,6 +45,18 @@ GAMMA_SIA: float = 0.4 * A_GLEN_PER_SEC * ((RHO_ICE * C.GRAVITY) ** 3)  # SIA fl
 H_ICE_THRESHOLD_M: float = 5.0                      # Minimum grounded ice thickness to classify as IceSheet [m]
 H_ICE_MAX_M: float = 6000.0                         # Physical upper bound on continental ice thickness [m]
 
+# PICO 5-box sub-ice-shelf cavity parameters (Reese et al., 2018, The Cryosphere, 12, 1969-1985)
+PICO_C_OVERTURN: float = 1.0e6                      # Buoyancy overturning parameter C [m^6 s^-1 kg^-1]
+PICO_GAMMA_T_STAR: float = 2.0e-5                   # Turbulent heat-exchange velocity gamma_T^* [m s^-1]
+PICO_A_FREEZE: float = -0.0572                      # Freezing-point salinity slope a [degC PSU^-1]
+PICO_B_FREEZE: float = 0.0788                       # Freezing-point offset b [degC]
+PICO_C_FREEZE: float = 7.77e-8                      # Freezing-point pressure coefficient c [K Pa^-1]
+PICO_N_BOXES: int = 5                               # Default number of concentric cavity boxes [-]
+PICO_RHO_0: float = 1025.0                          # Linearized EOS reference seawater density [kg m^-3]
+PICO_ALPHA_T: float = 1.7e-4                        # Thermal expansion coefficient alpha_T [K^-1]
+PICO_BETA_S: float = 7.6e-4                         # Haline contraction coefficient beta_S [PSU^-1]
+PICO_BG_EXCH_FRAC: float = 0.015                    # Background tidal/diffusive exchange fraction in supercooled cavities [-]
+
 
 def recompute_derived_constants() -> None:
     """Refresh SIA flow prefactor and isostasy ratio after constant updates."""
@@ -66,6 +78,204 @@ class IceSheetState:
     smb_year_accum_kgm2: torch.Tensor # Running annual accumulated SMB [n_cells] [kg m^-2]
     year_elapsed_sec: float = 0.0     # Accumulated climate time in current SMB year [s]
     n_updates: int = 0                # Number of completed ice-sheet update cycles
+
+
+@dataclass
+class PICOCavityDiagnostics:
+    """Sub-ice-shelf cavity diagnostics returned by `compute_pico_basal_melt` `[n_cells]`."""
+
+    basal_melt_m_yr: torch.Tensor     # Basal melt rate (+melt / -refreezing) [m yr^-1]
+    basal_melt_kgm2s: torch.Tensor    # Basal melt mass flux (+melt / -refreezing) [kg m^-2 s^-1]
+    overturning_q_m3s: torch.Tensor   # Basin buoyancy overturning transport q [m^3 s^-1]
+    heat_flux_ocn_wm2: torch.Tensor   # Ocean latent heat flux (-L_f * basal_melt_kgm2s) [W m^-2]
+    box_id: torch.Tensor              # Cavity box index (0 outside shelf, 1..n_boxes inside) [int64]
+    box_temp_c: torch.Tensor          # Cavity box ocean temperature T_k [degC]
+    box_sal_psu: torch.Tensor         # Cavity box ocean salinity S_k [PSU]
+
+
+def _assign_pico_boxes(
+    h_draft: torch.Tensor,
+    active: torch.Tensor,
+    basin_local: torch.Tensor,
+    n_basins: int,
+    n_boxes: int,
+) -> torch.Tensor:
+    """Assign shelf cells to boxes `1..n_boxes` (1 = deepest grounding line, n_boxes = calving front)."""
+    box_out = torch.zeros_like(basin_local)
+    if not bool(active.any()):
+        return box_out
+
+    # Vectorized per-basin min/max ice draft using float64-safe masked scatter_reduce
+    act_idx = torch.nonzero(active, as_tuple=False).squeeze(-1)
+    b_act = basin_local[act_idx]
+    d_act = h_draft[act_idx]
+    d_min = torch.full((n_basins,), float("inf"), device=h_draft.device, dtype=h_draft.dtype)
+    d_max = torch.full((n_basins,), float("-inf"), device=h_draft.device, dtype=h_draft.dtype)
+    d_min.scatter_reduce_(0, b_act, d_act, reduce="amin", include_self=True)
+    d_max.scatter_reduce_(0, b_act, d_act, reduce="amax", include_self=True)
+
+    span = d_max[b_act] - d_min[b_act]
+    # Deeper draft -> frac=0 -> box 1 (grounding line); shallower draft -> frac=1 -> box n_boxes
+    frac = torch.where(span > 1.0e-6, (d_max[b_act] - d_act) / torch.clamp(span, min=1.0e-6), torch.zeros_like(d_act))
+    k_act = torch.clamp((frac * float(n_boxes)).to(torch.int64) + 1, min=1, max=n_boxes)
+    box_out[act_idx] = k_act
+    return box_out
+
+
+# AOBA Formulation Sec. 11.2; Reese et al. (2018, The Cryosphere, 12, 1969-1985, Eqs. 1-19)
+def compute_pico_basal_melt(
+    h_ice: torch.Tensor,
+    z_bed: torch.Tensor,
+    area_cell: torch.Tensor,
+    shelf_mask: torch.Tensor,
+    t_ocn_bot_k: torch.Tensor,
+    s_ocn_bot_psu: torch.Tensor,
+    *,
+    basin_ids: torch.Tensor | None = None,
+    box_ids: torch.Tensor | None = None,
+    c_overturn: float = PICO_C_OVERTURN,
+    gamma_t: float = PICO_GAMMA_T_STAR,
+    n_boxes: int = PICO_N_BOXES,
+) -> PICOCavityDiagnostics:
+    """Solve the 5-box PICO sub-ice-shelf overturning and basal melt model vectorized across basins."""
+    device = h_ice.device
+    dtype = h_ice.dtype
+    n_cells = int(h_ice.shape[0])
+    n_boxes_i = max(int(n_boxes), 1)
+
+    zeros = torch.zeros(n_cells, device=device, dtype=dtype)
+    zeros_i = torch.zeros(n_cells, device=device, dtype=torch.int64)
+    active = shelf_mask.to(torch.bool) & (h_ice > 0.0) & (area_cell > 0.0)
+    if not bool(active.any()):
+        return PICOCavityDiagnostics(
+            basal_melt_m_yr=zeros.clone(),
+            basal_melt_kgm2s=zeros.clone(),
+            overturning_q_m3s=zeros.clone(),
+            heat_flux_ocn_wm2=zeros.clone(),
+            box_id=zeros_i,
+            box_temp_c=zeros.clone(),
+            box_sal_psu=zeros.clone(),
+        )
+
+    # Compact active basin IDs into contiguous [0 .. n_basins-1]
+    if basin_ids is None:
+        basin_local = zeros_i.clone()
+        n_basins = 1
+    else:
+        b_raw = basin_ids.to(device=device, dtype=torch.int64)
+        uniq_b = torch.unique(b_raw[active], sorted=True)
+        n_basins = int(uniq_b.numel())
+        basin_local = torch.zeros(n_cells, device=device, dtype=torch.int64)
+        basin_local[active] = torch.searchsorted(uniq_b, b_raw[active])
+
+    # Ice-shelf draft below sea level and hydrostatic pressure at ice base [Pa]
+    h_pos = torch.clamp(h_ice, min=0.0)
+    h_draft_raw = (RHO_ICE / PICO_RHO_0) * h_pos
+    has_sub_bed = z_bed < 0.0
+    h_draft = torch.where(has_sub_bed, torch.minimum(h_draft_raw, -z_bed), h_draft_raw)
+    p_cell = RHO_ICE * C.GRAVITY * h_draft
+
+    if box_ids is None:
+        box_cell = _assign_pico_boxes(h_draft, active, basin_local, n_basins, n_boxes_i)
+    else:
+        box_cell = torch.where(
+            active,
+            torch.clamp(box_ids.to(device=device, dtype=torch.int64), min=1, max=n_boxes_i),
+            zeros_i,
+        )
+
+    t0_c_cell = t_ocn_bot_k - C.T_FREEZE
+    s0_cell = torch.clamp(s_ocn_bot_psu, min=0.0)
+
+    # Accumulate area-weighted basin/box mean properties vectorized over all basins
+    lam = C.L_F0 / C.CP_SEAWATER  # Latent-to-sensible seawater temperature scale [K]
+    a_act = torch.where(active, area_cell, zeros)
+    b_area = torch.zeros(n_basins, device=device, dtype=dtype)
+    b_t0_sum = torch.zeros(n_basins, device=device, dtype=dtype)
+    b_s0_sum = torch.zeros(n_basins, device=device, dtype=dtype)
+    b_area.index_add_(0, basin_local, a_act)
+    b_t0_sum.index_add_(0, basin_local, a_act * t0_c_cell)
+    b_s0_sum.index_add_(0, basin_local, a_act * s0_cell)
+    b_area_safe = torch.clamp(b_area, min=1.0e-12)
+    t0_basin = b_t0_sum / b_area_safe
+    s0_basin = b_s0_sum / b_area_safe
+
+    # Box areas and mean basal pressures [n_boxes, n_basins]
+    box_area = torch.zeros((n_boxes_i, n_basins), device=device, dtype=dtype)
+    box_p_sum = torch.zeros((n_boxes_i, n_basins), device=device, dtype=dtype)
+    flat_idx = torch.clamp(box_cell - 1, min=0) * n_basins + basin_local
+    box_area.view(-1).index_add_(0, flat_idx, a_act)
+    box_p_sum.view(-1).index_add_(0, flat_idx, a_act * p_cell)
+    box_p = torch.where(box_area > 0.0, box_p_sum / torch.clamp(box_area, min=1.0e-12), torch.zeros_like(box_area))
+
+    # Grounding-line box (first populated box in each basin, normally k=1) for overturning q
+    has_box = box_area > 0.0
+    first_box = torch.argmax(has_box.to(torch.int64), dim=0)  # [n_basins] in 0..n_boxes-1
+    b_arange = torch.arange(n_basins, device=device, dtype=torch.int64)
+    a1 = box_area[first_box, b_arange]
+    p1 = box_p[first_box, b_arange]
+    g1 = float(gamma_t) * a1
+
+    # Reese et al. (2018) exact quadratic solution for Box-1 buoyancy overturning q = C * max(0, rho_0 - rho_1)
+    tf0_1 = PICO_A_FREEZE * s0_basin + PICO_B_FREEZE - PICO_C_FREEZE * p1
+    d0_1 = t0_basin - tf0_1
+    x1 = 1.0 - PICO_A_FREEZE * s0_basin / lam
+    s1_eos = torch.clamp(PICO_BETA_S * s0_basin / lam - PICO_ALPHA_T, min=0.0)
+    b_q = g1 * x1
+    c_q = float(c_overturn) * PICO_RHO_0 * s1_eos * g1 * torch.clamp(d0_1, min=0.0)
+    # Cancellation-free positive root of q^2 + b_q * q - c_q = 0
+    denom_q = b_q + torch.sqrt(b_q * b_q + 4.0 * c_q)
+    q_buoy = torch.where(denom_q > 0.0, (2.0 * c_q) / torch.clamp(denom_q, min=1.0e-30), torch.zeros_like(b_q))
+    # Small background tidal/diffusive exchange permits refreezing when the cavity is uniformly supercooled
+    q_eff = torch.maximum(q_buoy, PICO_BG_EXCH_FRAC * g1)
+
+    # Sequential heat/salt/melt balance across the fixed n_boxes (5) concentric cavity boxes
+    t_prev = t0_basin
+    s_prev = s0_basin
+    melt_kgm2s_box = torch.zeros((n_boxes_i, n_basins), device=device, dtype=dtype)
+    t_box = torch.zeros((n_boxes_i, n_basins), device=device, dtype=dtype)
+    s_box = torch.zeros((n_boxes_i, n_basins), device=device, dtype=dtype)
+    rho_cp_over_lf = (PICO_RHO_0 * C.CP_SEAWATER) / C.L_F0
+
+    for k in range(n_boxes_i):
+        a_k = box_area[k]
+        p_k = box_p[k]
+        g_k = float(gamma_t) * a_k
+        tf_k = PICO_A_FREEZE * s_prev + PICO_B_FREEZE - PICO_C_FREEZE * p_k
+        d_k = t_prev - tf_k
+        x_k = 1.0 - PICO_A_FREEZE * s_prev / lam
+        denom_k = torch.clamp(q_eff + g_k * x_k, min=1.0e-30)
+        dt_drv = (q_eff / denom_k) * d_k
+        transfer = (g_k / denom_k) * d_k
+
+        active_k = a_k > 0.0
+        m_k = torch.where(active_k, rho_cp_over_lf * float(gamma_t) * dt_drv, torch.zeros_like(d_k))
+        t_cur = torch.where(active_k, t_prev - transfer, t_prev)
+        s_cur = torch.where(active_k, torch.clamp(s_prev - (s_prev / lam) * transfer, min=0.0), s_prev)
+
+        melt_kgm2s_box[k] = m_k
+        t_box[k] = t_cur
+        s_box[k] = s_cur
+        t_prev = t_cur
+        s_prev = s_cur
+
+    melt_kgm2s = torch.where(active, melt_kgm2s_box.view(-1)[flat_idx], zeros)
+    melt_m_yr = melt_kgm2s * (SECONDS_PER_YEAR / RHO_ICE)
+    q_cell = torch.where(active, q_buoy[basin_local], zeros)
+    # Exact mass-enthalpy consistency: positive basal melt cools the ocean
+    heat_flux_wm2 = -C.L_F0 * melt_kgm2s
+    box_temp_c = torch.where(active, t_box.view(-1)[flat_idx], zeros)
+    box_sal_psu = torch.where(active, s_box.view(-1)[flat_idx], zeros)
+
+    return PICOCavityDiagnostics(
+        basal_melt_m_yr=melt_m_yr,
+        basal_melt_kgm2s=melt_kgm2s,
+        overturning_q_m3s=q_cell,
+        heat_flux_ocn_wm2=heat_flux_wm2,
+        box_id=box_cell,
+        box_temp_c=box_temp_c,
+        box_sal_psu=box_sal_psu,
+    )
 
 
 def init_icesheet_state(mesh: SCVTMesh) -> IceSheetState:
@@ -122,6 +332,9 @@ def step_sia_icesheet_scvt(
     accel_factor: float = 100.0,
     isostasy_tau_yr: float = 1000.0,
     smb_override_kgm2_s: torch.Tensor | None = None,
+    enable_pico: bool = False,
+    t_ocn_bot_k: torch.Tensor | None = None,
+    s_ocn_bot_psu: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor | float]:
     """Update EMA SMB, integrate 2D SIA Glen ice flow & relaxed isostasy, and reset annual SMB bucket."""
     dt_clim_sec = max(ice.year_elapsed_sec, 1.0)
@@ -197,7 +410,7 @@ def step_sia_icesheet_scvt(
     z_smooth_new = smooth_scvt_terrain_torch(mesh, z_topo_new)
     ice_area_mkm2 = float(((mesh.area_cell * (ice.h_ice >= H_ICE_THRESHOLD_M).to(ice.h_ice.dtype)).sum() * 1.0e-12).item())
 
-    return {
+    out: dict[str, torch.Tensor | float] = {
         "z_topo_new": z_topo_new,
         "z_topo_smooth_new": z_smooth_new,
         "calved_vol_m3": float(calved_vol_m3.item()),
@@ -206,6 +419,18 @@ def step_sia_icesheet_scvt(
         "ice_area_mkm2": ice_area_mkm2,
         "ice_vol_1e6km3": float(((mesh.area_cell * ice.h_ice).sum() * 1.0e-15).item()),
     }
+    if enable_pico and t_ocn_bot_k is not None and s_ocn_bot_psu is not None:
+        shelf_mask = is_ocean & (ice.h_ice > 0.0)
+        z_bed_pico = ice.z_bed if ice.z_bed is not None else torch.zeros_like(ice.h_ice)
+        out["pico_diagnostics"] = compute_pico_basal_melt(
+            ice.h_ice,
+            z_bed_pico,
+            mesh.area_cell,
+            shelf_mask,
+            t_ocn_bot_k,
+            s_ocn_bot_psu,
+        )
+    return out
 
 
 def _interp_vertical_1d(z_src: torch.Tensor, vals: torch.Tensor, z_dst: torch.Tensor) -> torch.Tensor:

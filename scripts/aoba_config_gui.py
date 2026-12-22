@@ -45,12 +45,16 @@ from aoba.co2_forcing import fetch_latest_co2_sources, get_co2_catalog_summary  
 from aoba.ozone_forcing import fetch_input4mips_ozone_climatology, get_ozone_status_summary  # noqa: E402
 from aoba.param_docs import PARAM_DOCS  # noqa: E402
 from aoba.params import (  # noqa: E402
+    EXPERIMENT_CATALOG,
+    MODE_CATALOG,
     SECTION_META,
     _NATIVE_CRM_DISTILL_CLOSURE_VERSION,
     build_configs_from_dict,
+    compose_mode_and_experiment,
     default_config_dict,
     default_toml_path,
     dump_aoba_toml,
+    is_mode_experiment_compatible,
     load_aoba_toml,
     load_aoba_toml_overlay,
     local_user_toml_path,
@@ -2482,6 +2486,17 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="card">
         <h2 data-i18n="g_ctrl_title">実行モード・水平解像度 (SCVT) &amp; CRM–陸面共有設定</h2>
+        <div class="sub-panel" id="tab1-aoba-mode-exp-box" style="margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+            <span class="field-label" data-i18n="mode_exp_title">2層構成セレクタ: <code>AOBA-*</code> モード × 実験境界条件</span>
+            <button type="button" class="preset-btn" onclick="applyComposedModeExp()" data-i18n="btn_apply_mode_exp">適用</button>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <select id="sel-aoba-mode" onchange="onSelectAobaMode()"></select>
+            <select id="sel-aoba-exp" onchange="onSelectAobaExp()"></select>
+          </div>
+          <div id="mode-exp-compat-msg" class="field-desc" style="margin-top:5px; color:#94a3b8;"></div>
+        </div>
         <div class="sub-panel" id="tab1-exec-mode-card">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
             <span class="field-label" data-i18n="exec_mode_title">モデル結合・単体モード (<code>ocean_mode</code>)</span>
@@ -4213,6 +4228,7 @@ async function fetchInitial() {
   await autoTuneChunks(true);
   fetchCO2Catalog();
   fetchHesmStatus();
+  loadAobaCatalog();
   fetch("/api/runs/discover").then(r => r.json()).then(d => {
     if (d && Array.isArray(d.discovered_dirs)) {
       MON.discoveredDirs = d.discovered_dirs;
@@ -4337,6 +4353,19 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="yearly" ${cur==="yearly"?"selected":""}>${ja?"yearly (年別 year_XXXX/ 分割・推奨)":"yearly (per-year year_XXXX/ subdirs, recommended)"}</option>
       <option value="single" ${cur==="single"?"selected":""}>${ja?"single (単一 Zarr ストア)":"single (single Zarr store)"}</option>
     </select>`;
+  } else if (key === "zarr_compressor") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="blosc_zstd" ${cur==="blosc_zstd"?"selected":""}>${ja?"blosc_zstd (並列 Blosc + Zstd・推奨)":"blosc_zstd (multi-threaded Blosc + Zstd, default)"}</option>
+      <option value="blosc_lz4" ${cur==="blosc_lz4"?"selected":""}>${ja?"blosc_lz4 (超高速 Blosc + LZ4)":"blosc_lz4 (ultra-fast Blosc + LZ4)"}</option>
+      <option value="zstd" ${cur==="zstd"?"selected":""}>${ja?"zstd (標準 Zstd)":"zstd (standard Zstd)"}</option>
+      <option value="none" ${cur==="none"?"selected":""}>${ja?"none (非圧縮)":"none (uncompressed)"}</option>
+    </select>`;
+  } else if (key === "zarr_shuffle") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="bitshuffle" ${cur==="bitshuffle"?"selected":""}>${ja?"bitshuffle (IEEE-754 ビット面整列・推奨)":"bitshuffle (IEEE-754 bit-plane, default)"}</option>
+      <option value="shuffle" ${cur==="shuffle"?"selected":""}>${ja?"shuffle (バイト整列)":"shuffle (byte shuffle)"}</option>
+      <option value="noshuffle" ${cur==="noshuffle"?"selected":""}>${ja?"noshuffle (整列なし)":"noshuffle (disabled)"}</option>
+    </select>`;
   } else if (key === "calendar_type") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="gregorian" ${cur==="gregorian"?"selected":""}>${ja?"gregorian (グレゴリオ暦・閏年あり)":"gregorian (with leap years)"}</option>
@@ -4378,6 +4407,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>${ja?"ogcm_3d (Coupled: 3次元多層OGCM・海底地形・塩分・GM90)":"ogcm_3d (Coupled: 3D multi-layer OGCM, salinity, GM90)"}</option>
       <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>${ja?"ekman_sw (Coupled: 高速1.5層浅水・風成エクマン海洋)":"ekman_sw (Coupled: fast 1.5-layer Ekman ocean)"}</option>
       <option value="prescribed_sst" ${cur==="prescribed_sst"?"selected":""}>${ja?"prescribed_sst (AGCM大気単体: AMIP 規定海面水温・海氷)":"prescribed_sst (AGCM standalone: prescribed SST / sea ice)"}</option>
+      <option value="fixed_sst" ${cur==="fixed_sst"?"selected":""}>${ja?"fixed_sst (一様固定SST: RCE / AOBA-ARM 用)":"fixed_sst (uniform fixed SST: RCE / AOBA-ARM)"}</option>
       <option value="ogcm_only" ${cur==="ogcm_only"?"selected":""}>${ja?"ogcm_only (OGCM海洋単体: 規定大気外力 OMIP 海洋・海氷・BGC)":"ogcm_only (OGCM standalone: OMIP prescribed air forcing)"}</option>
     </select>`;
   } else if (key === "ghg_mode") {
@@ -4389,21 +4419,28 @@ function buildFieldRow(sec, key, skipKeys = []) {
   } else if (key === "ghg_scenario" || key === "lulcc_scenario") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="historical" ${cur==="historical"?"selected":""}>historical</option>
-      <option value="ssp119" ${cur==="ssp119"?"selected":""}>ssp119</option>
-      <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245</option>
-      <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585</option>
+      ${["vl","ln","l","ml","m","hl","h","vl_ext","ln_ext","l_ext","ml_ext","m_ext","hl_ext","h_ext"].map(k => `<option value="${k}" ${cur===k?"selected":""}>CMIP7 ${k}</option>`).join("")}
+      <option value="ssp119" ${cur==="ssp119"?"selected":""}>ssp119 (legacy)</option>
+      <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245 (legacy)</option>
+      <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585 (legacy)</option>
       <option value="constant_1850" ${cur==="constant_1850"?"selected":""}>constant_1850</option>
       <option value="constant_2020" ${cur==="constant_2020"?"selected":""}>constant_2020</option>
     </select>`;
   } else if (key === "anthro_aerosol_scenario") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="historical" ${cur==="historical"?"selected":""}>historical</option>
-      <option value="ssp119" ${cur==="ssp119"?"selected":""}>ssp119</option>
-      <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245</option>
-      <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585</option>
+      ${["vl","ln","l","ml","m","hl","h","vl_ext","ln_ext","l_ext","ml_ext","m_ext","hl_ext","h_ext"].map(k => `<option value="${k}" ${cur===k?"selected":""}>CMIP7 ${k}</option>`).join("")}
+      <option value="ssp119" ${cur==="ssp119"?"selected":""}>ssp119 (legacy)</option>
+      <option value="ssp245" ${cur==="ssp245"?"selected":""}>ssp245 (legacy)</option>
+      <option value="ssp585" ${cur==="ssp585"?"selected":""}>ssp585 (legacy)</option>
       <option value="co2_coupled" ${cur==="co2_coupled"?"selected":""}>co2_coupled</option>
       <option value="constant_1850" ${cur==="constant_1850"?"selected":""}>constant_1850</option>
       <option value="constant_2020" ${cur==="constant_2020"?"selected":""}>constant_2020</option>
+    </select>`;
+  } else if (key === "urban_canopy_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="canyon_blend" ${cur==="canyon_blend"?"selected":""}>${ja?"canyon_blend (連続キャニオン形質混合＋5層蓄熱)":"canyon_blend (continuous canyon blend + 5-layer storage)"}</option>
+      <option value="slucm_bem" ${cur==="slucm_bem"?"selected":""}>${ja?"slucm_bem (疎タイル 3面 roof/wall/road + BEM 空調)":"slucm_bem (sparse 3-facet SLUCM + indoor BEM HVAC)"}</option>
     </select>`;
   } else if (key === "solar_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
@@ -4445,6 +4482,19 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="mars_like" ${cur==="mars_like"?"selected":""}>${ja?"mars_like (乾燥寒冷・火星型惑星)":"mars_like (arid cold Mars-like planet)"}</option>
       <option value="pangaea" ${cur==="pangaea"?"selected":""}>${ja?"pangaea (250 Ma パンゲア超大陸・テチス海)":"pangaea (250 Ma Pangaea supercontinent)"}</option>
     </select>`;
+  } else if (key === "domain_mode") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="global" ${cur==="global"?"selected":""}>${ja?"global — 全球正二十面体 SCVT 球面":"global — Global icosahedral SCVT sphere"}</option>
+      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — AOBA-ARM / AOBA-RCRM / AOBA-ORM 正六角形領域":"planar_hex — AOBA-ARM / AOBA-RCRM / AOBA-ORM regular hexagon"}</option>
+    </select>`;
+  } else if (key === "planar_surface") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="ocean" ${cur==="ocean"?"selected":""}>${ja?"ocean — 全面海洋 (RCE 標準)":"ocean — Uniform ocean (RCE default)"}</option>
+      <option value="land" ${cur==="land"?"selected":""}>${ja?"land — 全面植生陸地":"land — Uniform vegetated land"}</option>
+      <option value="island" ${cur==="island"?"selected":""}>${ja?"island — 中央円形島 (海陸混在)":"island — Central circular island"}</option>
+      <option value="urban_island" ${cur==="urban_island"?"selected":""}>${ja?"urban_island — LCZ 都市島＋郊外/外周スポンジ":"urban_island — LCZ urban island + rural sponge"}</option>
+      <option value="closed_basin" ${cur==="closed_basin"?"selected":""}>${ja?"closed_basin — AOBA-ORM 外周陸地壁の閉鎖海盆":"closed_basin — AOBA-ORM closed ocean basin"}</option>
+    </select>`;
   } else if (key === "atmos_grid_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="c" ${cur==="c"?"selected":""}>${ja?"c — Voronoi C-grid (TRiSK 標準)":"c — Voronoi C-grid (TRiSK standard)"}</option>
@@ -4470,6 +4520,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="seasonal" ${cur==="seasonal"?"selected":""}>${ja?"seasonal (通常の年周季節変化)":"seasonal (standard annual cycle)"}</option>
       <option value="perpetual_date" ${cur==="perpetual_date"?"selected":""}>${ja?"perpetual_date (日付固定日射実験)":"perpetual_date (fixed orbital date)"}</option>
       <option value="annual_mean" ${cur==="annual_mean"?"selected":""}>${ja?"annual_mean (年平均固定日射)":"annual_mean (annual-mean insolation)"}</option>
+      <option value="rcemip_constant" ${cur==="rcemip_constant"?"selected":""}>${ja?"rcemip_constant (RCEMIP 定常太陽天頂角)":"rcemip_constant (uniform RCEMIP zenith)"}</option>
     </select>`;
   } else if (key === "start_date" || key === "end_date" || key === "fixed_insolation_date") {
     ctrl = `<input type="date" value="${String(cur||"")}" onchange="setKey('${sec}','${key}',this.value)" />`;
@@ -4543,6 +4594,64 @@ function setQuickSPMode(enableSp) {
 
 function applyGCRMPreset() {
   applyResolutionPreset("gcrm");
+}
+
+let AOBA_CATALOG = { modes: [], experiments: [] };
+
+async function loadAobaCatalog() {
+  try {
+    const res = await fetch("/api/catalog");
+    const data = await res.json();
+    if (!data || !data.ok) return;
+    AOBA_CATALOG = data;
+    const selM = document.getElementById("sel-aoba-mode");
+    const ja = LANG === "ja";
+    if (selM) {
+      selM.innerHTML = data.modes.map(m =>
+        `<option value="${m.key}">${ja ? m.label_ja : m.label_en}</option>`
+      ).join("");
+    }
+    onSelectAobaMode();
+  } catch (_) {}
+}
+
+function onSelectAobaMode() {
+  const selM = document.getElementById("sel-aoba-mode");
+  const selE = document.getElementById("sel-aoba-exp");
+  const msg = document.getElementById("mode-exp-compat-msg");
+  if (!selM || !selE) return;
+  const ja = LANG === "ja";
+  const mk = selM.value || "aoba_esm";
+  const prevE = selE.value;
+  let firstOk = "";
+  selE.innerHTML = (AOBA_CATALOG.experiments || []).map(e => {
+    const ok = (e.compatible_modes || []).includes(mk);
+    if (ok && !firstOk) firstOk = e.key;
+    const lbl = ja ? e.label_ja : e.label_en;
+    return `<option value="${e.key}" ${ok ? "" : "disabled"}>${ok ? lbl : (lbl + (ja ? " [非互換]" : " [incompatible]"))}</option>`;
+  }).join("");
+  const keepOk = (AOBA_CATALOG.experiments || []).some(e => e.key === prevE && (e.compatible_modes || []).includes(mk));
+  selE.value = keepOk ? prevE : firstOk;
+  const mObj = (AOBA_CATALOG.modes || []).find(m => m.key === mk);
+  if (msg && mObj) msg.textContent = ja ? mObj.desc_ja : mObj.desc_en;
+}
+
+function onSelectAobaExp() {}
+
+async function applyComposedModeExp() {
+  const selM = document.getElementById("sel-aoba-mode");
+  const selE = document.getElementById("sel-aoba-exp");
+  if (!selM || !selE) return;
+  const res = await fetch(`/api/compose?mode=${encodeURIComponent(selM.value)}&exp=${encodeURIComponent(selE.value)}`);
+  const data = await res.json();
+  if (!data || !data.ok) {
+    showToast((data && data.error) || "Incompatible mode/experiment");
+    return;
+  }
+  STATE.config = data.config;
+  renderAll();
+  const ja = LANG === "ja";
+  showToast(ja ? `${selM.value.toUpperCase()} × ${selE.value} を適用しました` : `Applied ${selM.value} × ${selE.value}`);
 }
 
 function syncQuickGridSelectors() {
@@ -10027,6 +10136,50 @@ class ConfigGUIHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/assets/aoba_icon.json":
             self._send_json(get_othello_icon_payload())
+            return
+
+        if parsed.path == "/api/catalog":
+            modes_out = [
+                {
+                    "key": k,
+                    "display": m["display"],
+                    "label_ja": m["label_ja"],
+                    "label_en": m["label_en"],
+                    "desc_ja": m["desc_ja"],
+                    "desc_en": m["desc_en"],
+                }
+                for k, m in MODE_CATALOG.items()
+            ]
+            exps_out = [
+                {
+                    "key": k,
+                    "kind": e["kind"],
+                    "compatible_modes": list(e["compatible_modes"]),
+                    "label_ja": e["label_ja"],
+                    "label_en": e["label_en"],
+                }
+                for k, e in EXPERIMENT_CATALOG.items()
+            ]
+            self._send_json({"ok": True, "modes": modes_out, "experiments": exps_out})
+            return
+
+        if parsed.path == "/api/compose":
+            qs = parse_qs(parsed.query)
+            mode_req = qs.get("mode", ["aoba_esm"])[0]
+            exp_req = qs.get("exp", [""])[0] or None
+            if exp_req is not None:
+                ok_c, reason_c = is_mode_experiment_compatible(mode_req, exp_req)
+                if not ok_c:
+                    self._send_json({"ok": False, "error": reason_c}, status=HTTPStatus.BAD_REQUEST)
+                    return
+            try:
+                raw_cfg = compose_mode_and_experiment(mode_req, exp_key=exp_req)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            cfg = sanitize_config_dict(raw_cfg)
+            self.server.current_config = cfg  # type: ignore[attr-defined]
+            self._send_json({"ok": True, "mode": mode_req, "exp": exp_req or "", "config": cfg})
             return
 
         if parsed.path == "/api/preset/load":

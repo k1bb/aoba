@@ -1,0 +1,20 @@
+# Experiment (Class B): CMIP7 DECK abrupt-4xCO2
+[forcing]
+planet_preset = "earth"
+start_date = "1850-01-01"
+solar_constant = 1360.75
+obliquity_deg = 23.459
+eccentricity = 0.016764
+perihelion_deg = 280.33
+co2_mode = "constant"
+co2_ppmv = 1137.2
+ghg_mode = "constant"
+ghg_scenario = "constant_1850"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+lulcc_scenario = "constant_1850"
+enable_anthro_aerosols = true
+anthro_aerosol_scenario = "constant_1850"
+enable_anthro_ndep = true
+cmip_experiment_id = "abrupt-4xCO2"

@@ -6,6 +6,15 @@
 # --- Horizontal, Vertical & Subgrid CRM Mesh Settings ---
 [grid]
 glevel = 6
+domain_mode = "global"
+planar_nx = 32
+planar_ny = 32
+planar_dx = 0.0
+planar_lat_deg = 0.0
+planar_surface = "ocean"
+planar_sst_k = 300.0
+planar_beta_plane = false
+planar_ocean_depth_m = 4000.0
 atmos_grid_mode = "ac"
 nz = 64
 z_top = 90000.0
@@ -55,6 +64,7 @@ start_date = "1850-01-01"
 calendar_type = "gregorian"
 insolation_mode = "seasonal"
 fixed_insolation_date = "2000-03-20"
+rcemip_cos_zenith = 0.7426
 diurnal_cycle = true
 use_earth2014 = true
 earth2014_dir = "data/boundary/earth2014_5min"
@@ -164,6 +174,23 @@ cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
 cmip_parent_experiment_id = "piControl"
 cmip_branch_time_in_parent = 0.0
+enable_marine_microbial_loop = false
+marine_microbe_quasi_steady = false
+enable_explicit_soil_microbes = false
+enable_land_phosphorus = false
+enable_marine_fish = false
+enable_terrestrial_fauna = false
+enable_mam4_aerosols = false
+enable_deep_groundwater_dams = false
+cmip_scenario = ""
+enable_maml_urban = false
+urban_canopy_mode = "canyon_blend"
+urban_impervious_frac = 0.72
+urban_h_bld_m = 14.0
+urban_h_over_w = 1.1
+urban_lambda_p = 0.42
+urban_puddle_max_mm = 1.5
+planar_urban_sponge_km = 15.0
 
 # --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
 [icesheet]
@@ -172,6 +199,7 @@ icesheet_ema_years = 5.0
 icesheet_accel_factor = 100.0
 icesheet_accel_spinup_years = 0.0
 icesheet_isostasy_tau_yr = 1000.0
+enable_pico_icebergs = false
 
 # --- Endogenous Socioeconomics & Local-LLM Governance (HESM) ---
 [socioecon]
@@ -187,6 +215,10 @@ socioecon_recluster_period_yr = 0
 gemma_model_path = ""
 gemma_seed = 42
 gemma_temperature = 0.35
+enable_hesm_fisheries = false
+enable_hesm_livestock = false
+enable_bilateral_trade_minerals = false
+enable_hesm_urban = false
 
 # --- Output Files, Time Intervals (Mean vs Instantaneous) & Restart ---
 [output]
@@ -217,6 +249,11 @@ highfreq_enabled = true
 highfreq_interval_hours = 1.0
 highfreq_include_upper_air = true
 highfreq_upper_air_km = "10,20,30,50,75"
+zarr_compressor = "blosc_zstd"
+zarr_clevel = 3
+zarr_shuffle = "bitshuffle"
+zarr_keepbits = 16
+zarr_time_chunk_max = 24
 
 # --- Fundamental Physical & Planetary Constants ---
 [constants]
@@ -376,7 +413,7 @@ evg_cold_eff_penalty = 0.102
 leaf_aging_b_yr = 15.0
 decid_flush_days = 28.5
 evg_offseason_resp25 = 14.8
-evg_frost_crit_k = 232.35
+evg_frost_crit_k = 230.65
 evg_frost_cost = 9.5
 
 # --- Codron (2012) 1.5-Layer Wind-Driven Voronoi Ekman Ocean Parameters ---
@@ -388,7 +425,7 @@ kappa_ocn_vert = 2e-05
 g_prime_ocn = 0.03
 tau_sw_drag_days = 180.0
 enable_shallow_water_ocn = true
-kappa_gm = 680.0
+kappa_gm = 480.0
 kappa_redi_horiz = 1180.0
 enable_full_redi = true
 kpp_ri_crit = 0.38

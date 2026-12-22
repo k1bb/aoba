@@ -284,7 +284,7 @@ where $Y_{\mathrm{bio},0} = 1.4 \times 10^{-11}\ \mathrm{EJ\ m^{-2}\ yr^{-1}}$ i
 
 ---
 
-## H.9 Literature Correspondence Table (29 Valid Works + 2 Retracted Archive Records)
+## H.9 Literature Correspondence Table (76 Valid Works + 2 Retracted Archive Records)
 
 | Category | Citation | Role in AOBA HESM Formulation | Code / Equations |
 |---|---|---|---|
@@ -317,4 +317,567 @@ where $Y_{\mathrm{bio},0} = 1.4 \times 10^{-11}\ \mathrm{EJ\ m^{-2}\ yr^{-1}}$ i
 | LLM Agents | Park et al. (2023) | Memory-grounded consistent persona agents | `llm_governance.py` |
 | LLM Agents | Abdelnabi et al. (2024) | Multi-stakeholder two-round LLM negotiation | `llm_governance.py` |
 | LLM Agents | Zheng et al. (2022) | Two-level policymaker and spatial economic response | §H.1, `llm_governance.py` |
+| Marine Microbial Loop | Hansell (2013) | Global DOM pool inventory and diagnostic ultra-refractory DOC | §H.10, `ocean_bgc.py` |
+| Marine Microbial Loop | Letscher & Moore (2015) | Preferential remineralization of DOP and DON over DOC | Eq. (H.36), `ocean_bgc.py` |
+| Marine Microbial Loop | Letscher et al. (2015) | Subduction export of SLDOM/SRDOM and UV photobleaching | Eq. (H.36), `ocean_bgc.py` |
+| Marine Microbial Loop | Zakem et al. (2018) | Two-step nitrification (`AOA`/`NOB`), $R^*$, and PNM | Eq. (H.38), `ocean_bgc.py` |
+| Marine Microbial Loop | Zakem et al. (2025) | Slow copiotrophs and microzooplankton grazing exclusion | Eq. (H.37), `ocean_bgc.py` |
+| Marine Microbial Loop | Azam et al. (1983) | Microbial loop pathway of exudation and remineralization | §H.10, `ocean_bgc.py` |
+| Marine Microbial Loop | Aumont et al. (2015) | PISCES sloppy feeding, DOM partitioning, and BGC closure | §H.10, `ocean_bgc.py` |
+| Soil Microbes & Mycorrhizae | Cotrufo et al. (2013) | MEMS microbial necromass stabilization as clay-bound MAOM | Eq. (H.41), `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Wieder et al. (2014) | Reverse Michaelis–Menten microbial decomposition kinetics | Eq. (H.41), `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Wieder et al. (2015) | MIMICS temperature-sensitive $r$/$K$ microbial guild framework | Eq. (H.41), `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Sulman et al. (2014) | CORPSE rhizosphere priming versus physical clay protection | Eq. (H.40), `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Kyker-Snowman et al. (2020) | MIMICS-CN v1.0 coupled C–N stoichiometry and overflow respiration | §H.11, `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Phillips et al. (2013) | Mycorrhizal-associated nutrient economy (MANE) framework | §H.11, `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Brzostek et al. (2014) | FUN 2.0 five-pathway parallel-resistance N-uptake cost | Eq. (H.39), `land_carbon.py` |
+| Soil Microbes & Mycorrhizae | Steidinger et al. (2019) | Global climate control of AM versus ECM forest dominance | Eq. (H.40), `biosphere.py` |
+| Terrestrial C–N–P | Wang et al. (2010) | CASA-CNP geochemical P pools and phosphatase mineralization | Eqs. (H.42)–(H.43), `land_carbon.py` |
+| Terrestrial C–N–P | Yang et al. (2014) | CLM-CNP sorption–desorption and tropical foliar P limitation | Eqs. (H.42)–(H.44), `biosphere.py` |
+| Marine Fish & Fisheries | Carozza et al. (2016) | BOATS continuous fish biomass size-spectrum dynamics | Eq. (H.45), `marine_fish.py` |
+| Marine Fish & Fisheries | Carozza et al. (2017) | Asymmetric Arrhenius energies ($E_m > E_g$) and fleet economics | Eq. (H.46), `marine_fish.py` |
+| Marine Fish & Fisheries | Petrik et al. (2019) | FEISTY pelagic, forage, and demersal functional guild coupling | §H.13, `marine_fish.py` |
+| Marine Fish & Fisheries | Petrik et al. (2020) | Benthic–pelagic coupling and shelf-to-basin fish biomass | §H.13, `marine_fish.py` |
+| Marine Fish & Fisheries | Guiet et al. (2024) | BOATSv2 coastal distance/depth fishing costs and global fleets | Eq. (H.48), `marine_fish.py` |
+| Marine Fish & Fisheries | Deutsch et al. (2015) | Metabolic $\mathrm{O}_2$ Index $\Phi$ and aerobic habitat compression | Eq. (H.47), `marine_fish.py` |
+| Marine Fish & Fisheries | Bianchi et al. (2021) | Fast-sinking fish fecal-pellet carbon export pump | Eq. (H.48), `marine_fish.py` |
+| Marine Fish & Fisheries | Galbraith et al. (2017) | Global bioeconomic fleet response to climate and fish prices | Eq. (H.48), `marine_fish.py` |
+| Marine Fish & Fisheries | Scherrer & Galbraith (2020) | MSY harvest regulation versus capacity-enhancing subsidies | Eq. (H.48), `llm_governance.py` |
+| Marine Fish & Fisheries | Pinsky et al. (2018) | Poleward transboundary fish-stock shifts across EEZs | §H.13, §H.17, `llm_governance.py` |
+| Terrestrial Fauna & Livestock | Harfoot et al. (2014) | Functional guild structure and Holling Type-II predation | Eq. (H.50), `terrestrial_fauna.py` |
+| Terrestrial Fauna & Livestock | Brown et al. (2004) | Metabolic Theory of Ecology (MTE) $M^{3/4}$ scaling | Eq. (H.49), `terrestrial_fauna.py` |
+| Terrestrial Fauna & Livestock | Pachzelt et al. (2013) | Deterministic Illius–O'Connor fat-depot herbivore physiology | Eq. (H.50), `terrestrial_fauna.py` |
+| Terrestrial Fauna & Livestock | Pachzelt et al. (2015) | Coupled grazing and savanna vegetation–fire feedback | §H.14, `terrestrial_fauna.py` |
+| Terrestrial Fauna & Livestock | Archibald & Hempson (2016) | Grazer versus SPITFIRE pyrome fuel competition | §H.14, `terrestrial_fauna.py` |
+| Terrestrial Fauna & Livestock | Wolf et al. (2017) | Dry matter intake (DMI) mass closure and livestock $\mathrm{CH}_4$ | Eq. (H.51), `socioecon.py` |
+| Terrestrial Fauna & Livestock | Chang et al. (2021) | Income- and R&D-driven livestock feed-conversion efficiency | Eq. (H.51), `socioecon.py` |
+| Ice Shelves & Icebergs | Reese et al. (2018) | PICO 5-box sub-ice-shelf overturning and basal melt | Eqs. (H.52)–(H.53), `icesheet.py` |
+| Ice Shelves & Icebergs | Martin & Adcroft (2010) | 10-class drifting icebergs, drag dynamics, and melt fluxes | Eq. (H.54), `icebergs.py` |
+| Modal Aerosols (MAM4) | Liu et al. (2012) | Three-mode two-moment lognormal modal aerosol framework | Eq. (H.56), `aerosols.py` |
+| Modal Aerosols (MAM4) | Liu et al. (2016) | Fourth hydrophobic primary-carbon mode and 8-monolayer aging | Eq. (H.55), `aerosols.py` |
+| Groundwater & Dams | Hanasaki et al. (2006) | Capacity-ratio-weighted monthly reservoir release rules | Eq. (H.59), `river_routing.py` |
+| Groundwater & Dams | Hanasaki et al. (2018) | H08 separation of renewable and non-renewable fossil aquifers | Eq. (H.57), `river_routing.py` |
+| Groundwater & Dams | Wada et al. (2014) | Sectoral consumptive versus return-flow water partitioning | Eq. (H.57), `river_routing.py` |
+| Groundwater & Dams | de Graaf et al. (2019) | Environmental-flow baseflow limits under aquifer drawdown | Eq. (H.58), `river_routing.py` |
+| Groundwater & Dams | Munia et al. (2018) | Transboundary river `NNN/SNN/SNS/SSS` scarcity typology | Eq. (H.60), `river_routing.py` |
+| Trade & Critical Minerals | Eaton & Kortum (2002) | Ricardian structural gravity trade shares and price index | Eq. (H.61), `socioecon.py` |
+| Trade & Critical Minerals | Anderson & van Wincoop (2003) | Fixed-point multilateral resistance normalization | Eq. (H.62), `socioecon.py` |
+| Trade & Critical Minerals | Janssens et al. (2020) | Agricultural trade openness versus export-ban famine shocks | §H.17, `socioecon.py` |
+| Trade & Critical Minerals | Shi et al. (2025) | Critical mineral constraints, urban-mine stocks, and recycling | Eq. (H.63), `socioecon.py` |
 | Retracted Archive (Forbidden for Calibration) | Kotz, Levermann, & Wenz (2024 / Note 2025) | `[RETRACTED — DO NOT CITE FOR CALIBRATION]` Retracted due to Uzbekistan 1995–1999 economic data anomalies and spatial autocorrelation; cited solely as negative methodological rationale | §H.4.1 (prohibited in source code calibration) |
+
+---
+
+## H.10 Marine Microbial Loop, Non-Redfield DOM, & Two-Step Nitrification (Theme G)
+
+Dissolved organic matter (DOM) stores roughly 662 Pg C in the global ocean, exceeding living marine biomass by more than two orders of magnitude (Hansell, 2013). Rather than routing phytoplankton exudation and zooplankton sloppy feeding instantaneously to dissolved inorganic nutrients (Azam et al., 1983; Aumont et al., 2015), `src/aoba/ocean_bgc.py` (`enable_marine_microbial_loop`) resolves decoupled semi-labile (`doc_sl`, `don_sl`, `dop_sl`) and semi-refractory (`doc_sr`, `don_sr`) pools alongside four prokaryotic guilds: fast labile-DOM heterotrophs ($B_{\mathrm{het,L}}$), mesopelagic slow copiotrophs ($B_{\mathrm{het,SL}}$; Zakem et al., 2025), ammonia-oxidizing archaea ($B_{\mathrm{AOA}}$), and nitrite-oxidizing bacteria ($B_{\mathrm{NOB}}$; Zakem et al., 2018). Ultra-refractory background DOC ($\approx 41\,\mathrm{mmol\,C\,m^{-3}}$) remains diagnostic to prevent multi-millennial spin-up drift.
+
+```mermaid
+flowchart LR
+    EX["Exudation & Sloppy Feeding\n(Labile 0.62 | SLDOM 0.30 | SRDOM 0.08)"]
+    SR["SRDOM (C:N = 18)\nUV/PAR Photobleaching"]
+    SL["SLDOM (C:N = 12, N:P = 16)\nPreferential P/N Cleavage"]
+    HL["B_het,L (Labile Heterotrophs)\nMicrozooplankton Grazing"]
+    HSL["B_het,SL (Slow Copiotrophs)\nMesopelagic Remineralization"]
+    NIT["Two-Step Nitrification\nAOA: NH4+ -> NO2- (+ N2O)\nNOB: NO2- -> NO3-"]
+    ALK["Exact Closure\ndDIC, dO2, dAlk = +dNH4 - dNO2 - dNO3"]
+
+    EX --> SR
+    EX --> SL
+    EX --> HL
+    SR -->|"Photobleach"| SL
+    SR --> HSL
+    SL --> HSL
+    SL -->|"Cleavage"| ALK
+    HL --> NIT
+    HSL --> NIT
+    NIT --> ALK
+```
+
+Bacterial growth efficiency declines with seawater temperature $T$ [K] because respiratory energy demands rise faster than biosynthesis:
+
+$$
+\mathrm{BGE}(T) = \mathrm{clamp}\!\left(\frac{\mathrm{BGE}_0}{1 + \gamma_B\,\exp\!\left[\dfrac{E_r}{R_g}\left(\dfrac{1}{T_0} - \dfrac{1}{T}\right)\right]},\; 0.03,\; \mathrm{BGE}_0\right) \tag{H.35}
+$$
+
+where $\mathrm{BGE}_0 = 0.35$, $\gamma_B = 1.0$, $E_r = 3.0 \times 10^4\,\mathrm{J\,mol^{-1}}$, $T_0 = 293.15\,\mathrm{K}$, and $R_g$ is the universal gas constant.
+
+In sunlit waters, ultraviolet and photosynthetically active radiation (PAR) convert semi-refractory DOM into semi-labile DOM while conserving carbon and nitrogen identically. Preferential exoenzymatic cleavage remineralizes phosphorus and nitrogen faster than carbon ($\tau_{\mathrm{DOP}} = 90\,\mathrm{d} < \tau_{\mathrm{DON}} = 180\,\mathrm{d} < \tau_{\mathrm{DOC}} = 365\,\mathrm{d}$; Letscher & Moore, 2015; Letscher et al., 2015), generating carbon-enriched exported DOM:
+
+$$
+\begin{aligned}
+f_{\mathrm{photo}} &= 1 - \exp\!\left[-k_{\mathrm{photo}}\,\frac{\mathrm{PAR}}{\mathrm{PAR} + \mathrm{PAR}_{\mathrm{ref}}}\,\Delta t_d\right], \\
+f_{\mathrm{clv},X} &= 1 - \exp\!\left[-k_{\mathrm{clv},X}\,f_T(T)\,\Delta t_d\right], \qquad X \in \{\mathrm{DOP}, \mathrm{DON}, \mathrm{DOC}\}
+\end{aligned} \tag{H.36}
+$$
+
+where $k_{\mathrm{photo}} = 0.008\,\mathrm{d^{-1}}$, $\mathrm{PAR}_{\mathrm{ref}} = 20.0\,\mathrm{W\,m^{-2}}$, $\Delta t_d$ is timestep in days, and $f_T(T)$ is the Arrhenius rate modifier.
+
+Slow copiotrophs ($B_{\mathrm{het,SL}}$) consume semi-labile and semi-refractory carbon with cellular stoichiometry $\mathrm{C:N}_B = 5.5$ under elevated microzooplankton grazing exclusion ($g_{\mathrm{SL}} = 1.25\,g_{\mathrm{mz}}$; Zakem et al., 2025), enabling surface DOM accumulation where grazing is intense and mesopelagic drawdown at depth:
+
+$$
+k_{\mathrm{up},SL} = \frac{V_{\max,SL}\,f_T\,B_{C,SL}}{[\mathrm{DOC}_{\mathrm{SL}}] + K_{\mathrm{SL}}}, \qquad
+k_{\mathrm{up},SR} = \frac{V_{\max,SL}\,\eta_{SR}\,f_T\,B_{C,SL}}{[\mathrm{DOC}_{\mathrm{SR}}] + K_{\mathrm{SR}}}, \qquad
+g_{\mathrm{mz}} = g_0 + g_Z\,Z \tag{H.37}
+$$
+
+where $V_{\max,SL} = 0.65\,\mathrm{d^{-1}}$, $\eta_{SR} = 0.15$, $K_{\mathrm{SL}} = 3.0\,\mathrm{mmol\,C\,m^{-3}}$, $K_{\mathrm{SR}} = 15.0\,\mathrm{mmol\,C\,m^{-3}}$, and $Z$ is zooplankton nitrogen biomass.
+
+Two-step nitrification explicitly separates ammonia oxidation by AOA from nitrite oxidation by NOB (Zakem et al., 2018), reproducing the Primary Nitrite Maximum through stronger NOB photoinhibition ($I_{\mathrm{NOB}} = 0.6 < I_{\mathrm{AOA}} = 3.5\,\mathrm{W\,m^{-2}}$) and iron limitation, while yielding hypoxic N<sub>2</sub>O and exact alkalinity closure:
+
+$$
+\begin{aligned}
+k_{\mathrm{AOA}} &= \frac{V_{\max,\mathrm{AOA}}\,f_T\,f_{\mathrm{O}_2}\,f_{I,\mathrm{AOA}}\,B_{\mathrm{AOA}}}{[\mathrm{NH}_4^+] + K_{\mathrm{NH}_4}}, \qquad
+k_{\mathrm{NOB}} = \frac{V_{\max,\mathrm{NOB}}\,f_T\,f_{\mathrm{O}_2}\,f_{I,\mathrm{NOB}}\,f_{\mathrm{Fe}}\,B_{\mathrm{NOB}}}{[\mathrm{NO}_2^-] + K_{\mathrm{NO}_2}}, \\
+y_{\mathrm{N}_2\mathrm{O}} &= \mathrm{clamp}\!\left(\alpha_0 + \frac{\alpha_1}{[\mathrm{O}_2] + K_{\mathrm{N}_2\mathrm{O}}},\; 0,\; 0.15\right), \qquad
+\Delta \mathrm{Alk} = \Delta[\mathrm{NH}_4^+] - \Delta[\mathrm{NO}_2^-] - \Delta[\mathrm{NO}_3^-]
+\end{aligned} \tag{H.38}
+$$
+
+where $\alpha_0 = 5 \times 10^{-4}$, $\alpha_1 = 0.08\,\mathrm{mmol\,O_2\,m^{-3}}$, and $K_{\mathrm{N}_2\mathrm{O}} = 5.0\,\mathrm{mmol\,O_2\,m^{-3}}$.
+
+---
+
+## H.11 Trait-Based Soil Microbes (`MIMICS-CN`/`CORPSE`) & `FUN 2.0` Mycorrhizal Economy (Theme F)
+
+To replace passive first-order soil decay without prescribed plant functional types, `src/aoba/land_carbon.py` (`enable_explicit_soil_microbes`) tracks paired carbon and nitrogen pools for metabolic and structural litter (`LIT_m`, `LIT_s`), fast bacterial copiotrophs (`MIC_r`), slow fungal oligotrophs (`MIC_K`), clay-protected mineral-associated organic matter (`SOM_p`), chemically recalcitrant organic matter (`SOM_c`), and unprotected available organic matter (`SOM_a`; Cotrufo et al., 2013; Wieder et al., 2014, 2015; Kyker-Snowman et al., 2020). Coupled plant nitrogen acquisition follows `FUN 2.0` (Phillips et al., 2013; Brzostek et al., 2014), allowing local arbuscular mycorrhizal (AM) versus ectomycorrhizal (ECM) symbiosis ($f_{\mathrm{ECM}} \in [0.01, 0.99]$) to emerge directly from climate and soil stoichiometry (Steidinger et al., 2019).
+
+```mermaid
+flowchart LR
+    NPP["Plant NPP & Root Exudation\n(C_acq * F_N,uptake)"]
+    FUN["FUN 2.0 Parallel Resistance\n(AM, ECM, Root, Resorb, BNF)"]
+    LIT["Litterfall\n(LIT_m & LIT_s)"]
+    MIC["Microbial Guilds\n(MIC_r Bacterial | MIC_K Fungal)"]
+    SOM["SOM Pools\n(SOM_p Clay MAOM | SOM_c Recalc | SOM_a Avail)"]
+    NMIN["Mineral N & Heterotrophic CO2\n(Exact C & N Closure)"]
+
+    NPP --> FUN
+    FUN -->|"ECM Organic Mining"| SOM
+    FUN -->|"Exudation Priming"| SOM
+    LIT --> MIC
+    MIC -->|"Necromass (f_phys clay)"| SOM
+    SOM -->|"Desorb / Prime"| MIC
+    MIC --> NMIN
+```
+
+The integrated plant nitrogen-acquisition carbon cost $\mathcal{C}_{\mathrm{acq}}$ [kg C (kg N)$^{-1}$] combines five parallel uptake pathways (Brzostek et al., 2014):
+
+$$
+\frac{1}{\mathcal{C}_{\mathrm{acq}}} = \frac{1 - f_{\mathrm{ECM}}}{R_{\mathrm{AM}}(N_{\mathrm{min}})} + \frac{f_{\mathrm{ECM}}}{R_{\mathrm{ECM}}(N_{\mathrm{SOM},c}, N_{\mathrm{min}})} + \frac{1}{R_{\mathrm{root}}(N_{\mathrm{min}}, C_{\mathrm{root}})} + \frac{1}{R_{\mathrm{resorb}}(N_{\mathrm{leaf}})} + \frac{1}{R_{\mathrm{BNF}}(T_{\mathrm{soil}})} \tag{H.39}
+$$
+
+where $R_{\mathrm{AM}}$, $R_{\mathrm{ECM}}$, $R_{\mathrm{root}}$, $R_{\mathrm{resorb}}$, and $R_{\mathrm{BNF}}$ are the specific carbon resistances of arbuscular mycorrhizae, ectomycorrhizal mining of organic $N_{\mathrm{SOM},c}$, direct root uptake, foliar resorption, and biological nitrogen fixation.
+
+The local ECM dominance evolves down the marginal cost gradient of $\mathcal{C}_{\mathrm{acq}}$, while mycorrhizal and root carbon exudation amplifies unprotected organic-matter decomposition through `CORPSE` rhizosphere priming (Sulman et al., 2014; Steidinger et al., 2019):
+
+$$
+\frac{\partial \mathcal{C}_{\mathrm{acq}}}{\partial f_{\mathrm{ECM}}} = -\mathcal{C}_{\mathrm{acq}}^2\left(\frac{1}{R_{\mathrm{ECM}}} - \frac{1}{R_{\mathrm{AM}}}\right), \qquad
+m_{\mathrm{prime}} = 1 + \mathrm{clamp}\!\left(\gamma_{\mathrm{prime}}\,\frac{\Delta C_{\mathrm{myc}}}{\Delta t_{\mathrm{yr}}},\; 0,\; 2.5\right) \tag{H.40}
+$$
+
+where $\Delta C_{\mathrm{myc}}$ is step-wise mycorrhizal carbon expenditure [kg C m$^{-2}$] and $\gamma_{\mathrm{prime}}$ scales priming intensity.
+
+Reverse Michaelis–Menten enzyme kinetics govern substrate transfer from each litter or available-SOM pool to bacterial ($\mathrm{MIC}_r$) and fungal ($\mathrm{MIC}_K$) guilds, while surface clay fraction $f_{\mathrm{clay}}$ modulates physical MAOM stabilization (Cotrufo et al., 2013; Wieder et al., 2014, 2015):
+
+$$
+\begin{aligned}
+r_g &= V_{\max,g}\,E_{\mathrm{env}}\,\frac{C_{\mathrm{MIC},g}}{K_{m,g} + C_{\mathrm{MIC},g}}, \qquad g \in \{r, K\}, \\
+f_{\mathrm{phys}} &= \mathrm{clamp}\!\left(0.15 + 0.65\,f_{\mathrm{clay}},\; 0.15,\; 0.80\right)
+\end{aligned} \tag{H.41}
+$$
+
+where $E_{\mathrm{env}}$ combines $Q_{10}$ temperature, soil moisture, and frozen-soil factors. Both carbon and nitrogen pools advance using exact exponential transfer fractions and Kahan-compensated accumulators.
+
+---
+
+## H.12 Terrestrial Phosphorus (`C–N–P`) Cycle & Foliar Co-Limitation (Theme E.1)
+
+On deeply weathered tropical soils, rock-derived phosphorus constrains productivity and CO<sub>2</sub> fertilization even where nitrogen is abundant (`CASA-CNP`, Wang et al., 2010; `CLM-CNP`, Yang et al., 2014). Under `enable_land_phosphorus`, `src/aoba/land_carbon.py` adds vegetation (`p_leaf`, `p_root`, `p_wood`), organic (`p_lit_fast`, `p_lit_slow`, `p_soil`), and four geochemical pools: soluble (`p_sol`), labile sorbed (`p_lab`), secondary iron/aluminum-oxide bound (`p_sec`), and occluded (`p_occ`).
+
+```mermaid
+flowchart LR
+    EXT["Lithologic Weathering\n& Dust P Deposition"]
+    PSOL["Soluble P (p_sol)\nPlant Uptake & Leaching"]
+    PLAB["Labile Sorbed P (p_lab)\nClay Langmuir Equilibrium"]
+    PSEC["Secondary P (p_sec)\n& Occluded P (p_occ)"]
+    PORG["Plant & Soil Organic P\n(Litter, SOM, Wildfire Ash)"]
+    PHI["Foliar N:P Ratio\nSufficiency phi_P in [0.25, 1.0]"]
+
+    EXT --> PSOL
+    PSOL <-->|"Langmuir"| PLAB
+    PLAB <-->|"Slow Sorption"| PSEC
+    PSOL --> PORG
+    PORG -->|"Phosphatase Biomin."| PSOL
+    PORG --> PHI
+```
+
+Fast equilibrium between soluble $P_{\mathrm{sol}}$ and labile sorbed $P_{\mathrm{lab}}$ conserves total exchangeable phosphorus $P_{\mathrm{tot}} = P_{\mathrm{sol}} + P_{\mathrm{lab}}$ via a cancellation-free positive quadratic solution of the clay-dependent Langmuir isotherm (Wang et al., 2010; Yang et al., 2014):
+
+$$
+P_{\mathrm{lab}} = \frac{S_{\max}(f_{\mathrm{clay}})\,P_{\mathrm{sol}}}{K_s + P_{\mathrm{sol}}}, \qquad
+b = K_s + S_{\max} - P_{\mathrm{tot}}, \qquad
+P_{\mathrm{sol}}^{\mathrm{eq}} =
+\begin{cases}
+\dfrac{2\,P_{\mathrm{tot}}\,K_s}{b + \sqrt{b^2 + 4\,P_{\mathrm{tot}}\,K_s}}, & b \ge 0, \\
+\dfrac{-b + \sqrt{b^2 + 4\,P_{\mathrm{tot}}\,K_s}}{2}, & b < 0
+\end{cases} \tag{H.42}
+$$
+
+where $S_{\max}(f_{\mathrm{clay}}) = S_0 + S_1 f_{\mathrm{clay}}$ is maximum sorption capacity and $K_s$ is the half-saturation constant.
+
+When demand outstrips soluble supply, plants and microbes elevate phosphatase biochemical mineralization of soil organic phosphorus, while slow geochemical reactions transfer labile phosphorus into secondary and occluded reservoirs:
+
+$$
+k_{\mathrm{biomin}} = k_{\mathrm{biomin},\max}\left[0.15 + 0.85\,\max\!\left(1 - \phi_P,\; \frac{D_P - U_P}{D_P}\right)\right] E_{\mathrm{env}} \tag{H.43}
+$$
+
+where $D_P$ is net plant P demand, $U_P$ is soluble root uptake, and $E_{\mathrm{env}}$ is the environmental soil multiplier.
+
+Foliar stoichiometry feeds back onto `EEO` canopy photosynthesis in `src/aoba/biosphere.py` through the sufficiency factor $\phi_P$ (threshold $\mathrm{N:P}_{\mathrm{opt}} = 16$):
+
+$$
+\phi_P =
+\begin{cases}
+1, & N_{\mathrm{leaf}} / P_{\mathrm{leaf}} \le 16, \\
+\mathrm{clamp}\!\left(\dfrac{16}{N_{\mathrm{leaf}} / P_{\mathrm{leaf}}},\; 0.25,\; 1.0\right), & N_{\mathrm{leaf}} / P_{\mathrm{leaf}} > 16
+\end{cases} \tag{H.44}
+$$
+
+Non-volatile wildfire ash returns combusted biomass phosphorus directly to `p_sol`, preserving exact land phosphorus closure.
+
+---
+
+## H.13 Hybrid `BOATSv2 × FEISTY` Fish Size Spectra, Metabolic $\mathrm{O}_2$ Index, & EEZ Fisheries (Theme A)
+
+Marine ecosystems couple primary production to upper trophic levels, hypoxic habitat loss, the fast biological carbon pump, and commercial fisheries. `src/aoba/marine_fish.py` (`enable_marine_fish`) resolves three functional guilds—forage pelagic, large pelagic, and demersal fish—across $N_m = 25$ logarithmically spaced body-mass bins spanning $0.01\,\mathrm{kg}$ to $100\,\mathrm{kg}$, uniting the continuous size-spectrum structure of `BOATSv2` (Carozza et al., 2016, 2017; Guiet et al., 2024) with the benthic–pelagic guild topology of `FEISTY` (Petrik et al., 2019, 2020).
+
+```mermaid
+flowchart LR
+    BGC["OceanBGCState\n(Plankton NPP, Fe, O2, Detritus)"]
+    SPEC["3-Guild x 25-Bin Fish Spectra\n(Forage | Large Pelagic | Demersal)"]
+    PHI["Metabolic O2 Index Phi\n(Warming + OMZ Compression)"]
+    PUMP["Fast Fecal-Pellet Pump\n(w = 200 m d-1, DIC/NH4/O2/Alk)"]
+    EEZ["200 nm Geodesic EEZ & High Seas\n(Fleet Effort, MSY Cap, Subsidies)"]
+    HESM["HESM Food Supply\n& Wastewater N Return"]
+
+    BGC --> SPEC
+    PHI --> SPEC
+    SPEC --> PUMP
+    PUMP --> BGC
+    SPEC --> EEZ
+    EEZ --> HESM
+```
+
+Each guild biomass density spectrum $f_k(m, t)$ obeys a McKendrick–von Foerster conservation equation discretized with unconditionally positive exponential upwind fluxes and closed bin-24 to bin-0 spawning renewal:
+
+$$
+\frac{\partial f_k}{\partial t} = -\frac{\partial (\gamma_k f_k)}{\partial m} + \frac{\gamma_k f_k}{m} - \Lambda_k f_k - h_k(m, t) \tag{H.45}
+$$
+
+where $\gamma_k$ is somatic growth rate, $\Lambda_k$ aggregates natural and predation mortality, and $h_k(m, t)$ is fishing harvest mortality.
+
+Allometric rates scale as $m^{b-1}$ ($b = 0.65$), while temperature scaling follows asymmetric van 't Hoff–Arrhenius energies in which mortality accelerates faster than growth ($E_m = 0.47\,\mathrm{eV} > E_g = 0.41\,\mathrm{eV}$; Carozza et al., 2017). Large pelagic predation on forage fish uses a log-normal predator–prey mass ratio (PPMR) kernel centered at $\beta = 5000$:
+
+$$
+f_T(T; E_a) = \exp\!\left[-\frac{E_a}{k_B}\left(\frac{1}{T} - \frac{1}{T_{\mathrm{ref}}}\right)\right], \qquad
+K_{\mathrm{PPMR}}(m_{\mathrm{pred}}, m_{\mathrm{prey}}) = \exp\!\left[-\frac{\left(\ln(m_{\mathrm{pred}}/m_{\mathrm{prey}}) - \ln \beta\right)^2}{2\sigma_{\ln}^2}\right] \tag{H.46}
+$$
+
+where $k_B$ is the Boltzmann constant, $T_{\mathrm{ref}} = 283.15\,\mathrm{K}$, and $\sigma_{\ln} = 1.50$.
+
+Aerobic habitat compression follows the Deutsch et al. (2015) Metabolic Index $\Phi$, computed from dissolved O<sub>2</sub> saturation and hydrostatic pressure fugacity:
+
+$$
+\Phi = A_o\,m^{-\epsilon}\,\frac{p_{\mathrm{O}_2}}{p_{\mathrm{O}_2,\mathrm{ref}}}\,\exp\!\left[\frac{E_o}{k_B}\left(\frac{1}{T} - \frac{1}{T_{\mathrm{ref}}}\right)\right], \qquad
+f_{\mathrm{O}_2}(\Phi) = \mathrm{clamp}\!\left(\frac{\Phi^2}{\Phi^2 + 1},\; 10^{-3},\; 1\right) \tag{H.47}
+$$
+
+with $A_o = 3.5$, $\epsilon = 0.22$, and $E_o = 0.45\,\mathrm{eV}$.
+
+Unassimilated gut intake (30%) and half of natural carcass mortality supply a fast-sinking fecal-pellet channel ($w_{\mathrm{pellet}} = 200\,\mathrm{m\,d^{-1}}$; Bianchi et al., 2021), closing dissolved DIC, NH<sub>4</sub><sup>+</sup>, O<sub>2</sub>, and alkalinity exactly. Map-free 200 nm ($370.4\,\mathrm{km}$) geodesic Exclusive Economic Zones (`EEZ`) partition coastal cells to nations while leaving the open ocean as High Seas commons (Galbraith et al., 2017; Guiet et al., 2024; Pinsky et al., 2018). Fleet effort density $E_k$ evolves exponentially with revenue-to-cost profit ratio, fishing subsidies $s_b$, and MSY effort caps ($F_{\mathrm{MSY}} \approx 0.6\,M$; Scherrer & Galbraith, 2020):
+
+$$
+F_k = q_k\,S(m)\,E_k, \qquad
+E_k(t + \Delta t) = E_k(t)\,\exp\!\left[\lambda_E\,\mathrm{clamp}\!\left(\frac{p_f\,C_k}{c_k(1 - s_b)\,E_k} - 1,\; -1,\; 4\right)\Delta t_{\mathrm{yr}}\right] \tag{H.48}
+$$
+
+where $q_k$ is catchability, $S(m)$ is logistic gear selectivity, $p_f$ is fish price, $C_k$ is catch, and $c_k$ scales with distance from coast and water depth.
+
+---
+
+## H.14 Deterministic Allometric Wild Fauna, Grazer–`SPITFIRE` Competition, & Endogenous Livestock (Theme B)
+
+Terrestrial vertebrate consumers alter savanna grass–tree balances, fire regimes, and atmospheric CH<sub>4</sub>. Rather than stochastic individual-based simulations that impede deterministic GPU execution (Harfoot et al., 2014), `src/aoba/terrestrial_fauna.py` (`enable_terrestrial_fauna`) tracks four Eulerian functional guilds—endotherm grazer ($150\,\mathrm{kg}$), endotherm browser ($250\,\mathrm{kg}$), endotherm carnivore ($60\,\mathrm{kg}$), and ectotherm consumer ($0.5\,\mathrm{kg}$)—with structural biomass $B_g$ and fat reserves $F_g$ (`Pachzelt et al., 2013, 2015`). In parallel, `src/aoba/socioecon.py: step_hesm_livestock` resolves income-driven national ruminant and monogastric livestock sectors (Wolf et al., 2017; Chang et al., 2021).
+
+```mermaid
+flowchart LR
+    VEG["Natural Vegetation & Litter\n(c_leaf, c_lit_fast)"]
+    WILD["4 Wild Fauna Guilds\n(MTE + Fat Depot + Predation)"]
+    FIRE["SPITFIRE Fuel Pool\n(Grazer-Fire Competition)"]
+    AG["Crop & Pasture Supply\n(HESM Agriculture)"]
+    LIVE["Ruminant & Monogastric Livestock\n(DMI C & N Closure)"]
+    GHG["TraceGasCycleState\n(Enteric/Manure CH4 & Soil N)"]
+
+    VEG --> WILD
+    WILD -->|"Fuel Removal"| FIRE
+    WILD -->|"Dung & Carcass"| VEG
+    AG --> LIVE
+    LIVE --> GHG
+```
+
+Wild-fauna basal metabolic demand follows the Metabolic Theory of Ecology (Brown et al., 2004), combining $M^{-1/4}$ mass-specific scaling with Scholander–Irving cold thermoregulation for endotherms and Arrhenius sensitivity for ectotherms:
+
+$$
+\mathrm{BMR}_g(T) =
+\begin{cases}
+i_{0,\mathrm{endo}}\,M_g^{-1/4}\left[1 + 0.015\,\mathrm{clamp}(T_{\mathrm{tn}} - T,\; 0,\; 45)\right], & \text{endotherm}, \\
+i_{0,\mathrm{ecto}}\,M_g^{-1/4}\,\exp\!\left[\dfrac{E}{k_B}\left(\dfrac{1}{T_{\mathrm{ref}}} - \dfrac{1}{T}\right)\right], & \text{ectotherm}
+\end{cases} \tag{H.49}
+$$
+
+where $T_{\mathrm{tn}} = 288.15\,\mathrm{K}$, $T_{\mathrm{ref}} = 293.15\,\mathrm{K}$, and $E = 0.65\,\mathrm{eV}$.
+
+Foraging intake uses Holling Type-II saturation with exact exponential pool depletion so herbivory and carnivore predation never drive prey or fuel pools negative. Removing herbaceous foliage and fast surface litter suppresses `SPITFIRE` fire fuel loads, reproducing the savanna crossover between grazer-dominated and fire-dominated pyromes (Archibald & Hempson, 2016; Pachzelt et al., 2015). Surplus assimilated carbon charges the Illius–O'Connor fat depot ($F_g \le 0.25\,B_g$), whereas energy deficits deplete fat and trigger starvation mortality:
+
+$$
+C_{\mathrm{raw},g} = B_g\,I_{\max,g}\,\frac{R}{R + K_R}, \qquad
+\Delta R = R\left[1 - \exp\!\left(-\frac{C_{\mathrm{raw}}\,\Delta t}{R}\right)\right], \qquad
+\mu_{\mathrm{starv},g} = \mu_{\max}\left(1 - \frac{F_g}{0.25\,B_g}\right) \tag{H.50}
+$$
+
+where $R$ is available grass, browse, litter, or prey biomass and $K_R$ is the half-saturation density.
+
+In the socioeconomic livestock module, animal-protein demand rises with national per-capita income while R&D improves feed-conversion efficiency (FCE; Chang et al., 2021). Every kilogram of dry matter intake (DMI) carbon is strictly partitioned across animal product, aerobic respiration CO<sub>2</sub>, enteric and manure CH<sub>4</sub> (scaled by abatement $a_b$), and manure carbon returned to soil (Wolf et al., 2017):
+
+$$
+\begin{aligned}
+F_{\mathrm{DMI,C}} &= F_{\mathrm{prod,C}} + F_{\mathrm{resp,CO}_2} + F_{\mathrm{ent,CH}_4} + F_{\mathrm{man,CH}_4} + F_{\mathrm{man\to soil,C}}, \\
+F_{\mathrm{DMI,N}} &= F_{\mathrm{prod,N}} + F_{\mathrm{man\to soil,N}}, \qquad
+E_{\mathrm{CH}_4} = \left(F_{\mathrm{ent,CH}_4} + F_{\mathrm{man,CH}_4}\right)\frac{M_{\mathrm{CH}_4}}{M_{\mathrm{C}}}
+\end{aligned} \tag{H.51}
+$$
+
+where abatement redirects avoided methane carbon directly into respiratory CO<sub>2</sub>, preserving exact global C and N mass balance while feeding `TraceGasCycleState`.
+
+---
+
+## H.15 `PICO` Sub-Ice-Shelf Cavities, 10-Class Icebergs, & `MAM4` Modal Aerosols (Themes E.2 & E.3)
+
+Polar ocean stratification and cloud–aerosol radiative feedbacks depend on unresolved ice-shelf cavity circulation, offshore iceberg meltwater transport, and internally mixed aerosol aging. Under `enable_pico_icebergs`, `src/aoba/icesheet.py` couples floating ice shelves to the 5-box `PICO` overturning cavity model (Reese et al., 2018), and `src/aoba/icebergs.py` advects calving fluxes across ten tabular iceberg size classes (Martin & Adcroft, 2010). Under `enable_mam4_aerosols`, `src/aoba/aerosols.py` replaces externally mixed mass aerosols with four lognormal modes predicting both number and internal species masses (Liu et al., 2012, 2016).
+
+```mermaid
+flowchart LR
+    OCN["Bottom Ocean (T0, S0)"]
+    PICO["PICO 5-Box Cavity\n(Box 1 Grounding -> Box 5 Front)"]
+    CALV["SIA Calving Flux\n(10 Size Classes)"]
+    BERG["Drifting Icebergs\n(Coriolis + Drag + Wave + Melt)"]
+    MAM["MAM4 Modal Aerosols\n(Accum | Aitken | Coarse | Primary C)"]
+    CLD["CCN / INP & Radiation\n(Microphysics & Surface Albedo)"]
+
+    OCN --> PICO
+    PICO -->|"Basal Melt & -L_f M"| OCN
+    CALV --> BERG
+    BERG -->|"Freshwater & Heat"| OCN
+    MAM -->|"8-Monolayer Aging"| CLD
+```
+
+In each cavity basin, grounding-line buoyancy overturning transport $q = C\,\max(0, \rho_0 - \rho_1)$ ($C = 10^6\,\mathrm{m^6\,s^{-1}\,kg^{-1}}$) solves an exact cancellation-free quadratic balanced against the pressure-dependent seawater freezing point (Reese et al., 2018):
+
+$$
+T_f(S_k, p_k) = a\,S_k + b - c\,p_k, \qquad
+q = \frac{2\,c_q}{b_q + \sqrt{b_q^2 + 4\,c_q}}, \qquad
+q_{\mathrm{eff}} = \max\!\left(q,\; 0.015\,\gamma_T^*\,A_1\right) \tag{H.52}
+$$
+
+where $a = -0.0572\,^\circ\mathrm{C\,PSU^{-1}}$, $b = 0.0788\,^\circ\mathrm{C}$, $c = 7.77 \times 10^{-8}\,\mathrm{K\,Pa^{-1}}$, $\gamma_T^* = 2.0 \times 10^{-5}\,\mathrm{m\,s^{-1}}$, $A_1$ is Box-1 area, and the background tidal term allows refreezing in supercooled cavities.
+
+Advancing sequentially from the grounding line (Box 1) to the calving front (Box 5), each cavity box exchanges sensible and latent heat with the ice base:
+
+$$
+m_k = \frac{\rho_0\,c_{p,\mathrm{sw}}}{L_f}\,\gamma_T^*\,\frac{q_{\mathrm{eff}}}{q_{\mathrm{eff}} + \gamma_T^*\,A_k\,x_k}\left(T_{k-1} - T_f(S_{k-1}, p_k)\right), \qquad
+Q_{\mathrm{ocn},k} = -L_f\,m_k \tag{H.53}
+$$
+
+where $x_k = 1 - a S_{k-1} / (L_f / c_{p,\mathrm{sw}})$ and $m_k$ is basal melt mass flux [kg m$^{-2}$ s$^{-1}$] (negative for refreezing).
+
+Calved ice is partitioned into ten tabular size classes (`60 m` to `2200 m` length; Martin & Adcroft, 2010). Each class velocity $(v_x, v_y)$ solves an exact semi-implicit $2 \times 2$ Coriolis plus linearized ocean/air/sea-ice drag system forced by wave radiation stress $(a_{wx}, a_{wy})$:
+
+$$
+\left(\begin{array}{cc}
+1 + \Delta t\sum\lambda & -f\,\Delta t \\
+f\,\Delta t & 1 + \Delta t\sum\lambda
+\end{array}\right)
+\left(\begin{array}{c} v_x \\ v_y \end{array}\right)
+=
+\left(\begin{array}{c}
+v_x^{\mathrm{prev}} + \Delta t\left(\sum\lambda u_x + a_{wx} - f u_{\mathrm{ocn},y}\right) \\
+v_y^{\mathrm{prev}} + \Delta t\left(\sum\lambda u_y + a_{wy} + f u_{\mathrm{ocn},x}\right)
+\end{array}\right) \tag{H.54}
+$$
+
+followed by CFL-limited upwind Voronoi edge advection and exact exponential basal turbulent, buoyant sidewall, and wave-erosion melt.
+
+In `MAM4`, hydrophobic primary carbon (`BC` and `POA`, Mode 3, $\sigma_g = 1.8$) ages into hydrophilic accumulation mode (Mode 0) once condensed sulfate and SOA coating reaches $N_{\mathrm{crit}} = 8$ monolayers of thickness $h_m = 4.76 \times 10^{-10}\,\mathrm{m}$ (Liu et al., 2016):
+
+$$
+u_{\mathrm{sh}} = \frac{2\,N_{\mathrm{crit}}\,h_m}{d_{p,3}}, \qquad
+r_{v,\mathrm{crit}} = u_{\mathrm{sh}}\left[3 + u_{\mathrm{sh}}(3 + u_{\mathrm{sh}})\right], \qquad
+k_{\mathrm{age}} = \frac{1}{\tau_{\mathrm{slow}}} + \frac{1}{\tau_{\mathrm{fast}}}\,\mathrm{clamp}\!\left(\frac{V_{\mathrm{coat}}}{r_{v,\mathrm{crit}}\,V_{\mathrm{core}}},\; 0,\; 1\right) \tag{H.55}
+$$
+
+with $\tau_{\mathrm{fast}} = 6\,\mathrm{h}$ and $\tau_{\mathrm{slow}} = 5\,\mathrm{d}$.
+
+Gas-phase H<sub>2</sub>SO<sub>4</sub> partitions between Fuchs–Sutugin condensation across modes and binary H<sub>2</sub>SO<sub>4</sub>–H<sub>2</sub>O nucleation into Aitken mode (Mode 1), coupled with Brownian coagulation and implicit Stokes–Cunningham gravitational settling (Liu et al., 2012):
+
+$$
+k_{\mathrm{cond},m} = 2\pi\,D_v\,\rho\,N_m\,d_{g,m}\,\exp\!\left(\frac{1}{2}\ln^2\sigma_{g,m}\right)\,\beta_{\mathrm{FS}}(Kn_m), \qquad
+v_{\mathrm{set},m} = \frac{\rho_{\mathrm{eff},m}\,d_{\mathrm{set},m}^2\,g\,C_c(Kn_m)}{18\,\mu_{\mathrm{air}}} \tag{H.56}
+$$
+
+where $D_v$ is H<sub>2</sub>SO<sub>4</sub> diffusivity, $\beta_{\mathrm{FS}}$ is the Fuchs–Sutugin transition factor, and $C_c$ is the Cunningham slip correction.
+
+---
+
+## H.16 Deep Groundwater Aquifers, Environmental Flow Limits, Hanasaki Dams, & Munia Typology (Theme C)
+
+Surface river routing alone masks unsustainable aquifer mining, ecological stream drying, and upstream dam regulation across international borders. Under `enable_deep_groundwater_dams`, `src/aoba/river_routing.py` separates subsurface water into baseflow-coupled renewable groundwater ($W_{\mathrm{gw,ren}}$) and isolated fossil aquifers ($W_{\mathrm{gw,nonren}}$; Hanasaki et al., 2018), partitions irrigation, industrial, and municipal withdrawals into consumptive evapotranspiration versus return flows (Wada et al., 2014), enforces environmental-flow limits (de Graaf et al., 2019), applies purpose-specific dam release rules (Hanasaki et al., 2006), and diagnoses transboundary river scarcity regimes (Munia et al., 2018).
+
+```mermaid
+flowchart LR
+    DEM["Sectoral Demand\n(Irrig | Ind | Mun)"]
+    HIER["Supply Hierarchy\n(River -> Dam -> Ren GW -> Fossil GW)"]
+    BF["de Graaf Baseflow\n(Q_bf = 0 below W_crit)"]
+    RES["Hanasaki Reservoir Rule\n(Irrig vs. Hydro Release)"]
+    MUN["Munia Transboundary Typology\n(NNN / SNN / SNS / SSS)"]
+    HESM["HESM Pumping Cost\n& Hydro Capacity Factor"]
+
+    DEM --> HIER
+    HIER -->|"Return Flow"| RES
+    HIER --> BF
+    BF --> HESM
+    RES --> HESM
+    RES --> MUN
+```
+
+Total actual withdrawal follows a strict supply hierarchy (river storage $\to$ reservoir $\to$ renewable groundwater $\to$ fossil groundwater), returning non-consumptive flows to the river channel while conserving total freshwater mass:
+
+$$
+W_{\mathrm{act}} = W_{\mathrm{riv}} + W_{\mathrm{res}} + W_{\mathrm{ren}} + W_{\mathrm{nonren}}, \qquad
+E_{\mathrm{cons}} = f_{\mathrm{cons}}\,W_{\mathrm{act}}, \qquad
+R_{\mathrm{ret}} = (1 - f_{\mathrm{cons}})\,W_{\mathrm{act}} \tag{H.57}
+$$
+
+where $f_{\mathrm{cons}}$ is the demand-weighted consumptive fraction across irrigation, industrial cooling, and municipal sectors (Wada et al., 2014).
+
+When aquifer storage drops to the environmental-flow threshold $W_{\mathrm{crit,stream}}$, stream baseflow ceases (de Graaf et al., 2019) and electrical pumping costs rise quadratically with drawdown:
+
+$$
+Q_{\mathrm{bf}} = \frac{\max(W_{\mathrm{gw,ren}} - W_{\mathrm{crit,stream}},\, 0)}{\Delta t}\left[1 - \exp(-k_{\mathrm{bf}}\,\Delta t)\right], \qquad
+\chi_{\mathrm{pump}} = \mathrm{clamp}\!\left(1 + \alpha_p\,\left(\frac{W_{\mathrm{init}} - W_{\mathrm{gw,ren}}}{W_{\mathrm{init}}}\right)^2,\; 1,\; \chi_{\max}\right) \tag{H.58}
+$$
+
+where $k_{\mathrm{bf}}$ is the aquifer drainage coefficient and $\chi_{\mathrm{pump}}$ scales pumping energy demand.
+
+On regulated Voronoi river nodes, monthly reservoir target release blends the storage-adjusted rule $R_{\mathrm{reg}}$ (depending on capacity ratio $c_i = C_{\mathrm{res},i} / I_{\mathrm{ann},i}$ and fill coefficient $k_r$) with instantaneous inflow $I_{\mathrm{inst}}$, driving head-adjusted hydropower capacity factors (Hanasaki et al., 2006):
+
+$$
+w_{\mathrm{reg}} = \mathrm{clamp}\!\left(\frac{c_i}{0.5},\; 0,\; 1\right)^2, \qquad
+R_{\mathrm{target}} = w_{\mathrm{reg}}\,k_r\,R'_{\mathrm{purp}} + (1 - w_{\mathrm{reg}})\,I_{\mathrm{inst}}, \qquad
+\eta_{\mathrm{hydro,dam}} = \mathrm{clamp}\!\left(\frac{R_{\mathrm{rel}}}{Q_{\mathrm{ann}}}\,f_{\mathrm{fill}}^{\gamma_h},\; \eta_{\min},\; 1\right) \tag{H.59}
+$$
+
+where $R'_{\mathrm{purp}}$ equals $Q_{\mathrm{ann}}$ for hydropower/flood dams and $0.5\,Q_{\mathrm{ann}} + 0.5\,D_{\mathrm{irr}}$ for irrigation dams.
+
+Along the acyclic river graph, cross-border edges (`nation_id[u] != nation_id[v]`) evaluate natural versus residual availability after upstream consumption to classify nations into the Munia et al. (2018) `NNN` (no stress), `SNN` (upstream-induced), `SNS` (locally stressed with $>10\%$ upstream depletion), and `SSS` (severely stressed, $S_{\mathrm{tot}} \ge 0.80$) typology:
+
+$$
+S_{\mathrm{loc}} = \frac{D}{R_{\mathrm{loc}} + Q_{\mathrm{up,nat}}}, \qquad
+S_{\mathrm{tot}} = \frac{D}{R_{\mathrm{loc}} + Q_{\mathrm{up,rem}}}, \qquad
+\delta_{\mathrm{up}} = \frac{\max(Q_{\mathrm{up,nat}} - Q_{\mathrm{up,rem}},\, 0)}{R_{\mathrm{loc}} + Q_{\mathrm{up,nat}}} \tag{H.60}
+$$
+
+where $D$ is local demand, $R_{\mathrm{loc}}$ is local runoff, $Q_{\mathrm{up,nat}}$ is natural upstream inflow, and $Q_{\mathrm{up,rem}}$ is residual upstream inflow.
+
+---
+
+## H.17 Four-Sector `Eaton–Kortum` Gravity Trade, Critical Minerals, & Resource Diplomacy (Theme D)
+
+Regional droughts, fishery collapses, and clean-energy buildouts propagate globally through trade networks and critical-material supply chains. `src/aoba/socioecon.py` couples an $\mathcal{O}(K^2)$ four-sector Ricardian structural gravity solver ($s \in \{\mathrm{food}, \mathrm{fossil\_fuels}, \mathrm{clean\_ind}, \mathrm{crit\_minerals}\}$; Eaton & Kortum, 2002; Anderson & van Wincoop, 2003; Janssens et al., 2020) to stoichiometric reserve, urban-mine stock, and recycling dynamics for five critical minerals (`Cu`, `Li`, `Ni`, `Co`, `REE`; Shi et al., 2025), linked to extended policy levers in `src/aoba/llm_governance.py`.
+
+```mermaid
+flowchart LR
+    PROD["Sectoral Productivity T_i^(s)\n& Costs c_i^(s) (Crop, Fish, Energy)"]
+    EK["Eaton-Kortum Gravity Core\n4 Sectors x K x K Pairs"]
+    MR["Anderson-van Wincoop\nMultilateral Resistance"]
+    MIN["5 Critical Minerals\n(Cu, Li, Ni, Co, REE Reserves & Recycling)"]
+    GOV["Gemma 4 Cabinets & Summits\n(Export Bans, MSY, Water Share, Recycling)"]
+
+    PROD --> EK
+    EK --> MR
+    MR -->|"Food Price & Trade"| GOV
+    MR -->|"Mineral Trade pi_ni"| MIN
+    MIN -->|"Scarcity Cost Premium"| GOV
+    GOV -->|"Tariffs, Bans, Investments"| EK
+```
+
+For each sector $s$ with trade elasticity $\theta_s \in \{4.0, 6.0, 4.5, 3.5\}$, iceberg distance cost $d_{ni}^{(s)} = 1 + a_s (D_{ni} / 5000\,\mathrm{km})$, and bilateral ad-valorem tariff wedge $\tau_{ni}^{(s)}$ (combining tariffs, `CBAM`, and food export bans; Janssens et al., 2020), bilateral expenditure shares and consumer price indices follow Eaton & Kortum (2002):
+
+$$
+\pi_{ni}^{(s)} = \frac{T_i^{(s)}\,\left[c_i^{(s)}\,d_{ni}^{(s)}\,(1 + \tau_{ni}^{(s)})\right]^{-\theta_s}}{\sum_{m=1}^{K} T_m^{(s)}\,\left[c_m^{(s)}\,d_{nm}^{(s)}\,(1 + \tau_{nm}^{(s)})\right]^{-\theta_s}}, \qquad
+P_n^{(s)} = \left(\sum_{m=1}^{K} T_m^{(s)}\,\left[c_m^{(s)}\,d_{nm}^{(s)}\,(1 + \tau_{nm}^{(s)})\right]^{-\theta_s}\right)^{-1/\theta_s} \tag{H.61}
+$$
+
+with exact row-sum closure $\sum_{i=1}^K \pi_{ni}^{(s)} = 1$ maintained in `float64` log space.
+
+Inward ($P_n$) and outward ($\Pi_i$) multilateral resistance indices are updated by fixed-point iteration with geometric-mean gauge normalization to account for third-country barrier shifts (Anderson & van Wincoop, 2003):
+
+$$
+P_n = \left[\sum_{m=1}^{K} y_m\,\left(w_{nm}\,\Pi_m\right)^{-\theta_s}\right]^{-1/\theta_s}, \qquad
+\Pi_i = \left[\sum_{n=1}^{K} y_n\,\left(w_{ni}\,P_n\right)^{-\theta_s}\right]^{-1/\theta_s}, \qquad
+w_{ni} = d_{ni}^{(s)}(1 + \tau_{ni}^{(s)}) \tag{H.62}
+$$
+
+where $y_m$ denotes normalized sectoral output shares.
+
+New energy-capacity additions $\Delta K_{b,g}$ impose stoichiometric demand for `Cu`, `Li`, `Ni`, `Co`, and `REE` (Shi et al., 2025). End-of-life asset retirement supplies recycled scrap at rate $\rho_{b}$ while conserving total global mineral mass across geological reserves $R_{b,m}$, in-use urban-mine stocks $S_{b,m}$, and retired waste $W_m$:
+
+$$
+\begin{aligned}
+D_{b,m} &= \sum_{g=1}^{6} \mu_{g,m}\,\max(\Delta K_{b,g},\, 0), \qquad
+\sum_{b=1}^{K}\left(R_{b,m} + S_{b,m}\right) + W_m = M_{0,m}, \\
+\psi_{\mathrm{scarc},b} &= 1 + \mathrm{clamp}\!\left(\bar{r}_{\mathrm{prem}} + 1.8\,\max_m \frac{D_{b,m}^{\mathrm{unmet}}}{D_{b,m}} + 0.35\,\bar{\phi}_{\mathrm{tight}},\; 0,\; 4.0\right)
+\end{aligned} \tag{H.63}
+$$
+
+where $\mu_{g,m}$ is mineral intensity [Mt (EJ yr$^{-1}$)$^{-1}$] and $\psi_{\mathrm{scarc},b}$ multiplies capital costs above baseline Wright learning curves when mines tighten.
+
+Layer-2 cabinets (`src/aoba/llm_governance.py`) govern these coupled systems via bounded domestic and multilateral policy levers projected through $\Pi_{\mathcal{U}}$: fishery MSY regulation strength, fishery subsidies, livestock methane abatement, food export ban rates, mineral recycling investment, transboundary river release shares, and weighted high-seas moratorium voting (quorum $W_{\mathrm{quorum}} = 0.55$):
+
+$$
+u_b^{\mathrm{res}} = \Pi_{\mathcal{U}}\!\left(r_{\mathrm{MSY},b},\; s_{\mathrm{fish},b},\; a_{\mathrm{CH}_4,b},\; \beta_{\mathrm{ban},b},\; r_{\mathrm{recyc},b},\; \sigma_{\mathrm{water},b},\; v_{\mathrm{HS},b}\right) \tag{H.64}
+$$
+
+Read-only observatory tools (`inspect_fisheries_and_marine_stocks`, `inspect_livestock_and_feed_balance`, `inspect_groundwater_and_transboundary_rivers`, `inspect_bilateral_trade_and_supply_chains`, `query_urban_heat_and_flood_risk`) allow cabinets to diagnose stock migration, feed deficits, upstream river depletion, mineral bottlenecks, and urban heat/flood exposure strictly from internal AOBA time series.
+
+### H.13 Endogenous Urbanization, 5-Component Simplex & Urban Policy Levers
+
+When `enable_hesm_urban = true` (`src/aoba/socioecon.py`), each land cell tracks an endogenous urban fraction $f_{\mathrm{urban}}$ scaling with population density $\rho_{\mathrm{pop}}$, GDP per capita $y_{\mathrm{pc}}$, and compact-zoning policy $z_{\mathrm{comp},b} \in [0, 1]$ (Bettencourt, 2013; Gao & O'Neill, 2020), evolving with asymmetric hysteresis ($\tau_{\mathrm{grow}} = 10\ \mathrm{yr}$, $\tau_{\mathrm{shrink}} = 80\ \mathrm{yr}$) via exact exponential relaxation:
+
+$$
+\begin{aligned}
+f_{\mathrm{urban},i}^{\star} &= \operatorname{clamp}\!\left(0.0012\,\rho_{\mathrm{pop},i}^{0.72}\left(\frac{y_{\mathrm{pc},i}}{5000}\right)^{0.18}(1 - 0.35 z_{\mathrm{comp},b}),\ 0,\ 0.85\right), \\
+f_{\mathrm{urban},i}^{n+1} &= f_{\mathrm{urban},i}^n + \bigl(f_{\mathrm{urban},i}^{\star} - f_{\mathrm{urban},i}^n\bigr)\bigl(1 - e^{-\Delta t_y / \tau_{\mathrm{urb}}}\bigr)
+\end{aligned} \tag{H.65}
+$$
+
+Cell land cover is projected onto the Rank-1 urban-priority 5-component simplex so peri-urban expansion displaces cropland and pasture before natural EEO ecosystems:
+
+$$
+f_{\mathrm{urban},i} + f_{\mathrm{crop},i} + f_{\mathrm{pasture},i} + f_{\mathrm{nat},i} + f_{\mathrm{lake},i} = 1, \qquad 0 \le f_{\mathrm{irrig},i} \le f_{\mathrm{crop},i} \tag{H.66}
+$$
+
+National cabinets govern urban form and building mitigation through three additional `[0, 1]` policy levers projected by $\Pi_{\mathcal{U}}$: compact zoning $z_{\mathrm{comp},b}$, cool-roof adoption $f_{\mathrm{cr},b}$, and mass-timber construction mandate $m_{\mathrm{timb},b}$ (routing cleared urban woody carbon/nitrogen into the 50-year building-timber pool):
+
+$$
+u_b^{\mathrm{urb}} = \Pi_{\mathcal{U}}\!\left(z_{\mathrm{comp},b},\; f_{\mathrm{cr},b},\; m_{\mathrm{timb},b}\right) \tag{H.67}
+$$
