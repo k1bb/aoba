@@ -369,13 +369,12 @@ def test_ac_2dx_deconv_hyper6_and_monotone_qn_filter() -> None:
         vgrid_c = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=78000.0, tau_sponge_min=3600.0, device="cpu", dtype=torch.float32)
         vgrid_g = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=78000.0, tau_sponge_min=3600.0, device=dev, dtype=torch.float32)
         wl_c = _compute_sponge_lid_weight(vgrid_c, torch.float32, torch.device("cpu"))
-        assert float(wl_c[vgrid_c.zeta_c < 0.70 * 90000.0].abs().max().item()) == 0.0
-        assert float(wl_c[vgrid_c.zeta_c > 0.75 * 90000.0].max().item()) > 0.50
+        assert float(wl_c[vgrid_c.zeta_c <= 30000.0].abs().max().item()) == 0.0
+        assert float(wl_c[vgrid_c.zeta_c >= 45000.0].min().item()) > 0.95
 
         vgrid_lo = build_vertical_grid(nz=16, z_top=28000.0, dz_min=300.0, z_sponge_base=21000.0, tau_sponge_min=600.0, device="cpu", dtype=torch.float32)
         wl_lo = _compute_sponge_lid_weight(vgrid_lo, torch.float32, torch.device("cpu"))
-        assert float(wl_lo[vgrid_lo.zeta_w[1:] <= 21000.0].abs().max().item()) == 0.0
-        assert float(wl_lo.abs().max().item()) < 0.02
+        assert float(wl_lo.abs().max().item()) == 0.0
 
         mesh_p_c = build_planar_diamond_scvt_mesh(nx=16, ny=16, glevel=8, surface_mode="ocean", device="cpu", dtype=torch.float32)
         mesh_p_g = mesh_p_c.to(dev, dtype=torch.float32)

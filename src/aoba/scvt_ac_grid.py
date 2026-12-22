@@ -641,13 +641,13 @@ def _compute_sponge_lid_weight(
     device: torch.device,
     dt: float = 720.0,
 ) -> torch.Tensor:
-    """Compute dimensionless timestep-aware asymmetric sponge-lid weight `w_lid [nz]` for Eq. (8.7a).
+    """Compute dimensionless upper-atmosphere `ker(R_exact)` stabilization weight `w_lid [nz]` (Eq. 8.7a).
 
-    Equals 0 identically wherever `0.5 * (sw_dn + sw_up) <= 1.25 * sponge_c` (entire
-    troposphere and stratosphere below `0.72 * z_top` on 90 km high-top grids and all
-    levels of symmetric low-top grids), saturating smoothly via `0.98 * (1 - exp(-2 * dt * gamma_asym))`
-    inside the Klemp (2008) vertical-velocity sponge where vertical damping suppresses
-    acoustic-gravity compensation of `ker(R_exact)` horizontal pressure-gradient modes.
+    Equals 0 identically throughout the troposphere (`z <= 30 km`) on high-top grids and at
+    all levels of symmetric low-top grids (`z_top <= 32 km`). On high-top domains (`z_top > 32 km`),
+    takes the maximum of the asymmetric vertical-sponge rate saturation `w_sp` and a smooth
+    middle-atmosphere rarefaction ramp `w_hi` rising quadratically from 0 at 30 km to 0.98 at 45 km
+    to suppress `1/sqrt(rho)` amplification of `ker(R_exact)` modes on spherical pentagons.
     """
     sw_int = vgrid.sponge_w[1:-1].to(device=device, dtype=dtype)
     sc = vgrid.sponge_c.to(device=device, dtype=dtype)
@@ -662,11 +662,17 @@ def _compute_sponge_lid_weight(
     sp_asym = torch.clamp(sp_wk - 1.25 * torch.maximum(sc, sc_up), min=0.0)
     dt_eff = max(float(dt), 1.0)
     beta_asym = 2.0 * dt_eff * sp_asym
-    return torch.where(
+    w_sp = torch.where(
         sp_asym > 0.0,
         0.98 * (-torch.expm1(-beta_asym)),
         torch.zeros_like(sp_asym),
-    ).contiguous()
+    )
+    if float(vgrid.z_top) > 32000.0:
+        z_c = vgrid.zeta_c.to(device=device, dtype=dtype)
+        xi_hi = torch.clamp((z_c - 30000.0) / 15000.0, min=0.0, max=1.0)
+        w_hi = 0.98 * xi_hi * xi_hi
+        return torch.maximum(w_sp, w_hi).contiguous()
+    return w_sp.contiguous()
 
 
 # ---------------------------------------------------------------------------

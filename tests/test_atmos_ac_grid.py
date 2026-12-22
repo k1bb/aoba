@@ -450,10 +450,16 @@ def test_ac_high_top_pentagon_sponge_lid_stability() -> None:
         nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=78000.0, tau_sponge_min=3600.0, device=dev, dtype=torch.float32
     )
     wl_720 = _compute_sponge_lid_weight(vgrid, torch.float32, dev, dt=720.0)
-    wl_60 = _compute_sponge_lid_weight(vgrid, torch.float32, dev, dt=60.0)
-    assert float(wl_720[vgrid.zeta_c < 0.70 * 90000.0].abs().max().item()) == 0.0
-    assert float(wl_720[vgrid.zeta_c > 0.75 * 90000.0].min().item()) > 0.94
-    assert float(wl_720[58].item()) > float(wl_60[58].item())
+    assert float(wl_720[vgrid.zeta_c <= 30000.0].abs().max().item()) == 0.0
+    assert float(wl_720[vgrid.zeta_c >= 45000.0].min().item()) > 0.97
+
+    # Verify dt-scaling of w_sp on a 36 km high-top domain inside its asymmetric sponge layer
+    vgrid_mid = build_vertical_grid(
+        nz=32, z_top=36000.0, dz_min=150.0, z_sponge_base=28000.0, tau_sponge_min=600.0, device=dev, dtype=torch.float32
+    )
+    wl_mid_720 = _compute_sponge_lid_weight(vgrid_mid, torch.float32, dev, dt=720.0)
+    wl_mid_60 = _compute_sponge_lid_weight(vgrid_mid, torch.float32, dev, dt=60.0)
+    assert float(wl_mid_720[28].item()) > float(wl_mid_60[28].item())
 
     # Verify symmetric low-top sponge stays strictly zero
     vgrid_lo = build_vertical_grid(
