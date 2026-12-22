@@ -150,7 +150,7 @@ class AOBAConfig:
     """Configuration for a global 1:1 Superparameterized AOBA simulation."""
 
     glevel: int = 6                          # SCVT mesh level (default 6 -> 40962 cells; 5 -> 10242; 4 -> 2562)
-    domain_mode: str = "global"              # "global" (icosahedral SCVT sphere) or "planar_hex" (SP-RM / plane-AOBA doubly-periodic regular hexagon)
+    domain_mode: str = "global"              # "global" (icosahedral SCVT sphere) or "planar_hex" (OSSP-RM doubly-periodic regular hexagon)
     planar_nx: int = 32                      # Hexagonal cell count along axis 1 when domain_mode="planar_hex"
     planar_ny: int = 32                      # Hexagonal cell count along axis 2 when domain_mode="planar_hex"
     planar_dx: float = 0.0                   # Hexagon spacing [m] when domain_mode="planar_hex" (<=0: auto-matched to glevel mean cell area)

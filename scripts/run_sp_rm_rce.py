@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a planar hexagonal Voronoi SP-RM (`plane-AOBA`) RCEMIP experiment with pinned 3D CRM landmarks."""
+"""Run a planar hexagonal Voronoi OSSP-RM RCE experiment with pinned 3D CRM landmarks."""
 
 from __future__ import annotations
 
@@ -203,7 +203,7 @@ def _write_zarr(out_zarr: Path, records: dict[str, list], mesh, pinned_ids: list
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run planar hexagonal Voronoi SP-RM RCEMIP experiment.")
+    parser = argparse.ArgumentParser(description="Run planar hexagonal Voronoi OSSP-RM RCE experiment.")
     parser.add_argument("--config", type=str, default=str(Path(__file__).resolve().parents[1] / "config" / "presets" / "sp_rm_rce_32x32.toml"))
     parser.add_argument("--days", type=float, default=100.0)
     parser.add_argument("--out-dir", type=str, default=str(get_output_dir("sp_rm_32x32_100d")))
@@ -279,11 +279,11 @@ def main() -> None:
             if ckpt.get("pool_slot_strat"):
                 pool_init.slot_is_strat_cpu = list(ckpt["pool_slot_strat"])
         records = ckpt["records"]
-        print(f"Resumed SP-RM at step {start_step}/{n_steps} (day {start_step * dt / 86400.0:.2f})", flush=True)
+        print(f"Resumed OSSP-RM at step {start_step}/{n_steps} (day {start_step * dt / 86400.0:.2f})", flush=True)
 
     dx_km = float(mesh.planar_dx_m) * 1.0e-3
     print(
-        f"Starting AOBA SP-RM ({dev}): {cfg.planar_nx}x{cfg.planar_ny}={mesh.n_cells} hexagons "
+        f"Starting AOBA OSSP-RM ({dev}): {cfg.planar_nx}x{cfg.planar_ny}={mesh.n_cells} hexagons "
         f"(dx_host={dx_km:.2f} km, W={cfg.planar_nx*dx_km:.1f} km), "
         f"CRM={cfg.crm_ny}x{cfg.crm_nx} (dx={cfg.crm_dx:.0f} m), nz={cfg.nz} (z_top={cfg.z_top:.1f} m), "
         f"OSSP={cfg.enable_crm_self_distill} (stride={cfg.crm_distill_stride}, pinned={pinned_ids}), "
@@ -339,7 +339,7 @@ def main() -> None:
             shf_v = float(shf_c.mean().item()) if isinstance(shf_c, torch.Tensor) else 0.0
 
             if not (math.isfinite(hpw_m) and math.isfinite(olr_v) and math.isfinite(float(cpw.mean()))):
-                raise RuntimeError(f"Non-finite SP-RM state at day={t_day:.3f}: hpw={hpw_m}, olr={olr_v}")
+                raise RuntimeError(f"Non-finite OSSP-RM state at day={t_day:.3f}: hpw={hpw_m}, olr={olr_v}")
 
             records["time"].append(t_day)
             records["host_pw_mm"].append(hpw)

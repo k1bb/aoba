@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit and integration tests for doubly-periodic planar hexagonal Voronoi SP-RM (`plane-AOBA`)."""
+"""Unit and integration tests for doubly-periodic planar hexagonal Voronoi OSSP-RM."""
 
 from __future__ import annotations
 
@@ -214,7 +214,7 @@ def test_planar_sp_rm_coupled_ossp_pinned_and_explicit() -> None:
         assert 36 in t_idx.tolist() and 12 in t_idx.tolist()
         assert t_idx.numel() + s_idx.numel() == 64
 
-    # 2. Explicit SP-RM mode (no OSSP)
+    # 2. Explicit OSSP-RM mode (no OSSP distillation)
     cfg_exp = AOBAConfig(**{**cfg_ossp.__dict__, "enable_crm_self_distill": False, "enable_rad_self_distill": False, "crm_sfc_tiles": 0, "planar_nx": 4, "planar_ny": 4})
     m_exp = init_aoba_model(cfg_exp, device="cpu")
     for _ in range(2):

@@ -11,8 +11,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
     "domain_mode": {
-        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (SP-RM / plane-AOBA: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
-        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (SP-RM / plane-AOBA doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
+        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (OSSP-RM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
+        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (OSSP-RM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
     },
     "planar_nx": {
         "ja": "domain_mode='planar_hex' 時の x 軸方向六角形セル数 [-]（既定 32）。planar_nx == planar_ny で等方正六角形領域となる。",
@@ -27,8 +27,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Hexagon center-to-center spacing dx_host [m] when domain_mode='planar_hex'. When 0.0 (default), automatically matched to the global SCVT cell area of glevel (~119,910 m at glevel=6).",
     },
     "planar_lat_deg": {
-        "ja": "domain_mode='planar_hex' 時の f 平面緯度 [deg]（既定 0.0°: 赤道無コリオリ RCEMIP 条件）。",
-        "en": "Constant f-plane latitude [deg] when domain_mode='planar_hex' (default 0.0 deg = non-rotating equatorial RCEMIP).",
+        "ja": "domain_mode='planar_hex' 時の f 平面緯度 [deg]（既定 0.0°: 赤道無コリオリ RCE 条件）。",
+        "en": "Constant f-plane latitude [deg] when domain_mode='planar_hex' (default 0.0 deg = non-rotating equatorial RCE).",
     },
     "planar_surface": {
         "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在)。",
@@ -307,8 +307,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Ocean mixed-layer thickness [m] for `ekman_sw` or reference surface thickness scale for `ogcm_3d` (default 10 m).",
     },
     "ocean_mode": {
-        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / fixed_sst(一様固定SST: RCEMIP/SP-RM用) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
-        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), 'fixed_sst' (uniform fixed SST for RCEMIP/SP-RM), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
+        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / fixed_sst(一様固定SST: RCE/OSSP-RM用) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
+        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), 'fixed_sst' (uniform fixed SST for RCE/OSSP-RM), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
     },
     "ocean_grid_mode": {
         "ja": "3D海洋OGCMの水平速度配置モード: 'bc' (既定: Helmholtz結合 B-C グリッド・TRiSKフリー), 'c' (標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow)。",

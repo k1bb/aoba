@@ -1,12 +1,12 @@
 # =============================================================================
-# AOBA SP-RM (plane-AOBA) Preset — High-Res Rotating RCE TC-World (glevel=8, 20°N)
+# AOBA OSSP-RM Preset — High-Res Rotating RCE TC-World (glevel=8, 20°N)
 # Doubly-periodic planar hexagonal Voronoi host matched to glevel=8 spacing
 # (dx_host = 29.98 km, 128x128 = 16,384 cells, exact same 3,837 km regular
 # hexagon as the glevel=6 32x32 preset) running AOBA's standard TRiSK-free
 # Helmholtz-coupled A-C hybrid dynamical core (`atmos_grid_mode="ac"`),
 # 64-level 90 km column, 24x24 (28 km lid, ~30x30 km ≈ 1:1 host footprint)
 # 3D CRM, 3D TICA RRTMGP, 6-class 2M microphysics, non-orographic GWD, and OSSP
-# under prescribed RCEMIP standard ozone, trace-gas, insolation, and SST forcing
+# under prescribed uniform RCE ozone, trace-gas, insolation, and SST forcing
 # (Wing et al., 2018, Table 1) on a constant f-plane at 20°N (f ≈ 4.99e-5 s^-1).
 # =============================================================================
 

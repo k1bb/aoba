@@ -4391,7 +4391,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="ogcm_3d" ${cur==="ogcm_3d"?"selected":""}>${ja?"ogcm_3d (Coupled: 3次元多層OGCM・海底地形・塩分・GM90)":"ogcm_3d (Coupled: 3D multi-layer OGCM, salinity, GM90)"}</option>
       <option value="ekman_sw" ${cur==="ekman_sw"?"selected":""}>${ja?"ekman_sw (Coupled: 高速1.5層浅水・風成エクマン海洋)":"ekman_sw (Coupled: fast 1.5-layer Ekman ocean)"}</option>
       <option value="prescribed_sst" ${cur==="prescribed_sst"?"selected":""}>${ja?"prescribed_sst (AGCM大気単体: AMIP 規定海面水温・海氷)":"prescribed_sst (AGCM standalone: prescribed SST / sea ice)"}</option>
-      <option value="fixed_sst" ${cur==="fixed_sst"?"selected":""}>${ja?"fixed_sst (一様固定SST: RCEMIP / SP-RM 用)":"fixed_sst (uniform fixed SST: RCEMIP / SP-RM)"}</option>
+      <option value="fixed_sst" ${cur==="fixed_sst"?"selected":""}>${ja?"fixed_sst (一様固定SST: RCE / OSSP-RM 用)":"fixed_sst (uniform fixed SST: RCE / OSSP-RM)"}</option>
       <option value="ogcm_only" ${cur==="ogcm_only"?"selected":""}>${ja?"ogcm_only (OGCM海洋単体: 規定大気外力 OMIP 海洋・海氷・BGC)":"ogcm_only (OGCM standalone: OMIP prescribed air forcing)"}</option>
     </select>`;
   } else if (key === "ghg_mode") {
@@ -4462,11 +4462,11 @@ function buildFieldRow(sec, key, skipKeys = []) {
   } else if (key === "domain_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="global" ${cur==="global"?"selected":""}>${ja?"global — 全球正二十面体 SCVT 球面":"global — Global icosahedral SCVT sphere"}</option>
-      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — SP-RM / plane-AOBA 正六角形二重周期領域":"planar_hex — SP-RM / plane-AOBA doubly-periodic regular hexagon"}</option>
+      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — OSSP-RM 正六角形二重周期領域":"planar_hex — OSSP-RM doubly-periodic regular hexagon"}</option>
     </select>`;
   } else if (key === "planar_surface") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
-      <option value="ocean" ${cur==="ocean"?"selected":""}>${ja?"ocean — 全面海洋 (RCEMIP 標準)":"ocean — Uniform ocean (RCEMIP default)"}</option>
+      <option value="ocean" ${cur==="ocean"?"selected":""}>${ja?"ocean — 全面海洋 (RCE 標準)":"ocean — Uniform ocean (RCE default)"}</option>
       <option value="land" ${cur==="land"?"selected":""}>${ja?"land — 全面植生陸地":"land — Uniform vegetated land"}</option>
       <option value="island" ${cur==="island"?"selected":""}>${ja?"island — 中央円形島 (海陸混在)":"island — Central circular island"}</option>
     </select>`;
