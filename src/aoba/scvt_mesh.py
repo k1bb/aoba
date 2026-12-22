@@ -1088,6 +1088,8 @@ def build_planar_diamond_scvt_mesh(
     lat_deg: float = 0.0,
     surface_mode: str = "ocean",
     omega: float = C.OMEGA_EARTH,
+    beta_plane: bool = False,
+    ocean_depth_m: float = 4000.0,
     device: torch.device | str = "cpu",
     dtype: torch.dtype = torch.float32,
 ) -> SCVTMesh:
@@ -1267,30 +1269,61 @@ def build_planar_diamond_scvt_mesh(
     outer_hex = np.column_stack([r_outer * np.cos(ang_hex), r_outer * np.sin(ang_hex)])
 
     lat_rad_val = math.radians(float(lat_deg))
-    f_val = 2.0 * float(omega) * math.sin(lat_rad_val)
+    f_0 = 2.0 * float(omega) * math.sin(lat_rad_val)
+    beta_val = (2.0 * float(omega) / float(C.EARTH_RADIUS)) * math.cos(lat_rad_val) if bool(beta_plane) else 0.0
     # Surface mode: 0=ocean, 1=land, 2=icesheet
     sm = str(surface_mode or "ocean").strip().lower()
+    depth_val = max(float(ocean_depth_m), 50.0)
+    z_topo_np = np.zeros(n_cells, dtype=np.float64)
     if sm == "land":
         surf_type_np = np.ones(n_cells, dtype=np.int64)
         ocn_frac_np = np.zeros(n_cells, dtype=np.float64)
+        z_bed_np = np.zeros(n_cells, dtype=np.float64)
     elif sm == "urban_island":
         surf_type_np = np.ones(n_cells, dtype=np.int64)
         ocn_frac_np = np.zeros(n_cells, dtype=np.float64)
+        z_bed_np = np.zeros(n_cells, dtype=np.float64)
+    elif sm == "closed_basin":
+        r_apothem = 0.5 * min(nx_i, ny_i) * dx
+        ang_wall = np.deg2rad(np.array([0.0, 60.0, 120.0, 180.0, 240.0, 300.0], dtype=np.float64))
+        h_wall = np.max(best_x[:, None] * np.cos(ang_wall)[None, :] + best_y[:, None] * np.sin(ang_wall)[None, :], axis=1)
+        rim_m = max(135.0e3, 2.25 * dx)
+        is_land = h_wall >= (r_apothem - rim_m)
+        surf_type_np = is_land.astype(np.int64)
+        ocn_frac_np = (~is_land).astype(np.float64)
+        z_topo_np = np.where(is_land, 200.0, 0.0)
+        z_bed_np = np.where(is_land, 200.0, -depth_val)
     elif sm == "island":
         r_dist = np.hypot(best_x, best_y)
         is_land = r_dist <= (0.25 * r_outer)
         surf_type_np = is_land.astype(np.int64)
         ocn_frac_np = (~is_land).astype(np.float64)
+        z_bed_np = np.where(ocn_frac_np > 0.5, -depth_val, 0.0)
     else:
         surf_type_np = np.zeros(n_cells, dtype=np.int64)
         ocn_frac_np = np.ones(n_cells, dtype=np.float64)
+        z_bed_np = np.full(n_cells, -depth_val, dtype=np.float64)
 
     dev = torch.device(device)
     _tf = lambda a: torch.tensor(a, device=dev, dtype=dtype)
     _ti = lambda a: torch.tensor(a, device=dev, dtype=torch.int64)
 
     lon_cell_np = (best_x / (C.EARTH_RADIUS * max(math.cos(lat_rad_val), 0.1)))
-    lat_cell_np = np.full(n_cells, lat_rad_val, dtype=np.float64)
+    if bool(beta_plane):
+        lat_cell_np = np.clip(lat_rad_val + best_y / float(C.EARTH_RADIUS), -0.5 * math.pi + 1.0e-4, 0.5 * math.pi - 1.0e-4)
+        f_cell_np = f_0 + beta_val * best_y
+        non_wrap = np.abs(best_y[c1] - best_y[c0]) < (2.5 * dx)
+        y_edge_np = np.where(non_wrap, 0.5 * (best_y[c0] + best_y[c1]), best_y[c0])
+        f_edge_np = f_0 + beta_val * y_edge_np
+        y_vert_np = np.empty(n_verts, dtype=np.float64)
+        y_vert_np[0::2] = best_y + 0.5 * dv
+        y_vert_np[1::2] = best_y - 0.5 * dv
+        f_vert_np = f_0 + beta_val * y_vert_np
+    else:
+        lat_cell_np = np.full(n_cells, lat_rad_val, dtype=np.float64)
+        f_cell_np = np.full(n_cells, f_0, dtype=np.float64)
+        f_edge_np = np.full(n_edges, f_0, dtype=np.float64)
+        f_vert_np = np.full(n_verts, f_0, dtype=np.float64)
     lat_edge_np = np.full(n_edges, lat_rad_val, dtype=np.float64)
     lon_edge_np = np.zeros(n_edges, dtype=np.float64)
     xyz_cell_np = np.column_stack([
@@ -1309,10 +1342,10 @@ def build_planar_diamond_scvt_mesh(
         lon_cell=_tf(lon_cell_np),
         xyz_cell=_tf(xyz_cell_np),
         area_cell=_tf(area_cell),
-        f_cell=torch.full((n_cells,), f_val, device=dev, dtype=dtype),
+        f_cell=_tf(f_cell_np),
         lat_edge=_tf(lat_edge_np),
         lon_edge=_tf(lon_edge_np),
-        f_edge=torch.full((n_edges,), f_val, device=dev, dtype=dtype),
+        f_edge=_tf(f_edge_np),
         dc_edge=_tf(dc_edge),
         dv_edge=_tf(dv_edge),
         area_edge=_tf(area_edge),
@@ -1324,7 +1357,7 @@ def build_planar_diamond_scvt_mesh(
         edge_sign_on_cell=_tf(edge_sign_on_cell),
         n_edges_on_cell=_ti(n_edges_on_cell),
         area_vert=_tf(area_vert),
-        f_vert=torch.full((n_verts,), f_val, device=dev, dtype=dtype),
+        f_vert=_tf(f_vert_np),
         edges_on_vert=_ti(edges_on_vert),
         edge_sign_on_vert=_tf(edge_sign_on_vert),
         trisk_edges=_ti(trisk_edges),
@@ -1332,14 +1365,14 @@ def build_planar_diamond_scvt_mesh(
         surf_type=_ti(surf_type_np),
         ocean_frac=_tf(ocn_frac_np),
         icesheet_frac=_tf(z_zeros_c),
-        z_topo=_tf(z_zeros_c),
-        z_topo_smooth=_tf(z_zeros_c),
+        z_topo=_tf(z_topo_np),
+        z_topo_smooth=_tf(z_topo_np),
         sigma_topo=_tf(z_zeros_c),
         slope_topo=_tf(z_zeros_c),
         aniso_topo=_tf(z_zeros_c),
         angle_topo=_tf(z_zeros_c),
         coastal_ocean_idx=_ti(np.zeros(n_cells, dtype=np.int64)),
-        z_bed=_tf(np.where(ocn_frac_np > 0.5, -4000.0, 0.0)),
+        z_bed=_tf(z_bed_np),
         h_ice_init=_tf(z_zeros_c),
         z_min_land=_tf(z_zeros_c),
         lake_basin_frac_bed=_tf(z_zeros_c),
@@ -1378,6 +1411,7 @@ def build_planar_diamond_scvt_mesh(
     mesh_out.is_planar = True
     mesh_out.planar_nx = nx_i
     mesh_out.planar_ny = ny_i
+    mesh_out.planar_beta_s1m1 = float(beta_val)
     mesh_out.planar_dx_m = float(dx)
     mesh_out.planar_x_m = _tf(best_x)
     mesh_out.planar_y_m = _tf(best_y)

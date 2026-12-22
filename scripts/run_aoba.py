@@ -4162,7 +4162,7 @@ def _rebase_calendar_start_date_on_resume(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-year AOBA climate integration (TOML-configurable Zarr v3 output)")
     parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file (or override on top of --mode/--exp)")
-    parser.add_argument("--mode", type=str, default="", help="Canonical AOBA mode key/name (e.g. AOBA-ESM, AOBA-HESM, AOBA-AESM, AOBA-HR, AOBA-EDU, AOBA-AGCRM, AOBA-ARM, AOBA-RCRM)")
+    parser.add_argument("--mode", type=str, default="", help="Canonical AOBA mode key/name (e.g. AOBA-ESM, AOBA-HESM, AOBA-AESM, AOBA-HR, AOBA-EDU, AOBA-AGCRM, AOBA-ARM, AOBA-RCRM, AOBA-ORM)")
     parser.add_argument("--exp", type=str, default="", help="Orthogonal experiment key from config/experiments/ (e.g. picontrol_1850, cmip7_vl, rce_tc_20n)")
     parser.add_argument("--glevel", type=int, default=None)
     parser.add_argument(

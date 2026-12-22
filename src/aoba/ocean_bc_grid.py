@@ -135,30 +135,12 @@ def _ensure_scvt_bgrid_vert_cache(
     cpu64_attr = "_bgrid_vert_cpu64_v2"
     g64 = getattr(mesh, cpu64_attr, None)
     if g64 is None:
-        lat_c = mesh.lat_cell.detach().cpu().to(torch.float64)
-        lon_c = mesh.lon_cell.detach().cpu().to(torch.float64)
-        cos_lat = torch.cos(lat_c)
-        p_c = torch.stack(
-            [cos_lat * torch.cos(lon_c), cos_lat * torch.sin(lon_c), torch.sin(lat_c)],
-            dim=0,
-        )  # [3, nc]
-
         coe = mesh.cells_on_edge.detach().cpu()  # [ne, 2]
         voe = mesh.verts_on_edge.detach().cpu()  # [ne, 2]
         eov = mesh.edges_on_vert.detach().cpu()  # [nv, 3]
         esv = mesh.edge_sign_on_vert.detach().cpu().to(torch.float64)  # [nv, 3]
         nv = int(mesh.n_verts)
 
-        # Unit geodesic edge normal n_xyz_e [3, ne] pointing c0 -> c1
-        p0_e = p_c[:, coe[:, 0]]
-        p1_e = p_c[:, coe[:, 1]]
-        pmid = p0_e + p1_e
-        pmid = pmid / torch.clamp(torch.linalg.norm(pmid, dim=0, keepdim=True), min=1.0e-15)
-        diff_e = p1_e - p0_e
-        tang_e = diff_e - (diff_e * pmid).sum(dim=0, keepdim=True) * pmid
-        n_xyz_e = tang_e / torch.clamp(torch.linalg.norm(tang_e, dim=0, keepdim=True), min=1.0e-15)
-
-        # Recover exact unit spherical circumcenter r_vert [3, nv] from the 3 cells around each vertex
         e0 = eov[:, 0]
         e1 = eov[:, 1]
         ca = coe[e0, 0]
@@ -167,21 +149,47 @@ def _ensure_scvt_bgrid_vert_cache(
         c1_1 = coe[e1, 1]
         cc = torch.where((c1_0 != ca) & (c1_0 != cb), c1_0, c1_1)
 
-        pa = p_c[:, ca]
-        pb = p_c[:, cb]
-        pc = p_c[:, cc]
-        nrm = torch.linalg.cross(pb - pa, pc - pa, dim=0)
-        p_sum = pa + pb + pc
-        orient = torch.where((nrm * p_sum).sum(dim=0, keepdim=True) >= 0.0, 1.0, -1.0)
-        r_vert = (orient * nrm) / torch.clamp(torch.linalg.norm(nrm, dim=0, keepdim=True), min=1.0e-15)
+        if bool(getattr(mesh, "is_planar", False)):
+            en64 = mesh.east_normal_edge.detach().cpu().to(torch.float64)
+            nn64 = mesh.north_normal_edge.detach().cpu().to(torch.float64)
+            n_xyz_e = torch.stack([en64, nn64, torch.zeros_like(en64)], dim=0)
+            r_vert = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float64).view(3, 1).expand(3, nv).clone()
+            b1 = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64).view(3, 1).expand(3, nv).clone()
+            b2 = torch.tensor([0.0, 1.0, 0.0], dtype=torch.float64).view(3, 1).expand(3, nv).clone()
+        else:
+            lat_c = mesh.lat_cell.detach().cpu().to(torch.float64)
+            lon_c = mesh.lon_cell.detach().cpu().to(torch.float64)
+            cos_lat = torch.cos(lat_c)
+            p_c = torch.stack(
+                [cos_lat * torch.cos(lon_c), cos_lat * torch.sin(lon_c), torch.sin(lat_c)],
+                dim=0,
+            )  # [3, nc]
 
-        # Local orthonormal basis (b1, b2) of T_v S^2 for exact 2x2 Moore-Penrose reconstruction
-        z_hat = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float64).view(3, 1).expand(3, nv)
-        x_hat = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64).view(3, 1).expand(3, nv)
-        ref = torch.where(torch.abs(r_vert[2:3]) < 0.9, z_hat, x_hat)
-        b1 = torch.linalg.cross(ref, r_vert, dim=0)
-        b1 = b1 / torch.clamp(torch.linalg.norm(b1, dim=0, keepdim=True), min=1.0e-15)
-        b2 = torch.linalg.cross(r_vert, b1, dim=0)
+            # Unit geodesic edge normal n_xyz_e [3, ne] pointing c0 -> c1
+            p0_e = p_c[:, coe[:, 0]]
+            p1_e = p_c[:, coe[:, 1]]
+            pmid = p0_e + p1_e
+            pmid = pmid / torch.clamp(torch.linalg.norm(pmid, dim=0, keepdim=True), min=1.0e-15)
+            diff_e = p1_e - p0_e
+            tang_e = diff_e - (diff_e * pmid).sum(dim=0, keepdim=True) * pmid
+            n_xyz_e = tang_e / torch.clamp(torch.linalg.norm(tang_e, dim=0, keepdim=True), min=1.0e-15)
+
+            # Recover exact unit spherical circumcenter r_vert [3, nv] from the 3 cells around each vertex
+            pa = p_c[:, ca]
+            pb = p_c[:, cb]
+            pc = p_c[:, cc]
+            nrm = torch.linalg.cross(pb - pa, pc - pa, dim=0)
+            p_sum = pa + pb + pc
+            orient = torch.where((nrm * p_sum).sum(dim=0, keepdim=True) >= 0.0, 1.0, -1.0)
+            r_vert = (orient * nrm) / torch.clamp(torch.linalg.norm(nrm, dim=0, keepdim=True), min=1.0e-15)
+
+            # Local orthonormal basis (b1, b2) of T_v S^2 for exact 2x2 Moore-Penrose reconstruction
+            z_hat = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float64).view(3, 1).expand(3, nv)
+            x_hat = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64).view(3, 1).expand(3, nv)
+            ref = torch.where(torch.abs(r_vert[2:3]) < 0.9, z_hat, x_hat)
+            b1 = torch.linalg.cross(ref, r_vert, dim=0)
+            b1 = b1 / torch.clamp(torch.linalg.norm(b1, dim=0, keepdim=True), min=1.0e-15)
+            b2 = torch.linalg.cross(r_vert, b1, dim=0)
 
         n_ve_raw = n_xyz_e[:, eov]  # [3, nv, 3]
         rad_proj = (n_ve_raw * r_vert.unsqueeze(-1)).sum(dim=0, keepdim=True)

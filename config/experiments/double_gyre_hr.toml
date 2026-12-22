@@ -1,0 +1,16 @@
+# Experiment (Class D, AOBA-ORM only): High-Res Eddy-Resolving Double-Gyre (OG9-equiv. 256x256, dx ≈ 15 km)
+[grid]
+glevel = 9
+planar_nx = 256
+planar_ny = 256
+planar_dx = 0.0
+planar_lat_deg = 35.0
+planar_beta_plane = true
+planar_surface = "closed_basin"
+planar_ocean_depth_m = 4000.0
+planar_sst_k = 289.15
+dt_host = 900.0
+
+[forcing]
+ogcm_forcing_path = "idealized:double_gyre"
+ogcm_sss_restore_days = 0.0

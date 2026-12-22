@@ -11,8 +11,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
     "domain_mode": {
-        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (AOBA-ARM / AOBA-RCRM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
-        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (AOBA-ARM / AOBA-RCRM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
+        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (AOBA-ARM / AOBA-RCRM / AOBA-ORM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
+        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (AOBA-ARM / AOBA-RCRM / AOBA-ORM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
     },
     "planar_nx": {
         "ja": "domain_mode='planar_hex' 時の x 軸方向六角形セル数 [-]（既定 32）。planar_nx == planar_ny で等方正六角形領域となる。",
@@ -31,12 +31,20 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Constant f-plane latitude [deg] when domain_mode='planar_hex' (default 0.0 deg = non-rotating equatorial RCE).",
     },
     "planar_surface": {
-        "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在) / 'urban_island' (LCZ 都市島コア＋郊外・外周スポンジ)。",
-        "en": "Surface configuration when domain_mode='planar_hex': 'ocean' (uniform ocean), 'land' (uniform vegetated land), 'island' (circular central island), or 'urban_island' (LCZ metropolitan core with rural/sponge periphery).",
+        "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在) / 'urban_island' (LCZ 都市島コア＋郊外・外周スポンジ) / 'closed_basin' (AOBA-ORM: 外周を陸地壁で閉じた一様水深の閉鎖海盆)。",
+        "en": "Surface configuration when domain_mode='planar_hex': 'ocean' (uniform ocean), 'land' (uniform vegetated land), 'island' (circular central island), 'urban_island' (LCZ metropolitan core with rural/sponge periphery), or 'closed_basin' (AOBA-ORM closed ocean basin ringed by land walls).",
     },
     "planar_sst_k": {
-        "ja": "domain_mode='planar_hex' または ocean_mode='fixed_sst' 時の初期・固定海面水温 [K]（既定 300.0 K）。",
-        "en": "Initial and prescribed uniform sea-surface temperature [K] for domain_mode='planar_hex' or ocean_mode='fixed_sst' (default 300.0 K).",
+        "ja": "domain_mode='planar_hex' または ocean_mode='fixed_sst' 時の初期・固定海面水温 [K]（既定 300.0 K）。AOBA-ORM Double-Gyre では海盆中心参照 SST として使用。",
+        "en": "Initial and prescribed uniform sea-surface temperature [K] for domain_mode='planar_hex' or ocean_mode='fixed_sst' (default 300.0 K; basin-center reference SST in AOBA-ORM Double-Gyre).",
+    },
+    "planar_beta_plane": {
+        "ja": "domain_mode='planar_hex' 時に中緯度 β 平面コリオリ（f = f₀ + βy）を有効化するか（既定 false = f 平面）。AOBA-ORM Double-Gyre で西岸強化流を生じさせるために true を指定。",
+        "en": "Enable midlatitude beta-plane Coriolis (f = f0 + beta*y) when domain_mode='planar_hex' (default false = constant f-plane). Set true for AOBA-ORM Double-Gyre western boundary intensification.",
+    },
+    "planar_ocean_depth_m": {
+        "ja": "domain_mode='planar_hex'（ocean / island / closed_basin）時の一様海底水深 [m]（既定 4000.0 m）。",
+        "en": "Uniform ocean basin floor depth [m] for planar_hex ocean/island/closed_basin configurations (default 4000.0 m).",
     },
     "atmos_grid_mode": {
         "ja": "大気ホスト水平速度の配置モード: 'ac' (既定: Helmholtz結合 A-C グリッド), 'c' (標準 Voronoi C-grid TRiSK), 'a' (3D接デカルト A-grid + Rhie-Chow)。",

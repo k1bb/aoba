@@ -377,7 +377,7 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
 
 # Exact section keys mapping to `AOBAConfig` and `OutputConfig`
 _GRID_KEYS: tuple[str, ...] = (
-    "glevel", "domain_mode", "planar_nx", "planar_ny", "planar_dx", "planar_lat_deg", "planar_surface", "planar_sst_k",
+    "glevel", "domain_mode", "planar_nx", "planar_ny", "planar_dx", "planar_lat_deg", "planar_surface", "planar_sst_k", "planar_beta_plane", "planar_ocean_depth_m",
     "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
     "crm_nx", "crm_ny", "crm_dx", "dt_host", "n_host_dyn_substeps", "n_crm_dyn_substeps",
     "rad_stride", "enable_fp16_fast_dynamics", "chem_fct_stride", "crm_col_chunk", "rad_col_chunk",
@@ -810,6 +810,15 @@ MODE_CATALOG: dict[str, dict[str, Any]] = {
         "path": _CONFIG_ROOT / "modes" / "aoba_rcrm.toml",
         "aliases": ("rcrm", "aoba-rcrm", "regional-crm"),
     },
+    "aoba_orm": {
+        "display": "AOBA-ORM",
+        "label_ja": "AOBA-ORM（平面六角閉鎖海盆・海洋領域モデル）",
+        "label_en": "AOBA-ORM (Planar Hexagonal Ocean Regional Model)",
+        "desc_ja": "3D OGCM（B–Cハイブリッド六角形ボロノイ格子）を平面六角閉鎖海盆・β平面上で単体実行する海洋領域モデル。",
+        "desc_en": "Standalone 3D OGCM (B–C hybrid hexagonal Voronoi) on a planar hexagonal closed basin and beta-plane.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_orm.toml",
+        "aliases": ("orm", "aoba-orm", "ocean-regional"),
+    },
 }
 
 _ALL_GLOBAL_MODES = ("aoba_esm", "aoba_hesm", "aoba_aesm", "aoba_hr", "aoba_edu")
@@ -960,6 +969,21 @@ EXPERIMENT_CATALOG: dict[str, dict[str, Any]] = {
         "label_en": "Urban Heat Island (SLUCM-BEM)",
         "path": _CONFIG_ROOT / "experiments" / "urban_island.toml",
     },
+    # Class D: Regional AOBA-ORM experiments
+    "double_gyre": {
+        "kind": "regional_orm",
+        "compatible_modes": ("aoba_orm",),
+        "label_ja": "理想化 Double-Gyre (OG7相当 64×64, Δx ≈ 60 km)",
+        "label_en": "Idealized Double-Gyre (OG7-equiv. 64×64, dx ≈ 60 km)",
+        "path": _CONFIG_ROOT / "experiments" / "double_gyre.toml",
+    },
+    "double_gyre_hr": {
+        "kind": "regional_orm",
+        "compatible_modes": ("aoba_orm",),
+        "label_ja": "高解像度 Double-Gyre (OG9相当 256×256, Δx ≈ 15 km)",
+        "label_en": "High-Res Double-Gyre (OG9-equiv. 256×256, dx ≈ 15 km)",
+        "path": _CONFIG_ROOT / "experiments" / "double_gyre_hr.toml",
+    },
 }
 
 
@@ -997,6 +1021,10 @@ def is_mode_experiment_compatible(mode_key: str, exp_key: str) -> tuple[bool, st
         return False, f"Regional experiment {ek!r} requires AOBA-ARM or AOBA-RCRM."
     if mk in ("aoba_arm", "aoba_rcrm") and emeta["kind"] != "regional_arm":
         return False, f"{MODE_CATALOG[mk]['display']} requires a regional_arm experiment (got {ek!r})."
+    if emeta["kind"] == "regional_orm" and mk != "aoba_orm":
+        return False, f"Regional ocean experiment {ek!r} requires AOBA-ORM."
+    if mk == "aoba_orm" and emeta["kind"] != "regional_orm":
+        return False, f"AOBA-ORM requires a regional_orm experiment (got {ek!r})."
     return (
         False,
         f"Experiment {ek!r} is incompatible with {MODE_CATALOG[mk]['display']}; "
@@ -1070,6 +1098,12 @@ def compose_mode_and_experiment(
             merged["grid"]["domain_mode"] = "planar_hex"
         if merged["forcing"].get("ocean_mode") not in ("prescribed_sst", "fixed_sst"):
             merged["forcing"]["ocean_mode"] = "prescribed_sst"
+    if mk == "aoba_orm":
+        merged["grid"]["domain_mode"] = "planar_hex"
+        merged["forcing"]["ocean_mode"] = "ogcm_only"
+        merged["forcing"]["enable_superparam"] = False
+        merged["forcing"]["enable_crm_self_distill"] = False
+        merged["forcing"]["enable_rad_self_distill"] = False
 
     for ov in (overrides or ()):
         ov_raw = tomllib.loads(Path(ov).expanduser().read_text(encoding="utf-8"))

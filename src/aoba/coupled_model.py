@@ -155,8 +155,10 @@ class AOBAConfig:
     planar_ny: int = 32                      # Hexagonal cell count along axis 2 when domain_mode="planar_hex"
     planar_dx: float = 0.0                   # Hexagon spacing [m] when domain_mode="planar_hex" (<=0: auto-matched to glevel mean cell area)
     planar_lat_deg: float = 0.0              # Constant f-plane latitude [deg] when domain_mode="planar_hex"
-    planar_surface: str = "ocean"            # Surface layout for domain_mode="planar_hex": "ocean", "land", "island", or "urban_island"
+    planar_surface: str = "ocean"            # Surface layout for domain_mode="planar_hex": "ocean", "land", "island", "urban_island", or "closed_basin"
     planar_sst_k: float = 300.0              # Initial / fixed uniform SST [K] for planar_hex or ocean_mode="fixed_sst"
+    planar_beta_plane: bool = False          # Enable midlatitude beta-plane Coriolis (f = f0 + beta*y) for planar_hex
+    planar_ocean_depth_m: float = 4000.0     # Uniform ocean floor depth [m] for planar_hex ocean/island/closed_basin
     atmos_grid_mode: str = "ac"              # Host horizontal velocity staggering: "ac" (Helmholtz-coupled A-C grid, default), "c" (Voronoi C-grid), or "a" (3D Cartesian A-grid)
     nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
     z_top: float = 90000.0                   # Model top height [m] (~0.002 hPa mesopause; 48000 m for stratopause mode)
@@ -1778,6 +1780,8 @@ def init_aoba_model(
             lat_deg=float(getattr(cfg, "planar_lat_deg", 0.0)),
             surface_mode=str(getattr(cfg, "planar_surface", "ocean")),
             omega=cfg.omega,
+            beta_plane=bool(getattr(cfg, "planar_beta_plane", False)),
+            ocean_depth_m=float(getattr(cfg, "planar_ocean_depth_m", 4000.0)),
             device=dev,
             dtype=dtype,
         )
@@ -1894,6 +1898,12 @@ def init_aoba_model(
             mesh.surf_type, z_topo=mesh.z_topo, t_init=sst_p0, sigma_topo=mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
         )
         sfc.t_ocean_ml.fill_(sst_p0)
+        if is_ogcm_only and str(getattr(cfg, "ogcm_forcing_path", "")).strip().lower().startswith("idealized:double_gyre"):
+            from aoba.ocean_atmos_forcing import eval_idealized_double_gyre_forcing
+
+            t_ctr = sst_p0 if (275.0 <= sst_p0 <= 296.0) else 289.15
+            _, _, t_star_init = eval_idealized_double_gyre_forcing(mesh, t_center_k=t_ctr)
+            sfc.t_ocean_ml = torch.where(mesh.surf_type == SURF_OCEAN, t_star_init.to(dtype=dtype, device=dev), sfc.t_ocean_ml)
         sfc.m_seaice.zero_()
         sfc.swe_seaice.zero_()
         land_m_h = mesh.surf_type == SURF_LAND
@@ -2955,6 +2965,84 @@ def _step_aoba_ogcm_only(
         from aoba.seaice_evp import init_seaice_evp_state
 
         model.ogcm.seaice_evp = init_seaice_evp_state(active_ocn_sfc, active_ocn_mesh)
+
+    if str(getattr(cfg, "ogcm_forcing_path", "")).strip().lower().startswith("idealized:double_gyre"):
+        from aoba.ocean_atmos_forcing import eval_idealized_double_gyre_forcing
+
+        cached_dg = model.rad_cache.get("_ideal_dg_forcing")
+        if cached_dg is None:
+            sst_ref_dg = float(getattr(cfg, "planar_sst_k", 289.15))
+            t_ctr_dg = sst_ref_dg if (275.0 <= sst_ref_dg <= 296.0) else 289.15
+            tx_dg, ty_dg, t_star_dg = eval_idealized_double_gyre_forcing(active_ocn_mesh, t_center_k=t_ctr_dg)
+            zeros_dg = torch.zeros_like(tx_dg)
+            cached_dg = (
+                tx_dg.to(device=atmos.rho_d.device, dtype=atmos.rho_d.dtype),
+                ty_dg.to(device=atmos.rho_d.device, dtype=atmos.rho_d.dtype),
+                t_star_dg.to(device=atmos.rho_d.device, dtype=atmos.rho_d.dtype),
+                zeros_dg.to(device=atmos.rho_d.device, dtype=atmos.rho_d.dtype),
+            )
+            model.rad_cache["_ideal_dg_forcing"] = cached_dg
+        tx_dg, ty_dg, t_star_dg, zeros_dg = cached_dg
+        dt_ocn = dt
+        alpha_sst = -math.expm1(-dt_ocn / (30.0 * C.SECONDS_PER_DAY))
+        wet0_dg = model.ogcm.wet_c[0]
+        active_ocn_sfc.t_ocean_ml = torch.where(
+            wet0_dg,
+            active_ocn_sfc.t_ocean_ml + alpha_sst * (t_star_dg - active_ocn_sfc.t_ocean_ml),
+            active_ocn_sfc.t_ocean_ml,
+        )
+        model.ogcm.temp[0] = torch.where(wet0_dg, active_ocn_sfc.t_ocean_ml, model.ogcm.temp[0])
+        step_ogcm_voronoi(
+            ogcm=model.ogcm,
+            sfc=active_ocn_sfc,
+            mesh=active_ocn_mesh,
+            tau_x_sfc=tx_dg,
+            tau_y_sfc=ty_dg,
+            f_seaice=zeros_dg,
+            evap_cell=zeros_dg,
+            precip_cell=zeros_dg,
+            runoff_total=zeros_dg,
+            runoff_glacier=zeros_dg,
+            dt=dt_ocn,
+            enable_seaice_drift=False,
+            sw_net_ocn=None,
+            sw_par_ocn=None,
+            u10_ocn=None,
+            co2_ppmv=model.current_co2_ppmv(),
+            river_mouth_flux=None,
+            enable_fct_zstar=bool(cfg.enable_ogcm_fct_zstar),
+            enable_scale_aware_gm=bool(cfg.enable_ogcm_scale_aware_gm),
+            enable_scale_aware_redi=bool(cfg.enable_ogcm_scale_aware_redi),
+            enable_submeso=bool(cfg.enable_ogcm_submeso),
+            enable_tidal_mixing=bool(cfg.enable_ogcm_tidal_mixing),
+            enable_o2_omz=False,
+            langmuir_fac=None,
+            bgc_stride=1,
+        )
+        model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
+        model.rad_cache["tau_x"] = tx_dg
+        model.rad_cache["tau_y"] = ty_dg
+        model.sim_time_sec += dt
+        model.step_count += 1
+        if not compute_diagnostics:
+            return GlobalStepDiagnostics(
+                sim_time_days=model.sim_time_sec / C.SECONDS_PER_DAY,
+                global_mean_t_sfc_k=0.0, global_mean_olr_wm2=0.0, global_mean_asr_wm2=0.0,
+                global_mean_precip_mm_day=0.0, land_mean_gpp_umol=0.0, land_mean_lai=0.0,
+                seaice_area_million_km2=0.0, date_str=model.calendar.date_at(model.sim_time_sec).iso_date,
+            )
+        t_mean_ocn = float(active_ocn_sfc.t_ocean_ml[wet0_dg].mean().item()) if bool(wet0_dg.any()) else 289.15
+        return GlobalStepDiagnostics(
+            sim_time_days=model.sim_time_sec / C.SECONDS_PER_DAY,
+            global_mean_t_sfc_k=t_mean_ocn,
+            global_mean_olr_wm2=0.0,
+            global_mean_asr_wm2=0.0,
+            global_mean_precip_mm_day=0.0,
+            land_mean_gpp_umol=0.0,
+            land_mean_lai=0.0,
+            seaice_area_million_km2=0.0,
+            date_str=model.calendar.date_at(model.sim_time_sec).iso_date,
+        )
 
     if model.prescribed_atmos is None:
         model.prescribed_atmos = init_prescribed_atmos_state(

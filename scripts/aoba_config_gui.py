@@ -4485,7 +4485,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
   } else if (key === "domain_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="global" ${cur==="global"?"selected":""}>${ja?"global — 全球正二十面体 SCVT 球面":"global — Global icosahedral SCVT sphere"}</option>
-      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — AOBA-ARM / AOBA-RCRM 正六角形二重周期領域":"planar_hex — AOBA-ARM / AOBA-RCRM doubly-periodic regular hexagon"}</option>
+      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — AOBA-ARM / AOBA-RCRM / AOBA-ORM 正六角形領域":"planar_hex — AOBA-ARM / AOBA-RCRM / AOBA-ORM regular hexagon"}</option>
     </select>`;
   } else if (key === "planar_surface") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
@@ -4493,6 +4493,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="land" ${cur==="land"?"selected":""}>${ja?"land — 全面植生陸地":"land — Uniform vegetated land"}</option>
       <option value="island" ${cur==="island"?"selected":""}>${ja?"island — 中央円形島 (海陸混在)":"island — Central circular island"}</option>
       <option value="urban_island" ${cur==="urban_island"?"selected":""}>${ja?"urban_island — LCZ 都市島＋郊外/外周スポンジ":"urban_island — LCZ urban island + rural sponge"}</option>
+      <option value="closed_basin" ${cur==="closed_basin"?"selected":""}>${ja?"closed_basin — AOBA-ORM 外周陸地壁の閉鎖海盆":"closed_basin — AOBA-ORM closed ocean basin"}</option>
     </select>`;
   } else if (key === "atmos_grid_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
