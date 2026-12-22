@@ -635,13 +635,19 @@ def _closed_form_ac_stage_u_xyz(
     )
 
 
-def _compute_sponge_lid_weight(vgrid: "VerticalGrid", dtype: torch.dtype, device: torch.device) -> torch.Tensor:
-    """Compute asymmetric high-top vertical-sponge lid weight `w_lid [nz]` for Eq. (8.7a).
+def _compute_sponge_lid_weight(
+    vgrid: "VerticalGrid",
+    dtype: torch.dtype,
+    device: torch.device,
+    dt: float = 720.0,
+) -> torch.Tensor:
+    """Compute dimensionless timestep-aware asymmetric sponge-lid weight `w_lid [nz]` for Eq. (8.7a).
 
-    Equals 0 identically wherever `sponge_w <= sponge_c` (entire troposphere/stratosphere
-    below 0.72 * z_top on 90 km high-top grids and all levels of low-top grids), rising
-    smoothly toward 0.96 inside the Klemp (2008) `tau_w = 10 s` vertical-velocity sponge
-    where `w ≈ 0` suppresses vertical compensation of `ker(R_exact)` horizontal modes.
+    Equals 0 identically wherever `0.5 * (sw_dn + sw_up) <= 1.25 * sponge_c` (entire
+    troposphere and stratosphere below `0.72 * z_top` on 90 km high-top grids and all
+    levels of symmetric low-top grids), saturating smoothly via `0.98 * (1 - exp(-2 * dt * gamma_asym))`
+    inside the Klemp (2008) vertical-velocity sponge where vertical damping suppresses
+    acoustic-gravity compensation of `ker(R_exact)` horizontal pressure-gradient modes.
     """
     sw_int = vgrid.sponge_w[1:-1].to(device=device, dtype=dtype)
     sc = vgrid.sponge_c.to(device=device, dtype=dtype)
@@ -652,10 +658,13 @@ def _compute_sponge_lid_weight(vgrid: "VerticalGrid", dtype: torch.dtype, device
     sw_dn = torch.cat([zero_1, sw_int], dim=0)
     sw_up = torch.cat([sw_int, sw_int[-1:]], dim=0)
     sp_wk = 0.5 * (sw_dn + sw_up)
-    sp_asym = torch.clamp(sp_wk - sc, min=0.0)
+    sc_up = torch.cat([sc[1:], sc[-1:]], dim=0)
+    sp_asym = torch.clamp(sp_wk - 1.25 * torch.maximum(sc, sc_up), min=0.0)
+    dt_eff = max(float(dt), 1.0)
+    beta_asym = 2.0 * dt_eff * sp_asym
     return torch.where(
         sp_asym > 0.0,
-        0.96 * sp_asym / (sp_asym + (1.0 / 120.0)),
+        0.98 * (-torch.expm1(-beta_asym)),
         torch.zeros_like(sp_asym),
     ).contiguous()
 
@@ -802,7 +811,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
 
     sponge_w = vgrid.sponge_w[1:-1].unsqueeze(1)
     sponge_c = vgrid.sponge_c.unsqueeze(1)
-    w_lid = _compute_sponge_lid_weight(vgrid, state.rho_d.dtype, state.rho_d.device)
+    w_lid = _compute_sponge_lid_weight(vgrid, state.rho_d.dtype, state.rho_d.device, dt=dt_dyn)
 
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
     if dx_min is None:
@@ -1303,7 +1312,7 @@ def _step_scvt_ac_rk3_hevi_impl(
 
     sponge_w = vgrid.sponge_w[1:-1].unsqueeze(1)
     sponge_c = vgrid.sponge_c.unsqueeze(1)
-    w_lid = _compute_sponge_lid_weight(vgrid, state.rho_d.dtype, state.rho_d.device)
+    w_lid = _compute_sponge_lid_weight(vgrid, state.rho_d.dtype, state.rho_d.device, dt=dt_dyn)
 
     dx_min = getattr(mesh, "_dc_edge_min_m", None)
     if dx_min is None:

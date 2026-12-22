@@ -2461,7 +2461,7 @@ In the `"ac"` formulation, C-grid edges retain the full compact two-point pressu
 
 $$
 \begin{aligned}
-\gamma_{\mathrm{asym},k} &= \max\!\big(\tfrac{1}{2}(\gamma_{w,k-1/2} + \gamma_{w,k+1/2}) - \gamma_{c,k},\ 0\big), \qquad w_{\mathrm{lid},k} = \frac{0.96\,\gamma_{\mathrm{asym},k}}{\gamma_{\mathrm{asym},k} + (120\ \mathrm{s})^{-1}}, \\
+\gamma_{\mathrm{asym},k} &= \max\!\big(\tfrac{1}{2}(\gamma_{w,k-1/2} + \gamma_{w,k+1/2}) - 1.25\,\max(\gamma_{c,k}, \gamma_{c,k+1}),\ 0\big), \qquad w_{\mathrm{lid},k} = 0.98\,\big(1 - \exp(-2\,\Delta t_{\mathrm{dyn}}\,\gamma_{\mathrm{asym},k})\big), \\
 \mathbf{s}_{C,k} &= \mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k}) - w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}, \\
 \big(\partial_t u_C\big)_{\mathrm{slow,ac},k} &= \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv},k}) + \big(\mathbf{s}_{C,k} - \mathcal{P}(\mathcal{R}_{\mathrm{exact}}(\mathbf{s}_{C,k}))\big) + D_{u,C,k} + F_{\mathrm{phys},C,k}
 \end{aligned} \tag{8.7a}

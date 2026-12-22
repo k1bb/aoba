@@ -441,3 +441,41 @@ def test_ac_grid_geostrophic_pgf_split_cpu_gpu_parity_and_baroclinic_growth() ->
     assert eke_by_mode["ac"] > 0.50 * eke_by_mode["c"], f"AC EKE collapsed: {eke_by_mode}"
 
 
+def test_ac_high_top_pentagon_sponge_lid_stability() -> None:
+    """Verify dimensionless timestep-aware w_lid (Eq. 8.7a) stabilizes spherical pentagons at 90 km."""
+    from aoba.scvt_ac_grid import _compute_sponge_lid_weight
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    vgrid = build_vertical_grid(
+        nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=78000.0, tau_sponge_min=3600.0, device=dev, dtype=torch.float32
+    )
+    wl_720 = _compute_sponge_lid_weight(vgrid, torch.float32, dev, dt=720.0)
+    wl_60 = _compute_sponge_lid_weight(vgrid, torch.float32, dev, dt=60.0)
+    assert float(wl_720[vgrid.zeta_c < 0.70 * 90000.0].abs().max().item()) == 0.0
+    assert float(wl_720[vgrid.zeta_c > 0.75 * 90000.0].min().item()) > 0.94
+    assert float(wl_720[58].item()) > float(wl_60[58].item())
+
+    # Verify symmetric low-top sponge stays strictly zero
+    vgrid_lo = build_vertical_grid(
+        nz=16, z_top=28000.0, dz_min=300.0, z_sponge_base=21000.0, tau_sponge_min=600.0, device=dev, dtype=torch.float32
+    )
+    wl_lo = _compute_sponge_lid_weight(vgrid_lo, torch.float32, dev, dt=720.0)
+    assert float(wl_lo.abs().max().item()) == 0.0
+
+    # Spherical AG3 64-layer 90 km stability over 120 steps (24 h) with pentagon spike at k=60
+    mesh = build_scvt_mesh(glevel=3, use_earth2014=False, device=dev, dtype=torch.float32)
+    st = init_global_hydrostatic_atmosphere(mesh, vgrid, moist=False, baroclinic_pert=True, grid_mode="ac")
+    pent_idx = torch.where(mesh.n_edges_on_cell == 5)[0]
+    assert pent_idx.numel() == 12
+    st.theta_m = st.theta_m.clone()
+    st.theta_m[60, pent_idx] += 5.0
+    for _ in range(120):
+        step_scvt_rk3_hevi(st, mesh, vgrid, dt_dyn=720.0, grid_mode="ac")
+    assert torch.isfinite(st.rho_d).all()
+    assert torch.isfinite(st.theta_m).all()
+    assert torch.isfinite(st.w).all()
+    assert torch.isfinite(st.u_edge).all()
+    assert float(st.w[58:].abs().max().item()) < 10.0, f"Mesospheric sponge w grew: {float(st.w[58:].abs().max().item())}"
+
+
+
