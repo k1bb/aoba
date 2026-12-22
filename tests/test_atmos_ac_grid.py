@@ -483,5 +483,24 @@ def test_ac_high_top_pentagon_sponge_lid_stability() -> None:
     assert torch.isfinite(st.u_edge).all()
     assert float(st.w[58:].abs().max().item()) < 10.0, f"Mesospheric sponge w grew: {float(st.w[58:].abs().max().item())}"
 
+    # Verify exact algebraic identity under A-grid geostrophic balance (cor_a = -R_exact(pgf_s)):
+    # net edge residual == (1 - w_lid) * n2(pgf_s) to machine precision for all w_lid in [0, 1] (Eq. 8.7a).
+    from aoba.scvt_ac_grid import project_xyz_to_edges, reconstruct_xyz_from_edges
+
+    mesh64 = build_scvt_mesh(glevel=4, use_earth2014=False, device="cpu", dtype=torch.float64)
+    p_an = (0.5 * 100.0 * 6371229.0 * 7.292115e-5 * torch.cos(mesh64.lat_cell).pow(4)).unsqueeze(0)
+    g_an = -(p_an[:, mesh64.cells_on_edge[:, 1]] - p_an[:, mesh64.cells_on_edge[:, 0]]) / mesh64.dc_edge.unsqueeze(0)
+    c_an = project_xyz_to_edges(mesh64, -reconstruct_xyz_from_edges(mesh64, g_an))
+    n1_g = g_an - project_xyz_to_edges(mesh64, reconstruct_xyz_from_edges(mesh64, g_an))
+    n2_g = n1_g - project_xyz_to_edges(mesh64, reconstruct_xyz_from_edges(mesh64, n1_g))
+    for wl in (0.0, 0.5, 0.98):
+        src_c = (1.0 - wl) * c_an - wl * g_an
+        delta_c = src_c - project_xyz_to_edges(mesh64, reconstruct_xyz_from_edges(mesh64, src_c))
+        net_c = c_an + g_an + delta_c
+        exact_rhs = (1.0 - wl) * n2_g
+        assert float((net_c - exact_rhs).abs().max().item()) < 1.0e-12
+        if wl >= 0.98:
+            assert float(net_c.pow(2).mean().sqrt().item()) < 1.0e-7
+
 
 

@@ -1477,13 +1477,14 @@ def _step_scvt_ac_rk3_hevi_impl(
                 mesh, u_a_s, u_c_s, w_tilde_s, dz_w_int, dtau, upwind_wt=0.0,
             )
             tend_u_a_slow = project_tangent_xyz(mesh, tend_a_invisc + visc_u_a + du_ext_a)
-            # AOBA Formulation Eq. (8.7a): Deconvolve only linear Coriolis `cor_xyz` for 4th-order
-            # geostrophic alignment while keeping contractive `P(adv_a)` on nonlinear advection,
-            # and stabilize `ker(R_exact)` PGF strictly inside the asymmetric high-top `sponge_w` lid (`w_lid > 0`).
+            # AOBA Formulation Eq. (8.7a): Blend 4th-order Coriolis deconvolution `(1 - w_lid) * P(cor_a)`
+            # with upper-atmosphere `ker(R_exact)` PGF stabilization `-w_lid * pgf_s` so exact A-grid
+            # geostrophic balance (`cor_a = -R_exact(pgf_s)`) reduces identically to `(1 - w_lid) * n2(pgf_s)`.
             cor_a = coriolis_xyz_cell(mesh, u_a_s)
             p_cell0 = pres_s + dp_dThm_s * (Thm0 - Thm_s)
             pgf_s = -(fac_z0 * (p_cell0[:, c1] - p_cell0[:, c0]) + fac_z1 * (0.5 * (p_cell0[:, c1] + p_cell0[:, c0]))) / (rtot_e * dc_e)
-            src_c = project_xyz_to_edges(mesh, cor_a) - w_lid.unsqueeze(1) * pgf_s
+            w_lid_col = w_lid.unsqueeze(1)
+            src_c = (1.0 - w_lid_col) * project_xyz_to_edges(mesh, cor_a) - w_lid_col * pgf_s
             delta_c = src_c - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, src_c))
             tend_u_c_slow = project_xyz_to_edges(mesh, tend_a_invisc) + visc_u_c + du_ext_c + delta_c
 

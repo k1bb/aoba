@@ -2452,17 +2452,17 @@ $$
 | `atmos_grid_mode` | 水平速度配置 | コリオリ・圧力結合方式 | 主な数値特性 |
 | :--- | :--- | :--- | :--- |
 | `"c"` | Voronoi 辺法線速度 `u_edge` | 歪対称 TRiSK 重み $w_{e,e'}$ | Ringler et al. (2010) 準拠のエネルギー保存 C-grid 定式化、傾圧ストームトラック分散を保持 |
-| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋完全コンパクト C-grid PGF＋4 次コリオリ逆畳み込み $\mathcal{P}_\sharp$＋非対称スポンジ層安定化＋離散 Helmholtz 結合 | TRiSK 重み不使用、6 階 A-grid 接平面超粘性（$c_{6,u} = 7.5\times 10^{-4}$）、ステップ末 4 階 A-grid 零空間フィルタ（$\alpha_{\mathrm{null}} = 0.06$） |
+| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋完全コンパクト C-grid PGF＋4 次コリオリ逆畳み込みと高層 $\ker(\mathcal{R}_{\mathrm{exact}})$ PGF 減衰の混合＋離散 Helmholtz 結合 | TRiSK 重み不使用、6 階 A-grid 接平面超粘性（$c_{6,u} = 7.5\times 10^{-4}$）、ステップ末 4 階 A-grid 零空間フィルタ（$\alpha_{\mathrm{null}} = 0.06$） |
 | `"a"` | セル中心 3 次元接デカルトベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 局所 3D コリオリ＋Rhie–Chow エッジ流束安定化 | 適応上風運動量移流、TRiSK 不使用、4 階重調和チェッカーボード減衰 |
 
-`"ac"` スキームでは、対流圏および下部成層圏全域の C-grid 辺で完全なコンパクト 2 点圧力勾配 $\mathrm{pgf}_e$ を保持することで $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力零空間を排除し、壁雲スケール（$3\Delta x\text{--}4\Delta x$）の気圧傾度力を維持する。非粘性低速傾向を非線形移流項と線形コリオリ項（$\mathbf{F}_{A,\mathrm{slow,inv}} = \mathbf{F}_{\mathrm{adv},A} + \mathbf{F}_{\mathrm{cor},A}$）に分離し、上風移流シアを増幅せずに地衡流バランスを 4 次精度で整合させるため $\mathbf{F}_{\mathrm{cor},A}$ のみに収縮型近似逆畳み込み $\mathcal{P}_\sharp$ を適用する。高上端構成（$z_{\mathrm{top}} > 32\ \mathrm{km}$）では、非対称鉛直速度スポンジ飽和重み $w_{\mathrm{sp},k}$ と $30\text{--}45\ \mathrm{km}$ の滑らかな希薄化ランプ $w_{\mathrm{hi},k}$ の最大値 $w_{\mathrm{lid},k}$ で重み付けた $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力勾配安定化を適用する（$30\ \mathrm{km}$ 以下および低上端構成 $z_{\mathrm{top}} \le 32\ \mathrm{km}$ 全層では厳密に $w_{\mathrm{lid},k} = 0$）：
+`"ac"` スキームでは、対流圏全域（$w_{\mathrm{lid},k} = 0$, $z \le 30\ \mathrm{km}$）の C-grid 辺で完全なコンパクト 2 点圧力勾配 $\mathrm{pgf}_e$ を保持するとともに、高上端構成（$z_{\mathrm{top}} > 32\ \mathrm{km}$）では非対称鉛直速度スポンジ飽和重み $w_{\mathrm{sp},k}$ と $30\text{--}45\ \mathrm{km}$ の滑らかな希薄化ランプ $w_{\mathrm{hi},k}$ の最大値 $w_{\mathrm{lid},k}$ を用いて、4 次コリオリ逆畳み込み $(1 - w_{\mathrm{lid},k})\,\mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k})$ と高層 $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力勾配減衰 $-w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}$ を混合する。厳密な A-grid 地衡流バランス（$\mathbf{F}_{\mathrm{cor},A} = -\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}_s)$）の下で正味の辺残留は $(1 - w_{\mathrm{lid},k})\,\mathbf{n}_2(\mathrm{pgf}_{s,k})$ に恒等的に一致し、$30\ \mathrm{km}$ 以下では 4 次微小、高層（$w_{\mathrm{lid}} = 0.98$）では $0.02\,\mathbf{n}_2$ となる：
 
 $$
 \begin{aligned}
 \gamma_{\mathrm{asym},k} &= \max\!\big(\tfrac{1}{2}(\gamma_{w,k-1/2} + \gamma_{w,k+1/2}) - 1.25\,\max(\gamma_{c,k}, \gamma_{c,k+1}),\ 0\big), \\
 w_{\mathrm{sp},k} &= 0.98\,\big(1 - \exp(-2\,\Delta t_{\mathrm{dyn}}\,\gamma_{\mathrm{asym},k})\big), \\
 w_{\mathrm{hi},k} &= \begin{cases} 0.98\,\mathrm{clip}\!\left(\dfrac{z_k - 30\ \mathrm{km}}{15\ \mathrm{km}},\, 0,\, 1\right)^2, & z_{\mathrm{top}} > 32\ \mathrm{km}, \\ 0, & z_{\mathrm{top}} \le 32\ \mathrm{km}, \end{cases} \qquad w_{\mathrm{lid},k} = \max(w_{\mathrm{sp},k}, w_{\mathrm{hi},k}), \\
-\mathbf{s}_{C,k} &= \mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k}) - w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}, \\
+\mathbf{s}_{C,k} &= (1 - w_{\mathrm{lid},k})\,\mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k}) - w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}, \\
 \big(\partial_t u_C\big)_{\mathrm{slow,ac},k} &= \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv},k}) + \big(\mathbf{s}_{C,k} - \mathcal{P}(\mathcal{R}_{\mathrm{exact}}(\mathbf{s}_{C,k}))\big) + D_{u,C,k} + F_{\mathrm{phys},C,k}
 \end{aligned} \tag{8.7a}
 $$

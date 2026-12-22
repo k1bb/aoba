@@ -559,9 +559,8 @@ kernel void scvt_ac_prep_edge(
             float pc1 = p_cell[i1];
             pgf_s = -(fz_avg_sc * (pc1 - pc0) + fz_dif_sc * (0.5f * (pc1 + pc0)));
         }
-        // Combines 4th-order Coriolis deconvolution P_sharp(cor_a) with asymmetric high-top sponge-lid
-        // ker(R_exact) stabilization (-w_lid[k] * (I - P R_exact) pgf_s) in one pass (Eq. 8.7a).
-        pgf_s_out[gid] = proj_cor - wl * pgf_s;
+        // Exact geostrophic-preserving blend: net ker(R) residual == (1 - w_lid) * n2(pgf_s) (Eq. 8.7a).
+        pgf_s_out[gid] = (1.0f - wl) * proj_cor - wl * pgf_s;
     }
 }
 
