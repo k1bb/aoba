@@ -28,6 +28,7 @@ import aoba.constants as C
 from aoba.io_zarr import save_zarr
 from aoba.runtime import get_device, get_output_dir
 from aoba.scvt_ac_grid import get_atmos_cell_winds
+from aoba.scvt_dynamics import compute_scvt_vorticity
 
 
 def _select_pinned_landmarks(mesh, nx: int, ny: int) -> list[int]:
@@ -165,6 +166,12 @@ def _write_zarr(out_zarr: Path, records: dict[str, list], mesh, pinned_ids: list
             "host_v850": (("time", "n_cell"), np.stack(records["host_v850"], axis=0).astype(np.float32), {"units": "m s-1"}),
             "host_w500": (("time", "n_cell"), np.stack(records["host_w500"], axis=0).astype(np.float32), {"units": "m s-1"}),
             "host_olr": (("time", "n_cell"), np.stack(records["host_olr"], axis=0).astype(np.float32), {"units": "W m-2"}),
+            "host_psfc_hpa": (("time", "n_cell"), np.stack(records["host_psfc_hpa"], axis=0).astype(np.float32), {"units": "hPa"}),
+            "host_u_low": (("time", "n_cell"), np.stack(records["host_u_low"], axis=0).astype(np.float32), {"units": "m s-1"}),
+            "host_v_low": (("time", "n_cell"), np.stack(records["host_v_low"], axis=0).astype(np.float32), {"units": "m s-1"}),
+            "host_vort850": (("time", "n_cell"), np.stack(records["host_vort850"], axis=0).astype(np.float32), {"units": "1e-4 s-1"}),
+            "psfc_min_hpa": (("time",), np.asarray(records["psfc_min_hpa"], dtype=np.float32), {"units": "hPa"}),
+            "ws_low_max": (("time",), np.asarray(records["ws_low_max"], dtype=np.float32), {"units": "m s-1"}),
             "crm_pw_mm": (("time", "n_pin", "crm_y", "crm_x"), np.stack(records["crm_pw_mm"], axis=0).astype(np.float32), {"units": "mm"}),
             "crm_cwp_kg_m2": (("time", "n_pin", "crm_y", "crm_x"), np.stack(records["crm_cwp_kg_m2"], axis=0).astype(np.float32), {"units": "kg m-2"}),
             "crm_w500_m_s": (("time", "n_pin", "crm_y", "crm_x"), np.stack(records["crm_w500_m_s"], axis=0).astype(np.float32), {"units": "m s-1"}),
@@ -200,6 +207,7 @@ def main() -> None:
     parser.add_argument("--config", type=str, default=str(Path(__file__).resolve().parents[1] / "config" / "presets" / "sp_rm_rce_32x32.toml"))
     parser.add_argument("--days", type=float, default=100.0)
     parser.add_argument("--out-dir", type=str, default=str(get_output_dir("sp_rm_32x32_100d")))
+    parser.add_argument("--zarr-name", type=str, default="sp_rm_32x32_100d.zarr")
     parser.add_argument("--device", type=str, default="")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
@@ -207,7 +215,7 @@ def main() -> None:
     out_dir = Path(args.out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = out_dir / "checkpoint.pt"
-    out_zarr = out_dir / "sp_rm_32x32_100d.zarr"
+    out_zarr = out_dir / args.zarr_name
 
     dev = torch.device(args.device) if args.device else get_device()
     raw = load_aoba_toml(Path(args.config))
@@ -237,10 +245,13 @@ def main() -> None:
 
     keys = [
         "time", "host_pw_mm", "host_cwp_kg_m2", "host_rain_mm_h", "host_u850", "host_v850", "host_w500", "host_olr",
+        "host_psfc_hpa", "host_u_low", "host_v_low", "host_vort850", "psfc_min_hpa", "ws_low_max",
         "crm_pw_mm", "crm_cwp_kg_m2", "crm_w500_m_s", "crm_rain_mm_h",
         "olr", "asr", "lhf", "shf", "precip_mm_day",
         "host_pw_mean", "host_pw_std", "host_pw_p90_p10", "crm_pw_std_mean", "max_w_crm",
     ]
+    cell_verts_v = mesh.verts_on_edge[mesh.edges_on_cell]  # [n_cells, 6, 2]
+    cell_verts_flat = cell_verts_v.reshape(mesh.n_cells, -1)
     records: dict[str, list] = {k: [] for k in keys}
     start_step = 0
 
@@ -291,6 +302,18 @@ def main() -> None:
             uh_c, vh_c = get_atmos_cell_winds(mesh, model.atmos)
             u850 = uh_c[k_850].detach().cpu().numpy().astype(np.float32)
             v850 = vh_c[k_850].detach().cpu().numpy().astype(np.float32)
+            u_low = uh_c[0].detach().cpu().numpy().astype(np.float32)
+            v_low = vh_c[0].detach().cpu().numpy().astype(np.float32)
+            ws_low_max_v = float(np.hypot(u_low, v_low).max())
+            rho_0 = model.atmos.rho_d[0]
+            thm_0 = model.atmos.theta_m[0]
+            qv_0 = torch.clamp(model.atmos.q_v[0], min=0.0)
+            p_0 = C.P_REF * torch.pow(torch.clamp((C.R_D * rho_0 * thm_0) / C.P_REF, min=1.0e-12), C.GAMMA_D)
+            psfc_hpa_t = (p_0 + C.GRAVITY * rho_0 * (1.0 + qv_0) * vgrid.zeta_c[0]) * 1.0e-2
+            psfc_hpa = psfc_hpa_t.detach().cpu().numpy().astype(np.float32)
+            psfc_min_v = float(psfc_hpa.min())
+            zeta_850_v = compute_scvt_vorticity(mesh, model.atmos.u_edge[k_850])
+            vort850 = (zeta_850_v[cell_verts_flat].mean(dim=-1) * 1.0e4).detach().cpu().numpy().astype(np.float32)
             h_rain_t = model.rad_cache.get("rain")
             h_snow_t = model.rad_cache.get("snow")
             if isinstance(h_rain_t, torch.Tensor) and isinstance(h_snow_t, torch.Tensor):
@@ -325,6 +348,12 @@ def main() -> None:
             records["host_v850"].append(v850)
             records["host_w500"].append(hw5)
             records["host_olr"].append(holr)
+            records["host_psfc_hpa"].append(psfc_hpa)
+            records["host_u_low"].append(u_low)
+            records["host_v_low"].append(v_low)
+            records["host_vort850"].append(vort850)
+            records["psfc_min_hpa"].append(psfc_min_v)
+            records["ws_low_max"].append(ws_low_max_v)
             records["crm_pw_mm"].append(cpw)
             records["crm_cwp_kg_m2"].append(ccwp)
             records["crm_w500_m_s"].append(cw5)
@@ -348,7 +377,8 @@ def main() -> None:
                     f"[day {t_day:6.2f}/{args.days:.0f}] wall={el:6.1f}s eta={eta:6.1f}s | "
                     f"H_PW={hpw_m:5.2f} (σ={hpw_s:5.2f}, [{float(hpw.min()):4.1f}..{float(hpw.max()):4.1f}]) mm | "
                     f"C_σ={float(cpw.std(axis=(-2,-1)).mean()):4.2f} mm | "
-                    f"OLR={olr_v:5.1f} ASR={asr_v:5.1f} P={pr_v:5.2f} mm/d | max|w|={max_wc:5.2f} m/s",
+                    f"OLR={olr_v:5.1f} ASR={asr_v:5.1f} P={pr_v:5.2f} mm/d | "
+                    f"Pmin={psfc_min_v:6.1f} hPa Vmax={ws_low_max_v:4.1f} m/s | max|w|={max_wc:5.2f} m/s",
                     flush=True,
                 )
 
@@ -373,6 +403,8 @@ def main() -> None:
         "enable_ossp": bool(cfg.enable_crm_self_distill),
         "crm_distill_stride": int(cfg.crm_distill_stride),
         "fixed_sst_k": float(cfg.planar_sst_k),
+        "planar_lat_deg": float(cfg.planar_lat_deg),
+        "coriolis_f_s1": float(mesh.f_cell[0].item()),
         "co2_ppmv": float(cfg.co2_ppmv),
         "device": str(dev),
     }

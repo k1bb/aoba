@@ -242,3 +242,13 @@ def test_sp_rm_preset_loads_cleanly() -> None:
     assert cfg.co2_ppmv == 348.0
     assert cfg.enable_natural_aerosols is False
     assert cfg.enable_water_isotopes is False
+
+    tc_path = Path(__file__).resolve().parents[1] / "config" / "presets" / "sp_rm_tc_world_32x32.toml"
+    assert tc_path.exists()
+    raw_tc = load_aoba_toml(tc_path)
+    cfg_tc, _ = build_configs_from_dict(raw_tc, apply_modules=False)
+    assert cfg_tc.domain_mode == "planar_hex"
+    assert cfg_tc.planar_lat_deg == 20.0
+    assert cfg_tc.atmos_grid_mode == "ac"
+    assert cfg_tc.nz == 64
+    assert cfg_tc.o3_mode == "rcemip"

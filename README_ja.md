@@ -60,8 +60,8 @@
 
 8. **252 個の単一ソース融合 Metal/CUDA カーネル、平面六角 `SP-RM` モード、476 パラメータ一元管理 `AOBA Studio`**:
    - **単一ソース GPU バックエンド**: `kernels.py`・`kernels_ac_grid.py`・`kernels_extra.py`・`kernels_physics.py`・`kernels_esm.py` に記述された **全 252 個の融合 GPU カーネル**が、Apple Silicon（`mps` Metal シェーダー：0B スレッドグループ `stage_fused_simd` CRM カーネルを維持）および NVIDIA GPU（`src/aoba/kernels_cuda.py` による決定論的 Metal→CUDA C++17 自動トランスパイル、24 KB 1-wave SMEM CRM カーネル、Triton 融合）の双方でネイティブ動作し、Super-Block CUDA Graphs 自動キャプチャ/リプレイ（`src/aoba/runtime.py`）と任意 2-GPU 大気・海洋分割によりステップ途中の CPU–GPU 同期ゼロを実現しています。
-   - **平面六角ボロノイ `SP-RM`（`plane-AOBA`）モード**: `domain_mode = "planar_hex"` により、AOBA 標準構成の二重周期領域モデル版を正六角形ボロノイ格子（60°/120° ひし形の Wigner–Seitz 等価正六角形、`planar_dx <= 0` で `glevel` 平均セル面積へ自動整合：例 `32 × 32`・`glevel = 6` で `dx_host = 119.91 km`、差渡し幅 `3,837 km`）上で実行します。標準の TRiSK フリー Helmholtz 結合 A–C ハイブリッド力学コア（`atmos_grid_mode = "ac"`）・64 層 90 km 大気柱・`24 × 24`（28 km リッド）3D CRM・3D TICA RRTMGP・6 クラス 2M 微物理・非山岳重力波抵抗・ランドマーク六角形固定（`pinned_teacher_ids`）OSSP を維持し、プリセット [`config/presets/sp_rm_rce_32x32.toml`](config/presets/sp_rm_rce_32x32.toml) は RCEMIP 標準の規定強制（`o3_mode = "rcemip"`, `CO2 = 348 ppmv`, `SST = 300 K`、エアロゾルなし）と実行スクリプト `scripts/run_sp_rm_rce.py` を備えます。
-   - **設定管理・プリセット・標準診断**: 全 25 セクション・**476 ユニークパラメータ（延べ 477 TOML エントリ）** を [`config/aoba_default.toml`](config/aoba_default.toml) に一元化し（日英 100% 物理解説 `src/aoba/param_docs.py`）、**11 本の即実行プリセット**（`config/presets/`）、任意解像度・層数間（例：`AG4 → AG6`）の汎用リスタート再補間（生徒重み再初期化用の `--reset-ossp` 対応）、任意の中間圏 5 クラス TLE 診断（`src/aoba/red_sprites.py`）、30 クラス Köppen–Geiger 気候帯診断（`src/aoba/koppen.py`）、CMIP7 Data Request v1.2 出力（`src/aoba/cmip7_diag.py`）、および対話型 Web ワークベンチ `AOBA Studio`（`scripts/aoba_config_gui.py`）を提供します。
+   - **平面六角ボロノイ `SP-RM`（`plane-AOBA`）モード**: `domain_mode = "planar_hex"` により、AOBA 標準構成の二重周期領域モデル版を正六角形ボロノイ格子（60°/120° ひし形の Wigner–Seitz 等価正六角形、`planar_dx <= 0` で `glevel` 平均セル面積へ自動整合：例 `32 × 32`・`glevel = 6` で `dx_host = 119.91 km`、差渡し幅 `3,837 km`）上で実行します。標準の TRiSK フリー Helmholtz 結合 A–C ハイブリッド力学コア（`atmos_grid_mode = "ac"`）・64 層 90 km 大気柱・`24 × 24`（28 km リッド）3D CRM・3D TICA RRTMGP・6 クラス 2M 微物理・非山岳重力波抵抗・ランドマーク六角形固定（`pinned_teacher_ids`）OSSP を維持し、RCEMIP 標準規定強制（`o3_mode = "rcemip"`, `CO2 = 348 ppmv`, `SST = 300 K`、エアロゾルなし）のプリセット [`config/presets/sp_rm_rce_32x32.toml`](config/presets/sp_rm_rce_32x32.toml)（非回転 `f = 0`）・[`config/presets/sp_rm_tc_world_32x32.toml`](config/presets/sp_rm_tc_world_32x32.toml)（`20°N` 回転 TC-world）と実行スクリプト `scripts/run_sp_rm_rce.py` を備えます。
+   - **設定管理・プリセット・標準診断**: 全 25 セクション・**476 ユニークパラメータ（延べ 477 TOML エントリ）** を [`config/aoba_default.toml`](config/aoba_default.toml) に一元化し（日英 100% 物理解説 `src/aoba/param_docs.py`）、**12 本の即実行プリセット**（`config/presets/`）、任意解像度・層数間（例：`AG4 → AG6`）の汎用リスタート再補間（生徒重み再初期化用の `--reset-ossp` 対応）、任意の中間圏 5 クラス TLE 診断（`src/aoba/red_sprites.py`）、30 クラス Köppen–Geiger 気候帯診断（`src/aoba/koppen.py`）、CMIP7 Data Request v1.2 出力（`src/aoba/cmip7_diag.py`）、および対話型 Web ワークベンチ `AOBA Studio`（`scripts/aoba_config_gui.py`）を提供します。
 
 9. **単精度（`float32`）ネイティブ設計と長期保存性・数値安定性対策**:
    - **なぜ単精度ベースか**: Apple Silicon（`mps` はネイティブ `float64` 非対応）や汎用 NVIDIA GPU では倍精度演算が強く制限されます。メモリ帯域律速の流体・物理ソルバを `float32` ネイティブ化することで実効メモリ帯域を 2 倍に高め、ラップトップからクラウド GPU まで高速に実行できます。
@@ -75,7 +75,7 @@ aoba/
 ├── README_ja.md              # プロジェクト概要（日本語）
 ├── config/
 │   ├── aoba_default.toml     # 476 パラメータ（延べ 477 エントリ）一元管理 TOML（25 セクション）
-│   └── presets/              # 11 本の用途別プリセット（CMIP7 DECK・SP-RM・スピンアップ・古気候）
+│   └── presets/              # 12 本の用途別プリセット（CMIP7 DECK・SP-RM・スピンアップ・古気候）
 ├── docs/
 │   ├── architecture.md       # 支配構成・根拠文献トレーサビリティ仕様書（EN/JA）
 │   ├── configurations.md     # 実験構成ガイド・OSSP ＆ GPU 運用指針（EN/JA）
