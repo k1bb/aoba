@@ -2582,7 +2582,7 @@ kernel void surface_transfer_col(
     float v = v_1[col];
     float thv1 = theta_v1[col];
     float thvs = theta_vsfc[col];
-    float wind_gust2 = 0.25f + clamp(2.2f * (thvs - thv1), 0.0f, 16.0f);
+    float wind_gust2 = 0.25f + clamp(1.4f * (thvs - thv1), 0.0f, 16.0f);
     float wind = sqrt(u * u + v * v + wind_gust2);
     float theta_bar = 0.5f * (thv1 + thvs);
     float ri_b = clamp(
@@ -3227,10 +3227,10 @@ kernel void seaice_itd_sync_col(
     float inv_vc = 1.0f / max(v_cur, 1.0e-6f);
     float dv_pos = max(dv, 0.0f);
     float dv_neg = min(dv, 0.0f);
-    // Hibler (1979) / Maykut (1982) open-lead-weighted lateral frazil growth into Cat 0 (r_lead = 3.5, h0 = 0.15 m)
+    // Hibler (1979) / Maykut (1982) open-lead-weighted lateral frazil growth into Cat 0 (r_lead = 1.65, h0 = 0.24 m)
     // and basal/congelation thickening across existing ice categories
     float f_open = clamp(1.0f - a_tot_c, 0.0f, 1.0f);
-    float f_lat = (3.5f * f_open) / max(3.5f * f_open + a_tot_c, 1.0e-6f);
+    float f_lat = (1.65f * f_open) / max(1.65f * f_open + a_tot_c, 1.0e-6f);
     float dv_lat = has_ice ? (dv_pos * f_lat) : dv_pos;
     float dv_cong = dv_pos - dv_lat;
 
@@ -3243,21 +3243,21 @@ kernel void seaice_itd_sync_col(
         float vn = max(v_c[n] + dv_cong * wg + add_lat + dv_neg * wm, 0.0f);
         float an = a_c[n];
         if (n == 0u && dv_lat > 1.0e-9f) {
-            float da0 = min(dv_lat / 0.15f, has_ice ? f_open : 1.0f);
+            float da0 = min(dv_lat / 0.24f, has_ice ? f_open : 1.0f);
             an = clamp(an + da0, 0.0f, 1.0f);
         }
         if (dv < 0.0f) {
             float mr = (v_c[n] > 1.0e-7f) ? clamp(vn / max(v_c[n], 1.0e-7f), 0.0f, 1.0f) : 1.0f;
-            an *= (n == 0u) ? pow(mr, 0.68f) : sqrt(mr);
+            an *= (n == 0u) ? pow(mr, 0.74f) : sqrt(mr);
         }
         if (vn <= 1.0e-12f) {
             an = 0.0f;
         } else {
-            if (an > 1.0e-8f && (vn / an) < 0.10f) {
-                an = min(1.0f, vn / 0.10f);
+            if (an > 1.0e-8f && (vn / an) < 0.14f) {
+                an = min(1.0f, vn / 0.14f);
             }
             if (an <= 1.0e-11f) {
-                an = clamp(vn / 0.15f, 1.0e-12f, 1.0f);
+                an = clamp(vn / 0.24f, 1.0e-12f, 1.0f);
             }
         }
         a_n[n] = an;

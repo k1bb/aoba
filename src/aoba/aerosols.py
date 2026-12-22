@@ -188,8 +188,8 @@ def _get_arg00_mode_consts(dev: torch.device, dtype: torch.dtype, has_dust: bool
     specs = [
         (1.10, 0.95e-7, 1.6, 2165.0),
         (1.10, 7.5e-7, 2.0, 2165.0),
-        (0.65, 7.0e-8, 1.8, 1770.0),
-        (0.16, 4.5e-8, 1.8, 1400.0),
+        (0.65, 8.5e-8, 1.8, 1770.0),
+        (0.16, 6.0e-8, 1.8, 1400.0),
         (0.10, 4.0e-8, 1.8, 1800.0),
     ]
     if has_dust:
@@ -316,8 +316,8 @@ def compute_arg00_ccn_m3(
     f_phil = torch.clamp(f_bc_phil, 0.0, 1.0) if f_bc_phil is not None else 0.5
     q_ss_pos = torch.clamp(q_ss, min=0.0)
     q_bc_eff = torch.clamp(q_bc, min=0.0) * f_phil
-    # Bimodal sea-spray partitioning (Quinn et al., 2017; Grythe et al., 2014): 0.25% film-drop accumulation + 99.75% coarse jet-drop
-    q_list = [0.0025 * q_ss_pos, 0.9975 * q_ss_pos, q_so4, q_oc, q_bc_eff]
+    # Bimodal sea-spray partitioning (Quinn et al., 2017; Grythe et al., 2014): 0.10% film-drop accumulation + 99.90% coarse jet-drop
+    q_list = [0.0010 * q_ss_pos, 0.9990 * q_ss_pos, q_so4, q_oc, q_bc_eff]
     has_dust = q_dust is not None
     if q_dust is not None:
         q_list.append(q_dust)

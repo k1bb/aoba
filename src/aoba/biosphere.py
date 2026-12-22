@@ -1883,8 +1883,8 @@ def update_daily_lai_root_height(
     # and belowground root/mycorrhizal maintenance & nutrient-acquisition support cost in cold soils (Reich et al., 2014).
     f_cold_reg = torch.sigmoid((279.15 - bio.ema_offseason_temp) / 4.5)
     f_tundra_reg = f_cold_reg * torch.sigmoid(22.0 * (0.205 - f_gsl))
-    k_can_eff = K_BEER_LAI * (1.0 + f_cold_reg * (0.30 + 0.78 * (1.0 - f_gsl)) + 0.30 * f_tundra_reg)
-    cold_soil_cost = 1.0 + f_cold_reg * (0.42 + 1.85 * (1.0 - f_gsl)) + 0.85 * f_tundra_reg
+    k_can_eff = K_BEER_LAI * (1.0 + f_cold_reg * (0.20 + 0.55 * (1.0 - f_gsl)) + 0.30 * f_tundra_reg)
+    cold_soil_cost = 1.0 + f_cold_reg * (0.28 + 1.25 * (1.0 - f_gsl)) + 0.85 * f_tundra_reg
     savanna_drought_cost = (
         1.0
         + 0.45 * bio.ema_drought_frac * torch.sigmoid((t_home_ann - 288.15) / 3.0) * (0.4 + 0.6 * fc4_ann) * f_wood_st

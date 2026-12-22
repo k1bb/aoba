@@ -239,10 +239,10 @@ def _sync_itd_from_total_mass(
     a_tot = torch.clamp(a_cat.sum(dim=0), min=0.0, max=1.0)
     has_ice = v_cur > 1.0e-6
 
-    # Hibler (1979) / Maykut (1982) open-lead-weighted lateral frazil growth into Cat 0 (r_lead = 3.5, h0 = 0.15 m)
+    # Hibler (1979) / Maykut (1982) open-lead-weighted lateral frazil growth into Cat 0 (r_lead = 1.65, h0 = 0.24 m)
     # and basal/congelation thickening weighted by existing category area fractions
     f_open = torch.clamp(1.0 - a_tot, min=0.0, max=1.0)
-    f_lat = (3.5 * f_open) / torch.clamp(3.5 * f_open + a_tot, min=1.0e-6)
+    f_lat = (1.65 * f_open) / torch.clamp(1.65 * f_open + a_tot, min=1.0e-6)
     dv_pos_scalar = torch.clamp(dv, min=0.0)
     dv_lat = torch.where(has_ice, dv_pos_scalar * f_lat, dv_pos_scalar) * is_ocn_f
     dv_cong = dv_pos_scalar - dv_lat
@@ -262,18 +262,18 @@ def _sync_itd_from_total_mass(
     dv_neg = torch.clamp(dv, max=0.0).unsqueeze(0) * w_melt
     v_new = torch.clamp(v_cat + dv_pos + dv_neg, min=0.0) * is_ocn_f.unsqueeze(0)
 
-    # Expand Cat 0 area from lateral frazil pancake ice growth (h_0 = 0.15 m) and shrink with category-aware
-    # lateral melt (thin MIZ Cat 0 exponent 0.68; pack categories n >= 1 Hibler sqrt exponent 0.50)
+    # Expand Cat 0 area from lateral frazil pancake ice growth (h_0 = 0.24 m) and shrink with category-aware
+    # lateral melt (thin MIZ Cat 0 exponent 0.74; pack categories n >= 1 Hibler sqrt exponent 0.50)
     a_new = a_cat.clone()
-    da0_lat = torch.minimum(dv_lat / 0.15, torch.where(has_ice, f_open, torch.ones_like(f_open)))
+    da0_lat = torch.minimum(dv_lat / 0.24, torch.where(has_ice, f_open, torch.ones_like(f_open)))
     a_new[0] = torch.clamp(a_new[0] + da0_lat, 0.0, 1.0) * is_ocn_f
     melt_ratio = torch.where(v_cat > 1.0e-7, torch.clamp(v_new / torch.clamp(v_cat, min=1.0e-7), 0.0, 1.0), torch.ones_like(v_cat))
-    melt_scale = torch.cat([torch.pow(melt_ratio[0:1], 0.68), torch.sqrt(melt_ratio[1:])], dim=0)
+    melt_scale = torch.cat([torch.pow(melt_ratio[0:1], 0.74), torch.sqrt(melt_ratio[1:])], dim=0)
     a_new = torch.where(dv.unsqueeze(0) < 0.0, a_new * melt_scale, a_new)
     a_new = torch.where(v_new > 1.0e-12, a_new, torch.zeros_like(a_new))
-    thin_cap = torch.clamp(v_new / 0.10, max=1.0)
-    a_new = torch.where((v_new > 1.0e-12) & (a_new > 1.0e-8) & (v_new / torch.clamp(a_new, min=1.0e-12) < 0.10), thin_cap, a_new)
-    a_new = torch.where((v_new > 1.0e-12) & (a_new <= 1.0e-11), torch.clamp(v_new / 0.15, 1.0e-12, 1.0), a_new)
+    thin_cap = torch.clamp(v_new / 0.14, max=1.0)
+    a_new = torch.where((v_new > 1.0e-12) & (a_new > 1.0e-8) & (v_new / torch.clamp(a_new, min=1.0e-12) < 0.14), thin_cap, a_new)
+    a_new = torch.where((v_new > 1.0e-12) & (a_new <= 1.0e-11), torch.clamp(v_new / 0.24, 1.0e-12, 1.0), a_new)
 
     # Exact category rebinning whenever thickness h_n = v_n / a_n crosses ITD_BOUNDS_M
     a_out = torch.zeros_like(a_new)

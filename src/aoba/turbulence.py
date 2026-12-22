@@ -310,7 +310,7 @@ def compute_surface_transfer(
     z0q_s = torch.minimum(torch.clamp(z0q, min=1.0e-7), 0.45 * z_safe)
 
     # Include convective boundary-layer gustiness (Beljaars, 1995; Miller et al., 1992)
-    wind_gust2 = 0.25 + torch.clamp(2.2 * (theta_vsfc - theta_v1), min=0.0, max=16.0)
+    wind_gust2 = 0.25 + torch.clamp(1.4 * (theta_vsfc - theta_v1), min=0.0, max=16.0)
     wind = torch.sqrt(u_1 * u_1 + v_1 * v_1 + wind_gust2)
     theta_bar = 0.5 * (theta_v1 + theta_vsfc)
     ri_b = torch.clamp(
