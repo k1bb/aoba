@@ -359,6 +359,7 @@ kernel void scvt_agrid_slow_tend_cell(
     device float* tend_tot_out      [[buffer(15)]],  // [3, nz, nc]
     constant ulong4& u_dim          [[buffer(16)]],  // [nz, nc, ne, write_invisc]
     constant float4& f_par          [[buffer(17)]],  // [dtau, upwind_wt, 0, 0]
+    device float* cor_out           [[buffer(18)]],  // [3, nz, nc]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -463,6 +464,10 @@ kernel void scvt_agrid_slow_tend_cell(
         tend_invisc_out[gid] = tx;
         tend_invisc_out[vol + gid] = ty;
         tend_invisc_out[2u * vol + gid] = tz;
+        float r_cor = fma(cor_x, rx, fma(cor_y, ry, cor_z * rz));
+        cor_out[gid] = cor_x - r_cor * rx;
+        cor_out[vol + gid] = cor_y - r_cor * ry;
+        cor_out[2u * vol + gid] = cor_z - r_cor * rz;
     }
 
     float sx = tx + visc_xyz[gid] + du_ext_xyz[gid];
@@ -494,6 +499,8 @@ kernel void scvt_ac_prep_edge(
     device float* pgf_s_out         [[buffer(16)]],  // [nz, ne]
     constant ulong4& u_dim          [[buffer(17)]],  // [nz, nc, ne, compute_tend_c]
     constant float4& f_par          [[buffer(18)]],  // [gravity, 0, 0, 0]
+    device const float* cor_a       [[buffer(19)]],  // [3, nz, nc]
+    device const float* w_lid       [[buffer(20)]],  // [nz]
     uint gid                        [[thread_position_in_grid]]
 ) {
     uint nz = uint(u_dim.x);
@@ -532,12 +539,29 @@ kernel void scvt_ac_prep_edge(
 
     if (do_tend != 0u) {
         uint vol = nz * nc;
+        float nx_e = n_xyz_e[e];
+        float ny_e = n_xyz_e[ne + e];
+        float nz_e = n_xyz_e[2u * ne + e];
         float ax = 0.5f * (tend_a_inv[i0] + tend_a_inv[i1]);
         float ay = 0.5f * (tend_a_inv[vol + i0] + tend_a_inv[vol + i1]);
         float az = 0.5f * (tend_a_inv[2u * vol + i0] + tend_a_inv[2u * vol + i1]);
-        float proj = fma(ax, n_xyz_e[e], fma(ay, n_xyz_e[ne + e], az * n_xyz_e[2u * ne + e]));
-        tend_u_c_out[gid] = proj + visc_u_c[gid] + du_ext_c[gid];
-        pgf_s_out[gid] = proj;
+        float proj_inv = fma(ax, nx_e, fma(ay, ny_e, az * nz_e));
+        tend_u_c_out[gid] = proj_inv + visc_u_c[gid] + du_ext_c[gid];
+
+        float cx = 0.5f * (cor_a[i0] + cor_a[i1]);
+        float cy = 0.5f * (cor_a[vol + i0] + cor_a[vol + i1]);
+        float cz = 0.5f * (cor_a[2u * vol + i0] + cor_a[2u * vol + i1]);
+        float proj_cor = fma(cx, nx_e, fma(cy, ny_e, cz * nz_e));
+        float wl = w_lid[k];
+        float pgf_s = 0.0f;
+        if (wl > 0.0f) {
+            float pc0 = p_cell[i0];
+            float pc1 = p_cell[i1];
+            pgf_s = -(fz_avg_sc * (pc1 - pc0) + fz_dif_sc * (0.5f * (pc1 + pc0)));
+        }
+        // Combines 4th-order Coriolis deconvolution P_sharp(cor_a) with asymmetric high-top sponge-lid
+        // ker(R_exact) stabilization (-w_lid[k] * (I - P R_exact) pgf_s) in one pass (Eq. 8.7a).
+        pgf_s_out[gid] = proj_cor - wl * pgf_s;
     }
 }
 
@@ -2579,13 +2603,13 @@ def run_scvt_monotone_hyper6_q_metal(
         [nz, nc, ne, 0], [c6_dx2_dt, cap_fac, 0.0, 0.0],
         threads=t_e256, group_size=gs,
     )
-    q_out = q_c if (in_place and q.is_contiguous()) else torch.empty_like(q_c)
+    q_out = torch.empty_like(q_c)
     lib.scvt_monotone_hyper6_q_cell(
         mc["eoc"], mc["div_w"], flx, m_c, q_c, q_out,
         [nz, nc, ne, 0], [float(dt), 0.0, 0.0, 0.0],
         threads=t_c256, group_size=gs,
     )
-    if in_place and not q.is_contiguous():
+    if in_place:
         q.copy_(q_out)
         return q
     return q_out
@@ -2655,7 +2679,8 @@ def run_scvt_ac_rk3_stage_prep_metal(
     dtau_stage: float,
     upwind_wt: float,
     compute_tend_c: bool,
-    eps_cb4: float = 0.02,
+    eps_cb4: float = 0.0,
+    w_lid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     ext = get_ac_gpu_mesh_ext(mesh, mc)
     nz, nc = m_s.shape
@@ -2685,6 +2710,7 @@ def run_scvt_ac_rk3_stage_prep_metal(
             "pgf_n1": torch.empty((nz, ne), device=dev, dtype=torch.float32),
             "pgf_a": torch.empty((3, nz, nc), device=dev, dtype=torch.float32),
             "zero_e": torch.zeros((1,), device=dev, dtype=torch.float32),
+            "zero_w_lid": torch.zeros((nz,), device=dev, dtype=torch.float32),
         }
         if should_pin_gpu_workspace(dev, nz * nc):
             _AC_PREP_WS_CACHE[ws_key] = ws
@@ -2741,11 +2767,13 @@ def run_scvt_ac_rk3_stage_prep_metal(
         ws["tend_a_inv"], ws["tend_a_tot"],
         [nz, nc, ne, write_inv],
         [float(dtau_stage), float(upwind_wt), 0.0, 0.0],
+        ws["pgf_a"],
         threads=t_cell256, group_size=gs,
     )
 
     visc_c_buf = visc_u_c.contiguous() if (compute_tend_c and visc_u_c is not None) else ws["zero_e"]
     du_c_buf = du_ext_c.contiguous() if (compute_tend_c and du_ext_c is not None) else ws["zero_e"]
+    w_lid_buf = w_lid.reshape(-1).contiguous() if (compute_tend_c and w_lid is not None) else ws["zero_w_lid"]
     lib.scvt_ac_prep_edge(
         mc["c0"], mc["c1"], mc["inv_dc"],
         m_s.contiguous(), ws["thm_s"], ws["rtot_s"], ws["pres_s"], z_c.contiguous(),
@@ -2753,10 +2781,12 @@ def run_scvt_ac_rk3_stage_prep_metal(
         ws["edge_c4"], ws["tend_u_c"], ws["p_cell"], ws["pgf_s"],
         [nz, nc, ne, 1 if compute_tend_c else 0],
         [float(C.GRAVITY), 0.0, 0.0, 0.0],
+        ws["pgf_a"],
+        w_lid_buf,
         threads=t_edge256, group_size=gs,
     )
     if compute_tend_c:
-        # 4th-order deconvolved slow-tendency projection: P_sharp(F) = 2*f_c0 - P(R_exact(f_c0))
+        # Combined 4th-order Coriolis deconvolution + asymmetric sponge-lid ker(R_exact) stabilization (Eq. 8.7a)
         lib.scvt_reconstruct_xyz_cell(
             ws["pgf_s"], mc["eoc"], mc["esgn"], ext["recon_w"], ws["pgf_a"],
             [nz, nc, ne, 0], threads=t_cell256, group_size=gs,

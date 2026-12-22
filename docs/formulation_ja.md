@@ -2412,20 +2412,20 @@ $$
 | `atmos_grid_mode` | 水平速度配置 | コリオリ・圧力結合方式 | 主な数値特性 |
 | :--- | :--- | :--- | :--- |
 | `"c"` | Voronoi 辺法線速度 `u_edge` | 歪対称 TRiSK 重み $w_{e,e'}$ | Ringler et al. (2010) 準拠のエネルギー保存 C-grid 定式化、傾圧ストームトラック分散を保持 |
-| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋完全コンパクト C-grid PGF＋4 次逆畳み込み低速射影 $\mathcal{P}_\sharp$＋離散 Helmholtz 結合 | TRiSK 重み不使用、6 階 A-grid 接平面超粘性（$c_{6,u} = 7.5\times 10^{-4}$）、ステップ末 4 階 A-grid 零空間フィルタ（$\alpha_{\mathrm{null}} = 0.06$） |
+| `"ac"` *(既定)* | 辺法線速度 `u_edge` ＋セル中心 3 次元接ベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 厳密局所 3D コリオリ＋完全コンパクト C-grid PGF＋4 次コリオリ逆畳み込み $\mathcal{P}_\sharp$＋非対称スポンジ層安定化＋離散 Helmholtz 結合 | TRiSK 重み不使用、6 階 A-grid 接平面超粘性（$c_{6,u} = 7.5\times 10^{-4}$）、ステップ末 4 階 A-grid 零空間フィルタ（$\alpha_{\mathrm{null}} = 0.06$） |
 | `"a"` | セル中心 3 次元接デカルトベクトル $\mathbf{u}_{\mathrm{xyz}}$ | 局所 3D コリオリ＋Rhie–Chow エッジ流束安定化 | 適応上風運動量移流、TRiSK 不使用、4 階重調和チェッカーボード減衰 |
 
-`"ac"` スキームでは、C-grid 辺で $2\Delta x$ に至る全波長のコンパクト 2 点圧力勾配 $\mathrm{pgf}_e$ をそのまま保持することで $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力零空間を排除し、壁雲スケール（$3\Delta x\text{--}4\Delta x$）の気圧傾度力を維持する。A-grid 運動方程式との地衡流バランスは、非粘性低速傾向 $\mathbf{F}_{A,\mathrm{slow,inv}}$ に対して収縮型近似逆畳み込み $\mathcal{P}_\sharp$（増幅率 $1 - (1-\mu)^2 \le 1$ により格子ノイズを増幅せずに不釣合いを 4 次精度で抑える）を適用して整合させる：
+`"ac"` スキームでは、対流圏・成層圏全域の C-grid 辺で完全なコンパクト 2 点圧力勾配 $\mathrm{pgf}_e$ を保持することで $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力零空間を排除し、壁雲スケール（$3\Delta x\text{--}4\Delta x$）の気圧傾度力を維持する。非粘性低速傾向を非線形移流項と線形コリオリ項（$\mathbf{F}_{A,\mathrm{slow,inv}} = \mathbf{F}_{\mathrm{adv},A} + \mathbf{F}_{\mathrm{cor},A}$）に分離し、上風移流シアを増幅せずに地衡流バランスを 4 次精度で整合させるため $\mathbf{F}_{\mathrm{cor},A}$ のみに収縮型近似逆畳み込み $\mathcal{P}_\sharp$ を適用するとともに、非対称な高上端鉛直速度スポンジ層（$\gamma_{w,k} > \gamma_{c,k}$、すなわち $0.72\,z_{\mathrm{top}}$ 以下および低上端設定では $w_{\mathrm{lid},k} = 0$）内のみで $w_{\mathrm{lid},k}$ 重み付きの $\ker(\mathcal{R}_{\mathrm{exact}})$ 圧力勾配安定化を行う：
 
 $$
 \begin{aligned}
-\mathbf{f}_{C,0} &= \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}}), \\
-\mathcal{P}_\sharp(\mathbf{F}_{A,\mathrm{slow,inv}}) &= 2\mathbf{f}_{C,0} - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathbf{f}_{C,0})\big), \\
-\big(\partial_t u_C\big)_{\mathrm{slow,ac}} &= \mathcal{P}_\sharp(\mathbf{F}_{A,\mathrm{slow,inv}}) + D_{u,C} + F_{\mathrm{phys},C}
+\gamma_{\mathrm{asym},k} &= \max\!\big(\tfrac{1}{2}(\gamma_{w,k-1/2} + \gamma_{w,k+1/2}) - \gamma_{c,k},\ 0\big), \qquad w_{\mathrm{lid},k} = \frac{0.96\,\gamma_{\mathrm{asym},k}}{\gamma_{\mathrm{asym},k} + (120\ \mathrm{s})^{-1}}, \\
+\mathbf{s}_{C,k} &= \mathcal{P}(\mathbf{F}_{\mathrm{cor},A,k}) - w_{\mathrm{lid},k}\,\mathrm{pgf}_{s,k}, \\
+\big(\partial_t u_C\big)_{\mathrm{slow,ac},k} &= \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv},k}) + \big(\mathbf{s}_{C,k} - \mathcal{P}(\mathcal{R}_{\mathrm{exact}}(\mathbf{s}_{C,k}))\big) + D_{u,C,k} + F_{\mathrm{phys},C,k}
 \end{aligned} \tag{8.7a}
 $$
 
-ここで $\mathcal{R}_{\mathrm{exact}}$ は計量厳密辺→セル再構成、$\mathcal{P}$ はセル→辺法線射影、$D_{u,C}$ は C-grid 粘性・発散減衰項、$F_{\mathrm{phys},C}$ は外部物理強制項である。
+ここで $\mathcal{R}_{\mathrm{exact}}$ は計量厳密辺→セル再構成、$\mathcal{P}$ はセル→辺法線射影、$\gamma_{w,k\pm 1/2}$ および $\gamma_{c,k}$ は鉛直速度および水平運動量のレイリースポンジ減衰率、$\mathrm{pgf}_{s,k}$ は線形化ステージ初期辺圧力勾配、$D_{u,C,k}$ は C-grid 粘性・発散減衰項、$F_{\mathrm{phys},C,k}$ は外部物理強制項である。
 
 `"a"` と `"ac"` の双方は、各ボロノイセル中心 $(\lambda_c, \phi_c)$ における水平速度 $\mathbf{u}_{A,c} \in \mathbb{R}^3$ を極座標特異点のない地球中心 3 次元デカルト座標の局所球面接平面上で表現し、接平面射影 $\mathcal{T}_c$、セル→辺法線射影 $\mathcal{P}$、および CPU `float64` で前計算する Peixoto and Barros (2013) の計量厳密 $2\times 2$ 最小二乗辺→セル再構成 $\mathcal{R}_{\mathrm{exact}}$（不規則な五角形・六角形セル上でも任意の一様接ベクトル場を機械精度で再現）で相互変換する：
 

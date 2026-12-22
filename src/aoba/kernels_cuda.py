@@ -325,9 +325,9 @@ struct _AobaSmemColArr {
 };
 
 AOBA_DEVICE float h2f(half h) { return __half2float(h); }
-AOBA_DEVICE half f2h(float f) { return __float2half_rn(f); }
+AOBA_DEVICE half f2h(float f) { return __float2half_rn(fminf(fmaxf(f, -65500.0f), 65500.0f)); }
 AOBA_DEVICE uint pack_h2(float a, float b) {
-    __half2 h = __floats2half2_rn(a, b);
+    __half2 h = __floats2half2_rn(fminf(fmaxf(a, -65500.0f), 65500.0f), fminf(fmaxf(b, -65500.0f), 65500.0f));
     uint u = 0u;
     std::memcpy(&u, &h, sizeof(u));
     return u;
@@ -2873,6 +2873,7 @@ AOBA_DEVICE float h2f(half h) {
     return out;
 }
 AOBA_DEVICE half f2h(float f) {
+    f = fminf(fmaxf(f, -65500.0f), 65500.0f);
     uint32_t u = 0u;
     std::memcpy(&u, &f, sizeof(u));
     uint32_t sign = (u >> 16) & 0x8000u;

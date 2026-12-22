@@ -210,8 +210,8 @@ using namespace metal;
 
 #ifdef __METAL_VERSION__
 inline float h2f(half h) { return float(h); }
-inline half f2h(float f) { return half(f); }
-inline uint pack_h2(float a, float b) { return as_type<uint>(half2(half(a), half(b))); }
+inline half f2h(float f) { return half(clamp(f, -65500.0f, 65500.0f)); }
+inline uint pack_h2(float a, float b) { return as_type<uint>(half2(f2h(a), f2h(b))); }
 inline float2 unpack_h2(uint u) {
     half2 h = as_type<half2>(u);
     return float2(float(h.x), float(h.y));
@@ -222,7 +222,7 @@ inline void unpack_h2(uint u, thread float &a, thread float &b) {
     b = float(h.y);
 }
 inline uint2 pack_h4(float a, float b, float c, float d) {
-    return as_type<uint2>(half4(half(a), half(b), half(c), half(d)));
+    return as_type<uint2>(half4(f2h(a), f2h(b), f2h(c), f2h(d)));
 }
 inline float4 unpack_h4(uint2 u) {
     half4 h = as_type<half4>(u);

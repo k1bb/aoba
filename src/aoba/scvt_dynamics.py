@@ -1690,13 +1690,14 @@ def _step_scvt_rk3_hevi_impl(
                 om_new = om_old.clone()
                 om_new[1:-1] = om_old[1:-1] + dom
 
-                m_next = torch.clamp(
-                    m_dag - beta_hevi * dt_ac * (om_new[1:] - om_old[1:] - (om_new[:-1] - om_old[:-1])),
-                    min=1.0e-5,
-                )
+                m_raw = m_dag - beta_hevi * dt_ac * (om_new[1:] - om_old[1:] - (om_new[:-1] - om_old[:-1]))
                 dfTh_z = torch.zeros_like(w_k)
                 dfTh_z[1:-1] = thm_w * dom
-                Thm_next = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
+                Thm_raw = Thm_dag - beta_hevi * dt_ac * (dfTh_z[1:] - dfTh_z[:-1])
+                low_m = m_raw < 1.0e-5
+                m_next = torch.clamp(m_raw, min=1.0e-5)
+                th_safe = torch.clamp(Thm_k / torch.clamp(m_k, min=1.0e-5), min=100.0, max=30000.0)
+                Thm_next = torch.where(low_m, th_safe * 1.0e-5, Thm_raw)
 
                 w_next = torch.zeros_like(w_k)
                 w_next[0] = (((area_e * u_next[0:1] * z0_slope_e)[:, mesh.edges_on_cell] * valid_ce).sum(dim=-1) / area_c)[0]

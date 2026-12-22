@@ -359,3 +359,49 @@ def test_ac_2dx_deconv_hyper6_and_monotone_qn_filter() -> None:
         d_cpu = _compute_agrid_biharmonic_xyz(mesh_c32, ua_c32, dx2, c4_u=0.0, c6_u=C6_U_AGRID)
         d_gpu = _compute_agrid_biharmonic_xyz(mesh_g32, ua_c32.to(dev), dx2, c4_u=0.0, c6_u=C6_U_AGRID)
         assert float((d_gpu.cpu() - d_cpu).abs().max().item()) < 1.0e-5
+
+        # 5. Asymmetric sponge-lid weight w_lid and CPU-vs-GPU parity for Eq. (8.7a) step_scvt_ac_rk3_hevi
+        from aoba.kernels import get_fp16_fast_dynamics_default, set_fp16_fast_dynamics_default
+        from aoba.scvt_ac_grid import _compute_sponge_lid_weight, step_scvt_ac_rk3_hevi
+        from aoba.scvt_dynamics import init_global_hydrostatic_atmosphere
+        from aoba.vertical_grid import build_vertical_grid
+
+        vgrid_c = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=78000.0, tau_sponge_min=3600.0, device="cpu", dtype=torch.float32)
+        vgrid_g = build_vertical_grid(nz=64, z_top=90000.0, dz_min=60.0, z_sponge_base=78000.0, tau_sponge_min=3600.0, device=dev, dtype=torch.float32)
+        wl_c = _compute_sponge_lid_weight(vgrid_c, torch.float32, torch.device("cpu"))
+        assert float(wl_c[vgrid_c.zeta_c < 0.70 * 90000.0].abs().max().item()) == 0.0
+        assert float(wl_c[vgrid_c.zeta_c > 0.75 * 90000.0].max().item()) > 0.50
+
+        vgrid_lo = build_vertical_grid(nz=16, z_top=28000.0, dz_min=300.0, z_sponge_base=21000.0, tau_sponge_min=600.0, device="cpu", dtype=torch.float32)
+        wl_lo = _compute_sponge_lid_weight(vgrid_lo, torch.float32, torch.device("cpu"))
+        assert float(wl_lo[vgrid_lo.zeta_w[1:] <= 21000.0].abs().max().item()) == 0.0
+        assert float(wl_lo.abs().max().item()) < 0.02
+
+        mesh_p_c = build_planar_diamond_scvt_mesh(nx=16, ny=16, glevel=8, surface_mode="ocean", device="cpu", dtype=torch.float32)
+        mesh_p_g = mesh_p_c.to(dev, dtype=torch.float32)
+        st_ac_c = init_global_hydrostatic_atmosphere(mesh_p_c, vgrid_c)
+        st_ac_c.grid_mode = "ac"
+        jj_l = torch.arange(16).view(16, 1).expand(16, 16).reshape(-1).float()
+        st_ac_c.theta_m = st_ac_c.theta_m + 0.5 * torch.sin(2.0 * math.pi * jj_l / 16.0).unsqueeze(0)
+        st_ac_c.u_xyz = cell_winds_to_xyz(mesh_p_c, torch.full_like(st_ac_c.rho_d, 12.0), torch.full_like(st_ac_c.rho_d, -3.0))
+        st_ac_c.u_edge = project_xyz_to_edges(mesh_p_c, st_ac_c.u_xyz)
+        st_ac_g = GlobalAtmosState(
+            rho_d=st_ac_c.rho_d.to(dev), u_edge=st_ac_c.u_edge.to(dev), w=st_ac_c.w.to(dev),
+            theta_m=st_ac_c.theta_m.to(dev), q_n=st_ac_c.q_n.to(dev), q_p=st_ac_c.q_p.to(dev),
+            q_c=st_ac_c.q_c.to(dev), q_i=st_ac_c.q_i.to(dev), q_v=st_ac_c.q_v.to(dev),
+            z_w=st_ac_c.z_w.to(dev), z_c=st_ac_c.z_c.to(dev), dz_c=st_ac_c.dz_c.to(dev),
+            grid_mode="ac", u_xyz=st_ac_c.u_xyz.to(dev),
+        )
+        prev_fp16 = get_fp16_fast_dynamics_default()
+        try:
+            set_fp16_fast_dynamics_default(False)
+            step_scvt_ac_rk3_hevi(st_ac_c, mesh_p_c, vgrid_c, dt_dyn=180.0)
+            step_scvt_ac_rk3_hevi(st_ac_g, mesh_p_g, vgrid_g, dt_dyn=180.0)
+        finally:
+            set_fp16_fast_dynamics_default(prev_fp16)
+        assert float((st_ac_g.u_edge.cpu() - st_ac_c.u_edge).abs().max().item()) < 2.0e-3
+        assert float((st_ac_g.u_xyz.cpu() - st_ac_c.u_xyz).abs().max().item()) < 2.0e-3
+        assert float((st_ac_g.w.cpu() - st_ac_c.w).abs().max().item()) < 2.0e-3
+        assert float((st_ac_g.theta_m.cpu() - st_ac_c.theta_m).abs().max().item() / st_ac_c.theta_m.abs().max().item()) < 1.0e-5
+        assert float((st_ac_g.rho_d.cpu() - st_ac_c.rho_d).abs().max().item() / st_ac_c.rho_d.abs().max().item()) < 1.0e-5
+        assert torch.isfinite(st_ac_g.theta_m).all() and torch.isfinite(st_ac_g.u_edge).all()

@@ -1995,8 +1995,14 @@ kernel void scvt_fast_edge_k8_fp16(
         } \
         float md_k = HEVI_MD(k, cidx); \
         float Td_k = HEVI_TD(k, cidx); \
-        m_n[cidx]   = max(md_k - b_dt * (dom_up - dom_dn), 1.0e-5f); \
+        float m_raw = md_k - b_dt * (dom_up - dom_dn); \
         float T_fin = Td_k - b_dt * (thw_up * dom_up - thw_dn * dom_dn); \
+        if (m_raw < 1.0e-5f) { \
+            float th_safe = clamp(Thm_c[cidx] / max(m_c[cidx], 1.0e-5f), 100.0f, 30000.0f); \
+            m_raw = 1.0e-5f; \
+            T_fin = th_safe * 1.0e-5f; \
+        } \
+        m_n[cidx]   = m_raw; \
         Thm_n[cidx] = T_fin; \
         if (write_p) { \
             float4 cc = cell_c4[cidx]; \
@@ -2502,8 +2508,16 @@ kernel void scvt_fast_cell_hevi_l2(
                     om_accum[cidx] += om_old_m + beta * dom_dn; \
                 } \
             } \
-            m_n[cidx] = max(_SCVT_HEVI_LOAD_MDAG(s, k, tx) - b_dt * (dom_up - dom_dn), 1.0e-5f); \
-            float T_fin = _SCVT_HEVI_LOAD_TDAG(s, k, tx) - b_dt * (thw_up * dom_up - thw_dn_v * dom_dn); \
+            float md_k = _SCVT_HEVI_LOAD_MDAG(s, k, tx); \
+            float Td_k = _SCVT_HEVI_LOAD_TDAG(s, k, tx); \
+            float m_raw = md_k - b_dt * (dom_up - dom_dn); \
+            float T_fin = Td_k - b_dt * (thw_up * dom_up - thw_dn_v * dom_dn); \
+            if (m_raw < 1.0e-5f) { \
+                float th_safe = clamp(Thm_c[cidx] / max(m_c[cidx], 1.0e-5f), 100.0f, 30000.0f); \
+                m_raw = 1.0e-5f; \
+                T_fin = th_safe * 1.0e-5f; \
+            } \
+            m_n[cidx] = m_raw; \
             Thm_n[cidx] = T_fin; \
             if (write_p) { \
                 float4 cc = cell_c4[cidx]; \
