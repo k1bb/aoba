@@ -2582,7 +2582,7 @@ kernel void surface_transfer_col(
     float v = v_1[col];
     float thv1 = theta_v1[col];
     float thvs = theta_vsfc[col];
-    float wind_gust2 = 0.20f + clamp(0.32f * (thvs - thv1), 0.0f, 2.25f);
+    float wind_gust2 = 0.25f + clamp(2.2f * (thvs - thv1), 0.0f, 16.0f);
     float wind = sqrt(u * u + v * v + wind_gust2);
     float theta_bar = 0.5f * (thv1 + thvs);
     float ri_b = clamp(
@@ -8467,19 +8467,19 @@ kernel void surface_ocean_seaice_post_col(
     float f_strat_frz = 0.10f + 0.90f * f_halo;
     float q_loss_ow = max(-g_down_ow0, 0.0f);
     float f_cool = clamp((q_loss_ow - 35.0f) * (1.0f / 95.0f), 0.0f, 1.0f);
-    float dt_frz_thr = (0.06f + 0.18f * f_cool + 0.24f * clamp(f_ice * 3.0f, 0.0f, 1.0f)) * f_strat_frz;
+    float dt_frz_thr = (0.14f + 0.42f * f_cool + 0.22f * clamp(f_ice * 3.0f, 0.0f, 1.0f)) * f_strat_frz;
     if ((1.0f - f_ice) > 0.01f && g_down_ow0 < 0.0f && dt_ml_pos > 0.0f && dt_ml_pos < dt_frz_thr) {
         float e_frazil = min(cw_ml * (dt_frz_thr - dt_ml_pos), -dt * (1.0f - f_ice) * g_down_ow0 * (0.52f * f_strat_frz) * (1.0f - dt_ml_pos / dt_frz_thr));
         e_freeze += max(e_frazil, 0.0f);
     }
     float w_miz_open = clamp((0.65f - f_ice) * (1.0f / 0.45f), 0.0f, 1.0f);
-    float w_warm_miz = clamp((dt_ml_pos - 0.38f) * (1.0f / 0.55f), 0.0f, 1.0f) * w_miz_open;
+    float w_warm_miz = clamp((dt_ml_pos - 0.65f) * (1.0f / 0.75f), 0.0f, 1.0f) * w_miz_open;
     float w_salty_miz = (1.0f - f_halo) * w_miz_open;
     float w_vent = max(w_warm_miz, (g_down_ow0 < 0.0f) ? w_salty_miz : 0.0f);
     float u_star_cap = 0.0055f + 0.0220f * w_vent;
-    float u_star_min = 0.0045f - 0.0034f * clamp((f_ice - 0.35f) / 0.45f, 0.0f, 1.0f);
+    float u_star_min = 0.0045f - 0.0029f * clamp((f_ice - 0.35f) / 0.45f, 0.0f, 1.0f);
     float u_star_ocn = has_ustar ? min(max((1.0f - 0.88f * f_ice) * aux_2_in[2u * N + i] * sqrt(max(rho_sfc, 0.1f) / rho_sw), u_star_min), u_star_cap) : u_star_min;
-    float basal_shield_pack = clamp((dt_ml_pos - 0.32f) * (1.0f / 0.70f), 0.04f, 1.0f);
+    float basal_shield_pack = clamp((dt_ml_pos - 0.30f) * (1.0f / 0.70f), 0.06f, 1.0f);
     float basal_shield = basal_shield_pack + w_vent * (1.0f - basal_shield_pack);
     float e_basal_cap = dt * f_ice * rho_sw * cp_sw * c_h_oi * u_star_ocn * basal_shield * dt_ml_pos;
     float e_basal_melt = min(cw_ml * dt_ml_pos, e_basal_cap);
@@ -9444,14 +9444,14 @@ kernel void crm_distill_closure_col(
             float rh_lin = clamp((rh_tr - rh_c0) / (1.0f - rh_c0), 0.0f, 1.0f);
             float rh_gate = rh_lin * (rh_lin + inv_fac * (1.0f - rh_lin));
             float f_cond_log = RP_LOAD(3u, k);
-            float q_sub_max = min(max(qn_tr - q_eq, 0.0f), ((0.075f + 0.335f * inv_fac) * qs_eq) / gam_eq);
+            float q_sub_max = min(max(qn_tr - q_eq, 0.0f), ((0.11f + 0.30f * inv_fac) * qs_eq) / gam_eq);
             float w_cond_nn = max(aoba_sigmoid(f_cond_log - (1.85f - 2.5f * inv_fac)), 0.62f * inv_fac);
             float q_sub_env = s_conv * rh_gate * w_cond_nn * q_sub_max;
 
-            float tau_mix = om_eq * (680.0f + 370.0f * inv_fac) + (1.0f - om_eq) * 750.0f;
+            float tau_mix = om_eq * 1050.0f + (1.0f - om_eq) * 750.0f;
             float decay_pre = exp(-(dt / tau_mix) * clamp(1.0f - rh_tr, 0.0f, 1.0f));
             float q_cld_avail = min(max(qn_tr - q_eq, 0.0f), decay_pre * (qc0 + qi0) + q_cld_pl_k);
-            float rh_surv_0 = om_eq * (0.65f - 0.11f * inv_fac) + (1.0f - om_eq) * (0.62f + 0.14f * w_low_ice + 0.07f * (1.0f - w_low_ice) * w_dry_ft_col);
+            float rh_surv_0 = om_eq * 0.54f + (1.0f - om_eq) * (0.62f + 0.14f * w_low_ice + 0.07f * (1.0f - w_low_ice) * w_dry_ft_col);
             float w_surv_nn = max(aoba_sigmoid(f_cond_log + 0.5f), 0.85f * inv_fac);
             float f_surv_cld = w_surv_nn * clamp((rh_tr - rh_surv_0) / 0.30f, 0.0f, 1.0f);
             float q_sub_cld = s_conv * f_surv_cld * q_cld_avail;

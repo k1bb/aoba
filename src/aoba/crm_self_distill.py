@@ -1124,14 +1124,14 @@ def apply_exact_conservation_closure(
     rh_lin = torch.clamp((rh_tr - rh_c0_eff) / (1.0 - rh_c0_eff), min=0.0, max=1.0)
     rh_gate = rh_lin * (rh_lin + inv_fac * (1.0 - rh_lin))
     cond_gate = rh_gate
-    q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), ((0.075 + 0.335 * inv_fac) * qs_eq) / gamma_eq)
+    q_sub_max = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), ((0.11 + 0.30 * inv_fac) * qs_eq) / gamma_eq)
     w_cond_nn = torch.maximum(torch.sigmoid(f_cond_logit - (1.85 - 2.5 * inv_fac)), 0.62 * inv_fac)
     q_sub_env = s_conv * cond_gate * w_cond_nn * q_sub_max
 
-    tau_mix = om_eq * (680.0 + 370.0 * inv_fac) + (1.0 - om_eq) * 750.0
+    tau_mix = om_eq * 1050.0 + (1.0 - om_eq) * 750.0
     decay_pre = torch.exp(-(dt / tau_mix) * torch.clamp(1.0 - rh_tr, min=0.0, max=1.0))
     q_cld_avail = torch.minimum(torch.clamp(qn_trans - q_eq, min=0.0), decay_pre * (qc0 + qi0) + q_cld_plume)
-    rh_surv_0 = om_eq * (0.65 - 0.11 * inv_fac) + (1.0 - om_eq) * (0.62 + 0.14 * w_low_ice + 0.07 * (1.0 - w_low_ice) * w_dry_ft_col.unsqueeze(0))
+    rh_surv_0 = om_eq * 0.54 + (1.0 - om_eq) * (0.62 + 0.14 * w_low_ice + 0.07 * (1.0 - w_low_ice) * w_dry_ft_col.unsqueeze(0))
     w_surv_nn = torch.maximum(torch.sigmoid(f_cond_logit + 0.5), 0.85 * inv_fac)
     f_surv_cld = w_surv_nn * torch.clamp((rh_tr - rh_surv_0) / 0.30, min=0.0, max=1.0)
     q_sub_cld = s_conv * f_surv_cld * q_cld_avail

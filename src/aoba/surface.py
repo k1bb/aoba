@@ -2479,7 +2479,7 @@ def _ocean_seaice_post_core(
     f_strat_frazil = 0.10 + 0.90 * f_halo
     q_loss_ow = torch.clamp(-g_down_ow0, min=0.0)
     f_cool = torch.clamp((q_loss_ow - 35.0) / 95.0, 0.0, 1.0)
-    dt_frz_thr = (0.06 + 0.18 * f_cool + 0.24 * torch.clamp(f_ice * 3.0, 0.0, 1.0)) * f_strat_frazil
+    dt_frz_thr = (0.14 + 0.42 * f_cool + 0.22 * torch.clamp(f_ice * 3.0, 0.0, 1.0)) * f_strat_frazil
     has_lead_frazil = ((1.0 - f_ice) > 0.01) & (g_down_ow0 < 0.0) & (dt_ml_pos > 0.0) & (dt_ml_pos < dt_frz_thr)
     e_frazil = torch.where(
         has_lead_frazil,
@@ -2493,14 +2493,14 @@ def _ocean_seaice_post_core(
         torch.zeros_like(dt_ml_pos),
     )
     e_freeze = e_freeze + e_frazil
-    # McPhee (1992) / Steele (1992) basal shielding: protect compact polar pack while ventilating
-    # unconsolidated MIZ floes drifting into warm subpolar water (dt_ml_pos > 0.38 K) or salty MIZ.
+    # McPhee (1992) / Steele (1992) basal shielding: protect cold polar pack (dt_ml_pos < 0.65 K) while
+    # ventilating unconsolidated MIZ floes drifting into warm subpolar water (dt_ml_pos > 0.65 K) or salty MIZ.
     w_miz_open = torch.clamp((0.65 - f_ice) / 0.45, 0.0, 1.0)
-    w_warm_miz = torch.clamp((dt_ml_pos - 0.38) / 0.55, 0.0, 1.0) * w_miz_open
+    w_warm_miz = torch.clamp((dt_ml_pos - 0.65) / 0.75, 0.0, 1.0) * w_miz_open
     w_salty_miz = (1.0 - f_halo) * w_miz_open
     w_vent = torch.maximum(w_warm_miz, torch.where(g_down_ow0 < 0.0, w_salty_miz, torch.zeros_like(w_salty_miz)))
     u_star_cap = 0.0055 + 0.0220 * w_vent
-    u_star_min = 0.0045 - 0.0034 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
+    u_star_min = 0.0045 - 0.0029 * torch.clamp((f_ice - 0.35) / 0.45, 0.0, 1.0)
     if u_star_ocean is not None:
         u_star_ocn = torch.minimum(
             torch.maximum(
@@ -2511,7 +2511,7 @@ def _ocean_seaice_post_core(
         )
     else:
         u_star_ocn = u_star_min
-    basal_shield_pack = torch.clamp((dt_ml_pos - 0.32) / 0.70, 0.04, 1.0)
+    basal_shield_pack = torch.clamp((dt_ml_pos - 0.30) / 0.70, 0.06, 1.0)
     basal_shield = basal_shield_pack + w_vent * (1.0 - basal_shield_pack)
     e_basal_cap = float(dt) * f_ice * C.RHO_SEAWATER * C.CP_SEAWATER * C_H_ICE_OCN * u_star_ocn * basal_shield * dt_ml_pos
     e_basal_melt = torch.minimum(cw_ml * dt_ml_pos, e_basal_cap)
