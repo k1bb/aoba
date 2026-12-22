@@ -106,6 +106,7 @@ def step_trace_gas_cycle(
     n_denit_kgn_m2s: torch.Tensor | None = None,
     ocean_epc100_molc_m2s: torch.Tensor | None = None,
     ocean_denit_moln_m2s: torch.Tensor | None = None,
+    ocean_n2o_moln_m2s: torch.Tensor | None = None,
     ocean_area_cell: torch.Tensor | None = None,
     f_wetland_sub: torch.Tensor | None = None,
     f_org_soil_top: torch.Tensor | None = None,
@@ -193,15 +194,20 @@ def step_trace_gas_cycle(
             emis_n2o_land_t = emis_n2o_land_t + (rh_n * _area_for(rh_n)).sum() * (a_mean * sec_yr * 1.0e-9 * N2O_RH_NITRIF_YIELD)
 
     emis_n2o_ocn_t: torch.Tensor | None = None
-    if ocean_epc100_molc_m2s is not None and ocean_area_cell is not None:
+    if ocean_area_cell is not None and (ocean_epc100_molc_m2s is not None or ocean_n2o_moln_m2s is not None):
         ao_r = ocean_area_cell.to(device=dev, dtype=red_dtype)
         ao_mean = torch.clamp(ao_r.mean(), min=1.0) if is_mps else torch.ones(1, device=dev, dtype=red_dtype).squeeze(0)
         ao_norm = ao_r / ao_mean
-        epc_r = torch.clamp(ocean_epc100_molc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
-        emis_n2o_ocn_t = (epc_r * ao_norm).sum() * (ao_mean * 0.012011 * sec_yr * 1.0e-9 * N2O_OCEAN_EXPORT_YIELD)
-        if ocean_denit_moln_m2s is not None:
-            od_r = torch.clamp(ocean_denit_moln_m2s.to(device=dev, dtype=red_dtype), min=0.0)
-            emis_n2o_ocn_t = emis_n2o_ocn_t + (od_r * ao_norm).sum() * (ao_mean * 0.014007 * sec_yr * 1.0e-9 * 0.030)
+        if ocean_epc100_molc_m2s is not None:
+            epc_r = torch.clamp(ocean_epc100_molc_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+            emis_n2o_ocn_t = (epc_r * ao_norm).sum() * (ao_mean * 0.012011 * sec_yr * 1.0e-9 * N2O_OCEAN_EXPORT_YIELD)
+            if ocean_denit_moln_m2s is not None:
+                od_r = torch.clamp(ocean_denit_moln_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+                emis_n2o_ocn_t = emis_n2o_ocn_t + (od_r * ao_norm).sum() * (ao_mean * 0.014007 * sec_yr * 1.0e-9 * 0.030)
+        if ocean_n2o_moln_m2s is not None:
+            on2o_r = torch.clamp(ocean_n2o_moln_m2s.to(device=dev, dtype=red_dtype), min=0.0)
+            n2o_mloop_t = (on2o_r * ao_norm).sum() * (ao_mean * 0.014007 * sec_yr * 1.0e-9)
+            emis_n2o_ocn_t = n2o_mloop_t if emis_n2o_ocn_t is None else (emis_n2o_ocn_t + n2o_mloop_t)
 
     # Single batched host readout of reduced scalars
     vec_vals = torch.stack([

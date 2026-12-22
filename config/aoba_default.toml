@@ -164,6 +164,14 @@ cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
 cmip_parent_experiment_id = "piControl"
 cmip_branch_time_in_parent = 0.0
+enable_marine_microbial_loop = false
+marine_microbe_quasi_steady = false
+enable_explicit_soil_microbes = false
+enable_land_phosphorus = false
+enable_marine_fish = false
+enable_terrestrial_fauna = false
+enable_mam4_aerosols = false
+enable_deep_groundwater_dams = false
 
 # --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
 [icesheet]
@@ -172,6 +180,7 @@ icesheet_ema_years = 5.0
 icesheet_accel_factor = 100.0
 icesheet_accel_spinup_years = 0.0
 icesheet_isostasy_tau_yr = 1000.0
+enable_pico_icebergs = false
 
 # --- Endogenous Socioeconomics & Local-LLM Governance (HESM) ---
 [socioecon]
@@ -187,6 +196,9 @@ socioecon_recluster_period_yr = 0
 gemma_model_path = ""
 gemma_seed = 42
 gemma_temperature = 0.35
+enable_hesm_fisheries = false
+enable_hesm_livestock = false
+enable_bilateral_trade_minerals = false
 
 # --- Output Files, Time Intervals (Mean vs Instantaneous) & Restart ---
 [output]
@@ -217,6 +229,11 @@ highfreq_enabled = true
 highfreq_interval_hours = 1.0
 highfreq_include_upper_air = true
 highfreq_upper_air_km = "10,20,30,50,75"
+zarr_compressor = "blosc_zstd"
+zarr_clevel = 3
+zarr_shuffle = "bitshuffle"
+zarr_keepbits = 16
+zarr_time_chunk_max = 24
 
 # --- Fundamental Physical & Planetary Constants ---
 [constants]

@@ -128,6 +128,7 @@ from aoba.surface import (
     SWE_GLACIER_MAX,
     SurfaceFluxDiagnostics,
     SurfaceState,
+    _kahan_add,
     compute_surface_albedos,
     init_surface_state,
     step_surface,
@@ -321,6 +322,19 @@ class AOBAConfig:
     gemma_model_path: str = ""               # Local HF repo/dir, GGUF, "ollama:<tag>", or "" (auto-cached Gemma 4 E4B)
     gemma_seed: int = 42                     # Deterministic PRNG / LLM sampling seed for governance reproducibility
     gemma_temperature: float = 0.35          # Seeded sampling temperature for local Gemma governance (0.0=greedy)
+    # Post-v3.2 Roadmap extension flags (Themes A-G; all False for bit-exact baseline parity)
+    enable_marine_microbial_loop: bool = False  # Theme G: Non-Redfield DOM, slow copiotrophs, AOA/NOB 2-step nitrification
+    marine_microbe_quasi_steady: bool = False   # Theme G: Analytical quasi-steady microbial biomass sub-step mode
+    enable_explicit_soil_microbes: bool = False # Theme F: MIMICS-CN + CORPSE clay MAOM + FUN 2.0 AM/ECM symbiosis
+    enable_land_phosphorus: bool = False        # Theme E.1: Terrestrial C-N-P cycle & foliar N:P Jmax/Vcmax co-limitation
+    enable_marine_fish: bool = False            # Theme A-eco: BOATSv2 x FEISTY 3-guild fish spectra, O2 index & pellets
+    enable_terrestrial_fauna: bool = False      # Theme B-wild: Eulerian allometric animal guilds & grazer-fire competition
+    enable_pico_icebergs: bool = False          # Theme E.2: PICO 5-box sub-ice-shelf cavity & 10-class drifting icebergs
+    enable_mam4_aerosols: bool = False          # Theme E.3: MAM4 4-mode 2-moment lognormal modal aerosols & 8-monolayer aging
+    enable_deep_groundwater_dams: bool = False  # Theme C: Renewable/fossil aquifers, environmental flow & Hanasaki dams
+    enable_hesm_fisheries: bool = False         # Theme A-econ: 200 nm EEZ/High-Seas fleet effort & MSY/moratorium diplomacy
+    enable_hesm_livestock: bool = False         # Theme B-live: Endogenous ruminant/monogastric livestock & CH4/N2O closure
+    enable_bilateral_trade_minerals: bool = False # Theme D: O(K^2) 4-sector gravity trade & 5 critical mineral bottlenecks
     _explicit_keys: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
 
@@ -405,6 +419,9 @@ class AOBAState:
     ocean_waves: object | None = None
     water_isotopes: object | None = None
     socioecon: object | None = None
+    marine_fish: object | None = None
+    terrestrial_fauna: object | None = None
+    icebergs: object | None = None
     sim_time_sec: float = 0.0
     step_count: int = 0
     rad_cache: dict[str, torch.Tensor] = field(default_factory=dict)
@@ -1827,7 +1844,10 @@ def init_aoba_model(
             if bool(cfg.enable_ocean_bgc):
                 from aoba.ocean_bgc import init_ocean_bgc_state
 
-                ogcm.bgc = init_ocean_bgc_state(ogcm.wet_c, ogcm.h_c, ogcm.z_c, ocn_mesh.area_cell)
+                ogcm.bgc = init_ocean_bgc_state(
+                    ogcm.wet_c, ogcm.h_c, ogcm.z_c, ocn_mesh.area_cell,
+                    enable_marine_microbial_loop=bool(getattr(cfg, "enable_marine_microbial_loop", False)),
+                )
             if bool(cfg.enable_seaice_evp_itd):
                 from aoba.seaice_evp import init_seaice_evp_state
 
@@ -1846,7 +1866,10 @@ def init_aoba_model(
         if ogcm is not None and bool(cfg.enable_ocean_bgc):
             from aoba.ocean_bgc import init_ocean_bgc_state
 
-            ogcm.bgc = init_ocean_bgc_state(ogcm.wet_c, ogcm.h_c, ogcm.z_c, mesh.area_cell)
+            ogcm.bgc = init_ocean_bgc_state(
+                ogcm.wet_c, ogcm.h_c, ogcm.z_c, mesh.area_cell,
+                enable_marine_microbial_loop=bool(getattr(cfg, "enable_marine_microbial_loop", False)),
+            )
         if ogcm is not None and bool(cfg.enable_seaice_evp_itd):
             from aoba.seaice_evp import init_seaice_evp_state
 
@@ -1994,7 +2017,8 @@ def init_aoba_model(
         land_carbon=None,
         aerosols=(
             __import__("aoba.aerosols", fromlist=["init_natural_aerosol_state"]).init_natural_aerosol_state(
-                nz, nc, device=dev, dtype=atmos.q_n.dtype
+                nz, nc, device=dev, dtype=atmos.q_n.dtype,
+                enable_mam4_aerosols=bool(getattr(cfg, "enable_mam4_aerosols", False)),
             )
             if (bool(cfg.enable_natural_aerosols) or bool(cfg.enable_anthro_aerosols))
             else None
@@ -2094,6 +2118,10 @@ def init_aoba_model(
             model.sfc_sub.bio.h_canopy,
             device=dev,
             maml_n_sub=n_sub,
+            enable_explicit_soil_microbes=bool(getattr(cfg, "enable_explicit_soil_microbes", False)),
+            enable_land_phosphorus=bool(getattr(cfg, "enable_land_phosphorus", False)),
+            bio=model.sfc_sub.bio,
+            soil_clay=(model.sfc_sub.soil_clay[0] if model.sfc_sub.soil_clay is not None else None),
         )
         if bool(cfg.enable_lulcc) and (model.sfc_sub.f_crop is not None or model.sfc_sub.f_pasture is not None):
             _fc_lc = torch.clamp(model.sfc_sub.f_crop, 0.0, 1.0) if model.sfc_sub.f_crop is not None else torch.zeros_like(model.land_carbon.c_wood)
@@ -2104,6 +2132,30 @@ def init_aoba_model(
                 _w_rat = torch.where(model.land_carbon.c_wood > 1.0e-6, _cw_target / torch.clamp(model.land_carbon.c_wood, min=1.0e-6), torch.ones_like(_cw_target))
                 model.land_carbon.n_wood = model.land_carbon.n_wood * _w_rat
             model.land_carbon.c_wood = _cw_target
+    if bool(getattr(cfg, "enable_terrestrial_fauna", False)) and model.land_carbon is not None:
+        from aoba.terrestrial_fauna import init_terrestrial_fauna_state
+
+        model.terrestrial_fauna = init_terrestrial_fauna_state(
+            model.sfc_sub.surf_type, model.sfc_sub.bio.lai, device=dev, dtype=model.sfc_sub.bio.lai.dtype
+        )
+    if bool(getattr(cfg, "enable_marine_fish", False)) and model.ogcm is not None and model.ogcm.bgc is not None:
+        from aoba.marine_fish import init_marine_fish_state
+
+        _ocn_m_i = model.ocn_mesh if model.ocn_mesh is not None else mesh
+        model.marine_fish = init_marine_fish_state(
+            _ocn_m_i.n_cells, model.ogcm.wet_c[0], device=model.ogcm.temp.device, dtype=model.ogcm.temp.dtype
+        )
+    if bool(getattr(cfg, "enable_pico_icebergs", False)) and model.ogcm is not None:
+        from aoba.icebergs import init_iceberg_state
+
+        _ocn_m_ib = model.ocn_mesh if model.ocn_mesh is not None else mesh
+        model.icebergs = init_iceberg_state(
+            _ocn_m_ib.n_cells, device=model.ogcm.temp.device, dtype=model.ogcm.temp.dtype
+        )
+    if bool(getattr(cfg, "enable_deep_groundwater_dams", False)) and model.river is not None:
+        from aoba.river_routing import ensure_deep_groundwater_dams_state
+
+        ensure_deep_groundwater_dams_state(model.river, mesh.area_cell)
     if (not is_ogcm_only) and bool(cfg.enable_superparam) and bool(cfg.enable_crm_self_distill):
         from aoba.crm_self_distill import init_crm_self_distill_state, init_sparse_crm_pool
 
@@ -5796,7 +5848,10 @@ def step_aoba_model(
             if bool(cfg.enable_ocean_bgc) and model.ogcm.bgc is None:
                 from aoba.ocean_bgc import init_ocean_bgc_state
 
-                model.ogcm.bgc = init_ocean_bgc_state(model.ogcm.wet_c, model.ogcm.h_c, model.ogcm.z_c, active_ocn_mesh.area_cell)
+                model.ogcm.bgc = init_ocean_bgc_state(
+                    model.ogcm.wet_c, model.ogcm.h_c, model.ogcm.z_c, active_ocn_mesh.area_cell,
+                    enable_marine_microbial_loop=bool(getattr(cfg, "enable_marine_microbial_loop", False)),
+                )
             if bool(cfg.enable_seaice_evp_itd) and model.ogcm.seaice_evp is None:
                 from aoba.seaice_evp import init_seaice_evp_state
 
@@ -5844,6 +5899,7 @@ def step_aoba_model(
             and (not is_cross_cuda)
             and (ocn_dev == atm_dev)
             and (not isinstance(ice_calve, torch.Tensor))
+            and (not bool(getattr(cfg, "enable_deep_groundwater_dams", False)))
         ):
             _riv_keys_og, _riv_vals_og = _pack_obj_tensors(model.river, _RIVER_CG_MUT_ATTRS) if _do_river_og else ((), [])
             _lk_keys_og, _lk_vals_og = _pack_obj_tensors(model.lakes, _LAKE_CG_MUT_ATTRS) if _do_dyn_lk_og else ((), [])
@@ -6185,6 +6241,41 @@ def step_aoba_model(
                         soil_clay=getattr(sfc_sub, "soil_clay", None),
                     )
 
+                if model.river is not None and bool(getattr(cfg, "enable_deep_groundwater_dams", False)):
+                    from aoba.river_routing import (
+                        classify_transboundary_water_scarcity,
+                        ensure_deep_groundwater_dams_state,
+                        step_deep_groundwater_and_dams,
+                    )
+
+                    ensure_deep_groundwater_dams_state(model.river, mesh.area_cell)
+                    _se_nid = (
+                        model.socioecon.nation_id.to(device=mesh.area_cell.device)
+                        if (bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None)
+                        else None
+                    )
+                    _gw_cap = None
+                    _tb_rel = None
+                    if _se_nid is not None and model.socioecon is not None and model.socioecon.n_nations > 0:
+                        _nid_cl = torch.clamp(_se_nid, 0, model.socioecon.n_nations - 1)
+                        _gw_cap = torch.tensor(model.socioecon.levers.groundwater_extract_cap, device=mesh.area_cell.device, dtype=mesh.area_cell.dtype)[_nid_cl]
+                        _tb_rel = torch.tensor(model.socioecon.levers.transboundary_water_release_share, device=mesh.area_cell.device, dtype=mesh.area_cell.dtype)[_nid_cl]
+                    _gw_doy = int(model.calendar.date_at(model.sim_time_sec).day_of_year) if hasattr(model.calendar.date_at(model.sim_time_sec), "day_of_year") else 180
+                    step_deep_groundwater_and_dams(
+                        model.river, mesh.area_cell, dt,
+                        recharge_kgm2s=torch.clamp(runoff_liq_cell * 0.15, min=0.0),
+                        nation_id=_se_nid,
+                        gw_extract_cap_frac=_gw_cap,
+                        transboundary_release_share=_tb_rel,
+                        day_of_year=_gw_doy,
+                    )
+                    if _se_nid is not None and model.socioecon is not None and model.socioecon.n_nations > 0:
+                        model.rad_cache["_tb_water_summary"] = classify_transboundary_water_scarcity(
+                            model.river, _se_nid,
+                            torch.zeros_like(model.river.discharge_m3s),
+                            torch.clamp(runoff_liq_cell * mesh.area_cell * 1.0e-3, min=0.0),
+                        )
+
             tau_x_ocn = _sub_to_cell(sfc_diag_sub.tau_x, nc, n_sub)
             tau_y_ocn = _sub_to_cell(sfc_diag_sub.tau_y, nc, n_sub)
             f_ice_ocn = _sub_to_cell(sfc_diag_sub.f_seaice, nc, n_sub)
@@ -6390,6 +6481,8 @@ def step_aoba_model(
                         langmuir_fac=langmuir_use,
                         bgc_stride=bgc_stride_val,
                         allow_cuda_graph=allow_ocn_cg,
+                        enable_marine_microbial_loop=bool(getattr(cfg, "enable_marine_microbial_loop", False)),
+                        marine_microbe_quasi_steady=bool(getattr(cfg, "marine_microbe_quasi_steady", False)),
                     )
                     if getattr(model.ogcm, "seaice_evp", None) is not None and model.ogcm.seaice_evp is not None:
                         active_ocn_sfc.f_ice_prog = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
@@ -6587,6 +6680,8 @@ def step_aoba_model(
                         enable_o2_omz=bool(cfg.enable_ocean_o2_omz),
                         langmuir_fac=langmuir_use,
                         bgc_stride=bgc_stride_val,
+                        enable_marine_microbial_loop=bool(getattr(cfg, "enable_marine_microbial_loop", False)),
+                        marine_microbe_quasi_steady=bool(getattr(cfg, "marine_microbe_quasi_steady", False)),
                     )
                     if getattr(model.ogcm, "seaice_evp", None) is not None and model.ogcm.seaice_evp is not None:
                         active_ocn_sfc.f_ice_prog = torch.clamp(model.ogcm.seaice_evp.a_cat.sum(dim=0), 0.0, 1.0)
@@ -6726,6 +6821,47 @@ def step_aoba_model(
                     _run_ogcm_and_sync(allow_ocn_cg=not _will_use_ocn_aux_stream)
                 model.rad_cache["_ogcm_step_gen"] = int(model.rad_cache.get("_ogcm_step_gen", 0)) + 1
                 if pending_ocean_stream is None:
+                    if bool(getattr(cfg, "enable_pico_icebergs", False)) and model.ogcm is not None:
+                        from aoba.icebergs import add_calving_flux_to_icebergs, init_iceberg_state, step_icebergs
+
+                        with _device_ctx(ocn_dev):
+                            _ocn_m_ib = active_ocn_mesh
+                            _wet0_ib = model.ogcm.wet_c[0]
+                            if model.icebergs is None:
+                                model.icebergs = init_iceberg_state(_ocn_m_ib.n_cells, device=ocn_dev, dtype=model.ogcm.temp.dtype)
+                            if isinstance(ice_calve, torch.Tensor):
+                                _ic_o = ice_calve.to(device=ocn_dev)
+                                if has_indep_ocn and model.ocn_coupler is not None and int(_ic_o.shape[0]) != int(_ocn_m_ib.n_cells):
+                                    from aoba.ocean_coupler import atm_to_ocn_conservative_flux
+
+                                    _ic_o = atm_to_ocn_conservative_flux(model.ocn_coupler, _ic_o, ocean_only_source=True, non_negative=True)
+                                add_calving_flux_to_icebergs(model.icebergs, _ic_o, _wet0_ib)
+                            _uo_ib, _vo_ib = reconstruct_cell_winds(_ocn_m_ib, model.ogcm.u_edge * model.ogcm.wet_e.to(model.ogcm.u_edge.dtype))
+                            _ua_ib = torch.zeros_like(_uo_ib[0])
+                            _va_ib = torch.zeros_like(_vo_ib[0])
+                            _fice_ib = torch.clamp(f_ice_ocn.to(device=ocn_dev), 0.0, 1.0) if int(f_ice_ocn.shape[0]) == _ocn_m_ib.n_cells else torch.zeros_like(_uo_ib[0])
+                            step_icebergs(
+                                model.icebergs, _ocn_m_ib, _wet0_ib,
+                                t_ocn_sfc_k=model.ogcm.temp[0], s_ocn_sfc_psu=model.ogcm.sal[0],
+                                u_ocn_x=_uo_ib[0], u_ocn_y=_vo_ib[0],
+                                u_air_x=_ua_ib, u_air_y=_va_ib, f_seaice=_fice_ib, dt=dt_ocn,
+                            )
+                            _h0_ib = torch.clamp(model.ogcm.h_c[0], min=2.0)
+                            _dm_ib = model.icebergs.fw_melt_kgm2s * dt_ocn * _wet0_ib.to(model.ogcm.temp.dtype)
+                            _dt_ib = (model.icebergs.heat_melt_wm2 * dt_ocn / (C.RHO_SEAWATER * C.CP_SEAWATER * _h0_ib)) * _wet0_ib.to(model.ogcm.temp.dtype)
+                            model.ogcm.temp[0], model.ogcm.t_comp[0] = _kahan_add(model.ogcm.temp[0], _dt_ib, model.ogcm.t_comp[0])
+                            _ds_ib = -model.ogcm.sal[0] * (_dm_ib / (C.RHO_SEAWATER * _h0_ib + _dm_ib)) * _wet0_ib.to(model.ogcm.sal.dtype)
+                            model.ogcm.sal[0], model.ogcm.s_comp[0] = _kahan_add(model.ogcm.sal[0], _ds_ib, model.ogcm.s_comp[0])
+                            if model.icesheet is not None and not has_indep_ocn:
+                                from aoba.icesheet import H_ICE_THRESHOLD_M, compute_pico_basal_melt
+
+                                _shelf_m = (model.icesheet.z_bed < 0.0) & (model.icesheet.h_ice >= H_ICE_THRESHOLD_M)
+                                if bool(_shelf_m.any().item()):
+                                    _pico = compute_pico_basal_melt(
+                                        model.icesheet.h_ice, model.icesheet.z_bed, mesh.area_cell, _shelf_m,
+                                        model.ogcm.temp[-1], model.ogcm.sal[-1],
+                                    )
+                                    model.rad_cache["_pico_basal_melt_m_yr"] = _pico.basal_melt_m_yr
                     maybe_reclaim_device_cache(
                         atm_dev,
                         threshold_frac=0.68,
@@ -11384,6 +11520,10 @@ def step_aoba_model(
         and ((not _do_nox) or (model.meso_nox is not None and "_k_meso_nlc" in model.rad_cache))
         and ((not _do_o3) or (model.ozone is not None))
         and ((not _do_iso) or (model.water_isotopes is not None))
+        and (not bool(getattr(cfg, "enable_explicit_soil_microbes", False)))
+        and (not bool(getattr(cfg, "enable_land_phosphorus", False)))
+        and (not bool(getattr(cfg, "enable_terrestrial_fauna", False)))
+        and (not bool(getattr(cfg, "enable_mam4_aerosols", False)))
         and not (
             nc >= 4096
             and bool(cfg.enable_crm_self_distill)
@@ -12193,7 +12333,11 @@ def step_aoba_model(
 
             if model.land_carbon is None:
                 model.land_carbon = init_land_carbon_state(
-                    sfc_sub.surf_type, sfc_sub.bio.lai, sfc_sub.bio.h_canopy, device=t_air.device, maml_n_sub=n_sub
+                    sfc_sub.surf_type, sfc_sub.bio.lai, sfc_sub.bio.h_canopy, device=t_air.device, maml_n_sub=n_sub,
+                    enable_explicit_soil_microbes=bool(getattr(cfg, "enable_explicit_soil_microbes", False)),
+                    enable_land_phosphorus=bool(getattr(cfg, "enable_land_phosphorus", False)),
+                    bio=sfc_sub.bio,
+                    soil_clay=(sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None),
                 )
             is_maml_lc = int(model.land_carbon.c_leaf.shape[0]) == m_sub
             if is_maml_lc:
@@ -12280,7 +12424,49 @@ def step_aoba_model(
                     fluvial_c_leach_frac=(0.02 if (bool(cfg.enable_river_routing) and str(cfg.ocean_mode).strip().lower() == "ogcm_3d" and bool(cfg.enable_ocean_bgc)) else 0.0),
                     f_crop=(model.maml_land.f_crop if _has_lulcc_sub else None),
                     slow_carbon_accel=_slow_acc_e,
+                    enable_explicit_soil_microbes=bool(getattr(cfg, "enable_explicit_soil_microbes", False)),
+                    soil_clay=(sfc_sub.soil_clay[0] if sfc_sub.soil_clay is not None else None),
+                    enable_land_phosphorus=bool(getattr(cfg, "enable_land_phosphorus", False)),
                 )
+                if bool(getattr(cfg, "enable_terrestrial_fauna", False)):
+                    from aoba.terrestrial_fauna import init_terrestrial_fauna_state, step_terrestrial_fauna
+
+                    if model.terrestrial_fauna is None:
+                        model.terrestrial_fauna = init_terrestrial_fauna_state(
+                            sfc_sub.surf_type, sfc_sub.bio.lai, device=t_air.device, dtype=sfc_sub.bio.lai.dtype
+                        )
+                    _fnat_fa = (
+                        torch.clamp(1.0 - model.maml_land.f_crop - model.maml_land.f_pasture, 0.0, 1.0)
+                        if _has_lulcc_sub
+                        else None
+                    )
+                    _fa_out = step_terrestrial_fauna(
+                        model.terrestrial_fauna,
+                        surf_type=sfc_sub.surf_type,
+                        t_sfc_k=t_air_sub,
+                        dt=dt,
+                        c_leaf=model.land_carbon.c_leaf,
+                        c_lit_fast=model.land_carbon.c_lit_fast,
+                        f_nat=_fnat_fa,
+                        f_evg=sfc_sub.bio.f_evg,
+                        fire_accum=model.land_carbon.fire_accum,
+                        precip_mm_day=(rain_new_sub + snow_new_sub) * C.SECONDS_PER_DAY,
+                    )
+                    if model.land_carbon.fire_accum is not None:
+                        model.land_carbon.fire_accum = torch.clamp(model.land_carbon.fire_accum + _fa_out["d_fire_accum"], min=0.0)
+                    model.land_carbon.c_leaf = torch.clamp(model.land_carbon.c_leaf - _fa_out["d_c_leaf_consumed"], min=0.0)
+                    model.land_carbon.c_lit_fast = torch.clamp(model.land_carbon.c_lit_fast - _fa_out["d_c_lit_consumed"], min=0.0)
+                    _fa_ret_c = (_fa_out["dung_c_kgc_m2s"] + _fa_out["carcass_c_kgc_m2s"]) * dt
+                    model.land_carbon.c_lit_fast, model.land_carbon.c_lit_fast_comp = _kahan_add(
+                        model.land_carbon.c_lit_fast, _fa_ret_c, model.land_carbon.c_lit_fast_comp
+                    )
+                    if model.land_carbon.n_min is not None and model.land_carbon.n_min_comp is not None:
+                        _fa_ret_n = (_fa_out["dung_n_kgn_m2s"] + _fa_out["carcass_n_kgn_m2s"]) * dt
+                        model.land_carbon.n_min, model.land_carbon.n_min_comp = _kahan_add(
+                            model.land_carbon.n_min, _fa_ret_n, model.land_carbon.n_min_comp
+                        )
+                    model.land_carbon.rh_kgc_m2s = model.land_carbon.rh_kgc_m2s + _fa_out["fauna_resp_kgc_m2s"]
+                    model.land_carbon.nbp_kgc_m2s = model.land_carbon.nbp_kgc_m2s - _fa_out["fauna_resp_kgc_m2s"]
                 if _has_lulcc_sub:
                     from aoba.land_carbon import apply_lulcc_carbon_fluxes
 
@@ -12387,7 +12573,46 @@ def step_aoba_model(
                     slow_carbon_accel=_slow_acc_c,
                     fluvial_c_leach_frac=(0.02 if (bool(cfg.enable_river_routing) and str(cfg.ocean_mode).strip().lower() == "ogcm_3d" and bool(cfg.enable_ocean_bgc)) else 0.0),
                     f_crop=(_fc_cell_l if _has_lulcc_c else None),
+                    enable_explicit_soil_microbes=bool(getattr(cfg, "enable_explicit_soil_microbes", False)),
+                    soil_clay=(_sub_to_cell(sfc_sub.soil_clay[0], nc, n_sub) if sfc_sub.soil_clay is not None else None),
+                    enable_land_phosphorus=bool(getattr(cfg, "enable_land_phosphorus", False)),
                 )
+                if bool(getattr(cfg, "enable_terrestrial_fauna", False)):
+                    from aoba.terrestrial_fauna import init_terrestrial_fauna_state, step_terrestrial_fauna
+
+                    if model.terrestrial_fauna is None:
+                        model.terrestrial_fauna = init_terrestrial_fauna_state(
+                            sfc.surf_type, lai_c, device=t_air.device, dtype=lai_c.dtype
+                        )
+                    _fa_out_c = step_terrestrial_fauna(
+                        model.terrestrial_fauna,
+                        surf_type=sfc.surf_type,
+                        t_sfc_k=t_air,
+                        dt=dt,
+                        c_leaf=model.land_carbon.c_leaf,
+                        c_lit_fast=model.land_carbon.c_lit_fast,
+                        f_nat=(torch.clamp(1.0 - _fc_cell_l - _fp_cell_l, 0.0, 1.0) if _has_lulcc_c else None),
+                        f_evg=_sub_to_cell(sfc_sub.bio.f_evg, nc, n_sub) if sfc_sub.bio.f_evg is not None else None,
+                        fire_accum=model.land_carbon.fire_accum,
+                        mesh=mesh,
+                        area_cell=mesh.area_cell,
+                        precip_mm_day=precip_tot * C.SECONDS_PER_DAY,
+                    )
+                    if model.land_carbon.fire_accum is not None:
+                        model.land_carbon.fire_accum = torch.clamp(model.land_carbon.fire_accum + _fa_out_c["d_fire_accum"], min=0.0)
+                    model.land_carbon.c_leaf = torch.clamp(model.land_carbon.c_leaf - _fa_out_c["d_c_leaf_consumed"], min=0.0)
+                    model.land_carbon.c_lit_fast = torch.clamp(model.land_carbon.c_lit_fast - _fa_out_c["d_c_lit_consumed"], min=0.0)
+                    _fa_rc = (_fa_out_c["dung_c_kgc_m2s"] + _fa_out_c["carcass_c_kgc_m2s"]) * dt
+                    model.land_carbon.c_lit_fast, model.land_carbon.c_lit_fast_comp = _kahan_add(
+                        model.land_carbon.c_lit_fast, _fa_rc, model.land_carbon.c_lit_fast_comp
+                    )
+                    if model.land_carbon.n_min is not None and model.land_carbon.n_min_comp is not None:
+                        _fa_rn = (_fa_out_c["dung_n_kgn_m2s"] + _fa_out_c["carcass_n_kgn_m2s"]) * dt
+                        model.land_carbon.n_min, model.land_carbon.n_min_comp = _kahan_add(
+                            model.land_carbon.n_min, _fa_rn, model.land_carbon.n_min_comp
+                        )
+                    model.land_carbon.rh_kgc_m2s = model.land_carbon.rh_kgc_m2s + _fa_out_c["fauna_resp_kgc_m2s"]
+                    model.land_carbon.nbp_kgc_m2s = model.land_carbon.nbp_kgc_m2s - _fa_out_c["fauna_resp_kgc_m2s"]
                 if _has_lulcc_c:
                     from aoba.land_carbon import apply_lulcc_carbon_fluxes
 
@@ -12411,7 +12636,10 @@ def step_aoba_model(
             from aoba.aerosols import init_natural_aerosol_state, step_natural_aerosols_column
 
             if model.aerosols is None:
-                model.aerosols = init_natural_aerosol_state(nz, nc, device=atmos.q_n.device, dtype=atmos.q_n.dtype)
+                model.aerosols = init_natural_aerosol_state(
+                    nz, nc, device=atmos.q_n.device, dtype=atmos.q_n.dtype,
+                    enable_mam4_aerosols=bool(getattr(cfg, "enable_mam4_aerosols", False)),
+                )
             chl_sfc = (
                 model.ogcm.bgc.chl[0]
                 if (model.ogcm is not None and model.ogcm.bgc is not None)
@@ -12511,6 +12739,7 @@ def step_aoba_model(
                 temp_3d=t_end,
                 pres_3d=p_end,
                 q_dust_3d=(atmos.q_dust if bool(cfg.enable_dust) else None),
+                enable_mam4_aerosols=bool(getattr(cfg, "enable_mam4_aerosols", False)),
             )
         # 8b-2. SNICAR Snow/Sea-Ice BC + Dust Albedo Darkening (Flanner et al., 2007, 2009)
         if bool(cfg.enable_snow_bc_darkening):
@@ -12879,6 +13108,73 @@ def step_aoba_model(
                     balance_caco3_burial=not bool(cfg.enable_silicate_weathering),
                     area_cell=(model.ocn_mesh if has_indep_ocn else mesh).area_cell,
                 )
+                if bool(getattr(cfg, "enable_marine_fish", False)) and model.ogcm.bgc is not None:
+                    from aoba.marine_fish import (
+                        build_map_free_eez_map,
+                        init_marine_fish_state,
+                        sink_fish_fecal_pellets_column,
+                        step_marine_fish_and_fisheries,
+                    )
+
+                    _ocn_mf = model.ocn_mesh if has_indep_ocn else mesh
+                    _bgc_mf = model.ogcm.bgc
+                    _wet0_mf = model.ogcm.wet_c[0]
+                    if model.marine_fish is None:
+                        _eez_mf = None
+                        if bool(getattr(cfg, "enable_hesm_fisheries", False)) and bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None:
+                            _eez_mf = build_map_free_eez_map(
+                                _ocn_mf.lat_cell, _ocn_mf.lon_cell, _wet0_mf,
+                                mesh.lat_cell, mesh.lon_cell, model.socioecon.nation_id,
+                            )
+                        model.marine_fish = init_marine_fish_state(
+                            _ocn_mf.n_cells, _wet0_mf, device=model.ogcm.temp.device, dtype=model.ogcm.temp.dtype, eez_nation_id=_eez_mf,
+                        )
+                    _o2_pel = _bgc_mf.o2[0] if _bgc_mf.o2 is not None else torch.full_like(model.ogcm.temp[0], 220.0)
+                    _o2_bot = _bgc_mf.o2[-1] if _bgc_mf.o2 is not None else torch.full_like(model.ogcm.temp[0], 170.0)
+                    _fe_mf = _bgc_mf.fe_sfc if _bgc_mf.fe_sfc is not None else torch.full_like(model.ogcm.temp[0], 0.5)
+                    _depth_mf = (model.ogcm.h_c * model.ogcm.wet_c.to(model.ogcm.h_c.dtype)).sum(dim=0)
+                    _det_rain_c = (_bgc_mf.epc100 * 1000.0) * 0.25
+                    _det_rain_n = _det_rain_c / 6.625
+                    _msy_k = None
+                    _sub_k = None
+                    _morat_mf = False
+                    _nn_mf = None
+                    if bool(getattr(cfg, "enable_hesm_fisheries", False)) and bool(getattr(cfg, "enable_socioecon", False)) and model.socioecon is not None and model.socioecon.n_nations > 0:
+                        _msy_k = torch.tensor(model.socioecon.levers.fishery_msy_reg_strength, device=model.ogcm.temp.device, dtype=model.ogcm.temp.dtype)
+                        _sub_k = torch.tensor(model.socioecon.levers.fishery_subsidy_rate, device=model.ogcm.temp.device, dtype=model.ogcm.temp.dtype)
+                        _morat_mf = bool(getattr(model.socioecon, "high_seas_moratorium_active", False))
+                        _nn_mf = int(model.socioecon.n_nations)
+                    _mf_out = step_marine_fish_and_fisheries(
+                        model.marine_fish,
+                        wet_sfc=_wet0_mf,
+                        t_pel_k=model.ogcm.temp[0],
+                        t_bot_k=model.ogcm.temp[-1],
+                        o2_pel_mmol_m3=_o2_pel,
+                        o2_bot_mmol_m3=_o2_bot,
+                        sal_pel_psu=model.ogcm.sal[0],
+                        sal_bot_psu=model.ogcm.sal[-1],
+                        npp_int_molc_m2s=torch.clamp(_bgc_mf.intpp, min=0.0),
+                        det_rain_c_mol_m2s=torch.clamp(_det_rain_c * 1.0e-3, min=0.0),
+                        det_rain_n_mol_m2s=torch.clamp(_det_rain_n * 1.0e-3, min=0.0),
+                        fe_sfc_nm=_fe_mf,
+                        depth_m=_depth_mf,
+                        dt=dep_dt,
+                        enable_fisheries=bool(getattr(cfg, "enable_hesm_fisheries", False)),
+                        nation_msy_reg=_msy_k,
+                        nation_subsidy=_sub_k,
+                        high_seas_moratorium_active=_morat_mf,
+                        cell_area_m2=_ocn_mf.area_cell,
+                        n_nations=_nn_mf,
+                    )
+                    _pel_rc, _pel_rn, _ = sink_fish_fecal_pellets_column(
+                        _mf_out["pellet_c_mol_m2s"], _mf_out["pellet_n_mol_m2s"],
+                        model.ogcm.h_c, model.ogcm.wet_c.to(model.ogcm.h_c.dtype), model.ogcm.temp, dep_dt,
+                    )
+                    _bgc_mf.dic, _bgc_mf.dic_comp = _kahan_add(_bgc_mf.dic, _pel_rc * 1000.0, _bgc_mf.dic_comp)
+                    _bgc_mf.no3, _bgc_mf.no3_comp = _kahan_add(_bgc_mf.no3, _pel_rn * 1000.0, _bgc_mf.no3_comp)
+                    _bgc_mf.alk, _bgc_mf.alk_comp = _kahan_add(_bgc_mf.alk, -_pel_rn * 1000.0, _bgc_mf.alk_comp)
+                    if "catch_by_nation_kgc_yr" in _mf_out:
+                        model.rad_cache["_fish_catch_by_nation_kgc_yr"] = _mf_out["catch_by_nation_kgc_yr"]
     # 8b-5. Prognostic Natural CH4 & N2O Cycles
     if bool(cfg.enable_prognostic_ch4_n2o):
         from aoba.trace_gas_cycle import init_trace_gas_cycle_state, step_trace_gas_cycle
@@ -12912,6 +13208,7 @@ def step_aoba_model(
                 n_denit_kgn_m2s=getattr(model.land_carbon, "n_denit_kgn_m2s", None) if model.land_carbon is not None else None,
                 ocean_epc100_molc_m2s=model.ogcm.bgc.epc100 if (model.ogcm is not None and model.ogcm.bgc is not None) else None,
                 ocean_denit_moln_m2s=getattr(model.ogcm.bgc, "denit_moln_m2s", None) if (model.ogcm is not None and model.ogcm.bgc is not None) else None,
+                ocean_n2o_moln_m2s=getattr(model.ogcm.bgc, "n2o_ocn_moln_m2s", None) if (model.ogcm is not None and model.ogcm.bgc is not None and bool(getattr(cfg, "enable_marine_microbial_loop", False))) else None,
                 ocean_area_cell=ocn_m_tg.area_cell if ocn_m_tg is not None else None,
                 f_wetland_sub=model.maml_land.f_wetland if (bool(cfg.enable_maml_wetlands_lakes) and model.maml_land is not None) else None,
                 f_org_soil_top=sfc_sub.f_org_soil[0] if getattr(sfc_sub, "f_org_soil", None) is not None and sfc_sub.f_org_soil is not None else None,
@@ -13097,6 +13394,14 @@ def step_aoba_model(
                 dt_yr=_se_elapsed / (C.DAYS_PER_YEAR * C.SECONDS_PER_DAY),
                 f_lake_cell=(model.lakes.f_lake if model.lakes is not None else None),
                 governance_callback=_gov_cb,
+                enable_hesm_fisheries=bool(getattr(cfg, "enable_hesm_fisheries", False)),
+                enable_hesm_livestock=bool(getattr(cfg, "enable_hesm_livestock", False)),
+                enable_bilateral_trade_minerals=bool(getattr(cfg, "enable_bilateral_trade_minerals", False)),
+                enable_deep_groundwater_dams=bool(getattr(cfg, "enable_deep_groundwater_dams", False)),
+                fish_catch_by_nation_kgc_yr=model.rad_cache.get("_fish_catch_by_nation_kgc_yr"),
+                dam_hydro_cap_factor_cell=(getattr(model.river, "hydro_cap_factor", None) if model.river is not None else None),
+                gw_pumping_cost_mult_cell=(getattr(model.river, "pumping_cost_mult", None) if model.river is not None else None),
+                transboundary_water_summary=model.rad_cache.get("_tb_water_summary"),
             )
 
     if not compute_diagnostics:

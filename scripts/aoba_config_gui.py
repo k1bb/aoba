@@ -4337,6 +4337,19 @@ function buildFieldRow(sec, key, skipKeys = []) {
       <option value="yearly" ${cur==="yearly"?"selected":""}>${ja?"yearly (年別 year_XXXX/ 分割・推奨)":"yearly (per-year year_XXXX/ subdirs, recommended)"}</option>
       <option value="single" ${cur==="single"?"selected":""}>${ja?"single (単一 Zarr ストア)":"single (single Zarr store)"}</option>
     </select>`;
+  } else if (key === "zarr_compressor") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="blosc_zstd" ${cur==="blosc_zstd"?"selected":""}>${ja?"blosc_zstd (並列 Blosc + Zstd・推奨)":"blosc_zstd (multi-threaded Blosc + Zstd, default)"}</option>
+      <option value="blosc_lz4" ${cur==="blosc_lz4"?"selected":""}>${ja?"blosc_lz4 (超高速 Blosc + LZ4)":"blosc_lz4 (ultra-fast Blosc + LZ4)"}</option>
+      <option value="zstd" ${cur==="zstd"?"selected":""}>${ja?"zstd (標準 Zstd)":"zstd (standard Zstd)"}</option>
+      <option value="none" ${cur==="none"?"selected":""}>${ja?"none (非圧縮)":"none (uncompressed)"}</option>
+    </select>`;
+  } else if (key === "zarr_shuffle") {
+    ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
+      <option value="bitshuffle" ${cur==="bitshuffle"?"selected":""}>${ja?"bitshuffle (IEEE-754 ビット面整列・推奨)":"bitshuffle (IEEE-754 bit-plane, default)"}</option>
+      <option value="shuffle" ${cur==="shuffle"?"selected":""}>${ja?"shuffle (バイト整列)":"shuffle (byte shuffle)"}</option>
+      <option value="noshuffle" ${cur==="noshuffle"?"selected":""}>${ja?"noshuffle (整列なし)":"noshuffle (disabled)"}</option>
+    </select>`;
   } else if (key === "calendar_type") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="gregorian" ${cur==="gregorian"?"selected":""}>${ja?"gregorian (グレゴリオ暦・閏年あり)":"gregorian (with leap years)"}</option>

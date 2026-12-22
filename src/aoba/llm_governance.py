@@ -52,10 +52,14 @@ import numpy as np
 from aoba.runtime import get_cache_dir, get_device
 from aoba.socioecon import (
     CLUB_QUORUM_WEIGHT,
+    CRITICAL_MINERALS,
     ENERGY_TECHS,
+    N_MINERALS,
     N_TECH,
+    N_TRADE_SECTORS,
     NUCLEAR_TECH_GDP_PC_MIN_USD,
     SAI_TECH_GDP_PC_MIN_USD,
+    TRADE_SECTORS,
     NationalPolicyLevers,
     SocioEconState,
     _coerce_energy_weights_6,
@@ -107,6 +111,13 @@ DOMESTIC_NEUTRAL_JSON_SCHEMA: dict[str, Any] = {
         "biofuel_cropland_share": {"type": "number", "minimum": 0.0, "maximum": 0.60},
         "irrigation_intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "fertilizer_intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        # Optional resource, livestock, groundwater & trade/mineral levers (omitted keys keep previous values)
+        "fishery_msy_reg_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "fishery_subsidy_rate": {"type": "number", "minimum": 0.0, "maximum": 0.50},
+        "livestock_methane_abate_rate": {"type": "number", "minimum": 0.0, "maximum": 0.85},
+        "groundwater_extract_cap": {"type": "number", "minimum": 0.10, "maximum": 1.0},
+        "food_export_ban_rate": {"type": "number", "minimum": 0.0, "maximum": 0.90},
+        "mineral_recycling_invest_rate": {"type": "number", "minimum": 0.0, "maximum": 0.05},
         "cabinet_memo": {"type": "string"},
     },
 }
@@ -163,6 +174,12 @@ _NEUTRAL_TO_CANONICAL_SCALAR: tuple[tuple[str, str], ...] = (
     ("irrigation_intensity", "irrigation_intensity"),
     ("fertilizer_intensity", "fertilizer_intensity"),
     ("protective_infra_invest_rate", "adaptation_invest_rate"),
+    ("fishery_msy_reg_strength", "fishery_msy_reg_strength"),
+    ("fishery_subsidy_rate", "fishery_subsidy_rate"),
+    ("livestock_methane_abate_rate", "livestock_methane_abate_rate"),
+    ("groundwater_extract_cap", "groundwater_extract_cap"),
+    ("food_export_ban_rate", "food_export_ban_rate"),
+    ("mineral_recycling_invest_rate", "mineral_recycling_invest_rate"),
 )
 
 def _ensure_cabinet_traits(state: SocioEconState) -> np.ndarray:
@@ -237,6 +254,9 @@ COP_JSON_SCHEMA: dict[str, Any] = {
         "climate_finance_rate": {"type": "number", "minimum": 0.0, "maximum": 0.03},
         "sai_so2_tg_yr": {"type": "number", "minimum": 0.0, "maximum": 25.0},
         "sai_moratorium_vote": {"type": "boolean"},
+        # Optional multilateral resource & transboundary river levers
+        "high_seas_moratorium_vote": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "transboundary_water_release_share": {"type": "number", "minimum": 0.10, "maximum": 1.0},
         "statement": {"type": "string"},
     },
 }
@@ -405,6 +425,107 @@ ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
                     "target_nation_id": {
                         "type": "integer",
                         "description": "Nation index (0..K-1) for detailed view, or -1 for global overview.",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_fisheries_and_marine_stocks",
+            "description": (
+                "Inspect domestic EEZ and high-seas marine harvest levels, MSY regulation strength, "
+                "fleet subsidy rate, high-seas moratorium voting status, and coastal nitrogen runoff."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 15).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_livestock_and_feed_balance",
+            "description": (
+                "Inspect domestic ruminant/monogastric livestock demand, grain feed diversion, "
+                "manure nutrient return, enteric/manure gas emissions, and intake mass-balance status."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 15).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_groundwater_and_transboundary_rivers",
+            "description": (
+                "Inspect deep groundwater extraction caps, pumping energy cost multipliers, "
+                "reservoir hydropower capacity factors, and cross-border river scarcity classifications."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 15).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_bilateral_trade_and_supply_chains",
+            "description": (
+                "Inspect 4-sector (food, fossil_fuels, clean_ind, crit_minerals) bilateral import shares, "
+                "multilateral-resistance price indices, top supply partners, and export restriction rates."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sector": {
+                        "type": "string",
+                        "enum": ["all", "food", "fossil_fuels", "clean_ind", "crit_minerals"],
+                        "description": "Trade sector to inspect (default all).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_critical_minerals_and_recycling",
+            "description": (
+                "Inspect geological reserves, in-use urban-mine stocks, end-of-life recycling recovery rates, "
+                "non-recycled waste, and clean-tech cost scarcity premiums across five critical mineral classes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 15).",
                     }
                 },
                 "required": [],
@@ -983,6 +1104,117 @@ def execute_observatory_tool(
                 "cbam_club_weight": round(float(getattr(state, "cbam_club_weight", 0.0)), 3),
             },
             "foreign_nations": foreign_list,
+        }
+
+    if name == "inspect_fisheries_and_marine_stocks":
+        fc = getattr(state, "fish_catch_by_nation_kgc_yr", None)
+        own_catch = float(fc[b]) if (fc is not None and b < len(fc)) else 0.0
+        glob_catch = float(np.sum(fc)) if (fc is not None and len(fc) > 0) else 0.0
+        msy_arr = getattr(state.levers, "fishery_msy_reg_strength", None)
+        sub_arr = getattr(state.levers, "fishery_subsidy_rate", None)
+        vote_arr = getattr(state.levers, "high_seas_moratorium_vote", None)
+        ww_t = getattr(state, "fish_wastewater_n_cell_kgn_m2s", None)
+        ww_active = bool(ww_t is not None and float(ww_t.abs().sum().item()) > 0.0)
+        return {
+            "nation_id": b,
+            "fisheries_enabled": bool(fc is not None),
+            "domestic_catch_kt_c_yr": round(own_catch * 1.0e-6, 4),
+            "global_catch_kt_c_yr": round(glob_catch * 1.0e-6, 4),
+            "own_share_global_catch_pct": round(100.0 * own_catch / max(glob_catch, 1.0e-12), 2) if glob_catch > 0.0 else 0.0,
+            "fishery_msy_reg_strength": round(float(msy_arr[b]), 3) if (msy_arr is not None and b < len(msy_arr)) else 0.0,
+            "fishery_subsidy_rate": round(float(sub_arr[b]), 3) if (sub_arr is not None and b < len(sub_arr)) else 0.0,
+            "high_seas_moratorium_vote": round(float(vote_arr[b]), 3) if (vote_arr is not None and b < len(vote_arr)) else 0.0,
+            "high_seas_moratorium_active": bool(getattr(state, "high_seas_moratorium_active", False)),
+            "high_seas_moratorium_weight": round(float(getattr(state, "high_seas_moratorium_weight", 0.0)), 4),
+            "coastal_wastewater_n_active": ww_active,
+        }
+
+    if name == "inspect_livestock_and_feed_balance":
+        rum_t = getattr(state, "livestock_rum", None)
+        mono_t = getattr(state, "livestock_mono", None)
+        feed_k = getattr(state, "livestock_feed_grain_demand_k", None)
+        ab_arr = getattr(state.levers, "livestock_methane_abate_rate", None)
+        man_c_t = getattr(state, "livestock_manure_c_cell", None)
+        man_n_t = getattr(state, "livestock_manure_n_cell", None)
+        return {
+            "nation_id": b,
+            "livestock_enabled": bool(rum_t is not None or mono_t is not None),
+            "global_livestock_ch4_tgyr": round(float(getattr(state, "livestock_ch4_tgyr", 0.0)), 4),
+            "own_feed_grain_demand_mt_yr": round(float(feed_k[b]), 4) if (feed_k is not None and b < len(feed_k)) else 0.0,
+            "global_feed_grain_demand_mt_yr": round(float(np.sum(feed_k)), 4) if (feed_k is not None and len(feed_k) > 0) else 0.0,
+            "livestock_methane_abate_rate": round(float(ab_arr[b]), 3) if (ab_arr is not None and b < len(ab_arr)) else 0.0,
+            "dmi_c_balance_rel_err": float(getattr(state, "livestock_dmi_c_balance_err", 0.0)),
+            "dmi_n_balance_rel_err": float(getattr(state, "livestock_dmi_n_balance_err", 0.0)),
+            "manure_return_active": bool(man_c_t is not None or man_n_t is not None),
+        }
+
+    if name == "inspect_groundwater_and_transboundary_rivers":
+        gw_cap = getattr(state.levers, "groundwater_extract_cap", None)
+        tb_sh = getattr(state.levers, "transboundary_water_release_share", None)
+        dh_k = getattr(state, "dam_hydro_cap_factor_k", None)
+        gp_k = getattr(state, "gw_pumping_cost_mult_k", None)
+        tb_sum = getattr(state, "transboundary_water_summary", None)
+        return {
+            "nation_id": b,
+            "groundwater_extract_cap": round(float(gw_cap[b]), 3) if (gw_cap is not None and b < len(gw_cap)) else 1.0,
+            "transboundary_water_release_share": round(float(tb_sh[b]), 3) if (tb_sh is not None and b < len(tb_sh)) else 0.50,
+            "dam_hydro_cap_factor": round(float(dh_k[b]), 3) if (dh_k is not None and b < len(dh_k)) else 1.0,
+            "gw_pumping_cost_mult": round(float(gp_k[b]), 3) if (gp_k is not None and b < len(gp_k)) else 1.0,
+            "transboundary_water_summary": dict(tb_sum) if isinstance(tb_sum, dict) else {},
+        }
+
+    if name == "inspect_bilateral_trade_and_supply_chains":
+        req_sec = str(args.get("sector", "all") or "all").strip().lower()
+        ts = getattr(state, "trade_share_ks", None)
+        pidx = getattr(state, "sector_price_idx", None)
+        ban_arr = getattr(state.levers, "food_export_ban_rate", None)
+        sec_info: dict[str, Any] = {}
+        k_n = int(state.n_nations)
+        if ts is not None and isinstance(ts, np.ndarray) and ts.shape == (N_TRADE_SECTORS, k_n, k_n):
+            for si, sname in enumerate(TRADE_SECTORS):
+                if req_sec != "all" and req_sec != sname:
+                    continue
+                row = ts[si, b]
+                top_idx = [int(i) for i in np.argsort(-row)[: min(3, k_n)]]
+                sec_info[sname] = {
+                    "price_index": round(float(pidx[si, b]), 4) if (pidx is not None and pidx.shape == (N_TRADE_SECTORS, k_n)) else 1.0,
+                    "domestic_supply_share": round(float(row[b]), 4),
+                    "top_suppliers": [{"nation_id": i, "share": round(float(row[i]), 4)} for i in top_idx],
+                }
+        return {
+            "nation_id": b,
+            "bilateral_trade_enabled": bool(ts is not None),
+            "food_export_ban_rate": round(float(ban_arr[b]), 3) if (ban_arr is not None and b < len(ban_arr)) else 0.0,
+            "sectors": sec_info,
+        }
+
+    if name == "inspect_critical_minerals_and_recycling":
+        m_res = getattr(state, "mineral_res", None)
+        m_stk = getattr(state, "mineral_stock", None)
+        m_rho = getattr(state, "mineral_recycling_rate", None)
+        m_sc = getattr(state, "mineral_scarcity_mult", None)
+        m_init = getattr(state, "mineral_mass_init_mt", None)
+        m_waste = getattr(state, "mineral_retired_waste_mt", None)
+        m_inv = getattr(state.levers, "mineral_recycling_invest_rate", None)
+        k_n = int(state.n_nations)
+        per_min: dict[str, Any] = {}
+        if m_res is not None and isinstance(m_res, np.ndarray) and m_res.shape == (k_n, N_MINERALS):
+            for mi, mname in enumerate(CRITICAL_MINERALS):
+                init_v = float(m_init[mi]) if (m_init is not None and mi < len(m_init)) else 1.0
+                rem_g = float(np.sum(m_res[:, mi]))
+                per_min[mname] = {
+                    "domestic_reserve_mt": round(float(m_res[b, mi]), 3),
+                    "domestic_urban_stock_mt": round(float(m_stk[b, mi]), 3) if (m_stk is not None and m_stk.shape == (k_n, N_MINERALS)) else 0.0,
+                    "global_reserve_remaining_pct": round(100.0 * rem_g / max(init_v, 1.0e-12), 2),
+                    "global_retired_waste_mt": round(float(m_waste[mi]), 3) if (m_waste is not None and mi < len(m_waste)) else 0.0,
+                }
+        return {
+            "nation_id": b,
+            "critical_minerals_enabled": bool(m_res is not None),
+            "mineral_recycling_rate": round(float(m_rho[b]), 4) if (m_rho is not None and b < len(m_rho)) else 0.22,
+            "mineral_recycling_invest_rate": round(float(m_inv[b]), 4) if (m_inv is not None and b < len(m_inv)) else 0.0,
+            "mineral_scarcity_mult": round(float(m_sc[b]), 4) if (m_sc is not None and b < len(m_sc)) else 1.0,
+            "minerals": per_min,
         }
 
     if name == "call_international_summit":
@@ -1952,6 +2184,23 @@ def _run_heuristic_observatory_and_domestic(
             call_yrs[str(b)] = yr_now
             state.governance_meta["last_summit_call_yr_by_nation"] = call_yrs
 
+    # On-demand investigative triggers for optional Themes A-D states (silent in calm baseline!)
+    if getattr(state, "fish_catch_by_nation_kgc_yr", None) is not None and f_inf >= 0.08:
+        r_f = execute_observatory_tool(state, b, "inspect_fisheries_and_marine_stocks", {"window_years": 15}, summit_requests)
+        tool_trace.append({"tool": "inspect_fisheries_and_marine_stocks", "arguments": {"window_years": 15}, "result": r_f})
+    if getattr(state, "livestock_rum", None) is not None and (f_inf >= 0.10 or discovered):
+        r_lv = execute_observatory_tool(state, b, "inspect_livestock_and_feed_balance", {"window_years": 15}, summit_requests)
+        tool_trace.append({"tool": "inspect_livestock_and_feed_balance", "arguments": {"window_years": 15}, "result": r_lv})
+    if getattr(state, "transboundary_water_summary", None) and ws_now < 65.0:
+        r_gw = execute_observatory_tool(state, b, "inspect_groundwater_and_transboundary_rivers", {"window_years": 15}, summit_requests)
+        tool_trace.append({"tool": "inspect_groundwater_and_transboundary_rivers", "arguments": {"window_years": 15}, "result": r_gw})
+    if getattr(state, "trade_share_ks", None) is not None and (f_inf >= 0.10 or trade_loss_b >= 2.0):
+        r_tr = execute_observatory_tool(state, b, "inspect_bilateral_trade_and_supply_chains", {"sector": "all"}, summit_requests)
+        tool_trace.append({"tool": "inspect_bilateral_trade_and_supply_chains", "arguments": {"sector": "all"}, "result": r_tr})
+    if getattr(state, "mineral_scarcity_mult", None) is not None and b < len(state.mineral_scarcity_mult) and float(state.mineral_scarcity_mult[b]) > 1.15:
+        r_mn = execute_observatory_tool(state, b, "inspect_critical_minerals_and_recycling", {"window_years": 15}, summit_requests)
+        tool_trace.append({"tool": "inspect_critical_minerals_and_recycling", "arguments": {"window_years": 15}, "result": r_mn})
+
     if not discovered:
         # Cost-minimizing, continuous-trait cabinet with zero climate framing.
         ctax = max(0.0, ctax - 5.0)
@@ -2198,6 +2447,17 @@ def _apply_cop_json(proposed: NationalPolicyLevers, b: int, obj: dict[str, Any])
             proposed.align_with_nation_id[b] = int(obj["align_with_nation_id"])
         except (TypeError, ValueError):
             pass
+    if "high_seas_moratorium_vote" in obj and hasattr(proposed, "high_seas_moratorium_vote"):
+        try:
+            v_hs = obj["high_seas_moratorium_vote"]
+            proposed.high_seas_moratorium_vote[b] = (1.0 if v_hs else 0.0) if isinstance(v_hs, bool) else float(v_hs)
+        except (TypeError, ValueError):
+            pass
+    if "transboundary_water_release_share" in obj and hasattr(proposed, "transboundary_water_release_share"):
+        try:
+            proposed.transboundary_water_release_share[b] = float(obj["transboundary_water_release_share"])
+        except (TypeError, ValueError):
+            pass
 
 
 def evaluate_governance_cycle(
@@ -2412,6 +2672,9 @@ def evaluate_governance_cycle(
                     for rk in COP_JSON_SCHEMA["required"]:
                         if rk in raw_r:
                             obj_r[rk] = raw_r[rk]
+                    for ok_cop in ("high_seas_moratorium_vote", "transboundary_water_release_share"):
+                        if ok_cop in raw_r:
+                            obj_r[ok_cop] = raw_r[ok_cop]
                 cur_props.append(obj_r)
                 cur_summary.append({
                     "round": r_idx,

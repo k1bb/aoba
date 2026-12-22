@@ -442,7 +442,7 @@ def test_coupled_aoba_bit_exact_disabled_and_zarr_provenance() -> None:
     hesm_en = (_REPO_ROOT / "docs" / "formulation_hesm.md").read_text(encoding="utf-8")
     ja_tags = re.findall(r"\\tag\{([^}]+)\}", hesm_ja)
     en_tags = re.findall(r"\\tag\{([^}]+)\}", hesm_en)
-    assert len(ja_tags) == 34 and ja_tags == en_tags
+    assert len(ja_tags) == 64 and ja_tags == en_tags
 
     for py_p in (_REPO_ROOT / "src" / "aoba").glob("*.py"):
         txt_py = py_p.read_text(encoding="utf-8")

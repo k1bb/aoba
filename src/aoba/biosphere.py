@@ -701,6 +701,9 @@ class BiosphereState:
     # Peak growing-season assimilation & seasonal drought occupancy trackers for monsoon & savanna emergence
     ema_a0_day_max: torch.Tensor | None = None    # Peak-season daily potential GPP envelope [mol C m^-2 d^-1]
     ema_drought_frac: torch.Tensor | None = None  # Running annual fraction of warm days under water stress [-]
+    # Trait-based mycorrhizal symbiosis & terrestrial phosphorus stoichiometry (Themes F & E.1)
+    f_ecm: torch.Tensor | None = None             # Local ectomycorrhizal dominance in [0.01, 0.99] [-]
+    phi_p: torch.Tensor | None = None             # Foliar phosphorus sufficiency factor in [0.25, 1.0] [-]
 
 
 def init_biosphere_state(
@@ -907,8 +910,13 @@ def update_daily_acclimation_smith(
         if bio.n_avail_fac is not None
         else 1.0
     )
+    _phi_p = getattr(bio, "phi_p", None)
     vc25_c3_tgt = torch.minimum(torch.clamp(vcmax_opt_c3 / fv_c3, min=0.0), 300.0 * lai_scale) * n_photo_scale
     jm25_c3_tgt = torch.minimum(torch.clamp(jmax_opt_c3 / fj_c3, min=0.0), 700.0 * lai_scale) * n_photo_scale
+    if _phi_p is not None:
+        # Foliar P scarcity constrains electron-transport capacity Jmax25 / Vcmax25 (Ellsworth et al., 2022; Yang et al., 2014).
+        p_jmax_scale = torch.clamp(_phi_p, 0.45, 1.0)
+        jm25_c3_tgt = jm25_c3_tgt * p_jmax_scale
     r25_c3_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c3 / fr_mid, min=0.0), 10.0 * lai_scale) * n_photo_scale
 
     # 4. C4 Non-Rectangular-Hyperbola Optimality (Scott & Smith, 2022, Eqs. 1-25; von Caemmerer & Furbank, 1999)
@@ -944,6 +952,8 @@ def update_daily_acclimation_smith(
     fp_c4 = torch.clamp(peaked_arrhenius(tg, tg, HA_VPMAX, is_jmax=False), min=0.05)
     vc25_c4_tgt = torch.minimum(torch.clamp(vcmax_opt_c4 / fv_c3, min=0.0), 300.0 * lai_scale) * n_photo_scale
     jm25_c4_tgt = torch.minimum(torch.clamp(jmax_opt_c4 / fj_c3, min=0.0), 700.0 * lai_scale) * n_photo_scale
+    if _phi_p is not None:
+        jm25_c4_tgt = jm25_c4_tgt * p_jmax_scale
     vp25_c4_tgt = torch.minimum(torch.clamp(vpmax_opt_c4 / fp_c4, min=0.0), 400.0 * lai_scale) * n_photo_scale
     r25_c4_tgt = torch.minimum(torch.clamp(B_RESP_REN * vcmax_opt_c4 / fr_mid, min=0.0), 10.0 * lai_scale) * n_photo_scale
 

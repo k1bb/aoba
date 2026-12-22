@@ -2099,6 +2099,8 @@ def step_ogcm_voronoi(
     enable_submeso: bool = True,
     enable_tidal_mixing: bool = True,
     enable_o2_omz: bool = False,
+    enable_marine_microbial_loop: bool = False,
+    marine_microbe_quasi_steady: bool = False,
     langmuir_fac: torch.Tensor | None = None,
     deep_tracer_accel: float = 1.0,
     step_bgc: bool = True,
@@ -2207,7 +2209,8 @@ def step_ogcm_voronoi(
             _ocn_mem_tight = _ocn_mem_gb <= 48.0
         except Exception:
             _ocn_mem_tight = False
-    if allow_cuda_graph and can_use_cuda_graph(dev) and not _ocn_mem_tight:
+    has_bgc_mloop = bool(bgc_active and enable_marine_microbial_loop and ogcm.bgc is not None)
+    if allow_cuda_graph and can_use_cuda_graph(dev) and not _ocn_mem_tight and not has_bgc_mloop:
         has_evp = ogcm.seaice_evp is not None
         has_bgc = bgc_active
         has_sw = sw_net_ocn is not None
@@ -2367,7 +2370,7 @@ def step_ogcm_voronoi(
             int(is_ocean.data_ptr()),
             str(dev), str(dtype),
             bool(enable_seaice_drift), bool(has_evp),
-            bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2), bool(use_bgc_packed),
+            bool(has_bgc), bool(has_bgc_fe), bool(has_bgc_o2), bool(has_bgc_mloop), bool(use_bgc_packed),
             bool(has_sw), bool(has_par), bool(has_u10), bool(has_riv), bool(has_lang),
             bool(enable_fct_zstar), bool(enable_scale_aware_gm), bool(enable_scale_aware_redi),
             bool(enable_submeso), bool(enable_tidal_mixing), bool(enable_o2_omz),
@@ -2507,6 +2510,8 @@ def step_ogcm_voronoi(
                 enable_submeso=enable_submeso,
                 enable_tidal_mixing=enable_tidal_mixing,
                 enable_o2_omz=enable_o2_omz,
+                enable_marine_microbial_loop=enable_marine_microbial_loop,
+                marine_microbe_quasi_steady=marine_microbe_quasi_steady,
                 langmuir_fac=lang_i,
                 deep_tracer_accel=deep_tracer_accel,
                 step_bgc=has_bgc,
@@ -2703,6 +2708,8 @@ def step_ogcm_voronoi(
         enable_submeso=enable_submeso,
         enable_tidal_mixing=enable_tidal_mixing,
         enable_o2_omz=enable_o2_omz,
+        enable_marine_microbial_loop=enable_marine_microbial_loop,
+        marine_microbe_quasi_steady=marine_microbe_quasi_steady,
         langmuir_fac=langmuir_fac,
         deep_tracer_accel=deep_tracer_accel,
         step_bgc=do_bgc_now,
@@ -2743,6 +2750,8 @@ def _step_ogcm_voronoi_impl(
     enable_submeso: bool = True,
     enable_tidal_mixing: bool = True,
     enable_o2_omz: bool = False,
+    enable_marine_microbial_loop: bool = False,
+    marine_microbe_quasi_steady: bool = False,
     langmuir_fac: torch.Tensor | None = None,
     deep_tracer_accel: float = 1.0,
     step_bgc: bool = True,
@@ -3730,6 +3739,8 @@ def _step_ogcm_voronoi_impl(
             dt=dt_bgc,
             enable_full_redi=bool(ENABLE_FULL_REDI),
             enable_o2_omz=bool(enable_o2_omz),
+            enable_marine_microbial_loop=bool(enable_marine_microbial_loop),
+            marine_microbe_quasi_steady=bool(marine_microbe_quasi_steady),
             h_old_z=h_old_z_bgc,
             h_new_z=h_new_z if enable_fct_zstar else None,
             w_star=w_star_bgc,

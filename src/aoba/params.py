@@ -73,6 +73,11 @@ class OutputConfig:
     highfreq_interval_hours: float = 1.0        # Output cadence [hours] for `highfreq.zarr` and `zonal_waves.zarr` (1.0 h = 24x/day; IMERG diurnal & high-freq GW)
     highfreq_include_upper_air: bool = True     # Include selected upper-air altitude slices (T, u, v, w) in `highfreq.zarr`
     highfreq_upper_air_km: str = "10,20,30,50,75"  # Target altitudes [km] for `highfreq.zarr` upper-air slices (jet, CRM lid, stratopause, mesosphere)
+    zarr_compressor: str = "blosc_zstd"         # Zarr v3 codec: "blosc_zstd", "blosc_lz4", "zstd", or "none"
+    zarr_clevel: int = 3                        # Compression level [1..9]
+    zarr_shuffle: str = "bitshuffle"            # Blosc shuffle filter: "bitshuffle", "shuffle", or "noshuffle"
+    zarr_keepbits: int = 16                     # Mantissa BitRound keepbits (16=default lossy ~5-digit history; 0=lossless; static/coords/restarts always lossless)
+    zarr_time_chunk_max: int = 24               # Max time chunk length on batched Zarr writes (cuts highfreq file count 24x)
 
 
 # Module mapping for `[section]` -> `(module_obj, module_attr_name)`
@@ -414,10 +419,14 @@ _FORCING_KEYS: tuple[str, ...] = (
     "milankovitch_accel_factor",
     "re_liq_um", "re_ice_um", "cloud_sw_inhomog", "microphysics_scheme",
     "cmip_experiment_id", "cmip_variant_label", "cmip_parent_experiment_id", "cmip_branch_time_in_parent",
+    "enable_marine_microbial_loop", "marine_microbe_quasi_steady",
+    "enable_explicit_soil_microbes", "enable_land_phosphorus",
+    "enable_marine_fish", "enable_terrestrial_fauna",
+    "enable_mam4_aerosols", "enable_deep_groundwater_dams",
 )
 _ICESHEET_CFG_KEYS: tuple[str, ...] = (
     "enable_dynamic_icesheet", "icesheet_ema_years", "icesheet_accel_factor",
-    "icesheet_accel_spinup_years", "icesheet_isostasy_tau_yr",
+    "icesheet_accel_spinup_years", "icesheet_isostasy_tau_yr", "enable_pico_icebergs",
 )
 _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "enable_socioecon", "socioecon_n_nations", "socioecon_init_mode",
@@ -425,6 +434,7 @@ _SOCIOECON_CFG_KEYS: tuple[str, ...] = (
     "cop_max_rounds",
     "power_weights", "socioecon_recluster_period_yr",
     "gemma_model_path", "gemma_seed", "gemma_temperature",
+    "enable_hesm_fisheries", "enable_hesm_livestock", "enable_bilateral_trade_minerals",
 )
 _OSSP_CFG_KEYS: tuple[str, ...] = ("enable_async_teacher_crm", "async_teacher_stride")
 _OUTPUT_KEYS: tuple[str, ...] = tuple(OutputConfig.__dataclass_fields__.keys())
