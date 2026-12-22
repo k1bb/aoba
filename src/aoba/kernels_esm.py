@@ -1863,7 +1863,7 @@ kernel void microphysics_6class_col(
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
             float t_sub = clamp(T_FREEZE - temp, 0.0f, 18.5f);
-            float inp_fac = (1.0f - 0.88f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
+            float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
             float f_hom = 1.0f / (1.0f + exp(clamp((temp - 235.15f) / 3.0f, -20.0f, 20.0f)));
             float w_hom = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
             float f_w_hom = has_weff ? (1.0f / (1.0f + exp(clamp((0.65f - w_hom) / 0.20f, -20.0f, 20.0f)))) : 0.15f;
@@ -1881,7 +1881,7 @@ kernel void microphysics_6class_col(
             float rv_um = 620.35f * pow(max(rd * qc, 1.0e-12f) / nc_cm3, 1.0f / 3.0f);
             float f_r6_gate = 0.50f + 0.50f / (1.0f + exp(clamp(5.5f - rv_um, -20.0f, 20.0f)));
             float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
-            float f_up_kk = has_weff ? (0.50f + 0.50f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
+            float f_up_kk = has_weff ? (0.42f + 0.58f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
             float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
             float k_auto = kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
             float k_accr = (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
@@ -2130,7 +2130,7 @@ kernel void microphysics_6class_col(
         }
         float f_inv_sub = 1.0f + 10.0f * clamp(grad_th_abv - 0.015f, 0.0f, 0.030f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
-        float f_cold_sub = clamp((t_li_f - 243.15f) / 22.0f, 0.55f, 1.0f);
+        float f_cold_sub = clamp((t_li_f - 250.15f) / 20.0f, 0.30f, 1.0f);
         float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
         float dex_mp = max(pi_ex0 - pi_ex, 0.0f);
         float f_lcl_mp = (k > 0u) ? clamp((dex_mp - 0.0025f * pi_ex0) / (0.0055f * pi_ex0), 0.0f, 1.0f) : 0.0f;
@@ -4485,8 +4485,8 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
     const float rho_w = 1000.0f;
     const uint n_modes = has_dust ? 6u : 5u;
 
-    const float c_m_part_inv[6] = {4.75954653e+16f, 3.00821091e+13f, 8.30688158e+16f, 3.95311846e+17f, 4.37776986e+17f, 2.41824315e+14f};
-    const float c_sm_coef[6] = {1.25333268e+10f, 5.65014868e+08f, 2.57777125e+10f, 1.00802047e+11f, 1.52145155e+11f, 1.07321175e+10f};
+    const float c_m_part_inv[6] = {4.75954653e+16f, 3.00821091e+13f, 4.63954469e+16f, 1.66772185e+17f, 4.37776986e+17f, 2.41824315e+14f};
+    const float c_sm_coef[6] = {1.25333268e+10f, 5.65014868e+08f, 1.92647353e+10f, 6.54728501e+10f, 1.52145155e+11f, 1.07321175e+10f};
     const float c_f1[6] = {8.68586022e-01f, 1.66193960e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.18599932e+00f, 1.66193960e+00f};
     const float c_f2[6] = {1.11750091e+00f, 1.17328680e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.14694667e+00f, 1.17328680e+00f};
     const float c_inv_sig_den[6] = {1.00298060e+00f, 6.80092964e-01f, 8.01999346e-01f, 8.01999346e-01f, 8.01999346e-01f, 6.80092964e-01f};
@@ -4571,8 +4571,8 @@ kernel void aerosol_bc_aging_arg00_ccn_col(
 
             float qss_p = max(q_ss[idx], 0.0f);
             float qm[6];
-            qm[0] = 0.0025f * qss_p;
-            qm[1] = 0.9975f * qss_p;
+            qm[0] = 0.0010f * qss_p;
+            qm[1] = 0.9990f * qss_p;
             qm[2] = max(q_so4[idx], 0.0f);
             qm[3] = max(q_oc[idx], 0.0f);
             qm[4] = qbc_post_k * f_phil_new;

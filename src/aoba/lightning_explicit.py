@@ -990,7 +990,7 @@ def extract_lightning_distill_features(
             | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))
         )
     )
-    x_ccn_g = ccn_vec / 1.75e8
+    x_ccn_g = ccn_vec / 2.20e8
     x_ccn_g2 = x_ccn_g * x_ccn_g
     x_ccn_g4 = x_ccn_g2 * x_ccn_g2
     f_ccn_g = x_ccn_g4 / (1.0 + x_ccn_g4)
@@ -1410,8 +1410,8 @@ def step_ossp_distilled_lightning(
                             gain_ready > 0.5,
                             torch.clamp(
                                 distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                                min=0.45,
-                                max=4.0,
+                                min=0.50,
+                                max=2.5,
                             ),
                             torch.ones((), device=dev, dtype=dtype),
                         )
@@ -1479,8 +1479,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.45,
-                            max=4.0,
+                            min=0.50,
+                            max=2.5,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2390,8 +2390,8 @@ def step_ossp_distilled_lightning(
                         gain_ready > 0.5,
                         torch.clamp(
                             distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                            min=0.45,
-                            max=4.0,
+                            min=0.50,
+                            max=2.5,
                         ),
                         torch.ones((), device=dev, dtype=dtype),
                     )
@@ -2515,8 +2515,8 @@ def step_ossp_distilled_lightning(
                     gain_ready > 0.5,
                     torch.clamp(
                         distill_state.ema_tea_fl_gpu / torch.clamp(distill_state.ema_stu_fl_gpu, min=1.0e-19),
-                        min=0.45,
-                        max=4.0,
+                        min=0.50,
+                        max=2.5,
                     ),
                     torch.ones((), device=dev, dtype=dtype),
                 )

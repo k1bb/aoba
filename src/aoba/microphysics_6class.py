@@ -52,7 +52,7 @@ Q_EPS: float = 1.0e-12
 KK00_6C_SCALE_EXP: float = 1.60
 # Boutle et al. (2014, QJRMS, Eq. 11) / Morrison & Gettelman (2008) subgrid cloud-rain overlap
 # enhancement for KK00 warm-rain accretion: 1.0 at <=50 m LES -> ~2.57x at 2 km CRM -> ~3.46x at 4 km CRM.
-KK00_6C_ACCR_COEF: float = 1.45
+KK00_6C_ACCR_COEF: float = 1.25
 KK00_6C_ACCR_EXP: float = 0.65
 
 
@@ -371,7 +371,7 @@ def step_microphysics_six_class_2m(
     nc_cur = torch.where(qc > 1.0e-7, torch.clamp((1.0 - a_num_relax) * torch.clamp(n_c, min=0.0) + a_num_relax * nc_target, min=nc_min, max=nc_max), torch.zeros_like(qc))
 
     t_sub = torch.clamp(C.T_FREEZE - temp, min=0.0, max=18.5)
-    inp_fac = (1.0 - 0.88 * is_ocn) + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
+    inp_fac = (1.0 - 0.80 * is_ocn) + (_mp.INP_DUST_ENHANCE * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0) if q_dust_sub is not None else 0.0)
     if inp_bc_sub is not None:
         inp_fac = inp_fac + torch.clamp(inp_bc_sub, 0.0, 2.0)
     f_hom = torch.sigmoid((235.15 - temp) / 3.0)
@@ -396,7 +396,7 @@ def step_microphysics_six_class_2m(
         w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
         while w_t4.ndim < rho_d.ndim:
             w_t4 = w_t4.unsqueeze(0)
-        f_up_kk = 0.50 + 0.50 * torch.sigmoid((w_t4 - 0.35) / 0.15)
+        f_up_kk = 0.42 + 0.58 * torch.sigmoid((w_t4 - 0.35) / 0.15)
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
@@ -730,7 +730,7 @@ def step_microphysics_six_class_2m(
     else:
         grad_th_abv = torch.zeros_like(th_li_final)
     f_inv_sub = 1.0 + 10.0 * torch.clamp(grad_th_abv - 0.015, min=0.0, max=0.030)
-    f_cold_sub = torch.clamp((t_li_final - 243.15) / 22.0, 0.55, 1.0)
+    f_cold_sub = torch.clamp((t_li_final - 250.15) / 20.0, 0.30, 1.0)
     f_th_sub = torch.clamp((306.0 - th_li_final) / 14.0, 0.25, 1.00) * f_cold_sub
     drh_base = torch.clamp(float(subgrid_drh) * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, max=0.20)
     f_scale_mp = min(max(float(subgrid_drh) / 0.105, 0.0), 1.5)
