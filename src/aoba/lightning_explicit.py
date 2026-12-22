@@ -990,7 +990,7 @@ def extract_lightning_distill_features(
             | ((mix_iwp > 0.080) & (ccd_proxy_km > 4.5))
         )
     )
-    x_ccn_g = ccn_vec / 2.20e8
+    x_ccn_g = ccn_vec / 1.90e8
     x_ccn_g2 = x_ccn_g * x_ccn_g
     x_ccn_g4 = x_ccn_g2 * x_ccn_g2
     f_ccn_g = x_ccn_g4 / (1.0 + x_ccn_g4)

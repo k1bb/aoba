@@ -400,8 +400,9 @@ def step_microphysics_six_class_2m(
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
-    k_auto = kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
-    k_accr = (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
+    w_warm_kk = torch.clamp((temp - 275.15) / 12.0, min=0.0, max=1.0)
+    k_auto = (1.0 + 1.35 * w_warm_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
+    k_accr = (1.0 + 0.55 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
     dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))

@@ -140,7 +140,7 @@ ALB_POND_VIS: float = 0.27         # Bare sea-ice melt-pond visible albedo [-] (
 ALB_POND_NIR: float = 0.08         # Bare sea-ice melt-pond near-IR albedo [-]
 ALB_SOLAR_PV_VIS: float = 0.13     # Silicon PV effective thermal visible albedo (reflectance + exported power; Li et al., 2018) [-]
 ALB_SOLAR_PV_NIR: float = 0.17     # Silicon PV effective thermal near-IR albedo (Barron-Gafford et al., 2016; Li et al., 2018) [-]
-C_H_ICE_OCN: float = 0.00068       # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
+C_H_ICE_OCN: float = 0.00052       # Ocean-ice turbulent basal heat transfer Stanton number [-] (McPhee, 1992)
 U_STAR_ICE_MIN: float = 0.003      # Minimum under-ice oceanic friction velocity [m s^-1] (McPhee, 1992)
 W_AQUIFER_MAX_MM: float = 5000.0   # Unconfined groundwater aquifer storage cap [kg m^-2 = mm] (Niu et al., 2007)
 TAU_BASEFLOW_S: float = 90.0 * 86400.0  # Unconfined aquifer baseflow relaxation timescale [s]
