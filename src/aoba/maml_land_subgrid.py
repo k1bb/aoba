@@ -59,12 +59,17 @@ class MAMLSubgridLandState:
     n_fert_kgn_m2s: torch.Tensor | None = None  # [N_cells * n_sub] N fertilizer flux [kg N m^-2 s^-1]
     f_crop_prev: torch.Tensor | None = None     # Previous-step cropland fraction for clearing flux [-]
     f_pasture_prev: torch.Tensor | None = None  # Previous-step pasture fraction for clearing flux [-]
+    # Theme H: Optional MAML urban subgrid fractions & anthropogenic heat flux
+    f_urban: torch.Tensor | None = None         # [N_cells * n_sub] urban fraction in [0, 1] [-]
+    f_urban_prev: torch.Tensor | None = None    # Previous-step urban fraction for timber/clearing flux [-]
+    q_anthro_sub: torch.Tensor | None = None    # [N_cells * n_sub] anthropogenic heat flux Q_F [W m^-2]
     n_sub: int = 1                              # Number of MAML elevation tiles per host cell
     # Global diagnostics
     wetland_area_mkm2: float = 0.0
     crop_area_mkm2: float = 0.0
     pasture_area_mkm2: float = 0.0
     irrig_area_mkm2: float = 0.0
+    urban_area_mkm2: float = 0.0
 
 
 def init_maml_subgrid_land_state(
@@ -138,18 +143,16 @@ def distribute_lulcc_to_maml_tiles(
     surf_type_sub: torch.Tensor,
     nc: int,
     n_sub: int,
+    *,
+    f_urban_cell: torch.Tensor | None = None,
+    q_anthro_cell: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Distribute host-cell LULCC fractions onto MAML tiles via low-elevation water-filling.
+    """Distribute host-cell LULCC (and optional urban) fractions onto MAML tiles via water-filling.
 
-    Because tiles `0 .. n_sub-1` are ordered from lowest valley (`dz < 0`) to highest ridge
-    (`dz > 0`), greedy low-elevation water-filling guarantees:
-    1. Exact cell-mean conservation (`mean_i(f_crop_tile[i]) == f_crop_cell`, etc.).
-    2. Smooth continuous historical trajectories with zero quantization steps.
-    3. At most ONE mixed frontier tile per host cell (all other tiles are 100% pure cropland,
-       100% pure pasture, or 100% pure natural vegetation), preserving nonlinear biophysical
-       separation while keeping `crm_sfc_tiles = 8` and `SparseCRMPool` intact.
-    4. Synthetic N fertilizer is concentrated exclusively onto cropland tiles with exact
-       cell-mean flux conservation (`mean_i(n_fert_tile[i]) == n_fert_cell`).
+    When `f_urban_cell` is `None`, follows the exact legacy 4-component branch (0-ULP parity).
+    When `f_urban_cell` is provided, fills in Rank-1 priority order:
+    `Wetland -> Urban -> Irrigated Crop -> Rainfed Crop -> Pasture -> Natural EEO`,
+    preserving exact cell means and at most one mixed frontier tile per transition.
     """
     dev = f_crop_cell.device
     dtype = f_crop_cell.dtype
@@ -159,6 +162,76 @@ def distribute_lulcc_to_maml_tiles(
         ml.f_crop_prev = ml.f_crop.clone()
     if ml.f_pasture is not None:
         ml.f_pasture_prev = ml.f_pasture.clone()
+    if f_urban_cell is not None and ml.f_urban is not None:
+        ml.f_urban_prev = ml.f_urban.clone()
+
+    if f_urban_cell is not None:
+        if n_sub <= 1:
+            cap_1 = (
+                torch.clamp(1.0 - torch.clamp(ml.f_wetland, 0.0, 1.0), 0.0, 1.0)
+                if getattr(ml, "f_wetland", None) is not None and ml.f_wetland is not None
+                else torch.ones_like(f_crop_cell)
+            )
+            fu_sub = torch.minimum(torch.clamp(f_urban_cell, 0.0, 1.0), cap_1) * is_land
+            rem1 = torch.clamp(cap_1 - fu_sub, min=0.0)
+            fi_sub = torch.minimum(torch.clamp(f_irrig_cell, 0.0, 1.0), rem1) * is_land
+            fc_req = torch.clamp(f_crop_cell, 0.0, 1.0)
+            fc_sub = torch.minimum(torch.maximum(fc_req, fi_sub), rem1) * is_land
+            fp_sub = torch.minimum(torch.clamp(f_pasture_cell, min=0.0), torch.clamp(rem1 - fc_sub, min=0.0)) * is_land
+            nf_sub = torch.clamp(n_fert_cell, min=0.0) * is_land
+            qa_sub = (torch.clamp(q_anthro_cell, min=0.0) * is_land) if q_anthro_cell is not None else torch.zeros_like(fu_sub)
+        else:
+            nf = float(n_sub)
+            if getattr(ml, "f_wetland", None) is not None and ml.f_wetland is not None:
+                cap_2d = torch.clamp(1.0 - torch.clamp(ml.f_wetland.reshape(nc, n_sub), 0.0, 1.0), 0.0, 1.0)
+                start_cap = torch.cumsum(cap_2d, dim=1) - cap_2d
+            else:
+                cap_2d = torch.ones((nc, n_sub), device=dev, dtype=dtype)
+                start_cap = torch.arange(n_sub, device=dev, dtype=dtype).unsqueeze(0).expand(nc, n_sub)
+            fu_c = torch.clamp(f_urban_cell, 0.0, 1.0).unsqueeze(1)
+            fi_c = torch.minimum(torch.clamp(f_irrig_cell, 0.0, 1.0), torch.clamp(f_crop_cell, 0.0, 1.0)).unsqueeze(1)
+            fc_c = torch.clamp(f_crop_cell, 0.0, 1.0).unsqueeze(1)
+            fp_c = torch.clamp(f_pasture_cell, min=0.0).unsqueeze(1)
+            # Rank-1 water-filling: Urban -> Irrigated Crop -> Rainfed Crop -> Pasture -> Natural
+            fu_2d = torch.minimum(torch.clamp(fu_c * nf - start_cap, min=0.0), cap_2d)
+            rem_after_u = torch.clamp(cap_2d - fu_2d, min=0.0)
+            s_after_u = torch.cumsum(rem_after_u, dim=1) - rem_after_u
+            fi_2d = torch.minimum(torch.clamp(fi_c * nf - s_after_u, min=0.0), rem_after_u)
+            fr_c = torch.clamp(fc_c - fi_c, min=0.0)
+            rem_after_i = torch.clamp(rem_after_u - fi_2d, min=0.0)
+            s_after_i = torch.cumsum(rem_after_i, dim=1) - rem_after_i
+            fr_2d = torch.minimum(torch.clamp(fr_c * nf - s_after_i, min=0.0), rem_after_i)
+            fc_2d = fi_2d + fr_2d
+            rem_after_c = torch.clamp(rem_after_i - fr_2d, min=0.0)
+            s_after_c = torch.cumsum(rem_after_c, dim=1) - rem_after_c
+            fp_2d = torch.minimum(torch.clamp(fp_c * nf - s_after_c, min=0.0), rem_after_c)
+            fc_sum = fc_2d.sum(dim=1, keepdim=True)
+            w_nf = torch.where(fc_sum > 1.0e-6, fc_2d * (nf / torch.clamp(fc_sum, min=1.0e-6)), torch.ones_like(fc_2d))
+            nf_2d = torch.clamp(n_fert_cell, min=0.0).unsqueeze(1) * w_nf
+            fu_sub = fu_2d.reshape(-1) * is_land
+            fc_sub = fc_2d.reshape(-1) * is_land
+            fp_sub = fp_2d.reshape(-1) * is_land
+            fi_sub = fi_2d.reshape(-1) * is_land
+            nf_sub = nf_2d.reshape(-1) * is_land
+            if q_anthro_cell is not None:
+                fu_sum = fu_2d.sum(dim=1, keepdim=True)
+                w_qa = torch.where(fu_sum > 1.0e-6, fu_2d * (nf / torch.clamp(fu_sum, min=1.0e-6)), torch.zeros_like(fu_2d))
+                qa_sub = (torch.clamp(q_anthro_cell, min=0.0).unsqueeze(1) * w_qa).reshape(-1) * is_land
+            else:
+                qa_sub = torch.zeros_like(fu_sub)
+        if ml.f_urban_prev is None:
+            ml.f_urban_prev = fu_sub.clone()
+        ml.f_urban = fu_sub
+        ml.q_anthro_sub = qa_sub
+        if ml.f_crop_prev is None:
+            ml.f_crop_prev = fc_sub.clone()
+        if ml.f_pasture_prev is None:
+            ml.f_pasture_prev = fp_sub.clone()
+        ml.f_crop = fc_sub
+        ml.f_pasture = fp_sub
+        ml.f_irrig = fi_sub
+        ml.n_fert_kgn_m2s = nf_sub
+        return fc_sub, fp_sub, fi_sub, nf_sub
 
     if n_sub <= 1:
         cap_1 = torch.clamp(1.0 - torch.clamp(ml.f_wetland, 0.0, 1.0), 0.0, 1.0) if getattr(ml, "f_wetland", None) is not None and ml.f_wetland is not None else 1.0
@@ -343,4 +416,6 @@ def diagnose_maml_wetland_area_mkm2(ml: MAMLSubgridLandState, area_cell: torch.T
         ml.pasture_area_mkm2 = float((ml.f_pasture.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
     if ml.f_irrig is not None:
         ml.irrig_area_mkm2 = float((ml.f_irrig.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
+    if ml.f_urban is not None:
+        ml.urban_area_mkm2 = float((ml.f_urban.detach().cpu().to(torch.float64) * a_sub).sum().item() * 1.0e-12)
     return area_mkm2

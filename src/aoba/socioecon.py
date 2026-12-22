@@ -143,6 +143,10 @@ POLICY_CLIPS: dict[str, tuple[float, float, float]] = {
     "transboundary_water_release_share": (0.10, 1.0, 0.20),
     "food_export_ban_rate": (0.0, 0.90, 0.30),
     "mineral_recycling_invest_rate": (0.0, 0.05, 0.015),
+    # Theme H: Urban planning & building policy levers
+    "urban_compactness_zoning": (0.0, 1.0, 0.15),
+    "urban_cool_roof_frac": (0.0, 1.0, 0.15),
+    "timber_construction_mandate": (0.0, 1.0, 0.15),
 }
 MAX_DELTAX_ENERGY_SHARE: float = 0.12
 MAX_DELTAX_BUDGET_SHARE: float = 0.06
@@ -531,6 +535,10 @@ class NationalPolicyLevers:
     transboundary_water_release_share: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
     food_export_ban_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
     mineral_recycling_invest_rate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    # Theme H: Urban planning & building policy levers [0, 1]
+    urban_compactness_zoning: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    urban_cool_roof_frac: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
+    timber_construction_mandate: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float64))
 
 
 def default_national_policy_levers(k: int) -> NationalPolicyLevers:
@@ -571,6 +579,9 @@ def default_national_policy_levers(k: int) -> NationalPolicyLevers:
         transboundary_water_release_share=np.full((kk,), 0.50, dtype=np.float64),
         food_export_ban_rate=np.zeros((kk,), dtype=np.float64),
         mineral_recycling_invest_rate=np.zeros((kk,), dtype=np.float64),
+        urban_compactness_zoning=np.full((kk,), 0.25, dtype=np.float64),
+        urban_cool_roof_frac=np.zeros((kk,), dtype=np.float64),
+        timber_construction_mandate=np.zeros((kk,), dtype=np.float64),
     )
 
 
@@ -613,6 +624,9 @@ def clone_policy_levers(lev: NationalPolicyLevers) -> NationalPolicyLevers:
         transboundary_water_release_share=_opt_copy(getattr(lev, "transboundary_water_release_share", None), 0.50),
         food_export_ban_rate=_opt_copy(getattr(lev, "food_export_ban_rate", None), 0.0),
         mineral_recycling_invest_rate=_opt_copy(getattr(lev, "mineral_recycling_invest_rate", None), 0.0),
+        urban_compactness_zoning=_opt_copy(getattr(lev, "urban_compactness_zoning", None), 0.25),
+        urban_cool_roof_frac=_opt_copy(getattr(lev, "urban_cool_roof_frac", None), 0.0),
+        timber_construction_mandate=_opt_copy(getattr(lev, "timber_construction_mandate", None), 0.0),
     )
 
 
@@ -745,6 +759,9 @@ def project_policy_levers(
             "transboundary_water_release_share",
             "food_export_ban_rate",
             "mineral_recycling_invest_rate",
+            "urban_compactness_zoning",
+            "urban_cool_roof_frac",
+            "timber_construction_mandate",
         ):
             lo, hi, du = POLICY_CLIPS[attr]
             prev_arr = getattr(previous, attr, None)
@@ -850,6 +867,32 @@ def project_maml_land_simplex_np(
     fi = np.where(np.isfinite(f_irrig), np.clip(f_irrig, 0.0, 1.0), 0.0) * is_land
     fi = np.minimum(fi, fc)
     return fc, fp, fnat, fi
+
+
+def project_maml_land_simplex_5_np(
+    f_urban: np.ndarray,
+    f_crop: np.ndarray,
+    f_pasture: np.ndarray,
+    f_irrig: np.ndarray,
+    f_lake: np.ndarray,
+    is_land: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Project 5-component cell land fractions with Rank-1 urban priority:
+    `f_urban + f_crop + f_pasture + f_nat + f_lake == 1.0`."""
+    fl = np.where(np.isfinite(f_lake), np.clip(f_lake, 0.0, 0.85), 0.0) * is_land
+    avail = np.maximum(1.0 - fl, 0.0)
+    fu = np.minimum(np.where(np.isfinite(f_urban), np.clip(f_urban, 0.0, 1.0), 0.0), avail) * is_land
+    rem = np.maximum(avail - fu, 0.0)
+    fc_raw = np.where(np.isfinite(f_crop), np.clip(f_crop, 0.0, 1.0), 0.0) * is_land
+    fp_raw = np.where(np.isfinite(f_pasture), np.clip(f_pasture, 0.0, 1.0), 0.0) * is_land
+    tot_ag = fc_raw + fp_raw
+    over = tot_ag > rem
+    scale = np.where(over & (tot_ag > 1.0e-12), rem / np.maximum(tot_ag, 1.0e-12), 1.0)
+    fc = fc_raw * scale * is_land
+    fp = fp_raw * scale * is_land
+    fnat = np.maximum(1.0 - fl - fu - fc - fp, 0.0) * is_land
+    fi = np.minimum(np.where(np.isfinite(f_irrig), np.clip(f_irrig, 0.0, 1.0), 0.0) * is_land, fc)
+    return fu, fc, fp, fnat, fi
 
 
 @dataclass
@@ -3645,7 +3688,7 @@ def step_socioecon_annual(
     state.tech_unit_cost = new_costs
     f_pv_out = np.clip((ecap_next[:, 2] / new_costs[2]) * PV_AREA_M2_PER_EJ_YR / np.maximum(area_np, 1.0), 0.0, 0.45 * np.maximum(1.0 - fl_prev, 0.0)) * is_land_np
 
-    # 8. Agricultural land expansion / contraction projected onto exact MAML land simplex
+    # 8. Agricultural land expansion / contraction (+ optional HESM endogenous urbanization)
     fl_now = (
         np.clip(_to_cpu64(f_lake_cell).numpy(), 0.0, 0.85) * is_land_np
         if (f_lake_cell is not None and int(f_lake_cell.numel()) == nc)
@@ -3657,9 +3700,46 @@ def step_socioecon_annual(
     fc_cand = fc_np + ag_exp_cell * dt_y * np.where(is_land_np > 0.5, 0.65, 0.0)
     fp_cand = fp_np + ag_exp_cell * dt_y * np.where(is_land_np > 0.5, 0.35, 0.0)
     fi_cand = irrig_cell * np.maximum(fc_cand, 0.0)
-    fc_next, fp_next, fnat_next, fi_next = project_maml_land_simplex_np(
-        fc_cand, fp_cand, fi_cand, fl_now, is_land_np
-    )
+    if bool(getattr(cfg, "enable_hesm_urban", False)):
+        # Bettencourt (2013) + Gao & O'Neill (2020) scaling with asymmetric hysteresis (10 yr grow / 80 yr shrink)
+        fu_prev = np.clip(_to_cpu64(getattr(state, "f_urban_cell", torch.zeros_like(state.f_crop_cell))).numpy(), 0.0, 0.95) * is_land_np
+        pop_d = np.maximum(pop_next, 0.0) / np.maximum(area_np * 1.0e-6, 1.0)
+        gdp_d = np.maximum(gdp_np, 0.0) * 1.0e12 / np.maximum(pop_next, 1.0)
+        z_comp = np.zeros((nc,), dtype=np.float64)
+        cr_lev = np.zeros((nc,), dtype=np.float64)
+        if valid.any():
+            zc_a = getattr(state.levers, "urban_compactness_zoning", None)
+            cr_a = getattr(state.levers, "urban_cool_roof_frac", None)
+            if zc_a is not None and len(zc_a) > 0:
+                z_comp[valid] = np.clip(zc_a[nation_np[valid]], 0.0, 1.0)
+            if cr_a is not None and len(cr_a) > 0:
+                cr_lev[valid] = np.clip(cr_a[nation_np[valid]], 0.0, 1.0)
+        scale_compact = 1.0 - 0.35 * z_comp
+        fu_targ = np.clip(0.0012 * (np.maximum(pop_d, 1.0) ** 0.72) * (np.maximum(gdp_d, 500.0) / 5000.0) ** 0.18 * scale_compact, 0.0, 0.85) * is_land_np
+        k_grow = -math.expm1(-dt_y / 10.0)
+        k_shrink = -math.expm1(-dt_y / 80.0)
+        k_urb = np.where(fu_targ >= fu_prev, k_grow, k_shrink)
+        fu_cand = np.clip(fu_prev + (fu_targ - fu_prev) * k_urb, 0.0, 0.85) * is_land_np
+        fu_next, fc_next, fp_next, fnat_next, fi_next = project_maml_land_simplex_5_np(
+            fu_cand, fc_cand, fp_cand, fi_cand, fl_now, is_land_np
+        )
+        # First-Law anthropogenic heat flux proxy Q_F [W m^-2] (Flanner, 2009 + cooling load feedback)
+        t_deg_c = np.maximum(np.nan_to_num(_to_cpu64(acc.t_air_sum_k).numpy() / max(float(acc.n_steps), 1.0) - 273.15, nan=15.0), -30.0)
+        cdd = np.maximum(t_deg_c - 22.0, 0.0)
+        qf_np = np.clip((np.maximum(gdp_np, 0.0) * 1.0e12 / np.maximum(area_np * np.maximum(fu_next, 1.0e-4), 1.0)) * 0.045 * (1.0 + 0.05 * cdd * (1.0 - 0.35 * cr_lev)), 0.0, 120.0) * (fu_next > 1.0e-5)
+        state.f_urban_cell = torch.as_tensor(fu_next, device=dev, dtype=dtype)
+        state.f_urban_target = torch.as_tensor(fu_targ, device=dev, dtype=dtype)
+        state.q_anthro_cell = torch.as_tensor(qf_np, device=dev, dtype=dtype)
+        # Wet-bulb urban heat + impervious flash-flood diagnostics
+        twb_u = np.maximum(t_deg_c - 2.0 + 0.04 * qf_np * np.maximum(fu_next, 0.0), -30.0)
+        state.twb_urban_max = torch.as_tensor(twb_u, device=dev, dtype=dtype)
+        state.wbgt30_person_days_ann = torch.as_tensor(np.maximum(twb_u - 28.0, 0.0) * 12.0 * np.maximum(pop_next, 0.0) * fu_next, device=dev, dtype=dtype)
+        ext_pr = np.maximum(_to_cpu64(acc.extreme_pr_ann_mm).numpy(), 0.0)
+        state.urban_flood_loss_frac = torch.as_tensor(np.clip(fu_next * 0.0004 * ext_pr, 0.0, 0.10), device=dev, dtype=dtype)
+    else:
+        fc_next, fp_next, fnat_next, fi_next = project_maml_land_simplex_np(
+            fc_cand, fp_cand, fi_cand, fl_now, is_land_np
+        )
     # Synthetic N fertilizer application concentrated on cropland [kg N m^-2 s^-1] (~1e-10..2e-9 peak)
     nf_next = fc_next * fert_cell * 2.5e-10 * is_land_np
 

@@ -77,14 +77,11 @@ def init_wmghg_series(
     eesc_const: float = 0.55,
 ) -> WMGHGForcingSeries:
     """Initialize WMGHG/EESC forcing series from constant values, bundled CSV, or custom CSV."""
+    from aoba.cmip7_scenarios import merge_historical_and_future_rows, normalize_forcing_scenario
+
     m = str(mode or "constant").strip().lower()
-    sc = str(scenario or "historical").strip().lower()
-    if sc in ("ssp1-1.9", "ssp1_19"):
-        sc = "ssp119"
-    elif sc in ("ssp2-4.5", "ssp2_45"):
-        sc = "ssp245"
-    elif sc in ("ssp5-8.5", "ssp5_85"):
-        sc = "ssp585"
+    norm = normalize_forcing_scenario(scenario or "historical")
+    sc = norm.key
 
     if m == "constant":
         return WMGHGForcingSeries(
@@ -120,9 +117,7 @@ def init_wmghg_series(
             elif r_sc == sc:
                 fut_rows[yr] = (ch4, n2o, cfc, eesc)
 
-    merged = dict(hist_rows)
-    if sc in ("ssp119", "ssp245", "ssp585"):
-        merged.update(fut_rows)
+    merged = merge_historical_and_future_rows(hist_rows, fut_rows, norm)
     yrs = np.array(sorted(merged.keys()), dtype=np.float64)
     return WMGHGForcingSeries(
         mode=m,

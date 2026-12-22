@@ -4161,7 +4161,9 @@ def _rebase_calendar_start_date_on_resume(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-year AOBA climate integration (TOML-configurable Zarr v3 output)")
-    parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file")
+    parser.add_argument("--config", type=str, default="", help="Path to unified AOBA TOML configuration file (or override on top of --mode/--exp)")
+    parser.add_argument("--mode", type=str, default="", help="Canonical AOBA mode key/name (e.g. AOBA-ESM, AOBA-HESM, AOBA-AESM, AOBA-HR, AOBA-EDU, AOBA-AGCRM, AOBA-ARM)")
+    parser.add_argument("--exp", type=str, default="", help="Orthogonal experiment key from config/experiments/ (e.g. picontrol_1850, cmip7_vl, rce_tc_20n)")
     parser.add_argument("--glevel", type=int, default=None)
     parser.add_argument(
         "--atmos-grid-mode",
@@ -4232,7 +4234,13 @@ def main() -> None:
     parser.add_argument("--tuning-note", type=str, default="", help="Optional provenance note recorded in tuning_history.md / tuning_history.jsonl")
     args = parser.parse_args()
 
-    if args.config:
+    if args.mode:
+        from aoba.params import compose_mode_and_experiment
+
+        ovs = [args.config] if args.config else None
+        cfg_dict = compose_mode_and_experiment(args.mode, exp_key=(args.exp or None), overrides=ovs)
+        cfg, out_cfg = build_configs_from_dict(cfg_dict, apply_modules=True)
+    elif args.config:
         cfg_dict = load_aoba_toml(args.config)
         cfg, out_cfg = build_configs_from_dict(cfg_dict, apply_modules=True)
     else:

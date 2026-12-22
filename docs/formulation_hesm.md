@@ -857,4 +857,27 @@ $$
 u_b^{\mathrm{res}} = \Pi_{\mathcal{U}}\!\left(r_{\mathrm{MSY},b},\; s_{\mathrm{fish},b},\; a_{\mathrm{CH}_4,b},\; \beta_{\mathrm{ban},b},\; r_{\mathrm{recyc},b},\; \sigma_{\mathrm{water},b},\; v_{\mathrm{HS},b}\right) \tag{H.64}
 $$
 
-Read-only observatory tools (`inspect_fisheries_and_marine_stocks`, `inspect_livestock_and_feed_balance`, `inspect_groundwater_and_transboundary_rivers`, `inspect_bilateral_trade_and_supply_chains`) allow cabinets to diagnose stock migration, feed deficits, upstream river depletion, and mineral bottlenecks strictly from internal AOBA time series.
+Read-only observatory tools (`inspect_fisheries_and_marine_stocks`, `inspect_livestock_and_feed_balance`, `inspect_groundwater_and_transboundary_rivers`, `inspect_bilateral_trade_and_supply_chains`, `query_urban_heat_and_flood_risk`) allow cabinets to diagnose stock migration, feed deficits, upstream river depletion, mineral bottlenecks, and urban heat/flood exposure strictly from internal AOBA time series.
+
+### H.13 Endogenous Urbanization, 5-Component Simplex & Urban Policy Levers
+
+When `enable_hesm_urban = true` (`src/aoba/socioecon.py`), each land cell tracks an endogenous urban fraction $f_{\mathrm{urban}}$ scaling with population density $\rho_{\mathrm{pop}}$, GDP per capita $y_{\mathrm{pc}}$, and compact-zoning policy $z_{\mathrm{comp},b} \in [0, 1]$ (Bettencourt, 2013; Gao & O'Neill, 2020), evolving with asymmetric hysteresis ($\tau_{\mathrm{grow}} = 10\ \mathrm{yr}$, $\tau_{\mathrm{shrink}} = 80\ \mathrm{yr}$) via exact exponential relaxation:
+
+$$
+\begin{aligned}
+f_{\mathrm{urban},i}^{\star} &= \operatorname{clamp}\!\left(0.0012\,\rho_{\mathrm{pop},i}^{0.72}\left(\frac{y_{\mathrm{pc},i}}{5000}\right)^{0.18}(1 - 0.35 z_{\mathrm{comp},b}),\ 0,\ 0.85\right), \\
+f_{\mathrm{urban},i}^{n+1} &= f_{\mathrm{urban},i}^n + \bigl(f_{\mathrm{urban},i}^{\star} - f_{\mathrm{urban},i}^n\bigr)\bigl(1 - e^{-\Delta t_y / \tau_{\mathrm{urb}}}\bigr)
+\end{aligned} \tag{H.65}
+$$
+
+Cell land cover is projected onto the Rank-1 urban-priority 5-component simplex so peri-urban expansion displaces cropland and pasture before natural EEO ecosystems:
+
+$$
+f_{\mathrm{urban},i} + f_{\mathrm{crop},i} + f_{\mathrm{pasture},i} + f_{\mathrm{nat},i} + f_{\mathrm{lake},i} = 1, \qquad 0 \le f_{\mathrm{irrig},i} \le f_{\mathrm{crop},i} \tag{H.66}
+$$
+
+National cabinets govern urban form and building mitigation through three additional `[0, 1]` policy levers projected by $\Pi_{\mathcal{U}}$: compact zoning $z_{\mathrm{comp},b}$, cool-roof adoption $f_{\mathrm{cr},b}$, and mass-timber construction mandate $m_{\mathrm{timb},b}$ (routing cleared urban woody carbon/nitrogen into the 50-year building-timber pool):
+
+$$
+u_b^{\mathrm{urb}} = \Pi_{\mathcal{U}}\!\left(z_{\mathrm{comp},b},\; f_{\mathrm{cr},b},\; m_{\mathrm{timb},b}\right) \tag{H.67}
+$$

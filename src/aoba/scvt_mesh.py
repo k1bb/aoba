@@ -1273,6 +1273,9 @@ def build_planar_diamond_scvt_mesh(
     if sm == "land":
         surf_type_np = np.ones(n_cells, dtype=np.int64)
         ocn_frac_np = np.zeros(n_cells, dtype=np.float64)
+    elif sm == "urban_island":
+        surf_type_np = np.ones(n_cells, dtype=np.int64)
+        ocn_frac_np = np.zeros(n_cells, dtype=np.float64)
     elif sm == "island":
         r_dist = np.hypot(best_x, best_y)
         is_land = r_dist <= (0.25 * r_outer)

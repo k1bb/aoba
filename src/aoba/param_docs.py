@@ -11,8 +11,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
     "domain_mode": {
-        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (OSSP-RM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
-        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (OSSP-RM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
+        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (AOBA-ARM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
+        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (AOBA-ARM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
     },
     "planar_nx": {
         "ja": "domain_mode='planar_hex' 時の x 軸方向六角形セル数 [-]（既定 32）。planar_nx == planar_ny で等方正六角形領域となる。",
@@ -31,8 +31,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Constant f-plane latitude [deg] when domain_mode='planar_hex' (default 0.0 deg = non-rotating equatorial RCE).",
     },
     "planar_surface": {
-        "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在)。",
-        "en": "Surface configuration when domain_mode='planar_hex': 'ocean' (uniform ocean), 'land' (uniform vegetated land), or 'island' (circular central island).",
+        "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在) / 'urban_island' (LCZ 都市島コア＋郊外・外周スポンジ)。",
+        "en": "Surface configuration when domain_mode='planar_hex': 'ocean' (uniform ocean), 'land' (uniform vegetated land), 'island' (circular central island), or 'urban_island' (LCZ metropolitan core with rural/sponge periphery).",
     },
     "planar_sst_k": {
         "ja": "domain_mode='planar_hex' または ocean_mode='fixed_sst' 時の初期・固定海面水温 [K]（既定 300.0 K）。",
@@ -419,8 +419,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Enable anthropogenic Land-Use & Land-Cover Change (LULCC: cropland, pasture, irrigation, N fertilizer) via low-elevation MAML tile water-filling.",
     },
     "lulcc_scenario": {
-        "ja": "LULCC シナリオ（'historical' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
-        "en": "LULCC scenario ('historical', 'ssp119', 'ssp245', 'ssp585', 'constant_1850', or 'constant_2020').",
+        "ja": "LULCC シナリオ（'historical' / 'vl' / 'ln' / 'l' / 'ml' / 'm' / 'hl' / 'h' / '*_ext' / 'ssp119' / 'ssp245' / 'ssp585' / 'constant_1850' / 'constant_2020'）。",
+        "en": "LULCC scenario ('historical', ScenarioMIP-CMIP7 'vl'/'ln'/'l'/'ml'/'m'/'hl'/'h'/'*_ext', legacy 'ssp119'/'ssp245'/'ssp585', 'constant_1850', or 'constant_2020').",
     },
     "lulcc_path": {
         "ja": "独自の LULCC 境界ファイル（地域別 CSV または LUH2/LUH3 由来の 2D 緯度経度格子 NPZ）。空欄時は同梱 CMIP7 データベースを使用。",
@@ -1296,6 +1296,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "enable_hesm_fisheries": {"ja": "地図不要な 200海里測地 EEZ と公海における利潤駆動船団漁獲動態・MSY 規制/補助金・公海モラトリアム・食料/排水窒素 C–N 閉包の有効化。", "en": "Enable map-free 200 nm geodesic EEZ and High Seas profit-driven fishing fleet effort, MSY/subsidy policy levers, moratorium voting, and harvested C/N to wastewater closure."},
     "enable_hesm_livestock": {"ja": "所得駆動の食生活転換（反芻/単胃家畜）・乾物摂取 DMI 炭素/窒素収支・R&D 飼料転換効率・畜産メタン削減レバーと大気 CH₄/N₂O 結合の有効化。", "en": "Enable endogenous HESM ruminant/monogastric livestock demand, exact DMI carbon/nitrogen balance, R&D feed efficiency, and methane abatement coupled to atmospheric CH₄ and N₂O."},
     "enable_bilateral_trade_minerals": {"ja": "O(K²) 4部門リカード構造重力二国間貿易（多国間抵抗・食料禁輸・CBAM）と重要鉱物 5種（Cu/Li/Ni/Co/REE）埋蔵量・都市鉱山リサイクル制約の有効化。", "en": "Enable O(K²) 4-sector Eaton–Kortum structural gravity bilateral trade (multilateral resistance, food export bans, CBAM) and 5 critical mineral (Cu/Li/Ni/Co/REE) supply/recycling bottlenecks."},
+    "cmip_scenario": {"ja": "CMIP7 / CMIP6 強制シナリオ親キー（空欄=個別設定使用）。例: 'vl', 'm', 'h', 'esm-vl', 'historical', 'ssp245'。指定時に CO₂・WMGHG・エアロゾル・LULCC を一括同期。", "en": "Optional parent CMIP7/CMIP6 forcing scenario key (e.g. 'vl', 'm', 'h', 'esm-vl', 'historical', 'ssp245'). Synchronizes CO₂, WMGHG, aerosols, and LULCC unless individually overridden."},
+    "enable_maml_urban": {"ja": "テーマ H: 5成分 MAML 都市キャノピー（Rank-1 低標高都市サブタイル・不浸透流出・舗装水たまり・木造建築炭素プール c_bldg_wood）の有効化。false 時はビット完全一致。", "en": "Theme H: Enable 5-component MAML urban canopy sub-tiles (Rank-1 valley-floor urban priority, impervious runoff, puddle storage, and structural timber carbon pool c_bldg_wood). Bit-exact when false."},
+    "urban_canopy_mode": {"ja": "都市キャノピー熱収支スキーム: 'canyon_blend' (既定: 連続キャニオン形質混合＋5層蓄熱) / 'slucm_bem' (疎タイル 3面 roof/wall/road＋BEM 空調排熱)。", "en": "Urban canopy energetics tier: 'canyon_blend' (default continuous canyon trait blending with 5-layer storage) or 'slucm_bem' (sparse 3-facet roof/wall/road energy balance with indoor BEM HVAC)."},
+    "urban_impervious_frac": {"ja": "都市サブタイル内の不浸透建物・舗装割合 γ_imp [-]（既定 0.72；残余 1-γ_imp は EEO 都市緑地）。", "en": "Impervious built fraction gamma_imp [-] inside urban MAML sub-tiles (default 0.72; remainder hosts native EEO urban green space)."},
+    "urban_h_bld_m": {"ja": "既定の都市平均建物高さ H_bld [m]（LCZ 個別入力がない場合に使用、既定 14.0 m）。", "en": "Default mean urban building height H_bld [m] when gridded LCZ morphology is absent (default 14.0 m)."},
+    "urban_h_over_w": {"ja": "既定のストリートキャニオン縦横比 H/W [-]（天空率・多重反射アルベドを制御、既定 1.1）。", "en": "Default street-canyon aspect ratio H/W [-] controlling sky-view factor and radiative trapping (default 1.1)."},
+    "urban_lambda_p": {"ja": "既定の都市建蔽率（平面面積指数）λ_p [-]（Macdonald 1998 形態粗度 z_0m/d に使用、既定 0.42）。", "en": "Default urban building plan-area index lambda_p [-] for Macdonald (1998) morphometric roughness (default 0.42)."},
+    "urban_puddle_max_mm": {"ja": "不浸透舗装面の最大水たまり貯留深 W_puddle [mm]（超過分は地表面流出 q_overland へ直送、既定 1.5 mm）。", "en": "Maximum impervious pavement puddle storage depth [mm] before overflow to overland runoff (default 1.5 mm)."},
+    "planar_urban_sponge_km": {"ja": "AOBA-ARM urban_island モードの外周水平緩和スポンジ幅 [km]（周期境界の熱自己再循環を抑制、既定 15.0 km）。", "en": "Peripheral lateral relaxation sponge width [km] for AOBA-ARM planar_surface='urban_island' (default 15.0 km)."},
+    "enable_hesm_urban": {"ja": "テーマ H-econ: HESM/AESM における Bettencourt–Gao 内生都市化スケーリング・優良農地蚕食・空調排熱 Q_F・都市湿球熱波/水害損害の有効化。", "en": "Theme H-econ: Enable endogenous HESM/AESM Bettencourt–Gao urban scaling, peri-urban cropland displacement, First-Law HVAC waste heat Q_F, and urban wet-bulb/flash-flood damages."},
     # =========================================================================
     # [output] Zarr v3 Compression & Chunking (5)
     # =========================================================================

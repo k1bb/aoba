@@ -1,0 +1,12 @@
+# Experiment (Class B): ScenarioMIP-CMIP7 Very Low (vl, concentration-driven)
+[forcing]
+planet_preset = "earth"
+start_date = "2025-01-01"
+cmip_scenario = "vl"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+enable_lulcc_irrigation = true
+enable_anthro_aerosols = true
+enable_anthro_ndep = true
+cmip_experiment_id = "vl"

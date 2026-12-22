@@ -71,6 +71,13 @@ BUNDLED_CO2_EMISSION_SCENARIOS: tuple[str, ...] = (
     "esm_ssp245",
     "esm_ssp370",
     "esm_ssp585",
+    "esm_vl", "esm_vl_ext",
+    "esm_ln", "esm_ln_ext",
+    "esm_l", "esm_l_ext",
+    "esm_ml", "esm_ml_ext",
+    "esm_m", "esm_m_ext",
+    "esm_hl", "esm_hl_ext",
+    "esm_h", "esm_h_ext",
 )
 _BUNDLED_CO2_EMISSIONS_CSV: Path = Path(__file__).resolve().parent / "assets" / "co2_emissions_cmip7.csv"
 

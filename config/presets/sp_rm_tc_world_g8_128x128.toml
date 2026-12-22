@@ -1,5 +1,5 @@
 # =============================================================================
-# AOBA OSSP-RM Preset — High-Res Rotating RCE TC-World (glevel=8, 20°N)
+# AOBA-ARM Preset — High-Res Rotating RCE (128x128, 20°N)
 # Doubly-periodic planar hexagonal Voronoi host matched to glevel=8 spacing
 # (dx_host = 29.98 km, 128x128 = 16,384 cells, exact same 3,837 km regular
 # hexagon as the glevel=6 32x32 preset) running AOBA's standard TRiSK-free

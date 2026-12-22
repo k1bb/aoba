@@ -150,12 +150,12 @@ class AOBAConfig:
     """Configuration for a global 1:1 Superparameterized AOBA simulation."""
 
     glevel: int = 6                          # SCVT mesh level (default 6 -> 40962 cells; 5 -> 10242; 4 -> 2562)
-    domain_mode: str = "global"              # "global" (icosahedral SCVT sphere) or "planar_hex" (OSSP-RM doubly-periodic regular hexagon)
+    domain_mode: str = "global"              # "global" (icosahedral SCVT sphere) or "planar_hex" (AOBA-ARM doubly-periodic regular hexagon)
     planar_nx: int = 32                      # Hexagonal cell count along axis 1 when domain_mode="planar_hex"
     planar_ny: int = 32                      # Hexagonal cell count along axis 2 when domain_mode="planar_hex"
     planar_dx: float = 0.0                   # Hexagon spacing [m] when domain_mode="planar_hex" (<=0: auto-matched to glevel mean cell area)
     planar_lat_deg: float = 0.0              # Constant f-plane latitude [deg] when domain_mode="planar_hex"
-    planar_surface: str = "ocean"            # Surface layout for domain_mode="planar_hex": "ocean", "land", or "island"
+    planar_surface: str = "ocean"            # Surface layout for domain_mode="planar_hex": "ocean", "land", "island", or "urban_island"
     planar_sst_k: float = 300.0              # Initial / fixed uniform SST [K] for planar_hex or ocean_mode="fixed_sst"
     atmos_grid_mode: str = "ac"              # Host horizontal velocity staggering: "ac" (Helmholtz-coupled A-C grid, default), "c" (Voronoi C-grid), or "a" (3D Cartesian A-grid)
     nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
@@ -345,6 +345,16 @@ class AOBAConfig:
     enable_hesm_fisheries: bool = False         # Theme A-econ: 200 nm EEZ/High-Seas fleet effort & MSY/moratorium diplomacy
     enable_hesm_livestock: bool = False         # Theme B-live: Endogenous ruminant/monogastric livestock & CH4/N2O closure
     enable_bilateral_trade_minerals: bool = False # Theme D: O(K^2) 4-sector gravity trade & 5 critical mineral bottlenecks
+    cmip_scenario: str = ""                  # Optional parent CMIP7/CMIP6 forcing scenario key (e.g. "vl", "m", "esm-vl")
+    enable_maml_urban: bool = False          # Theme H: 5-component MAML urban canopy, impervious runoff & timber pool
+    urban_canopy_mode: str = "canyon_blend"  # "canyon_blend" (Tier 1) or "slucm_bem" (Tier 2 sparse 3-facet + BEM HVAC)
+    urban_impervious_frac: float = 0.72      # Built impervious fraction gamma_imp inside urban MAML sub-tiles [-]
+    urban_h_bld_m: float = 14.0              # Default urban mean building height [m]
+    urban_h_over_w: float = 1.1              # Default street-canyon aspect ratio H/W [-]
+    urban_lambda_p: float = 0.42             # Default urban plan-area building fraction lambda_p [-]
+    urban_puddle_max_mm: float = 1.5         # Max impervious pavement puddle storage before overland runoff [mm]
+    planar_urban_sponge_km: float = 15.0     # Peripheral relaxation sponge width for AOBA-ARM urban_island [km]
+    enable_hesm_urban: bool = False          # Theme H-econ: Endogenous Bettencourt-Gao urbanization, Q_F & urban heat/flood
     _explicit_keys: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
 
@@ -432,6 +442,8 @@ class AOBAState:
     marine_fish: object | None = None
     terrestrial_fauna: object | None = None
     icebergs: object | None = None
+    urban_canopy: object | None = None
+    lulcc_f_urban: torch.Tensor | None = None  # Static-address monthly urban fraction buffer for CUDA Graph parity
     sim_time_sec: float = 0.0
     step_count: int = 0
     rad_cache: dict[str, torch.Tensor] = field(default_factory=dict)
@@ -636,6 +648,30 @@ def _student_rad_subcol_chunk(dev: torch.device) -> int:
     return 32768
 
 
+_CONCENTRIC_PERM_CACHE: dict[tuple[int, int, str], tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _get_concentric_tile_perms(
+    ny_t: int,
+    nx_t: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return `(rank_to_block, block_to_rank)` permutations ordering 2D tile blocks radially from center."""
+    key = (int(ny_t), int(nx_t), str(device))
+    cached = _CONCENTRIC_PERM_CACHE.get(key)
+    if cached is not None:
+        return cached
+    cy = 0.5 * (ny_t - 1)
+    cx = 0.5 * (nx_t - 1)
+    coords = [(iy, ix) for iy in range(ny_t) for ix in range(nx_t)]
+    order = sorted(range(len(coords)), key=lambda idx: ((coords[idx][0] - cy) ** 2 + (coords[idx][1] - cx) ** 2, idx))
+    r2b = torch.tensor(order, device=device, dtype=torch.int64)
+    b2r = torch.empty_like(r2b)
+    b2r[r2b] = torch.arange(len(order), device=device, dtype=torch.int64)
+    _CONCENTRIC_PERM_CACHE[key] = (r2b, b2r)
+    return r2b, b2r
+
+
 def _crm_to_sfc_tile(
     x: torch.Tensor,
     nc: int,
@@ -646,6 +682,7 @@ def _crm_to_sfc_tile(
     nx: int = 0,
     ny_t: int = 1,
     nx_t: int = 0,
+    concentric_center: bool = False,
 ) -> torch.Tensor:
     """2D Kronecker block-average `[..., nc * n_crm]` (or `[..., nc, ny, nx]`) onto `[..., nc * n_sfc]`."""
     if n_sfc == n_crm:
@@ -660,6 +697,15 @@ def _crm_to_sfc_tile(
         lead = x.shape[:-1]
     else:
         lead = x.shape[:-3]
+    if concentric_center and ny > 1 and nx_eff > 1 and n_sfc < n_crm:
+        x_2d = x.reshape(*lead, nc, ny, nx_eff)
+        if ny_t == 2 and nxt_eff == 2:
+            x_2d = torch.roll(x_2d, shifts=(-(by // 2), -(bx // 2)), dims=(-2, -1))
+        out = x_2d.reshape(*lead, nc, ny_t, by, nxt_eff, bx).mean(dim=(-3, -1))
+        if ny_t >= 3 and nxt_eff >= 3:
+            r2b, _ = _get_concentric_tile_perms(ny_t, nxt_eff, x.device)
+            out = out.reshape(*lead, nc, n_sfc).index_select(-1, r2b)
+        return out.reshape(*lead, nc * n_sfc)
     return (
         x.reshape(*lead, nc, ny_t, by, nxt_eff, bx)
         .mean(dim=(-3, -1))
@@ -677,6 +723,7 @@ def _sfc_tile_to_crm(
     nx: int = 0,
     ny_t: int = 1,
     nx_t: int = 0,
+    concentric_center: bool = False,
 ) -> torch.Tensor:
     """2D Kronecker tile-expand `[..., nc * n_sfc]` onto `[..., nc * n_crm]`."""
     if n_sfc == n_crm:
@@ -686,6 +733,19 @@ def _sfc_tile_to_crm(
     by = ny // max(ny_t, 1)
     bx = nx_eff // max(nxt_eff, 1)
     lead = x.shape[:-1]
+    if concentric_center and ny > 1 and nx_eff > 1 and n_sfc < n_crm:
+        x_t = x.reshape(*lead, nc, n_sfc)
+        if ny_t >= 3 and nxt_eff >= 3:
+            _, b2r = _get_concentric_tile_perms(ny_t, nxt_eff, x.device)
+            x_t = x_t.index_select(-1, b2r)
+        out = (
+            x_t.reshape(*lead, nc, ny_t, 1, nxt_eff, 1)
+            .expand(*lead, nc, ny_t, by, nxt_eff, bx)
+            .reshape(*lead, nc, ny, nx_eff)
+        )
+        if ny_t == 2 and nxt_eff == 2:
+            out = torch.roll(out, shifts=(by // 2, bx // 2), dims=(-2, -1))
+        return out.reshape(*lead, nc * n_crm)
     return (
         x.reshape(*lead, nc, ny_t, 1, nxt_eff, 1)
         .expand(*lead, nc, ny_t, by, nxt_eff, bx)
@@ -2186,17 +2246,39 @@ def init_aoba_model(
                 dtype=atmos.q_n.dtype,
             )
         _dec_yr_init = model.calendar.decimal_year_at(model.sim_time_sec)
-        _fc_i, _fp_i, _fi_i, _nf_i = eval_lulcc_fields(
-            model.lulcc_inventory,
-            decimal_year=_dec_yr_init,
-            device=dev,
-            dtype=atmos.q_n.dtype,
-        )
-        distribute_lulcc_to_maml_tiles(
-            model.maml_land,
-            _fc_i, _fp_i, _fi_i, _nf_i,
-            model.sfc_sub.surf_type, nc, n_sub,
-        )
+        if bool(getattr(cfg, "enable_maml_urban", False)):
+            from aoba.lulcc_forcing import eval_lulcc_fields_with_urban
+
+            _fc_i, _fp_i, _fi_i, _nf_i, _fu_i = eval_lulcc_fields_with_urban(
+                model.lulcc_inventory,
+                decimal_year=_dec_yr_init,
+                device=dev,
+                dtype=atmos.q_n.dtype,
+            )
+            if model.lulcc_f_urban is None or model.lulcc_f_urban.shape != _fu_i.shape or model.lulcc_f_urban.device != _fu_i.device:
+                model.lulcc_f_urban = _fu_i.clone()
+            else:
+                model.lulcc_f_urban.copy_(_fu_i)
+            distribute_lulcc_to_maml_tiles(
+                model.maml_land,
+                _fc_i, _fp_i, _fi_i, _nf_i,
+                model.sfc_sub.surf_type, nc, n_sub,
+                f_urban_cell=model.lulcc_f_urban,
+            )
+            model.sfc_sub.f_urban = model.maml_land.f_urban
+            model.sfc.f_urban = _sub_to_cell(model.maml_land.f_urban, nc, n_sub) if model.maml_land.f_urban is not None else None
+        else:
+            _fc_i, _fp_i, _fi_i, _nf_i = eval_lulcc_fields(
+                model.lulcc_inventory,
+                decimal_year=_dec_yr_init,
+                device=dev,
+                dtype=atmos.q_n.dtype,
+            )
+            distribute_lulcc_to_maml_tiles(
+                model.maml_land,
+                _fc_i, _fp_i, _fi_i, _nf_i,
+                model.sfc_sub.surf_type, nc, n_sub,
+            )
         model.sfc_sub.f_crop = model.maml_land.f_crop
         model.sfc_sub.f_pasture = model.maml_land.f_pasture
         model.sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub) if model.maml_land.f_crop is not None else None
@@ -2209,6 +2291,40 @@ def init_aoba_model(
             model.sfc_sub.bio.h_canopy = _fnat0 * model.sfc_sub.bio.h_canopy + _fc0 * torch.clamp(model.sfc_sub.bio.h_canopy, max=1.2) + _fp0 * torch.clamp(model.sfc_sub.bio.h_canopy, max=0.5)
             if model.sfc_sub.bio.f_evg is not None:
                 model.sfc_sub.bio.f_evg = model.sfc_sub.bio.f_evg * _fnat0
+    if is_planar and str(getattr(cfg, "planar_surface", "ocean")).strip().lower() == "urban_island":
+        # Idealized 2D radial urban island profile: LCZ 2 dense core (r <= 0.18 R), LCZ 6 suburban ring (0.18-0.35 R), rural outside
+        from aoba.urban_canopy import init_urban_canopy_state, resolve_urban_morphology
+
+        _dx_p = float(mesh.dc_edge.mean().item()) if mesh.dc_edge.numel() > 0 else 10000.0
+        _px = getattr(mesh, "planar_x_m", None)
+        _py = getattr(mesh, "planar_y_m", None)
+        if _px is not None and _py is not None:
+            _r_p = torch.hypot(_px, _py)
+            _oh = getattr(mesh, "planar_outer_hex_m", None)
+            _r_out = float(torch.hypot(_oh[:, 0], _oh[:, 1]).mean().item()) if _oh is not None else max(float(_r_p.max().item()), _dx_p)
+        else:
+            _x_p = mesh.lon_cell * (C.EARTH_RADIUS * max(math.cos(math.radians(float(getattr(cfg, "planar_lat_deg", 0.0)))), 0.1))
+            _r_p = _x_p.abs()
+            _r_out = max(float(_r_p.max().item()), _dx_p)
+        _fu_c = torch.where(_r_p <= 0.18 * _r_out, torch.full_like(_r_p, 0.90), torch.where(_r_p <= 0.35 * _r_out, torch.full_like(_r_p, 0.45), torch.zeros_like(_r_p)))
+        _lcz_c = torch.where(_r_p <= 0.18 * _r_out, torch.full((nc,), 2, device=dev, dtype=torch.int64), torch.full((nc,), 6, device=dev, dtype=torch.int64))
+        _fu_sub = _cell_to_sub(_fu_c, nc, n_sub)
+        _lcz_sub = _lcz_c.unsqueeze(1).expand(nc, n_sub).reshape(-1)
+        _morph = resolve_urban_morphology(nc * n_sub, dev, atmos.q_n.dtype, lcz_class=_lcz_sub)
+        model.sfc_sub.f_urban = _fu_sub
+        model.sfc_sub.urban_h_bld_m = _morph["h_bld_m"]
+        model.sfc_sub.urban_h_over_w = _morph["h_over_w"]
+        model.sfc_sub.urban_lambda_p = _morph["lambda_p"]
+        model.sfc_sub.urban_gamma_imp = _morph["gamma_imp"]
+        model.sfc_sub.q_anthro_wm2 = _fu_sub * 45.0
+        model.sfc.f_urban = _fu_c
+        model.sfc.q_anthro_wm2 = _fu_c * 45.0
+        if str(getattr(cfg, "urban_canopy_mode", "canyon_blend")).strip().lower() == "slucm_bem":
+            model.urban_canopy = init_urban_canopy_state(nc * n_sub, t_init=model.sfc_sub.t_canopy, device=dev, dtype=atmos.q_n.dtype)
+    elif bool(getattr(cfg, "enable_maml_urban", False)) and str(getattr(cfg, "urban_canopy_mode", "canyon_blend")).strip().lower() == "slucm_bem":
+        from aoba.urban_canopy import init_urban_canopy_state
+
+        model.urban_canopy = init_urban_canopy_state(nc * n_sub, t_init=model.sfc_sub.t_canopy, device=dev, dtype=atmos.q_n.dtype)
     if bool(cfg.enable_land_carbon):
         from aoba.land_carbon import init_land_carbon_state
 
@@ -3501,17 +3617,19 @@ def step_aoba_model(
     pool = getattr(model, "sparse_crm_pool", None)
     has_pool = pool is not None
 
+    _urb_concentric = bool(getattr(cfg, "enable_maml_urban", False))
+
     def _c2s(x: torch.Tensor, n_cells: int = nc) -> torch.Tensor:
-        return _crm_to_sfc_tile(x, n_cells, n_sub, n_crm, ny=ny, nx=nx, ny_t=ny_t, nx_t=nx_t)
+        return _crm_to_sfc_tile(x, n_cells, n_sub, n_crm, ny=ny, nx=nx, ny_t=ny_t, nx_t=nx_t, concentric_center=_urb_concentric)
 
     def _s2c(x: torch.Tensor, n_cells: int = nc) -> torch.Tensor:
-        return _sfc_tile_to_crm(x, n_cells, n_sub, n_crm, ny=ny, nx=nx, ny_t=ny_t, nx_t=nx_t)
+        return _sfc_tile_to_crm(x, n_cells, n_sub, n_crm, ny=ny, nx=nx, ny_t=ny_t, nx_t=nx_t, concentric_center=_urb_concentric)
 
     def _f2s(x: torch.Tensor, n_cells: int) -> torch.Tensor:
-        return _crm_to_sfc_tile(x, n_cells, n_sub, n_crm_full, ny=ny_full, nx=nx_full, ny_t=ny_t, nx_t=nx_t)
+        return _crm_to_sfc_tile(x, n_cells, n_sub, n_crm_full, ny=ny_full, nx=nx_full, ny_t=ny_t, nx_t=nx_t, concentric_center=_urb_concentric)
 
     def _s2f(x: torch.Tensor, n_cells: int) -> torch.Tensor:
-        return _sfc_tile_to_crm(x, n_cells, n_sub, n_crm_full, ny=ny_full, nx=nx_full, ny_t=ny_t, nx_t=nx_t)
+        return _sfc_tile_to_crm(x, n_cells, n_sub, n_crm_full, ny=ny_full, nx=nx_full, ny_t=ny_t, nx_t=nx_t, concentric_center=_urb_concentric)
 
     # Pre-synchronize teacher-only SparseCRMPool once per step so both full-3D ICA/TICA radiation
     # and full-3D RK3-HEVI CRM dynamics operate on the exact same slot-preserving teacher cohort.
@@ -3769,13 +3887,27 @@ def step_aoba_model(
                     dtype=temp_sub_0.dtype,
                 )
             _dec_yr_lulcc = model.calendar.decimal_year_at(model.sim_time_sec)
-            _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
-                model.lulcc_inventory,
-                decimal_year=_dec_yr_lulcc,
-                device=temp_sub_0.device,
-                dtype=temp_sub_0.dtype,
-            )
-        if can_use_cuda_graph(temp_sub_0.device) and model.maml_land.f_crop is not None and model.maml_land.f_pasture is not None:
+            if bool(getattr(cfg, "enable_maml_urban", False)):
+                from aoba.lulcc_forcing import eval_lulcc_fields_with_urban
+
+                _fc_c, _fp_c, _fi_c, _nf_c, _fu_c = eval_lulcc_fields_with_urban(
+                    model.lulcc_inventory,
+                    decimal_year=_dec_yr_lulcc,
+                    device=temp_sub_0.device,
+                    dtype=temp_sub_0.dtype,
+                )
+                if model.lulcc_f_urban is None or model.lulcc_f_urban.shape != _fu_c.shape or model.lulcc_f_urban.device != _fu_c.device:
+                    model.lulcc_f_urban = _fu_c.clone()
+                else:
+                    model.lulcc_f_urban.copy_(_fu_c)
+            else:
+                _fc_c, _fp_c, _fi_c, _nf_c = eval_lulcc_fields(
+                    model.lulcc_inventory,
+                    decimal_year=_dec_yr_lulcc,
+                    device=temp_sub_0.device,
+                    dtype=temp_sub_0.dtype,
+                )
+        if (not bool(getattr(cfg, "enable_maml_urban", False))) and can_use_cuda_graph(temp_sub_0.device) and model.maml_land.f_crop is not None and model.maml_land.f_pasture is not None:
             _has_fw_lu = getattr(model.maml_land, "f_wetland", None) is not None
             _lu_in: list[torch.Tensor] = [
                 _fc_c, _fp_c, _fi_c, _nf_c, sfc_sub.surf_type,
@@ -3821,15 +3953,32 @@ def step_aoba_model(
             sfc_sub.f_crop = model.maml_land.f_crop
             sfc_sub.f_pasture = model.maml_land.f_pasture
         else:
+            _fu_arg: torch.Tensor | None = None
+            _qa_arg: torch.Tensor | None = None
+            if bool(getattr(cfg, "enable_maml_urban", False)):
+                if _se_lulcc and getattr(model.socioecon, "f_urban_cell", None) is not None:
+                    _fu_arg = model.socioecon.f_urban_cell.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype)
+                    _qa_src = getattr(model.socioecon, "q_anthro_cell", None)
+                    _qa_arg = _qa_src.to(device=temp_sub_0.device, dtype=temp_sub_0.dtype) if _qa_src is not None else None
+                elif model.lulcc_f_urban is not None:
+                    _fu_arg = model.lulcc_f_urban
             distribute_lulcc_to_maml_tiles(
                 model.maml_land,
                 _fc_c, _fp_c, _fi_c, _nf_c,
                 sfc_sub.surf_type, nc, n_sub,
+                f_urban_cell=_fu_arg,
+                q_anthro_cell=_qa_arg,
             )
             sfc_sub.f_crop = model.maml_land.f_crop
             sfc_sub.f_pasture = model.maml_land.f_pasture
             sfc.f_crop = _sub_to_cell(model.maml_land.f_crop, nc, n_sub) if model.maml_land.f_crop is not None else None
             sfc.f_pasture = _sub_to_cell(model.maml_land.f_pasture, nc, n_sub) if model.maml_land.f_pasture is not None else None
+            if _fu_arg is not None and model.maml_land.f_urban is not None:
+                sfc_sub.f_urban = model.maml_land.f_urban
+                sfc.f_urban = _sub_to_cell(model.maml_land.f_urban, nc, n_sub)
+                if model.maml_land.q_anthro_sub is not None:
+                    sfc_sub.q_anthro_wm2 = model.maml_land.q_anthro_sub
+                    sfc.q_anthro_wm2 = _sub_to_cell(model.maml_land.q_anthro_sub, nc, n_sub)
     _pre_alb_sub = compute_surface_albedos(sfc_sub, mu0_sub)
     alb_vd_sub, alb_vf_sub, alb_nd_sub, alb_nf_sub, _, lai_exp_sub, _, f_ice_sub = _pre_alb_sub
     if bool(cfg.enable_dynamic_lakes) and model.lakes is None:
@@ -5202,6 +5351,55 @@ def step_aoba_model(
         sfc_sub.t_ocean_ml.fill_(_sst_fix)
         sfc_sub.m_seaice.zero_()
         sfc_sub.swe_seaice.zero_()
+    if (
+        bool(getattr(cfg, "enable_maml_urban", False))
+        and str(getattr(cfg, "urban_canopy_mode", "canyon_blend")).strip().lower() == "slucm_bem"
+        and getattr(sfc_sub, "f_urban", None) is not None
+        and sfc_sub.f_urban is not None
+    ):
+        from aoba.urban_canopy import init_urban_canopy_state, step_slucm_bem_sparse
+
+        if model.urban_canopy is None:
+            model.urban_canopy = init_urban_canopy_state(
+                sfc_sub.f_urban.numel(),
+                t_init=sfc_sub.t_canopy,
+                device=temp_sfc_in.device,
+                dtype=temp_sfc_in.dtype,
+            )
+        _sw_tot_u = sw1_dir_in + sw1_dif_sub + sw2_dir_in + sw2_dif_sub
+        _wind_u = torch.hypot(u_sub_0, v_sub_0)
+        _hw_u = (
+            sfc_sub.urban_h_over_w
+            if sfc_sub.urban_h_over_w is not None
+            else torch.full_like(sfc_sub.f_urban, float(getattr(cfg, "urban_h_over_w_default", 1.1)))
+        )
+        _lp_u = (
+            sfc_sub.urban_lambda_p
+            if sfc_sub.urban_lambda_p is not None
+            else torch.full_like(sfc_sub.f_urban, float(getattr(cfg, "urban_lambda_p_default", 0.42)))
+        )
+        _qbase_u = (
+            model.maml_land.q_anthro_sub
+            if (model.maml_land is not None and model.maml_land.q_anthro_sub is not None)
+            else torch.zeros_like(sfc_sub.f_urban)
+        )
+        step_slucm_bem_sparse(
+            model.urban_canopy,
+            sfc_sub.f_urban,
+            temp_sfc_in,
+            qv_sfc_in,
+            pres_sfc_in,
+            _sw_tot_u,
+            lw_dn_sub,
+            _wind_u,
+            _qbase_u,
+            h_over_w=_hw_u,
+            lambda_p=_lp_u,
+            cool_roof_frac=(sfc_sub.urban_cool_roof_frac if sfc_sub.urban_cool_roof_frac is not None else 0.0),
+            rooftop_pv_frac=(sfc_sub.f_solar_pv if sfc_sub.f_solar_pv is not None else 0.0),
+            dt=dt,
+        )
+        sfc_sub.q_anthro_wm2 = (_qbase_u + model.urban_canopy.q_hvac_waste_wm2) * torch.clamp(sfc_sub.f_urban, 0.0, 1.0)
     sfc_diag_sub = step_surface(
         sfc=sfc_sub,
         u_1=u_sub_0 - u_ocn_sub,
@@ -12602,6 +12800,12 @@ def step_aoba_model(
                 if _has_lulcc_sub:
                     from aoba.land_carbon import apply_lulcc_carbon_fluxes
 
+                    _urb_kw = {}
+                    if bool(getattr(cfg, "enable_maml_urban", False)) and getattr(model.maml_land, "f_urban", None) is not None:
+                        _urb_kw = {
+                            "f_urban": model.maml_land.f_urban,
+                            "f_urban_prev": getattr(model.maml_land, "f_urban_prev", None),
+                        }
                     apply_lulcc_carbon_fluxes(
                         lc=model.land_carbon,
                         surf_type=sfc_sub.surf_type,
@@ -12612,6 +12816,7 @@ def step_aoba_model(
                         dt=dt,
                         n_fert_kgn_m2s=model.maml_land.n_fert_kgn_m2s,
                         h_canopy=sfc_sub.bio.h_canopy,
+                        **_urb_kw,
                     )
                 # Mirror updated MAML LAI / canopy height / N availability back to host summary
                 sfc.bio.lai = _sub_to_cell_matched(sfc_sub.bio.lai, sfc.surf_type, sfc_sub.surf_type, nc, n_sub)
@@ -13454,6 +13659,32 @@ def step_aoba_model(
 
     if sync_host_surface:
         _sync_host_surface_from_subgrid(sfc, sfc_sub, nc, n_sub)
+
+    # Peripheral lateral relaxation sponge for AOBA-ARM urban_island (prevents periodic wrap-around self-heating)
+    if (
+        bool(getattr(mesh, "is_planar", False))
+        and str(getattr(cfg, "planar_surface", "ocean")).strip().lower() == "urban_island"
+        and float(getattr(cfg, "planar_urban_sponge_km", 0.0)) > 0.0
+    ):
+        _w_lat = getattr(model, "_urban_sponge_w", None)
+        if _w_lat is None or _w_lat.shape[-1] != nc or _w_lat.device != atmos.theta_m.device:
+            _px_s = getattr(mesh, "planar_x_m", None)
+            _py_s = getattr(mesh, "planar_y_m", None)
+            if _px_s is not None and _py_s is not None:
+                _r_s = torch.hypot(_px_s, _py_s).to(device=atmos.theta_m.device, dtype=atmos.theta_m.dtype)
+                _oh_s = getattr(mesh, "planar_outer_hex_m", None)
+                _r_out_s = float(torch.hypot(_oh_s[:, 0], _oh_s[:, 1]).mean().item()) if _oh_s is not None else float(_r_s.max().item())
+                _l_sp = float(getattr(cfg, "planar_urban_sponge_km", 15.0)) * 1000.0
+                _w_lat = torch.pow(torch.clamp((_r_s - (_r_out_s - _l_sp)) / max(_l_sp, 1.0), 0.0, 1.0), 2.0).unsqueeze(0)
+                model._urban_sponge_w = _w_lat
+        if _w_lat is not None:
+            _w_sum = torch.clamp(_w_lat.sum(), min=1.0e-6)
+            _k_lat = -math.expm1(-float(dt) / 1800.0)
+            _th_ring = (atmos.theta_m * _w_lat).sum(dim=-1, keepdim=True) / _w_sum
+            _qn_ring = (atmos.q_n * _w_lat).sum(dim=-1, keepdim=True) / _w_sum
+            atmos.theta_m = atmos.theta_m + (_k_lat * _w_lat) * (_th_ring - atmos.theta_m)
+            atmos.q_n = torch.clamp(atmos.q_n + (_k_lat * _w_lat) * (_qn_ring - atmos.q_n), min=0.0)
+            atmos.q_v = torch.clamp(atmos.q_n - atmos.q_c - atmos.q_i, min=0.0)
 
     model.sim_time_sec += dt
     model.step_count += 1

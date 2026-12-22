@@ -1,0 +1,61 @@
+# AOBA-HR: High-Resolution Physical AOGCM (AG8z64 + OG9z64, 2-GPU Auto Split)
+[grid]
+domain_mode = "global"
+glevel = 8
+atmos_grid_mode = "ac"
+nz = 64
+z_top = 90000.0
+dz_min = 60.0
+z_sponge_base = 78000.0
+tau_sponge_min = 3600.0
+crm_nx = 24
+crm_ny = 24
+crm_dx = 1250.0
+dt_host = 360.0
+n_host_dyn_substeps = 1
+n_crm_dyn_substeps = 8
+rad_stride = 10
+enable_fp16_fast_dynamics = true
+chem_fct_stride = 2
+
+[forcing]
+enable_superparam = true
+crm_sfc_tiles = 4
+enable_crm_self_distill = true
+enable_rad_self_distill = true
+enable_distill_shadow_diag = true
+crm_distill_stride = 5121
+enable_async_teacher_crm = true
+async_teacher_stride = 2
+ocean_mode = "ogcm_3d"
+ocean_grid_mode = "bc"
+ocean_glevel = 9
+ocean_nz = 64
+ocean_stride = 6
+ocean_bgc_stride = 2
+ocean_device = "auto"
+h_ml_ocean = 10.0
+rad_scheme = "rrtmgp"
+enable_rad_3d_tica = true
+microphysics_scheme = "six_class_2m"
+o3_mode = "prognostic"
+enable_seaice_drift = true
+enable_seaice_evp_itd = true
+enable_river_routing = true
+# Physical AOGCM (non-O3 BGC & tracers off)
+enable_ocean_bgc = false
+enable_land_carbon = false
+enable_land_nitrogen = false
+enable_dust = false
+enable_natural_aerosols = false
+enable_aerosol_rad_forcing = false
+enable_snow_bc_darkening = false
+enable_bgc_fe_lnox_coupling = false
+enable_bvoc_soa = false
+enable_lightning = false
+enable_red_sprites = false
+enable_fire_veg_feedback = false
+enable_water_isotopes = false
+
+[socioecon]
+enable_socioecon = false

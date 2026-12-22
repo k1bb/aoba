@@ -859,4 +859,27 @@ $$
 u_b^{\mathrm{res}} = \Pi_{\mathcal{U}}\!\left(r_{\mathrm{MSY},b},\; s_{\mathrm{fish},b},\; a_{\mathrm{CH}_4,b},\; \beta_{\mathrm{ban},b},\; r_{\mathrm{recyc},b},\; \sigma_{\mathrm{water},b},\; v_{\mathrm{HS},b}\right) \tag{H.64}
 $$
 
-各国は読み取り専用の観測ツール群（`inspect_fisheries_and_marine_stocks`、`inspect_livestock_and_feed_balance`、`inspect_groundwater_and_transboundary_rivers`、`inspect_bilateral_trade_and_supply_chains`）を用いて、AOBA 内部時系列のみから魚類移動、飼料不足、上流取水逼迫、および鉱物ボトルネックを自律的に検証する。
+各国は読み取り専用の観測ツール群（`inspect_fisheries_and_marine_stocks`、`inspect_livestock_and_feed_balance`、`inspect_groundwater_and_transboundary_rivers`、`inspect_bilateral_trade_and_supply_chains`、`query_urban_heat_and_flood_risk`）を用いて、AOBA 内部時系列のみから魚類移動、飼料不足、上流取水逼迫、鉱物ボトルネック、および都市熱・洪水リスクを自律的に検証する。
+
+### H.13 内生都市化・5 成分シンプレックス・都市政策レバー
+
+`enable_hesm_urban = true` 時（`src/aoba/socioecon.py`）、各陸域セルは人口密度 $\rho_{\mathrm{pop}}$、1 人当たり GDP $y_{\mathrm{pc}}$、およびコンパクトシティ規制 $z_{\mathrm{comp},b} \in [0, 1]$ に依存する目標都市率（Bettencourt, 2013; Gao & O'Neill, 2020）へ向かって非対称ヒステリシス（拡張 $\tau_{\mathrm{grow}} = 10\ \mathrm{yr}$・縮小 $\tau_{\mathrm{shrink}} = 80\ \mathrm{yr}$）付きの厳密指数緩和で進化する：
+
+$$
+\begin{aligned}
+f_{\mathrm{urban},i}^{\star} &= \operatorname{clamp}\!\left(0.0012\,\rho_{\mathrm{pop},i}^{0.72}\left(\frac{y_{\mathrm{pc},i}}{5000}\right)^{0.18}(1 - 0.35 z_{\mathrm{comp},b}),\ 0,\ 0.85\right), \\
+f_{\mathrm{urban},i}^{n+1} &= f_{\mathrm{urban},i}^n + \bigl(f_{\mathrm{urban},i}^{\star} - f_{\mathrm{urban},i}^n\bigr)\bigl(1 - e^{-\Delta t_y / \tau_{\mathrm{urb}}}\bigr)
+\end{aligned} \tag{H.65}
+$$
+
+セル被覆率は都市最優先（Rank 1）の 5 成分シンプレックスへ射影され、都市化はまず郊外農牧地を押し出し、残余で自然 EEO 植生と整合する：
+
+$$
+f_{\mathrm{urban},i} + f_{\mathrm{crop},i} + f_{\mathrm{pasture},i} + f_{\mathrm{nat},i} + f_{\mathrm{lake},i} = 1, \qquad 0 \le f_{\mathrm{irrig},i} \le f_{\mathrm{crop},i} \tag{H.66}
+$$
+
+第 2 層内閣は射影演算子 $\Pi_{\mathcal{U}}$ を通じて、コンパクト規制 $z_{\mathrm{comp},b}$、クールルーフ導入率 $f_{\mathrm{cr},b}$、および木造建築推進率 $m_{\mathrm{timb},b}$（伐採木材の C/N を寿命 50 年の建築木材プールへ転送）の 3 つの `[0, 1]` 政策レバーを制御する：
+
+$$
+u_b^{\mathrm{urb}} = \Pi_{\mathcal{U}}\!\left(z_{\mathrm{comp},b},\; f_{\mathrm{cr},b},\; m_{\mathrm{timb},b}\right) \tag{H.67}
+$$

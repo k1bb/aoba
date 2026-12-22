@@ -1,5 +1,5 @@
 # =============================================================================
-# AOBA OSSP-RM Preset — Regional Standard A-C Hybrid (RCE Forcing)
+# AOBA-ARM Preset — Regional Standard A-C Hybrid (RCE Forcing)
 # Doubly-periodic planar hexagonal Voronoi host matched to glevel=6 spacing
 # (dx_host = 119.91 km, 3,837 km regular hexagon) running AOBA's standard
 # TRiSK-free Helmholtz-coupled A-C hybrid dynamical core (`atmos_grid_mode="ac"`),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a planar hexagonal Voronoi OSSP-RM RCE experiment with pinned 3D CRM landmarks."""
+"""Run a planar hexagonal Voronoi AOBA-ARM experiment with pinned 3D CRM landmarks."""
 
 from __future__ import annotations
 
@@ -32,10 +32,18 @@ from aoba.scvt_dynamics import compute_scvt_vorticity
 
 
 def _select_pinned_landmarks(mesh, nx: int, ny: int) -> list[int]:
-    """Select center hexagon plus 6 symmetric ring hexagons (~960 km radius at glevel=6)."""
+    """Select pinned 3D CRM landmark cells across the periodic hexagon.
+
+    Uses center + 6 symmetric ring cells for compact grids (`nx * ny < 4096`) and a
+    torus-covering `4 x 4` uniform lattice starting at center for larger grids (`nx, ny >= 64`).
+    """
     ic, jc = nx // 2, ny // 2
-    r_off = max(2, min(nx, ny) // 4)
-    offsets = [(0, 0), (r_off, 0), (0, r_off), (-r_off, r_off), (-r_off, 0), (0, -r_off), (r_off, -r_off)]
+    if nx >= 64 and ny >= 64:
+        sx, sy = nx // 4, ny // 4
+        offsets = [(0, 0)] + [(a * sx, b * sy) for a in range(4) for b in range(4) if (a, b) != (0, 0)]
+    else:
+        r_off = max(2, min(nx, ny) // 4)
+        offsets = [(0, 0), (r_off, 0), (0, r_off), (-r_off, r_off), (-r_off, 0), (0, -r_off), (r_off, -r_off)]
     ids: list[int] = []
     for di, dj in offsets:
         cid = ((jc + dj) % ny) * nx + ((ic + di) % nx)
@@ -203,8 +211,10 @@ def _write_zarr(out_zarr: Path, records: dict[str, list], mesh, pinned_ids: list
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run planar hexagonal Voronoi OSSP-RM RCE experiment.")
+    parser = argparse.ArgumentParser(description="Run planar hexagonal Voronoi AOBA-ARM experiment.")
     parser.add_argument("--config", type=str, default=str(Path(__file__).resolve().parents[1] / "config" / "presets" / "sp_rm_rce_32x32.toml"))
+    parser.add_argument("--mode", type=str, default="", help="Optional mode key (e.g. AOBA-ARM)")
+    parser.add_argument("--exp", type=str, default="", help="Optional regional experiment key (e.g. rce_nonrot, rce_tc_20n, urban_island)")
     parser.add_argument("--days", type=float, default=100.0)
     parser.add_argument("--out-dir", type=str, default=str(get_output_dir("sp_rm_32x32_100d")))
     parser.add_argument("--zarr-name", type=str, default="sp_rm_32x32_100d.zarr")
@@ -219,7 +229,12 @@ def main() -> None:
     out_zarr = out_dir / args.zarr_name
 
     dev = torch.device(args.device) if args.device else get_device()
-    raw = load_aoba_toml(Path(args.config))
+    if args.mode or args.exp:
+        from aoba.params import compose_mode_and_experiment
+
+        raw = compose_mode_and_experiment(args.mode or "aoba_arm", exp_key=(args.exp or None))
+    else:
+        raw = load_aoba_toml(Path(args.config))
     cfg, _ = build_configs_from_dict(raw, apply_modules=True)
 
     model = init_aoba_model(cfg, device=dev)
@@ -279,11 +294,11 @@ def main() -> None:
             if ckpt.get("pool_slot_strat"):
                 pool_init.slot_is_strat_cpu = list(ckpt["pool_slot_strat"])
         records = ckpt["records"]
-        print(f"Resumed OSSP-RM at step {start_step}/{n_steps} (day {start_step * dt / 86400.0:.2f})", flush=True)
+        print(f"Resumed AOBA-ARM at step {start_step}/{n_steps} (day {start_step * dt / 86400.0:.2f})", flush=True)
 
     dx_km = float(mesh.planar_dx_m) * 1.0e-3
     print(
-        f"Starting AOBA OSSP-RM ({dev}): {cfg.planar_nx}x{cfg.planar_ny}={mesh.n_cells} hexagons "
+        f"Starting AOBA-ARM ({dev}): {cfg.planar_nx}x{cfg.planar_ny}={mesh.n_cells} hexagons "
         f"(dx_host={dx_km:.2f} km, W={cfg.planar_nx*dx_km:.1f} km), "
         f"CRM={cfg.crm_ny}x{cfg.crm_nx} (dx={cfg.crm_dx:.0f} m), nz={cfg.nz} (z_top={cfg.z_top:.1f} m), "
         f"OSSP={cfg.enable_crm_self_distill} (stride={cfg.crm_distill_stride}, pinned={pinned_ids}), "

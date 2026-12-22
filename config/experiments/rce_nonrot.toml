@@ -1,0 +1,19 @@
+# Experiment (Class C, AOBA-ARM only): Non-Rotating RCE (f = 0, SST = 300 K)
+[grid]
+planar_lat_deg = 0.0
+planar_surface = "ocean"
+planar_sst_k = 300.0
+
+[forcing]
+co2_mode = "constant"
+co2_ppmv = 348.0
+ch4_ppmv = 1.650
+n2o_ppmv = 0.306
+cfc12eq_ppbv = 0.0
+o3_mode = "rcemip"
+o3_lw_coupling = true
+enable_strat_ch4_h2o = false
+solar_constant = 551.58
+insolation_mode = "rcemip_constant"
+rcemip_cos_zenith = 0.7426
+diurnal_cycle = false

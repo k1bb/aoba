@@ -180,6 +180,15 @@ enable_marine_fish = false
 enable_terrestrial_fauna = false
 enable_mam4_aerosols = false
 enable_deep_groundwater_dams = false
+cmip_scenario = ""
+enable_maml_urban = false
+urban_canopy_mode = "canyon_blend"
+urban_impervious_frac = 0.72
+urban_h_bld_m = 14.0
+urban_h_over_w = 1.1
+urban_lambda_p = 0.42
+urban_puddle_max_mm = 1.5
+planar_urban_sponge_km = 15.0
 
 # --- Dynamic Equilibrium / Accelerated SIA Ice-Sheet Options ---
 [icesheet]
@@ -207,6 +216,7 @@ gemma_temperature = 0.35
 enable_hesm_fisheries = false
 enable_hesm_livestock = false
 enable_bilateral_trade_minerals = false
+enable_hesm_urban = false
 
 # --- Output Files, Time Intervals (Mean vs Instantaneous) & Restart ---
 [output]

@@ -1,0 +1,23 @@
+# Experiment (Class A): 250 Ma Permo-Triassic Pangaea Supercontinent
+[forcing]
+planet_preset = "pangaea"
+start_date = "2000-03-20"
+solar_constant = 1333.0
+obliquity_deg = 23.44
+eccentricity = 0.0167
+perihelion_deg = 283.0
+insolation_mode = "seasonal"
+diurnal_cycle = true
+use_earth2014 = false
+use_soil_texture = false
+co2_mode = "constant"
+co2_ppmv = 1137.2
+ch4_ppmv = 0.80825
+n2o_ppmv = 0.27302
+ghg_mode = "constant"
+enable_lulcc = false
+enable_anthro_aerosols = false
+enable_anthro_ndep = false
+
+[socioecon]
+socioecon_init_mode = "emergent_niche"

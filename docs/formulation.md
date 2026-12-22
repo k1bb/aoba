@@ -2330,6 +2330,46 @@ $$
 
 ---
 
+### 7.9 MAML Urban Canopy, Street-Canyon Radiative Transfer & SLUCM–BEM (`urban_canopy.py`)
+
+When `enable_maml_urban = true`, AOBA extends its land surface simplex to five mutually exclusive components ($f_{\mathrm{urban}} + f_{\mathrm{crop}} + f_{\mathrm{pasture}} + f_{\mathrm{nat}} + f_{\mathrm{lake}} = 1$) mapped onto WUDAPT Local Climate Zone morphology classes `1–10` (Stewart & Oke, 2012; Demuzere et al., 2022). Each urban sub-tile separates into an impervious built fraction $f_{\mathrm{built}} = \gamma_{\mathrm{imp}} f_{\mathrm{urban}}$ and an urban green fraction $(1 - \gamma_{\mathrm{imp}}) f_{\mathrm{urban}}$ hosting natural EEO foliage transpiration.
+
+The analytical street-canyon sky-view factor $\psi_{\mathrm{sky}}$ and wall view factor $\psi_{\mathrm{wall}}$ follow Masson (2000) and Kusaka et al. (2001):
+
+$$
+\psi_{\mathrm{sky}} = \operatorname{clamp}\!\left(\sqrt{1 + (H/W)^2} - H/W,\ 0.05,\ 1\right), \qquad \psi_{\mathrm{wall}} = \operatorname{clamp}\!\left(\frac{1 - \psi_{\mathrm{sky}}}{2(H/W)},\ 0.02,\ 0.5\right) \tag{7.59}
+$$
+
+With cool-roof fraction $f_{\mathrm{cr}}$, rooftop solar PV fraction $f_{\mathrm{pv}}$, and building plan-area index $\lambda_p$, the infinite-reflection effective shortwave albedo and cavity-enhanced longwave emissivity blend roof and canyon contributions:
+
+$$
+\begin{aligned}
+\alpha_{\mathrm{roof}}^{\mathrm{eff}} &= (1 - f_{\mathrm{pv}})\bigl(\alpha_{\mathrm{roof}} + 0.45 f_{\mathrm{cr}}(0.72 - \alpha_{\mathrm{roof}})\bigr) + 0.11 f_{\mathrm{pv}}, \\
+\alpha_{\mathrm{can}} &= \psi_{\mathrm{sky}}\alpha_{\mathrm{road}} + \frac{(1 - \psi_{\mathrm{sky}})\alpha_{\mathrm{wall}}(1 - \alpha_{\mathrm{road}})\psi_{\mathrm{wall}}}{1 - r_{\mathrm{eff}}}, \qquad \alpha_{\mathrm{urb}} = \lambda_p \alpha_{\mathrm{roof}}^{\mathrm{eff}} + (1 - \lambda_p)\alpha_{\mathrm{can}}
+\end{aligned} \tag{7.60}
+$$
+
+In Tier-1 mode (`"canyon_blend"`), concrete and asphalt thermal properties blend linearly by $f_{\mathrm{built}}$ into the five-layer implicit Thomas ground heat solver:
+
+$$
+C_{\mathrm{dry}}^{\mathrm{eff}} = (1 - f_{\mathrm{built}}) C_{\mathrm{dry}}^{\mathrm{nat}} + f_{\mathrm{built}} C_{\mathrm{urb}}, \qquad \kappa_{\mathrm{dry}}^{\mathrm{eff}} = (1 - f_{\mathrm{built}}) \kappa_{\mathrm{dry}}^{\mathrm{nat}} + f_{\mathrm{built}} \kappa_{\mathrm{urb}} \tag{7.61}
+$$
+
+Aerodynamic displacement height $d$, momentum roughness $z_{0m}$, and bluff-body thermal roughness $z_{0h}$ follow Macdonald et al. (1998) and Kanda et al. (2007):
+
+$$
+\begin{aligned}
+d &= H_{\mathrm{bld}}\bigl(1 + \alpha_{\mathrm{M}}^{-\lambda_p}(\lambda_p - 1)\bigr), \qquad z_{0m} = H_{\mathrm{bld}}(1 - d/H_{\mathrm{bld}})\exp\!\left(-\left[\frac{\beta_{\mathrm{M}} C_d}{2\kappa^2}(1 - d/H_{\mathrm{bld}})\lambda_f\right]^{-1/2}\right), \\
+\ln\!\left(\frac{z_{0m}}{z_{0h}}\right) &= \operatorname{clamp}\!\left(1.29\,Re_*^{0.25} - 2.0,\ -2.0,\ 12.0\right), \qquad Re_* = \frac{u_* z_{0m}}{\nu_{\mathrm{air}}}
+\end{aligned} \tag{7.62}
+$$
+
+In Tier-2 mode (`"slucm_bem"`), active urban sub-tiles advance implicit increment three-facet (`roof`, `wall`, `road`) energy balances coupled to an indoor Building Energy Model (Salamanca et al., 2010) with temperature-degraded cooling coefficient of performance $\mathrm{COP}(T_{\mathrm{can}})$ and First-Law condenser waste-heat rejection, while pavement rain/snowmelt fills a bounded evaporating puddle store $w_{\mathrm{pud}} \le w_{\max}$ with excess routed to overland runoff:
+
+$$
+\mathrm{COP}(T_{\mathrm{can}}) = \operatorname{clamp}\!\bigl(4.2 - 0.08(T_{\mathrm{can}} - 298.15),\ 1.8,\ 5.0\bigr), \qquad Q_{F,\mathrm{HVAC}} = Q_{\mathrm{cool}}\!\left(1 + \frac{1}{\mathrm{COP}(T_{\mathrm{can}})}\right) + (P_{\mathrm{heat}} - Q_{\mathrm{heat}}) \tag{7.63}
+$$
+
 ## 8. Global Nonhydrostatic SCVT Dynamics, Embedded CRM, Gravity-Wave Drag & SP Coupling
 
 AOBA unifies global large-scale circulation and cloud-scale convective overturning within a single compressible nonhydrostatic equation set on a Spherical Centroidal Voronoi Tessellation (SCVT) host mesh coupled to embedded Cloud-Resolving Models (CRMs), scale-aware gravity-wave drag, and Online Surrogate Superparameterization (OSSP). Figure 8.1 summarizes the dual A–C hybrid host velocity layout, scale-aware coupling between the global host and embedded CRMs, and the detached-dwell OSSP teacher–student architecture.

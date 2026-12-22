@@ -2328,6 +2328,46 @@ $$
 
 ---
 
+### 7.9 MAML 都市キャノピー・街路キャニオン放射・SLUCM–BEM（`urban_canopy.py`）
+
+`enable_maml_urban = true` 時、陸域被覆シンプレックスを排他的な 5 成分（$f_{\mathrm{urban}} + f_{\mathrm{crop}} + f_{\mathrm{pasture}} + f_{\mathrm{nat}} + f_{\mathrm{lake}} = 1$）へ拡張し、WUDAPT Local Climate Zone 形態クラス `1–10`（Stewart & Oke, 2012; Demuzere et al., 2022）を割り当てる。各都市サブタイルは不浸透人工被覆 $f_{\mathrm{built}} = \gamma_{\mathrm{imp}} f_{\mathrm{urban}}$ と、自然 EEO 植生の蒸散を保持する都市緑地 $(1 - \gamma_{\mathrm{imp}}) f_{\mathrm{urban}}$ に分割される。
+
+街路キャニオンの天空率 $\psi_{\mathrm{sky}}$ および壁面視界係数 $\psi_{\mathrm{wall}}$ は Masson (2000) および Kusaka et al. (2001) に従う：
+
+$$
+\psi_{\mathrm{sky}} = \operatorname{clamp}\!\left(\sqrt{1 + (H/W)^2} - H/W,\ 0.05,\ 1\right), \qquad \psi_{\mathrm{wall}} = \operatorname{clamp}\!\left(\frac{1 - \psi_{\mathrm{sky}}}{2(H/W)},\ 0.02,\ 0.5\right) \tag{7.59}
+$$
+
+クールルーフ率 $f_{\mathrm{cr}}$、屋根上太陽光 PV 被覆率 $f_{\mathrm{pv}}$、建蔽率 $\lambda_p$ を用いると、無限反射級数の閉形式による実効短波アルベドおよびキャビティ長波射出率は次式で与えられる：
+
+$$
+\begin{aligned}
+\alpha_{\mathrm{roof}}^{\mathrm{eff}} &= (1 - f_{\mathrm{pv}})\bigl(\alpha_{\mathrm{roof}} + 0.45 f_{\mathrm{cr}}(0.72 - \alpha_{\mathrm{roof}})\bigr) + 0.11 f_{\mathrm{pv}}, \\
+\alpha_{\mathrm{can}} &= \psi_{\mathrm{sky}}\alpha_{\mathrm{road}} + \frac{(1 - \psi_{\mathrm{sky}})\alpha_{\mathrm{wall}}(1 - \alpha_{\mathrm{road}})\psi_{\mathrm{wall}}}{1 - r_{\mathrm{eff}}}, \qquad \alpha_{\mathrm{urb}} = \lambda_p \alpha_{\mathrm{roof}}^{\mathrm{eff}} + (1 - \lambda_p)\alpha_{\mathrm{can}}
+\end{aligned} \tag{7.60}
+$$
+
+Tier 1（`"canyon_blend"`）では、コンクリート・アスファルトの熱物性を $f_{\mathrm{built}}$ で 5 層陰的 Thomas 土壌熱伝導ソルバーへ線形合成する：
+
+$$
+C_{\mathrm{dry}}^{\mathrm{eff}} = (1 - f_{\mathrm{built}}) C_{\mathrm{dry}}^{\mathrm{nat}} + f_{\mathrm{built}} C_{\mathrm{urb}}, \qquad \kappa_{\mathrm{dry}}^{\mathrm{eff}} = (1 - f_{\mathrm{built}}) \kappa_{\mathrm{dry}}^{\mathrm{nat}} + f_{\mathrm{built}} \kappa_{\mathrm{urb}} \tag{7.61}
+$$
+
+ゼロ面変位 $d$、運動量粗度 $z_{0m}$、および鈍頭体熱粗度 $z_{0h}$ は Macdonald et al. (1998) および Kanda et al. (2007) に従う：
+
+$$
+\begin{aligned}
+d &= H_{\mathrm{bld}}\bigl(1 + \alpha_{\mathrm{M}}^{-\lambda_p}(\lambda_p - 1)\bigr), \qquad z_{0m} = H_{\mathrm{bld}}(1 - d/H_{\mathrm{bld}})\exp\!\left(-\left[\frac{\beta_{\mathrm{M}} C_d}{2\kappa^2}(1 - d/H_{\mathrm{bld}})\lambda_f\right]^{-1/2}\right), \\
+\ln\!\left(\frac{z_{0m}}{z_{0h}}\right) &= \operatorname{clamp}\!\left(1.29\,Re_*^{0.25} - 2.0,\ -2.0,\ 12.0\right), \qquad Re_* = \frac{u_* z_{0m}}{\nu_{\mathrm{air}}}
+\end{aligned} \tag{7.62}
+$$
+
+Tier 2（`"slucm_bem"`）では、活動的な都市サブタイル上で 3 面（屋根・壁・道路）の陰的増分熱収支と室内建物エネルギーモデル（BEM; Salamanca et al., 2010）を結合し、外気温劣化付きの冷房成績係数 $\mathrm{COP}(T_{\mathrm{can}})$ に基づく第一法則凝縮器排熱をキャニオン空気へ放出する。不浸透路面上の降雨・融雪は有界な水たまり貯留 $w_{\mathrm{pud}} \le w_{\max}$ に入り、超過分を表面流出へ直接回す：
+
+$$
+\mathrm{COP}(T_{\mathrm{can}}) = \operatorname{clamp}\!\bigl(4.2 - 0.08(T_{\mathrm{can}} - 298.15),\ 1.8,\ 5.0\bigr), \qquad Q_{F,\mathrm{HVAC}} = Q_{\mathrm{cool}}\!\left(1 + \frac{1}{\mathrm{COP}(T_{\mathrm{can}})}\right) + (P_{\mathrm{heat}} - Q_{\mathrm{heat}}) \tag{7.63}
+$$
+
 ## 8. 全球非静力学 SCVT 力学・埋め込み CRM・重力波抵抗・SP 結合・OSSP
 
 AOBA は球面重心ボロノイ分割（SCVT）親格子上の全球大気力学、埋め込み型雲解像モデル（CRM）、解像度適応型重力波抵抗、およびオンライン代理超パラメタリゼーション（OSSP）を単一の圧縮性非静力学方程式系のもとで結合する。図 8.1 にハイブリッド A–C 親格子速度配置、親格子と埋め込み CRM 間のスケール適応結合、およびデタッチ滞在型 OSSP 教師・生徒構造の全体像を示す。

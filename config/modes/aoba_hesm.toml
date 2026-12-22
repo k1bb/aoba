@@ -1,0 +1,63 @@
+# AOBA-HESM: Full ESM + Heuristic Endogenous Socioeconomic Model (Emissions-Driven)
+[grid]
+domain_mode = "global"
+glevel = 6
+atmos_grid_mode = "ac"
+nz = 64
+z_top = 90000.0
+dz_min = 60.0
+z_sponge_base = 78000.0
+tau_sponge_min = 3600.0
+crm_nx = 24
+crm_ny = 24
+crm_dx = 1250.0
+dt_host = 720.0
+n_host_dyn_substeps = 1
+n_crm_dyn_substeps = 16
+rad_stride = 5
+enable_fp16_fast_dynamics = true
+chem_fct_stride = 2
+
+[forcing]
+enable_superparam = true
+crm_sfc_tiles = 4
+enable_crm_self_distill = true
+enable_rad_self_distill = true
+enable_distill_shadow_diag = true
+crm_distill_stride = 5121
+enable_async_teacher_crm = true
+async_teacher_stride = 2
+ocean_mode = "ogcm_3d"
+ocean_grid_mode = "bc"
+ocean_glevel = 7
+ocean_nz = 64
+ocean_stride = 6
+ocean_bgc_stride = 2
+ocean_device = "same"
+h_ml_ocean = 10.0
+rad_scheme = "rrtmgp"
+enable_rad_3d_tica = true
+microphysics_scheme = "six_class_2m"
+o3_mode = "prognostic"
+enable_ocean_bgc = true
+enable_land_carbon = true
+enable_land_nitrogen = true
+enable_dust = true
+enable_natural_aerosols = true
+enable_lightning = true
+enable_water_isotopes = true
+enable_seaice_drift = true
+enable_seaice_evp_itd = true
+enable_river_routing = true
+enable_fire_veg_feedback = true
+# Endogenous human pathway ownership
+co2_mode = "prognostic"
+enable_co2_3d_transport = true
+enable_prognostic_ch4_n2o = true
+enable_lulcc = false
+enable_anthro_aerosols = false
+enable_anthro_ndep = false
+
+[socioecon]
+enable_socioecon = true
+governance_mode = "heuristic"

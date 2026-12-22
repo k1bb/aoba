@@ -1,0 +1,24 @@
+# Experiment (Class A): Mid-Holocene 6 ka Green Sahara Orbital & GHG Conditions
+[forcing]
+planet_preset = "earth"
+start_date = "2000-03-20"
+solar_constant = 1361.0
+obliquity_deg = 24.105
+eccentricity = 0.018682
+perihelion_deg = 180.87
+insolation_mode = "seasonal"
+diurnal_cycle = true
+use_earth2014 = true
+use_soil_texture = true
+co2_mode = "constant"
+co2_ppmv = 264.4
+ch4_ppmv = 0.597
+n2o_ppmv = 0.262
+ghg_mode = "constant"
+enable_lulcc = false
+enable_anthro_aerosols = false
+enable_anthro_ndep = false
+cmip_experiment_id = "midHolocene"
+
+[socioecon]
+socioecon_init_mode = "emergent_niche"

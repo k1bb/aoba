@@ -1,0 +1,20 @@
+# Experiment (Class B): CMIP7 DECK 1pctCO2 (+1%/yr CO2 from 1850)
+[forcing]
+planet_preset = "earth"
+start_date = "1850-01-01"
+solar_constant = 1360.75
+obliquity_deg = 23.459
+eccentricity = 0.016764
+perihelion_deg = 280.33
+co2_mode = "1pct_co2"
+co2_ppmv = 284.3
+ghg_mode = "constant"
+ghg_scenario = "constant_1850"
+volcanic_mode = "cmip7_background"
+solar_mode = "analytic"
+enable_lulcc = true
+lulcc_scenario = "constant_1850"
+enable_anthro_aerosols = true
+anthro_aerosol_scenario = "constant_1850"
+enable_anthro_ndep = true
+cmip_experiment_id = "1pctCO2"

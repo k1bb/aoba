@@ -118,6 +118,9 @@ DOMESTIC_NEUTRAL_JSON_SCHEMA: dict[str, Any] = {
         "groundwater_extract_cap": {"type": "number", "minimum": 0.10, "maximum": 1.0},
         "food_export_ban_rate": {"type": "number", "minimum": 0.0, "maximum": 0.90},
         "mineral_recycling_invest_rate": {"type": "number", "minimum": 0.0, "maximum": 0.05},
+        "urban_compactness_zoning": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "urban_cool_roof_frac": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "timber_construction_mandate": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "cabinet_memo": {"type": "string"},
     },
 }
@@ -180,6 +183,9 @@ _NEUTRAL_TO_CANONICAL_SCALAR: tuple[tuple[str, str], ...] = (
     ("groundwater_extract_cap", "groundwater_extract_cap"),
     ("food_export_ban_rate", "food_export_ban_rate"),
     ("mineral_recycling_invest_rate", "mineral_recycling_invest_rate"),
+    ("urban_compactness_zoning", "urban_compactness_zoning"),
+    ("urban_cool_roof_frac", "urban_cool_roof_frac"),
+    ("timber_construction_mandate", "timber_construction_mandate"),
 )
 
 def _ensure_cabinet_traits(state: SocioEconState) -> np.ndarray:
@@ -263,6 +269,27 @@ COP_JSON_SCHEMA: dict[str, Any] = {
 
 # Seven read-only ESM observatory and endogenous diplomacy tools (rendered natively by Gemma 4 jinja template).
 ESM_OBSERVATORY_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "query_urban_heat_and_flood_risk",
+            "description": (
+                "Inspect domestic urbanized land share, urban anthropogenic heat flux (Q_F), "
+                "peak urban wet-bulb temperature, heat-exposure person-days, impervious flash-flood "
+                "capital-loss fraction, and current urban planning policy levers."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_years": {
+                        "type": "integer",
+                        "description": "Number of trailing years to inspect (default 10).",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -784,6 +811,37 @@ def execute_observatory_tool(
     args = arguments if isinstance(arguments, dict) else {}
     obs = state.history_observatory or {}
     name = str(tool_name or "").strip()
+
+    if name == "query_urban_heat_and_flood_risk":
+        nat_t = getattr(state, "cell_nation_id", None)
+        f_u_t = getattr(state, "f_urban_cell", None)
+        qf_t = getattr(state, "q_anthro_cell", None)
+        twb_t = getattr(state, "twb_urban_max", None)
+        fl_t = getattr(state, "urban_flood_loss_frac", None)
+        pd_t = getattr(state, "wbgt30_person_days_ann", None)
+        if nat_t is not None and f_u_t is not None:
+            m = (nat_t.detach().cpu().numpy() == b)
+            u_mean = float(np.mean(f_u_t.detach().cpu().numpy()[m])) if m.any() else 0.0
+            qf_mean = float(np.mean(qf_t.detach().cpu().numpy()[m])) if (qf_t is not None and m.any()) else 0.0
+            twb_pk = float(np.max(twb_t.detach().cpu().numpy()[m])) if (twb_t is not None and m.any()) else 0.0
+            fl_mean = float(np.mean(fl_t.detach().cpu().numpy()[m])) if (fl_t is not None and m.any()) else 0.0
+            pd_sum = float(np.sum(pd_t.detach().cpu().numpy()[m])) if (pd_t is not None and m.any()) else 0.0
+        else:
+            u_mean = qf_mean = twb_pk = fl_mean = pd_sum = 0.0
+        zc = getattr(state.levers, "urban_compactness_zoning", None)
+        cr = getattr(state.levers, "urban_cool_roof_frac", None)
+        tm = getattr(state.levers, "timber_construction_mandate", None)
+        return {
+            "nation_id": b,
+            "urban_land_fraction_mean": round(u_mean, 5),
+            "urban_anthro_heat_wm2": round(qf_mean, 2),
+            "urban_peak_wetbulb_c": round(twb_pk, 2),
+            "wbgt30_person_days_ann": round(pd_sum, 1),
+            "urban_flood_loss_frac": round(fl_mean, 6),
+            "urban_compactness_zoning": round(float(zc[b]), 3) if (zc is not None and b < len(zc)) else 0.25,
+            "urban_cool_roof_frac": round(float(cr[b]), 3) if (cr is not None and b < len(cr)) else 0.0,
+            "timber_construction_mandate": round(float(tm[b]), 3) if (tm is not None and b < len(tm)) else 0.0,
+        }
 
     if name == "inspect_energy_and_power_grid":
         win = max(2, int(args.get("window_years", 15) or 15))
