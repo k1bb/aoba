@@ -210,6 +210,7 @@ def main() -> None:
     parser.add_argument("--zarr-name", type=str, default="sp_rm_32x32_100d.zarr")
     parser.add_argument("--device", type=str, default="")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--max-wall-sec", type=float, default=0.0, help="Graceful checkpoint-and-exit walltime guard (seconds; 0 disables).")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir).expanduser()
@@ -236,7 +237,7 @@ def main() -> None:
     n_steps = max(int(round(args.days * steps_per_day)), 1)
     out_stride = max(int(round(3600.0 / dt)), 1)
     print_stride = 2 * steps_per_day
-    ckpt_stride = 20 * steps_per_day
+    ckpt_stride = 10 * steps_per_day
 
     k_500 = int(torch.argmin((vgrid.zeta_w.detach().cpu() - 5500.0).abs()).item())
     k_850 = int(torch.argmin((vgrid.zeta_c.detach().cpu() - 1500.0).abs()).item())
@@ -382,12 +383,22 @@ def main() -> None:
                     flush=True,
                 )
 
+        if is_out and args.max_wall_sec > 0.0 and (time.perf_counter() - t0) >= args.max_wall_sec and (step + 1) < n_steps:
+            _save_ckpt(ckpt_path, step + 1, model, records)
+            t_day = float(model.sim_time_sec) / 86400.0
+            print(
+                f"PARTIAL_WALLTIME_GUARD: step={step + 1}/{n_steps} (day={t_day:.2f}/{args.days:.1f}) "
+                f"wall={time.perf_counter() - t0:.1f}s -> {ckpt_path}",
+                flush=True,
+            )
+            return
+
         if (step + 1) % ckpt_stride == 0 and (step + 1) < n_steps:
             _save_ckpt(ckpt_path, step + 1, model, records)
 
     _save_ckpt(ckpt_path, n_steps, model, records)
     meta = {
-        "experiment": "SP_RM_32x32_100d",
+        "experiment": out_zarr.stem,
         "domain_mode": "planar_hex",
         "planar_nx": int(cfg.planar_nx),
         "planar_ny": int(cfg.planar_ny),

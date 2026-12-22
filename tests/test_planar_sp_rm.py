@@ -252,3 +252,19 @@ def test_sp_rm_preset_loads_cleanly() -> None:
     assert cfg_tc.atmos_grid_mode == "ac"
     assert cfg_tc.nz == 64
     assert cfg_tc.o3_mode == "rcemip"
+
+    g8_path = Path(__file__).resolve().parents[1] / "config" / "presets" / "sp_rm_tc_world_g8_128x128.toml"
+    assert g8_path.exists()
+    raw_g8 = load_aoba_toml(g8_path)
+    cfg_g8, _ = build_configs_from_dict(raw_g8, apply_modules=False)
+    assert cfg_g8.domain_mode == "planar_hex"
+    assert cfg_g8.glevel == 8
+    assert cfg_g8.planar_nx == 128 and cfg_g8.planar_ny == 128
+    assert cfg_g8.planar_lat_deg == 20.0
+    assert cfg_g8.dt_host == 360.0
+    assert cfg_g8.n_crm_dyn_substeps == 8
+    assert cfg_g8.rad_stride == 10
+    assert cfg_g8.crm_distill_stride == 512
+    assert cfg_g8.atmos_grid_mode == "ac"
+    assert cfg_g8.nz == 64
+    assert cfg_g8.o3_mode == "rcemip"
