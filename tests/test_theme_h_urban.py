@@ -239,17 +239,27 @@ def test_surface_urban_0ulp_flag_off_and_timber_cn_closure() -> None:
 
 def test_modes_experiments_matrix_and_urban_island() -> None:
     assert set(MODE_CATALOG.keys()) >= {
-        "aoba_esm", "aoba_hesm", "aoba_aesm", "aoba_hr", "aoba_edu", "aoba_agcrm", "aoba_arm",
+        "aoba_esm", "aoba_hesm", "aoba_aesm", "aoba_hr", "aoba_edu", "aoba_agcrm", "aoba_arm", "aoba_rcrm",
     }
     assert is_mode_experiment_compatible("aoba_esm", "cmip7_m")[0]
     assert not is_mode_experiment_compatible("aoba_hesm", "cmip7_m")[0]  # prescribed_pathway incompatible
     assert not is_mode_experiment_compatible("aoba_aesm", "cmip7_vl")[0]
     assert is_mode_experiment_compatible("aoba_aesm", "picontrol_1850")[0]
     assert is_mode_experiment_compatible("aoba_arm", "urban_island")[0]
+    assert is_mode_experiment_compatible("aoba_rcrm", "rce_tc_20n")[0]
+    assert is_mode_experiment_compatible("aoba_rcrm", "urban_island")[0]
+    assert not is_mode_experiment_compatible("aoba_rcrm", "picontrol_1850")[0]
     assert not is_mode_experiment_compatible("aoba_esm", "urban_island")[0]
 
     d_aesm = compose_mode_and_experiment("aoba_aesm", "picontrol_1850")
     assert d_aesm["socioecon"]["governance_mode"] == "local_gemma"
+
+    d_rcrm = compose_mode_and_experiment("aoba_rcrm", "rce_tc_20n")
+    assert d_rcrm["forcing"]["enable_superparam"] is False
+    assert d_rcrm["grid"]["crm_nx"] == 1
+    assert d_rcrm["grid"]["domain_mode"] == "planar_hex"
+    d_rcrm_ui = compose_mode_and_experiment("aoba_rcrm", "urban_island")
+    assert d_rcrm_ui["grid"]["dt_host"] <= 8.0
 
     d_ui = compose_mode_and_experiment("aoba_arm", "urban_island")
     assert d_ui["grid"]["planar_surface"] == "urban_island"

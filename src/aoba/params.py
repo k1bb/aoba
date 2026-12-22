@@ -801,6 +801,15 @@ MODE_CATALOG: dict[str, dict[str, Any]] = {
         "path": _CONFIG_ROOT / "modes" / "aoba_arm.toml",
         "aliases": ("arm", "aoba-arm", "ossp-rm", "sp-rm"),
     },
+    "aoba_rcrm": {
+        "display": "AOBA-RCRM",
+        "label_ja": "AOBA-RCRM（OSSPなし二重周期平面六角・領域雲解像モデル）",
+        "label_en": "AOBA-RCRM (Explicit Regional Cloud-Resolving, Planar Hex)",
+        "desc_ja": "埋め込み CRM・OSSP を用いず、正六角形二重周期領域上で台風や深対流を陽に解像する領域 CRM 構成。",
+        "desc_en": "Explicit cloud-resolving regional model on a doubly-periodic hexagonal Voronoi domain without OSSP.",
+        "path": _CONFIG_ROOT / "modes" / "aoba_rcrm.toml",
+        "aliases": ("rcrm", "aoba-rcrm", "regional-crm"),
+    },
 }
 
 _ALL_GLOBAL_MODES = ("aoba_esm", "aoba_hesm", "aoba_aesm", "aoba_hr", "aoba_edu")
@@ -922,17 +931,17 @@ EXPERIMENT_CATALOG: dict[str, dict[str, Any]] = {
         "label_en": "Legacy CMIP6 esm-SSP2-4.5 (Emis.)",
         "path": _CONFIG_ROOT / "experiments" / "cmip7_esm_ssp245.toml",
     },
-    # Class C: Regional AOBA-ARM experiments
+    # Class C: Regional AOBA-ARM / AOBA-RCRM experiments
     "rce_nonrot": {
         "kind": "regional_arm",
-        "compatible_modes": ("aoba_arm",),
+        "compatible_modes": ("aoba_arm", "aoba_rcrm"),
         "label_ja": "非回転 RCE (f = 0, SST = 300 K)",
         "label_en": "Non-Rotating RCE (f = 0, SST = 300 K)",
         "path": _CONFIG_ROOT / "experiments" / "rce_nonrot.toml",
     },
     "rce_tc_20n": {
         "kind": "regional_arm",
-        "compatible_modes": ("aoba_arm",),
+        "compatible_modes": ("aoba_arm", "aoba_rcrm"),
         "label_ja": "回転 RCE (20°N, SST = 300 K)",
         "label_en": "Rotating RCE (20°N, SST = 300 K)",
         "path": _CONFIG_ROOT / "experiments" / "rce_tc_20n.toml",
@@ -946,7 +955,7 @@ EXPERIMENT_CATALOG: dict[str, dict[str, Any]] = {
     },
     "urban_island": {
         "kind": "regional_arm",
-        "compatible_modes": ("aoba_arm",),
+        "compatible_modes": ("aoba_arm", "aoba_rcrm"),
         "label_ja": "都市ヒートアイランド (SLUCM-BEM)",
         "label_en": "Urban Heat Island (SLUCM-BEM)",
         "path": _CONFIG_ROOT / "experiments" / "urban_island.toml",
@@ -984,10 +993,10 @@ def is_mode_experiment_compatible(mode_key: str, exp_key: str) -> tuple[bool, st
         )
     if ek == "aquaplanet" and mk in ("aoba_hesm", "aoba_aesm"):
         return False, f"{MODE_CATALOG[mk]['display']} requires land nations and cannot run on aquaplanet."
-    if emeta["kind"] == "regional_arm" and mk != "aoba_arm":
-        return False, f"Regional experiment {ek!r} requires AOBA-ARM."
-    if mk == "aoba_arm" and emeta["kind"] != "regional_arm":
-        return False, f"AOBA-ARM requires a regional_arm experiment (got {ek!r})."
+    if emeta["kind"] == "regional_arm" and mk not in ("aoba_arm", "aoba_rcrm"):
+        return False, f"Regional experiment {ek!r} requires AOBA-ARM or AOBA-RCRM."
+    if mk in ("aoba_arm", "aoba_rcrm") and emeta["kind"] != "regional_arm":
+        return False, f"{MODE_CATALOG[mk]['display']} requires a regional_arm experiment (got {ek!r})."
     return (
         False,
         f"Experiment {ek!r} is incompatible with {MODE_CATALOG[mk]['display']}; "
@@ -1016,20 +1025,27 @@ def compose_mode_and_experiment(
         exp_raw = tomllib.loads(e_path.read_text(encoding="utf-8"))
         # Prevent experiment from clobbering mode-owned switches
         exp_f = dict(exp_raw.get("forcing", {}))
+        exp_g = dict(exp_raw.get("grid", {}))
         if m_se_on:
             for k in ("co2_mode", "enable_co2_3d_transport", "enable_prognostic_ch4_n2o", "enable_lulcc", "enable_anthro_aerosols", "enable_anthro_ndep"):
                 exp_f.pop(k, None)
-        if mk == "aoba_agcrm":
-            for k in ("enable_superparam", "enable_crm_self_distill", "enable_rad_self_distill"):
+        if mk in ("aoba_agcrm", "aoba_rcrm"):
+            for k in ("enable_superparam", "enable_crm_self_distill", "enable_rad_self_distill", "enable_distill_shadow_diag", "crm_distill_stride"):
                 exp_f.pop(k, None)
-            if ek == "aquaplanet":
+            if mk == "aoba_agcrm" and ek == "aquaplanet":
                 exp_f["ocean_mode"] = "fixed_sst"
+            if mk == "aoba_rcrm":
+                exp_g.pop("n_crm_dyn_substeps", None)
+                if float(exp_g.get("planar_dx", 0.0) or 0.0) > 0.0 and "dt_host" in exp_g:
+                    exp_g["dt_host"] = min(float(exp_g["dt_host"]), 0.006 * float(exp_g["planar_dx"]))
         if mk == "aoba_hr":
             for k in ("enable_ocean_bgc", "enable_land_carbon", "enable_land_nitrogen"):
                 exp_f.pop(k, None)
         exp_clean = dict(exp_raw)
         if exp_f:
             exp_clean["forcing"] = exp_f
+        if exp_g:
+            exp_clean["grid"] = exp_g
         merged = merge_config_dicts(merged, exp_clean)
 
     # Re-enforce mode ownership invariants before user overrides
@@ -1042,10 +1058,16 @@ def compose_mode_and_experiment(
         merged["forcing"]["enable_lulcc"] = False
         merged["forcing"]["enable_anthro_aerosols"] = False
         merged["forcing"]["enable_anthro_ndep"] = False
-    if mk == "aoba_agcrm":
+    if mk in ("aoba_agcrm", "aoba_rcrm"):
+        merged["grid"]["crm_nx"] = 1
+        merged["grid"]["crm_ny"] = 1
+        merged["forcing"]["crm_sfc_tiles"] = 1
         merged["forcing"]["enable_superparam"] = False
         merged["forcing"]["enable_crm_self_distill"] = False
         merged["forcing"]["enable_rad_self_distill"] = False
+        merged["forcing"]["enable_distill_shadow_diag"] = False
+        if mk == "aoba_rcrm":
+            merged["grid"]["domain_mode"] = "planar_hex"
         if merged["forcing"].get("ocean_mode") not in ("prescribed_sst", "fixed_sst"):
             merged["forcing"]["ocean_mode"] = "prescribed_sst"
 

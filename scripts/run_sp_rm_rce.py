@@ -63,6 +63,26 @@ def _extract_pinned_crm_fields(
     """Extract genuine unbroken 24x24 3D CRM snapshots for all pinned landmark hexagons."""
     pool = getattr(model, "sparse_crm_pool", None)
     if pool is None:
+        if getattr(model, "crm", None) is None:
+            idx_t = torch.tensor(pinned_ids, dtype=torch.int64, device=model.atmos.rho_d.device)
+            dz2 = dz4.view(dz4.shape[0], 1)
+            pw = (model.atmos.rho_d[:, idx_t] * model.atmos.q_v[:, idx_t] * dz2).sum(dim=0).view(len(pinned_ids), 1, 1)
+            cwp = (model.atmos.rho_d[:, idx_t] * (model.atmos.q_c[:, idx_t] + model.atmos.q_i[:, idx_t]) * dz2).sum(dim=0).view(len(pinned_ids), 1, 1)
+            w5 = model.atmos.w[k_500, idx_t].view(len(pinned_ids), 1, 1)
+            h_r = model.rad_cache.get("rain")
+            h_s = model.rad_cache.get("snow")
+            if isinstance(h_r, torch.Tensor) and isinstance(h_s, torch.Tensor):
+                pr = ((h_r[idx_t] + h_s[idx_t]) * 3600.0).view(len(pinned_ids), 1, 1)
+            else:
+                pr = torch.zeros_like(w5)
+            max_w = float(model.atmos.w.abs().max().item())
+            return (
+                pw.detach().cpu().numpy().astype(np.float32),
+                cwp.detach().cpu().numpy().astype(np.float32),
+                w5.detach().cpu().numpy().astype(np.float32),
+                pr.detach().cpu().numpy().astype(np.float32),
+                max_w,
+            )
         crm = model.crm
         idx_t = torch.tensor(pinned_ids, dtype=torch.int64, device=crm.rho_d.device)
         rho = crm.rho_d[:, idx_t]
@@ -140,7 +160,10 @@ def _save_ckpt(ckpt_path: Path, step_done: int, model, records: dict[str, list])
             "sim_time_sec": float(model.sim_time_sec),
             "step_count": int(model.step_count),
             "atmos": {k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v) for k, v in vars(model.atmos).items()},
-            "crm": {k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v) for k, v in vars(model.crm).items()},
+            "crm": (
+                {k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v) for k, v in vars(model.crm).items()}
+                if getattr(model, "crm", None) is not None else None
+            ),
             "pool_crm": (
                 {k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v) for k, v in vars(pool.crm).items()}
                 if pool is not None else None
@@ -211,9 +234,9 @@ def _write_zarr(out_zarr: Path, records: dict[str, list], mesh, pinned_ids: list
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run planar hexagonal Voronoi AOBA-ARM experiment.")
+    parser = argparse.ArgumentParser(description="Run planar hexagonal Voronoi AOBA-ARM / AOBA-RCRM experiment.")
     parser.add_argument("--config", type=str, default=str(Path(__file__).resolve().parents[1] / "config" / "presets" / "sp_rm_rce_32x32.toml"))
-    parser.add_argument("--mode", type=str, default="", help="Optional mode key (e.g. AOBA-ARM)")
+    parser.add_argument("--mode", type=str, default="", help="Optional mode key (e.g. AOBA-ARM, AOBA-RCRM)")
     parser.add_argument("--exp", type=str, default="", help="Optional regional experiment key (e.g. rce_nonrot, rce_tc_20n, urban_island)")
     parser.add_argument("--days", type=float, default=100.0)
     parser.add_argument("--out-dir", type=str, default=str(get_output_dir("sp_rm_32x32_100d")))
@@ -271,6 +294,7 @@ def main() -> None:
     records: dict[str, list] = {k: [] for k in keys}
     start_step = 0
 
+    mode_tag = "AOBA-ARM" if cfg.enable_superparam else "AOBA-RCRM"
     if args.resume and ckpt_path.exists():
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         start_step = int(ckpt["step_done"])
@@ -279,9 +303,10 @@ def main() -> None:
         for k, v in ckpt["atmos"].items():
             if isinstance(v, torch.Tensor):
                 getattr(model.atmos, k).copy_(v.to(dev))
-        for k, v in ckpt["crm"].items():
-            if isinstance(v, torch.Tensor):
-                getattr(model.crm, k).copy_(v.to(dev))
+        if getattr(model, "crm", None) is not None and ckpt.get("crm") is not None:
+            for k, v in ckpt["crm"].items():
+                if isinstance(v, torch.Tensor):
+                    getattr(model.crm, k).copy_(v.to(dev))
         if pool_init is not None and ckpt["pool_crm"] is not None:
             for k, v in ckpt["pool_crm"].items():
                 if isinstance(v, torch.Tensor):
@@ -294,11 +319,11 @@ def main() -> None:
             if ckpt.get("pool_slot_strat"):
                 pool_init.slot_is_strat_cpu = list(ckpt["pool_slot_strat"])
         records = ckpt["records"]
-        print(f"Resumed AOBA-ARM at step {start_step}/{n_steps} (day {start_step * dt / 86400.0:.2f})", flush=True)
+        print(f"Resumed {mode_tag} at step {start_step}/{n_steps} (day {start_step * dt / 86400.0:.2f})", flush=True)
 
     dx_km = float(mesh.planar_dx_m) * 1.0e-3
     print(
-        f"Starting AOBA-ARM ({dev}): {cfg.planar_nx}x{cfg.planar_ny}={mesh.n_cells} hexagons "
+        f"Starting {mode_tag} ({dev}): {cfg.planar_nx}x{cfg.planar_ny}={mesh.n_cells} hexagons "
         f"(dx_host={dx_km:.2f} km, W={cfg.planar_nx*dx_km:.1f} km), "
         f"CRM={cfg.crm_ny}x{cfg.crm_nx} (dx={cfg.crm_dx:.0f} m), nz={cfg.nz} (z_top={cfg.z_top:.1f} m), "
         f"OSSP={cfg.enable_crm_self_distill} (stride={cfg.crm_distill_stride}, pinned={pinned_ids}), "

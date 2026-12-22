@@ -4485,7 +4485,7 @@ function buildFieldRow(sec, key, skipKeys = []) {
   } else if (key === "domain_mode") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">
       <option value="global" ${cur==="global"?"selected":""}>${ja?"global — 全球正二十面体 SCVT 球面":"global — Global icosahedral SCVT sphere"}</option>
-      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — AOBA-ARM 正六角形二重周期領域":"planar_hex — AOBA-ARM doubly-periodic regular hexagon"}</option>
+      <option value="planar_hex" ${cur==="planar_hex"?"selected":""}>${ja?"planar_hex — AOBA-ARM / AOBA-RCRM 正六角形二重周期領域":"planar_hex — AOBA-ARM / AOBA-RCRM doubly-periodic regular hexagon"}</option>
     </select>`;
   } else if (key === "planar_surface") {
     ctrl = `<select onchange="setKey('${sec}','${key}',this.value)">

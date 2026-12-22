@@ -11,8 +11,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
     "domain_mode": {
-        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (AOBA-ARM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
-        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (AOBA-ARM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
+        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (AOBA-ARM / AOBA-RCRM: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
+        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (AOBA-ARM / AOBA-RCRM doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
     },
     "planar_nx": {
         "ja": "domain_mode='planar_hex' 時の x 軸方向六角形セル数 [-]（既定 32）。planar_nx == planar_ny で等方正六角形領域となる。",
