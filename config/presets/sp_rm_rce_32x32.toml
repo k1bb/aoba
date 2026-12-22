@@ -1,11 +1,11 @@
 # =============================================================================
-# AOBA SP-RM (plane-AOBA) Preset — Regional Counterpart of Standard AOBA
+# AOBA SP-RM (plane-AOBA) Preset — Regional Standard A-C Hybrid (RCEMIP Forcing)
 # Doubly-periodic planar hexagonal Voronoi host matched to glevel=6 spacing
 # (dx_host = 119.91 km, 3,837 km regular hexagon) running AOBA's standard
 # TRiSK-free Helmholtz-coupled A-C hybrid dynamical core (`atmos_grid_mode="ac"`),
 # 64-level 90 km column, 24x24 (28 km lid) 3D CRM, 3D TICA RRTMGP, 6-class 2M
-# microphysics, prognostic ozone, non-orographic GWD, explicit lightning/TLEs,
-# natural aerosols, conservative water isotopes, and OSSP.
+# microphysics, non-orographic GWD, and OSSP under prescribed RCEMIP standard
+# ozone, trace-gas, insolation, and SST forcing (Wing et al., 2018, Table 1).
 # =============================================================================
 
 [grid]
@@ -37,15 +37,16 @@ crm_col_chunk = 0
 rad_col_chunk = 32768
 
 [forcing]
-co2_ppmv = 284.3
+co2_ppmv = 348.0
 co2_mode = "constant"
-ch4_ppmv = 0.80825
-n2o_ppmv = 0.27302
+ch4_ppmv = 1.650
+n2o_ppmv = 0.306
+cfc12eq_ppbv = 0.0
 rad_scheme = "rrtmgp"
 enable_rad_3d_tica = true
-o3_mode = "prognostic"
+o3_mode = "rcemip"
 o3_lw_coupling = true
-enable_strat_ch4_h2o = true
+enable_strat_ch4_h2o = false
 enable_oro_gwd = false
 enable_nonoro_gwd = true
 solar_constant = 551.58
@@ -79,17 +80,16 @@ enable_bgc_fe_lnox_coupling = false
 enable_river_routing = false
 enable_land_carbon = false
 enable_land_nitrogen = false
-enable_lightning = true
-lightning_scheme = "explicit_bulk"
-enable_red_sprites = true
+enable_lightning = false
+enable_red_sprites = false
 enable_fire_veg_feedback = false
 enable_seaice_evp_itd = false
-enable_natural_aerosols = true
+enable_natural_aerosols = false
 enable_anthro_aerosols = false
 enable_anthro_ndep = false
-enable_aerosol_rad_forcing = true
+enable_aerosol_rad_forcing = false
 enable_snow_bc_darkening = false
-enable_bvoc_soa = true
+enable_bvoc_soa = false
 enable_prognostic_ch4_n2o = false
 enable_silicate_weathering = false
 enable_co2_3d_transport = false
@@ -101,5 +101,5 @@ enable_lulcc = false
 enable_lulcc_irrigation = false
 enable_dynamic_lakes = false
 enable_wave_coupling = false
-enable_water_isotopes = true
+enable_water_isotopes = false
 microphysics_scheme = "six_class_2m"

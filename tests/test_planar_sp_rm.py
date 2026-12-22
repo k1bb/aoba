@@ -238,5 +238,7 @@ def test_sp_rm_preset_loads_cleanly() -> None:
     assert cfg.nz == 64
     assert cfg.z_top == 90000.0
     assert cfg.enable_rad_3d_tica is True
-    assert cfg.o3_mode == "prognostic"
-    assert cfg.enable_water_isotopes is True
+    assert cfg.o3_mode == "rcemip"
+    assert cfg.co2_ppmv == 348.0
+    assert cfg.enable_natural_aerosols is False
+    assert cfg.enable_water_isotopes is False
