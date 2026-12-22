@@ -1838,11 +1838,12 @@ kernel void microphysics_6class_col(
         // 1. Aerosol-aware droplet & ice activation (no double-counting when ARG00 CCN is active)
         float dust_fac = has_dust ? clamp(q_dust_s[idx] * 1.0e7f, 0.0f, 5.0f) : 0.0f;
         float ccn_cm3 = ccn_col_base;
-        if (has_ccn && ccn_is_3d) {
+        if (has_ccn) {
             float p_rat = clamp(pres * (1.0f / 101325.0f), 0.05f, 1.05f);
             float ccn_bg_cm3 = 0.55f * (is_ocn * 28.0f + (1.0f - is_ocn) * 95.0f) * pow(p_rat, 2.2f);
             if (has_dust) ccn_bg_cm3 += 0.35f * CCN_DUST * dust_fac;
-            ccn_cm3 = max(clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 5000.0f), ccn_bg_cm3);
+            float ccn_in_cm3 = ccn_is_3d ? clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 5000.0f) : ccn_col_base;
+            ccn_cm3 = max(ccn_in_cm3, ccn_bg_cm3);
         } else if (!has_ccn && has_dust) {
             ccn_cm3 += CCN_DUST * dust_fac;
         }
