@@ -10338,6 +10338,61 @@ kernel void ogcm_vec_lap_edge_wet(
     lap_out[gid] = gd - cz;
 }
 
+kernel void ogcm_vec_lap_edge_dyn_nu4_wet(
+    device const int* c0            [[buffer(0)]],   // [ne]
+    device const int* c1            [[buffer(1)]],   // [ne]
+    device const int* v0            [[buffer(2)]],   // [ne]
+    device const int* v1            [[buffer(3)]],   // [ne]
+    device const float* inv_dc      [[buffer(4)]],   // [ne]
+    device const float* inv_dv      [[buffer(5)]],   // [ne]
+    device const float* div_c       [[buffer(6)]],   // [nzo, nc]
+    device const float* zeta_v      [[buffer(7)]],   // [nzo, nv]
+    device const float* wet_ef      [[buffer(8)]],   // [nzo, ne]
+    device float* lap2_nd_out       [[buffer(9)]],   // [nzo, ne]
+    device float* lap2_nu4_out      [[buffer(10)]],  // [nzo, ne]
+    constant ulong4& u_dim          [[buffer(11)]],  // [nzo, nc, nv, ne]
+    constant float4& f_p0           [[buffer(12)]],  // [dc2, nu4_munk_nd, nu4_max_nd, 0]
+    constant float4& f_p1           [[buffer(13)]],  // [c_smag, c_leith, 0, 0]
+    uint gid                        [[thread_position_in_grid]])
+{
+    uint nzo = uint(u_dim.x);
+    uint nc = uint(u_dim.y);
+    uint nv = uint(u_dim.z);
+    uint ne = uint(u_dim.w);
+    if (gid >= nzo * ne) return;
+    if (wet_ef[gid] < 0.5f) {
+        lap2_nd_out[gid] = 0.0f;
+        lap2_nu4_out[gid] = 0.0f;
+        return;
+    }
+    uint k = gid / ne;
+    uint e = gid - k * ne;
+    uint cb = k * nc;
+    uint vb = k * nv;
+    uint ic0 = uint(c0[e]);
+    uint ic1 = uint(c1[e]);
+    uint iv0 = uint(v0[e]);
+    uint iv1 = uint(v1[e]);
+    float inv_dc_e = inv_dc[e];
+    float d0 = div_c[cb + ic0];
+    float d1 = div_c[cb + ic1];
+    float z0 = zeta_v[vb + iv0];
+    float z1 = zeta_v[vb + iv1];
+    float gd = (d1 - d0) * inv_dc_e;
+    float cz = (z1 - z0) * inv_dv[e];
+    float dc2 = f_p0.x;
+    float l2_nd = dc2 * (gd - cz);
+    float dc_loc = 1.0f / max(inv_dc_e, 1.0e-9f);
+    float r_dc2 = min((dc_loc * dc_loc) / max(dc2, 1.0f), 4.0f);
+    float r_dc4 = r_dc2 * r_dc2;
+    float s_vd = sqrt(max(0.5f * (z0 * z0 + z1 * z1 + d0 * d0 + d1 * d1), 0.0f));
+    float s_leith = dc_loc * sqrt(max(cz * cz + gd * gd, 0.0f));
+    float nu4_dyn = (f_p1.x * s_vd + f_p1.y * s_leith) * r_dc4;
+    float nu4_eff_nd = clamp(max(f_p0.y, nu4_dyn), 0.0f, f_p0.z);
+    lap2_nd_out[gid] = l2_nd;
+    lap2_nu4_out[gid] = nu4_eff_nd * l2_nd;
+}
+
 kernel void ogcm_eta_edge_wet(
     device const int* v0            [[buffer(0)]],   // [ne]
     device const int* v1            [[buffer(1)]],   // [ne]
@@ -15632,6 +15687,49 @@ def run_ogcm_vec_lap_wet_metal(
         div_c, zeta_v, wet_ef.contiguous(), lap, [nzo, nc, nv, ne], threads=te256, group_size=gs256,
     )
     return lap
+
+
+def run_ogcm_vec_lap_dyn_nu4_wet_metal(
+    lib: Any,
+    mc: dict[str, Any],
+    u_edge: torch.Tensor,
+    wet_cf: torch.Tensor,
+    wet_vf_int: torch.Tensor,
+    wet_ef: torch.Tensor,
+    dc2: float,
+    nu4_munk_nd: float,
+    nu4_max_nd: float,
+    c_smag: float,
+    c_leith: float,
+    div_buf: torch.Tensor | None = None,
+    zeta_buf: torch.Tensor | None = None,
+    lap_out: torch.Tensor | None = None,
+    lap_nu4_out: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Coalesced wet-skipping free-slip 3D OGCM vector Laplacian with dynamic Smagorinsky+Leith nu4."""
+    nzo, ne = u_edge.shape
+    nc = int(mc["n_cells"])
+    nv = int(mc["n_verts"])
+    dev = u_edge.device
+    div_c = div_buf if div_buf is not None else torch.empty((nzo, nc), device=dev, dtype=torch.float32)
+    zeta_v = zeta_buf if zeta_buf is not None else torch.empty((nzo, nv), device=dev, dtype=torch.float32)
+    lap = lap_out if lap_out is not None else torch.empty((nzo, ne), device=dev, dtype=torch.float32)
+    lap_nu4 = lap_nu4_out if lap_nu4_out is not None else torch.empty((nzo, ne), device=dev, dtype=torch.float32)
+    u_c = u_edge.contiguous()
+    tc256, gs256 = _launch_1d_256(nzo * nc)
+    tv256, _ = _launch_1d_256(nzo * nv)
+    te256, _ = _launch_1d_256(nzo * ne)
+    lib.ogcm_div_cell_wet(mc["eoc"], mc["div_w"], u_c, wet_cf.contiguous(), div_c, [nzo, nc, ne, 0], threads=tc256, group_size=gs256)
+    lib.ogcm_vorticity_vert_wet(mc["eov"], mc["vort_w"], u_c, wet_vf_int.contiguous(), zeta_v, [nzo, nv, ne, 0], threads=tv256, group_size=gs256)
+    lib.ogcm_vec_lap_edge_dyn_nu4_wet(
+        mc["c0"], mc["c1"], mc["v0"], mc["v1"], mc["inv_dc"], mc["inv_dv"],
+        div_c, zeta_v, wet_ef.contiguous(), lap, lap_nu4,
+        [nzo, nc, nv, ne],
+        [float(dc2), float(nu4_munk_nd), float(nu4_max_nd), 0.0],
+        [float(c_smag), float(c_leith), 0.0, 0.0],
+        threads=te256, group_size=gs256,
+    )
+    return lap, lap_nu4
 
 
 def run_ogcm_trisk_coriolis_wet_metal(

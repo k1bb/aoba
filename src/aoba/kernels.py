@@ -116,6 +116,7 @@ from aoba.kernels_physics import (
     run_ogcm_s2_edge_cell_metal,
     run_ogcm_tracer_vdiff_freeze_metal,
     run_ogcm_trisk_coriolis_wet_metal,
+    run_ogcm_vec_lap_dyn_nu4_wet_metal,
     run_ogcm_vec_lap_wet_metal,
     run_ogcm_w_continuity_metal,
     run_ogcm_zstar_h_w_metal,
@@ -4942,6 +4943,13 @@ def dispatch_ogcm_vec_lap_wet_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
     return run_ogcm_vec_lap_wet_metal(lib, mc, **kwargs)
+
+
+def dispatch_ogcm_vec_lap_dyn_nu4_wet_metal(mesh: Any, **kwargs: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    lib = _get_gpu_lib(_first_tensor_device(**kwargs))
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    return run_ogcm_vec_lap_dyn_nu4_wet_metal(lib, mc, **kwargs)
 
 
 def dispatch_ogcm_trisk_coriolis_wet_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:

@@ -211,7 +211,7 @@ def main() -> None:
     parser.add_argument("--mode", type=str, default="AOBA-ORM")
     parser.add_argument("--exp", type=str, default="double_gyre", help="'double_gyre' (64x64) or 'double_gyre_hr' (256x256)")
     parser.add_argument("--grid-mode", type=str, default="bc", choices=["bc", "b", "c"])
-    parser.add_argument("--years", type=float, default=8.0)
+    parser.add_argument("--years", type=float, default=10.0)
     parser.add_argument("--out-days", type=float, default=5.0)
     parser.add_argument("--dt", type=float, default=0.0, help="Optional dt_host override [s] (<=0 uses experiment default).")
     parser.add_argument("--out-dir", type=str, default=str(get_output_dir("orm_double_gyre")))

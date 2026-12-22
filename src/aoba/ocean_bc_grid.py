@@ -69,10 +69,13 @@ if TYPE_CHECKING:
 
 VALID_OCEAN_GRID_MODES: tuple[str, ...] = ("c", "b", "bc")
 
-GAMMA_ROT_BC: float = 0.04
+GAMMA_ROT_BC: float = 0.08
 GAMMA_DIV_BC: float = 0.06
 ALPHA_RC_BGRID: float = 0.25
 ALPHA_NULL_BC: float = 0.04
+C_SMAG_BGRID: float = 0.015
+NU4_B_MAX_CFL: float = 0.00080
+C_APVM_BC: float = 0.50
 OGCM_U_VERT_MAX: float = 3.0
 
 
@@ -132,7 +135,7 @@ def _ensure_scvt_bgrid_vert_cache(
     if cached is not None:
         return cached
 
-    cpu64_attr = "_bgrid_vert_cpu64_v2"
+    cpu64_attr = "_bgrid_vert_cpu64_v3"
     g64 = getattr(mesh, cpu64_attr, None)
     if g64 is None:
         coe = mesh.cells_on_edge.detach().cpu()  # [ne, 2]
@@ -227,6 +230,11 @@ def _ensure_scvt_bgrid_vert_cache(
         # Exact 1-step Jacobi inverse of (-Delta_v psi = zeta): max checkerboard eigenvalue <= 1.0
         psi_scale_v = torch.clamp(dv_min_v / (6.0 * dc_max_v), min=0.0, max=1.0 / 6.0)
         cells_on_vert = torch.stack([ca, cb, cc], dim=-1)
+        # Dual-edge PV gradient weights for APVM (Ringler et al., 2010, Eq. 60):
+        # exact 2x2 metric weights along v -> nb_v (s_voe = -esv)
+        dv_ve = torch.clamp(dv64[eov], min=100.0)
+        r_cross_w = torch.linalg.cross(r_vert.unsqueeze(-1).expand_as(vert_recon_w_xyz), vert_recon_w_xyz, dim=0)
+        grad_q_w_xyz = (-esv.unsqueeze(0) * r_cross_w) / dv_ve.unsqueeze(0)
 
         g64 = {
             "r_vert": r_vert,
@@ -236,6 +244,8 @@ def _ensure_scvt_bgrid_vert_cache(
             "nb_v": nb_v,
             "lap_v_w": lap_v_w,
             "psi_scale_v": psi_scale_v,
+            "grad_q_w_xyz": grad_q_w_xyz,
+            "dv_min_v": dv_min_v,
             "cells_on_vert": cells_on_vert,
             "esv_dc": esv * dc64[eov],
         }
@@ -249,6 +259,8 @@ def _ensure_scvt_bgrid_vert_cache(
         "nb_v": g64["nb_v"].to(device=dev).contiguous(),
         "lap_v_w": g64["lap_v_w"].to(dtype=dt).to(device=dev).contiguous(),
         "psi_scale_v": g64["psi_scale_v"].to(dtype=dt).to(device=dev).contiguous(),
+        "grad_q_w_xyz": g64["grad_q_w_xyz"].to(dtype=dt).to(device=dev).contiguous(),
+        "dv_min_v": g64["dv_min_v"].to(dtype=dt).to(device=dev).contiguous(),
         "cells_on_vert": g64["cells_on_vert"].to(device=dev).contiguous(),
         "esv_dc": g64["esv_dc"].to(dtype=dt).to(device=dev).contiguous(),
     }
@@ -381,6 +393,29 @@ def _bgrid_tan_lap2_pytorch(
     return project_vert_tangent_xyz(mesh, lap, wet_ef)
 
 
+def _compute_apvm_pv_vert(
+    q_v: torch.Tensor,
+    u_v: torch.Tensor,
+    wet_vf_int: torch.Tensor,
+    vc: dict[str, torch.Tensor],
+    c_apvm_dt: float,
+) -> torch.Tensor:
+    """Energy-neutral APVM anticipated potential vorticity on interior dual vertices."""
+    if float(c_apvm_dt) <= 0.0:
+        return q_v
+    nb_v = vc["nb_v"]
+    u_mag = torch.sqrt(torch.clamp((u_v * u_v).sum(dim=0), min=0.0))
+    tau_a = torch.minimum(
+        torch.full_like(u_mag, float(c_apvm_dt)),
+        0.25 * vc["dv_min_v"].unsqueeze(0) / torch.clamp(u_mag, min=0.05),
+    )
+    dq = q_v[:, nb_v] - q_v.unsqueeze(-1)
+    ug = (u_v.unsqueeze(-1) * vc["grad_q_w_xyz"].unsqueeze(1)).sum(dim=0)
+    is_nb_int = (wet_vf_int[:, nb_v] > 0.5).to(q_v.dtype)
+    adv_q = (ug * dq * is_nb_int).sum(dim=-1)
+    return torch.where(wet_vf_int > 0.5, q_v - tau_a * adv_q, torch.zeros_like(q_v))
+
+
 def compute_bgrid_vert_biharmonic(
     mesh: SCVTMesh,
     u_vert_xyz: torch.Tensor,
@@ -388,8 +423,11 @@ def compute_bgrid_vert_biharmonic(
     dc2: float,
     a_h_b_nd: float,
     nu_4_b_nd: float,
+    dt: float = 0.0,
 ) -> torch.Tensor:
-    """Compute wet-masked tangent-projected harmonic + biharmonic viscosity on dual vertices."""
+    """Compute wet-masked tangent-projected harmonic + self-adjoint dynamic Smagorinsky biharmonic viscosity."""
+    use_dyn = float(dt) > 0.0
+    nu4_b_max_nd = (NU4_B_MAX_CFL / max(float(dt), 1.0)) if use_dyn else 0.0
     if _can_use_ogcm_vert_gpu(u_vert_xyz):
         return dispatch_ogcm_bgrid_biharm_metal(
             mesh,
@@ -398,8 +436,26 @@ def compute_bgrid_vert_biharmonic(
             dc2=dc2,
             a_h_b_nd=a_h_b_nd,
             nu_4_b_nd=nu_4_b_nd,
+            c_smag_b=C_SMAG_BGRID if use_dyn else 0.0,
+            nu4_b_max_nd=nu4_b_max_nd,
         )
     lap2 = _bgrid_tan_lap2_pytorch(mesh, u_vert_xyz, wet_ef, dc2)
+    if use_dyn:
+        vc = _ensure_scvt_bgrid_vert_cache(mesh, u_vert_xyz.device, u_vert_xyz.dtype)
+        nb_v = vc["nb_v"]
+        w_ve = wet_ef[:, mesh.edges_on_vert]
+        is_int = (w_ve.sum(dim=-1) > 2.5).unsqueeze(-1)
+        w_m = torch.where(is_int, torch.ones_like(w_ve), w_ve)
+        diff = u_vert_xyz[:, :, nb_v] - u_vert_xyz.unsqueeze(-1)
+        s_sq = ((diff * diff).sum(dim=0) * w_m).sum(dim=-1)
+        s_b = torch.sqrt(torch.clamp(s_sq / max(float(dc2), 1.0), min=0.0))
+        nu4_b_eff = torch.clamp(
+            torch.maximum(torch.full_like(s_b, float(nu_4_b_nd)), C_SMAG_BGRID * s_b),
+            min=0.0,
+            max=nu4_b_max_nd,
+        )
+        lap4 = _bgrid_tan_lap2_pytorch(mesh, lap2 * nu4_b_eff.unsqueeze(0), wet_ef, dc2)
+        return float(a_h_b_nd) * lap2 - lap4
     lap4 = _bgrid_tan_lap2_pytorch(mesh, lap2, wet_ef, dc2)
     return float(a_h_b_nd) * lap2 - float(nu_4_b_nd) * lap4
 
@@ -476,7 +532,7 @@ def _prepare_bgrid_static_cache(
         )
 
     # Exact W_e-adjoint dual-vertex skew-symmetric Coriolis weights (`Float64` setup; AOBA Formulation Eq. (9.6a))
-    g64 = getattr(mesh, "_bgrid_vert_cpu64_v2")
+    g64 = getattr(mesh, "_bgrid_vert_cpu64_v3")
     eov_cpu = eov.detach().cpu()
     v0_cpu = mesh.verts_on_edge[:, 0].detach().cpu()
     v1_cpu = mesh.verts_on_edge[:, 1].detach().cpu()
@@ -656,7 +712,7 @@ def step_ogcm_bgrid_baroclinic_momentum(
 
     a_h_b_nd = min(float(a_h_nd), 0.012 / max(float(dt), 1.0))
     nu_4_b_nd = min(float(nu_4_nd), 0.00025 / max(float(dt), 1.0))
-    visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd)
+    visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd, dt=dt)
 
     u_e_proj0 = project_vert_xyz_to_edges(mesh, u_v0, wet_ef)
     div_u0 = compute_scvt_divergence(mesh, u_e_proj0) * wet_cf
@@ -712,10 +768,12 @@ def step_ogcm_bgrid_baroclinic_momentum(
                 w_e_skew=bcs["w_e_skew"],
                 inv_skew_v=bcs["inv_skew_v"],
                 need_lamb=False,
+                c_apvm_dt=C_APVM_BC * float(dt),
             )
         else:
             zeta_v = compute_scvt_vorticity(mesh, u_es) * bcs["wet_vf_int"]
-            om_v = (zeta_v + bcs["f_vert"].unsqueeze(0)).unsqueeze(0)
+            q_v = (zeta_v + bcs["f_vert"].unsqueeze(0)) * bcs["wet_vf_int"]
+            om_v = _compute_apvm_pv_vert(q_v, u_vs, bcs["wet_vf_int"], vc, C_APVM_BC * float(dt)).unsqueeze(0)
             r_v = vc["r_vert"].unsqueeze(1)
             lamb_v = -om_v * torch.linalg.cross(r_v.expand(u_vs.shape), u_vs, dim=0)
             u_mag = torch.sqrt(torch.clamp((u_vs * u_vs).sum(dim=0), min=0.0))
@@ -864,7 +922,7 @@ def step_ogcm_bc_baroclinic_momentum(
 
     a_h_b_nd = min(float(a_h_nd), 0.012 / max(float(dt), 1.0))
     nu_4_b_nd = min(float(nu_4_nd), 0.00025 / max(float(dt), 1.0))
-    visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd)
+    visc_v = compute_bgrid_vert_biharmonic(mesh, u_v0, wet_ef, dc2, a_h_b_nd, nu_4_b_nd, dt=dt)
 
     _, p_bern_c = f_fixed_c_fn()
     if use_gpu:
@@ -911,6 +969,7 @@ def step_ogcm_bc_baroclinic_momentum(
                 w_e_skew=bcs["w_e_skew"],
                 inv_skew_v=bcs["inv_skew_v"],
                 need_lamb=True,
+                c_apvm_dt=C_APVM_BC * float(dt),
             )
             assert lamb_v is not None
             if rk3_update_c_lamb_fn is not None:
@@ -929,7 +988,8 @@ def step_ogcm_bc_baroclinic_momentum(
             u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_cs, wet_ef)
             u_vs_safe = torch.where(torch.isfinite(u_vs), u_vs, u_c_rec)
             zeta_vc = compute_scvt_vorticity(mesh, u_cs) * bcs["wet_vf_int"]
-            om_v = (zeta_vc + bcs["f_vert"].unsqueeze(0)).unsqueeze(0)
+            q_v = (zeta_vc + bcs["f_vert"].unsqueeze(0)) * bcs["wet_vf_int"]
+            om_v = _compute_apvm_pv_vert(q_v, u_vs_safe, bcs["wet_vf_int"], vc, C_APVM_BC * float(dt)).unsqueeze(0)
             r_v = vc["r_vert"].unsqueeze(1)
 
             fw = (bcs["w_e_skew"] * u_cs)[:, eov]

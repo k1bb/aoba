@@ -78,6 +78,7 @@ from aoba.kernels import (
     dispatch_ogcm_s2_edge_cell_metal,
     dispatch_ogcm_tracer_vdiff_freeze_metal,
     dispatch_ogcm_trisk_coriolis_wet_metal,
+    dispatch_ogcm_vec_lap_dyn_nu4_wet_metal,
     dispatch_ogcm_vec_lap_wet_metal,
     dispatch_ogcm_w_continuity_metal,
     dispatch_ogcm_zstar_h_w_metal,
@@ -188,6 +189,25 @@ def _get_wet_vf(
     return wet_vf
 
 
+def _get_wet_vf_int(
+    cache: dict,
+    wet_ef: torch.Tensor,
+    edges_on_vert: torch.Tensor,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Lazily compute strict interior wet-vertex mask `(nzo, nv)` (`n_wet == 3`, free-slip coastal)."""
+    wet_vf_int = cache.get("wet_vf_int")
+    if wet_vf_int is None:
+        nzo = int(wet_ef.shape[0])
+        nv = int(edges_on_vert.shape[0])
+        wet_vf_int = torch.empty((nzo, nv), device=wet_ef.device, dtype=dtype)
+        for k0 in range(0, nzo, 4):
+            k1 = min(k0 + 4, nzo)
+            wet_vf_int[k0:k1] = (wet_ef[k0:k1, edges_on_vert].sum(dim=-1) > 2.5).to(dtype)
+        cache["wet_vf_int"] = wet_vf_int
+    return wet_vf_int
+
+
 def _get_is_bot_ef(cache: dict, h_e_safe: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
     """Lazily compute `(nzo, ne)` quadratic bottom-drag inverse-thickness mask on wet edges."""
     is_bot_f = cache.get("is_bot_ef")
@@ -240,6 +260,9 @@ A_V_MOM: float = 1.0e-4             # Background interior vertical momentum visc
 C_DRAG_BOT: float = 2.5e-3          # Quadratic bottom friction drag coefficient [-]
 R_RAYLEIGH_OCN: float = 1.0 / (1800.0 * C.SECONDS_PER_DAY)  # Weak background drag [s^-1]
 BETA_MUNK_OGCM: float = 2.28e-11    # Equatorial beta for scale-aware Munk viscosity [m^-1 s^-1]
+C_SMAG_BIHARM_OGCM: float = 0.015   # Griffies & Hallberg (2000, Eq. 14) dynamic Smagorinsky biharmonic [-]
+C_LEITH_BIHARM_OGCM: float = 0.035  # Fox-Kemper & Menemenlis (2008, Eq. 9) Modified Leith biharmonic [-]
+NU4_MAX_CFL_OGCM: float = 0.00135   # Monotone 1-step contraction cap (569 * 0.00135 = 0.768 < 1.0) [-]
 
 # Penetrative shortwave solar absorption (Paulson & Simpson, 1977, Jerlov Type I clear open ocean)
 SW_PEN_R: float = 0.58              # Red/IR rapidly attenuated fraction [-]
@@ -2256,6 +2279,7 @@ def step_ogcm_voronoi(
         _get_tau_w_over_h_e(cache, cache["h_e_safe"], cache["wet_ef"])
         _get_is_bot_ef(cache, cache["h_e_safe"], dtype)
         _get_wet_vf(cache, cache["wet_ef"], mesh.edges_on_vert, dtype)
+        _get_wet_vf_int(cache, cache["wet_ef"], mesh.edges_on_vert, dtype)
         if enable_fct_zstar and cache.get("frac_below") is None:
             h_below_p = torch.flip(torch.cumsum(torch.flip(ogcm.h_c, dims=[0]), dim=0), dims=[0])
             cache["frac_below"] = ((h_below_p[1:] / cache["h_col_safe"].unsqueeze(0)) * cache["wet_int_cf"]).contiguous()
@@ -2991,6 +3015,7 @@ def _step_ogcm_voronoi_impl(
     dc2 = dc_min * dc_min
     a_h_nd = a_h / max(dc2, 1.0)
     nu_4_nd = nu_4 / max(dc2 * dc2, 1.0)
+    nu4_max_nd = NU4_MAX_CFL_OGCM / max(dt, 1.0)
     eta_old = ogcm.eta * is_ocn_f
     # Include the known barotropic free-surface pressure `rho_0 * g * eta_old` inside Step 4's
     # 3-stage RK3 Coriolis loop so geostrophic fronts satisfy `cor(u) + pgf_tot == 0` at every stage
@@ -3010,18 +3035,20 @@ def _step_ogcm_voronoi_impl(
     elif ocn_gmode == "bc":
         is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
         if use_gpu_ogcm:
-            wet_vf = _get_wet_vf(cache, wet_ef, mesh.edges_on_vert, dtype)
+            wet_vf_int = _get_wet_vf_int(cache, wet_ef, mesh.edges_on_vert, dtype)
             pin_bc_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
             ws_bc = _get_ogcm_mom_ws(dev, dtype, nzo, nc, ne, int(mesh.n_verts), need_c_trisk=False)
 
             def _f_fixed_c_gpu() -> tuple[torch.Tensor, torch.Tensor]:
-                lap2_w = dispatch_ogcm_vec_lap_wet_metal(
-                    mesh, u_edge=u, wet_cf=wet_cf, wet_vf=wet_vf, wet_ef=wet_ef,
-                    div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap2"],
+                lap2_w, lap2_nu4 = dispatch_ogcm_vec_lap_dyn_nu4_wet_metal(
+                    mesh, u_edge=u, wet_cf=wet_cf, wet_vf_int=wet_vf_int, wet_ef=wet_ef,
+                    dc2=dc2, nu4_munk_nd=nu_4_nd, nu4_max_nd=nu4_max_nd,
+                    c_smag=C_SMAG_BIHARM_OGCM, c_leith=C_LEITH_BIHARM_OGCM,
+                    div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"],
+                    lap_out=ws_bc["lap2"], lap_nu4_out=ws_bc["u_a"],
                 )
-                lap2_w.mul_(dc2)
                 lap4_w = dispatch_ogcm_vec_lap_wet_metal(
-                    mesh, u_edge=lap2_w, wet_cf=wet_cf, wet_vf=wet_vf, wet_ef=wet_ef,
+                    mesh, u_edge=lap2_nu4, wet_cf=wet_cf, wet_vf=wet_vf_int, wet_ef=wet_ef,
                     div_buf=ws_bc["div"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap4"],
                 )
                 lap4_w.mul_(dc2)
@@ -3040,7 +3067,7 @@ def _step_ogcm_voronoi_impl(
                 ff = dispatch_ogcm_baroclinic_f_fixed_metal(
                     mesh,
                     p_baroc=p_b, lap2_u=lap2_w, lap4_u=lap4_w, tau_n_e=tau_n_e,
-                    h_e0_safe=h_e_safe[0], wet_ef=wet_ef, a_h=a_h_nd, nu_4=nu_4_nd, out=ws_bc["f_fixed"],
+                    h_e0_safe=h_e_safe[0], wet_ef=wet_ef, a_h=a_h_nd, nu_4=1.0, out=ws_bc["f_fixed"],
                     u_cur=u, w_vel=ogcm.w_vel, dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
                     tau_w_over_h_e=tau_w_over_h_e,
                 )
@@ -3087,15 +3114,33 @@ def _step_ogcm_voronoi_impl(
             ff_holder: list[torch.Tensor] = []
 
             def _f_fixed_c_cpu() -> tuple[torch.Tensor, torch.Tensor]:
-                wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype)
+                wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 2.5).to(dtype)
                 inv_dv_s = 1.0 / torch.clamp(mesh.dv_edge, min=100.0)
                 div_u_w = compute_scvt_divergence(mesh, u) * wet_cf
                 zeta_v_w = compute_scvt_vorticity(mesh, u) * wet_vf_c
-                l2 = (dc2 * ((div_u_w[:, c1] - div_u_w[:, c0]) / mesh.dc_edge - (zeta_v_w[:, v1_e] - zeta_v_w[:, v0_e]) * inv_dv_s)) * wet_ef
-                div4_w = compute_scvt_divergence(mesh, l2) * wet_cf
-                zeta4_w = compute_scvt_vorticity(mesh, l2) * wet_vf_c
+                d0_e, d1_e = div_u_w[:, c0], div_u_w[:, c1]
+                z0_e, z1_e = zeta_v_w[:, v0_e], zeta_v_w[:, v1_e]
+                gd_e = (d1_e - d0_e) / mesh.dc_edge
+                cz_e = (z1_e - z0_e) * inv_dv_s
+                l2 = (dc2 * (gd_e - cz_e)) * wet_ef
+                dc_loc = torch.clamp(mesh.dc_edge, min=1.0)
+                r_dc2 = torch.clamp((dc_loc * dc_loc) / max(dc2, 1.0), max=4.0)
+                r_dc4 = (r_dc2 * r_dc2).unsqueeze(0)
+                s_vd = torch.sqrt(torch.clamp(0.5 * (z0_e * z0_e + z1_e * z1_e + d0_e * d0_e + d1_e * d1_e), min=0.0))
+                s_leith = dc_loc.unsqueeze(0) * torch.sqrt(torch.clamp(cz_e * cz_e + gd_e * gd_e, min=0.0))
+                nu4_eff_nd = torch.clamp(
+                    torch.maximum(
+                        torch.full_like(s_vd, nu_4_nd),
+                        (C_SMAG_BIHARM_OGCM * s_vd + C_LEITH_BIHARM_OGCM * s_leith) * r_dc4,
+                    ),
+                    min=0.0,
+                    max=nu4_max_nd,
+                )
+                l2_nu4 = (nu4_eff_nd * l2) * wet_ef
+                div4_w = compute_scvt_divergence(mesh, l2_nu4) * wet_cf
+                zeta4_w = compute_scvt_vorticity(mesh, l2_nu4) * wet_vf_c
                 l4 = (dc2 * ((div4_w[:, c1] - div4_w[:, c0]) / mesh.dc_edge - (zeta4_w[:, v1_e] - zeta4_w[:, v0_e]) * inv_dv_s)) * wet_ef
-                visc_e = (a_h_nd * l2 - nu_4_nd * l4) * wet_ef
+                visc_e = (a_h_nd * l2 - l4) * wet_ef
                 wv_u2 = w_vor_edge.unsqueeze(0) * (u * u)
                 ke_cell = 0.5 * (wv_u2[:, mesh.edges_on_cell] * cache["active_eoc"].unsqueeze(0)).sum(dim=-1) * cache["inv_area_c"].unsqueeze(0) * wet_cf
                 p_b = (p_baroc + p_bt0 + C.RHO_SEAWATER * ke_cell) * wet_cf
@@ -3126,18 +3171,21 @@ def _step_ogcm_voronoi_impl(
     elif use_gpu_ogcm:
         is_bot_f = _get_is_bot_ef(cache, h_e_safe, u.dtype)
         wet_vf = _get_wet_vf(cache, wet_ef, mesh.edges_on_vert, dtype)
+        wet_vf_int = _get_wet_vf_int(cache, wet_ef, mesh.edges_on_vert, dtype)
         pin_mom_ws = should_pin_gpu_workspace(dev, int(nzo) * int(nc))
         ws_bc = _get_ogcm_mom_ws(
             dev, dtype, nzo, nc, ne, int(mesh.n_verts),
             need_c_trisk=True, defer_trisk_bufs=not pin_mom_ws,
         )
-        lap2_u_wet = dispatch_ogcm_vec_lap_wet_metal(
-            mesh, u_edge=u, wet_cf=wet_cf, wet_vf=wet_vf, wet_ef=wet_ef,
-            div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap2"],
+        lap2_u_wet, lap2_nu4_c = dispatch_ogcm_vec_lap_dyn_nu4_wet_metal(
+            mesh, u_edge=u, wet_cf=wet_cf, wet_vf_int=wet_vf_int, wet_ef=wet_ef,
+            dc2=dc2, nu4_munk_nd=nu_4_nd, nu4_max_nd=nu4_max_nd,
+            c_smag=C_SMAG_BIHARM_OGCM, c_leith=C_LEITH_BIHARM_OGCM,
+            div_buf=ws_bc["div_u"], zeta_buf=ws_bc["zeta"],
+            lap_out=ws_bc["lap2"], lap_nu4_out=ws_bc["u_a"],
         )
-        lap2_u_wet.mul_(dc2)
         lap4_u = dispatch_ogcm_vec_lap_wet_metal(
-            mesh, u_edge=lap2_u_wet, wet_cf=wet_cf, wet_vf=wet_vf, wet_ef=wet_ef,
+            mesh, u_edge=lap2_nu4_c, wet_cf=wet_cf, wet_vf=wet_vf_int, wet_ef=wet_ef,
             div_buf=ws_bc["div"], zeta_buf=ws_bc["zeta"], lap_out=ws_bc["lap4"],
         )
         lap4_u.mul_(dc2)
@@ -3160,7 +3208,7 @@ def _step_ogcm_voronoi_impl(
         f_fixed = dispatch_ogcm_baroclinic_f_fixed_metal(
             mesh,
             p_baroc=p_bern, lap2_u=lap2_u_wet, lap4_u=lap4_u, tau_n_e=tau_n_e,
-            h_e0_safe=h_e_safe[0], wet_ef=wet_ef, a_h=a_h_nd, nu_4=nu_4_nd, out=ws_bc["f_fixed"],
+            h_e0_safe=h_e_safe[0], wet_ef=wet_ef, a_h=a_h_nd, nu_4=1.0, out=ws_bc["f_fixed"],
             u_cur=u, w_vel=ogcm.w_vel, dz_int_e=cache["dz_int_e"], wet_int_ef=wet_int_ef, dt=dt,
             tau_w_over_h_e=tau_w_over_h_e,
         )
@@ -3206,19 +3254,31 @@ def _step_ogcm_voronoi_impl(
             u_star_raw = solve_tridiagonal_batched(a_m, b_m, d_m, u_star)
         u_star = None  # type: ignore[assignment]
     else:
-        wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 0.0).to(dtype)
+        wet_vf_c = (wet_ef[:, mesh.edges_on_vert].sum(dim=-1) > 2.5).to(dtype)
         inv_dv_safe = 1.0 / torch.clamp(mesh.dv_edge, min=100.0)
         div_u_wet = compute_scvt_divergence(mesh, u) * wet_cf
         zeta_v_wet = compute_scvt_vorticity(mesh, u) * wet_vf_c
-        lap2_u_nd = (
-            dc2
-            * (
-                (div_u_wet[:, c1] - div_u_wet[:, c0]) / mesh.dc_edge
-                - (zeta_v_wet[:, v1_e] - zeta_v_wet[:, v0_e]) * inv_dv_safe
-            )
-        ) * wet_ef
-        div4_wet = compute_scvt_divergence(mesh, lap2_u_nd) * wet_cf
-        zeta4_wet = compute_scvt_vorticity(mesh, lap2_u_nd) * wet_vf_c
+        d0_e, d1_e = div_u_wet[:, c0], div_u_wet[:, c1]
+        z0_e, z1_e = zeta_v_wet[:, v0_e], zeta_v_wet[:, v1_e]
+        gd_e = (d1_e - d0_e) / mesh.dc_edge
+        cz_e = (z1_e - z0_e) * inv_dv_safe
+        lap2_u_nd = (dc2 * (gd_e - cz_e)) * wet_ef
+        dc_loc = torch.clamp(mesh.dc_edge, min=1.0)
+        r_dc2 = torch.clamp((dc_loc * dc_loc) / max(dc2, 1.0), max=4.0)
+        r_dc4 = (r_dc2 * r_dc2).unsqueeze(0)
+        s_vd = torch.sqrt(torch.clamp(0.5 * (z0_e * z0_e + z1_e * z1_e + d0_e * d0_e + d1_e * d1_e), min=0.0))
+        s_leith = dc_loc.unsqueeze(0) * torch.sqrt(torch.clamp(cz_e * cz_e + gd_e * gd_e, min=0.0))
+        nu4_eff_nd = torch.clamp(
+            torch.maximum(
+                torch.full_like(s_vd, nu_4_nd),
+                (C_SMAG_BIHARM_OGCM * s_vd + C_LEITH_BIHARM_OGCM * s_leith) * r_dc4,
+            ),
+            min=0.0,
+            max=nu4_max_nd,
+        )
+        lap2_nu4_nd = (nu4_eff_nd * lap2_u_nd) * wet_ef
+        div4_wet = compute_scvt_divergence(mesh, lap2_nu4_nd) * wet_cf
+        zeta4_wet = compute_scvt_vorticity(mesh, lap2_nu4_nd) * wet_vf_c
         lap4_u_nd = (
             dc2
             * (
@@ -3226,7 +3286,7 @@ def _step_ogcm_voronoi_impl(
                 - (zeta4_wet[:, v1_e] - zeta4_wet[:, v0_e]) * inv_dv_safe
             )
         ) * wet_ef
-        visc_h_edge = (a_h_nd * lap2_u_nd - nu_4_nd * lap4_u_nd) * wet_ef
+        visc_h_edge = (a_h_nd * lap2_u_nd - lap4_u_nd) * wet_ef
         w_vor_u2 = w_vor_edge.unsqueeze(0) * (u * u)
         ke_c = (
             0.5
