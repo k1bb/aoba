@@ -289,7 +289,7 @@ def export_cmip7_fx_xarray(model: "AOBAState") -> xr.Dataset:
     fx_attrs.update({
         "Conventions": "CF-1.11 UGRID-1.0",
         "cmip7_dreq": "v1.2 ESM-BCV fx",
-        "source_id": "AOBA-3-2",
+        "source_id": "AOBA-3-3",
         "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
         "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
         "parent_experiment_id": str(getattr(model.cfg, "cmip_parent_experiment_id", "piControl")),
@@ -1045,7 +1045,7 @@ class CMIP7MonthlyAccumulator:
         mon_attrs.update({
             "Conventions": "CF-1.11 UGRID-1.0",
             "cmip7_dreq": "v1.2 ESM-BCV",
-            "source_id": "AOBA-3-2",
+            "source_id": "AOBA-3-3",
             "model": "AOBA (Ab initio Ocean-Biosphere-Atmosphere model)",
             "experiment_id": str(getattr(model.cfg, "cmip_experiment_id", "piControl")),
             "variant_label": str(getattr(model.cfg, "cmip_variant_label", "r1i1p1f1")),
