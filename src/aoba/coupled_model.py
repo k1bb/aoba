@@ -103,6 +103,7 @@ from aoba.scvt_dynamics import (
     GlobalAtmosState,
     _compute_fct_horiz_nsub,
     _compute_fct_horiz_nsub_from_u,
+    apply_scvt_monotone_qn_hyper6,
     apply_scvt_storm_smagorinsky,
     fct_advect_scvt,
     fct_advect_scvt_batch,
@@ -7677,6 +7678,7 @@ def step_aoba_model(
         q_adv[2], q_adv[3], at_s.q_p = _ex_out_smag[0], _ex_out_smag[1], _ex_out_smag[2]
         if _n_tail_gcrm > 0:
             q_adv[-_n_tail_gcrm:] = _ex_out_smag[3:]
+        apply_scvt_monotone_qn_hyper6(at_s, mesh, dt, c6_q_nd=0.00075, in_place=True)
         if do_mol_diff:
             from aoba.mesosphere import apply_mesospheric_molecular_diffusion
 

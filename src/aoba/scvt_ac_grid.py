@@ -81,8 +81,8 @@ if TYPE_CHECKING:
 
 
 VALID_ATMOS_GRID_MODES: tuple[str, ...] = ("c", "a", "ac")
-ALPHA_NULLSPACE_AGRID: float = 0.03
-EPS_AC_GEO_PGF_CB4: float = 0.02
+ALPHA_NULLSPACE_AGRID: float = 0.06
+C6_U_AGRID: float = 0.00075
 
 
 def normalize_atmos_grid_mode(mode: str | None) -> str:
@@ -521,10 +521,11 @@ def _compute_agrid_biharmonic_xyz(
     u0_xyz: torch.Tensor,
     dx2: float,
     c4_u: float,
+    c6_u: float = 0.0,
 ) -> torch.Tensor:
-    """Pure 4th-order tangent biharmonic hyperviscosity `-c4_u * lap4_tan(u0_xyz)` (zero div damping)."""
+    """Tangent hyperviscosity on A-grid velocity: 4th-order `-c4_u * L_A^2` or 6th-order `+c6_u * L_A^3`."""
     if _can_use_xyz_gpu(u0_xyz) and u0_xyz.ndim == 3:
-        return dispatch_scvt_agrid_biharm_metal(mesh, u0_xyz, dx2, c4_u)
+        return dispatch_scvt_agrid_biharm_metal(mesh, u0_xyz, dx2, c4_u, c6_u=c6_u)
 
     from aoba.scvt_dynamics import compute_scalar_laplacian_cell
 
@@ -534,6 +535,10 @@ def _compute_agrid_biharmonic_xyz(
     lap2_tan = project_tangent_xyz(mesh, lap2_raw)
     lap4_raw = dx2 * compute_scalar_laplacian_cell(mesh, lap2_tan.reshape(3 * nz, nc)).reshape(3, nz, nc)
     lap4_tan = project_tangent_xyz(mesh, lap4_raw)
+    if float(c6_u) > 0.0:
+        lap6_raw = dx2 * compute_scalar_laplacian_cell(mesh, lap4_tan.reshape(3 * nz, nc)).reshape(3, nz, nc)
+        lap6_tan = project_tangent_xyz(mesh, lap6_raw)
+        return float(c6_u) * lap6_tan
     return -float(c4_u) * lap4_tan
 
 
@@ -781,6 +786,7 @@ def _step_scvt_agrid_rk3_hevi_impl(
     dx2 = dx_min * dx_min
     c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
+    c6_u_a = float(C6_U_AGRID) * inv_dt
     c4_div = (0.0095 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
     c4_s = 0.0010 * inv_dt
 
@@ -1279,6 +1285,7 @@ def _step_scvt_ac_rk3_hevi_impl(
     dx2 = dx_min * dx_min
     c_div = resolve_c_div_coeff(dx2, inv_dt, nu_div_floor)
     c4_u = 0.0002 * inv_dt
+    c6_u_a = float(C6_U_AGRID) * inv_dt
     c4_div = (0.0095 * inv_dt) if nu_div_floor > 0.0 else (0.0022 * inv_dt)
     c4_s = 0.0010 * inv_dt
 
@@ -1312,7 +1319,7 @@ def _step_scvt_ac_rk3_hevi_impl(
             c4_s_dx4=float(c4_s) * dx2 * dx2,
         )
         visc_Thm = -compute_scvt_divergence(mesh, flx_th4)
-        biharm_a = _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
+        biharm_a = _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u, c6_u=c6_u_a)
         visc_u_a = dispatch_scvt_ac_reconstruct_comb_cell_metal(
             mesh, a_xyz=biharm_a, u_edge=visc_div_c, scale_e=1.0, project_tangent=True,
         )
@@ -1326,7 +1333,7 @@ def _step_scvt_ac_rk3_hevi_impl(
 
         visc_u_a = project_tangent_xyz(
             mesh,
-            _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u)
+            _compute_agrid_biharmonic_xyz(mesh, u0_a, dx2, c4_u, c6_u=c6_u_a)
             + reconstruct_xyz_from_edges(mesh, visc_div_c),
         )
 
@@ -1371,7 +1378,7 @@ def _step_scvt_ac_rk3_hevi_impl(
                 area_e=area_e, zw_slope_e=zw_slope_e,
                 visc_xyz=visc_u_a, du_ext_xyz=du_ext_a, visc_u_c=visc_u_c, du_ext_c=du_ext_c,
                 sponge_w=sponge_w, dt_ac=dt_ac, beta_hevi=beta_hevi, dtau_stage=dtau,
-                upwind_wt=0.0, compute_tend_c=True, eps_cb4=EPS_AC_GEO_PGF_CB4,
+                upwind_wt=0.0, compute_tend_c=True, eps_cb4=0.0,
             )
             if stage_idx == 0:
                 udotz0 = u_dot_gradz_s.clone()
@@ -1427,16 +1434,13 @@ def _step_scvt_ac_rk3_hevi_impl(
                 mesh, u_a_s, u_c_s, w_tilde_s, dz_w_int, dtau, upwind_wt=0.0,
             )
             tend_u_a_slow = project_tangent_xyz(mesh, tend_a_invisc + visc_u_a + du_ext_a)
-            # AOBA Formulation Eq. (8.7a): Geostrophic-consistent split stage PGF + 4th-order checkerboard stabilizer.
-            # Removes the unbalanced nullspace residual n1 = pgf_s - P(R(pgf_s)) from C-grid while preserving full R(pgf_s)
-            # and full acoustic-gravity dynamics on u_c, with weak 4th-order checkerboard stabilization eps_cb4 * n2.
-            # Uses linearized stage initial pressure p_cell0 matching substep 0 of the fast acoustic integration.
-            p_cell0 = pres_s + dp_dThm_s * (Thm0 - Thm_s)
-            pgf_s = -(fac_z0 * (p_cell0[:, c1] - p_cell0[:, c0]) + fac_z1 * (0.5 * (p_cell0[:, c1] + p_cell0[:, c0]))) / (rtot_e * dc_e)
-            n1 = pgf_s - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, pgf_s))
-            n2 = n1 - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, n1))
-            delta_pgf = n1 - float(EPS_AC_GEO_PGF_CB4) * n2
-            tend_u_c_slow = project_xyz_to_edges(mesh, tend_a_invisc) + visc_u_c + du_ext_c - delta_pgf
+            # AOBA Formulation Eq. (8.7a): Full 100% compact C-grid PGF + 4th-order deconvolved
+            # slow-tendency projection P_sharp(F) = P(2F - R_exact(P(F))) = 2*f_c0 - P(R_exact(f_c0)).
+            # Eliminates the ker(R_exact) 2*dx pressure nullspace while suppressing geostrophic
+            # imbalance at 4th order (I - PR)^2 with contractive gain 1 - (1 - mu)^2 <= 1.
+            f_c0 = project_xyz_to_edges(mesh, tend_a_invisc)
+            f_c_sharp = 2.0 * f_c0 - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, f_c0))
+            tend_u_c_slow = f_c_sharp + visc_u_c + du_ext_c
 
             w_int_s = w_s[1:-1]
             w_c0 = w_int_s[:, c0]

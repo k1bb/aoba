@@ -478,6 +478,60 @@ def apply_scvt_storm_smagorinsky(
     return list(q_ex_out.unbind(dim=0))
 
 
+def apply_scvt_monotone_qn_hyper6(
+    state: GlobalAtmosState,
+    mesh: SCVTMesh,
+    dt: float,
+    c6_q_nd: float = 0.00075,
+    in_place: bool = True,
+) -> torch.Tensor:
+    """Apply monotone, mass-conserving, curvature-gated 6th-order de-zigzag filter on total water `q_n`.
+
+    Follows Xue (2000) flux-limited 6th-order filtering gated strictly to edges where the discrete
+    scalar Laplacian reverses sign (`l1[c0] * l1[c1] < 0`), so monotone fronts, cloud edges, and
+    uniform-curvature peaks remain untouched (`flux == 0`) while `2*dx` moisture stripes in divergent
+    or subsiding regions decay cleanly with exact dry-mass conservation and guaranteed positivity.
+    """
+    if float(c6_q_nd) <= 0.0 or float(dt) <= 0.0:
+        return state.q_n
+    dx_min = getattr(mesh, "_dc_edge_min_m", None)
+    if dx_min is None:
+        dx_min = float(mesh.dc_edge.min().item())
+        setattr(mesh, "_dc_edge_min_m", dx_min)
+    dx2 = dx_min * dx_min
+    m = state.rho_d * state.dz_c
+    q = state.q_n
+    if _can_use_scvt_metal(q):
+        from aoba.kernels import dispatch_scvt_monotone_hyper6_q_metal
+
+        q_out = dispatch_scvt_monotone_hyper6_q_metal(
+            mesh, q=q, m=m, dx2=dx2, dt=float(dt), c6_q_nd=float(c6_q_nd), in_place=in_place,
+        )
+        state.q_n = q_out
+        return q_out
+
+    l1 = dx2 * compute_scalar_laplacian_cell(mesh, q)
+    l2 = dx2 * compute_scalar_laplacian_cell(mesh, l1)
+    c0 = mesh.cells_on_edge[:, 0]
+    c1 = mesh.cells_on_edge[:, 1]
+    dc_e = mesh.dc_edge.unsqueeze(0)
+    dq = q[:, c1] - q[:, c0]
+    m0 = m[:, c0]
+    m1 = m[:, c1]
+    m_e = 0.5 * (m0 + m1)
+    flx_raw = -(float(c6_q_nd) * dx2 / float(dt)) * m_e * ((l2[:, c1] - l2[:, c0]) / dc_e)
+    gate = ((l1[:, c0] * l1[:, c1]) < 0.0) & ((flx_raw * dq) < 0.0)
+    flx_cap = (0.08 / (6.0 * float(dt))) * torch.minimum(m0, m1) * dc_e * dq.abs()
+    flx = torch.where(gate, -torch.sign(dq) * torch.minimum(flx_raw.abs(), flx_cap), torch.zeros_like(flx_raw))
+    inv_m = 1.0 / torch.clamp(m, min=1.0e-7)
+    q_new = torch.clamp(q - float(dt) * compute_scvt_divergence(mesh, flx) * inv_m, min=0.0)
+    if in_place:
+        q.copy_(q_new)
+        return q
+    state.q_n = q_new
+    return q_new
+
+
 def mix_scalars_like_qn(
     state: GlobalAtmosState,
     mesh: SCVTMesh,

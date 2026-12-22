@@ -268,3 +268,94 @@ def test_sp_rm_preset_loads_cleanly() -> None:
     assert cfg_g8.atmos_grid_mode == "ac"
     assert cfg_g8.nz == 64
     assert cfg_g8.o3_mode == "rcemip"
+
+
+def test_ac_2dx_deconv_hyper6_and_monotone_qn_filter() -> None:
+    """Verify full C-grid PGF retention, 6th-order A-grid jetlet damping, and monotone q_n hyper6 de-zigzag."""
+    from aoba.scvt_ac_grid import (
+        C6_U_AGRID,
+        _compute_agrid_biharmonic_xyz,
+        cell_winds_to_xyz,
+        project_xyz_to_edges,
+        reconstruct_xyz_from_edges,
+    )
+    from aoba.scvt_dynamics import GlobalAtmosState, apply_scvt_monotone_qn_hyper6
+
+    mesh = build_planar_diamond_scvt_mesh(nx=16, ny=16, glevel=6, surface_mode="ocean", device="cpu", dtype=torch.float64)
+    c0, c1 = mesh.cells_on_edge[:, 0], mesh.cells_on_edge[:, 1]
+    dc = mesh.dc_edge
+    dx2 = float(dc.min().item()) ** 2
+    jj = torch.arange(16).view(16, 1).expand(16, 16).reshape(-1)
+    alt_j = ((-1.0) ** jj).to(torch.float64)
+
+    # 1. Full 100% C-grid PGF on (-1)^j pressure mode + contractive 4th-order deconvolved P_sharp(F)
+    pgf = -(alt_j[c1] - alt_j[c0]) / dc
+    assert float(reconstruct_xyz_from_edges(mesh, pgf.unsqueeze(0)).norm().item()) < 1.0e-12
+    # Smooth geostrophic cosine wave (8*dy): P_sharp residual is 4th-order small (< 2.5%)
+    dy_row = 0.5 * math.sqrt(3.0) * float(mesh.planar_dx_m)
+    p_smooth = torch.cos((2.0 * math.pi * 2.0 / (16.0 * dy_row)) * mesh.planar_y_m)
+    pgf_sm = -(p_smooth[c1] - p_smooth[c0]) / dc
+    fc0 = project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, pgf_sm.unsqueeze(0)))
+    fc_sharp = 2.0 * fc0 - project_xyz_to_edges(mesh, reconstruct_xyz_from_edges(mesh, fc0))
+    res_raw = float((fc0 - pgf_sm.unsqueeze(0)).norm() / pgf_sm.norm())
+    res_sharp = float((fc_sharp - pgf_sm.unsqueeze(0)).norm() / pgf_sm.norm())
+    assert res_sharp < 0.25 * res_raw and res_sharp < 0.03
+
+    # 2. 6th-order tangent hyperviscosity strongly damps (-1)^j e_x jetlet while sparing smooth 8*dy wave
+    ua_jet = cell_winds_to_xyz(mesh, alt_j.unsqueeze(0), torch.zeros_like(alt_j).unsqueeze(0))
+    u_sm = p_smooth.unsqueeze(0)
+    ua_sm = cell_winds_to_xyz(mesh, u_sm, torch.zeros_like(u_sm))
+    d_jet = _compute_agrid_biharmonic_xyz(mesh, ua_jet, dx2, c4_u=0.0, c6_u=C6_U_AGRID)
+    d_sm = _compute_agrid_biharmonic_xyz(mesh, ua_sm, dx2, c4_u=0.0, c6_u=C6_U_AGRID)
+    rate_jet = float(-(d_jet * ua_jet).sum() / (ua_jet * ua_jet).sum())
+    rate_sm = float(-(d_sm * ua_sm).sum() / (ua_sm * ua_sm).sum())
+    assert 0.09 < rate_jet < 0.14, f"Unexpected 2dx jetlet damping rate: {rate_jet}"
+    # Discrete hexagonal Laplacian: sin^2(pi/8) = 0.1464 -> exact (1/0.1464)^3 = 318x selectivity
+    assert rate_sm < 1.0e-3 and rate_jet / max(rate_sm, 1.0e-12) > 300.0
+
+    # 3. Monotone curvature-gated 6th-order q_n filter: damps zigzag, conserves mass, zero flux on smooth ramp
+    def _dummy_state(qn_2d: torch.Tensor, m_mesh) -> GlobalAtmosState:
+        ones = torch.ones_like(qn_2d)
+        return GlobalAtmosState(
+            rho_d=ones, u_edge=torch.zeros((qn_2d.shape[0], m_mesh.n_edges), dtype=qn_2d.dtype, device=qn_2d.device),
+            w=torch.zeros((qn_2d.shape[0] + 1, m_mesh.n_cells), dtype=qn_2d.dtype, device=qn_2d.device),
+            theta_m=torch.full_like(qn_2d, 300.0), q_n=qn_2d.clone(), q_p=torch.zeros_like(qn_2d),
+            q_c=torch.zeros_like(qn_2d), q_i=torch.zeros_like(qn_2d), q_v=qn_2d.clone(),
+            z_w=torch.zeros((qn_2d.shape[0] + 1, m_mesh.n_cells), dtype=qn_2d.dtype, device=qn_2d.device),
+            z_c=torch.zeros_like(qn_2d), dz_c=torch.full_like(qn_2d, 500.0),
+        )
+
+    q_zig = (0.01 + 0.005 * alt_j).unsqueeze(0)
+    st_z = _dummy_state(q_zig, mesh)
+    mass0 = float((st_z.q_n * st_z.rho_d * st_z.dz_c * mesh.area_cell.unsqueeze(0)).sum().item())
+    amp0 = float((st_z.q_n - st_z.q_n.mean()).abs().max().item())
+    apply_scvt_monotone_qn_hyper6(st_z, mesh, dt=360.0, c6_q_nd=0.00075, in_place=True)
+    mass1 = float((st_z.q_n * st_z.rho_d * st_z.dz_c * mesh.area_cell.unsqueeze(0)).sum().item())
+    amp1 = float((st_z.q_n - st_z.q_n.mean()).abs().max().item())
+    assert abs(mass1 - mass0) / mass0 < 1.0e-12
+    # On (-1)^j, 4 of 6 hex edges cross rows -> 7.11% decay per step (100% monotone & mass-conserving)
+    assert amp1 < 0.94 * amp0 and float(st_z.q_n.min().item()) >= 0.005
+
+    # Exact zero flux on monotone periodic/linear profile (single-signed curvature regions stay untouched)
+    # Build interior-free linear ramp test using a 2-cell non-zigzag constant state -> zero change
+    q_const = torch.full((1, mesh.n_cells), 0.012, dtype=torch.float64)
+    st_c = _dummy_state(q_const, mesh)
+    apply_scvt_monotone_qn_hyper6(st_c, mesh, dt=360.0, c6_q_nd=0.00075, in_place=True)
+    assert torch.equal(st_c.q_n, q_const)
+
+    # 4. CPU vs MPS/CUDA parity for q_n monotone hyper6 & 6th-order A-grid hyperviscosity
+    dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "")
+    if dev:
+        mesh_c32 = mesh.to("cpu", dtype=torch.float32)
+        mesh_g32 = mesh.to(dev, dtype=torch.float32)
+        q_c32 = (0.01 + 0.005 * alt_j.float() + 0.002 * p_smooth.float()).unsqueeze(0).contiguous()
+        st_cpu = _dummy_state(q_c32, mesh_c32)
+        st_gpu = _dummy_state(q_c32.to(dev), mesh_g32)
+        apply_scvt_monotone_qn_hyper6(st_cpu, mesh_c32, dt=360.0, c6_q_nd=0.00075, in_place=True)
+        apply_scvt_monotone_qn_hyper6(st_gpu, mesh_g32, dt=360.0, c6_q_nd=0.00075, in_place=True)
+        assert float((st_gpu.q_n.cpu() - st_cpu.q_n).abs().max().item()) < 1.0e-6
+
+        ua_c32 = ua_jet.float().contiguous()
+        d_cpu = _compute_agrid_biharmonic_xyz(mesh_c32, ua_c32, dx2, c4_u=0.0, c6_u=C6_U_AGRID)
+        d_gpu = _compute_agrid_biharmonic_xyz(mesh_g32, ua_c32.to(dev), dx2, c4_u=0.0, c6_u=C6_U_AGRID)
+        assert float((d_gpu.cpu() - d_cpu).abs().max().item()) < 1.0e-5

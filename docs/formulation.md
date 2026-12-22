@@ -2414,19 +2414,20 @@ Horizontal velocity staggering is selectable via `[grid] atmos_grid_mode` (`src/
 | `atmos_grid_mode` | Horizontal Velocity Layout | Coriolis / Pressure Coupling | Primary Properties |
 | :--- | :--- | :--- | :--- |
 | `"c"` | Voronoi normal `u_edge` | Skew-symmetric TRiSK weights $w_{e,e'}$ | Energy-conserving Ringler et al. (2010) C-grid formulation preserving baroclinic storm-track variance |
-| `"ac"` *(default)* | Dual C-grid normal `u_edge` + cell-centered 3D tangent $\mathbf{u}_{\mathrm{xyz}}$ | Exact $\mathbf{f}\times\mathbf{u}_{\mathrm{xyz}}$ + geostrophic-consistent split PGF ($\epsilon_{\mathrm{cb4}} = 0.02$) + discrete Helmholtz coupling | Zero TRiSK weights; adaptive upwind momentum advection; end-of-step fourth-order A-grid nullspace filtering ($\alpha_{\mathrm{null}} = 0.03$) |
+| `"ac"` *(default)* | Dual C-grid normal `u_edge` + cell-centered 3D tangent $\mathbf{u}_{\mathrm{xyz}}$ | Exact $\mathbf{f}\times\mathbf{u}_{\mathrm{xyz}}$ + full compact C-grid PGF + fourth-order deconvolved slow projection $\mathcal{P}_\sharp$ + discrete Helmholtz coupling | Zero TRiSK weights; sixth-order A-grid tangent hyperviscosity ($c_{6,u} = 7.5\times 10^{-4}$); end-of-step fourth-order A-grid nullspace filtering ($\alpha_{\mathrm{null}} = 0.06$) |
 | `"a"` | Cell-centered 3D tangent Cartesian $\mathbf{u}_{\mathrm{xyz}}$ | Local Cartesian Coriolis + Rhie–Chow edge flux stabilization | Adaptive upwind momentum advection; zero TRiSK; fourth-order biharmonic checkerboard damping |
 
-In the `"ac"` formulation, subtracting the slow-stage pressure-gradient nullspace residual from the C-grid edge tendency aligns slow-mode geostrophic balance between normal and cell-centered velocities while retaining full pressure-gradient acceleration on fast acoustic–gravity waves and weakly damping the computational nullspace at fourth order:
+In the `"ac"` formulation, C-grid edges retain the full compact two-point pressure gradient $\mathrm{pgf}_e$ across all wavelengths down to $2\Delta x$, eliminating the $\ker(\mathcal{R}_{\mathrm{exact}})$ pressure nullspace and restoring eyewall-scale ($3\Delta x\text{--}4\Delta x$) forcing. Geostrophic balance with the A-grid momentum equation is aligned at fourth order by applying contractive approximate deconvolution $\mathcal{P}_\sharp$ to the inviscid slow tendency $\mathbf{F}_{A,\mathrm{slow,inv}}$ (whose transfer symbol $1 - (1-\mu)^2 \le 1$ suppresses imbalance at fourth order without amplifying grid-scale noise):
 
 $$
 \begin{aligned}
-n_1 &= \mathrm{pgf}_s - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}_s)\big), \qquad n_2 = n_1 - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(n_1)\big), \\
-\Delta_{\mathrm{pgf}} &= n_1 - \epsilon_{\mathrm{cb4}}\,n_2, \qquad \big(\partial_t u_C\big)_{\mathrm{slow,ac}} = \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}}) + D_{u,C} + F_{\mathrm{phys},C} - \Delta_{\mathrm{pgf}}
+\mathbf{f}_{C,0} &= \mathcal{P}(\mathbf{F}_{A,\mathrm{slow,inv}}), \\
+\mathcal{P}_\sharp(\mathbf{F}_{A,\mathrm{slow,inv}}) &= 2\mathbf{f}_{C,0} - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathbf{f}_{C,0})\big), \\
+\big(\partial_t u_C\big)_{\mathrm{slow,ac}} &= \mathcal{P}_\sharp(\mathbf{F}_{A,\mathrm{slow,inv}}) + D_{u,C} + F_{\mathrm{phys},C}
 \end{aligned} \tag{8.7a}
 $$
 
-where $\mathrm{pgf}_s$ is the terrain-consistent hydrostatic pressure gradient evaluated at the linearized stage initial pressure $p^{(0)} = p_s + (\partial p/\partial\Theta_m)_s(\Theta_m^0 - \Theta_{m,s})$ and $\rho_{\mathrm{tot},s}$, and $\epsilon_{\mathrm{cb4}} = 0.02$ provides scale-selective checkerboard stabilization without altering the net A-grid pressure-gradient impulse reconstructed over each acoustic step.
+where $\mathcal{R}_{\mathrm{exact}}$ is metric-exact cell reconstruction, $\mathcal{P}$ is cell-to-edge normal projection, $D_{u,C}$ is C-grid viscous and divergence damping, and $F_{\mathrm{phys},C}$ is external physical forcing.
 
 Both `"a"` and `"ac"` represent cell-centered horizontal velocity $\mathbf{u}_{A,c} \in \mathbb{R}^3$ in global 3D Earth-centered Cartesian coordinates constrained to the local spherical tangent plane at $(\lambda_c, \phi_c)$, eliminating polar coordinate singularities via tangent projection $\mathcal{T}_c$, cell-to-edge normal projection $\mathcal{P}$, and the Peixoto and Barros (2013) metric-exact $2\times 2$ least-squares edge-to-cell reconstruction $\mathcal{R}_{\mathrm{exact}}$ precomputed in CPU `float64` (reproducing arbitrary uniform tangent vector fields to machine precision on irregular pentagon/hexagon Voronoi cells):
 
@@ -2459,17 +2460,17 @@ $$
 u_{\mathrm{RC},e}^{(m+1)} = \mathcal{P}\big(\mathbf{u}_A^{(m+1)}\big)_e + \frac{\alpha_{\mathrm{RC}}\Delta t_{\mathrm{ac}}}{1 + \Delta t_{\mathrm{ac}}\gamma_{r,c}}\Big[\mathrm{pgf}_e^{(m)} - \mathcal{P}\big(\mathcal{R}_{\mathrm{exact}}(\mathrm{pgf}^{(m)})\big)_e\Big] \tag{8.7e}
 $$
 
-In hybrid `"ac"` mode (`step_scvt_ac_rk3_hevi`), linearity of $\mathcal{R}_{\mathrm{exact}}$ allows advancing only the scalar normal velocity $u_{C,e}$ inside the $n_{\mathrm{ac}}$-substep acoustic loop (using Eq. 8.7a) and telescoping the exact $n_{\mathrm{ac}}$-substep acoustic and Rayleigh sponge increment onto $\mathbf{u}_A$ once per RK3 stage (`_closed_form_ac_stage_u_xyz`), together with scale-selective tangent biharmonic hyperviscosity and reconstructed C-grid second- and fourth-order divergence damping ($D_C = \nabla_{\mathrm{SCVT}}\cdot u_C$):
+In hybrid `"ac"` mode (`step_scvt_ac_rk3_hevi`), linearity of $\mathcal{R}_{\mathrm{exact}}$ allows advancing only the scalar normal velocity $u_{C,e}$ inside the $n_{\mathrm{ac}}$-substep acoustic loop (using Eq. 8.7a) and telescoping the exact $n_{\mathrm{ac}}$-substep acoustic and Rayleigh sponge increment onto $\mathbf{u}_A$ once per RK3 stage (`_closed_form_ac_stage_u_xyz`), together with scale-selective sixth-order tangent hyperviscosity ($c_{6,u} = 7.5\times 10^{-4}/\Delta t_{\mathrm{dyn}}$) and reconstructed C-grid second- and fourth-order divergence damping ($D_C = \nabla_{\mathrm{SCVT}}\cdot u_C$):
 
 $$
 \begin{aligned}
 \alpha_k &= (1 + \Delta t_{\mathrm{ac}}\gamma_{r,c,k})^{-1}, \qquad S_{\Delta t,k} = \Delta t_{\mathrm{ac}}\sum_{m=1}^{n_{\mathrm{ac}}}\alpha_k^m, \\
 \mathbf{u}_{A,k}^{\mathrm{stage}} &= \mathcal{T}_c\!\Big[\alpha_k^{n_{\mathrm{ac}}}\mathbf{u}_{A,k}^0 + S_{\Delta t,k}\mathbf{F}_{A,\mathrm{slow},k} + \mathcal{R}_{\mathrm{exact}}\big(u_{C,k}^{\mathrm{new}} - \alpha_k^{n_{\mathrm{ac}}}u_{C,k}^0 - S_{\Delta t,k}F_{C,\mathrm{slow},k}\big)\Big], \\
-\mathcal{D}_{\mathbf{u}_A} &= -\nu_4\,\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\!\big(\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\mathbf{u}_A\big) + \mathcal{R}_{\mathrm{exact}}\!\big(\nu_{\mathrm{div}}\nabla_e D_C - \nu_{4,\mathrm{div}}\nabla_e\nabla_{\mathrm{SCVT}}^2 D_C\big)
+\mathcal{D}_{\mathbf{u}_A} &= c_{6,u}\,\Delta c_{\min}^6\,\big(\mathcal{T}_c\nabla_{\mathrm{SCVT}}^2\big)^3\mathbf{u}_A + \mathcal{R}_{\mathrm{exact}}\!\big(\nu_{\mathrm{div}}\nabla_e D_C - \nu_{4,\mathrm{div}}\nabla_e\nabla_{\mathrm{SCVT}}^2 D_C\big)
 \end{aligned} \tag{8.7f}
 $$
 
-Once at the end of each complete three-stage RK3 host dynamical step $\Delta t_{\mathrm{dyn}}$, `"ac"` mode executes (i) a fourth-order $\ker(\mathcal{P})$ nullspace filter (`_damp_agrid_checkerboard_nullspace`, $\alpha_{\mathrm{null}} = 0.03$) removing subgrid modes invisible to C-grid divergence while leaving smooth geostrophic flow ($\mathcal{N}(\mathbf{u}_A) \approx \mathbf{0}$) untouched, and (ii) sequential two-way Hodge–Helmholtz rotational and divergent coupling (`couple_ac_helmholtz`, $\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.12$), where $\Delta\zeta_v$ corrects $u_C$ along primal Voronoi edges without altering cell divergence and the updated $u_C^{\mathrm{out}}$ synchronizes $\mathbf{u}_A$ divergence:
+Following horizontal Smagorinsky mixing, total water $q_n$ passes through a monotone, mass-conserving, curvature-gated sixth-order filter (`apply_scvt_monotone_qn_hyper6`, $c_{6,q} = 7.5\times 10^{-4}$, active only on edges where the discrete Laplacian reverses sign, $L_1(q)_{c_0} L_1(q)_{c_1} < 0$, and downgradient flux satisfies $F_e\,\Delta q_e < 0$, following Xue, 2000) to remove $2\Delta x$ moisture zigzags in divergent or subsiding regions without damping monotone fronts or cloud boundaries. Once at the end of each complete three-stage RK3 host dynamical step $\Delta t_{\mathrm{dyn}}$, `"ac"` mode executes (i) a fourth-order $\ker(\mathcal{P})$ nullspace filter (`_damp_agrid_checkerboard_nullspace`, $\alpha_{\mathrm{null}} = 0.06$) removing subgrid modes invisible to C-grid divergence while leaving smooth geostrophic flow ($\mathcal{N}(\mathbf{u}_A) \approx \mathbf{0}$) untouched, and (ii) sequential two-way Hodge–Helmholtz rotational and divergent coupling (`couple_ac_helmholtz`, $\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.12$), where $\Delta\zeta_v$ corrects $u_C$ along primal Voronoi edges without altering cell divergence and the updated $u_C^{\mathrm{out}}$ synchronizes $\mathbf{u}_A$ divergence:
 
 $$
 \begin{aligned}
@@ -3036,14 +3037,15 @@ S_{k,v} &= \lambda_{\max}(\mathbf{G}_{k,v}) = \frac{1}{2}\left(\operatorname{tr}
 \end{aligned} \tag{9.6a}
 $$
 
-Following vertical viscosity, `"bc"` applies coastal-exact Hodge–Helmholtz coupling ($\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.06$, $\alpha_{\mathrm{null}} = 0.02$) to the discrepancy $\delta u_{k,e} = (u^*_{C,k,e} - \mathcal{P}_{v\to e}(\mathbf{u}^*_{B,k})_e)\mathrm{wet}_{e,k,e}$: a purely non-divergent streamfunction update adjusts $u^*_C$ (preserving discrete divergence identically since $\psi_{k,v} \equiv 0$ on coastal/dry vertices), an irrotational gradient update plus $\ker(\mathcal{P}_{v\to e})$ nullspace damping adjusts interior $\mathbf{u}^*_B$, coastal vertices lock to $\mathcal{R}_v(u^{\mathrm{coupled}}_C)$, and post-barotropic velocity increments lift cleanly onto interior vertices:
+Following vertical viscosity, `"bc"` applies coastal-exact Hodge–Helmholtz coupling ($\gamma_{\mathrm{rot}} = 0.04$, $\gamma_{\mathrm{div}} = 0.06$, $\alpha_{\mathrm{null}} = 0.04$) to the discrepancy $\delta u_{k,e} = (u^*_{C,k,e} - \mathcal{P}_{v\to e}(\mathbf{u}^*_{B,k})_e)\mathrm{wet}_{e,k,e}$: a purely non-divergent streamfunction update adjusts $u^*_C$ (preserving discrete divergence identically since $\psi_{k,v} \equiv 0$ on coastal/dry vertices), an irrotational gradient update plus fourth-order $\ker(\mathcal{P}_{v\to e})$ nullspace damping $(\mathcal{I} - \mathcal{R}_v\mathcal{P}_{v\to e})^2$ adjusts interior $\mathbf{u}^*_B$, coastal vertices lock to $\mathcal{R}_v(u^{\mathrm{coupled}}_C)$, and post-barotropic velocity increments lift cleanly onto interior vertices:
 
 $$
 \begin{aligned}
 \psi_{k,v} &= I_{\mathrm{int},k,v}\operatorname{clamp}\!\left(\frac{\min_{e\in\mathcal{E}(v)} d_{v,e}}{6\max_{e\in\mathcal{E}(v)} d_{c,e}},\ 0,\ \frac{1}{6}\right)\sum_{e\in\mathcal{E}(v)} s_{v,e}\,d_{c,e}\,\delta u_{k,e}, \\
 u^{\mathrm{coupled}}_{C,k,e} &= \left(u^*_{C,k,e} + \gamma_{\mathrm{rot}}\frac{\psi_{k,v_1} - \psi_{k,v_0}}{d_{v,e}}\right)\mathrm{wet}_{e,k,e}, \\
 \Delta D_{k,i} &= (\nabla_{\mathrm{SCVT}}\cdot\delta u_k)_i\,\mathrm{wet}_{c,k,i}, \qquad \Delta u^{\mathrm{div}}_{B,k,e} = -\frac{\gamma_{\mathrm{div}}}{8}\frac{A_{c_0} + A_{c_1}}{2}\frac{\Delta D_{k,c_1} - \Delta D_{k,c_0}}{d_{c,e}}\mathrm{wet}_{c,k,c_0}\mathrm{wet}_{c,k,c_1}, \\
-\tilde{\mathbf{u}}_{B,k,v} &= \mathbf{u}^*_{B,k,v} + \mathcal{R}_v(\Delta u^{\mathrm{div}}_{B,k})_v, \qquad \mathbf{u}^{\mathrm{coupled}}_{B,k,v} = \mathcal{P}_{\mathrm{tan},v}\!\Big(\tilde{\mathbf{u}}_{B,k,v} - \alpha_{\mathrm{null}}\big(\tilde{\mathbf{u}}_{B,k,v} - \mathcal{R}_v\mathcal{P}_{v\to e}(\tilde{\mathbf{u}}_{B,k})_v\big)\Big) \quad (n_{\mathrm{wet}} = 3), \\
+\tilde{\mathbf{u}}_{B,k,v} &= \mathbf{u}^*_{B,k,v} + \mathcal{R}_v(\Delta u^{\mathrm{div}}_{B,k})_v, \qquad \mathbf{n}^{(1)}_{B,k,v} = I_{\mathrm{int},k,v}\,\mathcal{P}_{\mathrm{tan},v}\!\big(\tilde{\mathbf{u}}_{B,k,v} - \mathcal{R}_v\mathcal{P}_{v\to e}(\tilde{\mathbf{u}}_{B,k})_v\big), \\
+\mathbf{u}^{\mathrm{coupled}}_{B,k,v} &= \mathcal{P}_{\mathrm{tan},v}\!\Big(\tilde{\mathbf{u}}_{B,k,v} - \alpha_{\mathrm{null}}\big(\mathbf{n}^{(1)}_{B,k,v} - \mathcal{R}_v\mathcal{P}_{v\to e}(\mathbf{n}^{(1)}_{B,k})_v\big)\Big) \quad (n_{\mathrm{wet}} = 3), \\
 \mathbf{u}^{n+1}_{B,k,v} &= \mathcal{P}_{\mathrm{tan},v}\!\Big(\mathbf{u}^{\mathrm{coupled}}_{B,k,v} + \mathcal{R}_v\big(u^{n+1}_{C,k} - u^{\mathrm{coupled}}_{C,k}\big)_v\Big) \quad (n_{\mathrm{wet}} = 3)
 \end{aligned} \tag{9.20}
 $$

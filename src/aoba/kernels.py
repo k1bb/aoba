@@ -167,6 +167,7 @@ from aoba.kernels_ac_grid import (
     run_scvt_agrid_biharm_metal,
     run_scvt_agrid_fast_acoustic_metal,
     run_scvt_en_to_xyz_cell_metal,
+    run_scvt_monotone_hyper6_q_metal,
     run_scvt_project_xyz_metal,
     run_scvt_project_xyz_pair_metal,
     run_scvt_reconstruct_xyz_metal,
@@ -5420,11 +5421,29 @@ def dispatch_scvt_agrid_biharm_metal(
     u0_xyz: torch.Tensor,
     dx2: float,
     c4_u: float,
+    c6_u: float = 0.0,
 ) -> torch.Tensor:
     lib = _get_gpu_lib(u0_xyz.device)
     assert lib is not None
     mc = _get_scvt_mesh_cache(mesh)
-    return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u)
+    return run_scvt_agrid_biharm_metal(lib, mesh, mc, u0_xyz, dx2, c4_u, c6_u=c6_u)
+
+
+def dispatch_scvt_monotone_hyper6_q_metal(
+    mesh: Any,
+    q: torch.Tensor,
+    m: torch.Tensor,
+    dx2: float,
+    dt: float,
+    c6_q_nd: float,
+    in_place: bool = True,
+) -> torch.Tensor:
+    lib = _get_gpu_lib(q.device)
+    assert lib is not None
+    mc = _get_scvt_mesh_cache(mesh)
+    l1 = float(dx2) * run_scvt_scalar_lap_metal(lib, mesh, q)
+    l2 = float(dx2) * run_scvt_scalar_lap_metal(lib, mesh, l1)
+    return run_scvt_monotone_hyper6_q_metal(lib, mesh, mc, q, l1, l2, m, dx2, dt, c6_q_nd, in_place=in_place)
 
 
 def dispatch_meso_mol_diff_xyz_metal(mesh: Any, **kwargs: Any) -> torch.Tensor:

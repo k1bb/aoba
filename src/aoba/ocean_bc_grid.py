@@ -72,7 +72,7 @@ VALID_OCEAN_GRID_MODES: tuple[str, ...] = ("c", "b", "bc")
 GAMMA_ROT_BC: float = 0.04
 GAMMA_DIV_BC: float = 0.06
 ALPHA_RC_BGRID: float = 0.25
-ALPHA_NULL_BC: float = 0.02
+ALPHA_NULL_BC: float = 0.04
 OGCM_U_VERT_MAX: float = 3.0
 
 
@@ -785,16 +785,25 @@ def couple_ogcm_bc_helmholtz(
     u_cand_v = u_v_star + du_v_div
     u_cand_e = project_vert_xyz_to_edges(mesh, u_cand_v, wet_ef)
     u_cand_rec = reconstruct_vert_xyz_from_edges(mesh, u_cand_e, wet_ef)
+    n_wet = bcs["n_wet"]
+    is_int = (n_wet > 2.5).unsqueeze(0)
+    is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
+    # 4th-order dual-vertex ker(P_v) nullspace filter: (I - R_v P_v)^2 on interior vertices only
+    n1_v = torch.where(
+        is_int,
+        project_vert_tangent_xyz(mesh, u_cand_v - u_cand_rec, wet_ef),
+        torch.zeros_like(u_cand_v),
+    )
+    n1_e = project_vert_xyz_to_edges(mesh, n1_v, wet_ef)
+    n1_rec = reconstruct_vert_xyz_from_edges(mesh, n1_e, wet_ef)
+    n2_v = n1_v - n1_rec
     u_int_v = project_vert_tangent_xyz(
         mesh,
-        u_cand_v - float(ALPHA_NULL_BC) * (u_cand_v - u_cand_rec),
+        u_cand_v - float(ALPHA_NULL_BC) * n2_v,
         wet_ef,
     )
     u_c_rec = reconstruct_vert_xyz_from_edges(mesh, u_c_out, wet_ef)
 
-    n_wet = bcs["n_wet"]
-    is_int = (n_wet > 2.5).unsqueeze(0)
-    is_coast = ((n_wet > 0.5) & (n_wet <= 2.5)).unsqueeze(0)
     u_v_raw = torch.where(is_int, u_int_v, torch.where(is_coast, u_c_rec, torch.zeros_like(u_int_v)))
     return u_c_out, _clamp_vert_speed(u_v_raw)
 
