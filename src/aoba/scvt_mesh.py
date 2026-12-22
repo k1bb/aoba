@@ -118,7 +118,15 @@ class SCVTMesh:
                     fields[name] = val.to(device=dev)
             else:
                 fields[name] = val
-        return SCVTMesh(**fields)
+        out = SCVTMesh(**fields)
+        for attr in ("is_planar", "planar_nx", "planar_ny", "planar_dx_m", "_dc_edge_min_m", "_dc_edge_mean_m", "_planet_radius_m", "_agrid_basis_cpu64"):
+            if hasattr(self, attr):
+                setattr(out, attr, getattr(self, attr))
+        for tattr in ("planar_x_m", "planar_y_m", "planar_hex_verts_m", "planar_outer_hex_m"):
+            if hasattr(self, tattr):
+                tv = getattr(self, tattr)
+                setattr(out, tattr, tv.to(device=dev, dtype=dtype) if isinstance(tv, torch.Tensor) else tv)
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -1056,6 +1064,324 @@ def build_scvt_mesh(
     )
     mesh_out._dc_edge_min_m = float(topo["dc_edge"].min())
     mesh_out._dc_edge_mean_m = float(topo["dc_edge"].mean())
+    return mesh_out
+
+
+def resolve_planar_hex_dx(
+    glevel: int,
+    planar_dx: float = 0.0,
+    earth_radius: float = C.EARTH_RADIUS,
+) -> float:
+    """Return regular-hexagon center-to-center spacing [m] matching global SCVT `glevel` cell area."""
+    if float(planar_dx) > 0.0:
+        return float(planar_dx)
+    n_glob = 10 * (4 ** max(int(glevel), 0)) + 2
+    area_glob = 4.0 * math.pi * (float(earth_radius) ** 2) / float(n_glob)
+    return math.sqrt(2.0 * area_glob / math.sqrt(3.0))
+
+
+def build_planar_diamond_scvt_mesh(
+    nx: int = 32,
+    ny: int = 32,
+    dx_m: float = 0.0,
+    glevel: int = 6,
+    lat_deg: float = 0.0,
+    surface_mode: str = "ocean",
+    omega: float = C.OMEGA_EARTH,
+    device: torch.device | str = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> SCVTMesh:
+    """Build a doubly-periodic planar diamond of regular hexagons (`plane-NICAM` Wigner-Seitz geometry).
+
+    A 60°/120° diamond of `nx × ny` hexagonal Voronoi cells with doubly-periodic boundaries is
+    topologically identical to a Wigner-Seitz regular hexagon when `nx == ny`. Produces exact
+    degree-6 Voronoi C-grid connectivity, Ringler et al. (2010, Eq. 23) skew-symmetric TRiSK
+    weights, and pre-cached flat 2D tangent-basis operators (`_agrid_basis_cpu64`) for `'c'`,
+    `'a'`, and `'ac'` dynamical cores.
+    """
+    nx_i = int(nx)
+    ny_i = int(ny)
+    if nx_i < 4 or ny_i < 4:
+        raise ValueError(f"Planar diamond mesh requires nx >= 4 and ny >= 4, got ({nx_i}, {ny_i})")
+
+    dx = resolve_planar_hex_dx(glevel, dx_m, earth_radius=C.EARTH_RADIUS)
+    rt3 = math.sqrt(3.0)
+    dv = dx / rt3
+    area_c_val = 0.5 * rt3 * dx * dx
+    area_v_val = 0.25 * rt3 * dx * dx
+    area_e_val = 0.5 * dx * dv
+
+    n_cells = nx_i * ny_i
+    n_edges = 3 * n_cells
+    n_verts = 2 * n_cells
+
+    ii, jj = np.meshgrid(np.arange(nx_i, dtype=np.int64), np.arange(ny_i, dtype=np.int64), indexing="xy")
+    ii = ii.ravel()
+    jj = jj.ravel()
+
+    def _cid(i: np.ndarray, j: np.ndarray) -> np.ndarray:
+        return (j % ny_i) * nx_i + (i % nx_i)
+
+    def _vup(i: np.ndarray, j: np.ndarray) -> np.ndarray:
+        return 2 * _cid(i, j)
+
+    def _vdn(i: np.ndarray, j: np.ndarray) -> np.ndarray:
+        return 2 * _cid(i, j) + 1
+
+    c_self = _cid(ii, jj)
+    # 3 edge types per cell: 0 (0 deg), 1 (60 deg), 2 (120 deg)
+    e0_id = c_self
+    e1_id = n_cells + c_self
+    e2_id = 2 * n_cells + c_self
+
+    c0 = np.concatenate([c_self, c_self, c_self])
+    c1 = np.concatenate([_cid(ii + 1, jj), _cid(ii, jj + 1), _cid(ii - 1, jj + 1)])
+    v0 = np.concatenate([_vdn(ii, jj - 1), _vup(ii, jj), _vdn(ii - 1, jj)])
+    v1 = np.concatenate([_vup(ii, jj), _vdn(ii - 1, jj), _vup(ii - 1, jj)])
+    east_normal = np.concatenate([
+        np.ones(n_cells, dtype=np.float64),
+        np.full(n_cells, 0.5, dtype=np.float64),
+        np.full(n_cells, -0.5, dtype=np.float64),
+    ])
+    north_normal = np.concatenate([
+        np.zeros(n_cells, dtype=np.float64),
+        np.full(n_cells, 0.5 * rt3, dtype=np.float64),
+        np.full(n_cells, 0.5 * rt3, dtype=np.float64),
+    ])
+
+    cells_on_edge = np.column_stack([c0, c1])
+    verts_on_edge = np.column_stack([v0, v1])
+
+    # Exact CCW edge ring around every regular hexagon: 0, 60, 120, 180, 240, 300 deg
+    edges_on_cell = np.column_stack([
+        e0_id,
+        e1_id,
+        e2_id,
+        _cid(ii - 1, jj),
+        n_cells + _cid(ii, jj - 1),
+        2 * n_cells + _cid(ii + 1, jj - 1),
+    ])
+    edge_sign_on_cell = np.tile(np.array([1.0, 1.0, 1.0, -1.0, -1.0, -1.0], dtype=np.float64), (n_cells, 1))
+    n_edges_on_cell = np.full(n_cells, 6, dtype=np.int64)
+
+    # Exact CCW curl incidence around dual triangles
+    edges_on_vert = np.empty((n_verts, 3), dtype=np.int64)
+    edge_sign_on_vert = np.empty((n_verts, 3), dtype=np.float64)
+    edges_on_vert[0::2, 0] = e0_id
+    edges_on_vert[0::2, 1] = 2 * n_cells + _cid(ii + 1, jj)
+    edges_on_vert[0::2, 2] = e1_id
+    edge_sign_on_vert[0::2, 0] = 1.0
+    edge_sign_on_vert[0::2, 1] = 1.0
+    edge_sign_on_vert[0::2, 2] = -1.0
+
+    edges_on_vert[1::2, 0] = n_cells + _cid(ii + 1, jj)
+    edges_on_vert[1::2, 1] = _cid(ii, jj + 1)
+    edges_on_vert[1::2, 2] = 2 * n_cells + _cid(ii + 1, jj)
+    edge_sign_on_vert[1::2, 0] = 1.0
+    edge_sign_on_vert[1::2, 1] = -1.0
+    edge_sign_on_vert[1::2, 2] = -1.0
+
+    # Exact Ringler et al. (2010, Eq. 23) skew-symmetric TRiSK weights on uniform regular hexagons
+    dc_edge = np.full(n_edges, dx, dtype=np.float64)
+    dv_edge = np.full(n_edges, dv, dtype=np.float64)
+    area_edge = np.full(n_edges, area_e_val, dtype=np.float64)
+    area_cell = np.full(n_cells, area_c_val, dtype=np.float64)
+    area_vert = np.full(n_verts, area_v_val, dtype=np.float64)
+
+    # Edge local slot inside c0 and c1
+    pos_in_c0 = np.concatenate([
+        np.zeros(n_cells, dtype=np.int64),
+        np.ones(n_cells, dtype=np.int64),
+        np.full(n_cells, 2, dtype=np.int64),
+    ])
+    pos_in_c1 = np.concatenate([
+        np.full(n_cells, 3, dtype=np.int64),
+        np.full(n_cells, 4, dtype=np.int64),
+        np.full(n_cells, 5, dtype=np.int64),
+    ])
+    trisk_edges = np.zeros((n_edges, 10), dtype=np.int64)
+    trisk_weights = np.zeros((n_edges, 10), dtype=np.float64)
+    slot_cur = np.zeros(n_edges, dtype=np.int64)
+    ratio_dv_dc = dv / dx
+    for c_arr, pos_arr, sgn_e_val in ((c0, pos_in_c0, 1.0), (c1, pos_in_c1, -1.0)):
+        running_t = np.full(n_edges, 0.5, dtype=np.float64)
+        for step in range(1, 6):
+            running_t = running_t - (1.0 / 6.0)
+            curr_k = (pos_arr + step) % 6
+            ep = edges_on_cell[c_arr, curr_k]
+            sgn_ep = edge_sign_on_cell[c_arr, curr_k]
+            w_raw = sgn_e_val * sgn_ep * running_t * ratio_dv_dc
+            trisk_edges[np.arange(n_edges), slot_cur] = ep
+            trisk_weights[np.arange(n_edges), slot_cur] = w_raw
+            slot_cur += 1
+
+    # Symmetrize pair weights strictly (machine precision skew-symmetry)
+    e_arange = np.arange(n_edges, dtype=np.int64)
+    e1_f = np.repeat(e_arange, 10)
+    s1_f = np.tile(np.arange(10, dtype=np.int64), n_edges)
+    e2_f = trisk_edges.ravel()
+    w1_f = trisk_weights.ravel()
+    key_fwd = e1_f * n_edges + e2_f
+    ord_f = np.argsort(key_fwd)
+    keys_sorted = key_fwd[ord_f]
+    upper = np.flatnonzero(e1_f < e2_f)
+    if upper.size > 0 and keys_sorted.size > 0:
+        key_rev_u = e2_f[upper] * n_edges + e1_f[upper]
+        pos_u = np.minimum(np.searchsorted(keys_sorted, key_rev_u), keys_sorted.size - 1)
+        hit = keys_sorted[pos_u] == key_rev_u
+        matched = upper[hit]
+        peer = ord_f[pos_u[hit]]
+        anti = 0.5 * (w1_f[matched] - w1_f[peer])
+        trisk_weights[e1_f[matched], s1_f[matched]] = anti
+        trisk_weights[e2_f[matched], s1_f[peer]] = -anti
+
+    # Wigner-Seitz minimum-image mapping from diamond (i, j) onto a regular hexagon centered at (0, 0)
+    e1_vec = np.array([dx, 0.0], dtype=np.float64)
+    e2_vec = np.array([0.5 * dx, 0.5 * rt3 * dx], dtype=np.float64)
+    L1 = nx_i * e1_vec
+    L2 = ny_i * e2_vec
+    di = (ii - (nx_i // 2)).astype(np.float64)
+    dj = (jj - (ny_i // 2)).astype(np.float64)
+    x_raw = di * e1_vec[0] + dj * e2_vec[0]
+    y_raw = di * e1_vec[1] + dj * e2_vec[1]
+    best_x = x_raw.copy()
+    best_y = y_raw.copy()
+    best_r2 = np.full(n_cells, np.inf, dtype=np.float64)
+    for m1 in (-2, -1, 0, 1, 2):
+        for m2 in (-2, -1, 0, 1, 2):
+            xc = x_raw + m1 * L1[0] + m2 * L2[0]
+            yc = y_raw + m1 * L1[1] + m2 * L2[1]
+            # Tiny deterministic irrational tie-breaker maps boundary pairs bijectively into the Wigner-Seitz hexagon
+            r2 = xc * xc + yc * yc + 1.0e-9 * dx * (xc * 0.6180339887 + yc * 0.7861513778)
+            better = r2 < best_r2
+            best_r2 = np.where(better, r2, best_r2)
+            best_x = np.where(better, xc, best_x)
+            best_y = np.where(better, yc, best_y)
+
+    ang_hex = np.deg2rad(np.array([30.0, 90.0, 150.0, 210.0, 270.0, 330.0], dtype=np.float64))
+    hex_dx = dv * np.cos(ang_hex)
+    hex_dy = dv * np.sin(ang_hex)
+    hex_verts = np.stack([best_x[:, None] + hex_dx[None, :], best_y[:, None] + hex_dy[None, :]], axis=-1)
+    r_outer = min(nx_i, ny_i) * dx / rt3
+    outer_hex = np.column_stack([r_outer * np.cos(ang_hex), r_outer * np.sin(ang_hex)])
+
+    lat_rad_val = math.radians(float(lat_deg))
+    f_val = 2.0 * float(omega) * math.sin(lat_rad_val)
+    # Surface mode: 0=ocean, 1=land, 2=icesheet
+    sm = str(surface_mode or "ocean").strip().lower()
+    if sm == "land":
+        surf_type_np = np.ones(n_cells, dtype=np.int64)
+        ocn_frac_np = np.zeros(n_cells, dtype=np.float64)
+    elif sm == "island":
+        r_dist = np.hypot(best_x, best_y)
+        is_land = r_dist <= (0.25 * r_outer)
+        surf_type_np = is_land.astype(np.int64)
+        ocn_frac_np = (~is_land).astype(np.float64)
+    else:
+        surf_type_np = np.zeros(n_cells, dtype=np.int64)
+        ocn_frac_np = np.ones(n_cells, dtype=np.float64)
+
+    dev = torch.device(device)
+    _tf = lambda a: torch.tensor(a, device=dev, dtype=dtype)
+    _ti = lambda a: torch.tensor(a, device=dev, dtype=torch.int64)
+
+    lon_cell_np = (best_x / (C.EARTH_RADIUS * max(math.cos(lat_rad_val), 0.1)))
+    lat_cell_np = np.full(n_cells, lat_rad_val, dtype=np.float64)
+    lat_edge_np = np.full(n_edges, lat_rad_val, dtype=np.float64)
+    lon_edge_np = np.zeros(n_edges, dtype=np.float64)
+    xyz_cell_np = np.column_stack([
+        np.cos(lat_cell_np) * np.cos(lon_cell_np),
+        np.cos(lat_cell_np) * np.sin(lon_cell_np),
+        np.sin(lat_cell_np),
+    ])
+
+    z_zeros_c = np.zeros(n_cells, dtype=np.float64)
+    mesh_out = SCVTMesh(
+        glevel=int(glevel),
+        n_cells=n_cells,
+        n_edges=n_edges,
+        n_verts=n_verts,
+        lat_cell=_tf(lat_cell_np),
+        lon_cell=_tf(lon_cell_np),
+        xyz_cell=_tf(xyz_cell_np),
+        area_cell=_tf(area_cell),
+        f_cell=torch.full((n_cells,), f_val, device=dev, dtype=dtype),
+        lat_edge=_tf(lat_edge_np),
+        lon_edge=_tf(lon_edge_np),
+        f_edge=torch.full((n_edges,), f_val, device=dev, dtype=dtype),
+        dc_edge=_tf(dc_edge),
+        dv_edge=_tf(dv_edge),
+        area_edge=_tf(area_edge),
+        cells_on_edge=_ti(cells_on_edge),
+        verts_on_edge=_ti(verts_on_edge),
+        east_normal_edge=_tf(east_normal),
+        north_normal_edge=_tf(north_normal),
+        edges_on_cell=_ti(edges_on_cell),
+        edge_sign_on_cell=_tf(edge_sign_on_cell),
+        n_edges_on_cell=_ti(n_edges_on_cell),
+        area_vert=_tf(area_vert),
+        f_vert=torch.full((n_verts,), f_val, device=dev, dtype=dtype),
+        edges_on_vert=_ti(edges_on_vert),
+        edge_sign_on_vert=_tf(edge_sign_on_vert),
+        trisk_edges=_ti(trisk_edges),
+        trisk_weights=_tf(trisk_weights),
+        surf_type=_ti(surf_type_np),
+        ocean_frac=_tf(ocn_frac_np),
+        icesheet_frac=_tf(z_zeros_c),
+        z_topo=_tf(z_zeros_c),
+        z_topo_smooth=_tf(z_zeros_c),
+        sigma_topo=_tf(z_zeros_c),
+        slope_topo=_tf(z_zeros_c),
+        aniso_topo=_tf(z_zeros_c),
+        angle_topo=_tf(z_zeros_c),
+        coastal_ocean_idx=_ti(np.zeros(n_cells, dtype=np.int64)),
+        z_bed=_tf(np.where(ocn_frac_np > 0.5, -4000.0, 0.0)),
+        h_ice_init=_tf(z_zeros_c),
+        z_min_land=_tf(z_zeros_c),
+        lake_basin_frac_bed=_tf(z_zeros_c),
+        lake_basin_vol_bed=_tf(z_zeros_c),
+    )
+
+    # Pre-cache exact flat-plane 2D tangent basis so 'a' and 'ac' modes operate on Cartesian (x, y, z)
+    e_east_c64 = torch.zeros((3, n_cells), dtype=torch.float64)
+    e_east_c64[0] = 1.0
+    e_north_c64 = torch.zeros((3, n_cells), dtype=torch.float64)
+    e_north_c64[1] = 1.0
+    r_c64 = torch.zeros((3, n_cells), dtype=torch.float64)
+    r_c64[2] = 1.0
+    n_xyz_e64 = torch.zeros((3, n_edges), dtype=torch.float64)
+    n_xyz_e64[0] = torch.tensor(east_normal, dtype=torch.float64)
+    n_xyz_e64[1] = torch.tensor(north_normal, dtype=torch.float64)
+
+    idx_t64 = torch.tensor(edges_on_cell, dtype=torch.int64)
+    w_raw = torch.full((n_cells, 6), area_e_val / area_c_val, dtype=torch.float64)
+    alpha = n_xyz_e64[0, idx_t64]
+    beta = n_xyz_e64[1, idx_t64]
+    m11 = (w_raw * alpha * alpha).sum(dim=-1)
+    m12 = (w_raw * alpha * beta).sum(dim=-1)
+    m22 = (w_raw * beta * beta).sum(dim=-1)
+    det = torch.clamp(m11 * m22 - m12 * m12, min=1.0e-15)
+    inv11 = (m22 / det).unsqueeze(-1)
+    inv12 = (-m12 / det).unsqueeze(-1)
+    inv22 = (m11 / det).unsqueeze(-1)
+    c_east = w_raw * (inv11 * alpha + inv12 * beta)
+    c_north = w_raw * (inv12 * alpha + inv22 * beta)
+    recon_w_xyz64 = torch.zeros((3, n_cells, 6), dtype=torch.float64)
+    recon_w_xyz64[0] = c_east
+    recon_w_xyz64[1] = c_north
+    mesh_out._agrid_basis_cpu64 = ((n_cells, n_edges), e_east_c64, e_north_c64, r_c64, n_xyz_e64, recon_w_xyz64)
+
+    mesh_out.is_planar = True
+    mesh_out.planar_nx = nx_i
+    mesh_out.planar_ny = ny_i
+    mesh_out.planar_dx_m = float(dx)
+    mesh_out.planar_x_m = _tf(best_x)
+    mesh_out.planar_y_m = _tf(best_y)
+    mesh_out.planar_hex_verts_m = _tf(hex_verts)
+    mesh_out.planar_outer_hex_m = _tf(outer_hex)
+    mesh_out._dc_edge_min_m = float(dx)
+    mesh_out._dc_edge_mean_m = float(dx)
+    mesh_out._planet_radius_m = float(C.EARTH_RADIUS)
     return mesh_out
 
 

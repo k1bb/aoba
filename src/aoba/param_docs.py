@@ -10,6 +10,34 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "ja": "正二十面体 SCVT 球面格子の再帰分割レベル (0〜6)。N_cells = 10×4^g + 2（G3:642, G4:2562, G5:10242セル）。",
         "en": "Icosahedral SCVT horizontal recursion level (0–6). N_cells = 10×4^g + 2 (G3=642, G4=2562, G5=10242 cells).",
     },
+    "domain_mode": {
+        "ja": "水平領域モード: 'global' (既定: 全球正二十面体 SCVT 球面) / 'planar_hex' (SP-RM / plane-AOBA: ひし形二重周期を正六角形 Wigner-Seitz 領域に写像した平面ボロノイ格子)。",
+        "en": "Horizontal domain geometry: 'global' (default icosahedral SCVT sphere) or 'planar_hex' (SP-RM / plane-AOBA doubly-periodic diamond folded into a Wigner-Seitz regular hexagon).",
+    },
+    "planar_nx": {
+        "ja": "domain_mode='planar_hex' 時の x 軸方向六角形セル数 [-]（既定 32）。planar_nx == planar_ny で等方正六角形領域となる。",
+        "en": "Number of hexagonal Voronoi cells along the first diamond axis when domain_mode='planar_hex' (default 32; equal to planar_ny gives an isotropic regular hexagon).",
+    },
+    "planar_ny": {
+        "ja": "domain_mode='planar_hex' 時の y 軸方向六角形セル数 [-]（既定 32）。N_cells = planar_nx × planar_ny。",
+        "en": "Number of hexagonal Voronoi cells along the second diamond axis when domain_mode='planar_hex' (default 32; N_cells = planar_nx * planar_ny).",
+    },
+    "planar_dx": {
+        "ja": "domain_mode='planar_hex' 時の六角形中心間距離 Δx_host [m]。0.0（既定）で glevel 相当の球面 SCVT 平均セル面積から自動算出（glevel=6 時は約 119,910 m）。",
+        "en": "Hexagon center-to-center spacing dx_host [m] when domain_mode='planar_hex'. When 0.0 (default), automatically matched to the global SCVT cell area of glevel (~119,910 m at glevel=6).",
+    },
+    "planar_lat_deg": {
+        "ja": "domain_mode='planar_hex' 時の f 平面緯度 [deg]（既定 0.0°: 赤道無コリオリ RCEMIP 条件）。",
+        "en": "Constant f-plane latitude [deg] when domain_mode='planar_hex' (default 0.0 deg = non-rotating equatorial RCEMIP).",
+    },
+    "planar_surface": {
+        "ja": "domain_mode='planar_hex' 時の地表面構成: 'ocean' (全面海洋) / 'land' (全面植生陸地) / 'island' (中央に円形島を配置した海陸混在)。",
+        "en": "Surface configuration when domain_mode='planar_hex': 'ocean' (uniform ocean), 'land' (uniform vegetated land), or 'island' (circular central island).",
+    },
+    "planar_sst_k": {
+        "ja": "domain_mode='planar_hex' または ocean_mode='fixed_sst' 時の初期・固定海面水温 [K]（既定 300.0 K）。",
+        "en": "Initial and prescribed uniform sea-surface temperature [K] for domain_mode='planar_hex' or ocean_mode='fixed_sst' (default 300.0 K).",
+    },
     "atmos_grid_mode": {
         "ja": "大気ホスト水平速度の配置モード: 'ac' (既定: Helmholtz結合 A-C グリッド), 'c' (標準 Voronoi C-grid TRiSK), 'a' (3D接デカルト A-grid + Rhie-Chow)。",
         "en": "Atmospheric host horizontal velocity grid mode: 'ac' (default: Helmholtz-coupled A-C grid), 'c' (Voronoi C-grid TRiSK), or 'a' (3D tangent Cartesian A-grid + Rhie-Chow).",
@@ -175,12 +203,16 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Calendar convention: 'gregorian' (leap years), 'noleap' (365 days/yr), or '360_day' (idealized 12×30 days).",
     },
     "insolation_mode": {
-        "ja": "日射季節モード: seasonal(通常の年周季節変化) / perpetual_date(指定日固定) / annual_mean(年平均固定)。",
-        "en": "Insolation mode: 'seasonal' (full annual cycle), 'perpetual_date' (fixed day), or 'annual_mean'.",
+        "ja": "日射季節モード: seasonal(通常の年周季節変化) / perpetual_date(指定日固定) / annual_mean(年平均固定) / rcemip_constant(RCEMIP定常日射)。",
+        "en": "Insolation mode: 'seasonal' (full annual cycle), 'perpetual_date' (fixed day), 'annual_mean', or 'rcemip_constant' (constant RCEMIP zenith).",
     },
     "fixed_insolation_date": {
         "ja": "insolation_mode='perpetual_date' 時に固定する暦日（YYYY-MM-DD、例: 春分固定なら 2000-03-20）。",
         "en": "Calendar date (YYYY-MM-DD) held fixed when insolation_mode='perpetual_date'.",
+    },
+    "rcemip_cos_zenith": {
+        "ja": "insolation_mode='rcemip_constant' 時に全セルへ一様適用する太陽天頂角余弦 cos θ [-]（既定 0.7426: S_0 = 551.58 W/m² 時に 409.6 W/m²）。",
+        "en": "Uniform cosine of solar zenith angle cos(theta) [-] when insolation_mode='rcemip_constant' (default 0.7426 gives 409.6 W/m^2 at S_0 = 551.58 W/m^2).",
     },
     "diurnal_cycle": {
         "ja": "日周日射サイクルの有効化。false にすると各緯度の日平均太陽天頂角で連続照射する。",
@@ -275,8 +307,8 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
         "en": "Ocean mixed-layer thickness [m] for `ekman_sw` or reference surface thickness scale for `ogcm_3d` (default 10 m).",
     },
     "ocean_mode": {
-        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
-        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
+        "ja": "モデル結合・海洋モード選択: ogcm_3d(大気・3D多層OGCM結合) / ekman_sw(大気・1.5層浅水エクマン結合) / prescribed_sst(AGCM大気単体: 規定SST・海氷境界) / fixed_sst(一様固定SST: RCEMIP/SP-RM用) / ogcm_only(OGCM海洋・海氷・BGC単体: 規定大気外力OMIP型)。",
+        "en": "Ocean / coupling execution mode: 'ogcm_3d' (coupled atmosphere + 3D multi-layer SCVT OGCM), 'ekman_sw' (coupled 1.5-layer Ekman), 'prescribed_sst' (AGCM standalone with prescribed SST/SIC), 'fixed_sst' (uniform fixed SST for RCEMIP/SP-RM), or 'ogcm_only' (standalone 3D OGCM + sea-ice + marine BGC driven by atmospheric boundary forcing).",
     },
     "ocean_grid_mode": {
         "ja": "3D海洋OGCMの水平速度配置モード: 'bc' (既定: Helmholtz結合 B-C グリッド・TRiSKフリー), 'c' (標準 Voronoi C-grid TRiSK), 'b' (双対頂点3D接デカルト B-grid + Rhie-Chow)。",

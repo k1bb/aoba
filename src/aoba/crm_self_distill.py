@@ -2261,6 +2261,7 @@ class CRMSelfDistillState:
     _last_lr: float = 1.5e-3
     ema_net: CRMSelfDistillNet | None = None
     ema_decay: float = 0.988
+    pinned_teacher_ids: torch.Tensor | None = None
     _scvt_adv_cache: dict[tuple[int, int, str], tuple[torch.Tensor, ...]] | None = None
 
 
@@ -2553,6 +2554,7 @@ def _select_hybrid_teacher_indices(
     *,
     allow_sparse_warmup: bool = False,
     cohort_members: list[torch.Tensor] | None = None,
+    pinned_teacher_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Select `(teacher_idx, student_idx)` with optional persistent RCEMIP self-aggregation anchor.
 
@@ -2571,43 +2573,62 @@ def _select_hybrid_teacher_indices(
             return cohort_members[c_id]
         return torch.nonzero(cohort_id == c_id, as_tuple=False).squeeze(-1)
 
+    n_pin = 0
+    pin_ids: torch.Tensor | None = None
+    if pinned_teacher_ids is not None and int(pinned_teacher_ids.numel()) > 0:
+        pin_ids = pinned_teacher_ids.to(device=cohort_id.device, dtype=torch.int64).reshape(-1)
+        if int(pin_ids.numel()) >= n_teach:
+            pin_ids = pin_ids[:n_teach]
+        n_pin = int(pin_ids.numel())
+
+    def _filter_unpinned(idx_t: torch.Tensor) -> torch.Tensor:
+        if pin_ids is None or int(idx_t.numel()) == 0:
+            return idx_t
+        return idx_t[~torch.isin(idx_t, pin_ids)]
+
     n_ood = 0
-    if in_warmup:
+    n_free = max(n_teach - n_pin, 0)
+    if n_free == 0 and pin_ids is not None:
+        base_sel = pin_ids
+    elif in_warmup:
         # Fast stratified global sweep during sparse warmup while preserving persistent anchor slots
         dwell_w = max(warmup_steps // 4, 1)
-        if dwell_steps >= 48 and stride >= 3 and n_teach >= 8:
-            anchor_all = _coh(0)
-            n_anchor = min(int(anchor_all.numel()), max(n_teach // 2, 1))
+        if dwell_steps >= 48 and stride >= 3 and n_free >= 8:
+            anchor_all = _filter_unpinned(_coh(0))
+            n_anchor = min(int(anchor_all.numel()), max(n_free // 2, 1))
             anchor_sel = anchor_all[:n_anchor]
             rot_cohort = 1 + ((steps_seen // dwell_w) % (stride - 1))
-            rot_all = _coh(rot_cohort)
-            n_rot_keep = min(int(rot_all.numel()), max(n_teach - n_anchor, 0))
-            base_sel = torch.cat([anchor_sel, rot_all[:n_rot_keep]], dim=0) if n_rot_keep > 0 else anchor_sel
+            rot_all = _filter_unpinned(_coh(rot_cohort))
+            n_rot_keep = min(int(rot_all.numel()), max(n_free - n_anchor, 0))
+            dyn_sel = torch.cat([anchor_sel, rot_all[:n_rot_keep]], dim=0) if n_rot_keep > 0 else anchor_sel
         else:
             active_cohort = (steps_seen // dwell_w) % stride
-            rot_idx = _coh(active_cohort)
-            base_sel = rot_idx[:min(int(rot_idx.numel()), n_teach)]
-    elif dwell_steps >= 48 and stride >= 3 and n_teach >= 8:
+            rot_idx = _filter_unpinned(_coh(active_cohort))
+            dyn_sel = rot_idx[:min(int(rot_idx.numel()), n_free)]
+        base_sel = torch.cat([pin_ids, dyn_sel], dim=0) if (pin_ids is not None and int(dyn_sel.numel()) > 0) else (pin_ids if pin_ids is not None else dyn_sel)
+    elif dwell_steps >= 48 and stride >= 3 and n_free >= 8:
         # Slowly rotating multi-day anchor backbone (8 * dwell_steps >= 480 steps = 4 days at dt=720 s)
         # preserves multi-day convective self-aggregation memory while rotating uniformly across all
         # cohorts so zero ocean/land/sea-ice cells ever suffer permanent surface-flux imprinting.
         dwell_anchor = max(8 * dwell_steps, 480)
         post_steps = steps_seen - warmup_steps
         anchor_cohort = (post_steps // dwell_anchor) % stride
-        anchor_all = _coh(anchor_cohort)
-        n_anchor = min(int(anchor_all.numel()), max(n_teach // 2, 1))
+        anchor_all = _filter_unpinned(_coh(anchor_cohort))
+        n_anchor = min(int(anchor_all.numel()), max(n_free // 2, 1))
         anchor_sel = anchor_all[:n_anchor]
 
         rot_offset = 1 + ((post_steps // dwell_steps) % (stride - 1))
         rot_cohort = (anchor_cohort + rot_offset) % stride
-        rot_all = _coh(rot_cohort)
-        n_rot_keep = min(int(rot_all.numel()), max(n_teach - n_anchor - n_ood, 0))
-        base_sel = torch.cat([anchor_sel, rot_all[:n_rot_keep]], dim=0) if n_rot_keep > 0 else anchor_sel
+        rot_all = _filter_unpinned(_coh(rot_cohort))
+        n_rot_keep = min(int(rot_all.numel()), max(n_free - n_anchor - n_ood, 0))
+        dyn_sel = torch.cat([anchor_sel, rot_all[:n_rot_keep]], dim=0) if n_rot_keep > 0 else anchor_sel
+        base_sel = torch.cat([pin_ids, dyn_sel], dim=0) if (pin_ids is not None and int(dyn_sel.numel()) > 0) else (pin_ids if pin_ids is not None else dyn_sel)
     else:
         active_cohort = ((steps_seen - warmup_steps) // dwell_steps) % stride
-        rot_idx = _coh(active_cohort)
-        n_rot_keep = min(int(rot_idx.numel()), max(n_teach - n_ood, 1))
-        base_sel = rot_idx[:n_rot_keep]
+        rot_idx = _filter_unpinned(_coh(active_cohort))
+        n_rot_keep = min(int(rot_idx.numel()), max(n_free - n_ood, 1 if n_pin == 0 else 0))
+        dyn_sel = rot_idx[:n_rot_keep]
+        base_sel = torch.cat([pin_ids, dyn_sel], dim=0) if (pin_ids is not None and int(dyn_sel.numel()) > 0) else (pin_ids if pin_ids is not None else dyn_sel)
 
     n_rem = n_teach - int(base_sel.numel())
     if n_rem > 0:
@@ -2643,12 +2664,14 @@ def select_teacher_indices(
     in_warmup = state.steps_seen < state.warmup_steps
     if in_warmup and not allow_sparse_warmup:
         return None
+    pin_t = getattr(state, "pinned_teacher_ids", None)
+    pin_key = (int(pin_t.data_ptr()), int(pin_t.numel())) if pin_t is not None else None
     if in_warmup:
         dwell_w = max(state.warmup_steps // 4, 1)
-        bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup)
+        bucket = ("w", state.steps_seen // dwell_w, allow_sparse_warmup, pin_key)
     else:
         coh_bucket = (state.steps_seen - state.warmup_steps) // state.dwell_steps
-        bucket = ("s", coh_bucket, allow_sparse_warmup)
+        bucket = ("s", coh_bucket, allow_sparse_warmup, pin_key)
     cached = getattr(state, "_sel_cache", None)
     if cached is not None and cached[0] == bucket:
         return cached[1]
@@ -2658,6 +2681,7 @@ def select_teacher_indices(
         state.n_cells, state.stride, state.steps_seen, state.warmup_steps, state.dwell_steps,
         allow_sparse_warmup=allow_sparse_warmup,
         cohort_members=members,
+        pinned_teacher_ids=pin_t,
     )
     if res is not None:
         n_t_sel = int(res[0].numel())

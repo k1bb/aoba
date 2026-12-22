@@ -6,6 +6,13 @@
 # --- Horizontal, Vertical & Subgrid CRM Mesh Settings ---
 [grid]
 glevel = 6
+domain_mode = "global"
+planar_nx = 32
+planar_ny = 32
+planar_dx = 0.0
+planar_lat_deg = 0.0
+planar_surface = "ocean"
+planar_sst_k = 300.0
 atmos_grid_mode = "ac"
 nz = 64
 z_top = 90000.0
@@ -55,6 +62,7 @@ start_date = "1850-01-01"
 calendar_type = "gregorian"
 insolation_mode = "seasonal"
 fixed_insolation_date = "2000-03-20"
+rcemip_cos_zenith = 0.7426
 diurnal_cycle = true
 use_earth2014 = true
 earth2014_dir = "data/boundary/earth2014_5min"

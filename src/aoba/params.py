@@ -377,7 +377,8 @@ _MODULE_PARAM_MAP: dict[str, dict[str, tuple[Any, str]]] = {
 
 # Exact section keys mapping to `AOBAConfig` and `OutputConfig`
 _GRID_KEYS: tuple[str, ...] = (
-    "glevel", "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
+    "glevel", "domain_mode", "planar_nx", "planar_ny", "planar_dx", "planar_lat_deg", "planar_surface", "planar_sst_k",
+    "atmos_grid_mode", "nz", "z_top", "dz_min", "z_sponge_base", "tau_sponge_min", "terrain_scale_exp",
     "crm_nx", "crm_ny", "crm_dx", "dt_host", "n_host_dyn_substeps", "n_crm_dyn_substeps",
     "rad_stride", "enable_fp16_fast_dynamics", "chem_fct_stride", "crm_col_chunk", "rad_col_chunk",
 )
@@ -386,7 +387,7 @@ _FORCING_KEYS: tuple[str, ...] = (
     "ch4_ppmv", "n2o_ppmv", "cfc12eq_ppbv", "ghg_mode", "ghg_scenario", "ghg_csv_path", "rad_scheme", "enable_rad_3d_tica",
     "o3_mode", "o3_file_path", "o3_lw_coupling", "o3_ecl_ppbv", "enable_strat_ch4_h2o", "enable_oro_gwd", "enable_nonoro_gwd",
     "solar_constant", "omega", "obliquity_deg", "eccentricity", "perihelion_deg",
-    "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "diurnal_cycle",
+    "start_date", "calendar_type", "insolation_mode", "fixed_insolation_date", "rcemip_cos_zenith", "diurnal_cycle",
     "use_earth2014", "earth2014_dir", "earth2014_stride", "use_soil_texture", "soil_texture_dir", "enable_superparam", "crm_sfc_tiles",
     "enable_2d_crm_cmt",
     "enable_conv_cmt",

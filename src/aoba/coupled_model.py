@@ -114,6 +114,7 @@ from aoba.scvt_dynamics import (
 )
 from aoba.scvt_mesh import (
     SCVTMesh,
+    build_planar_diamond_scvt_mesh,
     build_scvt_mesh,
     project_cell_vectors_to_edges,
     reconstruct_cell_winds,
@@ -148,6 +149,13 @@ class AOBAConfig:
     """Configuration for a global 1:1 Superparameterized AOBA simulation."""
 
     glevel: int = 6                          # SCVT mesh level (default 6 -> 40962 cells; 5 -> 10242; 4 -> 2562)
+    domain_mode: str = "global"              # "global" (icosahedral SCVT sphere) or "planar_hex" (SP-RM / plane-AOBA doubly-periodic regular hexagon)
+    planar_nx: int = 32                      # Hexagonal cell count along axis 1 when domain_mode="planar_hex"
+    planar_ny: int = 32                      # Hexagonal cell count along axis 2 when domain_mode="planar_hex"
+    planar_dx: float = 0.0                   # Hexagon spacing [m] when domain_mode="planar_hex" (<=0: auto-matched to glevel mean cell area)
+    planar_lat_deg: float = 0.0              # Constant f-plane latitude [deg] when domain_mode="planar_hex"
+    planar_surface: str = "ocean"            # Surface layout for domain_mode="planar_hex": "ocean", "land", or "island"
+    planar_sst_k: float = 300.0              # Initial / fixed uniform SST [K] for planar_hex or ocean_mode="fixed_sst"
     atmos_grid_mode: str = "ac"              # Host horizontal velocity staggering: "ac" (Helmholtz-coupled A-C grid, default), "c" (Voronoi C-grid), or "a" (3D Cartesian A-grid)
     nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
     z_top: float = 90000.0                   # Model top height [m] (~0.002 hPa mesopause; 48000 m for stratopause mode)
@@ -279,8 +287,9 @@ class AOBAConfig:
     perihelion_deg: float = 280.33           # Longitude of perihelion [deg] (1850 piControl)
     start_date: str = "1850-01-01"           # Calendar start date (YYYY-MM-DD; CMIP7 1850 piControl)
     calendar_type: str = "gregorian"         # "gregorian" (leap years), "noleap" (365d), or "360_day"
-    insolation_mode: str = "seasonal"        # "seasonal" or "perpetual_date"
+    insolation_mode: str = "seasonal"        # "seasonal", "perpetual_date", "annual_mean", or "rcemip_constant"
     fixed_insolation_date: str = "2000-03-20"  # Fixed orbital date for perpetual insolation experiments
+    rcemip_cos_zenith: float = 0.7426        # Uniform cos(zenith) when insolation_mode="rcemip_constant"
     diurnal_cycle: bool = True               # True: diurnal solar cycle; False: daily-mean insolation
     use_earth2014: bool = True
     earth2014_dir: str = "data/boundary/earth2014_5min"
@@ -1698,17 +1707,31 @@ def init_aoba_model(
         clear_cuda_graph_cache(dev.index)
     resolve_runtime_chunks(cfg, device=dev)
 
-    mesh = build_scvt_mesh(
-        glevel=cfg.glevel,
-        n_lloyd_iter=_default_lloyd_iters(cfg.glevel),
-        use_earth2014=cfg.use_earth2014,
-        earth2014_dir=cfg.earth2014_dir,
-        earth2014_stride=cfg.earth2014_stride,
-        omega=cfg.omega,
-        device=dev,
-        dtype=dtype,
-        planet_preset=cfg.planet_preset,
-    )
+    is_planar = str(getattr(cfg, "domain_mode", "global")).strip().lower() == "planar_hex"
+    if is_planar:
+        mesh = build_planar_diamond_scvt_mesh(
+            nx=int(getattr(cfg, "planar_nx", 32)),
+            ny=int(getattr(cfg, "planar_ny", 32)),
+            dx_m=float(getattr(cfg, "planar_dx", 0.0)),
+            glevel=int(cfg.glevel),
+            lat_deg=float(getattr(cfg, "planar_lat_deg", 0.0)),
+            surface_mode=str(getattr(cfg, "planar_surface", "ocean")),
+            omega=cfg.omega,
+            device=dev,
+            dtype=dtype,
+        )
+    else:
+        mesh = build_scvt_mesh(
+            glevel=cfg.glevel,
+            n_lloyd_iter=_default_lloyd_iters(cfg.glevel),
+            use_earth2014=cfg.use_earth2014,
+            earth2014_dir=cfg.earth2014_dir,
+            earth2014_stride=cfg.earth2014_stride,
+            omega=cfg.omega,
+            device=dev,
+            dtype=dtype,
+            planet_preset=cfg.planet_preset,
+        )
     configure_highres_device_policy(dev, mesh.n_cells, cfg.nz)
     vgrid = build_vertical_grid(
         nz=cfg.nz,
@@ -1723,16 +1746,68 @@ def init_aoba_model(
     cfg.atmos_grid_mode = normalize_atmos_grid_mode(getattr(cfg, "atmos_grid_mode", "ac"))
     cfg.ocean_grid_mode = normalize_ocean_grid_mode(getattr(cfg, "ocean_grid_mode", "bc"))
     is_mars = str(cfg.planet_preset).strip().lower() == "mars_like"
-    atmos = init_global_hydrostatic_atmosphere(
-        mesh,
-        vgrid,
-        t_eq_sfc=225.0 if is_mars else 300.0,
-        dt_pole=45.0 if is_mars else 35.0,
-        p_sl=C.P_REF if is_mars else 101325.0,
-        moist=not is_mars,
-        baroclinic_pert=True,
-        grid_mode=cfg.atmos_grid_mode,
-    )
+    if is_planar:
+        from aoba.scvt_dynamics import GlobalAtmosState
+        from aoba.thermodynamics import rcemip_analytic_sounding
+
+        sst_p = float(getattr(cfg, "planar_sst_k", 300.0))
+        z_c64 = vgrid.zeta_c.detach().cpu().to(torch.float64)
+        z_w64 = vgrid.zeta_w.detach().cpu().to(torch.float64)
+        prof_p = rcemip_analytic_sounding(z_c64, z_w64, sst=sst_p, p_sfc=101480.0)
+        temp_p64 = prof_p["temp_c"].clone()
+        qv_p64 = prof_p["qv_c"].clone()
+        nz_p = vgrid.nz
+        nc_p = mesh.n_cells
+        ne_p = mesh.n_edges
+        dz0_p = float(z_c64[0] - z_w64[0])
+        tv0_p = temp_p64[0] * (1.0 + C.RV_OVER_RD * qv_p64[0]) / (1.0 + qv_p64[0])
+        p_col64 = torch.empty(nz_p, dtype=torch.float64)
+        p_col64[0] = 101480.0 * torch.exp(-C.GRAVITY * dz0_p / (C.R_D * tv0_p))
+        rho_col64 = p_col64.clone()
+        rho_col64[0] = p_col64[0] / (C.R_D * temp_p64[0] * (1.0 + C.RV_OVER_RD * qv_p64[0]))
+        for kk in range(1, nz_p):
+            dz_wk = float(z_c64[kk] - z_c64[kk - 1])
+            rt_b = rho_col64[kk - 1] * (1.0 + qv_p64[kk - 1])
+            fac_k = (1.0 + qv_p64[kk]) / (C.R_D * temp_p64[kk] * (1.0 + C.RV_OVER_RD * qv_p64[kk]))
+            p_col64[kk] = (p_col64[kk - 1] - 0.5 * dz_wk * C.GRAVITY * rt_b) / (1.0 + 0.5 * dz_wk * C.GRAVITY * fac_k)
+            rho_col64[kk] = p_col64[kk] / (C.R_D * temp_p64[kk] * (1.0 + C.RV_OVER_RD * qv_p64[kk]))
+        thm_col64 = (C.P_REF / (C.R_D * rho_col64)) * torch.pow(p_col64 / C.P_REF, 1.0 / C.GAMMA_D)
+        rho_p = rho_col64.to(dtype=dtype).to(device=dev).view(nz_p, 1).expand(nz_p, nc_p).clone()
+        thm_p = thm_col64.to(dtype=dtype).to(device=dev).view(nz_p, 1).expand(nz_p, nc_p).clone()
+        gen_p = torch.Generator(device="cpu")
+        gen_p.manual_seed(42)
+        h_noise = (torch.rand((min(3, nz_p), nc_p), generator=gen_p, dtype=torch.float32) - 0.5) * 0.10
+        h_noise = (h_noise - h_noise.mean(dim=-1, keepdim=True)).to(device=dev, dtype=dtype)
+        thm_p[: h_noise.shape[0]] = thm_p[: h_noise.shape[0]] + h_noise
+        qv_p = qv_p64.to(dtype=dtype).to(device=dev).view(nz_p, 1).expand(nz_p, nc_p).clone()
+        z_zeros_c = torch.zeros((nz_p, nc_p), device=dev, dtype=dtype)
+        atmos = GlobalAtmosState(
+            rho_d=rho_p,
+            u_edge=torch.zeros((nz_p, ne_p), device=dev, dtype=dtype),
+            w=torch.zeros((nz_p + 1, nc_p), device=dev, dtype=dtype),
+            theta_m=thm_p,
+            q_n=qv_p.clone(),
+            q_p=z_zeros_c.clone(),
+            q_v=qv_p,
+            q_c=z_zeros_c.clone(),
+            q_i=z_zeros_c.clone(),
+            z_w=vgrid.zeta_w.view(nz_p + 1, 1).expand(nz_p + 1, nc_p).clone(),
+            z_c=vgrid.zeta_c.view(nz_p, 1).expand(nz_p, nc_p).clone(),
+            dz_c=vgrid.dzeta_c.view(nz_p, 1).expand(nz_p, nc_p).clone(),
+            grid_mode=cfg.atmos_grid_mode,
+            u_xyz=torch.zeros((3, nz_p, nc_p), device=dev, dtype=dtype) if cfg.atmos_grid_mode in ("a", "ac") else None,
+        )
+    else:
+        atmos = init_global_hydrostatic_atmosphere(
+            mesh,
+            vgrid,
+            t_eq_sfc=225.0 if is_mars else 300.0,
+            dt_pole=45.0 if is_mars else 35.0,
+            p_sl=C.P_REF if is_mars else 101325.0,
+            moist=not is_mars,
+            baroclinic_pert=True,
+            grid_mode=cfg.atmos_grid_mode,
+        )
     if cfg.enable_dust:
         atmos.q_dust = torch.zeros_like(atmos.q_n)
 
@@ -1751,35 +1826,49 @@ def init_aoba_model(
     shape4 = (nz, nc, ny, nx)
 
     # Initialize host-mean surface summary `[nc]` & subgrid MAML surface `[nc * ny * nx]`
-    t_sfc_lat = 301.0 - 40.0 * (torch.sin(mesh.lat_cell) ** 2) - 0.0065 * torch.clamp(mesh.z_topo, min=0.0)
-    sfc = init_surface_state(
-        mesh.surf_type, z_topo=mesh.z_topo, t_init=293.15, sigma_topo=mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
-    )
-    s2_h = torch.sin(mesh.lat_cell) ** 2
-    t_ocn_raw_h = 301.85 - 23.5 * s2_h - 18.5 * (s2_h * s2_h) / (0.23 + s2_h)
-    polar_cold = (mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_h < C.T_FREEZE_OCEAN)
-    sfc.t_ocean_ml = torch.where(
-        polar_cold,
-        torch.full_like(t_ocn_raw_h, C.T_FREEZE_OCEAN),
-        torch.where(
-            mesh.surf_type == SURF_OCEAN,
-            torch.clamp(t_ocn_raw_h, min=C.T_FREEZE_OCEAN + 0.2),
-            sfc.t_ocean_ml,
-        ),
-    )
-    sfc.t_canopy = t_sfc_lat.clone()
-    sfc.t_soil = t_sfc_lat.unsqueeze(0).expand_as(sfc.t_soil).clone()
-    sfc.t_soil_deep = t_sfc_lat.clone()
-    sfc.t_gnd_skin = t_sfc_lat.clone()
-    sfc.t_leaf_sun = t_sfc_lat.clone()
-    sfc.t_leaf_sh = t_sfc_lat.clone()
-    from aoba.surface import _default_aquifer_mm
-    sfc.w_aquifer_mm = _default_aquifer_mm(sfc.surf_type, sfc.w_liq_soil, sfc.w_ice_soil, sfc.t_soil)
-    sfc.m_seaice = torch.where(
-        polar_cold,
-        torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_h) * 950.0, min=460.0, max=2800.0),
-        torch.zeros_like(t_ocn_raw_h),
-    )
+    if is_planar or str(cfg.ocean_mode).strip().lower() == "fixed_sst":
+        sst_p0 = float(getattr(cfg, "planar_sst_k", 300.0))
+        t_sfc_lat = torch.full((nc,), sst_p0, device=dev, dtype=dtype)
+        sfc = init_surface_state(
+            mesh.surf_type, z_topo=mesh.z_topo, t_init=sst_p0, sigma_topo=mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
+        )
+        sfc.t_ocean_ml.fill_(sst_p0)
+        sfc.m_seaice.zero_()
+        sfc.swe_seaice.zero_()
+        land_m_h = mesh.surf_type == SURF_LAND
+        if bool(land_m_h.any().item()):
+            sfc.bio.lai = torch.where(land_m_h, torch.full_like(sfc.bio.lai, 3.5), sfc.bio.lai)
+            sfc.bio.h_canopy = torch.where(land_m_h, torch.full_like(sfc.bio.h_canopy, 18.0), sfc.bio.h_canopy)
+    else:
+        t_sfc_lat = 301.0 - 40.0 * (torch.sin(mesh.lat_cell) ** 2) - 0.0065 * torch.clamp(mesh.z_topo, min=0.0)
+        sfc = init_surface_state(
+            mesh.surf_type, z_topo=mesh.z_topo, t_init=293.15, sigma_topo=mesh.sigma_topo, h_ml_ocean=cfg.h_ml_ocean,
+        )
+        s2_h = torch.sin(mesh.lat_cell) ** 2
+        t_ocn_raw_h = 301.85 - 23.5 * s2_h - 18.5 * (s2_h * s2_h) / (0.23 + s2_h)
+        polar_cold = (mesh.surf_type == SURF_OCEAN) & (t_ocn_raw_h < C.T_FREEZE_OCEAN)
+        sfc.t_ocean_ml = torch.where(
+            polar_cold,
+            torch.full_like(t_ocn_raw_h, C.T_FREEZE_OCEAN),
+            torch.where(
+                mesh.surf_type == SURF_OCEAN,
+                torch.clamp(t_ocn_raw_h, min=C.T_FREEZE_OCEAN + 0.2),
+                sfc.t_ocean_ml,
+            ),
+        )
+        sfc.t_canopy = t_sfc_lat.clone()
+        sfc.t_soil = t_sfc_lat.unsqueeze(0).expand_as(sfc.t_soil).clone()
+        sfc.t_soil_deep = t_sfc_lat.clone()
+        sfc.t_gnd_skin = t_sfc_lat.clone()
+        sfc.t_leaf_sun = t_sfc_lat.clone()
+        sfc.t_leaf_sh = t_sfc_lat.clone()
+        from aoba.surface import _default_aquifer_mm
+        sfc.w_aquifer_mm = _default_aquifer_mm(sfc.surf_type, sfc.w_liq_soil, sfc.w_ice_soil, sfc.t_soil)
+        sfc.m_seaice = torch.where(
+            polar_cold,
+            torch.clamp((C.T_FREEZE_OCEAN - t_ocn_raw_h) * 950.0, min=460.0, max=2800.0),
+            torch.zeros_like(t_ocn_raw_h),
+        )
     if str(cfg.planet_preset).strip().lower() != "earth":
         from aoba.planetary_presets import apply_planet_initial_surface
 
@@ -1795,7 +1884,7 @@ def init_aoba_model(
     ocn_coupler: object | None = None
     ocn_dev = resolve_ocean_device(cfg, dev)
     eff_ocn_glevel = int(cfg.ocean_glevel) if int(cfg.ocean_glevel) > 0 else int(cfg.glevel)
-    use_indep_ocn = _is_ogcm_3d_mode(cfg.ocean_mode) and (
+    use_indep_ocn = (not is_planar) and _is_ogcm_3d_mode(cfg.ocean_mode) and (
         (int(cfg.ocean_glevel) > 0 and eff_ocn_glevel != int(cfg.glevel)) or (ocn_dev != dev)
     )
     if use_indep_ocn:
@@ -1886,11 +1975,21 @@ def init_aoba_model(
         _cell_to_sub(mesh.surf_type, nc, n_sub),
         z_topo=_cell_to_sub(mesh.z_topo, nc, n_sub),
         sigma_topo=_cell_to_sub(mesh.sigma_topo, nc, n_sub),
-        t_init=293.15,
+        t_init=(float(getattr(cfg, "planar_sst_k", 300.0)) if (is_planar or str(cfg.ocean_mode).strip().lower() == "fixed_sst") else 293.15),
         h_ml_ocean=cfg.h_ml_ocean,
     )
+    if is_planar or str(cfg.ocean_mode).strip().lower() == "fixed_sst":
+        sst_s0 = float(getattr(cfg, "planar_sst_k", 300.0))
+        sfc_sub.t_ocean_ml.fill_(sst_s0)
+        sfc_sub.m_seaice.zero_()
+        sfc_sub.swe_seaice.zero_()
+        land_m_s = sfc_sub.surf_type == SURF_LAND
+        if bool(land_m_s.any().item()):
+            sfc_sub.bio.lai = torch.where(land_m_s, torch.full_like(sfc_sub.bio.lai, 3.5), sfc_sub.bio.lai)
+            sfc_sub.bio.h_canopy = torch.where(land_m_s, torch.full_like(sfc_sub.bio.h_canopy, 18.0), sfc_sub.bio.h_canopy)
     if (
-        bool(getattr(cfg, "use_soil_texture", True))
+        (not is_planar)
+        and bool(getattr(cfg, "use_soil_texture", True))
         and bool(cfg.use_earth2014)
         and str(cfg.planet_preset).strip().lower() == "earth"
     ):
@@ -2769,7 +2868,6 @@ def _step_aoba_ogcm_only(
         from aoba.planetary_presets import compute_tidally_locked_insolation
 
         mu0_ocn, s_toa_ocn, _ = compute_tidally_locked_insolation(
-            active_ocn_mesh.lat_cell, active_ocn_mesh.lon_cell, s0_eff, cfg.substellar_lon_deg
         )
     else:
         mu0_ocn, s_toa_ocn, _ = compute_orbital_insolation(
@@ -3481,8 +3579,10 @@ def step_aoba_model(
     )
     _, t_diur_prev = model.calendar.orbital_times_sec(model.sim_time_sec, yr_sec_trop)
     t_seas_next, t_diur_next = model.calendar.orbital_times_sec(model.sim_time_sec + dt, yr_sec_trop)
-    if bool(cfg.enable_tidal_lock):
+    if str(getattr(cfg, "insolation_mode", "seasonal")).strip().lower() == "rcemip_constant":
         crossed_day_tl = int((model.sim_time_sec + dt) // C.SECONDS_PER_DAY) > int(model.sim_time_sec // C.SECONDS_PER_DAY)
+        crossed_noon_gpu = torch.full((nc,), crossed_day_tl, dtype=torch.bool, device=mesh.lon_cell.device)
+    elif bool(cfg.enable_tidal_lock):
         crossed_noon_gpu = torch.full((nc,), crossed_day_tl, dtype=torch.bool, device=mesh.lon_cell.device)
     else:
         frac_prev = (t_diur_prev % day_sec) / day_sec
@@ -3547,11 +3647,16 @@ def step_aoba_model(
             model.volcanic_solar.tsi_delta_wm2 = tsi_d
             model.volcanic_solar.uv_j_o2_scale = uv_j_o2_scale
             s0_eff = max(100.0, s0_eff + tsi_d)
-    if bool(cfg.enable_tidal_lock):
+    if str(getattr(cfg, "insolation_mode", "seasonal")).strip().lower() == "rcemip_constant":
+        mu0_val = float(getattr(cfg, "rcemip_cos_zenith", 0.7426))
+        mu0 = torch.full((nc,), mu0_val, device=mesh.lat_cell.device, dtype=atmos.rho_d.dtype)
+        s_toa = torch.full((nc,), s0_eff, device=mesh.lat_cell.device, dtype=atmos.rho_d.dtype)
+        hour_angle_cell = torch.zeros((nc,), device=mesh.lat_cell.device, dtype=atmos.rho_d.dtype)
+        sin_dec_rad, cos_dec_rad = 0.0, 1.0
+    elif bool(cfg.enable_tidal_lock):
         from aoba.planetary_presets import compute_tidally_locked_insolation
 
         mu0, s_toa, hour_angle_cell = compute_tidally_locked_insolation(
-            mesh.lat_cell, mesh.lon_cell, s0_eff, cfg.substellar_lon_deg
         )
         crossed_noon_gpu = crossed_noon_gpu & (mu0 > 0.05)
         sin_dec_rad, cos_dec_rad = 0.0, 1.0
@@ -5091,6 +5196,11 @@ def step_aoba_model(
     )
 
     # 4. Subgrid MAML Land/Snow/Soil/Two-Leaf Biosphere & Ocean/Sea-Ice Balance + Host Voronoi Ekman Ocean
+    if str(cfg.ocean_mode).strip().lower() == "fixed_sst":
+        _sst_fix = float(getattr(cfg, "planar_sst_k", 300.0))
+        sfc_sub.t_ocean_ml.fill_(_sst_fix)
+        sfc_sub.m_seaice.zero_()
+        sfc_sub.swe_seaice.zero_()
     sfc_diag_sub = step_surface(
         sfc=sfc_sub,
         u_1=u_sub_0 - u_ocn_sub,
@@ -6915,7 +7025,15 @@ def step_aoba_model(
                     soil_sand=getattr(sfc_sub, "soil_sand", None),
                     soil_clay=getattr(sfc_sub, "soil_clay", None),
                 )
-        if str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
+        if str(cfg.ocean_mode).strip().lower() == "fixed_sst":
+            _sst_fix_post = float(getattr(cfg, "planar_sst_k", 300.0))
+            sfc.t_ocean_ml.fill_(_sst_fix_post)
+            sfc.m_seaice.zero_()
+            sfc.swe_seaice.zero_()
+            sfc_sub.t_ocean_ml.fill_(_sst_fix_post)
+            sfc_sub.m_seaice.zero_()
+            sfc_sub.swe_seaice.zero_()
+        elif str(cfg.ocean_mode).strip().lower() == "prescribed_sst":
             from aoba.ocean_prescribed import init_prescribed_ocean_state, step_prescribed_ocean
 
             if model.prescribed_ocean is None:
@@ -6981,6 +7099,14 @@ def step_aoba_model(
             torch.where(keep_sub, swe_sub_keep, torch.where(f_sub_new > 1.0e-3, swe_sub_init, torch.zeros_like(f_sub_new))),
             sfc_sub.swe_seaice,
         )
+    elif str(cfg.ocean_mode).strip().lower() == "fixed_sst":
+        _sst_fix_end = float(getattr(cfg, "planar_sst_k", 300.0))
+        sfc.t_ocean_ml.fill_(_sst_fix_end)
+        sfc.m_seaice.zero_()
+        sfc.swe_seaice.zero_()
+        sfc_sub.t_ocean_ml.fill_(_sst_fix_end)
+        sfc_sub.m_seaice.zero_()
+        sfc_sub.swe_seaice.zero_()
     elif str(cfg.ocean_mode).strip().lower() != "ogcm_3d":
         if pending_ocean_stream is None and not did_sync_sfc_sub:
             _sync_sfc_sub_from_ocean()
@@ -9626,6 +9752,9 @@ def step_aoba_model(
                     f_cld_t = mean_2d(torch.clamp(((sub_crm_t.q_c + sub_crm_t.q_i) - 2.0e-7) / 2.8e-6, min=0.0, max=1.0).to(atmos.q_n.dtype))
 
                 if sp_t.precip_rain_sub is not None and sp_t.precip_snow_sub is not None:
+                    if shadow_pool:
+                        model.rad_cache["_last_pool_rain_sub"] = sp_t.precip_rain_sub.detach()
+                        model.rad_cache["_last_pool_snow_sub"] = sp_t.precip_snow_sub.detach()
                     rain_t_tile = _crm3d_to_tile3d(sp_t.precip_rain_sub, from_full=has_pool)
                     snow_t_tile = _crm3d_to_tile3d(sp_t.precip_snow_sub, from_full=has_pool)
                 else:
@@ -10598,7 +10727,8 @@ def step_aoba_model(
                 snow_3d = snow_new_sub.reshape(nc, ny_t, nx_t)
                 _gw_tx_acc = torch.zeros((nc,), device=atmos.rho_d.device, dtype=atmos.rho_d.dtype) if k_top_crm_sp is not None else None
                 _gw_ty_acc = torch.zeros_like(_gw_tx_acc) if _gw_tx_acc is not None else None
-                eff_chunk = min(chunk, max(1, 32768 // max(n_crm, 1))) if n_sub < n_crm else chunk
+                _chunk_cap = 262144 if atmos.rho_d.device.type == "cuda" else 65536
+                eff_chunk = min(chunk, max(1, _chunk_cap // max(n_crm, 1))) if n_sub < n_crm else chunk
                 for i0 in range(0, nc, eff_chunk):
                     i1 = min(i0 + eff_chunk, nc)
                     sl = slice(i0, i1)

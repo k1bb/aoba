@@ -581,6 +581,9 @@ def export_aoba_snapshot_xarray(
         "lat_cell": ("n_cell", lat_deg, {"units": "degrees_north", "standard_name": "latitude"}),
         "lon_cell": ("n_cell", lon_deg, {"units": "degrees_east", "standard_name": "longitude"}),
     }
+    if getattr(model.mesh, "is_planar", False) and hasattr(model.mesh, "planar_x_m"):
+        coords["x_cell_km"] = ("n_cell", model.mesh.planar_x_m.detach().cpu().numpy() * 1.0e-3, {"units": "km", "long_name": "Planar hexagon x coordinate"})
+        coords["y_cell_km"] = ("n_cell", model.mesh.planar_y_m.detach().cpu().numpy() * 1.0e-3, {"units": "km", "long_name": "Planar hexagon y coordinate"})
     if model.ocn_mesh is not None:
         coords["lat_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lat_cell.detach().cpu().numpy()), {"units": "degrees_north"})
         coords["lon_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lon_cell.detach().cpu().numpy()), {"units": "degrees_east"})
@@ -661,6 +664,11 @@ def export_scvt_mesh_xarray(model: "AOBAState") -> xr.Dataset:
         "zeta_c": ("nz", model.vgrid.zeta_c.detach().cpu().numpy(), {"units": "m"}),
         "zeta_w": ("nz_w", model.vgrid.zeta_w.detach().cpu().numpy(), {"units": "m"}),
     }
+    if getattr(mesh, "is_planar", False) and hasattr(mesh, "planar_x_m"):
+        data_vars["planar_x_km"] = (("n_cell",), mesh.planar_x_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
+        data_vars["planar_y_km"] = (("n_cell",), mesh.planar_y_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
+        data_vars["planar_hex_verts_km"] = (("n_cell", "hex_vert", "xy"), mesh.planar_hex_verts_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
+        data_vars["planar_outer_hex_km"] = (("hex_vert", "xy"), mesh.planar_outer_hex_m.detach().cpu().numpy() * 1.0e-3, {"units": "km"})
     if mesh.z_bed is not None:
         data_vars["z_bed"] = (("n_cell",), mesh.z_bed.detach().cpu().numpy(), {"units": "m"})
     if getattr(model.sfc, "soil_sand", None) is not None and getattr(model.sfc, "soil_clay", None) is not None:
