@@ -163,8 +163,8 @@ class AOBAConfig:
     nz: int = 64                             # Shared Charney-Phillips vertical levels (troposphere through mesosphere)
     z_top: float = 90000.0                   # Model top height [m] (~0.002 hPa mesopause; 48000 m for stratopause mode)
     dz_min: float = 60.0                     # Lowest layer thickness [m]
-    z_sponge_base: float = 78000.0           # Rayleigh sponge base height [m] (upper mesosphere 78-90 km)
-    tau_sponge_min: float = 3600.0           # Minimum sponge damping timescale [s]
+    z_sponge_base: float = 72000.0           # Rayleigh sponge base height [m] (upper mesosphere 72-90 km)
+    tau_sponge_min: float = 1800.0           # Minimum sponge damping timescale [s]
     terrain_scale_exp: float = 1.5           # Klemp STF attenuation exponent p [-]
     h_ml_ocean: float = 10.0                 # Ocean mixed-layer depth / OGCM reference surface layer thickness [m]
     ocean_mode: str = "ogcm_3d"              # Ocean model: "ogcm_3d" (coupled 3D OGCM), "ekman_sw" (1.5-layer SW), "prescribed_sst" (AGCM), or "ogcm_only" (standalone OGCM)
@@ -242,7 +242,7 @@ class AOBAConfig:
     milankovitch_start_kyr: float = 0.0      # Starting orbital epoch relative to J2000 [kyr] (e.g. -21.0 for LGM)
     milankovitch_accel_factor: float = 1.0   # Optional orbital acceleration multiplier for paleoclimate spin-up [-]
     re_liq_um: float = 10.8                  # Fallback/1M cloud liquid droplet effective radius [um]
-    re_ice_um: float = 36.0                  # Fallback/1M cloud ice crystal effective radius [um]
+    re_ice_um: float = 44.0                  # Fallback/1M cloud ice crystal effective radius [um]
     cloud_sw_inhomog: float = 0.56           # Subgrid SW cloud optical inhomogeneity factor chi_SW (Cahalan et al., 1994) [-]
     microphysics_scheme: str = "six_class_2m"  # "two_moment" (KK00), "six_class_2m" (Morrison r/s/g), or "one_moment"
     crm_nx: int = 24                         # Embedded CRM x-grid points per SCVT cell (default 3D 24x24 = 30 km)
@@ -380,7 +380,7 @@ def _aoba_cfg_init_with_scale_defaults(self: AOBAConfig, *args: Any, **kwargs: A
     if "nz" in exp and "z_top" not in exp and int(self.nz) < 32 and float(self.z_top) >= 70000.0:
         self.z_top = 36000.0 if int(self.nz) >= 14 else 24000.0
         if "z_sponge_base" not in exp:
-            self.z_sponge_base = (0.87 if float(self.z_top) >= 68000.0 else 0.75) * float(self.z_top)
+            self.z_sponge_base = (0.80 if float(self.z_top) >= 68000.0 else 0.75) * float(self.z_top)
 
 
 AOBAConfig.__init__ = _aoba_cfg_init_with_scale_defaults  # type: ignore[method-assign]
@@ -7465,7 +7465,7 @@ def step_aoba_model(
 
     u_cfl_cap = 320.0 if float(cfg.z_top) >= 68000.0 else 160.0
     _use_cg_hdyn = can_use_cuda_graph(atmos.rho_d.device)
-    _cad_u = 24 if _use_cg_hdyn else 12
+    _cad_u = 8
     _step_h_cnt = int(getattr(model, "step_count", 0))
     _u_samp = model.rad_cache.get("_u_max_hdyn_sample")
     if (not is_in_cuda_graph_capture_or_prep(atmos.rho_d.device)) and (

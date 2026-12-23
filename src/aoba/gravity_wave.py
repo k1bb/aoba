@@ -62,7 +62,7 @@ NGWD_CONV_QREF: float = 1.4e-4         # Reference peak convective heating rate 
 NGWD_CONV_EFF: float = 0.30            # Convective intermittency efficiency effgw_beres [-]
 
 NGWD_WAVELENGTH_M: float = 2.0e5       # Representative horizontal wavelength lambda_h [m] (200 km)
-NGWD_CMAX: float = 80.0                # Maximum discrete phase speed |c_max| [m s^-1]
+NGWD_CMAX: float = 100.0               # Maximum discrete phase speed |c_max| [m s^-1]
 NGWD_TEND_MAX: float = 1.157e-3        # Max wind tendency cap (100 m s^-1 d^-1) [m s^-2]
 
 

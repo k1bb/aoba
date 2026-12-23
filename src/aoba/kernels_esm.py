@@ -1840,7 +1840,7 @@ kernel void microphysics_6class_col(
         float ccn_cm3 = ccn_col_base;
         if (has_ccn) {
             float p_rat = clamp(pres * (1.0f / 101325.0f), 0.05f, 1.05f);
-            float ccn_bg_cm3 = 0.55f * (is_ocn * 28.0f + (1.0f - is_ocn) * 95.0f) * pow(p_rat, 2.2f);
+            float ccn_bg_cm3 = 0.65f * (is_ocn * 42.0f + (1.0f - is_ocn) * 105.0f) * pow(p_rat, 1.8f);
             if (has_dust) ccn_bg_cm3 += 0.35f * CCN_DUST * dust_fac;
             float ccn_in_cm3 = ccn_is_3d ? clamp(ccn_a_s[idx] * 1.0e-6f, 0.0f, 5000.0f) : ccn_col_base;
             ccn_cm3 = max(ccn_in_cm3, ccn_bg_cm3);
@@ -1848,7 +1848,7 @@ kernel void microphysics_6class_col(
             ccn_cm3 += CCN_DUST * dust_fac;
         }
         float w_mod = has_weff ? clamp(pow(clamp(w_eff_s[idx], 0.05f, 20.0f) / 0.4f, 0.25f), 0.5f, 2.0f) : 1.0f;
-        float ccn_m3 = clamp(ccn_cm3 * w_mod * 1.0e6f, 1.5e7f, 6.0e8f);
+        float ccn_m3 = clamp(ccn_cm3 * w_mod * 1.0e6f, 3.2e7f, 6.0e8f);
         float inv_rd_safe = 1.0f / rd_safe;
         float nc_min = 5.0e6f * inv_rd_safe;
         float nc_max = 1.0e9f * inv_rd_safe;
@@ -1861,9 +1861,9 @@ kernel void microphysics_6class_col(
             nc_cur = clamp((1.0f - a_num_relax) * max(n_c[idx], 0.0f) + a_num_relax * nc_tgt, nc_min, nc_max);
         }
         float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
+        float t_sub = clamp(T_FREEZE - temp, 0.0f, 18.5f);
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
-            float t_sub = clamp(T_FREEZE - temp, 0.0f, 18.5f);
             float f_hom = 1.0f / (1.0f + exp(clamp((temp - 235.15f) / 3.0f, -20.0f, 20.0f)));
             float w_hom = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
             float f_w_hom = has_weff ? (1.0f / (1.0f + exp(clamp((0.65f - w_hom) / 0.20f, -20.0f, 20.0f)))) : 0.15f;
@@ -1891,7 +1891,7 @@ kernel void microphysics_6class_col(
             float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
             float f_up_kk = has_weff ? (0.42f + 0.58f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
             float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
-            float k_auto = (1.0f + 10.0f * w_warm_kk - 0.50f * w_cold_kk) * kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
+            float k_auto = (1.0f + 10.0f * w_warm_kk - 0.50f * w_cold_kk) * kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * (4.9906e-4f * pow(nc_cm3 * (1.0f / 70.0f), -1.05f));
             float k_accr = (1.0f + 3.20f * w_warm_kk) * (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
             float dq_c2r = (-esm_expm1(-min((k_auto + k_accr) * dt, 10.0f))) * qc;
             float dq_auto_only = dq_c2r * (k_auto / max(k_auto + k_accr, 1.0e-12f));
@@ -1970,12 +1970,13 @@ kernel void microphysics_6class_col(
         // 3e-imm. INP-aware Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing (qc -> qi)
         if (temp < 268.15f && qc > 1.0e-6f) {
             float t_imm = clamp(268.15f - temp, 0.0f, 33.0f);
-            float k_imm = 1.8e-6f * clamp(inp_fac, 0.05f, 5.0f) * esm_expm1(0.26f * t_imm);
+            float k_imm = 1.2e-5f * clamp(inp_fac, 0.05f, 5.0f) * esm_expm1(0.26f * t_imm);
             float dq_imm = (-esm_expm1(-min(k_imm * dt, 10.0f))) * qc;
             nc_cur *= clamp(1.0f - dq_imm / max(qc, 1.0e-12f), 0.0f, 1.0f);
             qc -= dq_imm;
             qi += dq_imm;
-            ni_cur = clamp(ni_cur + dq_imm * 1.0e10f, ni_min, ni_max);
+            float ni_inp_cap = clamp(5.0f * exp(0.304f * t_sub) * inp_fac * inv_rd_safe, ni_min, ni_max);
+            ni_cur = clamp(min(ni_cur + dq_imm * 1.0e10f, max(ni_cur, ni_inp_cap)), ni_min, ni_max);
             dtemp_lat += (L_F0 / CP_D) * dq_imm;
         }
 

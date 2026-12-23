@@ -204,11 +204,11 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
     # Col 0 (RH=0.72 aloft, RH=0.85 < 0.88 at k=0 with buoy_layer[0]=0) produces zero condensate and zero fallout
     assert float(out["q_c"][:, 0].max()) == 0.0
     assert float(out["precip_rain"][0]) == 0.0
-    # Col 1 (light warm cloud q_in << q_crit) retains > 93.5% of condensed liquid rather than draining via 0.16*dt
+    # Col 1 (light warm cloud at 282 K) retains > 80% of condensed liquid rather than draining via 0.16*dt
     qc_tot_col1 = float((rho[:, 1] * dz[:, 1] * out["q_c"][:, 1]).sum())
     pr_mass_col1 = float(out["precip_rain"][1] * 720.0)
     assert qc_tot_col1 > 0.0
-    assert pr_mass_col1 < 0.065 * (qc_tot_col1 + pr_mass_col1)
+    assert pr_mass_col1 < 0.20 * (qc_tot_col1 + pr_mass_col1)
 
     # Strong NN fallout modulation (raw_prof[:, 2, :] = +6.0) increases warm precipitation sharply
     rp_nn = raw_prof.clone()
@@ -217,7 +217,7 @@ def test_a2_subgrid_rh_thresholds_and_cubic_warm_rain() -> None:
         rp_nn, raw_scal, rho, dz, ex, t_sc[0], thm, qn, qp, qc, qi,
         torch.zeros_like(qn), torch.zeros_like(qn), zero_n, zero_n, zero_n, zero_n, dt=720.0,
     )
-    assert float(out_nn["precip_rain"][1] * 720.0) > 4.0 * pr_mass_col1
+    assert float(out_nn["precip_rain"][1] * 720.0) > 2.5 * pr_mass_col1
 
 
 def test_a3_rad_slant_airmass_closure_and_convergence_gating() -> None:

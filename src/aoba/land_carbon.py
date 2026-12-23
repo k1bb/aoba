@@ -95,6 +95,7 @@ BNF_COST_A: float = -3.62          # Houlton et al. (2008) nitrogenase temperatu
 BNF_COST_B: float = 0.27           # Houlton et al. (2008) nitrogenase temperature slope [C^-1]
 BNF_COST_C: float = 25.15          # Houlton et al. (2008) nitrogenase optimum temperature [C]
 BNF_MAX_NPP_FRAC: float = 0.085    # Max fraction of daytime positive NPP allocatable to symbiotic BNF (Fisher et al., 2010) [-]
+BNF_SYM_MAX_YR: float = 0.0050     # Physiological area-rate cap on symbiotic BNF (~50 kg N ha^-1 yr^-1; Cleveland et al., 1999; Davies-Barnard & Friedlingstein, 2020) [kg N m^-2 yr^-1]
 BNF_NMIN_HALF_INHIB: float = 0.005 # Soil mineral-N half-inhibition scale for symbiotic N2 fixation [kg N m^-2] (Fisher et al., 2010 FUN)
 BNF_ASYM_MAX_YR: float = 4.5e-4    # Asymbiotic free-living BNF max rate at 25 C [kg N m^-2 yr^-1]
 N_LEACH_RATE_YR: float = 0.22      # Mineral-N leaching rate constant under wet soil drainage [yr^-1]
@@ -2002,7 +2003,8 @@ def step_land_carbon_and_fire(
         cost_fix = compute_bnf_carbon_cost(t0_c)  # [kg C / kg N]
         f_nmin_inhib = 1.0 / (1.0 + n_min_avail / BNF_NMIN_HALF_INHIB)
         c_bnf_cap = BNF_MAX_NPP_FRAC * pos_in * f_nmin_inhib * is_land
-        bnf_sym = torch.minimum(d_n_rem, c_bnf_cap / cost_fix)
+        bnf_sym_rate_cap = BNF_SYM_MAX_YR * dt_yr * f_moist[0] * f_freeze[0] * is_land
+        bnf_sym = torch.minimum(torch.minimum(d_n_rem, c_bnf_cap / cost_fix), bnf_sym_rate_cap)
         c_bnf_spent = bnf_sym * cost_fix  # Paid out of positive NPP surplus -> added to R_a (exact C conservation!)
 
         # Asymbiotic free-living + boreal feather-moss BNF entering soil mineral N directly

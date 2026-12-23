@@ -1158,7 +1158,7 @@ PARAM_DOCS: dict[str, dict[str, str]] = {
     "ngwd_conv_qref": {"ja": "対流重力波強度を規格化する基準非断熱加熱率 Q_ref [K s⁻¹]（2×10⁻⁴）。", "en": "Reference convective heating scale Q_ref [K s⁻¹] (2e-4) normalizing convective GWD."},
     "ngwd_conv_eff": {"ja": "対流重力波の砕波運動量付与効率 [-]（0.25）。", "en": "Efficiency factor [-] (0.25) scaling convective GWD momentum deposition."},
     "ngwd_wavelength_m": {"ja": "非地形性重力波の代表水平波長 λ_h [m]（200 km）。", "en": "Representative horizontal wavelength λ_h [m] (200 km) of non-orographic gravity waves."},
-    "ngwd_cmax": {"ja": "非地形性重力波スペクトルの最大位相速度 [m s⁻¹]（80.0）。", "en": "Maximum phase speed [m s⁻¹] (80.0) in the non-orographic GWD spectrum."},
+    "ngwd_cmax": {"ja": "非地形性重力波スペクトルの最大位相速度 [m s⁻¹]（100.0）。", "en": "Maximum phase speed [m s⁻¹] (100.0) in the non-orographic GWD spectrum."},
     "ngwd_tend_max": {"ja": "成層圏上部での数値安定性用 GWD 風速変化率上限 [m s⁻²]（1.157×10⁻³ ≈ 100 m/s/day）。", "en": "Upper bound on GWD wind tendency [m s⁻²] (1.157e-3 ≈ 100 m s⁻¹ day⁻¹) for numerical stability."},
 
     # =========================================================================

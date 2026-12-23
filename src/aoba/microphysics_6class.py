@@ -348,17 +348,17 @@ def step_microphysics_six_class_2m(
     if ccn_aero_sub is not None:
         ccn_v = ccn_aero_sub.view(nz, nc, ny, nx) if ccn_aero_sub.ndim == 4 else ccn_aero_sub.view(1, nc, ny, nx)
         p_rat = torch.clamp(pres / 101325.0, min=0.05, max=1.05)
-        ccn_bg_cm3 = 0.55 * (is_ocn * 28.0 + (1.0 - is_ocn) * 95.0) * torch.pow(p_rat, 2.2)
+        ccn_bg_cm3 = 0.65 * (is_ocn * 42.0 + (1.0 - is_ocn) * 105.0) * torch.pow(p_rat, 1.8)
         if q_dust_sub is not None:
             ccn_bg_cm3 = ccn_bg_cm3 + 0.35 * _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
-        ccn_m3 = torch.clamp(torch.maximum(ccn_v * w_mod, ccn_bg_cm3 * w_mod * 1.0e6), min=1.5e7, max=6.0e8)
+        ccn_m3 = torch.clamp(torch.maximum(ccn_v * w_mod, ccn_bg_cm3 * w_mod * 1.0e6), min=3.2e7, max=6.0e8)
     else:
         ccn_base_cm3 = is_ocn * _mp.CCN_OCEAN_BASE_CM3 + (1.0 - is_ocn) * _mp.CCN_LAND_BASE_CM3
         if u_sfc_sub is not None:
             ccn_base_cm3 = ccn_base_cm3 + is_ocn * 18.0 * torch.clamp(u_sfc_sub.view(1, nc, ny, nx) / 10.0, 0.0, 2.5)
         if q_dust_sub is not None:
             ccn_base_cm3 = ccn_base_cm3 + _mp.CCN_DUST_SCALE_CM3 * torch.clamp(q_dust_sub * 1.0e7, 0.0, 5.0)
-        ccn_m3 = torch.clamp(ccn_base_cm3 * w_mod * 1.0e6, min=1.5e7, max=6.0e8)
+        ccn_m3 = torch.clamp(ccn_base_cm3 * w_mod * 1.0e6, min=3.2e7, max=6.0e8)
     rho_safe = torch.clamp(rho_d, min=0.05)
     inv_rho_safe = 1.0 / rho_safe
     nc_min = 5.0e6 * inv_rho_safe
@@ -409,7 +409,7 @@ def step_microphysics_six_class_2m(
     else:
         f_up_kk = 0.75
     kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
-    k_auto = (1.0 + 10.0 * w_warm_kk - 0.50 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
+    k_auto = (1.0 + 10.0 * w_warm_kk - 0.50 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * (4.9906e-4 * torch.pow(nc_cm3 / 70.0, -1.05))
     k_accr = (1.0 + 3.20 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
@@ -483,7 +483,7 @@ def step_microphysics_six_class_2m(
 
     # 3e-imm. INP-aware Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing (qc -> qi)
     t_imm = torch.clamp(268.15 - temp, min=0.0, max=33.0)
-    k_imm = 1.8e-6 * torch.clamp(inp_fac, min=0.05, max=5.0) * torch.expm1(0.26 * t_imm)
+    k_imm = 1.2e-5 * torch.clamp(inp_fac, min=0.05, max=5.0) * torch.expm1(0.26 * t_imm)
     imm_mask = (temp < 268.15) & (qc > 1.0e-6)
     dq_imm = torch.where(
         imm_mask,
@@ -497,9 +497,10 @@ def step_microphysics_six_class_2m(
     )
     qc = qc - dq_imm
     qi = qi + dq_imm
+    ni_inp_cap = torch.clamp((5.0 * torch.exp(0.304 * t_sub) * inp_fac) * inv_rho_safe, min=ni_min, max=ni_max)
     ni_cur = torch.where(
         imm_mask,
-        torch.clamp(ni_cur + dq_imm * 1.0e10, min=ni_min, max=ni_max),
+        torch.clamp(torch.minimum(ni_cur + dq_imm * 1.0e10, torch.maximum(ni_cur, ni_inp_cap)), min=ni_min, max=ni_max),
         ni_cur,
     )
     dtemp_lat = dtemp_lat + (C.L_F0 / C.CP_D) * dq_imm
