@@ -547,12 +547,17 @@ def main() -> None:
     obs = _load_or_build_obs_cache(args.obs_dir)
 
     lat_a, lon_a = _to_deg(np.asarray(gm["lat_cell"][:]), np.asarray(gm["lon_cell"][:]))
-    lat_o, lon_o = _to_deg(np.asarray(gm["lat_cell_ocn"][:]), np.asarray(gm["lon_cell_ocn"][:]))
+    has_ogcm = ("lat_cell_ocn" in gm) and ("ocn_h_bl" in gm)
     keep_m = _dedup_last_n(gm["temp"].shape[0], np.asarray(gm["time"][:]) if "time" in gm else None, 12)
     keep_c = _dedup_last_n(gc["tas"].shape[0], np.asarray(gc["time"][:]) if (gc is not None and "time" in gc) else None, 12) if (gc is not None and "tas" in gc) else None
 
-    wet_o = np.nanmax(np.asarray(gm["ocn_h_bl"][:])[keep_m], axis=0) > 0.1
     land_a = (np.nanmax(np.asarray(gm["lai"][:])[keep_m], axis=0) > 1e-4) if "lai" in gm else np.zeros(lat_a.size, dtype=bool)
+    if has_ogcm:
+        lat_o, lon_o = _to_deg(np.asarray(gm["lat_cell_ocn"][:]), np.asarray(gm["lon_cell_ocn"][:]))
+        wet_o = np.nanmax(np.asarray(gm["ocn_h_bl"][:])[keep_m], axis=0) > 0.1
+    else:
+        lat_o, lon_o = lat_a, lon_a
+        wet_o = (np.asarray(gm["surf_type"][:]) == 0) if "surf_type" in gm else (~land_a)
     fx_p = args.run_dir / "cmip7_fx.zarr"
     mz_p = args.run_dir / "mesh.zarr"
     if fx_p.is_dir():

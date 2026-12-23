@@ -225,11 +225,16 @@ def evaluate_run(
     g = zarr.open_group(mpath, mode="r")
 
     lat_a, lon_a = _to_deg(np.asarray(g["lat_cell"][:]), np.asarray(g["lon_cell"][:]))
-    lat_o, lon_o = _to_deg(np.asarray(g["lat_cell_ocn"][:]), np.asarray(g["lon_cell_ocn"][:]))
+    has_ogcm = ("lat_cell_ocn" in g) and ("ocn_temp" in g)
     R = 6.371e6
     area_a = np.full(len(lat_a), 4.0 * np.pi * R * R / len(lat_a))
+    if has_ogcm:
+        lat_o, lon_o = _to_deg(np.asarray(g["lat_cell_ocn"][:]), np.asarray(g["lon_cell_ocn"][:]))
+        zo = np.abs(np.asarray(g["nz_ocn"][:]))
+    else:
+        lat_o, lon_o = lat_a, lon_a
+        zo = np.array([1.0], dtype=np.float64)
     area_o = np.full(len(lat_o), 4.0 * np.pi * R * R / len(lat_o))
-    zo = np.abs(np.asarray(g["nz_ocn"][:]))
 
     # Deduplicate resumed monthly records (>12 entries) and align calendar months (July = index 6)
     T_atm_raw = np.asarray(g["temp"][:])
@@ -253,12 +258,23 @@ def evaluate_run(
     cal_idx = keep_idx[np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)]
     cal_local = np.argsort((np.arange(T_atm.shape[0]) + shift) % 12)
 
-    T3_o = np.asarray(g["ocn_temp"][:])[cal_idx]
-    if np.nanmean(T3_o[:, 0, :]) > 150.0:
-        T3_o = T3_o - 273.15
-    sst_m = T3_o[:, 0, :]
-    hbl_m = np.asarray(g["ocn_h_bl"][:])[cal_idx]
-    wet_o = np.isfinite(sst_m[0]) & (np.nanmax(hbl_m, axis=0) > 0.1)
+    if has_ogcm:
+        T3_o = np.asarray(g["ocn_temp"][:])[cal_idx]
+        if np.nanmean(T3_o[:, 0, :]) > 150.0:
+            T3_o = T3_o - 273.15
+        sst_m = T3_o[:, 0, :]
+        hbl_m = np.asarray(g["ocn_h_bl"][:])[cal_idx]
+        wet_o = np.isfinite(sst_m[0]) & (np.nanmax(hbl_m, axis=0) > 0.1)
+    else:
+        if "t_ocean_ml" in g:
+            sst_m = np.asarray(g["t_ocean_ml"][:])[cal_idx]
+        else:
+            sst_m = t_sfc[cal_local]
+        if np.nanmean(sst_m) > 150.0:
+            sst_m = sst_m - 273.15
+        T3_o = sst_m[:, None, :]
+        hbl_m = np.zeros_like(sst_m)
+        wet_o = (np.asarray(g["surf_type"][:]) == 0) if "surf_type" in g else np.isfinite(sst_m[0])
 
     pr_m = np.asarray(g["precip_mm_day"][:])[cal_idx]
     asr_m = np.asarray(g["asr"][:])[cal_idx]
@@ -445,9 +461,12 @@ def evaluate_run(
         print(f"  {rname:28s}: MOD={mv:6.2f} C  OBS={ov:6.2f} C  bias={mv-ov:+6.2f} C")
 
     wp_o = wet_o & (lat_o >= -5) & (lat_o <= 5) & (lon_o >= 120) & (lon_o <= 165)
-    Tp = np.nanmean(T3_o[:, :, wp_o], axis=(0, 2))
-    prof_str = " ".join(f"{z_t}m={Tp[int(np.argmin(np.abs(zo - z_t)))]:.2f}C" for z_t in [1, 50, 100, 150, 200, 300])
-    print(f"  WarmPool T(z)               : {prof_str}  (dT 1-200m={Tp[0]-Tp[int(np.argmin(np.abs(zo-200)))]:+.2f} C)")
+    if T3_o.shape[1] > 1:
+        Tp = np.nanmean(T3_o[:, :, wp_o], axis=(0, 2))
+        prof_str = " ".join(f"{z_t}m={Tp[int(np.argmin(np.abs(zo - z_t)))]:.2f}C" for z_t in [1, 50, 100, 150, 200, 300])
+        print(f"  WarmPool T(z)               : {prof_str}  (dT 1-200m={Tp[0]-Tp[int(np.argmin(np.abs(zo-200)))]:+.2f} C)")
+    else:
+        print(f"  WarmPool SST (prescribed)   : {np.nanmean(T3_o[:, 0, wp_o]):.2f} C (no 3D OGCM)")
 
     wp_a = (lat_a >= -5) & (lat_a <= 5) & (lon_a >= 120) & (lon_a <= 160)
     ep_a = (lat_a >= -5) & (lat_a <= 5) & (lon_a >= 210) & (lon_a <= 270)
