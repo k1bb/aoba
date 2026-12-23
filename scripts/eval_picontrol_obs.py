@@ -306,7 +306,7 @@ def evaluate_run(
         sic_m = np.asarray(g["siconc"][:])[cal_idx]
     if np.nanmax(sic_m) > 2.0:
         sic_m = sic_m * 0.01
-    taux_m = np.asarray(g["tau_x_sfc"][:])[cal_idx]
+    taux_m = np.asarray(g["tau_x_sfc"][:])[cal_idx] if "tau_x_sfc" in g else np.full_like(asr_m, np.nan)
 
     # Vegetation, lightning & carbon/aerosol arrays (Jan..Dec aligned)
     tas_m = (T_atm[cal_local, 0, :] - 273.15)
