@@ -35,7 +35,7 @@ from aoba.thermodynamics import diagnose_pressure_temperature
 
 
 # Universal global parameters (ZERO land/ocean or geographic maps)
-LIGHTNING_CAL_FACTOR: float = 4.0       # Single global scaling factor aligning CRM F3 to ~44 fl s^-1 [-]
+LIGHTNING_CAL_FACTOR: float = 2.1       # Single global scaling factor aligning CRM F3 to ~44 fl s^-1 [-]
 LIGHTNING_W1_WEIGHT: float = 0.95       # McCaul et al. (2009, Eq. 3) weight on updraft graupel flux F1 [-]
 LIGHTNING_W2_WEIGHT: float = 0.05       # Weight on vertically integrated total ice path F2 [-]
 LIGHTNING_F1_COEF: float = 0.042        # McCaul et al. (2009, Eq. 1) graupel-flux slope [fl (5 min)^-1 km^-2 / (g m^-2 s^-1)]

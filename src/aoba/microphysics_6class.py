@@ -391,15 +391,6 @@ def step_microphysics_six_class_2m(
     # 2. Scale-aware warm-rain KK00 autoconversion & accretion (Liu-Daum droplet radius threshold + weak-updraft stratiform guard)
     nc_cm3 = torch.clamp(nc_cur * rho_d * 1.0e-6, min=10.0, max=800.0)
     rv_um = 620.35 * torch.pow(torch.clamp(rho_d * qc, min=1.0e-12) / nc_cm3, 1.0 / 3.0)
-    f_r6_gate = 0.50 + 0.50 * torch.sigmoid(rv_um - 5.5)
-    if w_eff is not None:
-        w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
-        while w_t4.ndim < rho_d.ndim:
-            w_t4 = w_t4.unsqueeze(0)
-        f_up_kk = 0.42 + 0.58 * torch.sigmoid((w_t4 - 0.35) / 0.15)
-    else:
-        f_up_kk = 0.75
-    kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
     t0_mp = temp[0:1]
     w_warm_sfc = torch.clamp((t0_mp - 284.15) / 6.0, min=0.0, max=1.0)
     w_cold_sfc = torch.clamp((284.15 - t0_mp) / 6.0, min=0.0, max=1.0)
@@ -408,8 +399,18 @@ def step_microphysics_six_class_2m(
         0.70 * w_warm_sfc * torch.clamp((temp - 258.15) / 15.0, min=0.0, max=1.0),
     )
     w_cold_kk = w_cold_sfc * torch.clamp((276.15 - temp) / 6.0, min=0.0, max=1.0)
-    k_auto = (1.0 + 4.50 * w_warm_kk - 0.50 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
-    k_accr = (1.0 + 1.80 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
+    r6_thr = 5.5 - 1.2 * w_warm_kk
+    f_r6_gate = 0.50 + 0.50 * torch.sigmoid(rv_um - r6_thr)
+    if w_eff is not None:
+        w_t4 = torch.clamp(w_eff, min=0.05, max=20.0)
+        while w_t4.ndim < rho_d.ndim:
+            w_t4 = w_t4.unsqueeze(0)
+        f_up_kk = 0.42 + 0.58 * torch.sigmoid((w_t4 - 0.35) / 0.15)
+    else:
+        f_up_kk = 0.75
+    kk_eff = _mp.KK00_AUTO_COEF_LES + (kk00_coef - _mp.KK00_AUTO_COEF_LES) * f_up_kk
+    k_auto = (1.0 + 10.0 * w_warm_kk - 0.50 * w_cold_kk) * kk_eff * f_r6_gate * torch.pow(torch.clamp(qc, min=1.0e-9), 1.47) * torch.pow(nc_cm3, -1.79)
+    k_accr = (1.0 + 3.20 * w_warm_kk) * (_mp.E_RC * accr_enhance * 67.0) * torch.pow(torch.clamp(qr, min=0.0), 1.15) * torch.pow(torch.clamp(qc, min=1.0e-9), 0.15)
     f_c2r = -torch.expm1(-torch.clamp((k_auto + k_accr) * dt, max=10.0))
     dq_c2r = torch.where(qc > 1.0e-6, f_c2r * qc, torch.zeros_like(qc))
     dq_auto_only = dq_c2r * (k_auto / torch.clamp(k_auto + k_accr, min=1.0e-12))
@@ -479,6 +480,29 @@ def step_microphysics_six_class_2m(
     e_sat_i = C.E_TRIPLE * torch.exp(torch.clamp(21.875 * (temp - C.T_FREEZE) / torch.clamp(temp - 7.66, min=20.0), min=-35.0, max=15.0))
     q_sat_i = torch.clamp(C.EPS_WATER * e_sat_i / torch.clamp(pres - e_sat_i, min=100.0), min=1.0e-6, max=0.15)
     wb_dep_den = 1.0 + (C.L_S0 * C.L_S0 * q_sat_i) / (C.CP_D * C.R_V * (t_wb_safe * t_wb_safe))
+
+    # 3e-imm. INP-aware Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing (qc -> qi)
+    t_imm = torch.clamp(268.15 - temp, min=0.0, max=33.0)
+    k_imm = 1.8e-6 * torch.clamp(inp_fac, min=0.05, max=5.0) * torch.expm1(0.26 * t_imm)
+    imm_mask = (temp < 268.15) & (qc > 1.0e-6)
+    dq_imm = torch.where(
+        imm_mask,
+        (-torch.expm1(-torch.clamp(k_imm * dt, max=10.0))) * qc,
+        torch.zeros_like(qc),
+    )
+    nc_cur = torch.where(
+        imm_mask,
+        nc_cur * torch.clamp(1.0 - dq_imm / torch.clamp(qc, min=1.0e-12), 0.0, 1.0),
+        nc_cur,
+    )
+    qc = qc - dq_imm
+    qi = qi + dq_imm
+    ni_cur = torch.where(
+        imm_mask,
+        torch.clamp(ni_cur + dq_imm * 1.0e10, min=ni_min, max=ni_max),
+        ni_cur,
+    )
+    dtemp_lat = dtemp_lat + (C.L_F0 / C.CP_D) * dq_imm
 
     # 3f. Capacitance-aware 2-moment WBF vapor deposition onto cloud ice (T < T_FREEZE, q_v > q_sat,i)
     sup_i = torch.clamp(qv - q_sat_i, min=0.0)

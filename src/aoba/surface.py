@@ -2344,7 +2344,7 @@ def _ocean_seaice_post_core(
         )
         q_cool = torch.clamp(q_ns - f_sw_cs * sw_abs_ow, min=0.0)
         dt_cool = torch.minimum(
-            torch.clamp(q_cool * delta_cs / kappa_w, 0.0, 0.60),
+            torch.clamp(q_cool * delta_cs / kappa_w, 0.0, 0.30),
             torch.clamp(t_ocean_ml - t_frz_s, min=0.0),
         )
     else:

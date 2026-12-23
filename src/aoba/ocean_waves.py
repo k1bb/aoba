@@ -42,7 +42,7 @@ SQRT_CD_WAVE: float = math.sqrt(1.3e-3)  # Reference sqrt(C_d) for ocean-wave fr
 TAU_WAVE_GROW_S: float = 6.0 * 3600.0    # Wind-sea growth relaxation time [s]
 TAU_WAVE_DECAY_S: float = 18.0 * 3600.0  # Short-wave decay relaxation time [s]
 SWELL_MFP_M: float = 6.0e5               # Effective isotropic swell propagation length scale [m]
-U10_SPRAY_THRESH: float = 12.0           # Wind threshold for spume droplet generation [m s^-1]
+U10_SPRAY_THRESH: float = 18.0           # Wind threshold for spume droplet generation [m s^-1]
 
 
 @dataclass
@@ -347,7 +347,7 @@ def _compute_sea_spray_core(
     dt_sa = torch.clamp(t_sst_sub - t_air_sub, min=-10.0, max=15.0)
     spray_fac = torch.clamp((u_ex / 20.0) ** 2.6, min=0.0, max=4.0) * is_open_ocean_sub
     d_lh = torch.clamp(120.0 * spray_fac * (dq / 0.006), min=0.0, max=450.0)
-    d_sh = torch.clamp(25.0 * spray_fac * (dt_sa / 2.0) - 0.25 * d_lh, min=-150.0, max=150.0)
+    d_sh = torch.clamp(25.0 * spray_fac * (dt_sa / 2.0) - 0.10 * d_lh, min=-150.0, max=150.0)
     return d_lh, d_sh
 
 

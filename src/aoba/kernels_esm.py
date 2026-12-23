@@ -1860,10 +1860,10 @@ kernel void microphysics_6class_col(
         if (qc > 1.0e-7f) {
             nc_cur = clamp((1.0f - a_num_relax) * max(n_c[idx], 0.0f) + a_num_relax * nc_tgt, nc_min, nc_max);
         }
+        float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
         float ni_cur = 0.0f;
         if (qi > 1.0e-8f) {
             float t_sub = clamp(T_FREEZE - temp, 0.0f, 18.5f);
-            float inp_fac = (1.0f - 0.80f * is_ocn) + (has_dust ? (INP_DUST * dust_fac) : 0.0f) + (has_inp_bc ? clamp(inp_bc_s[idx], 0.0f, 2.0f) : 0.0f);
             float f_hom = 1.0f / (1.0f + exp(clamp((temp - 235.15f) / 3.0f, -20.0f, 20.0f)));
             float w_hom = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
             float f_w_hom = has_weff ? (1.0f / (1.0f + exp(clamp((0.65f - w_hom) / 0.20f, -20.0f, 20.0f)))) : 0.15f;
@@ -1879,10 +1879,6 @@ kernel void microphysics_6class_col(
         if (qc > 1.0e-6f) {
             float nc_cm3 = clamp(nc_cur * rd * 1.0e-6f, 10.0f, 800.0f);
             float rv_um = 620.35f * pow(max(rd * qc, 1.0e-12f) / nc_cm3, 1.0f / 3.0f);
-            float f_r6_gate = 0.50f + 0.50f / (1.0f + exp(clamp(5.5f - rv_um, -20.0f, 20.0f)));
-            float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
-            float f_up_kk = has_weff ? (0.42f + 0.58f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
-            float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
             float w_warm_sfc = clamp((temp0_mp - 284.15f) * (1.0f / 6.0f), 0.0f, 1.0f);
             float w_cold_sfc = clamp((284.15f - temp0_mp) * (1.0f / 6.0f), 0.0f, 1.0f);
             float w_warm_kk = max(
@@ -1890,8 +1886,13 @@ kernel void microphysics_6class_col(
                 0.70f * w_warm_sfc * clamp((temp - 258.15f) * (1.0f / 15.0f), 0.0f, 1.0f)
             );
             float w_cold_kk = w_cold_sfc * clamp((276.15f - temp) * (1.0f / 6.0f), 0.0f, 1.0f);
-            float k_auto = (1.0f + 4.50f * w_warm_kk - 0.50f * w_cold_kk) * kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
-            float k_accr = (1.0f + 1.80f * w_warm_kk) * (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
+            float r6_thr = 5.5f - 1.2f * w_warm_kk;
+            float f_r6_gate = 0.50f + 0.50f / (1.0f + exp(clamp(r6_thr - rv_um, -20.0f, 20.0f)));
+            float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
+            float f_up_kk = has_weff ? (0.42f + 0.58f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
+            float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
+            float k_auto = (1.0f + 10.0f * w_warm_kk - 0.50f * w_cold_kk) * kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
+            float k_accr = (1.0f + 3.20f * w_warm_kk) * (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
             float dq_c2r = (-esm_expm1(-min((k_auto + k_accr) * dt, 10.0f))) * qc;
             float dq_auto_only = dq_c2r * (k_auto / max(k_auto + k_accr, 1.0e-12f));
             nc_cur *= clamp(1.0f - dq_c2r / max(qc, 1.0e-12f), 0.0f, 1.0f);
@@ -1965,6 +1966,18 @@ kernel void microphysics_6class_col(
         float e_sat_i = E_TRIPLE * exp(clamp(21.875f * (temp - T_FREEZE) / max(temp - 7.66f, 20.0f), -35.0f, 15.0f));
         float q_sat_i = clamp(EPS_W * e_sat_i / max(pres - e_sat_i, 100.0f), 1.0e-6f, 0.15f);
         float wb_den_i = 1.0f + (L_S0 * L_S0 * q_sat_i) / (CP_D * R_V * t_wb * t_wb);
+
+        // 3e-imm. INP-aware Bigg (1953) / DeMott et al. (2010) heterogeneous immersion freezing (qc -> qi)
+        if (temp < 268.15f && qc > 1.0e-6f) {
+            float t_imm = clamp(268.15f - temp, 0.0f, 33.0f);
+            float k_imm = 1.8e-6f * clamp(inp_fac, 0.05f, 5.0f) * esm_expm1(0.26f * t_imm);
+            float dq_imm = (-esm_expm1(-min(k_imm * dt, 10.0f))) * qc;
+            nc_cur *= clamp(1.0f - dq_imm / max(qc, 1.0e-12f), 0.0f, 1.0f);
+            qc -= dq_imm;
+            qi += dq_imm;
+            ni_cur = clamp(ni_cur + dq_imm * 1.0e10f, ni_min, ni_max);
+            dtemp_lat += (L_F0 / CP_D) * dq_imm;
+        }
 
         // 3f. Capacitance-aware 2-moment WBF ice vapor deposition
         if (temp < T_FREEZE && qi > 1.0e-8f && qv > q_sat_i) {
