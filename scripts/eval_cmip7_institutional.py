@@ -135,7 +135,7 @@ def _box_mean_unstruct(arr: np.ndarray, lat: np.ndarray, lon: np.ndarray, mask: 
 
 def _load_or_build_obs_cache(obs_dir: Path) -> dict[str, np.ndarray]:
     cache_dir = obs_dir / "_aoba_cmip7_obs_cache"
-    cache_path = cache_dir / "inst_obs_v1.npz"
+    cache_path = cache_dir / "inst_obs_v2.npz"
     if cache_path.is_file():
         with np.load(cache_path, allow_pickle=False) as d:
             return {k: d[k] for k in d.files}
@@ -186,6 +186,29 @@ def _load_or_build_obs_cache(obs_dir: Path) -> dict[str, np.ndarray]:
                 if np.nanmax(arr) <= 1.5:
                     arr = arr * 100.0
                 out[dst_k] = (np.nanmean(arr, axis=0) if arr.ndim == 3 else arr).astype(np.float32)
+        ds.close()
+
+    # 2b. CALIPSO-GOCCP Phase330m (liquid/ice phase) & OPAQ330m (opaque/thin/zopaque)
+    cal_ph = obs_dir / "calipso_goccp" / "climato" / "MapLowMidHigh_Phase330m_200606-201910_avg_CFMIP2_sat_3.1.2.nc"
+    if cal_ph.is_file():
+        ds = nc.Dataset(str(cal_ph))
+        for k in ("cllcalipso_liq", "cllcalipso_ice", "clmcalipso_liq", "clmcalipso_ice", "clhcalipso_liq", "clhcalipso_ice", "cltcalipso_liq", "cltcalipso_ice"):
+            if k in ds.variables:
+                arr = np.ma.filled(ds[k][:], np.nan).astype(np.float64)
+                if np.nanmax(arr) <= 1.5:
+                    arr = arr * 100.0
+                out[f"cal_{k}"] = np.nanmean(arr, axis=0).astype(np.float32)
+        ds.close()
+
+    cal_op = obs_dir / "calipso_goccp" / "climato" / "Map_OPAQ330m_200606-201712_avg_CFMIP2_sat_3.1.2.nc"
+    if cal_op.is_file():
+        ds = nc.Dataset(str(cal_op))
+        for k in ("cltcalipso_opaque", "cltcalipso_thin", "zopaque"):
+            if k in ds.variables:
+                arr = np.ma.filled(ds[k][:], np.nan).astype(np.float64)
+                if k != "zopaque" and np.nanmax(arr) <= 1.5:
+                    arr = arr * 100.0
+                out[f"cal_{k}"] = np.nanmean(arr, axis=0).astype(np.float32)
         ds.close()
 
     # 3. CIRA-86 zonal-mean T(lat, p) & U(lat, p)
@@ -595,6 +618,41 @@ def main() -> None:
                 dm["cll_obs"] = float(np.nanmean(sub)) if sub.size else float("nan")
             decks[dname] = dm
     r2["sc_decks"] = decks
+    # Satellite-consistent COSP2 comparisons (CALIPSO phase/opacity & MODIS LWP/IWP)
+    if gc is not None and "cltcalipso" in gc and "cal_lat" in obs:
+        cosp_res: dict[str, Any] = {}
+        for ck, ok in (
+            ("cllcalipso", "cal_cll"), ("clmcalipso", "cal_clm"), ("clhcalipso", "cal_clh"), ("cltcalipso", "cal_clt"),
+            ("cllcalipso_liq", "cal_cllcalipso_liq"), ("cllcalipso_ice", "cal_cllcalipso_ice"),
+            ("cltcalipso_liq", "cal_cltcalipso_liq"), ("cltcalipso_ice", "cal_cltcalipso_ice"),
+            ("cltcalipso_opaque", "cal_cltcalipso_opaque"), ("cltcalipso_thin", "cal_cltcalipso_thin"),
+        ):
+            cm = _gc_mean(ck)
+            if cm is not None and ok in obs:
+                cg = _regrid_nn(lat_a, lon_a, cm, obs["cal_lat"], obs["cal_lon"])
+                cosp_res[ck] = _area_stats(cg, obs[ok], obs["cal_lat"])
+        # Southern Ocean (50-70S) supercooled liquid fraction diagnostic
+        so_m = (lat_a >= -70.0) & (lat_a <= -50.0) & (~land_a)
+        so_liq_m = _gc_mean("cllcalipso_liq")
+        so_ice_m = _gc_mean("cllcalipso_ice")
+        if so_liq_m is not None and so_ice_m is not None and np.any(so_m):
+            lm_v = float(np.nanmean(so_liq_m[so_m]))
+            im_v = float(np.nanmean(so_ice_m[so_m]))
+            cosp_res["SO_cll_liq_mod"] = lm_v
+            cosp_res["SO_cll_ice_mod"] = im_v
+            cosp_res["SO_liq_frac_mod"] = lm_v / max(lm_v + im_v, 1.0e-6)
+        if "cal_cllcalipso_liq" in obs and "cal_cllcalipso_ice" in obs:
+            so_o = (obs["cal_lat"] >= -70.0) & (obs["cal_lat"] <= -50.0)
+            lo_v = float(np.nanmean(obs["cal_cllcalipso_liq"][so_o]))
+            io_v = float(np.nanmean(obs["cal_cllcalipso_ice"][so_o]))
+            cosp_res["SO_cll_liq_obs"] = lo_v
+            cosp_res["SO_cll_ice_obs"] = io_v
+            cosp_res["SO_liq_frac_obs"] = lo_v / max(lo_v + io_v, 1.0e-6)
+        for mk, mult in (("lwp_modis", 1000.0), ("iwp_modis", 1000.0), ("tau_modis", 1.0), ("cltcloudsat", 1.0)):
+            mv = _gc_mean(mk)
+            if mv is not None:
+                cosp_res[f"{mk}_mean"] = float(np.nansum(mv * mult * area_w_a) / np.maximum(np.nansum(np.where(np.isfinite(mv), area_w_a, 0.0)), 1e-12))
+        r2["cosp2"] = cosp_res
     plot_payload["sc_decks"] = decks
     summary["realms"]["clouds"] = r2
 

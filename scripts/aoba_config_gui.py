@@ -3941,6 +3941,7 @@ const PARAM_DOCS = {
   cmip7_include_plev19: { ja: "CMIP7 3D 大気変数を標準 19 気圧面 (plev19: 1000-1 hPa) へ補間出力", en: "Include 3D atmospheric variables interpolated onto CMIP7 plev19 (1000-1 hPa)" },
   cmip7_include_ocean_3d: { ja: "CMIP7 3D 海洋変数 (thetao, so, uo, vo, wo) を全層出力", en: "Include 3D ocean variables (thetao, so, uo, vo, wo) on ocean depth levels" },
   cmip7_daily_enabled: { ja: "CMIP7 日平均・日極値ストリーム (cmip7_daily.zarr) を出力", en: "Enable CMIP7 daily mean, extrema, and key plev stream (cmip7_daily.zarr)" },
+  cmip7_cosp_enabled: { ja: "AOBA-COSP2 衛星シミュレータ (CALIPSO/ISCCP/MODIS/CloudSat) を出力", en: "Enable GPU-native AOBA-COSP2 satellite simulators (CALIPSO/ISCCP/MODIS/CloudSat)" },
   solar_constant: { ja: "太陽定数 S₀ [W m⁻²]", en: "Total solar irradiance S0 [W m^-2]" },
   omega: { ja: "惑星自転角速度 Ω [rad s⁻¹] (地球標準: 7.292115e-5)", en: "Planetary rotation rate Omega [rad s^-1]" },
   obliquity_deg: { ja: "地軸傾斜角 ε [deg]", en: "Axial obliquity [deg]" },

@@ -246,6 +246,7 @@ cmip7_output_enabled = true
 cmip7_include_plev19 = true
 cmip7_include_ocean_3d = true
 cmip7_daily_enabled = false
+cmip7_cosp_enabled = false
 highfreq_enabled = true
 highfreq_interval_hours = 1.0
 highfreq_include_upper_air = true

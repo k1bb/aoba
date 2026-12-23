@@ -199,6 +199,33 @@ CMIP7_META: dict[str, tuple[str, str, str, str, str]] = {
     "shadow_land_dlwd_wm2": ("ossp_shadow_land_lwdn_mae", "Pre-Update OSSP Land-Tile Shadow |dLW_dn|", "W m-2", "", "land"),
     "shadow_land_dswd_wm2": ("ossp_shadow_land_swdn_mae", "Pre-Update OSSP Land-Tile Shadow |dSW_dn|", "W m-2", "", "land"),
     "shadow_teacher_visits": ("ossp_shadow_teacher_visit_count", "Monthly Teacher Evaluation Visit Count per Host Cell", "1", "", "atmos"),
+    # CFMIP / COSP2 GPU-Native Satellite Simulators (CALIPSO-GOCCP, ISCCP, MODIS, CloudSat 94 GHz)
+    "cllcalipso": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP Low-Level Cloud Cover", "%", "", "atmos"),
+    "clmcalipso": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP Mid-Level Cloud Cover", "%", "", "atmos"),
+    "clhcalipso": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP High-Level Cloud Cover", "%", "", "atmos"),
+    "cltcalipso": ("cloud_area_fraction", "CALIPSO-GOCCP Total Cloud Cover", "%", "", "atmos"),
+    "cllcalipso_liq": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP Low Liquid Cloud Cover", "%", "", "atmos"),
+    "cllcalipso_ice": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP Low Ice Cloud Cover", "%", "", "atmos"),
+    "clmcalipso_liq": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP Mid Liquid Cloud Cover", "%", "", "atmos"),
+    "clmcalipso_ice": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP Mid Ice Cloud Cover", "%", "", "atmos"),
+    "clhcalipso_liq": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP High Liquid Cloud Cover", "%", "", "atmos"),
+    "clhcalipso_ice": ("cloud_area_fraction_in_atmosphere_layer", "CALIPSO-GOCCP High Ice Cloud Cover", "%", "", "atmos"),
+    "cltcalipso_liq": ("cloud_area_fraction", "CALIPSO-GOCCP Total Liquid Cloud Cover", "%", "", "atmos"),
+    "cltcalipso_ice": ("cloud_area_fraction", "CALIPSO-GOCCP Total Ice Cloud Cover", "%", "", "atmos"),
+    "cltcalipso_opaque": ("cloud_area_fraction", "CALIPSO-GOCCP Opaque Cloud Cover (tau >= 3)", "%", "", "atmos"),
+    "cltcalipso_thin": ("cloud_area_fraction", "CALIPSO-GOCCP Thin Cloud Cover (tau < 3)", "%", "", "atmos"),
+    "zopaque": ("altitude_of_opaque_cloud", "CALIPSO-GOCCP Opaque Cloud Altitude z_opaque", "m", "", "atmos"),
+    "cltmodis": ("cloud_area_fraction", "MODIS Total Cloud Cover (tau > 0.3)", "%", "", "atmos"),
+    "cllmodis": ("cloud_area_fraction_in_atmosphere_layer", "MODIS Low Cloud Cover (CTP > 680 hPa)", "%", "", "atmos"),
+    "clmmodis": ("cloud_area_fraction_in_atmosphere_layer", "MODIS Mid Cloud Cover (440-680 hPa)", "%", "", "atmos"),
+    "clhmodis": ("cloud_area_fraction_in_atmosphere_layer", "MODIS High Cloud Cover (CTP < 440 hPa)", "%", "", "atmos"),
+    "lwp_modis": ("atmosphere_mass_content_of_cloud_liquid_water", "MODIS Liquid-Top Cloud Water Path", "kg m-2", "", "atmos"),
+    "iwp_modis": ("atmosphere_mass_content_of_cloud_ice", "MODIS Ice-Top Cloud Ice Water Path", "kg m-2", "", "atmos"),
+    "tau_modis": ("cloud_optical_thickness", "MODIS Mean Visible Cloud Optical Thickness", "1", "", "atmos"),
+    "clisccp": ("isccp_cloud_area_fraction", "ISCCP 7x7 CTP x tau Joint Cloud Histogram", "%", "", "atmos"),
+    "clmodis": ("modis_cloud_area_fraction", "MODIS 7x7 CTP x tau Joint Cloud Histogram", "%", "", "atmos"),
+    "cltcloudsat": ("cloud_area_fraction", "CloudSat 94 GHz Radar Cloud Cover (dBZ > -28)", "%", "", "atmos"),
+    "cfadDbze94": ("histogram_of_equivalent_reflectivity_factor_over_height_above_reference_ellipsoid", "CloudSat 94 GHz CFAD (alt15 x dbze15)", "%", "", "atmos"),
 }
 
 CMIP7_PLEV19_VARS: tuple[str, ...] = ("ta", "ua", "va", "wap", "zg", "hus", "hur", "cl")
@@ -492,6 +519,7 @@ def sample_cmip7_fields(
     *,
     include_plev19: bool = True,
     include_ocean_3d: bool = True,
+    include_cosp: bool = False,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """Sample all instantaneous CMIP7 ESM-BCV variables on device.
 
@@ -974,6 +1002,33 @@ def sample_cmip7_fields(
         valid_masks["alb_vis"] = is_land_f
         valid_masks["alb_nir"] = is_land_f
 
+    if include_cosp:
+        from aoba.satellite_sim import run_aoba_cosp2
+
+        f_cld_host = rc["f_cld"][:nz] if "f_cld" in rc else None
+        q_r_c = getattr(crm, "q_r", None)
+        q_s_c = getattr(crm, "q_s", None)
+        q_g_c = getattr(crm, "q_g", None)
+        cosp_fields, cosp_masks = run_aoba_cosp2(
+            pres_c=pres_c[:nz],
+            temp_c=temp_c[:nz],
+            z_c=atmos.z_c[:nz],
+            rho_d=atmos.rho_d[:nz],
+            dz_c=atmos.dz_c[:nz],
+            t_skin=t_skin,
+            q_c=crm.q_c,
+            q_i=crm.q_i,
+            q_r=q_r_c,
+            q_s=q_s_c,
+            q_g=q_g_c,
+            f_cld=f_cld_host,
+            re_liq_um=float(getattr(model.cfg, "re_liq_um", 10.8)),
+            re_ice_um=float(getattr(model.cfg, "re_ice_um", 60.0)),
+            cloud_sw_inhomog=float(getattr(model.cfg, "cloud_sw_inhomog", 0.46)),
+        )
+        fields.update(cosp_fields)
+        valid_masks.update(cosp_masks)
+
     return fields, valid_masks
 
 
@@ -998,6 +1053,7 @@ class CMIP7MonthlyAccumulator:
 
     include_plev19: bool = True
     include_ocean_3d: bool = True
+    include_cosp: bool = False
     acc_device: torch.device | None = None
     sums: dict[str, torch.Tensor] = field(default_factory=dict)
     counts: dict[str, torch.Tensor] = field(default_factory=dict)
@@ -1046,6 +1102,7 @@ class CMIP7MonthlyAccumulator:
             model,
             include_plev19=self.include_plev19,
             include_ocean_3d=self.include_ocean_3d,
+            include_cosp=self.include_cosp,
         )
         if not fields:
             self.sample_count += 1
@@ -1116,6 +1173,12 @@ class CMIP7MonthlyAccumulator:
             if name == "zostoga":
                 dims = ("time",)
                 arr_out = arr_np.reshape(1)
+            elif name in ("clisccp", "clmodis"):
+                dims = ("time", "plev7", "tau7", "n_cell")
+                arr_out = arr_np[None, :, :, :]
+            elif name == "cfadDbze94":
+                dims = ("time", "alt15", "dbze15")
+                arr_out = arr_np[None, :, :]
             elif name in CMIP7_PLEV19_VARS:
                 dims = ("time", "plev", "n_cell")
                 arr_out = arr_np[None, :, :]
@@ -1184,6 +1247,13 @@ class CMIP7MonthlyAccumulator:
             coords["lon_cell_ocn"] = ("n_cell_ocn", np.rad2deg(model.ocn_mesh.lon_cell.detach().cpu().numpy()).astype(np.float32), {"units": "degrees_east"})
         if self.include_plev19:
             coords["plev"] = ("plev", np.array(CMIP7_PLEV19_PA, dtype=np.float32), {"units": "Pa", "positive": "down", "axis": "Z"})
+        if self.include_cosp or ("clisccp" in data_vars) or ("cfadDbze94" in data_vars):
+            from aoba.satellite_sim import COSP_ALT15_MID_M, COSP_CTP7_MID_HPA, COSP_DBZE15_MID, COSP_TAU7_MID
+
+            coords["plev7"] = ("plev7", np.array(COSP_CTP7_MID_HPA, dtype=np.float32), {"units": "hPa", "positive": "down"})
+            coords["tau7"] = ("tau7", np.array(COSP_TAU7_MID, dtype=np.float32), {"units": "1"})
+            coords["alt15"] = ("alt15", np.array(COSP_ALT15_MID_M, dtype=np.float32), {"units": "m", "positive": "up"})
+            coords["dbze15"] = ("dbze15", np.array(COSP_DBZE15_MID, dtype=np.float32), {"units": "dBZ"})
         if model.ogcm is not None:
             coords["lev"] = ("lev", model.ogcm.z_c.detach().cpu().numpy().astype(np.float32), {"units": "m", "positive": "down", "axis": "Z"})
             # Atlantic & Global Meridional Overturning Streamfunction & Poleward Ocean Heat Transport

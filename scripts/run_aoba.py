@@ -4230,6 +4230,7 @@ def main() -> None:
     parser.add_argument("--icesheet-isostasy-tau-yr", type=float, default=None)
     parser.add_argument("--cmip7-output", action="store_true", default=None, help="Enable CMIP7 Data Request v1.2 ESM-BCV monthly Zarr stream")
     parser.add_argument("--cmip7-daily", action="store_true", default=None, help="Enable CMIP7 daily mean/extrema/plev Zarr stream (cmip7_daily.zarr)")
+    parser.add_argument("--cmip7-cosp", action="store_true", default=None, help="Enable GPU-native AOBA-COSP2 satellite simulators in cmip7_monthly.zarr")
     parser.add_argument("--highfreq", action="store_true", default=None, help="Enable high-frequency (3-hourly) convective/wave & zonal-wave Zarr streams")
     parser.add_argument("--enable-ocean-bgc", action="store_true", default=None, help="Enable FlexPFT marine BGC & OMIP/mocsy 2.0 carbonate chemistry")
     parser.add_argument("--tuning-note", type=str, default="", help="Optional provenance note recorded in tuning_history.md / tuning_history.jsonl")
@@ -4278,6 +4279,8 @@ def main() -> None:
         out_cfg.cmip7_output_enabled = bool(args.cmip7_output)
     if args.cmip7_daily is not None:
         out_cfg.cmip7_daily_enabled = bool(args.cmip7_daily)
+    if args.cmip7_cosp is not None:
+        out_cfg.cmip7_cosp_enabled = bool(args.cmip7_cosp)
     if args.highfreq is not None:
         out_cfg.highfreq_enabled = bool(args.highfreq)
     if args.enable_ocean_bgc is not None:
@@ -4368,6 +4371,7 @@ def main() -> None:
         cmip7_acc = CMIP7MonthlyAccumulator(
             include_plev19=bool(getattr(out_cfg, "cmip7_include_plev19", True)),
             include_ocean_3d=bool(getattr(out_cfg, "cmip7_include_ocean_3d", True)),
+            include_cosp=bool(getattr(out_cfg, "cmip7_cosp_enabled", False)),
             acc_device=m_sums_dev,
         )
     cmip7_daily_enabled = bool(getattr(out_cfg, "cmip7_daily_enabled", False))
