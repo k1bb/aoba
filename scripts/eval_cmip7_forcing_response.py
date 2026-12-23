@@ -39,7 +39,19 @@ def _load_global_monthly_fluxes(run_dir: Path, year_start: int = 1, year_end: in
         lat = np.asarray(gm["lat_cell"][:], dtype=np.float64)
         if np.nanmax(np.abs(lat)) < 4.0:
             lat = np.rad2deg(lat)
-        w = np.cos(np.deg2rad(lat))
+        fx_p = run_dir / "cmip7_fx.zarr"
+        mz_p = run_dir / "mesh.zarr"
+        w = None
+        if fx_p.is_dir():
+            gfx = zarr.open_group(str(fx_p), mode="r")
+            if "areacella" in gfx:
+                w = np.asarray(gfx["areacella"][:], dtype=np.float64)
+        if w is None and mz_p.is_dir():
+            gmz = zarr.open_group(str(mz_p), mode="r")
+            if "area_cell" in gmz:
+                w = np.asarray(gmz["area_cell"][:], dtype=np.float64)
+        if w is None:
+            w = np.asarray(gm["area_cell"][:], dtype=np.float64) if "area_cell" in gm else np.ones(lat.size, dtype=np.float64)
         w = w / w.sum()
         n_m = min(12, gm["asr"].shape[0])
 

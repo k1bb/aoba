@@ -135,7 +135,7 @@ def _box_mean_unstruct(arr: np.ndarray, lat: np.ndarray, lon: np.ndarray, mask: 
 
 def _load_or_build_obs_cache(obs_dir: Path) -> dict[str, np.ndarray]:
     cache_dir = obs_dir / "_aoba_cmip7_obs_cache"
-    cache_path = cache_dir / "inst_obs_v2.npz"
+    cache_path = cache_dir / "inst_obs_v3.npz"
     if cache_path.is_file():
         with np.load(cache_path, allow_pickle=False) as d:
             return {k: d[k] for k in d.files}
@@ -305,19 +305,26 @@ def _load_or_build_obs_cache(obs_dir: Path) -> dict[str, np.ndarray]:
         ds = nc.Dataset(str(occ_p))
         out["oc_lat"] = np.asarray(ds["lat"][:], dtype=np.float64)
         out["oc_lon"] = np.mod(np.asarray(ds["lon"][:], dtype=np.float64), 360.0)
-        chl = np.ma.filled(ds["chlor_a"][:], np.nan).astype(np.float64)
-        out["oc_chl"] = (np.nanmean(chl, axis=0) if chl.ndim == 3 else chl).astype(np.float32)
+        for vk in ("chlor_a_ann", "chlor_a_clim", "chlor_a"):
+            if vk in ds.variables:
+                chl = np.ma.filled(ds[vk][:], np.nan).astype(np.float64)
+                out["oc_chl"] = (np.nanmean(chl, axis=0) if chl.ndim == 3 else chl).astype(np.float32)
+                break
         ds.close()
 
     omi_p = obs_dir / "omimls" / "tco_omimls_monthly_v2_oct2004_to_dec2024_1by1.nc"
     if omi_p.is_file():
         ds = nc.Dataset(str(omi_p))
-        out["omi_lat"] = np.asarray(ds["lat"][:], dtype=np.float64)
-        out["omi_lon"] = np.mod(np.asarray(ds["lon"][:], dtype=np.float64), 360.0)
-        for vk in ("tco", "TCO", "ozone", "o3"):
+        lk = "lat" if "lat" in ds.variables else "Latitude"
+        ok = "lon" if "lon" in ds.variables else "Longitude"
+        out["omi_lat"] = np.asarray(ds[lk][:], dtype=np.float64)
+        out["omi_lon"] = np.mod(np.asarray(ds[ok][:], dtype=np.float64), 360.0)
+        for vk in ("TropoO3", "tco", "TCO", "ozone", "o3"):
             if vk in ds.variables:
                 arr = np.ma.filled(ds[vk][:], np.nan).astype(np.float64)
+                arr = np.where((arr >= 0.0) & (arr < 600.0), arr, np.nan)
                 out["omi_tco"] = (np.nanmean(arr, axis=0) if arr.ndim == 3 else arr).astype(np.float32)
+                out["omi_is_tropo"] = np.array(vk == "TropoO3", dtype=bool)
                 break
         ds.close()
 
@@ -546,7 +553,18 @@ def main() -> None:
 
     wet_o = np.nanmax(np.asarray(gm["ocn_h_bl"][:])[keep_m], axis=0) > 0.1
     land_a = (np.nanmax(np.asarray(gm["lai"][:])[keep_m], axis=0) > 1e-4) if "lai" in gm else np.zeros(lat_a.size, dtype=bool)
-    area_w_a = np.cos(np.deg2rad(lat_a))
+    fx_p = args.run_dir / "cmip7_fx.zarr"
+    mz_p = args.run_dir / "mesh.zarr"
+    if fx_p.is_dir():
+        gfx = zarr.open_group(str(fx_p), mode="r")
+        area_w_a = np.asarray(gfx["areacella"][:], dtype=np.float64) if "areacella" in gfx else None
+    else:
+        area_w_a = None
+    if area_w_a is None and mz_p.is_dir():
+        gmz = zarr.open_group(str(mz_p), mode="r")
+        area_w_a = np.asarray(gmz["area_cell"][:], dtype=np.float64) if "area_cell" in gmz else None
+    if area_w_a is None:
+        area_w_a = np.asarray(gm["area_cell"][:], dtype=np.float64) if "area_cell" in gm else np.ones(lat_a.size, dtype=np.float64)
 
     def _gm_mean(k: str) -> np.ndarray | None:
         return np.nanmean(np.asarray(gm[k][:])[keep_m], axis=0).astype(np.float64) if k in gm else None
@@ -710,7 +728,12 @@ def main() -> None:
         lmoc = np.asarray(gc["lat_moc"][:], dtype=np.float64)
         amoc = np.nanmean(np.asarray(gc["msftmz_atl"][:])[keep_c], axis=0)
         j26 = int(np.argmin(np.abs(lmoc - 26.5)))
-        r4["AMOC_26p5N_Sv"] = float(np.nanmax(amoc[j26]))
+        if amoc.ndim == 2 and amoc.shape[1] == lmoc.size:
+            r4["AMOC_26p5N_Sv"] = float(np.nanmax(amoc[:, j26]))
+        elif amoc.ndim == 2 and amoc.shape[0] == lmoc.size:
+            r4["AMOC_26p5N_Sv"] = float(np.nanmax(amoc[j26, :]))
+        else:
+            r4["AMOC_26p5N_Sv"] = float(np.nanmax(amoc))
         r4["AMOC_max_Sv"] = float(np.nanmax(amoc))
         if "oht_atl" in gc:
             oa = np.nanmean(np.asarray(gc["oht_atl"][:])[keep_c], axis=0)
@@ -789,7 +812,11 @@ def main() -> None:
         r7["lightning_land_ocean_ratio"] = l_m / max(o_m, 1e-18) if (np.isfinite(l_m) and np.isfinite(o_m)) else float("nan")
     tco_a = _gm_mean("o3_tco_du")
     if tco_a is not None and "omi_tco" in obs:
-        r7["TCO_DU"] = _area_stats(_regrid_nn(lat_a, lon_a, tco_a, obs["omi_lat"], obs["omi_lon"]), obs["omi_tco"], obs["omi_lat"])
+        if bool(obs.get("omi_is_tropo", False)):
+            r7["TCO_DU_mod_mean"] = float(np.nansum(tco_a * area_w_a) / area_w_a.sum())
+            r7["TropoO3_DU_obs_mean"] = float(np.nanmean(obs["omi_tco"]))
+        else:
+            r7["TCO_DU"] = _area_stats(_regrid_nn(lat_a, lon_a, tco_a, obs["omi_lat"], obs["omi_lon"]), obs["omi_tco"], obs["omi_lat"])
     summary["realms"]["chem_aerosol_lightning"] = r7
 
     # Realm 8: High-Frequency Variability & Extremes
@@ -826,7 +853,10 @@ def main() -> None:
     json_p = args.out_prefix.with_suffix(".json")
     png_p = Path(str(args.out_prefix) + "_inst_overview.png")
     json_p.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    _plot_overview(png_p, args.label, args.year, plot_payload)
+    try:
+        _plot_overview(png_p, args.label, args.year, plot_payload)
+    except ModuleNotFoundError as exc:
+        print(f"Skipping PNG plot ({exc}); run locally with matplotlib if needed.")
 
     print(f"=== Institutional 8-Realm Audit: {args.label} (Y{args.year:04d}) ===")
     for rk, rv in summary["realms"].items():

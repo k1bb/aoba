@@ -26,6 +26,7 @@ from aoba.ghg_forcing import init_wmghg_series
 from aoba.lulcc_forcing import eval_lulcc_fields, init_lulcc_inventory
 from aoba.ocean_prescribed import (
     _enhance_midmonth_control_points,
+    _resolve_aoba_data_dir,
     init_prescribed_ocean_state,
 )
 from aoba.params import compose_mode_and_experiment
@@ -185,3 +186,17 @@ def test_cmip7_daily_accumulator_and_new_experiment_tomls() -> None:
         assert var in ds.data_vars
     assert np.all(ds["tasmax"].values >= ds["tasmin"].values)
     assert np.all(ds["sfcWindmax"].values >= ds["sfcWind"].values - 1e-5)
+
+
+def test_resolve_aoba_data_dir_prefers_sst_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rrtmgp_only = tmp_path / "aoba_data_rrtmgp"
+    rrtmgp_only.mkdir()
+    fake_home = tmp_path / "home"
+    sst_dir = fake_home / "aoba_data"
+    (sst_dir / "hadisst1").mkdir(parents=True)
+    monkeypatch.setenv("AOBA_DATA_DIR", str(rrtmgp_only))
+    monkeypatch.setenv("HOME", str(fake_home))
+    assert _resolve_aoba_data_dir() == sst_dir
+    # When no candidate contains hadisst1/ersst, fall back to the first existing dir
+    (sst_dir / "hadisst1").rmdir()
+    assert _resolve_aoba_data_dir() == rrtmgp_only

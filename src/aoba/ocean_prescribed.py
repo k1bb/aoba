@@ -53,10 +53,14 @@ def _resolve_aoba_data_dir() -> Path | None:
         Path("/S/data00/G5012/c0558/aoba_data"),
         Path("data/validation"),
     ])
+    first_dir: Path | None = None
     for cand in candidates:
         if cand.is_dir():
-            return cand
-    return None
+            if first_dir is None:
+                first_dir = cand
+            if (cand / "hadisst1").is_dir() or (cand / "ersst").is_dir():
+                return cand
+    return first_dir
 
 
 def _enhance_midmonth_control_points(
