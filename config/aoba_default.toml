@@ -168,7 +168,7 @@ milankovitch_start_kyr = 0.0
 milankovitch_accel_factor = 1.0
 re_liq_um = 10.8
 re_ice_um = 60.0
-cloud_sw_inhomog = 0.58
+cloud_sw_inhomog = 0.48
 microphysics_scheme = "six_class_2m"
 cmip_experiment_id = "piControl"
 cmip_variant_label = "r1i1p1f1"
@@ -538,7 +538,7 @@ gamma_w_ice_lake = 5e-05
 
 # --- Explicit & CAPE-Proxy Lightning NOx Emissions & Red Sprites Parameters ---
 [lightning]
-lightning_cal_factor = 4.0
+lightning_cal_factor = 5.5
 lightning_t_charge_k = 258.15
 lightning_t_sigma_k = 7.0
 lnox_kg_n_per_flash = 3.5

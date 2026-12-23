@@ -997,8 +997,8 @@ def extract_lightning_distill_features(
     f_lcl_g = torch.clamp((z_lcl_km - 0.72) / 0.85, 0.0, 1.0)
     f_cbl_g = torch.clamp((w_star_cbl - 0.75) / 0.85, 0.0, 1.0)
     f_riming_env = torch.clamp(
-        0.025 + 0.975 * (f_ccn_g * (0.15 + 0.85 * f_lcl_g) + 0.35 * f_lcl_g * f_cbl_g),
-        0.025,
+        0.055 + 0.945 * (f_ccn_g * (0.15 + 0.85 * f_lcl_g) + 0.35 * f_lcl_g * f_cbl_g),
+        0.055,
         1.0,
     )
     conv_gate = conv_gate_bool.to(rho_d.dtype) * f_riming_env

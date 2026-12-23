@@ -1883,9 +1883,10 @@ kernel void microphysics_6class_col(
             float w_val = has_weff ? clamp(w_eff_s[idx], 0.05f, 20.0f) : 0.35f;
             float f_up_kk = has_weff ? (0.42f + 0.58f / (1.0f + exp(clamp((0.35f - w_val) / 0.15f, -20.0f, 20.0f)))) : 0.75f;
             float kk_eff = 1350.0f + (KK00_AUTO - 1350.0f) * f_up_kk;
-            float w_warm_kk = clamp((temp - 275.15f) * (1.0f / 12.0f), 0.0f, 1.0f);
-            float k_auto = (1.0f + 1.35f * w_warm_kk) * kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
-            float k_accr = (1.0f + 0.55f * w_warm_kk) * (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
+            float w_warm_kk = clamp((temp - 274.15f) * (1.0f / 10.0f), 0.0f, 1.0f);
+            float w_cold_kk = clamp((276.15f - temp) * (1.0f / 6.0f), 0.0f, 1.0f);
+            float k_auto = (1.0f + 3.60f * w_warm_kk - 0.45f * w_cold_kk) * kk_eff * f_r6_gate * pow(max(qc, 1.0e-9f), 1.47f) * pow(nc_cm3, -1.79f);
+            float k_accr = (1.0f + 1.35f * w_warm_kk) * (E_RC_VAL * 67.0f) * pow(qr, 1.15f) * pow(max(qc, 1.0e-9f), 0.15f);
             float dq_c2r = (-esm_expm1(-min((k_auto + k_accr) * dt, 10.0f))) * qc;
             float dq_auto_only = dq_c2r * (k_auto / max(k_auto + k_accr, 1.0e-12f));
             nc_cur *= clamp(1.0f - dq_c2r / max(qc, 1.0e-12f), 0.0f, 1.0f);
@@ -2132,7 +2133,7 @@ kernel void microphysics_6class_col(
         float f_inv_sub = 1.0f + 10.0f * clamp(grad_th_abv - 0.015f, 0.0f, 0.030f);
         float f_p_sub = clamp((pres - 55000.0f) / 25000.0f, 0.0f, 1.0f);
         float f_cold_sub = clamp((t_li_f - 250.15f) / 20.0f, 0.30f, 1.0f);
-        float f_th_sub = clamp((306.0f - th_li_f) / 14.0f, 0.25f, 1.00f) * f_cold_sub;
+        float f_th_sub = clamp((304.0f - th_li_f) * (1.0f / 14.0f), 0.10f, 1.00f) * f_cold_sub;
         float dex_mp = max(pi_ex0 - pi_ex, 0.0f);
         float f_lcl_mp = (k > 0u) ? clamp((dex_mp - 0.0025f * pi_ex0) / (0.0055f * pi_ex0), 0.0f, 1.0f) : 0.0f;
         float drh_k = min(SUBGRID_DRH * f_lcl_mp * f_p_sub * f_th_sub * f_inv_sub, 0.20f);
@@ -2171,7 +2172,7 @@ kernel void microphysics_6class_col(
                 float z_lcl_mp = 125.0f * clamp((t_0_mp * t_0_mp / 5420.0f) * (-log(rh0_mp)), 0.0f, 4000.0f);
                 float eis_mp = lts_mp - gamma_m_850_mp * max(z_700_mp - z_lcl_mp, 0.0f);
                 float w_eis_mp = (th700_den_mp > 1.0e-5f)
-                    ? (clamp((eis_mp - 3.1f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 269.65f) / 3.0f, 0.0f, 1.0f))
+                    ? (clamp((eis_mp - 3.1f) / 3.8f, 0.0f, 1.0f) * clamp((t_0_mp - 267.15f) * (1.0f / 3.5f), 0.0f, 1.0f))
                     : 0.0f;
                 float w_dry_sc_mp = 0.12f + 0.88f * w_dry_mp;
                 float w_sc_mp = is_ocn * f_scale_mp * w_dry_sc_mp * w_eis_mp * w_coupled_mp;

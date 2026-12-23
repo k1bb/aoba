@@ -1064,9 +1064,9 @@ def apply_exact_conservation_closure(
         min=0.0, max=4000.0,
     )
     eis_col = torch.where(den_700 > 1.0e-5, lts_col - gamma_m_850 * torch.clamp(z_700_tr - z_lcl_tr, min=0.0), torch.zeros_like(lts_col))
-    w_cold_mbl = torch.clamp((t_0_tr - 269.65) / 3.0, min=0.0, max=1.0) * torch.clamp((283.15 - t_0_tr) / 6.0, min=0.0, max=1.0)
+    w_cold_mbl = torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0) * torch.clamp((284.15 - t_0_tr) / 6.0, min=0.0, max=1.0)
     eis_thr_col = 1.15 - 1.15 * w_cold_mbl
-    w_eis_col = torch.clamp((eis_col - eis_thr_col) / 3.2, min=0.0, max=1.0) * torch.clamp((t_0_tr - 269.65) / 3.0, min=0.0, max=1.0)
+    w_eis_col = torch.clamp((eis_col - eis_thr_col) / 3.2, min=0.0, max=1.0) * torch.clamp((t_0_tr - 267.15) / 3.5, min=0.0, max=1.0)
     dz01_tr = torch.clamp(0.5 * (dz_c[1] + dz_c[0]), min=20.0) if nz_tr >= 2 else torch.full_like(thl_tr[0], 100.0)
     dth01_dz = ((thl_tr[1] - thl_tr[0]) / dz01_tr) if nz_tr >= 2 else torch.zeros_like(thl_tr[0])
     dz13_tr = torch.clamp(0.5 * dz_c[1] + dz_c[2] + 0.5 * dz_c[3], min=40.0) if nz_tr >= 4 else dz01_tr
@@ -1140,11 +1140,19 @@ def apply_exact_conservation_closure(
     q_cond_tot = torch.minimum(qn_trans, q_eq + q_sub)
     qv_conv = torch.clamp(qn_trans - q_cond_tot, min=0.0)
 
-    f_ice_mod = f_ice_base * (0.65 + 0.70 * torch.sigmoid(f_ice_logit))
+    w_low_z = torch.clamp((ex_safe - 0.895 * ex0_tr) / (0.035 * ex0_tr), min=0.0, max=1.0)
+    w_cold_mbl_3d = w_cold_mbl.unsqueeze(0)
+    w_cold_low = w_cold_mbl_3d * w_low_z
+    f_ice_base_eff = torch.where(
+        f_ice_base > 0.0,
+        torch.pow(torch.clamp(f_ice_base, min=1.0e-12), 1.0 + 0.40 * w_cold_low),
+        torch.zeros_like(f_ice_base),
+    )
+    f_ice_mod = f_ice_base_eff * (0.65 + 0.70 * torch.sigmoid(f_ice_logit))
     f_ice = torch.where(
         t_eq <= C.T_ICE_ALL,
         torch.ones_like(f_ice_mod),
-        torch.clamp(torch.maximum(f_ice_mod, 0.75 * f_ice_base), max=1.0),
+        torch.clamp(torch.maximum(f_ice_mod, 0.75 * f_ice_base_eff), max=1.0),
     )
     om_cld = 1.0 - f_ice
 
@@ -1152,14 +1160,14 @@ def apply_exact_conservation_closure(
     f_cld_min = 0.20 * om_cld + (0.16 + 0.06 * w_low_ice) * (1.0 - om_cld)
     f_cld_eff = torch.clamp(torch.maximum(torch.maximum(f_cld_nn_raw, q_cond_tot * 1.0e3), f_cld_min), max=1.0)
     q_in = q_cond_tot / f_cld_eff
-    w_warm_liq = torch.clamp((t_eq - 275.15) / 12.0, min=0.0, max=1.0)
-    q_crit = om_cld * (2.25e-4 * (1.0 - 0.36 * w_warm_liq) + 2.35e-4 * inv_fac) + (1.0 - om_cld) * 7.5e-5
+    w_warm_liq = torch.clamp((t_eq - 274.15) / 10.0, min=0.0, max=1.0)
+    q_crit = om_cld * (2.25e-4 * (1.0 - 0.50 * w_warm_liq) + 2.35e-4 * inv_fac + 1.20e-4 * w_cold_low) + (1.0 - om_cld) * 7.5e-5
     r_c = torch.clamp(q_in / q_crit, min=0.0, max=5.0)
     r_c2 = r_c * r_c
     lam_auto = om_cld * 1.65 * (-torch.expm1(-(r_c2 * r_c2))) + (1.0 - om_cld) * 0.34 * (-torch.expm1(-r_c2))
     alpha_amp = om_cld * 1.8 + (1.0 - om_cld) * 0.8
     alpha_nn = torch.exp(alpha_amp * torch.tanh(0.35 * f_qp_logit))
-    lam_liq_base = 0.0245 * (1.0 + 0.95 * w_warm_liq) * (1.0 - 0.85 * inv_fac)
+    lam_liq_base = 0.0245 * (1.0 + 2.20 * w_warm_liq) * (1.0 - 0.85 * inv_fac) * (1.0 - 0.55 * w_cold_low)
     if nz_tr > 0:
         lam_liq_base[0] = 0.0085
     w_moist_anvil = (1.0 - w_low_ice) * (1.0 - w_dry_ft_col).unsqueeze(0)
@@ -1199,7 +1207,6 @@ def apply_exact_conservation_closure(
     qp_new = torch.where(in_conv, qp_conv, qp0)
     p_fall = dm * conv_f * torch.clamp(qp_avail - qp_new, min=0.0)
 
-    w_low_z = torch.clamp((ex_safe - 0.895 * ex0_tr) / (0.035 * ex0_tr), min=0.0, max=1.0)
     w_low_cld = w_low_z * om_cld
     w_low_mbl = w_low_z * torch.clamp((t_eq - 250.15) / 10.0, min=0.0, max=1.0)
     f_cld_rad_raw = s_conv * torch.sigmoid(rp[7] - 1.5)
@@ -1216,9 +1223,8 @@ def apply_exact_conservation_closure(
         * torch.clamp(2.2 * inv_fac, min=0.0, max=1.0)
         * torch.clamp((qc_new - 1.0e-6) / 8.0e-6, min=0.0, max=1.0)
     )
-    w_cold_mbl_3d = w_cold_mbl.unsqueeze(0)
-    rh_cu_0 = 0.805 - 0.165 * w_cold_mbl_3d
-    amp_cu = 0.38 + 0.36 * w_cold_mbl_3d
+    rh_cu_0 = 0.805 - 0.225 * w_cold_mbl_3d
+    amp_cu = 0.38 + 0.50 * w_cold_mbl_3d
     f_cld_cu = (
         amp_cu
         * w_low_mbl
